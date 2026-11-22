@@ -1498,6 +1498,9 @@ function updateSuspension(model) {
       shaft.assembly.quaternion.setFromUnitVectors(_axisY, _dir);
       const innerLength = Math.max(0.04, length - 0.24);
       shaft.shaft.scale.set(0.018, innerLength, 0.018);
+      if (Array.isArray(model.wheelAngle) && Number.isFinite(model.wheelAngle[i])) {
+        shaft.shaft.rotation.y = -corner.zSign * model.wheelAngle[i];
+      }
       const bootOffset = Math.max(0.035, length / 2 - 0.085);
       shaft.bootA.position.y = -bootOffset;
       shaft.bootB.position.y = bootOffset;
@@ -1607,12 +1610,24 @@ function updateCar(model) {
       root.position.set(bodyPos.x + offset.x, model.dims.R, bodyPos.z + offset.z);
       root.quaternion.copy(_qYaw).multiply(corner.restQuat);
     }
+    if (corner.spinner && Array.isArray(model.wheelAngle) && Number.isFinite(model.wheelAngle[index])) {
+      // Forward rolling (+wheelAngle) advances the top of the tyre toward +X (-Z right-hand rotation).
+      corner.spinner.rotation.z = -model.wheelAngle[index];
+    }
     root.updateMatrix();
     root.updateMatrixWorld(true);
   }
 
+  if (MAT.tyreBand && typeof tireGetCompound === 'function') {
+    const comp = tireGetCompound(state.tireCompound || 'C3');
+    if (MAT.tyreBand.color.getHex() !== comp.hex) {
+      MAT.tyreBand.color.setHex(comp.hex);
+    }
+  }
+
   if (CAR.steeringWheel) {
-    CAR.steeringWheel.rotation.x = -state.steer * DEG * 2.1;
+    const appliedSteer = model.sim && Number.isFinite(model.sim.steerApplied) ? model.sim.steerApplied : state.steer;
+    CAR.steeringWheel.rotation.x = -appliedSteer * DEG * 2.1;
   }
 
   updateSuspension(model);

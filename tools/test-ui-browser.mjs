@@ -506,6 +506,57 @@ try {
   await waitForRebuild(client);
   await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
 
+  setGroup('p2-tire-maneuver');
+  await evaluate("document.getElementById('btnVenuePG').click()");
+  await sleep(150);
+  const pgState = await evaluateJson('({ venue: window.FSApp.getSnapshot().venue, camMode: window.FSApp.getSnapshot().camera.mode })');
+  check('proving ground toggle switches venue and enables follow camera',
+    pgState.venue === 'provingGround' && pgState.camMode === 'followOrbit',
+    JSON.stringify(pgState));
+
+  await evaluate('window.FSApp.setCameraMode("chase")');
+  const chaseState = await evaluateJson('window.FSApp.getSnapshot().camera.mode');
+  check('camera mode switches to chase', chaseState === 'chase', chaseState);
+
+  await evaluate('window.FSApp.setSetup({ brakeBias: 66 })');
+  await evaluate("document.getElementById('btnManBrake').click()");
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate('window.FSApp.advanceSimulation(1.0)');
+  await sleep(150);
+  const brakeProbe = await evaluateJson('({ snap: window.FSApp.getSnapshot(), probe: window.FSApp.getSceneProbe(), osc: window.FSApp.getOscilloscopeState(), lockText: document.getElementById("sumBottomMs").textContent })');
+  const spinConsistent = brakeProbe.snap.wheelAngle[0] > 1 &&
+    Math.abs(brakeProbe.probe.wheelSpinZ[0] + brakeProbe.snap.wheelAngle[0]) < 1e-4;
+  check('wheel spin angle matches forward rolling direction (-Z rotation)',
+    spinConsistent,
+    `angle=${brakeProbe.snap.wheelAngle[0].toFixed(2)} · spinZ=${brakeProbe.probe.wheelSpinZ[0].toFixed(2)}`);
+  check('heavy brake activates wheelSpeed channel and reports front lockup',
+    brakeProbe.osc && brakeProbe.osc.channel === 'wheelSpeed' &&
+      brakeProbe.osc.summary && brakeProbe.osc.summary.firstLockup &&
+      (brakeProbe.osc.summary.firstLockup.wheel === 'FL' || brakeProbe.osc.summary.firstLockup.wheel === 'FR') &&
+      brakeProbe.lockText.indexOf('FL') >= 0,
+    brakeProbe.lockText);
+
+  await evaluate("document.getElementById('btnManSteer').click()");
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate('window.FSApp.advanceSimulation(1.5)');
+  await sleep(150);
+  const steerProbe = await evaluateJson('({ snap: window.FSApp.getSnapshot(), pkg: window.FSApp.getSuspensionPackaging(), fc: (function(){ var c = document.getElementById("frictionCanvas"); return c ? { w: c.width, h: c.height } : null; })() })');
+  check('step steer updates lateral G, friction circles canvas and preserves 0 packaging leaks',
+    Math.abs(steerProbe.snap.accelG.lat) > 0.5 &&
+      steerProbe.fc && steerProbe.fc.w > 100 && steerProbe.fc.h > 100 &&
+      steerProbe.pkg && steerProbe.pkg.outside === 0,
+    `ay=${steerProbe.snap.accelG.lat.toFixed(2)}G · outside=${steerProbe.pkg && steerProbe.pkg.outside}`);
+
+  await evaluate('window.FSApp.setInput({ throttle: 0.5, brake: 0.2 })');
+  const pedalClean = await evaluateJson('({ storedSetup: localStorage.getItem("fs01.rig.setup.v2") || "" })');
+  check('throttle and brake inputs never pollute setup storage',
+    pedalClean.storedSetup.indexOf('throttle') < 0 && pedalClean.storedSetup.indexOf('brake"') < 0,
+    'clean');
+
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
+
   setGroup('offline');
   await send('Network.enable');
   networkRequests.length = 0;

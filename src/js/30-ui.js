@@ -40,10 +40,12 @@ const PANEL_TABINDEX = new WeakMap();
 
 const SETUP_KEYS = [
   'mass', 'dryMass', 'fuelMass', 'inertiaScale',
+  'maxDriveTorque', 'maxBrakeTorque',
   'frontWeightPct', 'cgHeight', 'cgLateral',
   'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR',
   'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear',
   'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR',
+  'tireCompound', 'brakeBias',
   'slope', 'bank', 'friction'
 ];
 let SETUP_REVISION = 0;
@@ -51,7 +53,9 @@ let SETUP_SIGNATURE = '';
 
 function setupSignature(source = state) {
   return SETUP_KEYS.map((key) => {
-    const value = Number(source[key]);
+    const raw = source[key];
+    if (typeof raw === 'string') return raw;
+    const value = Number(raw);
     return Number.isFinite(value) ? value.toPrecision(10) : '0';
   }).join('|');
 }
@@ -102,7 +106,16 @@ function formatOutputValue(param, value) {
     case 'inertiaScale':
       return Number(value).toFixed(2) + '×';
     case 'frontWeightPct':
+    case 'brakeBias':
       return Number(value).toFixed(1) + '%';
+    case 'throttle':
+    case 'brake':
+      return formatInt(Number(value) * 100) + '%';
+    case 'speedKph':
+      return formatInt(value) + ' km/h';
+    case 'maxDriveTorque':
+    case 'maxBrakeTorque':
+      return formatInt(value) + ' N·m';
     case 'cgHeight':
     case 'wheelbase':
     case 'trackFront':
@@ -181,6 +194,135 @@ function syncControlsFromState() {
   updateRoadChips();
   updateChassisPresetChips();
   updatePlaybackButtons();
+  updateCompoundChips();
+  updateVenueAndRegimeChips();
+  updateCameraModeChips();
+}
+
+function updateCompoundChips() {
+  const active = state.tireCompound || 'C3';
+  $$('[data-compound]').forEach((button) => {
+    const matches = button.dataset.compound === active;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+}
+
+function updateVenueAndRegimeChips() {
+  const venue = state.venue || 'rig';
+  const regime = state.regime || 'static';
+  $$('[data-venue]').forEach((button) => {
+    const matches = button.dataset.venue === venue;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+  $$('[data-regime]').forEach((button) => {
+    const matches = button.dataset.regime === regime;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+}
+
+function updateCameraModeChips() {
+  const mode = (typeof CAMERA !== 'undefined' && CAMERA.mode) ? CAMERA.mode : (state.cameraMode || 'preset');
+  $$('[data-camera-mode]').forEach((button) => {
+    const matches = button.dataset.cameraMode === mode;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+}
+
+function applyCompoundUI(compound) {
+  applyRigPatch('setup', { tireCompound: compound });
+  syncControlsFromState();
+  persistRigLayers(['setup']);
+  refreshAll({ rebuild: false, reason: 'params' });
+  const comp = typeof tireGetCompound === 'function' ? tireGetCompound(compound) : { label: compound };
+  showToast('已切换轮胎配方：' + comp.label);
+}
+
+function applyVenueUI(venue) {
+  const patch = { venue };
+  if (venue === 'rig') {
+    patch.regime = 'static';
+    patch.speedKph = 0;
+  } else {
+    patch.slope = 0;
+    patch.bank = 0;
+  }
+  applyRigPatch('condition', patch);
+  syncControlsFromState();
+  persistRigLayers(['condition']);
+  if (venue === 'provingGround' && typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
+    setCameraMode('followOrbit', { immediate: true });
+  } else if (venue === 'rig' && typeof setCameraPreset === 'function') {
+    setCameraPreset('threeQuarter', true);
+  }
+  simulationReset({ settle: 0, toast: venue === 'provingGround' ? '已切换至开阔试验场（无界沥青 + 跟随相机）' : '已切回七柱倾斜试验台' });
+}
+
+function applyRegimeUI(regime) {
+  const patch = { regime };
+  if (regime === 'cruise') {
+    patch.venue = 'provingGround';
+    if (!state.speedKph || state.speedKph < 20) patch.speedKph = 140;
+  } else {
+    patch.speedKph = 0;
+  }
+  applyRigPatch('condition', patch);
+  syncControlsFromState();
+  persistRigLayers(['condition']);
+  if (regime === 'cruise' && typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
+    setCameraMode('followOrbit', { immediate: true });
+  }
+  simulationReset({ settle: 0, toast: regime === 'cruise' ? `已配平直线巡航起点：${Math.round(state.speedKph)} km/h` : '已切回静止起点' });
+}
+
+function simulationManeuver(kind, params = {}) {
+  const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
+  if (!preset || preset.category !== 'maneuver') return null;
+  const speedKph = Number.isFinite(params.speedKph) ? params.speedKph : (preset.defaultSpeedKph || 0);
+  const regime = params.regime || preset.defaultRegime || (speedKph > 0 ? 'cruise' : 'static');
+  const speedHold = typeof params.speedHold === 'boolean' ? params.speedHold : Boolean(preset.defaultSpeedHold);
+  applyRigPatch('condition', {
+    venue: 'provingGround',
+    regime,
+    speedKph,
+    speedHold,
+    slope: 0,
+    bank: 0
+  });
+  applyRigPatch('input', { steerDeg: 0, throttle: 0, brake: 0 });
+  syncControlsFromState();
+  persistRigLayers(['condition']);
+  if (typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
+    setCameraMode('followOrbit', { immediate: true });
+  }
+  if (!SIM) SIM = simCreate(state);
+  simReset(SIM, state, { settle: 0 });
+  SIM.running = true;
+  if (typeof stampReference === 'function') stampReference(SIM, state);
+  const exc = simStartExcitation(SIM, kind, params);
+  if (exc) {
+    RIG_CONFIG.input.excitation = { kind: exc.kind, label: exc.label, startTime: exc.startTime, duration: exc.duration };
+    if (typeof oscBeginRun === 'function') {
+      oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
+    }
+    if ((kind === 'heavyBrake' || kind === 'launch') && typeof oscSetChannel === 'function') {
+      oscSetChannel('wheelSpeed');
+      $$('[data-osc-channel]').forEach((b) => {
+        const active = b.dataset.oscChannel === 'wheelSpeed';
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+    }
+  }
+  const model = simBuildModel(SIM, state);
+  updateSceneFromModel(model);
+  refreshTelemetry(model);
+  syncSimControls(model);
+  showToast(`已启动机动：${preset.label}${speedKph > 0 ? '（初速 ' + Math.round(speedKph) + ' km/h）' : ''}`);
+  return exc;
 }
 
 function updateChassisPresetChips() {
@@ -218,6 +360,17 @@ function applyPlaybackRate(rate) {
 }
 
 function simulationExcitation(kind) {
+  const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
+  if (preset && preset.category === 'maneuver') {
+    return simulationManeuver(kind);
+  }
+  if (state.venue !== 'rig') {
+    applyRigPatch('condition', { venue: 'rig', regime: 'static', speedKph: 0 });
+    syncControlsFromState();
+    persistRigLayers(['condition']);
+    if (typeof setCameraPreset === 'function') setCameraPreset('threeQuarter', true);
+    if (SIM) simReset(SIM, state, { settle: 0 });
+  }
   if (!SIM) SIM = simCreate(state);
   const exc = simStartExcitation(SIM, kind);
   if (!exc) return;
@@ -1156,7 +1309,8 @@ function refreshHealthBar(model) {
   const passed = tests.filter((t) => t.ok).length;
   const dropped = sim && Number.isFinite(sim.droppedTime) ? sim.droppedTime : 0;
   const hasError = solverState === 'failed' || (sim && (!sim.finite || sim.recovered));
-  const hasWarn = hasError || solverState === 'degraded' || model.liftedCount > 0 || model.bottomed || (sim && sim.sliding) || (tests.length > 0 && passed < tests.length);
+  const isSlopeSlip = Boolean(sim && sim.sliding && sim.branch !== 'tire');
+  const hasWarn = hasError || solverState === 'degraded' || model.liftedCount > 0 || model.bottomed || isSlopeSlip || (tests.length > 0 && passed < tests.length);
 
   bar.classList.toggle('is-error', hasError);
   bar.classList.toggle('is-warn', !hasError && hasWarn);
@@ -1178,11 +1332,36 @@ function refreshHealthBar(model) {
   }
 }
 
+function refreshFrictionCard(model) {
+  if (!model) return;
+  setText('dynSpeedKph', (Number.isFinite(model.speedKph) ? model.speedKph : 0).toFixed(1));
+  if (model.accelG) {
+    setText('dynAccelLong', formatSigned(model.accelG.long, 2));
+    setText('dynAccelLat', formatSigned(model.accelG.lat, 2));
+  }
+  if (model.balance) {
+    const b = model.balance;
+    // Left = understeer (+understeerDeg), Right = oversteer (-understeerDeg).
+    const posPct = clamp(50 - (b.understeerDeg || 0) * 6.5, 6, 94);
+    const marker = document.getElementById('balanceMarker');
+    if (marker) {
+      marker.style.left = posPct.toFixed(1) + '%';
+      marker.classList.toggle('is-understeer', b.turningActive && b.understeerDeg > 0.6);
+      marker.classList.toggle('is-oversteer', b.turningActive && b.understeerDeg < -0.6);
+    }
+    setText('balanceTag', b.turningActive ? `${b.understeerDeg > 0.6 ? '推头' : b.understeerDeg < -0.6 ? '甩尾' : '中性'} ${formatSigned(b.understeerDeg, 1)}°` : '直行');
+  }
+  if (typeof drawFrictionCirclesCanvas === 'function') {
+    drawFrictionCirclesCanvas(model);
+  }
+}
+
 function refreshTelemetry(model) {
   UI.lastModel = model;
   if (!model) return;
   ensureStaticSelfTests();
   refreshGarageCard(model);
+  refreshFrictionCard(model);
   const sim = model.sim || null;
   const loads = model.loads.slice();
   const sumLoads = loads.reduce((acc, value) => acc + value, 0);
@@ -1466,6 +1645,12 @@ function bindControls() {
       } else if (param === 'mass') {
         applyRigPatch('setup', { mass: value });
         syncParamOutput('fuelMass');
+      } else if (param === 'speedKph') {
+        applyRigPatch('condition', { speedKph: value, regime: value > 0 ? 'cruise' : 'static', venue: value > 0 ? 'provingGround' : state.venue });
+        updateVenueAndRegimeChips();
+      } else if (param === 'throttle' || param === 'brake') {
+        applyRigPatch('input', { [param]: value });
+        if (SIM && typeof simSetDriverInput === 'function') simSetDriverInput(SIM, { [param]: value });
       } else {
         state[param] = value;
         if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
@@ -1477,7 +1662,11 @@ function bindControls() {
       updateRoadChips();
       updateChassisPresetChips();
       persistLayerForParam(param);
-      refreshAll({ rebuild });
+      if (param === 'speedKph') {
+        simulationReset({ settle: 0, toast: '' });
+      } else {
+        refreshAll({ rebuild });
+      }
     });
     if (param === 'steer') {
       const springBack = () => {
@@ -1502,6 +1691,35 @@ function bindControls() {
 
   $$('[data-excitation]').forEach((button) => {
     listenUI(button, 'click', () => simulationExcitation(button.dataset.excitation));
+  });
+
+  $$('[data-maneuver]').forEach((button) => {
+    listenUI(button, 'click', () => simulationManeuver(button.dataset.maneuver));
+  });
+
+  $$('[data-compound]').forEach((button) => {
+    listenUI(button, 'click', () => applyCompoundUI(button.dataset.compound));
+  });
+
+  $$('[data-venue]').forEach((button) => {
+    listenUI(button, 'click', () => applyVenueUI(button.dataset.venue));
+  });
+
+  $$('[data-regime]').forEach((button) => {
+    listenUI(button, 'click', () => applyRegimeUI(button.dataset.regime));
+  });
+
+  $$('[data-camera-mode]').forEach((button) => {
+    listenUI(button, 'click', () => {
+      const mode = button.dataset.cameraMode;
+      if (mode === 'preset') {
+        setCameraPreset('threeQuarter');
+      } else if (typeof setCameraMode === 'function') {
+        setCameraMode(mode);
+      }
+      updateCameraModeChips();
+      persistRigLayers(['view']);
+    });
   });
 
   const btnHealthToggle = document.getElementById('btnHealthToggle');
@@ -1742,10 +1960,11 @@ function initUI() {
   CAMERA.onChange = (reason) => {
     if (reason === 'preset') {
       syncCameraButtonActive(CAMERA.preset || '');
-    } else if (reason === 'manual' || reason === 'orbit') {
+    } else if (reason === 'manual' || reason === 'orbit' || reason === 'mode') {
       syncCameraButtonActive('');
     }
     syncCameraModeButtons();
+    updateCameraModeChips();
     if (reason === 'preset' || reason === 'manual') setAutoRotate(false);
   };
   syncCameraButtonActive(CAMERA.preset || '');

@@ -1398,14 +1398,14 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   background: rgba(255, 255, 255, 0.022);
 }
 .osc-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.osc-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; width: 100%; }
+.osc-tabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; width: 100%; }
 .osc-tab {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.025);
   color: var(--text-soft);
-  font-size: 9.5px;
-  padding: 3px 4px;
+  font-size: 9px;
+  padding: 3px 2px;
   text-align: center;
   white-space: nowrap;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
@@ -1515,6 +1515,139 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   pointer-events: none;
 }
 
+/* ---------------- P2 Maneuver buttons, compounds & breathing friction circles ---------------- */
+.maneuver-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin-bottom: 7px;
+}
+.btn-maneuver {
+  padding: 5px 4px;
+  border: 1px solid rgba(255, 134, 93, 0.28);
+  border-radius: 7px;
+  background: rgba(255, 103, 56, 0.08);
+  color: #ffdcd0;
+  font-size: 9.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.btn-maneuver:hover {
+  border-color: rgba(255, 134, 93, 0.62);
+  background: rgba(255, 103, 56, 0.18);
+  color: #fff;
+}
+.btn-maneuver.is-running {
+  border-color: var(--accent);
+  background: rgba(255, 103, 56, 0.26);
+  color: #fff;
+}
+.pill-row, .compound-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.pill-row .chip, .compound-row .chip {
+  padding: 4px 3px;
+  font-size: 9px;
+  text-align: center;
+  white-space: nowrap;
+}
+.compound-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.comp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.comp-dot.is-c1 { background: #e6ebf0; }
+.comp-dot.is-c3 { background: #f2c94c; }
+.comp-dot.is-c5 { background: #ef4444; }
+.comp-dot.is-inter { background: #22c55e; }
+
+.friction-card {
+  margin: 10px 0;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.022);
+}
+.friction-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.friction-speed {
+  font-family: var(--mono);
+  font-size: 8.8px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+.friction-speed b { color: var(--text); font-weight: 600; }
+.balance-strip {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 24px 66px;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 7px;
+  font-size: 8.8px;
+}
+.bal-side { color: var(--faint); white-space: nowrap; }
+.bal-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(110, 178, 255, 0.25), rgba(255, 255, 255, 0.08) 50%, rgba(255, 103, 56, 0.28));
+}
+.bal-mid {
+  position: absolute;
+  left: 50%;
+  top: -1px;
+  bottom: -1px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.42);
+}
+.bal-dot {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--teal);
+  border: 1px solid #070c12;
+  transform: translate(-50%, -50%);
+  transition: left 0.12s ease, background 0.12s ease;
+}
+.bal-dot.is-understeer { background: #6eb2ff; }
+.bal-dot.is-oversteer { background: #ff6738; }
+.bal-label {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 8.8px;
+  font-weight: 600;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.friction-canvas {
+  display: block;
+  width: 100%;
+  height: 152px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 8px;
+  background: #070c12;
+}
+
 /* focus */
 button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focus-visible, .btn:focus-visible, .text-btn:focus-visible, .icon-btn:focus-visible, .osc-tab:focus-visible, .osc-btn:focus-visible, .pb-btn:focus-visible {
   outline: 2px solid rgba(255, 134, 93, 0.72);
@@ -1542,13 +1675,13 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
         </svg>
       </div>
       <div class="brand-text">
-        <div class="brand-kicker">FORMULA SIMULATOR <span class="kicker-sep"></span> 7-POST RIG</div>
+        <div class="brand-kicker">FORMULA SIMULATOR <span class="kicker-sep"></span> 7-POST &amp; MANEUVER RIG</div>
         <h1>FS-01 <span>动态实验台</span></h1>
       </div>
     </div>
 
     <div class="topbar-center">
-      <span class="phase-pill"><span class="status-dot"></span>七柱实验台 · 五层架构与示波器</span>
+      <span class="phase-pill"><span class="status-dot"></span>七柱台架 · 轮胎制动与平面机动</span>
       <span class="topbar-stat">平面倾角 <b id="topBeta">0.0°</b></span>
       <span class="topbar-stat">动态总法向 <b id="topNormal">—</b></span>
       <span class="topbar-stat topbar-stat-hide">前轴 <b id="topFrontShare">—</b></span>
@@ -1604,6 +1737,14 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
           <button type="button" class="btn btn-exc" data-excitation="heaveSweep" id="btnExcHeaveSweep">升沉扫频 1-8Hz</button>
           <button type="button" class="btn btn-exc" data-excitation="rollWarp" id="btnExcRollWarp">反相侧倾</button>
         </div>
+        <div class="maneuver-grid" role="group" aria-label="开环平面极限机动">
+          <button type="button" class="btn btn-maneuver" data-maneuver="launch" id="btnManLaunch">起步加速</button>
+          <button type="button" class="btn btn-maneuver" data-maneuver="heavyBrake" id="btnManBrake">高速重刹</button>
+          <button type="button" class="btn btn-maneuver" data-maneuver="trailBrake" id="btnManTrail">带刹入弯</button>
+          <button type="button" class="btn btn-maneuver" data-maneuver="stepSteer" id="btnManSteer">阶跃转向</button>
+          <button type="button" class="btn btn-maneuver" data-maneuver="chicaneFlick" id="btnManChicane">S 弯翻身</button>
+          <button type="button" class="btn btn-maneuver" data-maneuver="exitPower" id="btnManExit">出弯给油</button>
+        </div>
         <div class="sim-grid">
           <button type="button" class="btn btn-ghost" id="btnSimToggle">暂停</button>
           <button type="button" class="btn btn-ghost" id="btnSimReset">重置姿态</button>
@@ -1622,6 +1763,16 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
           </div>
           <input type="range" id="steer" data-param="steer" data-kind="angle" min="-18" max="18" step="0.5" value="0">
         </div>
+        <div class="control split-2 control-compact">
+          <div>
+            <div class="control-head"><label for="throttle">油门</label><output id="throttleOut" for="throttle">0%</output></div>
+            <input type="range" id="throttle" data-param="throttle" data-kind="pct" min="0" max="1" step="0.01" value="0">
+          </div>
+          <div>
+            <div class="control-head"><label for="brake">制动</label><output id="brakeOut" for="brake">0%</output></div>
+            <input type="range" id="brake" data-param="brake" data-kind="pct" min="0" max="1" step="0.01" value="0">
+          </div>
+        </div>
       </section>
 
       <!-- Layer 3: CONDITION · Road & Rig Boundary -->
@@ -1634,6 +1785,24 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
         <div class="details-body">
+          <div class="pill-row" role="group" aria-label="实验场地模式">
+            <button type="button" class="chip is-active" data-venue="rig" id="btnVenueRig" aria-pressed="true">七柱倾斜台</button>
+            <button type="button" class="chip" data-venue="provingGround" id="btnVenuePG" aria-pressed="false">开阔试验场</button>
+            <button type="button" class="chip is-active" data-regime="static" id="btnRegimeStatic" aria-pressed="true">静止</button>
+            <button type="button" class="chip" data-regime="cruise" id="btnRegimeCruise" aria-pressed="false">巡航</button>
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="speedKph">初始巡航车速 <span class="label-note">配平初值</span></label>
+              <div class="steer-head-right">
+                <label class="mini-check" title="通过后轮驱动力矩闭环维持车速"><input type="checkbox" id="speedHold" data-param="speedHold"><span>定速</span></label>
+                <output id="speedKphOut" for="speedKph">0 km/h</output>
+              </div>
+            </div>
+            <input type="range" id="speedKph" data-param="speedKph" data-kind="int" min="0" max="330" step="5" value="0">
+          </div>
+
           <div class="preset-row" role="group" aria-label="路面预设">
             <button type="button" class="chip is-active" data-road-preset="level" aria-pressed="true">水平</button>
             <button type="button" class="chip" data-road-preset="slope" aria-pressed="false">纵坡 8°</button>
@@ -1680,6 +1849,19 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
         <div class="details-body">
+          <div class="compound-row" role="group" aria-label="轮胎配方">
+            <button type="button" class="chip compound-chip" data-compound="C1" aria-pressed="false"><i class="comp-dot is-c1"></i>C1 硬</button>
+            <button type="button" class="chip compound-chip is-active" data-compound="C3" aria-pressed="true"><i class="comp-dot is-c3"></i>C3 中</button>
+            <button type="button" class="chip compound-chip" data-compound="C5" aria-pressed="false"><i class="comp-dot is-c5"></i>C5 软</button>
+            <button type="button" class="chip compound-chip" data-compound="Inter" aria-pressed="false"><i class="comp-dot is-inter"></i>Inter</button>
+          </div>
+          <div class="control">
+            <div class="control-head">
+              <label for="brakeBias">前轴制动分配 <span class="label-note">Brake Bias · 决定前后先抱死</span></label>
+              <output id="brakeBiasOut" for="brakeBias">56.0%</output>
+            </div>
+            <input type="range" id="brakeBias" data-param="brakeBias" data-kind="decimal1" min="48" max="68" step="0.5" value="56">
+          </div>
           <div class="control split-2">
             <div>
               <div class="control-head"><label for="wheelRateF">前轮心率</label><output id="wheelRateFOut" for="wheelRateF">140 N/mm</output></div>
@@ -1801,6 +1983,16 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
               <input type="range" id="inertiaScale" data-param="inertiaScale" data-kind="decimal2" min="0.8" max="1.2" step="0.01" value="1">
             </div>
           </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="maxDriveTorque">后轴驱动扭矩</label><output id="maxDriveTorqueOut" for="maxDriveTorque">4200 N·m</output></div>
+              <input type="range" id="maxDriveTorque" data-param="maxDriveTorque" data-kind="int" min="2000" max="6000" step="100" value="4200">
+            </div>
+            <div>
+              <div class="control-head"><label for="maxBrakeTorque">总峰值制动矩</label><output id="maxBrakeTorqueOut" for="maxBrakeTorque">14000 N·m</output></div>
+              <input type="range" id="maxBrakeTorque" data-param="maxBrakeTorque" data-kind="int" min="8000" max="22000" step="500" value="14000">
+            </div>
+          </div>
         </div>
       </details>
 
@@ -1808,15 +2000,24 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
       <details class="panel-section details-section">
         <summary>
           <div class="section-head">
-            <h3>显示与剖视</h3>
+            <h3>显示、相机与剖视</h3>
             <span class="section-hint">05 · VIEW</span>
           </div>
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
         <div class="details-body">
+          <div class="preset-row" role="group" aria-label="相机跟踪模式">
+            <button type="button" class="chip is-active" data-camera-mode="preset" id="btnCamPreset" aria-pressed="true">固定预设</button>
+            <button type="button" class="chip" data-camera-mode="followOrbit" id="btnCamFollow" aria-pressed="false">跟随环绕</button>
+            <button type="button" class="chip" data-camera-mode="chase" id="btnCamChase" aria-pressed="false">追尾相机</button>
+          </div>
           <label class="switch-row">
             <span><b>轮载矢量</b><small>箭头长度与法向力成正比（平均轮载 0.30 m，4.5 倍封顶）</small></span>
             <span class="switch"><input type="checkbox" id="showLoads" data-param="showLoads" checked><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>轮胎切向力矢量</b><small>接地点显示驱动、制动与侧偏合力，饱和变红</small></span>
+            <span class="switch"><input type="checkbox" id="showTireForces" data-param="showTireForces" checked><i></i></span>
           </label>
           <label class="switch-row">
             <span><b>质心与重力线</b><small>世界竖直投影，不随路面法向变化</small></span>
@@ -1950,14 +2151,30 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
         </article>
       </div>
 
+      <!-- Layer 2b: Live Grip Budget, Breathing Friction Circles & Balance -->
+      <section class="friction-card" id="frictionCard" aria-label="抓地力预算与呼吸摩擦圆">
+        <div class="friction-head">
+          <span class="garage-title">抓地力预算与摩擦圆</span>
+          <span class="friction-speed"><b id="dynSpeedKph">0.0</b> km/h · Gx <b id="dynAccelLong">0.00</b> · Gy <b id="dynAccelLat">0.00</b></span>
+        </div>
+        <div class="balance-strip" aria-label="整车动态推头甩尾平衡">
+          <span class="bal-side">推头</span>
+          <div class="bal-track"><em class="bal-mid"></em><i class="bal-dot" id="balanceMarker" style="left:50%"></i></div>
+          <span class="bal-side">甩尾</span>
+          <b class="bal-label" id="balanceTag">直行</b>
+        </div>
+        <canvas id="frictionCanvas" class="friction-canvas" width="316" height="152" aria-label="四轮呼吸摩擦圆"></canvas>
+      </section>
+
       <!-- Layer 3: Native Canvas Time-Domain Oscilloscope + A/B Ghost + Summary -->
       <section class="osc-card" id="oscCard" aria-label="时域示波器与 A/B 对比">
         <div class="osc-head">
           <div class="osc-tabs" role="group" aria-label="示波器通道">
-            <button type="button" class="osc-tab is-active" data-osc-channel="attitude" aria-pressed="true">姿态车高</button>
-            <button type="button" class="osc-tab" data-osc-channel="loads" aria-pressed="false">四角轮载</button>
+            <button type="button" class="osc-tab is-active" data-osc-channel="attitude" aria-pressed="true">姿态</button>
+            <button type="button" class="osc-tab" data-osc-channel="loads" aria-pressed="false">轮载</button>
             <button type="button" class="osc-tab" data-osc-channel="forces" aria-pressed="false">力元</button>
-            <button type="button" class="osc-tab" data-osc-channel="road" aria-pressed="false">路面行程</button>
+            <button type="button" class="osc-tab" data-osc-channel="road" aria-pressed="false">行程</button>
+            <button type="button" class="osc-tab" data-osc-channel="wheelSpeed" aria-pressed="false">轮速</button>
           </div>
         </div>
         <canvas id="oscCanvas" class="osc-canvas" width="316" height="144" aria-label="时域波形图"></canvas>
@@ -1969,10 +2186,10 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
         </div>
         <div class="osc-baseline-tag" id="oscBaselineTag" hidden></div>
         <div class="osc-summary-grid" id="oscSummary" aria-label="工况自动成绩单">
-          <div><span>CPLV 轮载波动</span><b id="sumCplv">—</b><small class="osc-delta" id="sumCplvDelta"></small></div>
-          <div><span>最小行程余量</span><b id="sumMinGap">—</b><small class="osc-delta" id="sumMinGapDelta"></small></div>
-          <div><span>触底时长</span><b id="sumBottomMs">—</b><small class="osc-delta" id="sumBottomMsDelta"></small></div>
-          <div><span>悬空卸载</span><b id="sumLiftMs">—</b><small class="osc-delta" id="sumLiftMsDelta"></small></div>
+          <div><span id="sumLabel0">CPLV 轮载波动</span><b id="sumCplv">—</b><small class="osc-delta" id="sumCplvDelta"></small></div>
+          <div><span id="sumLabel1">最小行程余量</span><b id="sumMinGap">—</b><small class="osc-delta" id="sumMinGapDelta"></small></div>
+          <div><span id="sumLabel2">触底时长</span><b id="sumBottomMs">—</b><small class="osc-delta" id="sumBottomMsDelta"></small></div>
+          <div><span id="sumLabel3">悬空卸载</span><b id="sumLiftMs">—</b><small class="osc-delta" id="sumLiftMsDelta"></small></div>
         </div>
       </section>
 
@@ -7971,6 +8188,9 @@ const CAMERA = {
   // 'perspective' or 'orthographic'; the axis presets use orthographic.
   projection: 'perspective',
   preset: 'threeQuarter',
+  mode: 'preset', // 'preset' | 'followOrbit' | 'chase'
+  carWorld: new THREE.Vector3(0, 0.55, 0),
+  carYaw: 0,
   transition: null,
   dragging: null,
   pointers: new Map(),
@@ -8109,6 +8329,52 @@ function createAsphaltTexture() {
   }
 
   return canvasTexture(canvas, { repeat: [1.35, 1.0] });
+}
+
+function createProvingGroundTexture() {
+  const size = 512;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  const random = mulberry32(20260602);
+
+  ctx.fillStyle = '#20242a';
+  ctx.fillRect(0, 0, size, size);
+
+  // Fast asphalt speckle for speed perception at 50–330 km/h.
+  for (let i = 0; i < 2200; i += 1) {
+    const x = random() * size;
+    const y = random() * size;
+    const s = 1 + (random() > 0.7 ? 1 : 0);
+    const tone = 62 + Math.floor(random() * 52);
+    ctx.fillStyle = `rgba(${tone},${tone + 2},${tone + 5},${0.10 + random() * 0.13})`;
+    ctx.fillRect(x, y, s, s);
+  }
+
+  // Metric 20 m tile with 5 m sub-grid and bold 20 m perimeter lines.
+  const sub = size / 4;
+  ctx.strokeStyle = 'rgba(130, 152, 178, 0.15)';
+  ctx.lineWidth = 1.5;
+  for (let i = 1; i < 4; i += 1) {
+    const p = i * sub;
+    ctx.beginPath();
+    ctx.moveTo(p, 0); ctx.lineTo(p, size);
+    ctx.moveTo(0, p); ctx.lineTo(size, p);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(218, 212, 198, 0.30)';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(1.5, 1.5, size - 3, size - 3);
+
+  // Subtle corner cross ticks at 10 m intersections.
+  ctx.strokeStyle = 'rgba(69, 217, 200, 0.28)';
+  ctx.lineWidth = 2;
+  const c = size / 2;
+  ctx.beginPath();
+  ctx.moveTo(c - 12, c); ctx.lineTo(c + 12, c);
+  ctx.moveTo(c, c - 12); ctx.lineTo(c, c + 12);
+  ctx.stroke();
+
+  return canvasTexture(canvas, { repeat: [12, 12] });
 }
 
 function createCarbonTexture() {
@@ -8337,6 +8603,7 @@ function createEnvironmentTexture() {
 
 function createMaterials() {
   TEX.asphalt = createAsphaltTexture();
+  TEX.provingGround = createProvingGroundTexture();
   TEX.carbon = createCarbonTexture();
   TEX.floor = createFloorTexture();
   TEX.floorGlow = createFloorGlowTexture();
@@ -8519,6 +8786,25 @@ function createMaterials() {
     opacity: 0.82,
     toneMapped: false
   });
+  MAT.tireForce = new THREE.MeshBasicMaterial({
+    color: 0xffc873,
+    transparent: true,
+    opacity: 0.88,
+    toneMapped: false
+  });
+  MAT.tireForceSat = new THREE.MeshBasicMaterial({
+    color: 0xff5a42,
+    transparent: true,
+    opacity: 0.94,
+    toneMapped: false
+  });
+  MAT.provingGround = new THREE.MeshStandardMaterial({
+    color: 0x707782,
+    map: TEX.provingGround,
+    metalness: 0.02,
+    roughness: 0.96,
+    envMapIntensity: 0.03
+  });
   MAT.loadArrowSoft = new THREE.MeshBasicMaterial({
     color: 0x2a9f99,
     transparent: true,
@@ -8610,6 +8896,11 @@ function setupLights() {
 /* ------------------------------ scenery ------------------------------ */
 
 function buildFloor() {
+  const floorGroup = new THREE.Group();
+  floorGroup.name = 'rigFloorGroup';
+  S.scene.add(floorGroup);
+  S.floorGroup = floorGroup;
+
   const floor = new THREE.Mesh(
     new THREE.CircleGeometry(27, 96),
     new THREE.MeshStandardMaterial({
@@ -8627,7 +8918,7 @@ function buildFloor() {
   floor.position.y = -2.22;
   floor.receiveShadow = true;
   floor.renderOrder = -2;
-  S.scene.add(floor);
+  floorGroup.add(floor);
   S.floor = floor;
 
   const glow = new THREE.Mesh(
@@ -8644,7 +8935,7 @@ function buildFloor() {
   glow.rotation.x = -Math.PI / 2;
   glow.position.y = -2.215;
   glow.renderOrder = -1;
-  S.scene.add(glow);
+  floorGroup.add(glow);
 
   // A faint horizon ring gives the eye a world-horizontal reference.
   const ring = new THREE.Mesh(
@@ -8653,16 +8944,21 @@ function buildFloor() {
   );
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = -2.21;
-  S.scene.add(ring);
+  floorGroup.add(ring);
 }
 
 function buildTiltRig() {
+  const rigGroup = new THREE.Group();
+  rigGroup.name = 'rigPedestalGroup';
+  S.scene.add(rigGroup);
+  S.rigPedestalGroup = rigGroup;
+
   const baseY = -1.42;
   const base = new THREE.Mesh(new THREE.CylinderGeometry(2.22, 2.34, 0.2, 72), MAT.rigMetal);
   base.position.set(0, baseY - 0.1, 0);
   base.castShadow = true;
   base.receiveShadow = true;
-  S.scene.add(base);
+  rigGroup.add(base);
 
   const baseTop = new THREE.Mesh(
     new THREE.CylinderGeometry(2.19, 2.19, 0.025, 72),
@@ -8670,7 +8966,7 @@ function buildTiltRig() {
   );
   baseTop.position.set(0, baseY + 0.006, 0);
   baseTop.receiveShadow = true;
-  S.scene.add(baseTop);
+  rigGroup.add(baseTop);
 
   const gauge = new THREE.Mesh(
     new THREE.CircleGeometry(2.1, 96),
@@ -8678,7 +8974,7 @@ function buildTiltRig() {
   );
   gauge.rotation.x = -Math.PI / 2;
   gauge.position.set(0, baseY + 0.021, 0);
-  S.scene.add(gauge);
+  rigGroup.add(gauge);
 
   // Hydraulic column.
   const profile = [];
@@ -8695,29 +8991,29 @@ function buildTiltRig() {
   column.position.set(0, -1.42, 0);
   column.castShadow = true;
   column.receiveShadow = true;
-  S.scene.add(column);
+  rigGroup.add(column);
 
   // Collar details.
   [0.4, 0.88].forEach((h, index) => {
     const collar = new THREE.Mesh(new THREE.TorusGeometry(index === 0 ? 0.36 : 0.245, 0.016, 8, 48), MAT.darkMetal);
     collar.rotation.x = Math.PI / 2;
     collar.position.set(0, -1.42 + h, 0);
-    S.scene.add(collar);
+    rigGroup.add(collar);
   });
 
   const socket = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.045, 10, 48), MAT.darkMetal);
   socket.rotation.x = Math.PI / 2;
   socket.position.set(0, -0.44, 0);
-  S.scene.add(socket);
+  rigGroup.add(socket);
 
   const joint = new THREE.Mesh(new THREE.SphereGeometry(0.255, 36, 24), MAT.steel);
   joint.position.set(0, -0.34, 0);
   joint.castShadow = true;
-  S.scene.add(joint);
+  rigGroup.add(joint);
 
   const jointCap = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.1, 24), MAT.darkMetal);
   jointCap.position.set(0, -0.14, 0);
-  S.scene.add(jointCap);
+  rigGroup.add(jointCap);
 
   // Base feet and indicator lamps.
   for (let i = 0; i < 4; i += 1) {
@@ -8725,10 +9021,10 @@ function buildTiltRig() {
     const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.08, 24), MAT.rigMetal);
     foot.position.set(Math.cos(angle) * 1.9, -1.58, Math.sin(angle) * 1.9);
     foot.castShadow = true;
-    S.scene.add(foot);
+    rigGroup.add(foot);
     const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 10), new THREE.MeshBasicMaterial({ color: 0xff8a5c, toneMapped: false }));
     lamp.position.set(Math.cos(angle) * 2.12, baseY + 0.012, Math.sin(angle) * 2.12);
-    S.scene.add(lamp);
+    rigGroup.add(lamp);
   }
 
   const ledRing = new THREE.Mesh(
@@ -8737,7 +9033,7 @@ function buildTiltRig() {
   );
   ledRing.rotation.x = -Math.PI / 2;
   ledRing.position.y = baseY + 0.022;
-  S.scene.add(ledRing);
+  rigGroup.add(ledRing);
 
   // Soft pool of light on the studio floor.
   const pool = new THREE.Mesh(
@@ -8746,7 +9042,55 @@ function buildTiltRig() {
   );
   pool.rotation.x = -Math.PI / 2;
   pool.position.y = -2.205;
-  S.scene.add(pool);
+  rigGroup.add(pool);
+}
+
+function buildProvingGround() {
+  const pg = new THREE.Group();
+  pg.name = 'provingGroundGroup';
+  pg.visible = false;
+  S.roadGroup.add(pg);
+  S.provingGroundGroup = pg;
+
+  // 240 m x 240 m seamless 20 m-tiled asphalt plane that snaps to the car's 20 m cell.
+  const tile = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), MAT.provingGround);
+  tile.rotation.x = -Math.PI / 2;
+  tile.position.y = 0.002;
+  tile.receiveShadow = true;
+  pg.add(tile);
+  S.pgTilePlane = tile;
+
+  // Fixed world-origin skidpad reference rings (R = 30 m, 60 m) & launch/brake runway centerline.
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0x45d9c8,
+    transparent: true,
+    opacity: 0.34,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false
+  });
+  for (const radius of [30, 60]) {
+    const skidRing = new THREE.Mesh(new THREE.RingGeometry(radius - 0.14, radius + 0.14, 128), ringMat);
+    skidRing.rotation.x = -Math.PI / 2;
+    skidRing.position.set(0, 0.012, -radius); // tangent to x-axis at origin for left turns!
+    pg.add(skidRing);
+  }
+  const runwayLine = new THREE.Mesh(
+    new THREE.PlaneGeometry(400, 0.18),
+    new THREE.MeshBasicMaterial({ color: 0xe2dcd0, transparent: true, opacity: 0.42, depthWrite: false, toneMapped: false })
+  );
+  runwayLine.rotation.x = -Math.PI / 2;
+  runwayLine.position.set(160, 0.010, 0);
+  pg.add(runwayLine);
+
+  // Start gate marker at x = 0.
+  const startGate = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.32, 12),
+    new THREE.MeshBasicMaterial({ color: 0xff6738, transparent: true, opacity: 0.65, depthWrite: false, toneMapped: false })
+  );
+  startGate.rotation.x = -Math.PI / 2;
+  startGate.position.set(0, 0.014, 0);
+  pg.add(startGate);
 }
 
 function buildRoadPad() {
@@ -8872,6 +9216,7 @@ function buildOverlay() {
   S.roadGroup.add(overlay);
   S.loadOverlay = overlay;
   S.loadArrows = [];
+  S.tireForceArrows = [];
   S.shakerPads = [];
 
   for (let i = 0; i < 4; i += 1) {
@@ -8893,6 +9238,11 @@ function buildOverlay() {
 
     const arrow = makeArrow(MAT.loadArrow, { head: 0.115, radius: 0.016 });
     overlay.add(arrow.group);
+
+    const tireArrow = makeArrow(MAT.tireForce, { head: 0.105, radius: 0.014 });
+    tireArrow.group.visible = false;
+    S.roadGroup.add(tireArrow.group);
+    S.tireForceArrows.push(tireArrow);
 
     const contactRing = new THREE.Mesh(new THREE.RingGeometry(0.19, 0.235, 36), MAT.contactRing.clone());
     contactRing.rotation.x = -Math.PI / 2;
@@ -8963,8 +9313,53 @@ function loadArrowHeight(loadN, referenceN) {
   return clamp((loadN / ref) * LOAD_ARROW_REF_HEIGHT, 0, LOAD_ARROW_MAX_HEIGHT);
 }
 
+const _tireForceAxisY = new THREE.Vector3(0, 1, 0);
+const _tireForceDir = new THREE.Vector3();
+const _carWorldTmp = new THREE.Vector3();
+
+function syncVenueScene(model) {
+  const isPG = (model && model.venue === 'provingGround') || state.venue === 'provingGround';
+  if (S.rigPedestalGroup) S.rigPedestalGroup.visible = !isPG;
+  if (S.floorGroup) S.floorGroup.visible = !isPG;
+  if (S.pad) S.pad.visible = !isPG;
+  if (S.provingGroundGroup) S.provingGroundGroup.visible = isPG;
+  if (S.scene && S.scene.fog) {
+    S.scene.fog.near = isPG ? 55 : 17;
+    S.scene.fog.far = isPG ? 175 : 48;
+  }
+  if (S.cameraPersp) {
+    const wantFar = isPG ? 360 : 120;
+    if (S.cameraPersp.far !== wantFar) {
+      S.cameraPersp.far = wantFar;
+      S.cameraPersp.updateProjectionMatrix();
+    }
+  }
+  const bodyPos = (model && model.bodyPos) || { x: 0, y: 0, z: 0 };
+  if (isPG && S.pgTilePlane) {
+    S.pgTilePlane.position.set(Math.floor(bodyPos.x / 20) * 20, 0.002, Math.floor(bodyPos.z / 20) * 20);
+  }
+  if (S.roadGroup) {
+    _carWorldTmp.set(bodyPos.x, (bodyPos.y || 0) + 0.55, bodyPos.z);
+    S.roadGroup.localToWorld(_carWorldTmp);
+    CAMERA.carWorld.copy(_carWorldTmp);
+    CAMERA.carYaw = (model && Number.isFinite(model.bodyYaw)) ? model.bodyYaw : 0;
+    if (S.keyLight) {
+      if (isPG) {
+        S.keyLight.position.set(_carWorldTmp.x + 6.4, _carWorldTmp.y + 8.65, _carWorldTmp.z + 5.6);
+        S.keyLight.target.position.set(_carWorldTmp.x, _carWorldTmp.y - 0.25, _carWorldTmp.z);
+      } else {
+        S.keyLight.position.set(6.4, 9.2, 5.6);
+        S.keyLight.target.position.set(0, 0.3, 0);
+      }
+      S.keyLight.target.updateMatrixWorld();
+    }
+  }
+}
+
 function updateOverlays(model) {
+  syncVenueScene(model);
   const visible = Boolean(state.showLoads);
+  const showTireForces = Boolean(state.showTireForces);
   S.loadOverlay.visible = visible;
   const avgCorner = model.totalWeight / 4;
   const maxLoad = Math.max(...model.loads, 1);
@@ -8980,9 +9375,34 @@ function updateOverlays(model) {
     const roadY = (model.roadY && Number.isFinite(model.roadY[i])) ? model.roadY[i] : (contact.y || 0);
     const load = model.loads[i];
     if (S.shakerPads && S.shakerPads[i]) {
-      const activePad = Boolean(model.excitation && model.excitation.category === 'road') || Math.abs(roadY) > 1e-5;
+      const activePad = state.venue !== 'provingGround' && (Boolean(model.excitation && model.excitation.category === 'road') || Math.abs(roadY) > 1e-5);
       S.shakerPads[i].visible = activePad;
       S.shakerPads[i].position.set(contact.x, 0.005 + roadY, contact.z);
+    }
+    if (S.tireForceArrows && S.tireForceArrows[i]) {
+      const tf = model.frictionForce && model.frictionForce[i] ? model.frictionForce[i] : null;
+      const tInfo = model.tires && model.tires[i] ? model.tires[i] : null;
+      const fx = tf ? tf.x : 0;
+      const fz = tf ? tf.z : 0;
+      const mag = Math.hypot(fx, fz);
+      const tArrow = S.tireForceArrows[i];
+      if (showTireForces && mag > 25 && load > 0.5) {
+        const len = clamp((mag / Math.max(avgCorner, 1)) * 0.52, 0.14, 1.45);
+        const shaftLen = Math.max(0.03, len - tArrow.head);
+        _tireForceDir.set(fx / mag, 0, fz / mag);
+        tArrow.group.position.set(contact.x, 0.032 + roadY, contact.z);
+        tArrow.group.quaternion.setFromUnitVectors(_tireForceAxisY, _tireForceDir);
+        tArrow.shaft.scale.y = shaftLen;
+        tArrow.shaft.position.y = 0;
+        tArrow.tip.position.y = shaftLen + tArrow.head * 0.5;
+        const saturated = tInfo && (tInfo.usage >= 0.85 || tInfo.status === 'LOCK' || tInfo.status === 'SPIN');
+        const mat = saturated ? MAT.tireForceSat : MAT.tireForce;
+        tArrow.shaft.material = mat;
+        tArrow.tip.material = mat;
+        tArrow.group.visible = true;
+      } else {
+        tArrow.group.visible = false;
+      }
     }
     const axleWidth = wheel.axle === 'front' ? model.dims.wF : model.dims.wR;
     const outward = wheel.zSign * (axleWidth / 2 + 0.26);
@@ -9164,6 +9584,10 @@ function cameraDistance(zoom = CAMERA.zoom) {
 }
 
 function clampCameraTarget(target) {
+  if (state.venue === 'provingGround' || CAMERA.mode !== 'preset') {
+    target.y = clamp(target.y, -0.6, 12.0);
+    return target;
+  }
   target.x = clamp(target.x, CAMERA_TARGET_MIN.x, CAMERA_TARGET_MAX.x);
   target.y = clamp(target.y, CAMERA_TARGET_MIN.y, CAMERA_TARGET_MAX.y);
   target.z = clamp(target.z, CAMERA_TARGET_MIN.z, CAMERA_TARGET_MAX.z);
@@ -9248,14 +9672,46 @@ function applyCameraView(view) {
  * land exactly on the requested yaw/pitch; a short dolly-out arc keeps close
  * inspection transitions from cutting through the bodywork.
  */
+function setCameraMode(mode, { immediate = false } = {}) {
+  if (mode !== 'preset' && mode !== 'followOrbit' && mode !== 'chase') return;
+  CAMERA.mode = mode;
+  state.cameraMode = mode;
+  if (typeof RIG_CONFIG !== 'undefined' && RIG_CONFIG.view) RIG_CONFIG.view.cameraMode = mode;
+  if (mode !== 'preset') {
+    if (CAMERA.projection !== 'perspective') setCameraProjection('perspective', { silent: true });
+    CAMERA.preset = null;
+    CAMERA.transition = null;
+    CAMERA.goalTarget.copy(CAMERA.carWorld);
+    if (mode === 'chase') {
+      CAMERA.goalTheta = Math.PI - CAMERA.carYaw;
+      CAMERA.goalPhi = 1.24;
+      CAMERA.goalZoom = clamp(CAMERA.goalZoom, 4.4, 7.6);
+      if (immediate) {
+        CAMERA.theta = CAMERA.goalTheta;
+        CAMERA.phi = CAMERA.goalPhi;
+        CAMERA.target.copy(CAMERA.carWorld);
+      }
+    } else if (immediate) {
+      CAMERA.target.copy(CAMERA.carWorld);
+    }
+    applyCameraPose();
+  }
+  notifyCameraChange('mode');
+}
+
 function setCameraPreset(name, immediate = false) {
   const preset = CAMERA_PRESETS[name];
   if (!preset) return;
+  CAMERA.mode = 'preset';
+  state.cameraMode = 'preset';
+  if (typeof RIG_CONFIG !== 'undefined' && RIG_CONFIG.view) RIG_CONFIG.view.cameraMode = 'preset';
   if (S.initialized) applyCameraSafeArea();
   if (preset.projection && preset.projection !== CAMERA.projection) {
     setCameraProjection(preset.projection, { silent: true });
   }
-  const target = new THREE.Vector3(preset.target[0], preset.target[1], preset.target[2]);
+  const baseX = state.venue === 'provingGround' ? CAMERA.carWorld.x : 0;
+  const baseZ = state.venue === 'provingGround' ? CAMERA.carWorld.z : 0;
+  const target = new THREE.Vector3(baseX + preset.target[0], preset.target[1], baseZ + preset.target[2]);
   const to = { theta: preset.theta, phi: preset.phi, zoom: presetZoom(preset), target };
   CAMERA.preset = name;
   CAMERA.userMoved = false;
@@ -9543,15 +9999,27 @@ function updateCamera(dt) {
       CAMERA.goalTarget.copy(tr.to.target);
     }
   } else {
-    if (autoRotate && !REDUCED_MOTION && !CAMERA.dragging) {
+    if (CAMERA.mode === 'followOrbit' || CAMERA.mode === 'chase') {
+      CAMERA.goalTarget.copy(CAMERA.carWorld);
+      if (CAMERA.mode === 'chase' && !CAMERA.dragging) {
+        const desiredTheta = Math.PI - CAMERA.carYaw;
+        const deltaTheta = shortestAngle(CAMERA.goalTheta, desiredTheta);
+        CAMERA.goalTheta += deltaTheta * (1 - Math.exp(-Math.max(0, dt) * 6.5));
+      }
+    }
+    if (autoRotate && !REDUCED_MOTION && !CAMERA.dragging && CAMERA.mode !== 'chase') {
       CAMERA.goalTheta += Math.max(0, dt) * 0.115;
     }
-    const speed = CAMERA.userMoved || CAMERA.dragging ? 16 : 7;
+    const speed = CAMERA.mode !== 'preset' ? 14 : (CAMERA.userMoved || CAMERA.dragging ? 16 : 7);
     const k = 1 - Math.exp(-Math.max(0, dt) * speed);
     CAMERA.theta = lerp(CAMERA.theta, CAMERA.goalTheta, k);
     CAMERA.phi = lerp(CAMERA.phi, CAMERA.goalPhi, k);
     CAMERA.zoom = Math.exp(lerp(Math.log(CAMERA.zoom), Math.log(CAMERA.goalZoom), k));
-    CAMERA.target.lerp(CAMERA.goalTarget, k);
+    if (CAMERA.mode !== 'preset') {
+      CAMERA.target.lerp(CAMERA.goalTarget, 1 - Math.exp(-Math.max(0, dt) * 22));
+    } else {
+      CAMERA.target.lerp(CAMERA.goalTarget, k);
+    }
     if (Math.abs(shortestAngle(CAMERA.theta, CAMERA.goalTheta)) < 1e-5) CAMERA.theta = CAMERA.goalTheta;
     if (Math.abs(CAMERA.phi - CAMERA.goalPhi) < 1e-5) CAMERA.phi = CAMERA.goalPhi;
     if (Math.abs(Math.log(CAMERA.zoom / CAMERA.goalZoom)) < 1e-5) CAMERA.zoom = CAMERA.goalZoom;
@@ -9677,6 +10145,7 @@ function initScene() {
   S.carRoot.add(S.bodyPivot);
 
   buildRoadPad();
+  buildProvingGround();
   buildOverlay();
   initCameraControls();
 
@@ -9814,7 +10283,12 @@ function teardownScene() {
   S.loadOverlay = null;
   S.cgOverlay = null;
   S.loadArrows = [];
+  S.tireForceArrows = [];
   S.shakerPads = [];
+  S.rigPedestalGroup = null;
+  S.floorGroup = null;
+  S.provingGroundGroup = null;
+  S.pgTilePlane = null;
   S.labelAnchors = [];
   S.labels = {};
   S.keyLight = null;
@@ -12621,6 +13095,9 @@ function updateSuspension(model) {
       shaft.assembly.quaternion.setFromUnitVectors(_axisY, _dir);
       const innerLength = Math.max(0.04, length - 0.24);
       shaft.shaft.scale.set(0.018, innerLength, 0.018);
+      if (Array.isArray(model.wheelAngle) && Number.isFinite(model.wheelAngle[i])) {
+        shaft.shaft.rotation.y = -corner.zSign * model.wheelAngle[i];
+      }
       const bootOffset = Math.max(0.035, length / 2 - 0.085);
       shaft.bootA.position.y = -bootOffset;
       shaft.bootB.position.y = bootOffset;
@@ -12730,12 +13207,24 @@ function updateCar(model) {
       root.position.set(bodyPos.x + offset.x, model.dims.R, bodyPos.z + offset.z);
       root.quaternion.copy(_qYaw).multiply(corner.restQuat);
     }
+    if (corner.spinner && Array.isArray(model.wheelAngle) && Number.isFinite(model.wheelAngle[index])) {
+      // Forward rolling (+wheelAngle) advances the top of the tyre toward +X (-Z right-hand rotation).
+      corner.spinner.rotation.z = -model.wheelAngle[index];
+    }
     root.updateMatrix();
     root.updateMatrixWorld(true);
   }
 
+  if (MAT.tyreBand && typeof tireGetCompound === 'function') {
+    const comp = tireGetCompound(state.tireCompound || 'C3');
+    if (MAT.tyreBand.color.getHex() !== comp.hex) {
+      MAT.tyreBand.color.setHex(comp.hex);
+    }
+  }
+
   if (CAR.steeringWheel) {
-    CAR.steeringWheel.rotation.x = -state.steer * DEG * 2.1;
+    const appliedSteer = model.sim && Number.isFinite(model.sim.steerApplied) ? model.sim.steerApplied : state.steer;
+    CAR.steeringWheel.rotation.x = -appliedSteer * DEG * 2.1;
   }
 
   updateSuspension(model);
@@ -12854,10 +13343,12 @@ const PANEL_TABINDEX = new WeakMap();
 
 const SETUP_KEYS = [
   'mass', 'dryMass', 'fuelMass', 'inertiaScale',
+  'maxDriveTorque', 'maxBrakeTorque',
   'frontWeightPct', 'cgHeight', 'cgLateral',
   'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR',
   'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear',
   'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR',
+  'tireCompound', 'brakeBias',
   'slope', 'bank', 'friction'
 ];
 let SETUP_REVISION = 0;
@@ -12865,7 +13356,9 @@ let SETUP_SIGNATURE = '';
 
 function setupSignature(source = state) {
   return SETUP_KEYS.map((key) => {
-    const value = Number(source[key]);
+    const raw = source[key];
+    if (typeof raw === 'string') return raw;
+    const value = Number(raw);
     return Number.isFinite(value) ? value.toPrecision(10) : '0';
   }).join('|');
 }
@@ -12916,7 +13409,16 @@ function formatOutputValue(param, value) {
     case 'inertiaScale':
       return Number(value).toFixed(2) + '×';
     case 'frontWeightPct':
+    case 'brakeBias':
       return Number(value).toFixed(1) + '%';
+    case 'throttle':
+    case 'brake':
+      return formatInt(Number(value) * 100) + '%';
+    case 'speedKph':
+      return formatInt(value) + ' km/h';
+    case 'maxDriveTorque':
+    case 'maxBrakeTorque':
+      return formatInt(value) + ' N·m';
     case 'cgHeight':
     case 'wheelbase':
     case 'trackFront':
@@ -12995,6 +13497,135 @@ function syncControlsFromState() {
   updateRoadChips();
   updateChassisPresetChips();
   updatePlaybackButtons();
+  updateCompoundChips();
+  updateVenueAndRegimeChips();
+  updateCameraModeChips();
+}
+
+function updateCompoundChips() {
+  const active = state.tireCompound || 'C3';
+  $$('[data-compound]').forEach((button) => {
+    const matches = button.dataset.compound === active;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+}
+
+function updateVenueAndRegimeChips() {
+  const venue = state.venue || 'rig';
+  const regime = state.regime || 'static';
+  $$('[data-venue]').forEach((button) => {
+    const matches = button.dataset.venue === venue;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+  $$('[data-regime]').forEach((button) => {
+    const matches = button.dataset.regime === regime;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+}
+
+function updateCameraModeChips() {
+  const mode = (typeof CAMERA !== 'undefined' && CAMERA.mode) ? CAMERA.mode : (state.cameraMode || 'preset');
+  $$('[data-camera-mode]').forEach((button) => {
+    const matches = button.dataset.cameraMode === mode;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+}
+
+function applyCompoundUI(compound) {
+  applyRigPatch('setup', { tireCompound: compound });
+  syncControlsFromState();
+  persistRigLayers(['setup']);
+  refreshAll({ rebuild: false, reason: 'params' });
+  const comp = typeof tireGetCompound === 'function' ? tireGetCompound(compound) : { label: compound };
+  showToast('已切换轮胎配方：' + comp.label);
+}
+
+function applyVenueUI(venue) {
+  const patch = { venue };
+  if (venue === 'rig') {
+    patch.regime = 'static';
+    patch.speedKph = 0;
+  } else {
+    patch.slope = 0;
+    patch.bank = 0;
+  }
+  applyRigPatch('condition', patch);
+  syncControlsFromState();
+  persistRigLayers(['condition']);
+  if (venue === 'provingGround' && typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
+    setCameraMode('followOrbit', { immediate: true });
+  } else if (venue === 'rig' && typeof setCameraPreset === 'function') {
+    setCameraPreset('threeQuarter', true);
+  }
+  simulationReset({ settle: 0, toast: venue === 'provingGround' ? '已切换至开阔试验场（无界沥青 + 跟随相机）' : '已切回七柱倾斜试验台' });
+}
+
+function applyRegimeUI(regime) {
+  const patch = { regime };
+  if (regime === 'cruise') {
+    patch.venue = 'provingGround';
+    if (!state.speedKph || state.speedKph < 20) patch.speedKph = 140;
+  } else {
+    patch.speedKph = 0;
+  }
+  applyRigPatch('condition', patch);
+  syncControlsFromState();
+  persistRigLayers(['condition']);
+  if (regime === 'cruise' && typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
+    setCameraMode('followOrbit', { immediate: true });
+  }
+  simulationReset({ settle: 0, toast: regime === 'cruise' ? `已配平直线巡航起点：${Math.round(state.speedKph)} km/h` : '已切回静止起点' });
+}
+
+function simulationManeuver(kind, params = {}) {
+  const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
+  if (!preset || preset.category !== 'maneuver') return null;
+  const speedKph = Number.isFinite(params.speedKph) ? params.speedKph : (preset.defaultSpeedKph || 0);
+  const regime = params.regime || preset.defaultRegime || (speedKph > 0 ? 'cruise' : 'static');
+  const speedHold = typeof params.speedHold === 'boolean' ? params.speedHold : Boolean(preset.defaultSpeedHold);
+  applyRigPatch('condition', {
+    venue: 'provingGround',
+    regime,
+    speedKph,
+    speedHold,
+    slope: 0,
+    bank: 0
+  });
+  applyRigPatch('input', { steerDeg: 0, throttle: 0, brake: 0 });
+  syncControlsFromState();
+  persistRigLayers(['condition']);
+  if (typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
+    setCameraMode('followOrbit', { immediate: true });
+  }
+  if (!SIM) SIM = simCreate(state);
+  simReset(SIM, state, { settle: 0 });
+  SIM.running = true;
+  if (typeof stampReference === 'function') stampReference(SIM, state);
+  const exc = simStartExcitation(SIM, kind, params);
+  if (exc) {
+    RIG_CONFIG.input.excitation = { kind: exc.kind, label: exc.label, startTime: exc.startTime, duration: exc.duration };
+    if (typeof oscBeginRun === 'function') {
+      oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
+    }
+    if ((kind === 'heavyBrake' || kind === 'launch') && typeof oscSetChannel === 'function') {
+      oscSetChannel('wheelSpeed');
+      $$('[data-osc-channel]').forEach((b) => {
+        const active = b.dataset.oscChannel === 'wheelSpeed';
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+    }
+  }
+  const model = simBuildModel(SIM, state);
+  updateSceneFromModel(model);
+  refreshTelemetry(model);
+  syncSimControls(model);
+  showToast(`已启动机动：${preset.label}${speedKph > 0 ? '（初速 ' + Math.round(speedKph) + ' km/h）' : ''}`);
+  return exc;
 }
 
 function updateChassisPresetChips() {
@@ -13032,6 +13663,17 @@ function applyPlaybackRate(rate) {
 }
 
 function simulationExcitation(kind) {
+  const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
+  if (preset && preset.category === 'maneuver') {
+    return simulationManeuver(kind);
+  }
+  if (state.venue !== 'rig') {
+    applyRigPatch('condition', { venue: 'rig', regime: 'static', speedKph: 0 });
+    syncControlsFromState();
+    persistRigLayers(['condition']);
+    if (typeof setCameraPreset === 'function') setCameraPreset('threeQuarter', true);
+    if (SIM) simReset(SIM, state, { settle: 0 });
+  }
   if (!SIM) SIM = simCreate(state);
   const exc = simStartExcitation(SIM, kind);
   if (!exc) return;
@@ -13970,7 +14612,8 @@ function refreshHealthBar(model) {
   const passed = tests.filter((t) => t.ok).length;
   const dropped = sim && Number.isFinite(sim.droppedTime) ? sim.droppedTime : 0;
   const hasError = solverState === 'failed' || (sim && (!sim.finite || sim.recovered));
-  const hasWarn = hasError || solverState === 'degraded' || model.liftedCount > 0 || model.bottomed || (sim && sim.sliding) || (tests.length > 0 && passed < tests.length);
+  const isSlopeSlip = Boolean(sim && sim.sliding && sim.branch !== 'tire');
+  const hasWarn = hasError || solverState === 'degraded' || model.liftedCount > 0 || model.bottomed || isSlopeSlip || (tests.length > 0 && passed < tests.length);
 
   bar.classList.toggle('is-error', hasError);
   bar.classList.toggle('is-warn', !hasError && hasWarn);
@@ -13992,11 +14635,36 @@ function refreshHealthBar(model) {
   }
 }
 
+function refreshFrictionCard(model) {
+  if (!model) return;
+  setText('dynSpeedKph', (Number.isFinite(model.speedKph) ? model.speedKph : 0).toFixed(1));
+  if (model.accelG) {
+    setText('dynAccelLong', formatSigned(model.accelG.long, 2));
+    setText('dynAccelLat', formatSigned(model.accelG.lat, 2));
+  }
+  if (model.balance) {
+    const b = model.balance;
+    // Left = understeer (+understeerDeg), Right = oversteer (-understeerDeg).
+    const posPct = clamp(50 - (b.understeerDeg || 0) * 6.5, 6, 94);
+    const marker = document.getElementById('balanceMarker');
+    if (marker) {
+      marker.style.left = posPct.toFixed(1) + '%';
+      marker.classList.toggle('is-understeer', b.turningActive && b.understeerDeg > 0.6);
+      marker.classList.toggle('is-oversteer', b.turningActive && b.understeerDeg < -0.6);
+    }
+    setText('balanceTag', b.turningActive ? `${b.understeerDeg > 0.6 ? '推头' : b.understeerDeg < -0.6 ? '甩尾' : '中性'} ${formatSigned(b.understeerDeg, 1)}°` : '直行');
+  }
+  if (typeof drawFrictionCirclesCanvas === 'function') {
+    drawFrictionCirclesCanvas(model);
+  }
+}
+
 function refreshTelemetry(model) {
   UI.lastModel = model;
   if (!model) return;
   ensureStaticSelfTests();
   refreshGarageCard(model);
+  refreshFrictionCard(model);
   const sim = model.sim || null;
   const loads = model.loads.slice();
   const sumLoads = loads.reduce((acc, value) => acc + value, 0);
@@ -14280,6 +14948,12 @@ function bindControls() {
       } else if (param === 'mass') {
         applyRigPatch('setup', { mass: value });
         syncParamOutput('fuelMass');
+      } else if (param === 'speedKph') {
+        applyRigPatch('condition', { speedKph: value, regime: value > 0 ? 'cruise' : 'static', venue: value > 0 ? 'provingGround' : state.venue });
+        updateVenueAndRegimeChips();
+      } else if (param === 'throttle' || param === 'brake') {
+        applyRigPatch('input', { [param]: value });
+        if (SIM && typeof simSetDriverInput === 'function') simSetDriverInput(SIM, { [param]: value });
       } else {
         state[param] = value;
         if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
@@ -14291,7 +14965,11 @@ function bindControls() {
       updateRoadChips();
       updateChassisPresetChips();
       persistLayerForParam(param);
-      refreshAll({ rebuild });
+      if (param === 'speedKph') {
+        simulationReset({ settle: 0, toast: '' });
+      } else {
+        refreshAll({ rebuild });
+      }
     });
     if (param === 'steer') {
       const springBack = () => {
@@ -14316,6 +14994,35 @@ function bindControls() {
 
   $$('[data-excitation]').forEach((button) => {
     listenUI(button, 'click', () => simulationExcitation(button.dataset.excitation));
+  });
+
+  $$('[data-maneuver]').forEach((button) => {
+    listenUI(button, 'click', () => simulationManeuver(button.dataset.maneuver));
+  });
+
+  $$('[data-compound]').forEach((button) => {
+    listenUI(button, 'click', () => applyCompoundUI(button.dataset.compound));
+  });
+
+  $$('[data-venue]').forEach((button) => {
+    listenUI(button, 'click', () => applyVenueUI(button.dataset.venue));
+  });
+
+  $$('[data-regime]').forEach((button) => {
+    listenUI(button, 'click', () => applyRegimeUI(button.dataset.regime));
+  });
+
+  $$('[data-camera-mode]').forEach((button) => {
+    listenUI(button, 'click', () => {
+      const mode = button.dataset.cameraMode;
+      if (mode === 'preset') {
+        setCameraPreset('threeQuarter');
+      } else if (typeof setCameraMode === 'function') {
+        setCameraMode(mode);
+      }
+      updateCameraModeChips();
+      persistRigLayers(['view']);
+    });
   });
 
   const btnHealthToggle = document.getElementById('btnHealthToggle');
@@ -14556,10 +15263,11 @@ function initUI() {
   CAMERA.onChange = (reason) => {
     if (reason === 'preset') {
       syncCameraButtonActive(CAMERA.preset || '');
-    } else if (reason === 'manual' || reason === 'orbit') {
+    } else if (reason === 'manual' || reason === 'orbit' || reason === 'mode') {
       syncCameraButtonActive('');
     }
     syncCameraModeButtons();
+    updateCameraModeChips();
     if (reason === 'preset' || reason === 'manual') setAutoRotate(false);
   };
   syncCameraButtonActive(CAMERA.preset || '');
@@ -14668,6 +15376,19 @@ const OSC_CHANNEL_DEFS = {
       { key: 'trFL', label: 'δ-FL', color: '#45d9c8', get: (s) => s.travelMm[0] },
       { key: 'gapFL', label: '余量', color: '#5ee2a0', get: (s) => s.remGapMm[0] }
     ]
+  },
+  wheelSpeed: {
+    id: 'wheelSpeed',
+    label: '车速轮速',
+    zeroLine: 0,
+    unit: 'km/h',
+    series: [
+      { key: 'vCar', label: '车速', color: '#e9edf2', get: (s) => (Number.isFinite(s.speedKph) ? s.speedKph : 0) },
+      { key: 'wFL', label: 'FL', color: '#45d9c8', get: (s) => (s.wheelKph ? s.wheelKph[0] : 0) },
+      { key: 'wFR', label: 'FR', color: '#6eb2ff', get: (s) => (s.wheelKph ? s.wheelKph[1] : 0) },
+      { key: 'wRL', label: 'RL', color: '#ff865d', get: (s) => (s.wheelKph ? s.wheelKph[2] : 0) },
+      { key: 'wRR', label: 'RR', color: '#ddb573', get: (s) => (s.wheelKph ? s.wheelKph[3] : 0) }
+    ]
   }
 };
 
@@ -14686,7 +15407,7 @@ const OSC = {
 };
 
 function oscSetupTag() {
-  return `k ${Math.round(state.wheelRateF)}/${Math.round(state.wheelRateR)} · ζ ${Number(state.dampingF).toFixed(2)} · ARB ${Math.round(state.arbFront)}/${Math.round(state.arbRear)} · RH ${Math.round(state.rideHeightF)}/${Math.round(state.rideHeightR)}`;
+  return `${state.tireCompound || 'C3'} · BB ${Math.round(state.brakeBias || 56)}% · k ${Math.round(state.wheelRateF)}/${Math.round(state.wheelRateR)} · ARB ${Math.round(state.arbFront)}/${Math.round(state.arbRear)}`;
 }
 
 function oscResetBuffer() {
@@ -14752,6 +15473,17 @@ function oscComputeSummary(samples, runMeta) {
   let peakPitchDeg = 0;
   let peakRollDeg = 0;
   let maxBumpN = 0;
+  let peakDecelG = 0;
+  let peakAccelG = 0;
+  let peakLatG = 0;
+  let peakSpeedKph = 0;
+  let firstLockup = null;
+  let brakeStartIdx = -1;
+  let brakeDistM = 0;
+  let maxYawRateDeg = 0;
+  let steerStartT = null;
+  let understeerSum = 0;
+  let understeerCount = 0;
 
   for (let i = 0; i < n; i += 1) {
     const s = samples[i];
@@ -14767,8 +15499,55 @@ function oscComputeSummary(samples, runMeta) {
     peakHeaveMm = Math.max(peakHeaveMm, Math.abs(s.heaveMm - heave0));
     peakPitchDeg = Math.max(peakPitchDeg, Math.abs(s.pitchDeg - pitch0));
     peakRollDeg = Math.max(peakRollDeg, Math.abs(s.rollDeg - roll0));
+
+    const spd = Number.isFinite(s.speedKph) ? s.speedKph : 0;
+    const axG = Number.isFinite(s.accelLongG) ? s.accelLongG : 0;
+    const ayG = Number.isFinite(s.accelLatG) ? s.accelLatG : 0;
+    const yr = Number.isFinite(s.yawRateDeg) ? Math.abs(s.yawRateDeg) : 0;
+    const tRel = Number.isFinite(s.tRel) ? s.tRel : i * OSC_DT;
+    if (spd > peakSpeedKph) peakSpeedKph = spd;
+    if (-axG > peakDecelG) peakDecelG = -axG;
+    if (axG > peakAccelG) peakAccelG = axG;
+    if (Math.abs(ayG) > peakLatG) peakLatG = Math.abs(ayG);
+    if (yr > maxYawRateDeg) maxYawRateDeg = yr;
+    if (!firstLockup && s.lockWheel) {
+      firstLockup = { wheel: s.lockWheel, speedKph: spd, tRel };
+    }
+    if (brakeStartIdx < 0 && axG < -0.25 && spd > 5) brakeStartIdx = i;
+    if (brakeStartIdx >= 0 && i > brakeStartIdx && spd > 0.5) {
+      const prev = samples[i - 1];
+      if (Number.isFinite(s.posX) && Number.isFinite(prev.posX)) {
+        brakeDistM += Math.hypot(s.posX - prev.posX, s.posZ - prev.posZ);
+      } else {
+        brakeDistM += (spd / 3.6) * OSC_DT;
+      }
+    }
+    if (steerStartT == null && Number.isFinite(s.steerDeg) && Math.abs(s.steerDeg) > 0.5) {
+      steerStartT = tRel;
+    }
+    if (Math.abs(ayG) > 0.35 && Number.isFinite(s.understeerDeg)) {
+      understeerSum += s.understeerDeg;
+      understeerCount += 1;
+    }
   }
   for (let c = 0; c < 4; c += 1) meanLoads[c] /= n;
+
+  // Yaw response delay (ms): time from steer onset to 50% of peak yaw rate.
+  let yawDelayMs = 0;
+  if (steerStartT != null && maxYawRateDeg > 5) {
+    const targetYr = maxYawRateDeg * 0.5;
+    for (let i = 0; i < n; i += 1) {
+      const s = samples[i];
+      const tRel = Number.isFinite(s.tRel) ? s.tRel : i * OSC_DT;
+      if (tRel >= steerStartT && Math.abs(s.yawRateDeg || 0) >= targetYr) {
+        yawDelayMs = Math.max(0, (tRel - steerStartT) * 1000);
+        break;
+      }
+    }
+  }
+  const steadyUndersteerDeg = understeerCount > 0 ? understeerSum / understeerCount : 0;
+  const presetMeta = runMeta && typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[runMeta.kind] : null;
+  const isManeuver = Boolean(presetMeta && presetMeta.category === 'maneuver');
 
   let varSum = 0;
   for (let i = 0; i < n; i += 1) {
@@ -14802,6 +15581,7 @@ function oscComputeSummary(samples, runMeta) {
     samples: n,
     kind: runMeta ? runMeta.kind : 'live',
     label: runMeta ? runMeta.label : '实时窗口',
+    isManeuver,
     setupTag: runMeta ? runMeta.setupTag : oscSetupTag(),
     cplvN,
     minGapMm: Number.isFinite(minGapMm) ? minGapMm : 50,
@@ -14812,7 +15592,15 @@ function oscComputeSummary(samples, runMeta) {
     peakPitchDeg,
     peakRollDeg,
     maxBumpN,
-    settleS
+    settleS,
+    brakeDistM,
+    peakDecelG,
+    peakAccelG,
+    peakLatG,
+    peakSpeedKph,
+    firstLockup,
+    yawDelayMs,
+    steadyUndersteerDeg
   };
 }
 
@@ -14840,6 +15628,16 @@ function oscPinBaselineA() {
     damperF: s.damperF.slice(),
     arbF: s.arbF.slice(),
     bumpF: s.bumpF.slice(),
+    speedKph: Number.isFinite(s.speedKph) ? s.speedKph : 0,
+    wheelKph: s.wheelKph ? s.wheelKph.slice() : [0, 0, 0, 0],
+    accelLongG: Number.isFinite(s.accelLongG) ? s.accelLongG : 0,
+    accelLatG: Number.isFinite(s.accelLatG) ? s.accelLatG : 0,
+    yawRateDeg: Number.isFinite(s.yawRateDeg) ? s.yawRateDeg : 0,
+    understeerDeg: Number.isFinite(s.understeerDeg) ? s.understeerDeg : 0,
+    lockWheel: s.lockWheel || null,
+    steerDeg: Number.isFinite(s.steerDeg) ? s.steerDeg : 0,
+    posX: Number.isFinite(s.posX) ? s.posX : 0,
+    posZ: Number.isFinite(s.posZ) ? s.posZ : 0,
     lifted: s.lifted,
     bottomed: s.bottomed
   }));
@@ -15145,6 +15943,55 @@ function oscRenderSummaryDOM() {
     }
   };
 
+  const setLabel = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  const showManeuverMetrics = Boolean(summary && summary.isManeuver);
+  if (showManeuverMetrics) {
+    const isBrake = summary.kind === 'heavyBrake' || summary.kind === 'trailBrake';
+    const isSteer = summary.kind === 'stepSteer' || summary.kind === 'chicaneFlick' || summary.kind === 'exitPower';
+    if (isBrake) {
+      setLabel('sumLabel0', '制动距离');
+      setMetric('sumCplv', 'sumCplvDelta', summary.brakeDistM, baseA ? baseA.brakeDistM : NaN, (v) => v.toFixed(1) + ' m', true);
+      setLabel('sumLabel1', '峰值减速度');
+      setMetric('sumMinGap', 'sumMinGapDelta', summary.peakDecelG, baseA ? baseA.peakDecelG : NaN, (v) => v.toFixed(2) + ' G', false);
+      setLabel('sumLabel2', '首次抱死');
+      const elLock = document.getElementById('sumBottomMs');
+      const elLockD = document.getElementById('sumBottomMsDelta');
+      if (elLock) elLock.textContent = summary.firstLockup ? `${summary.firstLockup.wheel} @ ${Math.round(summary.firstLockup.speedKph)} km/h` : '无抱死';
+      if (elLockD) {
+        elLockD.textContent = baseA && baseA.firstLockup ? `A: ${baseA.firstLockup.wheel} @ ${Math.round(baseA.firstLockup.speedKph)}` : '';
+        elLockD.className = 'osc-delta';
+      }
+      setLabel('sumLabel3', '最小行程余量');
+      setMetric('sumLiftMs', 'sumLiftMsDelta', summary.minGapMm, baseA ? baseA.minGapMm : NaN, (v) => v.toFixed(1) + ' mm', false);
+    } else if (isSteer) {
+      setLabel('sumLabel0', '峰值侧向 G');
+      setMetric('sumCplv', 'sumCplvDelta', summary.peakLatG, baseA ? baseA.peakLatG : NaN, (v) => v.toFixed(2) + ' G', false);
+      setLabel('sumLabel1', '横摆响应延迟');
+      setMetric('sumMinGap', 'sumMinGapDelta', summary.yawDelayMs, baseA ? baseA.yawDelayMs : NaN, (v) => Math.round(v) + ' ms', true);
+      setLabel('sumLabel2', '不足转向 Δα');
+      setMetric('sumBottomMs', 'sumBottomMsDelta', summary.steadyUndersteerDeg, baseA ? baseA.steadyUndersteerDeg : NaN, (v) => (v >= 0 ? '+' : '') + v.toFixed(2) + '°', false);
+      setLabel('sumLabel3', '首次抱死/悬空');
+      setMetric('sumLiftMs', 'sumLiftMsDelta', summary.liftMs, baseA ? baseA.liftMs : NaN, (v) => Math.round(v) + ' ms', true);
+    } else {
+      setLabel('sumLabel0', '峰值车速');
+      setMetric('sumCplv', 'sumCplvDelta', summary.peakSpeedKph, baseA ? baseA.peakSpeedKph : NaN, (v) => v.toFixed(1) + ' km/h', false);
+      setLabel('sumLabel1', '峰值加速度');
+      setMetric('sumMinGap', 'sumMinGapDelta', summary.peakAccelG, baseA ? baseA.peakAccelG : NaN, (v) => v.toFixed(2) + ' G', false);
+      setLabel('sumLabel2', '最小行程余量');
+      setMetric('sumBottomMs', 'sumBottomMsDelta', summary.minGapMm, baseA ? baseA.minGapMm : NaN, (v) => v.toFixed(1) + ' mm', false);
+      setLabel('sumLabel3', '触底时长');
+      setMetric('sumLiftMs', 'sumLiftMsDelta', summary.bottomMs, baseA ? baseA.bottomMs : NaN, (v) => Math.round(v) + ' ms', true);
+    }
+    return;
+  }
+
+  setLabel('sumLabel0', 'CPLV 轮载波动');
+  setLabel('sumLabel1', '最小行程余量');
+  setLabel('sumLabel2', '触底时长');
+  setLabel('sumLabel3', '悬空卸载');
   const units = state.units === 'kg' ? 'kg' : 'N';
   const cplvScale = units === 'kg' ? 1 / GRAVITY : 1;
   setMetric('sumCplv', 'sumCplvDelta',
@@ -15163,6 +16010,144 @@ function oscRenderSummaryDOM() {
     summary ? summary.liftMs : NaN,
     baseA ? baseA.liftMs : NaN,
     (v) => Math.round(v) + ' ms', true);
+}
+
+/**
+ * Draw 2x2 Breathing Friction Circles (FL, FR, RL, RR).
+ * Outer circle radius breathes dynamically with live peak grip F_max(N_i);
+ * inner arrow shows tangential tire force (Fy horizontal, +Fx upward).
+ */
+function drawFrictionCirclesCanvas(model) {
+  const canvas = document.getElementById('frictionCanvas');
+  if (!canvas || !model || !Array.isArray(model.tires) || model.tires.length < 4) return;
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(180, Math.round(rect.width || 316));
+  const cssH = Math.max(120, Math.round(rect.height || 152));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  ctx.fillStyle = '#070c12';
+  ctx.fillRect(0, 0, cssW, cssH);
+
+  // Divider lines for 2x2 layout.
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cssW * 0.5, 4); ctx.lineTo(cssW * 0.5, cssH - 4);
+  ctx.moveTo(4, cssH * 0.5); ctx.lineTo(cssW - 4, cssH * 0.5);
+  ctx.stroke();
+
+  const cellW = cssW * 0.5;
+  const cellH = cssH * 0.5;
+  const maxR = Math.min(cellW * 0.28, cellH * 0.38);
+  const fRef = Math.max(3800, (model.totalWeight || 7825) * 0.58);
+  const statusColor = (st) => {
+    if (st === 'LOCK') return '#ff5a52';
+    if (st === 'SPIN') return '#ff865d';
+    if (st === 'SLIDE') return '#ffbe5c';
+    if (st === 'LIFT') return '#667589';
+    return '#45d9c8';
+  };
+  const statusZh = (st) => {
+    if (st === 'LOCK') return 'LOCK 抱死';
+    if (st === 'SPIN') return 'SPIN 空转';
+    if (st === 'SLIDE') return 'SLIDE 极限';
+    if (st === 'LIFT') return 'LIFT 腾空';
+    return 'GRIP';
+  };
+
+  for (let i = 0; i < 4; i += 1) {
+    const t = model.tires[i];
+    const col = i % 2;
+    const row = i < 2 ? 0 : 1;
+    const x0 = col * cellW;
+    const y0 = row * cellH;
+    const cx = x0 + cellW * 0.30;
+    const cy = y0 + cellH * 0.53;
+    const colTone = statusColor(t.status);
+
+    // Outer dashed reference capacity ring.
+    ctx.save();
+    ctx.strokeStyle = 'rgba(130,144,163,0.22)';
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, maxR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Breathing grip circle proportional to live F_max(N_i).
+    const breatheR = t.fMax > 1 ? clamp(t.fMax / fRef, 0.16, 1.0) * maxR : maxR * 0.12;
+    ctx.fillStyle = t.status === 'LOCK' || t.status === 'SPIN'
+      ? 'rgba(255, 90, 82, 0.14)'
+      : t.status === 'SLIDE'
+        ? 'rgba(255, 190, 92, 0.12)'
+        : 'rgba(69, 217, 200, 0.07)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, breatheR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = colTone;
+    ctx.lineWidth = t.usage >= 0.85 ? 1.8 : 1.25;
+    ctx.stroke();
+
+    // Crosshairs
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(cx - breatheR, cy); ctx.lineTo(cx + breatheR, cy);
+    ctx.moveTo(cx, cy - breatheR); ctx.lineTo(cx, cy + breatheR);
+    ctx.stroke();
+
+    // Live tangential force vector (Fy right, +Fx up).
+    const vx = (t.fy / fRef) * maxR;
+    const vy = -(t.fx / fRef) * maxR;
+    const vLen = Math.hypot(vx, vy);
+    if (vLen > 1.2) {
+      const lim = Math.min(vLen, breatheR);
+      const ex = cx + (vx / vLen) * lim;
+      const ey = cy + (vy / vLen) * lim;
+      ctx.strokeStyle = colTone;
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.fillStyle = colTone;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = 'rgba(200,210,222,0.45)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Right-side telemetry text per corner.
+    const tx = x0 + cellW * 0.56;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.font = '700 10px ui-monospace, monospace';
+    ctx.fillStyle = '#e6edf5';
+    ctx.fillText(t.key, tx, y0 + 8);
+
+    ctx.font = '600 8.5px ui-monospace, monospace';
+    ctx.fillStyle = colTone;
+    ctx.fillText(statusZh(t.status), tx, y0 + 21);
+
+    ctx.font = '500 8.5px ui-monospace, monospace';
+    ctx.fillStyle = '#b6c2d0';
+    ctx.fillText(`${Math.round(clamp(t.usage, 0, 1) * 100)}% · ${Math.round(t.fMax)}N`, tx, y0 + 35);
+
+    ctx.fillStyle = '#8b99ab';
+    ctx.fillText(`${(t.wheelSpeedKph || 0).toFixed(0)} km/h`, tx, y0 + 49);
+  }
+  ctx.restore();
 }
 
 /** Draw +/-30 mm wheel-travel kinematics curve (motion ratio i(delta) & camber) */
@@ -15313,6 +16298,7 @@ if (typeof FS !== 'undefined' && FS && FS.osc) {
     oscGetState,
     oscDraw,
     oscRenderSummaryDOM,
+    drawFrictionCirclesCanvas,
     drawKinematicsCanvas,
     bindOscilloscopeUI
   });
@@ -15326,9 +16312,12 @@ if (typeof FS !== 'undefined' && FS && FS.osc) {
 const REBUILD_KEYS = new Set(['wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR']);
 const PHYSICS_KEYS = [
   'mass', 'dryMass', 'fuelMass', 'inertiaScale',
+  'maxDriveTorque', 'maxBrakeTorque',
   'frontWeightPct', 'cgHeight', 'cgLateral',
   'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear',
   'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR',
+  'tireCompound', 'brakeBias',
+  'venue', 'regime', 'speedKph', 'speedHold',
   'slope', 'bank', 'friction'
 ];
 const PENDING = {
@@ -15343,7 +16332,9 @@ const PENDING = {
 
 function physicsSignature(source = state) {
   return PHYSICS_KEYS.map((key) => {
-    const value = Number(source[key]);
+    const raw = source[key];
+    if (typeof raw === 'string' || typeof raw === 'boolean') return String(raw);
+    const value = Number(raw);
     return Number.isFinite(value) ? value.toPrecision(10) : '0';
   }).join('|');
 }
@@ -15766,6 +16757,12 @@ function commitRigLayerPatch(layer, patch, options = {}) {
     console.warn('[FS-01] geometry dimensions changed; rebuild:false is ignored');
   }
   if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
+  if (Object.prototype.hasOwnProperty.call(patch, 'cameraMode') && typeof setCameraMode === 'function') {
+    setCameraMode(state.cameraMode);
+  }
+  if (SIM && typeof simSetDriverInput === 'function' && (Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake'))) {
+    simSetDriverInput(SIM, { throttle: state.throttle, brake: state.brake });
+  }
   syncControlsFromState();
   if (layer !== 'input') {
     const layers = layer === 'view'
@@ -15807,6 +16804,14 @@ function bindGlobalAPI() {
         version: APP_VERSION,
         state: cloneState(state),
         rigConfig: cloneRigConfig(RIG_CONFIG),
+        venue: model.venue || state.venue || 'rig',
+        speedKph: Number.isFinite(model.speedKph) ? model.speedKph : 0,
+        wheelOmega: model.wheelOmega ? model.wheelOmega.slice() : [0, 0, 0, 0],
+        wheelAngle: model.wheelAngle ? model.wheelAngle.slice() : [0, 0, 0, 0],
+        wheelSpeedKph: model.wheelSpeedKph ? model.wheelSpeedKph.slice() : [0, 0, 0, 0],
+        accelG: model.accelG ? Object.assign({}, model.accelG) : { long: 0, lat: 0 },
+        tires: model.tires ? model.tires.map((t) => Object.assign({}, t)) : null,
+        balance: model.balance ? Object.assign({}, model.balance) : null,
         staticFeatures: model.staticFeatures ? Object.assign({}, model.staticFeatures) : null,
         loads: model.loads.slice(),
         rawLoads: model.rawLoads.slice(),
@@ -15884,6 +16889,7 @@ function bindGlobalAPI() {
           radius: cameraDistance(),
           projection: CAMERA.projection,
           preset: CAMERA.preset,
+          mode: CAMERA.mode || 'preset',
           target: CAMERA.target.toArray(),
           transition: Boolean(CAMERA.transition)
         },
@@ -15938,6 +16944,12 @@ function bindGlobalAPI() {
       }
       syncRigFromFlat(merged);
       if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
+      if (Object.prototype.hasOwnProperty.call(patch, 'cameraMode') && typeof setCameraMode === 'function') {
+        setCameraMode(state.cameraMode);
+      }
+      if (SIM && typeof simSetDriverInput === 'function' && (Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake'))) {
+        simSetDriverInput(SIM, { throttle: state.throttle, brake: state.brake });
+      }
       syncControlsFromState();
       const keys = Object.keys(patch);
       const nonInput = keys.some((key) => !INPUT_KEYS.has(key));
@@ -15998,6 +17010,11 @@ function bindGlobalAPI() {
       return window.FSApp.getSnapshot();
     },
     runExcitation: (kind, params = {}) => {
+      const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
+      if (preset && preset.category === 'maneuver' && typeof simulationManeuver === 'function') {
+        simulationManeuver(kind, params);
+        return window.FSApp.getSnapshot();
+      }
       if (!SIM) SIM = simCreate(state);
       const exc = simStartExcitation(SIM, kind, params);
       if (exc) {
@@ -16005,6 +17022,10 @@ function bindGlobalAPI() {
         if (typeof oscBeginRun === 'function') oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
       }
       if (UI.syncSimControls) UI.syncSimControls();
+      return window.FSApp.getSnapshot();
+    },
+    runManeuver: (kind, params = {}) => {
+      if (typeof simulationManeuver === 'function') simulationManeuver(kind, params);
       return window.FSApp.getSnapshot();
     },
     stopExcitation: () => {
@@ -16049,6 +17070,7 @@ function bindGlobalAPI() {
         : [],
       rockerAngles: (CAR.corners || []).map((corner) => corner.angle),
       wheelPos: (CAR.corners || []).map((corner) => (corner.wheelRoot ? corner.wheelRoot.position.toArray() : null)),
+      wheelSpinZ: (CAR.corners || []).map((corner) => (corner.spinner ? corner.spinner.rotation.z : 0)),
       rackShiftMm: CAR.diag.rackTravelMm,
       stretch: {
         susp: CAR.diag.maxSuspLinkStretchMm,
@@ -16076,6 +17098,11 @@ function bindGlobalAPI() {
     }),
     exportScreenshot,
     setCameraPreset,
+    setCameraMode: (mode, options) => {
+      if (typeof setCameraMode === 'function') setCameraMode(mode, options);
+      if (typeof updateCameraModeChips === 'function') updateCameraModeChips();
+      return window.FSApp.getSnapshot();
+    },
     setCameraProjection
   };
 }

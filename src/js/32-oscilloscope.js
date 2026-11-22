@@ -54,6 +54,19 @@ const OSC_CHANNEL_DEFS = {
       { key: 'trFL', label: 'δ-FL', color: '#45d9c8', get: (s) => s.travelMm[0] },
       { key: 'gapFL', label: '余量', color: '#5ee2a0', get: (s) => s.remGapMm[0] }
     ]
+  },
+  wheelSpeed: {
+    id: 'wheelSpeed',
+    label: '车速轮速',
+    zeroLine: 0,
+    unit: 'km/h',
+    series: [
+      { key: 'vCar', label: '车速', color: '#e9edf2', get: (s) => (Number.isFinite(s.speedKph) ? s.speedKph : 0) },
+      { key: 'wFL', label: 'FL', color: '#45d9c8', get: (s) => (s.wheelKph ? s.wheelKph[0] : 0) },
+      { key: 'wFR', label: 'FR', color: '#6eb2ff', get: (s) => (s.wheelKph ? s.wheelKph[1] : 0) },
+      { key: 'wRL', label: 'RL', color: '#ff865d', get: (s) => (s.wheelKph ? s.wheelKph[2] : 0) },
+      { key: 'wRR', label: 'RR', color: '#ddb573', get: (s) => (s.wheelKph ? s.wheelKph[3] : 0) }
+    ]
   }
 };
 
@@ -72,7 +85,7 @@ const OSC = {
 };
 
 function oscSetupTag() {
-  return `k ${Math.round(state.wheelRateF)}/${Math.round(state.wheelRateR)} · ζ ${Number(state.dampingF).toFixed(2)} · ARB ${Math.round(state.arbFront)}/${Math.round(state.arbRear)} · RH ${Math.round(state.rideHeightF)}/${Math.round(state.rideHeightR)}`;
+  return `${state.tireCompound || 'C3'} · BB ${Math.round(state.brakeBias || 56)}% · k ${Math.round(state.wheelRateF)}/${Math.round(state.wheelRateR)} · ARB ${Math.round(state.arbFront)}/${Math.round(state.arbRear)}`;
 }
 
 function oscResetBuffer() {
@@ -138,6 +151,17 @@ function oscComputeSummary(samples, runMeta) {
   let peakPitchDeg = 0;
   let peakRollDeg = 0;
   let maxBumpN = 0;
+  let peakDecelG = 0;
+  let peakAccelG = 0;
+  let peakLatG = 0;
+  let peakSpeedKph = 0;
+  let firstLockup = null;
+  let brakeStartIdx = -1;
+  let brakeDistM = 0;
+  let maxYawRateDeg = 0;
+  let steerStartT = null;
+  let understeerSum = 0;
+  let understeerCount = 0;
 
   for (let i = 0; i < n; i += 1) {
     const s = samples[i];
@@ -153,8 +177,55 @@ function oscComputeSummary(samples, runMeta) {
     peakHeaveMm = Math.max(peakHeaveMm, Math.abs(s.heaveMm - heave0));
     peakPitchDeg = Math.max(peakPitchDeg, Math.abs(s.pitchDeg - pitch0));
     peakRollDeg = Math.max(peakRollDeg, Math.abs(s.rollDeg - roll0));
+
+    const spd = Number.isFinite(s.speedKph) ? s.speedKph : 0;
+    const axG = Number.isFinite(s.accelLongG) ? s.accelLongG : 0;
+    const ayG = Number.isFinite(s.accelLatG) ? s.accelLatG : 0;
+    const yr = Number.isFinite(s.yawRateDeg) ? Math.abs(s.yawRateDeg) : 0;
+    const tRel = Number.isFinite(s.tRel) ? s.tRel : i * OSC_DT;
+    if (spd > peakSpeedKph) peakSpeedKph = spd;
+    if (-axG > peakDecelG) peakDecelG = -axG;
+    if (axG > peakAccelG) peakAccelG = axG;
+    if (Math.abs(ayG) > peakLatG) peakLatG = Math.abs(ayG);
+    if (yr > maxYawRateDeg) maxYawRateDeg = yr;
+    if (!firstLockup && s.lockWheel) {
+      firstLockup = { wheel: s.lockWheel, speedKph: spd, tRel };
+    }
+    if (brakeStartIdx < 0 && axG < -0.25 && spd > 5) brakeStartIdx = i;
+    if (brakeStartIdx >= 0 && i > brakeStartIdx && spd > 0.5) {
+      const prev = samples[i - 1];
+      if (Number.isFinite(s.posX) && Number.isFinite(prev.posX)) {
+        brakeDistM += Math.hypot(s.posX - prev.posX, s.posZ - prev.posZ);
+      } else {
+        brakeDistM += (spd / 3.6) * OSC_DT;
+      }
+    }
+    if (steerStartT == null && Number.isFinite(s.steerDeg) && Math.abs(s.steerDeg) > 0.5) {
+      steerStartT = tRel;
+    }
+    if (Math.abs(ayG) > 0.35 && Number.isFinite(s.understeerDeg)) {
+      understeerSum += s.understeerDeg;
+      understeerCount += 1;
+    }
   }
   for (let c = 0; c < 4; c += 1) meanLoads[c] /= n;
+
+  // Yaw response delay (ms): time from steer onset to 50% of peak yaw rate.
+  let yawDelayMs = 0;
+  if (steerStartT != null && maxYawRateDeg > 5) {
+    const targetYr = maxYawRateDeg * 0.5;
+    for (let i = 0; i < n; i += 1) {
+      const s = samples[i];
+      const tRel = Number.isFinite(s.tRel) ? s.tRel : i * OSC_DT;
+      if (tRel >= steerStartT && Math.abs(s.yawRateDeg || 0) >= targetYr) {
+        yawDelayMs = Math.max(0, (tRel - steerStartT) * 1000);
+        break;
+      }
+    }
+  }
+  const steadyUndersteerDeg = understeerCount > 0 ? understeerSum / understeerCount : 0;
+  const presetMeta = runMeta && typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[runMeta.kind] : null;
+  const isManeuver = Boolean(presetMeta && presetMeta.category === 'maneuver');
 
   let varSum = 0;
   for (let i = 0; i < n; i += 1) {
@@ -188,6 +259,7 @@ function oscComputeSummary(samples, runMeta) {
     samples: n,
     kind: runMeta ? runMeta.kind : 'live',
     label: runMeta ? runMeta.label : '实时窗口',
+    isManeuver,
     setupTag: runMeta ? runMeta.setupTag : oscSetupTag(),
     cplvN,
     minGapMm: Number.isFinite(minGapMm) ? minGapMm : 50,
@@ -198,7 +270,15 @@ function oscComputeSummary(samples, runMeta) {
     peakPitchDeg,
     peakRollDeg,
     maxBumpN,
-    settleS
+    settleS,
+    brakeDistM,
+    peakDecelG,
+    peakAccelG,
+    peakLatG,
+    peakSpeedKph,
+    firstLockup,
+    yawDelayMs,
+    steadyUndersteerDeg
   };
 }
 
@@ -226,6 +306,16 @@ function oscPinBaselineA() {
     damperF: s.damperF.slice(),
     arbF: s.arbF.slice(),
     bumpF: s.bumpF.slice(),
+    speedKph: Number.isFinite(s.speedKph) ? s.speedKph : 0,
+    wheelKph: s.wheelKph ? s.wheelKph.slice() : [0, 0, 0, 0],
+    accelLongG: Number.isFinite(s.accelLongG) ? s.accelLongG : 0,
+    accelLatG: Number.isFinite(s.accelLatG) ? s.accelLatG : 0,
+    yawRateDeg: Number.isFinite(s.yawRateDeg) ? s.yawRateDeg : 0,
+    understeerDeg: Number.isFinite(s.understeerDeg) ? s.understeerDeg : 0,
+    lockWheel: s.lockWheel || null,
+    steerDeg: Number.isFinite(s.steerDeg) ? s.steerDeg : 0,
+    posX: Number.isFinite(s.posX) ? s.posX : 0,
+    posZ: Number.isFinite(s.posZ) ? s.posZ : 0,
     lifted: s.lifted,
     bottomed: s.bottomed
   }));
@@ -531,6 +621,55 @@ function oscRenderSummaryDOM() {
     }
   };
 
+  const setLabel = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  const showManeuverMetrics = Boolean(summary && summary.isManeuver);
+  if (showManeuverMetrics) {
+    const isBrake = summary.kind === 'heavyBrake' || summary.kind === 'trailBrake';
+    const isSteer = summary.kind === 'stepSteer' || summary.kind === 'chicaneFlick' || summary.kind === 'exitPower';
+    if (isBrake) {
+      setLabel('sumLabel0', '制动距离');
+      setMetric('sumCplv', 'sumCplvDelta', summary.brakeDistM, baseA ? baseA.brakeDistM : NaN, (v) => v.toFixed(1) + ' m', true);
+      setLabel('sumLabel1', '峰值减速度');
+      setMetric('sumMinGap', 'sumMinGapDelta', summary.peakDecelG, baseA ? baseA.peakDecelG : NaN, (v) => v.toFixed(2) + ' G', false);
+      setLabel('sumLabel2', '首次抱死');
+      const elLock = document.getElementById('sumBottomMs');
+      const elLockD = document.getElementById('sumBottomMsDelta');
+      if (elLock) elLock.textContent = summary.firstLockup ? `${summary.firstLockup.wheel} @ ${Math.round(summary.firstLockup.speedKph)} km/h` : '无抱死';
+      if (elLockD) {
+        elLockD.textContent = baseA && baseA.firstLockup ? `A: ${baseA.firstLockup.wheel} @ ${Math.round(baseA.firstLockup.speedKph)}` : '';
+        elLockD.className = 'osc-delta';
+      }
+      setLabel('sumLabel3', '最小行程余量');
+      setMetric('sumLiftMs', 'sumLiftMsDelta', summary.minGapMm, baseA ? baseA.minGapMm : NaN, (v) => v.toFixed(1) + ' mm', false);
+    } else if (isSteer) {
+      setLabel('sumLabel0', '峰值侧向 G');
+      setMetric('sumCplv', 'sumCplvDelta', summary.peakLatG, baseA ? baseA.peakLatG : NaN, (v) => v.toFixed(2) + ' G', false);
+      setLabel('sumLabel1', '横摆响应延迟');
+      setMetric('sumMinGap', 'sumMinGapDelta', summary.yawDelayMs, baseA ? baseA.yawDelayMs : NaN, (v) => Math.round(v) + ' ms', true);
+      setLabel('sumLabel2', '不足转向 Δα');
+      setMetric('sumBottomMs', 'sumBottomMsDelta', summary.steadyUndersteerDeg, baseA ? baseA.steadyUndersteerDeg : NaN, (v) => (v >= 0 ? '+' : '') + v.toFixed(2) + '°', false);
+      setLabel('sumLabel3', '首次抱死/悬空');
+      setMetric('sumLiftMs', 'sumLiftMsDelta', summary.liftMs, baseA ? baseA.liftMs : NaN, (v) => Math.round(v) + ' ms', true);
+    } else {
+      setLabel('sumLabel0', '峰值车速');
+      setMetric('sumCplv', 'sumCplvDelta', summary.peakSpeedKph, baseA ? baseA.peakSpeedKph : NaN, (v) => v.toFixed(1) + ' km/h', false);
+      setLabel('sumLabel1', '峰值加速度');
+      setMetric('sumMinGap', 'sumMinGapDelta', summary.peakAccelG, baseA ? baseA.peakAccelG : NaN, (v) => v.toFixed(2) + ' G', false);
+      setLabel('sumLabel2', '最小行程余量');
+      setMetric('sumBottomMs', 'sumBottomMsDelta', summary.minGapMm, baseA ? baseA.minGapMm : NaN, (v) => v.toFixed(1) + ' mm', false);
+      setLabel('sumLabel3', '触底时长');
+      setMetric('sumLiftMs', 'sumLiftMsDelta', summary.bottomMs, baseA ? baseA.bottomMs : NaN, (v) => Math.round(v) + ' ms', true);
+    }
+    return;
+  }
+
+  setLabel('sumLabel0', 'CPLV 轮载波动');
+  setLabel('sumLabel1', '最小行程余量');
+  setLabel('sumLabel2', '触底时长');
+  setLabel('sumLabel3', '悬空卸载');
   const units = state.units === 'kg' ? 'kg' : 'N';
   const cplvScale = units === 'kg' ? 1 / GRAVITY : 1;
   setMetric('sumCplv', 'sumCplvDelta',
@@ -549,6 +688,144 @@ function oscRenderSummaryDOM() {
     summary ? summary.liftMs : NaN,
     baseA ? baseA.liftMs : NaN,
     (v) => Math.round(v) + ' ms', true);
+}
+
+/**
+ * Draw 2x2 Breathing Friction Circles (FL, FR, RL, RR).
+ * Outer circle radius breathes dynamically with live peak grip F_max(N_i);
+ * inner arrow shows tangential tire force (Fy horizontal, +Fx upward).
+ */
+function drawFrictionCirclesCanvas(model) {
+  const canvas = document.getElementById('frictionCanvas');
+  if (!canvas || !model || !Array.isArray(model.tires) || model.tires.length < 4) return;
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(180, Math.round(rect.width || 316));
+  const cssH = Math.max(120, Math.round(rect.height || 152));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  ctx.fillStyle = '#070c12';
+  ctx.fillRect(0, 0, cssW, cssH);
+
+  // Divider lines for 2x2 layout.
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(cssW * 0.5, 4); ctx.lineTo(cssW * 0.5, cssH - 4);
+  ctx.moveTo(4, cssH * 0.5); ctx.lineTo(cssW - 4, cssH * 0.5);
+  ctx.stroke();
+
+  const cellW = cssW * 0.5;
+  const cellH = cssH * 0.5;
+  const maxR = Math.min(cellW * 0.28, cellH * 0.38);
+  const fRef = Math.max(3800, (model.totalWeight || 7825) * 0.58);
+  const statusColor = (st) => {
+    if (st === 'LOCK') return '#ff5a52';
+    if (st === 'SPIN') return '#ff865d';
+    if (st === 'SLIDE') return '#ffbe5c';
+    if (st === 'LIFT') return '#667589';
+    return '#45d9c8';
+  };
+  const statusZh = (st) => {
+    if (st === 'LOCK') return 'LOCK 抱死';
+    if (st === 'SPIN') return 'SPIN 空转';
+    if (st === 'SLIDE') return 'SLIDE 极限';
+    if (st === 'LIFT') return 'LIFT 腾空';
+    return 'GRIP';
+  };
+
+  for (let i = 0; i < 4; i += 1) {
+    const t = model.tires[i];
+    const col = i % 2;
+    const row = i < 2 ? 0 : 1;
+    const x0 = col * cellW;
+    const y0 = row * cellH;
+    const cx = x0 + cellW * 0.30;
+    const cy = y0 + cellH * 0.53;
+    const colTone = statusColor(t.status);
+
+    // Outer dashed reference capacity ring.
+    ctx.save();
+    ctx.strokeStyle = 'rgba(130,144,163,0.22)';
+    ctx.setLineDash([2, 2]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, maxR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Breathing grip circle proportional to live F_max(N_i).
+    const breatheR = t.fMax > 1 ? clamp(t.fMax / fRef, 0.16, 1.0) * maxR : maxR * 0.12;
+    ctx.fillStyle = t.status === 'LOCK' || t.status === 'SPIN'
+      ? 'rgba(255, 90, 82, 0.14)'
+      : t.status === 'SLIDE'
+        ? 'rgba(255, 190, 92, 0.12)'
+        : 'rgba(69, 217, 200, 0.07)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, breatheR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = colTone;
+    ctx.lineWidth = t.usage >= 0.85 ? 1.8 : 1.25;
+    ctx.stroke();
+
+    // Crosshairs
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = 0.8;
+    ctx.beginPath();
+    ctx.moveTo(cx - breatheR, cy); ctx.lineTo(cx + breatheR, cy);
+    ctx.moveTo(cx, cy - breatheR); ctx.lineTo(cx, cy + breatheR);
+    ctx.stroke();
+
+    // Live tangential force vector (Fy right, +Fx up).
+    const vx = (t.fy / fRef) * maxR;
+    const vy = -(t.fx / fRef) * maxR;
+    const vLen = Math.hypot(vx, vy);
+    if (vLen > 1.2) {
+      const lim = Math.min(vLen, breatheR);
+      const ex = cx + (vx / vLen) * lim;
+      const ey = cy + (vy / vLen) * lim;
+      ctx.strokeStyle = colTone;
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      ctx.fillStyle = colTone;
+      ctx.beginPath();
+      ctx.arc(ex, ey, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = 'rgba(200,210,222,0.45)';
+      ctx.beginPath();
+      ctx.arc(cx, cy, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Right-side telemetry text per corner.
+    const tx = x0 + cellW * 0.56;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.font = '700 10px ui-monospace, monospace';
+    ctx.fillStyle = '#e6edf5';
+    ctx.fillText(t.key, tx, y0 + 8);
+
+    ctx.font = '600 8.5px ui-monospace, monospace';
+    ctx.fillStyle = colTone;
+    ctx.fillText(statusZh(t.status), tx, y0 + 21);
+
+    ctx.font = '500 8.5px ui-monospace, monospace';
+    ctx.fillStyle = '#b6c2d0';
+    ctx.fillText(`${Math.round(clamp(t.usage, 0, 1) * 100)}% · ${Math.round(t.fMax)}N`, tx, y0 + 35);
+
+    ctx.fillStyle = '#8b99ab';
+    ctx.fillText(`${(t.wheelSpeedKph || 0).toFixed(0)} km/h`, tx, y0 + 49);
+  }
+  ctx.restore();
 }
 
 /** Draw +/-30 mm wheel-travel kinematics curve (motion ratio i(delta) & camber) */
@@ -699,6 +976,7 @@ if (typeof FS !== 'undefined' && FS && FS.osc) {
     oscGetState,
     oscDraw,
     oscRenderSummaryDOM,
+    drawFrictionCirclesCanvas,
     drawKinematicsCanvas,
     bindOscilloscopeUI
   });

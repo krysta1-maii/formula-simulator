@@ -67,6 +67,9 @@ const CAMERA = {
   // 'perspective' or 'orthographic'; the axis presets use orthographic.
   projection: 'perspective',
   preset: 'threeQuarter',
+  mode: 'preset', // 'preset' | 'followOrbit' | 'chase'
+  carWorld: new THREE.Vector3(0, 0.55, 0),
+  carYaw: 0,
   transition: null,
   dragging: null,
   pointers: new Map(),
@@ -205,6 +208,52 @@ function createAsphaltTexture() {
   }
 
   return canvasTexture(canvas, { repeat: [1.35, 1.0] });
+}
+
+function createProvingGroundTexture() {
+  const size = 512;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  const random = mulberry32(20260602);
+
+  ctx.fillStyle = '#20242a';
+  ctx.fillRect(0, 0, size, size);
+
+  // Fast asphalt speckle for speed perception at 50–330 km/h.
+  for (let i = 0; i < 2200; i += 1) {
+    const x = random() * size;
+    const y = random() * size;
+    const s = 1 + (random() > 0.7 ? 1 : 0);
+    const tone = 62 + Math.floor(random() * 52);
+    ctx.fillStyle = `rgba(${tone},${tone + 2},${tone + 5},${0.10 + random() * 0.13})`;
+    ctx.fillRect(x, y, s, s);
+  }
+
+  // Metric 20 m tile with 5 m sub-grid and bold 20 m perimeter lines.
+  const sub = size / 4;
+  ctx.strokeStyle = 'rgba(130, 152, 178, 0.15)';
+  ctx.lineWidth = 1.5;
+  for (let i = 1; i < 4; i += 1) {
+    const p = i * sub;
+    ctx.beginPath();
+    ctx.moveTo(p, 0); ctx.lineTo(p, size);
+    ctx.moveTo(0, p); ctx.lineTo(size, p);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = 'rgba(218, 212, 198, 0.30)';
+  ctx.lineWidth = 2.5;
+  ctx.strokeRect(1.5, 1.5, size - 3, size - 3);
+
+  // Subtle corner cross ticks at 10 m intersections.
+  ctx.strokeStyle = 'rgba(69, 217, 200, 0.28)';
+  ctx.lineWidth = 2;
+  const c = size / 2;
+  ctx.beginPath();
+  ctx.moveTo(c - 12, c); ctx.lineTo(c + 12, c);
+  ctx.moveTo(c, c - 12); ctx.lineTo(c, c + 12);
+  ctx.stroke();
+
+  return canvasTexture(canvas, { repeat: [12, 12] });
 }
 
 function createCarbonTexture() {
@@ -433,6 +482,7 @@ function createEnvironmentTexture() {
 
 function createMaterials() {
   TEX.asphalt = createAsphaltTexture();
+  TEX.provingGround = createProvingGroundTexture();
   TEX.carbon = createCarbonTexture();
   TEX.floor = createFloorTexture();
   TEX.floorGlow = createFloorGlowTexture();
@@ -615,6 +665,25 @@ function createMaterials() {
     opacity: 0.82,
     toneMapped: false
   });
+  MAT.tireForce = new THREE.MeshBasicMaterial({
+    color: 0xffc873,
+    transparent: true,
+    opacity: 0.88,
+    toneMapped: false
+  });
+  MAT.tireForceSat = new THREE.MeshBasicMaterial({
+    color: 0xff5a42,
+    transparent: true,
+    opacity: 0.94,
+    toneMapped: false
+  });
+  MAT.provingGround = new THREE.MeshStandardMaterial({
+    color: 0x707782,
+    map: TEX.provingGround,
+    metalness: 0.02,
+    roughness: 0.96,
+    envMapIntensity: 0.03
+  });
   MAT.loadArrowSoft = new THREE.MeshBasicMaterial({
     color: 0x2a9f99,
     transparent: true,
@@ -706,6 +775,11 @@ function setupLights() {
 /* ------------------------------ scenery ------------------------------ */
 
 function buildFloor() {
+  const floorGroup = new THREE.Group();
+  floorGroup.name = 'rigFloorGroup';
+  S.scene.add(floorGroup);
+  S.floorGroup = floorGroup;
+
   const floor = new THREE.Mesh(
     new THREE.CircleGeometry(27, 96),
     new THREE.MeshStandardMaterial({
@@ -723,7 +797,7 @@ function buildFloor() {
   floor.position.y = -2.22;
   floor.receiveShadow = true;
   floor.renderOrder = -2;
-  S.scene.add(floor);
+  floorGroup.add(floor);
   S.floor = floor;
 
   const glow = new THREE.Mesh(
@@ -740,7 +814,7 @@ function buildFloor() {
   glow.rotation.x = -Math.PI / 2;
   glow.position.y = -2.215;
   glow.renderOrder = -1;
-  S.scene.add(glow);
+  floorGroup.add(glow);
 
   // A faint horizon ring gives the eye a world-horizontal reference.
   const ring = new THREE.Mesh(
@@ -749,16 +823,21 @@ function buildFloor() {
   );
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = -2.21;
-  S.scene.add(ring);
+  floorGroup.add(ring);
 }
 
 function buildTiltRig() {
+  const rigGroup = new THREE.Group();
+  rigGroup.name = 'rigPedestalGroup';
+  S.scene.add(rigGroup);
+  S.rigPedestalGroup = rigGroup;
+
   const baseY = -1.42;
   const base = new THREE.Mesh(new THREE.CylinderGeometry(2.22, 2.34, 0.2, 72), MAT.rigMetal);
   base.position.set(0, baseY - 0.1, 0);
   base.castShadow = true;
   base.receiveShadow = true;
-  S.scene.add(base);
+  rigGroup.add(base);
 
   const baseTop = new THREE.Mesh(
     new THREE.CylinderGeometry(2.19, 2.19, 0.025, 72),
@@ -766,7 +845,7 @@ function buildTiltRig() {
   );
   baseTop.position.set(0, baseY + 0.006, 0);
   baseTop.receiveShadow = true;
-  S.scene.add(baseTop);
+  rigGroup.add(baseTop);
 
   const gauge = new THREE.Mesh(
     new THREE.CircleGeometry(2.1, 96),
@@ -774,7 +853,7 @@ function buildTiltRig() {
   );
   gauge.rotation.x = -Math.PI / 2;
   gauge.position.set(0, baseY + 0.021, 0);
-  S.scene.add(gauge);
+  rigGroup.add(gauge);
 
   // Hydraulic column.
   const profile = [];
@@ -791,29 +870,29 @@ function buildTiltRig() {
   column.position.set(0, -1.42, 0);
   column.castShadow = true;
   column.receiveShadow = true;
-  S.scene.add(column);
+  rigGroup.add(column);
 
   // Collar details.
   [0.4, 0.88].forEach((h, index) => {
     const collar = new THREE.Mesh(new THREE.TorusGeometry(index === 0 ? 0.36 : 0.245, 0.016, 8, 48), MAT.darkMetal);
     collar.rotation.x = Math.PI / 2;
     collar.position.set(0, -1.42 + h, 0);
-    S.scene.add(collar);
+    rigGroup.add(collar);
   });
 
   const socket = new THREE.Mesh(new THREE.TorusGeometry(0.31, 0.045, 10, 48), MAT.darkMetal);
   socket.rotation.x = Math.PI / 2;
   socket.position.set(0, -0.44, 0);
-  S.scene.add(socket);
+  rigGroup.add(socket);
 
   const joint = new THREE.Mesh(new THREE.SphereGeometry(0.255, 36, 24), MAT.steel);
   joint.position.set(0, -0.34, 0);
   joint.castShadow = true;
-  S.scene.add(joint);
+  rigGroup.add(joint);
 
   const jointCap = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 0.1, 24), MAT.darkMetal);
   jointCap.position.set(0, -0.14, 0);
-  S.scene.add(jointCap);
+  rigGroup.add(jointCap);
 
   // Base feet and indicator lamps.
   for (let i = 0; i < 4; i += 1) {
@@ -821,10 +900,10 @@ function buildTiltRig() {
     const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.08, 24), MAT.rigMetal);
     foot.position.set(Math.cos(angle) * 1.9, -1.58, Math.sin(angle) * 1.9);
     foot.castShadow = true;
-    S.scene.add(foot);
+    rigGroup.add(foot);
     const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 10), new THREE.MeshBasicMaterial({ color: 0xff8a5c, toneMapped: false }));
     lamp.position.set(Math.cos(angle) * 2.12, baseY + 0.012, Math.sin(angle) * 2.12);
-    S.scene.add(lamp);
+    rigGroup.add(lamp);
   }
 
   const ledRing = new THREE.Mesh(
@@ -833,7 +912,7 @@ function buildTiltRig() {
   );
   ledRing.rotation.x = -Math.PI / 2;
   ledRing.position.y = baseY + 0.022;
-  S.scene.add(ledRing);
+  rigGroup.add(ledRing);
 
   // Soft pool of light on the studio floor.
   const pool = new THREE.Mesh(
@@ -842,7 +921,55 @@ function buildTiltRig() {
   );
   pool.rotation.x = -Math.PI / 2;
   pool.position.y = -2.205;
-  S.scene.add(pool);
+  rigGroup.add(pool);
+}
+
+function buildProvingGround() {
+  const pg = new THREE.Group();
+  pg.name = 'provingGroundGroup';
+  pg.visible = false;
+  S.roadGroup.add(pg);
+  S.provingGroundGroup = pg;
+
+  // 240 m x 240 m seamless 20 m-tiled asphalt plane that snaps to the car's 20 m cell.
+  const tile = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), MAT.provingGround);
+  tile.rotation.x = -Math.PI / 2;
+  tile.position.y = 0.002;
+  tile.receiveShadow = true;
+  pg.add(tile);
+  S.pgTilePlane = tile;
+
+  // Fixed world-origin skidpad reference rings (R = 30 m, 60 m) & launch/brake runway centerline.
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0x45d9c8,
+    transparent: true,
+    opacity: 0.34,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    toneMapped: false
+  });
+  for (const radius of [30, 60]) {
+    const skidRing = new THREE.Mesh(new THREE.RingGeometry(radius - 0.14, radius + 0.14, 128), ringMat);
+    skidRing.rotation.x = -Math.PI / 2;
+    skidRing.position.set(0, 0.012, -radius); // tangent to x-axis at origin for left turns!
+    pg.add(skidRing);
+  }
+  const runwayLine = new THREE.Mesh(
+    new THREE.PlaneGeometry(400, 0.18),
+    new THREE.MeshBasicMaterial({ color: 0xe2dcd0, transparent: true, opacity: 0.42, depthWrite: false, toneMapped: false })
+  );
+  runwayLine.rotation.x = -Math.PI / 2;
+  runwayLine.position.set(160, 0.010, 0);
+  pg.add(runwayLine);
+
+  // Start gate marker at x = 0.
+  const startGate = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.32, 12),
+    new THREE.MeshBasicMaterial({ color: 0xff6738, transparent: true, opacity: 0.65, depthWrite: false, toneMapped: false })
+  );
+  startGate.rotation.x = -Math.PI / 2;
+  startGate.position.set(0, 0.014, 0);
+  pg.add(startGate);
 }
 
 function buildRoadPad() {
@@ -968,6 +1095,7 @@ function buildOverlay() {
   S.roadGroup.add(overlay);
   S.loadOverlay = overlay;
   S.loadArrows = [];
+  S.tireForceArrows = [];
   S.shakerPads = [];
 
   for (let i = 0; i < 4; i += 1) {
@@ -989,6 +1117,11 @@ function buildOverlay() {
 
     const arrow = makeArrow(MAT.loadArrow, { head: 0.115, radius: 0.016 });
     overlay.add(arrow.group);
+
+    const tireArrow = makeArrow(MAT.tireForce, { head: 0.105, radius: 0.014 });
+    tireArrow.group.visible = false;
+    S.roadGroup.add(tireArrow.group);
+    S.tireForceArrows.push(tireArrow);
 
     const contactRing = new THREE.Mesh(new THREE.RingGeometry(0.19, 0.235, 36), MAT.contactRing.clone());
     contactRing.rotation.x = -Math.PI / 2;
@@ -1059,8 +1192,53 @@ function loadArrowHeight(loadN, referenceN) {
   return clamp((loadN / ref) * LOAD_ARROW_REF_HEIGHT, 0, LOAD_ARROW_MAX_HEIGHT);
 }
 
+const _tireForceAxisY = new THREE.Vector3(0, 1, 0);
+const _tireForceDir = new THREE.Vector3();
+const _carWorldTmp = new THREE.Vector3();
+
+function syncVenueScene(model) {
+  const isPG = (model && model.venue === 'provingGround') || state.venue === 'provingGround';
+  if (S.rigPedestalGroup) S.rigPedestalGroup.visible = !isPG;
+  if (S.floorGroup) S.floorGroup.visible = !isPG;
+  if (S.pad) S.pad.visible = !isPG;
+  if (S.provingGroundGroup) S.provingGroundGroup.visible = isPG;
+  if (S.scene && S.scene.fog) {
+    S.scene.fog.near = isPG ? 55 : 17;
+    S.scene.fog.far = isPG ? 175 : 48;
+  }
+  if (S.cameraPersp) {
+    const wantFar = isPG ? 360 : 120;
+    if (S.cameraPersp.far !== wantFar) {
+      S.cameraPersp.far = wantFar;
+      S.cameraPersp.updateProjectionMatrix();
+    }
+  }
+  const bodyPos = (model && model.bodyPos) || { x: 0, y: 0, z: 0 };
+  if (isPG && S.pgTilePlane) {
+    S.pgTilePlane.position.set(Math.floor(bodyPos.x / 20) * 20, 0.002, Math.floor(bodyPos.z / 20) * 20);
+  }
+  if (S.roadGroup) {
+    _carWorldTmp.set(bodyPos.x, (bodyPos.y || 0) + 0.55, bodyPos.z);
+    S.roadGroup.localToWorld(_carWorldTmp);
+    CAMERA.carWorld.copy(_carWorldTmp);
+    CAMERA.carYaw = (model && Number.isFinite(model.bodyYaw)) ? model.bodyYaw : 0;
+    if (S.keyLight) {
+      if (isPG) {
+        S.keyLight.position.set(_carWorldTmp.x + 6.4, _carWorldTmp.y + 8.65, _carWorldTmp.z + 5.6);
+        S.keyLight.target.position.set(_carWorldTmp.x, _carWorldTmp.y - 0.25, _carWorldTmp.z);
+      } else {
+        S.keyLight.position.set(6.4, 9.2, 5.6);
+        S.keyLight.target.position.set(0, 0.3, 0);
+      }
+      S.keyLight.target.updateMatrixWorld();
+    }
+  }
+}
+
 function updateOverlays(model) {
+  syncVenueScene(model);
   const visible = Boolean(state.showLoads);
+  const showTireForces = Boolean(state.showTireForces);
   S.loadOverlay.visible = visible;
   const avgCorner = model.totalWeight / 4;
   const maxLoad = Math.max(...model.loads, 1);
@@ -1076,9 +1254,34 @@ function updateOverlays(model) {
     const roadY = (model.roadY && Number.isFinite(model.roadY[i])) ? model.roadY[i] : (contact.y || 0);
     const load = model.loads[i];
     if (S.shakerPads && S.shakerPads[i]) {
-      const activePad = Boolean(model.excitation && model.excitation.category === 'road') || Math.abs(roadY) > 1e-5;
+      const activePad = state.venue !== 'provingGround' && (Boolean(model.excitation && model.excitation.category === 'road') || Math.abs(roadY) > 1e-5);
       S.shakerPads[i].visible = activePad;
       S.shakerPads[i].position.set(contact.x, 0.005 + roadY, contact.z);
+    }
+    if (S.tireForceArrows && S.tireForceArrows[i]) {
+      const tf = model.frictionForce && model.frictionForce[i] ? model.frictionForce[i] : null;
+      const tInfo = model.tires && model.tires[i] ? model.tires[i] : null;
+      const fx = tf ? tf.x : 0;
+      const fz = tf ? tf.z : 0;
+      const mag = Math.hypot(fx, fz);
+      const tArrow = S.tireForceArrows[i];
+      if (showTireForces && mag > 25 && load > 0.5) {
+        const len = clamp((mag / Math.max(avgCorner, 1)) * 0.52, 0.14, 1.45);
+        const shaftLen = Math.max(0.03, len - tArrow.head);
+        _tireForceDir.set(fx / mag, 0, fz / mag);
+        tArrow.group.position.set(contact.x, 0.032 + roadY, contact.z);
+        tArrow.group.quaternion.setFromUnitVectors(_tireForceAxisY, _tireForceDir);
+        tArrow.shaft.scale.y = shaftLen;
+        tArrow.shaft.position.y = 0;
+        tArrow.tip.position.y = shaftLen + tArrow.head * 0.5;
+        const saturated = tInfo && (tInfo.usage >= 0.85 || tInfo.status === 'LOCK' || tInfo.status === 'SPIN');
+        const mat = saturated ? MAT.tireForceSat : MAT.tireForce;
+        tArrow.shaft.material = mat;
+        tArrow.tip.material = mat;
+        tArrow.group.visible = true;
+      } else {
+        tArrow.group.visible = false;
+      }
     }
     const axleWidth = wheel.axle === 'front' ? model.dims.wF : model.dims.wR;
     const outward = wheel.zSign * (axleWidth / 2 + 0.26);
@@ -1260,6 +1463,10 @@ function cameraDistance(zoom = CAMERA.zoom) {
 }
 
 function clampCameraTarget(target) {
+  if (state.venue === 'provingGround' || CAMERA.mode !== 'preset') {
+    target.y = clamp(target.y, -0.6, 12.0);
+    return target;
+  }
   target.x = clamp(target.x, CAMERA_TARGET_MIN.x, CAMERA_TARGET_MAX.x);
   target.y = clamp(target.y, CAMERA_TARGET_MIN.y, CAMERA_TARGET_MAX.y);
   target.z = clamp(target.z, CAMERA_TARGET_MIN.z, CAMERA_TARGET_MAX.z);
@@ -1344,14 +1551,46 @@ function applyCameraView(view) {
  * land exactly on the requested yaw/pitch; a short dolly-out arc keeps close
  * inspection transitions from cutting through the bodywork.
  */
+function setCameraMode(mode, { immediate = false } = {}) {
+  if (mode !== 'preset' && mode !== 'followOrbit' && mode !== 'chase') return;
+  CAMERA.mode = mode;
+  state.cameraMode = mode;
+  if (typeof RIG_CONFIG !== 'undefined' && RIG_CONFIG.view) RIG_CONFIG.view.cameraMode = mode;
+  if (mode !== 'preset') {
+    if (CAMERA.projection !== 'perspective') setCameraProjection('perspective', { silent: true });
+    CAMERA.preset = null;
+    CAMERA.transition = null;
+    CAMERA.goalTarget.copy(CAMERA.carWorld);
+    if (mode === 'chase') {
+      CAMERA.goalTheta = Math.PI - CAMERA.carYaw;
+      CAMERA.goalPhi = 1.24;
+      CAMERA.goalZoom = clamp(CAMERA.goalZoom, 4.4, 7.6);
+      if (immediate) {
+        CAMERA.theta = CAMERA.goalTheta;
+        CAMERA.phi = CAMERA.goalPhi;
+        CAMERA.target.copy(CAMERA.carWorld);
+      }
+    } else if (immediate) {
+      CAMERA.target.copy(CAMERA.carWorld);
+    }
+    applyCameraPose();
+  }
+  notifyCameraChange('mode');
+}
+
 function setCameraPreset(name, immediate = false) {
   const preset = CAMERA_PRESETS[name];
   if (!preset) return;
+  CAMERA.mode = 'preset';
+  state.cameraMode = 'preset';
+  if (typeof RIG_CONFIG !== 'undefined' && RIG_CONFIG.view) RIG_CONFIG.view.cameraMode = 'preset';
   if (S.initialized) applyCameraSafeArea();
   if (preset.projection && preset.projection !== CAMERA.projection) {
     setCameraProjection(preset.projection, { silent: true });
   }
-  const target = new THREE.Vector3(preset.target[0], preset.target[1], preset.target[2]);
+  const baseX = state.venue === 'provingGround' ? CAMERA.carWorld.x : 0;
+  const baseZ = state.venue === 'provingGround' ? CAMERA.carWorld.z : 0;
+  const target = new THREE.Vector3(baseX + preset.target[0], preset.target[1], baseZ + preset.target[2]);
   const to = { theta: preset.theta, phi: preset.phi, zoom: presetZoom(preset), target };
   CAMERA.preset = name;
   CAMERA.userMoved = false;
@@ -1639,15 +1878,27 @@ function updateCamera(dt) {
       CAMERA.goalTarget.copy(tr.to.target);
     }
   } else {
-    if (autoRotate && !REDUCED_MOTION && !CAMERA.dragging) {
+    if (CAMERA.mode === 'followOrbit' || CAMERA.mode === 'chase') {
+      CAMERA.goalTarget.copy(CAMERA.carWorld);
+      if (CAMERA.mode === 'chase' && !CAMERA.dragging) {
+        const desiredTheta = Math.PI - CAMERA.carYaw;
+        const deltaTheta = shortestAngle(CAMERA.goalTheta, desiredTheta);
+        CAMERA.goalTheta += deltaTheta * (1 - Math.exp(-Math.max(0, dt) * 6.5));
+      }
+    }
+    if (autoRotate && !REDUCED_MOTION && !CAMERA.dragging && CAMERA.mode !== 'chase') {
       CAMERA.goalTheta += Math.max(0, dt) * 0.115;
     }
-    const speed = CAMERA.userMoved || CAMERA.dragging ? 16 : 7;
+    const speed = CAMERA.mode !== 'preset' ? 14 : (CAMERA.userMoved || CAMERA.dragging ? 16 : 7);
     const k = 1 - Math.exp(-Math.max(0, dt) * speed);
     CAMERA.theta = lerp(CAMERA.theta, CAMERA.goalTheta, k);
     CAMERA.phi = lerp(CAMERA.phi, CAMERA.goalPhi, k);
     CAMERA.zoom = Math.exp(lerp(Math.log(CAMERA.zoom), Math.log(CAMERA.goalZoom), k));
-    CAMERA.target.lerp(CAMERA.goalTarget, k);
+    if (CAMERA.mode !== 'preset') {
+      CAMERA.target.lerp(CAMERA.goalTarget, 1 - Math.exp(-Math.max(0, dt) * 22));
+    } else {
+      CAMERA.target.lerp(CAMERA.goalTarget, k);
+    }
     if (Math.abs(shortestAngle(CAMERA.theta, CAMERA.goalTheta)) < 1e-5) CAMERA.theta = CAMERA.goalTheta;
     if (Math.abs(CAMERA.phi - CAMERA.goalPhi) < 1e-5) CAMERA.phi = CAMERA.goalPhi;
     if (Math.abs(Math.log(CAMERA.zoom / CAMERA.goalZoom)) < 1e-5) CAMERA.zoom = CAMERA.goalZoom;
@@ -1773,6 +2024,7 @@ function initScene() {
   S.carRoot.add(S.bodyPivot);
 
   buildRoadPad();
+  buildProvingGround();
   buildOverlay();
   initCameraControls();
 
@@ -1910,7 +2162,12 @@ function teardownScene() {
   S.loadOverlay = null;
   S.cgOverlay = null;
   S.loadArrows = [];
+  S.tireForceArrows = [];
   S.shakerPads = [];
+  S.rigPedestalGroup = null;
+  S.floorGroup = null;
+  S.provingGroundGroup = null;
+  S.pgTilePlane = null;
   S.labelAnchors = [];
   S.labels = {};
   S.keyLight = null;

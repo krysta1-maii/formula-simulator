@@ -5,9 +5,12 @@
 const REBUILD_KEYS = new Set(['wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR']);
 const PHYSICS_KEYS = [
   'mass', 'dryMass', 'fuelMass', 'inertiaScale',
+  'maxDriveTorque', 'maxBrakeTorque',
   'frontWeightPct', 'cgHeight', 'cgLateral',
   'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear',
   'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR',
+  'tireCompound', 'brakeBias',
+  'venue', 'regime', 'speedKph', 'speedHold',
   'slope', 'bank', 'friction'
 ];
 const PENDING = {
@@ -22,7 +25,9 @@ const PENDING = {
 
 function physicsSignature(source = state) {
   return PHYSICS_KEYS.map((key) => {
-    const value = Number(source[key]);
+    const raw = source[key];
+    if (typeof raw === 'string' || typeof raw === 'boolean') return String(raw);
+    const value = Number(raw);
     return Number.isFinite(value) ? value.toPrecision(10) : '0';
   }).join('|');
 }
@@ -445,6 +450,12 @@ function commitRigLayerPatch(layer, patch, options = {}) {
     console.warn('[FS-01] geometry dimensions changed; rebuild:false is ignored');
   }
   if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
+  if (Object.prototype.hasOwnProperty.call(patch, 'cameraMode') && typeof setCameraMode === 'function') {
+    setCameraMode(state.cameraMode);
+  }
+  if (SIM && typeof simSetDriverInput === 'function' && (Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake'))) {
+    simSetDriverInput(SIM, { throttle: state.throttle, brake: state.brake });
+  }
   syncControlsFromState();
   if (layer !== 'input') {
     const layers = layer === 'view'
@@ -486,6 +497,14 @@ function bindGlobalAPI() {
         version: APP_VERSION,
         state: cloneState(state),
         rigConfig: cloneRigConfig(RIG_CONFIG),
+        venue: model.venue || state.venue || 'rig',
+        speedKph: Number.isFinite(model.speedKph) ? model.speedKph : 0,
+        wheelOmega: model.wheelOmega ? model.wheelOmega.slice() : [0, 0, 0, 0],
+        wheelAngle: model.wheelAngle ? model.wheelAngle.slice() : [0, 0, 0, 0],
+        wheelSpeedKph: model.wheelSpeedKph ? model.wheelSpeedKph.slice() : [0, 0, 0, 0],
+        accelG: model.accelG ? Object.assign({}, model.accelG) : { long: 0, lat: 0 },
+        tires: model.tires ? model.tires.map((t) => Object.assign({}, t)) : null,
+        balance: model.balance ? Object.assign({}, model.balance) : null,
         staticFeatures: model.staticFeatures ? Object.assign({}, model.staticFeatures) : null,
         loads: model.loads.slice(),
         rawLoads: model.rawLoads.slice(),
@@ -563,6 +582,7 @@ function bindGlobalAPI() {
           radius: cameraDistance(),
           projection: CAMERA.projection,
           preset: CAMERA.preset,
+          mode: CAMERA.mode || 'preset',
           target: CAMERA.target.toArray(),
           transition: Boolean(CAMERA.transition)
         },
@@ -617,6 +637,12 @@ function bindGlobalAPI() {
       }
       syncRigFromFlat(merged);
       if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
+      if (Object.prototype.hasOwnProperty.call(patch, 'cameraMode') && typeof setCameraMode === 'function') {
+        setCameraMode(state.cameraMode);
+      }
+      if (SIM && typeof simSetDriverInput === 'function' && (Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake'))) {
+        simSetDriverInput(SIM, { throttle: state.throttle, brake: state.brake });
+      }
       syncControlsFromState();
       const keys = Object.keys(patch);
       const nonInput = keys.some((key) => !INPUT_KEYS.has(key));
@@ -677,6 +703,11 @@ function bindGlobalAPI() {
       return window.FSApp.getSnapshot();
     },
     runExcitation: (kind, params = {}) => {
+      const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
+      if (preset && preset.category === 'maneuver' && typeof simulationManeuver === 'function') {
+        simulationManeuver(kind, params);
+        return window.FSApp.getSnapshot();
+      }
       if (!SIM) SIM = simCreate(state);
       const exc = simStartExcitation(SIM, kind, params);
       if (exc) {
@@ -684,6 +715,10 @@ function bindGlobalAPI() {
         if (typeof oscBeginRun === 'function') oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
       }
       if (UI.syncSimControls) UI.syncSimControls();
+      return window.FSApp.getSnapshot();
+    },
+    runManeuver: (kind, params = {}) => {
+      if (typeof simulationManeuver === 'function') simulationManeuver(kind, params);
       return window.FSApp.getSnapshot();
     },
     stopExcitation: () => {
@@ -728,6 +763,7 @@ function bindGlobalAPI() {
         : [],
       rockerAngles: (CAR.corners || []).map((corner) => corner.angle),
       wheelPos: (CAR.corners || []).map((corner) => (corner.wheelRoot ? corner.wheelRoot.position.toArray() : null)),
+      wheelSpinZ: (CAR.corners || []).map((corner) => (corner.spinner ? corner.spinner.rotation.z : 0)),
       rackShiftMm: CAR.diag.rackTravelMm,
       stretch: {
         susp: CAR.diag.maxSuspLinkStretchMm,
@@ -755,6 +791,11 @@ function bindGlobalAPI() {
     }),
     exportScreenshot,
     setCameraPreset,
+    setCameraMode: (mode, options) => {
+      if (typeof setCameraMode === 'function') setCameraMode(mode, options);
+      if (typeof updateCameraModeChips === 'function') updateCameraModeChips();
+      return window.FSApp.getSnapshot();
+    },
     setCameraProjection
   };
 }

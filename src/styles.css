@@ -1389,14 +1389,14 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   background: rgba(255, 255, 255, 0.022);
 }
 .osc-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
-.osc-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; width: 100%; }
+.osc-tabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 3px; width: 100%; }
 .osc-tab {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.025);
   color: var(--text-soft);
-  font-size: 9.5px;
-  padding: 3px 4px;
+  font-size: 9px;
+  padding: 3px 2px;
   text-align: center;
   white-space: nowrap;
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
@@ -1504,6 +1504,139 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
+}
+
+/* ---------------- P2 Maneuver buttons, compounds & breathing friction circles ---------------- */
+.maneuver-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin-bottom: 7px;
+}
+.btn-maneuver {
+  padding: 5px 4px;
+  border: 1px solid rgba(255, 134, 93, 0.28);
+  border-radius: 7px;
+  background: rgba(255, 103, 56, 0.08);
+  color: #ffdcd0;
+  font-size: 9.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.btn-maneuver:hover {
+  border-color: rgba(255, 134, 93, 0.62);
+  background: rgba(255, 103, 56, 0.18);
+  color: #fff;
+}
+.btn-maneuver.is-running {
+  border-color: var(--accent);
+  background: rgba(255, 103, 56, 0.26);
+  color: #fff;
+}
+.pill-row, .compound-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.pill-row .chip, .compound-row .chip {
+  padding: 4px 3px;
+  font-size: 9px;
+  text-align: center;
+  white-space: nowrap;
+}
+.compound-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.comp-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+.comp-dot.is-c1 { background: #e6ebf0; }
+.comp-dot.is-c3 { background: #f2c94c; }
+.comp-dot.is-c5 { background: #ef4444; }
+.comp-dot.is-inter { background: #22c55e; }
+
+.friction-card {
+  margin: 10px 0;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.022);
+}
+.friction-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.friction-speed {
+  font-family: var(--mono);
+  font-size: 8.8px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+.friction-speed b { color: var(--text); font-weight: 600; }
+.balance-strip {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 24px 66px;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 7px;
+  font-size: 8.8px;
+}
+.bal-side { color: var(--faint); white-space: nowrap; }
+.bal-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(110, 178, 255, 0.25), rgba(255, 255, 255, 0.08) 50%, rgba(255, 103, 56, 0.28));
+}
+.bal-mid {
+  position: absolute;
+  left: 50%;
+  top: -1px;
+  bottom: -1px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.42);
+}
+.bal-dot {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--teal);
+  border: 1px solid #070c12;
+  transform: translate(-50%, -50%);
+  transition: left 0.12s ease, background 0.12s ease;
+}
+.bal-dot.is-understeer { background: #6eb2ff; }
+.bal-dot.is-oversteer { background: #ff6738; }
+.bal-label {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 8.8px;
+  font-weight: 600;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.friction-canvas {
+  display: block;
+  width: 100%;
+  height: 152px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 8px;
+  background: #070c12;
 }
 
 /* focus */

@@ -29,13 +29,13 @@
         </svg>
       </div>
       <div class="brand-text">
-        <div class="brand-kicker">FORMULA SIMULATOR <span class="kicker-sep"></span> 7-POST RIG</div>
+        <div class="brand-kicker">FORMULA SIMULATOR <span class="kicker-sep"></span> 7-POST &amp; MANEUVER RIG</div>
         <h1>FS-01 <span>动态实验台</span></h1>
       </div>
     </div>
 
     <div class="topbar-center">
-      <span class="phase-pill"><span class="status-dot"></span>七柱实验台 · 五层架构与示波器</span>
+      <span class="phase-pill"><span class="status-dot"></span>七柱台架 · 轮胎制动与平面机动</span>
       <span class="topbar-stat">平面倾角 <b id="topBeta">0.0°</b></span>
       <span class="topbar-stat">动态总法向 <b id="topNormal">—</b></span>
       <span class="topbar-stat topbar-stat-hide">前轴 <b id="topFrontShare">—</b></span>
@@ -91,6 +91,14 @@
           <button type="button" class="btn btn-exc" data-excitation="heaveSweep" id="btnExcHeaveSweep">升沉扫频 1-8Hz</button>
           <button type="button" class="btn btn-exc" data-excitation="rollWarp" id="btnExcRollWarp">反相侧倾</button>
         </div>
+        <div class="maneuver-grid" role="group" aria-label="开环平面极限机动">
+          <button type="button" class="btn btn-maneuver" data-maneuver="launch" id="btnManLaunch">起步加速</button>
+          <button type="button" class="btn btn-maneuver" data-maneuver="heavyBrake" id="btnManBrake">高速重刹</button>
+          <button type="button" class="btn btn-maneuver" data-maneuver="trailBrake" id="btnManTrail">带刹入弯</button>
+          <button type="button" class="btn btn-maneuver" data-maneuver="stepSteer" id="btnManSteer">阶跃转向</button>
+          <button type="button" class="btn btn-maneuver" data-maneuver="chicaneFlick" id="btnManChicane">S 弯翻身</button>
+          <button type="button" class="btn btn-maneuver" data-maneuver="exitPower" id="btnManExit">出弯给油</button>
+        </div>
         <div class="sim-grid">
           <button type="button" class="btn btn-ghost" id="btnSimToggle">暂停</button>
           <button type="button" class="btn btn-ghost" id="btnSimReset">重置姿态</button>
@@ -109,6 +117,16 @@
           </div>
           <input type="range" id="steer" data-param="steer" data-kind="angle" min="-18" max="18" step="0.5" value="0">
         </div>
+        <div class="control split-2 control-compact">
+          <div>
+            <div class="control-head"><label for="throttle">油门</label><output id="throttleOut" for="throttle">0%</output></div>
+            <input type="range" id="throttle" data-param="throttle" data-kind="pct" min="0" max="1" step="0.01" value="0">
+          </div>
+          <div>
+            <div class="control-head"><label for="brake">制动</label><output id="brakeOut" for="brake">0%</output></div>
+            <input type="range" id="brake" data-param="brake" data-kind="pct" min="0" max="1" step="0.01" value="0">
+          </div>
+        </div>
       </section>
 
       <!-- Layer 3: CONDITION · Road & Rig Boundary -->
@@ -121,6 +139,24 @@
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
         <div class="details-body">
+          <div class="pill-row" role="group" aria-label="实验场地模式">
+            <button type="button" class="chip is-active" data-venue="rig" id="btnVenueRig" aria-pressed="true">七柱倾斜台</button>
+            <button type="button" class="chip" data-venue="provingGround" id="btnVenuePG" aria-pressed="false">开阔试验场</button>
+            <button type="button" class="chip is-active" data-regime="static" id="btnRegimeStatic" aria-pressed="true">静止</button>
+            <button type="button" class="chip" data-regime="cruise" id="btnRegimeCruise" aria-pressed="false">巡航</button>
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="speedKph">初始巡航车速 <span class="label-note">配平初值</span></label>
+              <div class="steer-head-right">
+                <label class="mini-check" title="通过后轮驱动力矩闭环维持车速"><input type="checkbox" id="speedHold" data-param="speedHold"><span>定速</span></label>
+                <output id="speedKphOut" for="speedKph">0 km/h</output>
+              </div>
+            </div>
+            <input type="range" id="speedKph" data-param="speedKph" data-kind="int" min="0" max="330" step="5" value="0">
+          </div>
+
           <div class="preset-row" role="group" aria-label="路面预设">
             <button type="button" class="chip is-active" data-road-preset="level" aria-pressed="true">水平</button>
             <button type="button" class="chip" data-road-preset="slope" aria-pressed="false">纵坡 8°</button>
@@ -167,6 +203,19 @@
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
         <div class="details-body">
+          <div class="compound-row" role="group" aria-label="轮胎配方">
+            <button type="button" class="chip compound-chip" data-compound="C1" aria-pressed="false"><i class="comp-dot is-c1"></i>C1 硬</button>
+            <button type="button" class="chip compound-chip is-active" data-compound="C3" aria-pressed="true"><i class="comp-dot is-c3"></i>C3 中</button>
+            <button type="button" class="chip compound-chip" data-compound="C5" aria-pressed="false"><i class="comp-dot is-c5"></i>C5 软</button>
+            <button type="button" class="chip compound-chip" data-compound="Inter" aria-pressed="false"><i class="comp-dot is-inter"></i>Inter</button>
+          </div>
+          <div class="control">
+            <div class="control-head">
+              <label for="brakeBias">前轴制动分配 <span class="label-note">Brake Bias · 决定前后先抱死</span></label>
+              <output id="brakeBiasOut" for="brakeBias">56.0%</output>
+            </div>
+            <input type="range" id="brakeBias" data-param="brakeBias" data-kind="decimal1" min="48" max="68" step="0.5" value="56">
+          </div>
           <div class="control split-2">
             <div>
               <div class="control-head"><label for="wheelRateF">前轮心率</label><output id="wheelRateFOut" for="wheelRateF">140 N/mm</output></div>
@@ -288,6 +337,16 @@
               <input type="range" id="inertiaScale" data-param="inertiaScale" data-kind="decimal2" min="0.8" max="1.2" step="0.01" value="1">
             </div>
           </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="maxDriveTorque">后轴驱动扭矩</label><output id="maxDriveTorqueOut" for="maxDriveTorque">4200 N·m</output></div>
+              <input type="range" id="maxDriveTorque" data-param="maxDriveTorque" data-kind="int" min="2000" max="6000" step="100" value="4200">
+            </div>
+            <div>
+              <div class="control-head"><label for="maxBrakeTorque">总峰值制动矩</label><output id="maxBrakeTorqueOut" for="maxBrakeTorque">14000 N·m</output></div>
+              <input type="range" id="maxBrakeTorque" data-param="maxBrakeTorque" data-kind="int" min="8000" max="22000" step="500" value="14000">
+            </div>
+          </div>
         </div>
       </details>
 
@@ -295,15 +354,24 @@
       <details class="panel-section details-section">
         <summary>
           <div class="section-head">
-            <h3>显示与剖视</h3>
+            <h3>显示、相机与剖视</h3>
             <span class="section-hint">05 · VIEW</span>
           </div>
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
         <div class="details-body">
+          <div class="preset-row" role="group" aria-label="相机跟踪模式">
+            <button type="button" class="chip is-active" data-camera-mode="preset" id="btnCamPreset" aria-pressed="true">固定预设</button>
+            <button type="button" class="chip" data-camera-mode="followOrbit" id="btnCamFollow" aria-pressed="false">跟随环绕</button>
+            <button type="button" class="chip" data-camera-mode="chase" id="btnCamChase" aria-pressed="false">追尾相机</button>
+          </div>
           <label class="switch-row">
             <span><b>轮载矢量</b><small>箭头长度与法向力成正比（平均轮载 0.30 m，4.5 倍封顶）</small></span>
             <span class="switch"><input type="checkbox" id="showLoads" data-param="showLoads" checked><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>轮胎切向力矢量</b><small>接地点显示驱动、制动与侧偏合力，饱和变红</small></span>
+            <span class="switch"><input type="checkbox" id="showTireForces" data-param="showTireForces" checked><i></i></span>
           </label>
           <label class="switch-row">
             <span><b>质心与重力线</b><small>世界竖直投影，不随路面法向变化</small></span>
@@ -437,14 +505,30 @@
         </article>
       </div>
 
+      <!-- Layer 2b: Live Grip Budget, Breathing Friction Circles & Balance -->
+      <section class="friction-card" id="frictionCard" aria-label="抓地力预算与呼吸摩擦圆">
+        <div class="friction-head">
+          <span class="garage-title">抓地力预算与摩擦圆</span>
+          <span class="friction-speed"><b id="dynSpeedKph">0.0</b> km/h · Gx <b id="dynAccelLong">0.00</b> · Gy <b id="dynAccelLat">0.00</b></span>
+        </div>
+        <div class="balance-strip" aria-label="整车动态推头甩尾平衡">
+          <span class="bal-side">推头</span>
+          <div class="bal-track"><em class="bal-mid"></em><i class="bal-dot" id="balanceMarker" style="left:50%"></i></div>
+          <span class="bal-side">甩尾</span>
+          <b class="bal-label" id="balanceTag">直行</b>
+        </div>
+        <canvas id="frictionCanvas" class="friction-canvas" width="316" height="152" aria-label="四轮呼吸摩擦圆"></canvas>
+      </section>
+
       <!-- Layer 3: Native Canvas Time-Domain Oscilloscope + A/B Ghost + Summary -->
       <section class="osc-card" id="oscCard" aria-label="时域示波器与 A/B 对比">
         <div class="osc-head">
           <div class="osc-tabs" role="group" aria-label="示波器通道">
-            <button type="button" class="osc-tab is-active" data-osc-channel="attitude" aria-pressed="true">姿态车高</button>
-            <button type="button" class="osc-tab" data-osc-channel="loads" aria-pressed="false">四角轮载</button>
+            <button type="button" class="osc-tab is-active" data-osc-channel="attitude" aria-pressed="true">姿态</button>
+            <button type="button" class="osc-tab" data-osc-channel="loads" aria-pressed="false">轮载</button>
             <button type="button" class="osc-tab" data-osc-channel="forces" aria-pressed="false">力元</button>
-            <button type="button" class="osc-tab" data-osc-channel="road" aria-pressed="false">路面行程</button>
+            <button type="button" class="osc-tab" data-osc-channel="road" aria-pressed="false">行程</button>
+            <button type="button" class="osc-tab" data-osc-channel="wheelSpeed" aria-pressed="false">轮速</button>
           </div>
         </div>
         <canvas id="oscCanvas" class="osc-canvas" width="316" height="144" aria-label="时域波形图"></canvas>
@@ -456,10 +540,10 @@
         </div>
         <div class="osc-baseline-tag" id="oscBaselineTag" hidden></div>
         <div class="osc-summary-grid" id="oscSummary" aria-label="工况自动成绩单">
-          <div><span>CPLV 轮载波动</span><b id="sumCplv">—</b><small class="osc-delta" id="sumCplvDelta"></small></div>
-          <div><span>最小行程余量</span><b id="sumMinGap">—</b><small class="osc-delta" id="sumMinGapDelta"></small></div>
-          <div><span>触底时长</span><b id="sumBottomMs">—</b><small class="osc-delta" id="sumBottomMsDelta"></small></div>
-          <div><span>悬空卸载</span><b id="sumLiftMs">—</b><small class="osc-delta" id="sumLiftMsDelta"></small></div>
+          <div><span id="sumLabel0">CPLV 轮载波动</span><b id="sumCplv">—</b><small class="osc-delta" id="sumCplvDelta"></small></div>
+          <div><span id="sumLabel1">最小行程余量</span><b id="sumMinGap">—</b><small class="osc-delta" id="sumMinGapDelta"></small></div>
+          <div><span id="sumLabel2">触底时长</span><b id="sumBottomMs">—</b><small class="osc-delta" id="sumBottomMsDelta"></small></div>
+          <div><span id="sumLabel3">悬空卸载</span><b id="sumLiftMs">—</b><small class="osc-delta" id="sumLiftMsDelta"></small></div>
         </div>
       </section>
 
