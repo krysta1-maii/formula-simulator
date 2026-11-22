@@ -186,17 +186,17 @@ function runSelftest() {
   const unitsBefore = ui.noteSetupChange(Object.assign({}, current, { units: 'kg' }));
   check('units do not change setup revision', unitsBefore === revision, String(unitsBefore));
   const tests = physics.runDynamicSelfTests(physics.DEFAULTS);
-  check('dynamic self-tests return 10 checks', tests.length === 10, String(tests.length));
+  check('dynamic self-tests return 12 checks', tests.length === 12, String(tests.length));
   check('all dynamic self-tests pass', tests.every((test) => test.ok), tests.filter((test) => !test.ok).map((test) => test.name).join(', '));
-  check('new low-speed checks are present', tests.some((test) => test.name === '低速驻车') && tests.some((test) => test.name === '滑移不反向'));
+  check('new low-speed and P1 checks are present', tests.some((test) => test.name === '低速驻车') && tests.some((test) => test.name === '滑移不反向') && tests.some((test) => test.name === '触底限位非负耗散'));
   return new Promise((resolve) => {
     const seen = [];
     physics.runDynamicSelfTestsChunked(physics.DEFAULTS, {
       sliceMs: 20,
       onTest: (test) => seen.push(test.name),
       onDone: (chunked) => {
-        check('chunked self-tests return 10 checks', chunked.length === 10, String(chunked.length));
-        check('chunked self-tests preserve order', seen.length === 10 && seen.join('|') === tests.map((test) => test.name).join('|'), seen.length + ' names');
+        check('chunked self-tests return 12 checks', chunked.length === 12, String(chunked.length));
+        check('chunked self-tests preserve order', seen.length === 12 && seen.join('|') === tests.map((test) => test.name).join('|'), seen.length + ' names');
         resolve();
       }
     });

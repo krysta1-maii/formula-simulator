@@ -1,8 +1,8 @@
 {
   "name": "formula-simulator",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "private": true,
-  "description": "方程式赛车动力学模拟器 · 内置卧式悬挂与六自由度车身",
+  "description": "Formula Simulator FS-01 · F1 七柱动态实验台、六自由度刚体与时域示波器",
   "type": "module",
   "scripts": {
     "build": "node tools/build.mjs",

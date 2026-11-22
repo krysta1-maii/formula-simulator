@@ -1798,6 +1798,48 @@ function* simDynamicSelfTestSteps(source = state) {
     'vx ' + stopSim.state.vx.toExponential(2) + ' · dx ' + (stopDx * 1000).toFixed(3) + ' mm'
   );
 
+  // P1-4: 7-post in-phase sweep produces zero ARB force and bounded heave response.
+  const sweepSim = simCreate(Object.assign({}, source, { slope: 0, bank: 0, arbFront: 100, arbRear: 100 }), { settle: 0.2 });
+  let sweepHeavePeak = 0;
+  let sweepMaxArb = 0;
+  if (typeof simStartExcitation === 'function' && typeof excitationCreate === 'function') {
+    simStartExcitation(sweepSim, 'heaveSweep', { amplitudeMm: 10, fStartHz: 2, fEndHz: 5, sweepDuration: 0.6, duration: 0.7 });
+    const h0 = sweepSim.reference.heave;
+    for (let i = 0; i < 300; i += 1) {
+      const ev = simStep(sweepSim);
+      sweepHeavePeak = Math.max(sweepHeavePeak, Math.abs(ev.refPos.y - h0) * 1000);
+      for (let c = 0; c < ev.corners.length; c += 1) {
+        sweepMaxArb = Math.max(sweepMaxArb, Math.abs(ev.corners[c].arbForce));
+      }
+    }
+  }
+  yield record(
+    '七柱同相扫频零防倾杆力',
+    sweepSim.flags.finite && sweepHeavePeak > 1 && sweepMaxArb < 1e-4,
+    '峰 ' + sweepHeavePeak.toFixed(2) + ' mm · |ARB| ' + sweepMaxArb.toExponential(1) + ' N'
+  );
+
+  // P1-4: progressive bump stop is non-negative and dissipates energy cleanly.
+  const bumpSim = simCreate(Object.assign({}, source, {
+    slope: 0, bank: 0, wheelRateF: 80, wheelRateR: 90, dampingF: 0.25, dampingR: 0.25,
+    bumpStopGapF: 15, bumpStopGapR: 15
+  }), { settle: 0.2 });
+  simApplyImpulse(bumpSim, 'heave', 2.0);
+  let maxBumpN = 0;
+  let minBumpN = Infinity;
+  for (let i = 0; i < 200; i += 1) {
+    const ev = simStep(bumpSim);
+    for (let c = 0; c < ev.corners.length; c += 1) {
+      if (ev.corners[c].bumpStopForce > maxBumpN) maxBumpN = ev.corners[c].bumpStopForce;
+      if (ev.corners[c].bumpStopForce < minBumpN) minBumpN = ev.corners[c].bumpStopForce;
+    }
+  }
+  yield record(
+    '触底限位非负耗散',
+    bumpSim.flags.finite && maxBumpN > 500 && minBumpN >= 0,
+    '峰 ' + maxBumpN.toFixed(0) + ' N · min ' + minBumpN.toFixed(0) + ' N'
+  );
+
   return tests;
 }
 

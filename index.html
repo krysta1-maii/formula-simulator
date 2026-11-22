@@ -1301,7 +1301,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
 }
 .garage-stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: 1.25fr 0.7fr 1.05fr;
   gap: 6px;
   padding-top: 7px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
@@ -1573,7 +1573,7 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
   <aside class="panel panel-left is-open" id="panelControls" aria-label="五层实验台参数">
     <div class="panel-head">
       <div>
-        <div class="panel-kicker">5-LAYER RIG / SPEC · SETUP · COND · INPUT · VIEW</div>
+        <div class="panel-kicker">5-LAYER RIG · 7-POST BENCH</div>
         <h2>实验台配置</h2>
       </div>
       <button type="button" class="panel-close" data-close-panel="panelControls" aria-label="收起参数面板">
@@ -1892,7 +1892,7 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
           </div>
         </div>
         <div class="garage-stats">
-          <div><span>固有频 h/φ/θ</span><b id="garageFreq">—</b></div>
+          <div><span>固有频 h/φ/θ (Hz)</span><b id="garageFreq">—</b></div>
           <div><span>有效阻尼 ζ<sub>h</sub></span><b id="garageDamp">—</b></div>
           <div><span>车高/余量 F·R</span><b id="garageRhGap">—</b></div>
         </div>
@@ -2157,7 +2157,7 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
           </section>
         </div>
         <div class="modal-foot">
-          <span>Formula Simulator · 七柱动态实验台 v0.4.1 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
+          <span>Formula Simulator · 七柱动态实验台 v0.5.0 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
           <span>五层架构 / 七柱台 / 触底限位 / 示波器 A/B 对比</span>
         </div>
       </div>
@@ -2188,7 +2188,7 @@ const STORAGE_KEY = 'fs01.dynamic.setup.v1';
 const STORAGE_KEY_SETUP = 'fs01.rig.setup.v2';
 const STORAGE_KEY_CONDITION = 'fs01.rig.condition.v2';
 const STORAGE_KEY_VIEW = 'fs01.rig.view.v2';
-const APP_VERSION = '0.4.1';
+const APP_VERSION = '0.5.0';
 
 // Internal module registry to converge cross-file exports without external bundlers.
 const FS = {
@@ -6751,6 +6751,48 @@ function* simDynamicSelfTestSteps(source = state) {
     '滑移不反向',
     stopSim.state.vx >= 0 && stopSim.state.vx < 1e-6 && stopDx >= 0 && stopDx < 1e-4,
     'vx ' + stopSim.state.vx.toExponential(2) + ' · dx ' + (stopDx * 1000).toFixed(3) + ' mm'
+  );
+
+  // P1-4: 7-post in-phase sweep produces zero ARB force and bounded heave response.
+  const sweepSim = simCreate(Object.assign({}, source, { slope: 0, bank: 0, arbFront: 100, arbRear: 100 }), { settle: 0.2 });
+  let sweepHeavePeak = 0;
+  let sweepMaxArb = 0;
+  if (typeof simStartExcitation === 'function' && typeof excitationCreate === 'function') {
+    simStartExcitation(sweepSim, 'heaveSweep', { amplitudeMm: 10, fStartHz: 2, fEndHz: 5, sweepDuration: 0.6, duration: 0.7 });
+    const h0 = sweepSim.reference.heave;
+    for (let i = 0; i < 300; i += 1) {
+      const ev = simStep(sweepSim);
+      sweepHeavePeak = Math.max(sweepHeavePeak, Math.abs(ev.refPos.y - h0) * 1000);
+      for (let c = 0; c < ev.corners.length; c += 1) {
+        sweepMaxArb = Math.max(sweepMaxArb, Math.abs(ev.corners[c].arbForce));
+      }
+    }
+  }
+  yield record(
+    '七柱同相扫频零防倾杆力',
+    sweepSim.flags.finite && sweepHeavePeak > 1 && sweepMaxArb < 1e-4,
+    '峰 ' + sweepHeavePeak.toFixed(2) + ' mm · |ARB| ' + sweepMaxArb.toExponential(1) + ' N'
+  );
+
+  // P1-4: progressive bump stop is non-negative and dissipates energy cleanly.
+  const bumpSim = simCreate(Object.assign({}, source, {
+    slope: 0, bank: 0, wheelRateF: 80, wheelRateR: 90, dampingF: 0.25, dampingR: 0.25,
+    bumpStopGapF: 15, bumpStopGapR: 15
+  }), { settle: 0.2 });
+  simApplyImpulse(bumpSim, 'heave', 2.0);
+  let maxBumpN = 0;
+  let minBumpN = Infinity;
+  for (let i = 0; i < 200; i += 1) {
+    const ev = simStep(bumpSim);
+    for (let c = 0; c < ev.corners.length; c += 1) {
+      if (ev.corners[c].bumpStopForce > maxBumpN) maxBumpN = ev.corners[c].bumpStopForce;
+      if (ev.corners[c].bumpStopForce < minBumpN) minBumpN = ev.corners[c].bumpStopForce;
+    }
+  }
+  yield record(
+    '触底限位非负耗散',
+    bumpSim.flags.finite && maxBumpN > 500 && minBumpN >= 0,
+    '峰 ' + maxBumpN.toFixed(0) + ' N · min ' + minBumpN.toFixed(0) + ' N'
   );
 
   return tests;
@@ -12839,7 +12881,7 @@ function refreshGarageCard(model) {
   }
 
   if (f.frequencies) {
-    setText('garageFreq', `${f.frequencies.heave.toFixed(1)} / ${f.frequencies.roll.toFixed(1)} / ${f.frequencies.pitch.toFixed(1)} Hz`);
+    setText('garageFreq', `${f.frequencies.heave.toFixed(1)} / ${f.frequencies.roll.toFixed(1)} / ${f.frequencies.pitch.toFixed(1)}`);
   }
   if (Number.isFinite(f.heaveDampingRatio)) {
     setText('garageDamp', `${f.heaveDampingRatio.toFixed(2)} ζ`);

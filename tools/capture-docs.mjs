@@ -133,21 +133,46 @@ const main = async () => {
   await evaluate('window.FSApp.setState({ xray: false })');
   await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
   await evaluate("window.FSApp.setCameraPreset('threeQuarter', true)");
-  await evaluate("document.querySelector('#panelControls .panel-scroll').scrollTop = 99999");
-  await evaluate("document.getElementById('btnImpulseHeave').click()");
-  await evaluate('window.FSApp.advanceSimulation(0.08)');
   await evaluate('window.FSApp.setSimRunning(false)');
-  await sleep(300);
+  await evaluate("window.FSApp.runExcitation('kerbStrike')");
+  await evaluate('window.FSApp.advanceSimulation(1.8)');
+  await evaluate('window.FSApp.pinBaselineA()');
+  await evaluate('window.FSApp.setSetup({ dampingF: 0.85, dampingR: 0.85 })');
+  await evaluate('window.FSApp.resetDynamics({ settle: 0.5 })');
+  await evaluate("window.FSApp.runExcitation('kerbStrike')");
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate('window.FSApp.advanceSimulation(1.8)');
+  await evaluate("document.getElementById('oscCard').scrollIntoView({ block: 'center' })");
+  await sleep(350);
   await capture('09-dynamics.png');
+  await evaluate('window.FSApp.clearBaselineA()');
+  await evaluate('window.FSApp.setSetup({ dampingF: 0.35, dampingR: 0.38 })');
+  await evaluate("document.querySelector('#panelTelemetry .panel-scroll').scrollTop = 0");
   await evaluate('window.FSApp.setSimRunning(true)');
 
   await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
   await evaluate('window.FSApp.openModel()');
-  await sleep(900);
+  await sleep(1100);
   await evaluate("document.getElementById('selfTestSummary').scrollIntoView({ block: 'center' })");
   await sleep(500);
   await capture('10-selftests.png');
   await evaluate('window.FSApp.closeModel()');
+
+  // 11 & 12: close-up suspension packaging normal vs xray
+  await evaluate("document.querySelector('[data-close-panel=\"panelControls\"]').click()");
+  await evaluate("document.querySelector('[data-close-panel=\"panelTelemetry\"]').click()");
+  await evaluate('window.FSApp.setState({ xray: false, slope: 0, bank: 0 })');
+  await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
+  await evaluate("window.FSApp.setCameraPreset('side', true)");
+  await sleep(300);
+  await capture('11-suspension-normal.png');
+  await evaluate('window.FSApp.setState({ xray: true })');
+  await sleep(300);
+  await capture('12-suspension-xray.png');
+  await evaluate('window.FSApp.setState({ xray: false })');
+  await evaluate("document.getElementById('btnToggleControls').click()");
+  await evaluate("document.getElementById('btnToggleTelemetry').click()");
+  await sleep(250);
 
   const downloadPath = join(docs, '.downloads');
   try { rmSync(downloadPath, { recursive: true, force: true }); } catch (_) { /* noop */ }

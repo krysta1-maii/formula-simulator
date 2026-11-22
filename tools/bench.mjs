@@ -262,7 +262,7 @@ const metrics = {
   dynamicSelfTests: Object.assign(cleanStats(dynamicStats), {
     unit: 'ms',
     budget: null,
-    count: 10,
+    count: 12,
     note: 'run on demand only; must not run on the periodic frame path'
   }),
   staticCache

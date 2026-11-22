@@ -1113,7 +1113,7 @@ function refreshGarageCard(model) {
   }
 
   if (f.frequencies) {
-    setText('garageFreq', `${f.frequencies.heave.toFixed(1)} / ${f.frequencies.roll.toFixed(1)} / ${f.frequencies.pitch.toFixed(1)} Hz`);
+    setText('garageFreq', `${f.frequencies.heave.toFixed(1)} / ${f.frequencies.roll.toFixed(1)} / ${f.frequencies.pitch.toFixed(1)}`);
   }
   if (Number.isFinite(f.heaveDampingRatio)) {
     setText('garageDamp', `${f.heaveDampingRatio.toFixed(2)} ζ`);

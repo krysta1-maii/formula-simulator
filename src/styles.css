@@ -1292,7 +1292,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
 }
 .garage-stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: 1.25fr 0.7fr 1.05fr;
   gap: 6px;
   padding-top: 7px;
   border-top: 1px solid rgba(255, 255, 255, 0.06);
