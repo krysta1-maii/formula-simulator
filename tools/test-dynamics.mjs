@@ -14,6 +14,7 @@ const factory = new Function('THREE', 'localStorage',
   read('src/js/00-core.js') + '\n' + read('src/js/02-excitation.js') + '\n' + read('src/js/03-suspension.js') + '\n' + read('src/js/04-tire.js') + '\n' + read('src/js/05-body-dynamics.js') + '\n' + read('src/js/06-driveline.js') + '\nreturn {' +
   ' computeStatic, computeBodyInertia, runSelfTests, DEFAULTS, NUM_LIMITS, GRAVITY,' +
   ' simCreate, simReset, simStep, simRunFor, simAdvance, simBuildModel, simApplyImpulse,' +
+  ' simStartExcitation, simStopExcitation, simSetDriverInput,' +
   ' simEvaluate, runDynamicSelfTests, SIM_DT, simQuatFromEuler, simQuatRotate, simEulerFromQuat,' +
   ' suspSolveCorner, suspensionBuild, suspRackForSteer, suspWheelSteer, simReferencePoint,' +
   ' simRetargetReference, simApplyForceAt, suspRockerPoint, suspEvalReset, suspEvalCount' +
@@ -32,6 +33,9 @@ const {
   simAdvance,
   simBuildModel,
   simApplyImpulse,
+  simStartExcitation,
+  simStopExcitation,
+  simSetDriverInput,
   runDynamicSelfTests,
   SIM_DT,
   suspSolveCorner,
@@ -1217,6 +1221,139 @@ console.log('\n[20] joint low-speed saturation never reverses a component');
   check('5000 deterministic low-speed cases never reverse velocity or road yaw',
     lowSpeedCases > 100 && jointCases > 0 && projectedCases > 0 && reversals === 0,
     'low=' + lowSpeedCases + ' joint=' + jointCases + ' projected=' + projectedCases + ' reversals=' + reversals + (first ? ' · ' + first : ''));
+}
+
+console.log('\n[18] P2-2 full-vehicle tire, driveline & planar maneuver closed loop');
+{
+  // 1) Straight-line launch: squat (+pitch), rear load transfer, positive speed & wheel spin.
+  const launchSim = simCreate(make({ venue: 'provingGround', regime: 'static', speedKph: 0 }));
+  const baseRear = launchSim.reference.rearLoad;
+  simStartExcitation(launchSim, 'launch');
+  let maxPitchDeg = -Infinity;
+  let maxRearLoad = 0;
+  for (let i = 0; i < 1000; i += 1) {
+    simStep(launchSim);
+    if (i % 10 === 0) {
+      const m = simBuildModel(launchSim);
+      if (m.poseDeg.pitch > maxPitchDeg) maxPitchDeg = m.poseDeg.pitch;
+      if (m.rearLoad > maxRearLoad) maxRearLoad = m.rearLoad;
+    }
+  }
+  const launchModel = simBuildModel(launchSim);
+  check(
+    'launch acceleration produces squat (+pitch), rear load transfer and forward speed',
+    launchSim.flags.finite && launchModel.speedKph > 50 && maxPitchDeg > 0.05 && maxRearLoad > baseRear + 300 && launchModel.wheelOmega[2] > 35,
+    `v=${launchModel.speedKph.toFixed(1)} km/h · maxPitch=+${maxPitchDeg.toFixed(3)}° · ΔRear=+${(maxRearLoad - baseRear).toFixed(0)} N`
+  );
+
+  // 2) Heavy braking: dive (-pitch), brakeBias switches front vs rear first lockup, halts cleanly at 0.
+  const runBrake = (bias) => {
+    const s = simCreate(make({ venue: 'provingGround', regime: 'cruise', speedKph: 180, brakeBias: bias }));
+    simStartExcitation(s, 'heavyBrake', { brakePeak: 0.72, duration: 5.5 });
+    let firstLock = null;
+    let minPitchDeg = Infinity;
+    let minVx = Infinity;
+    let minOmega = Infinity;
+    for (let i = 0; i < 2800; i += 1) {
+      const ev = simStep(s);
+      const pitchDeg = ev.euler.pitch * 180 / Math.PI;
+      if (pitchDeg < minPitchDeg) minPitchDeg = pitchDeg;
+      if (s.state.vx < minVx) minVx = s.state.vx;
+      for (let c = 0; c < 4; c += 1) {
+        if (s.state.wheelOmega[c] < minOmega) minOmega = s.state.wheelOmega[c];
+        if (!firstLock && ev.corners[c].tire && ev.corners[c].tire.status === 'LOCK') {
+          firstLock = ev.corners[c].key;
+        }
+      }
+    }
+    const endModel = simBuildModel(s);
+    return { firstLock, minPitchDeg, minVx, minOmega, endSpeedKph: endModel.speedKph, mode: s.contact.mode, finite: s.flags.finite };
+  };
+  const frontBiasBrake = runBrake(66);
+  const rearBiasBrake = runBrake(48);
+  check(
+    'heavy brake produces nose dive (-pitch) and halts cleanly without velocity or spin reversal',
+    frontBiasBrake.finite && frontBiasBrake.minPitchDeg < -0.1 && frontBiasBrake.endSpeedKph < 0.1 &&
+      frontBiasBrake.minVx >= -1e-6 && frontBiasBrake.minOmega >= -1e-6 && frontBiasBrake.mode === 'HOLD',
+    `minPitch=${frontBiasBrake.minPitchDeg.toFixed(3)}° · vEnd=${frontBiasBrake.endSpeedKph.toFixed(3)} km/h · mode=${frontBiasBrake.mode}`
+  );
+  check(
+    'brakeBias switches first lockup axle (66% -> Front, 48% -> Rear)',
+    (frontBiasBrake.firstLock === 'FL' || frontBiasBrake.firstLock === 'FR') &&
+      (rearBiasBrake.firstLock === 'RL' || rearBiasBrake.firstLock === 'RR'),
+    `bias 66%: ${frontBiasBrake.firstLock} · bias 48%: ${rearBiasBrake.firstLock}`
+  );
+
+  // 3) Step steer understeer/oversteer balance shifted by front vs rear ARB via tire load sensitivity.
+  const runCorner = (arbF, arbR) => {
+    const s = simCreate(make({
+      venue: 'provingGround', regime: 'cruise', speedKph: 145, speedHold: true,
+      arbFront: arbF, arbRear: arbR, frontWeightPct: 48
+    }));
+    simStartExcitation(s, 'stepSteer', { steerDeg: 6.5, duration: 2.6 });
+    simRunFor(s, 2.2);
+    return simBuildModel(s);
+  };
+  const mFrontStiff = runCorner(100, 0);
+  const mRearStiff = runCorner(0, 100);
+  check(
+    'stiffer front ARB shifts steady cornering balance toward understeer vs stiffer rear ARB',
+    mFrontStiff.sim.finite && mRearStiff.sim.finite &&
+      Math.abs(mFrontStiff.accelG.lat) > 0.6 &&
+      mFrontStiff.balance.understeerDeg > mRearStiff.balance.understeerDeg + 0.15,
+    `F100/R0: Δα=${mFrontStiff.balance.understeerDeg.toFixed(2)}° (ay=${mFrontStiff.accelG.lat.toFixed(2)}G) vs F0/R100: Δα=${mRearStiff.balance.understeerDeg.toFixed(2)}°`
+  );
+
+  // 4) Exit power in slow corner induces power oversteer (rear SPIN + higher yaw rate than coasting).
+  const runExit = (throttlePeak) => {
+    const s = simCreate(make({ venue: 'provingGround', regime: 'cruise', speedKph: 85 }));
+    simStartExcitation(s, 'exitPower', { steerDeg: 10, throttlePeak, duration: 2.5 });
+    let maxYawRate = 0;
+    let rearSpin = false;
+    for (let i = 0; i < 1100; i += 1) {
+      const ev = simStep(s);
+      if (i > 500) {
+        const yr = Math.abs(ev.omegaRoad[1] * 180 / Math.PI);
+        if (yr > maxYawRate) maxYawRate = yr;
+        if (ev.corners[2].tire.status === 'SPIN' || ev.corners[3].tire.status === 'SPIN') rearSpin = true;
+      }
+    }
+    return { maxYawRate, rearSpin, finite: s.flags.finite };
+  };
+  const exitLow = runExit(0.14);
+  const exitFull = runExit(1.0);
+  check(
+    'full throttle on slow-corner exit triggers rear wheelspin and power oversteer yaw spike',
+    exitFull.finite && exitFull.rearSpin && exitFull.maxYawRate > exitLow.maxYawRate + 5,
+    `maint=${exitLow.maxYawRate.toFixed(1)}°/s vs full=${exitFull.maxYawRate.toFixed(1)}°/s (spin=${exitFull.rearSpin})`
+  );
+
+  // 5) 60 Hz vs 144 Hz frame-rate determinism during combined trailBrake maneuver.
+  const runRate = (hz) => {
+    const s = simCreate(make({ venue: 'provingGround', regime: 'cruise', speedKph: 160 }));
+    simStartExcitation(s, 'trailBrake', { duration: 2.2 });
+    const target = 1.6;
+    let guard = 0;
+    while (s.time + 1e-12 < target && guard < 10000) {
+      simAdvance(s, Math.min(1 / hz, target - s.time));
+      guard += 1;
+    }
+    while (s.time + 1e-12 < target) simStep(s);
+    return s;
+  };
+  const r60 = runRate(60);
+  const r144 = runRate(144);
+  const sameDriving =
+    r60.state.x === r144.state.x && r60.state.y === r144.state.y && r60.state.z === r144.state.z &&
+    r60.state.vx === r144.state.vx && r60.state.vz === r144.state.vz &&
+    r60.state.qw === r144.state.qw && r60.state.qy === r144.state.qy &&
+    r60.state.wheelOmega.every((w, idx) => w === r144.state.wheelOmega[idx]) &&
+    r60.state.wheelAngle.every((a, idx) => a === r144.state.wheelAngle[idx]);
+  check(
+    '60 Hz and 144 Hz produce bit-identical state & wheel angles during trail braking',
+    sameDriving && r60.flags.finite,
+    `x=${r60.state.x.toFixed(3)} m · z=${r60.state.z.toFixed(3)} m · wFL=${r60.state.wheelOmega[0].toFixed(2)} rad/s`
+  );
 }
 
 console.log('\n' + (failures === 0 ? 'PASS' : 'FAIL') + '  ' + (checks - failures) + '/' + checks + ' checks');

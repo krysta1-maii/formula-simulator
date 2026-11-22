@@ -67,6 +67,74 @@ const EXCITATION_PRESETS = Object.freeze({
     impulseKind: 'pitch',
     scale: 1.0,
     duration: 0.12
+  }),
+  launch: Object.freeze({
+    kind: 'launch',
+    label: '起步加速',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'static',
+    defaultSpeedKph: 0,
+    defaultSpeedHold: false,
+    throttlePeak: 1.0,
+    duration: 3.8
+  }),
+  heavyBrake: Object.freeze({
+    kind: 'heavyBrake',
+    label: '高速重刹',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 200,
+    defaultSpeedHold: false,
+    brakePeak: 0.72,
+    duration: 4.5
+  }),
+  trailBrake: Object.freeze({
+    kind: 'trailBrake',
+    label: '带刹入弯',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 160,
+    defaultSpeedHold: false,
+    brakePeak: 0.85,
+    steerDeg: 8.5,
+    duration: 3.5
+  }),
+  stepSteer: Object.freeze({
+    kind: 'stepSteer',
+    label: '阶跃转向',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 140,
+    defaultSpeedHold: true,
+    steerDeg: 6.0,
+    duration: 3.5
+  }),
+  chicaneFlick: Object.freeze({
+    kind: 'chicaneFlick',
+    label: 'S 弯翻身',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 150,
+    defaultSpeedHold: true,
+    steerDeg: 7.0,
+    duration: 3.4
+  }),
+  exitPower: Object.freeze({
+    kind: 'exitPower',
+    label: '出弯给油',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 85,
+    defaultSpeedHold: false,
+    steerDeg: 10.0,
+    throttlePeak: 1.0,
+    duration: 3.2
   })
 });
 
@@ -81,10 +149,14 @@ function excitationCreate(kind, startTime = 0, params = {}) {
     category: preset.category,
     startTime: Number.isFinite(startTime) ? startTime : 0,
     duration,
-    tailDuration: preset.category === 'road' ? 0.6 : 1.4,
+    tailDuration: preset.category === 'road' ? 0.6 : (preset.category === 'maneuver' ? 0.4 : 1.4),
+    defaultVenue: preset.defaultVenue || null,
+    defaultRegime: preset.defaultRegime || null,
+    defaultSpeedKph: Number.isFinite(merged.speedKph) ? clamp(Number(merged.speedKph), 0, 330) : (preset.defaultSpeedKph || 0),
+    defaultSpeedHold: typeof merged.speedHold === 'boolean' ? merged.speedHold : Boolean(preset.defaultSpeedHold),
     params: {
       amplitudeMm: clamp(Number(merged.amplitudeMm != null ? merged.amplitudeMm : (preset.amplitudeMm || 0)), 0, 45),
-      speedKph: clamp(Number(merged.speedKph != null ? merged.speedKph : (preset.speedKph || 120)), 20, 340),
+      speedKph: clamp(Number(merged.speedKph != null ? merged.speedKph : (preset.speedKph != null ? preset.speedKph : (preset.defaultSpeedKph || 120))), 0, 340),
       side: merged.side === 'right' ? 'right' : 'left',
       pulseLengthM: clamp(Number(merged.pulseLengthM != null ? merged.pulseLengthM : (preset.pulseLengthM || 2.2)), 0.6, 8.0),
       freqHz: clamp(Number(merged.freqHz != null ? merged.freqHz : (preset.freqHz || 8)), 1, 20),
@@ -93,6 +165,10 @@ function excitationCreate(kind, startTime = 0, params = {}) {
       fEndHz: clamp(Number(merged.fEndHz != null ? merged.fEndHz : (preset.fEndHz || 8)), 0.5, 15),
       sweepDuration: clamp(Number(merged.sweepDuration != null ? merged.sweepDuration : (preset.sweepDuration || Math.max(0.5, duration - 0.8))), 0.2, duration),
       scale: clamp(Number(merged.scale != null ? merged.scale : (preset.scale || 1)), 0.2, 2.5),
+      steerDeg: clamp(Number(merged.steerDeg != null ? merged.steerDeg : (preset.steerDeg || 6)), -18, 18),
+      throttlePeak: clamp(Number(merged.throttlePeak != null ? merged.throttlePeak : (preset.throttlePeak != null ? preset.throttlePeak : 1)), 0, 1),
+      brakePeak: clamp(Number(merged.brakePeak != null ? merged.brakePeak : (preset.brakePeak != null ? preset.brakePeak : 1)), 0, 1),
+      speedHold: typeof merged.speedHold === 'boolean' ? merged.speedHold : Boolean(preset.defaultSpeedHold),
       impulseKind: preset.impulseKind || null
     }
   };
@@ -162,6 +238,13 @@ function evalChirp(tau, sweepDuration, f0, f1, ampM) {
   };
 }
 
+const _excControls = {
+  steerDeg: 0,
+  throttle: 0,
+  brake: 0,
+  speedHold: false
+};
+
 const _excOut = {
   active: false,
   done: true,
@@ -169,20 +252,30 @@ const _excOut = {
   elapsed: 0,
   roadY: [0, 0, 0, 0],
   roadVelY: [0, 0, 0, 0],
+  controls: null,
   bodyForceRoad: null,
   bodyForceOffset: null,
   bodyForceAtCg: false
 };
 
+function smoothRamp(t, t0, t1, y0, y1) {
+  if (t <= t0) return y0;
+  if (t >= t1 || t1 <= t0) return y1;
+  const u = (t - t0) / (t1 - t0);
+  const s = u * u * (3 - 2 * u);
+  return y0 + (y1 - y0) * s;
+}
+
 /**
  * Deterministic evaluation of an active excitation at simTime.
- * Returns reusable scalar buffers (roadY, roadVelY) to avoid per-substep GC.
+ * Returns reusable scalar buffers (roadY, roadVelY, controls) to avoid per-substep GC.
  */
 function excitationEvaluate(excitation, simTime, context = {}) {
   const roadY = _excOut.roadY;
   const roadVelY = _excOut.roadVelY;
   roadY[0] = 0; roadY[1] = 0; roadY[2] = 0; roadY[3] = 0;
   roadVelY[0] = 0; roadVelY[1] = 0; roadVelY[2] = 0; roadVelY[3] = 0;
+  _excOut.controls = null;
   _excOut.bodyForceRoad = null;
   _excOut.bodyForceOffset = null;
   _excOut.bodyForceAtCg = false;
@@ -245,6 +338,72 @@ function excitationEvaluate(excitation, simTime, context = {}) {
     // Left (+u) vs Right (-u) anti-phase excitation drives roll and ARB.
     roadY[0] = w.y; roadY[1] = -w.y; roadY[2] = w.y; roadY[3] = -w.y;
     roadVelY[0] = w.dy; roadVelY[1] = -w.dy; roadVelY[2] = w.dy; roadVelY[3] = -w.dy;
+  } else if (excitation.category === 'maneuver') {
+    let steerDeg = 0;
+    let throttle = 0;
+    let brake = 0;
+    let speedHold = Boolean(p.speedHold);
+    if (kind === 'launch') {
+      if (elapsed < 0.15) throttle = smoothRamp(elapsed, 0, 0.15, 0, p.throttlePeak);
+      else if (elapsed < duration - 0.2) throttle = p.throttlePeak;
+      else throttle = smoothRamp(elapsed, duration - 0.2, duration, p.throttlePeak, 0);
+    } else if (kind === 'heavyBrake') {
+      if (elapsed < 0.12) brake = 0;
+      else if (elapsed < 0.68) brake = smoothRamp(elapsed, 0.12, 0.68, 0, p.brakePeak);
+      else brake = p.brakePeak;
+    } else if (kind === 'trailBrake') {
+      if (elapsed < 0.12) {
+        brake = 0; steerDeg = 0;
+      } else if (elapsed < 0.22) {
+        brake = smoothRamp(elapsed, 0.12, 0.22, 0, p.brakePeak);
+      } else if (elapsed < 0.72) {
+        brake = p.brakePeak;
+      } else if (elapsed < 1.52) {
+        brake = smoothRamp(elapsed, 0.72, 1.52, p.brakePeak, 0);
+        steerDeg = smoothRamp(elapsed, 0.72, 1.52, 0, p.steerDeg);
+      } else if (elapsed < duration - 0.3) {
+        steerDeg = p.steerDeg;
+      } else {
+        steerDeg = smoothRamp(elapsed, duration - 0.3, duration, p.steerDeg, 0);
+      }
+    } else if (kind === 'stepSteer') {
+      if (elapsed < 0.25) steerDeg = 0;
+      else if (elapsed < 0.40) steerDeg = smoothRamp(elapsed, 0.25, 0.40, 0, p.steerDeg);
+      else steerDeg = p.steerDeg;
+      speedHold = true;
+    } else if (kind === 'chicaneFlick') {
+      if (elapsed < 0.20) steerDeg = 0;
+      else if (elapsed < 0.35) steerDeg = smoothRamp(elapsed, 0.20, 0.35, 0, p.steerDeg);
+      else if (elapsed < 1.15) steerDeg = p.steerDeg;
+      else if (elapsed < 1.40) steerDeg = smoothRamp(elapsed, 1.15, 1.40, p.steerDeg, -p.steerDeg);
+      else if (elapsed < 2.45) steerDeg = -p.steerDeg;
+      else if (elapsed < 2.75) steerDeg = smoothRamp(elapsed, 2.45, 2.75, -p.steerDeg, 0);
+      else steerDeg = 0;
+      speedHold = true;
+    } else if (kind === 'exitPower') {
+      const maint = 0.14;
+      if (elapsed < 0.20) {
+        steerDeg = smoothRamp(elapsed, 0, 0.20, 0, p.steerDeg);
+        throttle = maint;
+      } else if (elapsed < 0.95) {
+        steerDeg = p.steerDeg;
+        throttle = maint;
+      } else if (elapsed < 1.10) {
+        steerDeg = p.steerDeg;
+        throttle = smoothRamp(elapsed, 0.95, 1.10, maint, p.throttlePeak);
+      } else if (elapsed < duration - 0.3) {
+        steerDeg = p.steerDeg;
+        throttle = p.throttlePeak;
+      } else {
+        steerDeg = smoothRamp(elapsed, duration - 0.3, duration, p.steerDeg, 0);
+        throttle = smoothRamp(elapsed, duration - 0.3, duration, p.throttlePeak, 0);
+      }
+    }
+    _excControls.steerDeg = steerDeg;
+    _excControls.throttle = throttle;
+    _excControls.brake = brake;
+    _excControls.speedHold = speedHold;
+    _excOut.controls = _excControls;
   }
 
   _excOut.active = true;

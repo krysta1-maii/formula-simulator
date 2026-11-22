@@ -26,9 +26,10 @@ const SIM_MAX_FRAME_DT = 0.5;
 const SIM_MAX_BACKLOG = 0.5;
 const SIM_REST_SPEED = 1e-4;
 const SIM_ANGULAR_LIMIT = 40;
-const SIM_LINEAR_LIMIT = 80;
+const SIM_LINEAR_LIMIT = 120;
 const SIM_BOUND_X = 4.2;
 const SIM_BOUND_Z = 2.6;
+const SIM_PROVING_BOUND = 5000;
 const SIM_IMPULSE_SECONDS = 0.12;
 // B2-1: latched contact state machine.
 const SIM_ARREST_SPEED = 2e-3;
@@ -41,12 +42,32 @@ const SIM_BUMP_REF = 0.012;
 const SIM_BUMP_DAMPING = 4500;
 const SIM_SAMPLE_STRIDE = 5; // 500 Hz / 5 = 100 Hz oscilloscope sampling
 const _evalQuat = { x: 0, y: 0, z: 0, w: 1 };
+const _tireHeadingScratch = { fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1 };
+const _tireTorquesScratch = { throttleEff: 0, brakeEff: 0, drive: [0, 0, 0, 0], brakeCap: [0, 0, 0, 0] };
+const _tireCornerScratch = [
+  { vLong: 0, vLat: 0, vWheel: 0, vDenX: 0.8, kappaSS: 0, sigmaYSS: 0, nextKappa: 0, nextSigmaY: 0, alphaRad: 0, alphaDeg: 0, muEff: 1.4, fMax: 0, fx: 0, fy: 0, forceRoadX: 0, forceRoadZ: 0, usage: 0, dFxDomega: 0, status: 'GRIP' },
+  { vLong: 0, vLat: 0, vWheel: 0, vDenX: 0.8, kappaSS: 0, sigmaYSS: 0, nextKappa: 0, nextSigmaY: 0, alphaRad: 0, alphaDeg: 0, muEff: 1.4, fMax: 0, fx: 0, fy: 0, forceRoadX: 0, forceRoadZ: 0, usage: 0, dFxDomega: 0, status: 'GRIP' },
+  { vLong: 0, vLat: 0, vWheel: 0, vDenX: 0.8, kappaSS: 0, sigmaYSS: 0, nextKappa: 0, nextSigmaY: 0, alphaRad: 0, alphaDeg: 0, muEff: 1.4, fMax: 0, fx: 0, fy: 0, forceRoadX: 0, forceRoadZ: 0, usage: 0, dFxDomega: 0, status: 'GRIP' },
+  { vLong: 0, vLat: 0, vWheel: 0, vDenX: 0.8, kappaSS: 0, sigmaYSS: 0, nextKappa: 0, nextSigmaY: 0, alphaRad: 0, alphaDeg: 0, muEff: 1.4, fMax: 0, fx: 0, fy: 0, forceRoadX: 0, forceRoadZ: 0, usage: 0, dFxDomega: 0, status: 'GRIP' }
+];
+const _tireParamScratch = {
+  normalN: 0, surfaceGrip: 1.4, compound: 'C3',
+  vPatchX: 0, vPatchZ: 0, fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1,
+  wheelOmega: 0, wheelRadius: 0.36, prevKappa: 0, prevSigmaY: 0,
+  dt: SIM_DT, braking: false, driving: false
+};
+const _drivelineParamScratch = {
+  maxDriveTorque: 4200, maxBrakeTorque: 14000, brakeBias: 56,
+  throttle: 0, brake: 0, speedHold: false, targetSpeedMs: 0,
+  bodyForwardSpeed: 0, wheelOmega: null
+};
 
 let SIM = null;
 
 function simContactState() {
   return {
     mode: 'HOLD',
+    branch: 'parking',
     dwell: 0,
     since: 0,
     changes: 0,
@@ -186,7 +207,9 @@ function simEquilibriumState(reference) {
     qz: q[3],
     wx: 0,
     wy: 0,
-    wz: 0
+    wz: 0,
+    wheelOmega: [0, 0, 0, 0],
+    wheelAngle: [0, 0, 0, 0]
   };
 }
 
@@ -331,12 +354,41 @@ function simInitializeReference(sim) {
   return sim;
 }
 
+function simApplyCruiseInitialCondition(sim) {
+  const src = sim.reference && sim.reference.source ? sim.reference.source : null;
+  if (!src) return;
+  if (src.regime === 'cruise' && Number.isFinite(src.speedKph) && src.speedKph > 0.1) {
+    const v0 = src.speedKph / 3.6;
+    const R = sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.36;
+    const w0 = v0 / R;
+    sim.state.vx = v0;
+    sim.state.vy = 0;
+    sim.state.vz = 0;
+    sim.state.wheelOmega[0] = w0;
+    sim.state.wheelOmega[1] = w0;
+    sim.state.wheelOmega[2] = w0;
+    sim.state.wheelOmega[3] = w0;
+    sim.tireState.kappa[0] = 0; sim.tireState.kappa[1] = 0; sim.tireState.kappa[2] = 0; sim.tireState.kappa[3] = 0;
+    sim.tireState.sigmaY[0] = 0; sim.tireState.sigmaY[1] = 0; sim.tireState.sigmaY[2] = 0; sim.tireState.sigmaY[3] = 0;
+    sim.contact.mode = 'SLIP';
+    sim.contact.branch = 'tire';
+    sim.contact.reason = 'cruise';
+    sim.flags.holding = false;
+    sim.flags.sliding = true;
+  }
+}
+
 function simCreate(source = state, options = {}) {
   const settle = options.settle || 0;
   const snapshot = simSetupSnapshot(source);
   const sim = {
     reference: computeStatic(snapshot),
     state: null,
+    tireState: { kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0] },
+    driverInput: {
+      throttle: clamp(Number(snapshot.throttle) || 0, 0, 1),
+      brake: clamp(Number(snapshot.brake) || 0, 0, 1)
+    },
     time: 0,
     stepCount: 0,
     impulse: null,
@@ -370,6 +422,7 @@ function simCreate(source = state, options = {}) {
   sim.lastAdvance = 0;
   sim.timeScale = 1;
   simInitializeReference(sim);
+  simApplyCruiseInitialCondition(sim);
   if (settle > 0) simRunFor(sim, settle);
   return sim;
 }
@@ -379,6 +432,11 @@ function simReset(sim, source = state, options = {}) {
   const snapshot = simSetupSnapshot(source);
   sim.reference = computeStatic(snapshot);
   sim.state = simEquilibriumState(sim.reference);
+  sim.tireState = { kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0] };
+  sim.driverInput = {
+    throttle: clamp(Number(snapshot.throttle) || 0, 0, 1),
+    brake: clamp(Number(snapshot.brake) || 0, 0, 1)
+  };
   setActiveGeometry(sim.reference.source);
   sim.geometryRevision = sim.reference.geometryRevision;
   sim.steerApplied = sim.reference.source.steer;
@@ -407,8 +465,16 @@ function simReset(sim, source = state, options = {}) {
   };
   sim.resetCount += 1;
   simInitializeReference(sim);
+  simApplyCruiseInitialCondition(sim);
   if (settle > 0) simRunFor(sim, settle);
   return sim;
+}
+
+function simSetDriverInput(sim, patch = {}) {
+  if (!sim) return;
+  if (!sim.driverInput) sim.driverInput = { throttle: 0, brake: 0 };
+  if (Number.isFinite(Number(patch.throttle))) sim.driverInput.throttle = clamp(Number(patch.throttle), 0, 1);
+  if (Number.isFinite(Number(patch.brake))) sim.driverInput.brake = clamp(Number(patch.brake), 0, 1);
 }
 
 /**
@@ -443,6 +509,9 @@ function simRetargetReference(sim, source = state) {
   bodyState.vz += deltaVelocity[2];
 
   sim.reference = next;
+  if (!sim.driverInput) sim.driverInput = { throttle: 0, brake: 0 };
+  sim.driverInput.throttle = clamp(Number(next.source.throttle) || 0, 0, 1);
+  sim.driverInput.brake = clamp(Number(next.source.brake) || 0, 0, 1);
   setActiveGeometry(next.source);
   sim.geometryRevision = next.geometryRevision;
   sim.steerApplied = next.source.steer;
@@ -717,18 +786,23 @@ function simEvaluate(sim, dt = SIM_DT) {
   const rackShift = sim.rackShift || 0;
   let degraded = false;
 
-  // Evaluate 7-post road elevation u_road(t) and vertical road velocity du_road/dt.
+  // Evaluate 7-post road elevation u_road(t) or open-loop driving maneuver controls.
   const activeExc = simActiveExcitation(sim);
   let roadY = [0, 0, 0, 0];
   let roadVelY = [0, 0, 0, 0];
-  if (activeExc && activeExc.category === 'road' && typeof excitationEvaluate === 'function') {
+  let maneuverControls = null;
+  if (activeExc && typeof excitationEvaluate === 'function') {
     const excRes = excitationEvaluate(activeExc, sim.time, {
       wheelbase: reference.dims.L,
       cgBody: reference.cgBody,
       mass
     });
-    roadY = [excRes.roadY[0], excRes.roadY[1], excRes.roadY[2], excRes.roadY[3]];
-    roadVelY = [excRes.roadVelY[0], excRes.roadVelY[1], excRes.roadVelY[2], excRes.roadVelY[3]];
+    if (activeExc.category === 'road') {
+      roadY = [excRes.roadY[0], excRes.roadY[1], excRes.roadY[2], excRes.roadY[3]];
+      roadVelY = [excRes.roadVelY[0], excRes.roadVelY[1], excRes.roadVelY[2], excRes.roadVelY[3]];
+    } else if (activeExc.category === 'maneuver' && excRes.controls) {
+      maneuverControls = excRes.controls;
+    }
   }
 
   for (let i = 0; i < reference.wheels.length; i += 1) {
@@ -916,6 +990,44 @@ function simEvaluate(sim, dt = SIM_DT) {
     Math.abs(bodyState.vz) < SIM_REST_SPEED &&
     Math.abs(omegaRoad[1]) < SIM_REST_SPEED;
 
+  // Determine whether dynamic tire + 4-wheel spin branch is active.
+  // Static tilt rig with zero pedal input stays on the validated 0.4.1/0.5.0
+  // HOLD/SLIP parking state machine for zero regression.
+  const driverThrottle = maneuverControls
+    ? maneuverControls.throttle
+    : (sim.driverInput ? sim.driverInput.throttle : (Number(source.throttle) || 0));
+  const driverBrake = maneuverControls
+    ? maneuverControls.brake
+    : (sim.driverInput ? sim.driverInput.brake : (Number(source.brake) || 0));
+  const speedHoldActive = maneuverControls
+    ? Boolean(maneuverControls.speedHold)
+    : Boolean(source.speedHold);
+  const wheelOmega = bodyState.wheelOmega || [0, 0, 0, 0];
+  const wheelRadius = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+  const wheelMaxSpeed = Math.max(
+    Math.abs(wheelOmega[0]), Math.abs(wheelOmega[1]),
+    Math.abs(wheelOmega[2]), Math.abs(wheelOmega[3])
+  ) * wheelRadius;
+  const isProvingGround = source.venue === 'provingGround';
+  const isCruise = source.regime === 'cruise';
+  const hasManeuver = Boolean(maneuverControls);
+  const hasPedal = driverThrottle > 1e-6 || driverBrake > 1e-6;
+  const useTireBranch = Boolean(
+    typeof tireEvaluateCorner === 'function' &&
+    typeof drivelineComputeTorques === 'function' &&
+    (isProvingGround || isCruise || hasManeuver || hasPedal || wheelMaxSpeed > 0.05)
+  );
+
+  // Body planar heading unit vectors in road XZ plane.
+  let bodyFwdX = 1 - 2 * (q[2] * q[2] + q[3] * q[3]);
+  let bodyFwdZ = 2 * (q[1] * q[3] - q[0] * q[2]);
+  const bodyFwdLen = Math.hypot(bodyFwdX, bodyFwdZ);
+  if (bodyFwdLen > 1e-9) { bodyFwdX /= bodyFwdLen; bodyFwdZ /= bodyFwdLen; }
+  else { bodyFwdX = 1; bodyFwdZ = 0; }
+  const bodyRightX = -bodyFwdZ;
+  const bodyRightZ = bodyFwdX;
+  const bodyForwardSpeed = bodyState.vx * bodyFwdX + bodyState.vz * bodyFwdZ;
+
   // B2-1: latched HOLD/SLIP contact state. simEvaluate only proposes
   // contactNext; simStep commits it after the integration step.
   const previousContact = sim.contact || simContactState();
@@ -932,6 +1044,10 @@ function simEvaluate(sim, dt = SIM_DT) {
     if (planarSpeed > SIM_ARREST_SPEED) { mode = 'SLIP'; reason = 'speed'; }
     else if (Math.abs(omegaRoad[1]) > SIM_ARREST_RATE) { mode = 'SLIP'; reason = 'yaw'; }
     else if (maxSlipSpeed > SIM_ARREST_SPEED) { mode = 'SLIP'; reason = 'slip'; }
+    else if (useTireBranch && (driverThrottle > 1e-6 || speedHoldActive || hasManeuver || wheelMaxSpeed > SIM_ARREST_SPEED)) {
+      mode = 'SLIP';
+      reason = driverThrottle > 1e-6 || hasManeuver ? 'drive' : 'wheel';
+    }
     else if (sumNormal <= 1e-6 || lifted) { mode = 'SLIP'; reason = 'lift'; }
     else if (demand > capacity) { mode = 'SLIP'; reason = 'demand'; }
     modeChanged = mode === 'SLIP';
@@ -940,16 +1056,77 @@ function simEvaluate(sim, dt = SIM_DT) {
   const frictionForces = [];
   let usage = 0;
   const arrest = { planar: false, yaw: false };
-  const recordFriction = (corner, friction) => {
+  const recordFriction = (corner, friction, cornerUsage) => {
     frictionForces.push(friction);
     corner.friction = friction;
     simApplyForceAt(sim, corner.contact, friction, 'friction');
-    if (frictionCoefficient > 1e-9 && corner.force > 1e-9) {
+    if (Number.isFinite(cornerUsage)) {
+      usage = Math.max(usage, cornerUsage);
+    } else if (frictionCoefficient > 1e-9 && corner.force > 1e-9) {
       usage = Math.max(usage, Math.hypot(friction[0], friction[2]) / (frictionCoefficient * corner.force));
     }
   };
 
-  if (sumNormal > 1e-6) {
+  let throttleEff = 0;
+  let brakeEff = 0;
+  let torques = null;
+  const compound = source.tireCompound || 'C3';
+  const tireState = sim.tireState || { kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0] };
+
+  if (useTireBranch && mode === 'SLIP') {
+    _drivelineParamScratch.maxDriveTorque = Number.isFinite(source.maxDriveTorque) ? source.maxDriveTorque : 4200;
+    _drivelineParamScratch.maxBrakeTorque = Number.isFinite(source.maxBrakeTorque) ? source.maxBrakeTorque : 14000;
+    _drivelineParamScratch.brakeBias = Number.isFinite(source.brakeBias) ? source.brakeBias : 56;
+    _drivelineParamScratch.throttle = driverThrottle;
+    _drivelineParamScratch.brake = driverBrake;
+    _drivelineParamScratch.speedHold = speedHoldActive;
+    _drivelineParamScratch.targetSpeedMs = (Number.isFinite(source.speedKph) ? source.speedKph : 0) / 3.6;
+    _drivelineParamScratch.bodyForwardSpeed = bodyForwardSpeed;
+    _drivelineParamScratch.wheelOmega = wheelOmega;
+    torques = drivelineComputeTorques(_drivelineParamScratch, _tireTorquesScratch);
+    throttleEff = torques.throttleEff;
+    brakeEff = torques.brakeEff;
+
+    for (let i = 0; i < corners.length; i += 1) {
+      const corner = corners[i];
+      const heading = tireWheelHeading(q, corner.solved ? corner.solved.wheelQuat : null, _tireHeadingScratch);
+      _tireParamScratch.normalN = corner.force;
+      _tireParamScratch.surfaceGrip = frictionCoefficient;
+      _tireParamScratch.compound = compound;
+      _tireParamScratch.vPatchX = corner.slipVelocity[0];
+      _tireParamScratch.vPatchZ = corner.slipVelocity[1];
+      _tireParamScratch.fwdX = heading.fwdX;
+      _tireParamScratch.fwdZ = heading.fwdZ;
+      _tireParamScratch.rightX = heading.rightX;
+      _tireParamScratch.rightZ = heading.rightZ;
+      _tireParamScratch.wheelOmega = wheelOmega[i];
+      _tireParamScratch.wheelRadius = wheelRadius;
+      _tireParamScratch.prevKappa = tireState.kappa[i];
+      _tireParamScratch.prevSigmaY = tireState.sigmaY[i];
+      _tireParamScratch.dt = dt;
+      _tireParamScratch.braking = brakeEff > 0.05;
+      _tireParamScratch.driving = throttleEff > 0.05 && i >= 2;
+
+      const tRes = tireEvaluateCorner(_tireParamScratch, _tireCornerScratch[i]);
+      corner.tire = {
+        fx: tRes.fx,
+        fy: tRes.fy,
+        fMax: tRes.fMax,
+        muEff: tRes.muEff,
+        usage: tRes.usage,
+        kappa: tRes.nextKappa,
+        alphaDeg: tRes.alphaDeg,
+        status: tRes.status,
+        vLong: tRes.vLong,
+        vLat: tRes.vLat,
+        vWheel: tRes.vWheel,
+        dFxDomega: tRes.dFxDomega,
+        nextKappa: tRes.nextKappa,
+        nextSigmaY: tRes.nextSigmaY
+      };
+      recordFriction(corner, [tRes.forceRoadX, 0, tRes.forceRoadZ], tRes.usage);
+    }
+  } else if (sumNormal > 1e-6) {
     if (mode === 'HOLD') {
       for (const corner of corners) {
         const share = corner.force / sumNormal;
@@ -1066,6 +1243,37 @@ function simEvaluate(sim, dt = SIM_DT) {
     }
   }
 
+  // Populate lightweight tire summary for corners when in parking/HOLD mode so
+  // breathing friction circles always reflect live corner normal load & capacity.
+  for (let i = 0; i < corners.length; i += 1) {
+    const corner = corners[i];
+    if (corner.tire) continue;
+    const f = corner.friction || [0, 0, 0];
+    const muEff = typeof tireEffectiveMu === 'function'
+      ? tireEffectiveMu(corner.force, frictionCoefficient, compound)
+      : frictionCoefficient;
+    const fMax = corner.force > 1e-6 ? muEff * corner.force : 0;
+    const fx = f[0] * bodyFwdX + f[2] * bodyFwdZ;
+    const fy = f[0] * bodyRightX + f[2] * bodyRightZ;
+    const u = fMax > 1e-6 ? Math.hypot(fx, fy) / fMax : 0;
+    corner.tire = {
+      fx,
+      fy,
+      fMax,
+      muEff,
+      usage: u,
+      kappa: 0,
+      alphaDeg: 0,
+      status: corner.force <= 1 ? 'LIFT' : (u >= 0.90 ? 'SLIDE' : 'GRIP'),
+      vLong: 0,
+      vLat: 0,
+      vWheel: wheelOmega[i] * wheelRadius,
+      dFxDomega: 0,
+      nextKappa: 0,
+      nextSigmaY: 0
+    };
+  }
+
   if (impulse) {
     const impulsePoint = [cg[0] + impulseLeverRoad[0], cg[1] + impulseLeverRoad[1], cg[2] + impulseLeverRoad[2]];
     simApplyForceAt(sim, impulsePoint, impulse.forceRoad, 'impulse');
@@ -1079,8 +1287,10 @@ function simEvaluate(sim, dt = SIM_DT) {
   delete sim._evalAccum;
 
   const stepIndex = Math.round(sim.time / dt);
+  const branchName = useTireBranch && mode === 'SLIP' ? 'tire' : 'parking';
   const contactNext = {
     mode,
+    branch: branchName,
     dwell: modeChanged ? 0 : previousContact.dwell,
     since: modeChanged ? sim.time : previousContact.since,
     changes: modeChanged ? previousContact.changes + 1 : previousContact.changes,
@@ -1089,6 +1299,12 @@ function simEvaluate(sim, dt = SIM_DT) {
     slipSpeed: maxSlipSpeed,
     usage
   };
+
+  // Planar body-frame G-forces (excluding road-normal vertical reaction).
+  const accelRoadX = mode === 'HOLD' ? 0 : (force[0] / mass);
+  const accelRoadZ = mode === 'HOLD' ? 0 : (force[2] / mass);
+  const accelLongG = (accelRoadX * bodyFwdX + accelRoadZ * bodyFwdZ) / GRAVITY;
+  const accelLatG = (accelRoadX * bodyRightX + accelRoadZ * bodyRightZ) / GRAVITY;
 
   return {
     force,
@@ -1102,6 +1318,13 @@ function simEvaluate(sim, dt = SIM_DT) {
     euler,
     omegaRoad,
     velocity,
+    bodyFwdX,
+    bodyFwdZ,
+    bodyRightX,
+    bodyRightZ,
+    bodyForwardSpeed,
+    accelLongG,
+    accelLatG,
     sumNormal,
     normalMomentY,
     externalTangent,
@@ -1109,6 +1332,11 @@ function simEvaluate(sim, dt = SIM_DT) {
     capacity,
     holding: mode === 'HOLD',
     sliding: mode === 'SLIP',
+    tireBranch: branchName === 'tire',
+    throttleEff,
+    brakeEff,
+    torques,
+    maneuverControls,
     contactNext,
     arrest,
     impulse,
@@ -1123,6 +1351,32 @@ function simEvaluate(sim, dt = SIM_DT) {
 function simIntegrate(sim, dt) {
   const bodyState = sim.state;
   const reference = sim.reference;
+
+  // Apply scripted maneuver steering to the real rack linkage before evaluating forces.
+  const activeExc = simActiveExcitation(sim);
+  if (activeExc && activeExc.category === 'maneuver' && typeof excitationEvaluate === 'function') {
+    const preExc = excitationEvaluate(activeExc, sim.time, { wheelbase: reference.dims.L });
+    if (preExc.controls && Number.isFinite(preExc.controls.steerDeg)) {
+      const targetSteer = preExc.controls.steerDeg;
+      if (Math.abs(targetSteer - (sim.steerApplied || 0)) > 1e-6) {
+        if (reference.suspension) {
+          if (Math.abs(targetSteer) < 1e-9) {
+            sim.rackShift = 0;
+          } else {
+            const point = simReferencePoint(sim);
+            sim.rackShift = suspRackForSteer(
+              reference.suspension.corners,
+              point,
+              new THREE.Quaternion(bodyState.qx, bodyState.qy, bodyState.qz, bodyState.qw),
+              targetSteer * DEG
+            );
+          }
+        }
+        sim.steerApplied = targetSteer;
+      }
+    }
+  }
+
   const evaluation = simEvaluate(sim, dt);
   const mass = reference.mass;
   const inertia = reference.inertia;
@@ -1146,12 +1400,61 @@ function simIntegrate(sim, dt) {
     accel[2] = 0;
   }
 
+  const vxBefore = bodyState.vx;
+  const vzBefore = bodyState.vz;
   bodyState.vx += accel[0] * dt;
   bodyState.vy += accel[1] * dt;
   bodyState.vz += accel[2] * dt;
   bodyState.wx += alpha[0] * dt;
   bodyState.wy += alpha[1] * dt;
   bodyState.wz += alpha[2] * dt;
+
+  // Integrate four-wheel spin & commit relaxation-length slip states when in tire branch.
+  if (evaluation.tireBranch && evaluation.torques && typeof drivelineStepWheel === 'function') {
+    const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+    const inertias = typeof WHEEL_INERTIA !== 'undefined' ? WHEEL_INERTIA : [1.15, 1.15, 1.45, 1.45];
+    if (!bodyState.wheelOmega) bodyState.wheelOmega = [0, 0, 0, 0];
+    if (!bodyState.wheelAngle) bodyState.wheelAngle = [0, 0, 0, 0];
+    if (!sim.tireState) sim.tireState = { kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0] };
+    for (let i = 0; i < 4; i += 1) {
+      const corner = evaluation.corners[i];
+      const t = corner.tire;
+      const wStep = drivelineStepWheel(
+        bodyState.wheelOmega[i],
+        evaluation.torques.drive[i],
+        evaluation.torques.brakeCap[i],
+        t.fx,
+        corner.force,
+        wheelR,
+        inertias[i],
+        t.dFxDomega,
+        t.vLong,
+        dt
+      );
+      bodyState.wheelOmega[i] = wStep.omega;
+      bodyState.wheelAngle[i] += wStep.omega * dt;
+      sim.tireState.kappa[i] = t.nextKappa;
+      sim.tireState.sigmaY[i] = t.nextSigmaY;
+    }
+    // Braking zero-crossing clamp for vehicle planar velocity so braking to rest never reverses.
+    if (evaluation.brakeEff > 0.05 && evaluation.throttleEff <= 1e-6) {
+      const preSpd = Math.hypot(vxBefore, vzBefore);
+      const dot = vxBefore * bodyState.vx + vzBefore * bodyState.vz;
+      if (preSpd < 0.8 && (dot <= 0 || Math.hypot(bodyState.vx, bodyState.vz) < 0.02)) {
+        bodyState.vx = 0;
+        bodyState.vz = 0;
+        if (Math.abs(evaluation.omegaRoad[1]) < 0.25) simSetRoadYawRate(bodyState, q, 0);
+      }
+    }
+  } else if (evaluation.holding) {
+    if (bodyState.wheelOmega) {
+      bodyState.wheelOmega[0] = 0; bodyState.wheelOmega[1] = 0; bodyState.wheelOmega[2] = 0; bodyState.wheelOmega[3] = 0;
+    }
+    if (sim.tireState) {
+      sim.tireState.kappa[0] = 0; sim.tireState.kappa[1] = 0; sim.tireState.kappa[2] = 0; sim.tireState.kappa[3] = 0;
+      sim.tireState.sigmaY[0] = 0; sim.tireState.sigmaY[1] = 0; sim.tireState.sigmaY[2] = 0; sim.tireState.sigmaY[3] = 0;
+    }
+  }
 
   if (evaluation.holding) {
     bodyState.vx = 0;
@@ -1214,15 +1517,17 @@ function simIntegrate(sim, dt) {
   bodyState.qy = nextQ[2];
   bodyState.qz = nextQ[3];
 
-  // Centre-of-mass bounds of the test rig.
-  if (Math.abs(bodyState.x) > SIM_BOUND_X) {
-    bodyState.x = Math.sign(bodyState.x) * SIM_BOUND_X;
+  // Centre-of-mass bounds: tight rig deck in 'rig' mode, wide proving ground in 'provingGround'.
+  const boundX = reference.source && reference.source.venue === 'provingGround' ? SIM_PROVING_BOUND : SIM_BOUND_X;
+  const boundZ = reference.source && reference.source.venue === 'provingGround' ? SIM_PROVING_BOUND : SIM_BOUND_Z;
+  if (Math.abs(bodyState.x) > boundX) {
+    bodyState.x = Math.sign(bodyState.x) * boundX;
     bodyState.vx = 0;
     bodyState.vz = 0;
     sim.flags.boundary = true;
   }
-  if (Math.abs(bodyState.z) > SIM_BOUND_Z) {
-    bodyState.z = Math.sign(bodyState.z) * SIM_BOUND_Z;
+  if (Math.abs(bodyState.z) > boundZ) {
+    bodyState.z = Math.sign(bodyState.z) * boundZ;
     bodyState.vx = 0;
     bodyState.vz = 0;
     sim.flags.boundary = true;
@@ -1233,11 +1538,12 @@ function simIntegrate(sim, dt) {
     bodyState.vx, bodyState.vy, bodyState.vz,
     bodyState.qw, bodyState.qx, bodyState.qy, bodyState.qz,
     bodyState.wx, bodyState.wy, bodyState.wz
-  ].every(Number.isFinite);
+  ].every(Number.isFinite) && (!bodyState.wheelOmega || bodyState.wheelOmega.every(Number.isFinite));
   if (!finite) {
     sim.flags.finite = false;
     sim.flags.recovered = true;
     sim.state = simEquilibriumState(reference);
+    sim.tireState = { kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0] };
     sim.cornerSeed = [null, null, null, null];
     sim.cornerRatio = [null, null, null, null];
     sim.contact = simContactState();
@@ -1272,14 +1578,25 @@ function simIntegrate(sim, dt) {
     }
     contactNext.slipSpeed = slip;
     const canPark = evaluation.demand <= evaluation.capacity * (1 - SIM_HOLD_HYSTERESIS);
-    if (speed <= SIM_ARREST_SPEED && Math.abs(omegaPost[1]) <= SIM_ARREST_RATE &&
-        slip <= SIM_ARREST_SPEED && canPark) {
+    const wheelRPost = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+    const wheelPostSpeed = bodyState.wheelOmega
+      ? Math.max(
+        Math.abs(bodyState.wheelOmega[0]), Math.abs(bodyState.wheelOmega[1]),
+        Math.abs(bodyState.wheelOmega[2]), Math.abs(bodyState.wheelOmega[3])
+      ) * wheelRPost
+      : 0;
+    const unpowered = evaluation.throttleEff <= 1e-6 && !evaluation.maneuverControls;
+    const tireBrakedArrest = evaluation.tireBranch && evaluation.brakeEff > 0.05 && evaluation.throttleEff <= 1e-6 &&
+      speed <= 0.03 && Math.abs(omegaPost[1]) <= 0.03 && wheelPostSpeed <= 0.03 && canPark;
+    if ((speed <= SIM_ARREST_SPEED && Math.abs(omegaPost[1]) <= SIM_ARREST_RATE &&
+        slip <= SIM_ARREST_SPEED && wheelPostSpeed <= SIM_ARREST_SPEED && canPark && unpowered) || tireBrakedArrest) {
       contactNext.dwell += 1;
     } else {
       contactNext.dwell = 0;
     }
     if (contactNext.dwell >= SIM_ARREST_DWELL) {
       contactNext.mode = 'HOLD';
+      contactNext.branch = 'parking';
       contactNext.since = sim.time + dt;
       contactNext.changes += 1;
       contactNext.lastChangeStep = Math.round((sim.time + dt) / dt);
@@ -1287,6 +1604,13 @@ function simIntegrate(sim, dt) {
       bodyState.vx = 0;
       bodyState.vz = 0;
       simSetRoadYawRate(bodyState, qPost, 0);
+      if (bodyState.wheelOmega) {
+        bodyState.wheelOmega[0] = 0; bodyState.wheelOmega[1] = 0; bodyState.wheelOmega[2] = 0; bodyState.wheelOmega[3] = 0;
+      }
+      if (sim.tireState) {
+        sim.tireState.kappa[0] = 0; sim.tireState.kappa[1] = 0; sim.tireState.kappa[2] = 0; sim.tireState.kappa[3] = 0;
+        sim.tireState.sigmaY[0] = 0; sim.tireState.sigmaY[1] = 0; sim.tireState.sigmaY[2] = 0; sim.tireState.sigmaY[3] = 0;
+      }
     }
   }
   sim.flags.holding = contactNext.mode === 'HOLD';
@@ -1310,6 +1634,21 @@ function simStep(sim, dt = SIM_DT) {
     const rhRBase = typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45;
     const rhF = rhFBase + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000;
     const rhR = rhRBase + 0.5 * (corners[2].cornerRelY + corners[3].cornerRelY) * 1000;
+    const wheelR = sim.reference && sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.36;
+    const wOm = sim.state.wheelOmega || [0, 0, 0, 0];
+    const speedKph = Math.hypot(sim.state.vx, sim.state.vz) * 3.6;
+    const alphaF = 0.5 * ((corners[0].tire ? corners[0].tire.alphaDeg : 0) + (corners[1].tire ? corners[1].tire.alphaDeg : 0));
+    const alphaR = 0.5 * ((corners[2].tire ? corners[2].tire.alphaDeg : 0) + (corners[3].tire ? corners[3].tire.alphaDeg : 0));
+    const understeerDeg = (speedKph > 10 && Math.max(Math.abs(alphaF), Math.abs(alphaR)) > 0.4)
+      ? (Math.abs(alphaF) - Math.abs(alphaR))
+      : 0;
+    let lockWheel = null;
+    for (let i = 0; i < 4; i += 1) {
+      if (corners[i].tire && corners[i].tire.status === 'LOCK') {
+        lockWheel = corners[i].key;
+        break;
+      }
+    }
     sim.onSample({
       t: sim.time,
       heaveMm: evaluation.refPos.y * 1000,
@@ -1325,6 +1664,16 @@ function simStep(sim, dt = SIM_DT) {
       damperF: [corners[0].dampingForce, corners[1].dampingForce, corners[2].dampingForce, corners[3].dampingForce],
       arbF: [corners[0].arbForce, corners[1].arbForce, corners[2].arbForce, corners[3].arbForce],
       bumpF: [corners[0].bumpStopForce, corners[1].bumpStopForce, corners[2].bumpStopForce, corners[3].bumpStopForce],
+      speedKph,
+      wheelKph: [wOm[0] * wheelR * 3.6, wOm[1] * wheelR * 3.6, wOm[2] * wheelR * 3.6, wOm[3] * wheelR * 3.6],
+      accelLongG: evaluation.accelLongG || 0,
+      accelLatG: evaluation.accelLatG || 0,
+      yawRateDeg: evaluation.omegaRoad[1] * RAD,
+      understeerDeg,
+      lockWheel,
+      steerDeg: sim.steerApplied || 0,
+      posX: sim.state.x,
+      posZ: sim.state.z,
       lifted: corners[0].force <= 1 || corners[1].force <= 1 || corners[2].force <= 1 || corners[3].force <= 1,
       bottomed: rhF <= 0 || rhR <= 0 ||
         corners[0].remainingGapMm <= 0 || corners[1].remainingGapMm <= 0 ||
@@ -1551,20 +1900,75 @@ function simBuildModel(sim, source = state) {
     solverDegraded: Boolean(sim.solverDegraded || evaluation.degraded),
     solverFailed: Boolean(sim.solverFailed),
     mode: sim.contact ? sim.contact.mode : 'HOLD',
+    branch: sim.contact && sim.contact.branch ? sim.contact.branch : 'parking',
     dwell: sim.contact ? sim.contact.dwell : 0,
     since: sim.contact ? sim.contact.since : 0,
     changes: sim.contact ? sim.contact.changes : 0,
     lastChangeStep: sim.contact ? sim.contact.lastChangeStep : 0,
     reason: sim.contact ? sim.contact.reason : null,
     slipSpeed: sim.contact ? sim.contact.slipSpeed : 0,
-    usage: sim.contact ? sim.contact.usage : 0
+    usage: sim.contact ? sim.contact.usage : 0,
+    throttleEff: evaluation.throttleEff || 0,
+    brakeEff: evaluation.brakeEff || 0,
+    steerApplied: sim.steerApplied || 0
   };
+
+  const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+  const wheelOmega = state.wheelOmega ? state.wheelOmega.slice() : [0, 0, 0, 0];
+  const wheelAngle = state.wheelAngle ? state.wheelAngle.slice() : [0, 0, 0, 0];
+  const wheelSpeedKph = wheelOmega.map((w) => w * wheelR * 3.6);
+  const speedMs = Math.hypot(state.vx, state.vz);
+  const speedKph = speedMs * 3.6;
+  const tires = corners.map((corner, idx) => {
+    const t = corner.tire || { fx: 0, fy: 0, fMax: 0, muEff: 0, usage: 0, kappa: 0, alphaDeg: 0, status: 'GRIP' };
+    return {
+      key: corner.key,
+      fx: t.fx,
+      fy: t.fy,
+      fMax: t.fMax,
+      muEff: t.muEff,
+      usage: t.usage,
+      kappa: t.kappa,
+      alphaDeg: t.alphaDeg,
+      status: t.status,
+      wheelSpeedKph: wheelSpeedKph[idx]
+    };
+  });
+  const alphaFrontDeg = 0.5 * (tires[0].alphaDeg + tires[1].alphaDeg);
+  const alphaRearDeg = 0.5 * (tires[2].alphaDeg + tires[3].alphaDeg);
+  const turningActive = speedKph > 10 && Math.max(Math.abs(alphaFrontDeg), Math.abs(alphaRearDeg)) > 0.4;
+  const understeerDeg = turningActive ? (Math.abs(alphaFrontDeg) - Math.abs(alphaRearDeg)) : 0;
+  const balanceLabel = !turningActive
+    ? '直行 Straight'
+    : understeerDeg > 0.6
+      ? '推头 Understeer'
+      : understeerDeg < -0.6
+        ? '甩尾 Oversteer'
+        : '中性 Neutral';
 
   return Object.assign({}, reference, {
     dynamic: true,
     geometryRevision: reference.geometryRevision,
     physicsRevision: reference.geometryRevision,
     sim: simInfo,
+    venue: reference.source ? (reference.source.venue || 'rig') : 'rig',
+    speedMs,
+    speedKph,
+    wheelOmega,
+    wheelAngle,
+    wheelSpeedKph,
+    accelG: {
+      long: evaluation.accelLongG || 0,
+      lat: evaluation.accelLatG || 0
+    },
+    tires,
+    balance: {
+      alphaFrontDeg,
+      alphaRearDeg,
+      understeerDeg,
+      turningActive,
+      label: balanceLabel
+    },
     bodyPos: { x: refPos.x, y: refPos.y, z: refPos.z },
     bodyQuat: q,
     bodyYaw: euler.yaw,
@@ -1885,6 +2289,7 @@ if (typeof FS !== 'undefined' && FS && FS.dynamics) {
     simCreate,
     simReset,
     simRetargetReference,
+    simSetDriverInput,
     simApplyImpulse,
     simStartExcitation,
     simStopExcitation,
