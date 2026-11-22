@@ -12,6 +12,87 @@ const SUSP_RATIO_MIN = 0.2;
 const SUSP_RATIO_MAX = 2.5;
 const SUSP_INSTANT_RATIO_MIN = 0.05;
 
+/* ------------------------------ scalar scratch pool ------------------------------ */
+// Module-level reusable buffers for the hot kinematic solve path.
+// Eliminates per-substep THREE.Vector3 / THREE.Quaternion allocations.
+
+function makeEvalScratch() {
+  return {
+    f0: 0, f1: 0, f2: 0,
+    blx: 0, bly: 0, blz: 0,
+    bux: 0, buy: 0, buz: 0,
+    cx: 0, cy: 0, cz: 0,
+    tx: 0, ty: 0, tz: 0,
+    px: 0, py: 0, pz: 0,
+    linex: 0, liney: 0, linez: 0,
+    segLen: 0,
+    q0x: 0, q0y: 0, q0z: 0, q0w: 1,
+    qSx: 0, qSy: 0, qSz: 0, qSw: 1,
+    qUx: 0, qUy: 0, qUz: 0, qUw: 1,
+    wqx: 0, wqy: 0, wqz: 0, wqw: 1,
+    axlex: 0, axley: 0, axlez: 0,
+    nbx: 0, nby: 1, nbz: 0,
+    cb: 0,
+    downProjection: 1
+  };
+}
+
+const _sEval = makeEvalScratch();
+const _sEvalEps = makeEvalScratch();
+const _sJ = [new Float64Array(3), new Float64Array(3), new Float64Array(3)];
+const _sJLast = [new Float64Array(3), new Float64Array(3), new Float64Array(3)];
+const _sDelta = new Float64Array(3);
+const _sDqdy = new Float64Array(3);
+const _sRawWarm = { thL: 0, thU: 0, spin: 0, converged: false, error: 0, hasJ: false };
+const _sRawCold = { thL: 0, thU: 0, spin: 0, converged: false, error: 0, hasJ: false };
+const _sEvalCold = makeEvalScratch();
+const _sJCold = [new Float64Array(3), new Float64Array(3), new Float64Array(3)];
+
+function suspSolve3Into(J, b0, b1, b2, out) {
+  const j00 = J[0][0], j01 = J[0][1], j02 = J[0][2];
+  const j10 = J[1][0], j11 = J[1][1], j12 = J[1][2];
+  const j20 = J[2][0], j21 = J[2][1], j22 = J[2][2];
+  const c00 = j11 * j22 - j12 * j21;
+  const c01 = j10 * j22 - j12 * j20;
+  const c02 = j10 * j21 - j11 * j20;
+  const D = j00 * c00 - j01 * c01 + j02 * c02;
+  if (!Number.isFinite(D) || Math.abs(D) < 1e-14) return false;
+  const invD = 1 / D;
+  const x0 = (b0 * c00 - j01 * (b1 * j22 - j12 * b2) + j02 * (b1 * j21 - j11 * b2)) * invD;
+  const x1 = (j00 * (b1 * j22 - j12 * b2) - b0 * c01 + j02 * (j10 * b2 - b1 * j20)) * invD;
+  const x2 = (j00 * (j11 * b2 - b1 * j21) - j01 * (j10 * b2 - b1 * j20) + b0 * c02) * invD;
+  if (!Number.isFinite(x0) || !Number.isFinite(x1) || !Number.isFinite(x2)) return false;
+  out[0] = x0;
+  out[1] = x1;
+  out[2] = x2;
+  return true;
+}
+
+function suspCopyJ(src, dst) {
+  dst[0][0] = src[0][0]; dst[0][1] = src[0][1]; dst[0][2] = src[0][2];
+  dst[1][0] = src[1][0]; dst[1][1] = src[1][1]; dst[1][2] = src[1][2];
+  dst[2][0] = src[2][0]; dst[2][1] = src[2][1]; dst[2][2] = src[2][2];
+}
+
+function suspCopyEval(src, dst) {
+  dst.f0 = src.f0; dst.f1 = src.f1; dst.f2 = src.f2;
+  dst.blx = src.blx; dst.bly = src.bly; dst.blz = src.blz;
+  dst.bux = src.bux; dst.buy = src.buy; dst.buz = src.buz;
+  dst.cx = src.cx; dst.cy = src.cy; dst.cz = src.cz;
+  dst.tx = src.tx; dst.ty = src.ty; dst.tz = src.tz;
+  dst.px = src.px; dst.py = src.py; dst.pz = src.pz;
+  dst.linex = src.linex; dst.liney = src.liney; dst.linez = src.linez;
+  dst.segLen = src.segLen;
+  dst.q0x = src.q0x; dst.q0y = src.q0y; dst.q0z = src.q0z; dst.q0w = src.q0w;
+  dst.qSx = src.qSx; dst.qSy = src.qSy; dst.qSz = src.qSz; dst.qSw = src.qSw;
+  dst.qUx = src.qUx; dst.qUy = src.qUy; dst.qUz = src.qUz; dst.qUw = src.qUw;
+  dst.wqx = src.wqx; dst.wqy = src.wqy; dst.wqz = src.wqz; dst.wqw = src.wqw;
+  dst.axlex = src.axlex; dst.axley = src.axley; dst.axlez = src.axlez;
+  dst.nbx = src.nbx; dst.nby = src.nby; dst.nbz = src.nbz;
+  dst.cb = src.cb;
+  dst.downProjection = src.downProjection;
+}
+
 /**
  * Hardpoints and design geometry for the four corners.
  *
@@ -121,6 +202,10 @@ function suspDesign(corner) {
   const axisU = anchor.upperFront.clone().sub(anchor.upperRear).normalize();
   const pushTip0 = suspRockerPoint(corner, corner.rocker.pushArm, corner.rocker.baseAngle);
   const damperTip0 = suspRockerPoint(corner, corner.rocker.damperArm, corner.rocker.baseAngle);
+  const axle0 = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
+  const pivot = corner.rocker.pivot;
+  const pushArm = corner.rocker.pushArm;
+  const damperArm = corner.rocker.damperArm;
   const design = {
     BL0,
     BU0,
@@ -141,7 +226,44 @@ function suspDesign(corner) {
     damperLength0: damperTip0.distanceTo(anchor.damper),
     innerTrack0: anchor.track.clone(),
     tireRadius: center.y,
-    restQuat: quat.clone()
+    restQuat: quat.clone(),
+    // Flat scalar cache for allocation-free hot path
+    bl0x: BL0.x, bl0y: BL0.y, bl0z: BL0.z,
+    bu0x: BU0.x, bu0y: BU0.y, bu0z: BU0.z,
+    t0x: T0.x, t0y: T0.y, t0z: T0.z,
+    p0x: P0.x, p0y: P0.y, p0z: P0.z,
+    c0x: center.x, c0y: center.y, c0z: center.z,
+    line0x: line0.x, line0y: line0.y, line0z: line0.z,
+    axLx: axisL.x, axLy: axisL.y, axLz: axisL.z,
+    axLPx: anchor.lowerFront.x, axLPy: anchor.lowerFront.y, axLPz: anchor.lowerFront.z,
+    axUx: axisU.x, axUy: axisU.y, axUz: axisU.z,
+    axUPx: anchor.upperFront.x, axUPy: anchor.upperFront.y, axUPz: anchor.upperFront.z,
+    blOffLx: BL0.x - anchor.lowerFront.x,
+    blOffLy: BL0.y - anchor.lowerFront.y,
+    blOffLz: BL0.z - anchor.lowerFront.z,
+    buOffUx: BU0.x - anchor.upperFront.x,
+    buOffUy: BU0.y - anchor.upperFront.y,
+    buOffUz: BU0.z - anchor.upperFront.z,
+    cOffBLx: center.x - BL0.x,
+    cOffBLy: center.y - BL0.y,
+    cOffBLz: center.z - BL0.z,
+    tOffBLx: T0.x - BL0.x,
+    tOffBLy: T0.y - BL0.y,
+    tOffBLz: T0.z - BL0.z,
+    pOffBLx: P0.x - BL0.x,
+    pOffBLy: P0.y - BL0.y,
+    pOffBLz: P0.z - BL0.z,
+    inTrx: anchor.track.x, inTry: anchor.track.y, inTrz: anchor.track.z,
+    rQx: quat.x, rQy: quat.y, rQz: quat.z, rQw: quat.w,
+    axle0x: axle0.x, axle0y: axle0.y, axle0z: axle0.z,
+    pivotX: pivot.x, pivotY: pivot.y, pivotZ: pivot.z,
+    pushArmX: pushArm.x, pushArmY: pushArm.y, pushArmZ: pushArm.z,
+    pushArmRho: Math.hypot(pushArm.x, pushArm.y),
+    pushArmPhi: Math.atan2(pushArm.y, pushArm.x),
+    damperArmX: damperArm.x, damperArmY: damperArm.y, damperArmZ: damperArm.z,
+    damperArmRho: Math.hypot(damperArm.x, damperArm.y),
+    damperArmPhi: Math.atan2(damperArm.y, damperArm.x),
+    damperX: anchor.damper.x, damperY: anchor.damper.y, damperZ: anchor.damper.z
   };
   corner.designData = design;
   return design;
@@ -150,18 +272,8 @@ function suspDesign(corner) {
 /* ------------------------------ mechanism solve ------------------------------ */
 
 function suspSolve3(J, b) {
-  const det = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-    - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-    + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-  const D = det(J);
-  if (!Number.isFinite(D) || Math.abs(D) < 1e-14) return null;
   const out = [0, 0, 0];
-  for (let k = 0; k < 3; k += 1) {
-    const M = [[J[0][0], J[0][1], J[0][2]], [J[1][0], J[1][1], J[1][2]], [J[2][0], J[2][1], J[2][2]]];
-    for (let i = 0; i < 3; i += 1) M[i][k] = b[i];
-    out[k] = det(M) / D;
-  }
-  return out.every(Number.isFinite) ? out : null;
+  return suspSolve3Into(J, b[0], b[1], b[2], out) ? out : null;
 }
 
 let SUSP_EVAL_COUNT = 0;
@@ -174,168 +286,420 @@ function suspEvalCount() {
   return SUSP_EVAL_COUNT;
 }
 
-function suspEval(corner, bodyPos, bodyQuat, rackShift, thL, thU, spin) {
+function suspEvalInto(corner, bodyPos, bodyQuat, rackShift, thL, thU, spin, roadY, out) {
   SUSP_EVAL_COUNT += 1;
-  const d = suspDesign(corner);
-  const inlet = d.innerTrack0.clone();
-  if (corner.front) inlet.z += rackShift;
-  const BL = d.BL0.clone().sub(d.axisLPoint).applyAxisAngle(d.axisL, thL).add(d.axisLPoint);
-  const BU = d.BU0.clone().sub(d.axisUPoint).applyAxisAngle(d.axisU, thU).add(d.axisUPoint);
-  const line = BU.clone().sub(BL).normalize();
-  const q0 = new THREE.Quaternion().setFromUnitVectors(d.line0, line);
-  const qSpin = new THREE.Quaternion().setFromAxisAngle(line, spin);
-  const qU = qSpin.multiply(q0);
-  const place = (p) => p.clone().sub(d.BL0).applyQuaternion(qU).add(BL);
-  const C = place(d.C0);
-  const T = place(d.T0);
-  const P = place(d.P0);
-  const axle = new THREE.Vector3(0, 0, 1).applyQuaternion(d.restQuat).applyQuaternion(qU);
-  const inv = bodyQuat ? bodyQuat.clone().invert() : new THREE.Quaternion();
-  const nb = new THREE.Vector3(0, 1, 0).applyQuaternion(inv);
-  const cb = -bodyPos.y;
-  const downProjection = Math.sqrt(Math.max(0, 1 - Math.pow(nb.dot(axle), 2)));
-  const f = [
-    BU.distanceTo(BL) - d.d0,
-    T.distanceTo(inlet) - d.tie0,
-    nb.dot(C) - d.tireRadius * downProjection - cb
-  ];
-  return { f, BL, BU, C, T, P, qU, axle, nb, cb, downProjection, wheelQuat: qU.clone().multiply(d.restQuat) };
-}
+  const d = corner.designData || suspDesign(corner);
+  const inTrx = d.inTrx;
+  const inTry = d.inTry;
+  const inTrz = d.inTrz + (corner.front ? (rackShift || 0) : 0);
 
-function suspJacobianAt(corner, bodyPos, bodyQuat, rackShift, e, thL, thU, spin) {
-  const J = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-  const eps = 1e-6;
-  const eL = suspEval(corner, bodyPos, bodyQuat, rackShift, thL + eps, thU, spin);
-  const eU = suspEval(corner, bodyPos, bodyQuat, rackShift, thL, thU + eps, spin);
-  const eS = suspEval(corner, bodyPos, bodyQuat, rackShift, thL, thU, spin + eps);
-  for (let i = 0; i < 3; i += 1) {
-    J[i][0] = (eL.f[i] - e.f[i]) / eps;
-    J[i][1] = (eU.f[i] - e.f[i]) / eps;
-    J[i][2] = (eS.f[i] - e.f[i]) / eps;
-  }
-  return J;
-}
+  // Rotate BL0 - axisLPoint about axisL by thL (Rodrigues formula).
+  const cL = Math.cos(thL), sL = Math.sin(thL), omcL = 1 - cL;
+  const kLx = d.axLx, kLy = d.axLy, kLz = d.axLz;
+  const vLx = d.blOffLx, vLy = d.blOffLy, vLz = d.blOffLz;
+  const dotL = kLx * vLx + kLy * vLy + kLz * vLz;
+  const blx = d.axLPx + vLx * cL + (kLy * vLz - kLz * vLy) * sL + kLx * dotL * omcL;
+  const bly = d.axLPy + vLy * cL + (kLz * vLx - kLx * vLz) * sL + kLy * dotL * omcL;
+  const blz = d.axLPz + vLz * cL + (kLx * vLy - kLy * vLx) * sL + kLz * dotL * omcL;
 
-function suspJacobianAnalytic(corner, state, rackShift, thL, thU, spin) {
-  const d = suspDesign(corner);
-  const line = state.BU.clone().sub(state.BL).normalize();
-  const segLen = state.BU.distanceTo(state.BL);
-  if (!(segLen > 1e-12)) return null;
-  const q0 = new THREE.Quaternion().setFromUnitVectors(d.line0, line);
-  const qSpin = new THREE.Quaternion().setFromAxisAngle(line, spin);
-  const qU = state.qU;
-  if (!qU) return null;
-  const project = (v) => v.clone().sub(line.clone().multiplyScalar(line.dot(v)));
-  const omegaOf = (dqU) => {
-    const conj = new THREE.Quaternion(-qU.x, -qU.y, -qU.z, qU.w);
-    const prod = new THREE.Quaternion().multiplyQuaternions(dqU, conj);
-    return new THREE.Vector3(2 * prod.x, 2 * prod.y, 2 * prod.z);
-  };
-  const q0Derivative = (dLine) => {
-    const axd = new THREE.Vector3().crossVectors(d.line0, dLine);
-    const ad = d.line0.dot(dLine);
-    const nrm = (1 + d.line0.dot(line)) / q0.w;
-    return new THREE.Quaternion(
-      (axd.x - (ad * q0.x) / nrm) / nrm,
-      (axd.y - (ad * q0.y) / nrm) / nrm,
-      (axd.z - (ad * q0.z) / nrm) / nrm,
-      (ad - (ad * q0.w) / nrm) / nrm
-    );
-  };
-  const dBL = new THREE.Vector3().crossVectors(d.axisL, state.BL.clone().sub(d.axisLPoint));
-  const dBU = new THREE.Vector3().crossVectors(d.axisU, state.BU.clone().sub(d.axisUPoint));
-  const dLineL = project(dBL.clone().negate()).divideScalar(segLen);
-  const dLineU = project(dBU).divideScalar(segLen);
-  const omegaL = omegaOf(qSpin.clone().multiply(q0Derivative(dLineL)));
-  const omegaU = omegaOf(qSpin.clone().multiply(q0Derivative(dLineU)));
-  const omegaS = omegaOf(new THREE.Quaternion(0.5 * line.x, 0.5 * line.y, 0.5 * line.z, 0).multiply(qU));
-  const inlet = d.innerTrack0.clone();
-  if (corner.front) inlet.z += rackShift || 0;
-  const tVec = state.T.clone().sub(inlet);
-  const tLen = tVec.length();
-  const f1Dir = tLen > 1e-12 ? tVec.clone().divideScalar(tLen) : new THREE.Vector3();
-  const nb = state.nb;
-  const down = state.downProjection;
-  const J = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
-  const cols = [
-    { bl: dBL, bu: null, omega: omegaL },
-    { bl: null, bu: dBU, omega: omegaU },
-    { bl: null, bu: null, omega: omegaS }
-  ];
-  for (let c = 0; c < 3; c += 1) {
-    const col = cols[c];
-    const bl = col.bl || new THREE.Vector3();
-    const bu = col.bu || new THREE.Vector3();
-    J[0][c] = line.dot(bu.clone().sub(bl));
-    const dT = new THREE.Vector3().crossVectors(col.omega, state.T.clone().sub(state.BL)).add(bl);
-    J[1][c] = f1Dir.dot(dT);
-    const dC = new THREE.Vector3().crossVectors(col.omega, state.C.clone().sub(state.BL)).add(bl);
-    const dAxle = new THREE.Vector3().crossVectors(col.omega, state.axle.clone());
-    const nbDotAxle = nb.dot(state.axle);
-    const dDown = down > 1e-9 ? -(nbDotAxle * nb.dot(dAxle)) / down : 0;
-    J[2][c] = nb.dot(dC) - d.tireRadius * dDown;
-  }
-  return J;
-}
+  // Rotate BU0 - axisUPoint about axisU by thU.
+  const cU = Math.cos(thU), sU = Math.sin(thU), omcU = 1 - cU;
+  const kUx = d.axUx, kUy = d.axUy, kUz = d.axUz;
+  const vUx = d.buOffUx, vUy = d.buOffUy, vUz = d.buOffUz;
+  const dotU = kUx * vUx + kUy * vUy + kUz * vUz;
+  const bux = d.axUPx + vUx * cU + (kUy * vUz - kUz * vUy) * sU + kUx * dotU * omcU;
+  const buy = d.axUPy + vUy * cU + (kUz * vUx - kUx * vUz) * sU + kUy * dotU * omcU;
+  const buz = d.axUPz + vUz * cU + (kUx * vUy - kUy * vUx) * sU + kUz * dotU * omcU;
 
-function suspSolveRaw(corner, bodyPos, bodyQuat, rackShift, seed, cold) {
-  const start = seed && !cold ? seed : { thL: 0, thU: 0, spin: 0 };
-  let thL = start.thL || 0;
-  let thU = start.thU || 0;
-  let spin = start.spin || 0;
-  let best = null;
-  let bestNorm = Infinity;
-  let lastJ = null;
-  let final = null;
-  for (let iter = 0; iter < 12; iter += 1) {
-    const e = suspEval(corner, bodyPos, bodyQuat, rackShift, thL, thU, spin);
-    const norm = Math.max(Math.abs(e.f[0]), Math.abs(e.f[1]), Math.abs(e.f[2]));
-    if (norm < bestNorm) {
-      bestNorm = norm;
-      best = e;
+  // Kingpin unit vector line = normalize(BU - BL).
+  const dx = bux - blx, dy = buy - bly, dz = buz - blz;
+  const segLen = Math.hypot(dx, dy, dz);
+  const invSeg = segLen > 1e-15 ? 1 / segLen : 0;
+  const lx = dx * invSeg, ly = dy * invSeg, lz = dz * invSeg;
+
+  // q0 = setFromUnitVectors(line0, line) matching THREE.Quaternion semantics.
+  const l0x = d.line0x, l0y = d.line0y, l0z = d.line0z;
+  let r = l0x * lx + l0y * ly + l0z * lz + 1;
+  let q0x, q0y, q0z, q0w;
+  if (r < 1e-6) {
+    r = 0;
+    if (Math.abs(l0x) > Math.abs(l0z)) {
+      q0x = -l0y; q0y = l0x; q0z = 0; q0w = 0;
+    } else {
+      q0x = 0; q0y = -l0z; q0z = l0y; q0w = 0;
     }
+  } else {
+    q0x = l0y * lz - l0z * ly;
+    q0y = l0z * lx - l0x * lz;
+    q0z = l0x * ly - l0y * lx;
+    q0w = r;
+  }
+  const q0Len = Math.hypot(q0x, q0y, q0z, q0w);
+  if (q0Len > 0) {
+    const invQ0 = 1 / q0Len;
+    q0x *= invQ0; q0y *= invQ0; q0z *= invQ0; q0w *= invQ0;
+  } else {
+    q0x = 0; q0y = 0; q0z = 0; q0w = 1;
+  }
+
+  // qSpin = setFromAxisAngle(line, spin)
+  const halfSpin = spin * 0.5;
+  const sSpin = Math.sin(halfSpin);
+  const qSx = lx * sSpin, qSy = ly * sSpin, qSz = lz * sSpin, qSw = Math.cos(halfSpin);
+
+  // qU = qSpin * q0
+  const qUx = qSx * q0w + qSw * q0x + qSy * q0z - qSz * q0y;
+  const qUy = qSy * q0w + qSw * q0y + qSz * q0x - qSx * q0z;
+  const qUz = qSz * q0w + qSw * q0z + qSx * q0y - qSy * q0x;
+  const qUw = qSw * q0w - qSx * q0x - qSy * q0y - qSz * q0z;
+
+  // Rotate C0-BL0, T0-BL0, P0-BL0, axle0 by qU (using v' = v + 2*q_v x (q_v x v + q_w * v)).
+  let vx = d.cOffBLx, vy = d.cOffBLy, vz = d.cOffBLz;
+  let tx = 2 * (qUy * vz - qUz * vy);
+  let ty = 2 * (qUz * vx - qUx * vz);
+  let tz = 2 * (qUx * vy - qUy * vx);
+  const cx = blx + vx + qUw * tx + (qUy * tz - qUz * ty);
+  const cy = bly + vy + qUw * ty + (qUz * tx - qUx * tz);
+  const cz = blz + vz + qUw * tz + (qUx * ty - qUy * tx);
+
+  vx = d.tOffBLx; vy = d.tOffBLy; vz = d.tOffBLz;
+  tx = 2 * (qUy * vz - qUz * vy);
+  ty = 2 * (qUz * vx - qUx * vz);
+  tz = 2 * (qUx * vy - qUy * vx);
+  const tpx = blx + vx + qUw * tx + (qUy * tz - qUz * ty);
+  const tpy = bly + vy + qUw * ty + (qUz * tx - qUx * tz);
+  const tpz = blz + vz + qUw * tz + (qUx * ty - qUy * tx);
+
+  vx = d.pOffBLx; vy = d.pOffBLy; vz = d.pOffBLz;
+  tx = 2 * (qUy * vz - qUz * vy);
+  ty = 2 * (qUz * vx - qUx * vz);
+  tz = 2 * (qUx * vy - qUy * vx);
+  const ppx = blx + vx + qUw * tx + (qUy * tz - qUz * ty);
+  const ppy = bly + vy + qUw * ty + (qUz * tx - qUx * tz);
+  const ppz = blz + vz + qUw * tz + (qUx * ty - qUy * tx);
+
+  vx = d.axle0x; vy = d.axle0y; vz = d.axle0z;
+  tx = 2 * (qUy * vz - qUz * vy);
+  ty = 2 * (qUz * vx - qUx * vz);
+  tz = 2 * (qUx * vy - qUy * vx);
+  const axlex = vx + qUw * tx + (qUy * tz - qUz * ty);
+  const axley = vy + qUw * ty + (qUz * tx - qUx * tz);
+  const axlez = vz + qUw * tz + (qUx * ty - qUy * tx);
+
+  // nb = applyQuaternion((0, 1, 0), invert(bodyQuat))
+  // For conjugate q* = (-qx, -qy, -qz, qw) rotating (0, 1, 0):
+  let nbx = 0, nby = 1, nbz = 0;
+  if (bodyQuat) {
+    const bqx = bodyQuat.x, bqy = bodyQuat.y, bqz = bodyQuat.z, bqw = bodyQuat.w;
+    nbx = 2 * (bqx * bqy + bqw * bqz);
+    nby = 1 - 2 * (bqx * bqx + bqz * bqz);
+    nbz = 2 * (bqy * bqz - bqw * bqx);
+  }
+  const cb = (roadY || 0) - bodyPos.y;
+  const nbDotAxle = nbx * axlex + nby * axley + nbz * axlez;
+  const downProjection = Math.sqrt(Math.max(0, 1 - nbDotAxle * nbDotAxle));
+
+  // wheelQuat = qU * restQuat
+  const rQx = d.rQx, rQy = d.rQy, rQz = d.rQz, rQw = d.rQw;
+  const wqx = qUx * rQw + qUw * rQx + qUy * rQz - qUz * rQy;
+  const wqy = qUy * rQw + qUw * rQy + qUz * rQx - qUx * rQz;
+  const wqz = qUz * rQw + qUw * rQz + qUx * rQy - qUy * rQx;
+  const wqw = qUw * rQw - qUx * rQx - qUy * rQy - qUz * rQz;
+
+  out.f0 = segLen - d.d0;
+  out.f1 = Math.hypot(tpx - inTrx, tpy - inTry, tpz - inTrz) - d.tie0;
+  out.f2 = nbx * cx + nby * cy + nbz * cz - d.tireRadius * downProjection - cb;
+  out.blx = blx; out.bly = bly; out.blz = blz;
+  out.bux = bux; out.buy = buy; out.buz = buz;
+  out.cx = cx; out.cy = cy; out.cz = cz;
+  out.tx = tpx; out.ty = tpy; out.tz = tpz;
+  out.px = ppx; out.py = ppy; out.pz = ppz;
+  out.linex = lx; out.liney = ly; out.linez = lz;
+  out.segLen = segLen;
+  out.q0x = q0x; out.q0y = q0y; out.q0z = q0z; out.q0w = q0w;
+  out.qSx = qSx; out.qSy = qSy; out.qSz = qSz; out.qSw = qSw;
+  out.qUx = qUx; out.qUy = qUy; out.qUz = qUz; out.qUw = qUw;
+  out.wqx = wqx; out.wqy = wqy; out.wqz = wqz; out.wqw = wqw;
+  out.axlex = axlex; out.axley = axley; out.axlez = axlez;
+  out.nbx = nbx; out.nby = nby; out.nbz = nbz;
+  out.cb = cb;
+  out.downProjection = downProjection;
+  return out;
+}
+
+function suspEval(corner, bodyPos, bodyQuat, rackShift, thL, thU, spin, roadY = 0) {
+  const e = suspEvalInto(corner, bodyPos, bodyQuat, rackShift, thL, thU, spin, roadY, _sEval);
+  return {
+    f: [e.f0, e.f1, e.f2],
+    BL: new THREE.Vector3(e.blx, e.bly, e.blz),
+    BU: new THREE.Vector3(e.bux, e.buy, e.buz),
+    C: new THREE.Vector3(e.cx, e.cy, e.cz),
+    T: new THREE.Vector3(e.tx, e.ty, e.tz),
+    P: new THREE.Vector3(e.px, e.py, e.pz),
+    qU: new THREE.Quaternion(e.qUx, e.qUy, e.qUz, e.qUw),
+    axle: new THREE.Vector3(e.axlex, e.axley, e.axlez),
+    nb: new THREE.Vector3(e.nbx, e.nby, e.nbz),
+    cb: e.cb,
+    downProjection: e.downProjection,
+    wheelQuat: new THREE.Quaternion(e.wqx, e.wqy, e.wqz, e.wqw)
+  };
+}
+
+function suspJacobianNumericInto(corner, bodyPos, bodyQuat, rackShift, e, thL, thU, spin, roadY, J) {
+  const eps = 1e-6;
+  const f0 = e.f0, f1 = e.f1, f2 = e.f2;
+  suspEvalInto(corner, bodyPos, bodyQuat, rackShift, thL + eps, thU, spin, roadY, _sEvalEps);
+  J[0][0] = (_sEvalEps.f0 - f0) / eps;
+  J[1][0] = (_sEvalEps.f1 - f1) / eps;
+  J[2][0] = (_sEvalEps.f2 - f2) / eps;
+  suspEvalInto(corner, bodyPos, bodyQuat, rackShift, thL, thU + eps, spin, roadY, _sEvalEps);
+  J[0][1] = (_sEvalEps.f0 - f0) / eps;
+  J[1][1] = (_sEvalEps.f1 - f1) / eps;
+  J[2][1] = (_sEvalEps.f2 - f2) / eps;
+  suspEvalInto(corner, bodyPos, bodyQuat, rackShift, thL, thU, spin + eps, roadY, _sEvalEps);
+  J[0][2] = (_sEvalEps.f0 - f0) / eps;
+  J[1][2] = (_sEvalEps.f1 - f1) / eps;
+  J[2][2] = (_sEvalEps.f2 - f2) / eps;
+  return J;
+}
+
+function suspJacobianAnalyticInto(corner, e, rackShift, J) {
+  const d = corner.designData || suspDesign(corner);
+  const segLen = e.segLen;
+  if (!(segLen > 1e-12)) return false;
+  const invSeg = 1 / segLen;
+  const lx = e.linex, ly = e.liney, lz = e.linez;
+  const q0x = e.q0x, q0y = e.q0y, q0z = e.q0z, q0w = e.q0w;
+  if (Math.abs(q0w) < 1e-12) return false;
+  const qSx = e.qSx, qSy = e.qSy, qSz = e.qSz, qSw = e.qSw;
+  const qUx = e.qUx, qUy = e.qUy, qUz = e.qUz, qUw = e.qUw;
+  const l0x = d.line0x, l0y = d.line0y, l0z = d.line0z;
+  const nrm = (1 + (l0x * lx + l0y * ly + l0z * lz)) / q0w;
+  if (!Number.isFinite(nrm) || Math.abs(nrm) < 1e-12) return false;
+  const invNrm = 1 / nrm;
+
+  // dBL = axisL x (BL - axisLPoint)
+  const rxL = e.blx - d.axLPx, ryL = e.bly - d.axLPy, rzL = e.blz - d.axLPz;
+  const dBLx = d.axLy * rzL - d.axLz * ryL;
+  const dBLy = d.axLz * rxL - d.axLx * rzL;
+  const dBLz = d.axLx * ryL - d.axLy * rxL;
+
+  // dBU = axisU x (BU - axisUPoint)
+  const rxU = e.bux - d.axUPx, ryU = e.buy - d.axUPy, rzU = e.buz - d.axUPz;
+  const dBUx = d.axUy * rzU - d.axUz * ryU;
+  const dBUy = d.axUz * rxU - d.axUx * rzU;
+  const dBUz = d.axUx * ryU - d.axUy * rxU;
+
+  // dLineL = project(-dBL) / segLen
+  const lDotNegBL = -(lx * dBLx + ly * dBLy + lz * dBLz);
+  const dLLx = (-dBLx - lx * lDotNegBL) * invSeg;
+  const dLLy = (-dBLy - ly * lDotNegBL) * invSeg;
+  const dLLz = (-dBLz - lz * lDotNegBL) * invSeg;
+
+  // dLineU = project(dBU) / segLen
+  const lDotBU = lx * dBUx + ly * dBUy + lz * dBUz;
+  const dLUx = (dBUx - lx * lDotBU) * invSeg;
+  const dLUy = (dBUy - ly * lDotBU) * invSeg;
+  const dLUz = (dBUz - lz * lDotBU) * invSeg;
+
+  // Helper inline: omega = 2 * ((qSpin * dq0) * conj(qU)).xyz
+  // Column 0 (thL):
+  let axdX = l0y * dLLz - l0z * dLLy;
+  let axdY = l0z * dLLx - l0x * dLLz;
+  let axdZ = l0x * dLLy - l0y * dLLx;
+  let ad = l0x * dLLx + l0y * dLLy + l0z * dLLz;
+  let dq0x = (axdX - ad * q0x * invNrm) * invNrm;
+  let dq0y = (axdY - ad * q0y * invNrm) * invNrm;
+  let dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
+  let dq0w = (ad - ad * q0w * invNrm) * invNrm;
+  let dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
+  let dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
+  let dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
+  let dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  const omLx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
+  const omLy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
+  const omLz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
+
+  // Column 1 (thU):
+  axdX = l0y * dLUz - l0z * dLUy;
+  axdY = l0z * dLUx - l0x * dLUz;
+  axdZ = l0x * dLUy - l0y * dLUx;
+  ad = l0x * dLUx + l0y * dLUy + l0z * dLUz;
+  dq0x = (axdX - ad * q0x * invNrm) * invNrm;
+  dq0y = (axdY - ad * q0y * invNrm) * invNrm;
+  dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
+  dq0w = (ad - ad * q0w * invNrm) * invNrm;
+  dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
+  dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
+  dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
+  dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  const omUx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
+  const omUy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
+  const omUz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
+
+  // Column 2 (spin): omegaS = line (exact: 2 * (0.5 * (line, 0) * qU * conj(qU)).xyz = line)
+  const omSx = lx, omSy = ly, omSz = lz;
+
+  const inTrx = d.inTrx;
+  const inTry = d.inTry;
+  const inTrz = d.inTrz + (corner.front ? (rackShift || 0) : 0);
+  const tvx = e.tx - inTrx, tvy = e.ty - inTry, tvz = e.tz - inTrz;
+  const tLen = Math.hypot(tvx, tvy, tvz);
+  const invT = tLen > 1e-12 ? 1 / tLen : 0;
+  const f1x = tvx * invT, f1y = tvy * invT, f1z = tvz * invT;
+
+  const tRelX = e.tx - e.blx, tRelY = e.ty - e.bly, tRelZ = e.tz - e.blz;
+  const cRelX = e.cx - e.blx, cRelY = e.cy - e.bly, cRelZ = e.cz - e.blz;
+  const ax = e.axlex, ay = e.axley, az = e.axlez;
+  const nbx = e.nbx, nby = e.nby, nbz = e.nbz;
+  const down = e.downProjection;
+  const nbDotAxle = nbx * ax + nby * ay + nbz * az;
+  const downFactor = down > 1e-9 ? -(d.tireRadius * nbDotAxle) / down : 0;
+
+  // Fill column 0 (thL): bl = dBL, bu = 0, omega = omL
+  J[0][0] = -(lx * dBLx + ly * dBLy + lz * dBLz);
+  let dTx = omLy * tRelZ - omLz * tRelY + dBLx;
+  let dTy = omLz * tRelX - omLx * tRelZ + dBLy;
+  let dTz = omLx * tRelY - omLy * tRelX + dBLz;
+  J[1][0] = f1x * dTx + f1y * dTy + f1z * dTz;
+  let dCx = omLy * cRelZ - omLz * cRelY + dBLx;
+  let dCy = omLz * cRelX - omLx * cRelZ + dBLy;
+  let dCz = omLx * cRelY - omLy * cRelX + dBLz;
+  let dAx = omLy * az - omLz * ay;
+  let dAy = omLz * ax - omLx * az;
+  let dAz = omLx * ay - omLy * ax;
+  J[2][0] = (nbx * dCx + nby * dCy + nbz * dCz) - downFactor * (nbx * dAx + nby * dAy + nbz * dAz);
+
+  // Fill column 1 (thU): bl = 0, bu = dBU, omega = omU
+  J[0][1] = lx * dBUx + ly * dBUy + lz * dBUz;
+  dTx = omUy * tRelZ - omUz * tRelY;
+  dTy = omUz * tRelX - omUx * tRelZ;
+  dTz = omUx * tRelY - omUy * tRelX;
+  J[1][1] = f1x * dTx + f1y * dTy + f1z * dTz;
+  dCx = omUy * cRelZ - omUz * cRelY;
+  dCy = omUz * cRelX - omUx * cRelZ;
+  dCz = omUx * cRelY - omUy * cRelX;
+  dAx = omUy * az - omUz * ay;
+  dAy = omUz * ax - omUx * az;
+  dAz = omUx * ay - omUy * ax;
+  J[2][1] = (nbx * dCx + nby * dCy + nbz * dCz) - downFactor * (nbx * dAx + nby * dAy + nbz * dAz);
+
+  // Fill column 2 (spin): bl = 0, bu = 0, omega = omS
+  J[0][2] = 0;
+  dTx = omSy * tRelZ - omSz * tRelY;
+  dTy = omSz * tRelX - omSx * tRelZ;
+  dTz = omSx * tRelY - omSy * tRelX;
+  J[1][2] = f1x * dTx + f1y * dTy + f1z * dTz;
+  dCx = omSy * cRelZ - omSz * cRelY;
+  dCy = omSz * cRelX - omSx * cRelZ;
+  dCz = omSx * cRelY - omSy * cRelX;
+  dAx = omSy * az - omSz * ay;
+  dAy = omSz * ax - omSx * az;
+  dAz = omSx * ay - omSy * ax;
+  J[2][2] = (nbx * dCx + nby * dCy + nbz * dCz) - downFactor * (nbx * dAx + nby * dAy + nbz * dAz);
+
+  return Number.isFinite(J[0][0]) && Number.isFinite(J[0][1]) && Number.isFinite(J[0][2]) &&
+    Number.isFinite(J[1][0]) && Number.isFinite(J[1][1]) && Number.isFinite(J[1][2]) &&
+    Number.isFinite(J[2][0]) && Number.isFinite(J[2][1]) && Number.isFinite(J[2][2]);
+}
+
+function suspSolveRawFast(corner, bodyPos, bodyQuat, rackShift, seed, cold, roadY, evalOut, JOut, rawOut) {
+  const start = seed && !cold ? seed : null;
+  let thL = start && start.thL ? start.thL : 0;
+  let thU = start && start.thU ? start.thU : 0;
+  let spin = start && start.spin ? start.spin : 0;
+  let hasLastJ = false;
+  let convergedFinal = false;
+
+  for (let iter = 0; iter < 12; iter += 1) {
+    suspEvalInto(corner, bodyPos, bodyQuat, rackShift, thL, thU, spin, roadY, evalOut);
+    const norm = Math.max(Math.abs(evalOut.f0), Math.abs(evalOut.f1), Math.abs(evalOut.f2));
     if (norm < 1e-9) {
-      final = e;
+      convergedFinal = true;
       break;
     }
-    const analyticJ = suspJacobianAnalytic(corner, e, rackShift, thL, thU, spin);
-    const J = (analyticJ && analyticJ.every((row) => row.every(Number.isFinite)))
-      ? analyticJ
-      : suspJacobianAt(corner, bodyPos, bodyQuat, rackShift, e, thL, thU, spin);
-    lastJ = J;
-    const delta = suspSolve3(J, [-e.f[0], -e.f[1], -e.f[2]]);
-    if (!delta) break;
-    const scale = Math.max(Math.abs(delta[0]), Math.abs(delta[1]), Math.abs(delta[2]));
+    if (!suspJacobianAnalyticInto(corner, evalOut, rackShift, _sJ)) {
+      suspJacobianNumericInto(corner, bodyPos, bodyQuat, rackShift, evalOut, thL, thU, spin, roadY, _sJ);
+    }
+    suspCopyJ(_sJ, _sJLast);
+    hasLastJ = true;
+    if (!suspSolve3Into(_sJ, -evalOut.f0, -evalOut.f1, -evalOut.f2, _sDelta)) break;
+    const scale = Math.max(Math.abs(_sDelta[0]), Math.abs(_sDelta[1]), Math.abs(_sDelta[2]));
     const limiter = scale > 0.25 ? 0.25 / scale : 1;
-    thL += delta[0] * limiter;
-    thU += delta[1] * limiter;
-    spin += delta[2] * limiter;
+    thL += _sDelta[0] * limiter;
+    thU += _sDelta[1] * limiter;
+    spin += _sDelta[2] * limiter;
     if (!Number.isFinite(thL) || !Number.isFinite(thU) || !Number.isFinite(spin)) break;
   }
-  const finalEval = final || suspEval(corner, bodyPos, bodyQuat, rackShift, thL, thU, spin);
-  const norm = Math.max(Math.abs(finalEval.f[0]), Math.abs(finalEval.f[1]), Math.abs(finalEval.f[2]));
+
+  if (!convergedFinal) {
+    suspEvalInto(corner, bodyPos, bodyQuat, rackShift, thL, thU, spin, roadY, evalOut);
+  }
+  const norm = Math.max(Math.abs(evalOut.f0), Math.abs(evalOut.f1), Math.abs(evalOut.f2));
   const converged = norm < 1e-6;
-  const analyticFinal = suspJacobianAnalytic(corner, finalEval, rackShift, thL, thU, spin);
+
   // Prefer the Jacobian evaluated at the converged state. lastJ belongs to the
   // previous Newton iterate and biases the analytic motion ratio when the seed
   // chain is already close: the cold and warm paths must report the same ratio.
-  const jacobian =
-    ((analyticFinal && analyticFinal.every((row) => row.every(Number.isFinite))) ? analyticFinal : null) ||
-    lastJ ||
-    suspJacobianAt(corner, bodyPos, bodyQuat, rackShift, finalEval, thL, thU, spin);
+  let hasJ = suspJacobianAnalyticInto(corner, evalOut, rackShift, JOut);
+  if (!hasJ) {
+    if (hasLastJ) {
+      suspCopyJ(_sJLast, JOut);
+      hasJ = true;
+    } else {
+      suspJacobianNumericInto(corner, bodyPos, bodyQuat, rackShift, evalOut, thL, thU, spin, roadY, JOut);
+      hasJ = true;
+    }
+  }
+  rawOut.thL = thL;
+  rawOut.thU = thU;
+  rawOut.spin = spin;
+  rawOut.converged = converged;
+  rawOut.error = norm;
+  rawOut.hasJ = hasJ;
+  return rawOut;
+}
+
+function suspSolveRaw(corner, bodyPos, bodyQuat, rackShift, seed, cold, roadY = 0) {
+  const J = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  const raw = suspSolveRawFast(corner, bodyPos, bodyQuat, rackShift, seed, cold, roadY, _sEval, J, _sRawWarm);
+  const e = _sEval;
   return {
-    thL,
-    thU,
-    spin,
-    converged,
-    error: norm,
-    evalState: finalEval,
-    jacobian
+    thL: raw.thL,
+    thU: raw.thU,
+    spin: raw.spin,
+    converged: raw.converged,
+    error: raw.error,
+    evalState: {
+      f: [e.f0, e.f1, e.f2],
+      BL: new THREE.Vector3(e.blx, e.bly, e.blz),
+      BU: new THREE.Vector3(e.bux, e.buy, e.buz),
+      C: new THREE.Vector3(e.cx, e.cy, e.cz),
+      T: new THREE.Vector3(e.tx, e.ty, e.tz),
+      P: new THREE.Vector3(e.px, e.py, e.pz),
+      qU: new THREE.Quaternion(e.qUx, e.qUy, e.qUz, e.qUw),
+      axle: new THREE.Vector3(e.axlex, e.axley, e.axlez),
+      nb: new THREE.Vector3(e.nbx, e.nby, e.nbz),
+      cb: e.cb,
+      downProjection: e.downProjection,
+      wheelQuat: new THREE.Quaternion(e.wqx, e.wqy, e.wqz, e.wqw)
+    },
+    jacobian: J
   };
 }
 
+function suspRockerResidualFast(d, px, py, pz, angle) {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const rx = d.pivotX + d.pushArmX * cos - d.pushArmY * sin - px;
+  const ry = d.pivotY + d.pushArmX * sin + d.pushArmY * cos - py;
+  const rz = d.pivotZ + d.pushArmZ - pz;
+  return Math.abs(Math.hypot(rx, ry, rz) - d.pushLen0);
+}
+
 function suspRockerResidual(corner, pushPoint, angle) {
-  return Math.abs(suspRockerPoint(corner, corner.rocker.pushArm, angle).distanceTo(pushPoint) - suspDesign(corner).pushLen0);
+  const d = corner.designData || suspDesign(corner);
+  return suspRockerResidualFast(d, pushPoint.x, pushPoint.y, pushPoint.z, angle);
 }
 
 /**
@@ -343,10 +707,18 @@ function suspRockerResidual(corner, pushPoint, angle) {
  * Production code uses the closed-form suspRockerAngle below.
  */
 function suspRockerAngleNewton(corner, pushPoint, seed) {
-  const d = suspDesign(corner);
+  const d = corner.designData || suspDesign(corner);
   const target = d.pushLen0;
   let angle = Number.isFinite(seed) ? seed : corner.rocker.baseAngle;
-  const distance = (a) => suspRockerPoint(corner, corner.rocker.pushArm, a).distanceTo(pushPoint);
+  const px = pushPoint.x, py = pushPoint.y, pz = pushPoint.z;
+  const distance = (a) => {
+    const cos = Math.cos(a), sin = Math.sin(a);
+    return Math.hypot(
+      d.pivotX + d.pushArmX * cos - d.pushArmY * sin - px,
+      d.pivotY + d.pushArmX * sin + d.pushArmY * cos - py,
+      d.pivotZ + d.pushArmZ - pz
+    );
+  };
   for (let i = 0; i < 24; i += 1) {
     const error = distance(angle) - target;
     if (Math.abs(error) < 1e-11) break;
@@ -367,51 +739,33 @@ function suspRockerAngleNewton(corner, pushPoint, seed) {
  * radius rho about the pivot; the pushrod length fixes its distance to the
  * push point, so the two circle intersections give at most two branches.
  */
-function suspRockerAngle(corner, pushPoint, seed) {
-  const d = suspDesign(corner);
+function suspRockerAngleScalar(d, corner, px, py, pz, seed) {
   const target = d.pushLen0;
-  const pivot = corner.rocker.pivot;
-  const arm = corner.rocker.pushArm;
-  const rho = Math.hypot(arm.x, arm.y);
-  const phi = Math.atan2(arm.y, arm.x);
-  const ux = pushPoint.x - pivot.x;
-  const uy = pushPoint.y - pivot.y;
-  const uz = pushPoint.z - (pivot.z + arm.z);
+  const rho = d.pushArmRho;
+  const phi = d.pushArmPhi;
+  const ux = px - d.pivotX;
+  const uy = py - d.pivotY;
+  const uz = pz - (d.pivotZ + d.pushArmZ);
   const a = Math.hypot(ux, uy);
   const seedAngle = Number.isFinite(seed) ? seed : corner.rocker.baseAngle;
-  const residualAt = (angle) => suspRockerResidual(corner, pushPoint, angle);
   const alpha = Math.atan2(uy, ux);
   const base = alpha - phi;
-  const pickNearest = (candidates) => {
-    let best = seedAngle;
-    let bestResidual = Infinity;
-    for (const angle of candidates) {
-      const residual = residualAt(angle);
-      if (residual < bestResidual) {
-        bestResidual = residual;
-        best = angle;
-      }
-    }
-    return { angle: best, residual: bestResidual };
-  };
   const D2 = target * target - uz * uz;
   if (a < 1e-12 || D2 < 0) {
-    // Unreachable: hold the seeded angle instead of jumping to a tangent
-    // point, so the seed chain stays on the assembly branch and recovers
-    // smoothly when the geometry becomes reachable again.
     const held = Number.isFinite(seedAngle) ? seedAngle : base;
-    return { angle: held, residual: residualAt(held), feasible: false, branch: 0 };
+    return { angle: held, residual: suspRockerResidualFast(d, px, py, pz, held), feasible: false, branch: 0 };
   }
   const c = (rho * rho + a * a - D2) / (2 * rho * a);
   if (!Number.isFinite(c) || Math.abs(c) > 1 + 1e-12) {
     const held = Number.isFinite(seedAngle) ? seedAngle : base;
-    return { angle: held, residual: residualAt(held), feasible: false, branch: 0 };
+    return { angle: held, residual: suspRockerResidualFast(d, px, py, pz, held), feasible: false, branch: 0 };
   }
   const psi = Math.acos(Math.max(-1, Math.min(1, c)));
-  const candidates = [base + psi, base - psi];
-  const useFirst = Math.abs(candidates[0] - seedAngle) <= Math.abs(candidates[1] - seedAngle);
-  const angle = useFirst ? candidates[0] : candidates[1];
-  const residual = residualAt(angle);
+  const c0 = base + psi;
+  const c1 = base - psi;
+  const useFirst = Math.abs(c0 - seedAngle) <= Math.abs(c1 - seedAngle);
+  const angle = useFirst ? c0 : c1;
+  const residual = suspRockerResidualFast(d, px, py, pz, angle);
   const degenerate = psi < 1e-9 || Math.PI - psi < 1e-9;
   return {
     angle,
@@ -421,20 +775,33 @@ function suspRockerAngle(corner, pushPoint, seed) {
   };
 }
 
+function suspRockerAngle(corner, pushPoint, seed) {
+  const d = corner.designData || suspDesign(corner);
+  return suspRockerAngleScalar(d, corner, pushPoint.x, pushPoint.y, pushPoint.z, seed);
+}
+
+function suspCoilLengthFast(d, angle) {
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const rx = d.pivotX + d.damperArmX * cos - d.damperArmY * sin - d.damperX;
+  const ry = d.pivotY + d.damperArmX * sin + d.damperArmY * cos - d.damperY;
+  const rz = d.pivotZ + d.damperArmZ - d.damperZ;
+  return Math.hypot(rx, ry, rz);
+}
+
 function suspCoilLength(corner, angle) {
-  return suspRockerPoint(corner, corner.rocker.damperArm, angle).distanceTo(corner.body.damper);
+  const d = corner.designData || suspDesign(corner);
+  return suspCoilLengthFast(d, angle);
 }
 
 /** Close the visible rocker to a bounded equivalent coil length. */
 function suspRockerAngleForCoil(corner, requestedLength, seed) {
-  const pivot = corner.rocker.pivot;
-  const arm = corner.rocker.damperArm;
-  const targetPoint = corner.body.damper;
-  const rho = Math.hypot(arm.x, arm.y);
-  const phi = Math.atan2(arm.y, arm.x);
-  const ux = targetPoint.x - pivot.x;
-  const uy = targetPoint.y - pivot.y;
-  const uz = targetPoint.z - (pivot.z + arm.z);
+  const d = corner.designData || suspDesign(corner);
+  const rho = d.damperArmRho;
+  const phi = d.damperArmPhi;
+  const ux = d.damperX - d.pivotX;
+  const uy = d.damperY - d.pivotY;
+  const uz = d.damperZ - (d.pivotZ + d.damperArmZ);
   const a = Math.hypot(ux, uy);
   const minLength = Math.sqrt(uz * uz + Math.max(0, a - rho) ** 2);
   const maxLength = Math.sqrt(uz * uz + (a + rho) ** 2);
@@ -444,10 +811,10 @@ function suspRockerAngleForCoil(corner, requestedLength, seed) {
   const c = a > 1e-12 && rho > 1e-12 ? (rho * rho + a * a - D2) / (2 * rho * a) : 1;
   const psi = Math.acos(clamp(c, -1, 1));
   const base = Math.atan2(uy, ux) - phi;
-  const candidates = [base + psi, base - psi];
-  const angle = Math.abs(candidates[0] - seedAngle) <= Math.abs(candidates[1] - seedAngle)
-    ? candidates[0] : candidates[1];
-  return { angle, length: suspCoilLength(corner, angle), target };
+  const c0 = base + psi;
+  const c1 = base - psi;
+  const angle = Math.abs(c0 - seedAngle) <= Math.abs(c1 - seedAngle) ? c0 : c1;
+  return { angle, length: suspCoilLengthFast(d, angle), target };
 }
 
 /**
@@ -455,94 +822,137 @@ function suspRockerAngleForCoil(corner, requestedLength, seed) {
  * height y through f(q; y) = 0 with df/dy = [0, 0, 1]; the implicit derivative
  * dq/dy then propagates through the push point P and the pushrod closure.
  */
-function suspMotionRatioAnalytic(corner, state, raw, rockerAngle) {
-  const d = suspDesign(corner);
-  if (!raw.jacobian) return null;
-  const dqdy = suspSolve3(raw.jacobian, [0, 0, -1]);
-  if (!dqdy || !dqdy.every(Number.isFinite)) return null;
-  const dthL = dqdy[0];
-  const dthU = dqdy[1];
-  const dspin = dqdy[2];
-  const line = state.BU.clone().sub(state.BL).normalize();
-  const segLen = state.BU.distanceTo(state.BL);
+function suspMotionRatioAnalyticFast(d, e, J, rockerAngle) {
+  if (!suspSolve3Into(J, 0, 0, -1, _sDqdy)) return null;
+  const dthL = _sDqdy[0], dthU = _sDqdy[1], dspin = _sDqdy[2];
+  const segLen = e.segLen;
   if (segLen < 1e-12) return null;
-  const q0 = new THREE.Quaternion().setFromUnitVectors(d.line0, line);
-  const qSpin = new THREE.Quaternion().setFromAxisAngle(line, raw.spin);
-  const qU = state.qU;
-  if (!qU) return null;
-  const project = (v) => v.clone().sub(line.clone().multiplyScalar(line.dot(v)));
-  const omegaOf = (dqU) => {
-    const conj = new THREE.Quaternion(-qU.x, -qU.y, -qU.z, qU.w);
-    const prod = new THREE.Quaternion().multiplyQuaternions(dqU, conj);
-    return new THREE.Vector3(2 * prod.x, 2 * prod.y, 2 * prod.z);
-  };
-  const q0Derivative = (dLine) => {
-    const axd = new THREE.Vector3().crossVectors(d.line0, dLine);
-    const ad = d.line0.dot(dLine);
-    const nrm = (1 + d.line0.dot(line)) / q0.w;
-    return new THREE.Quaternion(
-      (axd.x - (ad * q0.x) / nrm) / nrm,
-      (axd.y - (ad * q0.y) / nrm) / nrm,
-      (axd.z - (ad * q0.z) / nrm) / nrm,
-      (ad - (ad * q0.w) / nrm) / nrm
-    );
-  };
-  const dBL = new THREE.Vector3().crossVectors(d.axisL, state.BL.clone().sub(d.axisLPoint));
-  const dLineL = project(dBL.clone().negate()).divideScalar(segLen);
-  const dP_L = dBL.clone().add(new THREE.Vector3().crossVectors(
-    omegaOf(qSpin.clone().multiply(q0Derivative(dLineL))),
-    state.P.clone().sub(state.BL)
-  ));
-  const dBU = new THREE.Vector3().crossVectors(d.axisU, state.BU.clone().sub(d.axisUPoint));
-  const dLineU = project(dBU).divideScalar(segLen);
-  const dP_U = new THREE.Vector3().crossVectors(
-    omegaOf(qSpin.clone().multiply(q0Derivative(dLineU))),
-    state.P.clone().sub(state.BL)
-  );
-  const dP_S = new THREE.Vector3().crossVectors(line, state.P.clone().sub(state.BL));
-  const dPdy = dP_L.multiplyScalar(dthL).add(dP_U.multiplyScalar(dthU)).add(dP_S.multiplyScalar(dspin));
+  const invSeg = 1 / segLen;
+  const lx = e.linex, ly = e.liney, lz = e.linez;
+  const q0x = e.q0x, q0y = e.q0y, q0z = e.q0z, q0w = e.q0w;
+  if (Math.abs(q0w) < 1e-12) return null;
+  const qSx = e.qSx, qSy = e.qSy, qSz = e.qSz, qSw = e.qSw;
+  const qUx = e.qUx, qUy = e.qUy, qUz = e.qUz, qUw = e.qUw;
+  const l0x = d.line0x, l0y = d.line0y, l0z = d.line0z;
+  const nrm = (1 + (l0x * lx + l0y * ly + l0z * lz)) / q0w;
+  if (!Number.isFinite(nrm) || Math.abs(nrm) < 1e-12) return null;
+  const invNrm = 1 / nrm;
+
+  const pRelX = e.px - e.blx, pRelY = e.py - e.bly, pRelZ = e.pz - e.blz;
+
+  const rxL = e.blx - d.axLPx, ryL = e.bly - d.axLPy, rzL = e.blz - d.axLPz;
+  const dBLx = d.axLy * rzL - d.axLz * ryL;
+  const dBLy = d.axLz * rxL - d.axLx * rzL;
+  const dBLz = d.axLx * ryL - d.axLy * rxL;
+  const lDotNegBL = -(lx * dBLx + ly * dBLy + lz * dBLz);
+  const dLLx = (-dBLx - lx * lDotNegBL) * invSeg;
+  const dLLy = (-dBLy - ly * lDotNegBL) * invSeg;
+  const dLLz = (-dBLz - lz * lDotNegBL) * invSeg;
+  let axdX = l0y * dLLz - l0z * dLLy;
+  let axdY = l0z * dLLx - l0x * dLLz;
+  let axdZ = l0x * dLLy - l0y * dLLx;
+  let ad = l0x * dLLx + l0y * dLLy + l0z * dLLz;
+  let dq0x = (axdX - ad * q0x * invNrm) * invNrm;
+  let dq0y = (axdY - ad * q0y * invNrm) * invNrm;
+  let dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
+  let dq0w = (ad - ad * q0w * invNrm) * invNrm;
+  let dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
+  let dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
+  let dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
+  let dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  const omLx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
+  const omLy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
+  const omLz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
+  const dP_Lx = dBLx + (omLy * pRelZ - omLz * pRelY);
+  const dP_Ly = dBLy + (omLz * pRelX - omLx * pRelZ);
+  const dP_Lz = dBLz + (omLx * pRelY - omLy * pRelX);
+
+  const rxU = e.bux - d.axUPx, ryU = e.buy - d.axUPy, rzU = e.buz - d.axUPz;
+  const dBUx = d.axUy * rzU - d.axUz * ryU;
+  const dBUy = d.axUz * rxU - d.axUx * rzU;
+  const dBUz = d.axUx * ryU - d.axUy * rxU;
+  const lDotBU = lx * dBUx + ly * dBUy + lz * dBUz;
+  const dLUx = (dBUx - lx * lDotBU) * invSeg;
+  const dLUy = (dBUy - ly * lDotBU) * invSeg;
+  const dLUz = (dBUz - lz * lDotBU) * invSeg;
+  axdX = l0y * dLUz - l0z * dLUy;
+  axdY = l0z * dLUx - l0x * dLUz;
+  axdZ = l0x * dLUy - l0y * dLUx;
+  ad = l0x * dLUx + l0y * dLUy + l0z * dLUz;
+  dq0x = (axdX - ad * q0x * invNrm) * invNrm;
+  dq0y = (axdY - ad * q0y * invNrm) * invNrm;
+  dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
+  dq0w = (ad - ad * q0w * invNrm) * invNrm;
+  dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
+  dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
+  dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
+  dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  const omUx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
+  const omUy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
+  const omUz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
+  const dP_Ux = omUy * pRelZ - omUz * pRelY;
+  const dP_Uy = omUz * pRelX - omUx * pRelZ;
+  const dP_Uz = omUx * pRelY - omUy * pRelX;
+
+  const dP_Sx = ly * pRelZ - lz * pRelY;
+  const dP_Sy = lz * pRelX - lx * pRelZ;
+  const dP_Sz = lx * pRelY - ly * pRelX;
+
+  const dPdyX = dP_Lx * dthL + dP_Ux * dthU + dP_Sx * dspin;
+  const dPdyY = dP_Ly * dthL + dP_Uy * dthU + dP_Sy * dspin;
+  const dPdyZ = dP_Lz * dthL + dP_Uz * dthU + dP_Sz * dspin;
+
   const cos = Math.cos(rockerAngle);
   const sin = Math.sin(rockerAngle);
-  const pushArm = corner.rocker.pushArm;
-  const tip = suspRockerPoint(corner, pushArm, rockerAngle);
-  const dTip = new THREE.Vector3(-pushArm.x * sin - pushArm.y * cos, pushArm.x * cos - pushArm.y * sin, 0);
-  const w = tip.clone().sub(state.P);
-  const denom = w.dot(dTip);
+  const tipX = d.pivotX + d.pushArmX * cos - d.pushArmY * sin;
+  const tipY = d.pivotY + d.pushArmX * sin + d.pushArmY * cos;
+  const tipZ = d.pivotZ + d.pushArmZ;
+  const dTipX = -d.pushArmX * sin - d.pushArmY * cos;
+  const dTipY = d.pushArmX * cos - d.pushArmY * sin;
+  const wx = tipX - e.px, wy = tipY - e.py, wz = tipZ - e.pz;
+  const denom = wx * dTipX + wy * dTipY;
   if (!Number.isFinite(denom) || Math.abs(denom) < 1e-12) return null;
-  const dTheta = w.dot(dPdy) / denom;
-  const damperArm = corner.rocker.damperArm;
-  const damperTip = suspRockerPoint(corner, damperArm, rockerAngle);
-  const dDamperTip = new THREE.Vector3(
-    -damperArm.x * sin - damperArm.y * cos,
-    damperArm.x * cos - damperArm.y * sin,
-    0
-  );
-  const v = damperTip.clone().sub(corner.body.damper);
-  const vLen = v.length();
+  const dTheta = (wx * dPdyX + wy * dPdyY + wz * dPdyZ) / denom;
+
+  const dmpTipX = d.pivotX + d.damperArmX * cos - d.damperArmY * sin;
+  const dmpTipY = d.pivotY + d.damperArmX * sin + d.damperArmY * cos;
+  const dmpTipZ = d.pivotZ + d.damperArmZ;
+  const dDmpTipX = -d.damperArmX * sin - d.damperArmY * cos;
+  const dDmpTipY = d.damperArmX * cos - d.damperArmY * sin;
+  const vx = dmpTipX - d.damperX, vy = dmpTipY - d.damperY, vz = dmpTipZ - d.damperZ;
+  const vLen = Math.hypot(vx, vy, vz);
   if (vLen < 1e-12) return null;
-  const dLdTheta = v.dot(dDamperTip) / vLen;
+  const dLdTheta = (vx * dDmpTipX + vy * dDmpTipY) / vLen;
   const ratio = dLdTheta * dTheta;
   return Number.isFinite(ratio) ? ratio : null;
 }
 
 /**
- * Solve one corner at a body pose. The returned pose is in the body frame.
+ * Solve one corner at a body pose and optional road elevation roadY (m, road +Y up).
+ * The returned pose is in the body frame (plus road-frame contact/wheelPos).
  * motionRatio is the conventional value (compression per unit bump travel).
  */
-function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio) {
-  let raw = suspSolveRaw(corner, bodyPos, bodyQuat, rackShift, seed, false);
+function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio, roadY = 0) {
+  const d = corner.designData || suspDesign(corner);
+  const ry = Number.isFinite(roadY) ? roadY : 0;
+  let raw = suspSolveRawFast(corner, bodyPos, bodyQuat, rackShift, seed, false, ry, _sEval, _sJ, _sRawWarm);
+  let e = _sEval;
+  let J = _sJ;
   if (!raw.converged) {
-    const cold = suspSolveRaw(corner, bodyPos, bodyQuat, rackShift, null, true);
-    if (cold.error < raw.error) raw = cold;
+    const cold = suspSolveRawFast(corner, bodyPos, bodyQuat, rackShift, null, true, ry, _sEvalCold, _sJCold, _sRawCold);
+    if (cold.error < raw.error) {
+      raw = cold;
+      e = _sEvalCold;
+      J = _sJCold;
+    }
   }
-  const state = raw.evalState;
   const seedAngle = seed && Number.isFinite(seed.rockerAngle) ? seed.rockerAngle : corner.rocker.baseAngle;
-  let rocker = suspRockerAngle(corner, state.P, seedAngle);
-  let coilLength = suspCoilLength(corner, rocker.angle);
+  let rocker = suspRockerAngleScalar(d, corner, e.px, e.py, e.pz, seedAngle);
+  let coilLength = suspCoilLengthFast(d, rocker.angle);
   let motionRatio = null;
   let motionRatioState = 'unavailable';
-  if (withRatio) {
-    const ratio = suspMotionRatioAnalytic(corner, state, raw, rocker.angle);
+  if (withRatio && raw.hasJ) {
+    const ratio = suspMotionRatioAnalyticFast(d, e, J, rocker.angle);
     if (ratio != null && Number.isFinite(ratio)) {
       motionRatio = ratio;
       motionRatioState = (ratio > SUSP_RATIO_MIN && ratio < SUSP_RATIO_MAX) ? 'ok' : 'unavailable';
@@ -550,38 +960,70 @@ function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio) 
   }
   const frame = { converged: raw.converged, error: raw.error };
   const ok = frame.converged && rocker.feasible && motionRatioState === 'ok';
-  const d = suspDesign(corner);
-  const down = state.nb.clone().multiplyScalar(-1);
-  down.addScaledVector(state.axle, -down.dot(state.axle));
-  if (down.lengthSq() > 1e-12) down.normalize(); else down.set(0, -1, 0);
-  const contact = state.C.clone().addScaledVector(down, d.tireRadius);
-  // B2-3: one road-frame contact point and one road-frame wheel centre per
-  // corner; this is the single source consumed by forces, telemetry and the
-  // renderer. contactBody/wheelPosBody stay available for the mechanism.
-  const wheelPosBody = state.C.clone();
-  const contactBody = contact.clone();
-  const bodyOrigin = new THREE.Vector3(bodyPos.x, bodyPos.y, bodyPos.z);
-  const wheelPosRoad = wheelPosBody.clone().applyQuaternion(bodyQuat).add(bodyOrigin);
-  const contactRoad = contactBody.clone().applyQuaternion(bodyQuat).add(bodyOrigin);
-  let pushPoint = state.P.clone();
-  if (!ok && Number.isFinite(contactRoad.y)) {
-    // A failed frame solve must not leak an off-plane contact or a second,
-    // unrelated coil length into forces and rendering. Translate the complete
-    // upright so its contact lies on the road, then close the rocker and coil
-    // again at that same projected pose. Wishbone/tie closure remains degraded
-    // through frame.converged=false; there is no hidden exact-solution claim.
-    const correctionRoad = new THREE.Vector3(0, -contactRoad.y, 0);
-    contactRoad.add(correctionRoad);
-    wheelPosRoad.add(correctionRoad);
-    const correctionBody = correctionRoad.clone().applyQuaternion(bodyQuat.clone().invert());
-    wheelPosBody.add(correctionBody);
-    contactBody.add(correctionBody);
-    pushPoint.add(correctionBody);
-    rocker = suspRockerAngle(corner, pushPoint, seedAngle);
-    coilLength = suspCoilLength(corner, rocker.angle);
+
+  // Down vector in body frame projected perpendicular to the wheel axle.
+  const nbDotAxle = e.nbx * e.axlex + e.nby * e.axley + e.nbz * e.axlez;
+  let dnx = -e.nbx + e.axlex * nbDotAxle;
+  let dny = -e.nby + e.axley * nbDotAxle;
+  let dnz = -e.nbz + e.axlez * nbDotAxle;
+  const dnLenSq = dnx * dnx + dny * dny + dnz * dnz;
+  if (dnLenSq > 1e-12) {
+    const invDn = 1 / Math.sqrt(dnLenSq);
+    dnx *= invDn; dny *= invDn; dnz *= invDn;
+  } else {
+    dnx = 0; dny = -1; dnz = 0;
+  }
+
+  let wBx = e.cx, wBy = e.cy, wBz = e.cz;
+  let cBx = wBx + dnx * d.tireRadius;
+  let cBy = wBy + dny * d.tireRadius;
+  let cBz = wBz + dnz * d.tireRadius;
+  let pBx = e.px, pBy = e.py, pBz = e.pz;
+
+  const bqx = bodyQuat ? bodyQuat.x : 0;
+  const bqy = bodyQuat ? bodyQuat.y : 0;
+  const bqz = bodyQuat ? bodyQuat.z : 0;
+  const bqw = bodyQuat ? bodyQuat.w : 1;
+
+  // wheelPosRoad = bodyQuat * wheelPosBody + bodyPos
+  let tx = 2 * (bqy * wBz - bqz * wBy);
+  let ty = 2 * (bqz * wBx - bqx * wBz);
+  let tz = 2 * (bqx * wBy - bqy * wBx);
+  let wRx = bodyPos.x + wBx + bqw * tx + (bqy * tz - bqz * ty);
+  let wRy = bodyPos.y + wBy + bqw * ty + (bqz * tx - bqx * tz);
+  let wRz = bodyPos.z + wBz + bqw * tz + (bqx * ty - bqy * tx);
+
+  // contactRoad = bodyQuat * contactBody + bodyPos
+  tx = 2 * (bqy * cBz - bqz * cBy);
+  ty = 2 * (bqz * cBx - bqx * cBz);
+  tz = 2 * (bqx * cBy - bqy * cBx);
+  let cRx = bodyPos.x + cBx + bqw * tx + (bqy * tz - bqz * ty);
+  let cRy = bodyPos.y + cBy + bqw * ty + (bqz * tx - bqx * tz);
+  let cRz = bodyPos.z + cBz + bqw * tz + (bqx * ty - bqy * tx);
+
+  if (!ok && Number.isFinite(cRy)) {
+    // Project degraded upright onto y_road = roadY and re-close rocker/coil.
+    const dyCorr = ry - cRy;
+    cRy += dyCorr;
+    wRy += dyCorr;
+    // correctionBody = invert(bodyQuat) * (0, dyCorr, 0) = dyCorr * nb
+    const corrBx = e.nbx * dyCorr;
+    const corrBy = e.nby * dyCorr;
+    const corrBz = e.nbz * dyCorr;
+    wBx += corrBx; wBy += corrBy; wBz += corrBz;
+    cBx += corrBx; cBy += corrBy; cBz += corrBz;
+    pBx += corrBx; pBy += corrBy; pBz += corrBz;
+    rocker = suspRockerAngleScalar(d, corner, pBx, pBy, pBz, seedAngle);
+    coilLength = suspCoilLengthFast(d, rocker.angle);
     motionRatio = null;
     motionRatioState = 'unavailable';
   }
+
+  const wheelPosBody = { x: wBx, y: wBy, z: wBz };
+  const contactBody = { x: cBx, y: cBy, z: cBz };
+  const wheelPosRoad = { x: wRx, y: wRy, z: wRz };
+  const contactRoad = { x: cRx, y: cRy, z: cRz };
+  const pushPoint = { x: pBx, y: pBy, z: pBz };
   return {
     thL: raw.thL,
     thU: raw.thU,
@@ -595,21 +1037,24 @@ function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio) 
     seed: { thL: raw.thL, thU: raw.thU, spin: raw.spin, rockerAngle: rocker.angle },
     converged: raw.converged,
     error: raw.error,
-    wheelPos: wheelPosBody.clone(),
-    wheelQuat: state.wheelQuat.clone(),
-    contact: contactBody.clone(),
+    wheelPos: wheelPosBody,
+    wheelQuat: { x: e.wqx, y: e.wqy, z: e.wqz, w: e.wqw },
+    contact: contactBody,
     contactBody,
     wheelPosBody,
     contactRoad,
     wheelPosRoad,
     pushPoint,
-    rockerAngle: rocker.angle
+    rockerAngle: rocker.angle,
+    roadY: ry
   };
 }
 
 function suspWheelSteer(quat) {
-  const dir = new THREE.Vector3(1, 0, 0).applyQuaternion(quat);
-  return Math.atan2(-dir.z, dir.x);
+  const x = quat.x, y = quat.y, z = quat.z, w = quat.w;
+  const dirX = 1 - 2 * (y * y + z * z);
+  const dirZ = 2 * (x * z - w * y);
+  return Math.atan2(-dirZ, dirX);
 }
 
 // Rack calibration envelope. The fresh front geometry needs about 32.2 mm of
@@ -622,14 +1067,13 @@ const SUSP_RACK_SCAN_STEPS = 24;
 const SUSP_RACK_BISECT_ROUNDS = 42;
 const SUSP_RACK_SHIFT_EPS = 1e-10;
 
+const _rackEval = makeEvalScratch();
+const _rackJ = [new Float64Array(3), new Float64Array(3), new Float64Array(3)];
+const _rackRaw = { thL: 0, thU: 0, spin: 0, converged: false, error: 0, hasJ: false };
+
 /**
  * Find the rack displacement that makes the mean front wheel angle match the
  * driver input. Called only when the steering input or the design changes.
- *
- * The mean angle curve is monotonic in this geometry. The routine first scans
- * the full envelope, records every sign-changing bracket, prefers a bracket
- * whose local slope agrees with the global slope, then bisects it with cold
- * solves. Returns a number; callers keep their existing numeric contract.
  */
 function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad) {
   const fronts = corners.filter((corner) => corner.front);
@@ -638,12 +1082,11 @@ function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad) {
   const meanAt = (shift) => {
     let sum = 0;
     for (const corner of fronts) {
-      // Cold solve: no persistent rack seed, no branch inherited from the
-      // caller's physics state. The calibration is therefore repeatable and
-      // independent of whatever the sim seeds currently hold.
-      const solved = suspSolveRaw(corner, bodyPos, bodyQuat, shift, null, true);
+      const solved = suspSolveRawFast(corner, bodyPos, bodyQuat, shift, null, true, 0, _rackEval, _rackJ, _rackRaw);
       if (!solved.converged) return NaN;
-      sum += suspWheelSteer(solved.evalState.wheelQuat);
+      const dirX = 1 - 2 * (_rackEval.wqy * _rackEval.wqy + _rackEval.wqz * _rackEval.wqz);
+      const dirZ = 2 * (_rackEval.wqx * _rackEval.wqz - _rackEval.wqw * _rackEval.wqy);
+      sum += Math.atan2(-dirZ, dirX);
     }
     return sum / fronts.length;
   };
@@ -687,16 +1130,10 @@ function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad) {
     }
   }
   if (!brackets.length) {
-    // The requested angle is outside the scanned envelope. Return the closest
-    // reachable end of the measured curve rather than an arbitrary zero.
     if (target <= minSample.angle) return minSample.shift;
     if (target >= maxSample.angle) return maxSample.shift;
     return 0;
   }
-  // A globally monotonic scan has one bracket by construction. If the cold
-  // solves do not produce a monotonic curve (for example near a reachability
-  // limit), fall back to the strongest local bracket whose slope agrees with
-  // the overall direction.
   let bracket = brackets[0];
   if (!monotonic) {
     bracket = brackets.find((candidate) => candidate.agrees) || brackets[0];
@@ -721,6 +1158,45 @@ function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad) {
   return 0.5 * (lo + hi);
 }
 
+/* ------------------------------ kinematics sweep (P1-3 garage card) ------------------------------ */
+
+/**
+ * Sample +/-rangeMm wheel travel for front-left and rear-left corners to expose
+ * motion ratio i(delta), camber change and bump steer curves.
+ */
+function suspKinematicsSweep(corners, rangeMm = 30, steps = 12) {
+  if (!Array.isArray(corners) || corners.length < 4) return null;
+  const idQuat = { x: 0, y: 0, z: 0, w: 1 };
+  const sampleCorner = (corner) => {
+    const d = corner.designData || suspDesign(corner);
+    const restSteer = suspWheelSteer(d.restQuat);
+    const restCamber = Math.asin(clamp(d.axle0y, -1, 1));
+    const points = [];
+    for (let i = 0; i <= steps; i += 1) {
+      const mm = -rangeMm + (2 * rangeMm * i) / steps;
+      // Positive mm = bump (wheel rises relative to chassis, roadY = +mm/1000).
+      const solved = suspSolveCorner(corner, { x: 0, y: 0, z: 0 }, idQuat, 0, null, true, mm / 1000);
+      const wq = solved.wheelQuat;
+      const steerDeg = (suspWheelSteer(wq) - restSteer) * RAD;
+      // Axle vector in body frame = rotate (0, 0, 1) by wheelQuat.
+      const axleY = 2 * (wq.y * wq.z - wq.w * wq.x);
+      const camberDeg = (Math.asin(clamp(axleY, -1, 1)) - restCamber) * RAD * (-corner.zSign);
+      points.push({
+        bumpMm: mm,
+        motionRatio: Number.isFinite(solved.motionRatio) ? solved.motionRatio : null,
+        camberDeltaDeg: camberDeg,
+        bumpSteerDeg: steerDeg,
+        ok: solved.ok
+      });
+    }
+    return points;
+  };
+  return {
+    front: sampleCorner(corners[0]),
+    rear: sampleCorner(corners[2])
+  };
+}
+
 /* ------------------------------ design-row helpers ------------------------------ */
 
 function suspensionBuild(model) {
@@ -729,4 +1205,26 @@ function suspensionBuild(model) {
     corners,
     byKey: corners.reduce((acc, corner) => { acc[corner.key] = corner; return acc; }, {})
   };
+}
+
+if (typeof FS !== 'undefined' && FS && FS.suspension) {
+  Object.assign(FS.suspension, {
+    buildCornerData,
+    suspDesign,
+    suspRockerPoint,
+    suspEval,
+    suspEvalReset,
+    suspEvalCount,
+    suspSolveRaw,
+    suspSolveCorner,
+    suspRockerResidual,
+    suspRockerAngle,
+    suspRockerAngleNewton,
+    suspCoilLength,
+    suspRockerAngleForCoil,
+    suspWheelSteer,
+    suspRackForSteer,
+    suspKinematicsSweep,
+    suspensionBuild
+  });
 }

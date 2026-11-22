@@ -38,12 +38,22 @@ const UI = {
 
 const PANEL_TABINDEX = new WeakMap();
 
-const SETUP_KEYS = ['mass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'slope', 'bank', 'friction'];
+const SETUP_KEYS = [
+  'mass', 'dryMass', 'fuelMass', 'inertiaScale',
+  'frontWeightPct', 'cgHeight', 'cgLateral',
+  'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR',
+  'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear',
+  'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR',
+  'slope', 'bank', 'friction'
+];
 let SETUP_REVISION = 0;
 let SETUP_SIGNATURE = '';
 
 function setupSignature(source = state) {
-  return SETUP_KEYS.map((key) => Number(source[key]).toPrecision(10)).join('|');
+  return SETUP_KEYS.map((key) => {
+    const value = Number(source[key]);
+    return Number.isFinite(value) ? value.toPrecision(10) : '0';
+  }).join('|');
 }
 
 function noteSetupChange(source = state) {
@@ -209,11 +219,25 @@ function applyUnit(unit) {
   refreshAll({ rebuild: false });
 }
 
+function persistLayerForParam(param) {
+  if (typeof INPUT_KEYS !== 'undefined' && INPUT_KEYS.has(param)) return;
+  if (typeof VIEW_KEYS !== 'undefined' && VIEW_KEYS.has(param)) {
+    persistState(['view']);
+    return;
+  }
+  if (typeof CONDITION_KEYS !== 'undefined' && CONDITION_KEYS.has(param)) {
+    persistState(['condition']);
+    return;
+  }
+  persistState(['setup']);
+}
+
 function applyStateChange(param, value, { rebuild = false } = {}) {
   state[param] = value;
+  if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
   syncParamOutput(param);
   updateRoadChips();
-  persistState();
+  persistLayerForParam(param);
   refreshAll({ rebuild });
 }
 
@@ -569,8 +593,8 @@ function startDynamicSelfTestJob(setup, { isCurrent, onDone, onDiscard }) {
         return;
       }
       tests.push(step.value);
-      if (performance.now() - startedAt >= 50) {
-        timer = window.setTimeout(pump, 0);
+      if (performance.now() - startedAt >= 16) {
+        timer = window.setTimeout(pump, 16);
         return;
       }
     }
@@ -1266,12 +1290,13 @@ function bindControls() {
       if (!Number.isFinite(value)) return;
       const rebuild = input.dataset.rebuild === '1';
       state[param] = value;
+      if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
       refreshSliderFill(input);
       const output = document.getElementById(param + 'Out');
       if (output) output.textContent = formatOutputValue(param, value);
       input.setAttribute('aria-valuetext', formatOutputValue(param, value));
       updateRoadChips();
-      persistState();
+      persistLayerForParam(param);
       refreshAll({ rebuild });
     });
   });

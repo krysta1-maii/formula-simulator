@@ -1,13 +1,33 @@
 /* =========================================================================
-   FS-01 · Stage 02 dynamic chassis
-   00-core.js — constants, state schema, road frame and static load solver
+   FS-01 · F1 Dynamic Test Rig
+   00-core.js — constants, five-layer state schema, road frame and static solver
    ========================================================================= */
 
 const GRAVITY = 9.80665;
 const DEG = Math.PI / 180;
 const RAD = 180 / Math.PI;
 const STORAGE_KEY = 'fs01.dynamic.setup.v1';
+const STORAGE_KEY_SETUP = 'fs01.rig.setup.v2';
+const STORAGE_KEY_CONDITION = 'fs01.rig.condition.v2';
+const STORAGE_KEY_VIEW = 'fs01.rig.view.v2';
 const APP_VERSION = '0.4.1';
+
+// Internal module registry to converge cross-file exports without external bundlers.
+const FS = {
+  version: APP_VERSION,
+  core: {},
+  excitation: {},
+  suspension: {},
+  dynamics: {},
+  scene: {},
+  car: {},
+  ui: {},
+  osc: {},
+  app: {}
+};
+
+const DESIGN_RIDE_HEIGHT_F = 30;
+const DESIGN_RIDE_HEIGHT_R = 45;
 
 const CORNERS = [
   { key: 'FL', zh: '左前', axle: 'front', side: 'left', zSign: -1 },
@@ -16,11 +36,42 @@ const CORNERS = [
   { key: 'RR', zh: '右后', axle: 'rear', side: 'right', zSign: 1 }
 ];
 
+const CHASSIS_PRESETS = Object.freeze({
+  modern: Object.freeze({
+    id: 'modern',
+    label: '现代地面效应 F1',
+    wheelbase: 3.55,
+    trackFront: 1.62,
+    trackRear: 1.58,
+    wheelRadius: 0.36,
+    tireWidthF: 0.305,
+    tireWidthR: 0.405,
+    dryMass: 798,
+    inertiaScale: 1.00
+  }),
+  lightweight: Object.freeze({
+    id: 'lightweight',
+    label: '轻量化短轴 F1',
+    wheelbase: 3.30,
+    trackFront: 1.54,
+    trackRear: 1.50,
+    wheelRadius: 0.33,
+    tireWidthF: 0.285,
+    tireWidthR: 0.385,
+    dryMass: 660,
+    inertiaScale: 0.90
+  })
+});
+
 const NUM_LIMITS = {
   slope: [-10, 10],
   bank: [-10, 10],
   friction: [0.2, 1.8],
-  mass: [600, 1000],
+  surfaceGrip: [0.2, 1.8],
+  mass: [580, 1110],
+  dryMass: [580, 1000],
+  fuelMass: [0, 110],
+  inertiaScale: [0.8, 1.2],
   frontWeightPct: [40, 55],
   cgHeight: [0.15, 0.6],
   cgLateral: [-0.12, 0.12],
@@ -34,7 +85,12 @@ const NUM_LIMITS = {
   dampingR: [0.05, 1.2],
   arbFront: [0, 100],
   arbRear: [0, 100],
-  steer: [-18, 18]
+  rideHeightF: [15, 60],
+  rideHeightR: [20, 80],
+  bumpStopGapF: [15, 55],
+  bumpStopGapR: [15, 55],
+  steer: [-18, 18],
+  steerDeg: [-18, 18]
 };
 
 // Maximum equivalent wheel-rate contribution of each anti-roll bar at 100 %
@@ -43,38 +99,118 @@ const NUM_LIMITS = {
 // the effective wheel rate while the visible blade rotates by acos(sqrt(p)).
 const ARB_MAX_RATE = { front: 70000, rear: 90000 };
 
-const DEFAULTS = Object.freeze({
-  mass: 798,
-  frontWeightPct: 45.5,
-  cgHeight: 0.30,
-  cgLateral: 0.0,
-  wheelbase: 3.55,
-  trackFront: 1.62,
-  trackRear: 1.58,
-  wheelRadius: 0.36,
-  tireWidthF: 0.305,
-  tireWidthR: 0.405,
-  wheelRateF: 140,
-  wheelRateR: 160,
-  dampingF: 0.35,
-  dampingR: 0.38,
-  arbFront: 60,
-  arbRear: 60,
-  slope: 0,
-  bank: 0,
-  steer: 0,
-  friction: 1.4,
-  showLoads: true,
-  showCG: true,
-  showLabels: false,
-  showParts: true,
-  xray: false,
-  units: 'N'
+const RIG_DEFAULTS = Object.freeze({
+  spec: Object.freeze({
+    chassisPreset: 'modern',
+    wheelbase: 3.55,
+    trackFront: 1.62,
+    trackRear: 1.58,
+    wheelRadius: 0.36,
+    tireWidthF: 0.305,
+    tireWidthR: 0.405,
+    dryMass: 798,
+    inertiaScale: 1.00
+  }),
+  setup: Object.freeze({
+    fuelMass: 0,
+    frontWeightPct: 45.5,
+    cgHeight: 0.30,
+    cgLateral: 0.0,
+    wheelRateF: 140,
+    wheelRateR: 160,
+    dampingF: 0.35,
+    dampingR: 0.38,
+    arbFront: 60,
+    arbRear: 60,
+    rideHeightF: DESIGN_RIDE_HEIGHT_F,
+    rideHeightR: DESIGN_RIDE_HEIGHT_R,
+    bumpStopGapF: 50,
+    bumpStopGapR: 55
+  }),
+  condition: Object.freeze({
+    venue: 'rig',
+    regime: 'static',
+    slope: 0,
+    bank: 0,
+    surfaceGrip: 1.4
+  }),
+  input: Object.freeze({
+    steerDeg: 0,
+    steerHold: true,
+    excitation: null
+  }),
+  view: Object.freeze({
+    units: 'N',
+    xray: false,
+    showLoads: true,
+    showCG: true,
+    showLabels: false,
+    showParts: true,
+    playbackRate: 1
+  })
 });
+
+const DEFAULTS = Object.freeze({
+  chassisPreset: RIG_DEFAULTS.spec.chassisPreset,
+  dryMass: RIG_DEFAULTS.spec.dryMass,
+  fuelMass: RIG_DEFAULTS.setup.fuelMass,
+  mass: RIG_DEFAULTS.spec.dryMass + RIG_DEFAULTS.setup.fuelMass,
+  inertiaScale: RIG_DEFAULTS.spec.inertiaScale,
+  frontWeightPct: RIG_DEFAULTS.setup.frontWeightPct,
+  cgHeight: RIG_DEFAULTS.setup.cgHeight,
+  cgLateral: RIG_DEFAULTS.setup.cgLateral,
+  wheelbase: RIG_DEFAULTS.spec.wheelbase,
+  trackFront: RIG_DEFAULTS.spec.trackFront,
+  trackRear: RIG_DEFAULTS.spec.trackRear,
+  wheelRadius: RIG_DEFAULTS.spec.wheelRadius,
+  tireWidthF: RIG_DEFAULTS.spec.tireWidthF,
+  tireWidthR: RIG_DEFAULTS.spec.tireWidthR,
+  wheelRateF: RIG_DEFAULTS.setup.wheelRateF,
+  wheelRateR: RIG_DEFAULTS.setup.wheelRateR,
+  dampingF: RIG_DEFAULTS.setup.dampingF,
+  dampingR: RIG_DEFAULTS.setup.dampingR,
+  arbFront: RIG_DEFAULTS.setup.arbFront,
+  arbRear: RIG_DEFAULTS.setup.arbRear,
+  rideHeightF: RIG_DEFAULTS.setup.rideHeightF,
+  rideHeightR: RIG_DEFAULTS.setup.rideHeightR,
+  bumpStopGapF: RIG_DEFAULTS.setup.bumpStopGapF,
+  bumpStopGapR: RIG_DEFAULTS.setup.bumpStopGapR,
+  venue: RIG_DEFAULTS.condition.venue,
+  regime: RIG_DEFAULTS.condition.regime,
+  slope: RIG_DEFAULTS.condition.slope,
+  bank: RIG_DEFAULTS.condition.bank,
+  steer: RIG_DEFAULTS.input.steerDeg,
+  steerDeg: RIG_DEFAULTS.input.steerDeg,
+  steerHold: RIG_DEFAULTS.input.steerHold,
+  friction: RIG_DEFAULTS.condition.surfaceGrip,
+  surfaceGrip: RIG_DEFAULTS.condition.surfaceGrip,
+  showLoads: RIG_DEFAULTS.view.showLoads,
+  showCG: RIG_DEFAULTS.view.showCG,
+  showLabels: RIG_DEFAULTS.view.showLabels,
+  showParts: RIG_DEFAULTS.view.showParts,
+  xray: RIG_DEFAULTS.view.xray,
+  units: RIG_DEFAULTS.view.units,
+  playbackRate: RIG_DEFAULTS.view.playbackRate
+});
+
+const RIG_CONFIG = {
+  spec: Object.assign({}, RIG_DEFAULTS.spec),
+  setup: Object.assign({}, RIG_DEFAULTS.setup),
+  condition: Object.assign({}, RIG_DEFAULTS.condition),
+  input: Object.assign({}, RIG_DEFAULTS.input),
+  view: Object.assign({}, RIG_DEFAULTS.view)
+};
 
 const state = Object.assign({}, DEFAULTS);
 let autoRotate = false;
 
+const PLAYBACK_RATES = [1, 0.25, 0.1];
+
+const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale']);
+const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR']);
+const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction']);
+const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'excitation']);
+const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showCG', 'showLabels', 'showParts', 'playbackRate']);
 
 // B3-2: geometry generations. Six dimension keys define one immutable
 // hard-point set; the revision is allocated monotonically and the active
@@ -115,52 +251,344 @@ function geometryRevisionFor(source = state) {
   return revision;
 }
 
-function cloneState(source = state) {
-  return Object.assign({}, source);
-}
-
-function copyDefaults() {
-  Object.assign(state, DEFAULTS);
-}
-
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const nearly = (a, b, eps = 1e-7) => Math.abs(a - b) <= eps;
 
-function sanitizeState(input) {
-  const out = Object.assign({}, DEFAULTS);
+function detectChassisPreset(spec) {
+  for (const preset of Object.values(CHASSIS_PRESETS)) {
+    const matches = nearly(spec.wheelbase, preset.wheelbase, 1e-4) &&
+      nearly(spec.trackFront, preset.trackFront, 1e-4) &&
+      nearly(spec.trackRear, preset.trackRear, 1e-4) &&
+      nearly(spec.wheelRadius, preset.wheelRadius, 1e-4) &&
+      nearly(spec.tireWidthF, preset.tireWidthF, 1e-4) &&
+      nearly(spec.tireWidthR, preset.tireWidthR, 1e-4) &&
+      nearly(spec.dryMass, preset.dryMass, 0.5) &&
+      nearly(spec.inertiaScale, preset.inertiaScale, 1e-3);
+    if (matches) return preset.id;
+  }
+  return 'custom';
+}
+
+function normalizePlaybackRate(rate) {
+  const numeric = Number(rate);
+  if (!Number.isFinite(numeric)) return 1;
+  let best = 1;
+  let bestDiff = Infinity;
+  for (const candidate of PLAYBACK_RATES) {
+    const diff = Math.abs(numeric - candidate);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function cloneState(source = state) {
+  return Object.assign({}, source);
+}
+
+function cloneRigConfig(source = RIG_CONFIG) {
+  return {
+    spec: Object.assign({}, source.spec),
+    setup: Object.assign({}, source.setup),
+    condition: Object.assign({}, source.condition),
+    input: Object.assign({}, source.input, {
+      excitation: source.input.excitation ? Object.assign({}, source.input.excitation) : null
+    }),
+    view: Object.assign({}, source.view)
+  };
+}
+
+function flatFromRig(rig = RIG_CONFIG) {
+  const dryMass = Number.isFinite(rig.spec.dryMass) ? rig.spec.dryMass : RIG_DEFAULTS.spec.dryMass;
+  const fuelMass = Number.isFinite(rig.setup.fuelMass) ? rig.setup.fuelMass : RIG_DEFAULTS.setup.fuelMass;
+  return {
+    chassisPreset: rig.spec.chassisPreset,
+    wheelbase: rig.spec.wheelbase,
+    trackFront: rig.spec.trackFront,
+    trackRear: rig.spec.trackRear,
+    wheelRadius: rig.spec.wheelRadius,
+    tireWidthF: rig.spec.tireWidthF,
+    tireWidthR: rig.spec.tireWidthR,
+    dryMass,
+    inertiaScale: rig.spec.inertiaScale,
+    fuelMass,
+    mass: dryMass + fuelMass,
+    frontWeightPct: rig.setup.frontWeightPct,
+    cgHeight: rig.setup.cgHeight,
+    cgLateral: rig.setup.cgLateral,
+    wheelRateF: rig.setup.wheelRateF,
+    wheelRateR: rig.setup.wheelRateR,
+    dampingF: rig.setup.dampingF,
+    dampingR: rig.setup.dampingR,
+    arbFront: rig.setup.arbFront,
+    arbRear: rig.setup.arbRear,
+    rideHeightF: rig.setup.rideHeightF,
+    rideHeightR: rig.setup.rideHeightR,
+    bumpStopGapF: rig.setup.bumpStopGapF,
+    bumpStopGapR: rig.setup.bumpStopGapR,
+    venue: rig.condition.venue,
+    regime: rig.condition.regime,
+    slope: rig.condition.slope,
+    bank: rig.condition.bank,
+    surfaceGrip: rig.condition.surfaceGrip,
+    friction: rig.condition.surfaceGrip,
+    steer: rig.input.steerDeg,
+    steerDeg: rig.input.steerDeg,
+    steerHold: rig.input.steerHold,
+    units: rig.view.units,
+    xray: rig.view.xray,
+    showLoads: rig.view.showLoads,
+    showCG: rig.view.showCG,
+    showLabels: rig.view.showLabels,
+    showParts: rig.view.showParts,
+    playbackRate: rig.view.playbackRate
+  };
+}
+
+function syncFlatFromRig(rig = RIG_CONFIG) {
+  Object.assign(state, flatFromRig(rig));
+  return state;
+}
+
+function syncRigFromFlat(flat = state) {
+  const s = sanitizeState(flat);
+  RIG_CONFIG.spec.wheelbase = s.wheelbase;
+  RIG_CONFIG.spec.trackFront = s.trackFront;
+  RIG_CONFIG.spec.trackRear = s.trackRear;
+  RIG_CONFIG.spec.wheelRadius = s.wheelRadius;
+  RIG_CONFIG.spec.tireWidthF = s.tireWidthF;
+  RIG_CONFIG.spec.tireWidthR = s.tireWidthR;
+  RIG_CONFIG.spec.dryMass = s.dryMass;
+  RIG_CONFIG.spec.inertiaScale = s.inertiaScale;
+  RIG_CONFIG.spec.chassisPreset = detectChassisPreset(RIG_CONFIG.spec);
+
+  RIG_CONFIG.setup.fuelMass = s.fuelMass;
+  RIG_CONFIG.setup.frontWeightPct = s.frontWeightPct;
+  RIG_CONFIG.setup.cgHeight = s.cgHeight;
+  RIG_CONFIG.setup.cgLateral = s.cgLateral;
+  RIG_CONFIG.setup.wheelRateF = s.wheelRateF;
+  RIG_CONFIG.setup.wheelRateR = s.wheelRateR;
+  RIG_CONFIG.setup.dampingF = s.dampingF;
+  RIG_CONFIG.setup.dampingR = s.dampingR;
+  RIG_CONFIG.setup.arbFront = s.arbFront;
+  RIG_CONFIG.setup.arbRear = s.arbRear;
+  RIG_CONFIG.setup.rideHeightF = s.rideHeightF;
+  RIG_CONFIG.setup.rideHeightR = s.rideHeightR;
+  RIG_CONFIG.setup.bumpStopGapF = s.bumpStopGapF;
+  RIG_CONFIG.setup.bumpStopGapR = s.bumpStopGapR;
+
+  RIG_CONFIG.condition.venue = s.venue;
+  RIG_CONFIG.condition.regime = s.regime;
+  RIG_CONFIG.condition.slope = s.slope;
+  RIG_CONFIG.condition.bank = s.bank;
+  RIG_CONFIG.condition.surfaceGrip = s.surfaceGrip;
+
+  RIG_CONFIG.input.steerDeg = s.steerDeg;
+  RIG_CONFIG.input.steerHold = s.steerHold;
+
+  RIG_CONFIG.view.units = s.units;
+  RIG_CONFIG.view.xray = s.xray;
+  RIG_CONFIG.view.showLoads = s.showLoads;
+  RIG_CONFIG.view.showCG = s.showCG;
+  RIG_CONFIG.view.showLabels = s.showLabels;
+  RIG_CONFIG.view.showParts = s.showParts;
+  RIG_CONFIG.view.playbackRate = s.playbackRate;
+
+  syncFlatFromRig(RIG_CONFIG);
+  return RIG_CONFIG;
+}
+
+function copyDefaults() {
+  Object.assign(RIG_CONFIG.spec, RIG_DEFAULTS.spec);
+  Object.assign(RIG_CONFIG.setup, RIG_DEFAULTS.setup);
+  Object.assign(RIG_CONFIG.condition, RIG_DEFAULTS.condition);
+  Object.assign(RIG_CONFIG.input, RIG_DEFAULTS.input, { excitation: null });
+  Object.assign(RIG_CONFIG.view, RIG_DEFAULTS.view);
+  syncFlatFromRig(RIG_CONFIG);
+}
+
+function sanitizeState(input, base = DEFAULTS) {
+  const out = Object.assign({}, DEFAULTS, base && typeof base === 'object' ? base : {});
   if (!input || typeof input !== 'object') return out;
+  const has = (k) => Object.prototype.hasOwnProperty.call(input, k);
+
+  if (has('chassisPreset') && CHASSIS_PRESETS[input.chassisPreset]) {
+    const preset = CHASSIS_PRESETS[input.chassisPreset];
+    out.chassisPreset = preset.id;
+    out.wheelbase = preset.wheelbase;
+    out.trackFront = preset.trackFront;
+    out.trackRear = preset.trackRear;
+    out.wheelRadius = preset.wheelRadius;
+    out.tireWidthF = preset.tireWidthF;
+    out.tireWidthR = preset.tireWidthR;
+    out.dryMass = preset.dryMass;
+    out.inertiaScale = preset.inertiaScale;
+  }
+
   for (const [key, [lo, hi]] of Object.entries(NUM_LIMITS)) {
+    if (!has(key)) continue;
     const value = Number(input[key]);
     if (Number.isFinite(value)) out[key] = clamp(value, lo, hi);
   }
   for (const key of ['tireWidthF', 'tireWidthR']) {
+    if (!has(key)) continue;
     const value = Number(input[key]);
     if (Number.isFinite(value)) out[key] = clamp(value, 0.24, 0.5);
   }
-  for (const key of ['showLoads', 'showCG', 'showLabels', 'showParts', 'xray']) {
-    if (typeof input[key] === 'boolean') out[key] = input[key];
+
+  // Resolve mass <-> dryMass + fuelMass consistently.
+  const explicitMass = has('mass') && Number.isFinite(Number(input.mass));
+  const explicitDry = has('dryMass') && Number.isFinite(Number(input.dryMass));
+  const explicitFuel = has('fuelMass') && Number.isFinite(Number(input.fuelMass));
+  if (explicitMass && !explicitDry && !explicitFuel) {
+    const targetMass = clamp(Number(input.mass), NUM_LIMITS.mass[0], NUM_LIMITS.mass[1]);
+    let nextDry = targetMass - out.fuelMass;
+    if (nextDry < NUM_LIMITS.dryMass[0]) {
+      out.dryMass = NUM_LIMITS.dryMass[0];
+      out.fuelMass = clamp(targetMass - out.dryMass, NUM_LIMITS.fuelMass[0], NUM_LIMITS.fuelMass[1]);
+    } else if (nextDry > NUM_LIMITS.dryMass[1]) {
+      out.dryMass = NUM_LIMITS.dryMass[1];
+      out.fuelMass = clamp(targetMass - out.dryMass, NUM_LIMITS.fuelMass[0], NUM_LIMITS.fuelMass[1]);
+    } else {
+      out.dryMass = nextDry;
+    }
+    out.mass = out.dryMass + out.fuelMass;
+  } else {
+    out.dryMass = clamp(Number(out.dryMass), NUM_LIMITS.dryMass[0], NUM_LIMITS.dryMass[1]);
+    out.fuelMass = clamp(Number(out.fuelMass), NUM_LIMITS.fuelMass[0], NUM_LIMITS.fuelMass[1]);
+    out.mass = out.dryMass + out.fuelMass;
   }
-  if (input.units === 'kg' || input.units === 'N') out.units = input.units;
+
+  // Resolve aliases friction <-> surfaceGrip and steer <-> steerDeg.
+  if (has('surfaceGrip') && !has('friction')) out.friction = out.surfaceGrip;
+  else if (has('friction') && !has('surfaceGrip')) out.surfaceGrip = out.friction;
+  else if (has('surfaceGrip') && has('friction')) out.friction = out.surfaceGrip;
+
+  if (has('steerDeg') && !has('steer')) out.steer = out.steerDeg;
+  else if (has('steer') && !has('steerDeg')) out.steerDeg = out.steer;
+  else if (has('steerDeg') && has('steer')) out.steer = out.steerDeg;
+
+  for (const key of ['showLoads', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold']) {
+    if (has(key) && typeof input[key] === 'boolean') out[key] = input[key];
+  }
+  if (has('units') && (input.units === 'kg' || input.units === 'N')) out.units = input.units;
+  if (has('playbackRate')) out.playbackRate = normalizePlaybackRate(input.playbackRate);
+  if (has('venue') && input.venue === 'rig') out.venue = 'rig';
+  if (has('regime') && input.regime === 'static') out.regime = 'static';
+  out.chassisPreset = detectChassisPreset(out);
   return out;
+}
+
+function applyRigPatch(layer, patch) {
+  if (!patch || typeof patch !== 'object') {
+    return { dimensionsChanged: false, physicsChanged: false, conditionChanged: false, inputChanged: false, viewChanged: false };
+  }
+  const prevFlat = cloneState(state);
+  const prevGeom = geometrySignature(prevFlat);
+  const flatPatch = {};
+  if (layer === 'spec') {
+    if (patch.chassisPreset && CHASSIS_PRESETS[patch.chassisPreset]) {
+      Object.assign(flatPatch, CHASSIS_PRESETS[patch.chassisPreset], { chassisPreset: patch.chassisPreset });
+    }
+    for (const key of Object.keys(patch)) {
+      if (SPEC_KEYS.has(key)) flatPatch[key] = patch[key];
+    }
+  } else if (layer === 'setup') {
+    for (const key of Object.keys(patch)) {
+      if (SETUP_ONLY_KEYS.has(key) || key === 'mass') flatPatch[key] = patch[key];
+    }
+  } else if (layer === 'condition') {
+    for (const key of Object.keys(patch)) {
+      if (CONDITION_KEYS.has(key)) flatPatch[key] = patch[key];
+    }
+  } else if (layer === 'input') {
+    for (const key of Object.keys(patch)) {
+      if (INPUT_KEYS.has(key)) flatPatch[key] = patch[key];
+    }
+  } else if (layer === 'view') {
+    for (const key of Object.keys(patch)) {
+      if (VIEW_KEYS.has(key)) flatPatch[key] = patch[key];
+    }
+  } else {
+    Object.assign(flatPatch, patch);
+  }
+
+  const merged = sanitizeState(flatPatch, prevFlat);
+  syncRigFromFlat(merged);
+  const nextGeom = geometrySignature(state);
+  return {
+    dimensionsChanged: nextGeom !== prevGeom,
+    physicsChanged: layer === 'spec' || layer === 'setup' || layer === 'condition',
+    conditionChanged: layer === 'condition',
+    inputChanged: layer === 'input' || Object.keys(flatPatch).some((k) => INPUT_KEYS.has(k)),
+    viewChanged: layer === 'view' || Object.keys(flatPatch).some((k) => VIEW_KEYS.has(k))
+  };
 }
 
 function loadPersistedState() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return sanitizeState(JSON.parse(raw));
+    const rawSetup = localStorage.getItem(STORAGE_KEY_SETUP);
+    const rawCond = localStorage.getItem(STORAGE_KEY_CONDITION);
+    const rawView = localStorage.getItem(STORAGE_KEY_VIEW);
+    if (rawSetup || rawCond || rawView) {
+      const merged = {};
+      if (rawSetup) {
+        const parsed = JSON.parse(rawSetup);
+        if (parsed && parsed.spec) Object.assign(merged, parsed.spec);
+        if (parsed && parsed.setup) Object.assign(merged, parsed.setup);
+      }
+      if (rawCond) {
+        const parsed = JSON.parse(rawCond);
+        if (parsed && typeof parsed === 'object') Object.assign(merged, parsed);
+      }
+      if (rawView) {
+        const parsed = JSON.parse(rawView);
+        if (parsed && typeof parsed === 'object') Object.assign(merged, parsed);
+      }
+      // Never restore runtime inputs from storage.
+      delete merged.steer;
+      delete merged.steerDeg;
+      delete merged.excitation;
+      return sanitizeState(merged);
+    }
+    const rawLegacy = localStorage.getItem(STORAGE_KEY);
+    if (!rawLegacy) return null;
+    const legacy = JSON.parse(rawLegacy);
+    if (legacy && typeof legacy === 'object') {
+      delete legacy.steer;
+      delete legacy.steerDeg;
+    }
+    return sanitizeState(legacy);
   } catch (_error) {
     return null;
   }
 }
 
-function persistState() {
+function persistRigLayers(layers = ['setup', 'condition', 'view']) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    if (layers.includes('setup') || layers.includes('spec')) {
+      localStorage.setItem(STORAGE_KEY_SETUP, JSON.stringify({
+        spec: RIG_CONFIG.spec,
+        setup: RIG_CONFIG.setup
+      }));
+    }
+    if (layers.includes('condition')) {
+      localStorage.setItem(STORAGE_KEY_CONDITION, JSON.stringify(RIG_CONFIG.condition));
+    }
+    if (layers.includes('view')) {
+      localStorage.setItem(STORAGE_KEY_VIEW, JSON.stringify(RIG_CONFIG.view));
+    }
   } catch (_error) {
     /* file:// origins may deny storage; the tool remains fully usable */
   }
+}
+
+function persistState(layers = ['setup', 'condition', 'view']) {
+  syncRigFromFlat(state);
+  persistRigLayers(layers);
 }
 
 function computeDims(source = state) {
@@ -221,19 +649,19 @@ function buildBodyworkProfiles(dims) {
 
 /**
  * Equivalent body inertia about the centre of mass. The car is treated as a
- * filled box whose length, width and height follow the current dimensions. The
- * values are deliberately modest but physically sized: the roll inertia is
- * dominated by the track, the pitch and yaw inertias by the wheelbase.
+ * filled box whose length, width and height follow the current dimensions,
+ * scaled by spec.inertiaScale (default 1.00).
  */
 function computeBodyInertia(source, dims) {
-  const mass = source.mass;
+  const mass = Number.isFinite(source.mass) ? source.mass : ((source.dryMass || DEFAULTS.dryMass) + (source.fuelMass || 0));
+  const scale = clamp(Number.isFinite(source.inertiaScale) ? source.inertiaScale : 1, 0.8, 1.2);
   const length = dims.L + 0.7;
   const width = Math.max(dims.tf, dims.tr) + 0.18;
   const height = 0.86;
   return {
-    Ixx: (mass / 12) * (height * height + width * width),
-    Iyy: (mass / 12) * (length * length + width * width),
-    Izz: (mass / 12) * (length * length + height * height)
+    Ixx: (mass / 12) * (height * height + width * width) * scale,
+    Iyy: (mass / 12) * (length * length + width * width) * scale,
+    Izz: (mass / 12) * (length * length + height * height) * scale
   };
 }
 
@@ -310,31 +738,50 @@ function solve3(A, b) {
 }
 
 /**
- * Stage-01 static load model.
+ * Static load and dynamic setup reference model.
  *
- * The car is represented as a rigid body supported by four linear wheel-rate
- * springs. The contact plane is the road plane. Gravity's normal component is
- * carried by the four normal forces; its tangent component is held by tyre
- * friction. The line of action of the vertical weight intersects the plane at
- * P, and the four normal forces must satisfy force and moment equilibrium.
- *
- * Corner spring force: N_i = N_i0 - k_i * (h + x_i p - z_i r)
- * where N_i0 are the design corner loads at the level design attitude, h is
- * heave along the road normal, p is nose-up pitch and r is right-side-down
- * roll. The three equilibrium equations determine h, p and r uniquely.
+ * Calibrates corner coil rates, damper shaft coefficients, static ride-height
+ * design pose (pushrod/perch preload refLength), bump-stop gaps and modal
+ * properties from the shared suspension hardpoints.
  */
 function computeStatic(source = state) {
   const dims = computeDims(source);
   const frame = computeRoadFrame(source);
-  const mass = source.mass;
+  const mass = Number.isFinite(source.mass) ? source.mass : ((source.dryMass || DEFAULTS.dryMass) + (source.fuelMass || 0));
+  const surfaceGrip = Number.isFinite(source.friction)
+    ? source.friction
+    : (Number.isFinite(source.surfaceGrip) ? source.surfaceGrip : DEFAULTS.friction);
   const totalWeight = mass * GRAVITY;
   const totalNormal = -mass * frame.gravityLocal.y; // mg cos(beta)
   const xCG = dims.xCG;
   const zCG = source.cgLateral;
   const hCG = source.cgHeight;
 
+  // Static ride height targets relative to the neutral CAD datum (30 / 45 mm).
+  const rideHeightF = Number.isFinite(source.rideHeightF)
+    ? clamp(source.rideHeightF, NUM_LIMITS.rideHeightF[0], NUM_LIMITS.rideHeightF[1])
+    : DESIGN_RIDE_HEIGHT_F;
+  const rideHeightR = Number.isFinite(source.rideHeightR)
+    ? clamp(source.rideHeightR, NUM_LIMITS.rideHeightR[0], NUM_LIMITS.rideHeightR[1])
+    : DESIGN_RIDE_HEIGHT_R;
+  const dhF = (rideHeightF - DESIGN_RIDE_HEIGHT_F) / 1000;
+  const dhR = (rideHeightR - DESIGN_RIDE_HEIGHT_R) / 1000;
+  const designHeave = 0.5 * (dhF + dhR);
+  const designPitch = (dhF === 0 && dhR === 0) ? 0 : Math.atan2(dhF - dhR, dims.L);
+  const designCornerY = [dhF, dhF, dhR, dhR];
+
+  const bumpStopGapF = Number.isFinite(source.bumpStopGapF)
+    ? clamp(source.bumpStopGapF, NUM_LIMITS.bumpStopGapF[0], NUM_LIMITS.bumpStopGapF[1])
+    : DEFAULTS.bumpStopGapF;
+  const bumpStopGapR = Number.isFinite(source.bumpStopGapR)
+    ? clamp(source.bumpStopGapR, NUM_LIMITS.bumpStopGapR[0], NUM_LIMITS.bumpStopGapR[1])
+    : DEFAULTS.bumpStopGapR;
+
+  // Effective CG height above road at the static ride-height design pose.
+  const cgDesignY = hCG + designHeave + xCG * Math.sin(designPitch);
+
   // Vertical gravity line through the CG intersected with the road plane.
-  const t = -hCG / frame.gravityLocal.y;
+  const t = -cgDesignY / frame.gravityLocal.y;
   const px = xCG + t * frame.gravityLocal.x;
   const pz = zCG + t * frame.gravityLocal.z;
 
@@ -345,10 +792,7 @@ function computeStatic(source = state) {
     { key: 'RR', zh: '右后', x: dims.xR, z: dims.zR, axle: 'rear', side: 'right', zSign: 1 }
   ];
 
-  // Design corner loads at the level design attitude. Longitudinal split from
-  // the front axle load ratio; lateral split from the lateral CG position at
-  // each axle's own track. These become the reference/preload state of the
-  // four corner springs; at beta = 0 the solved attitude is exactly level.
+  // Design corner loads at the level design attitude.
   const frontPct = source.frontWeightPct / 100;
   const frontAxle = totalWeight * frontPct;
   const rearAxle = totalWeight - frontAxle;
@@ -388,23 +832,16 @@ function computeStatic(source = state) {
   const b1 = baseLoads.reduce((a, v, i) => a + v * wheels[i].x, 0) - totalNormal * px;
   const b2 = baseLoads.reduce((a, v, i) => a + v * wheels[i].z, 0) - totalNormal * pz;
 
-  // The anti-roll bars add no net vertical force and no pitch moment: their
-  // equal-and-opposite wheel forces form a pure roll couple. Only the third
-  // (roll) equation therefore gains a term, +K_arb * roll.
   const A = [
     [sumK, sumKX, -sumKZ],
     [sumKX, sumKXX, -sumKXZ],
     [sumKZ, sumKXZ, -sumKZZ - arbRollStiffness]
   ];
   const solved = solve3(A, [b0, b1, b2]) || [0, 0, 0];
-  let heave = solved[0];
-  let pitch = solved[1];
+  let heave = designHeave + solved[0];
+  let pitch = designPitch + solved[1];
   let roll = solved[2];
 
-  // Stage-02 dynamic reference. The wheel rate remains the design parameter; the
-  // motion ratio is no longer an input. It is measured from the actual hardpoint
-  // geometry by solving the four corner mechanisms, so the coil rate, the
-  // preload and the force path all follow the same linkage that is drawn.
   const dampingRatio = {
     front: clamp(Number.isFinite(source.dampingF) ? source.dampingF : DEFAULTS.dampingF, 0.02, 1.5),
     rear: clamp(Number.isFinite(source.dampingR) ? source.dampingR : DEFAULTS.dampingR, 0.02, 1.5)
@@ -417,9 +854,12 @@ function computeStatic(source = state) {
   });
 
   const cornerGeometry = suspensionBuild({ dims, wheels });
-  const designQuat = new THREE.Quaternion();
+  const designQuat = designPitch === 0
+    ? new THREE.Quaternion()
+    : new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), designPitch);
+  const designBodyPos = { x: 0, y: designHeave, z: 0 };
   const designLevel = cornerGeometry.corners.map((corner) =>
-    suspSolveCorner(corner, { x: 0, y: 0, z: 0 }, designQuat, 0, null, true));
+    suspSolveCorner(corner, designBodyPos, designQuat, 0, null, true));
   const cornerRatio = designLevel.map((solution) => {
     if (solution.motionRatio != null && Number.isFinite(solution.motionRatio) && Math.abs(solution.motionRatio) > 1e-3) {
       return solution.motionRatio;
@@ -444,13 +884,13 @@ function computeStatic(source = state) {
       dLdDelta,
       rockerAngle0: solution.rockerAngle,
       coilRate: springRateCoil[i],
-      coilDamping: damperRateShaft[i]
+      coilDamping: damperRateShaft[i],
+      designCornerY: designCornerY[i],
+      bumpStopGap: (wheels[i].axle === 'front' ? bumpStopGapF : bumpStopGapR) / 1000
     };
   });
 
-  // Geometric static equilibrium. The linear solve only supplies a starting
-  // pose; the reference attitude is refined with the same mechanism forces that
-  // the integrator evaluates, so static and dynamic equilibria agree.
+  // Geometric static equilibrium refined against the same mechanism forces.
   const staticSeeds = [null, null, null, null];
   const evaluateStatic = (h, p, r) => {
     const quat = new THREE.Quaternion()
@@ -521,7 +961,7 @@ function computeStatic(source = state) {
   const forceError = Math.abs(rawLoads.reduce((a, v) => a + v, 0) - totalNormal);
   const momentXError = Math.abs(rawLoads.reduce((a, v, i) => a + v * wheels[i].x, 0) - totalNormal * px);
   const momentZError = Math.abs(rawLoads.reduce((a, v, i) => a + v * wheels[i].z, 0) - totalNormal * pz);
-  const frictionOk = frame.beta <= Math.atan(source.friction) + 1e-9;
+  const frictionOk = frame.beta <= Math.atan(surfaceGrip) + 1e-9;
 
   const levelLoads = baseLoads.slice();
   const levelFront = levelLoads[0] + levelLoads[1];
@@ -534,12 +974,16 @@ function computeStatic(source = state) {
   const rollStiffnessSpring = wheels.reduce((acc, wheel, i) => acc + k[i] * Math.pow(wheel.z - zCG, 2), 0);
   const rollStiffness = rollStiffnessSpring + arbRollStiffness;
   const pitchStiffness = wheels.reduce((acc, wheel, i) => acc + k[i] * Math.pow(wheel.x - xCG, 2), 0);
+  const frontRollStiffness = 0.5 * k[0] * dims.tf * dims.tf + arbRate.front * dims.tf * dims.tf;
+  const rearRollStiffness = 0.5 * k[2] * dims.tr * dims.tr + arbRate.rear * dims.tr * dims.tr;
+  const frontRollStiffnessPct = (frontRollStiffness / Math.max(frontRollStiffness + rearRollStiffness, 1e-9)) * 100;
   const criticalHeave = 2 * Math.sqrt(Math.max(heaveStiffness * mass, 1e-9));
   const frequencies = {
     heave: Math.sqrt(Math.max(heaveStiffness / mass, 0)) / (2 * Math.PI),
     roll: Math.sqrt(Math.max(rollStiffness / inertia.Ixx, 0)) / (2 * Math.PI),
     pitch: Math.sqrt(Math.max(pitchStiffness / inertia.Izz, 0)) / (2 * Math.PI)
   };
+  const heaveDampingRatio = damperRateWheel.reduce((acc, value) => acc + value, 0) / criticalHeave;
 
   const denom = sumLoads > 1e-9 ? sumLoads : 1;
   const frontShare = frontLoad / denom;
@@ -587,10 +1031,17 @@ function computeStatic(source = state) {
       heave: heaveStiffness,
       rollSpring: rollStiffnessSpring,
       roll: rollStiffness,
-      pitch: pitchStiffness
+      pitch: pitchStiffness,
+      rollFront: frontRollStiffness,
+      rollRear: rearRollStiffness
     },
+    frontRollStiffnessPct,
+    rideHeightStaticMm: { front: rideHeightF, rear: rideHeightR },
+    bumpStopGapMm: { front: bumpStopGapF, rear: bumpStopGapR },
+    designPose: { heave: designHeave, pitch: designPitch, roll: 0 },
+    designCornerY,
     frequencies,
-    heaveDampingRatio: damperRateWheel.reduce((acc, value) => acc + value, 0) / criticalHeave,
+    heaveDampingRatio,
     arbRate,
     arbMaxRate: ARB_MAX_RATE,
     arbRollStiffness,
@@ -632,12 +1083,22 @@ function computeStatic(source = state) {
     momentZError,
     frictionOk,
     frictionDemand: frame.frictionDemand,
-    frictionCapacity: source.friction,
+    frictionCapacity: surfaceGrip,
     equilibriumOk: forceError < 0.05 && momentXError < 0.05 && momentZError < 0.05,
     contactOk: liftedCount === 0 && minLoad > 0.01,
     cgBody: { x: xCG, y: hCG, z: zCG },
     contactPoints: wheels.map((wheel) => ({ x: wheel.x, y: 0, z: wheel.z })),
-    wheelCenters: wheels.map((wheel) => ({ x: wheel.x, y: dims.R, z: wheel.z }))
+    wheelCenters: wheels.map((wheel) => ({ x: wheel.x, y: dims.R, z: wheel.z })),
+    staticFeatures: {
+      frontWeightPct: source.frontWeightPct,
+      frontRollStiffnessPct,
+      aeroBalancePct: null,
+      frequencies: Object.assign({}, frequencies),
+      heaveDampingRatio,
+      dampingRatio: Object.assign({}, dampingRatio),
+      rideHeightStaticMm: { front: rideHeightF, rear: rideHeightR },
+      bumpStopGapMm: { front: bumpStopGapF, rear: bumpStopGapR }
+    }
   };
 }
 
@@ -785,3 +1246,33 @@ function runSelfTests(source = state) {
 
   return tests;
 }
+
+Object.assign(FS.core, {
+  APP_VERSION,
+  GRAVITY,
+  DEG,
+  RAD,
+  CORNERS,
+  CHASSIS_PRESETS,
+  RIG_DEFAULTS,
+  RIG_CONFIG,
+  DEFAULTS,
+  NUM_LIMITS,
+  state,
+  cloneState,
+  cloneRigConfig,
+  flatFromRig,
+  syncFlatFromRig,
+  syncRigFromFlat,
+  applyRigPatch,
+  sanitizeState,
+  loadPersistedState,
+  persistState,
+  persistRigLayers,
+  computeDims,
+  computeBodyInertia,
+  computeRoadFrame,
+  computeStatic,
+  computeLevelReference,
+  runSelfTests
+});

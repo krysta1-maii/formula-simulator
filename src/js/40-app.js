@@ -3,7 +3,13 @@
    ========================================================================= */
 
 const REBUILD_KEYS = new Set(['wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR']);
-const PHYSICS_KEYS = ['mass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'slope', 'bank', 'friction'];
+const PHYSICS_KEYS = [
+  'mass', 'dryMass', 'fuelMass', 'inertiaScale',
+  'frontWeightPct', 'cgHeight', 'cgLateral',
+  'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear',
+  'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR',
+  'slope', 'bank', 'friction'
+];
 const PENDING = {
   rebuild: false,
   reason: '',
@@ -15,7 +21,10 @@ const PENDING = {
 };
 
 function physicsSignature(source = state) {
-  return PHYSICS_KEYS.map((key) => Number(source[key]).toPrecision(10)).join('|');
+  return PHYSICS_KEYS.map((key) => {
+    const value = Number(source[key]);
+    return Number.isFinite(value) ? value.toPrecision(10) : '0';
+  }).join('|');
 }
 
 function stampReference(sim, source = state) {
@@ -426,11 +435,48 @@ function suspensionPackagingProbe() {
   }
 }
 
+function commitRigLayerPatch(layer, patch, options = {}) {
+  if (!patch || typeof patch !== 'object') return window.FSApp.getSnapshot();
+  const result = applyRigPatch(layer, patch);
+  const forced = options.rebuild === true;
+  const rebuild = result.dimensionsChanged || forced;
+  if (options.rebuild === false && result.dimensionsChanged) {
+    console.warn('[FS-01] geometry dimensions changed; rebuild:false is ignored');
+  }
+  if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
+  syncControlsFromState();
+  if (layer !== 'input') {
+    const layers = layer === 'view'
+      ? ['view']
+      : layer === 'condition'
+        ? ['condition']
+        : (layer === 'spec' || layer === 'setup')
+          ? ['setup']
+          : ['setup', 'condition', 'view'];
+    persistRigLayers(layers);
+  }
+  refreshAll({
+    rebuild,
+    reason: result.dimensionsChanged ? 'geometry' : (forced ? 'explicit' : (layer === 'view' || layer === 'input' ? 'display' : 'params'))
+  });
+  return window.FSApp.getSnapshot();
+}
+
 function bindGlobalAPI() {
   window.FSApp = {
     ready: false,
     version: APP_VERSION,
     getState: () => cloneState(state),
+    getRigConfig: () => cloneRigConfig(RIG_CONFIG),
+    getStaticFeatures: () => {
+      const model = liveModel();
+      const base = model.staticFeatures ? Object.assign({}, model.staticFeatures) : null;
+      const corners = SIM && SIM.reference && SIM.reference.suspension ? SIM.reference.suspension.corners : null;
+      const kinematicsCurve = corners && typeof suspKinematicsSweep === 'function'
+        ? suspKinematicsSweep(corners, 30, 12)
+        : null;
+      return Object.assign({}, base, { kinematicsCurve });
+    },
     getSnapshot: () => {
       const model = liveModel();
       const tests = (UI.selfTestCache && UI.selfTestCache.staticTests) || (UI.selfTests.length ? UI.selfTests : runSelfTests(state));
@@ -438,6 +484,8 @@ function bindGlobalAPI() {
       return {
         version: APP_VERSION,
         state: cloneState(state),
+        rigConfig: cloneRigConfig(RIG_CONFIG),
+        staticFeatures: model.staticFeatures ? Object.assign({}, model.staticFeatures) : null,
         loads: model.loads.slice(),
         rawLoads: model.rawLoads.slice(),
         levelLoads: model.levelLoads.slice(),
@@ -550,19 +598,36 @@ function bindGlobalAPI() {
     setState: (patch, options = {}) => {
       if (!patch || typeof patch !== 'object') return window.FSApp.getSnapshot();
       const previous = cloneState(state);
-      const merged = sanitizeState(Object.assign({}, state, patch));
+      const merged = sanitizeState(patch, previous);
       const dimensionsChanged = geometrySignature(merged) !== geometrySignature(previous);
       const forced = options.rebuild === true;
       const rebuild = dimensionsChanged || forced;
       if (options.rebuild === false && dimensionsChanged) {
         console.warn('[FS-01] geometry dimensions changed; rebuild:false is ignored');
       }
-      Object.assign(state, merged);
+      syncRigFromFlat(merged);
       if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
       syncControlsFromState();
-      persistState();
+      const keys = Object.keys(patch);
+      const nonInput = keys.some((key) => !INPUT_KEYS.has(key));
+      if (nonInput) {
+        const layers = [];
+        if (keys.some((k) => SPEC_KEYS.has(k) || SETUP_ONLY_KEYS.has(k) || k === 'mass')) layers.push('setup');
+        if (keys.some((k) => CONDITION_KEYS.has(k))) layers.push('condition');
+        if (keys.some((k) => VIEW_KEYS.has(k))) layers.push('view');
+        if (layers.length) persistRigLayers(layers);
+      }
       refreshAll({ rebuild, reason: dimensionsChanged ? 'geometry' : (forced ? 'explicit' : 'params') });
       return window.FSApp.getSnapshot();
+    },
+    setSpec: (patch, options = {}) => commitRigLayerPatch('spec', patch, options),
+    setSetup: (patch) => commitRigLayerPatch('setup', patch),
+    setCondition: (patch) => commitRigLayerPatch('condition', patch),
+    setInput: (patch) => commitRigLayerPatch('input', patch),
+    setView: (patch) => commitRigLayerPatch('view', patch),
+    applyChassisPreset: (name) => {
+      if (!CHASSIS_PRESETS[name]) return window.FSApp.getSnapshot();
+      return commitRigLayerPatch('spec', { chassisPreset: name });
     },
     reset: () => {
       resetAll();
@@ -679,7 +744,8 @@ function animate(now) {
   processPendingRebuild(now);
 
   if (SIM) {
-    const steps = simAdvance(SIM, frameDt);
+    const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
+    const steps = simAdvance(SIM, frameDt * rate);
     if (steps > 0 || !UI.lastDynamicUpdate) {
       const model = simBuildModel(SIM, state);
       updateSceneFromModel(model);
@@ -752,7 +818,8 @@ function boot() {
   try {
     loaderShownAt = performance.now();
     const restored = loadPersistedState();
-    if (restored) Object.assign(state, restored);
+    if (restored) syncRigFromFlat(restored);
+    else syncRigFromFlat(state);
 
     initScene();
     SIM = simCreate(state, { settle: 1.8 });
