@@ -1584,7 +1584,12 @@ function setCameraPreset(name, immediate = false) {
   CAMERA.mode = 'preset';
   state.cameraMode = 'preset';
   if (typeof RIG_CONFIG !== 'undefined' && RIG_CONFIG.view) RIG_CONFIG.view.cameraMode = 'preset';
-  if (S.initialized) applyCameraSafeArea();
+  if (S.initialized) {
+    if (S.renderer && S.host && (S.renderer.domElement.clientWidth !== S.host.clientWidth || S.renderer.domElement.clientHeight !== S.host.clientHeight)) {
+      resizeScene();
+    }
+    applyCameraSafeArea();
+  }
   if (preset.projection && preset.projection !== CAMERA.projection) {
     setCameraProjection(preset.projection, { silent: true });
   }

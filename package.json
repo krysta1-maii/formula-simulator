@@ -1,8 +1,8 @@
 {
   "name": "formula-simulator",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
-  "description": "Formula Simulator FS-01 · F1 七柱动态实验台、六自由度刚体与时域示波器",
+  "description": "Formula Simulator FS-01 · F1 七柱与平面机动动态实验台（轮胎/制动/呼吸摩擦圆/示波器）",
   "type": "module",
   "scripts": {
     "build": "node tools/build.mjs",

@@ -2244,6 +2244,53 @@ function* simDynamicSelfTestSteps(source = state) {
     '峰 ' + maxBumpN.toFixed(0) + ' N · min ' + minBumpN.toFixed(0) + ' N'
   );
 
+  // P2-4: Brake bias switches front vs rear first lockup with zero spin reversal.
+  const firstLockAtBias = (bias) => {
+    const bSim = simCreate(Object.assign({}, DEFAULTS, {
+      venue: 'provingGround', regime: 'cruise', speedKph: 160, brakeBias: bias
+    }), { settle: 0 });
+    simStartExcitation(bSim, 'heavyBrake', { brakePeak: 0.72, duration: 2.0 });
+    let first = null;
+    let minW = Infinity;
+    for (let i = 0; i < 450; i += 1) {
+      const ev = simStep(bSim);
+      for (let c = 0; c < 4; c += 1) {
+        if (bSim.state.wheelOmega[c] < minW) minW = bSim.state.wheelOmega[c];
+        if (!first && ev.corners[c].tire && ev.corners[c].tire.status === 'LOCK') first = ev.corners[c].key;
+      }
+    }
+    return { first, minW, finite: bSim.flags.finite };
+  };
+  const lockF = firstLockAtBias(66);
+  const lockR = firstLockAtBias(48);
+  yield record(
+    '制动分配切换前后先抱死',
+    lockF.finite && lockR.finite && lockF.minW >= 0 && lockR.minW >= 0 &&
+      (lockF.first === 'FL' || lockF.first === 'FR') && (lockR.first === 'RL' || lockR.first === 'RR'),
+    '66%→' + (lockF.first || '无') + ' · 48%→' + (lockR.first || '无')
+  );
+
+  // P2-4: Load sensitivity + friction ellipse strictly bounded.
+  const fEven = typeof tirePeakForce === 'function' ? tirePeakForce(2000, 1.4, 'C3') * 2 : 0;
+  const fXfer = typeof tirePeakForce === 'function' ? (tirePeakForce(3200, 1.4, 'C3') + tirePeakForce(800, 1.4, 'C3')) : 0;
+  const cSim = simCreate(Object.assign({}, DEFAULTS, {
+    venue: 'provingGround', regime: 'cruise', speedKph: 140, speedHold: true
+  }), { settle: 0 });
+  simStartExcitation(cSim, 'stepSteer', { steerDeg: 6, duration: 1.2 });
+  let maxUsage = 0;
+  for (let i = 0; i < 400; i += 1) {
+    const ev = simStep(cSim);
+    for (let c = 0; c < 4; c += 1) {
+      if (ev.corners[c].tire && ev.corners[c].tire.usage > maxUsage) maxUsage = ev.corners[c].tire.usage;
+    }
+  }
+  const cMod = simBuildModel(cSim);
+  yield record(
+    '轮胎载荷敏感与摩擦椭圆有界',
+    cSim.flags.finite && fEven > fXfer + 50 && maxUsage <= 1.0 + 1e-6 && Math.abs(cMod.accelG.lat) > 0.5,
+    'Δ抓地 -' + (fEven - fXfer).toFixed(0) + ' N · ay ' + cMod.accelG.lat.toFixed(2) + 'G · maxU ' + (maxUsage * 100).toFixed(0) + '%'
+  );
+
   return tests;
 }
 

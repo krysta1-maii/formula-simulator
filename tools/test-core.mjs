@@ -45,7 +45,7 @@ function randomBetween(random, lo, hi) {
 }
 
 console.log('FS-01 core verification');
-check('application version is 0.5.0', core.APP_VERSION === '0.5.0', core.APP_VERSION);
+check('application version is 0.6.0', core.APP_VERSION === '0.6.0', core.APP_VERSION);
 
 console.log('\n[1] built-in self-tests');
 const selfTests = runSelfTests(DEFAULTS);

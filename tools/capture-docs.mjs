@@ -174,6 +174,23 @@ const main = async () => {
   await evaluate("document.getElementById('btnToggleTelemetry').click()");
   await sleep(250);
 
+  // 13: P2 Proving ground trail-braking with 3/4 follow camera, tire force vectors,
+  // breathing friction circles & wheelSpeed lockup oscilloscope trace.
+  await evaluate('window.FSApp.setSetup({ brakeBias: 64, tireCompound: "C5" })');
+  await evaluate("window.FSApp.runManeuver('trailBrake')");
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate('window.FSApp.advanceSimulation(1.15)');
+  await evaluate("window.FSApp.setCameraPreset('threeQuarter', true)");
+  await evaluate("window.FSApp.setCameraMode('followOrbit', { immediate: true })");
+  await evaluate('window.FSApp.setOscChannel("wheelSpeed")');
+  await evaluate("document.getElementById('frictionCard').scrollIntoView({ block: 'start' })");
+  await sleep(400);
+  await capture('13-proving-ground-braking.png');
+  await evaluate('window.FSApp.reset()');
+  await sleep(600);
+  await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
+  await evaluate("document.querySelector('#panelTelemetry .panel-scroll').scrollTop = 0");
+
   const downloadPath = join(docs, '.downloads');
   try { rmSync(downloadPath, { recursive: true, force: true }); } catch (_) { /* noop */ }
   try {

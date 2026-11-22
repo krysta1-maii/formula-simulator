@@ -30,6 +30,7 @@ const ITERS = Number.isFinite(requestedIters) && requestedIters >= 200 ? Math.fl
 
 const BUDGETS = {
   singleSubstepMs: 0.05,
+  tireSubstepMs: 0.06,
   suspEvalPerStep: 30,
   simBuildModelMs: 0.05,
   computeStaticMs: 8,
@@ -118,6 +119,12 @@ const THREE = loadThree();
 
 const stepSim = api.simCreate(setup, { settle: 2 });
 const stepStats = measureBatches(() => api.simStep(stepSim), { samples: ITERS, batch: 200, warmup: 100 });
+
+const tireSetup = Object.assign({}, setup, {
+  venue: 'provingGround', regime: 'cruise', speedKph: 140, speedHold: true, steer: 5
+});
+const tireSim = api.simCreate(tireSetup, { settle: 0.2 });
+const tireStepStats = measureBatches(() => api.simStep(tireSim), { samples: ITERS, batch: 200, warmup: 100 });
 
 const evalCounts = [];
 for (let i = 0; i < ITERS; i += 1) {
@@ -224,6 +231,10 @@ const metrics = {
     unit: 'ms',
     budget: BUDGETS.singleSubstepMs
   }),
+  tireSubstep: Object.assign(cleanStats(tireStepStats), {
+    unit: 'ms',
+    budget: BUDGETS.tireSubstepMs
+  }),
   suspEvalPerStep: {
     unit: 'count',
     samples: evalStats.samples,
@@ -262,7 +273,7 @@ const metrics = {
   dynamicSelfTests: Object.assign(cleanStats(dynamicStats), {
     unit: 'ms',
     budget: null,
-    count: 12,
+    count: 14,
     note: 'run on demand only; must not run on the periodic frame path'
   }),
   staticCache
@@ -271,11 +282,19 @@ const metrics = {
 const checks = [
   {
     id: 'singleSubstep',
-    label: '单子步',
+    label: '单子步（台架）',
     value: metrics.singleSubstep.median,
     unit: 'ms',
     budget: BUDGETS.singleSubstepMs,
     pass: metrics.singleSubstep.median <= BUDGETS.singleSubstepMs
+  },
+  {
+    id: 'tireSubstep',
+    label: '单子步（轮胎/自转）',
+    value: metrics.tireSubstep.p95,
+    unit: 'ms',
+    budget: BUDGETS.tireSubstepMs,
+    pass: metrics.tireSubstep.p95 <= BUDGETS.tireSubstepMs
   },
   {
     id: 'suspEvalPerStep',

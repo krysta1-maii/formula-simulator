@@ -665,8 +665,8 @@
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <div class="modal-kicker">MODEL NOTES / 7-POST TEST RIG</div>
-          <h2 id="modalTitle">FS-01 七柱动态实验台与五层架构</h2>
+          <div class="modal-kicker">MODEL NOTES / 7-POST &amp; MANEUVER TEST RIG</div>
+          <h2 id="modalTitle">FS-01 动态实验台（七柱台架 + 轮胎制动与平面机动）</h2>
         </div>
         <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -675,35 +675,34 @@
       <div class="modal-body">
         <div class="modal-cols">
           <section>
-            <h3><span>01</span>本期范围（P1 七柱实验台）</h3>
-            <p>本页面是 <b>DESIGN.md</b> 第 21 节确立的 F1 车辆动力学交互实验台首期交付：在六自由度刚体、共享硬点反解卧式悬架与库仑驻车/滑移之上，建立 <b>spec / setup / condition / input / view</b> 五层参数边界，接入四角独立路面激励（七柱台）、前后静态车高与渐进触底限位块，以及原生 Canvas 时域示波器与 A/B 基准对比。</p>
+            <h3><span>01</span>本期范围（P2 轮胎制动与平面机动）</h3>
+            <p>本页面在 <b>0.5.0（P1 五层架构 + 七柱悬架台 + 示波器 A/B 对比）</b> 之上完成 <b>P2（0.6.0）</b> 交付：接入载荷敏感联合滑移轮胎模型、四轮自转与后轴驱动/前后制动分配（Brake Bias）、开阔无限平铺试验场与跟随/追尾相机、2×2 呼吸式摩擦圆及六大标准开环平面机动。</p>
             <ul class="check-list-static">
-              <li>五层状态解耦：底盘硬件规格、车房调校、路面工况、实时激励与视图偏好职责分离；转向与激励不污染调校存档</li>
-              <li>七柱台四角独立路面位移 u<sub>road,i</sub>(t) 与解析垂向速度：支持单侧吃路肩、锯齿路肩、同相升沉扫频（1–8 Hz）与反相侧倾激励</li>
-              <li>静态前后车高联动弹簧参考长与姿态；行程末端 C<sup>1</sup> 平滑渐进触底限位块（非负推力 + 耗散接触阻尼）</li>
-              <li>100 Hz 环形采样原生 Canvas 示波器、锁定基准 A 虚实叠图与工况自动成绩单（CPLV、最小余量、触底/悬空时长）</li>
-              <li>固定步长 500 Hz 确定性半隐式积分，支持 1× / 0.25× / 0.1× 慢动作回放观察瞬态机构运动</li>
+              <li>轮胎配方（<code>C1 / C3 / C5 / Inter</code>）：载荷敏感峰值摩擦 μ(N<sub>i</sub>) = μ<sub>0</sub>(N<sub>i</sub>/N<sub>ref</sub>)<sup>−k<sub>N</sub></sup>、一阶松弛长度滤波与 tanh 摩擦椭圆联合缩放，真实反映防倾杆载荷转移对单轴抓地力上限的削减</li>
+              <li>四轮转动自由度与动力/制动链：后轴等扭矩驱动（含高速恒功率上限）、前后轴按 <code>brakeBias</code> 分配制动扭矩、半隐式稳定与严格过零防倒转钳位</li>
+              <li>双场地与标准机动：七柱倾斜台保留 &lt; 1 N 斜坡驻车静平衡；开阔试验场支持起步加速、高速重刹、带刹入弯、定速阶跃转向、S 弯翻身与慢弯出弯给油</li>
+              <li>呼吸摩擦圆与五通道示波器：实时 2×2 呼吸式摩擦圆（标注 <code>GRIP / SLIDE / LOCK / SPIN / LIFT</code>）、推头/甩尾平衡条，示波器新增车速/四轮轮速通道与制动距离/首次抱死/横摆延迟成绩单</li>
             </ul>
-            <p class="muted-note">模型边界显式声明：轮胎侧偏/纵滑、后轴驱动/制动分配将在 P2 接入；空气动力学下压力与高速配平将在 P3 接入。当前仍为等效轮心力学（未建模非簧载高频轮跳质量与叉臂抗俯冲分流），转向仅驱动前轮与拉杆姿态。</p>
+            <p class="muted-note">模型边界显式声明：空气动力学下压力、压力中心 CoP 与高速/定弯稳态配平将在 P3（0.7.0）接入；限滑差速器 LSD、车高敏感地面效应图谱（海豚跳）、非簧载高频轮跳质量与叉臂抗俯冲分流留待 P4。</p>
           </section>
 
           <section>
-            <h3><span>02</span>动力学与限位求解</h3>
-            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。车体状态为质心位置 <b>r</b><sub>CG</sub>、速度 <b>v</b>、四元数 q 与体轴角速度 <b>ω</b>；四角独立路面高度 u<sub>road,i</sub>(t) 直接进入机构接地约束 n<sub>b</sub>·C − R√(1−(n<sub>b</sub>·a)²) = u<sub>road,i</sub> − y<sub>body</sub>。</p>
-            <div class="eq">m dv/dt = m g + ΣN<sub>i</sub> e<sub>y</sub> + Σf<sub>i</sub> + F<sub>impulse</sub><br>I<sub>CG</sub> dω/dt + ω × (I<sub>CG</sub>ω) = Σ(r<sub>i</sub> − r<sub>CG</sub>) × F<sub>i</sub></div>
-            <p>相对轮跳 δ<sub>rel,i</sub> = y<sub>corner,i</sub> − u<sub>road,i</sub> 驱动弹簧、阻尼与防倾杆。当压缩行程超过限位间隙 g<sub>gap,i</sub> 产生渗透量 p<sub>i</sub> &gt; 0 时，触底限位块施加平滑非负推力与耗散接触阻尼：</p>
-            <div class="eq">F<sub>bump,i</sub> = max(0, k<sub>bs</sub> p<sub>i</sub>² / (p<sub>i</sub> + p<sub>ref</sub>) + c<sub>bs</sub> (p<sub>i</sub>/(p<sub>i</sub> + p<sub>ref</sub>)) δ̇<sub>comp,i</sub>)</div>
-            <p>同相升沉激励左右行程差 Δ = 0，防倾杆零介入；反相侧倾激励产生左右行程差，防倾杆直接提供等大反向滚转力偶。示波器按每 5 个物理子步（100 Hz）抽样记录，与浏览器渲染帧率无关。</p>
+            <h3><span>02</span>轮胎、车轮与整车耦合方程</h3>
+            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。车体六自由度与四轮角速度 ω<sub>i</sub> 同步按固定步长 500 Hz 积分；每个车轮基于悬架反解四元数合成局部前向/侧向轴，经低速正则化与指数松弛长度滤波计算有效纵滑 κ<sub>i</sub> 与侧滑 σ<sub>y,i</sub>：</p>
+            <div class="eq">F<sub>max,i</sub> = μ<sub>i</sub>(N<sub>i</sub>) N<sub>i</sub>,&nbsp;&nbsp; s = √((C<sub>x</sub>κ<sub>i</sub>)² + (C<sub>y</sub>σ<sub>y,i</sub>)²)<br>(F<sub>x,i</sub>, F<sub>y,i</sub>) = F<sub>max,i</sub> tanh(s) · (C<sub>x</sub>κ<sub>i</sub>, C<sub>y</sub>σ<sub>y,i</sub>) / s</div>
+            <p>车轮转动方程耦合轮胎反力矩 −F<sub>x,i</sub>R<sub>w</sub>、滚动阻力矩与制动容量钳位，确保重刹至 0 km/h 零倒转并平滑锁回 HOLD 驻车态：</p>
+            <div class="eq">I<sub>w,i</sub> dω<sub>i</sub>/dt = T<sub>drive,i</sub> − F<sub>x,i</sub>R<sub>w</sub> − T<sub>rr,i</sub> − T<sub>brake,i</sub></div>
+            <p>所有法向悬架力、触底限位力与轮胎切向力统一通过单入口 <code>simApplyForceAt</code> 汇入绕质心合外力与力矩，自然产生加速后蹲、重刹点头、弯中侧倾载荷转移与出弯动力甩尾。</p>
           </section>
         </div>
 
         <section class="modal-wide">
-          <h3><span>03</span>P1 实验台验收映射</h3>
+          <h3><span>03</span>P2 实验台验收映射</h3>
           <div class="acceptance-grid">
-            <div class="acceptance-item"><span class="acc-num">A</span><div><b>五层架构与性能</b><p>五层状态职责分离与旧 API 兼容；悬架求解热路径零临时对象分配，单子步 p95 ≤ 0.04 ms。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">B</span><div><b>七柱路面激励</b><p>同相扫频共振峰随阻尼比单调下降且 ARB 零力；反相激励激活 ARB；路肩冲击按轴距精确延迟 L/v。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">C</span><div><b>车高与触底限位</b><p>静态车高改变设计姿态而不破坏水平轮载平衡；触底限位严格非负且能量单调耗散。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">D</span><div><b>示波器与 A/B 复盘</b><p>四通道原生 Canvas 波形、Pin A 虚实叠图、悬停差值读数与 CPLV/触底/悬空成绩单。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">A</span><div><b>摩擦椭圆与载荷敏感</b><p>500 组随机状态严格满足 √(F<sub>x</sub>²+F<sub>y</sub>²) ≤ μ(N<sub>i</sub>)N<sub>i</sub>；增大防倾杆载荷转移严格降低单轴总抓地力并改变推头/甩尾平衡。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">B</span><div><b>四轮制动与防倒转</b><p>调节 Brake Bias（66% vs 48%）清晰切换前/后轴先抱死；200 km/h 重刹至静止零轮速/车速倒转，无驱动机械能单调耗散。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">C</span><div><b>双场地与标准机动</b><p>七柱台零退化保留斜坡静驻车与路肩扫频；试验场支持无界滚动沥青、跟随/追尾相机、车轮/半轴同步自转与 60/144 Hz 逐位一致。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">D</span><div><b>呼吸摩擦圆与轮速复盘</b><p>2×2 呼吸摩擦圆、推头/甩尾横条、车速/轮速示波通道、首次抱死车速/制动距离成绩单与 A/B 基准叠线对比。</p></div></div>
           </div>
         </section>
 
@@ -728,8 +727,8 @@
           </section>
         </div>
         <div class="modal-foot">
-          <span>Formula Simulator · 七柱动态实验台 v0.5.0 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
-          <span>五层架构 / 七柱台 / 触底限位 / 示波器 A/B 对比</span>
+          <span>Formula Simulator · 动态实验台 v0.6.0 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
+          <span>七柱台 / 轮胎摩擦圆 / 四轮制动 / 平面机动与示波器</span>
         </div>
       </div>
     </div>

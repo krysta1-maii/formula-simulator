@@ -210,7 +210,7 @@ try {
   await evaluate("document.querySelector('[data-units=N]').click()");
   const contrast = await evaluateJson("(function () { function rgb(el) { return (getComputedStyle(el).color.match(/[0-9.]+/g) || []).slice(0, 3).map(Number); } function lum(c) { return c.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }).reduce(function (s, v, i) { return s + v * [0.2126, 0.7152, 0.0722][i]; }, 0); } var bg = lum([12, 16, 23]); return ['.label-note', '.range-scale', '.data-list dt', '.motion-strip span', '.topbar-stat', '.viewport-hint'].map(function (selector) { var el = document.querySelector(selector); var ratio = (lum(rgb(el)) + 0.05) / (bg + 0.05); return { selector: selector, ratio: ratio }; }); })()");
   check('functional labels meet 4.5:1 text contrast', contrast.every(function (row) { return row.ratio >= 4.5; }), JSON.stringify(contrast));
-  check('template footer reports 0.5.0', (await evaluate("document.querySelector('.modal-foot span').textContent")).indexOf('v0.5.0') >= 0);
+  check('template footer reports 0.6.0', (await evaluate("document.querySelector('.modal-foot span').textContent")).indexOf('v0.6.0') >= 0);
 
   setGroup('keyboard');
   await evaluate('window.FSApp.setSimRunning(false)');

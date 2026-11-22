@@ -118,8 +118,7 @@ try {
   );
 
   await evaluate("window.FSApp.resetDynamics({ settle: 1 })");
-  await evaluate("window.FSApp.impulse('heave')");
-  await evaluate("window.FSApp.advanceSimulation(0.12)");
+  await evaluate("window.FSApp.impulse('heave'); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.12);");
   const impulseBundle = await evaluateJson("({ snapshot: window.FSApp.getSnapshot(), scene: window.FSApp.getSceneProbe() })");
   const impulse = impulseBundle.snapshot;
   const scene = impulseBundle.scene;
@@ -147,7 +146,7 @@ try {
   const settledTravel = Math.max(...settled.travelMm.map((value) => Math.abs(value)));
   check('spring-damper settles after the impulse', settledTravel < 0.2 && settled.sim.holding, settledTravel.toFixed(3) + ' mm');
 
-  await evaluate("window.FSApp.impulse('roll')");
+  await evaluate("window.FSApp.impulse('roll'); window.FSApp.setSimRunning(false);");
   let rollPeak = 0;
   for (let step = 0; step < 8; step += 1) {
     await evaluate("window.FSApp.advanceSimulation(0.05)");
@@ -155,7 +154,7 @@ try {
     rollPeak = Math.max(rollPeak, Math.abs(rollSnap.rollDeg));
   }
   check('roll impulse produces body roll', rollPeak > 0.1, rollPeak.toFixed(3) + '° peak');
-  await evaluate("window.FSApp.advanceSimulation(3.0)");
+  await evaluate("window.FSApp.advanceSimulation(3.0); window.FSApp.setSimRunning(true);");
 
   await evaluate("window.FSApp.resetDynamics({ settle: 1 })");
   await evaluate("window.FSApp.setState({ slope: 10, bank: 10, friction: 0.2 })");

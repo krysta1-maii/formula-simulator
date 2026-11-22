@@ -10,7 +10,7 @@ const STORAGE_KEY = 'fs01.dynamic.setup.v1';
 const STORAGE_KEY_SETUP = 'fs01.rig.setup.v2';
 const STORAGE_KEY_CONDITION = 'fs01.rig.condition.v2';
 const STORAGE_KEY_VIEW = 'fs01.rig.view.v2';
-const APP_VERSION = '0.5.0';
+const APP_VERSION = '0.6.0';
 
 // Internal module registry to converge cross-file exports without external bundlers.
 const FS = {
