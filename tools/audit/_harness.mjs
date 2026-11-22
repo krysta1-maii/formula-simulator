@@ -11,13 +11,17 @@ const PHYSICS_FILES = [
   'src/js/00-core.js',
   'src/js/02-excitation.js',
   'src/js/03-suspension.js',
-  'src/js/05-body-dynamics.js'
+  'src/js/04-tire.js',
+  'src/js/05-body-dynamics.js',
+  'src/js/06-driveline.js'
 ];
 
 const BASE_EXPORTS = [
   'THREE',
   'FS', 'CHASSIS_PRESETS', 'RIG_DEFAULTS', 'RIG_CONFIG', 'DESIGN_RIDE_HEIGHT_F', 'DESIGN_RIDE_HEIGHT_R',
   'EXCITATION_PRESETS', 'excitationCreate', 'excitationEvaluate',
+  'TIRE_COMPOUNDS', 'tireGetCompound', 'tireEffectiveMu', 'tirePeakForce', 'tireWheelHeading', 'tireCreateResult', 'tireEvaluateCorner',
+  'WHEEL_INERTIA', 'drivelineCreateTorques', 'drivelineComputeTorques', 'drivelineStepWheel',
   'computeStatic', 'computeBodyInertia', 'runSelfTests', 'DEFAULTS', 'NUM_LIMITS', 'GRAVITY',
   'suspSolveCorner', 'suspensionBuild', 'suspRackForSteer', 'suspWheelSteer', 'suspKinematicsSweep',
   'suspDesign', 'suspRockerPoint', 'suspRockerAngle', 'suspCoilLength',

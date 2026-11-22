@@ -2196,6 +2196,8 @@ const FS = {
   core: {},
   excitation: {},
   suspension: {},
+  tire: {},
+  driveline: {},
   dynamics: {},
   scene: {},
   car: {},
@@ -2225,7 +2227,9 @@ const CHASSIS_PRESETS = Object.freeze({
     tireWidthF: 0.305,
     tireWidthR: 0.405,
     dryMass: 798,
-    inertiaScale: 1.00
+    inertiaScale: 1.00,
+    maxDriveTorque: 4200,
+    maxBrakeTorque: 14000
   }),
   lightweight: Object.freeze({
     id: 'lightweight',
@@ -2237,9 +2241,16 @@ const CHASSIS_PRESETS = Object.freeze({
     tireWidthF: 0.285,
     tireWidthR: 0.385,
     dryMass: 660,
-    inertiaScale: 0.90
+    inertiaScale: 0.90,
+    maxDriveTorque: 3600,
+    maxBrakeTorque: 12000
   })
 });
+
+const TIRE_COMPOUND_IDS = Object.freeze(['C1', 'C3', 'C5', 'Inter']);
+const VENUE_IDS = Object.freeze(['rig', 'provingGround']);
+const REGIME_IDS = Object.freeze(['static', 'cruise']);
+const CAMERA_MODE_IDS = Object.freeze(['preset', 'followOrbit', 'chase']);
 
 const NUM_LIMITS = {
   slope: [-10, 10],
@@ -2250,6 +2261,8 @@ const NUM_LIMITS = {
   dryMass: [580, 1000],
   fuelMass: [0, 110],
   inertiaScale: [0.8, 1.2],
+  maxDriveTorque: [2000, 6000],
+  maxBrakeTorque: [8000, 22000],
   frontWeightPct: [40, 55],
   cgHeight: [0.15, 0.6],
   cgLateral: [-0.12, 0.12],
@@ -2267,8 +2280,12 @@ const NUM_LIMITS = {
   rideHeightR: [20, 80],
   bumpStopGapF: [15, 55],
   bumpStopGapR: [15, 55],
+  brakeBias: [48, 68],
+  speedKph: [0, 330],
   steer: [-18, 18],
-  steerDeg: [-18, 18]
+  steerDeg: [-18, 18],
+  throttle: [0, 1],
+  brake: [0, 1]
 };
 
 // Maximum equivalent wheel-rate contribution of each anti-roll bar at 100 %
@@ -2287,7 +2304,9 @@ const RIG_DEFAULTS = Object.freeze({
     tireWidthF: 0.305,
     tireWidthR: 0.405,
     dryMass: 798,
-    inertiaScale: 1.00
+    inertiaScale: 1.00,
+    maxDriveTorque: 4200,
+    maxBrakeTorque: 14000
   }),
   setup: Object.freeze({
     fuelMass: 0,
@@ -2303,27 +2322,35 @@ const RIG_DEFAULTS = Object.freeze({
     rideHeightF: DESIGN_RIDE_HEIGHT_F,
     rideHeightR: DESIGN_RIDE_HEIGHT_R,
     bumpStopGapF: 50,
-    bumpStopGapR: 55
+    bumpStopGapR: 55,
+    tireCompound: 'C3',
+    brakeBias: 56
   }),
   condition: Object.freeze({
     venue: 'rig',
     regime: 'static',
     slope: 0,
     bank: 0,
-    surfaceGrip: 1.4
+    surfaceGrip: 1.4,
+    speedKph: 0,
+    speedHold: false
   }),
   input: Object.freeze({
     steerDeg: 0,
     steerHold: true,
+    throttle: 0,
+    brake: 0,
     excitation: null
   }),
   view: Object.freeze({
     units: 'N',
     xray: false,
     showLoads: true,
+    showTireForces: true,
     showCG: true,
     showLabels: false,
     showParts: true,
+    cameraMode: 'preset',
     playbackRate: 1
   })
 });
@@ -2334,6 +2361,8 @@ const DEFAULTS = Object.freeze({
   fuelMass: RIG_DEFAULTS.setup.fuelMass,
   mass: RIG_DEFAULTS.spec.dryMass + RIG_DEFAULTS.setup.fuelMass,
   inertiaScale: RIG_DEFAULTS.spec.inertiaScale,
+  maxDriveTorque: RIG_DEFAULTS.spec.maxDriveTorque,
+  maxBrakeTorque: RIG_DEFAULTS.spec.maxBrakeTorque,
   frontWeightPct: RIG_DEFAULTS.setup.frontWeightPct,
   cgHeight: RIG_DEFAULTS.setup.cgHeight,
   cgLateral: RIG_DEFAULTS.setup.cgLateral,
@@ -2353,21 +2382,29 @@ const DEFAULTS = Object.freeze({
   rideHeightR: RIG_DEFAULTS.setup.rideHeightR,
   bumpStopGapF: RIG_DEFAULTS.setup.bumpStopGapF,
   bumpStopGapR: RIG_DEFAULTS.setup.bumpStopGapR,
+  tireCompound: RIG_DEFAULTS.setup.tireCompound,
+  brakeBias: RIG_DEFAULTS.setup.brakeBias,
   venue: RIG_DEFAULTS.condition.venue,
   regime: RIG_DEFAULTS.condition.regime,
   slope: RIG_DEFAULTS.condition.slope,
   bank: RIG_DEFAULTS.condition.bank,
+  speedKph: RIG_DEFAULTS.condition.speedKph,
+  speedHold: RIG_DEFAULTS.condition.speedHold,
   steer: RIG_DEFAULTS.input.steerDeg,
   steerDeg: RIG_DEFAULTS.input.steerDeg,
   steerHold: RIG_DEFAULTS.input.steerHold,
+  throttle: RIG_DEFAULTS.input.throttle,
+  brake: RIG_DEFAULTS.input.brake,
   friction: RIG_DEFAULTS.condition.surfaceGrip,
   surfaceGrip: RIG_DEFAULTS.condition.surfaceGrip,
   showLoads: RIG_DEFAULTS.view.showLoads,
+  showTireForces: RIG_DEFAULTS.view.showTireForces,
   showCG: RIG_DEFAULTS.view.showCG,
   showLabels: RIG_DEFAULTS.view.showLabels,
   showParts: RIG_DEFAULTS.view.showParts,
   xray: RIG_DEFAULTS.view.xray,
   units: RIG_DEFAULTS.view.units,
+  cameraMode: RIG_DEFAULTS.view.cameraMode,
   playbackRate: RIG_DEFAULTS.view.playbackRate
 });
 
@@ -2384,11 +2421,11 @@ let autoRotate = false;
 
 const PLAYBACK_RATES = [1, 0.25, 0.1];
 
-const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale']);
-const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR']);
-const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction']);
-const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'excitation']);
-const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showCG', 'showLabels', 'showParts', 'playbackRate']);
+const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale', 'maxDriveTorque', 'maxBrakeTorque']);
+const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR', 'tireCompound', 'brakeBias']);
+const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction', 'speedKph', 'speedHold']);
+const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'throttle', 'brake', 'excitation']);
+const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showCG', 'showLabels', 'showParts', 'cameraMode', 'playbackRate']);
 
 // B3-2: geometry generations. Six dimension keys define one immutable
 // hard-point set; the revision is allocated monotonically and the active
@@ -2442,7 +2479,9 @@ function detectChassisPreset(spec) {
       nearly(spec.tireWidthF, preset.tireWidthF, 1e-4) &&
       nearly(spec.tireWidthR, preset.tireWidthR, 1e-4) &&
       nearly(spec.dryMass, preset.dryMass, 0.5) &&
-      nearly(spec.inertiaScale, preset.inertiaScale, 1e-3);
+      nearly(spec.inertiaScale, preset.inertiaScale, 1e-3) &&
+      nearly(spec.maxDriveTorque, preset.maxDriveTorque, 1) &&
+      nearly(spec.maxBrakeTorque, preset.maxBrakeTorque, 1);
     if (matches) return preset.id;
   }
   return 'custom';
@@ -2492,6 +2531,8 @@ function flatFromRig(rig = RIG_CONFIG) {
     tireWidthR: rig.spec.tireWidthR,
     dryMass,
     inertiaScale: rig.spec.inertiaScale,
+    maxDriveTorque: rig.spec.maxDriveTorque,
+    maxBrakeTorque: rig.spec.maxBrakeTorque,
     fuelMass,
     mass: dryMass + fuelMass,
     frontWeightPct: rig.setup.frontWeightPct,
@@ -2507,21 +2548,29 @@ function flatFromRig(rig = RIG_CONFIG) {
     rideHeightR: rig.setup.rideHeightR,
     bumpStopGapF: rig.setup.bumpStopGapF,
     bumpStopGapR: rig.setup.bumpStopGapR,
+    tireCompound: rig.setup.tireCompound,
+    brakeBias: rig.setup.brakeBias,
     venue: rig.condition.venue,
     regime: rig.condition.regime,
     slope: rig.condition.slope,
     bank: rig.condition.bank,
+    speedKph: rig.condition.speedKph,
+    speedHold: rig.condition.speedHold,
     surfaceGrip: rig.condition.surfaceGrip,
     friction: rig.condition.surfaceGrip,
     steer: rig.input.steerDeg,
     steerDeg: rig.input.steerDeg,
     steerHold: rig.input.steerHold,
+    throttle: rig.input.throttle,
+    brake: rig.input.brake,
     units: rig.view.units,
     xray: rig.view.xray,
     showLoads: rig.view.showLoads,
+    showTireForces: rig.view.showTireForces,
     showCG: rig.view.showCG,
     showLabels: rig.view.showLabels,
     showParts: rig.view.showParts,
+    cameraMode: rig.view.cameraMode,
     playbackRate: rig.view.playbackRate
   };
 }
@@ -2541,6 +2590,8 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.spec.tireWidthR = s.tireWidthR;
   RIG_CONFIG.spec.dryMass = s.dryMass;
   RIG_CONFIG.spec.inertiaScale = s.inertiaScale;
+  RIG_CONFIG.spec.maxDriveTorque = s.maxDriveTorque;
+  RIG_CONFIG.spec.maxBrakeTorque = s.maxBrakeTorque;
   RIG_CONFIG.spec.chassisPreset = detectChassisPreset(RIG_CONFIG.spec);
 
   RIG_CONFIG.setup.fuelMass = s.fuelMass;
@@ -2557,22 +2608,30 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.setup.rideHeightR = s.rideHeightR;
   RIG_CONFIG.setup.bumpStopGapF = s.bumpStopGapF;
   RIG_CONFIG.setup.bumpStopGapR = s.bumpStopGapR;
+  RIG_CONFIG.setup.tireCompound = s.tireCompound;
+  RIG_CONFIG.setup.brakeBias = s.brakeBias;
 
   RIG_CONFIG.condition.venue = s.venue;
   RIG_CONFIG.condition.regime = s.regime;
   RIG_CONFIG.condition.slope = s.slope;
   RIG_CONFIG.condition.bank = s.bank;
   RIG_CONFIG.condition.surfaceGrip = s.surfaceGrip;
+  RIG_CONFIG.condition.speedKph = s.speedKph;
+  RIG_CONFIG.condition.speedHold = s.speedHold;
 
   RIG_CONFIG.input.steerDeg = s.steerDeg;
   RIG_CONFIG.input.steerHold = s.steerHold;
+  RIG_CONFIG.input.throttle = s.throttle;
+  RIG_CONFIG.input.brake = s.brake;
 
   RIG_CONFIG.view.units = s.units;
   RIG_CONFIG.view.xray = s.xray;
   RIG_CONFIG.view.showLoads = s.showLoads;
+  RIG_CONFIG.view.showTireForces = s.showTireForces;
   RIG_CONFIG.view.showCG = s.showCG;
   RIG_CONFIG.view.showLabels = s.showLabels;
   RIG_CONFIG.view.showParts = s.showParts;
+  RIG_CONFIG.view.cameraMode = s.cameraMode;
   RIG_CONFIG.view.playbackRate = s.playbackRate;
 
   syncFlatFromRig(RIG_CONFIG);
@@ -2604,6 +2663,8 @@ function sanitizeState(input, base = DEFAULTS) {
     out.tireWidthR = preset.tireWidthR;
     out.dryMass = preset.dryMass;
     out.inertiaScale = preset.inertiaScale;
+    out.maxDriveTorque = preset.maxDriveTorque;
+    out.maxBrakeTorque = preset.maxBrakeTorque;
   }
 
   for (const [key, [lo, hi]] of Object.entries(NUM_LIMITS)) {
@@ -2649,13 +2710,15 @@ function sanitizeState(input, base = DEFAULTS) {
   else if (has('steer') && !has('steerDeg')) out.steerDeg = out.steer;
   else if (has('steerDeg') && has('steer')) out.steer = out.steerDeg;
 
-  for (const key of ['showLoads', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold']) {
+  for (const key of ['showLoads', 'showTireForces', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold', 'speedHold']) {
     if (has(key) && typeof input[key] === 'boolean') out[key] = input[key];
   }
   if (has('units') && (input.units === 'kg' || input.units === 'N')) out.units = input.units;
   if (has('playbackRate')) out.playbackRate = normalizePlaybackRate(input.playbackRate);
-  if (has('venue') && input.venue === 'rig') out.venue = 'rig';
-  if (has('regime') && input.regime === 'static') out.regime = 'static';
+  if (has('tireCompound') && TIRE_COMPOUND_IDS.includes(input.tireCompound)) out.tireCompound = input.tireCompound;
+  if (has('venue') && VENUE_IDS.includes(input.venue)) out.venue = input.venue;
+  if (has('regime') && REGIME_IDS.includes(input.regime)) out.regime = input.regime;
+  if (has('cameraMode') && CAMERA_MODE_IDS.includes(input.cameraMode)) out.cameraMode = input.cameraMode;
   out.chassisPreset = detectChassisPreset(out);
   return out;
 }
@@ -2729,6 +2792,8 @@ function loadPersistedState() {
       // Never restore runtime inputs from storage.
       delete merged.steer;
       delete merged.steerDeg;
+      delete merged.throttle;
+      delete merged.brake;
       delete merged.excitation;
       return sanitizeState(merged);
     }
@@ -4954,6 +5019,289 @@ if (typeof FS !== 'undefined' && FS && FS.suspension) {
 
 
 /* =========================================================================
+   04-tire.js — load-sensitive combined-slip tire model with relaxation length
+   ========================================================================= */
+
+const TIRE_N_REF = 2000;
+const TIRE_V_EPS = 0.8;
+const TIRE_ROLL_MIN = 0.5;
+const TIRE_MIN_LOAD_RATIO = 0.15;
+
+const TIRE_COMPOUNDS = Object.freeze({
+  C1: Object.freeze({
+    id: 'C1',
+    label: 'C1 硬胎',
+    short: 'Hard',
+    color: '#e6ebf0',
+    hex: 0xe6ebf0,
+    gripScale: 0.88,
+    kLoad: 0.11,
+    cx: 18.0,
+    cy: 17.0,
+    relaxLong: 0.28,
+    relaxLat: 0.32
+  }),
+  C3: Object.freeze({
+    id: 'C3',
+    label: 'C3 中性胎',
+    short: 'Medium',
+    color: '#f2c94c',
+    hex: 0xf2c94c,
+    gripScale: 1.00,
+    kLoad: 0.13,
+    cx: 20.5,
+    cy: 19.5,
+    relaxLong: 0.26,
+    relaxLat: 0.30
+  }),
+  C5: Object.freeze({
+    id: 'C5',
+    label: 'C5 软胎',
+    short: 'Soft',
+    color: '#ef4444',
+    hex: 0xef4444,
+    gripScale: 1.14,
+    kLoad: 0.15,
+    cx: 23.0,
+    cy: 22.0,
+    relaxLong: 0.24,
+    relaxLat: 0.28
+  }),
+  Inter: Object.freeze({
+    id: 'Inter',
+    label: 'Inter 半雨胎',
+    short: 'Inter',
+    color: '#22c55e',
+    hex: 0x22c55e,
+    gripScale: 0.78,
+    kLoad: 0.09,
+    cx: 15.0,
+    cy: 14.5,
+    relaxLong: 0.32,
+    relaxLat: 0.35
+  })
+});
+
+function tireGetCompound(compound) {
+  if (compound && typeof compound === 'object' && Number.isFinite(compound.gripScale)) return compound;
+  return TIRE_COMPOUNDS[compound] || TIRE_COMPOUNDS.C3;
+}
+
+/**
+ * Load-sensitive peak friction coefficient mu(N).
+ * Because 0 < (1 - kLoad) < 1, F_max(N) = mu(N) * N is strictly concave in N,
+ * so increasing lateral load transfer across an axle strictly reduces that
+ * axle's combined lateral grip ceiling.
+ */
+function tireEffectiveMu(normalN, surfaceGrip = 1.4, compound = 'C3') {
+  const comp = tireGetCompound(compound);
+  const muBase = Number.isFinite(surfaceGrip) ? Math.max(0.05, surfaceGrip) : 1.4;
+  const nRatio = Math.max(normalN, TIRE_MIN_LOAD_RATIO * TIRE_N_REF) / TIRE_N_REF;
+  return clamp(muBase * comp.gripScale * Math.pow(nRatio, -comp.kLoad), 0.15, 2.80);
+}
+
+function tirePeakForce(normalN, surfaceGrip = 1.4, compound = 'C3') {
+  if (!(normalN > 0) || !Number.isFinite(normalN)) return 0;
+  return tireEffectiveMu(normalN, surfaceGrip, compound) * normalN;
+}
+
+/**
+ * Extract wheel planar forward and right unit vectors in the road XZ plane
+ * from body quaternion qBody = [w, x, y, z] and wheel-in-body quaternion
+ * qWheel = { x, y, z, w }. Allocation-free when out is supplied.
+ */
+function tireWheelHeading(qBody, qWheel, out) {
+  const res = out || { fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1 };
+  const aw = qBody[0], ax = qBody[1], ay = qBody[2], az = qBody[3];
+  let qx, qy, qz, qw;
+  if (qWheel) {
+    const bx = qWheel.x, by = qWheel.y, bz = qWheel.z, bw = qWheel.w;
+    qw = aw * bw - ax * bx - ay * by - az * bz;
+    qx = ax * bw + aw * bx + ay * bz - az * by;
+    qy = ay * bw + aw * by + az * bx - ax * bz;
+    qz = az * bw + aw * bz + ax * by - ay * bx;
+  } else {
+    qw = aw; qx = ax; qy = ay; qz = az;
+  }
+  // Rotate wheel-local +X (1, 0, 0) into road frame and project onto road XZ plane.
+  let fx = 1 - 2 * (qy * qy + qz * qz);
+  let fz = 2 * (qx * qz - qw * qy);
+  const len = Math.hypot(fx, fz);
+  if (len > 1e-9) {
+    fx /= len;
+    fz /= len;
+  } else {
+    fx = 1;
+    fz = 0;
+  }
+  // Right = fwd x (0, 1, 0) = (-fz, 0, fx).
+  res.fwdX = fx;
+  res.fwdZ = fz;
+  res.rightX = -fz;
+  res.rightZ = fx;
+  return res;
+}
+
+function tireCreateResult() {
+  return {
+    vLong: 0,
+    vLat: 0,
+    vWheel: 0,
+    vDenX: TIRE_V_EPS,
+    kappaSS: 0,
+    sigmaYSS: 0,
+    nextKappa: 0,
+    nextSigmaY: 0,
+    alphaRad: 0,
+    alphaDeg: 0,
+    muEff: 0,
+    fMax: 0,
+    fx: 0,
+    fy: 0,
+    forceRoadX: 0,
+    forceRoadZ: 0,
+    usage: 0,
+    dFxDomega: 0,
+    status: 'GRIP'
+  };
+}
+
+/**
+ * Pure, side-effect-free evaluation of one tire contact patch.
+ *
+ * Uses low-speed denominator regularization + exact exponential first-order
+ * relaxation length filtering for longitudinal slip kappa and lateral slip
+ * tangent sigmaY, followed by tanh saturation on the combined friction circle
+ * so hypot(fx, fy) <= mu(N) * N holds unconditionally.
+ */
+function tireEvaluateCorner(params, out) {
+  const r = out || tireCreateResult();
+  const comp = tireGetCompound(params.compound);
+  const normalN = Number.isFinite(params.normalN) ? Math.max(0, params.normalN) : 0;
+  const surfaceGrip = Number.isFinite(params.surfaceGrip) ? params.surfaceGrip : 1.4;
+  const fwdX = params.fwdX;
+  const fwdZ = params.fwdZ;
+  const rightX = params.rightX;
+  const rightZ = params.rightZ;
+  const vPatchX = params.vPatchX;
+  const vPatchZ = params.vPatchZ;
+  const wheelOmega = Number.isFinite(params.wheelOmega) ? params.wheelOmega : 0;
+  const wheelRadius = Number.isFinite(params.wheelRadius) && params.wheelRadius > 0.05 ? params.wheelRadius : 0.36;
+  const prevKappa = Number.isFinite(params.prevKappa) ? params.prevKappa : 0;
+  const prevSigmaY = Number.isFinite(params.prevSigmaY) ? params.prevSigmaY : 0;
+  const dt = Number.isFinite(params.dt) && params.dt >= 0 ? params.dt : 0.002;
+  const braking = params.braking === true;
+  const driving = params.driving === true;
+
+  const vLong = vPatchX * fwdX + vPatchZ * fwdZ;
+  const vLat = vPatchX * rightX + vPatchZ * rightZ;
+  const vWheel = wheelOmega * wheelRadius;
+  const absVLong = Math.abs(vLong);
+  const absVWheel = Math.abs(vWheel);
+
+  const vDenX = Math.max(absVLong, absVWheel, TIRE_V_EPS);
+  const vDenY = Math.max(absVLong, TIRE_V_EPS);
+  const kappaSS = clamp((vWheel - vLong) / vDenX, -2.0, 2.0);
+  const sigmaYSS = clamp(-vLat / vDenY, -2.5, 2.5);
+
+  const vRoll = Math.max(absVLong, absVWheel, TIRE_ROLL_MIN);
+  const ax = dt > 0 ? 1 - Math.exp(-(vRoll * dt) / comp.relaxLong) : 1;
+  const ay = dt > 0 ? 1 - Math.exp(-(vRoll * dt) / comp.relaxLat) : 1;
+
+  const alphaRad = absVLong > 0.15 || Math.abs(vLat) > 0.05
+    ? Math.atan2(vLat, Math.max(absVLong, 0.5))
+    : 0;
+
+  r.vLong = vLong;
+  r.vLat = vLat;
+  r.vWheel = vWheel;
+  r.vDenX = vDenX;
+  r.kappaSS = kappaSS;
+  r.sigmaYSS = sigmaYSS;
+  r.alphaRad = alphaRad;
+  r.alphaDeg = alphaRad * RAD;
+
+  if (normalN <= 1e-6) {
+    r.nextKappa = 0;
+    r.nextSigmaY = 0;
+    r.muEff = 0;
+    r.fMax = 0;
+    r.fx = 0;
+    r.fy = 0;
+    r.forceRoadX = 0;
+    r.forceRoadZ = 0;
+    r.usage = 0;
+    r.dFxDomega = 0;
+    r.status = 'LIFT';
+    return r;
+  }
+
+  const nextKappa = prevKappa + ax * (kappaSS - prevKappa);
+  const nextSigmaY = prevSigmaY + ay * (sigmaYSS - prevSigmaY);
+  const muEff = tireEffectiveMu(normalN, surfaceGrip, comp);
+  const fMax = muEff * normalN;
+
+  const sx = comp.cx * nextKappa;
+  const sy = comp.cy * nextSigmaY;
+  const s = Math.hypot(sx, sy);
+  const th = Math.tanh(s);
+  const fComb = fMax * th;
+
+  let fx = 0;
+  let fy = 0;
+  if (s > 1e-9) {
+    const invS = 1 / s;
+    fx = fComb * sx * invS;
+    fy = fComb * sy * invS;
+  }
+
+  const sech2 = 1 - th * th;
+  // Positive local tangent dFx/dOmega for semi-implicit wheel spin stabilization.
+  const dFxDomega = fMax * comp.cx * Math.max(sech2, 0.08) * ax * (wheelRadius / vDenX);
+
+  const usage = fMax > 1e-6 ? Math.hypot(fx, fy) / fMax : 0;
+  let status = 'GRIP';
+  if (normalN <= 1) {
+    status = 'LIFT';
+  } else if (absVLong > 1.5 && (nextKappa < -0.25 || (braking && vWheel < 0.72 * absVLong))) {
+    status = 'LOCK';
+  } else if (nextKappa > 0.22 || (driving && vWheel > absVLong + 2.0)) {
+    status = 'SPIN';
+  } else if (usage >= 0.90) {
+    status = 'SLIDE';
+  }
+
+  r.nextKappa = nextKappa;
+  r.nextSigmaY = nextSigmaY;
+  r.muEff = muEff;
+  r.fMax = fMax;
+  r.fx = fx;
+  r.fy = fy;
+  r.forceRoadX = fx * fwdX + fy * rightX;
+  r.forceRoadZ = fx * fwdZ + fy * rightZ;
+  r.usage = usage;
+  r.dFxDomega = dFxDomega;
+  r.status = status;
+  return r;
+}
+
+if (typeof FS !== 'undefined' && FS && FS.tire) {
+  Object.assign(FS.tire, {
+    TIRE_N_REF,
+    TIRE_V_EPS,
+    TIRE_ROLL_MIN,
+    TIRE_COMPOUNDS,
+    tireGetCompound,
+    tireEffectiveMu,
+    tirePeakForce,
+    tireWheelHeading,
+    tireCreateResult,
+    tireEvaluateCorner
+  });
+}
+
+
+/* =========================================================================
    05-body-dynamics.js — six-degree-of-freedom body, spring-damper corners,
    anti-roll bar dynamics and fixed-step integration
    ========================================================================= */
@@ -6852,6 +7200,140 @@ if (typeof FS !== 'undefined' && FS && FS.dynamics) {
     simBuildModel,
     runDynamicSelfTests,
     runDynamicSelfTestsChunked
+  });
+}
+
+
+/* =========================================================================
+   06-driveline.js — four-wheel spin inertia, rear-axle drive, brake bias
+   allocation and zero-crossing brake arrest clamp
+   ========================================================================= */
+
+const WHEEL_INERTIA = Object.freeze([1.15, 1.15, 1.45, 1.45]); // kg*m^2 [FL, FR, RL, RR]
+const DRIVELINE_ROLL_RESIST = 0.012;
+const DRIVELINE_SPIN_DAMP = 0.02;
+const DRIVELINE_POWER_KNEE_RAD = 150; // ~195 km/h at R=0.36 m, constant-power taper above
+const DRIVELINE_MAX_OMEGA = 400;
+
+function drivelineCreateTorques() {
+  return {
+    throttleEff: 0,
+    brakeEff: 0,
+    drive: [0, 0, 0, 0],
+    brakeCap: [0, 0, 0, 0]
+  };
+}
+
+/**
+ * Compute per-wheel drive torque (equal split on rear axle) and per-wheel
+ * brake torque capacity (split by setup.brakeBias). Optional speedHold cruise
+ * loop acts strictly through real rear-axle drive torque.
+ */
+function drivelineComputeTorques(params, out) {
+  const res = out || drivelineCreateTorques();
+  const maxDriveTorque = Number.isFinite(params.maxDriveTorque) ? Math.max(0, params.maxDriveTorque) : 4200;
+  const maxBrakeTorque = Number.isFinite(params.maxBrakeTorque) ? Math.max(0, params.maxBrakeTorque) : 14000;
+  const brakeBiasPct = Number.isFinite(params.brakeBias) ? clamp(params.brakeBias, 48, 68) : 56;
+  let throttle = clamp(Number.isFinite(params.throttle) ? params.throttle : 0, 0, 1);
+  const brake = clamp(Number.isFinite(params.brake) ? params.brake : 0, 0, 1);
+
+  // Optional closed-loop cruise speed hold, strictly via rear drive torque.
+  if (params.speedHold && brake <= 1e-3 && Number.isFinite(params.targetSpeedMs) && params.targetSpeedMs > 1) {
+    const vLong = Number.isFinite(params.bodyForwardSpeed) ? params.bodyForwardSpeed : 0;
+    const vErr = params.targetSpeedMs - vLong;
+    const cruiseThrottle = clamp(0.08 + 0.18 * vErr, 0, 1);
+    throttle = Math.max(throttle, cruiseThrottle);
+  }
+
+  const wheelOmega = params.wheelOmega || [0, 0, 0, 0];
+  const omegaRearAvg = Math.max(0, 0.5 * (wheelOmega[2] + wheelOmega[3]));
+  const powerFactor = omegaRearAvg > DRIVELINE_POWER_KNEE_RAD
+    ? DRIVELINE_POWER_KNEE_RAD / omegaRearAvg
+    : 1;
+  const driveTotal = throttle * maxDriveTorque * powerFactor;
+  const rearEach = 0.5 * driveTotal;
+
+  const frontShare = brakeBiasPct / 100;
+  const rearShare = 1 - frontShare;
+  const brakeTotal = brake * maxBrakeTorque;
+  const brakeFrontEach = 0.5 * frontShare * brakeTotal;
+  const brakeRearEach = 0.5 * rearShare * brakeTotal;
+
+  res.throttleEff = throttle;
+  res.brakeEff = brake;
+  res.drive[0] = 0;
+  res.drive[1] = 0;
+  res.drive[2] = rearEach;
+  res.drive[3] = rearEach;
+  res.brakeCap[0] = brakeFrontEach;
+  res.brakeCap[1] = brakeFrontEach;
+  res.brakeCap[2] = brakeRearEach;
+  res.brakeCap[3] = brakeRearEach;
+  return res;
+}
+
+/**
+ * Semi-implicit wheel angular velocity integration with strict brake
+ * zero-crossing clamp so braking never reverses wheel rotation or injects
+ * spurious energy at low speed.
+ */
+function drivelineStepWheel(
+  omega,
+  driveTorque,
+  brakeTorqueCap,
+  tireFx,
+  normalN,
+  wheelRadius,
+  wheelInertia,
+  dFxDomega,
+  vLong,
+  dt
+) {
+  const I = Number.isFinite(wheelInertia) && wheelInertia > 0.05 ? wheelInertia : 1.25;
+  const R = Number.isFinite(wheelRadius) && wheelRadius > 0.05 ? wheelRadius : 0.36;
+  const N = Math.max(0, Number.isFinite(normalN) ? normalN : 0);
+  const w0 = Number.isFinite(omega) ? omega : 0;
+  const tDrive = Number.isFinite(driveTorque) ? driveTorque : 0;
+  const tBrakeCap = Math.max(0, Number.isFinite(brakeTorqueCap) ? brakeTorqueCap : 0);
+  const fx = Number.isFinite(tireFx) ? tireFx : 0;
+  const jW = Math.max(0, Number.isFinite(dFxDomega) ? dFxDomega : 0);
+
+  // Rolling resistance strictly opposes current wheel rotation.
+  const tRR = DRIVELINE_ROLL_RESIST * N * R * Math.tanh(w0 / 0.5);
+  const tNonBrake = tDrive - fx * R - tRR;
+  const denom = I + (jW * R + DRIVELINE_SPIN_DAMP) * dt;
+  let wTrial = w0 + (tNonBrake * dt) / denom;
+
+  // Prevent unpowered low-speed rolling resistance / tire lag from reversing spin.
+  if (Math.abs(tDrive) < 1e-9 && Math.abs(vLong) < 0.05 && w0 * wTrial < 0) {
+    wTrial = 0;
+  }
+
+  // Brake torque strictly opposes trial spin and clamps cleanly at 0.
+  const maxBrakeDelta = (tBrakeCap * dt) / I;
+  let wNext;
+  let appliedBrake;
+  if (Math.abs(wTrial) <= maxBrakeDelta) {
+    wNext = 0;
+    appliedBrake = dt > 1e-12 ? (Math.abs(wTrial) * I) / dt : 0;
+  } else {
+    wNext = wTrial - Math.sign(wTrial) * maxBrakeDelta;
+    appliedBrake = tBrakeCap;
+  }
+
+  wNext = clamp(wNext, -DRIVELINE_MAX_OMEGA, DRIVELINE_MAX_OMEGA);
+  return { omega: wNext, appliedBrake };
+}
+
+if (typeof FS !== 'undefined' && FS && FS.driveline) {
+  Object.assign(FS.driveline, {
+    WHEEL_INERTIA,
+    DRIVELINE_ROLL_RESIST,
+    DRIVELINE_SPIN_DAMP,
+    DRIVELINE_POWER_KNEE_RAD,
+    drivelineCreateTorques,
+    drivelineComputeTorques,
+    drivelineStepWheel
   });
 }
 

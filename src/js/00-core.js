@@ -18,6 +18,8 @@ const FS = {
   core: {},
   excitation: {},
   suspension: {},
+  tire: {},
+  driveline: {},
   dynamics: {},
   scene: {},
   car: {},
@@ -47,7 +49,9 @@ const CHASSIS_PRESETS = Object.freeze({
     tireWidthF: 0.305,
     tireWidthR: 0.405,
     dryMass: 798,
-    inertiaScale: 1.00
+    inertiaScale: 1.00,
+    maxDriveTorque: 4200,
+    maxBrakeTorque: 14000
   }),
   lightweight: Object.freeze({
     id: 'lightweight',
@@ -59,9 +63,16 @@ const CHASSIS_PRESETS = Object.freeze({
     tireWidthF: 0.285,
     tireWidthR: 0.385,
     dryMass: 660,
-    inertiaScale: 0.90
+    inertiaScale: 0.90,
+    maxDriveTorque: 3600,
+    maxBrakeTorque: 12000
   })
 });
+
+const TIRE_COMPOUND_IDS = Object.freeze(['C1', 'C3', 'C5', 'Inter']);
+const VENUE_IDS = Object.freeze(['rig', 'provingGround']);
+const REGIME_IDS = Object.freeze(['static', 'cruise']);
+const CAMERA_MODE_IDS = Object.freeze(['preset', 'followOrbit', 'chase']);
 
 const NUM_LIMITS = {
   slope: [-10, 10],
@@ -72,6 +83,8 @@ const NUM_LIMITS = {
   dryMass: [580, 1000],
   fuelMass: [0, 110],
   inertiaScale: [0.8, 1.2],
+  maxDriveTorque: [2000, 6000],
+  maxBrakeTorque: [8000, 22000],
   frontWeightPct: [40, 55],
   cgHeight: [0.15, 0.6],
   cgLateral: [-0.12, 0.12],
@@ -89,8 +102,12 @@ const NUM_LIMITS = {
   rideHeightR: [20, 80],
   bumpStopGapF: [15, 55],
   bumpStopGapR: [15, 55],
+  brakeBias: [48, 68],
+  speedKph: [0, 330],
   steer: [-18, 18],
-  steerDeg: [-18, 18]
+  steerDeg: [-18, 18],
+  throttle: [0, 1],
+  brake: [0, 1]
 };
 
 // Maximum equivalent wheel-rate contribution of each anti-roll bar at 100 %
@@ -109,7 +126,9 @@ const RIG_DEFAULTS = Object.freeze({
     tireWidthF: 0.305,
     tireWidthR: 0.405,
     dryMass: 798,
-    inertiaScale: 1.00
+    inertiaScale: 1.00,
+    maxDriveTorque: 4200,
+    maxBrakeTorque: 14000
   }),
   setup: Object.freeze({
     fuelMass: 0,
@@ -125,27 +144,35 @@ const RIG_DEFAULTS = Object.freeze({
     rideHeightF: DESIGN_RIDE_HEIGHT_F,
     rideHeightR: DESIGN_RIDE_HEIGHT_R,
     bumpStopGapF: 50,
-    bumpStopGapR: 55
+    bumpStopGapR: 55,
+    tireCompound: 'C3',
+    brakeBias: 56
   }),
   condition: Object.freeze({
     venue: 'rig',
     regime: 'static',
     slope: 0,
     bank: 0,
-    surfaceGrip: 1.4
+    surfaceGrip: 1.4,
+    speedKph: 0,
+    speedHold: false
   }),
   input: Object.freeze({
     steerDeg: 0,
     steerHold: true,
+    throttle: 0,
+    brake: 0,
     excitation: null
   }),
   view: Object.freeze({
     units: 'N',
     xray: false,
     showLoads: true,
+    showTireForces: true,
     showCG: true,
     showLabels: false,
     showParts: true,
+    cameraMode: 'preset',
     playbackRate: 1
   })
 });
@@ -156,6 +183,8 @@ const DEFAULTS = Object.freeze({
   fuelMass: RIG_DEFAULTS.setup.fuelMass,
   mass: RIG_DEFAULTS.spec.dryMass + RIG_DEFAULTS.setup.fuelMass,
   inertiaScale: RIG_DEFAULTS.spec.inertiaScale,
+  maxDriveTorque: RIG_DEFAULTS.spec.maxDriveTorque,
+  maxBrakeTorque: RIG_DEFAULTS.spec.maxBrakeTorque,
   frontWeightPct: RIG_DEFAULTS.setup.frontWeightPct,
   cgHeight: RIG_DEFAULTS.setup.cgHeight,
   cgLateral: RIG_DEFAULTS.setup.cgLateral,
@@ -175,21 +204,29 @@ const DEFAULTS = Object.freeze({
   rideHeightR: RIG_DEFAULTS.setup.rideHeightR,
   bumpStopGapF: RIG_DEFAULTS.setup.bumpStopGapF,
   bumpStopGapR: RIG_DEFAULTS.setup.bumpStopGapR,
+  tireCompound: RIG_DEFAULTS.setup.tireCompound,
+  brakeBias: RIG_DEFAULTS.setup.brakeBias,
   venue: RIG_DEFAULTS.condition.venue,
   regime: RIG_DEFAULTS.condition.regime,
   slope: RIG_DEFAULTS.condition.slope,
   bank: RIG_DEFAULTS.condition.bank,
+  speedKph: RIG_DEFAULTS.condition.speedKph,
+  speedHold: RIG_DEFAULTS.condition.speedHold,
   steer: RIG_DEFAULTS.input.steerDeg,
   steerDeg: RIG_DEFAULTS.input.steerDeg,
   steerHold: RIG_DEFAULTS.input.steerHold,
+  throttle: RIG_DEFAULTS.input.throttle,
+  brake: RIG_DEFAULTS.input.brake,
   friction: RIG_DEFAULTS.condition.surfaceGrip,
   surfaceGrip: RIG_DEFAULTS.condition.surfaceGrip,
   showLoads: RIG_DEFAULTS.view.showLoads,
+  showTireForces: RIG_DEFAULTS.view.showTireForces,
   showCG: RIG_DEFAULTS.view.showCG,
   showLabels: RIG_DEFAULTS.view.showLabels,
   showParts: RIG_DEFAULTS.view.showParts,
   xray: RIG_DEFAULTS.view.xray,
   units: RIG_DEFAULTS.view.units,
+  cameraMode: RIG_DEFAULTS.view.cameraMode,
   playbackRate: RIG_DEFAULTS.view.playbackRate
 });
 
@@ -206,11 +243,11 @@ let autoRotate = false;
 
 const PLAYBACK_RATES = [1, 0.25, 0.1];
 
-const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale']);
-const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR']);
-const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction']);
-const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'excitation']);
-const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showCG', 'showLabels', 'showParts', 'playbackRate']);
+const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale', 'maxDriveTorque', 'maxBrakeTorque']);
+const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR', 'tireCompound', 'brakeBias']);
+const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction', 'speedKph', 'speedHold']);
+const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'throttle', 'brake', 'excitation']);
+const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showCG', 'showLabels', 'showParts', 'cameraMode', 'playbackRate']);
 
 // B3-2: geometry generations. Six dimension keys define one immutable
 // hard-point set; the revision is allocated monotonically and the active
@@ -264,7 +301,9 @@ function detectChassisPreset(spec) {
       nearly(spec.tireWidthF, preset.tireWidthF, 1e-4) &&
       nearly(spec.tireWidthR, preset.tireWidthR, 1e-4) &&
       nearly(spec.dryMass, preset.dryMass, 0.5) &&
-      nearly(spec.inertiaScale, preset.inertiaScale, 1e-3);
+      nearly(spec.inertiaScale, preset.inertiaScale, 1e-3) &&
+      nearly(spec.maxDriveTorque, preset.maxDriveTorque, 1) &&
+      nearly(spec.maxBrakeTorque, preset.maxBrakeTorque, 1);
     if (matches) return preset.id;
   }
   return 'custom';
@@ -314,6 +353,8 @@ function flatFromRig(rig = RIG_CONFIG) {
     tireWidthR: rig.spec.tireWidthR,
     dryMass,
     inertiaScale: rig.spec.inertiaScale,
+    maxDriveTorque: rig.spec.maxDriveTorque,
+    maxBrakeTorque: rig.spec.maxBrakeTorque,
     fuelMass,
     mass: dryMass + fuelMass,
     frontWeightPct: rig.setup.frontWeightPct,
@@ -329,21 +370,29 @@ function flatFromRig(rig = RIG_CONFIG) {
     rideHeightR: rig.setup.rideHeightR,
     bumpStopGapF: rig.setup.bumpStopGapF,
     bumpStopGapR: rig.setup.bumpStopGapR,
+    tireCompound: rig.setup.tireCompound,
+    brakeBias: rig.setup.brakeBias,
     venue: rig.condition.venue,
     regime: rig.condition.regime,
     slope: rig.condition.slope,
     bank: rig.condition.bank,
+    speedKph: rig.condition.speedKph,
+    speedHold: rig.condition.speedHold,
     surfaceGrip: rig.condition.surfaceGrip,
     friction: rig.condition.surfaceGrip,
     steer: rig.input.steerDeg,
     steerDeg: rig.input.steerDeg,
     steerHold: rig.input.steerHold,
+    throttle: rig.input.throttle,
+    brake: rig.input.brake,
     units: rig.view.units,
     xray: rig.view.xray,
     showLoads: rig.view.showLoads,
+    showTireForces: rig.view.showTireForces,
     showCG: rig.view.showCG,
     showLabels: rig.view.showLabels,
     showParts: rig.view.showParts,
+    cameraMode: rig.view.cameraMode,
     playbackRate: rig.view.playbackRate
   };
 }
@@ -363,6 +412,8 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.spec.tireWidthR = s.tireWidthR;
   RIG_CONFIG.spec.dryMass = s.dryMass;
   RIG_CONFIG.spec.inertiaScale = s.inertiaScale;
+  RIG_CONFIG.spec.maxDriveTorque = s.maxDriveTorque;
+  RIG_CONFIG.spec.maxBrakeTorque = s.maxBrakeTorque;
   RIG_CONFIG.spec.chassisPreset = detectChassisPreset(RIG_CONFIG.spec);
 
   RIG_CONFIG.setup.fuelMass = s.fuelMass;
@@ -379,22 +430,30 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.setup.rideHeightR = s.rideHeightR;
   RIG_CONFIG.setup.bumpStopGapF = s.bumpStopGapF;
   RIG_CONFIG.setup.bumpStopGapR = s.bumpStopGapR;
+  RIG_CONFIG.setup.tireCompound = s.tireCompound;
+  RIG_CONFIG.setup.brakeBias = s.brakeBias;
 
   RIG_CONFIG.condition.venue = s.venue;
   RIG_CONFIG.condition.regime = s.regime;
   RIG_CONFIG.condition.slope = s.slope;
   RIG_CONFIG.condition.bank = s.bank;
   RIG_CONFIG.condition.surfaceGrip = s.surfaceGrip;
+  RIG_CONFIG.condition.speedKph = s.speedKph;
+  RIG_CONFIG.condition.speedHold = s.speedHold;
 
   RIG_CONFIG.input.steerDeg = s.steerDeg;
   RIG_CONFIG.input.steerHold = s.steerHold;
+  RIG_CONFIG.input.throttle = s.throttle;
+  RIG_CONFIG.input.brake = s.brake;
 
   RIG_CONFIG.view.units = s.units;
   RIG_CONFIG.view.xray = s.xray;
   RIG_CONFIG.view.showLoads = s.showLoads;
+  RIG_CONFIG.view.showTireForces = s.showTireForces;
   RIG_CONFIG.view.showCG = s.showCG;
   RIG_CONFIG.view.showLabels = s.showLabels;
   RIG_CONFIG.view.showParts = s.showParts;
+  RIG_CONFIG.view.cameraMode = s.cameraMode;
   RIG_CONFIG.view.playbackRate = s.playbackRate;
 
   syncFlatFromRig(RIG_CONFIG);
@@ -426,6 +485,8 @@ function sanitizeState(input, base = DEFAULTS) {
     out.tireWidthR = preset.tireWidthR;
     out.dryMass = preset.dryMass;
     out.inertiaScale = preset.inertiaScale;
+    out.maxDriveTorque = preset.maxDriveTorque;
+    out.maxBrakeTorque = preset.maxBrakeTorque;
   }
 
   for (const [key, [lo, hi]] of Object.entries(NUM_LIMITS)) {
@@ -471,13 +532,15 @@ function sanitizeState(input, base = DEFAULTS) {
   else if (has('steer') && !has('steerDeg')) out.steerDeg = out.steer;
   else if (has('steerDeg') && has('steer')) out.steer = out.steerDeg;
 
-  for (const key of ['showLoads', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold']) {
+  for (const key of ['showLoads', 'showTireForces', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold', 'speedHold']) {
     if (has(key) && typeof input[key] === 'boolean') out[key] = input[key];
   }
   if (has('units') && (input.units === 'kg' || input.units === 'N')) out.units = input.units;
   if (has('playbackRate')) out.playbackRate = normalizePlaybackRate(input.playbackRate);
-  if (has('venue') && input.venue === 'rig') out.venue = 'rig';
-  if (has('regime') && input.regime === 'static') out.regime = 'static';
+  if (has('tireCompound') && TIRE_COMPOUND_IDS.includes(input.tireCompound)) out.tireCompound = input.tireCompound;
+  if (has('venue') && VENUE_IDS.includes(input.venue)) out.venue = input.venue;
+  if (has('regime') && REGIME_IDS.includes(input.regime)) out.regime = input.regime;
+  if (has('cameraMode') && CAMERA_MODE_IDS.includes(input.cameraMode)) out.cameraMode = input.cameraMode;
   out.chassisPreset = detectChassisPreset(out);
   return out;
 }
@@ -551,6 +614,8 @@ function loadPersistedState() {
       // Never restore runtime inputs from storage.
       delete merged.steer;
       delete merged.steerDeg;
+      delete merged.throttle;
+      delete merged.brake;
       delete merged.excitation;
       return sanitizeState(merged);
     }

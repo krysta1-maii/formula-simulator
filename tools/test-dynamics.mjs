@@ -11,7 +11,7 @@ new Function('module', 'exports', 'globalThis', read('vendor/three.min.js') + '\
 const THREE = threeModule.exports;
 
 const factory = new Function('THREE', 'localStorage',
-  read('src/js/00-core.js') + '\n' + read('src/js/02-excitation.js') + '\n' + read('src/js/03-suspension.js') + '\n' + read('src/js/05-body-dynamics.js') + '\nreturn {' +
+  read('src/js/00-core.js') + '\n' + read('src/js/02-excitation.js') + '\n' + read('src/js/03-suspension.js') + '\n' + read('src/js/04-tire.js') + '\n' + read('src/js/05-body-dynamics.js') + '\n' + read('src/js/06-driveline.js') + '\nreturn {' +
   ' computeStatic, computeBodyInertia, runSelfTests, DEFAULTS, NUM_LIMITS, GRAVITY,' +
   ' simCreate, simReset, simStep, simRunFor, simAdvance, simBuildModel, simApplyImpulse,' +
   ' simEvaluate, runDynamicSelfTests, SIM_DT, simQuatFromEuler, simQuatRotate, simEulerFromQuat,' +
