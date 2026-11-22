@@ -2361,6 +2361,51 @@ function* simDynamicSelfTestSteps(source = state) {
     'Δ抓地 -' + (fEven - fXfer).toFixed(0) + ' N · ay ' + cMod.accelG.lat.toFixed(2) + 'G · maxU ' + (maxUsage * 100).toFixed(0) + '%'
   );
 
+  // P3-3: Aerodynamic v^2 law, CoP balance isolation & no double-counting.
+  let aeroLawOk = false;
+  let aeroDetail = '未加载';
+  if (typeof aeroEvaluate === 'function') {
+    const aSim40 = simCreate(Object.assign({}, DEFAULTS, { venue: 'provingGround', regime: 'static', aeroLevel: 80, aeroBalance: 40 }), { settle: 0 });
+    const aSim50 = simCreate(Object.assign({}, DEFAULTS, { venue: 'provingGround', regime: 'static', aeroLevel: 80, aeroBalance: 50 }), { settle: 0 });
+    const d0 = simBuildModel(aSim40).aero.downforceN;
+    aSim40.state.vx = 40;
+    const d40 = simBuildModel(aSim40).aero.downforceN;
+    aSim40.state.vx = 80;
+    const m80_40 = simBuildModel(aSim40);
+    aSim50.state.vx = 80;
+    const m80_50 = simBuildModel(aSim50);
+    const ratioSq = d40 > 1 ? m80_40.aero.downforceN / d40 : 0;
+    aeroLawOk = d0 === 0 && Math.abs(ratioSq - 4) < 1e-9 &&
+      Math.abs(m80_40.aero.downforceN - m80_50.aero.downforceN) < 1e-6 &&
+      m80_50.momentParts.aero[2] < m80_40.momentParts.aero[2] - 1000 &&
+      Math.abs(m80_40.sumLoads - aSim40.reference.totalWeight) < 1;
+    aeroDetail = 'D(0)=0 · D(80)/D(40)=' + ratioSq.toFixed(3) + ' · ΔMz ' + (m80_50.momentParts.aero[2] - m80_40.momentParts.aero[2]).toFixed(0) + ' N·m';
+  }
+  yield record('气动下压力平方律与平衡隔离', aeroLawOk, aeroDetail);
+
+  // P3-3: Steady-state cruise & corner trim zero-disturbance stability + over-envelope detection.
+  let trimOk = false;
+  let trimDetail = '未加载';
+  if (typeof computeTrim === 'function') {
+    const tCruise = simCreate(Object.assign({}, DEFAULTS, { venue: 'provingGround', regime: 'cruise', speedKph: 260, aeroLevel: 65, aeroBalance: 44 }), { settle: 0 });
+    const vc0 = Math.hypot(tCruise.state.vx, tCruise.state.vz);
+    const hc0 = simReferencePoint(tCruise).y;
+    simRunFor(tCruise, 0.5);
+    const dvc = Math.abs(Math.hypot(tCruise.state.vx, tCruise.state.vz) - vc0) / Math.max(vc0, 1);
+    const dhc = Math.abs(simReferencePoint(tCruise).y - hc0);
+    const tCorner = simCreate(Object.assign({}, DEFAULTS, { venue: 'provingGround', regime: 'corner', speedKph: 220, targetLatG: 2.0, aeroLevel: 65, aeroBalance: 44 }), { settle: 0 });
+    const vk0 = Math.hypot(tCorner.state.vx, tCorner.state.vz);
+    simRunFor(tCorner, 0.5);
+    const dvk = Math.abs(Math.hypot(tCorner.state.vx, tCorner.state.vz) - vk0) / Math.max(vk0, 1);
+    const tOver = computeTrim(Object.assign({}, DEFAULTS, { venue: 'provingGround', regime: 'corner', speedKph: 140, targetLatG: 4.2, tireCompound: 'C1' }));
+    trimOk = tCruise.flags.finite && tCorner.flags.finite &&
+      tCruise.trim && tCruise.trim.feasible && tCorner.trim && tCorner.trim.feasible &&
+      dvc < 1e-3 && dhc < 1e-3 && dvk < 1e-3 &&
+      tOver && tOver.feasible === false && (tOver.limitAxle === 'front' || tOver.limitAxle === 'rear');
+    trimDetail = '巡航Δv ' + dvc.toExponential(1) + ' · 定弯Δv ' + dvk.toExponential(1) + ' · 超限→' + (tOver ? tOver.limitAxle : '无');
+  }
+  yield record('高速稳态巡航与定弯配平', trimOk, trimDetail);
+
   return tests;
 }
 

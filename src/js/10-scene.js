@@ -1218,7 +1218,7 @@ function buildOverlay() {
   aeroGroup.add(copRing);
   S.aeroCopRing = copRing;
 
-  const aeroArrow = makeArrow(MAT.aeroCopArrow, { head: 0.13, radius: 0.017 });
+  const aeroArrow = makeArrow(MAT.aeroCopArrow, { head: 0.145, radius: 0.020 });
   aeroArrow.group.rotation.x = Math.PI; // points strictly along -roadNormal (downward into road)
   aeroArrow.group.visible = false;
   aeroGroup.add(aeroArrow.group);
@@ -1403,9 +1403,10 @@ function updateOverlays(model) {
     }
     if (S.aeroDownforceArrow) {
       if (showAero && downforceN > 15) {
-        const len = clamp((downforceN / Math.max(model.totalWeight, 1)) * 0.72, 0.18, 1.55);
-        const shaftLen = Math.max(0.03, len - S.aeroDownforceArrow.head);
-        S.aeroDownforceArrow.group.position.set(0, len + 0.06, 0);
+        const len = clamp((downforceN / Math.max(model.totalWeight, 1)) * 0.72, 0.22, 1.55);
+        const shaftLen = Math.max(0.04, len - S.aeroDownforceArrow.head);
+        // Place the downward arrow above the bodywork/roll-hoop so the cone tip is unobstructed.
+        S.aeroDownforceArrow.group.position.set(0, len + 0.62, 0);
         S.aeroDownforceArrow.shaft.scale.y = shaftLen;
         S.aeroDownforceArrow.shaft.position.y = 0;
         S.aeroDownforceArrow.tip.position.y = shaftLen + S.aeroDownforceArrow.head * 0.5;

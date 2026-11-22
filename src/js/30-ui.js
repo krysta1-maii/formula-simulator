@@ -1613,10 +1613,14 @@ function refreshTelemetry(model) {
       warning.hidden = false;
       title.textContent = '车辆到达试验台边界';
       detail.textContent = '平面自由度已停在台面边界，按“重置姿态”回到中心。';
-    } else if (sim && sim.sliding) {
+    } else if (model.trim && model.trim.feasible === false) {
+      warning.hidden = false;
+      title.textContent = '稳态配平超出当前包线';
+      detail.textContent = `${model.trim.limitLabel}；已按安全极限 ${model.trim.achievedLatG.toFixed(2)} G 输出有效稳态初值。`;
+    } else if (sim && sim.sliding && sim.branch !== 'tire') {
       warning.hidden = false;
       title.textContent = '切向摩擦不足，车辆滑移';
-      detail.textContent = `μ_req ${model.frictionDemand.toFixed(3)} > μ ${model.frictionCapacity.toFixed(2)}；阶段二使用库仑摩擦，按“重置姿态”可回到台面中心。`;
+      detail.textContent = `μ_req ${model.frictionDemand.toFixed(3)} > μ ${model.frictionCapacity.toFixed(2)}；台架静驻车使用库仑摩擦，按“重置姿态”可回到台面中心。`;
     } else {
       warning.hidden = true;
     }

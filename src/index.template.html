@@ -713,7 +713,7 @@
       <div class="modal-head">
         <div>
           <div class="modal-kicker">MODEL NOTES / 7-POST &amp; MANEUVER TEST RIG</div>
-          <h2 id="modalTitle">FS-01 动态实验台（七柱台架 + 轮胎制动与平面机动）</h2>
+          <h2 id="modalTitle">FS-01 动态实验台（七柱台架 + 轮胎制动 + 空气动力学与稳态配平）</h2>
         </div>
         <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -722,34 +722,34 @@
       <div class="modal-body">
         <div class="modal-cols">
           <section>
-            <h3><span>01</span>本期范围（P2 轮胎制动与平面机动）</h3>
-            <p>本页面在 <b>0.5.0（P1 五层架构 + 七柱悬架台 + 示波器 A/B 对比）</b> 之上完成 <b>P2（0.6.0）</b> 交付：接入载荷敏感联合滑移轮胎模型、四轮自转与后轴驱动/前后制动分配（Brake Bias）、开阔无限平铺试验场与跟随/追尾相机、2×2 呼吸式摩擦圆及六大标准开环平面机动。</p>
+            <h3><span>01</span>本期范围（P3 空气动力学、稳态配平与高速复合工况）</h3>
+            <p>本页面在 <b>P1（0.5.0 五层架构 + 七柱台 + 示波器）</b> 与 <b>P2（0.6.0 轮胎配方 + 四轮驱动制动 + 呼吸摩擦圆）</b> 之上完成 <b>P3（0.7.0）</b> 交付：接入空气动力学下压力/阻力/压力中心 CoP、高速直道巡航与稳态定弯牛顿配平器、三联平衡标尺、CoP 三维下压力矢量及三大高速 F1 复合实验预设，闭环验证 <code>DESIGN.md</code> 第 17 节全部 11 条初版验收标准。</p>
             <ul class="check-list-static">
-              <li>轮胎配方（<code>C1 / C3 / C5 / Inter</code>）：载荷敏感峰值摩擦 μ(N<sub>i</sub>) = μ<sub>0</sub>(N<sub>i</sub>/N<sub>ref</sub>)<sup>−k<sub>N</sub></sup>、一阶松弛长度滤波与 tanh 摩擦椭圆联合缩放，真实反映防倾杆载荷转移对单轴抓地力上限的削减</li>
-              <li>四轮转动自由度与动力/制动链：后轴等扭矩驱动（含高速恒功率上限）、前后轴按 <code>brakeBias</code> 分配制动扭矩、半隐式稳定与严格过零防倒转钳位</li>
-              <li>双场地与标准机动：七柱倾斜台保留 &lt; 1 N 斜坡驻车静平衡；开阔试验场支持起步加速、高速重刹、带刹入弯、定速阶跃转向、S 弯翻身与慢弯出弯给油</li>
-              <li>呼吸摩擦圆与五通道示波器：实时 2×2 呼吸式摩擦圆（标注 <code>GRIP / SLIDE / LOCK / SPIN / LIFT</code>）、推头/甩尾平衡条，示波器新增车速/四轮轮速通道与制动距离/首次抱死/横摆延迟成绩单</li>
+              <li>空气动力学（<code>07-aero.js</code>）：总下压力 D = ½ρC<sub>L</sub>A‖v<sub>rel</sub>‖² 沿路面 −n 作用于由 <code>aeroBalance</code> 决定的压力中心 r<sub>CoP</sub>，阻力 F<sub>d</sub> = −½ρC<sub>D</sub>A‖v<sub>rel</sub>‖v<sub>rel</sub> 作用于质心，统一经 <code>simApplyForceAt(..., 'aero')</code> 汇入车体，通过悬架压缩影响四轮法向载荷（绝不重复直接叠加至轮载）</li>
+              <li>稳态工作点配平器（<code>08-trim.js</code>）：支持 <code>cruise</code>（直道高速巡航）与 <code>corner</code>（稳态定弯巡航）全非线性牛顿配平，精确反解初始车高、俯仰、侧倾、侧偏角、转角、油门与四轮转速；暂停态拖动车速可实时预览气动压缩，超包线自动报告极限侧向 G 与先饱和轴（推头 vs 甩尾）</li>
+              <li>三大高速复合实验：<code>300→80 重刹</code>（下压力衰减尾段抱死）、<code>290 吃路肩</code>（气动压缩叠加路肩触底）、<code>90 慢弯 vs 240 快弯阶跃转向</code>（机械平衡 vs 气动平衡对比）</li>
+              <li>可视化与复盘：静态调校特征卡点亮第三根标尺「气动平衡」，3D 场景新增压力中心 CoP 下压力矢量与前后翼襟翼仰角反馈</li>
             </ul>
-            <p class="muted-note">模型边界显式声明：空气动力学下压力、压力中心 CoP 与高速/定弯稳态配平将在 P3（0.7.0）接入；限滑差速器 LSD、车高敏感地面效应图谱（海豚跳）、非簧载高频轮跳质量与叉臂抗俯冲分流留待 P4。</p>
+            <p class="muted-note">模型边界显式声明：P3 采用固定 C<sub>L</sub>/C<sub>D</sub> 与固定纵轴压力中心（不随车高/俯仰失速）；后轴限滑差速器 LSD、车高敏感地面效应气动图谱（海豚跳 Porpoising）、非簧载高频轮跳质量及叉臂几何抗俯冲/抗后蹲分流留待 P4（0.8.0+）模块化选装。</p>
           </section>
 
           <section>
-            <h3><span>02</span>轮胎、车轮与整车耦合方程</h3>
-            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。车体六自由度与四轮角速度 ω<sub>i</sub> 同步按固定步长 500 Hz 积分；每个车轮基于悬架反解四元数合成局部前向/侧向轴，经低速正则化与指数松弛长度滤波计算有效纵滑 κ<sub>i</sub> 与侧滑 σ<sub>y,i</sub>：</p>
-            <div class="eq">F<sub>max,i</sub> = μ<sub>i</sub>(N<sub>i</sub>) N<sub>i</sub>,&nbsp;&nbsp; s = √((C<sub>x</sub>κ<sub>i</sub>)² + (C<sub>y</sub>σ<sub>y,i</sub>)²)<br>(F<sub>x,i</sub>, F<sub>y,i</sub>) = F<sub>max,i</sub> tanh(s) · (C<sub>x</sub>κ<sub>i</sub>, C<sub>y</sub>σ<sub>y,i</sub>) / s</div>
-            <p>车轮转动方程耦合轮胎反力矩 −F<sub>x,i</sub>R<sub>w</sub>、滚动阻力矩与制动容量钳位，确保重刹至 0 km/h 零倒转并平滑锁回 HOLD 驻车态：</p>
-            <div class="eq">I<sub>w,i</sub> dω<sub>i</sub>/dt = T<sub>drive,i</sub> − F<sub>x,i</sub>R<sub>w</sub> − T<sub>rr,i</sub> − T<sub>brake,i</sub></div>
-            <p>所有法向悬架力、触底限位力与轮胎切向力统一通过单入口 <code>simApplyForceAt</code> 汇入绕质心合外力与力矩，自然产生加速后蹲、重刹点头、弯中侧倾载荷转移与出弯动力甩尾。</p>
+            <h3><span>02</span>气动、轮胎与两阶段动力学方程</h3>
+            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。系统严格满足「t = 0 工作点配平 → t &gt; 0 自由积分（500 Hz）」两阶段语义：配平器只求解初值 (x<sub>0</sub>, u<sub>0</sub>)，绝不改写 <code>setup</code> 标定的弹簧自由长；运行中按 u(t) = u<sub>0</sub> + Δu(t) 叠加输入激励：</p>
+            <div class="eq">D = ½ρ C<sub>L</sub>A ‖v<sub>rel</sub>‖²,&nbsp;&nbsp; x<sub>CoP</sub> = (p<sub>f</sub> − 0.5)L<br>F<sub>d</sub> = −½ρ C<sub>D</sub>A ‖v<sub>rel</sub>‖ v<sub>rel</sub>,&nbsp;&nbsp; M<sub>a</sub> = (r<sub>CoP</sub> − r<sub>CG</sub>) × (0, −D, 0)</div>
+            <p>每个车轮结合载荷敏感摩擦椭圆与半隐式自转积分，确保高速重刹下压力衰减抱死、弯中联合滑移极限与 0 km/h 防倒转驻车均由真实物理因果自然涌现：</p>
+            <div class="eq">F<sub>max,i</sub> = μ<sub>i</sub>(N<sub>i</sub>) N<sub>i</sub>,&nbsp;&nbsp; I<sub>w,i</sub> dω<sub>i</sub>/dt = T<sub>drive,i</sub> − F<sub>x,i</sub>R<sub>w</sub> − T<sub>rr,i</sub> − T<sub>brake,i</sub></div>
+            <p>所有悬架法向力、触底限位力、轮胎切向力与气动力/阻力统一通过单入口 <code>simApplyForceAt</code> 汇入绕质心合外力与四桶力矩（normal / friction / impulse / aero）。</p>
           </section>
         </div>
 
         <section class="modal-wide">
-          <h3><span>03</span>P2 实验台验收映射</h3>
+          <h3><span>03</span>P3 与初版 11 条验收闭环映射</h3>
           <div class="acceptance-grid">
-            <div class="acceptance-item"><span class="acc-num">A</span><div><b>摩擦椭圆与载荷敏感</b><p>500 组随机状态严格满足 √(F<sub>x</sub>²+F<sub>y</sub>²) ≤ μ(N<sub>i</sub>)N<sub>i</sub>；增大防倾杆载荷转移严格降低单轴总抓地力并改变推头/甩尾平衡。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">B</span><div><b>四轮制动与防倒转</b><p>调节 Brake Bias（66% vs 48%）清晰切换前/后轴先抱死；200 km/h 重刹至静止零轮速/车速倒转，无驱动机械能单调耗散。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">C</span><div><b>双场地与标准机动</b><p>七柱台零退化保留斜坡静驻车与路肩扫频；试验场支持无界滚动沥青、跟随/追尾相机、车轮/半轴同步自转与 60/144 Hz 逐位一致。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">D</span><div><b>呼吸摩擦圆与轮速复盘</b><p>2×2 呼吸摩擦圆、推头/甩尾横条、车速/轮速示波通道、首次抱死车速/制动距离成绩单与 A/B 基准叠线对比。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">A</span><div><b>气动平方律与平衡隔离</b><p>v = 0 下压力严格为 0；D 随 v² 精确增长；调节 <code>aeroBalance</code> 保持总下压力不变，仅改变压力中心位置与俯仰力矩，绝不重复叠加至轮载。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">B</span><div><b>直道/定弯稳态配平</b><p>300 km/h 直道巡航与 220 km/h · 2.0 G 定弯配平零扰动自由运行 1.0 s，车速与姿态漂移均 &lt; 10⁻³；超抓地力包线准确报告最大 G 与先饱和轴。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">C</span><div><b>高速复合 F1 实验</b><p>复现 300→80 km/h 尾段掉下压力抱死、290 km/h 高速吃路肩触发触底限位告警，以及 90 vs 240 km/h 机械/气动平衡差异对比。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">D</span><div><b>初版 11 条全量通过</b><p>静力平衡、防倾杆、连杆几何、后轴驱动、转向侧偏、联合摩擦椭圆、气动三条、斜坡受力与 60/144 Hz 帧率无关 11/11 自动化全绿。</p></div></div>
           </div>
         </section>
 
@@ -774,8 +774,8 @@
           </section>
         </div>
         <div class="modal-foot">
-          <span>Formula Simulator · 动态实验台 v0.6.0 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
-          <span>七柱台 / 轮胎摩擦圆 / 四轮制动 / 平面机动与示波器</span>
+          <span>Formula Simulator · 动态实验台 v0.7.0 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
+          <span>七柱台 / 轮胎摩擦圆 / 空气动力学 / 稳态配平与示波器</span>
         </div>
       </div>
     </div>

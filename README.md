@@ -1,20 +1,26 @@
 # Formula Simulator · FS-01 动态实验台
 
-P2 阶段交付（`0.6.0`）：一个可离线运行、可交互调参的 **F1 七柱悬架 + 平面极限机动动态实验台（7-Post Shaker + Tire/Braking + Open-Loop Maneuver Test Rig）**。入口是仓库根目录的 [`index.html`](index.html)，Three.js r149 已内嵌，不依赖网络、构建环境或本地服务器，直接用浏览器打开即可。
+P3 阶段交付（`0.7.0`）：一个可离线运行、可交互调参的 **F1 车辆动力学交互实验台（7-Post Shaker + Tire/Braking + Aerodynamics & Steady-State Trim Test Rig）**。入口是仓库根目录的 [`index.html`](index.html)，Three.js r149 已内嵌，不依赖网络、构建环境或本地服务器，直接用浏览器打开即可。
 
 ![FS-01 动态实验台总览](docs/01-overview.png)
 
-0.6.0 施工契约见 [施工契约 v3](docs/plan/contracts.v3.md)（继承 [contracts.v2](docs/plan/contracts.v2.md)），最新验收记录见 [0.6.0 验收记录](docs/plan/acceptance.md)，面向 `0.7.0–0.8.0+` 的后续演进规划见 [实验台分阶段施工计划](docs/plan/f1-test-rig-plan.md)；悬挂布置与包络专题见 [悬挂重构说明](docs/suspension-refactor.md)，全仓文档索引见 [文档索引](docs/README.md)。
+0.7.0 施工契约见 [施工契约 v4](docs/plan/contracts.v4.md)（继承 [contracts.v3](docs/plan/contracts.v3.md) / [contracts.v2](docs/plan/contracts.v2.md)），最新验收记录见 [0.7.0 验收记录](docs/plan/acceptance.md)，面向 `0.8.0+`（P4 进阶专项）的演进规划见 [实验台分阶段施工计划](docs/plan/f1-test-rig-plan.md)；悬挂布置与包络专题见 [悬挂重构说明](docs/suspension-refactor.md)，全仓文档索引见 [文档索引](docs/README.md)。
 
-## 本期完成内容（0.6.0 · P2 轮胎制动与平面机动）
+## 本期完成内容（0.7.0 · P3 空气动力学、稳态配平与高速复合工况）
 
-在 `0.5.0`（P1 五层架构 + 七柱悬架台 + 触底限位 + 原生 Canvas 示波器 A/B 对比）基础上，`0.6.0` 完整接入轮胎力学、四轮转动与开阔试验场极限机动闭环：
+在 `0.5.0`（P1 五层架构 + 七柱悬架台 + 示波器 A/B 对比）与 `0.6.0`（P2 载荷敏感轮胎 + 四轮驱动制动 + 呼吸摩擦圆 + 试验场机动）基础上，`0.7.0` 完成空气动力学、稳态工作点配平与高速 F1 复合工况闭环，并 100% 自动化通过 `DESIGN.md` 第 17 节全部 11 条初版验收标准：
 
-- **载荷敏感联合滑移轮胎模型（`src/js/04-tire.js`）**：内置四档 F1 配方（`C1` 硬 / `C3` 中 / `C5` 软 / `Inter` 半雨，同步联动 3D 胎壁色带），实现载荷敏感峰值摩擦 $\mu(N_i) = \mu_0 (N_i / N_{\mathrm{ref}})^{-k_N}$（严格凹函数，增大防倾杆载荷转移真实削减单轴峰值侧向力）、低速分母正则化 + 一阶松弛长度指数滤波，以及 $\tanh$ 平滑饱和联合摩擦椭圆（严格保证 $\sqrt{F_x^2+F_y^2} \le \mu(N_i)N_i$）。
-- **四轮自转、后轴驱动与前后制动分配（`src/js/06-driveline.js`）**：扩展四轮角速度 `wheelOmega[4]` 与累计转角 `wheelAngle[4]`（实时驱动 3D 车轮轮辐与后半轴同步旋转）；后轴等扭矩驱动（含高速恒功率上限与可选 `speedHold` 真实后轮闭环定速），四轮按 `setup.brakeBias`（48–68%）分配制动力矩，半隐式稳定并实施严格过零防倒转钳位；七柱台静止工况继续无缝衔接既有 `HOLD / SLIP` `< 1 N` 斜坡驻车基线。
-- **双场地模式、跟随相机与六大标准开环机动**：新增 **开阔试验场（`provingGround`）** 无界 20 m 平铺沥青、定圆标线与动态阴影跟踪，以及 `跟随环绕（followOrbit）` / `追尾（chase）` 相机与 3D 轮胎切向力矢量；支持 `cruise` 直线初速配平及 **起步加速、高速重刹、带刹入弯、定速阶跃转向、S 弯快速翻身、慢弯出弯给油** 6 个一键开环机动脚本。
-- **呼吸式摩擦圆与五通道示波器**：右侧遥测新增 **2×2 呼吸式四轮摩擦圆**（外圆半径随实时可用抓地力 $F_{\max,i}(N_i)$ 动态伸缩，标注 `GRIP / SLIDE / LOCK 抱死 / SPIN 空转 / LIFT 腾空`）与整车 **推头/甩尾平衡横条**；示波器新增第 5 通道 **`车速/轮速`**，自动成绩单支持机动模式（制动距离、峰值减速度/侧向 G、首次抱死轮位与车速、横摆响应延迟）与 A/B 基准差值对比。
-- **全自动化验证与性能门禁**：页面内置自检扩展至 **28 项**（14 项静力 + 14 项动力学，新增制动分配切换前后先抱死、轮胎载荷敏感与摩擦椭圆有界）；Node 端覆盖静力 `51`、动力学 `127`、物理不变量 `34`、七柱台 `18`、**轮胎与驱动制动专项 `13` 项（含 500 组随机摩擦椭圆扫描）**、运行时 `78`、dev-server `20`、构建负例 `31`；无头 Chrome 覆盖动态冒烟、悬挂包络（`0` 越界）、相机、UI `77` 项与 `51/51` 审计基线；性能基准实测轮胎/自转单子步 **`p95 = 0.0281 ms`**（远优于 P2 `≤ 0.06 ms` 门禁）；`npm run docs:capture` 自动生成全部 **13 张** 预览图。
+- **空气动力学模块（`src/js/07-aero.js`）**：按 `DESIGN.md` 第 11 节实现总下压力 $D = \frac{1}{2}\rho C_L(\text{aeroLevel}) A \|\mathbf{v}_{\mathrm{rel}}\|^2$ 与空气阻力 $\mathbf{F}_d = -\frac{1}{2}\rho C_D(\text{aeroLevel}) A \|\mathbf{v}_{\mathrm{rel}}\|\mathbf{v}_{\mathrm{rel}}$。下压力沿路面 $-\mathbf{n}$ 作用于由 `setup.aeroBalance` ($p_f$) 决定的车体纵轴压力中心 $x_{\mathrm{CoP}} = (p_f - 0.5)L$，阻力作用于质心，统一经单入口 `simApplyForceAt(..., 'aero')` 进入车体合力与 `momentParts.aero` 力矩桶，通过悬架压缩传递至四轮法向载荷（绝不重复直接叠加至轮载）。
+- **完整运动工况稳态配平器（`src/js/08-trim.js`）**：
+  - **高速直道巡航配平（`regime: 'cruise'`）**：给定 $v_0$（如 `300 km/h`），针对全量非线性悬架/轮胎/气动力求解稳态下沉车高、俯仰角、四轮转速与平衡风阻的后轮基准油门 $u_{\mathrm{throttle},0}$，零扰动运行 `1.0 s` 速度与姿态漂移 `< 10^{-8}`；暂停状态下拖动车速滑块可直接实时预览 `0 → 330 km/h` 气动下沉压缩。
+  - **稳态定弯巡航配平（`regime: 'corner'`）**：给定 $(v_0, a_{y,\mathrm{target}})$ 或半径 `turnRadiusM`，通过同伦延拓 + 阻尼牛顿法联立 6-DOF（含陀螺力矩项）与四轮松弛态不动点，反解稳态前轮转角 $\delta_0$、巡航油门 $u_0$、稳态侧倾/俯仰角与质心侧偏角 $\beta_0$（`220 km/h · 2.0 G` 零扰动运行 `1.0 s` 速度与姿态漂移 `< 10^{-4}`）；超包线时二分收敛报告最大可达侧向加速度 `maxLatG` 与先饱和轴（`front` 推头饱和 vs `rear` 甩尾饱和）。
+- **三联平衡尺、3D CoP 矢量与三大高速 F1 复合实验**：
+  - 静态调校特征卡点亮第三根标尺 **`气动平衡`**（与 `静载前轴比`、`前侧倾刚度` 上下对齐）并展示 `300 km/h` 参考下压力；
+  - 3D 场景新增可选的 **压力中心（CoP）标记与向下下压力矢量箭头**（与 CG 重力线同框对比纵向力臂），前后翼襟翼仰角随 `aeroLevel` 与 `aeroBalance` 实时联动反馈；
+  - 内置三大高速复合实验预设：**`300→80 重刹`**（高下压力入刹不锁，下压力衰减尾段引发前轮抱死）、**`290 吃路肩`**（高速气动压缩叠加单侧 22 mm 路肩冲击触发触底告警）、**`90 慢弯阶跃` vs `240 快弯阶跃`**（对比低速机械平衡与高速气动平衡）。
+- **全自动化验证与性能门禁**：页面内置自检扩展至 **30 项**（14 项静力 + 16 项动力学，新增气动平方律/平衡隔离与高速巡航/定弯配平自检）；新增 **`test-aero-trim.mjs`（20/20 PASS，含 500 组随机气动/配平包线扫描）** 与 **`test-v1-acceptance.mjs`（`DESIGN.md` §17 初版 11/11 条全量自动化通过）**；无头 Chrome `test-ui-browser.mjs` **82/82 PASS**、审计基线 **51/51 PASS**；性能基准实测全链路气动/定弯单子步 **`p95 = 0.0226 ms`**（远优于 P3 `≤ 0.08 ms` 门禁）；`npm run docs:capture` 自动生成全部 **14 张** 预览图。
+
+![240 km/h 高速定弯稳态配平、CoP 三维下压力矢量与三联平衡尺](docs/14-aero-highspeed-trim.png)
 
 ![开阔试验场带刹入弯、呼吸摩擦圆与轮速抱死示波](docs/13-proving-ground-braking.png)
 
@@ -35,10 +41,12 @@ npm test
 npm run test:core
 npm run test:dynamics
 
-# 物理不变量、七柱台、轮胎驱动制动、运行时与自检专项
+# 物理不变量、七柱台、轮胎制动、气动配平、初版 11 条与运行时专项
 npm run test:invariants
 npm run test:seven-post
 npm run test:tire
+npm run test:aero
+npm run test:v1
 npm run test:runtime
 
 # 构建、门禁与故障注入负例
@@ -74,7 +82,7 @@ npm run dev
 # 打开 http://127.0.0.1:8731
 ```
 
-构建脚本把 `src/index.template.html`、`src/styles.css`、`src/js/*.js` 和 `vendor/three.min.js` 合并成单个 `index.html`。这也是入口文件体积约 1.23 MiB（当前 1,285,302 B）的原因。
+构建脚本把 `src/index.template.html`、`src/styles.css`、`src/js/*.js` 和 `vendor/three.min.js` 合并成单个 `index.html`。这也是入口文件体积约 1.29 MiB（当前 1,352,352 B）的原因。
 
 Node 版本有两档约束。`package.json` 的 `engines.node` 为 `>=18`，该下限只覆盖非浏览器命令：`npm test`、`npm run test:core`、`npm run test:dynamics`、`npm run test:invariants`、`npm run test:runtime`、`npm run test:dev-server`、`npm run test:build`、`npm run build:check` 与 Node 侧审计脚本。浏览器命令（`npm run test:ui`、`npm run test:browser`、`npm run test:suspension`、`npm run test:camera` 以及 `npm run audit` 的 browser 组）通过 CDP 连接 Chrome，依赖 Node 21+ 提供的全局 `WebSocket`；在 Node 18/20 上不能运行这些命令，也不能把 `engines >=18` 解读为浏览器测试的版本下限。统一 `npm run ci` 和 `npm run ci:browser` 将缺少 Chrome 或 WebSocket 视为失败；本地单独运行浏览器套件仍可按提示跳过。当前验证环境为 Node 24.22.1 与 Chrome 156，仓库工作流使用 Node 22 和稳定版 Chrome。
 
@@ -271,7 +279,7 @@ Node 验证覆盖静力核心 51 项、动力学核心 121 项、物理不变量
 
 ![移动端竖屏](docs/05-mobile.png)
 
-页面自检列表（14 项静力 + 14 项动力学）：
+页面自检列表（14 项静力 + 16 项动力学，共 30 项）：
 
 ![模型自检](docs/10-selftests.png)
 
@@ -282,64 +290,67 @@ index.html                 自包含入口（构建产物，可直接打开）
 DESIGN.md                  项目设计文档
 src/
   index.template.html      HTML 模板与五层双面板结构
-  styles.css               界面、呼吸摩擦圆与示波器样式
+  styles.css               界面、呼吸摩擦圆、三联平衡尺与示波器样式
   js/
     00-core.js             五层状态体系、底盘原型、静力与静态特征卡求解、自检
-    02-excitation.js       七柱台路面激励、参数化脉冲与六大开环机动脚本
+    02-excitation.js       七柱台路面激励、参数化脉冲、平面机动与高速复合实验脚本
     03-suspension.js       共享悬挂硬点、零分配热路径反解、摇臂闭合与运动学扫描
     04-tire.js             轮胎配方、载荷敏感峰值摩擦、松弛长度与联合摩擦椭圆
-    05-body-dynamics.js    六自由度刚体、弹簧—阻尼器、防倾杆、触底限位、轮胎与驻车积分
+    05-body-dynamics.js    六自由度刚体、弹簧—阻尼器、防倾杆、触底限位、轮胎/气动与驻车积分
     06-driveline.js        四轮转动惯量、后轴等扭矩驱动、前后制动分配与防倒转钳位
-    10-scene.js            Three.js 场景、倾斜台/开阔试验场、跟随/追尾相机、法向/切向力标注
-    20-car.js              程序化车身、材质、贴花
-    22-car-dynamics.js     车轮/半轴自转、悬架、弹簧、防倾杆与更新循环
-    30-ui.js               五层控件、特征卡、遥测、健康栏、自检与移动端
+    07-aero.js             空气动力学下压力、空气阻力与纵轴压力中心（CoP）
+    08-trim.js             高速直道巡航与稳态定弯牛顿配平器及超包线限制轴判别
+    10-scene.js            Three.js 场景、倾斜台/开阔试验场、跟随/追尾相机、法向/切向/CoP 矢量
+    20-car.js              程序化车身、前后翼襟翼、材质与贴花
+    22-car-dynamics.js     车轮/半轴自转、襟翼仰角联动、悬架、弹簧、防倾杆与更新循环
+    30-ui.js               五层控件、三联平衡特征卡、遥测、健康栏、自检与移动端
     32-oscilloscope.js     原生 Canvas 五通道示波器、A/B 叠图、呼吸摩擦圆、成绩单与运动比图
-    40-app.js              启动、五层 API 编排、渲染循环、慢动作回放与截图导出
+    40-app.js              启动、五层 API 编排、配平预览、渲染循环与截图导出
 vendor/
   three.min.js             Three.js r149（MIT）
   three.LICENSE
 tools/
   build.mjs                单文件构建
   test-core.mjs            静力核心验证（Node）
-  test-dynamics.mjs        动力学核心与 P2 整车闭环验证（Node）
+  test-dynamics.mjs        动力学核心与整车闭环验证（Node）
   test-physics-invariants.mjs 物理不变量验证（Node）
   test-seven-post.mjs      七柱台、车高、触底限位与 500 组随机包线验证（Node）
   test-tire-driveline.mjs  轮胎摩擦椭圆、载荷敏感性与驱动制动防倒转验证（Node）
-  test-runtime.mjs         帧时间、几何代际、自检与资源验证（Node）
+  test-aero-trim.mjs       空气动力学、直道/定弯配平、高速复合实验与 500 组随机包线验证（Node）
+  test-v1-acceptance.mjs   DESIGN.md 第 17 节初版全部 11 条验收标准自动化核对（Node）
+  test-runtime.mjs         帧时间、几何代际、30 项自检与资源验证（Node）
   test-build.mjs           构建、门禁与故障注入负例（Node）
   test-dynamics-browser.mjs 动态交互冒烟测试（headless Chrome，自动跳过）
   test-suspension-packaging.mjs 悬挂包络与动态网格一致性（headless Chrome）
   test-camera.mjs          相机交互冒烟测试（headless Chrome，自动跳过）
-  test-ui-browser.mjs      UI 可访问性、示波器、呼吸摩擦圆与机动交互测试（headless Chrome）
+  test-ui-browser.mjs      UI 可访问性、示波器、呼吸摩擦圆、CoP 与气动复合实验测试（headless Chrome）
   test-dev-server.mjs      dev-server 路径与集成测试（Node）
   browser-runner.mjs       Chrome/CDP 启动、清理与严格模式
   check-build.mjs          index.html 与源码一致性检查
-  capture-docs.mjs         13 张预览截图自动生成（headless Chrome）
+  capture-docs.mjs         14 张预览截图自动生成（headless Chrome）
   dev-server.mjs           可选本地静态服务器
   audit/                   修复前审计脚本与 0.2.0 基线
 .github/workflows/ci.yml  Node 22 + Chrome 的统一 CI
-docs/                      文档索引、施工计划、contracts.v2/v3、验收记录与 13 张预览图
+docs/                      文档索引、施工计划、contracts.v2–v4、验收记录与 14 张预览图
 ```
 
 修改源码后执行 `node tools/build.mjs` 重新生成 `index.html`。不要直接改 `index.html`，它会被构建覆盖。
 
 ## 已知限制与后续
 
-当前 `0.6.0`（P2 阶段）已打通五层架构、七柱悬架台、载荷敏感轮胎、四轮驱动制动与开阔试验场极限机动，但仍明确声明以下未建模边界：
+当前 `0.7.0`（P3 阶段）已打通五层架构、七柱悬架台、载荷敏感轮胎、四轮驱动制动、空气动力学与直道/定弯稳态配平完整实验闭环，但仍明确声明以下留待 P4 的未建模边界：
 
-- 空气动力学下压力、空气阻力、压力中心（CoP）以及高速巡航 / 稳态定弯完整配平器（将在 P3 `0.7.0` 接入）。
-- 后轴限滑差速器（LSD）内部左右转速差锁止约束（当前后轴为左右等扭矩分配，将在 P4 扩展）。
-- 车高敏感地面效应气动图谱与海豚跳（Porpoising）自激振荡（将在 P4 扩展）。
-- 非簧载高频轮跳质量与真实车轮离地动力学、叉臂几何抗俯冲/抗后蹲分流、轮胎回正力矩与热衰减、杆件柔性及衬套弹性。
-- 阻尼速度采用瞬时运动比乘相对轮心速度的近似，不是线圈长度对完整车身姿态与速度的全导数。
+- 空气动力学当前采用固定 $C_L/C_D$ 与纵轴压力中心（不含车高敏感地面效应气动图谱与海豚跳 Porpoising 自激振荡，留待 P4-B 选装）。
+- 后轴限滑差速器（LSD）内部左右转速差锁止约束（当前后轴为左右等扭矩分配，留待 P4-A 选装）。
+- 叉臂几何抗俯冲/抗后蹲载荷分流与阻尼速度对完整车身广义速度的全导数（当前阻尼采用瞬时运动比乘相对轮心速度近似，留待 P4-C 选装）。
+- 非簧载高频轮跳质量与真实车轮离地动力学、轮胎回正力矩与热衰减、杆件柔性及衬套弹性。
 
 按 [DESIGN.md](DESIGN.md) 第 21 节与 [实验台分阶段施工计划](docs/plan/f1-test-rig-plan.md)，演进路线如下：
 
 - **P1（`0.5.0`，已完成）**：五层状态架构重构、悬架求解零分配优化、静态车高与触底限位、七柱悬架台架路面激励（压路肩/正弦扫频）、原生 Canvas 时域示波器与 A/B 基准对比。
 - **P2（`0.6.0`，已完成）**：载荷敏感轮胎配方（`C1/C3/C5/Inter`）、四轮自转、后轴驱动与前后制动比（`Brake Bias`）、开阔平铺试验场与跟随/追尾相机、呼吸式摩擦圆、轮速示波通道及六大标准开环机动脚本。
-- **P3（`0.7.0`，下一阶段）**：空气动力学（下压力、阻力、压力中心 CoP）与完整运动工况稳态配平器（高速直道巡航与稳态定弯配平）。
-- **P4（`0.8.0+`）**：限滑差速器（LSD）、地面效应气动图谱（海豚跳机理）与叉臂抗俯冲几何等模块化进阶专项。
+- **P3（`0.7.0`，已完成）**：空气动力学（下压力、阻力、压力中心 CoP）、高速直道巡航与稳态定弯牛顿配平器、三联平衡尺、CoP 三维矢量、暂停态配平预览、三大高速复合实验及初版 11 条全量自动化闭环。
+- **P4（`0.8.0+`，按需独立选装）**：限滑差速器（LSD）、地面效应气动图谱（海豚跳机理）与叉臂抗俯冲几何等模块化进阶专项。
 
 ## 第三方
 

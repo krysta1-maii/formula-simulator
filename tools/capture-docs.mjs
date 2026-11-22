@@ -186,6 +186,19 @@ const main = async () => {
   await evaluate("document.getElementById('frictionCard').scrollIntoView({ block: 'start' })");
   await sleep(400);
   await capture('13-proving-ground-braking.png');
+
+  // 14: P3 High-speed 240 km/h aero corner trim with CoP downforce vector, lit 3rd balance ruler & live aero loads.
+  await evaluate('window.FSApp.reset()');
+  await sleep(500);
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate('window.FSApp.setSetup({ aeroLevel: 85, aeroBalance: 45, tireCompound: "C5" })');
+  await evaluate('window.FSApp.setCondition({ venue: "provingGround", regime: "corner", speedKph: 240, targetLatG: 2.2 })');
+  await evaluate("window.FSApp.setCameraPreset('threeQuarter', true)");
+  await evaluate("window.FSApp.setCameraMode('followOrbit', { immediate: true })");
+  await evaluate("document.querySelector('#panelTelemetry .panel-scroll').scrollTop = 0");
+  await sleep(450);
+  await capture('14-aero-highspeed-trim.png');
+
   await evaluate('window.FSApp.reset()');
   await sleep(600);
   await evaluate('window.FSApp.resetDynamics({ settle: 1 })');

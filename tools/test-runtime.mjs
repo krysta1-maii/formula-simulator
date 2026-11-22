@@ -186,21 +186,23 @@ function runSelftest() {
   const unitsBefore = ui.noteSetupChange(Object.assign({}, current, { units: 'kg' }));
   check('units do not change setup revision', unitsBefore === revision, String(unitsBefore));
   const tests = physics.runDynamicSelfTests(physics.DEFAULTS);
-  check('dynamic self-tests return 14 checks', tests.length === 14, String(tests.length));
+  check('dynamic self-tests return 16 checks', tests.length === 16, String(tests.length));
   check('all dynamic self-tests pass', tests.every((test) => test.ok), tests.filter((test) => !test.ok).map((test) => test.name).join(', '));
-  check('new low-speed, P1 and P2 checks are present',
+  check('new low-speed, P1, P2 and P3 checks are present',
     tests.some((test) => test.name === '低速驻车') &&
     tests.some((test) => test.name === '触底限位非负耗散') &&
     tests.some((test) => test.name === '制动分配切换前后先抱死') &&
-    tests.some((test) => test.name === '轮胎载荷敏感与摩擦椭圆有界'));
+    tests.some((test) => test.name === '轮胎载荷敏感与摩擦椭圆有界') &&
+    tests.some((test) => test.name === '气动下压力平方律与平衡隔离') &&
+    tests.some((test) => test.name === '高速稳态巡航与定弯配平'));
   return new Promise((resolve) => {
     const seen = [];
     physics.runDynamicSelfTestsChunked(physics.DEFAULTS, {
       sliceMs: 20,
       onTest: (test) => seen.push(test.name),
       onDone: (chunked) => {
-        check('chunked self-tests return 14 checks', chunked.length === 14, String(chunked.length));
-        check('chunked self-tests preserve order', seen.length === 14 && seen.join('|') === tests.map((test) => test.name).join('|'), seen.length + ' names');
+        check('chunked self-tests return 16 checks', chunked.length === 16, String(chunked.length));
+        check('chunked self-tests preserve order', seen.length === 16 && seen.join('|') === tests.map((test) => test.name).join('|'), seen.length + ' names');
         resolve();
       }
     });
