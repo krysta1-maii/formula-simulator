@@ -1630,6 +1630,24 @@ function updateCar(model) {
     CAR.steeringWheel.rotation.x = -appliedSteer * DEG * 2.1;
   }
 
+  // P3-2: Visual flap pitch feedback for aeroLevel & aeroBalance.
+  if (CAR.aeroFlaps) {
+    const lvl = (clamp(Number.isFinite(state.aeroLevel) ? state.aeroLevel : 65, 0, 100) - 65) / 100;
+    const bal = (clamp(Number.isFinite(state.aeroBalance) ? state.aeroBalance : 44, 38, 52) - 44) / 100;
+    const frontDelta = lvl * 0.24 + bal * 0.35;
+    const rearDelta = -lvl * 0.30 + bal * 0.35;
+    for (const item of CAR.aeroFlaps.front || []) {
+      item.mesh.rotation.z = item.baseAngle + frontDelta * item.scale;
+    }
+    for (const item of CAR.aeroFlaps.rear || []) {
+      item.mesh.rotation.z = item.baseAngle + rearDelta * item.scale;
+    }
+    CAR.diag.aeroFlapAngles = {
+      front: (CAR.aeroFlaps.front && CAR.aeroFlaps.front[1] ? CAR.aeroFlaps.front[1].mesh.rotation.z : 0.26),
+      rear: (CAR.aeroFlaps.rear && CAR.aeroFlaps.rear[0] ? CAR.aeroFlaps.rear[0].mesh.rotation.z : -0.19)
+    };
+  }
+
   updateSuspension(model);
   CAR.built = true;
 }
@@ -1667,6 +1685,7 @@ function buildCar(model) {
     arbPoints: {}
   };
   CAR.steeringWheel = null;
+  CAR.aeroFlaps = { front: [], rear: [] };
   CAR.bodyworkGroup = null;
   CAR.internalGroup = null;
   CAR.skinMountGroup = null;

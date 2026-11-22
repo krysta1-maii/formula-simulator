@@ -553,6 +553,54 @@ try {
     pedalClean.storedSetup.indexOf('throttle') < 0 && pedalClean.storedSetup.indexOf('brake"') < 0,
     'clean');
 
+  setGroup('aero-p3');
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate('window.FSApp.setSetup({ aeroLevel: 80, aeroBalance: 40 })');
+  const cop40 = await evaluateJson('({ rulerText: document.getElementById("rulerAeroVal").textContent, rulerDim: document.getElementById("rulerAeroRow").classList.contains("is-dim"), probe: window.FSApp.getSceneProbe() })');
+  await evaluate('window.FSApp.setSetup({ aeroLevel: 80, aeroBalance: 50 })');
+  const cop50 = await evaluateJson('({ rulerText: document.getElementById("rulerAeroVal").textContent, probe: window.FSApp.getSceneProbe() })');
+  check('third balance ruler (Aero Balance) is active and updates with aeroBalance',
+    !cop40.rulerDim && cop40.rulerText === '40.0%' && cop50.rulerText === '50.0%',
+    `${cop40.rulerText} -> ${cop50.rulerText}`);
+  check('3D CoP vector shifts longitudinally forward as aeroBalance moves from 40% to 50%',
+    cop50.probe.aeroCopPos[0] > cop40.probe.aeroCopPos[0] + 0.30,
+    `xCoP ${cop40.probe.aeroCopPos[0].toFixed(3)} -> ${cop50.probe.aeroCopPos[0].toFixed(3)} m`);
+
+  // Paused real-time trim preview: 0 -> 300 km/h compresses heave & lights up downforce arrow while paused.
+  const paused0 = await evaluateJson('({ running: window.FSApp.getSnapshot().sim.running, heaveMm: window.FSApp.getSnapshot().heaveMm, arrowLen: window.FSApp.getSceneProbe().aeroArrowLen })');
+  await evaluate('window.FSApp.setCondition({ venue: "provingGround", regime: "cruise", speedKph: 300 })');
+  const paused300 = await evaluateJson('({ running: window.FSApp.getSnapshot().sim.running, heaveMm: window.FSApp.getSnapshot().heaveMm, df: window.FSApp.getSnapshot().aero.downforceN, arrowLen: window.FSApp.getSceneProbe().aeroArrowLen, trimText: document.getElementById("trimStatusLine").textContent })');
+  check('paused speed change previews aero compression & 3D downforce arrow without unpausing',
+    paused0.running === false && paused300.running === false &&
+      paused300.heaveMm < paused0.heaveMm - 10 &&
+      paused300.df > 10000 && paused300.arrowLen > 0.3 &&
+      paused300.trimText.indexOf('300 km/h') >= 0,
+    `heave ${paused0.heaveMm.toFixed(1)} -> ${paused300.heaveMm.toFixed(1)} mm · D=${paused300.df.toFixed(0)} N · arrow=${paused300.arrowLen.toFixed(2)} m`);
+
+  // High-speed 300->80 heavy braking: late-braking front lockup as downforce decays.
+  await evaluate('window.FSApp.setSetup({ aeroLevel: 80, aeroBalance: 44, brakeBias: 58 })');
+  await evaluate("document.getElementById('btnManAeroBrake').click()");
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate('window.FSApp.advanceSimulation(2.6)');
+  const aeroBrakeProbe = await evaluateJson('({ osc: window.FSApp.getOscilloscopeState(), snap: window.FSApp.getSnapshot() })');
+  check('300->80 aero heavy braking reproduces late-braking front lockup below 220 km/h',
+    aeroBrakeProbe.osc && aeroBrakeProbe.osc.summary && aeroBrakeProbe.osc.summary.firstLockup &&
+      aeroBrakeProbe.osc.summary.firstLockup.speedKph < 220 &&
+      (aeroBrakeProbe.osc.summary.firstLockup.wheel === 'FL' || aeroBrakeProbe.osc.summary.firstLockup.wheel === 'FR'),
+    JSON.stringify(aeroBrakeProbe.osc && aeroBrakeProbe.osc.summary && aeroBrakeProbe.osc.summary.firstLockup));
+
+  // High-speed 290 km/h kerb strike at low ride height triggers bottoming alert.
+  await evaluate('window.FSApp.setSetup({ rideHeightF: 24, rideHeightR: 38, bumpStopGapF: 30, bumpStopGapR: 35, aeroLevel: 80, aeroBalance: 46 })');
+  await evaluate("document.getElementById('btnManAeroKerb').click()");
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate('window.FSApp.advanceSimulation(0.8)');
+  const aeroKerbProbe = await evaluateJson('({ osc: window.FSApp.getOscilloscopeState(), minGapText: document.getElementById("sumMinGap").textContent })');
+  check('290 km/h high-speed kerb strike triggers bottoming alert in oscilloscope summary',
+    aeroKerbProbe.osc && aeroKerbProbe.osc.summary && aeroKerbProbe.osc.summary.bottomMs > 0,
+    `bottomMs=${aeroKerbProbe.osc && aeroKerbProbe.osc.summary && aeroKerbProbe.osc.summary.bottomMs} · ${aeroKerbProbe.minGapText}`);
+
   await evaluate('window.FSApp.reset()');
   await waitForRebuild(client);
   await evaluate('window.FSApp.resetDynamics({ settle: 1 })');

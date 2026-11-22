@@ -1274,6 +1274,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
 }
 .ruler-fill.is-weight { background: linear-gradient(90deg, #329f95, #45d9c8); }
 .ruler-fill.is-roll { background: linear-gradient(90deg, #d85c34, #ff865d); }
+.ruler-fill.is-aero { background: linear-gradient(90deg, #4b89e5, #7ec0ff); }
 .ruler-mid {
   position: absolute;
   left: 50%;
@@ -1637,6 +1638,93 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   border: 1px solid rgba(255, 255, 255, 0.09);
   border-radius: 8px;
   background: #070c12;
+}
+
+/* ---------------- P3 Aero composite buttons, trim banner & CoP label ---------------- */
+.aero-maneuver-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+  margin-bottom: 7px;
+}
+.btn-aero {
+  padding: 5px 6px;
+  border: 1px solid rgba(112, 181, 255, 0.34);
+  border-radius: 7px;
+  background: rgba(90, 166, 255, 0.10);
+  color: #d6eaff;
+  font-size: 9.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.btn-aero:hover {
+  border-color: rgba(112, 181, 255, 0.72);
+  background: rgba(90, 166, 255, 0.22);
+  color: #fff;
+}
+.pill-row-venue {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+  margin-bottom: 5px;
+}
+.pill-row-regime {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.pill-row-venue .chip, .pill-row-regime .chip {
+  padding: 4px 4px;
+  font-size: 9.2px;
+  text-align: center;
+  white-space: nowrap;
+}
+.trim-status {
+  margin-bottom: 8px;
+  padding: 5px 8px;
+  border: 1px solid rgba(112, 181, 255, 0.24);
+  border-radius: 7px;
+  background: rgba(90, 166, 255, 0.07);
+  font-family: var(--mono);
+  font-size: 8.8px;
+  color: #cbe2ff;
+  line-height: 1.4;
+}
+.trim-status.is-limit {
+  border-color: rgba(255, 190, 92, 0.45);
+  background: rgba(255, 190, 92, 0.12);
+  color: #ffdfa8;
+}
+.aero-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 5px 9px;
+  border: 1px solid rgba(112, 181, 255, 0.22);
+  border-radius: 8px;
+  background: rgba(90, 166, 255, 0.055);
+  font-size: 9.2px;
+  color: var(--text-soft);
+}
+.aero-strip b {
+  font-family: var(--mono);
+  font-weight: 600;
+  color: #d6eaff;
+}
+.aero-strip em {
+  font-style: normal;
+  color: #8bc6ff;
+}
+.scene-label.cop-label {
+  border-color: rgba(112, 181, 255, 0.48);
+  color: #b7dbff;
+}
+.scene-label.cop-label .sl-code {
+  color: #70b5ff;
 }
 
 /* focus */

@@ -35,7 +35,7 @@
     </div>
 
     <div class="topbar-center">
-      <span class="phase-pill"><span class="status-dot"></span>七柱台架 · 轮胎制动与平面机动</span>
+      <span class="phase-pill"><span class="status-dot"></span>七柱台架 · 轮胎制动与气动配平</span>
       <span class="topbar-stat">平面倾角 <b id="topBeta">0.0°</b></span>
       <span class="topbar-stat">动态总法向 <b id="topNormal">—</b></span>
       <span class="topbar-stat topbar-stat-hide">前轴 <b id="topFrontShare">—</b></span>
@@ -99,6 +99,12 @@
           <button type="button" class="btn btn-maneuver" data-maneuver="chicaneFlick" id="btnManChicane">S 弯翻身</button>
           <button type="button" class="btn btn-maneuver" data-maneuver="exitPower" id="btnManExit">出弯给油</button>
         </div>
+        <div class="aero-maneuver-grid" role="group" aria-label="高速气动复合实验">
+          <button type="button" class="btn btn-aero" data-maneuver="aeroHeavyBrake" id="btnManAeroBrake">300→80 重刹</button>
+          <button type="button" class="btn btn-aero" data-maneuver="aeroHighSpeedKerb" id="btnManAeroKerb">290 吃路肩</button>
+          <button type="button" class="btn btn-aero" data-maneuver="aeroSlowSteer" id="btnManAeroSlow">90 慢弯阶跃</button>
+          <button type="button" class="btn btn-aero" data-maneuver="aeroFastSteer" id="btnManAeroFast">240 快弯阶跃</button>
+        </div>
         <div class="sim-grid">
           <button type="button" class="btn btn-ghost" id="btnSimToggle">暂停</button>
           <button type="button" class="btn btn-ghost" id="btnSimReset">重置姿态</button>
@@ -139,16 +145,19 @@
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
         <div class="details-body">
-          <div class="pill-row" role="group" aria-label="实验场地模式">
+          <div class="pill-row-venue" role="group" aria-label="实验场地模式">
             <button type="button" class="chip is-active" data-venue="rig" id="btnVenueRig" aria-pressed="true">七柱倾斜台</button>
             <button type="button" class="chip" data-venue="provingGround" id="btnVenuePG" aria-pressed="false">开阔试验场</button>
+          </div>
+          <div class="pill-row-regime" role="group" aria-label="稳态工况配平">
             <button type="button" class="chip is-active" data-regime="static" id="btnRegimeStatic" aria-pressed="true">静止</button>
-            <button type="button" class="chip" data-regime="cruise" id="btnRegimeCruise" aria-pressed="false">巡航</button>
+            <button type="button" class="chip" data-regime="cruise" id="btnRegimeCruise" aria-pressed="false">直道巡航</button>
+            <button type="button" class="chip" data-regime="corner" id="btnRegimeCorner" aria-pressed="false">稳态定弯</button>
           </div>
 
           <div class="control">
             <div class="control-head">
-              <label for="speedKph">初始巡航车速 <span class="label-note">配平初值</span></label>
+              <label for="speedKph">初始巡航车速 <span class="label-note">暂停可预览下沉</span></label>
               <div class="steer-head-right">
                 <label class="mini-check" title="通过后轮驱动力矩闭环维持车速"><input type="checkbox" id="speedHold" data-param="speedHold"><span>定速</span></label>
                 <output id="speedKphOut" for="speedKph">0 km/h</output>
@@ -156,6 +165,16 @@
             </div>
             <input type="range" id="speedKph" data-param="speedKph" data-kind="int" min="0" max="330" step="5" value="0">
           </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="targetLatG">定弯目标侧向 G <span class="label-note">正右弯 / 负左弯</span></label>
+              <output id="targetLatGOut" for="targetLatG">0.0 G</output>
+            </div>
+            <input type="range" id="targetLatG" data-param="targetLatG" data-kind="decimal1" min="-4.5" max="4.5" step="0.1" value="0">
+          </div>
+
+          <div class="trim-status" id="trimStatusLine" hidden></div>
 
           <div class="preset-row" role="group" aria-label="路面预设">
             <button type="button" class="chip is-active" data-road-preset="level" aria-pressed="true">水平</button>
@@ -215,6 +234,16 @@
               <output id="brakeBiasOut" for="brakeBias">56.0%</output>
             </div>
             <input type="range" id="brakeBias" data-param="brakeBias" data-kind="decimal1" min="48" max="68" step="0.5" value="56">
+          </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="aeroLevel">翼片下压力</label><output id="aeroLevelOut" for="aeroLevel">65%</output></div>
+              <input type="range" id="aeroLevel" data-param="aeroLevel" data-kind="int" min="0" max="100" step="1" value="65">
+            </div>
+            <div>
+              <div class="control-head"><label for="aeroBalance">前气动平衡</label><output id="aeroBalanceOut" for="aeroBalance">44.0%</output></div>
+              <input type="range" id="aeroBalance" data-param="aeroBalance" data-kind="decimal1" min="38" max="52" step="0.5" value="44">
+            </div>
           </div>
           <div class="control split-2">
             <div>
@@ -347,6 +376,16 @@
               <input type="range" id="maxBrakeTorque" data-param="maxBrakeTorque" data-kind="int" min="8000" max="22000" step="500" value="14000">
             </div>
           </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="aeroRefClA">气动基准 ClA</label><output id="aeroRefClAOut" for="aeroRefClA">3.60 m²</output></div>
+              <input type="range" id="aeroRefClA" data-param="aeroRefClA" data-kind="decimal2" min="1" max="6" step="0.05" value="3.6">
+            </div>
+            <div>
+              <div class="control-head"><label for="aeroRefCdA">气动基准 CdA</label><output id="aeroRefCdAOut" for="aeroRefCdA">1.10 m²</output></div>
+              <input type="range" id="aeroRefCdA" data-param="aeroRefCdA" data-kind="decimal2" min="0.4" max="2" step="0.02" value="1.1">
+            </div>
+          </div>
         </div>
       </details>
 
@@ -372,6 +411,10 @@
           <label class="switch-row">
             <span><b>轮胎切向力矢量</b><small>接地点显示驱动、制动与侧偏合力，饱和变红</small></span>
             <span class="switch"><input type="checkbox" id="showTireForces" data-param="showTireForces" checked><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>气动压力中心 CoP</b><small>在压力中心显示下压力矢量，对比质心纵向力臂</small></span>
+            <span class="switch"><input type="checkbox" id="showAeroCoP" data-param="showAeroCoP" checked><i></i></span>
           </label>
           <label class="switch-row">
             <span><b>质心与重力线</b><small>世界竖直投影，不随路面法向变化</small></span>
@@ -440,16 +483,16 @@
             <div class="ruler-track"><i class="ruler-fill is-roll" id="rulerRollBar" style="width:46.8%"></i><em class="ruler-mid"></em></div>
             <b class="ruler-val" id="rulerRollVal">46.8%</b>
           </div>
-          <div class="ruler-row is-dim">
+          <div class="ruler-row" id="rulerAeroRow">
             <span class="ruler-label">气动平衡</span>
-            <div class="ruler-track"><em class="ruler-mid"></em></div>
-            <b class="ruler-val">P3 接入</b>
+            <div class="ruler-track"><i class="ruler-fill is-aero" id="rulerAeroBar" style="width:44.0%"></i><em class="ruler-mid"></em></div>
+            <b class="ruler-val" id="rulerAeroVal">44.0%</b>
           </div>
         </div>
         <div class="garage-stats">
           <div><span>固有频 h/φ/θ (Hz)</span><b id="garageFreq">—</b></div>
           <div><span>有效阻尼 ζ<sub>h</sub></span><b id="garageDamp">—</b></div>
-          <div><span>车高/余量 F·R</span><b id="garageRhGap">—</b></div>
+          <div><span>300km/h 下压</span><b id="garageAero300">—</b></div>
         </div>
         <details class="kinematics-details" id="kinematicsDetails">
           <summary><span>±30 mm 机构运动比曲线 i(δ)</span><span class="summary-chevron" aria-hidden="true"></span></summary>
@@ -476,6 +519,10 @@
         <span>动态车高</span>
         <b>前 <em id="dynRhF">30.0</em> mm · 后 <em id="dynRhR">45.0</em> mm</b>
         <span class="rh-badge" id="bumpBadge" hidden>限位触发</span>
+      </div>
+      <div class="aero-strip" aria-label="实时空气动力学载荷">
+        <span>气动载荷</span>
+        <b>下压 <em id="dynAeroDown">0</em> N · 阻力 <em id="dynAeroDrag">0</em> N</b>
       </div>
 
       <div class="corner-grid" aria-label="四角动态载荷">

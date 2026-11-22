@@ -18,6 +18,9 @@ const S = {
   labelAnchors: [],
   cgWorld: new THREE.Vector3(),
   projWorld: new THREE.Vector3(),
+  aeroCopWorld: new THREE.Vector3(),
+  aeroCopPos: [0, 0, 0],
+  aeroArrowLen: 0,
   plate: null,
   teardownDone: false,
   listeners: [],
@@ -714,6 +717,19 @@ function createMaterials() {
     depthWrite: false,
     toneMapped: false
   });
+  MAT.aeroCop = new THREE.MeshBasicMaterial({
+    color: 0x70b5ff,
+    transparent: true,
+    opacity: 0.90,
+    toneMapped: false,
+    depthTest: false
+  });
+  MAT.aeroCopArrow = new THREE.MeshBasicMaterial({
+    color: 0x5aa6ff,
+    transparent: true,
+    opacity: 0.88,
+    toneMapped: false
+  });
 }
 
 /* ------------------------------ lighting & environment ------------------------------ */
@@ -1182,6 +1198,31 @@ function buildOverlay() {
   projCross.renderOrder = 20;
   S.scene.add(projCross);
   S.cgProjectionCross = projCross;
+
+  // P3-2: Aerodynamic Centre of Pressure (CoP) marker and downward force vector.
+  const aeroGroup = new THREE.Group();
+  aeroGroup.name = 'aeroCopOverlay';
+  S.roadGroup.add(aeroGroup);
+  S.aeroCopGroup = aeroGroup;
+
+  const copDiamond = new THREE.Mesh(new THREE.OctahedronGeometry(0.048, 0), MAT.aeroCop);
+  copDiamond.renderOrder = 21;
+  aeroGroup.add(copDiamond);
+  S.aeroCopMarker = copDiamond;
+
+  const copRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.078, 0.005, 6, 32),
+    new THREE.MeshBasicMaterial({ color: 0x70b5ff, transparent: true, opacity: 0.56, depthTest: false, depthWrite: false, toneMapped: false })
+  );
+  copRing.renderOrder = 21;
+  aeroGroup.add(copRing);
+  S.aeroCopRing = copRing;
+
+  const aeroArrow = makeArrow(MAT.aeroCopArrow, { head: 0.13, radius: 0.017 });
+  aeroArrow.group.rotation.x = Math.PI; // points strictly along -roadNormal (downward into road)
+  aeroArrow.group.visible = false;
+  aeroGroup.add(aeroArrow.group);
+  S.aeroDownforceArrow = aeroArrow;
 }
 
 const LOAD_ARROW_REF_HEIGHT = 0.30;
@@ -1344,6 +1385,39 @@ function updateOverlays(model) {
     S.cgOverlay.visible = cgVisible;
     S.cgProjection.visible = cgVisible;
     S.cgProjectionCross.visible = cgVisible;
+  }
+
+  // P3-2: Aerodynamic Centre of Pressure (CoP) marker & downward downforce vector.
+  if (S.aeroCopGroup) {
+    const showAero = Boolean(state.showAeroCoP);
+    const aero = model.aero || null;
+    const copRoad = (aero && Array.isArray(aero.copRoad))
+      ? aero.copRoad
+      : [model.bodyPos ? model.bodyPos.x : 0, model.cgBody ? model.cgBody.y : 0.3, model.bodyPos ? model.bodyPos.z : 0];
+    const downforceN = aero && Number.isFinite(aero.downforceN) ? aero.downforceN : 0;
+    S.aeroCopPos = [copRoad[0], copRoad[1], copRoad[2]];
+    S.aeroCopGroup.position.set(copRoad[0], copRoad[1], copRoad[2]);
+    S.aeroCopGroup.visible = showAero;
+    if (S.aeroCopRing && S.camera) {
+      S.aeroCopRing.quaternion.copy(S.roadGroup.quaternion).invert().multiply(S.camera.quaternion);
+    }
+    if (S.aeroDownforceArrow) {
+      if (showAero && downforceN > 15) {
+        const len = clamp((downforceN / Math.max(model.totalWeight, 1)) * 0.72, 0.18, 1.55);
+        const shaftLen = Math.max(0.03, len - S.aeroDownforceArrow.head);
+        S.aeroDownforceArrow.group.position.set(0, len + 0.06, 0);
+        S.aeroDownforceArrow.shaft.scale.y = shaftLen;
+        S.aeroDownforceArrow.shaft.position.y = 0;
+        S.aeroDownforceArrow.tip.position.y = shaftLen + S.aeroDownforceArrow.head * 0.5;
+        S.aeroDownforceArrow.group.visible = true;
+        S.aeroArrowLen = len;
+      } else {
+        S.aeroDownforceArrow.group.visible = false;
+        S.aeroArrowLen = 0;
+      }
+    }
+    S.aeroCopWorld.set(copRoad[0], copRoad[1], copRoad[2]);
+    S.roadGroup.localToWorld(S.aeroCopWorld);
   }
 
   // Gather anchors for DOM labels. The anchor follows the live contact patch

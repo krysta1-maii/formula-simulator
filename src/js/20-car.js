@@ -1074,6 +1074,11 @@ function buildBodywork(model) {
     addBodyMesh(flap2);
     const flap3 = makeWingElement({ chord: 0.155, span: span - 0.30, thickness: 0.012, material: MAT.carbonWing, x: lead + 0.36, y: 0.183, angle: 0.26 });
     addBodyMesh(flap3);
+    if (!CAR.aeroFlaps) CAR.aeroFlaps = { front: [], rear: [] };
+    CAR.aeroFlaps.front.push(
+      { mesh: flap2, baseAngle: 0.20, scale: 0.7 },
+      { mesh: flap3, baseAngle: 0.26, scale: 1.0 }
+    );
 
     // Wing pylons to the nose.
     for (const sign of [-1, 1]) {
@@ -1142,6 +1147,11 @@ function buildBodywork(model) {
     addBodyMesh(beam1);
     const beam2 = makeWingElement({ chord: 0.14, span: halfSpan * 2 - 0.30, thickness: 0.011, material: MAT.carbonWing, x: lead + 0.04, y: 0.565, angle: -0.21, direction: -1 });
     addBodyMesh(beam2);
+    if (!CAR.aeroFlaps) CAR.aeroFlaps = { front: [], rear: [] };
+    CAR.aeroFlaps.rear.push(
+      { mesh: flap, baseAngle: -0.19, scale: 1.0 },
+      { mesh: beam2, baseAngle: -0.21, scale: 0.6 }
+    );
 
     for (const sign of [-1, 1]) {
       const profile = [

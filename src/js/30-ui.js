@@ -22,6 +22,7 @@ const UI = {
   labelLayer: null,
   cornerLabels: [],
   cgLabel: null,
+  copLabel: null,
   projLabel: null,
   partLabels: [],
   inspectIndex: -1,
@@ -40,12 +41,12 @@ const PANEL_TABINDEX = new WeakMap();
 
 const SETUP_KEYS = [
   'mass', 'dryMass', 'fuelMass', 'inertiaScale',
-  'maxDriveTorque', 'maxBrakeTorque',
+  'maxDriveTorque', 'maxBrakeTorque', 'aeroRefClA', 'aeroRefCdA',
   'frontWeightPct', 'cgHeight', 'cgLateral',
   'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR',
   'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear',
   'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR',
-  'tireCompound', 'brakeBias',
+  'tireCompound', 'brakeBias', 'aeroLevel', 'aeroBalance',
   'slope', 'bank', 'friction'
 ];
 let SETUP_REVISION = 0;
@@ -107,7 +108,17 @@ function formatOutputValue(param, value) {
       return Number(value).toFixed(2) + '×';
     case 'frontWeightPct':
     case 'brakeBias':
+    case 'aeroBalance':
       return Number(value).toFixed(1) + '%';
+    case 'aeroLevel':
+      return formatInt(value) + '%';
+    case 'aeroRefClA':
+    case 'aeroRefCdA':
+      return Number(value).toFixed(2) + ' m²';
+    case 'targetLatG':
+      return (Math.abs(value) < 0.05 ? '0.0' : formatSigned(value, 1)) + ' G';
+    case 'turnRadiusM':
+      return formatInt(value) + ' m';
     case 'throttle':
     case 'brake':
       return formatInt(Number(value) * 100) + '%';
@@ -265,17 +276,28 @@ function applyRegimeUI(regime) {
   const patch = { regime };
   if (regime === 'cruise') {
     patch.venue = 'provingGround';
-    if (!state.speedKph || state.speedKph < 20) patch.speedKph = 140;
+    patch.targetLatG = 0;
+    if (!state.speedKph || state.speedKph < 20) patch.speedKph = 240;
+  } else if (regime === 'corner') {
+    patch.venue = 'provingGround';
+    if (!state.speedKph || state.speedKph < 40) patch.speedKph = 180;
+    if (!Number.isFinite(state.targetLatG) || Math.abs(state.targetLatG) < 0.2) patch.targetLatG = 1.6;
   } else {
     patch.speedKph = 0;
+    patch.targetLatG = 0;
   }
   applyRigPatch('condition', patch);
   syncControlsFromState();
   persistRigLayers(['condition']);
-  if (regime === 'cruise' && typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
+  if ((regime === 'cruise' || regime === 'corner') && typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
     setCameraMode('followOrbit', { immediate: true });
   }
-  simulationReset({ settle: 0, toast: regime === 'cruise' ? `已配平直线巡航起点：${Math.round(state.speedKph)} km/h` : '已切回静止起点' });
+  const msg = regime === 'corner'
+    ? `已配平稳态定弯：${Math.round(state.speedKph)} km/h · ${formatSigned(state.targetLatG, 1)} G`
+    : regime === 'cruise'
+      ? `已配平直线巡航起点：${Math.round(state.speedKph)} km/h`
+      : '已切回静止起点';
+  simulationReset({ settle: 0, toast: msg, preserveRunning: true });
 }
 
 function simulationManeuver(kind, params = {}) {
@@ -308,10 +330,17 @@ function simulationManeuver(kind, params = {}) {
     if (typeof oscBeginRun === 'function') {
       oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
     }
-    if ((kind === 'heavyBrake' || kind === 'launch') && typeof oscSetChannel === 'function') {
+    if ((kind === 'heavyBrake' || kind === 'aeroHeavyBrake' || kind === 'launch') && typeof oscSetChannel === 'function') {
       oscSetChannel('wheelSpeed');
       $$('[data-osc-channel]').forEach((b) => {
         const active = b.dataset.oscChannel === 'wheelSpeed';
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+    } else if (kind === 'aeroHighSpeedKerb' && typeof oscSetChannel === 'function') {
+      oscSetChannel('attitude');
+      $$('[data-osc-channel]').forEach((b) => {
+        const active = b.dataset.oscChannel === 'attitude';
         b.classList.toggle('is-active', active);
         b.setAttribute('aria-pressed', String(active));
       });
@@ -480,15 +509,17 @@ function setAutoRotate(enabled) {
   }
 }
 
-function simulationReset({ settle = 0, toast = '姿态已重置到平衡位置' } = {}) {
+function simulationReset({ settle = 0, toast = '姿态已重置到平衡位置', preserveRunning = false } = {}) {
   if (!SIM) SIM = simCreate(state);
   if (SIM.geometryRevision !== geometryRevisionFor(state)) {
     refreshAll({ rebuild: true, reason: 'geometry' });
     if (toast) showToast('几何参数已变化，重建完成后再重置');
     return;
   }
+  const wasRunning = SIM.running;
   simReset(SIM, state, { settle });
-  SIM.running = true;
+  SIM.running = preserveRunning ? wasRunning : true;
+  if (typeof stampReference === 'function') stampReference(SIM, state);
   const model = simBuildModel(SIM, state);
   updateSceneFromModel(model);
   refreshTelemetry(model);
@@ -953,6 +984,11 @@ function createAnnotationLabels() {
   UI.cgLabel.innerHTML = '<span class="sl-code">CG</span><span class="sl-val">0.300 m</span>';
   UI.labelLayer.appendChild(UI.cgLabel);
 
+  UI.copLabel = document.createElement('div');
+  UI.copLabel.className = 'scene-label cop-label';
+  UI.copLabel.innerHTML = '<span class="sl-code">CoP</span><span class="sl-val">44.0%</span>';
+  UI.labelLayer.appendChild(UI.copLabel);
+
   UI.projLabel = document.createElement('div');
   UI.projLabel.className = 'scene-label proj-label';
   UI.projLabel.innerHTML = '<span class="sl-code">CG′</span>';
@@ -984,6 +1020,11 @@ function refreshLabelContent(model) {
   });
   if (UI.cgLabel) {
     UI.cgLabel.innerHTML = `<span class="sl-code">CG</span><span class="sl-val">${Number(state.cgHeight).toFixed(3)} m</span>`;
+  }
+  if (UI.copLabel) {
+    const df = model.aero && Number.isFinite(model.aero.downforceN) ? model.aero.downforceN : 0;
+    const text = df > 15 ? `${(df / 1000).toFixed(2)} kN` : `${Number(state.aeroBalance).toFixed(1)}%`;
+    UI.copLabel.innerHTML = `<span class="sl-code">CoP</span><span class="sl-val">${text}</span>`;
   }
 }
 
@@ -1022,6 +1063,20 @@ function updateLabelPositions() {
         UI.cgLabel.style.transform = `translate(-50%, -115%) translate(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px)`;
       } else {
         UI.cgLabel.classList.add('is-hidden');
+      }
+    }
+  }
+
+  if (UI.copLabel) {
+    if (!state.showAeroCoP || !S.aeroCopWorld) {
+      UI.copLabel.classList.add('is-hidden');
+    } else {
+      const projected = projectWorld(S.aeroCopWorld);
+      if (projected.visible) {
+        UI.copLabel.classList.remove('is-hidden');
+        UI.copLabel.style.transform = `translate(-50%, -195%) translate(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px)`;
+      } else {
+        UI.copLabel.classList.add('is-hidden');
       }
     }
   }
@@ -1256,13 +1311,19 @@ function refreshGarageCard(model) {
   if (rBar) rBar.style.width = rollPct.toFixed(1) + '%';
   setText('rulerRollVal', rollPct.toFixed(1) + '%');
 
+  const aeroPct = Number.isFinite(f.aeroBalancePct) ? clamp(f.aeroBalancePct, 0, 100) : 44.0;
+  const aBar = document.getElementById('rulerAeroBar');
+  if (aBar) aBar.style.width = aeroPct.toFixed(1) + '%';
+  setText('rulerAeroVal', aeroPct.toFixed(1) + '%');
+
   const tag = document.getElementById('garageBalanceTag');
   if (tag) {
     const delta = rollPct - weightPct;
+    const aeroDelta = aeroPct - weightPct;
     tag.classList.toggle('is-oversteer', delta < -1.5);
-    if (delta > 2.5) tag.textContent = '偏不足转向 (+' + delta.toFixed(1) + '%)';
-    else if (delta < -1.5) tag.textContent = '偏转向过度 (' + delta.toFixed(1) + '%)';
-    else tag.textContent = '机械中性 (' + (delta >= 0 ? '+' : '') + delta.toFixed(1) + '%)';
+    const mechLabel = delta > 2.5 ? '机推' : delta < -1.5 ? '机甩' : '机中';
+    const aeroLabel = aeroDelta > 1.5 ? '气推' : aeroDelta < -1.5 ? '气稳' : '气中';
+    tag.textContent = `${mechLabel}(${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%) · ${aeroLabel}(${aeroDelta >= 0 ? '+' : ''}${aeroDelta.toFixed(1)}%)`;
   }
 
   if (f.frequencies) {
@@ -1271,8 +1332,8 @@ function refreshGarageCard(model) {
   if (Number.isFinite(f.heaveDampingRatio)) {
     setText('garageDamp', `${f.heaveDampingRatio.toFixed(2)} ζ`);
   }
-  if (f.rideHeightStaticMm && f.bumpStopGapMm) {
-    setText('garageRhGap', `${Math.round(f.rideHeightStaticMm.front)}/${Math.round(f.rideHeightStaticMm.rear)} · ${Math.round(f.bumpStopGapMm.front)}/${Math.round(f.bumpStopGapMm.rear)}`);
+  if (Number.isFinite(f.downforceAt300N)) {
+    setText('garageAero300', `${(f.downforceAt300N / 1000).toFixed(2)} kN`);
   }
 
   const kinDetails = document.getElementById('kinematicsDetails');
@@ -1310,7 +1371,8 @@ function refreshHealthBar(model) {
   const dropped = sim && Number.isFinite(sim.droppedTime) ? sim.droppedTime : 0;
   const hasError = solverState === 'failed' || (sim && (!sim.finite || sim.recovered));
   const isSlopeSlip = Boolean(sim && sim.sliding && sim.branch !== 'tire');
-  const hasWarn = hasError || solverState === 'degraded' || model.liftedCount > 0 || model.bottomed || isSlopeSlip || (tests.length > 0 && passed < tests.length);
+  const trimOverLimit = Boolean(model.trim && model.trim.feasible === false);
+  const hasWarn = hasError || solverState === 'degraded' || model.liftedCount > 0 || model.bottomed || isSlopeSlip || trimOverLimit || (tests.length > 0 && passed < tests.length);
 
   bar.classList.toggle('is-error', hasError);
   bar.classList.toggle('is-warn', !hasError && hasWarn);
@@ -1319,6 +1381,7 @@ function refreshHealthBar(model) {
   }
   const solverLabel = solverState === 'failed' ? '求解失败' : solverState === 'degraded' ? '求解降级' : '求解正常';
   const extras = [];
+  if (trimOverLimit) extras.push('配平超包线');
   if (model.bottomed) extras.push('触底限位');
   if (model.liftedCount > 0) extras.push(`${model.liftedCount}轮卸载`);
   if (dropped > 0.25) extras.push(`丢帧 ${dropped.toFixed(1)}s`);
@@ -1376,6 +1439,29 @@ function refreshTelemetry(model) {
   }
   const bumpBadge = document.getElementById('bumpBadge');
   if (bumpBadge) bumpBadge.hidden = !(model.bumpStopActive || model.bottomed);
+
+  if (model.aero) {
+    setText('dynAeroDown', formatInt(model.aero.downforceN));
+    setText('dynAeroDrag', formatInt(model.aero.dragN));
+  }
+  const trimLine = document.getElementById('trimStatusLine');
+  if (trimLine) {
+    const tr = model.trim;
+    if (tr && tr.regime !== 'static' && tr.speedKph > 0.1) {
+      trimLine.hidden = false;
+      trimLine.classList.toggle('is-limit', tr.feasible === false);
+      if (tr.feasible) {
+        const cornerPart = tr.regime === 'corner'
+          ? ` · ${formatSigned(tr.achievedLatG, 2)}G · δ ${formatSigned(tr.u0.steerDeg, 2)}°`
+          : '';
+        trimLine.textContent = `配平 ${Math.round(tr.speedKph)} km/h${cornerPart} · 油门 ${(tr.u0.throttle * 100).toFixed(0)}% · D ${(tr.aero.downforceN / 1000).toFixed(2)} kN`;
+      } else {
+        trimLine.textContent = `超包线：${tr.limitLabel}`;
+      }
+    } else {
+      trimLine.hidden = true;
+    }
+  }
 
   const maxLoad = Math.max(...loads, 1);
   const avgLoad = sumLoads / 4;
@@ -1646,7 +1732,24 @@ function bindControls() {
         applyRigPatch('setup', { mass: value });
         syncParamOutput('fuelMass');
       } else if (param === 'speedKph') {
-        applyRigPatch('condition', { speedKph: value, regime: value > 0 ? 'cruise' : 'static', venue: value > 0 ? 'provingGround' : state.venue });
+        const nextRegime = value > 0 ? (state.regime === 'corner' ? 'corner' : 'cruise') : 'static';
+        applyRigPatch('condition', {
+          speedKph: value,
+          regime: nextRegime,
+          venue: value > 0 ? 'provingGround' : state.venue
+        });
+        updateVenueAndRegimeChips();
+      } else if (param === 'targetLatG') {
+        const activeCorner = Math.abs(value) > 0.05;
+        const nextSpeed = activeCorner && state.speedKph < 40 ? 180 : state.speedKph;
+        const nextRegime = activeCorner ? 'corner' : (nextSpeed > 0 ? 'cruise' : 'static');
+        applyRigPatch('condition', {
+          targetLatG: value,
+          speedKph: nextSpeed,
+          regime: nextRegime,
+          venue: activeCorner ? 'provingGround' : state.venue
+        });
+        syncParamOutput('speedKph');
         updateVenueAndRegimeChips();
       } else if (param === 'throttle' || param === 'brake') {
         applyRigPatch('input', { [param]: value });
@@ -1662,8 +1765,8 @@ function bindControls() {
       updateRoadChips();
       updateChassisPresetChips();
       persistLayerForParam(param);
-      if (param === 'speedKph') {
-        simulationReset({ settle: 0, toast: '' });
+      if (param === 'speedKph' || param === 'targetLatG') {
+        simulationReset({ settle: 0, toast: '', preserveRunning: true });
       } else {
         refreshAll({ rebuild });
       }
