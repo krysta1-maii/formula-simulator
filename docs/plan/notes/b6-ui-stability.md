@@ -1,5 +1,7 @@
 # B6 UI 浏览器测试 10 连跑稳定性验证（b6-ui-stability）
 
+> **历史归档｜适用基线：0.2.0 → 0.3.0 B0–B6 修复施工。** 本文仅保留当时的施工分册/勘察与复核记录，不作为当前契约；当前交付见 [`../acceptance.md`](../acceptance.md)，`0.5.0+` 演进主计划见 [`../f1-test-rig-plan.md`](../f1-test-rig-plan.md)。
+
 | 项目 | 内容 |
 | --- | --- |
 | 执行者 | ui-stability（历史轮次 A/B）；最终轮由 lead 持有并执行 |

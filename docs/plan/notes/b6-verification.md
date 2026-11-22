@@ -1,5 +1,7 @@
 # B6 浏览器回归验证记录
 
+> **历史归档｜适用基线：0.2.0 → 0.3.0 B0–B6 修复施工。** 本文仅保留当时的施工分册/勘察与复核记录，不作为当前契约；当前交付见 [`../acceptance.md`](../acceptance.md)，`0.5.0+` 演进主计划见 [`../f1-test-rig-plan.md`](../f1-test-rig-plan.md)。
+
 - 执行者：browser-verify（共享任务 task-1）
 - 工作目录：/home/andyk/projects/formula-simulator
 - 分支：feat/plan-execution；HEAD：cbed2d663f1e7536f1d026466f24fefe7f68f8e4（wip: B6 收尾中间状态与交接文档）
