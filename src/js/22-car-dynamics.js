@@ -1392,7 +1392,7 @@ function updateSuspension(model) {
     const corner = CAR.corners[i];
     corner.wheelRoot.updateMatrix();
     const wheelMatrix = corner.wheelRoot.matrix;
-    const travel = -model.cornerY[i];
+    const travel = -(model.cornerRelY ? model.cornerRelY[i] : model.cornerY[i]);
     const fallbackAngle = corner.rocker.baseAngle + travel * corner.rocker.gain;
     const solvedCorner = model.solved && model.solved[i] ? model.solved[i] : null;
     if (solvedCorner && solvedCorner.rocker && Number.isFinite(solvedCorner.rocker.angle)) {

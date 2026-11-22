@@ -3006,6 +3006,271 @@ Object.assign(FS.core, {
 
 
 /* =========================================================================
+   02-excitation.js — 7-post shaker road displacement & parametric impulse generator
+   ========================================================================= */
+
+const EXCITATION_PRESETS = Object.freeze({
+  kerbStrike: Object.freeze({
+    kind: 'kerbStrike',
+    label: '单侧吃路肩',
+    category: 'road',
+    amplitudeMm: 25,
+    speedKph: 120,
+    side: 'left',
+    pulseLengthM: 2.2,
+    duration: 1.8
+  }),
+  kerbSawtooth: Object.freeze({
+    kind: 'kerbSawtooth',
+    label: '连续锯齿路肩',
+    category: 'road',
+    amplitudeMm: 18,
+    freqHz: 8,
+    speedKph: 110,
+    side: 'left',
+    cycles: 6,
+    duration: 2.2
+  }),
+  heaveSweep: Object.freeze({
+    kind: 'heaveSweep',
+    label: '同相升沉扫频',
+    category: 'road',
+    amplitudeMm: 10,
+    fStartHz: 1.0,
+    fEndHz: 8.0,
+    sweepDuration: 3.2,
+    duration: 4.0
+  }),
+  rollWarp: Object.freeze({
+    kind: 'rollWarp',
+    label: '反相侧倾激励',
+    category: 'road',
+    amplitudeMm: 12,
+    fStartHz: 1.0,
+    fEndHz: 6.0,
+    sweepDuration: 2.7,
+    duration: 3.5
+  }),
+  impulseHeave: Object.freeze({
+    kind: 'impulseHeave',
+    label: '垂向脉冲',
+    category: 'impulse',
+    impulseKind: 'heave',
+    scale: 1.0,
+    duration: 0.12
+  }),
+  impulseRoll: Object.freeze({
+    kind: 'impulseRoll',
+    label: '侧倾脉冲',
+    category: 'impulse',
+    impulseKind: 'roll',
+    scale: 1.0,
+    duration: 0.12
+  }),
+  impulsePitch: Object.freeze({
+    kind: 'impulsePitch',
+    label: '俯仰脉冲',
+    category: 'impulse',
+    impulseKind: 'pitch',
+    scale: 1.0,
+    duration: 0.12
+  })
+});
+
+function excitationCreate(kind, startTime = 0, params = {}) {
+  const preset = EXCITATION_PRESETS[kind];
+  if (!preset) return null;
+  const merged = Object.assign({}, preset, params || {});
+  const duration = Math.max(0.05, Number.isFinite(Number(merged.duration)) ? Number(merged.duration) : preset.duration);
+  return {
+    kind: preset.kind,
+    label: merged.label || preset.label,
+    category: preset.category,
+    startTime: Number.isFinite(startTime) ? startTime : 0,
+    duration,
+    tailDuration: preset.category === 'road' ? 0.6 : 1.4,
+    params: {
+      amplitudeMm: clamp(Number(merged.amplitudeMm != null ? merged.amplitudeMm : (preset.amplitudeMm || 0)), 0, 45),
+      speedKph: clamp(Number(merged.speedKph != null ? merged.speedKph : (preset.speedKph || 120)), 20, 340),
+      side: merged.side === 'right' ? 'right' : 'left',
+      pulseLengthM: clamp(Number(merged.pulseLengthM != null ? merged.pulseLengthM : (preset.pulseLengthM || 2.2)), 0.6, 8.0),
+      freqHz: clamp(Number(merged.freqHz != null ? merged.freqHz : (preset.freqHz || 8)), 1, 20),
+      cycles: clamp(Math.round(Number(merged.cycles != null ? merged.cycles : (preset.cycles || 6))), 1, 16),
+      fStartHz: clamp(Number(merged.fStartHz != null ? merged.fStartHz : (preset.fStartHz || 1)), 0.5, 15),
+      fEndHz: clamp(Number(merged.fEndHz != null ? merged.fEndHz : (preset.fEndHz || 8)), 0.5, 15),
+      sweepDuration: clamp(Number(merged.sweepDuration != null ? merged.sweepDuration : (preset.sweepDuration || Math.max(0.5, duration - 0.8))), 0.2, duration),
+      scale: clamp(Number(merged.scale != null ? merged.scale : (preset.scale || 1)), 0.2, 2.5),
+      impulseKind: preset.impulseKind || null
+    }
+  };
+}
+
+/** Smooth C1 cosine taper window on [0, total] with ramp width ramp. */
+function excitationWindow(tau, total, ramp) {
+  if (tau <= 0 || tau >= total) return { w: 0, dw: 0 };
+  const r = Math.min(ramp, total * 0.45);
+  if (r <= 1e-9) return { w: 1, dw: 0 };
+  if (tau < r) {
+    const a = (Math.PI * tau) / r;
+    return { w: 0.5 * (1 - Math.cos(a)), dw: (0.5 * Math.PI / r) * Math.sin(a) };
+  }
+  if (tau > total - r) {
+    const u = total - tau;
+    const a = (Math.PI * u) / r;
+    return { w: 0.5 * (1 - Math.cos(a)), dw: -(0.5 * Math.PI / r) * Math.sin(a) };
+  }
+  return { w: 1, dw: 0 };
+}
+
+/** Single C1 raised-cosine kerb pulse on [t0, t0 + width]. */
+function evalKerbPulse(t, t0, width, ampM) {
+  const tau = t - t0;
+  if (tau <= 0 || tau >= width || width <= 1e-6) return { y: 0, dy: 0 };
+  const w = (2 * Math.PI) / width;
+  const phase = w * tau;
+  return {
+    y: 0.5 * ampM * (1 - Math.cos(phase)),
+    dy: 0.5 * ampM * w * Math.sin(phase)
+  };
+}
+
+/** Smooth windowed sawtooth kerb burst on [t0, t0 + burst]. */
+function evalSawtoothBurst(t, t0, burst, freqHz, ampM) {
+  const tau = t - t0;
+  if (tau <= 0 || tau >= burst || burst <= 1e-6) return { y: 0, dy: 0 };
+  const ramp = Math.min(0.5 / Math.max(freqHz, 0.5), burst * 0.25);
+  const env = excitationWindow(tau, burst, ramp);
+  const omega = 2 * Math.PI * freqHz;
+  const th = omega * tau;
+  // Smooth asymmetric tooth in [0, ~1.12], normalized by 1.12 so peak <= ampM.
+  const norm = 1 / 1.12;
+  const raw = 0.5 * (1 - Math.cos(th) + 0.24 * Math.sin(2 * th)) * norm;
+  const dRaw = 0.5 * (omega * Math.sin(th) + 0.48 * omega * Math.cos(2 * th)) * norm;
+  return {
+    y: Math.max(0, ampM * env.w * raw),
+    dy: ampM * (env.dw * raw + env.w * dRaw)
+  };
+}
+
+/** Smooth linear chirp sine wave on [0, sweepDuration] with cosine taper. */
+function evalChirp(tau, sweepDuration, f0, f1, ampM) {
+  if (tau <= 0 || tau >= sweepDuration || sweepDuration <= 1e-6) return { y: 0, dy: 0 };
+  const ramp = Math.min(0.2, sweepDuration * 0.15);
+  const env = excitationWindow(tau, sweepDuration, ramp);
+  const k = (f1 - f0) / sweepDuration;
+  const fInst = f0 + k * tau;
+  const phase = 2 * Math.PI * (f0 * tau + 0.5 * k * tau * tau);
+  const dPhase = 2 * Math.PI * fInst;
+  const s = Math.sin(phase);
+  const c = Math.cos(phase);
+  return {
+    y: ampM * env.w * s,
+    dy: ampM * (env.dw * s + env.w * dPhase * c)
+  };
+}
+
+const _excOut = {
+  active: false,
+  done: true,
+  progress: 1,
+  elapsed: 0,
+  roadY: [0, 0, 0, 0],
+  roadVelY: [0, 0, 0, 0],
+  bodyForceRoad: null,
+  bodyForceOffset: null,
+  bodyForceAtCg: false
+};
+
+/**
+ * Deterministic evaluation of an active excitation at simTime.
+ * Returns reusable scalar buffers (roadY, roadVelY) to avoid per-substep GC.
+ */
+function excitationEvaluate(excitation, simTime, context = {}) {
+  const roadY = _excOut.roadY;
+  const roadVelY = _excOut.roadVelY;
+  roadY[0] = 0; roadY[1] = 0; roadY[2] = 0; roadY[3] = 0;
+  roadVelY[0] = 0; roadVelY[1] = 0; roadVelY[2] = 0; roadVelY[3] = 0;
+  _excOut.bodyForceRoad = null;
+  _excOut.bodyForceOffset = null;
+  _excOut.bodyForceAtCg = false;
+
+  if (!excitation) {
+    _excOut.active = false;
+    _excOut.done = true;
+    _excOut.progress = 1;
+    _excOut.elapsed = 0;
+    return _excOut;
+  }
+
+  const elapsed = simTime - excitation.startTime;
+  const duration = excitation.duration;
+  if (elapsed < 0 || elapsed >= duration) {
+    _excOut.active = false;
+    _excOut.done = elapsed >= duration;
+    _excOut.progress = elapsed < 0 ? 0 : 1;
+    _excOut.elapsed = Math.max(0, elapsed);
+    return _excOut;
+  }
+
+  const p = excitation.params;
+  const L = Number.isFinite(context.wheelbase) ? context.wheelbase : 3.55;
+  const ampM = (p.amplitudeMm || 0) / 1000;
+  const kind = excitation.kind;
+
+  if (kind === 'kerbStrike') {
+    const v = Math.max(5, p.speedKph / 3.6);
+    const delayRear = L / v;
+    const width = p.pulseLengthM / v;
+    const lead = 0.05;
+    const front = evalKerbPulse(elapsed, lead, width, ampM);
+    const rear = evalKerbPulse(elapsed, lead + delayRear, width, ampM);
+    const idxF = p.side === 'right' ? 1 : 0;
+    const idxR = p.side === 'right' ? 3 : 2;
+    roadY[idxF] = front.y;
+    roadVelY[idxF] = front.dy;
+    roadY[idxR] = rear.y;
+    roadVelY[idxR] = rear.dy;
+  } else if (kind === 'kerbSawtooth') {
+    const v = Math.max(5, p.speedKph / 3.6);
+    const delayRear = L / v;
+    const burst = p.cycles / Math.max(p.freqHz, 1);
+    const lead = 0.05;
+    const front = evalSawtoothBurst(elapsed, lead, burst, p.freqHz, ampM);
+    const rear = evalSawtoothBurst(elapsed, lead + delayRear, burst, p.freqHz, ampM);
+    const idxF = p.side === 'right' ? 1 : 0;
+    const idxR = p.side === 'right' ? 3 : 2;
+    roadY[idxF] = front.y;
+    roadVelY[idxF] = front.dy;
+    roadY[idxR] = rear.y;
+    roadVelY[idxR] = rear.dy;
+  } else if (kind === 'heaveSweep') {
+    const w = evalChirp(elapsed, p.sweepDuration, p.fStartHz, p.fEndHz, ampM);
+    roadY[0] = w.y; roadY[1] = w.y; roadY[2] = w.y; roadY[3] = w.y;
+    roadVelY[0] = w.dy; roadVelY[1] = w.dy; roadVelY[2] = w.dy; roadVelY[3] = w.dy;
+  } else if (kind === 'rollWarp') {
+    const w = evalChirp(elapsed, p.sweepDuration, p.fStartHz, p.fEndHz, ampM);
+    // Left (+u) vs Right (-u) anti-phase excitation drives roll and ARB.
+    roadY[0] = w.y; roadY[1] = -w.y; roadY[2] = w.y; roadY[3] = -w.y;
+    roadVelY[0] = w.dy; roadVelY[1] = -w.dy; roadVelY[2] = w.dy; roadVelY[3] = -w.dy;
+  }
+
+  _excOut.active = true;
+  _excOut.done = false;
+  _excOut.progress = clamp(elapsed / duration, 0, 1);
+  _excOut.elapsed = elapsed;
+  return _excOut;
+}
+
+if (typeof FS !== 'undefined' && FS && FS.excitation) {
+  Object.assign(FS.excitation, {
+    EXCITATION_PRESETS,
+    excitationCreate,
+    excitationEvaluate
+  });
+}
+
+
+/* =========================================================================
    03-suspension.js — shared hardpoints and the kinematic suspension solver
    ========================================================================= */
 
@@ -4274,6 +4539,12 @@ const SIM_ARREST_SPEED = 2e-3;
 const SIM_ARREST_RATE = 2e-3;
 const SIM_ARREST_DWELL = 3;
 const SIM_HOLD_HYSTERESIS = 0.02;
+// P1-2: progressive non-negative bump-stop rubber parameters (C1 smooth).
+const SIM_BUMP_STIFFNESS = 420000;
+const SIM_BUMP_REF = 0.012;
+const SIM_BUMP_DAMPING = 4500;
+const SIM_SAMPLE_STRIDE = 5; // 500 Hz / 5 = 100 Hz oscilloscope sampling
+const _evalQuat = { x: 0, y: 0, z: 0, w: 1 };
 
 let SIM = null;
 
@@ -4571,7 +4842,10 @@ function simCreate(source = state, options = {}) {
     reference: computeStatic(snapshot),
     state: null,
     time: 0,
+    stepCount: 0,
     impulse: null,
+    excitation: null,
+    onSample: null,
     contact: simContactState(),
     running: true,
     accumulator: 0,
@@ -4617,7 +4891,9 @@ function simReset(sim, source = state, options = {}) {
   sim.lastAdvance = 0;
   sim.timeScale = 1;
   sim.time = 0;
+  sim.stepCount = 0;
   sim.impulse = null;
+  sim.excitation = null;
   sim.contact = simContactState();
   sim.accumulator = 0;
   sim.lastSubsteps = 0;
@@ -4687,7 +4963,13 @@ function simActiveImpulse(sim) {
   return sim.impulse && sim.time < sim.impulse.until ? sim.impulse : null;
 }
 
-function simApplyImpulse(sim, kind = 'heave') {
+function simActiveExcitation(sim) {
+  if (!sim || !sim.excitation) return null;
+  const elapsed = sim.time - sim.excitation.startTime;
+  return elapsed >= 0 && elapsed < sim.excitation.duration ? sim.excitation : null;
+}
+
+function simApplyImpulse(sim, kind = 'heave', scale = 1) {
   // B2-2: offset is a body-frame point relative to the reference point;
   // forceRoad is the road-frame impulse force, applied unchanged.
   const specs = {
@@ -4697,11 +4979,12 @@ function simApplyImpulse(sim, kind = 'heave') {
   };
   const spec = specs[kind];
   if (!spec) return false;
+  const factor = Number.isFinite(Number(scale)) ? clamp(Number(scale), 0.2, 2.5) : 1;
   const cgBody = sim.reference && sim.reference.cgBody ? sim.reference.cgBody : { x: 0, y: 0, z: 0 };
   sim.impulse = {
     kind,
     label: spec.label,
-    forceRoad: spec.forceRoad.slice(),
+    forceRoad: [spec.forceRoad[0] * factor, spec.forceRoad[1] * factor, spec.forceRoad[2] * factor],
     atCg: spec.atCg === true,
     // Heave acts at the CG; offset remains relative to the body reference.
     offset: spec.atCg ? [cgBody.x, cgBody.y, cgBody.z] : spec.offset.slice(),
@@ -4709,6 +4992,27 @@ function simApplyImpulse(sim, kind = 'heave') {
   };
   sim.running = true;
   return true;
+}
+
+function simStartExcitation(sim, kind, params = {}) {
+  if (!sim || typeof excitationCreate !== 'function') return null;
+  const exc = excitationCreate(kind, sim.time, params);
+  if (!exc) return null;
+  if (exc.category === 'impulse' && exc.params.impulseKind) {
+    sim.excitation = exc;
+    simApplyImpulse(sim, exc.params.impulseKind, exc.params.scale);
+  } else {
+    sim.impulse = null;
+    sim.excitation = exc;
+    sim.running = true;
+  }
+  return exc;
+}
+
+function simStopExcitation(sim) {
+  if (!sim) return;
+  sim.excitation = null;
+  sim.impulse = null;
 }
 
 function simRoadInverseInertia(q, inertia) {
@@ -4909,9 +5213,27 @@ function simEvaluate(sim, dt = SIM_DT) {
   const geometry = reference.suspension ? reference.suspension.corners : null;
   const design = reference.suspension ? reference.suspension.design : null;
   const bodyPos = refPos;
-  const bodyQuat = new THREE.Quaternion(bodyState.qx, bodyState.qy, bodyState.qz, bodyState.qw);
+  _evalQuat.x = bodyState.qx;
+  _evalQuat.y = bodyState.qy;
+  _evalQuat.z = bodyState.qz;
+  _evalQuat.w = bodyState.qw;
+  const bodyQuat = _evalQuat;
   const rackShift = sim.rackShift || 0;
   let degraded = false;
+
+  // Evaluate 7-post road elevation u_road(t) and vertical road velocity du_road/dt.
+  const activeExc = simActiveExcitation(sim);
+  let roadY = [0, 0, 0, 0];
+  let roadVelY = [0, 0, 0, 0];
+  if (activeExc && activeExc.category === 'road' && typeof excitationEvaluate === 'function') {
+    const excRes = excitationEvaluate(activeExc, sim.time, {
+      wheelbase: reference.dims.L,
+      cgBody: reference.cgBody,
+      mass
+    });
+    roadY = [excRes.roadY[0], excRes.roadY[1], excRes.roadY[2], excRes.roadY[3]];
+    roadVelY = [excRes.roadVelY[0], excRes.roadVelY[1], excRes.roadVelY[2], excRes.roadVelY[3]];
+  }
 
   for (let i = 0; i < reference.wheels.length; i += 1) {
     const wheel = reference.wheels[i];
@@ -4919,9 +5241,15 @@ function simEvaluate(sim, dt = SIM_DT) {
     const armRoad = simQuatRotate(q, arm);
     const cornerY = cg[1] + armRoad[1];
     const cornerVelocityY = velocity[1] + (omegaRoad[2] * armRoad[0] - omegaRoad[0] * armRoad[2]);
+    const rY = roadY[i];
+    const rVelY = roadVelY[i];
+    const cornerRelY = cornerY - rY;
+    const cornerRelVelY = cornerVelocityY - rVelY;
     let solved = null;
     let springForce = 0;
     let dampingForce = 0;
+    let bumpStopForce = 0;
+    let remainingGapMm = 50;
     let coilLength = NaN;
     let lengthDot = 0;
     let ratio = 1;
@@ -4929,11 +5257,11 @@ function simEvaluate(sim, dt = SIM_DT) {
     let fallbackReason = null;
     if (geometry && design) {
       const row = design[i];
-      solved = suspSolveCorner(geometry[i], bodyPos, bodyQuat, rackShift, sim.cornerSeed[i], true);
+      solved = suspSolveCorner(geometry[i], bodyPos, bodyQuat, rackShift, sim.cornerSeed[i], true, rY);
       sim.cornerSeed[i] = solved.seed;
       const ratioCheck = simRatioState(sim, i, row, solved.motionRatio);
       if (!ratioCheck.ok || !solved.ok) degraded = true;
-      const deltaDot = -cornerVelocityY;
+      const deltaDot = -cornerRelVelY;
       if (solved.ok && ratioCheck.ok) {
         const dLdDelta = -ratioCheck.ratio;
         lengthDot = dLdDelta * deltaDot;
@@ -4948,8 +5276,8 @@ function simEvaluate(sim, dt = SIM_DT) {
         // consume this projected length; no unrelated linear length is mixed in.
         const dLdDelta = row.dLdDelta;
         // Invalid frame/rocker/ratio closure never enters the force path.
-        const fallbackTravel = clamp(cornerY, -0.08, 0.08);
-        const fallbackSpeed = clamp(cornerVelocityY, -2, 2);
+        const fallbackTravel = clamp(cornerRelY - (row.designCornerY || 0), -0.08, 0.08);
+        const fallbackSpeed = clamp(cornerRelVelY, -2, 2);
         lengthDot = -dLdDelta * fallbackSpeed;
         fallbackReason = !solved.frame.converged ? 'frame' : !solved.rocker.feasible ? 'rocker' : 'ratio';
         solved.ok = false;
@@ -4969,10 +5297,24 @@ function simEvaluate(sim, dt = SIM_DT) {
         springForce = clamp(row.coilRate * (coilLength - row.refLength) * dLdDelta, -20000, 20000);
         dampingForce = clamp(row.coilDamping * lengthDot * dLdDelta, -20000, 20000);
       }
+      // Progressive C1 non-negative bump-stop rubber + contact damping.
+      const designY = row.designCornerY || 0;
+      const gap = Number.isFinite(row.bumpStopGap) ? row.bumpStopGap : 0.05;
+      const compTravel = Math.max(0, designY - cornerRelY);
+      const remGap = gap - compTravel;
+      remainingGapMm = remGap * 1000;
+      if (remGap < 0) {
+        const pen = -remGap;
+        const penRatio = pen / (pen + SIM_BUMP_REF);
+        const compVel = -cornerRelVelY;
+        const elastic = SIM_BUMP_STIFFNESS * pen * penRatio;
+        const viscous = SIM_BUMP_DAMPING * penRatio * compVel;
+        bumpStopForce = Math.max(0, elastic + viscous);
+      }
       ratio = ratioCheck.ratio;
     } else {
-      springForce = reference.baseLoads[i] - reference.springRates[i] * cornerY;
-      dampingForce = -reference.damperRateWheel[i] * cornerVelocityY;
+      springForce = reference.baseLoads[i] - reference.springRates[i] * cornerRelY;
+      dampingForce = -reference.damperRateWheel[i] * cornerRelVelY;
     }
     // B2-3: one road-frame contact point per corner. The solved mechanism
     // provides it; the fallback (no suspension model) projects the design
@@ -4987,8 +5329,8 @@ function simEvaluate(sim, dt = SIM_DT) {
       const rest = simQuatRotate(q, [wheel.x, 0, wheel.z]);
       const px = refPos.x + rest[0];
       const pz = refPos.z + rest[2];
-      contactRoad = [px, 0, pz];
-      wheelPosRoad = [px, reference.dims.R, pz];
+      contactRoad = [px, rY, pz];
+      wheelPosRoad = [px, rY + reference.dims.R, pz];
     }
     const contactArm = [contactRoad[0] - cg[0], contactRoad[1] - cg[1], contactRoad[2] - cg[2]];
     const contactVelocity = [
@@ -5008,11 +5350,17 @@ function simEvaluate(sim, dt = SIM_DT) {
       index: i,
       wheel,
       cornerY,
+      cornerRelY,
       cornerVelocityY,
+      cornerRelVelY,
+      roadY: rY,
+      roadVelY: rVelY,
       springForce,
       dampingForce,
+      bumpStopForce,
+      remainingGapMm,
       arbForce: 0,
-      rawForce: springForce + dampingForce,
+      rawForce: springForce + dampingForce + bumpStopForce,
       force: 0,
       contact: contactRoad,
       contactVelocity,
@@ -5027,14 +5375,15 @@ function simEvaluate(sim, dt = SIM_DT) {
     });
   }
 
-  // Anti-roll bars act on the travel difference across each axle. The force is
-  // equal and opposite and produces no net heave force.
+  // Anti-roll bars act on the relative wheel travel difference across each axle.
+  // In-phase road heave produces zero differential travel (no ARB force),
+  // whereas opposite-phase roll/warp directly twists the bar.
   for (const pair of [[0, 1], [2, 3]]) {
     const left = corners[pair[0]];
     const right = corners[pair[1]];
     const axle = left.wheel.axle;
     const rate = reference.arbRate[axle] || 0;
-    const travelDelta = left.cornerY - right.cornerY;
+    const travelDelta = left.cornerRelY - right.cornerRelY;
     left.arbForce = -rate * travelDelta;
     right.arbForce = rate * travelDelta;
     left.rawForce += left.arbForce;
@@ -5447,7 +5796,11 @@ function simIntegrate(sim, dt) {
   sim.flags.holding = contactNext.mode === 'HOLD';
   sim.flags.sliding = contactNext.mode === 'SLIP';
   sim.time += dt;
+  sim.stepCount = (sim.stepCount || 0) + 1;
   if (sim.impulse && sim.time >= sim.impulse.until) sim.impulse = null;
+  if (sim.excitation && sim.time >= sim.excitation.startTime + sim.excitation.duration) {
+    sim.excitation = null;
+  }
   return evaluation;
 }
 
@@ -5455,6 +5808,34 @@ function simStep(sim, dt = SIM_DT) {
   if (!sim || !sim.state) return null;
   const evaluation = simIntegrate(sim, dt);
   if (evaluation && evaluation.contactNext) sim.contact = evaluation.contactNext;
+  if (typeof sim.onSample === 'function' && evaluation && (sim.stepCount % SIM_SAMPLE_STRIDE === 0)) {
+    const corners = evaluation.corners;
+    const rhFBase = typeof DESIGN_RIDE_HEIGHT_F === 'number' ? DESIGN_RIDE_HEIGHT_F : 30;
+    const rhRBase = typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45;
+    const rhF = rhFBase + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000;
+    const rhR = rhRBase + 0.5 * (corners[2].cornerRelY + corners[3].cornerRelY) * 1000;
+    sim.onSample({
+      t: sim.time,
+      heaveMm: evaluation.refPos.y * 1000,
+      pitchDeg: evaluation.euler.pitch * RAD,
+      rollDeg: evaluation.euler.roll * RAD,
+      rhF,
+      rhR,
+      loads: [corners[0].force, corners[1].force, corners[2].force, corners[3].force],
+      roadMm: [corners[0].roadY * 1000, corners[1].roadY * 1000, corners[2].roadY * 1000, corners[3].roadY * 1000],
+      travelMm: [-corners[0].cornerRelY * 1000, -corners[1].cornerRelY * 1000, -corners[2].cornerRelY * 1000, -corners[3].cornerRelY * 1000],
+      remGapMm: [corners[0].remainingGapMm, corners[1].remainingGapMm, corners[2].remainingGapMm, corners[3].remainingGapMm],
+      springF: [corners[0].springForce, corners[1].springForce, corners[2].springForce, corners[3].springForce],
+      damperF: [corners[0].dampingForce, corners[1].dampingForce, corners[2].dampingForce, corners[3].dampingForce],
+      arbF: [corners[0].arbForce, corners[1].arbForce, corners[2].arbForce, corners[3].arbForce],
+      bumpF: [corners[0].bumpStopForce, corners[1].bumpStopForce, corners[2].bumpStopForce, corners[3].bumpStopForce],
+      lifted: corners[0].force <= 1 || corners[1].force <= 1 || corners[2].force <= 1 || corners[3].force <= 1,
+      bottomed: rhF <= 0 || rhR <= 0 ||
+        corners[0].remainingGapMm <= 0 || corners[1].remainingGapMm <= 0 ||
+        corners[2].remainingGapMm <= 0 || corners[3].remainingGapMm <= 0,
+      excitationActive: Boolean(sim.excitation || sim.impulse)
+    });
+  }
   return evaluation;
 }
 
@@ -5549,7 +5930,7 @@ function simBuildModel(sim, source = state) {
     if (rawLoad < -1e-6) liftedCount += 1;
     const contactPoint = {
       x: corner.contact[0],
-      y: 0,
+      y: corner.contact[1],
       z: corner.contact[2]
     };
     contactPoints[i] = contactPoint;
@@ -5709,8 +6090,30 @@ function simBuildModel(sim, source = state) {
     },
     bodyVelocity: { x: state.vx, y: state.vy, z: state.vz },
     cornerY: corners.map((corner) => corner.cornerY),
+    cornerRelY: corners.map((corner) => corner.cornerRelY),
     cornerVelocityY: corners.map((corner) => corner.cornerVelocityY),
-    travelMm: corners.map((corner) => -corner.cornerY * 1000),
+    roadY: corners.map((corner) => corner.roadY),
+    roadVelY: corners.map((corner) => corner.roadVelY),
+    travelMm: corners.map((corner) => -corner.cornerRelY * 1000),
+    remainingGapMm: corners.map((corner) => corner.remainingGapMm),
+    bumpStopForce: corners.map((corner) => corner.bumpStopForce),
+    bumpStopActive: corners.some((corner) => corner.bumpStopForce > 1e-6),
+    rideHeightDynamicMm: {
+      front: (typeof DESIGN_RIDE_HEIGHT_F === 'number' ? DESIGN_RIDE_HEIGHT_F : 30) + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000,
+      rear: (typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45) + 0.5 * (corners[2].cornerRelY + corners[3].cornerRelY) * 1000
+    },
+    bottomed: corners.some((corner) => corner.remainingGapMm <= 0) ||
+      ((typeof DESIGN_RIDE_HEIGHT_F === 'number' ? DESIGN_RIDE_HEIGHT_F : 30) + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000 <= 0) ||
+      ((typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45) + 0.5 * (corners[2].cornerRelY + corners[3].cornerRelY) * 1000 <= 0),
+    excitation: sim.excitation ? {
+      kind: sim.excitation.kind,
+      label: sim.excitation.label,
+      category: sim.excitation.category,
+      active: sim.time >= sim.excitation.startTime && sim.time < sim.excitation.startTime + sim.excitation.duration,
+      elapsed: Math.max(0, sim.time - sim.excitation.startTime),
+      duration: sim.excitation.duration,
+      progress: clamp((sim.time - sim.excitation.startTime) / Math.max(sim.excitation.duration, 1e-6), 0, 1)
+    } : null,
     solved,
     rackShift: sim.rackShift || 0,
     motionRatioInstant: corners.map((corner) => corner.motionRatio),
@@ -5936,6 +6339,27 @@ function runDynamicSelfTestsChunked(source = state, options = {}) {
   };
   pump();
   return tests;
+}
+
+if (typeof FS !== 'undefined' && FS && FS.dynamics) {
+  Object.assign(FS.dynamics, {
+    SIM_DT,
+    simCreate,
+    simReset,
+    simRetargetReference,
+    simApplyImpulse,
+    simStartExcitation,
+    simStopExcitation,
+    simActiveExcitation,
+    simEvaluate,
+    simIntegrate,
+    simStep,
+    simRunFor,
+    simAdvance,
+    simBuildModel,
+    runDynamicSelfTests,
+    runDynamicSelfTestsChunked
+  });
 }
 
 
@@ -6909,8 +7333,25 @@ function buildOverlay() {
   S.roadGroup.add(overlay);
   S.loadOverlay = overlay;
   S.loadArrows = [];
+  S.shakerPads = [];
 
   for (let i = 0; i < 4; i += 1) {
+    const padGroup = new THREE.Group();
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.016, 0.50), MAT.rigTop);
+    plate.position.y = -0.008;
+    plate.receiveShadow = true;
+    padGroup.add(plate);
+    const edge = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.006, 0.52), MAT.padEdge);
+    edge.position.y = -0.015;
+    padGroup.add(edge);
+    const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.16, 18), MAT.steel);
+    piston.position.y = -0.095;
+    padGroup.add(piston);
+    padGroup.position.set(0, 0.004, 0);
+    padGroup.visible = false;
+    S.roadGroup.add(padGroup);
+    S.shakerPads.push(padGroup);
+
     const arrow = makeArrow(MAT.loadArrow, { head: 0.115, radius: 0.016 });
     overlay.add(arrow.group);
 
@@ -6996,8 +7437,14 @@ function updateOverlays(model) {
 
   for (let i = 0; i < 4; i += 1) {
     const wheel = model.wheels[i];
-    const contact = (model.contactPoints && model.contactPoints[i]) || { x: wheel.x, z: wheel.z };
+    const contact = (model.contactPoints && model.contactPoints[i]) || { x: wheel.x, y: 0, z: wheel.z };
+    const roadY = (model.roadY && Number.isFinite(model.roadY[i])) ? model.roadY[i] : (contact.y || 0);
     const load = model.loads[i];
+    if (S.shakerPads && S.shakerPads[i]) {
+      const activePad = Boolean(model.excitation && model.excitation.category === 'road') || Math.abs(roadY) > 1e-5;
+      S.shakerPads[i].visible = activePad;
+      S.shakerPads[i].position.set(contact.x, 0.005 + roadY, contact.z);
+    }
     const axleWidth = wheel.axle === 'front' ? model.dims.wF : model.dims.wR;
     const outward = wheel.zSign * (axleWidth / 2 + 0.26);
     const fore = wheel.axle === 'front' ? 0.24 : -0.24;
@@ -7006,7 +7453,7 @@ function updateOverlays(model) {
     const arrowHeight = loadArrowHeight(load, Math.max(avgCorner, 1));
     const arrow = S.loadArrows[i];
     const shaftLength = Math.max(0.02, arrowHeight - arrow.arrow.head);
-    arrow.arrow.group.position.set(baseX, 0.035, baseZ);
+    arrow.arrow.group.position.set(baseX, 0.035 + roadY, baseZ);
     arrow.arrow.group.rotation.set(0, 0, 0);
     arrow.arrow.shaft.scale.y = shaftLength;
     arrow.arrow.shaft.position.y = 0;
@@ -7017,13 +7464,13 @@ function updateOverlays(model) {
     arrow.arrow.tip.material = MAT.loadArrow;
 
     arrow.contactRing.visible = visible;
-    arrow.contactRing.position.set(contact.x, 0.018, contact.z);
+    arrow.contactRing.position.set(contact.x, 0.018 + roadY, contact.z);
     arrow.contactRing.material.opacity = 0.12 + 0.24 * hueScale;
 
     // Thin leader on the pad from the contact patch to the annotation.
     const positions = arrow.leader.geometry.attributes.position;
-    positions.setXYZ(0, contact.x, 0.017, contact.z);
-    positions.setXYZ(1, baseX, 0.017, baseZ);
+    positions.setXYZ(0, contact.x, 0.017 + roadY, contact.z);
+    positions.setXYZ(1, baseX, 0.017 + roadY, baseZ);
     positions.needsUpdate = true;
     arrow.leader.visible = visible;
     arrow.leader.material.opacity = 0.18 + 0.18 * hueScale;
@@ -7828,6 +8275,7 @@ function teardownScene() {
   S.loadOverlay = null;
   S.cgOverlay = null;
   S.loadArrows = [];
+  S.shakerPads = [];
   S.labelAnchors = [];
   S.labels = {};
   S.keyLight = null;
@@ -10528,7 +10976,7 @@ function updateSuspension(model) {
     const corner = CAR.corners[i];
     corner.wheelRoot.updateMatrix();
     const wheelMatrix = corner.wheelRoot.matrix;
-    const travel = -model.cornerY[i];
+    const travel = -(model.cornerRelY ? model.cornerRelY[i] : model.cornerY[i]);
     const fallbackAngle = corner.rocker.baseAngle + travel * corner.rocker.gain;
     const solvedCorner = model.solved && model.solved[i] ? model.solved[i] : null;
     if (solvedCorner && solvedCorner.rocker && Number.isFinite(solvedCorner.rocker.angle)) {
@@ -12919,6 +13367,14 @@ function bindGlobalAPI() {
         bodyVelocity: model.bodyVelocity ? { x: model.bodyVelocity.x, y: model.bodyVelocity.y, z: model.bodyVelocity.z } : null,
         bodyRatesDeg: model.bodyRatesDeg || null,
         travelMm: model.travelMm.slice(),
+        roadY: model.roadY ? model.roadY.slice() : [0, 0, 0, 0],
+        roadVelY: model.roadVelY ? model.roadVelY.slice() : [0, 0, 0, 0],
+        bumpStopForce: model.bumpStopForce ? model.bumpStopForce.slice() : [0, 0, 0, 0],
+        remainingGapMm: model.remainingGapMm ? model.remainingGapMm.slice() : [50, 50, 55, 55],
+        bumpStopActive: Boolean(model.bumpStopActive),
+        bottomed: Boolean(model.bottomed),
+        rideHeightDynamicMm: model.rideHeightDynamicMm ? Object.assign({}, model.rideHeightDynamicMm) : null,
+        excitation: model.excitation ? Object.assign({}, model.excitation) : null,
         springCompressionMm: model.springCompressionMm ? model.springCompressionMm.slice() : null,
         damperCompressionRate: model.damperCompressionRate ? model.damperCompressionRate.slice() : null,
         springForce: model.springForce ? model.springForce.slice() : null,
@@ -13062,9 +13518,26 @@ function bindGlobalAPI() {
       if (UI.syncSimControls) UI.syncSimControls();
       return window.FSApp.getSnapshot();
     },
-    impulse: (kind = 'heave') => {
+    impulse: (kind = 'heave', scale = 1) => {
       if (!SIM) SIM = simCreate(state);
-      simApplyImpulse(SIM, kind);
+      simApplyImpulse(SIM, kind, scale);
+      if (typeof oscBeginRun === 'function') oscBeginRun('impulse' + kind.charAt(0).toUpperCase() + kind.slice(1), SIM.time, { duration: SIM_IMPULSE_SECONDS, tailDuration: 1.8 });
+      if (UI.syncSimControls) UI.syncSimControls();
+      return window.FSApp.getSnapshot();
+    },
+    runExcitation: (kind, params = {}) => {
+      if (!SIM) SIM = simCreate(state);
+      const exc = simStartExcitation(SIM, kind, params);
+      if (exc) {
+        RIG_CONFIG.input.excitation = { kind: exc.kind, label: exc.label, startTime: exc.startTime, duration: exc.duration };
+        if (typeof oscBeginRun === 'function') oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
+      }
+      if (UI.syncSimControls) UI.syncSimControls();
+      return window.FSApp.getSnapshot();
+    },
+    stopExcitation: () => {
+      if (SIM) simStopExcitation(SIM);
+      RIG_CONFIG.input.excitation = null;
       if (UI.syncSimControls) UI.syncSimControls();
       return window.FSApp.getSnapshot();
     },

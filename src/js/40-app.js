@@ -516,6 +516,14 @@ function bindGlobalAPI() {
         bodyVelocity: model.bodyVelocity ? { x: model.bodyVelocity.x, y: model.bodyVelocity.y, z: model.bodyVelocity.z } : null,
         bodyRatesDeg: model.bodyRatesDeg || null,
         travelMm: model.travelMm.slice(),
+        roadY: model.roadY ? model.roadY.slice() : [0, 0, 0, 0],
+        roadVelY: model.roadVelY ? model.roadVelY.slice() : [0, 0, 0, 0],
+        bumpStopForce: model.bumpStopForce ? model.bumpStopForce.slice() : [0, 0, 0, 0],
+        remainingGapMm: model.remainingGapMm ? model.remainingGapMm.slice() : [50, 50, 55, 55],
+        bumpStopActive: Boolean(model.bumpStopActive),
+        bottomed: Boolean(model.bottomed),
+        rideHeightDynamicMm: model.rideHeightDynamicMm ? Object.assign({}, model.rideHeightDynamicMm) : null,
+        excitation: model.excitation ? Object.assign({}, model.excitation) : null,
         springCompressionMm: model.springCompressionMm ? model.springCompressionMm.slice() : null,
         damperCompressionRate: model.damperCompressionRate ? model.damperCompressionRate.slice() : null,
         springForce: model.springForce ? model.springForce.slice() : null,
@@ -659,9 +667,26 @@ function bindGlobalAPI() {
       if (UI.syncSimControls) UI.syncSimControls();
       return window.FSApp.getSnapshot();
     },
-    impulse: (kind = 'heave') => {
+    impulse: (kind = 'heave', scale = 1) => {
       if (!SIM) SIM = simCreate(state);
-      simApplyImpulse(SIM, kind);
+      simApplyImpulse(SIM, kind, scale);
+      if (typeof oscBeginRun === 'function') oscBeginRun('impulse' + kind.charAt(0).toUpperCase() + kind.slice(1), SIM.time, { duration: SIM_IMPULSE_SECONDS, tailDuration: 1.8 });
+      if (UI.syncSimControls) UI.syncSimControls();
+      return window.FSApp.getSnapshot();
+    },
+    runExcitation: (kind, params = {}) => {
+      if (!SIM) SIM = simCreate(state);
+      const exc = simStartExcitation(SIM, kind, params);
+      if (exc) {
+        RIG_CONFIG.input.excitation = { kind: exc.kind, label: exc.label, startTime: exc.startTime, duration: exc.duration };
+        if (typeof oscBeginRun === 'function') oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
+      }
+      if (UI.syncSimControls) UI.syncSimControls();
+      return window.FSApp.getSnapshot();
+    },
+    stopExcitation: () => {
+      if (SIM) simStopExcitation(SIM);
+      RIG_CONFIG.input.excitation = null;
       if (UI.syncSimControls) UI.syncSimControls();
       return window.FSApp.getSnapshot();
     },

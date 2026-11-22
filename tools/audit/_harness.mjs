@@ -9,18 +9,22 @@ export const BASELINE_PATH = join(ROOT, 'tools/audit/baseline/0.2.0.json');
 
 const PHYSICS_FILES = [
   'src/js/00-core.js',
+  'src/js/02-excitation.js',
   'src/js/03-suspension.js',
   'src/js/05-body-dynamics.js'
 ];
 
 const BASE_EXPORTS = [
   'THREE',
+  'FS', 'CHASSIS_PRESETS', 'RIG_DEFAULTS', 'RIG_CONFIG', 'DESIGN_RIDE_HEIGHT_F', 'DESIGN_RIDE_HEIGHT_R',
+  'EXCITATION_PRESETS', 'excitationCreate', 'excitationEvaluate',
   'computeStatic', 'computeBodyInertia', 'runSelfTests', 'DEFAULTS', 'NUM_LIMITS', 'GRAVITY',
-  'suspSolveCorner', 'suspensionBuild', 'suspRackForSteer', 'suspWheelSteer',
+  'suspSolveCorner', 'suspensionBuild', 'suspRackForSteer', 'suspWheelSteer', 'suspKinematicsSweep',
   'suspDesign', 'suspRockerPoint', 'suspRockerAngle', 'suspCoilLength',
   'suspEval', 'suspSolveRaw',
   'simCreate', 'simReset', 'simStep', 'simRunFor', 'simAdvance', 'simBuildModel',
-  'simApplyImpulse', 'simEvaluate', 'simIntegrate', 'simActiveImpulse', 'runDynamicSelfTests',
+  'simApplyImpulse', 'simStartExcitation', 'simStopExcitation', 'simActiveExcitation',
+  'simEvaluate', 'simIntegrate', 'simActiveImpulse', 'runDynamicSelfTests',
   'simQuatFromEuler', 'simEulerFromQuat', 'simQuatRotate', 'simQuatRotateInverse',
   'simQuatNormalize', 'simCross',
   'SIM_DT', 'SIM_MAX_SUBSTEPS', 'SIM_MAX_FRAME_DT', 'SIM_REST_SPEED', 'SIM_IMPULSE_SECONDS'

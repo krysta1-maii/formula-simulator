@@ -968,8 +968,25 @@ function buildOverlay() {
   S.roadGroup.add(overlay);
   S.loadOverlay = overlay;
   S.loadArrows = [];
+  S.shakerPads = [];
 
   for (let i = 0; i < 4; i += 1) {
+    const padGroup = new THREE.Group();
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.016, 0.50), MAT.rigTop);
+    plate.position.y = -0.008;
+    plate.receiveShadow = true;
+    padGroup.add(plate);
+    const edge = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.006, 0.52), MAT.padEdge);
+    edge.position.y = -0.015;
+    padGroup.add(edge);
+    const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.16, 18), MAT.steel);
+    piston.position.y = -0.095;
+    padGroup.add(piston);
+    padGroup.position.set(0, 0.004, 0);
+    padGroup.visible = false;
+    S.roadGroup.add(padGroup);
+    S.shakerPads.push(padGroup);
+
     const arrow = makeArrow(MAT.loadArrow, { head: 0.115, radius: 0.016 });
     overlay.add(arrow.group);
 
@@ -1055,8 +1072,14 @@ function updateOverlays(model) {
 
   for (let i = 0; i < 4; i += 1) {
     const wheel = model.wheels[i];
-    const contact = (model.contactPoints && model.contactPoints[i]) || { x: wheel.x, z: wheel.z };
+    const contact = (model.contactPoints && model.contactPoints[i]) || { x: wheel.x, y: 0, z: wheel.z };
+    const roadY = (model.roadY && Number.isFinite(model.roadY[i])) ? model.roadY[i] : (contact.y || 0);
     const load = model.loads[i];
+    if (S.shakerPads && S.shakerPads[i]) {
+      const activePad = Boolean(model.excitation && model.excitation.category === 'road') || Math.abs(roadY) > 1e-5;
+      S.shakerPads[i].visible = activePad;
+      S.shakerPads[i].position.set(contact.x, 0.005 + roadY, contact.z);
+    }
     const axleWidth = wheel.axle === 'front' ? model.dims.wF : model.dims.wR;
     const outward = wheel.zSign * (axleWidth / 2 + 0.26);
     const fore = wheel.axle === 'front' ? 0.24 : -0.24;
@@ -1065,7 +1088,7 @@ function updateOverlays(model) {
     const arrowHeight = loadArrowHeight(load, Math.max(avgCorner, 1));
     const arrow = S.loadArrows[i];
     const shaftLength = Math.max(0.02, arrowHeight - arrow.arrow.head);
-    arrow.arrow.group.position.set(baseX, 0.035, baseZ);
+    arrow.arrow.group.position.set(baseX, 0.035 + roadY, baseZ);
     arrow.arrow.group.rotation.set(0, 0, 0);
     arrow.arrow.shaft.scale.y = shaftLength;
     arrow.arrow.shaft.position.y = 0;
@@ -1076,13 +1099,13 @@ function updateOverlays(model) {
     arrow.arrow.tip.material = MAT.loadArrow;
 
     arrow.contactRing.visible = visible;
-    arrow.contactRing.position.set(contact.x, 0.018, contact.z);
+    arrow.contactRing.position.set(contact.x, 0.018 + roadY, contact.z);
     arrow.contactRing.material.opacity = 0.12 + 0.24 * hueScale;
 
     // Thin leader on the pad from the contact patch to the annotation.
     const positions = arrow.leader.geometry.attributes.position;
-    positions.setXYZ(0, contact.x, 0.017, contact.z);
-    positions.setXYZ(1, baseX, 0.017, baseZ);
+    positions.setXYZ(0, contact.x, 0.017 + roadY, contact.z);
+    positions.setXYZ(1, baseX, 0.017 + roadY, baseZ);
     positions.needsUpdate = true;
     arrow.leader.visible = visible;
     arrow.leader.material.opacity = 0.18 + 0.18 * hueScale;
@@ -1887,6 +1910,7 @@ function teardownScene() {
   S.loadOverlay = null;
   S.cgOverlay = null;
   S.loadArrows = [];
+  S.shakerPads = [];
   S.labelAnchors = [];
   S.labels = {};
   S.keyLight = null;

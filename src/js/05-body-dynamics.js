@@ -35,6 +35,12 @@ const SIM_ARREST_SPEED = 2e-3;
 const SIM_ARREST_RATE = 2e-3;
 const SIM_ARREST_DWELL = 3;
 const SIM_HOLD_HYSTERESIS = 0.02;
+// P1-2: progressive non-negative bump-stop rubber parameters (C1 smooth).
+const SIM_BUMP_STIFFNESS = 420000;
+const SIM_BUMP_REF = 0.012;
+const SIM_BUMP_DAMPING = 4500;
+const SIM_SAMPLE_STRIDE = 5; // 500 Hz / 5 = 100 Hz oscilloscope sampling
+const _evalQuat = { x: 0, y: 0, z: 0, w: 1 };
 
 let SIM = null;
 
@@ -332,7 +338,10 @@ function simCreate(source = state, options = {}) {
     reference: computeStatic(snapshot),
     state: null,
     time: 0,
+    stepCount: 0,
     impulse: null,
+    excitation: null,
+    onSample: null,
     contact: simContactState(),
     running: true,
     accumulator: 0,
@@ -378,7 +387,9 @@ function simReset(sim, source = state, options = {}) {
   sim.lastAdvance = 0;
   sim.timeScale = 1;
   sim.time = 0;
+  sim.stepCount = 0;
   sim.impulse = null;
+  sim.excitation = null;
   sim.contact = simContactState();
   sim.accumulator = 0;
   sim.lastSubsteps = 0;
@@ -448,7 +459,13 @@ function simActiveImpulse(sim) {
   return sim.impulse && sim.time < sim.impulse.until ? sim.impulse : null;
 }
 
-function simApplyImpulse(sim, kind = 'heave') {
+function simActiveExcitation(sim) {
+  if (!sim || !sim.excitation) return null;
+  const elapsed = sim.time - sim.excitation.startTime;
+  return elapsed >= 0 && elapsed < sim.excitation.duration ? sim.excitation : null;
+}
+
+function simApplyImpulse(sim, kind = 'heave', scale = 1) {
   // B2-2: offset is a body-frame point relative to the reference point;
   // forceRoad is the road-frame impulse force, applied unchanged.
   const specs = {
@@ -458,11 +475,12 @@ function simApplyImpulse(sim, kind = 'heave') {
   };
   const spec = specs[kind];
   if (!spec) return false;
+  const factor = Number.isFinite(Number(scale)) ? clamp(Number(scale), 0.2, 2.5) : 1;
   const cgBody = sim.reference && sim.reference.cgBody ? sim.reference.cgBody : { x: 0, y: 0, z: 0 };
   sim.impulse = {
     kind,
     label: spec.label,
-    forceRoad: spec.forceRoad.slice(),
+    forceRoad: [spec.forceRoad[0] * factor, spec.forceRoad[1] * factor, spec.forceRoad[2] * factor],
     atCg: spec.atCg === true,
     // Heave acts at the CG; offset remains relative to the body reference.
     offset: spec.atCg ? [cgBody.x, cgBody.y, cgBody.z] : spec.offset.slice(),
@@ -470,6 +488,27 @@ function simApplyImpulse(sim, kind = 'heave') {
   };
   sim.running = true;
   return true;
+}
+
+function simStartExcitation(sim, kind, params = {}) {
+  if (!sim || typeof excitationCreate !== 'function') return null;
+  const exc = excitationCreate(kind, sim.time, params);
+  if (!exc) return null;
+  if (exc.category === 'impulse' && exc.params.impulseKind) {
+    sim.excitation = exc;
+    simApplyImpulse(sim, exc.params.impulseKind, exc.params.scale);
+  } else {
+    sim.impulse = null;
+    sim.excitation = exc;
+    sim.running = true;
+  }
+  return exc;
+}
+
+function simStopExcitation(sim) {
+  if (!sim) return;
+  sim.excitation = null;
+  sim.impulse = null;
 }
 
 function simRoadInverseInertia(q, inertia) {
@@ -670,9 +709,27 @@ function simEvaluate(sim, dt = SIM_DT) {
   const geometry = reference.suspension ? reference.suspension.corners : null;
   const design = reference.suspension ? reference.suspension.design : null;
   const bodyPos = refPos;
-  const bodyQuat = new THREE.Quaternion(bodyState.qx, bodyState.qy, bodyState.qz, bodyState.qw);
+  _evalQuat.x = bodyState.qx;
+  _evalQuat.y = bodyState.qy;
+  _evalQuat.z = bodyState.qz;
+  _evalQuat.w = bodyState.qw;
+  const bodyQuat = _evalQuat;
   const rackShift = sim.rackShift || 0;
   let degraded = false;
+
+  // Evaluate 7-post road elevation u_road(t) and vertical road velocity du_road/dt.
+  const activeExc = simActiveExcitation(sim);
+  let roadY = [0, 0, 0, 0];
+  let roadVelY = [0, 0, 0, 0];
+  if (activeExc && activeExc.category === 'road' && typeof excitationEvaluate === 'function') {
+    const excRes = excitationEvaluate(activeExc, sim.time, {
+      wheelbase: reference.dims.L,
+      cgBody: reference.cgBody,
+      mass
+    });
+    roadY = [excRes.roadY[0], excRes.roadY[1], excRes.roadY[2], excRes.roadY[3]];
+    roadVelY = [excRes.roadVelY[0], excRes.roadVelY[1], excRes.roadVelY[2], excRes.roadVelY[3]];
+  }
 
   for (let i = 0; i < reference.wheels.length; i += 1) {
     const wheel = reference.wheels[i];
@@ -680,9 +737,15 @@ function simEvaluate(sim, dt = SIM_DT) {
     const armRoad = simQuatRotate(q, arm);
     const cornerY = cg[1] + armRoad[1];
     const cornerVelocityY = velocity[1] + (omegaRoad[2] * armRoad[0] - omegaRoad[0] * armRoad[2]);
+    const rY = roadY[i];
+    const rVelY = roadVelY[i];
+    const cornerRelY = cornerY - rY;
+    const cornerRelVelY = cornerVelocityY - rVelY;
     let solved = null;
     let springForce = 0;
     let dampingForce = 0;
+    let bumpStopForce = 0;
+    let remainingGapMm = 50;
     let coilLength = NaN;
     let lengthDot = 0;
     let ratio = 1;
@@ -690,11 +753,11 @@ function simEvaluate(sim, dt = SIM_DT) {
     let fallbackReason = null;
     if (geometry && design) {
       const row = design[i];
-      solved = suspSolveCorner(geometry[i], bodyPos, bodyQuat, rackShift, sim.cornerSeed[i], true);
+      solved = suspSolveCorner(geometry[i], bodyPos, bodyQuat, rackShift, sim.cornerSeed[i], true, rY);
       sim.cornerSeed[i] = solved.seed;
       const ratioCheck = simRatioState(sim, i, row, solved.motionRatio);
       if (!ratioCheck.ok || !solved.ok) degraded = true;
-      const deltaDot = -cornerVelocityY;
+      const deltaDot = -cornerRelVelY;
       if (solved.ok && ratioCheck.ok) {
         const dLdDelta = -ratioCheck.ratio;
         lengthDot = dLdDelta * deltaDot;
@@ -709,8 +772,8 @@ function simEvaluate(sim, dt = SIM_DT) {
         // consume this projected length; no unrelated linear length is mixed in.
         const dLdDelta = row.dLdDelta;
         // Invalid frame/rocker/ratio closure never enters the force path.
-        const fallbackTravel = clamp(cornerY, -0.08, 0.08);
-        const fallbackSpeed = clamp(cornerVelocityY, -2, 2);
+        const fallbackTravel = clamp(cornerRelY - (row.designCornerY || 0), -0.08, 0.08);
+        const fallbackSpeed = clamp(cornerRelVelY, -2, 2);
         lengthDot = -dLdDelta * fallbackSpeed;
         fallbackReason = !solved.frame.converged ? 'frame' : !solved.rocker.feasible ? 'rocker' : 'ratio';
         solved.ok = false;
@@ -730,10 +793,24 @@ function simEvaluate(sim, dt = SIM_DT) {
         springForce = clamp(row.coilRate * (coilLength - row.refLength) * dLdDelta, -20000, 20000);
         dampingForce = clamp(row.coilDamping * lengthDot * dLdDelta, -20000, 20000);
       }
+      // Progressive C1 non-negative bump-stop rubber + contact damping.
+      const designY = row.designCornerY || 0;
+      const gap = Number.isFinite(row.bumpStopGap) ? row.bumpStopGap : 0.05;
+      const compTravel = Math.max(0, designY - cornerRelY);
+      const remGap = gap - compTravel;
+      remainingGapMm = remGap * 1000;
+      if (remGap < 0) {
+        const pen = -remGap;
+        const penRatio = pen / (pen + SIM_BUMP_REF);
+        const compVel = -cornerRelVelY;
+        const elastic = SIM_BUMP_STIFFNESS * pen * penRatio;
+        const viscous = SIM_BUMP_DAMPING * penRatio * compVel;
+        bumpStopForce = Math.max(0, elastic + viscous);
+      }
       ratio = ratioCheck.ratio;
     } else {
-      springForce = reference.baseLoads[i] - reference.springRates[i] * cornerY;
-      dampingForce = -reference.damperRateWheel[i] * cornerVelocityY;
+      springForce = reference.baseLoads[i] - reference.springRates[i] * cornerRelY;
+      dampingForce = -reference.damperRateWheel[i] * cornerRelVelY;
     }
     // B2-3: one road-frame contact point per corner. The solved mechanism
     // provides it; the fallback (no suspension model) projects the design
@@ -748,8 +825,8 @@ function simEvaluate(sim, dt = SIM_DT) {
       const rest = simQuatRotate(q, [wheel.x, 0, wheel.z]);
       const px = refPos.x + rest[0];
       const pz = refPos.z + rest[2];
-      contactRoad = [px, 0, pz];
-      wheelPosRoad = [px, reference.dims.R, pz];
+      contactRoad = [px, rY, pz];
+      wheelPosRoad = [px, rY + reference.dims.R, pz];
     }
     const contactArm = [contactRoad[0] - cg[0], contactRoad[1] - cg[1], contactRoad[2] - cg[2]];
     const contactVelocity = [
@@ -769,11 +846,17 @@ function simEvaluate(sim, dt = SIM_DT) {
       index: i,
       wheel,
       cornerY,
+      cornerRelY,
       cornerVelocityY,
+      cornerRelVelY,
+      roadY: rY,
+      roadVelY: rVelY,
       springForce,
       dampingForce,
+      bumpStopForce,
+      remainingGapMm,
       arbForce: 0,
-      rawForce: springForce + dampingForce,
+      rawForce: springForce + dampingForce + bumpStopForce,
       force: 0,
       contact: contactRoad,
       contactVelocity,
@@ -788,14 +871,15 @@ function simEvaluate(sim, dt = SIM_DT) {
     });
   }
 
-  // Anti-roll bars act on the travel difference across each axle. The force is
-  // equal and opposite and produces no net heave force.
+  // Anti-roll bars act on the relative wheel travel difference across each axle.
+  // In-phase road heave produces zero differential travel (no ARB force),
+  // whereas opposite-phase roll/warp directly twists the bar.
   for (const pair of [[0, 1], [2, 3]]) {
     const left = corners[pair[0]];
     const right = corners[pair[1]];
     const axle = left.wheel.axle;
     const rate = reference.arbRate[axle] || 0;
-    const travelDelta = left.cornerY - right.cornerY;
+    const travelDelta = left.cornerRelY - right.cornerRelY;
     left.arbForce = -rate * travelDelta;
     right.arbForce = rate * travelDelta;
     left.rawForce += left.arbForce;
@@ -1208,7 +1292,11 @@ function simIntegrate(sim, dt) {
   sim.flags.holding = contactNext.mode === 'HOLD';
   sim.flags.sliding = contactNext.mode === 'SLIP';
   sim.time += dt;
+  sim.stepCount = (sim.stepCount || 0) + 1;
   if (sim.impulse && sim.time >= sim.impulse.until) sim.impulse = null;
+  if (sim.excitation && sim.time >= sim.excitation.startTime + sim.excitation.duration) {
+    sim.excitation = null;
+  }
   return evaluation;
 }
 
@@ -1216,6 +1304,34 @@ function simStep(sim, dt = SIM_DT) {
   if (!sim || !sim.state) return null;
   const evaluation = simIntegrate(sim, dt);
   if (evaluation && evaluation.contactNext) sim.contact = evaluation.contactNext;
+  if (typeof sim.onSample === 'function' && evaluation && (sim.stepCount % SIM_SAMPLE_STRIDE === 0)) {
+    const corners = evaluation.corners;
+    const rhFBase = typeof DESIGN_RIDE_HEIGHT_F === 'number' ? DESIGN_RIDE_HEIGHT_F : 30;
+    const rhRBase = typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45;
+    const rhF = rhFBase + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000;
+    const rhR = rhRBase + 0.5 * (corners[2].cornerRelY + corners[3].cornerRelY) * 1000;
+    sim.onSample({
+      t: sim.time,
+      heaveMm: evaluation.refPos.y * 1000,
+      pitchDeg: evaluation.euler.pitch * RAD,
+      rollDeg: evaluation.euler.roll * RAD,
+      rhF,
+      rhR,
+      loads: [corners[0].force, corners[1].force, corners[2].force, corners[3].force],
+      roadMm: [corners[0].roadY * 1000, corners[1].roadY * 1000, corners[2].roadY * 1000, corners[3].roadY * 1000],
+      travelMm: [-corners[0].cornerRelY * 1000, -corners[1].cornerRelY * 1000, -corners[2].cornerRelY * 1000, -corners[3].cornerRelY * 1000],
+      remGapMm: [corners[0].remainingGapMm, corners[1].remainingGapMm, corners[2].remainingGapMm, corners[3].remainingGapMm],
+      springF: [corners[0].springForce, corners[1].springForce, corners[2].springForce, corners[3].springForce],
+      damperF: [corners[0].dampingForce, corners[1].dampingForce, corners[2].dampingForce, corners[3].dampingForce],
+      arbF: [corners[0].arbForce, corners[1].arbForce, corners[2].arbForce, corners[3].arbForce],
+      bumpF: [corners[0].bumpStopForce, corners[1].bumpStopForce, corners[2].bumpStopForce, corners[3].bumpStopForce],
+      lifted: corners[0].force <= 1 || corners[1].force <= 1 || corners[2].force <= 1 || corners[3].force <= 1,
+      bottomed: rhF <= 0 || rhR <= 0 ||
+        corners[0].remainingGapMm <= 0 || corners[1].remainingGapMm <= 0 ||
+        corners[2].remainingGapMm <= 0 || corners[3].remainingGapMm <= 0,
+      excitationActive: Boolean(sim.excitation || sim.impulse)
+    });
+  }
   return evaluation;
 }
 
@@ -1310,7 +1426,7 @@ function simBuildModel(sim, source = state) {
     if (rawLoad < -1e-6) liftedCount += 1;
     const contactPoint = {
       x: corner.contact[0],
-      y: 0,
+      y: corner.contact[1],
       z: corner.contact[2]
     };
     contactPoints[i] = contactPoint;
@@ -1470,8 +1586,30 @@ function simBuildModel(sim, source = state) {
     },
     bodyVelocity: { x: state.vx, y: state.vy, z: state.vz },
     cornerY: corners.map((corner) => corner.cornerY),
+    cornerRelY: corners.map((corner) => corner.cornerRelY),
     cornerVelocityY: corners.map((corner) => corner.cornerVelocityY),
-    travelMm: corners.map((corner) => -corner.cornerY * 1000),
+    roadY: corners.map((corner) => corner.roadY),
+    roadVelY: corners.map((corner) => corner.roadVelY),
+    travelMm: corners.map((corner) => -corner.cornerRelY * 1000),
+    remainingGapMm: corners.map((corner) => corner.remainingGapMm),
+    bumpStopForce: corners.map((corner) => corner.bumpStopForce),
+    bumpStopActive: corners.some((corner) => corner.bumpStopForce > 1e-6),
+    rideHeightDynamicMm: {
+      front: (typeof DESIGN_RIDE_HEIGHT_F === 'number' ? DESIGN_RIDE_HEIGHT_F : 30) + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000,
+      rear: (typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45) + 0.5 * (corners[2].cornerRelY + corners[3].cornerRelY) * 1000
+    },
+    bottomed: corners.some((corner) => corner.remainingGapMm <= 0) ||
+      ((typeof DESIGN_RIDE_HEIGHT_F === 'number' ? DESIGN_RIDE_HEIGHT_F : 30) + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000 <= 0) ||
+      ((typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45) + 0.5 * (corners[2].cornerRelY + corners[3].cornerRelY) * 1000 <= 0),
+    excitation: sim.excitation ? {
+      kind: sim.excitation.kind,
+      label: sim.excitation.label,
+      category: sim.excitation.category,
+      active: sim.time >= sim.excitation.startTime && sim.time < sim.excitation.startTime + sim.excitation.duration,
+      elapsed: Math.max(0, sim.time - sim.excitation.startTime),
+      duration: sim.excitation.duration,
+      progress: clamp((sim.time - sim.excitation.startTime) / Math.max(sim.excitation.duration, 1e-6), 0, 1)
+    } : null,
     solved,
     rackShift: sim.rackShift || 0,
     motionRatioInstant: corners.map((corner) => corner.motionRatio),
@@ -1697,4 +1835,25 @@ function runDynamicSelfTestsChunked(source = state, options = {}) {
   };
   pump();
   return tests;
+}
+
+if (typeof FS !== 'undefined' && FS && FS.dynamics) {
+  Object.assign(FS.dynamics, {
+    SIM_DT,
+    simCreate,
+    simReset,
+    simRetargetReference,
+    simApplyImpulse,
+    simStartExcitation,
+    simStopExcitation,
+    simActiveExcitation,
+    simEvaluate,
+    simIntegrate,
+    simStep,
+    simRunFor,
+    simAdvance,
+    simBuildModel,
+    runDynamicSelfTests,
+    runDynamicSelfTestsChunked
+  });
 }
