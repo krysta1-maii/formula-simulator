@@ -1151,8 +1151,363 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
 }
 
+/* ---------------- P1 7-post rig, garage card, oscilloscope & health bar ---------------- */
+.playback-group {
+  margin-left: auto;
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.03);
+}
+.pb-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: 9px;
+  padding: 2px 6px;
+  line-height: 1.4;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.pb-btn + .pb-btn { border-left: 1px solid var(--line); }
+.pb-btn.is-active { background: var(--accent-soft); color: var(--accent-bright); font-weight: 600; }
+.pb-btn:hover:not(.is-active) { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+
+.exc-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+.btn-exc {
+  padding: 6px 8px;
+  border: 1px solid rgba(69, 217, 200, 0.24);
+  border-radius: 8px;
+  background: rgba(69, 217, 200, 0.07);
+  color: #d6f7f2;
+  font-size: 10.5px;
+  font-weight: 500;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.btn-exc:hover {
+  border-color: rgba(69, 217, 200, 0.55);
+  background: rgba(69, 217, 200, 0.16);
+  color: #fff;
+}
+.btn-exc.is-running {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: #ffd8c9;
+}
+
+.control-compact { margin-top: 8px; margin-bottom: 0; }
+.steer-head-right { display: inline-flex; align-items: center; gap: 8px; }
+.mini-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+.mini-check input { margin: 0; accent-color: var(--accent); }
+
+/* Static Garage Feature Card */
+.garage-card {
+  margin-bottom: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.022);
+}
+.garage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.garage-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text);
+}
+.garage-balance-tag {
+  font-family: var(--mono);
+  font-size: 9px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(69, 217, 200, 0.28);
+  background: rgba(69, 217, 200, 0.09);
+  color: var(--teal);
+}
+.garage-balance-tag.is-oversteer {
+  border-color: rgba(255, 190, 92, 0.35);
+  background: rgba(255, 190, 92, 0.10);
+  color: var(--warn);
+}
+.balance-rulers { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
+.ruler-row {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 7px;
+  font-size: 9.5px;
+}
+.ruler-row.is-dim { opacity: 0.52; }
+.ruler-label { color: var(--text-soft); white-space: nowrap; }
+.ruler-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.ruler-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.16s ease;
+}
+.ruler-fill.is-weight { background: linear-gradient(90deg, #329f95, #45d9c8); }
+.ruler-fill.is-roll { background: linear-gradient(90deg, #d85c34, #ff865d); }
+.ruler-mid {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.35);
+}
+.ruler-val {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.garage-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.garage-stats > div { min-width: 0; }
+.garage-stats span {
+  display: block;
+  font-size: 8.5px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.garage-stats b {
+  display: block;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kinematics-details { margin-top: 7px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.kinematics-details summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9.5px;
+  color: var(--text-soft);
+  cursor: pointer;
+  list-style: none;
+}
+.kinematics-details summary::-webkit-details-marker { display: none; }
+.kinematics-canvas {
+  display: block;
+  width: 100%;
+  height: 104px;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #070c12;
+}
+
+/* Dynamic Ride Height & Corner Gap */
+.rh-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 9.5px;
+  color: var(--text-soft);
+}
+.rh-strip b { font-family: var(--mono); font-weight: 600; color: var(--text); }
+.rh-strip em { font-style: normal; color: var(--teal); }
+.rh-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 116, 116, 0.18);
+  border: 1px solid rgba(255, 116, 116, 0.45);
+  color: var(--danger);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 600;
+}
+.corner-gap {
+  font-family: var(--mono);
+  font-size: 8.5px;
+  color: var(--text-soft);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.corner-card.is-bottomed {
+  border-color: rgba(255, 116, 116, 0.55);
+  background: rgba(255, 116, 116, 0.09);
+}
+.corner-card.is-bottomed .corner-gap {
+  background: rgba(255, 116, 116, 0.24);
+  color: #ffb0b0;
+  font-weight: 700;
+}
+
+/* Native Canvas Oscilloscope & Summary Card */
+.osc-card {
+  margin: 10px 0;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.022);
+}
+.osc-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.osc-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; width: 100%; }
+.osc-tab {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-soft);
+  font-size: 9.5px;
+  padding: 3px 4px;
+  text-align: center;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.osc-tab.is-active {
+  border-color: rgba(69, 217, 200, 0.45);
+  background: rgba(69, 217, 200, 0.14);
+  color: #e6fffc;
+  font-weight: 600;
+}
+.osc-canvas {
+  display: block;
+  width: 100%;
+  height: 144px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 8px;
+  background: #070c12;
+  cursor: crosshair;
+}
+.osc-hover {
+  margin-top: 5px;
+  font-family: var(--mono);
+  font-size: 8.8px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.osc-toolbar {
+  display: flex;
+  gap: 5px;
+  margin-top: 6px;
+}
+.osc-btn {
+  flex: 1;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text-soft);
+  font-size: 9.5px;
+  padding: 4px 6px;
+}
+.osc-btn.is-primary {
+  border-color: rgba(255, 103, 56, 0.36);
+  background: rgba(255, 103, 56, 0.12);
+  color: #ffd5c7;
+}
+.osc-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.osc-baseline-tag {
+  margin-top: 6px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px dashed rgba(221, 181, 115, 0.35);
+  background: rgba(221, 181, 115, 0.07);
+  color: var(--gold);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.osc-summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.osc-summary-grid > div {
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.024);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.osc-summary-grid span { display: block; font-size: 8.5px; color: var(--text-soft); }
+.osc-summary-grid b { display: block; font-family: var(--mono); font-size: 11px; color: var(--text); margin-top: 1px; }
+.osc-delta { display: block; font-family: var(--mono); font-size: 8.5px; min-height: 11px; color: var(--text-soft); }
+.osc-delta.is-better { color: var(--ok); }
+.osc-delta.is-worse { color: var(--danger); }
+
+/* Bottom Single-Line Diagnostics Health Bar + Auto-Expand Drawer */
+.health-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+.health-bar.is-warn { border-color: rgba(255, 190, 92, 0.45); background: rgba(255, 190, 92, 0.09); }
+.health-bar.is-error { border-color: rgba(255, 116, 116, 0.55); background: rgba(255, 116, 116, 0.12); }
+.health-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--ok); box-shadow: 0 0 6px rgba(94, 226, 160, 0.55); }
+.health-dot.is-warn { background: var(--warn); box-shadow: 0 0 6px rgba(255, 190, 92, 0.55); }
+.health-dot.is-error { background: var(--danger); box-shadow: 0 0 6px rgba(255, 116, 116, 0.65); }
+.health-summary { flex: 1; min-width: 0; color: var(--text-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.health-drawer { margin-top: 8px; transition: opacity 0.16s ease; }
+.health-drawer.is-collapsed {
+  max-height: 0;
+  margin-top: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* focus */
-button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focus-visible, .btn:focus-visible, .text-btn:focus-visible, .icon-btn:focus-visible {
+button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focus-visible, .btn:focus-visible, .text-btn:focus-visible, .icon-btn:focus-visible, .osc-tab:focus-visible, .osc-btn:focus-visible, .pb-btn:focus-visible {
   outline: 2px solid rgba(255, 134, 93, 0.72);
   outline-offset: 2px;
 }

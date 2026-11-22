@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070a0f">
 <meta name="fs-stage" content="2">
-<meta name="description" content="Formula Simulator FS-01：方程式赛车六自由度车身与动态悬架演示。阶段二交付。">
-<title>FS-01 动态底盘台 · Formula Simulator</title>
+<meta name="description" content="Formula Simulator FS-01：F1 车辆动力学交互实验台（七柱悬架试验台 + 六自由度刚体 + 时域示波器）。">
+<title>FS-01 动态实验台 · Formula Simulator</title>
 <style>:root {
   --bg: #06090d;
   --bg-deep: #040609;
@@ -1160,8 +1160,363 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; scroll-behavior: auto !important; }
 }
 
+/* ---------------- P1 7-post rig, garage card, oscilloscope & health bar ---------------- */
+.playback-group {
+  margin-left: auto;
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.03);
+}
+.pb-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-soft);
+  font-family: var(--mono);
+  font-size: 9px;
+  padding: 2px 6px;
+  line-height: 1.4;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.pb-btn + .pb-btn { border-left: 1px solid var(--line); }
+.pb-btn.is-active { background: var(--accent-soft); color: var(--accent-bright); font-weight: 600; }
+.pb-btn:hover:not(.is-active) { background: rgba(255, 255, 255, 0.06); color: var(--text); }
+
+.exc-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+.btn-exc {
+  padding: 6px 8px;
+  border: 1px solid rgba(69, 217, 200, 0.24);
+  border-radius: 8px;
+  background: rgba(69, 217, 200, 0.07);
+  color: #d6f7f2;
+  font-size: 10.5px;
+  font-weight: 500;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.btn-exc:hover {
+  border-color: rgba(69, 217, 200, 0.55);
+  background: rgba(69, 217, 200, 0.16);
+  color: #fff;
+}
+.btn-exc.is-running {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: #ffd8c9;
+}
+
+.control-compact { margin-top: 8px; margin-bottom: 0; }
+.steer-head-right { display: inline-flex; align-items: center; gap: 8px; }
+.mini-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+.mini-check input { margin: 0; accent-color: var(--accent); }
+
+/* Static Garage Feature Card */
+.garage-card {
+  margin-bottom: 10px;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.022);
+}
+.garage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.garage-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text);
+}
+.garage-balance-tag {
+  font-family: var(--mono);
+  font-size: 9px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(69, 217, 200, 0.28);
+  background: rgba(69, 217, 200, 0.09);
+  color: var(--teal);
+}
+.garage-balance-tag.is-oversteer {
+  border-color: rgba(255, 190, 92, 0.35);
+  background: rgba(255, 190, 92, 0.10);
+  color: var(--warn);
+}
+.balance-rulers { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
+.ruler-row {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 7px;
+  font-size: 9.5px;
+}
+.ruler-row.is-dim { opacity: 0.52; }
+.ruler-label { color: var(--text-soft); white-space: nowrap; }
+.ruler-track {
+  position: relative;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.ruler-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.16s ease;
+}
+.ruler-fill.is-weight { background: linear-gradient(90deg, #329f95, #45d9c8); }
+.ruler-fill.is-roll { background: linear-gradient(90deg, #d85c34, #ff865d); }
+.ruler-mid {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.35);
+}
+.ruler-val {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+.garage-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.garage-stats > div { min-width: 0; }
+.garage-stats span {
+  display: block;
+  font-size: 8.5px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.garage-stats b {
+  display: block;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.kinematics-details { margin-top: 7px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.kinematics-details summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9.5px;
+  color: var(--text-soft);
+  cursor: pointer;
+  list-style: none;
+}
+.kinematics-details summary::-webkit-details-marker { display: none; }
+.kinematics-canvas {
+  display: block;
+  width: 100%;
+  height: 104px;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #070c12;
+}
+
+/* Dynamic Ride Height & Corner Gap */
+.rh-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 9.5px;
+  color: var(--text-soft);
+}
+.rh-strip b { font-family: var(--mono); font-weight: 600; color: var(--text); }
+.rh-strip em { font-style: normal; color: var(--teal); }
+.rh-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 116, 116, 0.18);
+  border: 1px solid rgba(255, 116, 116, 0.45);
+  color: var(--danger);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  font-weight: 600;
+}
+.corner-gap {
+  font-family: var(--mono);
+  font-size: 8.5px;
+  color: var(--text-soft);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.corner-card.is-bottomed {
+  border-color: rgba(255, 116, 116, 0.55);
+  background: rgba(255, 116, 116, 0.09);
+}
+.corner-card.is-bottomed .corner-gap {
+  background: rgba(255, 116, 116, 0.24);
+  color: #ffb0b0;
+  font-weight: 700;
+}
+
+/* Native Canvas Oscilloscope & Summary Card */
+.osc-card {
+  margin: 10px 0;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.022);
+}
+.osc-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.osc-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; width: 100%; }
+.osc-tab {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-soft);
+  font-size: 9.5px;
+  padding: 3px 4px;
+  text-align: center;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.osc-tab.is-active {
+  border-color: rgba(69, 217, 200, 0.45);
+  background: rgba(69, 217, 200, 0.14);
+  color: #e6fffc;
+  font-weight: 600;
+}
+.osc-canvas {
+  display: block;
+  width: 100%;
+  height: 144px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 8px;
+  background: #070c12;
+  cursor: crosshair;
+}
+.osc-hover {
+  margin-top: 5px;
+  font-family: var(--mono);
+  font-size: 8.8px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.osc-toolbar {
+  display: flex;
+  gap: 5px;
+  margin-top: 6px;
+}
+.osc-btn {
+  flex: 1;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--text-soft);
+  font-size: 9.5px;
+  padding: 4px 6px;
+}
+.osc-btn.is-primary {
+  border-color: rgba(255, 103, 56, 0.36);
+  background: rgba(255, 103, 56, 0.12);
+  color: #ffd5c7;
+}
+.osc-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.osc-baseline-tag {
+  margin-top: 6px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  border: 1px dashed rgba(221, 181, 115, 0.35);
+  background: rgba(221, 181, 115, 0.07);
+  color: var(--gold);
+  font-family: var(--mono);
+  font-size: 8.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.osc-summary-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+.osc-summary-grid > div {
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.024);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+.osc-summary-grid span { display: block; font-size: 8.5px; color: var(--text-soft); }
+.osc-summary-grid b { display: block; font-family: var(--mono); font-size: 11px; color: var(--text); margin-top: 1px; }
+.osc-delta { display: block; font-family: var(--mono); font-size: 8.5px; min-height: 11px; color: var(--text-soft); }
+.osc-delta.is-better { color: var(--ok); }
+.osc-delta.is-worse { color: var(--danger); }
+
+/* Bottom Single-Line Diagnostics Health Bar + Auto-Expand Drawer */
+.health-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+.health-bar.is-warn { border-color: rgba(255, 190, 92, 0.45); background: rgba(255, 190, 92, 0.09); }
+.health-bar.is-error { border-color: rgba(255, 116, 116, 0.55); background: rgba(255, 116, 116, 0.12); }
+.health-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--ok); box-shadow: 0 0 6px rgba(94, 226, 160, 0.55); }
+.health-dot.is-warn { background: var(--warn); box-shadow: 0 0 6px rgba(255, 190, 92, 0.55); }
+.health-dot.is-error { background: var(--danger); box-shadow: 0 0 6px rgba(255, 116, 116, 0.65); }
+.health-summary { flex: 1; min-width: 0; color: var(--text-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.health-drawer { margin-top: 8px; transition: opacity 0.16s ease; }
+.health-drawer.is-collapsed {
+  max-height: 0;
+  margin-top: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
 /* focus */
-button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focus-visible, .btn:focus-visible, .text-btn:focus-visible, .icon-btn:focus-visible {
+button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focus-visible, .btn:focus-visible, .text-btn:focus-visible, .icon-btn:focus-visible, .osc-tab:focus-visible, .osc-btn:focus-visible, .pb-btn:focus-visible {
   outline: 2px solid rgba(255, 134, 93, 0.72);
   outline-offset: 2px;
 }
@@ -1187,13 +1542,13 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
         </svg>
       </div>
       <div class="brand-text">
-        <div class="brand-kicker">FORMULA SIMULATOR <span class="kicker-sep"></span> DYNAMIC RIG 02</div>
-        <h1>FS-01 <span>动态底盘台</span></h1>
+        <div class="brand-kicker">FORMULA SIMULATOR <span class="kicker-sep"></span> 7-POST RIG</div>
+        <h1>FS-01 <span>动态实验台</span></h1>
       </div>
     </div>
 
     <div class="topbar-center">
-      <span class="phase-pill"><span class="status-dot"></span>阶段二 · 六自由度与动态悬架</span>
+      <span class="phase-pill"><span class="status-dot"></span>七柱实验台 · 五层架构与示波器</span>
       <span class="topbar-stat">平面倾角 <b id="topBeta">0.0°</b></span>
       <span class="topbar-stat">动态总法向 <b id="topNormal">—</b></span>
       <span class="topbar-stat topbar-stat-hide">前轴 <b id="topFrontShare">—</b></span>
@@ -1206,7 +1561,7 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
       </button>
       <button type="button" class="text-btn is-active" id="btnToggleControls" aria-controls="panelControls" aria-expanded="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
-        参数
+        实验台
       </button>
       <button type="button" class="text-btn is-active" id="btnToggleTelemetry" aria-controls="panelTelemetry" aria-expanded="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="M7.5 15.5l3.2-4 2.6 2.2 4.2-6"/></svg>
@@ -1215,11 +1570,11 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
     </div>
   </header>
 
-  <aside class="panel panel-left is-open" id="panelControls" aria-label="车辆与路面参数">
+  <aside class="panel panel-left is-open" id="panelControls" aria-label="五层实验台参数">
     <div class="panel-head">
       <div>
-        <div class="panel-kicker">SETUP / 02</div>
-        <h2>车辆与动态工况</h2>
+        <div class="panel-kicker">5-LAYER RIG / SPEC · SETUP · COND · INPUT · VIEW</div>
+        <h2>实验台配置</h2>
       </div>
       <button type="button" class="panel-close" data-close-panel="panelControls" aria-label="收起参数面板">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -1227,158 +1582,100 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
     </div>
 
     <div class="panel-scroll">
+      <!-- Layer 4: INPUT · 7-Post Excitation & Playback -->
       <section class="panel-section">
         <div class="section-head">
-          <h3>路面姿态</h3>
-          <span class="section-hint">WORLD GRAVITY ↓</span>
+          <h3>七柱激励与回放</h3>
+          <span class="section-hint">04 · INPUT</span>
         </div>
-        <div class="preset-row" role="group" aria-label="路面预设">
-          <button type="button" class="chip is-active" data-road-preset="level" aria-pressed="true">水平</button>
-          <button type="button" class="chip" data-road-preset="slope" aria-pressed="false">纵坡 8°</button>
-          <button type="button" class="chip" data-road-preset="bank" aria-pressed="false">横坡 7°</button>
-          <button type="button" class="chip" data-road-preset="mixed" aria-pressed="false">复合坡</button>
-          <button type="button" class="chip" data-road-preset="lowGrip" aria-pressed="false">低附着滑移</button>
-        </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="slope">纵坡角 <span class="label-note">车头抬高为正</span></label>
-            <output id="slopeOut" for="slope">0.0°</output>
+        <div class="sim-readout">
+          <span class="live-dot" id="simLiveDot"></span>
+          <b id="simStatus">运行</b>
+          <span id="simClock">0.00 s</span>
+          <div class="playback-group" role="group" aria-label="回放倍率">
+            <button type="button" class="pb-btn is-active" data-playback-rate="1" aria-pressed="true">1×</button>
+            <button type="button" class="pb-btn" data-playback-rate="0.25" aria-pressed="false">0.25×</button>
+            <button type="button" class="pb-btn" data-playback-rate="0.1" aria-pressed="false">0.1×</button>
           </div>
-          <input type="range" id="slope" data-param="slope" data-kind="angle" min="-10" max="10" step="0.1" value="0">
-          <div class="range-scale"><span>−10°</span><span>0</span><span>+10°</span></div>
         </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="bank">横坡角 <span class="label-note">右侧降低为正</span></label>
-            <output id="bankOut" for="bank">0.0°</output>
-          </div>
-          <input type="range" id="bank" data-param="bank" data-kind="angle" min="-10" max="10" step="0.1" value="0">
-          <div class="range-scale"><span>−10°</span><span>0</span><span>+10°</span></div>
+        <div class="exc-grid" role="group" aria-label="七柱台路面激励">
+          <button type="button" class="btn btn-exc" data-excitation="kerbStrike" id="btnExcKerb">单侧吃路肩</button>
+          <button type="button" class="btn btn-exc" data-excitation="kerbSawtooth" id="btnExcSawtooth">锯齿路肩</button>
+          <button type="button" class="btn btn-exc" data-excitation="heaveSweep" id="btnExcHeaveSweep">升沉扫频 1-8Hz</button>
+          <button type="button" class="btn btn-exc" data-excitation="rollWarp" id="btnExcRollWarp">反相侧倾</button>
         </div>
-
-        <div class="control">
+        <div class="sim-grid">
+          <button type="button" class="btn btn-ghost" id="btnSimToggle">暂停</button>
+          <button type="button" class="btn btn-ghost" id="btnSimReset">重置姿态</button>
+          <button type="button" class="btn btn-ghost" id="btnSimSettle">回到平衡</button>
+          <button type="button" class="btn btn-ghost" id="btnImpulseHeave">垂向脉冲</button>
+          <button type="button" class="btn btn-ghost" id="btnImpulseRoll">侧倾脉冲</button>
+          <button type="button" class="btn btn-ghost" id="btnImpulsePitch">俯仰脉冲</button>
+        </div>
+        <div class="control control-compact">
           <div class="control-head">
-            <label for="friction">路面附着系数 <span class="label-note">μ</span></label>
-            <output id="frictionOut" for="friction">1.40</output>
+            <label for="steer">前轮转角 <span class="label-note">Input · 不写入存档</span></label>
+            <div class="steer-head-right">
+              <label class="mini-check" title="取消勾选时松手自动回零"><input type="checkbox" id="steerHold" data-param="steerHold" checked><span>Hold</span></label>
+              <output id="steerOut" for="steer">0.0°</output>
+            </div>
           </div>
-          <input type="range" id="friction" data-param="friction" data-kind="decimal2" min="0.2" max="1.8" step="0.01" value="1.4">
+          <input type="range" id="steer" data-param="steer" data-kind="angle" min="-18" max="18" step="0.5" value="0">
         </div>
       </section>
 
-      <section class="panel-section">
-        <div class="section-head">
-          <h3>质量与质心</h3>
-          <span class="section-hint">6-DOF INERTIA</span>
-        </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="mass">总质量 <span class="label-note">含驾驶员</span></label>
-            <output id="massOut" for="mass">798 kg</output>
-          </div>
-          <input type="range" id="mass" data-param="mass" data-kind="int" data-unit="kg" min="600" max="1000" step="1" value="798">
-        </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="frontWeightPct">前轴静载比 <span class="label-note">决定质心纵向位置</span></label>
-            <output id="frontWeightPctOut" for="frontWeightPct">45.5%</output>
-          </div>
-          <input type="range" id="frontWeightPct" data-param="frontWeightPct" data-kind="decimal1" min="40" max="55" step="0.1" value="45.5">
-          <div class="range-scale"><span>40%</span><span>质心后移</span><span>55%</span></div>
-        </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="cgHeight">质心高度 <span class="label-note">距路面</span></label>
-            <output id="cgHeightOut" for="cgHeight">0.300 m</output>
-          </div>
-          <input type="range" id="cgHeight" data-param="cgHeight" data-kind="m3" min="0.15" max="0.6" step="0.005" value="0.3">
-        </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="cgLateral">质心横向偏移 <span class="label-note">向右为正</span></label>
-            <output id="cgLateralOut" for="cgLateral">+0.000 m</output>
-          </div>
-          <input type="range" id="cgLateral" data-param="cgLateral" data-kind="signedM3" min="-0.12" max="0.12" step="0.005" value="0">
-        </div>
-      </section>
-
+      <!-- Layer 3: CONDITION · Road & Rig Boundary -->
       <details class="panel-section details-section" open>
         <summary>
           <div class="section-head">
-            <h3>显示与剖视</h3>
-            <span class="section-hint">VIEW</span>
+            <h3>运动工况与台面</h3>
+            <span class="section-hint">03 · CONDITION</span>
           </div>
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
         <div class="details-body">
-          <label class="switch-row">
-            <span><b>轮载矢量</b><small>箭头长度与法向力成正比（平均轮载 0.30 m，4.5 倍封顶）</small></span>
-            <span class="switch"><input type="checkbox" id="showLoads" data-param="showLoads" checked><i></i></span>
-          </label>
-          <label class="switch-row">
-            <span><b>质心与重力线</b><small>世界竖直投影，不随路面法向变化</small></span>
-            <span class="switch"><input type="checkbox" id="showCG" data-param="showCG" checked><i></i></span>
-          </label>
-          <label class="switch-row">
-            <span><b>三维载荷标注</b><small>在箭头端显示 N / kg 数值</small></span>
-            <span class="switch"><input type="checkbox" id="showLabels" data-param="showLabels"><i></i></span>
-          </label>
-          <label class="switch-row">
-            <span><b>车身剖视</b><small>透视车壳，检查摇臂、弹簧与防倾杆</small></span>
-            <span class="switch"><input type="checkbox" id="xray" data-param="xray"><i></i></span>
-          </label>
-          <label class="switch-row">
-            <span><b>机构标注</b><small>剖视时标出转向、传动与防倾杆位置</small></span>
-            <span class="switch"><input type="checkbox" id="showParts" data-param="showParts" checked><i></i></span>
-          </label>
-        </div>
-      </details>
-      <details class="panel-section details-section">
-        <summary>
-          <div class="section-head">
-            <h3>车辆尺寸</h3>
-            <span class="section-hint">GEOMETRY</span>
+          <div class="preset-row" role="group" aria-label="路面预设">
+            <button type="button" class="chip is-active" data-road-preset="level" aria-pressed="true">水平</button>
+            <button type="button" class="chip" data-road-preset="slope" aria-pressed="false">纵坡 8°</button>
+            <button type="button" class="chip" data-road-preset="bank" aria-pressed="false">横坡 7°</button>
+            <button type="button" class="chip" data-road-preset="mixed" aria-pressed="false">复合坡</button>
+            <button type="button" class="chip" data-road-preset="lowGrip" aria-pressed="false">低附着滑移</button>
           </div>
-          <span class="summary-chevron" aria-hidden="true"></span>
-        </summary>
-        <div class="details-body">
+
           <div class="control">
             <div class="control-head">
-              <label for="wheelbase">轴距</label>
-              <output id="wheelbaseOut" for="wheelbase">3.550 m</output>
+              <label for="slope">纵坡角 <span class="label-note">车头抬高为正</span></label>
+              <output id="slopeOut" for="slope">0.0°</output>
             </div>
-            <input type="range" id="wheelbase" data-param="wheelbase" data-kind="m3" data-rebuild="1" min="3.2" max="3.9" step="0.01" value="3.55">
+            <input type="range" id="slope" data-param="slope" data-kind="angle" min="-10" max="10" step="0.1" value="0">
+            <div class="range-scale"><span>−10°</span><span>0</span><span>+10°</span></div>
           </div>
-          <div class="control split-2">
-            <div>
-              <div class="control-head"><label for="trackFront">前轮距</label><output id="trackFrontOut" for="trackFront">1.620 m</output></div>
-              <input type="range" id="trackFront" data-param="trackFront" data-kind="m3" data-rebuild="1" min="1.45" max="1.75" step="0.005" value="1.62">
-            </div>
-            <div>
-              <div class="control-head"><label for="trackRear">后轮距</label><output id="trackRearOut" for="trackRear">1.580 m</output></div>
-              <input type="range" id="trackRear" data-param="trackRear" data-kind="m3" data-rebuild="1" min="1.4" max="1.72" step="0.005" value="1.58">
-            </div>
-          </div>
+
           <div class="control">
             <div class="control-head">
-              <label for="wheelRadius">轮胎半径 <span class="label-note">18 英寸轮辋等效</span></label>
-              <output id="wheelRadiusOut" for="wheelRadius">0.360 m</output>
+              <label for="bank">横坡角 <span class="label-note">右侧降低为正</span></label>
+              <output id="bankOut" for="bank">0.0°</output>
             </div>
-            <input type="range" id="wheelRadius" data-param="wheelRadius" data-kind="m3" data-rebuild="1" min="0.31" max="0.39" step="0.005" value="0.36">
+            <input type="range" id="bank" data-param="bank" data-kind="angle" min="-10" max="10" step="0.1" value="0">
+            <div class="range-scale"><span>−10°</span><span>0</span><span>+10°</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="friction">路面附着系数 <span class="label-note">μ</span></label>
+              <output id="frictionOut" for="friction">1.40</output>
+            </div>
+            <input type="range" id="friction" data-param="friction" data-kind="decimal2" min="0.2" max="1.8" step="0.01" value="1.4">
           </div>
         </div>
       </details>
 
+      <!-- Layer 2: SETUP · Garage Tuning -->
       <details class="panel-section details-section" open>
         <summary>
           <div class="section-head">
-            <h3>悬架与转向</h3>
-            <span class="section-hint">DYNAMIC SUPPORT</span>
+            <h3>车房调校（悬架 / 车高 / 配重）</h3>
+            <span class="section-hint">02 · SETUP</span>
           </div>
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
@@ -1405,56 +1702,140 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
           </div>
           <div class="control split-2">
             <div>
-              <div class="control-head"><label for="arbFront">前防倾杆硬度</label><output id="arbFrontOut" for="arbFront">60%</output></div>
+              <div class="control-head"><label for="arbFront">前防倾杆</label><output id="arbFrontOut" for="arbFront">60%</output></div>
               <input type="range" id="arbFront" data-param="arbFront" data-kind="int" min="0" max="100" step="1" value="60">
             </div>
             <div>
-              <div class="control-head"><label for="arbRear">后防倾杆硬度</label><output id="arbRearOut" for="arbRear">60%</output></div>
+              <div class="control-head"><label for="arbRear">后防倾杆</label><output id="arbRearOut" for="arbRear">60%</output></div>
               <input type="range" id="arbRear" data-param="arbRear" data-kind="int" min="0" max="100" step="1" value="60">
             </div>
           </div>
-          <div class="inline-note">
-            <span class="note-dot"></span>
-            前推杆、后拉杆驱动车内摇臂与纵向卧式弹簧—减振器。轮心率是设计位置的轮心刚度；运动比由四角机构实时反解得到，页面据此换算弹簧刚度 k<sub>s</sub> = k<sub>w</sub>/i² 与阻尼器轴端阻尼。阻尼滑块给出轮心阻尼比 ζ，0.35 对应欠阻尼衰减。
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="rideHeightF">前静态车高</label><output id="rideHeightFOut" for="rideHeightF">30 mm</output></div>
+              <input type="range" id="rideHeightF" data-param="rideHeightF" data-kind="int" min="15" max="60" step="1" value="30">
+            </div>
+            <div>
+              <div class="control-head"><label for="rideHeightR">后静态车高</label><output id="rideHeightROut" for="rideHeightR">45 mm</output></div>
+              <input type="range" id="rideHeightR" data-param="rideHeightR" data-kind="int" min="20" max="80" step="1" value="45">
+            </div>
+          </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="bumpStopGapF">前限位间隙</label><output id="bumpStopGapFOut" for="bumpStopGapF">50 mm</output></div>
+              <input type="range" id="bumpStopGapF" data-param="bumpStopGapF" data-kind="int" min="15" max="55" step="1" value="50">
+            </div>
+            <div>
+              <div class="control-head"><label for="bumpStopGapR">后限位间隙</label><output id="bumpStopGapROut" for="bumpStopGapR">55 mm</output></div>
+              <input type="range" id="bumpStopGapR" data-param="bumpStopGapR" data-kind="int" min="15" max="55" step="1" value="55">
+            </div>
+          </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="mass">总质量</label><output id="massOut" for="mass">798 kg</output></div>
+              <input type="range" id="mass" data-param="mass" data-kind="int" data-unit="kg" min="580" max="1000" step="1" value="798">
+            </div>
+            <div>
+              <div class="control-head"><label for="fuelMass">载油量</label><output id="fuelMassOut" for="fuelMass">0 kg</output></div>
+              <input type="range" id="fuelMass" data-param="fuelMass" data-kind="int" data-unit="kg" min="0" max="110" step="1" value="0">
+            </div>
           </div>
           <div class="control">
             <div class="control-head">
-              <label for="steer">前轮转角 <span class="label-note">仅机构展示</span></label>
-              <output id="steerOut" for="steer">0.0°</output>
+              <label for="frontWeightPct">前轴静载比 <span class="label-note">决定质心纵向位置</span></label>
+              <output id="frontWeightPctOut" for="frontWeightPct">45.5%</output>
             </div>
-            <input type="range" id="steer" data-param="steer" data-kind="angle" min="-18" max="18" step="0.5" value="0">
+            <input type="range" id="frontWeightPct" data-param="frontWeightPct" data-kind="decimal1" min="40" max="55" step="0.1" value="45.5">
           </div>
-          <div class="inline-note">
-            <span class="note-dot"></span>
-            转向只驱动前轮、转向横拉杆及轮胎姿态，不产生侧向力。轮胎滑移、纵向驱动与空气动力分别在阶段三、四接入。
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="cgHeight">质心高度</label><output id="cgHeightOut" for="cgHeight">0.300 m</output></div>
+              <input type="range" id="cgHeight" data-param="cgHeight" data-kind="m3" min="0.15" max="0.6" step="0.005" value="0.3">
+            </div>
+            <div>
+              <div class="control-head"><label for="cgLateral">质心横偏</label><output id="cgLateralOut" for="cgLateral">+0.000 m</output></div>
+              <input type="range" id="cgLateral" data-param="cgLateral" data-kind="signedM3" min="-0.12" max="0.12" step="0.005" value="0">
+            </div>
           </div>
         </div>
       </details>
 
-      <section class="panel-section">
-        <div class="section-head">
-          <h3>动态试验</h3>
-          <span class="section-hint">SIX-DOF</span>
+      <!-- Layer 1: SPEC · Chassis Hardware -->
+      <details class="panel-section details-section">
+        <summary>
+          <div class="section-head">
+            <h3>部件规格与底盘原型</h3>
+            <span class="section-hint">01 · SPEC</span>
+          </div>
+          <span class="summary-chevron" aria-hidden="true"></span>
+        </summary>
+        <div class="details-body">
+          <div class="preset-row" role="group" aria-label="底盘原型预设">
+            <button type="button" class="chip is-active" data-chassis-preset="modern" aria-pressed="true">现代地面效应 F1</button>
+            <button type="button" class="chip" data-chassis-preset="lightweight" aria-pressed="false">轻量化短轴 F1</button>
+          </div>
+          <div class="control">
+            <div class="control-head">
+              <label for="wheelbase">轴距</label>
+              <output id="wheelbaseOut" for="wheelbase">3.550 m</output>
+            </div>
+            <input type="range" id="wheelbase" data-param="wheelbase" data-kind="m3" data-rebuild="1" min="3.2" max="3.9" step="0.01" value="3.55">
+          </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="trackFront">前轮距</label><output id="trackFrontOut" for="trackFront">1.620 m</output></div>
+              <input type="range" id="trackFront" data-param="trackFront" data-kind="m3" data-rebuild="1" min="1.45" max="1.75" step="0.005" value="1.62">
+            </div>
+            <div>
+              <div class="control-head"><label for="trackRear">后轮距</label><output id="trackRearOut" for="trackRear">1.580 m</output></div>
+              <input type="range" id="trackRear" data-param="trackRear" data-kind="m3" data-rebuild="1" min="1.4" max="1.72" step="0.005" value="1.58">
+            </div>
+          </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="wheelRadius">轮胎半径</label><output id="wheelRadiusOut" for="wheelRadius">0.360 m</output></div>
+              <input type="range" id="wheelRadius" data-param="wheelRadius" data-kind="m3" data-rebuild="1" min="0.31" max="0.39" step="0.005" value="0.36">
+            </div>
+            <div>
+              <div class="control-head"><label for="inertiaScale">惯量集中系数</label><output id="inertiaScaleOut" for="inertiaScale">1.00×</output></div>
+              <input type="range" id="inertiaScale" data-param="inertiaScale" data-kind="decimal2" min="0.8" max="1.2" step="0.01" value="1">
+            </div>
+          </div>
         </div>
-        <div class="sim-readout">
-          <span class="live-dot" id="simLiveDot"></span>
-          <b id="simStatus">运行</b>
-          <span id="simClock">0.00 s</span>
-        </div>
-        <div class="sim-grid">
-          <button type="button" class="btn btn-ghost" id="btnSimToggle">暂停</button>
-          <button type="button" class="btn btn-ghost" id="btnSimReset">重置姿态</button>
-          <button type="button" class="btn btn-ghost" id="btnImpulseHeave">垂向脉冲</button>
-          <button type="button" class="btn btn-ghost" id="btnImpulseRoll">侧倾脉冲</button>
-          <button type="button" class="btn btn-ghost" id="btnImpulsePitch">俯仰脉冲</button>
-          <button type="button" class="btn btn-ghost" id="btnSimSettle">回到平衡</button>
-        </div>
-        <div class="inline-note">
-          <span class="note-dot"></span>
-          物理步长固定为 2 ms；帧率决定每帧子步数，单帧接受上限 0.5 s、最多 128 子步，积压上限 0.5 s 且跨帧排空，超出计入 droppedTime，低于 4 Hz 为慢动作。脉冲在 0.12 s 内作用，用于观察弹簧—阻尼器与防倾杆的瞬态响应。
-        </div>
-      </section>
+      </details>
 
+      <!-- Layer 5: VIEW · Visual Preferences -->
+      <details class="panel-section details-section">
+        <summary>
+          <div class="section-head">
+            <h3>显示与剖视</h3>
+            <span class="section-hint">05 · VIEW</span>
+          </div>
+          <span class="summary-chevron" aria-hidden="true"></span>
+        </summary>
+        <div class="details-body">
+          <label class="switch-row">
+            <span><b>轮载矢量</b><small>箭头长度与法向力成正比（平均轮载 0.30 m，4.5 倍封顶）</small></span>
+            <span class="switch"><input type="checkbox" id="showLoads" data-param="showLoads" checked><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>质心与重力线</b><small>世界竖直投影，不随路面法向变化</small></span>
+            <span class="switch"><input type="checkbox" id="showCG" data-param="showCG" checked><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>三维载荷标注</b><small>在箭头端显示 N / kg 数值</small></span>
+            <span class="switch"><input type="checkbox" id="showLabels" data-param="showLabels"><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>车身剖视</b><small>透视车壳，检查摇臂、弹簧与防倾杆</small></span>
+            <span class="switch"><input type="checkbox" id="xray" data-param="xray"><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>机构标注</b><small>剖视时标出转向、传动与防倾杆位置</small></span>
+            <span class="switch"><input type="checkbox" id="showParts" data-param="showParts" checked><i></i></span>
+          </label>
+        </div>
+      </details>
     </div>
 
     <div class="panel-foot">
@@ -1464,11 +1845,11 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
     </div>
   </aside>
 
-  <aside class="panel panel-right is-open" id="panelTelemetry" aria-label="静态载荷遥测">
+  <aside class="panel panel-right is-open" id="panelTelemetry" aria-label="实验台遥测与示波器">
     <div class="panel-head">
       <div>
-        <div class="panel-kicker">TELEMETRY / DYNAMIC</div>
-        <h2>动态载荷</h2>
+        <div class="panel-kicker">TELEMETRY / 7-POST &amp; OSCILLOSCOPE</div>
+        <h2>实验遥测</h2>
       </div>
       <div class="panel-head-right">
         <div class="unit-toggle" role="group" aria-label="载荷单位">
@@ -1487,6 +1868,41 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
         <span></span>
       </div>
 
+      <!-- Layer 1: Garage Derived Static Feature Card -->
+      <section class="garage-card" id="garageFeatureCard" aria-label="静态调校特征卡">
+        <div class="garage-head">
+          <span class="garage-title">静态调校特征卡</span>
+          <span class="garage-balance-tag" id="garageBalanceTag">机械平衡</span>
+        </div>
+        <div class="balance-rulers">
+          <div class="ruler-row">
+            <span class="ruler-label">静载前轴比</span>
+            <div class="ruler-track"><i class="ruler-fill is-weight" id="rulerWeightBar" style="width:45.5%"></i><em class="ruler-mid"></em></div>
+            <b class="ruler-val" id="rulerWeightVal">45.5%</b>
+          </div>
+          <div class="ruler-row">
+            <span class="ruler-label">前侧倾刚度</span>
+            <div class="ruler-track"><i class="ruler-fill is-roll" id="rulerRollBar" style="width:46.8%"></i><em class="ruler-mid"></em></div>
+            <b class="ruler-val" id="rulerRollVal">46.8%</b>
+          </div>
+          <div class="ruler-row is-dim">
+            <span class="ruler-label">气动平衡</span>
+            <div class="ruler-track"><em class="ruler-mid"></em></div>
+            <b class="ruler-val">P3 接入</b>
+          </div>
+        </div>
+        <div class="garage-stats">
+          <div><span>固有频 h/φ/θ</span><b id="garageFreq">—</b></div>
+          <div><span>有效阻尼 ζ<sub>h</sub></span><b id="garageDamp">—</b></div>
+          <div><span>车高/余量 F·R</span><b id="garageRhGap">—</b></div>
+        </div>
+        <details class="kinematics-details" id="kinematicsDetails">
+          <summary><span>±30 mm 机构运动比曲线 i(δ)</span><span class="summary-chevron" aria-hidden="true"></span></summary>
+          <canvas id="kinematicsCanvas" class="kinematics-canvas" width="290" height="104" aria-label="机构运动比曲线"></canvas>
+        </details>
+      </section>
+
+      <!-- Layer 2: Live Motion, Corner Loads & Remaining Travel -->
       <div class="sim-readout sim-readout-telemetry">
         <span class="live-dot" id="telemetrySimDot"></span>
         <b id="telemetrySimState">运行</b>
@@ -1501,32 +1917,64 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
         <div><span>横摆 ψ</span><b id="dynYaw">—</b><small>°</small></div>
       </div>
 
+      <div class="rh-strip" aria-label="动态前后车高">
+        <span>动态车高</span>
+        <b>前 <em id="dynRhF">30.0</em> mm · 后 <em id="dynRhR">45.0</em> mm</b>
+        <span class="rh-badge" id="bumpBadge" hidden>限位触发</span>
+      </div>
+
       <div class="corner-grid" aria-label="四角动态载荷">
         <article class="corner-card" id="cornerFL">
-          <div class="corner-head"><span class="corner-code"><i></i>FL</span><span class="corner-name">左前</span></div>
+          <div class="corner-head"><span class="corner-code"><i></i>FL</span><span class="corner-gap" id="gapFL">余 50 mm</span></div>
           <div class="corner-value"><b id="loadFL">—</b><span data-unit-label>N</span></div>
           <div class="corner-sub"><span id="massEqFL">—</span><span class="corner-delta" id="deltaFL">±0</span></div>
           <div class="corner-bar"><i id="barFL"></i></div>
         </article>
         <article class="corner-card" id="cornerFR">
-          <div class="corner-head"><span class="corner-code"><i></i>FR</span><span class="corner-name">右前</span></div>
+          <div class="corner-head"><span class="corner-code"><i></i>FR</span><span class="corner-gap" id="gapFR">余 50 mm</span></div>
           <div class="corner-value"><b id="loadFR">—</b><span data-unit-label>N</span></div>
           <div class="corner-sub"><span id="massEqFR">—</span><span class="corner-delta" id="deltaFR">±0</span></div>
           <div class="corner-bar"><i id="barFR"></i></div>
         </article>
         <article class="corner-card" id="cornerRL">
-          <div class="corner-head"><span class="corner-code"><i></i>RL</span><span class="corner-name">左后</span></div>
+          <div class="corner-head"><span class="corner-code"><i></i>RL</span><span class="corner-gap" id="gapRL">余 55 mm</span></div>
           <div class="corner-value"><b id="loadRL">—</b><span data-unit-label>N</span></div>
           <div class="corner-sub"><span id="massEqRL">—</span><span class="corner-delta" id="deltaRL">±0</span></div>
           <div class="corner-bar"><i id="barRL"></i></div>
         </article>
         <article class="corner-card" id="cornerRR">
-          <div class="corner-head"><span class="corner-code"><i></i>RR</span><span class="corner-name">右后</span></div>
+          <div class="corner-head"><span class="corner-code"><i></i>RR</span><span class="corner-gap" id="gapRR">余 55 mm</span></div>
           <div class="corner-value"><b id="loadRR">—</b><span data-unit-label>N</span></div>
           <div class="corner-sub"><span id="massEqRR">—</span><span class="corner-delta" id="deltaRR">±0</span></div>
           <div class="corner-bar"><i id="barRR"></i></div>
         </article>
       </div>
+
+      <!-- Layer 3: Native Canvas Time-Domain Oscilloscope + A/B Ghost + Summary -->
+      <section class="osc-card" id="oscCard" aria-label="时域示波器与 A/B 对比">
+        <div class="osc-head">
+          <div class="osc-tabs" role="group" aria-label="示波器通道">
+            <button type="button" class="osc-tab is-active" data-osc-channel="attitude" aria-pressed="true">姿态车高</button>
+            <button type="button" class="osc-tab" data-osc-channel="loads" aria-pressed="false">四角轮载</button>
+            <button type="button" class="osc-tab" data-osc-channel="forces" aria-pressed="false">力元</button>
+            <button type="button" class="osc-tab" data-osc-channel="road" aria-pressed="false">路面行程</button>
+          </div>
+        </div>
+        <canvas id="oscCanvas" class="osc-canvas" width="316" height="144" aria-label="时域波形图"></canvas>
+        <div class="osc-hover" id="oscHoverReadout">悬停波形读取 A/B 时刻差值</div>
+        <div class="osc-toolbar">
+          <button type="button" class="osc-btn is-primary" id="btnPinA">锁定基准 A</button>
+          <button type="button" class="osc-btn" id="btnClearA" disabled>清除 A</button>
+          <button type="button" class="osc-btn" id="btnClearOsc">清空</button>
+        </div>
+        <div class="osc-baseline-tag" id="oscBaselineTag" hidden></div>
+        <div class="osc-summary-grid" id="oscSummary" aria-label="工况自动成绩单">
+          <div><span>CPLV 轮载波动</span><b id="sumCplv">—</b><small class="osc-delta" id="sumCplvDelta"></small></div>
+          <div><span>最小行程余量</span><b id="sumMinGap">—</b><small class="osc-delta" id="sumMinGapDelta"></small></div>
+          <div><span>触底时长</span><b id="sumBottomMs">—</b><small class="osc-delta" id="sumBottomMsDelta"></small></div>
+          <div><span>悬空卸载</span><b id="sumLiftMs">—</b><small class="osc-delta" id="sumLiftMsDelta"></small></div>
+        </div>
+      </section>
 
       <div class="telemetry-block">
         <div class="dist-head"><span>前轴 / 后轴</span><b><span id="frontShare">—</span><span class="muted"> / </span><span id="rearShare">—</span></b></div>
@@ -1541,42 +1989,51 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
         <div><span>坡面附着需求</span><b id="frictionDemand">—</b><small>tanβ</small></div>
       </div>
 
-      <div class="checks" id="checkList" aria-label="模型校核"></div>
+      <!-- Layer 4: Collapsed Single-Line Diagnostics Health Bar + Auto-Expand Drawer -->
+      <div class="health-bar" id="healthBar">
+        <span class="health-dot is-ok" id="healthDot"></span>
+        <span class="health-summary" id="healthSummary">500 Hz · 机构残差 0.000 mm · 求解正常</span>
+        <button type="button" class="link-btn" id="btnHealthToggle" aria-expanded="false" aria-controls="healthDrawer">详情</button>
+      </div>
 
-      <details class="telemetry-details">
-        <summary><span>详细状态</span><span class="summary-chevron" aria-hidden="true"></span></summary>
-        <dl class="data-list">
-          <div><dt>平面法向倾角 β</dt><dd id="planeTilt">—</dd></div>
-          <div><dt>质心纵向 x<sub>CG</sub></dt><dd id="cgLong">—</dd></div>
-          <div><dt>质心竖直投影偏移</dt><dd id="cgProjection">—</dd></div>
-          <div><dt>仿真状态</dt><dd id="simDetail">—</dd></div>
-          <div><dt>角点求解残差</dt><dd class="mono" id="cornerSolveStatus">—</dd></div>
-          <div><dt>车身位置 x / y / z</dt><dd class="mono" id="bodyPosition">—</dd></div>
-          <div><dt>车体升沉 h / 俯仰 / 侧倾</dt><dd id="bodyAttitude">—</dd></div>
-          <div><dt>车体角速度</dt><dd class="mono" id="bodyRates">—</dd></div>
-          <div><dt>四角行程 / 弹簧压缩</dt><dd class="mono" id="cornerTravel">—</dd></div>
-          <div><dt>弹簧 / 阻尼 / 防倾杆</dt><dd class="mono" id="cornerForces">—</dd></div>
-          <div><dt>实测运动比 前 / 后</dt><dd id="dynRatio">—</dd></div>
-          <div><dt>固有频率 h / θ / φ</dt><dd id="dynFreq">—</dd></div>
-          <div><dt>惯量 I<sub>xx</sub> / I<sub>yy</sub> / I<sub>zz</sub></dt><dd id="dynInertia">—</dd></div>
-          <div><dt>悬架杆件端点</dt><dd id="linkStatus">—</dd></div>
-          <div><dt>转向齿条 / 横拉杆</dt><dd id="steerStatus">—</dd></div>
-          <div><dt>防倾杆 F / R</dt><dd id="arbStatus">—</dd></div>
-          <div><dt>模型自检</dt><dd id="selfTestStatus">—</dd></div>
-        </dl>
-      </details>
+      <div class="health-drawer is-collapsed" id="healthDrawer">
+        <div class="checks" id="checkList" aria-label="模型校核"></div>
 
-      <div class="level-compare">
-        <div class="level-compare-head"><span>水平路面基准</span><button type="button" class="link-btn" id="btnLevelSnapshot">归零路面</button></div>
-        <div class="level-compare-grid">
-          <span>FL <b id="levelFL">—</b></span><span>FR <b id="levelFR">—</b></span>
-          <span>RL <b id="levelRL">—</b></span><span>RR <b id="levelRR">—</b></span>
+        <details class="telemetry-details">
+          <summary><span>详细状态</span><span class="summary-chevron" aria-hidden="true"></span></summary>
+          <dl class="data-list">
+            <div><dt>平面法向倾角 β</dt><dd id="planeTilt">—</dd></div>
+            <div><dt>质心纵向 x<sub>CG</sub></dt><dd id="cgLong">—</dd></div>
+            <div><dt>质心竖直投影偏移</dt><dd id="cgProjection">—</dd></div>
+            <div><dt>仿真状态</dt><dd id="simDetail">—</dd></div>
+            <div><dt>角点求解残差</dt><dd class="mono" id="cornerSolveStatus">—</dd></div>
+            <div><dt>车身位置 x / y / z</dt><dd class="mono" id="bodyPosition">—</dd></div>
+            <div><dt>车体升沉 h / 俯仰 / 侧倾</dt><dd id="bodyAttitude">—</dd></div>
+            <div><dt>车体角速度</dt><dd class="mono" id="bodyRates">—</dd></div>
+            <div><dt>四角行程 / 弹簧压缩</dt><dd class="mono" id="cornerTravel">—</dd></div>
+            <div><dt>弹簧 / 阻尼 / 防倾杆</dt><dd class="mono" id="cornerForces">—</dd></div>
+            <div><dt>实测运动比 前 / 后</dt><dd id="dynRatio">—</dd></div>
+            <div><dt>固有频率 h / θ / φ</dt><dd id="dynFreq">—</dd></div>
+            <div><dt>惯量 I<sub>xx</sub> / I<sub>yy</sub> / I<sub>zz</sub></dt><dd id="dynInertia">—</dd></div>
+            <div><dt>悬架杆件端点</dt><dd id="linkStatus">—</dd></div>
+            <div><dt>转向齿条 / 横拉杆</dt><dd id="steerStatus">—</dd></div>
+            <div><dt>防倾杆 F / R</dt><dd id="arbStatus">—</dd></div>
+            <div><dt>模型自检</dt><dd id="selfTestStatus">—</dd></div>
+          </dl>
+        </details>
+
+        <div class="level-compare">
+          <div class="level-compare-head"><span>水平路面基准</span><button type="button" class="link-btn" id="btnLevelSnapshot">归零路面</button></div>
+          <div class="level-compare-grid">
+            <span>FL <b id="levelFL">—</b></span><span>FR <b id="levelFR">—</b></span>
+            <span>RL <b id="levelRL">—</b></span><span>RR <b id="levelRR">—</b></span>
+          </div>
         </div>
       </div>
     </div>
 
     <div class="panel-foot panel-foot-telemetry">
-      <span class="live-dot"></span><span>固定步长 500 Hz</span><span class="foot-sep"></span><span>阶段二 / 动力学</span>
+      <span class="live-dot"></span><span>固定步长 500 Hz · 示波 100 Hz</span><span class="foot-sep"></span><span>七柱实验台</span>
     </div>
   </aside>
 
@@ -1615,8 +2072,8 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
           <path d="M25.5 32h11.8l2.7-4H28.2z" fill="var(--accent)"/>
         </svg>
       </div>
-      <div class="loading-title">FS-01 <span>动态底盘台</span></div>
-      <div class="loading-sub">正在构建几何与动力学模型</div>
+      <div class="loading-title">FS-01 <span>动态实验台</span></div>
+      <div class="loading-sub">正在构建七柱悬架与动力学模型</div>
       <div class="loading-bar"><i></i></div>
     </div>
   </div>
@@ -1637,8 +2094,8 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <div class="modal-kicker">MODEL NOTES / STAGE 02</div>
-          <h2 id="modalTitle">阶段二：六自由度与动态悬架</h2>
+          <div class="modal-kicker">MODEL NOTES / 7-POST TEST RIG</div>
+          <h2 id="modalTitle">FS-01 七柱动态实验台与五层架构</h2>
         </div>
         <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -1647,38 +2104,35 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
       <div class="modal-body">
         <div class="modal-cols">
           <section>
-            <h3><span>01</span>本期范围</h3>
-            <p>本页面是 <b>DESIGN.md</b> 阶段二的交互演示：在阶段一的外观、倾斜路面和静态四角载荷之上，加入车体六自由度、四角机构反解的弹簧—阻尼器和前后防倾杆动态。车体不再直接贴合路面，而是在悬挂力、重力和接触摩擦作用下积分升沉、俯仰、侧倾、纵移、横移与横摆。</p>
+            <h3><span>01</span>本期范围（P1 七柱实验台）</h3>
+            <p>本页面是 <b>DESIGN.md</b> 第 21 节确立的 F1 车辆动力学交互实验台首期交付：在六自由度刚体、共享硬点反解卧式悬架与库仑驻车/滑移之上，建立 <b>spec / setup / condition / input / view</b> 五层参数边界，接入四角独立路面激励（七柱台）、前后静态车高与渐进触底限位块，以及原生 Canvas 时域示波器与 A/B 基准对比。</p>
             <ul class="check-list-static">
-              <li>六自由度刚体：三轴平动、三轴转动，四元数姿态，固定步长 2 ms 半隐式积分</li>
-              <li>四角双横臂、前推杆/后拉杆、车内摇臂与卧式弹簧—阻尼器按硬点实时反解，线圈长度直接产生弹簧力与阻尼力</li>
-              <li>前后横向扭杆式防倾杆按左右行程差产生等大反向作用力</li>
-              <li>四轮接地点保持在倾斜平面内，切向库仑摩擦承担坡面驻车与滑移</li>
-              <li>车身、车轮、车内摇臂、推/拉杆、卧式弹簧—阻尼器与载荷箭头共享同一动态姿态；内部件通过车体包络检查</li>
+              <li>五层状态解耦：底盘硬件规格、车房调校、路面工况、实时激励与视图偏好职责分离；转向与激励不污染调校存档</li>
+              <li>七柱台四角独立路面位移 u<sub>road,i</sub>(t) 与解析垂向速度：支持单侧吃路肩、锯齿路肩、同相升沉扫频（1–8 Hz）与反相侧倾激励</li>
+              <li>静态前后车高联动弹簧参考长与姿态；行程末端 C<sup>1</sup> 平滑渐进触底限位块（非负推力 + 耗散接触阻尼）</li>
+              <li>100 Hz 环形采样原生 Canvas 示波器、锁定基准 A 虚实叠图与工况自动成绩单（CPLV、最小余量、触底/悬空时长）</li>
+              <li>固定步长 500 Hz 确定性半隐式积分，支持 1× / 0.25× / 0.1× 慢动作回放观察瞬态机构运动</li>
             </ul>
-            <p class="muted-note">阶段三、四（轮胎侧偏/纵滑、后轴驱动、空气动力学）尚未接入。当前悬架仍为等效轮心力学与共享硬点运动学；横臂不参与载荷计算，轮胎切向力只用于驻车/滑移，不产生侧偏力。转向只驱动前轮和拉杆，不产生侧向力。</p>
+            <p class="muted-note">模型边界显式声明：轮胎侧偏/纵滑、后轴驱动/制动分配将在 P2 接入；空气动力学下压力与高速配平将在 P3 接入。当前仍为等效轮心力学（未建模非簧载高频轮跳质量与叉臂抗俯冲分流），转向仅驱动前轮与拉杆姿态。</p>
           </section>
 
           <section>
-            <h3><span>02</span>动力学求解</h3>
-            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。车体状态为参考点位置 <b>r</b> = (x, y, z)、速度 <b>v</b>、姿态四元数 q 和车体角速度 <b>ω</b>。四元数按 q̇ = ½ q ⊗ (0, <b>ω</b>) 推进，欧拉角按 R = R<sub>y</sub>(ψ)R<sub>z</sub>(θ)R<sub>x</sub>(φ) 提取；正俯仰抬车头，正侧倾压低右侧，正横摆向左转。</p>
+            <h3><span>02</span>动力学与限位求解</h3>
+            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。车体状态为质心位置 <b>r</b><sub>CG</sub>、速度 <b>v</b>、四元数 q 与体轴角速度 <b>ω</b>；四角独立路面高度 u<sub>road,i</sub>(t) 直接进入机构接地约束 n<sub>b</sub>·C − R√(1−(n<sub>b</sub>·a)²) = u<sub>road,i</sub> − y<sub>body</sub>。</p>
             <div class="eq">m dv/dt = m g + ΣN<sub>i</sub> e<sub>y</sub> + Σf<sub>i</sub> + F<sub>impulse</sub><br>I<sub>CG</sub> dω/dt + ω × (I<sub>CG</sub>ω) = Σ(r<sub>i</sub> − r<sub>CG</sub>) × F<sub>i</sub></div>
-            <p>每个角的弹簧力为 N<sub>i</sub> = N<sub>i0</sub> − k<sub>w,i</sub>δ<sub>i</sub> − c<sub>w,i</sub>δ̇<sub>i</sub> + F<sub>arb,i</sub>，其中 δ<sub>i</sub> 是车体在轮心处的法向位移，负值表示弹簧压缩；N<sub>i0</sub> 是设计姿态角重量，k<sub>w</sub> 是轮心等效刚度，c<sub>w</sub> = 2ζ√(k<sub>w</sub>m<sub>i</sub>) 由阻尼比 ζ 换算。防倾杆取左右行程差 Δ = δ<sub>L</sub> − δ<sub>R</sub>：</p>
-            <div class="eq">F<sub>arb,L</sub> = −k<sub>a</sub>Δ，F<sub>arb,R</sub> = +k<sub>a</sub>Δ</div>
-            <p>运动比 i 由四角机构实时反解，不再作为输入：k<sub>s</sub> = k<sub>w</sub>/i<sup>2</sup>，c<sub>s</sub> = c<sub>w</sub>/i<sup>2</sup>。弹簧力取实际线圈长度 F<sub>s</sub> = k<sub>s</sub>(L − L<sub>ref</sub>) 加阻尼 c<sub>s</sub>L̇，再经机构雅可比换成轮心力。页面里的弹簧伸缩量、横臂、拉杆、摇臂和防倾杆均由同一次反解驱动，因此画面与载荷是同一组数。</p>
-            <p>车轮中心保持在路面上方一个轮胎半径处，车身相对路面的姿态产生四角行程。积分采用半隐式欧拉，步长固定为 1/500 s；渲染帧只累积并执行整数个子步，因此改变刷新率不会改变物理结果。脉冲试验在 0.12 s 内施加垂向力，用来观察弹簧—阻尼器和防倾杆的瞬态。</p>
-            <p>切向接触使用简化的库仑摩擦：静止且所需切向力不超过 μΣN<sub>i</sub> 时按法向载荷比例分配静摩擦并保持平面速度为零；超过容量或已经滑移时按 μN<sub>i</sub> 施加动摩擦。该模型只承担坡面驻车与滑移，不产生轮胎侧偏力，阶段三将替换为完整的轮胎滑移模型。</p>
+            <p>相对轮跳 δ<sub>rel,i</sub> = y<sub>corner,i</sub> − u<sub>road,i</sub> 驱动弹簧、阻尼与防倾杆。当压缩行程超过限位间隙 g<sub>gap,i</sub> 产生渗透量 p<sub>i</sub> &gt; 0 时，触底限位块施加平滑非负推力与耗散接触阻尼：</p>
+            <div class="eq">F<sub>bump,i</sub> = max(0, k<sub>bs</sub> p<sub>i</sub>² / (p<sub>i</sub> + p<sub>ref</sub>) + c<sub>bs</sub> (p<sub>i</sub>/(p<sub>i</sub> + p<sub>ref</sub>)) δ̇<sub>comp,i</sub>)</div>
+            <p>同相升沉激励左右行程差 Δ = 0，防倾杆零介入；反相侧倾激励产生左右行程差，防倾杆直接提供等大反向滚转力偶。示波器按每 5 个物理子步（100 Hz）抽样记录，与浏览器渲染帧率无关。</p>
           </section>
         </div>
 
         <section class="modal-wide">
-          <h3><span>03</span>阶段二验收映射</h3>
+          <h3><span>03</span>P1 实验台验收映射</h3>
           <div class="acceptance-grid">
-            <div class="acceptance-item"><span class="acc-num">A</span><div><b>六自由度车体</b><p>位置、速度、四元数姿态与角速度完整积分；水平路面收敛到设计姿态，倾斜路面收敛到与静力解一致的载荷。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">B</span><div><b>四角弹簧—阻尼器</b><p>设计位置轮心刚度与阻尼比可调；运动比由机构反解并随行程变化；脉冲后按阻尼比衰减，不出现非预期持续振荡或发散。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">C</span><div><b>防倾杆动态</b><p>左右同向行程不产生扭转；反向行程产生等大反向力；提高硬度抑制侧倾，并改变前后轴侧倾载荷转移。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">D</span><div><b>机构与视觉同步</b><p>车身六自由度带动车轮平面位置与横摆；杆件端点跟随车体与立柱；弹簧、摇臂、推/拉杆与载荷箭头使用同一次求解结果；摇臂、弹簧和防倾杆置于车体内。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">E</span><div><b>数值与交互</b><p>固定步长 500 Hz，渲染帧率不改变结果；暂停、重置、三种脉冲可复现；低附着时六自由度滑移并给出警告。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">A</span><div><b>五层架构与性能</b><p>五层状态职责分离与旧 API 兼容；悬架求解热路径零临时对象分配，单子步 p95 ≤ 0.04 ms。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">B</span><div><b>七柱路面激励</b><p>同相扫频共振峰随阻尼比单调下降且 ARB 零力；反相激励激活 ARB；路肩冲击按轴距精确延迟 L/v。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">C</span><div><b>车高与触底限位</b><p>静态车高改变设计姿态而不破坏水平轮载平衡；触底限位严格非负且能量单调耗散。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">D</span><div><b>示波器与 A/B 复盘</b><p>四通道原生 Canvas 波形、Pin A 虚实叠图、悬停差值读数与 CPLV/触底/悬空成绩单。</p></div></div>
           </div>
         </section>
 
@@ -1686,28 +2140,25 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
           <section>
             <h3><span>04</span>模型自检</h3>
             <div class="selftest-summary" id="selfTestSummary">未运行</div>
-            <p class="muted-note">动态自检在首次打开或参数 revision 变化后按需分片执行；参数不变时复用缓存，旧 revision 的运行结果会取消或丢弃。</p>
+            <p class="muted-note">动态自检在首次打开或物理参数 revision 变化后按需分片执行；视图切换与转向输入不触发自检失效。</p>
             <ul class="selftest-list" id="selfTestList"></ul>
           </section>
           <section>
             <h3><span>05</span>操作与约定</h3>
             <ul class="key-list">
-              <li><span>拖动</span> 环绕观察（场景跟随指针），滚轮以光标为中心缩放，右键/中键或 Shift+拖动平移，双击重置</li>
+              <li><span>拖动</span> 环绕观察，滚轮以光标为中心缩放，右键/中键或 Shift+拖动平移，双击重置</li>
               <li><span>画布键盘</span> 聚焦画布后，方向键旋转，Shift+方向键平移，+ / − 或 PageUp / PageDown 缩放</li>
-              <li><span>1 – 5</span> 切换三分之四、侧视、前视、后视、顶视；三视使用水平正交投影，顶视为正交俯视，<span>O</span> 切换投影，<span>R</span> 重置视角</li>
-              <li><span>取景</span> 视线不滚转，相机不低于台面水平面；手动缩放范围 0.9 – 14 m 可视高度，窄屏按车宽自动退距</li>
-              <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆），<span>R</span> 返回总览</li>
+              <li><span>1 – 5</span> 切换三分之四、侧视、前视、后视、顶视；<span>O</span> 切换正交/透视，<span>R</span> 重置视角</li>
+              <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆）</li>
               <li><span>F</span> 轮载矢量，<span>G</span> 质心，<span>H</span> 水平路面，<span>空格</span> 暂停/继续（焦点不在控件上时）</li>
-              <li><span>动态</span> 参数面板底部可暂停、重置姿态，或施加垂向、侧倾、俯仰脉冲</li>
-              <li><span>单位</span> 遥测面板可在 N 与 kg 等效之间切换；kg 值按 g = 9.80665 m/s² 换算</li>
-              <li><span>保存</span> 参数会写入浏览器本地存储；“复制参数”输出当前状态的 JSON</li>
+              <li><span>A/B 对比</span> 跑完一次路肩或扫频后点“锁定基准 A”，调整阻尼/刚度重跑即可同屏对比虚实波形与 CPLV 差值</li>
             </ul>
-            <p class="muted-note">所有几何、纹理和渲染均在本地生成，页面不依赖网络。使用 Three.js r149（MIT License）。</p>
+            <p class="muted-note">所有几何、纹理、示波器与渲染均在本地生成，页面完全离线运行。使用 Three.js r149（MIT License）。</p>
           </section>
         </div>
         <div class="modal-foot">
-          <span>Formula Simulator · 阶段二演示 v0.4.1 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
-          <span>六自由度 / 弹簧阻尼器 / 扭杆防倾杆 / 固定步长</span>
+          <span>Formula Simulator · 七柱动态实验台 v0.4.1 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
+          <span>五层架构 / 七柱台 / 触底限位 / 示波器 A/B 对比</span>
         </div>
       </div>
     </div>
@@ -11371,7 +11822,11 @@ function formatOutputValue(param, value) {
     case 'friction':
       return Number(value).toFixed(2);
     case 'mass':
+    case 'dryMass':
+    case 'fuelMass':
       return formatInt(value) + ' kg';
+    case 'inertiaScale':
+      return Number(value).toFixed(2) + '×';
     case 'frontWeightPct':
       return Number(value).toFixed(1) + '%';
     case 'cgHeight':
@@ -11391,6 +11846,11 @@ function formatOutputValue(param, value) {
     case 'arbFront':
     case 'arbRear':
       return formatInt(value) + '%';
+    case 'rideHeightF':
+    case 'rideHeightR':
+    case 'bumpStopGapF':
+    case 'bumpStopGapR':
+      return formatInt(value) + ' mm';
     default:
       return String(value);
   }
@@ -11445,6 +11905,54 @@ function syncControlsFromState() {
     xrayButton.setAttribute('aria-pressed', String(Boolean(state.xray)));
   }
   updateRoadChips();
+  updateChassisPresetChips();
+  updatePlaybackButtons();
+}
+
+function updateChassisPresetChips() {
+  const active = state.chassisPreset || 'modern';
+  $$('[data-chassis-preset]').forEach((button) => {
+    const matches = button.dataset.chassisPreset === active;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+}
+
+function applyChassisPresetUI(name) {
+  if (typeof CHASSIS_PRESETS === 'undefined' || !CHASSIS_PRESETS[name]) return;
+  applyRigPatch('spec', { chassisPreset: name });
+  syncControlsFromState();
+  persistRigLayers(['setup']);
+  refreshAll({ rebuild: true, reason: 'geometry' });
+  showToast('已切换底盘原型：' + CHASSIS_PRESETS[name].label);
+}
+
+function updatePlaybackButtons() {
+  const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
+  $$('[data-playback-rate]').forEach((button) => {
+    const matches = Math.abs(Number(button.dataset.playbackRate) - rate) < 1e-3;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+}
+
+function applyPlaybackRate(rate) {
+  applyRigPatch('view', { playbackRate: Number(rate) });
+  updatePlaybackButtons();
+  persistRigLayers(['view']);
+  showToast('回放倍率：' + state.playbackRate + '×');
+}
+
+function simulationExcitation(kind) {
+  if (!SIM) SIM = simCreate(state);
+  const exc = simStartExcitation(SIM, kind);
+  if (!exc) return;
+  RIG_CONFIG.input.excitation = { kind: exc.kind, label: exc.label, startTime: exc.startTime, duration: exc.duration };
+  if (typeof oscBeginRun === 'function') {
+    oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
+  }
+  syncSimControls(UI.lastModel);
+  showToast(`已触发七柱激励：${exc.label}`);
 }
 
 function roadPresetTable() {
@@ -11572,6 +12080,10 @@ function simulationImpulse(kind) {
   if (!SIM) SIM = simCreate(state);
   const labels = { heave: '垂向脉冲', roll: '侧倾脉冲', pitch: '俯仰脉冲' };
   if (!simApplyImpulse(SIM, kind)) return;
+  if (typeof oscBeginRun === 'function') {
+    const runKind = 'impulse' + kind.charAt(0).toUpperCase() + kind.slice(1);
+    oscBeginRun(runKind, SIM.time, { label: labels[kind] || '脉冲', duration: SIM_IMPULSE_SECONDS, tailDuration: 1.6 });
+  }
   syncSimControls(UI.lastModel);
   showToast(`已施加${labels[kind] || '脉冲'}，观察弹簧—阻尼器响应`);
 }
@@ -12305,10 +12817,98 @@ function syncSimControls(model = UI.lastModel) {
   renderSimStatus(model);
 }
 
+function refreshGarageCard(model) {
+  if (!model || !model.staticFeatures) return;
+  const f = model.staticFeatures;
+  const weightPct = clamp(f.frontWeightPct, 0, 100);
+  const rollPct = clamp(f.frontRollStiffnessPct, 0, 100);
+  const wBar = document.getElementById('rulerWeightBar');
+  if (wBar) wBar.style.width = weightPct.toFixed(1) + '%';
+  setText('rulerWeightVal', weightPct.toFixed(1) + '%');
+  const rBar = document.getElementById('rulerRollBar');
+  if (rBar) rBar.style.width = rollPct.toFixed(1) + '%';
+  setText('rulerRollVal', rollPct.toFixed(1) + '%');
+
+  const tag = document.getElementById('garageBalanceTag');
+  if (tag) {
+    const delta = rollPct - weightPct;
+    tag.classList.toggle('is-oversteer', delta < -1.5);
+    if (delta > 2.5) tag.textContent = '偏不足转向 (+' + delta.toFixed(1) + '%)';
+    else if (delta < -1.5) tag.textContent = '偏转向过度 (' + delta.toFixed(1) + '%)';
+    else tag.textContent = '机械中性 (' + (delta >= 0 ? '+' : '') + delta.toFixed(1) + '%)';
+  }
+
+  if (f.frequencies) {
+    setText('garageFreq', `${f.frequencies.heave.toFixed(1)} / ${f.frequencies.roll.toFixed(1)} / ${f.frequencies.pitch.toFixed(1)} Hz`);
+  }
+  if (Number.isFinite(f.heaveDampingRatio)) {
+    setText('garageDamp', `${f.heaveDampingRatio.toFixed(2)} ζ`);
+  }
+  if (f.rideHeightStaticMm && f.bumpStopGapMm) {
+    setText('garageRhGap', `${Math.round(f.rideHeightStaticMm.front)}/${Math.round(f.rideHeightStaticMm.rear)} · ${Math.round(f.bumpStopGapMm.front)}/${Math.round(f.bumpStopGapMm.rear)}`);
+  }
+
+  const kinDetails = document.getElementById('kinematicsDetails');
+  if (kinDetails && kinDetails.open && typeof drawKinematicsCanvas === 'function' && typeof suspKinematicsSweep === 'function') {
+    const geomRev = model.geometryRevision || 0;
+    if (UI.lastKinematicsRevision !== geomRev && model.suspension && model.suspension.corners) {
+      UI.lastKinematicsRevision = geomRev;
+      drawKinematicsCanvas(suspKinematicsSweep(model.suspension.corners, 30, 12));
+    }
+  }
+}
+
+function setHealthDrawerOpen(open, userTriggered = false) {
+  const drawer = document.getElementById('healthDrawer');
+  const btn = document.getElementById('btnHealthToggle');
+  if (!drawer) return;
+  if (userTriggered) UI.healthManualOverride = open;
+  drawer.classList.toggle('is-collapsed', !open);
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(Boolean(open)));
+    btn.textContent = open ? '收起' : '详情';
+  }
+}
+
+function refreshHealthBar(model) {
+  const bar = document.getElementById('healthBar');
+  const dot = document.getElementById('healthDot');
+  if (!bar || !model) return;
+  const sim = model.sim || null;
+  const solverState = solverStateOf(model);
+  const residuals = Array.isArray(model.rockerResidualMm) ? model.rockerResidualMm : [];
+  const maxRes = residuals.length ? Math.max.apply(null, residuals) : 0;
+  const tests = UI.selfTests || [];
+  const passed = tests.filter((t) => t.ok).length;
+  const dropped = sim && Number.isFinite(sim.droppedTime) ? sim.droppedTime : 0;
+  const hasError = solverState === 'failed' || (sim && (!sim.finite || sim.recovered));
+  const hasWarn = hasError || solverState === 'degraded' || model.liftedCount > 0 || model.bottomed || (sim && sim.sliding) || (tests.length > 0 && passed < tests.length);
+
+  bar.classList.toggle('is-error', hasError);
+  bar.classList.toggle('is-warn', !hasError && hasWarn);
+  if (dot) {
+    dot.className = 'health-dot ' + (hasError ? 'is-error' : hasWarn ? 'is-warn' : 'is-ok');
+  }
+  const solverLabel = solverState === 'failed' ? '求解失败' : solverState === 'degraded' ? '求解降级' : '求解正常';
+  const extras = [];
+  if (model.bottomed) extras.push('触底限位');
+  if (model.liftedCount > 0) extras.push(`${model.liftedCount}轮卸载`);
+  if (dropped > 0.25) extras.push(`丢帧 ${dropped.toFixed(1)}s`);
+  const summaryText = `${sim ? sim.stepHz : 500} Hz · 残差 ${Number.isFinite(maxRes) ? maxRes.toFixed(3) : '0.000'} mm · ${solverLabel} · 自检 ${passed}/${tests.length}${extras.length ? ' · ' + extras.join(' · ') : ''}`;
+  setText('healthSummary', summaryText);
+
+  if (hasWarn) {
+    setHealthDrawerOpen(true, false);
+  } else if (UI.healthManualOverride !== true) {
+    setHealthDrawerOpen(false, false);
+  }
+}
+
 function refreshTelemetry(model) {
   UI.lastModel = model;
   if (!model) return;
   ensureStaticSelfTests();
+  refreshGarageCard(model);
   const sim = model.sim || null;
   const loads = model.loads.slice();
   const sumLoads = loads.reduce((acc, value) => acc + value, 0);
@@ -12316,6 +12916,13 @@ function refreshTelemetry(model) {
   setText('topBeta', model.frame.betaDeg.toFixed(1) + '°');
   setText('topNormal', `${loadDisplay(sumLoads)} ${unitDisplay()}`);
   setText('topFrontShare', (model.frontShare * 100).toFixed(1) + '%');
+
+  if (model.rideHeightDynamicMm) {
+    setText('dynRhF', model.rideHeightDynamicMm.front.toFixed(1));
+    setText('dynRhR', model.rideHeightDynamicMm.rear.toFixed(1));
+  }
+  const bumpBadge = document.getElementById('bumpBadge');
+  if (bumpBadge) bumpBadge.hidden = !(model.bumpStopActive || model.bottomed);
 
   const maxLoad = Math.max(...loads, 1);
   const avgLoad = sumLoads / 4;
@@ -12328,10 +12935,16 @@ function refreshTelemetry(model) {
     const sub = document.getElementById('massEq' + corner.key);
     const deltaEl = document.getElementById('delta' + corner.key);
     const bar = document.getElementById('bar' + corner.key);
+    const gapEl = document.getElementById('gap' + corner.key);
     const unitLabel = card ? card.querySelector('[data-unit-label]') : null;
 
     if (value) value.textContent = loadDisplay(load);
     if (unitLabel) unitLabel.textContent = unitDisplay();
+    if (gapEl && Array.isArray(model.remainingGapMm)) {
+      const rem = model.remainingGapMm[index];
+      const bumpF = model.bumpStopForce ? model.bumpStopForce[index] : 0;
+      gapEl.textContent = rem <= 0 || bumpF > 1 ? `触底 ${Math.abs(rem).toFixed(1)}mm` : `余 ${Math.round(rem)} mm`;
+    }
     if (sub) {
       sub.textContent = state.units === 'kg'
         ? `≈ ${formatInt(load)} N`
@@ -12354,6 +12967,8 @@ function refreshTelemetry(model) {
     if (card) {
       card.classList.toggle('is-max', load === maxLoad && load > 0);
       card.classList.toggle('is-low', load < avgLoad * 0.78);
+      const isBottomed = Array.isArray(model.remainingGapMm) && model.remainingGapMm[index] <= 0;
+      card.classList.toggle('is-bottomed', isBottomed);
     }
   });
 
@@ -12477,7 +13092,14 @@ function refreshTelemetry(model) {
   setText('cornerSolveStatus', Number.isFinite(solveMax) ? `max ${solveMax.toFixed(3)} / 0.100 mm · 不可用 ${solveUnavailable} 角 · ${solveState === 'failed' ? '求解失败' : solveState === 'degraded' ? '求解降级' : '求解正常'}` : '—');
   syncSimControls(model);
   refreshChecks(model);
+  refreshHealthBar(model);
   refreshLabelContent(model);
+  if (typeof oscDraw === 'function') oscDraw(false);
+  if (typeof oscRenderSummaryDOM === 'function') oscRenderSummaryDOM();
+  const activeKind = model.excitation && model.excitation.active ? model.excitation.kind : '';
+  $$('[data-excitation]').forEach((btn) => {
+    btn.classList.toggle('is-running', btn.dataset.excitation === activeKind);
+  });
 }
 
 /* ------------------------------ screenshot ------------------------------ */
@@ -12564,17 +13186,70 @@ function bindControls() {
       const value = Number(input.value);
       if (!Number.isFinite(value)) return;
       const rebuild = input.dataset.rebuild === '1';
-      state[param] = value;
-      if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
+      if (param === 'fuelMass') {
+        applyRigPatch('setup', { fuelMass: value });
+        syncParamOutput('mass');
+      } else if (param === 'mass') {
+        applyRigPatch('setup', { mass: value });
+        syncParamOutput('fuelMass');
+      } else {
+        state[param] = value;
+        if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
+      }
       refreshSliderFill(input);
       const output = document.getElementById(param + 'Out');
-      if (output) output.textContent = formatOutputValue(param, value);
-      input.setAttribute('aria-valuetext', formatOutputValue(param, value));
+      if (output) output.textContent = formatOutputValue(param, state[param]);
+      input.setAttribute('aria-valuetext', formatOutputValue(param, state[param]));
       updateRoadChips();
+      updateChassisPresetChips();
       persistLayerForParam(param);
       refreshAll({ rebuild });
     });
+    if (param === 'steer') {
+      const springBack = () => {
+        if (state.steerHold) return;
+        if (Math.abs(state.steer) < 1e-6) return;
+        applyRigPatch('input', { steerDeg: 0 });
+        syncParamOutput('steer');
+        refreshAll({ rebuild: false });
+      };
+      listenUI(input, 'pointerup', springBack);
+      listenUI(input, 'change', springBack);
+    }
   });
+
+  $$('[data-chassis-preset]').forEach((button) => {
+    listenUI(button, 'click', () => applyChassisPresetUI(button.dataset.chassisPreset));
+  });
+
+  $$('[data-playback-rate]').forEach((button) => {
+    listenUI(button, 'click', () => applyPlaybackRate(button.dataset.playbackRate));
+  });
+
+  $$('[data-excitation]').forEach((button) => {
+    listenUI(button, 'click', () => simulationExcitation(button.dataset.excitation));
+  });
+
+  const btnHealthToggle = document.getElementById('btnHealthToggle');
+  if (btnHealthToggle) {
+    listenUI(btnHealthToggle, 'click', () => {
+      const drawer = document.getElementById('healthDrawer');
+      const currentlyOpen = drawer && !drawer.classList.contains('is-collapsed');
+      setHealthDrawerOpen(!currentlyOpen, true);
+    });
+  }
+
+  const kinDetails = document.getElementById('kinematicsDetails');
+  if (kinDetails) {
+    listenUI(kinDetails, 'toggle', () => {
+      if (kinDetails.open && UI.lastModel && UI.lastModel.suspension && typeof drawKinematicsCanvas === 'function') {
+        UI.lastKinematicsRevision = UI.lastModel.geometryRevision || 0;
+        drawKinematicsCanvas(suspKinematicsSweep(UI.lastModel.suspension.corners, 30, 12));
+      }
+    });
+  }
+
+  if (typeof bindOscilloscopeUI === 'function') bindOscilloscopeUI();
 
   $$('[data-road-preset]').forEach((button) => {
     listenUI(button, 'click', () => applyRoadPreset(button.dataset.roadPreset));
@@ -12850,6 +13525,713 @@ UI.resetAll = resetAll;
 
 
 /* =========================================================================
+   32-oscilloscope.js — native Canvas 2D time-domain oscilloscope, A/B ghost
+   overlay, maneuver summary metrics (CPLV/bottoming/lift) & kinematics plot
+   ========================================================================= */
+
+const OSC_CAPACITY = 600; // 6.0 s at 100 Hz
+const OSC_DT = 0.01;      // 100 Hz sampling period
+
+const OSC_CHANNEL_DEFS = {
+  attitude: {
+    id: 'attitude',
+    label: '姿态车高',
+    zeroLine: 0,
+    unit: 'mm / °×10',
+    series: [
+      { key: 'rhF', label: 'RH-F', unit: 'mm', color: '#45d9c8', get: (s) => s.rhF },
+      { key: 'rhR', label: 'RH-R', unit: 'mm', color: '#ddb573', get: (s) => s.rhR },
+      { key: 'pitch', label: 'θ×10', unit: '°', rawUnit: '°', scale: 10, color: '#ff6738', get: (s) => s.pitchDeg * 10, raw: (s) => s.pitchDeg },
+      { key: 'roll', label: 'φ×10', unit: '°', rawUnit: '°', scale: 10, color: '#6eb2ff', get: (s) => s.rollDeg * 10, raw: (s) => s.rollDeg }
+    ]
+  },
+  loads: {
+    id: 'loads',
+    label: '四角轮载',
+    zeroLine: 0,
+    unit: 'N',
+    series: [
+      { key: 'fl', label: 'FL', color: '#45d9c8', get: (s, u) => (u === 'kg' ? s.loads[0] / GRAVITY : s.loads[0]) },
+      { key: 'fr', label: 'FR', color: '#6eb2ff', get: (s, u) => (u === 'kg' ? s.loads[1] / GRAVITY : s.loads[1]) },
+      { key: 'rl', label: 'RL', color: '#ff865d', get: (s, u) => (u === 'kg' ? s.loads[2] / GRAVITY : s.loads[2]) },
+      { key: 'rr', label: 'RR', color: '#ddb573', get: (s, u) => (u === 'kg' ? s.loads[3] / GRAVITY : s.loads[3]) }
+    ]
+  },
+  forces: {
+    id: 'forces',
+    label: '力元分解',
+    zeroLine: 0,
+    unit: 'N',
+    series: [
+      { key: 'spring', label: 'ΔFs', color: '#45d9c8', get: (s, _u, base) => s.springF[0] - (base ? base.spring0 : 0) },
+      { key: 'damper', label: 'Fd', color: '#6eb2ff', get: (s) => s.damperF[0] },
+      { key: 'arb', label: 'Farb', color: '#ddb573', get: (s) => s.arbF[0] },
+      { key: 'bump', label: 'Fbump', color: '#ff7474', get: (s) => s.bumpF[0] }
+    ]
+  },
+  road: {
+    id: 'road',
+    label: '路面行程',
+    zeroLine: 0,
+    unit: 'mm',
+    series: [
+      { key: 'uFL', label: 'u-FL', color: '#ddb573', get: (s) => s.roadMm[0] },
+      { key: 'uRL', label: 'u-RL', color: '#ff865d', get: (s) => s.roadMm[2] },
+      { key: 'trFL', label: 'δ-FL', color: '#45d9c8', get: (s) => s.travelMm[0] },
+      { key: 'gapFL', label: '余量', color: '#5ee2a0', get: (s) => s.remGapMm[0] }
+    ]
+  }
+};
+
+const OSC = {
+  channel: 'attitude',
+  samples: [],
+  run: null,
+  baselineA: null,
+  lastSummary: null,
+  hoverIndex: -1,
+  hoverX: null,
+  canvas: null,
+  ctx: null,
+  lastDrawAt: 0,
+  dirty: true
+};
+
+function oscSetupTag() {
+  return `k ${Math.round(state.wheelRateF)}/${Math.round(state.wheelRateR)} · ζ ${Number(state.dampingF).toFixed(2)} · ARB ${Math.round(state.arbFront)}/${Math.round(state.arbRear)} · RH ${Math.round(state.rideHeightF)}/${Math.round(state.rideHeightR)}`;
+}
+
+function oscResetBuffer() {
+  OSC.samples = [];
+  OSC.run = null;
+  OSC.lastSummary = null;
+  OSC.hoverIndex = -1;
+  OSC.dirty = true;
+}
+
+function oscBeginRun(kind, startTime, meta = {}) {
+  const duration = Number.isFinite(meta.duration) ? meta.duration : 2.0;
+  const tailDuration = Number.isFinite(meta.tailDuration) ? meta.tailDuration : 0.8;
+  OSC.run = {
+    kind: kind || 'manual',
+    label: meta.label || kind || '工况',
+    startTime: Number.isFinite(startTime) ? startTime : 0,
+    duration,
+    captureUntil: (Number.isFinite(startTime) ? startTime : 0) + duration + tailDuration,
+    active: true,
+    samples: [],
+    setupTag: oscSetupTag()
+  };
+  OSC.dirty = true;
+}
+
+function oscRecordSample(sample) {
+  if (!sample) return;
+  OSC.samples.push(sample);
+  if (OSC.samples.length > OSC_CAPACITY) {
+    OSC.samples.shift();
+  }
+  if (OSC.run && OSC.run.active) {
+    if (sample.t <= OSC.run.captureUntil && OSC.run.samples.length < OSC_CAPACITY) {
+      const relSample = Object.assign({}, sample, {
+        tRel: Math.max(0, sample.t - OSC.run.startTime)
+      });
+      OSC.run.samples.push(relSample);
+      OSC.lastSummary = oscComputeSummary(OSC.run.samples, OSC.run);
+    } else {
+      OSC.run.active = false;
+      OSC.lastSummary = oscComputeSummary(OSC.run.samples, OSC.run);
+    }
+  } else if (OSC.samples.length >= 2) {
+    OSC.lastSummary = oscComputeSummary(OSC.samples, null);
+  }
+  OSC.dirty = true;
+}
+
+function oscComputeSummary(samples, runMeta) {
+  const n = samples ? samples.length : 0;
+  if (!n) return null;
+  const meanLoads = [0, 0, 0, 0];
+  let minGapMm = Infinity;
+  let minRideHeightMm = Infinity;
+  let bottomCount = 0;
+  let liftCount = 0;
+  const first = samples[0];
+  const heave0 = first.heaveMm;
+  const pitch0 = first.pitchDeg;
+  const roll0 = first.rollDeg;
+  let peakHeaveMm = 0;
+  let peakPitchDeg = 0;
+  let peakRollDeg = 0;
+  let maxBumpN = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const s = samples[i];
+    for (let c = 0; c < 4; c += 1) {
+      meanLoads[c] += s.loads[c];
+      if (s.remGapMm[c] < minGapMm) minGapMm = s.remGapMm[c];
+      if (s.bumpF[c] > maxBumpN) maxBumpN = s.bumpF[c];
+    }
+    const minRh = Math.min(s.rhF, s.rhR);
+    if (minRh < minRideHeightMm) minRideHeightMm = minRh;
+    if (s.bottomed) bottomCount += 1;
+    if (s.lifted) liftCount += 1;
+    peakHeaveMm = Math.max(peakHeaveMm, Math.abs(s.heaveMm - heave0));
+    peakPitchDeg = Math.max(peakPitchDeg, Math.abs(s.pitchDeg - pitch0));
+    peakRollDeg = Math.max(peakRollDeg, Math.abs(s.rollDeg - roll0));
+  }
+  for (let c = 0; c < 4; c += 1) meanLoads[c] /= n;
+
+  let varSum = 0;
+  for (let i = 0; i < n; i += 1) {
+    const s = samples[i];
+    for (let c = 0; c < 4; c += 1) {
+      const diff = s.loads[c] - meanLoads[c];
+      varSum += diff * diff;
+    }
+  }
+  const cplvN = Math.sqrt(varSum / (4 * n));
+
+  // Estimate settling time after excitation end (time until heave & roll stay within 10% of peak).
+  let settleS = 0;
+  if (runMeta && Number.isFinite(runMeta.duration)) {
+    const endT = runMeta.duration;
+    const tolH = Math.max(0.25, peakHeaveMm * 0.1);
+    const tolR = Math.max(0.03, peakRollDeg * 0.1);
+    let lastExceedT = endT;
+    for (let i = 0; i < n; i += 1) {
+      const s = samples[i];
+      const tRel = Number.isFinite(s.tRel) ? s.tRel : i * OSC_DT;
+      if (tRel < endT) continue;
+      if (Math.abs(s.heaveMm - heave0) > tolH || Math.abs(s.rollDeg - roll0) > tolR) {
+        lastExceedT = tRel;
+      }
+    }
+    settleS = Math.max(0, lastExceedT - endT);
+  }
+
+  return {
+    samples: n,
+    kind: runMeta ? runMeta.kind : 'live',
+    label: runMeta ? runMeta.label : '实时窗口',
+    setupTag: runMeta ? runMeta.setupTag : oscSetupTag(),
+    cplvN,
+    minGapMm: Number.isFinite(minGapMm) ? minGapMm : 50,
+    minRideHeightMm: Number.isFinite(minRideHeightMm) ? minRideHeightMm : 30,
+    bottomMs: bottomCount * OSC_DT * 1000,
+    liftMs: liftCount * OSC_DT * 1000,
+    peakHeaveMm,
+    peakPitchDeg,
+    peakRollDeg,
+    maxBumpN,
+    settleS
+  };
+}
+
+function oscActiveSeriesSamples() {
+  if (OSC.run && OSC.run.samples.length >= 2) return OSC.run.samples;
+  return OSC.samples;
+}
+
+function oscPinBaselineA() {
+  const src = oscActiveSeriesSamples();
+  if (!src || !src.length) return oscGetState();
+  const cloned = src.map((s, idx) => ({
+    t: s.t,
+    tRel: Number.isFinite(s.tRel) ? s.tRel : idx * OSC_DT,
+    heaveMm: s.heaveMm,
+    pitchDeg: s.pitchDeg,
+    rollDeg: s.rollDeg,
+    rhF: s.rhF,
+    rhR: s.rhR,
+    loads: s.loads.slice(),
+    roadMm: s.roadMm.slice(),
+    travelMm: s.travelMm.slice(),
+    remGapMm: s.remGapMm.slice(),
+    springF: s.springF.slice(),
+    damperF: s.damperF.slice(),
+    arbF: s.arbF.slice(),
+    bumpF: s.bumpF.slice(),
+    lifted: s.lifted,
+    bottomed: s.bottomed
+  }));
+  const meta = OSC.run || { kind: 'live', label: '基准 A', duration: cloned.length * OSC_DT, setupTag: oscSetupTag() };
+  OSC.baselineA = {
+    kind: meta.kind,
+    label: meta.label,
+    setupTag: meta.setupTag || oscSetupTag(),
+    samples: cloned,
+    summary: oscComputeSummary(cloned, meta)
+  };
+  OSC.dirty = true;
+  oscDraw(true);
+  oscRenderSummaryDOM();
+  return oscGetState();
+}
+
+function oscClearBaselineA() {
+  OSC.baselineA = null;
+  OSC.dirty = true;
+  oscDraw(true);
+  oscRenderSummaryDOM();
+  return oscGetState();
+}
+
+function oscSetChannel(group) {
+  if (!OSC_CHANNEL_DEFS[group]) return oscGetState();
+  OSC.channel = group;
+  OSC.dirty = true;
+  oscDraw(true);
+  return oscGetState();
+}
+
+function oscGetState() {
+  const activeSamples = oscActiveSeriesSamples();
+  const summary = OSC.lastSummary || (activeSamples.length ? oscComputeSummary(activeSamples, OSC.run) : null);
+  return {
+    channel: OSC.channel,
+    samplesCount: activeSamples.length,
+    ringCount: OSC.samples.length,
+    hasBaselineA: Boolean(OSC.baselineA),
+    runKind: OSC.run ? OSC.run.kind : null,
+    runActive: Boolean(OSC.run && OSC.run.active),
+    summary: summary ? Object.assign({}, summary) : null,
+    baselineA: OSC.baselineA && OSC.baselineA.summary ? Object.assign({}, OSC.baselineA.summary) : null
+  };
+}
+
+function oscEnsureCanvas() {
+  const canvas = document.getElementById('oscCanvas');
+  if (!canvas) return null;
+  OSC.canvas = canvas;
+  OSC.ctx = canvas.getContext('2d');
+  return canvas;
+}
+
+function oscDraw(force = false) {
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (!force && !OSC.dirty) return;
+  if (!force && now - OSC.lastDrawAt < 45) return;
+  const canvas = OSC.canvas || oscEnsureCanvas();
+  if (!canvas || !OSC.ctx) return;
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(160, Math.round(rect.width || 316));
+  const cssH = Math.max(100, Math.round(rect.height || 144));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  const ctx = OSC.ctx;
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  // Background
+  ctx.fillStyle = '#070c12';
+  ctx.fillRect(0, 0, cssW, cssH);
+
+  const def = OSC_CHANNEL_DEFS[OSC.channel] || OSC_CHANNEL_DEFS.attitude;
+  const units = state.units === 'kg' ? 'kg' : 'N';
+  const samplesB = oscActiveSeriesSamples();
+  const samplesA = OSC.baselineA ? OSC.baselineA.samples : null;
+  const baseB = samplesB.length ? { spring0: samplesB[0].springF[0] } : null;
+  const baseA = samplesA && samplesA.length ? { spring0: samplesA[0].springF[0] } : null;
+
+  const padL = 38;
+  const padR = 8;
+  const padT = 18;
+  const padB = 18;
+  const plotW = Math.max(20, cssW - padL - padR);
+  const plotH = Math.max(20, cssH - padT - padB);
+
+  // Determine vertical scale across both A and B.
+  let vMin = Infinity;
+  let vMax = -Infinity;
+  const scanSeries = (list, baseRef) => {
+    if (!list || !list.length) return;
+    const step = Math.max(1, Math.floor(list.length / 220));
+    for (let i = 0; i < list.length; i += step) {
+      const s = list[i];
+      for (let k = 0; k < def.series.length; k += 1) {
+        const val = def.series[k].get(s, units, baseRef);
+        if (Number.isFinite(val)) {
+          if (val < vMin) vMin = val;
+          if (val > vMax) vMax = val;
+        }
+      }
+    }
+  };
+  scanSeries(samplesB, baseB);
+  scanSeries(samplesA, baseA);
+  if (!Number.isFinite(vMin) || !Number.isFinite(vMax)) {
+    vMin = -10;
+    vMax = 50;
+  }
+  if (def.zeroLine != null) {
+    vMin = Math.min(vMin, def.zeroLine);
+    vMax = Math.max(vMax, def.zeroLine);
+  }
+  const span = Math.max(vMax - vMin, def.id === 'loads' ? (units === 'kg' ? 50 : 500) : 10);
+  vMin -= span * 0.1;
+  vMax += span * 0.12;
+  const yOf = (val) => padT + plotH - ((val - vMin) / (vMax - vMin)) * plotH;
+
+  const maxLen = Math.max(samplesB.length, samplesA ? samplesA.length : 0, 2);
+  const maxTime = Math.max(1.0, (maxLen - 1) * OSC_DT);
+  const xOfIndex = (idx, list) => {
+    const tVal = (list && list[idx] && Number.isFinite(list[idx].tRel)) ? list[idx].tRel : idx * OSC_DT;
+    return padL + clamp(tVal / maxTime, 0, 1) * plotW;
+  };
+
+  // Grid lines
+  ctx.strokeStyle = 'rgba(130,144,163,0.14)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let g = 0; g <= 4; g += 1) {
+    const gy = padT + (plotH * g) / 4;
+    ctx.moveTo(padL, gy);
+    ctx.lineTo(padL + plotW, gy);
+  }
+  for (let g = 0; g <= 4; g += 1) {
+    const gx = padL + (plotW * g) / 4;
+    ctx.moveTo(gx, padT);
+    ctx.lineTo(gx, padT + plotH);
+  }
+  ctx.stroke();
+
+  // Zero reference line
+  if (def.zeroLine != null && def.zeroLine >= vMin && def.zeroLine <= vMax) {
+    const zy = yOf(def.zeroLine);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,116,116,0.45)';
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padL, zy);
+    ctx.lineTo(padL + plotW, zy);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Y-axis tick labels
+  ctx.fillStyle = '#9aa8ba';
+  ctx.font = '9px ui-monospace, monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  const fmtTick = (val) => (Math.abs(val) >= 100 ? Math.round(val) : val.toFixed(1));
+  ctx.fillText(fmtTick(vMax), padL - 4, padT + 2);
+  ctx.fillText(fmtTick((vMin + vMax) * 0.5), padL - 4, padT + plotH * 0.5);
+  ctx.fillText(fmtTick(vMin), padL - 4, padT + plotH - 2);
+
+  // X-axis tick labels
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  for (let g = 0; g <= 4; g += 1) {
+    const gx = padL + (plotW * g) / 4;
+    ctx.fillText(((maxTime * g) / 4).toFixed(1) + 's', gx, padT + plotH + 4);
+  }
+
+  // Draw helper
+  const drawTraceList = (list, baseRef, isGhost) => {
+    if (!list || list.length < 2) return;
+    ctx.save();
+    if (isGhost) {
+      ctx.setLineDash([4, 3]);
+      ctx.globalAlpha = 0.45;
+      ctx.lineWidth = 1.15;
+    } else {
+      ctx.lineWidth = 1.5;
+    }
+    for (let k = 0; k < def.series.length; k += 1) {
+      const ser = def.series[k];
+      ctx.strokeStyle = ser.color;
+      ctx.beginPath();
+      for (let i = 0; i < list.length; i += 1) {
+        const val = ser.get(list[i], units, baseRef);
+        const x = xOfIndex(i, list);
+        const y = yOf(val);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  // Ghost baseline A behind live B
+  if (samplesA) drawTraceList(samplesA, baseA, true);
+  drawTraceList(samplesB, baseB, false);
+
+  // Legend row along top
+  let lx = padL;
+  ctx.font = '9px ui-monospace, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  for (let k = 0; k < def.series.length; k += 1) {
+    const ser = def.series[k];
+    ctx.fillStyle = ser.color;
+    ctx.fillRect(lx, 6, 8, 2.5);
+    ctx.fillStyle = '#c8d2de';
+    ctx.fillText(ser.label, lx + 11, 7.5);
+    lx += ctx.measureText(ser.label).width + 20;
+  }
+  if (samplesA) {
+    ctx.fillStyle = '#9aa8ba';
+    ctx.textAlign = 'right';
+    ctx.fillText('虚线:A 实线:B', padL + plotW, 7.5);
+  }
+
+  // Hover crosshair
+  if (OSC.hoverX != null && OSC.hoverX >= padL && OSC.hoverX <= padL + plotW && samplesB.length >= 2) {
+    const frac = clamp((OSC.hoverX - padL) / plotW, 0, 1);
+    const hoverT = frac * maxTime;
+    const idxB = clamp(Math.round(hoverT / OSC_DT), 0, samplesB.length - 1);
+    OSC.hoverIndex = idxB;
+    const cx = padL + frac * plotW;
+    ctx.strokeStyle = 'rgba(233,237,242,0.55)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx, padT);
+    ctx.lineTo(cx, padT + plotH);
+    ctx.stroke();
+
+    const sB = samplesB[idxB];
+    const sA = samplesA && samplesA.length ? samplesA[clamp(Math.round(hoverT / OSC_DT), 0, samplesA.length - 1)] : null;
+    const parts = [`t ${hoverT.toFixed(2)}s`];
+    for (let k = 0; k < Math.min(2, def.series.length); k += 1) {
+      const ser = def.series[k];
+      const vB = ser.raw ? ser.raw(sB) : ser.get(sB, units, baseB);
+      const uLabel = ser.rawUnit || (def.id === 'loads' ? units : (ser.unit || def.unit));
+      const fmtV = (v) => (Math.abs(v) >= 100 ? Math.round(v) : v.toFixed(1));
+      if (sA) {
+        const vA = ser.raw ? ser.raw(sA) : ser.get(sA, units, baseA);
+        const dv = vB - vA;
+        parts.push(`${ser.label} ${fmtV(vB)} (Δ${dv >= 0 ? '+' : ''}${fmtV(dv)} ${uLabel})`);
+      } else {
+        parts.push(`${ser.label} ${fmtV(vB)} ${uLabel}`);
+      }
+    }
+    const readout = document.getElementById('oscHoverReadout');
+    if (readout) readout.textContent = parts.join(' · ');
+  }
+
+  ctx.restore();
+  OSC.lastDrawAt = now;
+  OSC.dirty = false;
+}
+
+function oscRenderSummaryDOM() {
+  const summary = OSC.lastSummary;
+  const baseA = OSC.baselineA ? OSC.baselineA.summary : null;
+  const badgeA = document.getElementById('oscBaselineTag');
+  if (badgeA) {
+    if (OSC.baselineA) {
+      badgeA.hidden = false;
+      badgeA.textContent = `A: ${OSC.baselineA.label} (${OSC.baselineA.setupTag})`;
+    } else {
+      badgeA.hidden = true;
+    }
+  }
+  const btnClearA = document.getElementById('btnClearA');
+  if (btnClearA) btnClearA.disabled = !OSC.baselineA;
+
+  const setMetric = (valId, deltaId, value, baseValue, fmtFn, lowerIsBetter) => {
+    const elV = document.getElementById(valId);
+    const elD = document.getElementById(deltaId);
+    if (elV) elV.textContent = summary && Number.isFinite(value) ? fmtFn(value) : '—';
+    if (elD) {
+      if (summary && baseA && Number.isFinite(value) && Number.isFinite(baseValue)) {
+        const diff = value - baseValue;
+        if (Math.abs(diff) < 1e-3) {
+          elD.textContent = 'Δ 0';
+          elD.className = 'osc-delta';
+        } else {
+          const sign = diff > 0 ? '+' : '';
+          elD.textContent = 'Δ ' + sign + fmtFn(diff);
+          const better = lowerIsBetter ? diff < 0 : diff > 0;
+          elD.className = 'osc-delta ' + (better ? 'is-better' : 'is-worse');
+        }
+      } else {
+        elD.textContent = '';
+        elD.className = 'osc-delta';
+      }
+    }
+  };
+
+  const units = state.units === 'kg' ? 'kg' : 'N';
+  const cplvScale = units === 'kg' ? 1 / GRAVITY : 1;
+  setMetric('sumCplv', 'sumCplvDelta',
+    summary ? summary.cplvN * cplvScale : NaN,
+    baseA ? baseA.cplvN * cplvScale : NaN,
+    (v) => (units === 'kg' ? v.toFixed(1) + ' kg' : Math.round(v) + ' N'), true);
+  setMetric('sumMinGap', 'sumMinGapDelta',
+    summary ? summary.minGapMm : NaN,
+    baseA ? baseA.minGapMm : NaN,
+    (v) => v.toFixed(1) + ' mm', false);
+  setMetric('sumBottomMs', 'sumBottomMsDelta',
+    summary ? summary.bottomMs : NaN,
+    baseA ? baseA.bottomMs : NaN,
+    (v) => Math.round(v) + ' ms', true);
+  setMetric('sumLiftMs', 'sumLiftMsDelta',
+    summary ? summary.liftMs : NaN,
+    baseA ? baseA.liftMs : NaN,
+    (v) => Math.round(v) + ' ms', true);
+}
+
+/** Draw +/-30 mm wheel-travel kinematics curve (motion ratio i(delta) & camber) */
+function drawKinematicsCanvas(curve) {
+  const canvas = document.getElementById('kinematicsCanvas');
+  if (!canvas || !curve || !curve.front || !curve.rear) return;
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(160, Math.round(rect.width || 290));
+  const cssH = Math.max(84, Math.round(rect.height || 104));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = '#070c12';
+  ctx.fillRect(0, 0, cssW, cssH);
+
+  const padL = 32, padR = 8, padT = 16, padB = 18;
+  const plotW = cssW - padL - padR;
+  const plotH = cssH - padT - padB;
+  let rMin = Infinity, rMax = -Infinity;
+  for (const list of [curve.front, curve.rear]) {
+    for (const pt of list) {
+      if (Number.isFinite(pt.motionRatio)) {
+        rMin = Math.min(rMin, pt.motionRatio);
+        rMax = Math.max(rMax, pt.motionRatio);
+      }
+    }
+  }
+  if (!Number.isFinite(rMin)) { rMin = 0.8; rMax = 1.5; }
+  const span = Math.max(0.2, rMax - rMin);
+  rMin -= span * 0.15;
+  rMax += span * 0.15;
+  const xOf = (mm) => padL + ((mm + 30) / 60) * plotW;
+  const yOf = (r) => padT + plotH - ((r - rMin) / (rMax - rMin)) * plotH;
+
+  ctx.strokeStyle = 'rgba(130,144,163,0.15)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), padT);
+  ctx.lineTo(xOf(0), padT + plotH);
+  ctx.moveTo(padL, padT + plotH * 0.5);
+  ctx.lineTo(padL + plotW, padT + plotH * 0.5);
+  ctx.stroke();
+
+  const drawCurve = (list, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    let started = false;
+    for (const pt of list) {
+      if (!Number.isFinite(pt.motionRatio)) continue;
+      const x = xOf(pt.bumpMm), y = yOf(pt.motionRatio);
+      if (!started) { ctx.moveTo(x, y); started = true; }
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  };
+  drawCurve(curve.front, '#45d9c8');
+  drawCurve(curve.rear, '#ff865d');
+
+  ctx.fillStyle = '#9aa8ba';
+  ctx.font = '9px ui-monospace, monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(rMax.toFixed(2), padL - 4, padT + 2);
+  ctx.fillText(rMin.toFixed(2), padL - 4, padT + plotH - 2);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText('-30', xOf(-30), padT + plotH + 4);
+  ctx.fillText('0 mm', xOf(0), padT + plotH + 4);
+  ctx.fillText('+30', xOf(30), padT + plotH + 4);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#45d9c8';
+  ctx.fillRect(padL, 6, 8, 2.5);
+  ctx.fillStyle = '#c8d2de';
+  ctx.fillText('前轴 i(δ)', padL + 11, 7.5);
+  ctx.fillStyle = '#ff865d';
+  ctx.fillRect(padL + 74, 6, 8, 2.5);
+  ctx.fillStyle = '#c8d2de';
+  ctx.fillText('后轴 i(δ)', padL + 85, 7.5);
+  ctx.restore();
+}
+
+function bindOscilloscopeUI() {
+  const canvas = oscEnsureCanvas();
+  if (canvas && typeof listenUI === 'function') {
+    listenUI(canvas, 'pointermove', (event) => {
+      const rect = canvas.getBoundingClientRect();
+      OSC.hoverX = event.clientX - rect.left;
+      OSC.dirty = true;
+      oscDraw(true);
+    });
+    listenUI(canvas, 'pointerleave', () => {
+      OSC.hoverX = null;
+      OSC.hoverIndex = -1;
+      const readout = document.getElementById('oscHoverReadout');
+      if (readout) readout.textContent = '悬停波形读取 A/B 时刻差值';
+      OSC.dirty = true;
+      oscDraw(true);
+    });
+  }
+  $$('[data-osc-channel]').forEach((btn) => {
+    listenUI(btn, 'click', () => {
+      const ch = btn.dataset.oscChannel;
+      oscSetChannel(ch);
+      $$('[data-osc-channel]').forEach((b) => {
+        const active = b.dataset.oscChannel === ch;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+    });
+  });
+  const btnPinA = document.getElementById('btnPinA');
+  if (btnPinA) listenUI(btnPinA, 'click', () => {
+    oscPinBaselineA();
+    if (typeof showToast === 'function') showToast('已锁定当前波形为基准 A（虚线）');
+  });
+  const btnClearA = document.getElementById('btnClearA');
+  if (btnClearA) listenUI(btnClearA, 'click', () => {
+    oscClearBaselineA();
+    if (typeof showToast === 'function') showToast('已清除基准 A');
+  });
+  const btnClearOsc = document.getElementById('btnClearOsc');
+  if (btnClearOsc) listenUI(btnClearOsc, 'click', () => {
+    oscResetBuffer();
+    oscDraw(true);
+    oscRenderSummaryDOM();
+  });
+}
+
+if (typeof FS !== 'undefined' && FS && FS.osc) {
+  Object.assign(FS.osc, {
+    OSC,
+    OSC_CHANNEL_DEFS,
+    oscResetBuffer,
+    oscBeginRun,
+    oscRecordSample,
+    oscComputeSummary,
+    oscPinBaselineA,
+    oscClearBaselineA,
+    oscSetChannel,
+    oscGetState,
+    oscDraw,
+    oscRenderSummaryDOM,
+    drawKinematicsCanvas,
+    bindOscilloscopeUI
+  });
+}
+
+
+/* =========================================================================
    40-app.js — boot, state orchestration, render loop and export
    ========================================================================= */
 
@@ -12941,6 +14323,7 @@ function processPendingRebuild(now) {
   try {
     if (!SIM) SIM = simCreate(state);
     simReset(SIM, state, { settle: 0.5 });
+    if (typeof oscRecordSample === 'function') SIM.onSample = oscRecordSample;
     SIM.advanceCarry = 0;
     stampReference(SIM, state);
     const model = simBuildModel(SIM, state);
@@ -13375,6 +14758,7 @@ function bindGlobalAPI() {
         bottomed: Boolean(model.bottomed),
         rideHeightDynamicMm: model.rideHeightDynamicMm ? Object.assign({}, model.rideHeightDynamicMm) : null,
         excitation: model.excitation ? Object.assign({}, model.excitation) : null,
+        osc: typeof oscGetState === 'function' ? oscGetState() : null,
         springCompressionMm: model.springCompressionMm ? model.springCompressionMm.slice() : null,
         damperCompressionRate: model.damperCompressionRate ? model.damperCompressionRate.slice() : null,
         springForce: model.springForce ? model.springForce.slice() : null,
@@ -13541,6 +14925,18 @@ function bindGlobalAPI() {
       if (UI.syncSimControls) UI.syncSimControls();
       return window.FSApp.getSnapshot();
     },
+    getOscilloscopeState: () => (typeof oscGetState === 'function' ? oscGetState() : null),
+    pinBaselineA: () => (typeof oscPinBaselineA === 'function' ? oscPinBaselineA() : null),
+    clearBaselineA: () => (typeof oscClearBaselineA === 'function' ? oscClearBaselineA() : null),
+    setOscChannel: (group) => {
+      const res = typeof oscSetChannel === 'function' ? oscSetChannel(group) : null;
+      $$('[data-osc-channel]').forEach((b) => {
+        const active = b.dataset.oscChannel === group;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      return res;
+    },
     advanceSimulation: (seconds = 0.5) => {
       if (!SIM) SIM = simCreate(state);
       const duration = clamp(Number(seconds) || 0, 0, 10);
@@ -13629,6 +15025,8 @@ function animate(now) {
       if (!UI.lastTelemetryAt || now - UI.lastTelemetryAt > 110) {
         UI.lastTelemetryAt = now;
         UI.refreshTelemetry(model);
+      } else if (typeof oscDraw === 'function' && typeof OSC !== 'undefined' && OSC.dirty) {
+        oscDraw(false);
       }
     }
   }
@@ -13699,6 +15097,7 @@ function boot() {
 
     initScene();
     SIM = simCreate(state, { settle: 1.8 });
+    if (typeof oscRecordSample === 'function') SIM.onSample = oscRecordSample;
     stampReference(SIM, state);
     const initialModel = simBuildModel(SIM, state);
     S.roadGroup.quaternion.copy(initialModel.frame.q);

@@ -437,6 +437,75 @@ try {
   check('load-arrow toggle updates the setup state', (await evaluateJson('window.FSApp.getState().showLoads')) === false);
   await evaluate("document.getElementById('showLoads').click()");
 
+  setGroup('p1-rig-osc');
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
+  await ensurePanelOpen(client, 'panelTelemetry');
+  await sleep(250);
+  const healthyDrawerCollapsed = await evaluate("document.getElementById('healthDrawer').classList.contains('is-collapsed')");
+  const healthSummaryText = await evaluate("document.getElementById('healthSummary').textContent");
+  check('healthy state collapses bottom diagnostics bar', healthyDrawerCollapsed === true && healthSummaryText.indexOf('求解正常') >= 0, healthSummaryText);
+
+  const beforeViewInput = await evaluateJson('({ rev: window.FSApp.getSnapshot().setupRevision, runs: window.FSApp.getSnapshot().selfTestRuns })');
+  await evaluate('window.FSApp.setView({ playbackRate: 0.25 })');
+  await evaluate('window.FSApp.setInput({ steerDeg: 12 })');
+  const afterViewInput = await evaluateJson('({ rev: window.FSApp.getSnapshot().setupRevision, runs: window.FSApp.getSnapshot().selfTestRuns, storedSetup: localStorage.getItem("fs01.rig.setup.v2") || "" })');
+  check('view and input changes do not invalidate setupRevision or pollute setup storage',
+    afterViewInput.rev === beforeViewInput.rev && afterViewInput.runs.static === beforeViewInput.runs.static &&
+    afterViewInput.storedSetup.indexOf('steer') < 0,
+    JSON.stringify({ before: beforeViewInput.rev, after: afterViewInput.rev }));
+  await evaluate('window.FSApp.setView({ playbackRate: 1 })');
+  await evaluate('window.FSApp.setInput({ steerDeg: 0 })');
+
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate("document.getElementById('btnExcKerb').click()");
+  await evaluate('window.FSApp.advanceSimulation(1.8)');
+  await sleep(200);
+  const oscA = await evaluateJson('({ state: window.FSApp.getOscilloscopeState(), cplv: document.getElementById("sumCplv").textContent })');
+  check('kerb strike records oscilloscope trace and CPLV summary',
+    oscA.state && oscA.state.samplesCount >= 100 && oscA.cplv && oscA.cplv !== '—',
+    oscA.state.samplesCount + ' samples · CPLV ' + oscA.cplv);
+
+  await evaluate("document.getElementById('btnPinA').click()");
+  await sleep(120);
+  const pinnedA = await evaluateJson('({ state: window.FSApp.getOscilloscopeState(), tagHidden: document.getElementById("oscBaselineTag").hidden })');
+  check('Pin A freezes baseline trace and displays A badge',
+    pinnedA.state && pinnedA.state.hasBaselineA === true && pinnedA.tagHidden === false,
+    JSON.stringify(pinnedA.state && pinnedA.state.baselineA && pinnedA.state.baselineA.cplvN));
+
+  await evaluate('window.FSApp.setSetup({ dampingF: 0.90, dampingR: 0.90 })');
+  await evaluate('window.FSApp.resetDynamics({ settle: 0.5 })');
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate("document.getElementById('btnExcKerb').click()");
+  await evaluate('window.FSApp.advanceSimulation(1.8)');
+  await sleep(200);
+  const oscB = await evaluateJson('({ cplv: document.getElementById("sumCplv").textContent, delta: document.getElementById("sumCplvDelta").textContent })');
+  check('Compare B computes live delta against pinned baseline A',
+    oscB.cplv !== '—' && oscB.delta.indexOf('Δ') >= 0,
+    oscB.cplv + ' (' + oscB.delta + ')');
+
+  await evaluate("document.querySelector('[data-osc-channel=\"loads\"]').click()");
+  const oscCh = await evaluateJson('({ ch: window.FSApp.getOscilloscopeState().channel, pressed: document.querySelector("[data-osc-channel=\\"loads\\"]").getAttribute("aria-pressed") })');
+  check('oscilloscope channel switch updates state and aria-pressed', oscCh.ch === 'loads' && oscCh.pressed === 'true', JSON.stringify(oscCh));
+  await evaluate("document.querySelector('[data-osc-channel=\"attitude\"]').click()");
+  await evaluate("document.getElementById('btnClearA').click()");
+
+  await evaluate('window.FSApp.setSetup({ wheelRateF: 70, wheelRateR: 70, bumpStopGapF: 15, bumpStopGapR: 15, dampingF: 0.15, dampingR: 0.15 })');
+  await evaluate('window.FSApp.resetDynamics({ settle: 0.5 })');
+  await evaluate("window.FSApp.impulse('heave', 2.0)");
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate('window.FSApp.advanceSimulation(0.12)');
+  await sleep(200);
+  const alertExpand = await evaluateJson('({ bottomed: window.FSApp.getSnapshot().bottomed, collapsed: document.getElementById("healthDrawer").classList.contains("is-collapsed") })');
+  check('bottoming/limit breach auto-expands diagnostics drawer',
+    alertExpand.bottomed === true && alertExpand.collapsed === false,
+    JSON.stringify(alertExpand));
+
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
+
   setGroup('offline');
   await send('Network.enable');
   networkRequests.length = 0;

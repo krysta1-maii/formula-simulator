@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070a0f">
 <meta name="fs-stage" content="2">
-<meta name="description" content="Formula Simulator FS-01：方程式赛车六自由度车身与动态悬架演示。阶段二交付。">
-<title>FS-01 动态底盘台 · Formula Simulator</title>
+<meta name="description" content="Formula Simulator FS-01：F1 车辆动力学交互实验台（七柱悬架试验台 + 六自由度刚体 + 时域示波器）。">
+<title>FS-01 动态实验台 · Formula Simulator</title>
 <style>/*__STYLES__*/</style>
 </head>
 <body>
@@ -29,13 +29,13 @@
         </svg>
       </div>
       <div class="brand-text">
-        <div class="brand-kicker">FORMULA SIMULATOR <span class="kicker-sep"></span> DYNAMIC RIG 02</div>
-        <h1>FS-01 <span>动态底盘台</span></h1>
+        <div class="brand-kicker">FORMULA SIMULATOR <span class="kicker-sep"></span> 7-POST RIG</div>
+        <h1>FS-01 <span>动态实验台</span></h1>
       </div>
     </div>
 
     <div class="topbar-center">
-      <span class="phase-pill"><span class="status-dot"></span>阶段二 · 六自由度与动态悬架</span>
+      <span class="phase-pill"><span class="status-dot"></span>七柱实验台 · 五层架构与示波器</span>
       <span class="topbar-stat">平面倾角 <b id="topBeta">0.0°</b></span>
       <span class="topbar-stat">动态总法向 <b id="topNormal">—</b></span>
       <span class="topbar-stat topbar-stat-hide">前轴 <b id="topFrontShare">—</b></span>
@@ -48,7 +48,7 @@
       </button>
       <button type="button" class="text-btn is-active" id="btnToggleControls" aria-controls="panelControls" aria-expanded="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
-        参数
+        实验台
       </button>
       <button type="button" class="text-btn is-active" id="btnToggleTelemetry" aria-controls="panelTelemetry" aria-expanded="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16"/><path d="M7.5 15.5l3.2-4 2.6 2.2 4.2-6"/></svg>
@@ -57,11 +57,11 @@
     </div>
   </header>
 
-  <aside class="panel panel-left is-open" id="panelControls" aria-label="车辆与路面参数">
+  <aside class="panel panel-left is-open" id="panelControls" aria-label="五层实验台参数">
     <div class="panel-head">
       <div>
-        <div class="panel-kicker">SETUP / 02</div>
-        <h2>车辆与动态工况</h2>
+        <div class="panel-kicker">5-LAYER RIG / SPEC · SETUP · COND · INPUT · VIEW</div>
+        <h2>实验台配置</h2>
       </div>
       <button type="button" class="panel-close" data-close-panel="panelControls" aria-label="收起参数面板">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -69,158 +69,100 @@
     </div>
 
     <div class="panel-scroll">
+      <!-- Layer 4: INPUT · 7-Post Excitation & Playback -->
       <section class="panel-section">
         <div class="section-head">
-          <h3>路面姿态</h3>
-          <span class="section-hint">WORLD GRAVITY ↓</span>
+          <h3>七柱激励与回放</h3>
+          <span class="section-hint">04 · INPUT</span>
         </div>
-        <div class="preset-row" role="group" aria-label="路面预设">
-          <button type="button" class="chip is-active" data-road-preset="level" aria-pressed="true">水平</button>
-          <button type="button" class="chip" data-road-preset="slope" aria-pressed="false">纵坡 8°</button>
-          <button type="button" class="chip" data-road-preset="bank" aria-pressed="false">横坡 7°</button>
-          <button type="button" class="chip" data-road-preset="mixed" aria-pressed="false">复合坡</button>
-          <button type="button" class="chip" data-road-preset="lowGrip" aria-pressed="false">低附着滑移</button>
-        </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="slope">纵坡角 <span class="label-note">车头抬高为正</span></label>
-            <output id="slopeOut" for="slope">0.0°</output>
+        <div class="sim-readout">
+          <span class="live-dot" id="simLiveDot"></span>
+          <b id="simStatus">运行</b>
+          <span id="simClock">0.00 s</span>
+          <div class="playback-group" role="group" aria-label="回放倍率">
+            <button type="button" class="pb-btn is-active" data-playback-rate="1" aria-pressed="true">1×</button>
+            <button type="button" class="pb-btn" data-playback-rate="0.25" aria-pressed="false">0.25×</button>
+            <button type="button" class="pb-btn" data-playback-rate="0.1" aria-pressed="false">0.1×</button>
           </div>
-          <input type="range" id="slope" data-param="slope" data-kind="angle" min="-10" max="10" step="0.1" value="0">
-          <div class="range-scale"><span>−10°</span><span>0</span><span>+10°</span></div>
         </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="bank">横坡角 <span class="label-note">右侧降低为正</span></label>
-            <output id="bankOut" for="bank">0.0°</output>
-          </div>
-          <input type="range" id="bank" data-param="bank" data-kind="angle" min="-10" max="10" step="0.1" value="0">
-          <div class="range-scale"><span>−10°</span><span>0</span><span>+10°</span></div>
+        <div class="exc-grid" role="group" aria-label="七柱台路面激励">
+          <button type="button" class="btn btn-exc" data-excitation="kerbStrike" id="btnExcKerb">单侧吃路肩</button>
+          <button type="button" class="btn btn-exc" data-excitation="kerbSawtooth" id="btnExcSawtooth">锯齿路肩</button>
+          <button type="button" class="btn btn-exc" data-excitation="heaveSweep" id="btnExcHeaveSweep">升沉扫频 1-8Hz</button>
+          <button type="button" class="btn btn-exc" data-excitation="rollWarp" id="btnExcRollWarp">反相侧倾</button>
         </div>
-
-        <div class="control">
+        <div class="sim-grid">
+          <button type="button" class="btn btn-ghost" id="btnSimToggle">暂停</button>
+          <button type="button" class="btn btn-ghost" id="btnSimReset">重置姿态</button>
+          <button type="button" class="btn btn-ghost" id="btnSimSettle">回到平衡</button>
+          <button type="button" class="btn btn-ghost" id="btnImpulseHeave">垂向脉冲</button>
+          <button type="button" class="btn btn-ghost" id="btnImpulseRoll">侧倾脉冲</button>
+          <button type="button" class="btn btn-ghost" id="btnImpulsePitch">俯仰脉冲</button>
+        </div>
+        <div class="control control-compact">
           <div class="control-head">
-            <label for="friction">路面附着系数 <span class="label-note">μ</span></label>
-            <output id="frictionOut" for="friction">1.40</output>
+            <label for="steer">前轮转角 <span class="label-note">Input · 不写入存档</span></label>
+            <div class="steer-head-right">
+              <label class="mini-check" title="取消勾选时松手自动回零"><input type="checkbox" id="steerHold" data-param="steerHold" checked><span>Hold</span></label>
+              <output id="steerOut" for="steer">0.0°</output>
+            </div>
           </div>
-          <input type="range" id="friction" data-param="friction" data-kind="decimal2" min="0.2" max="1.8" step="0.01" value="1.4">
+          <input type="range" id="steer" data-param="steer" data-kind="angle" min="-18" max="18" step="0.5" value="0">
         </div>
       </section>
 
-      <section class="panel-section">
-        <div class="section-head">
-          <h3>质量与质心</h3>
-          <span class="section-hint">6-DOF INERTIA</span>
-        </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="mass">总质量 <span class="label-note">含驾驶员</span></label>
-            <output id="massOut" for="mass">798 kg</output>
-          </div>
-          <input type="range" id="mass" data-param="mass" data-kind="int" data-unit="kg" min="600" max="1000" step="1" value="798">
-        </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="frontWeightPct">前轴静载比 <span class="label-note">决定质心纵向位置</span></label>
-            <output id="frontWeightPctOut" for="frontWeightPct">45.5%</output>
-          </div>
-          <input type="range" id="frontWeightPct" data-param="frontWeightPct" data-kind="decimal1" min="40" max="55" step="0.1" value="45.5">
-          <div class="range-scale"><span>40%</span><span>质心后移</span><span>55%</span></div>
-        </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="cgHeight">质心高度 <span class="label-note">距路面</span></label>
-            <output id="cgHeightOut" for="cgHeight">0.300 m</output>
-          </div>
-          <input type="range" id="cgHeight" data-param="cgHeight" data-kind="m3" min="0.15" max="0.6" step="0.005" value="0.3">
-        </div>
-
-        <div class="control">
-          <div class="control-head">
-            <label for="cgLateral">质心横向偏移 <span class="label-note">向右为正</span></label>
-            <output id="cgLateralOut" for="cgLateral">+0.000 m</output>
-          </div>
-          <input type="range" id="cgLateral" data-param="cgLateral" data-kind="signedM3" min="-0.12" max="0.12" step="0.005" value="0">
-        </div>
-      </section>
-
+      <!-- Layer 3: CONDITION · Road & Rig Boundary -->
       <details class="panel-section details-section" open>
         <summary>
           <div class="section-head">
-            <h3>显示与剖视</h3>
-            <span class="section-hint">VIEW</span>
+            <h3>运动工况与台面</h3>
+            <span class="section-hint">03 · CONDITION</span>
           </div>
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
         <div class="details-body">
-          <label class="switch-row">
-            <span><b>轮载矢量</b><small>箭头长度与法向力成正比（平均轮载 0.30 m，4.5 倍封顶）</small></span>
-            <span class="switch"><input type="checkbox" id="showLoads" data-param="showLoads" checked><i></i></span>
-          </label>
-          <label class="switch-row">
-            <span><b>质心与重力线</b><small>世界竖直投影，不随路面法向变化</small></span>
-            <span class="switch"><input type="checkbox" id="showCG" data-param="showCG" checked><i></i></span>
-          </label>
-          <label class="switch-row">
-            <span><b>三维载荷标注</b><small>在箭头端显示 N / kg 数值</small></span>
-            <span class="switch"><input type="checkbox" id="showLabels" data-param="showLabels"><i></i></span>
-          </label>
-          <label class="switch-row">
-            <span><b>车身剖视</b><small>透视车壳，检查摇臂、弹簧与防倾杆</small></span>
-            <span class="switch"><input type="checkbox" id="xray" data-param="xray"><i></i></span>
-          </label>
-          <label class="switch-row">
-            <span><b>机构标注</b><small>剖视时标出转向、传动与防倾杆位置</small></span>
-            <span class="switch"><input type="checkbox" id="showParts" data-param="showParts" checked><i></i></span>
-          </label>
-        </div>
-      </details>
-      <details class="panel-section details-section">
-        <summary>
-          <div class="section-head">
-            <h3>车辆尺寸</h3>
-            <span class="section-hint">GEOMETRY</span>
+          <div class="preset-row" role="group" aria-label="路面预设">
+            <button type="button" class="chip is-active" data-road-preset="level" aria-pressed="true">水平</button>
+            <button type="button" class="chip" data-road-preset="slope" aria-pressed="false">纵坡 8°</button>
+            <button type="button" class="chip" data-road-preset="bank" aria-pressed="false">横坡 7°</button>
+            <button type="button" class="chip" data-road-preset="mixed" aria-pressed="false">复合坡</button>
+            <button type="button" class="chip" data-road-preset="lowGrip" aria-pressed="false">低附着滑移</button>
           </div>
-          <span class="summary-chevron" aria-hidden="true"></span>
-        </summary>
-        <div class="details-body">
+
           <div class="control">
             <div class="control-head">
-              <label for="wheelbase">轴距</label>
-              <output id="wheelbaseOut" for="wheelbase">3.550 m</output>
+              <label for="slope">纵坡角 <span class="label-note">车头抬高为正</span></label>
+              <output id="slopeOut" for="slope">0.0°</output>
             </div>
-            <input type="range" id="wheelbase" data-param="wheelbase" data-kind="m3" data-rebuild="1" min="3.2" max="3.9" step="0.01" value="3.55">
+            <input type="range" id="slope" data-param="slope" data-kind="angle" min="-10" max="10" step="0.1" value="0">
+            <div class="range-scale"><span>−10°</span><span>0</span><span>+10°</span></div>
           </div>
-          <div class="control split-2">
-            <div>
-              <div class="control-head"><label for="trackFront">前轮距</label><output id="trackFrontOut" for="trackFront">1.620 m</output></div>
-              <input type="range" id="trackFront" data-param="trackFront" data-kind="m3" data-rebuild="1" min="1.45" max="1.75" step="0.005" value="1.62">
-            </div>
-            <div>
-              <div class="control-head"><label for="trackRear">后轮距</label><output id="trackRearOut" for="trackRear">1.580 m</output></div>
-              <input type="range" id="trackRear" data-param="trackRear" data-kind="m3" data-rebuild="1" min="1.4" max="1.72" step="0.005" value="1.58">
-            </div>
-          </div>
+
           <div class="control">
             <div class="control-head">
-              <label for="wheelRadius">轮胎半径 <span class="label-note">18 英寸轮辋等效</span></label>
-              <output id="wheelRadiusOut" for="wheelRadius">0.360 m</output>
+              <label for="bank">横坡角 <span class="label-note">右侧降低为正</span></label>
+              <output id="bankOut" for="bank">0.0°</output>
             </div>
-            <input type="range" id="wheelRadius" data-param="wheelRadius" data-kind="m3" data-rebuild="1" min="0.31" max="0.39" step="0.005" value="0.36">
+            <input type="range" id="bank" data-param="bank" data-kind="angle" min="-10" max="10" step="0.1" value="0">
+            <div class="range-scale"><span>−10°</span><span>0</span><span>+10°</span></div>
+          </div>
+
+          <div class="control">
+            <div class="control-head">
+              <label for="friction">路面附着系数 <span class="label-note">μ</span></label>
+              <output id="frictionOut" for="friction">1.40</output>
+            </div>
+            <input type="range" id="friction" data-param="friction" data-kind="decimal2" min="0.2" max="1.8" step="0.01" value="1.4">
           </div>
         </div>
       </details>
 
+      <!-- Layer 2: SETUP · Garage Tuning -->
       <details class="panel-section details-section" open>
         <summary>
           <div class="section-head">
-            <h3>悬架与转向</h3>
-            <span class="section-hint">DYNAMIC SUPPORT</span>
+            <h3>车房调校（悬架 / 车高 / 配重）</h3>
+            <span class="section-hint">02 · SETUP</span>
           </div>
           <span class="summary-chevron" aria-hidden="true"></span>
         </summary>
@@ -247,56 +189,140 @@
           </div>
           <div class="control split-2">
             <div>
-              <div class="control-head"><label for="arbFront">前防倾杆硬度</label><output id="arbFrontOut" for="arbFront">60%</output></div>
+              <div class="control-head"><label for="arbFront">前防倾杆</label><output id="arbFrontOut" for="arbFront">60%</output></div>
               <input type="range" id="arbFront" data-param="arbFront" data-kind="int" min="0" max="100" step="1" value="60">
             </div>
             <div>
-              <div class="control-head"><label for="arbRear">后防倾杆硬度</label><output id="arbRearOut" for="arbRear">60%</output></div>
+              <div class="control-head"><label for="arbRear">后防倾杆</label><output id="arbRearOut" for="arbRear">60%</output></div>
               <input type="range" id="arbRear" data-param="arbRear" data-kind="int" min="0" max="100" step="1" value="60">
             </div>
           </div>
-          <div class="inline-note">
-            <span class="note-dot"></span>
-            前推杆、后拉杆驱动车内摇臂与纵向卧式弹簧—减振器。轮心率是设计位置的轮心刚度；运动比由四角机构实时反解得到，页面据此换算弹簧刚度 k<sub>s</sub> = k<sub>w</sub>/i² 与阻尼器轴端阻尼。阻尼滑块给出轮心阻尼比 ζ，0.35 对应欠阻尼衰减。
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="rideHeightF">前静态车高</label><output id="rideHeightFOut" for="rideHeightF">30 mm</output></div>
+              <input type="range" id="rideHeightF" data-param="rideHeightF" data-kind="int" min="15" max="60" step="1" value="30">
+            </div>
+            <div>
+              <div class="control-head"><label for="rideHeightR">后静态车高</label><output id="rideHeightROut" for="rideHeightR">45 mm</output></div>
+              <input type="range" id="rideHeightR" data-param="rideHeightR" data-kind="int" min="20" max="80" step="1" value="45">
+            </div>
+          </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="bumpStopGapF">前限位间隙</label><output id="bumpStopGapFOut" for="bumpStopGapF">50 mm</output></div>
+              <input type="range" id="bumpStopGapF" data-param="bumpStopGapF" data-kind="int" min="15" max="55" step="1" value="50">
+            </div>
+            <div>
+              <div class="control-head"><label for="bumpStopGapR">后限位间隙</label><output id="bumpStopGapROut" for="bumpStopGapR">55 mm</output></div>
+              <input type="range" id="bumpStopGapR" data-param="bumpStopGapR" data-kind="int" min="15" max="55" step="1" value="55">
+            </div>
+          </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="mass">总质量</label><output id="massOut" for="mass">798 kg</output></div>
+              <input type="range" id="mass" data-param="mass" data-kind="int" data-unit="kg" min="580" max="1000" step="1" value="798">
+            </div>
+            <div>
+              <div class="control-head"><label for="fuelMass">载油量</label><output id="fuelMassOut" for="fuelMass">0 kg</output></div>
+              <input type="range" id="fuelMass" data-param="fuelMass" data-kind="int" data-unit="kg" min="0" max="110" step="1" value="0">
+            </div>
           </div>
           <div class="control">
             <div class="control-head">
-              <label for="steer">前轮转角 <span class="label-note">仅机构展示</span></label>
-              <output id="steerOut" for="steer">0.0°</output>
+              <label for="frontWeightPct">前轴静载比 <span class="label-note">决定质心纵向位置</span></label>
+              <output id="frontWeightPctOut" for="frontWeightPct">45.5%</output>
             </div>
-            <input type="range" id="steer" data-param="steer" data-kind="angle" min="-18" max="18" step="0.5" value="0">
+            <input type="range" id="frontWeightPct" data-param="frontWeightPct" data-kind="decimal1" min="40" max="55" step="0.1" value="45.5">
           </div>
-          <div class="inline-note">
-            <span class="note-dot"></span>
-            转向只驱动前轮、转向横拉杆及轮胎姿态，不产生侧向力。轮胎滑移、纵向驱动与空气动力分别在阶段三、四接入。
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="cgHeight">质心高度</label><output id="cgHeightOut" for="cgHeight">0.300 m</output></div>
+              <input type="range" id="cgHeight" data-param="cgHeight" data-kind="m3" min="0.15" max="0.6" step="0.005" value="0.3">
+            </div>
+            <div>
+              <div class="control-head"><label for="cgLateral">质心横偏</label><output id="cgLateralOut" for="cgLateral">+0.000 m</output></div>
+              <input type="range" id="cgLateral" data-param="cgLateral" data-kind="signedM3" min="-0.12" max="0.12" step="0.005" value="0">
+            </div>
           </div>
         </div>
       </details>
 
-      <section class="panel-section">
-        <div class="section-head">
-          <h3>动态试验</h3>
-          <span class="section-hint">SIX-DOF</span>
+      <!-- Layer 1: SPEC · Chassis Hardware -->
+      <details class="panel-section details-section">
+        <summary>
+          <div class="section-head">
+            <h3>部件规格与底盘原型</h3>
+            <span class="section-hint">01 · SPEC</span>
+          </div>
+          <span class="summary-chevron" aria-hidden="true"></span>
+        </summary>
+        <div class="details-body">
+          <div class="preset-row" role="group" aria-label="底盘原型预设">
+            <button type="button" class="chip is-active" data-chassis-preset="modern" aria-pressed="true">现代地面效应 F1</button>
+            <button type="button" class="chip" data-chassis-preset="lightweight" aria-pressed="false">轻量化短轴 F1</button>
+          </div>
+          <div class="control">
+            <div class="control-head">
+              <label for="wheelbase">轴距</label>
+              <output id="wheelbaseOut" for="wheelbase">3.550 m</output>
+            </div>
+            <input type="range" id="wheelbase" data-param="wheelbase" data-kind="m3" data-rebuild="1" min="3.2" max="3.9" step="0.01" value="3.55">
+          </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="trackFront">前轮距</label><output id="trackFrontOut" for="trackFront">1.620 m</output></div>
+              <input type="range" id="trackFront" data-param="trackFront" data-kind="m3" data-rebuild="1" min="1.45" max="1.75" step="0.005" value="1.62">
+            </div>
+            <div>
+              <div class="control-head"><label for="trackRear">后轮距</label><output id="trackRearOut" for="trackRear">1.580 m</output></div>
+              <input type="range" id="trackRear" data-param="trackRear" data-kind="m3" data-rebuild="1" min="1.4" max="1.72" step="0.005" value="1.58">
+            </div>
+          </div>
+          <div class="control split-2">
+            <div>
+              <div class="control-head"><label for="wheelRadius">轮胎半径</label><output id="wheelRadiusOut" for="wheelRadius">0.360 m</output></div>
+              <input type="range" id="wheelRadius" data-param="wheelRadius" data-kind="m3" data-rebuild="1" min="0.31" max="0.39" step="0.005" value="0.36">
+            </div>
+            <div>
+              <div class="control-head"><label for="inertiaScale">惯量集中系数</label><output id="inertiaScaleOut" for="inertiaScale">1.00×</output></div>
+              <input type="range" id="inertiaScale" data-param="inertiaScale" data-kind="decimal2" min="0.8" max="1.2" step="0.01" value="1">
+            </div>
+          </div>
         </div>
-        <div class="sim-readout">
-          <span class="live-dot" id="simLiveDot"></span>
-          <b id="simStatus">运行</b>
-          <span id="simClock">0.00 s</span>
-        </div>
-        <div class="sim-grid">
-          <button type="button" class="btn btn-ghost" id="btnSimToggle">暂停</button>
-          <button type="button" class="btn btn-ghost" id="btnSimReset">重置姿态</button>
-          <button type="button" class="btn btn-ghost" id="btnImpulseHeave">垂向脉冲</button>
-          <button type="button" class="btn btn-ghost" id="btnImpulseRoll">侧倾脉冲</button>
-          <button type="button" class="btn btn-ghost" id="btnImpulsePitch">俯仰脉冲</button>
-          <button type="button" class="btn btn-ghost" id="btnSimSettle">回到平衡</button>
-        </div>
-        <div class="inline-note">
-          <span class="note-dot"></span>
-          物理步长固定为 2 ms；帧率决定每帧子步数，单帧接受上限 0.5 s、最多 128 子步，积压上限 0.5 s 且跨帧排空，超出计入 droppedTime，低于 4 Hz 为慢动作。脉冲在 0.12 s 内作用，用于观察弹簧—阻尼器与防倾杆的瞬态响应。
-        </div>
-      </section>
+      </details>
 
+      <!-- Layer 5: VIEW · Visual Preferences -->
+      <details class="panel-section details-section">
+        <summary>
+          <div class="section-head">
+            <h3>显示与剖视</h3>
+            <span class="section-hint">05 · VIEW</span>
+          </div>
+          <span class="summary-chevron" aria-hidden="true"></span>
+        </summary>
+        <div class="details-body">
+          <label class="switch-row">
+            <span><b>轮载矢量</b><small>箭头长度与法向力成正比（平均轮载 0.30 m，4.5 倍封顶）</small></span>
+            <span class="switch"><input type="checkbox" id="showLoads" data-param="showLoads" checked><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>质心与重力线</b><small>世界竖直投影，不随路面法向变化</small></span>
+            <span class="switch"><input type="checkbox" id="showCG" data-param="showCG" checked><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>三维载荷标注</b><small>在箭头端显示 N / kg 数值</small></span>
+            <span class="switch"><input type="checkbox" id="showLabels" data-param="showLabels"><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>车身剖视</b><small>透视车壳，检查摇臂、弹簧与防倾杆</small></span>
+            <span class="switch"><input type="checkbox" id="xray" data-param="xray"><i></i></span>
+          </label>
+          <label class="switch-row">
+            <span><b>机构标注</b><small>剖视时标出转向、传动与防倾杆位置</small></span>
+            <span class="switch"><input type="checkbox" id="showParts" data-param="showParts" checked><i></i></span>
+          </label>
+        </div>
+      </details>
     </div>
 
     <div class="panel-foot">
@@ -306,11 +332,11 @@
     </div>
   </aside>
 
-  <aside class="panel panel-right is-open" id="panelTelemetry" aria-label="静态载荷遥测">
+  <aside class="panel panel-right is-open" id="panelTelemetry" aria-label="实验台遥测与示波器">
     <div class="panel-head">
       <div>
-        <div class="panel-kicker">TELEMETRY / DYNAMIC</div>
-        <h2>动态载荷</h2>
+        <div class="panel-kicker">TELEMETRY / 7-POST &amp; OSCILLOSCOPE</div>
+        <h2>实验遥测</h2>
       </div>
       <div class="panel-head-right">
         <div class="unit-toggle" role="group" aria-label="载荷单位">
@@ -329,6 +355,41 @@
         <span></span>
       </div>
 
+      <!-- Layer 1: Garage Derived Static Feature Card -->
+      <section class="garage-card" id="garageFeatureCard" aria-label="静态调校特征卡">
+        <div class="garage-head">
+          <span class="garage-title">静态调校特征卡</span>
+          <span class="garage-balance-tag" id="garageBalanceTag">机械平衡</span>
+        </div>
+        <div class="balance-rulers">
+          <div class="ruler-row">
+            <span class="ruler-label">静载前轴比</span>
+            <div class="ruler-track"><i class="ruler-fill is-weight" id="rulerWeightBar" style="width:45.5%"></i><em class="ruler-mid"></em></div>
+            <b class="ruler-val" id="rulerWeightVal">45.5%</b>
+          </div>
+          <div class="ruler-row">
+            <span class="ruler-label">前侧倾刚度</span>
+            <div class="ruler-track"><i class="ruler-fill is-roll" id="rulerRollBar" style="width:46.8%"></i><em class="ruler-mid"></em></div>
+            <b class="ruler-val" id="rulerRollVal">46.8%</b>
+          </div>
+          <div class="ruler-row is-dim">
+            <span class="ruler-label">气动平衡</span>
+            <div class="ruler-track"><em class="ruler-mid"></em></div>
+            <b class="ruler-val">P3 接入</b>
+          </div>
+        </div>
+        <div class="garage-stats">
+          <div><span>固有频 h/φ/θ</span><b id="garageFreq">—</b></div>
+          <div><span>有效阻尼 ζ<sub>h</sub></span><b id="garageDamp">—</b></div>
+          <div><span>车高/余量 F·R</span><b id="garageRhGap">—</b></div>
+        </div>
+        <details class="kinematics-details" id="kinematicsDetails">
+          <summary><span>±30 mm 机构运动比曲线 i(δ)</span><span class="summary-chevron" aria-hidden="true"></span></summary>
+          <canvas id="kinematicsCanvas" class="kinematics-canvas" width="290" height="104" aria-label="机构运动比曲线"></canvas>
+        </details>
+      </section>
+
+      <!-- Layer 2: Live Motion, Corner Loads & Remaining Travel -->
       <div class="sim-readout sim-readout-telemetry">
         <span class="live-dot" id="telemetrySimDot"></span>
         <b id="telemetrySimState">运行</b>
@@ -343,32 +404,64 @@
         <div><span>横摆 ψ</span><b id="dynYaw">—</b><small>°</small></div>
       </div>
 
+      <div class="rh-strip" aria-label="动态前后车高">
+        <span>动态车高</span>
+        <b>前 <em id="dynRhF">30.0</em> mm · 后 <em id="dynRhR">45.0</em> mm</b>
+        <span class="rh-badge" id="bumpBadge" hidden>限位触发</span>
+      </div>
+
       <div class="corner-grid" aria-label="四角动态载荷">
         <article class="corner-card" id="cornerFL">
-          <div class="corner-head"><span class="corner-code"><i></i>FL</span><span class="corner-name">左前</span></div>
+          <div class="corner-head"><span class="corner-code"><i></i>FL</span><span class="corner-gap" id="gapFL">余 50 mm</span></div>
           <div class="corner-value"><b id="loadFL">—</b><span data-unit-label>N</span></div>
           <div class="corner-sub"><span id="massEqFL">—</span><span class="corner-delta" id="deltaFL">±0</span></div>
           <div class="corner-bar"><i id="barFL"></i></div>
         </article>
         <article class="corner-card" id="cornerFR">
-          <div class="corner-head"><span class="corner-code"><i></i>FR</span><span class="corner-name">右前</span></div>
+          <div class="corner-head"><span class="corner-code"><i></i>FR</span><span class="corner-gap" id="gapFR">余 50 mm</span></div>
           <div class="corner-value"><b id="loadFR">—</b><span data-unit-label>N</span></div>
           <div class="corner-sub"><span id="massEqFR">—</span><span class="corner-delta" id="deltaFR">±0</span></div>
           <div class="corner-bar"><i id="barFR"></i></div>
         </article>
         <article class="corner-card" id="cornerRL">
-          <div class="corner-head"><span class="corner-code"><i></i>RL</span><span class="corner-name">左后</span></div>
+          <div class="corner-head"><span class="corner-code"><i></i>RL</span><span class="corner-gap" id="gapRL">余 55 mm</span></div>
           <div class="corner-value"><b id="loadRL">—</b><span data-unit-label>N</span></div>
           <div class="corner-sub"><span id="massEqRL">—</span><span class="corner-delta" id="deltaRL">±0</span></div>
           <div class="corner-bar"><i id="barRL"></i></div>
         </article>
         <article class="corner-card" id="cornerRR">
-          <div class="corner-head"><span class="corner-code"><i></i>RR</span><span class="corner-name">右后</span></div>
+          <div class="corner-head"><span class="corner-code"><i></i>RR</span><span class="corner-gap" id="gapRR">余 55 mm</span></div>
           <div class="corner-value"><b id="loadRR">—</b><span data-unit-label>N</span></div>
           <div class="corner-sub"><span id="massEqRR">—</span><span class="corner-delta" id="deltaRR">±0</span></div>
           <div class="corner-bar"><i id="barRR"></i></div>
         </article>
       </div>
+
+      <!-- Layer 3: Native Canvas Time-Domain Oscilloscope + A/B Ghost + Summary -->
+      <section class="osc-card" id="oscCard" aria-label="时域示波器与 A/B 对比">
+        <div class="osc-head">
+          <div class="osc-tabs" role="group" aria-label="示波器通道">
+            <button type="button" class="osc-tab is-active" data-osc-channel="attitude" aria-pressed="true">姿态车高</button>
+            <button type="button" class="osc-tab" data-osc-channel="loads" aria-pressed="false">四角轮载</button>
+            <button type="button" class="osc-tab" data-osc-channel="forces" aria-pressed="false">力元</button>
+            <button type="button" class="osc-tab" data-osc-channel="road" aria-pressed="false">路面行程</button>
+          </div>
+        </div>
+        <canvas id="oscCanvas" class="osc-canvas" width="316" height="144" aria-label="时域波形图"></canvas>
+        <div class="osc-hover" id="oscHoverReadout">悬停波形读取 A/B 时刻差值</div>
+        <div class="osc-toolbar">
+          <button type="button" class="osc-btn is-primary" id="btnPinA">锁定基准 A</button>
+          <button type="button" class="osc-btn" id="btnClearA" disabled>清除 A</button>
+          <button type="button" class="osc-btn" id="btnClearOsc">清空</button>
+        </div>
+        <div class="osc-baseline-tag" id="oscBaselineTag" hidden></div>
+        <div class="osc-summary-grid" id="oscSummary" aria-label="工况自动成绩单">
+          <div><span>CPLV 轮载波动</span><b id="sumCplv">—</b><small class="osc-delta" id="sumCplvDelta"></small></div>
+          <div><span>最小行程余量</span><b id="sumMinGap">—</b><small class="osc-delta" id="sumMinGapDelta"></small></div>
+          <div><span>触底时长</span><b id="sumBottomMs">—</b><small class="osc-delta" id="sumBottomMsDelta"></small></div>
+          <div><span>悬空卸载</span><b id="sumLiftMs">—</b><small class="osc-delta" id="sumLiftMsDelta"></small></div>
+        </div>
+      </section>
 
       <div class="telemetry-block">
         <div class="dist-head"><span>前轴 / 后轴</span><b><span id="frontShare">—</span><span class="muted"> / </span><span id="rearShare">—</span></b></div>
@@ -383,42 +476,51 @@
         <div><span>坡面附着需求</span><b id="frictionDemand">—</b><small>tanβ</small></div>
       </div>
 
-      <div class="checks" id="checkList" aria-label="模型校核"></div>
+      <!-- Layer 4: Collapsed Single-Line Diagnostics Health Bar + Auto-Expand Drawer -->
+      <div class="health-bar" id="healthBar">
+        <span class="health-dot is-ok" id="healthDot"></span>
+        <span class="health-summary" id="healthSummary">500 Hz · 机构残差 0.000 mm · 求解正常</span>
+        <button type="button" class="link-btn" id="btnHealthToggle" aria-expanded="false" aria-controls="healthDrawer">详情</button>
+      </div>
 
-      <details class="telemetry-details">
-        <summary><span>详细状态</span><span class="summary-chevron" aria-hidden="true"></span></summary>
-        <dl class="data-list">
-          <div><dt>平面法向倾角 β</dt><dd id="planeTilt">—</dd></div>
-          <div><dt>质心纵向 x<sub>CG</sub></dt><dd id="cgLong">—</dd></div>
-          <div><dt>质心竖直投影偏移</dt><dd id="cgProjection">—</dd></div>
-          <div><dt>仿真状态</dt><dd id="simDetail">—</dd></div>
-          <div><dt>角点求解残差</dt><dd class="mono" id="cornerSolveStatus">—</dd></div>
-          <div><dt>车身位置 x / y / z</dt><dd class="mono" id="bodyPosition">—</dd></div>
-          <div><dt>车体升沉 h / 俯仰 / 侧倾</dt><dd id="bodyAttitude">—</dd></div>
-          <div><dt>车体角速度</dt><dd class="mono" id="bodyRates">—</dd></div>
-          <div><dt>四角行程 / 弹簧压缩</dt><dd class="mono" id="cornerTravel">—</dd></div>
-          <div><dt>弹簧 / 阻尼 / 防倾杆</dt><dd class="mono" id="cornerForces">—</dd></div>
-          <div><dt>实测运动比 前 / 后</dt><dd id="dynRatio">—</dd></div>
-          <div><dt>固有频率 h / θ / φ</dt><dd id="dynFreq">—</dd></div>
-          <div><dt>惯量 I<sub>xx</sub> / I<sub>yy</sub> / I<sub>zz</sub></dt><dd id="dynInertia">—</dd></div>
-          <div><dt>悬架杆件端点</dt><dd id="linkStatus">—</dd></div>
-          <div><dt>转向齿条 / 横拉杆</dt><dd id="steerStatus">—</dd></div>
-          <div><dt>防倾杆 F / R</dt><dd id="arbStatus">—</dd></div>
-          <div><dt>模型自检</dt><dd id="selfTestStatus">—</dd></div>
-        </dl>
-      </details>
+      <div class="health-drawer is-collapsed" id="healthDrawer">
+        <div class="checks" id="checkList" aria-label="模型校核"></div>
 
-      <div class="level-compare">
-        <div class="level-compare-head"><span>水平路面基准</span><button type="button" class="link-btn" id="btnLevelSnapshot">归零路面</button></div>
-        <div class="level-compare-grid">
-          <span>FL <b id="levelFL">—</b></span><span>FR <b id="levelFR">—</b></span>
-          <span>RL <b id="levelRL">—</b></span><span>RR <b id="levelRR">—</b></span>
+        <details class="telemetry-details">
+          <summary><span>详细状态</span><span class="summary-chevron" aria-hidden="true"></span></summary>
+          <dl class="data-list">
+            <div><dt>平面法向倾角 β</dt><dd id="planeTilt">—</dd></div>
+            <div><dt>质心纵向 x<sub>CG</sub></dt><dd id="cgLong">—</dd></div>
+            <div><dt>质心竖直投影偏移</dt><dd id="cgProjection">—</dd></div>
+            <div><dt>仿真状态</dt><dd id="simDetail">—</dd></div>
+            <div><dt>角点求解残差</dt><dd class="mono" id="cornerSolveStatus">—</dd></div>
+            <div><dt>车身位置 x / y / z</dt><dd class="mono" id="bodyPosition">—</dd></div>
+            <div><dt>车体升沉 h / 俯仰 / 侧倾</dt><dd id="bodyAttitude">—</dd></div>
+            <div><dt>车体角速度</dt><dd class="mono" id="bodyRates">—</dd></div>
+            <div><dt>四角行程 / 弹簧压缩</dt><dd class="mono" id="cornerTravel">—</dd></div>
+            <div><dt>弹簧 / 阻尼 / 防倾杆</dt><dd class="mono" id="cornerForces">—</dd></div>
+            <div><dt>实测运动比 前 / 后</dt><dd id="dynRatio">—</dd></div>
+            <div><dt>固有频率 h / θ / φ</dt><dd id="dynFreq">—</dd></div>
+            <div><dt>惯量 I<sub>xx</sub> / I<sub>yy</sub> / I<sub>zz</sub></dt><dd id="dynInertia">—</dd></div>
+            <div><dt>悬架杆件端点</dt><dd id="linkStatus">—</dd></div>
+            <div><dt>转向齿条 / 横拉杆</dt><dd id="steerStatus">—</dd></div>
+            <div><dt>防倾杆 F / R</dt><dd id="arbStatus">—</dd></div>
+            <div><dt>模型自检</dt><dd id="selfTestStatus">—</dd></div>
+          </dl>
+        </details>
+
+        <div class="level-compare">
+          <div class="level-compare-head"><span>水平路面基准</span><button type="button" class="link-btn" id="btnLevelSnapshot">归零路面</button></div>
+          <div class="level-compare-grid">
+            <span>FL <b id="levelFL">—</b></span><span>FR <b id="levelFR">—</b></span>
+            <span>RL <b id="levelRL">—</b></span><span>RR <b id="levelRR">—</b></span>
+          </div>
         </div>
       </div>
     </div>
 
     <div class="panel-foot panel-foot-telemetry">
-      <span class="live-dot"></span><span>固定步长 500 Hz</span><span class="foot-sep"></span><span>阶段二 / 动力学</span>
+      <span class="live-dot"></span><span>固定步长 500 Hz · 示波 100 Hz</span><span class="foot-sep"></span><span>七柱实验台</span>
     </div>
   </aside>
 
@@ -457,8 +559,8 @@
           <path d="M25.5 32h11.8l2.7-4H28.2z" fill="var(--accent)"/>
         </svg>
       </div>
-      <div class="loading-title">FS-01 <span>动态底盘台</span></div>
-      <div class="loading-sub">正在构建几何与动力学模型</div>
+      <div class="loading-title">FS-01 <span>动态实验台</span></div>
+      <div class="loading-sub">正在构建七柱悬架与动力学模型</div>
       <div class="loading-bar"><i></i></div>
     </div>
   </div>
@@ -479,8 +581,8 @@
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <div class="modal-kicker">MODEL NOTES / STAGE 02</div>
-          <h2 id="modalTitle">阶段二：六自由度与动态悬架</h2>
+          <div class="modal-kicker">MODEL NOTES / 7-POST TEST RIG</div>
+          <h2 id="modalTitle">FS-01 七柱动态实验台与五层架构</h2>
         </div>
         <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -489,38 +591,35 @@
       <div class="modal-body">
         <div class="modal-cols">
           <section>
-            <h3><span>01</span>本期范围</h3>
-            <p>本页面是 <b>DESIGN.md</b> 阶段二的交互演示：在阶段一的外观、倾斜路面和静态四角载荷之上，加入车体六自由度、四角机构反解的弹簧—阻尼器和前后防倾杆动态。车体不再直接贴合路面，而是在悬挂力、重力和接触摩擦作用下积分升沉、俯仰、侧倾、纵移、横移与横摆。</p>
+            <h3><span>01</span>本期范围（P1 七柱实验台）</h3>
+            <p>本页面是 <b>DESIGN.md</b> 第 21 节确立的 F1 车辆动力学交互实验台首期交付：在六自由度刚体、共享硬点反解卧式悬架与库仑驻车/滑移之上，建立 <b>spec / setup / condition / input / view</b> 五层参数边界，接入四角独立路面激励（七柱台）、前后静态车高与渐进触底限位块，以及原生 Canvas 时域示波器与 A/B 基准对比。</p>
             <ul class="check-list-static">
-              <li>六自由度刚体：三轴平动、三轴转动，四元数姿态，固定步长 2 ms 半隐式积分</li>
-              <li>四角双横臂、前推杆/后拉杆、车内摇臂与卧式弹簧—阻尼器按硬点实时反解，线圈长度直接产生弹簧力与阻尼力</li>
-              <li>前后横向扭杆式防倾杆按左右行程差产生等大反向作用力</li>
-              <li>四轮接地点保持在倾斜平面内，切向库仑摩擦承担坡面驻车与滑移</li>
-              <li>车身、车轮、车内摇臂、推/拉杆、卧式弹簧—阻尼器与载荷箭头共享同一动态姿态；内部件通过车体包络检查</li>
+              <li>五层状态解耦：底盘硬件规格、车房调校、路面工况、实时激励与视图偏好职责分离；转向与激励不污染调校存档</li>
+              <li>七柱台四角独立路面位移 u<sub>road,i</sub>(t) 与解析垂向速度：支持单侧吃路肩、锯齿路肩、同相升沉扫频（1–8 Hz）与反相侧倾激励</li>
+              <li>静态前后车高联动弹簧参考长与姿态；行程末端 C<sup>1</sup> 平滑渐进触底限位块（非负推力 + 耗散接触阻尼）</li>
+              <li>100 Hz 环形采样原生 Canvas 示波器、锁定基准 A 虚实叠图与工况自动成绩单（CPLV、最小余量、触底/悬空时长）</li>
+              <li>固定步长 500 Hz 确定性半隐式积分，支持 1× / 0.25× / 0.1× 慢动作回放观察瞬态机构运动</li>
             </ul>
-            <p class="muted-note">阶段三、四（轮胎侧偏/纵滑、后轴驱动、空气动力学）尚未接入。当前悬架仍为等效轮心力学与共享硬点运动学；横臂不参与载荷计算，轮胎切向力只用于驻车/滑移，不产生侧偏力。转向只驱动前轮和拉杆，不产生侧向力。</p>
+            <p class="muted-note">模型边界显式声明：轮胎侧偏/纵滑、后轴驱动/制动分配将在 P2 接入；空气动力学下压力与高速配平将在 P3 接入。当前仍为等效轮心力学（未建模非簧载高频轮跳质量与叉臂抗俯冲分流），转向仅驱动前轮与拉杆姿态。</p>
           </section>
 
           <section>
-            <h3><span>02</span>动力学求解</h3>
-            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。车体状态为参考点位置 <b>r</b> = (x, y, z)、速度 <b>v</b>、姿态四元数 q 和车体角速度 <b>ω</b>。四元数按 q̇ = ½ q ⊗ (0, <b>ω</b>) 推进，欧拉角按 R = R<sub>y</sub>(ψ)R<sub>z</sub>(θ)R<sub>x</sub>(φ) 提取；正俯仰抬车头，正侧倾压低右侧，正横摆向左转。</p>
+            <h3><span>02</span>动力学与限位求解</h3>
+            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。车体状态为质心位置 <b>r</b><sub>CG</sub>、速度 <b>v</b>、四元数 q 与体轴角速度 <b>ω</b>；四角独立路面高度 u<sub>road,i</sub>(t) 直接进入机构接地约束 n<sub>b</sub>·C − R√(1−(n<sub>b</sub>·a)²) = u<sub>road,i</sub> − y<sub>body</sub>。</p>
             <div class="eq">m dv/dt = m g + ΣN<sub>i</sub> e<sub>y</sub> + Σf<sub>i</sub> + F<sub>impulse</sub><br>I<sub>CG</sub> dω/dt + ω × (I<sub>CG</sub>ω) = Σ(r<sub>i</sub> − r<sub>CG</sub>) × F<sub>i</sub></div>
-            <p>每个角的弹簧力为 N<sub>i</sub> = N<sub>i0</sub> − k<sub>w,i</sub>δ<sub>i</sub> − c<sub>w,i</sub>δ̇<sub>i</sub> + F<sub>arb,i</sub>，其中 δ<sub>i</sub> 是车体在轮心处的法向位移，负值表示弹簧压缩；N<sub>i0</sub> 是设计姿态角重量，k<sub>w</sub> 是轮心等效刚度，c<sub>w</sub> = 2ζ√(k<sub>w</sub>m<sub>i</sub>) 由阻尼比 ζ 换算。防倾杆取左右行程差 Δ = δ<sub>L</sub> − δ<sub>R</sub>：</p>
-            <div class="eq">F<sub>arb,L</sub> = −k<sub>a</sub>Δ，F<sub>arb,R</sub> = +k<sub>a</sub>Δ</div>
-            <p>运动比 i 由四角机构实时反解，不再作为输入：k<sub>s</sub> = k<sub>w</sub>/i<sup>2</sup>，c<sub>s</sub> = c<sub>w</sub>/i<sup>2</sup>。弹簧力取实际线圈长度 F<sub>s</sub> = k<sub>s</sub>(L − L<sub>ref</sub>) 加阻尼 c<sub>s</sub>L̇，再经机构雅可比换成轮心力。页面里的弹簧伸缩量、横臂、拉杆、摇臂和防倾杆均由同一次反解驱动，因此画面与载荷是同一组数。</p>
-            <p>车轮中心保持在路面上方一个轮胎半径处，车身相对路面的姿态产生四角行程。积分采用半隐式欧拉，步长固定为 1/500 s；渲染帧只累积并执行整数个子步，因此改变刷新率不会改变物理结果。脉冲试验在 0.12 s 内施加垂向力，用来观察弹簧—阻尼器和防倾杆的瞬态。</p>
-            <p>切向接触使用简化的库仑摩擦：静止且所需切向力不超过 μΣN<sub>i</sub> 时按法向载荷比例分配静摩擦并保持平面速度为零；超过容量或已经滑移时按 μN<sub>i</sub> 施加动摩擦。该模型只承担坡面驻车与滑移，不产生轮胎侧偏力，阶段三将替换为完整的轮胎滑移模型。</p>
+            <p>相对轮跳 δ<sub>rel,i</sub> = y<sub>corner,i</sub> − u<sub>road,i</sub> 驱动弹簧、阻尼与防倾杆。当压缩行程超过限位间隙 g<sub>gap,i</sub> 产生渗透量 p<sub>i</sub> &gt; 0 时，触底限位块施加平滑非负推力与耗散接触阻尼：</p>
+            <div class="eq">F<sub>bump,i</sub> = max(0, k<sub>bs</sub> p<sub>i</sub>² / (p<sub>i</sub> + p<sub>ref</sub>) + c<sub>bs</sub> (p<sub>i</sub>/(p<sub>i</sub> + p<sub>ref</sub>)) δ̇<sub>comp,i</sub>)</div>
+            <p>同相升沉激励左右行程差 Δ = 0，防倾杆零介入；反相侧倾激励产生左右行程差，防倾杆直接提供等大反向滚转力偶。示波器按每 5 个物理子步（100 Hz）抽样记录，与浏览器渲染帧率无关。</p>
           </section>
         </div>
 
         <section class="modal-wide">
-          <h3><span>03</span>阶段二验收映射</h3>
+          <h3><span>03</span>P1 实验台验收映射</h3>
           <div class="acceptance-grid">
-            <div class="acceptance-item"><span class="acc-num">A</span><div><b>六自由度车体</b><p>位置、速度、四元数姿态与角速度完整积分；水平路面收敛到设计姿态，倾斜路面收敛到与静力解一致的载荷。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">B</span><div><b>四角弹簧—阻尼器</b><p>设计位置轮心刚度与阻尼比可调；运动比由机构反解并随行程变化；脉冲后按阻尼比衰减，不出现非预期持续振荡或发散。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">C</span><div><b>防倾杆动态</b><p>左右同向行程不产生扭转；反向行程产生等大反向力；提高硬度抑制侧倾，并改变前后轴侧倾载荷转移。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">D</span><div><b>机构与视觉同步</b><p>车身六自由度带动车轮平面位置与横摆；杆件端点跟随车体与立柱；弹簧、摇臂、推/拉杆与载荷箭头使用同一次求解结果；摇臂、弹簧和防倾杆置于车体内。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">E</span><div><b>数值与交互</b><p>固定步长 500 Hz，渲染帧率不改变结果；暂停、重置、三种脉冲可复现；低附着时六自由度滑移并给出警告。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">A</span><div><b>五层架构与性能</b><p>五层状态职责分离与旧 API 兼容；悬架求解热路径零临时对象分配，单子步 p95 ≤ 0.04 ms。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">B</span><div><b>七柱路面激励</b><p>同相扫频共振峰随阻尼比单调下降且 ARB 零力；反相激励激活 ARB；路肩冲击按轴距精确延迟 L/v。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">C</span><div><b>车高与触底限位</b><p>静态车高改变设计姿态而不破坏水平轮载平衡；触底限位严格非负且能量单调耗散。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">D</span><div><b>示波器与 A/B 复盘</b><p>四通道原生 Canvas 波形、Pin A 虚实叠图、悬停差值读数与 CPLV/触底/悬空成绩单。</p></div></div>
           </div>
         </section>
 
@@ -528,28 +627,25 @@
           <section>
             <h3><span>04</span>模型自检</h3>
             <div class="selftest-summary" id="selfTestSummary">未运行</div>
-            <p class="muted-note">动态自检在首次打开或参数 revision 变化后按需分片执行；参数不变时复用缓存，旧 revision 的运行结果会取消或丢弃。</p>
+            <p class="muted-note">动态自检在首次打开或物理参数 revision 变化后按需分片执行；视图切换与转向输入不触发自检失效。</p>
             <ul class="selftest-list" id="selfTestList"></ul>
           </section>
           <section>
             <h3><span>05</span>操作与约定</h3>
             <ul class="key-list">
-              <li><span>拖动</span> 环绕观察（场景跟随指针），滚轮以光标为中心缩放，右键/中键或 Shift+拖动平移，双击重置</li>
+              <li><span>拖动</span> 环绕观察，滚轮以光标为中心缩放，右键/中键或 Shift+拖动平移，双击重置</li>
               <li><span>画布键盘</span> 聚焦画布后，方向键旋转，Shift+方向键平移，+ / − 或 PageUp / PageDown 缩放</li>
-              <li><span>1 – 5</span> 切换三分之四、侧视、前视、后视、顶视；三视使用水平正交投影，顶视为正交俯视，<span>O</span> 切换投影，<span>R</span> 重置视角</li>
-              <li><span>取景</span> 视线不滚转，相机不低于台面水平面；手动缩放范围 0.9 – 14 m 可视高度，窄屏按车宽自动退距</li>
-              <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆），<span>R</span> 返回总览</li>
+              <li><span>1 – 5</span> 切换三分之四、侧视、前视、后视、顶视；<span>O</span> 切换正交/透视，<span>R</span> 重置视角</li>
+              <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆）</li>
               <li><span>F</span> 轮载矢量，<span>G</span> 质心，<span>H</span> 水平路面，<span>空格</span> 暂停/继续（焦点不在控件上时）</li>
-              <li><span>动态</span> 参数面板底部可暂停、重置姿态，或施加垂向、侧倾、俯仰脉冲</li>
-              <li><span>单位</span> 遥测面板可在 N 与 kg 等效之间切换；kg 值按 g = 9.80665 m/s² 换算</li>
-              <li><span>保存</span> 参数会写入浏览器本地存储；“复制参数”输出当前状态的 JSON</li>
+              <li><span>A/B 对比</span> 跑完一次路肩或扫频后点“锁定基准 A”，调整阻尼/刚度重跑即可同屏对比虚实波形与 CPLV 差值</li>
             </ul>
-            <p class="muted-note">所有几何、纹理和渲染均在本地生成，页面不依赖网络。使用 Three.js r149（MIT License）。</p>
+            <p class="muted-note">所有几何、纹理、示波器与渲染均在本地生成，页面完全离线运行。使用 Three.js r149（MIT License）。</p>
           </section>
         </div>
         <div class="modal-foot">
-          <span>Formula Simulator · 阶段二演示 v0.4.1 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
-          <span>六自由度 / 弹簧阻尼器 / 扭杆防倾杆 / 固定步长</span>
+          <span>Formula Simulator · 七柱动态实验台 v0.4.1 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
+          <span>五层架构 / 七柱台 / 触底限位 / 示波器 A/B 对比</span>
         </div>
       </div>
     </div>

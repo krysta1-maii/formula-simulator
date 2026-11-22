@@ -1,0 +1,705 @@
+/* =========================================================================
+   32-oscilloscope.js — native Canvas 2D time-domain oscilloscope, A/B ghost
+   overlay, maneuver summary metrics (CPLV/bottoming/lift) & kinematics plot
+   ========================================================================= */
+
+const OSC_CAPACITY = 600; // 6.0 s at 100 Hz
+const OSC_DT = 0.01;      // 100 Hz sampling period
+
+const OSC_CHANNEL_DEFS = {
+  attitude: {
+    id: 'attitude',
+    label: '姿态车高',
+    zeroLine: 0,
+    unit: 'mm / °×10',
+    series: [
+      { key: 'rhF', label: 'RH-F', unit: 'mm', color: '#45d9c8', get: (s) => s.rhF },
+      { key: 'rhR', label: 'RH-R', unit: 'mm', color: '#ddb573', get: (s) => s.rhR },
+      { key: 'pitch', label: 'θ×10', unit: '°', rawUnit: '°', scale: 10, color: '#ff6738', get: (s) => s.pitchDeg * 10, raw: (s) => s.pitchDeg },
+      { key: 'roll', label: 'φ×10', unit: '°', rawUnit: '°', scale: 10, color: '#6eb2ff', get: (s) => s.rollDeg * 10, raw: (s) => s.rollDeg }
+    ]
+  },
+  loads: {
+    id: 'loads',
+    label: '四角轮载',
+    zeroLine: 0,
+    unit: 'N',
+    series: [
+      { key: 'fl', label: 'FL', color: '#45d9c8', get: (s, u) => (u === 'kg' ? s.loads[0] / GRAVITY : s.loads[0]) },
+      { key: 'fr', label: 'FR', color: '#6eb2ff', get: (s, u) => (u === 'kg' ? s.loads[1] / GRAVITY : s.loads[1]) },
+      { key: 'rl', label: 'RL', color: '#ff865d', get: (s, u) => (u === 'kg' ? s.loads[2] / GRAVITY : s.loads[2]) },
+      { key: 'rr', label: 'RR', color: '#ddb573', get: (s, u) => (u === 'kg' ? s.loads[3] / GRAVITY : s.loads[3]) }
+    ]
+  },
+  forces: {
+    id: 'forces',
+    label: '力元分解',
+    zeroLine: 0,
+    unit: 'N',
+    series: [
+      { key: 'spring', label: 'ΔFs', color: '#45d9c8', get: (s, _u, base) => s.springF[0] - (base ? base.spring0 : 0) },
+      { key: 'damper', label: 'Fd', color: '#6eb2ff', get: (s) => s.damperF[0] },
+      { key: 'arb', label: 'Farb', color: '#ddb573', get: (s) => s.arbF[0] },
+      { key: 'bump', label: 'Fbump', color: '#ff7474', get: (s) => s.bumpF[0] }
+    ]
+  },
+  road: {
+    id: 'road',
+    label: '路面行程',
+    zeroLine: 0,
+    unit: 'mm',
+    series: [
+      { key: 'uFL', label: 'u-FL', color: '#ddb573', get: (s) => s.roadMm[0] },
+      { key: 'uRL', label: 'u-RL', color: '#ff865d', get: (s) => s.roadMm[2] },
+      { key: 'trFL', label: 'δ-FL', color: '#45d9c8', get: (s) => s.travelMm[0] },
+      { key: 'gapFL', label: '余量', color: '#5ee2a0', get: (s) => s.remGapMm[0] }
+    ]
+  }
+};
+
+const OSC = {
+  channel: 'attitude',
+  samples: [],
+  run: null,
+  baselineA: null,
+  lastSummary: null,
+  hoverIndex: -1,
+  hoverX: null,
+  canvas: null,
+  ctx: null,
+  lastDrawAt: 0,
+  dirty: true
+};
+
+function oscSetupTag() {
+  return `k ${Math.round(state.wheelRateF)}/${Math.round(state.wheelRateR)} · ζ ${Number(state.dampingF).toFixed(2)} · ARB ${Math.round(state.arbFront)}/${Math.round(state.arbRear)} · RH ${Math.round(state.rideHeightF)}/${Math.round(state.rideHeightR)}`;
+}
+
+function oscResetBuffer() {
+  OSC.samples = [];
+  OSC.run = null;
+  OSC.lastSummary = null;
+  OSC.hoverIndex = -1;
+  OSC.dirty = true;
+}
+
+function oscBeginRun(kind, startTime, meta = {}) {
+  const duration = Number.isFinite(meta.duration) ? meta.duration : 2.0;
+  const tailDuration = Number.isFinite(meta.tailDuration) ? meta.tailDuration : 0.8;
+  OSC.run = {
+    kind: kind || 'manual',
+    label: meta.label || kind || '工况',
+    startTime: Number.isFinite(startTime) ? startTime : 0,
+    duration,
+    captureUntil: (Number.isFinite(startTime) ? startTime : 0) + duration + tailDuration,
+    active: true,
+    samples: [],
+    setupTag: oscSetupTag()
+  };
+  OSC.dirty = true;
+}
+
+function oscRecordSample(sample) {
+  if (!sample) return;
+  OSC.samples.push(sample);
+  if (OSC.samples.length > OSC_CAPACITY) {
+    OSC.samples.shift();
+  }
+  if (OSC.run && OSC.run.active) {
+    if (sample.t <= OSC.run.captureUntil && OSC.run.samples.length < OSC_CAPACITY) {
+      const relSample = Object.assign({}, sample, {
+        tRel: Math.max(0, sample.t - OSC.run.startTime)
+      });
+      OSC.run.samples.push(relSample);
+      OSC.lastSummary = oscComputeSummary(OSC.run.samples, OSC.run);
+    } else {
+      OSC.run.active = false;
+      OSC.lastSummary = oscComputeSummary(OSC.run.samples, OSC.run);
+    }
+  } else if (OSC.samples.length >= 2) {
+    OSC.lastSummary = oscComputeSummary(OSC.samples, null);
+  }
+  OSC.dirty = true;
+}
+
+function oscComputeSummary(samples, runMeta) {
+  const n = samples ? samples.length : 0;
+  if (!n) return null;
+  const meanLoads = [0, 0, 0, 0];
+  let minGapMm = Infinity;
+  let minRideHeightMm = Infinity;
+  let bottomCount = 0;
+  let liftCount = 0;
+  const first = samples[0];
+  const heave0 = first.heaveMm;
+  const pitch0 = first.pitchDeg;
+  const roll0 = first.rollDeg;
+  let peakHeaveMm = 0;
+  let peakPitchDeg = 0;
+  let peakRollDeg = 0;
+  let maxBumpN = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const s = samples[i];
+    for (let c = 0; c < 4; c += 1) {
+      meanLoads[c] += s.loads[c];
+      if (s.remGapMm[c] < minGapMm) minGapMm = s.remGapMm[c];
+      if (s.bumpF[c] > maxBumpN) maxBumpN = s.bumpF[c];
+    }
+    const minRh = Math.min(s.rhF, s.rhR);
+    if (minRh < minRideHeightMm) minRideHeightMm = minRh;
+    if (s.bottomed) bottomCount += 1;
+    if (s.lifted) liftCount += 1;
+    peakHeaveMm = Math.max(peakHeaveMm, Math.abs(s.heaveMm - heave0));
+    peakPitchDeg = Math.max(peakPitchDeg, Math.abs(s.pitchDeg - pitch0));
+    peakRollDeg = Math.max(peakRollDeg, Math.abs(s.rollDeg - roll0));
+  }
+  for (let c = 0; c < 4; c += 1) meanLoads[c] /= n;
+
+  let varSum = 0;
+  for (let i = 0; i < n; i += 1) {
+    const s = samples[i];
+    for (let c = 0; c < 4; c += 1) {
+      const diff = s.loads[c] - meanLoads[c];
+      varSum += diff * diff;
+    }
+  }
+  const cplvN = Math.sqrt(varSum / (4 * n));
+
+  // Estimate settling time after excitation end (time until heave & roll stay within 10% of peak).
+  let settleS = 0;
+  if (runMeta && Number.isFinite(runMeta.duration)) {
+    const endT = runMeta.duration;
+    const tolH = Math.max(0.25, peakHeaveMm * 0.1);
+    const tolR = Math.max(0.03, peakRollDeg * 0.1);
+    let lastExceedT = endT;
+    for (let i = 0; i < n; i += 1) {
+      const s = samples[i];
+      const tRel = Number.isFinite(s.tRel) ? s.tRel : i * OSC_DT;
+      if (tRel < endT) continue;
+      if (Math.abs(s.heaveMm - heave0) > tolH || Math.abs(s.rollDeg - roll0) > tolR) {
+        lastExceedT = tRel;
+      }
+    }
+    settleS = Math.max(0, lastExceedT - endT);
+  }
+
+  return {
+    samples: n,
+    kind: runMeta ? runMeta.kind : 'live',
+    label: runMeta ? runMeta.label : '实时窗口',
+    setupTag: runMeta ? runMeta.setupTag : oscSetupTag(),
+    cplvN,
+    minGapMm: Number.isFinite(minGapMm) ? minGapMm : 50,
+    minRideHeightMm: Number.isFinite(minRideHeightMm) ? minRideHeightMm : 30,
+    bottomMs: bottomCount * OSC_DT * 1000,
+    liftMs: liftCount * OSC_DT * 1000,
+    peakHeaveMm,
+    peakPitchDeg,
+    peakRollDeg,
+    maxBumpN,
+    settleS
+  };
+}
+
+function oscActiveSeriesSamples() {
+  if (OSC.run && OSC.run.samples.length >= 2) return OSC.run.samples;
+  return OSC.samples;
+}
+
+function oscPinBaselineA() {
+  const src = oscActiveSeriesSamples();
+  if (!src || !src.length) return oscGetState();
+  const cloned = src.map((s, idx) => ({
+    t: s.t,
+    tRel: Number.isFinite(s.tRel) ? s.tRel : idx * OSC_DT,
+    heaveMm: s.heaveMm,
+    pitchDeg: s.pitchDeg,
+    rollDeg: s.rollDeg,
+    rhF: s.rhF,
+    rhR: s.rhR,
+    loads: s.loads.slice(),
+    roadMm: s.roadMm.slice(),
+    travelMm: s.travelMm.slice(),
+    remGapMm: s.remGapMm.slice(),
+    springF: s.springF.slice(),
+    damperF: s.damperF.slice(),
+    arbF: s.arbF.slice(),
+    bumpF: s.bumpF.slice(),
+    lifted: s.lifted,
+    bottomed: s.bottomed
+  }));
+  const meta = OSC.run || { kind: 'live', label: '基准 A', duration: cloned.length * OSC_DT, setupTag: oscSetupTag() };
+  OSC.baselineA = {
+    kind: meta.kind,
+    label: meta.label,
+    setupTag: meta.setupTag || oscSetupTag(),
+    samples: cloned,
+    summary: oscComputeSummary(cloned, meta)
+  };
+  OSC.dirty = true;
+  oscDraw(true);
+  oscRenderSummaryDOM();
+  return oscGetState();
+}
+
+function oscClearBaselineA() {
+  OSC.baselineA = null;
+  OSC.dirty = true;
+  oscDraw(true);
+  oscRenderSummaryDOM();
+  return oscGetState();
+}
+
+function oscSetChannel(group) {
+  if (!OSC_CHANNEL_DEFS[group]) return oscGetState();
+  OSC.channel = group;
+  OSC.dirty = true;
+  oscDraw(true);
+  return oscGetState();
+}
+
+function oscGetState() {
+  const activeSamples = oscActiveSeriesSamples();
+  const summary = OSC.lastSummary || (activeSamples.length ? oscComputeSummary(activeSamples, OSC.run) : null);
+  return {
+    channel: OSC.channel,
+    samplesCount: activeSamples.length,
+    ringCount: OSC.samples.length,
+    hasBaselineA: Boolean(OSC.baselineA),
+    runKind: OSC.run ? OSC.run.kind : null,
+    runActive: Boolean(OSC.run && OSC.run.active),
+    summary: summary ? Object.assign({}, summary) : null,
+    baselineA: OSC.baselineA && OSC.baselineA.summary ? Object.assign({}, OSC.baselineA.summary) : null
+  };
+}
+
+function oscEnsureCanvas() {
+  const canvas = document.getElementById('oscCanvas');
+  if (!canvas) return null;
+  OSC.canvas = canvas;
+  OSC.ctx = canvas.getContext('2d');
+  return canvas;
+}
+
+function oscDraw(force = false) {
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (!force && !OSC.dirty) return;
+  if (!force && now - OSC.lastDrawAt < 45) return;
+  const canvas = OSC.canvas || oscEnsureCanvas();
+  if (!canvas || !OSC.ctx) return;
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(160, Math.round(rect.width || 316));
+  const cssH = Math.max(100, Math.round(rect.height || 144));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  const ctx = OSC.ctx;
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  // Background
+  ctx.fillStyle = '#070c12';
+  ctx.fillRect(0, 0, cssW, cssH);
+
+  const def = OSC_CHANNEL_DEFS[OSC.channel] || OSC_CHANNEL_DEFS.attitude;
+  const units = state.units === 'kg' ? 'kg' : 'N';
+  const samplesB = oscActiveSeriesSamples();
+  const samplesA = OSC.baselineA ? OSC.baselineA.samples : null;
+  const baseB = samplesB.length ? { spring0: samplesB[0].springF[0] } : null;
+  const baseA = samplesA && samplesA.length ? { spring0: samplesA[0].springF[0] } : null;
+
+  const padL = 38;
+  const padR = 8;
+  const padT = 18;
+  const padB = 18;
+  const plotW = Math.max(20, cssW - padL - padR);
+  const plotH = Math.max(20, cssH - padT - padB);
+
+  // Determine vertical scale across both A and B.
+  let vMin = Infinity;
+  let vMax = -Infinity;
+  const scanSeries = (list, baseRef) => {
+    if (!list || !list.length) return;
+    const step = Math.max(1, Math.floor(list.length / 220));
+    for (let i = 0; i < list.length; i += step) {
+      const s = list[i];
+      for (let k = 0; k < def.series.length; k += 1) {
+        const val = def.series[k].get(s, units, baseRef);
+        if (Number.isFinite(val)) {
+          if (val < vMin) vMin = val;
+          if (val > vMax) vMax = val;
+        }
+      }
+    }
+  };
+  scanSeries(samplesB, baseB);
+  scanSeries(samplesA, baseA);
+  if (!Number.isFinite(vMin) || !Number.isFinite(vMax)) {
+    vMin = -10;
+    vMax = 50;
+  }
+  if (def.zeroLine != null) {
+    vMin = Math.min(vMin, def.zeroLine);
+    vMax = Math.max(vMax, def.zeroLine);
+  }
+  const span = Math.max(vMax - vMin, def.id === 'loads' ? (units === 'kg' ? 50 : 500) : 10);
+  vMin -= span * 0.1;
+  vMax += span * 0.12;
+  const yOf = (val) => padT + plotH - ((val - vMin) / (vMax - vMin)) * plotH;
+
+  const maxLen = Math.max(samplesB.length, samplesA ? samplesA.length : 0, 2);
+  const maxTime = Math.max(1.0, (maxLen - 1) * OSC_DT);
+  const xOfIndex = (idx, list) => {
+    const tVal = (list && list[idx] && Number.isFinite(list[idx].tRel)) ? list[idx].tRel : idx * OSC_DT;
+    return padL + clamp(tVal / maxTime, 0, 1) * plotW;
+  };
+
+  // Grid lines
+  ctx.strokeStyle = 'rgba(130,144,163,0.14)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let g = 0; g <= 4; g += 1) {
+    const gy = padT + (plotH * g) / 4;
+    ctx.moveTo(padL, gy);
+    ctx.lineTo(padL + plotW, gy);
+  }
+  for (let g = 0; g <= 4; g += 1) {
+    const gx = padL + (plotW * g) / 4;
+    ctx.moveTo(gx, padT);
+    ctx.lineTo(gx, padT + plotH);
+  }
+  ctx.stroke();
+
+  // Zero reference line
+  if (def.zeroLine != null && def.zeroLine >= vMin && def.zeroLine <= vMax) {
+    const zy = yOf(def.zeroLine);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,116,116,0.45)';
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(padL, zy);
+    ctx.lineTo(padL + plotW, zy);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Y-axis tick labels
+  ctx.fillStyle = '#9aa8ba';
+  ctx.font = '9px ui-monospace, monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  const fmtTick = (val) => (Math.abs(val) >= 100 ? Math.round(val) : val.toFixed(1));
+  ctx.fillText(fmtTick(vMax), padL - 4, padT + 2);
+  ctx.fillText(fmtTick((vMin + vMax) * 0.5), padL - 4, padT + plotH * 0.5);
+  ctx.fillText(fmtTick(vMin), padL - 4, padT + plotH - 2);
+
+  // X-axis tick labels
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  for (let g = 0; g <= 4; g += 1) {
+    const gx = padL + (plotW * g) / 4;
+    ctx.fillText(((maxTime * g) / 4).toFixed(1) + 's', gx, padT + plotH + 4);
+  }
+
+  // Draw helper
+  const drawTraceList = (list, baseRef, isGhost) => {
+    if (!list || list.length < 2) return;
+    ctx.save();
+    if (isGhost) {
+      ctx.setLineDash([4, 3]);
+      ctx.globalAlpha = 0.45;
+      ctx.lineWidth = 1.15;
+    } else {
+      ctx.lineWidth = 1.5;
+    }
+    for (let k = 0; k < def.series.length; k += 1) {
+      const ser = def.series[k];
+      ctx.strokeStyle = ser.color;
+      ctx.beginPath();
+      for (let i = 0; i < list.length; i += 1) {
+        const val = ser.get(list[i], units, baseRef);
+        const x = xOfIndex(i, list);
+        const y = yOf(val);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  };
+
+  // Ghost baseline A behind live B
+  if (samplesA) drawTraceList(samplesA, baseA, true);
+  drawTraceList(samplesB, baseB, false);
+
+  // Legend row along top
+  let lx = padL;
+  ctx.font = '9px ui-monospace, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  for (let k = 0; k < def.series.length; k += 1) {
+    const ser = def.series[k];
+    ctx.fillStyle = ser.color;
+    ctx.fillRect(lx, 6, 8, 2.5);
+    ctx.fillStyle = '#c8d2de';
+    ctx.fillText(ser.label, lx + 11, 7.5);
+    lx += ctx.measureText(ser.label).width + 20;
+  }
+  if (samplesA) {
+    ctx.fillStyle = '#9aa8ba';
+    ctx.textAlign = 'right';
+    ctx.fillText('虚线:A 实线:B', padL + plotW, 7.5);
+  }
+
+  // Hover crosshair
+  if (OSC.hoverX != null && OSC.hoverX >= padL && OSC.hoverX <= padL + plotW && samplesB.length >= 2) {
+    const frac = clamp((OSC.hoverX - padL) / plotW, 0, 1);
+    const hoverT = frac * maxTime;
+    const idxB = clamp(Math.round(hoverT / OSC_DT), 0, samplesB.length - 1);
+    OSC.hoverIndex = idxB;
+    const cx = padL + frac * plotW;
+    ctx.strokeStyle = 'rgba(233,237,242,0.55)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx, padT);
+    ctx.lineTo(cx, padT + plotH);
+    ctx.stroke();
+
+    const sB = samplesB[idxB];
+    const sA = samplesA && samplesA.length ? samplesA[clamp(Math.round(hoverT / OSC_DT), 0, samplesA.length - 1)] : null;
+    const parts = [`t ${hoverT.toFixed(2)}s`];
+    for (let k = 0; k < Math.min(2, def.series.length); k += 1) {
+      const ser = def.series[k];
+      const vB = ser.raw ? ser.raw(sB) : ser.get(sB, units, baseB);
+      const uLabel = ser.rawUnit || (def.id === 'loads' ? units : (ser.unit || def.unit));
+      const fmtV = (v) => (Math.abs(v) >= 100 ? Math.round(v) : v.toFixed(1));
+      if (sA) {
+        const vA = ser.raw ? ser.raw(sA) : ser.get(sA, units, baseA);
+        const dv = vB - vA;
+        parts.push(`${ser.label} ${fmtV(vB)} (Δ${dv >= 0 ? '+' : ''}${fmtV(dv)} ${uLabel})`);
+      } else {
+        parts.push(`${ser.label} ${fmtV(vB)} ${uLabel}`);
+      }
+    }
+    const readout = document.getElementById('oscHoverReadout');
+    if (readout) readout.textContent = parts.join(' · ');
+  }
+
+  ctx.restore();
+  OSC.lastDrawAt = now;
+  OSC.dirty = false;
+}
+
+function oscRenderSummaryDOM() {
+  const summary = OSC.lastSummary;
+  const baseA = OSC.baselineA ? OSC.baselineA.summary : null;
+  const badgeA = document.getElementById('oscBaselineTag');
+  if (badgeA) {
+    if (OSC.baselineA) {
+      badgeA.hidden = false;
+      badgeA.textContent = `A: ${OSC.baselineA.label} (${OSC.baselineA.setupTag})`;
+    } else {
+      badgeA.hidden = true;
+    }
+  }
+  const btnClearA = document.getElementById('btnClearA');
+  if (btnClearA) btnClearA.disabled = !OSC.baselineA;
+
+  const setMetric = (valId, deltaId, value, baseValue, fmtFn, lowerIsBetter) => {
+    const elV = document.getElementById(valId);
+    const elD = document.getElementById(deltaId);
+    if (elV) elV.textContent = summary && Number.isFinite(value) ? fmtFn(value) : '—';
+    if (elD) {
+      if (summary && baseA && Number.isFinite(value) && Number.isFinite(baseValue)) {
+        const diff = value - baseValue;
+        if (Math.abs(diff) < 1e-3) {
+          elD.textContent = 'Δ 0';
+          elD.className = 'osc-delta';
+        } else {
+          const sign = diff > 0 ? '+' : '';
+          elD.textContent = 'Δ ' + sign + fmtFn(diff);
+          const better = lowerIsBetter ? diff < 0 : diff > 0;
+          elD.className = 'osc-delta ' + (better ? 'is-better' : 'is-worse');
+        }
+      } else {
+        elD.textContent = '';
+        elD.className = 'osc-delta';
+      }
+    }
+  };
+
+  const units = state.units === 'kg' ? 'kg' : 'N';
+  const cplvScale = units === 'kg' ? 1 / GRAVITY : 1;
+  setMetric('sumCplv', 'sumCplvDelta',
+    summary ? summary.cplvN * cplvScale : NaN,
+    baseA ? baseA.cplvN * cplvScale : NaN,
+    (v) => (units === 'kg' ? v.toFixed(1) + ' kg' : Math.round(v) + ' N'), true);
+  setMetric('sumMinGap', 'sumMinGapDelta',
+    summary ? summary.minGapMm : NaN,
+    baseA ? baseA.minGapMm : NaN,
+    (v) => v.toFixed(1) + ' mm', false);
+  setMetric('sumBottomMs', 'sumBottomMsDelta',
+    summary ? summary.bottomMs : NaN,
+    baseA ? baseA.bottomMs : NaN,
+    (v) => Math.round(v) + ' ms', true);
+  setMetric('sumLiftMs', 'sumLiftMsDelta',
+    summary ? summary.liftMs : NaN,
+    baseA ? baseA.liftMs : NaN,
+    (v) => Math.round(v) + ' ms', true);
+}
+
+/** Draw +/-30 mm wheel-travel kinematics curve (motion ratio i(delta) & camber) */
+function drawKinematicsCanvas(curve) {
+  const canvas = document.getElementById('kinematicsCanvas');
+  if (!canvas || !curve || !curve.front || !curve.rear) return;
+  const rect = canvas.getBoundingClientRect();
+  const cssW = Math.max(160, Math.round(rect.width || 290));
+  const cssH = Math.max(84, Math.round(rect.height || 104));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = '#070c12';
+  ctx.fillRect(0, 0, cssW, cssH);
+
+  const padL = 32, padR = 8, padT = 16, padB = 18;
+  const plotW = cssW - padL - padR;
+  const plotH = cssH - padT - padB;
+  let rMin = Infinity, rMax = -Infinity;
+  for (const list of [curve.front, curve.rear]) {
+    for (const pt of list) {
+      if (Number.isFinite(pt.motionRatio)) {
+        rMin = Math.min(rMin, pt.motionRatio);
+        rMax = Math.max(rMax, pt.motionRatio);
+      }
+    }
+  }
+  if (!Number.isFinite(rMin)) { rMin = 0.8; rMax = 1.5; }
+  const span = Math.max(0.2, rMax - rMin);
+  rMin -= span * 0.15;
+  rMax += span * 0.15;
+  const xOf = (mm) => padL + ((mm + 30) / 60) * plotW;
+  const yOf = (r) => padT + plotH - ((r - rMin) / (rMax - rMin)) * plotH;
+
+  ctx.strokeStyle = 'rgba(130,144,163,0.15)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), padT);
+  ctx.lineTo(xOf(0), padT + plotH);
+  ctx.moveTo(padL, padT + plotH * 0.5);
+  ctx.lineTo(padL + plotW, padT + plotH * 0.5);
+  ctx.stroke();
+
+  const drawCurve = (list, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    let started = false;
+    for (const pt of list) {
+      if (!Number.isFinite(pt.motionRatio)) continue;
+      const x = xOf(pt.bumpMm), y = yOf(pt.motionRatio);
+      if (!started) { ctx.moveTo(x, y); started = true; }
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  };
+  drawCurve(curve.front, '#45d9c8');
+  drawCurve(curve.rear, '#ff865d');
+
+  ctx.fillStyle = '#9aa8ba';
+  ctx.font = '9px ui-monospace, monospace';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(rMax.toFixed(2), padL - 4, padT + 2);
+  ctx.fillText(rMin.toFixed(2), padL - 4, padT + plotH - 2);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillText('-30', xOf(-30), padT + plotH + 4);
+  ctx.fillText('0 mm', xOf(0), padT + plotH + 4);
+  ctx.fillText('+30', xOf(30), padT + plotH + 4);
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#45d9c8';
+  ctx.fillRect(padL, 6, 8, 2.5);
+  ctx.fillStyle = '#c8d2de';
+  ctx.fillText('前轴 i(δ)', padL + 11, 7.5);
+  ctx.fillStyle = '#ff865d';
+  ctx.fillRect(padL + 74, 6, 8, 2.5);
+  ctx.fillStyle = '#c8d2de';
+  ctx.fillText('后轴 i(δ)', padL + 85, 7.5);
+  ctx.restore();
+}
+
+function bindOscilloscopeUI() {
+  const canvas = oscEnsureCanvas();
+  if (canvas && typeof listenUI === 'function') {
+    listenUI(canvas, 'pointermove', (event) => {
+      const rect = canvas.getBoundingClientRect();
+      OSC.hoverX = event.clientX - rect.left;
+      OSC.dirty = true;
+      oscDraw(true);
+    });
+    listenUI(canvas, 'pointerleave', () => {
+      OSC.hoverX = null;
+      OSC.hoverIndex = -1;
+      const readout = document.getElementById('oscHoverReadout');
+      if (readout) readout.textContent = '悬停波形读取 A/B 时刻差值';
+      OSC.dirty = true;
+      oscDraw(true);
+    });
+  }
+  $$('[data-osc-channel]').forEach((btn) => {
+    listenUI(btn, 'click', () => {
+      const ch = btn.dataset.oscChannel;
+      oscSetChannel(ch);
+      $$('[data-osc-channel]').forEach((b) => {
+        const active = b.dataset.oscChannel === ch;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+    });
+  });
+  const btnPinA = document.getElementById('btnPinA');
+  if (btnPinA) listenUI(btnPinA, 'click', () => {
+    oscPinBaselineA();
+    if (typeof showToast === 'function') showToast('已锁定当前波形为基准 A（虚线）');
+  });
+  const btnClearA = document.getElementById('btnClearA');
+  if (btnClearA) listenUI(btnClearA, 'click', () => {
+    oscClearBaselineA();
+    if (typeof showToast === 'function') showToast('已清除基准 A');
+  });
+  const btnClearOsc = document.getElementById('btnClearOsc');
+  if (btnClearOsc) listenUI(btnClearOsc, 'click', () => {
+    oscResetBuffer();
+    oscDraw(true);
+    oscRenderSummaryDOM();
+  });
+}
+
+if (typeof FS !== 'undefined' && FS && FS.osc) {
+  Object.assign(FS.osc, {
+    OSC,
+    OSC_CHANNEL_DEFS,
+    oscResetBuffer,
+    oscBeginRun,
+    oscRecordSample,
+    oscComputeSummary,
+    oscPinBaselineA,
+    oscClearBaselineA,
+    oscSetChannel,
+    oscGetState,
+    oscDraw,
+    oscRenderSummaryDOM,
+    drawKinematicsCanvas,
+    bindOscilloscopeUI
+  });
+}

@@ -90,6 +90,7 @@ function processPendingRebuild(now) {
   try {
     if (!SIM) SIM = simCreate(state);
     simReset(SIM, state, { settle: 0.5 });
+    if (typeof oscRecordSample === 'function') SIM.onSample = oscRecordSample;
     SIM.advanceCarry = 0;
     stampReference(SIM, state);
     const model = simBuildModel(SIM, state);
@@ -524,6 +525,7 @@ function bindGlobalAPI() {
         bottomed: Boolean(model.bottomed),
         rideHeightDynamicMm: model.rideHeightDynamicMm ? Object.assign({}, model.rideHeightDynamicMm) : null,
         excitation: model.excitation ? Object.assign({}, model.excitation) : null,
+        osc: typeof oscGetState === 'function' ? oscGetState() : null,
         springCompressionMm: model.springCompressionMm ? model.springCompressionMm.slice() : null,
         damperCompressionRate: model.damperCompressionRate ? model.damperCompressionRate.slice() : null,
         springForce: model.springForce ? model.springForce.slice() : null,
@@ -690,6 +692,18 @@ function bindGlobalAPI() {
       if (UI.syncSimControls) UI.syncSimControls();
       return window.FSApp.getSnapshot();
     },
+    getOscilloscopeState: () => (typeof oscGetState === 'function' ? oscGetState() : null),
+    pinBaselineA: () => (typeof oscPinBaselineA === 'function' ? oscPinBaselineA() : null),
+    clearBaselineA: () => (typeof oscClearBaselineA === 'function' ? oscClearBaselineA() : null),
+    setOscChannel: (group) => {
+      const res = typeof oscSetChannel === 'function' ? oscSetChannel(group) : null;
+      $$('[data-osc-channel]').forEach((b) => {
+        const active = b.dataset.oscChannel === group;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', String(active));
+      });
+      return res;
+    },
     advanceSimulation: (seconds = 0.5) => {
       if (!SIM) SIM = simCreate(state);
       const duration = clamp(Number(seconds) || 0, 0, 10);
@@ -778,6 +792,8 @@ function animate(now) {
       if (!UI.lastTelemetryAt || now - UI.lastTelemetryAt > 110) {
         UI.lastTelemetryAt = now;
         UI.refreshTelemetry(model);
+      } else if (typeof oscDraw === 'function' && typeof OSC !== 'undefined' && OSC.dirty) {
+        oscDraw(false);
       }
     }
   }
@@ -848,6 +864,7 @@ function boot() {
 
     initScene();
     SIM = simCreate(state, { settle: 1.8 });
+    if (typeof oscRecordSample === 'function') SIM.onSample = oscRecordSample;
     stampReference(SIM, state);
     const initialModel = simBuildModel(SIM, state);
     S.roadGroup.quaternion.copy(initialModel.frame.q);

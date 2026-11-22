@@ -96,7 +96,11 @@ function formatOutputValue(param, value) {
     case 'friction':
       return Number(value).toFixed(2);
     case 'mass':
+    case 'dryMass':
+    case 'fuelMass':
       return formatInt(value) + ' kg';
+    case 'inertiaScale':
+      return Number(value).toFixed(2) + '×';
     case 'frontWeightPct':
       return Number(value).toFixed(1) + '%';
     case 'cgHeight':
@@ -116,6 +120,11 @@ function formatOutputValue(param, value) {
     case 'arbFront':
     case 'arbRear':
       return formatInt(value) + '%';
+    case 'rideHeightF':
+    case 'rideHeightR':
+    case 'bumpStopGapF':
+    case 'bumpStopGapR':
+      return formatInt(value) + ' mm';
     default:
       return String(value);
   }
@@ -170,6 +179,54 @@ function syncControlsFromState() {
     xrayButton.setAttribute('aria-pressed', String(Boolean(state.xray)));
   }
   updateRoadChips();
+  updateChassisPresetChips();
+  updatePlaybackButtons();
+}
+
+function updateChassisPresetChips() {
+  const active = state.chassisPreset || 'modern';
+  $$('[data-chassis-preset]').forEach((button) => {
+    const matches = button.dataset.chassisPreset === active;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+}
+
+function applyChassisPresetUI(name) {
+  if (typeof CHASSIS_PRESETS === 'undefined' || !CHASSIS_PRESETS[name]) return;
+  applyRigPatch('spec', { chassisPreset: name });
+  syncControlsFromState();
+  persistRigLayers(['setup']);
+  refreshAll({ rebuild: true, reason: 'geometry' });
+  showToast('已切换底盘原型：' + CHASSIS_PRESETS[name].label);
+}
+
+function updatePlaybackButtons() {
+  const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
+  $$('[data-playback-rate]').forEach((button) => {
+    const matches = Math.abs(Number(button.dataset.playbackRate) - rate) < 1e-3;
+    button.classList.toggle('is-active', matches);
+    button.setAttribute('aria-pressed', String(matches));
+  });
+}
+
+function applyPlaybackRate(rate) {
+  applyRigPatch('view', { playbackRate: Number(rate) });
+  updatePlaybackButtons();
+  persistRigLayers(['view']);
+  showToast('回放倍率：' + state.playbackRate + '×');
+}
+
+function simulationExcitation(kind) {
+  if (!SIM) SIM = simCreate(state);
+  const exc = simStartExcitation(SIM, kind);
+  if (!exc) return;
+  RIG_CONFIG.input.excitation = { kind: exc.kind, label: exc.label, startTime: exc.startTime, duration: exc.duration };
+  if (typeof oscBeginRun === 'function') {
+    oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
+  }
+  syncSimControls(UI.lastModel);
+  showToast(`已触发七柱激励：${exc.label}`);
 }
 
 function roadPresetTable() {
@@ -297,6 +354,10 @@ function simulationImpulse(kind) {
   if (!SIM) SIM = simCreate(state);
   const labels = { heave: '垂向脉冲', roll: '侧倾脉冲', pitch: '俯仰脉冲' };
   if (!simApplyImpulse(SIM, kind)) return;
+  if (typeof oscBeginRun === 'function') {
+    const runKind = 'impulse' + kind.charAt(0).toUpperCase() + kind.slice(1);
+    oscBeginRun(runKind, SIM.time, { label: labels[kind] || '脉冲', duration: SIM_IMPULSE_SECONDS, tailDuration: 1.6 });
+  }
   syncSimControls(UI.lastModel);
   showToast(`已施加${labels[kind] || '脉冲'}，观察弹簧—阻尼器响应`);
 }
@@ -1030,10 +1091,98 @@ function syncSimControls(model = UI.lastModel) {
   renderSimStatus(model);
 }
 
+function refreshGarageCard(model) {
+  if (!model || !model.staticFeatures) return;
+  const f = model.staticFeatures;
+  const weightPct = clamp(f.frontWeightPct, 0, 100);
+  const rollPct = clamp(f.frontRollStiffnessPct, 0, 100);
+  const wBar = document.getElementById('rulerWeightBar');
+  if (wBar) wBar.style.width = weightPct.toFixed(1) + '%';
+  setText('rulerWeightVal', weightPct.toFixed(1) + '%');
+  const rBar = document.getElementById('rulerRollBar');
+  if (rBar) rBar.style.width = rollPct.toFixed(1) + '%';
+  setText('rulerRollVal', rollPct.toFixed(1) + '%');
+
+  const tag = document.getElementById('garageBalanceTag');
+  if (tag) {
+    const delta = rollPct - weightPct;
+    tag.classList.toggle('is-oversteer', delta < -1.5);
+    if (delta > 2.5) tag.textContent = '偏不足转向 (+' + delta.toFixed(1) + '%)';
+    else if (delta < -1.5) tag.textContent = '偏转向过度 (' + delta.toFixed(1) + '%)';
+    else tag.textContent = '机械中性 (' + (delta >= 0 ? '+' : '') + delta.toFixed(1) + '%)';
+  }
+
+  if (f.frequencies) {
+    setText('garageFreq', `${f.frequencies.heave.toFixed(1)} / ${f.frequencies.roll.toFixed(1)} / ${f.frequencies.pitch.toFixed(1)} Hz`);
+  }
+  if (Number.isFinite(f.heaveDampingRatio)) {
+    setText('garageDamp', `${f.heaveDampingRatio.toFixed(2)} ζ`);
+  }
+  if (f.rideHeightStaticMm && f.bumpStopGapMm) {
+    setText('garageRhGap', `${Math.round(f.rideHeightStaticMm.front)}/${Math.round(f.rideHeightStaticMm.rear)} · ${Math.round(f.bumpStopGapMm.front)}/${Math.round(f.bumpStopGapMm.rear)}`);
+  }
+
+  const kinDetails = document.getElementById('kinematicsDetails');
+  if (kinDetails && kinDetails.open && typeof drawKinematicsCanvas === 'function' && typeof suspKinematicsSweep === 'function') {
+    const geomRev = model.geometryRevision || 0;
+    if (UI.lastKinematicsRevision !== geomRev && model.suspension && model.suspension.corners) {
+      UI.lastKinematicsRevision = geomRev;
+      drawKinematicsCanvas(suspKinematicsSweep(model.suspension.corners, 30, 12));
+    }
+  }
+}
+
+function setHealthDrawerOpen(open, userTriggered = false) {
+  const drawer = document.getElementById('healthDrawer');
+  const btn = document.getElementById('btnHealthToggle');
+  if (!drawer) return;
+  if (userTriggered) UI.healthManualOverride = open;
+  drawer.classList.toggle('is-collapsed', !open);
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(Boolean(open)));
+    btn.textContent = open ? '收起' : '详情';
+  }
+}
+
+function refreshHealthBar(model) {
+  const bar = document.getElementById('healthBar');
+  const dot = document.getElementById('healthDot');
+  if (!bar || !model) return;
+  const sim = model.sim || null;
+  const solverState = solverStateOf(model);
+  const residuals = Array.isArray(model.rockerResidualMm) ? model.rockerResidualMm : [];
+  const maxRes = residuals.length ? Math.max.apply(null, residuals) : 0;
+  const tests = UI.selfTests || [];
+  const passed = tests.filter((t) => t.ok).length;
+  const dropped = sim && Number.isFinite(sim.droppedTime) ? sim.droppedTime : 0;
+  const hasError = solverState === 'failed' || (sim && (!sim.finite || sim.recovered));
+  const hasWarn = hasError || solverState === 'degraded' || model.liftedCount > 0 || model.bottomed || (sim && sim.sliding) || (tests.length > 0 && passed < tests.length);
+
+  bar.classList.toggle('is-error', hasError);
+  bar.classList.toggle('is-warn', !hasError && hasWarn);
+  if (dot) {
+    dot.className = 'health-dot ' + (hasError ? 'is-error' : hasWarn ? 'is-warn' : 'is-ok');
+  }
+  const solverLabel = solverState === 'failed' ? '求解失败' : solverState === 'degraded' ? '求解降级' : '求解正常';
+  const extras = [];
+  if (model.bottomed) extras.push('触底限位');
+  if (model.liftedCount > 0) extras.push(`${model.liftedCount}轮卸载`);
+  if (dropped > 0.25) extras.push(`丢帧 ${dropped.toFixed(1)}s`);
+  const summaryText = `${sim ? sim.stepHz : 500} Hz · 残差 ${Number.isFinite(maxRes) ? maxRes.toFixed(3) : '0.000'} mm · ${solverLabel} · 自检 ${passed}/${tests.length}${extras.length ? ' · ' + extras.join(' · ') : ''}`;
+  setText('healthSummary', summaryText);
+
+  if (hasWarn) {
+    setHealthDrawerOpen(true, false);
+  } else if (UI.healthManualOverride !== true) {
+    setHealthDrawerOpen(false, false);
+  }
+}
+
 function refreshTelemetry(model) {
   UI.lastModel = model;
   if (!model) return;
   ensureStaticSelfTests();
+  refreshGarageCard(model);
   const sim = model.sim || null;
   const loads = model.loads.slice();
   const sumLoads = loads.reduce((acc, value) => acc + value, 0);
@@ -1041,6 +1190,13 @@ function refreshTelemetry(model) {
   setText('topBeta', model.frame.betaDeg.toFixed(1) + '°');
   setText('topNormal', `${loadDisplay(sumLoads)} ${unitDisplay()}`);
   setText('topFrontShare', (model.frontShare * 100).toFixed(1) + '%');
+
+  if (model.rideHeightDynamicMm) {
+    setText('dynRhF', model.rideHeightDynamicMm.front.toFixed(1));
+    setText('dynRhR', model.rideHeightDynamicMm.rear.toFixed(1));
+  }
+  const bumpBadge = document.getElementById('bumpBadge');
+  if (bumpBadge) bumpBadge.hidden = !(model.bumpStopActive || model.bottomed);
 
   const maxLoad = Math.max(...loads, 1);
   const avgLoad = sumLoads / 4;
@@ -1053,10 +1209,16 @@ function refreshTelemetry(model) {
     const sub = document.getElementById('massEq' + corner.key);
     const deltaEl = document.getElementById('delta' + corner.key);
     const bar = document.getElementById('bar' + corner.key);
+    const gapEl = document.getElementById('gap' + corner.key);
     const unitLabel = card ? card.querySelector('[data-unit-label]') : null;
 
     if (value) value.textContent = loadDisplay(load);
     if (unitLabel) unitLabel.textContent = unitDisplay();
+    if (gapEl && Array.isArray(model.remainingGapMm)) {
+      const rem = model.remainingGapMm[index];
+      const bumpF = model.bumpStopForce ? model.bumpStopForce[index] : 0;
+      gapEl.textContent = rem <= 0 || bumpF > 1 ? `触底 ${Math.abs(rem).toFixed(1)}mm` : `余 ${Math.round(rem)} mm`;
+    }
     if (sub) {
       sub.textContent = state.units === 'kg'
         ? `≈ ${formatInt(load)} N`
@@ -1079,6 +1241,8 @@ function refreshTelemetry(model) {
     if (card) {
       card.classList.toggle('is-max', load === maxLoad && load > 0);
       card.classList.toggle('is-low', load < avgLoad * 0.78);
+      const isBottomed = Array.isArray(model.remainingGapMm) && model.remainingGapMm[index] <= 0;
+      card.classList.toggle('is-bottomed', isBottomed);
     }
   });
 
@@ -1202,7 +1366,14 @@ function refreshTelemetry(model) {
   setText('cornerSolveStatus', Number.isFinite(solveMax) ? `max ${solveMax.toFixed(3)} / 0.100 mm · 不可用 ${solveUnavailable} 角 · ${solveState === 'failed' ? '求解失败' : solveState === 'degraded' ? '求解降级' : '求解正常'}` : '—');
   syncSimControls(model);
   refreshChecks(model);
+  refreshHealthBar(model);
   refreshLabelContent(model);
+  if (typeof oscDraw === 'function') oscDraw(false);
+  if (typeof oscRenderSummaryDOM === 'function') oscRenderSummaryDOM();
+  const activeKind = model.excitation && model.excitation.active ? model.excitation.kind : '';
+  $$('[data-excitation]').forEach((btn) => {
+    btn.classList.toggle('is-running', btn.dataset.excitation === activeKind);
+  });
 }
 
 /* ------------------------------ screenshot ------------------------------ */
@@ -1289,17 +1460,70 @@ function bindControls() {
       const value = Number(input.value);
       if (!Number.isFinite(value)) return;
       const rebuild = input.dataset.rebuild === '1';
-      state[param] = value;
-      if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
+      if (param === 'fuelMass') {
+        applyRigPatch('setup', { fuelMass: value });
+        syncParamOutput('mass');
+      } else if (param === 'mass') {
+        applyRigPatch('setup', { mass: value });
+        syncParamOutput('fuelMass');
+      } else {
+        state[param] = value;
+        if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
+      }
       refreshSliderFill(input);
       const output = document.getElementById(param + 'Out');
-      if (output) output.textContent = formatOutputValue(param, value);
-      input.setAttribute('aria-valuetext', formatOutputValue(param, value));
+      if (output) output.textContent = formatOutputValue(param, state[param]);
+      input.setAttribute('aria-valuetext', formatOutputValue(param, state[param]));
       updateRoadChips();
+      updateChassisPresetChips();
       persistLayerForParam(param);
       refreshAll({ rebuild });
     });
+    if (param === 'steer') {
+      const springBack = () => {
+        if (state.steerHold) return;
+        if (Math.abs(state.steer) < 1e-6) return;
+        applyRigPatch('input', { steerDeg: 0 });
+        syncParamOutput('steer');
+        refreshAll({ rebuild: false });
+      };
+      listenUI(input, 'pointerup', springBack);
+      listenUI(input, 'change', springBack);
+    }
   });
+
+  $$('[data-chassis-preset]').forEach((button) => {
+    listenUI(button, 'click', () => applyChassisPresetUI(button.dataset.chassisPreset));
+  });
+
+  $$('[data-playback-rate]').forEach((button) => {
+    listenUI(button, 'click', () => applyPlaybackRate(button.dataset.playbackRate));
+  });
+
+  $$('[data-excitation]').forEach((button) => {
+    listenUI(button, 'click', () => simulationExcitation(button.dataset.excitation));
+  });
+
+  const btnHealthToggle = document.getElementById('btnHealthToggle');
+  if (btnHealthToggle) {
+    listenUI(btnHealthToggle, 'click', () => {
+      const drawer = document.getElementById('healthDrawer');
+      const currentlyOpen = drawer && !drawer.classList.contains('is-collapsed');
+      setHealthDrawerOpen(!currentlyOpen, true);
+    });
+  }
+
+  const kinDetails = document.getElementById('kinematicsDetails');
+  if (kinDetails) {
+    listenUI(kinDetails, 'toggle', () => {
+      if (kinDetails.open && UI.lastModel && UI.lastModel.suspension && typeof drawKinematicsCanvas === 'function') {
+        UI.lastKinematicsRevision = UI.lastModel.geometryRevision || 0;
+        drawKinematicsCanvas(suspKinematicsSweep(UI.lastModel.suspension.corners, 30, 12));
+      }
+    });
+  }
+
+  if (typeof bindOscilloscopeUI === 'function') bindOscilloscopeUI();
 
   $$('[data-road-preset]').forEach((button) => {
     listenUI(button, 'click', () => applyRoadPreset(button.dataset.roadPreset));
