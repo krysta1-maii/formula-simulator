@@ -11,7 +11,7 @@ new Function('module', 'exports', 'globalThis', read('vendor/three.min.js') + '\
 const THREE = threeModule.exports;
 
 const factory = new Function('THREE', 'localStorage',
-  read('src/js/00-core.js') + '\n' + read('src/js/02-excitation.js') + '\n' + read('src/js/03-suspension.js') + '\n' + read('src/js/04-tire.js') + '\n' + read('src/js/05-body-dynamics.js') + '\n' + read('src/js/06-driveline.js') + '\nreturn {' +
+  read('src/js/00-core.js') + '\n' + read('src/js/02-excitation.js') + '\n' + read('src/js/03-suspension.js') + '\n' + read('src/js/04-tire.js') + '\n' + read('src/js/05-body-dynamics.js') + '\n' + read('src/js/06-driveline.js') + '\n' + read('src/js/07-aero.js') + '\n' + read('src/js/08-trim.js') + '\nreturn {' +
   ' computeStatic, computeBodyInertia, runSelfTests, DEFAULTS, NUM_LIMITS, GRAVITY,' +
   ' simCreate, simReset, simStep, simRunFor, simAdvance, simBuildModel, simApplyImpulse,' +
   ' simStartExcitation, simStopExcitation, simSetDriverInput,' +
@@ -743,7 +743,7 @@ function poseAt(pitchDeg, rollDeg, patch) {
   sim.state.vx = 0.05;
   const ev = simEvaluate(sim);
   const sum = ev.momentParts.normal.map((value, index) =>
-    value + ev.momentParts.friction[index] + ev.momentParts.impulse[index]);
+    value + ev.momentParts.friction[index] + ev.momentParts.impulse[index] + (ev.momentParts.aero ? ev.momentParts.aero[index] : 0));
   const error = maxAbs(sum.map((value, index) => value - ev.moment[index]));
   check('moment parts sum to the total moment', error <= 1e-9, error.toExponential(1) + ' N m');
 }

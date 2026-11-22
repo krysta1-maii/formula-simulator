@@ -20,6 +20,8 @@ const FS = {
   suspension: {},
   tire: {},
   driveline: {},
+  aero: {},
+  trim: {},
   dynamics: {},
   scene: {},
   car: {},
@@ -51,7 +53,9 @@ const CHASSIS_PRESETS = Object.freeze({
     dryMass: 798,
     inertiaScale: 1.00,
     maxDriveTorque: 4200,
-    maxBrakeTorque: 14000
+    maxBrakeTorque: 14000,
+    aeroRefClA: 3.60,
+    aeroRefCdA: 1.10
   }),
   lightweight: Object.freeze({
     id: 'lightweight',
@@ -65,13 +69,15 @@ const CHASSIS_PRESETS = Object.freeze({
     dryMass: 660,
     inertiaScale: 0.90,
     maxDriveTorque: 3600,
-    maxBrakeTorque: 12000
+    maxBrakeTorque: 12000,
+    aeroRefClA: 3.00,
+    aeroRefCdA: 0.95
   })
 });
 
 const TIRE_COMPOUND_IDS = Object.freeze(['C1', 'C3', 'C5', 'Inter']);
 const VENUE_IDS = Object.freeze(['rig', 'provingGround']);
-const REGIME_IDS = Object.freeze(['static', 'cruise']);
+const REGIME_IDS = Object.freeze(['static', 'cruise', 'corner']);
 const CAMERA_MODE_IDS = Object.freeze(['preset', 'followOrbit', 'chase']);
 
 const NUM_LIMITS = {
@@ -85,6 +91,8 @@ const NUM_LIMITS = {
   inertiaScale: [0.8, 1.2],
   maxDriveTorque: [2000, 6000],
   maxBrakeTorque: [8000, 22000],
+  aeroRefClA: [1.0, 6.0],
+  aeroRefCdA: [0.4, 2.0],
   frontWeightPct: [40, 55],
   cgHeight: [0.15, 0.6],
   cgLateral: [-0.12, 0.12],
@@ -103,7 +111,11 @@ const NUM_LIMITS = {
   bumpStopGapF: [15, 55],
   bumpStopGapR: [15, 55],
   brakeBias: [48, 68],
+  aeroLevel: [0, 100],
+  aeroBalance: [38, 52],
   speedKph: [0, 330],
+  targetLatG: [-4.5, 4.5],
+  turnRadiusM: [0, 2000],
   steer: [-18, 18],
   steerDeg: [-18, 18],
   throttle: [0, 1],
@@ -128,7 +140,9 @@ const RIG_DEFAULTS = Object.freeze({
     dryMass: 798,
     inertiaScale: 1.00,
     maxDriveTorque: 4200,
-    maxBrakeTorque: 14000
+    maxBrakeTorque: 14000,
+    aeroRefClA: 3.60,
+    aeroRefCdA: 1.10
   }),
   setup: Object.freeze({
     fuelMass: 0,
@@ -146,7 +160,9 @@ const RIG_DEFAULTS = Object.freeze({
     bumpStopGapF: 50,
     bumpStopGapR: 55,
     tireCompound: 'C3',
-    brakeBias: 56
+    brakeBias: 56,
+    aeroLevel: 65,
+    aeroBalance: 44.0
   }),
   condition: Object.freeze({
     venue: 'rig',
@@ -155,6 +171,8 @@ const RIG_DEFAULTS = Object.freeze({
     bank: 0,
     surfaceGrip: 1.4,
     speedKph: 0,
+    targetLatG: 0,
+    turnRadiusM: 0,
     speedHold: false
   }),
   input: Object.freeze({
@@ -169,6 +187,7 @@ const RIG_DEFAULTS = Object.freeze({
     xray: false,
     showLoads: true,
     showTireForces: true,
+    showAeroCoP: true,
     showCG: true,
     showLabels: false,
     showParts: true,
@@ -185,6 +204,8 @@ const DEFAULTS = Object.freeze({
   inertiaScale: RIG_DEFAULTS.spec.inertiaScale,
   maxDriveTorque: RIG_DEFAULTS.spec.maxDriveTorque,
   maxBrakeTorque: RIG_DEFAULTS.spec.maxBrakeTorque,
+  aeroRefClA: RIG_DEFAULTS.spec.aeroRefClA,
+  aeroRefCdA: RIG_DEFAULTS.spec.aeroRefCdA,
   frontWeightPct: RIG_DEFAULTS.setup.frontWeightPct,
   cgHeight: RIG_DEFAULTS.setup.cgHeight,
   cgLateral: RIG_DEFAULTS.setup.cgLateral,
@@ -206,11 +227,15 @@ const DEFAULTS = Object.freeze({
   bumpStopGapR: RIG_DEFAULTS.setup.bumpStopGapR,
   tireCompound: RIG_DEFAULTS.setup.tireCompound,
   brakeBias: RIG_DEFAULTS.setup.brakeBias,
+  aeroLevel: RIG_DEFAULTS.setup.aeroLevel,
+  aeroBalance: RIG_DEFAULTS.setup.aeroBalance,
   venue: RIG_DEFAULTS.condition.venue,
   regime: RIG_DEFAULTS.condition.regime,
   slope: RIG_DEFAULTS.condition.slope,
   bank: RIG_DEFAULTS.condition.bank,
   speedKph: RIG_DEFAULTS.condition.speedKph,
+  targetLatG: RIG_DEFAULTS.condition.targetLatG,
+  turnRadiusM: RIG_DEFAULTS.condition.turnRadiusM,
   speedHold: RIG_DEFAULTS.condition.speedHold,
   steer: RIG_DEFAULTS.input.steerDeg,
   steerDeg: RIG_DEFAULTS.input.steerDeg,
@@ -221,6 +246,7 @@ const DEFAULTS = Object.freeze({
   surfaceGrip: RIG_DEFAULTS.condition.surfaceGrip,
   showLoads: RIG_DEFAULTS.view.showLoads,
   showTireForces: RIG_DEFAULTS.view.showTireForces,
+  showAeroCoP: RIG_DEFAULTS.view.showAeroCoP,
   showCG: RIG_DEFAULTS.view.showCG,
   showLabels: RIG_DEFAULTS.view.showLabels,
   showParts: RIG_DEFAULTS.view.showParts,
@@ -243,11 +269,11 @@ let autoRotate = false;
 
 const PLAYBACK_RATES = [1, 0.25, 0.1];
 
-const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale', 'maxDriveTorque', 'maxBrakeTorque']);
-const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR', 'tireCompound', 'brakeBias']);
-const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction', 'speedKph', 'speedHold']);
+const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale', 'maxDriveTorque', 'maxBrakeTorque', 'aeroRefClA', 'aeroRefCdA']);
+const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR', 'tireCompound', 'brakeBias', 'aeroLevel', 'aeroBalance']);
+const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction', 'speedKph', 'targetLatG', 'turnRadiusM', 'speedHold']);
 const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'throttle', 'brake', 'excitation']);
-const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showCG', 'showLabels', 'showParts', 'cameraMode', 'playbackRate']);
+const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'cameraMode', 'playbackRate']);
 
 // B3-2: geometry generations. Six dimension keys define one immutable
 // hard-point set; the revision is allocated monotonically and the active
@@ -303,7 +329,9 @@ function detectChassisPreset(spec) {
       nearly(spec.dryMass, preset.dryMass, 0.5) &&
       nearly(spec.inertiaScale, preset.inertiaScale, 1e-3) &&
       nearly(spec.maxDriveTorque, preset.maxDriveTorque, 1) &&
-      nearly(spec.maxBrakeTorque, preset.maxBrakeTorque, 1);
+      nearly(spec.maxBrakeTorque, preset.maxBrakeTorque, 1) &&
+      nearly(spec.aeroRefClA, preset.aeroRefClA, 1e-3) &&
+      nearly(spec.aeroRefCdA, preset.aeroRefCdA, 1e-3);
     if (matches) return preset.id;
   }
   return 'custom';
@@ -355,6 +383,8 @@ function flatFromRig(rig = RIG_CONFIG) {
     inertiaScale: rig.spec.inertiaScale,
     maxDriveTorque: rig.spec.maxDriveTorque,
     maxBrakeTorque: rig.spec.maxBrakeTorque,
+    aeroRefClA: rig.spec.aeroRefClA,
+    aeroRefCdA: rig.spec.aeroRefCdA,
     fuelMass,
     mass: dryMass + fuelMass,
     frontWeightPct: rig.setup.frontWeightPct,
@@ -372,11 +402,15 @@ function flatFromRig(rig = RIG_CONFIG) {
     bumpStopGapR: rig.setup.bumpStopGapR,
     tireCompound: rig.setup.tireCompound,
     brakeBias: rig.setup.brakeBias,
+    aeroLevel: rig.setup.aeroLevel,
+    aeroBalance: rig.setup.aeroBalance,
     venue: rig.condition.venue,
     regime: rig.condition.regime,
     slope: rig.condition.slope,
     bank: rig.condition.bank,
     speedKph: rig.condition.speedKph,
+    targetLatG: rig.condition.targetLatG,
+    turnRadiusM: rig.condition.turnRadiusM,
     speedHold: rig.condition.speedHold,
     surfaceGrip: rig.condition.surfaceGrip,
     friction: rig.condition.surfaceGrip,
@@ -389,6 +423,7 @@ function flatFromRig(rig = RIG_CONFIG) {
     xray: rig.view.xray,
     showLoads: rig.view.showLoads,
     showTireForces: rig.view.showTireForces,
+    showAeroCoP: rig.view.showAeroCoP,
     showCG: rig.view.showCG,
     showLabels: rig.view.showLabels,
     showParts: rig.view.showParts,
@@ -414,6 +449,8 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.spec.inertiaScale = s.inertiaScale;
   RIG_CONFIG.spec.maxDriveTorque = s.maxDriveTorque;
   RIG_CONFIG.spec.maxBrakeTorque = s.maxBrakeTorque;
+  RIG_CONFIG.spec.aeroRefClA = s.aeroRefClA;
+  RIG_CONFIG.spec.aeroRefCdA = s.aeroRefCdA;
   RIG_CONFIG.spec.chassisPreset = detectChassisPreset(RIG_CONFIG.spec);
 
   RIG_CONFIG.setup.fuelMass = s.fuelMass;
@@ -432,6 +469,8 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.setup.bumpStopGapR = s.bumpStopGapR;
   RIG_CONFIG.setup.tireCompound = s.tireCompound;
   RIG_CONFIG.setup.brakeBias = s.brakeBias;
+  RIG_CONFIG.setup.aeroLevel = s.aeroLevel;
+  RIG_CONFIG.setup.aeroBalance = s.aeroBalance;
 
   RIG_CONFIG.condition.venue = s.venue;
   RIG_CONFIG.condition.regime = s.regime;
@@ -439,6 +478,8 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.condition.bank = s.bank;
   RIG_CONFIG.condition.surfaceGrip = s.surfaceGrip;
   RIG_CONFIG.condition.speedKph = s.speedKph;
+  RIG_CONFIG.condition.targetLatG = s.targetLatG;
+  RIG_CONFIG.condition.turnRadiusM = s.turnRadiusM;
   RIG_CONFIG.condition.speedHold = s.speedHold;
 
   RIG_CONFIG.input.steerDeg = s.steerDeg;
@@ -450,6 +491,7 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.view.xray = s.xray;
   RIG_CONFIG.view.showLoads = s.showLoads;
   RIG_CONFIG.view.showTireForces = s.showTireForces;
+  RIG_CONFIG.view.showAeroCoP = s.showAeroCoP;
   RIG_CONFIG.view.showCG = s.showCG;
   RIG_CONFIG.view.showLabels = s.showLabels;
   RIG_CONFIG.view.showParts = s.showParts;
@@ -487,6 +529,8 @@ function sanitizeState(input, base = DEFAULTS) {
     out.inertiaScale = preset.inertiaScale;
     out.maxDriveTorque = preset.maxDriveTorque;
     out.maxBrakeTorque = preset.maxBrakeTorque;
+    out.aeroRefClA = preset.aeroRefClA;
+    out.aeroRefCdA = preset.aeroRefCdA;
   }
 
   for (const [key, [lo, hi]] of Object.entries(NUM_LIMITS)) {
@@ -532,7 +576,7 @@ function sanitizeState(input, base = DEFAULTS) {
   else if (has('steer') && !has('steerDeg')) out.steerDeg = out.steer;
   else if (has('steerDeg') && has('steer')) out.steer = out.steerDeg;
 
-  for (const key of ['showLoads', 'showTireForces', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold', 'speedHold']) {
+  for (const key of ['showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold', 'speedHold']) {
     if (has(key) && typeof input[key] === 'boolean') out[key] = input[key];
   }
   if (has('units') && (input.units === 'kg' || input.units === 'N')) out.units = input.units;
@@ -1152,18 +1196,63 @@ function computeStatic(source = state) {
     equilibriumOk: forceError < 0.05 && momentXError < 0.05 && momentZError < 0.05,
     contactOk: liftedCount === 0 && minLoad > 0.01,
     cgBody: { x: xCG, y: hCG, z: zCG },
+    aero: (typeof aeroConfigFromSource === 'function')
+      ? aeroConfigFromSource(source, dims)
+      : (() => {
+        const refClA = clamp(Number.isFinite(source.aeroRefClA) ? source.aeroRefClA : DEFAULTS.aeroRefClA, 1.0, 6.0);
+        const refCdA = clamp(Number.isFinite(source.aeroRefCdA) ? source.aeroRefCdA : DEFAULTS.aeroRefCdA, 0.4, 2.0);
+        const aeroLevel = clamp(Number.isFinite(source.aeroLevel) ? source.aeroLevel : DEFAULTS.aeroLevel, 0, 100);
+        const aeroBalancePct = clamp(Number.isFinite(source.aeroBalance) ? source.aeroBalance : DEFAULTS.aeroBalance, 38, 52);
+        const w = aeroLevel / 100;
+        const clA = refClA * w;
+        const cdA = refCdA * (0.55 + 0.45 * w);
+        const frontShareAero = aeroBalancePct / 100;
+        const xCoP = (frontShareAero - 0.5) * dims.L;
+        return {
+          enabled: true,
+          rho: 1.225,
+          refClA,
+          refCdA,
+          clA,
+          cdA,
+          aeroLevel,
+          aeroBalancePct,
+          frontShare: frontShareAero,
+          xCoP,
+          yCoP: hCG,
+          zCoP: 0,
+          copBody: { x: xCoP, y: hCG, z: 0 }
+        };
+      })(),
     contactPoints: wheels.map((wheel) => ({ x: wheel.x, y: 0, z: wheel.z })),
     wheelCenters: wheels.map((wheel) => ({ x: wheel.x, y: dims.R, z: wheel.z })),
-    staticFeatures: {
-      frontWeightPct: source.frontWeightPct,
-      frontRollStiffnessPct,
-      aeroBalancePct: null,
-      frequencies: Object.assign({}, frequencies),
-      heaveDampingRatio,
-      dampingRatio: Object.assign({}, dampingRatio),
-      rideHeightStaticMm: { front: rideHeightF, rear: rideHeightR },
-      bumpStopGapMm: { front: bumpStopGapF, rear: bumpStopGapR }
-    }
+    staticFeatures: (() => {
+      const aeroLevel = clamp(Number.isFinite(source.aeroLevel) ? source.aeroLevel : DEFAULTS.aeroLevel, 0, 100);
+      const aeroBalancePct = clamp(Number.isFinite(source.aeroBalance) ? source.aeroBalance : DEFAULTS.aeroBalance, 38, 52);
+      const refClA = clamp(Number.isFinite(source.aeroRefClA) ? source.aeroRefClA : DEFAULTS.aeroRefClA, 1.0, 6.0);
+      const refCdA = clamp(Number.isFinite(source.aeroRefCdA) ? source.aeroRefCdA : DEFAULTS.aeroRefCdA, 0.4, 2.0);
+      const w = aeroLevel / 100;
+      const clA = refClA * w;
+      const cdA = refCdA * (0.55 + 0.45 * w);
+      const v300 = 300 / 3.6;
+      const downforceAt300N = 0.5 * 1.225 * clA * v300 * v300;
+      const dragAt300N = 0.5 * 1.225 * cdA * v300 * v300;
+      return {
+        frontWeightPct: source.frontWeightPct,
+        frontRollStiffnessPct,
+        aeroBalancePct,
+        aeroLevel,
+        aeroClA: clA,
+        aeroCdA: cdA,
+        downforceAt300N,
+        dragAt300N,
+        frequencies: Object.assign({}, frequencies),
+        heaveDampingRatio,
+        dampingRatio: Object.assign({}, dampingRatio),
+        rideHeightStaticMm: { front: rideHeightF, rear: rideHeightR },
+        bumpStopGapMm: { front: bumpStopGapF, rear: bumpStopGapR }
+      };
+    })()
   };
 }
 

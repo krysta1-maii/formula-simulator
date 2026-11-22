@@ -5,12 +5,12 @@
 const REBUILD_KEYS = new Set(['wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR']);
 const PHYSICS_KEYS = [
   'mass', 'dryMass', 'fuelMass', 'inertiaScale',
-  'maxDriveTorque', 'maxBrakeTorque',
+  'maxDriveTorque', 'maxBrakeTorque', 'aeroRefClA', 'aeroRefCdA',
   'frontWeightPct', 'cgHeight', 'cgLateral',
   'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear',
   'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR',
-  'tireCompound', 'brakeBias',
-  'venue', 'regime', 'speedKph', 'speedHold',
+  'tireCompound', 'brakeBias', 'aeroLevel', 'aeroBalance',
+  'venue', 'regime', 'speedKph', 'targetLatG', 'turnRadiusM', 'speedHold',
   'slope', 'bank', 'friction'
 ];
 const PENDING = {
@@ -36,7 +36,8 @@ function stampReference(sim, source = state) {
   if (!sim || !sim.reference) return;
   sim.geometryRevision = sim.reference.geometryRevision;
   sim.reference.physicsSignature = physicsSignature(source);
-  sim.steerApplied = source.steer;
+  const trimSteer = (sim.trim && sim.trim.u0 && Number.isFinite(sim.trim.u0.steerDeg)) ? sim.trim.u0.steerDeg : 0;
+  sim.steerApplied = clamp(trimSteer + (Number.isFinite(source.steer) ? source.steer : 0), -18, 18);
 }
 
 let booted = false;
@@ -134,9 +135,33 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
   }
   const stalePhysics = !SIM.reference || SIM.reference.physicsSignature !== physicsSignature(state);
   if (stalePhysics) {
+    const prevRegime = SIM.reference && SIM.reference.source ? SIM.reference.source.regime : 'static';
+    const prevSpeed = SIM.reference && SIM.reference.source ? SIM.reference.source.speedKph : 0;
+    const prevLatG = SIM.reference && SIM.reference.source ? SIM.reference.source.targetLatG : 0;
     simRetargetReference(SIM, state);
+    const condTrimChanged = prevRegime !== state.regime ||
+      !nearly(prevSpeed || 0, state.speedKph || 0, 1e-6) ||
+      !nearly(prevLatG || 0, state.targetLatG || 0, 1e-6);
+    if (typeof simApplyTrim === 'function' && (state.regime === 'cruise' || state.regime === 'corner')) {
+      if (!SIM.running || condTrimChanged) {
+        if (state.speedKph > 0.1) {
+          simApplyTrim(SIM);
+        } else {
+          const wasRunning = SIM.running;
+          simReset(SIM, state, { settle: 0 });
+          SIM.running = wasRunning;
+        }
+      }
+    } else if (state.regime === 'static' && prevRegime !== 'static') {
+      const wasRunning = SIM.running;
+      simReset(SIM, state, { settle: 0 });
+      SIM.running = wasRunning;
+    }
     stampReference(SIM, state);
-    SIM.rackShift = calibrateRack(SIM, state.steer);
+    const wantSteer = SIM.steerApplied;
+    if (!SIM.trim || SIM.trim.regime === 'static' || Math.abs(state.steer) > 1e-9) {
+      SIM.rackShift = calibrateRack(SIM, wantSteer);
+    }
     const model = simBuildModel(SIM, state);
     updateSceneFromModel(model);
     UI.refreshTelemetry(model);
@@ -144,10 +169,12 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     PENDING.lastPolicy = 'params';
     return;
   }
-  const staleSteer = !nearly(SIM.steerApplied, state.steer, 1e-12);
+  const trimSteer = (SIM.trim && SIM.trim.u0 && Number.isFinite(SIM.trim.u0.steerDeg)) ? SIM.trim.u0.steerDeg : 0;
+  const wantSteer = clamp(trimSteer + state.steer, -18, 18);
+  const staleSteer = !nearly(SIM.steerApplied, wantSteer, 1e-12);
   if (staleSteer) {
-    SIM.rackShift = calibrateRack(SIM, state.steer);
-    SIM.steerApplied = state.steer;
+    SIM.rackShift = calibrateRack(SIM, wantSteer);
+    SIM.steerApplied = wantSteer;
     const model = simBuildModel(SIM, state);
     updateSceneFromModel(model);
     UI.refreshTelemetry(model);
@@ -505,6 +532,10 @@ function bindGlobalAPI() {
         accelG: model.accelG ? Object.assign({}, model.accelG) : { long: 0, lat: 0 },
         tires: model.tires ? model.tires.map((t) => Object.assign({}, t)) : null,
         balance: model.balance ? Object.assign({}, model.balance) : null,
+        aero: model.aero ? Object.assign({}, model.aero, {
+          copRoad: model.aero.copRoad ? model.aero.copRoad.slice() : [0, 0, 0]
+        }) : null,
+        trim: model.trim ? Object.assign({}, model.trim) : null,
         staticFeatures: model.staticFeatures ? Object.assign({}, model.staticFeatures) : null,
         loads: model.loads.slice(),
         rawLoads: model.rawLoads.slice(),
@@ -661,6 +692,23 @@ function bindGlobalAPI() {
     setCondition: (patch) => commitRigLayerPatch('condition', patch),
     setInput: (patch) => commitRigLayerPatch('input', patch),
     setView: (patch) => commitRigLayerPatch('view', patch),
+    computeTrim: (patch = null) => {
+      if (typeof computeTrim !== 'function') return null;
+      const merged = patch && typeof patch === 'object' ? sanitizeState(patch, state) : cloneState(state);
+      return computeTrim(merged);
+    },
+    previewTrim: () => {
+      if (!SIM) SIM = simCreate(state);
+      const wasRunning = SIM.running;
+      simReset(SIM, state, { settle: 0 });
+      SIM.running = wasRunning;
+      stampReference(SIM, state);
+      const model = simBuildModel(SIM, state);
+      updateSceneFromModel(model);
+      UI.refreshTelemetry(model);
+      if (UI.syncSimControls) UI.syncSimControls(model);
+      return window.FSApp.getSnapshot();
+    },
     applyChassisPreset: (name) => {
       if (!CHASSIS_PRESETS[name]) return window.FSApp.getSnapshot();
       return commitRigLayerPatch('spec', { chassisPreset: name });

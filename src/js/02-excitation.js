@@ -135,6 +135,52 @@ const EXCITATION_PRESETS = Object.freeze({
     steerDeg: 10.0,
     throttlePeak: 1.0,
     duration: 3.2
+  }),
+  aeroHeavyBrake: Object.freeze({
+    kind: 'aeroHeavyBrake',
+    label: '300→80 高速重刹',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 300,
+    defaultSpeedHold: false,
+    brakePeak: 0.46,
+    duration: 3.4
+  }),
+  aeroHighSpeedKerb: Object.freeze({
+    kind: 'aeroHighSpeedKerb',
+    label: '290 高速吃路肩',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 290,
+    defaultSpeedHold: true,
+    amplitudeMm: 22,
+    pulseLengthM: 3.0,
+    side: 'left',
+    duration: 1.8
+  }),
+  aeroSlowSteer: Object.freeze({
+    kind: 'aeroSlowSteer',
+    label: '90 慢弯阶跃',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 90,
+    defaultSpeedHold: true,
+    steerDeg: 5.0,
+    duration: 3.2
+  }),
+  aeroFastSteer: Object.freeze({
+    kind: 'aeroFastSteer',
+    label: '240 快弯阶跃',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 240,
+    defaultSpeedHold: true,
+    steerDeg: 1.8,
+    duration: 3.2
   })
 });
 
@@ -250,6 +296,7 @@ const _excOut = {
   done: true,
   progress: 1,
   elapsed: 0,
+  hasRoad: false,
   roadY: [0, 0, 0, 0],
   roadVelY: [0, 0, 0, 0],
   controls: null,
@@ -275,6 +322,7 @@ function excitationEvaluate(excitation, simTime, context = {}) {
   const roadVelY = _excOut.roadVelY;
   roadY[0] = 0; roadY[1] = 0; roadY[2] = 0; roadY[3] = 0;
   roadVelY[0] = 0; roadVelY[1] = 0; roadVelY[2] = 0; roadVelY[3] = 0;
+  _excOut.hasRoad = false;
   _excOut.controls = null;
   _excOut.bodyForceRoad = null;
   _excOut.bodyForceOffset = null;
@@ -316,6 +364,7 @@ function excitationEvaluate(excitation, simTime, context = {}) {
     roadVelY[idxF] = front.dy;
     roadY[idxR] = rear.y;
     roadVelY[idxR] = rear.dy;
+    _excOut.hasRoad = true;
   } else if (kind === 'kerbSawtooth') {
     const v = Math.max(5, p.speedKph / 3.6);
     const delayRear = L / v;
@@ -329,15 +378,18 @@ function excitationEvaluate(excitation, simTime, context = {}) {
     roadVelY[idxF] = front.dy;
     roadY[idxR] = rear.y;
     roadVelY[idxR] = rear.dy;
+    _excOut.hasRoad = true;
   } else if (kind === 'heaveSweep') {
     const w = evalChirp(elapsed, p.sweepDuration, p.fStartHz, p.fEndHz, ampM);
     roadY[0] = w.y; roadY[1] = w.y; roadY[2] = w.y; roadY[3] = w.y;
     roadVelY[0] = w.dy; roadVelY[1] = w.dy; roadVelY[2] = w.dy; roadVelY[3] = w.dy;
+    _excOut.hasRoad = true;
   } else if (kind === 'rollWarp') {
     const w = evalChirp(elapsed, p.sweepDuration, p.fStartHz, p.fEndHz, ampM);
     // Left (+u) vs Right (-u) anti-phase excitation drives roll and ARB.
     roadY[0] = w.y; roadY[1] = -w.y; roadY[2] = w.y; roadY[3] = -w.y;
     roadVelY[0] = w.dy; roadVelY[1] = -w.dy; roadVelY[2] = w.dy; roadVelY[3] = -w.dy;
+    _excOut.hasRoad = true;
   } else if (excitation.category === 'maneuver') {
     let steerDeg = 0;
     let throttle = 0;
@@ -351,6 +403,29 @@ function excitationEvaluate(excitation, simTime, context = {}) {
       if (elapsed < 0.12) brake = 0;
       else if (elapsed < 0.68) brake = smoothRamp(elapsed, 0.12, 0.68, 0, p.brakePeak);
       else brake = p.brakePeak;
+    } else if (kind === 'aeroHeavyBrake') {
+      // High-speed 300 -> 80 km/h constant-pressure braking: high downforce holds
+      // the tyres early, then downforce decay triggers late-braking front lockup.
+      if (elapsed < 0.08) brake = 0;
+      else if (elapsed < 0.24) brake = smoothRamp(elapsed, 0.08, 0.24, 0, p.brakePeak);
+      else if (elapsed < duration - 0.55) brake = p.brakePeak;
+      else brake = smoothRamp(elapsed, duration - 0.55, duration - 0.25, p.brakePeak, 0);
+    } else if (kind === 'aeroHighSpeedKerb') {
+      // 290 km/h cruise over a single-side kerb: aero compression + kerb stroke.
+      const v = Math.max(15, p.speedKph / 3.6);
+      const delayRear = L / v;
+      const width = p.pulseLengthM / v;
+      const lead = 0.20;
+      const front = evalKerbPulse(elapsed, lead, width, ampM);
+      const rear = evalKerbPulse(elapsed, lead + delayRear, width, ampM);
+      const idxF = p.side === 'right' ? 1 : 0;
+      const idxR = p.side === 'right' ? 3 : 2;
+      roadY[idxF] = front.y;
+      roadVelY[idxF] = front.dy;
+      roadY[idxR] = rear.y;
+      roadVelY[idxR] = rear.dy;
+      _excOut.hasRoad = true;
+      speedHold = true;
     } else if (kind === 'trailBrake') {
       if (elapsed < 0.12) {
         brake = 0; steerDeg = 0;
@@ -366,7 +441,7 @@ function excitationEvaluate(excitation, simTime, context = {}) {
       } else {
         steerDeg = smoothRamp(elapsed, duration - 0.3, duration, p.steerDeg, 0);
       }
-    } else if (kind === 'stepSteer') {
+    } else if (kind === 'stepSteer' || kind === 'aeroSlowSteer' || kind === 'aeroFastSteer') {
       if (elapsed < 0.25) steerDeg = 0;
       else if (elapsed < 0.40) steerDeg = smoothRamp(elapsed, 0.25, 0.40, 0, p.steerDeg);
       else steerDeg = p.steerDeg;

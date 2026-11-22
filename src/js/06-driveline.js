@@ -35,7 +35,8 @@ function drivelineComputeTorques(params, out) {
   if (params.speedHold && brake <= 1e-3 && Number.isFinite(params.targetSpeedMs) && params.targetSpeedMs > 1) {
     const vLong = Number.isFinite(params.bodyForwardSpeed) ? params.bodyForwardSpeed : 0;
     const vErr = params.targetSpeedMs - vLong;
-    const cruiseThrottle = clamp(0.08 + 0.18 * vErr, 0, 1);
+    const ff = Number.isFinite(params.trimThrottle) && params.trimThrottle >= 0 ? params.trimThrottle : 0.08;
+    const cruiseThrottle = clamp(ff + 0.18 * vErr, 0, 1);
     throttle = Math.max(throttle, cruiseThrottle);
   }
 

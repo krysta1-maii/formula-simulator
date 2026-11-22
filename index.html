@@ -2414,6 +2414,8 @@ const FS = {
   suspension: {},
   tire: {},
   driveline: {},
+  aero: {},
+  trim: {},
   dynamics: {},
   scene: {},
   car: {},
@@ -2445,7 +2447,9 @@ const CHASSIS_PRESETS = Object.freeze({
     dryMass: 798,
     inertiaScale: 1.00,
     maxDriveTorque: 4200,
-    maxBrakeTorque: 14000
+    maxBrakeTorque: 14000,
+    aeroRefClA: 3.60,
+    aeroRefCdA: 1.10
   }),
   lightweight: Object.freeze({
     id: 'lightweight',
@@ -2459,13 +2463,15 @@ const CHASSIS_PRESETS = Object.freeze({
     dryMass: 660,
     inertiaScale: 0.90,
     maxDriveTorque: 3600,
-    maxBrakeTorque: 12000
+    maxBrakeTorque: 12000,
+    aeroRefClA: 3.00,
+    aeroRefCdA: 0.95
   })
 });
 
 const TIRE_COMPOUND_IDS = Object.freeze(['C1', 'C3', 'C5', 'Inter']);
 const VENUE_IDS = Object.freeze(['rig', 'provingGround']);
-const REGIME_IDS = Object.freeze(['static', 'cruise']);
+const REGIME_IDS = Object.freeze(['static', 'cruise', 'corner']);
 const CAMERA_MODE_IDS = Object.freeze(['preset', 'followOrbit', 'chase']);
 
 const NUM_LIMITS = {
@@ -2479,6 +2485,8 @@ const NUM_LIMITS = {
   inertiaScale: [0.8, 1.2],
   maxDriveTorque: [2000, 6000],
   maxBrakeTorque: [8000, 22000],
+  aeroRefClA: [1.0, 6.0],
+  aeroRefCdA: [0.4, 2.0],
   frontWeightPct: [40, 55],
   cgHeight: [0.15, 0.6],
   cgLateral: [-0.12, 0.12],
@@ -2497,7 +2505,11 @@ const NUM_LIMITS = {
   bumpStopGapF: [15, 55],
   bumpStopGapR: [15, 55],
   brakeBias: [48, 68],
+  aeroLevel: [0, 100],
+  aeroBalance: [38, 52],
   speedKph: [0, 330],
+  targetLatG: [-4.5, 4.5],
+  turnRadiusM: [0, 2000],
   steer: [-18, 18],
   steerDeg: [-18, 18],
   throttle: [0, 1],
@@ -2522,7 +2534,9 @@ const RIG_DEFAULTS = Object.freeze({
     dryMass: 798,
     inertiaScale: 1.00,
     maxDriveTorque: 4200,
-    maxBrakeTorque: 14000
+    maxBrakeTorque: 14000,
+    aeroRefClA: 3.60,
+    aeroRefCdA: 1.10
   }),
   setup: Object.freeze({
     fuelMass: 0,
@@ -2540,7 +2554,9 @@ const RIG_DEFAULTS = Object.freeze({
     bumpStopGapF: 50,
     bumpStopGapR: 55,
     tireCompound: 'C3',
-    brakeBias: 56
+    brakeBias: 56,
+    aeroLevel: 65,
+    aeroBalance: 44.0
   }),
   condition: Object.freeze({
     venue: 'rig',
@@ -2549,6 +2565,8 @@ const RIG_DEFAULTS = Object.freeze({
     bank: 0,
     surfaceGrip: 1.4,
     speedKph: 0,
+    targetLatG: 0,
+    turnRadiusM: 0,
     speedHold: false
   }),
   input: Object.freeze({
@@ -2563,6 +2581,7 @@ const RIG_DEFAULTS = Object.freeze({
     xray: false,
     showLoads: true,
     showTireForces: true,
+    showAeroCoP: true,
     showCG: true,
     showLabels: false,
     showParts: true,
@@ -2579,6 +2598,8 @@ const DEFAULTS = Object.freeze({
   inertiaScale: RIG_DEFAULTS.spec.inertiaScale,
   maxDriveTorque: RIG_DEFAULTS.spec.maxDriveTorque,
   maxBrakeTorque: RIG_DEFAULTS.spec.maxBrakeTorque,
+  aeroRefClA: RIG_DEFAULTS.spec.aeroRefClA,
+  aeroRefCdA: RIG_DEFAULTS.spec.aeroRefCdA,
   frontWeightPct: RIG_DEFAULTS.setup.frontWeightPct,
   cgHeight: RIG_DEFAULTS.setup.cgHeight,
   cgLateral: RIG_DEFAULTS.setup.cgLateral,
@@ -2600,11 +2621,15 @@ const DEFAULTS = Object.freeze({
   bumpStopGapR: RIG_DEFAULTS.setup.bumpStopGapR,
   tireCompound: RIG_DEFAULTS.setup.tireCompound,
   brakeBias: RIG_DEFAULTS.setup.brakeBias,
+  aeroLevel: RIG_DEFAULTS.setup.aeroLevel,
+  aeroBalance: RIG_DEFAULTS.setup.aeroBalance,
   venue: RIG_DEFAULTS.condition.venue,
   regime: RIG_DEFAULTS.condition.regime,
   slope: RIG_DEFAULTS.condition.slope,
   bank: RIG_DEFAULTS.condition.bank,
   speedKph: RIG_DEFAULTS.condition.speedKph,
+  targetLatG: RIG_DEFAULTS.condition.targetLatG,
+  turnRadiusM: RIG_DEFAULTS.condition.turnRadiusM,
   speedHold: RIG_DEFAULTS.condition.speedHold,
   steer: RIG_DEFAULTS.input.steerDeg,
   steerDeg: RIG_DEFAULTS.input.steerDeg,
@@ -2615,6 +2640,7 @@ const DEFAULTS = Object.freeze({
   surfaceGrip: RIG_DEFAULTS.condition.surfaceGrip,
   showLoads: RIG_DEFAULTS.view.showLoads,
   showTireForces: RIG_DEFAULTS.view.showTireForces,
+  showAeroCoP: RIG_DEFAULTS.view.showAeroCoP,
   showCG: RIG_DEFAULTS.view.showCG,
   showLabels: RIG_DEFAULTS.view.showLabels,
   showParts: RIG_DEFAULTS.view.showParts,
@@ -2637,11 +2663,11 @@ let autoRotate = false;
 
 const PLAYBACK_RATES = [1, 0.25, 0.1];
 
-const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale', 'maxDriveTorque', 'maxBrakeTorque']);
-const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR', 'tireCompound', 'brakeBias']);
-const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction', 'speedKph', 'speedHold']);
+const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale', 'maxDriveTorque', 'maxBrakeTorque', 'aeroRefClA', 'aeroRefCdA']);
+const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR', 'tireCompound', 'brakeBias', 'aeroLevel', 'aeroBalance']);
+const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction', 'speedKph', 'targetLatG', 'turnRadiusM', 'speedHold']);
 const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'throttle', 'brake', 'excitation']);
-const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showCG', 'showLabels', 'showParts', 'cameraMode', 'playbackRate']);
+const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'cameraMode', 'playbackRate']);
 
 // B3-2: geometry generations. Six dimension keys define one immutable
 // hard-point set; the revision is allocated monotonically and the active
@@ -2697,7 +2723,9 @@ function detectChassisPreset(spec) {
       nearly(spec.dryMass, preset.dryMass, 0.5) &&
       nearly(spec.inertiaScale, preset.inertiaScale, 1e-3) &&
       nearly(spec.maxDriveTorque, preset.maxDriveTorque, 1) &&
-      nearly(spec.maxBrakeTorque, preset.maxBrakeTorque, 1);
+      nearly(spec.maxBrakeTorque, preset.maxBrakeTorque, 1) &&
+      nearly(spec.aeroRefClA, preset.aeroRefClA, 1e-3) &&
+      nearly(spec.aeroRefCdA, preset.aeroRefCdA, 1e-3);
     if (matches) return preset.id;
   }
   return 'custom';
@@ -2749,6 +2777,8 @@ function flatFromRig(rig = RIG_CONFIG) {
     inertiaScale: rig.spec.inertiaScale,
     maxDriveTorque: rig.spec.maxDriveTorque,
     maxBrakeTorque: rig.spec.maxBrakeTorque,
+    aeroRefClA: rig.spec.aeroRefClA,
+    aeroRefCdA: rig.spec.aeroRefCdA,
     fuelMass,
     mass: dryMass + fuelMass,
     frontWeightPct: rig.setup.frontWeightPct,
@@ -2766,11 +2796,15 @@ function flatFromRig(rig = RIG_CONFIG) {
     bumpStopGapR: rig.setup.bumpStopGapR,
     tireCompound: rig.setup.tireCompound,
     brakeBias: rig.setup.brakeBias,
+    aeroLevel: rig.setup.aeroLevel,
+    aeroBalance: rig.setup.aeroBalance,
     venue: rig.condition.venue,
     regime: rig.condition.regime,
     slope: rig.condition.slope,
     bank: rig.condition.bank,
     speedKph: rig.condition.speedKph,
+    targetLatG: rig.condition.targetLatG,
+    turnRadiusM: rig.condition.turnRadiusM,
     speedHold: rig.condition.speedHold,
     surfaceGrip: rig.condition.surfaceGrip,
     friction: rig.condition.surfaceGrip,
@@ -2783,6 +2817,7 @@ function flatFromRig(rig = RIG_CONFIG) {
     xray: rig.view.xray,
     showLoads: rig.view.showLoads,
     showTireForces: rig.view.showTireForces,
+    showAeroCoP: rig.view.showAeroCoP,
     showCG: rig.view.showCG,
     showLabels: rig.view.showLabels,
     showParts: rig.view.showParts,
@@ -2808,6 +2843,8 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.spec.inertiaScale = s.inertiaScale;
   RIG_CONFIG.spec.maxDriveTorque = s.maxDriveTorque;
   RIG_CONFIG.spec.maxBrakeTorque = s.maxBrakeTorque;
+  RIG_CONFIG.spec.aeroRefClA = s.aeroRefClA;
+  RIG_CONFIG.spec.aeroRefCdA = s.aeroRefCdA;
   RIG_CONFIG.spec.chassisPreset = detectChassisPreset(RIG_CONFIG.spec);
 
   RIG_CONFIG.setup.fuelMass = s.fuelMass;
@@ -2826,6 +2863,8 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.setup.bumpStopGapR = s.bumpStopGapR;
   RIG_CONFIG.setup.tireCompound = s.tireCompound;
   RIG_CONFIG.setup.brakeBias = s.brakeBias;
+  RIG_CONFIG.setup.aeroLevel = s.aeroLevel;
+  RIG_CONFIG.setup.aeroBalance = s.aeroBalance;
 
   RIG_CONFIG.condition.venue = s.venue;
   RIG_CONFIG.condition.regime = s.regime;
@@ -2833,6 +2872,8 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.condition.bank = s.bank;
   RIG_CONFIG.condition.surfaceGrip = s.surfaceGrip;
   RIG_CONFIG.condition.speedKph = s.speedKph;
+  RIG_CONFIG.condition.targetLatG = s.targetLatG;
+  RIG_CONFIG.condition.turnRadiusM = s.turnRadiusM;
   RIG_CONFIG.condition.speedHold = s.speedHold;
 
   RIG_CONFIG.input.steerDeg = s.steerDeg;
@@ -2844,6 +2885,7 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.view.xray = s.xray;
   RIG_CONFIG.view.showLoads = s.showLoads;
   RIG_CONFIG.view.showTireForces = s.showTireForces;
+  RIG_CONFIG.view.showAeroCoP = s.showAeroCoP;
   RIG_CONFIG.view.showCG = s.showCG;
   RIG_CONFIG.view.showLabels = s.showLabels;
   RIG_CONFIG.view.showParts = s.showParts;
@@ -2881,6 +2923,8 @@ function sanitizeState(input, base = DEFAULTS) {
     out.inertiaScale = preset.inertiaScale;
     out.maxDriveTorque = preset.maxDriveTorque;
     out.maxBrakeTorque = preset.maxBrakeTorque;
+    out.aeroRefClA = preset.aeroRefClA;
+    out.aeroRefCdA = preset.aeroRefCdA;
   }
 
   for (const [key, [lo, hi]] of Object.entries(NUM_LIMITS)) {
@@ -2926,7 +2970,7 @@ function sanitizeState(input, base = DEFAULTS) {
   else if (has('steer') && !has('steerDeg')) out.steerDeg = out.steer;
   else if (has('steerDeg') && has('steer')) out.steer = out.steerDeg;
 
-  for (const key of ['showLoads', 'showTireForces', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold', 'speedHold']) {
+  for (const key of ['showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold', 'speedHold']) {
     if (has(key) && typeof input[key] === 'boolean') out[key] = input[key];
   }
   if (has('units') && (input.units === 'kg' || input.units === 'N')) out.units = input.units;
@@ -3546,18 +3590,63 @@ function computeStatic(source = state) {
     equilibriumOk: forceError < 0.05 && momentXError < 0.05 && momentZError < 0.05,
     contactOk: liftedCount === 0 && minLoad > 0.01,
     cgBody: { x: xCG, y: hCG, z: zCG },
+    aero: (typeof aeroConfigFromSource === 'function')
+      ? aeroConfigFromSource(source, dims)
+      : (() => {
+        const refClA = clamp(Number.isFinite(source.aeroRefClA) ? source.aeroRefClA : DEFAULTS.aeroRefClA, 1.0, 6.0);
+        const refCdA = clamp(Number.isFinite(source.aeroRefCdA) ? source.aeroRefCdA : DEFAULTS.aeroRefCdA, 0.4, 2.0);
+        const aeroLevel = clamp(Number.isFinite(source.aeroLevel) ? source.aeroLevel : DEFAULTS.aeroLevel, 0, 100);
+        const aeroBalancePct = clamp(Number.isFinite(source.aeroBalance) ? source.aeroBalance : DEFAULTS.aeroBalance, 38, 52);
+        const w = aeroLevel / 100;
+        const clA = refClA * w;
+        const cdA = refCdA * (0.55 + 0.45 * w);
+        const frontShareAero = aeroBalancePct / 100;
+        const xCoP = (frontShareAero - 0.5) * dims.L;
+        return {
+          enabled: true,
+          rho: 1.225,
+          refClA,
+          refCdA,
+          clA,
+          cdA,
+          aeroLevel,
+          aeroBalancePct,
+          frontShare: frontShareAero,
+          xCoP,
+          yCoP: hCG,
+          zCoP: 0,
+          copBody: { x: xCoP, y: hCG, z: 0 }
+        };
+      })(),
     contactPoints: wheels.map((wheel) => ({ x: wheel.x, y: 0, z: wheel.z })),
     wheelCenters: wheels.map((wheel) => ({ x: wheel.x, y: dims.R, z: wheel.z })),
-    staticFeatures: {
-      frontWeightPct: source.frontWeightPct,
-      frontRollStiffnessPct,
-      aeroBalancePct: null,
-      frequencies: Object.assign({}, frequencies),
-      heaveDampingRatio,
-      dampingRatio: Object.assign({}, dampingRatio),
-      rideHeightStaticMm: { front: rideHeightF, rear: rideHeightR },
-      bumpStopGapMm: { front: bumpStopGapF, rear: bumpStopGapR }
-    }
+    staticFeatures: (() => {
+      const aeroLevel = clamp(Number.isFinite(source.aeroLevel) ? source.aeroLevel : DEFAULTS.aeroLevel, 0, 100);
+      const aeroBalancePct = clamp(Number.isFinite(source.aeroBalance) ? source.aeroBalance : DEFAULTS.aeroBalance, 38, 52);
+      const refClA = clamp(Number.isFinite(source.aeroRefClA) ? source.aeroRefClA : DEFAULTS.aeroRefClA, 1.0, 6.0);
+      const refCdA = clamp(Number.isFinite(source.aeroRefCdA) ? source.aeroRefCdA : DEFAULTS.aeroRefCdA, 0.4, 2.0);
+      const w = aeroLevel / 100;
+      const clA = refClA * w;
+      const cdA = refCdA * (0.55 + 0.45 * w);
+      const v300 = 300 / 3.6;
+      const downforceAt300N = 0.5 * 1.225 * clA * v300 * v300;
+      const dragAt300N = 0.5 * 1.225 * cdA * v300 * v300;
+      return {
+        frontWeightPct: source.frontWeightPct,
+        frontRollStiffnessPct,
+        aeroBalancePct,
+        aeroLevel,
+        aeroClA: clA,
+        aeroCdA: cdA,
+        downforceAt300N,
+        dragAt300N,
+        frequencies: Object.assign({}, frequencies),
+        heaveDampingRatio,
+        dampingRatio: Object.assign({}, dampingRatio),
+        rideHeightStaticMm: { front: rideHeightF, rear: rideHeightR },
+        bumpStopGapMm: { front: bumpStopGapF, rear: bumpStopGapR }
+      };
+    })()
   };
 }
 
@@ -3874,6 +3963,52 @@ const EXCITATION_PRESETS = Object.freeze({
     steerDeg: 10.0,
     throttlePeak: 1.0,
     duration: 3.2
+  }),
+  aeroHeavyBrake: Object.freeze({
+    kind: 'aeroHeavyBrake',
+    label: '300→80 高速重刹',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 300,
+    defaultSpeedHold: false,
+    brakePeak: 0.46,
+    duration: 3.4
+  }),
+  aeroHighSpeedKerb: Object.freeze({
+    kind: 'aeroHighSpeedKerb',
+    label: '290 高速吃路肩',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 290,
+    defaultSpeedHold: true,
+    amplitudeMm: 22,
+    pulseLengthM: 3.0,
+    side: 'left',
+    duration: 1.8
+  }),
+  aeroSlowSteer: Object.freeze({
+    kind: 'aeroSlowSteer',
+    label: '90 慢弯阶跃',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 90,
+    defaultSpeedHold: true,
+    steerDeg: 5.0,
+    duration: 3.2
+  }),
+  aeroFastSteer: Object.freeze({
+    kind: 'aeroFastSteer',
+    label: '240 快弯阶跃',
+    category: 'maneuver',
+    defaultVenue: 'provingGround',
+    defaultRegime: 'cruise',
+    defaultSpeedKph: 240,
+    defaultSpeedHold: true,
+    steerDeg: 1.8,
+    duration: 3.2
   })
 });
 
@@ -3989,6 +4124,7 @@ const _excOut = {
   done: true,
   progress: 1,
   elapsed: 0,
+  hasRoad: false,
   roadY: [0, 0, 0, 0],
   roadVelY: [0, 0, 0, 0],
   controls: null,
@@ -4014,6 +4150,7 @@ function excitationEvaluate(excitation, simTime, context = {}) {
   const roadVelY = _excOut.roadVelY;
   roadY[0] = 0; roadY[1] = 0; roadY[2] = 0; roadY[3] = 0;
   roadVelY[0] = 0; roadVelY[1] = 0; roadVelY[2] = 0; roadVelY[3] = 0;
+  _excOut.hasRoad = false;
   _excOut.controls = null;
   _excOut.bodyForceRoad = null;
   _excOut.bodyForceOffset = null;
@@ -4055,6 +4192,7 @@ function excitationEvaluate(excitation, simTime, context = {}) {
     roadVelY[idxF] = front.dy;
     roadY[idxR] = rear.y;
     roadVelY[idxR] = rear.dy;
+    _excOut.hasRoad = true;
   } else if (kind === 'kerbSawtooth') {
     const v = Math.max(5, p.speedKph / 3.6);
     const delayRear = L / v;
@@ -4068,15 +4206,18 @@ function excitationEvaluate(excitation, simTime, context = {}) {
     roadVelY[idxF] = front.dy;
     roadY[idxR] = rear.y;
     roadVelY[idxR] = rear.dy;
+    _excOut.hasRoad = true;
   } else if (kind === 'heaveSweep') {
     const w = evalChirp(elapsed, p.sweepDuration, p.fStartHz, p.fEndHz, ampM);
     roadY[0] = w.y; roadY[1] = w.y; roadY[2] = w.y; roadY[3] = w.y;
     roadVelY[0] = w.dy; roadVelY[1] = w.dy; roadVelY[2] = w.dy; roadVelY[3] = w.dy;
+    _excOut.hasRoad = true;
   } else if (kind === 'rollWarp') {
     const w = evalChirp(elapsed, p.sweepDuration, p.fStartHz, p.fEndHz, ampM);
     // Left (+u) vs Right (-u) anti-phase excitation drives roll and ARB.
     roadY[0] = w.y; roadY[1] = -w.y; roadY[2] = w.y; roadY[3] = -w.y;
     roadVelY[0] = w.dy; roadVelY[1] = -w.dy; roadVelY[2] = w.dy; roadVelY[3] = -w.dy;
+    _excOut.hasRoad = true;
   } else if (excitation.category === 'maneuver') {
     let steerDeg = 0;
     let throttle = 0;
@@ -4090,6 +4231,29 @@ function excitationEvaluate(excitation, simTime, context = {}) {
       if (elapsed < 0.12) brake = 0;
       else if (elapsed < 0.68) brake = smoothRamp(elapsed, 0.12, 0.68, 0, p.brakePeak);
       else brake = p.brakePeak;
+    } else if (kind === 'aeroHeavyBrake') {
+      // High-speed 300 -> 80 km/h constant-pressure braking: high downforce holds
+      // the tyres early, then downforce decay triggers late-braking front lockup.
+      if (elapsed < 0.08) brake = 0;
+      else if (elapsed < 0.24) brake = smoothRamp(elapsed, 0.08, 0.24, 0, p.brakePeak);
+      else if (elapsed < duration - 0.55) brake = p.brakePeak;
+      else brake = smoothRamp(elapsed, duration - 0.55, duration - 0.25, p.brakePeak, 0);
+    } else if (kind === 'aeroHighSpeedKerb') {
+      // 290 km/h cruise over a single-side kerb: aero compression + kerb stroke.
+      const v = Math.max(15, p.speedKph / 3.6);
+      const delayRear = L / v;
+      const width = p.pulseLengthM / v;
+      const lead = 0.20;
+      const front = evalKerbPulse(elapsed, lead, width, ampM);
+      const rear = evalKerbPulse(elapsed, lead + delayRear, width, ampM);
+      const idxF = p.side === 'right' ? 1 : 0;
+      const idxR = p.side === 'right' ? 3 : 2;
+      roadY[idxF] = front.y;
+      roadVelY[idxF] = front.dy;
+      roadY[idxR] = rear.y;
+      roadVelY[idxR] = rear.dy;
+      _excOut.hasRoad = true;
+      speedHold = true;
     } else if (kind === 'trailBrake') {
       if (elapsed < 0.12) {
         brake = 0; steerDeg = 0;
@@ -4105,7 +4269,7 @@ function excitationEvaluate(excitation, simTime, context = {}) {
       } else {
         steerDeg = smoothRamp(elapsed, duration - 0.3, duration, p.steerDeg, 0);
       }
-    } else if (kind === 'stepSteer') {
+    } else if (kind === 'stepSteer' || kind === 'aeroSlowSteer' || kind === 'aeroFastSteer') {
       if (elapsed < 0.25) steerDeg = 0;
       else if (elapsed < 0.40) steerDeg = smoothRamp(elapsed, 0.25, 0.40, 0, p.steerDeg);
       else steerDeg = p.steerDeg;
@@ -5737,7 +5901,12 @@ const _tireParamScratch = {
 const _drivelineParamScratch = {
   maxDriveTorque: 4200, maxBrakeTorque: 14000, brakeBias: 56,
   throttle: 0, brake: 0, speedHold: false, targetSpeedMs: 0,
-  bodyForwardSpeed: 0, wheelOmega: null
+  trimThrottle: null, bodyForwardSpeed: 0, wheelOmega: null
+};
+const _aeroEvalScratch = {
+  enabled: true, speed: 0, qBar: 0, clA: 0, cdA: 0, aeroLevel: 0, aeroBalancePct: 44, xCoP: 0,
+  downforceN: 0, downforceFrontEqN: 0, downforceRearEqN: 0, dragN: 0,
+  downforceRoad: [0, 0, 0], dragRoad: [0, 0, 0], copRoad: [0, 0, 0]
 };
 
 let SIM = null;
@@ -5901,7 +6070,9 @@ function simCalibrateRack(sim) {
     sim.rackShift = 0;
     return 0;
   }
-  const steer = Number.isFinite(sim.reference.source.steer) ? sim.reference.source.steer : 0;
+  const baseSteer = (sim.trim && sim.trim.u0 && Number.isFinite(sim.trim.u0.steerDeg)) ? sim.trim.u0.steerDeg : 0;
+  const deltaSteer = Number.isFinite(sim.reference.source.steer) ? sim.reference.source.steer : 0;
+  const steer = clamp(baseSteer + deltaSteer, -18, 18);
   if (Math.abs(steer) < 1e-12) {
     sim.rackShift = 0;
     return 0;
@@ -6035,7 +6206,14 @@ function simInitializeReference(sim) {
 function simApplyCruiseInitialCondition(sim) {
   const src = sim.reference && sim.reference.source ? sim.reference.source : null;
   if (!src) return;
-  if (src.regime === 'cruise' && Number.isFinite(src.speedKph) && src.speedKph > 0.1) {
+  sim.trim = null;
+  if (typeof simApplyTrim === 'function' && (src.regime === 'cruise' || src.regime === 'corner')) {
+    if (Number.isFinite(src.speedKph) && src.speedKph > 0.1) {
+      simApplyTrim(sim);
+      return;
+    }
+  }
+  if ((src.regime === 'cruise' || src.regime === 'corner') && Number.isFinite(src.speedKph) && src.speedKph > 0.1) {
     const v0 = src.speedKph / 3.6;
     const R = sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.36;
     const w0 = v0 / R;
@@ -6050,7 +6228,7 @@ function simApplyCruiseInitialCondition(sim) {
     sim.tireState.sigmaY[0] = 0; sim.tireState.sigmaY[1] = 0; sim.tireState.sigmaY[2] = 0; sim.tireState.sigmaY[3] = 0;
     sim.contact.mode = 'SLIP';
     sim.contact.branch = 'tire';
-    sim.contact.reason = 'cruise';
+    sim.contact.reason = src.regime;
     sim.flags.holding = false;
     sim.flags.sliding = true;
   }
@@ -6446,7 +6624,8 @@ function simEvaluate(sim, dt = SIM_DT) {
     momentParts: {
       normal: [0, 0, 0],
       friction: [0, 0, 0],
-      impulse: [0, 0, 0]
+      impulse: [0, 0, 0],
+      aero: [0, 0, 0]
     }
   };
   sim._evalAccum = accum;
@@ -6475,10 +6654,11 @@ function simEvaluate(sim, dt = SIM_DT) {
       cgBody: reference.cgBody,
       mass
     });
-    if (activeExc.category === 'road') {
+    if (excRes.hasRoad || activeExc.category === 'road') {
       roadY = [excRes.roadY[0], excRes.roadY[1], excRes.roadY[2], excRes.roadY[3]];
       roadVelY = [excRes.roadVelY[0], excRes.roadVelY[1], excRes.roadVelY[2], excRes.roadVelY[3]];
-    } else if (activeExc.category === 'maneuver' && excRes.controls) {
+    }
+    if (activeExc.category === 'maneuver' && excRes.controls) {
       maneuverControls = excRes.controls;
     }
   }
@@ -6645,7 +6825,40 @@ function simEvaluate(sim, dt = SIM_DT) {
     sumNormal += corner.force;
     simApplyForceAt(sim, corner.contact, [0, corner.force, 0], 'normal');
   }
-  const normalMomentY = accum.momentParts.normal[1];
+  const sumNormalMomentY = accum.momentParts.normal[1];
+  const normalMomentY = sumNormalMomentY;
+
+  // P3-1: Aerodynamic downforce (at CoP along -roadNormal) & drag (at CG),
+  // strictly injected via simApplyForceAt(..., 'aero') and skipped for
+  // neutralized vacuum rigid-body fixtures.
+  const vacuumBody = reference.suspension === null && Math.abs(gravity[1]) < 1e-12;
+  let aero = null;
+  if (!vacuumBody && typeof aeroEvaluate === 'function' && reference.aero && reference.aero.enabled !== false) {
+    aero = aeroEvaluate(reference.aero, bodyPoint, q, cg, velocity, _aeroEvalScratch);
+    if (aero.downforceN > 0) {
+      simApplyForceAt(sim, aero.copRoad, aero.downforceRoad, 'aero');
+    }
+    if (aero.dragN > 0) {
+      simApplyForceAt(sim, cg, aero.dragRoad, 'aero');
+    }
+  } else {
+    _aeroEvalScratch.enabled = false;
+    _aeroEvalScratch.speed = 0;
+    _aeroEvalScratch.qBar = 0;
+    _aeroEvalScratch.clA = reference.aero ? reference.aero.clA : 0;
+    _aeroEvalScratch.cdA = reference.aero ? reference.aero.cdA : 0;
+    _aeroEvalScratch.aeroLevel = reference.aero ? reference.aero.aeroLevel : 0;
+    _aeroEvalScratch.aeroBalancePct = reference.aero ? reference.aero.aeroBalancePct : 44;
+    _aeroEvalScratch.xCoP = reference.aero ? reference.aero.xCoP : 0;
+    _aeroEvalScratch.downforceN = 0;
+    _aeroEvalScratch.downforceFrontEqN = 0;
+    _aeroEvalScratch.downforceRearEqN = 0;
+    _aeroEvalScratch.dragN = 0;
+    _aeroEvalScratch.downforceRoad[0] = 0; _aeroEvalScratch.downforceRoad[1] = 0; _aeroEvalScratch.downforceRoad[2] = 0;
+    _aeroEvalScratch.dragRoad[0] = 0; _aeroEvalScratch.dragRoad[1] = 0; _aeroEvalScratch.dragRoad[2] = 0;
+    _aeroEvalScratch.copRoad[0] = cg[0]; _aeroEvalScratch.copRoad[1] = cg[1]; _aeroEvalScratch.copRoad[2] = cg[2];
+    aero = _aeroEvalScratch;
+  }
 
   const impulse = simActiveImpulse(sim);
   const impulseOffset = impulse && impulse.atCg ? cgBody : impulse ? impulse.offset : null;
@@ -6657,9 +6870,9 @@ function simEvaluate(sim, dt = SIM_DT) {
     ])
     : null;
   const externalTangent = [
-    mass * gravity[0] + (impulse ? impulse.forceRoad[0] : 0),
+    mass * gravity[0] + (impulse ? impulse.forceRoad[0] : 0) + aero.dragRoad[0],
     0,
-    mass * gravity[2] + (impulse ? impulse.forceRoad[2] : 0)
+    mass * gravity[2] + (impulse ? impulse.forceRoad[2] : 0) + aero.dragRoad[2]
   ];
   const demand = Math.hypot(externalTangent[0], externalTangent[2]);
   const frictionCoefficient = Number.isFinite(source.friction) ? source.friction : DEFAULTS.friction;
@@ -6671,12 +6884,18 @@ function simEvaluate(sim, dt = SIM_DT) {
   // Determine whether dynamic tire + 4-wheel spin branch is active.
   // Static tilt rig with zero pedal input stays on the validated 0.4.1/0.5.0
   // HOLD/SLIP parking state machine for zero regression.
-  const driverThrottle = maneuverControls
-    ? maneuverControls.throttle
-    : (sim.driverInput ? sim.driverInput.throttle : (Number(source.throttle) || 0));
+  const trimThrottle = (sim.trim && sim.trim.u0 && Number.isFinite(sim.trim.u0.throttle))
+    ? sim.trim.u0.throttle
+    : 0;
   const driverBrake = maneuverControls
     ? maneuverControls.brake
     : (sim.driverInput ? sim.driverInput.brake : (Number(source.brake) || 0));
+  const manualThrottle = sim.driverInput ? sim.driverInput.throttle : (Number(source.throttle) || 0);
+  const useTrimThrottle = !maneuverControls && trimThrottle > 0 && driverBrake <= 1e-3 &&
+    (!sim.contact || sim.contact.mode === 'SLIP');
+  const driverThrottle = maneuverControls
+    ? maneuverControls.throttle
+    : clamp((useTrimThrottle ? trimThrottle : 0) + manualThrottle, 0, 1);
   const speedHoldActive = maneuverControls
     ? Boolean(maneuverControls.speedHold)
     : Boolean(source.speedHold);
@@ -6687,7 +6906,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     Math.abs(wheelOmega[2]), Math.abs(wheelOmega[3])
   ) * wheelRadius;
   const isProvingGround = source.venue === 'provingGround';
-  const isCruise = source.regime === 'cruise';
+  const isCruise = source.regime === 'cruise' || source.regime === 'corner';
   const hasManeuver = Boolean(maneuverControls);
   const hasPedal = driverThrottle > 1e-6 || driverBrake > 1e-6;
   const useTireBranch = Boolean(
@@ -6759,6 +6978,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     _drivelineParamScratch.brake = driverBrake;
     _drivelineParamScratch.speedHold = speedHoldActive;
     _drivelineParamScratch.targetSpeedMs = (Number.isFinite(source.speedKph) ? source.speedKph : 0) / 3.6;
+    _drivelineParamScratch.trimThrottle = trimThrottle > 0 ? trimThrottle : null;
     _drivelineParamScratch.bodyForwardSpeed = bodyForwardSpeed;
     _drivelineParamScratch.wheelOmega = wheelOmega;
     torques = drivelineComputeTorques(_drivelineParamScratch, _tireTorquesScratch);
@@ -6817,9 +7037,9 @@ function simEvaluate(sim, dt = SIM_DT) {
         impulseLeverRoad[0] * impulse.forceRoad[1] - impulseLeverRoad[1] * impulse.forceRoad[0]
       ] : [0, 0, 0];
       const externalMoment = [
-        accum.momentParts.normal[0] + impulseMoment[0],
-        accum.momentParts.normal[1] + impulseMoment[1],
-        accum.momentParts.normal[2] + impulseMoment[2]
+        accum.momentParts.normal[0] + impulseMoment[0] + accum.momentParts.aero[0],
+        accum.momentParts.normal[1] + impulseMoment[1] + accum.momentParts.aero[1],
+        accum.momentParts.normal[2] + impulseMoment[2] + accum.momentParts.aero[2]
       ];
       const lowSpeedKinematics = planarSpeed < 0.08 && Math.abs(omegaRoad[1]) < 0.12 && maxSlipSpeed < 0.2;
       arrest.lowSpeed = lowSpeedKinematics;
@@ -6957,9 +7177,9 @@ function simEvaluate(sim, dt = SIM_DT) {
     simApplyForceAt(sim, impulsePoint, impulse.forceRoad, 'impulse');
   }
   const moment = [
-    accum.momentParts.normal[0] + accum.momentParts.friction[0] + accum.momentParts.impulse[0],
-    accum.momentParts.normal[1] + accum.momentParts.friction[1] + accum.momentParts.impulse[1],
-    accum.momentParts.normal[2] + accum.momentParts.friction[2] + accum.momentParts.impulse[2]
+    accum.momentParts.normal[0] + accum.momentParts.friction[0] + accum.momentParts.impulse[0] + accum.momentParts.aero[0],
+    accum.momentParts.normal[1] + accum.momentParts.friction[1] + accum.momentParts.impulse[1] + accum.momentParts.aero[1],
+    accum.momentParts.normal[2] + accum.momentParts.friction[2] + accum.momentParts.impulse[2] + accum.momentParts.aero[2]
   ];
   const momentParts = accum.momentParts;
   delete sim._evalAccum;
@@ -6988,6 +7208,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     force,
     moment,
     momentParts,
+    aero,
     corners,
     frictionForces,
     cg,
@@ -7350,6 +7571,8 @@ function simStep(sim, dt = SIM_DT) {
       understeerDeg,
       lockWheel,
       steerDeg: sim.steerApplied || 0,
+      downforceN: evaluation.aero ? evaluation.aero.downforceN : 0,
+      dragN: evaluation.aero ? evaluation.aero.dragN : 0,
       posX: sim.state.x,
       posZ: sim.state.z,
       lifted: corners[0].force <= 1 || corners[1].force <= 1 || corners[2].force <= 1 || corners[3].force <= 1,
@@ -7547,7 +7770,8 @@ function simBuildModel(sim, source = state) {
       damperCompressionRate[i] = -corner.cornerVelocityY * ratio;
     }
   }
-  const forceError = Math.abs(sumLoads + reference.mass * vertical[1]);
+  const aeroDownforceN = evaluation.aero ? evaluation.aero.downforceN : 0;
+  const forceError = Math.abs(sumLoads + reference.mass * vertical[1] - aeroDownforceN);
   const momentXError = Math.abs(evaluation.moment[0]);
   const momentZError = Math.abs(evaluation.moment[2]);
   const simInfo = {
@@ -7708,8 +7932,18 @@ function simBuildModel(sim, source = state) {
     momentParts: {
       normal: evaluation.momentParts.normal.slice(),
       friction: evaluation.momentParts.friction.slice(),
-      impulse: evaluation.momentParts.impulse.slice()
+      impulse: evaluation.momentParts.impulse.slice(),
+      aero: evaluation.momentParts.aero ? evaluation.momentParts.aero.slice() : [0, 0, 0]
     },
+    aero: evaluation.aero ? Object.assign({}, evaluation.aero, {
+      copRoad: evaluation.aero.copRoad.slice(),
+      downforceRoad: evaluation.aero.downforceRoad.slice(),
+      dragRoad: evaluation.aero.dragRoad.slice()
+    }) : null,
+    trim: sim.trim ? Object.assign({}, sim.trim, {
+      u0: sim.trim.u0 ? Object.assign({}, sim.trim.u0) : null,
+      rideHeightMm: sim.trim.rideHeightMm ? Object.assign({}, sim.trim.rideHeightMm) : null
+    }) : null,
     loads,
     rawLoads,
     liftedCount,
@@ -8068,7 +8302,8 @@ function drivelineComputeTorques(params, out) {
   if (params.speedHold && brake <= 1e-3 && Number.isFinite(params.targetSpeedMs) && params.targetSpeedMs > 1) {
     const vLong = Number.isFinite(params.bodyForwardSpeed) ? params.bodyForwardSpeed : 0;
     const vErr = params.targetSpeedMs - vLong;
-    const cruiseThrottle = clamp(0.08 + 0.18 * vErr, 0, 1);
+    const ff = Number.isFinite(params.trimThrottle) && params.trimThrottle >= 0 ? params.trimThrottle : 0.08;
+    const cruiseThrottle = clamp(ff + 0.18 * vErr, 0, 1);
     throttle = Math.max(throttle, cruiseThrottle);
   }
 
@@ -8161,6 +8396,1006 @@ if (typeof FS !== 'undefined' && FS && FS.driveline) {
     drivelineCreateTorques,
     drivelineComputeTorques,
     drivelineStepWheel
+  });
+}
+
+
+/* =========================================================================
+   07-aero.js — aerodynamic downforce, drag and Centre of Pressure (CoP)
+   ========================================================================= */
+
+const AERO_RHO = 1.225; // ISA sea-level air density (kg/m^3)
+const AERO_BASE_DRAG_SHARE = 0.55;
+const AERO_WING_DRAG_SHARE = 0.45;
+
+function aeroConfigFromSource(source = state, dims = null) {
+  const d = dims || computeDims(source);
+  const refClA = clamp(
+    Number.isFinite(source.aeroRefClA) ? Number(source.aeroRefClA) : DEFAULTS.aeroRefClA,
+    NUM_LIMITS.aeroRefClA[0],
+    NUM_LIMITS.aeroRefClA[1]
+  );
+  const refCdA = clamp(
+    Number.isFinite(source.aeroRefCdA) ? Number(source.aeroRefCdA) : DEFAULTS.aeroRefCdA,
+    NUM_LIMITS.aeroRefCdA[0],
+    NUM_LIMITS.aeroRefCdA[1]
+  );
+  const aeroLevel = clamp(
+    Number.isFinite(source.aeroLevel) ? Number(source.aeroLevel) : DEFAULTS.aeroLevel,
+    NUM_LIMITS.aeroLevel[0],
+    NUM_LIMITS.aeroLevel[1]
+  );
+  const aeroBalancePct = clamp(
+    Number.isFinite(source.aeroBalance) ? Number(source.aeroBalance) : DEFAULTS.aeroBalance,
+    NUM_LIMITS.aeroBalance[0],
+    NUM_LIMITS.aeroBalance[1]
+  );
+  const hCG = Number.isFinite(source.cgHeight) ? Number(source.cgHeight) : DEFAULTS.cgHeight;
+  const w = aeroLevel / 100;
+  const clA = refClA * w;
+  const cdA = refCdA * (AERO_BASE_DRAG_SHARE + AERO_WING_DRAG_SHARE * w);
+  const frontShare = aeroBalancePct / 100;
+  // DESIGN.md §11.2: s_a = L * (1 - p_f) from front axle (+L/2), so x_CoP = (p_f - 0.5) * L.
+  const xCoP = (frontShare - 0.5) * d.L;
+  const yCoP = hCG;
+  const zCoP = 0;
+  return {
+    enabled: true,
+    rho: AERO_RHO,
+    refClA,
+    refCdA,
+    clA,
+    cdA,
+    aeroLevel,
+    aeroBalancePct,
+    frontShare,
+    xCoP,
+    yCoP,
+    zCoP,
+    copBody: { x: xCoP, y: yCoP, z: zCoP }
+  };
+}
+
+function aeroCreateResult() {
+  return {
+    enabled: true,
+    speed: 0,
+    qBar: 0,
+    clA: 0,
+    cdA: 0,
+    aeroLevel: 0,
+    aeroBalancePct: 44,
+    xCoP: 0,
+    downforceN: 0,
+    downforceFrontEqN: 0,
+    downforceRearEqN: 0,
+    dragN: 0,
+    downforceRoad: [0, 0, 0],
+    dragRoad: [0, 0, 0],
+    copRoad: [0, 0, 0]
+  };
+}
+
+/**
+ * Pure, allocation-free aerodynamic evaluation in the road frame.
+ *
+ * - Downforce D = 0.5 * rho * ClA * |v_rel|^2, acting along -roadNormal [0, -1, 0]
+ *   at the body-frame Centre of Pressure (xCoP, yCoP, 0) transformed to road frame.
+ * - Drag Fd = -0.5 * rho * CdA * |v_rel| * v_rel, acting at the CG (zero pitch lever).
+ * - Never adds equivalent front/rear downforce directly to wheel loads; forces
+ *   always enter the body through simApplyForceAt(..., 'aero').
+ */
+function aeroEvaluate(aeroCfg, bodyPos, q, cg, velocity, out) {
+  const res = out || aeroCreateResult();
+  const cfg = aeroCfg || null;
+  if (!cfg || cfg.enabled === false) {
+    res.enabled = false;
+    res.speed = 0;
+    res.qBar = 0;
+    res.clA = 0;
+    res.cdA = 0;
+    res.aeroLevel = 0;
+    res.aeroBalancePct = 44;
+    res.xCoP = 0;
+    res.downforceN = 0;
+    res.downforceFrontEqN = 0;
+    res.downforceRearEqN = 0;
+    res.dragN = 0;
+    res.downforceRoad[0] = 0; res.downforceRoad[1] = 0; res.downforceRoad[2] = 0;
+    res.dragRoad[0] = 0; res.dragRoad[1] = 0; res.dragRoad[2] = 0;
+    res.copRoad[0] = cg ? cg[0] : 0;
+    res.copRoad[1] = cg ? cg[1] : 0;
+    res.copRoad[2] = cg ? cg[2] : 0;
+    return res;
+  }
+
+  // Transform body-frame CoP (xCoP, yCoP, zCoP) into road frame without allocating.
+  const qw = q[0], qx = q[1], qy = q[2], qz = q[3];
+  const lx = cfg.xCoP;
+  const ly = cfg.yCoP;
+  const lz = cfg.zCoP;
+  const tx = 2 * (qy * lz - qz * ly);
+  const ty = 2 * (qz * lx - qx * lz);
+  const tz = 2 * (qx * ly - qy * lx);
+  const rx = lx + qw * tx + (qy * tz - qz * ty);
+  const ry = ly + qw * ty + (qz * tx - qx * tz);
+  const rz = lz + qw * tz + (qx * ty - qy * tx);
+
+  const bx = bodyPos ? (Array.isArray(bodyPos) ? bodyPos[0] : bodyPos.x) : 0;
+  const by = bodyPos ? (Array.isArray(bodyPos) ? bodyPos[1] : bodyPos.y) : 0;
+  const bz = bodyPos ? (Array.isArray(bodyPos) ? bodyPos[2] : bodyPos.z) : 0;
+  res.copRoad[0] = bx + rx;
+  res.copRoad[1] = by + ry;
+  res.copRoad[2] = bz + rz;
+
+  const vx = velocity ? velocity[0] : 0;
+  const vy = velocity ? velocity[1] : 0;
+  const vz = velocity ? velocity[2] : 0;
+  const vSq = vx * vx + vy * vy + vz * vz;
+  const speed = Math.sqrt(vSq);
+  const rho = Number.isFinite(cfg.rho) ? cfg.rho : AERO_RHO;
+  const qBar = 0.5 * rho * vSq;
+
+  const downforceN = qBar * cfg.clA;
+  const dragN = qBar * cfg.cdA;
+  const dragCoeff = -0.5 * rho * cfg.cdA * speed;
+
+  res.enabled = true;
+  res.speed = speed;
+  res.qBar = qBar;
+  res.clA = cfg.clA;
+  res.cdA = cfg.cdA;
+  res.aeroLevel = cfg.aeroLevel;
+  res.aeroBalancePct = cfg.aeroBalancePct;
+  res.xCoP = cfg.xCoP;
+  res.downforceN = downforceN;
+  res.downforceFrontEqN = cfg.frontShare * downforceN;
+  res.downforceRearEqN = (1 - cfg.frontShare) * downforceN;
+  res.dragN = dragN;
+  res.downforceRoad[0] = 0;
+  res.downforceRoad[1] = -downforceN;
+  res.downforceRoad[2] = 0;
+  res.dragRoad[0] = speed > 1e-12 ? dragCoeff * vx : 0;
+  res.dragRoad[1] = speed > 1e-12 ? dragCoeff * vy : 0;
+  res.dragRoad[2] = speed > 1e-12 ? dragCoeff * vz : 0;
+  return res;
+}
+
+if (typeof FS !== 'undefined' && FS && FS.aero) {
+  Object.assign(FS.aero, {
+    AERO_RHO,
+    AERO_BASE_DRAG_SHARE,
+    AERO_WING_DRAG_SHARE,
+    aeroConfigFromSource,
+    aeroCreateResult,
+    aeroEvaluate
+  });
+}
+
+
+/* =========================================================================
+   08-trim.js — steady-state operating point trim solver (cruise & corner)
+   ========================================================================= */
+
+const TRIM_MAX_RACK_M = 0.0325; // slightly beyond ±18° rack (~32.15 mm)
+const TRIM_MAX_KAPPA = 0.32;
+const TRIM_MAX_USAGE = 0.992;
+
+/** Gaussian elimination with partial pivoting for an n x n linear system. */
+function trimSolveLinear(A, b) {
+  const n = b.length;
+  const M = new Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const row = new Array(n + 1);
+    for (let j = 0; j < n; j += 1) row[j] = A[i][j];
+    row[n] = b[i];
+    M[i] = row;
+  }
+  for (let col = 0; col < n; col += 1) {
+    let pivot = col;
+    let best = Math.abs(M[col][col]);
+    for (let row = col + 1; row < n; row += 1) {
+      const mag = Math.abs(M[row][col]);
+      if (mag > best) {
+        best = mag;
+        pivot = row;
+      }
+    }
+    if (!(best > 1e-12) || !Number.isFinite(best)) return null;
+    if (pivot !== col) {
+      const tmp = M[pivot];
+      M[pivot] = M[col];
+      M[col] = tmp;
+    }
+    const diag = M[col][col];
+    for (let row = col + 1; row < n; row += 1) {
+      const factor = M[row][col] / diag;
+      if (factor === 0) continue;
+      for (let c = col; c <= n; c += 1) M[row][c] -= factor * M[col][c];
+    }
+  }
+  const x = new Array(n).fill(0);
+  for (let row = n - 1; row >= 0; row -= 1) {
+    let sum = M[row][n];
+    for (let c = row + 1; c < n; c += 1) sum -= M[row][c] * x[c];
+    x[row] = sum / M[row][row];
+    if (!Number.isFinite(x[row])) return null;
+  }
+  return x;
+}
+
+/**
+ * Invert combined-slip longitudinal force:
+ *   fx(kappa) = fMax * tanh(s) * (cx * kappa / s),  s = sqrt((cx*kappa)^2 + (cy*sigmaY)^2)
+ * for kappa given target fxTarget at fixed sigmaY.
+ */
+function trimInvertTireKappa(fxTarget, fMax, cx, cy, sigmaY) {
+  if (!(fMax > 1e-6) || !(cx > 1e-6)) {
+    return { kappa: 0, saturated: Math.abs(fxTarget) > 1e-3 };
+  }
+  const y = fxTarget / fMax;
+  if (Math.abs(y) < 1e-12) return { kappa: 0, saturated: false };
+  if (Math.abs(y) >= 0.995) {
+    return { kappa: Math.sign(y) * TRIM_MAX_KAPPA, saturated: true };
+  }
+  const b = Math.abs(cy * sigmaY);
+  if (b < 1e-12) {
+    const u = Math.atanh(clamp(y, -0.999999, 0.999999));
+    const kappa = u / cx;
+    return { kappa: clamp(kappa, -1.5, 1.5), saturated: Math.abs(kappa) > TRIM_MAX_KAPPA };
+  }
+  const tanhB = Math.tanh(b);
+  let u = y * (b / Math.max(tanhB, 1e-9));
+  u = clamp(u, -cx * 1.5, cx * 1.5);
+  for (let iter = 0; iter < 12; iter += 1) {
+    const s = Math.hypot(u, b);
+    const th = Math.tanh(s);
+    const g = (u / s) * th;
+    const err = g - y;
+    if (Math.abs(err) < 1e-13) break;
+    const sech2 = 1 - th * th;
+    const dg = (b * b * th) / (s * s * s) + (u * u * sech2) / (s * s);
+    if (!(dg > 1e-12)) break;
+    const step = clamp(err / dg, -3.0, 3.0);
+    u -= step;
+    if (Math.abs(u) > cx * 1.8) {
+      u = Math.sign(u) * cx * 1.8;
+      break;
+    }
+  }
+  const kappa = u / cx;
+  const sFinal = Math.hypot(u, b);
+  const gFinal = (u / Math.max(sFinal, 1e-12)) * Math.tanh(sFinal);
+  const saturated = Math.abs(kappa) > TRIM_MAX_KAPPA || Math.abs(gFinal - y) > 1e-3;
+  return { kappa: clamp(kappa, -1.5, 1.5), saturated };
+}
+
+/** Exact inverse of tireEvaluateCorner's kappaSS formula for wheel spin omega. */
+function trimOmegaFromKappa(vLong, kappa, wheelRadius) {
+  const R = wheelRadius > 0.05 ? wheelRadius : 0.36;
+  const vEps = typeof TIRE_V_EPS === 'number' ? TIRE_V_EPS : 0.8;
+  const k = clamp(kappa, -0.95, 0.92);
+  let vWheel;
+  if (vLong >= vEps) {
+    vWheel = k >= 0 ? (vLong / Math.max(1 - k, 0.08)) : (vLong * (1 + k));
+  } else if (vLong <= -vEps) {
+    vWheel = k <= 0 ? (vLong / Math.max(1 + k, 0.08)) : (vLong * (1 - k));
+  } else {
+    vWheel = vLong + k * vEps;
+  }
+  return vWheel / R;
+}
+
+function trimCreateScratchSim(reference, source) {
+  const q = simQuatFromEuler(0, reference.pitch, reference.roll);
+  const c = reference.cgBody;
+  const cg = simCgFromBodyPoint([0, reference.heave, 0], q, [c.x, c.y, c.z]);
+  return {
+    reference,
+    state: {
+      x: cg[0], y: cg[1], z: cg[2],
+      vx: 0, vy: 0, vz: 0,
+      qw: q[0], qx: q[1], qy: q[2], qz: q[3],
+      wx: 0, wy: 0, wz: 0,
+      wheelOmega: [0, 0, 0, 0],
+      wheelAngle: [0, 0, 0, 0]
+    },
+    tireState: { kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0] },
+    driverInput: { throttle: 0, brake: 0 },
+    trim: null,
+    time: 0,
+    stepCount: 0,
+    impulse: null,
+    excitation: null,
+    onSample: null,
+    contact: {
+      mode: 'SLIP',
+      branch: 'tire',
+      dwell: 0,
+      since: 0,
+      changes: 0,
+      lastChangeStep: 0,
+      reason: 'trim',
+      slipSpeed: 0,
+      usage: 0
+    },
+    running: false,
+    accumulator: 0,
+    lastSubsteps: 0,
+    cornerSeed: [null, null, null, null],
+    cornerRatio: [null, null, null, null],
+    solverDegraded: false,
+    solverFailed: false,
+    solverFailureSteps: 0,
+    rackShift: 0,
+    steerApplied: 0,
+    flags: { holding: false, sliding: true, finite: true, boundary: false, recovered: false },
+    resetCount: 0
+  };
+}
+
+/**
+ * Evaluate exact 6-DOF + 4-wheel spin steady-state residual for candidate vector:
+ *   z = [heave, pitch, roll, betaRad, rackShift, throttle]
+ * at target road-plane speed v0 and road-frame yaw rate r0.
+ */
+function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
+  const reference = scratch.reference;
+  const source = reference.source;
+  const mass = reference.mass;
+  const inertia = reference.inertia;
+  const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+  const muSurface = Number.isFinite(source.friction) ? source.friction : DEFAULTS.friction;
+  const comp = typeof tireGetCompound === 'function' ? tireGetCompound(source.tireCompound || 'C3') : { cx: 20.5, cy: 19.5 };
+  const maxDriveTorque = Number.isFinite(source.maxDriveTorque) ? source.maxDriveTorque : DEFAULTS.maxDriveTorque;
+  const rollResist = typeof DRIVELINE_ROLL_RESIST === 'number' ? DRIVELINE_ROLL_RESIST : 0.012;
+  const powerKnee = typeof DRIVELINE_POWER_KNEE_RAD === 'number' ? DRIVELINE_POWER_KNEE_RAD : 150;
+  const vEps = typeof TIRE_V_EPS === 'number' ? TIRE_V_EPS : 0.8;
+
+  const h = z[0];
+  const pitch = z[1];
+  const roll = z[2];
+  const beta = isCorner ? z[3] : 0;
+  const rackShift = isCorner ? z[4] : 0;
+  const throttle = z[5];
+
+  const q = simQuatFromEuler(0, pitch, roll);
+  const c = reference.cgBody;
+  const cg = simCgFromBodyPoint([0, h, 0], q, [c.x, c.y, c.z]);
+  const vx = v0 * Math.cos(beta);
+  const vz = v0 * Math.sin(beta);
+  const omegaBody = simQuatRotateInverse(q, [0, r0, 0]);
+
+  scratch.state.x = cg[0];
+  scratch.state.y = cg[1];
+  scratch.state.z = cg[2];
+  scratch.state.vx = vx;
+  scratch.state.vy = 0;
+  scratch.state.vz = vz;
+  scratch.state.qw = q[0];
+  scratch.state.qx = q[1];
+  scratch.state.qy = q[2];
+  scratch.state.qz = q[3];
+  scratch.state.wx = omegaBody[0];
+  scratch.state.wy = omegaBody[1];
+  scratch.state.wz = omegaBody[2];
+  scratch.rackShift = rackShift;
+  scratch.driverInput.throttle = clamp(throttle, 0, 1.5);
+  scratch.driverInput.brake = 0;
+
+  // Nominal wheel spin pass to obtain exact corner normal loads & contact geometry.
+  const wNom = v0 / wheelR;
+  for (let i = 0; i < 4; i += 1) {
+    if (!Number.isFinite(scratch.state.wheelOmega[i]) || Math.abs(scratch.state.wheelOmega[i]) < 0.1) {
+      scratch.state.wheelOmega[i] = wNom;
+    }
+  }
+  const evGeom = simEvaluate(scratch, SIM_DT);
+
+  // Solve exact wheel spin omega_i and steady-state slip (kappa_i, sigmaY_i).
+  const head = { fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1 };
+  const vLongs = [0, 0, 0, 0];
+  const sigmaYs = [0, 0, 0, 0];
+  const fMaxs = [0, 0, 0, 0];
+  const normals = [0, 0, 0, 0];
+  const kappas = [0, 0, 0, 0];
+  const omegas = [wNom, wNom, wNom, wNom];
+  let rearTractionSaturated = false;
+
+  for (let i = 0; i < 4; i += 1) {
+    const corner = evGeom.corners[i];
+    normals[i] = corner.force;
+    fMaxs[i] = typeof tirePeakForce === 'function'
+      ? tirePeakForce(corner.force, muSurface, comp)
+      : (muSurface * corner.force);
+    tireWheelHeading(q, corner.solved ? corner.solved.wheelQuat : null, head);
+    const vLong = corner.slipVelocity[0] * head.fwdX + corner.slipVelocity[1] * head.fwdZ;
+    const vLat = corner.slipVelocity[0] * head.rightX + corner.slipVelocity[1] * head.rightZ;
+    vLongs[i] = vLong;
+    sigmaYs[i] = clamp(-vLat / Math.max(Math.abs(vLong), vEps), -2.5, 2.5);
+    omegas[i] = vLong / wheelR;
+  }
+
+  // Front wheels: zero drive torque, exact balance with rolling resistance.
+  for (let i = 0; i < 2; i += 1) {
+    const rrFx = -rollResist * normals[i] * Math.tanh(omegas[i] / 0.5);
+    const inv = trimInvertTireKappa(rrFx, fMaxs[i], comp.cx, comp.cy, sigmaYs[i]);
+    kappas[i] = inv.kappa;
+    omegas[i] = trimOmegaFromKappa(vLongs[i], kappas[i], wheelR);
+  }
+
+  // Rear wheels: iterate 4 times so constant-power taper powerFactor(omegaRearAvg)
+  // matches drivelineComputeTorques to machine precision.
+  const throttleEff = clamp(throttle, 0, 1);
+  for (let pass = 0; pass < 4; pass += 1) {
+    const omegaRearAvg = Math.max(0, 0.5 * (omegas[2] + omegas[3]));
+    const powerFactor = omegaRearAvg > powerKnee ? powerKnee / omegaRearAvg : 1;
+    const rearDriveTorque = 0.5 * throttleEff * maxDriveTorque * powerFactor;
+    rearTractionSaturated = false;
+    for (let i = 2; i < 4; i += 1) {
+      const tRR = rollResist * normals[i] * wheelR * Math.tanh(omegas[i] / 0.5);
+      const fxTarget = (rearDriveTorque - tRR) / wheelR;
+      const inv = trimInvertTireKappa(fxTarget, fMaxs[i], comp.cx, comp.cy, sigmaYs[i]);
+      if (inv.saturated) rearTractionSaturated = true;
+      kappas[i] = inv.kappa;
+      omegas[i] = trimOmegaFromKappa(vLongs[i], kappas[i], wheelR);
+    }
+  }
+
+  for (let i = 0; i < 4; i += 1) {
+    scratch.state.wheelOmega[i] = omegas[i];
+    scratch.tireState.kappa[i] = kappas[i];
+    scratch.tireState.sigmaY[i] = sigmaYs[i];
+  }
+  scratch.driverInput.throttle = throttleEff;
+
+  const ev = simEvaluate(scratch, SIM_DT);
+
+  // Centripetal acceleration in road frame: a_req = omega_road x v_road = [r0*vz, 0, -r0*vx].
+  const aReqX = r0 * vz;
+  const aReqZ = -r0 * vx;
+  const inertiaMoment = [
+    inertia.Ixx * omegaBody[0],
+    inertia.Iyy * omegaBody[1],
+    inertia.Izz * omegaBody[2]
+  ];
+  const gyroRoad = simQuatRotate(q, simCross(omegaBody, inertiaMoment));
+
+  const res6 = [
+    ev.force[0] - mass * aReqX,
+    ev.force[1],
+    ev.force[2] - mass * aReqZ,
+    ev.moment[0] - gyroRoad[0],
+    ev.moment[1] - gyroRoad[1],
+    ev.moment[2] - gyroRoad[2]
+  ];
+
+  // If candidate throttle exceeded 1.0 (unclamped search), add smooth penalty to Fx residual
+  // so Newton can report whether required throttle > 1.0 (power-limited).
+  if (throttle > 1) {
+    const omegaRearAvg = Math.max(1, 0.5 * (omegas[2] + omegas[3]));
+    const powerFactor = omegaRearAvg > powerKnee ? powerKnee / omegaRearAvg : 1;
+    const extraFx = ((throttle - 1) * maxDriveTorque * powerFactor) / wheelR;
+    res6[0] += extraFx;
+  } else if (throttle < 0) {
+    const extraFx = (throttle * maxDriveTorque) / wheelR;
+    res6[0] += extraFx;
+  }
+
+  return { ev, res6, omegas, kappas, sigmaYs, rearTractionSaturated };
+}
+
+function trimResidualNorm(vec) {
+  let m = 0;
+  for (let i = 0; i < vec.length; i += 1) {
+    const v = Math.abs(vec[i]);
+    if (v > m) m = v;
+  }
+  return m;
+}
+
+/**
+ * Solve 4-variable straight-line cruise trim [heave, pitch, roll, throttle]
+ * at speed v0 (m/s).
+ */
+function trimSolveCruise(scratch, v0, zInit, maxIter = 16) {
+  const z = zInit ? zInit.slice() : [scratch.reference.heave, scratch.reference.pitch, scratch.reference.roll, 0, 0, 0.2];
+  z[3] = 0;
+  z[4] = 0;
+  // Estimate initial throttle from aero drag + rolling resistance.
+  const aeroCfg = scratch.reference.aero;
+  const estDrag = aeroCfg && aeroCfg.enabled !== false ? 0.5 * (aeroCfg.rho || 1.225) * aeroCfg.cdA * v0 * v0 : 0;
+  const estDown = aeroCfg && aeroCfg.enabled !== false ? 0.5 * (aeroCfg.rho || 1.225) * aeroCfg.clA * v0 * v0 : 0;
+  const estRR = 0.012 * (scratch.reference.totalWeight + estDown);
+  const wheelR = scratch.reference.dims && scratch.reference.dims.R > 0.05 ? scratch.reference.dims.R : 0.36;
+  const wNom = v0 / wheelR;
+  const powerKnee = typeof DRIVELINE_POWER_KNEE_RAD === 'number' ? DRIVELINE_POWER_KNEE_RAD : 150;
+  const powerFactor = wNom > powerKnee ? powerKnee / wNom : 1;
+  const maxDrive = Number.isFinite(scratch.reference.source.maxDriveTorque) ? scratch.reference.source.maxDriveTorque : DEFAULTS.maxDriveTorque;
+  if (!zInit) {
+    z[5] = clamp(((estDrag + estRR) * wheelR) / Math.max(maxDrive * powerFactor, 1), 0.01, 0.99);
+    const kHeave = scratch.reference.stiffness && scratch.reference.stiffness.heave > 1000 ? scratch.reference.stiffness.heave : 600000;
+    z[0] = scratch.reference.heave - estDown / kHeave;
+  }
+
+  const activeIdx = [0, 1, 2, 5];
+  const resIdx = [0, 1, 3, 5]; // Fx, Fy, Mx, Mz
+  const eps = [1e-5, 1e-5, 1e-5, 1e-4];
+  const maxStep = [0.018, 0.02, 0.02, 0.30];
+
+  let cur = trimEvaluateCandidate(scratch, v0, 0, z, false);
+  let rCur = resIdx.map((idx) => cur.res6[idx]);
+  let norm = trimResidualNorm(rCur);
+  let iterations = 0;
+
+  for (let iter = 0; iter < maxIter; iter += 1) {
+    if (norm < 1e-5) break;
+    iterations = iter + 1;
+    const J = [
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0]
+    ];
+    for (let col = 0; col < 4; col += 1) {
+      const zPert = z.slice();
+      zPert[activeIdx[col]] += eps[col];
+      const pert = trimEvaluateCandidate(scratch, v0, 0, zPert, false);
+      for (let row = 0; row < 4; row += 1) {
+        J[row][col] = (pert.res6[resIdx[row]] - rCur[row]) / eps[col];
+      }
+    }
+    const delta = trimSolveLinear(J, rCur.map((v) => -v));
+    if (!delta) break;
+
+    let stepScale = 1;
+    for (let col = 0; col < 4; col += 1) {
+      if (Math.abs(delta[col]) > maxStep[col]) {
+        stepScale = Math.min(stepScale, maxStep[col] / Math.abs(delta[col]));
+      }
+    }
+
+    let accepted = false;
+    for (let ls = 0; ls < 6; ls += 1) {
+      const alpha = stepScale * Math.pow(0.5, ls);
+      const zTry = z.slice();
+      for (let col = 0; col < 4; col += 1) {
+        zTry[activeIdx[col]] += alpha * delta[col];
+      }
+      zTry[0] = clamp(zTry[0], -0.12, 0.12);
+      zTry[1] = clamp(zTry[1], -0.18, 0.18);
+      zTry[2] = clamp(zTry[2], -0.18, 0.18);
+      zTry[5] = clamp(zTry[5], -0.2, 1.8);
+      const cand = trimEvaluateCandidate(scratch, v0, 0, zTry, false);
+      const rTry = resIdx.map((idx) => cand.res6[idx]);
+      const nTry = trimResidualNorm(rTry);
+      if (nTry < norm || ls === 5) {
+        for (let k = 0; k < 6; k += 1) z[k] = zTry[k];
+        cur = cand;
+        rCur = rTry;
+        norm = nTry;
+        accepted = true;
+        break;
+      }
+    }
+    if (!accepted) break;
+  }
+
+  const powerLimited = z[5] > 1.0005;
+  const converged = norm < 0.5 && !powerLimited && !cur.rearTractionSaturated && cur.ev.solverOk;
+  return {
+    z,
+    evalPack: cur,
+    residual: norm,
+    iterations,
+    converged,
+    powerLimited,
+    rearTractionSaturated: cur.rearTractionSaturated
+  };
+}
+
+/**
+ * Solve 6-variable steady-state cornering trim [heave, pitch, roll, beta, rackShift, throttle]
+ * at speed v0 (m/s) and lateral acceleration latG * g (positive = right turn, +Z).
+ */
+function trimSolveCornerPoint(scratch, v0, latG, zWarm, maxIter = 18) {
+  const r0 = -(latG * GRAVITY) / v0;
+  const z = zWarm.slice();
+  const eps = [1e-5, 1e-5, 1e-5, 1e-5, 1e-5, 1e-4];
+  const maxStep = [0.015, 0.02, 0.03, 0.04, 0.006, 0.25];
+
+  let cur = trimEvaluateCandidate(scratch, v0, r0, z, true);
+  let rCur = cur.res6;
+  let norm = trimResidualNorm(rCur);
+  let iterations = 0;
+
+  for (let iter = 0; iter < maxIter; iter += 1) {
+    if (norm < 1e-4) break;
+    iterations = iter + 1;
+    const J = [
+      [0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0],
+      [0, 0, 0, 0, 0, 0]
+    ];
+    for (let col = 0; col < 6; col += 1) {
+      const zPert = z.slice();
+      zPert[col] += eps[col];
+      const pert = trimEvaluateCandidate(scratch, v0, r0, zPert, true);
+      for (let row = 0; row < 6; row += 1) {
+        J[row][col] = (pert.res6[row] - rCur[row]) / eps[col];
+      }
+    }
+    const delta = trimSolveLinear(J, rCur.map((v) => -v));
+    if (!delta) break;
+
+    let stepScale = 1;
+    for (let col = 0; col < 6; col += 1) {
+      if (Math.abs(delta[col]) > maxStep[col]) {
+        stepScale = Math.min(stepScale, maxStep[col] / Math.abs(delta[col]));
+      }
+    }
+
+    let accepted = false;
+    for (let ls = 0; ls < 6; ls += 1) {
+      const alpha = stepScale * Math.pow(0.5, ls);
+      const zTry = z.slice();
+      for (let col = 0; col < 6; col += 1) zTry[col] += alpha * delta[col];
+      zTry[0] = clamp(zTry[0], -0.12, 0.12);
+      zTry[1] = clamp(zTry[1], -0.18, 0.18);
+      zTry[2] = clamp(zTry[2], -0.22, 0.22);
+      zTry[3] = clamp(zTry[3], -0.35, 0.35);
+      zTry[4] = clamp(zTry[4], -TRIM_MAX_RACK_M, TRIM_MAX_RACK_M);
+      zTry[5] = clamp(zTry[5], -0.1, 1.6);
+      const cand = trimEvaluateCandidate(scratch, v0, r0, zTry, true);
+      const nTry = trimResidualNorm(cand.res6);
+      if (nTry < norm) {
+        for (let k = 0; k < 6; k += 1) z[k] = zTry[k];
+        cur = cand;
+        rCur = cand.res6;
+        norm = nTry;
+        accepted = true;
+        break;
+      }
+    }
+    if (!accepted) break;
+  }
+
+  const ev = cur.ev;
+  const frontSteerRad = (ev.corners[0].solved && ev.corners[1].solved && typeof suspWheelSteer === 'function')
+    ? 0.5 * (suspWheelSteer(ev.corners[0].solved.wheelQuat) + suspWheelSteer(ev.corners[1].solved.wheelQuat))
+    : 0;
+  const steerDeg = frontSteerRad * RAD;
+  let maxUsage = 0;
+  let minLoad = Infinity;
+  for (let i = 0; i < 4; i += 1) {
+    const c = ev.corners[i];
+    if (c.force < minLoad) minLoad = c.force;
+    if (c.tire && c.tire.usage > maxUsage) maxUsage = c.tire.usage;
+  }
+  const powerLimited = z[5] > 1.0005;
+  const steerLimited = Math.abs(steerDeg) > 17.95 || Math.abs(z[4]) >= TRIM_MAX_RACK_M - 1e-4;
+  const gripLimited = maxUsage >= TRIM_MAX_USAGE || cur.rearTractionSaturated;
+  const feasible = norm < 2.0 && !powerLimited && !steerLimited && !gripLimited && ev.solverOk && minLoad > 1;
+  return {
+    z,
+    evalPack: cur,
+    residual: norm,
+    iterations,
+    steerDeg,
+    maxUsage,
+    minLoad,
+    powerLimited,
+    steerLimited,
+    gripLimited,
+    feasible
+  };
+}
+
+function trimClassifyLimitAxle(sol) {
+  if (!sol || !sol.evalPack || !sol.evalPack.ev) return { axle: 'front', reason: 'grip', label: '推头饱和（前轴极限）' };
+  if (sol.powerLimited) return { axle: 'rear', reason: 'power', label: '动力上限（后轴推力不足）' };
+  if (sol.steerLimited) return { axle: 'front', reason: 'steer', label: '转向满舵（前轴极限）' };
+  const corners = sol.evalPack.ev.corners;
+  const uFront = 0.5 * ((corners[0].tire ? corners[0].tire.usage : 0) + (corners[1].tire ? corners[1].tire.usage : 0));
+  const uRear = 0.5 * ((corners[2].tire ? corners[2].tire.usage : 0) + (corners[3].tire ? corners[3].tire.usage : 0));
+  const aFront = 0.5 * (Math.abs(corners[0].tire ? corners[0].tire.alphaDeg : 0) + Math.abs(corners[1].tire ? corners[1].tire.alphaDeg : 0));
+  const aRear = 0.5 * (Math.abs(corners[2].tire ? corners[2].tire.alphaDeg : 0) + Math.abs(corners[3].tire ? corners[3].tire.alphaDeg : 0));
+  if (sol.evalPack.rearTractionSaturated || uRear > uFront + 0.015 || (uRear >= uFront - 0.01 && aRear > aFront + 0.35)) {
+    return { axle: 'rear', reason: 'grip', label: '甩尾饱和（后轴先达抓地极限）' };
+  }
+  return { axle: 'front', reason: 'grip', label: '推头饱和（前轴先达抓地极限）' };
+}
+
+function trimPackResult(regime, reference, speedKph, targetLatG, achievedLatG, maxLatG, feasible, reason, limitAxle, limitLabel, sol) {
+  const z = sol.z;
+  const ev = sol.evalPack.ev;
+  const corners = ev.corners;
+  const rhFBase = typeof DESIGN_RIDE_HEIGHT_F === 'number' ? DESIGN_RIDE_HEIGHT_F : 30;
+  const rhRBase = typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45;
+  const rhF = rhFBase + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000;
+  const rhR = rhRBase + 0.5 * (corners[2].cornerRelY + corners[3].cornerRelY) * 1000;
+  const bottomed = corners.some((c) => c.remainingGapMm <= 0) || rhF <= 0 || rhR <= 0;
+  const v0 = speedKph / 3.6;
+  const r0 = Math.abs(achievedLatG) > 1e-6 && v0 > 0.1 ? -(achievedLatG * GRAVITY) / v0 : 0;
+  const turnRadiusM = Math.abs(achievedLatG) > 1e-4 && v0 > 0.1 ? (v0 * v0) / Math.abs(achievedLatG * GRAVITY) : 0;
+  const steerDeg = Number.isFinite(sol.steerDeg) ? sol.steerDeg : 0;
+
+  return {
+    regime,
+    feasible: Boolean(feasible),
+    reason: feasible ? null : (reason || 'grip'),
+    limitAxle: feasible ? null : (limitAxle || null),
+    limitLabel: feasible ? '稳态配平正常' : (limitLabel || '超出稳态包线'),
+    speedKph,
+    targetLatG,
+    achievedLatG,
+    maxLatG,
+    turnRadiusM,
+    u0: {
+      steerDeg,
+      throttle: clamp(z[5], 0, 1),
+      brake: 0,
+      rackShift: z[4]
+    },
+    x0: {
+      heave: z[0],
+      pitch: z[1],
+      roll: z[2],
+      betaRad: z[3],
+      betaDeg: z[3] * RAD,
+      yawRate: r0,
+      wheelOmega: sol.evalPack.omegas.slice(),
+      kappa: sol.evalPack.kappas.slice(),
+      sigmaY: sol.evalPack.sigmaYs.slice()
+    },
+    aero: ev.aero ? {
+      downforceN: ev.aero.downforceN,
+      dragN: ev.aero.dragN,
+      downforceFrontEqN: ev.aero.downforceFrontEqN,
+      downforceRearEqN: ev.aero.downforceRearEqN,
+      xCoP: ev.aero.xCoP
+    } : { downforceN: 0, dragN: 0, downforceFrontEqN: 0, downforceRearEqN: 0, xCoP: 0 },
+    rideHeightMm: { front: rhF, rear: rhR },
+    bottomed,
+    residual: sol.residual,
+    iterations: sol.iterations
+  };
+}
+
+/**
+ * Pure steady-state trim solver for static / cruise / corner regimes.
+ * Never mutates reference.suspension.design[*].refLength or global state.
+ */
+function computeTrim(source = state, reference = null, options = {}) {
+  const snap = simSetupSnapshot(source);
+  const ref = reference || computeStatic(snap);
+  const regime = snap.regime || 'static';
+  const speedKph = Number.isFinite(snap.speedKph) ? clamp(snap.speedKph, 0, 330) : 0;
+  const v0 = speedKph / 3.6;
+
+  if (regime === 'static' || speedKph <= 0.1) {
+    const rhF = ref.rideHeightStaticMm ? ref.rideHeightStaticMm.front : 30;
+    const rhR = ref.rideHeightStaticMm ? ref.rideHeightStaticMm.rear : 45;
+    return {
+      regime: 'static',
+      feasible: true,
+      reason: null,
+      limitAxle: null,
+      limitLabel: '静止平衡',
+      speedKph: 0,
+      targetLatG: 0,
+      achievedLatG: 0,
+      maxLatG: 0,
+      turnRadiusM: 0,
+      u0: { steerDeg: 0, throttle: 0, brake: 0, rackShift: 0 },
+      x0: {
+        heave: ref.heave,
+        pitch: ref.pitch,
+        roll: ref.roll,
+        betaRad: 0,
+        betaDeg: 0,
+        yawRate: 0,
+        wheelOmega: [0, 0, 0, 0],
+        kappa: [0, 0, 0, 0],
+        sigmaY: [0, 0, 0, 0]
+      },
+      aero: { downforceN: 0, dragN: 0, downforceFrontEqN: 0, downforceRearEqN: 0, xCoP: ref.aero ? ref.aero.xCoP : 0 },
+      rideHeightMm: { front: rhF, rear: rhR },
+      bottomed: false,
+      residual: Math.max(ref.forceError || 0, ref.momentXError || 0, ref.momentZError || 0),
+      iterations: 0
+    };
+  }
+
+  const scratch = trimCreateScratchSim(ref, snap);
+  const cruiseSol = trimSolveCruise(scratch, v0, null, options.maxIter || 16);
+
+  // Determine target lateral G for corner regime.
+  let targetLatG = 0;
+  if (regime === 'corner') {
+    if (Number.isFinite(snap.targetLatG) && Math.abs(snap.targetLatG) > 1e-4) {
+      targetLatG = clamp(snap.targetLatG, -4.5, 4.5);
+    } else if (Number.isFinite(snap.turnRadiusM) && snap.turnRadiusM > 1) {
+      targetLatG = clamp((v0 * v0) / (snap.turnRadiusM * GRAVITY), -4.5, 4.5);
+    }
+  }
+
+  if (regime === 'cruise' || Math.abs(targetLatG) <= 1e-4) {
+    if (!cruiseSol.converged) {
+      const reason = cruiseSol.powerLimited ? 'power' : 'traction';
+      const label = cruiseSol.powerLimited ? '超出后轴动力极速上限' : '超出后轮驱动附着上限';
+      // Clamp throttle to 1.0 and evaluate the physical attitude at max throttle.
+      const zClamped = cruiseSol.z.slice();
+      zClamped[5] = clamp(zClamped[5], 0, 1);
+      const evPack = trimEvaluateCandidate(scratch, v0, 0, zClamped, false);
+      return trimPackResult('cruise', ref, speedKph, 0, 0, 0, false, reason, 'rear', label, {
+        z: zClamped,
+        evalPack: evPack,
+        residual: trimResidualNorm([evPack.res6[0], evPack.res6[1], evPack.res6[3], evPack.res6[5]]),
+        iterations: cruiseSol.iterations,
+        steerDeg: 0
+      });
+    }
+    return trimPackResult('cruise', ref, speedKph, 0, 0, 0, true, null, null, '直道巡航配平正常', {
+      z: cruiseSol.z,
+      evalPack: cruiseSol.evalPack,
+      residual: cruiseSol.residual,
+      iterations: cruiseSol.iterations,
+      steerDeg: 0
+    });
+  }
+
+  // Steady-state cornering via continuation from 0 G -> targetLatG.
+  if (!cruiseSol.converged) {
+    return trimPackResult('corner', ref, speedKph, targetLatG, 0, 0, false, 'power', 'rear', '直道巡航已达动力上限', {
+      z: cruiseSol.z,
+      evalPack: cruiseSol.evalPack,
+      residual: cruiseSol.residual,
+      iterations: cruiseSol.iterations,
+      steerDeg: 0
+    });
+  }
+
+  const sign = Math.sign(targetLatG);
+  const targetAbs = Math.abs(targetLatG);
+  const stepG = 0.45;
+  let lastOkG = 0;
+  let lastOkSol = {
+    z: cruiseSol.z.slice(),
+    evalPack: cruiseSol.evalPack,
+    residual: cruiseSol.residual,
+    iterations: cruiseSol.iterations,
+    steerDeg: 0,
+    powerLimited: false,
+    steerLimited: false,
+    gripLimited: false,
+    feasible: true
+  };
+  let failG = null;
+  let failSol = null;
+  let totalIters = cruiseSol.iterations;
+
+  const nSteps = Math.max(1, Math.ceil(targetAbs / stepG));
+  for (let s = 1; s <= nSteps; s += 1) {
+    const gAbs = s === nSteps ? targetAbs : Math.min(targetAbs, s * stepG);
+    const gSigned = sign * gAbs;
+    const warm = lastOkSol.z.slice();
+    // Linear Ackermann initial steer/rack seed on the first step from 0 G.
+    if (s === 1) {
+      const ackSteerRad = -(gSigned * GRAVITY * ref.dims.L) / Math.max(v0 * v0, 1);
+      warm[4] = clamp(ackSteerRad * 0.10, -TRIM_MAX_RACK_M * 0.8, TRIM_MAX_RACK_M * 0.8);
+    }
+    const sol = trimSolveCornerPoint(scratch, v0, gSigned, warm, options.maxIter || 16);
+    totalIters += sol.iterations;
+    if (sol.feasible) {
+      lastOkG = gAbs;
+      lastOkSol = sol;
+    } else {
+      failG = gAbs;
+      failSol = sol;
+      break;
+    }
+  }
+
+  if (failG === null) {
+    lastOkSol.iterations = totalIters;
+    return trimPackResult('corner', ref, speedKph, targetLatG, targetLatG, targetAbs, true, null, null, '定弯稳态配平正常', lastOkSol);
+  }
+
+  // Bisect [lastOkG, failG] to pinpoint maxLatG within ~0.01 G.
+  let lo = lastOkG;
+  let hi = failG;
+  let bestSol = lastOkSol;
+  let limitSol = failSol;
+  for (let b = 0; b < 6; b += 1) {
+    const mid = 0.5 * (lo + hi);
+    const sol = trimSolveCornerPoint(scratch, v0, sign * mid, bestSol.z, 14);
+    totalIters += sol.iterations;
+    if (sol.feasible) {
+      lo = mid;
+      bestSol = sol;
+    } else {
+      hi = mid;
+      limitSol = sol;
+    }
+  }
+
+  const maxLatG = lo;
+  const limitInfo = trimClassifyLimitAxle(limitSol && limitSol.evalPack ? limitSol : bestSol);
+  // Slightly back off from the absolute razor edge (98%) so playback stays clean.
+  const safeAbs = maxLatG > 0.15 ? maxLatG * 0.98 : maxLatG;
+  const safeSol = safeAbs > 0.05
+    ? trimSolveCornerPoint(scratch, v0, sign * safeAbs, bestSol.z, 14)
+    : bestSol;
+  const finalSol = safeSol.feasible ? safeSol : bestSol;
+  finalSol.iterations = totalIters;
+  const achieved = safeSol.feasible ? sign * safeAbs : sign * lo;
+  const label = `${limitInfo.label} · 极限 ${maxLatG.toFixed(2)} G`;
+  return trimPackResult('corner', ref, speedKph, targetLatG, achieved, maxLatG, false, limitInfo.reason, limitInfo.axle, label, finalSol);
+}
+
+/**
+ * Apply a solved (or freshly computed) steady-state trim onto a live sim
+ * instance without modifying reference spring free-lengths.
+ */
+function simApplyTrim(sim, trimResult = null) {
+  if (!sim || !sim.reference) return null;
+  const trim = trimResult || computeTrim(sim.reference.source, sim.reference);
+  sim.trim = trim;
+  if (trim.regime === 'static' || trim.speedKph <= 0.1) {
+    return trim;
+  }
+  const x0 = trim.x0;
+  const u0 = trim.u0;
+  const q = simQuatFromEuler(0, x0.pitch, x0.roll);
+  const c = sim.reference.cgBody;
+  const cg = simCgFromBodyPoint([0, x0.heave, 0], q, [c.x, c.y, c.z]);
+  const v0 = trim.speedKph / 3.6;
+  const vx = v0 * Math.cos(x0.betaRad);
+  const vz = v0 * Math.sin(x0.betaRad);
+  const omegaBody = simQuatRotateInverse(q, [0, x0.yawRate, 0]);
+
+  sim.state.x = cg[0];
+  sim.state.y = cg[1];
+  sim.state.z = cg[2];
+  sim.state.vx = vx;
+  sim.state.vy = 0;
+  sim.state.vz = vz;
+  sim.state.qw = q[0];
+  sim.state.qx = q[1];
+  sim.state.qy = q[2];
+  sim.state.qz = q[3];
+  sim.state.wx = omegaBody[0];
+  sim.state.wy = omegaBody[1];
+  sim.state.wz = omegaBody[2];
+  for (let i = 0; i < 4; i += 1) {
+    sim.state.wheelOmega[i] = x0.wheelOmega[i];
+    sim.state.wheelAngle[i] = 0;
+    sim.tireState.kappa[i] = x0.kappa[i];
+    sim.tireState.sigmaY[i] = x0.sigmaY[i];
+  }
+  sim.rackShift = u0.rackShift;
+  sim.steerApplied = u0.steerDeg;
+  sim.cornerSeed = [null, null, null, null];
+  sim.cornerRatio = [null, null, null, null];
+  sim.contact.mode = 'SLIP';
+  sim.contact.branch = 'tire';
+  sim.contact.reason = trim.regime;
+  sim.flags.holding = false;
+  sim.flags.sliding = true;
+  return trim;
+}
+
+if (typeof FS !== 'undefined' && FS && FS.trim) {
+  Object.assign(FS.trim, {
+    computeTrim,
+    simApplyTrim,
+    trimInvertTireKappa,
+    trimOmegaFromKappa,
+    trimSolveLinear
   });
 }
 
@@ -16363,12 +17598,12 @@ if (typeof FS !== 'undefined' && FS && FS.osc) {
 const REBUILD_KEYS = new Set(['wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR']);
 const PHYSICS_KEYS = [
   'mass', 'dryMass', 'fuelMass', 'inertiaScale',
-  'maxDriveTorque', 'maxBrakeTorque',
+  'maxDriveTorque', 'maxBrakeTorque', 'aeroRefClA', 'aeroRefCdA',
   'frontWeightPct', 'cgHeight', 'cgLateral',
   'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear',
   'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR',
-  'tireCompound', 'brakeBias',
-  'venue', 'regime', 'speedKph', 'speedHold',
+  'tireCompound', 'brakeBias', 'aeroLevel', 'aeroBalance',
+  'venue', 'regime', 'speedKph', 'targetLatG', 'turnRadiusM', 'speedHold',
   'slope', 'bank', 'friction'
 ];
 const PENDING = {
@@ -16394,7 +17629,8 @@ function stampReference(sim, source = state) {
   if (!sim || !sim.reference) return;
   sim.geometryRevision = sim.reference.geometryRevision;
   sim.reference.physicsSignature = physicsSignature(source);
-  sim.steerApplied = source.steer;
+  const trimSteer = (sim.trim && sim.trim.u0 && Number.isFinite(sim.trim.u0.steerDeg)) ? sim.trim.u0.steerDeg : 0;
+  sim.steerApplied = clamp(trimSteer + (Number.isFinite(source.steer) ? source.steer : 0), -18, 18);
 }
 
 let booted = false;
@@ -16492,9 +17728,33 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
   }
   const stalePhysics = !SIM.reference || SIM.reference.physicsSignature !== physicsSignature(state);
   if (stalePhysics) {
+    const prevRegime = SIM.reference && SIM.reference.source ? SIM.reference.source.regime : 'static';
+    const prevSpeed = SIM.reference && SIM.reference.source ? SIM.reference.source.speedKph : 0;
+    const prevLatG = SIM.reference && SIM.reference.source ? SIM.reference.source.targetLatG : 0;
     simRetargetReference(SIM, state);
+    const condTrimChanged = prevRegime !== state.regime ||
+      !nearly(prevSpeed || 0, state.speedKph || 0, 1e-6) ||
+      !nearly(prevLatG || 0, state.targetLatG || 0, 1e-6);
+    if (typeof simApplyTrim === 'function' && (state.regime === 'cruise' || state.regime === 'corner')) {
+      if (!SIM.running || condTrimChanged) {
+        if (state.speedKph > 0.1) {
+          simApplyTrim(SIM);
+        } else {
+          const wasRunning = SIM.running;
+          simReset(SIM, state, { settle: 0 });
+          SIM.running = wasRunning;
+        }
+      }
+    } else if (state.regime === 'static' && prevRegime !== 'static') {
+      const wasRunning = SIM.running;
+      simReset(SIM, state, { settle: 0 });
+      SIM.running = wasRunning;
+    }
     stampReference(SIM, state);
-    SIM.rackShift = calibrateRack(SIM, state.steer);
+    const wantSteer = SIM.steerApplied;
+    if (!SIM.trim || SIM.trim.regime === 'static' || Math.abs(state.steer) > 1e-9) {
+      SIM.rackShift = calibrateRack(SIM, wantSteer);
+    }
     const model = simBuildModel(SIM, state);
     updateSceneFromModel(model);
     UI.refreshTelemetry(model);
@@ -16502,10 +17762,12 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     PENDING.lastPolicy = 'params';
     return;
   }
-  const staleSteer = !nearly(SIM.steerApplied, state.steer, 1e-12);
+  const trimSteer = (SIM.trim && SIM.trim.u0 && Number.isFinite(SIM.trim.u0.steerDeg)) ? SIM.trim.u0.steerDeg : 0;
+  const wantSteer = clamp(trimSteer + state.steer, -18, 18);
+  const staleSteer = !nearly(SIM.steerApplied, wantSteer, 1e-12);
   if (staleSteer) {
-    SIM.rackShift = calibrateRack(SIM, state.steer);
-    SIM.steerApplied = state.steer;
+    SIM.rackShift = calibrateRack(SIM, wantSteer);
+    SIM.steerApplied = wantSteer;
     const model = simBuildModel(SIM, state);
     updateSceneFromModel(model);
     UI.refreshTelemetry(model);
@@ -16863,6 +18125,10 @@ function bindGlobalAPI() {
         accelG: model.accelG ? Object.assign({}, model.accelG) : { long: 0, lat: 0 },
         tires: model.tires ? model.tires.map((t) => Object.assign({}, t)) : null,
         balance: model.balance ? Object.assign({}, model.balance) : null,
+        aero: model.aero ? Object.assign({}, model.aero, {
+          copRoad: model.aero.copRoad ? model.aero.copRoad.slice() : [0, 0, 0]
+        }) : null,
+        trim: model.trim ? Object.assign({}, model.trim) : null,
         staticFeatures: model.staticFeatures ? Object.assign({}, model.staticFeatures) : null,
         loads: model.loads.slice(),
         rawLoads: model.rawLoads.slice(),
@@ -17019,6 +18285,23 @@ function bindGlobalAPI() {
     setCondition: (patch) => commitRigLayerPatch('condition', patch),
     setInput: (patch) => commitRigLayerPatch('input', patch),
     setView: (patch) => commitRigLayerPatch('view', patch),
+    computeTrim: (patch = null) => {
+      if (typeof computeTrim !== 'function') return null;
+      const merged = patch && typeof patch === 'object' ? sanitizeState(patch, state) : cloneState(state);
+      return computeTrim(merged);
+    },
+    previewTrim: () => {
+      if (!SIM) SIM = simCreate(state);
+      const wasRunning = SIM.running;
+      simReset(SIM, state, { settle: 0 });
+      SIM.running = wasRunning;
+      stampReference(SIM, state);
+      const model = simBuildModel(SIM, state);
+      updateSceneFromModel(model);
+      UI.refreshTelemetry(model);
+      if (UI.syncSimControls) UI.syncSimControls(model);
+      return window.FSApp.getSnapshot();
+    },
     applyChassisPreset: (name) => {
       if (!CHASSIS_PRESETS[name]) return window.FSApp.getSnapshot();
       return commitRigLayerPatch('spec', { chassisPreset: name });
