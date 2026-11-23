@@ -117,9 +117,10 @@ simApplyTrim(sim, trimResult = null) -> TrimResult
 
 1. **`regime === 'static'`**：返回静力平衡 $(\mathbf{x}_0, \mathbf{u}_0 = \mathbf{0})$，`feasible: true`。
 2. **`regime === 'cruise'`（高速直道巡航配平）**：
-   - 给定 $v_0 = \text{speedKph}/3.6$，求解 4 元方程组 $[h,\; \theta,\; \phi,\; u_{\mathrm{th}}]$ 满足：
-     - $F_x = 0,\; F_y = 0,\; M_x = 0,\; M_z = 0$（直接针对 `simEvaluate` 全量机构 + 轮胎 + 气动力求解）；
-     - 四轮角速度 $\omega_{i,0}$ 与松弛滑移 $\kappa_{i,0}$ 精确满足单轮力矩平衡 $T_{\mathrm{drive},i} - F_{x,i} R_w - T_{\mathrm{rr},i} = 0$；
+   - **适用域为对称平路**：仅支持 `slope = 0`、`bank = 0`、`cgLateral = 0`。任一字段非零时返回 `feasible: false, reason: 'unsupported', limitAxle: null`，并在 `limitLabel` 中列出具体不支持的坡度、横坡或横向质心偏移；零目标侧向加速度的 `corner` 也按同一适用域处理。
+   - 给定 $v_0 = \text{speedKph}/3.6$，先求解 4 元候选方程组 $[h,\; \theta,\; \phi,\; u_{\mathrm{th}}]$，使 $F_x = 0,\; F_y = 0,\; M_x = 0,\; M_z = 0$（直接针对 `simEvaluate` 全量机构 + 轮胎 + 气动力求解）。
+   - **完整可行判定**：四元候选收敛并不等于可标记为 `feasible`。最终候选还必须满足六分量残差 $[F_x,F_y,F_z,M_x,M_y,M_z]$ 的最大绝对值小于 `0.5`，因此未参与牛顿求解的 $F_z$ 与 $M_y$ 也经过检查；任一分量非有限时残差范数为 `Infinity`，不得接受该候选。四元求解收敛但六分量未收敛时返回 `reason: 'residual'`。
+   - 四轮角速度 $\omega_{i,0}$ 与松弛滑移 $\kappa_{i,0}$ 精确满足单轮力矩平衡 $T_{\mathrm{drive},i} - F_{x,i} R_w - T_{\mathrm{rr},i} = 0$。低速轮速反解分别生成 $\max(|v_{\mathrm{long}}|,|v_{\mathrm{wheel}}|,v_\varepsilon)$ 各分片候选并代回验证分母条件，不把越过分片边界的候选当作精确解。
    - 若所需驱动力矩超出当前车速下后轴恒功率上限或后轮附着极限，返回 `feasible: false, reason: 'power' | 'traction', limitAxle: 'rear'`，并以最大可达油门/车速给出有效稳态初值。
 3. **`regime === 'corner'`（稳态定弯巡航配平）**：
    - 给定 $(v_0, a_{y,\mathrm{target}})$（或由 `turnRadiusM` 换算 $a_y = v_0^2 / R$），目标横摆角速度 $r_0 = -a_y / v_0$；
@@ -138,7 +139,7 @@ simApplyTrim(sim, trimResult = null) -> TrimResult
 {
   regime: 'static' | 'cruise' | 'corner',
   feasible: boolean,
-  reason: null | 'power' | 'traction' | 'grip' | 'steer' | 'lift' | 'speed',
+  reason: null | 'power' | 'traction' | 'grip' | 'steer' | 'lift' | 'speed' | 'unsupported' | 'residual',
   limitAxle: null | 'front' | 'rear',
   limitLabel: string,
   speedKph: number,
@@ -159,6 +160,8 @@ simApplyTrim(sim, trimResult = null) -> TrimResult
   iterations: number
 }
 ```
+
+`cruise` 与 `corner` 的 `residual` 是完整六分量稳态残差的最大绝对值；任一残差为 `NaN` 或正负 `Infinity` 时，该字段为 `Infinity`。`static` 沿用静力参考解的垂向力、俯仰和侧倾力矩残差。
 
 ### 3.4 漂移验收门槛
 

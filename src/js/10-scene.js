@@ -25,7 +25,8 @@ const S = {
   teardownDone: false,
   listeners: [],
   resizeObserver: null,
-  portraitChange: null
+  portraitChange: null,
+  reducedMotionChange: null
 };
 
 const MAT = {};
@@ -82,7 +83,8 @@ const CAMERA = {
   onChange: null
 };
 
-const REDUCED_MOTION = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const REDUCED_MOTION_QUERY = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+let REDUCED_MOTION = Boolean(REDUCED_MOTION_QUERY && REDUCED_MOTION_QUERY.matches);
 
 /* ------------------------------ utilities ------------------------------ */
 
@@ -1656,6 +1658,7 @@ function setCameraMode(mode, { immediate = false } = {}) {
 function setCameraPreset(name, immediate = false) {
   const preset = CAMERA_PRESETS[name];
   if (!preset) return;
+  handleReducedMotionChange();
   CAMERA.mode = 'preset';
   state.cameraMode = 'preset';
   if (typeof RIG_CONFIG !== 'undefined' && RIG_CONFIG.view) RIG_CONFIG.view.cameraMode = 'preset';
@@ -1674,7 +1677,7 @@ function setCameraPreset(name, immediate = false) {
   const to = { theta: preset.theta, phi: preset.phi, zoom: presetZoom(preset), target };
   CAMERA.preset = name;
   CAMERA.userMoved = false;
-  if (immediate || !S.initialized) {
+  if (immediate || REDUCED_MOTION || !S.initialized) {
     CAMERA.transition = null;
     applyCameraView(to);
   } else {
@@ -1705,6 +1708,20 @@ function cancelCameraTransition() {
   CAMERA.goalPhi = CAMERA.phi;
   CAMERA.goalZoom = CAMERA.zoom;
   CAMERA.goalTarget.copy(CAMERA.target);
+}
+
+function handleReducedMotionChange(event) {
+  REDUCED_MOTION = REDUCED_MOTION_QUERY
+    ? Boolean(REDUCED_MOTION_QUERY.matches)
+    : Boolean(event && event.matches);
+  if (!REDUCED_MOTION) return;
+  cancelCameraTransition();
+  if (!autoRotate) return;
+  // Do not leave a damped orbit goal ahead of the rendered camera: switching
+  // the preference stops the visual motion now, without touching simulation.
+  autoRotate = false;
+  CAMERA.goalTheta = CAMERA.theta;
+  if (typeof setAutoRotate === 'function') setAutoRotate(false);
 }
 
 /** Any deliberate camera gesture leaves the preset and stops auto-rotate. */
@@ -1937,6 +1954,7 @@ function initCameraControls() {
 }
 
 function updateCamera(dt) {
+  handleReducedMotionChange();
   if (CAMERA.transition) {
     const tr = CAMERA.transition;
     tr.t = Math.min(1, tr.t + Math.max(0, dt) / tr.duration);
@@ -2129,6 +2147,11 @@ function initScene() {
   };
   if (PORTRAIT_QUERY.addEventListener) PORTRAIT_QUERY.addEventListener('change', S.portraitChange);
   else if (PORTRAIT_QUERY.addListener) PORTRAIT_QUERY.addListener(S.portraitChange);
+  S.reducedMotionChange = handleReducedMotionChange;
+  if (REDUCED_MOTION_QUERY) {
+    if (REDUCED_MOTION_QUERY.addEventListener) REDUCED_MOTION_QUERY.addEventListener('change', S.reducedMotionChange);
+    else if (REDUCED_MOTION_QUERY.addListener) REDUCED_MOTION_QUERY.addListener(S.reducedMotionChange);
+  }
 
   updateCamera(0.016);
   S.initialized = true;
@@ -2150,6 +2173,13 @@ function teardownScene() {
     if (PORTRAIT_QUERY.removeEventListener) PORTRAIT_QUERY.removeEventListener('change', S.portraitChange);
     else if (PORTRAIT_QUERY.removeListener) PORTRAIT_QUERY.removeListener(S.portraitChange);
     S.portraitChange = null;
+  }
+  if (S.reducedMotionChange) {
+    if (REDUCED_MOTION_QUERY) {
+      if (REDUCED_MOTION_QUERY.removeEventListener) REDUCED_MOTION_QUERY.removeEventListener('change', S.reducedMotionChange);
+      else if (REDUCED_MOTION_QUERY.removeListener) REDUCED_MOTION_QUERY.removeListener(S.reducedMotionChange);
+    }
+    S.reducedMotionChange = null;
   }
   CAMERA.onChange = null;
   CAMERA.transition = null;

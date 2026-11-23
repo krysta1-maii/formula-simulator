@@ -7,10 +7,10 @@
  * low-grip sliding, reset and the browser-side dynamic self-tests.
  */
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import { unlink } from 'node:fs/promises';
+import { build } from './build.mjs';
 import { browserGate, launchBrowser, BrowserEnvError } from './browser-runner.mjs';
-
-const root = fileURLToPath(new URL('..', import.meta.url));
 const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 let failures = 0;
 let envFailure = false;
@@ -75,9 +75,12 @@ async function checkGeometryChange(target) {
   check(label + ' geometry rebuild keeps the car grounded', rebuilt.contactOk);
 }
 
+const artifact = join(tmpdir(), 'fs-dynamic-' + process.pid + '.html');
+const built = await build({ out: artifact });
+
 try {
   const chromePath = browserGate('dynamic');
-  client = await launchBrowser({ chromePath, pagePath: join(root, 'index.html') });
+  client = await launchBrowser({ chromePath, pagePath: artifact });
   ({ send, evaluate, evaluateJson, pageErrors } = client);
   await send('Runtime.enable');
   await send('Page.enable');
@@ -249,6 +252,7 @@ try {
   console.error('FAIL dynamic browser test:', error && error.message ? error.message : error);
 } finally {
   if (client) await client.close();
+  try { await unlink(artifact); } catch (_) { /* noop */ }
 }
 
 console.log('');
@@ -256,4 +260,4 @@ if (failures) {
   console.log('FAIL  ' + failures + ' dynamic browser check(s) failed');
   process.exit(envFailure ? 2 : 1);
 }
-console.log('PASS  dynamic browser checks');
+console.log('PASS  dynamic browser checks  [artifact ' + built.bytes + ' B  sha256 ' + built.sha256 + ']');

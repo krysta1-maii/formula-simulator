@@ -101,7 +101,7 @@
         </div>
         <div class="aero-maneuver-grid" role="group" aria-label="高速气动复合实验">
           <button type="button" class="btn btn-aero" data-maneuver="aeroHeavyBrake" id="btnManAeroBrake">300→80 重刹</button>
-          <button type="button" class="btn btn-aero" data-maneuver="aeroHighSpeedKerb" id="btnManAeroKerb">290 吃路肩</button>
+          <button type="button" class="btn btn-aero" data-maneuver="aeroHighSpeedKerb" id="btnManAeroKerb" title="应用实验预设：前后车高 24/38 mm、限位间隙 30/35 mm、翼片 80%、气动平衡 46%">290 吃路肩</button>
           <button type="button" class="btn btn-aero" data-maneuver="aeroSlowSteer" id="btnManAeroSlow">90 慢弯阶跃</button>
           <button type="button" class="btn btn-aero" data-maneuver="aeroFastSteer" id="btnManAeroFast">240 快弯阶跃</button>
         </div>
@@ -578,8 +578,8 @@
             <button type="button" class="osc-tab" data-osc-channel="wheelSpeed" aria-pressed="false">轮速</button>
           </div>
         </div>
-        <canvas id="oscCanvas" class="osc-canvas" width="316" height="144" aria-label="时域波形图"></canvas>
-        <div class="osc-hover" id="oscHoverReadout">悬停波形读取 A/B 时刻差值</div>
+        <canvas id="oscCanvas" class="osc-canvas" width="316" height="144" tabindex="0" role="slider" aria-label="示波器时刻游标" aria-describedby="oscHoverReadout" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0" aria-valuetext="点击、触摸波形，或使用左右方向键读取时刻"></canvas>
+        <div class="osc-hover" id="oscHoverReadout" role="status" aria-live="polite" aria-atomic="true">点击、触摸波形，或聚焦后使用左右方向键读取时刻；Home / End 跳到首尾</div>
         <div class="osc-toolbar">
           <button type="button" class="osc-btn is-primary" id="btnPinA">锁定基准 A</button>
           <button type="button" class="osc-btn" id="btnClearA" disabled>清除 A</button>
@@ -614,7 +614,7 @@
         <button type="button" class="link-btn" id="btnHealthToggle" aria-expanded="false" aria-controls="healthDrawer">详情</button>
       </div>
 
-      <div class="health-drawer is-collapsed" id="healthDrawer">
+      <div class="health-drawer is-collapsed" id="healthDrawer" inert aria-hidden="true">
         <div class="checks" id="checkList" aria-label="模型校核"></div>
 
         <details class="telemetry-details">

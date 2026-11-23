@@ -82,7 +82,20 @@ function updateSceneFromModel(model) {
   if (UI.initialized) UI.updateLabelPositions();
 }
 
+function cancelExperimentCapture(sim) {
+  if (sim && typeof simStopExcitation === 'function') simStopExcitation(sim);
+  RIG_CONFIG.input.excitation = null;
+  if (typeof oscResetExperiment === 'function') oscResetExperiment();
+  if (sim && typeof oscBindSimulation === 'function') oscBindSimulation(sim);
+}
+
+function resetSimulationExperiment(sim, source = state, options = {}) {
+  cancelExperimentCapture(sim);
+  return simReset(sim, source, options);
+}
+
 function requestRebuild(reason = 'explicit') {
+  cancelExperimentCapture(SIM);
   if (!PENDING.rebuild) PENDING.requestedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   PENDING.rebuild = true;
   PENDING.reason = reason;
@@ -95,8 +108,8 @@ function processPendingRebuild(now) {
   PENDING.lastBuildAt = now;
   try {
     if (!SIM) SIM = simCreate(state);
-    simReset(SIM, state, { settle: 0.5 });
-    if (typeof oscRecordSample === 'function') SIM.onSample = oscRecordSample;
+    resetSimulationExperiment(SIM, state, { settle: 0.5 });
+    if (typeof oscBindSimulation === 'function') oscBindSimulation(SIM);
     SIM.advanceCarry = 0;
     stampReference(SIM, state);
     const model = simBuildModel(SIM, state);
@@ -138,23 +151,25 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     const prevRegime = SIM.reference && SIM.reference.source ? SIM.reference.source.regime : 'static';
     const prevSpeed = SIM.reference && SIM.reference.source ? SIM.reference.source.speedKph : 0;
     const prevLatG = SIM.reference && SIM.reference.source ? SIM.reference.source.targetLatG : 0;
+    const prevRadius = SIM.reference && SIM.reference.source ? SIM.reference.source.turnRadiusM : 0;
     simRetargetReference(SIM, state);
     const condTrimChanged = prevRegime !== state.regime ||
       !nearly(prevSpeed || 0, state.speedKph || 0, 1e-6) ||
-      !nearly(prevLatG || 0, state.targetLatG || 0, 1e-6);
+      !nearly(prevLatG || 0, state.targetLatG || 0, 1e-6) ||
+      !nearly(prevRadius || 0, state.turnRadiusM || 0, 1e-6);
     if (typeof simApplyTrim === 'function' && (state.regime === 'cruise' || state.regime === 'corner')) {
       if (!SIM.running || condTrimChanged) {
         if (state.speedKph > 0.1) {
           simApplyTrim(SIM);
         } else {
           const wasRunning = SIM.running;
-          simReset(SIM, state, { settle: 0 });
+          resetSimulationExperiment(SIM, state, { settle: 0 });
           SIM.running = wasRunning;
         }
       }
     } else if (state.regime === 'static' && prevRegime !== 'static') {
       const wasRunning = SIM.running;
-      simReset(SIM, state, { settle: 0 });
+      resetSimulationExperiment(SIM, state, { settle: 0 });
       SIM.running = wasRunning;
     }
     stampReference(SIM, state);
@@ -700,7 +715,7 @@ function bindGlobalAPI() {
     previewTrim: () => {
       if (!SIM) SIM = simCreate(state);
       const wasRunning = SIM.running;
-      simReset(SIM, state, { settle: 0 });
+      resetSimulationExperiment(SIM, state, { settle: 0 });
       SIM.running = wasRunning;
       stampReference(SIM, state);
       const model = simBuildModel(SIM, state);
@@ -734,7 +749,7 @@ function bindGlobalAPI() {
         return window.FSApp.getSnapshot();
       }
       const settle = Number.isFinite(options.settle) ? options.settle : 0;
-      simReset(SIM, state, { settle });
+      resetSimulationExperiment(SIM, state, { settle });
       SIM.advanceCarry = 0;
       stampReference(SIM, state);
       const model = simBuildModel(SIM, state);
@@ -772,10 +787,12 @@ function bindGlobalAPI() {
     stopExcitation: () => {
       if (SIM) simStopExcitation(SIM);
       RIG_CONFIG.input.excitation = null;
+      if (typeof oscEndRun === 'function') oscEndRun();
       if (UI.syncSimControls) UI.syncSimControls();
       return window.FSApp.getSnapshot();
     },
     getOscilloscopeState: () => (typeof oscGetState === 'function' ? oscGetState() : null),
+    createOscilloscopeSampleSink: () => (typeof oscCreateSampleSink === 'function' ? oscCreateSampleSink() : null),
     pinBaselineA: () => (typeof oscPinBaselineA === 'function' ? oscPinBaselineA() : null),
     clearBaselineA: () => (typeof oscClearBaselineA === 'function' ? oscClearBaselineA() : null),
     setOscChannel: (group) => {
@@ -956,7 +973,7 @@ function boot() {
 
     initScene();
     SIM = simCreate(state, { settle: 1.8 });
-    if (typeof oscRecordSample === 'function') SIM.onSample = oscRecordSample;
+    if (typeof oscBindSimulation === 'function') oscBindSimulation(SIM);
     stampReference(SIM, state);
     const initialModel = simBuildModel(SIM, state);
     S.roadGroup.quaternion.copy(initialModel.frame.q);

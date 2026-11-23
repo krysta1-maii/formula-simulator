@@ -54,6 +54,16 @@ async function projectedCarBounds() {
   return evaluateJson('window.FSApp.getSceneProbe().cameraFraming');
 }
 
+async function setReducedMotion(reduce) {
+  await send('Emulation.setEmulatedMedia', {
+    media: 'screen',
+    features: [{ name: 'prefers-reduced-motion', value: reduce ? 'reduce' : 'no-preference' }]
+  });
+  const changed = await waitFor('window.matchMedia("(prefers-reduced-motion: reduce)").matches === ' + String(reduce));
+  await sleep(80);
+  return changed;
+}
+
 async function drag(dx, dy) {
   const rect = await evaluateJson("(function () { var r = document.querySelector('#viewport canvas').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })()");
   const x = rect.x + rect.w / 2;
@@ -210,6 +220,64 @@ await build({ out: artifact });
     const bar = await evaluateJson("(function () { var b = document.querySelector('.bottom-bar'); return { client: b.clientWidth, scroll: b.scrollWidth }; })()");
     check(width + 'px bottom toolbar has no hidden overflow', bar.scroll <= bar.client + 1, JSON.stringify(bar));
   }
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await sleep(250);
+
+  check('reduced-motion emulation can be controlled', await setReducedMotion(false));
+  await evaluate("window.FSApp.setCameraPreset('inspectSteering', true)");
+  check('reduced-motion preference is observed at runtime', await setReducedMotion(true));
+  await evaluate("window.FSApp.setCameraPreset('threeQuarter')");
+  const reducedPreset = await camera();
+  check('reduced motion makes camera presets immediate',
+    !reducedPreset.transition && near(reducedPreset.theta, 0.62, 1e-6) && near(reducedPreset.phi, 1.22, 1e-6),
+    JSON.stringify(reducedPreset));
+
+  const normalMotionEnabled = await setReducedMotion(false);
+  await evaluate("window.FSApp.setCameraPreset('inspectSteering', true)");
+  await evaluate("window.FSApp.setCameraPreset('threeQuarter')");
+  const normalTransition = await camera();
+  check('normal motion still permits preset transitions', normalMotionEnabled && normalTransition.transition === true,
+    JSON.stringify({ normalMotionEnabled, normalTransition }));
+  await setReducedMotion(true);
+  await waitFor('window.FSApp.getSnapshot().camera.transition === false');
+  const frozenTransition = await camera();
+  await sleep(250);
+  const frozenTransitionLater = await camera();
+  check('switching to reduced motion cancels the active transition immediately',
+    !frozenTransition.transition && !frozenTransitionLater.transition &&
+      near(frozenTransitionLater.theta, frozenTransition.theta, 1e-7) &&
+      near(frozenTransitionLater.phi, frozenTransition.phi, 1e-7) &&
+      near(frozenTransitionLater.zoom, frozenTransition.zoom, 1e-7),
+    JSON.stringify({ before: frozenTransition, after: frozenTransitionLater }));
+
+  const autoOrbitMotionEnabled = await setReducedMotion(false);
+  await evaluate("window.FSApp.setCameraPreset('side', true)");
+  await evaluate("document.getElementById('btnAutoRotate').click()");
+  const beforeAutoOrbit = await camera();
+  const autoOrbitMoved = await waitFor('window.FSApp.getSnapshot().camera.theta > ' + (beforeAutoOrbit.theta + 0.001));
+  const duringAutoOrbit = await camera();
+  check('auto-orbit runs while reduced motion is off',
+    autoOrbitMotionEnabled && autoOrbitMoved && (await buttonPressed('btnAutoRotate')) === 'true',
+    JSON.stringify({ autoOrbitMotionEnabled, autoOrbitMoved, before: beforeAutoOrbit.theta, during: duringAutoOrbit.theta }));
+
+  await evaluate('window.FSApp.setSimRunning(true)');
+  await setReducedMotion(true);
+  await waitFor("document.getElementById('btnAutoRotate').getAttribute('aria-pressed') === 'false'");
+  const stoppedOrbit = await evaluateJson('({ camera: window.FSApp.getSnapshot().camera, time: window.FSApp.getSnapshot().sim.time })');
+  await sleep(500);
+  const afterStoppedOrbit = await evaluateJson('({ camera: window.FSApp.getSnapshot().camera, time: window.FSApp.getSnapshot().sim.time })');
+  check('runtime reduced-motion change stops auto-orbit and updates its button',
+    (await buttonPressed('btnAutoRotate')) === 'false' && near(afterStoppedOrbit.camera.theta, stoppedOrbit.camera.theta, 1e-7),
+    stoppedOrbit.camera.theta.toFixed(9) + ' -> ' + afterStoppedOrbit.camera.theta.toFixed(9));
+  const physicsAfterReducedMotion = await evaluateJson('window.FSApp.advanceSimulation(0.5).sim.time');
+  check('reduced motion does not stop physics integration',
+    near(physicsAfterReducedMotion - afterStoppedOrbit.time, 0.5, 1e-9),
+    afterStoppedOrbit.time.toFixed(3) + ' -> ' + physicsAfterReducedMotion.toFixed(3));
+  await evaluate("document.getElementById('btnAutoRotate').click()");
+  check('auto-orbit cannot be re-enabled while reduced motion is active', (await buttonPressed('btnAutoRotate')) === 'false');
+  await setReducedMotion(false);
+  check('leaving reduced motion does not spontaneously restart auto-orbit', (await buttonPressed('btnAutoRotate')) === 'false');
 
   check('no page errors', pageErrors.length === 0, pageErrors.join(' | '));
 } catch (error) {

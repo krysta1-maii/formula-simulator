@@ -100,13 +100,44 @@ function trimOmegaFromKappa(vLong, kappa, wheelRadius) {
   const R = wheelRadius > 0.05 ? wheelRadius : 0.36;
   const vEps = typeof TIRE_V_EPS === 'number' ? TIRE_V_EPS : 0.8;
   const k = clamp(kappa, -0.95, 0.92);
-  let vWheel;
-  if (vLong >= vEps) {
-    vWheel = k >= 0 ? (vLong / Math.max(1 - k, 0.08)) : (vLong * (1 + k));
-  } else if (vLong <= -vEps) {
-    vWheel = k <= 0 ? (vLong / Math.max(1 + k, 0.08)) : (vLong * (1 - k));
-  } else {
-    vWheel = vLong + k * vEps;
+  const absVLong = Math.abs(vLong);
+  const candidates = [];
+
+  // A formula derived on one max(|vLong|, |vWheel|, vEps) branch is
+  // admissible only if its result satisfies that branch's assumptions.
+  // Back-substitution also protects the branch boundaries from round-off.
+  const accept = (vWheel) => {
+    if (!Number.isFinite(vWheel)) return;
+    const denominator = Math.max(absVLong, Math.abs(vWheel), vEps);
+    const actual = clamp((vWheel - vLong) / denominator, -2, 2);
+    if (Math.abs(actual - k) <= 1e-10) candidates.push(vWheel);
+  };
+
+  if (absVLong <= vEps) {
+    const vWheel = vLong + k * vEps;
+    if (Math.abs(vWheel) <= vEps) accept(vWheel);
+  }
+
+  if (absVLong >= vEps) {
+    const vWheel = vLong + k * absVLong;
+    if (Math.abs(vWheel) <= absVLong) accept(vWheel);
+  }
+
+  for (const sign of [-1, 1]) {
+    const denominator = 1 - sign * k;
+    if (Math.abs(denominator) <= 1e-12) continue;
+    const vWheel = vLong / denominator;
+    if (Math.sign(vWheel) === sign && Math.abs(vWheel) >= Math.max(absVLong, vEps)) {
+      accept(vWheel);
+    }
+  }
+
+  if (candidates.length === 0) return NaN;
+  // The continuous inverse is unique away from branch boundaries; choosing
+  // the smallest speed also makes coincident boundary candidates deterministic.
+  let vWheel = candidates[0];
+  for (let i = 1; i < candidates.length; i += 1) {
+    if (Math.abs(candidates[i]) < Math.abs(vWheel)) vWheel = candidates[i];
   }
   return vWheel / R;
 }
@@ -313,7 +344,9 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
 function trimResidualNorm(vec) {
   let m = 0;
   for (let i = 0; i < vec.length; i += 1) {
-    const v = Math.abs(vec[i]);
+    const value = vec[i];
+    if (!Number.isFinite(value)) return Infinity;
+    const v = Math.abs(value);
     if (v > m) m = v;
   }
   return m;
@@ -407,12 +440,17 @@ function trimSolveCruise(scratch, v0, zInit, maxIter = 16) {
   }
 
   const powerLimited = z[5] > 1.0005;
-  const converged = norm < 0.5 && !powerLimited && !cur.rearTractionSaturated && cur.ev.solverOk;
+  const baseConverged = norm < 0.5 && !powerLimited && !cur.rearTractionSaturated && cur.ev.solverOk;
+  // The four-variable Newton solve is only a candidate. Cruise feasibility
+  // also requires the otherwise unconstrained Fz and My residuals to vanish.
+  const fullResidual = trimResidualNorm(cur.res6);
+  const converged = baseConverged && fullResidual < 0.5;
   return {
     z,
     evalPack: cur,
-    residual: norm,
+    residual: fullResidual,
     iterations,
+    baseConverged,
     converged,
     powerLimited,
     rearTractionSaturated: cur.rearTractionSaturated
@@ -649,17 +687,32 @@ function computeTrim(source = state, reference = null, options = {}) {
   }
 
   if (regime === 'cruise' || Math.abs(targetLatG) <= 1e-4) {
+    const unsupported = [];
+    if (Number.isFinite(snap.slope) && Math.abs(snap.slope) > 1e-9) unsupported.push(`坡度=${snap.slope.toFixed(3)}°`);
+    if (Number.isFinite(snap.bank) && Math.abs(snap.bank) > 1e-9) unsupported.push(`横坡=${snap.bank.toFixed(3)}°`);
+    if (Number.isFinite(snap.cgLateral) && Math.abs(snap.cgLateral) > 1e-9) unsupported.push(`横向质心偏移=${snap.cgLateral.toFixed(3)} m`);
+    if (unsupported.length > 0) {
+      return trimPackResult('cruise', ref, speedKph, 0, 0, 0, false, 'unsupported', null,
+        `直道巡航仅支持零坡度、零横坡且横向质心居中的平路（${unsupported.join('，')}）`, {
+          z: cruiseSol.z,
+          evalPack: cruiseSol.evalPack,
+          residual: cruiseSol.residual,
+          iterations: cruiseSol.iterations,
+          steerDeg: 0
+        });
+    }
     if (!cruiseSol.converged) {
-      const reason = cruiseSol.powerLimited ? 'power' : 'traction';
-      const label = cruiseSol.powerLimited ? '超出后轴动力极速上限' : '超出后轮驱动附着上限';
+      const reason = cruiseSol.powerLimited ? 'power' : (cruiseSol.baseConverged ? 'residual' : 'traction');
+      const label = cruiseSol.powerLimited ? '超出后轴动力极速上限'
+        : (cruiseSol.baseConverged ? '巡航六分量残差未收敛' : '超出后轮驱动附着上限');
       // Clamp throttle to 1.0 and evaluate the physical attitude at max throttle.
       const zClamped = cruiseSol.z.slice();
       zClamped[5] = clamp(zClamped[5], 0, 1);
       const evPack = trimEvaluateCandidate(scratch, v0, 0, zClamped, false);
-      return trimPackResult('cruise', ref, speedKph, 0, 0, 0, false, reason, 'rear', label, {
+      return trimPackResult('cruise', ref, speedKph, 0, 0, 0, false, reason, cruiseSol.baseConverged ? null : 'rear', label, {
         z: zClamped,
         evalPack: evPack,
-        residual: trimResidualNorm([evPack.res6[0], evPack.res6[1], evPack.res6[3], evPack.res6[5]]),
+        residual: trimResidualNorm(evPack.res6),
         iterations: cruiseSol.iterations,
         steerDeg: 0
       });
@@ -674,7 +727,9 @@ function computeTrim(source = state, reference = null, options = {}) {
   }
 
   // Steady-state cornering via continuation from 0 G -> targetLatG.
-  if (!cruiseSol.converged) {
+  // A non-zero Fz/My in the four-variable seed is corrected by the full
+  // six-variable corner solve; only failure of the seed solve itself is fatal.
+  if (!cruiseSol.baseConverged) {
     return trimPackResult('corner', ref, speedKph, targetLatG, 0, 0, false, 'power', 'rear', '直道巡航已达动力上限', {
       z: cruiseSol.z,
       evalPack: cruiseSol.evalPack,

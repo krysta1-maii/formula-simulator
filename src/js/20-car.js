@@ -280,9 +280,13 @@ function disposeGroupChildren(group, options = {}) {
   const materialSet = new Set();
   group.traverse((object) => {
     if (object.geometry) geometries.add(object.geometry);
-    const material = object.material;
-    if (Array.isArray(material)) material.forEach((item) => { if (item) materialSet.add(item); });
-    else if (material) materialSet.add(material);
+    // X-ray replaces the live material, so the displaced original is also an
+    // owned resource. Flatten both forms into one set to preserve de-duplication.
+    const candidates = [object.material, object.userData && object.userData.originalMaterial];
+    for (const candidate of candidates) {
+      if (Array.isArray(candidate)) candidate.forEach((item) => { if (item) materialSet.add(item); });
+      else if (candidate) materialSet.add(candidate);
+    }
   });
   let geometryDisposed = 0;
   let materialDisposed = 0;

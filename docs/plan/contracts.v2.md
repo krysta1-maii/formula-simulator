@@ -177,6 +177,8 @@ excitationEvaluate(excitation, simTime, context = {})
 // }
 ```
 
+`roadVelY` 必须与实际返回的 `roadY` 使用同一段函数求导。`kerbSawtooth` 的非负截断写成 $y=\max(0,y_{\mathrm{raw}})$：在 $y_{\mathrm{raw}}\le 0$ 的截断平台区，`roadY = 0` 且 `roadVelY = 0`；在未截断区才返回原波形及其解析导数。回归测试应在完整周期内比较中心差分，并单独覆盖全部截断平台；截断折点本身按分段导数处理。
+
 ### 3.2 内置标准激励类型
 
 | `kind` | 中文名 | 波形与物理语义 | 默认参数 |

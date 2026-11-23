@@ -261,8 +261,12 @@ function evalSawtoothBurst(t, t0, burst, freqHz, ampM) {
   const norm = 1 / 1.12;
   const raw = 0.5 * (1 - Math.cos(th) + 0.24 * Math.sin(2 * th)) * norm;
   const dRaw = 0.5 * (omega * Math.sin(th) + 0.48 * omega * Math.cos(2 * th)) * norm;
+  const y = ampM * env.w * raw;
+  // Differentiate the same non-negative function that is returned. On a
+  // clipped platform the analytical derivative is exactly zero.
+  if (y <= 0) return { y: 0, dy: 0 };
   return {
-    y: Math.max(0, ampM * env.w * raw),
+    y,
     dy: ampM * (env.dw * raw + env.w * dRaw)
   };
 }

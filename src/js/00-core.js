@@ -667,8 +667,12 @@ function loadPersistedState() {
     if (!rawLegacy) return null;
     const legacy = JSON.parse(rawLegacy);
     if (legacy && typeof legacy === 'object') {
+      // Runtime controls and experiments never survive a storage upgrade.
       delete legacy.steer;
       delete legacy.steerDeg;
+      delete legacy.throttle;
+      delete legacy.brake;
+      delete legacy.excitation;
     }
     return sanitizeState(legacy);
   } catch (_error) {

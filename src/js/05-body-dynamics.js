@@ -444,6 +444,9 @@ function simCreate(source = state, options = {}) {
 function simReset(sim, source = state, options = {}) {
   const settle = options.settle || 0;
   const snapshot = simSetupSnapshot(source);
+  // Discard the previous operating point before rack calibration. Otherwise a
+  // corner trim can leak its steer angle into a static or maneuver reset.
+  sim.trim = null;
   sim.reference = computeStatic(snapshot);
   sim.state = simEquilibriumState(sim.reference);
   sim.tireState = { kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0] };
@@ -1608,7 +1611,8 @@ function simIntegrate(sim, dt) {
     sim.solverFailed = false;
     sim.solverFailureSteps = 0;
     sim.impulse = null;
-    sim.accumulator = 0;
+    // simAdvance owns the accumulator. Keep its non-negative backlog intact so
+    // the outer fixed-step loop accounts for every accepted or dropped second.
   }
 
   if (evaluation.degraded) {

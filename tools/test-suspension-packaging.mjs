@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 /** Suspension packaging, actuation and dynamic mesh-alignment verification. */
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { unlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from './build.mjs';
 import { browserGate, launchBrowser, BrowserEnvError } from './browser-runner.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -10,7 +13,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let failures = 0;
 let envFailure = false;
 let client = null;
-const report = { cases: [], pageErrors: [] };
+const report = { cases: [], assetChecks: [], pageErrors: [] };
+const artifact = join(tmpdir(), 'fs-suspension-packaging-' + process.pid + '.html');
 
 function check(name, ok, detail = '') {
   console.log((ok ? 'ok   ' : 'FAIL ') + name + (detail ? '  ' + detail : ''));
@@ -19,7 +23,8 @@ function check(name, ok, detail = '') {
 
 try {
   const chromePath = browserGate('suspension packaging');
-  client = await launchBrowser({ chromePath, pagePath: join(root, 'index.html'), width: 1440, height: 900, timeoutMs: 180000 });
+  await build({ out: artifact });
+  client = await launchBrowser({ chromePath, pagePath: artifact, width: 1440, height: 900, timeoutMs: 180000 });
   const { evaluate, evaluateJson, pageErrors, send } = client;
   await evaluate('window.FSApp.setSimRunning(false)');
   await evaluate('window.FSApp.resetDynamics({ settle: 1.5 })');
@@ -90,6 +95,28 @@ try {
     await sleep(50);
   }
 
+  await evaluate('window.FSApp.setState({ xray: true })');
+  for (const wheelbase of [3.70, 3.20, 3.55]) {
+    await evaluate('window.FSApp.setState({ wheelbase: ' + wheelbase + ' })');
+    for (let i = 0; i < 100; i += 1) {
+      const settled = await evaluateJson('window.FSApp.getSnapshot().geometry');
+      if (!settled.pending && !settled.mismatch) break;
+      await sleep(50);
+    }
+    const stats = await evaluateJson('window.FSApp.getAssetStats()');
+    report.assetChecks.push({ wheelbase, stats });
+    check('xray wheelbase-' + wheelbase.toFixed(2) + ' releases every rebuilt instance material',
+      stats.lastBuild && stats.lastBuild.instanceMaterialCreated > 0 &&
+        stats.lastBuild.instanceMaterialCreated === stats.lastBuild.instanceMaterialDisposed,
+      JSON.stringify(stats.lastBuild));
+    check('xray wheelbase-' + wheelbase.toFixed(2) + ' keeps live instance ownership bounded',
+      stats.totals.instanceMaterialCreated - stats.totals.instanceMaterialDisposed === stats.lastBuild.instanceMaterialCreated,
+      JSON.stringify(stats.totals));
+    check('xray wheelbase-' + wheelbase.toFixed(2) + ' retains shared and cached materials',
+      stats.totals.sharedMaterialDisposed === 0 && stats.totals.cachedMaterialDisposed === 0,
+      'shared=' + stats.totals.sharedMaterialDisposed + ' cached=' + stats.totals.cachedMaterialDisposed);
+  }
+
   if (process.env.FS_CAPTURE_SUSPENSION === '1') {
     await evaluate('window.FSApp.resetDynamics({ settle: 1.5 })');
     await evaluate('window.FSApp.setState({ steer: 0, xray: false })');
@@ -103,6 +130,14 @@ try {
     writeFileSync(join(root, 'docs/12-suspension-xray.png'), Buffer.from(shot.data, 'base64'));
   }
 
+  await evaluate('window.FSApp.setState({ xray: true })');
+  const finalDisposal = await evaluateJson("(function () { window.FSApp.dispose(); return window.FSApp.getAssetStats(); })()");
+  report.finalDisposal = finalDisposal;
+  check('final xray teardown releases all remaining instance materials',
+    finalDisposal.totals.instanceMaterialCreated === finalDisposal.totals.instanceMaterialDisposed &&
+      finalDisposal.lastTeardown && finalDisposal.lastTeardown.instanceMaterialsDisposed > 0,
+    JSON.stringify({ totals: finalDisposal.totals, teardown: finalDisposal.lastTeardown }));
+
   check('no page errors', pageErrors.length === 0, pageErrors.join(' | '));
   report.pageErrors = pageErrors.slice();
 } catch (error) {
@@ -111,6 +146,7 @@ try {
   console.error('FAIL suspension packaging:', error && error.stack ? error.stack : error);
 } finally {
   if (client) await client.close();
+  try { await unlink(artifact); } catch (_) { /* noop */ }
   const target = join(root, '.tmp-test/suspension-packaging.json');
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, JSON.stringify(report, null, 2));

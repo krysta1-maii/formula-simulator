@@ -444,8 +444,10 @@ try {
   await ensurePanelOpen(client, 'panelTelemetry');
   await sleep(250);
   const healthyDrawerCollapsed = await evaluate("document.getElementById('healthDrawer').classList.contains('is-collapsed')");
+  const healthyDrawerA11y = await evaluateJson("(function () { var d = document.getElementById('healthDrawer'); return { inert: d.inert, hidden: d.getAttribute('aria-hidden') }; })()");
   const healthSummaryText = await evaluate("document.getElementById('healthSummary').textContent");
   check('healthy state collapses bottom diagnostics bar', healthyDrawerCollapsed === true && healthSummaryText.indexOf('求解正常') >= 0, healthSummaryText);
+  check('collapsed diagnostics drawer is inert and hidden from assistive technology', healthyDrawerA11y.inert === true && healthyDrawerA11y.hidden === 'true', JSON.stringify(healthyDrawerA11y));
 
   const beforeViewInput = await evaluateJson('({ rev: window.FSApp.getSnapshot().setupRevision, runs: window.FSApp.getSnapshot().selfTestRuns })');
   await evaluate('window.FSApp.setView({ playbackRate: 0.25 })');
@@ -581,22 +583,32 @@ try {
   await evaluate("document.getElementById('btnManAeroBrake').click()");
   await evaluate('window.FSApp.setSimRunning(false)');
   await evaluate('window.FSApp.advanceSimulation(2.6)');
-  const aeroBrakeProbe = await evaluateJson('({ osc: window.FSApp.getOscilloscopeState(), snap: window.FSApp.getSnapshot() })');
+  const aeroBrakeProbe = await evaluateJson('({ osc: window.FSApp.getOscilloscopeState(), snap: window.FSApp.getSnapshot(), labels: [0, 1, 2, 3].map(function (i) { return document.getElementById("sumLabel" + i).textContent; }), lockText: document.getElementById("sumBottomMs").textContent })');
   check('300->80 aero heavy braking reproduces late-braking front lockup below 220 km/h',
     aeroBrakeProbe.osc && aeroBrakeProbe.osc.summary && aeroBrakeProbe.osc.summary.firstLockup &&
       aeroBrakeProbe.osc.summary.firstLockup.speedKph < 220 &&
       (aeroBrakeProbe.osc.summary.firstLockup.wheel === 'FL' || aeroBrakeProbe.osc.summary.firstLockup.wheel === 'FR'),
     JSON.stringify(aeroBrakeProbe.osc && aeroBrakeProbe.osc.summary && aeroBrakeProbe.osc.summary.firstLockup));
+  check('P3 heavy brake renders the braking scorecard in the DOM',
+    aeroBrakeProbe.labels[0] === '制动距离' && aeroBrakeProbe.labels[1] === '峰值减速度' &&
+      aeroBrakeProbe.labels[2] === '首次抱死' && /F[LR]/.test(aeroBrakeProbe.lockText),
+    aeroBrakeProbe.labels.join(' / ') + ' · ' + aeroBrakeProbe.lockText);
 
-  // High-speed 290 km/h kerb strike at low ride height triggers bottoming alert.
-  await evaluate('window.FSApp.setSetup({ rideHeightF: 24, rideHeightR: 38, bumpStopGapF: 30, bumpStopGapR: 35, aeroLevel: 80, aeroBalance: 46 })');
+  // Restore defaults, then use the button directly: its preset must supply the low ride height.
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.setSimRunning(false)');
   await evaluate("document.getElementById('btnManAeroKerb').click()");
   await evaluate('window.FSApp.setSimRunning(false)');
   await evaluate('window.FSApp.advanceSimulation(0.8)');
-  const aeroKerbProbe = await evaluateJson('({ osc: window.FSApp.getOscilloscopeState(), minGapText: document.getElementById("sumMinGap").textContent })');
-  check('290 km/h high-speed kerb strike triggers bottoming alert in oscilloscope summary',
-    aeroKerbProbe.osc && aeroKerbProbe.osc.summary && aeroKerbProbe.osc.summary.bottomMs > 0,
-    `bottomMs=${aeroKerbProbe.osc && aeroKerbProbe.osc.summary && aeroKerbProbe.osc.summary.bottomMs} · ${aeroKerbProbe.minGapText}`);
+  const aeroKerbProbe = await evaluateJson('({ osc: window.FSApp.getOscilloscopeState(), minGapText: document.getElementById("sumMinGap").textContent, setup: window.FSApp.getState(), toast: document.getElementById("toast").textContent })');
+  const kerbSetupApplied = aeroKerbProbe.setup.rideHeightF === 24 && aeroKerbProbe.setup.rideHeightR === 38 &&
+    aeroKerbProbe.setup.bumpStopGapF === 30 && aeroKerbProbe.setup.bumpStopGapR === 35 &&
+    aeroKerbProbe.setup.aeroLevel === 80 && aeroKerbProbe.setup.aeroBalance === 46;
+  check('default 290 km/h kerb button applies its setup and triggers bottoming',
+    kerbSetupApplied && aeroKerbProbe.toast.indexOf('24/38 mm') >= 0 &&
+      aeroKerbProbe.osc && aeroKerbProbe.osc.summary && aeroKerbProbe.osc.summary.bottomMs > 0,
+    `setup=${kerbSetupApplied} · bottomMs=${aeroKerbProbe.osc && aeroKerbProbe.osc.summary && aeroKerbProbe.osc.summary.bottomMs} · ${aeroKerbProbe.minGapText}`);
 
   await evaluate('window.FSApp.reset()');
   await waitForRebuild(client);

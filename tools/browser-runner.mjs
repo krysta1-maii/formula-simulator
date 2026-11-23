@@ -235,7 +235,7 @@ export async function launchBrowser({
 
 export function runCiBrowser() {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const scripts = ['test:browser', 'test:suspension', 'test:camera', 'test:ui'];
+  const scripts = ['test:browser', 'test:suspension', 'test:camera', 'test:ui', 'test:review-ui'];
   for (const script of scripts) {
     const result = spawnSync(npm, ['run', script], {
       cwd: ROOT,

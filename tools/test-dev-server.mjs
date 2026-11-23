@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { fileURLToPath } from 'node:url';
+import { request as httpRequest } from 'node:http';
 import { dirname, join } from 'node:path';
 import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,6 +9,19 @@ import { resolveRequestPath, createDevServer } from './dev-server.mjs';
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 let failures = 0;
 let checks = 0;
+
+function requestWithHost(port, host, path = '/') {
+  return new Promise((resolve, reject) => {
+    const request = httpRequest({
+      host: '127.0.0.1', port, path, method: 'GET', headers: { Host: host }
+    }, (response) => {
+      response.resume();
+      response.on('end', () => resolve(response.statusCode));
+    });
+    request.on('error', reject);
+    request.end();
+  });
+}
 
 function check(name, ok, detail = '') {
   checks += 1;
@@ -52,8 +66,45 @@ try {
   const head = await get('/', { method: 'HEAD' });
   const headBody = await head.text();
   check('HEAD / is 200 and empty', head.status === 200 && headBody.length === 0, head.status + ' body ' + headBody.length);
+
+  const validHost = await requestWithHost(instance.port, '127.0.0.1:' + instance.port, '/package.json');
+  check('loopback Host with listen port is 200', validHost === 200, String(validHost));
+  const localhostHost = await requestWithHost(instance.port, 'localhost:' + instance.port);
+  check('localhost Host with listen port is 200', localhostHost === 200, String(localhostHost));
+  const ipv6Host = await requestWithHost(instance.port, '[::1]:' + instance.port);
+  check('IPv6 loopback Host with listen port is 200', ipv6Host === 200, String(ipv6Host));
+  const maliciousHost = await requestWithHost(instance.port, 'attacker.example:' + instance.port, '/package.json');
+  check('malicious Host is 403 before file access', maliciousHost === 403, String(maliciousHost));
+  const suffixHost = await requestWithHost(instance.port, '127.0.0.1.attacker.example:' + instance.port);
+  check('loopback-looking suffix Host is 403', suffixHost === 403, String(suffixHost));
+  const wrongPort = await requestWithHost(instance.port, '127.0.0.1:' + (instance.port + 1));
+  check('loopback Host with wrong port is 403', wrongPort === 403, String(wrongPort));
 } finally {
   await instance.close();
+}
+
+let rejectedPublicListen = false;
+try {
+  await createDevServer({ root, host: '0.0.0.0', port: 0 });
+} catch (error) {
+  rejectedPublicListen = /explicit allowedHosts/.test(error.message);
+}
+check('non-loopback listen without allowlist is rejected', rejectedPublicListen);
+
+const publicInstance = await createDevServer({
+  root, host: '0.0.0.0', port: 0, allowedHosts: ['dev.example.test']
+});
+try {
+  const allowed = await requestWithHost(publicInstance.port, 'dev.example.test:' + publicInstance.port);
+  check('explicitly allowed external Host is 200', allowed === 200, String(allowed));
+  const local = await requestWithHost(publicInstance.port, '127.0.0.1:' + publicInstance.port);
+  check('loopback remains available on allowlisted listener', local === 200, String(local));
+  const malicious = await requestWithHost(publicInstance.port, 'other.example:' + publicInstance.port, '/package.json');
+  check('unlisted external Host is 403', malicious === 403, String(malicious));
+  const wrongPort = await requestWithHost(publicInstance.port, 'dev.example.test:' + (publicInstance.port + 1));
+  check('allowed hostname with wrong port is 403', wrongPort === 403, String(wrongPort));
+} finally {
+  await publicInstance.close();
 }
 
 const tempRoot = await mkdtemp(join(tmpdir(), 'fs-dev-server-'));

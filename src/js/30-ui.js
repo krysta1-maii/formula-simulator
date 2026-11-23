@@ -300,12 +300,25 @@ function applyRegimeUI(regime) {
   simulationReset({ settle: 0, toast: msg, preserveRunning: true });
 }
 
+const MANEUVER_SETUP_PRESETS = Object.freeze({
+  aeroHighSpeedKerb: Object.freeze({
+    rideHeightF: 24,
+    rideHeightR: 38,
+    bumpStopGapF: 30,
+    bumpStopGapR: 35,
+    aeroLevel: 80,
+    aeroBalance: 46
+  })
+});
+
 function simulationManeuver(kind, params = {}) {
   const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
   if (!preset || preset.category !== 'maneuver') return null;
   const speedKph = Number.isFinite(params.speedKph) ? params.speedKph : (preset.defaultSpeedKph || 0);
   const regime = params.regime || preset.defaultRegime || (speedKph > 0 ? 'cruise' : 'static');
   const speedHold = typeof params.speedHold === 'boolean' ? params.speedHold : Boolean(preset.defaultSpeedHold);
+  const setupPatch = MANEUVER_SETUP_PRESETS[kind] || null;
+  if (setupPatch) applyRigPatch('setup', setupPatch);
   applyRigPatch('condition', {
     venue: 'provingGround',
     regime,
@@ -316,12 +329,12 @@ function simulationManeuver(kind, params = {}) {
   });
   applyRigPatch('input', { steerDeg: 0, throttle: 0, brake: 0 });
   syncControlsFromState();
-  persistRigLayers(['condition']);
+  persistRigLayers(setupPatch ? ['condition', 'setup'] : ['condition']);
   if (typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
     setCameraMode('followOrbit', { immediate: true });
   }
   if (!SIM) SIM = simCreate(state);
-  simReset(SIM, state, { settle: 0 });
+  resetSimulationExperiment(SIM, state, { settle: 0 });
   SIM.running = true;
   if (typeof stampReference === 'function') stampReference(SIM, state);
   const exc = simStartExcitation(SIM, kind, params);
@@ -350,7 +363,10 @@ function simulationManeuver(kind, params = {}) {
   updateSceneFromModel(model);
   refreshTelemetry(model);
   syncSimControls(model);
-  showToast(`已启动机动：${preset.label}${speedKph > 0 ? '（初速 ' + Math.round(speedKph) + ' km/h）' : ''}`);
+  const setupNotice = kind === 'aeroHighSpeedKerb'
+    ? '；已应用车高 24/38 mm、限位间隙 30/35 mm、翼片 80%、气动平衡 46%'
+    : '';
+  showToast(`已启动机动：${preset.label}${speedKph > 0 ? '（初速 ' + Math.round(speedKph) + ' km/h）' : ''}${setupNotice}`);
   return exc;
 }
 
@@ -398,7 +414,7 @@ function simulationExcitation(kind) {
     syncControlsFromState();
     persistRigLayers(['condition']);
     if (typeof setCameraPreset === 'function') setCameraPreset('threeQuarter', true);
-    if (SIM) simReset(SIM, state, { settle: 0 });
+    if (SIM) resetSimulationExperiment(SIM, state, { settle: 0 });
   }
   if (!SIM) SIM = simCreate(state);
   const exc = simStartExcitation(SIM, kind);
@@ -517,7 +533,7 @@ function simulationReset({ settle = 0, toast = '姿态已重置到平衡位置',
     return;
   }
   const wasRunning = SIM.running;
-  simReset(SIM, state, { settle });
+  resetSimulationExperiment(SIM, state, { settle });
   SIM.running = preserveRunning ? wasRunning : true;
   if (typeof stampReference === 'function') stampReference(SIM, state);
   const model = simBuildModel(SIM, state);
@@ -616,17 +632,23 @@ async function copyConfig() {
     await navigator.clipboard.writeText(text);
     ok = true;
   } catch (_error) {
+    const previousFocus = document.activeElement;
+    let textarea = null;
     try {
-      const textarea = document.createElement('textarea');
+      textarea = document.createElement('textarea');
       textarea.value = text;
       textarea.style.position = 'fixed';
       textarea.style.opacity = '0';
       document.body.appendChild(textarea);
       textarea.select();
       ok = document.execCommand('copy');
-      document.body.removeChild(textarea);
     } catch (_second) {
       ok = false;
+    } finally {
+      if (textarea && textarea.parentNode) textarea.parentNode.removeChild(textarea);
+      if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === 'function') {
+        try { previousFocus.focus({ preventScroll: true }); } catch (_focusError) { /* The original node may no longer be focusable. */ }
+      }
     }
   }
   showToast(ok ? '当前参数已复制为 JSON' : '浏览器未允许剪贴板访问，可改用截图');
@@ -1351,7 +1373,10 @@ function setHealthDrawerOpen(open, userTriggered = false) {
   const btn = document.getElementById('btnHealthToggle');
   if (!drawer) return;
   if (userTriggered) UI.healthManualOverride = open;
+  if (!open && drawer.contains(document.activeElement) && btn) btn.focus({ preventScroll: true });
   drawer.classList.toggle('is-collapsed', !open);
+  setPanelInert(drawer, !open);
+  drawer.setAttribute('aria-hidden', String(!open));
   if (btn) {
     btn.setAttribute('aria-expanded', String(Boolean(open)));
     btn.textContent = open ? '收起' : '详情';
@@ -1615,8 +1640,12 @@ function refreshTelemetry(model) {
       detail.textContent = '平面自由度已停在台面边界，按“重置姿态”回到中心。';
     } else if (model.trim && model.trim.feasible === false) {
       warning.hidden = false;
-      title.textContent = '稳态配平超出当前包线';
-      detail.textContent = `${model.trim.limitLabel}；已按安全极限 ${model.trim.achievedLatG.toFixed(2)} G 输出有效稳态初值。`;
+      const invalidTrim = model.trim.reason === 'unsupported' || model.trim.reason === 'residual';
+      title.textContent = model.trim.reason === 'unsupported' ? '当前工况不支持直道巡航配平'
+        : (model.trim.reason === 'residual' ? '稳态配平残差未收敛' : '稳态配平超出当前包线');
+      detail.textContent = invalidTrim
+        ? `${model.trim.limitLabel}；当前结果不能作为稳态初值。`
+        : `${model.trim.limitLabel}；已按安全极限 ${model.trim.achievedLatG.toFixed(2)} G 输出有效稳态初值。`;
     } else if (sim && sim.sliding && sim.branch !== 'tire') {
       warning.hidden = false;
       title.textContent = '切向摩擦不足，车辆滑移';

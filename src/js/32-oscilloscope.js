@@ -78,6 +78,9 @@ const OSC = {
   lastSummary: null,
   hoverIndex: -1,
   hoverX: null,
+  cursorPinned: false,
+  cursorKeyboard: false,
+  generation: 0,
   canvas: null,
   ctx: null,
   lastDrawAt: 0,
@@ -88,17 +91,55 @@ function oscSetupTag() {
   return `${state.tireCompound || 'C3'} · BB ${Math.round(state.brakeBias || 56)}% · k ${Math.round(state.wheelRateF)}/${Math.round(state.wheelRateR)} · ARB ${Math.round(state.arbFront)}/${Math.round(state.arbRear)}`;
 }
 
+const OSC_CURSOR_HINT = '点击、触摸波形，或聚焦后使用左右方向键读取时刻；Home / End 跳到首尾';
+
 function oscResetBuffer() {
   OSC.samples = [];
   OSC.run = null;
   OSC.lastSummary = null;
   OSC.hoverIndex = -1;
+  OSC.hoverX = null;
+  OSC.cursorPinned = false;
+  OSC.cursorKeyboard = false;
   OSC.dirty = true;
+  const readout = document.getElementById('oscHoverReadout');
+  if (readout) readout.textContent = OSC_CURSOR_HINT;
+  if (OSC.canvas) {
+    OSC.canvas.setAttribute('aria-valuenow', '0');
+    OSC.canvas.setAttribute('aria-valuetext', OSC_CURSOR_HINT);
+  }
+}
+
+function oscResetExperiment() {
+  OSC.generation += 1;
+  oscResetBuffer();
+  return OSC.generation;
+}
+
+function oscCreateSampleSink() {
+  const generation = OSC.generation;
+  return (sample) => oscRecordSample(sample, generation);
+}
+
+function oscBindSimulation(sim) {
+  if (!sim) return null;
+  sim.onSample = oscCreateSampleSink();
+  return sim.onSample;
+}
+
+function oscEndRun() {
+  if (!OSC.run) return null;
+  OSC.run.active = false;
+  OSC.lastSummary = oscComputeSummary(OSC.run.samples, OSC.run);
+  OSC.dirty = true;
+  return OSC.lastSummary;
 }
 
 function oscBeginRun(kind, startTime, meta = {}) {
   const duration = Number.isFinite(meta.duration) ? meta.duration : 2.0;
   const tailDuration = Number.isFinite(meta.tailDuration) ? meta.tailDuration : 0.8;
+  OSC.generation += 1;
+  OSC.samples = [];
   OSC.run = {
     kind: kind || 'manual',
     label: meta.label || kind || '工况',
@@ -106,14 +147,22 @@ function oscBeginRun(kind, startTime, meta = {}) {
     duration,
     captureUntil: (Number.isFinite(startTime) ? startTime : 0) + duration + tailDuration,
     active: true,
+    generation: OSC.generation,
     samples: [],
     setupTag: oscSetupTag()
   };
+  OSC.lastSummary = null;
+  OSC.hoverIndex = -1;
+  OSC.hoverX = null;
+  OSC.cursorPinned = false;
+  OSC.cursorKeyboard = false;
+  if (typeof SIM !== 'undefined' && SIM) oscBindSimulation(SIM);
   OSC.dirty = true;
 }
 
-function oscRecordSample(sample) {
-  if (!sample) return;
+function oscRecordSample(sample, generation = OSC.generation) {
+  if (!sample || !Number.isFinite(sample.t) || generation !== OSC.generation) return false;
+  if (OSC.run && generation === OSC.run.generation && sample.t + 1e-9 < OSC.run.startTime) return false;
   OSC.samples.push(sample);
   if (OSC.samples.length > OSC_CAPACITY) {
     OSC.samples.shift();
@@ -121,18 +170,18 @@ function oscRecordSample(sample) {
   if (OSC.run && OSC.run.active) {
     if (sample.t <= OSC.run.captureUntil && OSC.run.samples.length < OSC_CAPACITY) {
       const relSample = Object.assign({}, sample, {
-        tRel: Math.max(0, sample.t - OSC.run.startTime)
+        tRel: sample.t - OSC.run.startTime
       });
       OSC.run.samples.push(relSample);
       OSC.lastSummary = oscComputeSummary(OSC.run.samples, OSC.run);
     } else {
-      OSC.run.active = false;
-      OSC.lastSummary = oscComputeSummary(OSC.run.samples, OSC.run);
+      oscEndRun();
     }
-  } else if (OSC.samples.length >= 2) {
+  } else if (!OSC.run && OSC.samples.length >= 2) {
     OSC.lastSummary = oscComputeSummary(OSC.samples, null);
   }
   OSC.dirty = true;
+  return true;
 }
 
 function oscComputeSummary(samples, runMeta) {
@@ -283,7 +332,7 @@ function oscComputeSummary(samples, runMeta) {
 }
 
 function oscActiveSeriesSamples() {
-  if (OSC.run && OSC.run.samples.length >= 2) return OSC.run.samples;
+  if (OSC.run) return OSC.run.samples;
   return OSC.samples;
 }
 
@@ -359,6 +408,12 @@ function oscGetState() {
     hasBaselineA: Boolean(OSC.baselineA),
     runKind: OSC.run ? OSC.run.kind : null,
     runActive: Boolean(OSC.run && OSC.run.active),
+    generation: OSC.generation,
+    runGeneration: OSC.run ? OSC.run.generation : null,
+    runSampleCount: OSC.run ? OSC.run.samples.length : 0,
+    cursorIndex: OSC.hoverIndex,
+    cursorPinned: OSC.cursorPinned,
+    cursorKeyboard: OSC.cursorKeyboard,
     summary: summary ? Object.assign({}, summary) : null,
     baselineA: OSC.baselineA && OSC.baselineA.summary ? Object.assign({}, OSC.baselineA.summary) : null
   };
@@ -442,6 +497,7 @@ function oscDraw(force = false) {
 
   const maxLen = Math.max(samplesB.length, samplesA ? samplesA.length : 0, 2);
   const maxTime = Math.max(1.0, (maxLen - 1) * OSC_DT);
+  canvas.setAttribute('aria-valuemax', maxTime.toFixed(2));
   const xOfIndex = (idx, list) => {
     const tVal = (list && list[idx] && Number.isFinite(list[idx].tRel)) ? list[idx].tRel : idx * OSC_DT;
     return padL + clamp(tVal / maxTime, 0, 1) * plotW;
@@ -547,10 +603,17 @@ function oscDraw(force = false) {
   // Hover crosshair
   if (OSC.hoverX != null && OSC.hoverX >= padL && OSC.hoverX <= padL + plotW && samplesB.length >= 2) {
     const frac = clamp((OSC.hoverX - padL) / plotW, 0, 1);
-    const hoverT = frac * maxTime;
-    const idxB = clamp(Math.round(hoverT / OSC_DT), 0, samplesB.length - 1);
+    let hoverT = frac * maxTime;
+    let idxB;
+    if (OSC.cursorKeyboard && OSC.hoverIndex >= 0) {
+      idxB = clamp(OSC.hoverIndex, 0, samplesB.length - 1);
+      const selected = samplesB[idxB];
+      hoverT = Number.isFinite(selected.tRel) ? selected.tRel : idxB * OSC_DT;
+    } else {
+      idxB = clamp(Math.round(hoverT / OSC_DT), 0, samplesB.length - 1);
+    }
     OSC.hoverIndex = idxB;
-    const cx = padL + frac * plotW;
+    const cx = padL + clamp(hoverT / maxTime, 0, 1) * plotW;
     ctx.strokeStyle = 'rgba(233,237,242,0.55)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -574,8 +637,11 @@ function oscDraw(force = false) {
         parts.push(`${ser.label} ${fmtV(vB)} ${uLabel}`);
       }
     }
+    const text = parts.join(' · ');
     const readout = document.getElementById('oscHoverReadout');
-    if (readout) readout.textContent = parts.join(' · ');
+    if (readout) readout.textContent = text;
+    canvas.setAttribute('aria-valuenow', hoverT.toFixed(2));
+    canvas.setAttribute('aria-valuetext', text);
   }
 
   ctx.restore();
@@ -627,8 +693,8 @@ function oscRenderSummaryDOM() {
   };
   const showManeuverMetrics = Boolean(summary && summary.isManeuver);
   if (showManeuverMetrics) {
-    const isBrake = summary.kind === 'heavyBrake' || summary.kind === 'trailBrake';
-    const isSteer = summary.kind === 'stepSteer' || summary.kind === 'chicaneFlick' || summary.kind === 'exitPower';
+    const isBrake = summary.kind === 'heavyBrake' || summary.kind === 'trailBrake' || summary.kind === 'aeroHeavyBrake';
+    const isSteer = summary.kind === 'stepSteer' || summary.kind === 'chicaneFlick' || summary.kind === 'exitPower' || summary.kind === 'aeroSlowSteer' || summary.kind === 'aeroFastSteer';
     if (isBrake) {
       setLabel('sumLabel0', '制动距离');
       setMetric('sumCplv', 'sumCplvDelta', summary.brakeDistM, baseA ? baseA.brakeDistM : NaN, (v) => v.toFixed(1) + ' m', true);
@@ -915,22 +981,83 @@ function drawKinematicsCanvas(curve) {
   ctx.restore();
 }
 
+function oscMoveCursor(index) {
+  const samples = oscActiveSeriesSamples();
+  if (!samples.length) return false;
+  const maxLen = Math.max(samples.length, OSC.baselineA ? OSC.baselineA.samples.length : 0, 2);
+  const maxTime = Math.max(1.0, (maxLen - 1) * OSC_DT);
+  const next = clamp(index, 0, samples.length - 1);
+  const sample = samples[next];
+  const tRel = Number.isFinite(sample.tRel) ? sample.tRel : next * OSC_DT;
+  const rect = (OSC.canvas || oscEnsureCanvas()).getBoundingClientRect();
+  const cssW = Math.max(160, Math.round(rect.width || 316));
+  const plotW = Math.max(20, cssW - 38 - 8);
+  OSC.hoverIndex = next;
+  OSC.hoverX = 38 + clamp(tRel / maxTime, 0, 1) * plotW;
+  OSC.cursorPinned = true;
+  OSC.cursorKeyboard = true;
+  OSC.dirty = true;
+  oscDraw(true);
+  return true;
+}
+
 function bindOscilloscopeUI() {
   const canvas = oscEnsureCanvas();
   if (canvas && typeof listenUI === 'function') {
-    listenUI(canvas, 'pointermove', (event) => {
+    const locatePointer = (event, pinned) => {
       const rect = canvas.getBoundingClientRect();
       OSC.hoverX = event.clientX - rect.left;
+      if (pinned) {
+        OSC.cursorPinned = true;
+        OSC.cursorKeyboard = false;
+      }
       OSC.dirty = true;
       oscDraw(true);
+    };
+    listenUI(canvas, 'pointermove', (event) => {
+      if (event.pointerType === 'touch' && !OSC.cursorPinned) return;
+      // A deliberate pointer gesture takes over from keyboard navigation even
+      // while the canvas retains focus; no extra click or blur is required.
+      OSC.cursorKeyboard = false;
+      locatePointer(event, false);
+    });
+    listenUI(canvas, 'pointerdown', (event) => {
+      event.preventDefault();
+      canvas.focus({ preventScroll: true });
+      locatePointer(event, true);
+      if (event.pointerType !== 'mouse' && canvas.setPointerCapture) {
+        try { canvas.setPointerCapture(event.pointerId); } catch (_error) { /* Pointer may already be released. */ }
+      }
     });
     listenUI(canvas, 'pointerleave', () => {
+      if (OSC.cursorPinned || document.activeElement === canvas) return;
       OSC.hoverX = null;
       OSC.hoverIndex = -1;
       const readout = document.getElementById('oscHoverReadout');
-      if (readout) readout.textContent = '悬停波形读取 A/B 时刻差值';
+      if (readout) readout.textContent = OSC_CURSOR_HINT;
+      canvas.setAttribute('aria-valuetext', OSC_CURSOR_HINT);
       OSC.dirty = true;
       oscDraw(true);
+    });
+    listenUI(canvas, 'keydown', (event) => {
+      const samples = oscActiveSeriesSamples();
+      if (!samples.length) return;
+      const step = event.shiftKey ? 10 : 1;
+      let next = OSC.hoverIndex;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+        next = (next < 0 ? -1 : next) + step;
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+        next = (next < 0 ? samples.length : next) - step;
+      } else if (event.key === 'Home') {
+        next = 0;
+      } else if (event.key === 'End') {
+        next = samples.length - 1;
+      } else {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      oscMoveCursor(next);
     });
   }
   $$('[data-osc-channel]').forEach((btn) => {
@@ -967,6 +1094,10 @@ if (typeof FS !== 'undefined' && FS && FS.osc) {
     OSC,
     OSC_CHANNEL_DEFS,
     oscResetBuffer,
+    oscResetExperiment,
+    oscCreateSampleSink,
+    oscBindSimulation,
+    oscEndRun,
     oscBeginRun,
     oscRecordSample,
     oscComputeSummary,
@@ -976,6 +1107,7 @@ if (typeof FS !== 'undefined' && FS && FS.osc) {
     oscGetState,
     oscDraw,
     oscRenderSummaryDOM,
+    oscMoveCursor,
     drawFrictionCirclesCanvas,
     drawKinematicsCanvas,
     bindOscilloscopeUI

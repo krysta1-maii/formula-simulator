@@ -1425,6 +1425,11 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   border-radius: 8px;
   background: #070c12;
   cursor: crosshair;
+  touch-action: none;
+}
+.osc-canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .osc-hover {
   margin-top: 5px;
@@ -1835,7 +1840,7 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
         </div>
         <div class="aero-maneuver-grid" role="group" aria-label="高速气动复合实验">
           <button type="button" class="btn btn-aero" data-maneuver="aeroHeavyBrake" id="btnManAeroBrake">300→80 重刹</button>
-          <button type="button" class="btn btn-aero" data-maneuver="aeroHighSpeedKerb" id="btnManAeroKerb">290 吃路肩</button>
+          <button type="button" class="btn btn-aero" data-maneuver="aeroHighSpeedKerb" id="btnManAeroKerb" title="应用实验预设：前后车高 24/38 mm、限位间隙 30/35 mm、翼片 80%、气动平衡 46%">290 吃路肩</button>
           <button type="button" class="btn btn-aero" data-maneuver="aeroSlowSteer" id="btnManAeroSlow">90 慢弯阶跃</button>
           <button type="button" class="btn btn-aero" data-maneuver="aeroFastSteer" id="btnManAeroFast">240 快弯阶跃</button>
         </div>
@@ -2312,8 +2317,8 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
             <button type="button" class="osc-tab" data-osc-channel="wheelSpeed" aria-pressed="false">轮速</button>
           </div>
         </div>
-        <canvas id="oscCanvas" class="osc-canvas" width="316" height="144" aria-label="时域波形图"></canvas>
-        <div class="osc-hover" id="oscHoverReadout">悬停波形读取 A/B 时刻差值</div>
+        <canvas id="oscCanvas" class="osc-canvas" width="316" height="144" tabindex="0" role="slider" aria-label="示波器时刻游标" aria-describedby="oscHoverReadout" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0" aria-valuetext="点击、触摸波形，或使用左右方向键读取时刻"></canvas>
+        <div class="osc-hover" id="oscHoverReadout" role="status" aria-live="polite" aria-atomic="true">点击、触摸波形，或聚焦后使用左右方向键读取时刻；Home / End 跳到首尾</div>
         <div class="osc-toolbar">
           <button type="button" class="osc-btn is-primary" id="btnPinA">锁定基准 A</button>
           <button type="button" class="osc-btn" id="btnClearA" disabled>清除 A</button>
@@ -2348,7 +2353,7 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
         <button type="button" class="link-btn" id="btnHealthToggle" aria-expanded="false" aria-controls="healthDrawer">详情</button>
       </div>
 
-      <div class="health-drawer is-collapsed" id="healthDrawer">
+      <div class="health-drawer is-collapsed" id="healthDrawer" inert aria-hidden="true">
         <div class="checks" id="checkList" aria-label="模型校核"></div>
 
         <details class="telemetry-details">
@@ -3196,8 +3201,12 @@ function loadPersistedState() {
     if (!rawLegacy) return null;
     const legacy = JSON.parse(rawLegacy);
     if (legacy && typeof legacy === 'object') {
+      // Runtime controls and experiments never survive a storage upgrade.
       delete legacy.steer;
       delete legacy.steerDeg;
+      delete legacy.throttle;
+      delete legacy.brake;
+      delete legacy.excitation;
     }
     return sanitizeState(legacy);
   } catch (_error) {
@@ -4224,8 +4233,12 @@ function evalSawtoothBurst(t, t0, burst, freqHz, ampM) {
   const norm = 1 / 1.12;
   const raw = 0.5 * (1 - Math.cos(th) + 0.24 * Math.sin(2 * th)) * norm;
   const dRaw = 0.5 * (omega * Math.sin(th) + 0.48 * omega * Math.cos(2 * th)) * norm;
+  const y = ampM * env.w * raw;
+  // Differentiate the same non-negative function that is returned. On a
+  // clipped platform the analytical derivative is exactly zero.
+  if (y <= 0) return { y: 0, dy: 0 };
   return {
-    y: Math.max(0, ampM * env.w * raw),
+    y,
     dy: ampM * (env.dw * raw + env.w * dRaw)
   };
 }
@@ -6421,6 +6434,9 @@ function simCreate(source = state, options = {}) {
 function simReset(sim, source = state, options = {}) {
   const settle = options.settle || 0;
   const snapshot = simSetupSnapshot(source);
+  // Discard the previous operating point before rack calibration. Otherwise a
+  // corner trim can leak its steer angle into a static or maneuver reset.
+  sim.trim = null;
   sim.reference = computeStatic(snapshot);
   sim.state = simEquilibriumState(sim.reference);
   sim.tireState = { kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0] };
@@ -7585,7 +7601,8 @@ function simIntegrate(sim, dt) {
     sim.solverFailed = false;
     sim.solverFailureSteps = 0;
     sim.impulse = null;
-    sim.accumulator = 0;
+    // simAdvance owns the accumulator. Keep its non-negative backlog intact so
+    // the outer fixed-step loop accounts for every accepted or dropped second.
   }
 
   if (evaluation.degraded) {
@@ -8855,13 +8872,44 @@ function trimOmegaFromKappa(vLong, kappa, wheelRadius) {
   const R = wheelRadius > 0.05 ? wheelRadius : 0.36;
   const vEps = typeof TIRE_V_EPS === 'number' ? TIRE_V_EPS : 0.8;
   const k = clamp(kappa, -0.95, 0.92);
-  let vWheel;
-  if (vLong >= vEps) {
-    vWheel = k >= 0 ? (vLong / Math.max(1 - k, 0.08)) : (vLong * (1 + k));
-  } else if (vLong <= -vEps) {
-    vWheel = k <= 0 ? (vLong / Math.max(1 + k, 0.08)) : (vLong * (1 - k));
-  } else {
-    vWheel = vLong + k * vEps;
+  const absVLong = Math.abs(vLong);
+  const candidates = [];
+
+  // A formula derived on one max(|vLong|, |vWheel|, vEps) branch is
+  // admissible only if its result satisfies that branch's assumptions.
+  // Back-substitution also protects the branch boundaries from round-off.
+  const accept = (vWheel) => {
+    if (!Number.isFinite(vWheel)) return;
+    const denominator = Math.max(absVLong, Math.abs(vWheel), vEps);
+    const actual = clamp((vWheel - vLong) / denominator, -2, 2);
+    if (Math.abs(actual - k) <= 1e-10) candidates.push(vWheel);
+  };
+
+  if (absVLong <= vEps) {
+    const vWheel = vLong + k * vEps;
+    if (Math.abs(vWheel) <= vEps) accept(vWheel);
+  }
+
+  if (absVLong >= vEps) {
+    const vWheel = vLong + k * absVLong;
+    if (Math.abs(vWheel) <= absVLong) accept(vWheel);
+  }
+
+  for (const sign of [-1, 1]) {
+    const denominator = 1 - sign * k;
+    if (Math.abs(denominator) <= 1e-12) continue;
+    const vWheel = vLong / denominator;
+    if (Math.sign(vWheel) === sign && Math.abs(vWheel) >= Math.max(absVLong, vEps)) {
+      accept(vWheel);
+    }
+  }
+
+  if (candidates.length === 0) return NaN;
+  // The continuous inverse is unique away from branch boundaries; choosing
+  // the smallest speed also makes coincident boundary candidates deterministic.
+  let vWheel = candidates[0];
+  for (let i = 1; i < candidates.length; i += 1) {
+    if (Math.abs(candidates[i]) < Math.abs(vWheel)) vWheel = candidates[i];
   }
   return vWheel / R;
 }
@@ -9068,7 +9116,9 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
 function trimResidualNorm(vec) {
   let m = 0;
   for (let i = 0; i < vec.length; i += 1) {
-    const v = Math.abs(vec[i]);
+    const value = vec[i];
+    if (!Number.isFinite(value)) return Infinity;
+    const v = Math.abs(value);
     if (v > m) m = v;
   }
   return m;
@@ -9162,12 +9212,17 @@ function trimSolveCruise(scratch, v0, zInit, maxIter = 16) {
   }
 
   const powerLimited = z[5] > 1.0005;
-  const converged = norm < 0.5 && !powerLimited && !cur.rearTractionSaturated && cur.ev.solverOk;
+  const baseConverged = norm < 0.5 && !powerLimited && !cur.rearTractionSaturated && cur.ev.solverOk;
+  // The four-variable Newton solve is only a candidate. Cruise feasibility
+  // also requires the otherwise unconstrained Fz and My residuals to vanish.
+  const fullResidual = trimResidualNorm(cur.res6);
+  const converged = baseConverged && fullResidual < 0.5;
   return {
     z,
     evalPack: cur,
-    residual: norm,
+    residual: fullResidual,
     iterations,
+    baseConverged,
     converged,
     powerLimited,
     rearTractionSaturated: cur.rearTractionSaturated
@@ -9404,17 +9459,32 @@ function computeTrim(source = state, reference = null, options = {}) {
   }
 
   if (regime === 'cruise' || Math.abs(targetLatG) <= 1e-4) {
+    const unsupported = [];
+    if (Number.isFinite(snap.slope) && Math.abs(snap.slope) > 1e-9) unsupported.push(`坡度=${snap.slope.toFixed(3)}°`);
+    if (Number.isFinite(snap.bank) && Math.abs(snap.bank) > 1e-9) unsupported.push(`横坡=${snap.bank.toFixed(3)}°`);
+    if (Number.isFinite(snap.cgLateral) && Math.abs(snap.cgLateral) > 1e-9) unsupported.push(`横向质心偏移=${snap.cgLateral.toFixed(3)} m`);
+    if (unsupported.length > 0) {
+      return trimPackResult('cruise', ref, speedKph, 0, 0, 0, false, 'unsupported', null,
+        `直道巡航仅支持零坡度、零横坡且横向质心居中的平路（${unsupported.join('，')}）`, {
+          z: cruiseSol.z,
+          evalPack: cruiseSol.evalPack,
+          residual: cruiseSol.residual,
+          iterations: cruiseSol.iterations,
+          steerDeg: 0
+        });
+    }
     if (!cruiseSol.converged) {
-      const reason = cruiseSol.powerLimited ? 'power' : 'traction';
-      const label = cruiseSol.powerLimited ? '超出后轴动力极速上限' : '超出后轮驱动附着上限';
+      const reason = cruiseSol.powerLimited ? 'power' : (cruiseSol.baseConverged ? 'residual' : 'traction');
+      const label = cruiseSol.powerLimited ? '超出后轴动力极速上限'
+        : (cruiseSol.baseConverged ? '巡航六分量残差未收敛' : '超出后轮驱动附着上限');
       // Clamp throttle to 1.0 and evaluate the physical attitude at max throttle.
       const zClamped = cruiseSol.z.slice();
       zClamped[5] = clamp(zClamped[5], 0, 1);
       const evPack = trimEvaluateCandidate(scratch, v0, 0, zClamped, false);
-      return trimPackResult('cruise', ref, speedKph, 0, 0, 0, false, reason, 'rear', label, {
+      return trimPackResult('cruise', ref, speedKph, 0, 0, 0, false, reason, cruiseSol.baseConverged ? null : 'rear', label, {
         z: zClamped,
         evalPack: evPack,
-        residual: trimResidualNorm([evPack.res6[0], evPack.res6[1], evPack.res6[3], evPack.res6[5]]),
+        residual: trimResidualNorm(evPack.res6),
         iterations: cruiseSol.iterations,
         steerDeg: 0
       });
@@ -9429,7 +9499,9 @@ function computeTrim(source = state, reference = null, options = {}) {
   }
 
   // Steady-state cornering via continuation from 0 G -> targetLatG.
-  if (!cruiseSol.converged) {
+  // A non-zero Fz/My in the four-variable seed is corrected by the full
+  // six-variable corner solve; only failure of the seed solve itself is fatal.
+  if (!cruiseSol.baseConverged) {
     return trimPackResult('corner', ref, speedKph, targetLatG, 0, 0, false, 'power', 'rear', '直道巡航已达动力上限', {
       z: cruiseSol.z,
       evalPack: cruiseSol.evalPack,
@@ -9607,7 +9679,8 @@ const S = {
   teardownDone: false,
   listeners: [],
   resizeObserver: null,
-  portraitChange: null
+  portraitChange: null,
+  reducedMotionChange: null
 };
 
 const MAT = {};
@@ -9664,7 +9737,8 @@ const CAMERA = {
   onChange: null
 };
 
-const REDUCED_MOTION = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const REDUCED_MOTION_QUERY = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+let REDUCED_MOTION = Boolean(REDUCED_MOTION_QUERY && REDUCED_MOTION_QUERY.matches);
 
 /* ------------------------------ utilities ------------------------------ */
 
@@ -11238,6 +11312,7 @@ function setCameraMode(mode, { immediate = false } = {}) {
 function setCameraPreset(name, immediate = false) {
   const preset = CAMERA_PRESETS[name];
   if (!preset) return;
+  handleReducedMotionChange();
   CAMERA.mode = 'preset';
   state.cameraMode = 'preset';
   if (typeof RIG_CONFIG !== 'undefined' && RIG_CONFIG.view) RIG_CONFIG.view.cameraMode = 'preset';
@@ -11256,7 +11331,7 @@ function setCameraPreset(name, immediate = false) {
   const to = { theta: preset.theta, phi: preset.phi, zoom: presetZoom(preset), target };
   CAMERA.preset = name;
   CAMERA.userMoved = false;
-  if (immediate || !S.initialized) {
+  if (immediate || REDUCED_MOTION || !S.initialized) {
     CAMERA.transition = null;
     applyCameraView(to);
   } else {
@@ -11287,6 +11362,20 @@ function cancelCameraTransition() {
   CAMERA.goalPhi = CAMERA.phi;
   CAMERA.goalZoom = CAMERA.zoom;
   CAMERA.goalTarget.copy(CAMERA.target);
+}
+
+function handleReducedMotionChange(event) {
+  REDUCED_MOTION = REDUCED_MOTION_QUERY
+    ? Boolean(REDUCED_MOTION_QUERY.matches)
+    : Boolean(event && event.matches);
+  if (!REDUCED_MOTION) return;
+  cancelCameraTransition();
+  if (!autoRotate) return;
+  // Do not leave a damped orbit goal ahead of the rendered camera: switching
+  // the preference stops the visual motion now, without touching simulation.
+  autoRotate = false;
+  CAMERA.goalTheta = CAMERA.theta;
+  if (typeof setAutoRotate === 'function') setAutoRotate(false);
 }
 
 /** Any deliberate camera gesture leaves the preset and stops auto-rotate. */
@@ -11519,6 +11608,7 @@ function initCameraControls() {
 }
 
 function updateCamera(dt) {
+  handleReducedMotionChange();
   if (CAMERA.transition) {
     const tr = CAMERA.transition;
     tr.t = Math.min(1, tr.t + Math.max(0, dt) / tr.duration);
@@ -11711,6 +11801,11 @@ function initScene() {
   };
   if (PORTRAIT_QUERY.addEventListener) PORTRAIT_QUERY.addEventListener('change', S.portraitChange);
   else if (PORTRAIT_QUERY.addListener) PORTRAIT_QUERY.addListener(S.portraitChange);
+  S.reducedMotionChange = handleReducedMotionChange;
+  if (REDUCED_MOTION_QUERY) {
+    if (REDUCED_MOTION_QUERY.addEventListener) REDUCED_MOTION_QUERY.addEventListener('change', S.reducedMotionChange);
+    else if (REDUCED_MOTION_QUERY.addListener) REDUCED_MOTION_QUERY.addListener(S.reducedMotionChange);
+  }
 
   updateCamera(0.016);
   S.initialized = true;
@@ -11732,6 +11827,13 @@ function teardownScene() {
     if (PORTRAIT_QUERY.removeEventListener) PORTRAIT_QUERY.removeEventListener('change', S.portraitChange);
     else if (PORTRAIT_QUERY.removeListener) PORTRAIT_QUERY.removeListener(S.portraitChange);
     S.portraitChange = null;
+  }
+  if (S.reducedMotionChange) {
+    if (REDUCED_MOTION_QUERY) {
+      if (REDUCED_MOTION_QUERY.removeEventListener) REDUCED_MOTION_QUERY.removeEventListener('change', S.reducedMotionChange);
+      else if (REDUCED_MOTION_QUERY.removeListener) REDUCED_MOTION_QUERY.removeListener(S.reducedMotionChange);
+    }
+    S.reducedMotionChange = null;
   }
   CAMERA.onChange = null;
   CAMERA.transition = null;
@@ -12125,9 +12227,13 @@ function disposeGroupChildren(group, options = {}) {
   const materialSet = new Set();
   group.traverse((object) => {
     if (object.geometry) geometries.add(object.geometry);
-    const material = object.material;
-    if (Array.isArray(material)) material.forEach((item) => { if (item) materialSet.add(item); });
-    else if (material) materialSet.add(material);
+    // X-ray replaces the live material, so the displaced original is also an
+    // owned resource. Flatten both forms into one set to preserve de-duplication.
+    const candidates = [object.material, object.userData && object.userData.originalMaterial];
+    for (const candidate of candidates) {
+      if (Array.isArray(candidate)) candidate.forEach((item) => { if (item) materialSet.add(item); });
+      else if (candidate) materialSet.add(candidate);
+    }
   });
   let geometryDisposed = 0;
   let materialDisposed = 0;
@@ -15173,12 +15279,25 @@ function applyRegimeUI(regime) {
   simulationReset({ settle: 0, toast: msg, preserveRunning: true });
 }
 
+const MANEUVER_SETUP_PRESETS = Object.freeze({
+  aeroHighSpeedKerb: Object.freeze({
+    rideHeightF: 24,
+    rideHeightR: 38,
+    bumpStopGapF: 30,
+    bumpStopGapR: 35,
+    aeroLevel: 80,
+    aeroBalance: 46
+  })
+});
+
 function simulationManeuver(kind, params = {}) {
   const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
   if (!preset || preset.category !== 'maneuver') return null;
   const speedKph = Number.isFinite(params.speedKph) ? params.speedKph : (preset.defaultSpeedKph || 0);
   const regime = params.regime || preset.defaultRegime || (speedKph > 0 ? 'cruise' : 'static');
   const speedHold = typeof params.speedHold === 'boolean' ? params.speedHold : Boolean(preset.defaultSpeedHold);
+  const setupPatch = MANEUVER_SETUP_PRESETS[kind] || null;
+  if (setupPatch) applyRigPatch('setup', setupPatch);
   applyRigPatch('condition', {
     venue: 'provingGround',
     regime,
@@ -15189,12 +15308,12 @@ function simulationManeuver(kind, params = {}) {
   });
   applyRigPatch('input', { steerDeg: 0, throttle: 0, brake: 0 });
   syncControlsFromState();
-  persistRigLayers(['condition']);
+  persistRigLayers(setupPatch ? ['condition', 'setup'] : ['condition']);
   if (typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
     setCameraMode('followOrbit', { immediate: true });
   }
   if (!SIM) SIM = simCreate(state);
-  simReset(SIM, state, { settle: 0 });
+  resetSimulationExperiment(SIM, state, { settle: 0 });
   SIM.running = true;
   if (typeof stampReference === 'function') stampReference(SIM, state);
   const exc = simStartExcitation(SIM, kind, params);
@@ -15223,7 +15342,10 @@ function simulationManeuver(kind, params = {}) {
   updateSceneFromModel(model);
   refreshTelemetry(model);
   syncSimControls(model);
-  showToast(`已启动机动：${preset.label}${speedKph > 0 ? '（初速 ' + Math.round(speedKph) + ' km/h）' : ''}`);
+  const setupNotice = kind === 'aeroHighSpeedKerb'
+    ? '；已应用车高 24/38 mm、限位间隙 30/35 mm、翼片 80%、气动平衡 46%'
+    : '';
+  showToast(`已启动机动：${preset.label}${speedKph > 0 ? '（初速 ' + Math.round(speedKph) + ' km/h）' : ''}${setupNotice}`);
   return exc;
 }
 
@@ -15271,7 +15393,7 @@ function simulationExcitation(kind) {
     syncControlsFromState();
     persistRigLayers(['condition']);
     if (typeof setCameraPreset === 'function') setCameraPreset('threeQuarter', true);
-    if (SIM) simReset(SIM, state, { settle: 0 });
+    if (SIM) resetSimulationExperiment(SIM, state, { settle: 0 });
   }
   if (!SIM) SIM = simCreate(state);
   const exc = simStartExcitation(SIM, kind);
@@ -15390,7 +15512,7 @@ function simulationReset({ settle = 0, toast = '姿态已重置到平衡位置',
     return;
   }
   const wasRunning = SIM.running;
-  simReset(SIM, state, { settle });
+  resetSimulationExperiment(SIM, state, { settle });
   SIM.running = preserveRunning ? wasRunning : true;
   if (typeof stampReference === 'function') stampReference(SIM, state);
   const model = simBuildModel(SIM, state);
@@ -15489,17 +15611,23 @@ async function copyConfig() {
     await navigator.clipboard.writeText(text);
     ok = true;
   } catch (_error) {
+    const previousFocus = document.activeElement;
+    let textarea = null;
     try {
-      const textarea = document.createElement('textarea');
+      textarea = document.createElement('textarea');
       textarea.value = text;
       textarea.style.position = 'fixed';
       textarea.style.opacity = '0';
       document.body.appendChild(textarea);
       textarea.select();
       ok = document.execCommand('copy');
-      document.body.removeChild(textarea);
     } catch (_second) {
       ok = false;
+    } finally {
+      if (textarea && textarea.parentNode) textarea.parentNode.removeChild(textarea);
+      if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === 'function') {
+        try { previousFocus.focus({ preventScroll: true }); } catch (_focusError) { /* The original node may no longer be focusable. */ }
+      }
     }
   }
   showToast(ok ? '当前参数已复制为 JSON' : '浏览器未允许剪贴板访问，可改用截图');
@@ -16224,7 +16352,10 @@ function setHealthDrawerOpen(open, userTriggered = false) {
   const btn = document.getElementById('btnHealthToggle');
   if (!drawer) return;
   if (userTriggered) UI.healthManualOverride = open;
+  if (!open && drawer.contains(document.activeElement) && btn) btn.focus({ preventScroll: true });
   drawer.classList.toggle('is-collapsed', !open);
+  setPanelInert(drawer, !open);
+  drawer.setAttribute('aria-hidden', String(!open));
   if (btn) {
     btn.setAttribute('aria-expanded', String(Boolean(open)));
     btn.textContent = open ? '收起' : '详情';
@@ -16488,8 +16619,12 @@ function refreshTelemetry(model) {
       detail.textContent = '平面自由度已停在台面边界，按“重置姿态”回到中心。';
     } else if (model.trim && model.trim.feasible === false) {
       warning.hidden = false;
-      title.textContent = '稳态配平超出当前包线';
-      detail.textContent = `${model.trim.limitLabel}；已按安全极限 ${model.trim.achievedLatG.toFixed(2)} G 输出有效稳态初值。`;
+      const invalidTrim = model.trim.reason === 'unsupported' || model.trim.reason === 'residual';
+      title.textContent = model.trim.reason === 'unsupported' ? '当前工况不支持直道巡航配平'
+        : (model.trim.reason === 'residual' ? '稳态配平残差未收敛' : '稳态配平超出当前包线');
+      detail.textContent = invalidTrim
+        ? `${model.trim.limitLabel}；当前结果不能作为稳态初值。`
+        : `${model.trim.limitLabel}；已按安全极限 ${model.trim.achievedLatG.toFixed(2)} G 输出有效稳态初值。`;
     } else if (sim && sim.sliding && sim.branch !== 'tire') {
       warning.hidden = false;
       title.textContent = '切向摩擦不足，车辆滑移';
@@ -17077,6 +17212,9 @@ const OSC = {
   lastSummary: null,
   hoverIndex: -1,
   hoverX: null,
+  cursorPinned: false,
+  cursorKeyboard: false,
+  generation: 0,
   canvas: null,
   ctx: null,
   lastDrawAt: 0,
@@ -17087,17 +17225,55 @@ function oscSetupTag() {
   return `${state.tireCompound || 'C3'} · BB ${Math.round(state.brakeBias || 56)}% · k ${Math.round(state.wheelRateF)}/${Math.round(state.wheelRateR)} · ARB ${Math.round(state.arbFront)}/${Math.round(state.arbRear)}`;
 }
 
+const OSC_CURSOR_HINT = '点击、触摸波形，或聚焦后使用左右方向键读取时刻；Home / End 跳到首尾';
+
 function oscResetBuffer() {
   OSC.samples = [];
   OSC.run = null;
   OSC.lastSummary = null;
   OSC.hoverIndex = -1;
+  OSC.hoverX = null;
+  OSC.cursorPinned = false;
+  OSC.cursorKeyboard = false;
   OSC.dirty = true;
+  const readout = document.getElementById('oscHoverReadout');
+  if (readout) readout.textContent = OSC_CURSOR_HINT;
+  if (OSC.canvas) {
+    OSC.canvas.setAttribute('aria-valuenow', '0');
+    OSC.canvas.setAttribute('aria-valuetext', OSC_CURSOR_HINT);
+  }
+}
+
+function oscResetExperiment() {
+  OSC.generation += 1;
+  oscResetBuffer();
+  return OSC.generation;
+}
+
+function oscCreateSampleSink() {
+  const generation = OSC.generation;
+  return (sample) => oscRecordSample(sample, generation);
+}
+
+function oscBindSimulation(sim) {
+  if (!sim) return null;
+  sim.onSample = oscCreateSampleSink();
+  return sim.onSample;
+}
+
+function oscEndRun() {
+  if (!OSC.run) return null;
+  OSC.run.active = false;
+  OSC.lastSummary = oscComputeSummary(OSC.run.samples, OSC.run);
+  OSC.dirty = true;
+  return OSC.lastSummary;
 }
 
 function oscBeginRun(kind, startTime, meta = {}) {
   const duration = Number.isFinite(meta.duration) ? meta.duration : 2.0;
   const tailDuration = Number.isFinite(meta.tailDuration) ? meta.tailDuration : 0.8;
+  OSC.generation += 1;
+  OSC.samples = [];
   OSC.run = {
     kind: kind || 'manual',
     label: meta.label || kind || '工况',
@@ -17105,14 +17281,22 @@ function oscBeginRun(kind, startTime, meta = {}) {
     duration,
     captureUntil: (Number.isFinite(startTime) ? startTime : 0) + duration + tailDuration,
     active: true,
+    generation: OSC.generation,
     samples: [],
     setupTag: oscSetupTag()
   };
+  OSC.lastSummary = null;
+  OSC.hoverIndex = -1;
+  OSC.hoverX = null;
+  OSC.cursorPinned = false;
+  OSC.cursorKeyboard = false;
+  if (typeof SIM !== 'undefined' && SIM) oscBindSimulation(SIM);
   OSC.dirty = true;
 }
 
-function oscRecordSample(sample) {
-  if (!sample) return;
+function oscRecordSample(sample, generation = OSC.generation) {
+  if (!sample || !Number.isFinite(sample.t) || generation !== OSC.generation) return false;
+  if (OSC.run && generation === OSC.run.generation && sample.t + 1e-9 < OSC.run.startTime) return false;
   OSC.samples.push(sample);
   if (OSC.samples.length > OSC_CAPACITY) {
     OSC.samples.shift();
@@ -17120,18 +17304,18 @@ function oscRecordSample(sample) {
   if (OSC.run && OSC.run.active) {
     if (sample.t <= OSC.run.captureUntil && OSC.run.samples.length < OSC_CAPACITY) {
       const relSample = Object.assign({}, sample, {
-        tRel: Math.max(0, sample.t - OSC.run.startTime)
+        tRel: sample.t - OSC.run.startTime
       });
       OSC.run.samples.push(relSample);
       OSC.lastSummary = oscComputeSummary(OSC.run.samples, OSC.run);
     } else {
-      OSC.run.active = false;
-      OSC.lastSummary = oscComputeSummary(OSC.run.samples, OSC.run);
+      oscEndRun();
     }
-  } else if (OSC.samples.length >= 2) {
+  } else if (!OSC.run && OSC.samples.length >= 2) {
     OSC.lastSummary = oscComputeSummary(OSC.samples, null);
   }
   OSC.dirty = true;
+  return true;
 }
 
 function oscComputeSummary(samples, runMeta) {
@@ -17282,7 +17466,7 @@ function oscComputeSummary(samples, runMeta) {
 }
 
 function oscActiveSeriesSamples() {
-  if (OSC.run && OSC.run.samples.length >= 2) return OSC.run.samples;
+  if (OSC.run) return OSC.run.samples;
   return OSC.samples;
 }
 
@@ -17358,6 +17542,12 @@ function oscGetState() {
     hasBaselineA: Boolean(OSC.baselineA),
     runKind: OSC.run ? OSC.run.kind : null,
     runActive: Boolean(OSC.run && OSC.run.active),
+    generation: OSC.generation,
+    runGeneration: OSC.run ? OSC.run.generation : null,
+    runSampleCount: OSC.run ? OSC.run.samples.length : 0,
+    cursorIndex: OSC.hoverIndex,
+    cursorPinned: OSC.cursorPinned,
+    cursorKeyboard: OSC.cursorKeyboard,
     summary: summary ? Object.assign({}, summary) : null,
     baselineA: OSC.baselineA && OSC.baselineA.summary ? Object.assign({}, OSC.baselineA.summary) : null
   };
@@ -17441,6 +17631,7 @@ function oscDraw(force = false) {
 
   const maxLen = Math.max(samplesB.length, samplesA ? samplesA.length : 0, 2);
   const maxTime = Math.max(1.0, (maxLen - 1) * OSC_DT);
+  canvas.setAttribute('aria-valuemax', maxTime.toFixed(2));
   const xOfIndex = (idx, list) => {
     const tVal = (list && list[idx] && Number.isFinite(list[idx].tRel)) ? list[idx].tRel : idx * OSC_DT;
     return padL + clamp(tVal / maxTime, 0, 1) * plotW;
@@ -17546,10 +17737,17 @@ function oscDraw(force = false) {
   // Hover crosshair
   if (OSC.hoverX != null && OSC.hoverX >= padL && OSC.hoverX <= padL + plotW && samplesB.length >= 2) {
     const frac = clamp((OSC.hoverX - padL) / plotW, 0, 1);
-    const hoverT = frac * maxTime;
-    const idxB = clamp(Math.round(hoverT / OSC_DT), 0, samplesB.length - 1);
+    let hoverT = frac * maxTime;
+    let idxB;
+    if (OSC.cursorKeyboard && OSC.hoverIndex >= 0) {
+      idxB = clamp(OSC.hoverIndex, 0, samplesB.length - 1);
+      const selected = samplesB[idxB];
+      hoverT = Number.isFinite(selected.tRel) ? selected.tRel : idxB * OSC_DT;
+    } else {
+      idxB = clamp(Math.round(hoverT / OSC_DT), 0, samplesB.length - 1);
+    }
     OSC.hoverIndex = idxB;
-    const cx = padL + frac * plotW;
+    const cx = padL + clamp(hoverT / maxTime, 0, 1) * plotW;
     ctx.strokeStyle = 'rgba(233,237,242,0.55)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -17573,8 +17771,11 @@ function oscDraw(force = false) {
         parts.push(`${ser.label} ${fmtV(vB)} ${uLabel}`);
       }
     }
+    const text = parts.join(' · ');
     const readout = document.getElementById('oscHoverReadout');
-    if (readout) readout.textContent = parts.join(' · ');
+    if (readout) readout.textContent = text;
+    canvas.setAttribute('aria-valuenow', hoverT.toFixed(2));
+    canvas.setAttribute('aria-valuetext', text);
   }
 
   ctx.restore();
@@ -17626,8 +17827,8 @@ function oscRenderSummaryDOM() {
   };
   const showManeuverMetrics = Boolean(summary && summary.isManeuver);
   if (showManeuverMetrics) {
-    const isBrake = summary.kind === 'heavyBrake' || summary.kind === 'trailBrake';
-    const isSteer = summary.kind === 'stepSteer' || summary.kind === 'chicaneFlick' || summary.kind === 'exitPower';
+    const isBrake = summary.kind === 'heavyBrake' || summary.kind === 'trailBrake' || summary.kind === 'aeroHeavyBrake';
+    const isSteer = summary.kind === 'stepSteer' || summary.kind === 'chicaneFlick' || summary.kind === 'exitPower' || summary.kind === 'aeroSlowSteer' || summary.kind === 'aeroFastSteer';
     if (isBrake) {
       setLabel('sumLabel0', '制动距离');
       setMetric('sumCplv', 'sumCplvDelta', summary.brakeDistM, baseA ? baseA.brakeDistM : NaN, (v) => v.toFixed(1) + ' m', true);
@@ -17914,22 +18115,83 @@ function drawKinematicsCanvas(curve) {
   ctx.restore();
 }
 
+function oscMoveCursor(index) {
+  const samples = oscActiveSeriesSamples();
+  if (!samples.length) return false;
+  const maxLen = Math.max(samples.length, OSC.baselineA ? OSC.baselineA.samples.length : 0, 2);
+  const maxTime = Math.max(1.0, (maxLen - 1) * OSC_DT);
+  const next = clamp(index, 0, samples.length - 1);
+  const sample = samples[next];
+  const tRel = Number.isFinite(sample.tRel) ? sample.tRel : next * OSC_DT;
+  const rect = (OSC.canvas || oscEnsureCanvas()).getBoundingClientRect();
+  const cssW = Math.max(160, Math.round(rect.width || 316));
+  const plotW = Math.max(20, cssW - 38 - 8);
+  OSC.hoverIndex = next;
+  OSC.hoverX = 38 + clamp(tRel / maxTime, 0, 1) * plotW;
+  OSC.cursorPinned = true;
+  OSC.cursorKeyboard = true;
+  OSC.dirty = true;
+  oscDraw(true);
+  return true;
+}
+
 function bindOscilloscopeUI() {
   const canvas = oscEnsureCanvas();
   if (canvas && typeof listenUI === 'function') {
-    listenUI(canvas, 'pointermove', (event) => {
+    const locatePointer = (event, pinned) => {
       const rect = canvas.getBoundingClientRect();
       OSC.hoverX = event.clientX - rect.left;
+      if (pinned) {
+        OSC.cursorPinned = true;
+        OSC.cursorKeyboard = false;
+      }
       OSC.dirty = true;
       oscDraw(true);
+    };
+    listenUI(canvas, 'pointermove', (event) => {
+      if (event.pointerType === 'touch' && !OSC.cursorPinned) return;
+      // A deliberate pointer gesture takes over from keyboard navigation even
+      // while the canvas retains focus; no extra click or blur is required.
+      OSC.cursorKeyboard = false;
+      locatePointer(event, false);
+    });
+    listenUI(canvas, 'pointerdown', (event) => {
+      event.preventDefault();
+      canvas.focus({ preventScroll: true });
+      locatePointer(event, true);
+      if (event.pointerType !== 'mouse' && canvas.setPointerCapture) {
+        try { canvas.setPointerCapture(event.pointerId); } catch (_error) { /* Pointer may already be released. */ }
+      }
     });
     listenUI(canvas, 'pointerleave', () => {
+      if (OSC.cursorPinned || document.activeElement === canvas) return;
       OSC.hoverX = null;
       OSC.hoverIndex = -1;
       const readout = document.getElementById('oscHoverReadout');
-      if (readout) readout.textContent = '悬停波形读取 A/B 时刻差值';
+      if (readout) readout.textContent = OSC_CURSOR_HINT;
+      canvas.setAttribute('aria-valuetext', OSC_CURSOR_HINT);
       OSC.dirty = true;
       oscDraw(true);
+    });
+    listenUI(canvas, 'keydown', (event) => {
+      const samples = oscActiveSeriesSamples();
+      if (!samples.length) return;
+      const step = event.shiftKey ? 10 : 1;
+      let next = OSC.hoverIndex;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+        next = (next < 0 ? -1 : next) + step;
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+        next = (next < 0 ? samples.length : next) - step;
+      } else if (event.key === 'Home') {
+        next = 0;
+      } else if (event.key === 'End') {
+        next = samples.length - 1;
+      } else {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      oscMoveCursor(next);
     });
   }
   $$('[data-osc-channel]').forEach((btn) => {
@@ -17966,6 +18228,10 @@ if (typeof FS !== 'undefined' && FS && FS.osc) {
     OSC,
     OSC_CHANNEL_DEFS,
     oscResetBuffer,
+    oscResetExperiment,
+    oscCreateSampleSink,
+    oscBindSimulation,
+    oscEndRun,
     oscBeginRun,
     oscRecordSample,
     oscComputeSummary,
@@ -17975,6 +18241,7 @@ if (typeof FS !== 'undefined' && FS && FS.osc) {
     oscGetState,
     oscDraw,
     oscRenderSummaryDOM,
+    oscMoveCursor,
     drawFrictionCirclesCanvas,
     drawKinematicsCanvas,
     bindOscilloscopeUI
@@ -18066,7 +18333,20 @@ function updateSceneFromModel(model) {
   if (UI.initialized) UI.updateLabelPositions();
 }
 
+function cancelExperimentCapture(sim) {
+  if (sim && typeof simStopExcitation === 'function') simStopExcitation(sim);
+  RIG_CONFIG.input.excitation = null;
+  if (typeof oscResetExperiment === 'function') oscResetExperiment();
+  if (sim && typeof oscBindSimulation === 'function') oscBindSimulation(sim);
+}
+
+function resetSimulationExperiment(sim, source = state, options = {}) {
+  cancelExperimentCapture(sim);
+  return simReset(sim, source, options);
+}
+
 function requestRebuild(reason = 'explicit') {
+  cancelExperimentCapture(SIM);
   if (!PENDING.rebuild) PENDING.requestedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   PENDING.rebuild = true;
   PENDING.reason = reason;
@@ -18079,8 +18359,8 @@ function processPendingRebuild(now) {
   PENDING.lastBuildAt = now;
   try {
     if (!SIM) SIM = simCreate(state);
-    simReset(SIM, state, { settle: 0.5 });
-    if (typeof oscRecordSample === 'function') SIM.onSample = oscRecordSample;
+    resetSimulationExperiment(SIM, state, { settle: 0.5 });
+    if (typeof oscBindSimulation === 'function') oscBindSimulation(SIM);
     SIM.advanceCarry = 0;
     stampReference(SIM, state);
     const model = simBuildModel(SIM, state);
@@ -18122,23 +18402,25 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     const prevRegime = SIM.reference && SIM.reference.source ? SIM.reference.source.regime : 'static';
     const prevSpeed = SIM.reference && SIM.reference.source ? SIM.reference.source.speedKph : 0;
     const prevLatG = SIM.reference && SIM.reference.source ? SIM.reference.source.targetLatG : 0;
+    const prevRadius = SIM.reference && SIM.reference.source ? SIM.reference.source.turnRadiusM : 0;
     simRetargetReference(SIM, state);
     const condTrimChanged = prevRegime !== state.regime ||
       !nearly(prevSpeed || 0, state.speedKph || 0, 1e-6) ||
-      !nearly(prevLatG || 0, state.targetLatG || 0, 1e-6);
+      !nearly(prevLatG || 0, state.targetLatG || 0, 1e-6) ||
+      !nearly(prevRadius || 0, state.turnRadiusM || 0, 1e-6);
     if (typeof simApplyTrim === 'function' && (state.regime === 'cruise' || state.regime === 'corner')) {
       if (!SIM.running || condTrimChanged) {
         if (state.speedKph > 0.1) {
           simApplyTrim(SIM);
         } else {
           const wasRunning = SIM.running;
-          simReset(SIM, state, { settle: 0 });
+          resetSimulationExperiment(SIM, state, { settle: 0 });
           SIM.running = wasRunning;
         }
       }
     } else if (state.regime === 'static' && prevRegime !== 'static') {
       const wasRunning = SIM.running;
-      simReset(SIM, state, { settle: 0 });
+      resetSimulationExperiment(SIM, state, { settle: 0 });
       SIM.running = wasRunning;
     }
     stampReference(SIM, state);
@@ -18684,7 +18966,7 @@ function bindGlobalAPI() {
     previewTrim: () => {
       if (!SIM) SIM = simCreate(state);
       const wasRunning = SIM.running;
-      simReset(SIM, state, { settle: 0 });
+      resetSimulationExperiment(SIM, state, { settle: 0 });
       SIM.running = wasRunning;
       stampReference(SIM, state);
       const model = simBuildModel(SIM, state);
@@ -18718,7 +19000,7 @@ function bindGlobalAPI() {
         return window.FSApp.getSnapshot();
       }
       const settle = Number.isFinite(options.settle) ? options.settle : 0;
-      simReset(SIM, state, { settle });
+      resetSimulationExperiment(SIM, state, { settle });
       SIM.advanceCarry = 0;
       stampReference(SIM, state);
       const model = simBuildModel(SIM, state);
@@ -18756,10 +19038,12 @@ function bindGlobalAPI() {
     stopExcitation: () => {
       if (SIM) simStopExcitation(SIM);
       RIG_CONFIG.input.excitation = null;
+      if (typeof oscEndRun === 'function') oscEndRun();
       if (UI.syncSimControls) UI.syncSimControls();
       return window.FSApp.getSnapshot();
     },
     getOscilloscopeState: () => (typeof oscGetState === 'function' ? oscGetState() : null),
+    createOscilloscopeSampleSink: () => (typeof oscCreateSampleSink === 'function' ? oscCreateSampleSink() : null),
     pinBaselineA: () => (typeof oscPinBaselineA === 'function' ? oscPinBaselineA() : null),
     clearBaselineA: () => (typeof oscClearBaselineA === 'function' ? oscClearBaselineA() : null),
     setOscChannel: (group) => {
@@ -18940,7 +19224,7 @@ function boot() {
 
     initScene();
     SIM = simCreate(state, { settle: 1.8 });
-    if (typeof oscRecordSample === 'function') SIM.onSample = oscRecordSample;
+    if (typeof oscBindSimulation === 'function') oscBindSimulation(SIM);
     stampReference(SIM, state);
     const initialModel = simBuildModel(SIM, state);
     S.roadGroup.quaternion.copy(initialModel.frame.q);

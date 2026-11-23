@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { readFile, realpath } from 'node:fs/promises';
 import { extname, join, normalize, relative, isAbsolute, resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -17,6 +18,43 @@ const TYPES = {
 
 function containsDotfile(path) {
   return String(path).split(/[\\/]+/).some((part) => part.startsWith('.'));
+}
+
+function parseHostHeader(header) {
+  if (typeof header !== 'string' || !header || header !== header.trim() || /[\s\\/@?#]/.test(header)) return null;
+  try {
+    const parsed = new URL('http://' + header);
+    if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return null;
+    let hostname = parsed.hostname.toLowerCase();
+    if (hostname.startsWith('[') && hostname.endsWith(']')) hostname = hostname.slice(1, -1);
+    if (hostname.endsWith('.')) hostname = hostname.slice(0, -1);
+    if (!hostname) return null;
+    return { hostname, port: parsed.port ? Number(parsed.port) : 80 };
+  } catch (_) {
+    return null;
+  }
+}
+
+function normalizeAllowedHost(value) {
+  if (typeof value !== 'string' || !value.trim()) throw new TypeError('allowedHosts entries must be non-empty hostnames');
+  let hostname = value.trim();
+  if (hostname.startsWith('[') && hostname.endsWith(']')) hostname = hostname.slice(1, -1);
+  const hostHeader = isIP(hostname) === 6 ? '[' + hostname + ']:80' : hostname + ':80';
+  const parsed = parseHostHeader(hostHeader);
+  if (!parsed) throw new TypeError('allowedHosts entries must be hostnames without ports: ' + value);
+  return parsed.hostname;
+}
+
+function isLoopbackHostname(hostname) {
+  if (hostname === 'localhost' || hostname === '::1') return true;
+  if (isIP(hostname) !== 4) return false;
+  return Number(hostname.split('.')[0]) === 127;
+}
+
+export function isRequestHostAllowed(header, { port, allowedHosts = new Set() } = {}) {
+  const parsed = parseHostHeader(header);
+  if (!parsed || !Number.isInteger(port) || parsed.port !== port) return false;
+  return isLoopbackHostname(parsed.hostname) || allowedHosts.has(parsed.hostname);
 }
 
 export function resolveRequestPath(root, requestUrl, { allowDotfiles = false } = {}) {
@@ -50,9 +88,27 @@ function send(res, status, body, headers = {}) {
   else res.end(payload);
 }
 
-export async function createDevServer({ root = ROOT, port = 0, host = '127.0.0.1', allowDotfiles = false } = {}) {
+export async function createDevServer({
+  root = ROOT,
+  port = 0,
+  host = '127.0.0.1',
+  allowDotfiles = false,
+  allowedHosts = []
+} = {}) {
+  if (!Array.isArray(allowedHosts)) throw new TypeError('allowedHosts must be an array of hostnames');
+  const allowedHostnames = new Set(allowedHosts.map(normalizeAllowedHost));
+  const listenerHostname = normalizeAllowedHost(host);
+  if (!isLoopbackHostname(listenerHostname) && allowedHostnames.size === 0) {
+    throw new Error('non-loopback listen requires an explicit allowedHosts list');
+  }
   const realRoot = await realpath(root);
   const server = createServer(async (req, res) => {
+    const address = server.address();
+    const expectedPort = address && typeof address === 'object' ? address.port : port;
+    if (!isRequestHostAllowed(req.headers.host, { port: expectedPort, allowedHosts: allowedHostnames })) {
+      send(res, 403, 'Forbidden host');
+      return;
+    }
     const method = (req.method || 'GET').toUpperCase();
     if (method !== 'GET' && method !== 'HEAD') {
       send(res, 405, 'Method not allowed', { Allow: 'GET, HEAD' });
@@ -99,6 +155,8 @@ export async function createDevServer({ root = ROOT, port = 0, host = '127.0.0.1
 const isMain = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
 if (isMain) {
   const port = Number(process.env.PORT || 8731);
-  const instance = await createDevServer({ port });
+  const host = process.env.HOST || '127.0.0.1';
+  const allowedHosts = (process.env.ALLOWED_HOSTS || '').split(',').map((value) => value.trim()).filter(Boolean);
+  const instance = await createDevServer({ port, host, allowedHosts });
   console.log('dev server: http://' + instance.host + ':' + instance.port);
 }
