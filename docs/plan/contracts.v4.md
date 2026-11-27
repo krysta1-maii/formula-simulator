@@ -178,7 +178,7 @@ simApplyTrim(sim, trimResult = null) -> TrimResult
 
 | `kind` | 中文名 | 默认工况起点 | 时长 (s) | 核心物理验证现象 |
 | --- | --- | --- | --- | --- |
-| `aeroHeavyBrake` | `300→80 高速重刹` | `provingGround`, `cruise`, `300 km/h` | `3.2` | 高速高下压力稳态制动不抱死，随车速衰减下压力骤降导致恒定刹车尾段前轮抱死 |
+| `aeroHeavyBrake` | `300→80 高速重刹` | `provingGround`, `cruise`, `300 km/h` | `3.4` | 高速高下压力稳态制动不抱死，随车速衰减下压力骤降导致恒定刹车尾段前轮抱死 |
 | `aeroHighSpeedKerb` | `290 高速吃路肩` | `provingGround`, `cruise`, `290 km/h`, `speedHold: true` | `1.8` | 高速气动下沉叠加单侧 22 mm 路肩冲击触发触底限位告警（低速同路肩不触底） |
 | `aeroSlowSteer` | `90 km/h 慢弯阶跃` | `provingGround`, `cruise`, `90 km/h`, `speedHold: true` | `3.2` | 低速由机械平衡（静态配重 + 侧倾刚度比）主导的阶跃转向基准 |
 | `aeroFastSteer` | `240 km/h 快弯阶跃` | `provingGround`, `cruise`, `240 km/h`, `speedHold: true` | `3.2` | 高速由气动平衡（`aeroBalance`）主导的阶跃转向，与 `aeroSlowSteer` 形成快/慢弯 A/B 对比 |
