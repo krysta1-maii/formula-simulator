@@ -379,7 +379,7 @@ check('random dynamic loads remain non-negative', minDynamicLoad >= 0, minDynami
 
 console.log('\n[9] built-in dynamic self-tests');
 const dynamicTests = runDynamicSelfTests(DEFAULTS);
-check('dynamic self-test count is at least 10', dynamicTests.length >= 10, String(dynamicTests.length));
+check('dynamic self-test count is 16', dynamicTests.length === 16, String(dynamicTests.length));
 check('all dynamic self-tests pass', dynamicTests.every((test) => test.ok), dynamicTests.filter((test) => !test.ok).map((test) => test.name).join(', '));
 
 
@@ -527,7 +527,12 @@ function contactMode(sim) {
     sim.state.vx = 0.3;
     sim.state.wy = 0.5;
     const ev = simEvaluate(sim);
-    const expected = sim.reference.inertia.Iyy * sim.state.wy +
+    const q = [sim.state.qw, sim.state.qx, sim.state.qy, sim.state.qz];
+    const axes = [simQuatRotate(q, [1, 0, 0]), simQuatRotate(q, [0, 1, 0]), simQuatRotate(q, [0, 0, 1])];
+    const diag = [sim.reference.inertia.Ixx, sim.reference.inertia.Iyy, sim.reference.inertia.Izz];
+    const invYY = axes[0][1] * axes[0][1] / diag[0] + axes[1][1] * axes[1][1] / diag[1] + axes[2][1] * axes[2][1] / diag[2];
+    const inertiaYRoad = 1 / invYY;
+    const expected = inertiaYRoad * ev.omegaRoad[1] +
       (ev.momentParts.normal[1] + ev.momentParts.impulse[1]) * SIM_DT;
     const withFriction = expected + ev.momentParts.friction[1] * SIM_DT;
     return { ev, expected, withFriction };
@@ -1353,6 +1358,47 @@ console.log('\n[18] P2-2 full-vehicle tire, driveline & planar maneuver closed l
     '60 Hz and 144 Hz produce bit-identical state & wheel angles during trail braking',
     sameDriving && r60.flags.finite,
     `x=${r60.state.x.toFixed(3)} m · z=${r60.state.z.toFixed(3)} m · wFL=${r60.state.wheelOmega[0].toFixed(2)} rad/s`
+  );
+
+  // 6) P1-1 regression: steering ramp warm-start keeps suspEval budget tight without losing accuracy.
+  const rampCheck = (kind, speedKph, startS, rampSteps) => {
+    const s = simCreate(make({ venue: 'provingGround', regime: 'cruise', speedKph, speedHold: true }));
+    simStartExcitation(s, kind);
+    simRunFor(s, startS);
+    suspEvalReset();
+    let maxSteerErrDeg = 0;
+    for (let i = 0; i < rampSteps; i += 1) {
+      const prevSteer = s.steerApplied;
+      const ev = simStep(s);
+      if (Math.abs(s.steerApplied - prevSteer) > 1e-6) {
+        const meanDeg = 0.5 * (suspWheelSteer(ev.corners[0].solved.wheelQuat) + suspWheelSteer(ev.corners[1].solved.wheelQuat)) * 180 / Math.PI;
+        maxSteerErrDeg = Math.max(maxSteerErrDeg, Math.abs(meanDeg - s.steerApplied));
+      }
+    }
+    return { avgEval: suspEvalCount() / rampSteps, maxSteerErrDeg, finite: s.flags.finite };
+  };
+  const stepRamp = rampCheck('stepSteer', 140, 0.25, 75);
+  const trailRamp = rampCheck('trailBrake', 160, 0.72, 120);
+  const chicaneRamp = rampCheck('chicaneFlick', 150, 1.15, 125);
+  check(
+    'steering ramps keep warm-start suspEval <= 25/substep with < 1e-3 deg steer error',
+    stepRamp.finite && trailRamp.finite && chicaneRamp.finite &&
+      stepRamp.avgEval <= 25 && trailRamp.avgEval <= 25 && chicaneRamp.avgEval <= 25 &&
+      stepRamp.maxSteerErrDeg < 1e-3 && trailRamp.maxSteerErrDeg < 1e-3 && chicaneRamp.maxSteerErrDeg < 1e-3,
+    `step=${stepRamp.avgEval.toFixed(1)} (${stepRamp.maxSteerErrDeg.toExponential(1)}°) · trail=${trailRamp.avgEval.toFixed(1)} · chicane=${chicaneRamp.avgEval.toFixed(1)}`
+  );
+
+  // 7) P2-3 & P2-5 regressions: suspSolveCorner(withRatio=false) succeeds; maneuver end restores baseline steer.
+  const noRatioRef = computeStatic(DEFAULTS);
+  const noRatioSolved = suspSolveCorner(noRatioRef.suspension.corners[0], { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }, 0, null, false, 0);
+  const endSteerSim = simCreate(make({ venue: 'provingGround', regime: 'cruise', speedKph: 140, speedHold: true }));
+  simStartExcitation(endSteerSim, 'stepSteer', { speedHold: false });
+  simRunFor(endSteerSim, 3.6);
+  check(
+    'suspSolveCorner(withRatio=false) reports ok and completed stepSteer restores baseline steer',
+    noRatioSolved.ok === true && noRatioSolved.converged === true &&
+      endSteerSim.excitation === null && endSteerSim.steerApplied === 0 && endSteerSim.rackShift === 0,
+    `noRatio.ok=${noRatioSolved.ok} · postSteer=${endSteerSim.steerApplied} · rack=${endSteerSim.rackShift}`
   );
 }
 

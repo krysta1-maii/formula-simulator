@@ -10,9 +10,9 @@ new Function('module', 'exports', 'globalThis', read('vendor/three.min.js') + '\
   .call(threeModule.exports, threeModule, threeModule.exports, globalThis);
 const THREE = threeModule.exports;
 
-const factory = new Function('THREE', 'localStorage', read('src/js/00-core.js') + '\n' + read('src/js/03-suspension.js') + '\nreturn { APP_VERSION, computeStatic, computeRoadFrame, runSelfTests, DEFAULTS, NUM_LIMITS };');
+const factory = new Function('THREE', 'localStorage', read('src/js/00-core.js') + '\n' + read('src/js/02-excitation.js') + '\n' + read('src/js/03-suspension.js') + '\nreturn { APP_VERSION, computeStatic, computeRoadFrame, runSelfTests, DEFAULTS, NUM_LIMITS, applyRigPatch, copyDefaults, excitationCreate, excitationEvaluate };');
 const core = factory(THREE, { getItem: () => null, setItem: () => {} });
-const { computeStatic, runSelfTests, DEFAULTS, NUM_LIMITS } = core;
+const { computeStatic, runSelfTests, DEFAULTS, NUM_LIMITS, applyRigPatch, copyDefaults, excitationCreate, excitationEvaluate } = core;
 const GRAVITY = 9.80665;
 
 let failures = 0;
@@ -154,6 +154,16 @@ console.log('\n[10] cleanup guards');
 check('dead material set is removed', !read('src/js/20-car.js').includes('createDefaultBodyMaterialSet'));
 check('screenshot name is state-aware', !read('src/js/40-app.js').includes('FS-01_static_'));
 check('capture-docs dead helper is removed', !read('tools/capture-docs.mjs').includes('latestDownload'));
+const flatPatchRes = applyRigPatch(null, { wheelRateF: 200, slope: 3 });
+copyDefaults();
+check('applyRigPatch(null, patch) reports physicsChanged & conditionChanged accurately',
+  flatPatchRes.physicsChanged === true && flatPatchRes.conditionChanged === true && flatPatchRes.dimensionsChanged === false,
+  JSON.stringify(flatPatchRes));
+const steerNoHold = excitationCreate('stepSteer', 0, { speedHold: false });
+const steerNoHoldEval = excitationEvaluate(steerNoHold, 0.5, { wheelbase: 3.55 });
+check('excitationEvaluate respects explicit speedHold=false on stepSteer',
+  steerNoHoldEval.controls && steerNoHoldEval.controls.speedHold === false,
+  String(steerNoHoldEval.controls && steerNoHoldEval.controls.speedHold));
 
 console.log('\n' + (failures === 0 ? 'PASS' : 'FAIL') + '  ' + (checks - failures) + '/' + checks + ' checks');
 if (failures > 0) process.exitCode = 1;

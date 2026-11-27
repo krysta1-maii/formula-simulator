@@ -734,6 +734,14 @@ function suspRockerAngleNewton(corner, pushPoint, seed) {
   return angle;
 }
 
+/** Shortest angular distance wrapped into (-pi, pi]. */
+function suspWrappedAngleDiff(a, b) {
+  let diff = a - b;
+  while (diff > Math.PI) diff -= 2 * Math.PI;
+  while (diff <= -Math.PI) diff += 2 * Math.PI;
+  return Math.abs(diff);
+}
+
 /**
  * Closed-form pushrod-rocker closure. The rocker tip travels on a circle of
  * radius rho about the pivot; the pushrod length fixes its distance to the
@@ -763,7 +771,7 @@ function suspRockerAngleScalar(d, corner, px, py, pz, seed) {
   const psi = Math.acos(Math.max(-1, Math.min(1, c)));
   const c0 = base + psi;
   const c1 = base - psi;
-  const useFirst = Math.abs(c0 - seedAngle) <= Math.abs(c1 - seedAngle);
+  const useFirst = suspWrappedAngleDiff(c0, seedAngle) <= suspWrappedAngleDiff(c1, seedAngle);
   const angle = useFirst ? c0 : c1;
   const residual = suspRockerResidualFast(d, px, py, pz, angle);
   const degenerate = psi < 1e-9 || Math.PI - psi < 1e-9;
@@ -813,7 +821,7 @@ function suspRockerAngleForCoil(corner, requestedLength, seed) {
   const base = Math.atan2(uy, ux) - phi;
   const c0 = base + psi;
   const c1 = base - psi;
-  const angle = Math.abs(c0 - seedAngle) <= Math.abs(c1 - seedAngle) ? c0 : c1;
+  const angle = suspWrappedAngleDiff(c0, seedAngle) <= suspWrappedAngleDiff(c1, seedAngle) ? c0 : c1;
   return { angle, length: suspCoilLengthFast(d, angle), target };
 }
 
@@ -959,7 +967,7 @@ function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio, 
     }
   }
   const frame = { converged: raw.converged, error: raw.error };
-  const ok = frame.converged && rocker.feasible && motionRatioState === 'ok';
+  const ok = frame.converged && rocker.feasible && (!withRatio || motionRatioState === 'ok');
 
   // Down vector in body frame projected perpendicular to the wheel axle.
   const nbDotAxle = e.nbx * e.axlex + e.nby * e.axley + e.nbz * e.axlez;
@@ -1075,14 +1083,16 @@ const _rackRaw = { thL: 0, thU: 0, spin: 0, converged: false, error: 0, hasJ: fa
  * Find the rack displacement that makes the mean front wheel angle match the
  * driver input. Called only when the steering input or the design changes.
  */
-function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad) {
+function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad, hintShift = null, hintSeeds = null) {
   const fronts = corners.filter((corner) => corner.front);
   if (!fronts.length) return 0;
   const target = Number.isFinite(steerRad) ? steerRad : 0;
-  const meanAt = (shift) => {
+  const meanAt = (shift, seeds) => {
     let sum = 0;
-    for (const corner of fronts) {
-      const solved = suspSolveRawFast(corner, bodyPos, bodyQuat, shift, null, true, 0, _rackEval, _rackJ, _rackRaw);
+    for (let i = 0; i < fronts.length; i += 1) {
+      const corner = fronts[i];
+      const seed = seeds ? seeds[corner.index] : null;
+      const solved = suspSolveRawFast(corner, bodyPos, bodyQuat, shift, seed, !seed, 0, _rackEval, _rackJ, _rackRaw);
       if (!solved.converged) return NaN;
       const dirX = 1 - 2 * (_rackEval.wqy * _rackEval.wqy + _rackEval.wqz * _rackEval.wqz);
       const dirZ = 2 * (_rackEval.wqx * _rackEval.wqz - _rackEval.wqw * _rackEval.wqy);
@@ -1090,6 +1100,44 @@ function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad) {
     }
     return sum / fronts.length;
   };
+
+  // Warm-start local secant solve for smooth hot-path steering ramps.
+  // Cold callers omit hintShift and always execute the full branch-independent scan.
+  if (Number.isFinite(hintShift) && Math.abs(hintShift) <= SUSP_RACK_SCAN_RANGE) {
+    const NOMINAL_SLOPE = 0.1023; // ~32.15 mm / 18 deg
+    const WARM_TOL_RAD = 1e-7; // ~5.7e-6 deg (< 1e-4 deg contract)
+    const WARM_MAX_JUMP = 0.015;
+    let s0 = hintShift;
+    let a0 = meanAt(s0, hintSeeds);
+    if (Number.isFinite(a0)) {
+      if (Math.abs(a0 - target) <= WARM_TOL_RAD) return s0;
+      let s1 = clamp(s0 + (target - a0) * NOMINAL_SLOPE, -SUSP_RACK_SCAN_RANGE, SUSP_RACK_SCAN_RANGE);
+      if (Math.abs(s1 - s0) < 1e-9) {
+        s1 = clamp(s0 + (target >= a0 ? 1e-4 : -1e-4), -SUSP_RACK_SCAN_RANGE, SUSP_RACK_SCAN_RANGE);
+      }
+      if (Math.abs(s1 - hintShift) <= WARM_MAX_JUMP) {
+        let a1 = meanAt(s1, hintSeeds);
+        for (let iter = 0; iter < 5 && Number.isFinite(a1); iter += 1) {
+          if (Math.abs(a1 - target) <= WARM_TOL_RAD) return s1;
+          const da = a1 - a0;
+          const ds = s1 - s0;
+          const invSlope = Math.abs(da) > 1e-12 ? clamp(ds / da, 0.03, 0.35) : NOMINAL_SLOPE;
+          const s2 = clamp(s1 + (target - a1) * invSlope, -SUSP_RACK_SCAN_RANGE, SUSP_RACK_SCAN_RANGE);
+          if (Math.abs(s2 - hintShift) > WARM_MAX_JUMP) break;
+          s0 = s1;
+          a0 = a1;
+          s1 = s2;
+          if (Math.abs(s1 - s0) <= SUSP_RACK_SHIFT_EPS) {
+            if (Math.abs(a1 - target) <= WARM_TOL_RAD) return s1;
+            break;
+          }
+          a1 = meanAt(s1, hintSeeds);
+        }
+        if (Number.isFinite(a1) && Math.abs(a1 - target) <= WARM_TOL_RAD) return s1;
+      }
+    }
+  }
+
   const samples = [];
   const step = (2 * SUSP_RACK_SCAN_RANGE) / SUSP_RACK_SCAN_STEPS;
   let direction = 0;
@@ -1099,7 +1147,7 @@ function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad) {
   let maxSample = null;
   for (let i = 0; i <= SUSP_RACK_SCAN_STEPS; i += 1) {
     const shift = -SUSP_RACK_SCAN_RANGE + i * step;
-    const angle = meanAt(shift);
+    const angle = meanAt(shift, null);
     if (!Number.isFinite(angle)) continue;
     const sample = { shift, angle };
     samples.push(sample);
@@ -1146,7 +1194,7 @@ function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad) {
   let loAngle = bracket.lo.angle;
   for (let i = 0; i < SUSP_RACK_BISECT_ROUNDS && hi - lo > SUSP_RACK_SHIFT_EPS; i += 1) {
     const mid = 0.5 * (lo + hi);
-    const angle = meanAt(mid);
+    const angle = meanAt(mid, null);
     if (!Number.isFinite(angle)) break;
     if ((angle - target) * (loAngle - target) > 0) {
       lo = mid;

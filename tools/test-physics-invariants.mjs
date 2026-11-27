@@ -294,6 +294,59 @@ if (runGroup('shadow')) {
   check('shadow/capacity-source', Number.isFinite(capacity) && capacity > 0);
 }
 
+/* group brake: over-capacity slope braking must slide, never freeze */
+if (runGroup('brake')) {
+  const brakeFactory = new Function('THREE', 'localStorage',
+    read('src/js/00-core.js') + '\n' +
+    read('src/js/04-tire.js') + '\n' +
+    read('src/js/03-suspension.js') + '\n' +
+    read('src/js/05-body-dynamics.js') + '\n' +
+    read('src/js/06-driveline.js') + '\nreturn {' +
+    ' DEFAULTS, simCreate, simRunFor, simEvaluate };');
+  const bApi = brakeFactory(THREE, { getItem: () => null, setItem: () => {} });
+
+  // 10 deg slope + 10 deg bank -> tan(beta) ~= 0.251 > friction 0.20.
+  const icyPatch = { venue: 'rig', regime: 'static', slope: 10, bank: 10, friction: 0.2 };
+  const simFree = bApi.simCreate(Object.assign({}, bApi.DEFAULTS, icyPatch, { brake: 0 }), { settle: 0 });
+  const simBraked = bApi.simCreate(Object.assign({}, bApi.DEFAULTS, icyPatch, { brake: 0.5 }), { settle: 0 });
+  const x0Free = simFree.state.x;
+  const z0Free = simFree.state.z;
+  const x0Braked = simBraked.state.x;
+  const z0Braked = simBraked.state.z;
+  bApi.simRunFor(simFree, 1.0);
+  bApi.simRunFor(simBraked, 1.0);
+  const distFree = Math.hypot(simFree.state.x - x0Free, simFree.state.z - z0Free);
+  const distBraked = Math.hypot(simBraked.state.x - x0Braked, simBraked.state.z - z0Braked);
+  const spdBraked = Math.hypot(simBraked.state.vx, simBraked.state.vz);
+  check('brake/icy-slope-slides-when-braking',
+    simBraked.flags.finite && distFree > 0.1 && distBraked > 0.1 && spdBraked > 0.2 && simBraked.contact.mode === 'SLIP',
+    'free=' + distFree.toFixed(3) + ' m · braked=' + distBraked.toFixed(3) + ' m · v=' + spdBraked.toFixed(3) + ' m/s');
+
+  // Dry slope within friction capacity (5 deg, mu=1.4) with brake=0.5 holds cleanly at rest.
+  const drySlope = bApi.simCreate(Object.assign({}, bApi.DEFAULTS, {
+    venue: 'provingGround', regime: 'static', slope: 5, bank: 0, friction: 1.4, brake: 0.5
+  }), { settle: 0 });
+  drySlope.state.vx = 0.05;
+  drySlope.contact.mode = 'SLIP';
+  bApi.simRunFor(drySlope, 0.5);
+  const drySpd = Math.hypot(drySlope.state.vx, drySlope.state.vz);
+  check('brake/dry-slope-arrests-and-holds',
+    drySlope.flags.finite && drySpd < 1e-6 && drySlope.contact.mode === 'HOLD',
+    'v=' + drySpd.toExponential(2) + ' · mode=' + drySlope.contact.mode);
+
+  // P2-2: Inter tire (gripScale=0.78) on provingGround slope=10 deg, mu=0.22 exceeds tire peak
+  // capacity (~1326 N < demand ~1359 N < raw surfaceGrip*N ~1696 N), so HOLD must release to SLIP.
+  const interSlope = bApi.simCreate(Object.assign({}, bApi.DEFAULTS, {
+    venue: 'provingGround', regime: 'static', tireCompound: 'Inter', friction: 0.22, slope: 10, bank: 0
+  }), { settle: 0 });
+  const x0Inter = interSlope.state.x;
+  bApi.simRunFor(interSlope, 0.5);
+  const distInter = Math.abs(interSlope.state.x - x0Inter);
+  check('brake/inter-tire-hold-respects-compound-capacity',
+    interSlope.flags.finite && interSlope.contact.mode === 'SLIP' && distInter > 0.01,
+    'mode=' + interSlope.contact.mode + ' · dx=' + distInter.toFixed(4) + ' m');
+}
+
 if (failures > 0) {
   console.error('FAIL  ' + (checks - failures) + '/' + checks + ' checks');
   process.exitCode = 1;

@@ -127,9 +127,11 @@ function aeroEvaluate(aeroCfg, bodyPos, q, cg, velocity, out) {
   res.copRoad[2] = bz + rz;
 
   const vx = velocity ? velocity[0] : 0;
-  const vy = velocity ? velocity[1] : 0;
   const vz = velocity ? velocity[2] : 0;
-  const vSq = vx * vx + vy * vy + vz * vz;
+  // Road-tangent relative airspeed drives wing/floor downforce and drag so
+  // pure vertical suspension heave on a stationary 7-post rig injects zero
+  // spurious downforce or parasitic pitch moment.
+  const vSq = vx * vx + vz * vz;
   const speed = Math.sqrt(vSq);
   const rho = Number.isFinite(cfg.rho) ? cfg.rho : AERO_RHO;
   const qBar = 0.5 * rho * vSq;
@@ -154,7 +156,7 @@ function aeroEvaluate(aeroCfg, bodyPos, q, cg, velocity, out) {
   res.downforceRoad[1] = -downforceN;
   res.downforceRoad[2] = 0;
   res.dragRoad[0] = speed > 1e-12 ? dragCoeff * vx : 0;
-  res.dragRoad[1] = speed > 1e-12 ? dragCoeff * vy : 0;
+  res.dragRoad[1] = 0;
   res.dragRoad[2] = speed > 1e-12 ? dragCoeff * vz : 0;
   return res;
 }

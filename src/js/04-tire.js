@@ -237,15 +237,21 @@ function tireEvaluateCorner(params, out) {
 
   const sech2 = 1 - th * th;
   // Positive local tangent dFx/dOmega for semi-implicit wheel spin stabilization.
-  const dFxDomega = fMax * comp.cx * Math.max(sech2, 0.08) * ax * (wheelRadius / vDenX);
+  // When |vWheel| dominates vDenX (wheelspin), d(kappaSS)/dvWheel = vLong / vWheel^2.
+  const dKappaDvWheel = (absVWheel > absVLong && absVWheel > TIRE_V_EPS)
+    ? Math.max(absVLong, TIRE_V_EPS * 0.25) / (absVWheel * absVWheel)
+    : (1 / vDenX);
+  const dFxDomega = fMax * comp.cx * Math.max(sech2, 0.08) * ax * wheelRadius * dKappaDvWheel;
 
   const usage = fMax > 1e-6 ? Math.hypot(fx, fy) / fMax : 0;
+  const sameDir = vLong * vWheel >= 0;
+  const signedSlip = vLong >= 0 ? nextKappa : -nextKappa;
   let status = 'GRIP';
   if (normalN <= 1) {
     status = 'LIFT';
-  } else if (absVLong > 1.5 && (nextKappa < -0.25 || (braking && vWheel < 0.72 * absVLong))) {
+  } else if (absVLong > 1.5 && (signedSlip < -0.25 || (braking && (!sameDir || absVWheel < 0.72 * absVLong)))) {
     status = 'LOCK';
-  } else if (nextKappa > 0.22 || (driving && vWheel > absVLong + 2.0)) {
+  } else if (signedSlip > 0.22 || (driving && absVWheel > absVLong + 2.0)) {
     status = 'SPIN';
   } else if (usage >= 0.90) {
     status = 'SLIDE';

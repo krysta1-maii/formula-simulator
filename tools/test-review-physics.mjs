@@ -163,18 +163,30 @@ console.log('\n[2] F-02 cruise domain and full six-component residuals');
   const bad = [];
   for (let i = 0; i < 120; i += 1) {
     const isCorner = rng() > 0.5;
+    const isLevel = i % 2 === 0;
+    const slope = isLevel ? 0 : (rng() * 2 - 1) * 6;
+    const bank = isLevel ? 0 : (rng() * 2 - 1) * 6;
+    const cgLateral = isLevel && !isCorner ? 0 : (rng() * 2 - 1) * 0.12;
     const source = makeSetup(api, {
       venue: 'provingGround',
       regime: isCorner ? 'corner' : 'cruise',
       speedKph: 40 + rng() * 260,
       targetLatG: isCorner ? (rng() * 2 - 1) * 2.8 : 0,
-      slope: (rng() * 2 - 1) * 6,
-      bank: (rng() * 2 - 1) * 6,
-      cgLateral: (rng() * 2 - 1) * 0.12,
+      slope,
+      bank,
+      cgLateral,
       aeroLevel: rng() * 100,
       aeroBalance: 38 + rng() * 14
     });
     const trim = api.computeTrim(source);
+    if (!isLevel) {
+      if (trim.feasible || trim.reason !== 'unsupported') {
+        bad.push(i + ':tilted-' + (isCorner ? 'corner' : 'cruise') + ':' + trim.reason);
+      } else {
+        unsupportedCount += 1;
+      }
+      continue;
+    }
     if (!trim.feasible) {
       if (trim.reason === 'unsupported') unsupportedCount += 1;
       continue;
@@ -187,7 +199,7 @@ console.log('\n[2] F-02 cruise domain and full six-component residuals');
     const limit = trim.regime === 'cruise' ? 0.5 : 2.0;
     if (!(worst < limit) || !Number.isFinite(worst)) bad.push(i + ':' + trim.regime + ':' + worst);
   }
-  check('random feasible cruise/corner results have no unchecked Fz/My',
+  check('random feasible cruise/corner results have no unchecked Fz/My and tilted planes return unsupported',
     bad.length === 0 && feasibleCount > 0 && unsupportedCount > 0,
     'feasible=' + feasibleCount + ' · unsupported=' + unsupportedCount +
     ' · cruise=' + worstCruise.toExponential(2) + ' · corner=' + worstCorner.toExponential(2) +

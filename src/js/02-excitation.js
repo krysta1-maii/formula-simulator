@@ -220,41 +220,54 @@ function excitationCreate(kind, startTime = 0, params = {}) {
   };
 }
 
+const _excEnvScratch = { w: 0, dw: 0 };
+const _excFrontScratch = { y: 0, dy: 0 };
+const _excRearScratch = { y: 0, dy: 0 };
+const _excWaveScratch = { y: 0, dy: 0 };
+
 /** Smooth C1 cosine taper window on [0, total] with ramp width ramp. */
-function excitationWindow(tau, total, ramp) {
-  if (tau <= 0 || tau >= total) return { w: 0, dw: 0 };
+function excitationWindow(tau, total, ramp, out) {
+  const res = out || { w: 0, dw: 0 };
+  if (tau <= 0 || tau >= total) { res.w = 0; res.dw = 0; return res; }
   const r = Math.min(ramp, total * 0.45);
-  if (r <= 1e-9) return { w: 1, dw: 0 };
+  if (r <= 1e-9) { res.w = 1; res.dw = 0; return res; }
   if (tau < r) {
     const a = (Math.PI * tau) / r;
-    return { w: 0.5 * (1 - Math.cos(a)), dw: (0.5 * Math.PI / r) * Math.sin(a) };
+    res.w = 0.5 * (1 - Math.cos(a));
+    res.dw = (0.5 * Math.PI / r) * Math.sin(a);
+    return res;
   }
   if (tau > total - r) {
     const u = total - tau;
     const a = (Math.PI * u) / r;
-    return { w: 0.5 * (1 - Math.cos(a)), dw: -(0.5 * Math.PI / r) * Math.sin(a) };
+    res.w = 0.5 * (1 - Math.cos(a));
+    res.dw = -(0.5 * Math.PI / r) * Math.sin(a);
+    return res;
   }
-  return { w: 1, dw: 0 };
+  res.w = 1;
+  res.dw = 0;
+  return res;
 }
 
 /** Single C1 raised-cosine kerb pulse on [t0, t0 + width]. */
-function evalKerbPulse(t, t0, width, ampM) {
+function evalKerbPulse(t, t0, width, ampM, out) {
+  const res = out || { y: 0, dy: 0 };
   const tau = t - t0;
-  if (tau <= 0 || tau >= width || width <= 1e-6) return { y: 0, dy: 0 };
+  if (tau <= 0 || tau >= width || width <= 1e-6) { res.y = 0; res.dy = 0; return res; }
   const w = (2 * Math.PI) / width;
   const phase = w * tau;
-  return {
-    y: 0.5 * ampM * (1 - Math.cos(phase)),
-    dy: 0.5 * ampM * w * Math.sin(phase)
-  };
+  res.y = 0.5 * ampM * (1 - Math.cos(phase));
+  res.dy = 0.5 * ampM * w * Math.sin(phase);
+  return res;
 }
 
 /** Smooth windowed sawtooth kerb burst on [t0, t0 + burst]. */
-function evalSawtoothBurst(t, t0, burst, freqHz, ampM) {
+function evalSawtoothBurst(t, t0, burst, freqHz, ampM, out) {
+  const res = out || { y: 0, dy: 0 };
   const tau = t - t0;
-  if (tau <= 0 || tau >= burst || burst <= 1e-6) return { y: 0, dy: 0 };
+  if (tau <= 0 || tau >= burst || burst <= 1e-6) { res.y = 0; res.dy = 0; return res; }
   const ramp = Math.min(0.5 / Math.max(freqHz, 0.5), burst * 0.25);
-  const env = excitationWindow(tau, burst, ramp);
+  const env = excitationWindow(tau, burst, ramp, _excEnvScratch);
   const omega = 2 * Math.PI * freqHz;
   const th = omega * tau;
   // Smooth asymmetric tooth in [0, ~1.12], normalized by 1.12 so peak <= ampM.
@@ -264,28 +277,27 @@ function evalSawtoothBurst(t, t0, burst, freqHz, ampM) {
   const y = ampM * env.w * raw;
   // Differentiate the same non-negative function that is returned. On a
   // clipped platform the analytical derivative is exactly zero.
-  if (y <= 0) return { y: 0, dy: 0 };
-  return {
-    y,
-    dy: ampM * (env.dw * raw + env.w * dRaw)
-  };
+  if (y <= 0) { res.y = 0; res.dy = 0; return res; }
+  res.y = y;
+  res.dy = ampM * (env.dw * raw + env.w * dRaw);
+  return res;
 }
 
 /** Smooth linear chirp sine wave on [0, sweepDuration] with cosine taper. */
-function evalChirp(tau, sweepDuration, f0, f1, ampM) {
-  if (tau <= 0 || tau >= sweepDuration || sweepDuration <= 1e-6) return { y: 0, dy: 0 };
+function evalChirp(tau, sweepDuration, f0, f1, ampM, out) {
+  const res = out || { y: 0, dy: 0 };
+  if (tau <= 0 || tau >= sweepDuration || sweepDuration <= 1e-6) { res.y = 0; res.dy = 0; return res; }
   const ramp = Math.min(0.2, sweepDuration * 0.15);
-  const env = excitationWindow(tau, sweepDuration, ramp);
+  const env = excitationWindow(tau, sweepDuration, ramp, _excEnvScratch);
   const k = (f1 - f0) / sweepDuration;
   const fInst = f0 + k * tau;
   const phase = 2 * Math.PI * (f0 * tau + 0.5 * k * tau * tau);
   const dPhase = 2 * Math.PI * fInst;
   const s = Math.sin(phase);
   const c = Math.cos(phase);
-  return {
-    y: ampM * env.w * s,
-    dy: ampM * (env.dw * s + env.w * dPhase * c)
-  };
+  res.y = ampM * env.w * s;
+  res.dy = ampM * (env.dw * s + env.w * dPhase * c);
+  return res;
 }
 
 const _excControls = {
@@ -360,8 +372,8 @@ function excitationEvaluate(excitation, simTime, context = {}) {
     const delayRear = L / v;
     const width = p.pulseLengthM / v;
     const lead = 0.05;
-    const front = evalKerbPulse(elapsed, lead, width, ampM);
-    const rear = evalKerbPulse(elapsed, lead + delayRear, width, ampM);
+    const front = evalKerbPulse(elapsed, lead, width, ampM, _excFrontScratch);
+    const rear = evalKerbPulse(elapsed, lead + delayRear, width, ampM, _excRearScratch);
     const idxF = p.side === 'right' ? 1 : 0;
     const idxR = p.side === 'right' ? 3 : 2;
     roadY[idxF] = front.y;
@@ -374,8 +386,8 @@ function excitationEvaluate(excitation, simTime, context = {}) {
     const delayRear = L / v;
     const burst = p.cycles / Math.max(p.freqHz, 1);
     const lead = 0.05;
-    const front = evalSawtoothBurst(elapsed, lead, burst, p.freqHz, ampM);
-    const rear = evalSawtoothBurst(elapsed, lead + delayRear, burst, p.freqHz, ampM);
+    const front = evalSawtoothBurst(elapsed, lead, burst, p.freqHz, ampM, _excFrontScratch);
+    const rear = evalSawtoothBurst(elapsed, lead + delayRear, burst, p.freqHz, ampM, _excRearScratch);
     const idxF = p.side === 'right' ? 1 : 0;
     const idxR = p.side === 'right' ? 3 : 2;
     roadY[idxF] = front.y;
@@ -384,12 +396,12 @@ function excitationEvaluate(excitation, simTime, context = {}) {
     roadVelY[idxR] = rear.dy;
     _excOut.hasRoad = true;
   } else if (kind === 'heaveSweep') {
-    const w = evalChirp(elapsed, p.sweepDuration, p.fStartHz, p.fEndHz, ampM);
+    const w = evalChirp(elapsed, p.sweepDuration, p.fStartHz, p.fEndHz, ampM, _excWaveScratch);
     roadY[0] = w.y; roadY[1] = w.y; roadY[2] = w.y; roadY[3] = w.y;
     roadVelY[0] = w.dy; roadVelY[1] = w.dy; roadVelY[2] = w.dy; roadVelY[3] = w.dy;
     _excOut.hasRoad = true;
   } else if (kind === 'rollWarp') {
-    const w = evalChirp(elapsed, p.sweepDuration, p.fStartHz, p.fEndHz, ampM);
+    const w = evalChirp(elapsed, p.sweepDuration, p.fStartHz, p.fEndHz, ampM, _excWaveScratch);
     // Left (+u) vs Right (-u) anti-phase excitation drives roll and ARB.
     roadY[0] = w.y; roadY[1] = -w.y; roadY[2] = w.y; roadY[3] = -w.y;
     roadVelY[0] = w.dy; roadVelY[1] = -w.dy; roadVelY[2] = w.dy; roadVelY[3] = -w.dy;
@@ -420,8 +432,8 @@ function excitationEvaluate(excitation, simTime, context = {}) {
       const delayRear = L / v;
       const width = p.pulseLengthM / v;
       const lead = 0.20;
-      const front = evalKerbPulse(elapsed, lead, width, ampM);
-      const rear = evalKerbPulse(elapsed, lead + delayRear, width, ampM);
+      const front = evalKerbPulse(elapsed, lead, width, ampM, _excFrontScratch);
+      const rear = evalKerbPulse(elapsed, lead + delayRear, width, ampM, _excRearScratch);
       const idxF = p.side === 'right' ? 1 : 0;
       const idxR = p.side === 'right' ? 3 : 2;
       roadY[idxF] = front.y;
@@ -429,7 +441,6 @@ function excitationEvaluate(excitation, simTime, context = {}) {
       roadY[idxR] = rear.y;
       roadVelY[idxR] = rear.dy;
       _excOut.hasRoad = true;
-      speedHold = true;
     } else if (kind === 'trailBrake') {
       if (elapsed < 0.12) {
         brake = 0; steerDeg = 0;
@@ -449,7 +460,6 @@ function excitationEvaluate(excitation, simTime, context = {}) {
       if (elapsed < 0.25) steerDeg = 0;
       else if (elapsed < 0.40) steerDeg = smoothRamp(elapsed, 0.25, 0.40, 0, p.steerDeg);
       else steerDeg = p.steerDeg;
-      speedHold = true;
     } else if (kind === 'chicaneFlick') {
       if (elapsed < 0.20) steerDeg = 0;
       else if (elapsed < 0.35) steerDeg = smoothRamp(elapsed, 0.20, 0.35, 0, p.steerDeg);
@@ -458,7 +468,6 @@ function excitationEvaluate(excitation, simTime, context = {}) {
       else if (elapsed < 2.45) steerDeg = -p.steerDeg;
       else if (elapsed < 2.75) steerDeg = smoothRamp(elapsed, 2.45, 2.75, -p.steerDeg, 0);
       else steerDeg = 0;
-      speedHold = true;
     } else if (kind === 'exitPower') {
       const maint = 0.14;
       if (elapsed < 0.20) {

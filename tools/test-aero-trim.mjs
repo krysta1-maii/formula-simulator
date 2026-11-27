@@ -7,6 +7,7 @@ import { loadPhysics, makeSetup, mulberry32 } from './audit/_harness.mjs';
 const api = loadPhysics([
   'simApplyForceAt',
   'simReferencePoint',
+  'simRetargetReference',
   'DRIVELINE_ROLL_RESIST',
   'DRIVELINE_POWER_KNEE_RAD'
 ]);
@@ -22,6 +23,7 @@ const {
   computeTrim,
   simApplyTrim,
   simCreate,
+  simRetargetReference,
   simEvaluate,
   simStep,
   simRunFor,
@@ -106,6 +108,12 @@ console.log('\n[1] pure aerodynamic laws (v=0, v^2 scaling, CoP isolation, no do
     Math.abs(rearFy + rearD) < 1 &&
     Math.abs(rearMomentZ - rearPartsZ) < 1e-9,
     `ΣN=${rearSumN.toFixed(1)} N vs mg=${simRearBal.reference.totalWeight.toFixed(1)} N · Fy=${rearFy.toFixed(1)} N vs -D=${(-rearD).toFixed(1)} N`);
+
+  // P2-4: pure vertical heave velocity on stationary 7-post rig generates zero spurious downforce/drag/moment.
+  const aVert = aeroEvaluate(cfg, [0, 0, 0], qIdentity, cg, [0, -1.5, 0]);
+  check('stationary vertical heave velocity (vx=vz=0, vy!=0) produces strictly zero downforce and drag',
+    aVert.downforceN === 0 && aVert.dragN === 0 && aVert.dragRoad[1] === 0,
+    `D=${aVert.downforceN} · Fd=${aVert.dragN}`);
 }
 
 console.log('\n[2] straight-line cruise trim & 1.0 s zero-disturbance drift');
@@ -370,6 +378,80 @@ console.log('\n[5] 500-case randomized aero/trim envelope robustness sweep');
   check('500 random aero/trim cases stay finite with zero NaN and cover feasible & infeasible regimes',
     bad === 0 && feasibleCount > 100 && infeasibleCount > 50,
     `bad=${bad} · feasible=${feasibleCount} · infeasible=${infeasibleCount}`);
+}
+
+console.log('\n[6] P1-2 & P1-3 trim state isolation, tilted corner domain and failure classification');
+{
+  // P1-2a: simRetargetReference clears stale trim when switching corner -> static or changing aero.
+  const retSim = simCreate(makeSetup(api, {
+    venue: 'provingGround', regime: 'corner', speedKph: 220, targetLatG: 2.0
+  }), { settle: 0 });
+  const hadTrim = retSim.trim && retSim.trim.feasible && Math.abs(retSim.rackShift) > 1e-4;
+  simRetargetReference(retSim, makeSetup(api, {
+    venue: 'rig', regime: 'static', speedKph: 0, steer: 0
+  }));
+  check('simRetargetReference corner -> static clears stale trim, rackShift and steerApplied',
+    hadTrim && retSim.trim === null && retSim.rackShift === 0 && retSim.steerApplied === 0,
+    `trim=${retSim.trim} · rack=${retSim.rackShift} · steer=${retSim.steerApplied}`);
+
+  const aeroRetSim = simCreate(makeSetup(api, {
+    venue: 'provingGround', regime: 'cruise', speedKph: 260, aeroLevel: 90
+  }), { settle: 0 });
+  simRetargetReference(aeroRetSim, makeSetup(api, {
+    venue: 'provingGround', regime: 'cruise', speedKph: 260, aeroLevel: 10
+  }));
+  check('simRetargetReference invalidates stale cruise trim when aeroLevel changes',
+    aeroRetSim.trim === null,
+    `trim=${aeroRetSim.trim}`);
+
+  // P1-2b: simApplyTrim(movingSim, staticTrim) resets velocity, wheelOmega, tireState, rack and contact.
+  const movSim = simCreate(makeSetup(api, {
+    venue: 'provingGround', regime: 'corner', speedKph: 220, targetLatG: 1.8
+  }), { settle: 0 });
+  const staticTrim = computeTrim(makeSetup(api, { venue: 'rig', regime: 'static', speedKph: 0 }));
+  simApplyTrim(movSim, staticTrim);
+  check('simApplyTrim(static) resets body velocity, wheel spin, slip, rack and contact to HOLD',
+    movSim.state.vx === 0 && movSim.state.vy === 0 && movSim.state.vz === 0 &&
+    movSim.state.wx === 0 && movSim.state.wy === 0 && movSim.state.wz === 0 &&
+    movSim.state.wheelOmega.every((w) => w === 0) &&
+    movSim.tireState.kappa.every((k) => k === 0) &&
+    movSim.tireState.sigmaY.every((s) => s === 0) &&
+    movSim.rackShift === 0 && movSim.steerApplied === 0 &&
+    movSim.contact.mode === 'HOLD' && movSim.flags.holding === true,
+    `vx=${movSim.state.vx} · w0=${movSim.state.wheelOmega[0]} · mode=${movSim.contact.mode}`);
+
+  // P1-3a: Corner trim rejects non-zero slope/bank as unsupported, while keeping flat cgLateral != 0 feasible.
+  const slopedCorner = computeTrim(makeSetup(api, {
+    venue: 'provingGround', regime: 'corner', speedKph: 160, targetLatG: 1.5, slope: 5
+  }));
+  const bankedCorner = computeTrim(makeSetup(api, {
+    venue: 'provingGround', regime: 'corner', speedKph: 160, targetLatG: 1.5, bank: 5
+  }));
+  const latCgCorner = computeTrim(makeSetup(api, {
+    venue: 'provingGround', regime: 'corner', speedKph: 160, targetLatG: 1.5, slope: 0, bank: 0, cgLateral: 0.08
+  }));
+  check('corner trim rejects non-zero slope/bank as unsupported while allowing flat cgLateral != 0',
+    slopedCorner.feasible === false && slopedCorner.reason === 'unsupported' && slopedCorner.limitAxle === null &&
+    bankedCorner.feasible === false && bankedCorner.reason === 'unsupported' && bankedCorner.limitAxle === null &&
+    latCgCorner.feasible === true && latCgCorner.residual < 0.05,
+    `slope=${slopedCorner.reason} · bank=${bankedCorner.reason} · flatCgLat=${latCgCorner.feasible}`);
+
+  // P1-3b: Low-friction corner seed failure reports traction (not power).
+  const icyCorner = computeTrim(makeSetup(api, {
+    venue: 'provingGround', regime: 'corner', speedKph: 300, targetLatG: 1.0, friction: 0.2, aeroLevel: 0
+  }));
+  check('low-friction corner cruise-seed failure classifies reason as traction rather than power',
+    icyCorner.feasible === false && icyCorner.reason === 'traction' && icyCorner.limitAxle === 'rear',
+    `reason=${icyCorner.reason} · label=${icyCorner.limitLabel}`);
+
+  // P1-3c: Suspension solver failure during extreme high-aero soft-spring cruise does not misclassify as traction.
+  const degCruise = computeTrim(makeSetup(api, {
+    venue: 'provingGround', regime: 'cruise', speedKph: 330,
+    wheelRateF: 50, wheelRateR: 50, aeroRefClA: 6.0, aeroLevel: 100, rideHeightF: 15, rideHeightR: 20
+  }));
+  check('degraded suspension cruise failure does not misclassify as rear traction limit',
+    degCruise.feasible === false && (degCruise.reason === 'residual' || degCruise.reason === 'lift') && degCruise.limitAxle === null,
+    `reason=${degCruise.reason} · axle=${degCruise.limitAxle} · label=${degCruise.limitLabel}`);
 }
 
 console.log('\n' + (failures === 0 ? 'PASS' : 'FAIL') + '  ' + (checks - failures) + '/' + checks + ' checks');

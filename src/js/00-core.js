@@ -625,13 +625,15 @@ function applyRigPatch(layer, patch) {
 
   const merged = sanitizeState(flatPatch, prevFlat);
   syncRigFromFlat(merged);
+  const patchKeys = Object.keys(flatPatch);
   const nextGeom = geometrySignature(state);
   return {
     dimensionsChanged: nextGeom !== prevGeom,
-    physicsChanged: layer === 'spec' || layer === 'setup' || layer === 'condition',
-    conditionChanged: layer === 'condition',
-    inputChanged: layer === 'input' || Object.keys(flatPatch).some((k) => INPUT_KEYS.has(k)),
-    viewChanged: layer === 'view' || Object.keys(flatPatch).some((k) => VIEW_KEYS.has(k))
+    physicsChanged: layer === 'spec' || layer === 'setup' || layer === 'condition' ||
+      patchKeys.some((k) => SPEC_KEYS.has(k) || SETUP_ONLY_KEYS.has(k) || CONDITION_KEYS.has(k) || k === 'mass'),
+    conditionChanged: layer === 'condition' || patchKeys.some((k) => CONDITION_KEYS.has(k)),
+    inputChanged: layer === 'input' || patchKeys.some((k) => INPUT_KEYS.has(k)),
+    viewChanged: layer === 'view' || patchKeys.some((k) => VIEW_KEYS.has(k))
   };
 }
 
@@ -1101,6 +1103,51 @@ function computeStatic(source = state) {
   const denom = sumLoads > 1e-9 ? sumLoads : 1;
   const frontShare = frontLoad / denom;
   const leftShare = leftLoad / denom;
+  const aero = (typeof aeroConfigFromSource === 'function')
+    ? aeroConfigFromSource(source, dims)
+    : (() => {
+      const refClA = clamp(Number.isFinite(source.aeroRefClA) ? source.aeroRefClA : DEFAULTS.aeroRefClA, NUM_LIMITS.aeroRefClA[0], NUM_LIMITS.aeroRefClA[1]);
+      const refCdA = clamp(Number.isFinite(source.aeroRefCdA) ? source.aeroRefCdA : DEFAULTS.aeroRefCdA, NUM_LIMITS.aeroRefCdA[0], NUM_LIMITS.aeroRefCdA[1]);
+      const aeroLevel = clamp(Number.isFinite(source.aeroLevel) ? source.aeroLevel : DEFAULTS.aeroLevel, NUM_LIMITS.aeroLevel[0], NUM_LIMITS.aeroLevel[1]);
+      const aeroBalancePct = clamp(Number.isFinite(source.aeroBalance) ? source.aeroBalance : DEFAULTS.aeroBalance, NUM_LIMITS.aeroBalance[0], NUM_LIMITS.aeroBalance[1]);
+      const w = aeroLevel / 100;
+      const clA = refClA * w;
+      const cdA = refCdA * (0.55 + 0.45 * w);
+      const frontShareAero = aeroBalancePct / 100;
+      const xCoP = (frontShareAero - 0.5) * dims.L;
+      return {
+        enabled: true,
+        rho: 1.225,
+        refClA,
+        refCdA,
+        clA,
+        cdA,
+        aeroLevel,
+        aeroBalancePct,
+        frontShare: frontShareAero,
+        xCoP,
+        yCoP: hCG,
+        zCoP: 0,
+        copBody: { x: xCoP, y: hCG, z: 0 }
+      };
+    })();
+  const v300 = 300 / 3.6;
+  const q300 = 0.5 * (Number.isFinite(aero.rho) ? aero.rho : 1.225) * v300 * v300;
+  const staticFeatures = {
+    frontWeightPct: source.frontWeightPct,
+    frontRollStiffnessPct,
+    aeroBalancePct: aero.aeroBalancePct,
+    aeroLevel: aero.aeroLevel,
+    aeroClA: aero.clA,
+    aeroCdA: aero.cdA,
+    downforceAt300N: q300 * aero.clA,
+    dragAt300N: q300 * aero.cdA,
+    frequencies: Object.assign({}, frequencies),
+    heaveDampingRatio,
+    dampingRatio: Object.assign({}, dampingRatio),
+    rideHeightStaticMm: { front: rideHeightF, rear: rideHeightR },
+    bumpStopGapMm: { front: bumpStopGapF, rear: bumpStopGapR }
+  };
 
   return {
     source,
@@ -1200,63 +1247,10 @@ function computeStatic(source = state) {
     equilibriumOk: forceError < 0.05 && momentXError < 0.05 && momentZError < 0.05,
     contactOk: liftedCount === 0 && minLoad > 0.01,
     cgBody: { x: xCG, y: hCG, z: zCG },
-    aero: (typeof aeroConfigFromSource === 'function')
-      ? aeroConfigFromSource(source, dims)
-      : (() => {
-        const refClA = clamp(Number.isFinite(source.aeroRefClA) ? source.aeroRefClA : DEFAULTS.aeroRefClA, 1.0, 6.0);
-        const refCdA = clamp(Number.isFinite(source.aeroRefCdA) ? source.aeroRefCdA : DEFAULTS.aeroRefCdA, 0.4, 2.0);
-        const aeroLevel = clamp(Number.isFinite(source.aeroLevel) ? source.aeroLevel : DEFAULTS.aeroLevel, 0, 100);
-        const aeroBalancePct = clamp(Number.isFinite(source.aeroBalance) ? source.aeroBalance : DEFAULTS.aeroBalance, 38, 52);
-        const w = aeroLevel / 100;
-        const clA = refClA * w;
-        const cdA = refCdA * (0.55 + 0.45 * w);
-        const frontShareAero = aeroBalancePct / 100;
-        const xCoP = (frontShareAero - 0.5) * dims.L;
-        return {
-          enabled: true,
-          rho: 1.225,
-          refClA,
-          refCdA,
-          clA,
-          cdA,
-          aeroLevel,
-          aeroBalancePct,
-          frontShare: frontShareAero,
-          xCoP,
-          yCoP: hCG,
-          zCoP: 0,
-          copBody: { x: xCoP, y: hCG, z: 0 }
-        };
-      })(),
+    aero,
     contactPoints: wheels.map((wheel) => ({ x: wheel.x, y: 0, z: wheel.z })),
     wheelCenters: wheels.map((wheel) => ({ x: wheel.x, y: dims.R, z: wheel.z })),
-    staticFeatures: (() => {
-      const aeroLevel = clamp(Number.isFinite(source.aeroLevel) ? source.aeroLevel : DEFAULTS.aeroLevel, 0, 100);
-      const aeroBalancePct = clamp(Number.isFinite(source.aeroBalance) ? source.aeroBalance : DEFAULTS.aeroBalance, 38, 52);
-      const refClA = clamp(Number.isFinite(source.aeroRefClA) ? source.aeroRefClA : DEFAULTS.aeroRefClA, 1.0, 6.0);
-      const refCdA = clamp(Number.isFinite(source.aeroRefCdA) ? source.aeroRefCdA : DEFAULTS.aeroRefCdA, 0.4, 2.0);
-      const w = aeroLevel / 100;
-      const clA = refClA * w;
-      const cdA = refCdA * (0.55 + 0.45 * w);
-      const v300 = 300 / 3.6;
-      const downforceAt300N = 0.5 * 1.225 * clA * v300 * v300;
-      const dragAt300N = 0.5 * 1.225 * cdA * v300 * v300;
-      return {
-        frontWeightPct: source.frontWeightPct,
-        frontRollStiffnessPct,
-        aeroBalancePct,
-        aeroLevel,
-        aeroClA: clA,
-        aeroCdA: cdA,
-        downforceAt300N,
-        dragAt300N,
-        frequencies: Object.assign({}, frequencies),
-        heaveDampingRatio,
-        dampingRatio: Object.assign({}, dampingRatio),
-        rideHeightStaticMm: { front: rideHeightF, rear: rideHeightR },
-        bumpStopGapMm: { front: bumpStopGapF, rear: bumpStopGapR }
-      };
-    })()
+    staticFeatures
   };
 }
 

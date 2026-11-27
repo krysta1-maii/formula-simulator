@@ -205,6 +205,7 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
   const comp = typeof tireGetCompound === 'function' ? tireGetCompound(source.tireCompound || 'C3') : { cx: 20.5, cy: 19.5 };
   const maxDriveTorque = Number.isFinite(source.maxDriveTorque) ? source.maxDriveTorque : DEFAULTS.maxDriveTorque;
   const rollResist = typeof DRIVELINE_ROLL_RESIST === 'number' ? DRIVELINE_ROLL_RESIST : 0.012;
+  const spinDamp = typeof DRIVELINE_SPIN_DAMP === 'number' ? DRIVELINE_SPIN_DAMP : 0.02;
   const powerKnee = typeof DRIVELINE_POWER_KNEE_RAD === 'number' ? DRIVELINE_POWER_KNEE_RAD : 150;
   const vEps = typeof TIRE_V_EPS === 'number' ? TIRE_V_EPS : 0.8;
 
@@ -272,12 +273,15 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
     omegas[i] = vLong / wheelR;
   }
 
-  // Front wheels: zero drive torque, exact balance with rolling resistance.
+  // Front wheels: zero drive torque, exact balance with rolling resistance + viscous spin damping.
   for (let i = 0; i < 2; i += 1) {
-    const rrFx = -rollResist * normals[i] * Math.tanh(omegas[i] / 0.5);
-    const inv = trimInvertTireKappa(rrFx, fMaxs[i], comp.cx, comp.cy, sigmaYs[i]);
-    kappas[i] = inv.kappa;
-    omegas[i] = trimOmegaFromKappa(vLongs[i], kappas[i], wheelR);
+    for (let pass = 0; pass < 2; pass += 1) {
+      const tRR = rollResist * normals[i] * wheelR * Math.tanh(omegas[i] / 0.5);
+      const fxTarget = -(tRR + spinDamp * omegas[i]) / wheelR;
+      const inv = trimInvertTireKappa(fxTarget, fMaxs[i], comp.cx, comp.cy, sigmaYs[i]);
+      kappas[i] = inv.kappa;
+      omegas[i] = trimOmegaFromKappa(vLongs[i], kappas[i], wheelR);
+    }
   }
 
   // Rear wheels: iterate 4 times so constant-power taper powerFactor(omegaRearAvg)
@@ -290,7 +294,7 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
     rearTractionSaturated = false;
     for (let i = 2; i < 4; i += 1) {
       const tRR = rollResist * normals[i] * wheelR * Math.tanh(omegas[i] / 0.5);
-      const fxTarget = (rearDriveTorque - tRR) / wheelR;
+      const fxTarget = (rearDriveTorque - tRR - spinDamp * omegas[i]) / wheelR;
       const inv = trimInvertTireKappa(fxTarget, fMaxs[i], comp.cx, comp.cy, sigmaYs[i]);
       if (inv.saturated) rearTractionSaturated = true;
       kappas[i] = inv.kappa;
@@ -427,7 +431,7 @@ function trimSolveCruise(scratch, v0, zInit, maxIter = 16) {
       const cand = trimEvaluateCandidate(scratch, v0, 0, zTry, false);
       const rTry = resIdx.map((idx) => cand.res6[idx]);
       const nTry = trimResidualNorm(rTry);
-      if (nTry < norm || ls === 5) {
+      if (nTry < norm) {
         for (let k = 0; k < 6; k += 1) z[k] = zTry[k];
         cur = cand;
         rCur = rTry;
@@ -440,7 +444,8 @@ function trimSolveCruise(scratch, v0, zInit, maxIter = 16) {
   }
 
   const powerLimited = z[5] > 1.0005;
-  const baseConverged = norm < 0.5 && !powerLimited && !cur.rearTractionSaturated && cur.ev.solverOk;
+  const solverFailed = !cur.ev.solverOk;
+  const baseConverged = norm < 0.5 && !powerLimited && !cur.rearTractionSaturated && !solverFailed;
   // The four-variable Newton solve is only a candidate. Cruise feasibility
   // also requires the otherwise unconstrained Fz and My residuals to vanish.
   const fullResidual = trimResidualNorm(cur.res6);
@@ -453,6 +458,7 @@ function trimSolveCruise(scratch, v0, zInit, maxIter = 16) {
     baseConverged,
     converged,
     powerLimited,
+    solverFailed,
     rearTractionSaturated: cur.rearTractionSaturated
   };
 }
@@ -686,30 +692,58 @@ function computeTrim(source = state, reference = null, options = {}) {
     }
   }
 
-  if (regime === 'cruise' || Math.abs(targetLatG) <= 1e-4) {
-    const unsupported = [];
-    if (Number.isFinite(snap.slope) && Math.abs(snap.slope) > 1e-9) unsupported.push(`坡度=${snap.slope.toFixed(3)}°`);
-    if (Number.isFinite(snap.bank) && Math.abs(snap.bank) > 1e-9) unsupported.push(`横坡=${snap.bank.toFixed(3)}°`);
-    if (Number.isFinite(snap.cgLateral) && Math.abs(snap.cgLateral) > 1e-9) unsupported.push(`横向质心偏移=${snap.cgLateral.toFixed(3)} m`);
-    if (unsupported.length > 0) {
-      return trimPackResult('cruise', ref, speedKph, 0, 0, 0, false, 'unsupported', null,
-        `直道巡航仅支持零坡度、零横坡且横向质心居中的平路（${unsupported.join('，')}）`, {
-          z: cruiseSol.z,
-          evalPack: cruiseSol.evalPack,
-          residual: cruiseSol.residual,
-          iterations: cruiseSol.iterations,
-          steerDeg: 0
-        });
+  const isStraight = regime === 'cruise' || Math.abs(targetLatG) <= 1e-4;
+  const classifyCruiseFailure = (sol) => {
+    if (sol.powerLimited) {
+      return { reason: 'power', limitAxle: 'rear', label: '超出后轴动力极速上限' };
     }
+    if (sol.rearTractionSaturated) {
+      return { reason: 'traction', limitAxle: 'rear', label: '超出后轮驱动附着上限' };
+    }
+    if (sol.solverFailed) {
+      const lifted = sol.evalPack && sol.evalPack.ev && sol.evalPack.ev.corners &&
+        sol.evalPack.ev.corners.some((c) => c.force <= 1);
+      return {
+        reason: lifted ? 'lift' : 'residual',
+        limitAxle: null,
+        label: lifted ? '高速巡航出现车轮卸载离地' : '悬架机构触底或几何未收敛'
+      };
+    }
+    return { reason: 'residual', limitAxle: null, label: '巡航六分量残差未收敛' };
+  };
+
+  // Both straight cruise and circular steady-state cornering require a level
+  // road plane (slope = 0, bank = 0): on a fixed tilted plane, gravity rotates
+  // relative to body heading during yawing motion so no constant-yaw steady
+  // state exists. Straight cruise additionally requires cgLateral = 0.
+  const unsupported = [];
+  if (Number.isFinite(snap.slope) && Math.abs(snap.slope) > 1e-9) unsupported.push(`坡度=${snap.slope.toFixed(3)}°`);
+  if (Number.isFinite(snap.bank) && Math.abs(snap.bank) > 1e-9) unsupported.push(`横坡=${snap.bank.toFixed(3)}°`);
+  if (isStraight && Number.isFinite(snap.cgLateral) && Math.abs(snap.cgLateral) > 1e-9) {
+    unsupported.push(`横向质心偏移=${snap.cgLateral.toFixed(3)} m`);
+  }
+  if (unsupported.length > 0) {
+    const outRegime = isStraight ? 'cruise' : 'corner';
+    const msg = isStraight
+      ? `直道巡航仅支持零坡度、零横坡且横向质心居中的平路（${unsupported.join('，')}）`
+      : `定弯稳态配平仅支持零坡度、零横坡的水平路面（${unsupported.join('，')}）`;
+    return trimPackResult(outRegime, ref, speedKph, isStraight ? 0 : targetLatG, 0, 0, false, 'unsupported', null, msg, {
+      z: cruiseSol.z,
+      evalPack: cruiseSol.evalPack,
+      residual: cruiseSol.residual,
+      iterations: cruiseSol.iterations,
+      steerDeg: 0
+    });
+  }
+
+  if (isStraight) {
     if (!cruiseSol.converged) {
-      const reason = cruiseSol.powerLimited ? 'power' : (cruiseSol.baseConverged ? 'residual' : 'traction');
-      const label = cruiseSol.powerLimited ? '超出后轴动力极速上限'
-        : (cruiseSol.baseConverged ? '巡航六分量残差未收敛' : '超出后轮驱动附着上限');
-      // Clamp throttle to 1.0 and evaluate the physical attitude at max throttle.
+      const fail = classifyCruiseFailure(cruiseSol);
+      // Clamp throttle to [0, 1] and evaluate the physical attitude at achievable throttle.
       const zClamped = cruiseSol.z.slice();
       zClamped[5] = clamp(zClamped[5], 0, 1);
       const evPack = trimEvaluateCandidate(scratch, v0, 0, zClamped, false);
-      return trimPackResult('cruise', ref, speedKph, 0, 0, 0, false, reason, cruiseSol.baseConverged ? null : 'rear', label, {
+      return trimPackResult('cruise', ref, speedKph, 0, 0, 0, false, fail.reason, fail.limitAxle, fail.label, {
         z: zClamped,
         evalPack: evPack,
         residual: trimResidualNorm(evPack.res6),
@@ -730,10 +764,16 @@ function computeTrim(source = state, reference = null, options = {}) {
   // A non-zero Fz/My in the four-variable seed is corrected by the full
   // six-variable corner solve; only failure of the seed solve itself is fatal.
   if (!cruiseSol.baseConverged) {
-    return trimPackResult('corner', ref, speedKph, targetLatG, 0, 0, false, 'power', 'rear', '直道巡航已达动力上限', {
-      z: cruiseSol.z,
-      evalPack: cruiseSol.evalPack,
-      residual: cruiseSol.residual,
+    const fail = classifyCruiseFailure(cruiseSol);
+    const zClamped = cruiseSol.z.slice();
+    zClamped[5] = clamp(zClamped[5], 0, 1);
+    const evPack = (zClamped[5] !== cruiseSol.z[5])
+      ? trimEvaluateCandidate(scratch, v0, 0, zClamped, false)
+      : cruiseSol.evalPack;
+    return trimPackResult('corner', ref, speedKph, targetLatG, 0, 0, false, fail.reason, fail.limitAxle, fail.label, {
+      z: zClamped,
+      evalPack: evPack,
+      residual: trimResidualNorm(evPack.res6),
       iterations: cruiseSol.iterations,
       steerDeg: 0
     });
@@ -825,18 +865,16 @@ function simApplyTrim(sim, trimResult = null) {
   if (!sim || !sim.reference) return null;
   const trim = trimResult || computeTrim(sim.reference.source, sim.reference);
   sim.trim = trim;
-  if (trim.regime === 'static' || trim.speedKph <= 0.1) {
-    return trim;
-  }
   const x0 = trim.x0;
   const u0 = trim.u0;
+  const isStatic = trim.regime === 'static' || trim.speedKph <= 0.1;
   const q = simQuatFromEuler(0, x0.pitch, x0.roll);
   const c = sim.reference.cgBody;
   const cg = simCgFromBodyPoint([0, x0.heave, 0], q, [c.x, c.y, c.z]);
-  const v0 = trim.speedKph / 3.6;
-  const vx = v0 * Math.cos(x0.betaRad);
-  const vz = v0 * Math.sin(x0.betaRad);
-  const omegaBody = simQuatRotateInverse(q, [0, x0.yawRate, 0]);
+  const v0 = isStatic ? 0 : trim.speedKph / 3.6;
+  const vx = isStatic ? 0 : v0 * Math.cos(x0.betaRad);
+  const vz = isStatic ? 0 : v0 * Math.sin(x0.betaRad);
+  const omegaBody = isStatic ? [0, 0, 0] : simQuatRotateInverse(q, [0, x0.yawRate, 0]);
 
   sim.state.x = cg[0];
   sim.state.y = cg[1];
@@ -852,20 +890,39 @@ function simApplyTrim(sim, trimResult = null) {
   sim.state.wy = omegaBody[1];
   sim.state.wz = omegaBody[2];
   for (let i = 0; i < 4; i += 1) {
-    sim.state.wheelOmega[i] = x0.wheelOmega[i];
+    sim.state.wheelOmega[i] = isStatic ? 0 : x0.wheelOmega[i];
     sim.state.wheelAngle[i] = 0;
-    sim.tireState.kappa[i] = x0.kappa[i];
-    sim.tireState.sigmaY[i] = x0.sigmaY[i];
+    sim.tireState.kappa[i] = isStatic ? 0 : x0.kappa[i];
+    sim.tireState.sigmaY[i] = isStatic ? 0 : x0.sigmaY[i];
   }
-  sim.rackShift = u0.rackShift;
-  sim.steerApplied = u0.steerDeg;
+  sim.rackShift = isStatic ? 0 : u0.rackShift;
+  sim.steerApplied = isStatic ? 0 : u0.steerDeg;
   sim.cornerSeed = [null, null, null, null];
   sim.cornerRatio = [null, null, null, null];
-  sim.contact.mode = 'SLIP';
-  sim.contact.branch = 'tire';
-  sim.contact.reason = trim.regime;
-  sim.flags.holding = false;
-  sim.flags.sliding = true;
+  sim._rackSlope = null;
+  if (isStatic) {
+    if (typeof simContactState === 'function') {
+      sim.contact = simContactState();
+    } else {
+      sim.contact.mode = 'HOLD';
+      sim.contact.branch = 'parking';
+      sim.contact.dwell = 0;
+      sim.contact.since = 0;
+      sim.contact.changes = 0;
+      sim.contact.lastChangeStep = 0;
+      sim.contact.reason = null;
+      sim.contact.slipSpeed = 0;
+      sim.contact.usage = 0;
+    }
+    sim.flags.holding = true;
+    sim.flags.sliding = false;
+  } else {
+    sim.contact.mode = 'SLIP';
+    sim.contact.branch = 'tire';
+    sim.contact.reason = trim.regime;
+    sim.flags.holding = false;
+    sim.flags.sliding = true;
+  }
   if (typeof simSyncPrevVisual === 'function') simSyncPrevVisual(sim);
   return trim;
 }

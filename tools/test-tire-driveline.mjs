@@ -319,6 +319,34 @@ console.log('\n[5] coupled braking lockup to rest & monotonic energy dissipation
     energyIncrease === 0 && prevE < 1e-4,
     `maxIncrease=${energyIncrease.toExponential(2)} J · finalE=${prevE.toExponential(2)} J`
   );
+
+  // P2-1: viscous spin damping decelerates an unloaded spinning wheel and supports scratch out.
+  const scratch = { omega: 0, appliedBrake: 0 };
+  const wOut = drivelineStepWheel(100, 0, 0, 0, 0, 0.36, 1.45, 0, 0, 0.002, scratch);
+  check(
+    'unloaded spinning wheel experiences viscous DRIVELINE_SPIN_DAMP decay and reuses out buffer',
+    wOut === scratch && wOut.omega < 100 && wOut.omega > 99.99,
+    `100 -> ${wOut.omega.toFixed(6)} rad/s`
+  );
+
+  // P2-6: pure rolling reverse while braking must report GRIP (not LOCK); locked reverse reports LOCK.
+  const revRoll = tireEvaluateCorner({
+    normalN: 2000, surfaceGrip: 1.4, compound: 'C3',
+    vPatchX: -5, vPatchZ: 0, fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1,
+    wheelOmega: -5 / 0.36, wheelRadius: 0.36, prevKappa: 0, prevSigmaY: 0,
+    dt: 0.002, braking: true, driving: false
+  });
+  const revLock = tireEvaluateCorner({
+    normalN: 2000, surfaceGrip: 1.4, compound: 'C3',
+    vPatchX: -5, vPatchZ: 0, fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1,
+    wheelOmega: -1 / 0.36, wheelRadius: 0.36, prevKappa: 0.8, prevSigmaY: 0,
+    dt: 0.002, braking: true, driving: false
+  });
+  check(
+    'reverse pure rolling braking reports GRIP while reverse wheel lock reports LOCK',
+    revRoll.status === 'GRIP' && revLock.status === 'LOCK',
+    `roll=${revRoll.status} · lock=${revLock.status}`
+  );
 }
 
 console.log('\nSummary: ' + (checks - failures) + '/' + checks + ' checks passed');

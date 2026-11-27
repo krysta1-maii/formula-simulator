@@ -82,7 +82,8 @@ function drivelineStepWheel(
   wheelInertia,
   dFxDomega,
   vLong,
-  dt
+  dt,
+  out
 ) {
   const I = Number.isFinite(wheelInertia) && wheelInertia > 0.05 ? wheelInertia : 1.25;
   const R = Number.isFinite(wheelRadius) && wheelRadius > 0.05 ? wheelRadius : 0.36;
@@ -93,9 +94,10 @@ function drivelineStepWheel(
   const fx = Number.isFinite(tireFx) ? tireFx : 0;
   const jW = Math.max(0, Number.isFinite(dFxDomega) ? dFxDomega : 0);
 
-  // Rolling resistance strictly opposes current wheel rotation.
+  // Rolling resistance and viscous bearing/driveline spin damping strictly oppose rotation.
   const tRR = DRIVELINE_ROLL_RESIST * N * R * Math.tanh(w0 / 0.5);
-  const tNonBrake = tDrive - fx * R - tRR;
+  const tSpinDamp = DRIVELINE_SPIN_DAMP * w0;
+  const tNonBrake = tDrive - fx * R - tRR - tSpinDamp;
   const denom = I + (jW * R + DRIVELINE_SPIN_DAMP) * dt;
   let wTrial = w0 + (tNonBrake * dt) / denom;
 
@@ -104,19 +106,24 @@ function drivelineStepWheel(
     wTrial = 0;
   }
 
-  // Brake torque strictly opposes trial spin and clamps cleanly at 0.
-  const maxBrakeDelta = (tBrakeCap * dt) / I;
+  // Brake torque strictly opposes trial spin and clamps cleanly at 0 using the same implicit inertia denom.
+  const maxBrakeDelta = (tBrakeCap * dt) / denom;
   let wNext;
   let appliedBrake;
   if (Math.abs(wTrial) <= maxBrakeDelta) {
     wNext = 0;
-    appliedBrake = dt > 1e-12 ? (Math.abs(wTrial) * I) / dt : 0;
+    appliedBrake = dt > 1e-12 ? (Math.abs(wTrial) * denom) / dt : 0;
   } else {
     wNext = wTrial - Math.sign(wTrial) * maxBrakeDelta;
     appliedBrake = tBrakeCap;
   }
 
   wNext = clamp(wNext, -DRIVELINE_MAX_OMEGA, DRIVELINE_MAX_OMEGA);
+  if (out) {
+    out.omega = wNext;
+    out.appliedBrake = appliedBrake;
+    return out;
+  }
   return { omega: wNext, appliedBrake };
 }
 
