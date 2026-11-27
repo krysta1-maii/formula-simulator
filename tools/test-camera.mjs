@@ -178,7 +178,7 @@ await build({ out: artifact });
 
   await evaluate("window.FSApp.setCameraPreset('threeQuarter', true)");
   const beforeWheel = await camera();
-  await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 430, y: 620, deltaX: 0, deltaY: -240 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 430, y: 420, deltaX: 0, deltaY: -240 });
   await sleep(1800);
   const afterWheel = await camera();
   const moved = Math.hypot(
@@ -208,6 +208,15 @@ await build({ out: artifact });
   const labelFit = await evaluateJson("(function () { var panels = [document.getElementById('panelControls').getBoundingClientRect(), document.getElementById('panelTelemetry').getBoundingClientRect()]; var rows = [].map.call(document.querySelectorAll('.load-label:not(.is-hidden)'), function (el) { var r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, clear: panels.every(function (p) { return r.right <= p.left || r.left >= p.right || r.bottom <= p.top || r.top >= p.bottom; }) }; }); return { count: rows.length, clear: rows.every(function (r) { return r.clear; }) }; })()");
   check('1280 load labels avoid both open panels', labelFit.count === 4 && labelFit.clear, JSON.stringify(labelFit));
   await evaluate("window.FSApp.setState({ showLabels: false })");
+  const safeExpanded = await projectedCarBounds();
+  await evaluate("document.getElementById('btnOscDockToggle').click()");
+  await sleep(300);
+  const safeCollapsed = await projectedCarBounds();
+  check('collapsing bottom oscilloscope dock expands vertical camera safe area',
+    safeCollapsed.safe.bottom > safeExpanded.safe.bottom + 90,
+    `${safeExpanded.safe.bottom.toFixed(0)} -> ${safeCollapsed.safe.bottom.toFixed(0)}`);
+  await evaluate("document.getElementById('btnOscDockToggle').click()");
+  await sleep(250);
   for (const width of [390, 320]) {
     await send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false });
     await sleep(500);

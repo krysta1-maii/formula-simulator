@@ -160,7 +160,7 @@ const built = await build({ out: artifact });
 let client = null;
 
 try {
-  client = await launchBrowser({ chromePath, pagePath: artifact, width: 1280, height: 900 });
+  client = await launchBrowser({ chromePath, pagePath: artifact, width: 1280, height: 900, timeoutMs: 140000 });
   const { send, evaluate, evaluateJson, pageErrors, networkRequests } = client;
 
   setGroup('viewport');
@@ -609,6 +609,80 @@ try {
     kerbSetupApplied && aeroKerbProbe.toast.indexOf('24/38 mm') >= 0 &&
       aeroKerbProbe.osc && aeroKerbProbe.osc.summary && aeroKerbProbe.osc.summary.bottomMs > 0,
     `setup=${kerbSetupApplied} · bottomMs=${aeroKerbProbe.osc && aeroKerbProbe.osc.summary && aeroKerbProbe.osc.summary.bottomMs} · ${aeroKerbProbe.minGapText}`);
+
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
+
+  setGroup('v08-visual-ui');
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
+  await sleep(120);
+  // 1. Left 3-tab segmented architecture + ARIA tablist semantics.
+  await evaluate("document.getElementById('tabBtnSetup').click()");
+  const tabSetupState = await evaluateJson("({ tablist: Boolean(document.querySelector('[role=\"tablist\"]')), runHidden: document.getElementById('tabRun').hidden, setupHidden: document.getElementById('tabSetup').hidden, selected: document.getElementById('tabBtnSetup').getAttribute('aria-selected') })");
+  await evaluate("document.getElementById('tabBtnSpec').click()");
+  const tabSpecState = await evaluateJson("({ specHidden: document.getElementById('tabSpec').hidden, setupHidden: document.getElementById('tabSetup').hidden, selected: document.getElementById('tabBtnSpec').getAttribute('aria-selected') })");
+  await evaluate("document.getElementById('tabBtnRun').click()");
+  check('left sidebar 3-tab switch exposes ARIA tablist and toggles panels',
+    tabSetupState.tablist && tabSetupState.runHidden && !tabSetupState.setupHidden && tabSetupState.selected === 'true' &&
+      !tabSpecState.specHidden && tabSpecState.setupHidden && tabSpecState.selected === 'true',
+    JSON.stringify({ tabSetupState, tabSpecState }));
+
+  // 2. Non-destructive preset override banner & 1-click restore.
+  await evaluate('window.FSApp.setSetup({ rideHeightF: 33 })');
+  await evaluate("document.getElementById('btnManAeroKerb').click()");
+  await evaluate('window.FSApp.setSimRunning(false)');
+  const overrideBefore = await evaluateJson("({ hidden: document.getElementById('presetOverrideBanner').hidden, rhF: window.FSApp.getState().rideHeightF })");
+  await evaluate("document.getElementById('btnRestoreUserSetup').click()");
+  const overrideAfter = await evaluateJson("({ hidden: document.getElementById('presetOverrideBanner').hidden, rhF: window.FSApp.getState().rideHeightF })");
+  check('preset override banner lets user restore original setup non-destructively',
+    !overrideBefore.hidden && overrideBefore.rhF === 24 && overrideAfter.hidden && overrideAfter.rhF === 33,
+    JSON.stringify({ overrideBefore, overrideAfter }));
+
+  // 3. Bottom wide oscilloscope dock collapse/expand & 4-wheel complete cursor readout.
+  await evaluate("window.FSApp.runExcitation('kerbStrike')");
+  await evaluate('window.FSApp.advanceSimulation(0.35)');
+  await evaluate('window.FSApp.setOscChannel("loads")');
+  await evaluate("(function () { var c = document.getElementById('oscCanvas'); c.focus(); c.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })); })()");
+  const oscReadout4W = await evaluate("document.getElementById('oscHoverReadout').textContent");
+  check('oscilloscope cursor readout displays all four corners (FL/FR/RL/RR) without truncation',
+    ['FL', 'FR', 'RL', 'RR'].every((code) => oscReadout4W.indexOf(code) >= 0),
+    oscReadout4W);
+
+  await evaluate("document.getElementById('btnOscDockToggle').click()");
+  const dockCollapsed = await evaluateJson("({ collapsed: document.getElementById('oscDock').classList.contains('is-collapsed'), expanded: document.getElementById('btnOscDockToggle').getAttribute('aria-expanded') })");
+  await evaluate("document.getElementById('btnOscDockToggle').click()");
+  const dockRestored = await evaluateJson("({ collapsed: document.getElementById('oscDock').classList.contains('is-collapsed'), expanded: document.getElementById('btnOscDockToggle').getAttribute('aria-expanded') })");
+  check('bottom oscilloscope dock toggles collapsed and expanded cleanly',
+    dockCollapsed.collapsed && dockCollapsed.expanded === 'false' && !dockRestored.collapsed && dockRestored.expanded === 'true',
+    JSON.stringify({ dockCollapsed, dockRestored }));
+
+  // 4. 981-1180px narrow desktop exclusive side-panel guard.
+  await send('Emulation.setDeviceMetricsOverride', { width: 1024, height: 768, deviceScaleFactor: 1, mobile: false });
+  await sleep(120);
+  await evaluate("if (!document.getElementById('panelControls').classList.contains('is-open')) document.getElementById('btnToggleControls').click()");
+  await evaluate("if (!document.getElementById('panelTelemetry').classList.contains('is-open')) document.getElementById('btnToggleTelemetry').click()");
+  const narrowGuard = await evaluateJson("({ leftOpen: document.getElementById('panelControls').classList.contains('is-open'), rightOpen: document.getElementById('panelTelemetry').classList.contains('is-open') })");
+  check('981-1180px narrow desktop enforces exclusive side panels',
+    !narrowGuard.leftOpen && narrowGuard.rightOpen,
+    JSON.stringify(narrowGuard));
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
+  await sleep(120);
+
+  // 5. Zen viewport mode toggle + CJK functional typography floor (>= 10px).
+  await evaluate("document.getElementById('btnToggleZen').click()");
+  const zenOn = await evaluateJson("({ pressed: document.getElementById('btnToggleZen').getAttribute('aria-pressed'), dockHidden: document.getElementById('oscDock').classList.contains('is-zen-hidden'), leftOpen: document.getElementById('panelControls').classList.contains('is-open'), rightOpen: document.getElementById('panelTelemetry').classList.contains('is-open') })");
+  await evaluate("document.getElementById('btnToggleZen').click()");
+  const zenOff = await evaluateJson("({ pressed: document.getElementById('btnToggleZen').getAttribute('aria-pressed'), dockHidden: document.getElementById('oscDock').classList.contains('is-zen-hidden') })");
+  check('Zen mode hides and restores floating panels and oscilloscope dock',
+    zenOn.pressed === 'true' && zenOn.dockHidden && !zenOn.leftOpen && !zenOn.rightOpen &&
+      zenOff.pressed === 'false' && !zenOff.dockHidden,
+    JSON.stringify({ zenOn, zenOff }));
+
+  const minCjkFontPx = await evaluateJson("(function () { var sels = ['.panel-tab', '.osc-tab', '.control-head label', '.corner-code', '.chip']; return sels.map(function (sel) { var el = document.querySelector(sel); return { sel: sel, px: el ? parseFloat(getComputedStyle(el).fontSize) : 0 }; }); })()");
+  check('CJK functional UI labels meet >= 10px floor',
+    minCjkFontPx.every((r) => r.px >= 10),
+    JSON.stringify(minCjkFontPx));
 
   await evaluate('window.FSApp.reset()');
   await waitForRebuild(client);

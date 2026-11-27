@@ -123,16 +123,50 @@ function buildWheelAssembly(corner, model) {
     addWheelMesh(faceRing);
   }
 
-  // Spokes, both faces.
+  // Batch spokes (7x2) and brake disc cooling holes (16) into single BufferGeometries
+  // per wheel to slash ~116 draw calls per frame while preserving exact disposal accounting.
+  const mergeStaticParts = (items) => {
+    let vCount = 0;
+    let iCount = 0;
+    const prepared = items.map(({ geo, pos, rotZ }) => {
+      const g = geo.index ? geo.toNonIndexed() : geo.clone();
+      if (rotZ) g.rotateZ(rotZ);
+      if (pos) g.translate(pos[0], pos[1], pos[2]);
+      const pAttr = g.attributes.position;
+      if (!g.attributes.normal) g.computeVertexNormals();
+      vCount += pAttr.count;
+      return g;
+    });
+    const positions = new Float32Array(vCount * 3);
+    const normals = new Float32Array(vCount * 3);
+    let off = 0;
+    for (const g of prepared) {
+      positions.set(g.attributes.position.array, off);
+      normals.set(g.attributes.normal.array, off);
+      off += g.attributes.position.array.length;
+      g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    return merged;
+  };
+
+  // Spokes, both faces (batched into 1 mesh per wheel).
+  const spokeBase = new THREE.BoxGeometry(rimR * 0.74, 0.032, 0.018);
+  const spokeParts = [];
   for (const side of [-1, 1]) {
     for (let i = 0; i < 7; i += 1) {
       const angle = (i / 7) * TAU + 0.18;
-      const spoke = new THREE.Mesh(new THREE.BoxGeometry(rimR * 0.74, 0.032, 0.018), MAT.rim);
-      spoke.position.set(Math.cos(angle) * rimR * 0.48, Math.sin(angle) * rimR * 0.48, side * width * 0.355);
-      spoke.rotation.z = angle;
-      addWheelMesh(spoke);
+      spokeParts.push({
+        geo: spokeBase,
+        pos: [Math.cos(angle) * rimR * 0.48, Math.sin(angle) * rimR * 0.48, side * width * 0.355],
+        rotZ: angle
+      });
     }
   }
+  addWheelMesh(new THREE.Mesh(mergeStaticParts(spokeParts), MAT.rim));
+  spokeBase.dispose();
 
   // Hub and centre nut.
   const hubGeo = new THREE.CylinderGeometry(rimR * 0.25, rimR * 0.28, width * 0.82, 24);
@@ -152,13 +186,19 @@ function buildWheelAssembly(corner, model) {
   disc.geometry.rotateX(Math.PI / 2);
   disc.position.z = discZ;
   addWheelMesh(disc);
+  const holeBase = new THREE.CylinderGeometry(0.007, 0.007, 0.025, 6);
+  holeBase.rotateX(Math.PI / 2);
+  const holeParts = [];
   for (let i = 0; i < 16; i += 1) {
     const angle = (i / 16) * TAU;
-    const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.007, 0.007, 0.025, 6), MAT.carbonMatte);
-    hole.geometry.rotateX(Math.PI / 2);
-    hole.position.set(Math.cos(angle) * R * 0.34, Math.sin(angle) * R * 0.34, discZ);
-    addWheelMesh(hole, spinner, false);
+    holeParts.push({
+      geo: holeBase,
+      pos: [Math.cos(angle) * R * 0.34, Math.sin(angle) * R * 0.34, discZ],
+      rotZ: 0
+    });
   }
+  addWheelMesh(new THREE.Mesh(mergeStaticParts(holeParts), MAT.carbonMatte), spinner, false);
+  holeBase.dispose();
   const discHat = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.17, R * 0.20, 0.075, 24), MAT.darkMetal);
   discHat.geometry.rotateX(Math.PI / 2);
   discHat.position.z = discZ;

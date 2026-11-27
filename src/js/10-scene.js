@@ -499,7 +499,7 @@ function createMaterials() {
   TEX.floorGlow = createFloorGlowTexture();
   TEX.shadow = createShadowTexture();
   TEX.baseGauge = createBaseGaugeTexture();
-  TEX.env = createEnvironmentTexture();
+  TEX.env = null;
 
   const plateCanvas = makeCanvas(512, 96);
   const plateCtx = plateCanvas.getContext('2d');
@@ -513,77 +513,77 @@ function createMaterials() {
   TEX.padPlate = canvasTexture(plateCanvas);
 
   MAT.paint = new THREE.MeshPhysicalMaterial({
-    color: 0xe8e2d4,
-    metalness: 0.28,
-    roughness: 0.29,
-    clearcoat: 1,
-    clearcoatRoughness: 0.12,
-    envMapIntensity: 0.55
+    color: 0xeae5da,
+    metalness: 0.22,
+    roughness: 0.24,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+    envMapIntensity: 0.92
   });
   MAT.paintAccent = new THREE.MeshPhysicalMaterial({
-    color: 0xd23a25,
-    metalness: 0.30,
-    roughness: 0.28,
-    clearcoat: 1,
-    clearcoatRoughness: 0.1,
-    envMapIntensity: 0.5
+    color: 0xe24228,
+    metalness: 0.26,
+    roughness: 0.22,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.07,
+    envMapIntensity: 0.85
   });
   MAT.paintDeep = new THREE.MeshPhysicalMaterial({
-    color: 0x17212c,
-    metalness: 0.44,
-    roughness: 0.31,
-    clearcoat: 0.8,
-    clearcoatRoughness: 0.18,
-    envMapIntensity: 0.4
+    color: 0x162436,
+    metalness: 0.50,
+    roughness: 0.26,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.09,
+    envMapIntensity: 0.88
   });
   MAT.carbon = new THREE.MeshStandardMaterial({
-    color: 0x7f858d,
+    color: 0x8e96a2,
     map: TEX.carbon,
-    metalness: 0.28,
-    roughness: 0.52,
-    envMapIntensity: 0.15
+    metalness: 0.36,
+    roughness: 0.44,
+    envMapIntensity: 0.52
   });
   MAT.carbonMatte = new THREE.MeshStandardMaterial({
-    color: 0x171b20,
-    metalness: 0.14,
-    roughness: 0.67,
-    envMapIntensity: 0.08
+    color: 0x1d232b,
+    metalness: 0.22,
+    roughness: 0.56,
+    envMapIntensity: 0.28
   });
   MAT.titanium = new THREE.MeshStandardMaterial({
-    color: 0x9ba3ad,
+    color: 0xaab4c0,
     metalness: 0.96,
-    roughness: 0.26,
-    envMapIntensity: 0.42
+    roughness: 0.22,
+    envMapIntensity: 0.72
   });
   MAT.darkMetal = new THREE.MeshStandardMaterial({
-    color: 0x282d34,
+    color: 0x2e3540,
     metalness: 0.82,
-    roughness: 0.34,
-    envMapIntensity: 0.24
+    roughness: 0.30,
+    envMapIntensity: 0.48
   });
   MAT.steel = new THREE.MeshStandardMaterial({
-    color: 0x515a66,
+    color: 0x5c6775,
     metalness: 0.9,
-    roughness: 0.3,
-    envMapIntensity: 0.3
+    roughness: 0.26,
+    envMapIntensity: 0.55
   });
   MAT.rubber = new THREE.MeshStandardMaterial({
-    color: 0x0a0b0d,
-    metalness: 0.0,
-    roughness: 0.92,
-    envMapIntensity: 0.03
+    color: 0x14171c,
+    metalness: 0.02,
+    roughness: 0.84,
+    envMapIntensity: 0.16
   });
   MAT.rubberSide = new THREE.MeshStandardMaterial({
-    color: 0x101114,
-    metalness: 0.0,
-    roughness: 0.76,
-    envMapIntensity: 0.04
+    color: 0x191d24,
+    metalness: 0.04,
+    roughness: 0.68,
+    envMapIntensity: 0.22
   });
   MAT.rim = new THREE.MeshStandardMaterial({
-    color: 0xc7a15b,
-    metalness: 0.98,
-    roughness: 0.23,
-    envMapIntensity: 0.7
+    color: 0xd4ac62,
+    metalness: 0.96,
+    roughness: 0.20,
+    envMapIntensity: 0.92
   });
   MAT.brakeDisc = new THREE.MeshStandardMaterial({
     color: 0x3e3a35,
@@ -756,23 +756,53 @@ function createMaterials() {
 /* ------------------------------ lighting & environment ------------------------------ */
 
 function setupEnvironment() {
+  // Build a procedural floating-point HDR 3D studio lightformer rig and bake it
+  // via PMREMGenerator.fromScene — zero external .hdr files, true >1.0 specular
+  // energy so clearcoat paint ribbons and carbon silhouettes pop off dark backgrounds.
+  const studio = new THREE.Scene();
+  studio.background = new THREE.Color(0x0c131d);
+  const disposables = [];
+  const addLightformer = (geo, r, g, b, pos, rot = [0, 0, 0]) => {
+    const mat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(r, g, b),
+      side: THREE.DoubleSide,
+      toneMapped: false
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.rotation.set(rot[0], rot[1], rot[2]);
+    studio.add(mesh);
+    disposables.push(geo, mat);
+  };
+
+  // Overhead primary longitudinal softbox ribbon (carves crisp roofline/nose highlights).
+  addLightformer(new THREE.PlaneGeometry(14, 2.2), 9.5, 9.2, 8.6, [0, 7.2, 0.2], [Math.PI / 2, 0, 0]);
+  // Secondary parallel overhead fill strip for wide sidepod curvature gradients.
+  addLightformer(new THREE.PlaneGeometry(12, 1.4), 5.2, 5.8, 6.8, [0, 6.6, -4.4], [Math.PI / 2 + 0.35, 0, 0]);
+  addLightformer(new THREE.PlaneGeometry(12, 1.4), 5.8, 5.5, 5.0, [0, 6.6, 4.4], [Math.PI / 2 - 0.35, 0, 0]);
+  // Front-right key studio softbox.
+  addLightformer(new THREE.PlaneGeometry(6.5, 3.2), 7.8, 7.2, 6.4, [7.8, 3.6, 6.2], [0, -Math.PI * 0.72, 0]);
+  // Cool rim wall behind rear wing & carbon diffuser to separate dark silhouettes.
+  addLightformer(new THREE.PlaneGeometry(9.0, 3.8), 2.8, 4.2, 6.4, [-8.2, 2.6, -4.5], [0, Math.PI * 0.32, 0]);
+  // Subtle warm low-horizon cyclorama strip for tire/floor/sidepod undercut readability.
+  addLightformer(new THREE.PlaneGeometry(14, 1.1), 2.6, 1.5, 1.0, [-1.0, 1.1, 8.5], [0, Math.PI, 0]);
+  addLightformer(new THREE.PlaneGeometry(14, 1.1), 1.6, 2.6, 3.6, [1.0, 1.1, -8.5], [0, 0, 0]);
+  // Satin studio ground bounce.
+  addLightformer(new THREE.CircleGeometry(14, 32), 0.14, 0.18, 0.24, [0, -2.5, 0], [-Math.PI / 2, 0, 0]);
+
   const pmrem = new THREE.PMREMGenerator(S.renderer);
   pmrem.compileEquirectangularShader();
-  S.envRT = pmrem.fromEquirectangular(TEX.env);
+  S.envRT = pmrem.fromScene(studio, 0.032);
   S.scene.environment = S.envRT.texture;
   pmrem.dispose();
-  if (TEX.env) {
-    TEX.env.userData = TEX.env.userData || {};
-    TEX.env.userData.__disposed = true;
-    TEX.env.dispose();
-  }
+  for (const res of disposables) res.dispose();
 }
 
 function setupLights() {
-  const hemi = new THREE.HemisphereLight(0x9eb5d4, 0x0b0b0c, 0.22);
+  const hemi = new THREE.HemisphereLight(0xb2c8e8, 0x141820, 0.34);
   S.scene.add(hemi);
 
-  const key = new THREE.DirectionalLight(0xfff1df, 1.65);
+  const key = new THREE.DirectionalLight(0xfff4e6, 1.75);
   key.position.set(6.4, 9.2, 5.6);
   key.target.position.set(0, 0.3, 0);
   key.castShadow = true;
@@ -789,19 +819,19 @@ function setupLights() {
   S.scene.add(key.target);
   S.keyLight = key;
 
-  const fill = new THREE.DirectionalLight(0x7498ff, 0.28);
-  fill.position.set(-8, 4.2, -6);
+  const fill = new THREE.DirectionalLight(0x84aaff, 0.42);
+  fill.position.set(-8, 4.4, -6);
   fill.target.position.set(0, 0.5, 0);
   S.scene.add(fill);
   S.scene.add(fill.target);
 
-  const rim = new THREE.DirectionalLight(0xff8a5c, 0.34);
-  rim.position.set(-4.5, 3.2, 8.4);
+  const rim = new THREE.DirectionalLight(0xff9b70, 0.46);
+  rim.position.set(-4.5, 3.4, 8.4);
   rim.target.position.set(0, 0.4, 0);
   S.scene.add(rim);
   S.scene.add(rim.target);
 
-  const overhead = new THREE.SpotLight(0xd8e8ff, 0.28, 28, 0.62, 1, 1.4);
+  const overhead = new THREE.SpotLight(0xe4efff, 0.38, 28, 0.62, 1, 1.4);
   overhead.position.set(0, 11, 0.8);
   overhead.target.position.set(0, 0, 0);
   S.scene.add(overhead);
@@ -1553,6 +1583,15 @@ function updateOverlays(model) {
     S.contactBlob.quaternion.copy(
       new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw)
     ).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2));
+    // Breathe ground contact shadow intensity and spread subtly with live ride height.
+    const rh = model.rideHeightDynamicMm;
+    const avgRh = rh && Number.isFinite(rh.front) && Number.isFinite(rh.rear) ? 0.5 * (rh.front + rh.rear) : 37.5;
+    const closeness = clamp(1 - (avgRh - 18) / 70, 0, 1);
+    const spread = 1.04 - 0.07 * closeness;
+    S.contactBlob.scale.set(spread, spread, 1);
+    if (S.contactBlob.material) {
+      S.contactBlob.material.opacity = 0.42 + 0.24 * closeness;
+    }
   }
 }
 
@@ -1580,8 +1619,20 @@ function cameraSafeArea() {
   let bottom = height - 12;
   const topbar = document.querySelector('.topbar');
   const bottomBar = document.querySelector('.bottom-bar');
+  const oscDock = document.getElementById('oscDock');
   if (topbar) top = Math.max(top, topbar.getBoundingClientRect().bottom - hostRect.top + 8);
-  if (bottomBar) bottom = Math.min(bottom, bottomBar.getBoundingClientRect().top - hostRect.top - 8);
+  if (bottomBar) {
+    const bbRect = bottomBar.getBoundingClientRect();
+    if (bbRect.height > 0 && getComputedStyle(bottomBar).visibility !== 'hidden') {
+      bottom = Math.min(bottom, bbRect.top - hostRect.top - 8);
+    }
+  }
+  if (oscDock && !oscDock.hidden && !oscDock.classList.contains('is-zen-hidden') && !oscDock.classList.contains('is-compact-hidden') && getComputedStyle(oscDock).display !== 'none') {
+    const dockRect = oscDock.getBoundingClientRect();
+    if (dockRect.height > 0) {
+      bottom = Math.min(bottom, dockRect.top - hostRect.top - 8);
+    }
+  }
 
   // Compact panels are modal drawers. Desktop panels define the unobscured
   // camera viewport. Read their layout box (offsetLeft / offsetWidth) rather
@@ -2246,6 +2297,9 @@ function updateCamera(dt) {
 
 function resizeScene() {
   if (!S.renderer || !S.host) return;
+  if (typeof UI !== 'undefined' && typeof UI.syncOscDockLayout === 'function') {
+    UI.syncOscDockLayout({ skipSafeArea: true });
+  }
   const width = Math.max(1, S.host.clientWidth);
   const height = Math.max(1, S.host.clientHeight);
   S.viewportSize.width = width;
@@ -2333,7 +2387,7 @@ function initScene() {
   S.renderer.setClearColor(0x000000, 0);
   S.renderer.outputEncoding = THREE.sRGBEncoding;
   S.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  S.renderer.toneMappingExposure = 0.72;
+  S.renderer.toneMappingExposure = 1.0;
   S.renderer.shadowMap.enabled = true;
   S.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   S.renderer.domElement.setAttribute('aria-label', '方程式赛车三维动态底盘台；方向键旋转，Shift 加方向键平移，加减键或 PageUp、PageDown 缩放');

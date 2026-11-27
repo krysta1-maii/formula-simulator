@@ -87,6 +87,16 @@ const OSC = {
   dirty: true
 };
 
+// 3.0 s fading G-G comet trail history per corner (4 corners x ~90 samples at ~30 Hz UI cadence).
+const FRICTION_TRAIL_MAX = 90;
+const FRICTION_TRAILS = [[], [], [], []];
+let FRICTION_TRAIL_LAST_T = -1;
+
+function resetFrictionTrails() {
+  for (let i = 0; i < 4; i += 1) FRICTION_TRAILS[i].length = 0;
+  FRICTION_TRAIL_LAST_T = -1;
+}
+
 function oscSetupTag() {
   return `${state.tireCompound || 'C3'} · BB ${Math.round(state.brakeBias || 56)}% · k ${Math.round(state.wheelRateF)}/${Math.round(state.wheelRateR)} · ARB ${Math.round(state.arbFront)}/${Math.round(state.arbRear)}`;
 }
@@ -109,6 +119,7 @@ function oscResetBuffer() {
     OSC.canvas.setAttribute('aria-valuenow', '0');
     OSC.canvas.setAttribute('aria-valuetext', OSC_CURSOR_HINT);
   }
+  resetFrictionTrails();
 }
 
 function oscResetExperiment() {
@@ -558,11 +569,11 @@ function oscDraw(force = false) {
   ctx.fillText(fmtTick((vMin + vMax) * 0.5), padL - 4, padT + plotH * 0.5);
   ctx.fillText(fmtTick(vMin), padL - 4, padT + plotH - 2);
 
-  // X-axis tick labels
-  ctx.textAlign = 'center';
+  // X-axis tick labels (align endpoints inward so rightmost timestamp never clips)
   ctx.textBaseline = 'top';
   for (let g = 0; g <= 4; g += 1) {
     const gx = padL + (plotW * g) / 4;
+    ctx.textAlign = g === 0 ? 'left' : g === 4 ? 'right' : 'center';
     ctx.fillText(((maxTime * g) / 4).toFixed(1) + 's', gx, padT + plotH + 4);
   }
 
@@ -616,7 +627,7 @@ function oscDraw(force = false) {
     ctx.fillText('虚线:A 实线:B', padL + plotW, 7.5);
   }
 
-  // Hover crosshair
+  // Hover crosshair + full-series readout (shows all 4 corners FL/FR/RL/RR + sample dots).
   if (OSC.hoverX != null && OSC.hoverX >= padL && OSC.hoverX <= padL + plotW && samplesB.length >= 2) {
     const frac = clamp((OSC.hoverX - padL) / plotW, 0, 1);
     let hoverT = frac * maxTime;
@@ -640,17 +651,24 @@ function oscDraw(force = false) {
     const sB = samplesB[idxB];
     const sA = samplesA && samplesA.length ? samplesA[clamp(Math.round(hoverT / OSC_DT), 0, samplesA.length - 1)] : null;
     const parts = [`t ${hoverT.toFixed(2)}s`];
-    for (let k = 0; k < Math.min(2, def.series.length); k += 1) {
+    for (let k = 0; k < def.series.length; k += 1) {
       const ser = def.series[k];
-      const vB = ser.raw ? ser.raw(sB) : ser.get(sB, units, baseB);
+      const plotVal = ser.get(sB, units, baseB);
+      if (Number.isFinite(plotVal)) {
+        ctx.fillStyle = ser.color;
+        ctx.beginPath();
+        ctx.arc(cx, yOf(plotVal), 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      const vB = ser.raw ? ser.raw(sB) : plotVal;
       const uLabel = ser.rawUnit || (def.id === 'loads' ? units : (ser.unit || def.unit));
       const fmtV = (v) => (Math.abs(v) >= 100 ? Math.round(v) : v.toFixed(1));
       if (sA) {
         const vA = ser.raw ? ser.raw(sA) : ser.get(sA, units, baseA);
         const dv = vB - vA;
-        parts.push(`${ser.label} ${fmtV(vB)} (Δ${dv >= 0 ? '+' : ''}${fmtV(dv)} ${uLabel})`);
+        parts.push(`${ser.label} ${fmtV(vB)}(Δ${dv >= 0 ? '+' : ''}${fmtV(dv)}${uLabel})`);
       } else {
-        parts.push(`${ser.label} ${fmtV(vB)} ${uLabel}`);
+        parts.push(`${ser.label} ${fmtV(vB)}${uLabel}`);
       }
     }
     const text = parts.join(' · ');
@@ -658,6 +676,12 @@ function oscDraw(force = false) {
     if (readout) readout.textContent = text;
     canvas.setAttribute('aria-valuenow', hoverT.toFixed(2));
     canvas.setAttribute('aria-valuetext', text);
+  }
+
+  const chip = document.getElementById('oscDockChip');
+  if (chip) {
+    const runTag = OSC.run && OSC.run.label ? `${OSC.run.label} · ` : '';
+    chip.textContent = `${runTag}${def.label} · ${samplesB.length} 采样${samplesA ? ' · A/B 对比中' : ''}`;
   }
 
   ctx.restore();
@@ -822,19 +846,26 @@ function drawFrictionCirclesCanvas(model) {
     return 'GRIP';
   };
 
+  const simT = model.sim && Number.isFinite(model.sim.time) ? model.sim.time : 0;
+  if (simT < FRICTION_TRAIL_LAST_T - 0.05) {
+    resetFrictionTrails();
+  }
+  const shouldRecordTrail = FRICTION_TRAIL_LAST_T < 0 || (simT - FRICTION_TRAIL_LAST_T >= 0.03);
+  if (shouldRecordTrail) FRICTION_TRAIL_LAST_T = simT;
+
   for (let i = 0; i < 4; i += 1) {
     const t = model.tires[i];
     const col = i % 2;
     const row = i < 2 ? 0 : 1;
     const x0 = col * cellW;
     const y0 = row * cellH;
-    const cx = x0 + cellW * 0.30;
-    const cy = y0 + cellH * 0.53;
+    const cx = x0 + cellW * 0.25;
+    const cy = y0 + cellH * 0.52;
     const colTone = statusColor(t.status);
 
     // Outer dashed reference capacity ring.
     ctx.save();
-    ctx.strokeStyle = 'rgba(130,144,163,0.22)';
+    ctx.strokeStyle = 'rgba(130,144,163,0.24)';
     ctx.setLineDash([2, 2]);
     ctx.beginPath();
     ctx.arc(cx, cy, maxR, 0, Math.PI * 2);
@@ -844,9 +875,9 @@ function drawFrictionCirclesCanvas(model) {
     // Breathing grip circle proportional to live F_max(N_i).
     const breatheR = t.fMax > 1 ? clamp(t.fMax / fRef, 0.16, 1.0) * maxR : maxR * 0.12;
     ctx.fillStyle = t.status === 'LOCK' || t.status === 'SPIN'
-      ? 'rgba(255, 90, 82, 0.14)'
+      ? 'rgba(255, 90, 82, 0.15)'
       : t.status === 'SLIDE'
-        ? 'rgba(255, 190, 92, 0.12)'
+        ? 'rgba(255, 190, 92, 0.13)'
         : 'rgba(69, 217, 200, 0.07)';
     ctx.beginPath();
     ctx.arc(cx, cy, breatheR, 0, Math.PI * 2);
@@ -856,21 +887,44 @@ function drawFrictionCirclesCanvas(model) {
     ctx.stroke();
 
     // Crosshairs
-    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
     ctx.lineWidth = 0.8;
     ctx.beginPath();
     ctx.moveTo(cx - breatheR, cy); ctx.lineTo(cx + breatheR, cy);
     ctx.moveTo(cx, cy - breatheR); ctx.lineTo(cx, cy + breatheR);
     ctx.stroke();
 
-    // Live tangential force vector (Fy right, +Fx up).
+    // Record & draw 3-second fading G-G comet trail per corner.
     const vx = (t.fy / fRef) * maxR;
     const vy = -(t.fx / fRef) * maxR;
     const vLen = Math.hypot(vx, vy);
+    const clampedLen = Math.min(vLen, breatheR);
+    const nx = vLen > 1.2 ? (vx / vLen) * clampedLen : 0;
+    const ny = vLen > 1.2 ? (vy / vLen) * clampedLen : 0;
+    const trail = FRICTION_TRAILS[i];
+    if (shouldRecordTrail && (vLen > 1.2 || trail.length > 0)) {
+      trail.push({ nx, ny, color: colTone });
+      if (trail.length > FRICTION_TRAIL_MAX) trail.shift();
+    }
+    if (trail.length > 1) {
+      ctx.save();
+      ctx.lineWidth = 1.3;
+      for (let k = 1; k < trail.length; k += 1) {
+        const age = k / trail.length;
+        ctx.globalAlpha = age * 0.52;
+        ctx.strokeStyle = trail[k].color;
+        ctx.beginPath();
+        ctx.moveTo(cx + trail[k - 1].nx, cy + trail[k - 1].ny);
+        ctx.lineTo(cx + trail[k].nx, cy + trail[k].ny);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Live tangential force vector (Fy right, +Fx up).
     if (vLen > 1.2) {
-      const lim = Math.min(vLen, breatheR);
-      const ex = cx + (vx / vLen) * lim;
-      const ey = cy + (vy / vLen) * lim;
+      const ex = cx + nx;
+      const ey = cy + ny;
       ctx.strokeStyle = colTone;
       ctx.lineWidth = 2.0;
       ctx.beginPath();
@@ -879,33 +933,34 @@ function drawFrictionCirclesCanvas(model) {
       ctx.stroke();
       ctx.fillStyle = colTone;
       ctx.beginPath();
-      ctx.arc(ex, ey, 2.6, 0, Math.PI * 2);
+      ctx.arc(ex, ey, 2.8, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      ctx.fillStyle = 'rgba(200,210,222,0.45)';
+      ctx.fillStyle = 'rgba(200,210,222,0.5)';
       ctx.beginPath();
-      ctx.arc(cx, cy, 1.8, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 2.0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // Right-side telemetry text per corner.
-    const tx = x0 + cellW * 0.56;
+    // Right-side telemetry text per corner (clipped safely inside each cell).
+    const tx = x0 + cellW * 0.49;
+    const maxTextW = Math.max(40, cellW * 0.48);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.font = '700 10px ui-monospace, monospace';
-    ctx.fillStyle = '#e6edf5';
-    ctx.fillText(t.key, tx, y0 + 8);
+    ctx.font = '700 10.5px ui-monospace, monospace';
+    ctx.fillStyle = '#edf2f7';
+    ctx.fillText(t.key, tx, y0 + 5, maxTextW);
 
-    ctx.font = '600 8.5px ui-monospace, monospace';
+    ctx.font = '600 9.5px ui-monospace, monospace';
     ctx.fillStyle = colTone;
-    ctx.fillText(statusZh(t.status), tx, y0 + 21);
+    ctx.fillText(statusZh(t.status), tx, y0 + 18, maxTextW);
 
-    ctx.font = '500 8.5px ui-monospace, monospace';
-    ctx.fillStyle = '#b6c2d0';
-    ctx.fillText(`${Math.round(clamp(t.usage, 0, 1) * 100)}% · ${Math.round(t.fMax)}N`, tx, y0 + 35);
+    ctx.font = '500 9.5px ui-monospace, monospace';
+    ctx.fillStyle = '#c5cfdc';
+    ctx.fillText(`${Math.round(clamp(t.usage, 0, 1) * 100)}% ${Math.round(t.fMax)}N`, tx, y0 + 32, maxTextW);
 
-    ctx.fillStyle = '#8b99ab';
-    ctx.fillText(`${(t.wheelSpeedKph || 0).toFixed(0)} km/h`, tx, y0 + 49);
+    ctx.fillStyle = '#98a8be';
+    ctx.fillText(`${(t.wheelSpeedKph || 0).toFixed(0)} km/h`, tx, y0 + 46, maxTextW);
   }
   ctx.restore();
 }

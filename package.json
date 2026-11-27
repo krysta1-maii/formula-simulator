@@ -5,6 +5,7 @@
   "description": "Formula Simulator FS-01 · F1 动态实验台（七柱台架 / 轮胎制动 / 空气动力学与稳态配平）",
   "type": "module",
   "scripts": {
+    "build:assets": "node tools/build-car-asset.mjs",
     "build": "node tools/build.mjs",
     "build:check": "node tools/check-build.mjs --strict",
     "test": "node tools/test-core.mjs && node tools/test-dynamics.mjs",

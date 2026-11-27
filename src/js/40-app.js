@@ -854,12 +854,40 @@ function bindGlobalAPI() {
     runSelfTests: () => runSelfTests(state),
     runDynamicSelfTests: () => runDynamicSelfTests(state),
     dispose: disposeApp,
-    getAssetStats: () => ({
-      totals: CAR.assets ? Object.assign({}, CAR.assets.totals) : null,
-      lastBuild: CAR.assets && CAR.assets.lastBuild ? Object.assign({}, CAR.assets.lastBuild) : null,
-      lastTeardown: CAR.assets && CAR.assets.lastTeardown ? Object.assign({}, CAR.assets.lastTeardown) : null,
-      renderer: S.renderer ? { geometries: S.renderer.info.memory.geometries, textures: S.renderer.info.memory.textures, programs: S.renderer.info.programs ? S.renderer.info.programs.length : 0 } : null
-    }),
+    getAssetStats: () => {
+      let assetPack = null;
+      if (typeof FS_CAR_ASSET_CACHE !== 'undefined' && FS_CAR_ASSET_CACHE && FS_CAR_ASSET_CACHE.parts) {
+        let tris = 0;
+        let verts = 0;
+        FS_CAR_ASSET_CACHE.parts.forEach((p) => {
+          verts += p.positions ? p.positions.length / 3 : 0;
+          tris += p.indices ? p.indices.length / 3 : 0;
+        });
+        assetPack = {
+          parts: FS_CAR_ASSET_CACHE.parts.size,
+          verts: Math.round(verts),
+          tris: Math.round(tris),
+          compressedBytes: FS_CAR_ASSET_CACHE.compressedBytes,
+          rawBytes: FS_CAR_ASSET_CACHE.rawBytes
+        };
+      }
+      return {
+        totals: CAR.assets ? Object.assign({}, CAR.assets.totals) : null,
+        lastBuild: CAR.assets && CAR.assets.lastBuild ? Object.assign({}, CAR.assets.lastBuild) : null,
+        lastTeardown: CAR.assets && CAR.assets.lastTeardown ? Object.assign({}, CAR.assets.lastTeardown) : null,
+        assetPack,
+        renderer: S.renderer ? { geometries: S.renderer.info.memory.geometries, textures: S.renderer.info.memory.textures, programs: S.renderer.info.programs ? S.renderer.info.programs.length : 0 } : null
+      };
+    },
+    setOscDockCollapsed: (collapsed) => {
+      if (typeof UI.setOscDockCollapsed === 'function') UI.setOscDockCollapsed(collapsed, { user: true, immediate: true });
+    },
+    setActiveControlTab: (tabId) => {
+      if (typeof UI.setActiveControlTab === 'function') UI.setActiveControlTab(tabId);
+    },
+    setZenMode: (enabled) => {
+      if (typeof UI.setZenMode === 'function') UI.setZenMode(enabled);
+    },
     exportScreenshot,
     setCameraPreset,
     setCameraMode: (mode, options) => {

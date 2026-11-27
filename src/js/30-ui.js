@@ -34,6 +34,12 @@ const UI = {
   mediaListeners: [],
   modalFocusTimer: 0,
   resizeTimer: 0,
+  activeTab: 'run',
+  oscDockCollapsed: false,
+  oscDockUserSet: false,
+  zenMode: false,
+  zenPrevPanels: null,
+  savedUserSetupBeforePreset: null,
   disposed: false
 };
 
@@ -232,6 +238,11 @@ function updateVenueAndRegimeChips() {
     button.classList.toggle('is-active', matches);
     button.setAttribute('aria-pressed', String(matches));
   });
+  const tabRun = document.getElementById('tabRun');
+  if (tabRun) {
+    tabRun.classList.toggle('is-venue-rig', venue !== 'provingGround');
+    tabRun.classList.toggle('is-venue-pg', venue === 'provingGround');
+  }
 }
 
 function updateCameraModeChips() {
@@ -311,6 +322,29 @@ const MANEUVER_SETUP_PRESETS = Object.freeze({
   })
 });
 
+function updatePresetOverrideBanner(label) {
+  const banner = document.getElementById('presetOverrideBanner');
+  const text = document.getElementById('presetOverrideText');
+  if (!banner) return;
+  const active = Boolean(UI.savedUserSetupBeforePreset);
+  banner.hidden = !active;
+  if (active && text) {
+    text.textContent = label ? `已套用「${label}」推荐调校` : '已临时套用实验推荐调校';
+  }
+}
+
+function restoreUserSetupAfterPreset() {
+  if (!UI.savedUserSetupBeforePreset) return;
+  const saved = UI.savedUserSetupBeforePreset;
+  UI.savedUserSetupBeforePreset = null;
+  applyRigPatch('setup', saved);
+  syncControlsFromState();
+  persistRigLayers(['setup']);
+  updatePresetOverrideBanner();
+  refreshAll({ rebuild: false, reason: 'params' });
+  showToast('已还原你的原车房调校');
+}
+
 function simulationManeuver(kind, params = {}) {
   const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
   if (!preset || preset.category !== 'maneuver') return null;
@@ -318,7 +352,15 @@ function simulationManeuver(kind, params = {}) {
   const regime = params.regime || preset.defaultRegime || (speedKph > 0 ? 'cruise' : 'static');
   const speedHold = typeof params.speedHold === 'boolean' ? params.speedHold : Boolean(preset.defaultSpeedHold);
   const setupPatch = MANEUVER_SETUP_PRESETS[kind] || null;
-  if (setupPatch) applyRigPatch('setup', setupPatch);
+  if (setupPatch) {
+    if (!UI.savedUserSetupBeforePreset) {
+      const snap = {};
+      for (const key of Object.keys(setupPatch)) snap[key] = state[key];
+      UI.savedUserSetupBeforePreset = snap;
+    }
+    applyRigPatch('setup', setupPatch);
+    updatePresetOverrideBanner(preset.label);
+  }
   applyRigPatch('condition', {
     venue: 'provingGround',
     regime,
@@ -329,7 +371,8 @@ function simulationManeuver(kind, params = {}) {
   });
   applyRigPatch('input', { steerDeg: 0, throttle: 0, brake: 0 });
   syncControlsFromState();
-  persistRigLayers(setupPatch ? ['condition', 'setup'] : ['condition']);
+  // Keep user's persisted garage setup intact when an experiment temporarily overrides setup fields.
+  persistRigLayers(['condition']);
   if (typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
     setCameraMode('followOrbit', { immediate: true });
   }
@@ -565,10 +608,13 @@ function simulationImpulse(kind) {
 
 function resetAll() {
   copyDefaults();
+  UI.savedUserSetupBeforePreset = null;
+  updatePresetOverrideBanner();
   autoRotate = false;
   if (SIM) {
     SIM.running = true;
   }
+  if (typeof resetFrictionTrails === 'function') resetFrictionTrails();
   syncControlsFromState();
   setAutoRotate(false);
   applyXray();
@@ -672,6 +718,14 @@ function isCompact() {
   return window.innerWidth <= 980;
 }
 
+function isNarrowDesktop() {
+  return window.innerWidth > 980 && window.innerWidth <= 1180;
+}
+
+function isShortViewport() {
+  return window.innerHeight <= 620;
+}
+
 function setPanelInert(panel, inert) {
   if (!panel) return;
   if ('inert' in panel) {
@@ -707,7 +761,7 @@ function modalFocusables(modal) {
 function setModalBackgroundInert() {
   if (UI.modalInert) return;
   UI.modalInert = new Map();
-  $$('#viewport, .topbar, .panel, .bottom-bar, .viewport-hint, #mobileScrim').forEach((element) => {
+  $$('#viewport, .topbar, .panel, .osc-dock, .bottom-bar, .viewport-hint, #mobileScrim').forEach((element) => {
     UI.modalInert.set(element, element.inert);
     element.inert = true;
   });
@@ -737,6 +791,123 @@ function trapModalFocus(event) {
   }
 }
 
+function syncOscDockLayout({ skipSafeArea = false, immediate = false } = {}) {
+  const dock = document.getElementById('oscDock');
+  const bottomBar = document.querySelector('.bottom-bar');
+  if (!dock) return;
+
+  const compactOrShort = isCompact() || isShortViewport();
+  const hideForCompact = compactOrShort && !UI.oscDockUserSet;
+  dock.classList.toggle('is-compact-hidden', hideForCompact);
+  dock.classList.toggle('is-zen-hidden', Boolean(UI.zenMode));
+
+  const collapsed = UI.oscDockCollapsed || (compactOrShort && !UI.oscDockUserSet);
+  dock.classList.toggle('is-collapsed', collapsed);
+  const toggleBtn = document.getElementById('btnOscDockToggle');
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+    const lbl = toggleBtn.querySelector('.dock-toggle-label');
+    if (lbl) lbl.textContent = collapsed ? '展开示波器' : '收起';
+  }
+
+  if (!isCompact()) {
+    const left = document.getElementById('panelControls');
+    const right = document.getElementById('panelTelemetry');
+    const leftEdge = (left && left.classList.contains('is-open'))
+      ? (left.offsetLeft + left.offsetWidth + 14)
+      : 16;
+    const rightEdge = (right && right.classList.contains('is-open'))
+      ? (right.offsetLeft - 14)
+      : (window.innerWidth - 16);
+    const span = Math.max(320, rightEdge - leftEdge);
+    const center = leftEdge + span * 0.5;
+    const targetWidth = Math.min(860, Math.max(320, span - 4));
+    document.documentElement.style.setProperty('--dock-center', center.toFixed(1) + 'px');
+    document.documentElement.style.setProperty('--dock-width', targetWidth.toFixed(1) + 'px');
+  } else {
+    document.documentElement.style.removeProperty('--dock-center');
+    document.documentElement.style.removeProperty('--dock-width');
+  }
+
+  const dockVisible = !hideForCompact && !UI.zenMode && getComputedStyle(dock).display !== 'none';
+  const dockHeight = dockVisible ? (collapsed ? 38 : Math.max(168, dock.offsetHeight || 192)) : 0;
+  document.documentElement.style.setProperty('--dock-height', dockHeight + 'px');
+
+  if (!collapsed && dockVisible && typeof oscMarkDirty === 'function') {
+    oscMarkDirty();
+  }
+  if (!skipSafeArea && S.initialized && !UI.disposed) {
+    if (typeof syncPanelSafeArea === 'function') syncPanelSafeArea({ immediate });
+    else resizeScene();
+  }
+}
+
+function setOscDockCollapsed(collapsed, { user = true, immediate = false } = {}) {
+  UI.oscDockCollapsed = Boolean(collapsed);
+  if (user) UI.oscDockUserSet = true;
+  syncOscDockLayout({ skipSafeArea: false, immediate });
+}
+
+function setActiveControlTab(tabId, { focus = false } = {}) {
+  const valid = ['run', 'setup', 'spec'];
+  const next = valid.includes(tabId) ? tabId : 'run';
+  UI.activeTab = next;
+  const panelMap = { run: 'tabRun', setup: 'tabSetup', spec: 'tabSpec' };
+  $$('[data-panel-tab]').forEach((btn) => {
+    const active = btn.dataset.panelTab === next;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+    if (active && focus) btn.focus();
+  });
+  for (const [key, id] of Object.entries(panelMap)) {
+    const panel = document.getElementById(id);
+    if (panel) panel.hidden = key !== next;
+  }
+}
+
+function setZenMode(enabled) {
+  const next = Boolean(enabled);
+  if (next === UI.zenMode) return;
+  const btn = document.getElementById('btnToggleZen');
+  const left = document.getElementById('panelControls');
+  const right = document.getElementById('panelTelemetry');
+  if (next) {
+    UI.zenPrevPanels = {
+      left: Boolean(left && left.classList.contains('is-open')),
+      right: Boolean(right && right.classList.contains('is-open'))
+    };
+    setPanel('panelControls', false);
+    setPanel('panelTelemetry', false);
+    UI.zenMode = true;
+    if (btn) {
+      btn.classList.add('is-active');
+      btn.setAttribute('aria-pressed', 'true');
+    }
+    syncOscDockLayout({ skipSafeArea: false, immediate: false });
+    showToast('已进入纯净视口（按 Z 恢复面板）');
+  } else {
+    UI.zenMode = false;
+    if (btn) {
+      btn.classList.remove('is-active');
+      btn.setAttribute('aria-pressed', 'false');
+    }
+    const prev = UI.zenPrevPanels || { left: window.innerWidth > 1180, right: window.innerWidth > 1180 };
+    UI.zenPrevPanels = null;
+    if (!isCompact()) {
+      if (isNarrowDesktop()) {
+        setPanel('panelTelemetry', prev.right, { exclusive: true });
+        if (!prev.right && prev.left) setPanel('panelControls', true, { exclusive: true });
+      } else {
+        setPanel('panelControls', prev.left, { exclusive: false });
+        setPanel('panelTelemetry', prev.right, { exclusive: false });
+      }
+    }
+    syncOscDockLayout({ skipSafeArea: false, immediate: false });
+    showToast('已恢复交互面板');
+  }
+}
+
 function updatePanelUI() {
   const left = document.getElementById('panelControls');
   const right = document.getElementById('panelTelemetry');
@@ -754,6 +925,15 @@ function updatePanelUI() {
   }
   const scrim = document.getElementById('mobileScrim');
   if (scrim) scrim.hidden = !(isCompact() && (leftOpen || rightOpen));
+  if (UI.zenMode && (leftOpen || rightOpen)) {
+    UI.zenMode = false;
+    const zenBtn = document.getElementById('btnToggleZen');
+    if (zenBtn) {
+      zenBtn.classList.remove('is-active');
+      zenBtn.setAttribute('aria-pressed', 'false');
+    }
+  }
+  syncOscDockLayout({ skipSafeArea: true });
 }
 
 function setPanel(panelId, open, { exclusive = false } = {}) {
@@ -785,7 +965,7 @@ function togglePanel(panelId) {
   const panel = document.getElementById(panelId);
   if (!panel) return;
   const open = !panel.classList.contains('is-open');
-  setPanel(panelId, open, { exclusive: isCompact() });
+  setPanel(panelId, open, { exclusive: isCompact() || isNarrowDesktop() });
 }
 
 function openModelModal() {
@@ -1161,7 +1341,7 @@ function updateLabelPositions() {
       const projected = projectWorld(S.cgWorld, _labelProj);
       if (projected.visible) {
         setLabelVisibility(UI.cgLabel, UI.cgLabelState, false);
-        setLabelTransform(UI.cgLabel, UI.cgLabelState, `translate(-50%, -115%) translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
+        setLabelTransform(UI.cgLabel, UI.cgLabelState, `translate(-108%, -132%) translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
       } else {
         setLabelVisibility(UI.cgLabel, UI.cgLabelState, true);
       }
@@ -1175,7 +1355,7 @@ function updateLabelPositions() {
       const projected = projectWorld(S.aeroCopWorld, _labelProj);
       if (projected.visible) {
         setLabelVisibility(UI.copLabel, UI.copLabelState, false);
-        setLabelTransform(UI.copLabel, UI.copLabelState, `translate(-50%, -195%) translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
+        setLabelTransform(UI.copLabel, UI.copLabelState, `translate(18%, -238%) translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
       } else {
         setLabelVisibility(UI.copLabel, UI.copLabelState, true);
       }
@@ -1421,9 +1601,10 @@ function refreshGarageCard(model) {
     const delta = rollPct - weightPct;
     const aeroDelta = aeroPct - weightPct;
     tag.classList.toggle('is-oversteer', delta < -1.5);
-    const mechLabel = delta > 2.5 ? '机推' : delta < -1.5 ? '机甩' : '机中';
-    const aeroLabel = aeroDelta > 1.5 ? '气推' : aeroDelta < -1.5 ? '气稳' : '气中';
-    tag.textContent = `${mechLabel}(${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%) · ${aeroLabel}(${aeroDelta >= 0 ? '+' : ''}${aeroDelta.toFixed(1)}%)`;
+    const mechLabel = delta > 2.5 ? '机械推头' : delta < -1.5 ? '机械甩尾' : '机械中性';
+    const aeroLabel = aeroDelta > 1.5 ? '气动前偏' : aeroDelta < -1.5 ? '气动后稳' : '气动中性';
+    tag.textContent = `${mechLabel} ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}% · ${aeroLabel} ${aeroDelta >= 0 ? '+' : ''}${aeroDelta.toFixed(1)}%`;
+    tag.title = `机械平衡 = 前侧倾刚度比例 (${rollPct.toFixed(1)}%) − 前轴静配重 (${weightPct.toFixed(1)}%) = ${delta >= 0 ? '+' : ''}${delta.toFixed(1)}%；气动平衡 = 压心前比例 (${aeroPct.toFixed(1)}%) − 前轴静配重 (${weightPct.toFixed(1)}%) = ${aeroDelta >= 0 ? '+' : ''}${aeroDelta.toFixed(1)}%`;
   }
 
   if (f.frequencies) {
@@ -1898,6 +2079,59 @@ function bindControls() {
         refreshAll({ rebuild });
       }
     });
+    listenUI(input, 'dblclick', () => {
+      if (typeof DEFAULTS === 'undefined' || !(param in DEFAULTS)) return;
+      const defVal = DEFAULTS[param];
+      if (typeof defVal !== 'number') return;
+      input.value = String(defVal);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      showToast(`已恢复默认：${formatOutputValue(param, defVal)}`);
+    });
+    const outputEl = document.getElementById(param + 'Out');
+    if (outputEl) {
+      outputEl.title = '点击输入精确数值（双击滑块重置默认）';
+      listenUI(outputEl, 'click', () => {
+        if (outputEl.querySelector('input')) return;
+        const editor = document.createElement('input');
+        editor.type = 'number';
+        editor.className = 'inline-num-edit';
+        editor.step = input.step || 'any';
+        editor.min = input.min;
+        editor.max = input.max;
+        const isPctUnit = param === 'throttle' || param === 'brake';
+        editor.value = isPctUnit ? String(Math.round(Number(state[param]) * 100)) : String(state[param]);
+        if (isPctUnit) {
+          editor.min = '0';
+          editor.max = '100';
+          editor.step = '1';
+        }
+        outputEl.textContent = '';
+        outputEl.appendChild(editor);
+        editor.focus();
+        editor.select();
+        let committed = false;
+        const finish = (apply) => {
+          if (committed) return;
+          committed = true;
+          const raw = Number(editor.value);
+          if (apply && Number.isFinite(raw)) {
+            const mapped = isPctUnit ? raw / 100 : raw;
+            const lo = Number(input.min);
+            const hi = Number(input.max);
+            const nextVal = clamp(mapped, Number.isFinite(lo) ? lo : mapped, Number.isFinite(hi) ? hi : mapped);
+            input.value = String(nextVal);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          } else {
+            outputEl.textContent = formatOutputValue(param, state[param]);
+          }
+        };
+        editor.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+          else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+        });
+        editor.addEventListener('blur', () => finish(true));
+      });
+    }
     if (param === 'steer') {
       const springBack = () => {
         if (state.steerHold) return;
@@ -1910,6 +2144,28 @@ function bindControls() {
       listenUI(input, 'change', springBack);
     }
   });
+
+  const panelTabs = $$('[data-panel-tab]');
+  panelTabs.forEach((btn, idx) => {
+    listenUI(btn, 'click', () => setActiveControlTab(btn.dataset.panelTab));
+    listenUI(btn, 'keydown', (event) => {
+      if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+        event.preventDefault();
+        const dir = event.key === 'ArrowRight' ? 1 : -1;
+        const target = panelTabs[(idx + dir + panelTabs.length) % panelTabs.length];
+        if (target) setActiveControlTab(target.dataset.panelTab, { focus: true });
+      }
+    });
+  });
+
+  const btnRestoreSetup = document.getElementById('btnRestoreUserSetup');
+  if (btnRestoreSetup) listenUI(btnRestoreSetup, 'click', restoreUserSetupAfterPreset);
+
+  const btnToggleZen = document.getElementById('btnToggleZen');
+  if (btnToggleZen) listenUI(btnToggleZen, 'click', () => setZenMode(!UI.zenMode));
+
+  const btnOscDockToggle = document.getElementById('btnOscDockToggle');
+  if (btnOscDockToggle) listenUI(btnOscDockToggle, 'click', () => setOscDockCollapsed(!UI.oscDockCollapsed, { user: true }));
 
   $$('[data-chassis-preset]').forEach((button) => {
     listenUI(button, 'click', () => applyChassisPresetUI(button.dataset.chassisPreset));
@@ -2134,6 +2390,9 @@ function bindKeyboard() {
       persistState();
       refreshAll({ rebuild: false });
       event.preventDefault();
+    } else if (key === 'z') {
+      setZenMode(!UI.zenMode);
+      event.preventDefault();
     } else if (key === '?') {
       openModelModal();
       event.preventDefault();
@@ -2155,6 +2414,7 @@ function bindWindowChrome() {
       setPanel('panelControls', false);
       setPanel('panelTelemetry', false);
     }
+    UI.oscDockCollapsed = isCompact() || isShortViewport();
     updatePanelUI();
   };
   applyInitialPanels();
@@ -2171,6 +2431,20 @@ function bindWindowChrome() {
   };
   listenUIMedia(compactQuery, onCompactChange);
 
+  // Guard 981–1180 px medium-narrow desktops: never allow both side panels open simultaneously.
+  const narrowDesktopQuery = window.matchMedia('(max-width: 1180px)');
+  const onNarrowDesktopChange = (event) => {
+    if (event.matches && !isCompact()) {
+      const left = document.getElementById('panelControls');
+      const right = document.getElementById('panelTelemetry');
+      if (left && right && left.classList.contains('is-open') && right.classList.contains('is-open')) {
+        setPanel('panelControls', false);
+      }
+    }
+    updatePanelUI();
+  };
+  listenUIMedia(narrowDesktopQuery, onNarrowDesktopChange);
+
   ['panelControls', 'panelTelemetry'].forEach((id) => {
     const panel = document.getElementById(id);
     if (!panel) return;
@@ -2186,7 +2460,17 @@ function bindWindowChrome() {
     window.clearTimeout(UI.resizeTimer);
     UI.resizeTimer = window.setTimeout(() => {
       UI.resizeTimer = 0;
-      if (!UI.disposed) updatePanelUI();
+      if (!UI.disposed) {
+        if (isNarrowDesktop()) {
+          const left = document.getElementById('panelControls');
+          const right = document.getElementById('panelTelemetry');
+          if (left && right && left.classList.contains('is-open') && right.classList.contains('is-open')) {
+            setPanel('panelControls', false);
+          }
+        }
+        updatePanelUI();
+        if (S.initialized && typeof syncPanelSafeArea === 'function') syncPanelSafeArea({ immediate: true });
+      }
     }, 80);
   });
 }
@@ -2194,6 +2478,7 @@ function bindWindowChrome() {
 function initUI() {
   if (UI.initialized || UI.disposed) return;
   createAnnotationLabels();
+  setActiveControlTab('run');
   bindControls();
   syncControlsFromState();
   refreshSelfTests({ dynamic: false });
@@ -2261,3 +2546,7 @@ UI.syncSimControls = syncSimControls;
 UI.applyStateChange = applyStateChange;
 UI.copyConfig = copyConfig;
 UI.resetAll = resetAll;
+UI.setActiveControlTab = setActiveControlTab;
+UI.setOscDockCollapsed = setOscDockCollapsed;
+UI.setZenMode = setZenMode;
+UI.syncOscDockLayout = syncOscDockLayout;

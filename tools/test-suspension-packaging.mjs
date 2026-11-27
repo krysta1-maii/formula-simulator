@@ -130,6 +130,13 @@ try {
     writeFileSync(join(root, 'docs/12-suspension-xray.png'), Buffer.from(shot.data, 'base64'));
   }
 
+  const assetPackCheck = await evaluateJson("(function () { var st = window.FSApp.getAssetStats(); return { pack: st.assetPack, geometries: st.renderer ? st.renderer.geometries : -1 }; })()");
+  report.assetPackCheck = assetPackCheck;
+  check('offline compressed car asset pack decoded all 9 sculpted parts (>= 20k tris) with batched wheel geometry',
+    Boolean(assetPackCheck.pack) && assetPackCheck.pack.parts === 9 && assetPackCheck.pack.tris >= 20000 &&
+      assetPackCheck.geometries > 0 && assetPackCheck.geometries <= 360,
+    JSON.stringify(assetPackCheck));
+
   await evaluate('window.FSApp.setState({ xray: true })');
   const finalDisposal = await evaluateJson("(function () { window.FSApp.dispose(); return window.FSApp.getAssetStats(); })()");
   report.finalDisposal = finalDisposal;

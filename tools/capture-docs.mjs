@@ -261,7 +261,7 @@ const main = async () => {
     await evaluate("window.FSApp.runExcitation('kerbStrike')");
     await evaluate('window.FSApp.setSimRunning(false)');
     await evaluate('window.FSApp.advanceSimulation(1.8)');
-    await evaluate("document.getElementById('oscCard').scrollIntoView({ block: 'center' })");
+    await evaluate("window.FSApp.setOscDockCollapsed && window.FSApp.setOscDockCollapsed(false)");
     await sleep(350);
     await capture('09-dynamics.png');
     await evaluate('window.FSApp.clearBaselineA()');
