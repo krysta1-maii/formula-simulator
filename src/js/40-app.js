@@ -95,7 +95,9 @@ function cancelExperimentCapture(sim) {
 
 function resetSimulationExperiment(sim, source = state, options = {}) {
   cancelExperimentCapture(sim);
-  return simReset(sim, source, options);
+  const res = simReset(sim, source, options);
+  if (sim && typeof bindSimulationLoopHook === 'function') bindSimulationLoopHook(sim);
+  return res;
 }
 
 function requestRebuild(reason = 'explicit') {
@@ -115,6 +117,7 @@ function processPendingRebuild(now) {
     const rebuildSettle = (state.regime === 'cruise' || state.regime === 'corner') ? 0 : 0.5;
     resetSimulationExperiment(SIM, state, { settle: rebuildSettle });
     if (typeof oscBindSimulation === 'function') oscBindSimulation(SIM);
+    if (typeof bindSimulationLoopHook === 'function') bindSimulationLoopHook(SIM);
     SIM.advanceCarry = 0;
     stampReference(SIM, state);
     const model = simBuildModel(SIM, state);
@@ -498,6 +501,9 @@ function commitRigLayerPatch(layer, patch, options = {}) {
   if (Object.prototype.hasOwnProperty.call(patch, 'cameraMode') && typeof setCameraMode === 'function') {
     setCameraMode(state.cameraMode);
   }
+  if (Object.prototype.hasOwnProperty.call(patch, 'excitationLoop') && typeof syncExcitationLoopLive === 'function') {
+    syncExcitationLoopLive(state.excitationLoop);
+  }
   if (SIM && typeof simSetDriverInput === 'function' && (Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake'))) {
     simSetDriverInput(SIM, { throttle: state.throttle, brake: state.brake });
   }
@@ -626,12 +632,14 @@ function bindGlobalAPI() {
         selfTests: tests.map((test) => ({ name: test.name, ok: test.ok, detail: test.detail })),
         camera: {
           theta: CAMERA.theta,
+          localTheta: Number.isFinite(CAMERA.localTheta) ? CAMERA.localTheta : CAMERA.theta,
           phi: CAMERA.phi,
           zoom: CAMERA.zoom,
           radius: cameraDistance(),
           projection: CAMERA.projection,
           preset: CAMERA.preset,
           mode: CAMERA.mode || 'preset',
+          headingLocked: Boolean(CAMERA.headingLocked),
           target: CAMERA.target.toArray(),
           transition: Boolean(CAMERA.transition)
         },
@@ -690,6 +698,9 @@ function bindGlobalAPI() {
       if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
       if (Object.prototype.hasOwnProperty.call(patch, 'cameraMode') && typeof setCameraMode === 'function') {
         setCameraMode(state.cameraMode);
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'excitationLoop') && typeof syncExcitationLoopLive === 'function') {
+        syncExcitationLoopLive(state.excitationLoop);
       }
       if (SIM && typeof simSetDriverInput === 'function' && (Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake'))) {
         simSetDriverInput(SIM, { throttle: state.throttle, brake: state.brake });
@@ -760,6 +771,7 @@ function bindGlobalAPI() {
       stampReference(SIM, state);
       const model = simBuildModel(SIM, state);
       updateSceneFromModel(model);
+      if (typeof snapCameraToCar === 'function') snapCameraToCar({ snapChaseYaw: true });
       UI.refreshTelemetry(model);
       if (UI.syncSimControls) UI.syncSimControls();
       return window.FSApp.getSnapshot();
@@ -778,9 +790,21 @@ function bindGlobalAPI() {
         return window.FSApp.getSnapshot();
       }
       if (!SIM) SIM = simCreate(state);
-      const exc = simStartExcitation(SIM, kind, params);
+      if (typeof bindSimulationLoopHook === 'function') bindSimulationLoopHook(SIM);
+      const excParams = Object.assign({}, params || {}, {
+        loop: params && typeof params.loop === 'boolean' ? params.loop : Boolean(state.excitationLoop)
+      });
+      const exc = simStartExcitation(SIM, kind, excParams);
       if (exc) {
-        RIG_CONFIG.input.excitation = { kind: exc.kind, label: exc.label, startTime: exc.startTime, duration: exc.duration };
+        RIG_CONFIG.input.excitation = {
+          kind: exc.kind,
+          label: exc.label,
+          startTime: exc.startTime,
+          duration: exc.duration,
+          loop: Boolean(exc.loop),
+          loopMode: exc.loopMode || 'continuous',
+          cycleCount: exc.cycleCount || 1
+        };
         if (typeof oscBeginRun === 'function') oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
       }
       if (UI.syncSimControls) UI.syncSimControls();
@@ -1070,11 +1094,13 @@ function boot() {
     const restored = loadPersistedState();
     if (restored) syncRigFromFlat(restored);
     else syncRigFromFlat(state);
+    const restoredCameraMode = state.cameraMode || 'preset';
 
     initScene();
     const initialSettle = (state.regime === 'cruise' || state.regime === 'corner') ? 0 : 1.8;
     SIM = simCreate(state, { settle: initialSettle });
     if (typeof oscBindSimulation === 'function') oscBindSimulation(SIM);
+    if (typeof bindSimulationLoopHook === 'function') bindSimulationLoopHook(SIM);
     stampReference(SIM, state);
     const initialModel = simBuildModel(SIM, state);
     S.roadGroup.quaternion.copy(initialModel.frame.q);
@@ -1083,6 +1109,15 @@ function boot() {
     updateSceneFromModel(initialModel);
 
     initUI();
+    if (
+      state.venue === 'provingGround' &&
+      (restoredCameraMode === 'followOrbit' || restoredCameraMode === 'chase') &&
+      typeof setCameraMode === 'function'
+    ) {
+      setCameraMode(restoredCameraMode, { immediate: true });
+    } else if (typeof snapCameraToCar === 'function') {
+      snapCameraToCar({ snapChaseYaw: true });
+    }
     UI.refreshTelemetry(initialModel);
     UI.refreshSelfTests({ dynamic: false });
     syncControlsFromState();

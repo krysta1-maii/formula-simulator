@@ -281,6 +281,68 @@ try {
   await setReducedMotion(false);
   check('leaving reduced motion does not spontaneously restart auto-orbit', (await buttonPressed('btnAutoRotate')) === 'false');
 
+  // Proving-ground moving & turning heading-aligned views (Issue #2)
+  await evaluate("window.FSApp.setState({ venue: 'provingGround', regime: 'corner', speedKph: 180, targetLatG: 1.6, slope: 0, bank: 0 }); window.FSApp.resetDynamics({ settle: 0 }); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(2.2);");
+  const cornerSnap = await evaluateJson('({ pos: window.FSApp.getSnapshot().bodyPos, yawDeg: window.FSApp.getSnapshot().yawDeg })');
+  const cornerYawRad = cornerSnap.yawDeg * Math.PI / 180;
+  check('corner maneuver advances position and rotates car heading significantly',
+    Math.hypot(cornerSnap.pos.x, cornerSnap.pos.z) > 40 && Math.abs(cornerYawRad) > 0.4,
+    `pos=(${cornerSnap.pos.x.toFixed(1)}, ${cornerSnap.pos.z.toFixed(1)}) yaw=${cornerSnap.yawDeg.toFixed(1)}°`);
+
+  const angleDiff = (a, b) => Math.abs((((a - b + Math.PI) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) - Math.PI);
+  for (const preset of [
+    { name: 'threeQuarter', theta: 0.62, proj: 'perspective' },
+    { name: 'side', theta: Math.PI / 2, proj: 'orthographic' },
+    { name: 'front', theta: 0, proj: 'orthographic' },
+    { name: 'rear', theta: Math.PI, proj: 'orthographic' },
+    { name: 'top', theta: Math.PI / 2, proj: 'orthographic' }
+  ]) {
+    await evaluate("window.FSApp.setCameraPreset('" + preset.name + "', true)");
+    const st = await camera();
+    const bounds = await projectedCarBounds();
+    const inside = bounds.left >= bounds.safe.left - 3 && bounds.right <= bounds.safe.right + 3 && bounds.top >= bounds.safe.top - 3 && bounds.bottom <= bounds.safe.bottom + 3;
+    const expectedTheta = preset.theta - cornerYawRad;
+    check(
+      'moving corner ' + preset.name + ' aligns heading and frames car inside safe area',
+      st.headingLocked === true && st.projection === preset.proj && angleDiff(st.theta, expectedTheta) < 1e-4 && inside,
+      JSON.stringify({ theta: st.theta, expectedTheta, headingLocked: st.headingLocked, inside })
+    );
+  }
+
+  await evaluate("window.FSApp.setCameraPreset('inspectSteering', true)");
+  const inspectSt = await camera();
+  const expSteerX = cornerSnap.pos.x + 1.675 * Math.cos(cornerYawRad);
+  const expSteerZ = cornerSnap.pos.z - 1.675 * Math.sin(cornerYawRad);
+  const steerErr = Math.hypot(inspectSt.target[0] - expSteerX, inspectSt.target[1] - 0.30, inspectSt.target[2] - expSteerZ);
+  check('moving corner inspectSteering rotates local target to live front steering rack',
+    inspectSt.headingLocked === true && steerErr < 0.02,
+    `err=${steerErr.toFixed(4)} m`);
+
+  // Starting a maneuver while in side ortho view preserves side view and tracks the car
+  await evaluate("window.FSApp.setCameraPreset('side', true)");
+  await evaluate("window.FSApp.runManeuver('chicaneFlick'); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(1.6);");
+  const chicaneSide = await evaluateJson('({ cam: window.FSApp.getSnapshot().camera, yawDeg: window.FSApp.getSnapshot().yawDeg, pos: window.FSApp.getSnapshot().bodyPos, bounds: window.FSApp.getSceneProbe().cameraFraming })');
+  const chicaneYawRad = chicaneSide.yawDeg * Math.PI / 180;
+  const chicaneInside = chicaneSide.bounds.left >= chicaneSide.bounds.safe.left - 3 && chicaneSide.bounds.right <= chicaneSide.bounds.safe.right + 3;
+  check('launching chicaneFlick from side view preserves orthographic side tracking through yaw',
+    chicaneSide.cam.preset === 'side' && chicaneSide.cam.projection === 'orthographic' &&
+      angleDiff(chicaneSide.cam.theta, Math.PI / 2 - chicaneYawRad) < 1e-4 && chicaneInside,
+    JSON.stringify({ preset: chicaneSide.cam.preset, pos: chicaneSide.pos, yawDeg: chicaneSide.yawDeg, chicaneInside }));
+
+  // Persisted provingGround cruise reload regression (Issue #1)
+  for (const savedMode of ['followOrbit', 'preset']) {
+    await evaluate(`localStorage.setItem('fs01.rig.condition.v2', JSON.stringify({ venue: 'provingGround', regime: 'cruise', slope: 0, bank: 0, surfaceGrip: 1.4, speedKph: 85, targetLatG: 0, turnRadiusM: 0, speedHold: false })); localStorage.setItem('fs01.rig.view.v2', JSON.stringify({ cameraMode: '${savedMode}' }));`);
+    await send('Page.reload');
+    await waitFor('Boolean(window.FSApp && window.FSApp.ready)', 8000);
+    await evaluate('window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(3.0);');
+    const reloaded = await evaluateJson('({ snap: { venue: window.FSApp.getSnapshot().venue, pos: window.FSApp.getSnapshot().bodyPos, cam: window.FSApp.getSnapshot().camera }, bounds: window.FSApp.getSceneProbe().cameraFraming })');
+    const vis = reloaded.bounds.left >= reloaded.bounds.safe.left - 4 && reloaded.bounds.right <= reloaded.bounds.safe.right + 4 && reloaded.bounds.top >= reloaded.bounds.safe.top - 4 && reloaded.bounds.bottom <= reloaded.bounds.safe.bottom + 4;
+    check('persisted provingGround cruise reload (' + savedMode + ') keeps car rendered in safe area after 3 s drive',
+      reloaded.snap.venue === 'provingGround' && reloaded.snap.cam.mode === savedMode && reloaded.snap.pos.x > 50 && vis,
+      JSON.stringify({ mode: reloaded.snap.cam.mode, x: reloaded.snap.pos.x.toFixed(1), vis }));
+  }
+  await evaluate("localStorage.clear(); window.FSApp.reset();");
+
   check('no page errors', pageErrors.length === 0, pageErrors.join(' | '));
 } catch (error) {
   failures += 1;

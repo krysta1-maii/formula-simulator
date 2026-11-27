@@ -79,6 +79,11 @@ const CAMERA = {
   carYaw: 0,
   followOffset: new THREE.Vector3(),
   followGoalOffset: new THREE.Vector3(),
+  localTheta: 0.62,
+  goalLocalTheta: 0.62,
+  localOffset: new THREE.Vector3(),
+  goalLocalOffset: new THREE.Vector3(),
+  headingLocked: false,
   transition: null,
   dragging: null,
   pointers: new Map(),
@@ -1361,6 +1366,9 @@ function syncVenueScene(model) {
       }
       S.keyLight.target.updateMatrixWorld();
     }
+    if (S.initialized && isCarPositionFollowActive()) {
+      snapCameraToCar();
+    }
   }
 }
 
@@ -1565,8 +1573,110 @@ const CAMERA_PHI_MAX = Math.PI / 2;
 // at least 12 m outside the car. This keeps close-ups free of near-plane
 // clipping while the frustum itself provides the zoom.
 const CAMERA_ORTHO_DISTANCE = 12;
+const CAMERA_CAR_REF_Y = 0.55;
 const CAMERA_TARGET_MIN = new THREE.Vector3(-4.2, -0.6, -3.6);
 const CAMERA_TARGET_MAX = new THREE.Vector3(4.2, 2.6, 3.6);
+const _camOffsetWorldTmp = new THREE.Vector3();
+const _camGoalOffsetWorldTmp = new THREE.Vector3();
+const _camInvRoadQuat = new THREE.Quaternion();
+
+function isCarPositionFollowActive() {
+  return state.venue === 'provingGround' || CAMERA.mode !== 'preset';
+}
+
+function isCarHeadingAligned() {
+  return state.venue === 'provingGround' && CAMERA.mode === 'preset';
+}
+
+function carLocalToWorldOffset(localOffset, yaw, out = new THREE.Vector3()) {
+  const cy = Math.cos(yaw || 0);
+  const sy = Math.sin(yaw || 0);
+  out.set(
+    localOffset.x * cy + localOffset.z * sy,
+    localOffset.y,
+    -localOffset.x * sy + localOffset.z * cy
+  );
+  if (S.roadGroup) out.applyQuaternion(S.roadGroup.quaternion);
+  return out;
+}
+
+function worldOffsetToCarLocal(worldOffset, yaw, out = new THREE.Vector3()) {
+  out.copy(worldOffset);
+  if (S.roadGroup) {
+    _camInvRoadQuat.copy(S.roadGroup.quaternion).invert();
+    out.applyQuaternion(_camInvRoadQuat);
+  }
+  const cy = Math.cos(yaw || 0);
+  const sy = Math.sin(yaw || 0);
+  const rx = out.x;
+  const rz = out.z;
+  out.set(
+    rx * cy - rz * sy,
+    out.y,
+    rx * sy + rz * cy
+  );
+  return out;
+}
+
+function clampCarLocalOffset(offset) {
+  offset.x = clamp(offset.x, -6.0, 6.0);
+  offset.y = clamp(offset.y, -CAMERA_CAR_REF_Y - 0.6, 12.0 - CAMERA_CAR_REF_Y);
+  offset.z = clamp(offset.z, -6.0, 6.0);
+  return offset;
+}
+
+function syncCameraLocalFromWorld() {
+  CAMERA.localTheta = CAMERA.theta + CAMERA.carYaw;
+  CAMERA.goalLocalTheta = CAMERA.goalTheta + CAMERA.carYaw;
+  _camOffsetWorldTmp.copy(CAMERA.target).sub(CAMERA.carWorld);
+  worldOffsetToCarLocal(_camOffsetWorldTmp, CAMERA.carYaw, CAMERA.localOffset);
+  _camGoalOffsetWorldTmp.copy(CAMERA.goalTarget).sub(CAMERA.carWorld);
+  worldOffsetToCarLocal(_camGoalOffsetWorldTmp, CAMERA.carYaw, CAMERA.goalLocalOffset);
+  clampCarLocalOffset(CAMERA.localOffset);
+  clampCarLocalOffset(CAMERA.goalLocalOffset);
+}
+
+function applyCarAlignedWorldPose() {
+  CAMERA.theta = CAMERA.localTheta - CAMERA.carYaw;
+  CAMERA.goalTheta = CAMERA.goalLocalTheta - CAMERA.carYaw;
+  carLocalToWorldOffset(CAMERA.localOffset, CAMERA.carYaw, _camOffsetWorldTmp);
+  CAMERA.target.copy(CAMERA.carWorld).add(_camOffsetWorldTmp);
+  carLocalToWorldOffset(CAMERA.goalLocalOffset, CAMERA.carYaw, _camGoalOffsetWorldTmp);
+  CAMERA.goalTarget.copy(CAMERA.carWorld).add(_camGoalOffsetWorldTmp);
+}
+
+function snapCameraToCar({ snapChaseYaw = false } = {}) {
+  if (!S.initialized || !S.camera) return;
+  if (CAMERA.transition) {
+    if (CAMERA.transition.carRelative) {
+      applyCarAlignedWorldPose();
+      if (CAMERA.projection === 'orthographic') updateOrthoFrustum();
+      applyCameraPose();
+    }
+    return;
+  }
+  if (isCarHeadingAligned()) {
+    if (!CAMERA.headingLocked) {
+      syncCameraLocalFromWorld();
+      CAMERA.headingLocked = true;
+    }
+    applyCarAlignedWorldPose();
+    if (CAMERA.projection === 'orthographic') updateOrthoFrustum();
+    applyCameraPose();
+    return;
+  }
+  CAMERA.headingLocked = false;
+  if (CAMERA.mode !== 'preset') {
+    if (snapChaseYaw && CAMERA.mode === 'chase' && !CAMERA.dragging) {
+      CAMERA.goalTheta = Math.PI - CAMERA.carYaw;
+      CAMERA.theta = CAMERA.goalTheta;
+    }
+    CAMERA.goalTarget.copy(CAMERA.carWorld).add(CAMERA.followGoalOffset);
+    CAMERA.target.copy(CAMERA.carWorld).add(CAMERA.followOffset);
+    if (CAMERA.projection === 'orthographic') updateOrthoFrustum();
+    applyCameraPose();
+  }
+}
 
 function cameraSafeArea() {
   const width = S.host ? Math.max(1, S.host.clientWidth) : 1280;
@@ -1831,6 +1941,7 @@ function setCameraMode(mode, { immediate = false } = {}) {
   state.cameraMode = mode;
   if (typeof RIG_CONFIG !== 'undefined' && RIG_CONFIG.view) RIG_CONFIG.view.cameraMode = mode;
   if (mode !== 'preset') {
+    CAMERA.headingLocked = false;
     if (CAMERA.projection !== 'perspective') setCameraProjection('perspective', { silent: true });
     CAMERA.preset = null;
     CAMERA.transition = null;
@@ -1850,13 +1961,24 @@ function setCameraMode(mode, { immediate = false } = {}) {
         CAMERA.phi = CAMERA.goalPhi;
         CAMERA.target.copy(CAMERA.carWorld);
       }
-    } else if (immediate || REDUCED_MOTION) {
-      CAMERA.target.copy(CAMERA.carWorld);
+    } else {
+      CAMERA.goalTheta = CAMERA.theta;
+      if (immediate || REDUCED_MOTION) {
+        CAMERA.target.copy(CAMERA.carWorld);
+      }
     }
     applyCameraPose();
   } else {
     CAMERA.followOffset.set(0, 0, 0);
     CAMERA.followGoalOffset.set(0, 0, 0);
+    if (state.venue === 'provingGround') {
+      syncCameraLocalFromWorld();
+      CAMERA.headingLocked = true;
+      applyCarAlignedWorldPose();
+      applyCameraPose();
+    } else {
+      CAMERA.headingLocked = false;
+    }
   }
   notifyCameraChange('mode');
 }
@@ -1877,28 +1999,81 @@ function setCameraPreset(name, immediate = false) {
   if (preset.projection && preset.projection !== CAMERA.projection) {
     setCameraProjection(preset.projection, { silent: true });
   }
-  const baseX = state.venue === 'provingGround' ? CAMERA.carWorld.x : 0;
-  const baseZ = state.venue === 'provingGround' ? CAMERA.carWorld.z : 0;
-  const target = new THREE.Vector3(baseX + preset.target[0], preset.target[1], baseZ + preset.target[2]);
-  const to = { theta: preset.theta, phi: preset.phi, zoom: presetZoom(preset), target };
+  const toZoom = presetZoom(preset);
   CAMERA.preset = name;
   CAMERA.userMoved = false;
-  if (immediate || REDUCED_MOTION || !S.initialized) {
-    CAMERA.transition = null;
-    applyCameraView(to);
+  if (state.venue === 'provingGround') {
+    const toLocalOffset = new THREE.Vector3(
+      preset.target[0],
+      preset.target[1] - CAMERA_CAR_REF_Y,
+      preset.target[2]
+    );
+    CAMERA.headingLocked = true;
+    if (immediate || REDUCED_MOTION || !S.initialized) {
+      CAMERA.transition = null;
+      CAMERA.localTheta = preset.theta;
+      CAMERA.goalLocalTheta = preset.theta;
+      CAMERA.phi = preset.phi;
+      CAMERA.goalPhi = preset.phi;
+      CAMERA.zoom = toZoom;
+      CAMERA.goalZoom = toZoom;
+      CAMERA.localOffset.copy(toLocalOffset);
+      CAMERA.goalLocalOffset.copy(toLocalOffset);
+      applyCarAlignedWorldPose();
+      if (CAMERA.projection === 'orthographic') updateOrthoFrustum();
+      applyCameraPose();
+    } else {
+      const fromLocalTheta = CAMERA.theta + CAMERA.carYaw;
+      const fromLocalOffset = worldOffsetToCarLocal(
+        CAMERA.target.clone().sub(CAMERA.carWorld),
+        CAMERA.carYaw,
+        new THREE.Vector3()
+      );
+      CAMERA.transition = {
+        carRelative: true,
+        from: {
+          localTheta: fromLocalTheta,
+          phi: CAMERA.phi,
+          zoom: CAMERA.zoom,
+          localOffset: fromLocalOffset
+        },
+        to: {
+          localTheta: preset.theta,
+          phi: preset.phi,
+          zoom: toZoom,
+          localOffset: toLocalOffset
+        },
+        t: 0,
+        duration: 0.78,
+        arc: preset.arc != null ? preset.arc : 0.1
+      };
+    }
   } else {
-    CAMERA.transition = {
-      from: {
-        theta: CAMERA.theta,
-        phi: CAMERA.phi,
-        zoom: CAMERA.zoom,
-        target: CAMERA.target.clone()
-      },
-      to,
-      t: 0,
-      duration: 0.78,
-      arc: preset.arc != null ? preset.arc : 0.1
-    };
+    CAMERA.headingLocked = false;
+    const target = new THREE.Vector3(preset.target[0], preset.target[1], preset.target[2]);
+    const to = { theta: preset.theta, phi: preset.phi, zoom: toZoom, target };
+    CAMERA.localTheta = preset.theta;
+    CAMERA.goalLocalTheta = preset.theta;
+    CAMERA.localOffset.set(preset.target[0], preset.target[1] - CAMERA_CAR_REF_Y, preset.target[2]);
+    CAMERA.goalLocalOffset.copy(CAMERA.localOffset);
+    if (immediate || REDUCED_MOTION || !S.initialized) {
+      CAMERA.transition = null;
+      applyCameraView(to);
+    } else {
+      CAMERA.transition = {
+        carRelative: false,
+        from: {
+          theta: CAMERA.theta,
+          phi: CAMERA.phi,
+          zoom: CAMERA.zoom,
+          target: CAMERA.target.clone()
+        },
+        to,
+        t: 0,
+        duration: 0.78,
+        arc: preset.arc != null ? preset.arc : 0.1
+      };
+    }
   }
   notifyCameraChange('preset');
 }
@@ -1909,7 +2084,16 @@ function resetCamera(immediate = false) {
 
 function cancelCameraTransition() {
   if (!CAMERA.transition) return;
+  const wasCarRelative = Boolean(CAMERA.transition.carRelative);
   CAMERA.transition = null;
+  if (wasCarRelative || isCarHeadingAligned()) {
+    CAMERA.goalLocalTheta = CAMERA.localTheta;
+    CAMERA.goalLocalOffset.copy(CAMERA.localOffset);
+    CAMERA.goalPhi = CAMERA.phi;
+    CAMERA.goalZoom = CAMERA.zoom;
+    applyCarAlignedWorldPose();
+    return;
+  }
   CAMERA.goalTheta = CAMERA.theta;
   CAMERA.goalPhi = CAMERA.phi;
   CAMERA.goalZoom = CAMERA.zoom;
@@ -1932,6 +2116,7 @@ function handleReducedMotionChange(event) {
   // the preference stops the visual motion now, without touching simulation.
   autoRotate = false;
   CAMERA.goalTheta = CAMERA.theta;
+  CAMERA.goalLocalTheta = CAMERA.localTheta;
   if (typeof setAutoRotate === 'function') setAutoRotate(false);
 }
 
@@ -1987,7 +2172,17 @@ function zoomCameraAt(clientX, clientY, factor) {
   CAMERA.goalZoom = after;
   CAMERA.goalTarget.addScaledVector(offset, 1 - ratio);
   clampCameraTarget(CAMERA.goalTarget);
-  if (CAMERA.mode !== 'preset') {
+  if (isCarHeadingAligned()) {
+    if (!CAMERA.headingLocked) {
+      syncCameraLocalFromWorld();
+      CAMERA.headingLocked = true;
+    }
+    _camGoalOffsetWorldTmp.copy(CAMERA.goalTarget).sub(CAMERA.carWorld);
+    worldOffsetToCarLocal(_camGoalOffsetWorldTmp, CAMERA.carYaw, CAMERA.goalLocalOffset);
+    clampCarLocalOffset(CAMERA.goalLocalOffset);
+    carLocalToWorldOffset(CAMERA.goalLocalOffset, CAMERA.carYaw, _camGoalOffsetWorldTmp);
+    CAMERA.goalTarget.copy(CAMERA.carWorld).add(_camGoalOffsetWorldTmp);
+  } else if (CAMERA.mode !== 'preset') {
     CAMERA.followGoalOffset.copy(CAMERA.goalTarget).sub(CAMERA.carWorld);
   }
 }
@@ -2001,7 +2196,17 @@ function panCameraBy(dx, dy) {
   CAMERA.goalTarget.addScaledVector(right, -dx * worldPerPixel);
   CAMERA.goalTarget.addScaledVector(up, dy * worldPerPixel);
   clampCameraTarget(CAMERA.goalTarget);
-  if (CAMERA.mode !== 'preset') {
+  if (isCarHeadingAligned()) {
+    if (!CAMERA.headingLocked) {
+      syncCameraLocalFromWorld();
+      CAMERA.headingLocked = true;
+    }
+    _camGoalOffsetWorldTmp.copy(CAMERA.goalTarget).sub(CAMERA.carWorld);
+    worldOffsetToCarLocal(_camGoalOffsetWorldTmp, CAMERA.carYaw, CAMERA.goalLocalOffset);
+    clampCarLocalOffset(CAMERA.goalLocalOffset);
+    carLocalToWorldOffset(CAMERA.goalLocalOffset, CAMERA.carYaw, _camGoalOffsetWorldTmp);
+    CAMERA.goalTarget.copy(CAMERA.carWorld).add(_camGoalOffsetWorldTmp);
+  } else if (CAMERA.mode !== 'preset') {
     CAMERA.followGoalOffset.copy(CAMERA.goalTarget).sub(CAMERA.carWorld);
   }
 }
@@ -2086,7 +2291,17 @@ function initCameraControls() {
     } else {
       // The scene follows the pointer: drag right swings the object right,
       // drag down tips the top of the car toward the viewer.
-      CAMERA.goalTheta += dx * (Math.PI * 2 * 0.65 / height);
+      const dTheta = dx * (Math.PI * 2 * 0.65 / height);
+      if (isCarHeadingAligned()) {
+        if (!CAMERA.headingLocked) {
+          syncCameraLocalFromWorld();
+          CAMERA.headingLocked = true;
+        }
+        CAMERA.goalLocalTheta += dTheta;
+        CAMERA.goalTheta = CAMERA.goalLocalTheta - CAMERA.carYaw;
+      } else {
+        CAMERA.goalTheta += dTheta;
+      }
       CAMERA.goalPhi = clamp(
         CAMERA.goalPhi - dy * (Math.PI * 0.9 / height),
         CAMERA_PHI_MIN,
@@ -2153,8 +2368,19 @@ function initCameraControls() {
         const dy = key === 'ArrowUp' ? -48 : key === 'ArrowDown' ? 48 : 0;
         panCameraBy(dx, dy);
       } else {
-        if (key === 'ArrowLeft') CAMERA.goalTheta -= 0.12;
-        if (key === 'ArrowRight') CAMERA.goalTheta += 0.12;
+        const dTheta = key === 'ArrowLeft' ? -0.12 : key === 'ArrowRight' ? 0.12 : 0;
+        if (dTheta) {
+          if (isCarHeadingAligned()) {
+            if (!CAMERA.headingLocked) {
+              syncCameraLocalFromWorld();
+              CAMERA.headingLocked = true;
+            }
+            CAMERA.goalLocalTheta += dTheta;
+            CAMERA.goalTheta = CAMERA.goalLocalTheta - CAMERA.carYaw;
+          } else {
+            CAMERA.goalTheta += dTheta;
+          }
+        }
         if (key === 'ArrowUp') CAMERA.goalPhi = clamp(CAMERA.goalPhi - 0.10, CAMERA_PHI_MIN, CAMERA_PHI_MAX);
         if (key === 'ArrowDown') CAMERA.goalPhi = clamp(CAMERA.goalPhi + 0.10, CAMERA_PHI_MIN, CAMERA_PHI_MAX);
       }
@@ -2198,23 +2424,66 @@ function updateCamera(dt) {
     const tr = CAMERA.transition;
     tr.t = Math.min(1, tr.t + Math.max(0, dt) / tr.duration);
     const ease = tr.t * tr.t * (3 - 2 * tr.t);
-    CAMERA.theta = tr.from.theta + shortestAngle(tr.from.theta, tr.to.theta) * ease;
-    CAMERA.phi = lerp(tr.from.phi, tr.to.phi, ease);
-    const zoom = Math.exp(lerp(Math.log(tr.from.zoom), Math.log(tr.to.zoom), ease));
-    CAMERA.zoom = zoom * (1 + Math.sin(Math.PI * ease) * tr.arc);
-    CAMERA.target.lerpVectors(tr.from.target, tr.to.target, ease);
-    if (tr.t >= 1) {
-      CAMERA.transition = null;
-      CAMERA.theta = tr.to.theta;
-      CAMERA.phi = tr.to.phi;
-      CAMERA.zoom = tr.to.zoom;
-      CAMERA.target.copy(tr.to.target);
-      CAMERA.goalTheta = tr.to.theta;
-      CAMERA.goalPhi = tr.to.phi;
-      CAMERA.goalZoom = tr.to.zoom;
-      CAMERA.goalTarget.copy(tr.to.target);
+    if (tr.carRelative) {
+      CAMERA.headingLocked = true;
+      CAMERA.localTheta = tr.from.localTheta + shortestAngle(tr.from.localTheta, tr.to.localTheta) * ease;
+      CAMERA.phi = lerp(tr.from.phi, tr.to.phi, ease);
+      const zoom = Math.exp(lerp(Math.log(tr.from.zoom), Math.log(tr.to.zoom), ease));
+      CAMERA.zoom = zoom * (1 + Math.sin(Math.PI * ease) * tr.arc);
+      CAMERA.localOffset.lerpVectors(tr.from.localOffset, tr.to.localOffset, ease);
+      if (tr.t >= 1) {
+        CAMERA.transition = null;
+        CAMERA.localTheta = tr.to.localTheta;
+        CAMERA.phi = tr.to.phi;
+        CAMERA.zoom = tr.to.zoom;
+        CAMERA.localOffset.copy(tr.to.localOffset);
+        CAMERA.goalLocalTheta = tr.to.localTheta;
+        CAMERA.goalPhi = tr.to.phi;
+        CAMERA.goalZoom = tr.to.zoom;
+        CAMERA.goalLocalOffset.copy(tr.to.localOffset);
+      }
+      applyCarAlignedWorldPose();
+    } else {
+      CAMERA.theta = tr.from.theta + shortestAngle(tr.from.theta, tr.to.theta) * ease;
+      CAMERA.phi = lerp(tr.from.phi, tr.to.phi, ease);
+      const zoom = Math.exp(lerp(Math.log(tr.from.zoom), Math.log(tr.to.zoom), ease));
+      CAMERA.zoom = zoom * (1 + Math.sin(Math.PI * ease) * tr.arc);
+      CAMERA.target.lerpVectors(tr.from.target, tr.to.target, ease);
+      if (tr.t >= 1) {
+        CAMERA.transition = null;
+        CAMERA.theta = tr.to.theta;
+        CAMERA.phi = tr.to.phi;
+        CAMERA.zoom = tr.to.zoom;
+        CAMERA.target.copy(tr.to.target);
+        CAMERA.goalTheta = tr.to.theta;
+        CAMERA.goalPhi = tr.to.phi;
+        CAMERA.goalZoom = tr.to.zoom;
+        CAMERA.goalTarget.copy(tr.to.target);
+      }
     }
+  } else if (isCarHeadingAligned()) {
+    if (!CAMERA.headingLocked) {
+      syncCameraLocalFromWorld();
+      CAMERA.headingLocked = true;
+    }
+    if (autoRotate && !REDUCED_MOTION && !CAMERA.dragging) {
+      CAMERA.goalLocalTheta += Math.max(0, dt) * 0.115;
+    }
+    const speed = (CAMERA.userMoved || CAMERA.dragging) ? 16 : 14;
+    const k = 1 - Math.exp(-Math.max(0, dt) * speed);
+    CAMERA.localTheta = CAMERA.localTheta + shortestAngle(CAMERA.localTheta, CAMERA.goalLocalTheta) * k;
+    CAMERA.phi = lerp(CAMERA.phi, CAMERA.goalPhi, k);
+    CAMERA.zoom = Math.exp(lerp(Math.log(CAMERA.zoom), Math.log(CAMERA.goalZoom), k));
+    CAMERA.localOffset.lerp(CAMERA.goalLocalOffset, k);
+    if (CAMERA.localOffset.distanceToSquared(CAMERA.goalLocalOffset) < 1e-10) {
+      CAMERA.localOffset.copy(CAMERA.goalLocalOffset);
+    }
+    if (Math.abs(shortestAngle(CAMERA.localTheta, CAMERA.goalLocalTheta)) < 1e-5) CAMERA.localTheta = CAMERA.goalLocalTheta;
+    if (Math.abs(CAMERA.phi - CAMERA.goalPhi) < 1e-5) CAMERA.phi = CAMERA.goalPhi;
+    if (Math.abs(Math.log(CAMERA.zoom / CAMERA.goalZoom)) < 1e-5) CAMERA.zoom = CAMERA.goalZoom;
+    applyCarAlignedWorldPose();
   } else {
+    CAMERA.headingLocked = false;
     if (CAMERA.mode === 'followOrbit' || CAMERA.mode === 'chase') {
       if (CAMERA.mode === 'chase' && !CAMERA.dragging) {
         const desiredTheta = Math.PI - CAMERA.carYaw;
