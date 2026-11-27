@@ -8,6 +8,9 @@ const DRIVELINE_ROLL_RESIST = 0.012;
 const DRIVELINE_SPIN_DAMP = 0.02;
 const DRIVELINE_POWER_KNEE_RAD = 150; // ~195 km/h at R=0.36 m, constant-power taper above
 const DRIVELINE_MAX_OMEGA = 400;
+const DRIVELINE_LSD_DEADBAND_RAD = 6.0;
+const DRIVELINE_LSD_VISCOUS = 55;
+const DRIVELINE_LSD_MAX_SHARE = 0.38;
 
 function drivelineCreateTorques() {
   return {
@@ -30,23 +33,36 @@ function drivelineComputeTorques(params, out) {
   const brakeBiasPct = Number.isFinite(params.brakeBias) ? clamp(params.brakeBias, 48, 68) : 56;
   let throttle = clamp(Number.isFinite(params.throttle) ? params.throttle : 0, 0, 1);
   const brake = clamp(Number.isFinite(params.brake) ? params.brake : 0, 0, 1);
+  const wheelOmega = params.wheelOmega || [0, 0, 0, 0];
 
   // Optional closed-loop cruise speed hold, strictly via rear drive torque.
   if (params.speedHold && brake <= 1e-3 && Number.isFinite(params.targetSpeedMs) && params.targetSpeedMs > 1) {
-    const vLong = Number.isFinite(params.bodyForwardSpeed) ? params.bodyForwardSpeed : 0;
-    const vErr = params.targetSpeedMs - vLong;
+    const vMeas = Number.isFinite(params.planarSpeed)
+      ? params.planarSpeed
+      : (Number.isFinite(params.bodyForwardSpeed) ? params.bodyForwardSpeed : 0);
+    const vErr = params.targetSpeedMs - vMeas;
     const ff = Number.isFinite(params.trimThrottle) && params.trimThrottle >= 0 ? params.trimThrottle : 0.08;
-    const cruiseThrottle = clamp(ff + 0.18 * vErr, 0, 1);
+    const rearSigma = Number.isFinite(params.rearLateralSlip) ? Math.abs(params.rearLateralSlip) : 0;
+    const cornerGuard = clamp(1 - (rearSigma - 0.06) / 0.10, 0, 1);
+    const wheelR = Number.isFinite(params.wheelRadius) && params.wheelRadius > 0.05 ? params.wheelRadius : 0.36;
+    const rearSpinExcess = Math.max(0, Math.max(wheelOmega[2], wheelOmega[3]) * wheelR - Math.max(vMeas, 0) - 0.8);
+    const spinGuard = clamp(1 - rearSpinExcess / 1.5, 0, 1);
+    const gain = vErr >= 0 ? Math.min(0.18 * vErr, 0.36) * cornerGuard * spinGuard : 0.18 * vErr;
+    const cruiseThrottle = clamp(ff * spinGuard + gain, 0, 1);
     throttle = Math.max(throttle, cruiseThrottle);
   }
 
-  const wheelOmega = params.wheelOmega || [0, 0, 0, 0];
   const omegaRearAvg = Math.max(0, 0.5 * (wheelOmega[2] + wheelOmega[3]));
   const powerFactor = omegaRearAvg > DRIVELINE_POWER_KNEE_RAD
     ? DRIVELINE_POWER_KNEE_RAD / omegaRearAvg
     : 1;
   const driveTotal = throttle * maxDriveTorque * powerFactor;
-  const rearEach = 0.5 * driveTotal;
+  const dOmegaRear = wheelOmega[3] - wheelOmega[2];
+  const excessOmega = Math.abs(dOmegaRear) > DRIVELINE_LSD_DEADBAND_RAD
+    ? Math.sign(dOmegaRear) * (Math.abs(dOmegaRear) - DRIVELINE_LSD_DEADBAND_RAD)
+    : 0;
+  const lsdCap = DRIVELINE_LSD_MAX_SHARE * driveTotal;
+  const lsdBias = driveTotal > 0 ? clamp(DRIVELINE_LSD_VISCOUS * excessOmega, -lsdCap, lsdCap) : 0;
 
   const frontShare = brakeBiasPct / 100;
   const rearShare = 1 - frontShare;
@@ -58,8 +74,8 @@ function drivelineComputeTorques(params, out) {
   res.brakeEff = brake;
   res.drive[0] = 0;
   res.drive[1] = 0;
-  res.drive[2] = rearEach;
-  res.drive[3] = rearEach;
+  res.drive[2] = 0.5 * driveTotal + lsdBias;
+  res.drive[3] = 0.5 * driveTotal - lsdBias;
   res.brakeCap[0] = brakeFrontEach;
   res.brakeCap[1] = brakeFrontEach;
   res.brakeCap[2] = brakeRearEach;
@@ -133,6 +149,9 @@ if (typeof FS !== 'undefined' && FS && FS.driveline) {
     DRIVELINE_ROLL_RESIST,
     DRIVELINE_SPIN_DAMP,
     DRIVELINE_POWER_KNEE_RAD,
+    DRIVELINE_LSD_DEADBAND_RAD,
+    DRIVELINE_LSD_VISCOUS,
+    DRIVELINE_LSD_MAX_SHARE,
     drivelineCreateTorques,
     drivelineComputeTorques,
     drivelineStepWheel

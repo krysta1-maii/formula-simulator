@@ -105,6 +105,14 @@ console.log('\n[1] compound hierarchy & load sensitivity');
   );
 
   check('zero normal load yields zero force capacity', tirePeakForce(0, 1.4, 'C3') === 0);
+
+  const fNarrow = tirePeakForce(3000, 1.4, 'C3', 0.305);
+  const fWide = tirePeakForce(3000, 1.4, 'C3', 0.405);
+  check(
+    'wider tire (0.405 m vs 0.305 m) increases peak grip capacity at equal normal load',
+    fWide > fNarrow + 100 && tirePeakForce(3000, 1.4, 'C3') === fNarrow,
+    `0.305m: ${fNarrow.toFixed(1)} N -> 0.405m: ${fWide.toFixed(1)} N`
+  );
 }
 
 console.log('\n[2] wheel heading convention & combined-slip friction ellipse');
@@ -247,6 +255,38 @@ console.log('\n[4] driveline torque allocation & brake bias');
     outHold.throttleEff > 0.2 && outHold.drive[0] === 0 && outHold.drive[2] > 0,
     `throttleEff=${outHold.throttleEff.toFixed(3)} · rearT=${outHold.drive[2].toFixed(0)} N·m`
   );
+
+  // Rear LSD deadband and torque transfer + speedHold cornering guard.
+  const lsdDead = drivelineCreateTorques();
+  drivelineComputeTorques({
+    maxDriveTorque: 4200, maxBrakeTorque: 14000, brakeBias: 56,
+    throttle: 0.6, brake: 0, wheelOmega: [50, 50, 50, 53]
+  }, lsdDead);
+  const lsdActive = drivelineCreateTorques();
+  drivelineComputeTorques({
+    maxDriveTorque: 4200, maxBrakeTorque: 14000, brakeBias: 56,
+    throttle: 0.6, brake: 0, wheelOmega: [50, 50, 50, 70]
+  }, lsdActive);
+  check(
+    'rear LSD stays equal-split inside deadband and transfers torque under excess wheelspin difference',
+    Math.abs(lsdDead.drive[2] - lsdDead.drive[3]) < 1e-9 &&
+      lsdActive.drive[2] > lsdActive.drive[3] + 200 &&
+      Math.abs((lsdActive.drive[2] + lsdActive.drive[3]) - (lsdDead.drive[2] + lsdDead.drive[3])) < 1e-6,
+    `dead=(${lsdDead.drive[2].toFixed(0)},${lsdDead.drive[3].toFixed(0)}) · active=(${lsdActive.drive[2].toFixed(0)},${lsdActive.drive[3].toFixed(0)})`
+  );
+
+  const outHoldCorner = drivelineCreateTorques();
+  drivelineComputeTorques({
+    maxDriveTorque: 4200, maxBrakeTorque: 14000, brakeBias: 56,
+    throttle: 0, brake: 0, speedHold: true, targetSpeedMs: 40,
+    planarSpeed: 38, bodyForwardSpeed: 34, wheelRadius: 0.36, rearLateralSlip: 0.20,
+    wheelOmega: [105, 105, 105, 105]
+  }, outHoldCorner);
+  check(
+    'speedHold cornering guard suppresses extra throttle boost under high rear lateral slip',
+    outHoldCorner.throttleEff < outHold.throttleEff * 0.5,
+    `straight=${outHold.throttleEff.toFixed(3)} -> cornering=${outHoldCorner.throttleEff.toFixed(3)}`
+  );
 }
 
 console.log('\n[5] coupled braking lockup to rest & monotonic energy dissipation');
@@ -346,6 +386,36 @@ console.log('\n[5] coupled braking lockup to rest & monotonic energy dissipation
     'reverse pure rolling braking reports GRIP while reverse wheel lock reports LOCK',
     revRoll.status === 'GRIP' && revLock.status === 'LOCK',
     `roll=${revRoll.status} · lock=${revLock.status}`
+  );
+
+  const backwardSpinout = tireEvaluateCorner({
+    normalN: 2000, surfaceGrip: 1.4, compound: 'C3',
+    vPatchX: -20, vPatchZ: 0, fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1,
+    wheelOmega: 80 / 0.36, wheelRadius: 0.36, prevKappa: 1.0, prevSigmaY: 0,
+    dt: 0.002, braking: false, driving: true
+  });
+  const unbrakedSlide = tireEvaluateCorner({
+    normalN: 2000, surfaceGrip: 1.4, compound: 'C3',
+    vPatchX: -4, vPatchZ: 0, fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1,
+    wheelOmega: 2 / 0.36, wheelRadius: 0.36, prevKappa: 1.2, prevSigmaY: 0,
+    dt: 0.002, braking: false, driving: false
+  });
+  check(
+    'unbraked backwards spinout never misclassifies as LOCK',
+    backwardSpinout.status === 'SPIN' && unbrakedSlide.status !== 'LOCK',
+    `backwardSpinout=${backwardSpinout.status} · unbrakedSlide=${unbrakedSlide.status}`
+  );
+
+  const highSpeedTraction = tireEvaluateCorner({
+    normalN: 3000, surfaceGrip: 1.4, compound: 'C3', tireWidth: 0.405,
+    vPatchX: 25, vPatchZ: 0, fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1,
+    wheelOmega: 27.1 / 0.36, wheelRadius: 0.36, prevKappa: 0.077, prevSigmaY: 0,
+    dt: 0.002, braking: false, driving: true
+  });
+  check(
+    'normal 7.5% driven traction slip at 90 km/h reports GRIP/SLIDE rather than SPIN',
+    highSpeedTraction.status === 'GRIP' || highSpeedTraction.status === 'SLIDE',
+    `status=${highSpeedTraction.status} · kappa=${highSpeedTraction.nextKappa.toFixed(3)}`
   );
 }
 

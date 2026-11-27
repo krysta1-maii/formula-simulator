@@ -3,6 +3,7 @@
    ========================================================================= */
 
 const TIRE_N_REF = 2000;
+const TIRE_WIDTH_REF = 0.305;
 const TIRE_V_EPS = 0.8;
 const TIRE_ROLL_MIN = 0.5;
 const TIRE_MIN_LOAD_RATIO = 0.15;
@@ -73,16 +74,20 @@ function tireGetCompound(compound) {
  * so increasing lateral load transfer across an axle strictly reduces that
  * axle's combined lateral grip ceiling.
  */
-function tireEffectiveMu(normalN, surfaceGrip = 1.4, compound = 'C3') {
+function tireEffectiveMu(normalN, surfaceGrip = 1.4, compound = 'C3', tireWidth) {
   const comp = tireGetCompound(compound);
   const muBase = Number.isFinite(surfaceGrip) ? Math.max(0.05, surfaceGrip) : 1.4;
-  const nRatio = Math.max(normalN, TIRE_MIN_LOAD_RATIO * TIRE_N_REF) / TIRE_N_REF;
+  const wRatio = (Number.isFinite(tireWidth) && tireWidth > 0.1)
+    ? clamp(tireWidth / TIRE_WIDTH_REF, 0.70, 1.65)
+    : 1.0;
+  const nRef = TIRE_N_REF * wRatio;
+  const nRatio = Math.max(normalN, TIRE_MIN_LOAD_RATIO * nRef) / nRef;
   return clamp(muBase * comp.gripScale * Math.pow(nRatio, -comp.kLoad), 0.15, 2.80);
 }
 
-function tirePeakForce(normalN, surfaceGrip = 1.4, compound = 'C3') {
+function tirePeakForce(normalN, surfaceGrip = 1.4, compound = 'C3', tireWidth) {
   if (!(normalN > 0) || !Number.isFinite(normalN)) return 0;
-  return tireEffectiveMu(normalN, surfaceGrip, compound) * normalN;
+  return tireEffectiveMu(normalN, surfaceGrip, compound, tireWidth) * normalN;
 }
 
 /**
@@ -218,7 +223,7 @@ function tireEvaluateCorner(params, out) {
 
   const nextKappa = prevKappa + ax * (kappaSS - prevKappa);
   const nextSigmaY = prevSigmaY + ay * (sigmaYSS - prevSigmaY);
-  const muEff = tireEffectiveMu(normalN, surfaceGrip, comp);
+  const muEff = tireEffectiveMu(normalN, surfaceGrip, comp, params.tireWidth);
   const fMax = muEff * normalN;
 
   const sx = comp.cx * nextKappa;
@@ -246,12 +251,18 @@ function tireEvaluateCorner(params, out) {
   const usage = fMax > 1e-6 ? Math.hypot(fx, fy) / fMax : 0;
   const sameDir = vLong * vWheel >= 0;
   const signedSlip = vLong >= 0 ? nextKappa : -nextKappa;
+  const lockByBrake = braking && (
+    ((absVWheel < 0.72 * absVLong || !sameDir) && absVWheel <= absVLong) ||
+    (sameDir && signedSlip < -0.25 && absVWheel < 0.78 * absVLong)
+  );
+  const spinBySlip = (sameDir && absVWheel > absVLong + 1.2 && signedSlip > 0.22) ||
+    (driving && ((sameDir && absVWheel > Math.max(absVLong * 1.22, absVLong + 2.0)) || (!sameDir && absVWheel > 1.5)));
   let status = 'GRIP';
   if (normalN <= 1) {
     status = 'LIFT';
-  } else if (absVLong > 1.5 && (signedSlip < -0.25 || (braking && (!sameDir || absVWheel < 0.72 * absVLong)))) {
+  } else if (absVLong > 1.5 && lockByBrake) {
     status = 'LOCK';
-  } else if (signedSlip > 0.22 || (driving && absVWheel > absVLong + 2.0)) {
+  } else if (spinBySlip) {
     status = 'SPIN';
   } else if (usage >= 0.90) {
     status = 'SLIDE';
@@ -274,6 +285,7 @@ function tireEvaluateCorner(params, out) {
 if (typeof FS !== 'undefined' && FS && FS.tire) {
   Object.assign(FS.tire, {
     TIRE_N_REF,
+    TIRE_WIDTH_REF,
     TIRE_V_EPS,
     TIRE_ROLL_MIN,
     TIRE_COMPOUNDS,

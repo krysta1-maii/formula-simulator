@@ -438,6 +438,7 @@ function simCreate(source = state, options = {}) {
     stepCount: 0,
     impulse: null,
     excitation: null,
+    maneuverAlteredSpeed: false,
     onSample: null,
     contact: simContactState(),
     running: true,
@@ -497,6 +498,7 @@ function simReset(sim, source = state, options = {}) {
   sim.stepCount = 0;
   sim.impulse = null;
   sim.excitation = null;
+  sim.maneuverAlteredSpeed = false;
   sim.contact = simContactState();
   sim.accumulator = 0;
   sim.lastSubsteps = 0;
@@ -1120,7 +1122,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     ? maneuverControls.brake
     : (sim.driverInput ? sim.driverInput.brake : (Number(source.brake) || 0));
   const manualThrottle = sim.driverInput ? sim.driverInput.throttle : (Number(source.throttle) || 0);
-  const useTrimThrottle = !maneuverControls && trimThrottle > 0 && driverBrake <= 1e-3 &&
+  const useTrimThrottle = !maneuverControls && !sim.maneuverAlteredSpeed && trimThrottle > 0 && driverBrake <= 1e-3 &&
     (!sim.contact || sim.contact.mode === 'SLIP');
   const driverThrottle = maneuverControls
     ? maneuverControls.throttle
@@ -1130,6 +1132,8 @@ function simEvaluate(sim, dt = SIM_DT) {
     : Boolean(source.speedHold);
   const wheelOmega = bodyState.wheelOmega || [0, 0, 0, 0];
   const wheelRadius = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.305;
+  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.405;
   const wheelMaxSpeed = Math.max(
     Math.abs(wheelOmega[0]), Math.abs(wheelOmega[1]),
     Math.abs(wheelOmega[2]), Math.abs(wheelOmega[3])
@@ -1150,7 +1154,7 @@ function simEvaluate(sim, dt = SIM_DT) {
   if (useTireBranch && typeof tirePeakForce === 'function') {
     let tirePeakSum = 0;
     for (let i = 0; i < corners.length; i += 1) {
-      tirePeakSum += tirePeakForce(corners[i].force, frictionCoefficient, compound);
+      tirePeakSum += tirePeakForce(corners[i].force, frictionCoefficient, compound, i < 2 ? wF : wR);
     }
     holdCapacity = tirePeakSum;
   }
@@ -1218,6 +1222,9 @@ function simEvaluate(sim, dt = SIM_DT) {
     _drivelineParamScratch.targetSpeedMs = (Number.isFinite(source.speedKph) ? source.speedKph : 0) / 3.6;
     _drivelineParamScratch.trimThrottle = trimThrottle > 0 ? trimThrottle : null;
     _drivelineParamScratch.bodyForwardSpeed = bodyForwardSpeed;
+    _drivelineParamScratch.planarSpeed = planarSpeed;
+    _drivelineParamScratch.wheelRadius = wheelRadius;
+    _drivelineParamScratch.rearLateralSlip = Math.max(Math.abs(tireState.sigmaY[2]), Math.abs(tireState.sigmaY[3]));
     _drivelineParamScratch.wheelOmega = wheelOmega;
     torques = drivelineComputeTorques(_drivelineParamScratch, _tireTorquesScratch);
     throttleEff = torques.throttleEff;
@@ -1229,6 +1236,7 @@ function simEvaluate(sim, dt = SIM_DT) {
       _tireParamScratch.normalN = corner.force;
       _tireParamScratch.surfaceGrip = frictionCoefficient;
       _tireParamScratch.compound = compound;
+      _tireParamScratch.tireWidth = i < 2 ? wF : wR;
       _tireParamScratch.vPatchX = corner.slipVelocity[0];
       _tireParamScratch.vPatchZ = corner.slipVelocity[1];
       _tireParamScratch.fwdX = heading.fwdX;
@@ -1390,7 +1398,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     if (corner.tire) continue;
     const f = corner.friction || [0, 0, 0];
     const muEff = typeof tireEffectiveMu === 'function'
-      ? tireEffectiveMu(corner.force, frictionCoefficient, compound)
+      ? tireEffectiveMu(corner.force, frictionCoefficient, compound, i < 2 ? wF : wR)
       : frictionCoefficient;
     const fMax = corner.force > 1e-6 ? muEff * corner.force : 0;
     const fx = f[0] * bodyFwdX + f[2] * bodyFwdZ;
@@ -1496,6 +1504,9 @@ function simIntegrate(sim, dt) {
   // Apply scripted maneuver steering to the real rack linkage before evaluating forces.
   const activeExc = simActiveExcitation(sim);
   if (activeExc && activeExc.category === 'maneuver' && typeof excitationEvaluate === 'function') {
+    if (!(activeExc.params && activeExc.params.speedHold)) {
+      sim.maneuverAlteredSpeed = true;
+    }
     const preExc = excitationEvaluate(activeExc, sim.time, { wheelbase: reference.dims.L });
     if (preExc.controls && Number.isFinite(preExc.controls.steerDeg)) {
       const baseSteer = (sim.trim && sim.trim.u0 && Number.isFinite(sim.trim.u0.steerDeg)) ? sim.trim.u0.steerDeg : 0;

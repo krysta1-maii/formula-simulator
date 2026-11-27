@@ -163,6 +163,7 @@ function trimCreateScratchSim(reference, source) {
     stepCount: 0,
     impulse: null,
     excitation: null,
+    maneuverAlteredSpeed: false,
     onSample: null,
     contact: {
       mode: 'SLIP',
@@ -201,12 +202,17 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
   const mass = reference.mass;
   const inertia = reference.inertia;
   const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.305;
+  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.405;
   const muSurface = Number.isFinite(source.friction) ? source.friction : DEFAULTS.friction;
   const comp = typeof tireGetCompound === 'function' ? tireGetCompound(source.tireCompound || 'C3') : { cx: 20.5, cy: 19.5 };
   const maxDriveTorque = Number.isFinite(source.maxDriveTorque) ? source.maxDriveTorque : DEFAULTS.maxDriveTorque;
   const rollResist = typeof DRIVELINE_ROLL_RESIST === 'number' ? DRIVELINE_ROLL_RESIST : 0.012;
   const spinDamp = typeof DRIVELINE_SPIN_DAMP === 'number' ? DRIVELINE_SPIN_DAMP : 0.02;
   const powerKnee = typeof DRIVELINE_POWER_KNEE_RAD === 'number' ? DRIVELINE_POWER_KNEE_RAD : 150;
+  const lsdDeadband = typeof DRIVELINE_LSD_DEADBAND_RAD === 'number' ? DRIVELINE_LSD_DEADBAND_RAD : 6.0;
+  const lsdViscous = typeof DRIVELINE_LSD_VISCOUS === 'number' ? DRIVELINE_LSD_VISCOUS : 55;
+  const lsdMaxShare = typeof DRIVELINE_LSD_MAX_SHARE === 'number' ? DRIVELINE_LSD_MAX_SHARE : 0.38;
   const vEps = typeof TIRE_V_EPS === 'number' ? TIRE_V_EPS : 0.8;
 
   const h = z[0];
@@ -263,7 +269,7 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
     const corner = evGeom.corners[i];
     normals[i] = corner.force;
     fMaxs[i] = typeof tirePeakForce === 'function'
-      ? tirePeakForce(corner.force, muSurface, comp)
+      ? tirePeakForce(corner.force, muSurface, comp, i < 2 ? wF : wR)
       : (muSurface * corner.force);
     tireWheelHeading(q, corner.solved ? corner.solved.wheelQuat : null, head);
     const vLong = corner.slipVelocity[0] * head.fwdX + corner.slipVelocity[1] * head.fwdZ;
@@ -285,14 +291,19 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
   }
 
   // Rear wheels: iterate 4 times so constant-power taper powerFactor(omegaRearAvg)
-  // matches drivelineComputeTorques to machine precision.
+  // and passive deadband LSD match drivelineComputeTorques to machine precision.
   const throttleEff = clamp(throttle, 0, 1);
   for (let pass = 0; pass < 4; pass += 1) {
     const omegaRearAvg = Math.max(0, 0.5 * (omegas[2] + omegas[3]));
     const powerFactor = omegaRearAvg > powerKnee ? powerKnee / omegaRearAvg : 1;
-    const rearDriveTorque = 0.5 * throttleEff * maxDriveTorque * powerFactor;
+    const driveTotal = throttleEff * maxDriveTorque * powerFactor;
+    const dOm = omegas[3] - omegas[2];
+    const exOm = Math.abs(dOm) > lsdDeadband ? Math.sign(dOm) * (Math.abs(dOm) - lsdDeadband) : 0;
+    const lsdCap = lsdMaxShare * driveTotal;
+    const lsdBias = driveTotal > 0 ? clamp(lsdViscous * exOm, -lsdCap, lsdCap) : 0;
     rearTractionSaturated = false;
     for (let i = 2; i < 4; i += 1) {
+      const rearDriveTorque = i === 2 ? (0.5 * driveTotal + lsdBias) : (0.5 * driveTotal - lsdBias);
       const tRR = rollResist * normals[i] * wheelR * Math.tanh(omegas[i] / 0.5);
       const fxTarget = (rearDriveTorque - tRR - spinDamp * omegas[i]) / wheelR;
       const inv = trimInvertTireKappa(fxTarget, fMaxs[i], comp.cx, comp.cy, sigmaYs[i]);
@@ -865,6 +876,7 @@ function simApplyTrim(sim, trimResult = null) {
   if (!sim || !sim.reference) return null;
   const trim = trimResult || computeTrim(sim.reference.source, sim.reference);
   sim.trim = trim;
+  sim.maneuverAlteredSpeed = false;
   const x0 = trim.x0;
   const u0 = trim.u0;
   const isStatic = trim.regime === 'static' || trim.speedKph <= 0.1;
