@@ -21,7 +21,6 @@ const S = {
   aeroCopWorld: new THREE.Vector3(),
   aeroCopPos: [0, 0, 0],
   aeroArrowLen: 0,
-  plate: null,
   teardownDone: false,
   listeners: [],
   resizeObserver: null,
@@ -440,55 +439,6 @@ function createBaseGaugeTexture() {
   return canvasTexture(canvas);
 }
 
-function createEnvironmentTexture() {
-  const width = 1024;
-  const height = 512;
-  const canvas = makeCanvas(width, height);
-  const ctx = canvas.getContext('2d');
-
-  const sky = ctx.createLinearGradient(0, 0, 0, height);
-  sky.addColorStop(0, '#475a73');
-  sky.addColorStop(0.34, '#263444');
-  sky.addColorStop(0.56, '#141c26');
-  sky.addColorStop(1, '#040608');
-  ctx.fillStyle = sky;
-  ctx.fillRect(0, 0, width, height);
-
-  // Large, soft studio sources give the paint and carbon useful highlights.
-  const sources = [
-    { x: 245, y: 118, rx: 155, ry: 55, color: 'rgba(255,249,238,0.95)', blur: 46 },
-    { x: 840, y: 152, rx: 95, ry: 48, color: 'rgba(170,205,255,0.62)', blur: 50 },
-    { x: 610, y: 300, rx: 230, ry: 20, color: 'rgba(255,141,91,0.26)', blur: 45 },
-    { x: 55, y: 270, rx: 50, ry: 160, color: 'rgba(93,137,188,0.34)', blur: 40 }
-  ];
-  for (const source of sources) {
-    ctx.save();
-    ctx.filter = `blur(${source.blur}px)`;
-    const grad = ctx.createRadialGradient(source.x, source.y, 0, source.x, source.y, Math.max(source.rx, source.ry));
-    grad.addColorStop(0, source.color);
-    const colorHead = source.color.slice(0, source.color.lastIndexOf(',') + 1);
-    grad.addColorStop(0.5, colorHead + '0.22)');
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(source.x, source.y, source.rx, source.ry, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // Faint horizon luminaire.
-  const strip = ctx.createLinearGradient(0, height * 0.58, 0, height * 0.67);
-  strip.addColorStop(0, 'rgba(255,180,128,0)');
-  strip.addColorStop(0.5, 'rgba(255,180,128,0.18)');
-  strip.addColorStop(1, 'rgba(255,180,128,0)');
-  ctx.fillStyle = strip;
-  ctx.fillRect(0, height * 0.58, width, height * 0.09);
-
-  const texture = canvasTexture(canvas);
-  texture.mapping = THREE.EquirectangularReflectionMapping;
-  return texture;
-}
-
 /* ------------------------------ materials ------------------------------ */
 
 function createMaterials() {
@@ -499,7 +449,6 @@ function createMaterials() {
   TEX.floorGlow = createFloorGlowTexture();
   TEX.shadow = createShadowTexture();
   TEX.baseGauge = createBaseGaugeTexture();
-  TEX.env = null;
 
   const plateCanvas = makeCanvas(512, 96);
   const plateCtx = plateCanvas.getContext('2d');
@@ -572,12 +521,6 @@ function createMaterials() {
     metalness: 0.02,
     roughness: 0.84,
     envMapIntensity: 0.16
-  });
-  MAT.rubberSide = new THREE.MeshStandardMaterial({
-    color: 0x191d24,
-    metalness: 0.04,
-    roughness: 0.68,
-    envMapIntensity: 0.22
   });
   MAT.rim = new THREE.MeshStandardMaterial({
     color: 0xd4ac62,
@@ -704,13 +647,6 @@ function createMaterials() {
     polygonOffsetFactor: 1,
     polygonOffsetUnits: 1
   });
-  MAT.loadArrowSoft = new THREE.MeshBasicMaterial({
-    color: 0x2a9f99,
-    transparent: true,
-    opacity: 0.35,
-    toneMapped: false,
-    depthWrite: false
-  });
   MAT.cg = new THREE.MeshBasicMaterial({
     color: 0xffc873,
     transparent: true,
@@ -791,7 +727,6 @@ function setupEnvironment() {
   addLightformer(new THREE.CircleGeometry(14, 32), 0.14, 0.18, 0.24, [0, -2.5, 0], [-Math.PI / 2, 0, 0]);
 
   const pmrem = new THREE.PMREMGenerator(S.renderer);
-  pmrem.compileEquirectangularShader();
   S.envRT = pmrem.fromScene(studio, 0.032);
   S.scene.environment = S.envRT.texture;
   pmrem.dispose();
@@ -1159,7 +1094,8 @@ function buildRoadPad() {
   mount.castShadow = true;
   pad.add(mount);
 
-  // Static contact shadow painted onto the pad, independent from shadow maps.
+  // Dynamic contact shadow mounted on roadGroup so it remains visible on both
+  // the seven-post pad and the open proving ground (y=0.011 > proving ground y=0.002).
   const blob = new THREE.Mesh(
     new THREE.PlaneGeometry(5.8, 2.35),
     new THREE.MeshBasicMaterial({
@@ -1177,7 +1113,7 @@ function buildRoadPad() {
   blob.rotation.x = -Math.PI / 2;
   blob.position.set(0, 0.011, 0);
   blob.renderOrder = 1;
-  pad.add(blob);
+  S.roadGroup.add(blob);
   S.contactBlob = blob;
 
   // A logo plate lying flat on the pad's rear deck.
@@ -1352,6 +1288,12 @@ function loadArrowHeight(loadN, referenceN) {
 const _tireForceAxisY = new THREE.Vector3(0, 1, 0);
 const _tireForceDir = new THREE.Vector3();
 const _carWorldTmp = new THREE.Vector3();
+const _cgLocalTmp = new THREE.Vector3();
+const _cgProjTmp = new THREE.Vector3();
+const _roadNormalOffset = new THREE.Vector3();
+const _ringFlatQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+const _blobYawQuat = new THREE.Quaternion();
+const _axisYScene = new THREE.Vector3(0, 1, 0);
 // Fixed directional key-light offset and orthonormal basis for shadow texel snapping.
 const _keyLightOffset = new THREE.Vector3(6.4, 8.9, 5.6);
 const _keyLightDir = _keyLightOffset.clone().normalize();
@@ -1376,6 +1318,13 @@ function syncVenueScene(model) {
       S.cameraPersp.near = wantNear;
       S.cameraPersp.far = wantFar;
       S.cameraPersp.updateProjectionMatrix();
+    }
+  }
+  if (S.cameraOrtho) {
+    const wantOrthoFar = isPG ? 360 : 120;
+    if (S.cameraOrtho.far !== wantOrthoFar) {
+      S.cameraOrtho.far = wantOrthoFar;
+      S.cameraOrtho.updateProjectionMatrix();
     }
   }
   const bodyPos = (model && model.bodyPos) || { x: 0, y: 0, z: 0 };
@@ -1499,13 +1448,13 @@ function updateOverlays(model) {
   // CG marker / plumb line.
   if (S.bodyPivot) {
     S.bodyPivot.updateWorldMatrix(true, false);
-    const cgLocal = new THREE.Vector3(model.cgBody.x, model.cgBody.y, model.cgBody.z);
-    cgLocal.applyMatrix4(S.bodyPivot.matrixWorld);
-    S.cgWorld.copy(cgLocal);
+    _cgLocalTmp.set(model.cgBody.x, model.cgBody.y, model.cgBody.z);
+    _cgLocalTmp.applyMatrix4(S.bodyPivot.matrixWorld);
+    S.cgWorld.copy(_cgLocalTmp);
 
-    const proj = new THREE.Vector3(model.px, 0.018, model.pz);
-    S.roadGroup.localToWorld(proj);
-    S.projWorld.copy(proj);
+    _cgProjTmp.set(model.px, 0.018, model.pz);
+    S.roadGroup.localToWorld(_cgProjTmp);
+    S.projWorld.copy(_cgProjTmp);
 
     S.cgMarker.position.copy(S.cgWorld);
     S.cgHalo.position.copy(S.cgWorld);
@@ -1517,10 +1466,12 @@ function updateOverlays(model) {
     S.cgLine.geometry.computeBoundingSphere();
     S.cgLine.computeLineDistances();
 
-    S.cgProjection.position.copy(S.projWorld).add(new THREE.Vector3(0, 0.006, 0));
-    S.cgProjection.quaternion.copy(S.roadGroup.quaternion).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2));
-    S.cgProjectionCross.position.copy(S.projWorld).add(new THREE.Vector3(0, 0.006, 0));
-    S.cgProjectionCross.quaternion.copy(S.roadGroup.quaternion).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2));
+    _roadNormalOffset.set(0, 0.006, 0).applyQuaternion(S.roadGroup.quaternion);
+    S.cgProjection.position.copy(S.projWorld).add(_roadNormalOffset);
+    S.cgProjection.quaternion.copy(S.roadGroup.quaternion).multiply(_ringFlatQuat);
+    // crossGeom is already authored in the X-Z road plane; keep it coplanar with the pad.
+    S.cgProjectionCross.position.copy(S.projWorld).add(_roadNormalOffset);
+    S.cgProjectionCross.quaternion.copy(S.roadGroup.quaternion);
 
     const cgVisible = Boolean(state.showCG);
     S.cgOverlay.visible = cgVisible;
@@ -1562,27 +1513,35 @@ function updateOverlays(model) {
     S.roadGroup.localToWorld(S.aeroCopWorld);
   }
 
-  // Gather anchors for DOM labels. Keep a steady wheel-relative elevation so
-  // load labels track translation/yaw cleanly without vertical bouncing on kerbs.
+  // Gather anchors for DOM labels in place to avoid per-frame array/Vector3 churn.
   const labelAnchorY = (model.dims && Number.isFinite(model.dims.R) ? model.dims.R * 2 : 0.72) + 0.16;
-  S.labelAnchors = model.wheels.map((wheel, i) => {
+  if (!Array.isArray(S.labelAnchors) || S.labelAnchors.length !== model.wheels.length) {
+    S.labelAnchors = model.wheels.map((wheel) => ({
+      key: wheel.key,
+      load: 0,
+      world: new THREE.Vector3()
+    }));
+  }
+  for (let i = 0; i < model.wheels.length; i += 1) {
+    const wheel = model.wheels[i];
+    const entry = S.labelAnchors[i];
     const contact = (model.contactPoints && model.contactPoints[i]) || { x: wheel.x, z: wheel.z };
     const axleWidth = wheel.axle === 'front' ? model.dims.wF : model.dims.wR;
     const outward = wheel.zSign * (axleWidth / 2 + 0.30);
     const fore = wheel.axle === 'front' ? 0.24 : -0.24;
     const baseX = contact.x + forwardX * fore + lateralX * outward;
     const baseZ = contact.z + forwardZ * fore + lateralZ * outward;
-    const local = new THREE.Vector3(baseX, labelAnchorY, baseZ);
-    const world = S.roadGroup.localToWorld(local.clone());
-    return { key: wheel.key, load: model.loads[i], world };
-  });
+    entry.key = wheel.key;
+    entry.load = model.loads[i];
+    entry.world.set(baseX, labelAnchorY, baseZ);
+    S.roadGroup.localToWorld(entry.world);
+  }
 
   if (S.contactBlob) {
     const body = model.bodyPos || { x: 0, z: 0 };
     S.contactBlob.position.set(body.x, 0.011, body.z);
-    S.contactBlob.quaternion.copy(
-      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw)
-    ).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2));
+    _blobYawQuat.setFromAxisAngle(_axisYScene, yaw);
+    S.contactBlob.quaternion.copy(_blobYawQuat).multiply(_ringFlatQuat);
     // Breathe ground contact shadow intensity and spread subtly with live ride height.
     const rh = model.rideHeightDynamicMm;
     const avgRh = rh && Number.isFinite(rh.front) && Number.isFinite(rh.rear) ? 0.5 * (rh.front + rh.rear) : 37.5;
@@ -1800,8 +1759,9 @@ function updateOrthoFrustum(area = activeSafeArea()) {
   S.cameraOrtho.right = halfWidth;
   S.cameraOrtho.top = halfHeight;
   S.cameraOrtho.bottom = -halfHeight;
+  const isPG = state.venue === 'provingGround';
   S.cameraOrtho.near = 0.1;
-  S.cameraOrtho.far = 120;
+  S.cameraOrtho.far = isPG ? 360 : 120;
   S.cameraOrtho.updateProjectionMatrix();
 }
 
@@ -2517,6 +2477,7 @@ function teardownScene() {
     if (disposeResourceOnce(material)) cachedMaterialsDisposed += 1;
   }
 
+  if (S.scene) S.scene.environment = null;
   if (S.envRT) {
     S.envRT.dispose();
     S.envRT = null;
@@ -2571,19 +2532,33 @@ function teardownScene() {
   S.bodyPivot = null;
   S.loadOverlay = null;
   S.cgOverlay = null;
+  S.cgMarker = null;
+  S.cgHalo = null;
+  S.cgLine = null;
+  S.cgProjection = null;
+  S.cgProjectionCross = null;
+  S.aeroCopGroup = null;
+  S.aeroCopMarker = null;
+  S.aeroCopRing = null;
+  S.aeroDownforceArrow = null;
   S.loadArrows = [];
   S.tireForceArrows = [];
   S.shakerPads = [];
   S.rigPedestalGroup = null;
   S.floorGroup = null;
+  S.floor = null;
+  S.pad = null;
+  S.padTop = null;
   S.provingGroundGroup = null;
   S.pgTilePlane = null;
   S.labelAnchors = [];
   S.labels = {};
   S.keyLight = null;
   S.overheadLight = null;
-  S.plate = null;
   S.contactBlob = null;
+  S.safeAreaCurrent = null;
+  S.safeAreaTarget = null;
+  S.safeAreaTransition = null;
   S.host = null;
   S.initialized = false;
   return CAR.assets.lastTeardown;

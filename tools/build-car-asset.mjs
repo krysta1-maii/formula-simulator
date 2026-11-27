@@ -15,11 +15,12 @@
  */
 import { writeFileSync } from 'node:fs';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const OUT_FILE = join(ROOT, 'src/js/18-car-asset.js');
+export const CAR_ASSET_OUT = OUT_FILE;
 
 const TAU = Math.PI * 2;
 const REF = Object.freeze({
@@ -116,7 +117,7 @@ function computeNormals(positions, indices) {
  * ringFn(sample, angle) returns [x, y, z].
  * Winding matches Three.js outward normals when rings advance in +X and angle sweeps 0..2pi (cos=Z, sin=Y).
  */
-function buildSculptedLoft(samples, segs, ringFn, { capStart = true, capEnd = true } = {}) {
+function buildSculptedLoft(samples, segs, ringFn, { capStart = true, capEnd = true, capMode = 'fan' } = {}) {
   const positions = [];
   const indices = [];
   const count = samples.length;
@@ -142,18 +143,41 @@ function buildSculptedLoft(samples, segs, ringFn, { capStart = true, capEnd = tr
   }
 
   const addCap = (ringIndex, reverse) => {
+    const srcBase = ringIndex * segs;
+    // Duplicate ring vertices so flat end-cap normals never pollute smooth side-wall normals.
+    const capBase = positions.length / 3;
     let cx = 0, cy = 0, cz = 0;
-    const base = ringIndex * segs;
     for (let j = 0; j < segs; j += 1) {
-      cx += positions[(base + j) * 3];
-      cy += positions[(base + j) * 3 + 1];
-      cz += positions[(base + j) * 3 + 2];
+      const px = positions[(srcBase + j) * 3];
+      const py = positions[(srcBase + j) * 3 + 1];
+      const pz = positions[(srcBase + j) * 3 + 2];
+      positions.push(px, py, pz);
+      cx += px; cy += py; cz += pz;
+    }
+    if (capMode === 'strip' && segs >= 4 && segs % 2 === 0) {
+      // Pair upper/lower profile vertices across the section width (safe for non-convex U-shapes).
+      const half = segs / 2;
+      const pushTri = (a, b, c) => {
+        if (reverse) indices.push(a, c, b);
+        else indices.push(a, b, c);
+      };
+      pushTri(capBase, capBase + 1, capBase + segs - 1);
+      for (let k = 1; k < half - 1; k += 1) {
+        const top0 = capBase + k;
+        const top1 = capBase + k + 1;
+        const bot0 = capBase + (segs - k);
+        const bot1 = capBase + (segs - (k + 1));
+        pushTri(top0, top1, bot1);
+        pushTri(top0, bot1, bot0);
+      }
+      pushTri(capBase + half - 1, capBase + half, capBase + half + 1);
+      return;
     }
     const centerIdx = positions.length / 3;
     positions.push(cx / segs, cy / segs, cz / segs);
     for (let j = 0; j < segs; j += 1) {
-      const a = base + j;
-      const an = base + ((j + 1) % segs);
+      const a = capBase + j;
+      const an = capBase + ((j + 1) % segs);
       if (reverse) indices.push(centerIdx, an, a);
       else indices.push(centerIdx, a, an);
     }
@@ -437,25 +461,40 @@ function buildSweptAirfoilMesh({
       const next = (j + 1) % profileSegs;
       const a = rowA + j, an = rowA + next;
       const b = rowB + j, bn = rowB + next;
-      indices.push(a, an, bn, a, bn, b);
+      if (direction < 0) indices.push(a, an, bn, a, bn, b);
+      else indices.push(a, bn, an, a, b, bn);
     }
   }
 
-  const capSpan = (sIdx, reverse) => {
-    const base = sIdx * profileSegs;
-    let cx = 0, cy = 0, cz = 0;
+  // Pair upper/lower airfoil profile points with dedicated cap vertices so cambered
+  // (non-convex) airfoils never self-fold and end-cap normals stay crisp and outward.
+  const capSpan = (sIdx, isEnd) => {
+    const srcBase = sIdx * profileSegs;
+    const capBase = positions.length / 3;
     for (let j = 0; j < profileSegs; j += 1) {
-      cx += positions[(base + j) * 3];
-      cy += positions[(base + j) * 3 + 1];
-      cz += positions[(base + j) * 3 + 2];
+      positions.push(
+        positions[(srcBase + j) * 3],
+        positions[(srcBase + j) * 3 + 1],
+        positions[(srcBase + j) * 3 + 2]
+      );
     }
-    const cIdx = positions.length / 3;
-    positions.push(cx / profileSegs, cy / profileSegs, cz / profileSegs);
-    for (let j = 0; j < profileSegs; j += 1) {
-      const a = base + j, an = base + ((j + 1) % profileSegs);
-      if (reverse) indices.push(cIdx, an, a);
-      else indices.push(cIdx, a, an);
+    const half = profileSegs / 2;
+    // For direction < 0, (top0, top1, bot1) points +Z (outward at isEnd=true); flip for -Z.
+    const flip = direction < 0 ? !isEnd : isEnd;
+    const pushTri = (a, b, c) => {
+      if (flip) indices.push(a, c, b);
+      else indices.push(a, b, c);
+    };
+    pushTri(capBase, capBase + 1, capBase + profileSegs - 1);
+    for (let k = 1; k < half - 1; k += 1) {
+      const top0 = capBase + k;
+      const top1 = capBase + k + 1;
+      const bot0 = capBase + (profileSegs - k);
+      const bot1 = capBase + (profileSegs - (k + 1));
+      pushTri(top0, top1, bot1);
+      pushTri(top0, bot1, bot0);
     }
+    pushTri(capBase + half - 1, capBase + half, capBase + half + 1);
   };
   capSpan(0, false);
   capSpan(spanSegs, true);
@@ -466,15 +505,17 @@ function buildSweptAirfoilMesh({
 function buildFrontWingStaticMesh() {
   const lead = REF.xF + 0.62;
   const half = REF.frontWingSpan * 0.5;
+  // With direction = -1 (chord running +X -> -X), negative angle raises the -X trailing edge
+  // for authentic F1 downforce pitch (matching rear-wing-static).
   const main = buildSweptAirfoilMesh({
     xCenter: lead + 0.14, yCenter: 0.068, chordCenter: 0.42, chordTip: 0.30,
-    halfSpan: half, thickness: 0.022, angleCenter: 0.055, angleTip: 0.085,
+    halfSpan: half, thickness: 0.022, angleCenter: -0.055, angleTip: -0.085,
     sweepBack: 0.16, anhedralDip: 0.020, tipRise: 0.032, direction: -1
   });
   const flap1 = buildSweptAirfoilMesh({
-    xCenter: lead - 0.05, yCenter: 0.118, chordCenter: 0.25, chordTip: 0.20,
-    halfSpan: half - 0.025, thickness: 0.017, angleCenter: 0.14, angleTip: 0.18,
-    sweepBack: 0.15, anhedralDip: 0.012, tipRise: 0.038, direction: -1
+    xCenter: lead - 0.05, yCenter: 0.104, chordCenter: 0.25, chordTip: 0.20,
+    halfSpan: half - 0.025, thickness: 0.017, angleCenter: -0.14, angleTip: -0.18,
+    sweepBack: 0.15, anhedralDip: 0.014, tipRise: 0.038, direction: -1
   });
 
   // Sculpted 3D rolled-tip front wing endplate (right side, then mirrored).
@@ -573,7 +614,7 @@ function buildVenturiFloorMesh() {
     const h = (s.yTop - s.yBot) * 0.5;
     const y = yc + h * Math.sign(sy) * Math.pow(Math.abs(sy), 0.55);
     return [s.x, y, z];
-  });
+  }, { capMode: 'strip' });
 }
 
 /* ========================= QUANTIZATION & OCTAHEDRAL NORMAL ENCODING ========================= */
@@ -634,6 +675,9 @@ function packParts(parts) {
     const normals = computeNormals(positions, indices);
     const vCount = positions.length / 3;
     const iCount = indices.length;
+    if (vCount > 65535) {
+      throw new Error(`packParts: part "${part.name}" has ${vCount} vertices (exceeds Uint16 max 65535)`);
+    }
     totalVerts += vCount;
     totalTris += iCount / 3;
 
@@ -700,25 +744,26 @@ function packParts(parts) {
 }
 
 /* ========================= GENERATE ALL PARTS ========================= */
-const sidepodR = buildSidepodRightMesh();
-const sidepodL = mirrorZ(sidepodR);
+function buildCarAssetBundle() {
+  const sidepodR = buildSidepodRightMesh();
+  const sidepodL = mirrorZ(sidepodR);
 
-const PARTS = [
-  { name: 'envelope-monocoque', zone: 'front', material: 'paint', isEnvelope: true, mesh: buildMonocoqueMesh() },
-  { name: 'envelope-engine-cover', zone: 'front', material: 'paintDeep', isEnvelope: true, mesh: buildEngineCoverMesh() },
-  { name: 'envelope-gearbox', zone: 'gearbox', material: 'darkMetal', isEnvelope: true, mesh: buildGearboxMesh() },
-  { name: 'envelope-rear-carrier', zone: 'rear', material: 'darkMetal', isEnvelope: true, mesh: buildRearCarrierMesh() },
-  { name: 'sidepod-right', zone: 'front', material: 'paintDeep', isEnvelope: false, mesh: sidepodR },
-  { name: 'sidepod-left', zone: 'front', material: 'paintDeep', isEnvelope: false, mesh: sidepodL },
-  { name: 'front-wing-static', zone: 'frontSpan', material: 'carbonWing', isEnvelope: false, mesh: buildFrontWingStaticMesh() },
-  { name: 'rear-wing-static', zone: 'rearSpan', material: 'carbonWing', isEnvelope: false, mesh: buildRearWingStaticMesh() },
-  { name: 'floor-venturi', zone: 'bridge', material: 'carbon', isEnvelope: false, mesh: buildVenturiFloorMesh() }
-];
+  const parts = [
+    { name: 'envelope-monocoque', zone: 'front', material: 'paint', isEnvelope: true, mesh: buildMonocoqueMesh() },
+    { name: 'envelope-engine-cover', zone: 'front', material: 'paintDeep', isEnvelope: true, mesh: buildEngineCoverMesh() },
+    { name: 'envelope-gearbox', zone: 'gearbox', material: 'darkMetal', isEnvelope: true, mesh: buildGearboxMesh() },
+    { name: 'envelope-rear-carrier', zone: 'rear', material: 'darkMetal', isEnvelope: true, mesh: buildRearCarrierMesh() },
+    { name: 'sidepod-right', zone: 'front', material: 'paintDeep', isEnvelope: false, mesh: sidepodR },
+    { name: 'sidepod-left', zone: 'front', material: 'paintDeep', isEnvelope: false, mesh: sidepodL },
+    { name: 'front-wing-static', zone: 'frontSpan', material: 'carbonWing', isEnvelope: false, mesh: buildFrontWingStaticMesh() },
+    { name: 'rear-wing-static', zone: 'rearSpan', material: 'carbonWing', isEnvelope: false, mesh: buildRearWingStaticMesh() },
+    { name: 'floor-venturi', zone: 'bridge', material: 'carbon', isEnvelope: false, mesh: buildVenturiFloorMesh() }
+  ];
 
-const packed = packParts(PARTS);
+  const packed = packParts(parts);
 
-/* ========================= SELF-CONTAINED RFC-1951 SYNC INFLATE + DECODER MODULE ========================= */
-const moduleSource = `/* =========================================================================
+  /* ========================= SELF-CONTAINED RFC-1951 SYNC INFLATE + DECODER MODULE ========================= */
+  const moduleSource = `/* =========================================================================
    18-car-asset.js — offline-baked & quantized F1 bodywork mesh pack (auto-generated)
    Generated by tools/build-car-asset.mjs · ${packed.totalVerts} verts · ${packed.totalTris} tris · ${packed.compressed.length} B deflated (from ${packed.raw.length} B)
    ========================================================================= */
@@ -734,6 +779,7 @@ function fsInflateRaw(src) {
   const out = [];
   const need = (n) => {
     while (bitLen < n) {
+      if (pos > src.length + 4) throw new Error('FS01MeshPack: unexpected EOF');
       bitBuf |= (src[pos++] || 0) << bitLen;
       bitLen += 8;
     }
@@ -783,6 +829,7 @@ function fsInflateRaw(src) {
     const idx = bitBuf & tree.mask;
     const l = tree.len[idx];
     const s = tree.sym[idx];
+    if (l === 0 || s < 0) throw new Error('FS01MeshPack: invalid Huffman code');
     bitBuf >>>= l;
     bitLen -= l;
     return s;
@@ -815,9 +862,14 @@ function fsInflateRaw(src) {
     finalBlock = bits(1);
     const type = bits(2);
     if (type === 0) {
+      if (bitLen >= 8) pos -= bitLen >>> 3;
       bitBuf = 0; bitLen = 0;
+      if (pos + 4 > src.length) throw new Error('FS01MeshPack: truncated stored block');
       const len = src[pos] | (src[pos + 1] << 8);
+      const nlen = src[pos + 2] | (src[pos + 3] << 8);
+      if (((len ^ nlen) & 0xffff) !== 0xffff) throw new Error('FS01MeshPack: invalid stored block length');
       pos += 4;
+      if (pos + len > src.length) throw new Error('FS01MeshPack: truncated stored payload');
       for (let i = 0; i < len; i += 1) out.push(src[pos++]);
     } else if (type === 1 || type === 2) {
       let litTree, distTree;
@@ -927,8 +979,12 @@ function decodeCarAssetPack() {
     return (u >>> 1) ^ -(u & 1);
   };
 
-  if (buf[0] !== 0x46 || buf[1] !== 0x53 || buf[2] !== 0x30 || buf[3] !== 0x31) {
+  if (buf.length < 6 || buf[0] !== 0x46 || buf[1] !== 0x53 || buf[2] !== 0x30 || buf[3] !== 0x31) {
     throw new Error('FS01MeshPack: bad header');
+  }
+  const version = buf[4];
+  if (version !== 1) {
+    throw new Error('FS01MeshPack: unsupported version ' + version);
   }
   p = 5;
   const partCount = readU8();
@@ -966,7 +1022,7 @@ function decodeCarAssetPack() {
       fsOctDecode(pnx, pny, normals, v * 3);
     }
 
-    const indices = vCount > 65535 ? new Uint32Array(iCount) : new Uint16Array(iCount);
+    const indices = new Uint16Array(iCount);
     let prev = 0;
     for (let i = 0; i < iCount; i += 1) {
       prev += readVarZigZag();
@@ -977,7 +1033,7 @@ function decodeCarAssetPack() {
   }
 
   FS_CAR_ASSET_CACHE = {
-    version: 1,
+    version,
     compressedBytes: compressed.length,
     rawBytes: buf.length,
     parts
@@ -1039,24 +1095,39 @@ function buildCarAssetGeometry(partName, dims) {
   }
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(new THREE.BufferAttribute(part.indices.slice(), 1));
-  if (Math.abs(dFront - dRear) > 0.01 || Math.abs(frontSpanScale - 1) > 0.01 || Math.abs(rearSpanScale - 1) > 0.01) {
+  const deformed =
+    (part.zone === 'gearbox' && gearboxExt > 0.005) ||
+    (part.zone === 'bridge' && Math.abs(dFront - dRear) > 0.01) ||
+    (part.zone === 'frontSpan' && Math.abs(frontSpanScale - 1) > 0.01) ||
+    (part.zone === 'rearSpan' && Math.abs(rearSpanScale - 1) > 0.01);
+  if (deformed) {
     geo.computeVertexNormals();
   }
   return geo;
 }
 `;
 
-writeFileSync(OUT_FILE, moduleSource, 'utf8');
-
-// Verify our embedded pure-JS synchronous inflateRaw reproduces the exact raw buffer!
-const verifyFn = new Function(moduleSource + '\nreturn { fsBase64ToBytes, fsInflateRaw, decodeCarAssetPack };');
-const mod = verifyFn();
-const decoded = mod.fsInflateRaw(mod.fsBase64ToBytes(packed.base64));
-if (!Buffer.from(decoded).equals(packed.raw)) {
-  throw new Error('Pure-JS fsInflateRaw mismatch against Node zlib!');
+  // Verify our embedded pure-JS synchronous inflateRaw reproduces the exact raw buffer!
+  const verifyFn = new Function(moduleSource + '\nreturn { fsBase64ToBytes, fsInflateRaw, decodeCarAssetPack };');
+  const mod = verifyFn();
+  const decoded = mod.fsInflateRaw(mod.fsBase64ToBytes(packed.base64));
+  if (!Buffer.from(decoded).equals(packed.raw)) {
+    throw new Error('Pure-JS fsInflateRaw mismatch against Node zlib!');
+  }
+  const packInfo = mod.decodeCarAssetPack();
+  return { moduleSource, packed, packInfo };
 }
-const packInfo = mod.decodeCarAssetPack();
-console.log(
-  `baked ${OUT_FILE}: ${packInfo.parts.size} parts, ${packed.totalVerts} verts, ${packed.totalTris} tris, ` +
-  `${packed.raw.length} B raw -> ${packed.compressed.length} B deflated (${((packed.compressed.length / packed.raw.length) * 100).toFixed(1)}%)`
-);
+
+export function renderCarAssetModule() {
+  return buildCarAssetBundle().moduleSource;
+}
+
+const isMain = Boolean(process.argv[1]) && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const { moduleSource, packed, packInfo } = buildCarAssetBundle();
+  writeFileSync(OUT_FILE, moduleSource, 'utf8');
+  console.log(
+    `baked ${OUT_FILE}: ${packInfo.parts.size} parts, ${packed.totalVerts} verts, ${packed.totalTris} tris, ` +
+    `${packed.raw.length} B raw -> ${packed.compressed.length} B deflated (${((packed.compressed.length / packed.raw.length) * 100).toFixed(1)}%)`
+  );
+}

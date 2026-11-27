@@ -9,6 +9,9 @@ const _vecD = new THREE.Vector3();
 const _vecE = new THREE.Vector3();
 const _dir = new THREE.Vector3();
 const _mid = new THREE.Vector3();
+const _anchorA = new THREE.Vector3();
+const _anchorB = new THREE.Vector3();
+const _arbAnchor = new THREE.Vector3();
 const _qSteer = new THREE.Quaternion();
 const _qYaw = new THREE.Quaternion();
 const _axisY = new THREE.Vector3(0, 1, 0);
@@ -127,7 +130,6 @@ function buildWheelAssembly(corner, model) {
   // per wheel to slash ~116 draw calls per frame while preserving exact disposal accounting.
   const mergeStaticParts = (items) => {
     let vCount = 0;
-    let iCount = 0;
     const prepared = items.map(({ geo, pos, rotZ }) => {
       const g = geo.index ? geo.toNonIndexed() : geo.clone();
       if (rotZ) g.rotateZ(rotZ);
@@ -610,10 +612,10 @@ const ARB_LAYOUT = {
 };
 const ARB_ARM_DIR = -1;
 
-function rockerBodyPoint(corner, local, angle) {
+function rockerBodyPoint(corner, local, angle, out = new THREE.Vector3()) {
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
-  return new THREE.Vector3(
+  return out.set(
     corner.rocker.pivot.x + local.x * cos - local.y * sin,
     corner.rocker.pivot.y + local.x * sin + local.y * cos,
     corner.rocker.pivot.z + local.z
@@ -895,7 +897,7 @@ function updateAntiRollBars(model) {
     for (const sign of [-1, 1]) {
       const side = arb.sides[sign];
       if (!side) continue;
-      const anchor = rockerBodyPoint(side.corner, side.corner.rocker.arbArm, side.corner.angle);
+      const anchor = rockerBodyPoint(side.corner, side.corner.rocker.arbArm, side.corner.angle, _arbAnchor);
       const angle = solveArbAngle(arb, side, anchor);
       side.angle = angle;
       side.armGroup.rotation.z = angle;
@@ -1157,16 +1159,16 @@ function setRodTransform(mesh, a, b, radius) {
   mesh.scale.set(radius, length, radius);
 }
 
-function resolveAnchor(anchor, corner, bodyMatrix, wheelMatrix) {
+function resolveAnchor(anchor, corner, bodyMatrix, wheelMatrix, out = new THREE.Vector3()) {
   if (anchor.type === 'body') {
-    return _vecA.copy(anchor.local).applyMatrix4(bodyMatrix).clone();
+    return out.copy(anchor.local).applyMatrix4(bodyMatrix);
   }
   if (anchor.type === 'wheel') {
-    return _vecA.copy(anchor.local).applyMatrix4(wheelMatrix).clone();
+    return out.copy(anchor.local).applyMatrix4(wheelMatrix);
   }
-  if (anchor.type === 'pushTip') return corner.pushTip.clone();
-  if (anchor.type === 'damperTip') return corner.damperTip.clone();
-  return new THREE.Vector3();
+  if (anchor.type === 'pushTip') return out.copy(corner.pushTip);
+  if (anchor.type === 'damperTip') return out.copy(corner.damperTip);
+  return out.set(0, 0, 0);
 }
 
 function designAnchorPosition(spec, corner) {
@@ -1292,7 +1294,6 @@ function buildSuspensionLinks(corners) {
     const upper = { type: 'wheel', local: corner.wheelLocal.upper };
     const track = { type: 'wheel', local: corner.wheelLocal.track };
     const push = { type: 'wheel', local: corner.wheelLocal.push };
-    const drive = { type: 'wheel', local: corner.wheelLocal.drive };
     const bLowerFront = { type: 'body', local: corner.body.lowerFront };
     const bLowerRear = { type: 'body', local: corner.body.lowerRear };
     const bUpperFront = { type: 'body', local: corner.body.upperFront };
@@ -1418,10 +1419,25 @@ function updateSuspension(model) {
     return;
   }
   const bodyMatrix = S.bodyPivot.matrix;
-  CAR.diag.coilLengthMm = new Array(CAR.corners.length).fill(0);
-  CAR.diag.coilTiltDeg = new Array(CAR.corners.length).fill(0);
-  CAR.diag.coilAxis = new Array(CAR.corners.length).fill(null);
-  CAR.diag.rockerAngleDeg = new Array(CAR.corners.length).fill(0);
+  const cornerCount = CAR.corners.length;
+  if (!Array.isArray(CAR.diag.coilLengthMm) || CAR.diag.coilLengthMm.length !== cornerCount) {
+    CAR.diag.coilLengthMm = new Array(cornerCount).fill(0);
+  } else {
+    CAR.diag.coilLengthMm.fill(0);
+  }
+  if (!Array.isArray(CAR.diag.coilTiltDeg) || CAR.diag.coilTiltDeg.length !== cornerCount) {
+    CAR.diag.coilTiltDeg = new Array(cornerCount).fill(0);
+  } else {
+    CAR.diag.coilTiltDeg.fill(0);
+  }
+  if (!Array.isArray(CAR.diag.coilAxis) || CAR.diag.coilAxis.length !== cornerCount) {
+    CAR.diag.coilAxis = new Array(cornerCount).fill(null);
+  }
+  if (!Array.isArray(CAR.diag.rockerAngleDeg) || CAR.diag.rockerAngleDeg.length !== cornerCount) {
+    CAR.diag.rockerAngleDeg = new Array(cornerCount).fill(0);
+  } else {
+    CAR.diag.rockerAngleDeg.fill(0);
+  }
   applyRack(model);
   let maxLinkStretch = 0;
   let maxSuspLinkStretch = 0;
@@ -1474,8 +1490,8 @@ function updateSuspension(model) {
 
     for (const link of CAR.links) {
       if (link.corner !== corner) continue;
-      const a = resolveAnchor(link.aSpec, corner, bodyMatrix, wheelMatrix);
-      const b = resolveAnchor(link.bSpec, corner, bodyMatrix, wheelMatrix);
+      const a = resolveAnchor(link.aSpec, corner, bodyMatrix, wheelMatrix, _anchorA);
+      const b = resolveAnchor(link.bSpec, corner, bodyMatrix, wheelMatrix, _anchorB);
       link.lastA.copy(a);
       link.lastB.copy(b);
       setRodTransform(link.mesh, a, b, link.radius);
@@ -1491,8 +1507,8 @@ function updateSuspension(model) {
 
     for (const spring of CAR.springs) {
       if (spring.corner !== corner) continue;
-      const a = resolveAnchor(spring.aSpec, corner, bodyMatrix, wheelMatrix);
-      const b = resolveAnchor(spring.bSpec, corner, bodyMatrix, wheelMatrix);
+      const a = resolveAnchor(spring.aSpec, corner, bodyMatrix, wheelMatrix, _anchorA);
+      const b = resolveAnchor(spring.bSpec, corner, bodyMatrix, wheelMatrix, _anchorB);
       spring.lastA.copy(a);
       spring.lastB.copy(b);
       _dir.subVectors(b, a);
@@ -1512,7 +1528,14 @@ function updateSuspension(model) {
         spring.capB.scale.set(0.042, 0.012, 0.042);
         CAR.diag.coilLengthMm[i] = length * 1000;
         CAR.diag.coilTiltDeg[i] = Math.asin(clamp(Math.abs(_dir.y), 0, 1)) * RAD;
-        CAR.diag.coilAxis[i] = [_dir.x, _dir.y, _dir.z];
+        let axisArr = CAR.diag.coilAxis[i];
+        if (!Array.isArray(axisArr) || axisArr.length !== 3) {
+          axisArr = [0, 0, 0];
+          CAR.diag.coilAxis[i] = axisArr;
+        }
+        axisArr[0] = _dir.x;
+        axisArr[1] = _dir.y;
+        axisArr[2] = _dir.z;
       }
       spring.jointDamper.position.copy(b);
       spring.jointMount.position.copy(a);
@@ -1523,8 +1546,8 @@ function updateSuspension(model) {
 
     for (const shaft of CAR.driveshafts) {
       if (shaft.corner !== corner) continue;
-      const a = resolveAnchor(shaft.aSpec, corner, bodyMatrix, wheelMatrix);
-      const b = resolveAnchor(shaft.bSpec, corner, bodyMatrix, wheelMatrix);
+      const a = resolveAnchor(shaft.aSpec, corner, bodyMatrix, wheelMatrix, _anchorA);
+      const b = resolveAnchor(shaft.bSpec, corner, bodyMatrix, wheelMatrix, _anchorB);
       _dir.subVectors(b, a);
       const length = _dir.length();
       if (length < 1e-5) {
@@ -1551,22 +1574,51 @@ function updateSuspension(model) {
 
   updateAntiRollBars(model);
 
-  CAR.diag.coilSource = (model.solved || []).map((solvedCorner) => (
-    solvedCorner && solvedCorner.coilSource ? solvedCorner.coilSource : 'none'
-  ));
-  CAR.diag.rockerArmMm = CAR.corners.map((corner) => [
-    corner.rocker.pushArm.length() * 1000,
-    corner.rocker.damperArm.length() * 1000,
-    corner.rocker.arbArm.length() * 1000
-  ]);
-  CAR.diag.pushRodLengthMm = CAR.corners.map((corner) => corner.pushRodLength0 * 1000);
-  CAR.diag.tieRodLengthMm = CAR.corners.map((corner) => corner.tieRodLength0 * 1000);
+  const solvedArr = model.solved || [];
+  if (!Array.isArray(CAR.diag.coilSource) || CAR.diag.coilSource.length !== solvedArr.length) {
+    CAR.diag.coilSource = new Array(solvedArr.length);
+  }
+  for (let i = 0; i < solvedArr.length; i += 1) {
+    const solvedCorner = solvedArr[i];
+    CAR.diag.coilSource[i] = solvedCorner && solvedCorner.coilSource ? solvedCorner.coilSource : 'none';
+  }
+  if (!Array.isArray(CAR.diag.rockerArmMm) || CAR.diag.rockerArmMm.length !== cornerCount) {
+    CAR.diag.rockerArmMm = new Array(cornerCount);
+  }
+  if (!Array.isArray(CAR.diag.pushRodLengthMm) || CAR.diag.pushRodLengthMm.length !== cornerCount) {
+    CAR.diag.pushRodLengthMm = new Array(cornerCount);
+  }
+  if (!Array.isArray(CAR.diag.tieRodLengthMm) || CAR.diag.tieRodLengthMm.length !== cornerCount) {
+    CAR.diag.tieRodLengthMm = new Array(cornerCount);
+  }
+  let allRockersOk = true;
+  for (let i = 0; i < cornerCount; i += 1) {
+    const corner = CAR.corners[i];
+    let arms = CAR.diag.rockerArmMm[i];
+    if (!Array.isArray(arms) || arms.length !== 3) {
+      arms = [0, 0, 0];
+      CAR.diag.rockerArmMm[i] = arms;
+    }
+    arms[0] = corner.rocker.pushArm.length() * 1000;
+    arms[1] = corner.rocker.damperArm.length() * 1000;
+    arms[2] = corner.rocker.arbArm.length() * 1000;
+    CAR.diag.pushRodLengthMm[i] = corner.pushRodLength0 * 1000;
+    CAR.diag.tieRodLengthMm[i] = corner.tieRodLength0 * 1000;
+    if (corner.rockerSolveFailed) allRockersOk = false;
+  }
+  let steeringLinks = 0;
+  let toeLinks = 0;
+  for (let i = 0; i < CAR.links.length; i += 1) {
+    const kind = CAR.links[i].kind;
+    if (kind === 'steer') steeringLinks += 1;
+    else if (kind === 'toe') toeLinks += 1;
+  }
   CAR.diag.springCount = CAR.springs.length;
   CAR.diag.rodBushingCount = CAR.diag.rodBushingHits + CAR.diag.rodBushingMisses;
   CAR.diag.linkCount = CAR.links.length + CAR.driveshafts.length + CAR.arbs.length * 2;
   CAR.diag.jointCount = CAR.joints.length + CAR.driveshafts.length * 2 + CAR.arbs.length * 4;
-  CAR.diag.steeringLinks = CAR.links.filter((link) => link.kind === 'steer').length;
-  CAR.diag.toeLinks = CAR.links.filter((link) => link.kind === 'toe').length;
+  CAR.diag.steeringLinks = steeringLinks;
+  CAR.diag.toeLinks = toeLinks;
   CAR.diag.driveshafts = CAR.driveshafts.length;
   CAR.diag.steeringRack = CAR.mechanics.steeringRack;
   CAR.diag.steeringColumn = CAR.mechanics.steeringColumn;
@@ -1579,8 +1631,8 @@ function updateSuspension(model) {
     CAR.mechanics.differential &&
     CAR.mechanics.arbFront &&
     CAR.mechanics.arbRear &&
-    CAR.links.filter((link) => link.kind === 'steer').length === 2 &&
-    CAR.links.filter((link) => link.kind === 'toe').length === 2 &&
+    steeringLinks === 2 &&
+    toeLinks === 2 &&
     CAR.driveshafts.length === 2 &&
     CAR.arbs.length === 2
   );
@@ -1588,7 +1640,7 @@ function updateSuspension(model) {
   CAR.diag.maxSuspLinkStretchMm = maxSuspLinkStretch;
   CAR.diag.tieRodStretchMm = maxTieRodStretch;
   CAR.diag.pushRodStretchMm = maxPushRodStretch;
-  CAR.diag.rockerSolveOk = CAR.corners.every((corner) => !corner.rockerSolveFailed);
+  CAR.diag.rockerSolveOk = allRockersOk;
   CAR.diag.wheelCount = 4;
   CAR.diag.contactCount = 4 - (model.liftedCount || 0);
 }
@@ -1671,10 +1723,12 @@ function updateCar(model) {
   }
 
   // P3-2: Visual flap pitch feedback for aeroLevel & aeroBalance.
+  // Both front and rear elements use direction = -1 (chord running +X -> -X),
+  // so more negative rotation.z lifts the trailing edge for higher downforce.
   if (CAR.aeroFlaps) {
     const lvl = (clamp(Number.isFinite(state.aeroLevel) ? state.aeroLevel : 65, 0, 100) - 65) / 100;
     const bal = (clamp(Number.isFinite(state.aeroBalance) ? state.aeroBalance : 44, 38, 52) - 44) / 100;
-    const frontDelta = lvl * 0.24 + bal * 0.35;
+    const frontDelta = -(lvl * 0.24 + bal * 0.35);
     const rearDelta = -lvl * 0.30 + bal * 0.35;
     for (const item of CAR.aeroFlaps.front || []) {
       item.mesh.rotation.z = item.baseAngle + frontDelta * item.scale;
@@ -1683,7 +1737,7 @@ function updateCar(model) {
       item.mesh.rotation.z = item.baseAngle + rearDelta * item.scale;
     }
     CAR.diag.aeroFlapAngles = {
-      front: (CAR.aeroFlaps.front && CAR.aeroFlaps.front[1] ? CAR.aeroFlaps.front[1].mesh.rotation.z : 0.26),
+      front: (CAR.aeroFlaps.front && CAR.aeroFlaps.front[1] ? CAR.aeroFlaps.front[1].mesh.rotation.z : -0.26),
       rear: (CAR.aeroFlaps.rear && CAR.aeroFlaps.rear[0] ? CAR.aeroFlaps.rear[0].mesh.rotation.z : -0.19)
     };
   }
@@ -1731,6 +1785,7 @@ function buildCar(model) {
   CAR.skinMountGroup = null;
   CAR.dims = model.dims;
   CAR.built = false;
+  CAR.lastXray = null;
 
   const initialPos = model.bodyPos || { x: 0, y: model.heave || 0, z: 0 };
   S.bodyPivot.position.set(initialPos.x, initialPos.y, initialPos.z);
@@ -1753,7 +1808,7 @@ function buildCar(model) {
 
   finishCarBuild(model);
   CAR.built = true;
-  applyXray();
+  applyXray(true);
   updateCar(model);
   S.scene.updateMatrixWorld(true);
 }

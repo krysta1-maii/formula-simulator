@@ -75,6 +75,8 @@ const CAR = {
   },
   geometryRevision: 0,
   built: false,
+  lastXray: null,
+  aeroFlaps: { front: [], rear: [] },
   dims: null
 };
 
@@ -141,10 +143,6 @@ function initCarAssets() {
     MAT.paintWing.side = THREE.DoubleSide;
     MAT.accentWing = MAT.paintAccent.clone();
     MAT.accentWing.side = THREE.DoubleSide;
-  }
-  if (!MAT.helmetAccent) {
-    MAT.helmetAccent = MAT.paintAccent.clone();
-    MAT.helmetAccent.side = THREE.FrontSide;
   }
   if (!MAT.rainLight) {
     MAT.rainLight = new THREE.MeshStandardMaterial({
@@ -244,6 +242,8 @@ function clearCarReferences() {
   CAR.arbs = [];
   CAR.bodyHardpoints = [];
   CAR.steeringWheel = null;
+  CAR.aeroFlaps = { front: [], rear: [] };
+  CAR.lastXray = null;
   CAR.mechanics = {
     steeringRack: false,
     steeringColumn: false,
@@ -353,8 +353,10 @@ function registerShellGroup(group) {
   });
 }
 
-function applyXray() {
+function applyXray(force = false) {
   const enabled = Boolean(state.xray);
+  if (!force && CAR.lastXray === enabled) return;
+  CAR.lastXray = enabled;
   if (CAR.internalGroup) CAR.internalGroup.visible = enabled;
   for (const spring of CAR.springs) {
     spring.assembly.visible = enabled;
@@ -719,21 +721,31 @@ function buildBodywork(model) {
   bodywork.name = 'bodywork';
 
   const addBodyMesh = (mesh, { cast = true, receive = true } = {}) => {
-    mesh.castShadow = cast;
-    mesh.receiveShadow = receive;
+    if (mesh.isMesh) {
+      mesh.castShadow = cast;
+      mesh.receiveShadow = receive;
+    } else if (typeof mesh.traverse === 'function') {
+      mesh.traverse((child) => {
+        if (!child.isMesh) return;
+        child.castShadow = cast;
+        child.receiveShadow = receive;
+      });
+    }
     bodywork.add(mesh);
-    return mesh;
-  };
-  const addPair = (mesh) => {
-    addBodyMesh(mesh);
     return mesh;
   };
 
   const useAsset = typeof buildCarAssetGeometry === 'function';
   const makeAssetMesh = (partName, material, fallbackFn) => {
     if (useAsset) {
-      const geo = buildCarAssetGeometry(partName, dims);
-      if (geo) return new THREE.Mesh(geo, material);
+      try {
+        const geo = buildCarAssetGeometry(partName, dims);
+        if (geo) return new THREE.Mesh(geo, material);
+      } catch (error) {
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('Car asset fallback for ' + partName + ':', error && error.message ? error.message : error);
+        }
+      }
     }
     return fallbackFn();
   };
@@ -741,6 +753,7 @@ function buildBodywork(model) {
   /* ----------------------------- floor + diffuser ----------------------------- */
   {
     const floor = makeAssetMesh('floor-venturi', MAT.carbon, () => {
+      const group = new THREE.Group();
       const floorPlan = [
         [xF - 0.92, 0.47],
         [xF - 1.15, 0.61],
@@ -760,9 +773,17 @@ function buildBodywork(model) {
       const shape = new THREE.Shape(shapePoints);
       const floorGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.024, bevelEnabled: false, steps: 1 });
       floorGeo.rotateX(-Math.PI / 2);
-      const m = new THREE.Mesh(floorGeo, MAT.carbon);
-      m.position.y = 0.055;
-      return m;
+      const slab = new THREE.Mesh(floorGeo, MAT.carbon);
+      slab.position.y = 0.055;
+      group.add(slab);
+      const diffuser = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.022, 1.02), MAT.carbon);
+      diffuser.position.set(xR - 0.03, 0.145, 0);
+      diffuser.rotation.z = -0.20;
+      group.add(diffuser);
+      const diffuserVertical = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.13, 1.0), MAT.carbonMatte);
+      diffuserVertical.position.set(xR - 0.34, 0.19, 0);
+      group.add(diffuserVertical);
+      return group;
     });
     floor.name = 'floor-venturi';
     addBodyMesh(floor);
@@ -795,7 +816,6 @@ function buildBodywork(model) {
   /* ----------------------------- monocoque ----------------------------- */
   const bodyProfiles = buildBodyworkProfiles(dims);
   const monoSections = bodyProfiles.monocoque;
-  const monoTopSamples = monoSections.slice(0, 11).map((section) => ({ x: section.x, y: section.y1 }));
   const monocoque = makeAssetMesh('envelope-monocoque', MAT.paint, () => makeLoftMesh(monoSections, MAT.paint, { segments: 36, exponent: 0.7 }));
   monocoque.name = 'envelope-monocoque';
   addBodyMesh(monocoque);
@@ -828,12 +848,8 @@ function buildBodywork(model) {
     const rimPoints = [];
     const rimW = 0.42;
     const rimL = 0.43;
-    const rimR = 0.16;
     for (let i = 0; i <= 40; i += 1) {
-      const angle = (i / 40) * TAU;
-      const t = angle;
-      const x = Math.cos(t) * rimL;
-      const z = Math.sin(t) * rimW;
+      const t = (i / 40) * TAU;
       // Blend toward a rounded rectangle.
       const nx = Math.sign(Math.cos(t)) * Math.pow(Math.abs(Math.cos(t)), 0.52) * rimL;
       const nz = Math.sign(Math.sin(t)) * Math.pow(Math.abs(Math.sin(t)), 0.52) * rimW;
@@ -1010,6 +1026,7 @@ function buildBodywork(model) {
   }
 
   /* ----------------------------- sidepods ----------------------------- */
+  const sidepodOuterZ = { [-1]: 0.878, 1: 0.878 };
   {
     const sidepodSections = [
       { x: xF - 1.45, w: 0.115, y0: 0.145, y1: 0.47, zc: 0.405, e: 0.8 },
@@ -1018,6 +1035,8 @@ function buildBodywork(model) {
       { x: xF - 2.92, w: 0.245, y0: 0.07, y1: 0.525, zc: 0.53, e: 0.69 },
       { x: xF - 3.42, w: 0.085, y0: 0.10, y1: 0.345, zc: 0.40, e: 0.85 }
     ];
+    const sidepodRay = new THREE.Raycaster();
+    const downDir = new THREE.Vector3(0, -1, 0);
     for (const sign of [-1, 1]) {
       const partName = sign > 0 ? 'sidepod-right' : 'sidepod-left';
       const podMesh = makeAssetMesh(partName, MAT.paintDeep, () => {
@@ -1028,6 +1047,22 @@ function buildBodywork(model) {
       });
       podMesh.name = partName;
       addBodyMesh(podMesh);
+      podMesh.updateMatrixWorld(true);
+
+      // Probe the actual outer sidepod flank across the decal footprint so the
+      // livery decal sits cleanly outside both sculpted and fallback sidepods.
+      let maxOuterZ = 0;
+      const inwardDir = new THREE.Vector3(0, 0, -sign);
+      for (const dx of [-0.24, -0.12, 0, 0.12, 0.24]) {
+        for (const dy of [-0.055, 0, 0.055]) {
+          sidepodRay.set(new THREE.Vector3(xF - 2.34 + dx, 0.340 + dy, sign * 1.15), inwardDir);
+          const hits = sidepodRay.intersectObject(podMesh, true);
+          if (hits.length > 0) {
+            maxOuterZ = Math.max(maxOuterZ, Math.abs(hits[0].point.z));
+          }
+        }
+      }
+      if (maxOuterZ > 0.5) sidepodOuterZ[sign] = maxOuterZ;
 
       // Sculpted high-mounted sidepod radiator inlet mouth & upper overhang lip.
       const intake = new THREE.Mesh(new THREE.CircleGeometry(0.125, 32), instanceMaterial(new THREE.MeshStandardMaterial({ color: 0x030506, roughness: 0.95, metalness: 0.05 })));
@@ -1039,10 +1074,16 @@ function buildBodywork(model) {
       intakeLip.position.set(xF - 1.380, 0.515, sign * 0.428);
       addBodyMesh(intakeLip, { cast: false });
 
-      // Cooling louvres aligned along the downwash ramp shoulder.
+      // Cooling louvres seated cleanly on the sculpted downwash shoulder via surface probe.
       for (let i = 0; i < 6; i += 1) {
-        const louvre = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.010, 0.018), MAT.carbonMatte);
-        louvre.position.set(xF - 2.30 - i * 0.11, 0.562 - i * 0.024, sign * (0.55 - i * 0.012));
+        const lx = xF - 2.30 - i * 0.11;
+        const lz = sign * (0.55 - i * 0.012);
+        sidepodRay.set(new THREE.Vector3(lx, 0.85, lz), downDir);
+        const hits = sidepodRay.intersectObject(podMesh, true);
+        const ly = hits.length > 0 ? hits[0].point.y + 0.008 : 0.578 - i * 0.022;
+        const louvre = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.010, 0.018), MAT.carbonMatte);
+        louvre.name = 'sidepod-louvre-' + (sign > 0 ? 'right-' : 'left-') + i;
+        louvre.position.set(lx, ly, lz);
         louvre.rotation.y = sign * 0.08;
         louvre.rotation.z = 0.22;
         addBodyMesh(louvre, { cast: false });
@@ -1056,34 +1097,97 @@ function buildBodywork(model) {
     const half = span / 2;
     const lead = frontWingLead;
     const fwStatic = makeAssetMesh('front-wing-static', MAT.carbonWing, () => {
-      const m = makeWingElement({ chord: 0.40, span, thickness: 0.020, material: MAT.carbonWing, x: lead, y: 0.055, angle: 0.055 });
-      return m;
+      const group = new THREE.Group();
+      group.add(makeWingElement({ chord: 0.42, span, thickness: 0.020, material: MAT.carbonWing, x: xF + 0.86, y: 0.048, angle: -0.055, direction: -1 }));
+      group.add(makeWingElement({ chord: 0.25, span: span - 0.05, thickness: 0.017, material: MAT.carbonWing, x: xF + 0.63, y: 0.095, angle: -0.14, direction: -1 }));
+      const epProfile = [
+        [0.00, 0.03],
+        [0.34, 0.02],
+        [0.52, 0.10],
+        [0.58, 0.20],
+        [0.54, 0.37],
+        [0.10, 0.34],
+        [0.02, 0.22],
+        [-0.02, 0.08]
+      ];
+      for (const sign of [-1, 1]) {
+        group.add(makeEndplate(epProfile, 0.018, MAT.carbonWing, lead - 0.02, 0.0, sign * (half + 0.012)));
+      }
+      return group;
     });
     fwStatic.name = 'front-wing-static';
     addBodyMesh(fwStatic);
 
-    // Articulated upper front wing flaps (pitch dynamically with aeroLevel & aeroBalance).
-    const flap2 = makeWingElement({ chord: 0.20, span: span - 0.16, thickness: 0.014, material: MAT.carbonWing, x: lead + 0.14, y: 0.156, angle: 0.20 });
+    // Articulated upper front wing flaps (split left/right outboard of nose, direction = -1
+    // so negative rotation.z lifts the -X trailing edge for authentic downforce pitch).
+    const makeSplitFrontFlap = ({ name, chord, innerZ, outerZ, thickness, x, y, angle, addGurney = false }) => {
+      const pivot = new THREE.Group();
+      pivot.name = name;
+      pivot.position.set(x, y, 0);
+      pivot.rotation.z = angle;
+      const halfWidth = Math.max(0.12, outerZ - innerZ);
+      const centerZ = innerZ + halfWidth * 0.5;
+      for (const sign of [-1, 1]) {
+        const wingHalf = makeWingElement({
+          chord,
+          span: halfWidth,
+          thickness,
+          material: MAT.carbonWing,
+          x: 0,
+          y: 0,
+          angle: 0,
+          direction: -1
+        });
+        wingHalf.position.z = sign * centerZ;
+        pivot.add(wingHalf);
+        if (addGurney) {
+          const gurney = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.007, Math.max(0.08, halfWidth - 0.02)), MAT.paintAccent);
+          gurney.position.set(-(chord - 0.012), 0.010, sign * centerZ);
+          pivot.add(gurney);
+        }
+      }
+      return pivot;
+    };
+
+    const flap2 = makeSplitFrontFlap({
+      name: 'front-wing-flap2',
+      chord: 0.21,
+      innerZ: 0.205,
+      outerZ: half - 0.03,
+      thickness: 0.014,
+      x: xF + 0.56,
+      y: 0.142,
+      angle: -0.20
+    });
     addBodyMesh(flap2);
-    const flap3 = makeWingElement({ chord: 0.15, span: span - 0.28, thickness: 0.012, material: MAT.carbonWing, x: lead + 0.22, y: 0.194, angle: 0.26 });
+    const flap3 = makeSplitFrontFlap({
+      name: 'front-wing-flap3',
+      chord: 0.16,
+      innerZ: 0.215,
+      outerZ: half - 0.045,
+      thickness: 0.012,
+      x: xF + 0.48,
+      y: 0.188,
+      angle: -0.26,
+      addGurney: true
+    });
     addBodyMesh(flap3);
-    const flapAccent = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.007, span - 0.30), MAT.paintAccent);
-    flapAccent.position.set(0.14, 0.010, 0);
-    flap3.add(flapAccent);
     if (!CAR.aeroFlaps) CAR.aeroFlaps = { front: [], rear: [] };
     CAR.aeroFlaps.front.push(
-      { mesh: flap2, baseAngle: 0.20, scale: 0.7 },
-      { mesh: flap3, baseAngle: 0.26, scale: 1.0 }
+      { mesh: flap2, baseAngle: -0.20, scale: 0.7 },
+      { mesh: flap3, baseAngle: -0.26, scale: 1.0 }
     );
 
     // Wing pylons to the drooping nose.
+    const frontSpanScale = span / 1.90;
+    const frontDecalZ = half + 0.022 * frontSpanScale + 0.010;
     for (const sign of [-1, 1]) {
       const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.11, 0.016), MAT.carbonMatte);
       pylon.position.set(lead + 0.12, 0.135, sign * 0.095);
       pylon.rotation.z = -0.14;
       addBodyMesh(pylon);
       const frontWingDecal = makeDecal(textMaterialFrontWing(), 0.21, 0.075, {
-        position: [lead + 0.08, 0.210, sign * (half + 0.032)],
+        position: [lead + 0.08, 0.210, sign * frontDecalZ],
         rotation: [0, sign > 0 ? 0 : Math.PI, 0]
       });
       addBodyMesh(frontWingDecal);
@@ -1094,9 +1198,24 @@ function buildBodywork(model) {
   {
     const halfSpan = rearWingHalfSpan;
     const lead = xR - 0.42;
-    const rwStatic = makeAssetMesh('rear-wing-static', MAT.carbonWing, () => (
-      makeWingElement({ chord: 0.42, span: halfSpan * 2 - 0.02, thickness: 0.023, material: MAT.carbonWing, x: lead, y: 0.84, angle: -0.09, direction: -1 })
-    ));
+    const rwStatic = makeAssetMesh('rear-wing-static', MAT.carbonWing, () => {
+      const group = new THREE.Group();
+      group.add(makeWingElement({ chord: 0.42, span: halfSpan * 2 - 0.02, thickness: 0.023, material: MAT.carbonWing, x: lead, y: 0.84, angle: -0.09, direction: -1 }));
+      group.add(makeWingElement({ chord: 0.19, span: halfSpan * 2 - 0.22, thickness: 0.013, material: MAT.carbonWing, x: lead + 0.11, y: 0.485, angle: -0.15, direction: -1 }));
+      const epProfile = [
+        [0.00, 0.02],
+        [0.44, 0.00],
+        [0.53, 0.13],
+        [0.50, 0.48],
+        [0.35, 0.50],
+        [0.25, 0.43],
+        [0.02, 0.10]
+      ];
+      for (const sign of [-1, 1]) {
+        group.add(makeEndplate(epProfile, 0.020, MAT.carbonWing, lead - 0.34, 0.55, sign * (halfSpan + 0.010)));
+      }
+      return group;
+    });
     rwStatic.name = 'rear-wing-static';
     addBodyMesh(rwStatic);
 
@@ -1140,7 +1259,7 @@ function buildBodywork(model) {
 
   /* ----------------------------- rear structures ----------------------------- */
   {
-    const rearPackageExtension = Math.abs(dims.L - 3.55) * 1.20;
+    const rearPackageExtension = Math.max(0, (dims.L - 3.55) * 1.20);
     const gearbox = makeAssetMesh('envelope-gearbox', MAT.darkMetal, () => {
       const m = makeRoundedBox(0.44 + rearPackageExtension, 0.29, 0.34, 0.06, MAT.darkMetal);
       m.position.set(xR + 0.24 + rearPackageExtension * 0.5, 0.29, 0);
@@ -1219,9 +1338,10 @@ function buildBodywork(model) {
 
     for (const sign of [-1, 1]) {
       const sidepodDecal = makeDecal(textMaterialSidepod(sign > 0 ? 'right' : 'left'), 0.50, 0.125, {
-        position: [xF - 2.34, 0.340, sign * 0.862],
+        position: [xF - 2.34, 0.340, sign * (sidepodOuterZ[sign] + 0.006)],
         rotation: [0, sign > 0 ? 0 : Math.PI, 0]
       });
+      sidepodDecal.name = 'sidepod-decal-' + (sign > 0 ? 'right' : 'left');
       addBodyMesh(sidepodDecal);
 
       const rearNumber = makeDecal(sign > 0 ? textMaterialEndplateRear() : textMaterialEndplate(), 0.19, 0.28, {
