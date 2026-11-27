@@ -1427,6 +1427,54 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   background: rgba(69, 217, 200, 0.26);
   color: #fff;
 }
+.btn-ghost.is-running {
+  border-color: var(--teal);
+  background: rgba(69, 217, 200, 0.18);
+  color: #fff;
+}
+.btn-aero.is-running {
+  border-color: #70b5ff;
+  background: rgba(90, 166, 255, 0.30);
+  color: #fff;
+}
+.loop-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.025);
+  min-height: 26px;
+}
+.loop-toggle {
+  flex: none;
+  color: var(--text-soft);
+  font-size: 11px;
+}
+.loop-status {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.loop-status.is-continuous {
+  color: var(--teal-bright);
+  font-weight: 600;
+}
+.loop-status.is-reset {
+  color: var(--accent-bright);
+  font-weight: 600;
+}
+.loop-stop-btn {
+  flex: none;
+  font-size: 10.5px;
+  padding: 1px 6px;
+}
 
 .control-compact { margin-top: 7px; margin-bottom: 0; }
 .steer-head-right { display: inline-flex; align-items: center; gap: 8px; }

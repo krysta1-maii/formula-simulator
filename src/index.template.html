@@ -116,37 +116,45 @@
             <button type="button" class="btn btn-ghost" id="btnSimReset">重置姿态</button>
             <button type="button" class="btn btn-ghost" id="btnSimSettle">回到平衡</button>
           </div>
+          <div class="loop-bar">
+            <label class="mini-check loop-toggle" title="开启后：七柱激励、脉冲、S 弯翻身与 290 吃路肩无缝连续循环；变速与阶跃机动在每轮结束后自动复位起点重播">
+              <input type="checkbox" id="excitationLoop" data-param="excitationLoop">
+              <span>循环工况</span>
+            </label>
+            <span class="loop-status" id="excitationLoopStatus">单次触发</span>
+            <button type="button" class="link-btn loop-stop-btn" id="btnStopLoop" hidden>停止</button>
+          </div>
 
           <div class="venue-group venue-group-rig">
             <div class="group-caption"><span>七柱台架激励</span><span class="section-hint">RIG · INPUT</span></div>
             <div class="exc-grid" role="group" aria-label="七柱台路面激励">
-              <button type="button" class="btn btn-exc" data-excitation="kerbStrike" id="btnExcKerb">单侧吃路肩</button>
-              <button type="button" class="btn btn-exc" data-excitation="kerbSawtooth" id="btnExcSawtooth">锯齿路肩</button>
-              <button type="button" class="btn btn-exc" data-excitation="heaveSweep" id="btnExcHeaveSweep">升沉扫频 1-8Hz</button>
-              <button type="button" class="btn btn-exc" data-excitation="rollWarp" id="btnExcRollWarp">反相侧倾</button>
+              <button type="button" class="btn btn-exc" data-excitation="kerbStrike" id="btnExcKerb" title="支持连续循环（2.4 s 周期）">单侧吃路肩</button>
+              <button type="button" class="btn btn-exc" data-excitation="kerbSawtooth" id="btnExcSawtooth" title="支持连续循环（2.8 s 周期）">锯齿路肩</button>
+              <button type="button" class="btn btn-exc" data-excitation="heaveSweep" id="btnExcHeaveSweep" title="支持连续循环（4.6 s 周期）">升沉扫频 1-8Hz</button>
+              <button type="button" class="btn btn-exc" data-excitation="rollWarp" id="btnExcRollWarp" title="支持连续循环（4.1 s 周期）">反相侧倾</button>
             </div>
             <div class="sim-grid sim-grid-3">
-              <button type="button" class="btn btn-ghost" id="btnImpulseHeave">垂向脉冲</button>
-              <button type="button" class="btn btn-ghost" id="btnImpulseRoll">侧倾脉冲</button>
-              <button type="button" class="btn btn-ghost" id="btnImpulsePitch">俯仰脉冲</button>
+              <button type="button" class="btn btn-ghost" data-impulse-kind="impulseHeave" id="btnImpulseHeave" title="支持连续循环（1.52 s 周期）">垂向脉冲</button>
+              <button type="button" class="btn btn-ghost" data-impulse-kind="impulseRoll" id="btnImpulseRoll" title="支持连续循环（1.52 s 周期）">侧倾脉冲</button>
+              <button type="button" class="btn btn-ghost" data-impulse-kind="impulsePitch" id="btnImpulsePitch" title="支持连续循环（1.52 s 周期）">俯仰脉冲</button>
             </div>
           </div>
 
           <div class="venue-group venue-group-pg">
             <div class="group-caption"><span>试验场极限机动与气动实验</span><span class="section-hint">TRACK · MANEUVER</span></div>
             <div class="maneuver-grid" role="group" aria-label="开环平面极限机动">
-              <button type="button" class="btn btn-maneuver" data-maneuver="launch" id="btnManLaunch">起步加速</button>
-              <button type="button" class="btn btn-maneuver" data-maneuver="heavyBrake" id="btnManBrake">高速重刹</button>
-              <button type="button" class="btn btn-maneuver" data-maneuver="trailBrake" id="btnManTrail">带刹入弯</button>
-              <button type="button" class="btn btn-maneuver" data-maneuver="stepSteer" id="btnManSteer">阶跃转向</button>
-              <button type="button" class="btn btn-maneuver" data-maneuver="chicaneFlick" id="btnManChicane">S 弯翻身</button>
-              <button type="button" class="btn btn-maneuver" data-maneuver="exitPower" id="btnManExit">出弯给油</button>
+              <button type="button" class="btn btn-maneuver" data-maneuver="launch" id="btnManLaunch" title="循环模式：每轮结束后复位至 0 km/h 自动重播">起步加速</button>
+              <button type="button" class="btn btn-maneuver" data-maneuver="heavyBrake" id="btnManBrake" title="循环模式：每轮结束后复位至 200 km/h 自动重播">高速重刹</button>
+              <button type="button" class="btn btn-maneuver" data-maneuver="trailBrake" id="btnManTrail" title="循环模式：每轮结束后复位至 160 km/h 自动重播">带刹入弯</button>
+              <button type="button" class="btn btn-maneuver" data-maneuver="stepSteer" id="btnManSteer" title="循环模式：每轮结束后复位至 140 km/h 直线自动重播">阶跃转向</button>
+              <button type="button" class="btn btn-maneuver" data-maneuver="chicaneFlick" id="btnManChicane" title="支持定速无缝连续循环（150 km/h 连续 S 弯）">S 弯翻身</button>
+              <button type="button" class="btn btn-maneuver" data-maneuver="exitPower" id="btnManExit" title="循环模式：每轮结束后复位至 85 km/h 自动重播">出弯给油</button>
             </div>
             <div class="aero-maneuver-grid" role="group" aria-label="高速气动复合实验">
-              <button type="button" class="btn btn-aero" data-maneuver="aeroHeavyBrake" id="btnManAeroBrake">300→80 重刹</button>
-              <button type="button" class="btn btn-aero" data-maneuver="aeroHighSpeedKerb" id="btnManAeroKerb" title="临时应用实验预设：前后车高 24/38 mm、限位间隙 30/35 mm、翼片 80%、气动平衡 46%">290 吃路肩</button>
-              <button type="button" class="btn btn-aero" data-maneuver="aeroSlowSteer" id="btnManAeroSlow">90 慢弯阶跃</button>
-              <button type="button" class="btn btn-aero" data-maneuver="aeroFastSteer" id="btnManAeroFast">240 快弯阶跃</button>
+              <button type="button" class="btn btn-aero" data-maneuver="aeroHeavyBrake" id="btnManAeroBrake" title="循环模式：每轮结束后复位至 300 km/h 自动重播">300→80 重刹</button>
+              <button type="button" class="btn btn-aero" data-maneuver="aeroHighSpeedKerb" id="btnManAeroKerb" title="临时应用实验预设：前后车高 24/38 mm、限位间隙 30/35 mm、翼片 80%、气动平衡 46%；支持 290 km/h 无缝连续循环">290 吃路肩</button>
+              <button type="button" class="btn btn-aero" data-maneuver="aeroSlowSteer" id="btnManAeroSlow" title="循环模式：每轮结束后复位至 90 km/h 直线自动重播">90 慢弯阶跃</button>
+              <button type="button" class="btn btn-aero" data-maneuver="aeroFastSteer" id="btnManAeroFast" title="循环模式：每轮结束后复位至 240 km/h 直线自动重播">240 快弯阶跃</button>
             </div>
           </div>
 
@@ -429,7 +437,7 @@
             <span class="section-hint">05 · VIEW</span>
           </div>
           <div class="preset-row" role="group" aria-label="相机跟踪模式">
-            <button type="button" class="chip is-active" data-camera-mode="preset" id="btnCamPreset" aria-pressed="true">固定预设</button>
+            <button type="button" class="chip is-active" data-camera-mode="preset" id="btnCamPreset" aria-pressed="true" title="七柱台固定预设，试验场随车身位置与航向对齐（支持三视图与机构剖视）">视角随动</button>
             <button type="button" class="chip" data-camera-mode="followOrbit" id="btnCamFollow" aria-pressed="false">跟随环绕</button>
             <button type="button" class="chip" data-camera-mode="chase" id="btnCamChase" aria-pressed="false">追尾相机</button>
           </div>

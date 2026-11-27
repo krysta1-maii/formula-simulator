@@ -217,6 +217,7 @@ function syncControlsFromState() {
   updateCompoundChips();
   updateVenueAndRegimeChips();
   updateCameraModeChips();
+  syncExcitationLoopUI(UI.lastModel);
 }
 
 function updateCompoundChips() {
@@ -282,8 +283,13 @@ function applyVenueUI(venue) {
   applyRigPatch('condition', patch);
   syncControlsFromState();
   persistRigLayers(['condition']);
-  if (venue === 'provingGround' && typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
-    setCameraMode('followOrbit', { immediate: true });
+  if (venue === 'provingGround') {
+    const onDefaultPreset = CAMERA.mode === 'preset' && (!CAMERA.preset || CAMERA.preset === 'threeQuarter' || CAMERA.preset === 'portrait');
+    if (onDefaultPreset && typeof setCameraMode === 'function') {
+      setCameraMode('followOrbit', { immediate: true });
+    } else if (typeof snapCameraToCar === 'function') {
+      snapCameraToCar({ snapChaseYaw: true });
+    }
   } else if (venue === 'rig' && typeof setCameraPreset === 'function') {
     setCameraPreset('threeQuarter', true);
   }
@@ -307,9 +313,6 @@ function applyRegimeUI(regime) {
   applyRigPatch('condition', patch);
   syncControlsFromState();
   persistRigLayers(['condition']);
-  if ((regime === 'cruise' || regime === 'corner') && typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
-    setCameraMode('followOrbit', { immediate: true });
-  }
   const msg = regime === 'corner'
     ? `已配平稳态定弯：${Math.round(state.speedKph)} km/h · ${formatSigned(state.targetLatG, 1)} G`
     : regime === 'cruise'
@@ -352,13 +355,99 @@ function restoreUserSetupAfterPreset() {
   showToast('已还原你的原车房调校');
 }
 
+function bindSimulationLoopHook(sim) {
+  if (!sim) return;
+  sim.onExcitationCycle = (exc, info = {}) => {
+    if (!exc) return;
+    RIG_CONFIG.input.excitation = {
+      kind: exc.kind,
+      label: exc.label,
+      startTime: exc.startTime,
+      duration: exc.duration,
+      loop: Boolean(exc.loop),
+      loopMode: exc.loopMode || 'continuous',
+      cycleCount: exc.cycleCount || 1
+    };
+    if (typeof oscBeginRun === 'function') {
+      oscBeginRun(exc.kind, exc.startTime, {
+        label: exc.label,
+        duration: exc.duration,
+        tailDuration: exc.tailDuration
+      });
+    }
+    if (info.reset && typeof stampReference === 'function') {
+      stampReference(sim, state);
+    }
+    if (info.reset && typeof snapCameraToCar === 'function') {
+      snapCameraToCar({ snapChaseYaw: true });
+    }
+  };
+}
+
+function syncExcitationLoopLive(enabled) {
+  const on = Boolean(enabled);
+  if (typeof SIM !== 'undefined' && SIM && SIM.excitation) {
+    SIM.excitation.loop = on;
+    if (!on && SIM.time >= SIM.excitation.startTime + SIM.excitation.duration) {
+      if (typeof simStopExcitation === 'function') simStopExcitation(SIM);
+      RIG_CONFIG.input.excitation = null;
+    } else if (RIG_CONFIG.input.excitation) {
+      RIG_CONFIG.input.excitation.loop = on;
+    }
+  }
+  syncExcitationLoopUI(UI.lastModel);
+}
+
+function syncExcitationLoopUI(model = UI.lastModel) {
+  const checkbox = document.getElementById('excitationLoop');
+  if (checkbox) checkbox.checked = Boolean(state.excitationLoop);
+  const statusEl = document.getElementById('excitationLoopStatus');
+  const stopBtn = document.getElementById('btnStopLoop');
+  const exc = (typeof SIM !== 'undefined' && SIM && SIM.excitation)
+    ? SIM.excitation
+    : (model && model.excitation ? model.excitation : null);
+  const loopingNow = Boolean(exc && exc.loop);
+  if (stopBtn) stopBtn.hidden = !loopingNow;
+  if (!statusEl) return;
+  statusEl.classList.toggle('is-continuous', loopingNow && exc.loopMode !== 'reset');
+  statusEl.classList.toggle('is-reset', loopingNow && exc.loopMode === 'reset');
+  if (loopingNow) {
+    const modeText = exc.loopMode === 'reset' ? '复位重播' : '连续循环';
+    statusEl.textContent = `${modeText} · 第 ${exc.cycleCount || 1} 轮`;
+  } else if (state.excitationLoop) {
+    statusEl.textContent = '已启用 · 点击下方工况即循环';
+  } else {
+    statusEl.textContent = '单次触发';
+  }
+}
+
+function stopActiveExcitationUI({ toast = true } = {}) {
+  const activeLabel = (SIM && SIM.excitation && SIM.excitation.label) ? SIM.excitation.label : '';
+  if (SIM && typeof simStopExcitation === 'function') simStopExcitation(SIM);
+  RIG_CONFIG.input.excitation = null;
+  if (typeof oscEndRun === 'function') oscEndRun();
+  const model = typeof liveModel === 'function' ? liveModel() : UI.lastModel;
+  if (model) {
+    refreshTelemetry(model);
+  } else {
+    syncSimControls(UI.lastModel);
+  }
+  if (toast && activeLabel) showToast(`已停止循环工况：${activeLabel}`);
+}
+
 function simulationManeuver(kind, params = {}) {
   cancelPendingConditionReset();
+  const fromUI = Boolean(params && params._fromUI);
   const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
   if (!preset || preset.category !== 'maneuver') return null;
+  if (fromUI && SIM && SIM.excitation && SIM.excitation.loop && SIM.excitation.kind === kind) {
+    stopActiveExcitationUI();
+    return null;
+  }
   const speedKph = Number.isFinite(params.speedKph) ? params.speedKph : (preset.defaultSpeedKph || 0);
   const regime = params.regime || preset.defaultRegime || (speedKph > 0 ? 'cruise' : 'static');
   const speedHold = typeof params.speedHold === 'boolean' ? params.speedHold : Boolean(preset.defaultSpeedHold);
+  const loop = typeof params.loop === 'boolean' ? params.loop : Boolean(state.excitationLoop);
   const setupPatch = MANEUVER_SETUP_PRESETS[kind] || null;
   if (setupPatch) {
     if (!UI.savedUserSetupBeforePreset) {
@@ -386,16 +475,24 @@ function simulationManeuver(kind, params = {}) {
   syncControlsFromState();
   // Keep user's persisted garage setup intact when an experiment temporarily overrides setup fields.
   persistRigLayers(['condition']);
-  if (typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
-    setCameraMode('followOrbit', { immediate: true });
-  }
   if (!SIM) SIM = simCreate(state);
   resetSimulationExperiment(SIM, state, { settle: 0 });
+  bindSimulationLoopHook(SIM);
   SIM.running = true;
   if (typeof stampReference === 'function') stampReference(SIM, state);
-  const exc = simStartExcitation(SIM, kind, params);
+  const excParams = Object.assign({}, params || {}, { loop });
+  delete excParams._fromUI;
+  const exc = simStartExcitation(SIM, kind, excParams);
   if (exc) {
-    RIG_CONFIG.input.excitation = { kind: exc.kind, label: exc.label, startTime: exc.startTime, duration: exc.duration };
+    RIG_CONFIG.input.excitation = {
+      kind: exc.kind,
+      label: exc.label,
+      startTime: exc.startTime,
+      duration: exc.duration,
+      loop: Boolean(exc.loop),
+      loopMode: exc.loopMode || 'reset',
+      cycleCount: exc.cycleCount || 1
+    };
     if (typeof oscBeginRun === 'function') {
       oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
     }
@@ -417,12 +514,16 @@ function simulationManeuver(kind, params = {}) {
   }
   const model = simBuildModel(SIM, state);
   updateSceneFromModel(model);
+  if (typeof snapCameraToCar === 'function') snapCameraToCar({ snapChaseYaw: true });
   refreshTelemetry(model);
   syncSimControls(model);
   const setupNotice = kind === 'aeroHighSpeedKerb'
     ? '；已应用车高 24/38 mm、限位间隙 30/35 mm、翼片 80%、气动平衡 46%'
     : '';
-  showToast(`已启动机动：${preset.label}${speedKph > 0 ? '（初速 ' + Math.round(speedKph) + ' km/h）' : ''}${setupNotice}`);
+  const loopNotice = exc && exc.loop
+    ? (exc.loopMode === 'reset' ? ' · 复位重播循环（再次点击停止）' : ' · 连续循环（再次点击停止）')
+    : '';
+  showToast(`已启动机动：${preset.label}${speedKph > 0 ? '（初速 ' + Math.round(speedKph) + ' km/h）' : ''}${loopNotice}${setupNotice}`);
   return exc;
 }
 
@@ -460,10 +561,15 @@ function applyPlaybackRate(rate) {
   showToast('回放倍率：' + state.playbackRate + '×');
 }
 
-function simulationExcitation(kind) {
+function simulationExcitation(kind, params = {}) {
+  const fromUI = Boolean(params && params._fromUI);
   const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
   if (preset && preset.category === 'maneuver') {
-    return simulationManeuver(kind);
+    return simulationManeuver(kind, params);
+  }
+  if (fromUI && SIM && SIM.excitation && SIM.excitation.loop && SIM.excitation.kind === kind) {
+    stopActiveExcitationUI();
+    return null;
   }
   if (state.venue !== 'rig') {
     applyRigPatch('condition', { venue: 'rig', regime: 'static', speedKph: 0 });
@@ -473,14 +579,27 @@ function simulationExcitation(kind) {
     if (SIM) resetSimulationExperiment(SIM, state, { settle: 0 });
   }
   if (!SIM) SIM = simCreate(state);
-  const exc = simStartExcitation(SIM, kind);
-  if (!exc) return;
-  RIG_CONFIG.input.excitation = { kind: exc.kind, label: exc.label, startTime: exc.startTime, duration: exc.duration };
+  bindSimulationLoopHook(SIM);
+  const loop = typeof params.loop === 'boolean' ? params.loop : Boolean(state.excitationLoop);
+  const excParams = Object.assign({}, params || {}, { loop });
+  delete excParams._fromUI;
+  const exc = simStartExcitation(SIM, kind, excParams);
+  if (!exc) return null;
+  RIG_CONFIG.input.excitation = {
+    kind: exc.kind,
+    label: exc.label,
+    startTime: exc.startTime,
+    duration: exc.duration,
+    loop: Boolean(exc.loop),
+    loopMode: exc.loopMode || 'continuous',
+    cycleCount: exc.cycleCount || 1
+  };
   if (typeof oscBeginRun === 'function') {
     oscBeginRun(exc.kind, exc.startTime, { label: exc.label, duration: exc.duration, tailDuration: exc.tailDuration });
   }
   syncSimControls(UI.lastModel);
-  showToast(`已触发七柱激励：${exc.label}`);
+  showToast(exc.loop ? `已启动连续循环激励：${exc.label}（再次点击停止）` : `已触发七柱激励：${exc.label}`);
+  return exc;
 }
 
 function roadPresetTable() {
@@ -651,6 +770,7 @@ function simulationReset({ settle = 0, toast = '姿态已重置到平衡位置',
   if (typeof stampReference === 'function') stampReference(SIM, state);
   const model = simBuildModel(SIM, state);
   updateSceneFromModel(model);
+  if (typeof snapCameraToCar === 'function') snapCameraToCar({ snapChaseYaw: true });
   refreshTelemetry(model);
   syncSimControls(model);
   if (toast) showToast(toast);
@@ -663,16 +783,40 @@ function simulationToggle() {
   showToast(SIM.running ? '动力学仿真继续' : '动力学仿真已暂停');
 }
 
-function simulationImpulse(kind) {
+function simulationImpulse(kind, { fromUI = false } = {}) {
   if (!SIM) SIM = simCreate(state);
   const labels = { heave: '垂向脉冲', roll: '侧倾脉冲', pitch: '俯仰脉冲' };
-  if (!simApplyImpulse(SIM, kind)) return;
+  const excKind = 'impulse' + kind.charAt(0).toUpperCase() + kind.slice(1);
+  if (fromUI && SIM.excitation && SIM.excitation.loop && SIM.excitation.kind === excKind) {
+    stopActiveExcitationUI();
+    return;
+  }
+  bindSimulationLoopHook(SIM);
+  const loop = Boolean(state.excitationLoop);
+  const exc = typeof simStartExcitation === 'function' ? simStartExcitation(SIM, excKind, { loop }) : null;
+  if (!exc && !simApplyImpulse(SIM, kind)) return;
+  if (exc) {
+    RIG_CONFIG.input.excitation = {
+      kind: exc.kind,
+      label: exc.label,
+      startTime: exc.startTime,
+      duration: exc.duration,
+      loop: Boolean(exc.loop),
+      loopMode: exc.loopMode || 'continuous',
+      cycleCount: exc.cycleCount || 1
+    };
+  }
   if (typeof oscBeginRun === 'function') {
-    const runKind = 'impulse' + kind.charAt(0).toUpperCase() + kind.slice(1);
-    oscBeginRun(runKind, SIM.time, { label: labels[kind] || '脉冲', duration: SIM_IMPULSE_SECONDS, tailDuration: 1.6 });
+    oscBeginRun(excKind, SIM.time, {
+      label: labels[kind] || '脉冲',
+      duration: SIM_IMPULSE_SECONDS,
+      tailDuration: exc && Number.isFinite(exc.tailDuration) ? exc.tailDuration : 1.6
+    });
   }
   syncSimControls(UI.lastModel);
-  showToast(`已施加${labels[kind] || '脉冲'}，观察弹簧—阻尼器响应`);
+  showToast(loop
+    ? `已启动连续循环${labels[kind] || '脉冲'}（再次点击停止）`
+    : `已施加${labels[kind] || '脉冲'}，观察弹簧—阻尼器响应`);
 }
 
 function resetAll() {
@@ -1710,6 +1854,7 @@ function syncSimControls(model = UI.lastModel) {
   const timeScale = SIM && Number.isFinite(SIM.timeScale) ? SIM.timeScale : (sim && Number.isFinite(sim.timeScale) ? sim.timeScale : 1);
   setText('telemetrySimSteps', sim || SIM ? `${sim ? sim.stepHz : Math.round(1 / SIM_DT)} Hz · ${substeps} 子步/帧 · ${timeScale.toFixed(2)}×` : '—');
   renderSimStatus(model);
+  syncExcitationLoopUI(model);
 }
 
 function refreshGarageCard(model) {
@@ -2079,9 +2224,9 @@ function refreshTelemetry(model) {
   refreshLabelContent(model);
   if (typeof oscDraw === 'function') oscDraw(false);
   if (typeof oscRenderSummaryDOM === 'function') oscRenderSummaryDOM();
-  const activeKind = model.excitation && model.excitation.active ? model.excitation.kind : '';
-  $$('[data-excitation], [data-maneuver]').forEach((btn) => {
-    const kind = btn.dataset.excitation || btn.dataset.maneuver;
+  const activeKind = model.excitation && (model.excitation.active || model.excitation.loop) ? model.excitation.kind : '';
+  $$('[data-excitation], [data-maneuver], [data-impulse-kind]').forEach((btn) => {
+    const kind = btn.dataset.excitation || btn.dataset.maneuver || btn.dataset.impulseKind;
     btn.classList.toggle('is-running', Boolean(activeKind) && kind === activeKind);
   });
 }
@@ -2162,6 +2307,11 @@ function bindControls() {
             button.classList.toggle('is-active', state.xray);
             button.setAttribute('aria-pressed', String(state.xray));
           }
+        } else if (param === 'excitationLoop') {
+          syncExcitationLoopLive(state.excitationLoop);
+          showToast(state.excitationLoop
+            ? '已开启工况循环：七柱激励 / S 弯翻身 / 290 吃路肩无缝续接，变速与阶跃机动自动复位重播'
+            : '已关闭工况循环：当前工况跑完后恢复单次触发');
         }
       });
       return;
@@ -2193,9 +2343,6 @@ function bindControls() {
         if (prevVenue !== 'provingGround' && nextVenue === 'provingGround') {
           syncParamOutput('slope');
           syncParamOutput('bank');
-          if (typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
-            setCameraMode('followOrbit', { immediate: true });
-          }
         }
         updateVenueAndRegimeChips();
       } else if (param === 'targetLatG') {
@@ -2218,9 +2365,6 @@ function bindControls() {
         if (prevVenue !== 'provingGround' && nextVenue === 'provingGround') {
           syncParamOutput('slope');
           syncParamOutput('bank');
-          if (typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
-            setCameraMode('followOrbit', { immediate: true });
-          }
         }
         syncParamOutput('speedKph');
         updateVenueAndRegimeChips();
@@ -2410,12 +2554,15 @@ function bindControls() {
   });
 
   $$('[data-excitation]').forEach((button) => {
-    listenUI(button, 'click', () => simulationExcitation(button.dataset.excitation));
+    listenUI(button, 'click', () => simulationExcitation(button.dataset.excitation, { _fromUI: true }));
   });
 
   $$('[data-maneuver]').forEach((button) => {
-    listenUI(button, 'click', () => simulationManeuver(button.dataset.maneuver));
+    listenUI(button, 'click', () => simulationManeuver(button.dataset.maneuver, { _fromUI: true }));
   });
+
+  const btnStopLoop = document.getElementById('btnStopLoop');
+  if (btnStopLoop) listenUI(btnStopLoop, 'click', () => stopActiveExcitationUI());
 
   $$('[data-compound]').forEach((button) => {
     listenUI(button, 'click', () => applyCompoundUI(button.dataset.compound));
@@ -2433,7 +2580,7 @@ function bindControls() {
     listenUI(button, 'click', () => {
       const mode = button.dataset.cameraMode;
       if (mode === 'preset') {
-        setCameraPreset('threeQuarter');
+        setCameraPreset(CAMERA.preset || 'threeQuarter');
       } else if (typeof setCameraMode === 'function') {
         setCameraMode(mode);
       }
@@ -2503,7 +2650,7 @@ function bindControls() {
   ];
   for (const [id, kind] of impulseButtons) {
     const button = document.getElementById(id);
-    if (button) listenUI(button, 'click', () => simulationImpulse(kind));
+    if (button) listenUI(button, 'click', () => simulationImpulse(kind, { fromUI: true }));
   }
 
   const btnResetView = document.getElementById('btnResetView');

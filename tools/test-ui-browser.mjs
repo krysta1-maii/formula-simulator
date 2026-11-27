@@ -889,6 +889,56 @@ try {
     emptyPinA.hasA === false && emptyPinA.toast.indexOf('暂无采样') >= 0,
     JSON.stringify(emptyPinA));
 
+  // Issue #3: One-shot excitation & maneuver looping UI
+  await evaluate("document.getElementById('tabBtnRun').click()");
+  await evaluate("document.getElementById('excitationLoop').click()");
+  const loopEnabledInfo = await evaluateJson(`({
+    checked: document.getElementById('excitationLoop').checked,
+    stateLoop: window.FSApp.getState().excitationLoop,
+    status: document.getElementById('excitationLoopStatus').textContent,
+    storedSetup: localStorage.getItem('fs01.rig.setup.v2') || '',
+    storedCond: localStorage.getItem('fs01.rig.condition.v2') || ''
+  })`);
+  check('excitationLoop toggle updates UI and never pollutes persisted storage',
+    loopEnabledInfo.checked && loopEnabledInfo.stateLoop === true &&
+      loopEnabledInfo.storedSetup.indexOf('excitationLoop') < 0 &&
+      loopEnabledInfo.storedCond.indexOf('excitationLoop') < 0,
+    JSON.stringify({ status: loopEnabledInfo.status }));
+
+  await evaluate("document.getElementById('btnExcKerb').click(); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(2.6);");
+  const kerbLoopInfo = await evaluateJson(`({
+    exc: window.FSApp.getSnapshot().excitation,
+    status: document.getElementById('excitationLoopStatus').textContent,
+    stopHidden: document.getElementById('btnStopLoop').hidden,
+    btnRunning: document.getElementById('btnExcKerb').classList.contains('is-running')
+  })`);
+  check('7-post kerbStrike loops continuously in UI and shows cycle 2 with stop control',
+    Boolean(kerbLoopInfo.exc && kerbLoopInfo.exc.loop && kerbLoopInfo.exc.cycleCount >= 2) &&
+      kerbLoopInfo.status.indexOf('连续循环') >= 0 && kerbLoopInfo.status.indexOf('2') >= 0 &&
+      kerbLoopInfo.stopHidden === false && kerbLoopInfo.btnRunning === true,
+    JSON.stringify(kerbLoopInfo));
+
+  await evaluate("document.getElementById('btnExcKerb').click()");
+  const kerbStopped = await evaluateJson('({ exc: window.FSApp.getSnapshot().excitation, stopHidden: document.getElementById("btnStopLoop").hidden })');
+  check('clicking active looping excitation button again stops the loop cleanly',
+    kerbStopped.exc === null && kerbStopped.stopHidden === true,
+    JSON.stringify(kerbStopped));
+
+  await evaluate("window.FSApp.setCameraPreset('side', true); document.getElementById('btnManAeroBrake').click(); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(4.0);");
+  const brakeLoopInfo = await evaluateJson(`({
+    exc: window.FSApp.getSnapshot().excitation,
+    cam: window.FSApp.getSnapshot().camera,
+    status: document.getElementById('excitationLoopStatus').textContent,
+    stopHidden: document.getElementById('btnStopLoop').hidden
+  })`);
+  check('transient aeroHeavyBrake loops via reset-replay while preserving orthographic side camera',
+    Boolean(brakeLoopInfo.exc && brakeLoopInfo.exc.loop && brakeLoopInfo.exc.cycleCount >= 2) &&
+      brakeLoopInfo.cam.preset === 'side' && brakeLoopInfo.cam.projection === 'orthographic' &&
+      brakeLoopInfo.status.indexOf('复位重播') >= 0 && brakeLoopInfo.stopHidden === false,
+    JSON.stringify({ cycle: brakeLoopInfo.exc && brakeLoopInfo.exc.cycleCount, cam: brakeLoopInfo.cam.preset, status: brakeLoopInfo.status }));
+
+  await evaluate("document.getElementById('btnStopLoop').click(); document.getElementById('excitationLoop').click();");
+
   await evaluate('window.FSApp.reset()');
   await waitForRebuild(client);
   await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
