@@ -392,6 +392,33 @@ function simApplyCruiseInitialCondition(sim) {
   }
 }
 
+function simSyncPrevVisual(sim) {
+  if (!sim || !sim.state) return;
+  const st = sim.state;
+  if (!sim.prevVisual) {
+    sim.prevVisual = {
+      x: st.x, y: st.y, z: st.z,
+      qw: st.qw, qx: st.qx, qy: st.qy, qz: st.qz,
+      wheelAngle: st.wheelAngle ? st.wheelAngle.slice() : [0, 0, 0, 0],
+      time: sim.time || 0
+    };
+    return;
+  }
+  const pv = sim.prevVisual;
+  pv.x = st.x; pv.y = st.y; pv.z = st.z;
+  pv.qw = st.qw; pv.qx = st.qx; pv.qy = st.qy; pv.qz = st.qz;
+  const wa = st.wheelAngle;
+  if (wa) {
+    pv.wheelAngle[0] = wa[0];
+    pv.wheelAngle[1] = wa[1];
+    pv.wheelAngle[2] = wa[2];
+    pv.wheelAngle[3] = wa[3];
+  } else {
+    pv.wheelAngle[0] = 0; pv.wheelAngle[1] = 0; pv.wheelAngle[2] = 0; pv.wheelAngle[3] = 0;
+  }
+  pv.time = sim.time || 0;
+}
+
 function simCreate(source = state, options = {}) {
   const settle = options.settle || 0;
   const snapshot = simSetupSnapshot(source);
@@ -438,6 +465,7 @@ function simCreate(source = state, options = {}) {
   simInitializeReference(sim);
   simApplyCruiseInitialCondition(sim);
   if (settle > 0) simRunFor(sim, settle);
+  simSyncPrevVisual(sim);
   return sim;
 }
 
@@ -484,6 +512,7 @@ function simReset(sim, source = state, options = {}) {
   simInitializeReference(sim);
   simApplyCruiseInitialCondition(sim);
   if (settle > 0) simRunFor(sim, settle);
+  simSyncPrevVisual(sim);
   return sim;
 }
 
@@ -538,6 +567,7 @@ function simRetargetReference(sim, source = state) {
   sim.solverFailed = false;
   sim.solverFailureSteps = 0;
   simCalibrateRack(sim);
+  simSyncPrevVisual(sim);
   return sim;
 }
 
@@ -1611,6 +1641,7 @@ function simIntegrate(sim, dt) {
     sim.solverFailed = false;
     sim.solverFailureSteps = 0;
     sim.impulse = null;
+    simSyncPrevVisual(sim);
     // simAdvance owns the accumulator. Keep its non-negative backlog intact so
     // the outer fixed-step loop accounts for every accepted or dropped second.
   }
@@ -1687,6 +1718,7 @@ function simIntegrate(sim, dt) {
 
 function simStep(sim, dt = SIM_DT) {
   if (!sim || !sim.state) return null;
+  simSyncPrevVisual(sim);
   const evaluation = simIntegrate(sim, dt);
   if (evaluation && evaluation.contactNext) sim.contact = evaluation.contactNext;
   if (typeof sim.onSample === 'function' && evaluation && (sim.stepCount % SIM_SAMPLE_STRIDE === 0)) {
@@ -1779,8 +1811,46 @@ function simAdvance(sim, frameDt) {
 
 /* ------------------------------ live model ------------------------------ */
 
-function simBuildModel(sim, source = state) {
+function simBuildModel(sim, source = state, options = null) {
   const reference = sim.reference || computeStatic(source);
+  const st = sim.state;
+  const origTime = sim.time;
+  const useInterp = Boolean(
+    options &&
+    Number.isFinite(options.alpha) &&
+    options.alpha < 1 - 1e-6 &&
+    sim.prevVisual &&
+    st
+  );
+  let savedX = 0, savedY = 0, savedZ = 0;
+  let savedQw = 1, savedQx = 0, savedQy = 0, savedQz = 0;
+  let savedWa0 = 0, savedWa1 = 0, savedWa2 = 0, savedWa3 = 0;
+  if (useInterp) {
+    const a = clamp(options.alpha, 0, 1);
+    const pv = sim.prevVisual;
+    savedX = st.x; savedY = st.y; savedZ = st.z;
+    savedQw = st.qw; savedQx = st.qx; savedQy = st.qy; savedQz = st.qz;
+    st.x = pv.x + (savedX - pv.x) * a;
+    st.y = pv.y + (savedY - pv.y) * a;
+    st.z = pv.z + (savedZ - pv.z) * a;
+    const dot = pv.qw * savedQw + pv.qx * savedQx + pv.qy * savedQy + pv.qz * savedQz;
+    const sign = dot < 0 ? -1 : 1;
+    let qw = pv.qw + (sign * savedQw - pv.qw) * a;
+    let qx = pv.qx + (sign * savedQx - pv.qx) * a;
+    let qy = pv.qy + (sign * savedQy - pv.qy) * a;
+    let qz = pv.qz + (sign * savedQz - pv.qz) * a;
+    const qLen = Math.hypot(qw, qx, qy, qz) || 1;
+    st.qw = qw / qLen; st.qx = qx / qLen; st.qy = qy / qLen; st.qz = qz / qLen;
+    if (st.wheelAngle && pv.wheelAngle) {
+      savedWa0 = st.wheelAngle[0]; savedWa1 = st.wheelAngle[1];
+      savedWa2 = st.wheelAngle[2]; savedWa3 = st.wheelAngle[3];
+      st.wheelAngle[0] = pv.wheelAngle[0] + (savedWa0 - pv.wheelAngle[0]) * a;
+      st.wheelAngle[1] = pv.wheelAngle[1] + (savedWa1 - pv.wheelAngle[1]) * a;
+      st.wheelAngle[2] = pv.wheelAngle[2] + (savedWa2 - pv.wheelAngle[2]) * a;
+      st.wheelAngle[3] = pv.wheelAngle[3] + (savedWa3 - pv.wheelAngle[3]) * a;
+    }
+    sim.time = pv.time + (origTime - pv.time) * a;
+  }
   // Telemetry/model reads must not perturb the solver seed bus (O1).  Keep a
   // scalar snapshot and restore it in place; a slice() per corner per frame
   // is pure allocation on the hot path.
@@ -1794,20 +1864,43 @@ function simBuildModel(sim, source = state) {
   const ratio1 = hasRatio ? sim.cornerRatio[1] : null;
   const ratio2 = hasRatio ? sim.cornerRatio[2] : null;
   const ratio3 = hasRatio ? sim.cornerRatio[3] : null;
-  const evaluation = simEvaluate(sim);
-  if (hasSeed) {
-    sim.cornerSeed[0] = seed0;
-    sim.cornerSeed[1] = seed1;
-    sim.cornerSeed[2] = seed2;
-    sim.cornerSeed[3] = seed3;
+  let evaluation;
+  let state;
+  let wheelAngleSnapshot;
+  try {
+    evaluation = simEvaluate(sim);
+    state = {
+      x: st.x, y: st.y, z: st.z,
+      vx: st.vx, vy: st.vy, vz: st.vz,
+      qw: st.qw, qx: st.qx, qy: st.qy, qz: st.qz,
+      wx: st.wx, wy: st.wy, wz: st.wz,
+      wheelOmega: st.wheelOmega,
+      wheelAngle: st.wheelAngle ? st.wheelAngle.slice() : [0, 0, 0, 0]
+    };
+    wheelAngleSnapshot = state.wheelAngle;
+  } finally {
+    if (useInterp) {
+      st.x = savedX; st.y = savedY; st.z = savedZ;
+      st.qw = savedQw; st.qx = savedQx; st.qy = savedQy; st.qz = savedQz;
+      if (st.wheelAngle) {
+        st.wheelAngle[0] = savedWa0; st.wheelAngle[1] = savedWa1;
+        st.wheelAngle[2] = savedWa2; st.wheelAngle[3] = savedWa3;
+      }
+      sim.time = origTime;
+    }
+    if (hasSeed) {
+      sim.cornerSeed[0] = seed0;
+      sim.cornerSeed[1] = seed1;
+      sim.cornerSeed[2] = seed2;
+      sim.cornerSeed[3] = seed3;
+    }
+    if (hasRatio) {
+      sim.cornerRatio[0] = ratio0;
+      sim.cornerRatio[1] = ratio1;
+      sim.cornerRatio[2] = ratio2;
+      sim.cornerRatio[3] = ratio3;
+    }
   }
-  if (hasRatio) {
-    sim.cornerRatio[0] = ratio0;
-    sim.cornerRatio[1] = ratio1;
-    sim.cornerRatio[2] = ratio2;
-    sim.cornerRatio[3] = ratio3;
-  }
-  const state = sim.state;
   const euler = evaluation.euler;
   const q = [state.qw, state.qx, state.qy, state.qz];
   const corners = evaluation.corners;

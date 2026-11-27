@@ -6382,6 +6382,33 @@ function simApplyCruiseInitialCondition(sim) {
   }
 }
 
+function simSyncPrevVisual(sim) {
+  if (!sim || !sim.state) return;
+  const st = sim.state;
+  if (!sim.prevVisual) {
+    sim.prevVisual = {
+      x: st.x, y: st.y, z: st.z,
+      qw: st.qw, qx: st.qx, qy: st.qy, qz: st.qz,
+      wheelAngle: st.wheelAngle ? st.wheelAngle.slice() : [0, 0, 0, 0],
+      time: sim.time || 0
+    };
+    return;
+  }
+  const pv = sim.prevVisual;
+  pv.x = st.x; pv.y = st.y; pv.z = st.z;
+  pv.qw = st.qw; pv.qx = st.qx; pv.qy = st.qy; pv.qz = st.qz;
+  const wa = st.wheelAngle;
+  if (wa) {
+    pv.wheelAngle[0] = wa[0];
+    pv.wheelAngle[1] = wa[1];
+    pv.wheelAngle[2] = wa[2];
+    pv.wheelAngle[3] = wa[3];
+  } else {
+    pv.wheelAngle[0] = 0; pv.wheelAngle[1] = 0; pv.wheelAngle[2] = 0; pv.wheelAngle[3] = 0;
+  }
+  pv.time = sim.time || 0;
+}
+
 function simCreate(source = state, options = {}) {
   const settle = options.settle || 0;
   const snapshot = simSetupSnapshot(source);
@@ -6428,6 +6455,7 @@ function simCreate(source = state, options = {}) {
   simInitializeReference(sim);
   simApplyCruiseInitialCondition(sim);
   if (settle > 0) simRunFor(sim, settle);
+  simSyncPrevVisual(sim);
   return sim;
 }
 
@@ -6474,6 +6502,7 @@ function simReset(sim, source = state, options = {}) {
   simInitializeReference(sim);
   simApplyCruiseInitialCondition(sim);
   if (settle > 0) simRunFor(sim, settle);
+  simSyncPrevVisual(sim);
   return sim;
 }
 
@@ -6528,6 +6557,7 @@ function simRetargetReference(sim, source = state) {
   sim.solverFailed = false;
   sim.solverFailureSteps = 0;
   simCalibrateRack(sim);
+  simSyncPrevVisual(sim);
   return sim;
 }
 
@@ -7601,6 +7631,7 @@ function simIntegrate(sim, dt) {
     sim.solverFailed = false;
     sim.solverFailureSteps = 0;
     sim.impulse = null;
+    simSyncPrevVisual(sim);
     // simAdvance owns the accumulator. Keep its non-negative backlog intact so
     // the outer fixed-step loop accounts for every accepted or dropped second.
   }
@@ -7677,6 +7708,7 @@ function simIntegrate(sim, dt) {
 
 function simStep(sim, dt = SIM_DT) {
   if (!sim || !sim.state) return null;
+  simSyncPrevVisual(sim);
   const evaluation = simIntegrate(sim, dt);
   if (evaluation && evaluation.contactNext) sim.contact = evaluation.contactNext;
   if (typeof sim.onSample === 'function' && evaluation && (sim.stepCount % SIM_SAMPLE_STRIDE === 0)) {
@@ -7769,8 +7801,46 @@ function simAdvance(sim, frameDt) {
 
 /* ------------------------------ live model ------------------------------ */
 
-function simBuildModel(sim, source = state) {
+function simBuildModel(sim, source = state, options = null) {
   const reference = sim.reference || computeStatic(source);
+  const st = sim.state;
+  const origTime = sim.time;
+  const useInterp = Boolean(
+    options &&
+    Number.isFinite(options.alpha) &&
+    options.alpha < 1 - 1e-6 &&
+    sim.prevVisual &&
+    st
+  );
+  let savedX = 0, savedY = 0, savedZ = 0;
+  let savedQw = 1, savedQx = 0, savedQy = 0, savedQz = 0;
+  let savedWa0 = 0, savedWa1 = 0, savedWa2 = 0, savedWa3 = 0;
+  if (useInterp) {
+    const a = clamp(options.alpha, 0, 1);
+    const pv = sim.prevVisual;
+    savedX = st.x; savedY = st.y; savedZ = st.z;
+    savedQw = st.qw; savedQx = st.qx; savedQy = st.qy; savedQz = st.qz;
+    st.x = pv.x + (savedX - pv.x) * a;
+    st.y = pv.y + (savedY - pv.y) * a;
+    st.z = pv.z + (savedZ - pv.z) * a;
+    const dot = pv.qw * savedQw + pv.qx * savedQx + pv.qy * savedQy + pv.qz * savedQz;
+    const sign = dot < 0 ? -1 : 1;
+    let qw = pv.qw + (sign * savedQw - pv.qw) * a;
+    let qx = pv.qx + (sign * savedQx - pv.qx) * a;
+    let qy = pv.qy + (sign * savedQy - pv.qy) * a;
+    let qz = pv.qz + (sign * savedQz - pv.qz) * a;
+    const qLen = Math.hypot(qw, qx, qy, qz) || 1;
+    st.qw = qw / qLen; st.qx = qx / qLen; st.qy = qy / qLen; st.qz = qz / qLen;
+    if (st.wheelAngle && pv.wheelAngle) {
+      savedWa0 = st.wheelAngle[0]; savedWa1 = st.wheelAngle[1];
+      savedWa2 = st.wheelAngle[2]; savedWa3 = st.wheelAngle[3];
+      st.wheelAngle[0] = pv.wheelAngle[0] + (savedWa0 - pv.wheelAngle[0]) * a;
+      st.wheelAngle[1] = pv.wheelAngle[1] + (savedWa1 - pv.wheelAngle[1]) * a;
+      st.wheelAngle[2] = pv.wheelAngle[2] + (savedWa2 - pv.wheelAngle[2]) * a;
+      st.wheelAngle[3] = pv.wheelAngle[3] + (savedWa3 - pv.wheelAngle[3]) * a;
+    }
+    sim.time = pv.time + (origTime - pv.time) * a;
+  }
   // Telemetry/model reads must not perturb the solver seed bus (O1).  Keep a
   // scalar snapshot and restore it in place; a slice() per corner per frame
   // is pure allocation on the hot path.
@@ -7784,20 +7854,43 @@ function simBuildModel(sim, source = state) {
   const ratio1 = hasRatio ? sim.cornerRatio[1] : null;
   const ratio2 = hasRatio ? sim.cornerRatio[2] : null;
   const ratio3 = hasRatio ? sim.cornerRatio[3] : null;
-  const evaluation = simEvaluate(sim);
-  if (hasSeed) {
-    sim.cornerSeed[0] = seed0;
-    sim.cornerSeed[1] = seed1;
-    sim.cornerSeed[2] = seed2;
-    sim.cornerSeed[3] = seed3;
+  let evaluation;
+  let state;
+  let wheelAngleSnapshot;
+  try {
+    evaluation = simEvaluate(sim);
+    state = {
+      x: st.x, y: st.y, z: st.z,
+      vx: st.vx, vy: st.vy, vz: st.vz,
+      qw: st.qw, qx: st.qx, qy: st.qy, qz: st.qz,
+      wx: st.wx, wy: st.wy, wz: st.wz,
+      wheelOmega: st.wheelOmega,
+      wheelAngle: st.wheelAngle ? st.wheelAngle.slice() : [0, 0, 0, 0]
+    };
+    wheelAngleSnapshot = state.wheelAngle;
+  } finally {
+    if (useInterp) {
+      st.x = savedX; st.y = savedY; st.z = savedZ;
+      st.qw = savedQw; st.qx = savedQx; st.qy = savedQy; st.qz = savedQz;
+      if (st.wheelAngle) {
+        st.wheelAngle[0] = savedWa0; st.wheelAngle[1] = savedWa1;
+        st.wheelAngle[2] = savedWa2; st.wheelAngle[3] = savedWa3;
+      }
+      sim.time = origTime;
+    }
+    if (hasSeed) {
+      sim.cornerSeed[0] = seed0;
+      sim.cornerSeed[1] = seed1;
+      sim.cornerSeed[2] = seed2;
+      sim.cornerSeed[3] = seed3;
+    }
+    if (hasRatio) {
+      sim.cornerRatio[0] = ratio0;
+      sim.cornerRatio[1] = ratio1;
+      sim.cornerRatio[2] = ratio2;
+      sim.cornerRatio[3] = ratio3;
+    }
   }
-  if (hasRatio) {
-    sim.cornerRatio[0] = ratio0;
-    sim.cornerRatio[1] = ratio1;
-    sim.cornerRatio[2] = ratio2;
-    sim.cornerRatio[3] = ratio3;
-  }
-  const state = sim.state;
   const euler = evaluation.euler;
   const q = [state.qw, state.qx, state.qy, state.qz];
   const corners = evaluation.corners;
@@ -9638,6 +9731,7 @@ function simApplyTrim(sim, trimResult = null) {
   sim.contact.reason = trim.regime;
   sim.flags.holding = false;
   sim.flags.sliding = true;
+  if (typeof simSyncPrevVisual === 'function') simSyncPrevVisual(sim);
   return trim;
 }
 
@@ -9680,7 +9774,11 @@ const S = {
   listeners: [],
   resizeObserver: null,
   portraitChange: null,
-  reducedMotionChange: null
+  reducedMotionChange: null,
+  viewportSize: { width: 1280, height: 720 },
+  safeAreaCurrent: null,
+  safeAreaTarget: null,
+  safeAreaTransition: null
 };
 
 const MAT = {};
@@ -9728,6 +9826,8 @@ const CAMERA = {
   mode: 'preset', // 'preset' | 'followOrbit' | 'chase'
   carWorld: new THREE.Vector3(0, 0.55, 0),
   carYaw: 0,
+  followOffset: new THREE.Vector3(),
+  followGoalOffset: new THREE.Vector3(),
   transition: null,
   dragging: null,
   pointers: new Map(),
@@ -10915,7 +11015,9 @@ function syncVenueScene(model) {
     S.pgTilePlane.position.set(Math.floor(bodyPos.x / 20) * 20, 0.002, Math.floor(bodyPos.z / 20) * 20);
   }
   if (S.roadGroup) {
-    _carWorldTmp.set(bodyPos.x, (bodyPos.y || 0) + 0.55, bodyPos.z);
+    // Follow the road-plane reference height (0.55 m) rather than raw bodyPos.y
+    // so kerb strikes and suspension bounce do not shake the entire camera.
+    _carWorldTmp.set(bodyPos.x, 0.55, bodyPos.z);
     S.roadGroup.localToWorld(_carWorldTmp);
     CAMERA.carWorld.copy(_carWorldTmp);
     CAMERA.carYaw = (model && Number.isFinite(model.bodyYaw)) ? model.bodyYaw : 0;
@@ -11128,16 +11230,18 @@ function cameraSafeArea() {
   if (topbar) top = Math.max(top, topbar.getBoundingClientRect().bottom - hostRect.top + 8);
   if (bottomBar) bottom = Math.min(bottom, bottomBar.getBoundingClientRect().top - hostRect.top - 8);
 
-  // Compact panels are modal drawers. Desktop panels instead define the
-  // unobscured camera viewport, including room for labels at its edges.
+  // Compact panels are modal drawers. Desktop panels define the unobscured
+  // camera viewport. Read their layout box (offsetLeft / offsetWidth) rather
+  // than getBoundingClientRect() so an in-flight CSS transform slide-in never
+  // reports an off-screen right edge (-18 px) as the open safe area.
   if (window.innerWidth > 980) {
     const controls = document.getElementById('panelControls');
     const telemetry = document.getElementById('panelTelemetry');
     if (controls && controls.classList.contains('is-open')) {
-      left = Math.max(left, controls.getBoundingClientRect().right - hostRect.left + 12);
+      left = Math.max(left, controls.offsetLeft + controls.offsetWidth + 12);
     }
     if (telemetry && telemetry.classList.contains('is-open')) {
-      right = Math.min(right, telemetry.getBoundingClientRect().left - hostRect.left - 12);
+      right = Math.min(right, telemetry.offsetLeft - 12);
     }
   }
   if (right - left < 120) {
@@ -11157,13 +11261,29 @@ function cameraSafeArea() {
   };
 }
 
-function cameraAspect() {
-  const area = cameraSafeArea();
+function cloneSafeArea(area) {
+  return {
+    left: area.left,
+    top: area.top,
+    right: area.right,
+    bottom: area.bottom,
+    width: Math.max(1, area.right - area.left),
+    height: Math.max(1, area.bottom - area.top),
+    canvasWidth: area.canvasWidth,
+    canvasHeight: area.canvasHeight
+  };
+}
+
+function activeSafeArea() {
+  return S.safeAreaCurrent || S.safeAreaTarget || cameraSafeArea();
+}
+
+function cameraAspect(area = activeSafeArea()) {
   return Math.max(0.2, area.width / area.height);
 }
 
-function applyCameraSafeArea() {
-  const area = cameraSafeArea();
+function applyCameraSafeAreaRect(area) {
+  if (!area) return;
   for (const camera of [S.cameraPersp, S.cameraOrtho]) {
     if (!camera) continue;
     // The virtual camera covers only the safe rectangle. Negative view offsets
@@ -11177,8 +11297,60 @@ function applyCameraSafeArea() {
       area.canvasHeight
     );
   }
-  updateOrthoFrustum();
+  updateOrthoFrustum(area);
   if (S.cameraPersp) S.cameraPersp.updateProjectionMatrix();
+}
+
+function applyCameraSafeArea({ immediate = true } = {}) {
+  const target = cameraSafeArea();
+  S.safeAreaTarget = cloneSafeArea(target);
+  const canvasChanged = !S.safeAreaCurrent ||
+    S.safeAreaCurrent.canvasWidth !== target.canvasWidth ||
+    S.safeAreaCurrent.canvasHeight !== target.canvasHeight;
+  if (immediate || canvasChanged || REDUCED_MOTION || !S.initialized) {
+    S.safeAreaTransition = null;
+    S.safeAreaCurrent = cloneSafeArea(target);
+    applyCameraSafeAreaRect(S.safeAreaCurrent);
+    return;
+  }
+  const from = cloneSafeArea(S.safeAreaCurrent);
+  const delta = Math.max(
+    Math.abs(from.left - target.left),
+    Math.abs(from.right - target.right),
+    Math.abs(from.top - target.top),
+    Math.abs(from.bottom - target.bottom)
+  );
+  if (delta < 0.5) {
+    S.safeAreaTransition = null;
+    S.safeAreaCurrent = cloneSafeArea(target);
+    applyCameraSafeAreaRect(S.safeAreaCurrent);
+    return;
+  }
+  S.safeAreaTransition = {
+    from,
+    to: cloneSafeArea(target),
+    t: 0,
+    duration: 0.3
+  };
+}
+
+function syncPanelSafeArea({ immediate = false } = {}) {
+  if (!S.renderer || !S.host) return;
+  applyCameraSafeArea({ immediate: immediate || REDUCED_MOTION });
+  if (S.initialized && CAMERA.preset && !CAMERA.userMoved && !CAMERA.transition) {
+    const preset = CAMERA_PRESETS[CAMERA.preset];
+    if (preset) {
+      const fitted = presetZoom(preset, S.safeAreaTarget || activeSafeArea());
+      if (Math.abs(fitted - CAMERA.goalZoom) > 0.01) {
+        CAMERA.goalZoom = fitted;
+        if (immediate || REDUCED_MOTION) {
+          CAMERA.zoom = fitted;
+          if (CAMERA.projection === 'orthographic') updateOrthoFrustum();
+          applyCameraPose();
+        }
+      }
+    }
+  }
 }
 
 /** Perspective distance that shows exactly CAMERA.zoom metres at the target. */
@@ -11209,17 +11381,17 @@ function shortestAngle(from, to) {
   return ((to - from + Math.PI) % twoPi + twoPi) % twoPi - Math.PI;
 }
 
-function presetZoom(preset) {
-  const aspect = cameraAspect();
+function presetZoom(preset, area = activeSafeArea()) {
+  const aspect = cameraAspect(area);
   return preset.fitWidth
     ? Math.max(preset.zoom, preset.fitWidth / aspect)
     : preset.zoom;
 }
 
-function updateOrthoFrustum() {
+function updateOrthoFrustum(area = activeSafeArea()) {
   if (!S.cameraOrtho) return;
   const halfHeight = Math.max(0.05, CAMERA.zoom) / 2;
-  const halfWidth = halfHeight * cameraAspect();
+  const halfWidth = halfHeight * cameraAspect(area);
   S.cameraOrtho.left = -halfWidth;
   S.cameraOrtho.right = halfWidth;
   S.cameraOrtho.top = halfHeight;
@@ -11228,6 +11400,8 @@ function updateOrthoFrustum() {
   S.cameraOrtho.far = 120;
   S.cameraOrtho.updateProjectionMatrix();
 }
+
+const _billboardQuat = new THREE.Quaternion();
 
 function applyCameraPose() {
   if (!S.camera) return;
@@ -11241,6 +11415,11 @@ function applyCameraPose() {
   S.camera.up.set(0, 1, 0);
   S.camera.lookAt(CAMERA.target);
   S.camera.updateMatrixWorld();
+  if (S.cgHalo) S.cgHalo.quaternion.copy(S.camera.quaternion);
+  if (S.aeroCopRing && S.roadGroup) {
+    _billboardQuat.copy(S.roadGroup.quaternion).invert().multiply(S.camera.quaternion);
+    S.aeroCopRing.quaternion.copy(_billboardQuat);
+  }
 }
 
 function notifyCameraChange(reason) {
@@ -11291,20 +11470,29 @@ function setCameraMode(mode, { immediate = false } = {}) {
     if (CAMERA.projection !== 'perspective') setCameraProjection('perspective', { silent: true });
     CAMERA.preset = null;
     CAMERA.transition = null;
+    CAMERA.followGoalOffset.set(0, 0, 0);
+    if (immediate || REDUCED_MOTION) {
+      CAMERA.followOffset.set(0, 0, 0);
+    } else {
+      CAMERA.followOffset.copy(CAMERA.target).sub(CAMERA.carWorld);
+    }
     CAMERA.goalTarget.copy(CAMERA.carWorld);
     if (mode === 'chase') {
       CAMERA.goalTheta = Math.PI - CAMERA.carYaw;
       CAMERA.goalPhi = 1.24;
       CAMERA.goalZoom = clamp(CAMERA.goalZoom, 4.4, 7.6);
-      if (immediate) {
+      if (immediate || REDUCED_MOTION) {
         CAMERA.theta = CAMERA.goalTheta;
         CAMERA.phi = CAMERA.goalPhi;
         CAMERA.target.copy(CAMERA.carWorld);
       }
-    } else if (immediate) {
+    } else if (immediate || REDUCED_MOTION) {
       CAMERA.target.copy(CAMERA.carWorld);
     }
     applyCameraPose();
+  } else {
+    CAMERA.followOffset.set(0, 0, 0);
+    CAMERA.followGoalOffset.set(0, 0, 0);
   }
   notifyCameraChange('mode');
 }
@@ -11370,6 +11558,11 @@ function handleReducedMotionChange(event) {
     : Boolean(event && event.matches);
   if (!REDUCED_MOTION) return;
   cancelCameraTransition();
+  if (S.safeAreaTransition && S.safeAreaTarget) {
+    S.safeAreaTransition = null;
+    S.safeAreaCurrent = cloneSafeArea(S.safeAreaTarget);
+    applyCameraSafeAreaRect(S.safeAreaCurrent);
+  }
   if (!autoRotate) return;
   // Do not leave a damped orbit goal ahead of the rendered camera: switching
   // the preference stops the visual motion now, without touching simulation.
@@ -11430,17 +11623,23 @@ function zoomCameraAt(clientX, clientY, factor) {
   CAMERA.goalZoom = after;
   CAMERA.goalTarget.addScaledVector(offset, 1 - ratio);
   clampCameraTarget(CAMERA.goalTarget);
+  if (CAMERA.mode !== 'preset') {
+    CAMERA.followGoalOffset.copy(CAMERA.goalTarget).sub(CAMERA.carWorld);
+  }
 }
 
 function panCameraBy(dx, dy) {
   if (!S.camera) return;
-  const area = cameraSafeArea();
+  const area = activeSafeArea();
   const worldPerPixel = CAMERA.goalZoom / Math.max(1, area.height);
   const right = new THREE.Vector3().setFromMatrixColumn(S.camera.matrix, 0);
   const up = new THREE.Vector3().setFromMatrixColumn(S.camera.matrix, 1);
   CAMERA.goalTarget.addScaledVector(right, -dx * worldPerPixel);
   CAMERA.goalTarget.addScaledVector(up, dy * worldPerPixel);
   clampCameraTarget(CAMERA.goalTarget);
+  if (CAMERA.mode !== 'preset') {
+    CAMERA.followGoalOffset.copy(CAMERA.goalTarget).sub(CAMERA.carWorld);
+  }
 }
 
 function listenScene(target, type, handler, options) {
@@ -11609,6 +11808,28 @@ function initCameraControls() {
 
 function updateCamera(dt) {
   handleReducedMotionChange();
+  if (S.safeAreaTransition) {
+    const tr = S.safeAreaTransition;
+    tr.t = Math.min(1, tr.t + Math.max(0, dt) / tr.duration);
+    // Cubic ease-out matches the CSS panel transition curve (0.3s).
+    const inv = 1 - tr.t;
+    const ease = 1 - inv * inv * inv;
+    const cur = S.safeAreaCurrent || cloneSafeArea(tr.to);
+    cur.left = lerp(tr.from.left, tr.to.left, ease);
+    cur.top = lerp(tr.from.top, tr.to.top, ease);
+    cur.right = lerp(tr.from.right, tr.to.right, ease);
+    cur.bottom = lerp(tr.from.bottom, tr.to.bottom, ease);
+    cur.width = Math.max(1, cur.right - cur.left);
+    cur.height = Math.max(1, cur.bottom - cur.top);
+    cur.canvasWidth = tr.to.canvasWidth;
+    cur.canvasHeight = tr.to.canvasHeight;
+    S.safeAreaCurrent = cur;
+    if (tr.t >= 1) {
+      S.safeAreaTransition = null;
+      S.safeAreaCurrent = cloneSafeArea(tr.to);
+    }
+    applyCameraSafeAreaRect(S.safeAreaCurrent);
+  }
   if (CAMERA.transition) {
     const tr = CAMERA.transition;
     tr.t = Math.min(1, tr.t + Math.max(0, dt) / tr.duration);
@@ -11631,11 +11852,14 @@ function updateCamera(dt) {
     }
   } else {
     if (CAMERA.mode === 'followOrbit' || CAMERA.mode === 'chase') {
-      CAMERA.goalTarget.copy(CAMERA.carWorld);
       if (CAMERA.mode === 'chase' && !CAMERA.dragging) {
         const desiredTheta = Math.PI - CAMERA.carYaw;
+        const yawDt = Math.max(
+          Math.max(0, dt),
+          (typeof SIM !== 'undefined' && SIM && Number.isFinite(SIM.lastAdvance)) ? SIM.lastAdvance : 0
+        );
         const deltaTheta = shortestAngle(CAMERA.goalTheta, desiredTheta);
-        CAMERA.goalTheta += deltaTheta * (1 - Math.exp(-Math.max(0, dt) * 6.5));
+        CAMERA.goalTheta += deltaTheta * (1 - Math.exp(-yawDt * 7.5));
       }
     }
     if (autoRotate && !REDUCED_MOTION && !CAMERA.dragging && CAMERA.mode !== 'chase') {
@@ -11643,18 +11867,25 @@ function updateCamera(dt) {
     }
     const speed = CAMERA.mode !== 'preset' ? 14 : (CAMERA.userMoved || CAMERA.dragging ? 16 : 7);
     const k = 1 - Math.exp(-Math.max(0, dt) * speed);
-    CAMERA.theta = lerp(CAMERA.theta, CAMERA.goalTheta, k);
+    CAMERA.theta = CAMERA.theta + shortestAngle(CAMERA.theta, CAMERA.goalTheta) * k;
     CAMERA.phi = lerp(CAMERA.phi, CAMERA.goalPhi, k);
     CAMERA.zoom = Math.exp(lerp(Math.log(CAMERA.zoom), Math.log(CAMERA.goalZoom), k));
     if (CAMERA.mode !== 'preset') {
-      CAMERA.target.lerp(CAMERA.goalTarget, 1 - Math.exp(-Math.max(0, dt) * 22));
+      // Zero-lag velocity lock: attach directly to the current interpolated
+      // carWorld and only damp the relative offset (transition/pan/zoom pivot).
+      CAMERA.followOffset.lerp(CAMERA.followGoalOffset, k);
+      if (CAMERA.followOffset.distanceToSquared(CAMERA.followGoalOffset) < 1e-10) {
+        CAMERA.followOffset.copy(CAMERA.followGoalOffset);
+      }
+      CAMERA.goalTarget.copy(CAMERA.carWorld).add(CAMERA.followGoalOffset);
+      CAMERA.target.copy(CAMERA.carWorld).add(CAMERA.followOffset);
     } else {
       CAMERA.target.lerp(CAMERA.goalTarget, k);
+      if (CAMERA.target.distanceToSquared(CAMERA.goalTarget) < 1e-10) CAMERA.target.copy(CAMERA.goalTarget);
     }
     if (Math.abs(shortestAngle(CAMERA.theta, CAMERA.goalTheta)) < 1e-5) CAMERA.theta = CAMERA.goalTheta;
     if (Math.abs(CAMERA.phi - CAMERA.goalPhi) < 1e-5) CAMERA.phi = CAMERA.goalPhi;
     if (Math.abs(Math.log(CAMERA.zoom / CAMERA.goalZoom)) < 1e-5) CAMERA.zoom = CAMERA.goalZoom;
-    if (CAMERA.target.distanceToSquared(CAMERA.goalTarget) < 1e-10) CAMERA.target.copy(CAMERA.goalTarget);
   }
   if (CAMERA.projection === 'orthographic') updateOrthoFrustum();
   applyCameraPose();
@@ -11664,10 +11895,15 @@ function resizeScene() {
   if (!S.renderer || !S.host) return;
   const width = Math.max(1, S.host.clientWidth);
   const height = Math.max(1, S.host.clientHeight);
+  S.viewportSize.width = width;
+  S.viewportSize.height = height;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   S.renderer.setPixelRatio(pixelRatio);
   S.renderer.setSize(width, height, true);
-  applyCameraSafeArea();
+  applyCameraSafeArea({ immediate: true });
+  if (typeof UI !== 'undefined' && UI && typeof UI.invalidateLabelSizes === 'function') {
+    UI.invalidateLabelSizes();
+  }
   // Keep an untouched axis view fitted when the viewport changes shape.
   if (S.initialized && CAMERA.preset && !CAMERA.userMoved && !CAMERA.transition) {
     const preset = CAMERA_PRESETS[CAMERA.preset];
@@ -11715,13 +11951,16 @@ function cameraFramingProbe() {
   return { left: minX, right: maxX, top: minY, bottom: maxY, samples, safe: cameraSafeArea() };
 }
 
+const _projVec = new THREE.Vector3();
+
 function projectWorld(world, out = { x: 0, y: 0, visible: false }) {
   if (!S.camera || !S.renderer) return out;
-  const projected = world.clone().project(S.camera);
-  const rect = S.renderer.domElement.getBoundingClientRect();
-  out.x = (projected.x * 0.5 + 0.5) * rect.width;
-  out.y = (-projected.y * 0.5 + 0.5) * rect.height;
-  out.visible = projected.z > -1 && projected.z < 1 && out.x > -80 && out.x < rect.width + 80 && out.y > -60 && out.y < rect.height + 60;
+  _projVec.copy(world).project(S.camera);
+  const width = S.viewportSize && S.viewportSize.width > 0 ? S.viewportSize.width : (S.renderer.domElement.clientWidth || 1280);
+  const height = S.viewportSize && S.viewportSize.height > 0 ? S.viewportSize.height : (S.renderer.domElement.clientHeight || 720);
+  out.x = (_projVec.x * 0.5 + 0.5) * width;
+  out.y = (-_projVec.y * 0.5 + 0.5) * height;
+  out.visible = _projVec.z > -1 && _projVec.z < 1 && out.x > -80 && out.x < width + 80 && out.y > -60 && out.y < height + 60;
   return out;
 }
 
@@ -15753,7 +15992,10 @@ function setPanel(panelId, open, { exclusive = false } = {}) {
   panel.classList.toggle('is-open', open);
   setPanelInert(panel, !open);
   updatePanelUI();
-  if (S.initialized && !UI.disposed) resizeScene();
+  if (S.initialized && !UI.disposed) {
+    if (typeof syncPanelSafeArea === 'function') syncPanelSafeArea({ immediate: false });
+    else resizeScene();
+  }
 }
 
 function togglePanel(panelId) {
@@ -15974,25 +16216,41 @@ function createAnnotationLabels() {
 
   UI.cornerLabels = CORNERS.map((corner) => {
     const element = document.createElement('div');
-    element.className = 'scene-label load-label';
+    element.className = 'scene-label load-label is-hidden';
     element.innerHTML = `<span class="sl-code">${corner.key}</span><span class="sl-val">—</span><span class="sl-unit">N</span>`;
     UI.labelLayer.appendChild(element);
-    return { key: corner.key, element, value: element.querySelector('.sl-val'), unit: element.querySelector('.sl-unit') };
+    return {
+      key: corner.key,
+      element,
+      value: element.querySelector('.sl-val'),
+      unit: element.querySelector('.sl-unit'),
+      halfW: 36,
+      halfH: 11,
+      dirtySize: true,
+      lastTextLen: 1,
+      hidden: true,
+      lastTransform: ''
+    };
   });
 
   UI.cgLabel = document.createElement('div');
-  UI.cgLabel.className = 'scene-label cg-label';
+  UI.cgLabel.className = 'scene-label cg-label is-hidden';
   UI.cgLabel.innerHTML = '<span class="sl-code">CG</span><span class="sl-val">0.300 m</span>';
+  UI.cgLabelVal = UI.cgLabel.querySelector('.sl-val');
+  UI.cgLabelState = { hidden: true, lastTransform: '' };
   UI.labelLayer.appendChild(UI.cgLabel);
 
   UI.copLabel = document.createElement('div');
-  UI.copLabel.className = 'scene-label cop-label';
+  UI.copLabel.className = 'scene-label cop-label is-hidden';
   UI.copLabel.innerHTML = '<span class="sl-code">CoP</span><span class="sl-val">44.0%</span>';
+  UI.copLabelVal = UI.copLabel.querySelector('.sl-val');
+  UI.copLabelState = { hidden: true, lastTransform: '' };
   UI.labelLayer.appendChild(UI.copLabel);
 
   UI.projLabel = document.createElement('div');
-  UI.projLabel.className = 'scene-label proj-label';
+  UI.projLabel.className = 'scene-label proj-label is-hidden';
   UI.projLabel.innerHTML = '<span class="sl-code">CG′</span>';
+  UI.projLabelState = { hidden: true, lastTransform: '' };
   UI.labelLayer.appendChild(UI.projLabel);
 
   const partSpecs = [
@@ -16007,117 +16265,175 @@ function createAnnotationLabels() {
     element.className = 'scene-label part-label is-hidden';
     element.innerHTML = `<span class="sl-code">${spec.code}</span><span class="sl-text">${spec.text}</span>`;
     UI.labelLayer.appendChild(element);
-    return { element, anchor: spec.anchor, offset: spec.offset, offsetX: spec.offsetX || 0 };
+    return {
+      element,
+      anchor: spec.anchor,
+      offset: spec.offset,
+      offsetX: spec.offsetX || 0,
+      halfW: 52,
+      dirtySize: true,
+      hidden: true,
+      lastTransform: ''
+    };
   });
+}
+
+function invalidateLabelSizes() {
+  for (const label of UI.cornerLabels) label.dirtySize = true;
+  for (const label of UI.partLabels) label.dirtySize = true;
 }
 
 function refreshLabelContent(model) {
   const units = state.units;
   const unit = loadUnitLabel(units);
   if (!model || !UI.cornerLabels.length) return;
-  UI.cornerLabels.forEach((label, index) => {
-    label.value.textContent = formatLoadValue(model.loads[index], units);
-    label.unit.textContent = unit;
-  });
-  if (UI.cgLabel) {
-    UI.cgLabel.innerHTML = `<span class="sl-code">CG</span><span class="sl-val">${Number(state.cgHeight).toFixed(3)} m</span>`;
+  for (let index = 0; index < UI.cornerLabels.length; index += 1) {
+    const label = UI.cornerLabels[index];
+    const nextVal = formatLoadValue(model.loads[index], units);
+    setNodeText(label.value, nextVal);
+    setNodeText(label.unit, unit);
+    if (nextVal.length !== label.lastTextLen) {
+      label.lastTextLen = nextVal.length;
+      label.dirtySize = true;
+    }
   }
-  if (UI.copLabel) {
+  if (UI.cgLabelVal) {
+    setNodeText(UI.cgLabelVal, `${Number(state.cgHeight).toFixed(3)} m`);
+  }
+  if (UI.copLabelVal) {
     const df = model.aero && Number.isFinite(model.aero.downforceN) ? model.aero.downforceN : 0;
     const text = df > 15 ? `${(df / 1000).toFixed(2)} kN` : `${Number(state.aeroBalance).toFixed(1)}%`;
-    UI.copLabel.innerHTML = `<span class="sl-code">CoP</span><span class="sl-val">${text}</span>`;
+    setNodeText(UI.copLabelVal, text);
   }
+}
+
+const _labelProj = { x: 0, y: 0, visible: false };
+
+function setLabelVisibility(el, stateObj, hidden) {
+  if (stateObj.hidden === hidden) return;
+  stateObj.hidden = hidden;
+  el.classList.toggle('is-hidden', hidden);
+}
+
+function setLabelTransform(el, stateObj, transform) {
+  if (stateObj.lastTransform === transform) return;
+  stateObj.lastTransform = transform;
+  el.style.transform = transform;
 }
 
 function updateLabelPositions() {
   if (!UI.cornerLabels.length || !S.initialized) return;
   const showLoadLabels = Boolean(state.showLoads && state.showLabels);
+  const showParts = Boolean(state.xray && state.showParts);
   const anchors = S.labelAnchors || [];
-  const safe = cameraSafeArea();
+  const safe = typeof activeSafeArea === 'function' ? activeSafeArea() : cameraSafeArea();
+
+  // Upfront read pass: measure only labels whose text length or viewport changed,
+  // before any style/class writes, preventing read-after-write layout thrashing.
+  if (showLoadLabels) {
+    for (let i = 0; i < UI.cornerLabels.length; i += 1) {
+      const label = UI.cornerLabels[i];
+      if (label.dirtySize) {
+        const w = label.element.offsetWidth;
+        const h = label.element.offsetHeight;
+        if (w > 0) label.halfW = w * 0.5;
+        if (h > 0) label.halfH = h * 0.5;
+        label.dirtySize = false;
+      }
+    }
+  }
+  if (showParts) {
+    for (let i = 0; i < UI.partLabels.length; i += 1) {
+      const label = UI.partLabels[i];
+      if (label.dirtySize) {
+        const w = label.element.offsetWidth;
+        if (w > 0) label.halfW = w * 0.5;
+        label.dirtySize = false;
+      }
+    }
+  }
+
   for (let i = 0; i < UI.cornerLabels.length; i += 1) {
     const label = UI.cornerLabels[i];
     const anchor = anchors[i];
     if (!showLoadLabels || !anchor) {
-      label.element.classList.add('is-hidden');
+      setLabelVisibility(label.element, label, true);
       continue;
     }
-    const projected = projectWorld(anchor.world);
+    const projected = projectWorld(anchor.world, _labelProj);
     if (!projected.visible) {
-      label.element.classList.add('is-hidden');
+      setLabelVisibility(label.element, label, true);
       continue;
     }
-    label.element.classList.remove('is-hidden');
-    const halfWidth = label.element.offsetWidth / 2;
-    const halfHeight = label.element.offsetHeight / 2;
-    const x = clamp(projected.x, safe.left + halfWidth + 3, safe.right - halfWidth - 3);
-    const y = clamp(projected.y, safe.top + halfHeight + 3, safe.bottom - halfHeight - 3);
-    label.element.style.transform = `translate(-50%, -50%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    setLabelVisibility(label.element, label, false);
+    const x = clamp(projected.x, safe.left + label.halfW + 3, safe.right - label.halfW - 3);
+    const y = clamp(projected.y, safe.top + label.halfH + 3, safe.bottom - label.halfH - 3);
+    setLabelTransform(label.element, label, `translate(-50%, -50%) translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`);
   }
 
   if (UI.cgLabel) {
     if (!state.showCG || !S.cgWorld) {
-      UI.cgLabel.classList.add('is-hidden');
+      setLabelVisibility(UI.cgLabel, UI.cgLabelState, true);
     } else {
-      const projected = projectWorld(S.cgWorld);
+      const projected = projectWorld(S.cgWorld, _labelProj);
       if (projected.visible) {
-        UI.cgLabel.classList.remove('is-hidden');
-        UI.cgLabel.style.transform = `translate(-50%, -115%) translate(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px)`;
+        setLabelVisibility(UI.cgLabel, UI.cgLabelState, false);
+        setLabelTransform(UI.cgLabel, UI.cgLabelState, `translate(-50%, -115%) translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
       } else {
-        UI.cgLabel.classList.add('is-hidden');
+        setLabelVisibility(UI.cgLabel, UI.cgLabelState, true);
       }
     }
   }
 
   if (UI.copLabel) {
     if (!state.showAeroCoP || !S.aeroCopWorld) {
-      UI.copLabel.classList.add('is-hidden');
+      setLabelVisibility(UI.copLabel, UI.copLabelState, true);
     } else {
-      const projected = projectWorld(S.aeroCopWorld);
+      const projected = projectWorld(S.aeroCopWorld, _labelProj);
       if (projected.visible) {
-        UI.copLabel.classList.remove('is-hidden');
-        UI.copLabel.style.transform = `translate(-50%, -195%) translate(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px)`;
+        setLabelVisibility(UI.copLabel, UI.copLabelState, false);
+        setLabelTransform(UI.copLabel, UI.copLabelState, `translate(-50%, -195%) translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
       } else {
-        UI.copLabel.classList.add('is-hidden');
+        setLabelVisibility(UI.copLabel, UI.copLabelState, true);
       }
     }
   }
 
   if (UI.projLabel) {
     if (!state.showCG || !S.projWorld) {
-      UI.projLabel.classList.add('is-hidden');
+      setLabelVisibility(UI.projLabel, UI.projLabelState, true);
     } else {
-      const projected = projectWorld(S.projWorld);
+      const projected = projectWorld(S.projWorld, _labelProj);
       if (projected.visible) {
-        UI.projLabel.classList.remove('is-hidden');
-        UI.projLabel.style.transform = `translate(-50%, 10%) translate(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px)`;
+        setLabelVisibility(UI.projLabel, UI.projLabelState, false);
+        setLabelTransform(UI.projLabel, UI.projLabelState, `translate(-50%, 10%) translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
       } else {
-        UI.projLabel.classList.add('is-hidden');
+        setLabelVisibility(UI.projLabel, UI.projLabelState, true);
       }
     }
   }
 
-  const showParts = Boolean(state.xray && state.showParts);
-  UI.partLabels.forEach((label) => {
+  for (let i = 0; i < UI.partLabels.length; i += 1) {
+    const label = UI.partLabels[i];
     if (!showParts) {
-      label.element.classList.add('is-hidden');
-      return;
+      setLabelVisibility(label.element, label, true);
+      continue;
     }
     const anchor = label.anchor();
     if (!anchor) {
-      label.element.classList.add('is-hidden');
-      return;
+      setLabelVisibility(label.element, label, true);
+      continue;
     }
     _partWorld.copy(anchor).applyMatrix4(S.bodyPivot.matrixWorld);
-    const projected = projectWorld(_partWorld);
+    const projected = projectWorld(_partWorld, _labelProj);
     if (!projected.visible) {
-      label.element.classList.add('is-hidden');
-      return;
+      setLabelVisibility(label.element, label, true);
+      continue;
     }
-    label.element.classList.remove('is-hidden');
-    const halfWidth = label.element.offsetWidth / 2;
-    const x = clamp(projected.x + label.offsetX, safe.left + halfWidth + 3, safe.right - halfWidth - 3).toFixed(1);
-    label.element.style.transform = `translate(-50%, ${label.offset}%) translate(${x}px, ${projected.y.toFixed(1)}px)`;
-  });
+    setLabelVisibility(label.element, label, false);
+    const x = clamp(projected.x + label.offsetX, safe.left + label.halfW + 3, safe.right - label.halfW - 3);
+    setLabelTransform(label.element, label, `translate(-50%, ${label.offset}%) translate3d(${x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
+  }
 }
 
 /* ------------------------------ telemetry ------------------------------ */
@@ -17056,6 +17372,17 @@ function bindWindowChrome() {
   };
   listenUIMedia(compactQuery, onCompactChange);
 
+  ['panelControls', 'panelTelemetry'].forEach((id) => {
+    const panel = document.getElementById(id);
+    if (!panel) return;
+    listenUI(panel, 'transitionend', (event) => {
+      if (event.target !== panel || event.propertyName !== 'transform') return;
+      if (S.initialized && !UI.disposed && typeof syncPanelSafeArea === 'function') {
+        syncPanelSafeArea({ immediate: true });
+      }
+    });
+  });
+
   listenUI(window, 'resize', () => {
     window.clearTimeout(UI.resizeTimer);
     UI.resizeTimer = window.setTimeout(() => {
@@ -17122,6 +17449,7 @@ function teardownUI() {
 UI.refreshTelemetry = refreshTelemetry;
 UI.refreshLabelContent = refreshLabelContent;
 UI.updateLabelPositions = updateLabelPositions;
+UI.invalidateLabelSizes = invalidateLabelSizes;
 UI.refreshSelfTests = refreshSelfTests;
 UI.openModelModal = openModelModal;
 UI.closeModelModal = closeModelModal;
@@ -18321,7 +18649,7 @@ function calibrateRack(sim, steerDeg) {
   );
 }
 
-function updateSceneFromModel(model) {
+function updateSceneFromModel(model, { updateLabels = true } = {}) {
   if (appDisposed || !S.scene || !S.roadGroup || !S.carRoot) return;
   if (typeof applyXray === 'function') applyXray();
   S.roadGroup.quaternion.copy(model.frame.q);
@@ -18330,7 +18658,7 @@ function updateSceneFromModel(model) {
   S.scene.updateMatrixWorld(true);
   updateOverlays(model);
   S.scene.updateMatrixWorld(true);
-  if (UI.initialized) UI.updateLabelPositions();
+  if (updateLabels && UI.initialized) UI.updateLabelPositions();
 }
 
 function cancelExperimentCapture(sim) {
@@ -19063,6 +19391,7 @@ function bindGlobalAPI() {
       const steps = Math.floor((total + 1e-12) / SIM_DT);
       SIM.advanceCarry = total - steps * SIM_DT;
       for (let i = 0; i < steps; i += 1) simStep(SIM, SIM_DT);
+      if (typeof simSyncPrevVisual === 'function') simSyncPrevVisual(SIM);
       const model = simBuildModel(SIM, state);
       updateSceneFromModel(model);
       UI.refreshTelemetry(model);
@@ -19139,25 +19468,29 @@ function animate(now) {
   lastFrameDt = frameDt;
 
   UI.frameCount = (UI.frameCount || 0) + 1;
-  updateCamera(Math.min(frameDt, 0.05));
   processPendingRebuild(now);
 
   if (SIM) {
     const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
+    const prevAcc = SIM.accumulator;
     const steps = simAdvance(SIM, frameDt * rate);
-    if (steps > 0 || !UI.lastDynamicUpdate) {
-      const model = simBuildModel(SIM, state);
-      updateSceneFromModel(model);
+    const visualAdvanced = steps > 0 || (SIM.running && Math.abs(SIM.accumulator - prevAcc) > 1e-9) || !UI.lastDynamicUpdate;
+    if (visualAdvanced) {
+      const alpha = SIM.running ? clamp(SIM.accumulator / SIM_DT, 0, 1) : 1;
+      const renderModel = simBuildModel(SIM, state, { alpha });
+      updateSceneFromModel(renderModel, { updateLabels: false });
       UI.lastDynamicUpdate = now;
       if (!UI.lastTelemetryAt || now - UI.lastTelemetryAt > 110) {
         UI.lastTelemetryAt = now;
-        UI.refreshTelemetry(model);
+        const exactModel = alpha < 1 - 1e-6 ? simBuildModel(SIM, state) : renderModel;
+        UI.refreshTelemetry(exactModel);
       } else if (typeof oscDraw === 'function' && typeof OSC !== 'undefined' && OSC.dirty) {
         oscDraw(false);
       }
     }
   }
 
+  updateCamera(Math.min(frameDt, 0.05));
   S.scene.updateMatrixWorld(false);
   if (UI.initialized) UI.updateLabelPositions();
   S.renderer.render(S.scene, S.camera);

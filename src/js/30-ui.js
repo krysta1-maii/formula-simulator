@@ -774,7 +774,10 @@ function setPanel(panelId, open, { exclusive = false } = {}) {
   panel.classList.toggle('is-open', open);
   setPanelInert(panel, !open);
   updatePanelUI();
-  if (S.initialized && !UI.disposed) resizeScene();
+  if (S.initialized && !UI.disposed) {
+    if (typeof syncPanelSafeArea === 'function') syncPanelSafeArea({ immediate: false });
+    else resizeScene();
+  }
 }
 
 function togglePanel(panelId) {
@@ -995,25 +998,41 @@ function createAnnotationLabels() {
 
   UI.cornerLabels = CORNERS.map((corner) => {
     const element = document.createElement('div');
-    element.className = 'scene-label load-label';
+    element.className = 'scene-label load-label is-hidden';
     element.innerHTML = `<span class="sl-code">${corner.key}</span><span class="sl-val">—</span><span class="sl-unit">N</span>`;
     UI.labelLayer.appendChild(element);
-    return { key: corner.key, element, value: element.querySelector('.sl-val'), unit: element.querySelector('.sl-unit') };
+    return {
+      key: corner.key,
+      element,
+      value: element.querySelector('.sl-val'),
+      unit: element.querySelector('.sl-unit'),
+      halfW: 36,
+      halfH: 11,
+      dirtySize: true,
+      lastTextLen: 1,
+      hidden: true,
+      lastTransform: ''
+    };
   });
 
   UI.cgLabel = document.createElement('div');
-  UI.cgLabel.className = 'scene-label cg-label';
+  UI.cgLabel.className = 'scene-label cg-label is-hidden';
   UI.cgLabel.innerHTML = '<span class="sl-code">CG</span><span class="sl-val">0.300 m</span>';
+  UI.cgLabelVal = UI.cgLabel.querySelector('.sl-val');
+  UI.cgLabelState = { hidden: true, lastTransform: '' };
   UI.labelLayer.appendChild(UI.cgLabel);
 
   UI.copLabel = document.createElement('div');
-  UI.copLabel.className = 'scene-label cop-label';
+  UI.copLabel.className = 'scene-label cop-label is-hidden';
   UI.copLabel.innerHTML = '<span class="sl-code">CoP</span><span class="sl-val">44.0%</span>';
+  UI.copLabelVal = UI.copLabel.querySelector('.sl-val');
+  UI.copLabelState = { hidden: true, lastTransform: '' };
   UI.labelLayer.appendChild(UI.copLabel);
 
   UI.projLabel = document.createElement('div');
-  UI.projLabel.className = 'scene-label proj-label';
+  UI.projLabel.className = 'scene-label proj-label is-hidden';
   UI.projLabel.innerHTML = '<span class="sl-code">CG′</span>';
+  UI.projLabelState = { hidden: true, lastTransform: '' };
   UI.labelLayer.appendChild(UI.projLabel);
 
   const partSpecs = [
@@ -1028,117 +1047,175 @@ function createAnnotationLabels() {
     element.className = 'scene-label part-label is-hidden';
     element.innerHTML = `<span class="sl-code">${spec.code}</span><span class="sl-text">${spec.text}</span>`;
     UI.labelLayer.appendChild(element);
-    return { element, anchor: spec.anchor, offset: spec.offset, offsetX: spec.offsetX || 0 };
+    return {
+      element,
+      anchor: spec.anchor,
+      offset: spec.offset,
+      offsetX: spec.offsetX || 0,
+      halfW: 52,
+      dirtySize: true,
+      hidden: true,
+      lastTransform: ''
+    };
   });
+}
+
+function invalidateLabelSizes() {
+  for (const label of UI.cornerLabels) label.dirtySize = true;
+  for (const label of UI.partLabels) label.dirtySize = true;
 }
 
 function refreshLabelContent(model) {
   const units = state.units;
   const unit = loadUnitLabel(units);
   if (!model || !UI.cornerLabels.length) return;
-  UI.cornerLabels.forEach((label, index) => {
-    label.value.textContent = formatLoadValue(model.loads[index], units);
-    label.unit.textContent = unit;
-  });
-  if (UI.cgLabel) {
-    UI.cgLabel.innerHTML = `<span class="sl-code">CG</span><span class="sl-val">${Number(state.cgHeight).toFixed(3)} m</span>`;
+  for (let index = 0; index < UI.cornerLabels.length; index += 1) {
+    const label = UI.cornerLabels[index];
+    const nextVal = formatLoadValue(model.loads[index], units);
+    setNodeText(label.value, nextVal);
+    setNodeText(label.unit, unit);
+    if (nextVal.length !== label.lastTextLen) {
+      label.lastTextLen = nextVal.length;
+      label.dirtySize = true;
+    }
   }
-  if (UI.copLabel) {
+  if (UI.cgLabelVal) {
+    setNodeText(UI.cgLabelVal, `${Number(state.cgHeight).toFixed(3)} m`);
+  }
+  if (UI.copLabelVal) {
     const df = model.aero && Number.isFinite(model.aero.downforceN) ? model.aero.downforceN : 0;
     const text = df > 15 ? `${(df / 1000).toFixed(2)} kN` : `${Number(state.aeroBalance).toFixed(1)}%`;
-    UI.copLabel.innerHTML = `<span class="sl-code">CoP</span><span class="sl-val">${text}</span>`;
+    setNodeText(UI.copLabelVal, text);
   }
+}
+
+const _labelProj = { x: 0, y: 0, visible: false };
+
+function setLabelVisibility(el, stateObj, hidden) {
+  if (stateObj.hidden === hidden) return;
+  stateObj.hidden = hidden;
+  el.classList.toggle('is-hidden', hidden);
+}
+
+function setLabelTransform(el, stateObj, transform) {
+  if (stateObj.lastTransform === transform) return;
+  stateObj.lastTransform = transform;
+  el.style.transform = transform;
 }
 
 function updateLabelPositions() {
   if (!UI.cornerLabels.length || !S.initialized) return;
   const showLoadLabels = Boolean(state.showLoads && state.showLabels);
+  const showParts = Boolean(state.xray && state.showParts);
   const anchors = S.labelAnchors || [];
-  const safe = cameraSafeArea();
+  const safe = typeof activeSafeArea === 'function' ? activeSafeArea() : cameraSafeArea();
+
+  // Upfront read pass: measure only labels whose text length or viewport changed,
+  // before any style/class writes, preventing read-after-write layout thrashing.
+  if (showLoadLabels) {
+    for (let i = 0; i < UI.cornerLabels.length; i += 1) {
+      const label = UI.cornerLabels[i];
+      if (label.dirtySize) {
+        const w = label.element.offsetWidth;
+        const h = label.element.offsetHeight;
+        if (w > 0) label.halfW = w * 0.5;
+        if (h > 0) label.halfH = h * 0.5;
+        label.dirtySize = false;
+      }
+    }
+  }
+  if (showParts) {
+    for (let i = 0; i < UI.partLabels.length; i += 1) {
+      const label = UI.partLabels[i];
+      if (label.dirtySize) {
+        const w = label.element.offsetWidth;
+        if (w > 0) label.halfW = w * 0.5;
+        label.dirtySize = false;
+      }
+    }
+  }
+
   for (let i = 0; i < UI.cornerLabels.length; i += 1) {
     const label = UI.cornerLabels[i];
     const anchor = anchors[i];
     if (!showLoadLabels || !anchor) {
-      label.element.classList.add('is-hidden');
+      setLabelVisibility(label.element, label, true);
       continue;
     }
-    const projected = projectWorld(anchor.world);
+    const projected = projectWorld(anchor.world, _labelProj);
     if (!projected.visible) {
-      label.element.classList.add('is-hidden');
+      setLabelVisibility(label.element, label, true);
       continue;
     }
-    label.element.classList.remove('is-hidden');
-    const halfWidth = label.element.offsetWidth / 2;
-    const halfHeight = label.element.offsetHeight / 2;
-    const x = clamp(projected.x, safe.left + halfWidth + 3, safe.right - halfWidth - 3);
-    const y = clamp(projected.y, safe.top + halfHeight + 3, safe.bottom - halfHeight - 3);
-    label.element.style.transform = `translate(-50%, -50%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    setLabelVisibility(label.element, label, false);
+    const x = clamp(projected.x, safe.left + label.halfW + 3, safe.right - label.halfW - 3);
+    const y = clamp(projected.y, safe.top + label.halfH + 3, safe.bottom - label.halfH - 3);
+    setLabelTransform(label.element, label, `translate(-50%, -50%) translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`);
   }
 
   if (UI.cgLabel) {
     if (!state.showCG || !S.cgWorld) {
-      UI.cgLabel.classList.add('is-hidden');
+      setLabelVisibility(UI.cgLabel, UI.cgLabelState, true);
     } else {
-      const projected = projectWorld(S.cgWorld);
+      const projected = projectWorld(S.cgWorld, _labelProj);
       if (projected.visible) {
-        UI.cgLabel.classList.remove('is-hidden');
-        UI.cgLabel.style.transform = `translate(-50%, -115%) translate(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px)`;
+        setLabelVisibility(UI.cgLabel, UI.cgLabelState, false);
+        setLabelTransform(UI.cgLabel, UI.cgLabelState, `translate(-50%, -115%) translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
       } else {
-        UI.cgLabel.classList.add('is-hidden');
+        setLabelVisibility(UI.cgLabel, UI.cgLabelState, true);
       }
     }
   }
 
   if (UI.copLabel) {
     if (!state.showAeroCoP || !S.aeroCopWorld) {
-      UI.copLabel.classList.add('is-hidden');
+      setLabelVisibility(UI.copLabel, UI.copLabelState, true);
     } else {
-      const projected = projectWorld(S.aeroCopWorld);
+      const projected = projectWorld(S.aeroCopWorld, _labelProj);
       if (projected.visible) {
-        UI.copLabel.classList.remove('is-hidden');
-        UI.copLabel.style.transform = `translate(-50%, -195%) translate(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px)`;
+        setLabelVisibility(UI.copLabel, UI.copLabelState, false);
+        setLabelTransform(UI.copLabel, UI.copLabelState, `translate(-50%, -195%) translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
       } else {
-        UI.copLabel.classList.add('is-hidden');
+        setLabelVisibility(UI.copLabel, UI.copLabelState, true);
       }
     }
   }
 
   if (UI.projLabel) {
     if (!state.showCG || !S.projWorld) {
-      UI.projLabel.classList.add('is-hidden');
+      setLabelVisibility(UI.projLabel, UI.projLabelState, true);
     } else {
-      const projected = projectWorld(S.projWorld);
+      const projected = projectWorld(S.projWorld, _labelProj);
       if (projected.visible) {
-        UI.projLabel.classList.remove('is-hidden');
-        UI.projLabel.style.transform = `translate(-50%, 10%) translate(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px)`;
+        setLabelVisibility(UI.projLabel, UI.projLabelState, false);
+        setLabelTransform(UI.projLabel, UI.projLabelState, `translate(-50%, 10%) translate3d(${projected.x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
       } else {
-        UI.projLabel.classList.add('is-hidden');
+        setLabelVisibility(UI.projLabel, UI.projLabelState, true);
       }
     }
   }
 
-  const showParts = Boolean(state.xray && state.showParts);
-  UI.partLabels.forEach((label) => {
+  for (let i = 0; i < UI.partLabels.length; i += 1) {
+    const label = UI.partLabels[i];
     if (!showParts) {
-      label.element.classList.add('is-hidden');
-      return;
+      setLabelVisibility(label.element, label, true);
+      continue;
     }
     const anchor = label.anchor();
     if (!anchor) {
-      label.element.classList.add('is-hidden');
-      return;
+      setLabelVisibility(label.element, label, true);
+      continue;
     }
     _partWorld.copy(anchor).applyMatrix4(S.bodyPivot.matrixWorld);
-    const projected = projectWorld(_partWorld);
+    const projected = projectWorld(_partWorld, _labelProj);
     if (!projected.visible) {
-      label.element.classList.add('is-hidden');
-      return;
+      setLabelVisibility(label.element, label, true);
+      continue;
     }
-    label.element.classList.remove('is-hidden');
-    const halfWidth = label.element.offsetWidth / 2;
-    const x = clamp(projected.x + label.offsetX, safe.left + halfWidth + 3, safe.right - halfWidth - 3).toFixed(1);
-    label.element.style.transform = `translate(-50%, ${label.offset}%) translate(${x}px, ${projected.y.toFixed(1)}px)`;
-  });
+    setLabelVisibility(label.element, label, false);
+    const x = clamp(projected.x + label.offsetX, safe.left + label.halfW + 3, safe.right - label.halfW - 3);
+    setLabelTransform(label.element, label, `translate(-50%, ${label.offset}%) translate3d(${x.toFixed(1)}px, ${projected.y.toFixed(1)}px, 0)`);
+  }
 }
 
 /* ------------------------------ telemetry ------------------------------ */
@@ -2077,6 +2154,17 @@ function bindWindowChrome() {
   };
   listenUIMedia(compactQuery, onCompactChange);
 
+  ['panelControls', 'panelTelemetry'].forEach((id) => {
+    const panel = document.getElementById(id);
+    if (!panel) return;
+    listenUI(panel, 'transitionend', (event) => {
+      if (event.target !== panel || event.propertyName !== 'transform') return;
+      if (S.initialized && !UI.disposed && typeof syncPanelSafeArea === 'function') {
+        syncPanelSafeArea({ immediate: true });
+      }
+    });
+  });
+
   listenUI(window, 'resize', () => {
     window.clearTimeout(UI.resizeTimer);
     UI.resizeTimer = window.setTimeout(() => {
@@ -2143,6 +2231,7 @@ function teardownUI() {
 UI.refreshTelemetry = refreshTelemetry;
 UI.refreshLabelContent = refreshLabelContent;
 UI.updateLabelPositions = updateLabelPositions;
+UI.invalidateLabelSizes = invalidateLabelSizes;
 UI.refreshSelfTests = refreshSelfTests;
 UI.openModelModal = openModelModal;
 UI.closeModelModal = closeModelModal;

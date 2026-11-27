@@ -26,7 +26,11 @@ const S = {
   listeners: [],
   resizeObserver: null,
   portraitChange: null,
-  reducedMotionChange: null
+  reducedMotionChange: null,
+  viewportSize: { width: 1280, height: 720 },
+  safeAreaCurrent: null,
+  safeAreaTarget: null,
+  safeAreaTransition: null
 };
 
 const MAT = {};
@@ -74,6 +78,8 @@ const CAMERA = {
   mode: 'preset', // 'preset' | 'followOrbit' | 'chase'
   carWorld: new THREE.Vector3(0, 0.55, 0),
   carYaw: 0,
+  followOffset: new THREE.Vector3(),
+  followGoalOffset: new THREE.Vector3(),
   transition: null,
   dragging: null,
   pointers: new Map(),
@@ -1261,7 +1267,9 @@ function syncVenueScene(model) {
     S.pgTilePlane.position.set(Math.floor(bodyPos.x / 20) * 20, 0.002, Math.floor(bodyPos.z / 20) * 20);
   }
   if (S.roadGroup) {
-    _carWorldTmp.set(bodyPos.x, (bodyPos.y || 0) + 0.55, bodyPos.z);
+    // Follow the road-plane reference height (0.55 m) rather than raw bodyPos.y
+    // so kerb strikes and suspension bounce do not shake the entire camera.
+    _carWorldTmp.set(bodyPos.x, 0.55, bodyPos.z);
     S.roadGroup.localToWorld(_carWorldTmp);
     CAMERA.carWorld.copy(_carWorldTmp);
     CAMERA.carYaw = (model && Number.isFinite(model.bodyYaw)) ? model.bodyYaw : 0;
@@ -1474,16 +1482,18 @@ function cameraSafeArea() {
   if (topbar) top = Math.max(top, topbar.getBoundingClientRect().bottom - hostRect.top + 8);
   if (bottomBar) bottom = Math.min(bottom, bottomBar.getBoundingClientRect().top - hostRect.top - 8);
 
-  // Compact panels are modal drawers. Desktop panels instead define the
-  // unobscured camera viewport, including room for labels at its edges.
+  // Compact panels are modal drawers. Desktop panels define the unobscured
+  // camera viewport. Read their layout box (offsetLeft / offsetWidth) rather
+  // than getBoundingClientRect() so an in-flight CSS transform slide-in never
+  // reports an off-screen right edge (-18 px) as the open safe area.
   if (window.innerWidth > 980) {
     const controls = document.getElementById('panelControls');
     const telemetry = document.getElementById('panelTelemetry');
     if (controls && controls.classList.contains('is-open')) {
-      left = Math.max(left, controls.getBoundingClientRect().right - hostRect.left + 12);
+      left = Math.max(left, controls.offsetLeft + controls.offsetWidth + 12);
     }
     if (telemetry && telemetry.classList.contains('is-open')) {
-      right = Math.min(right, telemetry.getBoundingClientRect().left - hostRect.left - 12);
+      right = Math.min(right, telemetry.offsetLeft - 12);
     }
   }
   if (right - left < 120) {
@@ -1503,13 +1513,29 @@ function cameraSafeArea() {
   };
 }
 
-function cameraAspect() {
-  const area = cameraSafeArea();
+function cloneSafeArea(area) {
+  return {
+    left: area.left,
+    top: area.top,
+    right: area.right,
+    bottom: area.bottom,
+    width: Math.max(1, area.right - area.left),
+    height: Math.max(1, area.bottom - area.top),
+    canvasWidth: area.canvasWidth,
+    canvasHeight: area.canvasHeight
+  };
+}
+
+function activeSafeArea() {
+  return S.safeAreaCurrent || S.safeAreaTarget || cameraSafeArea();
+}
+
+function cameraAspect(area = activeSafeArea()) {
   return Math.max(0.2, area.width / area.height);
 }
 
-function applyCameraSafeArea() {
-  const area = cameraSafeArea();
+function applyCameraSafeAreaRect(area) {
+  if (!area) return;
   for (const camera of [S.cameraPersp, S.cameraOrtho]) {
     if (!camera) continue;
     // The virtual camera covers only the safe rectangle. Negative view offsets
@@ -1523,8 +1549,60 @@ function applyCameraSafeArea() {
       area.canvasHeight
     );
   }
-  updateOrthoFrustum();
+  updateOrthoFrustum(area);
   if (S.cameraPersp) S.cameraPersp.updateProjectionMatrix();
+}
+
+function applyCameraSafeArea({ immediate = true } = {}) {
+  const target = cameraSafeArea();
+  S.safeAreaTarget = cloneSafeArea(target);
+  const canvasChanged = !S.safeAreaCurrent ||
+    S.safeAreaCurrent.canvasWidth !== target.canvasWidth ||
+    S.safeAreaCurrent.canvasHeight !== target.canvasHeight;
+  if (immediate || canvasChanged || REDUCED_MOTION || !S.initialized) {
+    S.safeAreaTransition = null;
+    S.safeAreaCurrent = cloneSafeArea(target);
+    applyCameraSafeAreaRect(S.safeAreaCurrent);
+    return;
+  }
+  const from = cloneSafeArea(S.safeAreaCurrent);
+  const delta = Math.max(
+    Math.abs(from.left - target.left),
+    Math.abs(from.right - target.right),
+    Math.abs(from.top - target.top),
+    Math.abs(from.bottom - target.bottom)
+  );
+  if (delta < 0.5) {
+    S.safeAreaTransition = null;
+    S.safeAreaCurrent = cloneSafeArea(target);
+    applyCameraSafeAreaRect(S.safeAreaCurrent);
+    return;
+  }
+  S.safeAreaTransition = {
+    from,
+    to: cloneSafeArea(target),
+    t: 0,
+    duration: 0.3
+  };
+}
+
+function syncPanelSafeArea({ immediate = false } = {}) {
+  if (!S.renderer || !S.host) return;
+  applyCameraSafeArea({ immediate: immediate || REDUCED_MOTION });
+  if (S.initialized && CAMERA.preset && !CAMERA.userMoved && !CAMERA.transition) {
+    const preset = CAMERA_PRESETS[CAMERA.preset];
+    if (preset) {
+      const fitted = presetZoom(preset, S.safeAreaTarget || activeSafeArea());
+      if (Math.abs(fitted - CAMERA.goalZoom) > 0.01) {
+        CAMERA.goalZoom = fitted;
+        if (immediate || REDUCED_MOTION) {
+          CAMERA.zoom = fitted;
+          if (CAMERA.projection === 'orthographic') updateOrthoFrustum();
+          applyCameraPose();
+        }
+      }
+    }
+  }
 }
 
 /** Perspective distance that shows exactly CAMERA.zoom metres at the target. */
@@ -1555,17 +1633,17 @@ function shortestAngle(from, to) {
   return ((to - from + Math.PI) % twoPi + twoPi) % twoPi - Math.PI;
 }
 
-function presetZoom(preset) {
-  const aspect = cameraAspect();
+function presetZoom(preset, area = activeSafeArea()) {
+  const aspect = cameraAspect(area);
   return preset.fitWidth
     ? Math.max(preset.zoom, preset.fitWidth / aspect)
     : preset.zoom;
 }
 
-function updateOrthoFrustum() {
+function updateOrthoFrustum(area = activeSafeArea()) {
   if (!S.cameraOrtho) return;
   const halfHeight = Math.max(0.05, CAMERA.zoom) / 2;
-  const halfWidth = halfHeight * cameraAspect();
+  const halfWidth = halfHeight * cameraAspect(area);
   S.cameraOrtho.left = -halfWidth;
   S.cameraOrtho.right = halfWidth;
   S.cameraOrtho.top = halfHeight;
@@ -1574,6 +1652,8 @@ function updateOrthoFrustum() {
   S.cameraOrtho.far = 120;
   S.cameraOrtho.updateProjectionMatrix();
 }
+
+const _billboardQuat = new THREE.Quaternion();
 
 function applyCameraPose() {
   if (!S.camera) return;
@@ -1587,6 +1667,11 @@ function applyCameraPose() {
   S.camera.up.set(0, 1, 0);
   S.camera.lookAt(CAMERA.target);
   S.camera.updateMatrixWorld();
+  if (S.cgHalo) S.cgHalo.quaternion.copy(S.camera.quaternion);
+  if (S.aeroCopRing && S.roadGroup) {
+    _billboardQuat.copy(S.roadGroup.quaternion).invert().multiply(S.camera.quaternion);
+    S.aeroCopRing.quaternion.copy(_billboardQuat);
+  }
 }
 
 function notifyCameraChange(reason) {
@@ -1637,20 +1722,29 @@ function setCameraMode(mode, { immediate = false } = {}) {
     if (CAMERA.projection !== 'perspective') setCameraProjection('perspective', { silent: true });
     CAMERA.preset = null;
     CAMERA.transition = null;
+    CAMERA.followGoalOffset.set(0, 0, 0);
+    if (immediate || REDUCED_MOTION) {
+      CAMERA.followOffset.set(0, 0, 0);
+    } else {
+      CAMERA.followOffset.copy(CAMERA.target).sub(CAMERA.carWorld);
+    }
     CAMERA.goalTarget.copy(CAMERA.carWorld);
     if (mode === 'chase') {
       CAMERA.goalTheta = Math.PI - CAMERA.carYaw;
       CAMERA.goalPhi = 1.24;
       CAMERA.goalZoom = clamp(CAMERA.goalZoom, 4.4, 7.6);
-      if (immediate) {
+      if (immediate || REDUCED_MOTION) {
         CAMERA.theta = CAMERA.goalTheta;
         CAMERA.phi = CAMERA.goalPhi;
         CAMERA.target.copy(CAMERA.carWorld);
       }
-    } else if (immediate) {
+    } else if (immediate || REDUCED_MOTION) {
       CAMERA.target.copy(CAMERA.carWorld);
     }
     applyCameraPose();
+  } else {
+    CAMERA.followOffset.set(0, 0, 0);
+    CAMERA.followGoalOffset.set(0, 0, 0);
   }
   notifyCameraChange('mode');
 }
@@ -1716,6 +1810,11 @@ function handleReducedMotionChange(event) {
     : Boolean(event && event.matches);
   if (!REDUCED_MOTION) return;
   cancelCameraTransition();
+  if (S.safeAreaTransition && S.safeAreaTarget) {
+    S.safeAreaTransition = null;
+    S.safeAreaCurrent = cloneSafeArea(S.safeAreaTarget);
+    applyCameraSafeAreaRect(S.safeAreaCurrent);
+  }
   if (!autoRotate) return;
   // Do not leave a damped orbit goal ahead of the rendered camera: switching
   // the preference stops the visual motion now, without touching simulation.
@@ -1776,17 +1875,23 @@ function zoomCameraAt(clientX, clientY, factor) {
   CAMERA.goalZoom = after;
   CAMERA.goalTarget.addScaledVector(offset, 1 - ratio);
   clampCameraTarget(CAMERA.goalTarget);
+  if (CAMERA.mode !== 'preset') {
+    CAMERA.followGoalOffset.copy(CAMERA.goalTarget).sub(CAMERA.carWorld);
+  }
 }
 
 function panCameraBy(dx, dy) {
   if (!S.camera) return;
-  const area = cameraSafeArea();
+  const area = activeSafeArea();
   const worldPerPixel = CAMERA.goalZoom / Math.max(1, area.height);
   const right = new THREE.Vector3().setFromMatrixColumn(S.camera.matrix, 0);
   const up = new THREE.Vector3().setFromMatrixColumn(S.camera.matrix, 1);
   CAMERA.goalTarget.addScaledVector(right, -dx * worldPerPixel);
   CAMERA.goalTarget.addScaledVector(up, dy * worldPerPixel);
   clampCameraTarget(CAMERA.goalTarget);
+  if (CAMERA.mode !== 'preset') {
+    CAMERA.followGoalOffset.copy(CAMERA.goalTarget).sub(CAMERA.carWorld);
+  }
 }
 
 function listenScene(target, type, handler, options) {
@@ -1955,6 +2060,28 @@ function initCameraControls() {
 
 function updateCamera(dt) {
   handleReducedMotionChange();
+  if (S.safeAreaTransition) {
+    const tr = S.safeAreaTransition;
+    tr.t = Math.min(1, tr.t + Math.max(0, dt) / tr.duration);
+    // Cubic ease-out matches the CSS panel transition curve (0.3s).
+    const inv = 1 - tr.t;
+    const ease = 1 - inv * inv * inv;
+    const cur = S.safeAreaCurrent || cloneSafeArea(tr.to);
+    cur.left = lerp(tr.from.left, tr.to.left, ease);
+    cur.top = lerp(tr.from.top, tr.to.top, ease);
+    cur.right = lerp(tr.from.right, tr.to.right, ease);
+    cur.bottom = lerp(tr.from.bottom, tr.to.bottom, ease);
+    cur.width = Math.max(1, cur.right - cur.left);
+    cur.height = Math.max(1, cur.bottom - cur.top);
+    cur.canvasWidth = tr.to.canvasWidth;
+    cur.canvasHeight = tr.to.canvasHeight;
+    S.safeAreaCurrent = cur;
+    if (tr.t >= 1) {
+      S.safeAreaTransition = null;
+      S.safeAreaCurrent = cloneSafeArea(tr.to);
+    }
+    applyCameraSafeAreaRect(S.safeAreaCurrent);
+  }
   if (CAMERA.transition) {
     const tr = CAMERA.transition;
     tr.t = Math.min(1, tr.t + Math.max(0, dt) / tr.duration);
@@ -1977,11 +2104,14 @@ function updateCamera(dt) {
     }
   } else {
     if (CAMERA.mode === 'followOrbit' || CAMERA.mode === 'chase') {
-      CAMERA.goalTarget.copy(CAMERA.carWorld);
       if (CAMERA.mode === 'chase' && !CAMERA.dragging) {
         const desiredTheta = Math.PI - CAMERA.carYaw;
+        const yawDt = Math.max(
+          Math.max(0, dt),
+          (typeof SIM !== 'undefined' && SIM && Number.isFinite(SIM.lastAdvance)) ? SIM.lastAdvance : 0
+        );
         const deltaTheta = shortestAngle(CAMERA.goalTheta, desiredTheta);
-        CAMERA.goalTheta += deltaTheta * (1 - Math.exp(-Math.max(0, dt) * 6.5));
+        CAMERA.goalTheta += deltaTheta * (1 - Math.exp(-yawDt * 7.5));
       }
     }
     if (autoRotate && !REDUCED_MOTION && !CAMERA.dragging && CAMERA.mode !== 'chase') {
@@ -1989,18 +2119,25 @@ function updateCamera(dt) {
     }
     const speed = CAMERA.mode !== 'preset' ? 14 : (CAMERA.userMoved || CAMERA.dragging ? 16 : 7);
     const k = 1 - Math.exp(-Math.max(0, dt) * speed);
-    CAMERA.theta = lerp(CAMERA.theta, CAMERA.goalTheta, k);
+    CAMERA.theta = CAMERA.theta + shortestAngle(CAMERA.theta, CAMERA.goalTheta) * k;
     CAMERA.phi = lerp(CAMERA.phi, CAMERA.goalPhi, k);
     CAMERA.zoom = Math.exp(lerp(Math.log(CAMERA.zoom), Math.log(CAMERA.goalZoom), k));
     if (CAMERA.mode !== 'preset') {
-      CAMERA.target.lerp(CAMERA.goalTarget, 1 - Math.exp(-Math.max(0, dt) * 22));
+      // Zero-lag velocity lock: attach directly to the current interpolated
+      // carWorld and only damp the relative offset (transition/pan/zoom pivot).
+      CAMERA.followOffset.lerp(CAMERA.followGoalOffset, k);
+      if (CAMERA.followOffset.distanceToSquared(CAMERA.followGoalOffset) < 1e-10) {
+        CAMERA.followOffset.copy(CAMERA.followGoalOffset);
+      }
+      CAMERA.goalTarget.copy(CAMERA.carWorld).add(CAMERA.followGoalOffset);
+      CAMERA.target.copy(CAMERA.carWorld).add(CAMERA.followOffset);
     } else {
       CAMERA.target.lerp(CAMERA.goalTarget, k);
+      if (CAMERA.target.distanceToSquared(CAMERA.goalTarget) < 1e-10) CAMERA.target.copy(CAMERA.goalTarget);
     }
     if (Math.abs(shortestAngle(CAMERA.theta, CAMERA.goalTheta)) < 1e-5) CAMERA.theta = CAMERA.goalTheta;
     if (Math.abs(CAMERA.phi - CAMERA.goalPhi) < 1e-5) CAMERA.phi = CAMERA.goalPhi;
     if (Math.abs(Math.log(CAMERA.zoom / CAMERA.goalZoom)) < 1e-5) CAMERA.zoom = CAMERA.goalZoom;
-    if (CAMERA.target.distanceToSquared(CAMERA.goalTarget) < 1e-10) CAMERA.target.copy(CAMERA.goalTarget);
   }
   if (CAMERA.projection === 'orthographic') updateOrthoFrustum();
   applyCameraPose();
@@ -2010,10 +2147,15 @@ function resizeScene() {
   if (!S.renderer || !S.host) return;
   const width = Math.max(1, S.host.clientWidth);
   const height = Math.max(1, S.host.clientHeight);
+  S.viewportSize.width = width;
+  S.viewportSize.height = height;
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
   S.renderer.setPixelRatio(pixelRatio);
   S.renderer.setSize(width, height, true);
-  applyCameraSafeArea();
+  applyCameraSafeArea({ immediate: true });
+  if (typeof UI !== 'undefined' && UI && typeof UI.invalidateLabelSizes === 'function') {
+    UI.invalidateLabelSizes();
+  }
   // Keep an untouched axis view fitted when the viewport changes shape.
   if (S.initialized && CAMERA.preset && !CAMERA.userMoved && !CAMERA.transition) {
     const preset = CAMERA_PRESETS[CAMERA.preset];
@@ -2061,13 +2203,16 @@ function cameraFramingProbe() {
   return { left: minX, right: maxX, top: minY, bottom: maxY, samples, safe: cameraSafeArea() };
 }
 
+const _projVec = new THREE.Vector3();
+
 function projectWorld(world, out = { x: 0, y: 0, visible: false }) {
   if (!S.camera || !S.renderer) return out;
-  const projected = world.clone().project(S.camera);
-  const rect = S.renderer.domElement.getBoundingClientRect();
-  out.x = (projected.x * 0.5 + 0.5) * rect.width;
-  out.y = (-projected.y * 0.5 + 0.5) * rect.height;
-  out.visible = projected.z > -1 && projected.z < 1 && out.x > -80 && out.x < rect.width + 80 && out.y > -60 && out.y < rect.height + 60;
+  _projVec.copy(world).project(S.camera);
+  const width = S.viewportSize && S.viewportSize.width > 0 ? S.viewportSize.width : (S.renderer.domElement.clientWidth || 1280);
+  const height = S.viewportSize && S.viewportSize.height > 0 ? S.viewportSize.height : (S.renderer.domElement.clientHeight || 720);
+  out.x = (_projVec.x * 0.5 + 0.5) * width;
+  out.y = (-_projVec.y * 0.5 + 0.5) * height;
+  out.visible = _projVec.z > -1 && _projVec.z < 1 && out.x > -80 && out.x < width + 80 && out.y > -60 && out.y < height + 60;
   return out;
 }
 

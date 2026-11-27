@@ -70,7 +70,7 @@ function calibrateRack(sim, steerDeg) {
   );
 }
 
-function updateSceneFromModel(model) {
+function updateSceneFromModel(model, { updateLabels = true } = {}) {
   if (appDisposed || !S.scene || !S.roadGroup || !S.carRoot) return;
   if (typeof applyXray === 'function') applyXray();
   S.roadGroup.quaternion.copy(model.frame.q);
@@ -79,7 +79,7 @@ function updateSceneFromModel(model) {
   S.scene.updateMatrixWorld(true);
   updateOverlays(model);
   S.scene.updateMatrixWorld(true);
-  if (UI.initialized) UI.updateLabelPositions();
+  if (updateLabels && UI.initialized) UI.updateLabelPositions();
 }
 
 function cancelExperimentCapture(sim) {
@@ -812,6 +812,7 @@ function bindGlobalAPI() {
       const steps = Math.floor((total + 1e-12) / SIM_DT);
       SIM.advanceCarry = total - steps * SIM_DT;
       for (let i = 0; i < steps; i += 1) simStep(SIM, SIM_DT);
+      if (typeof simSyncPrevVisual === 'function') simSyncPrevVisual(SIM);
       const model = simBuildModel(SIM, state);
       updateSceneFromModel(model);
       UI.refreshTelemetry(model);
@@ -888,25 +889,29 @@ function animate(now) {
   lastFrameDt = frameDt;
 
   UI.frameCount = (UI.frameCount || 0) + 1;
-  updateCamera(Math.min(frameDt, 0.05));
   processPendingRebuild(now);
 
   if (SIM) {
     const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
+    const prevAcc = SIM.accumulator;
     const steps = simAdvance(SIM, frameDt * rate);
-    if (steps > 0 || !UI.lastDynamicUpdate) {
-      const model = simBuildModel(SIM, state);
-      updateSceneFromModel(model);
+    const visualAdvanced = steps > 0 || (SIM.running && Math.abs(SIM.accumulator - prevAcc) > 1e-9) || !UI.lastDynamicUpdate;
+    if (visualAdvanced) {
+      const alpha = SIM.running ? clamp(SIM.accumulator / SIM_DT, 0, 1) : 1;
+      const renderModel = simBuildModel(SIM, state, { alpha });
+      updateSceneFromModel(renderModel, { updateLabels: false });
       UI.lastDynamicUpdate = now;
       if (!UI.lastTelemetryAt || now - UI.lastTelemetryAt > 110) {
         UI.lastTelemetryAt = now;
-        UI.refreshTelemetry(model);
+        const exactModel = alpha < 1 - 1e-6 ? simBuildModel(SIM, state) : renderModel;
+        UI.refreshTelemetry(exactModel);
       } else if (typeof oscDraw === 'function' && typeof OSC !== 'undefined' && OSC.dirty) {
         oscDraw(false);
       }
     }
   }
 
+  updateCamera(Math.min(frameDt, 0.05));
   S.scene.updateMatrixWorld(false);
   if (UI.initialized) UI.updateLabelPositions();
   S.renderer.render(S.scene, S.camera);

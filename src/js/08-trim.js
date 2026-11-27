@@ -866,6 +866,7 @@ function simApplyTrim(sim, trimResult = null) {
   sim.contact.reason = trim.regime;
   sim.flags.holding = false;
   sim.flags.sliding = true;
+  if (typeof simSyncPrevVisual === 'function') simSyncPrevVisual(sim);
   return trim;
 }
 
