@@ -27,6 +27,7 @@
     "test:camera": "node tools/test-camera.mjs",
     "test:ui": "node tools/test-ui-browser.mjs",
     "test:review-ui": "node tools/test-review-ui.mjs",
+    "test:visual-stability": "node tools/test-visual-stability.mjs",
     "test:dev-server": "node tools/test-dev-server.mjs",
     "test:capture-docs": "node tools/test-capture-docs.mjs",
     "audit": "node tools/audit/run-all.mjs",
