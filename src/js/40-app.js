@@ -77,6 +77,7 @@ function calibrateRack(sim, steerDeg) {
 function updateSceneFromModel(model, { updateLabels = true } = {}) {
   if (appDisposed || !S.scene || !S.roadGroup || !S.carRoot) return;
   if (typeof applyXray === 'function') applyXray();
+  if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
   S.roadGroup.quaternion.copy(model.frame.q);
   S.roadGroup.updateMatrixWorld(true);
   updateCar(model);
@@ -123,6 +124,7 @@ function processPendingRebuild(now) {
     const model = simBuildModel(SIM, state);
     buildCar(model);
     applyXray();
+    if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
     S.roadGroup.quaternion.copy(model.frame.q);
     S.roadGroup.updateMatrixWorld(true);
     updateCar(model);
@@ -204,6 +206,8 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     return;
   }
   PENDING.lastPolicy = 'display';
+  if (typeof applyXray === 'function') applyXray();
+  if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
   UI.refreshTelemetry(UI.lastModel);
   if (UI.lastModel) {
     updateOverlays(UI.lastModel);
@@ -498,6 +502,7 @@ function commitRigLayerPatch(layer, patch, options = {}) {
     console.warn('[FS-01] geometry dimensions changed; rebuild:false is ignored');
   }
   if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
+  if (Object.prototype.hasOwnProperty.call(patch, 'showTires') && typeof applyWheelVisibility === 'function') applyWheelVisibility();
   if (Object.prototype.hasOwnProperty.call(patch, 'cameraMode') && typeof setCameraMode === 'function') {
     setCameraMode(state.cameraMode);
   }
@@ -696,6 +701,7 @@ function bindGlobalAPI() {
       }
       syncRigFromFlat(merged);
       if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
+      if (Object.prototype.hasOwnProperty.call(patch, 'showTires') && typeof applyWheelVisibility === 'function') applyWheelVisibility();
       if (Object.prototype.hasOwnProperty.call(patch, 'cameraMode') && typeof setCameraMode === 'function') {
         setCameraMode(state.cameraMode);
       }
@@ -859,6 +865,7 @@ function bindGlobalAPI() {
         : [],
       rockerAngles: (CAR.corners || []).map((corner) => corner.angle),
       wheelPos: (CAR.corners || []).map((corner) => (corner.wheelRoot ? corner.wheelRoot.position.toArray() : null)),
+      tiresVisible: (CAR.tyreGroups || []).map((group) => Boolean(group && group.visible)),
       wheelSpinZ: (CAR.corners || []).map((corner) => (corner.spinner ? corner.spinner.rotation.z : 0)),
       rackShiftMm: CAR.diag.rackTravelMm,
       stretch: {

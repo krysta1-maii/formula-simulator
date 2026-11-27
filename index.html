@@ -1055,8 +1055,11 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   display: flex;
   align-items: center;
   gap: 6px;
+  max-width: calc(100vw - 24px);
   height: 38px;
   padding: 0 7px;
+  overflow-x: auto;
+  scrollbar-width: none;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: rgba(9, 14, 21, 0.88);
@@ -1064,6 +1067,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   backdrop-filter: blur(18px) saturate(120%);
   -webkit-backdrop-filter: blur(18px) saturate(120%);
 }
+.bottom-bar::-webkit-scrollbar { display: none; }
 .tool-group { display: flex; align-items: center; gap: 2px; }
 .tool-sep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; flex: none; }
 .tool-btn {
@@ -2436,6 +2440,10 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
             <span><b>机构标注</b><small>剖视时标出转向、传动与防倾杆位置</small></span>
             <span class="switch"><input type="checkbox" id="showParts" data-param="showParts" checked><i></i></span>
           </label>
+          <label class="switch-row">
+            <span><b>渲染轮胎</b><small>关闭可隐藏轮胎与轮辋，清晰观察悬架立柱与连杆</small></span>
+            <span class="switch"><input type="checkbox" id="showTires" data-param="showTires" checked><i></i></span>
+          </label>
         </section>
       </div>
     </div>
@@ -2681,6 +2689,8 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
     <span class="tool-sep"></span>
     <div class="tool-group">
       <button type="button" class="tool-btn" id="btnXray" aria-pressed="false"><span class="tool-glyph">◫</span>透视</button>
+      <button type="button" class="tool-btn is-active" id="btnPartLabels" aria-pressed="true" title="显示/隐藏机构名称标签 (L)"><span class="tool-glyph">⌗</span>标签</button>
+      <button type="button" class="tool-btn is-active" id="btnTires" aria-pressed="true" title="显示/隐藏轮胎与轮辋 (T)"><span class="tool-glyph">◎</span>轮胎</button>
       <button type="button" class="tool-btn" id="btnOrtho" aria-pressed="false" title="正交投影 (O)"><span class="tool-glyph">▱</span>正交</button>
       <button type="button" class="tool-btn" id="btnAutoRotate" aria-pressed="false"><span class="tool-glyph">↻</span>环绕</button>
     </div>
@@ -2780,7 +2790,7 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
               <li><span>拖动</span> 环绕观察，滚轮以光标为中心缩放，右键/中键或 Shift+拖动平移，双击重置</li>
               <li><span>画布键盘</span> 聚焦画布后，方向键旋转，Shift+方向键平移，+ / − 或 PageUp / PageDown 缩放</li>
               <li><span>1 – 5</span> 切换三分之四、侧视、前视、后视、顶视；<span>O</span> 切换正交/透视，<span>R</span> 重置视角，<span>Z</span> 纯净视口</li>
-              <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆）</li>
+              <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆），<span>L</span> 机构标签，<span>T</span> 渲染轮胎</li>
               <li><span>F</span> 轮载矢量，<span>G</span> 质心，<span>H</span> 水平路面，<span>空格</span> 暂停/继续（焦点不在控件上时）</li>
               <li><span>精调与对比</span> 点击任意参数数值直接输入，双击滑块复位默认值；跑完实验后在底部示波坞点“锁定基准 A”同屏对比</li>
             </ul>
@@ -3001,6 +3011,7 @@ const RIG_DEFAULTS = Object.freeze({
     showCG: true,
     showLabels: false,
     showParts: true,
+    showTires: true,
     cameraMode: 'preset',
     playbackRate: 1
   })
@@ -3061,6 +3072,7 @@ const DEFAULTS = Object.freeze({
   showCG: RIG_DEFAULTS.view.showCG,
   showLabels: RIG_DEFAULTS.view.showLabels,
   showParts: RIG_DEFAULTS.view.showParts,
+  showTires: RIG_DEFAULTS.view.showTires,
   xray: RIG_DEFAULTS.view.xray,
   units: RIG_DEFAULTS.view.units,
   cameraMode: RIG_DEFAULTS.view.cameraMode,
@@ -3084,7 +3096,7 @@ const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRea
 const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR', 'tireCompound', 'brakeBias', 'aeroLevel', 'aeroBalance']);
 const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction', 'speedKph', 'targetLatG', 'turnRadiusM', 'speedHold']);
 const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'throttle', 'brake', 'excitationLoop', 'excitation']);
-const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'cameraMode', 'playbackRate']);
+const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'showTires', 'cameraMode', 'playbackRate']);
 
 // B3-2: geometry generations. Six dimension keys define one immutable
 // hard-point set; the revision is allocated monotonically and the active
@@ -3239,6 +3251,7 @@ function flatFromRig(rig = RIG_CONFIG) {
     showCG: rig.view.showCG,
     showLabels: rig.view.showLabels,
     showParts: rig.view.showParts,
+    showTires: rig.view.showTires,
     cameraMode: rig.view.cameraMode,
     playbackRate: rig.view.playbackRate
   };
@@ -3308,6 +3321,7 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.view.showCG = s.showCG;
   RIG_CONFIG.view.showLabels = s.showLabels;
   RIG_CONFIG.view.showParts = s.showParts;
+  RIG_CONFIG.view.showTires = s.showTires;
   RIG_CONFIG.view.cameraMode = s.cameraMode;
   RIG_CONFIG.view.playbackRate = s.playbackRate;
 
@@ -3389,7 +3403,7 @@ function sanitizeState(input, base = DEFAULTS) {
   else if (has('steer') && !has('steerDeg')) out.steerDeg = out.steer;
   else if (has('steerDeg') && has('steer')) out.steer = out.steerDeg;
 
-  for (const key of ['showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold', 'speedHold', 'excitationLoop']) {
+  for (const key of ['showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'showTires', 'xray', 'steerHold', 'speedHold', 'excitationLoop']) {
     if (has(key) && typeof input[key] === 'boolean') out[key] = input[key];
   }
   if (has('units') && (input.units === 'kg' || input.units === 'N')) out.units = input.units;
@@ -7555,6 +7569,8 @@ function simEvaluate(sim, dt = SIM_DT) {
   const speedHoldActive = maneuverControls
     ? Boolean(maneuverControls.speedHold)
     : Boolean(source.speedHold);
+  const targetSpeedMs = (Number.isFinite(source.speedKph) ? source.speedKph : 0) / 3.6;
+  const speedHoldEngaged = speedHoldActive && driverBrake <= 1e-3 && targetSpeedMs > 1;
   const wheelOmega = bodyState.wheelOmega || [0, 0, 0, 0];
   const wheelRadius = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
   const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.305;
@@ -7610,7 +7626,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     if (planarSpeed > SIM_ARREST_SPEED) { mode = 'SLIP'; reason = 'speed'; }
     else if (Math.abs(omegaRoad[1]) > SIM_ARREST_RATE) { mode = 'SLIP'; reason = 'yaw'; }
     else if (maxSlipSpeed > SIM_ARREST_SPEED) { mode = 'SLIP'; reason = 'slip'; }
-    else if (useTireBranch && (driverThrottle > 1e-6 || speedHoldActive || hasManeuver || wheelMaxSpeed > SIM_ARREST_SPEED)) {
+    else if (useTireBranch && (driverThrottle > 1e-6 || speedHoldEngaged || hasManeuver || wheelMaxSpeed > SIM_ARREST_SPEED)) {
       mode = 'SLIP';
       reason = driverThrottle > 1e-6 || hasManeuver ? 'drive' : 'wheel';
     }
@@ -7644,7 +7660,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     _drivelineParamScratch.throttle = driverThrottle;
     _drivelineParamScratch.brake = driverBrake;
     _drivelineParamScratch.speedHold = speedHoldActive;
-    _drivelineParamScratch.targetSpeedMs = (Number.isFinite(source.speedKph) ? source.speedKph : 0) / 3.6;
+    _drivelineParamScratch.targetSpeedMs = targetSpeedMs;
     _drivelineParamScratch.trimThrottle = trimThrottle > 0 ? trimThrottle : null;
     _drivelineParamScratch.bodyForwardSpeed = bodyForwardSpeed;
     _drivelineParamScratch.planarSpeed = planarSpeed;
@@ -8584,6 +8600,12 @@ function simBuildModel(sim, source = state, options = null) {
   const forceError = Math.abs(sumLoads + reference.mass * vertical[1] - aeroDownforceN);
   const momentXError = Math.abs(evaluation.moment[0]);
   const momentZError = Math.abs(evaluation.moment[2]);
+  const contactBranch = evaluation.contactNext && evaluation.contactNext.branch
+    ? evaluation.contactNext.branch
+    : (sim.contact && sim.contact.branch ? sim.contact.branch : 'parking');
+  const contactReason = evaluation.contactNext
+    ? evaluation.contactNext.reason
+    : (sim.contact ? sim.contact.reason : null);
   const simInfo = {
     time: sim.time,
     running: sim.running,
@@ -8612,12 +8634,12 @@ function simBuildModel(sim, source = state, options = null) {
     solverDegraded: Boolean(sim.solverDegraded || evaluation.degraded),
     solverFailed: Boolean(sim.solverFailed),
     mode: sim.contact ? sim.contact.mode : 'HOLD',
-    branch: sim.contact && sim.contact.branch ? sim.contact.branch : 'parking',
+    branch: contactBranch,
     dwell: sim.contact ? sim.contact.dwell : 0,
     since: sim.contact ? sim.contact.since : 0,
     changes: sim.contact ? sim.contact.changes : 0,
     lastChangeStep: sim.contact ? sim.contact.lastChangeStep : 0,
-    reason: sim.contact ? sim.contact.reason : null,
+    reason: contactReason,
     slipSpeed: sim.contact ? sim.contact.slipSpeed : 0,
     usage: sim.contact ? sim.contact.usage : 0,
     throttleEff: evaluation.throttleEff || 0,
@@ -13605,6 +13627,7 @@ const CAR = {
   skinMountGroup: null,
   shellMeshes: [],
   wheels: [],
+  tyreGroups: [],
   corners: [],
   links: [],
   joints: [],
@@ -13672,6 +13695,7 @@ const CAR = {
   geometryRevision: 0,
   built: false,
   lastXray: null,
+  lastShowTires: null,
   aeroFlaps: { front: [], rear: [] },
   dims: null
 };
@@ -13829,6 +13853,7 @@ function clearCarReferences() {
   CAR.skinMountGroup = null;
   CAR.shellMeshes = [];
   CAR.wheels = [];
+  CAR.tyreGroups = [];
   CAR.corners = [];
   CAR.links = [];
   CAR.joints = [];
@@ -13840,6 +13865,7 @@ function clearCarReferences() {
   CAR.steeringWheel = null;
   CAR.aeroFlaps = { front: [], rear: [] };
   CAR.lastXray = null;
+  CAR.lastShowTires = null;
   CAR.mechanics = {
     steeringRack: false,
     steeringColumn: false,
@@ -13966,6 +13992,15 @@ function applyXray(force = false) {
       mesh.material = enabled ? MAT.xray : mesh.userData.originalMaterial;
       mesh.renderOrder = enabled ? 4 : 0;
     }
+  }
+}
+
+function applyWheelVisibility(force = false) {
+  const visible = state.showTires !== false;
+  if (!force && CAR.lastShowTires === visible) return;
+  CAR.lastShowTires = visible;
+  for (const group of CAR.tyreGroups) {
+    if (group) group.visible = visible;
   }
 }
 
@@ -15031,7 +15066,11 @@ function buildWheelAssembly(corner, model) {
   const spinner = new THREE.Group();
   root.add(spinner);
 
-  const addWheelMesh = (mesh, parent = spinner, cast = true) => {
+  const tyreGroup = new THREE.Group();
+  tyreGroup.name = 'tyre-rim-' + wheel.key;
+  spinner.add(tyreGroup);
+
+  const addWheelMesh = (mesh, parent = tyreGroup, cast = true) => {
     mesh.castShadow = cast;
     mesh.receiveShadow = true;
     parent.add(mesh);
@@ -15062,12 +15101,12 @@ function buildWheelAssembly(corner, model) {
     band.position.z = side * (width / 2 + 0.0025);
     if (side < 0) band.rotation.y = Math.PI;
     band.castShadow = false;
-    addWheelMesh(band, spinner, false);
+    addWheelMesh(band, tyreGroup, false);
     const bandInner = new THREE.Mesh(new THREE.RingGeometry(R * 0.70, R * 0.715, 64), MAT.tyreBandLight);
     bandInner.position.z = side * (width / 2 + 0.0027);
     if (side < 0) bandInner.rotation.y = Math.PI;
     bandInner.castShadow = false;
-    addWheelMesh(bandInner, spinner, false);
+    addWheelMesh(bandInner, tyreGroup, false);
   }
 
   // Rim barrel.
@@ -15150,7 +15189,7 @@ function buildWheelAssembly(corner, model) {
   const disc = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.46, R * 0.46, 0.022, 44), MAT.brakeDisc);
   disc.geometry.rotateX(Math.PI / 2);
   disc.position.z = discZ;
-  addWheelMesh(disc);
+  addWheelMesh(disc, spinner);
   const holeBase = new THREE.CylinderGeometry(0.007, 0.007, 0.025, 6);
   holeBase.rotateX(Math.PI / 2);
   const holeParts = [];
@@ -15167,7 +15206,7 @@ function buildWheelAssembly(corner, model) {
   const discHat = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.17, R * 0.20, 0.075, 24), MAT.darkMetal);
   discHat.geometry.rotateX(Math.PI / 2);
   discHat.position.z = discZ;
-  addWheelMesh(discHat);
+  addWheelMesh(discHat, spinner);
 
   // Non-rotating upright, built from the wheel-local joints that the links and
   // the push/pull rod actually use. Every boss reaches the real ball-joint
@@ -15237,6 +15276,7 @@ function buildWheelAssembly(corner, model) {
 
   corner.wheelRoot = root;
   corner.spinner = spinner;
+  corner.tyreGroup = tyreGroup;
   corner.wheelLocalPoints = corner.wheelLocal;
   return root;
 }
@@ -16720,6 +16760,7 @@ function buildCar(model) {
 
   CAR.shellMeshes = [];
   CAR.wheels = [];
+  CAR.tyreGroups = [];
   CAR.corners = model.suspension && model.suspension.corners
     ? model.suspension.corners
     : buildCornerData(model);
@@ -16749,6 +16790,7 @@ function buildCar(model) {
   CAR.dims = model.dims;
   CAR.built = false;
   CAR.lastXray = null;
+  CAR.lastShowTires = null;
 
   const initialPos = model.bodyPos || { x: 0, y: model.heave || 0, z: 0 };
   S.bodyPivot.position.set(initialPos.x, initialPos.y, initialPos.z);
@@ -16763,6 +16805,7 @@ function buildCar(model) {
   for (const corner of CAR.corners) {
     buildWheelAssembly(corner, model);
     CAR.wheels.push(corner.wheelRoot);
+    if (corner.tyreGroup) CAR.tyreGroups.push(corner.tyreGroup);
     CAR.rockers.push(corner.rocker);
   }
 
@@ -16772,6 +16815,7 @@ function buildCar(model) {
   finishCarBuild(model);
   CAR.built = true;
   applyXray(true);
+  applyWheelVisibility(true);
   updateCar(model);
   S.scene.updateMatrixWorld(true);
 }
@@ -16994,6 +17038,18 @@ function syncControlsFromState() {
     xrayButton.classList.toggle('is-active', Boolean(state.xray));
     xrayButton.setAttribute('aria-pressed', String(Boolean(state.xray)));
   }
+  const partLabelsButton = document.getElementById('btnPartLabels');
+  if (partLabelsButton) {
+    const showParts = Boolean(state.showParts);
+    partLabelsButton.classList.toggle('is-active', showParts);
+    partLabelsButton.setAttribute('aria-pressed', String(showParts));
+  }
+  const tiresButton = document.getElementById('btnTires');
+  if (tiresButton) {
+    const showTires = state.showTires !== false;
+    tiresButton.classList.toggle('is-active', showTires);
+    tiresButton.setAttribute('aria-pressed', String(showTires));
+  }
   updateRoadChips();
   updateChassisPresetChips();
   updatePlaybackButtons();
@@ -17055,6 +17111,7 @@ function applyVenueUI(venue) {
   if (venue === 'rig') {
     patch.regime = 'static';
     patch.speedKph = 0;
+    patch.speedHold = false;
   } else {
     patch.slope = 0;
     patch.bank = 0;
@@ -17092,6 +17149,7 @@ function applyRegimeUI(regime) {
   } else {
     patch.speedKph = 0;
     patch.targetLatG = 0;
+    patch.speedHold = false;
   }
   applyRigPatch('condition', patch);
   syncControlsFromState();
@@ -17523,6 +17581,48 @@ function setXray(enabled) {
   refreshAll({ rebuild: false });
 }
 
+function setShowParts(enabled, { toast = true } = {}) {
+  const next = Boolean(enabled);
+  if (typeof applyRigPatch === 'function') applyRigPatch('view', { showParts: next });
+  else state.showParts = next;
+  const checkbox = document.getElementById('showParts');
+  if (checkbox) checkbox.checked = Boolean(state.showParts);
+  const button = document.getElementById('btnPartLabels');
+  if (button) {
+    button.classList.toggle('is-active', Boolean(state.showParts));
+    button.setAttribute('aria-pressed', String(Boolean(state.showParts)));
+  }
+  if (typeof persistRigLayers === 'function') persistRigLayers(['view']);
+  else persistState(['view']);
+  refreshAll({ rebuild: false });
+  if (toast) {
+    showToast(state.showParts
+      ? (state.xray ? '已显示机构名称标签' : '已开启机构名称标签（开启透视后显示）')
+      : '已隐藏机构名称标签');
+  }
+}
+
+function setShowTires(enabled, { toast = true } = {}) {
+  const next = Boolean(enabled);
+  if (typeof applyRigPatch === 'function') applyRigPatch('view', { showTires: next });
+  else state.showTires = next;
+  const showTires = state.showTires !== false;
+  const checkbox = document.getElementById('showTires');
+  if (checkbox) checkbox.checked = showTires;
+  const button = document.getElementById('btnTires');
+  if (button) {
+    button.classList.toggle('is-active', showTires);
+    button.setAttribute('aria-pressed', String(showTires));
+  }
+  if (typeof persistRigLayers === 'function') persistRigLayers(['view']);
+  else persistState(['view']);
+  if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
+  refreshAll({ rebuild: false });
+  if (toast) {
+    showToast(showTires ? '已恢复渲染轮胎' : '已隐藏轮胎与轮辋（保留悬架、立柱与制动盘）');
+  }
+}
+
 function setAutoRotate(enabled) {
   if (enabled && REDUCED_MOTION) {
     showToast('系统已开启“减少动态效果”，环绕动画保持关闭');
@@ -17615,6 +17715,7 @@ function resetAll() {
   syncControlsFromState();
   setAutoRotate(false);
   applyXray();
+  if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
   persistState();
   resetCamera(false);
   resetInspectButton();
@@ -18708,6 +18809,19 @@ function resetHealthHysteresis() {
   UI.prevHasWarn = false;
 }
 
+function parkingSlipStatus(model) {
+  const sim = model && model.sim ? model.sim : null;
+  if (!sim || !sim.sliding || sim.branch === 'tire') {
+    return { active: false, slopeShortfall: false };
+  }
+  const slopeShortfall = Number.isFinite(model.frictionDemand) && Number.isFinite(model.frictionCapacity) &&
+    model.frictionDemand > model.frictionCapacity + 1e-6;
+  const demandExceeded = Number.isFinite(sim.demand) && Number.isFinite(sim.capacity) &&
+    sim.demand > sim.capacity + 1e-3;
+  const movingSlip = Number.isFinite(sim.slipSpeed) && sim.slipSpeed > 0.01;
+  return { active: slopeShortfall || demandExceeded || movingSlip, slopeShortfall };
+}
+
 function refreshHealthBar(model) {
   const bar = document.getElementById('healthBar');
   const dot = document.getElementById('healthDot');
@@ -18720,7 +18834,7 @@ function refreshHealthBar(model) {
   const passed = tests.filter((t) => t.ok).length;
   const dropped = sim && Number.isFinite(sim.droppedTime) ? sim.droppedTime : 0;
   const hasError = solverState === 'failed' || (sim && (!sim.finite || sim.recovered));
-  const isSlopeSlip = Boolean(sim && sim.sliding && sim.branch !== 'tire');
+  const isSlopeSlip = parkingSlipStatus(model).active;
   const trimOverLimit = Boolean(model.trim && model.trim.feasible === false);
   const hasWarn = hasError || solverState === 'degraded' || model.liftedCount > 0 || model.bottomed || isSlopeSlip || trimOverLimit || (tests.length > 0 && passed < tests.length);
 
@@ -18985,12 +19099,20 @@ function refreshTelemetry(model) {
       detail.textContent = invalidTrim
         ? `${model.trim.limitLabel}；当前结果不能作为稳态初值。`
         : `${model.trim.limitLabel}；已按安全极限 ${model.trim.achievedLatG.toFixed(2)} G 输出有效稳态初值。`;
-    } else if (sim && sim.sliding && sim.branch !== 'tire') {
-      warning.hidden = false;
-      title.textContent = '切向摩擦不足，车辆滑移';
-      detail.textContent = `μ_req ${model.frictionDemand.toFixed(3)} > μ ${model.frictionCapacity.toFixed(2)}；台架静驻车使用库仑摩擦，按“重置姿态”可回到台面中心。`;
     } else {
-      warning.hidden = true;
+      const slipStatus = parkingSlipStatus(model);
+      if (slipStatus.active) {
+        warning.hidden = false;
+        if (slipStatus.slopeShortfall) {
+          title.textContent = '切向摩擦不足，车辆滑移';
+          detail.textContent = `μ_req ${model.frictionDemand.toFixed(3)} > μ ${model.frictionCapacity.toFixed(2)}；台架静驻车使用库仑摩擦，按“重置姿态”可回到台面中心。`;
+        } else {
+          title.textContent = '车辆切向滑移';
+          detail.textContent = '车体相对台面存在切向滑移，静摩擦恢复后自动驻停；按“重置姿态”可回到台面中心。';
+        }
+      } else {
+        warning.hidden = true;
+      }
     }
   }
 
@@ -19085,10 +19207,25 @@ function bindControls() {
       listenUI(input, 'change', () => {
         applyStateChange(param, input.checked, { rebuild: false });
         if (param === 'xray') {
+          if (typeof applyXray === 'function') applyXray();
           const button = document.getElementById('btnXray');
           if (button) {
             button.classList.toggle('is-active', state.xray);
             button.setAttribute('aria-pressed', String(state.xray));
+          }
+        } else if (param === 'showParts') {
+          const button = document.getElementById('btnPartLabels');
+          if (button) {
+            button.classList.toggle('is-active', Boolean(state.showParts));
+            button.setAttribute('aria-pressed', String(Boolean(state.showParts)));
+          }
+        } else if (param === 'showTires') {
+          const showTires = state.showTires !== false;
+          if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
+          const button = document.getElementById('btnTires');
+          if (button) {
+            button.classList.toggle('is-active', showTires);
+            button.setAttribute('aria-pressed', String(showTires));
           }
         } else if (param === 'excitationLoop') {
           syncExcitationLoopLive(state.excitationLoop);
@@ -19118,6 +19255,7 @@ function bindControls() {
           regime: nextRegime,
           venue: nextVenue
         };
+        if (value <= 0) condPatch.speedHold = false;
         if (prevVenue !== 'provingGround' && nextVenue === 'provingGround') {
           condPatch.slope = 0;
           condPatch.bank = 0;
@@ -19415,6 +19553,10 @@ function bindControls() {
 
   const btnXray = document.getElementById('btnXray');
   if (btnXray) listenUI(btnXray, 'click', () => setXray(!state.xray));
+  const btnPartLabels = document.getElementById('btnPartLabels');
+  if (btnPartLabels) listenUI(btnPartLabels, 'click', () => setShowParts(!state.showParts));
+  const btnTires = document.getElementById('btnTires');
+  if (btnTires) listenUI(btnTires, 'click', () => setShowTires(!state.showTires));
   const btnAuto = document.getElementById('btnAutoRotate');
   if (btnAuto) listenUI(btnAuto, 'click', () => setAutoRotate(!autoRotate));
   const btnInspect = document.getElementById('btnInspect');
@@ -19542,6 +19684,12 @@ function bindKeyboard() {
       event.preventDefault();
     } else if (key === 'x') {
       setXray(!state.xray);
+      event.preventDefault();
+    } else if (key === 'l') {
+      setShowParts(!state.showParts);
+      event.preventDefault();
+    } else if (key === 't') {
+      setShowTires(!state.showTires);
       event.preventDefault();
     } else if (key === 'f') {
       if (typeof applyRigPatch === 'function') applyRigPatch('view', { showLoads: !state.showLoads });
@@ -21119,6 +21267,7 @@ function calibrateRack(sim, steerDeg) {
 function updateSceneFromModel(model, { updateLabels = true } = {}) {
   if (appDisposed || !S.scene || !S.roadGroup || !S.carRoot) return;
   if (typeof applyXray === 'function') applyXray();
+  if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
   S.roadGroup.quaternion.copy(model.frame.q);
   S.roadGroup.updateMatrixWorld(true);
   updateCar(model);
@@ -21165,6 +21314,7 @@ function processPendingRebuild(now) {
     const model = simBuildModel(SIM, state);
     buildCar(model);
     applyXray();
+    if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
     S.roadGroup.quaternion.copy(model.frame.q);
     S.roadGroup.updateMatrixWorld(true);
     updateCar(model);
@@ -21246,6 +21396,8 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     return;
   }
   PENDING.lastPolicy = 'display';
+  if (typeof applyXray === 'function') applyXray();
+  if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
   UI.refreshTelemetry(UI.lastModel);
   if (UI.lastModel) {
     updateOverlays(UI.lastModel);
@@ -21540,6 +21692,7 @@ function commitRigLayerPatch(layer, patch, options = {}) {
     console.warn('[FS-01] geometry dimensions changed; rebuild:false is ignored');
   }
   if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
+  if (Object.prototype.hasOwnProperty.call(patch, 'showTires') && typeof applyWheelVisibility === 'function') applyWheelVisibility();
   if (Object.prototype.hasOwnProperty.call(patch, 'cameraMode') && typeof setCameraMode === 'function') {
     setCameraMode(state.cameraMode);
   }
@@ -21738,6 +21891,7 @@ function bindGlobalAPI() {
       }
       syncRigFromFlat(merged);
       if (Object.prototype.hasOwnProperty.call(patch, 'xray')) applyXray();
+      if (Object.prototype.hasOwnProperty.call(patch, 'showTires') && typeof applyWheelVisibility === 'function') applyWheelVisibility();
       if (Object.prototype.hasOwnProperty.call(patch, 'cameraMode') && typeof setCameraMode === 'function') {
         setCameraMode(state.cameraMode);
       }
@@ -21901,6 +22055,7 @@ function bindGlobalAPI() {
         : [],
       rockerAngles: (CAR.corners || []).map((corner) => corner.angle),
       wheelPos: (CAR.corners || []).map((corner) => (corner.wheelRoot ? corner.wheelRoot.position.toArray() : null)),
+      tiresVisible: (CAR.tyreGroups || []).map((group) => Boolean(group && group.visible)),
       wheelSpinZ: (CAR.corners || []).map((corner) => (corner.spinner ? corner.spinner.rotation.z : 0)),
       rackShiftMm: CAR.diag.rackTravelMm,
       stretch: {

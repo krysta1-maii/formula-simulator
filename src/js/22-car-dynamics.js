@@ -68,7 +68,11 @@ function buildWheelAssembly(corner, model) {
   const spinner = new THREE.Group();
   root.add(spinner);
 
-  const addWheelMesh = (mesh, parent = spinner, cast = true) => {
+  const tyreGroup = new THREE.Group();
+  tyreGroup.name = 'tyre-rim-' + wheel.key;
+  spinner.add(tyreGroup);
+
+  const addWheelMesh = (mesh, parent = tyreGroup, cast = true) => {
     mesh.castShadow = cast;
     mesh.receiveShadow = true;
     parent.add(mesh);
@@ -99,12 +103,12 @@ function buildWheelAssembly(corner, model) {
     band.position.z = side * (width / 2 + 0.0025);
     if (side < 0) band.rotation.y = Math.PI;
     band.castShadow = false;
-    addWheelMesh(band, spinner, false);
+    addWheelMesh(band, tyreGroup, false);
     const bandInner = new THREE.Mesh(new THREE.RingGeometry(R * 0.70, R * 0.715, 64), MAT.tyreBandLight);
     bandInner.position.z = side * (width / 2 + 0.0027);
     if (side < 0) bandInner.rotation.y = Math.PI;
     bandInner.castShadow = false;
-    addWheelMesh(bandInner, spinner, false);
+    addWheelMesh(bandInner, tyreGroup, false);
   }
 
   // Rim barrel.
@@ -187,7 +191,7 @@ function buildWheelAssembly(corner, model) {
   const disc = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.46, R * 0.46, 0.022, 44), MAT.brakeDisc);
   disc.geometry.rotateX(Math.PI / 2);
   disc.position.z = discZ;
-  addWheelMesh(disc);
+  addWheelMesh(disc, spinner);
   const holeBase = new THREE.CylinderGeometry(0.007, 0.007, 0.025, 6);
   holeBase.rotateX(Math.PI / 2);
   const holeParts = [];
@@ -204,7 +208,7 @@ function buildWheelAssembly(corner, model) {
   const discHat = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.17, R * 0.20, 0.075, 24), MAT.darkMetal);
   discHat.geometry.rotateX(Math.PI / 2);
   discHat.position.z = discZ;
-  addWheelMesh(discHat);
+  addWheelMesh(discHat, spinner);
 
   // Non-rotating upright, built from the wheel-local joints that the links and
   // the push/pull rod actually use. Every boss reaches the real ball-joint
@@ -274,6 +278,7 @@ function buildWheelAssembly(corner, model) {
 
   corner.wheelRoot = root;
   corner.spinner = spinner;
+  corner.tyreGroup = tyreGroup;
   corner.wheelLocalPoints = corner.wheelLocal;
   return root;
 }
@@ -1757,6 +1762,7 @@ function buildCar(model) {
 
   CAR.shellMeshes = [];
   CAR.wheels = [];
+  CAR.tyreGroups = [];
   CAR.corners = model.suspension && model.suspension.corners
     ? model.suspension.corners
     : buildCornerData(model);
@@ -1786,6 +1792,7 @@ function buildCar(model) {
   CAR.dims = model.dims;
   CAR.built = false;
   CAR.lastXray = null;
+  CAR.lastShowTires = null;
 
   const initialPos = model.bodyPos || { x: 0, y: model.heave || 0, z: 0 };
   S.bodyPivot.position.set(initialPos.x, initialPos.y, initialPos.z);
@@ -1800,6 +1807,7 @@ function buildCar(model) {
   for (const corner of CAR.corners) {
     buildWheelAssembly(corner, model);
     CAR.wheels.push(corner.wheelRoot);
+    if (corner.tyreGroup) CAR.tyreGroups.push(corner.tyreGroup);
     CAR.rockers.push(corner.rocker);
   }
 
@@ -1809,6 +1817,7 @@ function buildCar(model) {
   finishCarBuild(model);
   CAR.built = true;
   applyXray(true);
+  applyWheelVisibility(true);
   updateCar(model);
   S.scene.updateMatrixWorld(true);
 }

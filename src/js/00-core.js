@@ -192,6 +192,7 @@ const RIG_DEFAULTS = Object.freeze({
     showCG: true,
     showLabels: false,
     showParts: true,
+    showTires: true,
     cameraMode: 'preset',
     playbackRate: 1
   })
@@ -252,6 +253,7 @@ const DEFAULTS = Object.freeze({
   showCG: RIG_DEFAULTS.view.showCG,
   showLabels: RIG_DEFAULTS.view.showLabels,
   showParts: RIG_DEFAULTS.view.showParts,
+  showTires: RIG_DEFAULTS.view.showTires,
   xray: RIG_DEFAULTS.view.xray,
   units: RIG_DEFAULTS.view.units,
   cameraMode: RIG_DEFAULTS.view.cameraMode,
@@ -275,7 +277,7 @@ const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRea
 const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR', 'tireCompound', 'brakeBias', 'aeroLevel', 'aeroBalance']);
 const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction', 'speedKph', 'targetLatG', 'turnRadiusM', 'speedHold']);
 const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'throttle', 'brake', 'excitationLoop', 'excitation']);
-const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'cameraMode', 'playbackRate']);
+const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'showTires', 'cameraMode', 'playbackRate']);
 
 // B3-2: geometry generations. Six dimension keys define one immutable
 // hard-point set; the revision is allocated monotonically and the active
@@ -430,6 +432,7 @@ function flatFromRig(rig = RIG_CONFIG) {
     showCG: rig.view.showCG,
     showLabels: rig.view.showLabels,
     showParts: rig.view.showParts,
+    showTires: rig.view.showTires,
     cameraMode: rig.view.cameraMode,
     playbackRate: rig.view.playbackRate
   };
@@ -499,6 +502,7 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.view.showCG = s.showCG;
   RIG_CONFIG.view.showLabels = s.showLabels;
   RIG_CONFIG.view.showParts = s.showParts;
+  RIG_CONFIG.view.showTires = s.showTires;
   RIG_CONFIG.view.cameraMode = s.cameraMode;
   RIG_CONFIG.view.playbackRate = s.playbackRate;
 
@@ -580,7 +584,7 @@ function sanitizeState(input, base = DEFAULTS) {
   else if (has('steer') && !has('steerDeg')) out.steerDeg = out.steer;
   else if (has('steerDeg') && has('steer')) out.steer = out.steerDeg;
 
-  for (const key of ['showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold', 'speedHold', 'excitationLoop']) {
+  for (const key of ['showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'showTires', 'xray', 'steerHold', 'speedHold', 'excitationLoop']) {
     if (has(key) && typeof input[key] === 'boolean') out[key] = input[key];
   }
   if (has('units') && (input.units === 'kg' || input.units === 'N')) out.units = input.units;

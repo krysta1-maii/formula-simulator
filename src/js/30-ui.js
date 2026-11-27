@@ -211,6 +211,18 @@ function syncControlsFromState() {
     xrayButton.classList.toggle('is-active', Boolean(state.xray));
     xrayButton.setAttribute('aria-pressed', String(Boolean(state.xray)));
   }
+  const partLabelsButton = document.getElementById('btnPartLabels');
+  if (partLabelsButton) {
+    const showParts = Boolean(state.showParts);
+    partLabelsButton.classList.toggle('is-active', showParts);
+    partLabelsButton.setAttribute('aria-pressed', String(showParts));
+  }
+  const tiresButton = document.getElementById('btnTires');
+  if (tiresButton) {
+    const showTires = state.showTires !== false;
+    tiresButton.classList.toggle('is-active', showTires);
+    tiresButton.setAttribute('aria-pressed', String(showTires));
+  }
   updateRoadChips();
   updateChassisPresetChips();
   updatePlaybackButtons();
@@ -272,6 +284,7 @@ function applyVenueUI(venue) {
   if (venue === 'rig') {
     patch.regime = 'static';
     patch.speedKph = 0;
+    patch.speedHold = false;
   } else {
     patch.slope = 0;
     patch.bank = 0;
@@ -309,6 +322,7 @@ function applyRegimeUI(regime) {
   } else {
     patch.speedKph = 0;
     patch.targetLatG = 0;
+    patch.speedHold = false;
   }
   applyRigPatch('condition', patch);
   syncControlsFromState();
@@ -740,6 +754,48 @@ function setXray(enabled) {
   refreshAll({ rebuild: false });
 }
 
+function setShowParts(enabled, { toast = true } = {}) {
+  const next = Boolean(enabled);
+  if (typeof applyRigPatch === 'function') applyRigPatch('view', { showParts: next });
+  else state.showParts = next;
+  const checkbox = document.getElementById('showParts');
+  if (checkbox) checkbox.checked = Boolean(state.showParts);
+  const button = document.getElementById('btnPartLabels');
+  if (button) {
+    button.classList.toggle('is-active', Boolean(state.showParts));
+    button.setAttribute('aria-pressed', String(Boolean(state.showParts)));
+  }
+  if (typeof persistRigLayers === 'function') persistRigLayers(['view']);
+  else persistState(['view']);
+  refreshAll({ rebuild: false });
+  if (toast) {
+    showToast(state.showParts
+      ? (state.xray ? '已显示机构名称标签' : '已开启机构名称标签（开启透视后显示）')
+      : '已隐藏机构名称标签');
+  }
+}
+
+function setShowTires(enabled, { toast = true } = {}) {
+  const next = Boolean(enabled);
+  if (typeof applyRigPatch === 'function') applyRigPatch('view', { showTires: next });
+  else state.showTires = next;
+  const showTires = state.showTires !== false;
+  const checkbox = document.getElementById('showTires');
+  if (checkbox) checkbox.checked = showTires;
+  const button = document.getElementById('btnTires');
+  if (button) {
+    button.classList.toggle('is-active', showTires);
+    button.setAttribute('aria-pressed', String(showTires));
+  }
+  if (typeof persistRigLayers === 'function') persistRigLayers(['view']);
+  else persistState(['view']);
+  if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
+  refreshAll({ rebuild: false });
+  if (toast) {
+    showToast(showTires ? '已恢复渲染轮胎' : '已隐藏轮胎与轮辋（保留悬架、立柱与制动盘）');
+  }
+}
+
 function setAutoRotate(enabled) {
   if (enabled && REDUCED_MOTION) {
     showToast('系统已开启“减少动态效果”，环绕动画保持关闭');
@@ -832,6 +888,7 @@ function resetAll() {
   syncControlsFromState();
   setAutoRotate(false);
   applyXray();
+  if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
   persistState();
   resetCamera(false);
   resetInspectButton();
@@ -1925,6 +1982,19 @@ function resetHealthHysteresis() {
   UI.prevHasWarn = false;
 }
 
+function parkingSlipStatus(model) {
+  const sim = model && model.sim ? model.sim : null;
+  if (!sim || !sim.sliding || sim.branch === 'tire') {
+    return { active: false, slopeShortfall: false };
+  }
+  const slopeShortfall = Number.isFinite(model.frictionDemand) && Number.isFinite(model.frictionCapacity) &&
+    model.frictionDemand > model.frictionCapacity + 1e-6;
+  const demandExceeded = Number.isFinite(sim.demand) && Number.isFinite(sim.capacity) &&
+    sim.demand > sim.capacity + 1e-3;
+  const movingSlip = Number.isFinite(sim.slipSpeed) && sim.slipSpeed > 0.01;
+  return { active: slopeShortfall || demandExceeded || movingSlip, slopeShortfall };
+}
+
 function refreshHealthBar(model) {
   const bar = document.getElementById('healthBar');
   const dot = document.getElementById('healthDot');
@@ -1937,7 +2007,7 @@ function refreshHealthBar(model) {
   const passed = tests.filter((t) => t.ok).length;
   const dropped = sim && Number.isFinite(sim.droppedTime) ? sim.droppedTime : 0;
   const hasError = solverState === 'failed' || (sim && (!sim.finite || sim.recovered));
-  const isSlopeSlip = Boolean(sim && sim.sliding && sim.branch !== 'tire');
+  const isSlopeSlip = parkingSlipStatus(model).active;
   const trimOverLimit = Boolean(model.trim && model.trim.feasible === false);
   const hasWarn = hasError || solverState === 'degraded' || model.liftedCount > 0 || model.bottomed || isSlopeSlip || trimOverLimit || (tests.length > 0 && passed < tests.length);
 
@@ -2202,12 +2272,20 @@ function refreshTelemetry(model) {
       detail.textContent = invalidTrim
         ? `${model.trim.limitLabel}；当前结果不能作为稳态初值。`
         : `${model.trim.limitLabel}；已按安全极限 ${model.trim.achievedLatG.toFixed(2)} G 输出有效稳态初值。`;
-    } else if (sim && sim.sliding && sim.branch !== 'tire') {
-      warning.hidden = false;
-      title.textContent = '切向摩擦不足，车辆滑移';
-      detail.textContent = `μ_req ${model.frictionDemand.toFixed(3)} > μ ${model.frictionCapacity.toFixed(2)}；台架静驻车使用库仑摩擦，按“重置姿态”可回到台面中心。`;
     } else {
-      warning.hidden = true;
+      const slipStatus = parkingSlipStatus(model);
+      if (slipStatus.active) {
+        warning.hidden = false;
+        if (slipStatus.slopeShortfall) {
+          title.textContent = '切向摩擦不足，车辆滑移';
+          detail.textContent = `μ_req ${model.frictionDemand.toFixed(3)} > μ ${model.frictionCapacity.toFixed(2)}；台架静驻车使用库仑摩擦，按“重置姿态”可回到台面中心。`;
+        } else {
+          title.textContent = '车辆切向滑移';
+          detail.textContent = '车体相对台面存在切向滑移，静摩擦恢复后自动驻停；按“重置姿态”可回到台面中心。';
+        }
+      } else {
+        warning.hidden = true;
+      }
     }
   }
 
@@ -2302,10 +2380,25 @@ function bindControls() {
       listenUI(input, 'change', () => {
         applyStateChange(param, input.checked, { rebuild: false });
         if (param === 'xray') {
+          if (typeof applyXray === 'function') applyXray();
           const button = document.getElementById('btnXray');
           if (button) {
             button.classList.toggle('is-active', state.xray);
             button.setAttribute('aria-pressed', String(state.xray));
+          }
+        } else if (param === 'showParts') {
+          const button = document.getElementById('btnPartLabels');
+          if (button) {
+            button.classList.toggle('is-active', Boolean(state.showParts));
+            button.setAttribute('aria-pressed', String(Boolean(state.showParts)));
+          }
+        } else if (param === 'showTires') {
+          const showTires = state.showTires !== false;
+          if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
+          const button = document.getElementById('btnTires');
+          if (button) {
+            button.classList.toggle('is-active', showTires);
+            button.setAttribute('aria-pressed', String(showTires));
           }
         } else if (param === 'excitationLoop') {
           syncExcitationLoopLive(state.excitationLoop);
@@ -2335,6 +2428,7 @@ function bindControls() {
           regime: nextRegime,
           venue: nextVenue
         };
+        if (value <= 0) condPatch.speedHold = false;
         if (prevVenue !== 'provingGround' && nextVenue === 'provingGround') {
           condPatch.slope = 0;
           condPatch.bank = 0;
@@ -2632,6 +2726,10 @@ function bindControls() {
 
   const btnXray = document.getElementById('btnXray');
   if (btnXray) listenUI(btnXray, 'click', () => setXray(!state.xray));
+  const btnPartLabels = document.getElementById('btnPartLabels');
+  if (btnPartLabels) listenUI(btnPartLabels, 'click', () => setShowParts(!state.showParts));
+  const btnTires = document.getElementById('btnTires');
+  if (btnTires) listenUI(btnTires, 'click', () => setShowTires(!state.showTires));
   const btnAuto = document.getElementById('btnAutoRotate');
   if (btnAuto) listenUI(btnAuto, 'click', () => setAutoRotate(!autoRotate));
   const btnInspect = document.getElementById('btnInspect');
@@ -2759,6 +2857,12 @@ function bindKeyboard() {
       event.preventDefault();
     } else if (key === 'x') {
       setXray(!state.xray);
+      event.preventDefault();
+    } else if (key === 'l') {
+      setShowParts(!state.showParts);
+      event.preventDefault();
+    } else if (key === 't') {
+      setShowTires(!state.showTires);
       event.preventDefault();
     } else if (key === 'f') {
       if (typeof applyRigPatch === 'function') applyRigPatch('view', { showLoads: !state.showLoads });

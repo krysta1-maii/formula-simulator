@@ -469,6 +469,10 @@
             <span><b>机构标注</b><small>剖视时标出转向、传动与防倾杆位置</small></span>
             <span class="switch"><input type="checkbox" id="showParts" data-param="showParts" checked><i></i></span>
           </label>
+          <label class="switch-row">
+            <span><b>渲染轮胎</b><small>关闭可隐藏轮胎与轮辋，清晰观察悬架立柱与连杆</small></span>
+            <span class="switch"><input type="checkbox" id="showTires" data-param="showTires" checked><i></i></span>
+          </label>
         </section>
       </div>
     </div>
@@ -714,6 +718,8 @@
     <span class="tool-sep"></span>
     <div class="tool-group">
       <button type="button" class="tool-btn" id="btnXray" aria-pressed="false"><span class="tool-glyph">◫</span>透视</button>
+      <button type="button" class="tool-btn is-active" id="btnPartLabels" aria-pressed="true" title="显示/隐藏机构名称标签 (L)"><span class="tool-glyph">⌗</span>标签</button>
+      <button type="button" class="tool-btn is-active" id="btnTires" aria-pressed="true" title="显示/隐藏轮胎与轮辋 (T)"><span class="tool-glyph">◎</span>轮胎</button>
       <button type="button" class="tool-btn" id="btnOrtho" aria-pressed="false" title="正交投影 (O)"><span class="tool-glyph">▱</span>正交</button>
       <button type="button" class="tool-btn" id="btnAutoRotate" aria-pressed="false"><span class="tool-glyph">↻</span>环绕</button>
     </div>
@@ -813,7 +819,7 @@
               <li><span>拖动</span> 环绕观察，滚轮以光标为中心缩放，右键/中键或 Shift+拖动平移，双击重置</li>
               <li><span>画布键盘</span> 聚焦画布后，方向键旋转，Shift+方向键平移，+ / − 或 PageUp / PageDown 缩放</li>
               <li><span>1 – 5</span> 切换三分之四、侧视、前视、后视、顶视；<span>O</span> 切换正交/透视，<span>R</span> 重置视角，<span>Z</span> 纯净视口</li>
-              <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆）</li>
+              <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆），<span>L</span> 机构标签，<span>T</span> 渲染轮胎</li>
               <li><span>F</span> 轮载矢量，<span>G</span> 质心，<span>H</span> 水平路面，<span>空格</span> 暂停/继续（焦点不在控件上时）</li>
               <li><span>精调与对比</span> 点击任意参数数值直接输入，双击滑块复位默认值；跑完实验后在底部示波坞点“锁定基准 A”同屏对比</li>
             </ul>

@@ -1186,6 +1186,8 @@ function simEvaluate(sim, dt = SIM_DT) {
   const speedHoldActive = maneuverControls
     ? Boolean(maneuverControls.speedHold)
     : Boolean(source.speedHold);
+  const targetSpeedMs = (Number.isFinite(source.speedKph) ? source.speedKph : 0) / 3.6;
+  const speedHoldEngaged = speedHoldActive && driverBrake <= 1e-3 && targetSpeedMs > 1;
   const wheelOmega = bodyState.wheelOmega || [0, 0, 0, 0];
   const wheelRadius = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
   const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.305;
@@ -1241,7 +1243,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     if (planarSpeed > SIM_ARREST_SPEED) { mode = 'SLIP'; reason = 'speed'; }
     else if (Math.abs(omegaRoad[1]) > SIM_ARREST_RATE) { mode = 'SLIP'; reason = 'yaw'; }
     else if (maxSlipSpeed > SIM_ARREST_SPEED) { mode = 'SLIP'; reason = 'slip'; }
-    else if (useTireBranch && (driverThrottle > 1e-6 || speedHoldActive || hasManeuver || wheelMaxSpeed > SIM_ARREST_SPEED)) {
+    else if (useTireBranch && (driverThrottle > 1e-6 || speedHoldEngaged || hasManeuver || wheelMaxSpeed > SIM_ARREST_SPEED)) {
       mode = 'SLIP';
       reason = driverThrottle > 1e-6 || hasManeuver ? 'drive' : 'wheel';
     }
@@ -1275,7 +1277,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     _drivelineParamScratch.throttle = driverThrottle;
     _drivelineParamScratch.brake = driverBrake;
     _drivelineParamScratch.speedHold = speedHoldActive;
-    _drivelineParamScratch.targetSpeedMs = (Number.isFinite(source.speedKph) ? source.speedKph : 0) / 3.6;
+    _drivelineParamScratch.targetSpeedMs = targetSpeedMs;
     _drivelineParamScratch.trimThrottle = trimThrottle > 0 ? trimThrottle : null;
     _drivelineParamScratch.bodyForwardSpeed = bodyForwardSpeed;
     _drivelineParamScratch.planarSpeed = planarSpeed;
@@ -2215,6 +2217,12 @@ function simBuildModel(sim, source = state, options = null) {
   const forceError = Math.abs(sumLoads + reference.mass * vertical[1] - aeroDownforceN);
   const momentXError = Math.abs(evaluation.moment[0]);
   const momentZError = Math.abs(evaluation.moment[2]);
+  const contactBranch = evaluation.contactNext && evaluation.contactNext.branch
+    ? evaluation.contactNext.branch
+    : (sim.contact && sim.contact.branch ? sim.contact.branch : 'parking');
+  const contactReason = evaluation.contactNext
+    ? evaluation.contactNext.reason
+    : (sim.contact ? sim.contact.reason : null);
   const simInfo = {
     time: sim.time,
     running: sim.running,
@@ -2243,12 +2251,12 @@ function simBuildModel(sim, source = state, options = null) {
     solverDegraded: Boolean(sim.solverDegraded || evaluation.degraded),
     solverFailed: Boolean(sim.solverFailed),
     mode: sim.contact ? sim.contact.mode : 'HOLD',
-    branch: sim.contact && sim.contact.branch ? sim.contact.branch : 'parking',
+    branch: contactBranch,
     dwell: sim.contact ? sim.contact.dwell : 0,
     since: sim.contact ? sim.contact.since : 0,
     changes: sim.contact ? sim.contact.changes : 0,
     lastChangeStep: sim.contact ? sim.contact.lastChangeStep : 0,
-    reason: sim.contact ? sim.contact.reason : null,
+    reason: contactReason,
     slipSpeed: sim.contact ? sim.contact.slipSpeed : 0,
     usage: sim.contact ? sim.contact.usage : 0,
     throttleEff: evaluation.throttleEff || 0,

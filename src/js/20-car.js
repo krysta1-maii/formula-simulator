@@ -9,6 +9,7 @@ const CAR = {
   skinMountGroup: null,
   shellMeshes: [],
   wheels: [],
+  tyreGroups: [],
   corners: [],
   links: [],
   joints: [],
@@ -76,6 +77,7 @@ const CAR = {
   geometryRevision: 0,
   built: false,
   lastXray: null,
+  lastShowTires: null,
   aeroFlaps: { front: [], rear: [] },
   dims: null
 };
@@ -233,6 +235,7 @@ function clearCarReferences() {
   CAR.skinMountGroup = null;
   CAR.shellMeshes = [];
   CAR.wheels = [];
+  CAR.tyreGroups = [];
   CAR.corners = [];
   CAR.links = [];
   CAR.joints = [];
@@ -244,6 +247,7 @@ function clearCarReferences() {
   CAR.steeringWheel = null;
   CAR.aeroFlaps = { front: [], rear: [] };
   CAR.lastXray = null;
+  CAR.lastShowTires = null;
   CAR.mechanics = {
     steeringRack: false,
     steeringColumn: false,
@@ -370,6 +374,15 @@ function applyXray(force = false) {
       mesh.material = enabled ? MAT.xray : mesh.userData.originalMaterial;
       mesh.renderOrder = enabled ? 4 : 0;
     }
+  }
+}
+
+function applyWheelVisibility(force = false) {
+  const visible = state.showTires !== false;
+  if (!force && CAR.lastShowTires === visible) return;
+  CAR.lastShowTires = visible;
+  for (const group of CAR.tyreGroups) {
+    if (group) group.visible = visible;
   }
 }
 

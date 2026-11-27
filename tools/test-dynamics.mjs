@@ -545,6 +545,26 @@ function contactMode(sim) {
     cases.map((item) => item.ev.arrest.yawMoment.toFixed(4) + ' vs ' + item.expected.toFixed(4)).join(' · ')
   );
 }
+{
+  const sim = simCreate(make({ venue: 'provingGround', regime: 'static', speedKph: 0, speedHold: true }));
+  simRunFor(sim, 1.0);
+  const model = simBuildModel(sim);
+  check(
+    'stationary provingGround with speedHold=true and speedKph=0 stays in HOLD without sliding',
+    sim.contact.mode === 'HOLD' && sim.flags.sliding === false && sim.contact.changes === 0 && model.sim.sliding === false,
+    sim.contact.mode + ' · changes ' + sim.contact.changes + ' · sliding ' + String(model.sim.sliding)
+  );
+}
+{
+  const sim = simCreate(make({ venue: 'provingGround', regime: 'static', speedKph: 0 }));
+  simSetDriverInput(sim, { throttle: 0.4 });
+  const model = simBuildModel(sim);
+  check(
+    'simBuildModel pairs throttle-initiated sliding with tire branch instead of parking',
+    model.sim.branch === 'tire' && !(model.sim.sliding && model.sim.branch !== 'tire'),
+    'sliding=' + String(model.sim.sliding) + ' · branch=' + String(model.sim.branch)
+  );
+}
 
 console.log('\n[11] impulse frame');
 function cross3(a, b) {

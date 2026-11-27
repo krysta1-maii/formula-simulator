@@ -939,6 +939,61 @@ try {
 
   await evaluate("document.getElementById('btnStopLoop').click(); document.getElementById('excitationLoop').click();");
 
+  // Stationary slip warning fix, mechanism label toggle (L), tire rendering toggle (T), and toolbar layout checks.
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate("document.getElementById('btnManSteer').click(); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.2);");
+  await evaluate("document.querySelector('[data-regime=\"static\"]').click()");
+  const afterStaticClick = await evaluateJson("({ state: window.FSApp.getState(), snap: window.FSApp.getSnapshot(), warningHidden: document.getElementById('solverWarning').hidden })");
+  check('switching from stepSteer back to static clears speedHold and keeps slip warning hidden',
+    afterStaticClick.state.speedHold === false && afterStaticClick.snap.sim.sliding === false && afterStaticClick.warningHidden === true,
+    JSON.stringify({ speedHold: afterStaticClick.state.speedHold, sliding: afterStaticClick.snap.sim.sliding, warningHidden: afterStaticClick.warningHidden }));
+
+  await evaluate("window.FSApp.setCondition({ venue: 'provingGround', regime: 'static', speedKph: 0, speedHold: true }); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.5);");
+  const heldStatic = await evaluateJson("({ snap: window.FSApp.getSnapshot(), warningHidden: document.getElementById('solverWarning').hidden })");
+  check('stationary provingGround with speedHold=true and speedKph=0 stays parked without slip warning',
+    heldStatic.snap.sim.sliding === false && heldStatic.warningHidden === true,
+    JSON.stringify({ mode: heldStatic.snap.sim.mode, sliding: heldStatic.snap.sim.sliding, warningHidden: heldStatic.warningHidden }));
+
+  await evaluate("document.getElementById('btnXray').click()");
+  await waitFor(client, "document.querySelectorAll('.part-label:not(.is-hidden)').length === 5", 2000);
+  const labelsVisibleBefore = await evaluate("document.querySelectorAll('.part-label:not(.is-hidden)').length");
+  await evaluate("document.getElementById('btnPartLabels').click()");
+  const labelsHiddenState = await evaluateJson("({ count: document.querySelectorAll('.part-label:not(.is-hidden)').length, showParts: window.FSApp.getState().showParts, checked: document.getElementById('showParts').checked, pressed: document.getElementById('btnPartLabels').getAttribute('aria-pressed') })");
+  await evaluate('document.activeElement && document.activeElement.blur()');
+  await press(client, 'l', 'KeyL', 76);
+  const labelsRestoredCount = await evaluate("document.querySelectorAll('.part-label:not(.is-hidden)').length");
+  check('mechanism label button and L shortcut hide and restore .part-label tags',
+    labelsVisibleBefore === 5 && labelsHiddenState.count === 0 && labelsHiddenState.showParts === false &&
+      labelsHiddenState.checked === false && labelsHiddenState.pressed === 'false' && labelsRestoredCount === 5,
+    JSON.stringify({ labelsVisibleBefore, labelsHiddenState, labelsRestoredCount }));
+  await evaluate("document.getElementById('btnXray').click()");
+
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await evaluate("document.getElementById('btnTires').click()");
+  const tiresHiddenState = await evaluateJson("({ showTires: window.FSApp.getState().showTires, checked: document.getElementById('showTires').checked, pressed: document.getElementById('btnTires').getAttribute('aria-pressed'), probe: window.FSApp.getSceneProbe(), stored: JSON.parse(localStorage.getItem('fs01.rig.view.v2') || '{}') })");
+  await evaluate('document.activeElement && document.activeElement.blur()');
+  await press(client, 't', 'KeyT', 84);
+  const tiresRestoredProbe = await evaluateJson("({ showTires: window.FSApp.getState().showTires, probe: window.FSApp.getSceneProbe() })");
+  check('tire toggle button and T shortcut hide and restore outer tires while preserving linkage closure',
+    tiresHiddenState.showTires === false && tiresHiddenState.checked === false && tiresHiddenState.pressed === 'false' &&
+      Array.isArray(tiresHiddenState.probe.tiresVisible) && tiresHiddenState.probe.tiresVisible.length === 4 &&
+      tiresHiddenState.probe.tiresVisible.every(function (v) { return v === false; }) &&
+      tiresHiddenState.probe.stretch.susp < 0.001 && tiresHiddenState.stored.showTires === false &&
+      tiresRestoredProbe.showTires === true && tiresRestoredProbe.probe.tiresVisible.every(function (v) { return v === true; }),
+    JSON.stringify({ hidden: tiresHiddenState.probe.tiresVisible, restored: tiresRestoredProbe.probe.tiresVisible }));
+
+  for (const [vw, vh] of [[1280, 820], [1185, 820]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 1, mobile: false });
+    await waitForViewport(client, vw, vh);
+    const barLayout = await evaluateJson("(function () { var bar = document.querySelector('.bottom-bar').getBoundingClientRect(); var dock = document.getElementById('oscDock').getBoundingClientRect(); return { left: bar.left, right: bar.right, width: bar.width, bottom: bar.bottom, dockTop: dock.top, vw: innerWidth }; })()");
+    check('bottom toolbar fits cleanly without clipping or overlapping oscDock at ' + vw + 'x' + vh,
+      barLayout.left >= 0 && barLayout.right <= barLayout.vw + 1 && barLayout.bottom <= barLayout.dockTop + 1,
+      JSON.stringify(barLayout));
+  }
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
+  await waitForViewport(client, 1280, 820);
+
   await evaluate('window.FSApp.reset()');
   await waitForRebuild(client);
   await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
