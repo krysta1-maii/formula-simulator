@@ -180,6 +180,7 @@ const RIG_DEFAULTS = Object.freeze({
     steerHold: true,
     throttle: 0,
     brake: 0,
+    excitationLoop: false,
     excitation: null
   }),
   view: Object.freeze({
@@ -242,6 +243,7 @@ const DEFAULTS = Object.freeze({
   steerHold: RIG_DEFAULTS.input.steerHold,
   throttle: RIG_DEFAULTS.input.throttle,
   brake: RIG_DEFAULTS.input.brake,
+  excitationLoop: RIG_DEFAULTS.input.excitationLoop,
   friction: RIG_DEFAULTS.condition.surfaceGrip,
   surfaceGrip: RIG_DEFAULTS.condition.surfaceGrip,
   showLoads: RIG_DEFAULTS.view.showLoads,
@@ -272,7 +274,7 @@ const PLAYBACK_RATES = [1, 0.25, 0.1];
 const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale', 'maxDriveTorque', 'maxBrakeTorque', 'aeroRefClA', 'aeroRefCdA']);
 const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR', 'tireCompound', 'brakeBias', 'aeroLevel', 'aeroBalance']);
 const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip', 'friction', 'speedKph', 'targetLatG', 'turnRadiusM', 'speedHold']);
-const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'throttle', 'brake', 'excitation']);
+const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'throttle', 'brake', 'excitationLoop', 'excitation']);
 const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'cameraMode', 'playbackRate']);
 
 // B3-2: geometry generations. Six dimension keys define one immutable
@@ -419,6 +421,7 @@ function flatFromRig(rig = RIG_CONFIG) {
     steerHold: rig.input.steerHold,
     throttle: rig.input.throttle,
     brake: rig.input.brake,
+    excitationLoop: Boolean(rig.input.excitationLoop),
     units: rig.view.units,
     xray: rig.view.xray,
     showLoads: rig.view.showLoads,
@@ -486,6 +489,7 @@ function syncRigFromFlat(flat = state) {
   RIG_CONFIG.input.steerHold = s.steerHold;
   RIG_CONFIG.input.throttle = s.throttle;
   RIG_CONFIG.input.brake = s.brake;
+  RIG_CONFIG.input.excitationLoop = Boolean(s.excitationLoop);
 
   RIG_CONFIG.view.units = s.units;
   RIG_CONFIG.view.xray = s.xray;
@@ -576,7 +580,7 @@ function sanitizeState(input, base = DEFAULTS) {
   else if (has('steer') && !has('steerDeg')) out.steerDeg = out.steer;
   else if (has('steerDeg') && has('steer')) out.steer = out.steerDeg;
 
-  for (const key of ['showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold', 'speedHold']) {
+  for (const key of ['showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'xray', 'steerHold', 'speedHold', 'excitationLoop']) {
     if (has(key) && typeof input[key] === 'boolean') out[key] = input[key];
   }
   if (has('units') && (input.units === 'kg' || input.units === 'N')) out.units = input.units;
@@ -662,6 +666,7 @@ function loadPersistedState() {
       delete merged.steerDeg;
       delete merged.throttle;
       delete merged.brake;
+      delete merged.excitationLoop;
       delete merged.excitation;
       return sanitizeState(merged);
     }
@@ -674,6 +679,7 @@ function loadPersistedState() {
       delete legacy.steerDeg;
       delete legacy.throttle;
       delete legacy.brake;
+      delete legacy.excitationLoop;
       delete legacy.excitation;
     }
     return sanitizeState(legacy);

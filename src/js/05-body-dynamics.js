@@ -440,6 +440,7 @@ function simCreate(source = state, options = {}) {
     excitation: null,
     maneuverAlteredSpeed: false,
     onSample: null,
+    onExcitationCycle: null,
     contact: simContactState(),
     running: true,
     accumulator: 0,
@@ -650,6 +651,7 @@ function simStartExcitation(sim, kind, params = {}) {
   if (!sim || typeof excitationCreate !== 'function') return null;
   const exc = excitationCreate(kind, sim.time, params);
   if (!exc) return null;
+  exc._tailEntered = false;
   if (exc.category === 'impulse' && exc.params.impulseKind) {
     sim.excitation = exc;
     simApplyImpulse(sim, exc.params.impulseKind, exc.params.scale);
@@ -665,6 +667,60 @@ function simStopExcitation(sim) {
   if (!sim) return;
   sim.excitation = null;
   sim.impulse = null;
+}
+
+function simAdvanceExcitationLoop(sim) {
+  if (!sim || !sim.excitation || !sim.excitation.loop) return false;
+  const exc = sim.excitation;
+  const tail = Number.isFinite(exc.tailDuration) ? exc.tailDuration : 0;
+  const cycleEnd = exc.startTime + exc.duration + tail;
+  if (sim.time + 1e-9 < cycleEnd) return false;
+
+  const nextCycle = (exc.cycleCount || 1) + 1;
+  if (exc.loopMode === 'reset') {
+    const savedSource = sim.reference && sim.reference.source ? Object.assign({}, sim.reference.source) : null;
+    const savedOnSample = sim.onSample;
+    const savedOnCycle = sim.onExcitationCycle;
+    const savedRunning = sim.running;
+    const savedKind = exc.kind;
+    const savedParams = Object.assign({}, exc.initParams || {}, { loop: true, cycleCount: nextCycle });
+    simReset(sim, savedSource || state, { settle: 0 });
+    sim.running = savedRunning;
+    sim.onSample = savedOnSample;
+    sim.onExcitationCycle = savedOnCycle;
+    const nextExc = simStartExcitation(sim, savedKind, savedParams);
+    if (nextExc && typeof sim.onExcitationCycle === 'function') {
+      sim.onExcitationCycle(nextExc, { reset: true });
+    }
+    return Boolean(nextExc);
+  }
+
+  // Continuous seamless loop: keep live vehicle state and wrap planar coords
+  // on the 20 m tile grid if far from the origin so the proving-ground bound
+  // is never hit during extended sessions.
+  if (sim.reference && sim.reference.source && sim.reference.source.venue === 'provingGround') {
+    const dist = Math.hypot(sim.state.x, sim.state.z);
+    if (dist > 2000) {
+      const shiftX = Math.trunc(sim.state.x / 20) * 20;
+      const shiftZ = Math.trunc(sim.state.z / 20) * 20;
+      sim.state.x -= shiftX;
+      sim.state.z -= shiftZ;
+      if (sim.prevVisual) {
+        sim.prevVisual.x -= shiftX;
+        sim.prevVisual.z -= shiftZ;
+      }
+    }
+  }
+  exc.startTime = sim.time;
+  exc.cycleCount = nextCycle;
+  exc._tailEntered = false;
+  if (exc.category === 'impulse' && exc.params && exc.params.impulseKind) {
+    simApplyImpulse(sim, exc.params.impulseKind, exc.params.scale);
+  }
+  if (typeof sim.onExcitationCycle === 'function') {
+    sim.onExcitationCycle(exc, { reset: false });
+  }
+  return true;
 }
 
 function simRoadInverseInertia(q, inertia) {
@@ -1823,11 +1879,21 @@ function simIntegrate(sim, dt) {
   sim.stepCount = (sim.stepCount || 0) + 1;
   if (sim.impulse && sim.time >= sim.impulse.until) sim.impulse = null;
   if (sim.excitation && sim.time >= sim.excitation.startTime + sim.excitation.duration) {
-    const endedCategory = sim.excitation.category;
-    sim.excitation = null;
-    if (endedCategory === 'maneuver') {
-      sim._rackSlope = null;
-      simCalibrateRack(sim);
+    if (sim.excitation.loop) {
+      if (!sim.excitation._tailEntered) {
+        sim.excitation._tailEntered = true;
+        if (sim.excitation.category === 'maneuver') {
+          sim._rackSlope = null;
+          simCalibrateRack(sim);
+        }
+      }
+    } else {
+      const endedCategory = sim.excitation.category;
+      sim.excitation = null;
+      if (endedCategory === 'maneuver') {
+        sim._rackSlope = null;
+        simCalibrateRack(sim);
+      }
     }
   }
   return evaluation;
@@ -1892,6 +1958,9 @@ function simStep(sim, dt = SIM_DT) {
         corners[2].remainingGapMm <= 0 || corners[3].remainingGapMm <= 0,
       excitationActive: Boolean(sim.excitation || sim.impulse)
     });
+  }
+  if (sim.excitation && sim.excitation.loop) {
+    simAdvanceExcitationLoop(sim);
   }
   return evaluation;
 }
@@ -2283,9 +2352,14 @@ function simBuildModel(sim, source = state, options = null) {
       kind: sim.excitation.kind,
       label: sim.excitation.label,
       category: sim.excitation.category,
+      loop: Boolean(sim.excitation.loop),
+      loopMode: sim.excitation.loopMode || 'continuous',
+      cycleCount: sim.excitation.cycleCount || 1,
       active: sim.time >= sim.excitation.startTime && sim.time < sim.excitation.startTime + sim.excitation.duration,
+      inTail: Boolean(sim.excitation.loop) && sim.time >= sim.excitation.startTime + sim.excitation.duration,
       elapsed: Math.max(0, sim.time - sim.excitation.startTime),
       duration: sim.excitation.duration,
+      tailDuration: Number.isFinite(sim.excitation.tailDuration) ? sim.excitation.tailDuration : 0,
       progress: clamp((sim.time - sim.excitation.startTime) / Math.max(sim.excitation.duration, 1e-6), 0, 1)
     } : null,
     solved,

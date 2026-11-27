@@ -1464,5 +1464,66 @@ console.log('\n[18] P2-2 full-vehicle tire, driveline & planar maneuver closed l
   );
 }
 
+console.log('\n[19] excitation & maneuver looping (continuous & reset-replay)');
+{
+  // 19a. 7-post continuous loop (kerbStrike)
+  const rigLoopSim = simCreate(make({ venue: 'rig', regime: 'static', speedKph: 0 }), { settle: 0.2 });
+  let rigCycles = 0;
+  rigLoopSim.onExcitationCycle = (exc, info) => {
+    if (!info.reset) rigCycles = exc.cycleCount;
+  };
+  const rigExc = simStartExcitation(rigLoopSim, 'kerbStrike', { loop: true });
+  const rigPeriod = rigExc.duration + rigExc.tailDuration;
+  simRunFor(rigLoopSim, rigPeriod + 0.15);
+  const rigModel2 = simBuildModel(rigLoopSim, make({ venue: 'rig', regime: 'static', speedKph: 0 }));
+  check(
+    '7-post kerbStrike continuous loop enters cycle 2 seamlessly without reset',
+    rigCycles === 2 && Boolean(rigModel2.excitation && rigModel2.excitation.loop && rigModel2.excitation.cycleCount === 2 && rigModel2.excitation.active) && rigLoopSim.flags.finite,
+    `cycles=${rigCycles} · t=${rigLoopSim.time.toFixed(2)}s · active=${Boolean(rigModel2.excitation && rigModel2.excitation.active)}`
+  );
+  rigLoopSim.excitation.loop = false;
+  simRunFor(rigLoopSim, rigExc.duration + 0.2);
+  check(
+    'disabling loop flag stops kerbStrike after completing current cycle',
+    rigLoopSim.excitation === null,
+    `remaining=${rigLoopSim.excitation ? rigLoopSim.excitation.kind : 'null'}`
+  );
+
+  // 19b. Proving-ground continuous loop (chicaneFlick) + 20 m tile wrap safety
+  const chicaneSrc = make({ venue: 'provingGround', regime: 'cruise', speedKph: 150, speedHold: true });
+  const chicaneSim = simCreate(chicaneSrc);
+  let chicaneCycles = 0;
+  chicaneSim.onExcitationCycle = (exc, info) => {
+    if (!info.reset) chicaneCycles = exc.cycleCount;
+  };
+  const chicaneExc = simStartExcitation(chicaneSim, 'chicaneFlick', { loop: true });
+  chicaneSim.state.x = 2605.3;
+  if (chicaneSim.prevVisual) chicaneSim.prevVisual.x = 2605.3;
+  simRunFor(chicaneSim, chicaneExc.duration + chicaneExc.tailDuration + 0.1);
+  const chicaneSpeedKph = Math.hypot(chicaneSim.state.vx, chicaneSim.state.vz) * 3.6;
+  const chicaneDist = Math.hypot(chicaneSim.state.x, chicaneSim.state.z);
+  check(
+    'proving-ground chicaneFlick continuous loop advances to cycle 2, holds cruise speed and wraps planar coords',
+    chicaneCycles === 2 && chicaneSpeedKph > 120 && chicaneDist < 1000 && chicaneSim.flags.finite,
+    `cycles=${chicaneCycles} · v=${chicaneSpeedKph.toFixed(1)} km/h · dist=${chicaneDist.toFixed(1)} m`
+  );
+
+  // 19c. Transient reset-replay loop (aeroHeavyBrake)
+  const brakeSrc = make({ venue: 'provingGround', regime: 'cruise', speedKph: 300, speedHold: false });
+  const brakeSim = simCreate(brakeSrc);
+  let brakeResetCycles = 0;
+  brakeSim.onExcitationCycle = (exc, info) => {
+    if (info.reset) brakeResetCycles = exc.cycleCount;
+  };
+  const brakeExc = simStartExcitation(brakeSim, 'aeroHeavyBrake', { loop: true });
+  simRunFor(brakeSim, brakeExc.duration + brakeExc.tailDuration + 0.05);
+  const restartedSpeedKph = Math.hypot(brakeSim.state.vx, brakeSim.state.vz) * 3.6;
+  check(
+    'transient aeroHeavyBrake reset-replay loop restores ~300 km/h initial trim and starts cycle 2',
+    brakeResetCycles === 2 && restartedSpeedKph > 275 && Math.abs(brakeSim.state.x) < 20 && brakeSim.excitation && brakeSim.excitation.cycleCount === 2,
+    `cycles=${brakeResetCycles} · v=${restartedSpeedKph.toFixed(1)} km/h · x=${brakeSim.state.x.toFixed(1)} m`
+  );
+}
+
 console.log('\n' + (failures === 0 ? 'PASS' : 'FAIL') + '  ' + (checks - failures) + '/' + checks + ' checks');
 if (failures > 0) process.exitCode = 1;
