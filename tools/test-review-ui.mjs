@@ -11,6 +11,7 @@ import { browserGate, launchBrowser, BrowserEnvError, sleep } from './browser-ru
 
 let failures = 0;
 let checks = 0;
+let envFailure = false;
 let group = 'general';
 
 function check(name, ok, detail = '') {
@@ -318,9 +319,49 @@ try {
     clipboardBefore && copyFinished && clipboardAfter.focused && clipboardAfter.after === clipboardAfter.before,
     JSON.stringify({ clipboardBefore, copyFinished, clipboardAfter }));
 
+  setGroup('P1-8 Zen oscDock inert');
+  await resetDefaults(client);
+  await evaluate("window.FSApp.setOscDockCollapsed(false)");
+  const zenEntered = await evaluateJson(`(function () {
+    var dock = document.getElementById('oscDock');
+    var canvas = document.getElementById('oscCanvas');
+    canvas.focus();
+    var focusedBefore = document.activeElement === canvas;
+    document.getElementById('btnToggleZen').click();
+    return {
+      focusedBefore: focusedBefore,
+      zenHidden: dock.classList.contains('is-zen-hidden'),
+      inert: dock.inert === true,
+      ariaHidden: dock.getAttribute('aria-hidden'),
+      focusStillInDock: dock.contains(document.activeElement)
+    };
+  })()`);
+  let tabEnteredDock = false;
+  for (let i = 0; i < 15; i += 1) {
+    await pressTab(client);
+    if (await evaluate("document.getElementById('oscDock').contains(document.activeElement)")) {
+      tabEnteredDock = true;
+    }
+  }
+  const zenExited = await evaluateJson(`(function () {
+    document.getElementById('btnToggleZen').click();
+    var dock = document.getElementById('oscDock');
+    return {
+      zenHidden: dock.classList.contains('is-zen-hidden'),
+      inert: dock.inert === true,
+      ariaHidden: dock.getAttribute('aria-hidden')
+    };
+  })()`);
+  check('Zen mode marks oscDock inert/aria-hidden, moves focus out and keeps Tab out',
+    zenEntered.focusedBefore && zenEntered.zenHidden && zenEntered.inert && zenEntered.ariaHidden === 'true' &&
+      !zenEntered.focusStillInDock && !tabEnteredDock &&
+      !zenExited.zenHidden && !zenExited.inert && zenExited.ariaHidden === null,
+    JSON.stringify({ zenEntered, tabEnteredDock, zenExited }));
+
   check('no page errors in focused review regressions', pageErrors.length === 0, pageErrors.join(' | '));
 } catch (error) {
   failures += 1;
+  if (error instanceof BrowserEnvError) envFailure = true;
   console.error('FAIL review UI test [' + group + ']:', error && error.message ? error.message : error);
 } finally {
   if (client) await client.close();
@@ -330,6 +371,6 @@ try {
 console.log('');
 if (failures) {
   console.log('FAIL  ' + failures + ' / ' + checks + ' review UI check(s) failed  [artifact ' + built.bytes + ' B  sha256 ' + built.sha256 + ']');
-  process.exit(1);
+  process.exit(envFailure ? 2 : 1);
 }
 console.log('PASS  ' + checks + ' review UI checks  [artifact ' + built.bytes + ' B  sha256 ' + built.sha256 + ']');

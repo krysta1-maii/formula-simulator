@@ -49,6 +49,9 @@
       <button type="button" class="icon-btn" id="btnToggleZen" title="纯净视口 (Z)" aria-label="切换纯净视口" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
       </button>
+      <button type="button" class="icon-btn btn-osc-entry" id="btnToggleOscDock" title="示波器" aria-label="切换底部示波坞" aria-controls="oscDock" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h3.5l2.2-6 3.6 12 2.4-7.5 1.8 1.5H21"/></svg>
+      </button>
       <button type="button" class="text-btn is-active" id="btnToggleControls" aria-controls="panelControls" aria-expanded="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
         实验台
@@ -332,7 +335,7 @@
           <div class="control split-2">
             <div>
               <div class="control-head"><label for="mass">总质量</label><output id="massOut" for="mass">798 kg</output></div>
-              <input type="range" id="mass" data-param="mass" data-kind="int" data-unit="kg" min="580" max="1000" step="1" value="798">
+              <input type="range" id="mass" data-param="mass" data-kind="int" data-unit="kg" min="580" max="1110" step="1" value="798">
             </div>
             <div>
               <div class="control-head"><label for="fuelMass">载油量</label><output id="fuelMassOut" for="fuelMass">0 kg</output></div>

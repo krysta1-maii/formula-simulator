@@ -382,9 +382,9 @@ try {
   check('4.1 residual row and warning expose the residual', splitResidualRow.indexOf('is-error') >= 0 || splitResidualRow.indexOf('is-warn') >= 0, splitResidualRow + ' / ' + splitWarning.slice(0, 80));
   const dynamicTests = await evaluate('window.FSApp.runDynamicSelfTests().length');
   await evaluate('window.FSApp.openModel()');
-  await waitFor(client, "document.querySelectorAll('#selfTestList li').length >= 24", 4000);
+  await waitFor(client, "document.querySelectorAll('#selfTestList li').length === 30", 8000);
   const modalItems = await evaluate("document.querySelectorAll('#selfTestList li').length");
-  check('self-tests expose 10 dynamic and 24 total entries', dynamicTests >= 10 && modalItems >= 24, dynamicTests + ' dynamic / ' + modalItems + ' total');
+  check('self-tests expose 16 dynamic and 30 total entries', dynamicTests === 16 && modalItems === 30, dynamicTests + ' dynamic / ' + modalItems + ' total');
   const beforeStale = await evaluateJson('window.FSApp.getSnapshot()');
   await evaluate('window.FSApp.setState({ mass: 650 })');
   await evaluate('window.FSApp.openModel()');
@@ -683,6 +683,201 @@ try {
   check('CJK functional UI labels meet >= 10px floor',
     minCjkFontPx.every((r) => r.px >= 10),
     JSON.stringify(minCjkFontPx));
+
+  setGroup('p0-p1-regressions');
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await ensurePanelOpen(client, 'panelControls');
+  await evaluate("document.getElementById('tabBtnRun').click()");
+
+  // P0-1: Real DOM input events on #steer, #friction, and clicking lowGrip preset must update physics state (not revert via aliases).
+  const aliasRes = await evaluateJson(`(function () {
+    var steer = document.getElementById('steer');
+    steer.value = '10';
+    steer.dispatchEvent(new Event('input', { bubbles: true }));
+    var afterSteer = { state: window.FSApp.getState(), out: document.getElementById('steerOut').textContent };
+
+    var fric = document.getElementById('friction');
+    fric.value = '0.55';
+    fric.dispatchEvent(new Event('input', { bubbles: true }));
+    var afterFric = { state: window.FSApp.getState(), out: document.getElementById('frictionOut').textContent };
+
+    document.querySelector('[data-road-preset="lowGrip"]').click();
+    var afterLowGrip = { state: window.FSApp.getState(), out: document.getElementById('frictionOut').textContent };
+    return { afterSteer: afterSteer, afterFric: afterFric, afterLowGrip: afterLowGrip };
+  })()`);
+  check('P0-1 #steer slider DOM input updates both steer and steerDeg without reverting',
+    Math.abs(aliasRes.afterSteer.state.steer - 10) < 1e-6 &&
+      Math.abs(aliasRes.afterSteer.state.steerDeg - 10) < 1e-6 &&
+      aliasRes.afterSteer.out.indexOf('10.0') >= 0,
+    JSON.stringify({ steer: aliasRes.afterSteer.state.steer, steerDeg: aliasRes.afterSteer.state.steerDeg, out: aliasRes.afterSteer.out }));
+  check('P0-1 #friction slider DOM input updates both friction and surfaceGrip without reverting',
+    Math.abs(aliasRes.afterFric.state.friction - 0.55) < 1e-6 &&
+      Math.abs(aliasRes.afterFric.state.surfaceGrip - 0.55) < 1e-6 &&
+      aliasRes.afterFric.out === '0.55',
+    JSON.stringify({ friction: aliasRes.afterFric.state.friction, surfaceGrip: aliasRes.afterFric.state.surfaceGrip, out: aliasRes.afterFric.out }));
+  check('P0-1 lowGrip road preset applies mu=0.20 in physics state and UI output',
+    Math.abs(aliasRes.afterLowGrip.state.friction - 0.2) < 1e-6 &&
+      Math.abs(aliasRes.afterLowGrip.state.surfaceGrip - 0.2) < 1e-6 &&
+      Math.abs(aliasRes.afterLowGrip.state.slope - 10) < 1e-6 &&
+      aliasRes.afterLowGrip.out === '0.20',
+    JSON.stringify({ friction: aliasRes.afterLowGrip.state.friction, surfaceGrip: aliasRes.afterLowGrip.state.surfaceGrip, out: aliasRes.afterLowGrip.out }));
+
+  // P1-8: ~1185px osc dock bar unclipped, short viewport (1280x600) has entry button & non-overlapping bottom bar.
+  await send('Emulation.setDeviceMetricsOverride', { width: 1185, height: 820, deviceScaleFactor: 1, mobile: false });
+  await waitForViewport(client, 1185, 820);
+  const dock1185 = await evaluateJson("(function () { var d = document.getElementById('oscDock').getBoundingClientRect(); var t = document.getElementById('btnOscDockToggle').getBoundingClientRect(); return { dockRight: d.right, toggleRight: t.right, toggleW: t.width }; })()");
+  check('P1-8 1185px oscilloscope dock toggle button is not clipped',
+    dock1185.toggleW > 20 && dock1185.toggleRight <= dock1185.dockRight + 1,
+    JSON.stringify(dock1185));
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 600, deviceScaleFactor: 1, mobile: false });
+  await waitForViewport(client, 1280, 600);
+  const shortDock = await evaluateJson(`(function () {
+    var btn = document.getElementById('btnToggleOscDock');
+    var btnVisible = getComputedStyle(btn).display !== 'none';
+    if (document.getElementById('oscDock').classList.contains('is-compact-hidden') || document.getElementById('oscDock').classList.contains('is-collapsed')) {
+      btn.click();
+    }
+    var dr = document.getElementById('oscDock').getBoundingClientRect();
+    var br = document.querySelector('.bottom-bar').getBoundingClientRect();
+    var noOverlap = br.bottom <= dr.top + 1;
+    btn.click();
+    return { btnVisible: btnVisible, dockTop: dr.top, barBottom: br.bottom, noOverlap: noOverlap };
+  })()`);
+  check('P1-8 short viewport exposes topbar oscilloscope entry and keeps bottom bar above dock',
+    shortDock.btnVisible && shortDock.noOverlap,
+    JSON.stringify(shortDock));
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
+  await waitForViewport(client, 1280, 820);
+
+  // P1-11: View/condition operations during aeroHighSpeedKerb temporary preset do not pollute persisted setup storage; maneuver button highlights is-running.
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.setSetup({ rideHeightF: 33 }); window.FSApp.setSimRunning(false)');
+  await evaluate("document.getElementById('btnManAeroKerb').click(); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.05)");
+  const p11State = await evaluateJson(`(function () {
+    var runningClass = document.getElementById('btnManAeroKerb').classList.contains('is-running');
+    document.getElementById('btnXray').click();
+    document.querySelector('[data-units="kg"]').click();
+    var stored = JSON.parse(localStorage.getItem('fs01.rig.setup.v2') || '{}');
+    document.getElementById('btnXray').click();
+    document.querySelector('[data-units="N"]').click();
+    return { runningClass: runningClass, storedRhF: stored.setup && stored.setup.rideHeightF };
+  })()`);
+  check('P1-11 maneuver button exposes is-running and view toggles keep persisted user setup intact',
+    p11State.runningClass === true && p11State.storedRhF === 33,
+    JSON.stringify(p11State));
+
+  // P1-10: Dynamic self-tests pass all 16 checks even when opened during high-speed cruise regime.
+  await evaluate("window.FSApp.setCondition({ venue: 'provingGround', regime: 'cruise', speedKph: 240, slope: 0, bank: 0 }); window.FSApp.setSetup({ mass: 802 }); window.FSApp.openModel()");
+  await waitFor(client, "document.querySelectorAll('#selfTestList li').length >= 30", 8000);
+  const cruiseTests = await evaluateJson(`(function () {
+    var items = [].slice.call(document.querySelectorAll('#selfTestList li'));
+    var failed = items.filter(function (li) { return li.classList.contains('is-fail'); }).map(function (li) { return li.textContent; });
+    return { total: items.length, failed: failed };
+  })()`);
+  await evaluate('window.FSApp.closeModel()');
+  check('P1-10 dynamic self-tests pass all 30 checks during 240 km/h cruise',
+    cruiseTests.total === 30 && cruiseTests.failed.length === 0,
+    JSON.stringify(cruiseTests));
+
+  // Wave 3 regressions: inline edit (empty cancel / Enter commit / Escape keeps compact panel open), dblclick reset,
+  // 3-tab Arrow/Home/End, Zen Z shortcut, #mass max=1110, empty-buffer Pin A toast.
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.setSimRunning(false)');
+  await ensurePanelOpen(client, 'panelControls');
+  await evaluate("document.getElementById('tabBtnSetup').click()");
+  const massMaxAttr = await evaluate("Number(document.getElementById('mass').max)");
+  check('P2-17 #mass range slider max aligns with NUM_LIMITS.mass (1110)', massMaxAttr === 1110, String(massMaxAttr));
+
+  const inlineEditRes = await evaluateJson(`(function () {
+    var out = document.getElementById('wheelRateFOut');
+    var before = window.FSApp.getState().wheelRateF;
+    out.click();
+    var ed = out.querySelector('input');
+    ed.value = '';
+    ed.dispatchEvent(new Event('blur'));
+    var afterEmpty = window.FSApp.getState().wheelRateF;
+
+    out.click();
+    ed = out.querySelector('input');
+    ed.value = '210';
+    ed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    var afterEnter = window.FSApp.getState().wheelRateF;
+
+    var slider = document.getElementById('wheelRateF');
+    slider.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    var afterDbl = window.FSApp.getState().wheelRateF;
+    return { before: before, afterEmpty: afterEmpty, afterEnter: afterEnter, afterDbl: afterDbl };
+  })()`);
+  check('P2-15 inline edit cancels on empty blur, commits on Enter, and dblclick resets to default',
+    inlineEditRes.afterEmpty === inlineEditRes.before &&
+      inlineEditRes.afterEnter === 210 &&
+      inlineEditRes.afterDbl === 140,
+    JSON.stringify(inlineEditRes));
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 844, height: 640, deviceScaleFactor: 1, mobile: false });
+  await waitForViewport(client, 844, 640);
+  await openPanelStable(client, 'panelControls');
+  await evaluate("document.getElementById('tabBtnSetup').click()");
+  const escCompact = await evaluateJson(`(function () {
+    var out = document.getElementById('wheelRateFOut');
+    out.click();
+    var ed = out.querySelector('input');
+    ed.value = '250';
+    ed.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    return {
+      panelOpen: document.getElementById('panelControls').classList.contains('is-open'),
+      val: window.FSApp.getState().wheelRateF
+    };
+  })()`);
+  check('P2-15 Escape inside inline numeric editor cancels edit without closing compact panel',
+    escCompact.panelOpen === true && escCompact.val === 140,
+    JSON.stringify(escCompact));
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
+  await waitForViewport(client, 1280, 820);
+
+  await ensurePanelOpen(client, 'panelControls');
+  const tabKeyNav = await evaluateJson(`(function () {
+    var run = document.getElementById('tabBtnRun');
+    var setup = document.getElementById('tabBtnSetup');
+    var spec = document.getElementById('tabBtnSpec');
+    run.click();
+    run.focus();
+    run.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    var afterRight = document.activeElement === setup && setup.getAttribute('aria-selected') === 'true';
+    setup.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    var afterEnd = document.activeElement === spec && spec.getAttribute('aria-selected') === 'true';
+    spec.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    var afterHome = document.activeElement === run && run.getAttribute('aria-selected') === 'true';
+    return { afterRight: afterRight, afterEnd: afterEnd, afterHome: afterHome };
+  })()`);
+  check('P3 left 3-tab bar supports ArrowRight, End and Home keyboard navigation',
+    tabKeyNav.afterRight && tabKeyNav.afterEnd && tabKeyNav.afterHome,
+    JSON.stringify(tabKeyNav));
+
+  await evaluate('document.activeElement.blur()');
+  await press(client, 'z', 'KeyZ', 90);
+  const zenKeyOn = await evaluate("document.getElementById('oscDock').classList.contains('is-zen-hidden') && document.getElementById('btnToggleZen').getAttribute('aria-pressed') === 'true'");
+  await press(client, 'z', 'KeyZ', 90);
+  const zenKeyOff = await evaluate("!document.getElementById('oscDock').classList.contains('is-zen-hidden') && document.getElementById('btnToggleZen').getAttribute('aria-pressed') === 'false'");
+  check('P3 Z keyboard shortcut toggles Zen mode on and off', zenKeyOn && zenKeyOff, JSON.stringify({ zenKeyOn, zenKeyOff }));
+
+  const emptyPinA = await evaluateJson(`(function () {
+    document.getElementById('btnClearOsc').click();
+    document.getElementById('btnClearA').click();
+    document.getElementById('btnPinA').click();
+    return {
+      hasA: window.FSApp.getOscilloscopeState().hasBaselineA,
+      toast: document.getElementById('toast').textContent
+    };
+  })()`);
+  check('P2-17 empty oscilloscope buffer reports no-data toast instead of false Pin A success',
+    emptyPinA.hasA === false && emptyPinA.toast.indexOf('暂无采样') >= 0,
+    JSON.stringify(emptyPinA));
 
   await evaluate('window.FSApp.reset()');
   await waitForRebuild(client);

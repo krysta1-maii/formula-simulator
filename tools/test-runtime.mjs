@@ -236,11 +236,263 @@ function runAssets() {
   check('second dispose is a no-op', again.materialDisposed === 0 && again.geometryDisposed === 0);
 }
 
+function runAppLifecycle() {
+  group('app-lifecycle');
+  const source = read('src/js/40-app.js');
+  const makeEmitter = () => {
+    const map = new Map();
+    return {
+      addEventListener(type, fn) {
+        if (!map.has(type)) map.set(type, new Set());
+        map.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        if (map.has(type)) map.get(type).delete(fn);
+      },
+      dispatch(type, event = {}) {
+        const list = map.get(type);
+        if (!list) return;
+        for (const fn of Array.from(list)) fn(event);
+      },
+      count(type) {
+        return map.has(type) ? map.get(type).size : 0;
+      }
+    };
+  };
+
+  let rafId = 0;
+  const rafQueue = new Map();
+  let renderErrorCount = 0;
+  let oscDrawCalls = 0;
+  let fatalCalls = 0;
+  let toastMessages = [];
+
+  const winEmitter = makeEmitter();
+  const docEmitter = makeEmitter();
+  const canvasEmitter = makeEmitter();
+  const errorScreen = { hidden: true };
+  const errorMessage = { textContent: '' };
+
+  const windowMock = {
+    addEventListener: winEmitter.addEventListener,
+    removeEventListener: winEmitter.removeEventListener,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    FSApp: null
+  };
+  const documentMock = {
+    readyState: 'loading',
+    hidden: false,
+    documentElement: { dataset: {} },
+    addEventListener: docEmitter.addEventListener,
+    removeEventListener: docEmitter.removeEventListener,
+    getElementById: (id) => (id === 'errorScreen' ? errorScreen : id === 'errorMessage' ? errorMessage : null)
+  };
+  const S = {
+    scene: { updateMatrixWorld: () => {} },
+    roadGroup: { quaternion: { copy: () => {} }, updateMatrixWorld: () => {} },
+    carRoot: {},
+    camera: {},
+    renderer: {
+      domElement: {
+        addEventListener: canvasEmitter.addEventListener,
+        removeEventListener: canvasEmitter.removeEventListener
+      },
+      render: () => {
+        if (renderErrorCount > 0) {
+          renderErrorCount -= 1;
+          throw new Error('simulated render failure');
+        }
+      }
+    }
+  };
+  const UI = {
+    initialized: true,
+    frameCount: 0,
+    lastModel: null,
+    selfTests: [],
+    selfTestCache: { staticTests: [], runs: { static: 0, dynamic: 0 } },
+    refreshTelemetry: () => {},
+    refreshSelfTests: () => {},
+    refreshLabelContent: () => {},
+    updateLabelPositions: () => {},
+    syncSimControls: () => {}
+  };
+  const OSC = { dirty: false };
+  const SIM = {
+    running: false,
+    accumulator: 0,
+    droppedTime: 0,
+    reference: { geometryRevision: 1, physicsSignature: '' },
+    geometryRevision: 1,
+    state: { qx: 0, qy: 0, qz: 0, qw: 1 }
+  };
+  const CAR = { assets: { lastTeardown: { ok: true } }, diag: {} };
+  const CAMERA = { theta: 0, phi: 0, zoom: 5, projection: 'perspective', preset: 'threeQuarter', mode: 'preset', target: { toArray: () => [0, 0, 0] } };
+
+  const factory = new Function(
+    'window', 'document', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame', 'console',
+    'THREE', 'S', 'UI', 'OSC', 'SIM', 'CAR', 'CAMERA', 'RIG_CONFIG', 'state', 'APP_VERSION', 'SIM_DT',
+    'clamp', 'nearly', 'cloneState', 'cloneRigConfig', 'loadPersistedState', 'syncRigFromFlat',
+    'initScene', 'simCreate', 'simBuildModel', 'buildCar', 'applyXray', 'updateCar', 'updateOverlays',
+    'initUI', 'syncControlsFromState', 'persistState', 'updateCamera', 'oscDraw', 'showToast',
+    'teardownUI', 'teardownScene', 'setCameraPreset', 'setCameraProjection', 'cameraDistance', 'cameraFramingProbe',
+    'getCarDiagnostics', 'solverStateOf', 'geometryRevisionFor', 'simAdvance',
+    source + '\nreturn { boot, animate, disposeApp, getLifecycle: () => window.FSApp.getSnapshot().lifecycle };'
+  );
+
+  const app = factory(
+    windowMock, documentMock, { now: () => 100 },
+    (cb) => { rafId += 1; rafQueue.set(rafId, cb); return rafId; },
+    (id) => { rafQueue.delete(id); },
+    { info: () => {}, warn: () => {}, error: () => { fatalCalls += 1; } },
+    THREE, S, UI, OSC, SIM, CAR, CAMERA,
+    { spec: {}, setup: {}, condition: {}, input: {}, view: {} },
+    { playbackRate: 1, regime: 'static', steer: 0 },
+    '0.7.0', 1 / 500,
+    (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+    (a, b, e = 1e-7) => Math.abs(a - b) <= e,
+    (s) => Object.assign({}, s),
+    (r) => Object.assign({}, r),
+    () => null, () => {},
+    () => {}, () => SIM, () => ({ frame: { q: {} }, loads: [0, 0, 0, 0], rawLoads: [0, 0, 0, 0], levelLoads: [0, 0, 0, 0], poseDeg: { pitch: 0, roll: 0, yaw: 0 }, travelMm: [0, 0, 0, 0], arbRate: { front: 0, rear: 0 }, heave: 0 }),
+    () => {}, () => {}, () => {}, () => {},
+    () => {}, () => {}, () => {}, () => {},
+    () => { oscDrawCalls += 1; OSC.dirty = false; },
+    (msg) => { toastMessages.push(msg); },
+    () => {}, () => ({ ok: true }),
+    () => {}, () => {}, () => 5, () => ({}),
+    () => ({}), () => 'ok', () => 1,
+    (sim, dt) => {
+      if (!sim.running) return 0;
+      if (dt > 0.5) sim.droppedTime += dt - 0.5;
+      return 1;
+    }
+  );
+
+  const runNextFrame = (ts) => {
+    const entries = Array.from(rafQueue.entries());
+    if (!entries.length) return false;
+    const [id, cb] = entries[0];
+    rafQueue.delete(id);
+    cb(ts);
+    return true;
+  };
+
+  app.boot();
+  check('boot registers visibilitychange and webglcontext listeners',
+    docEmitter.count('visibilitychange') === 1 &&
+      canvasEmitter.count('webglcontextlost') === 1 &&
+      canvasEmitter.count('webglcontextrestored') === 1,
+    `vis=${docEmitter.count('visibilitychange')} lost=${canvasEmitter.count('webglcontextlost')}`);
+
+  // 1. OSC.dirty flushes while simulation is paused (visualAdvanced === false after first frame).
+  runNextFrame(1000);
+  OSC.dirty = true;
+  const oscBefore = oscDrawCalls;
+  runNextFrame(1060);
+  check('paused frame flushes OSC.dirty outside visualAdvanced',
+    oscDrawCalls === oscBefore + 1 && OSC.dirty === false,
+    `calls=${oscDrawCalls}`);
+
+  // 2. visibilitychange cancels rAF while hidden and resumes with dt=0 (zero droppedTime).
+  SIM.running = true;
+  documentMock.hidden = true;
+  docEmitter.dispatch('visibilitychange');
+  const hiddenCancelled = rafQueue.size === 0;
+  documentMock.hidden = false;
+  docEmitter.dispatch('visibilitychange');
+  const resumedScheduled = rafQueue.size === 1;
+  runNextFrame(25000); // 24 seconds later
+  check('visibilitychange resets frame clock so backgrounding adds zero droppedTime',
+    hiddenCancelled && resumedScheduled && SIM.droppedTime === 0,
+    `hiddenCancelled=${hiddenCancelled} resumed=${resumedScheduled} dropped=${SIM.droppedTime}`);
+
+  // 3. webglcontextlost pauses rAF and webglcontextrestored resumes it.
+  let prevented = false;
+  canvasEmitter.dispatch('webglcontextlost', { preventDefault: () => { prevented = true; } });
+  const afterLost = { prevented, queued: rafQueue.size, lost: app.getLifecycle().contextLost };
+  canvasEmitter.dispatch('webglcontextrestored');
+  const afterRestored = { queued: rafQueue.size, lost: app.getLifecycle().contextLost };
+  check('webglcontextlost/restored pauses and resumes the render loop cleanly',
+    afterLost.prevented && afterLost.queued === 0 && afterLost.lost === true &&
+      afterRestored.queued === 1 && afterRestored.lost === false,
+    JSON.stringify({ afterLost, afterRestored }));
+
+  // 4. Transient single-frame render error recovers; 5 consecutive errors trip circuit breaker.
+  renderErrorCount = 1;
+  runNextFrame(25016);
+  const afterSingleErr = { queued: rafQueue.size, errs: app.getLifecycle().consecutiveFrameErrors };
+  runNextFrame(25032);
+  const afterRecovered = { queued: rafQueue.size, errs: app.getLifecycle().consecutiveFrameErrors };
+  check('transient animate() error keeps loop alive and resets error count on recovery',
+    afterSingleErr.queued === 1 && afterSingleErr.errs === 1 &&
+      afterRecovered.queued === 1 && afterRecovered.errs === 0,
+    JSON.stringify({ afterSingleErr, afterRecovered }));
+
+  renderErrorCount = 10;
+  for (let i = 0; i < 5; i += 1) runNextFrame(25100 + i * 16);
+  const afterBreaker = { queued: rafQueue.size, running: SIM.running, screenShown: errorScreen.hidden === false, errs: app.getLifecycle().consecutiveFrameErrors };
+  check('5 consecutive animate() errors trip circuit breaker, pause sim and show error screen',
+    afterBreaker.queued === 0 && afterBreaker.running === false && afterBreaker.screenShown && afterBreaker.errs === 5,
+    JSON.stringify(afterBreaker));
+
+  // 5. disposeApp removes visibilitychange & webglcontext listeners.
+  app.disposeApp();
+  check('disposeApp removes visibilitychange and webglcontext listeners',
+    docEmitter.count('visibilitychange') === 0 &&
+      canvasEmitter.count('webglcontextlost') === 0 &&
+      canvasEmitter.count('webglcontextrestored') === 0,
+    `vis=${docEmitter.count('visibilitychange')} lost=${canvasEmitter.count('webglcontextlost')}`);
+}
+
+function runOscilloscopeRing() {
+  group('oscilloscope-ring');
+  const source = read('src/js/32-oscilloscope.js');
+  const factory = new Function(
+    'window', 'document', 'performance', 'state', 'GRAVITY', 'clamp', '$$',
+    source + '\nreturn { OSC, OSC_CAPACITY, oscResetBuffer, oscRecordSample, oscGetState, oscPinBaselineA, oscComputeSummary };'
+  );
+  const osc = factory(
+    { devicePixelRatio: 1 },
+    { getElementById: () => null },
+    { now: () => 0 },
+    { units: 'N', tireCompound: 'C3', brakeBias: 56, wheelRateF: 140, wheelRateR: 160, arbFront: 60, arbRear: 60 },
+    9.80665,
+    (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
+    () => []
+  );
+  osc.oscResetBuffer();
+  check('empty buffer oscPinBaselineA returns false', osc.oscPinBaselineA() === false);
+
+  const mkSample = (idx) => ({
+    t: idx * 0.01,
+    heaveMm: 0, pitchDeg: 0, rollDeg: 0, rhF: 30, rhR: 45,
+    loads: [1900, 1900, 2100, 2100],
+    roadMm: [0, 0, 0, 0], travelMm: [0, 0, 0, 0], remGapMm: [50, 50, 55, 55],
+    springF: [1900, 1900, 2100, 2100], damperF: [0, 0, 0, 0], arbF: [0, 0, 0, 0], bumpF: [0, 0, 0, 0],
+    speedKph: 0, wheelKph: [0, 0, 0, 0], accelLongG: 0, accelLatG: 0, yawRateDeg: 0, understeerDeg: 0,
+    lockWheel: null, steerDeg: 0, posX: 0, posZ: 0, lifted: false, bottomed: false
+  });
+  for (let i = 0; i < 1500; i += 1) osc.oscRecordSample(mkSample(i));
+  check('100 Hz oscRecordSample defers summary via summaryDirty instead of computing per-sample',
+    osc.OSC.summaryDirty === true && osc.OSC.lastSummary === null,
+    `dirty=${osc.OSC.summaryDirty} last=${osc.OSC.lastSummary}`);
+  const st = osc.oscGetState();
+  check('ring buffer caps live samples at OSC_CAPACITY and lazily computes summary on read',
+    st.ringCount === osc.OSC_CAPACITY && st.samplesCount === osc.OSC_CAPACITY &&
+      Boolean(st.summary) && st.summary.samples === osc.OSC_CAPACITY && osc.OSC.summaryDirty === false,
+    `ring=${st.ringCount} samples=${st.samplesCount}`);
+  check('non-empty buffer oscPinBaselineA returns true', osc.oscPinBaselineA() === true && osc.oscGetState().hasBaselineA === true);
+}
+
 async function main() {
   runFrame();
   runGeometry();
   await runSelftest();
   runAssets();
+  runAppLifecycle();
+  runOscilloscopeRing();
   console.log('\n' + (failures ? 'FAIL  ' + failures + ' check(s) failed' : 'PASS') + '  ' + checks + '/' + checks + ' checks');
   if (failures) process.exitCode = 1;
 }

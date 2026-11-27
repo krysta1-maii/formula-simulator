@@ -34,12 +34,15 @@ const UI = {
   mediaListeners: [],
   modalFocusTimer: 0,
   resizeTimer: 0,
+  staticTestTimer: 0,
+  deferStaticSelfTests: false,
   activeTab: 'run',
   oscDockCollapsed: false,
   oscDockUserSet: false,
   zenMode: false,
   zenPrevPanels: null,
   savedUserSetupBeforePreset: null,
+  prevHasWarn: false,
   disposed: false
 };
 
@@ -346,6 +349,7 @@ function restoreUserSetupAfterPreset() {
 }
 
 function simulationManeuver(kind, params = {}) {
+  cancelPendingConditionReset();
   const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
   if (!preset || preset.category !== 'maneuver') return null;
   const speedKph = Number.isFinite(params.speedKph) ? params.speedKph : (preset.defaultSpeedKph || 0);
@@ -493,46 +497,88 @@ function updateRoadChips() {
   });
 }
 
+function rigLayerForParam(param) {
+  if (typeof INPUT_KEYS !== 'undefined' && INPUT_KEYS.has(param)) return 'input';
+  if (typeof VIEW_KEYS !== 'undefined' && VIEW_KEYS.has(param)) return 'view';
+  if (typeof CONDITION_KEYS !== 'undefined' && CONDITION_KEYS.has(param)) return 'condition';
+  if (typeof SPEC_KEYS !== 'undefined' && SPEC_KEYS.has(param)) return 'spec';
+  return 'setup';
+}
+
+function cancelPendingConditionReset() {
+  if (UI.conditionResetFrame) {
+    window.cancelAnimationFrame(UI.conditionResetFrame);
+    UI.conditionResetFrame = 0;
+  }
+}
+
 function applyRoadPreset(name) {
   const target = roadPresetTable()[name];
   if (!target) return;
-  Object.assign(state, target);
+  const patch = { slope: target.slope, bank: target.bank };
+  if (target.friction != null) {
+    patch.friction = target.friction;
+    patch.surfaceGrip = target.friction;
+  }
+  if (typeof applyRigPatch === 'function') {
+    applyRigPatch('condition', patch);
+  } else {
+    Object.assign(state, patch);
+  }
   syncParamOutput('slope');
   syncParamOutput('bank');
   if (target.friction != null) syncParamOutput('friction');
   updateRoadChips();
-  persistState();
+  if (typeof persistRigLayers === 'function') persistRigLayers(['condition']);
+  else persistState(['condition']);
   refreshAll({ rebuild: false });
 }
 
 function applyUnit(unit) {
   if (unit !== 'N' && unit !== 'kg') return;
-  state.units = unit;
+  if (typeof applyRigPatch === 'function') applyRigPatch('view', { units: unit });
+  else state.units = unit;
   $$('.unit-toggle button').forEach((button) => {
     const selected = button.dataset.units === unit;
     button.classList.toggle('is-active', selected);
     button.setAttribute('aria-pressed', String(selected));
   });
-  persistState();
+  if (typeof persistRigLayers === 'function') persistRigLayers(['view']);
+  else persistState(['view']);
+  if (typeof OSC !== 'undefined' && OSC) {
+    OSC.yRange = null;
+    OSC.dirty = true;
+  }
   refreshAll({ rebuild: false });
+  if (typeof oscDraw === 'function') oscDraw(true);
+  if (typeof oscRenderSummaryDOM === 'function') oscRenderSummaryDOM();
 }
 
 function persistLayerForParam(param) {
   if (typeof INPUT_KEYS !== 'undefined' && INPUT_KEYS.has(param)) return;
   if (typeof VIEW_KEYS !== 'undefined' && VIEW_KEYS.has(param)) {
-    persistState(['view']);
+    if (typeof persistRigLayers === 'function') persistRigLayers(['view']);
+    else persistState(['view']);
     return;
   }
   if (typeof CONDITION_KEYS !== 'undefined' && CONDITION_KEYS.has(param)) {
-    persistState(['condition']);
+    if (typeof persistRigLayers === 'function') persistRigLayers(['condition']);
+    else persistState(['condition']);
     return;
   }
-  persistState(['setup']);
+  if (typeof persistRigLayers === 'function') persistRigLayers(['setup']);
+  else persistState(['setup']);
 }
 
 function applyStateChange(param, value, { rebuild = false } = {}) {
-  state[param] = value;
-  if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
+  if (typeof applyRigPatch === 'function') {
+    applyRigPatch(rigLayerForParam(param), { [param]: value });
+  } else {
+    state[param] = value;
+    if (param === 'friction') state.surfaceGrip = value;
+    if (param === 'steer') state.steerDeg = value;
+    if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
+  }
   syncParamOutput(param);
   updateRoadChips();
   persistLayerForParam(param);
@@ -540,7 +586,9 @@ function applyStateChange(param, value, { rebuild = false } = {}) {
 }
 
 function setXray(enabled) {
-  state.xray = Boolean(enabled);
+  const next = Boolean(enabled);
+  if (typeof applyRigPatch === 'function') applyRigPatch('view', { xray: next });
+  else state.xray = next;
   const checkbox = document.getElementById('xray');
   if (checkbox) checkbox.checked = state.xray;
   const button = document.getElementById('btnXray');
@@ -548,7 +596,8 @@ function setXray(enabled) {
     button.classList.toggle('is-active', state.xray);
     button.setAttribute('aria-pressed', String(state.xray));
   }
-  persistState();
+  if (typeof persistRigLayers === 'function') persistRigLayers(['view']);
+  else persistState(['view']);
   applyXray();
   refreshAll({ rebuild: false });
 }
@@ -569,6 +618,7 @@ function setAutoRotate(enabled) {
 }
 
 function simulationReset({ settle = 0, toast = '姿态已重置到平衡位置', preserveRunning = false } = {}) {
+  cancelPendingConditionReset();
   if (!SIM) SIM = simCreate(state);
   if (SIM.geometryRevision !== geometryRevisionFor(state)) {
     refreshAll({ rebuild: true, reason: 'geometry' });
@@ -607,6 +657,7 @@ function simulationImpulse(kind) {
 }
 
 function resetAll() {
+  cancelPendingConditionReset();
   copyDefaults();
   UI.savedUserSetupBeforePreset = null;
   updatePresetOverrideBanner();
@@ -793,21 +844,28 @@ function trapModalFocus(event) {
 
 function syncOscDockLayout({ skipSafeArea = false, immediate = false } = {}) {
   const dock = document.getElementById('oscDock');
-  const bottomBar = document.querySelector('.bottom-bar');
   if (!dock) return;
 
   const compactOrShort = isCompact() || isShortViewport();
   const hideForCompact = compactOrShort && !UI.oscDockUserSet;
+  const dockHidden = hideForCompact || Boolean(UI.zenMode);
   dock.classList.toggle('is-compact-hidden', hideForCompact);
   dock.classList.toggle('is-zen-hidden', Boolean(UI.zenMode));
+  if (dockHidden && dock.contains(document.activeElement)) {
+    const fallback = document.getElementById(UI.zenMode ? 'btnToggleZen' : 'btnToggleOscDock') ||
+      document.getElementById('btnToggleControls');
+    if (fallback && typeof fallback.focus === 'function') fallback.focus({ preventScroll: true });
+  }
+  setPanelInert(dock, dockHidden);
 
   const collapsed = UI.oscDockCollapsed || (compactOrShort && !UI.oscDockUserSet);
   dock.classList.toggle('is-collapsed', collapsed);
   const toggleBtn = document.getElementById('btnOscDockToggle');
   if (toggleBtn) {
     toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+    toggleBtn.title = collapsed ? '展开示波坞' : '收起示波坞';
     const lbl = toggleBtn.querySelector('.dock-toggle-label');
-    if (lbl) lbl.textContent = collapsed ? '展开示波器' : '收起';
+    if (lbl) lbl.textContent = collapsed ? '展开' : '收起';
   }
 
   if (!isCompact()) {
@@ -829,12 +887,20 @@ function syncOscDockLayout({ skipSafeArea = false, immediate = false } = {}) {
     document.documentElement.style.removeProperty('--dock-width');
   }
 
-  const dockVisible = !hideForCompact && !UI.zenMode && getComputedStyle(dock).display !== 'none';
+  const dockVisible = !dockHidden && getComputedStyle(dock).display !== 'none';
   const dockHeight = dockVisible ? (collapsed ? 38 : Math.max(168, dock.offsetHeight || 192)) : 0;
   document.documentElement.style.setProperty('--dock-height', dockHeight + 'px');
 
-  if (!collapsed && dockVisible && typeof oscMarkDirty === 'function') {
-    oscMarkDirty();
+  const entryBtn = document.getElementById('btnToggleOscDock');
+  if (entryBtn) {
+    const oscExpanded = dockVisible && !collapsed;
+    entryBtn.classList.toggle('is-active', oscExpanded);
+    entryBtn.setAttribute('aria-expanded', String(oscExpanded));
+  }
+
+  if (!collapsed && dockVisible && typeof OSC !== 'undefined' && OSC) {
+    OSC.dirty = true;
+    if (typeof oscDraw === 'function') oscDraw(true);
   }
   if (!skipSafeArea && S.initialized && !UI.disposed) {
     if (typeof syncPanelSafeArea === 'function') syncPanelSafeArea({ immediate });
@@ -845,6 +911,15 @@ function syncOscDockLayout({ skipSafeArea = false, immediate = false } = {}) {
 function setOscDockCollapsed(collapsed, { user = true, immediate = false } = {}) {
   UI.oscDockCollapsed = Boolean(collapsed);
   if (user) UI.oscDockUserSet = true;
+  else UI.oscDockUserSet = false;
+  if (!UI.oscDockCollapsed && UI.zenMode) {
+    UI.zenMode = false;
+    const zenBtn = document.getElementById('btnToggleZen');
+    if (zenBtn) {
+      zenBtn.classList.remove('is-active');
+      zenBtn.setAttribute('aria-pressed', 'false');
+    }
+  }
   syncOscDockLayout({ skipSafeArea: false, immediate });
 }
 
@@ -1032,37 +1107,63 @@ function startDynamicSelfTestJob(setup, { isCurrent, onDone, onDiscard }) {
       return;
     }
     const startedAt = performance.now();
-    while (!stopped) {
-      if (!isCurrent()) {
-        discard();
-        return;
+    try {
+      while (!stopped) {
+        if (!isCurrent()) {
+          discard();
+          return;
+        }
+        const step = iterator.next();
+        if (step.done) {
+          stopped = true;
+          if (onDone) onDone(step.value || tests);
+          return;
+        }
+        tests.push(step.value);
+        if (performance.now() - startedAt >= 16) {
+          timer = window.setTimeout(pump, 16);
+          return;
+        }
       }
-      const step = iterator.next();
-      if (step.done) {
-        stopped = true;
-        if (onDone) onDone(step.value || tests);
-        return;
-      }
-      tests.push(step.value);
-      if (performance.now() - startedAt >= 16) {
-        timer = window.setTimeout(pump, 16);
-        return;
-      }
+    } catch (error) {
+      console.error('[FS-01] dynamic self-test failed:', error);
+      discard();
     }
   };
   pump();
   return { cancel };
 }
 
-function ensureStaticSelfTests({ force = false } = {}) {
+function ensureStaticSelfTests({ force = false, defer = false } = {}) {
   const revision = noteSetupChange(state);
-  if (force || UI.selfTestCache.revision !== revision || !UI.selfTestCache.staticTests) {
-    UI.selfTestCache.staticTests = runSelfTests(state);
-    UI.selfTestCache.revision = revision;
-    UI.selfTestCache.runs.static += 1;
+  const stale = force || UI.selfTestCache.revision !== revision || !UI.selfTestCache.staticTests;
+  if (stale) {
     if (UI.selfTestCache.dynamicRevision !== revision || UI.selfTestCache.dynamicRunning) {
       cancelDynamicSelfTests();
     }
+    if (defer && UI.selfTestCache.staticTests && !UI.disposed) {
+      if (!UI.staticTestTimer) {
+        UI.staticTestTimer = window.setTimeout(() => {
+          UI.staticTestTimer = 0;
+          if (!UI.disposed) {
+            ensureStaticSelfTests({ force: false, defer: false });
+            if (UI.lastModel) {
+              refreshChecks(UI.lastModel);
+              refreshHealthBar(UI.lastModel);
+            }
+          }
+        }, 220);
+      }
+      UI.selfTests = UI.selfTestCache.staticTests;
+      return UI.selfTests;
+    }
+    if (UI.staticTestTimer) {
+      window.clearTimeout(UI.staticTestTimer);
+      UI.staticTestTimer = 0;
+    }
+    UI.selfTestCache.staticTests = runSelfTests(state);
+    UI.selfTestCache.revision = revision;
+    UI.selfTestCache.runs.static += 1;
   }
   UI.selfTests = UI.selfTestCache.staticTests;
   return UI.selfTests;
@@ -1078,7 +1179,20 @@ function ensureDynamicSelfTests({ force = false, onDone = null } = {}) {
   }
   if (!force && cache.dynamicRunning && cache.dynamicJob && cache.dynamicJob.revision === revision) return null;
   if (cache.dynamicJob || cache.dynamicTests) cancelDynamicSelfTests();
-  const setup = cloneState(state);
+  const setup = Object.assign(cloneState(state), {
+    venue: 'rig',
+    regime: 'static',
+    speedKph: 0,
+    targetLatG: 0,
+    turnRadiusM: 0,
+    speedHold: false,
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    steerDeg: 0,
+    slope: 0,
+    bank: 0
+  });
   const startedRevision = revision;
   const token = cache.dynamicToken + 1;
   cache.dynamicToken = token;
@@ -1111,7 +1225,7 @@ function ensureDynamicSelfTests({ force = false, onDone = null } = {}) {
       cache.runs.dynamic += 1;
       UI.dynamicTests = tests;
       if (onDone) onDone(tests);
-      refreshSelfTests({ dynamic: false });
+      else refreshSelfTests({ dynamic: false });
     }
   });
   job.revision = startedRevision;
@@ -1644,6 +1758,7 @@ function setHealthDrawerOpen(open, userTriggered = false) {
 
 function resetHealthHysteresis() {
   UI.healthLastWarnAt = 0;
+  UI.prevHasWarn = false;
 }
 
 function refreshHealthBar(model) {
@@ -1677,9 +1792,14 @@ function refreshHealthBar(model) {
   setText('healthSummary', summaryText);
 
   const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const wasWarn = Boolean(UI.prevHasWarn);
+  UI.prevHasWarn = hasWarn;
   if (hasWarn) {
     UI.healthLastWarnAt = now;
-    setHealthDrawerOpen(true, false);
+    if (!wasWarn) {
+      if (UI.healthManualOverride === false) UI.healthManualOverride = null;
+      setHealthDrawerOpen(true, false);
+    }
   } else if (UI.healthManualOverride !== true) {
     // Hold the drawer open briefly after a transient kerb/lift alert so it
     // does not flap open and shut repeatedly during live maneuvers.
@@ -1717,7 +1837,7 @@ function refreshFrictionCard(model) {
 function refreshTelemetry(model) {
   UI.lastModel = model;
   if (!model) return;
-  ensureStaticSelfTests();
+  ensureStaticSelfTests({ defer: Boolean(UI.deferStaticSelfTests) });
   refreshGarageCard(model);
   refreshFrictionCard(model);
   const sim = model.sim || null;
@@ -1827,7 +1947,6 @@ function refreshTelemetry(model) {
   setText('planeTilt', model.frame.betaDeg.toFixed(2) + '°');
   setText('cgLong', `${formatSigned(model.xCG * 1000, 0)} mm`);
   setText('cgProjection', `Δx ${formatSigned((model.px - model.xCG) * 1000, 1)} / Δz ${formatSigned((model.pz - model.zCG) * 1000, 1)} mm`);
-  setText('bodyHeave', `${formatSigned(model.heave * 1000, 2)} mm`);
   setText('bodyAttitude', `${formatSigned(model.heave * 1000, 2)} mm / ${formatSigned(model.poseDeg.pitch, 2)}° / ${formatSigned(model.poseDeg.roll, 2)}°`);
   const bodyPos = model.bodyPos || { x: 0, y: 0, z: 0 };
   setText('bodyPosition', `${formatSigned(bodyPos.x * 1000, 1)} / ${formatSigned(bodyPos.y * 1000, 1)} / ${formatSigned(bodyPos.z * 1000, 1)} mm`);
@@ -1874,9 +1993,12 @@ function refreshTelemetry(model) {
   if (tests.length) {
     const passed = tests.filter((test) => test.ok).length;
     const dynamicPassed = dynamicTests.filter((test) => test.ok).length;
+    const dynamicText = dynamicTests.length
+      ? ` · 动态 ${dynamicPassed} / ${dynamicTests.length}`
+      : (UI.selfTestCache && UI.selfTestCache.dynamicRunning ? ' · 动态运行中' : ' · 动态待运行');
     setText(
       'selfTestStatus',
-      `静力 ${passed} / ${tests.length}${dynamicTests.length ? ` · 动态 ${dynamicPassed} / ${dynamicTests.length}` : ' · 动态待运行'} · ${solverStateOf(model) === 'failed' ? '求解失败' : solverStateOf(model) === 'degraded' ? '求解降级' : '求解正常'}`
+      `静力 ${passed} / ${tests.length}${dynamicText} · ${solverStateOf(model) === 'failed' ? '求解失败' : solverStateOf(model) === 'degraded' ? '求解降级' : '求解正常'}`
     );
   }
 
@@ -1939,8 +2061,9 @@ function refreshTelemetry(model) {
   if (typeof oscDraw === 'function') oscDraw(false);
   if (typeof oscRenderSummaryDOM === 'function') oscRenderSummaryDOM();
   const activeKind = model.excitation && model.excitation.active ? model.excitation.kind : '';
-  $$('[data-excitation]').forEach((btn) => {
-    btn.classList.toggle('is-running', btn.dataset.excitation === activeKind);
+  $$('[data-excitation], [data-maneuver]').forEach((btn) => {
+    const kind = btn.dataset.excitation || btn.dataset.maneuver;
+    btn.classList.toggle('is-running', Boolean(activeKind) && kind === activeKind);
   });
 }
 
@@ -2035,30 +2158,62 @@ function bindControls() {
         applyRigPatch('setup', { mass: value });
         syncParamOutput('fuelMass');
       } else if (param === 'speedKph') {
+        const prevVenue = state.venue;
+        const nextVenue = value > 0 ? 'provingGround' : state.venue;
         const nextRegime = value > 0 ? (state.regime === 'corner' ? 'corner' : 'cruise') : 'static';
-        applyRigPatch('condition', {
+        const condPatch = {
           speedKph: value,
           regime: nextRegime,
-          venue: value > 0 ? 'provingGround' : state.venue
-        });
+          venue: nextVenue
+        };
+        if (prevVenue !== 'provingGround' && nextVenue === 'provingGround') {
+          condPatch.slope = 0;
+          condPatch.bank = 0;
+        }
+        applyRigPatch('condition', condPatch);
+        if (prevVenue !== 'provingGround' && nextVenue === 'provingGround') {
+          syncParamOutput('slope');
+          syncParamOutput('bank');
+          if (typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
+            setCameraMode('followOrbit', { immediate: true });
+          }
+        }
         updateVenueAndRegimeChips();
       } else if (param === 'targetLatG') {
+        const prevVenue = state.venue;
         const activeCorner = Math.abs(value) > 0.05;
         const nextSpeed = activeCorner && state.speedKph < 40 ? 180 : state.speedKph;
         const nextRegime = activeCorner ? 'corner' : (nextSpeed > 0 ? 'cruise' : 'static');
-        applyRigPatch('condition', {
+        const nextVenue = activeCorner ? 'provingGround' : state.venue;
+        const condPatch = {
           targetLatG: value,
           speedKph: nextSpeed,
           regime: nextRegime,
-          venue: activeCorner ? 'provingGround' : state.venue
-        });
+          venue: nextVenue
+        };
+        if (prevVenue !== 'provingGround' && nextVenue === 'provingGround') {
+          condPatch.slope = 0;
+          condPatch.bank = 0;
+        }
+        applyRigPatch('condition', condPatch);
+        if (prevVenue !== 'provingGround' && nextVenue === 'provingGround') {
+          syncParamOutput('slope');
+          syncParamOutput('bank');
+          if (typeof setCameraMode === 'function' && CAMERA.mode === 'preset') {
+            setCameraMode('followOrbit', { immediate: true });
+          }
+        }
         syncParamOutput('speedKph');
         updateVenueAndRegimeChips();
       } else if (param === 'throttle' || param === 'brake') {
         applyRigPatch('input', { [param]: value });
         if (SIM && typeof simSetDriverInput === 'function') simSetDriverInput(SIM, { [param]: value });
+      } else if (typeof applyRigPatch === 'function') {
+        applyRigPatch(rigLayerForParam(param), { [param]: value });
       } else {
         state[param] = value;
+        if (param === 'friction') state.surfaceGrip = value;
+        if (param === 'steer') state.steerDeg = value;
         if (typeof syncRigFromFlat === 'function') syncRigFromFlat(state);
       }
       refreshSliderFill(input);
@@ -2076,7 +2231,21 @@ function bindControls() {
           });
         }
       } else {
-        refreshAll({ rebuild });
+        UI.deferStaticSelfTests = true;
+        try {
+          refreshAll({ rebuild });
+        } finally {
+          UI.deferStaticSelfTests = false;
+        }
+      }
+    });
+    listenUI(input, 'change', () => {
+      if (UI.staticTestTimer) {
+        ensureStaticSelfTests({ force: false, defer: false });
+        if (UI.lastModel) {
+          refreshChecks(UI.lastModel);
+          refreshHealthBar(UI.lastModel);
+        }
       }
     });
     listenUI(input, 'dblclick', () => {
@@ -2089,8 +2258,10 @@ function bindControls() {
     });
     const outputEl = document.getElementById(param + 'Out');
     if (outputEl) {
-      outputEl.title = '点击输入精确数值（双击滑块重置默认）';
-      listenUI(outputEl, 'click', () => {
+      outputEl.title = '点击或按回车输入精确数值（双击滑块重置默认）';
+      outputEl.tabIndex = 0;
+      outputEl.setAttribute('role', 'button');
+      const openInlineEditor = () => {
         if (outputEl.querySelector('input')) return;
         const editor = document.createElement('input');
         editor.type = 'number';
@@ -2113,7 +2284,8 @@ function bindControls() {
         const finish = (apply) => {
           if (committed) return;
           committed = true;
-          const raw = Number(editor.value);
+          const trimmed = String(editor.value || '').trim();
+          const raw = trimmed === '' ? NaN : Number(trimmed);
           if (apply && Number.isFinite(raw)) {
             const mapped = isPctUnit ? raw / 100 : raw;
             const lo = Number(input.min);
@@ -2121,15 +2293,32 @@ function bindControls() {
             const nextVal = clamp(mapped, Number.isFinite(lo) ? lo : mapped, Number.isFinite(hi) ? hi : mapped);
             input.value = String(nextVal);
             input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
           } else {
             outputEl.textContent = formatOutputValue(param, state[param]);
           }
         };
         editor.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-          else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+          e.stopPropagation();
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            finish(true);
+            outputEl.focus({ preventScroll: true });
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            finish(false);
+            outputEl.focus({ preventScroll: true });
+          }
         });
         editor.addEventListener('blur', () => finish(true));
+      };
+      listenUI(outputEl, 'click', openInlineEditor);
+      listenUI(outputEl, 'keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          e.stopPropagation();
+          openInlineEditor();
+        }
       });
     }
     if (param === 'steer') {
@@ -2154,6 +2343,13 @@ function bindControls() {
         const dir = event.key === 'ArrowRight' ? 1 : -1;
         const target = panelTabs[(idx + dir + panelTabs.length) % panelTabs.length];
         if (target) setActiveControlTab(target.dataset.panelTab, { focus: true });
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        if (panelTabs[0]) setActiveControlTab(panelTabs[0].dataset.panelTab, { focus: true });
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        const last = panelTabs[panelTabs.length - 1];
+        if (last) setActiveControlTab(last.dataset.panelTab, { focus: true });
       }
     });
   });
@@ -2164,8 +2360,27 @@ function bindControls() {
   const btnToggleZen = document.getElementById('btnToggleZen');
   if (btnToggleZen) listenUI(btnToggleZen, 'click', () => setZenMode(!UI.zenMode));
 
+  const btnToggleOscDock = document.getElementById('btnToggleOscDock');
+  if (btnToggleOscDock) {
+    listenUI(btnToggleOscDock, 'click', () => {
+      const dock = document.getElementById('oscDock');
+      const currentlyShown = Boolean(dock && !dock.classList.contains('is-compact-hidden') && !dock.classList.contains('is-zen-hidden') && !dock.classList.contains('is-collapsed'));
+      if (currentlyShown) {
+        setOscDockCollapsed(true, { user: !(isCompact() || isShortViewport()) });
+      } else {
+        setOscDockCollapsed(false, { user: true });
+      }
+    });
+  }
+
   const btnOscDockToggle = document.getElementById('btnOscDockToggle');
-  if (btnOscDockToggle) listenUI(btnOscDockToggle, 'click', () => setOscDockCollapsed(!UI.oscDockCollapsed, { user: true }));
+  if (btnOscDockToggle) {
+    listenUI(btnOscDockToggle, 'click', () => {
+      const dock = document.getElementById('oscDock');
+      const currentlyCollapsed = Boolean(dock ? dock.classList.contains('is-collapsed') : UI.oscDockCollapsed);
+      setOscDockCollapsed(!currentlyCollapsed, { user: true });
+    });
+  }
 
   $$('[data-chassis-preset]').forEach((button) => {
     listenUI(button, 'click', () => applyChassisPresetUI(button.dataset.chassisPreset));
@@ -2367,27 +2582,32 @@ function bindKeyboard() {
       cycleInspectView();
       event.preventDefault();
     } else if (key === 'h') {
-      state.slope = 0;
-      state.bank = 0;
+      if (typeof applyRigPatch === 'function') applyRigPatch('condition', { slope: 0, bank: 0 });
+      else { state.slope = 0; state.bank = 0; }
       syncParamOutput('slope');
       syncParamOutput('bank');
       updateRoadChips();
-      persistState();
+      if (typeof persistRigLayers === 'function') persistRigLayers(['condition']);
+      else persistState(['condition']);
       refreshAll({ rebuild: false });
       event.preventDefault();
     } else if (key === 'x') {
       setXray(!state.xray);
       event.preventDefault();
     } else if (key === 'f') {
-      state.showLoads = !state.showLoads;
+      if (typeof applyRigPatch === 'function') applyRigPatch('view', { showLoads: !state.showLoads });
+      else state.showLoads = !state.showLoads;
       syncParamOutput('showLoads');
-      persistState();
+      if (typeof persistRigLayers === 'function') persistRigLayers(['view']);
+      else persistState(['view']);
       refreshAll({ rebuild: false });
       event.preventDefault();
     } else if (key === 'g') {
-      state.showCG = !state.showCG;
+      if (typeof applyRigPatch === 'function') applyRigPatch('view', { showCG: !state.showCG });
+      else state.showCG = !state.showCG;
       syncParamOutput('showCG');
-      persistState();
+      if (typeof persistRigLayers === 'function') persistRigLayers(['view']);
+      else persistState(['view']);
       refreshAll({ rebuild: false });
       event.preventDefault();
     } else if (key === 'z') {
@@ -2414,7 +2634,7 @@ function bindWindowChrome() {
       setPanel('panelControls', false);
       setPanel('panelTelemetry', false);
     }
-    UI.oscDockCollapsed = isCompact() || isShortViewport();
+    UI.oscDockCollapsed = false;
     updatePanelUI();
   };
   applyInitialPanels();
@@ -2505,12 +2725,16 @@ function teardownUI() {
   window.clearTimeout(UI.toastTimer);
   window.clearTimeout(UI.modalFocusTimer);
   window.clearTimeout(UI.resizeTimer);
+  window.clearTimeout(UI.staticTestTimer);
   if (UI.conditionResetFrame) window.cancelAnimationFrame(UI.conditionResetFrame);
   UI.toastTimer = 0;
   UI.modalFocusTimer = 0;
   UI.resizeTimer = 0;
+  UI.staticTestTimer = 0;
+  UI.deferStaticSelfTests = false;
   UI.conditionResetFrame = 0;
   UI.healthLastWarnAt = 0;
+  UI.prevHasWarn = false;
   for (const entry of UI.listeners.splice(0)) {
     entry.target.removeEventListener(entry.type, entry.handler, entry.options);
   }

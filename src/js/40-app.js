@@ -50,6 +50,10 @@ let loaderTimer = 0;
 let lastFrameDt = 0;
 let appDisposed = false;
 let appSuspended = false;
+let consecutiveFrameErrors = 0;
+const MAX_CONSECUTIVE_FRAME_ERRORS = 5;
+let webglContextLost = false;
+let webglCanvas = null;
 
 function liveModel() {
   if (!SIM) return computeStatic(state);
@@ -108,7 +112,8 @@ function processPendingRebuild(now) {
   PENDING.lastBuildAt = now;
   try {
     if (!SIM) SIM = simCreate(state);
-    resetSimulationExperiment(SIM, state, { settle: 0.5 });
+    const rebuildSettle = (state.regime === 'cruise' || state.regime === 'corner') ? 0 : 0.5;
+    resetSimulationExperiment(SIM, state, { settle: rebuildSettle });
     if (typeof oscBindSimulation === 'function') oscBindSimulation(SIM);
     SIM.advanceCarry = 0;
     stampReference(SIM, state);
@@ -180,7 +185,6 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     const model = simBuildModel(SIM, state);
     updateSceneFromModel(model);
     UI.refreshTelemetry(model);
-    UI.refreshLabelContent(model);
     PENDING.lastPolicy = 'params';
     return;
   }
@@ -193,13 +197,11 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     const model = simBuildModel(SIM, state);
     updateSceneFromModel(model);
     UI.refreshTelemetry(model);
-    UI.refreshLabelContent(model);
     PENDING.lastPolicy = 'display';
     return;
   }
   PENDING.lastPolicy = 'display';
   UI.refreshTelemetry(UI.lastModel);
-  UI.refreshLabelContent(UI.lastModel);
   if (UI.lastModel) {
     updateOverlays(UI.lastModel);
     S.scene.updateMatrixWorld(false);
@@ -278,7 +280,7 @@ function exportScreenshot() {
   ctx.fillRect(pad, pad + 37 * scale, 38 * scale, 3 * scale);
   ctx.fillStyle = 'rgba(151,167,185,0.8)';
   ctx.font = `500 ${Math.round(11 * scale)}px ui-monospace, monospace`;
-  ctx.fillText('STAGE 02  ·  SIX-DOF · SPRING-DAMPER  ·  ' + formatLocalDate(), pad, pad + 58 * scale);
+  ctx.fillText('FS-01 · v' + APP_VERSION + '  ·  SIX-DOF · 7-POST & MANEUVER  ·  ' + formatLocalDate(), pad, pad + 58 * scale);
 
   const cardW = Math.round(392 * scale);
   const cardH = Math.round(216 * scale);
@@ -620,7 +622,7 @@ function bindGlobalAPI() {
         equilibriumOk: model.equilibriumOk,
         contactOk: model.contactOk,
         liftedCount: model.liftedCount,
-        diag: getCarDiagnostics(),
+        diag,
         selfTests: tests.map((test) => ({ name: test.name, ok: test.ok, detail: test.detail })),
         camera: {
           theta: CAMERA.theta,
@@ -667,6 +669,8 @@ function bindGlobalAPI() {
         lifecycle: {
           disposed: appDisposed,
           suspended: appSuspended,
+          contextLost: webglContextLost,
+          consecutiveFrameErrors,
           frameScheduled: Boolean(frameRequest),
           lastFrameDt
         }
@@ -900,7 +904,7 @@ function bindGlobalAPI() {
 }
 
 function scheduleFrame() {
-  if (frameRequest || appDisposed || appSuspended || !booted) return;
+  if (frameRequest || appDisposed || appSuspended || webglContextLost || !booted) return;
   frameRequest = requestAnimationFrame(animate);
 }
 
@@ -911,55 +915,108 @@ function cancelFrame() {
 
 function animate(now) {
   frameRequest = 0;
-  if (appDisposed || appSuspended || !booted || !S.renderer || !S.scene || !S.camera) return;
-  // A BFCache restore starts a fresh frame clock instead of integrating the
-  // time spent outside the active page. The first callback therefore has dt=0.
-  const frameDt = lastFrameTime ? Math.max(0, (now - lastFrameTime) / 1000) : 0;
-  lastFrameTime = now;
-  lastFrameDt = frameDt;
+  if (appDisposed || appSuspended || webglContextLost || !booted || !S.renderer || !S.scene || !S.camera) return;
+  try {
+    // A BFCache restore or tab wakeup starts a fresh frame clock instead of
+    // integrating the time spent outside the active page. The first callback
+    // therefore has dt=0.
+    const frameDt = lastFrameTime ? Math.max(0, (now - lastFrameTime) / 1000) : 0;
+    lastFrameTime = now;
+    lastFrameDt = frameDt;
 
-  UI.frameCount = (UI.frameCount || 0) + 1;
-  processPendingRebuild(now);
+    UI.frameCount = (UI.frameCount || 0) + 1;
+    processPendingRebuild(now);
 
-  if (SIM) {
-    const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
-    const prevAcc = SIM.accumulator;
-    const steps = simAdvance(SIM, frameDt * rate);
-    const visualAdvanced = steps > 0 || (SIM.running && Math.abs(SIM.accumulator - prevAcc) > 1e-9) || !UI.lastDynamicUpdate;
-    if (visualAdvanced) {
-      const alpha = SIM.running ? clamp(SIM.accumulator / SIM_DT, 0, 1) : 1;
-      const renderModel = simBuildModel(SIM, state, { alpha });
-      updateSceneFromModel(renderModel, { updateLabels: false });
-      UI.lastDynamicUpdate = now;
-      if (!UI.lastTelemetryAt || now - UI.lastTelemetryAt > 110) {
-        UI.lastTelemetryAt = now;
-        const exactModel = alpha < 1 - 1e-6 ? simBuildModel(SIM, state) : renderModel;
-        UI.refreshTelemetry(exactModel);
-      } else if (typeof oscDraw === 'function' && typeof OSC !== 'undefined' && OSC.dirty) {
-        oscDraw(false);
+    if (SIM) {
+      const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
+      const prevAcc = SIM.accumulator;
+      const steps = simAdvance(SIM, frameDt * rate);
+      const visualAdvanced = steps > 0 || (SIM.running && Math.abs(SIM.accumulator - prevAcc) > 1e-9) || !UI.lastDynamicUpdate;
+      if (visualAdvanced) {
+        const alpha = SIM.running ? clamp(SIM.accumulator / SIM_DT, 0, 1) : 1;
+        const renderModel = simBuildModel(SIM, state, { alpha });
+        updateSceneFromModel(renderModel, { updateLabels: false });
+        UI.lastDynamicUpdate = now;
+        if (!UI.lastTelemetryAt || now - UI.lastTelemetryAt > 110) {
+          UI.lastTelemetryAt = now;
+          const exactModel = alpha < 1 - 1e-6 ? simBuildModel(SIM, state) : renderModel;
+          UI.refreshTelemetry(exactModel);
+        }
       }
     }
+
+    if (typeof oscDraw === 'function' && typeof OSC !== 'undefined' && OSC && OSC.dirty) {
+      oscDraw(false);
+    }
+
+    updateCamera(Math.min(frameDt, 0.05));
+    S.scene.updateMatrixWorld(false);
+    if (UI.initialized) UI.updateLabelPositions();
+    S.renderer.render(S.scene, S.camera);
+
+    if (!firstFrameRendered) {
+      firstFrameRendered = true;
+      const wait = Math.max(0, 480 - (now - loaderShownAt));
+      loaderTimer = window.setTimeout(() => {
+        loaderTimer = 0;
+        if (appDisposed) return;
+        const loading = document.getElementById('loading');
+        if (loading) loading.classList.add('is-done');
+        document.documentElement.dataset.fsReady = '1';
+        if (window.FSApp) window.FSApp.ready = true;
+      }, wait);
+    }
+
+    consecutiveFrameErrors = 0;
+    scheduleFrame();
+  } catch (error) {
+    consecutiveFrameErrors += 1;
+    console.error('[FS-01] render loop error (' + consecutiveFrameErrors + '/' + MAX_CONSECUTIVE_FRAME_ERRORS + '):', error);
+    if (consecutiveFrameErrors >= MAX_CONSECUTIVE_FRAME_ERRORS) {
+      if (SIM) SIM.running = false;
+      if (UI.syncSimControls) UI.syncSimControls();
+      if (typeof showToast === 'function') showToast('渲染循环连续异常，已暂停仿真');
+      showFatalError(error);
+      return;
+    }
+    lastFrameTime = 0;
+    scheduleFrame();
   }
+}
 
-  updateCamera(Math.min(frameDt, 0.05));
-  S.scene.updateMatrixWorld(false);
-  if (UI.initialized) UI.updateLabelPositions();
-  S.renderer.render(S.scene, S.camera);
-
-  if (!firstFrameRendered) {
-    firstFrameRendered = true;
-    const wait = Math.max(0, 480 - (now - loaderShownAt));
-    loaderTimer = window.setTimeout(() => {
-      loaderTimer = 0;
-      if (appDisposed) return;
-      const loading = document.getElementById('loading');
-      if (loading) loading.classList.add('is-done');
-      document.documentElement.dataset.fsReady = '1';
-      if (window.FSApp) window.FSApp.ready = true;
-    }, wait);
+function onVisibilityChange() {
+  if (appDisposed || !booted) return;
+  if (document.hidden) {
+    cancelFrame();
+    lastFrameTime = 0;
+    lastFrameDt = 0;
+    return;
   }
+  if (!appSuspended && !webglContextLost) {
+    lastFrameTime = 0;
+    lastFrameDt = 0;
+    scheduleFrame();
+  }
+}
 
-  scheduleFrame();
+function onWebGLContextLost(event) {
+  if (event && typeof event.preventDefault === 'function') event.preventDefault();
+  webglContextLost = true;
+  cancelFrame();
+  lastFrameTime = 0;
+  lastFrameDt = 0;
+  if (typeof showToast === 'function') showToast('WebGL 渲染上下文已丢失，等待浏览器恢复…');
+}
+
+function onWebGLContextRestored() {
+  if (appDisposed) return;
+  webglContextLost = false;
+  consecutiveFrameErrors = 0;
+  lastFrameTime = 0;
+  lastFrameDt = 0;
+  if (typeof resizeScene === 'function') resizeScene();
+  if (booted && !appSuspended && !document.hidden) scheduleFrame();
+  if (typeof showToast === 'function') showToast('WebGL 渲染上下文已恢复');
 }
 
 function onPageHide(event) {
@@ -978,19 +1035,27 @@ function onPageShow(event) {
   appSuspended = false;
   lastFrameTime = 0;
   lastFrameDt = 0;
-  scheduleFrame();
+  if (!document.hidden && !webglContextLost) scheduleFrame();
 }
 
 function disposeApp() {
   if (appDisposed) return CAR.assets.lastTeardown;
   appDisposed = true;
   appSuspended = false;
+  webglContextLost = false;
+  consecutiveFrameErrors = 0;
   booted = false;
   cancelFrame();
   window.clearTimeout(loaderTimer);
   loaderTimer = 0;
   window.removeEventListener('pagehide', onPageHide);
   window.removeEventListener('pageshow', onPageShow);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  if (webglCanvas) {
+    webglCanvas.removeEventListener('webglcontextlost', onWebGLContextLost, false);
+    webglCanvas.removeEventListener('webglcontextrestored', onWebGLContextRestored, false);
+    webglCanvas = null;
+  }
   PENDING.rebuild = false;
   teardownUI();
   const result = teardownScene();
@@ -1007,7 +1072,8 @@ function boot() {
     else syncRigFromFlat(state);
 
     initScene();
-    SIM = simCreate(state, { settle: 1.8 });
+    const initialSettle = (state.regime === 'cruise' || state.regime === 'corner') ? 0 : 1.8;
+    SIM = simCreate(state, { settle: initialSettle });
     if (typeof oscBindSimulation === 'function') oscBindSimulation(SIM);
     stampReference(SIM, state);
     const initialModel = simBuildModel(SIM, state);
@@ -1024,6 +1090,12 @@ function boot() {
     bindGlobalAPI();
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('pageshow', onPageShow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    if (S.renderer && S.renderer.domElement) {
+      webglCanvas = S.renderer.domElement;
+      webglCanvas.addEventListener('webglcontextlost', onWebGLContextLost, false);
+      webglCanvas.addEventListener('webglcontextrestored', onWebGLContextRestored, false);
+    }
 
     booted = true;
     lastFrameTime = 0;
