@@ -156,8 +156,22 @@ function initCarAssets() {
     });
   }
   if (!MAT.tyreBand) {
-    MAT.tyreBand = new THREE.MeshBasicMaterial({ color: 0xf05a30, toneMapped: false, side: THREE.DoubleSide });
-    MAT.tyreBandLight = new THREE.MeshBasicMaterial({ color: 0xe5ded1, toneMapped: false, side: THREE.DoubleSide });
+    MAT.tyreBand = new THREE.MeshBasicMaterial({
+      color: 0xf05a30,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    });
+    MAT.tyreBandLight = new THREE.MeshBasicMaterial({
+      color: 0xe5ded1,
+      toneMapped: false,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    });
   }
   MAT.rubber.side = THREE.DoubleSide;
   MAT.rubber.reflectivity = 0.0;
@@ -352,6 +366,7 @@ function applyXray() {
       mesh.visible = !enabled;
     } else {
       mesh.material = enabled ? MAT.xray : mesh.userData.originalMaterial;
+      mesh.renderOrder = enabled ? 4 : 0;
     }
   }
 }
@@ -854,7 +869,7 @@ function buildBodywork(model) {
       ],
       0.035,
       MAT.paintAccent,
-      0.001
+      0.0035
     );
     addBodyMesh(helmetStripe, { cast: false });
 
@@ -1107,7 +1122,7 @@ function buildBodywork(model) {
       const endplate = makeEndplate(profile, 0.018, MAT.carbonWing, lead - 0.02, 0.0, sign * (half + 0.012));
       addBodyMesh(endplate);
       const frontWingDecal = makeDecal(textMaterialFrontWing(), 0.21, 0.075, {
-        position: [lead + 0.20, 0.205, sign * (half + 0.027)],
+        position: [lead + 0.20, 0.205, sign * (half + 0.028)],
         rotation: [0, sign > 0 ? 0 : Math.PI, 0]
       });
       addBodyMesh(frontWingDecal);
@@ -1115,7 +1130,7 @@ function buildBodywork(model) {
       footplate.position.set(lead + 0.22, 0.026, sign * (half + 0.075));
       addBodyMesh(footplate);
       const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.018, 0.004), MAT.paintAccent);
-      stripe.position.set(lead + 0.16, 0.29, sign * (half + 0.024));
+      stripe.position.set(lead + 0.16, 0.29, sign * (half + 0.0265));
       addBodyMesh(stripe, { cast: false });
     }
 
@@ -1170,7 +1185,7 @@ function buildBodywork(model) {
       const endplate = makeEndplate(profile, 0.020, MAT.carbonWing, lead - 0.34, 0.595, sign * (halfSpan + 0.010));
       addBodyMesh(endplate);
       const accent = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.016, 0.004), MAT.paintAccent);
-      accent.position.set(lead - 0.10, 1.035, sign * (halfSpan + 0.022));
+      accent.position.set(lead - 0.10, 1.035, sign * (halfSpan + 0.0255));
       addBodyMesh(accent, { cast: false });
       const endplateFoot = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.02, 0.12), MAT.carbonMatte);
       endplateFoot.position.set(lead - 0.02, 0.595, sign * (halfSpan + 0.02));
@@ -1285,7 +1300,7 @@ function buildBodywork(model) {
       addBodyMesh(sidepodDecal);
 
       const rearNumber = makeDecal(sign > 0 ? textMaterialEndplateRear() : textMaterialEndplate(), 0.20, 0.30, {
-        position: [xR - 0.60, 0.82, sign * (rearWingHalfSpan + 0.022)],
+        position: [xR - 0.60, 0.82, sign * (rearWingHalfSpan + 0.026)],
         rotation: [0, sign > 0 ? 0 : Math.PI, 0]
       });
       addBodyMesh(rearNumber);

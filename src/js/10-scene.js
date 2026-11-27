@@ -636,7 +636,10 @@ function createMaterials() {
     map: TEX.asphalt,
     metalness: 0.02,
     roughness: 0.98,
-    envMapIntensity: 0.025
+    envMapIntensity: 0.025,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1
   });
   MAT.padEdge = new THREE.MeshStandardMaterial({
     color: 0x22272e,
@@ -665,27 +668,30 @@ function createMaterials() {
   MAT.xray = new THREE.MeshBasicMaterial({
     color: 0x86b5ff,
     transparent: true,
-    opacity: 0.07,
+    opacity: 0.10,
     depthWrite: false,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
     toneMapped: false
   });
   MAT.loadArrow = new THREE.MeshBasicMaterial({
     color: 0x4be5d5,
     transparent: true,
     opacity: 0.82,
+    depthWrite: false,
     toneMapped: false
   });
   MAT.tireForce = new THREE.MeshBasicMaterial({
     color: 0xffc873,
     transparent: true,
     opacity: 0.88,
+    depthWrite: false,
     toneMapped: false
   });
   MAT.tireForceSat = new THREE.MeshBasicMaterial({
     color: 0xff5a42,
     transparent: true,
     opacity: 0.94,
+    depthWrite: false,
     toneMapped: false
   });
   MAT.provingGround = new THREE.MeshStandardMaterial({
@@ -693,7 +699,10 @@ function createMaterials() {
     map: TEX.provingGround,
     metalness: 0.02,
     roughness: 0.96,
-    envMapIntensity: 0.03
+    envMapIntensity: 0.03,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1
   });
   MAT.loadArrowSoft = new THREE.MeshBasicMaterial({
     color: 0x2a9f99,
@@ -707,7 +716,8 @@ function createMaterials() {
     transparent: true,
     opacity: 0.92,
     toneMapped: false,
-    depthTest: false
+    depthTest: false,
+    depthWrite: false
   });
   MAT.cgLine = new THREE.LineDashedMaterial({
     color: 0xffc873,
@@ -715,7 +725,8 @@ function createMaterials() {
     opacity: 0.52,
     dashSize: 0.055,
     gapSize: 0.045,
-    depthTest: false
+    depthTest: false,
+    depthWrite: false
   });
   MAT.contactRing = new THREE.MeshBasicMaterial({
     color: 0x45d9c8,
@@ -730,12 +741,14 @@ function createMaterials() {
     transparent: true,
     opacity: 0.90,
     toneMapped: false,
-    depthTest: false
+    depthTest: false,
+    depthWrite: false
   });
   MAT.aeroCopArrow = new THREE.MeshBasicMaterial({
     color: 0x5aa6ff,
     transparent: true,
     opacity: 0.88,
+    depthWrite: false,
     toneMapped: false
   });
 }
@@ -970,29 +983,53 @@ function buildProvingGround() {
     opacity: 0.34,
     side: THREE.DoubleSide,
     depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
     toneMapped: false
   });
   for (const radius of [30, 60]) {
     const skidRing = new THREE.Mesh(new THREE.RingGeometry(radius - 0.14, radius + 0.14, 128), ringMat);
     skidRing.rotation.x = -Math.PI / 2;
     skidRing.position.set(0, 0.012, -radius); // tangent to x-axis at origin for left turns!
+    skidRing.renderOrder = 2;
     pg.add(skidRing);
   }
   const runwayLine = new THREE.Mesh(
     new THREE.PlaneGeometry(400, 0.18),
-    new THREE.MeshBasicMaterial({ color: 0xe2dcd0, transparent: true, opacity: 0.42, depthWrite: false, toneMapped: false })
+    new THREE.MeshBasicMaterial({
+      color: 0xe2dcd0,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      toneMapped: false
+    })
   );
   runwayLine.rotation.x = -Math.PI / 2;
   runwayLine.position.set(160, 0.010, 0);
+  runwayLine.renderOrder = 1;
   pg.add(runwayLine);
 
   // Start gate marker at x = 0.
   const startGate = new THREE.Mesh(
     new THREE.PlaneGeometry(0.32, 12),
-    new THREE.MeshBasicMaterial({ color: 0xff6738, transparent: true, opacity: 0.65, depthWrite: false, toneMapped: false })
+    new THREE.MeshBasicMaterial({
+      color: 0xff6738,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+      toneMapped: false
+    })
   );
   startGate.rotation.x = -Math.PI / 2;
   startGate.position.set(0, 0.014, 0);
+  startGate.renderOrder = 3;
   pg.add(startGate);
 }
 
@@ -1048,17 +1085,28 @@ function buildRoadPad() {
     pad.add(dash);
   }
 
-  // Corner brackets.
-  const bracketMat = new THREE.MeshBasicMaterial({ color: 0xd9d3c8, transparent: true, opacity: 0.38, toneMapped: false });
+  // Corner brackets (non-overlapping L-segments so arms never coplanar Z-fight).
+  const bracketMat = new THREE.MeshBasicMaterial({
+    color: 0xd9d3c8,
+    transparent: true,
+    opacity: 0.38,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    toneMapped: false
+  });
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
       const bx = sx * 5.28;
       const bz = sz * 3.45;
       const a = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.004, 0.035), bracketMat);
-      a.position.set(bx, 0.015, bz);
+      a.position.set(bx - sx * 0.2325, 0.015, bz);
+      a.renderOrder = 2;
       pad.add(a);
-      const b = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.004, 0.5), bracketMat);
-      b.position.set(bx, 0.015, bz);
+      const b = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.004, 0.465), bracketMat);
+      b.position.set(bx, 0.015, bz - sz * 0.25);
+      b.renderOrder = 2;
       pad.add(b);
     }
   }
@@ -1084,7 +1132,17 @@ function buildRoadPad() {
   // Static contact shadow painted onto the pad, independent from shadow maps.
   const blob = new THREE.Mesh(
     new THREE.PlaneGeometry(5.8, 2.35),
-    new THREE.MeshBasicMaterial({ map: TEX.shadow, transparent: true, opacity: 0.5, depthWrite: false, color: 0x000000, toneMapped: false })
+    new THREE.MeshBasicMaterial({
+      map: TEX.shadow,
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      color: 0x000000,
+      toneMapped: false
+    })
   );
   blob.rotation.x = -Math.PI / 2;
   blob.position.set(0, 0.011, 0);
@@ -1092,10 +1150,22 @@ function buildRoadPad() {
   pad.add(blob);
   S.contactBlob = blob;
 
-  // A logo plate on the pad's near side (faces up the +Z side).
-  const plate = new THREE.Mesh(new THREE.PlaneGeometry(1.85, 0.34), new THREE.MeshBasicMaterial({ map: TEX.padPlate, transparent: true, opacity: 0.82, depthWrite: false }));
-  plate.rotation.y = Math.PI / 2;
+  // A logo plate lying flat on the pad's rear deck.
+  const plate = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.85, 0.34),
+    new THREE.MeshBasicMaterial({
+      map: TEX.padPlate,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    })
+  );
+  plate.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
   plate.position.set(-4.8, 0.014, 0);
+  plate.renderOrder = 2;
   pad.add(plate);
 }
 
@@ -1140,16 +1210,21 @@ function buildOverlay() {
     S.shakerPads.push(padGroup);
 
     const arrow = makeArrow(MAT.loadArrow, { head: 0.115, radius: 0.016 });
+    arrow.shaft.renderOrder = 10;
+    arrow.tip.renderOrder = 10;
     overlay.add(arrow.group);
 
     const tireArrow = makeArrow(MAT.tireForce, { head: 0.105, radius: 0.014 });
+    tireArrow.shaft.renderOrder = 11;
+    tireArrow.tip.renderOrder = 11;
     tireArrow.group.visible = false;
     S.roadGroup.add(tireArrow.group);
     S.tireForceArrows.push(tireArrow);
 
     const contactRing = new THREE.Mesh(new THREE.RingGeometry(0.19, 0.235, 36), MAT.contactRing.clone());
     contactRing.rotation.x = -Math.PI / 2;
-    contactRing.position.y = 0.016;
+    contactRing.position.y = 0.018;
+    contactRing.renderOrder = 3;
     overlay.add(contactRing);
 
     const leaderGeometry = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
@@ -1159,6 +1234,7 @@ function buildOverlay() {
       opacity: 0.32,
       depthWrite: false
     }));
+    leader.renderOrder = 2;
     overlay.add(leader);
 
     S.loadArrows.push({ arrow, contactRing, leader });
@@ -1227,6 +1303,8 @@ function buildOverlay() {
   S.aeroCopRing = copRing;
 
   const aeroArrow = makeArrow(MAT.aeroCopArrow, { head: 0.145, radius: 0.020 });
+  aeroArrow.shaft.renderOrder = 12;
+  aeroArrow.tip.renderOrder = 12;
   aeroArrow.group.rotation.x = Math.PI; // points strictly along -roadNormal (downward into road)
   aeroArrow.group.visible = false;
   aeroGroup.add(aeroArrow.group);
@@ -1244,6 +1322,12 @@ function loadArrowHeight(loadN, referenceN) {
 const _tireForceAxisY = new THREE.Vector3(0, 1, 0);
 const _tireForceDir = new THREE.Vector3();
 const _carWorldTmp = new THREE.Vector3();
+// Fixed directional key-light offset and orthonormal basis for shadow texel snapping.
+const _keyLightOffset = new THREE.Vector3(6.4, 8.9, 5.6);
+const _keyLightDir = _keyLightOffset.clone().normalize();
+const _keyLightU = new THREE.Vector3(0, 1, 0).cross(_keyLightDir).normalize();
+const _keyLightV = new THREE.Vector3().crossVectors(_keyLightDir, _keyLightU).normalize();
+const _keyLightSnap = new THREE.Vector3();
 
 function syncVenueScene(model) {
   const isPG = (model && model.venue === 'provingGround') || state.venue === 'provingGround';
@@ -1256,8 +1340,10 @@ function syncVenueScene(model) {
     S.scene.fog.far = isPG ? 175 : 48;
   }
   if (S.cameraPersp) {
+    const wantNear = isPG ? 0.25 : 0.1;
     const wantFar = isPG ? 360 : 120;
-    if (S.cameraPersp.far !== wantFar) {
+    if (S.cameraPersp.near !== wantNear || S.cameraPersp.far !== wantFar) {
+      S.cameraPersp.near = wantNear;
       S.cameraPersp.far = wantFar;
       S.cameraPersp.updateProjectionMatrix();
     }
@@ -1275,8 +1361,21 @@ function syncVenueScene(model) {
     CAMERA.carYaw = (model && Number.isFinite(model.bodyYaw)) ? model.bodyYaw : 0;
     if (S.keyLight) {
       if (isPG) {
-        S.keyLight.position.set(_carWorldTmp.x + 6.4, _carWorldTmp.y + 8.65, _carWorldTmp.z + 5.6);
-        S.keyLight.target.position.set(_carWorldTmp.x, _carWorldTmp.y - 0.25, _carWorldTmp.z);
+        // Quantize light target onto the directional shadow texel grid to prevent
+        // shadow edge swimming / shimmering while driving across the proving ground.
+        _keyLightSnap.set(_carWorldTmp.x, _carWorldTmp.y - 0.25, _carWorldTmp.z);
+        const frustumSpan = S.keyLight.shadow.camera.right - S.keyLight.shadow.camera.left;
+        const mapW = Math.max(1, S.keyLight.shadow.mapSize.x || 2048);
+        const texel = frustumSpan / mapW;
+        const pu = Math.round(_keyLightSnap.dot(_keyLightU) / texel) * texel;
+        const pv = Math.round(_keyLightSnap.dot(_keyLightV) / texel) * texel;
+        const pd = _keyLightSnap.dot(_keyLightDir);
+        _keyLightSnap
+          .copy(_keyLightU).multiplyScalar(pu)
+          .addScaledVector(_keyLightV, pv)
+          .addScaledVector(_keyLightDir, pd);
+        S.keyLight.target.position.copy(_keyLightSnap);
+        S.keyLight.position.copy(_keyLightSnap).add(_keyLightOffset);
       } else {
         S.keyLight.position.set(6.4, 9.2, 5.6);
         S.keyLight.target.position.set(0, 0.3, 0);
@@ -1307,7 +1406,9 @@ function updateOverlays(model) {
     if (S.shakerPads && S.shakerPads[i]) {
       const activePad = state.venue !== 'provingGround' && (Boolean(model.excitation && model.excitation.category === 'road') || Math.abs(roadY) > 1e-5);
       S.shakerPads[i].visible = activePad;
-      S.shakerPads[i].position.set(contact.x, 0.005 + roadY, contact.z);
+      // Keep shaker pad top slightly proud of the asphalt (0.004 m) at roadY=0
+      // to avoid 1 mm coplanar Z-fighting while tracking live vertical excitation.
+      S.shakerPads[i].position.set(contact.x, Math.max(0.006, 0.008 + roadY), contact.z);
     }
     if (S.tireForceArrows && S.tireForceArrows[i]) {
       const tf = model.frictionForce && model.frictionForce[i] ? model.frictionForce[i] : null;
