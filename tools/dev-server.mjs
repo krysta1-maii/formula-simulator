@@ -7,9 +7,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript',
-  '.mjs': 'text/javascript',
-  '.css': 'text/css',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
@@ -82,10 +82,22 @@ function send(res, status, body, headers = {}) {
   res.writeHead(status, Object.assign({
     'Content-Type': 'text/plain; charset=utf-8',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
     'Content-Length': payload.length
   }, headers));
   if (res.req && res.req.method === 'HEAD') res.end();
   else res.end(payload);
+}
+
+export function parsePort(raw, fallback = 8731) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const text = String(raw).trim();
+  if (!/^\d+$/.test(text)) throw new RangeError('PORT must be an integer between 0 and 65535: ' + raw);
+  const value = Number(text);
+  if (!Number.isInteger(value) || value < 0 || value > 65535) {
+    throw new RangeError('PORT must be an integer between 0 and 65535: ' + raw);
+  }
+  return value;
 }
 
 export async function createDevServer({
@@ -122,15 +134,20 @@ export async function createDevServer({
     try {
       const actual = await realpath(resolved.path);
       const rel = relative(realRoot, actual);
-      if (rel.startsWith('..') || isAbsolute(rel) || (!allowDotfiles && containsDotfile(rel))) {
+      if (!rel || rel.startsWith('..') || isAbsolute(rel) || (!allowDotfiles && containsDotfile(rel))) {
         send(res, 403, 'Forbidden');
         return;
       }
       const body = await readFile(actual);
       const type = TYPES[extname(actual).toLowerCase()] || 'application/octet-stream';
       send(res, 200, body, { 'Content-Type': type });
-    } catch (_) {
-      send(res, 404, 'Not found');
+    } catch (error) {
+      const code = error && error.code;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') {
+        send(res, 404, 'Not found');
+      } else {
+        send(res, 500, 'Internal server error');
+      }
     }
   });
   await new Promise((resolvePromise, rejectPromise) => {
@@ -154,9 +171,19 @@ export async function createDevServer({
 
 const isMain = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
 if (isMain) {
-  const port = Number(process.env.PORT || 8731);
+  const port = parsePort(process.env.PORT ?? '8731', 8731);
   const host = process.env.HOST || '127.0.0.1';
   const allowedHosts = (process.env.ALLOWED_HOSTS || '').split(',').map((value) => value.trim()).filter(Boolean);
   const instance = await createDevServer({ port, host, allowedHosts });
   console.log('dev server: http://' + instance.host + ':' + instance.port);
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    instance.close().finally(() => {
+      process.exit(signal === 'SIGINT' ? 130 : 143);
+    });
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 }

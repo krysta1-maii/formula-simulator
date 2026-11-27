@@ -91,20 +91,13 @@ async function drag(dx, dy) {
   await sleep(2200);
 }
 
+let artifact = null;
 try {
   const chromePath = browserGate('camera');
-const artifact = join(tmpdir(), 'fs-camera-' + process.pid + '.html');
-await build({ out: artifact });
+  artifact = join(tmpdir(), 'fs-camera-' + process.pid + '.html');
+  await build({ out: artifact });
   client = await launchBrowser({ chromePath, pagePath: artifact, width: 1280, height: 900 });
   ({ send, evaluate, evaluateJson, pageErrors } = client);
-  await send('Runtime.enable');
-  await send('Page.enable');
-  await send('Page.bringToFront');
-
-  for (let i = 0; i < 200; i += 1) {
-    if (await evaluate('Boolean(window.FSApp && window.FSApp.ready)').catch(() => false)) break;
-    await sleep(200);
-  }
   check('app boots and exposes FSApp', await evaluate('Boolean(window.FSApp && window.FSApp.ready)'));
   await sleep(1000);
 
@@ -295,7 +288,9 @@ await build({ out: artifact });
   console.error('FAIL camera test:', error && error.message ? error.message : error);
 } finally {
   if (client) await client.close();
-  try { await unlink(artifact); } catch (_) { /* noop */ }
+  if (artifact) {
+    try { await unlink(artifact); } catch (_) { /* noop */ }
+  }
 }
 
 console.log('');

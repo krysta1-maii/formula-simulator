@@ -138,18 +138,57 @@ export async function launchBrowser({
     stderr = (stderr + chunk.toString()).slice(-8000);
   });
   let socket = null;
+  let socketClosed = false;
   let closed = false;
   let watchdog = null;
+  const pending = new Map();
+
+  const rejectPending = (reason) => {
+    if (!pending.size) return;
+    const error = new BrowserEnvError(reason);
+    const entries = Array.from(pending.values());
+    pending.clear();
+    for (const entry of entries) entry.reject(error);
+  };
+
+  let onSigInt = null;
+  let onSigTerm = null;
 
   const cleanup = async () => {
     if (closed) return;
     closed = true;
+    socketClosed = true;
+    if (onSigInt) process.removeListener('SIGINT', onSigInt);
+    if (onSigTerm) process.removeListener('SIGTERM', onSigTerm);
     if (watchdog) clearTimeout(watchdog);
-    try { if (socket) socket.close(); } catch (_) { /* noop */ }
+    rejectPending('CDP session closed');
+    try {
+      if (socket) {
+        socket.onclose = null;
+        socket.onerror = null;
+        socket.close();
+      }
+    } catch (_) { /* noop */ }
     try { child.kill('SIGKILL'); } catch (_) { /* noop */ }
     await sleep(200);
     try { rmSync(profile, { recursive: true, force: true }); } catch (_) { /* noop */ }
   };
+
+  onSigInt = () => {
+    cleanup().finally(() => process.exit(130));
+  };
+  onSigTerm = () => {
+    cleanup().finally(() => process.exit(143));
+  };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
+
+  child.once('exit', (code, signal) => {
+    if (!closed) {
+      socketClosed = true;
+      rejectPending('Chrome exited unexpectedly (' + (signal || code) + ')');
+    }
+  });
 
   try {
     watchdog = setTimeout(() => {
@@ -169,9 +208,17 @@ export async function launchBrowser({
     socket = await connect(target.webSocketDebuggerUrl);
 
     let messageId = 1;
-    const pending = new Map();
     const pageErrors = [];
     const networkRequests = [];
+    socket.onclose = (event) => {
+      socketClosed = true;
+      const code = event && typeof event.code === 'number' ? event.code : 'unknown';
+      rejectPending('CDP websocket closed (code ' + code + ')');
+    };
+    socket.onerror = () => {
+      socketClosed = true;
+      rejectPending('CDP websocket error');
+    };
     socket.onmessage = (event) => {
       const message = JSON.parse(event.data);
       if (message.method === 'Network.requestWillBeSent' && message.params && message.params.request) {
@@ -192,10 +239,19 @@ export async function launchBrowser({
     };
 
     const send = (method, params = {}) => new Promise((resolvePromise, rejectPromise) => {
+      if (closed || socketClosed || !socket || socket.readyState !== WebSocket.OPEN) {
+        rejectPromise(new BrowserEnvError('CDP websocket is closed'));
+        return;
+      }
       const id = messageId;
       messageId += 1;
       pending.set(id, { resolve: resolvePromise, reject: rejectPromise });
-      socket.send(JSON.stringify({ id, method, params }));
+      try {
+        socket.send(JSON.stringify({ id, method, params }));
+      } catch (error) {
+        pending.delete(id);
+        rejectPromise(new BrowserEnvError('CDP websocket send failed: ' + (error && error.message ? error.message : error)));
+      }
     });
 
     const evaluate = async (expression) => {
@@ -208,6 +264,7 @@ export async function launchBrowser({
 
     await send('Runtime.enable');
     await send('Page.enable');
+    await send('Network.enable');
     await send('Page.bringToFront');
 
     let ready = false;

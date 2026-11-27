@@ -2,9 +2,9 @@
 import { fileURLToPath } from 'node:url';
 import { request as httpRequest } from 'node:http';
 import { dirname, join } from 'node:path';
-import { mkdtemp, mkdir, writeFile, symlink, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, symlink, chmod, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { resolveRequestPath, createDevServer } from './dev-server.mjs';
+import { resolveRequestPath, createDevServer, parsePort } from './dev-server.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 let failures = 0;
@@ -53,6 +53,28 @@ try {
   const index = await get('/');
   check('GET / is 200 html', index.status === 200 && String(index.headers.get('content-type')).includes('text/html'), index.status + ' ' + index.headers.get('content-type'));
   check('GET / has no-store', index.headers.get('cache-control') === 'no-store', String(index.headers.get('cache-control')));
+  check('GET / sets X-Content-Type-Options: nosniff', index.headers.get('x-content-type-options') === 'nosniff', String(index.headers.get('x-content-type-options')));
+
+  const jsFile = await get('/src/js/00-core.js');
+  check('GET .js includes charset=utf-8 and nosniff',
+    jsFile.status === 200 && String(jsFile.headers.get('content-type')).includes('text/javascript; charset=utf-8') &&
+      jsFile.headers.get('x-content-type-options') === 'nosniff',
+    String(jsFile.headers.get('content-type')));
+  const cssFile = await get('/src/styles.css');
+  check('GET .css includes charset=utf-8',
+    cssFile.status === 200 && String(cssFile.headers.get('content-type')).includes('text/css; charset=utf-8'),
+    String(cssFile.headers.get('content-type')));
+
+  check('parsePort supports PORT=0 and default fallback',
+    parsePort('0') === 0 && parsePort(undefined) === 8731 && parsePort('') === 8731);
+  let badPortRejected = true;
+  for (const invalid of ['abc', '-1', '65536', '12.5']) {
+    try {
+      parsePort(invalid);
+      badPortRejected = false;
+    } catch (_) { /* expected */ }
+  }
+  check('parsePort rejects non-integer and out-of-range ports', badPortRejected);
 
   const traversal = await get('/..%2fREADME.md');
   check('GET /..%2fREADME.md is 403', traversal.status === 403, String(traversal.status));
@@ -115,6 +137,13 @@ await writeFile(join(tempRoot, '.git', 'config'), '[core]\n', 'utf8');
 if (process.platform !== 'win32') {
   await symlink('/etc/passwd', join(tempRoot, 'escape'));
   await symlink(join(tempRoot, '.env'), join(tempRoot, 'dotfile-alias'));
+  await symlink(tempRoot, join(tempRoot, 'self-root'));
+}
+const unreadablePath = join(tempRoot, 'unreadable.txt');
+const testPermissions = process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0;
+if (testPermissions) {
+  await writeFile(unreadablePath, 'locked', 'utf8');
+  await chmod(unreadablePath, 0o000);
 }
 const tempServer = await createDevServer({ root: tempRoot, port: 0 });
 try {
@@ -128,8 +157,17 @@ try {
     check('symlink outside root is 403', escaped.status === 403, String(escaped.status));
     const alias = await fetch(base + '/dotfile-alias');
     check('symlink to dotfile is 403', alias.status === 403, String(alias.status));
+    const selfRoot = await fetch(base + '/self-root');
+    check('symlink resolving to root itself is 403', selfRoot.status === 403, String(selfRoot.status));
+  }
+  if (testPermissions) {
+    const denied = await fetch(base + '/unreadable.txt');
+    check('unreadable file returns 500 instead of 404', denied.status === 500, String(denied.status));
   }
 } finally {
+  if (testPermissions) {
+    try { await chmod(unreadablePath, 0o644); } catch (_) { /* noop */ }
+  }
   await tempServer.close();
   await rm(tempRoot, { recursive: true, force: true });
 }

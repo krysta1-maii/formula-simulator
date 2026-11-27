@@ -1,10 +1,22 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 
 export const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 export const APP_VERSION = '0.7.0';
-export const COMMIT = 'fbb401d';
+function resolveCommit() {
+  try {
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim() || 'unknown';
+  } catch (_) {
+    return 'unknown';
+  }
+}
+export const COMMIT = resolveCommit();
 export const BASELINE_PATH = join(ROOT, 'tools/audit/baseline/0.2.0.json');
 
 const PHYSICS_FILES = [
@@ -102,7 +114,15 @@ export function compareReportToBaseline(report, baseline, options = {}) {
   const expected = baseline.checks || {};
   const mismatches = [];
   const seen = new Set();
-  for (const item of report.checks || []) {
+  const reportChecks = report.checks || [];
+  if (subset && reportChecks.length === 0) {
+    mismatches.push({
+      id: report.audit || 'report',
+      reason: 'empty-report',
+      observed: (report.skipped || []).length ? 'skipped' : 'no-checks'
+    });
+  }
+  for (const item of reportChecks) {
     seen.add(item.id);
     const want = expected[item.id];
     if (!want) {
@@ -212,7 +232,7 @@ export async function runAudit(meta, fn) {
   }
   const report = audit.report();
   let code = report.error ? 2 : report.pass ? 0 : 1;
-  if (args.expectBaseline) code = report.error ? 2 : baseline && baseline.pass ? 0 : 1;
+  if (args.expectBaseline) code = report.error ? 2 : (report.pass && baseline && baseline.pass ? 0 : 1);
   const output = Object.assign({}, report, baseline ? { baseline } : {});
   process.stdout.write(JSON.stringify(output, null, 2) + '\n');
   if (!args.json) printHuman(output, baseline);

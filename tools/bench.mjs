@@ -24,7 +24,15 @@ const DEFAULT_ITERS = 200;
 const args = process.argv.slice(2);
 const jsonOnly = args.includes('--json');
 const outIndex = args.indexOf('--out');
-const outPath = outIndex >= 0 ? args[outIndex + 1] : null;
+let outPath = null;
+if (outIndex >= 0) {
+  const next = args[outIndex + 1];
+  if (!next || next.startsWith('--')) {
+    console.error('FAIL bench: --out requires a path value');
+    process.exit(2);
+  }
+  outPath = next;
+}
 const requestedIters = Number(process.env.BENCH_ITERS || DEFAULT_ITERS);
 const ITERS = Number.isFinite(requestedIters) && requestedIters >= 200 ? Math.floor(requestedIters) : DEFAULT_ITERS;
 
@@ -201,7 +209,11 @@ const staticStats = measureEach(() => api.runSelfTests(setup), {
   samples: ITERS,
   warmup: 2
 });
-const dynamicStats = measureEach(() => api.runDynamicSelfTests(setup), {
+let dynamicSelfTestCount = 0;
+const dynamicStats = measureEach(() => {
+  const list = api.runDynamicSelfTests(setup);
+  dynamicSelfTestCount = Array.isArray(list) ? list.length : dynamicSelfTestCount;
+}, {
   samples: ITERS,
   warmup: 1
 });
@@ -284,7 +296,7 @@ const metrics = {
   dynamicSelfTests: Object.assign(cleanStats(dynamicStats), {
     unit: 'ms',
     budget: null,
-    count: 16,
+    count: dynamicSelfTestCount,
     note: 'run on demand only; must not run on the periodic frame path'
   }),
   staticCache
@@ -396,11 +408,14 @@ function printHuman() {
   for (const check of checks) {
     const metric = check.id === 'simBuildModel' ? metrics.simBuildModel : metrics[check.id];
     const mean = check.id === 'simBuildModel' ? metrics.simBuildModel.hotMean : metric.mean;
+    const median = check.id === 'simBuildModel'
+      ? metrics.simBuildModel.hotStable
+      : (metric && metric.median !== undefined ? metric.median : check.value);
     const p95 = check.id === 'simBuildModel' ? metrics.simBuildModel.hotP95 : metric.p95;
     console.log(
       check.label.padEnd(40) +
       fmt(mean).padStart(10) + '  ' +
-      fmt(check.value).padStart(10) + '  ' +
+      fmt(median).padStart(10) + '  ' +
       fmt(p95).padStart(10) + '  ' +
       (check.budget === null ? '-' : fmt(check.budget)).padStart(10) + '  ' +
       (check.pass ? 'PASS' : 'FAIL')

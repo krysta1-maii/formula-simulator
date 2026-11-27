@@ -200,10 +200,22 @@ function printHuman(aggregate) {
   const lines = [];
   lines.push('[audit] ' + (aggregate.pass ? 'PASS' : 'FAIL') + '  ' + aggregate.checks.length + ' checks');
   for (const audit of aggregate.audits) {
-    const failed = audit.checks.filter((item) => !item.ok).length;
-    lines.push('  ' + (failed ? 'FAIL ' : 'ok   ') + audit.audit + '  ' + audit.checks.length + ' checks, ' + failed + ' failed');
-    for (const item of audit.checks.filter((entry) => !entry.ok)) {
+    const failed = (audit.checks || []).filter((item) => !item.ok).length;
+    const skipped = (audit.skipped || []).length;
+    const tag = audit.error ? 'ERROR' : (failed > 0 ? 'FAIL ' : (skipped > 0 ? 'SKIP ' : (audit.pass ? 'ok   ' : 'FAIL ')));
+    lines.push(
+      '  ' + tag + ' ' + audit.audit + '  ' + (audit.checks || []).length + ' checks, ' + failed + ' failed' +
+      (skipped ? ', ' + skipped + ' skipped' : '') +
+      (audit.error ? ', error' : '')
+    );
+    for (const item of (audit.checks || []).filter((entry) => !entry.ok)) {
       lines.push('    FAIL ' + item.id + (item.detail ? '  [' + item.detail + ']' : ''));
+    }
+    for (const item of (audit.skipped || [])) {
+      lines.push('    SKIP ' + item.id + (item.reason ? '  [' + item.reason + ']' : ''));
+    }
+    if (audit.error) {
+      lines.push('    ERROR ' + String(audit.error).split('\n')[0]);
     }
   }
   if (aggregate.errors.length) {

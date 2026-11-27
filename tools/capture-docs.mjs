@@ -5,23 +5,19 @@
  * Renders the built index.html in headless Chrome and writes the stage-02
  * preview images into docs/. Run after tools/build.mjs.
  */
-import { spawn } from 'node:child_process';
 import {
   mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { browserGate } from './browser-runner.mjs';
+import { browserGate, launchBrowser, sleep } from './browser-runner.mjs';
 import { assertBuildCurrent } from './check-build.mjs';
 
 let chromePath = null;
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const docs = join(root, 'docs');
-const pageUrl = 'file://' + join(root, 'index.html');
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-let port = 9600 + Math.floor(Math.random() * 200);
+const pagePath = join(root, 'index.html');
 
 export const CAPTURE_TARGETS = Object.freeze([
   '01-overview.png',
@@ -136,85 +132,30 @@ export function publishCaptureRun(run, docsDirectory) {
 }
 
 async function openPage(width, height, run) {
-  const chromePort = port++;
-  const profile = mkdtempSync(join(tmpdir(), 'fs-capture-'));
-  const chrome = spawn(chromePath, [
-    '--headless=new',
-    '--hide-scrollbars',
-    '--mute-audio',
-    '--remote-debugging-port=' + chromePort,
-    '--user-data-dir=' + profile,
-    '--window-size=' + width + ',' + height,
-    '--force-device-scale-factor=1',
-    '--enable-unsafe-swiftshader',
-    '--use-angle=swiftshader',
-    '--disable-dev-shm-usage',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-timer-throttling',
-    '--disable-renderer-backgrounding',
-    '--disable-backgrounding-occluded-windows',
-    pageUrl
-  ], { stdio: 'ignore' });
-
-  let target = null;
-  for (let i = 0; i < 150 && !target; i += 1) {
-    try {
-      const list = await fetch('http://127.0.0.1:' + chromePort + '/json/list').then((res) => res.json());
-      target = list.find((item) => item.type === 'page' && item.url.includes('index.html'));
-    } catch (_) { /* Chrome is still starting. */ }
-    if (!target) await sleep(200);
-  }
-  if (!target) throw new Error('Chrome did not expose the app page');
-
-  const socket = await new Promise((resolve, reject) => {
-    const ws = new WebSocket(target.webSocketDebuggerUrl);
-    ws.onopen = () => resolve(ws);
-    ws.onerror = () => reject(new Error('CDP websocket failed'));
+  const client = await launchBrowser({
+    chromePath,
+    pagePath,
+    width,
+    height,
+    timeoutMs: 180000,
+    verifyBuild: false
   });
-  let messageId = 1;
-  const pending = new Map();
-  socket.onmessage = (event) => {
-    const message = JSON.parse(event.data);
-    if (message.id && pending.has(message.id)) {
-      const entry = pending.get(message.id);
-      pending.delete(message.id);
-      if (message.error) entry.reject(new Error(JSON.stringify(message.error)));
-      else entry.resolve(message.result);
-    }
-  };
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = messageId++;
-    pending.set(id, { resolve, reject });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-  const evaluate = async (expression) => {
-    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-    if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
-    return result.result.value;
-  };
+  await sleep(800);
   const capture = async (name) => {
-    const result = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    const result = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
     saveCapture(run, name, Buffer.from(result.data, 'base64'));
     console.log('  captured ' + name);
   };
-
-  await send('Runtime.enable');
-  await send('Page.enable');
-  await send('Page.bringToFront');
-  for (let i = 0; i < 200; i += 1) {
-    if (await evaluate('Boolean(window.FSApp && window.FSApp.ready)').catch(() => false)) break;
-    await sleep(200);
-  }
-  await sleep(1400);
-  return { send, evaluate, capture, socket, chrome, profile };
+  return {
+    send: client.send,
+    evaluate: client.evaluate,
+    capture,
+    close: client.close
+  };
 }
 
 async function closePage(client) {
-  try { client.socket.close(); } catch (_) { /* noop */ }
-  client.chrome.kill('SIGKILL');
-  await sleep(300);
-  try { rmSync(client.profile, { recursive: true, force: true }); } catch (_) { /* noop */ }
+  await client.close();
 }
 
 

@@ -31,7 +31,7 @@ const artifact = join(tmpdir(), 'fs-visual-stability-' + process.pid + '.html');
 await build({ out: artifact });
 
 try {
-  client = await launchBrowser({ chromePath, pagePath: artifact, width: 1280, height: 900 });
+  client = await launchBrowser({ chromePath, pagePath: artifact, width: 1280, height: 900, timeoutMs: 150000 });
   const { evaluate, pageErrors } = client;
   const evalJson = async (expr) => JSON.parse(await evaluate('Promise.resolve(' + expr + ').then(function (v) { return JSON.stringify(v); })'));
 

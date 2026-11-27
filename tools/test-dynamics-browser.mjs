@@ -75,21 +75,14 @@ async function checkGeometryChange(target) {
   check(label + ' geometry rebuild keeps the car grounded', rebuilt.contactOk);
 }
 
+const chromePath = browserGate('dynamic');
 const artifact = join(tmpdir(), 'fs-dynamic-' + process.pid + '.html');
-const built = await build({ out: artifact });
+let built = null;
 
 try {
-  const chromePath = browserGate('dynamic');
+  built = await build({ out: artifact });
   client = await launchBrowser({ chromePath, pagePath: artifact });
   ({ send, evaluate, evaluateJson, pageErrors } = client);
-  await send('Runtime.enable');
-  await send('Page.enable');
-  await send('Page.bringToFront');
-
-  for (let i = 0; i < 200; i += 1) {
-    if (await evaluate('Boolean(window.FSApp && window.FSApp.ready)').catch(() => false)) break;
-    await sleep(200);
-  }
   check('app boots and exposes FSApp', await evaluate('Boolean(window.FSApp && window.FSApp.ready)'));
   await sleep(1000);
 
@@ -177,7 +170,7 @@ try {
   check('reset returns to the level design state', resetError < 1 && Math.abs(reset.bodyPos.y * 1000) < 0.01, resetError.toFixed(3) + ' N');
 
   const dynamicTests = await evaluateJson('window.FSApp.runDynamicSelfTests()');
-  check('dynamic self-tests run in the browser', dynamicTests.length >= 8);
+  check('dynamic self-tests run in the browser (16 checks)', dynamicTests.length === 16, String(dynamicTests.length));
   check(
     'all dynamic self-tests pass',
     dynamicTests.every((test) => test.ok),
@@ -242,7 +235,7 @@ try {
   await evaluate('window.FSApp.openModel()');
   await sleep(1400);
   const modalItems = await evaluate("document.querySelectorAll('#selfTestList li').length");
-  check('model modal lists static and dynamic tests', modalItems >= 22, String(modalItems));
+  check('model modal lists all 30 static and dynamic tests', modalItems === 30, String(modalItems));
   await evaluate('window.FSApp.closeModel()');
 
   check('no page errors', pageErrors.length === 0, pageErrors.join(' | '));
