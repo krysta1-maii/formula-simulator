@@ -101,6 +101,7 @@ function oscResetBuffer() {
   OSC.hoverX = null;
   OSC.cursorPinned = false;
   OSC.cursorKeyboard = false;
+  OSC.yRange = null;
   OSC.dirty = true;
   const readout = document.getElementById('oscHoverReadout');
   if (readout) readout.textContent = OSC_CURSOR_HINT;
@@ -156,6 +157,7 @@ function oscBeginRun(kind, startTime, meta = {}) {
   OSC.hoverX = null;
   OSC.cursorPinned = false;
   OSC.cursorKeyboard = false;
+  OSC.yRange = null;
   if (typeof SIM !== 'undefined' && SIM) oscBindSimulation(SIM);
   OSC.dirty = true;
 }
@@ -376,6 +378,7 @@ function oscPinBaselineA() {
     samples: cloned,
     summary: oscComputeSummary(cloned, meta)
   };
+  OSC.yRange = null;
   OSC.dirty = true;
   oscDraw(true);
   oscRenderSummaryDOM();
@@ -384,6 +387,7 @@ function oscPinBaselineA() {
 
 function oscClearBaselineA() {
   OSC.baselineA = null;
+  OSC.yRange = null;
   OSC.dirty = true;
   oscDraw(true);
   oscRenderSummaryDOM();
@@ -393,6 +397,7 @@ function oscClearBaselineA() {
 function oscSetChannel(group) {
   if (!OSC_CHANNEL_DEFS[group]) return oscGetState();
   OSC.channel = group;
+  OSC.yRange = null;
   OSC.dirty = true;
   oscDraw(true);
   return oscGetState();
@@ -463,13 +468,13 @@ function oscDraw(force = false) {
   const plotW = Math.max(20, cssW - padL - padR);
   const plotH = Math.max(20, cssH - padT - padB);
 
-  // Determine vertical scale across both A and B.
+  // Determine vertical scale across both A and B using an exact full-sample scan
+  // (no subsampling step-phase jitter) with monotonic envelope hold during runs.
   let vMin = Infinity;
   let vMax = -Infinity;
   const scanSeries = (list, baseRef) => {
     if (!list || !list.length) return;
-    const step = Math.max(1, Math.floor(list.length / 220));
-    for (let i = 0; i < list.length; i += step) {
+    for (let i = 0; i < list.length; i += 1) {
       const s = list[i];
       for (let k = 0; k < def.series.length; k += 1) {
         const val = def.series[k].get(s, units, baseRef);
@@ -489,6 +494,17 @@ function oscDraw(force = false) {
   if (def.zeroLine != null) {
     vMin = Math.min(vMin, def.zeroLine);
     vMax = Math.max(vMax, def.zeroLine);
+  }
+  const activeRun = Boolean(OSC.run && OSC.run.active);
+  if (activeRun && OSC.yRange && OSC.yRange.channel === def.id && OSC.yRange.units === units) {
+    vMin = Math.min(vMin, OSC.yRange.min);
+    vMax = Math.max(vMax, OSC.yRange.max);
+    OSC.yRange.min = vMin;
+    OSC.yRange.max = vMax;
+  } else if (activeRun) {
+    OSC.yRange = { channel: def.id, units, min: vMin, max: vMax };
+  } else {
+    OSC.yRange = null;
   }
   const span = Math.max(vMax - vMin, def.id === 'loads' ? (units === 'kg' ? 50 : 500) : 10);
   vMin -= span * 0.1;

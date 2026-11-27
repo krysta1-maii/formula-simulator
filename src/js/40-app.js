@@ -204,6 +204,7 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     updateOverlays(UI.lastModel);
     S.scene.updateMatrixWorld(false);
   }
+  if (UI.initialized) UI.updateLabelPositions();
 }
 
 function formatStamp(date = new Date()) {
@@ -750,6 +751,7 @@ function bindGlobalAPI() {
       }
       const settle = Number.isFinite(options.settle) ? options.settle : 0;
       resetSimulationExperiment(SIM, state, { settle });
+      if (UI.resetHealthHysteresis) UI.resetHealthHysteresis();
       SIM.advanceCarry = 0;
       stampReference(SIM, state);
       const model = simBuildModel(SIM, state);

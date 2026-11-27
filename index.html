@@ -145,7 +145,7 @@ button { cursor: pointer; }
 }
 .scene-label.is-hidden { opacity: 0; }
 .scene-label .sl-code { font-weight: 700; color: var(--teal); }
-.scene-label .sl-val { color: #f4ffff; font-weight: 600; }
+.scene-label .sl-val { color: #f4ffff; font-weight: 600; font-variant-numeric: tabular-nums; }
 .scene-label .sl-unit { color: rgba(184, 244, 236, 0.62); font-size: 8.5px; }
 .scene-label.cg-label {
   color: var(--gold);
@@ -291,7 +291,13 @@ button { cursor: pointer; }
   font-size: 10.5px;
   font-weight: 500;
   letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  display: inline-block;
+  text-align: right;
 }
+#topBeta { min-width: 4.5ch; }
+#topNormal { min-width: 8.6ch; }
+#topFrontShare { min-width: 5.2ch; }
 .topbar-actions {
   margin-left: auto;
   display: flex;
@@ -505,6 +511,7 @@ button { cursor: pointer; }
   font-size: 10.5px;
   letter-spacing: 0;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .control-head output.is-muted { color: var(--text-soft); }
 input[type="range"] {
@@ -666,21 +673,30 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
 
 /* ---------------- telemetry ---------------- */
 .solver-warning {
-  margin: 14px 0 0;
+  position: absolute;
+  top: 68px;
+  left: 16px;
+  right: 16px;
+  z-index: 15;
+  margin: 0;
   padding: 10px 11px;
   display: flex;
   flex-direction: column;
   gap: 3px;
-  border: 1px solid rgba(255, 190, 92, 0.27);
+  border: 1px solid rgba(255, 190, 92, 0.36);
   border-radius: 9px;
-  background: rgba(255, 190, 92, 0.06);
+  background: rgba(24, 18, 12, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
   color: var(--muted);
   font-size: 9px;
+  pointer-events: none;
 }
 .solver-warning b { color: var(--warn); font-size: 10px; font-weight: 600; }
 .solver-warning.is-error {
-  border-color: rgba(255, 116, 116, 0.38);
-  background: rgba(255, 116, 116, 0.07);
+  border-color: rgba(255, 116, 116, 0.48);
+  background: rgba(34, 14, 16, 0.95);
 }
 .solver-warning.is-error b { color: var(--danger); }
 .corner-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 15px; }
@@ -727,14 +743,14 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
 .corner-delta.is-up { color: var(--teal); }
 .corner-delta.is-down { color: var(--accent-bright); }
 .corner-bar { height: 2px; margin-top: 7px; border-radius: 4px; background: rgba(255, 255, 255, 0.07); overflow: hidden; }
-.corner-bar i { display: block; width: 0%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, rgba(69, 217, 200, 0.46), var(--teal)); transition: width 0.35s ease; }
+.corner-bar i { display: block; width: 100%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, rgba(69, 217, 200, 0.46), var(--teal)); transform-origin: left center; transform: scaleX(0); transition: transform 0.09s linear; will-change: transform; }
 .telemetry-block { margin-top: 16px; }
 .dist-head { display: flex; justify-content: space-between; align-items: baseline; color: var(--muted); font-size: 9px; letter-spacing: 0.03em; }
-.dist-head b { color: var(--text-soft); font-family: var(--mono); font-size: 9.5px; font-weight: 500; }
+.dist-head b { color: var(--text-soft); font-family: var(--mono); font-size: 9.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .dist-head-secondary { margin-top: 12px; }
 .muted { color: var(--faint); }
 .dist-track { height: 3px; margin-top: 5px; overflow: hidden; border-radius: 99px; background: rgba(255, 255, 255, 0.08); position: relative; }
-.dist-track i { display: block; height: 100%; border-radius: inherit; transition: width 0.35s ease; }
+.dist-track i { display: block; width: 100%; height: 100%; border-radius: inherit; transform-origin: left center; transform: scaleX(0); transition: transform 0.09s linear; will-change: transform; }
 .dist-track.front-rear i { background: linear-gradient(90deg, var(--accent), rgba(255, 103, 56, 0.5)); }
 .dist-track.left-right i { background: linear-gradient(90deg, var(--teal), rgba(69, 217, 200, 0.45)); }
 .dist-track::after { content: ""; position: absolute; left: 50%; top: -1px; width: 1px; height: 5px; background: rgba(255, 255, 255, 0.24); }
@@ -837,7 +853,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
 .data-list { margin: 8px 0 2px; }
 .data-list > div { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 6px 0; border-bottom: 1px dashed rgba(255, 255, 255, 0.06); }
 .data-list dt { color: var(--faint); font-size: 8.5px; }
-.data-list dd { margin: 0; color: var(--text-soft); font-family: var(--mono); font-size: 8.5px; text-align: right; }
+.data-list dd { margin: 0; color: var(--text-soft); font-family: var(--mono); font-size: 8.5px; text-align: right; font-variant-numeric: tabular-nums; }
 .data-list dd.mono { font-size: 8px; }
 .mono { font-family: var(--mono); }
 .level-compare { margin-top: 14px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255, 255, 255, 0.018); }
@@ -1299,6 +1315,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .garage-stats {
   display: grid;
@@ -1324,6 +1341,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
 .kinematics-details { margin-top: 7px; padding-top: 6px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
 .kinematics-details summary {
@@ -1352,6 +1370,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 28px;
   margin-bottom: 8px;
   padding: 5px 9px;
   border: 1px solid var(--line);
@@ -1359,10 +1378,12 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   background: rgba(255, 255, 255, 0.02);
   font-size: 9.5px;
   color: var(--text-soft);
+  white-space: nowrap;
 }
-.rh-strip b { font-family: var(--mono); font-weight: 600; color: var(--text); }
+.rh-strip b { font-family: var(--mono); font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; margin-left: auto; }
 .rh-strip em { font-style: normal; color: var(--teal); }
 .rh-badge {
+  flex: none;
   padding: 1px 6px;
   border-radius: 4px;
   background: rgba(255, 116, 116, 0.18);
@@ -1379,6 +1400,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   padding: 1px 5px;
   border-radius: 4px;
   background: rgba(255, 255, 255, 0.05);
+  font-variant-numeric: tabular-nums;
 }
 .corner-card.is-bottomed {
   border-color: rgba(255, 116, 116, 0.55);
@@ -1488,8 +1510,8 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   border: 1px solid rgba(255, 255, 255, 0.05);
 }
 .osc-summary-grid span { display: block; font-size: 8.5px; color: var(--text-soft); }
-.osc-summary-grid b { display: block; font-family: var(--mono); font-size: 11px; color: var(--text); margin-top: 1px; }
-.osc-delta { display: block; font-family: var(--mono); font-size: 8.5px; min-height: 11px; color: var(--text-soft); }
+.osc-summary-grid b { display: block; font-family: var(--mono); font-size: 11px; color: var(--text); margin-top: 1px; font-variant-numeric: tabular-nums; }
+.osc-delta { display: block; font-family: var(--mono); font-size: 8.5px; min-height: 11px; color: var(--text-soft); font-variant-numeric: tabular-nums; }
 .osc-delta.is-better { color: var(--ok); }
 .osc-delta.is-worse { color: var(--danger); }
 
@@ -1597,6 +1619,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   font-size: 8.8px;
   color: var(--text-soft);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 .friction-speed b { color: var(--text); font-weight: 600; }
 .balance-strip {
@@ -1631,7 +1654,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   background: var(--teal);
   border: 1px solid #070c12;
   transform: translate(-50%, -50%);
-  transition: left 0.12s ease, background 0.12s ease;
+  transition: left 0.09s linear, background 0.12s ease;
 }
 .bal-dot.is-understeer { background: #6eb2ff; }
 .bal-dot.is-oversteer { background: #ff6738; }
@@ -1728,6 +1751,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   font-family: var(--mono);
   font-weight: 600;
   color: #d6eaff;
+  font-variant-numeric: tabular-nums;
 }
 .aero-strip em {
   font-style: normal;
@@ -2199,12 +2223,12 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
       </div>
     </div>
 
-    <div class="panel-scroll">
-      <div class="solver-warning" id="solverWarning" hidden>
-        <b>动态载荷超出范围</b>
-        <span></span>
-      </div>
+    <div class="solver-warning" id="solverWarning" hidden>
+      <b>动态载荷超出范围</b>
+      <span></span>
+    </div>
 
+    <div class="panel-scroll">
       <!-- Layer 1: Garage Derived Static Feature Card -->
       <section class="garage-card" id="garageFeatureCard" aria-label="静态调校特征卡">
         <div class="garage-head">
@@ -11280,8 +11304,9 @@ function updateOverlays(model) {
     S.roadGroup.localToWorld(S.aeroCopWorld);
   }
 
-  // Gather anchors for DOM labels. The anchor follows the live contact patch
-  // so translation, yaw and a slide keep the labels attached to the wheels.
+  // Gather anchors for DOM labels. Keep a steady wheel-relative elevation so
+  // load labels track translation/yaw cleanly without vertical bouncing on kerbs.
+  const labelAnchorY = (model.dims && Number.isFinite(model.dims.R) ? model.dims.R * 2 : 0.72) + 0.16;
   S.labelAnchors = model.wheels.map((wheel, i) => {
     const contact = (model.contactPoints && model.contactPoints[i]) || { x: wheel.x, z: wheel.z };
     const axleWidth = wheel.axle === 'front' ? model.dims.wF : model.dims.wR;
@@ -11289,8 +11314,7 @@ function updateOverlays(model) {
     const fore = wheel.axle === 'front' ? 0.24 : -0.24;
     const baseX = contact.x + forwardX * fore + lateralX * outward;
     const baseZ = contact.z + forwardZ * fore + lateralZ * outward;
-    const h = clamp(0.26 + 0.56 * (model.loads[i] / Math.max(avgCorner, 1)), 0.2, 0.88);
-    const local = new THREE.Vector3(baseX, 0.04 + h + 0.10, baseZ);
+    const local = new THREE.Vector3(baseX, labelAnchorY, baseZ);
     const world = S.roadGroup.localToWorld(local.clone());
     return { key: wheel.key, load: model.loads[i], world };
   });
@@ -15869,6 +15893,7 @@ function simulationReset({ settle = 0, toast = '姿态已重置到平衡位置',
   const wasRunning = SIM.running;
   resetSimulationExperiment(SIM, state, { settle });
   SIM.running = preserveRunning ? wasRunning : true;
+  if (typeof resetHealthHysteresis === 'function') resetHealthHysteresis();
   if (typeof stampReference === 'function') stampReference(SIM, state);
   const model = simBuildModel(SIM, state);
   updateSceneFromModel(model);
@@ -16794,6 +16819,10 @@ function setHealthDrawerOpen(open, userTriggered = false) {
   }
 }
 
+function resetHealthHysteresis() {
+  UI.healthLastWarnAt = 0;
+}
+
 function refreshHealthBar(model) {
   const bar = document.getElementById('healthBar');
   const dot = document.getElementById('healthDot');
@@ -16824,10 +16853,17 @@ function refreshHealthBar(model) {
   const summaryText = `${sim ? sim.stepHz : 500} Hz · 残差 ${Number.isFinite(maxRes) ? maxRes.toFixed(3) : '0.000'} mm · ${solverLabel} · 自检 ${passed}/${tests.length}${extras.length ? ' · ' + extras.join(' · ') : ''}`;
   setText('healthSummary', summaryText);
 
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
   if (hasWarn) {
+    UI.healthLastWarnAt = now;
     setHealthDrawerOpen(true, false);
   } else if (UI.healthManualOverride !== true) {
-    setHealthDrawerOpen(false, false);
+    // Hold the drawer open briefly after a transient kerb/lift alert so it
+    // does not flap open and shut repeatedly during live maneuvers.
+    if (!UI.healthLastWarnAt || (now - UI.healthLastWarnAt) >= 2400) {
+      UI.healthLastWarnAt = 0;
+      setHealthDrawerOpen(false, false);
+    }
   }
 }
 
@@ -16936,8 +16972,8 @@ function refreshTelemetry(model) {
       }
     }
     if (bar) {
-      const width = clamp((load / maxLoad) * 100, load > 0 ? 2 : 0, 100);
-      bar.style.width = width.toFixed(1) + '%';
+      const scale = clamp(load / maxLoad, load > 0 ? 0.02 : 0, 1);
+      bar.style.transform = `scaleX(${scale.toFixed(3)})`;
     }
     if (card) {
       card.classList.toggle('is-max', load === maxLoad && load > 0);
@@ -16952,9 +16988,9 @@ function refreshTelemetry(model) {
   setText('leftShare', (model.leftShare * 100).toFixed(1) + '%');
   setText('rightShare', (model.rightShare * 100).toFixed(1) + '%');
   const frontBar = document.getElementById('frontShareBar');
-  if (frontBar) frontBar.style.width = (model.frontShare * 100).toFixed(1) + '%';
+  if (frontBar) frontBar.style.transform = `scaleX(${clamp(model.frontShare, 0, 1).toFixed(3)})`;
   const leftBar = document.getElementById('leftShareBar');
-  if (leftBar) leftBar.style.width = (model.leftShare * 100).toFixed(1) + '%';
+  if (leftBar) leftBar.style.transform = `scaleX(${clamp(model.leftShare, 0, 1).toFixed(3)})`;
 
   setText('totalNormal', `${loadDisplay(sumLoads)} ${unitDisplay()}`);
   setText('totalWeight', `${loadDisplay(model.totalWeight)} ${unitDisplay()}`);
@@ -17210,7 +17246,12 @@ function bindControls() {
       updateChassisPresetChips();
       persistLayerForParam(param);
       if (param === 'speedKph' || param === 'targetLatG') {
-        simulationReset({ settle: 0, toast: '', preserveRunning: true });
+        if (!UI.conditionResetFrame) {
+          UI.conditionResetFrame = window.requestAnimationFrame(() => {
+            UI.conditionResetFrame = 0;
+            if (!UI.disposed) simulationReset({ settle: 0, toast: '', preserveRunning: true });
+          });
+        }
       } else {
         refreshAll({ rebuild });
       }
@@ -17537,9 +17578,12 @@ function teardownUI() {
   window.clearTimeout(UI.toastTimer);
   window.clearTimeout(UI.modalFocusTimer);
   window.clearTimeout(UI.resizeTimer);
+  if (UI.conditionResetFrame) window.cancelAnimationFrame(UI.conditionResetFrame);
   UI.toastTimer = 0;
   UI.modalFocusTimer = 0;
   UI.resizeTimer = 0;
+  UI.conditionResetFrame = 0;
+  UI.healthLastWarnAt = 0;
   for (const entry of UI.listeners.splice(0)) {
     entry.target.removeEventListener(entry.type, entry.handler, entry.options);
   }
@@ -17566,6 +17610,7 @@ UI.refreshTelemetry = refreshTelemetry;
 UI.refreshLabelContent = refreshLabelContent;
 UI.updateLabelPositions = updateLabelPositions;
 UI.invalidateLabelSizes = invalidateLabelSizes;
+UI.resetHealthHysteresis = resetHealthHysteresis;
 UI.refreshSelfTests = refreshSelfTests;
 UI.openModelModal = openModelModal;
 UI.closeModelModal = closeModelModal;
@@ -17679,6 +17724,7 @@ function oscResetBuffer() {
   OSC.hoverX = null;
   OSC.cursorPinned = false;
   OSC.cursorKeyboard = false;
+  OSC.yRange = null;
   OSC.dirty = true;
   const readout = document.getElementById('oscHoverReadout');
   if (readout) readout.textContent = OSC_CURSOR_HINT;
@@ -17734,6 +17780,7 @@ function oscBeginRun(kind, startTime, meta = {}) {
   OSC.hoverX = null;
   OSC.cursorPinned = false;
   OSC.cursorKeyboard = false;
+  OSC.yRange = null;
   if (typeof SIM !== 'undefined' && SIM) oscBindSimulation(SIM);
   OSC.dirty = true;
 }
@@ -17954,6 +18001,7 @@ function oscPinBaselineA() {
     samples: cloned,
     summary: oscComputeSummary(cloned, meta)
   };
+  OSC.yRange = null;
   OSC.dirty = true;
   oscDraw(true);
   oscRenderSummaryDOM();
@@ -17962,6 +18010,7 @@ function oscPinBaselineA() {
 
 function oscClearBaselineA() {
   OSC.baselineA = null;
+  OSC.yRange = null;
   OSC.dirty = true;
   oscDraw(true);
   oscRenderSummaryDOM();
@@ -17971,6 +18020,7 @@ function oscClearBaselineA() {
 function oscSetChannel(group) {
   if (!OSC_CHANNEL_DEFS[group]) return oscGetState();
   OSC.channel = group;
+  OSC.yRange = null;
   OSC.dirty = true;
   oscDraw(true);
   return oscGetState();
@@ -18041,13 +18091,13 @@ function oscDraw(force = false) {
   const plotW = Math.max(20, cssW - padL - padR);
   const plotH = Math.max(20, cssH - padT - padB);
 
-  // Determine vertical scale across both A and B.
+  // Determine vertical scale across both A and B using an exact full-sample scan
+  // (no subsampling step-phase jitter) with monotonic envelope hold during runs.
   let vMin = Infinity;
   let vMax = -Infinity;
   const scanSeries = (list, baseRef) => {
     if (!list || !list.length) return;
-    const step = Math.max(1, Math.floor(list.length / 220));
-    for (let i = 0; i < list.length; i += step) {
+    for (let i = 0; i < list.length; i += 1) {
       const s = list[i];
       for (let k = 0; k < def.series.length; k += 1) {
         const val = def.series[k].get(s, units, baseRef);
@@ -18067,6 +18117,17 @@ function oscDraw(force = false) {
   if (def.zeroLine != null) {
     vMin = Math.min(vMin, def.zeroLine);
     vMax = Math.max(vMax, def.zeroLine);
+  }
+  const activeRun = Boolean(OSC.run && OSC.run.active);
+  if (activeRun && OSC.yRange && OSC.yRange.channel === def.id && OSC.yRange.units === units) {
+    vMin = Math.min(vMin, OSC.yRange.min);
+    vMax = Math.max(vMax, OSC.yRange.max);
+    OSC.yRange.min = vMin;
+    OSC.yRange.max = vMax;
+  } else if (activeRun) {
+    OSC.yRange = { channel: def.id, units, min: vMin, max: vMax };
+  } else {
+    OSC.yRange = null;
   }
   const span = Math.max(vMax - vMin, def.id === 'loads' ? (units === 'kg' ? 50 : 500) : 10);
   vMin -= span * 0.1;
@@ -18899,6 +18960,7 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     updateOverlays(UI.lastModel);
     S.scene.updateMatrixWorld(false);
   }
+  if (UI.initialized) UI.updateLabelPositions();
 }
 
 function formatStamp(date = new Date()) {
@@ -19445,6 +19507,7 @@ function bindGlobalAPI() {
       }
       const settle = Number.isFinite(options.settle) ? options.settle : 0;
       resetSimulationExperiment(SIM, state, { settle });
+      if (UI.resetHealthHysteresis) UI.resetHealthHysteresis();
       SIM.advanceCarry = 0;
       stampReference(SIM, state);
       const model = simBuildModel(SIM, state);

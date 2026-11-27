@@ -535,6 +535,7 @@ function simulationReset({ settle = 0, toast = '姿态已重置到平衡位置',
   const wasRunning = SIM.running;
   resetSimulationExperiment(SIM, state, { settle });
   SIM.running = preserveRunning ? wasRunning : true;
+  if (typeof resetHealthHysteresis === 'function') resetHealthHysteresis();
   if (typeof stampReference === 'function') stampReference(SIM, state);
   const model = simBuildModel(SIM, state);
   updateSceneFromModel(model);
@@ -1460,6 +1461,10 @@ function setHealthDrawerOpen(open, userTriggered = false) {
   }
 }
 
+function resetHealthHysteresis() {
+  UI.healthLastWarnAt = 0;
+}
+
 function refreshHealthBar(model) {
   const bar = document.getElementById('healthBar');
   const dot = document.getElementById('healthDot');
@@ -1490,10 +1495,17 @@ function refreshHealthBar(model) {
   const summaryText = `${sim ? sim.stepHz : 500} Hz · 残差 ${Number.isFinite(maxRes) ? maxRes.toFixed(3) : '0.000'} mm · ${solverLabel} · 自检 ${passed}/${tests.length}${extras.length ? ' · ' + extras.join(' · ') : ''}`;
   setText('healthSummary', summaryText);
 
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
   if (hasWarn) {
+    UI.healthLastWarnAt = now;
     setHealthDrawerOpen(true, false);
   } else if (UI.healthManualOverride !== true) {
-    setHealthDrawerOpen(false, false);
+    // Hold the drawer open briefly after a transient kerb/lift alert so it
+    // does not flap open and shut repeatedly during live maneuvers.
+    if (!UI.healthLastWarnAt || (now - UI.healthLastWarnAt) >= 2400) {
+      UI.healthLastWarnAt = 0;
+      setHealthDrawerOpen(false, false);
+    }
   }
 }
 
@@ -1602,8 +1614,8 @@ function refreshTelemetry(model) {
       }
     }
     if (bar) {
-      const width = clamp((load / maxLoad) * 100, load > 0 ? 2 : 0, 100);
-      bar.style.width = width.toFixed(1) + '%';
+      const scale = clamp(load / maxLoad, load > 0 ? 0.02 : 0, 1);
+      bar.style.transform = `scaleX(${scale.toFixed(3)})`;
     }
     if (card) {
       card.classList.toggle('is-max', load === maxLoad && load > 0);
@@ -1618,9 +1630,9 @@ function refreshTelemetry(model) {
   setText('leftShare', (model.leftShare * 100).toFixed(1) + '%');
   setText('rightShare', (model.rightShare * 100).toFixed(1) + '%');
   const frontBar = document.getElementById('frontShareBar');
-  if (frontBar) frontBar.style.width = (model.frontShare * 100).toFixed(1) + '%';
+  if (frontBar) frontBar.style.transform = `scaleX(${clamp(model.frontShare, 0, 1).toFixed(3)})`;
   const leftBar = document.getElementById('leftShareBar');
-  if (leftBar) leftBar.style.width = (model.leftShare * 100).toFixed(1) + '%';
+  if (leftBar) leftBar.style.transform = `scaleX(${clamp(model.leftShare, 0, 1).toFixed(3)})`;
 
   setText('totalNormal', `${loadDisplay(sumLoads)} ${unitDisplay()}`);
   setText('totalWeight', `${loadDisplay(model.totalWeight)} ${unitDisplay()}`);
@@ -1876,7 +1888,12 @@ function bindControls() {
       updateChassisPresetChips();
       persistLayerForParam(param);
       if (param === 'speedKph' || param === 'targetLatG') {
-        simulationReset({ settle: 0, toast: '', preserveRunning: true });
+        if (!UI.conditionResetFrame) {
+          UI.conditionResetFrame = window.requestAnimationFrame(() => {
+            UI.conditionResetFrame = 0;
+            if (!UI.disposed) simulationReset({ settle: 0, toast: '', preserveRunning: true });
+          });
+        }
       } else {
         refreshAll({ rebuild });
       }
@@ -2203,9 +2220,12 @@ function teardownUI() {
   window.clearTimeout(UI.toastTimer);
   window.clearTimeout(UI.modalFocusTimer);
   window.clearTimeout(UI.resizeTimer);
+  if (UI.conditionResetFrame) window.cancelAnimationFrame(UI.conditionResetFrame);
   UI.toastTimer = 0;
   UI.modalFocusTimer = 0;
   UI.resizeTimer = 0;
+  UI.conditionResetFrame = 0;
+  UI.healthLastWarnAt = 0;
   for (const entry of UI.listeners.splice(0)) {
     entry.target.removeEventListener(entry.type, entry.handler, entry.options);
   }
@@ -2232,6 +2252,7 @@ UI.refreshTelemetry = refreshTelemetry;
 UI.refreshLabelContent = refreshLabelContent;
 UI.updateLabelPositions = updateLabelPositions;
 UI.invalidateLabelSizes = invalidateLabelSizes;
+UI.resetHealthHysteresis = resetHealthHysteresis;
 UI.refreshSelfTests = refreshSelfTests;
 UI.openModelModal = openModelModal;
 UI.closeModelModal = closeModelModal;

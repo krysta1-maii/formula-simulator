@@ -1532,8 +1532,9 @@ function updateOverlays(model) {
     S.roadGroup.localToWorld(S.aeroCopWorld);
   }
 
-  // Gather anchors for DOM labels. The anchor follows the live contact patch
-  // so translation, yaw and a slide keep the labels attached to the wheels.
+  // Gather anchors for DOM labels. Keep a steady wheel-relative elevation so
+  // load labels track translation/yaw cleanly without vertical bouncing on kerbs.
+  const labelAnchorY = (model.dims && Number.isFinite(model.dims.R) ? model.dims.R * 2 : 0.72) + 0.16;
   S.labelAnchors = model.wheels.map((wheel, i) => {
     const contact = (model.contactPoints && model.contactPoints[i]) || { x: wheel.x, z: wheel.z };
     const axleWidth = wheel.axle === 'front' ? model.dims.wF : model.dims.wR;
@@ -1541,8 +1542,7 @@ function updateOverlays(model) {
     const fore = wheel.axle === 'front' ? 0.24 : -0.24;
     const baseX = contact.x + forwardX * fore + lateralX * outward;
     const baseZ = contact.z + forwardZ * fore + lateralZ * outward;
-    const h = clamp(0.26 + 0.56 * (model.loads[i] / Math.max(avgCorner, 1)), 0.2, 0.88);
-    const local = new THREE.Vector3(baseX, 0.04 + h + 0.10, baseZ);
+    const local = new THREE.Vector3(baseX, labelAnchorY, baseZ);
     const world = S.roadGroup.localToWorld(local.clone());
     return { key: wheel.key, load: model.loads[i], world };
   });
