@@ -274,6 +274,10 @@ function applyVenueUI(venue) {
   } else {
     patch.slope = 0;
     patch.bank = 0;
+    if (isLowGripPresetActive()) {
+      patch.friction = DEFAULTS.friction;
+      patch.surfaceGrip = DEFAULTS.surfaceGrip;
+    }
   }
   applyRigPatch('condition', patch);
   syncControlsFromState();
@@ -365,14 +369,19 @@ function simulationManeuver(kind, params = {}) {
     applyRigPatch('setup', setupPatch);
     updatePresetOverrideBanner(preset.label);
   }
-  applyRigPatch('condition', {
+  const condPatch = {
     venue: 'provingGround',
     regime,
     speedKph,
     speedHold,
     slope: 0,
     bank: 0
-  });
+  };
+  if (isLowGripPresetActive()) {
+    condPatch.friction = DEFAULTS.friction;
+    condPatch.surfaceGrip = DEFAULTS.surfaceGrip;
+  }
+  applyRigPatch('condition', condPatch);
   applyRigPatch('input', { steerDeg: 0, throttle: 0, brake: 0 });
   syncControlsFromState();
   // Keep user's persisted garage setup intact when an experiment temporarily overrides setup fields.
@@ -512,13 +521,23 @@ function cancelPendingConditionReset() {
   }
 }
 
+function isLowGripPresetActive() {
+  return Math.abs(state.slope - 10) < 0.001 &&
+    Math.abs(state.bank - 10) < 0.001 &&
+    Math.abs(state.friction - 0.2) < 0.001;
+}
+
 function applyRoadPreset(name) {
   const target = roadPresetTable()[name];
   if (!target) return;
+  const leavingLowGrip = name !== 'lowGrip' && isLowGripPresetActive();
   const patch = { slope: target.slope, bank: target.bank };
   if (target.friction != null) {
     patch.friction = target.friction;
     patch.surfaceGrip = target.friction;
+  } else if (leavingLowGrip) {
+    patch.friction = DEFAULTS.friction;
+    patch.surfaceGrip = DEFAULTS.surfaceGrip;
   }
   if (typeof applyRigPatch === 'function') {
     applyRigPatch('condition', patch);
@@ -527,7 +546,7 @@ function applyRoadPreset(name) {
   }
   syncParamOutput('slope');
   syncParamOutput('bank');
-  if (target.friction != null) syncParamOutput('friction');
+  if (target.friction != null || leavingLowGrip) syncParamOutput('friction');
   updateRoadChips();
   if (typeof persistRigLayers === 'function') persistRigLayers(['condition']);
   else persistState(['condition']);

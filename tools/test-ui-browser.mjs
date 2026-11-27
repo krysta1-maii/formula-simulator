@@ -724,6 +724,16 @@ try {
       aliasRes.afterLowGrip.out === '0.20',
     JSON.stringify({ friction: aliasRes.afterLowGrip.state.friction, surfaceGrip: aliasRes.afterLowGrip.state.surfaceGrip, out: aliasRes.afterLowGrip.out }));
 
+  const restoredLevel = await evaluateJson(`(function () {
+    document.querySelector('[data-road-preset="level"]').click();
+    return { state: window.FSApp.getState(), out: document.getElementById('frictionOut').textContent };
+  })()`);
+  check('leaving lowGrip via level road preset restores default mu=1.40',
+    Math.abs(restoredLevel.state.friction - 1.4) < 1e-6 &&
+      Math.abs(restoredLevel.state.surfaceGrip - 1.4) < 1e-6 &&
+      restoredLevel.out === '1.40',
+    JSON.stringify({ friction: restoredLevel.state.friction, out: restoredLevel.out }));
+
   // P1-8: ~1185px osc dock bar unclipped, short viewport (1280x600) has entry button & non-overlapping bottom bar.
   await send('Emulation.setDeviceMetricsOverride', { width: 1185, height: 820, deviceScaleFactor: 1, mobile: false });
   await waitForViewport(client, 1185, 820);

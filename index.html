@@ -4261,7 +4261,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'static',
     defaultSpeedKph: 0,
     defaultSpeedHold: false,
-    throttlePeak: 1.0,
+    throttlePeak: 0.64,
     duration: 3.8
   }),
   heavyBrake: Object.freeze({
@@ -4272,7 +4272,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 200,
     defaultSpeedHold: false,
-    brakePeak: 0.72,
+    brakePeak: 0.345,
     duration: 4.5
   }),
   trailBrake: Object.freeze({
@@ -4283,8 +4283,8 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 160,
     defaultSpeedHold: false,
-    brakePeak: 0.85,
-    steerDeg: 8.5,
+    brakePeak: 0.32,
+    steerDeg: 3.2,
     duration: 3.5
   }),
   stepSteer: Object.freeze({
@@ -4295,7 +4295,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 140,
     defaultSpeedHold: true,
-    steerDeg: 6.0,
+    steerDeg: 2.2,
     duration: 3.5
   }),
   chicaneFlick: Object.freeze({
@@ -4306,7 +4306,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 150,
     defaultSpeedHold: true,
-    steerDeg: 7.0,
+    steerDeg: 2.2,
     duration: 3.4
   }),
   exitPower: Object.freeze({
@@ -4317,8 +4317,8 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 85,
     defaultSpeedHold: false,
-    steerDeg: 10.0,
-    throttlePeak: 1.0,
+    steerDeg: 3.2,
+    throttlePeak: 0.34,
     duration: 3.2
   }),
   aeroHeavyBrake: Object.freeze({
@@ -4329,7 +4329,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 300,
     defaultSpeedHold: false,
-    brakePeak: 0.46,
+    brakePeak: 0.385,
     duration: 3.4
   }),
   aeroHighSpeedKerb: Object.freeze({
@@ -4353,7 +4353,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 90,
     defaultSpeedHold: true,
-    steerDeg: 5.0,
+    steerDeg: 3.8,
     duration: 3.2
   }),
   aeroFastSteer: Object.freeze({
@@ -4364,7 +4364,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 240,
     defaultSpeedHold: true,
-    steerDeg: 1.8,
+    steerDeg: 1.2,
     duration: 3.2
   })
 });
@@ -4597,13 +4597,16 @@ function excitationEvaluate(excitation, simTime, context = {}) {
     let brake = 0;
     let speedHold = Boolean(p.speedHold);
     if (kind === 'launch') {
-      if (elapsed < 0.15) throttle = smoothRamp(elapsed, 0, 0.15, 0, p.throttlePeak);
-      else if (elapsed < duration - 0.2) throttle = p.throttlePeak;
-      else throttle = smoothRamp(elapsed, duration - 0.2, duration, p.throttlePeak, 0);
+      const bite = 0.86 * p.throttlePeak;
+      if (elapsed < 0.20) throttle = smoothRamp(elapsed, 0, 0.20, 0, bite);
+      else if (elapsed < duration - 0.22) throttle = smoothRamp(elapsed, 0.20, duration - 0.22, bite, p.throttlePeak);
+      else throttle = smoothRamp(elapsed, duration - 0.22, duration, p.throttlePeak, 0);
     } else if (kind === 'heavyBrake') {
-      if (elapsed < 0.12) brake = 0;
-      else if (elapsed < 0.68) brake = smoothRamp(elapsed, 0.12, 0.68, 0, p.brakePeak);
-      else brake = p.brakePeak;
+      const tailBrake = 0.77 * p.brakePeak;
+      if (elapsed < 0.10) brake = 0;
+      else if (elapsed < 0.32) brake = smoothRamp(elapsed, 0.10, 0.32, 0, p.brakePeak);
+      else if (elapsed < 0.65) brake = p.brakePeak;
+      else brake = smoothRamp(elapsed, 0.65, Math.max(1.2, duration - 0.9), p.brakePeak, tailBrake);
     } else if (kind === 'aeroHeavyBrake') {
       // High-speed 300 -> 80 km/h constant-pressure braking: high downforce holds
       // the tyres early, then downforce decay triggers late-braking front lockup.
@@ -4661,14 +4664,14 @@ function excitationEvaluate(excitation, simTime, context = {}) {
       } else if (elapsed < 0.95) {
         steerDeg = p.steerDeg;
         throttle = maint;
-      } else if (elapsed < 1.10) {
-        steerDeg = p.steerDeg;
-        throttle = smoothRamp(elapsed, 0.95, 1.10, maint, p.throttlePeak);
+      } else if (elapsed < 1.15) {
+        steerDeg = smoothRamp(elapsed, 0.95, 1.15, p.steerDeg, 0.85 * p.steerDeg);
+        throttle = smoothRamp(elapsed, 0.95, 1.15, maint, p.throttlePeak);
       } else if (elapsed < duration - 0.3) {
-        steerDeg = p.steerDeg;
+        steerDeg = smoothRamp(elapsed, 1.15, duration - 0.3, 0.85 * p.steerDeg, 0.30 * p.steerDeg);
         throttle = p.throttlePeak;
       } else {
-        steerDeg = smoothRamp(elapsed, duration - 0.3, duration, p.steerDeg, 0);
+        steerDeg = smoothRamp(elapsed, duration - 0.3, duration, 0.30 * p.steerDeg, 0);
         throttle = smoothRamp(elapsed, duration - 0.3, duration, p.throttlePeak, 0);
       }
     }
@@ -5980,6 +5983,7 @@ if (typeof FS !== 'undefined' && FS && FS.suspension) {
    ========================================================================= */
 
 const TIRE_N_REF = 2000;
+const TIRE_WIDTH_REF = 0.305;
 const TIRE_V_EPS = 0.8;
 const TIRE_ROLL_MIN = 0.5;
 const TIRE_MIN_LOAD_RATIO = 0.15;
@@ -6050,16 +6054,20 @@ function tireGetCompound(compound) {
  * so increasing lateral load transfer across an axle strictly reduces that
  * axle's combined lateral grip ceiling.
  */
-function tireEffectiveMu(normalN, surfaceGrip = 1.4, compound = 'C3') {
+function tireEffectiveMu(normalN, surfaceGrip = 1.4, compound = 'C3', tireWidth) {
   const comp = tireGetCompound(compound);
   const muBase = Number.isFinite(surfaceGrip) ? Math.max(0.05, surfaceGrip) : 1.4;
-  const nRatio = Math.max(normalN, TIRE_MIN_LOAD_RATIO * TIRE_N_REF) / TIRE_N_REF;
+  const wRatio = (Number.isFinite(tireWidth) && tireWidth > 0.1)
+    ? clamp(tireWidth / TIRE_WIDTH_REF, 0.70, 1.65)
+    : 1.0;
+  const nRef = TIRE_N_REF * wRatio;
+  const nRatio = Math.max(normalN, TIRE_MIN_LOAD_RATIO * nRef) / nRef;
   return clamp(muBase * comp.gripScale * Math.pow(nRatio, -comp.kLoad), 0.15, 2.80);
 }
 
-function tirePeakForce(normalN, surfaceGrip = 1.4, compound = 'C3') {
+function tirePeakForce(normalN, surfaceGrip = 1.4, compound = 'C3', tireWidth) {
   if (!(normalN > 0) || !Number.isFinite(normalN)) return 0;
-  return tireEffectiveMu(normalN, surfaceGrip, compound) * normalN;
+  return tireEffectiveMu(normalN, surfaceGrip, compound, tireWidth) * normalN;
 }
 
 /**
@@ -6195,7 +6203,7 @@ function tireEvaluateCorner(params, out) {
 
   const nextKappa = prevKappa + ax * (kappaSS - prevKappa);
   const nextSigmaY = prevSigmaY + ay * (sigmaYSS - prevSigmaY);
-  const muEff = tireEffectiveMu(normalN, surfaceGrip, comp);
+  const muEff = tireEffectiveMu(normalN, surfaceGrip, comp, params.tireWidth);
   const fMax = muEff * normalN;
 
   const sx = comp.cx * nextKappa;
@@ -6223,12 +6231,18 @@ function tireEvaluateCorner(params, out) {
   const usage = fMax > 1e-6 ? Math.hypot(fx, fy) / fMax : 0;
   const sameDir = vLong * vWheel >= 0;
   const signedSlip = vLong >= 0 ? nextKappa : -nextKappa;
+  const lockByBrake = braking && (
+    ((absVWheel < 0.72 * absVLong || !sameDir) && absVWheel <= absVLong) ||
+    (sameDir && signedSlip < -0.25 && absVWheel < 0.78 * absVLong)
+  );
+  const spinBySlip = (sameDir && absVWheel > absVLong + 1.2 && signedSlip > 0.22) ||
+    (driving && ((sameDir && absVWheel > Math.max(absVLong * 1.22, absVLong + 2.0)) || (!sameDir && absVWheel > 1.5)));
   let status = 'GRIP';
   if (normalN <= 1) {
     status = 'LIFT';
-  } else if (absVLong > 1.5 && (signedSlip < -0.25 || (braking && (!sameDir || absVWheel < 0.72 * absVLong)))) {
+  } else if (absVLong > 1.5 && lockByBrake) {
     status = 'LOCK';
-  } else if (signedSlip > 0.22 || (driving && absVWheel > absVLong + 2.0)) {
+  } else if (spinBySlip) {
     status = 'SPIN';
   } else if (usage >= 0.90) {
     status = 'SLIDE';
@@ -6251,6 +6265,7 @@ function tireEvaluateCorner(params, out) {
 if (typeof FS !== 'undefined' && FS && FS.tire) {
   Object.assign(FS.tire, {
     TIRE_N_REF,
+    TIRE_WIDTH_REF,
     TIRE_V_EPS,
     TIRE_ROLL_MIN,
     TIRE_COMPOUNDS,
@@ -6704,6 +6719,7 @@ function simCreate(source = state, options = {}) {
     stepCount: 0,
     impulse: null,
     excitation: null,
+    maneuverAlteredSpeed: false,
     onSample: null,
     contact: simContactState(),
     running: true,
@@ -6763,6 +6779,7 @@ function simReset(sim, source = state, options = {}) {
   sim.stepCount = 0;
   sim.impulse = null;
   sim.excitation = null;
+  sim.maneuverAlteredSpeed = false;
   sim.contact = simContactState();
   sim.accumulator = 0;
   sim.lastSubsteps = 0;
@@ -7386,7 +7403,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     ? maneuverControls.brake
     : (sim.driverInput ? sim.driverInput.brake : (Number(source.brake) || 0));
   const manualThrottle = sim.driverInput ? sim.driverInput.throttle : (Number(source.throttle) || 0);
-  const useTrimThrottle = !maneuverControls && trimThrottle > 0 && driverBrake <= 1e-3 &&
+  const useTrimThrottle = !maneuverControls && !sim.maneuverAlteredSpeed && trimThrottle > 0 && driverBrake <= 1e-3 &&
     (!sim.contact || sim.contact.mode === 'SLIP');
   const driverThrottle = maneuverControls
     ? maneuverControls.throttle
@@ -7396,6 +7413,8 @@ function simEvaluate(sim, dt = SIM_DT) {
     : Boolean(source.speedHold);
   const wheelOmega = bodyState.wheelOmega || [0, 0, 0, 0];
   const wheelRadius = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.305;
+  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.405;
   const wheelMaxSpeed = Math.max(
     Math.abs(wheelOmega[0]), Math.abs(wheelOmega[1]),
     Math.abs(wheelOmega[2]), Math.abs(wheelOmega[3])
@@ -7416,7 +7435,7 @@ function simEvaluate(sim, dt = SIM_DT) {
   if (useTireBranch && typeof tirePeakForce === 'function') {
     let tirePeakSum = 0;
     for (let i = 0; i < corners.length; i += 1) {
-      tirePeakSum += tirePeakForce(corners[i].force, frictionCoefficient, compound);
+      tirePeakSum += tirePeakForce(corners[i].force, frictionCoefficient, compound, i < 2 ? wF : wR);
     }
     holdCapacity = tirePeakSum;
   }
@@ -7484,6 +7503,9 @@ function simEvaluate(sim, dt = SIM_DT) {
     _drivelineParamScratch.targetSpeedMs = (Number.isFinite(source.speedKph) ? source.speedKph : 0) / 3.6;
     _drivelineParamScratch.trimThrottle = trimThrottle > 0 ? trimThrottle : null;
     _drivelineParamScratch.bodyForwardSpeed = bodyForwardSpeed;
+    _drivelineParamScratch.planarSpeed = planarSpeed;
+    _drivelineParamScratch.wheelRadius = wheelRadius;
+    _drivelineParamScratch.rearLateralSlip = Math.max(Math.abs(tireState.sigmaY[2]), Math.abs(tireState.sigmaY[3]));
     _drivelineParamScratch.wheelOmega = wheelOmega;
     torques = drivelineComputeTorques(_drivelineParamScratch, _tireTorquesScratch);
     throttleEff = torques.throttleEff;
@@ -7495,6 +7517,7 @@ function simEvaluate(sim, dt = SIM_DT) {
       _tireParamScratch.normalN = corner.force;
       _tireParamScratch.surfaceGrip = frictionCoefficient;
       _tireParamScratch.compound = compound;
+      _tireParamScratch.tireWidth = i < 2 ? wF : wR;
       _tireParamScratch.vPatchX = corner.slipVelocity[0];
       _tireParamScratch.vPatchZ = corner.slipVelocity[1];
       _tireParamScratch.fwdX = heading.fwdX;
@@ -7656,7 +7679,7 @@ function simEvaluate(sim, dt = SIM_DT) {
     if (corner.tire) continue;
     const f = corner.friction || [0, 0, 0];
     const muEff = typeof tireEffectiveMu === 'function'
-      ? tireEffectiveMu(corner.force, frictionCoefficient, compound)
+      ? tireEffectiveMu(corner.force, frictionCoefficient, compound, i < 2 ? wF : wR)
       : frictionCoefficient;
     const fMax = corner.force > 1e-6 ? muEff * corner.force : 0;
     const fx = f[0] * bodyFwdX + f[2] * bodyFwdZ;
@@ -7762,6 +7785,9 @@ function simIntegrate(sim, dt) {
   // Apply scripted maneuver steering to the real rack linkage before evaluating forces.
   const activeExc = simActiveExcitation(sim);
   if (activeExc && activeExc.category === 'maneuver' && typeof excitationEvaluate === 'function') {
+    if (!(activeExc.params && activeExc.params.speedHold)) {
+      sim.maneuverAlteredSpeed = true;
+    }
     const preExc = excitationEvaluate(activeExc, sim.time, { wheelbase: reference.dims.L });
     if (preExc.controls && Number.isFinite(preExc.controls.steerDeg)) {
       const baseSteer = (sim.trim && sim.trim.u0 && Number.isFinite(sim.trim.u0.steerDeg)) ? sim.trim.u0.steerDeg : 0;
@@ -8947,6 +8973,9 @@ const DRIVELINE_ROLL_RESIST = 0.012;
 const DRIVELINE_SPIN_DAMP = 0.02;
 const DRIVELINE_POWER_KNEE_RAD = 150; // ~195 km/h at R=0.36 m, constant-power taper above
 const DRIVELINE_MAX_OMEGA = 400;
+const DRIVELINE_LSD_DEADBAND_RAD = 6.0;
+const DRIVELINE_LSD_VISCOUS = 55;
+const DRIVELINE_LSD_MAX_SHARE = 0.38;
 
 function drivelineCreateTorques() {
   return {
@@ -8969,23 +8998,36 @@ function drivelineComputeTorques(params, out) {
   const brakeBiasPct = Number.isFinite(params.brakeBias) ? clamp(params.brakeBias, 48, 68) : 56;
   let throttle = clamp(Number.isFinite(params.throttle) ? params.throttle : 0, 0, 1);
   const brake = clamp(Number.isFinite(params.brake) ? params.brake : 0, 0, 1);
+  const wheelOmega = params.wheelOmega || [0, 0, 0, 0];
 
   // Optional closed-loop cruise speed hold, strictly via rear drive torque.
   if (params.speedHold && brake <= 1e-3 && Number.isFinite(params.targetSpeedMs) && params.targetSpeedMs > 1) {
-    const vLong = Number.isFinite(params.bodyForwardSpeed) ? params.bodyForwardSpeed : 0;
-    const vErr = params.targetSpeedMs - vLong;
+    const vMeas = Number.isFinite(params.planarSpeed)
+      ? params.planarSpeed
+      : (Number.isFinite(params.bodyForwardSpeed) ? params.bodyForwardSpeed : 0);
+    const vErr = params.targetSpeedMs - vMeas;
     const ff = Number.isFinite(params.trimThrottle) && params.trimThrottle >= 0 ? params.trimThrottle : 0.08;
-    const cruiseThrottle = clamp(ff + 0.18 * vErr, 0, 1);
+    const rearSigma = Number.isFinite(params.rearLateralSlip) ? Math.abs(params.rearLateralSlip) : 0;
+    const cornerGuard = clamp(1 - (rearSigma - 0.06) / 0.10, 0, 1);
+    const wheelR = Number.isFinite(params.wheelRadius) && params.wheelRadius > 0.05 ? params.wheelRadius : 0.36;
+    const rearSpinExcess = Math.max(0, Math.max(wheelOmega[2], wheelOmega[3]) * wheelR - Math.max(vMeas, 0) - 0.8);
+    const spinGuard = clamp(1 - rearSpinExcess / 1.5, 0, 1);
+    const gain = vErr >= 0 ? Math.min(0.18 * vErr, 0.36) * cornerGuard * spinGuard : 0.18 * vErr;
+    const cruiseThrottle = clamp(ff * spinGuard + gain, 0, 1);
     throttle = Math.max(throttle, cruiseThrottle);
   }
 
-  const wheelOmega = params.wheelOmega || [0, 0, 0, 0];
   const omegaRearAvg = Math.max(0, 0.5 * (wheelOmega[2] + wheelOmega[3]));
   const powerFactor = omegaRearAvg > DRIVELINE_POWER_KNEE_RAD
     ? DRIVELINE_POWER_KNEE_RAD / omegaRearAvg
     : 1;
   const driveTotal = throttle * maxDriveTorque * powerFactor;
-  const rearEach = 0.5 * driveTotal;
+  const dOmegaRear = wheelOmega[3] - wheelOmega[2];
+  const excessOmega = Math.abs(dOmegaRear) > DRIVELINE_LSD_DEADBAND_RAD
+    ? Math.sign(dOmegaRear) * (Math.abs(dOmegaRear) - DRIVELINE_LSD_DEADBAND_RAD)
+    : 0;
+  const lsdCap = DRIVELINE_LSD_MAX_SHARE * driveTotal;
+  const lsdBias = driveTotal > 0 ? clamp(DRIVELINE_LSD_VISCOUS * excessOmega, -lsdCap, lsdCap) : 0;
 
   const frontShare = brakeBiasPct / 100;
   const rearShare = 1 - frontShare;
@@ -8997,8 +9039,8 @@ function drivelineComputeTorques(params, out) {
   res.brakeEff = brake;
   res.drive[0] = 0;
   res.drive[1] = 0;
-  res.drive[2] = rearEach;
-  res.drive[3] = rearEach;
+  res.drive[2] = 0.5 * driveTotal + lsdBias;
+  res.drive[3] = 0.5 * driveTotal - lsdBias;
   res.brakeCap[0] = brakeFrontEach;
   res.brakeCap[1] = brakeFrontEach;
   res.brakeCap[2] = brakeRearEach;
@@ -9072,6 +9114,9 @@ if (typeof FS !== 'undefined' && FS && FS.driveline) {
     DRIVELINE_ROLL_RESIST,
     DRIVELINE_SPIN_DAMP,
     DRIVELINE_POWER_KNEE_RAD,
+    DRIVELINE_LSD_DEADBAND_RAD,
+    DRIVELINE_LSD_VISCOUS,
+    DRIVELINE_LSD_MAX_SHARE,
     drivelineCreateTorques,
     drivelineComputeTorques,
     drivelineStepWheel
@@ -9419,6 +9464,7 @@ function trimCreateScratchSim(reference, source) {
     stepCount: 0,
     impulse: null,
     excitation: null,
+    maneuverAlteredSpeed: false,
     onSample: null,
     contact: {
       mode: 'SLIP',
@@ -9457,12 +9503,17 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
   const mass = reference.mass;
   const inertia = reference.inertia;
   const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.305;
+  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.405;
   const muSurface = Number.isFinite(source.friction) ? source.friction : DEFAULTS.friction;
   const comp = typeof tireGetCompound === 'function' ? tireGetCompound(source.tireCompound || 'C3') : { cx: 20.5, cy: 19.5 };
   const maxDriveTorque = Number.isFinite(source.maxDriveTorque) ? source.maxDriveTorque : DEFAULTS.maxDriveTorque;
   const rollResist = typeof DRIVELINE_ROLL_RESIST === 'number' ? DRIVELINE_ROLL_RESIST : 0.012;
   const spinDamp = typeof DRIVELINE_SPIN_DAMP === 'number' ? DRIVELINE_SPIN_DAMP : 0.02;
   const powerKnee = typeof DRIVELINE_POWER_KNEE_RAD === 'number' ? DRIVELINE_POWER_KNEE_RAD : 150;
+  const lsdDeadband = typeof DRIVELINE_LSD_DEADBAND_RAD === 'number' ? DRIVELINE_LSD_DEADBAND_RAD : 6.0;
+  const lsdViscous = typeof DRIVELINE_LSD_VISCOUS === 'number' ? DRIVELINE_LSD_VISCOUS : 55;
+  const lsdMaxShare = typeof DRIVELINE_LSD_MAX_SHARE === 'number' ? DRIVELINE_LSD_MAX_SHARE : 0.38;
   const vEps = typeof TIRE_V_EPS === 'number' ? TIRE_V_EPS : 0.8;
 
   const h = z[0];
@@ -9519,7 +9570,7 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
     const corner = evGeom.corners[i];
     normals[i] = corner.force;
     fMaxs[i] = typeof tirePeakForce === 'function'
-      ? tirePeakForce(corner.force, muSurface, comp)
+      ? tirePeakForce(corner.force, muSurface, comp, i < 2 ? wF : wR)
       : (muSurface * corner.force);
     tireWheelHeading(q, corner.solved ? corner.solved.wheelQuat : null, head);
     const vLong = corner.slipVelocity[0] * head.fwdX + corner.slipVelocity[1] * head.fwdZ;
@@ -9541,14 +9592,19 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
   }
 
   // Rear wheels: iterate 4 times so constant-power taper powerFactor(omegaRearAvg)
-  // matches drivelineComputeTorques to machine precision.
+  // and passive deadband LSD match drivelineComputeTorques to machine precision.
   const throttleEff = clamp(throttle, 0, 1);
   for (let pass = 0; pass < 4; pass += 1) {
     const omegaRearAvg = Math.max(0, 0.5 * (omegas[2] + omegas[3]));
     const powerFactor = omegaRearAvg > powerKnee ? powerKnee / omegaRearAvg : 1;
-    const rearDriveTorque = 0.5 * throttleEff * maxDriveTorque * powerFactor;
+    const driveTotal = throttleEff * maxDriveTorque * powerFactor;
+    const dOm = omegas[3] - omegas[2];
+    const exOm = Math.abs(dOm) > lsdDeadband ? Math.sign(dOm) * (Math.abs(dOm) - lsdDeadband) : 0;
+    const lsdCap = lsdMaxShare * driveTotal;
+    const lsdBias = driveTotal > 0 ? clamp(lsdViscous * exOm, -lsdCap, lsdCap) : 0;
     rearTractionSaturated = false;
     for (let i = 2; i < 4; i += 1) {
+      const rearDriveTorque = i === 2 ? (0.5 * driveTotal + lsdBias) : (0.5 * driveTotal - lsdBias);
       const tRR = rollResist * normals[i] * wheelR * Math.tanh(omegas[i] / 0.5);
       const fxTarget = (rearDriveTorque - tRR - spinDamp * omegas[i]) / wheelR;
       const inv = trimInvertTireKappa(fxTarget, fMaxs[i], comp.cx, comp.cy, sigmaYs[i]);
@@ -10121,6 +10177,7 @@ function simApplyTrim(sim, trimResult = null) {
   if (!sim || !sim.reference) return null;
   const trim = trimResult || computeTrim(sim.reference.source, sim.reference);
   sim.trim = trim;
+  sim.maneuverAlteredSpeed = false;
   const x0 = trim.x0;
   const u0 = trim.u0;
   const isStatic = trim.regime === 'static' || trim.speedKph <= 0.1;
@@ -16569,6 +16626,10 @@ function applyVenueUI(venue) {
   } else {
     patch.slope = 0;
     patch.bank = 0;
+    if (isLowGripPresetActive()) {
+      patch.friction = DEFAULTS.friction;
+      patch.surfaceGrip = DEFAULTS.surfaceGrip;
+    }
   }
   applyRigPatch('condition', patch);
   syncControlsFromState();
@@ -16660,14 +16721,19 @@ function simulationManeuver(kind, params = {}) {
     applyRigPatch('setup', setupPatch);
     updatePresetOverrideBanner(preset.label);
   }
-  applyRigPatch('condition', {
+  const condPatch = {
     venue: 'provingGround',
     regime,
     speedKph,
     speedHold,
     slope: 0,
     bank: 0
-  });
+  };
+  if (isLowGripPresetActive()) {
+    condPatch.friction = DEFAULTS.friction;
+    condPatch.surfaceGrip = DEFAULTS.surfaceGrip;
+  }
+  applyRigPatch('condition', condPatch);
   applyRigPatch('input', { steerDeg: 0, throttle: 0, brake: 0 });
   syncControlsFromState();
   // Keep user's persisted garage setup intact when an experiment temporarily overrides setup fields.
@@ -16807,13 +16873,23 @@ function cancelPendingConditionReset() {
   }
 }
 
+function isLowGripPresetActive() {
+  return Math.abs(state.slope - 10) < 0.001 &&
+    Math.abs(state.bank - 10) < 0.001 &&
+    Math.abs(state.friction - 0.2) < 0.001;
+}
+
 function applyRoadPreset(name) {
   const target = roadPresetTable()[name];
   if (!target) return;
+  const leavingLowGrip = name !== 'lowGrip' && isLowGripPresetActive();
   const patch = { slope: target.slope, bank: target.bank };
   if (target.friction != null) {
     patch.friction = target.friction;
     patch.surfaceGrip = target.friction;
+  } else if (leavingLowGrip) {
+    patch.friction = DEFAULTS.friction;
+    patch.surfaceGrip = DEFAULTS.surfaceGrip;
   }
   if (typeof applyRigPatch === 'function') {
     applyRigPatch('condition', patch);
@@ -16822,7 +16898,7 @@ function applyRoadPreset(name) {
   }
   syncParamOutput('slope');
   syncParamOutput('bank');
-  if (target.friction != null) syncParamOutput('friction');
+  if (target.friction != null || leavingLowGrip) syncParamOutput('friction');
   updateRoadChips();
   if (typeof persistRigLayers === 'function') persistRigLayers(['condition']);
   else persistState(['condition']);
