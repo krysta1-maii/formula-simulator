@@ -1400,6 +1400,68 @@ console.log('\n[18] P2-2 full-vehicle tire, driveline & planar maneuver closed l
       endSteerSim.excitation === null && endSteerSim.steerApplied === 0 && endSteerSim.rackShift === 0,
     `noRatio.ok=${noRatioSolved.ok} · postSteer=${endSteerSim.steerApplied} · rack=${endSteerSim.rackShift}`
   );
+
+  // 8) Default maneuver presets stay stable without unintended lockup, wheelspin or spinouts.
+  const defaultManeuvers = [
+    ['launch', 0, false],
+    ['heavyBrake', 200, false],
+    ['trailBrake', 160, false],
+    ['stepSteer', 140, true],
+    ['chicaneFlick', 150, true],
+    ['exitPower', 85, false],
+    ['aeroSlowSteer', 90, true],
+    ['aeroFastSteer', 240, true]
+  ];
+  const badDefaults = [];
+  for (const [kind, speedKph, speedHold] of defaultManeuvers) {
+    const s = simCreate(make({
+      venue: 'provingGround',
+      regime: speedKph > 0 ? 'cruise' : 'static',
+      speedKph,
+      speedHold
+    }));
+    const exc = simStartExcitation(s, kind);
+    const totalSteps = Math.round((exc.duration + exc.tailDuration) / SIM_DT);
+    let lockSteps = 0;
+    let spinSteps = 0;
+    let maxBetaDeg = 0;
+    for (let i = 0; i < totalSteps; i += 1) {
+      const ev = simStep(s, SIM_DT);
+      const speedMs = Math.hypot(s.state.vx, s.state.vz);
+      if (speedMs > 2) {
+        const vLat = s.state.vx * ev.bodyRightX + s.state.vz * ev.bodyRightZ;
+        maxBetaDeg = Math.max(maxBetaDeg, Math.abs(Math.atan2(vLat, ev.bodyForwardSpeed) * 180 / Math.PI));
+      }
+      if (ev.corners.some((c) => c.tire && c.tire.status === 'LOCK')) lockSteps += 1;
+      if (ev.corners.some((c) => c.tire && c.tire.status === 'SPIN')) spinSteps += 1;
+    }
+    if (!s.flags.finite || lockSteps > 0 || spinSteps > 0 || maxBetaDeg > 15) {
+      badDefaults.push(`${kind}(L=${lockSteps},S=${spinSteps},b=${maxBetaDeg.toFixed(1)}°)`);
+    }
+  }
+  const aeroBrkSim = simCreate(make({ venue: 'provingGround', regime: 'cruise', speedKph: 300 }));
+  const aeroBrkExc = simStartExcitation(aeroBrkSim, 'aeroHeavyBrake');
+  const aeroBrkSteps = Math.round((aeroBrkExc.duration + aeroBrkExc.tailDuration) / SIM_DT);
+  let aeroEarlyLock = false;
+  let aeroLateFrontLock = false;
+  let aeroPostSpin = false;
+  for (let i = 0; i < aeroBrkSteps; i += 1) {
+    const ev = simStep(aeroBrkSim, SIM_DT);
+    const vKph = Math.hypot(aeroBrkSim.state.vx, aeroBrkSim.state.vz) * 3.6;
+    for (let c = 0; c < 4; c += 1) {
+      const st = ev.corners[c].tire && ev.corners[c].tire.status;
+      if (st === 'LOCK') {
+        if (vKph > 220) aeroEarlyLock = true;
+        else if (c < 2) aeroLateFrontLock = true;
+      }
+      if (st === 'SPIN') aeroPostSpin = true;
+    }
+  }
+  check(
+    'default maneuver presets operate stably without unintended lockup, wheelspin or spinouts',
+    badDefaults.length === 0 && aeroBrkSim.flags.finite && !aeroEarlyLock && aeroLateFrontLock && !aeroPostSpin,
+    badDefaults.length ? badDefaults.join(', ') : `all 8 clean · aeroHeavyBrake lateFrontLock=${aeroLateFrontLock} postSpin=${aeroPostSpin}`
+  );
 }
 
 console.log('\n' + (failures === 0 ? 'PASS' : 'FAIL') + '  ' + (checks - failures) + '/' + checks + ' checks');

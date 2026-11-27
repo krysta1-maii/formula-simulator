@@ -76,7 +76,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'static',
     defaultSpeedKph: 0,
     defaultSpeedHold: false,
-    throttlePeak: 1.0,
+    throttlePeak: 0.64,
     duration: 3.8
   }),
   heavyBrake: Object.freeze({
@@ -87,7 +87,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 200,
     defaultSpeedHold: false,
-    brakePeak: 0.72,
+    brakePeak: 0.345,
     duration: 4.5
   }),
   trailBrake: Object.freeze({
@@ -98,8 +98,8 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 160,
     defaultSpeedHold: false,
-    brakePeak: 0.85,
-    steerDeg: 8.5,
+    brakePeak: 0.32,
+    steerDeg: 3.2,
     duration: 3.5
   }),
   stepSteer: Object.freeze({
@@ -110,7 +110,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 140,
     defaultSpeedHold: true,
-    steerDeg: 6.0,
+    steerDeg: 2.2,
     duration: 3.5
   }),
   chicaneFlick: Object.freeze({
@@ -121,7 +121,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 150,
     defaultSpeedHold: true,
-    steerDeg: 7.0,
+    steerDeg: 2.2,
     duration: 3.4
   }),
   exitPower: Object.freeze({
@@ -132,8 +132,8 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 85,
     defaultSpeedHold: false,
-    steerDeg: 10.0,
-    throttlePeak: 1.0,
+    steerDeg: 3.2,
+    throttlePeak: 0.34,
     duration: 3.2
   }),
   aeroHeavyBrake: Object.freeze({
@@ -144,7 +144,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 300,
     defaultSpeedHold: false,
-    brakePeak: 0.46,
+    brakePeak: 0.385,
     duration: 3.4
   }),
   aeroHighSpeedKerb: Object.freeze({
@@ -168,7 +168,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 90,
     defaultSpeedHold: true,
-    steerDeg: 5.0,
+    steerDeg: 3.8,
     duration: 3.2
   }),
   aeroFastSteer: Object.freeze({
@@ -179,7 +179,7 @@ const EXCITATION_PRESETS = Object.freeze({
     defaultRegime: 'cruise',
     defaultSpeedKph: 240,
     defaultSpeedHold: true,
-    steerDeg: 1.8,
+    steerDeg: 1.2,
     duration: 3.2
   })
 });
@@ -412,13 +412,16 @@ function excitationEvaluate(excitation, simTime, context = {}) {
     let brake = 0;
     let speedHold = Boolean(p.speedHold);
     if (kind === 'launch') {
-      if (elapsed < 0.15) throttle = smoothRamp(elapsed, 0, 0.15, 0, p.throttlePeak);
-      else if (elapsed < duration - 0.2) throttle = p.throttlePeak;
-      else throttle = smoothRamp(elapsed, duration - 0.2, duration, p.throttlePeak, 0);
+      const bite = 0.86 * p.throttlePeak;
+      if (elapsed < 0.20) throttle = smoothRamp(elapsed, 0, 0.20, 0, bite);
+      else if (elapsed < duration - 0.22) throttle = smoothRamp(elapsed, 0.20, duration - 0.22, bite, p.throttlePeak);
+      else throttle = smoothRamp(elapsed, duration - 0.22, duration, p.throttlePeak, 0);
     } else if (kind === 'heavyBrake') {
-      if (elapsed < 0.12) brake = 0;
-      else if (elapsed < 0.68) brake = smoothRamp(elapsed, 0.12, 0.68, 0, p.brakePeak);
-      else brake = p.brakePeak;
+      const tailBrake = 0.77 * p.brakePeak;
+      if (elapsed < 0.10) brake = 0;
+      else if (elapsed < 0.32) brake = smoothRamp(elapsed, 0.10, 0.32, 0, p.brakePeak);
+      else if (elapsed < 0.65) brake = p.brakePeak;
+      else brake = smoothRamp(elapsed, 0.65, Math.max(1.2, duration - 0.9), p.brakePeak, tailBrake);
     } else if (kind === 'aeroHeavyBrake') {
       // High-speed 300 -> 80 km/h constant-pressure braking: high downforce holds
       // the tyres early, then downforce decay triggers late-braking front lockup.
@@ -476,14 +479,14 @@ function excitationEvaluate(excitation, simTime, context = {}) {
       } else if (elapsed < 0.95) {
         steerDeg = p.steerDeg;
         throttle = maint;
-      } else if (elapsed < 1.10) {
-        steerDeg = p.steerDeg;
-        throttle = smoothRamp(elapsed, 0.95, 1.10, maint, p.throttlePeak);
+      } else if (elapsed < 1.15) {
+        steerDeg = smoothRamp(elapsed, 0.95, 1.15, p.steerDeg, 0.85 * p.steerDeg);
+        throttle = smoothRamp(elapsed, 0.95, 1.15, maint, p.throttlePeak);
       } else if (elapsed < duration - 0.3) {
-        steerDeg = p.steerDeg;
+        steerDeg = smoothRamp(elapsed, 1.15, duration - 0.3, 0.85 * p.steerDeg, 0.30 * p.steerDeg);
         throttle = p.throttlePeak;
       } else {
-        steerDeg = smoothRamp(elapsed, duration - 0.3, duration, p.steerDeg, 0);
+        steerDeg = smoothRamp(elapsed, duration - 0.3, duration, 0.30 * p.steerDeg, 0);
         throttle = smoothRamp(elapsed, duration - 0.3, duration, p.throttlePeak, 0);
       }
     }
