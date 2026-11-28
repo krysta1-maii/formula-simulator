@@ -462,7 +462,7 @@
             <span class="switch"><input type="checkbox" id="showLabels" data-param="showLabels"><i></i></span>
           </label>
           <label class="switch-row">
-            <span><b>车身剖视</b><small>透视车壳，检查摇臂、弹簧与防倾杆</small></span>
+            <span><b>车身剖视</b><small>透视车壳，检查摇臂、扭杆、减震筒与防倾杆</small></span>
             <span class="switch"><input type="checkbox" id="xray" data-param="xray"><i></i></span>
           </label>
           <label class="switch-row">
@@ -637,8 +637,8 @@
             <div><dt>车身位置 x / y / z</dt><dd class="mono" id="bodyPosition">—</dd></div>
             <div><dt>车体升沉 h / 俯仰 / 侧倾</dt><dd id="bodyAttitude">—</dd></div>
             <div><dt>车体角速度</dt><dd class="mono" id="bodyRates">—</dd></div>
-            <div><dt>四角行程 / 弹簧压缩</dt><dd class="mono" id="cornerTravel">—</dd></div>
-            <div><dt>弹簧 / 阻尼 / 防倾杆</dt><dd class="mono" id="cornerForces">—</dd></div>
+            <div><dt>四角行程 / 减震筒压缩</dt><dd class="mono" id="cornerTravel">—</dd></div>
+            <div><dt>扭杆 / 阻尼 / 防倾杆</dt><dd class="mono" id="cornerForces">—</dd></div>
             <div><dt>实测运动比 前 / 后</dt><dd id="dynRatio">—</dd></div>
             <div><dt>固有频率 h / θ / φ</dt><dd id="dynFreq">—</dd></div>
             <div><dt>惯量 I<sub>xx</sub> / I<sub>yy</sub> / I<sub>zz</sub></dt><dd id="dynInertia">—</dd></div>
@@ -788,7 +788,7 @@
 
           <section>
             <h3><span>02</span>气动、轮胎与两阶段动力学方程</h3>
-            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。系统严格满足「t = 0 工作点配平 → t &gt; 0 自由积分（500 Hz）」两阶段语义：配平器只求解初值 (x<sub>0</sub>, u<sub>0</sub>)，绝不改写 <code>setup</code> 标定的弹簧自由长；运行中按 u(t) = u<sub>0</sub> + Δu(t) 叠加输入激励：</p>
+            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。系统严格满足「t = 0 工作点配平 → t &gt; 0 自由积分（500 Hz）」两阶段语义：配平器只求解初值 (x<sub>0</sub>, u<sub>0</sub>)，绝不改写 <code>setup</code> 标定的扭杆预载角与减震筒基准长；运行中按 u(t) = u<sub>0</sub> + Δu(t) 叠加输入激励：</p>
             <div class="eq">D = ½ρ C<sub>L</sub>A ‖v<sub>rel</sub>‖²,&nbsp;&nbsp; x<sub>CoP</sub> = (p<sub>f</sub> − 0.5)L<br>F<sub>d</sub> = −½ρ C<sub>D</sub>A ‖v<sub>rel</sub>‖ v<sub>rel</sub>,&nbsp;&nbsp; M<sub>a</sub> = (r<sub>CoP</sub> − r<sub>CG</sub>) × (0, −D, 0)</div>
             <p>每个车轮结合载荷敏感摩擦椭圆与半隐式自转积分，确保高速重刹下压力衰减抱死、弯中联合滑移极限与 0 km/h 防倒转驻车均由真实物理因果自然涌现：</p>
             <div class="eq">F<sub>max,i</sub> = μ<sub>i</sub>(N<sub>i</sub>) N<sub>i</sub>,&nbsp;&nbsp; I<sub>w,i</sub> dω<sub>i</sub>/dt = T<sub>drive,i</sub> − F<sub>x,i</sub>R<sub>w</sub> − T<sub>rr,i</sub> − T<sub>brake,i</sub></div>

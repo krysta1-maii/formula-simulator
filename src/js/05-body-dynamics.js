@@ -310,6 +310,14 @@ function simSyncInitialReference(sim, evaluation) {
   reference.contactPoints = corners.map((corner) => ({ x: corner.contact[0], y: 0, z: corner.contact[2] }));
   reference.wheelCenters = corners.map((corner) => ({ x: corner.wheelPos[0], y: corner.wheelPos[1], z: corner.wheelPos[2] }));
   reference.arbForce = corners.map((corner) => corner.arbForce);
+  if (reference.suspension && reference.suspension.design) {
+    reference.torsionTwistDeg = corners.map((corner, i) => {
+      const row = reference.suspension.design[i];
+      return (corner.solved && Number.isFinite(corner.solved.rockerAngle))
+        ? (corner.solved.rockerAngle - row.rockerAngle0) * RAD
+        : 0;
+    });
+  }
   reference.cgWorld = { x: evaluation.cg[0], y: evaluation.cg[1], z: evaluation.cg[2] };
   reference.rackShift = sim.rackShift;
   sim.initialResidual = {
@@ -982,7 +990,10 @@ function simEvaluate(sim, dt = SIM_DT) {
         lengthDot = dLdDelta * deltaDot;
         coilLength = solved.coilLength;
         coilSource = 'mechanism';
-        springForce = row.coilRate * (coilLength - row.refLength) * dLdDelta;
+        const sTh = (solved.dThetaDy != null && Number.isFinite(solved.dThetaDy))
+          ? solved.dThetaDy
+          : row.dThetaDy;
+        springForce = -row.torsionRate * (solved.rockerAngle - row.refAngle) * sTh;
         dampingForce = row.coilDamping * lengthDot * dLdDelta;
       } else {
         // Diverged solve: suspSolveCorner has projected the same upright to
@@ -1009,7 +1020,7 @@ function simEvaluate(sim, dt = SIM_DT) {
           branch: 0
         };
         coilSource = 'fallback';
-        springForce = clamp(row.coilRate * (coilLength - row.refLength) * dLdDelta, -20000, 20000);
+        springForce = clamp(-row.torsionRate * (fallbackCoil.angle - row.refAngle) * row.dThetaDy, -20000, 20000);
         dampingForce = clamp(row.coilDamping * lengthDot * dLdDelta, -20000, 20000);
       }
       // Progressive C1 non-negative bump-stop rubber + contact damping.
@@ -2191,6 +2202,7 @@ function simBuildModel(sim, source = state, options = null) {
       coilSource: corner.coilSource,
       fallbackReason: corner.fallbackReason,
       motionRatio: solvedCorner.motionRatio,
+      dThetaDy: solvedCorner.dThetaDy,
       motionRatioState: solvedCorner.motionRatioState,
       converged: solvedCorner.frame.converged,
       ok: solvedCorner.ok
@@ -2198,6 +2210,7 @@ function simBuildModel(sim, source = state, options = null) {
   }
   const springCompressionMm = new Array(cornerCount);
   const damperCompressionRate = new Array(cornerCount);
+  const torsionTwistDeg = new Array(cornerCount);
   for (let i = 0; i < cornerCount; i += 1) {
     const corner = corners[i];
     if (designRow && Number.isFinite(corner.coilLength)) {
@@ -2205,6 +2218,13 @@ function simBuildModel(sim, source = state, options = null) {
     } else {
       const ratio = corner.wheel.axle === 'front' ? motionRatio.front : motionRatio.rear;
       springCompressionMm[i] = -corner.cornerY * ratio * 1000;
+    }
+    if (designRow && corner.solved && Number.isFinite(corner.solved.rockerAngle)) {
+      torsionTwistDeg[i] = (corner.solved.rockerAngle - designRow[i].rockerAngle0) * RAD;
+    } else if (designRow && Number.isFinite(designRow[i].dThetaDy)) {
+      torsionTwistDeg[i] = corner.cornerRelY * designRow[i].dThetaDy * RAD;
+    } else {
+      torsionTwistDeg[i] = 0;
     }
     if (Number.isFinite(corner.lengthDot)) {
       damperCompressionRate[i] = -corner.lengthDot;
@@ -2379,6 +2399,7 @@ function simBuildModel(sim, source = state, options = null) {
     solverOk: corners.every((corner) => !corner.solved || corner.solved.ok),
     springCompressionMm,
     damperCompressionRate,
+    torsionTwistDeg,
     springForce: corners.map((corner) => corner.springForce),
     dampingForce: corners.map((corner) => corner.dampingForce),
     arbForce: corners.map((corner) => corner.arbForce),

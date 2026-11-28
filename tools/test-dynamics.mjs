@@ -235,6 +235,131 @@ check(
 );
 check('static self-tests still pass', runSelfTests(DEFAULTS).every((test) => test.ok));
 
+console.log('\n[1c] torsion-bar spring calibration & twist response');
+{
+  const radToDeg = 180 / Math.PI;
+  const degToRad = Math.PI / 180;
+  check(
+    'static reference declares torsion-bar spring type',
+    reference.springType === 'torsion-bar',
+    String(reference.springType)
+  );
+  check(
+    'torsion ratios match design dThetaDy (rad/m)',
+    reference.torsionRatio &&
+      reference.torsionRatio.front > 11.5 && reference.torsionRatio.front < 12.5 &&
+      reference.torsionRatio.rear > 8.8 && reference.torsionRatio.rear < 9.6 &&
+      Math.abs(reference.torsionRatio.front - Math.abs(designRows[0].dThetaDy)) < 1e-9 &&
+      Math.abs(reference.torsionRatio.rear - Math.abs(designRows[2].dThetaDy)) < 1e-9,
+    reference.torsionRatio.front.toFixed(4) + ' / ' + reference.torsionRatio.rear.toFixed(4) + ' rad/m'
+  );
+  check(
+    'torsion-bar stiffness equals k / dThetaDy^2 (N·m/rad)',
+    Array.isArray(reference.torsionBarRate) &&
+      reference.torsionBarRate.length === 4 &&
+      reference.torsionBarRate.every((rate, i) =>
+        Math.abs(rate - reference.springRates[i] / Math.pow(designRows[i].dThetaDy, 2)) < 1e-6 &&
+        Math.abs(rate - designRows[i].torsionRate) < 1e-9 &&
+        Math.abs(rate - (i < 2 ? 966.78 : 1899.00)) < 2),
+    reference.torsionBarRate.map((v) => v.toFixed(2)).join(' / ') + ' N·m/rad'
+  );
+  check(
+    'torsion-bar stiffness per degree equals torsionBarRate * DEG (N·m/deg)',
+    Array.isArray(reference.torsionBarRateDeg) &&
+      reference.torsionBarRateDeg.length === 4 &&
+      reference.torsionBarRateDeg.every((rateDeg, i) =>
+        Math.abs(rateDeg - reference.torsionBarRate[i] * degToRad) < 1e-9 &&
+        Math.abs(rateDeg - (i < 2 ? 16.87 : 33.14)) < 0.05),
+    reference.torsionBarRateDeg.map((v) => v.toFixed(2)).join(' / ') + ' N·m/deg'
+  );
+  check(
+    'torsion-bar preload refAngle matches baseLoads / (K_theta * dThetaDy)',
+    designRows.every((row, i) => {
+      const expected = row.rockerAngle0 + reference.baseLoads[i] / (row.torsionRate * row.dThetaDy);
+      return Math.abs(row.refAngle - expected) < 1e-12;
+    }),
+    designRows.map((row) => ((row.refAngle - row.rockerAngle0) * radToDeg).toFixed(2) + '°').join(' / ')
+  );
+  // Analytic dThetaDy vs numeric central difference across +/-25 mm travel.
+  let maxDThetaRel = 0;
+  const tbQuat = new THREE.Quaternion();
+  for (const mm of [-25, -15, 0, 15, 25]) {
+    for (const corner of mechanism) {
+      const solved = suspSolveCorner(corner, { x: 0, y: -mm / 1000, z: 0 }, tbQuat, 0, null, true);
+      const eps = 1e-4;
+      const hi = suspSolveCorner(corner, { x: 0, y: -mm / 1000 + eps, z: 0 }, tbQuat, 0, solved.seed, true);
+      const lo = suspSolveCorner(corner, { x: 0, y: -mm / 1000 - eps, z: 0 }, tbQuat, 0, solved.seed, true);
+      const numeric = (hi.rockerAngle - lo.rockerAngle) / (2 * eps);
+      if (Math.abs(numeric) > 1e-9 && solved.dThetaDy != null) {
+        maxDThetaRel = Math.max(maxDThetaRel, Math.abs(solved.dThetaDy - numeric) / Math.abs(numeric));
+      }
+    }
+  }
+  check(
+    'analytic dThetaDy matches numeric derivative across ±25 mm (< 1e-4)',
+    maxDThetaRel < 1e-4,
+    'max rel ' + maxDThetaRel.toExponential(2)
+  );
+  check(
+    'level static torsion-bar equilibrium has zero residual and zero twist',
+    reference.forceError < 1e-6 &&
+      reference.momentXError < 1e-6 &&
+      reference.momentZError < 1e-6 &&
+      Array.isArray(reference.torsionTwistDeg) &&
+      reference.torsionTwistDeg.every((deg) => Math.abs(deg) < 1e-9),
+    'err=' + Math.max(reference.forceError, reference.momentXError, reference.momentZError).toExponential(2)
+  );
+  check(
+    'dynamic force chain uses pure torsion-bar torque law and reports torsionTwistDeg',
+    strokeModel.springType === 'torsion-bar' &&
+      Array.isArray(strokeModel.torsionTwistDeg) &&
+      strokeEval.corners.every((corner, i) => {
+        const row = designRows[i];
+        const expectedForce = -row.torsionRate * (corner.solved.rockerAngle - row.refAngle) * corner.solved.dThetaDy;
+        const expectedTwist = (strokeModel.solved[i].rockerAngle - row.rockerAngle0) * radToDeg;
+        return Math.abs(corner.springForce - expectedForce) < 1e-9 &&
+          Math.abs(strokeModel.torsionTwistDeg[i] - expectedTwist) < 1e-9;
+      }),
+    strokeModel.torsionTwistDeg.map((deg) => deg.toFixed(2) + '°').join(' / ')
+  );
+  // Heave bump (-15 mm body) vs droop (+15 mm body) twist sign & magnitude.
+  const bumpTwist = mechanism.map((corner, i) =>
+    (suspSolveCorner(corner, { x: 0, y: -0.015, z: 0 }, tbQuat, 0, null, true).rockerAngle - designRows[i].rockerAngle0) * radToDeg);
+  const droopTwist = mechanism.map((corner, i) =>
+    (suspSolveCorner(corner, { x: 0, y: 0.015, z: 0 }, tbQuat, 0, null, true).rockerAngle - designRows[i].rockerAngle0) * radToDeg);
+  check(
+    'heave bump winds torsion bars negative and droop positive with realistic angle',
+    bumpTwist.every((deg, i) => deg < (i < 2 ? -9 : -7) && deg > (i < 2 ? -12 : -9.5)) &&
+      droopTwist.every((deg, i) => deg > (i < 2 ? 9 : 7) && deg < (i < 2 ? 12 : 9.5)),
+    'bump ' + bumpTwist.map((d) => d.toFixed(2) + '°').join('/') + ' · droop ' + droopTwist.map((d) => d.toFixed(2) + '°').join('/')
+  );
+  // Pitch (uphill slope: nose lifts +, rear squats -) & Roll (right bank: right compresses more - than left).
+  const pitchStatic = computeStatic(make({ slope: 8, bank: 0 }));
+  const pitchSim = simCreate(make({ slope: 8, bank: 0 }), { settle: 3.0 });
+  const pitchDyn = simBuildModel(pitchSim);
+  check(
+    'uphill pitch twists front torsion bars positive and rear negative symmetrically',
+    pitchStatic.forceError < 1e-5 && pitchStatic.momentXError < 1e-5 && pitchStatic.momentZError < 1e-5 &&
+      pitchStatic.torsionTwistDeg[0] > 0.05 && pitchStatic.torsionTwistDeg[1] > 0.05 &&
+      pitchStatic.torsionTwistDeg[2] < -0.05 && pitchStatic.torsionTwistDeg[3] < -0.05 &&
+      Math.abs(pitchStatic.torsionTwistDeg[0] - pitchStatic.torsionTwistDeg[1]) < 1e-6 &&
+      Math.abs(pitchStatic.torsionTwistDeg[2] - pitchStatic.torsionTwistDeg[3]) < 1e-6 &&
+      pitchDyn.torsionTwistDeg.every((deg, i) => Math.abs(deg - pitchStatic.torsionTwistDeg[i]) < 0.05),
+    pitchStatic.torsionTwistDeg.map((d) => d.toFixed(3) + '°').join(' / ')
+  );
+  const rollStatic = computeStatic(make({ slope: 0, bank: 7 }));
+  const rollSim = simCreate(make({ slope: 0, bank: 7 }), { settle: 3.0 });
+  const rollDyn = simBuildModel(rollSim);
+  check(
+    'right bank winds right torsion bars more negative than left with static/dynamic agreement',
+    rollStatic.forceError < 1e-5 && rollStatic.momentXError < 1e-5 && rollStatic.momentZError < 1e-5 &&
+      rollStatic.torsionTwistDeg[1] < rollStatic.torsionTwistDeg[0] - 0.1 &&
+      rollStatic.torsionTwistDeg[3] < rollStatic.torsionTwistDeg[2] - 0.1 &&
+      rollDyn.torsionTwistDeg.every((deg, i) => Math.abs(deg - rollStatic.torsionTwistDeg[i]) < 0.05),
+    rollStatic.torsionTwistDeg.map((d) => d.toFixed(3) + '°').join(' / ')
+  );
+}
+
 console.log('\n[2] level dynamic equilibrium');
 const levelSim = simCreate(DEFAULTS, { settle: 2.5 });
 const levelModel = simBuildModel(levelSim);

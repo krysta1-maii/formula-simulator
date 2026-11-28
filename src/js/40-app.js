@@ -477,6 +477,15 @@ function suspensionPackagingProbe() {
   const outside = components.reduce((sum, row) => sum + row.outside, 0);
   const exposedHardpoints = hardpoints.filter((row) => !row.inside);
   const skinMountVisible = Boolean(CAR.skinMountGroup && CAR.skinMountGroup.visible);
+  const torsionBars = (CAR.torsionBars || []).map((tb) => ({
+    corner: tb.corner.key,
+    axle: tb.axle,
+    rockerDeltaDeg: (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
+    slices: tb.slices.map((slice) => ({
+      u: slice.u,
+      twistDeg: slice.group.rotation.z * RAD
+    }))
+  }));
   return {
     ok: outside === 0 && exposedHardpoints.length === 0 && internalVisible === Boolean(state.xray) && springVisibility && skinMountVisible,
     samples,
@@ -485,6 +494,7 @@ function suspensionPackagingProbe() {
     exposedHardpoints,
     components: components.filter((row) => row.samples > 0),
     coilAxes,
+    torsionBars,
     enclosures: enclosures.map((mesh) => mesh.name),
     visibility: { xray: Boolean(state.xray), internalVisible, springVisibility, skinMountVisible }
   };
@@ -613,6 +623,13 @@ function bindGlobalAPI() {
         inertia: model.inertia ? Object.assign({}, model.inertia) : null,
         frequencies: model.frequencies ? Object.assign({}, model.frequencies) : null,
         motionRatio: model.motionRatio ? Object.assign({}, model.motionRatio) : null,
+        springType: model.springType || 'torsion-bar',
+        torsionRatio: model.torsionRatio ? Object.assign({}, model.torsionRatio) : null,
+        torsionBarRate: model.torsionBarRate ? model.torsionBarRate.slice() : null,
+        torsionBarRateDeg: model.torsionBarRateDeg ? model.torsionBarRateDeg.slice() : null,
+        torsionTwistDeg: model.torsionTwistDeg
+          ? model.torsionTwistDeg.slice()
+          : (Array.isArray(diag.torsionTwistDeg) ? diag.torsionTwistDeg.slice() : null),
         springRateCoil: model.springRateCoil ? model.springRateCoil.slice() : null,
         damperRateWheel: model.damperRateWheel ? model.damperRateWheel.slice() : null,
         damperRateShaft: model.damperRateShaft ? model.damperRateShaft.slice() : null,
@@ -864,6 +881,12 @@ function bindGlobalAPI() {
         ? SIM.reference.suspension.design.map((row) => row.length0)
         : [],
       rockerAngles: (CAR.corners || []).map((corner) => corner.angle),
+      torsionTwistDeg: Array.isArray(CAR.diag.torsionTwistDeg) ? CAR.diag.torsionTwistDeg.slice() : [],
+      torsionSlices: (CAR.torsionBars || []).map((tb) => ({
+        corner: tb.corner.key,
+        rockerDeltaDeg: (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
+        slices: tb.slices.map((slice) => ({ u: slice.u, twistDeg: slice.group.rotation.z * RAD }))
+      })),
       wheelPos: (CAR.corners || []).map((corner) => (corner.wheelRoot ? corner.wheelRoot.position.toArray() : null)),
       tiresVisible: (CAR.tyreGroups || []).map((group) => Boolean(group && group.visible)),
       wheelSpinZ: (CAR.corners || []).map((corner) => (corner.spinner ? corner.spinner.rotation.z : 0)),

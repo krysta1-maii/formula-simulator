@@ -216,7 +216,7 @@ try {
   const steeredScene = await evaluateJson('window.FSApp.getSceneProbe()');
   check('steered page reset starts at dynamic equilibrium',
     steeredReset.forceError < 0.01 && steeredReset.momentXError < 0.01 && steeredReset.momentZError < 0.01 &&
-      Math.abs(steeredScene.rackShiftMm - 32.132122) < 0.001,
+      Math.abs(steeredScene.rackShiftMm - 32.495881) < 0.001,
     steeredReset.forceError.toExponential(2) + ' / ' + steeredReset.momentXError.toExponential(2) +
       ' / ' + steeredReset.momentZError.toExponential(2) + ' N/Nm · rack ' + steeredScene.rackShiftMm.toFixed(6) + ' mm');
 

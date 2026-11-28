@@ -994,19 +994,39 @@ function computeStatic(source = state) {
     front: (Math.abs(cornerRatio[0]) + Math.abs(cornerRatio[1])) / 2,
     rear: (Math.abs(cornerRatio[2]) + Math.abs(cornerRatio[3])) / 2
   };
+  const cornerDThetaDy = designLevel.map((solution, i) => {
+    if (solution.dThetaDy != null && Number.isFinite(solution.dThetaDy) && Math.abs(solution.dThetaDy) > 1e-3) {
+      return solution.dThetaDy;
+    }
+    return wheels[i].axle === 'front' ? 12.0 : 9.2;
+  });
+  const torsionRatio = {
+    front: (Math.abs(cornerDThetaDy[0]) + Math.abs(cornerDThetaDy[1])) / 2,
+    rear: (Math.abs(cornerDThetaDy[2]) + Math.abs(cornerDThetaDy[3])) / 2
+  };
   const springRateCoil = k.map((ki, i) => ki / Math.pow(cornerRatio[i], 2));
+  const torsionBarRate = k.map((ki, i) => ki / Math.pow(cornerDThetaDy[i], 2));
+  const torsionBarRateDeg = torsionBarRate.map((rate) => rate * DEG);
   const damperRateShaft = damperRateWheel.map((ci, i) => ci / Math.pow(cornerRatio[i], 2));
   const springDesign = designLevel.map((solution, i) => {
     const dLdDelta = -cornerRatio[i];
     const ratio = Math.abs(cornerRatio[i]) > 1e-3 ? cornerRatio[i] : 0.5;
     const length0 = solution.coilLength;
     const refLength = length0 + baseLoads[i] / (springRateCoil[i] * ratio);
+    const dThetaDy = cornerDThetaDy[i];
+    const rockerAngle0 = solution.rockerAngle;
+    const torsionRate = torsionBarRate[i];
+    const refAngle = rockerAngle0 + baseLoads[i] / (torsionRate * dThetaDy);
     return {
       length0,
       refLength,
       motionRatio: cornerRatio[i],
       dLdDelta,
-      rockerAngle0: solution.rockerAngle,
+      rockerAngle0,
+      dThetaDy,
+      refAngle,
+      torsionRate,
+      torsionRateDeg: torsionBarRateDeg[i],
       coilRate: springRateCoil[i],
       coilDamping: damperRateShaft[i],
       designCornerY: designCornerY[i],
@@ -1014,7 +1034,7 @@ function computeStatic(source = state) {
     };
   });
 
-  // Geometric static equilibrium refined against the same mechanism forces.
+  // Geometric static equilibrium refined against the same torsion-bar mechanism forces.
   const staticSeeds = [null, null, null, null];
   const evaluateStatic = (h, p, r) => {
     const quat = new THREE.Quaternion()
@@ -1029,17 +1049,21 @@ function computeStatic(source = state) {
       arb[pair[0]] = -rate * delta;
       arb[pair[1]] = rate * delta;
     }
+    const rockerAngles = [0, 0, 0, 0];
     const raw = cornerGeometry.corners.map((corner, i) => {
       const solution = suspSolveCorner(corner, bodyPos, quat, 0, staticSeeds[i], true);
       staticSeeds[i] = solution.seed;
-      const ratio = solution.motionRatio != null ? solution.motionRatio : springDesign[i].motionRatio;
-      const spring = springDesign[i].coilRate * (solution.coilLength - springDesign[i].refLength) * (-ratio);
+      rockerAngles[i] = solution.rockerAngle;
+      const sTh = (solution.dThetaDy != null && Number.isFinite(solution.dThetaDy))
+        ? solution.dThetaDy
+        : springDesign[i].dThetaDy;
+      const spring = -springDesign[i].torsionRate * (solution.rockerAngle - springDesign[i].refAngle) * sTh;
       return spring + arb[i];
     });
     const sum = raw.reduce((acc, value) => acc + value, 0);
     const mx = raw.reduce((acc, value, i) => acc + value * wheels[i].x, 0);
     const mz = raw.reduce((acc, value, i) => acc + value * wheels[i].z, 0);
-    return { raw, arb, cornerY, sum, mx, mz };
+    return { raw, arb, cornerY, rockerAngles, sum, mx, mz };
   };
   {
     const target = [totalNormal, totalNormal * px, totalNormal * pz];
@@ -1066,6 +1090,7 @@ function computeStatic(source = state) {
   }
   const staticState = evaluateStatic(heave, pitch, roll);
   const cornerY = staticState.cornerY;
+  const torsionTwistDeg = staticState.rockerAngles.map((angle, i) => (angle - springDesign[i].rockerAngle0) * RAD);
   const arbForce = staticState.arb;
   const arbMoment = arbForce.reduce((acc, value, i) => acc + value * wheels[i].z, 0);
   const rawLoads = staticState.raw;
@@ -1183,6 +1208,7 @@ function computeStatic(source = state) {
       left: levelLeft,
       right: levelRight
     },
+    springType: 'torsion-bar',
     springRates: k,
     cornerMass,
     dampingRatio,
@@ -1191,6 +1217,10 @@ function computeStatic(source = state) {
     damperRateShaft,
     springRateCoil,
     motionRatio,
+    torsionRatio,
+    torsionBarRate,
+    torsionBarRateDeg,
+    torsionTwistDeg,
     suspension: {
       corners: cornerGeometry.corners,
       design: springDesign

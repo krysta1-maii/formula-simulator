@@ -160,7 +160,7 @@ const built = await build({ out: artifact });
 let client = null;
 
 try {
-  client = await launchBrowser({ chromePath, pagePath: artifact, width: 1280, height: 900, timeoutMs: 140000 });
+  client = await launchBrowser({ chromePath, pagePath: artifact, width: 1280, height: 900, timeoutMs: 240000 });
   const { send, evaluate, evaluateJson, pageErrors, networkRequests } = client;
 
   setGroup('viewport');

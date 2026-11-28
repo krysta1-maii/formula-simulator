@@ -53,6 +53,13 @@ try {
     const visibleStroke = bundle.scene.wireLengths.map((wire, index) => (wire - bundle.scene.springs[index]) * 1000);
     const delta = Math.max(...visibleStroke.map((value, index) => Math.abs(value - bundle.snapshot.springCompressionMm[index])));
     check(name + ': visible coil stroke matches force telemetry', delta < 0.005, 'Δ ' + delta.toExponential(2) + ' mm');
+    const tbList = Array.isArray(p.torsionBars) ? p.torsionBars : [];
+    const tbCoherent = tbList.length === 4 && tbList.every((tb) =>
+      Array.isArray(tb.slices) && tb.slices.length === 5 &&
+      tb.slices.every((s) => Math.abs(s.twistDeg - s.u * tb.rockerDeltaDeg) < 0.01)
+    );
+    check(name + ': coaxial torsion-bar 5-slice twist matches rocker delta', tbCoherent,
+      tbList.map((tb) => tb.corner + ' ' + tb.rockerDeltaDeg.toFixed(2) + '°').join(' · '));
     return bundle;
   }
 
@@ -61,9 +68,13 @@ try {
   await evaluate('window.FSApp.setState({ xray: true })');
   await sample('xray');
 
-  await evaluate('window.FSApp.impulse("heave")');
-  await evaluate('window.FSApp.advanceSimulation(0.12)');
-  await sample('heave');
+  await evaluate('window.FSApp.impulse("heave"); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.12);');
+  const heaved = await sample('heave');
+  const heaveMaxTwist = Math.max(...(heaved.packaging.torsionBars || []).map((tb) => Math.abs(tb.rockerDeltaDeg)));
+  check('heave impulse produces visible progressive torsion-bar twist',
+    heaveMaxTwist > 2.0 && (heaved.packaging.torsionBars || []).every((tb) =>
+      Math.abs(tb.slices[4].twistDeg) > Math.abs(tb.slices[0].twistDeg) + 0.1),
+    'maxTwist=' + heaveMaxTwist.toFixed(2) + '°');
 
   await evaluate('window.FSApp.resetDynamics({ settle: 1.5 })');
   await evaluate('window.FSApp.setState({ steer: 18 })');

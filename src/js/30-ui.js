@@ -82,8 +82,8 @@ function noteSetupChange(source = state) {
 const INSPECT_VIEWS = [
   { preset: 'inspectSteering', label: '转向', toast: '转向机、转向拉杆与转向柱' },
   { preset: 'inspectDrivetrain', label: '传动', toast: '差速器与后轮半轴' },
-  { preset: 'inspectArb', label: '前防倾杆', toast: '前防倾杆：横向扭杆、叶片臂与连接杆' },
-  { preset: 'inspectArbRear', label: '后防倾杆', toast: '后防倾杆：横向扭杆、杠杆臂与连接杆' }
+  { preset: 'inspectArb', label: '前防倾杆', toast: '前内悬架：同轴钛合金扭杆、水平液压减震筒与前防倾杆' },
+  { preset: 'inspectArbRear', label: '后防倾杆', toast: '后内悬架：拉杆摇臂、同轴扭杆、液压减震筒与后防倾杆' }
 ];
 
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -872,7 +872,7 @@ function simulationImpulse(kind, { fromUI = false } = {}) {
   syncSimControls(UI.lastModel);
   showToast(loop
     ? `已启动连续循环${labels[kind] || '脉冲'}（再次点击停止）`
-    : `已施加${labels[kind] || '脉冲'}，观察弹簧—阻尼器响应`);
+    : `已施加${labels[kind] || '脉冲'}，观察扭杆—液压阻尼器响应`);
 }
 
 function resetAll() {
@@ -2193,9 +2193,11 @@ function refreshTelemetry(model) {
   if (model.springCompressionMm && model.dampingForce && model.arbForce) {
     const maxDamping = Math.max(...model.dampingForce.map((value) => Math.abs(value)));
     const maxArb = Math.max(...model.arbForce.map((value) => Math.abs(value)));
+    const twistArr = Array.isArray(model.torsionTwistDeg) ? model.torsionTwistDeg : null;
+    const twistText = twistArr ? `扭杆 ${twistArr.map((value) => formatSigned(value, 1)).join('/')}° · ` : '';
     setText(
       'cornerForces',
-      `压缩 ${model.springCompressionMm.map((value) => value.toFixed(1)).join(' / ')} mm · 阻尼 ${formatInt(maxDamping)} N · ARB ${formatInt(maxArb)} N`
+      `${twistText}减震 ${model.springCompressionMm.map((value) => value.toFixed(1)).join(' / ')} mm · 阻尼 ${formatInt(maxDamping)} N · ARB ${formatInt(maxArb)} N`
     );
   } else {
     setText('cornerForces', '—');

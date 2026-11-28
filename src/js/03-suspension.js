@@ -47,6 +47,7 @@ const _sRawWarm = { thL: 0, thU: 0, spin: 0, converged: false, error: 0, hasJ: f
 const _sRawCold = { thL: 0, thU: 0, spin: 0, converged: false, error: 0, hasJ: false };
 const _sEvalCold = makeEvalScratch();
 const _sJCold = [new Float64Array(3), new Float64Array(3), new Float64Array(3)];
+const _sMotionRatio = { ratio: 0, dThetaDy: 0 };
 
 function suspSolve3Into(J, b0, b1, b2, out) {
   const j00 = J[0][0], j01 = J[0][1], j02 = J[0][2];
@@ -100,49 +101,61 @@ function suspCopyEval(src, dst) {
  * Body-frame points come from the chassis hardpoints; wheel-local points are
  * expressed in the upright/wheel frame and are rotated by the design camber.
  *
- * The layout is the current-generation pull/push-rod arrangement: the front
+ * The layout is the 2026 F1 front pushrod + rear pullrod arrangement: the front
  * corners drive the rockers through a pushrod from the lower upright, the rear
  * corners drive them through a pullrod from the upper upright. Each rocker
- * carries a longitudinal, near-horizontal spring-damper unit; bump travel
- * rotates the rocker and shortens the unit. The steering arms sit close to the
- * upright centre height to keep bump steer small.
+ * twists a coaxial titanium torsion-bar spring along its Z-pivot shaft and
+ * drives a longitudinal, near-horizontal hydraulic damper; bump travel rotates
+ * the rocker, winds the torsion bar, and shortens the damper. The steering arms
+ * sit close to the upright centre height to keep bump steer small.
  */
 function buildCornerData(model) {
   return model.wheels.map((wheel, index) => {
     const front = wheel.axle === 'front';
     const zSign = wheel.zSign;
-    const innerZ = front ? 0.17 : 0.125;
     const body = {
-      lowerFront: V(wheel.x + (front ? 0.31 : 0.23), front ? 0.145 : 0.16, zSign * innerZ),
-      lowerRear: V(wheel.x - (front ? 0.30 : 0.22), front ? 0.145 : 0.16, zSign * innerZ),
-      upperFront: V(wheel.x + (front ? 0.21 : 0.17), front ? 0.345 : 0.355, zSign * (innerZ - 0.025)),
-      upperRear: V(wheel.x - (front ? 0.20 : 0.16), front ? 0.345 : 0.355, zSign * (innerZ - 0.025)),
+      lowerFront: front
+        ? V(wheel.x + 0.240, 0.266, zSign * 0.106)
+        : V(wheel.x + 0.260, 0.180, zSign * 0.104),
+      lowerRear: front
+        ? V(wheel.x - 0.300, 0.274, zSign * 0.132)
+        : V(wheel.x - 0.015, 0.205, zSign * 0.088),
+      upperFront: front
+        ? V(wheel.x + 0.100, 0.386, zSign * 0.120)
+        : V(wheel.x + 0.200, 0.348, zSign * 0.102),
+      upperRear: front
+        ? V(wheel.x - 0.320, 0.362, zSign * 0.156)
+        : V(wheel.x - 0.180, 0.362, zSign * 0.084),
       track: front
-        ? V(wheel.x - 0.100, 0.256, zSign * 0.250)
-        : V(wheel.x + 0.055, 0.258, zSign * 0.160),
+        ? V(wheel.x - 0.120, 0.318, zSign * 0.092)
+        : V(wheel.x + 0.060, 0.262, zSign * 0.102),
       rocker: front
-        ? V(wheel.x - 0.3335555968, 0.4763013204, zSign * 0.1703457239)
-        : V(wheel.x + 0.2301430269, 0.2200000000, zSign * 0.0750000000),
+        ? V(wheel.x - 0.275, 0.425, zSign * 0.112)
+        : V(wheel.x + 0.240, 0.220, zSign * 0.072),
       damper: front
-        ? V(wheel.x - 0.8181192550, 0.4072443937, zSign * 0.1066914327)
-        : V(wheel.x + 0.6536795738, 0.3632529467, zSign * 0.0200000000),
-      diff: V(wheel.x + 0.08, 0.30, zSign * 0.17)
+        ? V(wheel.x - 0.740, 0.340, zSign * 0.088)
+        : V(wheel.x + 0.640, 0.330, zSign * 0.042),
+      diff: V(wheel.x + 0.060, 0.275, zSign * 0.098)
     };
     body.trackBase = body.track.clone();
     const wheelLocal = {
       lower: V(0.015, -0.215, -zSign * 0.105),
       upper: V(-0.010, 0.215, -zSign * 0.105),
-      track: V(-0.100, -0.020, -zSign * 0.105),
-      push: front ? V(0.040, -0.185, -zSign * 0.080) : V(0.000, 0.2129498711, -zSign * 0.080),
+      track: front
+        ? V(-0.102, -0.0105, -zSign * 0.105)
+        : V(0.065, -0.0505, -zSign * 0.105),
+      push: front
+        ? V(0.020, -0.175, -zSign * 0.097)
+        : V(0.000, 0.212, -zSign * 0.080),
       drive: V(0.000, 0.000, -zSign * 0.060)
     };
     const rocker = {
       pivot: body.rocker.clone(),
-      pushArm: front ? V(-0.0513243542, -0.0400570614, 0) : V(-0.0546044635, 0.0353022808, 0),
-      damperArm: front ? V(-0.1004629500, -0.1372333569, 0) : V(0.0714106700, 0.1426098111, 0),
-      arbArm: front ? V(-0.045, 0.020, 0) : V(0.050, 0.030, 0),
+      pushArm: front ? V(-0.0128, -0.0195, 0) : V(-0.0361, 0.0089, 0),
+      damperArm: front ? V(-0.085, -0.101, 0) : V(0.044, 0.1115, 0),
+      arbArm: front ? V(-0.034, 0.020, 0) : V(0.036, 0.018, 0),
       baseAngle: 0,
-      gain: front ? 7.4 : 6.8,
+      gain: front ? 12.0 : 9.2,
       mesh: null,
       axle: null
     };
@@ -502,7 +515,9 @@ function suspJacobianAnalyticInto(corner, e, rackShift, J) {
   const dLUy = (dBUy - ly * lDotBU) * invSeg;
   const dLUz = (dBUz - lz * lDotBU) * invSeg;
 
-  // Helper inline: omega = 2 * ((qSpin * dq0) * conj(qU)).xyz
+  // Helper inline: omega = 2 * ((qSpin * dq0 + dqSpin * q0) * conj(qU)).xyz
+  // where qSpin = (line * sSpin, cSpin), so dqSpin = (dLine * sSpin, 0).
+  const sSpin = lx * qSx + ly * qSy + lz * qSz;
   // Column 0 (thL):
   let axdX = l0y * dLLz - l0z * dLLy;
   let axdY = l0z * dLLx - l0x * dLLz;
@@ -512,10 +527,11 @@ function suspJacobianAnalyticInto(corner, e, rackShift, J) {
   let dq0y = (axdY - ad * q0y * invNrm) * invNrm;
   let dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
   let dq0w = (ad - ad * q0w * invNrm) * invNrm;
-  let dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
-  let dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
-  let dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
-  let dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  let dsx = dLLx * sSpin, dsy = dLLy * sSpin, dsz = dLLz * sSpin;
+  let dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y + (dsx * q0w + dsy * q0z - dsz * q0y);
+  let dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z + (dsy * q0w + dsz * q0x - dsx * q0z);
+  let dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x + (dsz * q0w + dsx * q0y - dsy * q0x);
+  let dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z - (dsx * q0x + dsy * q0y + dsz * q0z);
   const omLx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
   const omLy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
   const omLz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
@@ -529,10 +545,11 @@ function suspJacobianAnalyticInto(corner, e, rackShift, J) {
   dq0y = (axdY - ad * q0y * invNrm) * invNrm;
   dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
   dq0w = (ad - ad * q0w * invNrm) * invNrm;
-  dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
-  dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
-  dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
-  dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  dsx = dLUx * sSpin; dsy = dLUy * sSpin; dsz = dLUz * sSpin;
+  dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y + (dsx * q0w + dsy * q0z - dsz * q0y);
+  dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z + (dsy * q0w + dsz * q0x - dsx * q0z);
+  dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x + (dsz * q0w + dsx * q0y - dsy * q0x);
+  dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z - (dsx * q0x + dsy * q0y + dsz * q0z);
   const omUx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
   const omUy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
   const omUz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
@@ -846,6 +863,7 @@ function suspMotionRatioAnalyticFast(d, e, J, rockerAngle) {
   if (!Number.isFinite(nrm) || Math.abs(nrm) < 1e-12) return null;
   const invNrm = 1 / nrm;
 
+  const sSpin = lx * qSx + ly * qSy + lz * qSz;
   const pRelX = e.px - e.blx, pRelY = e.py - e.bly, pRelZ = e.pz - e.blz;
 
   const rxL = e.blx - d.axLPx, ryL = e.bly - d.axLPy, rzL = e.blz - d.axLPz;
@@ -864,10 +882,11 @@ function suspMotionRatioAnalyticFast(d, e, J, rockerAngle) {
   let dq0y = (axdY - ad * q0y * invNrm) * invNrm;
   let dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
   let dq0w = (ad - ad * q0w * invNrm) * invNrm;
-  let dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
-  let dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
-  let dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
-  let dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  let dsx = dLLx * sSpin, dsy = dLLy * sSpin, dsz = dLLz * sSpin;
+  let dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y + (dsx * q0w + dsy * q0z - dsz * q0y);
+  let dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z + (dsy * q0w + dsz * q0x - dsx * q0z);
+  let dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x + (dsz * q0w + dsx * q0y - dsy * q0x);
+  let dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z - (dsx * q0x + dsy * q0y + dsz * q0z);
   const omLx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
   const omLy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
   const omLz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
@@ -891,10 +910,11 @@ function suspMotionRatioAnalyticFast(d, e, J, rockerAngle) {
   dq0y = (axdY - ad * q0y * invNrm) * invNrm;
   dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
   dq0w = (ad - ad * q0w * invNrm) * invNrm;
-  dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
-  dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
-  dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
-  dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  dsx = dLUx * sSpin; dsy = dLUy * sSpin; dsz = dLUz * sSpin;
+  dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y + (dsx * q0w + dsy * q0z - dsz * q0y);
+  dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z + (dsy * q0w + dsz * q0x - dsx * q0z);
+  dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x + (dsz * q0w + dsx * q0y - dsy * q0x);
+  dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z - (dsx * q0x + dsy * q0y + dsz * q0z);
   const omUx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
   const omUy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
   const omUz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
@@ -932,13 +952,17 @@ function suspMotionRatioAnalyticFast(d, e, J, rockerAngle) {
   if (vLen < 1e-12) return null;
   const dLdTheta = (vx * dDmpTipX + vy * dDmpTipY) / vLen;
   const ratio = dLdTheta * dTheta;
-  return Number.isFinite(ratio) ? ratio : null;
+  if (!Number.isFinite(dTheta) || !Number.isFinite(ratio)) return null;
+  _sMotionRatio.ratio = ratio;
+  _sMotionRatio.dThetaDy = dTheta;
+  return _sMotionRatio;
 }
 
 /**
  * Solve one corner at a body pose and optional road elevation roadY (m, road +Y up).
  * The returned pose is in the body frame (plus road-frame contact/wheelPos).
- * motionRatio is the conventional value (compression per unit bump travel).
+ * motionRatio is the conventional damper ratio (dL/dy_body, m/m) and dThetaDy is
+ * the rocker torsion-bar ratio (dθ/dy_body, rad/m).
  */
 function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio, roadY = 0) {
   const d = corner.designData || suspDesign(corner);
@@ -958,12 +982,14 @@ function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio, 
   let rocker = suspRockerAngleScalar(d, corner, e.px, e.py, e.pz, seedAngle);
   let coilLength = suspCoilLengthFast(d, rocker.angle);
   let motionRatio = null;
+  let dThetaDy = null;
   let motionRatioState = 'unavailable';
   if (withRatio && raw.hasJ) {
-    const ratio = suspMotionRatioAnalyticFast(d, e, J, rocker.angle);
-    if (ratio != null && Number.isFinite(ratio)) {
-      motionRatio = ratio;
-      motionRatioState = (ratio > SUSP_RATIO_MIN && ratio < SUSP_RATIO_MAX) ? 'ok' : 'unavailable';
+    const mr = suspMotionRatioAnalyticFast(d, e, J, rocker.angle);
+    if (mr != null && Number.isFinite(mr.ratio)) {
+      motionRatio = mr.ratio;
+      dThetaDy = Number.isFinite(mr.dThetaDy) ? mr.dThetaDy : null;
+      motionRatioState = (mr.ratio > SUSP_RATIO_MIN && mr.ratio < SUSP_RATIO_MAX) ? 'ok' : 'unavailable';
     }
   }
   const frame = { converged: raw.converged, error: raw.error };
@@ -1024,6 +1050,7 @@ function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio, 
     rocker = suspRockerAngleScalar(d, corner, pBx, pBy, pBz, seedAngle);
     coilLength = suspCoilLengthFast(d, rocker.angle);
     motionRatio = null;
+    dThetaDy = null;
     motionRatioState = 'unavailable';
   }
 
@@ -1040,6 +1067,7 @@ function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio, 
     rocker,
     coilLength,
     motionRatio,
+    dThetaDy,
     motionRatioState,
     ok,
     seed: { thL: raw.thL, thU: raw.thU, spin: raw.spin, rockerAngle: rocker.angle },
@@ -1104,7 +1132,7 @@ function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad, hintShift = null
   // Warm-start local secant solve for smooth hot-path steering ramps.
   // Cold callers omit hintShift and always execute the full branch-independent scan.
   if (Number.isFinite(hintShift) && Math.abs(hintShift) <= SUSP_RACK_SCAN_RANGE) {
-    const NOMINAL_SLOPE = 0.1023; // ~32.15 mm / 18 deg
+    const NOMINAL_SLOPE = 0.1035; // ~32.50 mm / 18 deg
     const WARM_TOL_RAD = 1e-7; // ~5.7e-6 deg (< 1e-4 deg contract)
     const WARM_MAX_JUMP = 0.015;
     let s0 = hintShift;

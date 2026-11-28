@@ -15,6 +15,7 @@ const CAR = {
   joints: [],
   driveshafts: [],
   springs: [],
+  torsionBars: [],
   rockers: [],
   arbs: [],
   bodyHardpoints: [],
@@ -110,12 +111,37 @@ function initCarAssets() {
   torus.userData.shared = true;
   CAR.shared.torus = torus;
 
+  // Shared unit primitives for torsion bars, slim hydraulic dampers & compact rockers.
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  box.userData.shared = true;
+  CAR.shared.box = box;
+
+  const damperTube = new THREE.CylinderGeometry(1, 1, 1, 16, 1, false);
+  damperTube.userData.shared = true;
+  CAR.shared.damperTube = damperTube;
+
+  const eyeRing = new THREE.TorusGeometry(1, 0.32, 6, 18);
+  eyeRing.userData.shared = true;
+  CAR.shared.eyeRing = eyeRing;
+
+  const ringWasher = new THREE.RingGeometry(0.016, 0.032, 24);
+  ringWasher.userData.shared = true;
+  CAR.shared.ringWasher = ringWasher;
+
   if (!MAT.springCoil) {
     MAT.springCoil = new THREE.MeshStandardMaterial({
       color: 0xe0a33c,
       metalness: 0.86,
       roughness: 0.24,
       envMapIntensity: 1.0
+    });
+  }
+  if (!MAT.torsionIndex) {
+    MAT.torsionIndex = new THREE.MeshStandardMaterial({
+      color: 0xe85a2a,
+      metalness: 0.72,
+      roughness: 0.24,
+      envMapIntensity: 0.9
     });
   }
   if (!MAT.arbBar) {
@@ -264,20 +290,6 @@ function initCarAssets() {
     MAT.rubber.reflectivity = 0.0;
   }
 
-  // Compact horizontal coilover: 40 mm outer radius, unit length along Y.
-  const springPoints = [];
-  const coilTurns = 8;
-  const coilSegments = 280;
-  for (let i = 0; i <= coilSegments; i += 1) {
-    const t = i / coilSegments;
-    const angle = t * coilTurns * TAU;
-    springPoints.push(new THREE.Vector3(Math.cos(angle) * 0.034, t - 0.5, Math.sin(angle) * 0.034));
-  }
-  const springCurve = new THREE.CatmullRomCurve3(springPoints);
-  const springGeo = new THREE.TubeGeometry(springCurve, 300, 0.006, 5, false);
-  springGeo.userData.shared = true;
-  CAR.shared.spring = springGeo;
-
   CAR.shared.initialized = true;
 }
 
@@ -328,6 +340,7 @@ function clearCarReferences() {
   CAR.joints = [];
   CAR.driveshafts = [];
   CAR.springs = [];
+  CAR.torsionBars = [];
   CAR.rockers = [];
   CAR.arbs = [];
   CAR.bodyHardpoints = [];

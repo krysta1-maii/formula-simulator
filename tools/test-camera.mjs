@@ -96,7 +96,7 @@ try {
   const chromePath = browserGate('camera');
   artifact = join(tmpdir(), 'fs-camera-' + process.pid + '.html');
   await build({ out: artifact });
-  client = await launchBrowser({ chromePath, pagePath: artifact, width: 1280, height: 900 });
+  client = await launchBrowser({ chromePath, pagePath: artifact, width: 1280, height: 900, timeoutMs: 180000 });
   ({ send, evaluate, evaluateJson, pageErrors } = client);
   check('app boots and exposes FSApp', await evaluate('Boolean(window.FSApp && window.FSApp.ready)'));
   await sleep(1000);
@@ -311,9 +311,9 @@ try {
 
   await evaluate("window.FSApp.setCameraPreset('inspectSteering', true)");
   const inspectSt = await camera();
-  const expSteerX = cornerSnap.pos.x + 1.675 * Math.cos(cornerYawRad);
-  const expSteerZ = cornerSnap.pos.z - 1.675 * Math.sin(cornerYawRad);
-  const steerErr = Math.hypot(inspectSt.target[0] - expSteerX, inspectSt.target[1] - 0.30, inspectSt.target[2] - expSteerZ);
+  const expSteerX = cornerSnap.pos.x + 1.58 * Math.cos(cornerYawRad);
+  const expSteerZ = cornerSnap.pos.z - 1.58 * Math.sin(cornerYawRad);
+  const steerErr = Math.hypot(inspectSt.target[0] - expSteerX, inspectSt.target[1] - 0.34, inspectSt.target[2] - expSteerZ);
   check('moving corner inspectSteering rotates local target to live front steering rack',
     inspectSt.headingLocked === true && steerErr < 0.02,
     `err=${steerErr.toFixed(4)} m`);

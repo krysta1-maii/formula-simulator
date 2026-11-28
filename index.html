@@ -2433,7 +2433,7 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
             <span class="switch"><input type="checkbox" id="showLabels" data-param="showLabels"><i></i></span>
           </label>
           <label class="switch-row">
-            <span><b>车身剖视</b><small>透视车壳，检查摇臂、弹簧与防倾杆</small></span>
+            <span><b>车身剖视</b><small>透视车壳，检查摇臂、扭杆、减震筒与防倾杆</small></span>
             <span class="switch"><input type="checkbox" id="xray" data-param="xray"><i></i></span>
           </label>
           <label class="switch-row">
@@ -2608,8 +2608,8 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
             <div><dt>车身位置 x / y / z</dt><dd class="mono" id="bodyPosition">—</dd></div>
             <div><dt>车体升沉 h / 俯仰 / 侧倾</dt><dd id="bodyAttitude">—</dd></div>
             <div><dt>车体角速度</dt><dd class="mono" id="bodyRates">—</dd></div>
-            <div><dt>四角行程 / 弹簧压缩</dt><dd class="mono" id="cornerTravel">—</dd></div>
-            <div><dt>弹簧 / 阻尼 / 防倾杆</dt><dd class="mono" id="cornerForces">—</dd></div>
+            <div><dt>四角行程 / 减震筒压缩</dt><dd class="mono" id="cornerTravel">—</dd></div>
+            <div><dt>扭杆 / 阻尼 / 防倾杆</dt><dd class="mono" id="cornerForces">—</dd></div>
             <div><dt>实测运动比 前 / 后</dt><dd id="dynRatio">—</dd></div>
             <div><dt>固有频率 h / θ / φ</dt><dd id="dynFreq">—</dd></div>
             <div><dt>惯量 I<sub>xx</sub> / I<sub>yy</sub> / I<sub>zz</sub></dt><dd id="dynInertia">—</dd></div>
@@ -2759,7 +2759,7 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
 
           <section>
             <h3><span>02</span>气动、轮胎与两阶段动力学方程</h3>
-            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。系统严格满足「t = 0 工作点配平 → t &gt; 0 自由积分（500 Hz）」两阶段语义：配平器只求解初值 (x<sub>0</sub>, u<sub>0</sub>)，绝不改写 <code>setup</code> 标定的弹簧自由长；运行中按 u(t) = u<sub>0</sub> + Δu(t) 叠加输入激励：</p>
+            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。系统严格满足「t = 0 工作点配平 → t &gt; 0 自由积分（500 Hz）」两阶段语义：配平器只求解初值 (x<sub>0</sub>, u<sub>0</sub>)，绝不改写 <code>setup</code> 标定的扭杆预载角与减震筒基准长；运行中按 u(t) = u<sub>0</sub> + Δu(t) 叠加输入激励：</p>
             <div class="eq">D = ½ρ C<sub>L</sub>A ‖v<sub>rel</sub>‖²,&nbsp;&nbsp; x<sub>CoP</sub> = (p<sub>f</sub> − 0.5)L<br>F<sub>d</sub> = −½ρ C<sub>D</sub>A ‖v<sub>rel</sub>‖ v<sub>rel</sub>,&nbsp;&nbsp; M<sub>a</sub> = (r<sub>CoP</sub> − r<sub>CG</sub>) × (0, −D, 0)</div>
             <p>每个车轮结合载荷敏感摩擦椭圆与半隐式自转积分，确保高速重刹下压力衰减抱死、弯中联合滑移极限与 0 km/h 防倒转驻车均由真实物理因果自然涌现：</p>
             <div class="eq">F<sub>max,i</sub> = μ<sub>i</sub>(N<sub>i</sub>) N<sub>i</sub>,&nbsp;&nbsp; I<sub>w,i</sub> dω<sub>i</sub>/dt = T<sub>drive,i</sub> − F<sub>x,i</sub>R<sub>w</sub> − T<sub>rr,i</sub> − T<sub>brake,i</sub></div>
@@ -3813,19 +3813,39 @@ function computeStatic(source = state) {
     front: (Math.abs(cornerRatio[0]) + Math.abs(cornerRatio[1])) / 2,
     rear: (Math.abs(cornerRatio[2]) + Math.abs(cornerRatio[3])) / 2
   };
+  const cornerDThetaDy = designLevel.map((solution, i) => {
+    if (solution.dThetaDy != null && Number.isFinite(solution.dThetaDy) && Math.abs(solution.dThetaDy) > 1e-3) {
+      return solution.dThetaDy;
+    }
+    return wheels[i].axle === 'front' ? 12.0 : 9.2;
+  });
+  const torsionRatio = {
+    front: (Math.abs(cornerDThetaDy[0]) + Math.abs(cornerDThetaDy[1])) / 2,
+    rear: (Math.abs(cornerDThetaDy[2]) + Math.abs(cornerDThetaDy[3])) / 2
+  };
   const springRateCoil = k.map((ki, i) => ki / Math.pow(cornerRatio[i], 2));
+  const torsionBarRate = k.map((ki, i) => ki / Math.pow(cornerDThetaDy[i], 2));
+  const torsionBarRateDeg = torsionBarRate.map((rate) => rate * DEG);
   const damperRateShaft = damperRateWheel.map((ci, i) => ci / Math.pow(cornerRatio[i], 2));
   const springDesign = designLevel.map((solution, i) => {
     const dLdDelta = -cornerRatio[i];
     const ratio = Math.abs(cornerRatio[i]) > 1e-3 ? cornerRatio[i] : 0.5;
     const length0 = solution.coilLength;
     const refLength = length0 + baseLoads[i] / (springRateCoil[i] * ratio);
+    const dThetaDy = cornerDThetaDy[i];
+    const rockerAngle0 = solution.rockerAngle;
+    const torsionRate = torsionBarRate[i];
+    const refAngle = rockerAngle0 + baseLoads[i] / (torsionRate * dThetaDy);
     return {
       length0,
       refLength,
       motionRatio: cornerRatio[i],
       dLdDelta,
-      rockerAngle0: solution.rockerAngle,
+      rockerAngle0,
+      dThetaDy,
+      refAngle,
+      torsionRate,
+      torsionRateDeg: torsionBarRateDeg[i],
       coilRate: springRateCoil[i],
       coilDamping: damperRateShaft[i],
       designCornerY: designCornerY[i],
@@ -3833,7 +3853,7 @@ function computeStatic(source = state) {
     };
   });
 
-  // Geometric static equilibrium refined against the same mechanism forces.
+  // Geometric static equilibrium refined against the same torsion-bar mechanism forces.
   const staticSeeds = [null, null, null, null];
   const evaluateStatic = (h, p, r) => {
     const quat = new THREE.Quaternion()
@@ -3848,17 +3868,21 @@ function computeStatic(source = state) {
       arb[pair[0]] = -rate * delta;
       arb[pair[1]] = rate * delta;
     }
+    const rockerAngles = [0, 0, 0, 0];
     const raw = cornerGeometry.corners.map((corner, i) => {
       const solution = suspSolveCorner(corner, bodyPos, quat, 0, staticSeeds[i], true);
       staticSeeds[i] = solution.seed;
-      const ratio = solution.motionRatio != null ? solution.motionRatio : springDesign[i].motionRatio;
-      const spring = springDesign[i].coilRate * (solution.coilLength - springDesign[i].refLength) * (-ratio);
+      rockerAngles[i] = solution.rockerAngle;
+      const sTh = (solution.dThetaDy != null && Number.isFinite(solution.dThetaDy))
+        ? solution.dThetaDy
+        : springDesign[i].dThetaDy;
+      const spring = -springDesign[i].torsionRate * (solution.rockerAngle - springDesign[i].refAngle) * sTh;
       return spring + arb[i];
     });
     const sum = raw.reduce((acc, value) => acc + value, 0);
     const mx = raw.reduce((acc, value, i) => acc + value * wheels[i].x, 0);
     const mz = raw.reduce((acc, value, i) => acc + value * wheels[i].z, 0);
-    return { raw, arb, cornerY, sum, mx, mz };
+    return { raw, arb, cornerY, rockerAngles, sum, mx, mz };
   };
   {
     const target = [totalNormal, totalNormal * px, totalNormal * pz];
@@ -3885,6 +3909,7 @@ function computeStatic(source = state) {
   }
   const staticState = evaluateStatic(heave, pitch, roll);
   const cornerY = staticState.cornerY;
+  const torsionTwistDeg = staticState.rockerAngles.map((angle, i) => (angle - springDesign[i].rockerAngle0) * RAD);
   const arbForce = staticState.arb;
   const arbMoment = arbForce.reduce((acc, value, i) => acc + value * wheels[i].z, 0);
   const rawLoads = staticState.raw;
@@ -4002,6 +4027,7 @@ function computeStatic(source = state) {
       left: levelLeft,
       right: levelRight
     },
+    springType: 'torsion-bar',
     springRates: k,
     cornerMass,
     dampingRatio,
@@ -4010,6 +4036,10 @@ function computeStatic(source = state) {
     damperRateShaft,
     springRateCoil,
     motionRatio,
+    torsionRatio,
+    torsionBarRate,
+    torsionBarRateDeg,
+    torsionTwistDeg,
     suspension: {
       corners: cornerGeometry.corners,
       design: springDesign
@@ -4848,6 +4878,7 @@ const _sRawWarm = { thL: 0, thU: 0, spin: 0, converged: false, error: 0, hasJ: f
 const _sRawCold = { thL: 0, thU: 0, spin: 0, converged: false, error: 0, hasJ: false };
 const _sEvalCold = makeEvalScratch();
 const _sJCold = [new Float64Array(3), new Float64Array(3), new Float64Array(3)];
+const _sMotionRatio = { ratio: 0, dThetaDy: 0 };
 
 function suspSolve3Into(J, b0, b1, b2, out) {
   const j00 = J[0][0], j01 = J[0][1], j02 = J[0][2];
@@ -4901,49 +4932,61 @@ function suspCopyEval(src, dst) {
  * Body-frame points come from the chassis hardpoints; wheel-local points are
  * expressed in the upright/wheel frame and are rotated by the design camber.
  *
- * The layout is the current-generation pull/push-rod arrangement: the front
+ * The layout is the 2026 F1 front pushrod + rear pullrod arrangement: the front
  * corners drive the rockers through a pushrod from the lower upright, the rear
  * corners drive them through a pullrod from the upper upright. Each rocker
- * carries a longitudinal, near-horizontal spring-damper unit; bump travel
- * rotates the rocker and shortens the unit. The steering arms sit close to the
- * upright centre height to keep bump steer small.
+ * twists a coaxial titanium torsion-bar spring along its Z-pivot shaft and
+ * drives a longitudinal, near-horizontal hydraulic damper; bump travel rotates
+ * the rocker, winds the torsion bar, and shortens the damper. The steering arms
+ * sit close to the upright centre height to keep bump steer small.
  */
 function buildCornerData(model) {
   return model.wheels.map((wheel, index) => {
     const front = wheel.axle === 'front';
     const zSign = wheel.zSign;
-    const innerZ = front ? 0.17 : 0.125;
     const body = {
-      lowerFront: V(wheel.x + (front ? 0.31 : 0.23), front ? 0.145 : 0.16, zSign * innerZ),
-      lowerRear: V(wheel.x - (front ? 0.30 : 0.22), front ? 0.145 : 0.16, zSign * innerZ),
-      upperFront: V(wheel.x + (front ? 0.21 : 0.17), front ? 0.345 : 0.355, zSign * (innerZ - 0.025)),
-      upperRear: V(wheel.x - (front ? 0.20 : 0.16), front ? 0.345 : 0.355, zSign * (innerZ - 0.025)),
+      lowerFront: front
+        ? V(wheel.x + 0.240, 0.266, zSign * 0.106)
+        : V(wheel.x + 0.260, 0.180, zSign * 0.104),
+      lowerRear: front
+        ? V(wheel.x - 0.300, 0.274, zSign * 0.132)
+        : V(wheel.x - 0.015, 0.205, zSign * 0.088),
+      upperFront: front
+        ? V(wheel.x + 0.100, 0.386, zSign * 0.120)
+        : V(wheel.x + 0.200, 0.348, zSign * 0.102),
+      upperRear: front
+        ? V(wheel.x - 0.320, 0.362, zSign * 0.156)
+        : V(wheel.x - 0.180, 0.362, zSign * 0.084),
       track: front
-        ? V(wheel.x - 0.100, 0.256, zSign * 0.250)
-        : V(wheel.x + 0.055, 0.258, zSign * 0.160),
+        ? V(wheel.x - 0.120, 0.318, zSign * 0.092)
+        : V(wheel.x + 0.060, 0.262, zSign * 0.102),
       rocker: front
-        ? V(wheel.x - 0.3335555968, 0.4763013204, zSign * 0.1703457239)
-        : V(wheel.x + 0.2301430269, 0.2200000000, zSign * 0.0750000000),
+        ? V(wheel.x - 0.275, 0.425, zSign * 0.112)
+        : V(wheel.x + 0.240, 0.220, zSign * 0.072),
       damper: front
-        ? V(wheel.x - 0.8181192550, 0.4072443937, zSign * 0.1066914327)
-        : V(wheel.x + 0.6536795738, 0.3632529467, zSign * 0.0200000000),
-      diff: V(wheel.x + 0.08, 0.30, zSign * 0.17)
+        ? V(wheel.x - 0.740, 0.340, zSign * 0.088)
+        : V(wheel.x + 0.640, 0.330, zSign * 0.042),
+      diff: V(wheel.x + 0.060, 0.275, zSign * 0.098)
     };
     body.trackBase = body.track.clone();
     const wheelLocal = {
       lower: V(0.015, -0.215, -zSign * 0.105),
       upper: V(-0.010, 0.215, -zSign * 0.105),
-      track: V(-0.100, -0.020, -zSign * 0.105),
-      push: front ? V(0.040, -0.185, -zSign * 0.080) : V(0.000, 0.2129498711, -zSign * 0.080),
+      track: front
+        ? V(-0.102, -0.0105, -zSign * 0.105)
+        : V(0.065, -0.0505, -zSign * 0.105),
+      push: front
+        ? V(0.020, -0.175, -zSign * 0.097)
+        : V(0.000, 0.212, -zSign * 0.080),
       drive: V(0.000, 0.000, -zSign * 0.060)
     };
     const rocker = {
       pivot: body.rocker.clone(),
-      pushArm: front ? V(-0.0513243542, -0.0400570614, 0) : V(-0.0546044635, 0.0353022808, 0),
-      damperArm: front ? V(-0.1004629500, -0.1372333569, 0) : V(0.0714106700, 0.1426098111, 0),
-      arbArm: front ? V(-0.045, 0.020, 0) : V(0.050, 0.030, 0),
+      pushArm: front ? V(-0.0128, -0.0195, 0) : V(-0.0361, 0.0089, 0),
+      damperArm: front ? V(-0.085, -0.101, 0) : V(0.044, 0.1115, 0),
+      arbArm: front ? V(-0.034, 0.020, 0) : V(0.036, 0.018, 0),
       baseAngle: 0,
-      gain: front ? 7.4 : 6.8,
+      gain: front ? 12.0 : 9.2,
       mesh: null,
       axle: null
     };
@@ -5303,7 +5346,9 @@ function suspJacobianAnalyticInto(corner, e, rackShift, J) {
   const dLUy = (dBUy - ly * lDotBU) * invSeg;
   const dLUz = (dBUz - lz * lDotBU) * invSeg;
 
-  // Helper inline: omega = 2 * ((qSpin * dq0) * conj(qU)).xyz
+  // Helper inline: omega = 2 * ((qSpin * dq0 + dqSpin * q0) * conj(qU)).xyz
+  // where qSpin = (line * sSpin, cSpin), so dqSpin = (dLine * sSpin, 0).
+  const sSpin = lx * qSx + ly * qSy + lz * qSz;
   // Column 0 (thL):
   let axdX = l0y * dLLz - l0z * dLLy;
   let axdY = l0z * dLLx - l0x * dLLz;
@@ -5313,10 +5358,11 @@ function suspJacobianAnalyticInto(corner, e, rackShift, J) {
   let dq0y = (axdY - ad * q0y * invNrm) * invNrm;
   let dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
   let dq0w = (ad - ad * q0w * invNrm) * invNrm;
-  let dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
-  let dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
-  let dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
-  let dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  let dsx = dLLx * sSpin, dsy = dLLy * sSpin, dsz = dLLz * sSpin;
+  let dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y + (dsx * q0w + dsy * q0z - dsz * q0y);
+  let dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z + (dsy * q0w + dsz * q0x - dsx * q0z);
+  let dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x + (dsz * q0w + dsx * q0y - dsy * q0x);
+  let dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z - (dsx * q0x + dsy * q0y + dsz * q0z);
   const omLx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
   const omLy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
   const omLz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
@@ -5330,10 +5376,11 @@ function suspJacobianAnalyticInto(corner, e, rackShift, J) {
   dq0y = (axdY - ad * q0y * invNrm) * invNrm;
   dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
   dq0w = (ad - ad * q0w * invNrm) * invNrm;
-  dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
-  dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
-  dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
-  dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  dsx = dLUx * sSpin; dsy = dLUy * sSpin; dsz = dLUz * sSpin;
+  dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y + (dsx * q0w + dsy * q0z - dsz * q0y);
+  dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z + (dsy * q0w + dsz * q0x - dsx * q0z);
+  dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x + (dsz * q0w + dsx * q0y - dsy * q0x);
+  dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z - (dsx * q0x + dsy * q0y + dsz * q0z);
   const omUx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
   const omUy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
   const omUz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
@@ -5647,6 +5694,7 @@ function suspMotionRatioAnalyticFast(d, e, J, rockerAngle) {
   if (!Number.isFinite(nrm) || Math.abs(nrm) < 1e-12) return null;
   const invNrm = 1 / nrm;
 
+  const sSpin = lx * qSx + ly * qSy + lz * qSz;
   const pRelX = e.px - e.blx, pRelY = e.py - e.bly, pRelZ = e.pz - e.blz;
 
   const rxL = e.blx - d.axLPx, ryL = e.bly - d.axLPy, rzL = e.blz - d.axLPz;
@@ -5665,10 +5713,11 @@ function suspMotionRatioAnalyticFast(d, e, J, rockerAngle) {
   let dq0y = (axdY - ad * q0y * invNrm) * invNrm;
   let dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
   let dq0w = (ad - ad * q0w * invNrm) * invNrm;
-  let dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
-  let dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
-  let dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
-  let dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  let dsx = dLLx * sSpin, dsy = dLLy * sSpin, dsz = dLLz * sSpin;
+  let dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y + (dsx * q0w + dsy * q0z - dsz * q0y);
+  let dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z + (dsy * q0w + dsz * q0x - dsx * q0z);
+  let dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x + (dsz * q0w + dsx * q0y - dsy * q0x);
+  let dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z - (dsx * q0x + dsy * q0y + dsz * q0z);
   const omLx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
   const omLy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
   const omLz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
@@ -5692,10 +5741,11 @@ function suspMotionRatioAnalyticFast(d, e, J, rockerAngle) {
   dq0y = (axdY - ad * q0y * invNrm) * invNrm;
   dq0z = (axdZ - ad * q0z * invNrm) * invNrm;
   dq0w = (ad - ad * q0w * invNrm) * invNrm;
-  dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y;
-  dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z;
-  dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x;
-  dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z;
+  dsx = dLUx * sSpin; dsy = dLUy * sSpin; dsz = dLUz * sSpin;
+  dqUx = qSx * dq0w + qSw * dq0x + qSy * dq0z - qSz * dq0y + (dsx * q0w + dsy * q0z - dsz * q0y);
+  dqUy = qSy * dq0w + qSw * dq0y + qSz * dq0x - qSx * dq0z + (dsy * q0w + dsz * q0x - dsx * q0z);
+  dqUz = qSz * dq0w + qSw * dq0z + qSx * dq0y - qSy * dq0x + (dsz * q0w + dsx * q0y - dsy * q0x);
+  dqUw = qSw * dq0w - qSx * dq0x - qSy * dq0y - qSz * dq0z - (dsx * q0x + dsy * q0y + dsz * q0z);
   const omUx = 2 * (dqUx * qUw - dqUw * qUx - dqUy * qUz + dqUz * qUy);
   const omUy = 2 * (dqUy * qUw - dqUw * qUy - dqUz * qUx + dqUx * qUz);
   const omUz = 2 * (dqUz * qUw - dqUw * qUz - dqUx * qUy + dqUy * qUx);
@@ -5733,13 +5783,17 @@ function suspMotionRatioAnalyticFast(d, e, J, rockerAngle) {
   if (vLen < 1e-12) return null;
   const dLdTheta = (vx * dDmpTipX + vy * dDmpTipY) / vLen;
   const ratio = dLdTheta * dTheta;
-  return Number.isFinite(ratio) ? ratio : null;
+  if (!Number.isFinite(dTheta) || !Number.isFinite(ratio)) return null;
+  _sMotionRatio.ratio = ratio;
+  _sMotionRatio.dThetaDy = dTheta;
+  return _sMotionRatio;
 }
 
 /**
  * Solve one corner at a body pose and optional road elevation roadY (m, road +Y up).
  * The returned pose is in the body frame (plus road-frame contact/wheelPos).
- * motionRatio is the conventional value (compression per unit bump travel).
+ * motionRatio is the conventional damper ratio (dL/dy_body, m/m) and dThetaDy is
+ * the rocker torsion-bar ratio (dθ/dy_body, rad/m).
  */
 function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio, roadY = 0) {
   const d = corner.designData || suspDesign(corner);
@@ -5759,12 +5813,14 @@ function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio, 
   let rocker = suspRockerAngleScalar(d, corner, e.px, e.py, e.pz, seedAngle);
   let coilLength = suspCoilLengthFast(d, rocker.angle);
   let motionRatio = null;
+  let dThetaDy = null;
   let motionRatioState = 'unavailable';
   if (withRatio && raw.hasJ) {
-    const ratio = suspMotionRatioAnalyticFast(d, e, J, rocker.angle);
-    if (ratio != null && Number.isFinite(ratio)) {
-      motionRatio = ratio;
-      motionRatioState = (ratio > SUSP_RATIO_MIN && ratio < SUSP_RATIO_MAX) ? 'ok' : 'unavailable';
+    const mr = suspMotionRatioAnalyticFast(d, e, J, rocker.angle);
+    if (mr != null && Number.isFinite(mr.ratio)) {
+      motionRatio = mr.ratio;
+      dThetaDy = Number.isFinite(mr.dThetaDy) ? mr.dThetaDy : null;
+      motionRatioState = (mr.ratio > SUSP_RATIO_MIN && mr.ratio < SUSP_RATIO_MAX) ? 'ok' : 'unavailable';
     }
   }
   const frame = { converged: raw.converged, error: raw.error };
@@ -5825,6 +5881,7 @@ function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio, 
     rocker = suspRockerAngleScalar(d, corner, pBx, pBy, pBz, seedAngle);
     coilLength = suspCoilLengthFast(d, rocker.angle);
     motionRatio = null;
+    dThetaDy = null;
     motionRatioState = 'unavailable';
   }
 
@@ -5841,6 +5898,7 @@ function suspSolveCorner(corner, bodyPos, bodyQuat, rackShift, seed, withRatio, 
     rocker,
     coilLength,
     motionRatio,
+    dThetaDy,
     motionRatioState,
     ok,
     seed: { thL: raw.thL, thU: raw.thU, spin: raw.spin, rockerAngle: rocker.angle },
@@ -5905,7 +5963,7 @@ function suspRackForSteer(corners, bodyPos, bodyQuat, steerRad, hintShift = null
   // Warm-start local secant solve for smooth hot-path steering ramps.
   // Cold callers omit hintShift and always execute the full branch-independent scan.
   if (Number.isFinite(hintShift) && Math.abs(hintShift) <= SUSP_RACK_SCAN_RANGE) {
-    const NOMINAL_SLOPE = 0.1023; // ~32.15 mm / 18 deg
+    const NOMINAL_SLOPE = 0.1035; // ~32.50 mm / 18 deg
     const WARM_TOL_RAD = 1e-7; // ~5.7e-6 deg (< 1e-4 deg contract)
     const WARM_MAX_JUMP = 0.015;
     let s0 = hintShift;
@@ -6692,6 +6750,14 @@ function simSyncInitialReference(sim, evaluation) {
   reference.contactPoints = corners.map((corner) => ({ x: corner.contact[0], y: 0, z: corner.contact[2] }));
   reference.wheelCenters = corners.map((corner) => ({ x: corner.wheelPos[0], y: corner.wheelPos[1], z: corner.wheelPos[2] }));
   reference.arbForce = corners.map((corner) => corner.arbForce);
+  if (reference.suspension && reference.suspension.design) {
+    reference.torsionTwistDeg = corners.map((corner, i) => {
+      const row = reference.suspension.design[i];
+      return (corner.solved && Number.isFinite(corner.solved.rockerAngle))
+        ? (corner.solved.rockerAngle - row.rockerAngle0) * RAD
+        : 0;
+    });
+  }
   reference.cgWorld = { x: evaluation.cg[0], y: evaluation.cg[1], z: evaluation.cg[2] };
   reference.rackShift = sim.rackShift;
   sim.initialResidual = {
@@ -7364,7 +7430,10 @@ function simEvaluate(sim, dt = SIM_DT) {
         lengthDot = dLdDelta * deltaDot;
         coilLength = solved.coilLength;
         coilSource = 'mechanism';
-        springForce = row.coilRate * (coilLength - row.refLength) * dLdDelta;
+        const sTh = (solved.dThetaDy != null && Number.isFinite(solved.dThetaDy))
+          ? solved.dThetaDy
+          : row.dThetaDy;
+        springForce = -row.torsionRate * (solved.rockerAngle - row.refAngle) * sTh;
         dampingForce = row.coilDamping * lengthDot * dLdDelta;
       } else {
         // Diverged solve: suspSolveCorner has projected the same upright to
@@ -7391,7 +7460,7 @@ function simEvaluate(sim, dt = SIM_DT) {
           branch: 0
         };
         coilSource = 'fallback';
-        springForce = clamp(row.coilRate * (coilLength - row.refLength) * dLdDelta, -20000, 20000);
+        springForce = clamp(-row.torsionRate * (fallbackCoil.angle - row.refAngle) * row.dThetaDy, -20000, 20000);
         dampingForce = clamp(row.coilDamping * lengthDot * dLdDelta, -20000, 20000);
       }
       // Progressive C1 non-negative bump-stop rubber + contact damping.
@@ -8573,6 +8642,7 @@ function simBuildModel(sim, source = state, options = null) {
       coilSource: corner.coilSource,
       fallbackReason: corner.fallbackReason,
       motionRatio: solvedCorner.motionRatio,
+      dThetaDy: solvedCorner.dThetaDy,
       motionRatioState: solvedCorner.motionRatioState,
       converged: solvedCorner.frame.converged,
       ok: solvedCorner.ok
@@ -8580,6 +8650,7 @@ function simBuildModel(sim, source = state, options = null) {
   }
   const springCompressionMm = new Array(cornerCount);
   const damperCompressionRate = new Array(cornerCount);
+  const torsionTwistDeg = new Array(cornerCount);
   for (let i = 0; i < cornerCount; i += 1) {
     const corner = corners[i];
     if (designRow && Number.isFinite(corner.coilLength)) {
@@ -8587,6 +8658,13 @@ function simBuildModel(sim, source = state, options = null) {
     } else {
       const ratio = corner.wheel.axle === 'front' ? motionRatio.front : motionRatio.rear;
       springCompressionMm[i] = -corner.cornerY * ratio * 1000;
+    }
+    if (designRow && corner.solved && Number.isFinite(corner.solved.rockerAngle)) {
+      torsionTwistDeg[i] = (corner.solved.rockerAngle - designRow[i].rockerAngle0) * RAD;
+    } else if (designRow && Number.isFinite(designRow[i].dThetaDy)) {
+      torsionTwistDeg[i] = corner.cornerRelY * designRow[i].dThetaDy * RAD;
+    } else {
+      torsionTwistDeg[i] = 0;
     }
     if (Number.isFinite(corner.lengthDot)) {
       damperCompressionRate[i] = -corner.lengthDot;
@@ -8761,6 +8839,7 @@ function simBuildModel(sim, source = state, options = null) {
     solverOk: corners.every((corner) => !corner.solved || corner.solved.ok),
     springCompressionMm,
     damperCompressionRate,
+    torsionTwistDeg,
     springForce: corners.map((corner) => corner.springForce),
     dampingForce: corners.map((corner) => corner.dampingForce),
     arbForce: corners.map((corner) => corner.arbForce),
@@ -10488,10 +10567,10 @@ const CAMERA_PRESETS = {
   rear: { theta: Math.PI, phi: Math.PI / 2, zoom: 2.45, fitWidth: 3.1, target: [0, 0.55, 0], projection: 'orthographic' },
   top: { theta: Math.PI / 2, phi: 0.002, zoom: 6.0, fitWidth: 6.3, target: [0, 0.55, 0], projection: 'orthographic' },
   portrait: { theta: 0.26, phi: 1.18, zoom: 8.05, fitWidth: 5.0, target: [0, 0.55, 0], projection: 'perspective' },
-  inspectSteering: { theta: 0.55, phi: 0.72, zoom: 1.82, target: [1.675, 0.30, 0], arc: 0.22 },
-  inspectDrivetrain: { theta: 2.40, phi: 0.70, zoom: 1.82, target: [-1.40, 0.34, 0], arc: 0.22 },
-  inspectArb: { theta: 0.15, phi: 0.72, zoom: 1.95, target: [1.53, 0.43, 0], arc: 0.22 },
-  inspectArbRear: { theta: 2.55, phi: 0.45, zoom: 1.82, target: [-1.30, 0.40, 0], arc: 0.22 }
+  inspectSteering: { theta: 0.55, phi: 0.72, zoom: 1.65, target: [1.58, 0.34, 0], arc: 0.22 },
+  inspectDrivetrain: { theta: 2.40, phi: 0.70, zoom: 1.65, target: [-1.56, 0.28, 0], arc: 0.22 },
+  inspectArb: { theta: 0.32, phi: 0.68, zoom: 1.55, target: [1.44, 0.40, 0], arc: 0.22 },
+  inspectArbRear: { theta: 2.55, phi: 0.52, zoom: 1.55, target: [-1.34, 0.27, 0], arc: 0.22 }
 };
 
 const PORTRAIT_QUERY = window.matchMedia('(max-width: 980px) and (orientation: portrait)');
@@ -14035,6 +14114,7 @@ const CAR = {
   joints: [],
   driveshafts: [],
   springs: [],
+  torsionBars: [],
   rockers: [],
   arbs: [],
   bodyHardpoints: [],
@@ -14130,12 +14210,37 @@ function initCarAssets() {
   torus.userData.shared = true;
   CAR.shared.torus = torus;
 
+  // Shared unit primitives for torsion bars, slim hydraulic dampers & compact rockers.
+  const box = new THREE.BoxGeometry(1, 1, 1);
+  box.userData.shared = true;
+  CAR.shared.box = box;
+
+  const damperTube = new THREE.CylinderGeometry(1, 1, 1, 16, 1, false);
+  damperTube.userData.shared = true;
+  CAR.shared.damperTube = damperTube;
+
+  const eyeRing = new THREE.TorusGeometry(1, 0.32, 6, 18);
+  eyeRing.userData.shared = true;
+  CAR.shared.eyeRing = eyeRing;
+
+  const ringWasher = new THREE.RingGeometry(0.016, 0.032, 24);
+  ringWasher.userData.shared = true;
+  CAR.shared.ringWasher = ringWasher;
+
   if (!MAT.springCoil) {
     MAT.springCoil = new THREE.MeshStandardMaterial({
       color: 0xe0a33c,
       metalness: 0.86,
       roughness: 0.24,
       envMapIntensity: 1.0
+    });
+  }
+  if (!MAT.torsionIndex) {
+    MAT.torsionIndex = new THREE.MeshStandardMaterial({
+      color: 0xe85a2a,
+      metalness: 0.72,
+      roughness: 0.24,
+      envMapIntensity: 0.9
     });
   }
   if (!MAT.arbBar) {
@@ -14284,20 +14389,6 @@ function initCarAssets() {
     MAT.rubber.reflectivity = 0.0;
   }
 
-  // Compact horizontal coilover: 40 mm outer radius, unit length along Y.
-  const springPoints = [];
-  const coilTurns = 8;
-  const coilSegments = 280;
-  for (let i = 0; i <= coilSegments; i += 1) {
-    const t = i / coilSegments;
-    const angle = t * coilTurns * TAU;
-    springPoints.push(new THREE.Vector3(Math.cos(angle) * 0.034, t - 0.5, Math.sin(angle) * 0.034));
-  }
-  const springCurve = new THREE.CatmullRomCurve3(springPoints);
-  const springGeo = new THREE.TubeGeometry(springCurve, 300, 0.006, 5, false);
-  springGeo.userData.shared = true;
-  CAR.shared.spring = springGeo;
-
   CAR.shared.initialized = true;
 }
 
@@ -14348,6 +14439,7 @@ function clearCarReferences() {
   CAR.joints = [];
   CAR.driveshafts = [];
   CAR.springs = [];
+  CAR.torsionBars = [];
   CAR.rockers = [];
   CAR.arbs = [];
   CAR.bodyHardpoints = [];
@@ -18304,7 +18396,10 @@ function initCarSceneGroups() {
 
 /** A torus whose hole faces along local Z, used for every visible joint eye. */
 function addEyeRing(parent, position, radius, tube = 0.005, material = MAT.titanium) {
-  const eye = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 6, 18), material);
+  const geo = CAR.shared.eyeRing || new THREE.TorusGeometry(1, 0.32, 6, 18);
+  const eye = new THREE.Mesh(geo, material);
+  const zScale = radius > 1e-5 ? clamp((tube / (radius * 0.32)), 0.55, 1.45) : 1;
+  eye.scale.set(radius, radius, radius * zScale);
   eye.position.copy(position);
   eye.castShadow = true;
   parent.add(eye);
@@ -19089,49 +19184,63 @@ function buildWheelAssembly(corner, model) {
  * inward from the outside (first hit = outer skin). This avoids duplicating the
  * body envelope in this file and follows any later bodywork change.
  */
-function bodyworkRayMaterials() {
+function getBodyworkProbeCache() {
+  if (!CAR.bodyworkGroup || !S.bodyPivot) return null;
+  let cache = CAR.bodyworkGroup.userData.probeCache;
+  if (cache) return cache;
+  S.bodyPivot.updateMatrixWorld(true);
+  const entries = [];
   const materials = new Set();
-  if (!CAR.bodyworkGroup) return materials;
   CAR.bodyworkGroup.traverse((object) => {
-    if (!object.isMesh) return;
+    if (!object.isMesh || object.userData.isDecal) return;
+    const box = new THREE.Box3().setFromObject(object);
+    entries.push({ mesh: object, box });
     const material = object.material;
     if (Array.isArray(material)) material.forEach((item) => { if (item) materials.add(item); });
     else if (material) materials.add(material);
   });
-  return materials;
+  cache = {
+    entries,
+    materials,
+    bodyMatrixWorld: S.bodyPivot.matrixWorld.clone(),
+    bodyInverse: S.bodyPivot.matrixWorld.clone().invert(),
+    bodyQuatInverse: S.bodyPivot.quaternion.clone().invert()
+  };
+  CAR.bodyworkGroup.userData.probeCache = cache;
+  return cache;
 }
 
 function probeBodySurface(origin, direction, maxDistance, inside) {
-  if (!CAR.bodyworkGroup || !S.bodyPivot) return null;
+  const cache = getBodyworkProbeCache();
+  if (!cache) return null;
   const dir = direction.clone().normalize();
-  S.bodyPivot.updateMatrixWorld(true);
-  const originWorld = origin.clone().applyMatrix4(S.bodyPivot.matrixWorld);
-  const dirWorld = dir.clone().transformDirection(S.bodyPivot.matrixWorld);
-  const materials = bodyworkRayMaterials();
+  const originWorld = origin.clone().applyMatrix4(cache.bodyMatrixWorld);
+  const dirWorld = dir.clone().transformDirection(cache.bodyMatrixWorld);
+  const raycaster = new THREE.Raycaster(originWorld, dirWorld, 1e-4, maxDistance);
+  const candidates = [];
+  for (let i = 0; i < cache.entries.length; i += 1) {
+    const entry = cache.entries[i];
+    if (raycaster.ray.intersectsBox(entry.box)) candidates.push(entry.mesh);
+  }
+  if (!candidates.length) return null;
   const savedSides = new Map();
-  materials.forEach((material) => {
+  cache.materials.forEach((material) => {
     savedSides.set(material, material.side);
     material.side = THREE.DoubleSide;
   });
   let hit = null;
   try {
-    const raycaster = new THREE.Raycaster(originWorld, dirWorld, 1e-4, maxDistance);
-    const hits = raycaster.intersectObject(CAR.bodyworkGroup, true);
-    for (const candidate of hits) {
-      if (!candidate.object.isMesh) continue;
-      if (candidate.object.userData.isDecal) continue;
-      hit = candidate;
-      break;
-    }
+    const hits = raycaster.intersectObjects(candidates, false);
+    if (hits.length) hit = hits[0];
   } finally {
     savedSides.forEach((side, material) => { material.side = side; });
   }
   if (!hit) return null;
-  const point = S.bodyPivot.worldToLocal(hit.point.clone());
+  const point = hit.point.clone().applyMatrix4(cache.bodyInverse);
   const normal = hit.face
     ? hit.face.normal.clone()
       .transformDirection(hit.object.matrixWorld)
-      .applyQuaternion(S.bodyPivot.quaternion.clone().invert())
+      .applyQuaternion(cache.bodyQuatInverse)
       .normalize()
     : dir.clone().negate();
   const outwardHint = inside ? dir : dir.clone().negate();
@@ -19139,29 +19248,28 @@ function probeBodySurface(origin, direction, maxDistance, inside) {
   return { point, normal, distance: hit.distance, object: hit.object };
 }
 
-function addSkinPad(parent, hit, width = 0.065, height = 0.065, material = MAT.carbonMatte) {
-  // A shallow disc parallel to the local surface; the flat face is placed just
-  // inside the skin so no vertex of the internal group pokes through.
-  const radius = Math.max(0.018, Math.min(width, height) * 0.5);
+function addSkinPad(parent, hit, width = 0.038, height = 0.036, material = MAT.carbonMatte) {
+  // Compact shallow disc parallel to the local surface; inset cleanly inside
+  // curved nose/gearbox envelopes so no rim vertex pokes through the skin.
+  const radius = clamp(Math.min(width, height) * 0.5, 0.012, 0.020);
   const pad = new THREE.Mesh(CAR.shared.cylinder, material);
-  pad.scale.set(radius, 0.010, radius);
+  pad.scale.set(radius, 0.008, radius);
   pad.quaternion.setFromUnitVectors(_axisY, hit.normal);
-  pad.position.copy(hit.point).addScaledVector(hit.normal, -0.009);
-  pad.castShadow = true;
+  pad.position.copy(hit.point).addScaledVector(hit.normal, -0.011);
   parent.add(pad);
   return pad;
 }
 
-/* ------------------------------ internal rockers ------------------------------ */
+/* ------------------------------ internal rockers & torsion bars ------------------------------ */
 
-const ROCKER_THICKNESS = 0.014;
-const ROCKER_BOSS_RADIUS = 0.031;
+const ROCKER_THICKNESS = 0.011;
+const ROCKER_BOSS_RADIUS = 0.020;
 
 function rockerArmSpecs(corner) {
   return [
-    { arm: corner.rocker.pushArm, hole: 0.0085, rim: 0.0065, tube: 0.0040 },
-    { arm: corner.rocker.damperArm, hole: 0.0100, rim: 0.0070, tube: 0.0046 },
-    { arm: corner.rocker.arbArm, hole: 0.0068, rim: 0.0058, tube: 0.0036 }
+    { arm: corner.rocker.pushArm, hole: 0.0055, rim: 0.0045, tube: 0.0028 },
+    { arm: corner.rocker.damperArm, hole: 0.0070, rim: 0.0050, tube: 0.0032 },
+    { arm: corner.rocker.arbArm, hole: 0.0055, rim: 0.0045, tube: 0.0028 }
   ];
 }
 
@@ -19186,9 +19294,9 @@ function convexHull2D(points) {
 }
 
 /**
- * The rocker plate is the convex envelope of the three real arm eyes plus the
- * bearing boss. Its arm lengths therefore come from the shared hardpoints, and
- * the pivot and all three eyes are cut as bearing holes instead of painted on.
+ * The compact 2026 carbon bellcrank rocker plate is the convex envelope of the
+ * three real arm eyes plus the coaxial torsion-bar hub boss, with machined
+ * bearing bores and a lightening relief pocket along the damper arm.
  */
 function buildRockerPlateGeometry(corner) {
   const specs = rockerArmSpecs(corner);
@@ -19207,19 +19315,36 @@ function buildRockerPlateGeometry(corner) {
   const hull = convexHull2D(points);
   const shape = new THREE.Shape(hull.map(([x, y]) => new THREE.Vector2(x, y)));
   const pivotHole = new THREE.Path();
-  pivotHole.absarc(0, 0, 0.013, 0, TAU, true);
+  pivotHole.absarc(0, 0, 0.008, 0, TAU, true);
   shape.holes.push(pivotHole);
   for (const spec of specs) {
-    if (Math.hypot(spec.arm.x, spec.arm.y) < 0.02) continue;
+    if (Math.hypot(spec.arm.x, spec.arm.y) < 0.018) continue;
     const eyeHole = new THREE.Path();
     eyeHole.absarc(spec.arm.x, spec.arm.y, spec.hole, 0, TAU, true);
     shape.holes.push(eyeHole);
   }
+  // Machined lightening pocket along the long damper arm if ample wall margin exists.
+  const dArm = corner.rocker.damperArm;
+  const dLen = Math.hypot(dArm.x, dArm.y);
+  if (dLen > 0.085) {
+    const px = dArm.x * 0.56;
+    const py = dArm.y * 0.56;
+    const pocketR = 0.0070;
+    const clearOfPivot = Math.hypot(px, py) > 0.024 + pocketR;
+    const clearOfEyes = specs.every((spec) =>
+      Math.hypot(px - spec.arm.x, py - spec.arm.y) > spec.hole + spec.rim + pocketR + 0.005
+    );
+    if (clearOfPivot && clearOfEyes) {
+      const pocket = new THREE.Path();
+      pocket.absarc(px, py, pocketR, 0, TAU, true);
+      shape.holes.push(pocket);
+    }
+  }
   const geometry = new THREE.ExtrudeGeometry(shape, {
     depth: ROCKER_THICKNESS,
     bevelEnabled: true,
-    bevelSize: 0.0015,
-    bevelThickness: 0.0015,
+    bevelSize: 0.0012,
+    bevelThickness: 0.0012,
     bevelSegments: 1,
     curveSegments: 10
   });
@@ -19228,10 +19353,12 @@ function buildRockerPlateGeometry(corner) {
 }
 
 function buildRockerAssembly(corner, group) {
+  const zSign = corner.zSign;
+  const baseAngle = corner.rocker.baseAngle || 0;
   const rockerGroup = new THREE.Group();
   rockerGroup.name = 'rocker-' + corner.key;
   rockerGroup.position.copy(corner.rocker.pivot);
-  rockerGroup.rotation.z = corner.rocker.baseAngle;
+  rockerGroup.rotation.z = baseAngle;
   group.add(rockerGroup);
 
   const plate = new THREE.Mesh(buildRockerPlateGeometry(corner), MAT.carbon);
@@ -19240,63 +19367,207 @@ function buildRockerAssembly(corner, group) {
   rockerGroup.add(plate);
 
   for (const spec of rockerArmSpecs(corner)) {
-    addEyeRing(rockerGroup, V(spec.arm.x, spec.arm.y, 0), spec.hole + 0.002, spec.tube, MAT.titanium);
+    addEyeRing(rockerGroup, V(spec.arm.x, spec.arm.y, 0), spec.hole + 0.0016, spec.tube, MAT.titanium);
   }
-  for (const side of [-1, 1]) {
-    const bearing = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0048, 5, 20), MAT.titanium);
-    bearing.position.set(0, 0, side * (ROCKER_THICKNESS * 0.5 + 0.0035));
-    bearing.castShadow = true;
-    rockerGroup.add(bearing);
-  }
+
+  // Splined Rocker Hub & Anodized Gold Collar on the inboard torsion-bar face
+  // (rotates directly with the rocker so its index rib tracks full twist Δθ).
+  const inboardZ = -zSign * (ROCKER_THICKNESS * 0.5 + 0.0055);
+  const goldCollar = new THREE.Mesh(CAR.shared.damperTube || CAR.shared.cylinder, MAT.springCoil);
+  goldCollar.scale.set(0.013, 0.010, 0.013);
+  goldCollar.rotation.x = Math.PI / 2;
+  goldCollar.position.set(0, 0, inboardZ);
+  goldCollar.castShadow = true;
+  rockerGroup.add(goldCollar);
+
+  const splineRing = new THREE.Mesh(CAR.shared.damperTube || CAR.shared.cylinder, MAT.titanium);
+  splineRing.scale.set(0.0112, 0.0045, 0.0112);
+  splineRing.rotation.x = Math.PI / 2;
+  splineRing.position.set(0, 0, -zSign * (ROCKER_THICKNESS * 0.5 + 0.0115));
+  splineRing.castShadow = true;
+  rockerGroup.add(splineRing);
+
+  // Hub alignment index mark oriented to +Y at design rest (angle = baseAngle).
+  const hubKey = new THREE.Mesh(CAR.shared.box, MAT.torsionIndex || MAT.arbAdjuster);
+  hubKey.scale.set(0.0024, 0.0026, 0.0095);
+  hubKey.rotation.z = -baseAngle;
+  hubKey.position.set(Math.sin(baseAngle) * 0.013, Math.cos(baseAngle) * 0.013, inboardZ);
+  rockerGroup.add(hubKey);
+
+  // Compact outboard bearing ring.
+  const outBearing = new THREE.Mesh(CAR.shared.eyeRing || CAR.shared.torus, MAT.titanium);
+  outBearing.scale.set(0.012, 0.012, 0.011);
+  outBearing.position.set(0, 0, zSign * (ROCKER_THICKNESS * 0.5 + 0.003));
+  outBearing.castShadow = true;
+  rockerGroup.add(outBearing);
+
   corner.rocker.mesh = rockerGroup;
   corner.rocker.plate = plate;
 }
 
 /**
- * Bearing pedestal for the rocker axle. The front rockers hang from the
- * monocoque roof on a two-plate clevis; the rear rockers are cantilevered from
- * the casing side wall. Both anchors are found by probing the built bodywork.
+ * Coaxial splined titanium torsion-bar springs (`扭杆`) for front & rear axles.
+ * A central dark-metal splined bulkhead clamp at z = 0 anchors the inner ends
+ * (fixed rotation.z = 0); each corner's 15 mm OD titanium bar spans z = ±0.014
+ * to pivot.z in 5 coaxial twist slices (u = 0.1..0.9) carrying contrasting
+ * vermilion & gold longitudinal index ribs that progressively twist every frame.
+ */
+function buildTorsionBarAssemblies(corners, group) {
+  const tubeGeo = CAR.shared.damperTube || CAR.shared.cylinder;
+  const boxGeo = CAR.shared.box;
+  const indexMat = MAT.torsionIndex || MAT.arbAdjuster;
+
+  for (const axleName of ['front', 'rear']) {
+    const pair = corners.filter((corner) => (axleName === 'front' ? corner.front : !corner.front));
+    if (!pair.length) continue;
+    const pivot = pair[0].rocker.pivot;
+
+    // Central Splined Bulkhead Clamp at (pivot.x, pivot.y, 0): 0.038 x 0.038 x 0.032 m.
+    const clampGroup = new THREE.Group();
+    clampGroup.name = 'torsion-clamp-' + axleName;
+    clampGroup.position.set(pivot.x, pivot.y, 0);
+    group.add(clampGroup);
+
+    const clampBody = new THREE.Mesh(boxGeo, MAT.darkMetal);
+    clampBody.scale.set(0.036, 0.034, 0.028);
+    clampBody.castShadow = true;
+    clampBody.receiveShadow = true;
+    clampGroup.add(clampBody);
+
+    for (const ySign of [-1, 1]) {
+      const cap = new THREE.Mesh(boxGeo, MAT.titanium);
+      cap.scale.set(0.038, 0.004, 0.018);
+      cap.position.set(0, ySign * 0.017, 0);
+      clampGroup.add(cap);
+    }
+    for (const zEndSign of [-1, 1]) {
+      const socket = new THREE.Mesh(tubeGeo, MAT.titanium);
+      socket.scale.set(0.0115, 0.005, 0.0115);
+      socket.rotation.x = Math.PI / 2;
+      socket.position.set(0, 0, zEndSign * 0.0135);
+      clampGroup.add(socket);
+    }
+    // Fixed 0-degree reference index rib on top of the bulkhead clamp.
+    const refRib = new THREE.Mesh(boxGeo, indexMat);
+    refRib.scale.set(0.0024, 0.0024, 0.026);
+    refRib.position.set(0, 0.0185, 0);
+    clampGroup.add(refRib);
+
+    for (const bx of [-0.012, 0.012]) {
+      for (const bz of [-0.006, 0.006]) {
+        const bolt = new THREE.Mesh(CAR.shared.joint, MAT.steel);
+        bolt.scale.setScalar(0.0026);
+        bolt.position.set(bx, 0.019, bz);
+        clampGroup.add(bolt);
+      }
+    }
+
+    // Probed roof/floor tie strut anchoring the central splined clamp cleanly to bodywork.
+    const clampOrigin = V(pivot.x, pivot.y, 0);
+    const primaryUp = axleName === 'front' ? 1 : -1;
+    let bestHit = probeBodySurface(clampOrigin, V(0, primaryUp, 0), 0.25, true);
+    if (!bestHit) bestHit = probeBodySurface(clampOrigin, V(0, -primaryUp, 0), 0.25, true);
+    if (bestHit) {
+      const foot = bestHit.point.clone().addScaledVector(bestHit.normal, -0.005);
+      addStaticRod(group, clampOrigin, foot, 0.0075, MAT.carbonMatte);
+      addSkinPad(group, bestHit, 0.036, 0.032);
+    }
+
+    // Per-corner 5-slice coaxial titanium torsion bar shaft (z0 = ±0.014 -> pivot.z).
+    for (const corner of pair) {
+      const zSign = corner.zSign;
+      const z0 = zSign * 0.014;
+      const z1 = corner.rocker.pivot.z;
+      const span = Math.abs(z1 - z0);
+      const sliceCount = 5;
+      const sliceLen = span / sliceCount;
+      const barGroup = new THREE.Group();
+      barGroup.name = 'torsion-bar-' + corner.key;
+      group.add(barGroup);
+
+      const slices = [];
+      for (let k = 0; k < sliceCount; k += 1) {
+        const u = (k + 0.5) / sliceCount; // 0.1, 0.3, 0.5, 0.7, 0.9
+        const sliceZ = z0 + (z1 - z0) * u;
+        const sliceGroup = new THREE.Group();
+        sliceGroup.name = 'torsion-slice-' + corner.key + '-' + k;
+        sliceGroup.position.set(corner.rocker.pivot.x, corner.rocker.pivot.y, sliceZ);
+        barGroup.add(sliceGroup);
+
+        const shaft = new THREE.Mesh(tubeGeo, MAT.arbBar);
+        shaft.scale.set(0.0075, sliceLen * 0.95, 0.0075);
+        shaft.rotation.x = Math.PI / 2;
+        sliceGroup.add(shaft);
+
+        // Primary vermilion twist-index rib (+Y) + anodized gold witness rib (+X).
+        const ribY = new THREE.Mesh(boxGeo, indexMat);
+        ribY.scale.set(0.0022, 0.0025, sliceLen * 0.90);
+        ribY.position.set(0, 0.0078, 0);
+        sliceGroup.add(ribY);
+
+        const ribX = new THREE.Mesh(boxGeo, MAT.springCoil);
+        ribX.scale.set(0.0025, 0.0022, sliceLen * 0.90);
+        ribX.position.set(0.0078, 0, 0);
+        sliceGroup.add(ribX);
+
+        slices.push({ u, group: sliceGroup });
+      }
+
+      CAR.torsionBars.push({
+        corner,
+        axle: axleName,
+        z0,
+        z1,
+        barGroup,
+        slices
+      });
+    }
+  }
+}
+
+/**
+ * Compact outboard bearing clevis supporting the rocker pivot outside the
+ * coaxial torsion bar. Front clevis ties up to the nose roof; rear clevis ties
+ * outboard to the gearbox side wall. Both anchors probe the live bodywork.
  */
 function buildRockerBearing(corner, group) {
   const pivot = corner.rocker.pivot;
   const zSign = corner.zSign;
-  const axle = new THREE.Mesh(CAR.shared.cylinder, MAT.titanium);
-  axle.scale.set(0.011, ROCKER_THICKNESS + 0.060, 0.011);
+  const bearingZ = pivot.z + zSign * 0.011;
+  const tubeGeo = CAR.shared.damperTube || CAR.shared.cylinder;
+
+  const axle = new THREE.Mesh(tubeGeo, MAT.titanium);
+  axle.scale.set(0.0075, 0.022, 0.0075);
   axle.quaternion.setFromUnitVectors(_axisY, _axisZ);
-  axle.position.copy(pivot);
+  axle.position.set(pivot.x, pivot.y, pivot.z + zSign * 0.005);
   axle.castShadow = true;
   group.add(axle);
   corner.rocker.axle = axle;
 
-  for (const side of [-1, 1]) {
-    const collar = new THREE.Mesh(CAR.shared.cylinder, MAT.darkMetal);
-    collar.scale.set(0.019, 0.008, 0.019);
-    collar.quaternion.setFromUnitVectors(_axisY, _axisZ);
-    collar.position.set(pivot.x, pivot.y, pivot.z + side * (ROCKER_THICKNESS * 0.5 + 0.004));
-    collar.castShadow = true;
-    group.add(collar);
-  }
+  const collar = new THREE.Mesh(tubeGeo, MAT.darkMetal);
+  collar.scale.set(0.0125, 0.009, 0.0125);
+  collar.quaternion.setFromUnitVectors(_axisY, _axisZ);
+  collar.position.set(pivot.x, pivot.y, bearingZ);
+  collar.castShadow = true;
+  group.add(collar);
 
   let anchored = false;
+  const base = V(pivot.x, pivot.y, bearingZ);
   if (corner.front) {
-    const zOffset = ROCKER_THICKNESS * 0.5 + 0.010;
-    for (const side of [-1, 1]) {
-      const z = pivot.z + side * zOffset;
-      const base = V(pivot.x, pivot.y, z);
-      const hit = probeBodySurface(base, V(0, 1, 0), 0.25, true);
-      if (!hit) continue;
-      const foot = V(pivot.x, hit.point.y - 0.004, z);
-      addStaticRod(group, base, foot, 0.0075, MAT.carbonMatte);
-      addSkinPad(group, hit, 0.055, 0.040);
+    const hit = probeBodySurface(base, V(0, 1, 0), 0.25, true);
+    if (hit) {
+      const foot = V(pivot.x, hit.point.y - 0.005, bearingZ);
+      addStaticRod(group, base, foot, 0.0065, MAT.carbonMatte);
+      addSkinPad(group, hit, 0.034, 0.030);
       anchored = true;
     }
   } else {
     const axis = V(0, 0, zSign);
-    const hit = probeBodySurface(pivot, axis, 0.22, true);
+    const hit = probeBodySurface(base, axis, 0.22, true);
     if (hit) {
-      const foot = hit.point.clone().addScaledVector(hit.normal, -0.004);
-      addStaticRod(group, pivot, foot, 0.011, MAT.titanium);
-      addSkinPad(group, hit, 0.050, 0.050);
+      const foot = hit.point.clone().addScaledVector(hit.normal, -0.005);
+      addStaticRod(group, base, foot, 0.0075, MAT.titanium);
+      addSkinPad(group, hit, 0.032, 0.032);
       anchored = true;
     }
   }
@@ -19308,16 +19579,15 @@ function buildRockerBearing(corner, group) {
 }
 
 /**
- * Body-side damper mount. The eye is represented by a transverse pin and a
- * bush at the shared body.damper point; a probe-placed pedestal ties it to the
- * nearest interior surface (front: monocoque roof; rear: engine-cover floor).
+ * Body-side hydraulic damper mount. Compact clevis boss and transverse pin at
+ * body.damper tied by a probe-placed pedestal to the nearest interior wall.
  */
 function buildDamperMount(corner, group) {
   const mount = corner.body.damper;
-  addBossAlongZ(group, mount.x, mount.y, mount.z - 0.026, mount.z + 0.026, 0.019, MAT.darkMetal);
-  addEyeRing(group, mount, 0.017, 0.005, MAT.titanium);
+  addBossAlongZ(group, mount.x, mount.y, mount.z - 0.018, mount.z + 0.018, 0.013, MAT.darkMetal);
+  addEyeRing(group, mount, 0.012, 0.0035, MAT.titanium);
   const pin = new THREE.Mesh(CAR.shared.cylinder, MAT.titanium);
-  pin.scale.set(0.008, 0.064, 0.008);
+  pin.scale.set(0.006, 0.044, 0.006);
   pin.quaternion.setFromUnitVectors(_axisY, _axisZ);
   pin.position.copy(mount);
   pin.castShadow = true;
@@ -19334,17 +19604,17 @@ function buildDamperMount(corner, group) {
     CAR.diag.damperMountMissing.push(corner.key);
     return;
   }
-  const foot = best.point.clone().addScaledVector(best.normal, -0.004);
-  addStaticRod(group, mount, foot, 0.012, MAT.carbon);
-  addSkinPad(group, best, 0.060, 0.050);
-  if (best.distance > 0.12) {
-    const offsetX = Math.sign(mount.x) * 0.065;
+  const foot = best.point.clone().addScaledVector(best.normal, -0.005);
+  addStaticRod(group, mount, foot, 0.0085, MAT.carbon);
+  addSkinPad(group, best, 0.036, 0.032);
+  if (best.distance > 0.14) {
+    const offsetX = Math.sign(mount.x) * 0.055;
     const braceBase = V(mount.x + offsetX, mount.y, mount.z);
     const braceHit = probeBodySurface(braceBase, V(0, Math.sign(best.point.y - mount.y), 0), 0.30, true);
     if (braceHit) {
-      const braceFoot = braceHit.point.clone().addScaledVector(braceHit.normal, -0.004);
-      addStaticRod(group, mount, braceFoot, 0.008, MAT.carbonMatte);
-      addSkinPad(group, braceHit, 0.045, 0.035);
+      const braceFoot = braceHit.point.clone().addScaledVector(braceHit.normal, -0.005);
+      addStaticRod(group, mount, braceFoot, 0.0065, MAT.carbonMatte);
+      addSkinPad(group, braceHit, 0.032, 0.028);
     }
   }
   CAR.diag.damperMountHits += 1;
@@ -19384,6 +19654,7 @@ function buildInternalSuspension(corners) {
     buildRockerBearing(corner, group);
     buildDamperMount(corner, group);
   }
+  buildTorsionBarAssemblies(corners, group);
 
   buildAntiRollBars(corners, group);
   buildSteeringMechanics(corners, group);
@@ -19392,24 +19663,21 @@ function buildInternalSuspension(corners) {
 
 /* ------------------------------ anti-roll bars ------------------------------ */
 
-const ARB_ARM_LENGTH = 0.16;
-const ARB_REAR_ARM_LENGTH = 0.20;
-const ARB_BLADE_WIDTH = 0.052;
-const ARB_BLADE_THICKNESS = 0.009;
+const ARB_ARM_LENGTH = 0.105;
+const ARB_REAR_ARM_LENGTH = 0.135;
+const ARB_BLADE_WIDTH = 0.028;
+const ARB_BLADE_THICKNESS = 0.007;
 const ARB_REST_ANGLE = Math.PI + 0.15;
 
 /**
- * ARB centre positions relative to the shared rocker pivot. Both levers point
- * to -X, so heave moves them together (no torsion) and roll twists the bar.
- * The rear bar is lowered from the nominal +0.140 m to +0.080 m: at +0.140 m
- * the transverse bar passes through the rear horizontal spring-damper, which
- * runs from the rocker eye to the engine-cover mount at y≈0.363 m. The lower
- * position clears that unit by 63 mm and still closes over the full rocker
- * travel with a 0.20 m lever.
+ * Compact 2026 blade/T-bar ARB centre positions relative to the rocker pivot.
+ * Both levers point to -X so heave rotates the bar without torsion while roll
+ * twists the bar. Packaged cleanly inside the elevated-keel nose and slim
+ * coke-bottle gearbox across all wheelbases (L = 3.20..3.90 m).
  */
 const ARB_LAYOUT = {
-  front: { xOffset: 0.105, yOffset: -0.045, armLength: ARB_ARM_LENGTH, armInset: 0.045 },
-  rear: { xOffset: 0.250, yOffset: 0.080, armLength: ARB_REAR_ARM_LENGTH, armInset: 0.032 }
+  front: { xOffset: 0.090, yOffset: -0.016, armLength: ARB_ARM_LENGTH, armInset: 0.036 },
+  rear: { xOffset: 0.185, yOffset: 0.006, armLength: ARB_REAR_ARM_LENGTH, armInset: 0.022 }
 };
 const ARB_ARM_DIR = -1;
 
@@ -19460,7 +19728,7 @@ function buildAntiRollBars(corners, group) {
     const rocker = left.rocker;
     const layout = ARB_LAYOUT[axleName];
     const zEnd = Math.abs(rocker.pivot.z);
-    const armZ = Math.max(0.055, zEnd - layout.armInset);
+    const armZ = Math.max(0.035, zEnd - layout.armInset);
     const linkZSpan = zEnd - armZ;
     const barX = rocker.pivot.x + layout.xOffset;
     const barY = rocker.pivot.y + layout.yOffset;
@@ -19477,18 +19745,21 @@ function buildAntiRollBars(corners, group) {
     barRoot.position.set(barX, barY, 0);
     group.add(barRoot);
 
-    // Centre clamp and outboard bearings. The bar rotates inside these; the
-    // bearings stay fixed to the chassis through short probe-placed brackets.
-    const sleeve = new THREE.Mesh(CAR.shared.cylinder, MAT.darkMetal);
-    sleeve.scale.set(0.027, 0.078, 0.027);
+    const tubeGeo = CAR.shared.damperTube || CAR.shared.cylinder;
+    const boxGeo = CAR.shared.box;
+
+    // Compact centre clamp sleeve and outboard bearings anchored via probed brackets.
+    const sleeveLen = Math.min(0.044, armZ * 0.65);
+    const sleeve = new THREE.Mesh(tubeGeo, MAT.darkMetal);
+    sleeve.scale.set(0.018, sleeveLen, 0.018);
     sleeve.rotation.x = Math.PI / 2;
     sleeve.castShadow = true;
     barRoot.add(sleeve);
 
     for (const sign of [-1, 1]) {
       const bearingZ = sign * armZ * 0.58;
-      const bearing = new THREE.Mesh(CAR.shared.cylinder, MAT.darkMetal);
-      bearing.scale.set(0.031, 0.044, 0.031);
+      const bearing = new THREE.Mesh(tubeGeo, MAT.darkMetal);
+      bearing.scale.set(0.020, 0.022, 0.020);
       bearing.rotation.x = Math.PI / 2;
       bearing.position.z = bearingZ;
       bearing.castShadow = true;
@@ -19497,14 +19768,14 @@ function buildAntiRollBars(corners, group) {
       const center = V(barX, barY, bearingZ);
       let best = null;
       for (const up of [1, -1]) {
-        const hit = probeBodySurface(center, V(0, up, 0), 0.12, true);
+        const hit = probeBodySurface(center, V(0, up, 0), 0.18, true);
         if (!hit) continue;
         if (!best || hit.distance < best.distance) best = hit;
       }
       if (best) {
-        const foot = best.point.clone().addScaledVector(best.normal, -0.004);
-        addStaticRod(group, center, foot, 0.009, MAT.carbonMatte);
-        addSkinPad(group, best, 0.055, 0.045);
+        const foot = best.point.clone().addScaledVector(best.normal, -0.005);
+        addStaticRod(group, center, foot, 0.007, MAT.carbonMatte);
+        addSkinPad(group, best, 0.036, 0.032);
         CAR.diag.arbBracketHits += 1;
       } else {
         CAR.diag.arbBracketMisses += 1;
@@ -19517,20 +19788,21 @@ function buildAntiRollBars(corners, group) {
     for (const sign of [-1, 1]) {
       const half = new THREE.Group();
       half.position.z = sign * armZ / 2;
-      const tube = new THREE.Mesh(CAR.shared.cylinder, MAT.arbBar);
-      tube.scale.set(0.0145, armZ, 0.0145);
+      const tube = new THREE.Mesh(tubeGeo, MAT.arbBar);
+      tube.scale.set(0.010, armZ, 0.010);
       tube.rotation.x = Math.PI / 2;
       tube.castShadow = true;
       half.add(tube);
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.0035, 0.0035, Math.max(0.01, armZ - 0.012)), MAT.arbBlade);
-      stripe.position.set(0.0145, 0, 0);
+      const stripe = new THREE.Mesh(boxGeo, MAT.arbBlade);
+      stripe.scale.set(0.0025, 0.0025, Math.max(0.01, armZ - 0.010));
+      stripe.position.set(0.010, 0, 0);
       half.add(stripe);
       barRoot.add(half);
       halves[sign] = half;
       // The half shaft reaches the lever plane. Measure the residual clearance
       // to the root collar instead of relying on drop-link closure alone.
       const stemOuterZ = Math.abs(half.position.z) + tube.scale.y * 0.5;
-      const stemGapMm = Math.max(0, armZ - 0.024 - stemOuterZ) * 1000;
+      const stemGapMm = Math.max(0, armZ - 0.016 - stemOuterZ) * 1000;
       CAR.diag.arbStemGapMm = Math.max(CAR.diag.arbStemGapMm, stemGapMm);
     }
 
@@ -19542,10 +19814,10 @@ function buildAntiRollBars(corners, group) {
       armGroup.rotation.z = restAngle;
       barRoot.add(armGroup);
 
-      const collar = new THREE.Mesh(CAR.shared.cylinder, MAT.darkMetal);
-      collar.scale.set(0.024, 0.048, 0.024);
+      const collar = new THREE.Mesh(tubeGeo, MAT.darkMetal);
+      collar.scale.set(0.015, 0.030, 0.015);
       collar.rotation.z = -Math.PI / 2;
-      collar.position.x = 0.024;
+      collar.position.x = 0.015;
       collar.castShadow = true;
       armGroup.add(collar);
 
@@ -19553,41 +19825,40 @@ function buildAntiRollBars(corners, group) {
       if (sign > 0) {
         bladeRoll = new THREE.Group();
         armGroup.add(bladeRoll);
-        const blade = new THREE.Mesh(
-          new THREE.BoxGeometry(layout.armLength - 0.04, ARB_BLADE_WIDTH, ARB_BLADE_THICKNESS),
-          MAT.arbBlade
-        );
-        blade.position.x = 0.02 + (layout.armLength - 0.04) / 2;
+        const bladeLen = Math.max(0.03, layout.armLength - 0.028);
+        const blade = new THREE.Mesh(boxGeo, MAT.arbBlade);
+        blade.scale.set(bladeLen, ARB_BLADE_WIDTH, ARB_BLADE_THICKNESS);
+        blade.position.x = 0.014 + bladeLen / 2;
         blade.castShadow = true;
         blade.receiveShadow = true;
         bladeRoll.add(blade);
-        const tipBlock = new THREE.Mesh(
-          new THREE.BoxGeometry(0.018, ARB_BLADE_WIDTH * 0.82, ARB_BLADE_THICKNESS * 1.25),
-          MAT.darkMetal
-        );
-        tipBlock.position.x = layout.armLength - 0.012;
+        const tipBlock = new THREE.Mesh(boxGeo, MAT.darkMetal);
+        tipBlock.scale.set(0.014, ARB_BLADE_WIDTH * 0.82, ARB_BLADE_THICKNESS * 1.25);
+        tipBlock.position.x = layout.armLength - 0.009;
         tipBlock.castShadow = true;
         bladeRoll.add(tipBlock);
 
-        // A small orange adjuster knob marks the blade's own rotation axis.
-        const adjuster = new THREE.Mesh(CAR.shared.cylinder, MAT.arbAdjuster);
-        adjuster.scale.set(0.018, 0.026, 0.018);
+        // Orange adjuster knob marks the blade's own rotation axis.
+        const adjuster = new THREE.Mesh(tubeGeo, MAT.arbAdjuster);
+        adjuster.scale.set(0.012, 0.018, 0.012);
         adjuster.rotation.z = -Math.PI / 2;
-        adjuster.position.x = 0.020;
+        adjuster.position.x = 0.014;
         armGroup.add(adjuster);
       } else {
-        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.0125, 0.015, layout.armLength, 10), MAT.arbBar);
+        const arm = new THREE.Mesh(tubeGeo, MAT.arbBar);
+        arm.scale.set(0.009, layout.armLength, 0.009);
         arm.rotation.z = -Math.PI / 2;
         arm.position.x = layout.armLength / 2;
         arm.castShadow = true;
         armGroup.add(arm);
       }
 
-      const eye = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0055, 5, 12), MAT.titanium);
+      const eye = new THREE.Mesh(CAR.shared.eyeRing || CAR.shared.torus, MAT.titanium);
+      eye.scale.setScalar(0.011);
       eye.position.x = layout.armLength;
       armGroup.add(eye);
       const tipJoint = new THREE.Mesh(CAR.shared.joint, MAT.titanium);
-      tipJoint.scale.setScalar(0.012);
+      tipJoint.scale.setScalar(0.0085);
       tipJoint.position.x = layout.armLength;
       armGroup.add(tipJoint);
 
@@ -19595,10 +19866,10 @@ function buildAntiRollBars(corners, group) {
       link.castShadow = true;
       group.add(link);
       const linkA = new THREE.Mesh(CAR.shared.joint, MAT.titanium);
-      linkA.scale.setScalar(0.013);
+      linkA.scale.setScalar(0.009);
       group.add(linkA);
       const linkB = new THREE.Mesh(CAR.shared.joint, MAT.titanium);
-      linkB.scale.setScalar(0.013);
+      linkB.scale.setScalar(0.009);
       group.add(linkB);
 
       sides[sign] = {
@@ -19709,7 +19980,7 @@ function updateAntiRollBars(model) {
       );
       side.tip.copy(tip);
       side.anchor.copy(anchor);
-      setRodTransform(side.link, tip, anchor, 0.009);
+      setRodTransform(side.link, tip, anchor, 0.0065);
       side.linkA.position.copy(tip);
       side.linkB.position.copy(anchor);
       const actual = tip.distanceTo(anchor);
@@ -19811,58 +20082,54 @@ function buildSteeringMechanics(corners, group) {
   rackGroup.name = 'steeringRack';
   rackGroup.position.set(rackX, rackY, 0);
   group.add(rackGroup);
-  const rackRod = new THREE.Mesh(CAR.shared.cylinder, MAT.steel);
-  rackRod.scale.set(0.022, rackHalf * 2, 0.022);
+  const rackRod = new THREE.Mesh(CAR.shared.damperTube || CAR.shared.cylinder, MAT.steel);
+  rackRod.scale.set(0.014, rackHalf * 2, 0.014);
   rackRod.rotation.x = Math.PI / 2;
   rackRod.castShadow = true;
   rackGroup.add(rackRod);
   for (const sign of [-1, 1]) {
     const socket = new THREE.Mesh(CAR.shared.joint, MAT.steel);
-    socket.scale.setScalar(0.018);
+    socket.scale.setScalar(0.012);
     socket.position.set(0, 0, sign * rackHalf);
     socket.castShadow = true;
     rackGroup.add(socket);
   }
   CAR.mechanics.rackGroup = rackGroup;
 
-  // Centre pinion housing and column.
-  const pinion = makeRoundedBox(0.11, 0.10, 0.11, 0.025, MAT.darkMetal);
-  pinion.position.set(rackX, rackY + 0.055, 0);
+  // Compact centre pinion housing (0.068 x 0.056 x 0.068 outer with 5 mm bevel)
+  // and bulkhead-anchored steering column ahead of ckFrontEnd (xF - 1.265).
+  const pinion = makeRoundedBox(0.058, 0.046, 0.058, 0.012, MAT.darkMetal);
+  pinion.position.set(rackX, rackY + 0.030, 0);
   pinion.castShadow = true;
   group.add(pinion);
 
-  const steeringX = xF - 1.88 + 0.42;
-  const steeringY = 0.658 - 0.07;
-  const columnA = V(steeringX, steeringY, 0);
-  const columnB = V(rackX, rackY + 0.085, 0);
+  const columnA = V(xF - 1.240, 0.460, 0);
+  const columnB = V(rackX, rackY + 0.044, 0);
   CAR.mechanics.columnPoint = columnA.clone().lerp(columnB, 0.38);
-  addStaticRod(group, columnA, columnB, 0.014, MAT.darkMetal);
-  addStaticJoint(group, columnA, 0.022, MAT.steel);
-  addStaticJoint(group, columnB, 0.022, MAT.steel);
-  // A visible collar in the middle of the column, like a quick-release / U-joint.
+  addStaticRod(group, columnA, columnB, 0.012, MAT.darkMetal);
+  addStaticJoint(group, columnA, 0.015, MAT.steel);
+  addStaticJoint(group, columnB, 0.015, MAT.steel);
+  // Visible U-joint collar mid-column.
   const columnCollar = new THREE.Mesh(CAR.shared.torus, MAT.titanium);
-  columnCollar.scale.setScalar(0.024);
+  columnCollar.scale.setScalar(0.018);
   columnCollar.rotation.x = Math.PI / 2;
   columnCollar.position.copy(columnA).lerp(columnB, 0.56);
   group.add(columnCollar);
 
-  // Rack boots and housing saddles, all derived from the same half-length.
-  const bootLength = clamp(rackHalf * 0.52, 0.08, 0.13);
-  const bootZ = rackHalf - bootLength * 0.5 - 0.008;
-  const mountZ = rackHalf * 0.62;
+  // Compact rack boots & saddles (flush above elevated keel, zero protruding foot).
+  const bootLength = 0.052;
+  const bootZ = rackHalf - bootLength * 0.5 - 0.006;
+  const mountZ = rackHalf * 0.56;
   for (const sign of [-1, 1]) {
-    const boot = createBellows(bootLength, 0.034);
+    const boot = createBellows(bootLength, 0.020);
     boot.position.set(rackX, rackY, sign * bootZ);
     boot.quaternion.setFromUnitVectors(_axisY, _axisZ);
     group.add(boot);
-    const saddle = makeRoundedBox(0.060, 0.060, 0.045, 0.012, MAT.darkMetal);
-    saddle.position.set(rackX, rackY - 0.030, sign * mountZ);
+    const saddle = new THREE.Mesh(CAR.shared.box, MAT.darkMetal);
+    saddle.scale.set(0.040, 0.036, 0.032);
+    saddle.position.set(rackX, rackY - 0.018, sign * mountZ);
     saddle.castShadow = true;
     group.add(saddle);
-    const mountFoot = makeRoundedBox(0.080, 0.014, 0.060, 0.008, MAT.carbonMatte);
-    mountFoot.position.set(rackX, rackY - 0.064, sign * mountZ);
-    mountFoot.castShadow = true;
-    group.add(mountFoot);
   }
 
   const left = corners.find((corner) => corner.front && corner.zSign < 0);
@@ -19896,43 +20163,47 @@ function buildDifferentialMechanics(corners, group) {
   const diffX = diff.x;
   const diffY = diff.y;
   const diffHalfZ = Math.abs(diff.z);
-  const casingY = diffY + 0.01;
+  const casingY = diffY + 0.005;
 
-  const casing = makeRoundedBox(0.30, 0.24, 0.27, 0.055, MAT.darkMetal);
+  // Slim 2026 carbon-housed differential (outer 0.180 x 0.144 x 0.160 with 5 mm bevel)
+  // packaged cleanly inside envelope-gearbox across all wheelbases.
+  const casing = makeRoundedBox(0.170, 0.134, 0.150, 0.028, MAT.darkMetal);
   casing.position.set(diffX, casingY, 0);
   casing.castShadow = true;
   casing.receiveShadow = true;
   group.add(casing);
-  const cover = makeRoundedBox(0.15, 0.17, 0.22, 0.035, MAT.steel);
-  cover.position.set(diffX + 0.13, casingY, 0);
+  const cover = makeRoundedBox(0.080, 0.106, 0.126, 0.022, MAT.steel);
+  cover.position.set(diffX + 0.095, casingY, 0);
   cover.castShadow = true;
   group.add(cover);
-  addStaticRod(group, V(diffX, diffY, -diffHalfZ), V(diffX, diffY, diffHalfZ), 0.036, MAT.steel);
+  addStaticRod(group, V(diffX, diffY, -diffHalfZ), V(diffX, diffY, diffHalfZ), 0.022, MAT.steel);
 
+  const tubeGeo = CAR.shared.damperTube || CAR.shared.cylinder;
   for (const sign of [-1, 1]) {
-    const flange = new THREE.Mesh(CAR.shared.cylinder, MAT.titanium);
-    flange.scale.set(0.055, 0.035, 0.055);
+    const flange = new THREE.Mesh(tubeGeo, MAT.titanium);
+    flange.scale.set(0.034, 0.022, 0.034);
     flange.rotation.x = Math.PI / 2;
-    flange.position.set(diffX, diffY, sign * (diffHalfZ - 0.018));
+    flange.position.set(diffX, diffY, sign * (diffHalfZ - 0.014));
     flange.castShadow = true;
     group.add(flange);
-    // The output ring is coaxial with the halfshaft (axis Z); no extra rotation.
     const ring = new THREE.Mesh(CAR.shared.torus, MAT.darkMetal);
-    ring.scale.setScalar(0.055);
+    ring.scale.setScalar(0.034);
     ring.position.set(diffX, diffY, sign * (diffHalfZ - 0.008));
     group.add(ring);
   }
 
-  // Casing ribs / bolts.
+  // Casing ribs / cover bolts (reusing shared unit geometries).
   for (let i = -1; i <= 1; i += 1) {
-    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.19, 0.235), MAT.steel);
-    rib.position.set(diffX + i * 0.055, casingY, 0);
+    const rib = new THREE.Mesh(CAR.shared.box, MAT.steel);
+    rib.scale.set(0.014, 0.128, 0.148);
+    rib.position.set(diffX + i * 0.042, casingY, 0);
     group.add(rib);
   }
   for (let i = 0; i < 6; i += 1) {
     const angle = (i / 6) * TAU;
-    const bolt = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 6), MAT.titanium);
-    bolt.position.set(diffX + 0.13, casingY + Math.cos(angle) * 0.085, Math.sin(angle) * 0.09);
+    const bolt = new THREE.Mesh(CAR.shared.joint, MAT.titanium);
+    bolt.scale.setScalar(0.008);
+    bolt.position.set(diffX + 0.100, casingY + Math.cos(angle) * 0.052, Math.sin(angle) * 0.052);
     group.add(bolt);
   }
 
@@ -19940,7 +20211,7 @@ function buildDifferentialMechanics(corners, group) {
   CAR.diag.diffY = diffY;
   CAR.diag.diffHalfZ = diffHalfZ;
   CAR.mechanics.differential = true;
-  CAR.mechanics.diffPoint = V(diffX, diffY + 0.12, 0);
+  CAR.mechanics.diffPoint = V(diffX, diffY + 0.09, 0);
 }
 
 /* ------------------------------ links, springs, assembly ------------------------------ */
@@ -20024,12 +20295,12 @@ function addDriveshaft(corner) {
   assembly.name = 'halfshaft-' + corner.key;
   const shaft = new THREE.Mesh(CAR.shared.rod, MAT.titanium);
   shaft.castShadow = true;
-  const bootA = createBellows(0.13, 0.041);
-  const bootB = createBellows(0.13, 0.041);
+  const bootA = createBellows(0.11, 0.034);
+  const bootB = createBellows(0.11, 0.034);
   const cvA = new THREE.Mesh(CAR.shared.joint, MAT.steel);
   const cvB = new THREE.Mesh(CAR.shared.joint, MAT.steel);
-  cvA.scale.setScalar(0.030);
-  cvB.scale.setScalar(0.030);
+  cvA.scale.setScalar(0.026);
+  cvB.scale.setScalar(0.026);
   cvA.castShadow = true;
   cvB.castShadow = true;
   assembly.add(shaft, bootA, bootB, cvA, cvB);
@@ -20072,25 +20343,25 @@ function buildRodSkinBushing(corner, wheelSpec, rockerSpec) {
     CAR.diag.rodBushingMissing.push(corner.key);
     return;
   }
-  // Flush reinforcement washer on the skin plus a short internal sleeve; this
-  // keeps the seat from poking through the envelope while still showing the rod
-  // passing through a bush.
-  const washer = new THREE.Mesh(new THREE.RingGeometry(0.016, 0.032, 24), MAT.titanium);
+  // Flush reinforcement washer on the skin plus a compact internal sleeve.
+  const washerGeo = CAR.shared.ringWasher || new THREE.RingGeometry(0.016, 0.032, 24);
+  const washer = new THREE.Mesh(washerGeo, MAT.titanium);
   washer.position.copy(hit.point).addScaledVector(hit.normal, 0.001);
   washer.quaternion.setFromUnitVectors(_axisZ, hit.normal);
   washer.castShadow = true;
   CAR.skinMountGroup.add(washer);
   const sleeveA = hit.point.clone().addScaledVector(inward, 0.005);
-  const sleeveB = hit.point.clone().addScaledVector(inward, 0.035);
-  addStaticRod(CAR.skinMountGroup, sleeveA, sleeveB, 0.017, MAT.darkMetal);
-  addStaticJoint(CAR.skinMountGroup, sleeveB, 0.014, MAT.titanium);
+  const sleeveB = hit.point.clone().addScaledVector(inward, 0.028);
+  addStaticRod(CAR.skinMountGroup, sleeveA, sleeveB, 0.014, MAT.darkMetal);
+  addStaticJoint(CAR.skinMountGroup, sleeveB, 0.012, MAT.titanium);
   CAR.diag.rodBushingHits += 1;
 }
 
 function buildSuspensionLinks(corners) {
+  const tubeGeo = CAR.shared.damperTube || CAR.shared.cylinder;
   for (const corner of corners) {
     const isFront = corner.front;
-    const wishboneRadius = isFront ? 0.0185 : 0.021;
+    const wishboneRadius = isFront ? 0.016 : 0.018;
     const lower = { type: 'wheel', local: corner.wheelLocal.lower };
     const upper = { type: 'wheel', local: corner.wheelLocal.upper };
     const track = { type: 'wheel', local: corner.wheelLocal.track };
@@ -20104,50 +20375,55 @@ function buildSuspensionLinks(corners) {
     const bRockerDamper = { type: 'damperTip' };
     const bDamper = { type: 'body', local: corner.body.damper };
 
-    addLink(corner, bLowerFront, lower, { radius: wishboneRadius, material: MAT.carbon, kind: 'lower-front' });
-    addLink(corner, bLowerRear, lower, { radius: wishboneRadius, material: MAT.carbon, kind: 'lower-rear' });
-    addLink(corner, bUpperFront, upper, { radius: wishboneRadius * 0.84, material: MAT.carbon, kind: 'upper-front' });
-    addLink(corner, bUpperRear, upper, { radius: wishboneRadius * 0.84, material: MAT.carbon, kind: 'upper-rear' });
+    addLink(corner, bLowerFront, lower, { radius: wishboneRadius, material: MAT.carbon, jointRadius: 0.014, kind: 'lower-front' });
+    addLink(corner, bLowerRear, lower, { radius: wishboneRadius, material: MAT.carbon, jointRadius: 0.014, kind: 'lower-rear' });
+    addLink(corner, bUpperFront, upper, { radius: wishboneRadius * 0.84, material: MAT.carbon, jointRadius: 0.014, kind: 'upper-front' });
+    addLink(corner, bUpperRear, upper, { radius: wishboneRadius * 0.84, material: MAT.carbon, jointRadius: 0.014, kind: 'upper-rear' });
     addLink(corner, bTrack, track, {
-      radius: isFront ? 0.015 : 0.013,
+      radius: isFront ? 0.013 : 0.012,
       material: MAT.titanium,
-      jointRadius: isFront ? 0.018 : 0.016,
+      jointRadius: 0.014,
       kind: isFront ? 'steer' : 'toe'
     });
-    addLink(corner, push, bRockerPush, { radius: isFront ? 0.014 : 0.016, material: MAT.titanium, kind: isFront ? 'pushrod' : 'pullrod' });
+    addLink(corner, push, bRockerPush, { radius: isFront ? 0.013 : 0.014, material: MAT.titanium, jointRadius: 0.014, kind: isFront ? 'pushrod' : 'pullrod' });
     buildRodSkinBushing(corner, push, bRockerPush);
     if (!isFront) addDriveshaft(corner);
 
-    // Spring / damper assembly: a longitudinal, near-horizontal unit between the
-    // body mount and the rocker eye. The unit is placed and oriented from the
-    // solved endpoints every frame; only its length scales the coil, never its
-    // radius or the coil wire.
+    // Slim two-stage telescoping horizontal hydraulic damper (`液压减震筒`, ZERO
+    // bulky coil springs — spring stiffness lives in the coaxial torsion bar!).
+    // Max radial extent <= 17.5 mm; bodyTube maintains fixed 0.215 m length
+    // while chrome pistonRod telescopes cleanly inside as stroke varies.
     const assembly = new THREE.Group();
-    assembly.name = 'spring-damper-' + corner.key;
-    const coil = new THREE.Mesh(CAR.shared.spring, MAT.springCoil);
-    coil.castShadow = true;
-    const damper = new THREE.Mesh(CAR.shared.cylinder, MAT.titanium);
-    damper.castShadow = true;
-    const capA = new THREE.Mesh(CAR.shared.cylinder, MAT.darkMetal);
-    const capB = new THREE.Mesh(CAR.shared.cylinder, MAT.darkMetal);
-    capA.castShadow = true;
-    capB.castShadow = true;
-    assembly.add(coil, damper, capA, capB);
+    assembly.name = 'hydraulic-damper-' + corner.key;
+
+    const bodyTube = new THREE.Mesh(tubeGeo, MAT.darkMetal);
+    bodyTube.castShadow = true;
+    const reservoirBand = new THREE.Mesh(tubeGeo, MAT.springCoil);
+    const bodyCap = new THREE.Mesh(tubeGeo, MAT.titanium);
+    const sealCollar = new THREE.Mesh(tubeGeo, MAT.springCoil);
+    const pistonRod = new THREE.Mesh(tubeGeo, MAT.steel);
+    const bumpStop = new THREE.Mesh(tubeGeo, MAT.arbAdjuster);
+    const rodCap = new THREE.Mesh(tubeGeo, MAT.titanium);
+
+    assembly.add(bodyTube, reservoirBand, bodyCap, sealCollar, pistonRod, bumpStop, rodCap);
     CAR.dynamicGroup.add(assembly);
     const jointDamper = new THREE.Mesh(CAR.shared.joint, MAT.titanium);
-    jointDamper.scale.setScalar(0.014);
+    jointDamper.scale.setScalar(0.011);
     CAR.dynamicGroup.add(jointDamper);
     const jointMount = new THREE.Mesh(CAR.shared.joint, MAT.titanium);
-    jointMount.scale.setScalar(0.014);
+    jointMount.scale.setScalar(0.011);
     CAR.dynamicGroup.add(jointMount);
 
     const spring = {
       corner,
       assembly,
-      coil,
-      damper,
-      capA,
-      capB,
+      bodyTube,
+      reservoirBand,
+      bodyCap,
+      sealCollar,
+      pistonRod,
+      bumpStop,
+      rodCap,
       jointDamper,
       jointMount,
       aSpec: bDamper,
@@ -20239,6 +20515,11 @@ function updateSuspension(model) {
   } else {
     CAR.diag.rockerAngleDeg.fill(0);
   }
+  if (!Array.isArray(CAR.diag.torsionTwistDeg) || CAR.diag.torsionTwistDeg.length !== cornerCount) {
+    CAR.diag.torsionTwistDeg = new Array(cornerCount).fill(0);
+  } else {
+    CAR.diag.torsionTwistDeg.fill(0);
+  }
   applyRack(model);
   let maxLinkStretch = 0;
   let maxSuspLinkStretch = 0;
@@ -20264,6 +20545,14 @@ function updateSuspension(model) {
     }
     corner.rocker.mesh.rotation.z = corner.angle;
     CAR.diag.rockerAngleDeg[i] = corner.angle * RAD;
+    const twistRad = corner.angle - corner.rocker.baseAngle;
+    CAR.diag.torsionTwistDeg[i] = twistRad * RAD;
+    for (const tb of CAR.torsionBars || []) {
+      if (tb.corner !== corner) continue;
+      for (const slice of tb.slices) {
+        slice.group.rotation.z = slice.u * twistRad;
+      }
+    }
     // Rocker arm tips in body-local coordinates.
     const cos = Math.cos(corner.angle);
     const sin = Math.sin(corner.angle);
@@ -20319,14 +20608,38 @@ function updateSuspension(model) {
         spring.assembly.position.copy(_mid);
         _dir.normalize();
         spring.assembly.quaternion.setFromUnitVectors(_axisY, _dir);
-        // Only the length axis scales; the lead-owned coil radius (0.040 m)
-        // and the wire stay at their authored size.
-        spring.coil.scale.set(1, length, 1);
-        spring.damper.scale.set(0.016, length * 0.88, 0.016);
-        spring.capA.position.y = -length / 2 + 0.006;
-        spring.capB.position.y = length / 2 - 0.006;
-        spring.capA.scale.set(0.042, 0.012, 0.042);
-        spring.capB.scale.set(0.042, 0.012, 0.042);
+        // Two-stage telescoping horizontal hydraulic damper: fixed 0.215 m body
+        // cylinder anchored at body.damper (-length/2) while chrome piston rod
+        // slides smoothly into the seal collar as stroke varies.
+        const bodyStart = -length * 0.5 + 0.012;
+        const bodyLen = Math.min(0.215, Math.max(0.060, length - 0.045));
+        const sealY = bodyStart + bodyLen;
+
+        spring.bodyTube.position.y = bodyStart + bodyLen * 0.5;
+        spring.bodyTube.scale.set(0.0155, bodyLen, 0.0155);
+
+        spring.reservoirBand.position.y = bodyStart + bodyLen * 0.24;
+        spring.reservoirBand.scale.set(0.0165, Math.min(0.046, bodyLen * 0.30), 0.0165);
+
+        spring.bodyCap.position.y = bodyStart;
+        spring.bodyCap.scale.set(0.0170, 0.014, 0.0170);
+
+        spring.sealCollar.position.y = sealY;
+        spring.sealCollar.scale.set(0.0175, 0.016, 0.0175);
+
+        const rodStart = Math.max(bodyStart + 0.015, sealY - 0.045);
+        const rodEnd = length * 0.5 - 0.010;
+        const rodLen = Math.max(0.020, rodEnd - rodStart);
+        spring.pistonRod.position.y = (rodStart + rodEnd) * 0.5;
+        spring.pistonRod.scale.set(0.0070, rodLen, 0.0070);
+
+        const bumpY = Math.max(sealY + 0.019, rodEnd - 0.022);
+        spring.bumpStop.position.y = Math.min(rodEnd - 0.012, bumpY);
+        spring.bumpStop.scale.set(0.0130, 0.020, 0.0130);
+
+        spring.rodCap.position.y = rodEnd;
+        spring.rodCap.scale.set(0.0110, 0.014, 0.0110);
+
         CAR.diag.coilLengthMm[i] = length * 1000;
         CAR.diag.coilTiltDeg[i] = Math.asin(clamp(Math.abs(_dir.y), 0, 1)) * RAD;
         let axisArr = CAR.diag.coilAxis[i];
@@ -20360,8 +20673,8 @@ function updateSuspension(model) {
       shaft.assembly.position.copy(_mid);
       _dir.normalize();
       shaft.assembly.quaternion.setFromUnitVectors(_axisY, _dir);
-      const innerLength = Math.max(0.04, length - 0.24);
-      shaft.shaft.scale.set(0.018, innerLength, 0.018);
+      const innerLength = Math.max(0.04, length - 0.22);
+      shaft.shaft.scale.set(0.016, innerLength, 0.016);
       if (Array.isArray(model.wheelAngle) && Number.isFinite(model.wheelAngle[i])) {
         shaft.shaft.rotation.y = -corner.zSign * model.wheelAngle[i];
       }
@@ -20566,6 +20879,7 @@ function buildCar(model) {
   CAR.joints = [];
   CAR.driveshafts = [];
   CAR.springs = [];
+  CAR.torsionBars = [];
   CAR.rockers = [];
   CAR.arbs = [];
   CAR.mechanics = {
@@ -20707,8 +21021,8 @@ function noteSetupChange(source = state) {
 const INSPECT_VIEWS = [
   { preset: 'inspectSteering', label: '转向', toast: '转向机、转向拉杆与转向柱' },
   { preset: 'inspectDrivetrain', label: '传动', toast: '差速器与后轮半轴' },
-  { preset: 'inspectArb', label: '前防倾杆', toast: '前防倾杆：横向扭杆、叶片臂与连接杆' },
-  { preset: 'inspectArbRear', label: '后防倾杆', toast: '后防倾杆：横向扭杆、杠杆臂与连接杆' }
+  { preset: 'inspectArb', label: '前防倾杆', toast: '前内悬架：同轴钛合金扭杆、水平液压减震筒与前防倾杆' },
+  { preset: 'inspectArbRear', label: '后防倾杆', toast: '后内悬架：拉杆摇臂、同轴扭杆、液压减震筒与后防倾杆' }
 ];
 
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -21497,7 +21811,7 @@ function simulationImpulse(kind, { fromUI = false } = {}) {
   syncSimControls(UI.lastModel);
   showToast(loop
     ? `已启动连续循环${labels[kind] || '脉冲'}（再次点击停止）`
-    : `已施加${labels[kind] || '脉冲'}，观察弹簧—阻尼器响应`);
+    : `已施加${labels[kind] || '脉冲'}，观察扭杆—液压阻尼器响应`);
 }
 
 function resetAll() {
@@ -22818,9 +23132,11 @@ function refreshTelemetry(model) {
   if (model.springCompressionMm && model.dampingForce && model.arbForce) {
     const maxDamping = Math.max(...model.dampingForce.map((value) => Math.abs(value)));
     const maxArb = Math.max(...model.arbForce.map((value) => Math.abs(value)));
+    const twistArr = Array.isArray(model.torsionTwistDeg) ? model.torsionTwistDeg : null;
+    const twistText = twistArr ? `扭杆 ${twistArr.map((value) => formatSigned(value, 1)).join('/')}° · ` : '';
     setText(
       'cornerForces',
-      `压缩 ${model.springCompressionMm.map((value) => value.toFixed(1)).join(' / ')} mm · 阻尼 ${formatInt(maxDamping)} N · ARB ${formatInt(maxArb)} N`
+      `${twistText}减震 ${model.springCompressionMm.map((value) => value.toFixed(1)).join(' / ')} mm · 阻尼 ${formatInt(maxDamping)} N · ARB ${formatInt(maxArb)} N`
     );
   } else {
     setText('cornerForces', '—');
@@ -25465,6 +25781,15 @@ function suspensionPackagingProbe() {
   const outside = components.reduce((sum, row) => sum + row.outside, 0);
   const exposedHardpoints = hardpoints.filter((row) => !row.inside);
   const skinMountVisible = Boolean(CAR.skinMountGroup && CAR.skinMountGroup.visible);
+  const torsionBars = (CAR.torsionBars || []).map((tb) => ({
+    corner: tb.corner.key,
+    axle: tb.axle,
+    rockerDeltaDeg: (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
+    slices: tb.slices.map((slice) => ({
+      u: slice.u,
+      twistDeg: slice.group.rotation.z * RAD
+    }))
+  }));
   return {
     ok: outside === 0 && exposedHardpoints.length === 0 && internalVisible === Boolean(state.xray) && springVisibility && skinMountVisible,
     samples,
@@ -25473,6 +25798,7 @@ function suspensionPackagingProbe() {
     exposedHardpoints,
     components: components.filter((row) => row.samples > 0),
     coilAxes,
+    torsionBars,
     enclosures: enclosures.map((mesh) => mesh.name),
     visibility: { xray: Boolean(state.xray), internalVisible, springVisibility, skinMountVisible }
   };
@@ -25601,6 +25927,13 @@ function bindGlobalAPI() {
         inertia: model.inertia ? Object.assign({}, model.inertia) : null,
         frequencies: model.frequencies ? Object.assign({}, model.frequencies) : null,
         motionRatio: model.motionRatio ? Object.assign({}, model.motionRatio) : null,
+        springType: model.springType || 'torsion-bar',
+        torsionRatio: model.torsionRatio ? Object.assign({}, model.torsionRatio) : null,
+        torsionBarRate: model.torsionBarRate ? model.torsionBarRate.slice() : null,
+        torsionBarRateDeg: model.torsionBarRateDeg ? model.torsionBarRateDeg.slice() : null,
+        torsionTwistDeg: model.torsionTwistDeg
+          ? model.torsionTwistDeg.slice()
+          : (Array.isArray(diag.torsionTwistDeg) ? diag.torsionTwistDeg.slice() : null),
         springRateCoil: model.springRateCoil ? model.springRateCoil.slice() : null,
         damperRateWheel: model.damperRateWheel ? model.damperRateWheel.slice() : null,
         damperRateShaft: model.damperRateShaft ? model.damperRateShaft.slice() : null,
@@ -25852,6 +26185,12 @@ function bindGlobalAPI() {
         ? SIM.reference.suspension.design.map((row) => row.length0)
         : [],
       rockerAngles: (CAR.corners || []).map((corner) => corner.angle),
+      torsionTwistDeg: Array.isArray(CAR.diag.torsionTwistDeg) ? CAR.diag.torsionTwistDeg.slice() : [],
+      torsionSlices: (CAR.torsionBars || []).map((tb) => ({
+        corner: tb.corner.key,
+        rockerDeltaDeg: (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
+        slices: tb.slices.map((slice) => ({ u: slice.u, twistDeg: slice.group.rotation.z * RAD }))
+      })),
       wheelPos: (CAR.corners || []).map((corner) => (corner.wheelRoot ? corner.wheelRoot.position.toArray() : null)),
       tiresVisible: (CAR.tyreGroups || []).map((group) => Boolean(group && group.visible)),
       wheelSpinZ: (CAR.corners || []).map((corner) => (corner.spinner ? corner.spinner.rotation.z : 0)),
