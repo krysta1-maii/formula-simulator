@@ -10,7 +10,7 @@ const STORAGE_KEY = 'fs01.dynamic.setup.v1';
 const STORAGE_KEY_SETUP = 'fs01.rig.setup.v2';
 const STORAGE_KEY_CONDITION = 'fs01.rig.condition.v2';
 const STORAGE_KEY_VIEW = 'fs01.rig.view.v2';
-const APP_VERSION = '0.7.0';
+const APP_VERSION = '0.8.0';
 
 // Internal module registry to converge cross-file exports without external bundlers.
 const FS = {
@@ -271,7 +271,7 @@ const RIG_CONFIG = {
 const state = Object.assign({}, DEFAULTS);
 let autoRotate = false;
 
-const PLAYBACK_RATES = [1, 0.25, 0.1];
+const PLAYBACK_RATES = [0.05, 0.1, 0.25, 0.5, 1, 2];
 
 const SPEC_KEYS = new Set(['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale', 'maxDriveTorque', 'maxBrakeTorque', 'aeroRefClA', 'aeroRefCdA']);
 const SETUP_ONLY_KEYS = new Set(['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'wheelRateF', 'wheelRateR', 'dampingF', 'dampingR', 'arbFront', 'arbRear', 'rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR', 'tireCompound', 'brakeBias', 'aeroLevel', 'aeroBalance']);
@@ -1310,8 +1310,10 @@ function formatFixed(value, digits = 1) {
 
 function formatSigned(value, digits = 1) {
   if (!Number.isFinite(value)) return '—';
-  const fixed = Number(value).toFixed(digits);
-  return (value > 0 ? '+' : '') + fixed;
+  const eps = 0.5 * Math.pow(10, -digits);
+  const clean = Math.abs(value) < eps ? 0 : value;
+  const fixed = Number(clean).toFixed(digits);
+  return (clean > 0 ? '+' : '') + fixed;
 }
 
 function formatLoadValue(newtons, units = state.units) {
@@ -1448,6 +1450,8 @@ Object.assign(FS.core, {
   RIG_DEFAULTS,
   RIG_CONFIG,
   DEFAULTS,
+  PLAYBACK_RATES,
+  normalizePlaybackRate,
   NUM_LIMITS,
   state,
   cloneState,

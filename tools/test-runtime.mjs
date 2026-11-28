@@ -349,7 +349,7 @@ function runAppLifecycle() {
     THREE, S, UI, OSC, SIM, CAR, CAMERA,
     { spec: {}, setup: {}, condition: {}, input: {}, view: {} },
     { playbackRate: 1, regime: 'static', steer: 0 },
-    '0.7.0', 1 / 500,
+    '0.8.0', 1 / 500,
     (v, lo, hi) => Math.max(lo, Math.min(hi, v)),
     (a, b, e = 1e-7) => Math.abs(a - b) <= e,
     (s) => Object.assign({}, s),
@@ -486,6 +486,108 @@ function runOscilloscopeRing() {
   check('non-empty buffer oscPinBaselineA returns true', osc.oscPinBaselineA() === true && osc.oscGetState().hasBaselineA === true);
 }
 
+function runReplayEngine() {
+  group('replay-engine');
+  const physics = loadPhysics([
+    'PLAYBACK_RATES', 'normalizePlaybackRate',
+    'simCaptureReplaySnapshot', 'simBuildReplayModel', 'SIM_SAMPLE_STRIDE'
+  ]);
+  check('PLAYBACK_RATES expands to [0.05, 0.1, 0.25, 0.5, 1, 2]',
+    JSON.stringify(physics.PLAYBACK_RATES) === JSON.stringify([0.05, 0.1, 0.25, 0.5, 1, 2]),
+    JSON.stringify(physics.PLAYBACK_RATES));
+  check('normalizePlaybackRate snaps cleanly across 0.05..2',
+    physics.normalizePlaybackRate(0.05) === 0.05 &&
+      physics.normalizePlaybackRate(0.1) === 0.1 &&
+      physics.normalizePlaybackRate(0.25) === 0.25 &&
+      physics.normalizePlaybackRate(0.5) === 0.5 &&
+      physics.normalizePlaybackRate(1) === 1 &&
+      physics.normalizePlaybackRate(2) === 2 &&
+      physics.normalizePlaybackRate(0.01) === 0.05 &&
+      physics.normalizePlaybackRate(5) === 2 &&
+      physics.normalizePlaybackRate(NaN) === 1,
+    'ok');
+
+  const sim = physics.simCreate(physics.DEFAULTS, { settle: 0.5 });
+  const control = physics.simCreate(physics.DEFAULTS, { settle: 0.5 });
+  const samples = [];
+  sim.onSample = (s) => samples.push(s);
+  physics.simApplyImpulse(sim, 'roll', 1.2);
+  physics.simApplyImpulse(control, 'roll', 1.2);
+  physics.simRunFor(sim, 0.5);
+  physics.simRunFor(control, 0.5);
+
+  check('100 Hz sampling attaches immutable replay snapshots',
+    samples.length >= 48 && samples.every((s) => s.replay && s.replay.state && Array.isArray(s.replay.cornerSeed) && Array.isArray(s.replay.roadHeight)),
+    samples.length + ' samples');
+
+  // Snapshot live solver state, time & seeds before non-destructive replay evaluation.
+  const liveBefore = {
+    time: sim.time,
+    state: Object.assign({}, sim.state, {
+      wheelOmega: sim.state.wheelOmega.slice(),
+      wheelAngle: sim.state.wheelAngle.slice()
+    }),
+    seeds: sim.cornerSeed.map((s) => (s ? Object.assign({}, s) : null)),
+    ratios: sim.cornerRatio.slice()
+  };
+
+  let peakIdx = 0;
+  let peakRoll = -1;
+  for (let i = 0; i < samples.length; i += 1) {
+    if (Math.abs(samples[i].rollDeg) > peakRoll) {
+      peakRoll = Math.abs(samples[i].rollDeg);
+      peakIdx = i;
+    }
+  }
+  const replayModel = physics.simBuildReplayModel(sim, samples[peakIdx].replay, physics.DEFAULTS, { index: peakIdx });
+  // Scrub several other frames to stress seed restoration.
+  physics.simBuildReplayModel(sim, samples[0].replay, physics.DEFAULTS, { index: 0 });
+  physics.simBuildReplayModel(sim, samples[samples.length - 1].replay, physics.DEFAULTS, { index: samples.length - 1 });
+
+  check('simBuildReplayModel reproduces exact historical timestamp, roll, torsion & ARB torques with 0.0 N osc-replay delta',
+    replayModel && replayModel.replay && replayModel.replay.active === true &&
+      replayModel.sim.running === false &&
+      Math.abs(replayModel.sim.time - samples[peakIdx].t) <= 1e-12 &&
+      Math.abs(replayModel.poseDeg.roll - samples[peakIdx].rollDeg) <= 1e-9 &&
+      Math.abs(replayModel.dampingForce[0] - samples[peakIdx].damperF[0]) <= 1e-9 &&
+      Math.abs(replayModel.arbForce[0] - samples[peakIdx].arbF[0]) <= 1e-9 &&
+      Math.abs(replayModel.springForce[0] - samples[peakIdx].springF[0]) <= 1e-9 &&
+      Math.abs(replayModel.bumpStopForce[0] - samples[peakIdx].bumpF[0]) <= 1e-9 &&
+      Array.isArray(replayModel.torsionTorqueNm) && replayModel.torsionTorqueNm.length === 4 &&
+      replayModel.torsionTorqueNm.every((v) => Number.isFinite(v) && v >= 0) &&
+      replayModel.arbTorqueNm && Number.isFinite(replayModel.arbTorqueNm.front) && Number.isFinite(replayModel.arbTorqueNm.rear),
+    `peakIdx=${peakIdx} t=${replayModel.sim.time.toFixed(3)} roll=${replayModel.poseDeg.roll.toFixed(2)}° ΔFd=${Math.abs(replayModel.dampingForce[0] - samples[peakIdx].damperF[0]).toExponential(1)}`);
+
+  const seedUnchanged = JSON.stringify(sim.cornerSeed) === JSON.stringify(liveBefore.seeds) &&
+    JSON.stringify(sim.cornerRatio) === JSON.stringify(liveBefore.ratios);
+  const stateUnchanged = sim.time === liveBefore.time &&
+    sim.state.x === liveBefore.state.x && sim.state.y === liveBefore.state.y &&
+    sim.state.qw === liveBefore.state.qw && sim.state.qx === liveBefore.state.qx &&
+    sim.state.wx === liveBefore.state.wx && sim.state.wz === liveBefore.state.wz;
+  check('replay scrubbing never mutates live solver state, time or corner seeds (O1)',
+    seedUnchanged && stateUnchanged,
+    `seeds=${seedUnchanged} state=${stateUnchanged}`);
+
+  // Continuing live integration after scrubbing must match untouched control bit-for-bit.
+  physics.simRunFor(sim, 0.1);
+  physics.simRunFor(control, 0.1);
+  const drift = Math.abs(sim.state.y - control.state.y) +
+    Math.abs(sim.state.qx - control.state.qx) +
+    Math.abs(sim.state.wx - control.state.wx) +
+    Math.abs(sim.time - control.time);
+  check('continued live physics after replay scrubbing matches untouched control (<= 1e-12)',
+    drift <= 1e-12,
+    'drift=' + drift.toExponential(2));
+
+  // Deterministic +10 ms single-step = exact 5 substeps of SIM_DT.
+  const tBeforeStep = sim.time;
+  const substeps = Math.round(0.01 / physics.SIM_DT);
+  for (let i = 0; i < substeps; i += 1) physics.simStep(sim, physics.SIM_DT);
+  check('deterministic +10 ms single-step advances sim.time by exact 0.010 s',
+    substeps === 5 && Math.abs((sim.time - tBeforeStep) - 0.01) <= 1e-12,
+    `dt=${(sim.time - tBeforeStep).toFixed(6)} s`);
+}
+
 async function main() {
   runFrame();
   runGeometry();
@@ -493,6 +595,7 @@ async function main() {
   runAssets();
   runAppLifecycle();
   runOscilloscopeRing();
+  runReplayEngine();
   console.log('\n' + (failures ? 'FAIL  ' + failures + ' check(s) failed' : 'PASS') + '  ' + checks + '/' + checks + ' checks');
   if (failures) process.exitCode = 1;
 }

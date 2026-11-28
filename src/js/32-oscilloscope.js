@@ -80,6 +80,10 @@ const OSC = {
   summaryDirty: false,
   hoverIndex: -1,
   hoverX: null,
+  replayIndex: -1,
+  dragging: false,
+  onScrub: null,
+  onScrubClear: null,
   cursorPinned: false,
   cursorKeyboard: false,
   generation: 0,
@@ -116,7 +120,7 @@ function oscSetupTag() {
   return `${state.tireCompound || 'C3'} · BB ${Math.round(state.brakeBias || 56)}% · k ${Math.round(state.wheelRateF)}/${Math.round(state.wheelRateR)} · ARB ${Math.round(state.arbFront)}/${Math.round(state.arbRear)}`;
 }
 
-const OSC_CURSOR_HINT = '点击、触摸波形，或聚焦后使用左右方向键读取时刻；Home / End 跳到首尾';
+const OSC_CURSOR_HINT = '点击、触摸或拖动波形定格3D姿态，或聚焦后左右方向键逐帧查看；Home / End 跳首尾';
 
 function oscResetBuffer() {
   OSC.samples = [];
@@ -126,6 +130,8 @@ function oscResetBuffer() {
   OSC.summaryDirty = false;
   OSC.hoverIndex = -1;
   OSC.hoverX = null;
+  OSC.replayIndex = -1;
+  OSC.dragging = false;
   OSC.cursorPinned = false;
   OSC.cursorKeyboard = false;
   OSC.yRange = null;
@@ -198,6 +204,8 @@ function oscBeginRun(kind, startTime, meta = {}) {
   OSC.summaryDirty = false;
   OSC.hoverIndex = -1;
   OSC.hoverX = null;
+  OSC.replayIndex = -1;
+  OSC.dragging = false;
   OSC.cursorPinned = false;
   OSC.cursorKeyboard = false;
   OSC.yRange = null;
@@ -464,6 +472,7 @@ function oscGetState() {
     runGeneration: OSC.run ? OSC.run.generation : null,
     runSampleCount: OSC.run ? OSC.run.samples.length : 0,
     cursorIndex: OSC.hoverIndex,
+    replayIndex: OSC.replayIndex,
     cursorPinned: OSC.cursorPinned,
     cursorKeyboard: OSC.cursorKeyboard,
     summary: summary ? Object.assign({}, summary) : null,
@@ -703,17 +712,33 @@ function oscDraw(force = false) {
     }
     OSC.hoverIndex = idxB;
     const cx = padL + clamp(hoverT / maxTime, 0, 1) * plotW;
-    ctx.strokeStyle = 'rgba(233,237,242,0.55)';
-    ctx.lineWidth = 1;
+    const isReplayPin = OSC.replayIndex >= 0 && OSC.replayIndex === idxB;
+    ctx.strokeStyle = isReplayPin ? 'rgba(255,176,66,0.92)' : 'rgba(233,237,242,0.55)';
+    ctx.lineWidth = isReplayPin ? 1.6 : 1;
     ctx.beginPath();
     ctx.moveTo(cx, padT);
     ctx.lineTo(cx, padT + plotH);
     ctx.stroke();
+    if (isReplayPin) {
+      ctx.fillStyle = '#ffb042';
+      ctx.beginPath();
+      ctx.moveTo(cx, padT - 1);
+      ctx.lineTo(cx + 4.5, padT - 6.5);
+      ctx.lineTo(cx - 4.5, padT - 6.5);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     const hitA = samplesA && samplesA.length ? findSampleAtTime(samplesA, hoverT) : null;
     const sA = hitA ? hitA.sample : null;
     const parts = [`t ${hoverT.toFixed(2)}s`];
-    const fmtV = (v) => (!Number.isFinite(v) ? '—' : (Math.abs(v) >= 100 ? Math.round(v) : v.toFixed(1)));
+    const fmtV = (v) => {
+      if (!Number.isFinite(v)) return '—';
+      const abs = Math.abs(v);
+      if (abs >= 100) return String(Math.round(v));
+      const clean = abs < 0.05 ? 0 : v;
+      return clean.toFixed(1);
+    };
     for (let k = 0; k < def.series.length; k += 1) {
       const ser = def.series[k];
       const plotVal = sB ? ser.get(sB, units, baseB) : NaN;
@@ -744,10 +769,32 @@ function oscDraw(force = false) {
     canvas.setAttribute('aria-valuetext', text);
   }
 
+  // Draw dedicated freeze-frame pin if replay is frozen at a different index from hover.
+  if (OSC.replayIndex >= 0 && OSC.replayIndex < samplesB.length && OSC.replayIndex !== OSC.hoverIndex) {
+    const rT = sampleTimeOf(samplesB, OSC.replayIndex);
+    const rx = padL + clamp(rT / maxTime, 0, 1) * plotW;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,176,66,0.9)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(rx, padT);
+    ctx.lineTo(rx, padT + plotH);
+    ctx.stroke();
+    ctx.fillStyle = '#ffb042';
+    ctx.beginPath();
+    ctx.moveTo(rx, padT - 1);
+    ctx.lineTo(rx + 4.5, padT - 6.5);
+    ctx.lineTo(rx - 4.5, padT - 6.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
   const chip = document.getElementById('oscDockChip');
   if (chip) {
     const runTag = OSC.run && OSC.run.label ? `${OSC.run.label} · ` : '';
-    chip.textContent = `${runTag}${def.label} · ${samplesB.length} 采样${samplesA ? ' · A/B 对比中' : ''}`;
+    const replayTag = OSC.replayIndex >= 0 && OSC.replayIndex < samplesB.length ? ' · 定格回放' : '';
+    chip.textContent = `${runTag}${def.label} · ${samplesB.length} 采样${samplesA ? ' · A/B 对比中' : ''}${replayTag}`;
   }
 
   ctx.restore();
@@ -948,10 +995,11 @@ function drawFrictionCirclesCanvas(model) {
   };
 
   const simT = model.sim && Number.isFinite(model.sim.time) ? model.sim.time : 0;
-  if (simT < FRICTION_TRAIL_LAST_T - 0.05) {
+  const isReplayFrame = Boolean(model.replay && model.replay.active);
+  if (!isReplayFrame && simT < FRICTION_TRAIL_LAST_T - 0.05) {
     resetFrictionTrails();
   }
-  const shouldRecordTrail = FRICTION_TRAIL_LAST_T < 0 || (simT - FRICTION_TRAIL_LAST_T >= 0.03);
+  const shouldRecordTrail = !isReplayFrame && (FRICTION_TRAIL_LAST_T < 0 || (simT - FRICTION_TRAIL_LAST_T >= 0.03));
   if (shouldRecordTrail) FRICTION_TRAIL_LAST_T = simT;
 
   for (let i = 0; i < 4; i += 1) {
@@ -1011,10 +1059,12 @@ function drawFrictionCirclesCanvas(model) {
       const scale = nLen > capRatio && nLen > 1e-6 ? capRatio / nLen : 1;
       trail.push({ t: simT, xNorm: fyNorm * scale, yNorm: -fxNorm * scale, color: colTone });
     }
-    while (trail.length > 0 && (simT - trail[0].t > FRICTION_TRAIL_WINDOW_S || trail.length > FRICTION_TRAIL_MAX)) {
-      trail.shift();
+    if (!isReplayFrame) {
+      while (trail.length > 0 && (simT - trail[0].t > FRICTION_TRAIL_WINDOW_S || trail.length > FRICTION_TRAIL_MAX)) {
+        trail.shift();
+      }
     }
-    if (trail.length > 1) {
+    if (!isReplayFrame && trail.length > 1) {
       ctx.save();
       ctx.lineWidth = 1.3;
       for (let k = 1; k < trail.length; k += 1) {
@@ -1162,6 +1212,48 @@ function drawKinematicsCanvas(curve) {
   ctx.restore();
 }
 
+function oscSetScrubHandlers(onScrub, onScrubClear) {
+  OSC.onScrub = typeof onScrub === 'function' ? onScrub : null;
+  OSC.onScrubClear = typeof onScrubClear === 'function' ? onScrubClear : null;
+}
+
+function oscSyncReplayCursor(index, { keepHover = false } = {}) {
+  const samples = oscActiveSeriesSamples();
+  if (index == null || index < 0 || !samples.length) {
+    OSC.replayIndex = -1;
+    if (!keepHover && OSC.cursorPinned && !OSC.cursorKeyboard) {
+      OSC.cursorPinned = false;
+      OSC.hoverX = null;
+      OSC.hoverIndex = -1;
+      const readout = document.getElementById('oscHoverReadout');
+      if (readout) readout.textContent = OSC_CURSOR_HINT;
+      if (OSC.canvas) {
+        OSC.canvas.setAttribute('aria-valuenow', '0');
+        OSC.canvas.setAttribute('aria-valuetext', OSC_CURSOR_HINT);
+      }
+    }
+    OSC.dirty = true;
+    oscDraw(true);
+    return -1;
+  }
+  const next = clamp(Math.round(index), 0, samples.length - 1);
+  const maxLen = Math.max(samples.length, OSC.baselineA ? OSC.baselineA.samples.length : 0, 2);
+  const maxTime = Math.max(1.0, (maxLen - 1) * OSC_DT);
+  const sample = samples[next];
+  const tRel = Number.isFinite(sample.tRel) ? sample.tRel : next * OSC_DT;
+  const canvas = OSC.canvas || oscEnsureCanvas();
+  const rect = canvas ? canvas.getBoundingClientRect() : null;
+  const cssW = Math.max(160, Math.round((rect && rect.width) || 316));
+  const plotW = Math.max(20, cssW - 38 - 8);
+  OSC.replayIndex = next;
+  OSC.hoverIndex = next;
+  OSC.hoverX = 38 + clamp(tRel / maxTime, 0, 1) * plotW;
+  OSC.cursorPinned = true;
+  OSC.dirty = true;
+  oscDraw(true);
+  return next;
+}
+
 function oscMoveCursor(index) {
   const samples = oscActiveSeriesSamples();
   if (!samples.length) return false;
@@ -1179,60 +1271,85 @@ function oscMoveCursor(index) {
   OSC.cursorKeyboard = true;
   OSC.dirty = true;
   oscDraw(true);
+  if (typeof OSC.onScrub === 'function') {
+    OSC.onScrub(next, { source: 'keyboard', pinned: true });
+  }
   return true;
 }
 
 function bindOscilloscopeUI() {
   const canvas = oscEnsureCanvas();
   if (canvas && typeof listenUI === 'function') {
-    const locatePointer = (event, pinned) => {
+    const locatePointer = (event, pinned, scrub) => {
       const rect = canvas.getBoundingClientRect();
-      OSC.hoverX = event.clientX - rect.left;
+      OSC.hoverX = clamp(event.clientX - rect.left, 38, Math.max(38, rect.width - 8));
       if (pinned) {
         OSC.cursorPinned = true;
         OSC.cursorKeyboard = false;
       }
       OSC.dirty = true;
       oscDraw(true);
+      if (scrub && OSC.hoverIndex >= 0 && typeof OSC.onScrub === 'function') {
+        OSC.onScrub(OSC.hoverIndex, { source: OSC.dragging ? 'drag' : 'pointer', pinned: true });
+      }
     };
     listenUI(canvas, 'pointermove', (event) => {
+      if (OSC.dragging) {
+        OSC.cursorKeyboard = false;
+        locatePointer(event, true, true);
+        return;
+      }
       if (event.pointerType === 'touch' && !OSC.cursorPinned) return;
+      if (OSC.cursorPinned && !OSC.cursorKeyboard) return;
       // A deliberate pointer gesture takes over from keyboard navigation even
       // while the canvas retains focus; no extra click or blur is required.
       OSC.cursorKeyboard = false;
-      locatePointer(event, false);
+      locatePointer(event, false, false);
     });
     listenUI(canvas, 'pointerdown', (event) => {
+      if (event.button !== 0 && event.pointerType === 'mouse') return;
       event.preventDefault();
       canvas.focus({ preventScroll: true });
-      locatePointer(event, true);
-      if (event.pointerType !== 'mouse' && canvas.setPointerCapture) {
+      OSC.dragging = true;
+      locatePointer(event, true, true);
+      if (canvas.setPointerCapture) {
         try { canvas.setPointerCapture(event.pointerId); } catch (_error) { /* Pointer may already be released. */ }
       }
     });
-    const clearCursor = () => {
+    const endDrag = () => {
+      OSC.dragging = false;
+    };
+    listenUI(window, 'pointerup', endDrag);
+    listenUI(window, 'pointercancel', endDrag);
+    const clearCursor = (notifyClear = false) => {
+      const hadReplay = OSC.replayIndex >= 0;
+      OSC.dragging = false;
       OSC.cursorPinned = false;
       OSC.cursorKeyboard = false;
       OSC.hoverX = null;
       OSC.hoverIndex = -1;
+      OSC.replayIndex = -1;
       const readout = document.getElementById('oscHoverReadout');
       if (readout) readout.textContent = OSC_CURSOR_HINT;
       canvas.setAttribute('aria-valuenow', '0');
       canvas.setAttribute('aria-valuetext', OSC_CURSOR_HINT);
       OSC.dirty = true;
       oscDraw(true);
+      if (notifyClear && hadReplay && typeof OSC.onScrubClear === 'function') {
+        OSC.onScrubClear();
+      }
     };
-    listenUI(canvas, 'dblclick', clearCursor);
+    listenUI(canvas, 'dblclick', () => clearCursor(true));
     listenUI(canvas, 'pointerleave', () => {
-      if (OSC.cursorPinned || document.activeElement === canvas) return;
-      clearCursor();
+      if (OSC.dragging || OSC.cursorPinned || document.activeElement === canvas) return;
+      clearCursor(false);
     });
     listenUI(canvas, 'keydown', (event) => {
       if (event.key === 'Escape') {
-        if (OSC.cursorPinned || OSC.hoverX != null) {
+        if (OSC.cursorPinned || OSC.hoverX != null || OSC.replayIndex >= 0) {
           event.preventDefault();
           event.stopPropagation();
-          clearCursor();
+          clearCursor(true);
         }
         return;
       }
@@ -1281,6 +1398,7 @@ function bindOscilloscopeUI() {
   });
   const btnClearOsc = document.getElementById('btnClearOsc');
   if (btnClearOsc) listenUI(btnClearOsc, 'click', () => {
+    if (typeof OSC.onScrubClear === 'function') OSC.onScrubClear();
     oscResetBuffer();
     oscDraw(true);
     oscRenderSummaryDOM();
@@ -1299,12 +1417,15 @@ if (typeof FS !== 'undefined' && FS && FS.osc) {
     oscBeginRun,
     oscRecordSample,
     oscComputeSummary,
+    oscActiveSeriesSamples,
     oscPinBaselineA,
     oscClearBaselineA,
     oscSetChannel,
     oscGetState,
     oscDraw,
     oscRenderSummaryDOM,
+    oscSetScrubHandlers,
+    oscSyncReplayCursor,
     oscMoveCursor,
     drawFrictionCirclesCanvas,
     drawKinematicsCanvas,

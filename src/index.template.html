@@ -35,9 +35,22 @@
     </div>
 
     <div class="topbar-center">
-      <span class="phase-pill"><span class="status-dot"></span>七柱台架 · 轮胎气动配平</span>
-      <span class="topbar-stat">平面倾角 <b id="topBeta">0.0°</b></span>
-      <span class="topbar-stat">动态总法向 <b id="topNormal">—</b></span>
+      <div class="topbar-transport" id="topbarTransport" role="group" aria-label="仿真播放与单步回放控制">
+        <span class="live-dot top-live-dot" id="topSimDot" aria-hidden="true"></span>
+        <button type="button" class="tr-btn tr-toggle" id="btnTopSimToggle" title="暂停 / 继续 (Space)" aria-label="暂停或继续仿真">暂停</button>
+        <button type="button" class="tr-btn tr-step" id="btnTopStepBack" title="单步回退 −10 ms (, 或 [)" aria-label="单步回退 10 毫秒">−10ms</button>
+        <button type="button" class="tr-btn tr-step" id="btnTopStepForward" title="单步前进 +10 ms (. 或 ])" aria-label="单步前进 10 毫秒">+10ms</button>
+        <div class="tr-speed" role="group" aria-label="倍速调节">
+          <button type="button" class="tr-spd-btn" id="btnTopSpeedDown" title="降低倍速 (-)" aria-label="降低倍速">−</button>
+          <button type="button" class="tr-spd-val" id="btnTopSpeedCycle" title="点击循环切换倍率 (0.05×–2×)" aria-label="当前播放倍率">1×</button>
+          <button type="button" class="tr-spd-btn" id="btnTopSpeedUp" title="提高倍速 (=)" aria-label="提高倍速">+</button>
+        </div>
+        <span class="tr-clock" id="topSimClock">0.000 s</span>
+        <span class="tr-replay-pill" id="topReplayBadge" hidden>回放定格</span>
+        <button type="button" class="tr-live-btn" id="btnTopReplayLive" hidden title="退出定格并回到实时">回实时</button>
+      </div>
+      <span class="topbar-stat topbar-stat-md">平面倾角 <b id="topBeta">0.0°</b></span>
+      <span class="topbar-stat topbar-stat-md">动态总法向 <b id="topNormal">—</b></span>
       <span class="topbar-stat topbar-stat-hide">前轴 <b id="topFrontShare">—</b></span>
     </div>
 
@@ -89,14 +102,32 @@
       <!-- ==================== TAB 1: RUN (CONDITION + INPUT) ==================== -->
       <div class="tab-panel is-venue-rig" id="tabRun" role="tabpanel" aria-labelledby="tabBtnRun">
         <section class="panel-section">
-          <div class="sim-readout">
-            <span class="live-dot" id="simLiveDot"></span>
-            <b id="simStatus">运行</b>
-            <span id="simClock">0.00 s</span>
+          <div class="sim-transport-card">
+            <div class="sim-readout">
+              <span class="live-dot" id="simLiveDot"></span>
+              <b id="simStatus">运行</b>
+              <span id="simClock">0.000 s</span>
+              <span class="replay-mode-badge" id="replayModeBadge">实时</span>
+            </div>
             <div class="playback-group" role="group" aria-label="回放倍率">
-              <button type="button" class="pb-btn is-active" data-playback-rate="1" aria-pressed="true">1×</button>
-              <button type="button" class="pb-btn" data-playback-rate="0.25" aria-pressed="false">0.25×</button>
+              <button type="button" class="pb-btn" data-playback-rate="0.05" aria-pressed="false">0.05×</button>
               <button type="button" class="pb-btn" data-playback-rate="0.1" aria-pressed="false">0.1×</button>
+              <button type="button" class="pb-btn" data-playback-rate="0.25" aria-pressed="false">0.25×</button>
+              <button type="button" class="pb-btn" data-playback-rate="0.5" aria-pressed="false">0.5×</button>
+              <button type="button" class="pb-btn is-active" data-playback-rate="1" aria-pressed="true">1×</button>
+              <button type="button" class="pb-btn" data-playback-rate="2" aria-pressed="false">2×</button>
+            </div>
+            <div class="replay-scrubber-bar" id="replayBar" aria-label="100 Hz 瞬态回放时间轴">
+              <div class="replay-scrubber-head">
+                <span class="replay-scrubber-title">100 Hz 瞬态回放</span>
+                <span class="replay-time-readout" id="replayTimeReadout">t = 0.000 s</span>
+                <button type="button" class="link-btn replay-live-btn" id="btnReplayLive" hidden>回到实时</button>
+              </div>
+              <div class="replay-scrubber-row">
+                <button type="button" class="step-btn" id="btnStepBack" title="单步回退 −10 ms (, 或 [)" aria-label="单步回退 10 毫秒">−10ms</button>
+                <input type="range" class="replay-range" id="replayScrubber" min="0" max="0" step="1" value="0" aria-label="100 Hz 回放时间轴" disabled>
+                <button type="button" class="step-btn" id="btnStepForward" title="单步前进 +10 ms (. 或 ])" aria-label="单步前进 10 毫秒">+10ms</button>
+              </div>
             </div>
           </div>
 
@@ -588,6 +619,56 @@
         </article>
       </div>
 
+      <!-- Layer 2c: Instant-Moment Elastic Elements & Dampers Card -->
+      <section class="elastic-card" id="elasticCard" aria-label="弹性件与阻尼瞬态">
+        <div class="elastic-head">
+          <span class="garage-title">弹性件与阻尼瞬态</span>
+          <span class="elastic-meta">转向 <b id="elasticSteer">0.0°</b> · <em id="elasticClockTag">实时</em></span>
+        </div>
+        <div class="elastic-table" role="table" aria-label="四角扭杆、阻尼与限位受力">
+          <div class="elastic-row elastic-row-head" role="row">
+            <span role="columnheader">角</span>
+            <span role="columnheader">扭杆 T / φ</span>
+            <span role="columnheader">阻尼 F / 行程</span>
+            <span role="columnheader">限位</span>
+          </div>
+          <div class="elastic-row" role="row">
+            <span class="el-corner">FL</span>
+            <b id="elTbFL">0 N·m · 0.0°</b>
+            <b id="elDampFL">0 N · 0.0 mm</b>
+            <b id="elBumpFL">0 N</b>
+          </div>
+          <div class="elastic-row" role="row">
+            <span class="el-corner">FR</span>
+            <b id="elTbFR">0 N·m · 0.0°</b>
+            <b id="elDampFR">0 N · 0.0 mm</b>
+            <b id="elBumpFR">0 N</b>
+          </div>
+          <div class="elastic-row" role="row">
+            <span class="el-corner">RL</span>
+            <b id="elTbRL">0 N·m · 0.0°</b>
+            <b id="elDampRL">0 N · 0.0 mm</b>
+            <b id="elBumpRL">0 N</b>
+          </div>
+          <div class="elastic-row" role="row">
+            <span class="el-corner">RR</span>
+            <b id="elTbRR">0 N·m · 0.0°</b>
+            <b id="elDampRR">0 N · 0.0 mm</b>
+            <b id="elBumpRR">0 N</b>
+          </div>
+        </div>
+        <div class="elastic-arb-grid" aria-label="前后防倾杆瞬态">
+          <div class="elastic-arb-item" id="elArbFrontBox">
+            <span>前 ARB</span>
+            <b id="elArbFront">0.0° · 0 N·m · 0 N</b>
+          </div>
+          <div class="elastic-arb-item" id="elArbRearBox">
+            <span>后 ARB</span>
+            <b id="elArbRear">0.0° · 0 N·m · 0 N</b>
+          </div>
+        </div>
+      </section>
+
       <!-- Layer 2b: Live Grip Budget, Breathing Friction Circles (with 3s G-G trail) & Balance -->
       <section class="friction-card" id="frictionCard" aria-label="抓地力预算与呼吸摩擦圆">
         <div class="friction-head">
@@ -680,6 +761,7 @@
       </div>
       <span class="osc-dock-chip" id="oscDockChip">100 Hz 示波坞</span>
       <div class="osc-toolbar">
+        <button type="button" class="osc-btn is-replay-live" id="btnOscReplayLive" hidden>回到实时</button>
         <button type="button" class="osc-btn is-primary" id="btnPinA">锁定基准 A</button>
         <button type="button" class="osc-btn" id="btnClearA" disabled>清除 A</button>
         <button type="button" class="osc-btn" id="btnClearOsc">清空</button>
@@ -692,7 +774,7 @@
     <div class="osc-dock-body" id="oscDockBody">
       <div class="osc-dock-plot">
         <canvas id="oscCanvas" class="osc-canvas" width="520" height="122" tabindex="0" role="slider" aria-label="示波器时刻游标" aria-describedby="oscHoverReadout" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="1" aria-valuenow="0" aria-valuetext="点击、触摸波形，或使用左右方向键读取时刻"></canvas>
-        <div class="osc-hover" id="oscHoverReadout" role="status" aria-live="polite" aria-atomic="true">点击、触摸波形，或聚焦后使用左右方向键读取时刻；Home / End 跳到首尾</div>
+        <div class="osc-hover" id="oscHoverReadout" role="status" aria-live="polite" aria-atomic="true">点击、触摸或拖动波形定格3D姿态，或聚焦后左右方向键逐帧查看；Home / End 跳首尾</div>
       </div>
       <div class="osc-dock-side">
         <div class="osc-baseline-tag" id="oscBaselineTag" hidden></div>
@@ -731,7 +813,7 @@
   </div>
 
   <div class="viewport-hint">
-    <span>拖动旋转</span><span>滚轮缩放至光标</span><span>右键平移</span><span>Z 纯净视口 · O 正交 · H 水平 · 空格暂停</span>
+    <span>拖动旋转</span><span>滚轮缩放</span><span>空格暂停</span><span>, / . 单步±10ms · − / = 调速 · 点击波形定格3D</span>
   </div>
 
   <div class="loading" id="loading" aria-live="polite">
@@ -821,13 +903,14 @@
               <li><span>1 – 5</span> 切换三分之四、侧视、前视、后视、顶视；<span>O</span> 切换正交/透视，<span>R</span> 重置视角，<span>Z</span> 纯净视口</li>
               <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆），<span>L</span> 机构标签，<span>T</span> 渲染轮胎</li>
               <li><span>F</span> 轮载矢量，<span>G</span> 质心，<span>H</span> 水平路面，<span>空格</span> 暂停/继续（焦点不在控件上时）</li>
+              <li><span>, / .</span> 或 <span>[ / ]</span> 单步回退/前进 ±10 ms，<span>− / =</span> 调节回放倍率（0.05×–2×），点击/拖动示波器波形定格 3D 姿态与受力</li>
               <li><span>精调与对比</span> 点击任意参数数值直接输入，双击滑块复位默认值；跑完实验后在底部示波坞点“锁定基准 A”同屏对比</li>
             </ul>
             <p class="muted-note">所有几何、离线压缩网格、纹理、示波器与渲染均在本地生成，页面完全离线运行。使用 Three.js r149（MIT License）。</p>
           </section>
         </div>
         <div class="modal-foot">
-          <span>Formula Simulator · 动态实验台 v0.7.0 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
+          <span>Formula Simulator · 动态实验台 v0.8.0 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
           <span>七柱台 / 轮胎摩擦圆 / 空气动力学 / 稳态配平与宽幅示波坞</span>
         </div>
       </div>

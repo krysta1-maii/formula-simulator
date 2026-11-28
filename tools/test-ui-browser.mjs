@@ -210,7 +210,7 @@ try {
   await evaluate("document.querySelector('[data-units=N]').click()");
   const contrast = await evaluateJson("(function () { function rgb(el) { return (getComputedStyle(el).color.match(/[0-9.]+/g) || []).slice(0, 3).map(Number); } function lum(c) { return c.map(function (v) { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }).reduce(function (s, v, i) { return s + v * [0.2126, 0.7152, 0.0722][i]; }, 0); } var bg = lum([12, 16, 23]); return ['.label-note', '.range-scale', '.data-list dt', '.motion-strip span', '.topbar-stat', '.viewport-hint'].map(function (selector) { var el = document.querySelector(selector); var ratio = (lum(rgb(el)) + 0.05) / (bg + 0.05); return { selector: selector, ratio: ratio }; }); })()");
   check('functional labels meet 4.5:1 text contrast', contrast.every(function (row) { return row.ratio >= 4.5; }), JSON.stringify(contrast));
-  check('template footer reports 0.7.0', (await evaluate("document.querySelector('.modal-foot span').textContent")).indexOf('v0.7.0') >= 0);
+  check('template footer reports 0.8.0', (await evaluate("document.querySelector('.modal-foot span').textContent")).indexOf('v0.8.0') >= 0);
 
   setGroup('keyboard');
   await evaluate('window.FSApp.setSimRunning(false)');
@@ -991,6 +991,143 @@ try {
       barLayout.left >= 0 && barLayout.right <= barLayout.vw + 1 && barLayout.bottom <= barLayout.dockTop + 1,
       JSON.stringify(barLayout));
   }
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
+  await waitForViewport(client, 1280, 820);
+
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
+
+  setGroup('replay-transport');
+  await ensurePanelOpen(client, 'panelControls');
+  await ensurePanelOpen(client, 'panelTelemetry');
+  await evaluate("document.getElementById('tabBtnRun').click(); window.FSApp.setOscDockCollapsed(false);");
+  await sleep(120);
+
+  // (a) Expanded playback rates 0.05..2 & topbar sync + - / = hotkeys.
+  const rateButtons = await evaluateJson("[].map.call(document.querySelectorAll('[data-playback-rate]'), function (b) { return Number(b.dataset.playbackRate); })");
+  await evaluate("document.querySelector('[data-playback-rate=\"0.05\"]').click()");
+  const slowRate = await evaluateJson("({ rate: window.FSApp.getState().playbackRate, topLabel: document.getElementById('btnTopSpeedCycle').textContent, downDisabled: document.getElementById('btnTopSpeedDown').disabled })");
+  await evaluate("document.querySelector('[data-playback-rate=\"2\"]').click()");
+  const fastRate = await evaluateJson("({ rate: window.FSApp.getState().playbackRate, topLabel: document.getElementById('btnTopSpeedCycle').textContent, upDisabled: document.getElementById('btnTopSpeedUp').disabled })");
+  await evaluate('document.activeElement && document.activeElement.blur()');
+  await press(client, '-', 'Minus', 189);
+  const afterMinusKey = await evaluateJson('window.FSApp.getState().playbackRate');
+  await press(client, '=', 'Equal', 187);
+  const afterEqualKey = await evaluateJson('window.FSApp.getState().playbackRate');
+  await evaluate('window.FSApp.setView({ playbackRate: 1 })');
+  check('expanded playback rates (0.05x..2x) synchronize panel, topbar and -/= hotkeys',
+    JSON.stringify(rateButtons) === JSON.stringify([0.05, 0.1, 0.25, 0.5, 1, 2]) &&
+      slowRate.rate === 0.05 && slowRate.topLabel === '0.05×' && slowRate.downDisabled === true &&
+      fastRate.rate === 2 && fastRate.topLabel === '2×' && fastRate.upDisabled === true &&
+      afterMinusKey === 1 && afterEqualKey === 2,
+    JSON.stringify({ rateButtons, slowRate, fastRate, afterMinusKey, afterEqualKey }));
+
+  // (b) Pause + deterministic +10 ms single-step advances sim.time by exact 0.010 s and updates 3D torsion & telemetry.
+  await evaluate("window.FSApp.resetDynamics({ settle: 0.5 }); window.FSApp.setSimRunning(false); window.FSApp.runExcitation('kerbStrike'); window.FSApp.advanceSimulation(0.20);");
+  const beforeStep = await evaluateJson("({ t: window.FSApp.getSnapshot().sim.time, tb: window.FSApp.getSceneProbe().torsionBars.map(function (b) { return b.rockerDeltaDeg; }), elTbFL: document.getElementById('elTbFL').textContent })");
+  await evaluate("document.getElementById('btnTopStepForward').click()");
+  const afterStepBtn = await evaluateJson("({ t: window.FSApp.getSnapshot().sim.time, running: window.FSApp.getSnapshot().sim.running, tb: window.FSApp.getSceneProbe().torsionBars.map(function (b) { return b.rockerDeltaDeg; }), elTbFL: document.getElementById('elTbFL').textContent, elDampFL: document.getElementById('elDampFL').textContent, elArbFront: document.getElementById('elArbFront').textContent })");
+  await evaluate('document.activeElement && document.activeElement.blur()');
+  await press(client, '.', 'Period', 190);
+  const afterStepKey = await evaluateJson('window.FSApp.getSnapshot().sim.time');
+  const stepTwistMoved = afterStepBtn.tb.some((val, idx) => Math.abs(val - beforeStep.tb[idx]) > 1e-4);
+  check('pause + +10 ms single-step advances sim.time by exact 0.010 s and updates 3D torsion twist',
+    afterStepBtn.running === false &&
+      Math.abs((afterStepBtn.t - beforeStep.t) - 0.01) < 1e-9 &&
+      Math.abs((afterStepKey - afterStepBtn.t) - 0.01) < 1e-9 &&
+      stepTwistMoved &&
+      afterStepBtn.elTbFL.indexOf('N·m') >= 0 && afterStepBtn.elDampFL.indexOf('mm') >= 0 && afterStepBtn.elArbFront.indexOf('N·m') >= 0,
+    `t ${beforeStep.t.toFixed(3)} -> ${afterStepBtn.t.toFixed(3)} -> ${afterStepKey.toFixed(3)} · elTbFL=${afterStepBtn.elTbFL}`);
+
+  // (c) 100 Hz Instant-Replay scrubbing + bidirectional oscilloscope click + live state preservation.
+  await evaluate("window.FSApp.advanceSimulation(0.60)");
+  const liveBeforeScrub = await evaluateJson("({ snap: window.FSApp.getSnapshot(), replay: window.FSApp.getReplayState() })");
+  // Click directly on oscilloscope canvas around 35% of plot width to enter freeze-frame replay.
+  const oscClickPt = await evaluateJson("(function () { var r = document.getElementById('oscCanvas').getBoundingClientRect(); var plotW = Math.max(20, r.width - 38 - 8); return { x: r.left + 38 + plotW * 0.35, y: r.top + r.height * 0.5 }; })()");
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, x: oscClickPt.x, y: oscClickPt.y });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, x: oscClickPt.x, y: oscClickPt.y });
+  await sleep(120);
+  const oscFrozen = await evaluateJson("({ snap: window.FSApp.getSnapshot(), replay: window.FSApp.getReplayState(), badge: document.getElementById('replayModeBadge').textContent, liveBtnHidden: document.getElementById('btnReplayLive').hidden, topLiveHidden: document.getElementById('btnTopReplayLive').hidden, oscLiveHidden: document.getElementById('btnOscReplayLive').hidden, elasticTag: document.getElementById('elasticClockTag').textContent })");
+  // Seek to an earlier historical frame via API, verify 3D pose & telemetry update, and view toggle keeps replay active.
+  await evaluate("window.FSApp.seekReplay(22)");
+  await evaluate("document.getElementById('btnXray').click()");
+  const scrubbed22 = await evaluateJson("({ snap: window.FSApp.getSnapshot(), replay: window.FSApp.getReplayState(), probe: window.FSApp.getSceneProbe(), xray: window.FSApp.getState().xray, elasticTag: document.getElementById('elasticClockTag').textContent, elTbFL: document.getElementById('elTbFL').textContent })");
+  await evaluate("document.getElementById('btnXray').click()");
+  // Exit replay without resuming and confirm live solver state/time were never mutated!
+  const restoredLive = await evaluateJson("window.FSApp.exitReplay({ resume: false })");
+  const liveBodyDelta = Math.hypot(
+    restoredLive.bodyPos.x - liveBeforeScrub.snap.bodyPos.x,
+    restoredLive.bodyPos.y - liveBeforeScrub.snap.bodyPos.y,
+    restoredLive.bodyPos.z - liveBeforeScrub.snap.bodyPos.z
+  );
+  check('oscilloscope click & seekReplay freeze 3D pose and elastic telemetry without mutating live solver state',
+    oscFrozen.replay.active === true && oscFrozen.snap.sim.running === false &&
+      oscFrozen.badge === '回放定格' && !oscFrozen.liveBtnHidden && !oscFrozen.topLiveHidden && !oscFrozen.oscLiveHidden &&
+      scrubbed22.replay.active === true && scrubbed22.replay.index === 22 && scrubbed22.xray === true &&
+      Math.abs(scrubbed22.snap.sim.time - scrubbed22.replay.time) < 1e-9 &&
+      scrubbed22.elasticTag.indexOf('定格') >= 0 &&
+      restoredLive.replay.active === false &&
+      Math.abs(restoredLive.sim.time - liveBeforeScrub.snap.sim.time) < 1e-12 &&
+      liveBodyDelta < 1e-12,
+    JSON.stringify({ oscIdx: oscFrozen.replay.index, t22: scrubbed22.replay.time, liveT: restoredLive.sim.time, liveBodyDelta }));
+
+  // (d) Resuming via Space exits replay cleanly and resumes live simulation with zero page errors.
+  await evaluate("window.FSApp.seekReplay(15)");
+  await evaluate('document.activeElement && document.activeElement.blur()');
+  await press(client, ' ', 'Space', 32);
+  await sleep(160);
+  const afterResume = await evaluateJson("({ replay: window.FSApp.getReplayState(), snap: window.FSApp.getSnapshot(), badge: document.getElementById('replayModeBadge').textContent })");
+  check('resuming from replay via Space exits freeze-frame and resumes live simulation cleanly',
+    afterResume.replay.active === false && afterResume.snap.sim.running === true &&
+      afterResume.snap.sim.finite === true && afterResume.badge === '实时' &&
+      afterResume.snap.sim.time >= liveBeforeScrub.snap.sim.time,
+    JSON.stringify({ active: afterResume.replay.active, running: afterResume.snap.sim.running, t: afterResume.snap.sim.time, badge: afterResume.badge }));
+
+  // (e) Verifier regressions: scrubber --fill sync, custom rideHeight 3D vernier/twist coherence,
+  // zero truncation on ARB cards & forces oscHoverReadout at 1440x900, and zero -0 formatting.
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await waitForViewport(client, 1440, 900);
+  await ensurePanelOpen(client, 'panelControls');
+  await ensurePanelOpen(client, 'panelTelemetry');
+  await evaluate("document.getElementById('tabBtnRun').click(); window.FSApp.setOscDockCollapsed(false); document.getElementById('btnManAeroKerb').click(); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.8); window.FSApp.setOscChannel('forces');");
+  const liveFill = await evaluate("document.getElementById('replayScrubber').style.getPropertyValue('--fill')");
+  await evaluate("window.FSApp.seekReplay(27)");
+  const kerbVerify = await evaluateJson(`(function () {
+    var sc = document.getElementById('replayScrubber');
+    var fill = parseFloat(sc.style.getPropertyValue('--fill'));
+    var expectedFill = (Number(sc.value) / Math.max(1, Number(sc.max))) * 100;
+    var snap = window.FSApp.getSnapshot();
+    var probe = window.FSApp.getSceneProbe();
+    var maxTwistDelta = 0;
+    for (var i = 0; i < 4; i += 1) {
+      maxTwistDelta = Math.max(maxTwistDelta, Math.abs(probe.torsionBars[i].rockerDeltaDeg - snap.torsionTwistDeg[i]));
+      maxTwistDelta = Math.max(maxTwistDelta, Math.abs(probe.torsionBars[i].vernierNeedleDeg - snap.torsionTwistDeg[i]));
+    }
+    var arbF = document.getElementById('elArbFront');
+    var arbR = document.getElementById('elArbRear');
+    var hover = document.getElementById('oscHoverReadout');
+    var texts = [arbF.textContent, arbR.textContent, hover.textContent, document.getElementById('elTbFL').textContent, document.getElementById('elDampFL').textContent];
+    return {
+      fill: fill,
+      expectedFill: expectedFill,
+      maxTwistDelta: maxTwistDelta,
+      arbFClipped: arbF.scrollWidth > arbF.clientWidth + 1,
+      arbRClipped: arbR.scrollWidth > arbR.clientWidth + 1,
+      hoverClipped: hover.scrollWidth > hover.clientWidth + 1,
+      hasNegZero: texts.some(function (t) { return /-0(?:\.0+)?(?:\D|$)/.test(t); }),
+      arbF: arbF.textContent,
+      arbR: arbR.textContent,
+      hover: hover.textContent
+    };
+  })()`);
+  check('replay scrubber --fill syncs with thumb, 3D twist/vernier match telemetry at custom ride height, and 1440x900 ARB/osc readouts never clip or show -0',
+    Math.abs(parseFloat(liveFill) - 100) < 0.2 &&
+      Math.abs(kerbVerify.fill - kerbVerify.expectedFill) < 0.2 &&
+      kerbVerify.maxTwistDelta < 0.01 &&
+      !kerbVerify.arbFClipped && !kerbVerify.arbRClipped && !kerbVerify.hoverClipped &&
+      !kerbVerify.hasNegZero,
+    JSON.stringify({ liveFill, kerbVerify }));
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
   await waitForViewport(client, 1280, 820);
 

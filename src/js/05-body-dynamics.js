@@ -1912,13 +1912,102 @@ function simIntegrate(sim, dt) {
   return evaluation;
 }
 
+function simCaptureReplaySnapshot(sim, evaluation) {
+  if (!sim || !sim.state) return null;
+  const st = sim.state;
+  const corners = evaluation && Array.isArray(evaluation.corners) ? evaluation.corners : null;
+  const tire = sim.tireState || { kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0] };
+  const exc = sim.excitation ? Object.assign({}, sim.excitation, {
+    params: sim.excitation.params ? Object.assign({}, sim.excitation.params) : null
+  }) : null;
+  const imp = sim.impulse ? Object.assign({}, sim.impulse, {
+    forceRoad: Array.isArray(sim.impulse.forceRoad) ? sim.impulse.forceRoad.slice() : [0, 0, 0],
+    offset: Array.isArray(sim.impulse.offset) ? sim.impulse.offset.slice() : null
+  }) : null;
+  const cornerSeed = Array.isArray(sim.cornerSeed)
+    ? sim.cornerSeed.map((s) => (s ? { thL: s.thL, thU: s.thU, spin: s.spin, rockerAngle: s.rockerAngle } : null))
+    : [null, null, null, null];
+  const cornerRatio = Array.isArray(sim.cornerRatio) ? sim.cornerRatio.slice() : [null, null, null, null];
+  return {
+    t: sim.time,
+    stepCount: sim.stepCount || 0,
+    geometryRevision: sim.geometryRevision,
+    physicsSignature: sim.reference && sim.reference.physicsSignature ? sim.reference.physicsSignature : '',
+    state: {
+      x: st.x, y: st.y, z: st.z,
+      vx: st.vx, vy: st.vy, vz: st.vz,
+      qw: st.qw, qx: st.qx, qy: st.qy, qz: st.qz,
+      wx: st.wx, wy: st.wy, wz: st.wz,
+      wheelOmega: st.wheelOmega ? st.wheelOmega.slice() : [0, 0, 0, 0],
+      wheelAngle: st.wheelAngle ? st.wheelAngle.slice() : [0, 0, 0, 0]
+    },
+    tireState: {
+      kappa: tire.kappa ? tire.kappa.slice() : [0, 0, 0, 0],
+      sigmaY: tire.sigmaY ? tire.sigmaY.slice() : [0, 0, 0, 0]
+    },
+    driverInput: sim.driverInput
+      ? { throttle: sim.driverInput.throttle, brake: sim.driverInput.brake }
+      : { throttle: 0, brake: 0 },
+    rackShift: sim.rackShift || 0,
+    steerApplied: sim.steerApplied || 0,
+    contact: sim.contact ? Object.assign({}, sim.contact) : simContactState(),
+    maneuverAlteredSpeed: Boolean(sim.maneuverAlteredSpeed),
+    excitation: exc,
+    impulse: imp,
+    roadHeight: corners ? [corners[0].roadY, corners[1].roadY, corners[2].roadY, corners[3].roadY] : [0, 0, 0, 0],
+    roadVel: corners ? [corners[0].roadVelY, corners[1].roadVelY, corners[2].roadVelY, corners[3].roadVelY] : [0, 0, 0, 0],
+    flags: sim.flags ? Object.assign({}, sim.flags) : { holding: true, sliding: false, finite: true, boundary: false, recovered: false },
+    solverDegraded: Boolean(sim.solverDegraded),
+    solverFailed: Boolean(sim.solverFailed),
+    cornerSeed,
+    cornerRatio
+  };
+}
+
 function simStep(sim, dt = SIM_DT) {
   if (!sim || !sim.state) return null;
   simSyncPrevVisual(sim);
   const evaluation = simIntegrate(sim, dt);
   if (evaluation && evaluation.contactNext) sim.contact = evaluation.contactNext;
   if (typeof sim.onSample === 'function' && evaluation && (sim.stepCount % SIM_SAMPLE_STRIDE === 0)) {
-    const corners = evaluation.corners;
+    // Evaluate post-integration state & time non-destructively (strictly
+    // restoring cornerSeed & cornerRatio for O1) so Oscilloscope scalar traces
+    // and Replay Freeze-Frame snapshots correspond to the exact same instant.
+    const hasSeed = Array.isArray(sim.cornerSeed);
+    const seed0 = hasSeed ? sim.cornerSeed[0] : null;
+    const seed1 = hasSeed ? sim.cornerSeed[1] : null;
+    const seed2 = hasSeed ? sim.cornerSeed[2] : null;
+    const seed3 = hasSeed ? sim.cornerSeed[3] : null;
+    const hasRatio = Array.isArray(sim.cornerRatio);
+    const ratio0 = hasRatio ? sim.cornerRatio[0] : null;
+    const ratio1 = hasRatio ? sim.cornerRatio[1] : null;
+    const ratio2 = hasRatio ? sim.cornerRatio[2] : null;
+    const ratio3 = hasRatio ? sim.cornerRatio[3] : null;
+    let sampleEval = evaluation;
+    let replaySnap = null;
+    try {
+      replaySnap = simCaptureReplaySnapshot(sim, null);
+      sampleEval = simEvaluate(sim, dt);
+      if (replaySnap && sampleEval && Array.isArray(sampleEval.corners)) {
+        const sc = sampleEval.corners;
+        replaySnap.roadHeight = [sc[0].roadY, sc[1].roadY, sc[2].roadY, sc[3].roadY];
+        replaySnap.roadVel = [sc[0].roadVelY, sc[1].roadVelY, sc[2].roadVelY, sc[3].roadVelY];
+      }
+    } finally {
+      if (hasSeed) {
+        sim.cornerSeed[0] = seed0;
+        sim.cornerSeed[1] = seed1;
+        sim.cornerSeed[2] = seed2;
+        sim.cornerSeed[3] = seed3;
+      }
+      if (hasRatio) {
+        sim.cornerRatio[0] = ratio0;
+        sim.cornerRatio[1] = ratio1;
+        sim.cornerRatio[2] = ratio2;
+        sim.cornerRatio[3] = ratio3;
+      }
+    }
+    const corners = sampleEval.corners;
     const rhFBase = typeof DESIGN_RIDE_HEIGHT_F === 'number' ? DESIGN_RIDE_HEIGHT_F : 30;
     const rhRBase = typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45;
     const rhF = rhFBase + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000;
@@ -1940,9 +2029,9 @@ function simStep(sim, dt = SIM_DT) {
     }
     sim.onSample({
       t: sim.time,
-      heaveMm: evaluation.refPos.y * 1000,
-      pitchDeg: evaluation.euler.pitch * RAD,
-      rollDeg: evaluation.euler.roll * RAD,
+      heaveMm: sampleEval.refPos.y * 1000,
+      pitchDeg: sampleEval.euler.pitch * RAD,
+      rollDeg: sampleEval.euler.roll * RAD,
       rhF,
       rhR,
       loads: [corners[0].force, corners[1].force, corners[2].force, corners[3].force],
@@ -1955,21 +2044,22 @@ function simStep(sim, dt = SIM_DT) {
       bumpF: [corners[0].bumpStopForce, corners[1].bumpStopForce, corners[2].bumpStopForce, corners[3].bumpStopForce],
       speedKph,
       wheelKph: [wOm[0] * wheelR * 3.6, wOm[1] * wheelR * 3.6, wOm[2] * wheelR * 3.6, wOm[3] * wheelR * 3.6],
-      accelLongG: evaluation.accelLongG || 0,
-      accelLatG: evaluation.accelLatG || 0,
-      yawRateDeg: evaluation.omegaRoad[1] * RAD,
+      accelLongG: sampleEval.accelLongG || 0,
+      accelLatG: sampleEval.accelLatG || 0,
+      yawRateDeg: sampleEval.omegaRoad[1] * RAD,
       understeerDeg,
       lockWheel,
       steerDeg: sim.steerApplied || 0,
-      downforceN: evaluation.aero ? evaluation.aero.downforceN : 0,
-      dragN: evaluation.aero ? evaluation.aero.dragN : 0,
+      downforceN: sampleEval.aero ? sampleEval.aero.downforceN : 0,
+      dragN: sampleEval.aero ? sampleEval.aero.dragN : 0,
       posX: sim.state.x,
       posZ: sim.state.z,
       lifted: corners[0].force <= 1 || corners[1].force <= 1 || corners[2].force <= 1 || corners[3].force <= 1,
       bottomed: rhF <= 0 || rhR <= 0 ||
         corners[0].remainingGapMm <= 0 || corners[1].remainingGapMm <= 0 ||
         corners[2].remainingGapMm <= 0 || corners[3].remainingGapMm <= 0,
-      excitationActive: Boolean(sim.excitation || sim.impulse)
+      excitationActive: Boolean(sim.excitation || sim.impulse),
+      replay: replaySnap
     });
   }
   if (sim.excitation && sim.excitation.loop) {
@@ -2211,6 +2301,7 @@ function simBuildModel(sim, source = state, options = null) {
   const springCompressionMm = new Array(cornerCount);
   const damperCompressionRate = new Array(cornerCount);
   const torsionTwistDeg = new Array(cornerCount);
+  const torsionTorqueNm = new Array(cornerCount);
   for (let i = 0; i < cornerCount; i += 1) {
     const corner = corners[i];
     if (designRow && Number.isFinite(corner.coilLength)) {
@@ -2226,6 +2317,10 @@ function simBuildModel(sim, source = state, options = null) {
     } else {
       torsionTwistDeg[i] = 0;
     }
+    const dThetaDy = (reference.torsionRatio && Number.isFinite(i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear))
+      ? (i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear)
+      : (i < 2 ? 12.0337 : 9.1791);
+    torsionTorqueNm[i] = Math.max(0, corner.springForce) / Math.max(dThetaDy, 1e-3);
     if (Number.isFinite(corner.lengthDot)) {
       damperCompressionRate[i] = -corner.lengthDot;
     } else {
@@ -2233,6 +2328,10 @@ function simBuildModel(sim, source = state, options = null) {
       damperCompressionRate[i] = -corner.cornerVelocityY * ratio;
     }
   }
+  const arbTorqueNm = {
+    front: corners[1] ? Math.abs(corners[1].arbForce) * 0.105 : 0,
+    rear: corners[3] ? Math.abs(corners[3].arbForce) * 0.135 : 0
+  };
   const aeroDownforceN = evaluation.aero ? evaluation.aero.downforceN : 0;
   const forceError = Math.abs(sumLoads + reference.mass * vertical[1] - aeroDownforceN);
   const momentXError = Math.abs(evaluation.moment[0]);
@@ -2400,6 +2499,8 @@ function simBuildModel(sim, source = state, options = null) {
     springCompressionMm,
     damperCompressionRate,
     torsionTwistDeg,
+    torsionTorqueNm,
+    arbTorqueNm,
     springForce: corners.map((corner) => corner.springForce),
     dampingForce: corners.map((corner) => corner.dampingForce),
     arbForce: corners.map((corner) => corner.arbForce),
@@ -2448,6 +2549,119 @@ function simBuildModel(sim, source = state, options = null) {
     contactPoints,
     wheelCenters
   });
+}
+
+/**
+ * Evaluate a historical 100 Hz replay snapshot non-destructively against the
+ * live simulation reference. Strictly restores every live solver field,
+ * contact state, cornerSeed and cornerRatio inside try/finally so seed
+ * writeback (O1) is impossible.
+ */
+function simBuildReplayModel(sim, snap, source = state, meta = null) {
+  if (!sim || !snap || !snap.state) return sim ? simBuildModel(sim, source) : computeStatic(source);
+  const savedState = sim.state;
+  const savedTime = sim.time;
+  const savedTireState = sim.tireState;
+  const savedDriverInput = sim.driverInput;
+  const savedRackShift = sim.rackShift;
+  const savedSteerApplied = sim.steerApplied;
+  const savedContact = sim.contact;
+  const savedExcitation = sim.excitation;
+  const savedImpulse = sim.impulse;
+  const savedManeuverAlteredSpeed = sim.maneuverAlteredSpeed;
+  const savedFlags = sim.flags;
+  const savedSolverDegraded = sim.solverDegraded;
+  const savedSolverFailed = sim.solverFailed;
+  const hasSeed = Array.isArray(sim.cornerSeed);
+  const seed0 = hasSeed ? sim.cornerSeed[0] : null;
+  const seed1 = hasSeed ? sim.cornerSeed[1] : null;
+  const seed2 = hasSeed ? sim.cornerSeed[2] : null;
+  const seed3 = hasSeed ? sim.cornerSeed[3] : null;
+  const hasRatio = Array.isArray(sim.cornerRatio);
+  const ratio0 = hasRatio ? sim.cornerRatio[0] : null;
+  const ratio1 = hasRatio ? sim.cornerRatio[1] : null;
+  const ratio2 = hasRatio ? sim.cornerRatio[2] : null;
+  const ratio3 = hasRatio ? sim.cornerRatio[3] : null;
+  const st = snap.state;
+  try {
+    sim.state = {
+      x: st.x, y: st.y, z: st.z,
+      vx: st.vx, vy: st.vy, vz: st.vz,
+      qw: st.qw, qx: st.qx, qy: st.qy, qz: st.qz,
+      wx: st.wx, wy: st.wy, wz: st.wz,
+      wheelOmega: st.wheelOmega ? st.wheelOmega.slice() : [0, 0, 0, 0],
+      wheelAngle: st.wheelAngle ? st.wheelAngle.slice() : [0, 0, 0, 0]
+    };
+    sim.time = snap.t;
+    sim.tireState = snap.tireState
+      ? { kappa: snap.tireState.kappa.slice(), sigmaY: snap.tireState.sigmaY.slice() }
+      : { kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0] };
+    sim.driverInput = snap.driverInput
+      ? { throttle: snap.driverInput.throttle, brake: snap.driverInput.brake }
+      : { throttle: 0, brake: 0 };
+    sim.rackShift = Number.isFinite(snap.rackShift) ? snap.rackShift : 0;
+    sim.steerApplied = Number.isFinite(snap.steerApplied) ? snap.steerApplied : 0;
+    sim.contact = snap.contact ? Object.assign({}, snap.contact) : simContactState();
+    sim.excitation = snap.excitation ? Object.assign({}, snap.excitation) : null;
+    sim.impulse = snap.impulse ? Object.assign({}, snap.impulse) : null;
+    sim.maneuverAlteredSpeed = Boolean(snap.maneuverAlteredSpeed);
+    sim.flags = snap.flags ? Object.assign({}, snap.flags) : savedFlags;
+    sim.solverDegraded = Boolean(snap.solverDegraded);
+    sim.solverFailed = Boolean(snap.solverFailed);
+    if (hasSeed && Array.isArray(snap.cornerSeed)) {
+      for (let i = 0; i < 4; i += 1) {
+        const s = snap.cornerSeed[i];
+        sim.cornerSeed[i] = s ? { thL: s.thL, thU: s.thU, spin: s.spin, rockerAngle: s.rockerAngle } : null;
+      }
+    }
+    if (hasRatio && Array.isArray(snap.cornerRatio)) {
+      for (let i = 0; i < 4; i += 1) {
+        sim.cornerRatio[i] = snap.cornerRatio[i];
+      }
+    }
+    const model = simBuildModel(sim, source);
+    if (model && model.sim) {
+      model.sim.running = false;
+      model.sim.replay = true;
+      model.sim.time = snap.t;
+      model.sim.liveTime = savedTime;
+    }
+    if (model) {
+      model.replay = Object.assign({
+        active: true,
+        time: snap.t,
+        liveTime: savedTime,
+        stepCount: snap.stepCount || 0
+      }, meta || {});
+    }
+    return model;
+  } finally {
+    sim.state = savedState;
+    sim.time = savedTime;
+    sim.tireState = savedTireState;
+    sim.driverInput = savedDriverInput;
+    sim.rackShift = savedRackShift;
+    sim.steerApplied = savedSteerApplied;
+    sim.contact = savedContact;
+    sim.excitation = savedExcitation;
+    sim.impulse = savedImpulse;
+    sim.maneuverAlteredSpeed = savedManeuverAlteredSpeed;
+    sim.flags = savedFlags;
+    sim.solverDegraded = savedSolverDegraded;
+    sim.solverFailed = savedSolverFailed;
+    if (hasSeed) {
+      sim.cornerSeed[0] = seed0;
+      sim.cornerSeed[1] = seed1;
+      sim.cornerSeed[2] = seed2;
+      sim.cornerSeed[3] = seed3;
+    }
+    if (hasRatio) {
+      sim.cornerRatio[0] = ratio0;
+      sim.cornerRatio[1] = ratio1;
+      sim.cornerRatio[2] = ratio2;
+      sim.cornerRatio[3] = ratio3;
+    }
+  }
 }
 
 /* ------------------------------ stage-02 self-tests ------------------------------ */
@@ -2776,9 +2990,11 @@ if (typeof FS !== 'undefined' && FS && FS.dynamics) {
     simEvaluate,
     simIntegrate,
     simStep,
+    simCaptureReplaySnapshot,
     simRunFor,
     simAdvance,
     simBuildModel,
+    simBuildReplayModel,
     runDynamicSelfTests,
     runDynamicSelfTestsChunked
   });

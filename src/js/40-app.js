@@ -55,9 +55,211 @@ const MAX_CONSECUTIVE_FRAME_ERRORS = 5;
 let webglContextLost = false;
 let webglCanvas = null;
 
+const REPLAY = {
+  active: false,
+  index: -1,
+  snapshot: null,
+  model: null,
+  tRel: 0
+};
+
+function replaySamples() {
+  return typeof oscActiveSeriesSamples === 'function' ? oscActiveSeriesSamples() : [];
+}
+
+function isReplaySnapshotCompatible(snap) {
+  if (!snap || !snap.state || !SIM || !SIM.reference) return false;
+  if (snap.geometryRevision !== SIM.geometryRevision) return false;
+  if (snap.physicsSignature && SIM.reference.physicsSignature && snap.physicsSignature !== SIM.reference.physicsSignature) {
+    return false;
+  }
+  return true;
+}
+
+function clearReplayState() {
+  REPLAY.active = false;
+  REPLAY.index = -1;
+  REPLAY.snapshot = null;
+  REPLAY.model = null;
+  REPLAY.tRel = 0;
+}
+
 function liveModel() {
   if (!SIM) return computeStatic(state);
   return simBuildModel(SIM, state);
+}
+
+function activeDisplayModel() {
+  if (REPLAY.active && REPLAY.snapshot && SIM && isReplaySnapshotCompatible(REPLAY.snapshot) && typeof simBuildReplayModel === 'function') {
+    const samples = replaySamples();
+    return simBuildReplayModel(SIM, REPLAY.snapshot, state, {
+      index: REPLAY.index,
+      tRel: REPLAY.tRel,
+      count: samples.length
+    });
+  }
+  return liveModel();
+}
+
+function getReplayState() {
+  const samples = replaySamples();
+  const count = samples.length;
+  const dtSec = typeof OSC_DT === 'number' ? OSC_DT : 0.01;
+  const liveTime = SIM && Number.isFinite(SIM.time) ? SIM.time : 0;
+  const active = Boolean(REPLAY.active && REPLAY.snapshot && isReplaySnapshotCompatible(REPLAY.snapshot));
+  const index = active ? clamp(REPLAY.index, 0, Math.max(0, count - 1)) : (count > 0 ? count - 1 : -1);
+  const time = active && REPLAY.snapshot ? REPLAY.snapshot.t : liveTime;
+  const startTime = count > 0 ? samples[0].t : liveTime;
+  const endTime = count > 0 ? samples[count - 1].t : liveTime;
+  return {
+    active,
+    index,
+    count,
+    time,
+    tRel: active ? REPLAY.tRel : (count > 0 && Number.isFinite(samples[count - 1].tRel) ? samples[count - 1].tRel : Math.max(0, endTime - startTime)),
+    liveTime,
+    startTime,
+    endTime,
+    durationSec: count > 1 ? Math.max(0, endTime - startTime) : 0,
+    dtSec,
+    playbackRate: Number.isFinite(state.playbackRate) ? state.playbackRate : 1,
+    running: Boolean(!active && SIM && SIM.running)
+  };
+}
+
+function seekReplay(index, options = {}) {
+  const samples = replaySamples();
+  if (!SIM || !samples.length) return window.FSApp ? window.FSApp.getSnapshot() : null;
+  const clamped = clamp(Math.round(Number(index) || 0), 0, samples.length - 1);
+  const sample = samples[clamped];
+  const snap = sample && sample.replay ? sample.replay : null;
+  if (!snap || !isReplaySnapshotCompatible(snap) || typeof simBuildReplayModel !== 'function') {
+    return window.FSApp ? window.FSApp.getSnapshot() : null;
+  }
+  const dtSec = typeof OSC_DT === 'number' ? OSC_DT : 0.01;
+  SIM.running = false;
+  SIM.accumulator = 0;
+  REPLAY.active = true;
+  REPLAY.index = clamped;
+  REPLAY.snapshot = snap;
+  REPLAY.tRel = Number.isFinite(sample.tRel) ? sample.tRel : clamped * dtSec;
+  const model = simBuildReplayModel(SIM, snap, state, {
+    index: clamped,
+    tRel: REPLAY.tRel,
+    count: samples.length
+  });
+  REPLAY.model = model;
+  updateSceneFromModel(model);
+  if (typeof snapCameraToCar === 'function') snapCameraToCar({ snapChaseYaw: true });
+  UI.refreshTelemetry(model);
+  if (options.syncOsc !== false && typeof oscSyncReplayCursor === 'function') {
+    oscSyncReplayCursor(clamped);
+  } else if (typeof OSC !== 'undefined' && OSC) {
+    OSC.replayIndex = clamped;
+    OSC.dirty = true;
+    if (typeof oscDraw === 'function') oscDraw(true);
+  }
+  if (UI.syncSimControls) UI.syncSimControls(model);
+  return window.FSApp ? window.FSApp.getSnapshot() : null;
+}
+
+function seekReplayTime(tSec, options = {}) {
+  const samples = replaySamples();
+  const target = Number(tSec);
+  if (!samples.length || !Number.isFinite(target)) {
+    return window.FSApp ? window.FSApp.getSnapshot() : null;
+  }
+  const tFirst = samples[0].t;
+  const tLast = samples[samples.length - 1].t;
+  const useAbs = target >= tFirst - 0.015 && target <= tLast + 0.015;
+  const hasRel = Number.isFinite(samples[0].tRel);
+  const dtSec = typeof OSC_DT === 'number' ? OSC_DT : 0.01;
+  let bestIdx = 0;
+  let bestDiff = Infinity;
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i];
+    const candidate = useAbs ? s.t : (hasRel ? s.tRel : i * dtSec);
+    const diff = Math.abs(candidate - target);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  return seekReplay(bestIdx, options);
+}
+
+function exitReplay(options = {}) {
+  const resume = Boolean(options && options.resume);
+  const silent = Boolean(options && options.silent);
+  const wasActive = REPLAY.active;
+  clearReplayState();
+  if (!options.skipOscSync && typeof oscSyncReplayCursor === 'function') {
+    oscSyncReplayCursor(-1, { keepHover: Boolean(options.keepOscHover) });
+  }
+  if (SIM && resume) SIM.running = true;
+  if (!options.skipRender && SIM && !appDisposed && booted) {
+    const model = liveModel();
+    updateSceneFromModel(model);
+    if (wasActive && typeof snapCameraToCar === 'function') snapCameraToCar({ snapChaseYaw: true });
+    UI.refreshTelemetry(model);
+    if (UI.syncSimControls) UI.syncSimControls(model);
+  } else if (UI.syncSimControls) {
+    UI.syncSimControls(UI.lastModel);
+  }
+  if (!silent && wasActive && typeof showToast === 'function') {
+    showToast(resume ? '已退出回放定格，恢复实时仿真' : '已退出回放定格，回到最新时刻');
+  }
+  return window.FSApp ? window.FSApp.getSnapshot() : null;
+}
+
+function stepSimulation(dtSec = 0.01) {
+  if (!SIM) SIM = simCreate(state);
+  const dt = Number.isFinite(Number(dtSec)) ? Number(dtSec) : 0.01;
+  if (Math.abs(dt) < 1e-9) return window.FSApp ? window.FSApp.getSnapshot() : null;
+  const oscDt = typeof OSC_DT === 'number' ? OSC_DT : 0.01;
+  const samples = replaySamples();
+  if (dt < 0) {
+    const frames = Math.max(1, Math.round(Math.abs(dt) / oscDt));
+    if (!samples.length) {
+      SIM.running = false;
+      SIM.accumulator = 0;
+      if (UI.syncSimControls) UI.syncSimControls(UI.lastModel);
+      if (typeof showToast === 'function') showToast('暂无可回退的 100 Hz 回放缓冲帧');
+      return window.FSApp ? window.FSApp.getSnapshot() : null;
+    }
+    if (REPLAY.active) {
+      return seekReplay(Math.max(0, REPLAY.index - frames));
+    }
+    const lastIdx = samples.length - 1;
+    const lastT = samples[lastIdx] ? samples[lastIdx].t : -Infinity;
+    const targetIdx = Math.abs(SIM.time - lastT) <= oscDt * 0.55
+      ? Math.max(0, lastIdx - frames)
+      : lastIdx;
+    return seekReplay(targetIdx);
+  }
+  if (REPLAY.active && samples.length) {
+    const frames = Math.max(1, Math.round(dt / oscDt));
+    if (REPLAY.index < samples.length - 1) {
+      return seekReplay(Math.min(samples.length - 1, REPLAY.index + frames));
+    }
+    exitReplay({ resume: false, silent: true, skipRender: true });
+  }
+  SIM.running = false;
+  SIM.accumulator = 0;
+  SIM.advanceCarry = 0;
+  const clampedDt = clamp(dt, SIM_DT, 10);
+  const steps = Math.max(1, Math.round(clampedDt / SIM_DT));
+  if (typeof simStep === 'function') {
+    for (let i = 0; i < steps; i += 1) simStep(SIM, SIM_DT);
+  }
+  if (typeof simSyncPrevVisual === 'function') simSyncPrevVisual(SIM);
+  const model = simBuildModel(SIM, state);
+  updateSceneFromModel(model);
+  if (typeof snapCameraToCar === 'function') snapCameraToCar({ snapChaseYaw: true });
+  UI.refreshTelemetry(model);
+  if (UI.syncSimControls) UI.syncSimControls(model);
+  if (typeof oscDraw === 'function') oscDraw(true);
+  return window.FSApp ? window.FSApp.getSnapshot() : null;
 }
 
 function calibrateRack(sim, steerDeg) {
@@ -88,6 +290,7 @@ function updateSceneFromModel(model, { updateLabels = true } = {}) {
 }
 
 function cancelExperimentCapture(sim) {
+  clearReplayState();
   if (sim && typeof simStopExcitation === 'function') simStopExcitation(sim);
   RIG_CONFIG.input.excitation = null;
   if (typeof oscResetExperiment === 'function') oscResetExperiment();
@@ -153,11 +356,13 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
   if (PENDING.rebuild) { PENDING.lastPolicy = 'pending'; return; }
   const staleGeometry = !SIM || geometryRevisionFor(state) !== SIM.geometryRevision;
   if (rebuild || staleGeometry) {
+    if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
     requestRebuild(staleGeometry ? 'geometry' : reason);
     return;
   }
   const stalePhysics = !SIM.reference || SIM.reference.physicsSignature !== physicsSignature(state);
   if (stalePhysics) {
+    if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
     const prevRegime = SIM.reference && SIM.reference.source ? SIM.reference.source.regime : 'static';
     const prevSpeed = SIM.reference && SIM.reference.source ? SIM.reference.source.speedKph : 0;
     const prevLatG = SIM.reference && SIM.reference.source ? SIM.reference.source.targetLatG : 0;
@@ -197,6 +402,7 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
   const wantSteer = clamp(trimSteer + state.steer, -18, 18);
   const staleSteer = !nearly(SIM.steerApplied, wantSteer, 1e-12);
   if (staleSteer) {
+    if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
     SIM.rackShift = calibrateRack(SIM, wantSteer);
     SIM.steerApplied = wantSteer;
     const model = simBuildModel(SIM, state);
@@ -208,11 +414,15 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
   PENDING.lastPolicy = 'display';
   if (typeof applyXray === 'function') applyXray();
   if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
-  UI.refreshTelemetry(UI.lastModel);
-  if (UI.lastModel) {
-    updateOverlays(UI.lastModel);
-    S.scene.updateMatrixWorld(false);
+  const displayModel = REPLAY.active ? activeDisplayModel() : UI.lastModel;
+  if (displayModel) {
+    if (REPLAY.active) updateSceneFromModel(displayModel);
+    else {
+      updateOverlays(displayModel);
+      S.scene.updateMatrixWorld(false);
+    }
   }
+  UI.refreshTelemetry(displayModel);
   if (UI.initialized) UI.updateLabelPositions();
 }
 
@@ -239,7 +449,7 @@ function formatLocalDate(date = new Date()) {
 
 function exportScreenshot() {
   if (!S.renderer) return false;
-  const model = PENDING.rebuild && UI.lastModel ? UI.lastModel : liveModel();
+  const model = PENDING.rebuild && UI.lastModel ? UI.lastModel : activeDisplayModel();
   updateSceneFromModel(model);
   S.renderer.render(S.scene, S.camera);
 
@@ -585,7 +795,7 @@ function bindGlobalAPI() {
       return Object.assign({}, base, { kinematicsCurve });
     },
     getSnapshot: () => {
-      const model = liveModel();
+      const model = activeDisplayModel();
       const tests = (UI.selfTestCache && UI.selfTestCache.staticTests) || (UI.selfTests.length ? UI.selfTests : runSelfTests(state));
       const diag = getCarDiagnostics();
       return {
@@ -659,6 +869,9 @@ function bindGlobalAPI() {
         torsionTwistDeg: model.torsionTwistDeg
           ? model.torsionTwistDeg.slice()
           : (Array.isArray(diag.torsionTwistDeg) ? diag.torsionTwistDeg.slice() : null),
+        torsionTorqueNm: model.torsionTorqueNm ? model.torsionTorqueNm.slice() : null,
+        arbTorqueNm: model.arbTorqueNm ? Object.assign({}, model.arbTorqueNm) : null,
+        replay: getReplayState(),
         springRateCoil: model.springRateCoil ? model.springRateCoil.slice() : null,
         damperRateWheel: model.damperRateWheel ? model.damperRateWheel.slice() : null,
         damperRateShaft: model.damperRateShaft ? model.damperRateShaft.slice() : null,
@@ -801,15 +1014,27 @@ function bindGlobalAPI() {
       return window.FSApp.getSnapshot();
     },
     setSimRunning: (running) => {
-      if (SIM) SIM.running = Boolean(running);
-      if (UI.syncSimControls) UI.syncSimControls();
+      const next = Boolean(running);
+      if (next && REPLAY.active) {
+        return exitReplay({ resume: true, silent: true });
+      }
+      if (SIM) SIM.running = next;
+      if (UI.syncSimControls) UI.syncSimControls(activeDisplayModel());
       return window.FSApp.getSnapshot();
     },
     toggleSimRunning: () => {
+      if (REPLAY.active) {
+        return exitReplay({ resume: true, silent: true });
+      }
       if (SIM) SIM.running = !SIM.running;
-      if (UI.syncSimControls) UI.syncSimControls();
+      if (UI.syncSimControls) UI.syncSimControls(activeDisplayModel());
       return window.FSApp.getSnapshot();
     },
+    stepSimulation: (dtSec = 0.01) => stepSimulation(dtSec),
+    seekReplay: (index) => seekReplay(index),
+    seekReplayTime: (tSec) => seekReplayTime(tSec),
+    exitReplay: (options = {}) => exitReplay(options),
+    getReplayState: () => getReplayState(),
     resetDynamics: (options = {}) => {
       if (!SIM) SIM = simCreate(state);
       if (SIM.geometryRevision !== geometryRevisionFor(state)) {
@@ -830,12 +1055,14 @@ function bindGlobalAPI() {
     },
     impulse: (kind = 'heave', scale = 1) => {
       if (!SIM) SIM = simCreate(state);
+      if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
       simApplyImpulse(SIM, kind, scale);
       if (typeof oscBeginRun === 'function') oscBeginRun('impulse' + kind.charAt(0).toUpperCase() + kind.slice(1), SIM.time, { duration: SIM_IMPULSE_SECONDS, tailDuration: 1.8 });
       if (UI.syncSimControls) UI.syncSimControls();
       return window.FSApp.getSnapshot();
     },
     runExcitation: (kind, params = {}) => {
+      if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
       const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
       if (preset && preset.category === 'maneuver' && typeof simulationManeuver === 'function') {
         simulationManeuver(kind, params);
@@ -888,6 +1115,7 @@ function bindGlobalAPI() {
     },
     advanceSimulation: (seconds = 0.5) => {
       if (!SIM) SIM = simCreate(state);
+      if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
       const duration = clamp(Number(seconds) || 0, 0, 10);
       const carry = Number.isFinite(SIM.advanceCarry) ? SIM.advanceCarry : 0;
       const total = carry + duration;
@@ -1035,7 +1263,7 @@ function animate(now) {
     UI.frameCount = (UI.frameCount || 0) + 1;
     processPendingRebuild(now);
 
-    if (SIM) {
+    if (SIM && !REPLAY.active) {
       const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
       const prevAcc = SIM.accumulator;
       const steps = simAdvance(SIM, frameDt * rate);
@@ -1165,6 +1393,8 @@ function disposeApp() {
     webglCanvas = null;
   }
   PENDING.rebuild = false;
+  clearReplayState();
+  if (typeof oscSetScrubHandlers === 'function') oscSetScrubHandlers(null, null);
   teardownUI();
   const result = teardownScene();
   if (window.FSApp) window.FSApp.ready = false;
@@ -1193,6 +1423,12 @@ function boot() {
     updateSceneFromModel(initialModel);
 
     initUI();
+    if (typeof oscSetScrubHandlers === 'function') {
+      oscSetScrubHandlers(
+        (index) => { seekReplay(index, { syncOsc: false }); },
+        () => { exitReplay({ resume: false, silent: true, skipOscSync: true }); }
+      );
+    }
     if (
       state.venue === 'provingGround' &&
       (restoredCameraMode === 'followOrbit' || restoredCameraMode === 'chase') &&

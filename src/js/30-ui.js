@@ -559,13 +559,27 @@ function applyChassisPresetUI(name) {
   showToast('已切换底盘原型：' + CHASSIS_PRESETS[name].label);
 }
 
+function playbackRateList() {
+  return (typeof PLAYBACK_RATES !== 'undefined' && Array.isArray(PLAYBACK_RATES) && PLAYBACK_RATES.length)
+    ? PLAYBACK_RATES
+    : [0.05, 0.1, 0.25, 0.5, 1, 2];
+}
+
 function updatePlaybackButtons() {
   const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
+  const rates = playbackRateList();
   $$('[data-playback-rate]').forEach((button) => {
     const matches = Math.abs(Number(button.dataset.playbackRate) - rate) < 1e-3;
     button.classList.toggle('is-active', matches);
     button.setAttribute('aria-pressed', String(matches));
   });
+  const topCycle = document.getElementById('btnTopSpeedCycle');
+  if (topCycle) topCycle.textContent = rate + '×';
+  const idx = rates.findIndex((r) => Math.abs(r - rate) < 1e-3);
+  const topDown = document.getElementById('btnTopSpeedDown');
+  const topUp = document.getElementById('btnTopSpeedUp');
+  if (topDown) topDown.disabled = idx <= 0;
+  if (topUp) topUp.disabled = idx >= 0 && idx >= rates.length - 1;
 }
 
 function applyPlaybackRate(rate) {
@@ -575,12 +589,36 @@ function applyPlaybackRate(rate) {
   showToast('回放倍率：' + state.playbackRate + '×');
 }
 
+function stepPlaybackRate(direction) {
+  const rates = playbackRateList();
+  const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
+  let idx = rates.findIndex((r) => Math.abs(r - rate) < 1e-3);
+  if (idx < 0) {
+    idx = rates.findIndex((r) => Math.abs(r - 1) < 1e-3);
+    if (idx < 0) idx = 0;
+  }
+  const nextIdx = clamp(idx + (direction >= 0 ? 1 : -1), 0, rates.length - 1);
+  if (nextIdx === idx) return state.playbackRate;
+  applyPlaybackRate(rates[nextIdx]);
+  return state.playbackRate;
+}
+
+function cyclePlaybackRate() {
+  const rates = playbackRateList();
+  const rate = Number.isFinite(state.playbackRate) ? state.playbackRate : 1;
+  const idx = rates.findIndex((r) => Math.abs(r - rate) < 1e-3);
+  const nextIdx = idx < 0 ? 0 : (idx + 1) % rates.length;
+  applyPlaybackRate(rates[nextIdx]);
+  return state.playbackRate;
+}
+
 function simulationExcitation(kind, params = {}) {
   const fromUI = Boolean(params && params._fromUI);
   const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
   if (preset && preset.category === 'maneuver') {
     return simulationManeuver(kind, params);
   }
+  if (typeof exitReplay === 'function') exitReplay({ resume: false, silent: true, skipRender: true });
   if (fromUI && SIM && SIM.excitation && SIM.excitation.loop && SIM.excitation.kind === kind) {
     stopActiveExcitationUI();
     return null;
@@ -834,6 +872,12 @@ function simulationReset({ settle = 0, toast = '姿态已重置到平衡位置',
 
 function simulationToggle() {
   if (!SIM) SIM = simCreate(state);
+  const replay = typeof getReplayState === 'function' ? getReplayState() : null;
+  if (replay && replay.active && typeof exitReplay === 'function') {
+    exitReplay({ resume: true, silent: true });
+    showToast('已退出回放定格，动力学仿真继续');
+    return;
+  }
   SIM.running = !SIM.running;
   syncSimControls(UI.lastModel);
   showToast(SIM.running ? '动力学仿真继续' : '动力学仿真已暂停');
@@ -841,6 +885,7 @@ function simulationToggle() {
 
 function simulationImpulse(kind, { fromUI = false } = {}) {
   if (!SIM) SIM = simCreate(state);
+  if (typeof exitReplay === 'function') exitReplay({ resume: false, silent: true, skipRender: true });
   const labels = { heave: '垂向脉冲', roll: '侧倾脉冲', pitch: '俯仰脉冲' };
   const excKind = 'impulse' + kind.charAt(0).toUpperCase() + kind.slice(1);
   if (fromUI && SIM.excitation && SIM.excitation.loop && SIM.excitation.kind === excKind) {
@@ -1875,41 +1920,108 @@ function renderSimStatus(model = UI.lastModel) {
     setText('simDetail', '静态参考');
     return;
   }
-  const running = SIM ? SIM.running : sim ? sim.running : true;
-  const time = SIM ? SIM.time : sim ? sim.time : 0;
-  const sliding = SIM ? SIM.flags.sliding : Boolean(sim && sim.sliding);
-  const holding = SIM ? SIM.flags.holding : Boolean(sim && sim.holding);
-  const stateText = sliding ? '切向滑移' : holding ? '静摩擦保持' : '瞬态';
+  const replay = typeof getReplayState === 'function' ? getReplayState() : null;
+  const isReplay = Boolean((model && model.replay && model.replay.active) || (replay && replay.active));
+  const running = !isReplay && (SIM ? SIM.running : sim ? sim.running : true);
+  const time = isReplay
+    ? (sim && Number.isFinite(sim.time) ? sim.time : (replay ? replay.time : 0))
+    : (SIM ? SIM.time : sim ? sim.time : 0);
+  const sliding = isReplay ? Boolean(sim && sim.sliding) : (SIM ? SIM.flags.sliding : Boolean(sim && sim.sliding));
+  const holding = isReplay ? Boolean(sim && sim.holding) : (SIM ? SIM.flags.holding : Boolean(sim && sim.holding));
+  const stateText = isReplay ? '回放定格' : (sliding ? '切向滑移' : holding ? '静摩擦保持' : '瞬态');
   const backlogMs = (Number.isFinite(sim && sim.backlog) ? sim.backlog : (Number.isFinite(sim && sim.accumulator) ? sim.accumulator : 0)) * 1000;
   const dropped = Number.isFinite(sim && sim.droppedTime) ? sim.droppedTime : 0;
   const stepHz = sim && sim.stepHz ? sim.stepHz : Math.round(1 / SIM_DT);
-  setText('simDetail', `${running ? '运行' : '暂停'} · t ${time.toFixed(2)} s · ${stepHz} Hz · ${stateText} · 积压 ${backlogMs.toFixed(1)} ms · 丢 ${dropped.toFixed(2)} s`);
+  setText('simDetail', `${running ? '运行' : '暂停'} · t ${time.toFixed(3)} s · ${stepHz} Hz · ${stateText} · 积压 ${backlogMs.toFixed(1)} ms · 丢 ${dropped.toFixed(2)} s`);
 }
 
 function syncSimControls(model = UI.lastModel) {
   const sim = model && model.sim ? model.sim : null;
-  const running = SIM ? SIM.running : sim ? sim.running : true;
-  const simTime = SIM ? SIM.time : sim ? sim.time : 0;
+  const replay = typeof getReplayState === 'function' ? getReplayState() : null;
+  const isReplay = Boolean((model && model.replay && model.replay.active) || (replay && replay.active));
+  const running = !isReplay && (SIM ? SIM.running : sim ? sim.running : true);
+  const simTime = isReplay
+    ? (sim && Number.isFinite(sim.time) ? sim.time : (replay ? replay.time : 0))
+    : (SIM ? SIM.time : sim ? sim.time : 0);
   const substeps = running ? (SIM ? SIM.lastSubsteps : sim ? sim.substeps : 0) : 0;
-  const sliding = SIM ? SIM.flags.sliding : Boolean(sim && sim.sliding);
+  const sliding = isReplay ? Boolean(sim && sim.sliding) : (SIM ? SIM.flags.sliding : Boolean(sim && sim.sliding));
+  const sampleCount = replay ? replay.count : 0;
+  const replayIndex = replay ? replay.index : -1;
+
   setText('simStatus', running ? '运行' : '暂停');
-  setText('simClock', `${simTime.toFixed(2)} s`);
+  setText('simClock', `${simTime.toFixed(3)} s`);
   const toggle = document.getElementById('btnSimToggle');
   if (toggle) toggle.textContent = running ? '暂停' : '继续';
+
+  const transportCard = document.querySelector('.sim-transport-card');
+  if (transportCard) transportCard.classList.toggle('is-replay', isReplay);
+
   const readout = document.querySelector('.sim-readout');
   if (readout) {
     readout.classList.toggle('is-paused', !running);
-    readout.classList.toggle('is-sliding', sliding);
+    readout.classList.toggle('is-replay', isReplay);
+    readout.classList.toggle('is-sliding', !isReplay && sliding);
   }
+  const modeBadge = document.getElementById('replayModeBadge');
+  if (modeBadge) {
+    modeBadge.textContent = isReplay ? '回放定格' : (running ? '实时' : '暂停定格');
+    modeBadge.classList.toggle('is-replay', isReplay);
+    modeBadge.classList.toggle('is-paused', !running && !isReplay);
+  }
+
+  const topbarTransport = document.getElementById('topbarTransport');
+  if (topbarTransport) {
+    topbarTransport.classList.toggle('is-paused', !running && !isReplay);
+    topbarTransport.classList.toggle('is-replay', isReplay);
+  }
+  const topToggle = document.getElementById('btnTopSimToggle');
+  if (topToggle) topToggle.textContent = running ? '暂停' : '继续';
+  setText('topSimClock', `${simTime.toFixed(3)} s`);
+  const topReplayBadge = document.getElementById('topReplayBadge');
+  if (topReplayBadge) topReplayBadge.hidden = !isReplay;
+  const topLiveBtn = document.getElementById('btnTopReplayLive');
+  if (topLiveBtn) topLiveBtn.hidden = !isReplay;
+  const liveBtn = document.getElementById('btnReplayLive');
+  if (liveBtn) liveBtn.hidden = !isReplay;
+  const oscLiveBtn = document.getElementById('btnOscReplayLive');
+  if (oscLiveBtn) oscLiveBtn.hidden = !isReplay;
+
+  const stepBackDisabled = sampleCount === 0;
+  const btnStepBack = document.getElementById('btnStepBack');
+  if (btnStepBack) btnStepBack.disabled = stepBackDisabled;
+  const btnTopStepBack = document.getElementById('btnTopStepBack');
+  if (btnTopStepBack) btnTopStepBack.disabled = stepBackDisabled;
+
+  const scrubber = document.getElementById('replayScrubber');
+  if (scrubber) {
+    scrubber.max = String(Math.max(0, sampleCount - 1));
+    scrubber.disabled = sampleCount < 2;
+    const val = sampleCount > 0
+      ? clamp(isReplay ? replayIndex : sampleCount - 1, 0, sampleCount - 1)
+      : 0;
+    scrubber.value = String(val);
+    if (sampleCount < 2) {
+      scrubber.style.setProperty('--fill', '0%');
+    } else {
+      refreshSliderFill(scrubber);
+    }
+    scrubber.setAttribute('aria-valuetext', `${isReplay ? '回放定格' : '实时'} t = ${simTime.toFixed(3)} s`);
+  }
+  setText('replayTimeReadout', `${isReplay ? '定格 ' : ''}t = ${simTime.toFixed(3)} s`);
+
   const telemetryReadout = document.querySelector('.sim-readout-telemetry');
   if (telemetryReadout) {
     telemetryReadout.classList.toggle('is-paused', !running);
-    telemetryReadout.classList.toggle('is-sliding', sliding);
+    telemetryReadout.classList.toggle('is-sliding', !isReplay && sliding);
   }
   setText('telemetrySimState', sim || SIM ? (running ? '运行' : '暂停') : '静态');
-  setText('telemetrySimTime', `${simTime.toFixed(2)} s`);
+  setText('telemetrySimTime', `${simTime.toFixed(3)} s`);
   const timeScale = SIM && Number.isFinite(SIM.timeScale) ? SIM.timeScale : (sim && Number.isFinite(sim.timeScale) ? sim.timeScale : 1);
-  setText('telemetrySimSteps', sim || SIM ? `${sim ? sim.stepHz : Math.round(1 / SIM_DT)} Hz · ${substeps} 子步/帧 · ${timeScale.toFixed(2)}×` : '—');
+  const stepLabel = isReplay
+    ? `回放定格 · 帧 ${replayIndex + 1}/${sampleCount}`
+    : `${sim ? sim.stepHz : Math.round(1 / SIM_DT)} Hz · ${substeps} 子步/帧 · ${timeScale.toFixed(2)}×`;
+  setText('telemetrySimSteps', sim || SIM ? stepLabel : '—');
+  updatePlaybackButtons();
   renderSimStatus(model);
   syncExcitationLoopUI(model);
 }
@@ -2068,11 +2180,81 @@ function refreshFrictionCard(model) {
   }
 }
 
+function refreshElasticCard(model) {
+  const card = document.getElementById('elasticCard');
+  if (!card || !model) return;
+  const isReplay = Boolean(model.replay && model.replay.active);
+  const sim = model.sim || null;
+  const running = !isReplay && (sim ? sim.running : (SIM ? SIM.running : true));
+  const t = sim && Number.isFinite(sim.time) ? sim.time : 0;
+  card.classList.toggle('is-replay', isReplay);
+
+  const steerDeg = sim && Number.isFinite(sim.steerApplied)
+    ? sim.steerApplied
+    : (Number.isFinite(state.steer) ? state.steer : 0);
+  setText('elasticSteer', `${formatSigned(steerDeg, 1)}°`);
+  setText('elasticClockTag', isReplay ? `定格 ${t.toFixed(3)}s` : (running ? '实时' : `暂停 ${t.toFixed(3)}s`));
+
+  const carTbs = (typeof CAR !== 'undefined' && CAR && Array.isArray(CAR.torsionBars)) ? CAR.torsionBars : [];
+  const twistArr = Array.isArray(model.torsionTwistDeg) ? model.torsionTwistDeg : [0, 0, 0, 0];
+  const torqueArr = Array.isArray(model.torsionTorqueNm) ? model.torsionTorqueNm : null;
+  const dampArr = Array.isArray(model.dampingForce) ? model.dampingForce : [0, 0, 0, 0];
+  const strokeArr = Array.isArray(model.springCompressionMm) ? model.springCompressionMm : [0, 0, 0, 0];
+  const bumpArr = Array.isArray(model.bumpStopForce) ? model.bumpStopForce : [0, 0, 0, 0];
+
+  for (let i = 0; i < CORNERS.length; i += 1) {
+    const key = CORNERS[i].key;
+    const tb = carTbs.find((entry) => entry && entry.corner && entry.corner.key === key) || null;
+    const twistDeg = Number.isFinite(twistArr[i]) ? twistArr[i] : (tb && Number.isFinite(tb.twistDeg) ? tb.twistDeg : 0);
+    const torqueNm = (torqueArr && Number.isFinite(torqueArr[i]))
+      ? torqueArr[i]
+      : (tb && Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0);
+    const dampN = Number.isFinite(dampArr[i]) ? dampArr[i] : 0;
+    const strokeMm = Number.isFinite(strokeArr[i]) ? strokeArr[i] : 0;
+    const bumpN = Number.isFinite(bumpArr[i]) ? bumpArr[i] : 0;
+
+    setText('elTb' + key, `${Math.round(torqueNm)}N·m · ${formatSigned(twistDeg, 1)}°`);
+    setText('elDamp' + key, `${formatSigned(dampN, 0)}N · ${formatSigned(strokeMm, 1)}mm`);
+    const bumpEl = document.getElementById('elBump' + key);
+    if (bumpEl) {
+      bumpEl.textContent = `${Math.round(bumpN)} N`;
+      bumpEl.classList.toggle('is-active-bump', bumpN > 1);
+    }
+  }
+
+  const carArbs = (typeof CAR !== 'undefined' && CAR && Array.isArray(CAR.arbs)) ? CAR.arbs : [];
+  const arbForceArr = Array.isArray(model.arbForce) ? model.arbForce : [0, 0, 0, 0];
+  const arbPairs = [
+    { axle: 'front', rightIdx: 1, leftIdx: 0, arm: 0.105, valId: 'elArbFront', boxId: 'elArbFrontBox' },
+    { axle: 'rear', rightIdx: 3, leftIdx: 2, arm: 0.135, valId: 'elArbRear', boxId: 'elArbRearBox' }
+  ];
+  for (const row of arbPairs) {
+    const arb = carArbs.find((entry) => entry && entry.axle === row.axle) || null;
+    const signedTwist = arb && Number.isFinite(arb.signedTwistDeg)
+      ? arb.signedTwistDeg
+      : ((Number(twistArr[row.rightIdx]) || 0) - (Number(twistArr[row.leftIdx]) || 0));
+    const transferN = Number.isFinite(arbForceArr[row.rightIdx]) ? arbForceArr[row.rightIdx] : 0;
+    const torqueNm = arb && Number.isFinite(arb.torqueNm)
+      ? arb.torqueNm
+      : (model.arbTorqueNm && Number.isFinite(model.arbTorqueNm[row.axle])
+        ? model.arbTorqueNm[row.axle]
+        : Math.abs(transferN) * row.arm);
+    setText(row.valId, `${formatSigned(signedTwist, 1)}° · ${Math.round(torqueNm)} N·m · ${formatSigned(transferN, 0)} N`);
+    const box = document.getElementById(row.boxId);
+    if (box) {
+      const active = Math.abs(signedTwist) >= 0.15 || Math.abs(transferN) >= 15;
+      box.classList.toggle('is-arb-pos', active && signedTwist >= 0);
+      box.classList.toggle('is-arb-neg', active && signedTwist < 0);
+    }
+  }
+}
+
 function refreshTelemetry(model) {
   UI.lastModel = model;
   if (!model) return;
   ensureStaticSelfTests({ defer: Boolean(UI.deferStaticSelfTests) });
   refreshGarageCard(model);
+  refreshElasticCard(model);
   refreshFrictionCard(model);
   const sim = model.sim || null;
   const loads = model.loads.slice();
@@ -2739,6 +2921,41 @@ function bindControls() {
 
   const btnSimToggle = document.getElementById('btnSimToggle');
   if (btnSimToggle) listenUI(btnSimToggle, 'click', simulationToggle);
+  const btnTopSimToggle = document.getElementById('btnTopSimToggle');
+  if (btnTopSimToggle) listenUI(btnTopSimToggle, 'click', simulationToggle);
+  const stepBackHandler = () => {
+    if (typeof stepSimulation === 'function') stepSimulation(-0.01);
+  };
+  const stepForwardHandler = () => {
+    if (typeof stepSimulation === 'function') stepSimulation(0.01);
+  };
+  const exitReplayLiveHandler = () => {
+    if (typeof exitReplay === 'function') exitReplay({ resume: true });
+  };
+  for (const id of ['btnStepBack', 'btnTopStepBack']) {
+    const el = document.getElementById(id);
+    if (el) listenUI(el, 'click', stepBackHandler);
+  }
+  for (const id of ['btnStepForward', 'btnTopStepForward']) {
+    const el = document.getElementById(id);
+    if (el) listenUI(el, 'click', stepForwardHandler);
+  }
+  for (const id of ['btnReplayLive', 'btnTopReplayLive', 'btnOscReplayLive']) {
+    const el = document.getElementById(id);
+    if (el) listenUI(el, 'click', exitReplayLiveHandler);
+  }
+  const btnTopSpeedDown = document.getElementById('btnTopSpeedDown');
+  if (btnTopSpeedDown) listenUI(btnTopSpeedDown, 'click', () => stepPlaybackRate(-1));
+  const btnTopSpeedUp = document.getElementById('btnTopSpeedUp');
+  if (btnTopSpeedUp) listenUI(btnTopSpeedUp, 'click', () => stepPlaybackRate(1));
+  const btnTopSpeedCycle = document.getElementById('btnTopSpeedCycle');
+  if (btnTopSpeedCycle) listenUI(btnTopSpeedCycle, 'click', () => cyclePlaybackRate());
+  const replayScrubber = document.getElementById('replayScrubber');
+  if (replayScrubber) {
+    listenUI(replayScrubber, 'input', (event) => {
+      if (typeof seekReplay === 'function') seekReplay(Number(event.target.value));
+    });
+  }
   const btnSimReset = document.getElementById('btnSimReset');
   if (btnSimReset) listenUI(btnSimReset, 'click', () => simulationReset({ settle: 0 }));
   const btnSimSettle = document.getElementById('btnSimSettle');
@@ -2832,6 +3049,18 @@ function bindKeyboard() {
     const key = event.key.toLowerCase();
     if (event.key === ' ' || event.code === 'Space') {
       simulationToggle();
+      event.preventDefault();
+    } else if (event.key === ',' || event.key === '[') {
+      if (typeof stepSimulation === 'function') stepSimulation(-0.01);
+      event.preventDefault();
+    } else if (event.key === '.' || event.key === ']') {
+      if (typeof stepSimulation === 'function') stepSimulation(0.01);
+      event.preventDefault();
+    } else if (event.key === '-' || event.key === '_') {
+      stepPlaybackRate(-1);
+      event.preventDefault();
+    } else if (event.key === '=' || event.key === '+') {
+      stepPlaybackRate(1);
       event.preventDefault();
     } else if (key === 'i') {
       simulationImpulse('heave');

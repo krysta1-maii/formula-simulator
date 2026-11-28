@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 
 export const ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
-export const APP_VERSION = '0.7.0';
+export const APP_VERSION = '0.8.0';
 function resolveCommit() {
   try {
     return execFileSync('git', ['rev-parse', '--short', 'HEAD'], {

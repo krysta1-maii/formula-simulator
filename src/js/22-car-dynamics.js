@@ -2082,10 +2082,11 @@ function updateAntiRollBars(model) {
       const uArb = applyArbThermalMaterial(arb.barMaterial, diff, arbForceN, _vizEmissive);
 
       // Layer 3: Coaxial 3D curved restoring-torque arc arrow (hidden when twist ~ 0).
+      const arbTorqueApprox = Math.abs(arbForceN) * arb.armLength;
+      arb.torqueNm = arbTorqueApprox;
       if (arb.torqueArrow) {
         const sweepDeg = Math.abs(diff) < 0.002 ? 0 : (28 + uArb * 222);
         const restoreDir = Math.abs(diff) < 0.002 ? 0 : -Math.sign(diff);
-        const arbTorqueApprox = Math.abs(arbForceN) * arb.armLength;
         updateTorqueArcArrow(arb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, arbTorqueApprox);
       }
     }
@@ -2630,7 +2631,11 @@ function updateSuspension(model) {
     }
     corner.rocker.mesh.rotation.z = corner.angle;
     CAR.diag.rockerAngleDeg[i] = corner.angle * RAD;
-    const twistRad = corner.angle - corner.rocker.baseAngle;
+    const designRow = model.suspension && Array.isArray(model.suspension.design) ? model.suspension.design[i] : null;
+    const zeroRockerAngle = (designRow && Number.isFinite(designRow.rockerAngle0))
+      ? designRow.rockerAngle0
+      : corner.rocker.baseAngle;
+    const twistRad = corner.angle - zeroRockerAngle;
     CAR.diag.torsionTwistDeg[i] = twistRad * RAD;
     for (const tb of CAR.torsionBars || []) {
       if (tb.corner !== corner) continue;
