@@ -255,15 +255,42 @@ function mesh(material) {
       }
     }
     const windingRatio = totalNonDegTris > 0 ? alignedTris / totalNonDegTris : 0;
+    const invertedTris = totalNonDegTris - alignedTris;
     check('baked 2026 asset pack has 9 parts, >= 20k tris, and valid indices',
       hasAllParts && totalTris >= 20000 && badIndices === 0,
       `parts=${pack.parts.size} tris=${totalTris} badIdx=${badIndices}`);
-    check('baked 2026 asset pack has unit vertex normals and outward-consistent winding',
-      badNormals === 0 && windingRatio >= 0.97,
-      `badNormals=${badNormals}/${totalNormals} winding=${(windingRatio * 100).toFixed(2)}%`);
+    check('baked 2026 asset pack has unit vertex normals and strict 100% outward winding (0 inverted tris)',
+      badNormals === 0 && totalNonDegTris > 0 && invertedTris === 0 && windingRatio === 1.0,
+      `badNormals=${badNormals}/${totalNormals} winding=${(windingRatio * 100).toFixed(4)}% inverted=${invertedTris}`);
     check('baked 2026 asset pack stays within safe camera framing bounds at REF L=3.40',
       minX >= -2.55 && maxX <= 2.76 && minY >= -0.01 && maxY <= 1.07 && minZ >= -0.96 && maxZ <= 0.96,
       `X[${minX.toFixed(3)}..${maxX.toFixed(3)}] Y[${minY.toFixed(3)}..${maxY.toFixed(3)}] Z[${minZ.toFixed(3)}..${maxZ.toFixed(3)}]`);
+
+    // 2026 static front-wing mainplane downforce-pitch check: mid-span TE strictly higher than LE.
+    const fw = pack.parts.get('front-wing-static');
+    let fwMinX = Infinity, fwMaxX = -Infinity;
+    for (let v = 0; v < fw.vCount; v += 1) {
+      const az = Math.abs(fw.positions[v * 3 + 2]);
+      if (az >= 0.15 && az <= 0.45) {
+        const x = fw.positions[v * 3];
+        if (x < fwMinX) fwMinX = x;
+        if (x > fwMaxX) fwMaxX = x;
+      }
+    }
+    let leSumY = 0, leCount = 0, teSumY = 0, teCount = 0;
+    for (let v = 0; v < fw.vCount; v += 1) {
+      const az = Math.abs(fw.positions[v * 3 + 2]);
+      if (az < 0.15 || az > 0.45) continue;
+      const x = fw.positions[v * 3];
+      const y = fw.positions[v * 3 + 1];
+      if (x >= fwMaxX - 0.045) { leSumY += y; leCount += 1; }
+      if (x <= fwMinX + 0.045) { teSumY += y; teCount += 1; }
+    }
+    const fwLeY = leCount ? leSumY / leCount : 0;
+    const fwTeY = teCount ? teSumY / teCount : 0;
+    check('baked 2026 static front-wing mainplane has positive downforce pitch (TE higher than LE)',
+      leCount >= 20 && teCount >= 20 && fwTeY > fwLeY + 0.015,
+      `LE_y=${fwLeY.toFixed(4)} TE_y=${fwTeY.toFixed(4)} dY=${((fwTeY - fwLeY) * 1000).toFixed(1)}mm`);
 
     // 2026 FIA rule: rear-wing-static has ZERO lower beam wing spanning between pylons & endplates.
     const rw = pack.parts.get('rear-wing-static');
@@ -278,6 +305,64 @@ function mesh(material) {
     check('baked 2026 rear-wing-static omits pre-2026 lower beam wing',
       beamWingVerts === 0,
       `beamWingZoneVerts=${beamWingVerts}`);
+
+    // P2-4: Face-consistent triplanar UVs produce 0 torn triangles (maxUvSpan < 1.2) across all 9 parts,
+    // and analytical normal transform eliminates any abrupt deformed-normal threshold pop.
+    const uvCheckDims = [
+      { label: 'ref', dims: { L: 3.40, xF: 1.70, xR: -1.70, tf: 1.60, tr: 1.51, R: 0.355, wF: 0.280, wR: 0.375 } },
+      { label: 'extreme', dims: { L: 3.90, xF: 1.95, xR: -1.95, tf: 1.45, tr: 1.40, R: 0.39, wF: 0.280, wR: 0.375 } }
+    ];
+    let totalTornTris = 0;
+    let worstUvSpan = 0;
+    let worstUvPart = '';
+    for (const cfg of uvCheckDims) {
+      for (const name of expectedParts) {
+        const geo = assetApi.buildCarAssetGeometry(name, cfg.dims);
+        const uv = geo.attributes.uv;
+        const idx = geo.index;
+        for (let t = 0; t < idx.count; t += 3) {
+          const a = idx.getX(t), b = idx.getX(t + 1), c = idx.getX(t + 2);
+          const spanU = Math.max(
+            Math.abs(uv.getX(a) - uv.getX(b)),
+            Math.abs(uv.getX(b) - uv.getX(c)),
+            Math.abs(uv.getX(c) - uv.getX(a))
+          );
+          const spanV = Math.max(
+            Math.abs(uv.getY(a) - uv.getY(b)),
+            Math.abs(uv.getY(b) - uv.getY(c)),
+            Math.abs(uv.getY(c) - uv.getY(a))
+          );
+          const span = Math.max(spanU, spanV);
+          if (span > worstUvSpan) { worstUvSpan = span; worstUvPart = cfg.label + ':' + name; }
+          if (span >= 1.2) totalTornTris += 1;
+        }
+        geo.dispose();
+      }
+    }
+    check('face-consistent triplanar UVs eliminate seam tearing across all 9 parts (0 tris >= 1.2)',
+      totalTornTris === 0 && worstUvSpan < 1.2,
+      `torn=${totalTornTris} worstSpan=${worstUvSpan.toFixed(3)} (${worstUvPart})`);
+
+    // Smooth normal continuity across small deformation (no 0.005/0.01 computeVertexNormals pop).
+    const geoFloorRef = assetApi.buildCarAssetGeometry('floor-venturi', uvCheckDims[0].dims);
+    const geoFloorTiny = assetApi.buildCarAssetGeometry('floor-venturi', Object.assign({}, uvCheckDims[0].dims, { L: 3.412, xF: 1.706, xR: -1.706 }));
+    const nRef = geoFloorRef.attributes.normal;
+    const nTiny = geoFloorTiny.attributes.normal;
+    let maxNormalJump = 0;
+    const nCheckCount = Math.min(nRef.count, nTiny.count);
+    for (let v = 0; v < nCheckCount; v += 1) {
+      const dn = Math.hypot(
+        nTiny.getX(v) - nRef.getX(v),
+        nTiny.getY(v) - nRef.getY(v),
+        nTiny.getZ(v) - nRef.getZ(v)
+      );
+      if (dn > maxNormalJump) maxNormalJump = dn;
+    }
+    geoFloorRef.dispose();
+    geoFloorTiny.dispose();
+    check('analytical deformed normals transition smoothly without threshold pop on small L delta',
+      maxNormalJump < 0.02,
+      `maxNormalJump=${maxNormalJump.toFixed(5)}`);
   }
 
   // Build full bodywork in Node (both normal asset path and corrupted-asset fallback path).
@@ -397,6 +482,29 @@ function mesh(material) {
       fHigh < fBase - 0.05 && rHigh < rBase - 0.06 && fFwdBal < fBase - 0.015 && rFwdBal > rBase + 0.015,
       `front[${fBase.toFixed(3)},hi=${fHigh.toFixed(3)},bal=${fFwdBal.toFixed(3)}] rear[${rBase.toFixed(3)},hi=${rHigh.toFixed(3)},bal=${rFwdBal.toFixed(3)}]`);
 
+    // P2-5: At extreme aeroLevel=100, aeroBalance=38, rwFlap2 stays strictly inside rear-wing-static endplate height & inner width.
+    env.state.aeroLevel = 100; env.state.aeroBalance = 38;
+    env.updateCar(baseModel);
+    bw.updateMatrixWorld(true);
+    let rwFlap2MaxY = -Infinity;
+    let rwFlap2MaxAbsZ = 0;
+    const tmpV = new THREE.Vector3();
+    rwFlap2.traverse((obj) => {
+      if (!obj.isMesh || !obj.geometry || !obj.geometry.attributes.position) return;
+      const p = obj.geometry.attributes.position;
+      for (let i = 0; i < p.count; i += 1) {
+        tmpV.fromBufferAttribute(p, i).applyMatrix4(obj.matrixWorld);
+        if (tmpV.y > rwFlap2MaxY) rwFlap2MaxY = tmpV.y;
+        if (Math.abs(tmpV.z) > rwFlap2MaxAbsZ) rwFlap2MaxAbsZ = Math.abs(tmpV.z);
+      }
+    });
+    const rwEndplateInnerZ = env.CAR.diag.bodyworkScaling ? env.CAR.diag.bodyworkScaling.rwEndplateInnerZ : 0.516;
+    check('rwFlap2 stays strictly inside rear-wing-static endplate height (<= 0.954 m) & inner width at aeroLevel=100, aeroBalance=38',
+      rwFlap2MaxY <= 0.954 && rwFlap2MaxAbsZ < rwEndplateInnerZ,
+      `maxY=${rwFlap2MaxY.toFixed(4)}m maxAbsZ=${rwFlap2MaxAbsZ.toFixed(4)}m innerZ=${rwEndplateInnerZ.toFixed(4)}m`);
+    env.state.aeroLevel = 65; env.state.aeroBalance = 44;
+    env.updateCar(baseModel);
+
     // Surface-conforming sidepod decal: every vertex strictly outside sidepod-right (0 buried, no huge gap).
     const spR = bw.getObjectByName('sidepod-right');
     const decalR = bw.getObjectByName('sidepod-decal-right');
@@ -459,6 +567,34 @@ function mesh(material) {
     check('buildBodywork creates >= 3 tracked instanceMaterials and releases 100% on teardown',
       createdMat >= 3 && dispStats.materialDisposed === createdMat && env.CAR.assets.instanceMaterials.size === 0,
       `created=${createdMat} disposed=${dispStats.materialDisposed} remaining=${env.CAR.assets.instanceMaterials.size}`);
+  }
+
+  // P1-4 & P1-5: Extreme wheelbase (L=3.20, L=3.90) & track/radius scaling keep 0 rear bodywork gap,
+  // 0 rear-wing pylon collision, 0 shark-fin decal/trim/stay misses, 0 floor-wheel penetrations, and bargeboards <= front wing.
+  {
+    const extremeCases = [
+      { label: 'L=3.20', dims: { L: 3.20, xF: 1.60, xR: -1.60, tf: 1.60, tr: 1.51, R: 0.355, wF: 0.280, wR: 0.375 } },
+      { label: 'L=3.90', dims: { L: 3.90, xF: 1.95, xR: -1.95, tf: 1.60, tr: 1.51, R: 0.355, wF: 0.280, wR: 0.375 } },
+      { label: 'narrow+R0.39', dims: { L: 3.40, xF: 1.70, xR: -1.70, tf: 1.45, tr: 1.40, R: 0.39, wF: 0.280, wR: 0.375 } },
+      { label: 'wide+R0.31', dims: { L: 3.40, xF: 1.70, xR: -1.70, tf: 1.75, tr: 1.72, R: 0.31, wF: 0.280, wR: 0.375 } }
+    ];
+    for (const tc of extremeCases) {
+      const env = createBodyworkEnv(null);
+      env.beginCarBuild();
+      env.buildBodywork({ dims: tc.dims });
+      const sc = env.CAR.diag.bodyworkScaling;
+      check(tc.label + ': 0 rear bodywork gap, 0 pylon collision, 0 decal/stay misses, 0 floor-wheel clips, bargeboard <= FW',
+        Boolean(sc) &&
+          sc.rearBodyGapMm === 0 &&
+          sc.rearWingPylonOverlapMm === 0 &&
+          sc.finTrimMisses === 0 &&
+          sc.finDecalMisses === 0 &&
+          sc.floorStayMisses === 0 &&
+          sc.floorWheelPenetrations === 0 &&
+          sc.bargeboardMaxAbsZ <= sc.frontWingMaxAbsZ + 1e-4,
+        JSON.stringify(sc));
+      env.disposeGroupChildren(env.S.bodyPivot);
+    }
   }
 
   // P1-4: Corrupted / throwing car asset gracefully falls back with complete multi-part wings & diffuser.

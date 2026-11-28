@@ -40,6 +40,8 @@ const BUDGETS = {
   singleSubstepMs: 0.05,
   tireSubstepMs: 0.06,
   aeroSubstepMs: 0.08,
+  replaySampleSubstepMs: 0.10,
+  replayBuildModelMs: 0.15,
   suspEvalPerStep: 30,
   simBuildModelMs: 0.05,
   computeStaticMs: 8,
@@ -117,7 +119,9 @@ const api = loadPhysics([
   'suspEvalCount',
   'suspEvalReset',
   'runDynamicSelfTests',
-  'SIM_DT'
+  'simBuildReplayModel',
+  'SIM_DT',
+  'SIM_SAMPLE_STRIDE'
 ]);
 const setup = makeSetup(api);
 const THREE = loadThree();
@@ -140,6 +144,27 @@ const aeroSetup = Object.assign({}, setup, {
 });
 const aeroSim = api.simCreate(aeroSetup, { settle: 0 });
 const aeroStepStats = measureBatches(() => api.simStep(aeroSim), { samples: ITERS, batch: 200, warmup: 100 });
+
+// 100 Hz onSample replay-snapshot capture (fires simCaptureReplaySnapshot + non-destructive simEvaluate every 5th substep)
+const replaySampleSim = api.simCreate(aeroSetup, { settle: 0 });
+let lastCapturedSample = null;
+let capturedSampleCount = 0;
+replaySampleSim.onSample = (sample) => {
+  lastCapturedSample = sample;
+  capturedSampleCount += 1;
+};
+const replaySampleStepStats = measureBatches(() => api.simStep(replaySampleSim), { samples: ITERS, batch: 200, warmup: 100 });
+const replaySampleEvalCounts = [];
+for (let i = 0; i < ITERS; i += 1) {
+  api.suspEvalReset();
+  for (let j = 0; j < 100; j += 1) api.simStep(replaySampleSim);
+  replaySampleEvalCounts.push(api.suspEvalCount() / 100);
+}
+const replaySampleEvalStats = summarize(replaySampleEvalCounts);
+const replaySnap = lastCapturedSample && lastCapturedSample.replay ? lastCapturedSample.replay : null;
+const replayBuildStats = replaySnap && typeof api.simBuildReplayModel === 'function'
+  ? measureBatches(() => api.simBuildReplayModel(replaySampleSim, replaySnap), { samples: ITERS, batch: 20, warmup: 100 })
+  : null;
 
 const evalCounts = [];
 for (let i = 0; i < ITERS; i += 1) {
@@ -258,6 +283,19 @@ const metrics = {
     unit: 'ms',
     budget: BUDGETS.aeroSubstepMs
   }),
+  replaySampleSubstep: Object.assign(cleanStats(replaySampleStepStats), {
+    unit: 'ms',
+    budget: BUDGETS.replaySampleSubstepMs,
+    sampleHz: Math.round(1 / ((api.SIM_DT || 0.002) * (api.SIM_SAMPLE_STRIDE || 5))),
+    capturedSamples: capturedSampleCount,
+    suspEvalPerStepMean: round(replaySampleEvalStats.mean, 3)
+  }),
+  replayBuildModel: replayBuildStats
+    ? Object.assign(cleanStats(replayBuildStats), {
+        unit: 'ms',
+        budget: BUDGETS.replayBuildModelMs
+      })
+    : { unit: 'ms', budget: BUDGETS.replayBuildModelMs, unavailable: true },
   suspEvalPerStep: {
     unit: 'count',
     samples: evalStats.samples,
@@ -326,6 +364,22 @@ const checks = [
     unit: 'ms',
     budget: BUDGETS.aeroSubstepMs,
     pass: metrics.aeroSubstep.p95 <= BUDGETS.aeroSubstepMs
+  },
+  {
+    id: 'replaySampleSubstep',
+    label: '单子步（100Hz onSample 回放采样）',
+    value: metrics.replaySampleSubstep.p95,
+    unit: 'ms',
+    budget: BUDGETS.replaySampleSubstepMs,
+    pass: capturedSampleCount > 0 && metrics.replaySampleSubstep.p95 <= BUDGETS.replaySampleSubstepMs
+  },
+  {
+    id: 'replayBuildModel',
+    label: '回放帧模型重建（simBuildReplayModel）',
+    value: metrics.replayBuildModel.p95,
+    unit: 'ms',
+    budget: BUDGETS.replayBuildModelMs,
+    pass: Boolean(replayBuildStats) && metrics.replayBuildModel.p95 <= BUDGETS.replayBuildModelMs
   },
   {
     id: 'suspEvalPerStep',

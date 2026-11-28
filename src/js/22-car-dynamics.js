@@ -135,21 +135,30 @@ function buildWheelAssembly(corner, model) {
         uvs.set(g.attributes.uv.array, uvOff);
       } else {
         const count = g.attributes.position.count;
-        for (let i = 0; i < count; i += 1) {
-          const px = pArr[i * 3];
-          const py = pArr[i * 3 + 1];
-          const pz = pArr[i * 3 + 2];
-          const ny = Math.abs(nArr[i * 3 + 1]);
-          const nz = Math.abs(nArr[i * 3 + 2]);
-          if (ny > 0.65) {
-            uvs[uvOff + i * 2] = px * 2.2;
-            uvs[uvOff + i * 2 + 1] = pz * 2.2;
-          } else if (nz > 0.65) {
-            uvs[uvOff + i * 2] = px * 2.2;
-            uvs[uvOff + i * 2 + 1] = py * 2.2;
-          } else {
-            uvs[uvOff + i * 2] = pz * 2.2;
-            uvs[uvOff + i * 2 + 1] = py * 2.2;
+        for (let i = 0; i < count; i += 3) {
+          const i0 = i * 3;
+          const i1 = (i + 1) * 3;
+          const i2 = (i + 2) * 3;
+          const anx = Math.abs(nArr[i0] + nArr[i1] + nArr[i2]);
+          const any = Math.abs(nArr[i0 + 1] + nArr[i1 + 1] + nArr[i2 + 1]);
+          const anz = Math.abs(nArr[i0 + 2] + nArr[i1 + 2] + nArr[i2 + 2]);
+          const axis = (any >= anx && any >= anz) ? 0 : (anz >= anx ? 1 : 2);
+          for (let k = 0; k < 3; k += 1) {
+            const v = i + k;
+            if (v >= count) break;
+            const px = pArr[v * 3];
+            const py = pArr[v * 3 + 1];
+            const pz = pArr[v * 3 + 2];
+            if (axis === 0) {
+              uvs[uvOff + v * 2] = px * 2.2;
+              uvs[uvOff + v * 2 + 1] = pz * 2.2;
+            } else if (axis === 1) {
+              uvs[uvOff + v * 2] = px * 2.2;
+              uvs[uvOff + v * 2 + 1] = py * 2.2;
+            } else {
+              uvs[uvOff + v * 2] = pz * 2.2;
+              uvs[uvOff + v * 2 + 1] = py * 2.2;
+            }
           }
         }
       }
@@ -2466,17 +2475,49 @@ function buildRodSkinBushing(corner, wheelSpec, rockerSpec) {
     CAR.diag.rodBushingMissing.push(corner.key);
     return;
   }
-  // Flush reinforcement washer on the skin plus a compact internal sleeve.
-  const washerGeo = CAR.shared.ringWasher || new THREE.RingGeometry(0.016, 0.032, 24);
+  // Flush reinforcement washer on the skin plus a hollow clearance pass-through
+  // sleeve and retaining collar sized with >= +6 mm bore margin over rod radius
+  // so rear pullrods (14 mm) never clip under steer=18° + full bump travel.
+  const isFront = corner.front;
+  const boreRadius = isFront ? 0.019 : 0.022;
+  const rodRadius = isFront ? 0.013 : 0.014;
+  const washerGeo = isFront
+    ? (CAR.shared.ringWasher || new THREE.RingGeometry(0.019, 0.034, 24))
+    : (CAR.shared.ringWasherRear || new THREE.RingGeometry(0.022, 0.038, 24));
   const washer = new THREE.Mesh(washerGeo, MAT.titanium);
   washer.position.copy(hit.point).addScaledVector(hit.normal, 0.001);
   washer.quaternion.setFromUnitVectors(_axisZ, hit.normal);
   washer.castShadow = true;
   CAR.skinMountGroup.add(washer);
-  const sleeveA = hit.point.clone().addScaledVector(inward, 0.005);
+
+  const sleeveA = hit.point.clone().addScaledVector(inward, 0.004);
   const sleeveB = hit.point.clone().addScaledVector(inward, 0.028);
-  addStaticRod(CAR.skinMountGroup, sleeveA, sleeveB, 0.014, MAT.darkMetal);
-  addStaticJoint(CAR.skinMountGroup, sleeveB, 0.012, MAT.titanium);
+  const sleeveLen = sleeveA.distanceTo(sleeveB);
+  const sleeveGeo = isFront ? CAR.shared.bushingSleeveFront : CAR.shared.bushingSleeveRear;
+  if (sleeveGeo) {
+    const sleeve = new THREE.Mesh(sleeveGeo, MAT.darkMetal);
+    sleeve.position.copy(sleeveA).lerp(sleeveB, 0.5);
+    sleeve.quaternion.setFromUnitVectors(_axisY, inward);
+    sleeve.scale.set(1, sleeveLen, 1);
+    sleeve.castShadow = true;
+    CAR.skinMountGroup.add(sleeve);
+  }
+  const collarGeo = isFront ? CAR.shared.bushingCollarFront : CAR.shared.bushingCollarRear;
+  if (collarGeo) {
+    const collar = new THREE.Mesh(collarGeo, MAT.titanium);
+    collar.position.copy(sleeveB);
+    collar.quaternion.setFromUnitVectors(_axisZ, inward);
+    CAR.skinMountGroup.add(collar);
+  }
+  if (!Array.isArray(CAR.rodBushings)) CAR.rodBushings = [];
+  CAR.rodBushings.push({
+    corner,
+    hitPoint: hit.point.clone(),
+    sleeveEnd: sleeveB.clone(),
+    inward: inward.clone(),
+    boreRadius,
+    rodRadius
+  });
   CAR.diag.rodBushingHits += 1;
 }
 
@@ -2768,7 +2809,30 @@ function updateSuspension(model) {
       maxLinkStretch = Math.max(maxLinkStretch, stretch);
       if (link.kind === 'steer') maxTieRodStretch = Math.max(maxTieRodStretch, stretch);
       else maxSuspLinkStretch = Math.max(maxSuspLinkStretch, stretch);
-      if (link.kind === 'pushrod' || link.kind === 'pullrod') maxPushRodStretch = Math.max(maxPushRodStretch, stretch);
+      if (link.kind === 'pushrod' || link.kind === 'pullrod') {
+        maxPushRodStretch = Math.max(maxPushRodStretch, stretch);
+        if (Array.isArray(CAR.rodBushings)) {
+          const bushing = CAR.rodBushings.find((entry) => entry.corner === corner);
+          if (bushing) {
+            _dir.subVectors(b, a);
+            const rodLen = _dir.length();
+            if (rodLen > 1e-6) {
+              _dir.multiplyScalar(1 / rodLen);
+              _vecA.copy(bushing.hitPoint).applyMatrix4(bodyMatrix);
+              _mid.subVectors(_vecA, a);
+              _mid.addScaledVector(_dir, -_mid.dot(_dir));
+              const d1 = _mid.length();
+              _vecA.copy(bushing.sleeveEnd).applyMatrix4(bodyMatrix);
+              _mid.subVectors(_vecA, a);
+              _mid.addScaledVector(_dir, -_mid.dot(_dir));
+              const d2 = _mid.length();
+              const clearMm = (bushing.boreRadius - Math.max(d1, d2) - bushing.rodRadius) * 1000;
+              if (!Array.isArray(CAR.diag.rodBushingClearanceMm)) CAR.diag.rodBushingClearanceMm = [0, 0, 0, 0];
+              CAR.diag.rodBushingClearanceMm[i] = clearMm;
+            }
+          }
+        }
+      }
     }
 
     for (const spring of CAR.springs) {
@@ -2933,6 +2997,9 @@ function updateSuspension(model) {
   CAR.diag.maxSuspLinkStretchMm = maxSuspLinkStretch;
   CAR.diag.tieRodStretchMm = maxTieRodStretch;
   CAR.diag.pushRodStretchMm = maxPushRodStretch;
+  if (Array.isArray(CAR.diag.rodBushingClearanceMm) && CAR.diag.rodBushingClearanceMm.length === 4) {
+    CAR.diag.rodBushingMinClearanceMm = Math.min(...CAR.diag.rodBushingClearanceMm);
+  }
   CAR.diag.rockerSolveOk = allRockersOk;
   CAR.diag.wheelCount = 4;
   CAR.diag.contactCount = 4 - (model.liftedCount || 0);
@@ -3056,6 +3123,7 @@ function buildCar(model) {
     : buildCornerData(model);
   CAR.links = [];
   CAR.joints = [];
+  CAR.rodBushings = [];
   CAR.driveshafts = [];
   CAR.springs = [];
   CAR.torsionBars = [];

@@ -229,9 +229,37 @@ function initCarAssets() {
   eyeRing.userData.shared = true;
   CAR.shared.eyeRing = eyeRing;
 
-  const ringWasher = new THREE.RingGeometry(0.016, 0.032, 24);
+  const makeHollowTubeGeo = (rIn, rOut) => {
+    const outer = new THREE.Shape();
+    outer.absarc(0, 0, rOut, 0, TAU, false);
+    const hole = new THREE.Path();
+    hole.absarc(0, 0, rIn, 0, TAU, true);
+    outer.holes.push(hole);
+    const g = new THREE.ExtrudeGeometry(outer, { depth: 1, bevelEnabled: false, steps: 1, curveSegments: 24 });
+    g.translate(0, 0, -0.5);
+    g.rotateX(Math.PI / 2);
+    g.userData.shared = true;
+    return g;
+  };
+
+  const ringWasher = new THREE.RingGeometry(0.019, 0.034, 24);
   ringWasher.userData.shared = true;
   CAR.shared.ringWasher = ringWasher;
+
+  const ringWasherRear = new THREE.RingGeometry(0.022, 0.038, 24);
+  ringWasherRear.userData.shared = true;
+  CAR.shared.ringWasherRear = ringWasherRear;
+
+  CAR.shared.bushingSleeveFront = makeHollowTubeGeo(0.019, 0.0235);
+  CAR.shared.bushingSleeveRear = makeHollowTubeGeo(0.022, 0.0275);
+
+  const bushingCollarFront = new THREE.TorusGeometry(0.0215, 0.0022, 8, 24);
+  bushingCollarFront.userData.shared = true;
+  CAR.shared.bushingCollarFront = bushingCollarFront;
+
+  const bushingCollarRear = new THREE.TorusGeometry(0.0250, 0.0025, 8, 24);
+  bushingCollarRear.userData.shared = true;
+  CAR.shared.bushingCollarRear = bushingCollarRear;
 
   const vernierDisc = new THREE.CircleGeometry(1, 28);
   vernierDisc.userData.shared = true;
@@ -475,6 +503,7 @@ function clearCarReferences() {
   CAR.corners = [];
   CAR.links = [];
   CAR.joints = [];
+  CAR.rodBushings = [];
   CAR.driveshafts = [];
   CAR.springs = [];
   CAR.torsionBars = [];
@@ -1247,6 +1276,7 @@ function makeConformingPatchGeometry(raycaster, targets, {
   const indices = [];
   const negDir = new THREE.Vector3();
   const hitNorm = new THREE.Vector3();
+  let rayMisses = 0;
 
   withDoubleSideTargets(targets, () => {
     for (let iv = 0; iv < rows; iv += 1) {
@@ -1277,6 +1307,7 @@ function makeConformingPatchGeometry(raycaster, targets, {
             pz = hit.point.z + hitNorm.z * offset;
           }
         } else {
+          rayMisses += 1;
           px = spec.fallback.x;
           py = spec.fallback.y;
           pz = spec.fallback.z;
@@ -1307,6 +1338,8 @@ function makeConformingPatchGeometry(raycaster, targets, {
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  geo.userData.rayMisses = rayMisses;
+  geo.userData.rayTotal = cols * rows;
   return geo;
 }
 
@@ -2439,6 +2472,26 @@ function buildBodywork(model) {
   const rearSpanScale = rearWingHalfSpan / 0.535;
   const rwTopHalfZ = 0.535 * rearSpanScale;
   const floorHalfZ = clamp(Math.min(zF, zR) - 0.08, 0.64, 0.68);
+  const floorParams = typeof fsFloorTransformParams === 'function' ? fsFloorTransformParams(dims) : null;
+  const mapBodyX = (xRef) => {
+    if (typeof fsMapBodyRearBridgeX === 'function') return fsMapBodyRearBridgeX(xRef, dims);
+    const dFront = xF - 1.70;
+    const dRear = xR + 1.70;
+    if (xRef >= -0.58) return xRef + dFront;
+    if (xRef <= -1.70) return xRef + dRear;
+    const t = (xRef + 1.70) / 1.12;
+    return xRef + dRear + (dFront - dRear) * t;
+  };
+  const mapFloorPt = (xRef, zRef) => {
+    if (typeof fsMapFloorPoint === 'function') return fsMapFloorPoint(xRef, zRef, dims, floorParams);
+    const dFront = xF - 1.70;
+    const dRear = xR + 1.70;
+    const t = clamp((xRef + 1.35) / 2.05, 0, 1);
+    return { x: xRef + dRear + (dFront - dRear) * t, z: zRef };
+  };
+  let floorStayMisses = 0;
+  let finTrimMisses = 0;
+  let finDecalMisses = 0;
 
   const bodywork = new THREE.Group();
   bodywork.name = 'bodywork';
@@ -2646,7 +2699,8 @@ function buildBodywork(model) {
     strakeGeo.translate(0, 0, -0.004);
     for (const sz of [-0.315, -0.145, 0.145, 0.315]) {
       const strake = new THREE.Mesh(strakeGeo, MAT.carbonRaw);
-      strake.position.set(xR + 0.24, 0.092, sz);
+      const sp = mapFloorPt(-1.460, sz);
+      strake.position.set(xR + 0.24, 0.092, sp.z);
       addBodyMesh(strake);
     }
 
@@ -2657,7 +2711,7 @@ function buildBodywork(model) {
       sampleSection: (t) => ({
         x: xR - 0.345,
         y: 0.286,
-        z: lerp(0.105, 0.460, t),
+        z: mapFloorPt(-2.045, lerp(0.105, 0.460, t)).z,
         chord: 0.022,
         thickness: 0.006,
         camber: 0.0,
@@ -2682,23 +2736,36 @@ function buildBodywork(model) {
     const stayGeos = [];
     for (const sign of [-1, 1]) {
       for (let i = 0; i < 4; i += 1) {
-        const bx = lerp(xF - 1.30, xR + 0.58, i / 3);
+        const bp = mapFloorPt(lerp(0.40, -1.12, i / 3), sign * 0.660);
         const br = new THREE.Mesh(bracketGeo, MAT.darkMetal);
-        br.position.set(bx, 0.092, sign * 0.660);
+        br.position.set(bp.x, 0.092, bp.z);
         addBodyMesh(br, { cast: false });
       }
-      // Ultra-slim gunmetal dark-titanium rear floor stay rod (#31: floor xR+0.55,0.115,±0.668 -> sidepod xR+0.59,0.340,±0.380).
+      // Ultra-slim gunmetal dark-titanium rear floor stay rod anchored cleanly to deformed floor & sidepod flank.
+      const fPt = mapFloorPt(-1.150, sign * 0.668);
+      const podX = mapBodyX(-1.110);
+      let podZ = sign * 0.375;
+      withDoubleSideTargets([sidepods[sign]], () => {
+        ray.set(new THREE.Vector3(podX, 0.340, sign * 1.10), new THREE.Vector3(0, 0, -sign));
+        const hits = ray.intersectObject(sidepods[sign], true);
+        if (hits.length > 0) {
+          podZ = hits[0].point.z - sign * 0.003;
+        } else {
+          floorStayMisses += 1;
+        }
+      });
+      const stayA = new THREE.Vector3(fPt.x, 0.115, fPt.z - sign * 0.004);
+      const stayB = new THREE.Vector3(podX, 0.340, podZ);
+      const stayMid = stayA.clone().lerp(stayB, 0.5);
       const stay = makeAirfoilSweepGeometry(
-        [
-          new THREE.Vector3(xR + 0.55, 0.115, sign * 0.668),
-          new THREE.Vector3(xR + 0.57, 0.228, sign * 0.524),
-          new THREE.Vector3(xR + 0.59, 0.340, sign * 0.380)
-        ],
+        [stayA, stayMid, stayB],
         { segments: 8, profileSegs: 8, chordFn: 0.0065, thickFn: 0.0038 }
       );
       stayGeos.push(stay);
     }
-    addBodyMesh(new THREE.Mesh(mergeBufferGeometries(stayGeos), MAT.carbon), { cast: false });
+    const stayMesh = new THREE.Mesh(mergeBufferGeometries(stayGeos), MAT.carbon);
+    stayMesh.name = 'rear-floor-stays';
+    addBodyMesh(stayMesh, { cast: false });
 
     // Recessed rectangular FIA LED Rain Light seated flush inside rear-carrier bezel (xR-0.564, y=0.380).
     const rainX = xR - 0.564;
@@ -3036,7 +3103,8 @@ function buildBodywork(model) {
     rwStatic.name = 'rear-wing-static';
     addBodyMesh(rwStatic);
 
-    const rwFlapHalfSpan = 0.518 * rearSpanScale;
+    const rwFlapHalfSpan = 0.514 * rearSpanScale;
+    const rwFlap2HalfSpan = 0.511 * rearSpanScale;
 
     // 2026 Active Rear Wing Flap 1 (middle element, exact #13 anchor LE xR-0.425, y=0.818, chord=0.145).
     const rwFlap1 = new THREE.Group();
@@ -3062,11 +3130,11 @@ function buildBodywork(model) {
     rwFlap1.add(new THREE.Mesh(rwFlap1Geo, MAT.carbonWing));
     addBodyMesh(rwFlap1);
 
-    // 2026 Active Rear Wing Flap 2 (upper element, exact #13 anchor LE xR-0.545, y=0.880, chord=0.135).
+    // 2026 Active Rear Wing Flap 2 (upper element, packaged cleanly inside endplate top rim <= 0.954 m even at aeroLevel=100, aeroBalance=38).
     const rwFlap2 = new THREE.Group();
     rwFlap2.name = 'rear-wing-flap2';
-    rwFlap2.position.set(xR - 0.545, 0.880, 0);
-    rwFlap2.rotation.z = -0.36;
+    rwFlap2.position.set(xR - 0.548, 0.872, 0);
+    rwFlap2.rotation.z = -0.34;
     const rwFlap2Geo = makeSweptAirfoilGeometry({
       spanSteps: 18,
       profileSegs: 18,
@@ -3074,9 +3142,9 @@ function buildBodywork(model) {
         const u = (t - 0.5) * 2;
         return {
           x: 0.008 * u * u,
-          y: 0.010 * u * u,
-          z: u * rwFlapHalfSpan,
-          chord: 0.135,
+          y: 0.008 * u * u,
+          z: u * rwFlap2HalfSpan,
+          chord: 0.124,
           thickness: 0.011,
           camber: 0.052,
           pitch: 0.0
@@ -3092,13 +3160,13 @@ function buildBodywork(model) {
       sampleSection: (t) => {
         const u = (t - 0.5) * 2;
         return {
-          x: -0.123 + 0.008 * u * u,
-          y: 0.010 * u * u + 0.007,
-          z: u * (rwFlapHalfSpan - 0.008),
-          chord: 0.016,
-          thickness: 0.006,
+          x: -0.112 + 0.008 * u * u,
+          y: 0.008 * u * u + 0.006,
+          z: u * (rwFlap2HalfSpan - 0.008),
+          chord: 0.014,
+          thickness: 0.005,
           camber: 0,
-          pitch: -0.40
+          pitch: -0.38
         };
       }
     });
@@ -3111,10 +3179,10 @@ function buildBodywork(model) {
       sampleSection: (t) => {
         const u = (t - 0.5) * 2;
         return {
-          x: -0.104 + 0.008 * u * u,
-          y: 0.010 * u * u + 0.0055,
-          z: u * (rwFlapHalfSpan - 0.014),
-          chord: 0.012,
+          x: -0.095 + 0.008 * u * u,
+          y: 0.008 * u * u + 0.005,
+          z: u * (rwFlap2HalfSpan - 0.014),
+          chord: 0.011,
           thickness: 0.0030,
           camber: 0,
           pitch: -0.18
@@ -3131,21 +3199,21 @@ function buildBodywork(model) {
       const dPos = new Float32Array((cols + 1) * (rows + 1) * 3);
       const dUv = new Float32Array((cols + 1) * (rows + 1) * 2);
       const dIdx = [];
-      const halfW = rwFlapHalfSpan * 0.78;
+      const halfW = rwFlap2HalfSpan * 0.78;
       for (let r = 0; r <= rows; r += 1) {
         const v = r / rows;
         const uChord = lerp(0.16, 0.88, v);
-        const lxBase = -uChord * 0.135;
-        const yc = -0.052 * 0.135 * 4 * uChord * (1 - uChord) * (1 - 0.15 * uChord);
+        const lxBase = -uChord * 0.124;
+        const yc = -0.052 * 0.124 * 4 * uChord * (1 - uChord) * (1 - 0.15 * uChord);
         const yt = 0.5 * 0.011 * (2.969 * Math.sqrt(uChord) - 1.26 * uChord - 3.516 * uChord * uChord + 2.843 * uChord * uChord * uChord - 1.015 * Math.pow(uChord, 4));
         const lyBase = yc - yt - 0.0028;
         for (let c = 0; c <= cols; c += 1) {
           const u = c / cols;
           const zNorm = (u - 0.5) * 2;
           const lz = zNorm * halfW;
-          const fracZ = lz / Math.max(0.01, rwFlapHalfSpan);
+          const fracZ = lz / Math.max(0.01, rwFlap2HalfSpan);
           const lx = lxBase + 0.008 * fracZ * fracZ;
-          const ly = lyBase + 0.010 * fracZ * fracZ;
+          const ly = lyBase + 0.008 * fracZ * fracZ;
           const pOff = (r * (cols + 1) + c) * 3;
           dPos[pOff] = lx;
           dPos[pOff + 1] = ly;
@@ -3182,7 +3250,7 @@ function buildBodywork(model) {
 
     CAR.aeroFlaps.rear.push(
       { mesh: rwFlap1, baseAngle: -0.25, scale: 0.70 },
-      { mesh: rwFlap2, baseAngle: -0.36, scale: 1.0 }
+      { mesh: rwFlap2, baseAngle: -0.34, scale: 0.88 }
     );
 
     // Streamlined teardrop Central Active-Aero Actuator Pod at exact #13 anchor (xR-0.42, 0.838, 0) + twin titanium push-links.
@@ -3198,7 +3266,7 @@ function buildBodywork(model) {
       linkGeos.push(makeAirfoilSweepGeometry(
         [
           new THREE.Vector3(xR - 0.46, 0.854, sign * 0.014),
-          new THREE.Vector3(xR - 0.56, 0.896, sign * 0.018)
+          new THREE.Vector3(xR - 0.556, 0.884, sign * 0.018)
         ],
         { segments: 6, profileSegs: 8, chordFn: 0.012, thickFn: 0.005 }
       ));
@@ -3921,7 +3989,7 @@ function buildBodywork(model) {
         offset: 0.0014,
         offsetAlongNegDir: true,
         sampleRay: (u, v) => {
-          const lx = lerp(xF - 1.63, xF - 2.33, v);
+          const lx = mapBodyX(lerp(0.07, -0.63, v));
           const centerZ = sign * lerp(0.556, 0.504, v);
           const lz = centerZ + (0.5 - u) * 0.064;
           return {
@@ -3951,7 +4019,7 @@ function buildBodywork(model) {
           // Right (+Z): u=0 rear -> u=1 front (+X); Left (-Z): u=0 front -> u=1 rear (-X) => (+u)x(+v) = -ecDir OUTWARD!
           const tFwd = sign > 0 ? u : (1 - u);
           const tRear = 1 - tFwd;
-          const gx = lerp(xF - 2.26, xF - 2.94, tRear);
+          const gx = mapBodyX(lerp(-0.56, -1.24, tRear));
           const offV = (v - 0.5) * 0.044;
           return {
             origin: ecOriginAt(gx, tRear, offV),
@@ -3983,7 +4051,7 @@ function buildBodywork(model) {
         // odd indices 1,3,5,7,9 -> merged into extraSlatGeos so zero geometry-budget overhead!
         for (let k = 0; k < 11; k += 1) {
           const frac = k / 10;
-          const lx = lerp(xF - 1.66, xF - 2.30, frac);
+          const lx = mapBodyX(lerp(0.04, -0.60, frac));
           const lz = sign * lerp(0.556, 0.504, frac);
           const hit = probeDownTangent(podMesh, lx, lz) || probeDownTangent(engineCover, lx, lz);
           if (k % 2 === 0) {
@@ -4012,7 +4080,7 @@ function buildBodywork(model) {
         const slatMat = new THREE.Matrix4();
         for (let i = 0; i < 10; i += 1) {
           const frac = (i + 0.5) / 10;
-          const gx = lerp(xF - 2.28, xF - 2.92, frac);
+          const gx = mapBodyX(lerp(-0.58, -1.22, frac));
           ray.set(ecOriginAt(gx, frac, 0), ecDir);
           const hC = ray.intersectObject(engineCover, true);
           if (!hC.length) continue;
@@ -4243,8 +4311,6 @@ function buildBodywork(model) {
     // 8c. Sidepod flow-following Vermilion & Electric Teal flank spears + conformed FS-26 sidepod wordmark (#31 L=3.40)!
     const spVermilionGeos = [];
     const spTealGeos = [];
-    const spXFront = xF - 1.22;
-    const spXRear = xF - 2.38;
 
     for (const sign of [-1, 1]) {
       const podMesh = sidepods[sign];
@@ -4258,7 +4324,7 @@ function buildBodywork(model) {
         offsetAlongNegDir: true,
         sampleRay: (u, v) => {
           const t = sign > 0 ? u : (1 - u);
-          const x = lerp(spXRear, spXFront, t);
+          const x = mapBodyX(lerp(-0.68, 0.48, t));
           const yCenter = lerp(0.415, 0.525, Math.pow(t, 0.82));
           const y = yCenter + (v - 0.5) * lerp(0.015, 0.024, t);
           return {
@@ -4277,7 +4343,7 @@ function buildBodywork(model) {
         offsetAlongNegDir: true,
         sampleRay: (u, v) => {
           const t = sign > 0 ? u : (1 - u);
-          const x = lerp(spXRear, spXFront, t);
+          const x = mapBodyX(lerp(-0.68, 0.48, t));
           const yCenter = lerp(0.398, 0.502, Math.pow(t, 0.82));
           const y = yCenter + (v - 0.5) * 0.010;
           return {
@@ -4289,16 +4355,15 @@ function buildBodywork(model) {
       }));
 
       // Conformed FS-26 sidepod wordmark (`sidepod-decal-right/left`, seated cleanly above #31 cobra-belly undercut!).
-      const decXMin = xF - 2.32;
-      const decXMax = xF - 1.48;
       const spDecalGeo = makeConformingPatchGeometry(ray, [podMesh], {
         uSteps: 16,
         vSteps: 6,
         offset: 0.0040,
         offsetAlongNegDir: true,
         sampleRay: (u, v) => {
-          const x = sign > 0 ? lerp(decXMin, decXMax, u) : lerp(decXMax, decXMin, u);
-          const tFwd = (x - decXMin) / Math.max(0.01, decXMax - decXMin);
+          const xRef = sign > 0 ? lerp(-0.62, 0.22, u) : lerp(0.22, -0.62, u);
+          const x = mapBodyX(xRef);
+          const tFwd = (xRef - (-0.62)) / (0.22 - (-0.62));
           const yBase = lerp(0.335, 0.415, clamp(tFwd, 0, 1));
           const y = yBase + (v - 0.5) * 0.122;
           return {
@@ -4325,14 +4390,14 @@ function buildBodywork(model) {
     spTeal.renderOrder = 2;
     addBodyMesh(spTeal, { cast: false, receive: true });
 
-    // 8d. Engine-cover shark-fin top Vermilion trim + #26 shark-fin decals at exact #13 anchor (xR+0.48, y=0.745)!
+    // 8d. Engine-cover shark-fin top Vermilion trim + #26 shark-fin decals mapped identically onto deformed bodyRearBridge!
     const finTrimGeo = makeConformingPatchGeometry(ray, [engineCover], {
       uSteps: 2,
       vSteps: 14,
       offset: 0.0032,
       offsetAlongNegDir: true,
       sampleRay: (u, v) => {
-        const x = lerp(xAirbox - 0.08, xR + 0.14, v);
+        const x = mapBodyX(lerp(-0.44, -1.56, v));
         const z = (0.5 - u) * 0.014;
         return {
           origin: new THREE.Vector3(x, 1.15, z),
@@ -4341,7 +4406,9 @@ function buildBodywork(model) {
         };
       }
     });
+    finTrimMisses = finTrimGeo.userData.rayMisses || 0;
     const finTrim = new THREE.Mesh(finTrimGeo, MAT.paintAccent);
+    finTrim.name = 'shark-fin-trim';
     finTrim.userData.isDecal = true;
     finTrim.renderOrder = 2;
     addBodyMesh(finTrim, { cast: false, receive: true });
@@ -4349,13 +4416,14 @@ function buildBodywork(model) {
     const finDecalGeos = [];
     for (const sign of [-1, 1]) {
       const inwardDir = new THREE.Vector3(0, 0, -sign);
-      finDecalGeos.push(makeConformingPatchGeometry(ray, [engineCover], {
+      const geo = makeConformingPatchGeometry(ray, [engineCover], {
         uSteps: 6,
         vSteps: 4,
         offset: 0.0035,
         offsetAlongNegDir: true,
         sampleRay: (u, v) => {
-          const x = sign > 0 ? lerp(xR + 0.30, xR + 0.66, u) : lerp(xR + 0.66, xR + 0.30, u);
+          const xRef = sign > 0 ? lerp(-1.40, -1.04, u) : lerp(-1.04, -1.40, u);
+          const x = mapBodyX(xRef);
           const y = lerp(0.675, 0.815, v);
           return {
             origin: new THREE.Vector3(x, y, sign * 0.45),
@@ -4363,7 +4431,9 @@ function buildBodywork(model) {
             fallback: new THREE.Vector3(x, y, sign * 0.013)
           };
         }
-      }));
+      });
+      finDecalMisses += geo.userData.rayMisses || 0;
+      finDecalGeos.push(geo);
     }
     const finNumber = new THREE.Mesh(mergeBufferGeometries(finDecalGeos), textMaterialFinNumber());
     finNumber.name = 'fin-decal-26';
@@ -4396,6 +4466,91 @@ function buildBodywork(model) {
     marshalBadges.userData.isDecal = true;
     marshalBadges.renderOrder = 3;
     addBodyMesh(marshalBadges, { cast: false, receive: false });
+  }
+
+  // Record exact bodywork scaling & clearance diagnostics for packaging tests.
+  {
+    const fwObj = bodywork.getObjectByName('front-wing-static');
+    const rwObj = bodywork.getObjectByName('rear-wing-static');
+    const fwBox = measureObjectBox(fwObj);
+    const rwBox = measureObjectBox(rwObj);
+    let rwPylonMaxX = -Infinity;
+    if (rwObj) {
+      rwObj.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry || !obj.geometry.attributes.position) return;
+        const p = obj.geometry.attributes.position;
+        for (let i = 0; i < p.count; i += 1) {
+          if (Math.abs(p.getZ(i)) < 0.15) {
+            rwPylonMaxX = Math.max(rwPylonMaxX, p.getX(i));
+          }
+        }
+      });
+    }
+    let bargeboardMaxAbsZ = 0;
+    let floorWheelPenetrations = 0;
+    const wheelR = Number.isFinite(dims.R) ? dims.R : 0.355;
+    const halfWF = (Number.isFinite(dims.wF) ? dims.wF : 0.280) * 0.5;
+    const halfWR = (Number.isFinite(dims.wR) ? dims.wR : 0.375) * 0.5;
+    const steerAngs = [0, 18 * Math.PI / 180, -18 * Math.PI / 180];
+    if (floor) {
+      floor.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry || !obj.geometry.attributes.position) return;
+        const p = obj.geometry.attributes.position;
+        for (let i = 0; i < p.count; i += 1) {
+          const px = p.getX(i);
+          const py = p.getY(i);
+          const pz = p.getZ(i);
+          const az = Math.abs(pz);
+          if (px > xF - 1.35 && az > bargeboardMaxAbsZ) bargeboardMaxAbsZ = az;
+          // Rear wheel cylinders (RL/RR)
+          if (Math.abs(px - xR) < wheelR && az > zR - halfWR + 1e-4 && az < zR + halfWR - 1e-4) {
+            const dx = px - xR;
+            const dy = py - wheelR;
+            if (dx * dx + dy * dy < (wheelR - 1e-4) * (wheelR - 1e-4)) {
+              floorWheelPenetrations += 1;
+              continue;
+            }
+          }
+          // Front wheel cylinders (FL/FR, checked straight and at ±18° full lock)
+          if (Math.abs(px - xF) < wheelR + halfWF + 0.05) {
+            const dy = py - wheelR;
+            const rLimSq = (wheelR - 1e-4) * (wheelR - 1e-4);
+            if (dy * dy < rLimSq) {
+              const sgn = pz < 0 ? -1 : 1;
+              const dzBase = pz - sgn * zF;
+              const dxBase = px - xF;
+              let hitF = false;
+              for (let s = 0; s < steerAngs.length; s += 1) {
+                const c = Math.cos(steerAngs[s]);
+                const sn = Math.sin(steerAngs[s]);
+                const lx = dxBase * c + dzBase * sn;
+                const lz = -dxBase * sn + dzBase * c;
+                if (Math.abs(lz) < halfWF - 1e-4 && lx * lx + dy * dy < rLimSq) {
+                  hitF = true;
+                  break;
+                }
+              }
+              if (hitF) floorWheelPenetrations += 1;
+            }
+          }
+        }
+      });
+    }
+    CAR.diag.bodyworkScaling = {
+      coverMinX: coverBox.min.x,
+      rearCarrierMaxX: rearCarrierBox.max.x,
+      rearBodyGapMm: Math.max(0, (coverBox.min.x - rearCarrierBox.max.x) * 1000),
+      rwPylonMaxX,
+      rearWingPylonOverlapMm: Number.isFinite(rwPylonMaxX) ? Math.max(0, (rwPylonMaxX - coverBox.min.x) * 1000) : 0,
+      finTrimMisses,
+      finDecalMisses,
+      floorStayMisses,
+      bargeboardMaxAbsZ,
+      frontWingMaxAbsZ: Math.max(Math.abs(fwBox.min.z), Math.abs(fwBox.max.z)),
+      floorWheelPenetrations,
+      rwStaticMaxY: rwBox.max.y,
+      rwEndplateInnerZ: 0.516 * rearSpanScale
+    };
   }
 
   registerShellGroup(bodywork);

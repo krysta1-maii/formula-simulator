@@ -100,14 +100,14 @@ check('natural frequencies are finite and positive', finite(reference.frequencie
 check('wheel damping is positive', reference.damperRateWheel.every((value) => finite(value) && value > 0));
 check(
   'motion ratios follow the horizontal-spring design',
-  reference.motionRatio.front > 1.20 && reference.motionRatio.front < 1.35 &&
-    reference.motionRatio.rear > 0.95 && reference.motionRatio.rear < 1.10,
+  reference.motionRatio.front > 1.15 && reference.motionRatio.front < 1.30 &&
+    reference.motionRatio.rear > 0.45 && reference.motionRatio.rear < 0.60,
   reference.motionRatio.front.toFixed(4) + ' / ' + reference.motionRatio.rear.toFixed(4)
 );
 check('coil rate follows wheel rate / i^2', reference.springRateCoil.every((value, index) => Math.abs(value - reference.springRates[index] / Math.pow(reference.suspension.design[index].motionRatio, 2)) < 1e-6));
 check(
   'coil rates recompute to the horizontal-spring targets',
-  reference.springRateCoil.every((value, index) => Math.abs(value / 1000 - (index < 2 ? 88.75 : 153.55)) < 1),
+  reference.springRateCoil.every((value, index) => Math.abs(value / 1000 - (index < 2 ? 95.69 : 641.14)) < 1),
   reference.springRateCoil.map((value) => (value / 1000).toFixed(2)).join(' / ') + ' N/mm'
 );
 
@@ -250,20 +250,26 @@ console.log('\n[1c] torsion-bar spring calibration & twist response');
   check(
     'torsion ratios match design dThetaDy (rad/m)',
     reference.torsionRatio &&
-      reference.torsionRatio.front > 11.5 && reference.torsionRatio.front < 12.5 &&
-      reference.torsionRatio.rear > 8.8 && reference.torsionRatio.rear < 9.6 &&
+      reference.torsionRatio.front > 9.2 && reference.torsionRatio.front < 10.2 &&
+      reference.torsionRatio.rear > 9.3 && reference.torsionRatio.rear < 10.3 &&
       Math.abs(reference.torsionRatio.front - Math.abs(designRows[0].dThetaDy)) < 1e-9 &&
       Math.abs(reference.torsionRatio.rear - Math.abs(designRows[2].dThetaDy)) < 1e-9,
     reference.torsionRatio.front.toFixed(4) + ' / ' + reference.torsionRatio.rear.toFixed(4) + ' rad/m'
   );
   check(
-    'torsion-bar stiffness equals k / dThetaDy^2 (N·m/rad)',
+    'torsion-bar stiffness equals curvature-compensated (k + N0 * d2ThetaDy2 / dThetaDy) / dThetaDy^2 (N·m/rad)',
     Array.isArray(reference.torsionBarRate) &&
       reference.torsionBarRate.length === 4 &&
-      reference.torsionBarRate.every((rate, i) =>
-        Math.abs(rate - reference.springRates[i] / Math.pow(designRows[i].dThetaDy, 2)) < 1e-6 &&
-        Math.abs(rate - designRows[i].torsionRate) < 1e-9 &&
-        Math.abs(rate - (i < 2 ? 966.78 : 1899.00)) < 2),
+      reference.torsionBarRate.every((rate, i) => {
+        const row = designRows[i];
+        const kTarget = Math.max(
+          reference.springRates[i] * 0.25,
+          reference.springRates[i] + reference.baseLoads[i] * (row.d2ThetaDy2 / row.dThetaDy)
+        );
+        return Math.abs(rate - kTarget / Math.pow(row.dThetaDy, 2)) < 1e-6 &&
+          Math.abs(rate - row.torsionRate) < 1e-9 &&
+          Math.abs(rate - (i < 2 ? 1453.94 : 1732.25)) < 2;
+      }),
     reference.torsionBarRate.map((v) => v.toFixed(2)).join(' / ') + ' N·m/rad'
   );
   check(
@@ -272,7 +278,7 @@ console.log('\n[1c] torsion-bar spring calibration & twist response');
       reference.torsionBarRateDeg.length === 4 &&
       reference.torsionBarRateDeg.every((rateDeg, i) =>
         Math.abs(rateDeg - reference.torsionBarRate[i] * degToRad) < 1e-9 &&
-        Math.abs(rateDeg - (i < 2 ? 16.87 : 33.14)) < 0.05),
+        Math.abs(rateDeg - (i < 2 ? 25.38 : 30.23)) < 0.05),
     reference.torsionBarRateDeg.map((v) => v.toFixed(2)).join(' / ') + ' N·m/deg'
   );
   check(
@@ -332,8 +338,8 @@ console.log('\n[1c] torsion-bar spring calibration & twist response');
     (suspSolveCorner(corner, { x: 0, y: 0.015, z: 0 }, tbQuat, 0, null, true).rockerAngle - designRows[i].rockerAngle0) * radToDeg);
   check(
     'heave bump winds torsion bars negative and droop positive with realistic angle',
-    bumpTwist.every((deg, i) => deg < (i < 2 ? -9 : -7) && deg > (i < 2 ? -12 : -9.5)) &&
-      droopTwist.every((deg, i) => deg > (i < 2 ? 9 : 7) && deg < (i < 2 ? 12 : 9.5)),
+    bumpTwist.every((deg) => deg < -7 && deg > -10.5) &&
+      droopTwist.every((deg) => deg > 7 && deg < 10.5),
     'bump ' + bumpTwist.map((d) => d.toFixed(2) + '°').join('/') + ' · droop ' + droopTwist.map((d) => d.toFixed(2) + '°').join('/')
   );
   // Pitch (uphill slope: nose lifts +, rear squats -) & Roll (right bank: right compresses more - than left).
@@ -1793,6 +1799,120 @@ console.log('\n[20] Batch 1 Carbon review: virtual-work ARB torque, Hookean tors
       rackExt18 < TRIM_MAX_RACK_M - 1e-4 &&
       tightTrim && tightTrim.feasible === true && tightTrim.reason !== 'steer',
     `maxRack=${(TRIM_MAX_RACK_M * 1000).toFixed(2)}mm · def18=${(rackDef18 * 1000).toFixed(3)}mm · ext18=${(rackExt18 * 1000).toFixed(3)}mm · tightTrimSteer=${tightTrim ? tightTrim.u0.steerDeg.toFixed(2) : 'n/a'}°`
+  );
+}
+
+console.log('\n[21] Batch 2 Carbon review: extreme-travel kinematics & curvature-compensated tangent wheel rate');
+{
+  const qLevel = new THREE.Quaternion();
+  // 21a. Front damper stays clear of collinear dead-center through comp = 0..65 mm CAD (and 0..55 mm from rhF = 15 mm).
+  let frontMinMr = Infinity;
+  let frontMaxMr = -Infinity;
+  let frontAllOk = true;
+  let prevFrontCoil = Infinity;
+  let frontMonotonicCoil = true;
+  let frontSeed = null;
+  for (let compMm = 0; compMm <= 70; compMm += 1) {
+    const solved = suspSolveCorner(mechanism[0], { x: 0, y: -compMm / 1000, z: 0 }, qLevel, 0, frontSeed, true);
+    if (solved.ok) frontSeed = solved.seed;
+    if (!solved.ok || !(solved.dThetaDy > 0)) frontAllOk = false;
+    if (solved.motionRatio < frontMinMr) frontMinMr = solved.motionRatio;
+    if (solved.motionRatio > frontMaxMr) frontMaxMr = solved.motionRatio;
+    if (solved.coilLength >= prevFrontCoil) frontMonotonicCoil = false;
+    prevFrontCoil = solved.coilLength;
+  }
+  check(
+    'front damper stays non-over-center with monotonic shortening through 70 mm CAD bump (55 mm past rhF=15 mm)',
+    frontAllOk && frontMonotonicCoil && frontMinMr >= 0.85 && frontMaxMr <= 1.55,
+    `ok=${frontAllOk} mono=${frontMonotonicCoil} MR=[${frontMinMr.toFixed(3)}, ${frontMaxMr.toFixed(3)}]`
+  );
+
+  // 21b. Rear pullrod stays smoothly feasible without toggle lockup through comp = 0..85 mm CAD (60 mm past rhR = 20 mm).
+  let rearMinMr = Infinity;
+  let rearMaxMr = -Infinity;
+  let rearAllOk = true;
+  let prevRearCoil = Infinity;
+  let rearMonotonicCoil = true;
+  let rearSeed = null;
+  for (let compMm = 0; compMm <= 85; compMm += 1) {
+    const solved = suspSolveCorner(mechanism[2], { x: 0, y: -compMm / 1000, z: 0 }, qLevel, 0, rearSeed, true);
+    if (solved.ok) rearSeed = solved.seed;
+    if (!solved.ok || !(solved.dThetaDy > 0)) rearAllOk = false;
+    if (solved.motionRatio < rearMinMr) rearMinMr = solved.motionRatio;
+    if (solved.motionRatio > rearMaxMr) rearMaxMr = solved.motionRatio;
+    if (solved.coilLength >= prevRearCoil) rearMonotonicCoil = false;
+    prevRearCoil = solved.coilLength;
+  }
+  check(
+    'rear pullrod stays feasible without toggle lockup through 85 mm CAD bump (60 mm past rhR=20 mm)',
+    rearAllOk && rearMonotonicCoil && rearMinMr >= 0.45 && rearMaxMr <= 1.40,
+    `ok=${rearAllOk} mono=${rearMonotonicCoil} MR=[${rearMinMr.toFixed(3)}, ${rearMaxMr.toFixed(3)}]`
+  );
+
+  // 21c. Extreme soft low-ride-height 290 kph kerb & 7-post heave repros stay 0/600 degraded.
+  const runExtremeScenario = (overrides, excitationKind, options = {}) => {
+    const src = make(overrides);
+    const sim = simCreate(src, { settle: options.settle ?? 0 });
+    simStartExcitation(sim, excitationKind, options.excOpts || {});
+    let degradedSteps = 0;
+    for (let step = 0; step < 600; step += 1) {
+      simStep(sim);
+      if (sim.solverDegraded) degradedSteps += 1;
+    }
+    return { degradedSteps, solverFailed: sim.solverFailed, finite: sim.flags.finite };
+  };
+  const kerb1525 = runExtremeScenario(
+    { venue: 'provingGround', regime: 'cruise', speedKph: 290, speedHold: true, rideHeightF: 15, rideHeightR: 25, wheelRateF: 70, wheelRateR: 80 },
+    'aeroHighSpeedKerb'
+  );
+  const kerb1520 = runExtremeScenario(
+    { venue: 'provingGround', regime: 'cruise', speedKph: 290, speedHold: true, rideHeightF: 15, rideHeightR: 20, wheelRateF: 70, wheelRateR: 80 },
+    'aeroHighSpeedKerb'
+  );
+  const heave1520 = runExtremeScenario(
+    { venue: 'rig', regime: 'static', speedKph: 0, rideHeightF: 15, rideHeightR: 20, wheelRateF: 70, wheelRateR: 80 },
+    'heave',
+    { settle: 0.2, excOpts: { amplitudeScale: 2.0 } }
+  );
+  check(
+    'extreme low-RH soft 290 kph kerb (15/25 & 15/20) and 2x heave stay 0/600 degraded with solverFailed=false',
+    kerb1525.degradedSteps === 0 && !kerb1525.solverFailed && kerb1525.finite &&
+      kerb1520.degradedSteps === 0 && !kerb1520.solverFailed && kerb1520.finite &&
+      heave1520.degradedSteps === 0 && !heave1520.solverFailed && heave1520.finite,
+    `kerb15/25=${kerb1525.degradedSteps}/600 · kerb15/20=${kerb1520.degradedSteps}/600 · heave15/20=${heave1520.degradedSteps}/600`
+  );
+
+  // 21d. Curvature-compensated tangent wheel rate matches commanded wheelRateF/R within < 0.5% across setup matrix.
+  let maxRateErrPct = 0;
+  let worstRateCase = '';
+  const eps = 1e-4;
+  for (const [rhF, rhR] of [[15, 20], [30, 45], [60, 80]]) {
+    for (const [kF, kR] of [[50, 50], [140, 160], [220, 220]]) {
+      for (const fuelMass of [0, 110]) {
+        const ref = computeStatic(make({ rideHeightF: rhF, rideHeightR: rhR, wheelRateF: kF, wheelRateR: kR, fuelMass }));
+        const corners = ref.suspension.corners;
+        const design = ref.suspension.design;
+        const qDesign = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), ref.designPose.pitch);
+        for (const i of [0, 2]) {
+          const row = design[i];
+          const sPlus = suspSolveCorner(corners[i], { x: 0, y: ref.designPose.heave + eps, z: 0 }, qDesign, 0, null, true);
+          const sMinus = suspSolveCorner(corners[i], { x: 0, y: ref.designPose.heave - eps, z: 0 }, qDesign, 0, null, true);
+          const fPlus = -row.torsionRate * (sPlus.rockerAngle - row.refAngle) * sPlus.dThetaDy;
+          const fMinus = -row.torsionRate * (sMinus.rockerAngle - row.refAngle) * sMinus.dThetaDy;
+          const kEff = -(fPlus - fMinus) / (2 * eps);
+          const errPct = Math.abs(kEff - ref.springRates[i]) / ref.springRates[i] * 100;
+          if (errPct > maxRateErrPct) {
+            maxRateErrPct = errPct;
+            worstRateCase = `rh=${rhF}/${rhR} k=${kF}/${kR} fuel=${fuelMass} c=${i} err=${errPct.toFixed(4)}%`;
+          }
+        }
+      }
+    }
+  }
+  check(
+    'curvature-compensated tangent wheel rate matches commanded wheelRateF/R within < 0.5% across full setup matrix',
+    maxRateErrPct < 0.5,
+    `maxErr=${maxRateErrPct.toFixed(5)}% (${worstRateCase})`
   );
 }
 

@@ -2380,6 +2380,24 @@ function setCameraMode(mode, { immediate = false } = {}) {
   notifyCameraChange('mode');
 }
 
+function resolvePresetTarget(name, preset) {
+  const base = preset.target;
+  let tx = base[0];
+  const mech = typeof CAR !== 'undefined' && CAR && CAR.mechanics ? CAR.mechanics : null;
+  if (mech) {
+    if (name === 'inspectSteering' && mech.steeringPoint) {
+      tx = mech.steeringPoint.x;
+    } else if (name === 'inspectDrivetrain' && mech.diffPoint) {
+      tx = mech.diffPoint.x + 0.08;
+    } else if (name === 'inspectArb' && mech.arbPoints && mech.arbPoints.front) {
+      tx = mech.arbPoints.front.x - 0.075;
+    } else if (name === 'inspectArbRear' && mech.arbPoints && mech.arbPoints.rear) {
+      tx = mech.arbPoints.rear.x - 0.065;
+    }
+  }
+  return [tx, base[1], base[2]];
+}
+
 function setCameraPreset(name, immediate = false) {
   const preset = CAMERA_PRESETS[name];
   if (!preset) return;
@@ -2396,14 +2414,15 @@ function setCameraPreset(name, immediate = false) {
   if (preset.projection && preset.projection !== CAMERA.projection) {
     setCameraProjection(preset.projection, { silent: true });
   }
+  const resolvedTarget = resolvePresetTarget(name, preset);
   const toZoom = presetZoom(preset);
   CAMERA.preset = name;
   CAMERA.userMoved = false;
   if (state.venue === 'provingGround') {
     const toLocalOffset = new THREE.Vector3(
-      preset.target[0],
-      preset.target[1] - CAMERA_CAR_REF_Y,
-      preset.target[2]
+      resolvedTarget[0],
+      resolvedTarget[1] - CAMERA_CAR_REF_Y,
+      resolvedTarget[2]
     );
     CAMERA.headingLocked = true;
     if (immediate || REDUCED_MOTION || !S.initialized) {
@@ -2447,11 +2466,11 @@ function setCameraPreset(name, immediate = false) {
     }
   } else {
     CAMERA.headingLocked = false;
-    const target = new THREE.Vector3(preset.target[0], preset.target[1], preset.target[2]);
+    const target = new THREE.Vector3(resolvedTarget[0], resolvedTarget[1], resolvedTarget[2]);
     const to = { theta: preset.theta, phi: preset.phi, zoom: toZoom, target };
     CAMERA.localTheta = preset.theta;
     CAMERA.goalLocalTheta = preset.theta;
-    CAMERA.localOffset.set(preset.target[0], preset.target[1] - CAMERA_CAR_REF_Y, preset.target[2]);
+    CAMERA.localOffset.set(resolvedTarget[0], resolvedTarget[1] - CAMERA_CAR_REF_Y, resolvedTarget[2]);
     CAMERA.goalLocalOffset.copy(CAMERA.localOffset);
     if (immediate || REDUCED_MOTION || !S.initialized) {
       CAMERA.transition = null;

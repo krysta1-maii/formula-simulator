@@ -42,7 +42,7 @@ try {
     check(name + ': front pushrod and rear pullrod', p.coilAxes.every((row) =>
       (row.corner[0] === 'F' && row.actuation === 'pushrod') ||
       (row.corner[0] === 'R' && row.actuation === 'pullrod')));
-    check(name + ': coilovers remain horizontal and longitudinal', p.coilAxes.every((row) => row.tiltDeg < 25 && row.longitudinalDominant),
+    check(name + ': hydraulic dampers remain horizontal and longitudinal', p.coilAxes.every((row) => row.tiltDeg < 25 && row.longitudinalDominant),
       p.coilAxes.map((row) => row.corner + ' ' + row.tiltDeg.toFixed(2) + '°').join(' · '));
     check(name + ': normal and x-ray visibility are coherent', p.visibility.internalVisible === p.visibility.xray && p.visibility.springVisibility && p.visibility.skinMountVisible === true,
       JSON.stringify(p.visibility));
@@ -52,7 +52,22 @@ try {
       (bundle.snapshot.diag.arbStemGapMm || 0).toFixed(6) + ' mm');
     const visibleStroke = bundle.scene.wireLengths.map((wire, index) => (wire - bundle.scene.springs[index]) * 1000);
     const delta = Math.max(...visibleStroke.map((value, index) => Math.abs(value - bundle.snapshot.springCompressionMm[index])));
-    check(name + ': visible coil stroke matches force telemetry', delta < 0.005, 'Δ ' + delta.toExponential(2) + ' mm');
+    check(name + ': visible damper stroke matches force telemetry', delta < 0.005, 'Δ ' + delta.toExponential(2) + ' mm');
+    const bwScale = bundle.snapshot.diag && bundle.snapshot.diag.bodyworkScaling;
+    check(name + ': bodywork scaling keeps 0 rear gap, 0 pylon collision, 0 decal/stay misses, 0 floor-wheel penetration',
+      Boolean(bwScale) &&
+        bwScale.rearBodyGapMm === 0 &&
+        bwScale.rearWingPylonOverlapMm === 0 &&
+        bwScale.finTrimMisses === 0 &&
+        bwScale.finDecalMisses === 0 &&
+        bwScale.floorStayMisses === 0 &&
+        bwScale.floorWheelPenetrations === 0 &&
+        bwScale.bargeboardMaxAbsZ <= bwScale.frontWingMaxAbsZ + 1e-4,
+      bwScale ? `gap=${bwScale.rearBodyGapMm.toFixed(1)}mm pylon=${bwScale.rearWingPylonOverlapMm.toFixed(1)}mm finMiss=${bwScale.finDecalMisses}/${bwScale.finTrimMisses} stayMiss=${bwScale.floorStayMisses} flPen=${bwScale.floorWheelPenetrations} bbZ=${bwScale.bargeboardMaxAbsZ.toFixed(3)}/${bwScale.frontWingMaxAbsZ.toFixed(3)}` : 'missing');
+    const bushingClear = bundle.snapshot.diag && bundle.snapshot.diag.rodBushingMinClearanceMm;
+    check(name + ': pushrod & rear pullrod clear their skin bushings without clipping',
+      Number.isFinite(bushingClear) && bushingClear > 0,
+      `minClear=${Number.isFinite(bushingClear) ? bushingClear.toFixed(2) : 'NaN'} mm`);
     const tbList = Array.isArray(p.torsionBars) ? p.torsionBars : [];
     const tbCoherent = tbList.length === 4 && tbList.every((tb) =>
       Array.isArray(tb.ringAnglesDeg) && tb.ringAnglesDeg.length === 5 &&
@@ -191,22 +206,69 @@ try {
     JSON.stringify({ visible: overlayHidden.visible }));
   await evaluate('window.FSApp.setState({ bank: 0, showLoads: true }); window.FSApp.resetDynamics({ settle: 0 });');
 
-  for (const wheelbase of [3.20, 3.70, 3.90]) {
-    await evaluate('window.FSApp.setState({ wheelbase: ' + wheelbase + ' })');
+  async function waitGeometrySettled() {
     for (let i = 0; i < 100; i += 1) {
       const settled = await evaluateJson('window.FSApp.getSnapshot().geometry');
       if (!settled.pending && !settled.mismatch) break;
       await sleep(50);
     }
+  }
+
+  for (const wheelbase of [3.20, 3.70, 3.90]) {
+    await evaluate('window.FSApp.setState({ wheelbase: ' + wheelbase + ' })');
+    await waitGeometrySettled();
     await evaluate('window.FSApp.resetDynamics({ settle: 1.0 })');
     await sample('wheelbase-' + wheelbase.toFixed(2));
+    if (wheelbase === 3.90) {
+      // Verify dynamic inspect* camera targets track L=3.90 (+0.25 front / -0.25 rear vs REF L=3.40).
+      const expectedTargets = {
+        inspectSteering: 1.83,
+        inspectDrivetrain: -1.81,
+        inspectArb: 1.69,
+        inspectArbRear: -1.59
+      };
+      const errs = [];
+      for (const [presetName, expX] of Object.entries(expectedTargets)) {
+        await evaluate('window.FSApp.setCameraPreset(' + JSON.stringify(presetName) + ', true)');
+        const cam = await evaluateJson('window.FSApp.getSnapshot().camera');
+        errs.push(presetName + ':' + Math.abs(cam.target[0] - expX).toFixed(4));
+      }
+      const allTracked = errs.every((row) => Number(row.split(':')[1]) < 0.02);
+      check('L=3.90 dynamic inspect* cameras track live CAR.mechanics X anchors', allTracked, errs.join(' · '));
+      await evaluate('window.FSApp.setCameraPreset("threeQuarter", true)');
+    }
   }
-  await evaluate('window.FSApp.setState({ wheelbase: 3.40 })');
-  for (let i = 0; i < 100; i += 1) {
-    const settled = await evaluateJson('window.FSApp.getSnapshot().geometry');
-    if (!settled.pending && !settled.mismatch) break;
-    await sleep(50);
+
+  // Extreme track / wheel radius / steer & lightweight preset packaging sweeps.
+  const extremeDimCases = [
+    {
+      name: 'narrow-R0.39-steer18',
+      patch: { wheelbase: 3.40, trackFront: 1.45, trackRear: 1.40, wheelRadius: 0.39, steer: 18 },
+      impulse: 'heave'
+    },
+    {
+      name: 'wide-R0.31',
+      patch: { wheelbase: 3.40, trackFront: 1.75, trackRear: 1.72, wheelRadius: 0.31, steer: 0 },
+      impulse: null
+    }
+  ];
+  for (const tc of extremeDimCases) {
+    await evaluate('window.FSApp.setState(' + JSON.stringify(tc.patch) + ')');
+    await waitGeometrySettled();
+    await evaluate('window.FSApp.resetDynamics({ settle: 1.0 })');
+    if (tc.impulse) {
+      await evaluate('window.FSApp.impulse(' + JSON.stringify(tc.impulse) + '); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.12);');
+    }
+    await sample(tc.name);
   }
+
+  await evaluate('window.FSApp.setState({ steer: 0 }); window.FSApp.applyChassisPreset("lightweight");');
+  await waitGeometrySettled();
+  await evaluate('window.FSApp.resetDynamics({ settle: 1.0 })');
+  await sample('preset-lightweight');
+
+  await evaluate('window.FSApp.applyChassisPreset("modern");');
+  await waitGeometrySettled();
 
   await evaluate('window.FSApp.setState({ xray: true })');
   for (const wheelbase of [3.70, 3.20, 3.40]) {
@@ -267,7 +329,7 @@ try {
 } finally {
   if (client) await client.close();
   try { await unlink(artifact); } catch (_) { /* noop */ }
-  const target = join(root, '.tmp-test/suspension-packaging.json');
+  const target = join(tmpdir(), 'fs-suspension-packaging-report.json');
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, JSON.stringify(report, null, 2));
 }

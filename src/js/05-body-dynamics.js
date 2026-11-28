@@ -2352,7 +2352,7 @@ function simBuildModel(sim, source = state, options = null) {
     } else {
       const dThetaDy = (reference.torsionRatio && Number.isFinite(i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear))
         ? (i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear)
-        : (i < 2 ? 12.0337 : 9.1791);
+        : (i < 2 ? 9.6961 : 9.7621);
       const tTotal = Math.max(0, corner.springForce) / Math.max(dThetaDy, 1e-3);
       const tDelta = (corner.springForce - (reference.baseLoads ? reference.baseLoads[i] : 0)) / Math.max(dThetaDy, 1e-3);
       torsionTorqueNm[i] = Math.abs(tTotal) < 1e-12 ? 0 : tTotal;
@@ -2393,8 +2393,8 @@ function simBuildModel(sim, source = state, options = null) {
     rear: corners[3] && Number.isFinite(corners[3].arbForce) && Math.abs(corners[3].arbForce) >= 1e-12 ? corners[3].arbForce : 0
   };
   const arbTorqueNm = {
-    front: computeArbTorque('front', 0, 1, 0.105, 0.039446, 12.0337),
-    rear: computeArbTorque('rear', 2, 3, 0.135, 0.040249, 9.1791)
+    front: computeArbTorque('front', 0, 1, 0.105, 0.039446, 9.6961),
+    rear: computeArbTorque('rear', 2, 3, 0.135, 0.040249, 9.7621)
   };
   const aeroDownforceN = evaluation.aero ? evaluation.aero.downforceN : 0;
   const forceError = Math.abs(sumLoads + reference.mass * vertical[1] - aeroDownforceN);

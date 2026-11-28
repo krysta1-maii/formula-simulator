@@ -1742,12 +1742,12 @@ function buildCarAssetBundle() {
   assertEngineCoverSidepodSeam(engineCover, sidepodR);
 
   const parts = [
-    { name: 'envelope-monocoque', zone: 'front', material: 'paint', isEnvelope: true, creaseAngle: 36, mesh: buildMonocoqueMesh() },
-    { name: 'envelope-engine-cover', zone: 'front', material: 'paintDeep', isEnvelope: true, creaseAngle: 36, mesh: engineCover },
+    { name: 'envelope-monocoque', zone: 'bodyRearBridge', material: 'paint', isEnvelope: true, creaseAngle: 36, mesh: buildMonocoqueMesh() },
+    { name: 'envelope-engine-cover', zone: 'bodyRearBridge', material: 'paintDeep', isEnvelope: true, creaseAngle: 36, mesh: engineCover },
     { name: 'envelope-gearbox', zone: 'gearbox', material: 'darkMetal', isEnvelope: true, creaseAngle: 36, mesh: buildGearboxMesh() },
     { name: 'envelope-rear-carrier', zone: 'rear', material: 'darkMetal', isEnvelope: true, creaseAngle: 36, mesh: buildRearCarrierMesh() },
-    { name: 'sidepod-right', zone: 'front', material: 'paintDeep', isEnvelope: false, creaseAngle: 36, mesh: sidepodR },
-    { name: 'sidepod-left', zone: 'front', material: 'paintDeep', isEnvelope: false, creaseAngle: 36, mesh: sidepodL },
+    { name: 'sidepod-right', zone: 'bodyRearBridge', material: 'paintDeep', isEnvelope: false, creaseAngle: 36, mesh: sidepodR },
+    { name: 'sidepod-left', zone: 'bodyRearBridge', material: 'paintDeep', isEnvelope: false, creaseAngle: 36, mesh: sidepodL },
     { name: 'front-wing-static', zone: 'frontSpan', material: 'carbonWing', isEnvelope: false, creaseAngle: 35, mesh: buildFrontWingStaticMesh() },
     { name: 'rear-wing-static', zone: 'rearSpan', material: 'carbonWing', isEnvelope: false, creaseAngle: 35, mesh: buildRearWingStaticMesh() },
     { name: 'floor-venturi', zone: 'bridge', material: 'carbon', isEnvelope: false, creaseAngle: 35, mesh: buildVenturiFloorMesh() }
@@ -2034,6 +2034,98 @@ function decodeCarAssetPack() {
   return FS_CAR_ASSET_CACHE;
 }
 
+const FS_BODY_BRIDGE_X_SPLIT = -0.58;
+
+/** Map a REF-space X coordinate on engine-cover / sidepods / monocoque-spine across wheelbase L. */
+function fsMapBodyRearBridgeX(xRef, dims) {
+  const dFront = dims.xF - FS_CAR_ASSET_REF.xF;
+  const dRear = dims.xR - FS_CAR_ASSET_REF.xR;
+  if (xRef >= FS_BODY_BRIDGE_X_SPLIT) return xRef + dFront;
+  if (xRef <= FS_CAR_ASSET_REF.xR) return xRef + dRear;
+  const t = (xRef - FS_CAR_ASSET_REF.xR) / (FS_BODY_BRIDGE_X_SPLIT - FS_CAR_ASSET_REF.xR);
+  return xRef + dRear + (dFront - dRear) * t;
+}
+
+function fsFloorTransformParams(dims) {
+  const dFront = dims.xF - FS_CAR_ASSET_REF.xF;
+  const dRear = dims.xR - FS_CAR_ASSET_REF.xR;
+  const R = Number.isFinite(dims.R) ? dims.R : 0.355;
+  const wR = Number.isFinite(dims.wR) ? dims.wR : 0.375;
+  const frontSpanScale = (dims.tf + 0.20) / FS_CAR_ASSET_REF.frontWingSpan;
+
+  const xDiffRef = FS_CAR_ASSET_REF.xR + 0.120;
+  const xCutRef = FS_CAR_ASSET_REF.xR + 0.355;
+  const xFrontRef = FS_CAR_ASSET_REF.xF - 1.000;
+  const xDiffOut = xDiffRef + dRear;
+  const xCutOut = dims.xR + Math.max(0.355, R + 0.042);
+  const xFrontOut = xFrontRef + dFront;
+
+  const zCore = 0.22;
+  const sFront = clamp((0.900 * frontSpanScale - zCore) / (0.900 - zCore), 0.45, 1.35);
+  const midTrackRatio = Math.min(dims.tf, dims.tr) / Math.min(FS_CAR_ASSET_REF.tf, FS_CAR_ASSET_REF.tr);
+  const sMidRaw = (0.668 * midTrackRatio - zCore) / (0.668 - zCore);
+  const sMidMax = (0.900 * frontSpanScale - 0.055 - zCore) / (0.718 - zCore);
+  const sMid = clamp(Math.min(sMidRaw, sMidMax), 0.50, 1.30);
+  const rearTrackTarget = 0.485 * (dims.tr / FS_CAR_ASSET_REF.tr);
+  const rearTyreLimit = dims.tr * 0.5 - wR * 0.5 - 0.040;
+  const zRearTarget = Math.max(zCore + 0.12, Math.min(rearTrackTarget, rearTyreLimit));
+  const sRear = clamp((zRearTarget - zCore) / (0.485 - zCore), 0.45, 1.30);
+
+  return {
+    dFront, dRear,
+    xDiffRef, xCutRef, xFrontRef,
+    xDiffOut, xCutOut, xFrontOut,
+    zCore, sFront, sMid, sRear
+  };
+}
+
+/** Map a REF-space (x, z) point on floor-venturi across wheelbase, track, and tyre radius. */
+function fsMapFloorPoint(xRef, zRef, dims, params) {
+  const p = params || fsFloorTransformParams(dims);
+  let xOut;
+  let sx = 1;
+  if (xRef <= p.xDiffRef) {
+    xOut = xRef + p.dRear;
+  } else if (xRef <= p.xCutRef) {
+    const span = p.xCutRef - p.xDiffRef;
+    const t = (xRef - p.xDiffRef) / span;
+    xOut = p.xDiffOut + (p.xCutOut - p.xDiffOut) * t;
+    sx = (p.xCutOut - p.xDiffOut) / span;
+  } else if (xRef < p.xFrontRef) {
+    const span = p.xFrontRef - p.xCutRef;
+    const t = (xRef - p.xCutRef) / span;
+    xOut = p.xCutOut + (p.xFrontOut - p.xCutOut) * t;
+    sx = (p.xFrontOut - p.xCutOut) / span;
+  } else {
+    xOut = xRef + p.dFront;
+  }
+
+  let zOut = zRef;
+  let sz = 1;
+  let szx = 0;
+  const az = Math.abs(zRef);
+  if (az > p.zCore) {
+    const w1Span = 0.16;
+    const u1 = clamp((xRef - p.xCutRef) / w1Span, 0, 1);
+    const w1 = u1 * u1 * (3 - 2 * u1);
+    const dw1 = (u1 > 0 && u1 < 1) ? (6 * u1 * (1 - u1) / w1Span) : 0;
+
+    const w2Span = 0.28;
+    const u2 = clamp((xRef - 0.18) / w2Span, 0, 1);
+    const w2 = u2 * u2 * (3 - 2 * u2);
+    const dw2 = (u2 > 0 && u2 < 1) ? (6 * u2 * (1 - u2) / w2Span) : 0;
+
+    const sZ = p.sRear + (p.sMid - p.sRear) * w1 + (p.sFront - p.sMid) * w2;
+    const dsZ = (p.sMid - p.sRear) * dw1 + (p.sFront - p.sMid) * dw2;
+    const sign = zRef < 0 ? -1 : 1;
+    const excess = az - p.zCore;
+    zOut = sign * (p.zCore + excess * sZ);
+    sz = sZ;
+    szx = sign * excess * dsZ;
+  }
+  return { x: xOut, z: zOut, sx, sz, szx };
+}
+
 /** Instantiate a runtime THREE.BufferGeometry deformed smoothly for current chassis dims. */
 function buildCarAssetGeometry(partName, dims) {
   const pack = decodeCarAssetPack();
@@ -2041,66 +2133,165 @@ function buildCarAssetGeometry(partName, dims) {
   if (!part) return null;
 
   const srcPos = part.positions;
+  const srcNrm = part.normals;
+  const baseV = part.vCount;
   const pos = new Float32Array(srcPos.length);
+  const nrm = new Float32Array(srcNrm.length);
   const dFront = dims.xF - FS_CAR_ASSET_REF.xF;
   const dRear = dims.xR - FS_CAR_ASSET_REF.xR;
   const rearSpanTarget = clamp(dims.tr / 2 - 0.22, 0.44, 0.58);
   const frontSpanScale = (dims.tf + 0.20) / FS_CAR_ASSET_REF.frontWingSpan;
   const rearSpanScale = rearSpanTarget / FS_CAR_ASSET_REF.rearWingHalfSpan;
   const gearboxExt = Math.max(0, (dims.L - FS_CAR_ASSET_REF.L) * 1.10);
+  const bodyBridgeSpan = FS_BODY_BRIDGE_X_SPLIT - FS_CAR_ASSET_REF.xR;
+  const bodyBridgeSx = 1 + (dFront - dRear) / bodyBridgeSpan;
+  const gearboxSx = 1 + gearboxExt / 0.65;
+  const floorParams = part.zone === 'bridge' ? fsFloorTransformParams(dims) : null;
 
   for (let i = 0; i < srcPos.length; i += 3) {
     let x = srcPos[i];
     const y = srcPos[i + 1];
     let z = srcPos[i + 2];
+    let sx = 1;
+    let sz = 1;
+    let szx = 0;
 
     if (part.zone === 'front') {
       x += dFront;
     } else if (part.zone === 'rear') {
       x += dRear;
+    } else if (part.zone === 'bodyRearBridge') {
+      if (x >= FS_BODY_BRIDGE_X_SPLIT) {
+        x += dFront;
+      } else if (x <= FS_CAR_ASSET_REF.xR) {
+        x += dRear;
+      } else {
+        const t = (x - FS_CAR_ASSET_REF.xR) / bodyBridgeSpan;
+        x += dRear + (dFront - dRear) * t;
+        sx = bodyBridgeSx;
+      }
     } else if (part.zone === 'gearbox') {
-      const tFront = clamp((x - (FS_CAR_ASSET_REF.xR + 0.15)) / 0.65, 0, 1);
+      const gx0 = FS_CAR_ASSET_REF.xR + 0.15;
+      const tFront = clamp((x - gx0) / 0.65, 0, 1);
       x += dRear + gearboxExt * tFront;
+      if (tFront > 0 && tFront < 1) sx = gearboxSx;
     } else if (part.zone === 'frontSpan') {
       x += dFront;
       z *= frontSpanScale;
+      sz = frontSpanScale;
     } else if (part.zone === 'rearSpan') {
       x += dRear;
       z *= rearSpanScale;
+      sz = rearSpanScale;
     } else if (part.zone === 'bridge') {
-      const t = clamp((x - (FS_CAR_ASSET_REF.xR + 0.35)) / ((FS_CAR_ASSET_REF.xF - 1.0) - (FS_CAR_ASSET_REF.xR + 0.35)), 0, 1);
-      x += dRear + (dFront - dRear) * t;
+      const mapped = fsMapFloorPoint(x, z, dims, floorParams);
+      x = mapped.x;
+      z = mapped.z;
+      sx = mapped.sx;
+      sz = mapped.sz;
+      szx = mapped.szx;
     }
 
     pos[i] = x;
     pos[i + 1] = y;
     pos[i + 2] = z;
+
+    const nx = srcNrm[i];
+    const ny = srcNrm[i + 1];
+    const nz = srcNrm[i + 2];
+    if (sx !== 1 || sz !== 1 || szx !== 0) {
+      const tx = (nx - (szx / sz) * nz) / sx;
+      const ty = ny;
+      const tz = nz / sz;
+      const invLen = 1 / (Math.hypot(tx, ty, tz) || 1);
+      nrm[i] = tx * invLen;
+      nrm[i + 1] = ty * invLen;
+      nrm[i + 2] = tz * invLen;
+    } else {
+      nrm[i] = nx;
+      nrm[i + 1] = ny;
+      nrm[i + 2] = nz;
+    }
   }
 
-  const geo = new THREE.BufferGeometry();
-  const nrm = part.normals.slice();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
-  geo.setIndex(new THREE.BufferAttribute(part.indices.slice(), 1));
-  const deformed =
-    (part.zone === 'gearbox' && gearboxExt > 0.005) ||
-    (part.zone === 'bridge' && Math.abs(dFront - dRear) > 0.01) ||
-    (part.zone === 'frontSpan' && Math.abs(frontSpanScale - 1) > 0.01) ||
-    (part.zone === 'rearSpan' && Math.abs(rearSpanScale - 1) > 0.01);
-  if (deformed) {
-    geo.computeVertexNormals();
-  }
-  // Normal-aware triplanar UVs so 2x2 twill carbon never stretches diagonally across endplates, floors or wings.
+  // Face-consistent triplanar UVs: every triangle's 3 vertices share one dominant
+  // projection axis, cloning only boundary-straddling vertices (preserving exact smooth
+  // crease normals and guaranteeing zero stretched/torn carbon-weave seam triangles).
   const uvScale = 1.6;
-  const uvs = new Float32Array(part.vCount * 2);
-  for (let v = 0; v < part.vCount; v += 1) {
-    const px = pos[v * 3], py = pos[v * 3 + 1], pz = pos[v * 3 + 2];
-    const any = Math.abs(nrm[v * 3 + 1]);
-    const anz = Math.abs(nrm[v * 3 + 2]);
-    if (any > 0.65) {
+  const srcIdx = part.indices;
+  const vertAxis = new Int8Array(baseV);
+  vertAxis.fill(-1);
+  const splitMap = new Int32Array(baseV * 3);
+  splitMap.fill(-1);
+  const extraVerts = [];
+  const outIdx = new Uint32Array(srcIdx.length);
+
+  for (let t = 0; t < srcIdx.length; t += 3) {
+    const a = srcIdx[t];
+    const b = srcIdx[t + 1];
+    const c = srcIdx[t + 2];
+    const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
+    const e1x = pos[b * 3] - ax, e1y = pos[b * 3 + 1] - ay, e1z = pos[b * 3 + 2] - az;
+    const e2x = pos[c * 3] - ax, e2y = pos[c * 3 + 1] - ay, e2z = pos[c * 3 + 2] - az;
+    const fnx = Math.abs(e1y * e2z - e1z * e2y);
+    const fny = Math.abs(e1z * e2x - e1x * e2z);
+    const fnz = Math.abs(e1x * e2y - e1y * e2x);
+    let axis;
+    if (fnx + fny + fnz > 1e-12) {
+      axis = (fny >= fnx && fny >= fnz) ? 0 : (fnz >= fnx ? 1 : 2);
+    } else {
+      const anx = Math.abs(nrm[a * 3] + nrm[b * 3] + nrm[c * 3]);
+      const any = Math.abs(nrm[a * 3 + 1] + nrm[b * 3 + 1] + nrm[c * 3 + 1]);
+      const anz = Math.abs(nrm[a * 3 + 2] + nrm[b * 3 + 2] + nrm[c * 3 + 2]);
+      axis = (any >= anx && any >= anz) ? 0 : (anz >= anx ? 1 : 2);
+    }
+    for (let k = 0; k < 3; k += 1) {
+      const v = srcIdx[t + k];
+      if (vertAxis[v] === -1 || vertAxis[v] === axis) {
+        vertAxis[v] = axis;
+        splitMap[v * 3 + axis] = v;
+        outIdx[t + k] = v;
+      } else {
+        let mapped = splitMap[v * 3 + axis];
+        if (mapped === -1) {
+          mapped = baseV + (extraVerts.length >> 1);
+          splitMap[v * 3 + axis] = mapped;
+          extraVerts.push(v, axis);
+        }
+        outIdx[t + k] = mapped;
+      }
+    }
+  }
+
+  const extraCount = extraVerts.length >> 1;
+  const finalV = baseV + extraCount;
+  let finalPos = pos;
+  let finalNrm = nrm;
+  if (extraCount > 0) {
+    finalPos = new Float32Array(finalV * 3);
+    finalNrm = new Float32Array(finalV * 3);
+    finalPos.set(pos, 0);
+    finalNrm.set(nrm, 0);
+    for (let j = 0; j < extraCount; j += 1) {
+      const sv = extraVerts[j * 2];
+      const dv = baseV + j;
+      finalPos[dv * 3] = pos[sv * 3];
+      finalPos[dv * 3 + 1] = pos[sv * 3 + 1];
+      finalPos[dv * 3 + 2] = pos[sv * 3 + 2];
+      finalNrm[dv * 3] = nrm[sv * 3];
+      finalNrm[dv * 3 + 1] = nrm[sv * 3 + 1];
+      finalNrm[dv * 3 + 2] = nrm[sv * 3 + 2];
+    }
+  }
+
+  const uvs = new Float32Array(finalV * 2);
+  for (let v = 0; v < baseV; v += 1) {
+    const px = finalPos[v * 3], py = finalPos[v * 3 + 1], pz = finalPos[v * 3 + 2];
+    const axis = vertAxis[v] >= 0 ? vertAxis[v] : 0;
+    if (axis === 0) {
       uvs[v * 2] = px * uvScale;
       uvs[v * 2 + 1] = pz * uvScale;
-    } else if (anz > 0.65) {
+    } else if (axis === 1) {
       uvs[v * 2] = px * uvScale;
       uvs[v * 2 + 1] = py * uvScale;
     } else {
@@ -2108,7 +2299,28 @@ function buildCarAssetGeometry(partName, dims) {
       uvs[v * 2 + 1] = py * uvScale;
     }
   }
+  for (let j = 0; j < extraCount; j += 1) {
+    const dv = baseV + j;
+    const px = finalPos[dv * 3], py = finalPos[dv * 3 + 1], pz = finalPos[dv * 3 + 2];
+    const axis = extraVerts[j * 2 + 1];
+    if (axis === 0) {
+      uvs[dv * 2] = px * uvScale;
+      uvs[dv * 2 + 1] = pz * uvScale;
+    } else if (axis === 1) {
+      uvs[dv * 2] = px * uvScale;
+      uvs[dv * 2 + 1] = py * uvScale;
+    } else {
+      uvs[dv * 2] = pz * uvScale;
+      uvs[dv * 2 + 1] = py * uvScale;
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(finalPos, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(finalNrm, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  const indexArray = finalV <= 65535 ? new Uint16Array(outIdx) : outIdx;
+  geo.setIndex(new THREE.BufferAttribute(indexArray, 1));
   return geo;
 }
 `;

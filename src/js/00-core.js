@@ -1061,14 +1061,35 @@ function computeStatic(source = state) {
     if (solution.dThetaDy != null && Number.isFinite(solution.dThetaDy) && Math.abs(solution.dThetaDy) > 1e-3) {
       return solution.dThetaDy;
     }
-    return wheels[i].axle === 'front' ? 12.0 : 9.2;
+    return wheels[i].axle === 'front' ? 9.7 : 9.8;
   });
   const torsionRatio = {
     front: (Math.abs(cornerDThetaDy[0]) + Math.abs(cornerDThetaDy[1])) / 2,
     rear: (Math.abs(cornerDThetaDy[2]) + Math.abs(cornerDThetaDy[3])) / 2
   };
+  // P2-3: Central-difference linkage curvature d²θ/dy² at the design ride-height
+  // pose. Because F_spring(y) = -K_tb·(θ(y) - θ_ref)·θ'(y), differentiating at y0
+  // gives k_eff = K_tb·(θ')² - N_0·(θ''/θ'). Compensating the preload × curvature
+  // term keeps the actual tangent wheel rate aligned with wheelRateF/R across
+  // all legal ride heights, spring rates and fuel loads.
+  const cornerD2ThetaDy2 = designLevel.map((solution, i) => {
+    if (!solution || !solution.ok || !Number.isFinite(solution.dThetaDy)) return 0;
+    const eps = 1e-4;
+    const corner = cornerGeometry.corners[i];
+    const hi = suspSolveCorner(corner, { x: 0, y: designHeave + eps, z: 0 }, designQuat, 0, solution.seed, true);
+    const lo = suspSolveCorner(corner, { x: 0, y: designHeave - eps, z: 0 }, designQuat, 0, solution.seed, true);
+    if (hi.ok && lo.ok && Number.isFinite(hi.dThetaDy) && Number.isFinite(lo.dThetaDy)) {
+      return (hi.dThetaDy - lo.dThetaDy) / (2 * eps);
+    }
+    return 0;
+  });
   const springRateCoil = k.map((ki, i) => ki / Math.pow(cornerRatio[i], 2));
-  const torsionBarRate = k.map((ki, i) => ki / Math.pow(cornerDThetaDy[i], 2));
+  const torsionBarRate = k.map((ki, i) => {
+    const dth = cornerDThetaDy[i];
+    const curvTerm = baseLoads[i] * (cornerD2ThetaDy2[i] / dth);
+    const effectiveWheelRate = Math.max(ki * 0.25, ki + curvTerm);
+    return effectiveWheelRate / (dth * dth);
+  });
   const torsionBarRateDeg = torsionBarRate.map((rate) => rate * DEG);
   const damperRateShaft = damperRateWheel.map((ci, i) => ci / Math.pow(cornerRatio[i], 2));
   const springDesign = designLevel.map((solution, i) => {
@@ -1077,6 +1098,7 @@ function computeStatic(source = state) {
     const length0 = solution.coilLength;
     const refLength = length0 + baseLoads[i] / (springRateCoil[i] * ratio);
     const dThetaDy = cornerDThetaDy[i];
+    const d2ThetaDy2 = cornerD2ThetaDy2[i];
     const rockerAngle0 = solution.rockerAngle;
     const torsionRate = torsionBarRate[i];
     const refAngle = rockerAngle0 + baseLoads[i] / (torsionRate * dThetaDy);
@@ -1087,6 +1109,7 @@ function computeStatic(source = state) {
       dLdDelta,
       rockerAngle0,
       dThetaDy,
+      d2ThetaDy2,
       refAngle,
       torsionRate,
       torsionRateDeg: torsionBarRateDeg[i],

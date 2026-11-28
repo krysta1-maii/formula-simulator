@@ -4,8 +4,9 @@
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
-// Motion-ratio guard rails. The current front/rear linkage intentionally runs
-// above 1 (about 1.27 and 1.01), so a solved corner is valid up to 2.5. The
+// Motion-ratio guard rails. The 2026 torsion-bar + horizontal-damper linkage
+// starts around 1.21 (front) / 0.50 (rear) and builds smoothly through deep
+// bump without approaching collinear dead-center or toggle lockup. The
 // instantaneous ratio state in 05-body-dynamics shares the same ceiling; the
 // lower bound and the design-relative check remain in force.
 const SUSP_RATIO_MIN = 0.2;
@@ -133,8 +134,8 @@ function buildCornerData(model) {
         ? V(wheel.x - 0.275, 0.425, zSign * 0.112)
         : V(wheel.x + 0.240, 0.220, zSign * 0.072),
       damper: front
-        ? V(wheel.x - 0.740, 0.340, zSign * 0.088)
-        : V(wheel.x + 0.640, 0.330, zSign * 0.042),
+        ? V(wheel.x - 0.660, 0.305, zSign * 0.088)
+        : V(wheel.x + 0.520, 0.360, zSign * 0.042),
       diff: V(wheel.x + 0.060, 0.275, zSign * 0.098)
     };
     body.trackBase = body.track.clone();
@@ -151,11 +152,11 @@ function buildCornerData(model) {
     };
     const rocker = {
       pivot: body.rocker.clone(),
-      pushArm: front ? V(-0.0128, -0.0195, 0) : V(-0.0361, 0.0089, 0),
-      damperArm: front ? V(-0.085, -0.101, 0) : V(0.044, 0.1115, 0),
+      pushArm: front ? V(-0.0160, -0.0230, 0) : V(-0.0268, -0.0085, 0),
+      damperArm: front ? V(0.000, -0.125, 0) : V(-0.090, 0.026, 0),
       arbArm: front ? V(-0.034, 0.020, 0) : V(0.036, 0.018, 0),
       baseAngle: 0,
-      gain: front ? 12.0 : 9.2,
+      gain: front ? 9.7 : 9.8,
       mesh: null,
       axle: null
     };
@@ -751,6 +752,14 @@ function suspRockerAngleNewton(corner, pushPoint, seed) {
   return angle;
 }
 
+/** Unwrap angle to the branch within (-pi, pi] of ref so torsion twist stays continuous. */
+function suspUnwrapNear(angle, ref) {
+  let diff = angle - ref;
+  while (diff > Math.PI) diff -= 2 * Math.PI;
+  while (diff <= -Math.PI) diff += 2 * Math.PI;
+  return ref + diff;
+}
+
 /** Shortest angular distance wrapped into (-pi, pi]. */
 function suspWrappedAngleDiff(a, b) {
   let diff = a - b;
@@ -789,7 +798,7 @@ function suspRockerAngleScalar(d, corner, px, py, pz, seed) {
   const c0 = base + psi;
   const c1 = base - psi;
   const useFirst = suspWrappedAngleDiff(c0, seedAngle) <= suspWrappedAngleDiff(c1, seedAngle);
-  const angle = useFirst ? c0 : c1;
+  const angle = suspUnwrapNear(useFirst ? c0 : c1, seedAngle);
   const residual = suspRockerResidualFast(d, px, py, pz, angle);
   const degenerate = psi < 1e-9 || Math.PI - psi < 1e-9;
   return {
@@ -838,7 +847,8 @@ function suspRockerAngleForCoil(corner, requestedLength, seed) {
   const base = Math.atan2(uy, ux) - phi;
   const c0 = base + psi;
   const c1 = base - psi;
-  const angle = suspWrappedAngleDiff(c0, seedAngle) <= suspWrappedAngleDiff(c1, seedAngle) ? c0 : c1;
+  const rawAngle = suspWrappedAngleDiff(c0, seedAngle) <= suspWrappedAngleDiff(c1, seedAngle) ? c0 : c1;
+  const angle = suspUnwrapNear(rawAngle, seedAngle);
   return { angle, length: suspCoilLengthFast(d, angle), target };
 }
 
