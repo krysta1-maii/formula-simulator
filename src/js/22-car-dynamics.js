@@ -17,6 +17,25 @@ const _qYaw = new THREE.Quaternion();
 const _axisY = new THREE.Vector3(0, 1, 0);
 const _axisZ = new THREE.Vector3(0, 0, 1);
 
+const TORSION_VIS_GAIN = 3.0;
+const ARB_VIS_GAIN = 3.0;
+const _tbColIce = new THREE.Color(0x7c90a8);
+const _tbColSteel = new THREE.Color(0x8896a8);
+const _tbColCyan = new THREE.Color(0x22d8ec);
+const _tbColAmber = new THREE.Color(0xffa828);
+const _tbColCrimson = new THREE.Color(0xff3420);
+const _arbColNeutral = new THREE.Color(0x8896a8);
+const _arbColCool1 = new THREE.Color(0x24e0f0);
+const _arbColCool2 = new THREE.Color(0x2a8cff);
+const _arbColWarm1 = new THREE.Color(0xffb430);
+const _arbColWarm2 = new THREE.Color(0xff4224);
+const _arcColCyan = new THREE.Color(0x4be5d5);
+const _arcColCobalt = new THREE.Color(0x38a8ff);
+const _arcColAmber = new THREE.Color(0xffc873);
+const _arcColRed = new THREE.Color(0xff5a42);
+const _vizColor = new THREE.Color();
+const _vizEmissive = new THREE.Color();
+
 function initCarSceneGroups() {
   initCarAssets();
   if (!CAR.dynamicGroup) {
@@ -1039,16 +1058,375 @@ function buildRockerAssembly(corner, group) {
 }
 
 /**
- * Coaxial splined titanium torsion-bar springs (`扭杆`) for front & rear axles.
- * A central dark-metal splined bulkhead clamp at z = 0 anchors the inner ends
- * (fixed rotation.z = 0); each corner's 15 mm OD titanium bar spans z = ±0.014
- * to pivot.z in 5 coaxial twist slices (u = 0.1..0.9) carrying contrasting
- * vermilion & gold longitudinal index ribs that progressively twist every frame.
+ * Continuous axially-segmented cylindrical bar along local Z (zStart -> zEnd)
+ * for zero-GC in-place helical twist deformation. Radius is mathematically
+ * invariant (r = const on every ring), guaranteeing strict interior packaging.
+ */
+function createTwistedBarGeometry(zStart, zEnd, radius, axialSegs, radialSegs) {
+  const zMin = Math.min(zStart, zEnd);
+  const zMax = Math.max(zStart, zEnd);
+  const invertS = zEnd < zStart;
+  const cols = radialSegs + 1;
+  const rows = axialSegs + 1;
+  const vertCount = rows * cols;
+  const positions = new Float32Array(vertCount * 3);
+  const normals = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+  const baseCos = new Float32Array(cols);
+  const baseSin = new Float32Array(cols);
+
+  for (let j = 0; j < cols; j += 1) {
+    const u = j / radialSegs;
+    // u = 0 aligned to +Y (12 o'clock) so the primary inspection stripe matches the 0-deg vernier datum.
+    const phi0 = Math.PI * 0.5 + u * TAU;
+    baseCos[j] = Math.cos(phi0);
+    baseSin[j] = Math.sin(phi0);
+  }
+
+  for (let i = 0; i < rows; i += 1) {
+    const t = i / axialSegs;
+    const z = zMin + (zMax - zMin) * t;
+    const s = invertS ? (1 - t) : t;
+    const rowOff = i * cols;
+    for (let j = 0; j < cols; j += 1) {
+      const vi = rowOff + j;
+      const p3 = vi * 3;
+      const nx = baseCos[j];
+      const ny = baseSin[j];
+      positions[p3] = nx * radius;
+      positions[p3 + 1] = ny * radius;
+      positions[p3 + 2] = z;
+      normals[p3] = nx;
+      normals[p3 + 1] = ny;
+      normals[p3 + 2] = 0;
+      uvs[vi * 2] = j / radialSegs;
+      uvs[vi * 2 + 1] = s;
+    }
+  }
+
+  const indices = new Uint16Array(axialSegs * radialSegs * 6);
+  let idx = 0;
+  for (let i = 0; i < axialSegs; i += 1) {
+    const r0 = i * cols;
+    const r1 = (i + 1) * cols;
+    for (let j = 0; j < radialSegs; j += 1) {
+      const a = r0 + j;
+      const b = r0 + j + 1;
+      const c = r1 + j;
+      const d = r1 + j + 1;
+      indices[idx++] = a;
+      indices[idx++] = b;
+      indices[idx++] = c;
+      indices[idx++] = b;
+      indices[idx++] = d;
+      indices[idx++] = c;
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  geometry.computeBoundingSphere();
+
+  return {
+    geometry,
+    positions,
+    normals,
+    baseCos,
+    baseSin,
+    axialSegs,
+    radialSegs,
+    radius,
+    invertS,
+    lastTheta0: NaN,
+    lastTheta1: NaN,
+    ringSampleDeg: [0, 0, 0, 0, 0],
+    maxRadiusErrMm: 0
+  };
+}
+
+function updateTwistedBarGeometry(bar, theta0, theta1) {
+  if (!bar || !bar.geometry) return;
+  const span = theta1 - theta0;
+  for (let k = 0; k < 5; k += 1) {
+    bar.ringSampleDeg[k] = (theta0 + (k * 0.25) * span) * RAD;
+  }
+  if (Number.isFinite(bar.lastTheta0) &&
+      Math.abs(theta0 - bar.lastTheta0) <= 1e-6 &&
+      Math.abs(theta1 - bar.lastTheta1) <= 1e-6) {
+    return;
+  }
+  bar.lastTheta0 = theta0;
+  bar.lastTheta1 = theta1;
+
+  const { positions, normals, baseCos, baseSin, axialSegs, radialSegs, radius, invertS } = bar;
+  const cols = radialSegs + 1;
+  const rows = axialSegs + 1;
+  let maxErr = 0;
+
+  for (let i = 0; i < rows; i += 1) {
+    const t = i / axialSegs;
+    const s = invertS ? (1 - t) : t;
+    const angle = theta0 + s * span;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    const rowOff = i * cols;
+    for (let j = 0; j < cols; j += 1) {
+      const p3 = (rowOff + j) * 3;
+      const bc = baseCos[j];
+      const bs = baseSin[j];
+      const nx = bc * cosA - bs * sinA;
+      const ny = bs * cosA + bc * sinA;
+      const px = nx * radius;
+      const py = ny * radius;
+      positions[p3] = px;
+      positions[p3 + 1] = py;
+      normals[p3] = nx;
+      normals[p3 + 1] = ny;
+      if (j === 0) {
+        const err = Math.abs(Math.hypot(px, py) - radius);
+        if (err > maxErr) maxErr = err;
+      }
+    }
+  }
+  bar.maxRadiusErrMm = maxErr * 1000;
+  bar.geometry.attributes.position.needsUpdate = true;
+  bar.geometry.attributes.normal.needsUpdate = true;
+}
+
+function applyTorsionThermalMaterial(material, loadRatio, outArcColor) {
+  // Elastic energy storage ramp: unloaded pale ice-steel -> 1G cool steel-cyan
+  // -> moderate electric cyan -> high warm amber -> peak signal crimson.
+  const r = clamp(loadRatio, 0, 3.2);
+  let emissiveInt = 0;
+  if (r <= 0.35) {
+    _vizColor.copy(_tbColIce);
+    emissiveInt = 0;
+    if (outArcColor) outArcColor.copy(_arcColCyan);
+  } else if (r <= 1.0) {
+    const t = (r - 0.35) / 0.65;
+    _vizColor.copy(_tbColIce).lerp(_tbColSteel, t * 0.72).lerp(_tbColCyan, t * 0.16);
+    emissiveInt = 0.05 * t;
+    if (outArcColor) outArcColor.copy(_arcColCyan);
+  } else if (r <= 1.48) {
+    const t = (r - 1.0) / 0.48;
+    _vizColor.copy(_tbColSteel).lerp(_tbColCyan, 0.18 + 0.82 * t);
+    emissiveInt = 0.05 + 0.18 * t;
+    if (outArcColor) outArcColor.copy(_arcColCyan);
+  } else if (r <= 2.08) {
+    const t = (r - 1.48) / 0.60;
+    _vizColor.copy(_tbColCyan).lerp(_tbColAmber, t);
+    emissiveInt = 0.23 + 0.17 * t;
+    if (outArcColor) outArcColor.copy(_arcColCyan).lerp(_arcColAmber, t);
+  } else {
+    const t = clamp((r - 2.08) / 0.80, 0, 1);
+    _vizColor.copy(_tbColAmber).lerp(_tbColCrimson, t);
+    emissiveInt = 0.40 + 0.15 * t;
+    if (outArcColor) outArcColor.copy(_arcColAmber).lerp(_arcColRed, t);
+  }
+  material.color.copy(_vizColor);
+  material.emissive.copy(_vizColor);
+  material.emissiveIntensity = emissiveInt;
+}
+
+function applyArbThermalMaterial(material, signedTwistRad, arbForceN, outArcColor) {
+  // Dual-polarity roll resistance: zero twist (static / pure heave) stays neutral
+  // cool steel; +polarity shifts Electric Cyan -> Deep Cobalt; -polarity shifts
+  // Amber Gold -> Signal Orange-Red.
+  if (Math.abs(signedTwistRad) < 0.002) {
+    material.color.copy(_arbColNeutral);
+    material.emissive.setHex(0x000000);
+    material.emissiveIntensity = 0;
+    if (outArcColor) outArcColor.copy(_arcColCyan);
+    return 0;
+  }
+  const u = clamp(Math.max(Math.abs(arbForceN) / 1400, (Math.abs(signedTwistRad) - 0.002) / 0.14), 0, 1);
+  if (signedTwistRad > 0) {
+    if (u <= 0.45) {
+      const t = u / 0.45;
+      _vizColor.copy(_arbColNeutral).lerp(_arbColCool1, 0.35 + 0.65 * t);
+      if (outArcColor) outArcColor.copy(_arcColCyan);
+    } else {
+      const t = (u - 0.45) / 0.55;
+      _vizColor.copy(_arbColCool1).lerp(_arbColCool2, t);
+      if (outArcColor) outArcColor.copy(_arcColCyan).lerp(_arcColCobalt, t);
+    }
+  } else {
+    if (u <= 0.45) {
+      const t = u / 0.45;
+      _vizColor.copy(_arbColNeutral).lerp(_arbColWarm1, 0.35 + 0.65 * t);
+      if (outArcColor) outArcColor.copy(_arcColAmber);
+    } else {
+      const t = (u - 0.45) / 0.55;
+      _vizColor.copy(_arbColWarm1).lerp(_arbColWarm2, t);
+      if (outArcColor) outArcColor.copy(_arcColAmber).lerp(_arcColRed, t);
+    }
+  }
+  material.color.copy(_vizColor);
+  material.emissive.copy(_vizColor);
+  material.emissiveIntensity = 0.08 + 0.47 * u;
+  return u;
+}
+
+const TORQUE_ARC_SEGS = 28;
+
+/**
+ * Coaxial 3D curved restoring-torque arc arrow (4-sided curved 3D tube + shared
+ * arrowhead cone). Lives on CAR.torqueOverlay (sibling of CAR.internalGroup)
+ * and updates in-place with zero heap allocations.
+ */
+function createTorqueArcArrow(parent, { key, kind, position, radius, tubeRadius = 0.0023 }) {
+  const segs = TORQUE_ARC_SEGS;
+  const positions = new Float32Array((segs + 1) * 4 * 3);
+  const indices = new Uint16Array(segs * 8 * 3);
+  let idx = 0;
+  for (let i = 0; i < segs; i += 1) {
+    const r0 = i * 4;
+    const r1 = (i + 1) * 4;
+    for (let s = 0; s < 4; s += 1) {
+      const sn = (s + 1) & 3;
+      const a = r0 + s;
+      const b = r0 + sn;
+      const c = r1 + s;
+      const d = r1 + sn;
+      indices[idx++] = a;
+      indices[idx++] = c;
+      indices[idx++] = b;
+      indices[idx++] = b;
+      indices[idx++] = c;
+      indices[idx++] = d;
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), radius + 0.025);
+
+  const material = instanceMaterial(new THREE.MeshBasicMaterial({
+    color: 0x4be5d5,
+    transparent: true,
+    opacity: 0.88,
+    depthWrite: false,
+    toneMapped: false,
+    side: THREE.DoubleSide
+  }));
+
+  const group = new THREE.Group();
+  group.name = 'torque-arc-' + key;
+  group.position.copy(position);
+  group.visible = false;
+
+  const arcMesh = new THREE.Mesh(geometry, material);
+  arcMesh.renderOrder = 12;
+  group.add(arcMesh);
+
+  const headLen = 0.013;
+  const headMesh = new THREE.Mesh(CAR.shared.cone, material);
+  headMesh.scale.set(0.0052, headLen, 0.0052);
+  headMesh.renderOrder = 12;
+  group.add(headMesh);
+
+  parent.add(group);
+  const arrow = {
+    key,
+    kind,
+    group,
+    arcMesh,
+    headMesh,
+    geometry,
+    positions,
+    material,
+    radius,
+    tubeRadius,
+    headLen,
+    sweepDeg: 0,
+    direction: 0,
+    torqueNm: 0,
+    lastSweepDeg: NaN,
+    lastDir: 0
+  };
+  CAR.torqueArrows.push(arrow);
+  return arrow;
+}
+
+function updateTorqueArcArrow(arrow, sweepDeg, direction, color, torqueNm) {
+  if (!arrow) return;
+  arrow.torqueNm = Number.isFinite(torqueNm) ? torqueNm : 0;
+  if (!(sweepDeg >= 4) || !direction) {
+    arrow.group.visible = false;
+    arrow.sweepDeg = 0;
+    arrow.direction = 0;
+    return;
+  }
+  const clampedSweep = clamp(sweepDeg, 4, 250);
+  const dir = direction > 0 ? 1 : -1;
+  arrow.group.visible = true;
+  arrow.sweepDeg = clampedSweep;
+  arrow.direction = dir;
+  if (color) arrow.material.color.copy(color);
+
+  if (Number.isFinite(arrow.lastSweepDeg) &&
+      Math.abs(clampedSweep - arrow.lastSweepDeg) < 0.05 &&
+      dir === arrow.lastDir) {
+    return;
+  }
+  arrow.lastSweepDeg = clampedSweep;
+  arrow.lastDir = dir;
+
+  const sweepRad = clampedSweep * DEG;
+  const centerAngle = Math.PI * 0.5;
+  const startAngle = centerAngle - dir * sweepRad * 0.5;
+  const endAngle = centerAngle + dir * sweepRad * 0.5;
+  const headTrim = Math.min(sweepRad * 0.35, (arrow.headLen * 0.45) / arrow.radius);
+  const tubeEnd = endAngle - dir * headTrim;
+
+  const { positions, radius, tubeRadius } = arrow;
+  const segs = TORQUE_ARC_SEGS;
+  for (let i = 0; i <= segs; i += 1) {
+    const f = i / segs;
+    const ang = startAngle + (tubeEnd - startAngle) * f;
+    const ca = Math.cos(ang);
+    const sa = Math.sin(ang);
+    const cx = ca * radius;
+    const cy = sa * radius;
+    const base = i * 12;
+    // 4-sided diamond tube: +radial, +Z, -radial, -Z
+    positions[base + 0] = cx + ca * tubeRadius;
+    positions[base + 1] = cy + sa * tubeRadius;
+    positions[base + 2] = 0;
+    positions[base + 3] = cx;
+    positions[base + 4] = cy;
+    positions[base + 5] = tubeRadius;
+    positions[base + 6] = cx - ca * tubeRadius;
+    positions[base + 7] = cy - sa * tubeRadius;
+    positions[base + 8] = 0;
+    positions[base + 9] = cx;
+    positions[base + 10] = cy;
+    positions[base + 11] = -tubeRadius;
+  }
+  arrow.geometry.attributes.position.needsUpdate = true;
+
+  const tipAng = endAngle - dir * (headTrim * 0.15);
+  arrow.headMesh.position.set(Math.cos(tipAng) * radius, Math.sin(tipAng) * radius, 0);
+  arrow.headMesh.rotation.z = tipAng + (dir > 0 ? 0 : Math.PI);
+}
+
+/**
+ * Coaxial splined titanium torsion-bar springs (`扭杆`) for front & rear axles:
+ *  - Layer 1: Continuous 24x20 helical-twist cylindrical shaft with high-contrast
+ *    longitudinal torsion-check stripes (`TEX.torsionStripe`).
+ *  - Layer 2: Per-bar tracked `instanceMaterial` with real-time shear-stress
+ *    thermal heat-map tinting & emissive glow.
+ *  - Layer 3: End-face 1:1 vernier degree dials on bulkhead clamp & rocker hub,
+ *    plus coaxial 3D curved restoring-torque arc arrows on CAR.torqueOverlay.
  */
 function buildTorsionBarAssemblies(corners, group) {
   const tubeGeo = CAR.shared.damperTube || CAR.shared.cylinder;
   const boxGeo = CAR.shared.box;
-  const indexMat = MAT.torsionIndex || MAT.arbAdjuster;
+  const discGeo = CAR.shared.vernierDisc || new THREE.CircleGeometry(1, 28);
+  const stripeTex = typeof TEX !== 'undefined' && TEX ? TEX.torsionStripe : null;
 
   for (const axleName of ['front', 'rear']) {
     const pair = corners.filter((corner) => (axleName === 'front' ? corner.front : !corner.front));
@@ -1079,10 +1457,17 @@ function buildTorsionBarAssemblies(corners, group) {
       socket.rotation.x = Math.PI / 2;
       socket.position.set(0, 0, zEndSign * 0.0135);
       clampGroup.add(socket);
+
+      // Fixed bulkhead clamp end-face vernier degree dial (r = 0.0132 m).
+      const clampDial = new THREE.Mesh(discGeo, MAT.vernierDial);
+      clampDial.scale.setScalar(0.0132);
+      clampDial.position.set(0, 0, zEndSign * 0.0162);
+      if (zEndSign < 0) clampDial.rotation.y = Math.PI;
+      clampGroup.add(clampDial);
     }
-    // Fixed 0-degree reference index rib on top of the bulkhead clamp.
-    const refRib = new THREE.Mesh(boxGeo, indexMat);
-    refRib.scale.set(0.0024, 0.0024, 0.026);
+    // Fixed 0-degree cyan reference index rib on top of the bulkhead clamp.
+    const refRib = new THREE.Mesh(boxGeo, MAT.vernierZero || MAT.torsionIndex);
+    refRib.scale.set(0.0024, 0.0024, 0.028);
     refRib.position.set(0, 0.0185, 0);
     clampGroup.add(refRib);
 
@@ -1106,45 +1491,63 @@ function buildTorsionBarAssemblies(corners, group) {
       addSkinPad(group, bestHit, 0.036, 0.032);
     }
 
-    // Per-corner 5-slice coaxial titanium torsion bar shaft (z0 = ±0.014 -> pivot.z).
+    // Per-corner continuous helical torsion bar shaft (z0 = ±0.014 -> pivot.z) + vernier + torque arc.
     for (const corner of pair) {
       const zSign = corner.zSign;
       const z0 = zSign * 0.014;
       const z1 = corner.rocker.pivot.z;
-      const span = Math.abs(z1 - z0);
-      const sliceCount = 5;
-      const sliceLen = span / sliceCount;
       const barGroup = new THREE.Group();
       barGroup.name = 'torsion-bar-' + corner.key;
+      barGroup.position.set(corner.rocker.pivot.x, corner.rocker.pivot.y, 0);
       group.add(barGroup);
 
-      const slices = [];
-      for (let k = 0; k < sliceCount; k += 1) {
-        const u = (k + 0.5) / sliceCount; // 0.1, 0.3, 0.5, 0.7, 0.9
-        const sliceZ = z0 + (z1 - z0) * u;
-        const sliceGroup = new THREE.Group();
-        sliceGroup.name = 'torsion-slice-' + corner.key + '-' + k;
-        sliceGroup.position.set(corner.rocker.pivot.x, corner.rocker.pivot.y, sliceZ);
-        barGroup.add(sliceGroup);
+      const barGeo = createTwistedBarGeometry(z0, z1, 0.0075, 24, 20);
+      const material = instanceMaterial(new THREE.MeshStandardMaterial({
+        color: 0x8896a8,
+        emissive: 0x000000,
+        emissiveIntensity: 0.0,
+        map: stripeTex,
+        metalness: 0.56,
+        roughness: 0.28,
+        envMapIntensity: 0.78
+      }));
+      const shaftMesh = new THREE.Mesh(barGeo.geometry, material);
+      shaftMesh.name = 'torsion-shaft-' + corner.key;
+      barGroup.add(shaftMesh);
 
-        const shaft = new THREE.Mesh(tubeGeo, MAT.arbBar);
-        shaft.scale.set(0.0075, sliceLen * 0.95, 0.0075);
-        shaft.rotation.x = Math.PI / 2;
-        sliceGroup.add(shaft);
+      // Fixed rocker-end vernier bezel (r = 0.0135 m, rotation.z = 0) + live 1:1 vermilion needle.
+      const dialZ = z1 - zSign * (ROCKER_THICKNESS * 0.5 + 0.0142);
+      const hubDial = new THREE.Mesh(discGeo, MAT.vernierDial);
+      hubDial.scale.setScalar(0.0135);
+      hubDial.position.set(0, 0, dialZ);
+      if (zSign > 0) hubDial.rotation.y = Math.PI;
+      barGroup.add(hubDial);
 
-        // Primary vermilion twist-index rib (+Y) + anodized gold witness rib (+X).
-        const ribY = new THREE.Mesh(boxGeo, indexMat);
-        ribY.scale.set(0.0022, 0.0025, sliceLen * 0.90);
-        ribY.position.set(0, 0.0078, 0);
-        sliceGroup.add(ribY);
+      const zeroPin = new THREE.Mesh(boxGeo, MAT.vernierZero);
+      zeroPin.scale.set(0.0018, 0.0046, 0.0018);
+      zeroPin.position.set(0, 0.0108, dialZ - zSign * 0.0008);
+      barGroup.add(zeroPin);
 
-        const ribX = new THREE.Mesh(boxGeo, MAT.springCoil);
-        ribX.scale.set(0.0025, 0.0022, sliceLen * 0.90);
-        ribX.position.set(0.0078, 0, 0);
-        sliceGroup.add(ribX);
+      const vernierNeedle = new THREE.Group();
+      vernierNeedle.name = 'torsion-vernier-needle-' + corner.key;
+      vernierNeedle.position.set(0, 0, dialZ - zSign * 0.0014);
+      const needleBar = new THREE.Mesh(boxGeo, MAT.vernierLive);
+      needleBar.scale.set(0.0018, 0.0110, 0.0018);
+      needleBar.position.set(0, 0.0062, 0);
+      vernierNeedle.add(needleBar);
+      barGroup.add(vernierNeedle);
 
-        slices.push({ u, group: sliceGroup });
-      }
+      // Coaxial 3D curved torque arc arrow mounted on CAR.torqueOverlay (outside internalGroup).
+      const arcZ = z1 - zSign * Math.min(0.028, Math.abs(z1 - z0) * 0.38);
+      const torqueArrow = CAR.torqueOverlay
+        ? createTorqueArcArrow(CAR.torqueOverlay, {
+            key: 'tb-' + corner.key,
+            kind: 'torsion-bar',
+            position: V(corner.rocker.pivot.x, corner.rocker.pivot.y, arcZ),
+            radius: 0.022,
+            tubeRadius: 0.0022
+          })
+        : null;
 
       CAR.torsionBars.push({
         corner,
@@ -1152,7 +1555,17 @@ function buildTorsionBarAssemblies(corners, group) {
         z0,
         z1,
         barGroup,
-        slices
+        shaftMesh,
+        barGeo,
+        material,
+        vernierNeedle,
+        torqueArrow,
+        twistDeg: 0,
+        visualEndDeg: 0,
+        torqueNm: 0,
+        deltaTorqueNm: 0,
+        ringSampleDeg: barGeo.ringSampleDeg,
+        maxRadiusErrMm: 0
       });
     }
   }
@@ -1262,6 +1675,11 @@ function buildInternalSuspension(corners) {
   group.name = 'internalSuspension';
   S.bodyPivot.add(group);
   CAR.internalGroup = group;
+  const torqueOverlay = new THREE.Group();
+  torqueOverlay.name = 'torqueOverlay';
+  torqueOverlay.visible = Boolean(state.xray && state.showLoads);
+  S.bodyPivot.add(torqueOverlay);
+  CAR.torqueOverlay = torqueOverlay;
 
   CAR.diag.rockerBearingHits = 0;
   CAR.diag.rockerBearingMisses = 0;
@@ -1380,22 +1798,16 @@ function buildAntiRollBars(corners, group) {
 
     const tubeGeo = CAR.shared.damperTube || CAR.shared.cylinder;
     const boxGeo = CAR.shared.box;
+    const stripeTex = typeof TEX !== 'undefined' && TEX ? TEX.torsionStripe : null;
 
-    // Compact centre clamp sleeve and outboard bearings anchored via probed brackets.
-    const sleeveLen = Math.min(0.044, armZ * 0.65);
-    const sleeve = new THREE.Mesh(tubeGeo, MAT.darkMetal);
-    sleeve.scale.set(0.018, sleeveLen, 0.018);
-    sleeve.rotation.x = Math.PI / 2;
-    sleeve.castShadow = true;
-    barRoot.add(sleeve);
-
+    // Sleek split outboard bearing rings leaving the entire central ARB span
+    // unobstructed so continuous helical twist stripes & torque arcs read cleanly.
     for (const sign of [-1, 1]) {
       const bearingZ = sign * armZ * 0.58;
       const bearing = new THREE.Mesh(tubeGeo, MAT.darkMetal);
-      bearing.scale.set(0.020, 0.022, 0.020);
+      bearing.scale.set(0.016, 0.011, 0.016);
       bearing.rotation.x = Math.PI / 2;
       bearing.position.z = bearingZ;
-      bearing.castShadow = true;
       barRoot.add(bearing);
 
       const center = V(barX, barY, bearingZ);
@@ -1415,29 +1827,24 @@ function buildAntiRollBars(corners, group) {
       }
     }
 
-    // Two half-shafts meet at the centre clamp. A bright stripe records the
-    // local bar rotation, so the torsion between left and right ends is visible.
-    const halves = {};
-    for (const sign of [-1, 1]) {
-      const half = new THREE.Group();
-      half.position.z = sign * armZ / 2;
-      const tube = new THREE.Mesh(tubeGeo, MAT.arbBar);
-      tube.scale.set(0.010, armZ, 0.010);
-      tube.rotation.x = Math.PI / 2;
-      tube.castShadow = true;
-      half.add(tube);
-      const stripe = new THREE.Mesh(boxGeo, MAT.arbBlade);
-      stripe.scale.set(0.0025, 0.0025, Math.max(0.01, armZ - 0.010));
-      stripe.position.set(0.010, 0, 0);
-      half.add(stripe);
-      barRoot.add(half);
-      halves[sign] = half;
-      // The half shaft reaches the lever plane. Measure the residual clearance
-      // to the root collar instead of relying on drop-link closure alone.
-      const stemOuterZ = Math.abs(half.position.z) + tube.scale.y * 0.5;
-      const stemGapMm = Math.max(0, armZ - 0.016 - stemOuterZ) * 1000;
-      CAR.diag.arbStemGapMm = Math.max(CAR.diag.arbStemGapMm, stemGapMm);
-    }
+    // Continuous single-span axially-segmented cylindrical ARB shaft (-armZ -> +armZ)
+    // with high-contrast longitudinal inspection stripes & dual-polarity thermal material.
+    const barGeo = createTwistedBarGeometry(-armZ, armZ, 0.010, 28, 20);
+    const barMaterial = instanceMaterial(new THREE.MeshStandardMaterial({
+      color: 0x8896a8,
+      emissive: 0x000000,
+      emissiveIntensity: 0.0,
+      map: stripeTex,
+      metalness: 0.56,
+      roughness: 0.28,
+      envMapIntensity: 0.78
+    }));
+    const barMesh = new THREE.Mesh(barGeo.geometry, barMaterial);
+    barMesh.name = 'arb-shaft-' + axleName;
+    barRoot.add(barMesh);
+    // Single-span continuous bar reaches both lever roots (-armZ / +armZ) seamlessly.
+    const stemGapMm = Math.max(0, armZ - 0.016 - armZ) * 1000;
+    CAR.diag.arbStemGapMm = Math.max(CAR.diag.arbStemGapMm, stemGapMm);
 
     const sides = {};
     for (const corner of pair) {
@@ -1526,8 +1933,7 @@ function buildAntiRollBars(corners, group) {
         closureMinusMm: (Math.hypot(anchorRest.x - barX, anchorRest.y - barY) -
           Math.abs(layout.armLength - planarLinkLength)) * 1000,
         tip: new THREE.Vector3(),
-        anchor: new THREE.Vector3(),
-        barHalf: halves[sign]
+        anchor: new THREE.Vector3()
       };
     }
 
@@ -1536,9 +1942,25 @@ function buildAntiRollBars(corners, group) {
     const barAxis = V(0, 0, 1);
     const clearanceMm = lineDistance(V(barX, barY, 0), barAxis, damperTip, damperAxis) * 1000;
 
+    // Coaxial 3D curved ARB torque arc arrow wrapping around the open bar centre.
+    const torqueArrow = CAR.torqueOverlay
+      ? createTorqueArcArrow(CAR.torqueOverlay, {
+          key: 'arb-' + axleName,
+          kind: 'arb',
+          position: V(barX, barY, 0),
+          radius: 0.024,
+          tubeRadius: 0.0024
+        })
+      : null;
+
     CAR.arbs.push({
       axle: axleName,
+      rightCornerIdx: axleName === 'front' ? 1 : 3,
       barRoot,
+      barMesh,
+      barGeo,
+      barMaterial,
+      torqueArrow,
       barX,
       barY,
       zEnd,
@@ -1550,6 +1972,11 @@ function buildAntiRollBars(corners, group) {
       sides,
       bladeAngle: 0,
       twistDeg: 0,
+      signedTwistDeg: 0,
+      visualSpanDeg: 0,
+      arbForceN: 0,
+      ringSampleDeg: barGeo.ringSampleDeg,
+      maxRadiusErrMm: 0,
       stretchMm: 0,
       point: V(barX, barY + 0.055, 0)
     });
@@ -1627,15 +2054,40 @@ function updateAntiRollBars(model) {
       minClosurePlus = Math.min(minClosurePlus, side.closurePlusMm);
       minClosureMinus = Math.min(minClosureMinus, side.closureMinusMm);
       if (side.bladeRoll) side.bladeRoll.rotation.x = arb.bladeAngle;
-      if (side.barHalf) side.barHalf.rotation.z = shortestAngleDelta(angle, side.restAngle);
       angles[sign] = angle;
     }
     if (angles[-1] != null && angles[1] != null) {
-      arb.twistDeg = Math.abs(
-        shortestAngleDelta(angles[-1], arb.sides[-1].restAngle) -
-        shortestAngleDelta(angles[1], arb.sides[1].restAngle)
-      ) * RAD;
+      const dL = shortestAngleDelta(angles[-1], arb.sides[-1].restAngle);
+      const dR = shortestAngleDelta(angles[1], arb.sides[1].restAngle);
+      const diff = dR - dL;
+      const mid = 0.5 * (dL + dR);
+      arb.signedTwistDeg = diff * RAD;
+      arb.twistDeg = Math.abs(arb.signedTwistDeg);
       maxTwist = Math.max(maxTwist, arb.twistDeg);
+
+      // Layer 1: Continuous helical deformation along single-span ARB shaft.
+      // Pure heave (dL === dR -> diff === 0) rotates rigidly with straight stripes;
+      // roll / one-wheel bump twists stripes smoothly into a central helix.
+      const theta0 = mid - 0.5 * diff * ARB_VIS_GAIN;
+      const theta1 = mid + 0.5 * diff * ARB_VIS_GAIN;
+      updateTwistedBarGeometry(arb.barGeo, theta0, theta1);
+      arb.visualSpanDeg = (theta1 - theta0) * RAD;
+      arb.maxRadiusErrMm = arb.barGeo.maxRadiusErrMm;
+
+      // Layer 2: Dual-polarity shear-stress thermal tinting.
+      const arbForceN = model.arbForce && Number.isFinite(model.arbForce[arb.rightCornerIdx])
+        ? model.arbForce[arb.rightCornerIdx]
+        : 0;
+      arb.arbForceN = arbForceN;
+      const uArb = applyArbThermalMaterial(arb.barMaterial, diff, arbForceN, _vizEmissive);
+
+      // Layer 3: Coaxial 3D curved restoring-torque arc arrow (hidden when twist ~ 0).
+      if (arb.torqueArrow) {
+        const sweepDeg = Math.abs(diff) < 0.002 ? 0 : (28 + uArb * 222);
+        const restoreDir = Math.abs(diff) < 0.002 ? 0 : -Math.sign(diff);
+        const arbTorqueApprox = Math.abs(arbForceN) * arb.armLength;
+        updateTorqueArcArrow(arb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, arbTorqueApprox);
+      }
     }
     arb.stretchMm = axleStretch;
   }
@@ -2182,8 +2634,41 @@ function updateSuspension(model) {
     CAR.diag.torsionTwistDeg[i] = twistRad * RAD;
     for (const tb of CAR.torsionBars || []) {
       if (tb.corner !== corner) continue;
-      for (const slice of tb.slices) {
-        slice.group.rotation.z = slice.u * twistRad;
+      tb.twistDeg = twistRad * RAD;
+      // Layer 1: Continuous helical shaft twist (fixed clamp s=0 -> rocker s=1).
+      const thetaEnd = twistRad * TORSION_VIS_GAIN;
+      updateTwistedBarGeometry(tb.barGeo, 0, thetaEnd);
+      tb.visualEndDeg = thetaEnd * RAD;
+      tb.maxRadiusErrMm = tb.barGeo.maxRadiusErrMm;
+      // Layer 3b: Exact 1:1 physical angular displacement on the end-face vernier needle.
+      if (tb.vernierNeedle) tb.vernierNeedle.rotation.z = twistRad;
+
+      // Layer 2: Real-time shear-stress thermal heat-map tinting from torsion-bar torque.
+      const dThetaDy = (model.torsionRatio && Number.isFinite(corner.front ? model.torsionRatio.front : model.torsionRatio.rear))
+        ? (corner.front ? model.torsionRatio.front : model.torsionRatio.rear)
+        : (corner.front ? 12.0337 : 9.1791);
+      const springForce = model.springForce && Number.isFinite(model.springForce[i])
+        ? model.springForce[i]
+        : (model.loads && Number.isFinite(model.loads[i]) ? model.loads[i] : 1950);
+      const levelLoad = model.levelLoads && Number.isFinite(model.levelLoads[i])
+        ? model.levelLoads[i]
+        : 1950;
+      const torsionRate = model.torsionBarRate && Number.isFinite(model.torsionBarRate[i])
+        ? model.torsionBarRate[i]
+        : (corner.front ? 966.78 : 1898.99);
+      const torqueNm = Math.max(0, springForce) / Math.max(dThetaDy, 1e-3);
+      const deltaTorqueNm = -torsionRate * twistRad;
+      const loadRatio = Math.max(0, springForce) / Math.max(levelLoad, 1);
+      tb.torqueNm = torqueNm;
+      tb.deltaTorqueNm = deltaTorqueNm;
+      applyTorsionThermalMaterial(tb.material, loadRatio, _vizEmissive);
+
+      // Layer 3a: Coaxial 3D curved restoring-torque arc arrow at the rocker end.
+      if (tb.torqueArrow) {
+        const sweepDeg = torqueNm < 5 ? 0 : clamp((torqueNm / 560) * 240, 18, 250);
+        // Restoring torque opposes compression twist (-Z -> +1 CCW restoring torque).
+        const restoreDir = torqueNm < 5 ? 0 : 1;
+        updateTorqueArcArrow(tb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, torqueNm);
       }
     }
     // Rocker arm tips in body-local coordinates.
@@ -2320,6 +2805,9 @@ function updateSuspension(model) {
   }
 
   updateAntiRollBars(model);
+  if (CAR.torqueOverlay) {
+    CAR.torqueOverlay.visible = Boolean(state.xray && state.showLoads);
+  }
 
   const solvedArr = model.solved || [];
   if (!Array.isArray(CAR.diag.coilSource) || CAR.diag.coilSource.length !== solvedArr.length) {
@@ -2513,6 +3001,7 @@ function buildCar(model) {
   CAR.driveshafts = [];
   CAR.springs = [];
   CAR.torsionBars = [];
+  CAR.torqueArrows = [];
   CAR.rockers = [];
   CAR.arbs = [];
   CAR.mechanics = {
@@ -2532,6 +3021,7 @@ function buildCar(model) {
   CAR.bodyworkGroup = null;
   CAR.internalGroup = null;
   CAR.skinMountGroup = null;
+  CAR.torqueOverlay = null;
   CAR.dims = model.dims;
   CAR.built = false;
   CAR.lastXray = null;

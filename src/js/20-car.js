@@ -7,6 +7,7 @@ const CAR = {
   bodyworkGroup: null,
   internalGroup: null,
   skinMountGroup: null,
+  torqueOverlay: null,
   shellMeshes: [],
   wheels: [],
   tyreGroups: [],
@@ -16,6 +17,7 @@ const CAR = {
   driveshafts: [],
   springs: [],
   torsionBars: [],
+  torqueArrows: [],
   rockers: [],
   arbs: [],
   bodyHardpoints: [],
@@ -87,6 +89,109 @@ const TAU = Math.PI * 2;
 
 /* ------------------------------ shared assets ------------------------------ */
 
+function createTorsionStripeTexture() {
+  if (typeof document === 'undefined' || typeof makeCanvas !== 'function' || typeof canvasTexture !== 'function') return null;
+  const size = 512;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  // Neutral bright metallic titanium base so thermal material.color modulation
+  // tints the bar cleanly while keeping longitudinal inspection stripes ultra-crisp.
+  ctx.fillStyle = '#c4ccd6';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle brushed circumferential lathe sheen + axial graduation rings.
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  for (let y = 0; y < size; y += 8) ctx.fillRect(0, y, size, 2);
+  ctx.fillStyle = 'rgba(18,24,32,0.32)';
+  for (let i = 1; i < 8; i += 1) {
+    const y = Math.round((i / 8) * size);
+    ctx.fillRect(0, y - 2, size, 4);
+  }
+
+  // Four high-contrast white longitudinal torsion-check paint stripes at u = 0, 0.25, 0.5, 0.75
+  // flanked by razor-sharp dark borders so barber-pole helical twist pops at every distance.
+  const drawStripe = (uCenter, coreW, borderW, accent) => {
+    const cx = uCenter * size;
+    for (const shift of [-size, 0, size]) {
+      const x = cx + shift;
+      ctx.fillStyle = '#141a22';
+      ctx.fillRect(x - coreW * 0.5 - borderW, 0, coreW + borderW * 2, size);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(x - coreW * 0.5, 0, coreW, size);
+      if (accent) {
+        // Subtle twin hairline inner groove on the primary 0-deg reference stripe.
+        ctx.fillStyle = '#1e2836';
+        ctx.fillRect(x - 2, 0, 4, size);
+        ctx.fillStyle = '#ffffff';
+        for (let y = 16; y < size; y += 64) ctx.fillRect(x - 2, y, 4, 24);
+      }
+    }
+  };
+  drawStripe(0.00, 32, 7, true);
+  drawStripe(0.25, 22, 6, false);
+  drawStripe(0.50, 22, 6, false);
+  drawStripe(0.75, 22, 6, false);
+
+  const tex = canvasTexture(canvas, { srgb: true });
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.userData.shared = true;
+  return tex;
+}
+
+function createVernierDialTexture() {
+  if (typeof document === 'undefined' || typeof makeCanvas !== 'function' || typeof canvasTexture !== 'function') return null;
+  const size = 512;
+  const half = size * 0.5;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+
+  // Dark anodized circular vernier bezel with crisp metallic outer ring.
+  ctx.beginPath();
+  ctx.arc(half, half, half - 6, 0, TAU);
+  ctx.fillStyle = '#151b24';
+  ctx.fill();
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = '#9aa8b8';
+  ctx.stroke();
+
+  // Inner concentric machined bore ring.
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.54, 0, TAU);
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = 'rgba(180,196,214,0.42)';
+  ctx.stroke();
+
+  // Degree tick marks every 5 deg, bold major ticks every 15 deg, 0 deg at top (+Y).
+  for (let deg = 0; deg < 360; deg += 5) {
+    const rad = (deg - 90) * (Math.PI / 180);
+    const isMajor = deg % 15 === 0;
+    const isZero = deg === 0;
+    const rOut = half - 14;
+    const rIn = isZero ? half - 92 : isMajor ? half - 76 : half - 48;
+    ctx.beginPath();
+    ctx.moveTo(half + Math.cos(rad) * rIn, half + Math.sin(rad) * rIn);
+    ctx.lineTo(half + Math.cos(rad) * rOut, half + Math.sin(rad) * rOut);
+    ctx.lineWidth = isZero ? 14 : isMajor ? 8 : 4;
+    ctx.strokeStyle = isZero ? '#24e0f0' : isMajor ? '#eef4fa' : 'rgba(210,224,238,0.62)';
+    ctx.stroke();
+  }
+
+  // Cyan 0-deg reference triangle wedge at 12 o'clock.
+  ctx.beginPath();
+  ctx.moveTo(half, 18);
+  ctx.lineTo(half - 22, 66);
+  ctx.lineTo(half + 22, 66);
+  ctx.closePath();
+  ctx.fillStyle = '#24e0f0';
+  ctx.fill();
+
+  const tex = canvasTexture(canvas, { srgb: true });
+  tex.userData.shared = true;
+  return tex;
+}
+
 function initCarAssets() {
   if (CAR.shared.initialized) return;
 
@@ -127,6 +232,37 @@ function initCarAssets() {
   const ringWasher = new THREE.RingGeometry(0.016, 0.032, 24);
   ringWasher.userData.shared = true;
   CAR.shared.ringWasher = ringWasher;
+
+  const vernierDisc = new THREE.CircleGeometry(1, 28);
+  vernierDisc.userData.shared = true;
+  CAR.shared.vernierDisc = vernierDisc;
+
+  if (typeof TEX !== 'undefined' && TEX) {
+    if (!TEX.torsionStripe) TEX.torsionStripe = createTorsionStripeTexture();
+    if (!TEX.vernierDial) TEX.vernierDial = createVernierDialTexture();
+  }
+
+  if (!MAT.vernierDial) {
+    MAT.vernierDial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      map: typeof TEX !== 'undefined' && TEX ? TEX.vernierDial : null,
+      transparent: true,
+      side: THREE.DoubleSide,
+      toneMapped: false
+    });
+  }
+  if (!MAT.vernierZero) {
+    MAT.vernierZero = new THREE.MeshBasicMaterial({
+      color: 0x24e0f0,
+      toneMapped: false
+    });
+  }
+  if (!MAT.vernierLive) {
+    MAT.vernierLive = new THREE.MeshBasicMaterial({
+      color: 0xff4824,
+      toneMapped: false
+    });
+  }
 
   if (!MAT.springCoil) {
     MAT.springCoil = new THREE.MeshStandardMaterial({
@@ -332,6 +468,7 @@ function clearCarReferences() {
   CAR.bodyworkGroup = null;
   CAR.internalGroup = null;
   CAR.skinMountGroup = null;
+  CAR.torqueOverlay = null;
   CAR.shellMeshes = [];
   CAR.wheels = [];
   CAR.tyreGroups = [];
@@ -341,6 +478,7 @@ function clearCarReferences() {
   CAR.driveshafts = [];
   CAR.springs = [];
   CAR.torsionBars = [];
+  CAR.torqueArrows = [];
   CAR.rockers = [];
   CAR.arbs = [];
   CAR.bodyHardpoints = [];
@@ -462,6 +600,7 @@ function applyXray(force = false) {
   if (!force && CAR.lastXray === enabled) return;
   CAR.lastXray = enabled;
   if (CAR.internalGroup) CAR.internalGroup.visible = enabled;
+  if (CAR.torqueOverlay) CAR.torqueOverlay.visible = enabled && Boolean(state.showLoads);
   for (const spring of CAR.springs) {
     spring.assembly.visible = enabled;
     spring.jointDamper.visible = enabled;

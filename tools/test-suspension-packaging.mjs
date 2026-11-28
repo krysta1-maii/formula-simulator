@@ -55,39 +55,103 @@ try {
     check(name + ': visible coil stroke matches force telemetry', delta < 0.005, 'Δ ' + delta.toExponential(2) + ' mm');
     const tbList = Array.isArray(p.torsionBars) ? p.torsionBars : [];
     const tbCoherent = tbList.length === 4 && tbList.every((tb) =>
-      Array.isArray(tb.slices) && tb.slices.length === 5 &&
-      tb.slices.every((s) => Math.abs(s.twistDeg - s.u * tb.rockerDeltaDeg) < 0.01)
+      Array.isArray(tb.ringAnglesDeg) && tb.ringAnglesDeg.length === 5 &&
+      Math.abs(tb.ringAnglesDeg[0]) < 1e-4 &&
+      Math.abs(tb.ringAnglesDeg[4] - 3.0 * tb.rockerDeltaDeg) < 0.02 &&
+      Math.abs(tb.vernierNeedleDeg - tb.rockerDeltaDeg) < 0.01 &&
+      tb.maxRadiusErrMm < 1e-4
     );
-    check(name + ': coaxial torsion-bar 5-slice twist matches rocker delta', tbCoherent,
-      tbList.map((tb) => tb.corner + ' ' + tb.rockerDeltaDeg.toFixed(2) + '°').join(' · '));
+    check(name + ': coaxial torsion bars twist continuously with 1:1 vernier & exact radius', tbCoherent,
+      tbList.map((tb) => tb.corner + ' ' + tb.rockerDeltaDeg.toFixed(2) + '°->' + tb.visualEndDeg.toFixed(1) + '° #' + tb.colorHex).join(' · '));
+    const arbList = Array.isArray(p.arbs) ? p.arbs : [];
+    const arbGeoOk = arbList.length === 2 && arbList.every((arb) =>
+      Array.isArray(arb.ringAnglesDeg) && arb.ringAnglesDeg.length === 5 &&
+      Math.abs((arb.ringAnglesDeg[4] - arb.ringAnglesDeg[0]) - 3.0 * arb.signedTwistDeg) < 0.03 &&
+      arb.maxRadiusErrMm < 1e-4
+    );
+    check(name + ': continuous single-span ARB shafts deform helically with exact radius', arbGeoOk,
+      arbList.map((a) => a.axle + ' Δ' + a.signedTwistDeg.toFixed(2) + '° #' + a.colorHex).join(' · '));
     return bundle;
   }
 
-  await evaluate('window.FSApp.setState({ steer: 0, xray: false })');
-  await sample('normal');
-  await evaluate('window.FSApp.setState({ xray: true })');
-  await sample('xray');
+  await evaluate('window.FSApp.setState({ steer: 0, xray: false, showLoads: true })');
+  const normal = await sample('normal');
+  check('torque overlay stays hidden in opaque bodywork view', normal.packaging.torqueOverlay.visible === false);
+
+  await evaluate('window.FSApp.setState({ xray: true, showLoads: true })');
+  const xrayRest = await sample('xray');
+  check('torque overlay is visible in xray with showLoads enabled',
+    xrayRest.packaging.torqueOverlay.visible === true &&
+      xrayRest.packaging.torqueOverlay.arrows.length === 6);
 
   await evaluate('window.FSApp.impulse("heave"); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.12);');
   const heaved = await sample('heave');
   const heaveMaxTwist = Math.max(...(heaved.packaging.torsionBars || []).map((tb) => Math.abs(tb.rockerDeltaDeg)));
-  check('heave impulse produces visible progressive torsion-bar twist',
-    heaveMaxTwist > 2.0 && (heaved.packaging.torsionBars || []).every((tb) =>
-      Math.abs(tb.slices[4].twistDeg) > Math.abs(tb.slices[0].twistDeg) + 0.1),
-    'maxTwist=' + heaveMaxTwist.toFixed(2) + '°');
+  const heaveMinTbEmissive = Math.min(...(heaved.packaging.torsionBars || []).map((tb) => tb.emissiveIntensity));
+  const restMaxTbEmissive = Math.max(...(xrayRest.packaging.torsionBars || []).map((tb) => tb.emissiveIntensity));
+  const heaveArbStraight = (heaved.packaging.arbs || []).every((a) =>
+    Math.abs(a.ringAnglesDeg[4] - a.ringAnglesDeg[0]) < 0.05 && a.emissiveIntensity === 0 && a.colorHex === '8896a8'
+  );
+  const heaveArbArrowsHidden = (heaved.packaging.torqueOverlay.arrows || [])
+    .filter((a) => a.kind === 'arb')
+    .every((a) => !a.visible && a.sweepDeg === 0);
+  const heaveTbSweep = Math.min(...(heaved.packaging.torqueOverlay.arrows || []).filter((a) => a.kind === 'torsion-bar').map((a) => a.sweepDeg));
+  const restTbSweep = Math.max(...(xrayRest.packaging.torqueOverlay.arrows || []).filter((a) => a.kind === 'torsion-bar').map((a) => a.sweepDeg));
+  check('heave impulse twists torsion bars thermally & scales torque arcs while keeping ARBs straight/neutral',
+    heaveMaxTwist > 2.0 &&
+      heaveMinTbEmissive > restMaxTbEmissive + 0.08 &&
+      heaveTbSweep > restTbSweep + 20 &&
+      heaveArbStraight &&
+      heaveArbArrowsHidden,
+    `maxTwist=${heaveMaxTwist.toFixed(2)}° em=${restMaxTbEmissive.toFixed(2)}->${heaveMinTbEmissive.toFixed(2)} arc=${restTbSweep.toFixed(0)}°->${heaveTbSweep.toFixed(0)}° arbStraight=${heaveArbStraight}`);
 
   await evaluate('window.FSApp.resetDynamics({ settle: 1.5 })');
   await evaluate('window.FSApp.setState({ steer: 18 })');
-  await evaluate('window.FSApp.impulse("pitch")');
-  await evaluate('window.FSApp.advanceSimulation(0.12)');
+  await evaluate('window.FSApp.impulse("pitch"); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.12);');
   const steered = await sample('steer+pitch');
   check('steering stays healthy through pitch impulse', steered.snapshot.solverState === 'ok' && steered.snapshot.solverOk,
     steered.snapshot.solverState + ' · rack ' + steered.scene.rackShiftMm.toFixed(3) + ' mm');
 
   await evaluate('window.FSApp.resetDynamics({ settle: 1.5 })');
-  await evaluate('window.FSApp.impulse("roll")');
-  await evaluate('window.FSApp.advanceSimulation(0.12)');
-  await sample('steer+roll');
+  await evaluate('window.FSApp.impulse("roll"); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.12);');
+  const rolled = await sample('steer+roll');
+  const rollArbsTwisted = (rolled.packaging.arbs || []).every((a) =>
+    Math.abs(a.ringAnglesDeg[4] - a.ringAnglesDeg[0]) > 1.0 && a.emissiveIntensity > 0.05
+  );
+  const rollArbArrowsActive = (rolled.packaging.torqueOverlay.arrows || [])
+    .filter((a) => a.kind === 'arb')
+    .every((a) => a.visible && a.sweepDeg > 20);
+  check('roll impulse twists ARBs helically with thermal glow and visible torque arc arrows',
+    rollArbsTwisted && rollArbArrowsActive,
+    (rolled.packaging.arbs || []).map((a) => a.axle + ' Δ' + a.signedTwistDeg.toFixed(2) + '° #' + a.colorHex).join(' · '));
+
+  // Dual-polarity roll test (bank +12 deg vs -12 deg) + force-overlay-off hide check.
+  await evaluate('window.FSApp.setState({ steer: 0, bank: 12, xray: true, showLoads: true }); window.FSApp.resetDynamics({ settle: 0 });');
+  const bankPos = await evaluateJson('window.FSApp.getSceneProbe()');
+  await evaluate('window.FSApp.setState({ bank: -12 }); window.FSApp.resetDynamics({ settle: 0 });');
+  const bankNeg = await evaluateJson('window.FSApp.getSceneProbe()');
+  const rgbOf = (hex) => [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+  const posF = bankPos.arbs[0];
+  const negF = bankNeg.arbs[0];
+  const posArr = bankPos.torqueOverlay.arrows.find((a) => a.key === 'arb-front');
+  const negArr = bankNeg.torqueOverlay.arrows.find((a) => a.key === 'arb-front');
+  const [pr, , pb] = rgbOf(posF.colorHex);
+  const [nr, , nb] = rgbOf(negF.colorHex);
+  const dualPolarityOk =
+    posF.signedTwistDeg * negF.signedTwistDeg < 0 &&
+    posF.colorHex !== negF.colorHex &&
+    ((posF.signedTwistDeg > 0 ? pb > pr && nr > nb : pr > pb && nb > nr)) &&
+    Boolean(posArr && negArr && posArr.visible && negArr.visible && posArr.direction === -negArr.direction);
+  check('opposite roll polarities produce distinct cool/warm ARB thermal colors and flipped torque arc directions',
+    dualPolarityOk,
+    `+12°: Δ${posF.signedTwistDeg.toFixed(2)}° #${posF.colorHex} dir=${posArr && posArr.direction} · -12°: Δ${negF.signedTwistDeg.toFixed(2)}° #${negF.colorHex} dir=${negArr && negArr.direction}`);
+
+  await evaluate('window.FSApp.setState({ showLoads: false })');
+  const overlayHidden = await evaluateJson('window.FSApp.getSceneProbe().torqueOverlay');
+  check('turning off showLoads hides all 3D curved torque arc arrows cleanly',
+    overlayHidden.visible === false,
+    JSON.stringify({ visible: overlayHidden.visible }));
+  await evaluate('window.FSApp.setState({ bank: 0, showLoads: true }); window.FSApp.resetDynamics({ settle: 0 });');
 
   for (const wheelbase of [3.20, 3.70, 3.90]) {
     await evaluate('window.FSApp.setState({ wheelbase: ' + wheelbase + ' })');

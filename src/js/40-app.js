@@ -480,12 +480,39 @@ function suspensionPackagingProbe() {
   const torsionBars = (CAR.torsionBars || []).map((tb) => ({
     corner: tb.corner.key,
     axle: tb.axle,
-    rockerDeltaDeg: (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
-    slices: tb.slices.map((slice) => ({
-      u: slice.u,
-      twistDeg: slice.group.rotation.z * RAD
-    }))
+    rockerDeltaDeg: Number.isFinite(tb.twistDeg) ? tb.twistDeg : (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
+    visualEndDeg: Number.isFinite(tb.visualEndDeg) ? tb.visualEndDeg : 0,
+    vernierNeedleDeg: tb.vernierNeedle ? tb.vernierNeedle.rotation.z * RAD : 0,
+    torqueNm: Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0,
+    deltaTorqueNm: Number.isFinite(tb.deltaTorqueNm) ? tb.deltaTorqueNm : 0,
+    colorHex: tb.material ? tb.material.color.getHexString() : '',
+    emissiveIntensity: tb.material ? tb.material.emissiveIntensity : 0,
+    ringAnglesDeg: Array.isArray(tb.ringSampleDeg) ? tb.ringSampleDeg.slice() : [],
+    maxRadiusErrMm: Number.isFinite(tb.maxRadiusErrMm) ? tb.maxRadiusErrMm : 0
   }));
+  const arbs = (CAR.arbs || []).map((arb) => ({
+    axle: arb.axle,
+    twistDeg: Number.isFinite(arb.twistDeg) ? arb.twistDeg : 0,
+    signedTwistDeg: Number.isFinite(arb.signedTwistDeg) ? arb.signedTwistDeg : 0,
+    visualSpanDeg: Number.isFinite(arb.visualSpanDeg) ? arb.visualSpanDeg : 0,
+    arbForceN: Number.isFinite(arb.arbForceN) ? arb.arbForceN : 0,
+    colorHex: arb.barMaterial ? arb.barMaterial.color.getHexString() : '',
+    emissiveIntensity: arb.barMaterial ? arb.barMaterial.emissiveIntensity : 0,
+    ringAnglesDeg: Array.isArray(arb.ringSampleDeg) ? arb.ringSampleDeg.slice() : [],
+    maxRadiusErrMm: Number.isFinite(arb.maxRadiusErrMm) ? arb.maxRadiusErrMm : 0
+  }));
+  const torqueOverlay = {
+    visible: Boolean(CAR.torqueOverlay && CAR.torqueOverlay.visible),
+    arrows: (CAR.torqueArrows || []).map((arrow) => ({
+      key: arrow.key,
+      kind: arrow.kind,
+      visible: Boolean(arrow.group && arrow.group.visible),
+      sweepDeg: Number.isFinite(arrow.sweepDeg) ? arrow.sweepDeg : 0,
+      direction: arrow.direction || 0,
+      torqueNm: Number.isFinite(arrow.torqueNm) ? arrow.torqueNm : 0,
+      colorHex: arrow.material ? arrow.material.color.getHexString() : ''
+    }))
+  };
   return {
     ok: outside === 0 && exposedHardpoints.length === 0 && internalVisible === Boolean(state.xray) && springVisibility && skinMountVisible,
     samples,
@@ -495,6 +522,8 @@ function suspensionPackagingProbe() {
     components: components.filter((row) => row.samples > 0),
     coilAxes,
     torsionBars,
+    arbs,
+    torqueOverlay,
     enclosures: enclosures.map((mesh) => mesh.name),
     visibility: { xray: Boolean(state.xray), internalVisible, springVisibility, skinMountVisible }
   };
@@ -882,11 +911,36 @@ function bindGlobalAPI() {
         : [],
       rockerAngles: (CAR.corners || []).map((corner) => corner.angle),
       torsionTwistDeg: Array.isArray(CAR.diag.torsionTwistDeg) ? CAR.diag.torsionTwistDeg.slice() : [],
-      torsionSlices: (CAR.torsionBars || []).map((tb) => ({
+      torsionBars: (CAR.torsionBars || []).map((tb) => ({
         corner: tb.corner.key,
-        rockerDeltaDeg: (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
-        slices: tb.slices.map((slice) => ({ u: slice.u, twistDeg: slice.group.rotation.z * RAD }))
+        rockerDeltaDeg: Number.isFinite(tb.twistDeg) ? tb.twistDeg : 0,
+        visualEndDeg: Number.isFinite(tb.visualEndDeg) ? tb.visualEndDeg : 0,
+        vernierNeedleDeg: tb.vernierNeedle ? tb.vernierNeedle.rotation.z * RAD : 0,
+        torqueNm: Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0,
+        colorHex: tb.material ? tb.material.color.getHexString() : '',
+        emissiveIntensity: tb.material ? tb.material.emissiveIntensity : 0,
+        ringAnglesDeg: Array.isArray(tb.ringSampleDeg) ? tb.ringSampleDeg.slice() : []
       })),
+      arbs: (CAR.arbs || []).map((arb) => ({
+        axle: arb.axle,
+        signedTwistDeg: Number.isFinite(arb.signedTwistDeg) ? arb.signedTwistDeg : 0,
+        visualSpanDeg: Number.isFinite(arb.visualSpanDeg) ? arb.visualSpanDeg : 0,
+        arbForceN: Number.isFinite(arb.arbForceN) ? arb.arbForceN : 0,
+        colorHex: arb.barMaterial ? arb.barMaterial.color.getHexString() : '',
+        emissiveIntensity: arb.barMaterial ? arb.barMaterial.emissiveIntensity : 0,
+        ringAnglesDeg: Array.isArray(arb.ringSampleDeg) ? arb.ringSampleDeg.slice() : []
+      })),
+      torqueOverlay: {
+        visible: Boolean(CAR.torqueOverlay && CAR.torqueOverlay.visible),
+        arrows: (CAR.torqueArrows || []).map((arrow) => ({
+          key: arrow.key,
+          kind: arrow.kind,
+          visible: Boolean(arrow.group && arrow.group.visible),
+          sweepDeg: Number.isFinite(arrow.sweepDeg) ? arrow.sweepDeg : 0,
+          direction: arrow.direction || 0,
+          colorHex: arrow.material ? arrow.material.color.getHexString() : ''
+        }))
+      },
       wheelPos: (CAR.corners || []).map((corner) => (corner.wheelRoot ? corner.wheelRoot.position.toArray() : null)),
       tiresVisible: (CAR.tyreGroups || []).map((group) => Boolean(group && group.visible)),
       wheelSpinZ: (CAR.corners || []).map((corner) => (corner.spinner ? corner.spinner.rotation.z : 0)),

@@ -1767,6 +1767,9 @@ function updateOverlays(model) {
   const visible = Boolean(state.showLoads);
   const showTireForces = Boolean(state.showTireForces);
   S.loadOverlay.visible = visible;
+  if (typeof CAR !== 'undefined' && CAR && CAR.torqueOverlay) {
+    CAR.torqueOverlay.visible = visible && Boolean(state.xray);
+  }
   const avgCorner = model.totalWeight / 4;
   const maxLoad = Math.max(...model.loads, 1);
   const yaw = model.bodyYaw || 0;
