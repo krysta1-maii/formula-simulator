@@ -437,14 +437,19 @@ function syncExcitationLoopUI(model = UI.lastModel) {
 
 function stopActiveExcitationUI({ toast = true } = {}) {
   const activeLabel = (SIM && SIM.excitation && SIM.excitation.label) ? SIM.excitation.label : '';
+  const wasReplay = typeof getReplayState === 'function' && getReplayState().active;
   if (SIM && typeof simStopExcitation === 'function') simStopExcitation(SIM);
   RIG_CONFIG.input.excitation = null;
   if (typeof oscEndRun === 'function') oscEndRun();
-  const model = typeof liveModel === 'function' ? liveModel() : UI.lastModel;
-  if (model) {
-    refreshTelemetry(model);
+  if (wasReplay && typeof exitReplay === 'function') {
+    exitReplay({ resume: false, silent: true });
   } else {
-    syncSimControls(UI.lastModel);
+    const model = typeof liveModel === 'function' ? liveModel() : UI.lastModel;
+    if (model) {
+      refreshTelemetry(model);
+    } else {
+      syncSimControls(UI.lastModel);
+    }
   }
   if (toast && activeLabel) showToast(`已停止循环工况：${activeLabel}`);
 }
@@ -574,7 +579,10 @@ function updatePlaybackButtons() {
     button.setAttribute('aria-pressed', String(matches));
   });
   const topCycle = document.getElementById('btnTopSpeedCycle');
-  if (topCycle) topCycle.textContent = rate + '×';
+  if (topCycle) {
+    topCycle.textContent = rate + '×';
+    topCycle.setAttribute('aria-label', `当前播放倍率 ${rate}×，点击循环切换`);
+  }
   const idx = rates.findIndex((r) => Math.abs(r - rate) < 1e-3);
   const topDown = document.getElementById('btnTopSpeedDown');
   const topUp = document.getElementById('btnTopSpeedUp');
@@ -1975,7 +1983,10 @@ function syncSimControls(model = UI.lastModel) {
     topbarTransport.classList.toggle('is-replay', isReplay);
   }
   const topToggle = document.getElementById('btnTopSimToggle');
-  if (topToggle) topToggle.textContent = running ? '暂停' : '继续';
+  if (topToggle) {
+    topToggle.textContent = running ? '暂停' : '继续';
+    topToggle.setAttribute('aria-label', isReplay ? '退出回放定格并继续仿真 (Space)' : (running ? '暂停仿真 (Space)' : '继续仿真 (Space)'));
+  }
   setText('topSimClock', `${simTime.toFixed(3)} s`);
   const topReplayBadge = document.getElementById('topReplayBadge');
   if (topReplayBadge) topReplayBadge.hidden = !isReplay;
@@ -2187,6 +2198,20 @@ function refreshElasticCard(model) {
   const sim = model.sim || null;
   const running = !isReplay && (sim ? sim.running : (SIM ? SIM.running : true));
   const t = sim && Number.isFinite(sim.time) ? sim.time : 0;
+  const units = state.units === 'kg' ? 'kg' : 'N';
+  const fUnit = unitDisplay();
+  const formatSignedForce = (newtons) => {
+    if (!Number.isFinite(newtons)) return '—';
+    return units === 'kg' ? formatSigned(newtons / GRAVITY, 1) : formatSigned(newtons, 0);
+  };
+  const formatPositiveForce = (newtons) => {
+    if (!Number.isFinite(newtons)) return '—';
+    if (units === 'kg') {
+      const kg = newtons / GRAVITY;
+      return formatFixed(Math.abs(kg) < 0.05 ? 0 : kg, 1);
+    }
+    return String(Math.abs(newtons) < 0.5 ? 0 : Math.round(newtons));
+  };
   card.classList.toggle('is-replay', isReplay);
 
   const steerDeg = sim && Number.isFinite(sim.steerApplied)
@@ -2195,56 +2220,56 @@ function refreshElasticCard(model) {
   setText('elasticSteer', `${formatSigned(steerDeg, 1)}°`);
   setText('elasticClockTag', isReplay ? `定格 ${t.toFixed(3)}s` : (running ? '实时' : `暂停 ${t.toFixed(3)}s`));
 
-  const carTbs = (typeof CAR !== 'undefined' && CAR && Array.isArray(CAR.torsionBars)) ? CAR.torsionBars : [];
   const twistArr = Array.isArray(model.torsionTwistDeg) ? model.torsionTwistDeg : [0, 0, 0, 0];
-  const torqueArr = Array.isArray(model.torsionTorqueNm) ? model.torsionTorqueNm : null;
+  const torqueArr = Array.isArray(model.torsionTorqueNm) ? model.torsionTorqueNm : [0, 0, 0, 0];
   const dampArr = Array.isArray(model.dampingForce) ? model.dampingForce : [0, 0, 0, 0];
   const strokeArr = Array.isArray(model.springCompressionMm) ? model.springCompressionMm : [0, 0, 0, 0];
   const bumpArr = Array.isArray(model.bumpStopForce) ? model.bumpStopForce : [0, 0, 0, 0];
 
   for (let i = 0; i < CORNERS.length; i += 1) {
     const key = CORNERS[i].key;
-    const tb = carTbs.find((entry) => entry && entry.corner && entry.corner.key === key) || null;
-    const twistDeg = Number.isFinite(twistArr[i]) ? twistArr[i] : (tb && Number.isFinite(tb.twistDeg) ? tb.twistDeg : 0);
-    const torqueNm = (torqueArr && Number.isFinite(torqueArr[i]))
-      ? torqueArr[i]
-      : (tb && Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0);
+    const twistDeg = Number.isFinite(twistArr[i]) ? twistArr[i] : 0;
+    const torqueNm = Number.isFinite(torqueArr[i]) ? torqueArr[i] : 0;
     const dampN = Number.isFinite(dampArr[i]) ? dampArr[i] : 0;
     const strokeMm = Number.isFinite(strokeArr[i]) ? strokeArr[i] : 0;
     const bumpN = Number.isFinite(bumpArr[i]) ? bumpArr[i] : 0;
+    const cleanTorque = Math.abs(torqueNm) < 0.5 ? 0 : Math.round(torqueNm);
 
-    setText('elTb' + key, `${Math.round(torqueNm)}N·m · ${formatSigned(twistDeg, 1)}°`);
-    setText('elDamp' + key, `${formatSigned(dampN, 0)}N · ${formatSigned(strokeMm, 1)}mm`);
+    setText('elTb' + key, `${cleanTorque}N·m · ${formatSigned(twistDeg, 1)}°`);
+    setText('elDamp' + key, `${formatSignedForce(dampN)}${fUnit} · ${formatSigned(strokeMm, 1)}mm`);
     const bumpEl = document.getElementById('elBump' + key);
     if (bumpEl) {
-      bumpEl.textContent = `${Math.round(bumpN)} N`;
+      bumpEl.textContent = `${formatPositiveForce(bumpN)} ${fUnit}`;
       bumpEl.classList.toggle('is-active-bump', bumpN > 1);
     }
   }
 
-  const carArbs = (typeof CAR !== 'undefined' && CAR && Array.isArray(CAR.arbs)) ? CAR.arbs : [];
   const arbForceArr = Array.isArray(model.arbForce) ? model.arbForce : [0, 0, 0, 0];
   const arbPairs = [
-    { axle: 'front', rightIdx: 1, leftIdx: 0, arm: 0.105, valId: 'elArbFront', boxId: 'elArbFrontBox' },
-    { axle: 'rear', rightIdx: 3, leftIdx: 2, arm: 0.135, valId: 'elArbRear', boxId: 'elArbRearBox' }
+    { axle: 'front', rightIdx: 1, leftIdx: 0, ratio: 0.03945 / 0.105, arm: 0.105, linkRatio: 0.4747, valId: 'elArbFront', boxId: 'elArbFrontBox' },
+    { axle: 'rear', rightIdx: 3, leftIdx: 2, ratio: 0.04025 / 0.135, arm: 0.135, linkRatio: 0.3695, valId: 'elArbRear', boxId: 'elArbRearBox' }
   ];
   for (const row of arbPairs) {
-    const arb = carArbs.find((entry) => entry && entry.axle === row.axle) || null;
-    const signedTwist = arb && Number.isFinite(arb.signedTwistDeg)
-      ? arb.signedTwistDeg
-      : ((Number(twistArr[row.rightIdx]) || 0) - (Number(twistArr[row.leftIdx]) || 0));
-    const transferN = Number.isFinite(arbForceArr[row.rightIdx]) ? arbForceArr[row.rightIdx] : 0;
-    const torqueNm = arb && Number.isFinite(arb.torqueNm)
-      ? arb.torqueNm
-      : (model.arbTorqueNm && Number.isFinite(model.arbTorqueNm[row.axle])
-        ? model.arbTorqueNm[row.axle]
-        : Math.abs(transferN) * row.arm);
-    setText(row.valId, `${formatSigned(signedTwist, 1)}° · ${Math.round(torqueNm)} N·m · ${formatSigned(transferN, 0)} N`);
+    // Always read exact physics-model values (never alpha-interpolated CAR.arbs).
+    const signedTwist = ((Number(twistArr[row.leftIdx]) || 0) - (Number(twistArr[row.rightIdx]) || 0)) * row.ratio;
+    const transferN = (model.arbForceTransferN && Number.isFinite(model.arbForceTransferN[row.axle]))
+      ? model.arbForceTransferN[row.axle]
+      : (Number.isFinite(arbForceArr[row.rightIdx]) ? arbForceArr[row.rightIdx] : 0);
+    const torqueNm = (model.arbTorqueNm && Number.isFinite(model.arbTorqueNm[row.axle]))
+      ? model.arbTorqueNm[row.axle]
+      : (Math.abs(transferN) < 1e-6 ? 0 : (transferN * row.arm / row.linkRatio));
+    setText(
+      row.valId,
+      `${formatSigned(signedTwist, 1)}° · ${formatSigned(torqueNm, 0)} N·m · ${formatSignedForce(transferN)} ${fUnit}`
+    );
     const box = document.getElementById(row.boxId);
     if (box) {
-      const active = Math.abs(signedTwist) >= 0.15 || Math.abs(transferN) >= 15;
-      box.classList.toggle('is-arb-pos', active && signedTwist >= 0);
-      box.classList.toggle('is-arb-neg', active && signedTwist < 0);
+      // Strictly neutral when ARB stiffness is 0% (|T_arb| < 1e-3 N·m or |F_arb| < 1e-3 N).
+      const arbActive = Math.abs(torqueNm) >= 1e-3 && Math.abs(transferN) >= 1e-3 &&
+        (Math.abs(torqueNm) >= 1 || Math.abs(transferN) >= 15);
+      const polarity = Math.abs(torqueNm) >= 1e-3 ? torqueNm : transferN;
+      box.classList.toggle('is-arb-pos', arbActive && polarity > 0);
+      box.classList.toggle('is-arb-neg', arbActive && polarity < 0);
     }
   }
 }
@@ -2649,6 +2674,9 @@ function bindControls() {
       } else if (param === 'throttle' || param === 'brake') {
         applyRigPatch('input', { [param]: value });
         if (SIM && typeof simSetDriverInput === 'function') simSetDriverInput(SIM, { [param]: value });
+        if (typeof getReplayState === 'function' && getReplayState().active && typeof exitReplay === 'function') {
+          exitReplay({ resume: false, silent: true });
+        }
       } else if (typeof applyRigPatch === 'function') {
         applyRigPatch(rigLayerForParam(param), { [param]: value });
       } else {
@@ -3035,6 +3063,11 @@ function bindKeyboard() {
         event.preventDefault();
         return;
       }
+      if (typeof getReplayState === 'function' && getReplayState().active && typeof exitReplay === 'function') {
+        exitReplay({ restoreRunning: true });
+        event.preventDefault();
+        return;
+      }
       if (isCompact()) {
         setPanel('panelControls', false);
         setPanel('panelTelemetry', false);
@@ -3254,7 +3287,12 @@ function teardownUI() {
   UI.cornerLabels = [];
   UI.partLabels = [];
   UI.cgLabel = null;
+  UI.cgLabelVal = null;
+  UI.copLabel = null;
+  UI.copLabelVal = null;
+  UI.copLabelState = null;
   UI.projLabel = null;
+  UI.checkRows = {};
   UI.initialized = false;
 }
 

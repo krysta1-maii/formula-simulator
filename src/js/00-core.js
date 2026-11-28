@@ -10,7 +10,17 @@ const STORAGE_KEY = 'fs01.dynamic.setup.v1';
 const STORAGE_KEY_SETUP = 'fs01.rig.setup.v2';
 const STORAGE_KEY_CONDITION = 'fs01.rig.condition.v2';
 const STORAGE_KEY_VIEW = 'fs01.rig.view.v2';
+const STORAGE_SCHEMA_VERSION = 2;
 const APP_VERSION = '0.8.0';
+
+const LEGACY_MODERN_V07 = Object.freeze({
+  wheelbase: 3.55,
+  trackFront: 1.62,
+  trackRear: 1.58,
+  wheelRadius: 0.36,
+  tireWidthF: 0.305,
+  tireWidthR: 0.405
+});
 
 // Internal module registry to converge cross-file exports without external bundlers.
 const FS = {
@@ -645,6 +655,50 @@ function applyRigPatch(layer, patch) {
   };
 }
 
+function isLegacyModernV07Spec(spec, requirePreset = true) {
+  if (!spec || typeof spec !== 'object') return false;
+  if (requirePreset) {
+    if (spec.chassisPreset !== 'modern') return false;
+  } else if (spec.chassisPreset != null && spec.chassisPreset !== 'modern') {
+    return false;
+  }
+  const wb = Number(spec.wheelbase);
+  const tf = Number(spec.trackFront);
+  const tr = Number(spec.trackRear);
+  const wr = Number(spec.wheelRadius);
+  if (!Number.isFinite(wb) || !Number.isFinite(tf) || !Number.isFinite(tr) || !Number.isFinite(wr)) {
+    return false;
+  }
+  if (!nearly(wb, LEGACY_MODERN_V07.wheelbase, 1e-4) ||
+      !nearly(tf, LEGACY_MODERN_V07.trackFront, 1e-4) ||
+      !nearly(tr, LEGACY_MODERN_V07.trackRear, 1e-4) ||
+      !nearly(wr, LEGACY_MODERN_V07.wheelRadius, 1e-4)) {
+    return false;
+  }
+  if (spec.tireWidthF != null && !nearly(Number(spec.tireWidthF), LEGACY_MODERN_V07.tireWidthF, 1e-4)) {
+    return false;
+  }
+  if (spec.tireWidthR != null && !nearly(Number(spec.tireWidthR), LEGACY_MODERN_V07.tireWidthR, 1e-4)) {
+    return false;
+  }
+  return true;
+}
+
+function migrateLegacyModernSpec(spec, schemaVersion = 0, requirePreset = true) {
+  if (!spec || typeof spec !== 'object') return spec;
+  if (Number(schemaVersion) >= STORAGE_SCHEMA_VERSION) return spec;
+  if (!isLegacyModernV07Spec(spec, requirePreset)) return spec;
+  return Object.assign({}, spec, {
+    chassisPreset: 'modern',
+    wheelbase: CHASSIS_PRESETS.modern.wheelbase,
+    trackFront: CHASSIS_PRESETS.modern.trackFront,
+    trackRear: CHASSIS_PRESETS.modern.trackRear,
+    wheelRadius: CHASSIS_PRESETS.modern.wheelRadius,
+    tireWidthF: CHASSIS_PRESETS.modern.tireWidthF,
+    tireWidthR: CHASSIS_PRESETS.modern.tireWidthR
+  });
+}
+
 function loadPersistedState() {
   try {
     const rawSetup = localStorage.getItem(STORAGE_KEY_SETUP);
@@ -654,7 +708,12 @@ function loadPersistedState() {
       const merged = {};
       if (rawSetup) {
         const parsed = JSON.parse(rawSetup);
-        if (parsed && parsed.spec) Object.assign(merged, parsed.spec);
+        const schemaVersion = parsed && Number.isFinite(Number(parsed.schemaVersion))
+          ? Number(parsed.schemaVersion)
+          : 0;
+        if (parsed && parsed.spec) {
+          Object.assign(merged, migrateLegacyModernSpec(parsed.spec, schemaVersion, true));
+        }
         if (parsed && parsed.setup) Object.assign(merged, parsed.setup);
       }
       if (rawCond) {
@@ -678,13 +737,15 @@ function loadPersistedState() {
     if (!rawLegacy) return null;
     const legacy = JSON.parse(rawLegacy);
     if (legacy && typeof legacy === 'object') {
+      const migratedLegacy = migrateLegacyModernSpec(legacy, Number(legacy.schemaVersion) || 0, false);
       // Runtime controls and experiments never survive a storage upgrade.
-      delete legacy.steer;
-      delete legacy.steerDeg;
-      delete legacy.throttle;
-      delete legacy.brake;
-      delete legacy.excitationLoop;
-      delete legacy.excitation;
+      delete migratedLegacy.steer;
+      delete migratedLegacy.steerDeg;
+      delete migratedLegacy.throttle;
+      delete migratedLegacy.brake;
+      delete migratedLegacy.excitationLoop;
+      delete migratedLegacy.excitation;
+      return sanitizeState(migratedLegacy);
     }
     return sanitizeState(legacy);
   } catch (_error) {
@@ -696,6 +757,8 @@ function persistRigLayers(layers = ['setup', 'condition', 'view']) {
   try {
     if (layers.includes('setup') || layers.includes('spec')) {
       localStorage.setItem(STORAGE_KEY_SETUP, JSON.stringify({
+        schemaVersion: STORAGE_SCHEMA_VERSION,
+        appVersion: APP_VERSION,
         spec: RIG_CONFIG.spec,
         setup: RIG_CONFIG.setup
       }));
@@ -1442,6 +1505,7 @@ function runSelfTests(source = state) {
 
 Object.assign(FS.core, {
   APP_VERSION,
+  STORAGE_SCHEMA_VERSION,
   GRAVITY,
   DEG,
   RAD,

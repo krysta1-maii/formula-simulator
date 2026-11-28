@@ -337,5 +337,120 @@ console.log('\n[7] legacy persistence strips all runtime controls and excitation
       ' · throttle=' + loaded.throttle + ' · brake=' + loaded.brake : 'null');
 }
 
+console.log('\n[8] P1-6 clean v0.7.0 -> v0.8.0 fs01.rig.setup.v2 migration & schemaVersion');
+{
+  const loadCoreWithStorage = (entries) => {
+    const map = new Map(entries);
+    const localStorage = {
+      getItem: (key) => map.has(key) ? map.get(key) : null,
+      setItem: (key, value) => map.set(key, String(value))
+    };
+    const coreSource = readFileSync(join(ROOT, 'src/js/00-core.js'), 'utf8');
+    const core = new Function('THREE', 'localStorage',
+      coreSource + '\nreturn { APP_VERSION, STORAGE_SCHEMA_VERSION, CHASSIS_PRESETS, loadPersistedState, persistState, applyRigPatch, state };')(loadThree(), localStorage);
+    return { core, map };
+  };
+
+  // 8a. Stock unversioned v0.7.0 modern dimensions migrate cleanly to 2026 modern while keeping user setup tweaks.
+  const v07Stock = {
+    spec: {
+      chassisPreset: 'modern',
+      wheelbase: 3.55,
+      trackFront: 1.62,
+      trackRear: 1.58,
+      wheelRadius: 0.36,
+      tireWidthF: 0.305,
+      tireWidthR: 0.405,
+      dryMass: 798,
+      inertiaScale: 1.0,
+      maxDriveTorque: 4200,
+      maxBrakeTorque: 14000,
+      aeroRefClA: 3.6,
+      aeroRefCdA: 1.1
+    },
+    setup: { rideHeightF: 33, wheelRateF: 155 }
+  };
+  const { core: c1, map: m1 } = loadCoreWithStorage([
+    ['fs01.rig.setup.v2', JSON.stringify(v07Stock)]
+  ]);
+  const migrated = c1.loadPersistedState();
+  check('unversioned stock v0.7.0 modern fs01.rig.setup.v2 migrates to 2026 modern preset dimensions',
+    Boolean(migrated) &&
+      migrated.chassisPreset === 'modern' &&
+      Math.abs(migrated.wheelbase - 3.40) < 1e-6 &&
+      Math.abs(migrated.trackFront - 1.60) < 1e-6 &&
+      Math.abs(migrated.trackRear - 1.51) < 1e-6 &&
+      Math.abs(migrated.wheelRadius - 0.355) < 1e-6 &&
+      Math.abs(migrated.tireWidthF - 0.280) < 1e-6 &&
+      Math.abs(migrated.tireWidthR - 0.375) < 1e-6 &&
+      migrated.rideHeightF === 33 &&
+      migrated.wheelRateF === 155,
+    migrated ? `preset=${migrated.chassisPreset} L=${migrated.wheelbase} tf=${migrated.trackFront} tr=${migrated.trackRear} R=${migrated.wheelRadius} wF=${migrated.tireWidthF} wR=${migrated.tireWidthR} rhF=${migrated.rideHeightF}` : 'null');
+
+  // 8b. Unversioned v0.7.0 stock modern without explicit tireWidth fields also migrates cleanly.
+  const v07NoTireWidth = {
+    spec: {
+      chassisPreset: 'modern',
+      wheelbase: 3.55,
+      trackFront: 1.62,
+      trackRear: 1.58,
+      wheelRadius: 0.36
+    },
+    setup: { fuelMass: 40 }
+  };
+  const { core: c1b } = loadCoreWithStorage([
+    ['fs01.rig.setup.v2', JSON.stringify(v07NoTireWidth)]
+  ]);
+  const migratedNoTw = c1b.loadPersistedState();
+  check('unversioned stock v0.7.0 without tireWidthF/R migrates to 2026 modern preset',
+    Boolean(migratedNoTw) &&
+      migratedNoTw.chassisPreset === 'modern' &&
+      Math.abs(migratedNoTw.wheelbase - 3.40) < 1e-6 &&
+      Math.abs(migratedNoTw.tireWidthF - 0.280) < 1e-6 &&
+      Math.abs(migratedNoTw.tireWidthR - 0.375) < 1e-6 &&
+      migratedNoTw.fuelMass === 40,
+    migratedNoTw ? `preset=${migratedNoTw.chassisPreset} L=${migratedNoTw.wheelbase} wF=${migratedNoTw.tireWidthF} wR=${migratedNoTw.tireWidthR}` : 'null');
+
+  // 8c. Genuine custom user dimensions (e.g. wheelbase 3.70) stay preserved as custom.
+  const { core: c2 } = loadCoreWithStorage([
+    ['fs01.rig.setup.v2', JSON.stringify({
+      spec: Object.assign({}, v07Stock.spec, { wheelbase: 3.70 }),
+      setup: { rideHeightF: 32 }
+    })]
+  ]);
+  const customLoaded = c2.loadPersistedState();
+  check('genuine custom saved dimensions (wheelbase 3.70) stay preserved as custom',
+    Boolean(customLoaded) &&
+      customLoaded.chassisPreset === 'custom' &&
+      Math.abs(customLoaded.wheelbase - 3.70) < 1e-6 &&
+      customLoaded.rideHeightF === 32,
+    customLoaded ? `preset=${customLoaded.chassisPreset} L=${customLoaded.wheelbase}` : 'null');
+
+  // 8d. Versioned v0.8.0 custom save with explicit 3.55/1.62/1.58/0.36 is NOT overwritten.
+  const { core: c3 } = loadCoreWithStorage([
+    ['fs01.rig.setup.v2', JSON.stringify({
+      schemaVersion: 2,
+      appVersion: '0.8.0',
+      spec: Object.assign({}, v07Stock.spec, { chassisPreset: 'custom' }),
+      setup: {}
+    })]
+  ]);
+  const versionedCustom = c3.loadPersistedState();
+  check('schemaVersion=2 explicit 3.55 custom setup is preserved without migration',
+    Boolean(versionedCustom) &&
+      versionedCustom.chassisPreset === 'custom' &&
+      Math.abs(versionedCustom.wheelbase - 3.55) < 1e-6,
+    versionedCustom ? `preset=${versionedCustom.chassisPreset} L=${versionedCustom.wheelbase}` : 'null');
+
+  // 8e. persistState writes schemaVersion and appVersion into fs01.rig.setup.v2.
+  c1.persistState(['setup']);
+  const written = JSON.parse(m1.get('fs01.rig.setup.v2') || '{}');
+  check('persistState stamps schemaVersion and appVersion on fs01.rig.setup.v2',
+    written.schemaVersion === c1.STORAGE_SCHEMA_VERSION &&
+      written.appVersion === c1.APP_VERSION &&
+      Boolean(written.spec) && Boolean(written.setup),
+    `schemaVersion=${written.schemaVersion} appVersion=${written.appVersion}`);
+}
+
 console.log('\n' + (failures === 0 ? 'PASS' : 'FAIL') + '  ' + (checks - failures) + '/' + checks + ' checks');
 if (failures > 0) process.exitCode = 1;

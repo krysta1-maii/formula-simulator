@@ -1039,7 +1039,7 @@ function buildRockerAssembly(corner, group) {
   splineRing.castShadow = true;
   rockerGroup.add(splineRing);
 
-  // Hub alignment index mark oriented to +Y at design rest (angle = baseAngle).
+  // Hub alignment index mark oriented to +Y at static datum (updated to rockerAngle0 in updateSuspension).
   const hubKey = new THREE.Mesh(CAR.shared.box, MAT.torsionIndex || MAT.arbAdjuster);
   hubKey.scale.set(0.0024, 0.0026, 0.0095);
   hubKey.rotation.z = -baseAngle;
@@ -1055,6 +1055,9 @@ function buildRockerAssembly(corner, group) {
 
   corner.rocker.mesh = rockerGroup;
   corner.rocker.plate = plate;
+  corner.rocker.hubKey = hubKey;
+  corner.rocker.hubKeyInboardZ = inboardZ;
+  corner.rocker.hubKeyDatum = baseAngle;
 }
 
 /**
@@ -1124,8 +1127,14 @@ function createTwistedBarGeometry(zStart, zEnd, radius, axialSegs, radialSegs) {
   }
 
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  const normAttr = new THREE.BufferAttribute(normals, 3);
+  if (typeof THREE.DynamicDrawUsage !== 'undefined') {
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    normAttr.setUsage(THREE.DynamicDrawUsage);
+  }
+  geometry.setAttribute('position', posAttr);
+  geometry.setAttribute('normal', normAttr);
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingSphere();
@@ -1231,29 +1240,23 @@ function applyTorsionThermalMaterial(material, loadRatio, outArcColor) {
   material.emissiveIntensity = emissiveInt;
 }
 
-function applyArbThermalMaterial(material, signedTwistRad, arbForceN, outArcColor) {
-  // Dual-polarity roll resistance: zero twist (static / pure heave) stays neutral
-  // cool steel; +polarity shifts Electric Cyan -> Deep Cobalt; -polarity shifts
-  // Amber Gold -> Signal Orange-Red.
-  if (Math.abs(signedTwistRad) < 0.002) {
+function applyArbThermalMaterial(material, signedTorqueNm, arbForceN, signedRollTwistRad, outArcColor) {
+  // Dual-polarity roll resistance (unified for Front & Rear via signed roll torque):
+  // zero ARB stiffness or pure heave stays strictly neutral cool steel (#8896a8, emissive 0);
+  // +polarity (right wheel resists compression / +bank) shifts Warm Amber -> Signal Orange-Red;
+  // -polarity (left wheel resists compression / -bank) shifts Electric Cyan -> Deep Cobalt.
+  const absTorque = Math.abs(signedTorqueNm);
+  const absForce = Math.abs(arbForceN);
+  if (absTorque < 1e-3 || absForce < 1e-3 || Math.abs(signedRollTwistRad) < 1e-4) {
     material.color.copy(_arbColNeutral);
     material.emissive.setHex(0x000000);
     material.emissiveIntensity = 0;
     if (outArcColor) outArcColor.copy(_arcColCyan);
     return 0;
   }
-  const u = clamp(Math.max(Math.abs(arbForceN) / 1400, (Math.abs(signedTwistRad) - 0.002) / 0.14), 0, 1);
-  if (signedTwistRad > 0) {
-    if (u <= 0.45) {
-      const t = u / 0.45;
-      _vizColor.copy(_arbColNeutral).lerp(_arbColCool1, 0.35 + 0.65 * t);
-      if (outArcColor) outArcColor.copy(_arcColCyan);
-    } else {
-      const t = (u - 0.45) / 0.55;
-      _vizColor.copy(_arbColCool1).lerp(_arbColCool2, t);
-      if (outArcColor) outArcColor.copy(_arcColCyan).lerp(_arcColCobalt, t);
-    }
-  } else {
+  const u = clamp(Math.max(absForce / 1400, absTorque / 450), 0, 1);
+  const polarity = signedTorqueNm !== 0 ? Math.sign(signedTorqueNm) : Math.sign(arbForceN);
+  if (polarity > 0) {
     if (u <= 0.45) {
       const t = u / 0.45;
       _vizColor.copy(_arbColNeutral).lerp(_arbColWarm1, 0.35 + 0.65 * t);
@@ -1262,6 +1265,16 @@ function applyArbThermalMaterial(material, signedTwistRad, arbForceN, outArcColo
       const t = (u - 0.45) / 0.55;
       _vizColor.copy(_arbColWarm1).lerp(_arbColWarm2, t);
       if (outArcColor) outArcColor.copy(_arcColAmber).lerp(_arcColRed, t);
+    }
+  } else {
+    if (u <= 0.45) {
+      const t = u / 0.45;
+      _vizColor.copy(_arbColNeutral).lerp(_arbColCool1, 0.35 + 0.65 * t);
+      if (outArcColor) outArcColor.copy(_arcColCyan);
+    } else {
+      const t = (u - 0.45) / 0.55;
+      _vizColor.copy(_arbColCool1).lerp(_arbColCool2, t);
+      if (outArcColor) outArcColor.copy(_arcColCyan).lerp(_arcColCobalt, t);
     }
   }
   material.color.copy(_vizColor);
@@ -1300,7 +1313,11 @@ function createTorqueArcArrow(parent, { key, kind, position, radius, tubeRadius 
     }
   }
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const arcPosAttr = new THREE.BufferAttribute(positions, 3);
+  if (typeof THREE.DynamicDrawUsage !== 'undefined') {
+    arcPosAttr.setUsage(THREE.DynamicDrawUsage);
+  }
+  geometry.setAttribute('position', arcPosAttr);
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), radius + 0.025);
 
@@ -1956,6 +1973,7 @@ function buildAntiRollBars(corners, group) {
     CAR.arbs.push({
       axle: axleName,
       rightCornerIdx: axleName === 'front' ? 1 : 3,
+      polaritySign: left.rocker.arbArm.x >= 0 ? 1 : -1,
       barRoot,
       barMesh,
       barGeo,
@@ -1972,9 +1990,11 @@ function buildAntiRollBars(corners, group) {
       sides,
       bladeAngle: 0,
       twistDeg: 0,
+      kinematicTwistDeg: 0,
       signedTwistDeg: 0,
       visualSpanDeg: 0,
       arbForceN: 0,
+      torqueNm: 0,
       ringSampleDeg: barGeo.ringSampleDeg,
       maxRadiusErrMm: 0,
       stretchMm: 0,
@@ -2061,7 +2081,9 @@ function updateAntiRollBars(model) {
       const dR = shortestAngleDelta(angles[1], arb.sides[1].restAngle);
       const diff = dR - dL;
       const mid = 0.5 * (dL + dR);
-      arb.signedTwistDeg = diff * RAD;
+      const rollTwistRad = arb.polaritySign * diff;
+      arb.kinematicTwistDeg = diff * RAD;
+      arb.signedTwistDeg = rollTwistRad * RAD;
       arb.twistDeg = Math.abs(arb.signedTwistDeg);
       maxTwist = Math.max(maxTwist, arb.twistDeg);
 
@@ -2074,20 +2096,35 @@ function updateAntiRollBars(model) {
       arb.visualSpanDeg = (theta1 - theta0) * RAD;
       arb.maxRadiusErrMm = arb.barGeo.maxRadiusErrMm;
 
-      // Layer 2: Dual-polarity shear-stress thermal tinting.
-      const arbForceN = model.arbForce && Number.isFinite(model.arbForce[arb.rightCornerIdx])
-        ? model.arbForce[arb.rightCornerIdx]
-        : 0;
+      // Layer 2: Dual-polarity shear-stress thermal tinting using signed vehicle roll-resistance
+      // torque & force transfer (unified for Front & Rear; strictly neutral when ARB stiffness = 0).
+      const arbForceN = (model.arbForceTransferN && Number.isFinite(model.arbForceTransferN[arb.axle]))
+        ? model.arbForceTransferN[arb.axle]
+        : (model.arbForce && Number.isFinite(model.arbForce[arb.rightCornerIdx])
+          ? model.arbForce[arb.rightCornerIdx]
+          : 0);
+      const rawModelTorque = (model.arbTorqueNm && Number.isFinite(model.arbTorqueNm[arb.axle]))
+        ? model.arbTorqueNm[arb.axle]
+        : null;
+      const fallbackLinkRatio = arb.axle === 'front' ? 0.4747 : 0.3695;
+      let signedTorqueNm = rawModelTorque != null
+        ? rawModelTorque
+        : (arbForceN * arb.armLength / fallbackLinkRatio);
+      if (Math.abs(arbForceN) < 1e-6) {
+        signedTorqueNm = 0;
+      } else if (signedTorqueNm * arbForceN < 0) {
+        signedTorqueNm = Math.sign(arbForceN) * Math.abs(signedTorqueNm);
+      }
       arb.arbForceN = arbForceN;
-      const uArb = applyArbThermalMaterial(arb.barMaterial, diff, arbForceN, _vizEmissive);
+      arb.torqueNm = signedTorqueNm;
+      const uArb = applyArbThermalMaterial(arb.barMaterial, signedTorqueNm, arbForceN, rollTwistRad, _vizEmissive);
 
-      // Layer 3: Coaxial 3D curved restoring-torque arc arrow (hidden when twist ~ 0).
-      const arbTorqueApprox = Math.abs(arbForceN) * arb.armLength;
-      arb.torqueNm = arbTorqueApprox;
+      // Layer 3: Coaxial 3D curved restoring-torque arc arrow (hidden when torque ~ 0 or ARB = 0%).
       if (arb.torqueArrow) {
-        const sweepDeg = Math.abs(diff) < 0.002 ? 0 : (28 + uArb * 222);
-        const restoreDir = Math.abs(diff) < 0.002 ? 0 : -Math.sign(diff);
-        updateTorqueArcArrow(arb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, arbTorqueApprox);
+        const arbActive = Math.abs(signedTorqueNm) >= 1e-3 && Math.abs(arbForceN) >= 1e-3 && Math.abs(rollTwistRad) >= 1e-4;
+        const sweepDeg = !arbActive ? 0 : (28 + uArb * 222);
+        const restoreDir = !arbActive ? 0 : (signedTorqueNm > 0 ? 1 : -1);
+        updateTorqueArcArrow(arb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, Math.abs(signedTorqueNm));
       }
     }
     arb.stretchMm = axleStretch;
@@ -2635,6 +2672,15 @@ function updateSuspension(model) {
     const zeroRockerAngle = (designRow && Number.isFinite(designRow.rockerAngle0))
       ? designRow.rockerAngle0
       : corner.rocker.baseAngle;
+    if (corner.rocker.hubKey && Math.abs(zeroRockerAngle - corner.rocker.hubKeyDatum) > 1e-6) {
+      corner.rocker.hubKeyDatum = zeroRockerAngle;
+      corner.rocker.hubKey.rotation.z = -zeroRockerAngle;
+      corner.rocker.hubKey.position.set(
+        Math.sin(zeroRockerAngle) * 0.013,
+        Math.cos(zeroRockerAngle) * 0.013,
+        corner.rocker.hubKeyInboardZ
+      );
+    }
     const twistRad = corner.angle - zeroRockerAngle;
     CAR.diag.torsionTwistDeg[i] = twistRad * RAD;
     for (const tb of CAR.torsionBars || []) {
@@ -2648,32 +2694,39 @@ function updateSuspension(model) {
       // Layer 3b: Exact 1:1 physical angular displacement on the end-face vernier needle.
       if (tb.vernierNeedle) tb.vernierNeedle.rotation.z = twistRad;
 
-      // Layer 2: Real-time shear-stress thermal heat-map tinting from torsion-bar torque.
+      // Layer 2: Real-time shear-stress thermal heat-map tinting from exact Hookean torsion-bar torque.
       const dThetaDy = (model.torsionRatio && Number.isFinite(corner.front ? model.torsionRatio.front : model.torsionRatio.rear))
         ? (corner.front ? model.torsionRatio.front : model.torsionRatio.rear)
         : (corner.front ? 12.0337 : 9.1791);
-      const springForce = model.springForce && Number.isFinite(model.springForce[i])
-        ? model.springForce[i]
-        : (model.loads && Number.isFinite(model.loads[i]) ? model.loads[i] : 1950);
       const levelLoad = model.levelLoads && Number.isFinite(model.levelLoads[i])
         ? model.levelLoads[i]
         : 1950;
       const torsionRate = model.torsionBarRate && Number.isFinite(model.torsionBarRate[i])
         ? model.torsionBarRate[i]
         : (corner.front ? 966.78 : 1898.99);
-      const torqueNm = Math.max(0, springForce) / Math.max(dThetaDy, 1e-3);
-      const deltaTorqueNm = -torsionRate * twistRad;
-      const loadRatio = Math.max(0, springForce) / Math.max(levelLoad, 1);
+      const deltaTorqueNm = (model.torsionDeltaTorqueNm && Number.isFinite(model.torsionDeltaTorqueNm[i]))
+        ? model.torsionDeltaTorqueNm[i]
+        : (-torsionRate * twistRad);
+      const torqueNm = (model.torsionTorqueNm && Number.isFinite(model.torsionTorqueNm[i]))
+        ? model.torsionTorqueNm[i]
+        : ((designRow && Number.isFinite(designRow.refAngle))
+          ? -torsionRate * (corner.angle - designRow.refAngle)
+          : Math.max(0, model.springForce && Number.isFinite(model.springForce[i]) ? model.springForce[i] : levelLoad) / Math.max(dThetaDy, 1e-3));
+      const refTorqueNm = (designRow && Number.isFinite(designRow.refAngle))
+        ? Math.max(1, Math.abs(-torsionRate * (zeroRockerAngle - designRow.refAngle)))
+        : Math.max(1, levelLoad / Math.max(dThetaDy, 1e-3));
+      const loadRatio = Math.max(0, torqueNm) / refTorqueNm;
       tb.torqueNm = torqueNm;
       tb.deltaTorqueNm = deltaTorqueNm;
       applyTorsionThermalMaterial(tb.material, loadRatio, _vizEmissive);
 
-      // Layer 3a: Coaxial 3D curved restoring-torque arc arrow at the rocker end.
+      // Layer 3a: Coaxial 3D curved restoring-torque arc arrow matching the true physical
+      // restoring sense of the torsion bar (+1 CCW when T > 0, -1 CW when T < 0).
       if (tb.torqueArrow) {
-        const sweepDeg = torqueNm < 5 ? 0 : clamp((torqueNm / 560) * 240, 18, 250);
-        // Restoring torque opposes compression twist (-Z -> +1 CCW restoring torque).
-        const restoreDir = torqueNm < 5 ? 0 : 1;
-        updateTorqueArcArrow(tb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, torqueNm);
+        const absTorqueNm = Math.abs(torqueNm);
+        const sweepDeg = absTorqueNm < 5 ? 0 : clamp((absTorqueNm / 560) * 240, 18, 250);
+        const restoreDir = absTorqueNm < 5 ? 0 : (torqueNm > 0 ? 1 : -1);
+        updateTorqueArcArrow(tb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, absTorqueNm);
       }
     }
     // Rocker arm tips in body-local coordinates.

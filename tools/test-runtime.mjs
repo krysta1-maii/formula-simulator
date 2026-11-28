@@ -96,6 +96,25 @@ function runFrame() {
   const clampSteps = physics.simAdvance(clampSim, 0.2);
   check('simAdvance(0.2) is not limited to 50 ms', clampSteps >= 90 && (clampSim.time - clampStart) >= 0.19, clampSteps + ' steps');
 
+  // 0.05x slow-mo timeScale stability at 60 Hz (wallDt = 0.833 ms < SIM_DT) without altering determinism.
+  const slowMo = physics.simCreate(physics.DEFAULTS, { settle: 0 });
+  const slowMoRef = physics.simCreate(physics.DEFAULTS, { settle: 0 });
+  let slowMoMin = Infinity;
+  let slowMoMax = -Infinity;
+  let slowMoSteps = 0;
+  for (let i = 0; i < 60; i += 1) {
+    slowMoSteps += physics.simAdvance(slowMo, (1 / 60) * 0.05);
+    slowMoMin = Math.min(slowMoMin, slowMo.timeScale);
+    slowMoMax = Math.max(slowMoMax, slowMo.timeScale);
+  }
+  physics.simRunFor(slowMoRef, slowMoSteps * physics.SIM_DT);
+  const slowMoDrift = Math.abs(slowMo.state.y - slowMoRef.state.y) +
+    Math.abs(slowMo.state.qx - slowMoRef.state.qx) +
+    Math.abs(slowMo.time - slowMoRef.time);
+  check('0.05x slow-mo timeScale stays smoothly ~1.0 without [0, 2.4] jitter and remains deterministic',
+    slowMoSteps === 25 && slowMoMin >= 0.95 && slowMoMax <= 1.05 && slowMoDrift <= 1e-12,
+    `steps=${slowMoSteps} · scale=[${slowMoMin.toFixed(3)}, ${slowMoMax.toFixed(3)}] · drift=${slowMoDrift.toExponential(1)}`);
+
   const ref = physics.simCreate(physics.DEFAULTS, { settle: 0 });
   physics.simRunFor(ref, 0.5);
   const refState = [ref.state.y, ref.state.qx, ref.state.qz];
@@ -586,6 +605,44 @@ function runReplayEngine() {
   check('deterministic +10 ms single-step advances sim.time by exact 0.010 s',
     substeps === 5 && Math.abs((sim.time - tBeforeStep) - 0.01) <= 1e-12,
     `dt=${(sim.time - tBeforeStep).toFixed(6)} s`);
+
+  // P3-8: Replay snapshot captures & restores sim.trim cleanly inside try/finally (O1-safe).
+  const cruiseSrc = Object.assign({}, physics.DEFAULTS, {
+    venue: 'provingGround', regime: 'cruise', speedKph: 240
+  });
+  const cruiseSim = physics.simCreate(cruiseSrc, { settle: 0 });
+  const cruiseSamples = [];
+  cruiseSim.onSample = (s) => cruiseSamples.push(s);
+  physics.simRunFor(cruiseSim, 0.05);
+  const liveTrimThrottle = cruiseSim.trim && cruiseSim.trim.u0 ? cruiseSim.trim.u0.throttle : 0;
+  const midSnap = cruiseSamples[cruiseSamples.length - 1].replay;
+  cruiseSim.trim = null;
+  const trimReplayModel = physics.simBuildReplayModel(cruiseSim, midSnap, cruiseSrc, { index: cruiseSamples.length - 1 });
+  check('simBuildReplayModel restores captured sim.trim for exact cruise throttleEff and preserves live sim.trim in finally',
+    liveTrimThrottle > 0.1 &&
+      Boolean(midSnap && midSnap.trim && midSnap.trim.u0) &&
+      Math.abs(trimReplayModel.sim.throttleEff - liveTrimThrottle) < 1e-6 &&
+      cruiseSim.trim === null,
+    `liveTrim=${liveTrimThrottle.toFixed(4)} · replayThrottle=${trimReplayModel.sim.throttleEff.toFixed(4)} · liveTrimAfter=${cruiseSim.trim}`);
+
+  // P3-7: Impulse loop-wrap boundary agrees between live state and recorded 100 Hz snapshot at exact t = cycleEnd.
+  const loopSim = physics.simCreate(physics.DEFAULTS, { settle: 0 });
+  const loopSamples = [];
+  loopSim.onSample = (s) => loopSamples.push(s);
+  const loopExc = physics.simStartExcitation(loopSim, 'impulseHeave', { loop: true });
+  const cycleEnd = loopExc.duration + loopExc.tailDuration;
+  physics.simRunFor(loopSim, cycleEnd);
+  const liveAtWrap = physics.simBuildModel(loopSim, physics.DEFAULTS);
+  const lastLoopSample = loopSamples[loopSamples.length - 1];
+  const snapAtWrap = physics.simBuildReplayModel(loopSim, lastLoopSample.replay, physics.DEFAULTS, { index: loopSamples.length - 1 });
+  check('impulseHeave loop-wrap at exact t = cycleEnd matches between live model and recorded 100 Hz snapshot',
+    Math.abs(loopSim.time - cycleEnd) <= 1e-9 &&
+      Math.abs(lastLoopSample.t - cycleEnd) <= 1e-9 &&
+      liveAtWrap.excitation && liveAtWrap.excitation.cycleCount === 2 &&
+      snapAtWrap.excitation && snapAtWrap.excitation.cycleCount === 2 &&
+      liveAtWrap.sim.impulse === '垂向脉冲' &&
+      snapAtWrap.sim.impulse === '垂向脉冲',
+    `t=${loopSim.time.toFixed(3)} · live=(c${liveAtWrap.excitation && liveAtWrap.excitation.cycleCount},${liveAtWrap.sim.impulse}) · snap=(c${snapAtWrap.excitation && snapAtWrap.excitation.cycleCount},${snapAtWrap.sim.impulse})`);
 }
 
 async function main() {

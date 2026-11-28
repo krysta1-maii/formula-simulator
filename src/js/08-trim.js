@@ -2,7 +2,7 @@
    08-trim.js — steady-state operating point trim solver (cruise & corner)
    ========================================================================= */
 
-const TRIM_MAX_RACK_M = 0.0325; // slightly beyond ±18° rack (~32.15 mm)
+const TRIM_MAX_RACK_M = 0.0335; // slightly beyond ±18° rack (~32.5–32.7 mm on 2026 geometry)
 const TRIM_MAX_KAPPA = 0.32;
 const TRIM_MAX_USAGE = 0.992;
 
@@ -97,7 +97,7 @@ function trimInvertTireKappa(fxTarget, fMax, cx, cy, sigmaY) {
 
 /** Exact inverse of tireEvaluateCorner's kappaSS formula for wheel spin omega. */
 function trimOmegaFromKappa(vLong, kappa, wheelRadius) {
-  const R = wheelRadius > 0.05 ? wheelRadius : 0.36;
+  const R = wheelRadius > 0.05 ? wheelRadius : 0.355;
   const vEps = typeof TIRE_V_EPS === 'number' ? TIRE_V_EPS : 0.8;
   const k = clamp(kappa, -0.95, 0.92);
   const absVLong = Math.abs(vLong);
@@ -201,9 +201,9 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
   const source = reference.source;
   const mass = reference.mass;
   const inertia = reference.inertia;
-  const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
-  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.305;
-  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.405;
+  const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.355;
+  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.280;
+  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.375;
   const muSurface = Number.isFinite(source.friction) ? source.friction : DEFAULTS.friction;
   const comp = typeof tireGetCompound === 'function' ? tireGetCompound(source.tireCompound || 'C3') : { cx: 20.5, cy: 19.5 };
   const maxDriveTorque = Number.isFinite(source.maxDriveTorque) ? source.maxDriveTorque : DEFAULTS.maxDriveTorque;
@@ -380,7 +380,7 @@ function trimSolveCruise(scratch, v0, zInit, maxIter = 16) {
   const estDrag = aeroCfg && aeroCfg.enabled !== false ? 0.5 * (aeroCfg.rho || 1.225) * aeroCfg.cdA * v0 * v0 : 0;
   const estDown = aeroCfg && aeroCfg.enabled !== false ? 0.5 * (aeroCfg.rho || 1.225) * aeroCfg.clA * v0 * v0 : 0;
   const estRR = 0.012 * (scratch.reference.totalWeight + estDown);
-  const wheelR = scratch.reference.dims && scratch.reference.dims.R > 0.05 ? scratch.reference.dims.R : 0.36;
+  const wheelR = scratch.reference.dims && scratch.reference.dims.R > 0.05 ? scratch.reference.dims.R : 0.355;
   const wNom = v0 / wheelR;
   const powerKnee = typeof DRIVELINE_POWER_KNEE_RAD === 'number' ? DRIVELINE_POWER_KNEE_RAD : 150;
   const powerFactor = wNom > powerKnee ? powerKnee / wNom : 1;

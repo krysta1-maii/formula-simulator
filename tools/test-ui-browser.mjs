@@ -1131,6 +1131,151 @@ try {
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
   await waitForViewport(client, 1280, 820);
 
+  setGroup('b1-carbon-regressions');
+  await evaluate('window.FSApp.reset()');
+  await waitForRebuild(client);
+  await evaluate('window.FSApp.resetDynamics({ settle: 0.5 }); window.FSApp.setSimRunning(true); window.FSApp.setView({ playbackRate: 1, xray: false });');
+  await ensurePanelOpen(client, 'panelControls');
+  await ensurePanelOpen(client, 'panelTelemetry');
+  await evaluate("document.getElementById('tabBtnRun').click(); window.FSApp.setOscDockCollapsed(false);");
+  await sleep(100);
+
+  // (1) Clicking a button then dragging 3D canvas blurs button so Space/X work & focused canvas allows -/= speed keys.
+  const canvasPt = await evaluateJson("(function () { var r = document.querySelector('#viewport canvas').getBoundingClientRect(); return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.45 }; })()");
+  await evaluate("document.getElementById('btnTopSpeedCycle').focus(); document.getElementById('btnTopSpeedCycle').click();");
+  const rateAfterClick = await evaluateJson('window.FSApp.getState().playbackRate');
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, x: canvasPt.x, y: canvasPt.y });
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: canvasPt.x + 36, y: canvasPt.y + 8 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, x: canvasPt.x + 36, y: canvasPt.y + 8 });
+  await sleep(80);
+  const activeAfterDrag = await evaluate("document.activeElement ? document.activeElement.id : ''");
+  await press(client, 'x', 'KeyX', 88);
+  const xrayAfterDrag = await evaluateJson('window.FSApp.getState().xray');
+  await press(client, 'x', 'KeyX', 88);
+  await press(client, ' ', 'Space', 32);
+  const afterSpaceDrag = await evaluateJson('({ running: window.FSApp.getSnapshot().sim.running, rate: window.FSApp.getState().playbackRate })');
+  // Also verify -/= playback speed hotkeys work when #viewport canvas itself has Tab focus.
+  await evaluate("window.FSApp.setView({ playbackRate: 1 }); document.querySelector('#viewport canvas').focus();");
+  await press(client, '-', 'Minus', 189);
+  const rateCanvasMinus = await evaluateJson('window.FSApp.getState().playbackRate');
+  await press(client, '=', 'Equal', 187);
+  const rateCanvasEqual = await evaluateJson('window.FSApp.getState().playbackRate');
+  check('dragging 3D canvas blurs focused button so Space/X work and focused canvas keeps -/= speed hotkeys',
+    activeAfterDrag !== 'btnTopSpeedCycle' &&
+      xrayAfterDrag === true &&
+      afterSpaceDrag.running === false &&
+      afterSpaceDrag.rate === rateAfterClick &&
+      rateCanvasMinus === 0.5 &&
+      rateCanvasEqual === 1,
+    JSON.stringify({ activeAfterDrag, xrayAfterDrag, afterSpaceDrag, rateAfterClick, rateCanvasMinus, rateCanvasEqual }));
+
+  // (2) Post-excitation -10ms / +10ms steps cleanly by 0.01s (no -7.6s warp to stale OSC.run) while keeping summary.
+  await evaluate("window.FSApp.resetDynamics({ settle: 0.5 }); window.FSApp.runExcitation('kerbStrike'); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(10.0);");
+  const postExcLive = await evaluateJson("({ t: window.FSApp.getSnapshot().sim.time, osc: window.FSApp.getOscilloscopeState(), replay: window.FSApp.getReplayState() })");
+  await evaluate("window.FSApp.stepSimulation(-0.01)");
+  const postExcBack = await evaluateJson("({ t: window.FSApp.getSnapshot().sim.time, replay: window.FSApp.getReplayState(), osc: window.FSApp.getOscilloscopeState() })");
+  await evaluate("window.FSApp.stepSimulation(0.01)");
+  const postExcFwd = await evaluateJson("({ t: window.FSApp.getSnapshot().sim.time, replay: window.FSApp.getReplayState() })");
+  check('post-excitation -10ms / +10ms steps live ring by exact 0.01s without warping back to finished run',
+    postExcLive.t > 10.0 &&
+      postExcBack.replay.active === true &&
+      Math.abs((postExcLive.t - postExcBack.t) - 0.01) < 1e-6 &&
+      Math.abs((postExcFwd.t - postExcBack.t) - 0.01) < 1e-6 &&
+      Boolean(postExcBack.osc && postExcBack.osc.summary && postExcBack.osc.summary.kind === 'kerbStrike'),
+    JSON.stringify({ liveT: postExcLive.t, backT: postExcBack.t, fwdT: postExcFwd.t, summaryKind: postExcBack.osc && postExcBack.osc.summary && postExcBack.osc.summary.kind }));
+
+  // (3) > 600 sample wraparound: seekReplayTime is strictly monotonic, #oscHoverReadout matches #replayTimeReadout, and NaN inputs are safe no-ops.
+  const wrapProbe = await evaluateJson(`(function () {
+    var targets = [1.5, 3.0, 4.5, 5.5, 7.0, 9.0, 12.0];
+    var seq = targets.map(function (t) {
+      window.FSApp.seekReplayTime(t);
+      var r = window.FSApp.getReplayState();
+      return { target: t, index: r.index, time: r.time };
+    });
+    window.FSApp.seekReplay(250);
+    var r250 = window.FSApp.getReplayState();
+    var replayReadout = document.getElementById('replayTimeReadout').textContent;
+    var topClock = document.getElementById('topSimClock').textContent;
+    var hoverReadout = document.getElementById('oscHoverReadout').textContent;
+    window.FSApp.seekReplay(NaN);
+    var afterNaNSeek = window.FSApp.getReplayState().index;
+    window.FSApp.stepSimulation(NaN);
+    var afterNaNStep = window.FSApp.getReplayState().index;
+    return { seq: seq, r250: r250, replayReadout: replayReadout, topClock: topClock, hoverReadout: hoverReadout, afterNaNSeek: afterNaNSeek, afterNaNStep: afterNaNStep };
+  })()`);
+  const monotonicOk = wrapProbe.seq.every((row, idx) => idx === 0 || (row.index >= wrapProbe.seq[idx - 1].index && row.time >= wrapProbe.seq[idx - 1].time - 1e-9));
+  const expectedStamp = wrapProbe.r250.time.toFixed(3);
+  check('> 600 sample wraparound keeps seekReplayTime monotonic, unifies timestamps and guards NaN',
+    monotonicOk &&
+      wrapProbe.replayReadout.includes(expectedStamp) &&
+      wrapProbe.topClock.includes(expectedStamp) &&
+      wrapProbe.hoverReadout.includes('t ' + expectedStamp + 's') &&
+      wrapProbe.afterNaNSeek === 250 &&
+      wrapProbe.afterNaNStep === 250,
+    JSON.stringify({ expectedStamp, replayReadout: wrapProbe.replayReadout, hoverReadout: wrapProbe.hoverReadout, indices: wrapProbe.seq.map((s) => s.index) }));
+
+  // (4) Tuning wheelRateF mid-replay exits replay cleanly and disables stale scrubber / -10ms.
+  await evaluate('window.FSApp.setSetup({ wheelRateF: 155 })');
+  const afterPhysicsEdit = await evaluateJson("({ replay: window.FSApp.getReplayState(), scrubberDisabled: document.getElementById('replayScrubber').disabled, stepBackDisabled: document.getElementById('btnStepBack').disabled, topStepBackDisabled: document.getElementById('btnTopStepBack').disabled, toast: document.getElementById('toast').textContent })");
+  check('tuning wheelRateF mid-replay exits replay and disables stale scrubber & -10ms cleanly',
+    afterPhysicsEdit.replay.active === false &&
+      afterPhysicsEdit.replay.count === 0 &&
+      afterPhysicsEdit.scrubberDisabled === true &&
+      afterPhysicsEdit.stepBackDisabled === true &&
+      afterPhysicsEdit.topStepBackDisabled === true,
+    JSON.stringify(afterPhysicsEdit));
+
+  // (5) Stopping excitation during replay (#btnStopLoop) & pedal input during replay keep 3D & DOM synced (zero split-brain),
+  // plus A/B ghost overhang clamping, Escape restoring REPLAY.wasRunning, kg/320px elasticCard, and sync reset+setSetup flush.
+  await evaluate("window.FSApp.setSetup({ wheelRateF: 140 }); window.FSApp.setState({ excitationLoop: true }); window.FSApp.runExcitation('kerbStrike'); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.8); window.FSApp.seekReplay(20);");
+  await evaluate("document.getElementById('btnStopLoop').click()");
+  const afterStopLoop = await evaluateJson("({ replay: window.FSApp.getReplayState(), snap: window.FSApp.getSnapshot(), badgeHidden: document.getElementById('topReplayBadge').hidden, domFL: document.getElementById('loadFL').textContent.replace(/,/g, '') })");
+  await evaluate("window.FSApp.setState({ excitationLoop: false }); window.FSApp.advanceSimulation(0.4); window.FSApp.seekReplay(15); window.FSApp.setInput({ throttle: 0.35 });");
+  const afterPedalReplay = await evaluateJson("window.FSApp.getReplayState()");
+  // A/B ghost overhang click clamps cleanly to B.length - 1 and enters replay!
+  await evaluate("window.FSApp.setInput({ throttle: 0 }); window.FSApp.resetDynamics({ settle: 0.5 }); window.FSApp.setSimRunning(false); window.FSApp.runExcitation('heaveSweep'); window.FSApp.advanceSimulation(2.2); window.FSApp.pinBaselineA(); window.FSApp.runExcitation('kerbStrike'); window.FSApp.advanceSimulation(0.5);");
+  const oscOverhangPt = await evaluateJson("(function () { var r = document.getElementById('oscCanvas').getBoundingClientRect(); var plotW = Math.max(20, r.width - 38 - 8); return { x: r.left + 38 + plotW * 0.85, y: r.top + r.height * 0.5 }; })()");
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, x: oscOverhangPt.x, y: oscOverhangPt.y });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, x: oscOverhangPt.x, y: oscOverhangPt.y });
+  await sleep(100);
+  const overhangReplay = await evaluateJson("window.FSApp.getReplayState()");
+  await evaluate("window.FSApp.clearBaselineA();");
+  // Global Escape restores REPLAY.wasRunning = true.
+  await evaluate("window.FSApp.exitReplay({ resume: false, silent: true }); window.FSApp.setSimRunning(true); window.FSApp.seekReplay(12); document.body.focus();");
+  await press(client, 'Escape', 'Escape', 27);
+  const afterEscReplay = await evaluateJson("({ replay: window.FSApp.getReplayState(), running: window.FSApp.getSnapshot().sim.running })");
+  await evaluate('window.FSApp.setSimRunning(false)');
+  // Units = 'kg' on #elasticCard & 320x844 zero overflow.
+  await evaluate("window.FSApp.setView({ units: 'kg' }); window.FSApp.runManeuver('aeroHighSpeedKerb'); window.FSApp.setSimRunning(false); window.FSApp.advanceSimulation(0.4);");
+  const kgElastic = await evaluateJson("({ damp: document.getElementById('elDampFL').textContent, bump: document.getElementById('elBumpFL').textContent, arb: document.getElementById('elArbFront').textContent })");
+  await send('Emulation.setDeviceMetricsOverride', { width: 320, height: 844, deviceScaleFactor: 1, mobile: false });
+  await waitForViewport(client, 320, 844);
+  await ensurePanelOpen(client, 'panelTelemetry');
+  const mobileElastic = await evaluateJson(`(function () {
+    var ids = ['elTbFL', 'elTbFR', 'elTbRL', 'elTbRR', 'elDampFL', 'elDampFR', 'elDampRL', 'elDampRR'];
+    return ids.map(function (id) {
+      var el = document.getElementById(id);
+      return { id: id, clipped: el.scrollWidth > el.clientWidth + 1, sw: el.scrollWidth, cw: el.clientWidth, text: el.textContent };
+    });
+  })()`);
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
+  await waitForViewport(client, 1280, 820);
+  // Synchronous reset() + setSetup() flushes PENDING.rebuild cleanly without dropping setup.
+  const syncResetSetup = await evaluateJson("(function () { window.FSApp.setView({ units: 'N' }); window.FSApp.reset(); return window.FSApp.setSetup({ wheelRateF: 185 }); })()");
+  check('stopping excitation or moving pedals in replay avoids split-brain, A/B overhang clamps, Escape restores running, kg/320px elasticCard fits, and sync reset+setSetup flushes rebuild',
+    afterStopLoop.replay.active === false &&
+      afterStopLoop.badgeHidden === true &&
+      Math.abs(Math.round(afterStopLoop.snap.loads[0]) - Number(afterStopLoop.domFL)) <= 1 &&
+      afterPedalReplay.active === false &&
+      overhangReplay.active === true && overhangReplay.index === overhangReplay.count - 1 &&
+      afterEscReplay.replay.active === false &&
+      afterEscReplay.running === true &&
+      kgElastic.damp.includes('kg') && kgElastic.bump.includes('kg') && kgElastic.arb.includes('kg') &&
+      mobileElastic.every((row) => !row.clipped) &&
+      syncResetSetup.pendingRebuild === false &&
+      syncResetSetup.state.wheelRateF === 185,
+    JSON.stringify({ afterStopLoop: { active: afterStopLoop.replay.active, badgeHidden: afterStopLoop.badgeHidden }, afterPedal: afterPedalReplay.active, overhangReplay: { active: overhangReplay.active, idx: overhangReplay.index, count: overhangReplay.count }, afterEsc: afterEscReplay, kgElastic, mobileClipped: mobileElastic.filter((r) => r.clipped), syncPending: syncResetSetup.pendingRebuild, syncRate: syncResetSetup.state.wheelRateF }));
+
   await evaluate('window.FSApp.reset()');
   await waitForRebuild(client);
   await evaluate('window.FSApp.resetDynamics({ settle: 1 })');

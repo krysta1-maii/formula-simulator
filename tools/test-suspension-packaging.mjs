@@ -66,7 +66,8 @@ try {
     const arbList = Array.isArray(p.arbs) ? p.arbs : [];
     const arbGeoOk = arbList.length === 2 && arbList.every((arb) =>
       Array.isArray(arb.ringAnglesDeg) && arb.ringAnglesDeg.length === 5 &&
-      Math.abs((arb.ringAnglesDeg[4] - arb.ringAnglesDeg[0]) - 3.0 * arb.signedTwistDeg) < 0.03 &&
+      Math.abs((arb.ringAnglesDeg[4] - arb.ringAnglesDeg[0]) - 3.0 * arb.kinematicTwistDeg) < 0.03 &&
+      Math.abs(Math.abs(arb.signedTwistDeg) - Math.abs(arb.kinematicTwistDeg)) < 1e-4 &&
       arb.maxRadiusErrMm < 1e-4
     );
     check(name + ': continuous single-span ARB shafts deform helically with exact radius', arbGeoOk,
@@ -125,26 +126,63 @@ try {
     rollArbsTwisted && rollArbArrowsActive,
     (rolled.packaging.arbs || []).map((a) => a.axle + ' Δ' + a.signedTwistDeg.toFixed(2) + '° #' + a.colorHex).join(' · '));
 
-  // Dual-polarity roll test (bank +12 deg vs -12 deg) + force-overlay-off hide check.
-  await evaluate('window.FSApp.setState({ steer: 0, bank: 12, xray: true, showLoads: true }); window.FSApp.resetDynamics({ settle: 0 });');
-  const bankPos = await evaluateJson('window.FSApp.getSceneProbe()');
-  await evaluate('window.FSApp.setState({ bank: -12 }); window.FSApp.resetDynamics({ settle: 0 });');
-  const bankNeg = await evaluateJson('window.FSApp.getSceneProbe()');
+  // Dual-polarity roll test (bank +10 deg vs -10 deg) verifying BOTH Front & Rear ARBs
+  // share identical roll polarity & restoring arrow sense, plus Zero-ARB neutrality & hubKey datum!
+  await evaluate('window.FSApp.setState({ steer: 0, bank: 10, arbFront: 100, arbRear: 100, xray: true, showLoads: true }); window.FSApp.resetDynamics({ settle: 0 });');
+  const bankPos = await evaluateJson('({ probe: window.FSApp.getSceneProbe(), snap: window.FSApp.getSnapshot(), dom: { fPos: document.getElementById("elArbFrontBox").classList.contains("is-arb-pos"), rPos: document.getElementById("elArbRearBox").classList.contains("is-arb-pos") } })');
+  await evaluate('window.FSApp.setState({ bank: -10 }); window.FSApp.resetDynamics({ settle: 0 });');
+  const bankNeg = await evaluateJson('({ probe: window.FSApp.getSceneProbe(), snap: window.FSApp.getSnapshot(), dom: { fNeg: document.getElementById("elArbFrontBox").classList.contains("is-arb-neg"), rNeg: document.getElementById("elArbRearBox").classList.contains("is-arb-neg") } })');
   const rgbOf = (hex) => [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
-  const posF = bankPos.arbs[0];
-  const negF = bankNeg.arbs[0];
-  const posArr = bankPos.torqueOverlay.arrows.find((a) => a.key === 'arb-front');
-  const negArr = bankNeg.torqueOverlay.arrows.find((a) => a.key === 'arb-front');
-  const [pr, , pb] = rgbOf(posF.colorHex);
-  const [nr, , nb] = rgbOf(negF.colorHex);
-  const dualPolarityOk =
-    posF.signedTwistDeg * negF.signedTwistDeg < 0 &&
-    posF.colorHex !== negF.colorHex &&
-    ((posF.signedTwistDeg > 0 ? pb > pr && nr > nb : pr > pb && nb > nr)) &&
-    Boolean(posArr && negArr && posArr.visible && negArr.visible && posArr.direction === -negArr.direction);
-  check('opposite roll polarities produce distinct cool/warm ARB thermal colors and flipped torque arc directions',
-    dualPolarityOk,
-    `+12°: Δ${posF.signedTwistDeg.toFixed(2)}° #${posF.colorHex} dir=${posArr && posArr.direction} · -12°: Δ${negF.signedTwistDeg.toFixed(2)}° #${negF.colorHex} dir=${negArr && negArr.direction}`);
+  const posF = bankPos.probe.arbs.find((a) => a.axle === 'front');
+  const posR = bankPos.probe.arbs.find((a) => a.axle === 'rear');
+  const negF = bankNeg.probe.arbs.find((a) => a.axle === 'front');
+  const negR = bankNeg.probe.arbs.find((a) => a.axle === 'rear');
+  const posArrF = bankPos.probe.torqueOverlay.arrows.find((a) => a.key === 'arb-front');
+  const posArrR = bankPos.probe.torqueOverlay.arrows.find((a) => a.key === 'arb-rear');
+  const negArrF = bankNeg.probe.torqueOverlay.arrows.find((a) => a.key === 'arb-front');
+  const negArrR = bankNeg.probe.torqueOverlay.arrows.find((a) => a.key === 'arb-rear');
+  const [pFr, , pFb] = rgbOf(posF.colorHex);
+  const [pRr, , pRb] = rgbOf(posR.colorHex);
+  const [nFr, , nFb] = rgbOf(negF.colorHex);
+  const [nRr, , nRb] = rgbOf(negR.colorHex);
+  const unifiedPolarityOk =
+    posF.signedTwistDeg > 0 && posR.signedTwistDeg > 0 &&
+    negF.signedTwistDeg < 0 && negR.signedTwistDeg < 0 &&
+    posF.torqueNm > 0 && posR.torqueNm > 0 &&
+    negF.torqueNm < 0 && negR.torqueNm < 0 &&
+    pFr > pFb && pRr > pRb &&
+    nFb > nFr && nRb > nRr &&
+    bankPos.dom.fPos && bankPos.dom.rPos &&
+    bankNeg.dom.fNeg && bankNeg.dom.rNeg &&
+    Boolean(posArrF && posArrR && negArrF && negArrR &&
+      posArrF.visible && posArrR.visible && negArrF.visible && negArrR.visible &&
+      posArrF.direction === 1 && posArrR.direction === 1 &&
+      negArrF.direction === -1 && negArrR.direction === -1);
+  check('BOTH Front & Rear ARBs match warm/cool roll polarity and arrow direction under +10°/-10° bank',
+    unifiedPolarityOk,
+    `+10°: F(Δ${posF.signedTwistDeg.toFixed(2)}° #${posF.colorHex} dir=${posArrF && posArrF.direction}) R(Δ${posR.signedTwistDeg.toFixed(2)}° #${posR.colorHex} dir=${posArrR && posArrR.direction}) · -10°: F(Δ${negF.signedTwistDeg.toFixed(2)}° #${negF.colorHex} dir=${negArrF && negArrF.direction}) R(Δ${negR.signedTwistDeg.toFixed(2)}° #${negR.colorHex} dir=${negArrR && negArrR.direction})`);
+
+  // Zero-ARB neutrality check: 0% Front & Rear ARB under +10 deg bank must stay neutral steel grey with hidden arrows & unlit DOM boxes.
+  await evaluate('window.FSApp.setState({ bank: 10, arbFront: 0, arbRear: 0, xray: true, showLoads: true }); window.FSApp.resetDynamics({ settle: 0 });');
+  const zeroArb = await evaluateJson('({ probe: window.FSApp.getSceneProbe(), snap: window.FSApp.getSnapshot(), dom: { fPos: document.getElementById("elArbFrontBox").classList.contains("is-arb-pos"), fNeg: document.getElementById("elArbFrontBox").classList.contains("is-arb-neg"), rPos: document.getElementById("elArbRearBox").classList.contains("is-arb-pos"), rNeg: document.getElementById("elArbRearBox").classList.contains("is-arb-neg") } })');
+  const zeroArbOk = zeroArb.probe.arbs.length === 2 &&
+    zeroArb.probe.arbs.every((a) => a.colorHex === '8896a8' && a.emissiveIntensity === 0 && Math.abs(a.torqueNm) < 1e-6) &&
+    zeroArb.probe.torqueOverlay.arrows.filter((a) => a.kind === 'arb').every((a) => !a.visible && a.sweepDeg === 0 && a.direction === 0) &&
+    !zeroArb.dom.fPos && !zeroArb.dom.fNeg && !zeroArb.dom.rPos && !zeroArb.dom.rNeg;
+  check('0% Front & Rear ARB stay neutral cool steel grey with hidden torque arrows and unlit DOM badges under +10° bank',
+    zeroArbOk,
+    JSON.stringify({ arbs: zeroArb.probe.arbs.map((a) => ({ axle: a.axle, hex: a.colorHex, em: a.emissiveIntensity, T: a.torqueNm })), dom: zeroArb.dom }));
+
+  // Torsion-bar hubKey datum alignment at custom rideHeight 60/80 mm (zero +21 deg drift).
+  await evaluate('window.FSApp.setState({ bank: 0, arbFront: 100, arbRear: 100, rideHeightF: 60, rideHeightR: 80 }); window.FSApp.resetDynamics({ settle: 0 });');
+  const customRhDatum = await evaluateJson('window.FSApp.getSceneProbe()');
+  const hubKeyMaxDriftDeg = Math.max(...customRhDatum.torsionBars.map((tb, idx) =>
+    Math.abs((customRhDatum.rockerAngles[idx] * 180 / Math.PI) - tb.hubKeyDatumDeg - tb.rockerDeltaDeg)
+  ));
+  check('torsion-bar hubKey aligns to rockerAngle0 datum at 60/80 mm ride height (zero drift vs vernier)',
+    hubKeyMaxDriftDeg < 0.01,
+    `maxDrift=${hubKeyMaxDriftDeg.toFixed(4)}°`);
+  await evaluate('window.FSApp.setState({ rideHeightF: 30, rideHeightR: 45 }); window.FSApp.resetDynamics({ settle: 0 });');
 
   await evaluate('window.FSApp.setState({ showLoads: false })');
   const overlayHidden = await evaluateJson('window.FSApp.getSceneProbe().torqueOverlay');

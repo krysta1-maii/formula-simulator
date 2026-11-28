@@ -57,6 +57,7 @@ let webglCanvas = null;
 
 const REPLAY = {
   active: false,
+  wasRunning: false,
   index: -1,
   snapshot: null,
   model: null,
@@ -64,7 +65,18 @@ const REPLAY = {
 };
 
 function replaySamples() {
-  return typeof oscActiveSeriesSamples === 'function' ? oscActiveSeriesSamples() : [];
+  const raw = typeof oscActiveSeriesSamples === 'function' ? oscActiveSeriesSamples() : [];
+  if (!raw.length) return raw;
+  let allCompatible = true;
+  for (let i = 0; i < raw.length; i += 1) {
+    const s = raw[i];
+    if (!s || !s.replay || !isReplaySnapshotCompatible(s.replay)) {
+      allCompatible = false;
+      break;
+    }
+  }
+  if (allCompatible) return raw;
+  return raw.filter((s) => s && s.replay && isReplaySnapshotCompatible(s.replay));
 }
 
 function isReplaySnapshotCompatible(snap) {
@@ -78,6 +90,7 @@ function isReplaySnapshotCompatible(snap) {
 
 function clearReplayState() {
   REPLAY.active = false;
+  REPLAY.wasRunning = false;
   REPLAY.index = -1;
   REPLAY.snapshot = null;
   REPLAY.model = null;
@@ -129,14 +142,20 @@ function getReplayState() {
 
 function seekReplay(index, options = {}) {
   const samples = replaySamples();
-  if (!SIM || !samples.length) return window.FSApp ? window.FSApp.getSnapshot() : null;
-  const clamped = clamp(Math.round(Number(index) || 0), 0, samples.length - 1);
+  const rawIdx = Number(index);
+  if (!SIM || !samples.length || !Number.isFinite(rawIdx)) {
+    return window.FSApp ? window.FSApp.getSnapshot() : null;
+  }
+  const clamped = clamp(Math.round(rawIdx), 0, samples.length - 1);
   const sample = samples[clamped];
   const snap = sample && sample.replay ? sample.replay : null;
   if (!snap || !isReplaySnapshotCompatible(snap) || typeof simBuildReplayModel !== 'function') {
     return window.FSApp ? window.FSApp.getSnapshot() : null;
   }
   const dtSec = typeof OSC_DT === 'number' ? OSC_DT : 0.01;
+  if (!REPLAY.active) {
+    REPLAY.wasRunning = Boolean(SIM.running);
+  }
   SIM.running = false;
   SIM.accumulator = 0;
   REPLAY.active = true;
@@ -169,16 +188,16 @@ function seekReplayTime(tSec, options = {}) {
   if (!samples.length || !Number.isFinite(target)) {
     return window.FSApp ? window.FSApp.getSnapshot() : null;
   }
-  const tFirst = samples[0].t;
-  const tLast = samples[samples.length - 1].t;
-  const useAbs = target >= tFirst - 0.015 && target <= tLast + 0.015;
-  const hasRel = Number.isFinite(samples[0].tRel);
+  const useRel = Boolean(options && options.relative === true);
+  const tFirst = Number.isFinite(samples[0].t) ? samples[0].t : 0;
   const dtSec = typeof OSC_DT === 'number' ? OSC_DT : 0.01;
   let bestIdx = 0;
   let bestDiff = Infinity;
   for (let i = 0; i < samples.length; i += 1) {
     const s = samples[i];
-    const candidate = useAbs ? s.t : (hasRel ? s.tRel : i * dtSec);
+    const candidate = useRel
+      ? (Number.isFinite(s.tRel) ? s.tRel : (Number.isFinite(s.t) ? s.t - tFirst : i * dtSec))
+      : (Number.isFinite(s.t) ? s.t : i * dtSec);
     const diff = Math.abs(candidate - target);
     if (diff < bestDiff) {
       bestDiff = diff;
@@ -189,7 +208,8 @@ function seekReplayTime(tSec, options = {}) {
 }
 
 function exitReplay(options = {}) {
-  const resume = Boolean(options && options.resume);
+  const restoreRunning = Boolean(options && options.restoreRunning);
+  const resume = restoreRunning ? Boolean(REPLAY.wasRunning) : Boolean(options && options.resume);
   const silent = Boolean(options && options.silent);
   const wasActive = REPLAY.active;
   clearReplayState();
@@ -213,9 +233,12 @@ function exitReplay(options = {}) {
 }
 
 function stepSimulation(dtSec = 0.01) {
+  if (PENDING.rebuild) flushPendingRebuild();
   if (!SIM) SIM = simCreate(state);
-  const dt = Number.isFinite(Number(dtSec)) ? Number(dtSec) : 0.01;
-  if (Math.abs(dt) < 1e-9) return window.FSApp ? window.FSApp.getSnapshot() : null;
+  const dt = dtSec === undefined ? 0.01 : Number(dtSec);
+  if (!Number.isFinite(dt) || Math.abs(dt) < 1e-9) {
+    return window.FSApp ? window.FSApp.getSnapshot() : null;
+  }
   const oscDt = typeof OSC_DT === 'number' ? OSC_DT : 0.01;
   const samples = replaySamples();
   if (dt < 0) {
@@ -300,6 +323,8 @@ function cancelExperimentCapture(sim) {
 function resetSimulationExperiment(sim, source = state, options = {}) {
   cancelExperimentCapture(sim);
   const res = simReset(sim, source, options);
+  lastFrameTime = 0;
+  lastFrameDt = 0;
   if (sim && typeof bindSimulationLoopHook === 'function') bindSimulationLoopHook(sim);
   return res;
 }
@@ -312,10 +337,10 @@ function requestRebuild(reason = 'explicit') {
   PENDING.lastPolicy = reason === 'geometry' ? 'geometry-forced' : (reason || 'explicit');
 }
 
-function processPendingRebuild(now) {
+function processPendingRebuild(now, { force = false } = {}) {
   if (appDisposed || !booted || !PENDING.rebuild) return;
-  if (now - PENDING.lastBuildAt < 85) return;
-  PENDING.lastBuildAt = now;
+  if (!force && now - PENDING.lastBuildAt < 85) return;
+  PENDING.lastBuildAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   try {
     if (!SIM) SIM = simCreate(state);
     const rebuildSettle = (state.regime === 'cruise' || state.regime === 'corner') ? 0 : 0.5;
@@ -351,6 +376,12 @@ function processPendingRebuild(now) {
   }
 }
 
+function flushPendingRebuild() {
+  if (!PENDING.rebuild || appDisposed || !booted) return false;
+  processPendingRebuild(0, { force: true });
+  return !PENDING.rebuild;
+}
+
 function refreshAll({ rebuild = false, reason = 'params' } = {}) {
   if (!booted || appDisposed) return;
   if (PENDING.rebuild) { PENDING.lastPolicy = 'pending'; return; }
@@ -362,7 +393,8 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
   }
   const stalePhysics = !SIM.reference || SIM.reference.physicsSignature !== physicsSignature(state);
   if (stalePhysics) {
-    if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
+    const wasReplay = REPLAY.active;
+    if (wasReplay) exitReplay({ resume: false, silent: true, skipRender: true });
     const prevRegime = SIM.reference && SIM.reference.source ? SIM.reference.source.regime : 'static';
     const prevSpeed = SIM.reference && SIM.reference.source ? SIM.reference.source.speedKph : 0;
     const prevLatG = SIM.reference && SIM.reference.source ? SIM.reference.source.targetLatG : 0;
@@ -388,6 +420,7 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
       SIM.running = wasRunning;
     }
     stampReference(SIM, state);
+    if (typeof oscInvalidateReplaySeries === 'function') oscInvalidateReplaySeries();
     const wantSteer = SIM.steerApplied;
     if (!SIM.trim || SIM.trim.regime === 'static' || Math.abs(state.steer) > 1e-9) {
       SIM.rackShift = calibrateRack(SIM, wantSteer);
@@ -395,6 +428,11 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     const model = simBuildModel(SIM, state);
     updateSceneFromModel(model);
     UI.refreshTelemetry(model);
+    if (typeof oscDraw === 'function') oscDraw(true);
+    if (typeof oscRenderSummaryDOM === 'function') oscRenderSummaryDOM();
+    if (wasReplay && typeof showToast === 'function') {
+      showToast('物理参数已变更，已退出回放定格并重置回放缓冲');
+    }
     PENDING.lastPolicy = 'params';
     return;
   }
@@ -550,8 +588,9 @@ function exportScreenshot() {
     cardX + 16 * scale,
     cardY + 184 * scale
   );
+  const isReplayShot = Boolean(REPLAY.active || (model.replay && model.replay.active));
   ctx.fillText(
-    `h ${formatSigned(model.heave * 1000, 1)} mm    ·    θ ${formatSigned(model.poseDeg.pitch, 2)}°    ·    φ ${formatSigned(model.poseDeg.roll, 2)}°    ·    ${model.sim ? (model.sim.running ? 'RUN' : 'PAUSE') : 'STATIC'}`,
+    `h ${formatSigned(model.heave * 1000, 1)} mm    ·    θ ${formatSigned(model.poseDeg.pitch, 2)}°    ·    φ ${formatSigned(model.poseDeg.roll, 2)}°    ·    ${isReplayShot ? 'REPLAY' : (model.sim ? (model.sim.running ? 'RUN' : 'PAUSE') : 'STATIC')}`,
     cardX + 16 * scale,
     cardY + 201 * scale
   );
@@ -565,7 +604,7 @@ function exportScreenshot() {
 
   const link = document.createElement('a');
   screenshotCount += 1;
-  const mode = model.sim ? (model.sim.running ? 'dynamic' : 'paused') : 'static';
+  const mode = isReplayShot ? 'REPLAY' : (model.sim ? (model.sim.running ? 'dynamic' : 'paused') : 'static');
   link.download = `FS-01_${mode}_${formatStamp()}_${screenshotCount}.png`;
   link.href = canvas.toDataURL('image/png');
   link.click();
@@ -693,6 +732,7 @@ function suspensionPackagingProbe() {
     rockerDeltaDeg: Number.isFinite(tb.twistDeg) ? tb.twistDeg : (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
     visualEndDeg: Number.isFinite(tb.visualEndDeg) ? tb.visualEndDeg : 0,
     vernierNeedleDeg: tb.vernierNeedle ? tb.vernierNeedle.rotation.z * RAD : 0,
+    hubKeyDatumDeg: tb.corner && tb.corner.rocker && Number.isFinite(tb.corner.rocker.hubKeyDatum) ? tb.corner.rocker.hubKeyDatum * RAD : 0,
     torqueNm: Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0,
     deltaTorqueNm: Number.isFinite(tb.deltaTorqueNm) ? tb.deltaTorqueNm : 0,
     colorHex: tb.material ? tb.material.color.getHexString() : '',
@@ -702,10 +742,13 @@ function suspensionPackagingProbe() {
   }));
   const arbs = (CAR.arbs || []).map((arb) => ({
     axle: arb.axle,
+    polaritySign: arb.polaritySign || 1,
     twistDeg: Number.isFinite(arb.twistDeg) ? arb.twistDeg : 0,
+    kinematicTwistDeg: Number.isFinite(arb.kinematicTwistDeg) ? arb.kinematicTwistDeg : 0,
     signedTwistDeg: Number.isFinite(arb.signedTwistDeg) ? arb.signedTwistDeg : 0,
     visualSpanDeg: Number.isFinite(arb.visualSpanDeg) ? arb.visualSpanDeg : 0,
     arbForceN: Number.isFinite(arb.arbForceN) ? arb.arbForceN : 0,
+    torqueNm: Number.isFinite(arb.torqueNm) ? arb.torqueNm : 0,
     colorHex: arb.barMaterial ? arb.barMaterial.color.getHexString() : '',
     emissiveIntensity: arb.barMaterial ? arb.barMaterial.emissiveIntensity : 0,
     ringAnglesDeg: Array.isArray(arb.ringSampleDeg) ? arb.ringSampleDeg.slice() : [],
@@ -747,6 +790,7 @@ function commitRigLayerPatch(layer, patch, options = {}) {
   const result = applyRigPatch(layer, patch);
   const forced = options.rebuild === true;
   const rebuild = result.dimensionsChanged || forced;
+  if (!rebuild && PENDING.rebuild) flushPendingRebuild();
   if (options.rebuild === false && result.dimensionsChanged) {
     console.warn('[FS-01] geometry dimensions changed; rebuild:false is ignored');
   }
@@ -758,8 +802,10 @@ function commitRigLayerPatch(layer, patch, options = {}) {
   if (Object.prototype.hasOwnProperty.call(patch, 'excitationLoop') && typeof syncExcitationLoopLive === 'function') {
     syncExcitationLoopLive(state.excitationLoop);
   }
-  if (SIM && typeof simSetDriverInput === 'function' && (Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake'))) {
+  const pedalChanged = Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake');
+  if (SIM && typeof simSetDriverInput === 'function' && pedalChanged) {
     simSetDriverInput(SIM, { throttle: state.throttle, brake: state.brake });
+    if (REPLAY.active) exitReplay({ resume: false, silent: true });
   }
   syncControlsFromState();
   if (layer !== 'input') {
@@ -870,7 +916,9 @@ function bindGlobalAPI() {
           ? model.torsionTwistDeg.slice()
           : (Array.isArray(diag.torsionTwistDeg) ? diag.torsionTwistDeg.slice() : null),
         torsionTorqueNm: model.torsionTorqueNm ? model.torsionTorqueNm.slice() : null,
+        torsionDeltaTorqueNm: model.torsionDeltaTorqueNm ? model.torsionDeltaTorqueNm.slice() : null,
         arbTorqueNm: model.arbTorqueNm ? Object.assign({}, model.arbTorqueNm) : null,
+        arbForceTransferN: model.arbForceTransferN ? Object.assign({}, model.arbForceTransferN) : null,
         replay: getReplayState(),
         springRateCoil: model.springRateCoil ? model.springRateCoil.slice() : null,
         damperRateWheel: model.damperRateWheel ? model.damperRateWheel.slice() : null,
@@ -955,6 +1003,7 @@ function bindGlobalAPI() {
       const dimensionsChanged = geometrySignature(merged) !== geometrySignature(previous);
       const forced = options.rebuild === true;
       const rebuild = dimensionsChanged || forced;
+      if (!rebuild && PENDING.rebuild) flushPendingRebuild();
       if (options.rebuild === false && dimensionsChanged) {
         console.warn('[FS-01] geometry dimensions changed; rebuild:false is ignored');
       }
@@ -967,8 +1016,10 @@ function bindGlobalAPI() {
       if (Object.prototype.hasOwnProperty.call(patch, 'excitationLoop') && typeof syncExcitationLoopLive === 'function') {
         syncExcitationLoopLive(state.excitationLoop);
       }
-      if (SIM && typeof simSetDriverInput === 'function' && (Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake'))) {
+      const pedalChanged = Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake');
+      if (SIM && typeof simSetDriverInput === 'function' && pedalChanged) {
         simSetDriverInput(SIM, { throttle: state.throttle, brake: state.brake });
+        if (REPLAY.active) exitReplay({ resume: false, silent: true });
       }
       syncControlsFromState();
       const keys = Object.keys(patch);
@@ -1036,6 +1087,7 @@ function bindGlobalAPI() {
     exitReplay: (options = {}) => exitReplay(options),
     getReplayState: () => getReplayState(),
     resetDynamics: (options = {}) => {
+      if (PENDING.rebuild) flushPendingRebuild();
       if (!SIM) SIM = simCreate(state);
       if (SIM.geometryRevision !== geometryRevisionFor(state)) {
         requestRebuild('geometry');
@@ -1054,6 +1106,7 @@ function bindGlobalAPI() {
       return window.FSApp.getSnapshot();
     },
     impulse: (kind = 'heave', scale = 1) => {
+      if (PENDING.rebuild) flushPendingRebuild();
       if (!SIM) SIM = simCreate(state);
       if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
       simApplyImpulse(SIM, kind, scale);
@@ -1062,6 +1115,7 @@ function bindGlobalAPI() {
       return window.FSApp.getSnapshot();
     },
     runExcitation: (kind, params = {}) => {
+      if (PENDING.rebuild) flushPendingRebuild();
       if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
       const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
       if (preset && preset.category === 'maneuver' && typeof simulationManeuver === 'function') {
@@ -1090,6 +1144,7 @@ function bindGlobalAPI() {
       return window.FSApp.getSnapshot();
     },
     runManeuver: (kind, params = {}) => {
+      if (PENDING.rebuild) flushPendingRebuild();
       if (typeof simulationManeuver === 'function') simulationManeuver(kind, params);
       return window.FSApp.getSnapshot();
     },
@@ -1097,7 +1152,11 @@ function bindGlobalAPI() {
       if (SIM) simStopExcitation(SIM);
       RIG_CONFIG.input.excitation = null;
       if (typeof oscEndRun === 'function') oscEndRun();
-      if (UI.syncSimControls) UI.syncSimControls();
+      if (REPLAY.active) {
+        exitReplay({ resume: false, silent: true });
+      } else if (UI.syncSimControls) {
+        UI.syncSimControls();
+      }
       return window.FSApp.getSnapshot();
     },
     getOscilloscopeState: () => (typeof oscGetState === 'function' ? oscGetState() : null),
@@ -1114,6 +1173,7 @@ function bindGlobalAPI() {
       return res;
     },
     advanceSimulation: (seconds = 0.5) => {
+      if (PENDING.rebuild) flushPendingRebuild();
       if (!SIM) SIM = simCreate(state);
       if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
       const duration = clamp(Number(seconds) || 0, 0, 10);
@@ -1144,16 +1204,21 @@ function bindGlobalAPI() {
         rockerDeltaDeg: Number.isFinite(tb.twistDeg) ? tb.twistDeg : 0,
         visualEndDeg: Number.isFinite(tb.visualEndDeg) ? tb.visualEndDeg : 0,
         vernierNeedleDeg: tb.vernierNeedle ? tb.vernierNeedle.rotation.z * RAD : 0,
+        hubKeyDatumDeg: tb.corner && tb.corner.rocker && Number.isFinite(tb.corner.rocker.hubKeyDatum) ? tb.corner.rocker.hubKeyDatum * RAD : 0,
         torqueNm: Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0,
+        deltaTorqueNm: Number.isFinite(tb.deltaTorqueNm) ? tb.deltaTorqueNm : 0,
         colorHex: tb.material ? tb.material.color.getHexString() : '',
         emissiveIntensity: tb.material ? tb.material.emissiveIntensity : 0,
         ringAnglesDeg: Array.isArray(tb.ringSampleDeg) ? tb.ringSampleDeg.slice() : []
       })),
       arbs: (CAR.arbs || []).map((arb) => ({
         axle: arb.axle,
+        polaritySign: arb.polaritySign || 1,
+        kinematicTwistDeg: Number.isFinite(arb.kinematicTwistDeg) ? arb.kinematicTwistDeg : 0,
         signedTwistDeg: Number.isFinite(arb.signedTwistDeg) ? arb.signedTwistDeg : 0,
         visualSpanDeg: Number.isFinite(arb.visualSpanDeg) ? arb.visualSpanDeg : 0,
         arbForceN: Number.isFinite(arb.arbForceN) ? arb.arbForceN : 0,
+        torqueNm: Number.isFinite(arb.torqueNm) ? arb.torqueNm : 0,
         colorHex: arb.barMaterial ? arb.barMaterial.color.getHexString() : '',
         emissiveIntensity: arb.barMaterial ? arb.barMaterial.emissiveIntensity : 0,
         ringAnglesDeg: Array.isArray(arb.ringSampleDeg) ? arb.ringSampleDeg.slice() : []
@@ -1350,6 +1415,9 @@ function onWebGLContextRestored() {
   consecutiveFrameErrors = 0;
   lastFrameTime = 0;
   lastFrameDt = 0;
+  if (typeof setupEnvironment === 'function' && S.renderer && S.scene) {
+    try { setupEnvironment(); } catch (_) { /* noop */ }
+  }
   if (typeof resizeScene === 'function') resizeScene();
   if (booted && !appSuspended && !document.hidden) scheduleFrame();
   if (typeof showToast === 'function') showToast('WebGL 渲染上下文已恢复');
@@ -1426,7 +1494,7 @@ function boot() {
     if (typeof oscSetScrubHandlers === 'function') {
       oscSetScrubHandlers(
         (index) => { seekReplay(index, { syncOsc: false }); },
-        () => { exitReplay({ resume: false, silent: true, skipOscSync: true }); }
+        () => { exitReplay({ restoreRunning: true, silent: true, skipOscSync: true }); }
       );
     }
     if (

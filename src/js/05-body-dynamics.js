@@ -53,7 +53,7 @@ const _tireCornerScratch = [
 const _tireParamScratch = {
   normalN: 0, surfaceGrip: 1.4, compound: 'C3',
   vPatchX: 0, vPatchZ: 0, fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1,
-  wheelOmega: 0, wheelRadius: 0.36, prevKappa: 0, prevSigmaY: 0,
+  wheelOmega: 0, wheelRadius: 0.355, prevKappa: 0, prevSigmaY: 0,
   dt: SIM_DT, braking: false, driving: false
 };
 const _drivelineParamScratch = {
@@ -385,7 +385,7 @@ function simApplyCruiseInitialCondition(sim) {
   }
   if ((src.regime === 'cruise' || src.regime === 'corner') && Number.isFinite(src.speedKph) && src.speedKph > 0.1) {
     const v0 = src.speedKph / 3.6;
-    const R = sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.36;
+    const R = sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.355;
     const w0 = v0 / R;
     sim.state.vx = v0;
     sim.state.vy = 0;
@@ -1200,9 +1200,9 @@ function simEvaluate(sim, dt = SIM_DT) {
   const targetSpeedMs = (Number.isFinite(source.speedKph) ? source.speedKph : 0) / 3.6;
   const speedHoldEngaged = speedHoldActive && driverBrake <= 1e-3 && targetSpeedMs > 1;
   const wheelOmega = bodyState.wheelOmega || [0, 0, 0, 0];
-  const wheelRadius = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
-  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.305;
-  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.405;
+  const wheelRadius = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.355;
+  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.280;
+  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.375;
   const wheelMaxSpeed = Math.max(
     Math.abs(wheelOmega[0]), Math.abs(wheelOmega[1]),
     Math.abs(wheelOmega[2]), Math.abs(wheelOmega[3])
@@ -1592,7 +1592,7 @@ function simIntegrate(sim, dt) {
             _evalQuat.z = bodyState.qz;
             _evalQuat.w = bodyState.qw;
             const prevRack = Number.isFinite(sim.rackShift) ? sim.rackShift : 0;
-            const slope = Number.isFinite(sim._rackSlope) ? sim._rackSlope : 0.1023;
+            const slope = Number.isFinite(sim._rackSlope) ? sim._rackSlope : 0.1035;
             const hintShift = clamp(prevRack + (targetSteer - prevSteer) * DEG * slope, -0.06, 0.06);
             const nextRack = suspRackForSteer(
               reference.suspension.corners,
@@ -1651,7 +1651,7 @@ function simIntegrate(sim, dt) {
 
   // Integrate four-wheel spin & commit relaxation-length slip states when in tire branch.
   if (evaluation.tireBranch && evaluation.torques && typeof drivelineStepWheel === 'function') {
-    const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+    const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.355;
     const inertias = typeof WHEEL_INERTIA !== 'undefined' ? WHEEL_INERTIA : [1.15, 1.15, 1.45, 1.45];
     if (!bodyState.wheelOmega) bodyState.wheelOmega = [0, 0, 0, 0];
     if (!bodyState.wheelAngle) bodyState.wheelAngle = [0, 0, 0, 0];
@@ -1851,7 +1851,7 @@ function simIntegrate(sim, dt) {
       effectiveCapacity = tirePeakSum;
     }
     const canPark = evaluation.demand <= effectiveCapacity * (1 - SIM_HOLD_HYSTERESIS);
-    const wheelRPost = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+    const wheelRPost = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.355;
     const wheelPostSpeed = bodyState.wheelOmega
       ? Math.max(
         Math.abs(bodyState.wheelOmega[0]), Math.abs(bodyState.wheelOmega[1]),
@@ -1912,6 +1912,20 @@ function simIntegrate(sim, dt) {
   return evaluation;
 }
 
+function simCloneTrim(trim) {
+  if (!trim || typeof trim !== 'object') return null;
+  return Object.assign({}, trim, {
+    u0: trim.u0 ? Object.assign({}, trim.u0) : null,
+    x0: trim.x0 ? Object.assign({}, trim.x0, {
+      wheelOmega: Array.isArray(trim.x0.wheelOmega) ? trim.x0.wheelOmega.slice() : trim.x0.wheelOmega,
+      kappa: Array.isArray(trim.x0.kappa) ? trim.x0.kappa.slice() : trim.x0.kappa,
+      sigmaY: Array.isArray(trim.x0.sigmaY) ? trim.x0.sigmaY.slice() : trim.x0.sigmaY
+    }) : null,
+    aero: trim.aero ? Object.assign({}, trim.aero) : null,
+    rideHeightMm: trim.rideHeightMm ? Object.assign({}, trim.rideHeightMm) : null
+  });
+}
+
 function simCaptureReplaySnapshot(sim, evaluation) {
   if (!sim || !sim.state) return null;
   const st = sim.state;
@@ -1952,6 +1966,7 @@ function simCaptureReplaySnapshot(sim, evaluation) {
     steerApplied: sim.steerApplied || 0,
     contact: sim.contact ? Object.assign({}, sim.contact) : simContactState(),
     maneuverAlteredSpeed: Boolean(sim.maneuverAlteredSpeed),
+    trim: simCloneTrim(sim.trim),
     excitation: exc,
     impulse: imp,
     roadHeight: corners ? [corners[0].roadY, corners[1].roadY, corners[2].roadY, corners[3].roadY] : [0, 0, 0, 0],
@@ -1969,6 +1984,9 @@ function simStep(sim, dt = SIM_DT) {
   simSyncPrevVisual(sim);
   const evaluation = simIntegrate(sim, dt);
   if (evaluation && evaluation.contactNext) sim.contact = evaluation.contactNext;
+  if (sim.excitation && sim.excitation.loop) {
+    simAdvanceExcitationLoop(sim);
+  }
   if (typeof sim.onSample === 'function' && evaluation && (sim.stepCount % SIM_SAMPLE_STRIDE === 0)) {
     // Evaluate post-integration state & time non-destructively (strictly
     // restoring cornerSeed & cornerRatio for O1) so Oscilloscope scalar traces
@@ -2012,7 +2030,7 @@ function simStep(sim, dt = SIM_DT) {
     const rhRBase = typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45;
     const rhF = rhFBase + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000;
     const rhR = rhRBase + 0.5 * (corners[2].cornerRelY + corners[3].cornerRelY) * 1000;
-    const wheelR = sim.reference && sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.36;
+    const wheelR = sim.reference && sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.355;
     const wOm = sim.state.wheelOmega || [0, 0, 0, 0];
     const speedKph = Math.hypot(sim.state.vx, sim.state.vz) * 3.6;
     const alphaF = 0.5 * ((corners[0].tire ? corners[0].tire.alphaDeg : 0) + (corners[1].tire ? corners[1].tire.alphaDeg : 0));
@@ -2062,9 +2080,6 @@ function simStep(sim, dt = SIM_DT) {
       replay: replaySnap
     });
   }
-  if (sim.excitation && sim.excitation.loop) {
-    simAdvanceExcitationLoop(sim);
-  }
   return evaluation;
 }
 
@@ -2078,6 +2093,7 @@ function simAdvance(sim, frameDt) {
   if (!sim || !sim.running || !sim.state) return 0;
   const wallDt = Number.isFinite(frameDt) && frameDt > 0 ? frameDt : 0;
   const accepted = Math.min(wallDt, SIM_MAX_FRAME_DT);
+  const prevAcc = sim.accumulator;
   sim.accumulator += accepted;
   let dropped = wallDt - accepted;
   if (sim.accumulator > SIM_MAX_BACKLOG) {
@@ -2094,7 +2110,16 @@ function simAdvance(sim, frameDt) {
   sim.lastFrameDt = wallDt;
   sim.lastAdvance = steps * SIM_DT;
   sim.droppedTime = (sim.droppedTime || 0) + dropped;
-  sim.timeScale = wallDt > 0 ? sim.lastAdvance / wallDt : 1;
+  if (wallDt > 0) {
+    if (wallDt < SIM_DT && steps <= 1) {
+      const progressed = sim.lastAdvance + (sim.accumulator - prevAcc);
+      sim.timeScale = Math.max(0, progressed / wallDt);
+    } else {
+      sim.timeScale = sim.lastAdvance / wallDt;
+    }
+  } else {
+    sim.timeScale = 1;
+  }
   return steps;
 }
 
@@ -2302,6 +2327,7 @@ function simBuildModel(sim, source = state, options = null) {
   const damperCompressionRate = new Array(cornerCount);
   const torsionTwistDeg = new Array(cornerCount);
   const torsionTorqueNm = new Array(cornerCount);
+  const torsionDeltaTorqueNm = new Array(cornerCount);
   for (let i = 0; i < cornerCount; i += 1) {
     const corner = corners[i];
     if (designRow && Number.isFinite(corner.coilLength)) {
@@ -2317,10 +2343,21 @@ function simBuildModel(sim, source = state, options = null) {
     } else {
       torsionTwistDeg[i] = 0;
     }
-    const dThetaDy = (reference.torsionRatio && Number.isFinite(i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear))
-      ? (i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear)
-      : (i < 2 ? 12.0337 : 9.1791);
-    torsionTorqueNm[i] = Math.max(0, corner.springForce) / Math.max(dThetaDy, 1e-3);
+    const row = designRow && designRow[i] ? designRow[i] : null;
+    if (row && Number.isFinite(row.torsionRate) && corner.solved && Number.isFinite(corner.solved.rockerAngle)) {
+      const tTotal = -row.torsionRate * (corner.solved.rockerAngle - row.refAngle);
+      const tDelta = -row.torsionRate * (corner.solved.rockerAngle - row.rockerAngle0);
+      torsionTorqueNm[i] = Math.abs(tTotal) < 1e-12 ? 0 : tTotal;
+      torsionDeltaTorqueNm[i] = Math.abs(tDelta) < 1e-12 ? 0 : tDelta;
+    } else {
+      const dThetaDy = (reference.torsionRatio && Number.isFinite(i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear))
+        ? (i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear)
+        : (i < 2 ? 12.0337 : 9.1791);
+      const tTotal = Math.max(0, corner.springForce) / Math.max(dThetaDy, 1e-3);
+      const tDelta = (corner.springForce - (reference.baseLoads ? reference.baseLoads[i] : 0)) / Math.max(dThetaDy, 1e-3);
+      torsionTorqueNm[i] = Math.abs(tTotal) < 1e-12 ? 0 : tTotal;
+      torsionDeltaTorqueNm[i] = Math.abs(tDelta) < 1e-12 ? 0 : tDelta;
+    }
     if (Number.isFinite(corner.lengthDot)) {
       damperCompressionRate[i] = -corner.lengthDot;
     } else {
@@ -2328,9 +2365,36 @@ function simBuildModel(sim, source = state, options = null) {
       damperCompressionRate[i] = -corner.cornerVelocityY * ratio;
     }
   }
+  const computeArbTorque = (axle, leftIdx, rightIdx, leverM, defaultRArm, defaultSTh) => {
+    const rightCorner = corners[rightIdx];
+    const fRight = rightCorner && Number.isFinite(rightCorner.arbForce) ? rightCorner.arbForce : 0;
+    const rate = reference.arbRate && Number.isFinite(reference.arbRate[axle]) ? reference.arbRate[axle] : 0;
+    if (!(rate > 0) || Math.abs(fRight) < 1e-6) return 0;
+    const leftCorner = corners[leftIdx];
+    const geomCorner = reference.suspension && reference.suspension.corners ? reference.suspension.corners[rightIdx] : null;
+    const arm = geomCorner && geomCorner.rocker && geomCorner.rocker.arbArm ? geomCorner.rocker.arbArm : null;
+    const rArb = arm ? Math.hypot(arm.x, arm.y) : defaultRArm;
+    const sThFor = (corner, idx) => {
+      if (corner && corner.solved && corner.solved.ok && Number.isFinite(corner.solved.dThetaDy) && Math.abs(corner.solved.dThetaDy) > 1e-3) {
+        return Math.abs(corner.solved.dThetaDy);
+      }
+      if (designRow && designRow[idx] && Number.isFinite(designRow[idx].dThetaDy) && Math.abs(designRow[idx].dThetaDy) > 1e-3) {
+        return Math.abs(designRow[idx].dThetaDy);
+      }
+      return defaultSTh;
+    };
+    const sThAxle = 0.5 * (sThFor(leftCorner, leftIdx) + sThFor(rightCorner, rightIdx));
+    const linkRatio = Math.max(sThAxle * rArb, 1e-4);
+    const torque = (fRight * leverM) / linkRatio;
+    return Math.abs(torque) < 1e-12 ? 0 : torque;
+  };
+  const arbForceTransferN = {
+    front: corners[1] && Number.isFinite(corners[1].arbForce) && Math.abs(corners[1].arbForce) >= 1e-12 ? corners[1].arbForce : 0,
+    rear: corners[3] && Number.isFinite(corners[3].arbForce) && Math.abs(corners[3].arbForce) >= 1e-12 ? corners[3].arbForce : 0
+  };
   const arbTorqueNm = {
-    front: corners[1] ? Math.abs(corners[1].arbForce) * 0.105 : 0,
-    rear: corners[3] ? Math.abs(corners[3].arbForce) * 0.135 : 0
+    front: computeArbTorque('front', 0, 1, 0.105, 0.039446, 12.0337),
+    rear: computeArbTorque('rear', 2, 3, 0.135, 0.040249, 9.1791)
   };
   const aeroDownforceN = evaluation.aero ? evaluation.aero.downforceN : 0;
   const forceError = Math.abs(sumLoads + reference.mass * vertical[1] - aeroDownforceN);
@@ -2383,7 +2447,7 @@ function simBuildModel(sim, source = state, options = null) {
     steerApplied: sim.steerApplied || 0
   };
 
-  const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+  const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.355;
   const wheelOmega = state.wheelOmega ? state.wheelOmega.slice() : [0, 0, 0, 0];
   const wheelAngle = state.wheelAngle ? state.wheelAngle.slice() : [0, 0, 0, 0];
   const wheelSpeedKph = wheelOmega.map((w) => w * wheelR * 3.6);
@@ -2500,7 +2564,9 @@ function simBuildModel(sim, source = state, options = null) {
     damperCompressionRate,
     torsionTwistDeg,
     torsionTorqueNm,
+    torsionDeltaTorqueNm,
     arbTorqueNm,
+    arbForceTransferN,
     springForce: corners.map((corner) => corner.springForce),
     dampingForce: corners.map((corner) => corner.dampingForce),
     arbForce: corners.map((corner) => corner.arbForce),
@@ -2569,6 +2635,7 @@ function simBuildReplayModel(sim, snap, source = state, meta = null) {
   const savedExcitation = sim.excitation;
   const savedImpulse = sim.impulse;
   const savedManeuverAlteredSpeed = sim.maneuverAlteredSpeed;
+  const savedTrim = sim.trim;
   const savedFlags = sim.flags;
   const savedSolverDegraded = sim.solverDegraded;
   const savedSolverFailed = sim.solverFailed;
@@ -2605,6 +2672,9 @@ function simBuildReplayModel(sim, snap, source = state, meta = null) {
     sim.excitation = snap.excitation ? Object.assign({}, snap.excitation) : null;
     sim.impulse = snap.impulse ? Object.assign({}, snap.impulse) : null;
     sim.maneuverAlteredSpeed = Boolean(snap.maneuverAlteredSpeed);
+    if (Object.prototype.hasOwnProperty.call(snap, 'trim')) {
+      sim.trim = simCloneTrim(snap.trim);
+    }
     sim.flags = snap.flags ? Object.assign({}, snap.flags) : savedFlags;
     sim.solverDegraded = Boolean(snap.solverDegraded);
     sim.solverFailed = Boolean(snap.solverFailed);
@@ -2646,6 +2716,7 @@ function simBuildReplayModel(sim, snap, source = state, meta = null) {
     sim.excitation = savedExcitation;
     sim.impulse = savedImpulse;
     sim.maneuverAlteredSpeed = savedManeuverAlteredSpeed;
+    sim.trim = savedTrim;
     sim.flags = savedFlags;
     sim.solverDegraded = savedSolverDegraded;
     sim.solverFailed = savedSolverFailed;

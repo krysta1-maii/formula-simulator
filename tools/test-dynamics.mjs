@@ -17,7 +17,8 @@ const factory = new Function('THREE', 'localStorage',
   ' simStartExcitation, simStopExcitation, simSetDriverInput,' +
   ' simEvaluate, runDynamicSelfTests, SIM_DT, simQuatFromEuler, simQuatRotate, simEulerFromQuat,' +
   ' suspSolveCorner, suspensionBuild, suspRackForSteer, suspWheelSteer, simReferencePoint,' +
-  ' simRetargetReference, simApplyForceAt, suspRockerPoint, suspEvalReset, suspEvalCount' +
+  ' simRetargetReference, simApplyForceAt, suspRockerPoint, suspEvalReset, suspEvalCount,' +
+  ' TRIM_MAX_RACK_M, computeTrim' +
   '};');
 const api = factory(THREE, { getItem: () => null, setItem: () => {} });
 const {
@@ -43,6 +44,8 @@ const {
   suspRackForSteer,
   suspWheelSteer,
   simReferencePoint,
+  TRIM_MAX_RACK_M,
+  computeTrim,
   simEvaluate,
   simQuatFromEuler,
   simQuatRotate,
@@ -1669,6 +1672,127 @@ console.log('\n[19] excitation & maneuver looping (continuous & reset-replay)');
     'transient aeroHeavyBrake reset-replay loop restores ~300 km/h initial trim and starts cycle 2',
     brakeResetCycles === 2 && restartedSpeedKph > 275 && Math.abs(brakeSim.state.x) < 20 && brakeSim.excitation && brakeSim.excitation.cycleCount === 2,
     `cycles=${brakeResetCycles} · v=${restartedSpeedKph.toFixed(1)} km/h · x=${brakeSim.state.x.toFixed(1)} m`
+  );
+}
+
+console.log('\n[20] Batch 1 Carbon review: virtual-work ARB torque, Hookean torsion torque & 2026 trim rack headroom');
+{
+  // 20a. Signed virtual-work ARB shaft torque & arbForceTransferN across +bank, -bank, rest and 0% ARB.
+  const bankPosSrc = make({ bank: 10, arbFront: 100, arbRear: 100 });
+  const bankNegSrc = make({ bank: -10, arbFront: 100, arbRear: 100 });
+  const bankZeroArbSrc = make({ bank: 10, arbFront: 0, arbRear: 0 });
+  const bankPosSim = simCreate(bankPosSrc, { settle: 0.2 });
+  const bankNegSim = simCreate(bankNegSrc, { settle: 0.2 });
+  const bankZeroArbSim = simCreate(bankZeroArbSrc, { settle: 0.2 });
+  const mPos = simBuildModel(bankPosSim, bankPosSrc);
+  const mNeg = simBuildModel(bankNegSim, bankNegSrc);
+  const mZeroArb = simBuildModel(bankZeroArbSim, bankZeroArbSrc);
+
+  const vwExpected = (model, axleIdxL, axleIdxR, leverM) => {
+    const fRight = model.arbForce[axleIdxR];
+    const arm = model.suspension.corners[axleIdxR].rocker.arbArm;
+    const rArb = Math.hypot(arm.x, arm.y);
+    const sTh = 0.5 * (Math.abs(model.solved[axleIdxL].dThetaDy) + Math.abs(model.solved[axleIdxR].dThetaDy));
+    return (fRight * leverM) / (sTh * rArb);
+  };
+  const expPosF = vwExpected(mPos, 0, 1, 0.105);
+  const expPosR = vwExpected(mPos, 2, 3, 0.135);
+  const expNegF = vwExpected(mNeg, 0, 1, 0.105);
+  const expNegR = vwExpected(mNeg, 2, 3, 0.135);
+  const naivePosF = Math.abs(mPos.arbForce[1]) * 0.105;
+  const naivePosR = Math.abs(mPos.arbForce[3]) * 0.135;
+
+  check(
+    'signed arbTorqueNm matches exact virtual-work / rocker FBD formula and exposes signed arbForceTransferN',
+    mPos.arbTorqueNm.front > 0 && mPos.arbTorqueNm.rear > 0 &&
+      mNeg.arbTorqueNm.front < 0 && mNeg.arbTorqueNm.rear < 0 &&
+      Math.abs(mPos.arbTorqueNm.front - expPosF) <= 1e-9 &&
+      Math.abs(mPos.arbTorqueNm.rear - expPosR) <= 1e-9 &&
+      Math.abs(mNeg.arbTorqueNm.front - expNegF) <= 1e-9 &&
+      Math.abs(mNeg.arbTorqueNm.rear - expNegR) <= 1e-9 &&
+      mPos.arbForceTransferN.front === mPos.arbForce[1] &&
+      mPos.arbForceTransferN.rear === mPos.arbForce[3] &&
+      mNeg.arbForceTransferN.front === mNeg.arbForce[1] &&
+      mNeg.arbForceTransferN.rear === mNeg.arbForce[3] &&
+      mPos.arbTorqueNm.front > naivePosF * 2.0 &&
+      mPos.arbTorqueNm.rear > naivePosR * 2.5,
+    `+10° F=${mPos.arbTorqueNm.front.toFixed(2)} N·m (${(mPos.arbTorqueNm.front / naivePosF).toFixed(2)}x) · R=${mPos.arbTorqueNm.rear.toFixed(2)} N·m (${(mPos.arbTorqueNm.rear / naivePosR).toFixed(2)}x) · -10° F=${mNeg.arbTorqueNm.front.toFixed(2)} R=${mNeg.arbTorqueNm.rear.toFixed(2)}`
+  );
+
+  check(
+    '0% ARB yields exact +0 arbTorqueNm and +0 arbForceTransferN even under 10° bank roll',
+    Object.is(mZeroArb.arbTorqueNm.front, 0) &&
+      Object.is(mZeroArb.arbTorqueNm.rear, 0) &&
+      Object.is(mZeroArb.arbForceTransferN.front, 0) &&
+      Object.is(mZeroArb.arbForceTransferN.rear, 0),
+    `T=[${mZeroArb.arbTorqueNm.front}, ${mZeroArb.arbTorqueNm.rear}] F=[${mZeroArb.arbForceTransferN.front}, ${mZeroArb.arbForceTransferN.rear}]`
+  );
+
+  // 20b. Exact Hookean torsionTorqueNm & torsionDeltaTorqueNm at rest, high ride height + full steer, and aeroHighSpeedKerb.
+  const restSim = simCreate(make(), { settle: 0 });
+  const mRest = simBuildModel(restSim, make());
+  const hiSteerSrc = make({ rideHeightF: 60, rideHeightR: 80, steer: 18, steerDeg: 18, bank: 8 });
+  const hiSteerSim = simCreate(hiSteerSrc, { settle: 0.1 });
+  const mHiSteer = simBuildModel(hiSteerSim, hiSteerSrc);
+
+  const kerbSrc = make({
+    venue: 'provingGround', regime: 'cruise', speedKph: 260, speedHold: true,
+    rideHeightF: 60, rideHeightR: 80, aeroLevel: 100
+  });
+  const kerbSim = simCreate(kerbSrc, { settle: 0 });
+  simStartExcitation(kerbSim, 'aeroHighSpeedKerb');
+  simRunFor(kerbSim, 0.35);
+  const mKerb = simBuildModel(kerbSim, kerbSrc);
+
+  const maxHookeErr = (model) => {
+    let errTotal = 0;
+    let errDelta = 0;
+    let errSpring = 0;
+    const design = model.suspension.design;
+    for (let i = 0; i < 4; i += 1) {
+      const row = design[i];
+      const solved = model.solved[i];
+      const expTotal = -row.torsionRate * (solved.rockerAngle - row.refAngle);
+      const expDelta = -row.torsionRate * (solved.rockerAngle - row.rockerAngle0);
+      errTotal = Math.max(errTotal, Math.abs(model.torsionTorqueNm[i] - expTotal));
+      errDelta = Math.max(errDelta, Math.abs(model.torsionDeltaTorqueNm[i] - expDelta));
+      if (solved.ok && Number.isFinite(solved.dThetaDy)) {
+        errSpring = Math.max(errSpring, Math.abs(model.torsionTorqueNm[i] * solved.dThetaDy - model.springForce[i]));
+      }
+    }
+    return { errTotal, errDelta, errSpring };
+  };
+  const eRest = maxHookeErr(mRest);
+  const eHiSteer = maxHookeErr(mHiSteer);
+  const eKerb = maxHookeErr(mKerb);
+  const restDeltaMax = Math.max(...mRest.torsionDeltaTorqueNm.map(Math.abs));
+  check(
+    'torsionTorqueNm and torsionDeltaTorqueNm match exact Hookean law (0.00% error) across rest, high-RH+18° steer and aeroHighSpeedKerb',
+    eRest.errTotal <= 1e-9 && eRest.errDelta <= 1e-9 && eRest.errSpring <= 1e-6 &&
+      eHiSteer.errTotal <= 1e-9 && eHiSteer.errDelta <= 1e-9 && eHiSteer.errSpring <= 1e-6 &&
+      eKerb.errTotal <= 1e-9 && eKerb.errDelta <= 1e-9 && eKerb.errSpring <= 1e-6 &&
+      restDeltaMax <= 1e-2 && mRest.torsionTorqueNm[0] > 100 && mRest.torsionTorqueNm[2] > 150,
+    `maxErr total=${Math.max(eRest.errTotal, eHiSteer.errTotal, eKerb.errTotal).toExponential(1)} delta=${Math.max(eRest.errDelta, eHiSteer.errDelta, eKerb.errDelta).toExponential(1)} spring=${Math.max(eRest.errSpring, eHiSteer.errSpring, eKerb.errSpring).toExponential(1)} restDelta=${restDeltaMax.toExponential(1)}`
+  );
+
+  // 20c. TRIM_MAX_RACK_M provides full ±18.0° steer headroom on 2026 default and extreme geometries.
+  const rackFor18 = (overrides) => {
+    const src = make(overrides);
+    const s = simCreate(src, { settle: 0 });
+    const pt = simReferencePoint(s);
+    const q = new THREE.Quaternion(s.state.qx, s.state.qy, s.state.qz, s.state.qw);
+    return Math.abs(suspRackForSteer(s.reference.suspension.corners, pt, q, 18 * Math.PI / 180));
+  };
+  const rackDef18 = rackFor18({});
+  const rackExt18 = rackFor18({ wheelbase: 3.9, trackFront: 1.45, wheelRadius: 0.39, rideHeightF: 15 });
+  const tightTrim = computeTrim(make({ venue: 'provingGround', regime: 'corner', speedKph: 38, targetLatG: 0.9 }));
+  check(
+    'TRIM_MAX_RACK_M (>= 33.5 mm) clears full ±18.0° steer on 2026 default & extreme geometries without premature steerLimited',
+    TRIM_MAX_RACK_M >= 0.0335 - 1e-12 &&
+      rackDef18 < TRIM_MAX_RACK_M - 1e-4 &&
+      rackExt18 < TRIM_MAX_RACK_M - 1e-4 &&
+      tightTrim && tightTrim.feasible === true && tightTrim.reason !== 'steer',
+    `maxRack=${(TRIM_MAX_RACK_M * 1000).toFixed(2)}mm · def18=${(rackDef18 * 1000).toFixed(3)}mm · ext18=${(rackExt18 * 1000).toFixed(3)}mm · tightTrimSteer=${tightTrim ? tightTrim.u0.steerDeg.toFixed(2) : 'n/a'}°`
   );
 }
 

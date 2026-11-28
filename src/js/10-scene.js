@@ -1084,6 +1084,10 @@ function createMaterials() {
 /* ------------------------------ lighting & environment ------------------------------ */
 
 function setupEnvironment() {
+  if (S.envRT && typeof S.envRT.dispose === 'function') {
+    S.envRT.dispose();
+    S.envRT = null;
+  }
   // Build a procedural floating-point HDR 3D studio lightformer rig and bake it
   // via PMREMGenerator.fromScene — zero external .hdr files, sculpted specular
   // ribbons so glacier pearl paint never clips while dark twill carbon, floor
@@ -2628,6 +2632,21 @@ function initCameraControls() {
   const onPointerDown = (event) => {
     if (!CAMERA.enabled) return;
     if (event.pointerType === 'mouse' && event.button > 2) return;
+    // Release focus from buttons/sliders/controls before event.preventDefault()
+    // so dragging the 3D viewport never traps Space / X / F / , / . hotkeys.
+    const active = document.activeElement;
+    if (active && active !== el && active !== document.body && typeof active.blur === 'function') {
+      const tag = active.tagName ? active.tagName.toLowerCase() : '';
+      const inputType = tag === 'input' ? (active.type || '').toLowerCase() : '';
+      const isTextInput =
+        tag === 'textarea' ||
+        tag === 'select' ||
+        Boolean(active.isContentEditable) ||
+        (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'range'].includes(inputType));
+      if (!isTextInput) {
+        active.blur();
+      }
+    }
     const pan = event.button === 2 || event.button === 1 || event.shiftKey;
     CAMERA.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (CAMERA.pointers.size === 1) {
@@ -2779,9 +2798,15 @@ function initCameraControls() {
       }
       event.preventDefault();
       event.stopPropagation();
-    } else if (['+', '=', '-', '_', 'PageUp', 'PageDown'].includes(key)) {
+    } else if (
+      key === 'PageUp' ||
+      key === 'PageDown' ||
+      event.code === 'NumpadAdd' ||
+      event.code === 'NumpadSubtract' ||
+      (event.shiftKey && ['+', '_', '=', '-'].includes(key))
+    ) {
       markCameraManual();
-      const zoomIn = key === '+' || key === '=' || key === 'PageUp';
+      const zoomIn = key === 'PageUp' || event.code === 'NumpadAdd' || key === '+' || key === '=';
       zoomCameraAt(centerX, centerY, zoomIn ? 0.88 : 1.14);
       event.preventDefault();
       event.stopPropagation();
@@ -3012,7 +3037,7 @@ function initScene() {
   S.renderer.toneMappingExposure = 1.0;
   S.renderer.shadowMap.enabled = true;
   S.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  S.renderer.domElement.setAttribute('aria-label', '方程式赛车三维动态底盘台；方向键旋转，Shift 加方向键平移，加减键或 PageUp、PageDown 缩放');
+  S.renderer.domElement.setAttribute('aria-label', '方程式赛车三维动态底盘台；方向键旋转，Shift 加方向键平移，Shift 加减键或 PageUp、PageDown 缩放');
   S.renderer.domElement.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown + - PageUp PageDown');
   S.renderer.domElement.setAttribute('tabindex', '0');
   S.host.appendChild(S.renderer.domElement);

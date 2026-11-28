@@ -1604,6 +1604,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   .motion-strip { grid-template-columns: 1fr 1fr; row-gap: 6px; }
   .motion-strip > div:nth-child(2) { border-right: none; }
   .motion-strip > div:nth-child(3) { padding-left: 0; }
+  .panel-scroll { padding-left: 10px; padding-right: 10px; }
 }
 @media (max-height: 700px) {
   .panel { top: 72px; bottom: 12px; }
@@ -1783,6 +1784,19 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   background: rgba(69, 217, 200, 0.08);
 }
 .elastic-arb-item.is-arb-neg b { color: #9cf4ea; }
+@media (max-width: 420px) {
+  .elastic-card { padding: 5px 6px; }
+  .elastic-row {
+    grid-template-columns: 16px minmax(0, 0.98fr) minmax(0, 1.26fr) minmax(32px, auto);
+    gap: 2px;
+    font-size: 8.5px;
+    letter-spacing: -0.025em;
+  }
+  .elastic-row-head { font-size: 9px; }
+  .el-corner { font-size: 9px; }
+  .elastic-arb-item { padding: 3px 5px; gap: 4px; }
+  .elastic-arb-item b { font-size: 9px; }
+}
 .osc-btn.is-replay-live {
   border-color: rgba(255, 162, 62, 0.56);
   background: rgba(255, 162, 62, 0.18);

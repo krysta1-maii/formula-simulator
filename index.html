@@ -1613,6 +1613,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   .motion-strip { grid-template-columns: 1fr 1fr; row-gap: 6px; }
   .motion-strip > div:nth-child(2) { border-right: none; }
   .motion-strip > div:nth-child(3) { padding-left: 0; }
+  .panel-scroll { padding-left: 10px; padding-right: 10px; }
 }
 @media (max-height: 700px) {
   .panel { top: 72px; bottom: 12px; }
@@ -1792,6 +1793,19 @@ input[type="range"]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 6px 
   background: rgba(69, 217, 200, 0.08);
 }
 .elastic-arb-item.is-arb-neg b { color: #9cf4ea; }
+@media (max-width: 420px) {
+  .elastic-card { padding: 5px 6px; }
+  .elastic-row {
+    grid-template-columns: 16px minmax(0, 0.98fr) minmax(0, 1.26fr) minmax(32px, auto);
+    gap: 2px;
+    font-size: 8.5px;
+    letter-spacing: -0.025em;
+  }
+  .elastic-row-head { font-size: 9px; }
+  .el-corner { font-size: 9px; }
+  .elastic-arb-item { padding: 3px 5px; gap: 4px; }
+  .elastic-arb-item b { font-size: 9px; }
+}
 .osc-btn.is-replay-live {
   border-color: rgba(255, 162, 62, 0.56);
   background: rgba(255, 162, 62, 0.18);
@@ -2396,12 +2410,12 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
     <div class="topbar-center">
       <div class="topbar-transport" id="topbarTransport" role="group" aria-label="仿真播放与单步回放控制">
         <span class="live-dot top-live-dot" id="topSimDot" aria-hidden="true"></span>
-        <button type="button" class="tr-btn tr-toggle" id="btnTopSimToggle" title="暂停 / 继续 (Space)" aria-label="暂停或继续仿真">暂停</button>
+        <button type="button" class="tr-btn tr-toggle" id="btnTopSimToggle" title="暂停 / 继续 (Space)" aria-label="暂停仿真 (Space)">暂停</button>
         <button type="button" class="tr-btn tr-step" id="btnTopStepBack" title="单步回退 −10 ms (, 或 [)" aria-label="单步回退 10 毫秒">−10ms</button>
         <button type="button" class="tr-btn tr-step" id="btnTopStepForward" title="单步前进 +10 ms (. 或 ])" aria-label="单步前进 10 毫秒">+10ms</button>
         <div class="tr-speed" role="group" aria-label="倍速调节">
           <button type="button" class="tr-spd-btn" id="btnTopSpeedDown" title="降低倍速 (-)" aria-label="降低倍速">−</button>
-          <button type="button" class="tr-spd-val" id="btnTopSpeedCycle" title="点击循环切换倍率 (0.05×–2×)" aria-label="当前播放倍率">1×</button>
+          <button type="button" class="tr-spd-val" id="btnTopSpeedCycle" title="点击循环切换倍率 (0.05×–2×)" aria-label="当前播放倍率 1×，点击循环切换">1×</button>
           <button type="button" class="tr-spd-btn" id="btnTopSpeedUp" title="提高倍速 (=)" aria-label="提高倍速">+</button>
         </div>
         <span class="tr-clock" id="topSimClock">0.000 s</span>
@@ -3300,7 +3314,17 @@ const STORAGE_KEY = 'fs01.dynamic.setup.v1';
 const STORAGE_KEY_SETUP = 'fs01.rig.setup.v2';
 const STORAGE_KEY_CONDITION = 'fs01.rig.condition.v2';
 const STORAGE_KEY_VIEW = 'fs01.rig.view.v2';
+const STORAGE_SCHEMA_VERSION = 2;
 const APP_VERSION = '0.8.0';
+
+const LEGACY_MODERN_V07 = Object.freeze({
+  wheelbase: 3.55,
+  trackFront: 1.62,
+  trackRear: 1.58,
+  wheelRadius: 0.36,
+  tireWidthF: 0.305,
+  tireWidthR: 0.405
+});
 
 // Internal module registry to converge cross-file exports without external bundlers.
 const FS = {
@@ -3935,6 +3959,50 @@ function applyRigPatch(layer, patch) {
   };
 }
 
+function isLegacyModernV07Spec(spec, requirePreset = true) {
+  if (!spec || typeof spec !== 'object') return false;
+  if (requirePreset) {
+    if (spec.chassisPreset !== 'modern') return false;
+  } else if (spec.chassisPreset != null && spec.chassisPreset !== 'modern') {
+    return false;
+  }
+  const wb = Number(spec.wheelbase);
+  const tf = Number(spec.trackFront);
+  const tr = Number(spec.trackRear);
+  const wr = Number(spec.wheelRadius);
+  if (!Number.isFinite(wb) || !Number.isFinite(tf) || !Number.isFinite(tr) || !Number.isFinite(wr)) {
+    return false;
+  }
+  if (!nearly(wb, LEGACY_MODERN_V07.wheelbase, 1e-4) ||
+      !nearly(tf, LEGACY_MODERN_V07.trackFront, 1e-4) ||
+      !nearly(tr, LEGACY_MODERN_V07.trackRear, 1e-4) ||
+      !nearly(wr, LEGACY_MODERN_V07.wheelRadius, 1e-4)) {
+    return false;
+  }
+  if (spec.tireWidthF != null && !nearly(Number(spec.tireWidthF), LEGACY_MODERN_V07.tireWidthF, 1e-4)) {
+    return false;
+  }
+  if (spec.tireWidthR != null && !nearly(Number(spec.tireWidthR), LEGACY_MODERN_V07.tireWidthR, 1e-4)) {
+    return false;
+  }
+  return true;
+}
+
+function migrateLegacyModernSpec(spec, schemaVersion = 0, requirePreset = true) {
+  if (!spec || typeof spec !== 'object') return spec;
+  if (Number(schemaVersion) >= STORAGE_SCHEMA_VERSION) return spec;
+  if (!isLegacyModernV07Spec(spec, requirePreset)) return spec;
+  return Object.assign({}, spec, {
+    chassisPreset: 'modern',
+    wheelbase: CHASSIS_PRESETS.modern.wheelbase,
+    trackFront: CHASSIS_PRESETS.modern.trackFront,
+    trackRear: CHASSIS_PRESETS.modern.trackRear,
+    wheelRadius: CHASSIS_PRESETS.modern.wheelRadius,
+    tireWidthF: CHASSIS_PRESETS.modern.tireWidthF,
+    tireWidthR: CHASSIS_PRESETS.modern.tireWidthR
+  });
+}
+
 function loadPersistedState() {
   try {
     const rawSetup = localStorage.getItem(STORAGE_KEY_SETUP);
@@ -3944,7 +4012,12 @@ function loadPersistedState() {
       const merged = {};
       if (rawSetup) {
         const parsed = JSON.parse(rawSetup);
-        if (parsed && parsed.spec) Object.assign(merged, parsed.spec);
+        const schemaVersion = parsed && Number.isFinite(Number(parsed.schemaVersion))
+          ? Number(parsed.schemaVersion)
+          : 0;
+        if (parsed && parsed.spec) {
+          Object.assign(merged, migrateLegacyModernSpec(parsed.spec, schemaVersion, true));
+        }
         if (parsed && parsed.setup) Object.assign(merged, parsed.setup);
       }
       if (rawCond) {
@@ -3968,13 +4041,15 @@ function loadPersistedState() {
     if (!rawLegacy) return null;
     const legacy = JSON.parse(rawLegacy);
     if (legacy && typeof legacy === 'object') {
+      const migratedLegacy = migrateLegacyModernSpec(legacy, Number(legacy.schemaVersion) || 0, false);
       // Runtime controls and experiments never survive a storage upgrade.
-      delete legacy.steer;
-      delete legacy.steerDeg;
-      delete legacy.throttle;
-      delete legacy.brake;
-      delete legacy.excitationLoop;
-      delete legacy.excitation;
+      delete migratedLegacy.steer;
+      delete migratedLegacy.steerDeg;
+      delete migratedLegacy.throttle;
+      delete migratedLegacy.brake;
+      delete migratedLegacy.excitationLoop;
+      delete migratedLegacy.excitation;
+      return sanitizeState(migratedLegacy);
     }
     return sanitizeState(legacy);
   } catch (_error) {
@@ -3986,6 +4061,8 @@ function persistRigLayers(layers = ['setup', 'condition', 'view']) {
   try {
     if (layers.includes('setup') || layers.includes('spec')) {
       localStorage.setItem(STORAGE_KEY_SETUP, JSON.stringify({
+        schemaVersion: STORAGE_SCHEMA_VERSION,
+        appVersion: APP_VERSION,
         spec: RIG_CONFIG.spec,
         setup: RIG_CONFIG.setup
       }));
@@ -4732,6 +4809,7 @@ function runSelfTests(source = state) {
 
 Object.assign(FS.core, {
   APP_VERSION,
+  STORAGE_SCHEMA_VERSION,
   GRAVITY,
   DEG,
   RAD,
@@ -6968,7 +7046,7 @@ const _tireCornerScratch = [
 const _tireParamScratch = {
   normalN: 0, surfaceGrip: 1.4, compound: 'C3',
   vPatchX: 0, vPatchZ: 0, fwdX: 1, fwdZ: 0, rightX: 0, rightZ: 1,
-  wheelOmega: 0, wheelRadius: 0.36, prevKappa: 0, prevSigmaY: 0,
+  wheelOmega: 0, wheelRadius: 0.355, prevKappa: 0, prevSigmaY: 0,
   dt: SIM_DT, braking: false, driving: false
 };
 const _drivelineParamScratch = {
@@ -7300,7 +7378,7 @@ function simApplyCruiseInitialCondition(sim) {
   }
   if ((src.regime === 'cruise' || src.regime === 'corner') && Number.isFinite(src.speedKph) && src.speedKph > 0.1) {
     const v0 = src.speedKph / 3.6;
-    const R = sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.36;
+    const R = sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.355;
     const w0 = v0 / R;
     sim.state.vx = v0;
     sim.state.vy = 0;
@@ -8115,9 +8193,9 @@ function simEvaluate(sim, dt = SIM_DT) {
   const targetSpeedMs = (Number.isFinite(source.speedKph) ? source.speedKph : 0) / 3.6;
   const speedHoldEngaged = speedHoldActive && driverBrake <= 1e-3 && targetSpeedMs > 1;
   const wheelOmega = bodyState.wheelOmega || [0, 0, 0, 0];
-  const wheelRadius = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
-  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.305;
-  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.405;
+  const wheelRadius = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.355;
+  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.280;
+  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.375;
   const wheelMaxSpeed = Math.max(
     Math.abs(wheelOmega[0]), Math.abs(wheelOmega[1]),
     Math.abs(wheelOmega[2]), Math.abs(wheelOmega[3])
@@ -8507,7 +8585,7 @@ function simIntegrate(sim, dt) {
             _evalQuat.z = bodyState.qz;
             _evalQuat.w = bodyState.qw;
             const prevRack = Number.isFinite(sim.rackShift) ? sim.rackShift : 0;
-            const slope = Number.isFinite(sim._rackSlope) ? sim._rackSlope : 0.1023;
+            const slope = Number.isFinite(sim._rackSlope) ? sim._rackSlope : 0.1035;
             const hintShift = clamp(prevRack + (targetSteer - prevSteer) * DEG * slope, -0.06, 0.06);
             const nextRack = suspRackForSteer(
               reference.suspension.corners,
@@ -8566,7 +8644,7 @@ function simIntegrate(sim, dt) {
 
   // Integrate four-wheel spin & commit relaxation-length slip states when in tire branch.
   if (evaluation.tireBranch && evaluation.torques && typeof drivelineStepWheel === 'function') {
-    const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+    const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.355;
     const inertias = typeof WHEEL_INERTIA !== 'undefined' ? WHEEL_INERTIA : [1.15, 1.15, 1.45, 1.45];
     if (!bodyState.wheelOmega) bodyState.wheelOmega = [0, 0, 0, 0];
     if (!bodyState.wheelAngle) bodyState.wheelAngle = [0, 0, 0, 0];
@@ -8766,7 +8844,7 @@ function simIntegrate(sim, dt) {
       effectiveCapacity = tirePeakSum;
     }
     const canPark = evaluation.demand <= effectiveCapacity * (1 - SIM_HOLD_HYSTERESIS);
-    const wheelRPost = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+    const wheelRPost = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.355;
     const wheelPostSpeed = bodyState.wheelOmega
       ? Math.max(
         Math.abs(bodyState.wheelOmega[0]), Math.abs(bodyState.wheelOmega[1]),
@@ -8827,6 +8905,20 @@ function simIntegrate(sim, dt) {
   return evaluation;
 }
 
+function simCloneTrim(trim) {
+  if (!trim || typeof trim !== 'object') return null;
+  return Object.assign({}, trim, {
+    u0: trim.u0 ? Object.assign({}, trim.u0) : null,
+    x0: trim.x0 ? Object.assign({}, trim.x0, {
+      wheelOmega: Array.isArray(trim.x0.wheelOmega) ? trim.x0.wheelOmega.slice() : trim.x0.wheelOmega,
+      kappa: Array.isArray(trim.x0.kappa) ? trim.x0.kappa.slice() : trim.x0.kappa,
+      sigmaY: Array.isArray(trim.x0.sigmaY) ? trim.x0.sigmaY.slice() : trim.x0.sigmaY
+    }) : null,
+    aero: trim.aero ? Object.assign({}, trim.aero) : null,
+    rideHeightMm: trim.rideHeightMm ? Object.assign({}, trim.rideHeightMm) : null
+  });
+}
+
 function simCaptureReplaySnapshot(sim, evaluation) {
   if (!sim || !sim.state) return null;
   const st = sim.state;
@@ -8867,6 +8959,7 @@ function simCaptureReplaySnapshot(sim, evaluation) {
     steerApplied: sim.steerApplied || 0,
     contact: sim.contact ? Object.assign({}, sim.contact) : simContactState(),
     maneuverAlteredSpeed: Boolean(sim.maneuverAlteredSpeed),
+    trim: simCloneTrim(sim.trim),
     excitation: exc,
     impulse: imp,
     roadHeight: corners ? [corners[0].roadY, corners[1].roadY, corners[2].roadY, corners[3].roadY] : [0, 0, 0, 0],
@@ -8884,6 +8977,9 @@ function simStep(sim, dt = SIM_DT) {
   simSyncPrevVisual(sim);
   const evaluation = simIntegrate(sim, dt);
   if (evaluation && evaluation.contactNext) sim.contact = evaluation.contactNext;
+  if (sim.excitation && sim.excitation.loop) {
+    simAdvanceExcitationLoop(sim);
+  }
   if (typeof sim.onSample === 'function' && evaluation && (sim.stepCount % SIM_SAMPLE_STRIDE === 0)) {
     // Evaluate post-integration state & time non-destructively (strictly
     // restoring cornerSeed & cornerRatio for O1) so Oscilloscope scalar traces
@@ -8927,7 +9023,7 @@ function simStep(sim, dt = SIM_DT) {
     const rhRBase = typeof DESIGN_RIDE_HEIGHT_R === 'number' ? DESIGN_RIDE_HEIGHT_R : 45;
     const rhF = rhFBase + 0.5 * (corners[0].cornerRelY + corners[1].cornerRelY) * 1000;
     const rhR = rhRBase + 0.5 * (corners[2].cornerRelY + corners[3].cornerRelY) * 1000;
-    const wheelR = sim.reference && sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.36;
+    const wheelR = sim.reference && sim.reference.dims && sim.reference.dims.R > 0.05 ? sim.reference.dims.R : 0.355;
     const wOm = sim.state.wheelOmega || [0, 0, 0, 0];
     const speedKph = Math.hypot(sim.state.vx, sim.state.vz) * 3.6;
     const alphaF = 0.5 * ((corners[0].tire ? corners[0].tire.alphaDeg : 0) + (corners[1].tire ? corners[1].tire.alphaDeg : 0));
@@ -8977,9 +9073,6 @@ function simStep(sim, dt = SIM_DT) {
       replay: replaySnap
     });
   }
-  if (sim.excitation && sim.excitation.loop) {
-    simAdvanceExcitationLoop(sim);
-  }
   return evaluation;
 }
 
@@ -8993,6 +9086,7 @@ function simAdvance(sim, frameDt) {
   if (!sim || !sim.running || !sim.state) return 0;
   const wallDt = Number.isFinite(frameDt) && frameDt > 0 ? frameDt : 0;
   const accepted = Math.min(wallDt, SIM_MAX_FRAME_DT);
+  const prevAcc = sim.accumulator;
   sim.accumulator += accepted;
   let dropped = wallDt - accepted;
   if (sim.accumulator > SIM_MAX_BACKLOG) {
@@ -9009,7 +9103,16 @@ function simAdvance(sim, frameDt) {
   sim.lastFrameDt = wallDt;
   sim.lastAdvance = steps * SIM_DT;
   sim.droppedTime = (sim.droppedTime || 0) + dropped;
-  sim.timeScale = wallDt > 0 ? sim.lastAdvance / wallDt : 1;
+  if (wallDt > 0) {
+    if (wallDt < SIM_DT && steps <= 1) {
+      const progressed = sim.lastAdvance + (sim.accumulator - prevAcc);
+      sim.timeScale = Math.max(0, progressed / wallDt);
+    } else {
+      sim.timeScale = sim.lastAdvance / wallDt;
+    }
+  } else {
+    sim.timeScale = 1;
+  }
   return steps;
 }
 
@@ -9217,6 +9320,7 @@ function simBuildModel(sim, source = state, options = null) {
   const damperCompressionRate = new Array(cornerCount);
   const torsionTwistDeg = new Array(cornerCount);
   const torsionTorqueNm = new Array(cornerCount);
+  const torsionDeltaTorqueNm = new Array(cornerCount);
   for (let i = 0; i < cornerCount; i += 1) {
     const corner = corners[i];
     if (designRow && Number.isFinite(corner.coilLength)) {
@@ -9232,10 +9336,21 @@ function simBuildModel(sim, source = state, options = null) {
     } else {
       torsionTwistDeg[i] = 0;
     }
-    const dThetaDy = (reference.torsionRatio && Number.isFinite(i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear))
-      ? (i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear)
-      : (i < 2 ? 12.0337 : 9.1791);
-    torsionTorqueNm[i] = Math.max(0, corner.springForce) / Math.max(dThetaDy, 1e-3);
+    const row = designRow && designRow[i] ? designRow[i] : null;
+    if (row && Number.isFinite(row.torsionRate) && corner.solved && Number.isFinite(corner.solved.rockerAngle)) {
+      const tTotal = -row.torsionRate * (corner.solved.rockerAngle - row.refAngle);
+      const tDelta = -row.torsionRate * (corner.solved.rockerAngle - row.rockerAngle0);
+      torsionTorqueNm[i] = Math.abs(tTotal) < 1e-12 ? 0 : tTotal;
+      torsionDeltaTorqueNm[i] = Math.abs(tDelta) < 1e-12 ? 0 : tDelta;
+    } else {
+      const dThetaDy = (reference.torsionRatio && Number.isFinite(i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear))
+        ? (i < 2 ? reference.torsionRatio.front : reference.torsionRatio.rear)
+        : (i < 2 ? 12.0337 : 9.1791);
+      const tTotal = Math.max(0, corner.springForce) / Math.max(dThetaDy, 1e-3);
+      const tDelta = (corner.springForce - (reference.baseLoads ? reference.baseLoads[i] : 0)) / Math.max(dThetaDy, 1e-3);
+      torsionTorqueNm[i] = Math.abs(tTotal) < 1e-12 ? 0 : tTotal;
+      torsionDeltaTorqueNm[i] = Math.abs(tDelta) < 1e-12 ? 0 : tDelta;
+    }
     if (Number.isFinite(corner.lengthDot)) {
       damperCompressionRate[i] = -corner.lengthDot;
     } else {
@@ -9243,9 +9358,36 @@ function simBuildModel(sim, source = state, options = null) {
       damperCompressionRate[i] = -corner.cornerVelocityY * ratio;
     }
   }
+  const computeArbTorque = (axle, leftIdx, rightIdx, leverM, defaultRArm, defaultSTh) => {
+    const rightCorner = corners[rightIdx];
+    const fRight = rightCorner && Number.isFinite(rightCorner.arbForce) ? rightCorner.arbForce : 0;
+    const rate = reference.arbRate && Number.isFinite(reference.arbRate[axle]) ? reference.arbRate[axle] : 0;
+    if (!(rate > 0) || Math.abs(fRight) < 1e-6) return 0;
+    const leftCorner = corners[leftIdx];
+    const geomCorner = reference.suspension && reference.suspension.corners ? reference.suspension.corners[rightIdx] : null;
+    const arm = geomCorner && geomCorner.rocker && geomCorner.rocker.arbArm ? geomCorner.rocker.arbArm : null;
+    const rArb = arm ? Math.hypot(arm.x, arm.y) : defaultRArm;
+    const sThFor = (corner, idx) => {
+      if (corner && corner.solved && corner.solved.ok && Number.isFinite(corner.solved.dThetaDy) && Math.abs(corner.solved.dThetaDy) > 1e-3) {
+        return Math.abs(corner.solved.dThetaDy);
+      }
+      if (designRow && designRow[idx] && Number.isFinite(designRow[idx].dThetaDy) && Math.abs(designRow[idx].dThetaDy) > 1e-3) {
+        return Math.abs(designRow[idx].dThetaDy);
+      }
+      return defaultSTh;
+    };
+    const sThAxle = 0.5 * (sThFor(leftCorner, leftIdx) + sThFor(rightCorner, rightIdx));
+    const linkRatio = Math.max(sThAxle * rArb, 1e-4);
+    const torque = (fRight * leverM) / linkRatio;
+    return Math.abs(torque) < 1e-12 ? 0 : torque;
+  };
+  const arbForceTransferN = {
+    front: corners[1] && Number.isFinite(corners[1].arbForce) && Math.abs(corners[1].arbForce) >= 1e-12 ? corners[1].arbForce : 0,
+    rear: corners[3] && Number.isFinite(corners[3].arbForce) && Math.abs(corners[3].arbForce) >= 1e-12 ? corners[3].arbForce : 0
+  };
   const arbTorqueNm = {
-    front: corners[1] ? Math.abs(corners[1].arbForce) * 0.105 : 0,
-    rear: corners[3] ? Math.abs(corners[3].arbForce) * 0.135 : 0
+    front: computeArbTorque('front', 0, 1, 0.105, 0.039446, 12.0337),
+    rear: computeArbTorque('rear', 2, 3, 0.135, 0.040249, 9.1791)
   };
   const aeroDownforceN = evaluation.aero ? evaluation.aero.downforceN : 0;
   const forceError = Math.abs(sumLoads + reference.mass * vertical[1] - aeroDownforceN);
@@ -9298,7 +9440,7 @@ function simBuildModel(sim, source = state, options = null) {
     steerApplied: sim.steerApplied || 0
   };
 
-  const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
+  const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.355;
   const wheelOmega = state.wheelOmega ? state.wheelOmega.slice() : [0, 0, 0, 0];
   const wheelAngle = state.wheelAngle ? state.wheelAngle.slice() : [0, 0, 0, 0];
   const wheelSpeedKph = wheelOmega.map((w) => w * wheelR * 3.6);
@@ -9415,7 +9557,9 @@ function simBuildModel(sim, source = state, options = null) {
     damperCompressionRate,
     torsionTwistDeg,
     torsionTorqueNm,
+    torsionDeltaTorqueNm,
     arbTorqueNm,
+    arbForceTransferN,
     springForce: corners.map((corner) => corner.springForce),
     dampingForce: corners.map((corner) => corner.dampingForce),
     arbForce: corners.map((corner) => corner.arbForce),
@@ -9484,6 +9628,7 @@ function simBuildReplayModel(sim, snap, source = state, meta = null) {
   const savedExcitation = sim.excitation;
   const savedImpulse = sim.impulse;
   const savedManeuverAlteredSpeed = sim.maneuverAlteredSpeed;
+  const savedTrim = sim.trim;
   const savedFlags = sim.flags;
   const savedSolverDegraded = sim.solverDegraded;
   const savedSolverFailed = sim.solverFailed;
@@ -9520,6 +9665,9 @@ function simBuildReplayModel(sim, snap, source = state, meta = null) {
     sim.excitation = snap.excitation ? Object.assign({}, snap.excitation) : null;
     sim.impulse = snap.impulse ? Object.assign({}, snap.impulse) : null;
     sim.maneuverAlteredSpeed = Boolean(snap.maneuverAlteredSpeed);
+    if (Object.prototype.hasOwnProperty.call(snap, 'trim')) {
+      sim.trim = simCloneTrim(snap.trim);
+    }
     sim.flags = snap.flags ? Object.assign({}, snap.flags) : savedFlags;
     sim.solverDegraded = Boolean(snap.solverDegraded);
     sim.solverFailed = Boolean(snap.solverFailed);
@@ -9561,6 +9709,7 @@ function simBuildReplayModel(sim, snap, source = state, meta = null) {
     sim.excitation = savedExcitation;
     sim.impulse = savedImpulse;
     sim.maneuverAlteredSpeed = savedManeuverAlteredSpeed;
+    sim.trim = savedTrim;
     sim.flags = savedFlags;
     sim.solverDegraded = savedSolverDegraded;
     sim.solverFailed = savedSolverFailed;
@@ -10256,7 +10405,7 @@ if (typeof FS !== 'undefined' && FS && FS.aero) {
    08-trim.js — steady-state operating point trim solver (cruise & corner)
    ========================================================================= */
 
-const TRIM_MAX_RACK_M = 0.0325; // slightly beyond ±18° rack (~32.15 mm)
+const TRIM_MAX_RACK_M = 0.0335; // slightly beyond ±18° rack (~32.5–32.7 mm on 2026 geometry)
 const TRIM_MAX_KAPPA = 0.32;
 const TRIM_MAX_USAGE = 0.992;
 
@@ -10351,7 +10500,7 @@ function trimInvertTireKappa(fxTarget, fMax, cx, cy, sigmaY) {
 
 /** Exact inverse of tireEvaluateCorner's kappaSS formula for wheel spin omega. */
 function trimOmegaFromKappa(vLong, kappa, wheelRadius) {
-  const R = wheelRadius > 0.05 ? wheelRadius : 0.36;
+  const R = wheelRadius > 0.05 ? wheelRadius : 0.355;
   const vEps = typeof TIRE_V_EPS === 'number' ? TIRE_V_EPS : 0.8;
   const k = clamp(kappa, -0.95, 0.92);
   const absVLong = Math.abs(vLong);
@@ -10455,9 +10604,9 @@ function trimEvaluateCandidate(scratch, v0, r0, z, isCorner) {
   const source = reference.source;
   const mass = reference.mass;
   const inertia = reference.inertia;
-  const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.36;
-  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.305;
-  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.405;
+  const wheelR = reference.dims && reference.dims.R > 0.05 ? reference.dims.R : 0.355;
+  const wF = reference.dims && reference.dims.wF > 0.1 ? reference.dims.wF : 0.280;
+  const wR = reference.dims && reference.dims.wR > 0.1 ? reference.dims.wR : 0.375;
   const muSurface = Number.isFinite(source.friction) ? source.friction : DEFAULTS.friction;
   const comp = typeof tireGetCompound === 'function' ? tireGetCompound(source.tireCompound || 'C3') : { cx: 20.5, cy: 19.5 };
   const maxDriveTorque = Number.isFinite(source.maxDriveTorque) ? source.maxDriveTorque : DEFAULTS.maxDriveTorque;
@@ -10634,7 +10783,7 @@ function trimSolveCruise(scratch, v0, zInit, maxIter = 16) {
   const estDrag = aeroCfg && aeroCfg.enabled !== false ? 0.5 * (aeroCfg.rho || 1.225) * aeroCfg.cdA * v0 * v0 : 0;
   const estDown = aeroCfg && aeroCfg.enabled !== false ? 0.5 * (aeroCfg.rho || 1.225) * aeroCfg.clA * v0 * v0 : 0;
   const estRR = 0.012 * (scratch.reference.totalWeight + estDown);
-  const wheelR = scratch.reference.dims && scratch.reference.dims.R > 0.05 ? scratch.reference.dims.R : 0.36;
+  const wheelR = scratch.reference.dims && scratch.reference.dims.R > 0.05 ? scratch.reference.dims.R : 0.355;
   const wNom = v0 / wheelR;
   const powerKnee = typeof DRIVELINE_POWER_KNEE_RAD === 'number' ? DRIVELINE_POWER_KNEE_RAD : 150;
   const powerFactor = wNom > powerKnee ? powerKnee / wNom : 1;
@@ -12290,6 +12439,10 @@ function createMaterials() {
 /* ------------------------------ lighting & environment ------------------------------ */
 
 function setupEnvironment() {
+  if (S.envRT && typeof S.envRT.dispose === 'function') {
+    S.envRT.dispose();
+    S.envRT = null;
+  }
   // Build a procedural floating-point HDR 3D studio lightformer rig and bake it
   // via PMREMGenerator.fromScene — zero external .hdr files, sculpted specular
   // ribbons so glacier pearl paint never clips while dark twill carbon, floor
@@ -13834,6 +13987,21 @@ function initCameraControls() {
   const onPointerDown = (event) => {
     if (!CAMERA.enabled) return;
     if (event.pointerType === 'mouse' && event.button > 2) return;
+    // Release focus from buttons/sliders/controls before event.preventDefault()
+    // so dragging the 3D viewport never traps Space / X / F / , / . hotkeys.
+    const active = document.activeElement;
+    if (active && active !== el && active !== document.body && typeof active.blur === 'function') {
+      const tag = active.tagName ? active.tagName.toLowerCase() : '';
+      const inputType = tag === 'input' ? (active.type || '').toLowerCase() : '';
+      const isTextInput =
+        tag === 'textarea' ||
+        tag === 'select' ||
+        Boolean(active.isContentEditable) ||
+        (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'range'].includes(inputType));
+      if (!isTextInput) {
+        active.blur();
+      }
+    }
     const pan = event.button === 2 || event.button === 1 || event.shiftKey;
     CAMERA.pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (CAMERA.pointers.size === 1) {
@@ -13985,9 +14153,15 @@ function initCameraControls() {
       }
       event.preventDefault();
       event.stopPropagation();
-    } else if (['+', '=', '-', '_', 'PageUp', 'PageDown'].includes(key)) {
+    } else if (
+      key === 'PageUp' ||
+      key === 'PageDown' ||
+      event.code === 'NumpadAdd' ||
+      event.code === 'NumpadSubtract' ||
+      (event.shiftKey && ['+', '_', '=', '-'].includes(key))
+    ) {
       markCameraManual();
-      const zoomIn = key === '+' || key === '=' || key === 'PageUp';
+      const zoomIn = key === 'PageUp' || event.code === 'NumpadAdd' || key === '+' || key === '=';
       zoomCameraAt(centerX, centerY, zoomIn ? 0.88 : 1.14);
       event.preventDefault();
       event.stopPropagation();
@@ -14218,7 +14392,7 @@ function initScene() {
   S.renderer.toneMappingExposure = 1.0;
   S.renderer.shadowMap.enabled = true;
   S.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  S.renderer.domElement.setAttribute('aria-label', '方程式赛车三维动态底盘台；方向键旋转，Shift 加方向键平移，加减键或 PageUp、PageDown 缩放');
+  S.renderer.domElement.setAttribute('aria-label', '方程式赛车三维动态底盘台；方向键旋转，Shift 加方向键平移，Shift 加减键或 PageUp、PageDown 缩放');
   S.renderer.domElement.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight ArrowUp ArrowDown Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown + - PageUp PageDown');
   S.renderer.domElement.setAttribute('tabindex', '0');
   S.host.appendChild(S.renderer.domElement);
@@ -20239,7 +20413,7 @@ function buildRockerAssembly(corner, group) {
   splineRing.castShadow = true;
   rockerGroup.add(splineRing);
 
-  // Hub alignment index mark oriented to +Y at design rest (angle = baseAngle).
+  // Hub alignment index mark oriented to +Y at static datum (updated to rockerAngle0 in updateSuspension).
   const hubKey = new THREE.Mesh(CAR.shared.box, MAT.torsionIndex || MAT.arbAdjuster);
   hubKey.scale.set(0.0024, 0.0026, 0.0095);
   hubKey.rotation.z = -baseAngle;
@@ -20255,6 +20429,9 @@ function buildRockerAssembly(corner, group) {
 
   corner.rocker.mesh = rockerGroup;
   corner.rocker.plate = plate;
+  corner.rocker.hubKey = hubKey;
+  corner.rocker.hubKeyInboardZ = inboardZ;
+  corner.rocker.hubKeyDatum = baseAngle;
 }
 
 /**
@@ -20324,8 +20501,14 @@ function createTwistedBarGeometry(zStart, zEnd, radius, axialSegs, radialSegs) {
   }
 
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  const normAttr = new THREE.BufferAttribute(normals, 3);
+  if (typeof THREE.DynamicDrawUsage !== 'undefined') {
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    normAttr.setUsage(THREE.DynamicDrawUsage);
+  }
+  geometry.setAttribute('position', posAttr);
+  geometry.setAttribute('normal', normAttr);
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingSphere();
@@ -20431,29 +20614,23 @@ function applyTorsionThermalMaterial(material, loadRatio, outArcColor) {
   material.emissiveIntensity = emissiveInt;
 }
 
-function applyArbThermalMaterial(material, signedTwistRad, arbForceN, outArcColor) {
-  // Dual-polarity roll resistance: zero twist (static / pure heave) stays neutral
-  // cool steel; +polarity shifts Electric Cyan -> Deep Cobalt; -polarity shifts
-  // Amber Gold -> Signal Orange-Red.
-  if (Math.abs(signedTwistRad) < 0.002) {
+function applyArbThermalMaterial(material, signedTorqueNm, arbForceN, signedRollTwistRad, outArcColor) {
+  // Dual-polarity roll resistance (unified for Front & Rear via signed roll torque):
+  // zero ARB stiffness or pure heave stays strictly neutral cool steel (#8896a8, emissive 0);
+  // +polarity (right wheel resists compression / +bank) shifts Warm Amber -> Signal Orange-Red;
+  // -polarity (left wheel resists compression / -bank) shifts Electric Cyan -> Deep Cobalt.
+  const absTorque = Math.abs(signedTorqueNm);
+  const absForce = Math.abs(arbForceN);
+  if (absTorque < 1e-3 || absForce < 1e-3 || Math.abs(signedRollTwistRad) < 1e-4) {
     material.color.copy(_arbColNeutral);
     material.emissive.setHex(0x000000);
     material.emissiveIntensity = 0;
     if (outArcColor) outArcColor.copy(_arcColCyan);
     return 0;
   }
-  const u = clamp(Math.max(Math.abs(arbForceN) / 1400, (Math.abs(signedTwistRad) - 0.002) / 0.14), 0, 1);
-  if (signedTwistRad > 0) {
-    if (u <= 0.45) {
-      const t = u / 0.45;
-      _vizColor.copy(_arbColNeutral).lerp(_arbColCool1, 0.35 + 0.65 * t);
-      if (outArcColor) outArcColor.copy(_arcColCyan);
-    } else {
-      const t = (u - 0.45) / 0.55;
-      _vizColor.copy(_arbColCool1).lerp(_arbColCool2, t);
-      if (outArcColor) outArcColor.copy(_arcColCyan).lerp(_arcColCobalt, t);
-    }
-  } else {
+  const u = clamp(Math.max(absForce / 1400, absTorque / 450), 0, 1);
+  const polarity = signedTorqueNm !== 0 ? Math.sign(signedTorqueNm) : Math.sign(arbForceN);
+  if (polarity > 0) {
     if (u <= 0.45) {
       const t = u / 0.45;
       _vizColor.copy(_arbColNeutral).lerp(_arbColWarm1, 0.35 + 0.65 * t);
@@ -20462,6 +20639,16 @@ function applyArbThermalMaterial(material, signedTwistRad, arbForceN, outArcColo
       const t = (u - 0.45) / 0.55;
       _vizColor.copy(_arbColWarm1).lerp(_arbColWarm2, t);
       if (outArcColor) outArcColor.copy(_arcColAmber).lerp(_arcColRed, t);
+    }
+  } else {
+    if (u <= 0.45) {
+      const t = u / 0.45;
+      _vizColor.copy(_arbColNeutral).lerp(_arbColCool1, 0.35 + 0.65 * t);
+      if (outArcColor) outArcColor.copy(_arcColCyan);
+    } else {
+      const t = (u - 0.45) / 0.55;
+      _vizColor.copy(_arbColCool1).lerp(_arbColCool2, t);
+      if (outArcColor) outArcColor.copy(_arcColCyan).lerp(_arcColCobalt, t);
     }
   }
   material.color.copy(_vizColor);
@@ -20500,7 +20687,11 @@ function createTorqueArcArrow(parent, { key, kind, position, radius, tubeRadius 
     }
   }
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const arcPosAttr = new THREE.BufferAttribute(positions, 3);
+  if (typeof THREE.DynamicDrawUsage !== 'undefined') {
+    arcPosAttr.setUsage(THREE.DynamicDrawUsage);
+  }
+  geometry.setAttribute('position', arcPosAttr);
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), radius + 0.025);
 
@@ -21156,6 +21347,7 @@ function buildAntiRollBars(corners, group) {
     CAR.arbs.push({
       axle: axleName,
       rightCornerIdx: axleName === 'front' ? 1 : 3,
+      polaritySign: left.rocker.arbArm.x >= 0 ? 1 : -1,
       barRoot,
       barMesh,
       barGeo,
@@ -21172,9 +21364,11 @@ function buildAntiRollBars(corners, group) {
       sides,
       bladeAngle: 0,
       twistDeg: 0,
+      kinematicTwistDeg: 0,
       signedTwistDeg: 0,
       visualSpanDeg: 0,
       arbForceN: 0,
+      torqueNm: 0,
       ringSampleDeg: barGeo.ringSampleDeg,
       maxRadiusErrMm: 0,
       stretchMm: 0,
@@ -21261,7 +21455,9 @@ function updateAntiRollBars(model) {
       const dR = shortestAngleDelta(angles[1], arb.sides[1].restAngle);
       const diff = dR - dL;
       const mid = 0.5 * (dL + dR);
-      arb.signedTwistDeg = diff * RAD;
+      const rollTwistRad = arb.polaritySign * diff;
+      arb.kinematicTwistDeg = diff * RAD;
+      arb.signedTwistDeg = rollTwistRad * RAD;
       arb.twistDeg = Math.abs(arb.signedTwistDeg);
       maxTwist = Math.max(maxTwist, arb.twistDeg);
 
@@ -21274,20 +21470,35 @@ function updateAntiRollBars(model) {
       arb.visualSpanDeg = (theta1 - theta0) * RAD;
       arb.maxRadiusErrMm = arb.barGeo.maxRadiusErrMm;
 
-      // Layer 2: Dual-polarity shear-stress thermal tinting.
-      const arbForceN = model.arbForce && Number.isFinite(model.arbForce[arb.rightCornerIdx])
-        ? model.arbForce[arb.rightCornerIdx]
-        : 0;
+      // Layer 2: Dual-polarity shear-stress thermal tinting using signed vehicle roll-resistance
+      // torque & force transfer (unified for Front & Rear; strictly neutral when ARB stiffness = 0).
+      const arbForceN = (model.arbForceTransferN && Number.isFinite(model.arbForceTransferN[arb.axle]))
+        ? model.arbForceTransferN[arb.axle]
+        : (model.arbForce && Number.isFinite(model.arbForce[arb.rightCornerIdx])
+          ? model.arbForce[arb.rightCornerIdx]
+          : 0);
+      const rawModelTorque = (model.arbTorqueNm && Number.isFinite(model.arbTorqueNm[arb.axle]))
+        ? model.arbTorqueNm[arb.axle]
+        : null;
+      const fallbackLinkRatio = arb.axle === 'front' ? 0.4747 : 0.3695;
+      let signedTorqueNm = rawModelTorque != null
+        ? rawModelTorque
+        : (arbForceN * arb.armLength / fallbackLinkRatio);
+      if (Math.abs(arbForceN) < 1e-6) {
+        signedTorqueNm = 0;
+      } else if (signedTorqueNm * arbForceN < 0) {
+        signedTorqueNm = Math.sign(arbForceN) * Math.abs(signedTorqueNm);
+      }
       arb.arbForceN = arbForceN;
-      const uArb = applyArbThermalMaterial(arb.barMaterial, diff, arbForceN, _vizEmissive);
+      arb.torqueNm = signedTorqueNm;
+      const uArb = applyArbThermalMaterial(arb.barMaterial, signedTorqueNm, arbForceN, rollTwistRad, _vizEmissive);
 
-      // Layer 3: Coaxial 3D curved restoring-torque arc arrow (hidden when twist ~ 0).
-      const arbTorqueApprox = Math.abs(arbForceN) * arb.armLength;
-      arb.torqueNm = arbTorqueApprox;
+      // Layer 3: Coaxial 3D curved restoring-torque arc arrow (hidden when torque ~ 0 or ARB = 0%).
       if (arb.torqueArrow) {
-        const sweepDeg = Math.abs(diff) < 0.002 ? 0 : (28 + uArb * 222);
-        const restoreDir = Math.abs(diff) < 0.002 ? 0 : -Math.sign(diff);
-        updateTorqueArcArrow(arb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, arbTorqueApprox);
+        const arbActive = Math.abs(signedTorqueNm) >= 1e-3 && Math.abs(arbForceN) >= 1e-3 && Math.abs(rollTwistRad) >= 1e-4;
+        const sweepDeg = !arbActive ? 0 : (28 + uArb * 222);
+        const restoreDir = !arbActive ? 0 : (signedTorqueNm > 0 ? 1 : -1);
+        updateTorqueArcArrow(arb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, Math.abs(signedTorqueNm));
       }
     }
     arb.stretchMm = axleStretch;
@@ -21835,6 +22046,15 @@ function updateSuspension(model) {
     const zeroRockerAngle = (designRow && Number.isFinite(designRow.rockerAngle0))
       ? designRow.rockerAngle0
       : corner.rocker.baseAngle;
+    if (corner.rocker.hubKey && Math.abs(zeroRockerAngle - corner.rocker.hubKeyDatum) > 1e-6) {
+      corner.rocker.hubKeyDatum = zeroRockerAngle;
+      corner.rocker.hubKey.rotation.z = -zeroRockerAngle;
+      corner.rocker.hubKey.position.set(
+        Math.sin(zeroRockerAngle) * 0.013,
+        Math.cos(zeroRockerAngle) * 0.013,
+        corner.rocker.hubKeyInboardZ
+      );
+    }
     const twistRad = corner.angle - zeroRockerAngle;
     CAR.diag.torsionTwistDeg[i] = twistRad * RAD;
     for (const tb of CAR.torsionBars || []) {
@@ -21848,32 +22068,39 @@ function updateSuspension(model) {
       // Layer 3b: Exact 1:1 physical angular displacement on the end-face vernier needle.
       if (tb.vernierNeedle) tb.vernierNeedle.rotation.z = twistRad;
 
-      // Layer 2: Real-time shear-stress thermal heat-map tinting from torsion-bar torque.
+      // Layer 2: Real-time shear-stress thermal heat-map tinting from exact Hookean torsion-bar torque.
       const dThetaDy = (model.torsionRatio && Number.isFinite(corner.front ? model.torsionRatio.front : model.torsionRatio.rear))
         ? (corner.front ? model.torsionRatio.front : model.torsionRatio.rear)
         : (corner.front ? 12.0337 : 9.1791);
-      const springForce = model.springForce && Number.isFinite(model.springForce[i])
-        ? model.springForce[i]
-        : (model.loads && Number.isFinite(model.loads[i]) ? model.loads[i] : 1950);
       const levelLoad = model.levelLoads && Number.isFinite(model.levelLoads[i])
         ? model.levelLoads[i]
         : 1950;
       const torsionRate = model.torsionBarRate && Number.isFinite(model.torsionBarRate[i])
         ? model.torsionBarRate[i]
         : (corner.front ? 966.78 : 1898.99);
-      const torqueNm = Math.max(0, springForce) / Math.max(dThetaDy, 1e-3);
-      const deltaTorqueNm = -torsionRate * twistRad;
-      const loadRatio = Math.max(0, springForce) / Math.max(levelLoad, 1);
+      const deltaTorqueNm = (model.torsionDeltaTorqueNm && Number.isFinite(model.torsionDeltaTorqueNm[i]))
+        ? model.torsionDeltaTorqueNm[i]
+        : (-torsionRate * twistRad);
+      const torqueNm = (model.torsionTorqueNm && Number.isFinite(model.torsionTorqueNm[i]))
+        ? model.torsionTorqueNm[i]
+        : ((designRow && Number.isFinite(designRow.refAngle))
+          ? -torsionRate * (corner.angle - designRow.refAngle)
+          : Math.max(0, model.springForce && Number.isFinite(model.springForce[i]) ? model.springForce[i] : levelLoad) / Math.max(dThetaDy, 1e-3));
+      const refTorqueNm = (designRow && Number.isFinite(designRow.refAngle))
+        ? Math.max(1, Math.abs(-torsionRate * (zeroRockerAngle - designRow.refAngle)))
+        : Math.max(1, levelLoad / Math.max(dThetaDy, 1e-3));
+      const loadRatio = Math.max(0, torqueNm) / refTorqueNm;
       tb.torqueNm = torqueNm;
       tb.deltaTorqueNm = deltaTorqueNm;
       applyTorsionThermalMaterial(tb.material, loadRatio, _vizEmissive);
 
-      // Layer 3a: Coaxial 3D curved restoring-torque arc arrow at the rocker end.
+      // Layer 3a: Coaxial 3D curved restoring-torque arc arrow matching the true physical
+      // restoring sense of the torsion bar (+1 CCW when T > 0, -1 CW when T < 0).
       if (tb.torqueArrow) {
-        const sweepDeg = torqueNm < 5 ? 0 : clamp((torqueNm / 560) * 240, 18, 250);
-        // Restoring torque opposes compression twist (-Z -> +1 CCW restoring torque).
-        const restoreDir = torqueNm < 5 ? 0 : 1;
-        updateTorqueArcArrow(tb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, torqueNm);
+        const absTorqueNm = Math.abs(torqueNm);
+        const sweepDeg = absTorqueNm < 5 ? 0 : clamp((absTorqueNm / 560) * 240, 18, 250);
+        const restoreDir = absTorqueNm < 5 ? 0 : (torqueNm > 0 ? 1 : -1);
+        updateTorqueArcArrow(tb.torqueArrow, sweepDeg, restoreDir, _vizEmissive, absTorqueNm);
       }
     }
     // Rocker arm tips in body-local coordinates.
@@ -22704,14 +22931,19 @@ function syncExcitationLoopUI(model = UI.lastModel) {
 
 function stopActiveExcitationUI({ toast = true } = {}) {
   const activeLabel = (SIM && SIM.excitation && SIM.excitation.label) ? SIM.excitation.label : '';
+  const wasReplay = typeof getReplayState === 'function' && getReplayState().active;
   if (SIM && typeof simStopExcitation === 'function') simStopExcitation(SIM);
   RIG_CONFIG.input.excitation = null;
   if (typeof oscEndRun === 'function') oscEndRun();
-  const model = typeof liveModel === 'function' ? liveModel() : UI.lastModel;
-  if (model) {
-    refreshTelemetry(model);
+  if (wasReplay && typeof exitReplay === 'function') {
+    exitReplay({ resume: false, silent: true });
   } else {
-    syncSimControls(UI.lastModel);
+    const model = typeof liveModel === 'function' ? liveModel() : UI.lastModel;
+    if (model) {
+      refreshTelemetry(model);
+    } else {
+      syncSimControls(UI.lastModel);
+    }
   }
   if (toast && activeLabel) showToast(`已停止循环工况：${activeLabel}`);
 }
@@ -22841,7 +23073,10 @@ function updatePlaybackButtons() {
     button.setAttribute('aria-pressed', String(matches));
   });
   const topCycle = document.getElementById('btnTopSpeedCycle');
-  if (topCycle) topCycle.textContent = rate + '×';
+  if (topCycle) {
+    topCycle.textContent = rate + '×';
+    topCycle.setAttribute('aria-label', `当前播放倍率 ${rate}×，点击循环切换`);
+  }
   const idx = rates.findIndex((r) => Math.abs(r - rate) < 1e-3);
   const topDown = document.getElementById('btnTopSpeedDown');
   const topUp = document.getElementById('btnTopSpeedUp');
@@ -24242,7 +24477,10 @@ function syncSimControls(model = UI.lastModel) {
     topbarTransport.classList.toggle('is-replay', isReplay);
   }
   const topToggle = document.getElementById('btnTopSimToggle');
-  if (topToggle) topToggle.textContent = running ? '暂停' : '继续';
+  if (topToggle) {
+    topToggle.textContent = running ? '暂停' : '继续';
+    topToggle.setAttribute('aria-label', isReplay ? '退出回放定格并继续仿真 (Space)' : (running ? '暂停仿真 (Space)' : '继续仿真 (Space)'));
+  }
   setText('topSimClock', `${simTime.toFixed(3)} s`);
   const topReplayBadge = document.getElementById('topReplayBadge');
   if (topReplayBadge) topReplayBadge.hidden = !isReplay;
@@ -24454,6 +24692,20 @@ function refreshElasticCard(model) {
   const sim = model.sim || null;
   const running = !isReplay && (sim ? sim.running : (SIM ? SIM.running : true));
   const t = sim && Number.isFinite(sim.time) ? sim.time : 0;
+  const units = state.units === 'kg' ? 'kg' : 'N';
+  const fUnit = unitDisplay();
+  const formatSignedForce = (newtons) => {
+    if (!Number.isFinite(newtons)) return '—';
+    return units === 'kg' ? formatSigned(newtons / GRAVITY, 1) : formatSigned(newtons, 0);
+  };
+  const formatPositiveForce = (newtons) => {
+    if (!Number.isFinite(newtons)) return '—';
+    if (units === 'kg') {
+      const kg = newtons / GRAVITY;
+      return formatFixed(Math.abs(kg) < 0.05 ? 0 : kg, 1);
+    }
+    return String(Math.abs(newtons) < 0.5 ? 0 : Math.round(newtons));
+  };
   card.classList.toggle('is-replay', isReplay);
 
   const steerDeg = sim && Number.isFinite(sim.steerApplied)
@@ -24462,56 +24714,56 @@ function refreshElasticCard(model) {
   setText('elasticSteer', `${formatSigned(steerDeg, 1)}°`);
   setText('elasticClockTag', isReplay ? `定格 ${t.toFixed(3)}s` : (running ? '实时' : `暂停 ${t.toFixed(3)}s`));
 
-  const carTbs = (typeof CAR !== 'undefined' && CAR && Array.isArray(CAR.torsionBars)) ? CAR.torsionBars : [];
   const twistArr = Array.isArray(model.torsionTwistDeg) ? model.torsionTwistDeg : [0, 0, 0, 0];
-  const torqueArr = Array.isArray(model.torsionTorqueNm) ? model.torsionTorqueNm : null;
+  const torqueArr = Array.isArray(model.torsionTorqueNm) ? model.torsionTorqueNm : [0, 0, 0, 0];
   const dampArr = Array.isArray(model.dampingForce) ? model.dampingForce : [0, 0, 0, 0];
   const strokeArr = Array.isArray(model.springCompressionMm) ? model.springCompressionMm : [0, 0, 0, 0];
   const bumpArr = Array.isArray(model.bumpStopForce) ? model.bumpStopForce : [0, 0, 0, 0];
 
   for (let i = 0; i < CORNERS.length; i += 1) {
     const key = CORNERS[i].key;
-    const tb = carTbs.find((entry) => entry && entry.corner && entry.corner.key === key) || null;
-    const twistDeg = Number.isFinite(twistArr[i]) ? twistArr[i] : (tb && Number.isFinite(tb.twistDeg) ? tb.twistDeg : 0);
-    const torqueNm = (torqueArr && Number.isFinite(torqueArr[i]))
-      ? torqueArr[i]
-      : (tb && Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0);
+    const twistDeg = Number.isFinite(twistArr[i]) ? twistArr[i] : 0;
+    const torqueNm = Number.isFinite(torqueArr[i]) ? torqueArr[i] : 0;
     const dampN = Number.isFinite(dampArr[i]) ? dampArr[i] : 0;
     const strokeMm = Number.isFinite(strokeArr[i]) ? strokeArr[i] : 0;
     const bumpN = Number.isFinite(bumpArr[i]) ? bumpArr[i] : 0;
+    const cleanTorque = Math.abs(torqueNm) < 0.5 ? 0 : Math.round(torqueNm);
 
-    setText('elTb' + key, `${Math.round(torqueNm)}N·m · ${formatSigned(twistDeg, 1)}°`);
-    setText('elDamp' + key, `${formatSigned(dampN, 0)}N · ${formatSigned(strokeMm, 1)}mm`);
+    setText('elTb' + key, `${cleanTorque}N·m · ${formatSigned(twistDeg, 1)}°`);
+    setText('elDamp' + key, `${formatSignedForce(dampN)}${fUnit} · ${formatSigned(strokeMm, 1)}mm`);
     const bumpEl = document.getElementById('elBump' + key);
     if (bumpEl) {
-      bumpEl.textContent = `${Math.round(bumpN)} N`;
+      bumpEl.textContent = `${formatPositiveForce(bumpN)} ${fUnit}`;
       bumpEl.classList.toggle('is-active-bump', bumpN > 1);
     }
   }
 
-  const carArbs = (typeof CAR !== 'undefined' && CAR && Array.isArray(CAR.arbs)) ? CAR.arbs : [];
   const arbForceArr = Array.isArray(model.arbForce) ? model.arbForce : [0, 0, 0, 0];
   const arbPairs = [
-    { axle: 'front', rightIdx: 1, leftIdx: 0, arm: 0.105, valId: 'elArbFront', boxId: 'elArbFrontBox' },
-    { axle: 'rear', rightIdx: 3, leftIdx: 2, arm: 0.135, valId: 'elArbRear', boxId: 'elArbRearBox' }
+    { axle: 'front', rightIdx: 1, leftIdx: 0, ratio: 0.03945 / 0.105, arm: 0.105, linkRatio: 0.4747, valId: 'elArbFront', boxId: 'elArbFrontBox' },
+    { axle: 'rear', rightIdx: 3, leftIdx: 2, ratio: 0.04025 / 0.135, arm: 0.135, linkRatio: 0.3695, valId: 'elArbRear', boxId: 'elArbRearBox' }
   ];
   for (const row of arbPairs) {
-    const arb = carArbs.find((entry) => entry && entry.axle === row.axle) || null;
-    const signedTwist = arb && Number.isFinite(arb.signedTwistDeg)
-      ? arb.signedTwistDeg
-      : ((Number(twistArr[row.rightIdx]) || 0) - (Number(twistArr[row.leftIdx]) || 0));
-    const transferN = Number.isFinite(arbForceArr[row.rightIdx]) ? arbForceArr[row.rightIdx] : 0;
-    const torqueNm = arb && Number.isFinite(arb.torqueNm)
-      ? arb.torqueNm
-      : (model.arbTorqueNm && Number.isFinite(model.arbTorqueNm[row.axle])
-        ? model.arbTorqueNm[row.axle]
-        : Math.abs(transferN) * row.arm);
-    setText(row.valId, `${formatSigned(signedTwist, 1)}° · ${Math.round(torqueNm)} N·m · ${formatSigned(transferN, 0)} N`);
+    // Always read exact physics-model values (never alpha-interpolated CAR.arbs).
+    const signedTwist = ((Number(twistArr[row.leftIdx]) || 0) - (Number(twistArr[row.rightIdx]) || 0)) * row.ratio;
+    const transferN = (model.arbForceTransferN && Number.isFinite(model.arbForceTransferN[row.axle]))
+      ? model.arbForceTransferN[row.axle]
+      : (Number.isFinite(arbForceArr[row.rightIdx]) ? arbForceArr[row.rightIdx] : 0);
+    const torqueNm = (model.arbTorqueNm && Number.isFinite(model.arbTorqueNm[row.axle]))
+      ? model.arbTorqueNm[row.axle]
+      : (Math.abs(transferN) < 1e-6 ? 0 : (transferN * row.arm / row.linkRatio));
+    setText(
+      row.valId,
+      `${formatSigned(signedTwist, 1)}° · ${formatSigned(torqueNm, 0)} N·m · ${formatSignedForce(transferN)} ${fUnit}`
+    );
     const box = document.getElementById(row.boxId);
     if (box) {
-      const active = Math.abs(signedTwist) >= 0.15 || Math.abs(transferN) >= 15;
-      box.classList.toggle('is-arb-pos', active && signedTwist >= 0);
-      box.classList.toggle('is-arb-neg', active && signedTwist < 0);
+      // Strictly neutral when ARB stiffness is 0% (|T_arb| < 1e-3 N·m or |F_arb| < 1e-3 N).
+      const arbActive = Math.abs(torqueNm) >= 1e-3 && Math.abs(transferN) >= 1e-3 &&
+        (Math.abs(torqueNm) >= 1 || Math.abs(transferN) >= 15);
+      const polarity = Math.abs(torqueNm) >= 1e-3 ? torqueNm : transferN;
+      box.classList.toggle('is-arb-pos', arbActive && polarity > 0);
+      box.classList.toggle('is-arb-neg', arbActive && polarity < 0);
     }
   }
 }
@@ -24916,6 +25168,9 @@ function bindControls() {
       } else if (param === 'throttle' || param === 'brake') {
         applyRigPatch('input', { [param]: value });
         if (SIM && typeof simSetDriverInput === 'function') simSetDriverInput(SIM, { [param]: value });
+        if (typeof getReplayState === 'function' && getReplayState().active && typeof exitReplay === 'function') {
+          exitReplay({ resume: false, silent: true });
+        }
       } else if (typeof applyRigPatch === 'function') {
         applyRigPatch(rigLayerForParam(param), { [param]: value });
       } else {
@@ -25302,6 +25557,11 @@ function bindKeyboard() {
         event.preventDefault();
         return;
       }
+      if (typeof getReplayState === 'function' && getReplayState().active && typeof exitReplay === 'function') {
+        exitReplay({ restoreRunning: true });
+        event.preventDefault();
+        return;
+      }
       if (isCompact()) {
         setPanel('panelControls', false);
         setPanel('panelTelemetry', false);
@@ -25521,7 +25781,12 @@ function teardownUI() {
   UI.cornerLabels = [];
   UI.partLabels = [];
   UI.cgLabel = null;
+  UI.cgLabelVal = null;
+  UI.copLabel = null;
+  UI.copLabelVal = null;
+  UI.copLabelState = null;
   UI.projLabel = null;
+  UI.checkRows = {};
   UI.initialized = false;
 }
 
@@ -25583,10 +25848,10 @@ const OSC_CHANNEL_DEFS = {
     zeroLine: 0,
     unit: 'N',
     series: [
-      { key: 'spring', label: 'ΔFs(FL)', color: '#45d9c8', get: (s, _u, base) => s.springF[0] - (base ? base.spring0 : 0) },
-      { key: 'damper', label: 'Fd(FL)', color: '#6eb2ff', get: (s) => s.damperF[0] },
-      { key: 'arb', label: 'Farb(FL)', color: '#ddb573', get: (s) => s.arbF[0] },
-      { key: 'bump', label: 'Fbump(FL)', color: '#ff7474', get: (s) => s.bumpF[0] }
+      { key: 'spring', label: 'ΔFs(FL)', color: '#45d9c8', get: (s, u, base) => { const v = s.springF[0] - (base ? base.spring0 : 0); return u === 'kg' ? v / GRAVITY : v; } },
+      { key: 'damper', label: 'Fd(FL)', color: '#6eb2ff', get: (s, u) => (u === 'kg' ? s.damperF[0] / GRAVITY : s.damperF[0]) },
+      { key: 'arb', label: 'Farb(FL)', color: '#ddb573', get: (s, u) => (u === 'kg' ? s.arbF[0] / GRAVITY : s.arbF[0]) },
+      { key: 'bump', label: 'Fbump(FL)', color: '#ff7474', get: (s, u) => (u === 'kg' ? s.bumpF[0] / GRAVITY : s.bumpF[0]) }
     ]
   },
   road: {
@@ -25695,6 +25960,32 @@ function oscResetExperiment() {
   OSC.generation += 1;
   oscResetBuffer();
   return OSC.generation;
+}
+
+/**
+ * Invalidate incompatible live/run replay series after physics parameter edits
+ * while preserving any pinned A/B baseline (`OSC.baselineA`).
+ */
+function oscInvalidateReplaySeries() {
+  OSC.samples = [];
+  OSC.sampleHead = 0;
+  OSC.run = null;
+  OSC.lastSummary = null;
+  OSC.summaryDirty = false;
+  OSC.hoverIndex = -1;
+  OSC.hoverX = null;
+  OSC.replayIndex = -1;
+  OSC.dragging = false;
+  OSC.cursorPinned = false;
+  OSC.cursorKeyboard = false;
+  OSC.yRange = null;
+  OSC.dirty = true;
+  const readout = document.getElementById('oscHoverReadout');
+  if (readout) readout.textContent = OSC_CURSOR_HINT;
+  if (OSC.canvas) {
+    OSC.canvas.setAttribute('aria-valuenow', '0');
+    OSC.canvas.setAttribute('aria-valuetext', OSC_CURSOR_HINT);
+  }
 }
 
 function oscCreateSampleSink() {
@@ -25934,12 +26225,25 @@ function oscComputeSummary(samples, runMeta) {
   };
 }
 
+function oscUseRunSamples() {
+  if (!OSC.run) return false;
+  if (OSC.run.active) return true;
+  const live = oscLiveSamples();
+  const runSamples = OSC.run.samples;
+  if (!live.length) return true;
+  if (!runSamples.length) return false;
+  const runLastT = runSamples[runSamples.length - 1].t;
+  const liveLastT = live[live.length - 1].t;
+  return liveLastT <= runLastT + OSC_DT * 0.5;
+}
+
 function oscActiveSeriesSamples() {
-  if (OSC.run) return OSC.run.samples;
+  if (oscUseRunSamples()) return OSC.run.samples;
   return oscLiveSamples();
 }
 
 function oscPinBaselineA() {
+  const useRunMeta = oscUseRunSamples();
   const src = oscActiveSeriesSamples();
   if (!src || !src.length) return false;
   const cloned = src.map((s, idx) => ({
@@ -25971,7 +26275,7 @@ function oscPinBaselineA() {
     lifted: s.lifted,
     bottomed: s.bottomed
   }));
-  const meta = OSC.run || { kind: 'live', label: '基准 A', duration: cloned.length * OSC_DT, setupTag: oscSetupTag() };
+  const meta = (useRunMeta && OSC.run) ? OSC.run : { kind: 'live', label: '基准 A', duration: cloned.length * OSC_DT, setupTag: oscSetupTag() };
   OSC.baselineA = {
     kind: meta.kind,
     label: meta.label,
@@ -26111,7 +26415,7 @@ function oscDraw(force = false) {
   } else {
     OSC.yRange = null;
   }
-  const span = Math.max(vMax - vMin, def.id === 'loads' ? (units === 'kg' ? 50 : 500) : 10);
+  const span = Math.max(vMax - vMin, (def.id === 'loads' || def.id === 'forces') ? (units === 'kg' ? 50 : 500) : 10);
   vMin -= span * 0.1;
   vMax += span * 0.12;
   const yOf = (val) => padT + plotH - ((val - vMin) / (vMax - vMin)) * plotH;
@@ -26240,7 +26544,11 @@ function oscDraw(force = false) {
     const idx = clamp(Math.round((t - tFirst) / OSC_DT), 0, list.length - 1);
     return { idx, sample: list[idx] };
   };
-  if (OSC.hoverX != null && OSC.hoverX >= padL && OSC.hoverX <= padL + plotW && (samplesB.length >= 2 || (samplesA && samplesA.length >= 2))) {
+  let replayPinDrawn = false;
+  const canHover = samplesB.length >= 2 ||
+    (samplesA && samplesA.length >= 2) ||
+    (samplesB.length >= 1 && (OSC.replayIndex >= 0 || OSC.cursorPinned));
+  if (OSC.hoverX != null && OSC.hoverX >= padL && OSC.hoverX <= padL + plotW && canHover) {
     const frac = clamp((OSC.hoverX - padL) / plotW, 0, 1);
     let hoverT = frac * maxTime;
     let idxB = -1;
@@ -26266,6 +26574,7 @@ function oscDraw(force = false) {
     ctx.lineTo(cx, padT + plotH);
     ctx.stroke();
     if (isReplayPin) {
+      replayPinDrawn = true;
       ctx.fillStyle = '#ffb042';
       ctx.beginPath();
       ctx.moveTo(cx, padT - 1);
@@ -26277,7 +26586,10 @@ function oscDraw(force = false) {
 
     const hitA = samplesA && samplesA.length ? findSampleAtTime(samplesA, hoverT) : null;
     const sA = hitA ? hitA.sample : null;
-    const parts = [`t ${hoverT.toFixed(2)}s`];
+    const displayT = (sB && Number.isFinite(sB.t))
+      ? sB.t
+      : ((sA && Number.isFinite(sA.t)) ? sA.t : hoverT);
+    const parts = [`t ${displayT.toFixed(3)}s`];
     const fmtV = (v) => {
       if (!Number.isFinite(v)) return '—';
       const abs = Math.abs(v);
@@ -26296,7 +26608,7 @@ function oscDraw(force = false) {
       }
       const vB = sB ? (ser.raw ? ser.raw(sB) : plotVal) : NaN;
       const vA = sA ? (ser.raw ? ser.raw(sA) : ser.get(sA, units, baseA)) : NaN;
-      const uLabel = ser.rawUnit || (def.id === 'loads' ? units : (ser.unit || def.unit));
+      const uLabel = ser.rawUnit || ((def.id === 'loads' || def.id === 'forces') ? units : (ser.unit || def.unit));
       if (sB && sA && Number.isFinite(vB) && Number.isFinite(vA)) {
         const dv = vB - vA;
         parts.push(`${ser.label} ${fmtV(vB)}(Δ${dv >= 0 ? '+' : ''}${fmtV(dv)}${uLabel})`);
@@ -26311,12 +26623,12 @@ function oscDraw(force = false) {
     const text = parts.join(' · ');
     const readout = document.getElementById('oscHoverReadout');
     if (readout) readout.textContent = text;
-    canvas.setAttribute('aria-valuenow', hoverT.toFixed(2));
+    canvas.setAttribute('aria-valuenow', displayT.toFixed(3));
     canvas.setAttribute('aria-valuetext', text);
   }
 
-  // Draw dedicated freeze-frame pin if replay is frozen at a different index from hover.
-  if (OSC.replayIndex >= 0 && OSC.replayIndex < samplesB.length && OSC.replayIndex !== OSC.hoverIndex) {
+  // Draw dedicated freeze-frame pin whenever replay is frozen and wasn't drawn with the crosshair.
+  if (OSC.replayIndex >= 0 && OSC.replayIndex < samplesB.length && !replayPinDrawn) {
     const rT = sampleTimeOf(samplesB, OSC.replayIndex);
     const rx = padL + clamp(rT / maxTime, 0, 1) * plotW;
     ctx.save();
@@ -26338,7 +26650,8 @@ function oscDraw(force = false) {
 
   const chip = document.getElementById('oscDockChip');
   if (chip) {
-    const runTag = OSC.run && OSC.run.label ? `${OSC.run.label} · ` : '';
+    const usingRun = Boolean(OSC.run && samplesB === OSC.run.samples);
+    const runTag = usingRun && OSC.run.label ? `${OSC.run.label} · ` : '';
     const replayTag = OSC.replayIndex >= 0 && OSC.replayIndex < samplesB.length ? ' · 定格回放' : '';
     chip.textContent = `${runTag}${def.label} · ${samplesB.length} 采样${samplesA ? ' · A/B 对比中' : ''}${replayTag}`;
   }
@@ -26828,6 +27141,7 @@ function bindOscilloscopeUI() {
   if (canvas && typeof listenUI === 'function') {
     const locatePointer = (event, pinned, scrub) => {
       const rect = canvas.getBoundingClientRect();
+      const plotW = Math.max(20, rect.width - 38 - 8);
       OSC.hoverX = clamp(event.clientX - rect.left, 38, Math.max(38, rect.width - 8));
       if (pinned) {
         OSC.cursorPinned = true;
@@ -26835,8 +27149,26 @@ function bindOscilloscopeUI() {
       }
       OSC.dirty = true;
       oscDraw(true);
-      if (scrub && OSC.hoverIndex >= 0 && typeof OSC.onScrub === 'function') {
-        OSC.onScrub(OSC.hoverIndex, { source: OSC.dragging ? 'drag' : 'pointer', pinned: true });
+      if (scrub && typeof OSC.onScrub === 'function') {
+        const listB = oscActiveSeriesSamples();
+        if (listB.length) {
+          let scrubIdx = OSC.hoverIndex;
+          if (scrubIdx < 0) {
+            // Pointer landed in A/B ghost overhang or on a 1-sample trace: clamp cleanly into B.
+            const maxLen = Math.max(listB.length, OSC.baselineA ? OSC.baselineA.samples.length : 0, 2);
+            const maxTime = Math.max(1.0, (maxLen - 1) * OSC_DT);
+            const hoverT = clamp((OSC.hoverX - 38) / plotW, 0, 1) * maxTime;
+            const tFirstB = Number.isFinite(listB[0].tRel) ? listB[0].tRel : 0;
+            scrubIdx = hoverT < tFirstB ? 0 : (listB.length - 1);
+            const tAxis = Number.isFinite(listB[scrubIdx].tRel) ? listB[scrubIdx].tRel : scrubIdx * OSC_DT;
+            OSC.hoverX = 38 + clamp(tAxis / maxTime, 0, 1) * plotW;
+            OSC.hoverIndex = scrubIdx;
+          }
+          OSC.replayIndex = scrubIdx;
+          OSC.dirty = true;
+          oscDraw(true);
+          OSC.onScrub(scrubIdx, { source: OSC.dragging ? 'drag' : 'pointer', pinned: true });
+        }
       }
     };
     listenUI(canvas, 'pointermove', (event) => {
@@ -26957,6 +27289,7 @@ if (typeof FS !== 'undefined' && FS && FS.osc) {
     OSC_CHANNEL_DEFS,
     oscResetBuffer,
     oscResetExperiment,
+    oscInvalidateReplaySeries,
     oscCreateSampleSink,
     oscBindSimulation,
     oscEndRun,
@@ -27039,6 +27372,7 @@ let webglCanvas = null;
 
 const REPLAY = {
   active: false,
+  wasRunning: false,
   index: -1,
   snapshot: null,
   model: null,
@@ -27046,7 +27380,18 @@ const REPLAY = {
 };
 
 function replaySamples() {
-  return typeof oscActiveSeriesSamples === 'function' ? oscActiveSeriesSamples() : [];
+  const raw = typeof oscActiveSeriesSamples === 'function' ? oscActiveSeriesSamples() : [];
+  if (!raw.length) return raw;
+  let allCompatible = true;
+  for (let i = 0; i < raw.length; i += 1) {
+    const s = raw[i];
+    if (!s || !s.replay || !isReplaySnapshotCompatible(s.replay)) {
+      allCompatible = false;
+      break;
+    }
+  }
+  if (allCompatible) return raw;
+  return raw.filter((s) => s && s.replay && isReplaySnapshotCompatible(s.replay));
 }
 
 function isReplaySnapshotCompatible(snap) {
@@ -27060,6 +27405,7 @@ function isReplaySnapshotCompatible(snap) {
 
 function clearReplayState() {
   REPLAY.active = false;
+  REPLAY.wasRunning = false;
   REPLAY.index = -1;
   REPLAY.snapshot = null;
   REPLAY.model = null;
@@ -27111,14 +27457,20 @@ function getReplayState() {
 
 function seekReplay(index, options = {}) {
   const samples = replaySamples();
-  if (!SIM || !samples.length) return window.FSApp ? window.FSApp.getSnapshot() : null;
-  const clamped = clamp(Math.round(Number(index) || 0), 0, samples.length - 1);
+  const rawIdx = Number(index);
+  if (!SIM || !samples.length || !Number.isFinite(rawIdx)) {
+    return window.FSApp ? window.FSApp.getSnapshot() : null;
+  }
+  const clamped = clamp(Math.round(rawIdx), 0, samples.length - 1);
   const sample = samples[clamped];
   const snap = sample && sample.replay ? sample.replay : null;
   if (!snap || !isReplaySnapshotCompatible(snap) || typeof simBuildReplayModel !== 'function') {
     return window.FSApp ? window.FSApp.getSnapshot() : null;
   }
   const dtSec = typeof OSC_DT === 'number' ? OSC_DT : 0.01;
+  if (!REPLAY.active) {
+    REPLAY.wasRunning = Boolean(SIM.running);
+  }
   SIM.running = false;
   SIM.accumulator = 0;
   REPLAY.active = true;
@@ -27151,16 +27503,16 @@ function seekReplayTime(tSec, options = {}) {
   if (!samples.length || !Number.isFinite(target)) {
     return window.FSApp ? window.FSApp.getSnapshot() : null;
   }
-  const tFirst = samples[0].t;
-  const tLast = samples[samples.length - 1].t;
-  const useAbs = target >= tFirst - 0.015 && target <= tLast + 0.015;
-  const hasRel = Number.isFinite(samples[0].tRel);
+  const useRel = Boolean(options && options.relative === true);
+  const tFirst = Number.isFinite(samples[0].t) ? samples[0].t : 0;
   const dtSec = typeof OSC_DT === 'number' ? OSC_DT : 0.01;
   let bestIdx = 0;
   let bestDiff = Infinity;
   for (let i = 0; i < samples.length; i += 1) {
     const s = samples[i];
-    const candidate = useAbs ? s.t : (hasRel ? s.tRel : i * dtSec);
+    const candidate = useRel
+      ? (Number.isFinite(s.tRel) ? s.tRel : (Number.isFinite(s.t) ? s.t - tFirst : i * dtSec))
+      : (Number.isFinite(s.t) ? s.t : i * dtSec);
     const diff = Math.abs(candidate - target);
     if (diff < bestDiff) {
       bestDiff = diff;
@@ -27171,7 +27523,8 @@ function seekReplayTime(tSec, options = {}) {
 }
 
 function exitReplay(options = {}) {
-  const resume = Boolean(options && options.resume);
+  const restoreRunning = Boolean(options && options.restoreRunning);
+  const resume = restoreRunning ? Boolean(REPLAY.wasRunning) : Boolean(options && options.resume);
   const silent = Boolean(options && options.silent);
   const wasActive = REPLAY.active;
   clearReplayState();
@@ -27195,9 +27548,12 @@ function exitReplay(options = {}) {
 }
 
 function stepSimulation(dtSec = 0.01) {
+  if (PENDING.rebuild) flushPendingRebuild();
   if (!SIM) SIM = simCreate(state);
-  const dt = Number.isFinite(Number(dtSec)) ? Number(dtSec) : 0.01;
-  if (Math.abs(dt) < 1e-9) return window.FSApp ? window.FSApp.getSnapshot() : null;
+  const dt = dtSec === undefined ? 0.01 : Number(dtSec);
+  if (!Number.isFinite(dt) || Math.abs(dt) < 1e-9) {
+    return window.FSApp ? window.FSApp.getSnapshot() : null;
+  }
   const oscDt = typeof OSC_DT === 'number' ? OSC_DT : 0.01;
   const samples = replaySamples();
   if (dt < 0) {
@@ -27282,6 +27638,8 @@ function cancelExperimentCapture(sim) {
 function resetSimulationExperiment(sim, source = state, options = {}) {
   cancelExperimentCapture(sim);
   const res = simReset(sim, source, options);
+  lastFrameTime = 0;
+  lastFrameDt = 0;
   if (sim && typeof bindSimulationLoopHook === 'function') bindSimulationLoopHook(sim);
   return res;
 }
@@ -27294,10 +27652,10 @@ function requestRebuild(reason = 'explicit') {
   PENDING.lastPolicy = reason === 'geometry' ? 'geometry-forced' : (reason || 'explicit');
 }
 
-function processPendingRebuild(now) {
+function processPendingRebuild(now, { force = false } = {}) {
   if (appDisposed || !booted || !PENDING.rebuild) return;
-  if (now - PENDING.lastBuildAt < 85) return;
-  PENDING.lastBuildAt = now;
+  if (!force && now - PENDING.lastBuildAt < 85) return;
+  PENDING.lastBuildAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
   try {
     if (!SIM) SIM = simCreate(state);
     const rebuildSettle = (state.regime === 'cruise' || state.regime === 'corner') ? 0 : 0.5;
@@ -27333,6 +27691,12 @@ function processPendingRebuild(now) {
   }
 }
 
+function flushPendingRebuild() {
+  if (!PENDING.rebuild || appDisposed || !booted) return false;
+  processPendingRebuild(0, { force: true });
+  return !PENDING.rebuild;
+}
+
 function refreshAll({ rebuild = false, reason = 'params' } = {}) {
   if (!booted || appDisposed) return;
   if (PENDING.rebuild) { PENDING.lastPolicy = 'pending'; return; }
@@ -27344,7 +27708,8 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
   }
   const stalePhysics = !SIM.reference || SIM.reference.physicsSignature !== physicsSignature(state);
   if (stalePhysics) {
-    if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
+    const wasReplay = REPLAY.active;
+    if (wasReplay) exitReplay({ resume: false, silent: true, skipRender: true });
     const prevRegime = SIM.reference && SIM.reference.source ? SIM.reference.source.regime : 'static';
     const prevSpeed = SIM.reference && SIM.reference.source ? SIM.reference.source.speedKph : 0;
     const prevLatG = SIM.reference && SIM.reference.source ? SIM.reference.source.targetLatG : 0;
@@ -27370,6 +27735,7 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
       SIM.running = wasRunning;
     }
     stampReference(SIM, state);
+    if (typeof oscInvalidateReplaySeries === 'function') oscInvalidateReplaySeries();
     const wantSteer = SIM.steerApplied;
     if (!SIM.trim || SIM.trim.regime === 'static' || Math.abs(state.steer) > 1e-9) {
       SIM.rackShift = calibrateRack(SIM, wantSteer);
@@ -27377,6 +27743,11 @@ function refreshAll({ rebuild = false, reason = 'params' } = {}) {
     const model = simBuildModel(SIM, state);
     updateSceneFromModel(model);
     UI.refreshTelemetry(model);
+    if (typeof oscDraw === 'function') oscDraw(true);
+    if (typeof oscRenderSummaryDOM === 'function') oscRenderSummaryDOM();
+    if (wasReplay && typeof showToast === 'function') {
+      showToast('物理参数已变更，已退出回放定格并重置回放缓冲');
+    }
     PENDING.lastPolicy = 'params';
     return;
   }
@@ -27532,8 +27903,9 @@ function exportScreenshot() {
     cardX + 16 * scale,
     cardY + 184 * scale
   );
+  const isReplayShot = Boolean(REPLAY.active || (model.replay && model.replay.active));
   ctx.fillText(
-    `h ${formatSigned(model.heave * 1000, 1)} mm    ·    θ ${formatSigned(model.poseDeg.pitch, 2)}°    ·    φ ${formatSigned(model.poseDeg.roll, 2)}°    ·    ${model.sim ? (model.sim.running ? 'RUN' : 'PAUSE') : 'STATIC'}`,
+    `h ${formatSigned(model.heave * 1000, 1)} mm    ·    θ ${formatSigned(model.poseDeg.pitch, 2)}°    ·    φ ${formatSigned(model.poseDeg.roll, 2)}°    ·    ${isReplayShot ? 'REPLAY' : (model.sim ? (model.sim.running ? 'RUN' : 'PAUSE') : 'STATIC')}`,
     cardX + 16 * scale,
     cardY + 201 * scale
   );
@@ -27547,7 +27919,7 @@ function exportScreenshot() {
 
   const link = document.createElement('a');
   screenshotCount += 1;
-  const mode = model.sim ? (model.sim.running ? 'dynamic' : 'paused') : 'static';
+  const mode = isReplayShot ? 'REPLAY' : (model.sim ? (model.sim.running ? 'dynamic' : 'paused') : 'static');
   link.download = `FS-01_${mode}_${formatStamp()}_${screenshotCount}.png`;
   link.href = canvas.toDataURL('image/png');
   link.click();
@@ -27675,6 +28047,7 @@ function suspensionPackagingProbe() {
     rockerDeltaDeg: Number.isFinite(tb.twistDeg) ? tb.twistDeg : (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
     visualEndDeg: Number.isFinite(tb.visualEndDeg) ? tb.visualEndDeg : 0,
     vernierNeedleDeg: tb.vernierNeedle ? tb.vernierNeedle.rotation.z * RAD : 0,
+    hubKeyDatumDeg: tb.corner && tb.corner.rocker && Number.isFinite(tb.corner.rocker.hubKeyDatum) ? tb.corner.rocker.hubKeyDatum * RAD : 0,
     torqueNm: Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0,
     deltaTorqueNm: Number.isFinite(tb.deltaTorqueNm) ? tb.deltaTorqueNm : 0,
     colorHex: tb.material ? tb.material.color.getHexString() : '',
@@ -27684,10 +28057,13 @@ function suspensionPackagingProbe() {
   }));
   const arbs = (CAR.arbs || []).map((arb) => ({
     axle: arb.axle,
+    polaritySign: arb.polaritySign || 1,
     twistDeg: Number.isFinite(arb.twistDeg) ? arb.twistDeg : 0,
+    kinematicTwistDeg: Number.isFinite(arb.kinematicTwistDeg) ? arb.kinematicTwistDeg : 0,
     signedTwistDeg: Number.isFinite(arb.signedTwistDeg) ? arb.signedTwistDeg : 0,
     visualSpanDeg: Number.isFinite(arb.visualSpanDeg) ? arb.visualSpanDeg : 0,
     arbForceN: Number.isFinite(arb.arbForceN) ? arb.arbForceN : 0,
+    torqueNm: Number.isFinite(arb.torqueNm) ? arb.torqueNm : 0,
     colorHex: arb.barMaterial ? arb.barMaterial.color.getHexString() : '',
     emissiveIntensity: arb.barMaterial ? arb.barMaterial.emissiveIntensity : 0,
     ringAnglesDeg: Array.isArray(arb.ringSampleDeg) ? arb.ringSampleDeg.slice() : [],
@@ -27729,6 +28105,7 @@ function commitRigLayerPatch(layer, patch, options = {}) {
   const result = applyRigPatch(layer, patch);
   const forced = options.rebuild === true;
   const rebuild = result.dimensionsChanged || forced;
+  if (!rebuild && PENDING.rebuild) flushPendingRebuild();
   if (options.rebuild === false && result.dimensionsChanged) {
     console.warn('[FS-01] geometry dimensions changed; rebuild:false is ignored');
   }
@@ -27740,8 +28117,10 @@ function commitRigLayerPatch(layer, patch, options = {}) {
   if (Object.prototype.hasOwnProperty.call(patch, 'excitationLoop') && typeof syncExcitationLoopLive === 'function') {
     syncExcitationLoopLive(state.excitationLoop);
   }
-  if (SIM && typeof simSetDriverInput === 'function' && (Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake'))) {
+  const pedalChanged = Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake');
+  if (SIM && typeof simSetDriverInput === 'function' && pedalChanged) {
     simSetDriverInput(SIM, { throttle: state.throttle, brake: state.brake });
+    if (REPLAY.active) exitReplay({ resume: false, silent: true });
   }
   syncControlsFromState();
   if (layer !== 'input') {
@@ -27852,7 +28231,9 @@ function bindGlobalAPI() {
           ? model.torsionTwistDeg.slice()
           : (Array.isArray(diag.torsionTwistDeg) ? diag.torsionTwistDeg.slice() : null),
         torsionTorqueNm: model.torsionTorqueNm ? model.torsionTorqueNm.slice() : null,
+        torsionDeltaTorqueNm: model.torsionDeltaTorqueNm ? model.torsionDeltaTorqueNm.slice() : null,
         arbTorqueNm: model.arbTorqueNm ? Object.assign({}, model.arbTorqueNm) : null,
+        arbForceTransferN: model.arbForceTransferN ? Object.assign({}, model.arbForceTransferN) : null,
         replay: getReplayState(),
         springRateCoil: model.springRateCoil ? model.springRateCoil.slice() : null,
         damperRateWheel: model.damperRateWheel ? model.damperRateWheel.slice() : null,
@@ -27937,6 +28318,7 @@ function bindGlobalAPI() {
       const dimensionsChanged = geometrySignature(merged) !== geometrySignature(previous);
       const forced = options.rebuild === true;
       const rebuild = dimensionsChanged || forced;
+      if (!rebuild && PENDING.rebuild) flushPendingRebuild();
       if (options.rebuild === false && dimensionsChanged) {
         console.warn('[FS-01] geometry dimensions changed; rebuild:false is ignored');
       }
@@ -27949,8 +28331,10 @@ function bindGlobalAPI() {
       if (Object.prototype.hasOwnProperty.call(patch, 'excitationLoop') && typeof syncExcitationLoopLive === 'function') {
         syncExcitationLoopLive(state.excitationLoop);
       }
-      if (SIM && typeof simSetDriverInput === 'function' && (Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake'))) {
+      const pedalChanged = Object.prototype.hasOwnProperty.call(patch, 'throttle') || Object.prototype.hasOwnProperty.call(patch, 'brake');
+      if (SIM && typeof simSetDriverInput === 'function' && pedalChanged) {
         simSetDriverInput(SIM, { throttle: state.throttle, brake: state.brake });
+        if (REPLAY.active) exitReplay({ resume: false, silent: true });
       }
       syncControlsFromState();
       const keys = Object.keys(patch);
@@ -28018,6 +28402,7 @@ function bindGlobalAPI() {
     exitReplay: (options = {}) => exitReplay(options),
     getReplayState: () => getReplayState(),
     resetDynamics: (options = {}) => {
+      if (PENDING.rebuild) flushPendingRebuild();
       if (!SIM) SIM = simCreate(state);
       if (SIM.geometryRevision !== geometryRevisionFor(state)) {
         requestRebuild('geometry');
@@ -28036,6 +28421,7 @@ function bindGlobalAPI() {
       return window.FSApp.getSnapshot();
     },
     impulse: (kind = 'heave', scale = 1) => {
+      if (PENDING.rebuild) flushPendingRebuild();
       if (!SIM) SIM = simCreate(state);
       if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
       simApplyImpulse(SIM, kind, scale);
@@ -28044,6 +28430,7 @@ function bindGlobalAPI() {
       return window.FSApp.getSnapshot();
     },
     runExcitation: (kind, params = {}) => {
+      if (PENDING.rebuild) flushPendingRebuild();
       if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
       const preset = typeof EXCITATION_PRESETS !== 'undefined' ? EXCITATION_PRESETS[kind] : null;
       if (preset && preset.category === 'maneuver' && typeof simulationManeuver === 'function') {
@@ -28072,6 +28459,7 @@ function bindGlobalAPI() {
       return window.FSApp.getSnapshot();
     },
     runManeuver: (kind, params = {}) => {
+      if (PENDING.rebuild) flushPendingRebuild();
       if (typeof simulationManeuver === 'function') simulationManeuver(kind, params);
       return window.FSApp.getSnapshot();
     },
@@ -28079,7 +28467,11 @@ function bindGlobalAPI() {
       if (SIM) simStopExcitation(SIM);
       RIG_CONFIG.input.excitation = null;
       if (typeof oscEndRun === 'function') oscEndRun();
-      if (UI.syncSimControls) UI.syncSimControls();
+      if (REPLAY.active) {
+        exitReplay({ resume: false, silent: true });
+      } else if (UI.syncSimControls) {
+        UI.syncSimControls();
+      }
       return window.FSApp.getSnapshot();
     },
     getOscilloscopeState: () => (typeof oscGetState === 'function' ? oscGetState() : null),
@@ -28096,6 +28488,7 @@ function bindGlobalAPI() {
       return res;
     },
     advanceSimulation: (seconds = 0.5) => {
+      if (PENDING.rebuild) flushPendingRebuild();
       if (!SIM) SIM = simCreate(state);
       if (REPLAY.active) exitReplay({ resume: false, silent: true, skipRender: true });
       const duration = clamp(Number(seconds) || 0, 0, 10);
@@ -28126,16 +28519,21 @@ function bindGlobalAPI() {
         rockerDeltaDeg: Number.isFinite(tb.twistDeg) ? tb.twistDeg : 0,
         visualEndDeg: Number.isFinite(tb.visualEndDeg) ? tb.visualEndDeg : 0,
         vernierNeedleDeg: tb.vernierNeedle ? tb.vernierNeedle.rotation.z * RAD : 0,
+        hubKeyDatumDeg: tb.corner && tb.corner.rocker && Number.isFinite(tb.corner.rocker.hubKeyDatum) ? tb.corner.rocker.hubKeyDatum * RAD : 0,
         torqueNm: Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0,
+        deltaTorqueNm: Number.isFinite(tb.deltaTorqueNm) ? tb.deltaTorqueNm : 0,
         colorHex: tb.material ? tb.material.color.getHexString() : '',
         emissiveIntensity: tb.material ? tb.material.emissiveIntensity : 0,
         ringAnglesDeg: Array.isArray(tb.ringSampleDeg) ? tb.ringSampleDeg.slice() : []
       })),
       arbs: (CAR.arbs || []).map((arb) => ({
         axle: arb.axle,
+        polaritySign: arb.polaritySign || 1,
+        kinematicTwistDeg: Number.isFinite(arb.kinematicTwistDeg) ? arb.kinematicTwistDeg : 0,
         signedTwistDeg: Number.isFinite(arb.signedTwistDeg) ? arb.signedTwistDeg : 0,
         visualSpanDeg: Number.isFinite(arb.visualSpanDeg) ? arb.visualSpanDeg : 0,
         arbForceN: Number.isFinite(arb.arbForceN) ? arb.arbForceN : 0,
+        torqueNm: Number.isFinite(arb.torqueNm) ? arb.torqueNm : 0,
         colorHex: arb.barMaterial ? arb.barMaterial.color.getHexString() : '',
         emissiveIntensity: arb.barMaterial ? arb.barMaterial.emissiveIntensity : 0,
         ringAnglesDeg: Array.isArray(arb.ringSampleDeg) ? arb.ringSampleDeg.slice() : []
@@ -28332,6 +28730,9 @@ function onWebGLContextRestored() {
   consecutiveFrameErrors = 0;
   lastFrameTime = 0;
   lastFrameDt = 0;
+  if (typeof setupEnvironment === 'function' && S.renderer && S.scene) {
+    try { setupEnvironment(); } catch (_) { /* noop */ }
+  }
   if (typeof resizeScene === 'function') resizeScene();
   if (booted && !appSuspended && !document.hidden) scheduleFrame();
   if (typeof showToast === 'function') showToast('WebGL 渲染上下文已恢复');
@@ -28408,7 +28809,7 @@ function boot() {
     if (typeof oscSetScrubHandlers === 'function') {
       oscSetScrubHandlers(
         (index) => { seekReplay(index, { syncOsc: false }); },
-        () => { exitReplay({ resume: false, silent: true, skipOscSync: true }); }
+        () => { exitReplay({ restoreRunning: true, silent: true, skipOscSync: true }); }
       );
     }
     if (
