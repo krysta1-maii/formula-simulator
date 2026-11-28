@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 /**
- * Offline High-Detail Ground-Effect F1 Surface Baker & Quantized Compressor.
+ * Offline High-Detail 2026 FIA F1 Surface Sculptor & Quantized Asset Baker.
  *
- * Generates sculpted modern F1 bodywork sub-meshes using Catmull-Rom lofting,
- * asymmetric superellipse / Bezier cross-sections, swept 3D gull-wing/spoon
- * airfoils and curved endplates, then quantizes positions (Uint16 AABB),
- * encodes smooth normals (Octahedral Int8x2), delta-encodes indices and
- * deflate-compresses the binary pack into src/js/18-car-asset.js.
+ * Sculpted from scratch to 2026 FIA Formula 1 Technical Regulations:
+ *  - Slender duckbill nosecone + flat-bottom faceted survival cell + REAL 3D recessed cockpit tub
+ *  - Reinforced roll hoop + unified monolithic arched-triangle HOLLOW 3D airbox duct + tall chamfered shark fin + hollow rear cooling cannon
+ *  - Sculpted overbite shark-mouth sidepods with REAL 3D recessed radiator intake ducts, deep cobra-belly undercuts,
+ *    concave top downwash waterslide gullies, horizontal shoulder creases & ultra-tight 2026 coke-bottle taper
+ *  - 2026 narrow swept cambered front wing mainplane + curved inwash inboard endplates + horizontal outboard footplates + S-diveplanes + nose pylons
+ *  - 2026 3-element-ready rear wing mainplane (ZERO beam wing!) + flared V/S-silhouette 3D endplates + twin airfoil swan-neck pylons
+ *  - 2026 50 mm stepped flat floor + T-tray bib prow + longitudinal slot-gap edge wing + Floor Foot & 3-element inward-swept bargeboards + extended shallower diffuser
  *
- * Preserves the four watertight suspension packaging envelopes
- * (envelope-monocoque, envelope-engine-cover, envelope-gearbox,
- * envelope-rear-carrier) so internal rockers, coilovers and ARBs stay 100%
- * enclosed across all supported wheelbases (3.20..3.90 m).
+ * Features crease/hard-edge normal splitting (crisp specular reflections on aero edges),
+ * watertight outward-manifold validation, and normal-aware triplanar UV synthesis at runtime.
+ *
+ * Emits FS01 v1 binary pack (9 parts) into src/js/18-car-asset.js.
  */
 import { writeFileSync } from 'node:fs';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
@@ -24,14 +27,24 @@ export const CAR_ASSET_OUT = OUT_FILE;
 
 const TAU = Math.PI * 2;
 const REF = Object.freeze({
-  L: 3.55,
-  xF: 1.775,
-  xR: -1.775,
-  tf: 1.62,
-  tr: 1.58,
-  frontWingSpan: 1.90, // tf + 0.28
-  rearWingHalfSpan: 0.57 // clamp(tr/2 - 0.22, 0.44, 0.58)
+  L: 3.40,
+  xF: 1.700,
+  xR: -1.700,
+  tf: 1.60,
+  tr: 1.51,
+  frontWingSpan: 1.80,   // tf + 0.20 = 1.800 m (FIA 2026 §24.1 Y = ±900 mm)
+  rearWingHalfSpan: 0.535 // clamp(tr/2 - 0.22, 0.44, 0.58) = 0.535 m
 });
+
+// Canonical 2026 longitudinal & lateral anchors at REF (L = 3.40, R = 0.355, wF = 0.280, wR = 0.375)
+// Front tyre |z| in [0.660, 0.940]; Rear tyre |z| in [0.5675, 0.9425]
+const X_COCKPIT = REF.xF - 1.700; //  0.000 m
+const X_AIRBOX = X_COCKPIT - 0.360; // -0.360 m
+const FW_EP_Z = 0.672; // FIA 2026 §23 RV-FWEP-BODY aligned squarely with front tyre INNER edge (0.660 m)
+const FW_OUTER_Z = 0.900; // FIA 2026 §24 RV-FWEP-OFP outer scroll (total FW width = 1.800 m)
+const RW_TOP_HALF_Z = 0.535; // 2026 upper rear wing endplate wall (32.5 mm clear inside rear tyre 0.5675)
+const RW_BOT_HALF_Z = 0.348; // 2026 narrow lower flared rear endplate leg
+const FLOOR_HALF_Z = 0.668; // 2026 stepped flat floor half-width (1.336 m)
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -46,7 +59,16 @@ function smoothstep(e0, e1, x) {
   return t * t * (3 - 2 * t);
 }
 
-/** Catmull-Rom 1D interpolation on sorted keyframes [{x, ...}]. */
+function yRefAt(x) {
+  const t = clamp((x - REF.xR) / REF.L, 0, 1);
+  return lerp(0.045, 0.030, t);
+}
+
+function yStepAt(x) {
+  return yRefAt(x) + 0.050;
+}
+
+/** Monotone-clamped Catmull-Rom 1D interpolation on sorted keyframes [{x, ...}]. */
 function sampleTrack(keys, x, fields) {
   if (x <= keys[0].x) {
     const out = { x };
@@ -72,64 +94,57 @@ function sampleTrack(keys, x, fields) {
   const out = { x };
   for (const f of fields) {
     const p0 = k0[f], p1 = k1[f], p2 = k2[f], p3 = k3[f];
-    // Monotone-clamped Catmull-Rom tangent to avoid overshoots on packaging boundaries.
     const m1 = 0.5 * (p2 - p0);
     const m2 = 0.5 * (p3 - p1);
     const val = (2 * t3 - 3 * t2 + 1) * p1 + (t3 - 2 * t2 + t) * m1 + (-2 * t3 + 3 * t2) * p2 + (t3 - t2) * m2;
-    const lo = Math.min(p1, p2) - Math.abs(p2 - p1) * 0.12;
-    const hi = Math.max(p1, p2) + Math.abs(p2 - p1) * 0.12;
+    const lo = Math.min(p1, p2) - Math.abs(p2 - p1) * 0.08;
+    const hi = Math.max(p1, p2) + Math.abs(p2 - p1) * 0.08;
     out[f] = clamp(val, lo, hi);
   }
   return out;
 }
 
-/** Compute smooth per-vertex area-weighted normals. */
-function computeNormals(positions, indices) {
-  const n = positions.length;
-  const normals = new Float32Array(n);
-  for (let i = 0; i < indices.length; i += 3) {
-    const ia = indices[i] * 3;
-    const ib = indices[i + 1] * 3;
-    const ic = indices[i + 2] * 3;
-    const ax = positions[ia], ay = positions[ia + 1], az = positions[ia + 2];
-    const bx = positions[ib], by = positions[ib + 1], bz = positions[ib + 2];
-    const cx = positions[ic], cy = positions[ic + 1], cz = positions[ic + 2];
-    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-    const nx = e1y * e2z - e1z * e2y;
-    const ny = e1z * e2x - e1x * e2z;
-    const nz = e1x * e2y - e1y * e2x;
-    normals[ia] += nx; normals[ia + 1] += ny; normals[ia + 2] += nz;
-    normals[ib] += nx; normals[ib + 1] += ny; normals[ib + 2] += nz;
-    normals[ic] += nx; normals[ic + 1] += ny; normals[ic + 2] += nz;
+/** Generate non-uniformly sorted stations with optional local clustering. */
+function makeStations(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const out = [sorted[0]];
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i] - out[out.length - 1] > 1e-5) out.push(sorted[i]);
   }
-  for (let i = 0; i < n; i += 3) {
-    const len = Math.hypot(normals[i], normals[i + 1], normals[i + 2]) || 1;
-    normals[i] /= len;
-    normals[i + 1] /= len;
-    normals[i + 2] /= len;
-  }
-  return normals;
+  return out;
 }
 
+function linspace(a, b, n) {
+  const out = [];
+  for (let i = 0; i <= n; i += 1) out.push(lerp(a, b, i / n));
+  return out;
+}
+
+/* ========================= MESH BUILDERS & MANIFOLD TOOLS ========================= */
+
 /**
- * Watertight sculpted loft builder along X.
- * ringFn(sample, angle) returns [x, y, z].
- * Winding matches Three.js outward normals when rings advance in +X and angle sweeps 0..2pi (cos=Z, sin=Y).
+ * Watertight 3D loft from an array of closed rings: rings[s][j] = [x, y, z].
+ * Winding produces outward CCW normals when ring index j winds CCW around sweep tangent T_s
+ * (i.e. T_s x T_j points outward).
  */
-function buildSculptedLoft(samples, segs, ringFn, { capStart = true, capEnd = true, capMode = 'fan' } = {}) {
+function buildLoft3D(rings, { capStart = true, capEnd = true, capMode = 'fan', flipWinding = false } = {}) {
+  const count = rings.length;
+  const segs = rings[0].length;
   const positions = [];
   const indices = [];
-  const count = samples.length;
 
   for (let s = 0; s < count; s += 1) {
-    const sample = samples[s];
+    const ring = rings[s];
     for (let j = 0; j < segs; j += 1) {
-      const angle = (j / segs) * TAU;
-      const p = ringFn(sample, angle);
+      const p = ring[j];
       positions.push(p[0], p[1], p[2]);
     }
   }
+
+  const pushTri = (a, b, c) => {
+    if (flipWinding) indices.push(a, c, b);
+    else indices.push(a, b, c);
+  };
 
   for (let s = 0; s < count - 1; s += 1) {
     const rowA = s * segs;
@@ -138,13 +153,13 @@ function buildSculptedLoft(samples, segs, ringFn, { capStart = true, capEnd = tr
       const next = (j + 1) % segs;
       const a = rowA + j, an = rowA + next;
       const b = rowB + j, bn = rowB + next;
-      indices.push(a, b, bn, a, bn, an);
+      pushTri(a, b, bn);
+      pushTri(a, bn, an);
     }
   }
 
   const addCap = (ringIndex, reverse) => {
     const srcBase = ringIndex * segs;
-    // Duplicate ring vertices so flat end-cap normals never pollute smooth side-wall normals.
     const capBase = positions.length / 3;
     let cx = 0, cy = 0, cz = 0;
     for (let j = 0; j < segs; j += 1) {
@@ -154,23 +169,23 @@ function buildSculptedLoft(samples, segs, ringFn, { capStart = true, capEnd = tr
       positions.push(px, py, pz);
       cx += px; cy += py; cz += pz;
     }
+    const rev = flipWinding ? !reverse : reverse;
+    const pushCapTri = (a, b, c) => {
+      if (rev) indices.push(a, c, b);
+      else indices.push(a, b, c);
+    };
     if (capMode === 'strip' && segs >= 4 && segs % 2 === 0) {
-      // Pair upper/lower profile vertices across the section width (safe for non-convex U-shapes).
       const half = segs / 2;
-      const pushTri = (a, b, c) => {
-        if (reverse) indices.push(a, c, b);
-        else indices.push(a, b, c);
-      };
-      pushTri(capBase, capBase + 1, capBase + segs - 1);
+      pushCapTri(capBase, capBase + 1, capBase + segs - 1);
       for (let k = 1; k < half - 1; k += 1) {
         const top0 = capBase + k;
         const top1 = capBase + k + 1;
         const bot0 = capBase + (segs - k);
         const bot1 = capBase + (segs - (k + 1));
-        pushTri(top0, top1, bot1);
-        pushTri(top0, bot1, bot0);
+        pushCapTri(top0, top1, bot1);
+        pushCapTri(top0, bot1, bot0);
       }
-      pushTri(capBase + half - 1, capBase + half, capBase + half + 1);
+      pushCapTri(capBase + half - 1, capBase + half, capBase + half + 1);
       return;
     }
     const centerIdx = positions.length / 3;
@@ -178,8 +193,7 @@ function buildSculptedLoft(samples, segs, ringFn, { capStart = true, capEnd = tr
     for (let j = 0; j < segs; j += 1) {
       const a = capBase + j;
       const an = capBase + ((j + 1) % segs);
-      if (reverse) indices.push(centerIdx, an, a);
-      else indices.push(centerIdx, a, an);
+      pushCapTri(centerIdx, a, an);
     }
   };
 
@@ -228,393 +242,1326 @@ function mergeMeshes(list) {
   return { positions, indices };
 }
 
-/* ========================= 1. ENVELOPE MONOCOQUE ========================= */
-function buildMonocoqueMesh() {
-  // Ordered from rear (-X) to nose tip (+X) relative to REF.xF.
-  // Carefully maintains full packaging margin around front rockers (xF-0.33, y=0.476, z=±0.17),
-  // front dampers (xF-0.82, y=0.407, z=±0.107) and steering rack (xF-0.10, y=0.256, z=±0.25).
-  const keys = [
-    { dx: -3.12, w: 0.115, y0: 0.145, y1: 0.325, eTop: 0.85, eBot: 0.88, sh: 0.00 },
-    { dx: -2.82, w: 0.225, y0: 0.105, y1: 0.435, eTop: 0.78, eBot: 0.82, sh: 0.02 },
-    { dx: -2.45, w: 0.345, y0: 0.080, y1: 0.555, eTop: 0.72, eBot: 0.76, sh: 0.04 },
-    { dx: -2.10, w: 0.455, y0: 0.068, y1: 0.625, eTop: 0.66, eBot: 0.72, sh: 0.05 },
-    { dx: -1.75, w: 0.545, y0: 0.060, y1: 0.654, eTop: 0.62, eBot: 0.68, sh: 0.05 },
-    { dx: -1.42, w: 0.562, y0: 0.062, y1: 0.652, eTop: 0.62, eBot: 0.68, sh: 0.05 },
-    { dx: -1.12, w: 0.532, y0: 0.066, y1: 0.630, eTop: 0.64, eBot: 0.70, sh: 0.045 },
-    { dx: -0.78, w: 0.472, y0: 0.072, y1: 0.606, eTop: 0.66, eBot: 0.72, sh: 0.04 },
-    { dx: -0.44, w: 0.405, y0: 0.080, y1: 0.562, eTop: 0.68, eBot: 0.74, sh: 0.035 },
-    { dx: -0.14, w: 0.325, y0: 0.095, y1: 0.502, eTop: 0.70, eBot: 0.76, sh: 0.025 },
-    { dx: 0.16,  w: 0.242, y0: 0.112, y1: 0.422, eTop: 0.74, eBot: 0.78, sh: 0.015 },
-    { dx: 0.44,  w: 0.162, y0: 0.125, y1: 0.342, eTop: 0.78, eBot: 0.82, sh: 0.008 },
-    { dx: 0.68,  w: 0.108, y0: 0.118, y1: 0.258, eTop: 0.84, eBot: 0.88, sh: 0.00 },
-    { dx: 0.84,  w: 0.072, y0: 0.102, y1: 0.188, eTop: 0.90, eBot: 0.92, sh: 0.00 },
-    { dx: 0.91,  w: 0.036, y0: 0.096, y1: 0.132, eTop: 0.96, eBot: 0.96, sh: 0.00 }
-  ].map((k) => ({ x: REF.xF + k.dx, ...k }));
-
-  const fields = ['w', 'y0', 'y1', 'eTop', 'eBot', 'sh'];
-  const stations = 44;
-  const xMin = keys[0].x, xMax = keys[keys.length - 1].x;
-  const samples = [];
-  for (let i = 0; i <= stations; i += 1) {
-    // Cluster extra rings near the sculpted drooping nose tip.
-    const u = i / stations;
-    const warped = u < 0.7 ? u : 0.7 + Math.pow((u - 0.7) / 0.3, 0.85) * 0.3;
-    const x = lerp(xMin, xMax, warped);
-    samples.push(sampleTrack(keys, x, fields));
+/** Compute signed volume via Divergence Theorem (> 0 iff outward CCW manifold). */
+function computeSignedVolume(mesh) {
+  const { positions: p, indices: idx } = mesh;
+  let vol6 = 0;
+  for (let i = 0; i < idx.length; i += 3) {
+    const ia = idx[i] * 3, ib = idx[i + 1] * 3, ic = idx[i + 2] * 3;
+    const ax = p[ia], ay = p[ia + 1], az = p[ia + 2];
+    const bx = p[ib], by = p[ib + 1], bz = p[ib + 2];
+    const cx = p[ic], cy = p[ic + 1], cz = p[ic + 2];
+    vol6 +=
+      ax * (by * cz - bz * cy) +
+      ay * (bz * cx - bx * cz) +
+      az * (bx * cy - by * cx);
   }
-
-  return buildSculptedLoft(samples, 44, (s, angle) => {
-    const cz = Math.cos(angle);
-    const sy = Math.sin(angle);
-    const yc = (s.y0 + s.y1) * 0.5;
-    const h = (s.y1 - s.y0) * 0.5;
-    const e = sy >= 0 ? s.eTop : s.eBot;
-    // Modern F1 slight upper-shoulder fullness and gentle keel taper at bottom.
-    const bottomTaper = sy < 0 ? 1 - 0.08 * (-sy) : 1 + s.sh * Math.sin(Math.min(1, sy) * Math.PI);
-    const z = s.w * bottomTaper * Math.sign(cz) * Math.pow(Math.abs(cz), e);
-    const y = yc + h * Math.sign(sy) * Math.pow(Math.abs(sy), e);
-    return [s.x, y, z];
-  });
+  return vol6 / 6;
 }
 
-/* ========================= 2. ENVELOPE ENGINE COVER (INTEGRATED AIRBOX) ========================= */
-function buildEngineCoverMesh() {
-  // Smoothly integrates the roll-hoop teardrop airbox into a sculpted gullwing engine cover
-  // eliminating the blocky rotated cube airbox seam.
-  const keys = [
-    { dx: -3.50, w: 0.048, y0: 0.215, y1: 0.340, eTop: 0.90, crown: 0.00 },
-    { dx: -3.26, w: 0.095, y0: 0.235, y1: 0.475, eTop: 0.80, crown: 0.015 },
-    { dx: -2.95, w: 0.155, y0: 0.280, y1: 0.635, eTop: 0.74, crown: 0.025 },
-    { dx: -2.62, w: 0.215, y0: 0.345, y1: 0.755, eTop: 0.70, crown: 0.032 },
-    { dx: -2.32, w: 0.255, y0: 0.415, y1: 0.875, eTop: 0.72, crown: 0.040 },
-    { dx: -2.14, w: 0.250, y0: 0.470, y1: 0.935, eTop: 0.78, crown: 0.035 },
-    { dx: -2.02, w: 0.225, y0: 0.515, y1: 0.910, eTop: 0.82, crown: 0.020 },
-    { dx: -1.84, w: 0.265, y0: 0.545, y1: 0.760, eTop: 0.76, crown: 0.005 },
-    { dx: -1.62, w: 0.240, y0: 0.575, y1: 0.695, eTop: 0.82, crown: 0.00 }
-  ].map((k) => ({ x: REF.xF + k.dx, ...k }));
-
-  const fields = ['w', 'y0', 'y1', 'eTop', 'crown'];
-  const stations = 36;
-  const xMin = keys[0].x, xMax = keys[keys.length - 1].x;
-  const samples = [];
-  for (let i = 0; i <= stations; i += 1) {
-    samples.push(sampleTrack(keys, lerp(xMin, xMax, i / stations), fields));
-  }
-
-  return buildSculptedLoft(samples, 38, (s, angle) => {
-    const cz = Math.cos(angle);
-    const sy = Math.sin(angle);
-    const yc = (s.y0 + s.y1) * 0.5;
-    const h = (s.y1 - s.y0) * 0.5;
-    // Teardrop narrowing near the airbox crown (sy > 0.2) for authentic F1 roll-hoop silhouette.
-    const teardrop = sy > 0 ? 1 - 0.26 * Math.pow(sy, 1.3) : 1 + 0.06 * (-sy);
-    const z = s.w * teardrop * Math.sign(cz) * Math.pow(Math.abs(cz), s.eTop);
-    const spineBoost = sy > 0.55 ? s.crown * Math.pow((sy - 0.55) / 0.45, 1.6) : 0;
-    const y = yc + h * Math.sign(sy) * Math.pow(Math.abs(sy), s.eTop) + spineBoost;
-    return [s.x, y, z];
-  });
-}
-
-/* ========================= 3 & 4. ENVELOPE GEARBOX & REAR CARRIER ========================= */
-function buildGearboxMesh() {
-  // Smooth beveled structural carbon bellhousing anchored to REF.xR (rear zone, extended by runtime wheelbase).
-  const keys = [
-    { dx: -0.02, w: 0.175, y0: 0.140, y1: 0.440, e: 0.46 },
-    { dx: 0.10,  w: 0.180, y0: 0.135, y1: 0.448, e: 0.42 },
-    { dx: 0.42,  w: 0.182, y0: 0.135, y1: 0.452, e: 0.42 },
-    { dx: 0.72,  w: 0.175, y0: 0.145, y1: 0.445, e: 0.46 },
-    { dx: 0.82,  w: 0.145, y0: 0.170, y1: 0.425, e: 0.55 }
-  ].map((k) => ({ x: REF.xR + k.dx, ...k }));
-
-  const fields = ['w', 'y0', 'y1', 'e'];
-  const samples = [];
-  for (let i = 0; i <= 14; i += 1) {
-    samples.push(sampleTrack(keys, lerp(keys[0].x, keys[keys.length - 1].x, i / 14), fields));
-  }
-  return buildSculptedLoft(samples, 28, (s, angle) => {
-    const cz = Math.cos(angle), sy = Math.sin(angle);
-    const yc = (s.y0 + s.y1) * 0.5, h = (s.y1 - s.y0) * 0.5;
-    return [
-      s.x,
-      yc + h * Math.sign(sy) * Math.pow(Math.abs(sy), s.e),
-      s.w * Math.sign(cz) * Math.pow(Math.abs(cz), s.e)
-    ];
-  });
-}
-
-function buildRearCarrierMesh() {
-  // Sculpted rear suspension structural cassette enclosing rear rockers (xR+0.23, y=0.22, z=±0.075),
-  // rear ARB and inboard upper/lower wishbone mounts.
-  const keys = [
-    { dx: -0.45, w: 0.135, y0: 0.155, y1: 0.455, e: 0.50 },
-    { dx: -0.34, w: 0.155, y0: 0.130, y1: 0.490, e: 0.42 },
-    { dx: 0.05,  w: 0.160, y0: 0.128, y1: 0.492, e: 0.42 },
-    { dx: 0.28,  w: 0.155, y0: 0.132, y1: 0.470, e: 0.45 },
-    { dx: 0.34,  w: 0.125, y0: 0.165, y1: 0.440, e: 0.55 }
-  ].map((k) => ({ x: REF.xR + k.dx, ...k }));
-
-  const fields = ['w', 'y0', 'y1', 'e'];
-  const samples = [];
-  for (let i = 0; i <= 12; i += 1) {
-    samples.push(sampleTrack(keys, lerp(keys[0].x, keys[keys.length - 1].x, i / 12), fields));
-  }
-  return buildSculptedLoft(samples, 28, (s, angle) => {
-    const cz = Math.cos(angle), sy = Math.sin(angle);
-    const yc = (s.y0 + s.y1) * 0.5, h = (s.y1 - s.y0) * 0.5;
-    return [
-      s.x,
-      yc + h * Math.sign(sy) * Math.pow(Math.abs(sy), s.e),
-      s.w * Math.sign(cz) * Math.pow(Math.abs(cz), s.e)
-    ];
-  });
-}
-
-/* ========================= 5. SCULPTED DOWNWASH SIDEPODS (RIGHT + MIRROR LEFT) ========================= */
-function buildSidepodRightMesh() {
-  // Modern ground-effect F1 sidepod (Red Bull / McLaren inspired):
-  // High forward-swept radiator inlet lip with deep lower undercut, broad rounded shoulder,
-  // and sweeping downwash waterslide ramp into the coke-bottle rear.
-  const keys = [
-    { dx: -3.44, w: 0.080, y0: 0.095, y1: 0.255, zc: 0.365, undercut: 0.02, trough: 0.00 },
-    { dx: -3.16, w: 0.155, y0: 0.075, y1: 0.365, zc: 0.445, undercut: 0.06, trough: 0.022 },
-    { dx: -2.84, w: 0.240, y0: 0.070, y1: 0.480, zc: 0.525, undercut: 0.10, trough: 0.032 },
-    { dx: -2.48, w: 0.295, y0: 0.072, y1: 0.562, zc: 0.565, undercut: 0.14, trough: 0.026 },
-    { dx: -2.10, w: 0.312, y0: 0.080, y1: 0.592, zc: 0.560, undercut: 0.22, trough: 0.014 },
-    { dx: -1.78, w: 0.270, y0: 0.120, y1: 0.585, zc: 0.515, undercut: 0.34, trough: 0.004 },
-    { dx: -1.55, w: 0.195, y0: 0.205, y1: 0.555, zc: 0.455, undercut: 0.42, trough: 0.00 },
-    { dx: -1.42, w: 0.145, y0: 0.285, y1: 0.525, zc: 0.425, undercut: 0.35, trough: 0.00 },
-    { dx: -1.36, w: 0.095, y0: 0.340, y1: 0.495, zc: 0.415, undercut: 0.20, trough: 0.00 }
-  ].map((k) => ({ x: REF.xF + k.dx, ...k }));
-
-  const fields = ['w', 'y0', 'y1', 'zc', 'undercut', 'trough'];
-  const stations = 34;
-  const xMin = keys[0].x, xMax = keys[keys.length - 1].x;
-  const samples = [];
-  for (let i = 0; i <= stations; i += 1) {
-    samples.push(sampleTrack(keys, lerp(xMin, xMax, i / stations), fields));
-  }
-
-  return buildSculptedLoft(samples, 36, (s, angle) => {
-    const cz = Math.cos(angle);
-    const sy = Math.sin(angle);
-    const yc = (s.y0 + s.y1) * 0.5;
-    const h = (s.y1 - s.y0) * 0.5;
-    const e = 0.64;
-    let dz = s.w * Math.sign(cz) * Math.pow(Math.abs(cz), e);
-    let dy = h * Math.sign(sy) * Math.pow(Math.abs(sy), e);
-
-    // Sculpt deep lower-outer undercut channel (cz > 0, sy < 0)
-    if (cz > 0 && sy < 0) {
-      const uMask = Math.pow(cz, 0.85) * Math.pow(-sy, 0.75);
-      dz -= s.w * s.undercut * 0.62 * uMask;
-      dy += h * s.undercut * 0.38 * uMask;
+/** Ensure a closed sub-mesh is strictly outward-oriented, finite, and watertight. */
+function validateSubMesh(mesh, label) {
+  const p = mesh.positions;
+  for (let i = 0; i < p.length; i += 1) {
+    if (!Number.isFinite(p[i])) {
+      throw new Error(`Non-finite vertex coordinate in "${label}" at index ${i}`);
     }
-    // Sculpt subtle top downwash waterslide gully near mid-width (sy > 0.45)
-    if (sy > 0.45 && Math.abs(cz) < 0.75) {
-      const gMask = Math.pow((sy - 0.45) / 0.55, 1.3) * Math.cos((cz / 0.75) * Math.PI * 0.5);
-      dy -= s.trough * gMask;
+  }
+  const vol = computeSignedVolume(mesh);
+  if (!(vol > 1e-9)) {
+    throw new Error(`Sub-mesh "${label}" has non-positive signed volume (${vol.toExponential(3)}); check winding!`);
+  }
+  // Check watertightness by spatial half-edge cancellation (quantized to 1e-5 m).
+  const keyOf = (vi) =>
+    `${Math.round(p[vi * 3] * 1e5)},${Math.round(p[vi * 3 + 1] * 1e5)},${Math.round(p[vi * 3 + 2] * 1e5)}`;
+  const edgeBalance = new Map();
+  const idx = mesh.indices;
+  for (let i = 0; i < idx.length; i += 3) {
+    const tri = [idx[i], idx[i + 1], idx[i + 2]];
+    for (let e = 0; e < 3; e += 1) {
+      const ka = keyOf(tri[e]);
+      const kb = keyOf(tri[(e + 1) % 3]);
+      if (ka === kb) continue;
+      const fwd = `${ka}|${kb}`;
+      const rev = `${kb}|${ka}`;
+      const revCnt = edgeBalance.get(rev) || 0;
+      if (revCnt > 0) {
+        if (revCnt === 1) edgeBalance.delete(rev);
+        else edgeBalance.set(rev, revCnt - 1);
+      } else {
+        edgeBalance.set(fwd, (edgeBalance.get(fwd) || 0) + 1);
+      }
     }
-    return [s.x, yc + dy, s.zc + dz];
-  });
+  }
+  if (edgeBalance.size > 0) {
+    throw new Error(`Sub-mesh "${label}" is not watertight (${edgeBalance.size} unmatched half-edges)`);
+  }
+  return mesh;
 }
 
-/* ========================= 6. SCULPTED 3D FRONT WING MAIN + FLAP1 & ROLLED ENDPLATES ========================= */
-function buildSweptAirfoilMesh({
-  xCenter, yCenter, chordCenter, chordTip, halfSpan, thickness,
-  angleCenter, angleTip, sweepBack, anhedralDip, tipRise,
-  spanSegs = 28, profileSegs = 20, direction = 1
+/**
+ * Crease / hard-edge normal splitting + degenerate zero-area triangle culling.
+ * Splits shared vertices wherever incident face dihedral angles exceed creaseAngleDeg,
+ * producing razor-sharp specular aero creases and crisp endplate/floor chines.
+ */
+function applyCreaseSplit(mesh, creaseAngleDeg = 38) {
+  const srcPos = mesh.positions;
+  const srcIdx = mesh.indices;
+  const srcVCount = srcPos.length / 3;
+  const cosThresh = Math.cos((creaseAngleDeg * Math.PI) / 180);
+
+  // 1. Filter degenerate zero-area triangles and precompute unit face normals & areas.
+  const triA = [];
+  const triB = [];
+  const triC = [];
+  const fnX = [], fnY = [], fnZ = [], fArea = [];
+  const vertTris = Array.from({ length: srcVCount }, () => []);
+
+  for (let i = 0; i < srcIdx.length; i += 3) {
+    const a = srcIdx[i], b = srcIdx[i + 1], c = srcIdx[i + 2];
+    if (a === b || b === c || c === a) continue;
+    const ax = srcPos[a * 3], ay = srcPos[a * 3 + 1], az = srcPos[a * 3 + 2];
+    const bx = srcPos[b * 3], by = srcPos[b * 3 + 1], bz = srcPos[b * 3 + 2];
+    const cx = srcPos[c * 3], cy = srcPos[c * 3 + 1], cz = srcPos[c * 3 + 2];
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    const len = Math.hypot(nx, ny, nz);
+    if (len < 1e-11) continue; // Cull degenerate zero-area triangles.
+    const tId = triA.length;
+    triA.push(a); triB.push(b); triC.push(c);
+    fnX.push(nx / len); fnY.push(ny / len); fnZ.push(nz / len);
+    fArea.push(len * 0.5);
+    vertTris[a].push(tId * 3 + 0);
+    vertTris[b].push(tId * 3 + 1);
+    vertTris[c].push(tId * 3 + 2);
+  }
+
+  const triCount = triA.length;
+  const outIdx = new Uint32Array(triCount * 3);
+  const outPos = [];
+  const outNrm = [];
+
+  // 2. Partition each vertex's incident triangles into smooth connected components.
+  for (let v = 0; v < srcVCount; v += 1) {
+    const corners = vertTris[v];
+    const m = corners.length;
+    if (m === 0) continue;
+
+    const visited = new Uint8Array(m);
+    const px = srcPos[v * 3], py = srcPos[v * 3 + 1], pz = srcPos[v * 3 + 2];
+
+    for (let i = 0; i < m; i += 1) {
+      if (visited[i]) continue;
+      // BFS smooth component seeded at corners[i].
+      const queue = [i];
+      visited[i] = 1;
+      let head = 0;
+      let sx = 0, sy = 0, sz = 0;
+      const groupCorners = [];
+
+      while (head < queue.length) {
+        const cur = queue[head++];
+        const tCur = (corners[cur] / 3) | 0;
+        groupCorners.push(corners[cur]);
+        const w = fArea[tCur];
+        const cx = fnX[tCur], cy = fnY[tCur], cz = fnZ[tCur];
+        sx += cx * w; sy += cy * w; sz += cz * w;
+
+        for (let k = 0; k < m; k += 1) {
+          if (visited[k]) continue;
+          const tK = (corners[k] / 3) | 0;
+          const dot = cx * fnX[tK] + cy * fnY[tK] + cz * fnZ[tK];
+          if (dot >= cosThresh) {
+            visited[k] = 1;
+            queue.push(k);
+          }
+        }
+      }
+
+      const nLen = Math.hypot(sx, sy, sz) || 1;
+      const newV = outPos.length / 3;
+      outPos.push(px, py, pz);
+      outNrm.push(sx / nLen, sy / nLen, sz / nLen);
+      for (let g = 0; g < groupCorners.length; g += 1) {
+        outIdx[groupCorners[g]] = newV;
+      }
+    }
+  }
+
+  return {
+    positions: new Float32Array(outPos),
+    normals: new Float32Array(outNrm),
+    indices: outIdx
+  };
+}
+
+/**
+ * Helper to build a closed 3D swept cambered NACA-style airfoil wing element along Z in [-halfSpan, +halfSpan].
+ * Custom spanFn(u, au) returns { xLead, ySpan, chord, angle, thickness, camber }.
+ */
+function buildSweptAirfoil3D({
+  halfSpan, spanSegs = 44, profileSegs = 32, spanFn, zSignDir = 1
 }) {
-  // Builds a closed 3D swept, cambered, variable-chord/twist wing element along Z in [-halfSpan, +halfSpan].
-  const positions = [];
-  const indices = [];
-
+  const rings = [];
   for (let s = 0; s <= spanSegs; s += 1) {
     const u = (s / spanSegs) * 2 - 1; // -1..+1
     const au = Math.abs(u);
     const z = u * halfSpan;
-    // Smooth spanwise sweep, gull-wing anhedral near nose, graceful rise toward tip.
-    const xLead = xCenter - sweepBack * Math.pow(au, 1.55);
-    const ySpan = yCenter - anhedralDip * Math.cos(Math.min(1, au * 2.2) * Math.PI * 0.5) + tipRise * Math.pow(au, 2.2);
-    const chord = lerp(chordCenter, chordTip, Math.pow(au, 1.3));
-    const angle = lerp(angleCenter, angleTip, au);
-    const ca = Math.cos(angle), sa = Math.sin(angle);
-
+    const st = spanFn(u, au);
+    const ca = Math.cos(st.angle), sa = Math.sin(st.angle);
+    const ring = [];
+    // Loop ordered so T_s (+Z) x T_j points OUTWARD:
+    // j=0 is LE (+X), j=1..half-1 sweeps LOWER surface to TE (-X), j=half is TE, j=half+1..segs-1 sweeps UPPER surface back to LE.
+    // Wait: let's keep upper/lower symmetric in t so strip cap pairs (k, segs-k) cleanly!
+    // At top (upper, y>0), moving -X -> +X gives T_j = (+1, 0, 0), (+Z) x (+X) = (+Y) OUTWARD!
+    // So j=0 = LE, j=1..half-1 = LOWER (moving +X -> -X), j=half = TE, j=half+1..segs-1 = UPPER (moving -X -> +X)!
     for (let j = 0; j < profileSegs; j += 1) {
       const th = (j / profileSegs) * TAU;
-      // Airfoil parametric loop: t in [0, 1] along chord, upper for sin>=0, lower for sin<0.
-      const t = 0.5 * (1 - Math.cos(th));
-      const isUpper = Math.sin(th) >= 0;
-      const camber = Math.sin(t * Math.PI) * thickness * 0.65;
-      const halfT = thickness * 0.52 * (1.42 * Math.sqrt(Math.max(0.001, t)) - 0.58 * t - 0.65 * t * t - 0.16 * t * t * t);
-      const lx = direction * (t - 0.25) * chord;
-      const ly = camber + (isUpper ? halfT : -halfT * 0.72);
+      // Cosine clustering near LE and TE for razor-crisp edges.
+      const t = 0.5 * (1 - Math.cos(th)); // 0 at j=0 (LE), 1 at j=half (TE), 0 at j=segs (LE)
+      const isLower = Math.sin(th) > 0; // j in (0, half) -> lower; j in (half, segs) -> upper
+      // Authentic inverted F1 high-downforce cambered airfoil (camber arches UP on upper surface, concave suction on lower).
+      const camber = Math.sin(t * Math.PI) * st.camber * (1 - 0.18 * t);
+      // Modified NACA thickness distribution with finite crisp 2.5mm trailing edge (avoids zero-thickness pinching).
+      const halfT = st.thickness * 0.5 * (
+        1.48 * Math.sqrt(Math.max(1e-4, t)) - 0.62 * t - 0.68 * t * t - 0.12 * t * t * t + 0.06 * t
+      );
+      // t=0 is exact Leading Edge (x = xLead), t=1 is exact Trailing Edge (x = xLead - chord).
+      const lx = -t * st.chord;
+      const ly = camber + (isLower ? -halfT * 0.78 : halfT);
       const rx = lx * ca - ly * sa;
       const ry = lx * sa + ly * ca;
-      positions.push(xLead + rx, ySpan + ry, z);
+      ring.push([st.xLead + rx, st.ySpan + ry, z * zSignDir]);
     }
+    rings.push(ring);
   }
-
-  for (let s = 0; s < spanSegs; s += 1) {
-    const rowA = s * profileSegs;
-    const rowB = (s + 1) * profileSegs;
-    for (let j = 0; j < profileSegs; j += 1) {
-      const next = (j + 1) % profileSegs;
-      const a = rowA + j, an = rowA + next;
-      const b = rowB + j, bn = rowB + next;
-      if (direction < 0) indices.push(a, an, bn, a, bn, b);
-      else indices.push(a, bn, an, a, b, bn);
-    }
-  }
-
-  // Pair upper/lower airfoil profile points with dedicated cap vertices so cambered
-  // (non-convex) airfoils never self-fold and end-cap normals stay crisp and outward.
-  const capSpan = (sIdx, isEnd) => {
-    const srcBase = sIdx * profileSegs;
-    const capBase = positions.length / 3;
-    for (let j = 0; j < profileSegs; j += 1) {
-      positions.push(
-        positions[(srcBase + j) * 3],
-        positions[(srcBase + j) * 3 + 1],
-        positions[(srcBase + j) * 3 + 2]
-      );
-    }
-    const half = profileSegs / 2;
-    // For direction < 0, (top0, top1, bot1) points +Z (outward at isEnd=true); flip for -Z.
-    const flip = direction < 0 ? !isEnd : isEnd;
-    const pushTri = (a, b, c) => {
-      if (flip) indices.push(a, c, b);
-      else indices.push(a, b, c);
-    };
-    pushTri(capBase, capBase + 1, capBase + profileSegs - 1);
-    for (let k = 1; k < half - 1; k += 1) {
-      const top0 = capBase + k;
-      const top1 = capBase + k + 1;
-      const bot0 = capBase + (profileSegs - k);
-      const bot1 = capBase + (profileSegs - (k + 1));
-      pushTri(top0, top1, bot1);
-      pushTri(top0, bot1, bot0);
-    }
-    pushTri(capBase + half - 1, capBase + half, capBase + half + 1);
-  };
-  capSpan(0, false);
-  capSpan(spanSegs, true);
-
-  return { positions: new Float32Array(positions), indices: new Uint32Array(indices) };
+  return buildLoft3D(rings, { capStart: true, capEnd: true, capMode: 'strip' });
 }
 
-function buildFrontWingStaticMesh() {
-  const lead = REF.xF + 0.62;
-  const half = REF.frontWingSpan * 0.5;
-  // With direction = -1 (chord running +X -> -X), negative angle raises the -X trailing edge
-  // for authentic F1 downforce pitch (matching rear-wing-static).
-  const main = buildSweptAirfoilMesh({
-    xCenter: lead + 0.14, yCenter: 0.068, chordCenter: 0.42, chordTip: 0.30,
-    halfSpan: half, thickness: 0.022, angleCenter: -0.055, angleTip: -0.085,
-    sweepBack: 0.16, anhedralDip: 0.020, tipRise: 0.032, direction: -1
-  });
-  const flap1 = buildSweptAirfoilMesh({
-    xCenter: lead - 0.05, yCenter: 0.104, chordCenter: 0.25, chordTip: 0.20,
-    halfSpan: half - 0.025, thickness: 0.017, angleCenter: -0.14, angleTip: -0.18,
-    sweepBack: 0.15, anhedralDip: 0.014, tipRise: 0.038, direction: -1
-  });
-
-  // Sculpted 3D rolled-tip front wing endplate (right side, then mirrored).
-  const epKeys = [
-    { t: 0.00, y: 0.048, z: half - 0.015, x0: lead - 0.28, x1: lead + 0.20, thick: 0.016 },
-    { t: 0.22, y: 0.095, z: half + 0.018, x0: lead - 0.32, x1: lead + 0.22, thick: 0.015 },
-    { t: 0.55, y: 0.205, z: half + 0.022, x0: lead - 0.30, x1: lead + 0.16, thick: 0.014 },
-    { t: 0.85, y: 0.320, z: half - 0.012, x0: lead - 0.24, x1: lead + 0.04, thick: 0.012 },
-    { t: 1.00, y: 0.372, z: half - 0.065, x0: lead - 0.18, x1: lead - 0.06, thick: 0.010 }
-  ];
-  const epFields = ['y', 'z', 'x0', 'x1', 'thick'];
-  const epSamples = [];
-  for (let i = 0; i <= 16; i += 1) {
-    const u = i / 16;
-    const keysX = epKeys.map((k) => ({ x: k.t, ...k }));
-    epSamples.push(sampleTrack(keysX, u, epFields));
-  }
-  const epR = buildSculptedLoft(epSamples, 18, (s, angle) => {
-    const cx = Math.cos(angle), sz = Math.sin(angle);
-    const xc = (s.x0 + s.x1) * 0.5, rx = (s.x1 - s.x0) * 0.5;
-    const x = xc + rx * Math.sign(cx) * Math.pow(Math.abs(cx), 0.72);
-    const z = s.z + s.thick * 0.5 * sz;
-    return [x, s.y, z];
-  });
-  const epL = mirrorZ(epR);
-  return mergeMeshes([main, flap1, epR, epL]);
-}
-
-/* ========================= 7. SCULPTED 3D SPOON REAR WING + CURVED ENDPLATES ========================= */
-function buildRearWingStaticMesh() {
-  const lead = REF.xR - 0.42;
-  const half = REF.rearWingHalfSpan;
-  const main = buildSweptAirfoilMesh({
-    xCenter: lead, yCenter: 0.855, chordCenter: 0.42, chordTip: 0.31,
-    halfSpan: half, thickness: 0.024, angleCenter: -0.10, angleTip: -0.05,
-    sweepBack: 0.04, anhedralDip: 0.038, tipRise: 0.042, direction: -1
-  });
-  const beam1 = buildSweptAirfoilMesh({
-    xCenter: lead + 0.11, yCenter: 0.485, chordCenter: 0.19, chordTip: 0.15,
-    halfSpan: half - 0.11, thickness: 0.013, angleCenter: -0.15, angleTip: -0.12,
-    sweepBack: 0.03, anhedralDip: 0.010, tipRise: 0.015, direction: -1
-  });
-
-  // Curved 2024-style tapered rear wing endplate (narrow at bottom, sweeping up and rolling inward at top).
-  const epKeys = [
-    { t: 0.00, y: 0.440, z: half - 0.060, x0: lead - 0.14, x1: lead + 0.16, thick: 0.014 },
-    { t: 0.28, y: 0.620, z: half - 0.010, x0: lead - 0.24, x1: lead + 0.15, thick: 0.015 },
-    { t: 0.65, y: 0.840, z: half + 0.014, x0: lead - 0.36, x1: lead + 0.12, thick: 0.016 },
-    { t: 0.90, y: 0.985, z: half + 0.008, x0: lead - 0.35, x1: lead + 0.04, thick: 0.014 },
-    { t: 1.00, y: 1.045, z: half - 0.045, x0: lead - 0.30, x1: lead - 0.05, thick: 0.011 }
-  ];
-  const epFields = ['y', 'z', 'x0', 'x1', 'thick'];
-  const epSamples = [];
-  for (let i = 0; i <= 16; i += 1) {
-    const keysX = epKeys.map((k) => ({ x: k.t, ...k }));
-    epSamples.push(sampleTrack(keysX, i / 16, epFields));
-  }
-  const epR = buildSculptedLoft(epSamples, 18, (s, angle) => {
-    const cx = Math.cos(angle), sz = Math.sin(angle);
-    const xc = (s.x0 + s.x1) * 0.5, rx = (s.x1 - s.x0) * 0.5;
-    const x = xc + rx * Math.sign(cx) * Math.pow(Math.abs(cx), 0.68);
-    const z = s.z + s.thick * 0.5 * sz;
-    return [x, s.y, z];
-  });
-  const epL = mirrorZ(epR);
-  return mergeMeshes([main, beam1, epR, epL]);
-}
-
-/* ========================= 8. SCULPTED VENTURI FLOOR & CURVED DIFFUSER ========================= */
-function buildVenturiFloorMesh() {
-  // Smooth ground-effect underfloor plank with outer edge scroll wing & exponential diffuser ramp.
+/* ========================= 1. ENVELOPE MONOCOQUE (2026 NOSE + RECESSED COCKPIT) ========================= */
+function buildMonocoqueMesh() {
+  // Authentic 2026 slender duckbill nosecone + flat-bottom faceted survival cell +
+  // sculpted vanity-panel shoulder ridge + REAL 3D RECESSED COCKPIT CAVITY TUB + slim central spine!
+  // All stations relative to REF.xF = +1.700 (L = 3.400 m).
   const keys = [
-    { x: REF.xR - 0.34, halfW: 0.42, yBot: 0.245, yTop: 0.275, edgeLift: 0.040 },
-    { x: REF.xR - 0.08, halfW: 0.51, yBot: 0.155, yTop: 0.185, edgeLift: 0.032 },
-    { x: REF.xR + 0.22, halfW: 0.54, yBot: 0.075, yTop: 0.104, edgeLift: 0.025 },
-    { x: REF.xR + 0.60, halfW: 0.61, yBot: 0.056, yTop: 0.082, edgeLift: 0.022 },
-    { x: -0.60,         halfW: 0.72, yBot: 0.054, yTop: 0.080, edgeLift: 0.030 },
-    { x: 0.25,          halfW: 0.72, yBot: 0.054, yTop: 0.080, edgeLift: 0.026 },
-    { x: REF.xF - 1.12, halfW: 0.62, yBot: 0.056, yTop: 0.085, edgeLift: 0.036 },
-    { x: REF.xF - 0.88, halfW: 0.46, yBot: 0.062, yTop: 0.090, edgeLift: 0.024 }
-  ];
-  const fields = ['halfW', 'yBot', 'yTop', 'edgeLift'];
-  const stations = 28;
-  const xMin = keys[0].x, xMax = keys[keys.length - 1].x;
-  const samples = [];
-  for (let i = 0; i <= stations; i += 1) {
-    samples.push(sampleTrack(keys, lerp(xMin, xMax, i / stations), fields));
+    { dx: -3.33, w: 0.092, y0: 0.165, y1: 0.355, sh: 0.006, ch: 0.022, cr: 0.008 }, // xR + 0.070 (-1.630, tucked inside gearbox/cover)
+    { dx: -3.08, w: 0.115, y0: 0.115, y1: 0.395, sh: 0.008, ch: 0.022, cr: 0.010 }, // xR + 0.320 (-1.380, tucked inside cover)
+    { dx: -2.74, w: 0.145, y0: 0.072, y1: 0.445, sh: 0.010, ch: 0.020, cr: 0.012 }, // -1.040 (strictly inside blue engine cover!)
+    { dx: -2.42, w: 0.172, y0: 0.056, y1: 0.495, sh: 0.012, ch: 0.020, cr: 0.012 }, // -0.720 (zero white bleed-through!)
+    { dx: -2.22, w: 0.208, y0: 0.050, y1: 0.560, sh: 0.014, ch: 0.024, cr: 0.012 }, // -0.520 (clean transition behind bulkhead)
+    { dx: -2.10, w: 0.292, y0: 0.048, y1: 0.692, sh: 0.020, ch: 0.040, cr: 0.014 }, // -0.400 rear cockpit bulkhead / roll hoop root
+    { dx: -1.92, w: 0.304, y0: 0.048, y1: 0.654, sh: 0.014, ch: 0.115, cr: 0.011, tuck: 0.34 }, // cockpit rear-mid
+    { dx: -1.68, w: 0.306, y0: 0.048, y1: 0.642, sh: 0.014, ch: 0.120, cr: 0.011, tuck: 0.36 }, // cockpit center (x=+0.02)
+    { dx: -1.42, w: 0.296, y0: 0.056, y1: 0.630, sh: 0.014, ch: 0.125, cr: 0.012, tuck: 0.38 }, // cockpit front (x=+0.28)
+    { dx: -1.25, w: 0.276, y0: 0.075, y1: 0.618, sh: 0.012, ch: 0.118, cr: 0.011, tuck: 0.36 }, // x=+0.45 cockpit brow (strong lower chamfer!)
+    { dx: -0.90, w: 0.230, y0: 0.145, y1: 0.568, sh: 0.008, ch: 0.088, cr: 0.009, tuck: 0.34 }, // x=+0.80 ahead of sidepod — lifts sharply off floor!
+    { dx: -0.55, w: 0.192, y0: 0.215, y1: 0.520, sh: 0.006, ch: 0.064, cr: 0.008, tuck: 0.32 }, // x=+1.15 elevated-keel footbox (huge air channel under!)
+    { dx: -0.20, w: 0.166, y0: 0.265, y1: 0.472, sh: 0.004, ch: 0.042, cr: 0.007, tuck: 0.30 }, // x=+1.50 slim 207x332mm front bulkhead!
+    { dx:  0.00, w: 0.150, y0: 0.268, y1: 0.432, sh: 0.003, ch: 0.032, cr: 0.006, tuck: 0.28 }, // x=+1.70 front axle (razor-slim 164x300mm!)
+    { dx:  0.35, w: 0.116, y0: 0.228, y1: 0.340, sh: 0.002, ch: 0.022, cr: 0.005, tuck: 0.24 }, // x=+2.05 taut straight/concave nose descent (112mm tall!)
+    { dx:  0.68, w: 0.082, y0: 0.178, y1: 0.245, sh: 0.001, ch: 0.014, cr: 0.004, tuck: 0.18 }, // x=+2.38 slender 67mm needle nose!
+    { dx:  0.98, w: 0.056, y0: 0.128, y1: 0.160, sh: 0.000, ch: 0.007, cr: 0.002, tuck: 0.12 }  // x=+2.68 wafer-thin 32mm W17 fighter-jet tip!
+  ].map((k) => ({ x: REF.xF + k.dx, tuck: k.tuck ?? 0.24, ...k }));
+
+  const fields = ['w', 'y0', 'y1', 'sh', 'ch', 'cr', 'tuck'];
+
+  // Smooth rounded U-shaped 2026 F1 cockpit aperture bounds (at X_COCKPIT = 0.000, 820 mm total opening length)
+  const ckRearEnd = X_COCKPIT - 0.385;   // -0.385 (smooth rear headrest U-arc closes cleanly ahead of engine cover x=-0.390!)
+  const ckRearFull = X_COCKPIT - 0.235;  // -0.235 (150 mm smooth elliptical rear headrest U-arc!)
+  const ckFrontFull = X_COCKPIT + 0.245; // +0.245 (front 190 mm elliptical U-arc begins)
+  const ckFrontEnd = X_COCKPIT + 0.435;  // +0.435 (smooth curved front dash apex, keeping x>=+0.47 W17 nose untouched!)
+
+  // Cluster stations densely along BOTH front and rear rounded U-arcs for silky-smooth curvature!
+  const xs = makeStations([
+    ...linspace(keys[0].x, ckRearEnd - 0.03, 14),
+    ckRearEnd - 0.015, ckRearEnd, ckRearEnd + 0.006, ckRearEnd + 0.016,
+    ckRearEnd + 0.032, ckRearEnd + 0.055, ckRearEnd + 0.084, ckRearEnd + 0.116, ckRearFull,
+    ...linspace(ckRearFull + 0.035, ckFrontFull - 0.035, 13),
+    ckFrontFull, ckFrontFull + 0.030, ckFrontFull + 0.062, ckFrontFull + 0.094,
+    ckFrontFull + 0.124, ckFrontFull + 0.148, ckFrontFull + 0.167, ckFrontFull + 0.180,
+    ckFrontEnd - 0.004, ckFrontEnd, ckFrontEnd + 0.015, ckFrontEnd + 0.035,
+    ...linspace(0.490, REF.xF - 0.06, 14),
+    ...linspace(REF.xF - 0.02, REF.xF + 0.980, 22)
+  ]);
+
+  const halfPts = 36; // 72 points total per closed ring
+
+  // Build one closed 72-point ring for monocoque cross-section (sculpted lower flank tuck + seamless rounded-U cockpit tub).
+  const buildMonoRing = (x, s, cavityDepth, innerHalfW, coamLift) => {
+    const y0 = s.y0;
+    const y1 = s.y1;
+    const H = Math.max(0.025, y1 - y0);
+    const w = s.w;
+    // Narrow elevated keel + crisp faceted lower-flank taper (wBot ~0.68-0.72*w on forward nose -> taut fighter-jet hull!)
+    const wBot = w * (0.80 - s.tuck * 0.62);
+    const chineH = Math.min(s.ch, H * 0.30);
+    const ySh = y0 + H * 0.82;
+    const wSh = w * 0.92;
+    const yLip = y1 + coamLift;
+    const yFloor = lerp(yLip, 0.220, cavityDepth);
+    // Smooth continuous top-deck crown surface shared identically by closed nose & open coaming (ZERO transverse step!)
+    const deckY = (zVal) => {
+      const u = zVal / Math.max(1e-4, wSh);
+      return yLip + s.cr * (1 - u * u * 1.15);
+    };
+    const isOpen = cavityDepth > 1e-4;
+    const openT = smoothstep(0.0, 0.14, cavityDepth);
+    // Outer shoulder top landing stays continuous across ckFrontEnd & ckRearEnd (zero lateral jump outside cockpit!)
+    const shTopZClosed = w * 0.64;
+    const rimCrestTarget = Math.min(wSh - 0.018, innerHalfW + 0.014);
+    const shTopZ = isOpen ? Math.max(rimCrestTarget + 0.016, shTopZClosed) : shTopZClosed;
+    const zRimCrest = isOpen ? lerp(w * 0.28, rimCrestTarget, openT) : w * 0.28;
+    const yRimCrest = deckY(zRimCrest);
+
+    // Right half: i = 0 (bottom center z=0) -> i = halfPts (top center z=0).
+    const right = [];
+    for (let i = 0; i <= halfPts; i += 1) {
+      let z = 0, y = y0;
+      if (i <= 5) {
+        // Narrow tucked reference keel underside
+        const t = i / 5;
+        z = wBot * t;
+        y = y0 + 0.002 * t * t;
+      } else if (i <= 8) {
+        // Sculpted deep lower undercut bevel curving smoothly up into lower survival cell flank
+        const t = (i - 5) / 3;
+        const a = t * Math.PI * 0.5;
+        const wMidLow = w * (0.985 - s.tuck * 0.28);
+        z = lerp(wBot, wMidLow, Math.sin(a));
+        y = y0 + 0.002 + chineH * (1 - Math.cos(a));
+      } else if (i <= 19) {
+        // Sculpted survival cell flank: tucked cleanly below y=0.35m, flaring smoothly to crisp upper shoulder!
+        const t = (i - 8) / 11;
+        y = lerp(y0 + 0.002 + chineH, ySh, t);
+        const lowerTuck = s.tuck * 0.28 * Math.pow(1 - t, 1.65);
+        const bellyBulge = Math.sin(t * Math.PI) * (0.026 + s.sh * 0.85);
+        const topTuck = Math.pow(t, 2.0) * 0.050;
+        const minClear = openT > 0.05 ? innerHalfW + 0.032 * openT : 0;
+        z = Math.max(minClear, w * (0.985 - lowerTuck + bellyBulge - topTuck));
+      } else if (i <= 23) {
+        // Continuous smooth outer-shoulder radius from (wSh, ySh) up onto top coaming / vanity deck
+        const t = (i - 19) / 4;
+        const a = t * Math.PI * 0.5;
+        z = lerp(wSh, shTopZ, Math.pow(t, 1.05));
+        y = lerp(ySh, deckY(shTopZ), Math.pow(Math.sin(a), 0.92));
+      } else if (i <= 25) {
+        // Smooth top coaming deck curving continuously inward along deckY(z) to the inner lip crest
+        const t = (i - 23) / 2;
+        z = lerp(shTopZ, zRimCrest, t);
+        y = deckY(z);
+      } else if (i <= 31) {
+        // Rolled 14 mm inner cockpit coaming bevel sweeping cleanly down inner tub wall (or smooth top deck when closed)
+        const t = (i - 25) / 6;
+        const zClosed = lerp(zRimCrest, w * 0.12, t);
+        const yClosed = deckY(zClosed);
+        if (isOpen) {
+          let zOpen, yOpen;
+          if (i === 26) {
+            zOpen = innerHalfW + 0.006;
+            yOpen = yRimCrest - 0.005 * cavityDepth;
+          } else if (i === 27) {
+            zOpen = innerHalfW;
+            yOpen = yRimCrest - 0.015 * cavityDepth;
+          } else {
+            const wt = (i - 27) / 4;
+            const yWallTop = yRimCrest - 0.015 * cavityDepth;
+            const yWallBot = yFloor + 0.026 * cavityDepth;
+            zOpen = lerp(innerHalfW, innerHalfW * 0.88, wt);
+            yOpen = lerp(yWallTop, yWallBot, wt);
+          }
+          z = lerp(zClosed, zOpen, openT);
+          y = lerp(yClosed, yOpen, openT);
+        } else {
+          z = zClosed;
+          y = yClosed;
+        }
+      } else {
+        // Cockpit tub floor to z=0 (when open) OR nose centerline ridge to z=0 (when closed)
+        const t = (i - 31) / 5;
+        const zClosed = lerp(w * 0.12, 0, t);
+        const yClosed = deckY(zClosed);
+        if (isOpen) {
+          const fillet = Math.sin(clamp(t * 2.2, 0, 1) * Math.PI * 0.5);
+          const zOpen = lerp(innerHalfW * 0.88, 0, t);
+          const yOpen = lerp(yFloor + 0.026 * cavityDepth, yFloor, fillet);
+          z = lerp(zClosed, zOpen, openT);
+          y = lerp(yClosed, yOpen, openT);
+        } else {
+          z = zClosed;
+          y = yClosed;
+        }
+      }
+      right.push([x, y, z]);
+    }
+
+    // Assemble full closed 72-point CCW ring: right[0..35] then mirrored left[36..1]
+    const ring = [];
+    for (let i = 0; i < halfPts; i += 1) ring.push(right[i]);
+    for (let i = halfPts; i >= 1; i -= 1) {
+      const p = right[i];
+      ring.push([p[0], p[1], -p[2]]);
+    }
+    return ring;
+  };
+
+  const rings = [];
+  for (const x of xs) {
+    const s = sampleTrack(keys, x, fields);
+    // True elliptical rounded-U cockpit opening planform (ZERO square bathtub corners, ZERO apex pinch!)
+    let wFactor = 0;
+    let cavityDepth = 0;
+    if (x > ckRearEnd && x < ckFrontEnd) {
+      const uR = clamp((x - ckRearEnd) / (ckRearFull - ckRearEnd), 0, 1);
+      const uF = clamp((ckFrontEnd - x) / (ckFrontEnd - ckFrontFull), 0, 1);
+      const arcR = Math.sqrt(Math.max(0, 1 - Math.pow(1 - uR, 2)));
+      const arcF = Math.pow(Math.sqrt(Math.max(0, 1 - Math.pow(1 - uF, 2))), 0.92);
+      wFactor = Math.min(arcR, arcF);
+      // Smooth sculpted bowl depth at front dash bulkhead (uF) & rear headrest backrest (uR)
+      const depthF = Math.pow(clamp(uF / 0.36, 0, 1), 0.68);
+      const depthR = smoothstep(0.0, 0.44, uR);
+      cavityDepth = Math.min(depthF, depthR);
+    }
+    // Sleek 2026 F1 inner aperture width: 0.208 m at driver elbows tapering cleanly to 0.172 m at steering/dash
+    const tCk = clamp((x - ckRearFull) / (ckFrontFull - ckRearFull), 0, 1);
+    const baseInnerW = lerp(0.208, 0.172, smoothstep(0, 1, tCk));
+    const innerHalfW = baseInnerW * wFactor;
+    // C1-smooth protective side coaming lift fading seamlessly to 0 before x=+0.47 (W17 nose untouched!)
+    const coamEnv = smoothstep(ckFrontEnd + 0.035, ckFrontFull, x) * smoothstep(ckRearEnd - 0.045, ckRearFull, x);
+    const rearRise = smoothstep(0.0, -0.34, x) * 0.008;
+    const coamLift = (0.011 + rearRise) * coamEnv;
+    rings.push(buildMonoRing(x, s, cavityDepth, innerHalfW, coamLift));
   }
 
-  return buildSculptedLoft(samples, 30, (s, angle) => {
-    const cz = Math.cos(angle);
-    const sy = Math.sin(angle);
-    const z = s.halfW * cz;
-    const edgeFactor = Math.pow(Math.abs(cz), 3.2);
-    const yc = (s.yBot + s.yTop) * 0.5 + s.edgeLift * edgeFactor;
-    const h = (s.yTop - s.yBot) * 0.5;
-    const y = yc + h * Math.sign(sy) * Math.pow(Math.abs(sy), 0.55);
-    return [s.x, y, z];
-  }, { capMode: 'strip' });
+  // Add REAL 3D RECESSED FRONT NOSE COOLING NOSTRIL at wafer-thin W17 tip (x = +2.680, y in [0.128, 0.160])!
+  const tipX = REF.xF + 0.980;
+  const buildOvalRing = (x, yc, hy, hz) => {
+    const ring = [];
+    for (let i = 0; i < halfPts * 2; i += 1) {
+      // Match CCW angle sweep starting from bottom center (0, yc - hy)
+      const th = -Math.PI * 0.5 + (i / (halfPts * 2)) * TAU;
+      const cz = Math.cos(th), sy = Math.sin(th);
+      const z = hz * Math.sign(cz) * Math.pow(Math.abs(cz), 0.78);
+      const y = yc + hy * Math.sign(sy) * Math.pow(Math.abs(sy), 0.82);
+      ring.push([x, y, z]);
+    }
+    return ring;
+  };
+  rings.push(buildOvalRing(tipX + 0.005, 0.144, 0.012, 0.047)); // wafer-thin W17 nose lip (+2.685)
+  rings.push(buildOvalRing(tipX + 0.007, 0.144, 0.008, 0.030)); // nostril outer rim (+2.687)
+  rings.push(buildOvalRing(tipX + 0.004, 0.144, 0.0055, 0.018)); // nostril inner throat entry
+  rings.push(buildOvalRing(tipX - 0.022, 0.144, 0.0050, 0.015)); // recessed nostril plenum backwall (26mm deep!)
+
+  return validateSubMesh(buildLoft3D(rings, { capStart: true, capEnd: true, capMode: 'fan' }), 'envelope-monocoque');
+}
+
+/* ========================= 2. ENVELOPE ENGINE COVER (UNIFIED W17 ROLL-HOOP AIRBOX + SHARK FIN) ========================= */
+function buildEngineCoverMesh() {
+  // Seamless 2-piece monolithic 2026 W17 engine cover assembly (ZERO detached ear scoops, ZERO double-decker step!):
+  //  1) ONE continuous monolithic sculpted engine cover fairing + unified arched-triangle roll-hoop airbox tower
+  //     (razor-thin 11 mm outer cowl lip + REAL 195 mm deep hollow intake throat + hollow rear hot-air cooling cannon),
+  //     starting cleanly behind the cockpit rear bulkhead (x <= -0.390 below y=0.728) so ZERO blue pokes into the cockpit!
+  //  2) Tall iconic 2026 dorsal SHARK FIN rising boldly from the unified engine-cover spine!
+  const segs = 64;
+  const half = segs / 2; // i = 0..15 lower skirt + cooling flank, i = 16..32 unified W17 arched-triangle roll-hoop crown
+
+  const coverKeys = [
+    { x: REF.xR - 0.035, wBase: 0.088, wMid: 0.092, wNeck: 0.068, wApex: 0.044, y0: 0.275, ySh: 0.428, y1: 0.478 }, // -1.735 rear cannon lip
+    { x: REF.xR + 0.060, wBase: 0.110, wMid: 0.108, wNeck: 0.075, wApex: 0.045, y0: 0.205, ySh: 0.448, y1: 0.510 }, // -1.640 seated in coke-bottle
+    { x: REF.xR + 0.240, wBase: 0.140, wMid: 0.138, wNeck: 0.086, wApex: 0.042, y0: 0.195, ySh: 0.492, y1: 0.578 }, // -1.460 zero rear seam gap
+    { x: REF.xR + 0.500, wBase: 0.178, wMid: 0.176, wNeck: 0.104, wApex: 0.044, y0: 0.200, ySh: 0.560, y1: 0.692 }, // -1.200 smooth monotonic flank
+    { x: REF.xR + 0.800, wBase: 0.214, wMid: 0.212, wNeck: 0.120, wApex: 0.050, y0: 0.205, ySh: 0.638, y1: 0.818 }, // -0.900 cooling shelf + dorsal sweep
+    { x: X_AIRBOX - 0.30, wBase: 0.236, wMid: 0.232, wNeck: 0.128, wApex: 0.058, y0: 0.215, ySh: 0.694, y1: 0.908 }, // -0.660 unified shoulder->roll-hoop
+    { x: X_AIRBOX - 0.12, wBase: 0.244, wMid: 0.236, wNeck: 0.132, wApex: 0.066, y0: 0.225, ySh: 0.728, y1: 0.952 }, // -0.480 taut W17 roll-hoop arch
+    { x: X_AIRBOX - 0.03, wBase: 0.234, wMid: 0.224, wNeck: 0.130, wApex: 0.068, y0: 0.235, ySh: 0.736, y1: 0.958 }  // -0.390 strictly behind cockpit (-0.385)!
+  ];
+  const coverFields = ['wBase', 'wMid', 'wNeck', 'wApex', 'y0', 'ySh', 'y1'];
+  const xFrontBase = X_AIRBOX - 0.03; // -0.390 m (5 mm behind closed cockpit rear U-arc at -0.385!)
+
+  // Smooth unified monolithic outer ring: lower skirt (i=0..15) merges seamlessly into W17 arched-triangle roll-hoop (i=15..32)
+  const buildOuterCoverRing = (x, s, scale = 1.0, rakeGain = 0) => {
+    const ycLow = (s.y0 + s.ySh) * 0.5;
+    const right = [];
+    for (let i = 0; i <= half; i += 1) {
+      let y, z, dx = 0;
+      if (i <= 15) {
+        // Lower buried skirt + smooth monotonic shrink-wrapped cooling flank rising tangentially into roll-hoop cheeks!
+        const u = i / 15;
+        if (i <= 3) {
+          const tb = i / 3;
+          y = s.y0 + 0.016 * tb * tb;
+          z = s.wBase * 0.84 * Math.sin(tb * Math.PI * 0.5);
+        } else {
+          const tf = (i - 3) / 12; // 0 (bottom corner) -> 1 (roll-hoop shoulder ySh)
+          const yStart = s.y0 + 0.016;
+          y = lerp(yStart, s.ySh, Math.pow(tf, 0.94));
+          // Full lower skirt (buried inside sidepod!) tapering smoothly into taut sculpted roll-hoop cheeks
+          const wLow = tf < 0.42
+            ? lerp(s.wBase * 0.84, s.wBase, Math.sin((tf / 0.42) * Math.PI * 0.5))
+            : lerp(s.wBase, s.wNeck, smoothstep(0.42, 1.0, tf));
+          z = wLow;
+        }
+        // Forward rake starts cleanly at the roll-hoop shoulder (i=15, y=ySh=0.736) — ZERO vertices protrude below y=0.728!
+        if (rakeGain > 0 && i === 15) {
+          dx = rakeGain * 0.014;
+        }
+      } else {
+        // Unified W17 arched-triangle roll-hoop / dorsal spine (tangentially meets i=15 at (wNeck, ySh)!)
+        const u = (i - 15) / 17; // 0 -> 1 (apex)
+        const th = u * Math.PI * 0.5;
+        const cz = Math.cos(th), sy = Math.sin(th);
+        const wAtH = lerp(s.wNeck, s.wApex, Math.pow(u, 0.82));
+        z = wAtH * Math.pow(Math.max(0, cz), 0.72);
+        y = lerp(s.ySh, s.y1, Math.pow(sy, 0.86));
+        // Sleek 2026 W17 forward-raked upper airbox cowl brow (rakes cleanly from x=-0.376 at base to x=-0.340 at apex!)
+        if (rakeGain > 0) {
+          dx = rakeGain * (0.014 + 0.036 * Math.pow(u, 1.15));
+        }
+      }
+      // Uniform scaling around section center (used only for rear hot-air cooling exit cannon)
+      if (scale !== 1.0) {
+        const yMid = (s.y0 + s.y1) * 0.5;
+        y = yMid + (y - yMid) * scale;
+        z *= scale;
+      }
+      right.push([x + dx, y, z]);
+    }
+    const ring = [];
+    for (let i = 0; i < half; i += 1) ring.push(right[i]);
+    for (let i = half; i >= 1; i -= 1) ring.push([right[i][0], right[i][1], -right[i][2]]);
+    return ring;
+  };
+
+  // Helper: build one closed 64-point arched-triangle inner airbox ring (matching i=0..15 bottom floor, i=15..32 arched walls!)
+  const frontS = sampleTrack(coverKeys, xFrontBase, coverFields);
+  const buildAirboxDuctRing = (xFloor, browRake, yFloor, yTop, wNeck, wApex, floorArc = 0.008) => {
+    const right = [];
+    for (let i = 0; i <= half; i += 1) {
+      let y, z, dx;
+      if (i <= 15) {
+        // Gently arched bottom lip / floor of the airbox intake mouth (0 -> wNeck)
+        const u = i / 15;
+        z = wNeck * Math.sin(u * Math.PI * 0.5);
+        y = yFloor + floorArc * (1 - Math.cos(u * Math.PI * 0.5));
+        dx = 0;
+      } else {
+        // Matching crisp W17 arched-triangle inner wall (wNeck -> 0 apex)
+        const u = (i - 15) / 17;
+        const th = u * Math.PI * 0.5;
+        const cz = Math.cos(th), sy = Math.sin(th);
+        const wAtH = lerp(wNeck, wApex, Math.pow(u, 0.82));
+        z = wAtH * Math.pow(Math.max(0, cz), 0.72);
+        y = lerp(yFloor + floorArc, yTop, Math.pow(sy, 0.86));
+        dx = browRake * Math.pow(u, 1.25);
+      }
+      right.push([xFloor + dx, y, z]);
+    }
+    const ring = [];
+    for (let i = 0; i < half; i += 1) ring.push(right[i]);
+    for (let i = half; i >= 1; i -= 1) ring.push([right[i][0], right[i][1], -right[i][2]]);
+    return ring;
+  };
+
+  // A) Single monolithic watertight loft:
+  //    [rear hollow cooling cannon] -> [unified engine cover + roll-hoop tower] -> [front bulkhead + razor-thin 11 mm W17 lip + 195 mm hollow airbox throat]
+  const rearLipS = sampleTrack(coverKeys, REF.xR - 0.035, coverFields);
+  const rearInnerS = { ...rearLipS, y0: rearLipS.y0 + 0.045, y1: rearLipS.y1 - 0.012 };
+  const outerXs = linspace(REF.xR - 0.01, xFrontBase, 38);
+  const outerRings = outerXs.map((x) => {
+    const s = sampleTrack(coverKeys, x, coverFields);
+    const rakeGain = smoothstep(xFrontBase - 0.16, xFrontBase, x);
+    return buildOuterCoverRing(x, s, 1.0, rakeGain);
+  });
+
+  // Front bulkhead behind cockpit (strictly x = -0.390 below y = 0.728 -> ZERO blue poking into cockpit tub!),
+  // stepping cleanly onto the raised roll-hoop headrest pedestal (y >= 0.728) and curving into the 11 mm razor-thin hollow intake!
+  const pedestalRing = (() => {
+    const right = [];
+    for (let i = 0; i <= half; i += 1) {
+      if (i <= 15) {
+        const u = i / 15;
+        const z = (frontS.wNeck - 0.004) * Math.sin(u * Math.PI * 0.5);
+        const y = 0.730 + 0.006 * (1 - Math.cos(u * Math.PI * 0.5));
+        const dx = 0.014 * smoothstep(13.5, 15, i);
+        right.push([xFrontBase + dx, y, z]);
+      } else {
+        const u = (i - 15) / 17;
+        const th = u * Math.PI * 0.5;
+        const cz = Math.cos(th), sy = Math.sin(th);
+        const wAtH = lerp(frontS.wNeck - 0.004, frontS.wApex - 0.003, Math.pow(u, 0.82));
+        const z = wAtH * Math.pow(Math.max(0, cz), 0.72);
+        const y = lerp(frontS.ySh + 0.003, frontS.y1 - 0.0035, Math.pow(sy, 0.86));
+        const dx = 0.018 + 0.036 * Math.pow(u, 1.15); // 4 mm crisp machined front lip edge
+        right.push([xFrontBase + dx, y, z]);
+      }
+    }
+    const ring = [];
+    for (let i = 0; i < half; i += 1) ring.push(right[i]);
+    for (let i = half; i >= 1; i -= 1) ring.push([right[i][0], right[i][1], -right[i][2]]);
+    return ring;
+  })();
+
+  const coverRings = [
+    buildOuterCoverRing(REF.xR + 0.145, rearInnerS, 0.68, 0), // inner rear chimney backwall (capped facing -X)
+    buildOuterCoverRing(REF.xR + 0.040, rearInnerS, 0.74, 0),
+    buildOuterCoverRing(REF.xR - 0.025, rearInnerS, 0.78, 0),
+    buildOuterCoverRing(REF.xR - 0.038, rearLipS, 0.88, 0),   // crisp rear cooling cannon exit lip
+    buildOuterCoverRing(REF.xR - 0.035, rearLipS, 1.00, 0),
+    ...outerRings,
+    pedestalRing,                                                                                     // vertical bulkhead behind cockpit + crisp 4 mm outer lip bevel
+    buildAirboxDuctRing(xFrontBase + 0.017, 0.035, 0.741, frontS.y1 - 0.005, frontS.wNeck - 0.006, frontS.wApex - 0.004, 0.006), // razor-thin outer lip nose
+    buildAirboxDuctRing(xFrontBase + 0.014, 0.032, 0.746, frontS.y1 - 0.011, frontS.wNeck - 0.011, frontS.wApex - 0.008, 0.005), // sharp 11 mm inner cowl lip
+    buildAirboxDuctRing(xFrontBase - 0.038, 0.022, 0.740, frontS.y1 - 0.016, frontS.wNeck - 0.015, frontS.wApex - 0.011, 0.005), // hollow dark airbox throat (slopes gently down into shadow!)
+    buildAirboxDuctRing(xFrontBase - 0.115, 0.014, 0.732, frontS.y1 - 0.026, frontS.wNeck - 0.023, frontS.wApex - 0.017, 0.005), // deep shadowed turbo duct
+    buildAirboxDuctRing(xFrontBase - 0.180, 0.008, 0.724, frontS.y1 - 0.036, frontS.wNeck - 0.030, frontS.wApex - 0.022, 0.004)  // recessed plenum backwall (195 mm deep, capped +X!)
+  ];
+  const coverBody = validateSubMesh(
+    buildLoft3D(coverRings, { capStart: true, capEnd: true, capMode: 'fan' }),
+    'engine-cover-body'
+  );
+
+  // B) Tall Iconic Sculpted 2026 Dorsal SHARK FIN growing seamlessly from the unified engine-cover spine!
+  const finKeys = [
+    { x: REF.xR + 0.055, yBot: 0.460, yTop: 0.530, tBot: 0.008, tTop: 0.004 }, // rear base (-1.645)
+    { x: REF.xR + 0.120, yBot: 0.485, yTop: 0.815, tBot: 0.010, tTop: 0.0045 }, // tall dramatic rear trailing corner (-1.580)
+    { x: REF.xR + 0.330, yBot: 0.560, yTop: 0.872, tBot: 0.011, tTop: 0.0045 }, // -1.370
+    { x: REF.xR + 0.640, yBot: 0.695, yTop: 0.918, tBot: 0.012, tTop: 0.005 },  // -1.060
+    { x: X_AIRBOX - 0.40, yBot: 0.815, yTop: 0.946, tBot: 0.012, tTop: 0.005 }, // -0.760
+    { x: X_AIRBOX - 0.08, yBot: 0.895, yTop: 0.955, tBot: 0.011, tTop: 0.005 }  // -0.440 (tucks cleanly behind airbox apex)
+  ];
+  const finFields = ['yBot', 'yTop', 'tBot', 'tTop'];
+  const finXs = makeStations([
+    REF.xR + 0.055, REF.xR + 0.090, REF.xR + 0.125,
+    ...linspace(REF.xR + 0.16, X_AIRBOX - 0.08, 18)
+  ]);
+  const finRings = finXs.map((x) => {
+    const s = sampleTrack(finKeys, x, finFields);
+    const yMid = lerp(s.yBot, s.yTop, 0.88);
+    const tMid = lerp(s.tBot, s.tTop, 0.72);
+    return [
+      [x, s.yBot, 0],
+      [x, s.yBot + 0.004, s.tBot],
+      [x, lerp(s.yBot, yMid, 0.5), lerp(s.tBot, tMid, 0.5)],
+      [x, yMid, tMid],
+      [x, s.yTop - 0.005, s.tTop],
+      [x, s.yTop, 0],
+      [x, s.yTop - 0.005, -s.tTop],
+      [x, yMid, -tMid],
+      [x, lerp(s.yBot, yMid, 0.5), -lerp(s.tBot, tMid, 0.5)],
+      [x, s.yBot + 0.004, -s.tBot]
+    ];
+  });
+  const sharkFin = validateSubMesh(buildLoft3D(finRings, { capStart: true, capEnd: true, capMode: 'fan' }), 'shark-fin');
+
+  return mergeMeshes([coverBody, sharkFin]);
+}
+
+/* ========================= 3. ENVELOPE GEARBOX (SLIM 2026 CARBON TRANSMISSION) ========================= */
+function buildGearboxMesh() {
+  // Compact sculpted structural carbon bellhousing tucked cleanly inside the tight 2026 coke-bottle waist.
+  const keys = [
+    { dx: -0.04, w: 0.098, y0: 0.175, y1: 0.390, ch: 0.026 },
+    { dx:  0.10, w: 0.114, y0: 0.155, y1: 0.402, ch: 0.028 },
+    { dx:  0.38, w: 0.120, y0: 0.130, y1: 0.404, ch: 0.028 },
+    { dx:  0.62, w: 0.118, y0: 0.128, y1: 0.396, ch: 0.026 },
+    { dx:  0.74, w: 0.102, y0: 0.148, y1: 0.376, ch: 0.024 }
+  ].map((k) => ({ x: REF.xR + k.dx, ...k }));
+
+  const fields = ['w', 'y0', 'y1', 'ch'];
+  const xs = linspace(keys[0].x, keys[keys.length - 1].x, 18);
+  const segs = 32;
+  const rings = xs.map((x) => {
+    const s = sampleTrack(keys, x, fields);
+    const yc = (s.y0 + s.y1) * 0.5;
+    const hy = (s.y1 - s.y0) * 0.5;
+    const ring = [];
+    for (let j = 0; j < segs; j += 1) {
+      const th = -Math.PI * 0.5 + (j / segs) * TAU;
+      const cz = Math.cos(th), sy = Math.sin(th);
+      // Octagonal-chamfered machined transmission cassette
+      const topTaper = sy > 0 ? 1 - 0.14 * sy : 1 - 0.06 * (-sy);
+      const z = s.w * topTaper * Math.sign(cz) * Math.pow(Math.abs(cz), 0.44);
+      const y = yc + hy * Math.sign(sy) * Math.pow(Math.abs(sy), 0.44);
+      ring.push([x, y, z]);
+    }
+    return ring;
+  });
+  return validateSubMesh(buildLoft3D(rings, { capStart: true, capEnd: true, capMode: 'fan' }), 'envelope-gearbox');
+}
+
+/* ========================= 4. ENVELOPE REAR CARRIER (2026 SLIM REAR CRASH STRUCTURE) ========================= */
+function buildRearCarrierMesh() {
+  // Cleanly exposed tapered 2026 rear crash/impact attenuator sitting between flared rear endplates (NO beam wing!).
+  // Ends at x = xR - 0.560 (-2.335) with sculpted recessed FIA LED rain-light bezel at y = 0.380.
+  const keys = [
+    { dx: -0.560, w: 0.048, y0: 0.322, y1: 0.438, e: 0.36 }, // rain-light mounting tail
+    { dx: -0.440, w: 0.064, y0: 0.305, y1: 0.442, e: 0.40 }, // beneath exhaust exit (exhaust at y=0.485)
+    { dx: -0.260, w: 0.082, y0: 0.275, y1: 0.442, e: 0.42 }, // swan-neck pylon root zone
+    { dx: -0.050, w: 0.098, y0: 0.220, y1: 0.425, e: 0.44 }, // cassette transition
+    { dx:  0.140, w: 0.104, y0: 0.185, y1: 0.412, e: 0.46 }  // blends into gearbox
+  ].map((k) => ({ x: REF.xR + k.dx, ...k }));
+
+  const fields = ['w', 'y0', 'y1', 'e'];
+  const xs = linspace(keys[0].x, keys[keys.length - 1].x, 20);
+  const segs = 32;
+  const rings = xs.map((x) => {
+    const s = sampleTrack(keys, x, fields);
+    const yc = (s.y0 + s.y1) * 0.5;
+    const hy = (s.y1 - s.y0) * 0.5;
+    const ring = [];
+    for (let j = 0; j < segs; j += 1) {
+      const th = -Math.PI * 0.5 + (j / segs) * TAU;
+      const cz = Math.cos(th), sy = Math.sin(th);
+      const z = s.w * Math.sign(cz) * Math.pow(Math.abs(cz), s.e);
+      const y = yc + hy * Math.sign(sy) * Math.pow(Math.abs(sy), s.e);
+      ring.push([x, y, z]);
+    }
+    return ring;
+  });
+
+  // Add subtle recessed rain-light bezel frame at very rear (-0.560)
+  const tail = keys[0];
+  const makeBezelRing = (x, hz, hy) => {
+    const ring = [];
+    for (let j = 0; j < segs; j += 1) {
+      const th = -Math.PI * 0.5 + (j / segs) * TAU;
+      const cz = Math.cos(th), sy = Math.sin(th);
+      ring.push([x, 0.380 + hy * Math.sign(sy) * Math.pow(Math.abs(sy), 0.32), hz * Math.sign(cz) * Math.pow(Math.abs(cz), 0.32)]);
+    }
+    return ring;
+  };
+  const allRings = [
+    makeBezelRing(tail.x + 0.012, 0.032, 0.044), // recessed inner rain-light pocket (capped facing -X)
+    makeBezelRing(tail.x - 0.002, 0.034, 0.046), // sharp bezel rim lip
+    ...rings
+  ];
+  return validateSubMesh(buildLoft3D(allRings, { capStart: true, capEnd: true, capMode: 'fan' }), 'envelope-rear-carrier');
+}
+
+/* ========================= 5 & 6. 2026 OVERBITE SHARK-MOUTH DOWNWASH SIDEPODS ========================= */
+function buildSidepodRightMesh() {
+  // Iconic 2026 F1 sidepod (RB22 / SF-26 / MCL40):
+  //  - Graceful SWEPT-BACK CURVED overbite shark-mouth visor (inner root +0.668 sweeping -140mm back to outer corner +0.528!)
+  //  - Wide, deep TRUE 3D RECESSED shark-mouth radiator intake cavity (240 mm deep!)
+  //  - Dramatic shadowed COBRA-BELLY lower undercut (forward belly raised to y=0.25..0.34 m -> 160-250 mm dark channel above floor!)
+  //  - Concave top downwash "waterslide" gully + crisp horizontal shoulder crease + ultra-tight coke-bottle waist!
+  // Tuck inner wall zIn 30-45 mm deeper inboard along x in [-1.62, -0.35] so sidepod top downwash deck slides
+  // continuously INSIDE engine-cover lower flank at EVERY station (100% solid intersection, ZERO daylight gap!).
+  const keys = [
+    { x: REF.xR + 0.080, zIn: 0.042, zOut: 0.126, yBot: 0.165, yTop: 0.305, uc: 0.05, trough: 0.000, crease: 0.55, ob: 0.000, sw: 0.000 }, // coke-bottle tail (-1.620)
+    { x: REF.xR + 0.260, zIn: 0.062, zOut: 0.200, yBot: 0.135, yTop: 0.358, uc: 0.14, trough: 0.015, crease: 0.56, ob: 0.000, sw: 0.000 }, // razor-tight rear waist (-1.440)
+    { x: REF.xR + 0.520, zIn: 0.095, zOut: 0.338, yBot: 0.120, yTop: 0.432, uc: 0.26, trough: 0.034, crease: 0.58, ob: 0.000, sw: 0.000 }, // dramatic floor exposure (-1.180)
+    { x: REF.xR + 0.860, zIn: 0.138, zOut: 0.515, yBot: 0.132, yTop: 0.508, uc: 0.38, trough: 0.046, crease: 0.60, ob: 0.000, sw: 0.000 }, // waist pinch (-0.840)
+    { x: -0.450,         zIn: 0.175, zOut: 0.638, yBot: 0.175, yTop: 0.554, uc: 0.52, trough: 0.048, crease: 0.61, ob: 0.000, sw: 0.000 }, // deeply overlapped into engine cover!
+    { x: -0.150,         zIn: 0.220, zOut: 0.666, yBot: 0.235, yTop: 0.566, uc: 0.66, trough: 0.040, crease: 0.61, ob: 0.010, sw: 0.025 }, // dramatic cobra-belly undercut
+    { x:  0.140,         zIn: 0.240, zOut: 0.654, yBot: 0.272, yTop: 0.564, uc: 0.72, trough: 0.024, crease: 0.61, ob: 0.036, sw: 0.064 }, // high shadowed cobra belly!
+    { x:  0.350,         zIn: 0.246, zOut: 0.624, yBot: 0.305, yTop: 0.556, uc: 0.62, trough: 0.008, crease: 0.61, ob: 0.074, sw: 0.105 }, // forward undercut sweep
+    { x:  0.525,         zIn: 0.254, zOut: 0.596, yBot: 0.338, yTop: 0.550, uc: 0.30, trough: 0.000, crease: 0.61, ob: 0.118, sw: 0.138 }  // swept curved shark-mouth visor (+0.643 inner -> +0.505 outer)
+  ];
+  const fields = ['zIn', 'zOut', 'yBot', 'yTop', 'uc', 'trough', 'crease', 'ob', 'sw'];
+  const segs = 64;
+
+  // Build one 64-point CCW ring using identical phase indexing for BOTH outer body AND reentrant hollow intake cavity.
+  const buildSidepodRing = (x, s, { insetZ = 0, insetYBot = 0, insetYTop = 0, obScale = 1.0, ucScale = 1.0, swScale = 1.0 } = {}) => {
+    const zIn = s.zIn + insetZ;
+    const zOut = s.zOut - insetZ;
+    const yBot = s.yBot + insetYBot;
+    const yTop = s.yTop - insetYTop;
+    const w = Math.max(0.03, zOut - zIn);
+    const h = Math.max(0.04, yTop - yBot);
+    const uc = s.uc * ucScale;
+    const yCrease = yBot + h * s.crease;
+    // Strong outer-belly uplift carves a crisp dark shadowed tunnel above the stepped carbon floor!
+    const yOuterBot = lerp(yBot + 0.012, yBot + h * 0.30, uc * 0.78);
+    const zOuterBot = zOut - w * (0.05 + 0.20 * uc);
+    const zCrease = zOut;
+    const zRidge = zOut - w * (insetZ > 0 ? 0.040 : 0.095);
+    const yInnerTop = yTop - s.trough * 0.30 - (insetZ > 0 ? 0.003 : 0.010);
+    const yInnerBot = yBot + (insetZ > 0 ? 0.003 : 0.006);
+
+    const ring = [];
+    for (let j = 0; j < segs; j += 1) {
+      let z = zIn, y = yBot;
+      if (j < 16) {
+        // High sculpted cobra-belly undercut sweeping smoothly UP & OUT above the stepped floor
+        const t = j / 16;
+        z = lerp(zIn + 0.008, zOuterBot, t);
+        y = lerp(yInnerBot, yOuterBot, Math.pow(t, 1.45));
+      } else if (j < 27) {
+        // Sculpted outer lower flank (smooth decal surface -> crisp horizontal character crease!)
+        const t = (j - 16) / 11;
+        z = lerp(zOuterBot, zCrease, Math.pow(t, 0.72));
+        y = lerp(yOuterBot, yCrease, t);
+      } else if (j < 33) {
+        // Crisp upper shoulder chamfer above horizontal character line
+        const t = (j - 27) / 6;
+        z = lerp(zCrease, zRidge, Math.pow(t, 1.15));
+        y = lerp(yCrease, yTop, Math.sin(t * Math.PI * 0.5));
+      } else if (j < 52) {
+        // Top deck with signature concave downwash "waterslide" gully!
+        const t = (j - 33) / 19;
+        z = lerp(zRidge, zIn + 0.006, t);
+        const baseTop = lerp(yTop, yInnerTop, smoothstep(0, 1, t));
+        const gullyMask = Math.sin(Math.pow(t, 0.85) * Math.PI);
+        y = baseTop - s.trough * gullyMask * gullyMask;
+      } else {
+        // Inner root wall tucked cleanly inside monocoque & engine cover
+        const t = (j - 52) / 12;
+        z = zIn + 0.006 * (1 - Math.sin(t * Math.PI));
+        y = lerp(yInnerTop, yInnerBot, t);
+      }
+      // Graceful curved swept-back planform (inner root projects forward, sweeping smoothly -140mm back toward outer corner!)
+      const uZ = clamp((z - zIn) / w, 0, 1);
+      const dxSweep = -s.sw * swScale * Math.pow(uZ, 1.38);
+      // Forward-projecting 2026 OVERBITE upper visor overhang (+118 mm at upper lip!)
+      const uY = clamp((y - yBot) / h, 0, 1);
+      const dxOb = s.ob * obScale * Math.pow(smoothstep(0.14, 0.96, uY), 1.15);
+      ring.push([x + dxSweep + dxOb, y, z]);
+    }
+    return ring;
+  };
+
+  const outerXs = makeStations([
+    ...linspace(REF.xR + 0.080, -0.55, 18),
+    ...linspace(-0.50, 0.34, 16),
+    ...linspace(0.36, 0.525, 8)
+  ]);
+
+  const rings = [];
+  for (const x of outerXs) {
+    rings.push(buildSidepodRing(x, sampleTrack(keys, x, fields)));
+  }
+
+  // Razor-slim 12mm curved swept overbite visor lip -> WIDE, DEEP 240 mm HOLLOW SHARK-MOUTH RADIATOR THROAT!
+  const mouthS = sampleTrack(keys, 0.525, fields);
+  rings.push(buildSidepodRing(0.532, mouthS, { insetZ: 0.005, insetYBot: 0.005, insetYTop: 0.004, obScale: 1.03, ucScale: 0.55, swScale: 1.00 })); // knife-edge swept visor lip (+0.653 inner -> +0.515 outer)
+  rings.push(buildSidepodRing(0.528, mouthS, { insetZ: 0.013, insetYBot: 0.011, insetYTop: 0.010, obScale: 0.97, ucScale: 0.25, swScale: 0.98 })); // crisp inner lip edge
+  rings.push(buildSidepodRing(0.476, mouthS, { insetZ: 0.018, insetYBot: 0.015, insetYTop: 0.014, obScale: 0.74, ucScale: 0.10, swScale: 0.85 })); // wide dark hollow throat
+  rings.push(buildSidepodRing(0.378, mouthS, { insetZ: 0.025, insetYBot: 0.020, insetYTop: 0.018, obScale: 0.44, ucScale: 0.05, swScale: 0.65 })); // deep shadowed plenum
+  rings.push(buildSidepodRing(0.280, mouthS, { insetZ: 0.030, insetYBot: 0.024, insetYTop: 0.020, obScale: 0.20, ucScale: 0.02, swScale: 0.45 })); // slanted radiator backwall (capped facing +X)
+
+  return validateSubMesh(buildLoft3D(rings, { capStart: true, capEnd: true, capMode: 'fan' }), 'sidepod-right');
+}
+
+/* ========================= 7. 2026 FRONT WING STATIC (FIA ART. C3.10 ISSUE 14-16) ========================= */
+function buildFrontWingStaticMesh() {
+  // Exact Final FIA 2026 Art. C3.10 Front Wing Architecture (Issue 14-16):
+  //  1) Swept ~23-24° cambered Mainplane (RV-FW-PROFILES) terminating at front tyre INNER wall (|z| = 0.672 m)
+  //  2) Main Vertical Inwash Endplate (RV-FWEP-BODY) aligned squarely with front tyre INNER face (0.660 m),
+  //     with FIA §23.5 aerodynamic upper-front chamfer & FIA §23.3 concave front-wheel clearance arc!
+  //  3) Outboard Structure #1: Wide 225mm Inboard+Outboard Footplate (RV-FWEP-IFP + RV-FWEP-OFP, |z|=0.610->0.900 m,
+  //     total width = 1.800 m!) spanning across lower front tyre with upturned outer scroll rim + trailing vortex vane!
+  //  4) Outboard Structure #2: Cantilevered Outboard Diveplane / Aero Winglet (RV-FWEP-DIVEPLANE, |z|=0.666->0.875 m)
+  //     arching horizontally across mid front tyre height above the footplate!
+  //  5) Twin sculpted curved airfoil nose-to-wing pylons.
+
+  // Shared FIA §21.1 leading-edge ~23° sweep curve & §23.3 concave wheel-clearance arc (R=0.4625 @ (xF, y=0.355))
+  const fwSweepLE = (az) => {
+    const zEff = Math.max(0, Math.sqrt(az * az + 0.0036) - 0.060);
+    return REF.xF + 1.022 - 0.390 * zEff; // +2.722 @ z=0 -> +2.482 @ z=0.672 -> +2.394 @ z=0.900
+  };
+  const wheelClearArcX = (y) => {
+    const dy = y - 0.355;
+    return REF.xF + Math.sqrt(Math.max(0.145, 0.4625 * 0.4625 - dy * dy)); // +2.09..+2.163 cleanly ahead of tyre +2.055!
+  };
+
+  // 1) 2026 Swept Cambered Mainplane (RV-FW-PROFILES, |z| in [0, 0.674])
+  const mainplane = validateSubMesh(
+    buildSweptAirfoil3D({
+      halfSpan: FW_EP_Z + 0.002, // embeds cleanly into vertical inwash endplate wall!
+      spanSegs: 40,
+      profileSegs: 28,
+      spanFn: (_u, au) => {
+        const az = au * (FW_EP_Z + 0.002);
+        // Gentle central M/spoon arch: center y=0.104 -> trough y=0.094 @ |z|~0.20 -> tip y=0.124 @ endplate
+        const centerArch = 0.011 * Math.exp(-Math.pow(au / 0.25, 2));
+        const tipRise = 0.030 * Math.pow(au, 1.85);
+        const ySpan = 0.094 + centerArch + tipRise;
+        const xLead = fwSweepLE(az);
+        const chord = lerp(0.285, 0.212, Math.pow(au, 1.15)); // TE: xF+0.737 center -> xF+0.570 endplate
+        const angle = lerp(-0.095, -0.142, au); // downforce pitch: TE higher than LE!
+        return { xLead, ySpan, chord, angle, thickness: 0.018, camber: 0.012 };
+      }
+    }),
+    'front-wing-mainplane'
+  );
+
+  // 2) Main Vertical Inwash Endplate (RV-FWEP-BODY: |z| = 0.674 -> 0.642 inwash, aligned with front tyre inner edge 0.660!)
+  const epKeys = [
+    { t: 0.00, y: 0.105, z: FW_EP_Z + 0.002, x0: wheelClearArcX(0.105) + 0.004, x1: fwSweepLE(FW_EP_Z) + 0.004, thick: 0.015, inwash: 0.012 },
+    { t: 0.20, y: 0.160, z: FW_EP_Z + 0.004, x0: wheelClearArcX(0.160),         x1: fwSweepLE(FW_EP_Z) + 0.002, thick: 0.014, inwash: 0.018 },
+    { t: 0.48, y: 0.242, z: FW_EP_Z + 0.000, x0: wheelClearArcX(0.242),         x1: fwSweepLE(FW_EP_Z) - 0.008, thick: 0.013, inwash: 0.025 },
+    { t: 0.78, y: 0.328, z: FW_EP_Z - 0.008, x0: wheelClearArcX(0.328),         x1: REF.xF + 0.678,             thick: 0.012, inwash: 0.030 }, // FIA §23.5 upper-front chamfer!
+    { t: 1.00, y: 0.386, z: FW_EP_Z - 0.018, x0: wheelClearArcX(0.386),         x1: REF.xF + 0.585,             thick: 0.010, inwash: 0.030 }
+  ].map((k) => ({ x: k.t, ...k }));
+  const epFields = ['y', 'z', 'x0', 'x1', 'thick', 'inwash'];
+  const epSegs = 28;
+  const epRings = linspace(0, 1, 24).map((u) => {
+    const s = sampleTrack(epKeys, u, epFields);
+    const xc = (s.x0 + s.x1) * 0.5;
+    const rx = (s.x1 - s.x0) * 0.5;
+    const ring = [];
+    // Vertical sweep (+Y): outer +Z wall moves -X (LE->TE) -> (+Y) x (-X) = +Z outward!
+    for (let j = 0; j < epSegs; j += 1) {
+      const th = (j / epSegs) * TAU;
+      const cx = Math.cos(th); // +1 LE, -1 TE
+      const sz = Math.sin(th); // +1 outer (+Z) wall
+      const x = xc + rx * Math.sign(cx) * Math.pow(Math.abs(cx), 0.74);
+      // Authentic 2026 inwash curvature (rear edge sweeps inward from 0.674 -> 0.640)
+      const inwashZ = -s.inwash * Math.pow((1 - cx) * 0.5, 1.30);
+      const edgeTaper = 0.40 + 0.60 * Math.sqrt(Math.max(0.02, 1 - cx * cx * 0.84));
+      const z = s.z + inwashZ + s.thick * 0.5 * edgeTaper * sz;
+      ring.push([x, s.y, z]);
+    }
+    return ring;
+  });
+  const epR = validateSubMesh(buildLoft3D(epRings, { capStart: true, capEnd: true, capMode: 'strip' }), 'fw-endplate-right');
+  const epL = validateSubMesh(mirrorZ(epR), 'fw-endplate-left');
+
+  // 3) Outboard Structure #1 — Wide Inboard+Outboard Footplate (RV-FWEP-IFP + RV-FWEP-OFP: |z|=0.610 -> 0.900 m!)
+  //    Spans 228 mm OUTBOARD of the vertical endplate across the front tyre, curling up into a crisp outer scroll rim (y=0.194)!
+  const fpKeys = [
+    { u: 0.00, z: 0.610, y: 0.106, x0: wheelClearArcX(0.106) + 0.010, x1: fwSweepLE(0.610), thick: 0.013, roll: 0.00 }, // IFP inboard bridge
+    { u: 0.22, z: 0.674, y: 0.106, x0: wheelClearArcX(0.106) + 0.008, x1: fwSweepLE(0.674), thick: 0.013, roll: 0.00 }, // under vertical endplate
+    { u: 0.48, z: 0.752, y: 0.109, x0: wheelClearArcX(0.112) + 0.012, x1: fwSweepLE(0.752), thick: 0.012, roll: 0.05 }, // wide flat OFP tray
+    { u: 0.70, z: 0.824, y: 0.118, x0: wheelClearArcX(0.125) + 0.018, x1: fwSweepLE(0.824), thick: 0.011, roll: 0.28 }, // smooth outward upsweep
+    { u: 0.85, z: 0.876, y: 0.144, x0: wheelClearArcX(0.150) + 0.022, x1: fwSweepLE(0.876), thick: 0.010, roll: 0.85 }, // rolled outer scroll corner
+    { u: 0.94, z: 0.896, y: 0.172, x0: wheelClearArcX(0.175) + 0.022, x1: fwSweepLE(0.896) - 0.010, thick: 0.009, roll: 1.32 }, // vertical outer rim
+    { u: 1.00, z: FW_OUTER_Z, y: 0.194, x0: wheelClearArcX(0.195) + 0.020, x1: fwSweepLE(0.900) - 0.025, thick: 0.008, roll: 1.52 } // crisp top of outer rim (FIA §24 <= 0.200!)
+  ].map((k) => ({ x: k.u, ...k }));
+  const fpFields = ['z', 'y', 'x0', 'x1', 'thick', 'roll'];
+  const fpSegs = 22;
+  const fpRings = linspace(0, 1, 22).map((u) => {
+    const s = sampleTrack(fpKeys, u, fpFields);
+    const xc = (s.x0 + s.x1) * 0.5;
+    const rx = (s.x1 - s.x0) * 0.5;
+    const ny = Math.cos(s.roll);
+    const nz = -Math.sin(s.roll);
+    const ring = [];
+    for (let j = 0; j < fpSegs; j += 1) {
+      const th = (j / fpSegs) * TAU;
+      const cx = Math.cos(th); // +1 LE, -1 TE
+      const sy = -Math.sin(th); // -1 lower, +1 upper
+      const x = xc + rx * Math.sign(cx) * Math.pow(Math.abs(cx), 0.72);
+      const off = s.thick * 0.5 * sy * (0.45 + 0.55 * Math.sqrt(Math.max(0.02, 1 - cx * cx * 0.82)));
+      ring.push([x, s.y + off * ny, s.z + off * nz]);
+    }
+    return ring;
+  });
+  const fpR = validateSubMesh(buildLoft3D(fpRings, { capStart: true, capEnd: true, capMode: 'strip' }), 'fw-footplate-right');
+  const fpL = validateSubMesh(mirrorZ(fpR), 'fw-footplate-left');
+
+  // 3b) Rear Outboard Trailing Vortex-Control Vane inside RV-FWEP-OFP (|z|=0.785->0.832, y=0.115->0.186)
+  const fvSegs = 16;
+  const fvRings = linspace(0, 1, 10).map((u) => {
+    const y = lerp(0.114, 0.186, u);
+    const xTE = wheelClearArcX(y) + 0.018;
+    const xLE = xTE + lerp(0.155, 0.105, u);
+    const xc = (xTE + xLE) * 0.5, rx = (xLE - xTE) * 0.5;
+    const zc = lerp(0.798, 0.824, u);
+    const ring = [];
+    for (let j = 0; j < fvSegs; j += 1) {
+      const th = (j / fvSegs) * TAU;
+      const cx = Math.cos(th), sz = Math.sin(th);
+      const x = xc + rx * cx;
+      const tChord = (cx + 1) * 0.5;
+      const zCurve = zc - 0.014 * tChord + 0.008 * Math.sin(tChord * Math.PI);
+      const halfT = 0.0042 * (0.40 + 0.60 * Math.sqrt(Math.max(0.02, 1 - cx * cx * 0.85)));
+      ring.push([x, y, zCurve + halfT * sz]);
+    }
+    return ring;
+  });
+  const fvR = validateSubMesh(buildLoft3D(fvRings, { capStart: true, capEnd: true, capMode: 'strip' }), 'fw-ofp-vane-right');
+  const fvL = validateSubMesh(mirrorZ(fvR), 'fw-ofp-vane-left');
+
+  // 4) Outboard Structure #2 — Cantilevered Outboard Diveplane / Aero Winglet (RV-FWEP-DIVEPLANE: |z|=0.666 -> 0.875 m!)
+  //    Iconic 2026 mid-height swept cambered horizontal/arched winglet spanning across front tyre above the footplate!
+  const dpSegs = 22;
+  const dpRings = linspace(0, 1, 20).map((u) => {
+    const z = lerp(FW_EP_Z - 0.008, 0.876, u); // rooted 8mm inside vertical endplate, cantilevering 204mm outboard!
+    const xLead = lerp(REF.xF + 0.752, REF.xF + 0.662, Math.pow(u, 1.10));
+    const chord = lerp(0.242, 0.172, Math.pow(u, 1.20)); // TE stays >= xF+0.490 (135mm clear of front tyre!)
+    // Graceful mid-height arch with subtle upturned winglet tip (y = 0.228 -> 0.248 -> 0.284)
+    const ySpan = 0.228 + 0.024 * u + 0.032 * Math.pow(u, 2.35);
+    const angle = lerp(-0.115, -0.065, u); // slight downforce/inwash camber
+    const thick = lerp(0.014, 0.010, u);
+    const camber = lerp(0.009, 0.006, u);
+    const ca = Math.cos(angle), sa = Math.sin(angle);
+    const ring = [];
+    // Sweep +Z: j=0 LE (+X), lower sweeps +X->-X, upper sweeps -X->+X -> (+Z) x (+X) = +Y outward!
+    for (let j = 0; j < dpSegs; j += 1) {
+      const th = (j / dpSegs) * TAU;
+      const t = 0.5 * (1 - Math.cos(th));
+      const isLower = Math.sin(th) > 0;
+      const cOff = Math.sin(t * Math.PI) * camber * (1 - 0.15 * t);
+      const halfT = thick * 0.5 * (1.45 * Math.sqrt(Math.max(1e-4, t)) - 0.60 * t - 0.66 * t * t - 0.12 * t * t * t + 0.06 * t);
+      const lx = -t * chord;
+      const ly = cOff + (isLower ? -halfT * 0.78 : halfT);
+      ring.push([xLead + lx * ca - ly * sa, ySpan + lx * sa + ly * ca, z]);
+    }
+    return ring;
+  });
+  const dpR = validateSubMesh(buildLoft3D(dpRings, { capStart: true, capEnd: true, capMode: 'strip' }), 'fw-diveplane-right');
+  const dpL = validateSubMesh(mirrorZ(dpR), 'fw-diveplane-left');
+
+  // 5) Twin Sculpted Curved Nose-to-Wing Airfoil Pylons (bridging mainplane cleanly up into the elevated razor-slim W17 nose belly;
+  //    sloped top contour embeds evenly ~14 mm inside nose underside -> ZERO gap and ZERO top pokethrough!)
+  const pySegs = 18;
+  const pyRings = linspace(0, 1, 12).map((u) => {
+    const x0 = lerp(REF.xF + 0.750, REF.xF + 0.695, u); // rear TE (+2.450 -> +2.395)
+    const x1 = lerp(REF.xF + 0.940, REF.xF + 0.895, u); // front LE (+2.640 -> +2.595)
+    // Slope top edge to hug raised slim nose belly (yBot=0.175 @ xF+0.70 -> yBot=0.141 @ xF+0.90)
+    const yRear = lerp(0.105, 0.188, u);
+    const yFront = lerp(0.103, 0.153, u);
+    const zc = lerp(0.052, 0.044, u);
+    const ring = [];
+    for (let j = 0; j < pySegs; j += 1) {
+      const th = (j / pySegs) * TAU;
+      const cx = Math.cos(th), sz = Math.sin(th); // +1 LE, -1 TE
+      const tChord = (cx + 1) * 0.5; // 0 rear, 1 front
+      const x = lerp(x0, x1, tChord);
+      const y = lerp(yRear, yFront, tChord);
+      const tNorm = 1 - tChord;
+      const halfT = 0.0052 * (1.35 * Math.sqrt(Math.max(0.01, tNorm)) - 0.55 * tNorm - 0.55 * tNorm * tNorm + 0.15);
+      ring.push([x, y, zc + halfT * sz]);
+    }
+    return ring;
+  });
+  const pyR = validateSubMesh(buildLoft3D(pyRings, { capStart: true, capEnd: true, capMode: 'strip' }), 'fw-pylon-right');
+  const pyL = validateSubMesh(mirrorZ(pyR), 'fw-pylon-left');
+
+  return mergeMeshes([mainplane, epR, epL, fpR, fpL, fvR, fvL, dpR, dpL, pyR, pyL]);
+}
+
+/* ========================= 8. 2026 REAR WING STATIC (ZERO BEAM WING! + FLARED ENDPLATES + SWAN-NECK) ========================= */
+function buildRearWingStaticMesh() {
+  // ZERO BEAM WING! Authentic 2026 3-element-ready rear wing:
+  // 1) Fixed cambered spoon mainplane (the 2 movable active flaps are built in 20-car.js)
+  const mainplane = validateSubMesh(
+    buildSweptAirfoil3D({
+      halfSpan: RW_TOP_HALF_Z + 0.004, // embeds 4mm cleanly into flared upper endplates!
+      spanSegs: 36,
+      profileSegs: 28,
+      spanFn: (_u, au) => {
+        // Classic gentle 2026 central spoon dip: y=0.742 @ center -> y=0.774 @ endplates
+        const ySpan = 0.742 + 0.032 * smoothstep(0.12, 0.96, au);
+        const xLead = REF.xR - 0.192 - 0.016 * Math.pow(au, 1.7); // exact LE -1.967 cleanly inside endplate LE -1.940!
+        const chord = lerp(0.260, 0.224, Math.pow(au, 1.4));
+        const angle = lerp(-0.165, -0.115, au); // downforce pitch: TE higher than LE!
+        return { xLead, ySpan, chord, angle, thickness: 0.020, camber: 0.014 };
+      }
+    }),
+    'rear-wing-mainplane'
+  );
+
+  // 2) Signature 2026 Flared V/S-Silhouette 3D Endplates (RV-RWEP-BODY):
+  //    Narrow lower leg |z|=0.355 (y=0.295..0.44) -> S-flare -> upper vertical wall |z|=0.545 (y=0.72..0.955)
+  //    with angled lower-rear aerodynamic cutout & sculpted upper-rear vortex louver scallops!
+  const epKeys = [
+    { u: 0.00, y: 0.295, z: RW_BOT_HALF_Z,         x0: REF.xR - 0.425, x1: REF.xR - 0.165, thick: 0.014 },
+    { u: 0.18, y: 0.425, z: RW_BOT_HALF_Z + 0.004, x0: REF.xR - 0.445, x1: REF.xR - 0.165, thick: 0.014 },
+    { u: 0.34, y: 0.525, z: 0.408,                 x0: REF.xR - 0.615, x1: REF.xR - 0.170, thick: 0.014 }, // lower-rear cutout ends
+    { u: 0.50, y: 0.625, z: 0.488,                 x0: REF.xR - 0.716, x1: REF.xR - 0.175, thick: 0.014 }, // steep S-flare
+    { u: 0.66, y: 0.725, z: RW_TOP_HALF_Z,         x0: REF.xR - 0.718, x1: REF.xR - 0.180, thick: 0.014 }, // mainplane junction (0.535!)
+    { u: 0.84, y: 0.855, z: RW_TOP_HALF_Z + 0.002, x0: REF.xR - 0.718, x1: REF.xR - 0.215, thick: 0.013 }, // upper vertical wall
+    { u: 0.94, y: 0.925, z: RW_TOP_HALF_Z - 0.004, x0: REF.xR - 0.714, x1: REF.xR - 0.285, thick: 0.012 }, // swept upper-front corner
+    { u: 1.00, y: 0.955, z: RW_TOP_HALF_Z - 0.014, x0: REF.xR - 0.696, x1: REF.xR - 0.365, thick: 0.010 }  // rolled top rim
+  ].map((k) => ({ x: k.u, ...k }));
+  const epFields = ['y', 'z', 'x0', 'x1', 'thick'];
+  const epSegs = 26;
+  const epRings = linspace(0, 1, 26).map((u) => {
+    const s = sampleTrack(epKeys, u, epFields);
+    const xc = (s.x0 + s.x1) * 0.5;
+    const rx = (s.x1 - s.x0) * 0.5;
+    const ring = [];
+    // Subtle sculpted 3-louver upper-rear vortex ripple on outer wall (y in [0.76, 0.90])
+    const louverY = (s.y > 0.76 && s.y < 0.90) ? Math.sin(((s.y - 0.76) / 0.14) * Math.PI * 6) : 0;
+    for (let j = 0; j < epSegs; j += 1) {
+      const th = (j / epSegs) * TAU;
+      const cx = Math.cos(th); // +1 at LE, -1 at TE
+      const sz = Math.sin(th); // +1 outer wall moving LE->TE (-X) -> (+Y)x(-X) = +Z outward!
+      const x = xc + rx * Math.sign(cx) * Math.pow(Math.abs(cx), 0.76);
+      const edgeTaper = 0.42 + 0.58 * Math.sqrt(Math.max(0.02, 1 - cx * cx * 0.85));
+      // Vortex louver indentation near rear-upper outer panel
+      const louverMask = (sz > 0.3 && cx < -0.25 && cx > -0.82) ? 0.0032 * louverY : 0;
+      const z = s.z + s.thick * 0.5 * edgeTaper * sz + louverMask;
+      ring.push([x, s.y, z]);
+    }
+    return ring;
+  });
+  const epR = validateSubMesh(buildLoft3D(epRings, { capStart: true, capEnd: true, capMode: 'strip' }), 'rw-endplate-right');
+  const epL = validateSubMesh(mirrorZ(epR), 'rw-endplate-left');
+
+  // 3) Twin Sculpted Airfoil Swan-Neck Pylons hooking cleanly OVER THE TOP of the mainplane LE!
+  const swanKeys = [
+    { u: 0.00, px: REF.xR - 0.175, y: 0.395, chord: 0.092 }, // embedded in rear crash structure top
+    { u: 0.25, px: REF.xR - 0.205, y: 0.525, chord: 0.080 },
+    { u: 0.52, px: REF.xR - 0.215, y: 0.655, chord: 0.068 },
+    { u: 0.72, px: REF.xR - 0.168, y: 0.752, chord: 0.060 }, // sweeps forward clear of mainplane LE (-1.967)
+    { u: 0.86, px: REF.xR - 0.195, y: 0.802, chord: 0.054 }, // graceful swan-neck crest over LE!
+    { u: 1.00, px: REF.xR - 0.268, y: 0.752, chord: 0.050 }  // hooks down cleanly onto mainplane upper deck!
+  ].map((k) => ({ x: k.u, ...k }));
+  const swanFields = ['px', 'y', 'chord'];
+  const swanSegs = 16;
+  const swanSamples = linspace(0, 1, 20).map((u) => sampleTrack(swanKeys, u, swanFields));
+  const swanRings = swanSamples.map((s, idx) => {
+    const prev = swanSamples[Math.max(0, idx - 1)];
+    const next = swanSamples[Math.min(swanSamples.length - 1, idx + 1)];
+    const tx = next.px - prev.px;
+    const ty = next.y - prev.y;
+    const tLen = Math.hypot(tx, ty) || 1;
+    // Perpendicular chord-forward unit vector F = (Ty, -Tx): guarantees T x (-F) = +Z (strictly outward everywhere!)
+    const fx = ty / tLen;
+    const fy = -tx / tLen;
+    const zc = 0.066; // twin pylons straddling central exhaust & actuator pod!
+    const ring = [];
+    for (let j = 0; j < swanSegs; j += 1) {
+      const th = (j / swanSegs) * TAU;
+      const cx = Math.cos(th); // +1 LE (+F), -1 TE (-F)
+      const sz = Math.sin(th); // +1 outer (+Z) moving -F -> T x (-F) = +Z outward!
+      const tNorm = (1 - cx) * 0.5;
+      const halfT = 0.0058 * (1.38 * Math.sqrt(Math.max(0.01, tNorm)) - 0.58 * tNorm - 0.55 * tNorm * tNorm + 0.14);
+      const lx = cx * s.chord * 0.5;
+      ring.push([s.px + lx * fx, s.y + lx * fy, zc + halfT * sz]);
+    }
+    return ring;
+  });
+  const swanR = validateSubMesh(buildLoft3D(swanRings, { capStart: true, capEnd: true, capMode: 'strip' }), 'rw-swan-right');
+  const swanL = validateSubMesh(mirrorZ(swanR), 'rw-swan-left');
+
+  return mergeMeshes([mainplane, epR, epL, swanR, swanL]);
+}
+
+/* ========================= 9. 2026 STEPPED FLAT FLOOR + BARGEBOARDS + SHALLOWER DIFFUSER ========================= */
+function buildVenturiFloorMesh() {
+  // 1) Main 2026 50 mm Stepped Flat Floor + T-Tray Bib Prow + Extended Shallower Diffuser
+  //    (with crisp 50 mm step wall, outer diffuser vertical sidewalls & central starter cutout!)
+  const keys = [
+    { x: REF.xR - 0.360, halfW: 0.475, zStep: 0.160, diffLift: 0.240, wallDrop: 0.145, starter: 0.018 }, // diffuser exit lip (-2.060)
+    { x: REF.xR - 0.120, halfW: 0.475, zStep: 0.185, diffLift: 0.142, wallDrop: 0.105, starter: 0.008 }, // smooth curved diffuser ramp
+    { x: REF.xR + 0.120, halfW: 0.478, zStep: 0.205, diffLift: 0.052, wallDrop: 0.045, starter: 0.000 }, // diffuser throat entry
+    { x: REF.xR + 0.355, halfW: 0.485, zStep: 0.215, diffLift: 0.000, wallDrop: 0.000, starter: 0.000 }, // rear tyre cutout inner (82mm clear of rear tyre 0.5675!)
+    { x: REF.xR + 0.490, halfW: FLOOR_HALF_Z, zStep: 0.215, diffLift: 0.000, wallDrop: 0.000, starter: 0.000 }, // full 1.336 m stepped deck!
+    { x: -0.700,         halfW: FLOOR_HALF_Z, zStep: 0.215, diffLift: 0.000, wallDrop: 0.000, starter: 0.000 },
+    { x:  0.100,         halfW: FLOOR_HALF_Z, zStep: 0.215, diffLift: 0.000, wallDrop: 0.000, starter: 0.000 },
+    { x: REF.xF - 1.220, halfW: FLOOR_HALF_Z, zStep: 0.210, diffLift: 0.000, wallDrop: 0.000, starter: 0.000 }, // front floor shoulder (+0.480)
+    { x: REF.xF - 1.000, halfW: 0.662,        zStep: 0.202, diffLift: 0.000, wallDrop: 0.000, starter: 0.000 }, // clean swept floor leading corner (+0.700)
+    { x: REF.xF - 0.780, halfW: 0.545,        zStep: 0.190, diffLift: 0.000, wallDrop: 0.000, starter: 0.000 }, // seamless wake-fence mounting deck (+0.920)
+    { x: REF.xF - 0.580, halfW: 0.305,        zStep: 0.165, diffLift: 0.000, wallDrop: 0.000, starter: 0.000 }, // bib neck (+1.120)
+    { x: REF.xF - 0.450, halfW: 0.142,        zStep: 0.135, diffLift: 0.000, wallDrop: 0.000, starter: 0.000 }  // T-tray front bib prow (+1.250 — open air ahead under elevated nose!)
+  ];
+  const fields = ['halfW', 'zStep', 'diffLift', 'wallDrop', 'starter'];
+  const floorXs = makeStations([
+    ...linspace(REF.xR - 0.360, REF.xR + 0.360, 18),
+    REF.xR + 0.400, REF.xR + 0.450, REF.xR + 0.500,
+    ...linspace(REF.xR + 0.560, REF.xF - 1.240, 16),
+    ...linspace(REF.xF - 1.200, REF.xF - 0.450, 12)
+  ]);
+
+  // Explicit 60-point cross-section (30 top, 30 bottom) matching exact z pairs for strip end-caps!
+  // Sample half-width z fractions from +1 (outer right) -> 0 (center) -> -1 (outer left).
+  const halfFrac = [
+    1.000, 0.975, 0.920, 0.840, 0.740, 0.630, 0.520, 0.420,
+    0.355, 0.335, 0.315, // crisp 50mm step transition zone!
+    0.260, 0.180, 0.115, 0.060, 0.000
+  ]; // 16 pts from +halfW to 0 -> 31 pts across top (index 0 = +halfW, index 15 = 0, index 30 = -halfW)
+  // Full loop: 0 (+halfW mid), 1..29 (top from + to -), 30 (-halfW mid), 31..59 (bot from - to +) => 60 pts!
+  const zFracs = [];
+  for (let i = 0; i < halfFrac.length; i += 1) zFracs.push(halfFrac[i]);
+  for (let i = halfFrac.length - 2; i >= 0; i -= 1) zFracs.push(-halfFrac[i]);
+  // zFracs has 31 entries: zFracs[0] = +1, zFracs[15] = 0, zFracs[30] = -1.
+
+  const floorRings = floorXs.map((x) => {
+    const s = sampleTrack(keys, x, fields);
+    const yr = yRefAt(x);
+    const ys = yStepAt(x);
+    const slabT = 0.020;
+
+    const evalProfile = (zf) => {
+      const az = Math.abs(zf);
+      const z = zf * s.halfW;
+      // 50 mm step wall at |z| = s.zStep (smoothly fades out in diffuser ramp and narrow T-tray bib)
+      const stepActive = clamp((s.halfW - s.zStep) / 0.08, 0, 1) * (1 - clamp(s.diffLift / 0.08, 0, 1));
+      const stepBlend = smoothstep(s.zStep - 0.018, s.zStep + 0.018, az * s.halfW) * stepActive;
+      // Base reference + 50mm step + smooth diffuser ramp!
+      let yBot = lerp(yr, ys, stepBlend) + s.diffLift;
+      // Subtle diffuser tunnel outer arch & central starter cutout at rear exit
+      if (s.diffLift > 1e-4) {
+        const starterMask = 1 - smoothstep(0.075, 0.115, az * s.halfW);
+        yBot += s.starter * starterMask;
+      }
+      let yTop = yBot + slabT;
+      // Outer diffuser vertical side skirt wall (forms real 3D diffuser tunnel edges!)
+      if (s.wallDrop > 1e-4 && az > 0.91) {
+        const wallMask = smoothstep(0.91, 0.975, az);
+        yBot -= s.wallDrop * wallMask;
+      }
+      // Subtle raised outer floor lip ridge along mid-deck
+      if (stepActive > 0.5 && az > 0.94) {
+        yTop += 0.007 * smoothstep(0.94, 0.995, az);
+      }
+      return { z, yBot, yTop };
+    };
+
+    const ring = [];
+    const pRight = evalProfile(1.0);
+    ring.push([x, (pRight.yBot + pRight.yTop) * 0.5, pRight.z]); // j = 0 (+halfW)
+    for (let k = 1; k < zFracs.length - 1; k += 1) {
+      const p = evalProfile(zFracs[k]);
+      ring.push([x, p.yTop, p.z]); // j = 1..29 (top, +Z -> -Z)
+    }
+    const pLeft = evalProfile(-1.0);
+    ring.push([x, (pLeft.yBot + pLeft.yTop) * 0.5, pLeft.z]); // j = 30 (-halfW)
+    for (let k = zFracs.length - 2; k >= 1; k -= 1) {
+      const p = evalProfile(zFracs[k]);
+      ring.push([x, p.yBot, p.z]); // j = 31..59 (bot, -Z -> +Z)
+    }
+    return ring;
+  });
+
+  const mainFloor = validateSubMesh(
+    buildLoft3D(floorRings, { capStart: true, capEnd: true, capMode: 'strip' }),
+    'floor-stepped-diffuser'
+  );
+
+  // 2) Longitudinal Slot-Gap Floor Edge Wing (14 mm crisp slot outboard of main floor edge!)
+  const ewXs = linspace(REF.xR + 0.480, REF.xF - 1.310, 24);
+  const ewSegs = 18;
+  const ewRings = ewXs.map((x) => {
+    const u = (x - ewXs[0]) / (ewXs[ewXs.length - 1] - ewXs[0]);
+    const endTaper = Math.sin(clamp(u, 0, 1) * Math.PI);
+    const width = 0.012 + 0.024 * Math.pow(endTaper, 0.45);
+    const scrollLift = 0.010 + 0.016 * Math.pow(endTaper, 0.55);
+    const ys = yStepAt(x) + 0.008;
+    const zIn = FLOOR_HALF_Z + 0.014; // 14 mm crisp longitudinal slot gap!
+    const ring = [];
+    // Sweeps +X: build CCW cross-section (bottom zIn->zOut, curl up, top zOut->zIn)
+    const halfE = ewSegs / 2;
+    for (let j = 0; j < ewSegs; j += 1) {
+      if (j < halfE) {
+        const t = j / (halfE - 1);
+        const z = zIn + width * t;
+        const y = ys + scrollLift * Math.pow(t, 2.2);
+        ring.push([x, y, z]);
+      } else {
+        const t = 1 - (j - halfE) / (halfE - 1);
+        const z = zIn + width * t;
+        const y = ys + scrollLift * Math.pow(t, 2.2) + 0.009 * (0.45 + 0.55 * Math.sin(t * Math.PI));
+        ring.push([x, y, z]);
+      }
+    }
+    return ring;
+  });
+  const ewR = validateSubMesh(buildLoft3D(ewRings, { capStart: true, capEnd: true, capMode: 'fan' }), 'floor-edge-wing-right');
+  const ewL = validateSubMesh(mirrorZ(ewR), 'floor-edge-wing-left');
+
+  // 3) Taut Contoured 2026 Floor Foot Baseplate (RV-FLOOR-FOOT: outer edge hugs exact 0.900 -> 0.680 vane cascade,
+  //    inner edge overlaps cleanly inside mainFloor at every X -> ZERO protruding pancake, ZERO floating gap!)
+  const footKeys = [
+    { x: REF.xF - 1.240, zIn: 0.420, zOut: 0.682, y: yStepAt(REF.xF - 1.24) + 0.002, curl: 0.003 }, // +0.460 hugs vane3 TE (0.680)
+    { x: REF.xF - 0.980, zIn: 0.400, zOut: 0.768, y: yStepAt(REF.xF - 0.98) + 0.002, curl: 0.004 }, // +0.720 hugs vane3 LE (0.765)
+    { x: REF.xF - 0.760, zIn: 0.350, zOut: 0.838, y: yStepAt(REF.xF - 0.76) + 0.002, curl: 0.005 }, // +0.940 hugs vane2 LE (0.835)
+    { x: REF.xF - 0.560, zIn: 0.250, zOut: 0.898, y: yStepAt(REF.xF - 0.56) + 0.002, curl: 0.006 }  // +1.140 hugs vane1 LE (0.896), overlaps mainFloor!
+  ];
+  const footFields = ['zIn', 'zOut', 'y', 'curl'];
+  const footSegs = 18;
+  const footRings = linspace(footKeys[0].x, footKeys[footKeys.length - 1].x, 16).map((x) => {
+    const s = sampleTrack(footKeys, x, footFields);
+    const halfF = footSegs / 2;
+    const ring = [];
+    for (let j = 0; j < footSegs; j += 1) {
+      if (j < halfF) {
+        const t = j / (halfF - 1);
+        const z = lerp(s.zIn, s.zOut, t);
+        const y = s.y + s.curl * Math.pow(t, 2.4);
+        ring.push([x, y, z]);
+      } else {
+        const t = 1 - (j - halfF) / (halfF - 1);
+        const z = lerp(s.zIn, s.zOut, t);
+        const y = s.y + s.curl * Math.pow(t, 2.4) + 0.018;
+        ring.push([x, y, z]);
+      }
+    }
+    return ring;
+  });
+  const footR = validateSubMesh(buildLoft3D(footRings, { capStart: true, capEnd: true, capMode: 'fan' }), 'floor-foot-right');
+  const footL = validateSubMesh(mirrorZ(footR), 'floor-foot-left');
+
+  // 4) Authentic 2026 Mercedes W17 Style 3-Element FRONT-HIGH -> REAR-LOW Outboard-to-Inboard Floor Boards (RV-FLOOR-BOARD!)
+  //    Leading edge sits wide outboard (|z| = 0.900, nearly flush with front tyre outer edge 0.940) at yTop = 0.445 m
+  //    with a sculpted rounded top-leading corner, cascading cleanly downward & inward into the stepped floor edge (0.680)!
+  const buildInwashVaneRight = ({ xLE, xTE, zLE, zTE, yBot, yTopLE, yTopTE, camber = 0.014, thick = 0.0085, leadRound = 0.030, label }) => {
+    const vSegs = 18;
+    const rings = linspace(0, 1, 16).map((u) => {
+      // Smooth rounded top-leading corner (sweeps LE gracefully rearward over the top 22% of vane height!)
+      const cornerRound = Math.pow(smoothstep(0.76, 1.0, u), 1.65);
+      const xLEEff = xLE - leadRound * cornerRound;
+      const zLEEff = zLE - (zLE - zTE) * (leadRound / Math.max(0.08, xLE - xTE)) * cornerRound;
+      const yLE = lerp(yBot, yTopLE, u);
+      const yTE = lerp(yBot, yTopTE, u);
+      const topInwash = -0.014 * Math.pow(u, 1.5);
+      const ring = [];
+      for (let j = 0; j < vSegs; j += 1) {
+        const th = (j / vSegs) * TAU;
+        const cx = Math.cos(th); // +1 LE, -1 TE
+        const sz = Math.sin(th); // +1 outer (+Z) moving LE->TE (-X) -> (+Y)x(-X) = +Z outward!
+        const tChord = (cx + 1) * 0.5;
+        const x = lerp(xTE, xLEEff, tChord);
+        const y = lerp(yTE, yLE, tChord);
+        const zMid = lerp(zTE, zLEEff, tChord) + camber * Math.sin(tChord * Math.PI) + topInwash;
+        const edgeTaper = 0.36 + 0.64 * Math.sqrt(Math.max(0.02, 1 - cx * cx * 0.85));
+        const z = zMid + thick * 0.5 * edgeTaper * sz;
+        ring.push([x, y, z]);
+      }
+      return ring;
+    });
+    return validateSubMesh(buildLoft3D(rings, { capStart: true, capEnd: true, capMode: 'strip' }), label);
+  };
+
+  // Three staggered, cambered FRONT-HIGH -> REAR-LOW vertical carbon vanes (|z| = 0.900 -> 0.680, maxX = +1.140 <= +1.16!)
+  const vane1R = buildInwashVaneRight({
+    xLE: 1.140, xTE: 0.900, zLE: 0.896, zTE: 0.815,
+    yBot: 0.086, yTopLE: 0.445, yTopTE: 0.380, camber: 0.014, thick: 0.0085, leadRound: 0.044, label: 'bargeboard-vane1-right'
+  });
+  const vane2R = buildInwashVaneRight({
+    xLE: 0.940, xTE: 0.700, zLE: 0.835, zTE: 0.745,
+    yBot: 0.086, yTopLE: 0.385, yTopTE: 0.305, camber: 0.014, thick: 0.0085, leadRound: 0.028, label: 'bargeboard-vane2-right'
+  });
+  const vane3R = buildInwashVaneRight({
+    xLE: 0.740, xTE: 0.460, zLE: 0.765, zTE: 0.680,
+    yBot: 0.086, yTopLE: 0.310, yTopTE: 0.210, camber: 0.013, thick: 0.0080, leadRound: 0.020, label: 'bargeboard-vane3-right'
+  });
+
+  // Sleek thin curved top tie-strake sloping gracefully DOWNWARD from front (+1.07, y=0.416) to rear (+0.48, y=0.218)
+  const boomSegs = 12;
+  const boomRings = linspace(0, 1, 14).map((u) => {
+    // u = 0 (rear +0.48) -> u = 1 (front +1.07), sweeps +X -> outward CCW!
+    const x = lerp(0.480, 1.070, u);
+    const y = lerp(0.218, 0.418, Math.pow(u, 0.92));
+    const zc = lerp(0.678, 0.864, u);
+    const w = lerp(0.018, 0.022, u);
+    const ring = [];
+    for (let j = 0; j < boomSegs; j += 1) {
+      const th = -Math.PI * 0.5 + (j / boomSegs) * TAU;
+      const cz = Math.cos(th), sy = Math.sin(th);
+      ring.push([x, y + 0.0038 * sy, zc + w * 0.5 * cz]);
+    }
+    return ring;
+  });
+  const boomR = validateSubMesh(buildLoft3D(boomRings, { capStart: true, capEnd: true, capMode: 'fan' }), 'bargeboard-boom-right');
+
+  const vane1L = validateSubMesh(mirrorZ(vane1R), 'bargeboard-vane1-left');
+  const vane2L = validateSubMesh(mirrorZ(vane2R), 'bargeboard-vane2-left');
+  const vane3L = validateSubMesh(mirrorZ(vane3R), 'bargeboard-vane3-left');
+  const boomL = validateSubMesh(mirrorZ(boomR), 'bargeboard-boom-left');
+
+  return mergeMeshes([
+    mainFloor, ewR, ewL, footR, footL,
+    vane1R, vane2R, vane3R, boomR,
+    vane1L, vane2L, vane3L, boomL
+  ]);
 }
 
 /* ========================= QUANTIZATION & OCTAHEDRAL NORMAL ENCODING ========================= */
@@ -664,15 +1611,16 @@ function packParts(parts) {
     for (let i = 0; i < b.length; i += 1) chunks.push(b[i]);
   };
 
-  // Magic 'FS01' + version 1 + part count
+  // Magic 'FS01' + version 1 + part count (strictly 9 parts!)
   chunks.push(0x46, 0x53, 0x30, 0x31, 1, parts.length);
 
   let totalVerts = 0;
   let totalTris = 0;
+  const partStats = [];
 
   for (const part of parts) {
-    const { positions, indices } = part.mesh;
-    const normals = computeNormals(positions, indices);
+    const split = applyCreaseSplit(part.mesh, part.creaseAngle ?? 38);
+    const { positions, normals, indices } = split;
     const vCount = positions.length / 3;
     const iCount = indices.length;
     if (vCount > 65535) {
@@ -692,6 +1640,13 @@ function packParts(parts) {
       if (positions[i + 2] > maxZ) maxZ = positions[i + 2];
     }
 
+    partStats.push({
+      name: part.name,
+      vCount,
+      tris: iCount / 3,
+      bounds: { minX, maxX, minY, maxY, minZ, maxZ }
+    });
+
     pushStr(part.name);
     pushStr(part.zone);
     pushStr(part.material);
@@ -705,7 +1660,7 @@ function packParts(parts) {
     const sy = Math.max(1e-6, maxY - minY);
     const sz = Math.max(1e-6, maxZ - minZ);
 
-    // Delta-encoded Uint16 quantized positions (high compression with deflate).
+    // Delta-encoded Uint16 quantized positions
     let px = 0, py = 0, pz = 0;
     for (let i = 0; i < positions.length; i += 3) {
       const qx = clamp(Math.round(((positions[i] - minX) / sx) * 65535), 0, 65535);
@@ -717,7 +1672,7 @@ function packParts(parts) {
       px = qx; py = qy; pz = qz;
     }
 
-    // Delta-encoded Octahedral Int8x2 normals.
+    // Delta-encoded Octahedral Int8x2 normals
     let pnx = 0, pny = 0;
     for (let i = 0; i < normals.length; i += 3) {
       const [ox, oy] = octEncode(normals[i], normals[i + 1], normals[i + 2]);
@@ -726,7 +1681,7 @@ function packParts(parts) {
       pnx = ox; pny = oy;
     }
 
-    // High-watermark delta-encoded triangle indices.
+    // Delta-encoded triangle indices
     let prevIdx = 0;
     for (let i = 0; i < iCount; i += 1) {
       const cur = indices[i];
@@ -740,31 +1695,69 @@ function packParts(parts) {
   const roundtrip = inflateRawSync(compressed);
   if (!roundtrip.equals(raw)) throw new Error('deflate/inflate verification failed');
 
-  return { raw, compressed, base64: compressed.toString('base64'), totalVerts, totalTris };
+  return { raw, compressed, base64: compressed.toString('base64'), totalVerts, totalTris, partStats };
 }
 
-/* ========================= GENERATE ALL PARTS ========================= */
+/* ========================= SEAM-SEAL INVARIANT VERIFICATION ========================= */
+function assertEngineCoverSidepodSeam(engineCover, sidepodRight) {
+  const ec = engineCover.positions;
+  const sp = sidepodRight.positions;
+  for (let x = REF.xR + 0.08; x <= X_AIRBOX + 0.005; x += 0.06) {
+    let ecMinY = Infinity;
+    let spMinZ = Infinity;
+    for (let i = 0; i < ec.length; i += 3) {
+      if (Math.abs(ec[i] - x) < 0.035 && ec[i + 2] >= -0.01) {
+        if (ec[i + 1] < ecMinY) ecMinY = ec[i + 1];
+      }
+    }
+    for (let i = 0; i < sp.length; i += 3) {
+      if (Math.abs(sp[i] - x) < 0.035 && sp[i + 2] < spMinZ) spMinZ = sp[i + 2];
+    }
+    let spInnerTopY = -Infinity;
+    for (let i = 0; i < sp.length; i += 3) {
+      if (Math.abs(sp[i] - x) < 0.035 && sp[i + 2] <= spMinZ + 0.035) {
+        if (sp[i + 1] > spInnerTopY) spInnerTopY = sp[i + 1];
+      }
+    }
+    let ecWAtSpTop = 0;
+    for (let i = 0; i < ec.length; i += 3) {
+      if (Math.abs(ec[i] - x) < 0.035 && Math.abs(ec[i + 1] - spInnerTopY) < 0.045) {
+        if (ec[i + 2] > ecWAtSpTop) ecWAtSpTop = ec[i + 2];
+      }
+    }
+    if (!(ecMinY < spInnerTopY - 0.08)) {
+      throw new Error(`Engine-cover/sidepod Y-seam gap at x=${x.toFixed(3)}: ec.y0=${ecMinY.toFixed(3)} vs sp.yInnerTop=${spInnerTopY.toFixed(3)}`);
+    }
+    if (!(spMinZ < ecWAtSpTop - 0.015)) {
+      throw new Error(`Engine-cover/sidepod Z-seam gap at x=${x.toFixed(3)}: sp.zIn=${spMinZ.toFixed(3)} vs ec.wAtSpTop=${ecWAtSpTop.toFixed(3)}`);
+    }
+  }
+}
+
+/* ========================= GENERATE ALL 9 PARTS ========================= */
 function buildCarAssetBundle() {
+  const engineCover = buildEngineCoverMesh();
   const sidepodR = buildSidepodRightMesh();
-  const sidepodL = mirrorZ(sidepodR);
+  const sidepodL = validateSubMesh(mirrorZ(sidepodR), 'sidepod-left');
+  assertEngineCoverSidepodSeam(engineCover, sidepodR);
 
   const parts = [
-    { name: 'envelope-monocoque', zone: 'front', material: 'paint', isEnvelope: true, mesh: buildMonocoqueMesh() },
-    { name: 'envelope-engine-cover', zone: 'front', material: 'paintDeep', isEnvelope: true, mesh: buildEngineCoverMesh() },
-    { name: 'envelope-gearbox', zone: 'gearbox', material: 'darkMetal', isEnvelope: true, mesh: buildGearboxMesh() },
-    { name: 'envelope-rear-carrier', zone: 'rear', material: 'darkMetal', isEnvelope: true, mesh: buildRearCarrierMesh() },
-    { name: 'sidepod-right', zone: 'front', material: 'paintDeep', isEnvelope: false, mesh: sidepodR },
-    { name: 'sidepod-left', zone: 'front', material: 'paintDeep', isEnvelope: false, mesh: sidepodL },
-    { name: 'front-wing-static', zone: 'frontSpan', material: 'carbonWing', isEnvelope: false, mesh: buildFrontWingStaticMesh() },
-    { name: 'rear-wing-static', zone: 'rearSpan', material: 'carbonWing', isEnvelope: false, mesh: buildRearWingStaticMesh() },
-    { name: 'floor-venturi', zone: 'bridge', material: 'carbon', isEnvelope: false, mesh: buildVenturiFloorMesh() }
+    { name: 'envelope-monocoque', zone: 'front', material: 'paint', isEnvelope: true, creaseAngle: 36, mesh: buildMonocoqueMesh() },
+    { name: 'envelope-engine-cover', zone: 'front', material: 'paintDeep', isEnvelope: true, creaseAngle: 36, mesh: engineCover },
+    { name: 'envelope-gearbox', zone: 'gearbox', material: 'darkMetal', isEnvelope: true, creaseAngle: 36, mesh: buildGearboxMesh() },
+    { name: 'envelope-rear-carrier', zone: 'rear', material: 'darkMetal', isEnvelope: true, creaseAngle: 36, mesh: buildRearCarrierMesh() },
+    { name: 'sidepod-right', zone: 'front', material: 'paintDeep', isEnvelope: false, creaseAngle: 36, mesh: sidepodR },
+    { name: 'sidepod-left', zone: 'front', material: 'paintDeep', isEnvelope: false, creaseAngle: 36, mesh: sidepodL },
+    { name: 'front-wing-static', zone: 'frontSpan', material: 'carbonWing', isEnvelope: false, creaseAngle: 35, mesh: buildFrontWingStaticMesh() },
+    { name: 'rear-wing-static', zone: 'rearSpan', material: 'carbonWing', isEnvelope: false, creaseAngle: 35, mesh: buildRearWingStaticMesh() },
+    { name: 'floor-venturi', zone: 'bridge', material: 'carbon', isEnvelope: false, creaseAngle: 35, mesh: buildVenturiFloorMesh() }
   ];
 
   const packed = packParts(parts);
 
   /* ========================= SELF-CONTAINED RFC-1951 SYNC INFLATE + DECODER MODULE ========================= */
   const moduleSource = `/* =========================================================================
-   18-car-asset.js — offline-baked & quantized F1 bodywork mesh pack (auto-generated)
+   18-car-asset.js — offline-baked & quantized 2026 FIA F1 bodywork mesh pack (auto-generated)
    Generated by tools/build-car-asset.mjs · ${packed.totalVerts} verts · ${packed.totalTris} tris · ${packed.compressed.length} B deflated (from ${packed.raw.length} B)
    ========================================================================= */
 
@@ -1052,7 +2045,7 @@ function buildCarAssetGeometry(partName, dims) {
   const dFront = dims.xF - FS_CAR_ASSET_REF.xF;
   const dRear = dims.xR - FS_CAR_ASSET_REF.xR;
   const rearSpanTarget = clamp(dims.tr / 2 - 0.22, 0.44, 0.58);
-  const frontSpanScale = (dims.tf + 0.28) / FS_CAR_ASSET_REF.frontWingSpan;
+  const frontSpanScale = (dims.tf + 0.20) / FS_CAR_ASSET_REF.frontWingSpan;
   const rearSpanScale = rearSpanTarget / FS_CAR_ASSET_REF.rearWingHalfSpan;
   const gearboxExt = Math.max(0, (dims.L - FS_CAR_ASSET_REF.L) * 1.10);
 
@@ -1085,15 +2078,9 @@ function buildCarAssetGeometry(partName, dims) {
   }
 
   const geo = new THREE.BufferGeometry();
+  const nrm = part.normals.slice();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.BufferAttribute(part.normals.slice(), 3));
-  // Cylindrical/planar projection UVs so carbon weave maps cleanly across sculpted parts.
-  const uvs = new Float32Array(part.vCount * 2);
-  for (let v = 0; v < part.vCount; v += 1) {
-    uvs[v * 2] = pos[v * 3] * 1.4;
-    uvs[v * 2 + 1] = (pos[v * 3 + 2] + pos[v * 3 + 1]) * 1.4;
-  }
-  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
   geo.setIndex(new THREE.BufferAttribute(part.indices.slice(), 1));
   const deformed =
     (part.zone === 'gearbox' && gearboxExt > 0.005) ||
@@ -1103,11 +2090,30 @@ function buildCarAssetGeometry(partName, dims) {
   if (deformed) {
     geo.computeVertexNormals();
   }
+  // Normal-aware triplanar UVs so 2x2 twill carbon never stretches diagonally across endplates, floors or wings.
+  const uvScale = 1.6;
+  const uvs = new Float32Array(part.vCount * 2);
+  for (let v = 0; v < part.vCount; v += 1) {
+    const px = pos[v * 3], py = pos[v * 3 + 1], pz = pos[v * 3 + 2];
+    const any = Math.abs(nrm[v * 3 + 1]);
+    const anz = Math.abs(nrm[v * 3 + 2]);
+    if (any > 0.65) {
+      uvs[v * 2] = px * uvScale;
+      uvs[v * 2 + 1] = pz * uvScale;
+    } else if (anz > 0.65) {
+      uvs[v * 2] = px * uvScale;
+      uvs[v * 2 + 1] = py * uvScale;
+    } else {
+      uvs[v * 2] = pz * uvScale;
+      uvs[v * 2 + 1] = py * uvScale;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   return geo;
 }
 `;
 
-  // Verify our embedded pure-JS synchronous inflateRaw reproduces the exact raw buffer!
+  // Verify embedded pure-JS synchronous inflateRaw reproduces the exact raw buffer!
   const verifyFn = new Function(moduleSource + '\nreturn { fsBase64ToBytes, fsInflateRaw, decodeCarAssetPack };');
   const mod = verifyFn();
   const decoded = mod.fsInflateRaw(mod.fsBase64ToBytes(packed.base64));
@@ -1130,4 +2136,11 @@ if (isMain) {
     `baked ${OUT_FILE}: ${packInfo.parts.size} parts, ${packed.totalVerts} verts, ${packed.totalTris} tris, ` +
     `${packed.raw.length} B raw -> ${packed.compressed.length} B deflated (${((packed.compressed.length / packed.raw.length) * 100).toFixed(1)}%)`
   );
+  for (const st of packed.partStats) {
+    const b = st.bounds;
+    console.log(
+      `  - ${st.name.padEnd(22)} ${String(st.vCount).padStart(5)}v / ${String(st.tris).padStart(5)}t  ` +
+      `X[${b.minX.toFixed(3)}..${b.maxX.toFixed(3)}] Y[${b.minY.toFixed(3)}..${b.maxY.toFixed(3)}] Z[${b.minZ.toFixed(3)}..${b.maxZ.toFixed(3)}]`
+    );
+  }
 }

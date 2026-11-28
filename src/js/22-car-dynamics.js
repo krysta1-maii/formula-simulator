@@ -57,8 +57,173 @@ function buildWheelAssembly(corner, model) {
   const wheel = corner.wheel;
   const zSign = corner.zSign;
   const width = corner.front ? dims.wF : dims.wR;
+  const halfW = width * 0.5;
   const R = dims.R;
-  const rimR = R * 0.635;
+  const rimR = R * 0.652; // Authentic 2026 18-inch wheel-to-tyre proportion
+
+  const matRubber = MAT.rubber;
+  const matSidewall = MAT.rubberSidewall || MAT.rubber;
+  const matTyreBand = MAT.tyreBand || MAT.paintAccent;
+  const matTyreBandSub = MAT.tyreBandLight || MAT.whiteLine || MAT.titanium;
+  const matRim = MAT.rim;
+  const matRimLip = MAT.rimLip || MAT.titanium;
+  const matNut = zSign < 0 ? (MAT.nutLeft || MAT.paintAccent) : (MAT.nutRight || MAT.paintDeep);
+  const matCarbon = MAT.carbon;
+  const matCarbonMatte = MAT.carbonMatte;
+  const matDisc = MAT.brakeDisc;
+  const matCaliper = MAT.brakeCaliper;
+
+  // Per-build geometry cache on dynamicGroup.userData so L/R axle pairs share
+  // identical BufferGeometries and disposeGroupChildren releases each exactly once.
+  const geoCache = CAR.dynamicGroup.userData.wheelGeoCache || (CAR.dynamicGroup.userData.wheelGeoCache = Object.create(null));
+  const getCachedGeo = (key, factory) => {
+    const existing = geoCache[key];
+    if (existing && !(existing.userData && existing.userData.__disposed)) return existing;
+    const built = factory();
+    geoCache[key] = built;
+    return built;
+  };
+  const axleTag = (corner.front ? 'F_' : 'R_') + R.toFixed(4) + '_' + width.toFixed(4);
+  const radTag = R.toFixed(4);
+
+  const mergeGeoParts = (items) => {
+    let vCount = 0;
+    const prepared = items.map(({ geo, pos, rotX, rotY, rotZ, scale }) => {
+      const g = geo.index ? geo.toNonIndexed() : geo.clone();
+      if (scale) g.scale(scale[0], scale[1], scale[2]);
+      if (rotX) g.rotateX(rotX);
+      if (rotY) g.rotateY(rotY);
+      if (rotZ) g.rotateZ(rotZ);
+      if (pos) g.translate(pos[0], pos[1], pos[2]);
+      if (!g.attributes.normal) g.computeVertexNormals();
+      vCount += g.attributes.position.count;
+      return g;
+    });
+    const positions = new Float32Array(vCount * 3);
+    const normals = new Float32Array(vCount * 3);
+    const uvs = new Float32Array(vCount * 2);
+    let pOff = 0;
+    let uvOff = 0;
+    for (const g of prepared) {
+      const pArr = g.attributes.position.array;
+      const nArr = g.attributes.normal.array;
+      positions.set(pArr, pOff);
+      normals.set(nArr, pOff);
+      if (g.attributes.uv) {
+        uvs.set(g.attributes.uv.array, uvOff);
+      } else {
+        const count = g.attributes.position.count;
+        for (let i = 0; i < count; i += 1) {
+          const px = pArr[i * 3];
+          const py = pArr[i * 3 + 1];
+          const pz = pArr[i * 3 + 2];
+          const ny = Math.abs(nArr[i * 3 + 1]);
+          const nz = Math.abs(nArr[i * 3 + 2]);
+          if (ny > 0.65) {
+            uvs[uvOff + i * 2] = px * 2.2;
+            uvs[uvOff + i * 2 + 1] = pz * 2.2;
+          } else if (nz > 0.65) {
+            uvs[uvOff + i * 2] = px * 2.2;
+            uvs[uvOff + i * 2 + 1] = py * 2.2;
+          } else {
+            uvs[uvOff + i * 2] = pz * 2.2;
+            uvs[uvOff + i * 2 + 1] = py * 2.2;
+          }
+        }
+      }
+      pOff += pArr.length;
+      uvOff += g.attributes.position.count * 2;
+      g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    merged.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    return merged;
+  };
+
+  // Sculpted 6-sided chamfered beam lofted along 3D stations (crisp forged spoke bevels).
+  const buildChamferedBeam = (stations) => {
+    const profile = [
+      [0.72, 1.00],
+      [1.00, 0.28],
+      [0.62, -1.00],
+      [-0.62, -1.00],
+      [-1.00, 0.28],
+      [-0.72, 1.00]
+    ];
+    const rings = [];
+    for (let i = 0; i < stations.length; i += 1) {
+      const prev = stations[Math.max(0, i - 1)].p;
+      const next = stations[Math.min(stations.length - 1, i + 1)].p;
+      let tx = next[0] - prev[0];
+      let ty = next[1] - prev[1];
+      let tz = next[2] - prev[2];
+      const tLen = Math.hypot(tx, ty, tz) || 1;
+      tx /= tLen; ty /= tLen; tz /= tLen;
+      let sx = -ty;
+      let sy = tx;
+      const sLen = Math.hypot(sx, sy) || 1;
+      sx /= sLen; sy /= sLen;
+      // Right-handed depth axis D = T x S (points roughly +Z outboard).
+      let dx = -tz * sy;
+      let dy = tz * sx;
+      let dz = tx * sy - ty * sx;
+      const dLen = Math.hypot(dx, dy, dz) || 1;
+      dx /= dLen; dy /= dLen; dz /= dLen;
+
+      const { p, hw, hd } = stations[i];
+      const ring = [];
+      for (let j = 0; j < profile.length; j += 1) {
+        const ps = profile[j][0] * hw;
+        const pd = profile[j][1] * hd;
+        ring.push([
+          p[0] + sx * ps + dx * pd,
+          p[1] + sy * ps + dy * pd,
+          p[2] + dz * pd
+        ]);
+      }
+      rings.push(ring);
+    }
+    const pos = [];
+    const nrm = [];
+    const uv = [];
+    const pushTri = (a, b, c) => {
+      const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+      const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      nx /= l; ny /= l; nz /= l;
+      pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+      nrm.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      uv.push(0, 0, 1, 0, 1, 1);
+    };
+    const sides = profile.length;
+    for (let i = 0; i < rings.length - 1; i += 1) {
+      const r0 = rings[i];
+      const r1 = rings[i + 1];
+      for (let j = 0; j < sides; j += 1) {
+        const jn = (j + 1) % sides;
+        pushTri(r0[j], r1[j], r1[jn]);
+        pushTri(r0[j], r1[jn], r0[jn]);
+      }
+    }
+    // End caps so spokes are watertight.
+    const capStart = stations[0].p;
+    const capEnd = stations[stations.length - 1].p;
+    for (let j = 0; j < sides; j += 1) {
+      const jn = (j + 1) % sides;
+      pushTri(capStart, rings[0][j], rings[0][jn]);
+      pushTri(capEnd, rings[rings.length - 1][jn], rings[rings.length - 1][j]);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    return g;
+  };
 
   const root = new THREE.Group();
   root.position.set(wheel.x, R, wheel.z);
@@ -79,142 +244,329 @@ function buildWheelAssembly(corner, model) {
     return mesh;
   };
 
-  // Tyre: a lathe shell around the Z axle.
-  const profile = [
-    [rimR + 0.004, -width / 2 + 0.002],
-    [R * 0.82, -width / 2],
-    [R * 0.955, -width / 2 + 0.012],
-    [R * 0.995, -width / 2 + 0.045],
-    [R, -width / 2 + 0.075],
-    [R, width / 2 - 0.075],
-    [R * 0.995, width / 2 - 0.045],
-    [R * 0.955, width / 2 - 0.012],
-    [R * 0.82, width / 2],
-    [rimR + 0.004, width / 2 - 0.002]
-  ].map(([radius, axial]) => new THREE.Vector2(radius, axial));
-  const tyreGeo = new THREE.LatheGeometry(profile, 72);
-  tyreGeo.rotateX(Math.PI / 2);
-  tyreGeo.computeVertexNormals();
-  addWheelMesh(new THREE.Mesh(tyreGeo, MAT.rubber));
-
-  // Tyre sidewall compound band, on both faces.
-  for (const side of [-1, 1]) {
-    const band = new THREE.Mesh(new THREE.RingGeometry(R * 0.735, R * 0.785, 64), MAT.tyreBand);
-    band.position.z = side * (width / 2 + 0.0025);
-    if (side < 0) band.rotation.y = Math.PI;
-    band.castShadow = false;
-    addWheelMesh(band, tyreGroup, false);
-    const bandInner = new THREE.Mesh(new THREE.RingGeometry(R * 0.70, R * 0.715, 64), MAT.tyreBandLight);
-    bandInner.position.z = side * (width / 2 + 0.0027);
-    if (side < 0) bandInner.rotation.y = Math.PI;
-    bandInner.castShadow = false;
-    addWheelMesh(bandInner, tyreGroup, false);
-  }
-
-  // Rim barrel.
-  const barrelGeo = new THREE.CylinderGeometry(rimR * 0.985, rimR * 0.985, width * 0.75, 48, 1, true);
-  barrelGeo.rotateX(Math.PI / 2);
-  addWheelMesh(new THREE.Mesh(barrelGeo, MAT.rim));
-  const innerBarrel = new THREE.Mesh(new THREE.CylinderGeometry(rimR * 0.88, rimR * 0.88, width * 0.72, 36, 1, true), MAT.carbonMatte);
-  innerBarrel.geometry.rotateX(Math.PI / 2);
-  addWheelMesh(innerBarrel);
-
-  // Rim lips.
-  for (const side of [-1, 1]) {
-    const lip = new THREE.Mesh(new THREE.TorusGeometry(rimR * 0.965, 0.012, 7, 48), MAT.rim);
-    lip.position.z = side * width * 0.375;
-    addWheelMesh(lip);
-    const faceRing = new THREE.Mesh(new THREE.RingGeometry(rimR * 0.70, rimR * 0.955, 48), MAT.rim);
-    faceRing.position.z = side * width * 0.382;
-    if (side < 0) faceRing.rotation.y = Math.PI;
-    addWheelMesh(faceRing);
-  }
-
-  // Batch spokes (7x2) and brake disc cooling holes (16) into single BufferGeometries
-  // per wheel to slash ~116 draw calls per frame while preserving exact disposal accounting.
-  const mergeStaticParts = (items) => {
-    let vCount = 0;
-    const prepared = items.map(({ geo, pos, rotZ }) => {
-      const g = geo.index ? geo.toNonIndexed() : geo.clone();
-      if (rotZ) g.rotateZ(rotZ);
-      if (pos) g.translate(pos[0], pos[1], pos[2]);
-      const pAttr = g.attributes.position;
-      if (!g.attributes.normal) g.computeVertexNormals();
-      vCount += pAttr.count;
-      return g;
-    });
-    const positions = new Float32Array(vCount * 3);
-    const normals = new Float32Array(vCount * 3);
-    let off = 0;
-    for (const g of prepared) {
-      positions.set(g.attributes.position.array, off);
-      normals.set(g.attributes.normal.array, off);
-      off += g.attributes.position.array.length;
-      g.dispose();
+  // 1. Sculpted 2026 18" slick tyre profile (multi-material LatheGeometry:
+  //    group 0 = satin scrubbed tread crown, group 1 = velvety matte sidewalls).
+  const tyreHalfProfile = [
+    [rimR * 0.992, halfW * 0.780],
+    [rimR * 1.008, halfW * 0.855],
+    [rimR * 1.032, halfW * 0.922],
+    [R * 0.735, halfW * 0.976],
+    [R * 0.820, halfW * 1.000],
+    [R * 0.895, halfW * 0.992],
+    [R * 0.942, halfW * 0.960],
+    [R * 0.974, halfW * 0.902],
+    [R * 0.993, halfW * 0.812],
+    [R * 1.000, halfW * 0.680]
+  ];
+  const tyreGeo = getCachedGeo('tyre_' + axleTag, () => {
+    const pts = [];
+    for (let i = 0; i < tyreHalfProfile.length; i += 1) {
+      pts.push(new THREE.Vector2(tyreHalfProfile[i][0], -tyreHalfProfile[i][1]));
     }
-    const merged = new THREE.BufferGeometry();
-    merged.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    merged.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-    return merged;
-  };
+    for (let i = tyreHalfProfile.length - 1; i >= 0; i -= 1) {
+      pts.push(new THREE.Vector2(tyreHalfProfile[i][0], tyreHalfProfile[i][1]));
+    }
+    const segs = 80;
+    const g = new THREE.LatheGeometry(pts, segs);
+    g.rotateX(Math.PI / 2);
+    g.computeVertexNormals();
 
-  // Spokes, both faces (batched into 1 mesh per wheel).
-  const spokeBase = new THREE.BoxGeometry(rimR * 0.74, 0.032, 0.018);
-  const spokeParts = [];
+    // Re-bucket indices into 2 contiguous material groups:
+    // bands 6..12 = tread crown & rounded shoulders; bands 0..5 & 13..18 = sidewalls.
+    const bandCount = pts.length - 1;
+    const srcIdx = g.index.array;
+    const treadIdx = [];
+    const sideIdx = [];
+    for (let s = 0; s < segs; s += 1) {
+      for (let b = 0; b < bandCount; b += 1) {
+        const base = (s * bandCount + b) * 6;
+        const target = b >= 6 && b <= 12 ? treadIdx : sideIdx;
+        target.push(
+          srcIdx[base], srcIdx[base + 1], srcIdx[base + 2],
+          srcIdx[base + 3], srcIdx[base + 4], srcIdx[base + 5]
+        );
+      }
+    }
+    const reordered = new Uint32Array(treadIdx.length + sideIdx.length);
+    reordered.set(treadIdx, 0);
+    reordered.set(sideIdx, treadIdx.length);
+    g.setIndex(new THREE.BufferAttribute(reordered, 1));
+    g.clearGroups();
+    g.addGroup(0, treadIdx.length, 0);
+    g.addGroup(treadIdx.length, sideIdx.length, 1);
+    return g;
+  });
+  addWheelMesh(new THREE.Mesh(tyreGeo, [matRubber, matSidewall]));
+
+  // 2. Surface-conformed Pirelli-style 2026 sidewall compound markings (both faces).
+  const sidewallRingGeo = getCachedGeo('sidewallRing_' + axleTag, () => {
+    const rMin = R * 0.678;
+    const rMax = R * 0.905;
+    const g = new THREE.RingGeometry(rMin, rMax, 72, 4);
+    const pos = g.attributes.position;
+    const sampleSidewallZ = (r) => {
+      for (let i = 0; i < tyreHalfProfile.length - 1; i += 1) {
+        const r0 = tyreHalfProfile[i][0];
+        const r1 = tyreHalfProfile[i + 1][0];
+        if (r >= r0 && r <= r1) {
+          const t = (r - r0) / Math.max(1e-6, r1 - r0);
+          return tyreHalfProfile[i][1] + (tyreHalfProfile[i + 1][1] - tyreHalfProfile[i][1]) * t;
+        }
+      }
+      return halfW * 0.985;
+    };
+    for (let i = 0; i < pos.count; i += 1) {
+      const px = pos.getX(i);
+      const py = pos.getY(i);
+      const r = Math.hypot(px, py);
+      pos.setZ(i, sampleSidewallZ(r) + 0.0018);
+    }
+    g.computeVertexNormals();
+    return g;
+  });
   for (const side of [-1, 1]) {
-    for (let i = 0; i < 7; i += 1) {
-      const angle = (i / 7) * TAU + 0.18;
-      spokeParts.push({
-        geo: spokeBase,
-        pos: [Math.cos(angle) * rimR * 0.48, Math.sin(angle) * rimR * 0.48, side * width * 0.355],
-        rotZ: angle
+    const band = new THREE.Mesh(sidewallRingGeo, matTyreBand);
+    if (side < 0) band.rotation.y = Math.PI;
+    addWheelMesh(band, tyreGroup, false);
+
+    const sub = new THREE.Mesh(sidewallRingGeo, matTyreBandSub);
+    sub.position.z = side * 0.0004;
+    if (side < 0) sub.rotation.y = Math.PI;
+    addWheelMesh(sub, tyreGroup, false);
+  }
+
+  // 3. Sculpted 2026 Forged Magnesium 5-Twin-Y (10-Spoke) Rim, Dished Barrel & Hub Bowl.
+  //    Built in canonical outboard = +Z space; left wheels (zSign = -1) rotate Y by PI.
+  const zHub = halfW * 0.34;
+  const zSpokeOuter = halfW * 0.73;
+
+  const rimGeo = getCachedGeo('rimForged_' + axleTag, () => {
+    const parts = [];
+
+    // Stepped continuous machined outer barrel + inward-facing inner bore + hub collar.
+    const barrelPts = [
+      [rimR * 0.900, -halfW * 0.80],
+      [rimR * 1.004, -halfW * 0.80],
+      [rimR * 1.004, -halfW * 0.72],
+      [rimR * 0.952, -halfW * 0.64],
+      [rimR * 0.952, halfW * 0.44],
+      [rimR * 0.978, halfW * 0.64],
+      [rimR * 1.004, halfW * 0.80],
+      [rimR * 1.004, halfW * 0.842],
+      [rimR * 0.962, halfW * 0.846],
+      [rimR * 0.938, halfW * 0.785],
+      [rimR * 0.922, halfW * 0.66],
+      [rimR * 0.916, -halfW * 0.64],
+      [rimR * 0.900, -halfW * 0.76],
+      [rimR * 0.900, -halfW * 0.80]
+    ].map(([r, z]) => new THREE.Vector2(r, z));
+    const barrelLathe = new THREE.LatheGeometry(barrelPts, 64);
+    barrelLathe.rotateX(Math.PI / 2);
+    parts.push({ geo: barrelLathe });
+
+    // Sculpted recessed hub bowl & inner axle boss.
+    const hubPts = [
+      [rimR * 0.16, -halfW * 0.36],
+      [rimR * 0.28, -halfW * 0.36],
+      [rimR * 0.30, zHub - 0.028],
+      [rimR * 0.345, zHub + 0.012],
+      [rimR * 0.320, zHub + 0.024],
+      [rimR * 0.245, zHub + 0.016],
+      [rimR * 0.215, zHub - 0.010],
+      [rimR * 0.16, zHub - 0.010]
+    ].map(([r, z]) => new THREE.Vector2(r, z));
+    const hubLathe = new THREE.LatheGeometry(hubPts, 36);
+    hubLathe.rotateX(Math.PI / 2);
+    parts.push({ geo: hubLathe });
+
+    // 5 primary stems splitting into 10 tapered, concave-dished Y-spokes.
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const polar = (r, ang, z) => [Math.cos(ang) * r, Math.sin(ang) * r, z];
+    const spokeGeos = [];
+    for (let k = 0; k < 5; k += 1) {
+      const a0 = (k / 5) * TAU + 0.14;
+      const stem = buildChamferedBeam([
+        { p: polar(rimR * 0.255, a0, zHub + 0.008), hw: 0.0155, hd: 0.0120 },
+        { p: polar(rimR * 0.365, a0, lerp(zHub, zSpokeOuter, 0.20)), hw: 0.0175, hd: 0.0112 },
+        { p: polar(rimR * 0.445, a0, lerp(zHub, zSpokeOuter, 0.35)), hw: 0.0185, hd: 0.0102 }
+      ]);
+      spokeGeos.push(stem);
+      parts.push({ geo: stem });
+
+      for (const side of [-1, 1]) {
+        const branch = buildChamferedBeam([
+          { p: polar(rimR * 0.415, a0 + side * 0.040, lerp(zHub, zSpokeOuter, 0.29)), hw: 0.0115, hd: 0.0102 },
+          { p: polar(rimR * 0.545, a0 + side * 0.140, lerp(zHub, zSpokeOuter, 0.54)), hw: 0.0098, hd: 0.0090 },
+          { p: polar(rimR * 0.700, a0 + side * 0.215, lerp(zHub, zSpokeOuter, 0.79)), hw: 0.0086, hd: 0.0082 },
+          { p: polar(rimR * 0.845, a0 + side * 0.255, lerp(zHub, zSpokeOuter, 0.95)), hw: 0.0079, hd: 0.0078 },
+          { p: polar(rimR * 0.946, a0 + side * 0.275, zSpokeOuter + 0.004), hw: 0.0092, hd: 0.0088 }
+        ]);
+        spokeGeos.push(branch);
+        parts.push({ geo: branch });
+      }
+    }
+
+    const merged = mergeGeoParts(parts);
+    barrelLathe.dispose();
+    hubLathe.dispose();
+    for (const sg of spokeGeos) sg.dispose();
+    return merged;
+  });
+  const rimMesh = new THREE.Mesh(rimGeo, matRim);
+  if (zSign < 0) rimMesh.rotation.y = Math.PI;
+  addWheelMesh(rimMesh);
+
+  // 4. Machined Satin Silver Outer Rim Lip Bevel & Hub Drive Pegs.
+  const rimLipGeo = getCachedGeo('rimLip_' + axleTag, () => {
+    const parts = [];
+    const lipPts = [
+      [rimR * 0.960, halfW * 0.844],
+      [rimR * 0.986, halfW * 0.856],
+      [rimR * 1.006, halfW * 0.848],
+      [rimR * 1.006, halfW * 0.834],
+      [rimR * 0.960, halfW * 0.838]
+    ].map(([r, z]) => new THREE.Vector2(r, z));
+    const lipLathe = new THREE.LatheGeometry(lipPts, 64);
+    lipLathe.rotateX(Math.PI / 2);
+    parts.push({ geo: lipLathe });
+
+    // 5 machined hub drive-peg bosses around the center-lock pocket.
+    const pegGeo = new THREE.CylinderGeometry(0.0055, 0.0065, 0.012, 10);
+    pegGeo.rotateX(Math.PI / 2);
+    for (let k = 0; k < 5; k += 1) {
+      const ang = (k / 5) * TAU + 0.14 + Math.PI / 5;
+      parts.push({
+        geo: pegGeo,
+        pos: [Math.cos(ang) * rimR * 0.278, Math.sin(ang) * rimR * 0.278, zHub + 0.020]
       });
     }
-  }
-  addWheelMesh(new THREE.Mesh(mergeStaticParts(spokeParts), MAT.rim));
-  spokeBase.dispose();
+    const merged = mergeGeoParts(parts);
+    lipLathe.dispose();
+    pegGeo.dispose();
+    return merged;
+  });
+  const rimLipMesh = new THREE.Mesh(rimLipGeo, matRimLip);
+  if (zSign < 0) rimLipMesh.rotation.y = Math.PI;
+  addWheelMesh(rimLipMesh, tyreGroup, false);
 
-  // Hub and centre nut.
-  const hubGeo = new THREE.CylinderGeometry(rimR * 0.25, rimR * 0.28, width * 0.82, 24);
-  hubGeo.rotateX(Math.PI / 2);
-  addWheelMesh(new THREE.Mesh(hubGeo, MAT.darkMetal));
-  for (const side of [-1, 1]) {
-    const nutGeo = new THREE.CylinderGeometry(0.045, 0.05, 0.045, 6);
-    nutGeo.rotateX(Math.PI / 2);
-    const nut = new THREE.Mesh(nutGeo, MAT.rim);
-    nut.position.z = side * width * 0.405;
-    addWheelMesh(nut);
-  }
+  // 5. Recessed 2026 Carbon Aero Inner Lip Ring (behind spoke outer tips).
+  const aeroLipGeo = getCachedGeo('aeroLip_' + axleTag, () => {
+    const pts = [
+      [rimR * 0.840, zSpokeOuter - 0.014],
+      [rimR * 0.935, zSpokeOuter - 0.006],
+      [rimR * 0.938, zSpokeOuter + 0.008],
+      [rimR * 0.855, zSpokeOuter + 0.004],
+      [rimR * 0.840, zSpokeOuter - 0.014]
+    ].map(([r, z]) => new THREE.Vector2(r, z));
+    const g = new THREE.LatheGeometry(pts, 48);
+    g.rotateX(Math.PI / 2);
+    g.computeVertexNormals();
+    return g;
+  });
+  const aeroLipMesh = new THREE.Mesh(aeroLipGeo, matCarbon);
+  if (zSign < 0) aeroLipMesh.rotation.y = Math.PI;
+  addWheelMesh(aeroLipMesh, tyreGroup, false);
 
-  // Brake disc and hat.
+  // 6. Authentic F1 Anodized 6-Lobe Center-Lock Wheel Nut (Left Red / Right Blue).
+  const nutGeo = getCachedGeo('centerLockNut_' + radTag, () => {
+    const parts = [];
+    // Flared tapered clamping flange.
+    const flange = new THREE.CylinderGeometry(0.044, 0.056, 0.015, 24);
+    flange.rotateX(Math.PI / 2);
+    parts.push({ geo: flange, pos: [0, 0, 0.0075] });
+
+    // Sculpted 6-lobe wheel-gun socket rosette.
+    const shape = new THREE.Shape();
+    const steps = 48;
+    for (let i = 0; i <= steps; i += 1) {
+      const a = (i / steps) * TAU;
+      const r = 0.039 + 0.0052 * Math.cos(6 * a);
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) shape.moveTo(px, py);
+      else shape.lineTo(px, py);
+    }
+    shape.closePath();
+    const lobes = new THREE.ExtrudeGeometry(shape, {
+      depth: 0.026,
+      bevelEnabled: true,
+      bevelSize: 0.0028,
+      bevelThickness: 0.0028,
+      bevelSegments: 2,
+      steps: 1
+    });
+    parts.push({ geo: lobes, pos: [0, 0, 0.014] });
+
+    // Chamfered nose collar.
+    const nose = new THREE.CylinderGeometry(0.026, 0.035, 0.008, 18);
+    nose.rotateX(Math.PI / 2);
+    parts.push({ geo: nose, pos: [0, 0, 0.044] });
+
+    const merged = mergeGeoParts(parts);
+    flange.dispose();
+    lobes.dispose();
+    nose.dispose();
+    return merged;
+  });
+  const nutMesh = new THREE.Mesh(nutGeo, matNut);
+  nutMesh.position.z = zSign * (zHub + 0.008);
+  if (zSign < 0) nutMesh.rotation.y = Math.PI;
+  addWheelMesh(nutMesh);
+
+  // Machined titanium center-lock retention pin inside nut bore.
+  const lockPinGeo = getCachedGeo('centerLockPin_' + radTag, () => {
+    const g = new THREE.CylinderGeometry(0.014, 0.016, 0.016, 16);
+    g.rotateX(Math.PI / 2);
+    return g;
+  });
+  const lockPin = new THREE.Mesh(lockPinGeo, MAT.titanium);
+  lockPin.position.z = zSign * (zHub + 0.052);
+  addWheelMesh(lockPin, tyreGroup, false);
+
+  // 7. Carbon-Carbon Brake Rotor & Machined Bell Hat (rotates with spinner).
   const discZ = -zSign * width * 0.20;
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.46, R * 0.46, 0.022, 44), MAT.brakeDisc);
-  disc.geometry.rotateX(Math.PI / 2);
+  const rotorR = R * 0.465;
+
+  const rotorGeo = getCachedGeo('brakeRotor_' + radTag, () => {
+    const g = new THREE.CylinderGeometry(rotorR, rotorR, 0.030, 48);
+    g.rotateX(Math.PI / 2);
+    return g;
+  });
+  const disc = new THREE.Mesh(rotorGeo, matDisc);
   disc.position.z = discZ;
   addWheelMesh(disc, spinner);
-  const holeBase = new THREE.CylinderGeometry(0.007, 0.007, 0.025, 6);
-  holeBase.rotateX(Math.PI / 2);
-  const holeParts = [];
-  for (let i = 0; i < 16; i += 1) {
-    const angle = (i / 16) * TAU;
-    holeParts.push({
-      geo: holeBase,
-      pos: [Math.cos(angle) * R * 0.34, Math.sin(angle) * R * 0.34, discZ],
-      rotZ: 0
-    });
-  }
-  addWheelMesh(new THREE.Mesh(mergeStaticParts(holeParts), MAT.carbonMatte), spinner, false);
-  holeBase.dispose();
-  const discHat = new THREE.Mesh(new THREE.CylinderGeometry(R * 0.17, R * 0.20, 0.075, 24), MAT.darkMetal);
-  discHat.geometry.rotateX(Math.PI / 2);
+
+  const bellGeo = getCachedGeo('brakeBell_' + radTag, () => {
+    const g = new THREE.CylinderGeometry(rotorR * 0.44, rotorR * 0.51, 0.068, 28);
+    g.rotateX(Math.PI / 2);
+    return g;
+  });
+  const discHat = new THREE.Mesh(bellGeo, MAT.darkMetal);
   discHat.position.z = discZ;
   addWheelMesh(discHat, spinner);
 
-  // Non-rotating upright, built from the wheel-local joints that the links and
-  // the push/pull rod actually use. Every boss reaches the real ball-joint
-  // plane so the visible arms are attached instead of floating near the wheel.
+  // 10 floating titanium drive bobbins around brake bell perimeter.
+  const bobbinsGeo = getCachedGeo('brakeBobbins_' + radTag, () => {
+    const pin = new THREE.CylinderGeometry(0.006, 0.006, 0.036, 8);
+    pin.rotateX(Math.PI / 2);
+    const parts = [];
+    for (let i = 0; i < 10; i += 1) {
+      const a = (i / 10) * TAU;
+      parts.push({ geo: pin, pos: [Math.cos(a) * rotorR * 0.50, Math.sin(a) * rotorR * 0.50, 0] });
+    }
+    const merged = mergeGeoParts(parts);
+    pin.dispose();
+    return merged;
+  });
+  const bobbinsMesh = new THREE.Mesh(bobbinsGeo, MAT.titanium);
+  bobbinsMesh.position.z = discZ;
+  addWheelMesh(bobbinsMesh, spinner, false);
+
+  // 8. Non-rotating Upright, Suspension Ball-Joint Bosses, 6-Piston Radial Caliper,
+  //    Carbon Brake Drum Shroud, Cooling Intake Scoop & 2026 Lower Aero Winglet.
   const upright = new THREE.Group();
   root.add(upright);
+
   const joints = [
     { point: corner.wheelLocal.lower, boss: 0.030, eye: 0.020 },
     { point: corner.wheelLocal.upper, boss: 0.030, eye: 0.020 },
@@ -224,7 +576,8 @@ function buildWheelAssembly(corner, model) {
   const plateZ = -zSign * width * 0.10;
   const plateDepth = 0.052;
   const plateHalfHeight = Math.min(0.214, Math.max(...joints.map((joint) => Math.abs(joint.point.y))) + 0.012);
-  const plate = makeRoundedBox(0.095, plateHalfHeight * 2, plateDepth, 0.025, MAT.darkMetal);
+  const plateGeo = getCachedGeo('uprightPlate_' + axleTag, () => makeRoundedBoxGeometry(0.095, plateHalfHeight * 2, plateDepth, 0.025));
+  const plate = new THREE.Mesh(plateGeo, MAT.darkMetal);
   plate.position.set(-0.005, 0, plateZ);
   upright.add(plate);
   const plateOuterZ = plateZ - zSign * plateDepth * 0.5;
@@ -239,19 +592,187 @@ function buildWheelAssembly(corner, model) {
     } else {
       addBossAlongZ(upright, point.x, point.y, plateOuterZ, point.z, joint.boss, MAT.titanium);
     }
-    addEyeRing(upright, point, joint.eye, 0.0055, MAT.titanium);
+    const eyeGeo = getCachedGeo('eyeRing_' + joint.eye.toFixed(4), () => new THREE.TorusGeometry(joint.eye, 0.0055, 6, 18));
+    const eye = new THREE.Mesh(eyeGeo, MAT.titanium);
+    eye.position.copy(point);
+    eye.castShadow = true;
+    upright.add(eye);
   }
-  const caliper = makeRoundedBox(0.12, 0.17, 0.055, 0.025, MAT.brakeCaliper);
-  caliper.position.set(0.09, -0.145, -zSign * width * 0.34);
-  caliper.rotation.x = zSign * 0.18;
-  upright.add(caliper);
-  const caliperBolt = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.07, 8), MAT.titanium);
-  caliperBolt.rotation.x = Math.PI / 2;
-  caliperBolt.position.set(0.13, -0.10, -zSign * width * 0.34);
-  upright.add(caliperBolt);
-  const brakeDuct = makeRoundedBox(0.16, 0.20, 0.10, 0.04, MAT.carbonMatte);
-  brakeDuct.position.set(-0.02, -0.07, -zSign * (width * 0.48));
-  upright.add(brakeDuct);
+
+  // Sculpted low-slung 6-piston radial anodized Vermilion brake caliper straddling the rotor.
+  const calCenterAng = -0.26 * Math.PI; // Lower-forward quadrant (~4:30), clear of suspension joints
+  const calHalfSpan = 0.145 * Math.PI;
+  const caliperBodyGeo = getCachedGeo('caliperBody_' + radTag, () => {
+    const parts = [];
+    // Curved radial caliper bridge arch straddling rotor OD.
+    const archPts = [];
+    for (let i = 0; i <= 5; i += 1) {
+      const a = calCenterAng - calHalfSpan + (i / 5) * (calHalfSpan * 2);
+      const r = rotorR * 1.02;
+      const taper = 1.0 - 0.14 * Math.abs((i - 2.5) / 2.5);
+      archPts.push({ p: [Math.cos(a) * r, Math.sin(a) * r, 0], hw: 0.019 * taper, hd: 0.036 * taper });
+    }
+    const archBeam = buildChamferedBeam(archPts);
+    parts.push({ geo: archBeam });
+
+    // Inboard & outboard clamping jaws + 3 twin-piston cylinder housings per cheek (6 pistons).
+    const cheekGeo = new THREE.BoxGeometry(0.044, 0.042, 0.018);
+    const pistonGeo = new THREE.CylinderGeometry(0.0135, 0.0145, 0.014, 14);
+    pistonGeo.rotateX(Math.PI / 2);
+    const jawAngles = [calCenterAng - calHalfSpan * 0.66, calCenterAng, calCenterAng + calHalfSpan * 0.66];
+    for (const sideZ of [-1, 1]) {
+      for (const a of jawAngles) {
+        const rJaw = rotorR * 0.87;
+        parts.push({
+          geo: cheekGeo,
+          pos: [Math.cos(a) * rJaw, Math.sin(a) * rJaw, sideZ * 0.025],
+          rotZ: a
+        });
+        parts.push({
+          geo: pistonGeo,
+          pos: [Math.cos(a) * (rotorR * 0.84), Math.sin(a) * (rotorR * 0.84), sideZ * 0.032]
+        });
+      }
+    }
+    const merged = mergeGeoParts(parts);
+    archBeam.dispose();
+    cheekGeo.dispose();
+    pistonGeo.dispose();
+    return merged;
+  });
+  const caliperMesh = new THREE.Mesh(caliperBodyGeo, matCaliper);
+  caliperMesh.position.z = discZ;
+  upright.add(caliperMesh);
+
+  // Caliper machined titanium cooling bridge pins & radial bolts.
+  const caliperTrimGeo = getCachedGeo('caliperTrim_' + radTag, () => {
+    const parts = [];
+    const pin = new THREE.CylinderGeometry(0.0055, 0.0055, 0.074, 10);
+    pin.rotateX(Math.PI / 2);
+    const rib = new THREE.BoxGeometry(0.012, 0.008, 0.072);
+    for (const off of [-0.58, 0, 0.58]) {
+      const a = calCenterAng + off * calHalfSpan;
+      parts.push({ geo: rib, pos: [Math.cos(a) * (rotorR * 1.075), Math.sin(a) * (rotorR * 1.075), 0], rotZ: a });
+    }
+    for (const off of [-0.72, 0.72]) {
+      const a = calCenterAng + off * calHalfSpan;
+      parts.push({ geo: pin, pos: [Math.cos(a) * (rotorR * 0.96), Math.sin(a) * (rotorR * 0.96), 0] });
+    }
+    const merged = mergeGeoParts(parts);
+    pin.dispose();
+    rib.dispose();
+    return merged;
+  });
+  const caliperTrim = new THREE.Mesh(caliperTrimGeo, MAT.titanium);
+  caliperTrim.position.z = discZ;
+  upright.add(caliperTrim);
+
+  // Sculpted carbon brake drum shroud (inboard cake-tin with open lower-forward window for caliper).
+  // Built symmetric in Z around 0 so left and right wheels keep forward (+X) alignment without flipping X.
+  const drumInboardAbsZ = halfW * 0.86;
+  const drumOutboardAbsZ = Math.max(width * 0.28, 0.092);
+  const drumLen = Math.max(0.04, drumInboardAbsZ - drumOutboardAbsZ);
+  const drumMidAbsZ = (drumInboardAbsZ + drumOutboardAbsZ) * 0.5;
+
+  const drumArcGeo = getCachedGeo('brakeDrumArc_' + radTag, () => {
+    // 270 deg solid C-wall leaving the lower-forward quadrant (-PI/2 .. 0) open for the caliper.
+    const rIn = rimR * 0.785;
+    const rOut = rimR * 0.818;
+    const aStart = 0.02 * Math.PI;
+    const aEnd = 1.48 * Math.PI;
+    const segs = 36;
+    const arcShape = new THREE.Shape();
+    for (let i = 0; i <= segs; i += 1) {
+      const a = aStart + (i / segs) * (aEnd - aStart);
+      const px = Math.cos(a) * rOut;
+      const py = Math.sin(a) * rOut;
+      if (i === 0) arcShape.moveTo(px, py);
+      else arcShape.lineTo(px, py);
+    }
+    for (let i = segs; i >= 0; i -= 1) {
+      const a = aStart + (i / segs) * (aEnd - aStart);
+      arcShape.lineTo(Math.cos(a) * rIn, Math.sin(a) * rIn);
+    }
+    arcShape.closePath();
+    const g = new THREE.ExtrudeGeometry(arcShape, { depth: 1.0, bevelEnabled: false, steps: 1 });
+    g.translate(0, 0, -0.5);
+    return g;
+  });
+  const drumArcMesh = new THREE.Mesh(drumArcGeo, matCarbonMatte);
+  drumArcMesh.scale.z = drumLen;
+  drumArcMesh.position.z = -zSign * drumMidAbsZ;
+  upright.add(drumArcMesh);
+
+  const drumBackGeo = getCachedGeo('brakeDrumBack_' + radTag, () => {
+    const g = new THREE.CylinderGeometry(rimR * 0.79, rimR * 0.79, 0.010, 32);
+    g.rotateX(Math.PI / 2);
+    return g;
+  });
+  const drumBackMesh = new THREE.Mesh(drumBackGeo, matCarbonMatte);
+  drumBackMesh.position.z = -zSign * drumInboardAbsZ;
+  upright.add(drumBackMesh);
+
+  // Dark recessed brake cooling intake mouth cavity inside the forward scoop.
+  const scoopMouthGeo = getCachedGeo('brakeScoopMouth', () => new THREE.BoxGeometry(0.022, 0.095, 0.040));
+  const scoopMouthMesh = new THREE.Mesh(scoopMouthGeo, matCarbonMatte);
+  scoopMouthMesh.position.set(0.132, 0.088, -zSign * (halfW + 0.026));
+  upright.add(scoopMouthMesh);
+
+  // Forward-facing carbon brake cooling intake scoop & 2026 lower upright aero winglets.
+  // Built symmetric around Z = 0 so both left and right scoops face +X forward cleanly.
+  const scoopWingGeo = getCachedGeo('brakeScoopWing', () => {
+    const parts = [];
+    // Tapered sculpted cooling scoop cowl facing +X oncoming air (inboard of wheel).
+    const scoopShape = new THREE.Shape();
+    scoopShape.moveTo(-0.02, 0.025);
+    scoopShape.lineTo(0.145, 0.038);
+    scoopShape.lineTo(0.132, 0.148);
+    scoopShape.lineTo(0.015, 0.138);
+    scoopShape.lineTo(-0.045, 0.085);
+    scoopShape.closePath();
+    const scoop = new THREE.ExtrudeGeometry(scoopShape, {
+      depth: 0.046,
+      bevelEnabled: true,
+      bevelSize: 0.005,
+      bevelThickness: 0.005,
+      bevelSegments: 2,
+      steps: 1
+    });
+    scoop.translate(0, 0, -0.023);
+    parts.push({ geo: scoop });
+
+    // Horizontal intake splitter vane inside scoop mouth.
+    const vane = new THREE.BoxGeometry(0.085, 0.006, 0.048);
+    parts.push({ geo: vane, pos: [0.098, 0.090, 0] });
+
+    // Twin sleek 2026 lower upright carbon aero winglets (inboard & clear of suspension).
+    const wingShape = new THREE.Shape();
+    wingShape.moveTo(0.015, 0.003);
+    wingShape.quadraticCurveTo(-0.055, 0.010, -0.135, 0.016);
+    wingShape.lineTo(-0.135, 0.009);
+    wingShape.quadraticCurveTo(-0.055, 0.002, 0.015, -0.003);
+    wingShape.closePath();
+    const fin = new THREE.ExtrudeGeometry(wingShape, {
+      depth: 0.044,
+      bevelEnabled: true,
+      bevelSize: 0.0018,
+      bevelThickness: 0.0018,
+      bevelSegments: 1,
+      steps: 1
+    });
+    fin.translate(0, 0, -0.022);
+    parts.push({ geo: fin, pos: [0, -0.118, 0] });
+    parts.push({ geo: fin, pos: [-0.012, -0.162, 0], scale: [0.88, 1.0, 0.90] });
+
+    const merged = mergeGeoParts(parts);
+    scoop.dispose();
+    vane.dispose();
+    fin.dispose();
+    return merged;
+  });
+  const scoopWingMesh = new THREE.Mesh(scoopWingGeo, matCarbon);
+  scoopWingMesh.position.z = -zSign * (halfW + 0.026);
+  upright.add(scoopWingMesh);
 
   if (!corner.front) {
     const drive = corner.wheelLocal.drive;

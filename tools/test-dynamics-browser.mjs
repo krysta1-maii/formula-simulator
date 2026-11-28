@@ -134,7 +134,7 @@ try {
   );
   check(
     'wheel centres stay one tire radius above the plane',
-    scene.wheelPos.every((position) => Math.abs(position[1] - 0.36) < 0.002),
+    scene.wheelPos.every((position) => Math.abs(position[1] - 0.355) < 0.002),
     scene.wheelPos.map((position) => position[1].toFixed(4)).join(' / ')
   );
   await evaluate("window.FSApp.advanceSimulation(3.5)");
@@ -216,13 +216,13 @@ try {
   const steeredScene = await evaluateJson('window.FSApp.getSceneProbe()');
   check('steered page reset starts at dynamic equilibrium',
     steeredReset.forceError < 0.01 && steeredReset.momentXError < 0.01 && steeredReset.momentZError < 0.01 &&
-      Math.abs(steeredScene.rackShiftMm - 32.132963) < 0.001,
+      Math.abs(steeredScene.rackShiftMm - 32.132122) < 0.001,
     steeredReset.forceError.toExponential(2) + ' / ' + steeredReset.momentXError.toExponential(2) +
       ' / ' + steeredReset.momentZError.toExponential(2) + ' N/Nm · rack ' + steeredScene.rackShiftMm.toFixed(6) + ' mm');
 
   const beforeDefaults = await snapshot();
   await evaluate("document.getElementById('btnResetAll').click()");
-  const restored = await waitForGeometryCommit(3.55, beforeDefaults);
+  const restored = await waitForGeometryCommit(3.40, beforeDefaults);
   const restoredError = Math.max(...restored.loads.map((value, index) => Math.abs(value - restored.levelLoads[index])));
   check('restore defaults clears degradation and returns to default equilibrium',
     Math.abs(restored.state.cgHeight - 0.30) < 1e-12 && restored.solverOk && !restored.sim.solverFailed &&
@@ -230,7 +230,7 @@ try {
     restoredError.toExponential(2) + ' N · solver=' + restored.solverOk);
 
   await checkGeometryChange(3.70);
-  await checkGeometryChange(3.55);
+  await checkGeometryChange(3.40);
 
   await evaluate('window.FSApp.openModel()');
   await sleep(1400);

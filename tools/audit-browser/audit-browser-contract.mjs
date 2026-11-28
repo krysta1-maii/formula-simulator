@@ -129,7 +129,7 @@ await runBrowserAudit({ audit: 'browser-contract', group: 'runtime', title: 'B5.
     'setState with rebuild=false must not mix geometry generations'
   );
 
-  await changeWheelbase(ctx, 3.55);
+  await changeWheelbase(ctx, 3.40);
 
   const observer = await ctx.evaluate("(function () { window.__auditNodeRebuilds = 0; window.__auditTextMutations = 0; if (window.__auditObserver) window.__auditObserver.disconnect(); if (window.__auditTextObserver) window.__auditTextObserver.disconnect(); var list = document.getElementById('checkList'); if (!list) return false; window.__auditObserver = new MutationObserver(function (records) { window.__auditNodeRebuilds += records.length; }); window.__auditObserver.observe(list, { childList: true, subtree: true }); window.__auditTextObserver = new MutationObserver(function (records) { window.__auditTextMutations += records.length; }); window.__auditTextObserver.observe(list, { subtree: true, characterData: true }); return true; })()");
   await sleep(1000);
@@ -155,7 +155,7 @@ await runBrowserAudit({ audit: 'browser-contract', group: 'runtime', title: 'B5.
       'materialDisposed >= 3 and geometryDisposed > 0',
       'rebuild must dispose owned materials as well as geometry'
     );
-    await changeWheelbase(ctx, 3.55);
+    await changeWheelbase(ctx, 3.40);
   } else {
     audit.check(
       'B5.4/material-release',

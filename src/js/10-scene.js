@@ -273,32 +273,309 @@ function createProvingGroundTexture() {
 
 function createCarbonTexture() {
   const size = 256;
+  const cell = 16; // 4 complete 4x4 diagonal twill motifs per tile
   const canvas = makeCanvas(size, size);
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#15181c';
-  ctx.fillRect(0, 0, size, size);
-  const cell = 16;
-  for (let y = 0; y < size; y += cell) {
-    for (let x = 0; x < size; x += cell) {
-      const flip = ((x / cell + y / cell) | 0) % 2 === 0;
-      const grad = ctx.createLinearGradient(x, y, x + cell, y + cell);
-      if (flip) {
-        grad.addColorStop(0, 'rgba(84,92,102,0.20)');
-        grad.addColorStop(0.48, 'rgba(20,23,27,0.2)');
-        grad.addColorStop(1, 'rgba(58,64,72,0.13)');
-      } else {
-        grad.addColorStop(0, 'rgba(14,16,19,0.2)');
-        grad.addColorStop(0.52, 'rgba(66,73,82,0.15)');
-        grad.addColorStop(1, 'rgba(24,27,31,0.2)');
-      }
-      ctx.fillStyle = grad;
-      ctx.fillRect(x, y, cell, cell);
-      ctx.strokeStyle = 'rgba(0,0,0,0.16)';
-      ctx.lineWidth = 0.5;
-      ctx.strokeRect(x + 0.5, y + 0.5, cell - 1, cell - 1);
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  // Tight stealth 2x2 diagonal twill modulation map; combined with MAT.carbon (#161b23)
+  // yields dark #0a0d12 crevices and refined #181d26 warp-tow highlights without silver glare.
+  for (let y = 0; y < size; y += 1) {
+    const iy = (y / cell) | 0;
+    const ly = (y % cell) / cell;
+    for (let x = 0; x < size; x += 1) {
+      const ix = (x / cell) | 0;
+      const lx = (x % cell) / cell;
+      const phase = (ix - iy) & 3;
+      const isHoriz = phase < 2;
+      const uSpan = isHoriz ? (phase + lx) * 0.5 : ((3 - phase) + ly) * 0.5;
+      const vAcross = isHoriz ? ly : lx;
+
+      const arch = Math.sin(uSpan * Math.PI);
+      const across = Math.sin(vAcross * Math.PI);
+      const crownAcross = Math.pow(across, 0.38);
+      const crownSpan = 0.34 + 0.66 * Math.pow(arch, 0.52);
+      const filaments = 0.95 + 0.05 * Math.sin(vAcross * Math.PI * 8.0);
+
+      // Controlled anisotropic shimmer between warp and weft carbon bundles.
+      const orient = isHoriz ? 0.68 : 0.98;
+      const sheen = 0.88 + 0.12 * Math.cos((uSpan - 0.36) * Math.PI);
+      const shade = Math.min(1, Math.max(0.0, crownAcross * crownSpan * filaments * orient * sheen));
+
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round(74 + shade * 134);
+      data[idx + 1] = Math.round(82 + shade * 138);
+      data[idx + 2] = Math.round(94 + shade * 142);
+      data[idx + 3] = 255;
     }
   }
-  return canvasTexture(canvas, { repeat: [4, 4] });
+  ctx.putImageData(img, 0, 0);
+  const tex = canvasTexture(canvas, { srgb: true, repeat: [18, 18] });
+  tex.userData.shared = true;
+  return tex;
+}
+
+function createCarbonBumpTexture() {
+  const size = 256;
+  const cell = 16;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const iy = (y / cell) | 0;
+    const ly = (y % cell) / cell;
+    for (let x = 0; x < size; x += 1) {
+      const ix = (x / cell) | 0;
+      const lx = (x % cell) / cell;
+      const phase = (ix - iy) & 3;
+      const isHoriz = phase < 2;
+      const uSpan = isHoriz ? (phase + lx) * 0.5 : ((3 - phase) + ly) * 0.5;
+      const vAcross = isHoriz ? ly : lx;
+
+      const arch = Math.sin(uSpan * Math.PI);
+      const across = Math.sin(vAcross * Math.PI);
+      const crownAcross = Math.pow(across, 0.45);
+      const crownSpan = 0.28 + 0.72 * Math.pow(arch, 0.58);
+      const micro = 0.96 + 0.04 * Math.sin(vAcross * Math.PI * 8.0);
+      const h = Math.round(24 + Math.min(1, Math.max(0, crownAcross * crownSpan * micro)) * 218);
+
+      const idx = (y * size + x) * 4;
+      data[idx] = h;
+      data[idx + 1] = h;
+      data[idx + 2] = h;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = canvasTexture(canvas, { srgb: false, repeat: [18, 18] });
+  tex.userData.shared = true;
+  return tex;
+}
+
+function createRubberTexture() {
+  const size = 256;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  const random = mulberry32(20260418);
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  // High-key fine grain modulation map (multiplied by deep satin-black MAT.rubber color).
+  for (let y = 0; y < size; y += 1) {
+    // Subtle circumferential scrubbed-slick band variation along tread width.
+    const band = Math.sin((y / size) * Math.PI * 14) * 5 + Math.sin((y / size) * Math.PI * 38) * 3;
+    for (let x = 0; x < size; x += 1) {
+      const grain = (random() - 0.5) * 26;
+      const streak = Math.sin((x / size) * Math.PI * 6 + (y / size) * 4) * 4;
+      const v = Math.max(178, Math.min(252, Math.round(224 + band + streak + grain)));
+      const idx = (y * size + x) * 4;
+      data[idx] = v;
+      data[idx + 1] = v;
+      data[idx + 2] = Math.min(255, v + 3);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = canvasTexture(canvas, { srgb: true, repeat: [8, 2] });
+  tex.userData.shared = true;
+  return tex;
+}
+
+function createRubberBumpTexture() {
+  const size = 256;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  const random = mulberry32(20260903);
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const scrub = Math.sin((y / size) * Math.PI * 24) * 10;
+    for (let x = 0; x < size; x += 1) {
+      const n = (random() - 0.5) * 64;
+      const v = Math.max(24, Math.min(232, Math.round(128 + scrub + n)));
+      const idx = (y * size + x) * 4;
+      data[idx] = v;
+      data[idx + 1] = v;
+      data[idx + 2] = v;
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = canvasTexture(canvas, { srgb: false, repeat: [8, 2] });
+  tex.userData.shared = true;
+  return tex;
+}
+
+function createBrakeRotorTexture() {
+  const size = 512;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  const c = size / 2;
+  const maxR = c - 2;
+
+  ctx.fillStyle = '#242220';
+  ctx.fillRect(0, 0, size, size);
+
+  // Swept carbon-carbon friction face with thermal pad glazing rings.
+  const grad = ctx.createRadialGradient(c, c, maxR * 0.44, c, c, maxR);
+  grad.addColorStop(0.0, '#1e2024');
+  grad.addColorStop(0.12, '#3a3734');
+  grad.addColorStop(0.32, '#5a5550');
+  grad.addColorStop(0.58, '#69635d');
+  grad.addColorStop(0.84, '#4e4a46');
+  grad.addColorStop(1.0, '#2c2927');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(c, c, maxR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Concentric thermal wear micro-grooves.
+  for (let i = 0; i < 36; i += 1) {
+    const r = maxR * (0.53 + (i / 36) * 0.43);
+    ctx.strokeStyle = i % 2 === 0 ? 'rgba(215, 205, 195, 0.09)' : 'rgba(18, 16, 14, 0.14)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(c, c, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // 12 swept radial cooling slots & staggered cross-drilled carbon-carbon holes.
+  for (let s = 0; s < 12; s += 1) {
+    const baseAngle = (s / 12) * Math.PI * 2;
+    ctx.save();
+    ctx.translate(c, c);
+    ctx.rotate(baseAngle);
+    // Curved radial gas-extraction slot.
+    ctx.strokeStyle = 'rgba(14, 13, 12, 0.88)';
+    ctx.lineWidth = 4.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(maxR * 0.56, 0);
+    ctx.quadraticCurveTo(maxR * 0.74, maxR * 0.08, maxR * 0.94, maxR * 0.14);
+    ctx.stroke();
+
+    // Staggered cross-drilled vent holes between slots.
+    const holeAng = Math.PI / 12;
+    for (let h = 0; h < 4; h += 1) {
+      const r = maxR * (0.58 + h * 0.105);
+      const a = holeAng + h * 0.045;
+      ctx.fillStyle = '#111010';
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * r, Math.sin(a) * r, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(195, 188, 178, 0.18)';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Dark inner mounting hub region.
+  ctx.fillStyle = '#1a1d22';
+  ctx.beginPath();
+  ctx.arc(c, c, maxR * 0.50, 0, Math.PI * 2);
+  ctx.fill();
+
+  const tex = canvasTexture(canvas, { srgb: true });
+  tex.userData.shared = true;
+  return tex;
+}
+
+function drawCurvedRingText(ctx, text, cx, cy, radius, centerAngle, charSpanRad, flipBottom = false) {
+  const chars = Array.from(text);
+  const totalSpan = charSpanRad * Math.max(0, chars.length - 1);
+  for (let i = 0; i < chars.length; i += 1) {
+    const offset = -totalSpan * 0.5 + i * charSpanRad;
+    const angle = flipBottom ? centerAngle - offset : centerAngle + offset;
+    ctx.save();
+    ctx.translate(cx + Math.cos(angle) * radius, cy + Math.sin(angle) * radius);
+    ctx.rotate(angle + (flipBottom ? -Math.PI / 2 : Math.PI / 2));
+    ctx.fillText(chars[i], 0, 0);
+    ctx.restore();
+  }
+}
+
+function createTyreSidewallTexture() {
+  const size = 512;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  const c = size / 2;
+  ctx.clearRect(0, 0, size, size);
+
+  // Drawn in pure crisp white so MAT.tyreBand.color cleanly tints to C1/C3/C5/Inter.
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#ffffff';
+
+  // Two opposing bold Pirelli-style outer compound arcs with slanted racing tips.
+  const drawSlantedArc = (rIn, rOut, a0, a1, slant) => {
+    ctx.beginPath();
+    ctx.arc(c, c, rOut, a0 + slant, a1 - slant, false);
+    ctx.arc(c, c, rIn, a1, a0, true);
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  // Primary bold compound arcs (span ~96 deg each, leaving clean gaps for lettering).
+  drawSlantedArc(224, 238, -0.84, 0.84, 0.035);
+  drawSlantedArc(224, 238, Math.PI - 0.84, Math.PI + 0.84, 0.035);
+
+  // Sleek companion inner compound accent arcs.
+  drawSlantedArc(207, 211.5, -0.76, 0.76, 0.025);
+  drawSlantedArc(207, 211.5, Math.PI - 0.76, Math.PI + 0.76, 0.025);
+
+  // Tiny motorsport double-chevron accent ticks flanking the lettering gaps.
+  for (const base of [-Math.PI / 2, Math.PI / 2]) {
+    for (const dir of [-1, 1]) {
+      const a = base + dir * 0.62;
+      drawSlantedArc(226, 236, a - 0.022, a + 0.022, 0.008);
+    }
+  }
+
+  // Curved high-DPI compound typography: FORMULA 26 (top) & P-SLICK (bottom).
+  ctx.font = '800 20px "Arial Narrow", "Helvetica Neue", ui-sans-serif, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  drawCurvedRingText(ctx, 'FORMULA 26', c, c, 230.5, -Math.PI / 2, 0.095, false);
+  drawCurvedRingText(ctx, 'P-SLICK', c, c, 230.5, Math.PI / 2, 0.112, true);
+
+  const tex = canvasTexture(canvas, { srgb: true });
+  tex.userData.shared = true;
+  return tex;
+}
+
+function createTyreSidewallSubTexture() {
+  const size = 512;
+  const canvas = makeCanvas(size, size);
+  const ctx = canvas.getContext('2d');
+  const c = size / 2;
+  ctx.clearRect(0, 0, size, size);
+
+  ctx.fillStyle = 'rgba(218, 226, 236, 0.76)';
+  ctx.strokeStyle = 'rgba(218, 226, 236, 0.52)';
+  ctx.font = '600 11px ui-monospace, "SFMono-Regular", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Subtle neutral inner technical sidewall stencils (remain crisp silver across all compounds).
+  drawCurvedRingText(ctx, '18" FIA 2026 SPEC', c, c, 198, -Math.PI / 2, 0.048, false);
+  drawCurvedRingText(ctx, 'RADIAL · SLICK', c, c, 198, Math.PI / 2, 0.052, true);
+
+  // Subtle alignment tick pips at 0 and 180 deg near rim bead.
+  for (const ang of [0, Math.PI]) {
+    ctx.save();
+    ctx.translate(c + Math.cos(ang) * 198, c + Math.sin(ang) * 198);
+    ctx.rotate(ang);
+    ctx.fillRect(-5, -1.5, 10, 3);
+    ctx.restore();
+  }
+
+  const tex = canvasTexture(canvas, { srgb: true });
+  tex.userData.shared = true;
+  return tex;
 }
 
 function createFloorTexture() {
@@ -450,6 +727,12 @@ function createMaterials() {
   TEX.asphalt = createAsphaltTexture();
   TEX.provingGround = createProvingGroundTexture();
   TEX.carbon = createCarbonTexture();
+  TEX.carbonBump = createCarbonBumpTexture();
+  TEX.rubber = createRubberTexture();
+  TEX.rubberBump = createRubberBumpTexture();
+  TEX.brakeRotor = createBrakeRotorTexture();
+  TEX.tyreSidewall = createTyreSidewallTexture();
+  TEX.tyreSidewallSub = createTyreSidewallSubTexture();
   TEX.floor = createFloorTexture();
   TEX.floorGlow = createFloorGlowTexture();
   TEX.shadow = createShadowTexture();
@@ -466,107 +749,211 @@ function createMaterials() {
   plateCtx.fillText('TILT TABLE  ·  STAGE 02  ·  DYNAMIC CALIBRATION', 16, 70);
   TEX.padPlate = canvasTexture(plateCanvas);
 
+  // Works 2026 F1 Livery Paint Palette
   MAT.paint = new THREE.MeshPhysicalMaterial({
-    color: 0xeae5da,
-    metalness: 0.22,
-    roughness: 0.24,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
-    envMapIntensity: 0.92
-  });
-  MAT.paintAccent = new THREE.MeshPhysicalMaterial({
-    color: 0xe24228,
-    metalness: 0.26,
-    roughness: 0.22,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.07,
+    color: 0xd8e0ea,
+    metalness: 0.20,
+    roughness: 0.20,
+    clearcoat: 0.95,
+    clearcoatRoughness: 0.055,
     envMapIntensity: 0.85
   });
+  MAT.paintAccent = new THREE.MeshPhysicalMaterial({
+    color: 0xd91c14,
+    metalness: 0.14,
+    roughness: 0.20,
+    clearcoat: 0.95,
+    clearcoatRoughness: 0.06,
+    envMapIntensity: 0.76
+  });
   MAT.paintDeep = new THREE.MeshPhysicalMaterial({
-    color: 0x162436,
-    metalness: 0.50,
-    roughness: 0.26,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.09,
-    envMapIntensity: 0.88
-  });
-  MAT.carbon = new THREE.MeshStandardMaterial({
-    color: 0x8e96a2,
-    map: TEX.carbon,
-    metalness: 0.36,
-    roughness: 0.44,
-    envMapIntensity: 0.52
-  });
-  MAT.carbonMatte = new THREE.MeshStandardMaterial({
-    color: 0x1d232b,
-    metalness: 0.22,
-    roughness: 0.56,
-    envMapIntensity: 0.28
-  });
-  MAT.titanium = new THREE.MeshStandardMaterial({
-    color: 0xaab4c0,
-    metalness: 0.96,
+    color: 0x0a1830,
+    metalness: 0.26,
     roughness: 0.22,
+    clearcoat: 0.90,
+    clearcoatRoughness: 0.07,
     envMapIntensity: 0.72
   });
-  MAT.darkMetal = new THREE.MeshStandardMaterial({
-    color: 0x2e3540,
-    metalness: 0.82,
-    roughness: 0.30,
-    envMapIntensity: 0.48
+  MAT.paintTeal = new THREE.MeshPhysicalMaterial({
+    color: 0x0ec4b2,
+    metalness: 0.24,
+    roughness: 0.20,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.06,
+    envMapIntensity: 0.78
   });
-  MAT.steel = new THREE.MeshStandardMaterial({
-    color: 0x5c6775,
-    metalness: 0.9,
-    roughness: 0.26,
-    envMapIntensity: 0.55
+
+  // Rich Stealth 2x2 Diagonal Twill Clearcoated & Raw Structural Carbon
+  MAT.carbon = new THREE.MeshPhysicalMaterial({
+    color: 0x161b23,
+    map: TEX.carbon,
+    bumpMap: TEX.carbonBump,
+    bumpScale: 0.0012,
+    metalness: 0.08,
+    roughness: 0.34,
+    clearcoat: 0.42,
+    clearcoatRoughness: 0.22,
+    envMapIntensity: 0.50
   });
-  MAT.rubber = new THREE.MeshStandardMaterial({
-    color: 0x14171c,
-    metalness: 0.02,
-    roughness: 0.84,
-    envMapIntensity: 0.16
+  MAT.carbonMatte = new THREE.MeshStandardMaterial({
+    color: 0x11151c,
+    bumpMap: TEX.carbonBump,
+    bumpScale: 0.0008,
+    metalness: 0.08,
+    roughness: 0.64,
+    envMapIntensity: 0.30
   });
-  MAT.rim = new THREE.MeshStandardMaterial({
-    color: 0xd4ac62,
+  MAT.carbonRaw = new THREE.MeshStandardMaterial({
+    color: 0x11151c,
+    map: TEX.carbon,
+    bumpMap: TEX.carbonBump,
+    bumpScale: 0.0010,
+    metalness: 0.08,
+    roughness: 0.56,
+    envMapIntensity: 0.35
+  });
+
+  // Motorsport Metals & Heat-Tinted Exhaust
+  MAT.titanium = new THREE.MeshStandardMaterial({
+    color: 0xb4beca,
     metalness: 0.96,
     roughness: 0.20,
-    envMapIntensity: 0.92
+    envMapIntensity: 0.88
   });
-  MAT.brakeDisc = new THREE.MeshStandardMaterial({
-    color: 0x3e3a35,
-    metalness: 0.72,
-    roughness: 0.55,
+  MAT.darkMetal = new THREE.MeshStandardMaterial({
+    color: 0x262c36,
+    metalness: 0.86,
+    roughness: 0.28,
+    envMapIntensity: 0.62
+  });
+  MAT.steel = new THREE.MeshStandardMaterial({
+    color: 0x606b7a,
+    metalness: 0.92,
+    roughness: 0.24,
+    envMapIntensity: 0.68
+  });
+  MAT.exhaust = new THREE.MeshStandardMaterial({
+    color: 0x756456,
+    metalness: 0.94,
+    roughness: 0.24,
+    envMapIntensity: 0.98
+  });
+
+  // Deep Satin-Black Slick Tread & Velvety Matte Sidewall Rubber
+  MAT.rubber = new THREE.MeshStandardMaterial({
+    color: 0x090b0f,
+    map: TEX.rubber,
+    bumpMap: TEX.rubberBump,
+    bumpScale: 0.0010,
+    metalness: 0.02,
+    roughness: 0.74,
     envMapIntensity: 0.16
   });
-  MAT.brakeCaliper = new THREE.MeshStandardMaterial({
-    color: 0xd23a25,
-    metalness: 0.42,
-    roughness: 0.32,
-    envMapIntensity: 0.24
+  MAT.rubberSidewall = new THREE.MeshStandardMaterial({
+    color: 0x080a0e,
+    bumpMap: TEX.rubberBump,
+    bumpScale: 0.0007,
+    metalness: 0.02,
+    roughness: 0.82,
+    envMapIntensity: 0.14
   });
+
+  // Lit Pirelli-Style Sidewall Compound Band (color synced dynamically by updateCar)
+  MAT.tyreBand = new THREE.MeshStandardMaterial({
+    color: 0xf2c94c,
+    map: TEX.tyreSidewall,
+    transparent: true,
+    alphaTest: 0.04,
+    metalness: 0.04,
+    roughness: 0.54,
+    envMapIntensity: 0.28,
+    side: THREE.FrontSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    depthWrite: false
+  });
+  MAT.tyreBandLight = new THREE.MeshStandardMaterial({
+    color: 0xd0d8e4,
+    map: TEX.tyreSidewallSub,
+    transparent: true,
+    alphaTest: 0.04,
+    metalness: 0.04,
+    roughness: 0.66,
+    envMapIntensity: 0.20,
+    side: THREE.FrontSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+    depthWrite: false
+  });
+
+  // 2026 Forged Satin Titanium-Anthracite Rims, Machined Lip & Anodized Center-Lock Nuts
+  MAT.rim = new THREE.MeshStandardMaterial({
+    color: 0x2f3644,
+    metalness: 0.92,
+    roughness: 0.22,
+    envMapIntensity: 1.12
+  });
+  MAT.rimLip = new THREE.MeshStandardMaterial({
+    color: 0x9aa4b2,
+    metalness: 0.95,
+    roughness: 0.18,
+    envMapIntensity: 1.15
+  });
+  MAT.nutLeft = new THREE.MeshStandardMaterial({
+    color: 0xd92626,
+    metalness: 0.84,
+    roughness: 0.22,
+    envMapIntensity: 0.95
+  });
+  MAT.nutRight = new THREE.MeshStandardMaterial({
+    color: 0x1d6ee0,
+    metalness: 0.84,
+    roughness: 0.22,
+    envMapIntensity: 0.95
+  });
+
+  // Carbon-Carbon Brake Rotor & Anodized Vermilion 6-Piston Caliper
+  MAT.brakeDisc = new THREE.MeshStandardMaterial({
+    color: 0x625d58,
+    map: TEX.brakeRotor,
+    metalness: 0.78,
+    roughness: 0.36,
+    envMapIntensity: 0.58
+  });
+  MAT.brakeCaliper = new THREE.MeshPhysicalMaterial({
+    color: 0xd41c14,
+    metalness: 0.52,
+    roughness: 0.24,
+    clearcoat: 0.68,
+    clearcoatRoughness: 0.12,
+    envMapIntensity: 0.68
+  });
+
   MAT.glass = new THREE.MeshPhysicalMaterial({
-    color: 0x0b1118,
-    metalness: 0.65,
-    roughness: 0.06,
-    clearcoat: 1,
-    clearcoatRoughness: 0.03,
-    envMapIntensity: 0.9
-  });
-  MAT.helmet = new THREE.MeshPhysicalMaterial({
-    color: 0xf1eee7,
-    metalness: 0.18,
-    roughness: 0.3,
-    clearcoat: 1,
-    clearcoatRoughness: 0.08,
-    envMapIntensity: 0.55
-  });
-  MAT.visir = new THREE.MeshPhysicalMaterial({
-    color: 0x11181e,
-    metalness: 0.9,
+    color: 0x0b121c,
+    metalness: 0.85,
     roughness: 0.05,
     clearcoat: 1,
-    envMapIntensity: 0.8
+    clearcoatRoughness: 0.02,
+    envMapIntensity: 1.15
+  });
+  MAT.helmet = new THREE.MeshPhysicalMaterial({
+    color: 0xe8edf4,
+    metalness: 0.20,
+    roughness: 0.22,
+    clearcoat: 1,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 0.92
+  });
+  MAT.visir = new THREE.MeshPhysicalMaterial({
+    color: 0x101c2c,
+    metalness: 0.95,
+    roughness: 0.04,
+    clearcoat: 1,
+    clearcoatRoughness: 0.02,
+    envMapIntensity: 1.25
   });
   MAT.whiteLine = new THREE.MeshStandardMaterial({
     color: 0xa8a297,
@@ -698,8 +1085,9 @@ function createMaterials() {
 
 function setupEnvironment() {
   // Build a procedural floating-point HDR 3D studio lightformer rig and bake it
-  // via PMREMGenerator.fromScene — zero external .hdr files, true >1.0 specular
-  // energy so clearcoat paint ribbons and carbon silhouettes pop off dark backgrounds.
+  // via PMREMGenerator.fromScene — zero external .hdr files, sculpted specular
+  // ribbons so glacier pearl paint never clips while dark twill carbon, floor
+  // boards, and midnight-blue sidepod gullies separate crisply from the studio.
   const studio = new THREE.Scene();
   studio.background = new THREE.Color(0x0c131d);
   const disposables = [];
@@ -716,20 +1104,22 @@ function setupEnvironment() {
     disposables.push(geo, mat);
   };
 
-  // Overhead primary longitudinal softbox ribbon (carves crisp roofline/nose highlights).
-  addLightformer(new THREE.PlaneGeometry(14, 2.2), 9.5, 9.2, 8.6, [0, 7.2, 0.2], [Math.PI / 2, 0, 0]);
-  // Secondary parallel overhead fill strip for wide sidepod curvature gradients.
-  addLightformer(new THREE.PlaneGeometry(12, 1.4), 5.2, 5.8, 6.8, [0, 6.6, -4.4], [Math.PI / 2 + 0.35, 0, 0]);
-  addLightformer(new THREE.PlaneGeometry(12, 1.4), 5.8, 5.5, 5.0, [0, 6.6, 4.4], [Math.PI / 2 - 0.35, 0, 0]);
-  // Front-right key studio softbox.
-  addLightformer(new THREE.PlaneGeometry(6.5, 3.2), 7.8, 7.2, 6.4, [7.8, 3.6, 6.2], [0, -Math.PI * 0.72, 0]);
-  // Cool rim wall behind rear wing & carbon diffuser to separate dark silhouettes.
-  addLightformer(new THREE.PlaneGeometry(9.0, 3.8), 2.8, 4.2, 6.4, [-8.2, 2.6, -4.5], [0, Math.PI * 0.32, 0]);
-  // Subtle warm low-horizon cyclorama strip for tire/floor/sidepod undercut readability.
-  addLightformer(new THREE.PlaneGeometry(14, 1.1), 2.6, 1.5, 1.0, [-1.0, 1.1, 8.5], [0, Math.PI, 0]);
-  addLightformer(new THREE.PlaneGeometry(14, 1.1), 1.6, 2.6, 3.6, [1.0, 1.1, -8.5], [0, 0, 0]);
+  // Overhead primary longitudinal softbox ribbon (softened HDR highlight so nose top, wings & slicks never wash out).
+  addLightformer(new THREE.PlaneGeometry(15.0, 1.35), 4.8, 4.9, 5.0, [0, 7.6, 0.15], [Math.PI / 2, 0, 0]);
+  // Twin angled overhead flank banks for rich midnight-navy sidepod gullies & downwash shoulders.
+  addLightformer(new THREE.PlaneGeometry(13.0, 1.25), 3.4, 4.0, 4.9, [0, 5.8, -5.0], [Math.PI / 2 + 0.42, 0, 0]);
+  addLightformer(new THREE.PlaneGeometry(13.0, 1.25), 3.8, 3.6, 3.4, [0, 5.8, 5.0], [Math.PI / 2 - 0.42, 0, 0]);
+  // Front-right hero key studio softbox (models nose taper, FW airfoils & forged wheel faces).
+  addLightformer(new THREE.PlaneGeometry(6.2, 2.8), 4.6, 4.4, 4.1, [7.6, 3.4, 6.0], [0, -Math.PI * 0.72, 0]);
+  // Front-left cool counter-rim panel (carves nose chine, left front wheel & floor boards).
+  addLightformer(new THREE.PlaneGeometry(6.5, 2.8), 2.2, 3.1, 4.4, [7.5, 2.6, -6.2], [0, Math.PI * 0.72, 0]);
+  // Cool steel-blue rear rim wall behind rear wing & carbon diffuser to separate dark silhouettes.
+  addLightformer(new THREE.PlaneGeometry(9.6, 4.0), 2.8, 4.2, 6.2, [-8.4, 2.8, -4.8], [0, Math.PI * 0.32, 0]);
+  // Low-horizon cyclorama strips for carbon undercut, 2026 floor boards & satin tire shoulder separation.
+  addLightformer(new THREE.PlaneGeometry(15.0, 0.95), 2.2, 1.65, 1.25, [-0.5, 0.95, 8.8], [0, Math.PI, 0]);
+  addLightformer(new THREE.PlaneGeometry(15.0, 0.95), 2.0, 2.8, 4.0, [0.5, 0.95, -8.8], [0, 0, 0]);
   // Satin studio ground bounce.
-  addLightformer(new THREE.CircleGeometry(14, 32), 0.14, 0.18, 0.24, [0, -2.5, 0], [-Math.PI / 2, 0, 0]);
+  addLightformer(new THREE.CircleGeometry(14, 32), 0.09, 0.12, 0.17, [0, -2.5, 0], [-Math.PI / 2, 0, 0]);
 
   const pmrem = new THREE.PMREMGenerator(S.renderer);
   S.envRT = pmrem.fromScene(studio, 0.032);
@@ -739,10 +1129,10 @@ function setupEnvironment() {
 }
 
 function setupLights() {
-  const hemi = new THREE.HemisphereLight(0xb2c8e8, 0x141820, 0.34);
+  const hemi = new THREE.HemisphereLight(0xa4bee0, 0x0c1119, 0.22);
   S.scene.add(hemi);
 
-  const key = new THREE.DirectionalLight(0xfff4e6, 1.75);
+  const key = new THREE.DirectionalLight(0xfff6ec, 1.24);
   key.position.set(6.4, 9.2, 5.6);
   key.target.position.set(0, 0.3, 0);
   key.castShadow = true;
@@ -759,19 +1149,19 @@ function setupLights() {
   S.scene.add(key.target);
   S.keyLight = key;
 
-  const fill = new THREE.DirectionalLight(0x84aaff, 0.42);
-  fill.position.set(-8, 4.4, -6);
+  const fill = new THREE.DirectionalLight(0x7ca6f0, 0.44);
+  fill.position.set(-8.0, 4.2, -6.2);
   fill.target.position.set(0, 0.5, 0);
   S.scene.add(fill);
   S.scene.add(fill.target);
 
-  const rim = new THREE.DirectionalLight(0xff9b70, 0.46);
-  rim.position.set(-4.5, 3.4, 8.4);
+  const rim = new THREE.DirectionalLight(0xffab80, 0.40);
+  rim.position.set(-4.8, 3.0, 8.2);
   rim.target.position.set(0, 0.4, 0);
   S.scene.add(rim);
   S.scene.add(rim.target);
 
-  const overhead = new THREE.SpotLight(0xe4efff, 0.38, 28, 0.62, 1, 1.4);
+  const overhead = new THREE.SpotLight(0xe0ecff, 0.16, 28, 0.62, 1, 1.4);
   overhead.position.set(0, 11, 0.8);
   overhead.target.position.set(0, 0, 0);
   S.scene.add(overhead);

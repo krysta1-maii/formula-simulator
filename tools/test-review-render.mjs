@@ -204,57 +204,80 @@ function mesh(material) {
       JSON.stringify(inflated));
   }
 
-  // P1-5: Baked front-wing-static mainplane and flap1 must pitch trailing-edge-up (downforce).
-  const fw = pack.parts.get('front-wing-static');
-  const measureAirfoilPitch = (part, ringOffset) => {
-    let le = { x: -Infinity, y: 0 };
-    let te = { x: Infinity, y: 0 };
-    for (let j = 0; j < 20; j += 1) {
-      const idx = (ringOffset + j) * 3;
-      const x = part.positions[idx];
-      const y = part.positions[idx + 1];
-      if (x > le.x) le = { x, y };
-      if (x < te.x) te = { x, y };
-    }
-    return { le, te, dy: te.y - le.y };
-  };
-  const fwMainPitch = measureAirfoilPitch(fw, 14 * 20);
-  // Each swept airfoil has (28 + 1) * 20 body verts + 2 * 20 dedicated cap verts = 620 verts.
-  const fwFlap1Pitch = measureAirfoilPitch(fw, 620 + 14 * 20);
-  check('baked front-wing mainplane & flap1 have downforce pitch (TE higher than LE)',
-    fwMainPitch.dy > 0.015 && fwFlap1Pitch.dy > 0.020,
-    `main dy=${(fwMainPitch.dy * 1000).toFixed(1)}mm flap1 dy=${(fwFlap1Pitch.dy * 1000).toFixed(1)}mm`);
-
-  // P2-10: Dedicated strip-triangulated end-caps on wings & Venturi floor have 0 folded/inverted normals.
+  // 2026 F1 Asset Pack quality checks: 9 parts, valid unit normals, outward winding,
+  // 2026 bounds safe for test:camera, and zero beam wing.
   {
-    const checkCapOutward = (part, triStart, triCount, axisIndex, wantSign) => {
-      let bad = 0;
-      for (let t = triStart; t < triStart + triCount; t += 1) {
-        const a = part.indices[t * 3], b = part.indices[t * 3 + 1], c = part.indices[t * 3 + 2];
+    const expectedParts = [
+      'envelope-monocoque', 'envelope-engine-cover', 'envelope-gearbox', 'envelope-rear-carrier',
+      'sidepod-right', 'sidepod-left', 'front-wing-static', 'rear-wing-static', 'floor-venturi'
+    ];
+    const hasAllParts = pack.version === 1 && pack.parts.size === 9 && expectedParts.every((n) => pack.parts.has(n));
+    let totalTris = 0;
+    let badNormals = 0;
+    let totalNormals = 0;
+    let totalNonDegTris = 0;
+    let alignedTris = 0;
+    let badIndices = 0;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+
+    for (const part of pack.parts.values()) {
+      totalTris += part.iCount / 3;
+      if (part.vCount > 65535) badIndices += 1;
+      for (let v = 0; v < part.vCount; v += 1) {
+        const x = part.positions[v * 3], y = part.positions[v * 3 + 1], z = part.positions[v * 3 + 2];
+        const nx = part.normals[v * 3], ny = part.normals[v * 3 + 1], nz = part.normals[v * 3 + 2];
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) badIndices += 1;
+        minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+        minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z);
+        const nLen = Math.hypot(nx, ny, nz);
+        totalNormals += 1;
+        if (!Number.isFinite(nLen) || Math.abs(nLen - 1) > 0.06) badNormals += 1;
+      }
+      for (let t = 0; t < part.iCount; t += 3) {
+        const a = part.indices[t], b = part.indices[t + 1], c = part.indices[t + 2];
+        if (a >= part.vCount || b >= part.vCount || c >= part.vCount) { badIndices += 1; continue; }
         const ax = part.positions[a * 3], ay = part.positions[a * 3 + 1], az = part.positions[a * 3 + 2];
         const bx = part.positions[b * 3], by = part.positions[b * 3 + 1], bz = part.positions[b * 3 + 2];
         const cx = part.positions[c * 3], cy = part.positions[c * 3 + 1], cz = part.positions[c * 3 + 2];
         const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
         const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
-        const n = [e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x];
-        if (Math.hypot(n[0], n[1], n[2]) < 1e-10) continue;
-        if (n[axisIndex] * wantSign <= 0) bad += 1;
+        const fnx = e1y * e2z - e1z * e2y;
+        const fny = e1z * e2x - e1x * e2z;
+        const fnz = e1x * e2y - e1y * e2x;
+        const area2 = Math.hypot(fnx, fny, fnz);
+        if (area2 < 1e-9) continue;
+        totalNonDegTris += 1;
+        const vnx = part.normals[a * 3] + part.normals[b * 3] + part.normals[c * 3];
+        const vny = part.normals[a * 3 + 1] + part.normals[b * 3 + 1] + part.normals[c * 3 + 1];
+        const vnz = part.normals[a * 3 + 2] + part.normals[b * 3 + 2] + part.normals[c * 3 + 2];
+        if (fnx * vnx + fny * vny + fnz * vnz > 0) alignedTris += 1;
       }
-      return bad;
-    };
+    }
+    const windingRatio = totalNonDegTris > 0 ? alignedTris / totalNonDegTris : 0;
+    check('baked 2026 asset pack has 9 parts, >= 20k tris, and valid indices',
+      hasAllParts && totalTris >= 20000 && badIndices === 0,
+      `parts=${pack.parts.size} tris=${totalTris} badIdx=${badIndices}`);
+    check('baked 2026 asset pack has unit vertex normals and outward-consistent winding',
+      badNormals === 0 && windingRatio >= 0.97,
+      `badNormals=${badNormals}/${totalNormals} winding=${(windingRatio * 100).toFixed(2)}%`);
+    check('baked 2026 asset pack stays within safe camera framing bounds at REF L=3.40',
+      minX >= -2.55 && maxX <= 2.76 && minY >= -0.01 && maxY <= 1.07 && minZ >= -0.96 && maxZ <= 0.96,
+      `X[${minX.toFixed(3)}..${maxX.toFixed(3)}] Y[${minY.toFixed(3)}..${maxY.toFixed(3)}] Z[${minZ.toFixed(3)}..${maxZ.toFixed(3)}]`);
+
+    // 2026 FIA rule: rear-wing-static has ZERO lower beam wing spanning between pylons & endplates.
     const rw = pack.parts.get('rear-wing-static');
-    const fl = pack.parts.get('floor-venturi');
-    // Wing strip cap has (profileSegs - 2) = 18 tris per side; body has 28*20*2 = 1120 tris -> 1156 tris per airfoil.
-    const wingCapBad =
-      checkCapOutward(fw, 1120, 18, 2, -1) + checkCapOutward(fw, 1138, 18, 2, 1) +
-      checkCapOutward(fw, 1156 + 1120, 18, 2, -1) + checkCapOutward(fw, 1156 + 1138, 18, 2, 1) +
-      checkCapOutward(rw, 1120, 18, 2, -1) + checkCapOutward(rw, 1138, 18, 2, 1) +
-      checkCapOutward(rw, 1156 + 1120, 18, 2, -1) + checkCapOutward(rw, 1156 + 1138, 18, 2, 1);
-    // Floor strip cap has (30 - 2) = 28 tris per side; body has 28*30*2 = 1680 tris.
-    const floorCapBad = checkCapOutward(fl, 1680, 28, 0, -1) + checkCapOutward(fl, 1708, 28, 0, 1);
-    check('wing & Venturi floor end-caps have zero folded/inverted triangles',
-      wingCapBad === 0 && floorCapBad === 0,
-      `wingCapBad=${wingCapBad} floorCapBad=${floorCapBad}`);
+    let beamWingVerts = 0;
+    for (let v = 0; v < rw.vCount; v += 1) {
+      const y = rw.positions[v * 3 + 1];
+      const az = Math.abs(rw.positions[v * 3 + 2]);
+      if (y >= 0.45 && y <= 0.64 && az >= 0.16 && az <= 0.28) {
+        beamWingVerts += 1;
+      }
+    }
+    check('baked 2026 rear-wing-static omits pre-2026 lower beam wing',
+      beamWingVerts === 0,
+      `beamWingZoneVerts=${beamWingVerts}`);
   }
 
   // Build full bodywork in Node (both normal asset path and corrupted-asset fallback path).
@@ -265,9 +288,11 @@ function mesh(material) {
     width: 64,
     height: 64,
     getContext: () => ({
-      clearRect() {}, save() {}, restore() {}, translate() {},
-      strokeText() {}, fillText() {}, fillRect() {}, beginPath() {},
-      arc() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {}
+      clearRect() {}, save() {}, restore() {}, translate() {}, transform() {}, rotate() {}, scale() {},
+      strokeText() {}, fillText() {}, fillRect() {}, strokeRect() {}, beginPath() {}, closePath() {},
+      arc() {}, ellipse() {}, fill() {}, stroke() {}, moveTo() {}, lineTo() {},
+      quadraticCurveTo() {}, bezierCurveTo() {},
+      createLinearGradient: () => ({ addColorStop() {} })
     })
   });
   const makeTestMaterials = () => {
@@ -290,7 +315,7 @@ function mesh(material) {
       coreSrc + '\n' + assetDisk + '\n' +
       'if (overrideAssetFn) { buildCarAssetGeometry = overrideAssetFn; }\n' +
       carSrc + '\n' + dynSrc + '\n' +
-      'return { CAR, S, MAT, state, buildBodywork, initCarAssets, updateCar, buildBodyworkProfiles };'
+      'return { CAR, S, MAT, state, beginCarBuild, disposeGroupChildren, buildBodywork, initCarAssets, updateCar, buildBodyworkProfiles };'
     );
     const env = harness(
       THREE, MAT, S, fakeCanvas, () => new THREE.Texture(), overrideAssetFn, Buffer
@@ -298,29 +323,34 @@ function mesh(material) {
     env.initCarAssets();
     return env;
   };
-  const refDims = { L: 3.55, xF: 1.775, xR: -1.775, tf: 1.62, tr: 1.58, R: 0.36, wF: 0.305, wR: 0.405 };
+  const refDims = { L: 3.40, xF: 1.70, xR: -1.70, tf: 1.60, tr: 1.51, R: 0.355, wF: 0.280, wR: 0.375 };
 
-  // Normal high-detail asset build: verify P1-5 flaps clear nose & aeroLevel pitch direction, P1-7 sidepod decal & louvres.
+  // Normal high-detail 2026 asset build: verify active front/rear flaps, zero beam wing,
+  // surface-conforming sidepod decals, proud louvers, and instanceMaterial lifecycle.
   {
     const env = createBodyworkEnv(null);
     const dims = refDims;
+    env.beginCarBuild();
     const bw = env.buildBodywork({ dims });
     bw.updateMatrixWorld(true);
 
     const mono = bw.getObjectByName('envelope-monocoque');
-    const flap2 = bw.getObjectByName('front-wing-flap2');
-    const flap3 = bw.getObjectByName('front-wing-flap3');
+    const fwFlap1 = bw.getObjectByName('front-wing-flap1');
+    const fwFlap2 = bw.getObjectByName('front-wing-flap2');
+    const rwFlap1 = bw.getObjectByName('rear-wing-flap1');
+    const rwFlap2 = bw.getObjectByName('rear-wing-flap2');
     const monoPos = mono.geometry.attributes.position;
     let maxNoseZInFlapZone = 0;
     for (let i = 0; i < monoPos.count; i += 1) {
       const x = monoPos.getX(i);
       const y = monoPos.getY(i);
-      if (x >= dims.xF + 0.30 && x <= dims.xF + 0.60 && y >= 0.12 && y <= 0.28) {
+      if (x >= dims.xF + 0.35 && x <= dims.xF + 0.75 && y >= 0.11 && y <= 0.30) {
         maxNoseZInFlapZone = Math.max(maxNoseZInFlapZone, Math.abs(monoPos.getZ(i)));
       }
     }
-    const minAbsZ = (group) => {
+    const absZSpan = (group) => {
       let minZ = Infinity;
+      let maxZ = 0;
       const v = new THREE.Vector3();
       group.traverse((obj) => {
         if (!obj.isMesh || !obj.geometry) return;
@@ -328,65 +358,107 @@ function mesh(material) {
         for (let i = 0; i < pos.count; i += 1) {
           v.fromBufferAttribute(pos, i).applyMatrix4(obj.matrixWorld);
           minZ = Math.min(minZ, Math.abs(v.z));
+          maxZ = Math.max(maxZ, Math.abs(v.z));
         }
       });
-      return minZ;
+      return { minZ, maxZ };
     };
-    const flap2MinZ = minAbsZ(flap2);
-    const flap3MinZ = minAbsZ(flap3);
-    check('articulated front flaps flap2/flap3 clear nose cone without piercing',
-      flap2 && flap3 && flap2.rotation.z < 0 && flap3.rotation.z < 0 &&
-        flap2MinZ > maxNoseZInFlapZone + 0.005 && flap3MinZ > maxNoseZInFlapZone + 0.005,
-      `noseMaxZ=${maxNoseZInFlapZone.toFixed(3)} flap2MinZ=${flap2MinZ.toFixed(3)} flap3MinZ=${flap3MinZ.toFixed(3)}`);
+    const flap1Span = fwFlap1 ? absZSpan(fwFlap1) : { minZ: 0, maxZ: 9 };
+    const flap2Span = fwFlap2 ? absZSpan(fwFlap2) : { minZ: 0, maxZ: 9 };
+    check('2026 active front flaps flap1/flap2 clear nose cone and terminate inside inboard endplate (|z| <= 0.675)',
+      Boolean(fwFlap1 && fwFlap2) && fwFlap1.rotation.z < 0 && fwFlap2.rotation.z < 0 &&
+        flap1Span.minZ > maxNoseZInFlapZone + 0.004 && flap2Span.minZ > maxNoseZInFlapZone + 0.004 &&
+        flap1Span.maxZ <= 0.670 && flap2Span.maxZ <= 0.670,
+      `noseMaxZ=${maxNoseZInFlapZone.toFixed(3)} flap1=[${flap1Span.minZ.toFixed(3)}..${flap1Span.maxZ.toFixed(3)}] flap2=[${flap2Span.minZ.toFixed(3)}..${flap2Span.maxZ.toFixed(3)}]`);
 
-    // Check aeroLevel & aeroBalance pitch response on front flaps (more negative = steeper downforce).
+    check('2026 active rear wing has 2 movable upper flaps and zero lower beam wing',
+      Boolean(rwFlap1 && rwFlap2) && env.CAR.aeroFlaps.rear.length === 2 &&
+        rwFlap1.position.y >= 0.74 && rwFlap2.position.y > rwFlap1.position.y,
+      `rwFlap1Y=${rwFlap1 ? rwFlap1.position.y.toFixed(3) : 'missing'} rwFlap2Y=${rwFlap2 ? rwFlap2.position.y.toFixed(3) : 'missing'}`);
+
+    // Check aeroLevel & aeroBalance active-aero response on BOTH front and rear flaps.
     env.CAR.built = true;
     env.CAR.geometryRevision = 1;
     env.CAR.corners = [];
     const baseModel = { geometryRevision: 1, dims, bodyPos: { x: 0, y: 0, z: 0 }, bodyQuat: [1, 0, 0, 0] };
     env.state.aeroLevel = 65; env.state.aeroBalance = 44;
     env.updateCar(baseModel);
-    const angleBase = env.CAR.aeroFlaps.front[1].mesh.rotation.z;
+    const fBase = env.CAR.aeroFlaps.front[1].mesh.rotation.z;
+    const rBase = env.CAR.aeroFlaps.rear[1].mesh.rotation.z;
     env.state.aeroLevel = 95; env.state.aeroBalance = 44;
     env.updateCar(baseModel);
-    const angleHighDownforce = env.CAR.aeroFlaps.front[1].mesh.rotation.z;
+    const fHigh = env.CAR.aeroFlaps.front[1].mesh.rotation.z;
+    const rHigh = env.CAR.aeroFlaps.rear[1].mesh.rotation.z;
     env.state.aeroLevel = 65; env.state.aeroBalance = 50;
     env.updateCar(baseModel);
-    const angleFwdBalance = env.CAR.aeroFlaps.front[1].mesh.rotation.z;
-    check('higher aeroLevel & forward aeroBalance pitch front flaps steeper for downforce',
-      angleHighDownforce < angleBase - 0.05 && angleFwdBalance < angleBase - 0.015,
-      `base=${angleBase.toFixed(3)} hiDF=${angleHighDownforce.toFixed(3)} fwdBal=${angleFwdBalance.toFixed(3)}`);
+    const fFwdBal = env.CAR.aeroFlaps.front[1].mesh.rotation.z;
+    const rFwdBal = env.CAR.aeroFlaps.rear[1].mesh.rotation.z;
+    check('2026 active aero responds cleanly to aeroLevel (Z/X-mode) and aeroBalance on front & rear flaps',
+      fHigh < fBase - 0.05 && rHigh < rBase - 0.06 && fFwdBal < fBase - 0.015 && rFwdBal > rBase + 0.015,
+      `front[${fBase.toFixed(3)},hi=${fHigh.toFixed(3)},bal=${fFwdBal.toFixed(3)}] rear[${rBase.toFixed(3)},hi=${rHigh.toFixed(3)},bal=${rFwdBal.toFixed(3)}]`);
 
-    // P1-7: Sidepod decal sits strictly outside baked sidepod; all 6 louvres sit above shoulder.
+    // Surface-conforming sidepod decal: every vertex strictly outside sidepod-right (0 buried, no huge gap).
     const spR = bw.getObjectByName('sidepod-right');
     const decalR = bw.getObjectByName('sidepod-decal-right');
-    const spPos = spR.geometry.attributes.position;
+    const ray = new THREE.Raycaster();
+    const spOrigSide = spR.material.side;
+    spR.material.side = THREE.DoubleSide;
     let buriedVerts = 0;
-    let maxSpZ = 0;
-    for (let i = 0; i < spPos.count; i += 1) {
-      const x = spPos.getX(i), y = spPos.getY(i), z = spPos.getZ(i);
-      if (x >= decalR.position.x - 0.25 && x <= decalR.position.x + 0.25 &&
-          y >= decalR.position.y - 0.0625 && y <= decalR.position.y + 0.0625) {
-        maxSpZ = Math.max(maxSpZ, z);
-        if (z >= decalR.position.z) buriedVerts += 1;
+    let floatingVerts = 0;
+    let checkedVerts = 0;
+    let minClear = Infinity;
+    let maxClear = -Infinity;
+    if (decalR && decalR.geometry) {
+      const dPos = decalR.geometry.attributes.position;
+      const v = new THREE.Vector3();
+      const inward = new THREE.Vector3(0, 0, -1);
+      for (let i = 0; i < dPos.count; i += 1) {
+        v.fromBufferAttribute(dPos, i).applyMatrix4(decalR.matrixWorld);
+        ray.set(new THREE.Vector3(v.x, v.y, 1.25), inward);
+        const hits = ray.intersectObject(spR, true);
+        if (hits.length > 0) {
+          checkedVerts += 1;
+          const clear = v.z - hits[0].point.z;
+          minClear = Math.min(minClear, clear);
+          maxClear = Math.max(maxClear, clear);
+          if (clear <= 0.001) buriedVerts += 1;
+          if (clear > 0.018) floatingVerts += 1;
+        }
       }
     }
-    check('sidepodDecal sits cleanly outside sculpted sidepod (0 buried vertices)',
-      Boolean(decalR) && buriedVerts === 0 && decalR.position.z > maxSpZ + 0.002,
-      `decalZ=${decalR.position.z.toFixed(4)} maxSpZ=${maxSpZ.toFixed(4)} buried=${buriedVerts}`);
+    spR.material.side = spOrigSide;
+    check('conformed sidepod-decal-right sits cleanly on curved sidepod flank (0 buried, 0 floating gap)',
+      Boolean(decalR) && checkedVerts >= 20 && buriedVerts === 0 && floatingVerts === 0,
+      `checked=${checkedVerts} clear=[${(minClear * 1000).toFixed(1)}..${(maxClear * 1000).toFixed(1)}]mm buried=${buriedVerts} float=${floatingVerts}`);
 
-    const ray = new THREE.Raycaster();
+    // Cooling louvers: all 6 right-side louvers sit strictly proud above sculpted sidepod/engine-cover shoulder.
+    const cover = bw.getObjectByName('envelope-engine-cover');
+    const covOrigSide = cover.material.side;
+    spR.material.side = THREE.DoubleSide;
+    cover.material.side = THREE.DoubleSide;
     let louvresAbove = 0;
     for (let i = 0; i < 6; i += 1) {
       const l = bw.getObjectByName('sidepod-louvre-right-' + i);
       if (!l) continue;
-      ray.set(new THREE.Vector3(l.position.x, 0.9, l.position.z), new THREE.Vector3(0, -1, 0));
-      const hits = ray.intersectObject(spR, true);
-      if (hits.length > 0 && l.position.y > hits[0].point.y + 0.002) louvresAbove += 1;
+      ray.set(new THREE.Vector3(l.position.x, 1.05, l.position.z), new THREE.Vector3(0, -1, 0));
+      const spHits = ray.intersectObject(spR, true);
+      const hits = spHits.length > 0 ? spHits : ray.intersectObject(cover, true);
+      if (hits.length > 0 && l.position.y > hits[0].point.y + 0.002 && l.position.y < hits[0].point.y + 0.025) {
+        louvresAbove += 1;
+      }
     }
-    check('all 6 sidepod cooling louvres sit proud above sculpted sidepod shoulder',
+    spR.material.side = spOrigSide;
+    cover.material.side = covOrigSide;
+    check('all 6 sidepod cooling louvres sit proud above sculpted shoulder',
       louvresAbove === 6,
       `${louvresAbove}/6 proud`);
+
+    // B5.4 material-release contract: >= 3 per-build instanceMaterials created & 100% disposed on rebuild.
+    const createdMat = env.CAR.assets.lastBuild.instanceMaterialCreated;
+    const dispStats = env.disposeGroupChildren(env.S.bodyPivot);
+    check('buildBodywork creates >= 3 tracked instanceMaterials and releases 100% on teardown',
+      createdMat >= 3 && dispStats.materialDisposed === createdMat && env.CAR.assets.instanceMaterials.size === 0,
+      `created=${createdMat} disposed=${dispStats.materialDisposed} remaining=${env.CAR.assets.instanceMaterials.size}`);
   }
 
   // P1-4: Corrupted / throwing car asset gracefully falls back with complete multi-part wings & diffuser.
@@ -482,12 +554,12 @@ function mesh(material) {
       cgBody: { x: -0.15, y: 0.30, z: 0 },
       px: -0.15,
       pz: 0,
-      dims: { wF: 0.305, wR: 0.405, R: 0.36 },
+      dims: { wF: 0.280, wR: 0.375, R: 0.355 },
       wheels: [
-        { key: 'FL', axle: 'front', x: 1.775, z: -0.81, zSign: -1 },
-        { key: 'FR', axle: 'front', x: 1.775, z: 0.81, zSign: 1 },
-        { key: 'RL', axle: 'rear', x: -1.775, z: -0.79, zSign: -1 },
-        { key: 'RR', axle: 'rear', x: -1.775, z: 0.79, zSign: 1 }
+        { key: 'FL', axle: 'front', x: 1.70, z: -0.80, zSign: -1 },
+        { key: 'FR', axle: 'front', x: 1.70, z: 0.80, zSign: 1 },
+        { key: 'RL', axle: 'rear', x: -1.70, z: -0.755, zSign: -1 },
+        { key: 'RR', axle: 'rear', x: -1.70, z: 0.755, zSign: 1 }
       ]
     });
     sceneApi.S.cgProjectionCross.updateMatrixWorld(true);

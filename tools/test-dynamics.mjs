@@ -104,7 +104,7 @@ check(
 check('coil rate follows wheel rate / i^2', reference.springRateCoil.every((value, index) => Math.abs(value - reference.springRates[index] / Math.pow(reference.suspension.design[index].motionRatio, 2)) < 1e-6));
 check(
   'coil rates recompute to the horizontal-spring targets',
-  reference.springRateCoil.every((value, index) => Math.abs(value / 1000 - (index < 2 ? 87 : 158)) < 1),
+  reference.springRateCoil.every((value, index) => Math.abs(value / 1000 - (index < 2 ? 88.75 : 153.55)) < 1),
   reference.springRateCoil.map((value) => (value / 1000).toFixed(2)).join(' / ') + ' N/mm'
 );
 
@@ -601,11 +601,13 @@ function impulseSample(kind, yawDeg, pitchDeg, rollDeg) {
   const body = rot3([q[0], -q[1], -q[2], -q[3]], road);
   return { q, road, body };
 }
+const EXPECTED_PITCH_MZ = (0.95 - reference.cgBody.x) * PITCH_FORCE[1];
+const EXPECTED_ROLL_MZ = (0 - reference.cgBody.x) * (-4200);
 {
   const sample = impulseSample('pitch', 0, 0, 0);
   check(
-    'pitch impulse moment at yaw 0 is -6880.45',
-    Math.abs(sample.road[0]) < 1e-6 && Math.abs(sample.road[1]) < 1e-6 && Math.abs(sample.road[2] + 6880.45) < 1e-6,
+    'pitch impulse moment at yaw 0 is ' + EXPECTED_PITCH_MZ.toFixed(2),
+    Math.abs(sample.road[0]) < 1e-6 && Math.abs(sample.road[1]) < 1e-6 && Math.abs(sample.road[2] - EXPECTED_PITCH_MZ) < 1e-6,
     sample.road.map((value) => value.toFixed(2)).join(' / ')
   );
 }
@@ -613,8 +615,8 @@ function impulseSample(kind, yawDeg, pitchDeg, rollDeg) {
   const sample = impulseSample('pitch', 90, 0, 0);
   check(
     'yaw 90 keeps the body moment pure pitch',
-    Math.abs(sample.body[0]) < 1e-9 && Math.abs(sample.body[1]) < 1e-9 && Math.abs(sample.body[2] + 6880.45) < 1e-9 &&
-      Math.abs(sample.road[0] + 6880.45) < 1e-9,
+    Math.abs(sample.body[0]) < 1e-9 && Math.abs(sample.body[1]) < 1e-9 && Math.abs(sample.body[2] - EXPECTED_PITCH_MZ) < 1e-9 &&
+      Math.abs(sample.road[0] - EXPECTED_PITCH_MZ) < 1e-9,
     sample.body.map((value) => value.toFixed(3)).join(' / ')
   );
 }
@@ -622,7 +624,7 @@ function impulseSample(kind, yawDeg, pitchDeg, rollDeg) {
   let worst = 0;
   for (let deg = 0; deg < 360; deg += 15) {
     const sample = impulseSample('pitch', deg, 0, 0);
-    worst = Math.max(worst, Math.abs(sample.body[0]), Math.abs(sample.body[1]), Math.abs(sample.body[2] + 6880.45));
+    worst = Math.max(worst, Math.abs(sample.body[0]), Math.abs(sample.body[1]), Math.abs(sample.body[2] - EXPECTED_PITCH_MZ));
   }
   check('24 yaw attitudes keep the body moment', worst <= 1e-9, worst.toExponential(2) + ' N m');
 }
@@ -643,7 +645,7 @@ function impulseSample(kind, yawDeg, pitchDeg, rollDeg) {
   check(
     'heave acts at CG and roll keeps its own lever',
     maxAbs(heave.road) < 1e-9 &&
-      Math.abs(roll.road[0] - 3780) < 1e-6 && Math.abs(roll.road[2] + 670.95) < 1e-6,
+      Math.abs(roll.road[0] - 3780) < 1e-6 && Math.abs(roll.road[2] - EXPECTED_ROLL_MZ) < 1e-6,
     'heave ' + heave.road.map((value) => value.toFixed(2)).join('/') +
       ' · roll ' + roll.road.map((value) => value.toFixed(2)).join('/')
   );
@@ -953,8 +955,8 @@ for (const kind of ['heave', 'roll', 'pitch']) {
   );
 }
 
-console.log('\n[15] wheelbase boundaries 3.20 / 3.55 / 3.70 / 3.90');
-for (const wheelbase of [3.20, 3.55, 3.70, 3.90]) {
+console.log('\n[15] wheelbase boundaries 3.20 / 3.40 / 3.55 / 3.70 / 3.90');
+for (const wheelbase of [3.20, 3.40, 3.55, 3.70, 3.90]) {
   const source = make({ wheelbase, steer: 18 });
   const boundary = computeStatic(source);
   const boundaryCorners = boundary.suspension.corners;

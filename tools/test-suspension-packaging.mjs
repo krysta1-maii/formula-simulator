@@ -88,7 +88,7 @@ try {
     await evaluate('window.FSApp.resetDynamics({ settle: 1.0 })');
     await sample('wheelbase-' + wheelbase.toFixed(2));
   }
-  await evaluate('window.FSApp.setState({ wheelbase: 3.55 })');
+  await evaluate('window.FSApp.setState({ wheelbase: 3.40 })');
   for (let i = 0; i < 100; i += 1) {
     const settled = await evaluateJson('window.FSApp.getSnapshot().geometry');
     if (!settled.pending && !settled.mismatch) break;
@@ -96,7 +96,7 @@ try {
   }
 
   await evaluate('window.FSApp.setState({ xray: true })');
-  for (const wheelbase of [3.70, 3.20, 3.55]) {
+  for (const wheelbase of [3.70, 3.20, 3.40]) {
     await evaluate('window.FSApp.setState({ wheelbase: ' + wheelbase + ' })');
     for (let i = 0; i < 100; i += 1) {
       const settled = await evaluateJson('window.FSApp.getSnapshot().geometry');

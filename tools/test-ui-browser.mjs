@@ -422,7 +422,7 @@ try {
     const released = await waitFor(client, 'window.__uiMatDispose >= 3 && window.__uiGeomDispose > 0', 4000);
     const disposeCounts = await evaluateJson('({ materialDisposed: window.__uiMatDispose, geometryDisposed: window.__uiGeomDispose })');
     check('B5.4 rebuild releases materials and geometry', released === true, 'materialDisposed=' + disposeCounts.materialDisposed + ' geometryDisposed=' + disposeCounts.geometryDisposed);
-    await evaluate('window.FSApp.setState({ wheelbase: 3.55 })');
+    await evaluate('window.FSApp.setState({ wheelbase: 3.40 })');
     await waitForRebuild(client);
     await evaluate('window.FSApp.resetDynamics({ settle: 1 })');
   }

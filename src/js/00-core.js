@@ -43,13 +43,13 @@ const CORNERS = [
 const CHASSIS_PRESETS = Object.freeze({
   modern: Object.freeze({
     id: 'modern',
-    label: '现代地面效应 F1',
-    wheelbase: 3.55,
-    trackFront: 1.62,
-    trackRear: 1.58,
-    wheelRadius: 0.36,
-    tireWidthF: 0.305,
-    tireWidthR: 0.405,
+    label: '2026 新规 F1',
+    wheelbase: 3.40,
+    trackFront: 1.60,
+    trackRear: 1.51,
+    wheelRadius: 0.355,
+    tireWidthF: 0.280,
+    tireWidthR: 0.375,
     dryMass: 798,
     inertiaScale: 1.00,
     maxDriveTorque: 4200,
@@ -131,12 +131,12 @@ const ARB_MAX_RATE = { front: 70000, rear: 90000 };
 const RIG_DEFAULTS = Object.freeze({
   spec: Object.freeze({
     chassisPreset: 'modern',
-    wheelbase: 3.55,
-    trackFront: 1.62,
-    trackRear: 1.58,
-    wheelRadius: 0.36,
-    tireWidthF: 0.305,
-    tireWidthR: 0.405,
+    wheelbase: 3.40,
+    trackFront: 1.60,
+    trackRear: 1.51,
+    wheelRadius: 0.355,
+    tireWidthF: 0.280,
+    tireWidthR: 0.375,
     dryMass: 798,
     inertiaScale: 1.00,
     maxDriveTorque: 4200,
@@ -736,38 +736,37 @@ function computeDims(source = state) {
 }
 
 /**
- * Bodywork stations shared by the loft renderer and suspension packaging tests.
- * X stations are relative to the front axle so dimension changes preserve the
- * established Formula-car silhouette. No suspension hardpoint is stored here.
+ * Bodywork stations shared by the fallback loft renderer when the baked 2026
+ * asset pack is unavailable. X stations are relative to the front axle so
+ * dimension changes preserve the sleek 2026 Formula-car silhouette.
+ * No suspension hardpoint is stored here.
  */
 function buildBodyworkProfiles(dims) {
   const at = (section) => Object.assign({}, section, { x: dims.xF + section.x });
   return {
     monocoque: [
-      { x: 0.83, w: 0.075, y0: 0.190, y1: 0.278, e: 0.82 },
-      { x: 0.62, w: 0.11, y0: 0.165, y1: 0.315, e: 0.8 },
-      { x: 0.38, w: 0.17, y0: 0.140, y1: 0.365, e: 0.76 },
-      { x: 0.13, w: 0.245, y0: 0.115, y1: 0.425, e: 0.73 },
-      { x: -0.15, w: 0.32, y0: 0.096, y1: 0.492, e: 0.7 },
-      { x: -0.45, w: 0.40, y0: 0.082, y1: 0.555, e: 0.68 },
-      { x: -0.80, w: 0.47, y0: 0.074, y1: 0.600, e: 0.66 },
-      { x: -1.15, w: 0.53, y0: 0.068, y1: 0.625, e: 0.64 },
-      { x: -1.45, w: 0.56, y0: 0.064, y1: 0.645, e: 0.64 },
-      { x: -1.75, w: 0.54, y0: 0.063, y1: 0.650, e: 0.66 },
-      { x: -2.10, w: 0.45, y0: 0.070, y1: 0.620, e: 0.7 },
-      { x: -2.45, w: 0.34, y0: 0.083, y1: 0.545, e: 0.74 },
-      { x: -2.80, w: 0.22, y0: 0.110, y1: 0.430, e: 0.8 },
-      { x: -3.08, w: 0.12, y0: 0.150, y1: 0.320, e: 0.88 }
+      { x: 0.96, w: 0.066, y0: 0.118, y1: 0.158, e: 0.86 },
+      { x: 0.76, w: 0.094, y0: 0.140, y1: 0.220, e: 0.80 },
+      { x: 0.48, w: 0.132, y0: 0.162, y1: 0.314, e: 0.74 },
+      { x: 0.18, w: 0.180, y0: 0.180, y1: 0.430, e: 0.68 },
+      { x: -0.06, w: 0.226, y0: 0.168, y1: 0.524, e: 0.64 },
+      { x: -0.44, w: 0.264, y0: 0.102, y1: 0.580, e: 0.60 },
+      { x: -0.88, w: 0.292, y0: 0.068, y1: 0.625, e: 0.58 },
+      { x: -1.26, w: 0.306, y0: 0.054, y1: 0.640, e: 0.58 },
+      { x: -1.68, w: 0.308, y0: 0.050, y1: 0.652, e: 0.60 },
+      { x: -2.08, w: 0.286, y0: 0.052, y1: 0.705, e: 0.64 },
+      { x: -2.50, w: 0.220, y0: 0.072, y1: 0.610, e: 0.68 },
+      { x: -2.92, w: 0.148, y0: 0.120, y1: 0.465, e: 0.74 },
+      { x: -3.32, w: 0.102, y0: 0.210, y1: 0.415, e: 0.82 }
     ].map(at),
     engineCover: [
-      { x: -1.60, w: 0.245, y0: 0.58, y1: 0.700, e: 0.8 },
-      { x: -1.80, w: 0.27, y0: 0.55, y1: 0.755, e: 0.75 },
-      { x: -2.02, w: 0.27, y0: 0.50, y1: 0.815, e: 0.72 },
-      { x: -2.30, w: 0.24, y0: 0.43, y1: 0.800, e: 0.7 },
-      { x: -2.60, w: 0.20, y0: 0.36, y1: 0.735, e: 0.7 },
-      { x: -2.95, w: 0.14, y0: 0.29, y1: 0.620, e: 0.74 },
-      { x: -3.25, w: 0.085, y0: 0.24, y1: 0.470, e: 0.82 },
-      { x: -3.48, w: 0.045, y0: 0.22, y1: 0.335, e: 0.9 }
+      { x: -1.88, w: 0.180, y0: 0.66, y1: 0.945, e: 0.72 },
+      { x: -2.06, w: 0.205, y0: 0.60, y1: 0.958, e: 0.68 },
+      { x: -2.34, w: 0.212, y0: 0.50, y1: 0.900, e: 0.68 },
+      { x: -2.68, w: 0.180, y0: 0.40, y1: 0.775, e: 0.70 },
+      { x: -3.00, w: 0.135, y0: 0.31, y1: 0.625, e: 0.74 },
+      { x: -3.28, w: 0.098, y0: 0.25, y1: 0.500, e: 0.82 },
+      { x: -3.44, w: 0.076, y0: 0.24, y1: 0.435, e: 0.88 }
     ].map(at)
   };
 }

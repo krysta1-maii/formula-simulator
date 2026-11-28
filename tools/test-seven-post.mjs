@@ -50,7 +50,7 @@ group('ride-height');
 
   const rakeSim = api.simCreate(makeSetup(api, { rideHeightF: 20, rideHeightR: 65 }), { settle: 1.5 });
   const rakeModel = api.simBuildModel(rakeSim);
-  const expectedRakePitchDeg = Math.atan2(-0.030, 3.55) * 180 / Math.PI;
+  const expectedRakePitchDeg = Math.atan2(-0.030, api.RIG_DEFAULTS.spec.wheelbase) * 180 / Math.PI;
   check('high-rake setup settles to target dynamic ride heights (20 / 65 mm)',
     Math.abs(rakeModel.rideHeightDynamicMm.front - 20) < 0.25 &&
     Math.abs(rakeModel.rideHeightDynamicMm.rear - 65) < 0.25 &&

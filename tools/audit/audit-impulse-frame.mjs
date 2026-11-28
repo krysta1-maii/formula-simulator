@@ -58,18 +58,20 @@ await runAudit({ audit: 'impulse-frame', group: 'contact', title: 'B4.4 脉冲�
     'maxBodyError <= 1e-9 N m over 24 yaw attitudes',
     'body-frame impulse moment after R(q)'
   );
+  const expectedMz = yaw90 ? yaw90.expected[2] : -6838.60;
+  const expectedMag = Math.abs(expectedMz);
   audit.check(
     'B4.4/road-magnitude',
     maxMagnitudeError <= 1e-9,
-    { maxMagnitudeError, expectedMagnitude: Math.hypot(6880.45, 0, 0) },
-    'abs(|M| - 6880.45) <= 1e-9',
+    { maxMagnitudeError, expectedMagnitude: expectedMag },
+    'abs(|M| - ' + expectedMag.toFixed(2) + ') <= 1e-9',
     'moment magnitude is invariant under rotation'
   );
   audit.check(
     'B4.4/yaw90-axis',
-    Boolean(yaw90) && Math.abs(yaw90.body[0]) <= 1e-9 && Math.abs(yaw90.body[2] + 6880.45) <= 1e-9,
+    Boolean(yaw90) && Math.abs(yaw90.body[0]) <= 1e-9 && Math.abs(yaw90.body[2] - expectedMz) <= 1e-9,
     { yaw90Body: yaw90 ? yaw90.body : null },
-    'yaw 90 body moment = (0, 0, -6880.45)',
+    'yaw 90 body moment = (0, 0, ' + expectedMz.toFixed(2) + ')',
     'the pitch lever must not become a roll moment'
   );
 });
