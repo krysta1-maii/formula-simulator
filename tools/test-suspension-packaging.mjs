@@ -74,10 +74,12 @@ try {
       Math.abs(tb.ringAnglesDeg[0]) < 1e-4 &&
       Math.abs(tb.ringAnglesDeg[4] - 3.0 * tb.rockerDeltaDeg) < 0.02 &&
       Math.abs(tb.vernierNeedleDeg - tb.rockerDeltaDeg) < 0.01 &&
+      tb.dialOutboardMm >= 15.0 &&
+      tb.vernierOutboardMm >= 1.0 &&
       tb.maxRadiusErrMm < 1e-4
     );
-    check(name + ': coaxial torsion bars twist continuously with 1:1 vernier & exact radius', tbCoherent,
-      tbList.map((tb) => tb.corner + ' ' + tb.rockerDeltaDeg.toFixed(2) + '°->' + tb.visualEndDeg.toFixed(1) + '° #' + tb.colorHex).join(' · '));
+    check(name + ': coaxial torsion bars twist continuously with outboard 1:1 vernier & exact radius', tbCoherent,
+      tbList.map((tb) => tb.corner + ' ' + tb.rockerDeltaDeg.toFixed(2) + '°->' + tb.visualEndDeg.toFixed(1) + '° dial=+' + tb.dialOutboardMm.toFixed(1) + 'mm needle=+' + tb.vernierOutboardMm.toFixed(1) + 'mm #' + tb.colorHex).join(' · '));
     const arbList = Array.isArray(p.arbs) ? p.arbs : [];
     const arbGeoOk = arbList.length === 2 && arbList.every((arb) =>
       Array.isArray(arb.ringAnglesDeg) && arb.ringAnglesDeg.length === 5 &&

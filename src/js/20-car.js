@@ -354,39 +354,6 @@ function initCarAssets() {
       envMapIntensity: 0.42
     });
   }
-  if (!MAT.rubberSidewall) {
-    MAT.rubberSidewall = new THREE.MeshStandardMaterial({
-      color: 0x0a0c10,
-      metalness: 0.02,
-      roughness: 0.80,
-      envMapIntensity: 0.20,
-      side: THREE.DoubleSide
-    });
-  }
-  if (!MAT.rimLip) {
-    MAT.rimLip = new THREE.MeshStandardMaterial({
-      color: 0x9aa4b2,
-      metalness: 0.95,
-      roughness: 0.18,
-      envMapIntensity: 1.05
-    });
-  }
-  if (!MAT.nutLeft) {
-    MAT.nutLeft = new THREE.MeshStandardMaterial({
-      color: 0xd92626,
-      metalness: 0.82,
-      roughness: 0.24,
-      envMapIntensity: 0.9
-    });
-  }
-  if (!MAT.nutRight) {
-    MAT.nutRight = new THREE.MeshStandardMaterial({
-      color: 0x1d6ee0,
-      metalness: 0.82,
-      roughness: 0.24,
-      envMapIntensity: 0.9
-    });
-  }
   if (!MAT.alcantara) {
     MAT.alcantara = new THREE.MeshStandardMaterial({
       color: 0x13161c,
@@ -448,10 +415,6 @@ function initCarAssets() {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2
     });
-  }
-  if (MAT.rubber) {
-    MAT.rubber.side = THREE.DoubleSide;
-    MAT.rubber.reflectivity = 0.0;
   }
 
   CAR.shared.initialized = true;
@@ -619,6 +582,7 @@ function registerShellGroup(group) {
   group.traverse((object) => {
     if (!object.isMesh) return;
     object.userData.originalMaterial = object.material;
+    object.userData.originalRenderOrder = object.renderOrder;
     object.userData.isShell = true;
     CAR.shellMeshes.push(object);
   });
@@ -640,7 +604,7 @@ function applyXray(force = false) {
       mesh.visible = !enabled;
     } else {
       mesh.material = enabled ? MAT.xray : mesh.userData.originalMaterial;
-      mesh.renderOrder = enabled ? 4 : 0;
+      mesh.renderOrder = enabled ? 4 : (mesh.userData.originalRenderOrder || 0);
     }
   }
 }
@@ -1232,6 +1196,410 @@ function makeFlatShape(points, material, { rotateFlat = true, y = 0 } = {}) {
   return mesh;
 }
 
+/* ------------------------------ spatial raycast accelerator ------------------------------ */
+
+const _spInvMat = new THREE.Matrix4();
+const _spLocalOrigin = new THREE.Vector3();
+
+/**
+ * Lightweight zero-dependency local-space 3D uniform spatial grid for exact
+ * double-sided ray-triangle intersection (3D DDA traversal). Cached on
+ * geometry.userData.__spatialGrid so each target mesh is indexed once per build
+ * and GC'd cleanly when the geometry is disposed.
+ */
+function getMeshSpatialGrid(mesh) {
+  const geo = mesh && mesh.geometry;
+  if (!geo || !geo.attributes || !geo.attributes.position) return null;
+  if (geo.userData && geo.userData.__spatialGrid) return geo.userData.__spatialGrid;
+
+  const posAttr = geo.attributes.position;
+  const posArr = posAttr.array;
+  const indexAttr = geo.index;
+  const idxArr = indexAttr ? indexAttr.array : null;
+  const triCount = idxArr ? ((idxArr.length / 3) | 0) : ((posAttr.count / 3) | 0);
+  if (triCount <= 0) return null;
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const vCount = posAttr.count;
+  for (let i = 0; i < vCount; i += 1) {
+    const o = i * 3;
+    const x = posArr[o], y = posArr[o + 1], z = posArr[o + 2];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  const pad = 1e-4;
+  minX -= pad; minY -= pad; minZ -= pad;
+  maxX += pad; maxY += pad; maxZ += pad;
+  const sizeX = Math.max(maxX - minX, 1e-4);
+  const sizeY = Math.max(maxY - minY, 1e-4);
+  const sizeZ = Math.max(maxZ - minZ, 1e-4);
+
+  let nx = 1, ny = 1, nz = 1;
+  if (triCount > 48) {
+    const vol = Math.max(sizeX, 0.02) * Math.max(sizeY, 0.02) * Math.max(sizeZ, 0.02);
+    const targetCells = Math.max(512, Math.min(8192, Math.round(triCount * 0.75)));
+    const cellSize = Math.cbrt(vol / targetCells);
+    nx = Math.max(1, Math.min(64, Math.ceil(sizeX / cellSize)));
+    ny = Math.max(1, Math.min(64, Math.ceil(sizeY / cellSize)));
+    nz = Math.max(1, Math.min(64, Math.ceil(sizeZ / cellSize)));
+  }
+
+  const invDx = nx / sizeX;
+  const invDy = ny / sizeY;
+  const invDz = nz / sizeZ;
+  const cellCount = nx * ny * nz;
+  const counts = new Int32Array(cellCount);
+  const eps = 1e-5;
+
+  for (let t = 0; t < triCount; t += 1) {
+    const t3 = t * 3;
+    const o0 = (idxArr ? idxArr[t3] : t3) * 3;
+    const o1 = (idxArr ? idxArr[t3 + 1] : t3 + 1) * 3;
+    const o2 = (idxArr ? idxArr[t3 + 2] : t3 + 2) * 3;
+    const x0 = posArr[o0], y0 = posArr[o0 + 1], z0 = posArr[o0 + 2];
+    const x1 = posArr[o1], y1 = posArr[o1 + 1], z1 = posArr[o1 + 2];
+    const x2 = posArr[o2], y2 = posArr[o2 + 1], z2 = posArr[o2 + 2];
+
+    const tx0 = (x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2)) - eps;
+    const tx1 = (x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2)) + eps;
+    const ty0 = (y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2)) - eps;
+    const ty1 = (y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2)) + eps;
+    const tz0 = (z0 < z1 ? (z0 < z2 ? z0 : z2) : (z1 < z2 ? z1 : z2)) - eps;
+    const tz1 = (z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2)) + eps;
+
+    let ix0 = Math.floor((tx0 - minX) * invDx);
+    let ix1 = Math.floor((tx1 - minX) * invDx);
+    let iy0 = Math.floor((ty0 - minY) * invDy);
+    let iy1 = Math.floor((ty1 - minY) * invDy);
+    let iz0 = Math.floor((tz0 - minZ) * invDz);
+    let iz1 = Math.floor((tz1 - minZ) * invDz);
+    if (ix0 < 0) ix0 = 0; else if (ix0 >= nx) ix0 = nx - 1;
+    if (ix1 < 0) ix1 = 0; else if (ix1 >= nx) ix1 = nx - 1;
+    if (iy0 < 0) iy0 = 0; else if (iy0 >= ny) iy0 = ny - 1;
+    if (iy1 < 0) iy1 = 0; else if (iy1 >= ny) iy1 = ny - 1;
+    if (iz0 < 0) iz0 = 0; else if (iz0 >= nz) iz0 = nz - 1;
+    if (iz1 < 0) iz1 = 0; else if (iz1 >= nz) iz1 = nz - 1;
+
+    for (let iz = iz0; iz <= iz1; iz += 1) {
+      const zOff = iz * ny;
+      for (let iy = iy0; iy <= iy1; iy += 1) {
+        const yOff = (zOff + iy) * nx;
+        for (let ix = ix0; ix <= ix1; ix += 1) {
+          counts[yOff + ix] += 1;
+        }
+      }
+    }
+  }
+
+  const offsets = new Int32Array(cellCount + 1);
+  let totalRefs = 0;
+  for (let c = 0; c < cellCount; c += 1) {
+    offsets[c] = totalRefs;
+    totalRefs += counts[c];
+  }
+  offsets[cellCount] = totalRefs;
+
+  const cursor = new Int32Array(cellCount);
+  cursor.set(offsets.subarray(0, cellCount));
+  const tris = new Int32Array(totalRefs);
+
+  for (let t = 0; t < triCount; t += 1) {
+    const t3 = t * 3;
+    const o0 = (idxArr ? idxArr[t3] : t3) * 3;
+    const o1 = (idxArr ? idxArr[t3 + 1] : t3 + 1) * 3;
+    const o2 = (idxArr ? idxArr[t3 + 2] : t3 + 2) * 3;
+    const x0 = posArr[o0], y0 = posArr[o0 + 1], z0 = posArr[o0 + 2];
+    const x1 = posArr[o1], y1 = posArr[o1 + 1], z1 = posArr[o1 + 2];
+    const x2 = posArr[o2], y2 = posArr[o2 + 1], z2 = posArr[o2 + 2];
+
+    const tx0 = (x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2)) - eps;
+    const tx1 = (x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2)) + eps;
+    const ty0 = (y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2)) - eps;
+    const ty1 = (y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2)) + eps;
+    const tz0 = (z0 < z1 ? (z0 < z2 ? z0 : z2) : (z1 < z2 ? z1 : z2)) - eps;
+    const tz1 = (z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2)) + eps;
+
+    let ix0 = Math.floor((tx0 - minX) * invDx);
+    let ix1 = Math.floor((tx1 - minX) * invDx);
+    let iy0 = Math.floor((ty0 - minY) * invDy);
+    let iy1 = Math.floor((ty1 - minY) * invDy);
+    let iz0 = Math.floor((tz0 - minZ) * invDz);
+    let iz1 = Math.floor((tz1 - minZ) * invDz);
+    if (ix0 < 0) ix0 = 0; else if (ix0 >= nx) ix0 = nx - 1;
+    if (ix1 < 0) ix1 = 0; else if (ix1 >= nx) ix1 = nx - 1;
+    if (iy0 < 0) iy0 = 0; else if (iy0 >= ny) iy0 = ny - 1;
+    if (iy1 < 0) iy1 = 0; else if (iy1 >= ny) iy1 = ny - 1;
+    if (iz0 < 0) iz0 = 0; else if (iz0 >= nz) iz0 = nz - 1;
+    if (iz1 < 0) iz1 = 0; else if (iz1 >= nz) iz1 = nz - 1;
+
+    for (let iz = iz0; iz <= iz1; iz += 1) {
+      const zOff = iz * ny;
+      for (let iy = iy0; iy <= iy1; iy += 1) {
+        const yOff = (zOff + iy) * nx;
+        for (let ix = ix0; ix <= ix1; ix += 1) {
+          tris[cursor[yOff + ix]++] = t;
+        }
+      }
+    }
+  }
+
+  const grid = {
+    posArr,
+    idxArr,
+    triCount,
+    minX, minY, minZ,
+    maxX, maxY, maxZ,
+    nx, ny, nz,
+    invDx, invDy, invDz,
+    cellDx: sizeX / nx,
+    cellDy: sizeY / ny,
+    cellDz: sizeZ / nz,
+    offsets,
+    tris,
+    triStamp: new Uint32Array(triCount),
+    queryStamp: 0
+  };
+  if (!geo.userData) geo.userData = {};
+  geo.userData.__spatialGrid = grid;
+  return grid;
+}
+
+function raycastSpatialMesh(mesh, raycaster, best) {
+  const grid = getMeshSpatialGrid(mesh);
+  if (!grid) return best;
+
+  _spInvMat.copy(mesh.matrixWorld).invert();
+  _spLocalOrigin.copy(raycaster.ray.origin).applyMatrix4(_spInvMat);
+  const lox = _spLocalOrigin.x;
+  const loy = _spLocalOrigin.y;
+  const loz = _spLocalOrigin.z;
+
+  const me = _spInvMat.elements;
+  const rdx = raycaster.ray.direction.x;
+  const rdy = raycaster.ray.direction.y;
+  const rdz = raycaster.ray.direction.z;
+  let ldx = me[0] * rdx + me[4] * rdy + me[8] * rdz;
+  let ldy = me[1] * rdx + me[5] * rdy + me[9] * rdz;
+  let ldz = me[2] * rdx + me[6] * rdy + me[10] * rdz;
+  const dirScale = Math.hypot(ldx, ldy, ldz);
+  if (!(dirScale > 1e-12)) return best;
+  ldx /= dirScale;
+  ldy /= dirScale;
+  ldz /= dirScale;
+
+  const tLocalMin = Math.max(0, Number.isFinite(raycaster.near) ? raycaster.near : 0) * dirScale;
+  const farLimit = best ? best.distance : (Number.isFinite(raycaster.far) ? raycaster.far : Infinity);
+  const tLocalMax = Number.isFinite(farLimit) ? farLimit * dirScale : Infinity;
+
+  const {
+    posArr, idxArr, minX, minY, minZ, maxX, maxY, maxZ,
+    nx, ny, nz, invDx, invDy, invDz, cellDx, cellDy, cellDz,
+    offsets, tris, triStamp
+  } = grid;
+
+  let tEnter = tLocalMin;
+  let tExit = tLocalMax;
+
+  if (Math.abs(ldx) < 1e-12) {
+    if (lox < minX || lox > maxX) return best;
+  } else {
+    const inv = 1 / ldx;
+    let t0 = (minX - lox) * inv;
+    let t1 = (maxX - lox) * inv;
+    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+    if (t0 > tEnter) tEnter = t0;
+    if (t1 < tExit) tExit = t1;
+    if (tEnter > tExit) return best;
+  }
+  if (Math.abs(ldy) < 1e-12) {
+    if (loy < minY || loy > maxY) return best;
+  } else {
+    const inv = 1 / ldy;
+    let t0 = (minY - loy) * inv;
+    let t1 = (maxY - loy) * inv;
+    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+    if (t0 > tEnter) tEnter = t0;
+    if (t1 < tExit) tExit = t1;
+    if (tEnter > tExit) return best;
+  }
+  if (Math.abs(ldz) < 1e-12) {
+    if (loz < minZ || loz > maxZ) return best;
+  } else {
+    const inv = 1 / ldz;
+    let t0 = (minZ - loz) * inv;
+    let t1 = (maxZ - loz) * inv;
+    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+    if (t0 > tEnter) tEnter = t0;
+    if (t1 < tExit) tExit = t1;
+    if (tEnter > tExit) return best;
+  }
+
+  let stamp = (grid.queryStamp + 1) >>> 0;
+  if (stamp === 0) {
+    triStamp.fill(0);
+    stamp = 1;
+  }
+  grid.queryStamp = stamp;
+
+  const sx = lox + ldx * tEnter;
+  const sy = loy + ldy * tEnter;
+  const sz = loz + ldz * tEnter;
+  let ix = Math.floor((sx - minX) * invDx);
+  let iy = Math.floor((sy - minY) * invDy);
+  let iz = Math.floor((sz - minZ) * invDz);
+  if (ix < 0) ix = 0; else if (ix >= nx) ix = nx - 1;
+  if (iy < 0) iy = 0; else if (iy >= ny) iy = ny - 1;
+  if (iz < 0) iz = 0; else if (iz >= nz) iz = nz - 1;
+
+  let stepX = 0, tDeltaX = Infinity, tMaxX = Infinity;
+  if (ldx > 1e-12) {
+    stepX = 1;
+    tDeltaX = cellDx / ldx;
+    tMaxX = tEnter + ((minX + (ix + 1) * cellDx) - sx) / ldx;
+  } else if (ldx < -1e-12) {
+    stepX = -1;
+    tDeltaX = -cellDx / ldx;
+    tMaxX = tEnter + ((minX + ix * cellDx) - sx) / ldx;
+  }
+  let stepY = 0, tDeltaY = Infinity, tMaxY = Infinity;
+  if (ldy > 1e-12) {
+    stepY = 1;
+    tDeltaY = cellDy / ldy;
+    tMaxY = tEnter + ((minY + (iy + 1) * cellDy) - sy) / ldy;
+  } else if (ldy < -1e-12) {
+    stepY = -1;
+    tDeltaY = -cellDy / ldy;
+    tMaxY = tEnter + ((minY + iy * cellDy) - sy) / ldy;
+  }
+  let stepZ = 0, tDeltaZ = Infinity, tMaxZ = Infinity;
+  if (ldz > 1e-12) {
+    stepZ = 1;
+    tDeltaZ = cellDz / ldz;
+    tMaxZ = tEnter + ((minZ + (iz + 1) * cellDz) - sz) / ldz;
+  } else if (ldz < -1e-12) {
+    stepZ = -1;
+    tDeltaZ = -cellDz / ldz;
+    tMaxZ = tEnter + ((minZ + iz * cellDz) - sz) / ldz;
+  }
+
+  let bestLocalT = tLocalMax;
+  let bestTri = -1;
+
+  while (true) {
+    const cell = (iz * ny + iy) * nx + ix;
+    const start = offsets[cell];
+    const end = offsets[cell + 1];
+    for (let k = start; k < end; k += 1) {
+      const tri = tris[k];
+      if (triStamp[tri] === stamp) continue;
+      triStamp[tri] = stamp;
+
+      const t3 = tri * 3;
+      const o0 = (idxArr ? idxArr[t3] : t3) * 3;
+      const o1 = (idxArr ? idxArr[t3 + 1] : t3 + 1) * 3;
+      const o2 = (idxArr ? idxArr[t3 + 2] : t3 + 2) * 3;
+      const x0 = posArr[o0], y0 = posArr[o0 + 1], z0 = posArr[o0 + 2];
+      const e1x = posArr[o1] - x0, e1y = posArr[o1 + 1] - y0, e1z = posArr[o1 + 2] - z0;
+      const e2x = posArr[o2] - x0, e2y = posArr[o2 + 1] - y0, e2z = posArr[o2 + 2] - z0;
+
+      const px = ldy * e2z - ldz * e2y;
+      const py = ldz * e2x - ldx * e2z;
+      const pz = ldx * e2y - ldy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      if (det > -1e-12 && det < 1e-12) continue;
+      const invDet = 1 / det;
+      const tx = lox - x0, ty = loy - y0, tz = loz - z0;
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < -1e-7 || u > 1 + 1e-7) continue;
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (ldx * qx + ldy * qy + ldz * qz) * invDet;
+      if (v < -1e-7 || u + v > 1 + 1e-7) continue;
+      const tHit = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (tHit >= tLocalMin && tHit < bestLocalT) {
+        bestLocalT = tHit;
+        bestTri = tri;
+      }
+    }
+
+    const tNext = tMaxX < tMaxY ? (tMaxX < tMaxZ ? tMaxX : tMaxZ) : (tMaxY < tMaxZ ? tMaxY : tMaxZ);
+    if ((bestTri >= 0 && tNext > bestLocalT + 1e-6) || tNext > tExit + 1e-6) break;
+    if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+      ix += stepX;
+      if (ix < 0 || ix >= nx) break;
+      tMaxX += tDeltaX;
+    } else if (tMaxY <= tMaxZ) {
+      iy += stepY;
+      if (iy < 0 || iy >= ny) break;
+      tMaxY += tDeltaY;
+    } else {
+      iz += stepZ;
+      if (iz < 0 || iz >= nz) break;
+      tMaxZ += tDeltaZ;
+    }
+  }
+
+  if (bestTri < 0) return best;
+
+  const t3 = bestTri * 3;
+  const o0 = (idxArr ? idxArr[t3] : t3) * 3;
+  const o1 = (idxArr ? idxArr[t3 + 1] : t3 + 1) * 3;
+  const o2 = (idxArr ? idxArr[t3 + 2] : t3 + 2) * 3;
+  const x0 = posArr[o0], y0 = posArr[o0 + 1], z0 = posArr[o0 + 2];
+  const e1x = posArr[o1] - x0, e1y = posArr[o1 + 1] - y0, e1z = posArr[o1 + 2] - z0;
+  const e2x = posArr[o2] - x0, e2y = posArr[o2 + 1] - y0, e2z = posArr[o2 + 2] - z0;
+  let fnx = e1y * e2z - e1z * e2y;
+  let fny = e1z * e2x - e1x * e2z;
+  let fnz = e1x * e2y - e1y * e2x;
+  const fnLen = Math.hypot(fnx, fny, fnz) || 1;
+  fnx /= fnLen; fny /= fnLen; fnz /= fnLen;
+
+  const worldPt = new THREE.Vector3(
+    lox + ldx * bestLocalT,
+    loy + ldy * bestLocalT,
+    loz + ldz * bestLocalT
+  ).applyMatrix4(mesh.matrixWorld);
+  return {
+    point: worldPt,
+    distance: bestLocalT / dirScale,
+    face: { normal: new THREE.Vector3(fnx, fny, fnz) },
+    faceIndex: bestTri,
+    object: mesh
+  };
+}
+
+function collectRaycastMeshes(targets) {
+  const meshes = [];
+  for (let i = 0; i < targets.length; i += 1) {
+    const t = targets[i];
+    if (!t) continue;
+    t.updateMatrixWorld(true);
+    t.traverse((child) => {
+      if (child.isMesh && child.geometry) meshes.push(child);
+    });
+  }
+  return meshes;
+}
+
+function raycastSpatialMeshes(raycaster, meshes) {
+  let best = null;
+  for (let i = 0; i < meshes.length; i += 1) {
+    best = raycastSpatialMesh(meshes[i], raycaster, best);
+  }
+  return best ? [best] : [];
+}
+
+function raycastSpatialTargets(raycaster, targets) {
+  const meshes = collectRaycastMeshes(targets);
+  return raycastSpatialMeshes(raycaster, meshes);
+}
+
 /* ------------------------------ surface projection helpers ------------------------------ */
 
 function withDoubleSideTargets(targets, fn) {
@@ -1277,51 +1645,50 @@ function makeConformingPatchGeometry(raycaster, targets, {
   const negDir = new THREE.Vector3();
   const hitNorm = new THREE.Vector3();
   let rayMisses = 0;
+  const targetMeshes = collectRaycastMeshes(targets);
 
-  withDoubleSideTargets(targets, () => {
-    for (let iv = 0; iv < rows; iv += 1) {
-      const v = iv / vSteps;
-      for (let iu = 0; iu < cols; iu += 1) {
-        const u = iu / uSteps;
-        const spec = sampleRay(u, v);
-        raycaster.set(spec.origin, spec.dir);
-        const hits = raycaster.intersectObjects(targets, true);
-        let px, py, pz;
-        if (hits.length > 0) {
-          const hit = hits[0];
-          negDir.copy(spec.dir).negate().normalize();
-          if (offsetAlongNegDir) {
-            px = hit.point.x + negDir.x * offset;
-            py = hit.point.y + negDir.y * offset;
-            pz = hit.point.z + negDir.z * offset;
-          } else {
-            if (hit.face && hit.face.normal) {
-              hitNorm.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).normalize();
-              if (hitNorm.dot(negDir) < 0) hitNorm.negate();
-              hitNorm.multiplyScalar(0.55).addScaledVector(negDir, 0.45).normalize();
-            } else {
-              hitNorm.copy(negDir);
-            }
-            px = hit.point.x + hitNorm.x * offset;
-            py = hit.point.y + hitNorm.y * offset;
-            pz = hit.point.z + hitNorm.z * offset;
-          }
+  for (let iv = 0; iv < rows; iv += 1) {
+    const v = iv / vSteps;
+    for (let iu = 0; iu < cols; iu += 1) {
+      const u = iu / uSteps;
+      const spec = sampleRay(u, v);
+      raycaster.set(spec.origin, spec.dir);
+      const hits = raycastSpatialMeshes(raycaster, targetMeshes);
+      let px, py, pz;
+      if (hits.length > 0) {
+        const hit = hits[0];
+        negDir.copy(spec.dir).negate().normalize();
+        if (offsetAlongNegDir) {
+          px = hit.point.x + negDir.x * offset;
+          py = hit.point.y + negDir.y * offset;
+          pz = hit.point.z + negDir.z * offset;
         } else {
-          rayMisses += 1;
-          px = spec.fallback.x;
-          py = spec.fallback.y;
-          pz = spec.fallback.z;
+          if (hit.face && hit.face.normal) {
+            hitNorm.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).normalize();
+            if (hitNorm.dot(negDir) < 0) hitNorm.negate();
+            hitNorm.multiplyScalar(0.55).addScaledVector(negDir, 0.45).normalize();
+          } else {
+            hitNorm.copy(negDir);
+          }
+          px = hit.point.x + hitNorm.x * offset;
+          py = hit.point.y + hitNorm.y * offset;
+          pz = hit.point.z + hitNorm.z * offset;
         }
-        const idx = (iv * cols + iu) * 3;
-        positions[idx] = px;
-        positions[idx + 1] = py;
-        positions[idx + 2] = pz;
-        const uvIdx = (iv * cols + iu) * 2;
-        uvs[uvIdx] = u;
-        uvs[uvIdx + 1] = v;
+      } else {
+        rayMisses += 1;
+        px = spec.fallback.x;
+        py = spec.fallback.y;
+        pz = spec.fallback.z;
       }
+      const idx = (iv * cols + iu) * 3;
+      positions[idx] = px;
+      positions[idx + 1] = py;
+      positions[idx + 2] = pz;
+      const uvIdx = (iv * cols + iu) * 2;
+      uvs[uvIdx] = u;
+      uvs[uvIdx + 1] = v;
     }
-  });
+  }
 
   for (let iv = 0; iv < vSteps; iv += 1) {
     for (let iu = 0; iu < uSteps; iu += 1) {
@@ -1606,8 +1973,7 @@ function textMaterialMarshalBadges() {
   });
 }
 
-/** High-DPI per-build instanceMaterial for F1 butterfly steering wheel telemetry OLED screen. */
-function makeSteeringOledMaterial() {
+function createSteeringOledTexture() {
   const canvas = makeCanvas(256, 128);
   const ctx = canvas.getContext('2d');
   if (ctx.clearRect) ctx.clearRect(0, 0, 256, 128);
@@ -1650,14 +2016,29 @@ function makeSteeringOledMaterial() {
   ctx.fillRect(12, 106, 208, 14);
 
   const tex = canvasTexture(canvas);
+  if (tex) {
+    if (!tex.userData) tex.userData = {};
+    tex.userData.shared = true;
+  }
+  return tex;
+}
+
+/** High-DPI per-build instanceMaterial for F1 butterfly steering wheel telemetry OLED screen (reuses cached TEX.steeringOled). */
+function makeSteeringOledMaterial() {
+  let tex = null;
+  if (typeof TEX !== 'undefined' && TEX) {
+    if (!TEX.steeringOled) TEX.steeringOled = createSteeringOledTexture();
+    tex = TEX.steeringOled;
+  } else {
+    tex = createSteeringOledTexture();
+  }
   return instanceMaterial(new THREE.MeshBasicMaterial({
     map: tex,
     toneMapped: false
   }));
 }
 
-/** Per-build instanceMaterial for slanted dark metallic radiator honeycomb core inside sidepod ducts. */
-function makeRadiatorCoreMaterial() {
+function createRadiatorCoreTexture() {
   const canvas = makeCanvas(256, 256);
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#090c10';
@@ -1676,6 +2057,22 @@ function makeRadiatorCoreMaterial() {
     ctx.fillRect(0, y, 256, 3);
   }
   const tex = canvasTexture(canvas, { repeat: [3, 2] });
+  if (tex) {
+    if (!tex.userData) tex.userData = {};
+    tex.userData.shared = true;
+  }
+  return tex;
+}
+
+/** Per-build instanceMaterial for slanted dark metallic radiator honeycomb core inside sidepod ducts (reuses cached TEX.radiatorCore). */
+function makeRadiatorCoreMaterial() {
+  let tex = null;
+  if (typeof TEX !== 'undefined' && TEX) {
+    if (!TEX.radiatorCore) TEX.radiatorCore = createRadiatorCoreTexture();
+    tex = TEX.radiatorCore;
+  } else {
+    tex = createRadiatorCoreTexture();
+  }
   return instanceMaterial(new THREE.MeshStandardMaterial({
     color: 0x20262e,
     map: tex,
@@ -2745,15 +3142,13 @@ function buildBodywork(model) {
       const fPt = mapFloorPt(-1.150, sign * 0.668);
       const podX = mapBodyX(-1.110);
       let podZ = sign * 0.375;
-      withDoubleSideTargets([sidepods[sign]], () => {
-        ray.set(new THREE.Vector3(podX, 0.340, sign * 1.10), new THREE.Vector3(0, 0, -sign));
-        const hits = ray.intersectObject(sidepods[sign], true);
-        if (hits.length > 0) {
-          podZ = hits[0].point.z - sign * 0.003;
-        } else {
-          floorStayMisses += 1;
-        }
-      });
+      ray.set(new THREE.Vector3(podX, 0.340, sign * 1.10), new THREE.Vector3(0, 0, -sign));
+      const hits = raycastSpatialTargets(ray, [sidepods[sign]]);
+      if (hits.length > 0) {
+        podZ = hits[0].point.z - sign * 0.003;
+      } else {
+        floorStayMisses += 1;
+      }
       const stayA = new THREE.Vector3(fPt.x, 0.115, fPt.z - sign * 0.004);
       const stayB = new THREE.Vector3(podX, 0.340, podZ);
       const stayMid = stayA.clone().lerp(stayB, 0.5);
@@ -3905,11 +4300,11 @@ function buildBodywork(model) {
     // Tiny forward machined pitot tube / static aerial array at exact #41 W17 nose anchor (xF-0.25, y≈0.49).
     const pitotX = xF - 0.25;
     let pitotBaseY = 0.490;
-    withDoubleSideTargets([monocoque], () => {
+    {
       ray.set(new THREE.Vector3(pitotX, 0.90, 0), downDir);
-      const hits = ray.intersectObject(monocoque, true);
+      const hits = raycastSpatialTargets(ray, [monocoque]);
       if (hits.length > 0) pitotBaseY = hits[0].point.y - 0.004;
-    });
+    }
     const pitotStem = makeAirfoilSweepGeometry(
       [
         new THREE.Vector3(pitotX, pitotBaseY, 0),
@@ -4029,16 +4424,18 @@ function buildBodywork(model) {
         }
       }));
 
-      withDoubleSideTargets([podMesh, engineCover], () => {
-        const probeDownTangent = (targetObj, px, pz) => {
+      {
+        const podMeshes = collectRaycastMeshes([podMesh]);
+        const coverMeshes = collectRaycastMeshes([engineCover]);
+        const probeDownTangent = (targetMeshes, px, pz) => {
           ray.set(new THREE.Vector3(px, 1.05, pz), downDir);
-          const hC = ray.intersectObject(targetObj, true);
+          const hC = raycastSpatialMeshes(ray, targetMeshes);
           if (!hC.length) return null;
           const yC = hC[0].point.y;
           ray.set(new THREE.Vector3(px + 0.022, 1.05, pz), downDir);
-          const hX = ray.intersectObject(targetObj, true);
+          const hX = raycastSpatialMeshes(ray, targetMeshes);
           ray.set(new THREE.Vector3(px, 1.05, pz + 0.022), downDir);
-          const hZ = ray.intersectObject(targetObj, true);
+          const hZ = raycastSpatialMeshes(ray, targetMeshes);
           const dxY = hX.length ? (hX[0].point.y - yC) / 0.022 : 0;
           const dzY = hZ.length ? (hZ[0].point.y - yC) / 0.022 : 0;
           bladeNorm.set(-clamp(dxY, -0.7, 0.7), 1, -clamp(dzY, -0.7, 0.7)).normalize();
@@ -4053,7 +4450,7 @@ function buildBodywork(model) {
           const frac = k / 10;
           const lx = mapBodyX(lerp(0.04, -0.60, frac));
           const lz = sign * lerp(0.556, 0.504, frac);
-          const hit = probeDownTangent(podMesh, lx, lz) || probeDownTangent(engineCover, lx, lz);
+          const hit = probeDownTangent(podMeshes, lx, lz) || probeDownTangent(coverMeshes, lx, lz);
           if (k % 2 === 0) {
             const idx = k / 2;
             const louvre = new THREE.Mesh(sidepodSlatGeo, MAT.paintDeep);
@@ -4082,13 +4479,13 @@ function buildBodywork(model) {
           const frac = (i + 0.5) / 10;
           const gx = mapBodyX(lerp(-0.58, -1.22, frac));
           ray.set(ecOriginAt(gx, frac, 0), ecDir);
-          const hC = ray.intersectObject(engineCover, true);
+          const hC = raycastSpatialMeshes(ray, coverMeshes);
           if (!hC.length) continue;
           const pC = hC[0].point;
           ray.set(ecOriginAt(gx + 0.025, frac, 0), ecDir);
-          const hFwd = ray.intersectObject(engineCover, true);
+          const hFwd = raycastSpatialMeshes(ray, coverMeshes);
           ray.set(ecOriginAt(gx, frac, 0.018), ecDir);
-          const hUp = ray.intersectObject(engineCover, true);
+          const hUp = raycastSpatialMeshes(ray, coverMeshes);
 
           // Construct exact orthonormal tangent basis (X=forward along flank, Z=transverse across slot, Y=outward normal).
           slatBasisX.copy(hFwd.length ? hFwd[0].point.clone().sub(pC) : new THREE.Vector3(1, 0, 0)).normalize();
@@ -4109,7 +4506,7 @@ function buildBodywork(model) {
           g.applyMatrix4(slatMat);
           extraSlatGeos.push(g);
         }
-      });
+      }
     }
     engineSlatGeo.dispose();
     const ventBacking = new THREE.Mesh(mergeBufferGeometries(ventBackGeos), ventBackingMat);

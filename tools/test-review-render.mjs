@@ -400,7 +400,7 @@ function mesh(material) {
       coreSrc + '\n' + assetDisk + '\n' +
       'if (overrideAssetFn) { buildCarAssetGeometry = overrideAssetFn; }\n' +
       carSrc + '\n' + dynSrc + '\n' +
-      'return { CAR, S, MAT, state, beginCarBuild, disposeGroupChildren, buildBodywork, initCarAssets, updateCar, buildBodyworkProfiles };'
+      'return { CAR, S, MAT, state, beginCarBuild, disposeGroupChildren, buildBodywork, initCarAssets, applyXray, updateCar, buildBodyworkProfiles, raycastSpatialTargets };'
     );
     const env = harness(
       THREE, MAT, S, fakeCanvas, () => new THREE.Texture(), overrideAssetFn, Buffer
@@ -560,6 +560,58 @@ function mesh(material) {
     check('all 6 sidepod cooling louvres sit proud above sculpted shoulder',
       louvresAbove === 6,
       `${louvresAbove}/6 proud`);
+
+    // P3-1: cockpit-windscreen must preserve renderOrder === 4 after applyXray(true) -> applyXray(false).
+    const windscreen = bw.getObjectByName('cockpit-windscreen');
+    const wsOrderBefore = windscreen ? windscreen.renderOrder : -1;
+    const monoOrderBefore = mono ? mono.renderOrder : -1;
+    env.state.xray = true;
+    env.applyXray(true);
+    const wsOrderXray = windscreen ? windscreen.renderOrder : -1;
+    env.state.xray = false;
+    env.applyXray(true);
+    const wsOrderAfter = windscreen ? windscreen.renderOrder : -1;
+    const monoOrderAfter = mono ? mono.renderOrder : -1;
+    check('cockpit-windscreen preserves renderOrder === 4 after applyXray(true)->applyXray(false)',
+      wsOrderBefore === 4 && wsOrderXray === 4 && wsOrderAfter === 4 && monoOrderBefore === 0 && monoOrderAfter === 0,
+      `ws=[${wsOrderBefore},${wsOrderXray},${wsOrderAfter}] mono=[${monoOrderBefore},${monoOrderAfter}]`);
+
+    // P2-3: Spatial grid raycast matches brute-force THREE.Raycaster identically across bodywork targets.
+    {
+      const probeSpecs = [
+        { target: mono, origin: new THREE.Vector3(dims.xF + 0.35, 0.95, 0.04), dir: new THREE.Vector3(0, -1, 0) },
+        { target: mono, origin: new THREE.Vector3(dims.xF - 0.50, 0.35, 0.55), dir: new THREE.Vector3(0, 0, -1) },
+        { target: spR, origin: new THREE.Vector3(-0.20, 0.38, 1.15), dir: new THREE.Vector3(0, 0, -1) },
+        { target: spR, origin: new THREE.Vector3(-0.25, 1.05, 0.53), dir: new THREE.Vector3(0, -1, 0) },
+        { target: cover, origin: new THREE.Vector3(-1.20, 0.74, 0.45), dir: new THREE.Vector3(0, 0, -1) },
+        { target: cover, origin: new THREE.Vector3(-0.90, 0.85, 0.62), dir: new THREE.Vector3(0, -0.52, -0.854).normalize() },
+        { target: bw.getObjectByName('front-wing-static'), origin: new THREE.Vector3(dims.xF + 0.55, 0.32, 0.95), dir: new THREE.Vector3(0, 0, -1) },
+        { target: bw.getObjectByName('rear-wing-static'), origin: new THREE.Vector3(dims.xR - 0.48, 0.80, 0.70), dir: new THREE.Vector3(0, 0, -1) }
+      ];
+      let maxErr = 0;
+      let matched = 0;
+      for (const spec of probeSpecs) {
+        const origSide = spec.target.material.side;
+        spec.target.material.side = THREE.DoubleSide;
+        ray.set(spec.origin, spec.dir);
+        const refHits = ray.intersectObject(spec.target, true);
+        spec.target.material.side = origSide;
+        const fastHits = env.raycastSpatialTargets(ray, [spec.target]);
+        if (refHits.length > 0 && fastHits.length > 0) {
+          const err = refHits[0].point.distanceTo(fastHits[0].point);
+          maxErr = Math.max(maxErr, err);
+          if (err < 1e-5) matched += 1;
+        }
+      }
+      check('spatial grid raycaster matches brute-force THREE.Raycaster (< 1e-5 m) on all bodywork targets',
+        matched === probeSpecs.length && maxErr < 1e-5,
+        `matched=${matched}/${probeSpecs.length} maxErr=${maxErr.toExponential(2)}m`);
+    }
+
+    // P3-4: Closed tyre MAT.rubber uses FrontSide and omits invalid MeshStandardMaterial.reflectivity.
+    check('MAT.rubber keeps FrontSide and omits invalid reflectivity property',
+      env.MAT.rubber.side === THREE.FrontSide && !Object.prototype.hasOwnProperty.call(env.MAT.rubber, 'reflectivity'),
+      `side=${env.MAT.rubber.side} reflectivity=${env.MAT.rubber.reflectivity}`);
 
     // B5.4 material-release contract: >= 3 per-build instanceMaterials created & 100% disposed on rebuild.
     const createdMat = env.CAR.assets.lastBuild.instanceMaterialCreated;

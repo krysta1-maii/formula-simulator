@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; font-src data:;">
   <title>Formula Simulator · FS-01 动态实验台</title>
   <meta name="description" content="F1 车辆动力学交互实验台：七柱台架激励、载荷敏感轮胎与制动、空气动力学压力中心与稳态配平、双场地实时遥测与宽幅时域示波坞。">
   <meta name="theme-color" content="#06090d">
@@ -3220,8 +3221,8 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <div class="modal-kicker">MODEL NOTES / 7-POST &amp; MANEUVER TEST RIG</div>
-          <h2 id="modalTitle">FS-01 动态实验台（七柱台架 + 轮胎制动 + 空气动力学与稳态配平）</h2>
+          <div class="modal-kicker">MODEL NOTES / v0.8.0 · 2026 F1 7-POST &amp; MANEUVER RIG</div>
+          <h2 id="modalTitle">FS-01 动态实验台 · v0.8.0（2026 扭杆悬架、主动气动与 100 Hz 瞬态回放）</h2>
         </div>
         <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -3230,34 +3231,34 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
       <div class="modal-body">
         <div class="modal-cols">
           <section>
-            <h3><span>01</span>本期范围（P3 空气动力学、稳态配平与视觉交互升级）</h3>
-            <p>本页面在 <b>P1（五层架构 + 七柱台 + 示波器）</b>、<b>P2（轮胎配方 + 四轮驱动制动 + 呼吸摩擦圆）</b> 与 <b>P3（空气动力学与稳态配平）</b> 之上完成视觉与交互升级：采用离线高精地面效应 F1 压缩网格、内存三维软灯箱真 HDR 反射、左栏三段页签与底部中央宽幅示波坞。</p>
+            <h3><span>01</span>v0.8.0 核心特性与 2026 FIA F1 模型</h3>
+            <p>本版本基于 <b>2026 FIA F1 规则</b> 与 <b>500 Hz 刚体动力学引擎</b> 构建完整离线交互实验台，集成离线高精压缩车身网格、内存三维软灯箱真 HDR 反射、同轴扭杆悬架受力可视化、气动稳态配平与 100 Hz 三维瞬态回放：</p>
             <ul class="check-list-static">
-              <li>空气动力学（<code>07-aero.js</code>）：总下压力 D = ½ρC<sub>L</sub>A‖v<sub>rel</sub>‖² 沿路面 −n 作用于由 <code>aeroBalance</code> 决定的压力中心 r<sub>CoP</sub>，阻力 F<sub>d</sub> = −½ρC<sub>D</sub>A‖v<sub>rel</sub>‖v<sub>rel</sub> 作用于质心，统一经 <code>simApplyForceAt(..., 'aero')</code> 汇入车体，通过悬架压缩影响四轮法向载荷（绝不重复直接叠加至轮载）</li>
-              <li>稳态工作点配平器（<code>08-trim.js</code>）：支持 <code>cruise</code>（直道高速巡航）与 <code>corner</code>（稳态定弯巡航）全非线性牛顿配平，精确反解初始车高、俯仰、侧倾、侧偏角、转角、油门与四轮转速；暂停态拖动车速可实时预览气动压缩，超包线自动报告极限侧向 G 与先饱和轴（推头 vs 甩尾）</li>
-              <li>三大高速复合实验：<code>300→80 重刹</code>（下压力衰减尾段抱死）、<code>290 吃路肩</code>（气动压缩叠加路肩触底）、<code>90 慢弯 vs 240 快弯阶跃转向</code>（机械平衡 vs 气动平衡对比）</li>
-              <li>可视化与复盘：静态调校特征卡点亮第三根标尺「气动平衡」，底部宽幅示波坞支持四轮完整游标读数与 A/B 叠图，呼吸摩擦圆支持 3 秒历史尾迹</li>
+              <li><b>2026 FIA F1 车身与尺度</b>：标准轴距 <code>3.40 m</code>、前/后轮距 <code>1.60 / 1.51 m</code>、前/后胎宽 <code>280 / 375 mm</code>、轮径 <code>R = 0.355 m</code>；配备主动三片式前/后翼（取消下层梁翼 Beam Wing）、平底阶梯地板与 W17 破风地板侧板（Floor Boards），以及 Bell HP77 气动头盔与蝴蝶方向盘驾驶舱</li>
+              <li><b>同轴钛合金扭杆悬架与三层受力可视化</b>：前推杆 / 后拉杆双横臂摇臂驱动同轴钛合金扭杆与独立细长液压减震筒；透明剖视（<code>X</code>）下实时呈现螺旋检扭条纹、剪切应力热力着色、3D 弧形恢复扭矩箭与摇臂外端 1:1 角度游标盘，并在右侧 <code>#elasticCard</code> 同步输出四轮扭杆、减震器、触底限位与前后防倾杆遥测</li>
+              <li><b>空气动力学与稳态配平（<code>07-aero.js</code> / <code>08-trim.js</code>）</b>：总下压力作用于由 <code>aeroBalance</code> 决定的压力中心 r<sub>CoP</sub>，气动阻力作用于质心，统一经 <code>simApplyForceAt(..., 'aero')</code> 汇入车体；支持 <code>cruise</code> / <code>corner</code> 非线性牛顿配平与三大高速复合实验（300→80 重刹、290 吃路肩、90 vs 240 阶跃转向）</li>
+              <li><b>慢放、单步与 100 Hz 三维回放定格</b>：支持 <code>0.05×–2×</code> 多倍速播放、<code>±10 ms</code> 精确单步与 6 秒 100 Hz 三维姿态/受力无损定格回放；底部宽幅示波坞支持双向拖动/点击定格与 A/B 基准叠图对比</li>
             </ul>
-            <p class="muted-note">模型边界显式声明：P3 采用固定 C<sub>L</sub>/C<sub>D</sub> 与固定纵轴压力中心（不随车高/俯仰失速）；后轴限滑差速器 LSD、车高敏感地面效应气动图谱（海豚跳 Porpoising）、非簧载高频轮跳质量及叉臂几何抗俯冲/抗后蹲分流留待 P4（0.8.0+）模块化选装。</p>
+            <p class="muted-note">模型边界显式声明：当前采用固定 C<sub>L</sub>/C<sub>D</sub> 与固定纵轴压力中心（不含随车高失速与海豚跳 Porpoising）、开放式后轴差速（无主动限滑 LSD）及 6-DOF 刚体簧载架构（不含独立非簧载高频轮跳质量与叉臂几何抗俯冲/抗后蹲分流），便于后续按需模块化扩展。</p>
           </section>
 
           <section>
-            <h3><span>02</span>气动、轮胎与两阶段动力学方程</h3>
-            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。系统严格满足「t = 0 工作点配平 → t &gt; 0 自由积分（500 Hz）」两阶段语义：配平器只求解初值 (x<sub>0</sub>, u<sub>0</sub>)，绝不改写 <code>setup</code> 标定的扭杆预载角与减震筒基准长；运行中按 u(t) = u<sub>0</sub> + Δu(t) 叠加输入激励：</p>
-            <div class="eq">D = ½ρ C<sub>L</sub>A ‖v<sub>rel</sub>‖²,&nbsp;&nbsp; x<sub>CoP</sub> = (p<sub>f</sub> − 0.5)L<br>F<sub>d</sub> = −½ρ C<sub>D</sub>A ‖v<sub>rel</sub>‖ v<sub>rel</sub>,&nbsp;&nbsp; M<sub>a</sub> = (r<sub>CoP</sub> − r<sub>CG</sub>) × (0, −D, 0)</div>
+            <h3><span>02</span>同轴扭杆、气动与两阶段动力学方程</h3>
+            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。系统严格执行「t = 0 工作点配平 → t &gt; 0 自由积分（500 Hz）」两阶段语义：配平器只求解初值 (x<sub>0</sub>, u<sub>0</sub>)，绝不改写 <code>setup</code> 标定的扭杆预载角 θ<sub>ref</sub> 与减震筒基准长；四轮弹性力由同轴扭杆刚度 K<sub>tb</sub> 与独立液压阻尼共同构成：</p>
+            <div class="eq">F<sub>tb</sub> = −K<sub>tb</sub> · (θ − θ<sub>ref</sub>) · (dθ/dy),&nbsp;&nbsp; T<sub>tb</sub> = −K<sub>tb</sub> · (θ − θ<sub>ref</sub>)<br>D = ½ρ C<sub>L</sub>A ‖v<sub>rel</sub>‖²,&nbsp;&nbsp; x<sub>CoP</sub> = (p<sub>f</sub> − 0.5)L,&nbsp;&nbsp; M<sub>a</sub> = (r<sub>CoP</sub> − r<sub>CG</sub>) × (0, −D, 0)</div>
             <p>每个车轮结合载荷敏感摩擦椭圆与半隐式自转积分，确保高速重刹下压力衰减抱死、弯中联合滑移极限与 0 km/h 防倒转驻车均由真实物理因果自然涌现：</p>
             <div class="eq">F<sub>max,i</sub> = μ<sub>i</sub>(N<sub>i</sub>) N<sub>i</sub>,&nbsp;&nbsp; I<sub>w,i</sub> dω<sub>i</sub>/dt = T<sub>drive,i</sub> − F<sub>x,i</sub>R<sub>w</sub> − T<sub>rr,i</sub> − T<sub>brake,i</sub></div>
-            <p>所有悬架法向力、触底限位力、轮胎切向力与气动力/阻力统一通过单入口 <code>simApplyForceAt</code> 汇入绕质心合外力与四桶力矩（normal / friction / impulse / aero）。</p>
+            <p>所有扭杆/防倾杆法向力、触底限位力、轮胎切向力与气动力/阻力统一经单入口 <code>simApplyForceAt</code> 汇入绕质心合外力与四桶力矩（normal / friction / impulse / aero）。</p>
           </section>
         </div>
 
         <section class="modal-wide">
-          <h3><span>03</span>P3 与初版 11 条验收闭环映射</h3>
+          <h3><span>03</span>v0.8.0 验收闭环与不变量映射</h3>
           <div class="acceptance-grid">
-            <div class="acceptance-item"><span class="acc-num">A</span><div><b>气动平方律与平衡隔离</b><p>v = 0 下压力严格为 0；D 随 v² 精确增长；调节 <code>aeroBalance</code> 保持总下压力不变，仅改变压力中心位置与俯仰力矩，绝不重复叠加至轮载。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">B</span><div><b>直道/定弯稳态配平</b><p>300 km/h 直道巡航与 220 km/h · 2.0 G 定弯配平零扰动自由运行 1.0 s，车速与姿态漂移均 &lt; 10⁻³；超抓地力包线准确报告最大 G 与先饱和轴。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">C</span><div><b>高速复合 F1 实验</b><p>复现 300→80 km/h 尾段掉下压力抱死、290 km/h 高速吃路肩触发触底限位告警，以及 90 vs 240 km/h 机械/气动平衡差异对比。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">D</span><div><b>初版 11 条全量通过</b><p>静力平衡、防倾杆、连杆几何、后轴驱动、转向侧偏、联合摩擦椭圆、气动三条、斜坡受力与 60/144 Hz 帧率无关 11/11 自动化全绿。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">A</span><div><b>2026 封装与扭杆三层受力</b><p>全量内部件严格收容于车身包络内（<code>outside = 0</code>），扭杆 1:1 外置游标与连续螺旋检扭纹精确闭合，前后 ARB 侧倾极性一致且 0% 刚度保持中性。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">B</span><div><b>气动平方律与稳态配平</b><p>v = 0 下压力严格为 0；300 km/h 直道与 220 km/h · 2.0 G 定弯配平零扰动运行 1.0 s 漂移 &lt; 10⁻³；超抓地包线准确报告极限侧向 G 与先饱和轴。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">C</span><div><b>100 Hz 回放与高速复合实验</b><p>6 秒 100 Hz 环形回放定格无损还原三维姿态、弹性件遥测与扭矩箭而不扰动实时积分器；完整复现重刹抱死、高速吃路肩触底与慢/快弯平衡切换。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">D</span><div><b>全量自动化回归通过</b><p>静力平衡、防倾杆、连杆几何、后轴驱动、转向侧偏、摩擦椭圆、气动三条、斜坡受力、极限尺寸缩放与 60/144 Hz 帧率无关全套验证全绿。</p></div></div>
           </div>
         </section>
 
@@ -3269,22 +3270,23 @@ button:focus-visible, summary:focus-visible, .chip:focus-visible, .tool-btn:focu
             <ul class="selftest-list" id="selfTestList"></ul>
           </section>
           <section>
-            <h3><span>05</span>操作与约定</h3>
+            <h3><span>05</span>操作与快捷键</h3>
             <ul class="key-list">
-              <li><span>拖动</span> 环绕观察，滚轮以光标为中心缩放，右键/中键或 Shift+拖动平移，双击重置</li>
-              <li><span>画布键盘</span> 聚焦画布后，方向键旋转，Shift+方向键平移，+ / − 或 PageUp / PageDown 缩放</li>
-              <li><span>1 – 5</span> 切换三分之四、侧视、前视、后视、顶视；<span>O</span> 切换正交/透视，<span>R</span> 重置视角，<span>Z</span> 纯净视口</li>
-              <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆），<span>L</span> 机构标签，<span>T</span> 渲染轮胎</li>
-              <li><span>F</span> 轮载矢量，<span>G</span> 质心，<span>H</span> 水平路面，<span>空格</span> 暂停/继续（焦点不在控件上时）</li>
-              <li><span>, / .</span> 或 <span>[ / ]</span> 单步回退/前进 ±10 ms，<span>− / =</span> 调节回放倍率（0.05×–2×），点击/拖动示波器波形定格 3D 姿态与受力</li>
-              <li><span>精调与对比</span> 点击任意参数数值直接输入，双击滑块复位默认值；跑完实验后在底部示波坞点“锁定基准 A”同屏对比</li>
+              <li><span>拖动 / 滚轮</span> 环绕观察与光标中心缩放，右键/中键或 Shift+拖动平移，双击重置视角</li>
+              <li><span>画布键盘</span> 聚焦三维画布后，方向键旋转，Shift+方向键平移，+ / − 或 PageUp / PageDown 缩放</li>
+              <li><span>1 – 5 / O / R / Z</span> 切换三分之四、侧、前、后、顶视；<code>O</code> 正交/透视，<code>R</code> 重置视角，<code>Z</code> 纯净视口</li>
+              <li><span>X / M / L / T</span> <code>X</code> 车身透明剖视，<code>M</code> 机构剖视巡检（转向 → 传动 → 前/后防倾杆），<code>L</code> 机构标签，<code>T</code> 渲染轮胎</li>
+              <li><span>F / G / H / I</span> <code>F</code> 轮载矢量与 3D 扭矩箭，<code>G</code> 质心投影，<code>H</code> 水平路面，<code>I</code> 垂向脉冲激励</li>
+              <li><span>Space / , [ / . ] / - =</span> <code>Space</code> 暂停/继续，<code>,</code> / <code>[</code> 回退 −10 ms，<code>.</code> / <code>]</code> 前进 +10 ms，<code>-</code> / <code>=</code> 切换倍率（0.05×–2×）</li>
+              <li><span>示波器回放</span> 点击/拖动 <code>#oscCanvas</code> 波形定格三维姿态；聚焦后支持 <code>←</code>/<code>→</code> 逐帧、<code>Shift+←/→</code> 10 帧快移、<code>Home</code>/<code>End</code> 首尾帧、<code>双击</code> 回实时</li>
+              <li><span>? / Esc / 精调</span> <code>?</code> 打开模型说明，<code>Esc</code> 关闭弹窗或退出定格；点击参数数值直输，双击滑块复位，支持“锁定基准 A”同屏对比</li>
             </ul>
-            <p class="muted-note">所有几何、离线压缩网格、纹理、示波器与渲染均在本地生成，页面完全离线运行。使用 Three.js r149（MIT License）。</p>
+            <p class="muted-note">所有几何、离线压缩网格、纹理、示波器与渲染均在本地生成，启用离线 CSP 零外联运行。使用 Three.js r149（MIT License）。</p>
           </section>
         </div>
         <div class="modal-foot">
           <span>Formula Simulator · 动态实验台 v0.8.0 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
-          <span>七柱台 / 轮胎摩擦圆 / 空气动力学 / 稳态配平与宽幅示波坞</span>
+          <span>2026 F1 扭杆悬架 / 七柱台 / 气动配平 / 100 Hz 瞬态回放</span>
         </div>
       </div>
     </div>
@@ -13249,27 +13251,31 @@ function updateOverlays(model) {
     S.roadGroup.localToWorld(_cgProjTmp);
     S.projWorld.copy(_cgProjTmp);
 
-    S.cgMarker.position.copy(S.cgWorld);
-    S.cgHalo.position.copy(S.cgWorld);
-    S.cgHalo.quaternion.copy(S.camera.quaternion);
-    const linePositions = S.cgLine.geometry.attributes.position;
-    linePositions.setXYZ(0, S.cgWorld.x, S.cgWorld.y, S.cgWorld.z);
-    linePositions.setXYZ(1, S.projWorld.x, S.projWorld.y, S.projWorld.z);
-    linePositions.needsUpdate = true;
-    S.cgLine.geometry.computeBoundingSphere();
-    S.cgLine.computeLineDistances();
-
-    _roadNormalOffset.set(0, 0.006, 0).applyQuaternion(S.roadGroup.quaternion);
-    S.cgProjection.position.copy(S.projWorld).add(_roadNormalOffset);
-    S.cgProjection.quaternion.copy(S.roadGroup.quaternion).multiply(_ringFlatQuat);
-    // crossGeom is already authored in the X-Z road plane; keep it coplanar with the pad.
-    S.cgProjectionCross.position.copy(S.projWorld).add(_roadNormalOffset);
-    S.cgProjectionCross.quaternion.copy(S.roadGroup.quaternion);
-
     const cgVisible = Boolean(state.showCG);
     S.cgOverlay.visible = cgVisible;
     S.cgProjection.visible = cgVisible;
     S.cgProjectionCross.visible = cgVisible;
+
+    if (cgVisible) {
+      S.cgMarker.position.copy(S.cgWorld);
+      S.cgHalo.position.copy(S.cgWorld);
+      S.cgHalo.quaternion.copy(S.camera.quaternion);
+      if (S.cgLine && S.cgLine.visible) {
+        const linePositions = S.cgLine.geometry.attributes.position;
+        linePositions.setXYZ(0, S.cgWorld.x, S.cgWorld.y, S.cgWorld.z);
+        linePositions.setXYZ(1, S.projWorld.x, S.projWorld.y, S.projWorld.z);
+        linePositions.needsUpdate = true;
+        S.cgLine.geometry.computeBoundingSphere();
+        S.cgLine.computeLineDistances();
+      }
+
+      _roadNormalOffset.set(0, 0.006, 0).applyQuaternion(S.roadGroup.quaternion);
+      S.cgProjection.position.copy(S.projWorld).add(_roadNormalOffset);
+      S.cgProjection.quaternion.copy(S.roadGroup.quaternion).multiply(_ringFlatQuat);
+      // crossGeom is already authored in the X-Z road plane; keep it coplanar with the pad.
+      S.cgProjectionCross.position.copy(S.projWorld).add(_roadNormalOffset);
+      S.cgProjectionCross.quaternion.copy(S.roadGroup.quaternion);
+    }
   }
 
   // P3-2: Aerodynamic Centre of Pressure (CoP) marker & downward downforce vector.
@@ -15585,39 +15591,6 @@ function initCarAssets() {
       envMapIntensity: 0.42
     });
   }
-  if (!MAT.rubberSidewall) {
-    MAT.rubberSidewall = new THREE.MeshStandardMaterial({
-      color: 0x0a0c10,
-      metalness: 0.02,
-      roughness: 0.80,
-      envMapIntensity: 0.20,
-      side: THREE.DoubleSide
-    });
-  }
-  if (!MAT.rimLip) {
-    MAT.rimLip = new THREE.MeshStandardMaterial({
-      color: 0x9aa4b2,
-      metalness: 0.95,
-      roughness: 0.18,
-      envMapIntensity: 1.05
-    });
-  }
-  if (!MAT.nutLeft) {
-    MAT.nutLeft = new THREE.MeshStandardMaterial({
-      color: 0xd92626,
-      metalness: 0.82,
-      roughness: 0.24,
-      envMapIntensity: 0.9
-    });
-  }
-  if (!MAT.nutRight) {
-    MAT.nutRight = new THREE.MeshStandardMaterial({
-      color: 0x1d6ee0,
-      metalness: 0.82,
-      roughness: 0.24,
-      envMapIntensity: 0.9
-    });
-  }
   if (!MAT.alcantara) {
     MAT.alcantara = new THREE.MeshStandardMaterial({
       color: 0x13161c,
@@ -15679,10 +15652,6 @@ function initCarAssets() {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2
     });
-  }
-  if (MAT.rubber) {
-    MAT.rubber.side = THREE.DoubleSide;
-    MAT.rubber.reflectivity = 0.0;
   }
 
   CAR.shared.initialized = true;
@@ -15850,6 +15819,7 @@ function registerShellGroup(group) {
   group.traverse((object) => {
     if (!object.isMesh) return;
     object.userData.originalMaterial = object.material;
+    object.userData.originalRenderOrder = object.renderOrder;
     object.userData.isShell = true;
     CAR.shellMeshes.push(object);
   });
@@ -15871,7 +15841,7 @@ function applyXray(force = false) {
       mesh.visible = !enabled;
     } else {
       mesh.material = enabled ? MAT.xray : mesh.userData.originalMaterial;
-      mesh.renderOrder = enabled ? 4 : 0;
+      mesh.renderOrder = enabled ? 4 : (mesh.userData.originalRenderOrder || 0);
     }
   }
 }
@@ -16463,6 +16433,410 @@ function makeFlatShape(points, material, { rotateFlat = true, y = 0 } = {}) {
   return mesh;
 }
 
+/* ------------------------------ spatial raycast accelerator ------------------------------ */
+
+const _spInvMat = new THREE.Matrix4();
+const _spLocalOrigin = new THREE.Vector3();
+
+/**
+ * Lightweight zero-dependency local-space 3D uniform spatial grid for exact
+ * double-sided ray-triangle intersection (3D DDA traversal). Cached on
+ * geometry.userData.__spatialGrid so each target mesh is indexed once per build
+ * and GC'd cleanly when the geometry is disposed.
+ */
+function getMeshSpatialGrid(mesh) {
+  const geo = mesh && mesh.geometry;
+  if (!geo || !geo.attributes || !geo.attributes.position) return null;
+  if (geo.userData && geo.userData.__spatialGrid) return geo.userData.__spatialGrid;
+
+  const posAttr = geo.attributes.position;
+  const posArr = posAttr.array;
+  const indexAttr = geo.index;
+  const idxArr = indexAttr ? indexAttr.array : null;
+  const triCount = idxArr ? ((idxArr.length / 3) | 0) : ((posAttr.count / 3) | 0);
+  if (triCount <= 0) return null;
+
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const vCount = posAttr.count;
+  for (let i = 0; i < vCount; i += 1) {
+    const o = i * 3;
+    const x = posArr[o], y = posArr[o + 1], z = posArr[o + 2];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  const pad = 1e-4;
+  minX -= pad; minY -= pad; minZ -= pad;
+  maxX += pad; maxY += pad; maxZ += pad;
+  const sizeX = Math.max(maxX - minX, 1e-4);
+  const sizeY = Math.max(maxY - minY, 1e-4);
+  const sizeZ = Math.max(maxZ - minZ, 1e-4);
+
+  let nx = 1, ny = 1, nz = 1;
+  if (triCount > 48) {
+    const vol = Math.max(sizeX, 0.02) * Math.max(sizeY, 0.02) * Math.max(sizeZ, 0.02);
+    const targetCells = Math.max(512, Math.min(8192, Math.round(triCount * 0.75)));
+    const cellSize = Math.cbrt(vol / targetCells);
+    nx = Math.max(1, Math.min(64, Math.ceil(sizeX / cellSize)));
+    ny = Math.max(1, Math.min(64, Math.ceil(sizeY / cellSize)));
+    nz = Math.max(1, Math.min(64, Math.ceil(sizeZ / cellSize)));
+  }
+
+  const invDx = nx / sizeX;
+  const invDy = ny / sizeY;
+  const invDz = nz / sizeZ;
+  const cellCount = nx * ny * nz;
+  const counts = new Int32Array(cellCount);
+  const eps = 1e-5;
+
+  for (let t = 0; t < triCount; t += 1) {
+    const t3 = t * 3;
+    const o0 = (idxArr ? idxArr[t3] : t3) * 3;
+    const o1 = (idxArr ? idxArr[t3 + 1] : t3 + 1) * 3;
+    const o2 = (idxArr ? idxArr[t3 + 2] : t3 + 2) * 3;
+    const x0 = posArr[o0], y0 = posArr[o0 + 1], z0 = posArr[o0 + 2];
+    const x1 = posArr[o1], y1 = posArr[o1 + 1], z1 = posArr[o1 + 2];
+    const x2 = posArr[o2], y2 = posArr[o2 + 1], z2 = posArr[o2 + 2];
+
+    const tx0 = (x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2)) - eps;
+    const tx1 = (x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2)) + eps;
+    const ty0 = (y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2)) - eps;
+    const ty1 = (y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2)) + eps;
+    const tz0 = (z0 < z1 ? (z0 < z2 ? z0 : z2) : (z1 < z2 ? z1 : z2)) - eps;
+    const tz1 = (z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2)) + eps;
+
+    let ix0 = Math.floor((tx0 - minX) * invDx);
+    let ix1 = Math.floor((tx1 - minX) * invDx);
+    let iy0 = Math.floor((ty0 - minY) * invDy);
+    let iy1 = Math.floor((ty1 - minY) * invDy);
+    let iz0 = Math.floor((tz0 - minZ) * invDz);
+    let iz1 = Math.floor((tz1 - minZ) * invDz);
+    if (ix0 < 0) ix0 = 0; else if (ix0 >= nx) ix0 = nx - 1;
+    if (ix1 < 0) ix1 = 0; else if (ix1 >= nx) ix1 = nx - 1;
+    if (iy0 < 0) iy0 = 0; else if (iy0 >= ny) iy0 = ny - 1;
+    if (iy1 < 0) iy1 = 0; else if (iy1 >= ny) iy1 = ny - 1;
+    if (iz0 < 0) iz0 = 0; else if (iz0 >= nz) iz0 = nz - 1;
+    if (iz1 < 0) iz1 = 0; else if (iz1 >= nz) iz1 = nz - 1;
+
+    for (let iz = iz0; iz <= iz1; iz += 1) {
+      const zOff = iz * ny;
+      for (let iy = iy0; iy <= iy1; iy += 1) {
+        const yOff = (zOff + iy) * nx;
+        for (let ix = ix0; ix <= ix1; ix += 1) {
+          counts[yOff + ix] += 1;
+        }
+      }
+    }
+  }
+
+  const offsets = new Int32Array(cellCount + 1);
+  let totalRefs = 0;
+  for (let c = 0; c < cellCount; c += 1) {
+    offsets[c] = totalRefs;
+    totalRefs += counts[c];
+  }
+  offsets[cellCount] = totalRefs;
+
+  const cursor = new Int32Array(cellCount);
+  cursor.set(offsets.subarray(0, cellCount));
+  const tris = new Int32Array(totalRefs);
+
+  for (let t = 0; t < triCount; t += 1) {
+    const t3 = t * 3;
+    const o0 = (idxArr ? idxArr[t3] : t3) * 3;
+    const o1 = (idxArr ? idxArr[t3 + 1] : t3 + 1) * 3;
+    const o2 = (idxArr ? idxArr[t3 + 2] : t3 + 2) * 3;
+    const x0 = posArr[o0], y0 = posArr[o0 + 1], z0 = posArr[o0 + 2];
+    const x1 = posArr[o1], y1 = posArr[o1 + 1], z1 = posArr[o1 + 2];
+    const x2 = posArr[o2], y2 = posArr[o2 + 1], z2 = posArr[o2 + 2];
+
+    const tx0 = (x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2)) - eps;
+    const tx1 = (x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2)) + eps;
+    const ty0 = (y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2)) - eps;
+    const ty1 = (y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2)) + eps;
+    const tz0 = (z0 < z1 ? (z0 < z2 ? z0 : z2) : (z1 < z2 ? z1 : z2)) - eps;
+    const tz1 = (z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2)) + eps;
+
+    let ix0 = Math.floor((tx0 - minX) * invDx);
+    let ix1 = Math.floor((tx1 - minX) * invDx);
+    let iy0 = Math.floor((ty0 - minY) * invDy);
+    let iy1 = Math.floor((ty1 - minY) * invDy);
+    let iz0 = Math.floor((tz0 - minZ) * invDz);
+    let iz1 = Math.floor((tz1 - minZ) * invDz);
+    if (ix0 < 0) ix0 = 0; else if (ix0 >= nx) ix0 = nx - 1;
+    if (ix1 < 0) ix1 = 0; else if (ix1 >= nx) ix1 = nx - 1;
+    if (iy0 < 0) iy0 = 0; else if (iy0 >= ny) iy0 = ny - 1;
+    if (iy1 < 0) iy1 = 0; else if (iy1 >= ny) iy1 = ny - 1;
+    if (iz0 < 0) iz0 = 0; else if (iz0 >= nz) iz0 = nz - 1;
+    if (iz1 < 0) iz1 = 0; else if (iz1 >= nz) iz1 = nz - 1;
+
+    for (let iz = iz0; iz <= iz1; iz += 1) {
+      const zOff = iz * ny;
+      for (let iy = iy0; iy <= iy1; iy += 1) {
+        const yOff = (zOff + iy) * nx;
+        for (let ix = ix0; ix <= ix1; ix += 1) {
+          tris[cursor[yOff + ix]++] = t;
+        }
+      }
+    }
+  }
+
+  const grid = {
+    posArr,
+    idxArr,
+    triCount,
+    minX, minY, minZ,
+    maxX, maxY, maxZ,
+    nx, ny, nz,
+    invDx, invDy, invDz,
+    cellDx: sizeX / nx,
+    cellDy: sizeY / ny,
+    cellDz: sizeZ / nz,
+    offsets,
+    tris,
+    triStamp: new Uint32Array(triCount),
+    queryStamp: 0
+  };
+  if (!geo.userData) geo.userData = {};
+  geo.userData.__spatialGrid = grid;
+  return grid;
+}
+
+function raycastSpatialMesh(mesh, raycaster, best) {
+  const grid = getMeshSpatialGrid(mesh);
+  if (!grid) return best;
+
+  _spInvMat.copy(mesh.matrixWorld).invert();
+  _spLocalOrigin.copy(raycaster.ray.origin).applyMatrix4(_spInvMat);
+  const lox = _spLocalOrigin.x;
+  const loy = _spLocalOrigin.y;
+  const loz = _spLocalOrigin.z;
+
+  const me = _spInvMat.elements;
+  const rdx = raycaster.ray.direction.x;
+  const rdy = raycaster.ray.direction.y;
+  const rdz = raycaster.ray.direction.z;
+  let ldx = me[0] * rdx + me[4] * rdy + me[8] * rdz;
+  let ldy = me[1] * rdx + me[5] * rdy + me[9] * rdz;
+  let ldz = me[2] * rdx + me[6] * rdy + me[10] * rdz;
+  const dirScale = Math.hypot(ldx, ldy, ldz);
+  if (!(dirScale > 1e-12)) return best;
+  ldx /= dirScale;
+  ldy /= dirScale;
+  ldz /= dirScale;
+
+  const tLocalMin = Math.max(0, Number.isFinite(raycaster.near) ? raycaster.near : 0) * dirScale;
+  const farLimit = best ? best.distance : (Number.isFinite(raycaster.far) ? raycaster.far : Infinity);
+  const tLocalMax = Number.isFinite(farLimit) ? farLimit * dirScale : Infinity;
+
+  const {
+    posArr, idxArr, minX, minY, minZ, maxX, maxY, maxZ,
+    nx, ny, nz, invDx, invDy, invDz, cellDx, cellDy, cellDz,
+    offsets, tris, triStamp
+  } = grid;
+
+  let tEnter = tLocalMin;
+  let tExit = tLocalMax;
+
+  if (Math.abs(ldx) < 1e-12) {
+    if (lox < minX || lox > maxX) return best;
+  } else {
+    const inv = 1 / ldx;
+    let t0 = (minX - lox) * inv;
+    let t1 = (maxX - lox) * inv;
+    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+    if (t0 > tEnter) tEnter = t0;
+    if (t1 < tExit) tExit = t1;
+    if (tEnter > tExit) return best;
+  }
+  if (Math.abs(ldy) < 1e-12) {
+    if (loy < minY || loy > maxY) return best;
+  } else {
+    const inv = 1 / ldy;
+    let t0 = (minY - loy) * inv;
+    let t1 = (maxY - loy) * inv;
+    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+    if (t0 > tEnter) tEnter = t0;
+    if (t1 < tExit) tExit = t1;
+    if (tEnter > tExit) return best;
+  }
+  if (Math.abs(ldz) < 1e-12) {
+    if (loz < minZ || loz > maxZ) return best;
+  } else {
+    const inv = 1 / ldz;
+    let t0 = (minZ - loz) * inv;
+    let t1 = (maxZ - loz) * inv;
+    if (t0 > t1) { const tmp = t0; t0 = t1; t1 = tmp; }
+    if (t0 > tEnter) tEnter = t0;
+    if (t1 < tExit) tExit = t1;
+    if (tEnter > tExit) return best;
+  }
+
+  let stamp = (grid.queryStamp + 1) >>> 0;
+  if (stamp === 0) {
+    triStamp.fill(0);
+    stamp = 1;
+  }
+  grid.queryStamp = stamp;
+
+  const sx = lox + ldx * tEnter;
+  const sy = loy + ldy * tEnter;
+  const sz = loz + ldz * tEnter;
+  let ix = Math.floor((sx - minX) * invDx);
+  let iy = Math.floor((sy - minY) * invDy);
+  let iz = Math.floor((sz - minZ) * invDz);
+  if (ix < 0) ix = 0; else if (ix >= nx) ix = nx - 1;
+  if (iy < 0) iy = 0; else if (iy >= ny) iy = ny - 1;
+  if (iz < 0) iz = 0; else if (iz >= nz) iz = nz - 1;
+
+  let stepX = 0, tDeltaX = Infinity, tMaxX = Infinity;
+  if (ldx > 1e-12) {
+    stepX = 1;
+    tDeltaX = cellDx / ldx;
+    tMaxX = tEnter + ((minX + (ix + 1) * cellDx) - sx) / ldx;
+  } else if (ldx < -1e-12) {
+    stepX = -1;
+    tDeltaX = -cellDx / ldx;
+    tMaxX = tEnter + ((minX + ix * cellDx) - sx) / ldx;
+  }
+  let stepY = 0, tDeltaY = Infinity, tMaxY = Infinity;
+  if (ldy > 1e-12) {
+    stepY = 1;
+    tDeltaY = cellDy / ldy;
+    tMaxY = tEnter + ((minY + (iy + 1) * cellDy) - sy) / ldy;
+  } else if (ldy < -1e-12) {
+    stepY = -1;
+    tDeltaY = -cellDy / ldy;
+    tMaxY = tEnter + ((minY + iy * cellDy) - sy) / ldy;
+  }
+  let stepZ = 0, tDeltaZ = Infinity, tMaxZ = Infinity;
+  if (ldz > 1e-12) {
+    stepZ = 1;
+    tDeltaZ = cellDz / ldz;
+    tMaxZ = tEnter + ((minZ + (iz + 1) * cellDz) - sz) / ldz;
+  } else if (ldz < -1e-12) {
+    stepZ = -1;
+    tDeltaZ = -cellDz / ldz;
+    tMaxZ = tEnter + ((minZ + iz * cellDz) - sz) / ldz;
+  }
+
+  let bestLocalT = tLocalMax;
+  let bestTri = -1;
+
+  while (true) {
+    const cell = (iz * ny + iy) * nx + ix;
+    const start = offsets[cell];
+    const end = offsets[cell + 1];
+    for (let k = start; k < end; k += 1) {
+      const tri = tris[k];
+      if (triStamp[tri] === stamp) continue;
+      triStamp[tri] = stamp;
+
+      const t3 = tri * 3;
+      const o0 = (idxArr ? idxArr[t3] : t3) * 3;
+      const o1 = (idxArr ? idxArr[t3 + 1] : t3 + 1) * 3;
+      const o2 = (idxArr ? idxArr[t3 + 2] : t3 + 2) * 3;
+      const x0 = posArr[o0], y0 = posArr[o0 + 1], z0 = posArr[o0 + 2];
+      const e1x = posArr[o1] - x0, e1y = posArr[o1 + 1] - y0, e1z = posArr[o1 + 2] - z0;
+      const e2x = posArr[o2] - x0, e2y = posArr[o2 + 1] - y0, e2z = posArr[o2 + 2] - z0;
+
+      const px = ldy * e2z - ldz * e2y;
+      const py = ldz * e2x - ldx * e2z;
+      const pz = ldx * e2y - ldy * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      if (det > -1e-12 && det < 1e-12) continue;
+      const invDet = 1 / det;
+      const tx = lox - x0, ty = loy - y0, tz = loz - z0;
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < -1e-7 || u > 1 + 1e-7) continue;
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (ldx * qx + ldy * qy + ldz * qz) * invDet;
+      if (v < -1e-7 || u + v > 1 + 1e-7) continue;
+      const tHit = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (tHit >= tLocalMin && tHit < bestLocalT) {
+        bestLocalT = tHit;
+        bestTri = tri;
+      }
+    }
+
+    const tNext = tMaxX < tMaxY ? (tMaxX < tMaxZ ? tMaxX : tMaxZ) : (tMaxY < tMaxZ ? tMaxY : tMaxZ);
+    if ((bestTri >= 0 && tNext > bestLocalT + 1e-6) || tNext > tExit + 1e-6) break;
+    if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+      ix += stepX;
+      if (ix < 0 || ix >= nx) break;
+      tMaxX += tDeltaX;
+    } else if (tMaxY <= tMaxZ) {
+      iy += stepY;
+      if (iy < 0 || iy >= ny) break;
+      tMaxY += tDeltaY;
+    } else {
+      iz += stepZ;
+      if (iz < 0 || iz >= nz) break;
+      tMaxZ += tDeltaZ;
+    }
+  }
+
+  if (bestTri < 0) return best;
+
+  const t3 = bestTri * 3;
+  const o0 = (idxArr ? idxArr[t3] : t3) * 3;
+  const o1 = (idxArr ? idxArr[t3 + 1] : t3 + 1) * 3;
+  const o2 = (idxArr ? idxArr[t3 + 2] : t3 + 2) * 3;
+  const x0 = posArr[o0], y0 = posArr[o0 + 1], z0 = posArr[o0 + 2];
+  const e1x = posArr[o1] - x0, e1y = posArr[o1 + 1] - y0, e1z = posArr[o1 + 2] - z0;
+  const e2x = posArr[o2] - x0, e2y = posArr[o2 + 1] - y0, e2z = posArr[o2 + 2] - z0;
+  let fnx = e1y * e2z - e1z * e2y;
+  let fny = e1z * e2x - e1x * e2z;
+  let fnz = e1x * e2y - e1y * e2x;
+  const fnLen = Math.hypot(fnx, fny, fnz) || 1;
+  fnx /= fnLen; fny /= fnLen; fnz /= fnLen;
+
+  const worldPt = new THREE.Vector3(
+    lox + ldx * bestLocalT,
+    loy + ldy * bestLocalT,
+    loz + ldz * bestLocalT
+  ).applyMatrix4(mesh.matrixWorld);
+  return {
+    point: worldPt,
+    distance: bestLocalT / dirScale,
+    face: { normal: new THREE.Vector3(fnx, fny, fnz) },
+    faceIndex: bestTri,
+    object: mesh
+  };
+}
+
+function collectRaycastMeshes(targets) {
+  const meshes = [];
+  for (let i = 0; i < targets.length; i += 1) {
+    const t = targets[i];
+    if (!t) continue;
+    t.updateMatrixWorld(true);
+    t.traverse((child) => {
+      if (child.isMesh && child.geometry) meshes.push(child);
+    });
+  }
+  return meshes;
+}
+
+function raycastSpatialMeshes(raycaster, meshes) {
+  let best = null;
+  for (let i = 0; i < meshes.length; i += 1) {
+    best = raycastSpatialMesh(meshes[i], raycaster, best);
+  }
+  return best ? [best] : [];
+}
+
+function raycastSpatialTargets(raycaster, targets) {
+  const meshes = collectRaycastMeshes(targets);
+  return raycastSpatialMeshes(raycaster, meshes);
+}
+
 /* ------------------------------ surface projection helpers ------------------------------ */
 
 function withDoubleSideTargets(targets, fn) {
@@ -16508,51 +16882,50 @@ function makeConformingPatchGeometry(raycaster, targets, {
   const negDir = new THREE.Vector3();
   const hitNorm = new THREE.Vector3();
   let rayMisses = 0;
+  const targetMeshes = collectRaycastMeshes(targets);
 
-  withDoubleSideTargets(targets, () => {
-    for (let iv = 0; iv < rows; iv += 1) {
-      const v = iv / vSteps;
-      for (let iu = 0; iu < cols; iu += 1) {
-        const u = iu / uSteps;
-        const spec = sampleRay(u, v);
-        raycaster.set(spec.origin, spec.dir);
-        const hits = raycaster.intersectObjects(targets, true);
-        let px, py, pz;
-        if (hits.length > 0) {
-          const hit = hits[0];
-          negDir.copy(spec.dir).negate().normalize();
-          if (offsetAlongNegDir) {
-            px = hit.point.x + negDir.x * offset;
-            py = hit.point.y + negDir.y * offset;
-            pz = hit.point.z + negDir.z * offset;
-          } else {
-            if (hit.face && hit.face.normal) {
-              hitNorm.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).normalize();
-              if (hitNorm.dot(negDir) < 0) hitNorm.negate();
-              hitNorm.multiplyScalar(0.55).addScaledVector(negDir, 0.45).normalize();
-            } else {
-              hitNorm.copy(negDir);
-            }
-            px = hit.point.x + hitNorm.x * offset;
-            py = hit.point.y + hitNorm.y * offset;
-            pz = hit.point.z + hitNorm.z * offset;
-          }
+  for (let iv = 0; iv < rows; iv += 1) {
+    const v = iv / vSteps;
+    for (let iu = 0; iu < cols; iu += 1) {
+      const u = iu / uSteps;
+      const spec = sampleRay(u, v);
+      raycaster.set(spec.origin, spec.dir);
+      const hits = raycastSpatialMeshes(raycaster, targetMeshes);
+      let px, py, pz;
+      if (hits.length > 0) {
+        const hit = hits[0];
+        negDir.copy(spec.dir).negate().normalize();
+        if (offsetAlongNegDir) {
+          px = hit.point.x + negDir.x * offset;
+          py = hit.point.y + negDir.y * offset;
+          pz = hit.point.z + negDir.z * offset;
         } else {
-          rayMisses += 1;
-          px = spec.fallback.x;
-          py = spec.fallback.y;
-          pz = spec.fallback.z;
+          if (hit.face && hit.face.normal) {
+            hitNorm.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).normalize();
+            if (hitNorm.dot(negDir) < 0) hitNorm.negate();
+            hitNorm.multiplyScalar(0.55).addScaledVector(negDir, 0.45).normalize();
+          } else {
+            hitNorm.copy(negDir);
+          }
+          px = hit.point.x + hitNorm.x * offset;
+          py = hit.point.y + hitNorm.y * offset;
+          pz = hit.point.z + hitNorm.z * offset;
         }
-        const idx = (iv * cols + iu) * 3;
-        positions[idx] = px;
-        positions[idx + 1] = py;
-        positions[idx + 2] = pz;
-        const uvIdx = (iv * cols + iu) * 2;
-        uvs[uvIdx] = u;
-        uvs[uvIdx + 1] = v;
+      } else {
+        rayMisses += 1;
+        px = spec.fallback.x;
+        py = spec.fallback.y;
+        pz = spec.fallback.z;
       }
+      const idx = (iv * cols + iu) * 3;
+      positions[idx] = px;
+      positions[idx + 1] = py;
+      positions[idx + 2] = pz;
+      const uvIdx = (iv * cols + iu) * 2;
+      uvs[uvIdx] = u;
+      uvs[uvIdx + 1] = v;
     }
-  });
+  }
 
   for (let iv = 0; iv < vSteps; iv += 1) {
     for (let iu = 0; iu < uSteps; iu += 1) {
@@ -16837,8 +17210,7 @@ function textMaterialMarshalBadges() {
   });
 }
 
-/** High-DPI per-build instanceMaterial for F1 butterfly steering wheel telemetry OLED screen. */
-function makeSteeringOledMaterial() {
+function createSteeringOledTexture() {
   const canvas = makeCanvas(256, 128);
   const ctx = canvas.getContext('2d');
   if (ctx.clearRect) ctx.clearRect(0, 0, 256, 128);
@@ -16881,14 +17253,29 @@ function makeSteeringOledMaterial() {
   ctx.fillRect(12, 106, 208, 14);
 
   const tex = canvasTexture(canvas);
+  if (tex) {
+    if (!tex.userData) tex.userData = {};
+    tex.userData.shared = true;
+  }
+  return tex;
+}
+
+/** High-DPI per-build instanceMaterial for F1 butterfly steering wheel telemetry OLED screen (reuses cached TEX.steeringOled). */
+function makeSteeringOledMaterial() {
+  let tex = null;
+  if (typeof TEX !== 'undefined' && TEX) {
+    if (!TEX.steeringOled) TEX.steeringOled = createSteeringOledTexture();
+    tex = TEX.steeringOled;
+  } else {
+    tex = createSteeringOledTexture();
+  }
   return instanceMaterial(new THREE.MeshBasicMaterial({
     map: tex,
     toneMapped: false
   }));
 }
 
-/** Per-build instanceMaterial for slanted dark metallic radiator honeycomb core inside sidepod ducts. */
-function makeRadiatorCoreMaterial() {
+function createRadiatorCoreTexture() {
   const canvas = makeCanvas(256, 256);
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#090c10';
@@ -16907,6 +17294,22 @@ function makeRadiatorCoreMaterial() {
     ctx.fillRect(0, y, 256, 3);
   }
   const tex = canvasTexture(canvas, { repeat: [3, 2] });
+  if (tex) {
+    if (!tex.userData) tex.userData = {};
+    tex.userData.shared = true;
+  }
+  return tex;
+}
+
+/** Per-build instanceMaterial for slanted dark metallic radiator honeycomb core inside sidepod ducts (reuses cached TEX.radiatorCore). */
+function makeRadiatorCoreMaterial() {
+  let tex = null;
+  if (typeof TEX !== 'undefined' && TEX) {
+    if (!TEX.radiatorCore) TEX.radiatorCore = createRadiatorCoreTexture();
+    tex = TEX.radiatorCore;
+  } else {
+    tex = createRadiatorCoreTexture();
+  }
   return instanceMaterial(new THREE.MeshStandardMaterial({
     color: 0x20262e,
     map: tex,
@@ -17976,15 +18379,13 @@ function buildBodywork(model) {
       const fPt = mapFloorPt(-1.150, sign * 0.668);
       const podX = mapBodyX(-1.110);
       let podZ = sign * 0.375;
-      withDoubleSideTargets([sidepods[sign]], () => {
-        ray.set(new THREE.Vector3(podX, 0.340, sign * 1.10), new THREE.Vector3(0, 0, -sign));
-        const hits = ray.intersectObject(sidepods[sign], true);
-        if (hits.length > 0) {
-          podZ = hits[0].point.z - sign * 0.003;
-        } else {
-          floorStayMisses += 1;
-        }
-      });
+      ray.set(new THREE.Vector3(podX, 0.340, sign * 1.10), new THREE.Vector3(0, 0, -sign));
+      const hits = raycastSpatialTargets(ray, [sidepods[sign]]);
+      if (hits.length > 0) {
+        podZ = hits[0].point.z - sign * 0.003;
+      } else {
+        floorStayMisses += 1;
+      }
       const stayA = new THREE.Vector3(fPt.x, 0.115, fPt.z - sign * 0.004);
       const stayB = new THREE.Vector3(podX, 0.340, podZ);
       const stayMid = stayA.clone().lerp(stayB, 0.5);
@@ -19136,11 +19537,11 @@ function buildBodywork(model) {
     // Tiny forward machined pitot tube / static aerial array at exact #41 W17 nose anchor (xF-0.25, y≈0.49).
     const pitotX = xF - 0.25;
     let pitotBaseY = 0.490;
-    withDoubleSideTargets([monocoque], () => {
+    {
       ray.set(new THREE.Vector3(pitotX, 0.90, 0), downDir);
-      const hits = ray.intersectObject(monocoque, true);
+      const hits = raycastSpatialTargets(ray, [monocoque]);
       if (hits.length > 0) pitotBaseY = hits[0].point.y - 0.004;
-    });
+    }
     const pitotStem = makeAirfoilSweepGeometry(
       [
         new THREE.Vector3(pitotX, pitotBaseY, 0),
@@ -19260,16 +19661,18 @@ function buildBodywork(model) {
         }
       }));
 
-      withDoubleSideTargets([podMesh, engineCover], () => {
-        const probeDownTangent = (targetObj, px, pz) => {
+      {
+        const podMeshes = collectRaycastMeshes([podMesh]);
+        const coverMeshes = collectRaycastMeshes([engineCover]);
+        const probeDownTangent = (targetMeshes, px, pz) => {
           ray.set(new THREE.Vector3(px, 1.05, pz), downDir);
-          const hC = ray.intersectObject(targetObj, true);
+          const hC = raycastSpatialMeshes(ray, targetMeshes);
           if (!hC.length) return null;
           const yC = hC[0].point.y;
           ray.set(new THREE.Vector3(px + 0.022, 1.05, pz), downDir);
-          const hX = ray.intersectObject(targetObj, true);
+          const hX = raycastSpatialMeshes(ray, targetMeshes);
           ray.set(new THREE.Vector3(px, 1.05, pz + 0.022), downDir);
-          const hZ = ray.intersectObject(targetObj, true);
+          const hZ = raycastSpatialMeshes(ray, targetMeshes);
           const dxY = hX.length ? (hX[0].point.y - yC) / 0.022 : 0;
           const dzY = hZ.length ? (hZ[0].point.y - yC) / 0.022 : 0;
           bladeNorm.set(-clamp(dxY, -0.7, 0.7), 1, -clamp(dzY, -0.7, 0.7)).normalize();
@@ -19284,7 +19687,7 @@ function buildBodywork(model) {
           const frac = k / 10;
           const lx = mapBodyX(lerp(0.04, -0.60, frac));
           const lz = sign * lerp(0.556, 0.504, frac);
-          const hit = probeDownTangent(podMesh, lx, lz) || probeDownTangent(engineCover, lx, lz);
+          const hit = probeDownTangent(podMeshes, lx, lz) || probeDownTangent(coverMeshes, lx, lz);
           if (k % 2 === 0) {
             const idx = k / 2;
             const louvre = new THREE.Mesh(sidepodSlatGeo, MAT.paintDeep);
@@ -19313,13 +19716,13 @@ function buildBodywork(model) {
           const frac = (i + 0.5) / 10;
           const gx = mapBodyX(lerp(-0.58, -1.22, frac));
           ray.set(ecOriginAt(gx, frac, 0), ecDir);
-          const hC = ray.intersectObject(engineCover, true);
+          const hC = raycastSpatialMeshes(ray, coverMeshes);
           if (!hC.length) continue;
           const pC = hC[0].point;
           ray.set(ecOriginAt(gx + 0.025, frac, 0), ecDir);
-          const hFwd = ray.intersectObject(engineCover, true);
+          const hFwd = raycastSpatialMeshes(ray, coverMeshes);
           ray.set(ecOriginAt(gx, frac, 0.018), ecDir);
-          const hUp = ray.intersectObject(engineCover, true);
+          const hUp = raycastSpatialMeshes(ray, coverMeshes);
 
           // Construct exact orthonormal tangent basis (X=forward along flank, Z=transverse across slot, Y=outward normal).
           slatBasisX.copy(hFwd.length ? hFwd[0].point.clone().sub(pC) : new THREE.Vector3(1, 0, 0)).normalize();
@@ -19340,7 +19743,7 @@ function buildBodywork(model) {
           g.applyMatrix4(slatMat);
           extraSlatGeos.push(g);
         }
-      });
+      }
     }
     engineSlatGeo.dispose();
     const ventBacking = new THREE.Mesh(mergeBufferGeometries(ventBackGeos), ventBackingMat);
@@ -20677,17 +21080,22 @@ function probeBodySurface(origin, direction, maxDistance, inside) {
     if (raycaster.ray.intersectsBox(entry.box)) candidates.push(entry.mesh);
   }
   if (!candidates.length) return null;
-  const savedSides = new Map();
-  cache.materials.forEach((material) => {
-    savedSides.set(material, material.side);
-    material.side = THREE.DoubleSide;
-  });
   let hit = null;
-  try {
-    const hits = raycaster.intersectObjects(candidates, false);
+  if (typeof raycastSpatialTargets === 'function') {
+    const hits = raycastSpatialTargets(raycaster, candidates);
     if (hits.length) hit = hits[0];
-  } finally {
-    savedSides.forEach((side, material) => { material.side = side; });
+  } else {
+    const savedSides = new Map();
+    cache.materials.forEach((material) => {
+      savedSides.set(material, material.side);
+      material.side = THREE.DoubleSide;
+    });
+    try {
+      const hits = raycaster.intersectObjects(candidates, false);
+      if (hits.length) hit = hits[0];
+    } finally {
+      savedSides.forEach((side, material) => { material.side = side; });
+    }
   }
   if (!hit) return null;
   const point = hit.point.clone().applyMatrix4(cache.bodyInverse);
@@ -21334,24 +21742,26 @@ function buildTorsionBarAssemblies(corners, group) {
       shaftMesh.name = 'torsion-shaft-' + corner.key;
       barGroup.add(shaftMesh);
 
-      // Fixed rocker-end vernier bezel (r = 0.0135 m, rotation.z = 0) + live 1:1 vermilion needle.
-      const dialZ = z1 - zSign * (ROCKER_THICKNESS * 0.5 + 0.0142);
+      // Fixed outboard rocker-end vernier bezel (r = 0.0135 m, facing outboard toward cameras)
+      // + live 1:1 vermilion needle seated +1.2 mm outboard of the dial, strictly inside envelope-*.
+      const dialZ = z1 + zSign * 0.0190;
       const hubDial = new THREE.Mesh(discGeo, MAT.vernierDial);
+      hubDial.name = 'torsion-vernier-dial-' + corner.key;
       hubDial.scale.setScalar(0.0135);
       hubDial.position.set(0, 0, dialZ);
-      if (zSign > 0) hubDial.rotation.y = Math.PI;
+      if (zSign < 0) hubDial.rotation.y = Math.PI;
       barGroup.add(hubDial);
 
       const zeroPin = new THREE.Mesh(boxGeo, MAT.vernierZero);
-      zeroPin.scale.set(0.0018, 0.0046, 0.0018);
-      zeroPin.position.set(0, 0.0108, dialZ - zSign * 0.0008);
+      zeroPin.scale.set(0.0018, 0.0046, 0.0014);
+      zeroPin.position.set(0, 0.0108, dialZ + zSign * 0.0008);
       barGroup.add(zeroPin);
 
       const vernierNeedle = new THREE.Group();
       vernierNeedle.name = 'torsion-vernier-needle-' + corner.key;
-      vernierNeedle.position.set(0, 0, dialZ - zSign * 0.0014);
+      vernierNeedle.position.set(0, 0, dialZ + zSign * 0.0012);
       const needleBar = new THREE.Mesh(boxGeo, MAT.vernierLive);
-      needleBar.scale.set(0.0018, 0.0110, 0.0018);
+      needleBar.scale.set(0.0018, 0.0110, 0.0016);
       needleBar.position.set(0, 0.0062, 0);
       vernierNeedle.add(needleBar);
       barGroup.add(vernierNeedle);
@@ -21377,6 +21787,7 @@ function buildTorsionBarAssemblies(corners, group) {
         shaftMesh,
         barGeo,
         material,
+        hubDial,
         vernierNeedle,
         torqueArrow,
         twistDeg: 0,
@@ -21392,8 +21803,8 @@ function buildTorsionBarAssemblies(corners, group) {
 
 /**
  * Compact outboard bearing clevis supporting the rocker pivot outside the
- * coaxial torsion bar. Front clevis ties up to the nose roof; rear clevis ties
- * outboard to the gearbox side wall. Both anchors probe the live bodywork.
+ * coaxial torsion bar. Both front and rear clevises tie up to the interior
+ * roof so the outboard vernier dial & needle stay 100% unobstructed.
  */
 function buildRockerBearing(corner, group) {
   const pivot = corner.rocker.pivot;
@@ -21402,9 +21813,9 @@ function buildRockerBearing(corner, group) {
   const tubeGeo = CAR.shared.damperTube || CAR.shared.cylinder;
 
   const axle = new THREE.Mesh(tubeGeo, MAT.titanium);
-  axle.scale.set(0.0075, 0.022, 0.0075);
+  axle.scale.set(0.0075, 0.025, 0.0075);
   axle.quaternion.setFromUnitVectors(_axisY, _axisZ);
-  axle.position.set(pivot.x, pivot.y, pivot.z + zSign * 0.005);
+  axle.position.set(pivot.x, pivot.y, pivot.z + zSign * 0.0065);
   axle.castShadow = true;
   group.add(axle);
   corner.rocker.axle = axle;
@@ -21418,15 +21829,13 @@ function buildRockerBearing(corner, group) {
 
   let anchored = false;
   const base = V(pivot.x, pivot.y, bearingZ);
-  if (corner.front) {
-    const hit = probeBodySurface(base, V(0, 1, 0), 0.25, true);
-    if (hit) {
-      const foot = V(pivot.x, hit.point.y - 0.005, bearingZ);
-      addStaticRod(group, base, foot, 0.0065, MAT.carbonMatte);
-      addSkinPad(group, hit, 0.034, 0.030);
-      anchored = true;
-    }
-  } else {
+  const upHit = probeBodySurface(base, V(0, 1, 0), 0.25, true);
+  if (upHit) {
+    const foot = V(pivot.x, upHit.point.y - 0.005, bearingZ);
+    addStaticRod(group, base, foot, 0.0065, MAT.carbonMatte);
+    addSkinPad(group, upHit, corner.front ? 0.034 : 0.030, 0.030);
+    anchored = true;
+  } else if (!corner.front) {
     const axis = V(0, 0, zSign);
     const hit = probeBodySurface(base, axis, 0.22, true);
     if (hit) {
@@ -22970,8 +23379,6 @@ function buildCar(model) {
   CAR.built = true;
   applyXray(true);
   applyWheelVisibility(true);
-  updateCar(model);
-  S.scene.updateMatrixWorld(true);
 }
 
 function getCarDiagnostics() {
@@ -28110,7 +28517,6 @@ function updateSceneFromModel(model, { updateLabels = true } = {}) {
   updateCar(model);
   S.scene.updateMatrixWorld(true);
   updateOverlays(model);
-  S.scene.updateMatrixWorld(true);
   if (updateLabels && UI.initialized) UI.updateLabelPositions();
 }
 
@@ -28152,18 +28558,12 @@ function processPendingRebuild(now, { force = false } = {}) {
     SIM.advanceCarry = 0;
     stampReference(SIM, state);
     const model = simBuildModel(SIM, state);
-    buildCar(model);
-    applyXray();
-    if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
     S.roadGroup.quaternion.copy(model.frame.q);
     S.roadGroup.updateMatrixWorld(true);
-    updateCar(model);
-    S.scene.updateMatrixWorld(true);
-    updateOverlays(model);
-    S.scene.updateMatrixWorld(true);
+    buildCar(model);
+    updateSceneFromModel(model, { updateLabels: true });
     UI.refreshSelfTests({ dynamic: false });
     UI.refreshTelemetry(model);
-    UI.updateLabelPositions();
     PENDING.rebuild = false;
     PENDING.commits += 1;
     PENDING.failures = 0;
@@ -28534,6 +28934,8 @@ function suspensionPackagingProbe() {
     rockerDeltaDeg: Number.isFinite(tb.twistDeg) ? tb.twistDeg : (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
     visualEndDeg: Number.isFinite(tb.visualEndDeg) ? tb.visualEndDeg : 0,
     vernierNeedleDeg: tb.vernierNeedle ? tb.vernierNeedle.rotation.z * RAD : 0,
+    dialOutboardMm: tb.hubDial ? (tb.hubDial.position.z - tb.z1) * tb.corner.zSign * 1000 : 0,
+    vernierOutboardMm: tb.hubDial && tb.vernierNeedle ? (tb.vernierNeedle.position.z - tb.hubDial.position.z) * tb.corner.zSign * 1000 : 0,
     hubKeyDatumDeg: tb.corner && tb.corner.rocker && Number.isFinite(tb.corner.rocker.hubKeyDatum) ? tb.corner.rocker.hubKeyDatum * RAD : 0,
     torqueNm: Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0,
     deltaTorqueNm: Number.isFinite(tb.deltaTorqueNm) ? tb.deltaTorqueNm : 0,

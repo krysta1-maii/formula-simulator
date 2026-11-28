@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; font-src data:;">
   <title>Formula Simulator · FS-01 动态实验台</title>
   <meta name="description" content="F1 车辆动力学交互实验台：七柱台架激励、载荷敏感轮胎与制动、空气动力学压力中心与稳态配平、双场地实时遥测与宽幅时域示波坞。">
   <meta name="theme-color" content="#06090d">
@@ -847,8 +848,8 @@
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <div class="modal-kicker">MODEL NOTES / 7-POST &amp; MANEUVER TEST RIG</div>
-          <h2 id="modalTitle">FS-01 动态实验台（七柱台架 + 轮胎制动 + 空气动力学与稳态配平）</h2>
+          <div class="modal-kicker">MODEL NOTES / v0.8.0 · 2026 F1 7-POST &amp; MANEUVER RIG</div>
+          <h2 id="modalTitle">FS-01 动态实验台 · v0.8.0（2026 扭杆悬架、主动气动与 100 Hz 瞬态回放）</h2>
         </div>
         <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -857,34 +858,34 @@
       <div class="modal-body">
         <div class="modal-cols">
           <section>
-            <h3><span>01</span>本期范围（P3 空气动力学、稳态配平与视觉交互升级）</h3>
-            <p>本页面在 <b>P1（五层架构 + 七柱台 + 示波器）</b>、<b>P2（轮胎配方 + 四轮驱动制动 + 呼吸摩擦圆）</b> 与 <b>P3（空气动力学与稳态配平）</b> 之上完成视觉与交互升级：采用离线高精地面效应 F1 压缩网格、内存三维软灯箱真 HDR 反射、左栏三段页签与底部中央宽幅示波坞。</p>
+            <h3><span>01</span>v0.8.0 核心特性与 2026 FIA F1 模型</h3>
+            <p>本版本基于 <b>2026 FIA F1 规则</b> 与 <b>500 Hz 刚体动力学引擎</b> 构建完整离线交互实验台，集成离线高精压缩车身网格、内存三维软灯箱真 HDR 反射、同轴扭杆悬架受力可视化、气动稳态配平与 100 Hz 三维瞬态回放：</p>
             <ul class="check-list-static">
-              <li>空气动力学（<code>07-aero.js</code>）：总下压力 D = ½ρC<sub>L</sub>A‖v<sub>rel</sub>‖² 沿路面 −n 作用于由 <code>aeroBalance</code> 决定的压力中心 r<sub>CoP</sub>，阻力 F<sub>d</sub> = −½ρC<sub>D</sub>A‖v<sub>rel</sub>‖v<sub>rel</sub> 作用于质心，统一经 <code>simApplyForceAt(..., 'aero')</code> 汇入车体，通过悬架压缩影响四轮法向载荷（绝不重复直接叠加至轮载）</li>
-              <li>稳态工作点配平器（<code>08-trim.js</code>）：支持 <code>cruise</code>（直道高速巡航）与 <code>corner</code>（稳态定弯巡航）全非线性牛顿配平，精确反解初始车高、俯仰、侧倾、侧偏角、转角、油门与四轮转速；暂停态拖动车速可实时预览气动压缩，超包线自动报告极限侧向 G 与先饱和轴（推头 vs 甩尾）</li>
-              <li>三大高速复合实验：<code>300→80 重刹</code>（下压力衰减尾段抱死）、<code>290 吃路肩</code>（气动压缩叠加路肩触底）、<code>90 慢弯 vs 240 快弯阶跃转向</code>（机械平衡 vs 气动平衡对比）</li>
-              <li>可视化与复盘：静态调校特征卡点亮第三根标尺「气动平衡」，底部宽幅示波坞支持四轮完整游标读数与 A/B 叠图，呼吸摩擦圆支持 3 秒历史尾迹</li>
+              <li><b>2026 FIA F1 车身与尺度</b>：标准轴距 <code>3.40 m</code>、前/后轮距 <code>1.60 / 1.51 m</code>、前/后胎宽 <code>280 / 375 mm</code>、轮径 <code>R = 0.355 m</code>；配备主动三片式前/后翼（取消下层梁翼 Beam Wing）、平底阶梯地板与 W17 破风地板侧板（Floor Boards），以及 Bell HP77 气动头盔与蝴蝶方向盘驾驶舱</li>
+              <li><b>同轴钛合金扭杆悬架与三层受力可视化</b>：前推杆 / 后拉杆双横臂摇臂驱动同轴钛合金扭杆与独立细长液压减震筒；透明剖视（<code>X</code>）下实时呈现螺旋检扭条纹、剪切应力热力着色、3D 弧形恢复扭矩箭与摇臂外端 1:1 角度游标盘，并在右侧 <code>#elasticCard</code> 同步输出四轮扭杆、减震器、触底限位与前后防倾杆遥测</li>
+              <li><b>空气动力学与稳态配平（<code>07-aero.js</code> / <code>08-trim.js</code>）</b>：总下压力作用于由 <code>aeroBalance</code> 决定的压力中心 r<sub>CoP</sub>，气动阻力作用于质心，统一经 <code>simApplyForceAt(..., 'aero')</code> 汇入车体；支持 <code>cruise</code> / <code>corner</code> 非线性牛顿配平与三大高速复合实验（300→80 重刹、290 吃路肩、90 vs 240 阶跃转向）</li>
+              <li><b>慢放、单步与 100 Hz 三维回放定格</b>：支持 <code>0.05×–2×</code> 多倍速播放、<code>±10 ms</code> 精确单步与 6 秒 100 Hz 三维姿态/受力无损定格回放；底部宽幅示波坞支持双向拖动/点击定格与 A/B 基准叠图对比</li>
             </ul>
-            <p class="muted-note">模型边界显式声明：P3 采用固定 C<sub>L</sub>/C<sub>D</sub> 与固定纵轴压力中心（不随车高/俯仰失速）；后轴限滑差速器 LSD、车高敏感地面效应气动图谱（海豚跳 Porpoising）、非簧载高频轮跳质量及叉臂几何抗俯冲/抗后蹲分流留待 P4（0.8.0+）模块化选装。</p>
+            <p class="muted-note">模型边界显式声明：当前采用固定 C<sub>L</sub>/C<sub>D</sub> 与固定纵轴压力中心（不含随车高失速与海豚跳 Porpoising）、开放式后轴差速（无主动限滑 LSD）及 6-DOF 刚体簧载架构（不含独立非簧载高频轮跳质量与叉臂几何抗俯冲/抗后蹲分流），便于后续按需模块化扩展。</p>
           </section>
 
           <section>
-            <h3><span>02</span>气动、轮胎与两阶段动力学方程</h3>
-            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。系统严格满足「t = 0 工作点配平 → t &gt; 0 自由积分（500 Hz）」两阶段语义：配平器只求解初值 (x<sub>0</sub>, u<sub>0</sub>)，绝不改写 <code>setup</code> 标定的扭杆预载角与减震筒基准长；运行中按 u(t) = u<sub>0</sub> + Δu(t) 叠加输入激励：</p>
-            <div class="eq">D = ½ρ C<sub>L</sub>A ‖v<sub>rel</sub>‖²,&nbsp;&nbsp; x<sub>CoP</sub> = (p<sub>f</sub> − 0.5)L<br>F<sub>d</sub> = −½ρ C<sub>D</sub>A ‖v<sub>rel</sub>‖ v<sub>rel</sub>,&nbsp;&nbsp; M<sub>a</sub> = (r<sub>CoP</sub> − r<sub>CG</sub>) × (0, −D, 0)</div>
+            <h3><span>02</span>同轴扭杆、气动与两阶段动力学方程</h3>
+            <p>路面局部坐标取 x 向前、y 沿法向、z 向右。系统严格执行「t = 0 工作点配平 → t &gt; 0 自由积分（500 Hz）」两阶段语义：配平器只求解初值 (x<sub>0</sub>, u<sub>0</sub>)，绝不改写 <code>setup</code> 标定的扭杆预载角 θ<sub>ref</sub> 与减震筒基准长；四轮弹性力由同轴扭杆刚度 K<sub>tb</sub> 与独立液压阻尼共同构成：</p>
+            <div class="eq">F<sub>tb</sub> = −K<sub>tb</sub> · (θ − θ<sub>ref</sub>) · (dθ/dy),&nbsp;&nbsp; T<sub>tb</sub> = −K<sub>tb</sub> · (θ − θ<sub>ref</sub>)<br>D = ½ρ C<sub>L</sub>A ‖v<sub>rel</sub>‖²,&nbsp;&nbsp; x<sub>CoP</sub> = (p<sub>f</sub> − 0.5)L,&nbsp;&nbsp; M<sub>a</sub> = (r<sub>CoP</sub> − r<sub>CG</sub>) × (0, −D, 0)</div>
             <p>每个车轮结合载荷敏感摩擦椭圆与半隐式自转积分，确保高速重刹下压力衰减抱死、弯中联合滑移极限与 0 km/h 防倒转驻车均由真实物理因果自然涌现：</p>
             <div class="eq">F<sub>max,i</sub> = μ<sub>i</sub>(N<sub>i</sub>) N<sub>i</sub>,&nbsp;&nbsp; I<sub>w,i</sub> dω<sub>i</sub>/dt = T<sub>drive,i</sub> − F<sub>x,i</sub>R<sub>w</sub> − T<sub>rr,i</sub> − T<sub>brake,i</sub></div>
-            <p>所有悬架法向力、触底限位力、轮胎切向力与气动力/阻力统一通过单入口 <code>simApplyForceAt</code> 汇入绕质心合外力与四桶力矩（normal / friction / impulse / aero）。</p>
+            <p>所有扭杆/防倾杆法向力、触底限位力、轮胎切向力与气动力/阻力统一经单入口 <code>simApplyForceAt</code> 汇入绕质心合外力与四桶力矩（normal / friction / impulse / aero）。</p>
           </section>
         </div>
 
         <section class="modal-wide">
-          <h3><span>03</span>P3 与初版 11 条验收闭环映射</h3>
+          <h3><span>03</span>v0.8.0 验收闭环与不变量映射</h3>
           <div class="acceptance-grid">
-            <div class="acceptance-item"><span class="acc-num">A</span><div><b>气动平方律与平衡隔离</b><p>v = 0 下压力严格为 0；D 随 v² 精确增长；调节 <code>aeroBalance</code> 保持总下压力不变，仅改变压力中心位置与俯仰力矩，绝不重复叠加至轮载。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">B</span><div><b>直道/定弯稳态配平</b><p>300 km/h 直道巡航与 220 km/h · 2.0 G 定弯配平零扰动自由运行 1.0 s，车速与姿态漂移均 &lt; 10⁻³；超抓地力包线准确报告最大 G 与先饱和轴。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">C</span><div><b>高速复合 F1 实验</b><p>复现 300→80 km/h 尾段掉下压力抱死、290 km/h 高速吃路肩触发触底限位告警，以及 90 vs 240 km/h 机械/气动平衡差异对比。</p></div></div>
-            <div class="acceptance-item"><span class="acc-num">D</span><div><b>初版 11 条全量通过</b><p>静力平衡、防倾杆、连杆几何、后轴驱动、转向侧偏、联合摩擦椭圆、气动三条、斜坡受力与 60/144 Hz 帧率无关 11/11 自动化全绿。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">A</span><div><b>2026 封装与扭杆三层受力</b><p>全量内部件严格收容于车身包络内（<code>outside = 0</code>），扭杆 1:1 外置游标与连续螺旋检扭纹精确闭合，前后 ARB 侧倾极性一致且 0% 刚度保持中性。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">B</span><div><b>气动平方律与稳态配平</b><p>v = 0 下压力严格为 0；300 km/h 直道与 220 km/h · 2.0 G 定弯配平零扰动运行 1.0 s 漂移 &lt; 10⁻³；超抓地包线准确报告极限侧向 G 与先饱和轴。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">C</span><div><b>100 Hz 回放与高速复合实验</b><p>6 秒 100 Hz 环形回放定格无损还原三维姿态、弹性件遥测与扭矩箭而不扰动实时积分器；完整复现重刹抱死、高速吃路肩触底与慢/快弯平衡切换。</p></div></div>
+            <div class="acceptance-item"><span class="acc-num">D</span><div><b>全量自动化回归通过</b><p>静力平衡、防倾杆、连杆几何、后轴驱动、转向侧偏、摩擦椭圆、气动三条、斜坡受力、极限尺寸缩放与 60/144 Hz 帧率无关全套验证全绿。</p></div></div>
           </div>
         </section>
 
@@ -896,22 +897,23 @@
             <ul class="selftest-list" id="selfTestList"></ul>
           </section>
           <section>
-            <h3><span>05</span>操作与约定</h3>
+            <h3><span>05</span>操作与快捷键</h3>
             <ul class="key-list">
-              <li><span>拖动</span> 环绕观察，滚轮以光标为中心缩放，右键/中键或 Shift+拖动平移，双击重置</li>
-              <li><span>画布键盘</span> 聚焦画布后，方向键旋转，Shift+方向键平移，+ / − 或 PageUp / PageDown 缩放</li>
-              <li><span>1 – 5</span> 切换三分之四、侧视、前视、后视、顶视；<span>O</span> 切换正交/透视，<span>R</span> 重置视角，<span>Z</span> 纯净视口</li>
-              <li><span>X</span> 切换车身剖视，<span>M</span> 机构剖视（转向 → 传动 → 前/后防倾杆），<span>L</span> 机构标签，<span>T</span> 渲染轮胎</li>
-              <li><span>F</span> 轮载矢量，<span>G</span> 质心，<span>H</span> 水平路面，<span>空格</span> 暂停/继续（焦点不在控件上时）</li>
-              <li><span>, / .</span> 或 <span>[ / ]</span> 单步回退/前进 ±10 ms，<span>− / =</span> 调节回放倍率（0.05×–2×），点击/拖动示波器波形定格 3D 姿态与受力</li>
-              <li><span>精调与对比</span> 点击任意参数数值直接输入，双击滑块复位默认值；跑完实验后在底部示波坞点“锁定基准 A”同屏对比</li>
+              <li><span>拖动 / 滚轮</span> 环绕观察与光标中心缩放，右键/中键或 Shift+拖动平移，双击重置视角</li>
+              <li><span>画布键盘</span> 聚焦三维画布后，方向键旋转，Shift+方向键平移，+ / − 或 PageUp / PageDown 缩放</li>
+              <li><span>1 – 5 / O / R / Z</span> 切换三分之四、侧、前、后、顶视；<code>O</code> 正交/透视，<code>R</code> 重置视角，<code>Z</code> 纯净视口</li>
+              <li><span>X / M / L / T</span> <code>X</code> 车身透明剖视，<code>M</code> 机构剖视巡检（转向 → 传动 → 前/后防倾杆），<code>L</code> 机构标签，<code>T</code> 渲染轮胎</li>
+              <li><span>F / G / H / I</span> <code>F</code> 轮载矢量与 3D 扭矩箭，<code>G</code> 质心投影，<code>H</code> 水平路面，<code>I</code> 垂向脉冲激励</li>
+              <li><span>Space / , [ / . ] / - =</span> <code>Space</code> 暂停/继续，<code>,</code> / <code>[</code> 回退 −10 ms，<code>.</code> / <code>]</code> 前进 +10 ms，<code>-</code> / <code>=</code> 切换倍率（0.05×–2×）</li>
+              <li><span>示波器回放</span> 点击/拖动 <code>#oscCanvas</code> 波形定格三维姿态；聚焦后支持 <code>←</code>/<code>→</code> 逐帧、<code>Shift+←/→</code> 10 帧快移、<code>Home</code>/<code>End</code> 首尾帧、<code>双击</code> 回实时</li>
+              <li><span>? / Esc / 精调</span> <code>?</code> 打开模型说明，<code>Esc</code> 关闭弹窗或退出定格；点击参数数值直输，双击滑块复位，支持“锁定基准 A”同屏对比</li>
             </ul>
-            <p class="muted-note">所有几何、离线压缩网格、纹理、示波器与渲染均在本地生成，页面完全离线运行。使用 Three.js r149（MIT License）。</p>
+            <p class="muted-note">所有几何、离线压缩网格、纹理、示波器与渲染均在本地生成，启用离线 CSP 零外联运行。使用 Three.js r149（MIT License）。</p>
           </section>
         </div>
         <div class="modal-foot">
           <span>Formula Simulator · 动态实验台 v0.8.0 · <a href="DESIGN.md" target="_blank" rel="noopener">DESIGN.md</a></span>
-          <span>七柱台 / 轮胎摩擦圆 / 空气动力学 / 稳态配平与宽幅示波坞</span>
+          <span>2026 F1 扭杆悬架 / 七柱台 / 气动配平 / 100 Hz 瞬态回放</span>
         </div>
       </div>
     </div>

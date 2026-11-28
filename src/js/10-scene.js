@@ -1861,27 +1861,31 @@ function updateOverlays(model) {
     S.roadGroup.localToWorld(_cgProjTmp);
     S.projWorld.copy(_cgProjTmp);
 
-    S.cgMarker.position.copy(S.cgWorld);
-    S.cgHalo.position.copy(S.cgWorld);
-    S.cgHalo.quaternion.copy(S.camera.quaternion);
-    const linePositions = S.cgLine.geometry.attributes.position;
-    linePositions.setXYZ(0, S.cgWorld.x, S.cgWorld.y, S.cgWorld.z);
-    linePositions.setXYZ(1, S.projWorld.x, S.projWorld.y, S.projWorld.z);
-    linePositions.needsUpdate = true;
-    S.cgLine.geometry.computeBoundingSphere();
-    S.cgLine.computeLineDistances();
-
-    _roadNormalOffset.set(0, 0.006, 0).applyQuaternion(S.roadGroup.quaternion);
-    S.cgProjection.position.copy(S.projWorld).add(_roadNormalOffset);
-    S.cgProjection.quaternion.copy(S.roadGroup.quaternion).multiply(_ringFlatQuat);
-    // crossGeom is already authored in the X-Z road plane; keep it coplanar with the pad.
-    S.cgProjectionCross.position.copy(S.projWorld).add(_roadNormalOffset);
-    S.cgProjectionCross.quaternion.copy(S.roadGroup.quaternion);
-
     const cgVisible = Boolean(state.showCG);
     S.cgOverlay.visible = cgVisible;
     S.cgProjection.visible = cgVisible;
     S.cgProjectionCross.visible = cgVisible;
+
+    if (cgVisible) {
+      S.cgMarker.position.copy(S.cgWorld);
+      S.cgHalo.position.copy(S.cgWorld);
+      S.cgHalo.quaternion.copy(S.camera.quaternion);
+      if (S.cgLine && S.cgLine.visible) {
+        const linePositions = S.cgLine.geometry.attributes.position;
+        linePositions.setXYZ(0, S.cgWorld.x, S.cgWorld.y, S.cgWorld.z);
+        linePositions.setXYZ(1, S.projWorld.x, S.projWorld.y, S.projWorld.z);
+        linePositions.needsUpdate = true;
+        S.cgLine.geometry.computeBoundingSphere();
+        S.cgLine.computeLineDistances();
+      }
+
+      _roadNormalOffset.set(0, 0.006, 0).applyQuaternion(S.roadGroup.quaternion);
+      S.cgProjection.position.copy(S.projWorld).add(_roadNormalOffset);
+      S.cgProjection.quaternion.copy(S.roadGroup.quaternion).multiply(_ringFlatQuat);
+      // crossGeom is already authored in the X-Z road plane; keep it coplanar with the pad.
+      S.cgProjectionCross.position.copy(S.projWorld).add(_roadNormalOffset);
+      S.cgProjectionCross.quaternion.copy(S.roadGroup.quaternion);
+    }
   }
 
   // P3-2: Aerodynamic Centre of Pressure (CoP) marker & downward downforce vector.

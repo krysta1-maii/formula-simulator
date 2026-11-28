@@ -884,17 +884,22 @@ function probeBodySurface(origin, direction, maxDistance, inside) {
     if (raycaster.ray.intersectsBox(entry.box)) candidates.push(entry.mesh);
   }
   if (!candidates.length) return null;
-  const savedSides = new Map();
-  cache.materials.forEach((material) => {
-    savedSides.set(material, material.side);
-    material.side = THREE.DoubleSide;
-  });
   let hit = null;
-  try {
-    const hits = raycaster.intersectObjects(candidates, false);
+  if (typeof raycastSpatialTargets === 'function') {
+    const hits = raycastSpatialTargets(raycaster, candidates);
     if (hits.length) hit = hits[0];
-  } finally {
-    savedSides.forEach((side, material) => { material.side = side; });
+  } else {
+    const savedSides = new Map();
+    cache.materials.forEach((material) => {
+      savedSides.set(material, material.side);
+      material.side = THREE.DoubleSide;
+    });
+    try {
+      const hits = raycaster.intersectObjects(candidates, false);
+      if (hits.length) hit = hits[0];
+    } finally {
+      savedSides.forEach((side, material) => { material.side = side; });
+    }
   }
   if (!hit) return null;
   const point = hit.point.clone().applyMatrix4(cache.bodyInverse);
@@ -1541,24 +1546,26 @@ function buildTorsionBarAssemblies(corners, group) {
       shaftMesh.name = 'torsion-shaft-' + corner.key;
       barGroup.add(shaftMesh);
 
-      // Fixed rocker-end vernier bezel (r = 0.0135 m, rotation.z = 0) + live 1:1 vermilion needle.
-      const dialZ = z1 - zSign * (ROCKER_THICKNESS * 0.5 + 0.0142);
+      // Fixed outboard rocker-end vernier bezel (r = 0.0135 m, facing outboard toward cameras)
+      // + live 1:1 vermilion needle seated +1.2 mm outboard of the dial, strictly inside envelope-*.
+      const dialZ = z1 + zSign * 0.0190;
       const hubDial = new THREE.Mesh(discGeo, MAT.vernierDial);
+      hubDial.name = 'torsion-vernier-dial-' + corner.key;
       hubDial.scale.setScalar(0.0135);
       hubDial.position.set(0, 0, dialZ);
-      if (zSign > 0) hubDial.rotation.y = Math.PI;
+      if (zSign < 0) hubDial.rotation.y = Math.PI;
       barGroup.add(hubDial);
 
       const zeroPin = new THREE.Mesh(boxGeo, MAT.vernierZero);
-      zeroPin.scale.set(0.0018, 0.0046, 0.0018);
-      zeroPin.position.set(0, 0.0108, dialZ - zSign * 0.0008);
+      zeroPin.scale.set(0.0018, 0.0046, 0.0014);
+      zeroPin.position.set(0, 0.0108, dialZ + zSign * 0.0008);
       barGroup.add(zeroPin);
 
       const vernierNeedle = new THREE.Group();
       vernierNeedle.name = 'torsion-vernier-needle-' + corner.key;
-      vernierNeedle.position.set(0, 0, dialZ - zSign * 0.0014);
+      vernierNeedle.position.set(0, 0, dialZ + zSign * 0.0012);
       const needleBar = new THREE.Mesh(boxGeo, MAT.vernierLive);
-      needleBar.scale.set(0.0018, 0.0110, 0.0018);
+      needleBar.scale.set(0.0018, 0.0110, 0.0016);
       needleBar.position.set(0, 0.0062, 0);
       vernierNeedle.add(needleBar);
       barGroup.add(vernierNeedle);
@@ -1584,6 +1591,7 @@ function buildTorsionBarAssemblies(corners, group) {
         shaftMesh,
         barGeo,
         material,
+        hubDial,
         vernierNeedle,
         torqueArrow,
         twistDeg: 0,
@@ -1599,8 +1607,8 @@ function buildTorsionBarAssemblies(corners, group) {
 
 /**
  * Compact outboard bearing clevis supporting the rocker pivot outside the
- * coaxial torsion bar. Front clevis ties up to the nose roof; rear clevis ties
- * outboard to the gearbox side wall. Both anchors probe the live bodywork.
+ * coaxial torsion bar. Both front and rear clevises tie up to the interior
+ * roof so the outboard vernier dial & needle stay 100% unobstructed.
  */
 function buildRockerBearing(corner, group) {
   const pivot = corner.rocker.pivot;
@@ -1609,9 +1617,9 @@ function buildRockerBearing(corner, group) {
   const tubeGeo = CAR.shared.damperTube || CAR.shared.cylinder;
 
   const axle = new THREE.Mesh(tubeGeo, MAT.titanium);
-  axle.scale.set(0.0075, 0.022, 0.0075);
+  axle.scale.set(0.0075, 0.025, 0.0075);
   axle.quaternion.setFromUnitVectors(_axisY, _axisZ);
-  axle.position.set(pivot.x, pivot.y, pivot.z + zSign * 0.005);
+  axle.position.set(pivot.x, pivot.y, pivot.z + zSign * 0.0065);
   axle.castShadow = true;
   group.add(axle);
   corner.rocker.axle = axle;
@@ -1625,15 +1633,13 @@ function buildRockerBearing(corner, group) {
 
   let anchored = false;
   const base = V(pivot.x, pivot.y, bearingZ);
-  if (corner.front) {
-    const hit = probeBodySurface(base, V(0, 1, 0), 0.25, true);
-    if (hit) {
-      const foot = V(pivot.x, hit.point.y - 0.005, bearingZ);
-      addStaticRod(group, base, foot, 0.0065, MAT.carbonMatte);
-      addSkinPad(group, hit, 0.034, 0.030);
-      anchored = true;
-    }
-  } else {
+  const upHit = probeBodySurface(base, V(0, 1, 0), 0.25, true);
+  if (upHit) {
+    const foot = V(pivot.x, upHit.point.y - 0.005, bearingZ);
+    addStaticRod(group, base, foot, 0.0065, MAT.carbonMatte);
+    addSkinPad(group, upHit, corner.front ? 0.034 : 0.030, 0.030);
+    anchored = true;
+  } else if (!corner.front) {
     const axis = V(0, 0, zSign);
     const hit = probeBodySurface(base, axis, 0.22, true);
     if (hit) {
@@ -3177,8 +3183,6 @@ function buildCar(model) {
   CAR.built = true;
   applyXray(true);
   applyWheelVisibility(true);
-  updateCar(model);
-  S.scene.updateMatrixWorld(true);
 }
 
 function getCarDiagnostics() {

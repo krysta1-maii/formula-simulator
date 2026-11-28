@@ -308,7 +308,6 @@ function updateSceneFromModel(model, { updateLabels = true } = {}) {
   updateCar(model);
   S.scene.updateMatrixWorld(true);
   updateOverlays(model);
-  S.scene.updateMatrixWorld(true);
   if (updateLabels && UI.initialized) UI.updateLabelPositions();
 }
 
@@ -350,18 +349,12 @@ function processPendingRebuild(now, { force = false } = {}) {
     SIM.advanceCarry = 0;
     stampReference(SIM, state);
     const model = simBuildModel(SIM, state);
-    buildCar(model);
-    applyXray();
-    if (typeof applyWheelVisibility === 'function') applyWheelVisibility();
     S.roadGroup.quaternion.copy(model.frame.q);
     S.roadGroup.updateMatrixWorld(true);
-    updateCar(model);
-    S.scene.updateMatrixWorld(true);
-    updateOverlays(model);
-    S.scene.updateMatrixWorld(true);
+    buildCar(model);
+    updateSceneFromModel(model, { updateLabels: true });
     UI.refreshSelfTests({ dynamic: false });
     UI.refreshTelemetry(model);
-    UI.updateLabelPositions();
     PENDING.rebuild = false;
     PENDING.commits += 1;
     PENDING.failures = 0;
@@ -732,6 +725,8 @@ function suspensionPackagingProbe() {
     rockerDeltaDeg: Number.isFinite(tb.twistDeg) ? tb.twistDeg : (tb.corner.angle - tb.corner.rocker.baseAngle) * RAD,
     visualEndDeg: Number.isFinite(tb.visualEndDeg) ? tb.visualEndDeg : 0,
     vernierNeedleDeg: tb.vernierNeedle ? tb.vernierNeedle.rotation.z * RAD : 0,
+    dialOutboardMm: tb.hubDial ? (tb.hubDial.position.z - tb.z1) * tb.corner.zSign * 1000 : 0,
+    vernierOutboardMm: tb.hubDial && tb.vernierNeedle ? (tb.vernierNeedle.position.z - tb.hubDial.position.z) * tb.corner.zSign * 1000 : 0,
     hubKeyDatumDeg: tb.corner && tb.corner.rocker && Number.isFinite(tb.corner.rocker.hubKeyDatum) ? tb.corner.rocker.hubKeyDatum * RAD : 0,
     torqueNm: Number.isFinite(tb.torqueNm) ? tb.torqueNm : 0,
     deltaTorqueNm: Number.isFinite(tb.deltaTorqueNm) ? tb.deltaTorqueNm : 0,
