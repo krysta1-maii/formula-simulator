@@ -1,0 +1,696 @@
+import type {
+  BackendReady, CommandAck, ConfigAck, ConfigWarning, FramePairSnapshot, InputAck,
+  OpenReplayRequest, PhysicsInit, ProtocolError, ProtocolErrorCode, ReplaySessionInfo,
+  RevisionToken, SweepCellApplyRequest, SweepCellEvent, SweepProgressEvent, SweepRequestV1,
+  SweepResultV1, TelemetrySnapshotV1, TransportInit, TrimResponse,
+} from './backend';
+import type {
+  ConditionV3, ExcitationKind, InputPatch, InputV3, RigConfigV3, SetupV3, SpecV3, ViewV3,
+} from './schema';
+import {
+  CONDITION_V3_FIELDS, INPUT_V3_FIELDS, RIG_CONFIG_V3_FIELDS, SETUP_V3_FIELDS,
+  SPEC_V3_FIELDS, VIEW_V3_FIELDS,
+} from './schema';
+import { CORE_FRAME_BYTE_LENGTH, FRAME_EXTENSION_BYTE_LENGTH } from './frame-layout';
+import { readFrameHeader } from './frame-io';
+import { ProtocolException, PROTOCOL_ERROR_CODES } from './errors';
+import { WORKER_PROTOCOL, type WorkerEnvelope } from './messages';
+import { assertSharedFrameBuffer, isSharedArrayBuffer, SHARED_CONTROL, SHARED_FRAME_BYTE_LENGTH } from './shared';
+import { resolveSweepAxisValues, SETUP_NUMERIC_RANGES } from './sweep';
+import type { SweepAxis } from './backend';
+
+const SHA256 = /^[0-9a-f]{64}$/;
+const BACKEND_COMMANDS = new Set([
+  'configure', 'input', 'play', 'pause', 'resume', 'stepForward', 'stepBackward',
+  'reset', 'resetDynamics', 'stopExcitation', 'trim', 'snapshot', 'replayOpen',
+  'replaySeek', 'replayClose', 'sweepApply', 'dispose',
+]);
+const EXCITATION_KINDS = new Set<ExcitationKind>([
+  'kerbStrike', 'kerbSawtooth', 'heaveSweep', 'rollWarp', 'impulseHeave',
+  'impulseRoll', 'impulsePitch', 'launch', 'heavyBrake', 'trailBrake', 'stepSteer',
+  'chicaneFlick', 'exitPower', 'aeroHeavyBrake', 'aeroHighSpeedKerb',
+  'aeroSlowSteer', 'aeroFastSteer',
+]);
+const SWEEP_METRICS = new Set([
+  'cplvN', 'minGapMm', 'minRideHeightMm', 'bottomMs', 'liftMs', 'brakeDistM',
+  'peakDecelG', 'peakLatG', 'maxLatG', 'yawDelayMs', 'steadyUndersteerDeg',
+]);
+const SETUP_RANGES: Record<string, readonly [number, number]> = Object.fromEntries(
+  Object.entries(SETUP_NUMERIC_RANGES).map(([path, range]) => [path.slice('setup.'.length), range]),
+);
+const SPEC_RANGES: Record<string, readonly [number, number]> = {
+  wheelbase: [3.20, 3.90], trackFront: [1.45, 1.75], trackRear: [1.40, 1.72],
+  wheelRadius: [0.31, 0.39], tireWidthF: [0.24, 0.50], tireWidthR: [0.24, 0.50],
+  dryMass: [580, 1000], inertiaScale: [0.80, 1.20], maxDriveTorque: [2000, 6000],
+  maxBrakeTorque: [8000, 22000], aeroRefClA: [1, 6], aeroRefCdA: [0.4, 2],
+};
+const CONDITION_RANGES: Record<string, readonly [number, number]> = {
+  slope: [-10, 10], bank: [-10, 10], surfaceGrip: [0.20, 1.80],
+  speedKph: [0, 330], targetLatG: [-4.5, 4.5], turnRadiusM: [0, 2000],
+};
+const INPUT_RANGES: Record<string, readonly [number, number]> = {
+  steerDeg: [-18, 18], throttle: [0, 1], brake: [0, 1],
+};
+const PARAM_RANGES: Record<string, readonly [number, number]> = {
+  amplitudeMm: [0, 45], speedKph: [0, 340], pulseLengthM: [0.6, 8],
+  freqHz: [1, 20], cycles: [1, 16], fStartHz: [0.5, 15], fEndHz: [0.5, 15],
+  sweepDuration: [0.2, Number.MAX_SAFE_INTEGER], scale: [0.2, 2.5],
+  steerDeg: [-18, 18], throttlePeak: [0, 1], brakePeak: [0, 1],
+};
+
+function fail(code: ProtocolErrorCode, path: string, expected: string): never {
+  throw new ProtocolException(code, `Invalid ${path}: ${expected}`, { details: { path } });
+}
+
+function object(value: unknown, path: string, code: ProtocolErrorCode = 'E_BAD_MESSAGE'): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) fail(code, path, 'object required');
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    if (Object.prototype.hasOwnProperty.call(value, key)) fail(code, path, `forbidden key ${key}`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function required(record: Record<string, unknown>, fields: readonly string[], path: string,
+  code: ProtocolErrorCode = 'E_BAD_MESSAGE'): void {
+  for (const key of fields) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) fail(code, path, `missing ${key}`);
+  }
+}
+
+function finite(value: unknown, path: string, range?: readonly [number, number],
+  code: ProtocolErrorCode = 'E_BAD_CONFIG'): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) fail(code, path, 'finite number required');
+  if (range && (value < range[0] || value > range[1])) {
+    fail(code, path, `number in [${range[0]}, ${range[1]}] required`);
+  }
+  return value;
+}
+
+function sampleNumber(value: unknown, path: string, allowNaN: boolean): number {
+  if (typeof value !== 'number'
+      || (!Number.isFinite(value) && !(allowNaN && Number.isNaN(value)))) {
+    fail('E_BAD_MESSAGE', path, allowNaN ? 'finite number or NaN required' : 'finite number required');
+  }
+  return value;
+}
+
+function integer(value: unknown, path: string, minimum = 0,
+  code: ProtocolErrorCode = 'E_BAD_MESSAGE'): number {
+  if (!Number.isSafeInteger(value) || (value as number) < minimum) {
+    fail(code, path, `safe integer >= ${minimum} required`);
+  }
+  return value as number;
+}
+
+function boolean(value: unknown, path: string, code: ProtocolErrorCode = 'E_BAD_CONFIG'): boolean {
+  if (typeof value !== 'boolean') fail(code, path, 'boolean required');
+  return value;
+}
+
+function string(value: unknown, path: string, code: ProtocolErrorCode = 'E_BAD_MESSAGE'): string {
+  if (typeof value !== 'string' || value.length === 0) fail(code, path, 'non-empty string required');
+  return value;
+}
+
+function enumeration<T extends string>(value: unknown, values: readonly T[], path: string,
+  code: ProtocolErrorCode = 'E_BAD_CONFIG'): T {
+  if (typeof value !== 'string' || !values.includes(value as T)) fail(code, path, 'unknown enum');
+  return value as T;
+}
+
+function hash(value: unknown, path: string): string {
+  if (typeof value !== 'string' || !SHA256.test(value)) fail('E_BAD_MESSAGE', path, 'SHA-256 hex required');
+  return value;
+}
+
+function numbers(value: unknown, path: string, length?: number): number[] {
+  if (!Array.isArray(value) || (length !== undefined && value.length !== length)) {
+    fail('E_BAD_MESSAGE', path, length === undefined ? 'number array required' : `${length} numbers required`);
+  }
+  for (const [index, item] of value.entries()) finite(item, `${path}[${index}]`, undefined, 'E_BAD_MESSAGE');
+  return value as number[];
+}
+
+function validateNumbers(record: Record<string, unknown>, ranges: Record<string, readonly [number, number]>,
+  path: string): void {
+  for (const [key, range] of Object.entries(ranges)) finite(record[key], `${path}.${key}`, range);
+}
+
+export function validateSpec(value: unknown): SpecV3 {
+  const record = object(value, 'spec', 'E_BAD_CONFIG');
+  required(record, SPEC_V3_FIELDS, 'spec', 'E_BAD_CONFIG');
+  enumeration(record.chassisPreset, ['modern', 'lightweight', 'custom'], 'spec.chassisPreset');
+  validateNumbers(record, SPEC_RANGES, 'spec');
+  return value as SpecV3;
+}
+
+export function validateSetup(value: unknown): SetupV3 {
+  const record = object(value, 'setup', 'E_BAD_CONFIG');
+  required(record, SETUP_V3_FIELDS, 'setup', 'E_BAD_CONFIG');
+  validateNumbers(record, SETUP_RANGES, 'setup');
+  enumeration(record.tireCompound, ['C1', 'C3', 'C5', 'Inter'], 'setup.tireCompound');
+  return value as SetupV3;
+}
+
+export function validateCondition(value: unknown): ConditionV3 {
+  const record = object(value, 'condition', 'E_BAD_CONFIG');
+  required(record, CONDITION_V3_FIELDS, 'condition', 'E_BAD_CONFIG');
+  enumeration(record.venue, ['rig', 'provingGround'], 'condition.venue');
+  enumeration(record.regime, ['static', 'cruise', 'corner'], 'condition.regime');
+  validateNumbers(record, CONDITION_RANGES, 'condition');
+  boolean(record.speedHold, 'condition.speedHold');
+  return value as ConditionV3;
+}
+
+function expectedImpulseKind(kind: ExcitationKind): 'heave' | 'roll' | 'pitch' | null {
+  if (kind === 'impulseHeave') return 'heave';
+  if (kind === 'impulseRoll') return 'roll';
+  if (kind === 'impulsePitch') return 'pitch';
+  return null;
+}
+
+export function validateInput(value: unknown): InputV3 {
+  const record = object(value, 'input', 'E_BAD_CONFIG');
+  required(record, INPUT_V3_FIELDS, 'input', 'E_BAD_CONFIG');
+  validateNumbers(record, INPUT_RANGES, 'input');
+  boolean(record.steerHold, 'input.steerHold');
+  boolean(record.excitationLoop, 'input.excitationLoop');
+  if (record.excitation !== null) {
+    const excitation = object(record.excitation, 'input.excitation', 'E_BAD_CONFIG');
+    required(excitation, ['kind', 'startTime', 'duration', 'loop', 'loopMode', 'cycleCount', 'params'],
+      'input.excitation', 'E_BAD_CONFIG');
+    const kind = enumeration(excitation.kind, [...EXCITATION_KINDS], 'input.excitation.kind');
+    finite(excitation.startTime, 'input.excitation.startTime', [0, Number.MAX_SAFE_INTEGER]);
+    finite(excitation.duration, 'input.excitation.duration', [0.05, Number.MAX_SAFE_INTEGER]);
+    boolean(excitation.loop, 'input.excitation.loop');
+    enumeration(excitation.loopMode, ['continuous', 'reset'], 'input.excitation.loopMode');
+    integer(excitation.cycleCount, 'input.excitation.cycleCount', 1, 'E_BAD_CONFIG');
+    const params = object(excitation.params, 'input.excitation.params', 'E_BAD_CONFIG');
+    required(params, [...Object.keys(PARAM_RANGES), 'side', 'speedHold', 'impulseKind'],
+      'input.excitation.params', 'E_BAD_CONFIG');
+    validateNumbers(params, PARAM_RANGES, 'input.excitation.params');
+    integer(params.cycles, 'input.excitation.params.cycles', 1, 'E_BAD_CONFIG');
+    enumeration(params.side, ['left', 'right'], 'input.excitation.params.side');
+    boolean(params.speedHold, 'input.excitation.params.speedHold');
+    if (params.impulseKind !== expectedImpulseKind(kind)) {
+      fail('E_BAD_CONFIG', 'input.excitation.params.impulseKind', 'derived impulse kind mismatch');
+    }
+  }
+  return value as InputV3;
+}
+
+export function validateView(value: unknown): ViewV3 {
+  const record = object(value, 'view', 'E_BAD_CONFIG');
+  required(record, VIEW_V3_FIELDS, 'view', 'E_BAD_CONFIG');
+  enumeration(record.units, ['N', 'kg'], 'view.units');
+  for (const key of VIEW_V3_FIELDS) {
+    if (!['units', 'cameraMode', 'playbackRate', 'renderBackend', 'qualityPreset'].includes(key)) {
+      boolean(record[key], `view.${key}`);
+    }
+  }
+  enumeration(record.cameraMode, ['preset', 'followOrbit', 'chase'], 'view.cameraMode');
+  enumeration(record.renderBackend, ['auto', 'webgpu', 'webgl2'], 'view.renderBackend');
+  enumeration(record.qualityPreset, ['ultra', 'balanced', 'performance'], 'view.qualityPreset');
+  if (typeof record.playbackRate !== 'number' || ![0.05, 0.1, 0.25, 0.5, 1, 2].includes(record.playbackRate)) {
+    fail('E_BAD_CONFIG', 'view.playbackRate', 'unsupported playback rate');
+  }
+  return value as ViewV3;
+}
+
+export function validateRigConfig(value: unknown): RigConfigV3 {
+  const record = object(value, 'config', 'E_BAD_CONFIG');
+  required(record, RIG_CONFIG_V3_FIELDS, 'config', 'E_BAD_CONFIG');
+  validateSpec(record.spec);
+  validateSetup(record.setup);
+  validateCondition(record.condition);
+  validateInput(record.input);
+  validateView(record.view);
+  return value as RigConfigV3;
+}
+
+export function validateRevisionToken(value: unknown, path = 'revisions'): RevisionToken {
+  const record = object(value, path);
+  integer(record.geometryRevision, `${path}.geometryRevision`);
+  integer(record.setupRevision, `${path}.setupRevision`);
+  return value as RevisionToken;
+}
+
+export function validateTransportInit(value: unknown, epoch?: number): TransportInit {
+  const record = object(value, 'transport');
+  if (record.mode === 'shared') {
+    const buffer = assertSharedFrameBuffer(record.buffer);
+    if (epoch !== undefined) {
+      const control = new BigInt64Array(buffer, 0, 8);
+      if (Atomics.load(control, SHARED_CONTROL.EPOCH) !== BigInt(epoch)) {
+        fail('E_BAD_MESSAGE', 'transport.buffer', 'shared epoch mismatch');
+      }
+    }
+    return value as TransportInit;
+  }
+  if (record.mode === 'transferable') {
+    if (!Array.isArray(record.core) || record.core.length !== 2
+        || !Array.isArray(record.extension) || record.extension.length !== 2) {
+      fail('E_BAD_MESSAGE', 'transport', 'two core and extension buffers required');
+    }
+    for (const [index, buffer] of record.core.entries()) {
+      if (!(buffer instanceof ArrayBuffer) || buffer.byteLength !== CORE_FRAME_BYTE_LENGTH) {
+        fail('E_BUFFER_DETACHED', `transport.core[${index}]`, `${CORE_FRAME_BYTE_LENGTH} bytes required`);
+      }
+    }
+    for (const [index, buffer] of record.extension.entries()) {
+      if (!(buffer instanceof ArrayBuffer) || buffer.byteLength !== FRAME_EXTENSION_BYTE_LENGTH) {
+        fail('E_BUFFER_DETACHED', `transport.extension[${index}]`, `${FRAME_EXTENSION_BYTE_LENGTH} bytes required`);
+      }
+    }
+    return value as TransportInit;
+  }
+  return fail('E_BAD_MESSAGE', 'transport.mode', 'shared or transferable required');
+}
+
+export function validatePhysicsInit(value: unknown): PhysicsInit {
+  const record = object(value, 'init');
+  required(record, ['protocolVersion', 'sessionId', 'epoch', 'config', 'stepHz', 'seed', 'transport', 'recordReplay'], 'init');
+  if (record.protocolVersion !== 5) fail('E_PROTOCOL_VERSION', 'init.protocolVersion', '5 required');
+  string(record.sessionId, 'init.sessionId');
+  const epoch = integer(record.epoch, 'init.epoch', 1);
+  validateRigConfig(record.config);
+  if (![500, 1000, 2000].includes(record.stepHz as number)) fail('E_BAD_CONFIG', 'init.stepHz', '500/1000/2000 required');
+  integer(record.seed, 'init.seed', 0, 'E_BAD_CONFIG');
+  validateTransportInit(record.transport, epoch);
+  boolean(record.recordReplay, 'init.recordReplay', 'E_BAD_MESSAGE');
+  return value as PhysicsInit;
+}
+
+export function validateWorkerEnvelope(value: unknown): WorkerEnvelope {
+  const record = object(value, 'message');
+  required(record, ['protocol', 'sessionId', 'seq', 'requestId', 'epoch'], 'message');
+  if (record.protocol !== WORKER_PROTOCOL) fail('E_PROTOCOL_VERSION', 'message.protocol', WORKER_PROTOCOL);
+  string(record.sessionId, 'message.sessionId');
+  integer(record.seq, 'message.seq', 1);
+  if (record.requestId !== null) string(record.requestId, 'message.requestId');
+  integer(record.epoch, 'message.epoch', 1);
+  return value as WorkerEnvelope;
+}
+
+function warnings(value: unknown): ConfigWarning[] {
+  if (!Array.isArray(value)) fail('E_BAD_MESSAGE', 'warnings', 'array required');
+  for (const [index, item] of value.entries()) {
+    const warning = object(item, `warnings[${index}]`);
+    string(warning.path, `warnings[${index}].path`);
+    enumeration(warning.code, ['missing', 'invalidType', 'invalidEnum', 'clamped', 'unknownField', 'unsafeInteger'],
+      `warnings[${index}].code`, 'E_BAD_MESSAGE');
+    if (typeof warning.message !== 'string') fail('E_BAD_MESSAGE', `warnings[${index}].message`, 'string required');
+  }
+  return value as ConfigWarning[];
+}
+
+export function validateBackendReady(value: unknown, expected?: {
+  sessionId: string; epoch: number; transport?: 'shared' | 'transferable';
+}): BackendReady {
+  const record = object(value, 'ready');
+  required(record, ['protocolVersion', 'sessionId', 'epoch', 'backend', 'transport', 'capabilities',
+    'config', 'revisions', 'physicsConfigHash', 'experimentConfigHash', 'effectiveStep',
+    'inputEventSeq', 'warnings'], 'ready');
+  if (record.protocolVersion !== 5) fail('E_PROTOCOL_VERSION', 'ready.protocolVersion', '5 required');
+  string(record.sessionId, 'ready.sessionId');
+  integer(record.epoch, 'ready.epoch', 1);
+  if (expected && (record.sessionId !== expected.sessionId || record.epoch !== expected.epoch)) {
+    fail('E_BAD_MESSAGE', 'ready', 'session or epoch mismatch');
+  }
+  enumeration(record.backend, ['wasm-worker', 'tauri-hybrid'], 'ready.backend', 'E_BAD_MESSAGE');
+  const transport = enumeration(record.transport, ['shared', 'transferable'], 'ready.transport', 'E_BAD_MESSAGE');
+  if (expected?.transport && transport !== expected.transport) fail('E_BAD_MESSAGE', 'ready.transport', 'transport mismatch');
+  const capabilities = object(record.capabilities, 'ready.capabilities');
+  for (const key of ['sharedTransport', 'transferableTransport', 'nativeSweep', 'workerPoolSweep']) {
+    boolean(capabilities[key], `ready.capabilities.${key}`, 'E_BAD_MESSAGE');
+  }
+  integer(capabilities.maxSweepWorkers, 'ready.capabilities.maxSweepWorkers', 1);
+  validateRigConfig(record.config);
+  validateRevisionToken(record.revisions, 'ready.revisions');
+  hash(record.physicsConfigHash, 'ready.physicsConfigHash');
+  hash(record.experimentConfigHash, 'ready.experimentConfigHash');
+  if (record.effectiveStep !== 0 || record.inputEventSeq !== 0) fail('E_BAD_MESSAGE', 'ready', 'zero initial counters required');
+  warnings(record.warnings);
+  return value as BackendReady;
+}
+
+export function validateProtocolError(value: unknown): ProtocolError {
+  const record = object(value, 'error');
+  required(record, ['code', 'sessionId', 'requestId', 'fatal', 'message', 'details'], 'error');
+  if (typeof record.code !== 'string' || !(PROTOCOL_ERROR_CODES as readonly string[]).includes(record.code)) {
+    fail('E_BAD_MESSAGE', 'error.code', 'frozen error code required');
+  }
+  if (record.sessionId !== null && typeof record.sessionId !== 'string') fail('E_BAD_MESSAGE', 'error.sessionId', 'string/null required');
+  if (record.requestId !== null && typeof record.requestId !== 'string') fail('E_BAD_MESSAGE', 'error.requestId', 'string/null required');
+  boolean(record.fatal, 'error.fatal', 'E_BAD_MESSAGE');
+  if (typeof record.message !== 'string') fail('E_BAD_MESSAGE', 'error.message', 'string required');
+  if (record.details !== null) object(record.details, 'error.details');
+  return value as ProtocolError;
+}
+
+export function validateCommandAck(value: unknown, expected?: {
+  sessionId?: string; epoch?: number; requestId?: string; command?: string;
+}): CommandAck {
+  const record = object(value, 'ack');
+  required(record, ['sessionId', 'epoch', 'requestId', 'command', 'applied', 'effectiveStep',
+    'inputEventSeq', 'frameSeq', 'revisions', 'warnings'], 'ack');
+  string(record.sessionId, 'ack.sessionId');
+  integer(record.epoch, 'ack.epoch', 1);
+  string(record.requestId, 'ack.requestId');
+  if (expected && ((expected.sessionId !== undefined && record.sessionId !== expected.sessionId)
+      || (expected.epoch !== undefined && record.epoch !== expected.epoch)
+      || (expected.requestId !== undefined && record.requestId !== expected.requestId))) {
+    fail('E_BAD_MESSAGE', 'ack', 'response identity mismatch');
+  }
+  if (typeof record.command !== 'string' || !BACKEND_COMMANDS.has(record.command)
+      || (expected?.command && record.command !== expected.command)) {
+    fail('E_BAD_MESSAGE', 'ack.command', 'unexpected command');
+  }
+  boolean(record.applied, 'ack.applied', 'E_BAD_MESSAGE');
+  integer(record.effectiveStep, 'ack.effectiveStep');
+  integer(record.inputEventSeq, 'ack.inputEventSeq');
+  if (record.frameSeq !== null) integer(record.frameSeq, 'ack.frameSeq', 1);
+  validateRevisionToken(record.revisions, 'ack.revisions');
+  warnings(record.warnings);
+  if (record.command === 'configure') {
+    const config = value as ConfigAck;
+    validateRigConfig(config.config);
+    hash(config.physicsConfigHash, 'ack.physicsConfigHash');
+    hash(config.experimentConfigHash, 'ack.experimentConfigHash');
+  }
+  if (record.command === 'input') {
+    const input = value as InputAck;
+    validateInput(input.input);
+    if (input.effectiveLoop !== null) boolean(input.effectiveLoop, 'ack.effectiveLoop', 'E_BAD_MESSAGE');
+    hash(input.experimentConfigHash, 'ack.experimentConfigHash');
+  }
+  return value as CommandAck;
+}
+
+function validateTrimResult(value: unknown): void {
+  const result = object(value, 'trim.result');
+  required(result, ['regime', 'feasible', 'reason', 'limitAxle', 'limitLabel', 'speedKph',
+    'targetLatG', 'achievedLatG', 'maxLatG', 'turnRadiusM', 'u0', 'x0', 'aero',
+    'rideHeightMm', 'bottomed', 'residual', 'iterations'], 'trim.result');
+  enumeration(result.regime, ['static', 'cruise', 'corner'], 'trim.result.regime', 'E_BAD_MESSAGE');
+  boolean(result.feasible, 'trim.result.feasible', 'E_BAD_MESSAGE');
+  if (result.reason !== null) enumeration(result.reason,
+    ['power', 'traction', 'grip', 'steer', 'lift', 'speed', 'unsupported', 'residual'],
+    'trim.result.reason', 'E_BAD_MESSAGE');
+  if (result.limitAxle !== null) enumeration(result.limitAxle, ['front', 'rear'], 'trim.result.limitAxle', 'E_BAD_MESSAGE');
+  if (typeof result.limitLabel !== 'string') fail('E_BAD_MESSAGE', 'trim.result.limitLabel', 'string required');
+  for (const key of ['speedKph', 'targetLatG', 'achievedLatG', 'maxLatG', 'turnRadiusM']) {
+    finite(result[key], `trim.result.${key}`, undefined, 'E_BAD_MESSAGE');
+  }
+  const u0 = object(result.u0, 'trim.result.u0');
+  for (const key of ['steerDeg', 'throttle', 'brake', 'rackShift']) finite(u0[key], `trim.result.u0.${key}`, undefined, 'E_BAD_MESSAGE');
+  const x0 = object(result.x0, 'trim.result.x0');
+  for (const key of ['heave', 'pitch', 'roll', 'betaRad', 'betaDeg', 'yawRate']) finite(x0[key], `trim.result.x0.${key}`, undefined, 'E_BAD_MESSAGE');
+  numbers(x0.wheelOmega, 'trim.result.x0.wheelOmega', 4);
+  numbers(x0.kappa, 'trim.result.x0.kappa', 4);
+  numbers(x0.sigmaY, 'trim.result.x0.sigmaY', 4);
+  const aero = object(result.aero, 'trim.result.aero');
+  for (const key of ['downforceN', 'dragN', 'downforceFrontEqN', 'downforceRearEqN', 'xCoP']) {
+    finite(aero[key], `trim.result.aero.${key}`, undefined, 'E_BAD_MESSAGE');
+  }
+  const ride = object(result.rideHeightMm, 'trim.result.rideHeightMm');
+  finite(ride.front, 'trim.result.rideHeightMm.front', undefined, 'E_BAD_MESSAGE');
+  finite(ride.rear, 'trim.result.rideHeightMm.rear', undefined, 'E_BAD_MESSAGE');
+  boolean(result.bottomed, 'trim.result.bottomed', 'E_BAD_MESSAGE');
+  if (typeof result.residual !== 'number' || Number.isNaN(result.residual)) fail('E_BAD_MESSAGE', 'trim.result.residual', 'number required');
+  integer(result.iterations, 'trim.result.iterations');
+}
+
+export function validateTrimResponse(value: unknown, requestId: string): TrimResponse {
+  const record = object(value, 'trim');
+  if (record.requestId !== requestId) fail('E_BAD_MESSAGE', 'trim.requestId', 'request mismatch');
+  validateTrimResult(record.result);
+  validateRevisionToken(record.revisions, 'trim.revisions');
+  hash(record.physicsConfigHash, 'trim.physicsConfigHash');
+  hash(record.experimentConfigHash, 'trim.experimentConfigHash');
+  integer(record.effectiveStep, 'trim.effectiveStep');
+  return value as TrimResponse;
+}
+
+export function validateReplaySessionInfo(value: unknown, requestId?: string): ReplaySessionInfo {
+  const record = object(value, 'replay');
+  required(record, ['replaySessionId', 'sessionId', 'source', 'active', 'sampleIndex', 'sampleCount',
+    'segment', 't', 'liveTime', 'stepCount', 'inputEventSeq', 'revisions', 'physicsConfigHash',
+    'experimentConfigHash'], 'replay');
+  string(record.replaySessionId, 'replay.replaySessionId');
+  string(record.sessionId, 'replay.sessionId');
+  enumeration(record.source, ['live-ring', 'fs01replay'], 'replay.source', 'E_BAD_MESSAGE');
+  boolean(record.active, 'replay.active', 'E_BAD_MESSAGE');
+  const sampleCount = integer(record.sampleCount, 'replay.sampleCount', 1);
+  if (sampleCount > 6000) fail('E_BAD_MESSAGE', 'replay.sampleCount', '<=6000 required');
+  const sampleIndex = integer(record.sampleIndex, 'replay.sampleIndex');
+  if (sampleIndex >= sampleCount) fail('E_BAD_MESSAGE', 'replay.sampleIndex', 'outside sample count');
+  integer(record.segment, 'replay.segment');
+  finite(record.t, 'replay.t', undefined, 'E_BAD_MESSAGE');
+  finite(record.liveTime, 'replay.liveTime', undefined, 'E_BAD_MESSAGE');
+  integer(record.stepCount, 'replay.stepCount');
+  integer(record.inputEventSeq, 'replay.inputEventSeq');
+  validateRevisionToken(record.revisions, 'replay.revisions');
+  hash(record.physicsConfigHash, 'replay.physicsConfigHash');
+  hash(record.experimentConfigHash, 'replay.experimentConfigHash');
+  void requestId;
+  return value as ReplaySessionInfo;
+}
+
+export function validateSweepProgress(value: unknown): SweepProgressEvent {
+  const record = object(value, 'sweepProgress');
+  string(record.runId, 'sweepProgress.runId');
+  const total = integer(record.total, 'sweepProgress.total', 1);
+  const completed = integer(record.completedCount, 'sweepProgress.completedCount');
+  if (completed > total) fail('E_BAD_MESSAGE', 'sweepProgress.completedCount', 'exceeds total');
+  if (record.lastCellIndex !== null) {
+    const index = integer(record.lastCellIndex, 'sweepProgress.lastCellIndex');
+    if (index >= total) fail('E_BAD_MESSAGE', 'sweepProgress.lastCellIndex', 'outside sweep grid');
+  }
+  return value as SweepProgressEvent;
+}
+
+export function validateSweepCell(value: unknown): SweepCellEvent {
+  const record = object(value, 'sweepCell');
+  string(record.runId, 'sweepCell.runId');
+  integer(record.cellIndex, 'sweepCell.cellIndex');
+  const status = integer(record.status, 'sweepCell.status');
+  if (status > 5) fail('E_BAD_MESSAGE', 'sweepCell.status', '0..5 required');
+  if (!Array.isArray(record.metrics)) fail('E_BAD_MESSAGE', 'sweepCell.metrics', 'number array required');
+  for (const [index, metric] of record.metrics.entries()) {
+    sampleNumber(metric, `sweepCell.metrics[${index}]`, status !== 0);
+  }
+  return value as SweepCellEvent;
+}
+
+export function validateSweepResult(value: unknown, requestId: string): SweepResultV1 {
+  const record = object(value, 'sweepResult');
+  required(record, ['runId', 'status', 'axes', 'metrics', 'cellStatus', 'cellTrim',
+    'physicsConfigHash', 'experimentConfigHash', 'sweepRequestHash', 'durationS', 'stepHz',
+    'seed', 'totalSteps', 'activeSteps', 'tailSteps', 'sampleStride', 'completedCount',
+    'error', 'baseRevisions', 'baseInputEventSeq'], 'sweepResult');
+  string(record.runId, 'sweepResult.runId');
+  enumeration(record.status, ['completed', 'cancelled', 'failed'], 'sweepResult.status', 'E_BAD_MESSAGE');
+  if (!Array.isArray(record.axes) || record.axes.length !== 2) fail('E_BAD_MESSAGE', 'sweepResult.axes', 'two axes required');
+  let cells = 1;
+  for (const [index, axis] of record.axes.entries()) {
+    const item = object(axis, `sweepResult.axes[${index}]`);
+    string(item.path, `sweepResult.axes[${index}].path`);
+    finite(item.start, 'sweepResult.axes.start', undefined, 'E_BAD_MESSAGE');
+    finite(item.end, 'sweepResult.axes.end', undefined, 'E_BAD_MESSAGE');
+    const count = integer(item.count, 'sweepResult.axes.count', 16);
+    if (count > 48) fail('E_BAD_MESSAGE', 'sweepResult.axes.count', '<=48 required');
+    const values = numbers(item.values, 'sweepResult.axes.values', count);
+    if (values[0] !== item.start || values[count - 1] !== item.end) fail('E_BAD_MESSAGE', 'sweepResult.axes.values', 'endpoints mismatch');
+    cells *= count;
+  }
+  if (!Array.isArray(record.metrics)) fail('E_BAD_MESSAGE', 'sweepResult.metrics', 'array required');
+  for (const [index, metric] of record.metrics.entries()) {
+    const item = object(metric, `sweepResult.metrics[${index}]`);
+    if (typeof item.metric !== 'string' || !SWEEP_METRICS.has(item.metric)) fail('E_BAD_MESSAGE', 'sweepResult.metrics.metric', 'unknown metric');
+    if (!(item.values instanceof Float64Array) || item.values.length !== cells) fail('E_BAD_MESSAGE', 'sweepResult.metrics.values', `Float64Array(${cells}) required`);
+  }
+  if (!(record.cellStatus instanceof Uint16Array) || record.cellStatus.length !== cells) fail('E_BAD_MESSAGE', 'sweepResult.cellStatus', `Uint16Array(${cells}) required`);
+  const cellStatus = record.cellStatus;
+  for (const [index, status] of cellStatus.entries()) {
+    if (status > 5) fail('E_BAD_MESSAGE', `sweepResult.cellStatus[${index}]`, '0..5 required');
+  }
+  if (!Array.isArray(record.cellTrim) || record.cellTrim.length !== cells) fail('E_BAD_MESSAGE', 'sweepResult.cellTrim', `${cells} cells required`);
+  for (const [metricIndex, metric] of record.metrics.entries()) {
+    const values = (metric as { values: Float64Array }).values;
+    for (let cellIndex = 0; cellIndex < cells; cellIndex += 1) {
+      sampleNumber(values[cellIndex],
+        `sweepResult.metrics[${metricIndex}].values[${cellIndex}]`, cellStatus[cellIndex] !== 0);
+    }
+  }
+  for (const [index, trim] of record.cellTrim.entries()) {
+    const item = object(trim, `sweepResult.cellTrim[${index}]`);
+    const allowNaN = cellStatus[index] !== 0;
+    sampleNumber(item.achievedLatG, `sweepResult.cellTrim[${index}].achievedLatG`, allowNaN);
+    sampleNumber(item.maxLatG, `sweepResult.cellTrim[${index}].maxLatG`, allowNaN);
+    if (item.limitAxle !== null) enumeration(item.limitAxle, ['front', 'rear'], `sweepResult.cellTrim[${index}].limitAxle`, 'E_BAD_MESSAGE');
+  }
+  hash(record.physicsConfigHash, 'sweepResult.physicsConfigHash');
+  hash(record.experimentConfigHash, 'sweepResult.experimentConfigHash');
+  hash(record.sweepRequestHash, 'sweepResult.sweepRequestHash');
+  finite(record.durationS, 'sweepResult.durationS', undefined, 'E_BAD_MESSAGE');
+  if (![500, 1000, 2000].includes(record.stepHz as number)) fail('E_BAD_MESSAGE', 'sweepResult.stepHz', 'invalid step rate');
+  integer(record.seed, 'sweepResult.seed');
+  for (const key of ['totalSteps', 'activeSteps', 'tailSteps', 'sampleStride', 'completedCount', 'baseInputEventSeq']) {
+    integer(record[key], `sweepResult.${key}`);
+  }
+  if (record.error !== null) validateProtocolError(record.error);
+  validateRevisionToken(record.baseRevisions, 'sweepResult.baseRevisions');
+  void requestId;
+  return value as SweepResultV1;
+}
+
+function validateFramePairSnapshot(value: unknown): FramePairSnapshot {
+  const record = object(value, 'snapshot.frame');
+  const frameSeq = integer(record.frameSeq, 'snapshot.frame.frameSeq', 1);
+  if (!(record.core instanceof ArrayBuffer) || record.core.byteLength !== CORE_FRAME_BYTE_LENGTH
+      || !(record.extension instanceof ArrayBuffer) || record.extension.byteLength !== FRAME_EXTENSION_BYTE_LENGTH) {
+    fail('E_BUFFER_DETACHED', 'snapshot.frame', 'invalid frame buffer pair');
+  }
+  if (readFrameHeader(new Float64Array(record.core)).frameSeq !== frameSeq) {
+    fail('E_SNAPSHOT_INVALID', 'snapshot.frame.frameSeq', 'core sequence mismatch');
+  }
+  return value as FramePairSnapshot;
+}
+
+export function validateTelemetrySnapshot(value: unknown): TelemetrySnapshotV1 {
+  const record = object(value, 'snapshot');
+  required(record, ['replay', 'frame', 'diagnostics', 'summary', 'warnings'], 'snapshot');
+  object(record.replay, 'snapshot.replay');
+  validateFramePairSnapshot(record.frame);
+  const diagnostics = object(record.diagnostics, 'snapshot.diagnostics');
+  required(diagnostics, ['fallbackReason', 'motionRatioState', 'rockerFeasible', 'solverOk'], 'snapshot.diagnostics');
+  if (!Array.isArray(diagnostics.fallbackReason) || !Array.isArray(diagnostics.motionRatioState)
+      || !Array.isArray(diagnostics.rockerFeasible)) fail('E_SNAPSHOT_INVALID', 'snapshot.diagnostics', 'arrays required');
+  boolean(diagnostics.solverOk, 'snapshot.diagnostics.solverOk', 'E_SNAPSHOT_INVALID');
+  if (record.summary !== null) object(record.summary, 'snapshot.summary');
+  warnings(record.warnings);
+  return value as TelemetrySnapshotV1;
+}
+
+export function validateInputPatch(value: unknown): InputPatch {
+  const record = object(value, 'inputPatch', 'E_BAD_CONFIG');
+  for (const key of Object.keys(record)) {
+    if (!(INPUT_V3_FIELDS as readonly string[]).includes(key)) fail('E_BAD_CONFIG', `inputPatch.${key}`, 'unknown field');
+  }
+  for (const [key, range] of Object.entries(INPUT_RANGES)) {
+    if (key in record) finite(record[key], `inputPatch.${key}`, range);
+  }
+  for (const key of ['steerHold', 'excitationLoop']) {
+    if (key in record) boolean(record[key], `inputPatch.${key}`);
+  }
+  if ('excitation' in record && record.excitation !== null) {
+    const excitation = object(record.excitation, 'inputPatch.excitation', 'E_BAD_CONFIG');
+    required(excitation, ['kind', 'params'], 'inputPatch.excitation', 'E_BAD_CONFIG');
+    enumeration(excitation.kind, [...EXCITATION_KINDS], 'inputPatch.excitation.kind');
+    const params = object(excitation.params, 'inputPatch.excitation.params', 'E_BAD_CONFIG');
+    if (Object.prototype.hasOwnProperty.call(params, 'impulseKind')) {
+      fail('E_BAD_CONFIG', 'inputPatch.excitation.params.impulseKind', 'derived field is forbidden');
+    }
+    for (const [key, range] of Object.entries(PARAM_RANGES)) {
+      if (key in params) finite(params[key], `inputPatch.excitation.params.${key}`, range);
+    }
+  }
+  return value as InputPatch;
+}
+
+export function validateOpenReplayRequest(value: unknown): OpenReplayRequest {
+  const record = object(value, 'replayOpen');
+  if (record.source === 'live-ring') {
+    if (record.initialSampleIndex !== null) integer(record.initialSampleIndex, 'replayOpen.initialSampleIndex');
+  } else if (record.source === 'fs01replay') {
+    if (!(record.data instanceof ArrayBuffer)) fail('E_BAD_MESSAGE', 'replayOpen.data', 'ArrayBuffer required');
+    for (const key of ['expectedPhysicsConfigHash', 'expectedExperimentConfigHash']) {
+      if (record[key] !== null) hash(record[key], `replayOpen.${key}`);
+    }
+  } else fail('E_BAD_MESSAGE', 'replayOpen.source', 'unknown source');
+  return value as OpenReplayRequest;
+}
+
+export function validateSweepCellApplyRequest(value: unknown): SweepCellApplyRequest {
+  const record = object(value, 'sweepApply');
+  string(record.runId, 'sweepApply.runId');
+  integer(record.cellIndex, 'sweepApply.cellIndex');
+  const expected = object(record.expected, 'sweepApply.expected');
+  validateRevisionToken(expected.revisions, 'sweepApply.expected.revisions');
+  hash(expected.physicsConfigHash, 'sweepApply.expected.physicsConfigHash');
+  hash(expected.experimentConfigHash, 'sweepApply.expected.experimentConfigHash');
+  integer(expected.inputEventSeq, 'sweepApply.expected.inputEventSeq');
+  return value as SweepCellApplyRequest;
+}
+
+function steps(value: number, stepHz: number, stride: number, path: string): number {
+  const raw = value * stepHz;
+  const rounded = Math.round(raw);
+  if (!Number.isSafeInteger(rounded) || Math.abs(raw - rounded) > 1e-9 || rounded % stride !== 0) {
+    fail('E_SWEEP_INVALID', path, 'integral steps on sample boundary required');
+  }
+  return rounded;
+}
+
+export function validateSweepRequest(value: unknown): SweepRequestV1 {
+  const request = object(value, 'sweep', 'E_SWEEP_INVALID');
+  required(request, ['runId', 'base', 'baseRevisions', 'baseInputEventSeq', 'axes', 'metrics',
+    'durationS', 'stepHz', 'seed', 'tailPolicy'], 'sweep', 'E_SWEEP_INVALID');
+  string(request.runId, 'sweep.runId');
+  const base = object(request.base, 'sweep.base', 'E_SWEEP_INVALID');
+  validateSpec(base.spec);
+  validateSetup(base.setup);
+  validateCondition(base.condition);
+  const input = validateInput(base.input);
+  validateRevisionToken(request.baseRevisions, 'sweep.baseRevisions');
+  integer(request.baseInputEventSeq, 'sweep.baseInputEventSeq');
+  if (!Array.isArray(request.axes) || request.axes.length !== 2) fail('E_SWEEP_INVALID', 'sweep.axes', 'two axes required');
+  const paths = new Set<string>();
+  for (const [index, axisValue] of request.axes.entries()) {
+    const axis = object(axisValue, `sweep.axes[${index}]`, 'E_SWEEP_INVALID');
+    if (typeof axis.path !== 'string') fail('E_SWEEP_INVALID', `sweep.axes[${index}].path`, 'numeric setup path required');
+    if (paths.has(axis.path)) fail('E_SWEEP_INVALID', 'sweep.axes', 'axes must differ');
+    paths.add(axis.path);
+    resolveSweepAxisValues(axis as unknown as SweepAxis);
+  }
+  if (!Array.isArray(request.metrics) || request.metrics.length === 0) fail('E_SWEEP_INVALID', 'sweep.metrics', 'at least one metric required');
+  const metrics = new Set<string>();
+  for (const metric of request.metrics) {
+    if (typeof metric !== 'string' || !SWEEP_METRICS.has(metric) || metrics.has(metric)) {
+      fail('E_SWEEP_INVALID', 'sweep.metrics', 'unknown or duplicate metric');
+    }
+    metrics.add(metric);
+  }
+  const durationS = finite(request.durationS, 'sweep.durationS', undefined, 'E_SWEEP_INVALID');
+  if (durationS <= 0 || durationS > 60) fail('E_SWEEP_INVALID', 'sweep.durationS', '(0,60] required');
+  const stepHz = request.stepHz;
+  if (stepHz !== 500 && stepHz !== 1000 && stepHz !== 2000) fail('E_SWEEP_INVALID', 'sweep.stepHz', '500/1000/2000 required');
+  integer(request.seed, 'sweep.seed', 0, 'E_SWEEP_INVALID');
+  if (request.tailPolicy !== 'preset') fail('E_SWEEP_INVALID', 'sweep.tailPolicy', 'preset required');
+  const stride = stepHz / 100;
+  const totalSteps = steps(durationS, stepHz, stride, 'sweep.durationS');
+  let activeSteps = 0;
+  let tailSteps = 0;
+  if (input.excitation) {
+    if (input.excitation.startTime !== 0 || input.excitation.loop || input.excitationLoop) {
+      fail('E_SWEEP_INVALID', 'sweep.base.input.excitation', 'non-looping excitation starting at zero required');
+    }
+    activeSteps = steps(input.excitation.duration, stepHz, stride, 'sweep.excitation.duration');
+    const category: 'road' | 'impulse' | 'maneuver' =
+      ['kerbStrike', 'kerbSawtooth', 'heaveSweep', 'rollWarp'].includes(input.excitation.kind) ? 'road'
+        : ['impulseHeave', 'impulseRoll', 'impulsePitch'].includes(input.excitation.kind) ? 'impulse' : 'maneuver';
+    const tailDuration = category === 'road' ? 0.6 : category === 'impulse' ? 1.4 : 0.4;
+    tailSteps = steps(tailDuration, stepHz, stride, 'sweep.tailDuration');
+  }
+  if (totalSteps < activeSteps + tailSteps || totalSteps / stride < 2) {
+    fail('E_SWEEP_INVALID', 'sweep.durationS', 'duration does not cover excitation/tail and two samples');
+  }
+  return value as SweepRequestV1;
+}
+
+export function isSharedTransportAvailable(crossOriginIsolated: boolean): boolean {
+  return crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
+    && typeof Atomics !== 'undefined' && typeof BigInt64Array !== 'undefined'
+    && isSharedArrayBuffer(new SharedArrayBuffer(SHARED_FRAME_BYTE_LENGTH));
+}

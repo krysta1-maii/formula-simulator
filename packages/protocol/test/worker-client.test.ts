@@ -1,0 +1,257 @@
+import { describe, expect, it, vi } from 'vitest';
+import { PhysicsWorkerClient, type WorkerEndpoint } from '../src/worker-client';
+import { ProtocolException } from '../src/errors';
+import { WORKER_PROTOCOL, type WorkerRequest, type WorkerResponseType } from '../src/messages';
+import { SharedFrameProducer, createSharedFrameBuffer } from '../src/shared';
+import type { BackendCommand, PhysicsInit, ProtocolErrorCode, RevisionToken } from '../src/backend';
+import {
+  HASH_A, HASH_B, makeAck, makeInit, makeReady, makeReplayInfo, makeSweepRequest, makeSweepResult,
+} from './fixtures';
+
+class ProtocolMockWorker implements WorkerEndpoint {
+  onmessage: ((event: MessageEvent<unknown>) => unknown) | null = null;
+  onerror: ((event: ErrorEvent) => unknown) | null = null;
+  onmessageerror: ((event: MessageEvent<unknown>) => unknown) | null = null;
+  readonly requests: WorkerRequest[] = [];
+  terminated = false;
+  holdControl = false;
+  staleConfigure = false;
+  revisions: RevisionToken = { geometryRevision: 0, setupRevision: 0 };
+  sweepStart: WorkerRequest | null = null;
+  private eventSeq = 0;
+
+  postMessage(message: unknown, _transfer: Transferable[] = []): void {
+    const request = message as WorkerRequest;
+    this.requests.push(request);
+    switch (request.type) {
+      case 'init': {
+        const init = request.payload as PhysicsInit;
+        this.emit('event', request.requestId, makeReady(init.transport.mode));
+        break;
+      }
+      case 'configure':
+        if (this.staleConfigure) {
+          this.staleConfigure = false;
+          this.revisions = { geometryRevision: 2, setupRevision: 3 };
+          this.emitError(request.requestId!, 'E_STALE_REVISION', false, { revisions: this.revisions });
+        } else this.emit('ack', request.requestId, {
+          ...makeAck(request.requestId!, 'configure', this.revisions),
+          config: makeReady('transferable').config,
+          physicsConfigHash: HASH_A, experimentConfigHash: HASH_B,
+        });
+        break;
+      case 'control': {
+        if (this.holdControl) return;
+        const command = (request.payload as { command: BackendCommand }).command;
+        this.emit('ack', request.requestId, makeAck(request.requestId!, command, this.revisions));
+        break;
+      }
+      case 'replayOpen': case 'replaySeek':
+        this.emit('replayOpened', request.requestId, makeReplayInfo());
+        break;
+      case 'replayClose': this.emit('replayClosed', request.requestId, null); break;
+      case 'sweepStart': this.sweepStart = request; break;
+      case 'sweepCancel': this.emit('event', request.requestId, null); break;
+      case 'dispose': this.emit('disposed', request.requestId, null); break;
+      default: throw new Error(`Unexpected mock request: ${request.type}`);
+    }
+  }
+
+  terminate(): void {
+    this.terminated = true;
+  }
+
+  emit(type: WorkerResponseType, requestId: string | null, payload: unknown): void {
+    this.onmessage?.({
+      data: {
+        protocol: WORKER_PROTOCOL, sessionId: 'session-1', epoch: 1,
+        seq: ++this.eventSeq, requestId, type, payload,
+      },
+    } as MessageEvent<unknown>);
+  }
+
+  emitOldSession(requestId: string): void {
+    this.onmessage?.({
+      data: {
+        protocol: WORKER_PROTOCOL, sessionId: 'old-session', epoch: 1,
+        seq: this.eventSeq + 1, requestId, type: 'ack', payload: null,
+      },
+    } as MessageEvent<unknown>);
+  }
+
+  emitError(
+    requestId: string | null, code: ProtocolErrorCode, fatal: boolean,
+    details: Record<string, unknown> | null = null,
+  ): void {
+    this.emit('error', requestId, {
+      code, sessionId: 'session-1', requestId, fatal,
+      message: code, details,
+    });
+  }
+}
+
+async function initialized(): Promise<{ worker: ProtocolMockWorker; client: PhysicsWorkerClient }> {
+  const worker = new ProtocolMockWorker();
+  const client = new PhysicsWorkerClient(worker, { crossOriginIsolated: false });
+  await client.init({ ...makeInit({ mode: 'transferable', ...{
+    core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
+    extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
+  } }), transport: 'auto' });
+  return { worker, client };
+}
+
+function expectCode(action: () => unknown, code: ProtocolErrorCode): void {
+  try {
+    action();
+    throw new Error('Expected protocol error');
+  } catch (error) {
+    expect(error).toBeInstanceOf(ProtocolException);
+    expect((error as ProtocolException).code).toBe(code);
+  }
+}
+
+describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => {
+  it('caches in-flight and completed requestIds without repeating side effects', async () => {
+    const { worker, client } = await initialized();
+    const first = client.request<{ applied: boolean }>('control', { command: 'play' }, { requestId: 'fixed', command: 'play' });
+    const duplicate = client.request<{ applied: boolean }>('control', { command: 'play' }, { requestId: 'fixed', command: 'play' });
+    expect((await first).applied).toBe(true);
+    expect((await duplicate).applied).toBe(false);
+    expect((await client.request<{ applied: boolean }>('control', { command: 'play' }, {
+      requestId: 'fixed', command: 'play',
+    })).applied).toBe(false);
+    expect(worker.requests.filter((request) => request.requestId === 'fixed')).toHaveLength(1);
+    await client.dispose();
+  });
+
+  it('returns stale revision without killing the session and drops old sessions', async () => {
+    const { worker, client } = await initialized();
+    worker.staleConfigure = true;
+    await expect(client.configure({ setup: { wheelRateF: 150 } }, {
+      geometryRevision: 0, setupRevision: 0,
+    })).rejects.toMatchObject({ code: 'E_STALE_REVISION' });
+    expect(client.revisions).toEqual({ geometryRevision: 2, setupRevision: 3 });
+    worker.emitOldSession('obsolete');
+    await expect(client.control('pause')).resolves.toMatchObject({ applied: true });
+    expect(client.isReady).toBe(true);
+    await client.dispose();
+  });
+
+  it('routes replay open/seek/close responses', async () => {
+    const { client } = await initialized();
+    const opened = await client.openReplay({ source: 'live-ring', initialSampleIndex: null });
+    expect(opened.replaySessionId).toBe('replay-1');
+    expect((await client.seekReplay(opened.replaySessionId, 0)).sampleIndex).toBe(0);
+    await client.closeReplay(opened.replaySessionId);
+    await client.dispose();
+  });
+
+  it('isolates sweep events, supports cancellation, and drops late events', async () => {
+    const { worker, client } = await initialized();
+    const sink = { onProgress: vi.fn(), onCell: vi.fn() };
+    const resultPromise = client.startSweep(makeSweepRequest(), sink);
+    await client.cancelSweep('sweep-1');
+    worker.emit('sweepProgress', worker.sweepStart!.requestId, {
+      runId: 'sweep-1', completedCount: 0, total: 256, lastCellIndex: null,
+    });
+    worker.emit('sweepCell', worker.sweepStart!.requestId, {
+      runId: 'sweep-1', cellIndex: 0, metrics: [Number.NaN], status: 3,
+    });
+    const cancelled = makeSweepResult('cancelled');
+    cancelled.cellStatus.fill(3);
+    cancelled.metrics[0]!.values.fill(Number.NaN);
+    for (const trim of cancelled.cellTrim) {
+      trim.achievedLatG = Number.NaN;
+      trim.maxLatG = Number.NaN;
+    }
+    worker.emit('sweepResult', worker.sweepStart!.requestId, cancelled);
+    expect((await resultPromise).status).toBe('cancelled');
+    worker.emit('sweepProgress', worker.sweepStart!.requestId, {
+      runId: 'sweep-1', completedCount: 200, total: 256, lastCellIndex: 100,
+    });
+    expect(sink.onProgress).toHaveBeenCalledTimes(1);
+    expect(sink.onCell).toHaveBeenCalledTimes(1);
+    await client.dispose();
+  });
+
+  it('accepts failed-cell NaN results from the Worker', async () => {
+    const { worker, client } = await initialized();
+    const sink = { onProgress: vi.fn(), onCell: vi.fn() };
+    const resultPromise = client.startSweep(makeSweepRequest(), sink);
+    const failed = makeSweepResult('completed');
+    failed.cellStatus[0] = 2;
+    failed.metrics[0]!.values[0] = Number.NaN;
+    failed.cellTrim[0]!.achievedLatG = Number.NaN;
+    failed.cellTrim[0]!.maxLatG = Number.NaN;
+    worker.emit('sweepResult', worker.sweepStart!.requestId, failed);
+    await expect(resultPromise).resolves.toBe(failed);
+    await client.dispose();
+  });
+
+  it('faults the session when a successful Worker cell contains NaN', async () => {
+    const { worker, client } = await initialized();
+    const sink = { onProgress: vi.fn(), onCell: vi.fn() };
+    const resultPromise = client.startSweep(makeSweepRequest(), sink);
+    const invalid = makeSweepResult('completed');
+    invalid.metrics[0]!.values[0] = Number.NaN;
+    const rejection = expect(resultPromise).rejects.toMatchObject({ code: 'E_BAD_MESSAGE' });
+    worker.emit('sweepResult', worker.sweepStart!.requestId, invalid);
+    await rejection;
+    expect(client.isReady).toBe(false);
+    await client.dispose();
+  });
+
+  it('rejects pending requests on fault and all later calls with E_DISPOSED', async () => {
+    const { worker, client } = await initialized();
+    worker.holdControl = true;
+    const pending = client.control('play');
+    worker.onerror?.({ message: 'boom', error: new Error('boom') } as ErrorEvent);
+    await expect(pending).rejects.toMatchObject({ code: 'E_INTERNAL' });
+    expect(worker.terminated).toBe(true);
+    expect(client.isReady).toBe(false);
+    await expect(client.control('pause')).rejects.toMatchObject({ code: 'E_DISPOSED' });
+    expectCode(() => client.readLatestFrame(), 'E_DISPOSED');
+    await client.dispose();
+  });
+
+  it('treats malformed detached frames as fatal instead of using JSON fallback', async () => {
+    const { worker, client } = await initialized();
+    const core = new ArrayBuffer(1152);
+    const extension = new ArrayBuffer(240);
+    worker.emit('frame', null, {
+      frameSeq: 1, revisions: { geometryRevision: 0, setupRevision: 0 }, core, extension,
+    });
+    expect(client.isReady).toBe(false);
+    expectCode(() => client.readLatestFrame(), 'E_DISPOSED');
+    await client.dispose();
+  });
+
+  it('uses a single shared FrameView lease through the backend API', async () => {
+    const worker = new ProtocolMockWorker();
+    const client = new PhysicsWorkerClient(worker, { crossOriginIsolated: true });
+    const buffer = createSharedFrameBuffer(1);
+    await client.init(makeInit({ mode: 'shared', buffer }));
+    const producer = new SharedFrameProducer(buffer, 1);
+    producer.publishFrame((core, extension, frameSeq) => {
+      core.fill(frameSeq);
+      extension.fill(frameSeq + 1);
+      core[0] = frameSeq; core[1] = 0.01; core[2] = 0; core[3] = 0; core[4] = 0;
+    });
+    const view = client.readLatestFrame();
+    expect(view?.frameSeq).toBe(1);
+    expectCode(() => client.readLatestFrame(), 'E_BUSY');
+    expectCode(() => view!.read((core) => core), 'E_BAD_MESSAGE');
+    view?.release();
+    await client.dispose();
+  });
+
+  it('makes dispose idempotent and rejects later requests', async () => {
+    const { worker, client } = await initialized();
+    const first = client.dispose();
+    const second = client.dispose();
+    await Promise.all([first, second]);
+    expect(worker.terminated).toBe(true);
+    await expect(client.control('play')).rejects.toMatchObject({ code: 'E_DISPOSED' });
+    await client.dispose();
+  });
+});

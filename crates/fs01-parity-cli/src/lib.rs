@@ -10,6 +10,7 @@ pub mod json_compare;
 pub mod package;
 pub mod physics_parity;
 pub mod suspension_parity;
+pub mod sweep_parity;
 pub mod table;
 pub mod tire_aero_parity;
 pub mod trim_parity;
@@ -32,6 +33,8 @@ Usage:
   fs01-parity-cli verify-tire-aero [--golden DIRECTORY] [--suite all|ellipse|focused|aero] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify-trim [--golden DIRECTORY] [--suite all|trim|drift|random] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify-dynamics [--golden DIRECTORY] [--suite all|maneuver|impulse|contact|random] [--first-divergence] [--max-errors N]
+  fs01-parity-cli verify-sweep
+  fs01-parity-cli benchmark-sweep [--threads N]
   fs01-parity-cli verify --expected DIRECTORY --actual DIRECTORY [OPTIONS]
   fs01-parity-cli compare --expected DIRECTORY --actual DIRECTORY [OPTIONS]
 
@@ -85,6 +88,28 @@ where
             let root = parse_inspect(rest)?;
             let package = GoldenPackage::load(&root)?;
             Ok(text_output(json(&package.inspect())?, 0))
+        }
+        [command, rest @ ..] if command == "verify-sweep" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            if !rest.is_empty() {
+                return Err("verify-sweep takes no arguments".to_owned());
+            }
+            Ok(text_output(json(&sweep_parity::verify()?)?, 0))
+        }
+        [command, rest @ ..] if command == "benchmark-sweep" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            let threads = parse_benchmark_threads(rest)?;
+            let report = sweep_parity::benchmark_with_threads(threads)?;
+            let exit_code = if report.status == "completed" && report.target_met {
+                0
+            } else {
+                1
+            };
+            Ok(text_output(json(&report)?, exit_code))
         }
         [command, rest @ ..] if command == "verify-dynamics" => {
             if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
@@ -218,6 +243,24 @@ fn json(value: &impl serde::Serialize) -> Result<String, String> {
 
 fn text_output(text: String, exit_code: i32) -> CommandOutput {
     CommandOutput { text, exit_code }
+}
+
+fn parse_benchmark_threads(args: &[String]) -> Result<usize, String> {
+    let mut threads = 8;
+    let mut index = 0;
+    while index < args.len() {
+        if args[index] != "--threads" || index + 1 >= args.len() {
+            return Err(format!("benchmark-sweep: invalid argument {}", args[index]));
+        }
+        threads = args[index + 1]
+            .parse::<usize>()
+            .map_err(|_| "benchmark-sweep: --threads requires a positive integer".to_owned())?;
+        if threads == 0 {
+            return Err("benchmark-sweep: --threads requires a positive integer".to_owned());
+        }
+        index += 2;
+    }
+    Ok(threads)
 }
 
 fn parse_inspect(args: &[String]) -> Result<String, String> {

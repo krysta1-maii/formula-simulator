@@ -1,0 +1,380 @@
+#!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, extname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
+import { build } from 'vite';
+import { launchBrowser, sleep } from './browser-runner.mjs';
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url));
+const CHROME = '/usr/bin/google-chrome';
+const TMP_ROOT = resolve(ROOT, 'target/.tmp-review/wasm-browser');
+const SITE_ROOT = resolve(TMP_ROOT, 'site');
+const REPORT_PATH = resolve(ROOT, 'target/.tmp-review/wasm-browser-report.json');
+const WASM_PATH = resolve(ROOT, 'crates/fs01-wasm/pkg/fs01_wasm_bg.wasm');
+const FIXTURE_PATH = resolve(ROOT, 'apps/web/test/browser/wasm-browser.html');
+const BOOTSTRAP_PATH = resolve(TMP_ROOT, 'cdp-bootstrap.html');
+const MIME = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.mjs', 'text/javascript; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.wasm', 'application/wasm'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.map', 'application/json; charset=utf-8'],
+]);
+
+const report = {
+  ok: false,
+  startedAt: new Date().toISOString(),
+  chromeBinary: CHROME,
+  wasm: null,
+  browser: null,
+  server: null,
+  browserResult: null,
+  lifecycle: null,
+  memory: null,
+  network: null,
+  errors: [],
+  fatal: null,
+};
+let browser = null;
+let server = null;
+let serverOrigin = null;
+let serverClosed = false;
+const sockets = new Set();
+const serverRequests = [];
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function errorInfo(error) {
+  return {
+    name: error && error.name ? String(error.name) : 'Error',
+    message: error && error.message ? String(error.message) : String(error),
+    stack: error && error.stack ? String(error.stack).split('\n').slice(0, 8).join('\n') : null,
+  };
+}
+
+function check(name, ok, detail = null) {
+  report.errors.push({ name, ok: Boolean(ok), detail });
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${!ok && detail ? '  ' + JSON.stringify(detail) : ''}`);
+  return Boolean(ok);
+}
+
+async function startServer() {
+  server = createServer(async (request, response) => {
+    try {
+      const url = new URL(request.url || '/', 'http://127.0.0.1');
+      const pathname = decodeURIComponent(url.pathname);
+      const relative = pathname === '/' ? 'test/browser/wasm-browser.html' : pathname.replace(/^\/+/, '');
+      const target = resolve(SITE_ROOT, relative);
+      if (target !== SITE_ROOT && !target.startsWith(SITE_ROOT + sep)) {
+        response.writeHead(403).end('Forbidden');
+        return;
+      }
+      const info = await stat(target);
+      if (!info.isFile()) {
+        response.writeHead(404).end('Not found');
+        return;
+      }
+      const body = request.method === 'HEAD' ? null : await readFile(target);
+      serverRequests.push({ method: request.method, path: url.pathname, status: 200, bytes: info.size });
+      response.writeHead(200, {
+        'Content-Type': MIME.get(extname(target)) || 'application/octet-stream',
+        'Content-Length': info.size,
+        'Cache-Control': 'no-store',
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Embedder-Policy': 'require-corp',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      response.end(body);
+    } catch (error) {
+      const status = error && error.code === 'ENOENT' ? 404 : 500;
+      serverRequests.push({ method: request.method, path: request.url, status });
+      response.writeHead(status, {
+        'Cross-Origin-Opener-Policy': 'same-origin',
+        'Cross-Origin-Embedder-Policy': 'require-corp',
+        'Cross-Origin-Resource-Policy': 'same-origin',
+      }).end(status === 404 ? 'Not found' : 'Server error');
+    }
+  });
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
+  });
+  await new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', rejectListen);
+      resolveListen();
+    });
+  });
+  const address = server.address();
+  assert(address && typeof address === 'object', 'temporary HTTP server has no address');
+  serverOrigin = `http://127.0.0.1:${address.port}`;
+  report.server = { origin: serverOrigin, coop: 'same-origin', coep: 'require-corp', closed: false };
+}
+
+async function closeServer() {
+  if (!server || serverClosed) return;
+  await new Promise((resolveClose) => {
+    server.close(() => resolveClose());
+    for (const socket of sockets) socket.destroy();
+  });
+  serverClosed = true;
+  if (report.server) report.server.closed = true;
+}
+
+async function evaluateAsyncJson(expression) {
+  const text = await browser.evaluate(`${expression}.then((value) => JSON.stringify(value))`);
+  return JSON.parse(text);
+}
+
+async function waitForFixture() {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
+    if (await browser.evaluate('Boolean(window.__wasmBrowserTest && window.__wasmBrowserTest.ready)').catch(() => false)) {
+      return;
+    }
+    await sleep(100);
+  }
+  throw new Error('browser fixture did not become ready');
+}
+
+function metricMap(result) {
+  return Object.fromEntries(result.metrics.map((entry) => [entry.name, entry.value]));
+}
+
+async function objectCount(expression) {
+  const prototype = await browser.send('Runtime.evaluate', {
+    expression, returnByValue: false,
+  });
+  const prototypeObjectId = prototype.result?.objectId;
+  if (!prototypeObjectId) return null;
+  let objectsObjectId = null;
+  try {
+    const query = await browser.send('Runtime.queryObjects', { prototypeObjectId });
+    objectsObjectId = query.objects?.objectId ?? null;
+    if (!objectsObjectId) return null;
+    const count = await browser.send('Runtime.callFunctionOn', {
+      objectId: objectsObjectId,
+      functionDeclaration: 'function () { return this.length; }',
+      returnByValue: true,
+    });
+    return count.result?.value ?? null;
+  } finally {
+    if (objectsObjectId) await browser.send('Runtime.releaseObject', { objectId: objectsObjectId });
+    await browser.send('Runtime.releaseObject', { objectId: prototypeObjectId });
+  }
+}
+
+async function memorySnapshot(label) {
+  await browser.send('HeapProfiler.collectGarbage');
+  await sleep(150);
+  await browser.send('HeapProfiler.collectGarbage');
+  await sleep(150);
+  const [performanceMetrics, dom, heap] = await Promise.all([
+    browser.send('Performance.getMetrics'),
+    browser.send('Memory.getDOMCounters'),
+    browser.send('Runtime.getHeapUsage'),
+  ]);
+  const metrics = metricMap(performanceMetrics);
+  const workerObjects = await objectCount('window.Worker.prototype');
+  const clientObjects = await objectCount('window.__wasmBrowserTest.clientPrototype');
+  const userAgentMemory = await evaluateAsyncJson('window.__wasmBrowserTest.measureMemory()');
+  return {
+    label,
+    jsHeapUsedSize: metrics.JSHeapUsedSize ?? null,
+    jsHeapTotalSize: metrics.JSHeapTotalSize ?? null,
+    runtimeUsedSize: heap.usedSize ?? null,
+    runtimeTotalSize: heap.totalSize ?? null,
+    documents: dom.documents ?? null,
+    nodes: dom.nodes ?? null,
+    jsEventListeners: dom.jsEventListeners ?? null,
+    workerObjects,
+    clientObjects,
+    userAgentMemory,
+  };
+}
+
+
+async function main() {
+  assert(existsSync(CHROME), `required Chrome is missing: ${CHROME}`);
+  assert(existsSync(WASM_PATH), `real WASM package is missing: ${WASM_PATH}; run crates/fs01-wasm/build.sh build first`);
+  assert(existsSync(FIXTURE_PATH), `browser fixture is missing: ${FIXTURE_PATH}`);
+  const expectedTmp = resolve(ROOT, 'target/.tmp-review/wasm-browser');
+  assert(TMP_ROOT === expectedTmp && TMP_ROOT.startsWith(resolve(ROOT, 'target/.tmp-review') + sep),
+    'refusing to clean an unexpected output path');
+  await rm(TMP_ROOT, { recursive: true, force: true });
+  await mkdir(SITE_ROOT, { recursive: true });
+
+  const wasmBytes = await readFile(WASM_PATH);
+  report.wasm = {
+    path: WASM_PATH,
+    bytes: wasmBytes.byteLength,
+    gzipBytes: gzipSync(wasmBytes).byteLength,
+    sha256: createHash('sha256').update(wasmBytes).digest('hex'),
+    builtBy: 'crates/fs01-wasm/build.sh build (required precondition)',
+  };
+  const chromeVersion = spawnSync(CHROME, ['--version'], { encoding: 'utf8' });
+  report.browser = {
+    cliVersion: chromeVersion.status === 0 ? chromeVersion.stdout.trim() : null,
+    cliError: chromeVersion.status === 0 ? null : chromeVersion.stderr.trim(),
+  };
+
+  await build({
+    root: resolve(ROOT, 'apps/web'),
+    configFile: resolve(ROOT, 'apps/web/vite.config.ts'),
+    base: './',
+    publicDir: false,
+    build: {
+      outDir: SITE_ROOT,
+      emptyOutDir: true,
+      sourcemap: true,
+      rollupOptions: { input: FIXTURE_PATH },
+    },
+  });
+  await mkdir(resolve(SITE_ROOT, 'wasm'), { recursive: true });
+  await copyFile(WASM_PATH, resolve(SITE_ROOT, 'wasm/fs01_wasm_bg.wasm'));
+  await copyFile(WASM_PATH, resolve(SITE_ROOT, 'fs01_wasm_bg.wasm'));
+  await writeFile(BOOTSTRAP_PATH, '<!doctype html><script>window.FSApp={ready:true}</script>');
+
+  await startServer();
+  browser = await launchBrowser({
+    chromePath: CHROME,
+    pagePath: BOOTSTRAP_PATH,
+    verifyBuild: false,
+    timeoutMs: 300000,
+  });
+  Object.assign(report.browser, await browser.send('Browser.getVersion'));
+  await browser.send('Performance.enable');
+  await browser.send('Page.navigate', { url: serverOrigin + '/' });
+  await waitForFixture();
+  const headers = await evaluateAsyncJson(`fetch('/').then(async (response) => ({
+    status: response.status,
+    coop: response.headers.get('cross-origin-opener-policy'),
+    coep: response.headers.get('cross-origin-embedder-policy'),
+    isolated: crossOriginIsolated,
+    sab: typeof SharedArrayBuffer !== 'undefined'
+  }))`);
+  report.server.headers = headers;
+  check('http/coop-coep-sab', headers.status === 200 && headers.coop === 'same-origin'
+    && headers.coep === 'require-corp' && headers.isolated === true && headers.sab === true, headers);
+
+  report.browserResult = await evaluateAsyncJson('window.__wasmBrowserTest.run()');
+  for (const entry of report.browserResult.checks || []) {
+    check(entry.name, entry.ok, entry.ok ? summarize(entry.detail) : entry.error);
+  }
+
+  // Use a fresh, equally isolated document so functional-test snapshots and caches
+  // cannot contaminate the lifecycle baseline.
+  await browser.send('Page.navigate', { url: serverOrigin + '/?lifecycle' });
+  await waitForFixture();
+
+  // Warm the exact measured CDP expression and async lifecycle path before the baseline.
+  const warmup = [];
+  for (let index = 0; index < 6; index += 1) {
+    warmup.push(await evaluateAsyncJson('window.__wasmBrowserTest.lifecycle(20)'));
+  }
+  await sleep(1000);
+  const instrumentationWarmup = await memorySnapshot('memory-instrumentation-warmup');
+  const before = await memorySnapshot('after-warmup-before-20-cycles');
+  const lifecycle = await evaluateAsyncJson('window.__wasmBrowserTest.lifecycle(20)');
+  await sleep(1000);
+  const after = await memorySnapshot('after-20-cycles-and-gc');
+  const delta = {
+    jsHeapUsedSize: after.jsHeapUsedSize - before.jsHeapUsedSize,
+    runtimeUsedSize: after.runtimeUsedSize - before.runtimeUsedSize,
+    documents: after.documents - before.documents,
+    nodes: after.nodes - before.nodes,
+    jsEventListeners: after.jsEventListeners - before.jsEventListeners,
+    workerObjects: after.workerObjects - before.workerObjects,
+    clientObjects: after.clientObjects - before.clientObjects,
+    userAgentMemoryBytes: before.userAgentMemory.supported && after.userAgentMemory.supported
+      ? after.userAgentMemory.bytes - before.userAgentMemory.bytes : null,
+  };
+  const workers = lifecycle.workers || {};
+  const zeroResourceGrowth = workers.active === 0 && workers.created === workers.terminated;
+  const zeroWorkerObjectGrowth = before.workerObjects === 0 && after.workerObjects === 0;
+  const zeroHeapGrowth = delta.jsHeapUsedSize <= 0 && delta.runtimeUsedSize <= 0;
+  const zeroDomGrowth = delta.documents <= 0 && delta.nodes <= 0 && delta.jsEventListeners <= 0;
+  const zeroUaGrowth = delta.userAgentMemoryBytes === null || delta.userAgentMemoryBytes <= 0;
+  report.lifecycle = {
+    warmup, measured: lifecycle, zeroResourceGrowth, zeroWorkerObjectGrowth, zeroDomGrowth,
+    strictByteZeroGrowth: { jsHeap: zeroHeapGrowth, userAgentMemory: zeroUaGrowth },
+  };
+  report.memory = {
+    instrumentationWarmup, before, after, delta,
+    method: 'Two CDP HeapProfiler.collectGarbage calls before each sample; no positive byte delta accepted.',
+    lifecycleGate: 'Zero live Workers/wrappers, no DOM/listener growth, and no positive JS heap or UA memory delta.',
+  };
+  check('lifecycle/20-real-create-export-dispose', lifecycle.cycles === 20 && lifecycle.exportedFrames === 20,
+    { cycles: lifecycle.cycles, exportedFrames: lifecycle.exportedFrames });
+  check('lifecycle/zero-retained-workers', zeroResourceGrowth, workers);
+  check('lifecycle/zero-worker-wrapper-growth', zeroWorkerObjectGrowth, {
+    before: before.workerObjects, after: after.workerObjects,
+  });
+  check('lifecycle/zero-dom-listener-growth', zeroDomGrowth, delta);
+  check('lifecycle/zero-js-heap-growth', zeroHeapGrowth, delta);
+  check('lifecycle/zero-ua-memory-growth-when-supported', zeroUaGrowth, {
+    supported: before.userAgentMemory.supported && after.userAgentMemory.supported,
+    deltaBytes: delta.userAgentMemoryBytes,
+  });
+
+  const urls = [...browser.networkRequests];
+  const wasmRequests = serverRequests.filter((entry) => entry.path.includes('.wasm') && entry.status === 200)
+    .map((entry) => serverOrigin + entry.path);
+  const external = urls.filter((url) => !url.startsWith(serverOrigin) && !url.startsWith('file:')
+    && !url.startsWith('blob:' + serverOrigin) && !url.startsWith('data:') && !url.startsWith('devtools:'));
+  report.network = { requestCount: urls.length, wasmRequests, external, pageRequests: urls, serverRequests };
+  check('network/real-wasm-requested', wasmRequests.length > 0, wasmRequests);
+  check('network/no-external-assets', external.length === 0, external);
+  check('browser/no-page-or-worker-errors', browser.pageErrors.length === 0
+    && (report.browserResult.windowErrors || []).length === 0
+    && (report.browserResult.workers?.errors || []).length === 0, {
+    cdp: browser.pageErrors,
+    window: report.browserResult.windowErrors,
+    worker: report.browserResult.workers?.errors,
+  });
+  check('browser/all-protocol-sections', report.browserResult.ok === true, null);
+}
+
+function summarize(detail) {
+  if (!detail || typeof detail !== 'object') return detail ?? null;
+  const summary = {};
+  for (const key of ['preference', 'selected', 'frameCount', 'firstFrameSeq', 'lastFrameSeq',
+    'lastSimTime', 'commandRoundTrip', 'frameWaitAfterCommand', 'interleavedFramesPerInstance',
+    'inputEventSeq', 'trimRegime', 'snapshot', 'replay']) {
+    if (key in detail) summary[key] = detail[key];
+  }
+  return summary;
+}
+
+try {
+  await main();
+} catch (error) {
+  report.fatal = errorInfo(error);
+  console.error('FATAL ' + JSON.stringify(report.fatal));
+} finally {
+  if (browser) {
+    try { await browser.close(); } catch (error) { report.errors.push({ name: 'browser/close', ok: false, detail: errorInfo(error) }); }
+  }
+  try { await closeServer(); } catch (error) { report.errors.push({ name: 'http/close', ok: false, detail: errorInfo(error) }); }
+  report.serverClosed = serverClosed;
+  report.finishedAt = new Date().toISOString();
+  report.ok = !report.fatal && serverClosed && report.errors.length > 0
+    && report.errors.every((entry) => entry.ok) && report.browserResult?.ok === true
+    && report.lifecycle?.measured?.cycles === 20;
+  await mkdir(dirname(REPORT_PATH), { recursive: true });
+  await writeFile(REPORT_PATH, JSON.stringify(report, null, 2) + '\n');
+  console.log(`REPORT ${REPORT_PATH}`);
+  console.log(`HTTP_SERVER_CLOSED ${serverClosed}`);
+  console.log(`RESULT ${report.ok ? 'PASS' : 'FAIL'}`);
+  process.exitCode = report.ok ? 0 : 1;
+}

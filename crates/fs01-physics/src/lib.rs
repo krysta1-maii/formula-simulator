@@ -15,6 +15,7 @@ pub mod road;
 pub mod selftest;
 pub mod static_solver;
 pub mod suspension;
+pub mod sweep;
 pub mod tire;
 pub mod trim;
 #[cfg(feature = "std")]

@@ -1,0 +1,147 @@
+const path = require('node:path');
+
+const packageDir = path.resolve(process.argv[2] || 'crates/fs01-wasm/pkg-node');
+process.chdir(packageDir);
+const wasm = require(path.join(packageDir, 'fs01_wasm.js'));
+const assert = (condition, message) => {
+  if (!condition) throw new Error(message);
+};
+const expectCode = (code, operation) => {
+  try {
+    operation();
+  } catch (error) {
+    assert(error && error.code === code, 'expected ' + code + ', got ' + JSON.stringify(error));
+    return;
+  }
+  throw new Error('expected WASM error ' + code);
+};
+
+assert(wasm.init() === 5, 'protocol version');
+for (const seed of [-1, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
+  expectCode('E_BAD_CONFIG', () => wasm.create_instance('{}', 500, seed));
+}
+const maxSeed = 2 ** 53 - 1;
+const seedHandle = wasm.create_instance('{}', 500, maxSeed);
+const seedInfo = JSON.parse(wasm.instance_info(seedHandle));
+const seedSnapshot = JSON.parse(wasm.capture_snapshot(seedHandle));
+assert(seedInfo.seed === maxSeed && seedSnapshot.replay.seed === maxSeed, '2^53-1 seed');
+const largeSeedHandle = wasm.create_instance('{}', 500, 2 ** 32);
+assert(JSON.parse(wasm.instance_info(largeSeedHandle)).seed === 2 ** 32, '2^32 seed');
+assert(wasm.dispose(seedHandle), 'dispose max-seed instance');
+assert(wasm.dispose(largeSeedHandle), 'dispose large-seed instance');
+
+const excitationHandle = wasm.create_instance('{}', 500, 0);
+wasm.set_input(excitationHandle, JSON.stringify({
+  excitationLoop: true,
+  excitation: {
+    kind: 'kerbStrike', startTime: 0, duration: 1.2,
+    loop: true, loopMode: 'reset', cycleCount: 3,
+    params: { amplitudeMm: 31, speedKph: 125 },
+  },
+}));
+const excitation = JSON.parse(wasm.capture_snapshot(excitationHandle)).replay.excitation;
+assert(excitation.initParams.duration === 1.2, 'excitation duration');
+assert(excitation.initParams.loop === true, 'excitation loop');
+assert(excitation.initParams.loopMode === 'reset', 'excitation loopMode');
+assert(excitation.initParams.cycleCount === 3, 'excitation cycleCount');
+assert(!('impulseKind' in excitation.initParams.params), 'derived impulseKind excluded');
+assert(wasm.dispose(excitationHandle), 'dispose excitation instance');
+
+const handle = wasm.create_instance('{}', 500, 0);
+const core = new Float64Array(144);
+const extension = new Float64Array(30);
+assert(wasm.export_frame(handle, core, extension) === 1, 'initial frame');
+assert(core[0] === 1 && core[1] === 0, 'initial telemetry');
+assert(wasm.step(handle, 5) === 5, 'step count');
+assert(wasm.export_frame(handle, core, extension) === 2, 'stepped frame');
+assert(core[1] === 0.01, 'simulation time');
+const input = JSON.parse(wasm.set_input(
+  handle,
+  JSON.stringify({ throttle: 0.4, steerDeg: 2 }),
+));
+assert(input.ack.inputEventSeq === 1, 'input event');
+const trim = JSON.parse(wasm.trim(handle));
+assert(trim.result && Array.isArray(trim.result.x0.wheelOmega), 'trim');
+const snapshot = JSON.parse(wasm.capture_snapshot(handle));
+assert(snapshot.frame.core.length === 144, 'snapshot core');
+assert(snapshot.frame.extension.length === 30, 'snapshot extension');
+assert(snapshot.frame.coreBytes.length === 1152, 'snapshot core bytes');
+assert(snapshot.frame.extensionBytes.length === 240, 'snapshot extension bytes');
+
+const opened = JSON.parse(wasm.open_replay(handle, JSON.stringify({
+  source: 'live-ring', sessionId: 'node-session', replaySessionId: 'node-replay',
+  initialSampleIndex: null,
+})));
+assert(opened.sampleCount === 2 && opened.sampleIndex === 1, 'open replay');
+assert(JSON.parse(wasm.step_backward(handle, 'node-replay')).sampleIndex === 0, 'replay backward');
+assert(JSON.parse(wasm.step_forward(handle, 'node-replay')).sampleIndex === 1, 'replay forward');
+assert(JSON.parse(wasm.seek_replay(handle, 'node-replay', 0)).sampleIndex === 0, 'replay seek');
+const closed = JSON.parse(wasm.close_replay(handle, 'node-replay'));
+assert(closed.bitwiseIdentical === true, 'replay isolation');
+const restoredSnapshot = JSON.parse(wasm.capture_snapshot(handle));
+assert(JSON.stringify(restoredSnapshot.replay) === JSON.stringify(snapshot.replay), 'live replay restore');
+assert(restoredSnapshot.frame.frameSeq > snapshot.frame.frameSeq, 'close frame sequence');
+assert(
+  JSON.stringify(restoredSnapshot.frame.coreBytes.slice(8)) === JSON.stringify(snapshot.frame.coreBytes.slice(8)),
+  'close core byte isolation',
+);
+assert(
+  JSON.stringify(restoredSnapshot.frame.extensionBytes) === JSON.stringify(snapshot.frame.extensionBytes),
+  'close extension byte isolation',
+);
+
+const info = JSON.parse(wasm.instance_info(handle));
+const request = (runId) => JSON.stringify({
+  runId,
+  base: {
+    spec: info.config.spec,
+    setup: info.config.setup,
+    condition: info.config.condition,
+    input: info.config.input,
+  },
+  baseRevisions: info.ack.revisions,
+  baseInputEventSeq: info.ack.inputEventSeq,
+  axes: [
+    { path: 'setup.wheelRateF', start: 100, end: 101, count: 16 },
+    { path: 'setup.dampingR', start: 0.3, end: 0.31, count: 16 },
+  ],
+  metrics: ['cplvN', 'minGapMm'],
+  durationS: 0.02,
+  stepHz: 500,
+  seed: info.seed,
+  tailPolicy: 'preset',
+});
+const swept = JSON.parse(wasm.run_sweep(handle, request('node-real')));
+assert(swept.status === 'completed' && swept.completedCount === 256, 'sweep');
+assert(swept.experimentConfigHash === info.ack.experimentConfigHash, 'sweep identity');
+assert(swept.metricBytes[0].length === 256 * 8, 'metric binary64 bytes');
+assert(swept.cellTrimBytes[0].length === 16, 'trim binary64 bytes');
+const template = JSON.parse(wasm.sweep_template(handle, request('pool-template')));
+assert(template.completedCount === 0 && template.cellStatus.length === 256, 'sweep template');
+const beforeCell = wasm.capture_snapshot(handle);
+const poolCell = JSON.parse(wasm.run_sweep_cell(handle, request('pool-cell'), 17));
+assert(poolCell.completedCount === 1 && poolCell.cellStatus[17] !== 3, 'single sweep cell');
+assert(poolCell.cellStatus[16] === 3 && poolCell.cellStatus[18] === 3, 'other cells pending');
+assert(wasm.capture_snapshot(handle) === beforeCell, 'single cell live isolation');
+assert(wasm.cancel('node-precancel'), 'precancel token');
+const cancelled = JSON.parse(wasm.run_sweep(handle, request('node-precancel')));
+assert(cancelled.status === 'cancelled' && cancelled.completedCount === 0, 'cancelled sweep');
+assert(wasm.dispose(handle) && !wasm.dispose(handle), 'dispose');
+assert(!wasm.cancel('unknown-after-dispose'), 'no tombstone after dispose');
+
+console.log(JSON.stringify({
+  handle,
+  frameSeq: core[0],
+  simTime: core[1],
+  core: core.length,
+  extension: extension.length,
+  snapshotCoreBytes: snapshot.frame.coreBytes.length,
+  maxSeed,
+  excitationCycle: excitation.initParams.cycleCount,
+  replayBitwise: closed.bitwiseIdentical,
+  sweepCells: swept.completedCount,
+  poolCompleted: poolCell.completedCount,
+  sweepSteps: swept.totalSteps,
+  cancelled: cancelled.status,
+  disposed: true,
+}));
