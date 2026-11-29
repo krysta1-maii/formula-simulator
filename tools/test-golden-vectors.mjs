@@ -5,7 +5,8 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { prepareOutputDirectory } from './export-golden-vectors.mjs';
+import { normalizeStatic, prepareOutputDirectory } from './export-golden-vectors.mjs';
+import { loadPhysics } from './audit/_harness.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const GOLDEN = process.env.GOLDEN_DIR ?
@@ -60,6 +61,83 @@ function verifyNonFinitePolicy() {
     ]));
 }
 
+function openNumericTable(path) {
+  const data = readFileSync(path);
+  const headerBytes = data.readUInt32LE(12);
+  const header = JSON.parse(data.subarray(32, 32 + headerBytes).toString('utf8'));
+  const rows = Number(data.readBigUInt64LE(16));
+  const columns = data.readUInt32LE(24);
+  const tagBytes = data.readUInt32LE(28);
+  const dataOffset = Math.ceil((32 + headerBytes) / 8) * 8;
+  const tagOffset = dataOffset + rows * columns * 8;
+  return {
+    header, rows,
+    value(row, column) {
+      const tag = tagBytes ? data.readUInt8(tagOffset + row * columns + column) : 0;
+      if (tag !== 0) throw new Error('unexpected non-finite static cell at row ' + row + ', column ' + column);
+      return data.readDoubleLE(dataOffset + (row * columns + column) * 8);
+    }
+  };
+}
+
+function staticCell(raw, column) {
+  if (column.kind === 'enum') return column.values.indexOf(raw);
+  if (column.kind === 'bool') return raw ? 1 : 0;
+  return raw;
+}
+
+function verifyRandomStaticTruth() {
+  const randomCases = JSON.parse(readFileSync(join(GOLDEN, 'random/cases.json'), 'utf8')).cases;
+  const table = openNumericTable(join(GOLDEN, 'random/static.fsgv'));
+  const prefix = '/randomStatic/result';
+  const representatives = [0, 1, 2, 17, 333, 667, 999];
+  const expectedSeeds = [20261031, 2674696792, 1034165257, 2195996008, 3479073764, 1002387666, 1806764638];
+  check('random representative case seeds remain unchanged',
+    JSON.stringify(representatives.map((index) => randomCases[index].caseSeed)) === JSON.stringify(expectedSeeds));
+  const api = loadPhysics([]);
+  let firstHeave = null;
+
+  for (const index of representatives) {
+    const source = randomCases[index].source;
+    const pure = normalizeStatic(api.computeStatic(source));
+    const dynamic = normalizeStatic(api.simCreate(source, { settle: 0 }).reference);
+    const mismatches = [];
+    let dynamicDifferences = 0;
+    for (let columnIndex = 0; columnIndex < table.header.columns.length; columnIndex += 1) {
+      const column = table.header.columns[columnIndex];
+      if (column.path === '/randomStatic/caseIndex') {
+        if (table.value(index, columnIndex) !== index) mismatches.push(column.path);
+        continue;
+      }
+      if (!column.path.startsWith(prefix + '/')) continue;
+      const keys = column.path.slice(prefix.length).split('/').filter(Boolean);
+      let pureRaw = pure;
+      let dynamicRaw = dynamic;
+      for (const key of keys) { pureRaw = pureRaw[key]; dynamicRaw = dynamicRaw[key]; }
+      const expected = staticCell(pureRaw, column);
+      const dynamicValue = staticCell(dynamicRaw, column);
+      const actual = table.value(index, columnIndex);
+      if (!Object.is(actual, expected)) mismatches.push(column.path);
+      if (!Object.is(expected, dynamicValue)) dynamicDifferences += 1;
+      if (index === 0 && column.path === prefix + '/heave') {
+        firstHeave = { actual, expected, dynamicValue };
+      }
+    }
+    check('random:' + String(index).padStart(4, '0') +
+      ' every static column equals pure computeStatic(source)', mismatches.length === 0);
+    if (mismatches.length) console.error('    first mismatches: ' + mismatches.slice(0, 5).join(', '));
+    check('random:' + String(index).padStart(4, '0') +
+      ' pure static differs from initialized dynamic reference', dynamicDifferences > 0);
+  }
+  check('first random heave is pure static, not sim.reference',
+    firstHeave && Object.is(firstHeave.actual, firstHeave.expected) &&
+    !Object.is(firstHeave.actual, firstHeave.dynamicValue));
+  if (firstHeave) {
+    console.log('  info first random heave: golden=' + firstHeave.actual +
+      ' computeStatic=' + firstHeave.expected + ' sim.reference=' + firstHeave.dynamicValue);
+  }
+}
+
 function run() {
   mkdirSync(dirname(TEST_ROOT), { recursive: true });
   if (existsSync(TEST_ROOT)) throw new Error('test directory already exists: ' + TEST_ROOT);
@@ -112,7 +190,10 @@ function run() {
     writeFileSync(fileAncestor, 'x');
     expectReject('file ancestor', () => prepareOutputDirectory(workspace, join(fileAncestor, 'child')));
 
-    if (!process.argv.includes('--skip-package')) verifyNonFinitePolicy();
+    if (!process.argv.includes('--skip-package')) {
+      verifyNonFinitePolicy();
+      verifyRandomStaticTruth();
+    }
   } finally {
     const resolved = resolve(TEST_ROOT);
     if (dirname(resolved) !== resolve(ROOT, '.tmp-review') ||

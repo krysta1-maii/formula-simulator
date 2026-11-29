@@ -729,7 +729,7 @@ function detailSample(sample) {
   };
 }
 
-function normalizeStatic(ref) {
+export function normalizeStatic(ref) {
   return {
     mass: ref.mass, totalWeight: ref.totalWeight, totalNormal: ref.totalNormal,
     xCG: ref.xCG, zCG: ref.zCG, hCG: ref.hCG, px: ref.px, pz: ref.pz,
@@ -1638,8 +1638,10 @@ function exportRandom(api, writer) {
     if (index % 25 === 0) process.stderr.write('[golden] random ' + index + '/1000\n');
     const generated = randomSource(api, index);
     const caseId = 'random:' + String(index).padStart(4, '0');
+    // simInitializeReference refines sim.reference for dynamic/trim.  The
+    // standalone static golden must instead capture pure computeStatic first.
+    const staticResult = normalizeStatic(api.computeStatic(generated.source));
     const sim = api.simCreate(generated.source, { settle: 0 });
-    const staticResult = normalizeStatic(sim.reference);
     const trim = generated.regime === 'static' ?
       api.computeTrim(generated.source, sim.reference) : clonePlain(sim.trim);
     if (!trim) throw new Error(caseId + ' missing trim');
