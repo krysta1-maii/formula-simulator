@@ -935,6 +935,17 @@ fn motion_ratio(
     }
 }
 
+fn rotate_and_translate_like_js(body: Vec3, q: Quat, v: Vec3) -> Vec3 {
+    let tx = 2.0 * (q.y * v.z - q.z * v.y);
+    let ty = 2.0 * (q.z * v.x - q.x * v.z);
+    let tz = 2.0 * (q.x * v.y - q.y * v.x);
+    Vec3::new(
+        body.x + v.x + q.w * tx + (q.y * tz - q.z * ty),
+        body.y + v.y + q.w * ty + (q.z * tx - q.x * tz),
+        body.z + v.z + q.w * tz + (q.x * ty - q.y * tx),
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct CornerSolution {
     pub th_l: Scalar,
@@ -1020,8 +1031,8 @@ pub fn solve_corner(
     let mut wb = e.c;
     let mut cb = wb.add(down.scale(corner.design.tire_radius));
     let mut pb = e.p;
-    let mut wr = wb.apply_quat(body_quat).add(body_pos);
-    let mut cr = cb.apply_quat(body_quat).add(body_pos);
+    let mut wr = rotate_and_translate_like_js(body_pos, body_quat, wb);
+    let mut cr = rotate_and_translate_like_js(body_pos, body_quat, cb);
     if !ok && cr.y.is_finite() {
         let dy = road_y - cr.y;
         cr.y += dy;

@@ -2,44 +2,438 @@ use crate::Scalar;
 
 pub const PI: Scalar = core::f64::consts::PI;
 
-#[inline]
-pub fn sin(value: Scalar) -> Scalar {
-    libm::sin(value)
-}
 #[allow(clippy::excessive_precision)]
-// Long decimal coefficients are normative V8/fdlibm constants; shortening
-// them would change binary64 results. Rust 1.77-compatible decimal spelling.
-pub fn cos(value: Scalar) -> Scalar {
-    // V8/Node 22/24 use the fdlibm kernel without host-libm substitution.
-    // Static and suspension inputs stay inside |x| <= pi/4; preserve that
-    // kernel exactly and retain libm as the out-of-envelope fallback.
-    let high = (value.to_bits() >> 32) as u32 & 0x7fff_ffff;
-    if high > 0x3fe9_21fb {
-        return libm::cos(value);
+fn v8_kernel_sin(x: Scalar, y: Scalar, iy: i32) -> Scalar {
+    const S1: Scalar = -1.66666666666666324348e-01;
+    const S2: Scalar = 8.33333333332248946124e-03;
+    const S3: Scalar = -1.98412698298579493134e-04;
+    const S4: Scalar = 2.75573137070700676789e-06;
+    const S5: Scalar = -2.50507602534068634195e-08;
+    const S6: Scalar = 1.58969099521155010221e-10;
+    let high = pow_high_word(x) & 0x7fff_ffff;
+    if high < 0x3e40_0000 {
+        return x;
     }
-    const C1: f64 = 4.16666666666666019037e-2;
-    const C2: f64 = -1.38888888888741095749e-3;
-    const C3: f64 = 2.48015872894767294178e-5;
-    const C4: f64 = -2.75573143513906633035e-7;
-    const C5: f64 = 2.08757232129817482790e-9;
-    const C6: f64 = -1.13596475577881948265e-11;
-    if high < 0x3e40_0000 && value == 0.0 {
+    let z = x * x;
+    let v = z * x;
+    let r = S2 + z * (S3 + z * (S4 + z * (S5 + z * S6)));
+    if iy == 0 {
+        x + v * (S1 + z * r)
+    } else {
+        x - ((z * (0.5 * y - v * r) - y) - v * S1)
+    }
+}
+
+#[allow(clippy::excessive_precision)]
+fn v8_kernel_cos(x: Scalar, y: Scalar) -> Scalar {
+    const C1: Scalar = 4.16666666666666019037e-02;
+    const C2: Scalar = -1.38888888888741095749e-03;
+    const C3: Scalar = 2.48015872894767294178e-05;
+    const C4: Scalar = -2.75573143513906633035e-07;
+    const C5: Scalar = 2.08757232129817482790e-09;
+    const C6: Scalar = -1.13596475577881948265e-11;
+    let high = pow_high_word(x) & 0x7fff_ffff;
+    if high < 0x3e40_0000 && x == 0.0 {
         return 1.0;
     }
-    let z = value * value;
+    let z = x * x;
     let r = z * (C1 + z * (C2 + z * (C3 + z * (C4 + z * (C5 + z * C6)))));
-    let xy = value * 0.0;
     if high < 0x3fd3_3333 {
-        return 1.0 - (0.5 * z - (z * r - xy));
+        return 1.0 - (0.5 * z - (z * r - x * y));
     }
     let qx = if high > 0x3fe9_0000 {
         0.28125
     } else {
-        f64::from_bits(u64::from(high - 0x0020_0000) << 32)
+        pow_with_high_word(0.0, (high - 0x0020_0000) as u32)
     };
     let iz = 0.5 * z - qx;
     let a = 1.0 - qx;
-    a - (iz - (z * r - xy))
+    a - (iz - (z * r - x * y))
+}
+
+/// ECMAScript Math.sin using the Node 22 / V8 12.4 ieee754 fdlibm kernels.
+#[allow(clippy::eq_op)]
+pub fn sin(value: Scalar) -> Scalar {
+    let high = pow_high_word(value) & 0x7fff_ffff;
+    if high <= 0x3fe9_21fb {
+        return v8_kernel_sin(value, 0.0, 0);
+    }
+    if high >= 0x7ff0_0000 {
+        return value - value;
+    }
+    let (n, y) = v8_rem_pio2(value);
+    match n & 3 {
+        0 => v8_kernel_sin(y[0], y[1], 1),
+        1 => v8_kernel_cos(y[0], y[1]),
+        2 => -v8_kernel_sin(y[0], y[1], 1),
+        _ => -v8_kernel_cos(y[0], y[1]),
+    }
+}
+#[allow(clippy::excessive_precision, clippy::approx_constant, clippy::eq_op)]
+fn v8_rem_pio2(x: Scalar) -> (i32, [Scalar; 2]) {
+    const TWO_OVER_PI: &[i32] = &[
+        0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163,
+        0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129,
+        0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C,
+        0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF,
+        0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292,
+        0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3,
+        0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA,
+        0x73A8C9, 0x60E27B, 0xC08C6B,
+    ];
+    const NPIO2_HW: &[i32] = &[
+        0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB,
+        0x402921FB, 0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB,
+        0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A, 0x403DD85A, 0x403F6A7A, 0x40407E4C,
+        0x4041475C, 0x4042106C, 0x4042D97C, 0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB,
+        0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB,
+    ];
+    const TWO24: Scalar = 1.67772160000000000000e+07;
+    const INV_PIO2: Scalar = 6.36619772367581382433e-01;
+    const PIO2_1: Scalar = 1.57079632673412561417e+00;
+    const PIO2_1T: Scalar = 6.07710050650619224932e-11;
+    const PIO2_2: Scalar = 6.07710050630396597660e-11;
+    const PIO2_2T: Scalar = 2.02226624879595063154e-21;
+    const PIO2_3: Scalar = 2.02226624871116645580e-21;
+    const PIO2_3T: Scalar = 8.47842766036889956997e-32;
+
+    let hx = pow_high_word(x);
+    let ix = hx & 0x7fff_ffff;
+    if ix <= 0x3fe9_21fb {
+        return (0, [x, 0.0]);
+    }
+    let mut y = [0.0; 3];
+    if ix < 0x4002_d97c {
+        if hx > 0 {
+            let mut z = x - PIO2_1;
+            if ix != 0x3ff9_21fb {
+                y[0] = z - PIO2_1T;
+                y[1] = (z - y[0]) - PIO2_1T;
+            } else {
+                z -= PIO2_2;
+                y[0] = z - PIO2_2T;
+                y[1] = (z - y[0]) - PIO2_2T;
+            }
+            return (1, [y[0], y[1]]);
+        }
+        let mut z = x + PIO2_1;
+        if ix != 0x3ff9_21fb {
+            y[0] = z + PIO2_1T;
+            y[1] = (z - y[0]) + PIO2_1T;
+        } else {
+            z += PIO2_2;
+            y[0] = z + PIO2_2T;
+            y[1] = (z - y[0]) + PIO2_2T;
+        }
+        return (-1, [y[0], y[1]]);
+    }
+    if ix <= 0x4139_21fb {
+        let t = x.abs();
+        let n = (t * INV_PIO2 + 0.5) as i32;
+        let n_float = n as Scalar;
+        let mut r = t - n_float * PIO2_1;
+        let mut w = n_float * PIO2_1T;
+        if n < 32 && ix != NPIO2_HW[(n - 1) as usize] {
+            y[0] = r - w;
+        } else {
+            let j = ix >> 20;
+            y[0] = r - w;
+            let mut high = pow_high_word(y[0]) as u32;
+            let mut i = j - ((high >> 20) & 0x7ff) as i32;
+            if i > 16 {
+                let t = r;
+                w = n_float * PIO2_2;
+                r = t - w;
+                w = n_float * PIO2_2T - ((t - r) - w);
+                y[0] = r - w;
+                high = pow_high_word(y[0]) as u32;
+                i = j - ((high >> 20) & 0x7ff) as i32;
+                if i > 49 {
+                    let t = r;
+                    w = n_float * PIO2_3;
+                    r = t - w;
+                    w = n_float * PIO2_3T - ((t - r) - w);
+                    y[0] = r - w;
+                }
+            }
+        }
+        y[1] = (r - y[0]) - w;
+        if hx < 0 {
+            return (-n, [-y[0], -y[1]]);
+        }
+        return (n, [y[0], y[1]]);
+    }
+    if ix >= 0x7ff0_0000 {
+        let nan = x - x;
+        return (0, [nan, nan]);
+    }
+
+    let low = x.to_bits() as u32;
+    let mut z = pow_with_low_word(0.0, low);
+    let e0 = (ix >> 20) - 1046;
+    z = pow_with_high_word(z, (ix - ((e0 as u32) << 20) as i32) as u32);
+    let mut tx = [0.0; 3];
+    for item in tx.iter_mut().take(2) {
+        *item = (z as i32) as Scalar;
+        z = (z - *item) * TWO24;
+    }
+    tx[2] = z;
+    let mut nx = 3;
+    while tx[nx - 1] == 0.0 {
+        nx -= 1;
+    }
+    let n = v8_kernel_rem_pio2(&tx, &mut y, e0, nx, 2, TWO_OVER_PI);
+    if hx < 0 {
+        return (-n, [-y[0], -y[1]]);
+    }
+    (n, [y[0], y[1]])
+}
+
+#[allow(
+    clippy::excessive_precision,
+    clippy::needless_range_loop,
+    clippy::comparison_chain,
+    clippy::explicit_counter_loop
+)]
+fn v8_kernel_rem_pio2(
+    x: &[Scalar; 3],
+    y: &mut [Scalar; 3],
+    e0: i32,
+    nx: usize,
+    prec: usize,
+    ipio2: &[i32],
+) -> i32 {
+    const INIT_JK: [usize; 4] = [2, 3, 4, 6];
+    const PIO2: [Scalar; 8] = [
+        1.57079625129699707031e+00,
+        7.54978941586159635335e-08,
+        5.39030252995776476554e-15,
+        3.28200341580791294123e-22,
+        1.27065575308067607349e-29,
+        1.22933308981111328932e-36,
+        2.73370053816464559624e-44,
+        2.16741683877804819444e-51,
+    ];
+    const TWO24: Scalar = 1.67772160000000000000e+07;
+    const TWON24: Scalar = 5.96046447753906250000e-08;
+
+    let jk = INIT_JK[prec];
+    let jp = jk;
+    let jx = nx - 1;
+    let mut jv = (e0 - 3) / 24;
+    if jv < 0 {
+        jv = 0;
+    }
+    let jv = jv as usize;
+    let mut q0 = e0 - 24 * (jv as i32 + 1);
+    let mut iq = [0_i32; 20];
+    let mut f = [0.0; 20];
+    let mut fq = [0.0; 20];
+    let mut q = [0.0; 20];
+
+    let mut j = jv as i32 - jx as i32;
+    let m = jx + jk;
+    for item in f.iter_mut().take(m + 1) {
+        *item = if j < 0 {
+            0.0
+        } else {
+            ipio2[j as usize] as Scalar
+        };
+        j += 1;
+    }
+    for (i, item) in q.iter_mut().enumerate().take(jk + 1) {
+        let mut fw = 0.0;
+        for j in 0..=jx {
+            fw += x[j] * f[jx + i - j];
+        }
+        *item = fw;
+    }
+
+    let mut jz = jk;
+    let result = 'recompute: loop {
+        let mut i = 0;
+        let mut j = jz;
+        let mut z = q[jz];
+        while j > 0 {
+            let fw = (TWON24 * z) as i32 as Scalar;
+            iq[i] = (z - TWO24 * fw) as i32;
+            z = q[j - 1] + fw;
+            i += 1;
+            j -= 1;
+        }
+
+        z = pow_scalbn(z, q0);
+        z -= 8.0 * libm::floor(z * 0.125);
+        let mut n = z as i32;
+        z -= n as Scalar;
+        let mut ih = 0;
+        if q0 > 0 {
+            let i = iq[jz - 1] >> (24 - q0);
+            n += i;
+            iq[jz - 1] -= i << (24 - q0);
+            ih = iq[jz - 1] >> (23 - q0);
+        } else if q0 == 0 {
+            ih = iq[jz - 1] >> 23;
+        } else if z >= 0.5 {
+            ih = 2;
+        }
+
+        if ih > 0 {
+            n += 1;
+            let mut carry = 0;
+            for item in iq.iter_mut().take(jz) {
+                let j = *item;
+                if carry == 0 {
+                    if j != 0 {
+                        carry = 1;
+                        *item = 0x100_0000 - j;
+                    }
+                } else {
+                    *item = 0xff_ffff - j;
+                }
+            }
+            if q0 > 0 {
+                match q0 {
+                    1 => iq[jz - 1] &= 0x7f_ffff,
+                    2 => iq[jz - 1] &= 0x3f_ffff,
+                    _ => {}
+                }
+            }
+            if ih == 2 {
+                z = 1.0 - z;
+                if carry != 0 {
+                    z -= pow_scalbn(1.0, q0);
+                }
+            }
+        }
+
+        if z == 0.0 {
+            let mut j = 0;
+            for i in (jk..jz).rev() {
+                j |= iq[i];
+            }
+            if j == 0 {
+                let mut k = 1;
+                while k <= jk && iq[jk - k] == 0 {
+                    k += 1;
+                }
+                for i in jz + 1..=jz + k {
+                    f[jx + i] = ipio2[jv + i] as Scalar;
+                    let mut fw = 0.0;
+                    for j in 0..=jx {
+                        fw += x[j] * f[jx + i - j];
+                    }
+                    q[i] = fw;
+                }
+                jz += k;
+                continue 'recompute;
+            }
+        }
+
+        if z == 0.0 {
+            jz -= 1;
+            q0 -= 24;
+            while iq[jz] == 0 {
+                jz -= 1;
+                q0 -= 24;
+            }
+        } else {
+            z = pow_scalbn(z, -q0);
+            if z >= TWO24 {
+                let fw = (TWON24 * z) as i32 as Scalar;
+                iq[jz] = (z - TWO24 * fw) as i32;
+                jz += 1;
+                q0 += 24;
+                iq[jz] = fw as i32;
+            } else {
+                iq[jz] = z as i32;
+            }
+        }
+
+        let mut fw = pow_scalbn(1.0, q0);
+        for i in (0..=jz).rev() {
+            q[i] = fw * iq[i] as Scalar;
+            fw *= TWON24;
+        }
+        for i in (0..=jz).rev() {
+            let mut fw = 0.0;
+            let mut k = 0;
+            while k <= jp && k <= jz - i {
+                fw += PIO2[k] * q[i + k];
+                k += 1;
+            }
+            fq[jz - i] = fw;
+        }
+
+        match prec {
+            0 => {
+                let mut fw = 0.0;
+                for i in (0..=jz).rev() {
+                    fw += fq[i];
+                }
+                y[0] = if ih == 0 { fw } else { -fw };
+            }
+            1 | 2 => {
+                let mut fw = 0.0;
+                for i in (0..=jz).rev() {
+                    fw += fq[i];
+                }
+                y[0] = if ih == 0 { fw } else { -fw };
+                fw = fq[0] - fw;
+                for item in fq.iter().take(jz + 1).skip(1) {
+                    fw += *item;
+                }
+                y[1] = if ih == 0 { fw } else { -fw };
+            }
+            3 => {
+                for i in (1..=jz).rev() {
+                    let fw = fq[i - 1] + fq[i];
+                    fq[i] += fq[i - 1] - fw;
+                    fq[i - 1] = fw;
+                }
+                for i in (2..=jz).rev() {
+                    let fw = fq[i - 1] + fq[i];
+                    fq[i] += fq[i - 1] - fw;
+                    fq[i - 1] = fw;
+                }
+                let mut fw = 0.0;
+                for i in (2..=jz).rev() {
+                    fw += fq[i];
+                }
+                if ih == 0 {
+                    y[0] = fq[0];
+                    y[1] = fq[1];
+                    y[2] = fw;
+                } else {
+                    y[0] = -fq[0];
+                    y[1] = -fq[1];
+                    y[2] = -fw;
+                }
+            }
+            _ => unreachable!(),
+        }
+        break n & 7;
+    };
+    result
+}
+
+/// ECMAScript Math.cos using the same V8 reduction and kernels as sin.
+#[allow(clippy::eq_op)]
+pub fn cos(value: Scalar) -> Scalar {
+    let high = pow_high_word(value) & 0x7fff_ffff;
+    if high <= 0x3fe9_21fb {
+        return v8_kernel_cos(value, 0.0);
+    }
+    if high >= 0x7ff0_0000 {
+        return value - value;
+    }
+    let (n, y) = v8_rem_pio2(value);
+    match n & 3 {
+        0 => v8_kernel_cos(y[0], y[1]),
+        1 => -v8_kernel_sin(y[0], y[1], 1),
+        2 => -v8_kernel_cos(y[0], y[1]),
+        _ => v8_kernel_sin(y[0], y[1], 1),
+    }
 }
 #[inline]
 pub fn asin(value: Scalar) -> Scalar {
@@ -61,9 +455,134 @@ pub fn atan(value: Scalar) -> Scalar {
 pub fn tan(value: Scalar) -> Scalar {
     libm::tan(value)
 }
-#[inline]
+#[allow(clippy::excessive_precision)]
+fn v8_expm1(mut x: Scalar) -> Scalar {
+    const O_THRESHOLD: Scalar = 7.097_827_128_933_839_730_96e2;
+    const LN2_HI: Scalar = 6.931_471_803_691_238_164_90e-01;
+    const LN2_LO: Scalar = 1.908_214_929_270_587_700_02e-10;
+    const INV_LN2: Scalar = core::f64::consts::LOG2_E;
+    const Q1: Scalar = -3.333_333_333_333_313_164_28e-02;
+    const Q2: Scalar = 1.587_301_587_254_814_601_65e-03;
+    const Q3: Scalar = -7.936_507_578_674_879_424_73e-05;
+    const Q4: Scalar = 4.008_217_827_329_362_395_52e-06;
+    const Q5: Scalar = -2.010_992_181_836_243_713_26e-07;
+
+    let hi: Scalar;
+    let lo: Scalar;
+    let k: i32;
+    let c: Scalar;
+    let mut ui = x.to_bits();
+    let hx = ((ui >> 32) & 0x7fff_ffff) as u32;
+    let sign = (ui >> 63) as i32;
+    if hx >= 0x4043_687a {
+        if x.is_nan() {
+            return x;
+        }
+        if sign != 0 {
+            return -1.0;
+        }
+        if x > O_THRESHOLD {
+            x *= f64::from_bits(0x7fe0_0000_0000_0000);
+            return x;
+        }
+    }
+
+    if hx > 0x3fd6_2e42 {
+        if hx < 0x3ff0_a2b2 {
+            if sign == 0 {
+                hi = x - LN2_HI;
+                lo = LN2_LO;
+                k = 1;
+            } else {
+                hi = x + LN2_HI;
+                lo = -LN2_LO;
+                k = -1;
+            }
+        } else {
+            k = (INV_LN2 * x + if sign != 0 { -0.5 } else { 0.5 }) as i32;
+            let t = k as Scalar;
+            hi = x - t * LN2_HI;
+            lo = t * LN2_LO;
+        }
+        x = hi - lo;
+        c = (hi - x) - lo;
+    } else if hx < 0x3c90_0000 {
+        return x;
+    } else {
+        c = 0.0;
+        k = 0;
+    }
+
+    let hfx = 0.5 * x;
+    let hxs = x * hfx;
+    let r1 = 1.0 + hxs * (Q1 + hxs * (Q2 + hxs * (Q3 + hxs * (Q4 + hxs * Q5))));
+    let t = 3.0 - r1 * hfx;
+    let mut e = hxs * ((r1 - t) / (6.0 - x * t));
+    if k == 0 {
+        return x - (x * e - hxs);
+    }
+    e = x * (e - c) - c;
+    e -= hxs;
+    if k == -1 {
+        return 0.5 * (x - e) - 0.5;
+    }
+    if k == 1 {
+        if x < -0.25 {
+            return -2.0 * (e - (x + 0.5));
+        }
+        return 1.0 + 2.0 * (x - e);
+    }
+
+    ui = ((0x3ff + k) as u64) << 52;
+    let twopk = f64::from_bits(ui);
+    if !(0..=56).contains(&k) {
+        let mut y = x - e + 1.0;
+        if k == 1024 {
+            y = y * 2.0 * f64::from_bits(0x7fe0_0000_0000_0000);
+        } else {
+            y *= twopk;
+        }
+        return y - 1.0;
+    }
+    ui = ((0x3ff - k) as u64) << 52;
+    let uf = f64::from_bits(ui);
+    if k < 20 {
+        (x - e + (1.0 - uf)) * twopk
+    } else {
+        (x - (e + uf) + 1.0) * twopk
+    }
+}
+
+/// ECMAScript Math.tanh using the Node 22 / V8 12.4 ieee754 kernel.
 pub fn tanh(value: Scalar) -> Scalar {
-    libm::tanh(value)
+    let bits = value.to_bits();
+    let negative = bits >> 63 != 0;
+    let high = ((bits >> 32) as u32) & 0x7fff_ffff;
+    if high >= 0x7ff0_0000 {
+        if value.is_nan() {
+            return value;
+        }
+        return if negative { -1.0 } else { 1.0 };
+    }
+    let x = f64::from_bits(bits & 0x7fff_ffff_ffff_ffff);
+    if high >= 0x4036_0000 {
+        return if negative { -1.0 } else { 1.0 };
+    }
+    if high < 0x3e30_0000 {
+        return value;
+    }
+    let z = if high >= 0x3ff0_0000 {
+        let t = v8_expm1(2.0 * x);
+        1.0 - 2.0 / (t + 2.0)
+    } else {
+        let t = v8_expm1(-2.0 * x);
+        -t / (t + 2.0)
+    };
+    if negative {
+        -z
+    } else {
+        z
+    }
 }
 
 #[inline]
@@ -71,8 +590,308 @@ pub fn sqrt(value: Scalar) -> Scalar {
     libm::sqrt(value)
 }
 #[inline]
-pub fn pow(value: Scalar, exponent: Scalar) -> Scalar {
-    libm::pow(value, exponent)
+fn pow_with_low_word(value: Scalar, low: u32) -> Scalar {
+    f64::from_bits((value.to_bits() & 0xffff_ffff_0000_0000) | u64::from(low))
+}
+
+#[inline]
+fn pow_with_high_word(value: Scalar, high: u32) -> Scalar {
+    f64::from_bits((value.to_bits() & 0x0000_0000_ffff_ffff) | (u64::from(high) << 32))
+}
+
+#[inline]
+fn pow_high_word(value: Scalar) -> i32 {
+    (value.to_bits() >> 32) as i32
+}
+
+fn pow_scalbn(mut value: Scalar, mut exponent: i32) -> Scalar {
+    const EXP_MAX: i32 = 1023;
+    const EXP_MIN: i32 = -1022;
+    const PRESCALE_ADD: i32 = 969;
+    let two_p1023 = f64::from_bits(0x7fe0_0000_0000_0000);
+    let two_p53 = f64::from_bits((1023_u64 + 53) << 52);
+    let two_p_min = f64::from_bits(1_u64 << 52);
+    if exponent > EXP_MAX {
+        value *= two_p1023;
+        exponent -= EXP_MAX;
+        if exponent > EXP_MAX {
+            value *= two_p1023;
+            exponent -= EXP_MAX;
+            if exponent > EXP_MAX {
+                exponent = EXP_MAX;
+            }
+        }
+    } else if exponent < EXP_MIN {
+        let multiplier = two_p_min * two_p53;
+        value *= multiplier;
+        exponent += PRESCALE_ADD;
+        if exponent < EXP_MIN {
+            value *= multiplier;
+            exponent += PRESCALE_ADD;
+            if exponent < EXP_MIN {
+                exponent = EXP_MIN;
+            }
+        }
+    }
+    let scale = f64::from_bits(((1023 + exponent) as u64) << 52);
+    value * scale
+}
+
+/// ECMAScript Math.pow using the Node 22 / V8 12.4 ieee754 fdlibm kernel.
+// eq_op preserves the V8 infinity-NaN expression; late initialization keeps
+// the two-part log2 accumulator in the reference branch order.
+#[allow(
+    clippy::excessive_precision,
+    clippy::approx_constant,
+    clippy::eq_op,
+    clippy::needless_late_init
+)]
+pub fn pow(x: Scalar, y: Scalar) -> Scalar {
+    const BP: [Scalar; 2] = [1.0, 1.5];
+    const DP_H: [Scalar; 2] = [0.0, 5.84962487220764160156e-01];
+    const DP_L: [Scalar; 2] = [0.0, 1.35003920212974897128e-08];
+    const TWO53: Scalar = 9007199254740992.0;
+    const HUGE: Scalar = 1.0e300;
+    const TINY: Scalar = 1.0e-300;
+    const L1: Scalar = 5.99999999999994648725e-01;
+    const L2: Scalar = 4.28571428578550184252e-01;
+    const L3: Scalar = 3.33333329818377432918e-01;
+    const L4: Scalar = 2.72728123808534006489e-01;
+    const L5: Scalar = 2.30660745775561754067e-01;
+    const L6: Scalar = 2.06975017800338417784e-01;
+    const P1: Scalar = 1.66666666666666019037e-01;
+    const P2: Scalar = -2.77777777770155933842e-03;
+    const P3: Scalar = 6.61375632143793436117e-05;
+    const P4: Scalar = -1.65339022054652515390e-06;
+    const P5: Scalar = 4.13813679705723846039e-08;
+    const LG2: Scalar = 6.93147180559945286227e-01;
+    const LG2_H: Scalar = 6.93147182464599609375e-01;
+    const LG2_L: Scalar = -1.90465429995776804525e-09;
+    const OVT: Scalar = 8.0085662595372944372e-017;
+    const CP: Scalar = 9.61796693925975554329e-01;
+    const CP_H: Scalar = 9.61796700954437255859e-01;
+    const CP_L: Scalar = -7.02846165095275826516e-09;
+    const IVLN2: Scalar = 1.44269504088896338700e+00;
+    const IVLN2_H: Scalar = 1.44269502162933349609e+00;
+    const IVLN2_L: Scalar = 1.92596299112661746887e-08;
+
+    let hx = pow_high_word(x);
+    let hy = pow_high_word(y);
+    let lx = x.to_bits() as u32;
+    let ly = y.to_bits() as u32;
+    let mut ix = hx & 0x7fff_ffff;
+    let iy = hy & 0x7fff_ffff;
+
+    if (iy as u32 | ly) == 0 {
+        return 1.0;
+    }
+    if ix > 0x7ff0_0000
+        || (ix == 0x7ff0_0000 && lx != 0)
+        || iy > 0x7ff0_0000
+        || (iy == 0x7ff0_0000 && ly != 0)
+    {
+        return x + y;
+    }
+
+    let mut y_is_int = 0;
+    if hx < 0 {
+        if iy >= 0x4340_0000 {
+            y_is_int = 2;
+        } else if iy >= 0x3ff0_0000 {
+            let k = (iy >> 20) - 0x3ff;
+            if k > 20 {
+                let j = (ly >> (52 - k)) as i32;
+                if (j << (52 - k)) == ly as i32 {
+                    y_is_int = 2 - (j & 1);
+                }
+            } else if ly == 0 {
+                let j = iy >> (20 - k);
+                if (j << (20 - k)) == iy {
+                    y_is_int = 2 - (j & 1);
+                }
+            }
+        }
+    }
+
+    if ly == 0 {
+        if iy == 0x7ff0_0000 {
+            if ((ix - 0x3ff0_0000) | lx as i32) == 0 {
+                return y - y;
+            } else if ix >= 0x3ff0_0000 {
+                return if hy >= 0 { y } else { 0.0 };
+            } else {
+                return if hy < 0 { -y } else { 0.0 };
+            }
+        }
+        if iy == 0x3ff0_0000 {
+            return if hy < 0 { 1.0 / x } else { x };
+        }
+        if hy == 0x4000_0000 {
+            return x * x;
+        }
+        if hy == 0x3fe0_0000 && hx >= 0 {
+            return libm::sqrt(x);
+        }
+    }
+
+    let mut ax = x.abs();
+    if lx == 0 && (ix == 0x7ff0_0000 || ix == 0 || ix == 0x3ff0_0000) {
+        let mut z = ax;
+        if hy < 0 {
+            z = 1.0 / z;
+        }
+        if hx < 0 {
+            if ((ix - 0x3ff0_0000) | y_is_int) == 0 {
+                z = Scalar::NAN;
+            } else if y_is_int == 1 {
+                z = -z;
+            }
+        }
+        return z;
+    }
+
+    let negative_test = (hx >> 31) + 1;
+    if (negative_test | y_is_int) == 0 {
+        return Scalar::NAN;
+    }
+    let mut sign = 1.0;
+    if (negative_test | (y_is_int - 1)) == 0 {
+        sign = -1.0;
+    }
+
+    let t1: Scalar;
+    let t2: Scalar;
+    if iy > 0x41e0_0000 {
+        if iy > 0x43f0_0000 {
+            if ix <= 0x3fef_ffff {
+                return if hy < 0 { HUGE * HUGE } else { TINY * TINY };
+            }
+            if ix >= 0x3ff0_0000 {
+                return if hy > 0 { HUGE * HUGE } else { TINY * TINY };
+            }
+        }
+        if ix < 0x3fef_ffff {
+            return if hy < 0 {
+                sign * HUGE * HUGE
+            } else {
+                sign * TINY * TINY
+            };
+        }
+        if ix > 0x3ff0_0000 {
+            return if hy > 0 {
+                sign * HUGE * HUGE
+            } else {
+                sign * TINY * TINY
+            };
+        }
+        let t = ax - 1.0;
+        let w = (t * t) * (0.5 - t * (0.3333333333333333333333 - t * 0.25));
+        let u = IVLN2_H * t;
+        let v = t * IVLN2_L - w * IVLN2;
+        t1 = pow_with_low_word(u + v, 0);
+        t2 = v - (t1 - u);
+    } else {
+        let mut n = 0;
+        if ix < 0x0010_0000 {
+            ax *= TWO53;
+            n -= 53;
+            ix = pow_high_word(ax);
+        }
+        n += (ix >> 20) - 0x3ff;
+        let j = ix & 0x000f_ffff;
+        ix = j | 0x3ff0_0000;
+        let k;
+        if j <= 0x0003_988e {
+            k = 0;
+        } else if j < 0x000b_b67a {
+            k = 1;
+        } else {
+            k = 0;
+            n += 1;
+            ix -= 0x0010_0000;
+        }
+        ax = pow_with_high_word(ax, ix as u32);
+
+        let u = ax - BP[k];
+        let v = 1.0 / (ax + BP[k]);
+        let ss = u * v;
+        let s_h = pow_with_low_word(ss, 0);
+        let t_h = pow_with_high_word(
+            0.0,
+            (((ix as u32) >> 1) | 0x2000_0000) + 0x0008_0000 + ((k as u32) << 18),
+        );
+        let t_l = ax - (t_h - BP[k]);
+        let s_l = v * ((u - s_h * t_h) - s_h * t_l);
+
+        let s2 = ss * ss;
+        let mut r = s2 * s2 * (L1 + s2 * (L2 + s2 * (L3 + s2 * (L4 + s2 * (L5 + s2 * L6)))));
+        r += s_l * (s_h + ss);
+        let s2 = s_h * s_h;
+        let t_h = pow_with_low_word(3.0 + s2 + r, 0);
+        let t_l = r - ((t_h - 3.0) - s2);
+        let u = s_h * t_h;
+        let v = s_l * t_h + t_l * ss;
+        let p_h = pow_with_low_word(u + v, 0);
+        let p_l = v - (p_h - u);
+        let z_h = CP_H * p_h;
+        let z_l = CP_L * p_h + p_l * CP + DP_L[k];
+        let t = n as Scalar;
+        t1 = pow_with_low_word(((z_h + z_l) + DP_H[k]) + t, 0);
+        t2 = z_l - (((t1 - t) - DP_H[k]) - z_h);
+    }
+
+    let y1 = pow_with_low_word(y, 0);
+    let p_l = (y - y1) * t1 + y * t2;
+    let mut p_h = y1 * t1;
+    let z = p_l + p_h;
+    let mut j = pow_high_word(z);
+    let i = z.to_bits() as u32;
+    if j >= 0x4090_0000 {
+        if ((j - 0x4090_0000) | i as i32) != 0 {
+            return sign * HUGE * HUGE;
+        }
+        if p_l + OVT > z - p_h {
+            return sign * HUGE * HUGE;
+        }
+    } else if (j & 0x7fff_ffff) >= 0x4090_cc00 {
+        if (j.wrapping_sub(0xc090_cc00_u32 as i32) | i as i32) != 0 {
+            return sign * TINY * TINY;
+        }
+        if p_l <= z - p_h {
+            return sign * TINY * TINY;
+        }
+    }
+
+    let i = j & 0x7fff_ffff;
+    let mut k = (i >> 20) - 0x3ff;
+    let mut n = 0;
+    if i > 0x3fe0_0000 {
+        n = j + (0x0010_0000 >> (k + 1));
+        k = ((n & 0x7fff_ffff) >> 20) - 0x3ff;
+        let t = pow_with_high_word(0.0, (n & !(0x000f_ffff >> k)) as u32);
+        n = ((n & 0x000f_ffff) | 0x0010_0000) >> (20 - k);
+        if j < 0 {
+            n = -n;
+        }
+        p_h -= t;
+    }
+    let t = pow_with_low_word(p_l + p_h, 0);
+    let u = t * LG2_H;
+    let v = (p_l - (t - p_h)) * LG2 + t * LG2_L;
+    let mut z = u + v;
+    let w = v - (z - u);
+    let t = z * z;
+    let t1 = z - t * (P1 + t * (P2 + t * (P3 + t * (P4 + t * P5))));
+    let r = (z * t1) / ((t1 - 2.0) - (w + z * w));
+    z = 1.0 - (r - z);
+    j = pow_high_word(z);
+    j = j.wrapping_add(((n as u32) << 20) as i32);
+    if (j >> 20) <= 0 {
+        z = pow_scalbn(z, n);
+    } else {
+        z = pow_with_high_word(z, j as u32);
+    }
+    sign * z
 }
 
 #[inline]
@@ -183,4 +1002,204 @@ pub fn js_hypot3(x: Scalar, y: Scalar, z: Scalar) -> Scalar {
 #[inline]
 pub fn js_hypot4(x: Scalar, y: Scalar, z: Scalar, w: Scalar) -> Scalar {
     js_hypot(&[x, y, z, w])
+}
+
+#[cfg(test)]
+mod pow_tests {
+    use super::pow;
+
+    fn assert_bits(base: f64, exponent: f64, expected: u64) {
+        assert_eq!(
+            pow(base, exponent).to_bits(),
+            expected,
+            "Math.pow({base:?}, {exponent:?})"
+        );
+    }
+
+    #[test]
+    fn node22_pow_directed_special_values_and_ulp_boundaries() {
+        // The known libm one-ulp divergence, plus V8 branches that differ
+        // from C pow at NaN, infinity, signed zero, and subnormal outputs.
+        assert_eq!(
+            pow(4.975938477892142, -0.15).to_bits(),
+            0x3fe9_2798_d8ce_98cf
+        );
+        assert_bits(2.0, -1074.0, 1);
+        assert_bits(2.0, -1075.0, 0);
+        assert_bits(2.0, 0.5, 0x3ff6_a09e_667f_3bcd);
+        assert_bits(10.0, 400.0, f64::INFINITY.to_bits());
+        assert_bits(-0.0, 2.0, 0);
+        assert_bits(-0.0, 3.0, (-0.0_f64).to_bits());
+        assert_bits(-0.0, -2.0, f64::INFINITY.to_bits());
+        assert_bits(-0.0, -3.0, f64::NEG_INFINITY.to_bits());
+        assert_bits(-2.0, 2.0, 4.0_f64.to_bits());
+        assert_bits(-2.0, 3.0, (-8.0_f64).to_bits());
+        assert_bits(0.5, f64::INFINITY, 0);
+        assert_bits(0.5, f64::NEG_INFINITY, f64::INFINITY.to_bits());
+        assert_eq!(pow(f64::NAN, 0.0), 1.0);
+        assert!(pow(1.0, f64::NAN).is_nan());
+        assert!(pow(-1.0, f64::INFINITY).is_nan());
+        assert!(pow(-1.0, f64::NEG_INFINITY).is_nan());
+        assert!(pow(-2.0, 0.5).is_nan());
+    }
+
+    #[test]
+    fn node22_pow_two_thousand_random_outputs_match_oracle_digest() {
+        // FNV-1a over Math.pow output bits. Bases cover 0.01..5.01 and the
+        // four tire load exponents. The digest is independent Node 22 oracle
+        // data; no expected value is generated by this Rust implementation.
+        let exponents = [-0.09, -0.11, -0.13, -0.15];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state = state.wrapping_mul(0x2545_f491_4f6c_dd1d);
+            (state >> 11) as f64 / ((1_u64 << 53) as f64)
+        };
+        let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+        for index in 0..2000 {
+            let base = 0.01 + random() * 5.0;
+            let result = pow(base, exponents[index % exponents.len()]).to_bits();
+            for byte in result.to_le_bytes() {
+                digest ^= u64::from(byte);
+                digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        assert_eq!(digest, 0xb15c_a9f1_750b_6d2d);
+    }
+}
+
+#[cfg(test)]
+mod sin_tests {
+    use super::{cos, sin};
+
+    fn digest_bits(values: impl IntoIterator<Item = u64>) -> u64 {
+        let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+        for value in values {
+            for byte in value.to_le_bytes() {
+                digest ^= u64::from(byte);
+                digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        digest
+    }
+
+    #[test]
+    fn node22_sin_directed_large_angle_and_special_values() {
+        // Independent Node 22.14.0 / V8 12.4.254.21-node.22 Math.sin oracle.
+        let vectors = [
+            (0x3feb_53f7_ced9_1688, 0x3fe8_2010_ecca_092c),
+            (0x3ffa_a7ef_9db2_2d0e, 0x3fef_dae7_281f_8e70),
+            (0xbfeb_53f7_ced9_1688, 0xbfe8_2010_ecca_092c),
+            (0xbffa_a7ef_9db2_2d0e, 0xbfef_dae7_281f_8e70),
+            (0x3ff9_21fb_5444_2d18, 0x3ff0_0000_0000_0000),
+            (0x4009_21fb_5444_2d18, 0x3ca1_a626_3314_5c07),
+            (0x412e_8480_0000_0000, 0xbfd6_664b_2568_d867),
+            (0xc12e_8480_0000_0000, 0x3fd6_664b_2568_d867),
+            (0x4415_af1d_78b5_8c40, 0xbfe4_a5e6_05fd_6450),
+            (0xc415_af1d_78b5_8c40, 0x3fe4_a5e6_05fd_6450),
+            (0x54b2_49ad_2594_c37d, 0xbfd8_5c5e_5b92_9359),
+            (0x7e37_e43c_8800_759c, 0xbfea_2c16_b010_e385),
+            (0x7fef_ffff_ffff_ffff, 0x3f74_52fc_98b3_4e97),
+        ];
+        for (input, expected) in vectors {
+            assert_eq!(
+                sin(f64::from_bits(input)).to_bits(),
+                expected,
+                "Math.sin input bits {input:016x}"
+            );
+        }
+        assert_eq!(sin(0.0).to_bits(), 0);
+        assert_eq!(sin(-0.0).to_bits(), (-0.0_f64).to_bits());
+        assert!(sin(f64::NAN).is_nan());
+        assert!(sin(f64::INFINITY).is_nan());
+        assert!(sin(f64::NEG_INFINITY).is_nan());
+    }
+
+    #[test]
+    fn node22_newton_quadrant_vector_covers_public_sin_and_cos() {
+        let input = f64::from_bits(0xbfeb_0943_e4a7_463d);
+        assert_eq!(input, -0.8448810068022748);
+        assert_eq!(sin(input).to_bits(), 0xbfe7_eebb_787f_f64e);
+        assert_eq!(cos(input).to_bits(), 0x3fe5_3e04_07ce_274e);
+    }
+
+    #[test]
+    fn node22_sin_two_thousand_grid_points_match_digest() {
+        let digest = digest_bits((0..2000).map(|index| sin(-2.0 + index as f64 * 0.002).to_bits()));
+        assert_eq!(digest, 0xff8d_4dc7_ea5c_d545);
+    }
+
+    #[test]
+    fn node22_sin_two_thousand_random_points_match_digest() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state = state.wrapping_mul(0x2545_f491_4f6c_dd1d);
+            (state >> 11) as f64 / ((1_u64 << 53) as f64)
+        };
+        let digest = digest_bits((0..2000).map(|_| {
+            let value = (random() * 2.0 - 1.0) * 2.0;
+            sin(value).to_bits()
+        }));
+        assert_eq!(digest, 0x829b_26b8_296c_535e);
+    }
+}
+
+#[cfg(test)]
+mod tanh_tests {
+    use super::tanh;
+
+    #[test]
+    fn node22_case903_and_special_values_match_by_bits() {
+        let input = -0.8561271697746994;
+        assert_eq!(tanh(input).to_bits(), (-0.6942569077179301_f64).to_bits());
+        let vectors = [
+            (0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
+            (0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+            (0x0000_0000_0000_0001, 0x0000_0000_0000_0001),
+            (0x3e2f_ffff_ffff_ffff, 0x3e2f_ffff_ffff_ffff),
+            (0x3e30_0000_0000_0000, 0x3e30_0000_0000_0000),
+            (0x3fb9_9999_9999_999a, 0x3fb9_83d7_795f_413a),
+            (0x3fef_ffff_ffff_ffff, 0x3fe8_5efa_b514_f394),
+            (0x3ff0_0000_0000_0000, 0x3fe8_5efa_b514_f394),
+            (0xbff0_0000_0000_0000, 0xbfe8_5efa_b514_f394),
+            (0x4036_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (0xc036_0000_0000_0000, 0xbff0_0000_0000_0000),
+            (0x7ff0_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (0xfff0_0000_0000_0000, 0xbff0_0000_0000_0000),
+            (0x7ff8_0000_0000_0000, 0x7ff8_0000_0000_0000),
+        ];
+        for (input, expected) in vectors {
+            assert_eq!(
+                tanh(f64::from_bits(input)).to_bits(),
+                expected,
+                "Math.tanh input bits {input:016x}"
+            );
+        }
+    }
+
+    #[test]
+    fn node22_tanh_two_thousand_random_outputs_match_digest() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state = state.wrapping_mul(0x2545_f491_4f6c_dd1d);
+            (state >> 11) as f64 / ((1_u64 << 53) as f64)
+        };
+        let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+        for _ in 0..2000 {
+            let value = (random() * 2.0 - 1.0) * 2.0;
+            for byte in tanh(value).to_bits().to_le_bytes() {
+                digest ^= u64::from(byte);
+                digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        assert_eq!(digest, 0xcd8f_bb95_5193_5065);
+    }
 }

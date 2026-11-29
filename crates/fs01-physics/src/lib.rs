@@ -8,11 +8,15 @@ pub use fs01_math::Scalar;
 pub mod aero;
 pub mod config;
 pub mod driveline;
+pub mod dynamics;
 pub mod excitation;
+pub mod replay;
 pub mod road;
+pub mod selftest;
 pub mod static_solver;
 pub mod suspension;
 pub mod tire;
+pub mod trim;
 #[cfg(feature = "std")]
 pub mod wire;
 

@@ -16,6 +16,7 @@ std = ["dep:serde", "dep:serde_json", "fs01-math/std"]
 fs01-math = { path = "../fs01-math" }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
+sha2 = { version = "0.10", default-features = false }
 
 [[test]]
 name = "wire"

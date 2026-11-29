@@ -224,28 +224,31 @@ mod v8 {
     pub fn tanh(value: Scalar) -> Scalar {
         let bits = value.to_bits();
         let negative = bits >> 63 != 0;
-        let x = f64::from_bits(bits & 0x7fff_ffff_ffff_ffff);
-        let high = (x.to_bits() >> 32) as u32;
-        let t = if high > 0x3fe1_93ea {
-            if high > 0x4034_0000 {
-                1.0 - 0.0 / x
-            } else {
-                let e = expm1(2.0 * x);
-                1.0 - 2.0 / (e + 2.0)
+        let high = ((bits >> 32) as u32) & 0x7fff_ffff;
+        if high >= 0x7ff0_0000 {
+            if value.is_nan() {
+                return value;
             }
-        } else if high > 0x3fd0_58ae {
-            let e = expm1(2.0 * x);
-            e / (e + 2.0)
-        } else if high >= 0x0010_0000 {
-            let e = expm1(-2.0 * x);
-            -e / (e + 2.0)
+            return if negative { -1.0 } else { 1.0 };
+        }
+        let x = f64::from_bits(bits & 0x7fff_ffff_ffff_ffff);
+        if high >= 0x4036_0000 {
+            return if negative { -1.0 } else { 1.0 };
+        }
+        if high < 0x3e30_0000 {
+            return value;
+        }
+        let z = if high >= 0x3ff0_0000 {
+            let t = expm1(2.0 * x);
+            1.0 - 2.0 / (t + 2.0)
         } else {
-            x
+            let t = expm1(-2.0 * x);
+            -t / (t + 2.0)
         };
         if negative {
-            -t
+            -z
         } else {
-            t
+            z
         }
     }
 }
@@ -682,4 +685,66 @@ pub fn evaluate_corner_into(params: &TireParams, out: &mut TireResult) {
         d_fx_domega,
         status,
     };
+}
+
+#[cfg(test)]
+mod v8_tanh_tests {
+    use super::v8;
+
+    #[test]
+    fn node22_boundaries_match_math_tanh_by_bits() {
+        // Node 22 / V8 12.4 Math.tanh oracle. Inputs are written as bits so
+        // the tiny-value, |x|=1, saturation, and signed-zero edges are exact.
+        let vectors = [
+            (0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
+            (0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+            (0x0000_0000_0000_0001, 0x0000_0000_0000_0001),
+            (0x3e2f_ffff_ffff_ffff, 0x3e2f_ffff_ffff_ffff),
+            (0x3e30_0000_0000_0000, 0x3e30_0000_0000_0000),
+            (0x3fb9_9999_9999_999a, 0x3fb9_83d7_795f_413a),
+            (0x3fd0_5879_3dd9_7f63, 0x3fcf_ff9b_3e30_a278),
+            (0x3fe0_0000_0000_0000, 0x3fdd_9353_d756_8af3),
+            (0x3fe1_93dd_97f6_2b6b, 0x3fdf_ffec_abe9_d854),
+            (0x3fe9_9999_9999_999a, 0x3fe5_3fca_0a74_8a42),
+            (0xbfe9_9999_9999_999a, 0xbfe5_3fca_0a74_8a42),
+            (0x3fef_ffff_ffff_ffff, 0x3fe8_5efa_b514_f394),
+            (0x3ff0_0000_0000_0000, 0x3fe8_5efa_b514_f394),
+            (0xbff0_0000_0000_0000, 0xbfe8_5efa_b514_f394),
+            (0x3ff1_9999_9999_999a, 0x3fe9_9db0_1fde_2405),
+            (0x4034_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (0x4035_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (0x4036_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (0xc036_0000_0000_0000, 0xbff0_0000_0000_0000),
+            (0x7ff0_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (0xfff0_0000_0000_0000, 0xbff0_0000_0000_0000),
+            (0x7ff8_0000_0000_0000, 0x7ff8_0000_0000_0000),
+        ];
+        for (input, expected) in vectors {
+            let actual = v8::tanh(f64::from_bits(input)).to_bits();
+            assert_eq!(actual, expected, "tanh input bits {input:016x}");
+        }
+    }
+
+    #[test]
+    fn node22_two_thousand_random_outputs_match_digest() {
+        // FNV-1a over the little-endian result bits. The expected digest is
+        // from the same Node 22 Math.tanh oracle, not from this Rust module.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state = state.wrapping_mul(0x2545_f491_4f6c_dd1d);
+            (state >> 11) as f64 / ((1_u64 << 53) as f64)
+        };
+        let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+        for _ in 0..2000 {
+            let value = (random() * 2.0 - 1.0) * 2.0;
+            for byte in v8::tanh(value).to_bits().to_le_bytes() {
+                digest ^= u64::from(byte);
+                digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        assert_eq!(digest, 0xcd8f_bb95_5193_5065);
+    }
 }
