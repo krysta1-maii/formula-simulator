@@ -9,6 +9,8 @@
     "build:assets": "node tools/build-car-asset.mjs",
     "build": "node tools/build.mjs",
     "build:check": "node tools/check-build.mjs --strict",
+    "export:golden": "node tools/export-golden-vectors.mjs",
+    "test:golden": "node tools/test-golden-vectors.mjs",
     "test": "node tools/test-core.mjs && node tools/test-dynamics.mjs",
     "test:core": "node tools/test-core.mjs",
     "test:dynamics": "node tools/test-dynamics.mjs",

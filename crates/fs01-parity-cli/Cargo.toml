@@ -10,6 +10,11 @@ workspace = true
 
 [dependencies]
 fs01-physics = { path = "../fs01-physics" }
+hex = "0.4"
+ryu-js = "1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
 
 [[bin]]
 name = "fs01-parity-cli"

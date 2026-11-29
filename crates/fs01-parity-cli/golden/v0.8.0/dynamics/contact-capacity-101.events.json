@@ -1,0 +1,1 @@
+{"count":1,"events":[{"capacity":2246.8365841456357,"demand":2269.3049499852464,"dwell":0,"from":{"branch":"parking","mode":"HOLD"},"reason":"demand","slipSpeed":0.000056311693838118304,"step":1,"time":0.002,"to":{"branch":"parking","mode":"SLIP"},"type":"contact"}]}
