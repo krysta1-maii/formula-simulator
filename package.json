@@ -2,6 +2,7 @@
   "name": "formula-simulator",
   "version": "0.8.0",
   "private": true,
+  "packageManager": "pnpm@12.5.1",
   "description": "Formula Simulator FS-01 · F1 动态实验台（七柱台架 / 轮胎制动 / 空气动力学与稳态配平）",
   "type": "module",
   "scripts": {
@@ -44,6 +45,12 @@
     "ci:browser": "npm run build:check && node tools/browser-runner.mjs --ci"
   },
   "engines": {
-    "node": ">=18"
+    "node": "22.22.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.3",
+    "vite": "^7.0.0",
+    "vitest": "^4.0.0"
   }
 }

@@ -1,0 +1,143 @@
+export const F64_BYTES = 8 as const;
+export const FRAME_ALIGNMENT_BYTES = F64_BYTES;
+
+export type FrameFieldSpec = readonly [name: string, length: number];
+
+export interface FrameField<Name extends string = string> {
+  readonly name: Name;
+  readonly index: number;
+  readonly length: number;
+  readonly byteOffset: number;
+  readonly byteEnd: number;
+}
+
+export interface FrameLayout<Name extends string = string> {
+  /** Ordered fields are the only source for field indices and byte offsets. */
+  readonly entries: readonly FrameField<Name>[];
+  readonly fields: Readonly<Record<Name, FrameField<Name>>>;
+  readonly offsets: Readonly<Record<Name, number>>;
+  readonly lengths: Readonly<Record<Name, number>>;
+  readonly wordCount: number;
+  readonly byteLength: number;
+  readonly alignment: typeof FRAME_ALIGNMENT_BYTES;
+}
+
+function defineFrameLayout<const Specs extends readonly FrameFieldSpec[]>(
+  specs: Specs,
+  expectedWordCount: number,
+): FrameLayout<Specs[number][0]> {
+  type Name = Specs[number][0];
+
+  let index = 0;
+  const names = new Set<string>();
+  const entries = specs.map(([name, length]) => {
+    if (!Number.isSafeInteger(length) || length < 1) {
+      throw new Error(`Invalid f64 field length for ${name}: ${length}`);
+    }
+    if (names.has(name)) {
+      throw new Error(`Duplicate f64 field: ${name}`);
+    }
+    names.add(name);
+
+    const byteOffset = index * F64_BYTES;
+    const entry: FrameField = Object.freeze({
+      name,
+      index,
+      length,
+      byteOffset,
+      byteEnd: byteOffset + length * F64_BYTES - 1,
+    });
+    index += length;
+    return entry;
+  });
+
+  if (index !== expectedWordCount) {
+    throw new Error(`Frame has ${index} f64 words; frozen contract requires ${expectedWordCount}`);
+  }
+
+  const fields = Object.fromEntries(entries.map((entry) => [entry.name, entry]));
+  const offsets = Object.fromEntries(entries.map((entry) => [entry.name, entry.index]));
+  const lengths = Object.fromEntries(entries.map((entry) => [entry.name, entry.length]));
+
+  return Object.freeze({
+    entries: Object.freeze(entries),
+    fields: Object.freeze(fields),
+    offsets: Object.freeze(offsets),
+    lengths: Object.freeze(lengths),
+    wordCount: index,
+    byteLength: index * F64_BYTES,
+    alignment: FRAME_ALIGNMENT_BYTES,
+  }) as FrameLayout<Name>;
+}
+
+/** §4: each tuple is [frozen field name, f64 count]; all offsets are derived. */
+export const CORE_FRAME_LAYOUT = defineFrameLayout([
+  ['frame_seq', 1],
+  ['sim_time', 1],
+  ['geometry_revision', 1],
+  ['setup_revision', 1],
+  ['solver_flags', 1],
+  ['body_pos', 3],
+  ['body_quat', 4],
+  ['vel_road', 3],
+  ['omega_body', 3],
+  ['accel_g', 2],
+  ['ride_height_mm', 2],
+  ['wheel_pos', 12],
+  ['wheel_quat', 16],
+  ['wheel_angle', 4],
+  ['wheel_omega', 4],
+  ['contact_road', 12],
+  ['rocker_angle', 4],
+  ['torsion_twist_deg', 4],
+  ['torsion_torque_nm', 4],
+  ['damper_len_m', 4],
+  ['motion_ratio', 4],
+  ['spring_f', 4],
+  ['damp_f', 4],
+  ['bump_f', 4],
+  ['arb_f', 4],
+  ['normal_load', 4],
+  ['rem_gap_mm', 4],
+  ['arb_twist_deg', 2],
+  ['arb_torque_nm', 2],
+  ['tire_fx', 4],
+  ['tire_fy', 4],
+  ['tire_fmax', 4],
+  ['tire_usage', 4],
+  ['tire_status_code', 4],
+  ['brake_disc_temp_c', 4],
+  ['aero_downforce_n', 1],
+  ['aero_drag_n', 1],
+] as const, 144);
+
+/** §5: the extension has no private frame-sequence word. */
+export const FRAME_EXTENSION_LAYOUT = defineFrameLayout([
+  ['cg_world', 3],
+  ['proj_world', 3],
+  ['euler_deg', 3],
+  ['road_u_mm', 4],
+  ['rocker_residual_mm', 4],
+  ['tire_alpha_deg', 4],
+  ['tire_kappa', 4],
+  ['aero_cop_road', 3],
+  ['aero_flap_rad', 2],
+] as const, 30);
+
+export type CoreFrameFieldName = (typeof CORE_FRAME_LAYOUT.entries)[number]['name'];
+export type FrameExtensionFieldName = (typeof FRAME_EXTENSION_LAYOUT.entries)[number]['name'];
+
+export const CORE_FRAME_FIELDS = CORE_FRAME_LAYOUT.fields;
+export const CORE_FRAME_OFFSETS = CORE_FRAME_LAYOUT.offsets;
+export const CORE_FRAME_LENGTHS = CORE_FRAME_LAYOUT.lengths;
+export const CORE_FRAME_WORD_COUNT = CORE_FRAME_LAYOUT.wordCount;
+export const CORE_FRAME_BYTE_LENGTH = CORE_FRAME_LAYOUT.byteLength;
+
+export const FRAME_EXTENSION_FIELDS = FRAME_EXTENSION_LAYOUT.fields;
+export const FRAME_EXTENSION_OFFSETS = FRAME_EXTENSION_LAYOUT.offsets;
+export const FRAME_EXTENSION_LENGTHS = FRAME_EXTENSION_LAYOUT.lengths;
+export const FRAME_EXTENSION_WORD_COUNT = FRAME_EXTENSION_LAYOUT.wordCount;
+export const FRAME_EXTENSION_BYTE_LENGTH = FRAME_EXTENSION_LAYOUT.byteLength;
+
+export const FRAME_PAIR_WORD_COUNT = CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_WORD_COUNT;
+export const FRAME_PAIR_BYTE_LENGTH = CORE_FRAME_BYTE_LENGTH + FRAME_EXTENSION_BYTE_LENGTH;
