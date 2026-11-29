@@ -8,5 +8,16 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+std = ["dep:serde", "dep:serde_json", "fs01-math/std"]
+
 [dependencies]
 fs01-math = { path = "../fs01-math" }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
+
+[[test]]
+name = "wire"
+path = "tests/wire.rs"
+required-features = ["std"]

@@ -1,9 +1,12 @@
+#![recursion_limit = "256"]
 //! Golden-vector package inspection and deterministic parity comparison.
 
+pub mod actual;
 pub mod canonical;
 pub mod compare;
 pub mod json_compare;
 pub mod package;
+pub mod physics_parity;
 pub mod table;
 
 use compare::CompareOptions;
@@ -18,6 +21,7 @@ const HELP: &str = r#"fs01-parity-cli
 Usage:
   fs01-parity-cli [--help | --version]
   fs01-parity-cli inspect --golden DIRECTORY
+  fs01-parity-cli verify-static [--golden DIRECTORY] [--suite all|static|random|road|curvature|fallback] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify --expected DIRECTORY --actual DIRECTORY [OPTIONS]
   fs01-parity-cli compare --expected DIRECTORY --actual DIRECTORY [OPTIONS]
 
@@ -71,6 +75,15 @@ where
             let root = parse_inspect(rest)?;
             let package = GoldenPackage::load(&root)?;
             Ok(text_output(json(&package.inspect())?, 0))
+        }
+        [command, rest @ ..] if command == "verify-static" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            let options = parse_verify_static(rest)?;
+            let report = physics_parity::verify_static(&options)?;
+            let exit_code = if report.status == "pass" { 0 } else { 1 };
+            Ok(text_output(json(&report)?, exit_code))
         }
         [command, rest @ ..] if command == "verify" || command == "compare" => {
             if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
@@ -175,6 +188,41 @@ fn parse_inspect(args: &[String]) -> Result<String, String> {
         index += 1;
     }
     golden.ok_or_else(|| "inspect requires --golden DIRECTORY".to_owned())
+}
+
+fn parse_verify_static(args: &[String]) -> Result<physics_parity::StaticVerifyOptions, String> {
+    let mut options = physics_parity::StaticVerifyOptions {
+        golden: "crates/fs01-parity-cli/golden/v0.8.0".to_owned(),
+        suite: "all".to_owned(),
+        first_divergence: false,
+        max_errors: 100,
+    };
+    let mut index = 0;
+    while index < args.len() {
+        let (flag, inline) = split_option(&args[index]);
+        match flag {
+            "--golden" | "--suite" | "--max-errors" => {
+                let value = option_value(args, &mut index, inline, flag)?;
+                match flag {
+                    "--golden" => options.golden = value,
+                    "--suite" => options.suite = value,
+                    "--max-errors" => {
+                        options.max_errors = value.parse::<usize>().map_err(|_| {
+                            format!("--max-errors requires a non-negative integer, got {value:?}")
+                        })?
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            "--first-divergence" => {
+                reject_inline(inline, flag)?;
+                options.first_divergence = true;
+            }
+            _ => return Err(format!("verify-static: unknown argument {}", args[index])),
+        }
+        index += 1;
+    }
+    Ok(options)
 }
 
 #[derive(Default)]
@@ -296,6 +344,12 @@ mod tests {
         assert!(run(["--version"])
             .expect("version succeeds")
             .contains(env!("CARGO_PKG_VERSION")));
+        for flag in ["--help", "-h"] {
+            let output = run_with_status(["verify-static", flag])
+                .expect("verify-static help is a valid command");
+            assert_eq!(output.exit_code, 0);
+            assert!(output.text.contains("verify-static"));
+        }
     }
 
     #[test]

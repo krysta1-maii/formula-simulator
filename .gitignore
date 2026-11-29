@@ -19,6 +19,7 @@ Thumbs.db
 # Dependencies
 node_modules/
 .pnpm-store/
+**/.cargo-home/
 
 # Python environments and caches
 .venv/
@@ -31,6 +32,7 @@ __pycache__/
 /dist/
 /out/
 /target/
+**/target/
 packages/*/dist/
 coverage/
 *.tsbuildinfo
