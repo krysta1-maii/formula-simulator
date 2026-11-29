@@ -5,6 +5,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { normalizeStatic, prepareOutputDirectory } from './export-golden-vectors.mjs';
 import { loadPhysics } from './audit/_harness.mjs';
 
@@ -72,10 +73,16 @@ function openNumericTable(path) {
   const tagOffset = dataOffset + rows * columns * 8;
   return {
     header, rows,
+    cell(row, column) {
+      return {
+        tag: tagBytes ? data.readUInt8(tagOffset + row * columns + column) : 0,
+        value: data.readDoubleLE(dataOffset + (row * columns + column) * 8)
+      };
+    },
     value(row, column) {
-      const tag = tagBytes ? data.readUInt8(tagOffset + row * columns + column) : 0;
-      if (tag !== 0) throw new Error('unexpected non-finite static cell at row ' + row + ', column ' + column);
-      return data.readDoubleLE(dataOffset + (row * columns + column) * 8);
+      const cell = this.cell(row, column);
+      if (cell.tag !== 0) throw new Error('unexpected non-finite static cell at row ' + row + ', column ' + column);
+      return cell.value;
     }
   };
 }
@@ -138,6 +145,118 @@ function verifyRandomStaticTruth() {
   }
 }
 
+const CORNERS_FOR_TEST = ['FL', 'FR', 'RL', 'RR'];
+
+function decodeCanonicalNumbers(value) {
+  if (Array.isArray(value)) return value.map(decodeCanonicalNumbers);
+  if (value && typeof value === 'object') {
+    if (Object.keys(value).length === 1 && typeof value.$f64 === 'string') {
+      if (value.$f64 === '-0') return -0;
+      if (value.$f64 === 'NaN') return NaN;
+      if (value.$f64 === '+Infinity') return Infinity;
+      if (value.$f64 === '-Infinity') return -Infinity;
+    }
+    const out = {};
+    for (const key of Object.keys(value)) out[key] = decodeCanonicalNumbers(value[key]);
+    return out;
+  }
+  return value;
+}
+
+function verifyDegradedInputs() {
+  const document = decodeCanonicalNumbers(JSON.parse(readFileSync(join(GOLDEN, 'suspension/degraded-cases.json'), 'utf8')));
+  check('degraded input schema and single case', document.schema === 'fs01-suspension-degraded-input' &&
+    document.cases.length === 1 && document.quaternionOrder.join(',') === 'w,x,y,z');
+  const fixture = document.cases[0];
+  check('degraded input carries full reference mechanism and design',
+    fixture.reference.suspension.corners.length === 4 && fixture.reference.suspension.design.length === 4 &&
+    fixture.reference.suspension.corners.every((corner) => corner.designData));
+  check('degraded input carries seeds, ratios, rack and road',
+    fixture.cornerSeed.length === 4 && fixture.cornerRatio.length === 4 &&
+    Number.isFinite(fixture.rackShift) && fixture.roadY.length === 4 && fixture.roadVelY.length === 4);
+
+  const api = loadPhysics([]);
+  // Independent replay: deliberately do not call simCreate here.
+  const replay = {
+    reference: structuredClone(fixture.reference),
+    state: structuredClone(fixture.evaluationState),
+    tireState: structuredClone(fixture.tireState),
+    driverInput: structuredClone(fixture.driverInput),
+    time: fixture.time,
+    impulse: null,
+    excitation: null,
+    maneuverAlteredSpeed: fixture.maneuverAlteredSpeed,
+    trim: structuredClone(fixture.trim),
+    contact: structuredClone(fixture.contact),
+    cornerSeed: structuredClone(fixture.cornerSeed),
+    cornerRatio: structuredClone(fixture.cornerRatio),
+    rackShift: fixture.rackShift
+  };
+  const ev = api.simEvaluate(replay, fixture.dt);
+  const expectedRows = ev.corners.map((corner) => ({
+    corner: corner.key, coilSource: corner.coilSource, fallbackReason: corner.fallbackReason,
+    springForce: corner.springForce, dampingForce: corner.dampingForce,
+    force: corner.force, contact: corner.contact, solved: corner.solved
+  }));
+  check('degraded independent replay preserves fallback coverage',
+    expectedRows.length === 4 && expectedRows.some((row) => row.coilSource === 'fallback'));
+
+  const table = openNumericTable(join(GOLDEN, 'suspension/degraded.fsgv'));
+  for (let rowIndex = 0; rowIndex < expectedRows.length; rowIndex += 1) {
+    const mismatches = [];
+    for (let columnIndex = 0; columnIndex < table.header.columns.length; columnIndex += 1) {
+      const column = table.header.columns[columnIndex];
+      const keys = column.path.slice('/degraded'.length).split('/').filter(Boolean);
+      let raw = expectedRows[rowIndex];
+      for (const key of keys) raw = raw[key];
+      const actual = table.cell(rowIndex, columnIndex);
+      if (raw === null || raw === undefined) {
+        if (actual.tag !== 1) mismatches.push(column.path + ' null-tag');
+        continue;
+      }
+      const expected = staticCell(raw, column);
+      const expectedTag = Number.isNaN(expected) ? 2 : expected === Infinity ? 3 : expected === -Infinity ? 4 : 0;
+      if (actual.tag !== expectedTag || (expectedTag === 0 && !Object.is(actual.value, expected))) {
+        mismatches.push(column.path);
+      }
+    }
+    check('degraded ' + CORNERS_FOR_TEST[rowIndex] + ' independent replay matches every golden column',
+      mismatches.length === 0);
+    if (mismatches.length) console.error('    first mismatches: ' + mismatches.slice(0, 5).join(', '));
+  }
+
+  const q20 = api.simQuatFromEuler(0, 20 * Math.PI / 180, 0);
+  check('degraded original and evaluation quaternions are explicit and exact',
+    fixture.initialBodyQuatWxyz.every((value, index) =>
+      Object.is(value, fixture.initialState[['qw', 'qx', 'qy', 'qz'][index]])) &&
+    fixture.evaluationBodyQuatWxyz.every((value, index) => Object.is(value, q20[index])));
+  check('degraded quaternion change preserves CG and wheel state',
+    ['x', 'y', 'z', 'vx', 'vy', 'vz'].every((key) =>
+      Object.is(fixture.initialState[key], fixture.evaluationState[key])) &&
+    isDeepStrictEqual(fixture.initialState.wheelOmega, fixture.evaluationState.wheelOmega) &&
+    isDeepStrictEqual(fixture.initialState.wheelAngle, fixture.evaluationState.wheelAngle));
+
+  // Validate the recorded inputs against the real generation path separately.
+  const fresh = api.simCreate(fixture.source, { settle: 0 });
+  const freshState = {
+    x: fresh.state.x, y: fresh.state.y, z: fresh.state.z,
+    vx: fresh.state.vx, vy: fresh.state.vy, vz: fresh.state.vz,
+    qw: fresh.state.qw, qx: fresh.state.qx, qy: fresh.state.qy, qz: fresh.state.qz,
+    wx: fresh.state.wx, wy: fresh.state.wy, wz: fresh.state.wz,
+    wheelOmega: Array.from(fresh.state.wheelOmega), wheelAngle: Array.from(fresh.state.wheelAngle)
+  };
+  check('degraded recorded initial CG/quat/wheels match simCreate', isDeepStrictEqual(fixture.initialState, freshState));
+  check('degraded recorded seed/ratio match simCreate',
+    isDeepStrictEqual(fixture.cornerSeed, fresh.cornerSeed) &&
+    isDeepStrictEqual(fixture.cornerRatio, fresh.cornerRatio));
+  check('degraded recorded rack and CG body match simCreate',
+    Object.is(fixture.rackShift, fresh.rackShift) &&
+    isDeepStrictEqual(fixture.reference.cgBody, fresh.reference.cgBody));
+  const freshCorners = decodeCanonicalNumbers(fresh.reference.suspension.corners);
+  check('degraded recorded corners/designData match simCreate',
+    isDeepStrictEqual(fixture.reference.suspension.corners, freshCorners));
+}
+
 function run() {
   mkdirSync(dirname(TEST_ROOT), { recursive: true });
   if (existsSync(TEST_ROOT)) throw new Error('test directory already exists: ' + TEST_ROOT);
@@ -193,6 +312,7 @@ function run() {
     if (!process.argv.includes('--skip-package')) {
       verifyNonFinitePolicy();
       verifyRandomStaticTruth();
+      verifyDegradedInputs();
     }
   } finally {
     const resolved = resolve(TEST_ROOT);

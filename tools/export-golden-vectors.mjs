@@ -1128,9 +1128,33 @@ function exportSuspension(api, writer) {
   });
   writer.table('suspension/grid.fsgv', grid.table);
 
-  const sim = api.simCreate(makeSetup(api, {}), { settle: 0 });
+  const degradedSource = makeSetup(api, {});
+  const sim = api.simCreate(degradedSource, { settle: 0 });
+  const degradedInput = {
+    id: 'pitch-20-degraded',
+    source: clonePlain(degradedSource),
+    reference: clonePlain(sim.reference),
+    initialState: copyState(sim.state),
+    initialBodyQuatWxyz: [sim.state.qw, sim.state.qx, sim.state.qy, sim.state.qz],
+    cornerSeed: clonePlain(sim.cornerSeed),
+    cornerRatio: clonePlain(sim.cornerRatio),
+    rackShift: sim.rackShift,
+    roadY: [0, 0, 0, 0],
+    roadVelY: [0, 0, 0, 0],
+    tireState: { kappa: copyArray(sim.tireState.kappa, 4), sigmaY: copyArray(sim.tireState.sigmaY, 4) },
+    driverInput: clonePlain(sim.driverInput),
+    contact: copyContact(sim.contact),
+    trim: clonePlain(sim.trim),
+    time: sim.time,
+    maneuverAlteredSpeed: sim.maneuverAlteredSpeed,
+    impulse: null,
+    excitation: null,
+    dt: api.SIM_DT
+  };
   const q = api.simQuatFromEuler(0, 20 * Math.PI / 180, 0);
   sim.state.qw = q[0]; sim.state.qx = q[1]; sim.state.qy = q[2]; sim.state.qz = q[3];
+  degradedInput.evaluationState = copyState(sim.state);
+  degradedInput.evaluationBodyQuatWxyz = q.slice();
   const seeds = sim.cornerSeed.slice();
   const ratios = sim.cornerRatio.slice();
   let ev;
@@ -1153,6 +1177,12 @@ function exportSuspension(api, writer) {
     degradedRows += 1;
   }
   if (fallbackRows === 0) throw new Error('suspension degraded fixture did not enter fallback');
+  writer.json('suspension/degraded-cases.json', {
+    schema: 'fs01-suspension-degraded-input',
+    quaternionOrder: ['w', 'x', 'y', 'z'],
+    note: 'Complete post-simCreate inputs; no reader-side simCreate or static initialization is required.',
+    cases: [degradedInput]
+  });
   writer.table('suspension/degraded.fsgv', degraded.table);
   return { coldRows, warmRows, degradedRows, fallbackRows };
 }
