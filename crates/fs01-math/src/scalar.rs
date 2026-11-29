@@ -62,6 +62,11 @@ pub fn tan(value: Scalar) -> Scalar {
     libm::tan(value)
 }
 #[inline]
+pub fn tanh(value: Scalar) -> Scalar {
+    libm::tanh(value)
+}
+
+#[inline]
 pub fn sqrt(value: Scalar) -> Scalar {
     libm::sqrt(value)
 }

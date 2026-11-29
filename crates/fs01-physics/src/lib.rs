@@ -5,10 +5,14 @@
 extern crate std;
 
 pub use fs01_math::Scalar;
+pub mod aero;
 pub mod config;
+pub mod driveline;
+pub mod excitation;
 pub mod road;
 pub mod static_solver;
 pub mod suspension;
+pub mod tire;
 #[cfg(feature = "std")]
 pub mod wire;
 
