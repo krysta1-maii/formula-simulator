@@ -42,6 +42,10 @@ pub fn cos(value: Scalar) -> Scalar {
     a - (iz - (z * r - xy))
 }
 #[inline]
+pub fn asin(value: Scalar) -> Scalar {
+    libm::asin(value)
+}
+
 pub fn acos(value: Scalar) -> Scalar {
     libm::acos(value)
 }

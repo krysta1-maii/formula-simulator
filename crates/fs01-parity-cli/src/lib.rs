@@ -7,6 +7,7 @@ pub mod compare;
 pub mod json_compare;
 pub mod package;
 pub mod physics_parity;
+pub mod suspension_parity;
 pub mod table;
 
 use compare::CompareOptions;
@@ -22,6 +23,7 @@ Usage:
   fs01-parity-cli [--help | --version]
   fs01-parity-cli inspect --golden DIRECTORY
   fs01-parity-cli verify-static [--golden DIRECTORY] [--suite all|static|random|road|curvature|fallback] [--first-divergence] [--max-errors N]
+  fs01-parity-cli verify-suspension [--golden DIRECTORY] [--suite all|grid|degraded] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify --expected DIRECTORY --actual DIRECTORY [OPTIONS]
   fs01-parity-cli compare --expected DIRECTORY --actual DIRECTORY [OPTIONS]
 
@@ -75,6 +77,15 @@ where
             let root = parse_inspect(rest)?;
             let package = GoldenPackage::load(&root)?;
             Ok(text_output(json(&package.inspect())?, 0))
+        }
+        [command, rest @ ..] if command == "verify-suspension" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            let options = parse_verify_static(rest)?;
+            let report = suspension_parity::verify_suspension(&options)?;
+            let exit_code = if report.status == "pass" { 0 } else { 1 };
+            Ok(text_output(json(&report)?, exit_code))
         }
         [command, rest @ ..] if command == "verify-static" => {
             if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
@@ -344,11 +355,16 @@ mod tests {
         assert!(run(["--version"])
             .expect("version succeeds")
             .contains(env!("CARGO_PKG_VERSION")));
-        for flag in ["--help", "-h"] {
-            let output = run_with_status(["verify-static", flag])
-                .expect("verify-static help is a valid command");
+        for (command, flag) in [
+            ("verify-static", "--help"),
+            ("verify-static", "-h"),
+            ("verify-suspension", "--help"),
+            ("verify-suspension", "-h"),
+        ] {
+            let output =
+                run_with_status([command, flag]).expect("verify-static help is a valid command");
             assert_eq!(output.exit_code, 0);
-            assert!(output.text.contains("verify-static"));
+            assert!(output.text.contains(command));
         }
     }
 

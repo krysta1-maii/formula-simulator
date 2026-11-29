@@ -1,10 +1,11 @@
 use crate::{
-    config::DEG,
+    config::{DEG, RAD},
     static_solver::{Dims, Wheel},
 };
 use fs01_math::{scalar, Mat3, Quat, Scalar, Vec3};
 
 pub const SUSP_RATIO_MIN: Scalar = 0.2;
+pub const SUSP_INSTANT_RATIO_MIN: Scalar = 0.05;
 pub const SUSP_RATIO_MAX: Scalar = 2.5;
 
 #[derive(Clone, Copy, Debug)]
@@ -29,6 +30,7 @@ struct Rocker {
     pivot: Vec3,
     push_arm: Vec3,
     damper_arm: Vec3,
+    arb_arm: Vec3,
     base_angle: Scalar,
 }
 
@@ -54,10 +56,13 @@ pub struct CornerDesign {
     pub pivot: Vec3,
     pub push_arm: Vec3,
     pub damper_arm: Vec3,
+    pub arb_arm: Vec3,
     pub damper: Vec3,
     pub push_arm_rho: Scalar,
     pub push_arm_phi: Scalar,
     pub damper_length0: Scalar,
+    pub damper_arm_rho: Scalar,
+    pub damper_arm_phi: Scalar,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct CornerGeometry {
@@ -132,9 +137,12 @@ fn make_design(corner: &CornerGeometry) -> CornerDesign {
         push_arm: corner.rocker.push_arm,
         damper_arm: corner.rocker.damper_arm,
         damper: anchor.damper,
+        arb_arm: corner.rocker.arb_arm,
         push_arm_rho: scalar::js_hypot2(corner.rocker.push_arm.x, corner.rocker.push_arm.y),
         push_arm_phi: scalar::atan2(corner.rocker.push_arm.y, corner.rocker.push_arm.x),
         damper_length0: damper_tip0.distance_to(anchor.damper),
+        damper_arm_rho: scalar::js_hypot2(corner.rocker.damper_arm.x, corner.rocker.damper_arm.y),
+        damper_arm_phi: scalar::atan2(corner.rocker.damper_arm.y, corner.rocker.damper_arm.x),
     }
 }
 
@@ -191,6 +199,11 @@ pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry 
             } else {
                 Vec3::new(-0.090, 0.026, 0.0)
             },
+            arb_arm: if front {
+                Vec3::new(-0.034, 0.020, 0.0)
+            } else {
+                Vec3::new(0.036, 0.018, 0.0)
+            },
             base_angle: 0.0,
         };
         let camber = -z_sign * (if front { 1.15 } else { 0.8 }) * DEG;
@@ -228,9 +241,12 @@ pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry 
                 push_arm: Vec3::zero(),
                 damper_arm: Vec3::zero(),
                 damper: Vec3::zero(),
+                arb_arm: Vec3::zero(),
                 push_arm_rho: 0.0,
                 push_arm_phi: 0.0,
                 damper_length0: 0.0,
+                damper_arm_rho: 0.0,
+                damper_arm_phi: 0.0,
             },
         };
         corner.design = make_design(&corner);
@@ -1046,5 +1062,845 @@ pub fn solve_corner(
         wheel_quat: e.wheel_quat,
         rocker_angle: rocker.angle,
         road_y,
+    }
+}
+
+/// Wheel steer angle from the wheel-frame +X direction.
+pub fn wheel_steer(quat: Quat) -> Scalar {
+    let dir_x = 1.0 - 2.0 * (quat.y * quat.y + quat.z * quat.z);
+    let dir_z = 2.0 * (quat.x * quat.z - quat.w * quat.y);
+    scalar::atan2(-dir_z, dir_x)
+}
+
+pub const SUSP_RACK_SCAN_RANGE: Scalar = 0.060;
+pub const SUSP_RACK_SCAN_STEPS: usize = 24;
+pub const SUSP_RACK_BISECT_ROUNDS: usize = 42;
+pub const SUSP_RACK_SHIFT_EPS: Scalar = 1e-10;
+
+fn rack_mean_at(
+    fronts: &[&CornerGeometry],
+    body_pos: Vec3,
+    body_quat: Quat,
+    shift: Scalar,
+    seeds: Option<&[Option<CornerSeed>; 4]>,
+) -> Scalar {
+    let mut sum = 0.0;
+    for corner in fronts {
+        let seed = seeds.and_then(|rows| rows[corner.index]);
+        let raw = solve_raw(
+            corner,
+            body_pos,
+            body_quat,
+            shift,
+            seed,
+            seed.is_none(),
+            0.0,
+        );
+        if !raw.converged {
+            return Scalar::NAN;
+        }
+        sum += wheel_steer(raw.eval.wheel_quat);
+    }
+    sum / fronts.len() as Scalar
+}
+
+#[derive(Clone, Copy)]
+struct RackSample {
+    shift: Scalar,
+    angle: Scalar,
+}
+
+#[derive(Clone, Copy)]
+struct RackBracket {
+    lo: RackSample,
+    hi: RackSample,
+    slope: Scalar,
+    agrees: bool,
+}
+
+/// Calibrate rack displacement to the requested mean front wheel angle.
+pub fn rack_for_steer(
+    corners: &[CornerGeometry; 4],
+    body_pos: Vec3,
+    body_quat: Quat,
+    steer_rad: Scalar,
+    hint_shift: Option<Scalar>,
+    hint_seeds: Option<&[Option<CornerSeed>; 4]>,
+) -> Scalar {
+    if corners.iter().filter(|corner| corner.front).count() == 0 {
+        return 0.0;
+    }
+    let fronts = [&corners[0], &corners[1]];
+    let target = if steer_rad.is_finite() {
+        steer_rad
+    } else {
+        0.0
+    };
+
+    // Warm local secant path. Cold callers omit the hint and always scan.
+    if let Some(hint) =
+        hint_shift.filter(|value| value.is_finite() && value.abs() <= SUSP_RACK_SCAN_RANGE)
+    {
+        const NOMINAL_SLOPE: Scalar = 0.1035;
+        const WARM_TOL_RAD: Scalar = 1e-7;
+        const WARM_MAX_JUMP: Scalar = 0.015;
+        let mut s0 = hint;
+        let mut a0 = rack_mean_at(&fronts, body_pos, body_quat, s0, hint_seeds);
+        if a0.is_finite() {
+            if (a0 - target).abs() <= WARM_TOL_RAD {
+                return s0;
+            }
+            let mut s1 = scalar::clamp(
+                s0 + (target - a0) * NOMINAL_SLOPE,
+                -SUSP_RACK_SCAN_RANGE,
+                SUSP_RACK_SCAN_RANGE,
+            );
+            if (s1 - s0).abs() < 1e-9 {
+                s1 = scalar::clamp(
+                    s0 + if target >= a0 { 1e-4 } else { -1e-4 },
+                    -SUSP_RACK_SCAN_RANGE,
+                    SUSP_RACK_SCAN_RANGE,
+                );
+            }
+            if (s1 - hint).abs() <= WARM_MAX_JUMP {
+                let mut a1 = rack_mean_at(&fronts, body_pos, body_quat, s1, hint_seeds);
+                for _ in 0..5 {
+                    if !a1.is_finite() {
+                        break;
+                    }
+                    if (a1 - target).abs() <= WARM_TOL_RAD {
+                        return s1;
+                    }
+                    let da = a1 - a0;
+                    let ds = s1 - s0;
+                    let inv_slope = if da.abs() > 1e-12 {
+                        scalar::clamp(ds / da, 0.03, 0.35)
+                    } else {
+                        NOMINAL_SLOPE
+                    };
+                    let s2 = scalar::clamp(
+                        s1 + (target - a1) * inv_slope,
+                        -SUSP_RACK_SCAN_RANGE,
+                        SUSP_RACK_SCAN_RANGE,
+                    );
+                    if (s2 - hint).abs() > WARM_MAX_JUMP {
+                        break;
+                    }
+                    s0 = s1;
+                    a0 = a1;
+                    s1 = s2;
+                    if (s1 - s0).abs() <= SUSP_RACK_SHIFT_EPS {
+                        if (a1 - target).abs() <= WARM_TOL_RAD {
+                            return s1;
+                        }
+                        break;
+                    }
+                    a1 = rack_mean_at(&fronts, body_pos, body_quat, s1, hint_seeds);
+                }
+                if a1.is_finite() && (a1 - target).abs() <= WARM_TOL_RAD {
+                    return s1;
+                }
+            }
+        }
+    }
+
+    let empty = RackSample {
+        shift: 0.0,
+        angle: 0.0,
+    };
+    let mut samples = [empty; SUSP_RACK_SCAN_STEPS + 1];
+    let mut sample_count = 0;
+    let step = (2.0 * SUSP_RACK_SCAN_RANGE) / SUSP_RACK_SCAN_STEPS as Scalar;
+    let mut direction = 0_i32;
+    let mut monotonic = true;
+    let mut previous: Option<RackSample> = None;
+    let mut min_sample: Option<RackSample> = None;
+    let mut max_sample: Option<RackSample> = None;
+    for index in 0..=SUSP_RACK_SCAN_STEPS {
+        let shift = -SUSP_RACK_SCAN_RANGE + index as Scalar * step;
+        let angle = rack_mean_at(&fronts, body_pos, body_quat, shift, None);
+        if !angle.is_finite() {
+            continue;
+        }
+        let sample = RackSample { shift, angle };
+        samples[sample_count] = sample;
+        sample_count += 1;
+        match min_sample {
+            None => min_sample = Some(sample),
+            Some(min) if angle < min.angle => min_sample = Some(sample),
+            _ => {}
+        }
+        match max_sample {
+            None => max_sample = Some(sample),
+            Some(max) if angle > max.angle => max_sample = Some(sample),
+            _ => {}
+        }
+        if let Some(previous) = previous {
+            let delta = angle - previous.angle;
+            if delta.abs() > 1e-12 {
+                let sign = if delta > 0.0 { 1 } else { -1 };
+                if direction == 0 {
+                    direction = sign;
+                } else if sign != direction {
+                    monotonic = false;
+                }
+            }
+        }
+        previous = Some(sample);
+    }
+    if sample_count == 0 {
+        return 0.0;
+    }
+    let empty_bracket = RackBracket {
+        lo: empty,
+        hi: empty,
+        slope: 0.0,
+        agrees: false,
+    };
+    let mut brackets = [empty_bracket; SUSP_RACK_SCAN_STEPS];
+    let mut bracket_count = 0;
+    for pair in samples[..sample_count].windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let da = a.angle - target;
+        let db = b.angle - target;
+        if da == 0.0 {
+            return a.shift;
+        }
+        if db == 0.0 {
+            return b.shift;
+        }
+        if da * db < 0.0 {
+            let slope = (b.angle - a.angle) / (b.shift - a.shift);
+            let sign = if slope > 0.0 {
+                1
+            } else if slope < 0.0 {
+                -1
+            } else {
+                0
+            };
+            brackets[bracket_count] = RackBracket {
+                lo: a,
+                hi: b,
+                slope,
+                agrees: direction == 0 || sign == direction,
+            };
+            bracket_count += 1;
+        }
+    }
+    if bracket_count == 0 {
+        let min = min_sample.expect("nonempty samples have a minimum");
+        let max = max_sample.expect("nonempty samples have a maximum");
+        if target <= min.angle {
+            return min.shift;
+        }
+        if target >= max.angle {
+            return max.shift;
+        }
+        return 0.0;
+    }
+    let mut bracket_index = 0;
+    if !monotonic {
+        bracket_index = brackets[..bracket_count]
+            .iter()
+            .position(|candidate| candidate.agrees)
+            .unwrap_or(0);
+        for (index, candidate) in brackets[..bracket_count].iter().enumerate() {
+            if candidate.agrees && candidate.slope.abs() > brackets[bracket_index].slope.abs() {
+                bracket_index = index;
+            }
+        }
+    }
+    let bracket = brackets[bracket_index];
+    let mut lo = bracket.lo.shift;
+    let mut hi = bracket.hi.shift;
+    let mut lo_angle = bracket.lo.angle;
+    for _ in 0..SUSP_RACK_BISECT_ROUNDS {
+        if hi - lo <= SUSP_RACK_SHIFT_EPS {
+            break;
+        }
+        let mid = 0.5 * (lo + hi);
+        let angle = rack_mean_at(&fronts, body_pos, body_quat, mid, None);
+        if !angle.is_finite() {
+            break;
+        }
+        if (angle - target) * (lo_angle - target) > 0.0 {
+            lo = mid;
+            lo_angle = angle;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VirtualWorkTorque {
+    pub total: Scalar,
+    pub delta: Scalar,
+}
+
+fn clean_torque(value: Scalar) -> Scalar {
+    if value.abs() < 1e-12 {
+        0.0
+    } else {
+        value
+    }
+}
+
+/// Total and incremental torsion-bar torque, including the non-mechanism fallback.
+pub fn torsion_virtual_work_torque(
+    torsion_rate: Option<Scalar>,
+    rocker_angle: Option<Scalar>,
+    ref_angle: Scalar,
+    design_angle: Scalar,
+    spring_force: Scalar,
+    base_load: Scalar,
+    d_theta_dy: Scalar,
+) -> VirtualWorkTorque {
+    if let (Some(rate), Some(angle)) = (torsion_rate, rocker_angle) {
+        if rate.is_finite() && angle.is_finite() {
+            return VirtualWorkTorque {
+                total: clean_torque(-rate * (angle - ref_angle)),
+                delta: clean_torque(-rate * (angle - design_angle)),
+            };
+        }
+    }
+    let safe = scalar::js_max(d_theta_dy, 1e-3);
+    VirtualWorkTorque {
+        total: clean_torque(scalar::js_max(0.0, spring_force) / safe),
+        delta: clean_torque((spring_force - base_load) / safe),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TorsionSlopeInput {
+    pub solved_ok: bool,
+    pub solved: Option<Scalar>,
+    pub design: Option<Scalar>,
+}
+impl TorsionSlopeInput {
+    fn select(self, default: Scalar) -> Scalar {
+        if self.solved_ok {
+            if let Some(value) = self
+                .solved
+                .filter(|value| value.is_finite() && value.abs() > 1e-3)
+            {
+                return value.abs();
+            }
+        }
+        if let Some(value) = self
+            .design
+            .filter(|value| value.is_finite() && value.abs() > 1e-3)
+        {
+            return value.abs();
+        }
+        default
+    }
+}
+
+/// Anti-roll-bar virtual-work torque for one axle, using the right-corner force.
+#[allow(clippy::too_many_arguments)] // Preserve the JS axle parameter boundary.
+#[allow(clippy::neg_cmp_op_on_partial_ord)] // !(rate > 0) intentionally rejects NaN.
+pub fn arb_virtual_work_torque(
+    rate: Scalar,
+    right_force: Scalar,
+    lever_m: Scalar,
+    arm: Option<Vec3>,
+    default_r_arm: Scalar,
+    left: TorsionSlopeInput,
+    right: TorsionSlopeInput,
+    default_s_th: Scalar,
+) -> Scalar {
+    let force = if right_force.is_finite() {
+        right_force
+    } else {
+        0.0
+    };
+    let rate = if rate.is_finite() { rate } else { 0.0 };
+    if !(rate > 0.0) || force.abs() < 1e-6 {
+        return 0.0;
+    }
+    let r_arb = arm.map_or(default_r_arm, |value| scalar::js_hypot2(value.x, value.y));
+    let s_th_axle = 0.5 * (left.select(default_s_th) + right.select(default_s_th));
+    let link_ratio = scalar::js_max(s_th_axle * r_arb, 1e-4);
+    clean_torque((force * lever_m) / link_ratio)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct KinematicsSample {
+    pub corner: usize,
+    pub bump_mm: Scalar,
+    pub motion_ratio: Option<Scalar>,
+    pub camber_delta_deg: Scalar,
+    pub bump_steer_deg: Scalar,
+    pub ok: bool,
+    pub solution: CornerSolution,
+}
+
+pub struct KinematicsSweep<'a> {
+    corners: &'a [CornerGeometry; 4],
+    range_mm: Scalar,
+    steps: usize,
+    side: usize,
+    step: usize,
+}
+impl Iterator for KinematicsSweep<'_> {
+    type Item = KinematicsSample;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.side >= 2 {
+            return None;
+        }
+        let mm =
+            -self.range_mm + (2.0 * self.range_mm * self.step as Scalar) / self.steps as Scalar;
+        let corner = &self.corners[if self.side == 0 { 0 } else { 2 }];
+        let d = &corner.design;
+        let rest_steer = wheel_steer(d.rest_quat);
+        let rest_camber = scalar::asin(scalar::clamp(d.axle0.y, -1.0, 1.0));
+        let solution = solve_corner(
+            corner,
+            Vec3::zero(),
+            Quat::identity(),
+            0.0,
+            None,
+            true,
+            mm / 1000.0,
+        );
+        let q = solution.wheel_quat;
+        let axle_y = 2.0 * (q.y * q.z - q.w * q.x);
+        let sample = KinematicsSample {
+            corner: corner.index,
+            bump_mm: mm,
+            motion_ratio: solution.motion_ratio.filter(|value| value.is_finite()),
+            camber_delta_deg: (scalar::asin(scalar::clamp(axle_y, -1.0, 1.0)) - rest_camber)
+                * RAD
+                * -corner.z_sign,
+            bump_steer_deg: (wheel_steer(q) - rest_steer) * RAD,
+            ok: solution.ok,
+            solution,
+        };
+        self.step += 1;
+        if self.step > self.steps {
+            self.step = 0;
+            self.side += 1;
+        }
+        Some(sample)
+    }
+}
+
+/// Cold FL/RL garage sweep. Positive bump is roadY = +mm/1000, not body heave.
+pub fn kinematics_sweep(
+    corners: &[CornerGeometry; 4],
+    range_mm: Scalar,
+    steps: usize,
+) -> KinematicsSweep<'_> {
+    KinematicsSweep {
+        corners,
+        range_mm,
+        steps,
+        side: 0,
+        step: 0,
+    }
+}
+
+pub fn rocker_residual_for_test(
+    corner: &CornerGeometry,
+    push_point: Vec3,
+    angle: Scalar,
+) -> Scalar {
+    rocker_residual(&corner.design, push_point, angle)
+}
+
+/// Legacy Newton reference used only by numerical-reference tests.
+pub fn rocker_angle_newton(corner: &CornerGeometry, push_point: Vec3, seed: Scalar) -> Scalar {
+    let d = &corner.design;
+    let target = d.push_len0;
+    let mut angle = if seed.is_finite() {
+        seed
+    } else {
+        corner.rocker.base_angle
+    };
+    let distance = |value: Scalar| {
+        let cos = scalar::cos(value);
+        let sin = scalar::sin(value);
+        scalar::js_hypot3(
+            d.pivot.x + d.push_arm.x * cos - d.push_arm.y * sin - push_point.x,
+            d.pivot.y + d.push_arm.x * sin + d.push_arm.y * cos - push_point.y,
+            d.pivot.z + d.push_arm.z - push_point.z,
+        )
+    };
+    for _ in 0..24 {
+        let error = distance(angle) - target;
+        if error.abs() < 1e-11 {
+            break;
+        }
+        let h = 1e-5;
+        let derivative = (distance(angle + h) - distance(angle - h)) / (2.0 * h);
+        if !derivative.is_finite() || derivative.abs() < 1e-9 {
+            break;
+        }
+        angle -= scalar::clamp(error / derivative, -0.25, 0.25);
+        if !angle.is_finite() {
+            angle = seed;
+            break;
+        }
+    }
+    angle
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoilAngleSolution {
+    pub angle: Scalar,
+    pub length: Scalar,
+    pub target: Scalar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RatioDecision {
+    pub ok: bool,
+    pub ratio: Scalar,
+}
+
+/// Per-corner continuity guard used before accepting an instantaneous ratio.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InstantRatioFilter {
+    previous: [Option<Scalar>; 4],
+}
+impl InstantRatioFilter {
+    pub const fn new() -> Self {
+        Self {
+            previous: [None, None, None, None],
+        }
+    }
+    pub fn evaluate(
+        &mut self,
+        index: usize,
+        instant: Option<Scalar>,
+        design: Scalar,
+    ) -> RatioDecision {
+        let value = instant.unwrap_or(Scalar::NAN);
+        let finite = value.is_finite();
+        let in_range = finite && value > SUSP_INSTANT_RATIO_MIN && value < SUSP_RATIO_MAX;
+        let near_design = in_range && value / design > 0.3 && value / design < 3.0;
+        let previous = self.previous[index];
+        let continuous = match previous {
+            None => true,
+            Some(previous) => {
+                finite && (value - previous).abs() / scalar::js_max(previous.abs(), 1e-6) < 0.2
+            }
+        };
+        if finite && near_design && continuous {
+            self.previous[index] = Some(value);
+            return RatioDecision {
+                ok: true,
+                ratio: value,
+            };
+        }
+        RatioDecision {
+            ok: false,
+            ratio: previous.unwrap_or(design),
+        }
+    }
+    pub const fn previous(&self, index: usize) -> Option<Scalar> {
+        self.previous[index]
+    }
+}
+
+/// Closed-form inverse of damper-coil length, clamped to the geometric range.
+pub fn rocker_angle_for_coil(
+    corner: &CornerGeometry,
+    requested_length: Scalar,
+    seed: Option<Scalar>,
+) -> CoilAngleSolution {
+    let d = &corner.design;
+    let rho = d.damper_arm_rho;
+    let phi = d.damper_arm_phi;
+    let ux = d.damper.x - d.pivot.x;
+    let uy = d.damper.y - d.pivot.y;
+    let uz = d.damper.z - (d.pivot.z + d.damper_arm.z);
+    let a = scalar::js_hypot2(ux, uy);
+    let min_length = scalar::sqrt(uz * uz + scalar::pow(scalar::js_max(0.0, a - rho), 2.0));
+    let max_length = scalar::sqrt(uz * uz + scalar::pow(a + rho, 2.0));
+    let target = scalar::clamp(
+        if requested_length.is_finite() {
+            requested_length
+        } else {
+            min_length
+        },
+        min_length,
+        max_length,
+    );
+    let seed_angle = seed
+        .filter(|value| value.is_finite())
+        .unwrap_or(corner.rocker.base_angle);
+    let d2 = target * target - uz * uz;
+    let c = if a > 1e-12 && rho > 1e-12 {
+        (rho * rho + a * a - d2) / (2.0 * rho * a)
+    } else {
+        1.0
+    };
+    let psi = scalar::acos(scalar::clamp(c, -1.0, 1.0));
+    let base = scalar::atan2(uy, ux) - phi;
+    let c0 = base + psi;
+    let c1 = base - psi;
+    let raw_angle = if wrapped_angle_diff(c0, seed_angle) <= wrapped_angle_diff(c1, seed_angle) {
+        c0
+    } else {
+        c1
+    };
+    let angle = unwrap_near(raw_angle, seed_angle);
+    CoilAngleSolution {
+        angle,
+        length: coil_length(d, angle),
+        target,
+    }
+}
+
+#[cfg(test)]
+mod r1_2_tests {
+    use super::*;
+    use crate::{config::FlatStateV08, static_solver::compute_static};
+
+    fn reference() -> crate::static_solver::StaticReference {
+        compute_static(&FlatStateV08::default())
+    }
+
+    #[test]
+    fn rack_calibration_matches_js_cold_warm_and_saturation() {
+        let model = reference();
+        let corners = &model.suspension.corners;
+        let cases: [(Scalar, Scalar, Scalar); 5] = [
+            (0.0, 0.0, 0.0),
+            (18.0, 0.032504244260489944, 0.032504244260489944),
+            (-18.0, -0.032504244260489944, -0.032504244260489944),
+            (5.0, 0.009168364964425572, 0.009168364966619413),
+            (40.0, 0.060, 0.060),
+        ];
+        for (degrees, expected_cold, expected_warm) in cases {
+            let target = degrees * DEG;
+            let cold = rack_for_steer(corners, Vec3::zero(), Quat::identity(), target, None, None);
+            let warm = rack_for_steer(
+                corners,
+                Vec3::zero(),
+                Quat::identity(),
+                target,
+                Some(0.0),
+                None,
+            );
+            assert_eq!(cold.to_bits(), expected_cold.to_bits(), "cold {degrees}");
+            assert_eq!(warm.to_bits(), expected_warm.to_bits(), "warm {degrees}");
+        }
+        assert_eq!(
+            rack_for_steer(
+                corners,
+                Vec3::zero(),
+                Quat::identity(),
+                Scalar::NAN,
+                None,
+                None
+            ),
+            0.0,
+        );
+    }
+
+    #[test]
+    fn ratio_filter_matches_js_first_acceptance_ranges_and_history() {
+        let mut first = InstantRatioFilter::new();
+        let accepted = first.evaluate(0, Some(1.0), 1.0);
+        assert!(accepted.ok);
+        assert_eq!(accepted.ratio, 1.0);
+        assert_eq!(first.previous(0), Some(1.0));
+
+        let mut history = InstantRatioFilter::new();
+        assert!(history.evaluate(0, Some(2.3), 1.0).ok);
+        let rejected = history.evaluate(0, Some(1.0), 1.0);
+        assert!(!rejected.ok);
+        assert_eq!(rejected.ratio, 2.3);
+        assert_eq!(history.previous(0), Some(2.3));
+        let continuous = history.evaluate(0, Some(2.4), 1.0);
+        assert!(continuous.ok);
+        assert_eq!(continuous.ratio, 2.4);
+        assert_eq!(history.previous(0), Some(2.4));
+
+        let mut lower = InstantRatioFilter::new();
+        let lower_edge = lower.evaluate(0, Some(0.3), 1.0);
+        assert!(!lower_edge.ok);
+        assert_eq!(lower_edge.ratio, 1.0);
+        assert_eq!(lower.previous(0), None);
+        assert!(lower.evaluate(0, Some(0.300_000_000_000_000_04), 1.0).ok);
+
+        let mut upper = InstantRatioFilter::new();
+        let upper_edge = upper.evaluate(0, Some(1.5), 0.5);
+        assert!(!upper_edge.ok);
+        assert_eq!(upper_edge.ratio, 0.5);
+        assert_eq!(upper.previous(0), None);
+        assert!(upper.evaluate(0, Some(1.499_999_999_999_999_8), 0.5).ok);
+
+        let mut invalid = InstantRatioFilter::new();
+        assert!(!invalid.evaluate(0, Some(SUSP_INSTANT_RATIO_MIN), 1.0).ok);
+        assert!(!invalid.evaluate(0, Some(SUSP_RATIO_MAX), 1.0).ok);
+        assert!(!invalid.evaluate(0, Some(Scalar::INFINITY), 1.0).ok);
+        assert!(!invalid.evaluate(0, None, 1.0).ok);
+        assert_eq!(invalid.previous(0), None);
+    }
+
+    #[test]
+    fn ratio_can_be_omitted_without_disabling_frame_and_rocker() {
+        let model = reference();
+        let corner = &model.suspension.corners[0];
+        let body = Vec3::new(0.0, model.design_pose.heave, 0.0);
+        let with = solve_corner(corner, body, Quat::identity(), 0.0, None, true, 0.0);
+        let without = solve_corner(corner, body, Quat::identity(), 0.0, None, false, 0.0);
+        assert!(with.ok && with.motion_ratio.is_some() && with.d_theta_dy.is_some());
+        assert!(without.ok);
+        assert!(!without.motion_ratio_ok);
+        assert_eq!(without.motion_ratio, None);
+        assert_eq!(without.d_theta_dy, None);
+        assert_eq!(without.rocker_angle.to_bits(), with.rocker_angle.to_bits());
+    }
+
+    #[test]
+    fn rocker_closed_form_selects_both_branches_and_unwraps_two_pi() {
+        let model = reference();
+        let corner = &model.suspension.corners[0];
+        let base = solve_corner(
+            corner,
+            Vec3::new(0.0, model.design_pose.heave, 0.0),
+            Quat::identity(),
+            0.0,
+            None,
+            true,
+            0.0,
+        );
+        let angle = base.rocker_angle;
+        let push = base.push_point;
+        let wrapped = rocker_angle_scalar(corner, push, Some(angle + 2.0 * scalar::PI));
+        assert!(
+            wrapped.feasible,
+            "wrapped={wrapped:?} angle={angle} push={push:?}"
+        );
+        assert!(wrapped.residual < 1e-12, "wrapped={wrapped:?}");
+        assert!((wrapped.angle - angle - 2.0 * scalar::PI).abs() < 1e-12);
+        assert_ne!(wrapped.branch, 0);
+
+        let d = &corner.design;
+        let ux = push.x - d.pivot.x;
+        let uy = push.y - d.pivot.y;
+        let uz = push.z - (d.pivot.z + d.push_arm.z);
+        let a = scalar::js_hypot2(ux, uy);
+        let d2 = d.push_len0 * d.push_len0 - uz * uz;
+        let c = (d.push_arm_rho * d.push_arm_rho + a * a - d2) / (2.0 * d.push_arm_rho * a);
+        let psi = scalar::acos(scalar::clamp(c, -1.0, 1.0));
+        let base_angle = scalar::atan2(uy, ux) - d.push_arm_phi;
+        let plus = rocker_angle_scalar(corner, push, Some(base_angle + psi));
+        let minus = rocker_angle_scalar(corner, push, Some(base_angle - psi));
+        assert!(plus.feasible && minus.feasible);
+        assert!((plus.angle - minus.angle).abs() > 0.05);
+        assert_ne!(plus.branch, minus.branch);
+        assert_eq!(unwrap_near(angle + 2.0 * scalar::PI, angle), angle);
+        assert!((unwrap_near(angle + 3.0 * scalar::PI, angle) - angle - scalar::PI).abs() < 1e-12);
+
+        let coil_angle = angle + 0.08;
+        let target_length = coil_length(&corner.design, coil_angle);
+        let inverse =
+            rocker_angle_for_coil(corner, target_length, Some(coil_angle + 2.0 * scalar::PI));
+        assert!((inverse.angle - coil_angle - 2.0 * scalar::PI).abs() < 1e-12);
+        assert!((inverse.length - target_length).abs() < 1e-12);
+        assert!(rocker_angle_for_coil(corner, Scalar::NAN, None)
+            .length
+            .is_finite());
+    }
+
+    #[test]
+    fn unreachable_solution_uses_road_projection_fallback() {
+        let model = reference();
+        let corner = &model.suspension.corners[0];
+        let mut fallback = None;
+        for index in -20..=20 {
+            let solved = solve_corner(
+                corner,
+                Vec3::new(0.0, index as Scalar * 0.02, 0.0),
+                Quat::identity(),
+                0.0,
+                None,
+                true,
+                0.0,
+            );
+            if !solved.ok && solved.contact_road.y.is_finite() {
+                fallback = Some(solved);
+                break;
+            }
+        }
+        let solved = fallback.expect("directed sweep reaches an infeasible corner");
+        assert!(solved.contact_road.y.abs() < 1e-15);
+        assert_eq!(solved.motion_ratio, None);
+        assert_eq!(solved.d_theta_dy, None);
+        assert!(solved.wheel_pos_road.y.is_finite());
+    }
+
+    #[test]
+    fn virtual_work_torque_covers_mechanism_fallback_and_arb() {
+        let normal =
+            torsion_virtual_work_torque(Some(1000.0), Some(0.2), 0.1, 0.15, 0.0, 0.0, 10.0);
+        assert_eq!(normal.total, -100.0);
+        assert_eq!(normal.delta, -1000.0 * (0.2_f64 - 0.15_f64));
+        let fallback = torsion_virtual_work_torque(None, None, 0.0, 0.0, 1000.0, 400.0, 10.0);
+        assert_eq!(fallback.total, 100.0);
+        assert_eq!(fallback.delta, 60.0);
+        assert_eq!(
+            torsion_virtual_work_torque(Some(1000.0), Some(1e-16), 0.0, 0.0, 0.0, 0.0, 10.0,).total,
+            0.0
+        );
+
+        let left = TorsionSlopeInput {
+            solved_ok: true,
+            solved: Some(-9.8),
+            design: Some(9.0),
+        };
+        let right = TorsionSlopeInput {
+            solved_ok: false,
+            solved: Some(8.0),
+            design: Some(9.7),
+        };
+        let torque = arb_virtual_work_torque(
+            50_000.0,
+            500.0,
+            0.105,
+            Some(Vec3::new(-0.034, 0.020, 0.0)),
+            0.039446,
+            left,
+            right,
+            9.6961,
+        );
+        assert!(torque.is_finite() && torque > 0.0);
+        assert_eq!(torque.to_bits(), 136.5054186901445_f64.to_bits());
+        assert_eq!(
+            arb_virtual_work_torque(0.0, 500.0, 0.105, None, 0.039446, left, right, 9.6961),
+            0.0
+        );
+        assert_eq!(
+            arb_virtual_work_torque(50_000.0, 1e-7, 0.105, None, 0.039446, left, right, 9.6961),
+            0.0
+        );
+    }
+
+    #[test]
+    fn garage_sweep_uses_road_height_and_only_fl_rl() {
+        let model = reference();
+        let samples: std::vec::Vec<_> =
+            kinematics_sweep(&model.suspension.corners, 30.0, 12).collect();
+        assert_eq!(samples.len(), 26);
+        assert!(samples[..13].iter().all(|sample| sample.corner == 0));
+        assert!(samples[13..].iter().all(|sample| sample.corner == 2));
+        assert_eq!(samples[0].bump_mm, -30.0);
+        assert_eq!(samples[0].solution.road_y, -0.03);
+        assert_eq!(samples[12].bump_mm, 30.0);
+        assert_eq!(samples[12].solution.road_y, 0.03);
+        assert!(samples
+            .iter()
+            .all(|sample| sample.camber_delta_deg.is_finite()));
+        assert!(samples
+            .iter()
+            .all(|sample| sample.bump_steer_deg.is_finite()));
     }
 }

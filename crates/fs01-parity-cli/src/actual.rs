@@ -175,3 +175,49 @@ pub fn patched_flat(patch: &Value) -> Result<FlatStateV08, String> {
     }
     parse_flat(&base)
 }
+
+pub fn corner_seed_json(seed: Option<fs01_physics::suspension::CornerSeed>) -> Value {
+    match seed {
+        None => json!({"thL":null,"thU":null,"spin":null,"rockerAngle":null}),
+        Some(seed) => json!({
+            "thL":number(seed.th_l),"thU":number(seed.th_u),
+            "spin":number(seed.spin),"rockerAngle":number(seed.rocker_angle),
+        }),
+    }
+}
+
+fn vec3_array(value: Vec3) -> Value {
+    Value::Array(vec![number(value.x), number(value.y), number(value.z)])
+}
+fn optional_number(value: Option<Scalar>) -> Value {
+    value.map_or(Value::Null, number)
+}
+
+/// Exact public shape of JS suspSolveCorner's cloned result.
+pub fn corner_solution_json(solution: &fs01_physics::suspension::CornerSolution) -> Value {
+    let rocker = solution.rocker;
+    json!({
+        "thL":number(solution.th_l),"thU":number(solution.th_u),"spin":number(solution.spin),
+        "frame":{"converged":solution.converged,"error":number(solution.error)},
+        "rocker":{"angle":number(rocker.angle),"residual":number(rocker.residual),
+            "feasible":rocker.feasible,"branch":rocker.branch},
+        "coilLength":number(solution.coil_length),
+        "motionRatio":optional_number(solution.motion_ratio),
+        "dThetaDy":optional_number(solution.d_theta_dy),
+        "motionRatioState":if solution.motion_ratio_ok { "ok" } else { "unavailable" },
+        "ok":solution.ok,"seed":corner_seed_json(Some(solution.seed)),
+        "converged":solution.converged,"error":number(solution.error),
+        "wheelPos":vec3(solution.wheel_pos_body),
+        "wheelQuat":json!({"x":number(solution.wheel_quat.x),"y":number(solution.wheel_quat.y),
+            "z":number(solution.wheel_quat.z),"w":number(solution.wheel_quat.w)}),
+        "contact":vec3(solution.contact_body),"contactBody":vec3(solution.contact_body),
+        "wheelPosBody":vec3(solution.wheel_pos_body),
+        "contactRoad":vec3(solution.contact_road),"wheelPosRoad":vec3(solution.wheel_pos_road),
+        "pushPoint":vec3(solution.push_point),"rockerAngle":number(solution.rocker_angle),
+        "roadY":number(solution.road_y),
+    })
+}
+
+pub fn contact_array(value: Vec3) -> Value {
+    vec3_array(value)
+}

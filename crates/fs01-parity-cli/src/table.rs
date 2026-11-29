@@ -388,7 +388,7 @@ fn validate_cell(
             return Err(format!(
                 "{package_path}: unknown tag {tag} at {}",
                 column.path
-            ))
+            ));
         }
     }
 

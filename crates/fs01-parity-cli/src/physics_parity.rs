@@ -42,6 +42,15 @@ pub struct SuiteReport {
     first_divergence: Option<FieldError>,
     errors: Vec<FieldError>,
 }
+impl SuiteReport {
+    pub(crate) fn summary(&self) -> (u64, u64, Option<f64>, Option<f64>) {
+        (self.compared, self.divergences, self.max_abs, self.max_rel)
+    }
+    pub(crate) fn first(&self) -> Option<FieldError> {
+        self.first_divergence.clone()
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StaticVerifyReport {
@@ -135,7 +144,7 @@ fn compare_cell(
 }
 
 #[allow(clippy::needless_range_loop)] // Numeric row order is part of golden parity.
-fn compare_suite(
+pub(crate) fn compare_suite(
     name: &str,
     table: &Table,
     prefix: &str,
