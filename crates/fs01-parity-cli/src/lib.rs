@@ -12,6 +12,7 @@ pub mod physics_parity;
 pub mod suspension_parity;
 pub mod table;
 pub mod tire_aero_parity;
+pub mod trim_parity;
 
 use compare::CompareOptions;
 use fs01_physics::{Axle, Corner};
@@ -29,6 +30,7 @@ Usage:
   fs01-parity-cli verify-suspension [--golden DIRECTORY] [--suite all|grid|degraded] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify-excitation-driveline [--golden DIRECTORY] [--suite all|road|torques|step] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify-tire-aero [--golden DIRECTORY] [--suite all|ellipse|focused|aero] [--first-divergence] [--max-errors N]
+  fs01-parity-cli verify-trim [--golden DIRECTORY] [--suite all|trim|drift|random] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify-dynamics [--golden DIRECTORY] [--suite all|maneuver|impulse|contact|random] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify --expected DIRECTORY --actual DIRECTORY [OPTIONS]
   fs01-parity-cli compare --expected DIRECTORY --actual DIRECTORY [OPTIONS]
@@ -90,6 +92,15 @@ where
             }
             let options = parse_verify_static(rest)?;
             let report = dynamics_parity::verify_dynamics(&options)?;
+            let exit_code = if report.status == "pass" { 0 } else { 1 };
+            Ok(text_output(json(&report)?, exit_code))
+        }
+        [command, rest @ ..] if command == "verify-trim" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            let options = parse_verify_static(rest)?;
+            let report = trim_parity::verify_trim(&options)?;
             let exit_code = if report.status == "pass" { 0 } else { 1 };
             Ok(text_output(json(&report)?, exit_code))
         }
