@@ -259,6 +259,8 @@ function computeSignedVolume(mesh) {
   return vol6 / 6;
 }
 
+let sourceValidationSink = null;
+
 /** Ensure a closed sub-mesh is strictly outward-oriented, finite, and watertight. */
 function validateSubMesh(mesh, label) {
   const p = mesh.positions;
@@ -296,6 +298,7 @@ function validateSubMesh(mesh, label) {
   if (edgeBalance.size > 0) {
     throw new Error(`Sub-mesh "${label}" is not watertight (${edgeBalance.size} unmatched half-edges)`);
   }
+  if (sourceValidationSink) sourceValidationSink.push({ label, mesh, signedVolume: vol });
   return mesh;
 }
 
@@ -1735,13 +1738,13 @@ function assertEngineCoverSidepodSeam(engineCover, sidepodRight) {
 }
 
 /* ========================= GENERATE ALL 9 PARTS ========================= */
-function buildCarAssetBundle() {
+function buildCarAssetParts() {
   const engineCover = buildEngineCoverMesh();
   const sidepodR = buildSidepodRightMesh();
   const sidepodL = validateSubMesh(mirrorZ(sidepodR), 'sidepod-left');
   assertEngineCoverSidepodSeam(engineCover, sidepodR);
 
-  const parts = [
+  return [
     { name: 'envelope-monocoque', zone: 'bodyRearBridge', material: 'paint', isEnvelope: true, creaseAngle: 36, mesh: buildMonocoqueMesh() },
     { name: 'envelope-engine-cover', zone: 'bodyRearBridge', material: 'paintDeep', isEnvelope: true, creaseAngle: 36, mesh: engineCover },
     { name: 'envelope-gearbox', zone: 'gearbox', material: 'darkMetal', isEnvelope: true, creaseAngle: 36, mesh: buildGearboxMesh() },
@@ -1752,7 +1755,34 @@ function buildCarAssetBundle() {
     { name: 'rear-wing-static', zone: 'rearSpan', material: 'carbonWing', isEnvelope: false, creaseAngle: 35, mesh: buildRearWingStaticMesh() },
     { name: 'floor-venturi', zone: 'bridge', material: 'carbon', isEnvelope: false, creaseAngle: 35, mesh: buildVenturiFloorMesh() }
   ];
+}
 
+/**
+ * Read-only source export for the glTF pipeline. The original FS01 pack path
+ * remains unchanged; callers receive the same closed surfaces and crease split.
+ */
+export function buildCarAssetSourceParts() {
+  const closedShells = [];
+  const previousSink = sourceValidationSink;
+  sourceValidationSink = closedShells;
+  let sourceParts;
+  try {
+    sourceParts = buildCarAssetParts().map((part) => ({
+      ...part,
+      split: applyCreaseSplit(part.mesh, part.creaseAngle ?? 38),
+      signedVolume: computeSignedVolume(part.mesh)
+    }));
+  } finally {
+    sourceValidationSink = previousSink;
+  }
+  Object.defineProperty(sourceParts, 'closedShells', { value: closedShells, enumerable: false });
+  return sourceParts;
+}
+
+export const CAR_ASSET_REF = REF;
+
+function buildCarAssetBundle() {
+  const parts = buildCarAssetParts();
   const packed = packParts(parts);
 
   /* ========================= SELF-CONTAINED RFC-1951 SYNC INFLATE + DECODER MODULE ========================= */

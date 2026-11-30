@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 基线版本 | `0.8.0`（提交 `3ef35ad` 物理/造型真值基线）；当前已完成 `R0`、`R1` 与 `R1.1` 全门禁收敛（见 [`r1-rust-wasm-stage-report.md`](r1-rust-wasm-stage-report.md)） |
+| 基线版本 | `0.8.0`（提交 `3ef35ad` 物理/造型真值基线）；当前已完成 `R0`、`R1`、`R1.1` 与 `R2` 全门禁收敛（见 [`r1-rust-wasm-stage-report.md`](r1-rust-wasm-stage-report.md)、[`r2-asset-pipeline-stage-report.md`](r2-asset-pipeline-stage-report.md)） |
 | 目标版本 | `v1.0.0`（次世代工程架构重构收口）→ `v1.1.0+`（承接原 P4 高阶物理选装包） |
 | 计划与修订 | 初版 2026-11-29；`v5.1`（`R1.1-0`）校准标量保序扫掠与生命周期内存门禁；`v5.2`（`R2-0`，2026-12-01）归档主册并校准 R2 离线资产预算、拓扑分类与跨阶段门禁归属 |
 | 总体框架 | **方案 B：Rust 确定性物理与配平核心（编译至 WebAssembly SIMD & 原生多线程双目标）+ Vite/TypeScript Monorepo + Three.js WebGPU/TSL 次世代渲染管线 + `.glb`/`.ktx2` 离线烘焙资产 + SolidJS 细粒度信号工作台 & GPU 示波器 + Tauri v2 跨平台桌面客户端** |
@@ -196,7 +196,9 @@ flowchart LR
 
 ---
 
-### 阶段 R2：离线资产管线现代化（`.glb` Meshopt + `.ktx2` BasisU + 确定性环境包）
+### 阶段 R2：离线资产管线现代化（`.glb` Meshopt + `.ktx2` BasisU + 确定性环境包，已完成 ✓）
+
+**施工状态**：R2-1 与 R2-2 已完成全部纯离线门禁、81 组尺寸矩阵及双进程逐文件 SHA-256 复建，实测证据见 [`r2-asset-pipeline-stage-report.md`](r2-asset-pipeline-stage-report.md)。
 
 **阶段目标**：在不依赖 R3 浏览器渲染器与 R5 桌面宿主的前提下，最大化复用 `tools/build-car-asset.mjs` 的 2026 FIA F1 九分件高精造型与 `20-car.js` / `10-scene.js` 全部程序化贴花与纹理设计，将耗时几何分裂、射线贴合、表面附着件定位、25 项程序化贴图绘制与软灯箱环境积分彻底前移至构建期确定性管线。
 

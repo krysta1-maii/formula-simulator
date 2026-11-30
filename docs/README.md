@@ -3,7 +3,7 @@
 本索引按**权威层级与时效**分类管理全仓文档。
 
 - **当前已交付主页面基线（`0.8.0` · 2026 FIA F1 重塑、同轴扭杆悬架与 100 Hz 三维瞬态回放，含 P1–P3 完整基线）**：以根目录 [`README.md`](../README.md) 与 [`DESIGN.md`](../DESIGN.md)（特别是第 20–21 节）为当前 `0.8.0` 单文件交付唯一事实来源；P1–P3 阶段冻结契约与 `0.7.0` 基线验收记录见 [`施工契约 v4`](plan/contracts.v4.md)（继承 [v3](plan/contracts.v3.md) / [v2](plan/contracts.v2.md)）及 [`0.7.0 基线验收记录`](plan/acceptance.md)。
-- **次世代 `v1.0.0` 重构主线（Rust/WASM + WebGPU + SolidJS + Tauri，并轨推进中）**：以 **[`次世代技术路线重构与分阶段施工计划`](plan/v1-rust-webgpu-refactor-plan.md)** 与 **[`下一代跨语言施工契约 v5`](plan/contracts.v5-nextgen.md)** 为唯一权威契约来源；其中 `R0`、`R1` 与 `R1.1` 已完成全门禁收敛（见 [`R1 阶段实测报告`](plan/r1-rust-wasm-stage-report.md) 与 [`R1.1 修复归档计划`](plan/r1.1-remediation-plan.md)），当前处于 **`R2` 离线资产管线开工基线（`R2-0` 已完成）**。原 P4 高阶物理选装规划见 [`FS-01 动态实验台演进与分阶段施工计划`](plan/f1-test-rig-plan.md)，将于 `v1.0.0` 收口后在 `v1.1.0+` 承接。
+- **次世代 `v1.0.0` 重构主线（Rust/WASM + WebGPU + SolidJS + Tauri，并轨推进中）**：以 **[`次世代技术路线重构与分阶段施工计划`](plan/v1-rust-webgpu-refactor-plan.md)** 与 **[`下一代跨语言施工契约 v5`](plan/contracts.v5-nextgen.md)** 为唯一权威契约来源；其中 `R0`、`R1`、`R1.1` 与 `R2` 已完成全门禁收敛（见 [`R1 阶段实测报告`](plan/r1-rust-wasm-stage-report.md)、[`R1.1 修复归档计划`](plan/r1.1-remediation-plan.md) 与 [`R2 资产管线阶段报告`](plan/r2-asset-pipeline-stage-report.md)），下一施工阶段为 **`R3` Three.js WebGPU / TSL 渲染与 GPU 变形**。原 P4 高阶物理选装规划见 [`FS-01 动态实验台演进与分阶段施工计划`](plan/f1-test-rig-plan.md)，将于 `v1.0.0` 收口后在 `v1.1.0+` 承接。
 - **历史归档材料**：保留各历史基线（`0.2.0`、`0.3.0`、`0.4.0`）当时的审查、计划、契约与测试计数，只读归档，不作为 `0.5.0+` 施工契约。
 
 ---
@@ -27,10 +27,11 @@
 
 | 文档 | 状态与范围 |
 | --- | --- |
-| **[FS-01 次世代技术路线重构与分阶段施工计划](plan/v1-rust-webgpu-refactor-plan.md)** | **当前主施工入口（`R0` / `R1` / `R1.1` / `R2-0` ✓，下一施工批次 `R2-1`）**。定义方案 B（Rust/WASM 双目标物理核 + `.glb/.ktx2` 离线资产 + Three.js WebGPU/TSL + SolidJS + Tauri v2）的 `R0–R5` 分阶段路线与 `v5.2` 门禁基线 |
+| **[FS-01 次世代技术路线重构与分阶段施工计划](plan/v1-rust-webgpu-refactor-plan.md)** | **当前主施工入口（`R0` / `R1` / `R1.1` / `R2` ✓，下一施工批次 `R3-1`）**。定义方案 B（Rust/WASM 双目标物理核 + `.glb/.ktx2` 离线资产 + Three.js WebGPU/TSL + SolidJS + Tauri v2）的 `R0–R5` 分阶段路线与 `v5.2` 门禁基线 |
 | **[下一代跨语言施工契约 v5](plan/contracts.v5-nextgen.md)** | **生效中（含 `v5.1` R1.1 标量扫掠/内存校准与 `v5.2` R2-0 离线资产校准）**。五层配置、实时帧二进制布局（144+30）、Worker 协议、回放/扫掠、离线资产与性能门禁的唯一跨语言契约 |
 | [R1 Rust / WASM 阶段实测报告](plan/r1-rust-wasm-stage-report.md) | `R1` 与 `R1.1` 阶段交付边界、六组黄金对拍零分歧证明与 17 项严格验收命令实测记录 |
 | [R1.1 修复与门禁收敛施工计划](plan/r1.1-remediation-plan.md) | `R1.1-0` 至 `R1.1-5` 整改账本、技术裁决与收口归档记录 |
+| [R2 离线资产管线阶段报告](plan/r2-asset-pipeline-stage-report.md) | R2-1 / R2-2 实现边界、36 源子壳、18/32 贴花、25 纹理源、环境包、体积/显存/性能与双进程确定性实测记录 |
 | [FS-01 动态实验台演进与分阶段施工计划](plan/f1-test-rig-plan.md) | `P1 (0.5.0 ✓) → P2 (0.6.0 ✓) → P3 (0.7.0 ✓) → 0.8.0 (✓)` 架构依据，及后续 `v1.1.0+`（原 P4 高阶物理选装包）设计蓝图 |
 
 ---

@@ -1,0 +1,244 @@
+import { createHash } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { encodeToKTX2 } from 'ktx2-encoder';
+import {
+  read as readKTX2,
+  KHR_DF_MODEL_ETC1S,
+  KHR_DF_MODEL_UASTC,
+  KHR_DF_TRANSFER_LINEAR,
+  KHR_DF_TRANSFER_SRGB
+} from 'ktx-parse';
+import {
+  SCENE_SOURCES,
+  CAR_SOURCES,
+  rasterizeOriginalSources,
+  makeDecalAtlas,
+  createCarbonPBRMaps
+} from './raster.mjs';
+import { bakeEnvironment } from './environment-baker.mjs';
+
+const KIB = 1024;
+export const TEXTURE_ENVIRONMENT_BUDGET_BYTES = 1400 * KIB;
+export const RESERVED_MANIFEST_BYTES = 30 * KIB;
+
+const RULES = Object.freeze({
+  asphalt: { codec: 'ETC1S', targets: ['baseColor'] },
+  provingGround: { codec: 'ETC1S', targets: ['baseColor'] },
+  carbon: { codec: 'ETC1S', targets: ['baseColor'] },
+  carbonBump: { codec: 'UASTC', targets: ['bump'] },
+  rubber: { codec: 'ETC1S', targets: ['baseColor'] },
+  rubberBump: { codec: 'UASTC', targets: ['bump'] },
+  brakeRotor: { codec: 'ETC1S', targets: ['baseColor'] },
+  tyreSidewall: { codec: 'UASTC', targets: ['sidewallLettering'] },
+  tyreSidewallSub: { codec: 'UASTC', targets: ['sidewallLettering'] },
+  floor: { codec: 'ETC1S', targets: ['baseColor', 'alpha'] },
+  floorGlow: { codec: 'ETC1S', targets: ['emissive', 'alpha'] },
+  shadow: { codec: 'ETC1S', targets: ['shadow', 'alpha'] },
+  baseGauge: { codec: 'UASTC', targets: ['precisionScale', 'lettering'] },
+  torsionStripe: { codec: 'UASTC', targets: ['precisionScale', 'baseColor'] },
+  vernierDial: { codec: 'UASTC', targets: ['precisionScale', 'baseColor'] },
+  steeringOled: { codec: 'UASTC', targets: ['emissive', 'lettering'] },
+  radiatorCore: { codec: 'ETC1S', targets: ['baseColor'] },
+  decalAtlas: { codec: 'UASTC', targets: ['decalAtlas', 'lettering', 'alpha'] },
+  carbonNormal: { codec: 'UASTC', targets: ['normal'], normal: true },
+  carbonPbr: { codec: 'UASTC', targets: ['roughness', 'metallic', 'anisotropy'] }
+});
+
+const ORIGINAL_ORDER = Object.freeze([
+  'asphalt', 'provingGround', 'carbon', 'carbonBump', 'rubber', 'rubberBump',
+  'brakeRotor', 'tyreSidewall', 'tyreSidewallSub', 'floor', 'floorGlow', 'shadow',
+  'baseGauge', 'torsionStripe', 'vernierDial', 'steeringOled', 'radiatorCore', 'decalAtlas'
+]);
+
+function isPowerOfTwo(value) { return value > 0 && (value & (value - 1)) === 0; }
+function mipDimensions(width, height) {
+  const levels = [];
+  let w = width, h = height;
+  while (true) {
+    levels.push({ width: w, height: h });
+    if (w === 1 && h === 1) return levels;
+    w = Math.max(1, w >> 1);
+    h = Math.max(1, h >> 1);
+  }
+}
+
+function targetFormats(rule, alpha) {
+  if (rule.normal) return { desktop: 'BC5', mobile: 'ASTC_4x4' };
+  if (rule.codec === 'UASTC') return { desktop: 'BC7', mobile: 'ASTC_4x4' };
+  return alpha
+    ? { desktop: 'BC3', mobile: 'ETC2_RGBA' }
+    : { desktop: 'BC1', mobile: 'ETC2_RGB' };
+}
+
+function blockBytes(format) {
+  if (format === 'BC1' || format === 'ETC2_RGB') return 8;
+  return 16;
+}
+
+export function calculateGpuBytes(width, height, gpuFormat) {
+  const levels = mipDimensions(width, height);
+  const rgba8Bytes = levels.reduce((sum, level) => sum + level.width * level.height * 4, 0);
+  const desktopBytes = blockBytes(gpuFormat.desktop);
+  const mobileBytes = blockBytes(gpuFormat.mobile);
+  const desktopGpuBytes = levels.reduce((sum, level) =>
+    sum + Math.max(1, Math.ceil(level.width / 4)) * Math.max(1, Math.ceil(level.height / 4)) * desktopBytes, 0);
+  const mobileGpuBytes = levels.reduce((sum, level) =>
+    sum + Math.max(1, Math.ceil(level.width / 4)) * Math.max(1, Math.ceil(level.height / 4)) * mobileBytes, 0);
+  return { rgba8Bytes, desktopGpuBytes, mobileGpuBytes };
+}
+
+export async function encodeRawKTX2(raster, { codec = 'UASTC', normal = false } = {}) {
+  if (codec !== 'UASTC' && codec !== 'ETC1S') throw new Error('Unknown codec: ' + codec);
+  if (!(raster.data instanceof Uint8Array) || raster.data.byteLength !== raster.width * raster.height * 4) {
+    throw new Error('encodeRawKTX2 requires a complete RGBA Uint8Array');
+  }
+  const isUASTC = codec === 'UASTC';
+  return encodeToKTX2(new Uint8Array(), {
+    // The source is deliberately empty: this decoder is the only pixel input.
+    imageDecoder: async (source) => {
+      if (source.byteLength !== 0) throw new Error('Raw encoder received a non-empty source placeholder');
+      return { data: raster.data, width: raster.width, height: raster.height };
+    },
+    isUASTC,
+    needSupercompression: isUASTC,
+    generateMipmap: true,
+    isKTX2File: true,
+    isYFlip: false,
+    enableDebug: false,
+    isSetKTX2SRGBTransferFunc: raster.srgb,
+    isPerceptual: raster.srgb,
+    isNormalMap: normal,
+    qualityLevel: 160,
+    compressionLevel: 2,
+    uastcLDRQualityLevel: 2,
+    enableRDO: true,
+    rdoQualityLevel: 1.25,
+    isHDR: false
+  });
+}
+
+function validateKTX2(bytes, raster, rule) {
+  const container = readKTX2(bytes);
+  const expectedScheme = rule.codec === 'UASTC' ? 2 : 1;
+  const expectedModel = rule.codec === 'UASTC' ? KHR_DF_MODEL_UASTC : KHR_DF_MODEL_ETC1S;
+  const expectedTransfer = raster.srgb ? KHR_DF_TRANSFER_SRGB : KHR_DF_TRANSFER_LINEAR;
+  const expectedLevels = mipDimensions(raster.width, raster.height).length;
+  if (container.pixelWidth !== raster.width || container.pixelHeight !== raster.height) throw new Error('KTX2 dimension readback mismatch');
+  if (container.levels.length !== expectedLevels || container.levelCount !== expectedLevels) throw new Error('KTX2 mip readback mismatch');
+  if (container.supercompressionScheme !== expectedScheme) throw new Error('KTX2 supercompression readback mismatch');
+  if (container.dataFormatDescriptor[0].colorModel !== expectedModel) throw new Error('KTX2 DFD codec readback mismatch');
+  if (container.dataFormatDescriptor[0].transferFunction !== expectedTransfer) throw new Error('KTX2 DFD transfer readback mismatch');
+  return container;
+}
+
+async function encodeOne(name, raster, outputDir) {
+  const rule = RULES[name];
+  if (!rule) throw new Error('No texture rule for ' + name);
+  if (!isPowerOfTwo(raster.width) || !isPowerOfTwo(raster.height)) {
+    throw new Error('NPOT output is forbidden: ' + name + ' ' + raster.width + 'x' + raster.height);
+  }
+  const bytes = await encodeRawKTX2(raster, { codec: rule.codec, normal: rule.normal === true });
+  const container = validateKTX2(bytes, raster, rule);
+  const destination = path.resolve(outputDir, 'textures', name + '.ktx2');
+  if (path.dirname(destination) !== path.resolve(outputDir, 'textures')) throw new Error('Texture output escapes outputDir');
+  await writeFile(destination, bytes);
+  const gpuFormat = targetFormats(rule, raster.alpha);
+  const metadata = {
+    name,
+    url: 'textures/' + name + '.ktx2',
+    bytes: bytes.byteLength,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    textureDimensions: { width: raster.width, height: raster.height },
+    mipLevels: container.levels.length,
+    gpuFormat,
+    sRGB: raster.srgb,
+    supercompressionScheme: container.supercompressionScheme,
+    codec: rule.codec,
+    source: raster.source,
+    alpha: raster.alpha,
+    targets: rule.targets,
+    ...calculateGpuBytes(raster.width, raster.height, gpuFormat),
+    sampler: { repeat: raster.repeat, wrapS: raster.wrapS, wrapT: raster.wrapT },
+    encoder: {
+      generateMipmap: true,
+      singleThreaded: true,
+      perceptual: raster.srgb,
+      normalMap: rule.normal === true,
+      uastcQualityLevel: rule.codec === 'UASTC' ? 2 : null,
+      uastcRdoQualityLevel: rule.codec === 'UASTC' ? 1.25 : null,
+      etc1sQualityLevel: rule.codec === 'ETC1S' ? 160 : null,
+      etc1sCompressionLevel: rule.codec === 'ETC1S' ? 2 : null
+    }
+  };
+  if (raster.channels) metadata.channels = raster.channels;
+  if (raster.regions) metadata.atlas = { width: raster.width, height: raster.height, regions: raster.regions };
+  return metadata;
+}
+
+function reduction(rgba8Bytes, compressedBytes) {
+  return rgba8Bytes === 0 ? 0 : 1 - compressedBytes / rgba8Bytes;
+}
+
+export async function bakeTextures({ outputDir }) {
+  if (typeof outputDir !== 'string' || outputDir.length === 0) throw new Error('bakeTextures requires outputDir');
+  const root = path.resolve(outputDir);
+  await mkdir(path.join(root, 'textures'), { recursive: true });
+  const original = rasterizeOriginalSources();
+  const atlas = makeDecalAtlas(original.decals);
+  const added = createCarbonPBRMaps();
+  const rasters = { ...original.scene, ...original.car, decalAtlas: atlas, ...added };
+  const textures = [];
+  for (const name of ORIGINAL_ORDER) textures.push(await encodeOne(name, rasters[name], root));
+  for (const name of ['carbonNormal', 'carbonPbr']) textures.push(await encodeOne(name, rasters[name], root));
+  const environment = await bakeEnvironment({ outputDir: root });
+  const totals = textures.reduce((sum, texture) => {
+    sum.ktx2Bytes += texture.bytes;
+    sum.rgba8Bytes += texture.rgba8Bytes;
+    sum.desktopGpuBytes += texture.desktopGpuBytes;
+    sum.mobileGpuBytes += texture.mobileGpuBytes;
+    return sum;
+  }, { ktx2Bytes: 0, rgba8Bytes: 0, desktopGpuBytes: 0, mobileGpuBytes: 0 });
+  const totalBytes = totals.ktx2Bytes + environment.bytes;
+  const totalWithReservedManifestBytes = totalBytes + RESERVED_MANIFEST_BYTES;
+  if (totalWithReservedManifestBytes > TEXTURE_ENVIRONMENT_BUDGET_BYTES) {
+    throw new Error('Texture/environment budget exceeded including 30 KiB manifest reserve: ' + totalWithReservedManifestBytes);
+  }
+  const desktopReduction = reduction(totals.rgba8Bytes, totals.desktopGpuBytes);
+  const mobileReduction = reduction(totals.rgba8Bytes, totals.mobileGpuBytes);
+  if (desktopReduction < 0.65 || mobileReduction < 0.65) throw new Error('LDR GPU memory reduction gate failed');
+  const sourceCoverage = {
+    sceneSourceCount: 14,
+    carSourceCount: 11,
+    originalCount: 25,
+    sceneSources: [...SCENE_SOURCES],
+    carSources: [...CAR_SOURCES],
+    notes: [
+      '10-scene.js has 13 create*Texture functions; the 14th scene source is the separate padPlate Canvas path inside createMaterials.',
+      '20-car.js has 11 source functions. textMaterialSidepod is invoked with left and right cache keys and receives two atlas regions.',
+      'The 25 original source items map to 18 KTX2 outputs through one POT decal atlas; carbonNormal and carbonPbr are two additional generated outputs.'
+    ],
+    atlas: { name: 'decalAtlas', width: atlas.width, height: atlas.height, regions: atlas.regions },
+    addedSources: ['carbonNormal', 'carbonPbr'],
+    outputTextureCount: textures.length
+  };
+  return {
+    textures,
+    environment,
+    sourceCoverage,
+    budget: {
+      ktx2Bytes: totals.ktx2Bytes,
+      environmentBytes: environment.bytes,
+      totalBytes,
+      reservedManifestBytes: RESERVED_MANIFEST_BYTES,
+      totalWithReservedManifestBytes,
+      limitBytes: TEXTURE_ENVIRONMENT_BUDGET_BYTES,
+      headroomBytes: TEXTURE_ENVIRONMENT_BUDGET_BYTES - totalWithReservedManifestBytes,
+      rgba8Bytes: totals.rgba8Bytes,
+      desktopGpuBytes: totals.desktopGpuBytes,
+      mobileGpuBytes: totals.mobileGpuBytes,
+      desktopReduction,
+      mobileReduction
+    }
+  };
+}

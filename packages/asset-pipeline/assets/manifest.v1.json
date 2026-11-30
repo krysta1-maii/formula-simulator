@@ -1,0 +1,3798 @@
+{
+  "artifacts": [
+    {
+      "bytes": 606064,
+      "gpuFormat": null,
+      "gzipBytes": 284681,
+      "kind": "mesh",
+      "mipLevels": 0,
+      "name": "fs01-2026-car",
+      "primitiveRole": [
+        "closedShell",
+        "decalPatch",
+        "detailMesh"
+      ],
+      "sRGB": null,
+      "sha256": "e9c59900d9bf64daf1ed1794074ec4549cb4cd9e7d527c3ec82b33bb98685bab",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "textureDimensions": null,
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 75968,
+      "url": "fs01-2026-car.glb",
+      "vertexCount": 47533
+    },
+    {
+      "alpha": false,
+      "bytes": 98291,
+      "codec": "ETC1S",
+      "desktopGpuBytes": 699064,
+      "encoder": {
+        "etc1sCompressionLevel": 2,
+        "etc1sQualityLevel": 160,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": null,
+        "uastcRdoQualityLevel": null
+      },
+      "gpuFormat": {
+        "desktop": "BC1",
+        "mobile": "ETC2_RGB"
+      },
+      "kind": "texture",
+      "mipLevels": 11,
+      "mobileGpuBytes": 699064,
+      "name": "asphalt",
+      "primitiveRole": null,
+      "rgba8Bytes": 5592404,
+      "sRGB": true,
+      "sampler": {
+        "repeat": [
+          1.35,
+          1
+        ],
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "9656718f7f643acd79ded8e44a30eaed61de3c84fdd018580251344c6aac2318",
+      "source": "src/js/10-scene.js#createAsphaltTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 1,
+      "targets": [
+        "baseColor"
+      ],
+      "textureDimensions": {
+        "height": 1024,
+        "width": 1024
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/asphalt.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 9493,
+      "codec": "ETC1S",
+      "desktopGpuBytes": 174776,
+      "encoder": {
+        "etc1sCompressionLevel": 2,
+        "etc1sQualityLevel": 160,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": null,
+        "uastcRdoQualityLevel": null
+      },
+      "gpuFormat": {
+        "desktop": "BC1",
+        "mobile": "ETC2_RGB"
+      },
+      "kind": "texture",
+      "mipLevels": 10,
+      "mobileGpuBytes": 174776,
+      "name": "provingGround",
+      "primitiveRole": null,
+      "rgba8Bytes": 1398100,
+      "sRGB": true,
+      "sampler": {
+        "repeat": [
+          12,
+          12
+        ],
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "b5d2faa68f905dcbe6819e633b359c6c3251cc67ca3cca184d7b2e59299ad2d1",
+      "source": "src/js/10-scene.js#createProvingGroundTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 1,
+      "targets": [
+        "baseColor"
+      ],
+      "textureDimensions": {
+        "height": 512,
+        "width": 512
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/provingGround.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 7143,
+      "codec": "ETC1S",
+      "desktopGpuBytes": 43704,
+      "encoder": {
+        "etc1sCompressionLevel": 2,
+        "etc1sQualityLevel": 160,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": null,
+        "uastcRdoQualityLevel": null
+      },
+      "gpuFormat": {
+        "desktop": "BC1",
+        "mobile": "ETC2_RGB"
+      },
+      "kind": "texture",
+      "mipLevels": 9,
+      "mobileGpuBytes": 43704,
+      "name": "carbon",
+      "primitiveRole": null,
+      "rgba8Bytes": 349524,
+      "sRGB": true,
+      "sampler": {
+        "repeat": [
+          18,
+          18
+        ],
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "65d8a704eb3b11b34ea50d82e2e70a9fd4766b8ca1ea585201523cc9d2b6bd25",
+      "source": "src/js/10-scene.js#createCarbonTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 1,
+      "targets": [
+        "baseColor"
+      ],
+      "textureDimensions": {
+        "height": 256,
+        "width": 256
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/carbon.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 1928,
+      "codec": "UASTC",
+      "desktopGpuBytes": 87408,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": false,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 9,
+      "mobileGpuBytes": 87408,
+      "name": "carbonBump",
+      "primitiveRole": null,
+      "rgba8Bytes": 349524,
+      "sRGB": false,
+      "sampler": {
+        "repeat": [
+          18,
+          18
+        ],
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "0e0e928c986502d58ea90b9a483262c9f862bdcad46d3627d0cae2f5d23cea18",
+      "source": "src/js/10-scene.js#createCarbonBumpTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "bump"
+      ],
+      "textureDimensions": {
+        "height": 256,
+        "width": 256
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/carbonBump.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 15287,
+      "codec": "ETC1S",
+      "desktopGpuBytes": 43704,
+      "encoder": {
+        "etc1sCompressionLevel": 2,
+        "etc1sQualityLevel": 160,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": null,
+        "uastcRdoQualityLevel": null
+      },
+      "gpuFormat": {
+        "desktop": "BC1",
+        "mobile": "ETC2_RGB"
+      },
+      "kind": "texture",
+      "mipLevels": 9,
+      "mobileGpuBytes": 43704,
+      "name": "rubber",
+      "primitiveRole": null,
+      "rgba8Bytes": 349524,
+      "sRGB": true,
+      "sampler": {
+        "repeat": [
+          8,
+          2
+        ],
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "4a8f2ffbc51a86500c279f1bac9d0fa0f0026a3090783509f9a3318885442d88",
+      "source": "src/js/10-scene.js#createRubberTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 1,
+      "targets": [
+        "baseColor"
+      ],
+      "textureDimensions": {
+        "height": 256,
+        "width": 256
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/rubber.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 73168,
+      "codec": "UASTC",
+      "desktopGpuBytes": 87408,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": false,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 9,
+      "mobileGpuBytes": 87408,
+      "name": "rubberBump",
+      "primitiveRole": null,
+      "rgba8Bytes": 349524,
+      "sRGB": false,
+      "sampler": {
+        "repeat": [
+          8,
+          2
+        ],
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "60ee1c57f4eab05f0d5eeefd7442fb5bf993307418aff7fd5ed3f0fcc07053fe",
+      "source": "src/js/10-scene.js#createRubberBumpTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "bump"
+      ],
+      "textureDimensions": {
+        "height": 256,
+        "width": 256
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/rubberBump.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 39014,
+      "codec": "ETC1S",
+      "desktopGpuBytes": 174776,
+      "encoder": {
+        "etc1sCompressionLevel": 2,
+        "etc1sQualityLevel": 160,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": null,
+        "uastcRdoQualityLevel": null
+      },
+      "gpuFormat": {
+        "desktop": "BC1",
+        "mobile": "ETC2_RGB"
+      },
+      "kind": "texture",
+      "mipLevels": 10,
+      "mobileGpuBytes": 174776,
+      "name": "brakeRotor",
+      "primitiveRole": null,
+      "rgba8Bytes": 1398100,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "1871a12ca9cf9025c3c576548202977183f82105604fdf3bda9a37d27e932b82",
+      "source": "src/js/10-scene.js#createBrakeRotorTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 1,
+      "targets": [
+        "baseColor"
+      ],
+      "textureDimensions": {
+        "height": 512,
+        "width": 512
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/brakeRotor.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": true,
+      "bytes": 31937,
+      "codec": "UASTC",
+      "desktopGpuBytes": 349552,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 10,
+      "mobileGpuBytes": 349552,
+      "name": "tyreSidewall",
+      "primitiveRole": null,
+      "rgba8Bytes": 1398100,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "1ac6b64953954251e9d81df5b146e5fd8eeddab5b2edad2353f1f7ff5daa3874",
+      "source": "src/js/10-scene.js#createTyreSidewallTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "sidewallLettering"
+      ],
+      "textureDimensions": {
+        "height": 512,
+        "width": 512
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/tyreSidewall.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": true,
+      "bytes": 7128,
+      "codec": "UASTC",
+      "desktopGpuBytes": 349552,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 10,
+      "mobileGpuBytes": 349552,
+      "name": "tyreSidewallSub",
+      "primitiveRole": null,
+      "rgba8Bytes": 1398100,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "bd3de0527bc18adafff705c10d7e459280f7a38fb37ee36bb6174fc6bf07521f",
+      "source": "src/js/10-scene.js#createTyreSidewallSubTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "sidewallLettering"
+      ],
+      "textureDimensions": {
+        "height": 512,
+        "width": 512
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/tyreSidewallSub.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": true,
+      "bytes": 155083,
+      "codec": "ETC1S",
+      "desktopGpuBytes": 1398128,
+      "encoder": {
+        "etc1sCompressionLevel": 2,
+        "etc1sQualityLevel": 160,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": null,
+        "uastcRdoQualityLevel": null
+      },
+      "gpuFormat": {
+        "desktop": "BC3",
+        "mobile": "ETC2_RGBA"
+      },
+      "kind": "texture",
+      "mipLevels": 11,
+      "mobileGpuBytes": 1398128,
+      "name": "floor",
+      "primitiveRole": null,
+      "rgba8Bytes": 5592404,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "3b47c057279c4179939e8b781e8576fd8a03a203268797af1eab478b7c133379",
+      "source": "src/js/10-scene.js#createFloorTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 1,
+      "targets": [
+        "baseColor",
+        "alpha"
+      ],
+      "textureDimensions": {
+        "height": 1024,
+        "width": 1024
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/floor.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": true,
+      "bytes": 51375,
+      "codec": "ETC1S",
+      "desktopGpuBytes": 349552,
+      "encoder": {
+        "etc1sCompressionLevel": 2,
+        "etc1sQualityLevel": 160,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": null,
+        "uastcRdoQualityLevel": null
+      },
+      "gpuFormat": {
+        "desktop": "BC3",
+        "mobile": "ETC2_RGBA"
+      },
+      "kind": "texture",
+      "mipLevels": 10,
+      "mobileGpuBytes": 349552,
+      "name": "floorGlow",
+      "primitiveRole": null,
+      "rgba8Bytes": 1398100,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "faedf3493efcdc38658aa91bef9aaed51f4c826693ff3d6c767121d4c80db111",
+      "source": "src/js/10-scene.js#createFloorGlowTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 1,
+      "targets": [
+        "emissive",
+        "alpha"
+      ],
+      "textureDimensions": {
+        "height": 512,
+        "width": 512
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/floorGlow.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": true,
+      "bytes": 12505,
+      "codec": "ETC1S",
+      "desktopGpuBytes": 174800,
+      "encoder": {
+        "etc1sCompressionLevel": 2,
+        "etc1sQualityLevel": 160,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": null,
+        "uastcRdoQualityLevel": null
+      },
+      "gpuFormat": {
+        "desktop": "BC3",
+        "mobile": "ETC2_RGBA"
+      },
+      "kind": "texture",
+      "mipLevels": 10,
+      "mobileGpuBytes": 174800,
+      "name": "shadow",
+      "primitiveRole": null,
+      "rgba8Bytes": 699052,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "cba0856239292da155825cff162c03fc22919bc73fe8b51d41c1cab0c0d58c95",
+      "source": "src/js/10-scene.js#createShadowTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 1,
+      "targets": [
+        "shadow",
+        "alpha"
+      ],
+      "textureDimensions": {
+        "height": 256,
+        "width": 512
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/shadow.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": true,
+      "bytes": 70057,
+      "codec": "UASTC",
+      "desktopGpuBytes": 1398128,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 11,
+      "mobileGpuBytes": 1398128,
+      "name": "baseGauge",
+      "primitiveRole": null,
+      "rgba8Bytes": 5592404,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "a1a48732e22d06f9b78acf0144ed00e173e9da0bcd478ad53b9473768e4a744c",
+      "source": "src/js/10-scene.js#createBaseGaugeTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "precisionScale",
+        "lettering"
+      ],
+      "textureDimensions": {
+        "height": 1024,
+        "width": 1024
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/baseGauge.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 2766,
+      "codec": "UASTC",
+      "desktopGpuBytes": 349552,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 10,
+      "mobileGpuBytes": 349552,
+      "name": "torsionStripe",
+      "primitiveRole": null,
+      "rgba8Bytes": 1398100,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "repeat",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "d7866a7afb251495b27dd62c76a61ed8ac77c18ca9ed3c658552cc456c799a3b",
+      "source": "src/js/20-car.js#createTorsionStripeTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "precisionScale",
+        "baseColor"
+      ],
+      "textureDimensions": {
+        "height": 512,
+        "width": 512
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/torsionStripe.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": true,
+      "bytes": 72387,
+      "codec": "UASTC",
+      "desktopGpuBytes": 349552,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 10,
+      "mobileGpuBytes": 349552,
+      "name": "vernierDial",
+      "primitiveRole": null,
+      "rgba8Bytes": 1398100,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "3414a228c86ec643e4efcf83a95a1457860541ddf5d3bd5ed18e6fa4175a150e",
+      "source": "src/js/20-car.js#createVernierDialTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "precisionScale",
+        "baseColor"
+      ],
+      "textureDimensions": {
+        "height": 512,
+        "width": 512
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/vernierDial.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 9013,
+      "codec": "UASTC",
+      "desktopGpuBytes": 43728,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 9,
+      "mobileGpuBytes": 43728,
+      "name": "steeringOled",
+      "primitiveRole": null,
+      "rgba8Bytes": 174764,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "f21a15138ecaa5c0a5065d32dde0969753c4b31456a88067b8c1001d4f7cb568",
+      "source": "src/js/20-car.js#createSteeringOledTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "emissive",
+        "lettering"
+      ],
+      "textureDimensions": {
+        "height": 128,
+        "width": 256
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/steeringOled.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 3128,
+      "codec": "ETC1S",
+      "desktopGpuBytes": 43704,
+      "encoder": {
+        "etc1sCompressionLevel": 2,
+        "etc1sQualityLevel": 160,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": null,
+        "uastcRdoQualityLevel": null
+      },
+      "gpuFormat": {
+        "desktop": "BC1",
+        "mobile": "ETC2_RGB"
+      },
+      "kind": "texture",
+      "mipLevels": 9,
+      "mobileGpuBytes": 43704,
+      "name": "radiatorCore",
+      "primitiveRole": null,
+      "rgba8Bytes": 349524,
+      "sRGB": true,
+      "sampler": {
+        "repeat": [
+          3,
+          2
+        ],
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "780467fd4dbe5256c378fde42b620218073208be19c7f6fd872ea2226432d0b6",
+      "source": "src/js/20-car.js#createRadiatorCoreTexture",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 1,
+      "targets": [
+        "baseColor"
+      ],
+      "textureDimensions": {
+        "height": 256,
+        "width": 256
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/radiatorCore.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": true,
+      "atlas": {
+        "height": 2048,
+        "regions": [
+          {
+            "height": 512,
+            "name": "number-nose-26",
+            "source": "src/js/20-car.js#textMaterialNumberNose",
+            "uvSize": [
+              0.5,
+              0.25
+            ],
+            "uvTopLeft": [
+              0,
+              0
+            ],
+            "width": 512,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "height": 512,
+            "name": "rw-ep-26",
+            "source": "src/js/20-car.js#textMaterialRearEndplate",
+            "uvSize": [
+              0.5,
+              0.25
+            ],
+            "uvTopLeft": [
+              0.5,
+              0
+            ],
+            "width": 512,
+            "x": 512,
+            "y": 0
+          },
+          {
+            "height": 256,
+            "name": "sidepod-26-left",
+            "source": "src/js/20-car.js#textMaterialSidepod(left)",
+            "uvSize": [
+              1,
+              0.125
+            ],
+            "uvTopLeft": [
+              0,
+              0.25
+            ],
+            "width": 1024,
+            "x": 0,
+            "y": 512
+          },
+          {
+            "height": 256,
+            "name": "sidepod-26-right",
+            "source": "src/js/20-car.js#textMaterialSidepod(right)",
+            "uvSize": [
+              1,
+              0.125
+            ],
+            "uvTopLeft": [
+              0,
+              0.375
+            ],
+            "width": 1024,
+            "x": 0,
+            "y": 768
+          },
+          {
+            "height": 256,
+            "name": "rear-wing-flap-26",
+            "source": "src/js/20-car.js#textMaterialRearWingFlap",
+            "uvSize": [
+              1,
+              0.125
+            ],
+            "uvTopLeft": [
+              0,
+              0.5
+            ],
+            "width": 1024,
+            "x": 0,
+            "y": 1024
+          },
+          {
+            "height": 256,
+            "name": "fw-ep-26",
+            "source": "src/js/20-car.js#textMaterialFrontEndplate",
+            "uvSize": [
+              0.5,
+              0.125
+            ],
+            "uvTopLeft": [
+              0,
+              0.625
+            ],
+            "width": 512,
+            "x": 0,
+            "y": 1280
+          },
+          {
+            "height": 384,
+            "name": "fin-number-26",
+            "source": "src/js/20-car.js#textMaterialFinNumber",
+            "uvSize": [
+              0.5,
+              0.1875
+            ],
+            "uvTopLeft": [
+              0.5,
+              0.625
+            ],
+            "width": 512,
+            "x": 512,
+            "y": 1280
+          },
+          {
+            "height": 192,
+            "name": "marshal-badges-26",
+            "source": "src/js/20-car.js#textMaterialMarshalBadges",
+            "uvSize": [
+              0.5,
+              0.09375
+            ],
+            "uvTopLeft": [
+              0,
+              0.8125
+            ],
+            "width": 512,
+            "x": 0,
+            "y": 1664
+          },
+          {
+            "height": 96,
+            "name": "padPlate",
+            "source": "src/js/10-scene.js#createMaterials.padPlate",
+            "uvSize": [
+              0.5,
+              0.046875
+            ],
+            "uvTopLeft": [
+              0.5,
+              0.8125
+            ],
+            "width": 512,
+            "x": 512,
+            "y": 1664
+          }
+        ],
+        "width": 1024
+      },
+      "bytes": 196033,
+      "codec": "UASTC",
+      "desktopGpuBytes": 2796240,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 12,
+      "mobileGpuBytes": 2796240,
+      "name": "decalAtlas",
+      "primitiveRole": null,
+      "rgba8Bytes": 11184812,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "34d85657c7e9e9a06845df60b36cf19e5b5fb8532375fbe4beabaab4a6897cc3",
+      "source": "src/js/20-car.js#seven-textMaterial-functions-eight-runtime-instances",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "decalAtlas",
+        "lettering",
+        "alpha"
+      ],
+      "textureDimensions": {
+        "height": 2048,
+        "width": 1024
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/decalAtlas.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 5484,
+      "channels": {
+        "a": "unused",
+        "b": "normalZ",
+        "g": "normalY",
+        "r": "normalX"
+      },
+      "codec": "UASTC",
+      "desktopGpuBytes": 87408,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": true,
+        "perceptual": false,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC5",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 9,
+      "mobileGpuBytes": 87408,
+      "name": "carbonNormal",
+      "primitiveRole": null,
+      "rgba8Bytes": 349524,
+      "sRGB": false,
+      "sampler": {
+        "repeat": [
+          18,
+          18
+        ],
+        "wrapS": "repeat",
+        "wrapT": "repeat"
+      },
+      "sha256": "1475a844fd8327ec068b9735bd0615213229b2d38f07f8ed1bc34e974f722876",
+      "source": "packages/asset-pipeline/src/raster.mjs#createCarbonPBRMaps.normal",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "normal"
+      ],
+      "textureDimensions": {
+        "height": 256,
+        "width": 256
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/carbonNormal.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 5713,
+      "channels": {
+        "a": "unused",
+        "b": "anisotropy",
+        "g": "metallic",
+        "r": "roughness"
+      },
+      "codec": "UASTC",
+      "desktopGpuBytes": 87408,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": false,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "kind": "texture",
+      "mipLevels": 9,
+      "mobileGpuBytes": 87408,
+      "name": "carbonPbr",
+      "primitiveRole": null,
+      "rgba8Bytes": 349524,
+      "sRGB": false,
+      "sampler": {
+        "repeat": [
+          18,
+          18
+        ],
+        "wrapS": "repeat",
+        "wrapT": "repeat"
+      },
+      "sha256": "bfd54009d92f0b3b1563dca8045af7f477e577b4ccc67e2b599d3fbaf3c364b6",
+      "source": "packages/asset-pipeline/src/raster.mjs#createCarbonPBRMaps.packed",
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "supercompressionScheme": 2,
+      "targets": [
+        "roughness",
+        "metallic",
+        "anisotropy"
+      ],
+      "textureDimensions": {
+        "height": 256,
+        "width": 256
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "url": "textures/carbonPbr.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "bytes": 320221,
+      "compression": "gzip",
+      "cubeUvBytes": 6291456,
+      "format": "fs01-studio-env.v1",
+      "generateMipmaps": false,
+      "gpuFormat": "RGBA16F",
+      "kind": "environment",
+      "layout": "three-r149-cubeuv-full-texture-bottom-up",
+      "mipLevels": 11,
+      "name": "studio-env",
+      "primitiveRole": null,
+      "sRGB": false,
+      "sha256": "bfd54190294c8acd1077e99ac45010a86068eb2f972869f53957bc68751bfb00",
+      "sigmas": [
+        0,
+        0.0078125,
+        0.015625,
+        0.03125,
+        0.0625,
+        0.125,
+        0.215,
+        0.35,
+        0.446,
+        0.526,
+        0.582
+      ],
+      "sizeLods": [
+        256,
+        128,
+        64,
+        32,
+        16,
+        16,
+        16,
+        16,
+        16,
+        16,
+        16
+      ],
+      "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+      "sphericalHarmonicsBytes": 108,
+      "textureDimensions": {
+        "height": 1024,
+        "width": 768
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "node": "v24.22.1",
+        "three": "0.180.0"
+      },
+      "triangleCount": 0,
+      "uncompressedBytes": 6293848,
+      "url": "studio-env.bin",
+      "vertexCount": 0
+    }
+  ],
+  "attachments": [],
+  "contract": "v5.2",
+  "coordinates": {
+    "angles": "rad",
+    "forward": "+X",
+    "handedness": "right",
+    "right": "+Z",
+    "units": "m",
+    "up": "+Y"
+  },
+  "environment": {
+    "background": [
+      0.047058823529411764,
+      0.07450980392156863,
+      0.11372549019607843
+    ],
+    "circleLightformers": 1,
+    "circleSegments": 32,
+    "colorManagement": "three-r149-legacy-hex-components-as-linear",
+    "cubeSize": 256,
+    "explicitMantissaBits": 6,
+    "far": 100,
+    "incrementalSigma": "sqrt(sigma[i]^2-sigma[i-1]^2)",
+    "lodMin": 4,
+    "maxSamples": 20,
+    "name": "cpu-ray-lightformer-three-r149-cubeuv-spherical-gaussian",
+    "near": 0.1,
+    "passes": "latitudinal-then-longitudinal",
+    "quantizationMaxRelativeError": 0.0078125,
+    "rectangleLightformers": 8,
+    "reference": "THREE.PMREMGenerator.fromScene(studio, 0.032, 0.1, 100, {size:256})",
+    "sigma": 0.032,
+    "sigmas": [
+      0,
+      0.0078125,
+      0.015625,
+      0.03125,
+      0.0625,
+      0.125,
+      0.215,
+      0.35,
+      0.446,
+      0.526,
+      0.582
+    ],
+    "sizeLods": [
+      256,
+      128,
+      64,
+      32,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16
+    ],
+    "sourceSamplesPerTexel": 4,
+    "sphericalHarmonicsSamples": 4096,
+    "standardDeviations": 3,
+    "storageQuantization": "rgba16f-round-to-nearest-6-explicit-mantissa-bits"
+  },
+  "nodes": [
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 14256.14406065712,
+        "NORMAL": 9078,
+        "POSITION": 31229,
+        "TANGENT": 7997,
+        "TEXCOORD_0": 19862,
+        "_ZONE_ID": 525
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 643248,
+      "encodedBytes": 82947.14406065713,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "envelope-monocoque",
+      "nodeName": "envelope-monocoque",
+      "offsetM": null,
+      "primitiveRole": "closedShell",
+      "rayMisses": 0,
+      "triangleCount": 13248,
+      "uvQuantization": {
+        "offset": [
+          -8,
+          -8
+        ],
+        "scale": [
+          16,
+          16
+        ]
+      },
+      "vertexCount": 7810,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 7360.509161752317,
+        "NORMAL": 4550,
+        "POSITION": 19810,
+        "TANGENT": 3787,
+        "TEXCOORD_0": 11351,
+        "_ZONE_ID": 309
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 561792,
+      "encodedBytes": 47167.509161752314,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "envelope-engine-cover",
+      "nodeName": "envelope-engine-cover",
+      "offsetM": null,
+      "primitiveRole": "closedShell",
+      "rayMisses": 0,
+      "triangleCount": 6840,
+      "uvQuantization": {
+        "offset": [
+          -8,
+          -8
+        ],
+        "scale": [
+          16,
+          16
+        ]
+      },
+      "vertexCount": 4416,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 1308.5349620893007,
+        "NORMAL": 902,
+        "POSITION": 3676,
+        "TANGENT": 780,
+        "TEXCOORD_0": 1974,
+        "_ZONE_ID": 81
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 473808,
+      "encodedBytes": 8721.534962089301,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "envelope-gearbox",
+      "nodeName": "envelope-gearbox",
+      "offsetM": null,
+      "primitiveRole": "closedShell",
+      "rayMisses": 0,
+      "triangleCount": 1216,
+      "uvQuantization": {
+        "offset": [
+          -8,
+          -8
+        ],
+        "scale": [
+          16,
+          16
+        ]
+      },
+      "vertexCount": 750,
+      "zone": "gearbox",
+      "zoneId": 3
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 1584.0160067396798,
+        "NORMAL": 1071,
+        "POSITION": 4621,
+        "TANGENT": 865,
+        "TEXCOORD_0": 2454,
+        "_ZONE_ID": 93
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 478800,
+      "encodedBytes": 10688.01600673968,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "envelope-rear-carrier",
+      "nodeName": "envelope-rear-carrier",
+      "offsetM": null,
+      "primitiveRole": "closedShell",
+      "rayMisses": 0,
+      "triangleCount": 1472,
+      "uvQuantization": {
+        "offset": [
+          -8,
+          -8
+        ],
+        "scale": [
+          16,
+          16
+        ]
+      },
+      "vertexCount": 958,
+      "zone": "rear",
+      "zoneId": 1
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 6887.026116259478,
+        "NORMAL": 3971,
+        "POSITION": 16118,
+        "TANGENT": 3460,
+        "TEXCOORD_0": 10078,
+        "_ZONE_ID": 265
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 544344,
+      "encodedBytes": 40779.026116259476,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "sidepod-right",
+      "nodeName": "sidepod-right",
+      "offsetM": null,
+      "primitiveRole": "closedShell",
+      "rayMisses": 0,
+      "triangleCount": 6400,
+      "uvQuantization": {
+        "offset": [
+          -8,
+          -8
+        ],
+        "scale": [
+          16,
+          16
+        ]
+      },
+      "vertexCount": 3689,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 6887.026116259478,
+        "NORMAL": 4139,
+        "POSITION": 15074,
+        "TANGENT": 3068,
+        "TEXCOORD_0": 8926,
+        "_ZONE_ID": 265
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 544344,
+      "encodedBytes": 38359.026116259476,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "sidepod-left",
+      "nodeName": "sidepod-left",
+      "offsetM": null,
+      "primitiveRole": "closedShell",
+      "rayMisses": 0,
+      "triangleCount": 6400,
+      "uvQuantization": {
+        "offset": [
+          -8,
+          -8
+        ],
+        "scale": [
+          16,
+          16
+        ]
+      },
+      "vertexCount": 3689,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 11367.8974831508,
+        "NORMAL": 7323,
+        "POSITION": 25450,
+        "TANGENT": 6423,
+        "TEXCOORD_0": 14916,
+        "_ZONE_ID": 429
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 607152,
+      "encodedBytes": 65908.8974831508,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "front-wing-static",
+      "nodeName": "front-wing-static",
+      "offsetM": null,
+      "primitiveRole": "closedShell",
+      "rayMisses": 0,
+      "triangleCount": 10564,
+      "uvQuantization": {
+        "offset": [
+          -8,
+          -8
+        ],
+        "scale": [
+          16,
+          16
+        ]
+      },
+      "vertexCount": 6306,
+      "zone": "frontSpan",
+      "zoneId": 4
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 6676.110941449031,
+        "NORMAL": 4403,
+        "POSITION": 15491,
+        "TANGENT": 3454,
+        "TEXCOORD_0": 8542,
+        "_ZONE_ID": 265
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 543552,
+      "encodedBytes": 38831.110941449035,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "rear-wing-static",
+      "nodeName": "rear-wing-static",
+      "offsetM": null,
+      "primitiveRole": "closedShell",
+      "rayMisses": 0,
+      "triangleCount": 6204,
+      "uvQuantization": {
+        "offset": [
+          -8,
+          -8
+        ],
+        "scale": [
+          16,
+          16
+        ]
+      },
+      "vertexCount": 3656,
+      "zone": "rearSpan",
+      "zoneId": 5
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 14665.061236310024,
+        "NORMAL": 8455,
+        "POSITION": 35873,
+        "TANGENT": 7149,
+        "TEXCOORD_0": 22011,
+        "_ZONE_ID": 593
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 669432,
+      "encodedBytes": 88746.06123631002,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "floor-venturi",
+      "nodeName": "floor-venturi",
+      "offsetM": null,
+      "primitiveRole": "closedShell",
+      "rayMisses": 0,
+      "triangleCount": 13628,
+      "uvQuantization": {
+        "offset": [
+          -8,
+          -8
+        ],
+        "scale": [
+          16,
+          16
+        ]
+      },
+      "vertexCount": 8901,
+      "zone": "bridge",
+      "zoneId": 6
+    },
+    {
+      "atlasBinding": {
+        "region": "fw-ep-26",
+        "sRGB": true,
+        "texture": "textures/decalAtlas.ktx2",
+        "uvSize": [
+          0.5,
+          0.125
+        ],
+        "uvTopLeft": [
+          0,
+          0.625
+        ],
+        "uvTransform": "uv*uvSize+uvTopLeft"
+      },
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 77.47904380791913,
+        "NORMAL": 104,
+        "POSITION": 292,
+        "TANGENT": 73,
+        "TEXCOORD_0": 233,
+        "_ZONE_ID": 37
+      },
+      "clearanceLowerBoundM": 0.003076407326959093,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 457152,
+      "encodedBytes": 816.4790438079191,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "fw-endplate-decal",
+      "minClearanceM": 0.0031999999191612005,
+      "name": "fw-endplate-decal",
+      "nodeName": "fw-endplate-decal",
+      "offsetM": 0.0032,
+      "patchIds": [
+        0,
+        1
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00012359259220210772,
+      "rayMisses": 0,
+      "triangleCount": 72,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 56,
+      "zone": "frontSpan",
+      "zoneId": 4
+    },
+    {
+      "atlasBinding": {
+        "region": "rw-ep-26",
+        "sRGB": true,
+        "texture": "textures/decalAtlas.ktx2",
+        "uvSize": [
+          0.5,
+          0.25
+        ],
+        "uvTopLeft": [
+          0.5,
+          0
+        ],
+        "uvTransform": "uv*uvSize+uvTopLeft"
+      },
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 129.1317396798652,
+        "NORMAL": 148,
+        "POSITION": 454,
+        "TANGENT": 109,
+        "TEXCOORD_0": 319,
+        "_ZONE_ID": 41
+      },
+      "clearanceLowerBoundM": 0.003320224529725653,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 457824,
+      "encodedBytes": 1200.1317396798652,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "rw-endplate-decal",
+      "minClearanceM": 0.0034000000450760126,
+      "name": "rw-endplate-decal",
+      "nodeName": "rw-endplate-decal",
+      "offsetM": 0.0034,
+      "patchIds": [
+        2,
+        3
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00007977551535035924,
+      "rayMisses": 0,
+      "triangleCount": 120,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 84,
+      "zone": "rearSpan",
+      "zoneId": 5
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 241.04591406908173,
+        "NORMAL": 179,
+        "POSITION": 742,
+        "TANGENT": 128,
+        "TEXCOORD_0": 485,
+        "_ZONE_ID": 45
+      },
+      "clearanceLowerBoundM": 0.0012907269504279276,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 459408,
+      "encodedBytes": 1820.0459140690818,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "sidepod-louver-recess-decal",
+      "minClearanceM": 0.00139999995008111,
+      "name": "sidepod-louver-recess-decal",
+      "nodeName": "sidepod-louver-recess-decal",
+      "offsetM": 0.0014,
+      "patchIds": [
+        4,
+        6
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00010927299965318242,
+      "rayMisses": 0,
+      "triangleCount": 224,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 150,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 206.61078348778432,
+        "NORMAL": 123,
+        "POSITION": 676,
+        "TANGENT": 132,
+        "TEXCOORD_0": 398,
+        "_ZONE_ID": 45
+      },
+      "clearanceLowerBoundM": 0.0013273823520324449,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 459072,
+      "encodedBytes": 1580.6107834877844,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "engine-cover-louver-recess-decal",
+      "minClearanceM": 0.00139999995008111,
+      "name": "engine-cover-louver-recess-decal",
+      "nodeName": "engine-cover-louver-recess-decal",
+      "offsetM": 0.0014,
+      "patchIds": [
+        5,
+        7
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00007261759804866521,
+      "rayMisses": 0,
+      "triangleCount": 192,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 136,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 671.4850463352991,
+        "NORMAL": 453,
+        "POSITION": 1882,
+        "TANGENT": 430,
+        "TEXCOORD_0": 1119,
+        "_ZONE_ID": 57
+      },
+      "clearanceLowerBoundM": 0.002182264518676069,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 464880,
+      "encodedBytes": 4612.4850463353,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "w17-nose-lower-flanks",
+      "minClearanceM": 0.002400000113993883,
+      "name": "w17-nose-lower-flanks",
+      "nodeName": "w17-nose-lower-flanks",
+      "offsetM": 0.0024,
+      "patchIds": [
+        8,
+        11
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00021773559531781413,
+      "rayMisses": 0,
+      "triangleCount": 624,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 378,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 206.61078348778432,
+        "NORMAL": 188,
+        "POSITION": 748,
+        "TANGENT": 166,
+        "TEXCOORD_0": 487,
+        "_ZONE_ID": 45
+      },
+      "clearanceLowerBoundM": 0.0027688546382254684,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 459408,
+      "encodedBytes": 1840.6107834877844,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "nose-flank-vermilion",
+      "minClearanceM": 0.003000000026077032,
+      "name": "nose-flank-vermilion",
+      "nodeName": "nose-flank-vermilion",
+      "offsetM": 0.003,
+      "patchIds": [
+        9,
+        12
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00023114538785156354,
+      "rayMisses": 0,
+      "triangleCount": 192,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 150,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 206.61078348778432,
+        "NORMAL": 179,
+        "POSITION": 748,
+        "TANGENT": 172,
+        "TEXCOORD_0": 487,
+        "_ZONE_ID": 45
+      },
+      "clearanceLowerBoundM": 0.0029796159989321246,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 459408,
+      "encodedBytes": 1837.6107834877844,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "nose-flank-teal",
+      "minClearanceM": 0.0031999999191612005,
+      "name": "nose-flank-teal",
+      "nodeName": "nose-flank-teal",
+      "offsetM": 0.0032,
+      "patchIds": [
+        10,
+        13
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00022038392022907574,
+      "rayMisses": 0,
+      "triangleCount": 192,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 150,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 51.65269587194608,
+        "NORMAL": 78,
+        "POSITION": 248,
+        "TANGENT": 77,
+        "TEXCOORD_0": 152,
+        "_ZONE_ID": 37
+      },
+      "clearanceLowerBoundM": 0.002583841236550664,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 456648,
+      "encodedBytes": 643.6526958719461,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "nose-spear-vermilion",
+      "minClearanceM": 0.0026000000070780516,
+      "name": "nose-spear-vermilion",
+      "nodeName": "nose-spear-vermilion",
+      "offsetM": 0.0026,
+      "patchIds": [
+        14
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.000016158770527387473,
+      "rayMisses": 0,
+      "triangleCount": 48,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 35,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 172.17565290648693,
+        "NORMAL": 172,
+        "POSITION": 575,
+        "TANGENT": 153,
+        "TEXCOORD_0": 365,
+        "_ZONE_ID": 41
+      },
+      "clearanceLowerBoundM": 0.002400781996674547,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 458832,
+      "encodedBytes": 1478.175652906487,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "nose-shoulder-vermilion",
+      "minClearanceM": 0.0026000000070780516,
+      "name": "nose-shoulder-vermilion",
+      "nodeName": "nose-shoulder-vermilion",
+      "offsetM": 0.0026,
+      "patchIds": [
+        15,
+        17
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00019921801040350437,
+      "rayMisses": 0,
+      "triangleCount": 160,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 126,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 189.39321819713564,
+        "NORMAL": 149,
+        "POSITION": 613,
+        "TANGENT": 79,
+        "TEXCOORD_0": 405,
+        "_ZONE_ID": 45
+      },
+      "clearanceLowerBoundM": 0.002701054091129957,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 459120,
+      "encodedBytes": 1480.3932181971356,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "nose-spear-teal",
+      "minClearanceM": 0.002899999963119626,
+      "name": "nose-spear-teal",
+      "nodeName": "nose-spear-teal",
+      "offsetM": 0.0029,
+      "patchIds": [
+        16,
+        18
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.0001989458719896692,
+      "rayMisses": 0,
+      "triangleCount": 176,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 138,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": {
+        "region": "number-nose-26",
+        "sRGB": true,
+        "texture": "textures/decalAtlas.ktx2",
+        "uvSize": [
+          0.5,
+          0.25
+        ],
+        "uvTopLeft": [
+          0,
+          0
+        ],
+        "uvTransform": "uv*uvSize+uvTopLeft"
+      },
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 172.17565290648693,
+        "NORMAL": 155,
+        "POSITION": 478,
+        "TANGENT": 157,
+        "TEXCOORD_0": 292,
+        "_ZONE_ID": 41
+      },
+      "clearanceLowerBoundM": 0.00397118823016575,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 458184,
+      "encodedBytes": 1295.175652906487,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "nose-decal-26",
+      "minClearanceM": 0.004000000189989805,
+      "name": "nose-decal-26",
+      "nodeName": "nose-decal-26",
+      "offsetM": 0.004,
+      "patchIds": [
+        19
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.000028811959824055785,
+      "rayMisses": 0,
+      "triangleCount": 160,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 99,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 137.74052232518954,
+        "NORMAL": 155,
+        "POSITION": 555,
+        "TANGENT": 139,
+        "TEXCOORD_0": 294,
+        "_ZONE_ID": 41
+      },
+      "clearanceLowerBoundM": 0.002682177506518129,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 458256,
+      "encodedBytes": 1321.7405223251894,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "sidepod-vermilion",
+      "minClearanceM": 0.00279999990016222,
+      "name": "sidepod-vermilion",
+      "nodeName": "sidepod-vermilion",
+      "offsetM": 0.0028,
+      "patchIds": [
+        20,
+        23
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00011782239364409104,
+      "rayMisses": 0,
+      "triangleCount": 128,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 102,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 137.74052232518954,
+        "NORMAL": 140,
+        "POSITION": 549,
+        "TANGENT": 141,
+        "TEXCOORD_0": 294,
+        "_ZONE_ID": 41
+      },
+      "clearanceLowerBoundM": 0.002976178443661509,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 458256,
+      "encodedBytes": 1302.7405223251894,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "sidepod-teal",
+      "minClearanceM": 0.003100000089034438,
+      "name": "sidepod-teal",
+      "nodeName": "sidepod-teal",
+      "offsetM": 0.0031,
+      "patchIds": [
+        21,
+        24
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.0001238216453729291,
+      "rayMisses": 0,
+      "triangleCount": 128,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 102,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": {
+        "alternateRegions": [
+          "sidepod-26-right"
+        ],
+        "region": "sidepod-26-left",
+        "sRGB": true,
+        "texture": "textures/decalAtlas.ktx2",
+        "uvSize": [
+          1,
+          0.125
+        ],
+        "uvTopLeft": [
+          0,
+          0.25
+        ],
+        "uvTransform": "uv*uvSize+uvTopLeft"
+      },
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 413.22156697556863,
+        "NORMAL": 303,
+        "POSITION": 1214,
+        "TANGENT": 253,
+        "TEXCOORD_0": 615,
+        "_ZONE_ID": 49
+      },
+      "clearanceLowerBoundM": 0.0038645160444374144,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 461520,
+      "encodedBytes": 2847.2215669755687,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "sidepod-decal",
+      "minClearanceM": 0.004000000189989805,
+      "name": "sidepod-decal",
+      "nodeName": "sidepod-decal",
+      "offsetM": 0.004,
+      "patchIds": [
+        22,
+        25
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00013548414555239087,
+      "rayMisses": 0,
+      "triangleCount": 384,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 238,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": null,
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 60.26147851727043,
+        "NORMAL": 131,
+        "POSITION": 246,
+        "TANGENT": 124,
+        "TEXCOORD_0": 155,
+        "_ZONE_ID": 37
+      },
+      "clearanceLowerBoundM": 0.0031252704020829636,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 456888,
+      "encodedBytes": 753.2614785172705,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "shark-fin-trim",
+      "minClearanceM": 0.0031999999191612005,
+      "name": "shark-fin-trim",
+      "nodeName": "shark-fin-trim",
+      "offsetM": 0.0032,
+      "patchIds": [
+        26
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00007472951707823682,
+      "rayMisses": 0,
+      "triangleCount": 56,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 45,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": {
+        "region": "fin-number-26",
+        "sRGB": true,
+        "texture": "textures/decalAtlas.ktx2",
+        "uvSize": [
+          0.5,
+          0.1875
+        ],
+        "uvTopLeft": [
+          0.5,
+          0.625
+        ],
+        "uvTransform": "uv*uvSize+uvTopLeft"
+      },
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 103.30539174389216,
+        "NORMAL": 127,
+        "POSITION": 410,
+        "TANGENT": 103,
+        "TEXCOORD_0": 261,
+        "_ZONE_ID": 41
+      },
+      "clearanceLowerBoundM": 0.0034692625851400014,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 457488,
+      "encodedBytes": 1045.3053917438922,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "fin-decal-26",
+      "minClearanceM": 0.0035000001080334187,
+      "name": "fin-decal-26",
+      "nodeName": "fin-decal-26",
+      "offsetM": 0.0035,
+      "patchIds": [
+        27,
+        28
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00003073752289341717,
+      "rayMisses": 0,
+      "triangleCount": 96,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 70,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "atlasBinding": {
+        "region": "marshal-badges-26",
+        "sRGB": true,
+        "texture": "textures/decalAtlas.ktx2",
+        "uvSize": [
+          0.5,
+          0.09375
+        ],
+        "uvTopLeft": [
+          0,
+          0.8125
+        ],
+        "uvTransform": "uv*uvSize+uvTopLeft"
+      },
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 77.47904380791913,
+        "NORMAL": 73,
+        "POSITION": 332,
+        "TANGENT": 61,
+        "TEXCOORD_0": 233,
+        "_ZONE_ID": 37
+      },
+      "clearanceLowerBoundM": 0.003558726617458925,
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 457152,
+      "encodedBytes": 813.4790438079191,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "logicalGroupId": "fia-marshal-badges",
+      "minClearanceM": 0.003599999938160181,
+      "name": "fia-marshal-badges",
+      "nodeName": "fia-marshal-badges",
+      "offsetM": 0.0036,
+      "patchIds": [
+        29,
+        30
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.000041273320701256,
+      "rayMisses": 0,
+      "triangleCount": 72,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 56,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "analyticMaxVerticalOffsetErrorM": 1.006210107856037e-9,
+      "analyticReadbackBuriedVertices": 0,
+      "analyticReadbackMaxVerticalOffsetErrorM": 0.00004816943733034927,
+      "analyticReadbackMinNormalClearanceM": 0.0026815860747296913,
+      "analyticReadbackRayMisses": 0,
+      "analyticReadbackSampleCount": 65,
+      "analyticReadbackToleranceM": 0.001,
+      "analyticSampleCount": 65,
+      "analyticSurface": {
+        "camber": 0.052,
+        "chord": 0.124,
+        "halfSpan": 0.511,
+        "halfWidthFactor": 0.78,
+        "spanCamber": 0.008,
+        "thickness": 0.011,
+        "uChordRange": [
+          0.16,
+          0.88
+        ],
+        "verticalOffset": 0.0028
+      },
+      "atlasBinding": {
+        "region": "rear-wing-flap-26",
+        "sRGB": true,
+        "texture": "textures/decalAtlas.ktx2",
+        "uvSize": [
+          1,
+          0.125
+        ],
+        "uvTopLeft": [
+          0,
+          0.5
+        ],
+        "uvTransform": "uv*uvSize+uvTopLeft"
+      },
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 103.30539174389216,
+        "NORMAL": 107,
+        "POSITION": 362,
+        "TANGENT": 81,
+        "TEXCOORD_0": 231,
+        "_ZONE_ID": 41
+      },
+      "clearanceLowerBoundM": 0.002648237239566572,
+      "clearanceMethod": "analytic-active-flap-underside",
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 457368,
+      "encodedBytes": 925.3053917438922,
+      "localPivot": [
+        -2.248,
+        0.872,
+        0
+      ],
+      "logicalGroupId": "rear-wing-decal",
+      "minClearanceM": 0.0027273223308070136,
+      "name": "rear-wing-decal",
+      "nodeName": "rear-wing-decal",
+      "offsetM": 0.0028,
+      "patchIds": [
+        31
+      ],
+      "primitiveRole": "decalPatch",
+      "quantizedMaxDisplacementM": 0.00007908509124044142,
+      "rayMisses": 0,
+      "triangleCount": 96,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "vertexCount": 65,
+      "zone": "rearSpan",
+      "zoneId": 5
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 309.9161752316765,
+        "NORMAL": 441,
+        "POSITION": 1012,
+        "TANGENT": 99,
+        "TEXCOORD_0": 544,
+        "_ZONE_ID": 49
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 460992,
+      "detailCount": 2,
+      "encodedBytes": 2454.9161752316763,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "rear-floor-stays",
+      "nodeName": "rear-floor-stays",
+      "offsetM": null,
+      "primitiveRole": "detailMesh",
+      "rayMisses": 0,
+      "triangleCount": 288,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          4,
+          1.0499999523162842
+        ]
+      },
+      "vertexCount": 216,
+      "zone": "bridge",
+      "zoneId": 6
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 309.9161752316765,
+        "NORMAL": 431,
+        "POSITION": 1076,
+        "TANGENT": 252,
+        "TEXCOORD_0": 602,
+        "_ZONE_ID": 49
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 460992,
+      "detailCount": 1,
+      "encodedBytes": 2719.9161752316763,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "nose-pitot",
+      "nodeName": "nose-pitot",
+      "offsetM": null,
+      "primitiveRole": "detailMesh",
+      "rayMisses": 0,
+      "triangleCount": 288,
+      "uvQuantization": {
+        "offset": [
+          0,
+          0
+        ],
+        "scale": [
+          4,
+          1.0499999523162842
+        ]
+      },
+      "vertexCount": 216,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 3551.1228411962934,
+        "NORMAL": 4099,
+        "POSITION": 10654,
+        "TANGENT": 4219,
+        "TEXCOORD_0": 9893,
+        "_ZONE_ID": 189
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 515472,
+      "detailCount": 22,
+      "encodedBytes": 32605.122841196295,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "sidepod-louvers",
+      "nodeName": "sidepod-louvers",
+      "offsetM": null,
+      "primitiveRole": "detailMesh",
+      "rayMisses": 0,
+      "triangleCount": 3300,
+      "uvQuantization": {
+        "offset": [
+          -0.02401999942958355,
+          -0.0681999996304512
+        ],
+        "scale": [
+          0.13602000288665295,
+          0.1363999992609024
+        ]
+      },
+      "vertexCount": 2486,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    },
+    {
+      "buriedVertices": 0,
+      "bytesByAttribute": {
+        "INDICES": 3228.29349199663,
+        "NORMAL": 3625,
+        "POSITION": 10350,
+        "TANGENT": 3776,
+        "TEXCOORD_0": 8995,
+        "_ZONE_ID": 177
+      },
+      "coordinateSpace": "unmapped-ref-source",
+      "decodedBytes": 510048,
+      "detailCount": 20,
+      "encodedBytes": 30151.29349199663,
+      "localPivot": [
+        0,
+        0,
+        0
+      ],
+      "minClearanceM": null,
+      "name": "engine-cover-louvers",
+      "nodeName": "engine-cover-louvers",
+      "offsetM": null,
+      "primitiveRole": "detailMesh",
+      "rayMisses": 0,
+      "triangleCount": 3000,
+      "uvQuantization": {
+        "offset": [
+          -0.022419245913624763,
+          -0.050599999725818634
+        ],
+        "scale": [
+          0.12241924740374088,
+          0.10119999945163727
+        ]
+      },
+      "vertexCount": 2260,
+      "zone": "bodyRearBridge",
+      "zoneId": 2
+    }
+  ],
+  "parameterMatrix": {
+    "cases": 81,
+    "failures": [],
+    "maxima": {
+      "bargeboardFrontExcessM": 0,
+      "bargeboardMaxAbsZ": 0.972779393196106,
+      "buriedVertices": 0,
+      "decalRayMisses": 0,
+      "floorWheelPenetrations": 0,
+      "frontWingMaxAbsZ": 0.9792640209197998,
+      "missingAttachments": 0,
+      "rayMisses": 0,
+      "rearBodyGapMm": 0,
+      "rearWingPylonOverlapMm": 0
+    },
+    "steeringAnglesDeg": [
+      0,
+      18,
+      -18
+    ]
+  },
+  "schema": "fs01.assets.v1",
+  "sourceCoverage": {
+    "addedSources": [
+      "carbonNormal",
+      "carbonPbr"
+    ],
+    "atlas": {
+      "height": 2048,
+      "name": "decalAtlas",
+      "regions": [
+        {
+          "height": 512,
+          "name": "number-nose-26",
+          "source": "src/js/20-car.js#textMaterialNumberNose",
+          "uvSize": [
+            0.5,
+            0.25
+          ],
+          "uvTopLeft": [
+            0,
+            0
+          ],
+          "width": 512,
+          "x": 0,
+          "y": 0
+        },
+        {
+          "height": 512,
+          "name": "rw-ep-26",
+          "source": "src/js/20-car.js#textMaterialRearEndplate",
+          "uvSize": [
+            0.5,
+            0.25
+          ],
+          "uvTopLeft": [
+            0.5,
+            0
+          ],
+          "width": 512,
+          "x": 512,
+          "y": 0
+        },
+        {
+          "height": 256,
+          "name": "sidepod-26-left",
+          "source": "src/js/20-car.js#textMaterialSidepod(left)",
+          "uvSize": [
+            1,
+            0.125
+          ],
+          "uvTopLeft": [
+            0,
+            0.25
+          ],
+          "width": 1024,
+          "x": 0,
+          "y": 512
+        },
+        {
+          "height": 256,
+          "name": "sidepod-26-right",
+          "source": "src/js/20-car.js#textMaterialSidepod(right)",
+          "uvSize": [
+            1,
+            0.125
+          ],
+          "uvTopLeft": [
+            0,
+            0.375
+          ],
+          "width": 1024,
+          "x": 0,
+          "y": 768
+        },
+        {
+          "height": 256,
+          "name": "rear-wing-flap-26",
+          "source": "src/js/20-car.js#textMaterialRearWingFlap",
+          "uvSize": [
+            1,
+            0.125
+          ],
+          "uvTopLeft": [
+            0,
+            0.5
+          ],
+          "width": 1024,
+          "x": 0,
+          "y": 1024
+        },
+        {
+          "height": 256,
+          "name": "fw-ep-26",
+          "source": "src/js/20-car.js#textMaterialFrontEndplate",
+          "uvSize": [
+            0.5,
+            0.125
+          ],
+          "uvTopLeft": [
+            0,
+            0.625
+          ],
+          "width": 512,
+          "x": 0,
+          "y": 1280
+        },
+        {
+          "height": 384,
+          "name": "fin-number-26",
+          "source": "src/js/20-car.js#textMaterialFinNumber",
+          "uvSize": [
+            0.5,
+            0.1875
+          ],
+          "uvTopLeft": [
+            0.5,
+            0.625
+          ],
+          "width": 512,
+          "x": 512,
+          "y": 1280
+        },
+        {
+          "height": 192,
+          "name": "marshal-badges-26",
+          "source": "src/js/20-car.js#textMaterialMarshalBadges",
+          "uvSize": [
+            0.5,
+            0.09375
+          ],
+          "uvTopLeft": [
+            0,
+            0.8125
+          ],
+          "width": 512,
+          "x": 0,
+          "y": 1664
+        },
+        {
+          "height": 96,
+          "name": "padPlate",
+          "source": "src/js/10-scene.js#createMaterials.padPlate",
+          "uvSize": [
+            0.5,
+            0.046875
+          ],
+          "uvTopLeft": [
+            0.5,
+            0.8125
+          ],
+          "width": 512,
+          "x": 512,
+          "y": 1664
+        }
+      ],
+      "width": 1024
+    },
+    "carSourceCount": 11,
+    "carSources": [
+      "createTorsionStripeTexture",
+      "createVernierDialTexture",
+      "textMaterialNumberNose",
+      "textMaterialSidepod",
+      "textMaterialRearWingFlap",
+      "textMaterialFrontEndplate",
+      "textMaterialRearEndplate",
+      "textMaterialFinNumber",
+      "textMaterialMarshalBadges",
+      "createSteeringOledTexture",
+      "createRadiatorCoreTexture"
+    ],
+    "notes": [
+      "10-scene.js has 13 create*Texture functions; the 14th scene source is the separate padPlate Canvas path inside createMaterials.",
+      "20-car.js has 11 source functions. textMaterialSidepod is invoked with left and right cache keys and receives two atlas regions.",
+      "The 25 original source items map to 18 KTX2 outputs through one POT decal atlas; carbonNormal and carbonPbr are two additional generated outputs."
+    ],
+    "originalCount": 25,
+    "outputTextureCount": 20,
+    "sceneSourceCount": 14,
+    "sceneSources": [
+      "createAsphaltTexture",
+      "createProvingGroundTexture",
+      "createCarbonTexture",
+      "createCarbonBumpTexture",
+      "createRubberTexture",
+      "createRubberBumpTexture",
+      "createBrakeRotorTexture",
+      "createTyreSidewallTexture",
+      "createTyreSidewallSubTexture",
+      "createFloorTexture",
+      "createFloorGlowTexture",
+      "createShadowTexture",
+      "createBaseGaugeTexture",
+      "createMaterials#padPlate"
+    ]
+  },
+  "sourceHash": "25aaa815ea9c0b43691af353dcfc321c7ba197cead749d16c1a03b0d551e38cc",
+  "sourceStats": {
+    "allPositiveVolume": true,
+    "allWatertight": true,
+    "closedShellCount": 36,
+    "creaseVertexCount": 38454,
+    "floorRefMapping": {
+      "nonIdentity": true,
+      "xCutOut": -1.303,
+      "xCutRef": -1.345
+    },
+    "frontEndplateCoverage": {
+      "bakedYMax": 0.358,
+      "correctionM": -0.002,
+      "originalYMax": 0.36,
+      "reason": "Avoid the unhit rear-upper corner at x=xF+0.630; measured by the original spatial raycaster."
+    },
+    "parts": [
+      {
+        "creaseVertexCount": 7131,
+        "name": "envelope-monocoque",
+        "signedVolume": 0.5027895663051756,
+        "sourceTriangleCount": 13248,
+        "sourceVertexCount": 6770,
+        "zone": "bodyRearBridge",
+        "zoneId": 2
+      },
+      {
+        "creaseVertexCount": 4200,
+        "name": "envelope-engine-cover",
+        "signedVolume": 0.20154599689208974,
+        "sourceTriangleCount": 6840,
+        "sourceVertexCount": 3572,
+        "zone": "bodyRearBridge",
+        "zoneId": 2
+      },
+      {
+        "creaseVertexCount": 674,
+        "name": "envelope-gearbox",
+        "signedVolume": 0.042102542923330134,
+        "sourceTriangleCount": 1216,
+        "sourceVertexCount": 674,
+        "zone": "gearbox",
+        "zoneId": 3
+      },
+      {
+        "creaseVertexCount": 866,
+        "name": "envelope-rear-carrier",
+        "signedVolume": 0.019783212223743536,
+        "sourceTriangleCount": 1472,
+        "sourceVertexCount": 802,
+        "zone": "rear",
+        "zoneId": 1
+      },
+      {
+        "creaseVertexCount": 3606,
+        "name": "sidepod-right",
+        "signedVolume": 0.17907877769244973,
+        "sourceTriangleCount": 6400,
+        "sourceVertexCount": 3330,
+        "zone": "bodyRearBridge",
+        "zoneId": 2
+      },
+      {
+        "creaseVertexCount": 3606,
+        "name": "sidepod-left",
+        "signedVolume": 0.17907877769244973,
+        "sourceTriangleCount": 6400,
+        "sourceVertexCount": 3330,
+        "zone": "bodyRearBridge",
+        "zoneId": 2
+      },
+      {
+        "creaseVertexCount": 6238,
+        "name": "front-wing-static",
+        "signedVolume": 0.006721882203523033,
+        "sourceTriangleCount": 10564,
+        "sourceVertexCount": 5784,
+        "zone": "frontSpan",
+        "zoneId": 4
+      },
+      {
+        "creaseVertexCount": 3626,
+        "name": "rear-wing-static",
+        "signedVolume": 0.008503860025376704,
+        "sourceTriangleCount": 6204,
+        "sourceVertexCount": 3336,
+        "zone": "rearSpan",
+        "zoneId": 5
+      },
+      {
+        "creaseVertexCount": 8507,
+        "name": "floor-venturi",
+        "signedVolume": 0.09311282443648881,
+        "sourceTriangleCount": 13628,
+        "sourceVertexCount": 7368,
+        "zone": "bridge",
+        "zoneId": 6
+      }
+    ],
+    "referenceCoordinateSpace": "unmapped-ref-source",
+    "shells": [
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 9600,
+        "inconsistentWindingEdges": 0,
+        "label": "engine-cover-body",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.19739247781179212,
+        "triangleCount": 6400,
+        "vertexCount": 3330,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 660,
+        "inconsistentWindingEdges": 0,
+        "label": "shark-fin",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0041535190802973534,
+        "triangleCount": 440,
+        "vertexCount": 242,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 9600,
+        "inconsistentWindingEdges": 0,
+        "label": "sidepod-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.17907877769244973,
+        "triangleCount": 6400,
+        "vertexCount": 3330,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 9600,
+        "inconsistentWindingEdges": 0,
+        "label": "sidepod-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.17907877769244973,
+        "triangleCount": 6400,
+        "vertexCount": 3330,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 19872,
+        "inconsistentWindingEdges": 0,
+        "label": "envelope-monocoque",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.5027895663051756,
+        "triangleCount": 13248,
+        "vertexCount": 6770,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 1824,
+        "inconsistentWindingEdges": 0,
+        "label": "envelope-gearbox",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.042102542923330134,
+        "triangleCount": 1216,
+        "vertexCount": 674,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 2208,
+        "inconsistentWindingEdges": 0,
+        "label": "envelope-rear-carrier",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.019783212223743536,
+        "triangleCount": 1472,
+        "vertexCount": 802,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 3438,
+        "inconsistentWindingEdges": 0,
+        "label": "front-wing-mainplane",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0024177379468280405,
+        "triangleCount": 2292,
+        "vertexCount": 1204,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 2094,
+        "inconsistentWindingEdges": 0,
+        "label": "fw-endplate-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0008445351293901573,
+        "triangleCount": 1396,
+        "vertexCount": 756,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 2094,
+        "inconsistentWindingEdges": 0,
+        "label": "fw-endplate-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0008445351293901573,
+        "triangleCount": 1396,
+        "vertexCount": 756,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 1512,
+        "inconsistentWindingEdges": 0,
+        "label": "fw-footplate-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.000980092890526647,
+        "triangleCount": 1008,
+        "vertexCount": 550,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 1512,
+        "inconsistentWindingEdges": 0,
+        "label": "fw-footplate-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.000980092890526647,
+        "triangleCount": 1008,
+        "vertexCount": 550,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 522,
+        "inconsistentWindingEdges": 0,
+        "label": "fw-ofp-vane-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00005587266151884086,
+        "triangleCount": 348,
+        "vertexCount": 208,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 522,
+        "inconsistentWindingEdges": 0,
+        "label": "fw-ofp-vane-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00005587266151884086,
+        "triangleCount": 348,
+        "vertexCount": 208,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 1380,
+        "inconsistentWindingEdges": 0,
+        "label": "fw-diveplane-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0002118887821602113,
+        "triangleCount": 920,
+        "vertexCount": 506,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 1380,
+        "inconsistentWindingEdges": 0,
+        "label": "fw-diveplane-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0002118887821602113,
+        "triangleCount": 920,
+        "vertexCount": 506,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 696,
+        "inconsistentWindingEdges": 0,
+        "label": "fw-pylon-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00005968266475163752,
+        "triangleCount": 464,
+        "vertexCount": 270,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 696,
+        "inconsistentWindingEdges": 0,
+        "label": "fw-pylon-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00005968266475163752,
+        "triangleCount": 464,
+        "vertexCount": 270,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 3102,
+        "inconsistentWindingEdges": 0,
+        "label": "rear-wing-mainplane",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0020965455916079376,
+        "triangleCount": 2068,
+        "vertexCount": 1092,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 2100,
+        "inconsistentWindingEdges": 0,
+        "label": "rw-endplate-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0030073375386340494,
+        "triangleCount": 1400,
+        "vertexCount": 754,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 2100,
+        "inconsistentWindingEdges": 0,
+        "label": "rw-endplate-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0030073375386340494,
+        "triangleCount": 1400,
+        "vertexCount": 754,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 1002,
+        "inconsistentWindingEdges": 0,
+        "label": "rw-swan-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00019631967825032423,
+        "triangleCount": 668,
+        "vertexCount": 368,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 1002,
+        "inconsistentWindingEdges": 0,
+        "label": "rw-swan-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00019631967825032423,
+        "triangleCount": 668,
+        "vertexCount": 368,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 9354,
+        "inconsistentWindingEdges": 0,
+        "label": "floor-stepped-diffuser",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0796205855982322,
+        "triangleCount": 6236,
+        "vertexCount": 3240,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 1350,
+        "inconsistentWindingEdges": 0,
+        "label": "floor-edge-wing-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0003519681513397799,
+        "triangleCount": 900,
+        "vertexCount": 488,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 1350,
+        "inconsistentWindingEdges": 0,
+        "label": "floor-edge-wing-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0003519681513397799,
+        "triangleCount": 900,
+        "vertexCount": 488,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 918,
+        "inconsistentWindingEdges": 0,
+        "label": "floor-foot-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0052005578025867616,
+        "triangleCount": 612,
+        "vertexCount": 344,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 918,
+        "inconsistentWindingEdges": 0,
+        "label": "floor-foot-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.0052005578025867616,
+        "triangleCount": 612,
+        "vertexCount": 344,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 912,
+        "inconsistentWindingEdges": 0,
+        "label": "bargeboard-vane1-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00047128622166276433,
+        "triangleCount": 608,
+        "vertexCount": 342,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 912,
+        "inconsistentWindingEdges": 0,
+        "label": "bargeboard-vane2-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00037606922702155724,
+        "triangleCount": 608,
+        "vertexCount": 342,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 912,
+        "inconsistentWindingEdges": 0,
+        "label": "bargeboard-vane3-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00027897802914846,
+        "triangleCount": 608,
+        "vertexCount": 342,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 540,
+        "inconsistentWindingEdges": 0,
+        "label": "bargeboard-boom-right",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00006725998736907334,
+        "triangleCount": 360,
+        "vertexCount": 206,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 912,
+        "inconsistentWindingEdges": 0,
+        "label": "bargeboard-vane1-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00047128622166276433,
+        "triangleCount": 608,
+        "vertexCount": 342,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 912,
+        "inconsistentWindingEdges": 0,
+        "label": "bargeboard-vane2-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00037606922702155724,
+        "triangleCount": 608,
+        "vertexCount": 342,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 912,
+        "inconsistentWindingEdges": 0,
+        "label": "bargeboard-vane3-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00027897802914846,
+        "triangleCount": 608,
+        "vertexCount": 342,
+        "watertight": true
+      },
+      {
+        "boundaryEdges": 0,
+        "degenerateTriangles": 0,
+        "edgeCount": 540,
+        "inconsistentWindingEdges": 0,
+        "label": "bargeboard-boom-left",
+        "nonManifoldEdges": 0,
+        "positiveVolume": true,
+        "signedVolume": 0.00006725998736907334,
+        "triangleCount": 360,
+        "vertexCount": 206,
+        "watertight": true
+      }
+    ],
+    "sourceTriangleCount": 65972,
+    "sourceVertexCount": 34966
+  },
+  "stage": "R2",
+  "toolVersions": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
+    "@napi-rs/canvas": "1.2.1",
+    "ktx-parse": "1.1.0",
+    "ktx2-encoder": "0.6.0",
+    "meshoptimizer": "1.1.0",
+    "mikktspace": "1.1.1",
+    "node": "v24.22.1",
+    "three": "0.180.0"
+  },
+  "version": 1
+}

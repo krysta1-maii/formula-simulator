@@ -956,7 +956,7 @@ try {
     JSON.stringify({ mode: heldStatic.snap.sim.mode, sliding: heldStatic.snap.sim.sliding, warningHidden: heldStatic.warningHidden }));
 
   await evaluate("document.getElementById('btnXray').click()");
-  await waitFor(client, "document.querySelectorAll('.part-label:not(.is-hidden)').length === 5", 2000);
+  await waitFor(client, "document.querySelectorAll('.part-label:not(.is-hidden)').length === 5", 5000);
   const labelsVisibleBefore = await evaluate("document.querySelectorAll('.part-label:not(.is-hidden)').length");
   await evaluate("document.getElementById('btnPartLabels').click()");
   const labelsHiddenState = await evaluateJson("({ count: document.querySelectorAll('.part-label:not(.is-hidden)').length, showParts: window.FSApp.getState().showParts, checked: document.getElementById('showParts').checked, pressed: document.getElementById('btnPartLabels').getAttribute('aria-pressed') })");

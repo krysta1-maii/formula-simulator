@@ -1,0 +1,25 @@
+{
+  "name": "@fs01/asset-pipeline",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node src/build.mjs",
+    "verify": "node src/verify-assets.mjs",
+    "verify:deterministic": "node src/reproduce.mjs",
+    "bench:glb": "node src/bench-glb.mjs",
+    "typecheck": "node src/check-syntax.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
+    "@napi-rs/canvas": "1.2.1",
+    "ktx-parse": "1.1.0",
+    "ktx2-encoder": "0.6.0",
+    "meshoptimizer": "1.1.0",
+    "mikktspace": "1.1.1",
+    "three": "0.180.0"
+  }
+}
