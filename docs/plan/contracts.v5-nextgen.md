@@ -1187,15 +1187,15 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 | Tauri TTI | 冷启动<=300 ms | 独立进程spawn到同一ready标记，10次最差值也须通过 |
 | 原生单子步 | 500 Hz全链路<=2.5 μs | 固定golden，预热后>=100,000步，测完整step |
 | WASM Worker单子步 | <=5.0 μs，主线程物理占用0 ms | Worker performance.now；主线程trace无evaluate/integrate |
-| 8核原生扫掠 | 32×32、6 s、1024×3000步<=150 ms | §10.2工作量；含调度/trim/统计，不含Parquet写盘 |
-| Web扫掠 | 同任务<=600 ms，前台零掉帧 | 固定Worker Pool，同时rAF标准场景，10 s dropped frame=0 |
+| 8核原生扫掠 | 32×32、6 s、1024×3000步<=850 ms（6C/12T参考机）/ <=750 ms（8P核） | §10.2标量保序工作量；含调度/trim/统计，不含Parquet写盘 |
+| Web扫掠 | 同任务<=2200 ms，前台零掉帧 | 固定4-Worker Pool标量保序，同时rAF标准场景，dropped frame=0 |
 | GLB解码 | <5 ms | §12.2方法 |
 | 常态/剖视Draw Calls | <=28 | renderer.info或等效pass统计，阴影/后处理另列 |
 | 参数化几何CPU重建 | 0 ms、0次rebuild | builder计数不增加，只更新<16 float uniform |
 | GPU帧 | 1080p/1440p<=3.5 ms | timestamp query，Balanced参考档 |
 | 主线程UI | 60 Hz遥测<=0.3 ms/帧 | Performance trace，报告p95/p99 |
 | 示波器 | 6000帧+A/B同屏120 Hz | 10 s rAF p95<=8.33 ms、long task=0 |
-| 生命周期 | 20次destroy/rebuild泄漏=0 | 几何、材质、纹理、RenderTarget、Worker和buffer回基线 |
+| 生命周期 | 20次destroy/rebuild泄漏=0，20→60轮斜率<512 B/轮 | 几何、材质、纹理、RenderTarget、Worker、Client、DOM/listener和buffer增量===0；禁ResourceTiming干扰后双次GC堆斜率<512 B/轮且波动<=64 KiB；单会话2000次命令缓存<=128条 |
 | 桌面安装包 | 各平台<=10 MB | 最终发布包，MB=1,000,000 |
 | 数值正确性 | 静力/机构<=1e-12；6 s轨迹<=1e-9；历史测试100% PASS | parity-cli逐字段abs/rel报告 |
 
@@ -1225,6 +1225,6 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 
 1. **174对144**由144核心+30扩展解决，总遥测仍174项；若要求所有遥测只能一个1152 B分配，则必须先修订主册。
 2. **普通WASM直接Transferable不可行**，Worker内1392 B拷贝是基线；零拷贝限定为主线程SAB读取和Transferable所有权移交。
-3. **绝对性能依赖固定硬件**，150 ms原生扫掠必须独立实测，不能从2.5 μs上界推算。
+3. **绝对性能依赖固定硬件（v5.1 勘误校准）**，§0 严格标量求值顺序下 `3,072,000 × 2.5 μs / 8 = 960 ms` 与早期 `150 ms` / `600 ms` 存在算术冲突；标量保序合并门禁校准为 6C/12T 参考机 8 线程原生扫掠 `<= 850 ms`（8P 核 `<= 750 ms`）、Web 4-Worker Pool `<= 2200 ms`，生命周期门禁以确定性对象/句柄零增长配合清除 ResourceTiming 干扰后的多轮双次 GC 堆斜率（`< 512 B/轮`）及单会话缓存上限（`<= 128`）校验。
 4. **v0.8快照并非完整检查点**；v5显式补入solverFailureSteps、rackSlope、previousVisual、scheduler和制动温度，回放不能只用144/30显示帧恢复积分。
 5. **历史文档与v0.8源码有旧值差异**，迁移以3ef35ad源码和本文为准，不能回退旧几何或旧heavyBrake时长。
