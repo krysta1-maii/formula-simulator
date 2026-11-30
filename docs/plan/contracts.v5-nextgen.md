@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 契约 ID | `fs01.contracts.v5-nextgen` |
-| 冻结日期 | 2026-11-29 |
+| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准） |
 | 物理与迁移基线 | `v0.8.0`，提交 `3ef35ad` |
 | 目标 | `v1.0.0` Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
 | 上位文件 | `v1-rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
@@ -1149,32 +1149,32 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 6. **reset/trim/replay/sweep**：simCreate、完整reset、resetDynamics和simApplyTrim建立新工作点时全部复位20°C；computeTrim纯求解和preview的scratch不改live温度。连续speedHold不重置。ReplaySnapshot保存/恢复四角精确温度，seek不额外积分，close后live温度逐位不变。每个sweep cell从20°C开始并独立推进。
 7. **R3-4颜色输入**：渲染直接读取摄氏温度，`u=clamp((T_C-350)/850,0,1)`控制发光强度，黑体色温使用`clamp(T_C+273.15,673.15,1673.15) K`，由暗红过渡到亮橙；T<=350°C时发光为0。关闭showBrakeGlow时不创建该GPU pass，但物理Worker中的确定性温度积分和回放记录仍继续，保证视图开关无物理/回放副作用。
 
-## 12. 离线资产契约与自动门禁
+## 12. 离线资产契约与自动门禁（v5.2 / R2-0 校准）
 
 ### 12.1 产物和坐标
 
-资产管线只写受控`.glb/.ktx2/studio-env.bin/manifest`，客户端不得运行时烘焙。glTF使用米、弧度、右手FS坐标（+X车头、+Y上、+Z右），节点变换由manifest明确。材质区分sRGB BaseColor/Emissive与linear Normal/Roughness/Metallic/Anisotropy。
+资产管线只写受控 `.glb/.ktx2/studio-env.{bin,ktx2}/manifest.v1.json`，客户端不得运行时烘焙。glTF 使用米、弧度、右手 FS 坐标（`+X` 车头、`+Y` 上、`+Z` 右），节点层级、局部枢轴与图元角色（`closedShell | decalPatch | detailMesh`）由 `manifest.v1.json` 明确。材质严格区分 `sRGB`（BaseColor/Emissive/拉花图集）与 `linear`（Normal 及允许通道合并打包的 Roughness/Metallic/Anisotropy）。允许将多张高 DPI 字标/铭牌合并为 2 的幂次（POT）图集以消除 NPOT mip 4×4 块对齐边界；离线烘焙必须使用仓库自带开源字体与纯 CPU 确定性光栅/软灯箱积分算法，禁止依赖宿主系统字体或 GPU 驱动光栅。环境包允许采用 `KTX2`（`RGB9E5` / `RGBA16F` + Zstd）或支持浏览器原生零依赖 `DecompressionStream` / Node `zlib` 解压的受控压缩 `studio-env.bin`。
 
-`manifest.v1.json`记录每个产物的`sha256/bytes/sourceHash/toolVersions/vertexCount/triangleCount/textureDimensions/mipLevels/gpuFormat/sRGB`。所有URL必须为同源本地资源；禁止CDN、远程字体、远程HDR或在线转码。
+`manifest.v1.json` 记录每个产物的 `sha256/bytes/gzipBytes(仅GLB)/sourceHash/toolVersions/primitiveRole/vertexCount/triangleCount/textureDimensions/mipLevels/gpuFormat/sRGB`。所有 URL 必须为同源本地资源；禁止 CDN、远程字体、远程 HDR 或在线转码。
 
-### 12.2 可自动验证的离线门禁
+### 12.2 离线资产门禁（R2 阻断）与关联下游运行门禁（R3 / R5 阻断）
 
-| 门禁 | 冻结阈值 | 自动验证方法 |
-| --- | --- | --- |
-| 车身GLB | <=120 KiB | 精确字节数，KiB=1024 |
-| 九分件和贴花 | 9个语义zone，离线贴花齐全 | 解析GLB zone ID；禁止运行时Raycaster补贴花 |
-| 几何健康 | 100%朝外绕序，0倒置面，0撕裂UV三角 | 有符号体积、共享边绕序、UV缝边和法向检查 |
-| 切线/分区 | MikkTSpace tangent、预分裂UV、aZoneId齐全 | accessor长度、类型、有限性和zone白名单 |
-| Meshopt解码 | <5 ms | 固定runner预热decoder后30次p95，另报冷decoder首次值 |
-| 纹理与环境总量 | 全部ktx2+studio-env.bin+manifest<=650 KiB | 白名单递归求和，不含GLB/decoder/WASM |
-| 显存下降 | 同尺寸同mip相对RGBA8基线>=65% | 按实际transcode GPU format逐面逐mip求和 |
-| 编码选择 | 法向/高精UASTC；漫反射ETC1S或UASTC+Zstd | KTX2 header/DFD/supercompression断言 |
-| 启动烘焙 | Canvas2D纹理绘制=0；首帧PMREM=0；buildCar Raycaster=0 | Playwright initScript包装API计数 |
-| 可重复构建 | 两次产物SHA-256完全一致 | 独立输出目录逐项hash |
-| 极限几何 | 合法尺寸下0接缝、0穿模、内部件越界=0 | 参数矩阵离线探针+浏览器scene probe |
-| 离线运行 | warmed PWA和Tauri断网核心功能可用 | 阻断外网、离线reload和桌面网络smoke |
+| 门禁 | 冻结阈值 | 阻断阶段 | 自动验证方法 |
+| --- | --- | --- | --- |
+| 车身GLB体积 | 原始 `.glb <= 600 KiB` 且 `gzip -9 <= 280 KiB` | R2-1 | 启用 `EXT_meshopt_compression` + `KHR_mesh_quantization`；精确字节数，`KiB = 1024` |
+| 分件、变形区与表面附着件 | 9个命名核心车身网格（保留4个`envelope-*`名）+ `aZoneId ∈ 0..6`（7变形区）；18处贴花与4处表面附着件全离线化 | R2-1 | 解析 GLB 节点/图元与 `_ZONE_ID`；后底板拉杆、车鼻皮托管、侧箱/引擎盖百叶窗完成离线烘焙或解析锚点导出；`rear-wing-decal` 保持活动襟翼局部节点坐标 |
+| 分类几何健康 | `closedShell` 源流形100%水密且 `signedVolume > 0`，导出0退化面、0倒置面、0跨轴撕裂UV；`decalPatch` 0投射漏点、0埋入 | R2-1 | `closedShell` 在分裂/量化前验水密半边配对与正体积，导出 `.glb` 验法向/切线单位有限、`dot(n_face, n_vert_avg) > 0` 与三平面同轴 UV；`decalPatch` 豁免闭合体积与外周边界配对，验 `rayMisses === 0`、朝外法向与正偏移净空 |
+| 切线/分区属性 | MikkTSpace `TANGENT`、预分裂 `TEXCOORD_0`、`_ZONE_ID` (`aZoneId`) 齐全 | R2-1 | accessor 长度、4字节对齐 stride、有限性与 `aZoneId` 白名单（`0..6`）断言 |
+| Meshopt解码 | `< 5.0 ms` | R2-1 | 固定参考 runner 预热 `MeshoptDecoder` 后 30 次测 GLB 容器解析 + 顶点/索引缓冲区解码 `p95`，另报冷 decoder 首次值（不含 Three.js 场景对象分配与 GPU 上传） |
+| 纹理与环境总量 | 全部 `.ktx2`（覆盖25项程序化贴图及新增碳纤维PBR通道）+ `studio-env` + `manifest <= 1,400 KiB` | R2-2 | 白名单递归求和精确磁盘字节（`KiB = 1024`），不含 `.glb`/decoder/WASM |
+| LDR显存下降 | LDR `.ktx2` 同尺寸同 mip 相对 `RGBA8` 基线 `>= 65%` | R2-2 | 按标准桌面（`BC7/BC5/BC3/BC1`）与移动（`ASTC_4x4/ETC2`）目标压缩格式逐面逐 mip 求和；浮点 HDR `studio-env` 独立核算不混入 LDR `RGBA8` 分母；无硬件块压缩的虚拟化软件光栅环境豁免运行时压缩格式断言 |
+| 编码选择 | 法向/高精刻度/字标图集用 `UASTC+Zstd`；漫反射用 `ETC1S` 或 `UASTC+Zstd` | R2-2 | KTX2 header/DFD/`supercompressionScheme`（ETC1S=`1` BasisLZ，UASTC+Zstd=`2` ZSTD）及 sRGB/Linear 断言；允许线性粗糙度/金属度/各向异性合并通道打包 |
+| 可重复构建 | 两次产物 `SHA-256` 完全一致 | R2-1 / R2-2 | 仓库自带字体 + 纯 CPU 确定性烘焙 + 单线程确定性编码参数，独立输出目录逐项 hash 对比 |
+| 参数矩阵变形与包络 | 合法尺寸下0接缝、0底板/翼柱穿模、0贴花埋入；内部悬架越界 `= 0` | R2-1（离线）/ R3-2（浏览器） | R2-1 离线运行 TSL 同构解析变形探针遍历尺寸矩阵，断言 `rearBodyGapMm === 0`、`rearWingPylonOverlapMm === 0`、`floorWheelPenetrations === 0`（含 `0°/±18°` 转向）、`bargeboardMaxAbsZ <= frontWingMaxAbsZ + 1e-4`（保留分件间设计水密套叠裙边）；内部悬架 `outside === 0` 浏览器 `scene probe` 于 R3-2 阻断 |
+| 零运行时烘焙 | 启动 `Canvas2D` 纹理绘制 `= 0`；首帧运行时 `PMREM = 0`；`buildCar/updateDims Raycaster = 0` | R3-1 / R3-2 | Playwright `initScript` 包装 API 计数（明确豁免按需诊断探针 `sceneProbe` / `suspensionPackagingProbe` 与交互拾取射线） |
+| 断网离线运行 | warmed PWA 和 Tauri 断网核心功能可用 | R5-1 / R5-2 | 阻断外网、离线 reload 和桌面断网 smoke |
 
-未通过校验的资产不得入库。修改建模脚本必须重跑完整验证；常规CI可消费受控产物和纯Node/WASM解码器。
+未通过 R2 阻断校验的资产不得入库。修改建模或贴图烘焙脚本必须重跑完整离线验证；常规 CI 可消费受控产物和纯 Node/WASM 解码器。
 
 ## 13. 性能、加载和质量门禁
 
@@ -1189,7 +1189,7 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 | WASM Worker单子步 | <=5.0 μs，主线程物理占用0 ms | Worker performance.now；主线程trace无evaluate/integrate |
 | 8核原生扫掠 | 32×32、6 s、1024×3000步<=850 ms（6C/12T参考机）/ <=750 ms（8P核） | §10.2标量保序工作量；含调度/trim/统计，不含Parquet写盘 |
 | Web扫掠 | 同任务<=2200 ms，前台零掉帧 | 固定4-Worker Pool标量保序，同时rAF标准场景，dropped frame=0 |
-| GLB解码 | <5 ms | §12.2方法 |
+| GLB解码 | <5 ms | §12.2方法（GLB解析+Meshopt缓冲区解码p95，R2-1阻断） |
 | 常态/剖视Draw Calls | <=28 | renderer.info或等效pass统计，阴影/后处理另列 |
 | 参数化几何CPU重建 | 0 ms、0次rebuild | builder计数不增加，只更新<16 float uniform |
 | GPU帧 | 1080p/1440p<=3.5 ms | timestamp query，Balanced参考档 |
@@ -1228,3 +1228,4 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 3. **绝对性能依赖固定硬件（v5.1 勘误校准）**，§0 严格标量求值顺序下 `3,072,000 × 2.5 μs / 8 = 960 ms` 与早期 `150 ms` / `600 ms` 存在算术冲突；标量保序合并门禁校准为 6C/12T 参考机 8 线程原生扫掠 `<= 850 ms`（8P 核 `<= 750 ms`）、Web 4-Worker Pool `<= 2200 ms`，生命周期门禁以确定性对象/句柄零增长配合清除 ResourceTiming 干扰后的多轮双次 GC 堆斜率（`< 512 B/轮`）及单会话缓存上限（`<= 128`）校验。
 4. **v0.8快照并非完整检查点**；v5显式补入solverFailureSteps、rackSlope、previousVisual、scheduler和制动温度，回放不能只用144/30显示帧恢复积分。
 5. **历史文档与v0.8源码有旧值差异**，迁移以3ef35ad源码和本文为准，不能回退旧几何或旧heavyBrake时长。
+6. **离线资产预算、拓扑分类与阶段门禁归属（v5.2 / R2-0 校准）**：`v0.8.0` 无 UV/切线/贴花的 9 分件裸 `deflate` 资产已为 `154.27 KiB`，且 `EXT_meshopt_compression` 不含熵编码，补齐三平面分裂 UV、MikkTSpace 切线、`aZoneId`、18 处贴花与 4 处表面附着件后，车身 `.glb` 校准为原始 `<= 600 KiB` 且 `gzip -9 <= 280 KiB`；全仓 25 项程序化贴图离线化（含 POT 拉花图集与通道合并）加确定性压缩软灯箱环境包与 `manifest.v1.json` 总预算校准为 `<= 1,400 KiB`；几何健康区分 `closedShell` 闭合流形与 `decalPatch` 开放贴花片；浏览器零启动烘焙/内部悬架包络与 PWA/Tauri 断网门禁分别归口 R3 与 R5 阻断，确保 R2 纯离线独立闭环。
