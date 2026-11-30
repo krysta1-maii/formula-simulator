@@ -57,6 +57,11 @@ fn invalid_frame(message: &'static str) -> JsValue {
     error_value(ApiError::new("E_BAD_FRAME_VIEW", message))
 }
 
+#[inline(never)]
+fn str_js(result: crate::instance::ApiResult<String>) -> Result<String, JsValue> {
+    result.map_err(error_value)
+}
+
 #[wasm_bindgen(js_name = init)]
 pub fn wasm_init() -> u32 {
     registry::init()
@@ -76,12 +81,12 @@ pub fn wasm_create_instance(
 
 #[wasm_bindgen(js_name = instance_info)]
 pub fn wasm_instance_info(handle: u32) -> Result<String, JsValue> {
-    registry::instance_info(handle).map_err(error_value)
+    str_js(registry::instance_info(handle))
 }
 
 #[wasm_bindgen(js_name = trim)]
 pub fn wasm_trim(handle: u32) -> Result<String, JsValue> {
-    registry::trim(handle).map_err(error_value)
+    str_js(registry::trim(handle))
 }
 
 #[wasm_bindgen(js_name = configure)]
@@ -91,18 +96,17 @@ pub fn wasm_configure(
     expected_geometry_revision: f64,
     expected_setup_revision: f64,
 ) -> Result<String, JsValue> {
-    registry::configure(
+    str_js(registry::configure(
         handle,
         patch_json,
         expected_geometry_revision,
         expected_setup_revision,
-    )
-    .map_err(error_value)
+    ))
 }
 
 #[wasm_bindgen(js_name = set_input)]
 pub fn wasm_set_input(handle: u32, patch_json: &str) -> Result<String, JsValue> {
-    registry::set_input(handle, patch_json).map_err(error_value)
+    str_js(registry::set_input(handle, patch_json))
 }
 
 #[wasm_bindgen(js_name = step)]
@@ -160,12 +164,12 @@ pub fn wasm_extension_frame_ptr(handle: u32) -> Result<u32, JsValue> {
 
 #[wasm_bindgen(js_name = capture_snapshot)]
 pub fn wasm_capture_snapshot(handle: u32) -> Result<String, JsValue> {
-    registry::capture_snapshot(handle).map_err(error_value)
+    str_js(registry::capture_snapshot(handle))
 }
 
 #[wasm_bindgen(js_name = open_replay)]
 pub fn wasm_open_replay(handle: u32, request_json: &str) -> Result<String, JsValue> {
-    registry::open_replay(handle, request_json).map_err(error_value)
+    str_js(registry::open_replay(handle, request_json))
 }
 
 #[wasm_bindgen(js_name = seek_replay)]
@@ -174,42 +178,42 @@ pub fn wasm_seek_replay(
     replay_session_id: &str,
     sample_index: u32,
 ) -> Result<String, JsValue> {
-    registry::seek_replay(handle, replay_session_id, sample_index).map_err(error_value)
+    str_js(registry::seek_replay(handle, replay_session_id, sample_index))
 }
 
 #[wasm_bindgen(js_name = close_replay)]
 pub fn wasm_close_replay(handle: u32, replay_session_id: &str) -> Result<String, JsValue> {
-    registry::close_replay(handle, replay_session_id).map_err(error_value)
+    str_js(registry::close_replay(handle, replay_session_id))
 }
 
 #[wasm_bindgen(js_name = step_forward)]
 pub fn wasm_step_forward(handle: u32, replay_session_id: &str) -> Result<String, JsValue> {
-    registry::step_forward(handle, replay_session_id).map_err(error_value)
+    str_js(registry::step_forward(handle, replay_session_id))
 }
 
 #[wasm_bindgen(js_name = step_backward)]
 pub fn wasm_step_backward(handle: u32, replay_session_id: &str) -> Result<String, JsValue> {
-    registry::step_backward(handle, replay_session_id).map_err(error_value)
+    str_js(registry::step_backward(handle, replay_session_id))
 }
 
 #[wasm_bindgen(js_name = sweep_apply)]
 pub fn wasm_sweep_apply(handle: u32, request_json: &str) -> Result<String, JsValue> {
-    registry::sweep_apply(handle, request_json).map_err(error_value)
+    str_js(registry::sweep_apply(handle, request_json))
 }
 
 #[wasm_bindgen(js_name = reset)]
 pub fn wasm_reset(handle: u32) -> Result<String, JsValue> {
-    registry::reset(handle).map_err(error_value)
+    str_js(registry::reset(handle))
 }
 
 #[wasm_bindgen(js_name = resetDynamics)]
 pub fn wasm_reset_dynamics(handle: u32) -> Result<String, JsValue> {
-    registry::reset_dynamics(handle).map_err(error_value)
+    str_js(registry::reset_dynamics(handle))
 }
 
 #[wasm_bindgen(js_name = run_sweep)]
 pub fn wasm_run_sweep(handle: u32, request_json: &str) -> Result<String, JsValue> {
-    crate::sweep::run_sweep(handle, request_json).map_err(error_value)
+    str_js(crate::sweep::run_sweep(handle, request_json))
 }
 
 #[wasm_bindgen(js_name = run_sweep_cell)]
@@ -218,17 +222,17 @@ pub fn wasm_run_sweep_cell(
     request_json: &str,
     cell_index: u32,
 ) -> Result<String, JsValue> {
-    crate::sweep::run_sweep_cell(handle, request_json, cell_index).map_err(error_value)
+    str_js(crate::sweep::run_sweep_cell(handle, request_json, cell_index))
 }
 
 #[wasm_bindgen(js_name = sweep_template)]
 pub fn wasm_sweep_template(handle: u32, request_json: &str) -> Result<String, JsValue> {
-    crate::sweep::sweep_template(handle, request_json).map_err(error_value)
+    str_js(crate::sweep::sweep_template(handle, request_json))
 }
 
 #[wasm_bindgen(js_name = sweep_template_standalone)]
 pub fn wasm_sweep_template_standalone(handle: u32, request_json: &str) -> Result<String, JsValue> {
-    crate::sweep::sweep_template_standalone(handle, request_json).map_err(error_value)
+    str_js(crate::sweep::sweep_template_standalone(handle, request_json))
 }
 
 #[wasm_bindgen(js_name = run_sweep_cell_standalone)]
@@ -237,7 +241,11 @@ pub fn wasm_run_sweep_cell_standalone(
     request_json: &str,
     cell_index: u32,
 ) -> Result<String, JsValue> {
-    crate::sweep::run_sweep_cell_standalone(handle, request_json, cell_index).map_err(error_value)
+    str_js(crate::sweep::run_sweep_cell_standalone(
+        handle,
+        request_json,
+        cell_index,
+    ))
 }
 
 #[wasm_bindgen(js_name = sweep_template_detached)]
@@ -246,8 +254,11 @@ pub fn wasm_sweep_template_detached(
     physics_hash: &str,
     experiment_hash: &str,
 ) -> Result<String, JsValue> {
-    crate::sweep::sweep_template_detached(request_json, physics_hash, experiment_hash)
-        .map_err(error_value)
+    str_js(crate::sweep::sweep_template_detached(
+        request_json,
+        physics_hash,
+        experiment_hash,
+    ))
 }
 
 #[wasm_bindgen(js_name = run_sweep_cell_detached)]
@@ -257,8 +268,12 @@ pub fn wasm_run_sweep_cell_detached(
     physics_hash: &str,
     experiment_hash: &str,
 ) -> Result<String, JsValue> {
-    crate::sweep::run_sweep_cell_detached(request_json, cell_index, physics_hash, experiment_hash)
-        .map_err(error_value)
+    str_js(crate::sweep::run_sweep_cell_detached(
+        request_json,
+        cell_index,
+        physics_hash,
+        experiment_hash,
+    ))
 }
 
 #[wasm_bindgen(js_name = register_sweep_result)]
@@ -296,6 +311,35 @@ pub fn wasm_prepare_sweep_cell_detached(
 ) -> Result<bool, JsValue> {
     crate::sweep::prepare_sweep_cell_detached(request_json, physics_hash, experiment_hash)
         .map_err(error_value)
+}
+
+#[wasm_bindgen(js_name = prepare_sweep_grid_detached)]
+pub fn wasm_prepare_sweep_grid_detached(
+    request_json: &str,
+    physics_hash: &str,
+    experiment_hash: &str,
+) -> Result<u32, JsValue> {
+    crate::sweep::prepare_sweep_grid_detached(request_json, physics_hash, experiment_hash)
+        .map_err(error_value)
+}
+
+#[wasm_bindgen(js_name = run_sweep_cell_into)]
+pub fn wasm_run_sweep_cell_into(
+    grid_handle: u32,
+    cell_index: u32,
+    out: &Float64Array,
+) -> Result<u32, JsValue> {
+    let mut buf = [0.0_f64; 16];
+    let len = (out.length() as usize).min(buf.len());
+    let written = crate::sweep::run_sweep_cell_into_slice(grid_handle, cell_index, &mut buf[..len])
+        .map_err(error_value)?;
+    copy_f64_to_js(out, &buf[..written as usize]);
+    Ok(written)
+}
+
+#[wasm_bindgen(js_name = dispose_sweep_grid)]
+pub fn wasm_dispose_sweep_grid(grid_handle: u32) -> bool {
+    crate::sweep::dispose_sweep_grid(grid_handle)
 }
 
 #[wasm_bindgen(js_name = cancel)]

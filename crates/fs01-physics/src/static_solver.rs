@@ -1,7 +1,7 @@
 use crate::{
     config::{FlatStateV08, DEG, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, GRAVITY, RAD},
     road::{compute_road_frame, RoadFrame},
-    suspension::{solve_corner, suspension_build, CornerSeed, CornerSolution, SuspensionGeometry},
+    suspension::{suspension_build, CornerSeed, CornerSolution, SuspensionGeometry},
 };
 use fs01_math::{scalar, Mat3, Quat, Scalar, Vec3};
 
@@ -359,8 +359,12 @@ fn evaluate_static(
     }
     let mut rocker_angles = [0.0; 4];
     let mut raw = [0.0; 4];
+    let nb = crate::suspension::body_normal(quat);
+    let mut solution = CornerSolution::empty();
     for (i, corner) in geometry.corners.iter().enumerate() {
-        let solution = solve_corner(corner, body_pos, quat, 0.0, seeds[i], true, 0.0);
+        crate::suspension::solve_corner_into(
+            corner, body_pos, quat, nb, 0.0, seeds[i], true, 0.0, &mut solution,
+        );
         seeds[i] = Some(solution.seed);
         rocker_angles[i] = solution.rocker_angle;
         let s_th = solution
@@ -849,8 +853,10 @@ pub fn compute_static_with_suspension(
     let mut roll_stiffness_spring = 0.0;
     let mut pitch_stiffness = 0.0;
     for i in 0..4 {
-        roll_stiffness_spring += spring_rates[i] * scalar::pow(wheels[i].z - z_cg, 2.0);
-        pitch_stiffness += spring_rates[i] * scalar::pow(wheels[i].x - x_cg, 2.0);
+        let dz = wheels[i].z - z_cg;
+        let dx = wheels[i].x - x_cg;
+        roll_stiffness_spring += spring_rates[i] * (dz * dz);
+        pitch_stiffness += spring_rates[i] * (dx * dx);
     }
     let roll_stiffness = roll_stiffness_spring + arb_roll_stiffness;
     let front_roll_stiffness =
@@ -1216,6 +1222,7 @@ pub fn run_self_tests(source: &FlatStateV08) -> [SelfTest; 14] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::suspension::solve_corner;
 
     #[test]
     fn default_static_reference_matches_v08_baseline() {

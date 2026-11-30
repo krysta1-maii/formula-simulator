@@ -8,7 +8,7 @@ import {
 /** The subset used by the pool; PhysicsWorkerClient is structurally assignable. */
 export type SweepPoolClient = Pick<
   PhysicsWorkerClient, 'init' | 'startSweep' | 'cancelSweep' | 'dispose'
->;
+> & Partial<Pick<PhysicsWorkerClient, 'prepareSweepGrid' | 'runSweepCellFast' | 'disposeSweepGrid'>>;
 
 export interface SweepWorkerContext {
   readonly client: SweepPoolClient;
@@ -59,6 +59,8 @@ export interface SweepWorkerAdapter {
   cancel?(context: SweepWorkerContext, runId: string): void | Promise<void>;
   /** Called once when a retained result is released or the pool is disposed. */
   recycleResult?(result: SweepResultV1): void | Promise<void>;
+  /** Releases adapter state allocated for one run once all workers stop. */
+  finishRun?(runId: string): void | Promise<void>;
   /** Releases adapter state before the corresponding client is disposed. */
   dispose?(context: SweepWorkerContext): void | Promise<void>;
 }
@@ -274,6 +276,7 @@ export class SweepWorkerPool {
     } finally {
       run.finalized = true;
       run.settled = true;
+      await Promise.resolve(this.adapter.finishRun?.(run.request.runId)).catch(() => undefined);
       if (this.active === run) this.active = null;
     }
   }

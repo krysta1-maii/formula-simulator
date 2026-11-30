@@ -1371,6 +1371,106 @@ struct CruiseSolution {
     rear_traction_saturated: bool,
 }
 
+struct NewtonTrimSpec {
+    n: usize,
+    r0: Scalar,
+    solve_beta: bool,
+    norm_tol: Scalar,
+    max_iter: usize,
+    active: [usize; 6],
+    res_idx: [usize; 6],
+    eps: [Scalar; 6],
+    max_step: [Scalar; 6],
+    clamp_min: [Scalar; 6],
+    clamp_max: [Scalar; 6],
+}
+
+#[inline(never)]
+fn damped_newton_trim(
+    scratch: &mut Scratch<'_>,
+    v0: Scalar,
+    mut z: [Scalar; 6],
+    spec: &NewtonTrimSpec,
+) -> ([Scalar; 6], EvalPack, Scalar, u32) {
+    let n = spec.n;
+    let mut current = evaluate_candidate(scratch, v0, spec.r0, z, spec.solve_beta);
+    let mut candidate = EvalPack::empty();
+    let mut residual = [0.0; 6];
+    for row in 0..n {
+        residual[row] = current.res6[spec.res_idx[row]];
+    }
+    let mut norm = residual_norm(&residual[..n]);
+    let mut iterations = 0u32;
+    for iter in 0..spec.max_iter {
+        if norm < spec.norm_tol {
+            break;
+        }
+        iterations = iter as u32 + 1;
+        let mut augmented = [[0.0; 6]; 6];
+        let mut right = [0.0; 6];
+        for row in 0..n {
+            right[row] = -residual[row];
+        }
+        for column in 0..n {
+            let mut perturbed_z = z;
+            perturbed_z[spec.active[column]] += spec.eps[column];
+            evaluate_candidate_into(
+                scratch,
+                v0,
+                spec.r0,
+                perturbed_z,
+                spec.solve_beta,
+                &mut candidate,
+            );
+            for row in 0..n {
+                augmented[row][column] =
+                    (candidate.res6[spec.res_idx[row]] - residual[row]) / spec.eps[column];
+            }
+        }
+        if !solve_linear_n(n, &mut augmented, &mut right) {
+            break;
+        }
+        let mut step_scale = 1.0;
+        for column in 0..n {
+            if right[column].abs() > spec.max_step[column] {
+                step_scale =
+                    scalar::js_min(step_scale, spec.max_step[column] / right[column].abs());
+            }
+        }
+        let mut accepted = false;
+        for line_search in 0..6 {
+            let alpha = step_scale * scalar::pow(0.5, line_search as Scalar);
+            let mut trial_z = z;
+            for column in 0..n {
+                let idx = spec.active[column];
+                trial_z[idx] = scalar::clamp(
+                    trial_z[idx] + alpha * right[column],
+                    spec.clamp_min[column],
+                    spec.clamp_max[column],
+                );
+            }
+            evaluate_candidate_into(scratch, v0, spec.r0, trial_z, spec.solve_beta, &mut candidate);
+            let mut trial_residual = [0.0; 6];
+            for row in 0..n {
+                trial_residual[row] = candidate.res6[spec.res_idx[row]];
+            }
+            let trial_norm = residual_norm(&trial_residual[..n]);
+            if trial_norm < norm {
+                z = trial_z;
+                current = candidate;
+                residual = trial_residual;
+                norm = trial_norm;
+                accepted = true;
+                break;
+            }
+        }
+        if !accepted {
+            break;
+        }
+    }
+    (z, current, norm, iterations)
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn solve_cruise(
     scratch: &mut Scratch<'_>,
@@ -1431,66 +1531,20 @@ fn solve_cruise(
         };
         z[0] = reference.heave - est_down / heave_stiffness;
     }
-    let active = [0usize, 1, 2, 5];
-    let residual_indices = [0usize, 1, 3, 5];
-    let eps = [1e-5, 1e-5, 1e-5, 1e-4];
-    let max_step = [0.018, 0.02, 0.02, 0.30];
-    let mut current = evaluate_candidate(scratch, v0, 0.0, z, false);
-    let mut candidate = EvalPack::empty();
-    let mut residual = residual_indices.map(|index| current.res6[index]);
-    let mut norm = residual_norm(&residual);
-    let mut iterations = 0u32;
-    for iter in 0..max_iter {
-        if norm < 1e-5 {
-            break;
-        }
-        iterations = iter as u32 + 1;
-        let mut jacobian = [[0.0; 4]; 4];
-        for column in 0..4 {
-            let mut perturbed_z = z;
-            perturbed_z[active[column]] += eps[column];
-            evaluate_candidate_into(scratch, v0, 0.0, perturbed_z, false, &mut candidate);
-            for row in 0..4 {
-                jacobian[row][column] =
-                    (candidate.res6[residual_indices[row]] - residual[row]) / eps[column];
-            }
-        }
-        let Some(delta) = solve_linear(jacobian, residual.map(|value| -value)) else {
-            break;
-        };
-        let mut step_scale = 1.0;
-        for column in 0..4 {
-            if delta[column].abs() > max_step[column] {
-                step_scale = scalar::js_min(step_scale, max_step[column] / delta[column].abs());
-            }
-        }
-        let mut accepted = false;
-        for line_search in 0..6 {
-            let alpha = step_scale * scalar::pow(0.5, line_search as Scalar);
-            let mut trial_z = z;
-            for column in 0..4 {
-                trial_z[active[column]] += alpha * delta[column];
-            }
-            trial_z[0] = scalar::clamp(trial_z[0], -0.12, 0.12);
-            trial_z[1] = scalar::clamp(trial_z[1], -0.18, 0.18);
-            trial_z[2] = scalar::clamp(trial_z[2], -0.18, 0.18);
-            trial_z[5] = scalar::clamp(trial_z[5], -0.2, 1.8);
-            evaluate_candidate_into(scratch, v0, 0.0, trial_z, false, &mut candidate);
-            let trial_residual = residual_indices.map(|index| candidate.res6[index]);
-            let trial_norm = residual_norm(&trial_residual);
-            if trial_norm < norm {
-                z = trial_z;
-                current = candidate;
-                residual = trial_residual;
-                norm = trial_norm;
-                accepted = true;
-                break;
-            }
-        }
-        if !accepted {
-            break;
-        }
-    }
+    let spec = NewtonTrimSpec {
+        n: 4,
+        r0: 0.0,
+        solve_beta: false,
+        norm_tol: 1e-5,
+        max_iter,
+        active: [0, 1, 2, 5, 0, 0],
+        res_idx: [0, 1, 3, 5, 0, 0],
+        eps: [1e-5, 1e-5, 1e-5, 1e-4, 0.0, 0.0],
+        max_step: [0.018, 0.02, 0.02, 0.30, 0.0, 0.0],
+        clamp_min: [-0.12, -0.18, -0.18, -0.2, 0.0, 0.0],
+        clamp_max: [0.12, 0.18, 0.18, 1.8, 0.0, 0.0],
+    };
+    let (z, current, norm, iterations) = damped_newton_trim(scratch, v0, z, &spec);
     let power_limited = z[5] > 1.0005;
     let solver_failed = !current.solver_ok;
     let base_converged =
@@ -1555,65 +1609,21 @@ fn solve_corner_point(
     max_iter: usize,
 ) -> CornerSolution {
     let r0 = -(lat_g * GRAVITY) / v0;
-    let mut z = warm;
-    let eps = [1e-5, 1e-5, 1e-5, 1e-5, 1e-5, 1e-4];
-    let max_step = [0.015, 0.02, 0.03, 0.04, 0.006, 0.25];
-    let mut current = evaluate_candidate(scratch, v0, r0, z, true);
-    let mut candidate = EvalPack::empty();
-    let mut residual = current.res6;
-    let mut norm = residual_norm(&residual);
-    let mut iterations = 0u32;
-    for iter in 0..max_iter {
-        if norm < 1e-4 {
-            break;
-        }
-        iterations = iter as u32 + 1;
-        let mut jacobian = [[0.0; 6]; 6];
-        for column in 0..6 {
-            let mut perturbed_z = z;
-            perturbed_z[column] += eps[column];
-            evaluate_candidate_into(scratch, v0, r0, perturbed_z, true, &mut candidate);
-            for row in 0..6 {
-                jacobian[row][column] = (candidate.res6[row] - residual[row]) / eps[column];
-            }
-        }
-        let Some(delta) = solve_linear(jacobian, residual.map(|value| -value)) else {
-            break;
-        };
-        let mut step_scale = 1.0;
-        for column in 0..6 {
-            if delta[column].abs() > max_step[column] {
-                step_scale = scalar::js_min(step_scale, max_step[column] / delta[column].abs());
-            }
-        }
-        let mut accepted = false;
-        for line_search in 0..6 {
-            let alpha = step_scale * scalar::pow(0.5, line_search as Scalar);
-            let mut trial_z = z;
-            for column in 0..6 {
-                trial_z[column] += alpha * delta[column];
-            }
-            trial_z[0] = scalar::clamp(trial_z[0], -0.12, 0.12);
-            trial_z[1] = scalar::clamp(trial_z[1], -0.18, 0.18);
-            trial_z[2] = scalar::clamp(trial_z[2], -0.22, 0.22);
-            trial_z[3] = scalar::clamp(trial_z[3], -0.35, 0.35);
-            trial_z[4] = scalar::clamp(trial_z[4], -TRIM_MAX_RACK_M, TRIM_MAX_RACK_M);
-            trial_z[5] = scalar::clamp(trial_z[5], -0.1, 1.6);
-            evaluate_candidate_into(scratch, v0, r0, trial_z, true, &mut candidate);
-            let trial_norm = residual_norm(&candidate.res6);
-            if trial_norm < norm {
-                z = trial_z;
-                current = candidate;
-                residual = candidate.res6;
-                norm = trial_norm;
-                accepted = true;
-                break;
-            }
-        }
-        if !accepted {
-            break;
-        }
-    }
+    let z = warm;
+    let spec = NewtonTrimSpec {
+        n: 6,
+        r0,
+        solve_beta: true,
+        norm_tol: 1e-4,
+        max_iter,
+        active: [0, 1, 2, 3, 4, 5],
+        res_idx: [0, 1, 2, 3, 4, 5],
+        eps: [1e-5, 1e-5, 1e-5, 1e-5, 1e-5, 1e-4],
+        max_step: [0.015, 0.02, 0.03, 0.04, 0.006, 0.25],
+        clamp_min: [-0.12, -0.18, -0.22, -0.35, -TRIM_MAX_RACK_M, -0.1],
+        clamp_max: [0.12, 0.18, 0.22, 0.35, TRIM_MAX_RACK_M, 1.6],
+    };
+    let (z, current, norm, iterations) = damped_newton_trim(scratch, v0, z, &spec);
     let steer_deg = current.front_steer_rad * RAD;
     let mut max_usage = 0.0;
     let mut min_load = Scalar::INFINITY;
@@ -1746,7 +1756,7 @@ fn pack_result(
     achieved_lat_g: Scalar,
     max_lat_g: Scalar,
     feasible: bool,
-    failure: Option<Failure>,
+    failure: Option<&Failure>,
     solution: &CornerSolution,
 ) -> TrimResult {
     let z = solution.z;
@@ -1945,7 +1955,7 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
             0.0,
             0.0,
             false,
-            Some(Failure {
+            Some(&Failure {
                 reason: TrimReason::Unsupported,
                 axle: None,
                 label: build_label(|output| {
@@ -1993,47 +2003,11 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
             &solution,
         );
     }
-    if is_straight {
-        if !cruise.converged {
-            let failure = classify_cruise_failure(&cruise);
-            let mut z = cruise.z;
-            z[5] = scalar::clamp(z[5], 0.0, 1.0);
-            let eval_pack = evaluate_candidate(&mut scratch, v0, 0.0, z, false);
-            let solution = CornerSolution {
-                z,
-                eval_pack,
-                residual: residual_norm(&eval_pack.res6),
-                ..CornerSolution::from_cruise(&cruise)
-            };
-            return pack_result(
-                Regime::Cruise,
-                scratch.latest_aero,
-                speed_kph,
-                0.0,
-                0.0,
-                0.0,
-                false,
-                Some(failure),
-                &solution,
-            );
-        }
-        return pack_result(
-            Regime::Cruise,
-            scratch.latest_aero,
-            speed_kph,
-            0.0,
-            0.0,
-            0.0,
-            true,
-            None,
-            &CornerSolution::from_cruise(&cruise),
-        );
-    }
-    if !cruise.base_converged {
+    if (is_straight && !cruise.converged) || (!is_straight && !cruise.base_converged) {
         let failure = classify_cruise_failure(&cruise);
         let mut z = cruise.z;
         z[5] = scalar::clamp(z[5], 0.0, 1.0);
-        let eval_pack = if z[5] != cruise.z[5] {
+        let eval_pack = if is_straight || z[5] != cruise.z[5] {
             evaluate_candidate(&mut scratch, v0, 0.0, z, false)
         } else {
             cruise.eval_pack
@@ -2045,15 +2019,32 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
             ..CornerSolution::from_cruise(&cruise)
         };
         return pack_result(
-            Regime::Corner,
+            if is_straight {
+                Regime::Cruise
+            } else {
+                Regime::Corner
+            },
             scratch.latest_aero,
             speed_kph,
-            target_lat_g,
+            if is_straight { 0.0 } else { target_lat_g },
             0.0,
             0.0,
             false,
-            Some(failure),
+            Some(&failure),
             &solution,
+        );
+    }
+    if is_straight {
+        return pack_result(
+            Regime::Cruise,
+            scratch.latest_aero,
+            speed_kph,
+            0.0,
+            0.0,
+            0.0,
+            true,
+            None,
+            &CornerSolution::from_cruise(&cruise),
         );
     }
 
@@ -2157,7 +2148,7 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
         achieved,
         max_lat_g,
         false,
-        Some(failure),
+        Some(&failure),
         &final_solution,
     )
 }

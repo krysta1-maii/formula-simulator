@@ -25,8 +25,8 @@ pub use registry::{
     step_backward, step_forward, sweep_apply, trim,
 };
 pub use sweep::{
-    cancel, prepare_sweep_cell, prepare_sweep_cell_detached,
-    register_sweep_result_packed as register_sweep_result, run_sweep, run_sweep_cell,
-    run_sweep_cell_detached, run_sweep_cell_standalone, sweep_template, sweep_template_detached,
-    sweep_template_standalone,
+    cancel, dispose_sweep_grid, prepare_sweep_cell, prepare_sweep_cell_detached,
+    prepare_sweep_grid_detached, register_sweep_result_packed as register_sweep_result, run_sweep,
+    run_sweep_cell, run_sweep_cell_detached, run_sweep_cell_into_slice, run_sweep_cell_standalone,
+    sweep_template, sweep_template_detached, sweep_template_standalone,
 };

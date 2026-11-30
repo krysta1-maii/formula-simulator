@@ -46,6 +46,9 @@ export interface WasmBindings {
   ): string;
   prepare_sweep_cell(handle: number, requestJson: string): boolean;
   prepare_sweep_cell_detached(requestJson: string, physicsHash: string, experimentHash: string): boolean;
+  prepare_sweep_grid_detached(requestJson: string, physicsHash: string, experimentHash: string): number;
+  run_sweep_cell_into(gridHandle: number, cellIndex: number, out: Float64Array): number;
+  dispose_sweep_grid(gridHandle: number): boolean;
   register_sweep_result(
     handle: number, requestJson: string, runId: string,
     statusCode: number, completedCount: number, packedWords: Float64Array,
@@ -171,6 +174,9 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   private readonly cooperativeCancellations = new Set<string>();
   private readonly pendingSweepCancellations = new Set<string>();
   private readonly preparedSweepRequests = new Set<string>();
+  private readonly preparedGridHandles = new Map<string, number>();
+  private gridSequence = 0;
+  private cellScratch: Float64Array | null = null;
 
   constructor(loadBindings: () => Promise<WasmBindings>) {
     this.loadBindings = loadBindings;
@@ -335,6 +341,18 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     this.cooperativeCancellations.clear();
     this.pendingSweepCancellations.clear();
     this.preparedSweepRequests.clear();
+    const gridHandles = [...this.preparedGridHandles.values()];
+    this.preparedGridHandles.clear();
+    this.cellScratch = null;
+    if (bindings) {
+      for (const gridHandle of gridHandles) {
+        try {
+          bindings.dispose_sweep_grid(gridHandle);
+        } catch {
+          // Ignore grid cleanup errors during disposal.
+        }
+      }
+    }
     if (bindings && handle !== null) {
       try {
         this.call(bindings, 'dispose', false, () => bindings.dispose(handle));
@@ -384,6 +402,12 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
         return this.closeReplay(request, context);
       case 'sweepApply':
         return this.applySweepCell(request, context);
+      case 'sweepGridPrepare':
+        return this.prepareSweepGridFast(request, context);
+      case 'sweepCellFast':
+        return this.executeSweepCellFast(request, context);
+      case 'sweepGridDispose':
+        return this.disposeSweepGridFast(request, context);
       default:
         throw new ProtocolException('E_BAD_MESSAGE',
           `${request.type} is handled by the Worker runtime, not the WASM adapter`);
@@ -674,6 +698,63 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   ): SweepResultV1 {
     return this.decodeSweepResult(this.call(context.bindings, 'run_sweep_cell', true,
       () => context.bindings.run_sweep_cell(context.handle, JSON.stringify(request), cellIndex)));
+  }
+
+  private prepareSweepGridFast(
+    request: WorkerRequest, context: AdapterContext,
+  ): { gridId: string } {
+    const payload = record(request.payload, 'sweepGridPrepare');
+    const sweepRequest = validateSweepRequest(payload.request);
+    const physicsHash = payload.physicsConfigHash;
+    const experimentHash = payload.experimentConfigHash;
+    if (typeof physicsHash !== 'string' || !physicsHash
+        || typeof experimentHash !== 'string' || !experimentHash) {
+      throw new ProtocolException('E_SWEEP_INVALID', 'Detached sweep requires both identity hashes');
+    }
+    const gridHandle = this.call(context.bindings, 'prepare_sweep_grid_detached', false,
+      () => context.bindings.prepare_sweep_grid_detached(
+        JSON.stringify(sweepRequest), physicsHash, experimentHash));
+    const gridId = `grid:${++this.gridSequence}`;
+    this.preparedGridHandles.set(gridId, gridHandle);
+    return { gridId };
+  }
+
+  private executeSweepCellFast(
+    request: WorkerRequest, context: AdapterContext,
+  ): { cellIndex: number; words: ArrayBuffer } {
+    if (this.activeSweep) throw new ProtocolException('E_BUSY', 'A cooperative sweep is active');
+    const payload = record(request.payload, 'sweepCellFast');
+    const gridId = payload.gridId;
+    const cellIndex = payload.cellIndex;
+    if (typeof gridId !== 'string' || !gridId) {
+      throw new ProtocolException('E_BAD_MESSAGE', 'sweepCellFast.gridId must be a non-empty string');
+    }
+    const gridHandle = this.preparedGridHandles.get(gridId);
+    if (gridHandle === undefined) {
+      throw new ProtocolException('E_NOT_READY', `Unknown prepared sweep grid: ${gridId}`);
+    }
+    if (!Number.isSafeInteger(cellIndex) || (cellIndex as number) < 0 || (cellIndex as number) > 0xffff_ffff) {
+      throw new ProtocolException('E_SWEEP_INVALID', 'cellIndex must be a non-negative uint32 integer');
+    }
+    const scratch = (this.cellScratch ??= new Float64Array(16));
+    const written = this.call(context.bindings, 'run_sweep_cell_into', true,
+      () => context.bindings.run_sweep_cell_into(gridHandle, cellIndex as number, scratch));
+    return { cellIndex: cellIndex as number, words: scratch.slice(0, written).buffer };
+  }
+
+  private disposeSweepGridFast(request: WorkerRequest, context: AdapterContext): null {
+    const payload = record(request.payload, 'sweepGridDispose');
+    const gridId = payload.gridId;
+    if (typeof gridId !== 'string' || !gridId) {
+      throw new ProtocolException('E_BAD_MESSAGE', 'sweepGridDispose.gridId must be a non-empty string');
+    }
+    const gridHandle = this.preparedGridHandles.get(gridId);
+    if (gridHandle !== undefined) {
+      this.preparedGridHandles.delete(gridId);
+      this.call(context.bindings, 'dispose_sweep_grid', false,
+        () => context.bindings.dispose_sweep_grid(gridHandle));
+    }
+    return null;
   }
 
   private startCooperativeSweep(

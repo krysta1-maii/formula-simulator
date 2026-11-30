@@ -563,6 +563,9 @@ pub fn acos(value: Scalar) -> Scalar {
 #[cfg(target_arch = "wasm32")]
 #[inline]
 pub fn atan2(y: Scalar, x: Scalar) -> Scalar {
+    if y == 0.0 && x > 0.0 {
+        return y;
+    }
     js_sys::Math::atan2(y, x)
 }
 
@@ -801,6 +804,9 @@ pub fn tanh(value: Scalar) -> Scalar {
 #[cfg(target_arch = "wasm32")]
 #[inline]
 pub fn exp(x: Scalar) -> Scalar {
+    if x == 0.0 {
+        return 1.0;
+    }
     js_sys::Math::exp(x)
 }
 

@@ -119,9 +119,27 @@ assert(swept.cellTrimBytes[0].length === 16, 'trim binary64 bytes');
 const template = JSON.parse(wasm.sweep_template(handle, request('pool-template')));
 assert(template.completedCount === 0 && template.cellStatus.length === 256, 'sweep template');
 const beforeCell = wasm.capture_snapshot(handle);
-const poolCell = JSON.parse(wasm.run_sweep_cell(handle, request('pool-cell'), 17));
+const reqJson = request('pool-cell');
+const poolCell = JSON.parse(wasm.run_sweep_cell(handle, reqJson, 17));
 assert(poolCell.completedCount === 1 && poolCell.cellStatus[17] !== 3, 'single sweep cell');
 assert(poolCell.cellStatus[16] === 3 && poolCell.cellStatus[18] === 3, 'other cells pending');
+const gridHandle = wasm.prepare_sweep_grid_detached(
+  reqJson,
+  info.ack.physicsConfigHash,
+  info.ack.experimentConfigHash,
+);
+const fastOut = new Float64Array(16);
+const written = wasm.run_sweep_cell_into(gridHandle, 17, fastOut);
+assert(written === 6, 'binary sweep cell length');
+assert(fastOut[0] === poolCell.cellStatus[17], 'binary sweep cell status');
+assert(Object.is(fastOut[1], poolCell.cellTrim[17].achievedLatG), 'binary trim achievedLatG');
+assert(Object.is(fastOut[2], poolCell.cellTrim[17].maxLatG), 'binary trim maxLatG');
+assert(
+  Object.is(fastOut[4], poolCell.metrics[0].values[17])
+    && Object.is(fastOut[5], poolCell.metrics[1].values[17]),
+  'binary sweep metrics bitwise match',
+);
+assert(wasm.dispose_sweep_grid(gridHandle) && !wasm.dispose_sweep_grid(gridHandle), 'dispose sweep grid');
 assert(wasm.capture_snapshot(handle) === beforeCell, 'single cell live isolation');
 assert(wasm.cancel('node-precancel'), 'precancel token');
 const cancelled = JSON.parse(wasm.run_sweep(handle, request('node-precancel')));

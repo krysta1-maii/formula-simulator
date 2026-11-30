@@ -84,7 +84,7 @@ case "${mode}" in
     fi
 
     wasm_opt_flags=(
-      -Oz
+      -Os
       --converge
       --enable-simd
       --enable-bulk-memory

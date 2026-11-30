@@ -536,7 +536,7 @@ impl ReplaySnapshot {
             return Err(ReplayError::Incompatible);
         }
         let state = self.state;
-        let finite = [
+        let finite = all_finite(&[
             self.t,
             state.position.x,
             state.position.y,
@@ -563,23 +563,20 @@ impl ReplaySnapshot {
             self.scheduler.last_advance,
             self.scheduler.time_scale,
             self.scheduler.advance_carry,
-        ]
-        .into_iter()
-        .all(Scalar::is_finite);
+        ]);
         let arrays_finite = [
-            state.wheel_omega,
-            state.wheel_angle,
-            self.tire_state.kappa,
-            self.tire_state.sigma_y,
-            self.road_height,
-            self.road_vel,
-            self.previous_visual.wheel_angle,
-            self.brake_disc_temp_c,
-            self.initial_residual,
+            &state.wheel_omega[..],
+            &state.wheel_angle[..],
+            &self.tire_state.kappa[..],
+            &self.tire_state.sigma_y[..],
+            &self.road_height[..],
+            &self.road_vel[..],
+            &self.previous_visual.wheel_angle[..],
+            &self.brake_disc_temp_c[..],
+            &self.initial_residual[..],
         ]
-        .into_iter()
-        .flatten()
-        .all(Scalar::is_finite);
+        .iter()
+        .all(|a| all_finite(a));
         let optional_finite = self.rack_slope.map_or(true, Scalar::is_finite)
             && self
                 .corner_ratio
@@ -824,6 +821,10 @@ fn source_bits_eq(a: &FlatStateV08, b: &FlatStateV08) -> bool {
 
 fn bits(a: Scalar, b: Scalar) -> bool {
     a.to_bits() == b.to_bits()
+}
+#[inline(never)]
+fn all_finite(s: &[Scalar]) -> bool {
+    s.iter().all(|v| v.is_finite())
 }
 fn slice_bits(a: &[Scalar], b: &[Scalar]) -> bool {
     a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| bits(*a, *b))
@@ -1557,6 +1558,7 @@ impl ReplaySession {
             .ok_or(ReplayError::OutOfRange)?;
         self.step_to(recorder, previous, -1.0)
     }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn close(
         &mut self,
         recorder: &mut ReplayRecorder,

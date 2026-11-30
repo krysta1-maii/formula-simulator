@@ -749,33 +749,33 @@ impl JsonWriter {
 
     #[inline(never)]
     pub fn fields_f64(&mut self, keys_csv: &str, vals: &[f64]) {
-        for (idx, k) in keys_csv.as_bytes().split(|&b| b == b',').enumerate() {
+        for (k, &v) in keys_csv.as_bytes().split(|&b| b == b',').zip(vals) {
             self.key_bytes(k);
-            self.f64(vals[idx]);
+            self.f64(v);
         }
     }
 
     #[inline(never)]
     pub fn fields_bool(&mut self, keys_csv: &str, vals: &[bool]) {
-        for (idx, k) in keys_csv.as_bytes().split(|&b| b == b',').enumerate() {
+        for (k, &v) in keys_csv.as_bytes().split(|&b| b == b',').zip(vals) {
             self.key_bytes(k);
-            self.bool(vals[idx]);
+            self.bool(v);
         }
     }
 
     #[inline(never)]
     pub fn fields_u64(&mut self, keys_csv: &str, vals: &[u64]) {
-        for (idx, k) in keys_csv.as_bytes().split(|&b| b == b',').enumerate() {
+        for (k, &v) in keys_csv.as_bytes().split(|&b| b == b',').zip(vals) {
             self.key_bytes(k);
-            self.u64(vals[idx]);
+            self.u64(v);
         }
     }
 
     #[inline(never)]
     pub fn fields_str(&mut self, keys_csv: &str, vals: &[&str]) {
-        for (idx, k) in keys_csv.as_bytes().split(|&b| b == b',').enumerate() {
+        for (k, &v) in keys_csv.as_bytes().split(|&b| b == b',').zip(vals) {
             self.key_bytes(k);
-            self.str(vals[idx]);
+            self.str(v);
         }
     }
 
@@ -895,15 +895,8 @@ impl JsonWriter {
 
 /// Formats `hash` as 64 lowercase hex characters without `core::fmt` overhead.
 #[must_use]
-#[inline(never)]
 pub fn hash_hex(hash: &[u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = Vec::with_capacity(64);
-    for &byte in hash {
-        out.push(HEX[(byte >> 4) as usize]);
-        out.push(HEX[(byte & 0x0f) as usize]);
-    }
-    String::from_utf8(out).unwrap_or_default()
+    crate::replay::hash_hex(*hash)
 }
 
 /// Converts a boxed `serde_json::Value` only when the heavy `std` feature is enabled.

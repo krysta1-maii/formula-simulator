@@ -938,33 +938,35 @@ pub fn execute_cell(request: &SweepRequest, grid: &SweepGrid, index: usize) -> S
     execute_cell_with_scratch(request, grid, index, &mut scratch)
 }
 
+/// Executes one sweep cell directly into a caller-supplied metric slice,
+/// returning `(status, trim)` without allocating per-cell result vectors.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 #[must_use]
-pub fn execute_cell_with_scratch(
+pub fn execute_cell_into_slice(
     request: &SweepRequest,
     grid: &SweepGrid,
     index: usize,
     scratch: &mut SweepStepScratch,
-) -> SweepCell {
-    let mut cell = pending_cell(request, grid, index);
+    metrics_out: &mut [Scalar],
+) -> (CellStatus, SweepTrimCell) {
     let config = match config_for_cell(request, grid, index) {
         Ok(config) => config,
         Err(_) => {
-            cell.status = CellStatus::Invalid;
-            return cell;
+            metrics_out.fill(Scalar::NAN);
+            return (CellStatus::Invalid, SweepTrimCell::pending());
         }
     };
     let source = config.to_flat_v08();
     let mut sim = Sim::new_with_suspension(source, grid.base_suspension);
     let trim = compute_trim(&TrimInput::new(&source).with_reference(&sim.reference));
-    cell.trim = SweepTrimCell {
+    let trim_cell = SweepTrimCell {
         achieved_lat_g: trim.achieved_lat_g,
         max_lat_g: trim.max_lat_g,
         limit_axle: trim.limit_axle.map(LimitAxle::from),
     };
     if !trim.feasible {
-        cell.status = CellStatus::Trim;
-        return cell;
+        metrics_out.fill(Scalar::NAN);
+        return (CellStatus::Trim, trim_cell);
     }
     sim.apply_trim(&trim);
     sim.apply_input(request.base.input);
@@ -974,29 +976,41 @@ pub fn execute_cell_with_scratch(
     for step in 1..=grid.total_steps {
         sim.step_fast(grid.dt, scratch);
         if !sim_is_finite(&sim) {
-            cell.status = CellStatus::Numerics;
-            return cell;
+            metrics_out.fill(Scalar::NAN);
+            return (CellStatus::Numerics, trim_cell);
         }
         if step % grid.sample_stride == 0 {
             sim.capture_fast_boundary_into(grid.dt, scratch);
             if !statistics.push(&sim, &scratch.boundary_eval) {
-                cell.status = CellStatus::Numerics;
-                return cell;
+                metrics_out.fill(Scalar::NAN);
+                return (CellStatus::Numerics, trim_cell);
             }
             scratch.has_cached = step < grid.total_steps;
         }
     }
-    let metrics: Vec<Scalar> = request
-        .metrics
-        .iter()
-        .map(|metric| statistics.metric(*metric, &trim))
-        .collect();
-    if metrics.iter().all(|value| value.is_finite()) {
-        cell.metrics = metrics;
-        cell.status = CellStatus::Ok;
-    } else {
-        cell.status = CellStatus::Numerics;
+    for (slot, metric) in metrics_out.iter_mut().zip(&request.metrics) {
+        *slot = statistics.metric(*metric, &trim);
     }
+    if metrics_out.iter().all(|value| value.is_finite()) {
+        (CellStatus::Ok, trim_cell)
+    } else {
+        metrics_out.fill(Scalar::NAN);
+        (CellStatus::Numerics, trim_cell)
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+pub fn execute_cell_with_scratch(
+    request: &SweepRequest,
+    grid: &SweepGrid,
+    index: usize,
+    scratch: &mut SweepStepScratch,
+) -> SweepCell {
+    let mut cell = pending_cell(request, grid, index);
+    let (status, trim) = execute_cell_into_slice(request, grid, index, scratch, &mut cell.metrics);
+    cell.status = status;
+    cell.trim = trim;
     cell
 }
 

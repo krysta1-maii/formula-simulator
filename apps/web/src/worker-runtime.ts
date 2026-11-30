@@ -30,7 +30,8 @@ interface CachedResponse {
 
 const REQUEST_TYPES = new Set<WorkerRequestType>([
   'init', 'configure', 'input', 'control', 'trim', 'snapshot', 'replayOpen',
-  'replaySeek', 'replayClose', 'sweepStart', 'sweepCancel', 'sweepApply', 'recycle', 'dispose',
+  'replaySeek', 'replayClose', 'sweepStart', 'sweepCancel', 'sweepApply',
+  'sweepGridPrepare', 'sweepCellFast', 'sweepGridDispose', 'recycle', 'dispose',
 ]);
 
 function commandFor(request: WorkerRequest): string | undefined {
@@ -332,13 +333,34 @@ export class PhysicsWorkerRuntime {
         if (payload === null || payload === undefined) return 'event';
         validateSweepResult(payload, requestId);
         return 'sweepResult';
+      case 'sweepGridPrepare':
+        if (typeof payload !== 'object' || payload === null
+            || typeof (payload as { gridId?: unknown }).gridId !== 'string'
+            || !(payload as { gridId: string }).gridId) {
+          throw new ProtocolException('E_BAD_MESSAGE', 'sweepGridPrepare must return a non-empty gridId');
+        }
+        return 'sweepGridPrepared';
+      case 'sweepCellFast':
+        if (typeof payload !== 'object' || payload === null
+            || typeof (payload as { cellIndex?: unknown }).cellIndex !== 'number'
+            || !((payload as { words?: unknown }).words instanceof ArrayBuffer)) {
+          throw new ProtocolException('E_BAD_MESSAGE', 'sweepCellFast must return { cellIndex, words }');
+        }
+        return 'sweepCellFastResult';
+      case 'sweepGridDispose':
+        return 'sweepGridDisposed';
       default: throw new ProtocolException('E_BAD_MESSAGE', `No response mapping for ${request.type}`);
     }
   }
 
   private respond(type: WorkerResponseType, requestId: string, payload: unknown): void {
-    this.responses.set(requestId, { type, payload });
-    this.post(type, requestId, payload);
+    if (type !== 'sweepCellFastResult') {
+      this.responses.set(requestId, { type, payload });
+      this.post(type, requestId, payload);
+      return;
+    }
+    const words = (payload as { words?: unknown }).words;
+    this.post(type, requestId, payload, words instanceof ArrayBuffer ? [words] : []);
   }
 
   private post(

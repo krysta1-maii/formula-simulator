@@ -7,8 +7,8 @@ import type {
 import type { ConditionV3, InputPatch, SetupV3, SpecV3 } from './schema';
 import { ProtocolException, asProtocolException } from './errors';
 import type {
-  FrameMessagePayload, RecycleMessagePayload, WorkerRequest, WorkerRequestType,
-  WorkerResponse, WorkerResponseType,
+  FrameMessagePayload, RecycleMessagePayload, SweepCellFastResult, SweepGridPreparedResult,
+  WorkerRequest, WorkerRequestType, WorkerResponse, WorkerResponseType,
 } from './messages';
 import { WORKER_PROTOCOL } from './messages';
 import { TransferableFrameConsumer, createTransferableBufferPairs } from './transferable';
@@ -68,7 +68,8 @@ export interface ClientRequestOptions {
 
 const RESPONSE_TYPES = new Set<WorkerResponseType>([
   'ack', 'event', 'disposed', 'frame', 'snapshot', 'replayOpened', 'replayClosed',
-  'sweepProgress', 'sweepCell', 'sweepResult', 'error',
+  'sweepProgress', 'sweepCell', 'sweepResult', 'sweepGridPrepared', 'sweepCellFastResult',
+  'sweepGridDisposed', 'error',
 ]);
 const CONTROL_COMMANDS = new Set<BackendCommand>([
   'play', 'pause', 'resume', 'stepForward', 'stepBackward', 'reset', 'resetDynamics', 'stopExcitation',
@@ -262,6 +263,33 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   applySweepCell(request: SweepCellApplyRequest): Promise<CommandAck> {
     validateSweepCellApplyRequest(request);
     return this.request<CommandAck>('sweepApply', request, { command: 'sweepApply' });
+  }
+
+  prepareSweepGrid(
+    request: SweepRequestV1,
+    physicsConfigHash: string,
+    experimentConfigHash: string,
+  ): Promise<string> {
+    validateSweepRequest(request);
+    nonEmpty(physicsConfigHash, 'physicsConfigHash');
+    nonEmpty(experimentConfigHash, 'experimentConfigHash');
+    return this.request<SweepGridPreparedResult>('sweepGridPrepare', {
+      request, physicsConfigHash, experimentConfigHash,
+    }).then((result) => result.gridId);
+  }
+
+  async runSweepCellFast(gridId: string, cellIndex: number): Promise<Float64Array> {
+    nonEmpty(gridId, 'gridId');
+    if (!Number.isSafeInteger(cellIndex) || cellIndex < 0) {
+      throw new ProtocolException('E_SWEEP_INVALID', 'cellIndex must be a non-negative safe integer');
+    }
+    const result = await this.request<SweepCellFastResult>('sweepCellFast', { gridId, cellIndex });
+    return new Float64Array(result.words);
+  }
+
+  async disposeSweepGrid(gridId: string): Promise<void> {
+    nonEmpty(gridId, 'gridId');
+    await this.request<null>('sweepGridDispose', { gridId });
   }
 
   request<T>(type: ClientRequestType, payload: unknown, options: ClientRequestOptions = {}): Promise<T> {
@@ -490,6 +518,34 @@ export class PhysicsWorkerClient implements PhysicsBackend {
         if (pending.type !== 'replayClose') throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected replayClosed response', { fatal: true });
         result = null;
         break;
+      case 'sweepGridPrepared':
+        if (pending.type !== 'sweepGridPrepare') {
+          throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected sweepGridPrepared response', { fatal: true });
+        }
+        if (typeof message.payload !== 'object' || message.payload === null
+            || typeof (message.payload as { gridId?: unknown }).gridId !== 'string'
+            || !(message.payload as { gridId: string }).gridId) {
+          throw new ProtocolException('E_BAD_MESSAGE', 'sweepGridPrepared requires a non-empty gridId', { fatal: true });
+        }
+        result = message.payload;
+        break;
+      case 'sweepCellFastResult':
+        if (pending.type !== 'sweepCellFast') {
+          throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected sweepCellFastResult response', { fatal: true });
+        }
+        if (typeof message.payload !== 'object' || message.payload === null
+            || typeof (message.payload as { cellIndex?: unknown }).cellIndex !== 'number'
+            || !((message.payload as { words?: unknown }).words instanceof ArrayBuffer)) {
+          throw new ProtocolException('E_BAD_MESSAGE', 'sweepCellFastResult requires cellIndex and words ArrayBuffer', { fatal: true });
+        }
+        result = message.payload;
+        break;
+      case 'sweepGridDisposed':
+        if (pending.type !== 'sweepGridDispose') {
+          throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected sweepGridDisposed response', { fatal: true });
+        }
+        result = null;
+        break;
       default:
         throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${message.type} response for ${pending.type}`, { fatal: true });
     }
@@ -539,7 +595,9 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   private resolvePending(pending: PendingRequest, value: unknown): void {
     if (!this.pending.delete(pending.requestId)) return;
     this.clearTimeout(pending);
-    this.responseCache.set(pending.requestId, { ok: true, value });
+    if (pending.type !== 'sweepCellFast') {
+      this.responseCache.set(pending.requestId, { ok: true, value });
+    }
     pending.resolve(value);
   }
 

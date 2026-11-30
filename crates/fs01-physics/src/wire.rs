@@ -1198,9 +1198,9 @@ impl CleanCtx {
         bounds: &[(Scalar, Scalar)],
         vals: &mut [Scalar],
     ) {
-        for (idx, key) in keys_csv.split(',').enumerate() {
-            let (low, high) = bounds[idx];
-            vals[idx] = self.number(object, section, key, vals[idx], low, high);
+        for (key, (&(low, high), val)) in keys_csv.split(',').zip(bounds.iter().zip(vals.iter_mut()))
+        {
+            *val = self.number(object, section, key, *val, low, high);
         }
     }
 
@@ -1212,8 +1212,8 @@ impl CleanCtx {
         keys_csv: &str,
         vals: &mut [bool],
     ) {
-        for (idx, key) in keys_csv.split(',').enumerate() {
-            vals[idx] = self.boolean(object, section, key, vals[idx]);
+        for (key, val) in keys_csv.split(',').zip(vals.iter_mut()) {
+            *val = self.boolean(object, section, key, *val);
         }
     }
 }
@@ -1731,14 +1731,15 @@ fn normalize_excitation_inner(
         Some(JVal::Obj(value)) => value.as_slice(),
         Some(_) => return Err(bad_config_at(prefix, "params", "params must be an object")),
     };
-    const PARAM_KEYS_CSV: &str = "amplitudeMm,speedKph,side,pulseLengthM,freqHz,cycles,fStartHz,fEndHz,sweepDuration,scale,steerDeg,throttlePeak,brakePeak,speedHold";
     const NORMALIZED_PARAM_KEYS_CSV: &str = "amplitudeMm,speedKph,side,pulseLengthM,freqHz,cycles,fStartHz,fEndHz,sweepDuration,scale,steerDeg,throttlePeak,brakePeak,speedHold,impulseKind";
+    let public_param_keys =
+        &NORMALIZED_PARAM_KEYS_CSV[..NORMALIZED_PARAM_KEYS_CSV.len() - ",impulseKind".len()];
     let params_prefix = field_path(prefix, "params");
     unknown_fields_csv(
         params,
         &params_prefix,
         if mode == ExcitationMode::PublicInput {
-            PARAM_KEYS_CSV
+            public_param_keys
         } else {
             NORMALIZED_PARAM_KEYS_CSV
         },
@@ -1908,16 +1909,9 @@ fn strict_opt_numbers_csv(
     bounds: &[(Scalar, Scalar)],
     values: &mut [Scalar],
 ) -> Result<(), WireError> {
-    for (idx, key) in keys_csv.split(',').enumerate() {
-        values[idx] = strict_optional_number(
-            object,
-            key,
-            prefix,
-            values[idx],
-            bounds[idx].0,
-            bounds[idx].1,
-            warnings,
-        )?;
+    for (key, (&(low, high), val)) in keys_csv.split(',').zip(bounds.iter().zip(values.iter_mut()))
+    {
+        *val = strict_optional_number(object, key, prefix, *val, low, high, warnings)?;
     }
     Ok(())
 }

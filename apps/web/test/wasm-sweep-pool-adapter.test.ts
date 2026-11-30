@@ -1,14 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  WORKER_PROTOCOL, validateSweepResult, validateTelemetrySnapshot,
+  PhysicsWorkerClient, WORKER_PROTOCOL, validateSweepResult, validateTelemetrySnapshot,
   type BackendReady, type CommandAck, type ConfigAck, type InputAck,
   type PhysicsInit, type PhysicsWorkerInit, type SweepEventSink,
   type SweepRequestV1, type SweepResultV1, type TelemetrySnapshotV1,
-  type WorkerRequest, type WorkerRequestType,
+  type WorkerEndpoint, type WorkerRequest, type WorkerRequestType,
 } from '@fs01/protocol';
 import { makeInit, makeSweepRequest } from '../../../packages/protocol/test/fixtures';
 import { SweepWorkerPool, type SweepPoolClient } from '../src/runtime/SweepWorkerPool';
+import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
 import {
   createWasmPhysicsAdapter, instantiateWasmBindings, type WasmPhysicsAdapter,
 } from '../src/wasm/adapter';
@@ -314,6 +315,117 @@ describe('SweepWorkerPool with real WASM single-cell adapter', () => {
       expect(owner.execute(liveRequest('snapshot', null))).toEqual(afterInput);
     } finally {
       await pool.dispose();
+      owner.dispose();
+    }
+  }, 30_000);
+
+  it('executes 4-worker binary sweep cells over MessageChannel with zero sweepStart and bitwise equality', async () => {
+    class PortEndpoint implements WorkerEndpoint {
+      private readonly port: MessagePort;
+      private handler: ((event: MessageEvent<unknown>) => unknown) | null = null;
+      onerror: ((event: ErrorEvent) => unknown) | null = null;
+      onmessageerror: ((event: MessageEvent<unknown>) => unknown) | null = null;
+
+      constructor(port: MessagePort) {
+        this.port = port;
+        this.port.onmessage = (event) => this.handler?.(event);
+        this.port.start();
+      }
+      get onmessage() { return this.handler; }
+      set onmessage(fn: ((event: MessageEvent<unknown>) => unknown) | null) { this.handler = fn; }
+      postMessage(message: unknown, transfer: Transferable[] = []): void {
+        this.port.postMessage(message, transfer);
+      }
+      terminate(): void {
+        this.handler = null;
+        this.port.onmessage = null;
+        this.port.close();
+      }
+    }
+
+    class PortHost implements WorkerHost {
+      private readonly port: MessagePort;
+      private handler: ((event: MessageEvent<unknown>) => unknown) | null = null;
+
+      constructor(port: MessagePort) {
+        this.port = port;
+        this.port.onmessage = (event) => this.handler?.(event);
+        this.port.start();
+      }
+      get onmessage() { return this.handler; }
+      set onmessage(fn: ((event: MessageEvent<unknown>) => unknown) | null) { this.handler = fn; }
+      postMessage(message: unknown, transfer: Transferable[] = []): void {
+        this.port.postMessage(message, transfer);
+      }
+    }
+
+    const runtimes: PhysicsWorkerRuntime[] = [];
+    let workerSweepStartCalls = 0;
+    const clients = Array.from({ length: 4 }, () => {
+      const channel = new MessageChannel();
+      const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindings });
+      const origExecute = adapter.execute.bind(adapter);
+      adapter.execute = (req) => {
+        if (req.type === 'sweepStart') workerSweepStartCalls += 1;
+        return origExecute(req);
+      };
+      runtimes.push(new PhysicsWorkerRuntime(new PortHost(channel.port2), adapter));
+      return new PhysicsWorkerClient(new PortEndpoint(channel.port1));
+    });
+
+    const owner = createWasmPhysicsAdapter({ loadBindings: () => bindings });
+    const pool = new SweepWorkerPool(
+      clients,
+      createWasmSweepWorkerAdapter({ loadBindings: () => bindings, resultOwner: owner }),
+      { sessionIdPrefix: 'binary-mc-pool' },
+    );
+    try {
+      const ready = await owner.initialize(transferableInit());
+      const template = makeSweepRequest();
+      const request = {
+        ...template,
+        runId: 'binary-mc-run',
+        metrics: ['cplvN', 'minGapMm'],
+        base: {
+          spec: ready.config.spec,
+          setup: ready.config.setup,
+          condition: ready.config.condition,
+          input: ready.config.input,
+        },
+        baseRevisions: ready.revisions,
+        baseInputEventSeq: 0,
+      } as SweepRequestV1;
+
+      const pooled = await pool.startSweep(request);
+      validateSweepResult(pooled, request.runId);
+      expect(workerSweepStartCalls).toBe(0);
+      expect(pooled.completedCount).toBe(256);
+
+      const sequential = await owner.execute({
+        protocol: WORKER_PROTOCOL, sessionId: 'seq-ref', seq: ++liveSequence,
+        requestId: `seq-ref:${liveSequence}`, epoch: 1, type: 'sweepStart',
+        payload: { ...request, runId: 'seq-ref-run' },
+      }) as SweepResultV1;
+
+      expect(pooled.physicsConfigHash).toBe(sequential.physicsConfigHash);
+      expect(pooled.experimentConfigHash).toBe(sequential.experimentConfigHash);
+      expect(pooled.sweepRequestHash).toBe(sequential.sweepRequestHash);
+      expect(Array.from(pooled.cellStatus)).toEqual(Array.from(sequential.cellStatus));
+      for (let m = 0; m < request.metrics.length; m += 1) {
+        const pVals = pooled.metrics[m]!.values;
+        const sVals = sequential.metrics[m]!.values;
+        for (let i = 0; i < pVals.length; i += 1) {
+          expect(Object.is(pVals[i], sVals[i])).toBe(true);
+        }
+      }
+      for (let i = 0; i < pooled.cellTrim.length; i += 1) {
+        expect(Object.is(pooled.cellTrim[i]!.achievedLatG, sequential.cellTrim[i]!.achievedLatG)).toBe(true);
+        expect(Object.is(pooled.cellTrim[i]!.maxLatG, sequential.cellTrim[i]!.maxLatG)).toBe(true);
+        expect(pooled.cellTrim[i]!.limitAxle).toBe(sequential.cellTrim[i]!.limitAxle);
+      }
+    } finally {
+      await pool.dispose();
+      await Promise.all(runtimes.map((runtime) => runtime.dispose()));
       owner.dispose();
     }
   }, 30_000);

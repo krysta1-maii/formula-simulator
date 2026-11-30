@@ -41,6 +41,7 @@ export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
   private readonly wasmOptions: WasmPhysicsAdapterOptions;
   private readonly view: ViewV3;
   private readonly resultOwner: WasmSweepResultOwner | null;
+  private readonly activeRunGrids = new Map<string, Map<unknown, Promise<string>>>();
   private templateSequence = 0;
 
   constructor(options: WasmSweepWorkerAdapterOptions = {}) {
@@ -79,6 +80,15 @@ export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
 
   async executeCell(task: SweepCellTask, emit: SweepCellEmitter): Promise<void> {
     if (task.signal.aborted) return;
+    const { prepareSweepGrid, runSweepCellFast } = task.client;
+    if (typeof prepareSweepGrid === 'function' && typeof runSweepCellFast === 'function') {
+      const gridId = await this.ensureWorkerGrid(task, prepareSweepGrid);
+      if (task.signal.aborted) return;
+      const words = await runSweepCellFast.call(task.client, gridId, task.cellIndex);
+      if (task.signal.aborted) return;
+      emit(decodeFastCell(words, task.cellIndex, task.request));
+      return;
+    }
     const request = {
       ...task.request,
       cellIndex: task.cellIndex,
@@ -91,9 +101,75 @@ export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
     emit(extractCell(result, task.cellIndex, task.request));
   }
 
+  async finishRun(runId: string): Promise<void> {
+    const runGrids = this.activeRunGrids.get(runId);
+    if (!runGrids) return;
+    this.activeRunGrids.delete(runId);
+    await Promise.allSettled([...runGrids.entries()].map(async ([client, gridPromise]) => {
+      const gridId = await gridPromise;
+      const disposeFn = (client as { disposeSweepGrid?: (id: string) => Promise<void> }).disposeSweepGrid;
+      if (typeof disposeFn === 'function') {
+        await disposeFn.call(client, gridId);
+      }
+    }));
+  }
+
+  private ensureWorkerGrid(
+    task: SweepCellTask,
+    prepareSweepGrid: NonNullable<SweepCellTask['client']['prepareSweepGrid']>,
+  ): Promise<string> {
+    let runGrids = this.activeRunGrids.get(task.request.runId);
+    if (!runGrids) {
+      runGrids = new Map();
+      this.activeRunGrids.set(task.request.runId, runGrids);
+    }
+    let existing = runGrids.get(task.client);
+    if (!existing) {
+      existing = prepareSweepGrid.call(
+        task.client,
+        task.request,
+        task.gridIdentity.physicsConfigHash,
+        task.gridIdentity.experimentConfigHash,
+      );
+      void existing.catch(() => undefined);
+      runGrids.set(task.client, existing);
+    }
+    return existing;
+  }
+
   registerResult(request: SweepRequestV1, result: SweepResultV1): void {
     this.resultOwner?.registerSweepResult(request, result);
   }
+}
+
+function decodeFastCell(
+  words: Float64Array, cellIndex: number, request: SweepRequestV1,
+): SweepWorkerCellResult {
+  const metricCount = request.metrics.length;
+  if (words.length < 4 + metricCount) {
+    throw new ProtocolException('E_BAD_MESSAGE', `WASM binary cell ${cellIndex} has insufficient scalars`);
+  }
+  const rawStatus = words[0]!;
+  if (!Number.isInteger(rawStatus) || rawStatus < 0 || rawStatus > 5) {
+    throw new ProtocolException('E_BAD_MESSAGE', `WASM binary cell ${cellIndex} returned invalid status ${rawStatus}`);
+  }
+  const limitCode = words[3]!;
+  const limitAxle = limitCode === 1 ? 'front' : limitCode === 2 ? 'rear' : null;
+  const metrics = new Array<number>(metricCount);
+  for (let m = 0; m < metricCount; m += 1) {
+    metrics[m] = words[4 + m]!;
+  }
+  return {
+    runId: request.runId,
+    cellIndex,
+    metrics,
+    status: rawStatus as SweepCellEvent['status'],
+    trim: {
+      achievedLatG: words[1]!,
+      maxLatG: words[2]!,
+      limitAxle,
+    },
+  };
 }
 
 export function createWasmSweepWorkerAdapter(

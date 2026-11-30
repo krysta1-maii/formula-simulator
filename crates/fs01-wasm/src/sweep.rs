@@ -6,11 +6,12 @@ use std::sync::{Mutex, OnceLock};
 use std::cell::RefCell;
 
 use fs01_physics::{
+    dynamics::SweepStepScratch,
     json_lite::{self, obj_get, JVal, JsonWriter},
     sweep::{
         self, CancellationToken, LimitAxle, NumericSetupPath, ProtocolError, RevisionToken,
-        SweepAxis, SweepBase, SweepError, SweepMetric, SweepMetricSeries, SweepRequest,
-        SweepResult, SweepRunStatus, SweepTrimCell, TailPolicy,
+        SweepAxis, SweepBase, SweepError, SweepMetric, SweepRequest, SweepResult, SweepRunStatus,
+        TailPolicy,
     },
 };
 
@@ -28,63 +29,191 @@ struct ActiveSweep {
 
 type SweepVec = Vec<(u32, String, CancellationToken)>;
 
-#[cfg(not(target_arch = "wasm32"))]
-fn with_entries<R>(f: impl FnOnce(&mut SweepVec) -> R) -> ApiResult<R> {
-    static ENTRIES: OnceLock<Mutex<SweepVec>> = OnceLock::new();
-    let mut guard = ENTRIES
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .map_err(|_| ApiError::new("E_INTERNAL", "sweep cancellation registry is poisoned"))?;
-    Ok(f(&mut guard))
+struct PreparedSweepGrid {
+    request: SweepRequest,
+    grid: sweep::SweepGrid,
+    scratch: Box<SweepStepScratch>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn with_pending<R>(f: impl FnOnce(&mut SweepVec) -> R) -> ApiResult<R> {
-    static PENDING: OnceLock<Mutex<SweepVec>> = OnceLock::new();
-    let mut guard = PENDING
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .map_err(|_| ApiError::new("E_INTERNAL", "pending sweep registry is poisoned"))?;
-    Ok(f(&mut guard))
+struct SweepState {
+    entries: SweepVec,
+    pending: SweepVec,
+    grids: Vec<(u32, PreparedSweepGrid)>,
+    next_grid: u32,
 }
 
-#[cfg(target_arch = "wasm32")]
-thread_local! {
-    static ENTRIES: RefCell<SweepVec> = const { RefCell::new(Vec::new()) };
-    static PENDING: RefCell<SweepVec> = const { RefCell::new(Vec::new()) };
+impl SweepState {
+    const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            pending: Vec::new(),
+            grids: Vec::new(),
+            next_grid: 1,
+        }
+    }
+
+    #[inline(never)]
+    fn begin_run(&mut self, handle: u32, run_id: &str) -> ApiResult<CancellationToken> {
+        if self.entries.iter().any(|(h, id, _)| *h == handle && id == run_id) {
+            return Err(ApiError::msg("E_BUSY", "sweep is already running for instance"));
+        }
+        let token = if let Some(pos) = self
+            .pending
+            .iter()
+            .position(|(h, id, _)| *h == handle && id == run_id)
+        {
+            self.pending.swap_remove(pos).2
+        } else {
+            CancellationToken::default()
+        };
+        self.entries.push((handle, run_id.to_owned(), token.clone()));
+        Ok(token)
+    }
+
+    #[inline(never)]
+    fn drop_run(&mut self, handle: u32, run_id: &str) {
+        self.entries.retain(|(h, id, _)| !(*h == handle && id == run_id));
+    }
+
+    #[inline(never)]
+    fn dispose_session(&mut self, handle: u32) {
+        self.pending.retain(|(h, _, _)| *h != handle);
+        self.entries.retain(|(h, _, token)| {
+            if *h == handle {
+                token.cancel();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    #[inline(never)]
+    fn insert_grid(&mut self, entry: PreparedSweepGrid) -> u32 {
+        let mut h = self.next_grid;
+        if h == 0 {
+            h = 1;
+        }
+        self.next_grid = h.wrapping_add(1).max(1);
+        self.grids.push((h, entry));
+        h
+    }
+
+    #[inline(never)]
+    fn run_cell_into(&mut self, grid_handle: u32, cell_index: u32, out: &mut [f64]) -> ApiResult<u32> {
+        let Some((_, entry)) = self.grids.iter_mut().find(|(h, _)| *h == grid_handle) else {
+            return Err(ApiError::msg("E_NOT_READY", "unknown prepared sweep grid handle"));
+        };
+        let metric_count = entry.request.metrics.len();
+        let needed = 4 + metric_count;
+        if out.len() < needed {
+            return Err(sw_err("output slice is smaller than 4 + metricCount"));
+        }
+        let index = cell_index as usize;
+        if index >= entry.grid.len() {
+            return Err(sw_err("cellIndex is outside grid length"));
+        }
+        let (status, trim) = sweep::execute_cell_into_slice(
+            &entry.request,
+            &entry.grid,
+            index,
+            &mut entry.scratch,
+            &mut out[4..needed],
+        );
+        out[0] = f64::from(status as u16);
+        out[1] = trim.achieved_lat_g;
+        out[2] = trim.max_lat_g;
+        out[3] = match trim.limit_axle {
+            None => 0.0,
+            Some(LimitAxle::Front) => 1.0,
+            Some(LimitAxle::Rear) => 2.0,
+        };
+        Ok(needed as u32)
+    }
+
+    #[inline(never)]
+    fn dispose_grid(&mut self, grid_handle: u32) -> bool {
+        if let Some(pos) = self.grids.iter().position(|(h, _)| *h == grid_handle) {
+            self.grids.swap_remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[inline(never)]
+    fn cancel_run(&mut self, run_id: &str) -> ApiResult<bool> {
+        let mut hit = false;
+        for (_, id, token) in self.entries.iter() {
+            if id == run_id {
+                token.cancel();
+                hit = true;
+            }
+        }
+        if hit {
+            return Ok(true);
+        }
+        let Some(handle) = registry::sole_live_handle() else {
+            return Ok(false);
+        };
+        let token = CancellationToken::new();
+        token.cancel();
+        if let Some(slot) = self.pending.iter_mut().find(|(h, _, _)| *h == handle) {
+            slot.1 = run_id.to_owned();
+            slot.2 = token;
+        } else {
+            self.pending.push((handle, run_id.to_owned(), token));
+        }
+        Ok(true)
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 #[cold]
 #[inline(never)]
-fn sweep_borrow_err(msg: &'static str) -> ApiError {
-    ApiError::msg("E_INTERNAL", msg)
+fn sweep_borrow_err() -> ApiError {
+    ApiError::msg("E_INTERNAL", "sweep state borrow conflict")
 }
 
 #[cfg(target_arch = "wasm32")]
-fn with_entries<R>(f: impl FnOnce(&mut SweepVec) -> R) -> ApiResult<R> {
-    ENTRIES.with(|cell| {
-        let mut guard = cell
-            .try_borrow_mut()
-            .map_err(|_| sweep_borrow_err("sweep cancellation borrow conflict"))?;
-        Ok(f(&mut guard))
-    })
+thread_local! {
+    static STATE: RefCell<SweepState> = const { RefCell::new(SweepState::new()) };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+static STATE: OnceLock<Mutex<SweepState>> = OnceLock::new();
+
 #[cfg(target_arch = "wasm32")]
-fn with_pending<R>(f: impl FnOnce(&mut SweepVec) -> R) -> ApiResult<R> {
-    PENDING.with(|cell| {
-        let mut guard = cell
-            .try_borrow_mut()
-            .map_err(|_| sweep_borrow_err("pending sweep borrow conflict"))?;
-        Ok(f(&mut guard))
-    })
+macro_rules! on_state {
+    ($s:ident => $body:expr) => {
+        STATE.with(|cell| match cell.try_borrow_mut() {
+            Ok(mut guard) => {
+                let $s = &mut *guard;
+                $body
+            }
+            Err(_) => Err(sweep_borrow_err()),
+        })
+    };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+macro_rules! on_state {
+    ($s:ident => $body:expr) => {
+        match STATE.get_or_init(|| Mutex::new(SweepState::new())).lock() {
+            Ok(mut guard) => {
+                let $s = &mut *guard;
+                $body
+            }
+            Err(_) => Err(ApiError::msg("E_INTERNAL", "sweep state registry is poisoned")),
+        }
+    };
 }
 
 impl Drop for ActiveSweep {
     fn drop(&mut self) {
-        let _ = with_entries(|entries| {
-            entries.retain(|(h, id, _)| !(*h == self.handle && *id == self.run_id));
+        let _ = on_state!(s => {
+            s.drop_run(self.handle, &self.run_id);
+            Ok::<(), ApiError>(())
         });
     }
 }
@@ -100,23 +229,7 @@ fn sweep_error(error: SweepError) -> ApiError {
 
 #[inline(never)]
 fn begin(handle: u32, run_id: &str) -> ApiResult<ActiveSweep> {
-    let duplicate = with_entries(|entries| entries.iter().any(|(h, id, _)| *h == handle && id == run_id))?;
-    if duplicate {
-        return Err(ApiError::msg("E_BUSY", "sweep is already running for instance"));
-    }
-    let token = with_pending(|pending_guard| {
-        if let Some(pos) = pending_guard
-            .iter()
-            .position(|(h, id, _)| *h == handle && id == run_id)
-        {
-            pending_guard.swap_remove(pos).2
-        } else {
-            CancellationToken::default()
-        }
-    })?;
-    with_entries(|entries| {
-        entries.push((handle, run_id.to_owned(), token.clone()));
-    })?;
+    let token = on_state!(s => s.begin_run(handle, run_id))?;
     Ok(ActiveSweep {
         handle,
         run_id: run_id.to_owned(),
@@ -126,16 +239,9 @@ fn begin(handle: u32, run_id: &str) -> ApiResult<ActiveSweep> {
 
 #[inline(never)]
 pub(crate) fn dispose_session(handle: u32) {
-    let _ = with_pending(|pending| pending.retain(|(h, _, _)| *h != handle));
-    let _ = with_entries(|entries| {
-        entries.retain(|(h, _, token)| {
-            if *h == handle {
-                token.cancel();
-                false
-            } else {
-                true
-            }
-        });
+    let _ = on_state!(s => {
+        s.dispose_session(handle);
+        Ok::<(), ApiError>(())
     });
 }
 
@@ -349,8 +455,7 @@ fn sweep_template_core(
 /// Returns genuine grid/hash/pending-cell metadata without executing a cell or
 /// registering runId in the active cancellation map.
 pub fn sweep_template(handle: u32, request_json: &str) -> ApiResult<String> {
-    let (request, identity) = validated_request(handle, request_json)?;
-    sweep_template_core(&request, Some(&identity))
+    sweep_json_dispatch(0, handle, request_json, 0, "", "")
 }
 
 #[inline(never)]
@@ -369,11 +474,23 @@ fn run_sweep_cell_core(
     if index >= grid.len() {
         return Err(sw_err("cellIndex is outside grid length"));
     }
-    let cell = sweep::execute_cell(request, &grid, index);
-    result.cell_status[index] = cell.status as u16;
-    result.cell_trim[index] = cell.trim;
-    for (series, value) in result.metrics.iter_mut().zip(&cell.metrics) {
-        series.values[index] = *value;
+    let metric_count = request.metrics.len();
+    if metric_count > 12 {
+        return Err(sw_err("too many sweep metrics"));
+    }
+    let mut scratch = Box::new(SweepStepScratch::new());
+    let mut vals = [0.0_f64; 12];
+    let (status, trim) = sweep::execute_cell_into_slice(
+        request,
+        &grid,
+        index,
+        &mut scratch,
+        &mut vals[..metric_count],
+    );
+    result.cell_status[index] = status as u16;
+    result.cell_trim[index] = trim;
+    for (series, &value) in result.metrics.iter_mut().zip(&vals[..metric_count]) {
+        series.values[index] = value;
     }
     result.completed_count = 1;
     result.status = SweepRunStatus::Completed;
@@ -384,8 +501,7 @@ fn run_sweep_cell_core(
 /// result metadata comes from the real kernel with a pre-cancelled token; no
 /// other cell enters Sim::step. The returned shape remains SweepResultV1.
 pub fn run_sweep_cell(handle: u32, request_json: &str, cell_index: u32) -> ApiResult<String> {
-    let (request, identity) = validated_request(handle, request_json)?;
-    run_sweep_cell_core(&request, Some(&identity), cell_index)
+    sweep_json_dispatch(4, handle, request_json, cell_index, "", "")
 }
 
 #[inline(never)]
@@ -602,10 +718,47 @@ fn parse_request_only(request_json: &str) -> ApiResult<SweepRequest> {
     Ok(request)
 }
 
+#[inline(never)]
+fn sweep_json_dispatch(
+    mode: u8,
+    handle: u32,
+    request_json: &str,
+    cell_index: u32,
+    physics_hash: &str,
+    experiment_hash: &str,
+) -> ApiResult<String> {
+    match mode & 3 {
+        0 => {
+            let (request, identity) = validated_request(handle, request_json)?;
+            if mode >= 4 {
+                run_sweep_cell_core(&request, Some(&identity), cell_index)
+            } else {
+                sweep_template_core(&request, Some(&identity))
+            }
+        }
+        1 => {
+            registry::with_instance(handle, |_| Ok(()))?;
+            let request = parse_request_only(request_json)?;
+            if mode >= 4 {
+                run_sweep_cell_core(&request, None, cell_index)
+            } else {
+                sweep_template_core(&request, None)
+            }
+        }
+        _ => {
+            let request = parse_request_only(request_json)?;
+            let identity = detached_identity(&request, physics_hash, experiment_hash)?;
+            if mode >= 4 {
+                run_sweep_cell_core(&request, Some(&identity), cell_index)
+            } else {
+                sweep_template_core(&request, Some(&identity))
+            }
+        }
+    }
+}
+
 pub fn sweep_template_standalone(handle: u32, request_json: &str) -> ApiResult<String> {
-    registry::with_instance(handle, |_| Ok(()))?;
-    let request = parse_request_only(request_json)?;
-    sweep_template_core(&request, None)
+    sweep_json_dispatch(1, handle, request_json, 0, "", "")
 }
 
 pub fn run_sweep_cell_standalone(
@@ -613,9 +766,7 @@ pub fn run_sweep_cell_standalone(
     request_json: &str,
     cell_index: u32,
 ) -> ApiResult<String> {
-    registry::with_instance(handle, |_| Ok(()))?;
-    let request = parse_request_only(request_json)?;
-    run_sweep_cell_core(&request, None, cell_index)
+    sweep_json_dispatch(5, handle, request_json, cell_index, "", "")
 }
 
 fn parse_hash(text: &str) -> ApiResult<[u8; 32]> {
@@ -653,27 +804,21 @@ fn detached_identity(
     })
 }
 
-#[inline(never)]
 pub fn sweep_template_detached(
     request_json: &str,
     physics_hash: &str,
     experiment_hash: &str,
 ) -> ApiResult<String> {
-    let request = parse_request_only(request_json)?;
-    let identity = detached_identity(&request, physics_hash, experiment_hash)?;
-    sweep_template_core(&request, Some(&identity))
+    sweep_json_dispatch(2, 0, request_json, 0, physics_hash, experiment_hash)
 }
 
-#[inline(never)]
 pub fn run_sweep_cell_detached(
     request_json: &str,
     cell_index: u32,
     physics_hash: &str,
     experiment_hash: &str,
 ) -> ApiResult<String> {
-    let request = parse_request_only(request_json)?;
-    let identity = detached_identity(&request, physics_hash, experiment_hash)?;
-    run_sweep_cell_core(&request, Some(&identity), cell_index)
+    sweep_json_dispatch(6, 0, request_json, cell_index, physics_hash, experiment_hash)
 }
 
 #[inline(never)]
@@ -696,83 +841,43 @@ pub fn register_sweep_result_packed(
         _ => return Err(sw_err("unknown sweep run status")),
     };
     registry::with_instance_mut(handle, |instance| {
-        instance.validate_sweep_request(&request)?;
-        let grid = sweep::SweepGrid::new_with_identity(&request, &instance.sweep_identity())
-            .map_err(sweep_error)?;
-        let total = grid.len();
-        let metric_count = request.metrics.len();
-        let stride = 4 + metric_count;
-        if packed_words.len() != total * stride {
-            return Err(sw_err("packed sweep word length mismatch"));
-        }
-        let mut cell_status = Vec::with_capacity(total);
-        let mut cell_trim = Vec::with_capacity(total);
-        let mut metrics: Vec<SweepMetricSeries> = request
-            .metrics
-            .iter()
-            .map(|&metric| SweepMetricSeries {
-                metric,
-                values: Vec::with_capacity(total),
-            })
-            .collect();
-        for i in 0..total {
-            let row = &packed_words[i * stride..(i + 1) * stride];
-            let code_f = row[0];
-            if !code_f.is_finite()
-                || code_f < 0.0
-                || code_f.fract() != 0.0
-                || code_f > f64::from(u16::MAX)
-            {
-                return Err(sw_err("invalid cellStatus integer"));
-            }
-            cell_status.push(code_f as u16);
-            let limit_axle = match row[3] {
-                0.0 => None,
-                1.0 => Some(LimitAxle::Front),
-                2.0 => Some(LimitAxle::Rear),
-                _ => return Err(sw_err("invalid limitAxle code")),
-            };
-            cell_trim.push(SweepTrimCell {
-                achieved_lat_g: row[1],
-                max_lat_g: row[2],
-                limit_axle,
-            });
-            for m in 0..metric_count {
-                metrics[m].values.push(row[4 + m]);
-            }
-        }
-        let result = SweepResult {
-            run_id: request.run_id.clone(),
-            status,
-            axes: grid.axes.clone(),
-            metrics,
-            cell_status,
-            cell_trim,
-            physics_config_hash: grid.physics_config_hash.clone(),
-            experiment_config_hash: grid.experiment_config_hash.clone(),
-            sweep_request_hash: grid.sweep_request_hash.clone(),
-            duration_s: request.duration_s,
-            step_hz: request.step_hz,
-            seed: request.seed,
-            total_steps: grid.total_steps,
-            active_steps: grid.active_steps,
-            tail_steps: grid.tail_steps,
-            sample_stride: grid.sample_stride,
-            completed_count: completed_count as usize,
-            error: None,
-            base_revisions: request.base_revisions,
-            base_input_event_seq: request.base_input_event_seq,
-        };
-        instance.commit_sweep_result(request, grid, result);
-        Ok(())
+        instance.register_packed_sweep(request, status, completed_count, packed_words)
     })?;
     Ok(true)
 }
 
-/// Cold-path allocator warm-up for hot-path cell execution. It computes and
-/// serializes cell zero once without changing live Sim or retaining the result.
+#[inline(never)]
+fn build_warmed_grid(
+    request: SweepRequest,
+    identity: &sweep::SweepIdentity,
+) -> ApiResult<PreparedSweepGrid> {
+    let metric_count = request.metrics.len();
+    if metric_count > 12 {
+        return Err(sw_err("too many sweep metrics"));
+    }
+    let grid = sweep::SweepGrid::new_with_identity(&request, identity).map_err(sweep_error)?;
+    let mut scratch = Box::new(SweepStepScratch::new());
+    if !grid.is_empty() {
+        let mut warm = [0.0_f64; 12];
+        let _ = sweep::execute_cell_into_slice(
+            &request,
+            &grid,
+            0,
+            &mut scratch,
+            &mut warm[..metric_count],
+        );
+    }
+    Ok(PreparedSweepGrid {
+        request,
+        grid,
+        scratch,
+    })
+}
+
+/// Cold-path allocator warm-up for hot-path cell execution. It warms cell
+/// execution and JSON serialization once without changing live Sim.
 pub fn prepare_sweep_cell(handle: u32, request_json: &str) -> ApiResult<bool> {
-    let _ = run_sweep_cell(handle, request_json, 0)?;
+    let _ = sweep_json_dispatch(4, handle, request_json, 0, "", "")?;
     Ok(true)
 }
 
@@ -781,49 +886,51 @@ pub fn prepare_sweep_cell_detached(
     physics_hash: &str,
     experiment_hash: &str,
 ) -> ApiResult<bool> {
-    let _ = run_sweep_cell_detached(request_json, 0, physics_hash, experiment_hash)?;
+    let _ = sweep_json_dispatch(6, 0, request_json, 0, physics_hash, experiment_hash)?;
     Ok(true)
+}
+
+#[inline(never)]
+pub fn prepare_sweep_grid_detached(
+    request_json: &str,
+    physics_hash: &str,
+    experiment_hash: &str,
+) -> ApiResult<u32> {
+    let request = parse_request_only(request_json)?;
+    let identity = detached_identity(&request, physics_hash, experiment_hash)?;
+    let entry = build_warmed_grid(request, &identity)?;
+    on_state!(s => Ok(s.insert_grid(entry)))
+}
+
+#[inline(never)]
+pub fn run_sweep_cell_into_slice(
+    grid_handle: u32,
+    cell_index: u32,
+    out: &mut [f64],
+) -> ApiResult<u32> {
+    on_state!(s => s.run_cell_into(grid_handle, cell_index, out))
+}
+
+#[inline(never)]
+pub fn dispose_sweep_grid(grid_handle: u32) -> bool {
+    on_state!(s => Ok::<bool, ApiError>(s.dispose_grid(grid_handle))).unwrap_or(false)
 }
 
 /// Cancels new-cell dispatch for every active session using this runId.
 /// Unknown or already-finished ids return false and allocate no tombstone.
 #[inline(never)]
 pub fn cancel(run_id: &str) -> ApiResult<bool> {
-    let found = with_entries(|entries| {
-        let mut hit = false;
-        for (_, id, token) in entries.iter() {
-            if id == run_id {
-                token.cancel();
-                hit = true;
-            }
-        }
-        hit
-    })?;
-    if found {
-        return Ok(true);
-    }
-    // One pending id per live instance bounds pre-cancellation state. It is
-    // consumed by begin and removed by dispose; unknown global ids are inert.
-    let Some(handle) = registry::sole_live_handle() else {
-        return Ok(false);
-    };
-    let token = CancellationToken::new();
-    token.cancel();
-    with_pending(|guard| {
-        if let Some(slot) = guard.iter_mut().find(|(h, _, _)| *h == handle) {
-            slot.1 = run_id.to_owned();
-            slot.2 = token;
-        } else {
-            guard.push((handle, run_id.to_owned(), token));
-        }
-    })?;
-    Ok(true)
+    on_state!(s => s.cancel_run(run_id))
 }
 
 #[cfg(test)]
 pub(crate) fn reset_for_test() {
-    let _ = with_pending(|pending| pending.clear());
-    let _ = with_entries(|entries| entries.clear());
+    let _ = on_state!(s => {
+        s.pending.clear();
+        s.entries.clear();
+        s.grids.clear();
+        Ok::<(), ApiError>(())
+    });
 }
 
 #[cfg(test)]
@@ -881,12 +988,12 @@ mod tests {
         assert_eq!(result["totalSteps"], 10);
         assert_eq!(result["metricBytes"][0].as_array().unwrap().len(), 256 * 8);
         assert_eq!(result["cellTrimBytes"][0].as_array().unwrap().len(), 16);
-        assert!(with_entries(|e| e.is_empty()).unwrap());
-        assert!(with_pending(|p| p.is_empty()).unwrap());
+        assert!(on_state!(s => Ok::<bool, ApiError>(s.entries.is_empty())).unwrap());
+        assert!(on_state!(s => Ok::<bool, ApiError>(s.pending.is_empty())).unwrap());
 
         let second = run_sweep(handle, &request(handle, "native-real")).unwrap();
         assert_eq!(first, second);
-        assert!(with_entries(|e| e.is_empty()).unwrap());
+        assert!(on_state!(s => Ok::<bool, ApiError>(s.entries.is_empty())).unwrap());
 
         assert!(cancel("single-session-precancel").unwrap());
         let cancelled: Value = serde_json::from_str(
@@ -895,8 +1002,8 @@ mod tests {
         .unwrap();
         assert_eq!(cancelled["status"], "cancelled");
         assert_eq!(cancelled["completedCount"], 0);
-        assert!(with_entries(|e| e.is_empty()).unwrap());
-        assert!(with_pending(|p| p.is_empty()).unwrap());
+        assert!(on_state!(s => Ok::<bool, ApiError>(s.entries.is_empty())).unwrap());
+        assert!(on_state!(s => Ok::<bool, ApiError>(s.pending.is_empty())).unwrap());
     }
 
     #[test]
@@ -912,7 +1019,7 @@ mod tests {
                     .unwrap();
             assert_eq!(result["completedCount"], 256);
             assert!(registry::dispose(handle));
-            assert!(with_entries(|e| e.is_empty()).unwrap());
+            assert!(on_state!(s => Ok::<bool, ApiError>(s.entries.is_empty())).unwrap());
         }
     }
 
@@ -925,7 +1032,7 @@ mod tests {
         assert!(cancel("active").unwrap());
         assert!(active.token.is_cancelled());
         dispose_session(77);
-        assert!(with_entries(|e| e.is_empty()).unwrap());
+        assert!(on_state!(s => Ok::<bool, ApiError>(s.entries.is_empty())).unwrap());
         drop(active);
         let other = begin(77, "active").unwrap();
         assert!(!other.token.is_cancelled());

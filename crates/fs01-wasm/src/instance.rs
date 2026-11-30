@@ -863,6 +863,85 @@ impl SimInstance {
         self.reset_with_input(self.current_input, false)
     }
 
+    #[inline(never)]
+    pub(crate) fn register_packed_sweep(
+        &mut self,
+        request: fs01_physics::sweep::SweepRequest,
+        status: fs01_physics::sweep::SweepRunStatus,
+        completed_count: u32,
+        packed_words: &[f64],
+    ) -> ApiResult<()> {
+        self.validate_sweep_request(&request)?;
+        let grid = fs01_physics::sweep::SweepGrid::new_with_identity(&request, &self.sweep_identity())
+            .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.message))?;
+        let total = grid.len();
+        let metric_count = request.metrics.len();
+        let stride = 4 + metric_count;
+        if packed_words.len() != total * stride {
+            return Err(ApiError::msg("E_SWEEP_INVALID", "packed sweep word length mismatch"));
+        }
+        let mut cell_status = Vec::with_capacity(total);
+        let mut cell_trim = Vec::with_capacity(total);
+        let mut metrics: Vec<fs01_physics::sweep::SweepMetricSeries> = request
+            .metrics
+            .iter()
+            .map(|&metric| fs01_physics::sweep::SweepMetricSeries {
+                metric,
+                values: Vec::with_capacity(total),
+            })
+            .collect();
+        for i in 0..total {
+            let row = &packed_words[i * stride..(i + 1) * stride];
+            let code_f = row[0];
+            if !code_f.is_finite()
+                || code_f < 0.0
+                || code_f.fract() != 0.0
+                || code_f > f64::from(u16::MAX)
+            {
+                return Err(ApiError::msg("E_SWEEP_INVALID", "invalid cellStatus integer"));
+            }
+            cell_status.push(code_f as u16);
+            let limit_axle = match row[3] {
+                0.0 => None,
+                1.0 => Some(LimitAxle::Front),
+                2.0 => Some(LimitAxle::Rear),
+                _ => return Err(ApiError::msg("E_SWEEP_INVALID", "invalid limitAxle code")),
+            };
+            cell_trim.push(fs01_physics::sweep::SweepTrimCell {
+                achieved_lat_g: row[1],
+                max_lat_g: row[2],
+                limit_axle,
+            });
+            for m in 0..metric_count {
+                metrics[m].values.push(row[4 + m]);
+            }
+        }
+        let result = fs01_physics::sweep::SweepResult {
+            run_id: request.run_id.clone(),
+            status,
+            axes: grid.axes.clone(),
+            metrics,
+            cell_status,
+            cell_trim,
+            physics_config_hash: grid.physics_config_hash.clone(),
+            experiment_config_hash: grid.experiment_config_hash.clone(),
+            sweep_request_hash: grid.sweep_request_hash.clone(),
+            duration_s: request.duration_s,
+            step_hz: request.step_hz,
+            seed: request.seed,
+            total_steps: grid.total_steps,
+            active_steps: grid.active_steps,
+            tail_steps: grid.tail_steps,
+            sample_stride: grid.sample_stride,
+            completed_count: completed_count as usize,
+            error: None,
+            base_revisions: request.base_revisions,
+            base_input_event_seq: request.base_input_event_seq,
+        };
+        self.commit_sweep_result(request, grid, result);
+        Ok(())
+    }
+
     pub(crate) fn commit_sweep_result(
         &mut self,
         request: fs01_physics::sweep::SweepRequest,
@@ -955,12 +1034,13 @@ impl SimInstance {
                 "no completed sweep is retained for this session",
             )
         })?;
+        const STALE_MSG: &str = "sweepApply base, identity, revisions, or input timeline is stale";
         let request = &completed.request;
         let result = &completed.result;
         self.validate_sweep_request(request).map_err(|err| {
             ApiError::new(
                 if err.code == "E_BUSY" { "E_BUSY" } else { "E_STALE_REVISION" },
-                "sweepApply base, identity, revisions, or input timeline is stale",
+                STALE_MSG,
             )
         })?;
         let current_physics = hash_hex(&self.identity.physics_config_hash);
@@ -975,10 +1055,7 @@ impl SimInstance {
             && apply.expected.input_event_seq == self.input_event_seq
             && self.sim.step_count == completed.base_effective_step;
         if !current_matches {
-            return Err(ApiError::msg(
-                "E_STALE_REVISION",
-                "sweepApply base, identity, revisions, or input timeline is stale",
-            ));
+            return Err(ApiError::msg("E_STALE_REVISION", STALE_MSG));
         }
         let index = apply.cell_index as usize;
         if index >= completed.grid.len() {
@@ -995,22 +1072,34 @@ impl SimInstance {
         }
         // Re-execute the authoritative cell, including CellStatistics and its
         // 100 Hz sampling path, before trusting any retained aggregate values.
-        let cell = fs01_physics::sweep::execute_cell(request, &completed.grid, index);
+        let metric_count = request.metrics.len();
+        if metric_count > 12 {
+            return Err(ApiError::msg("E_SWEEP_INVALID", "too many sweep metrics"));
+        }
+        let mut cell_scratch = Box::new(fs01_physics::dynamics::SweepStepScratch::new());
+        let mut cell_metrics = [0.0_f64; 12];
+        let (cell_status, cell_trim) = fs01_physics::sweep::execute_cell_into_slice(
+            request,
+            &completed.grid,
+            index,
+            &mut cell_scratch,
+            &mut cell_metrics[..metric_count],
+        );
         let stored_trim = result.cell_trim[index];
         let metrics_match = result
             .metrics
             .iter()
-            .zip(&cell.metrics)
+            .zip(&cell_metrics[..metric_count])
             .all(|(series, value)| {
                 series
                     .values
                     .get(index)
                     .is_some_and(|stored| stored.to_bits() == value.to_bits())
             });
-        let trim_match = stored_trim.achieved_lat_g.to_bits() == cell.trim.achieved_lat_g.to_bits()
-            && stored_trim.max_lat_g.to_bits() == cell.trim.max_lat_g.to_bits()
-            && stored_trim.limit_axle == cell.trim.limit_axle;
-        if cell.status != fs01_physics::sweep::CellStatus::Ok || !metrics_match || !trim_match {
+        let trim_match = stored_trim.achieved_lat_g.to_bits() == cell_trim.achieved_lat_g.to_bits()
+            && stored_trim.max_lat_g.to_bits() == cell_trim.max_lat_g.to_bits()
+            && stored_trim.limit_axle == cell_trim.limit_axle;
+        if cell_status != fs01_physics::sweep::CellStatus::Ok || !metrics_match || !trim_match {
             return Err(ApiError::msg(
                 "E_SWEEP_INVALID",
                 "retained sweep cell does not match a fresh real execution",
@@ -1077,13 +1166,6 @@ impl SimInstance {
             next_input_event_seq = 2;
         }
         next_sim.apply_input(request.base.input);
-        if let Some(recorder) = next_recorder.as_ref() {
-            next_segment = recorder.segment;
-            next_input_event_seq = recorder
-                .input_events
-                .last()
-                .map_or(0, |event| event.event_seq);
-        }
 
         let mut eval_box = Box::new(Evaluation::default());
         next_sim.capture_committed_into(&mut eval_box);
@@ -1160,14 +1242,14 @@ impl SimInstance {
         self.write_command_ack_prefix(&mut w, "sweepApply");
         w.field_usize("cellIndex", index);
         w.key("metrics");
-        w.f64_slice(&cell.metrics);
+        w.f64_slice(&cell_metrics[..metric_count]);
         w.key("trim");
         w.begin_obj();
-        w.field_f64("achievedLatG", cell.trim.achieved_lat_g);
-        w.field_f64("maxLatG", cell.trim.max_lat_g);
+        w.field_f64("achievedLatG", cell_trim.achieved_lat_g);
+        w.field_f64("maxLatG", cell_trim.max_lat_g);
         w.field_opt_str(
             "limitAxle",
-            cell.trim.limit_axle.map(|axle| match axle {
+            cell_trim.limit_axle.map(|axle| match axle {
                 LimitAxle::Front => "front",
                 LimitAxle::Rear => "rear",
             }),
