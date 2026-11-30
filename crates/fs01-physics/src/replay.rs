@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 pub const REPLAY_SAMPLE_HZ: u32 = 100;
 pub const REPLAY_CAPACITY: usize = 6000;
+pub const MAX_SAFE_SEED: u64 = (1_u64 << 53) - 1;
 
 fn validate_step_hz(step_hz: u32) -> Result<(), ReplayError> {
     if matches!(step_hz, 500 | 1000 | 2000) {
@@ -34,7 +35,7 @@ fn validate_step_hz(step_hz: u32) -> Result<(), ReplayError> {
     }
 }
 
-fn cbor_len(out: &mut Vec<u8>, major: u8, length: usize) {
+pub(crate) fn cbor_len(out: &mut Vec<u8>, major: u8, length: usize) {
     let length = length as u64;
     if length <= 23 {
         out.push((major << 5) | length as u8);
@@ -48,11 +49,11 @@ fn cbor_len(out: &mut Vec<u8>, major: u8, length: usize) {
         out.extend_from_slice(&length.to_be_bytes());
     }
 }
-fn cbor_text(out: &mut Vec<u8>, value: &str) {
+pub(crate) fn cbor_text(out: &mut Vec<u8>, value: &str) {
     cbor_len(out, 3, value.len());
     out.extend_from_slice(value.as_bytes());
 }
-fn cbor_number(out: &mut Vec<u8>, value: Scalar) -> Result<(), ReplayError> {
+pub(crate) fn cbor_number(out: &mut Vec<u8>, value: Scalar) -> Result<(), ReplayError> {
     if !value.is_finite() {
         return Err(ReplayError::InvalidSnapshot);
     }
@@ -212,7 +213,7 @@ fn encode_excitation(out: &mut Vec<u8>, spec: &ExcitationSpec) -> Result<(), Rep
     cbor_number(out, spec.start_time)?;
     Ok(())
 }
-fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), ReplayError> {
+pub(crate) fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), ReplayError> {
     if !input_is_valid(input) {
         return Err(ReplayError::InvalidSnapshot);
     }
@@ -235,7 +236,7 @@ fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), ReplayError> {
     cbor_number(out, input.throttle)?;
     Ok(())
 }
-fn hash_hex(hash: [u8; 32]) -> String {
+pub(crate) fn hash_hex(hash: [u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(64);
     for byte in hash {
@@ -244,7 +245,7 @@ fn hash_hex(hash: [u8; 32]) -> String {
     }
     out
 }
-fn domain_hash(domain: &[u8], encoded: &[u8]) -> [u8; 32] {
+pub(crate) fn domain_hash(domain: &[u8], encoded: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(domain);
     hasher.update([0]);
@@ -283,8 +284,11 @@ pub fn physics_config_hash(source: &FlatStateV08, step_hz: u32) -> Result<[u8; 3
 pub fn experiment_config_hash(
     physics_hash: [u8; 32],
     initial_input: &InputV3,
-    seed: u32,
+    seed: u64,
 ) -> Result<[u8; 32], ReplayError> {
+    if seed > MAX_SAFE_SEED {
+        return Err(ReplayError::InvalidSeed);
+    }
     let mut encoded = Vec::new();
     cbor_len(&mut encoded, 5, 4);
     cbor_text(&mut encoded, "initialInput");
@@ -303,7 +307,7 @@ pub struct ExperimentIdentity {
     pub physics_config_hash: [u8; 32],
     pub experiment_config_hash: [u8; 32],
     pub step_hz: u32,
-    pub seed: u32,
+    pub seed: u64,
 }
 
 impl ExperimentIdentity {
@@ -318,8 +322,11 @@ impl ExperimentIdentity {
         source: &FlatStateV08,
         initial_input: &InputV3,
         step_hz: u32,
-        seed: u32,
+        seed: u64,
     ) -> Result<Self, ReplayError> {
+        if seed > MAX_SAFE_SEED {
+            return Err(ReplayError::InvalidSeed);
+        }
         let physics_config_hash = physics_config_hash(source, step_hz)?;
         let experiment_config_hash =
             experiment_config_hash(physics_config_hash, initial_input, seed)?;
@@ -1116,7 +1123,7 @@ impl ReplayRecorder {
         source: &FlatStateV08,
         initial_input: InputV3,
         step_hz: u32,
-        seed: u32,
+        seed: u64,
     ) -> Result<Self, ReplayError> {
         let identity = ExperimentIdentity::new_with_seed(source, &initial_input, step_hz, seed)?;
         Self::new(initial_input, identity, RevisionToken::default())
@@ -1462,6 +1469,7 @@ pub enum ReplayError {
     AlreadyOpen,
     NotOpen,
     InvalidStepHz,
+    InvalidSeed,
     InvalidSnapshot,
     Incompatible,
     OutOfRange,
@@ -1472,6 +1480,7 @@ impl ReplayError {
     pub const fn code(self) -> &'static str {
         match self {
             Self::InvalidStepHz | Self::InvalidSnapshot => "E_SNAPSHOT_INVALID",
+            Self::InvalidSeed => "E_BAD_CONFIG",
             Self::Incompatible => "E_REPLAY_INCOMPATIBLE",
             Self::OutOfRange | Self::Sequence => "E_BAD_SEQUENCE",
             Self::AlreadyOpen => "E_BUSY",

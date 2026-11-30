@@ -19,239 +19,6 @@ pub const COMPOUNDS: [TireCompound; 4] = [
     TireCompound::Inter,
 ];
 
-/// The fdlibm kernels used by V8, kept private so no_std builds do not need
-/// host libm or std floating-point methods. Only tire.rs owns this code.
-mod v8 {
-    // Long decimal thresholds are normative fdlibm constants.
-    #![allow(clippy::excessive_precision)]
-
-    use fs01_math::Scalar;
-
-    const LN2_HI: Scalar = 6.931_471_803_691_238_164_90e-01;
-    const LN2_LO: Scalar = 1.908_214_929_270_587_700_02e-10;
-    const INV_LN2: Scalar = core::f64::consts::LOG2_E;
-
-    fn two_p1023() -> Scalar {
-        f64::from_bits(0x7fe0_0000_0000_0000)
-    }
-
-    fn scalbn(mut value: Scalar, mut exponent: i32) -> Scalar {
-        const EXP_MAX: i32 = 1023;
-        const EXP_MIN: i32 = -1022;
-        const PRESCALE_ADD: i32 = 969;
-        let two_p53 = f64::from_bits((1023_u64 + 53) << 52);
-        let two_p_min = f64::from_bits(1_u64 << 52);
-        if exponent > EXP_MAX {
-            value *= two_p1023();
-            exponent -= EXP_MAX;
-            if exponent > EXP_MAX {
-                value *= two_p1023();
-                exponent -= EXP_MAX;
-                if exponent > EXP_MAX {
-                    exponent = EXP_MAX;
-                }
-            }
-        } else if exponent < EXP_MIN {
-            let multiplier = two_p_min * two_p53;
-            value *= multiplier;
-            exponent += PRESCALE_ADD;
-            if exponent < EXP_MIN {
-                value *= multiplier;
-                exponent += PRESCALE_ADD;
-                if exponent < EXP_MIN {
-                    exponent = EXP_MIN;
-                }
-            }
-        }
-        let scale = f64::from_bits(((1023 + exponent) as u64) << 52);
-        value * scale
-    }
-
-    pub fn exp(mut x: Scalar) -> Scalar {
-        const P1: Scalar = 1.666_666_666_666_660_190_37e-01;
-        const P2: Scalar = -2.777_777_777_701_559_338_42e-03;
-        const P3: Scalar = 6.613_756_321_437_934_361_17e-05;
-        const P4: Scalar = -1.653_390_220_546_525_153_90e-06;
-        const P5: Scalar = 4.138_136_797_057_238_460_39e-08;
-
-        let hi: Scalar;
-        let lo: Scalar;
-        let k: i32;
-        let mut hx = (x.to_bits() >> 32) as u32;
-        let sign = (hx >> 31) as i32;
-        hx &= 0x7fff_ffff;
-
-        if hx >= 0x4086_232b {
-            if x.is_nan() {
-                return x;
-            }
-            if x > 709.782_712_893_383_973_096 {
-                x *= two_p1023();
-                return x;
-            }
-            if x < -708.396_418_532_264_106_22 {
-                // V8 only forces a floating-point exception here; omitting that
-                // flag does not change the returned binary64 value.
-                if x < -745.133_219_101_941_108_42 {
-                    return 0.0;
-                }
-            }
-        }
-
-        if hx > 0x3fd6_2e42 {
-            if hx >= 0x3ff0_a2b2 {
-                k = (INV_LN2 * x + if sign == 0 { 0.5 } else { -0.5 }) as i32;
-            } else {
-                k = 1 - sign - sign;
-            }
-            hi = x - k as Scalar * LN2_HI;
-            lo = k as Scalar * LN2_LO;
-            x = hi - lo;
-        } else if hx > 0x3e30_0000 {
-            k = 0;
-            hi = x;
-            lo = 0.0;
-        } else {
-            return 1.0 + x;
-        }
-
-        let xx = x * x;
-        let c = x - xx * (P1 + xx * (P2 + xx * (P3 + xx * (P4 + xx * P5))));
-        let y = 1.0 + (x * c / (2.0 - c) - lo + hi);
-        if k == 0 {
-            y
-        } else {
-            scalbn(y, k)
-        }
-    }
-
-    fn expm1(mut x: Scalar) -> Scalar {
-        const O_THRESHOLD: Scalar = 7.097_827_128_933_839_730_96e2;
-        const Q1: Scalar = -3.333_333_333_333_313_164_28e-02;
-        const Q2: Scalar = 1.587_301_587_254_814_601_65e-03;
-        const Q3: Scalar = -7.936_507_578_674_879_424_73e-05;
-        const Q4: Scalar = 4.008_217_827_329_362_395_52e-06;
-        const Q5: Scalar = -2.010_992_181_836_243_713_26e-07;
-
-        let hi: Scalar;
-        let lo: Scalar;
-        let k: i32;
-        let c: Scalar;
-        let mut ui = x.to_bits();
-        let hx = ((ui >> 32) & 0x7fff_ffff) as u32;
-        let sign = (ui >> 63) as i32;
-
-        if hx >= 0x4043_687a {
-            if x.is_nan() {
-                return x;
-            }
-            if sign != 0 {
-                return -1.0;
-            }
-            if x > O_THRESHOLD {
-                x *= two_p1023();
-                return x;
-            }
-        }
-
-        if hx > 0x3fd6_2e42 {
-            if hx < 0x3ff0_a2b2 {
-                if sign == 0 {
-                    hi = x - LN2_HI;
-                    lo = LN2_LO;
-                    k = 1;
-                } else {
-                    hi = x + LN2_HI;
-                    lo = -LN2_LO;
-                    k = -1;
-                }
-            } else {
-                k = (INV_LN2 * x + if sign != 0 { -0.5 } else { 0.5 }) as i32;
-                let t = k as Scalar;
-                hi = x - t * LN2_HI;
-                lo = t * LN2_LO;
-            }
-            x = hi - lo;
-            c = (hi - x) - lo;
-        } else if hx < 0x3c90_0000 {
-            return x;
-        } else {
-            c = 0.0;
-            k = 0;
-        }
-
-        let hfx = 0.5 * x;
-        let hxs = x * hfx;
-        let r1 = 1.0 + hxs * (Q1 + hxs * (Q2 + hxs * (Q3 + hxs * (Q4 + hxs * Q5))));
-        let t = 3.0 - r1 * hfx;
-        let mut e = hxs * ((r1 - t) / (6.0 - x * t));
-        if k == 0 {
-            return x - (x * e - hxs);
-        }
-        e = x * (e - c) - c;
-        e -= hxs;
-        if k == -1 {
-            return 0.5 * (x - e) - 0.5;
-        }
-        if k == 1 {
-            if x < -0.25 {
-                return -2.0 * (e - (x + 0.5));
-            }
-            return 1.0 + 2.0 * (x - e);
-        }
-
-        ui = ((0x3ff + k) as u64) << 52;
-        let twopk = f64::from_bits(ui);
-        let mut y;
-        if !(0..=56).contains(&k) {
-            y = x - e + 1.0;
-            if k == 1024 {
-                y = y * 2.0 * two_p1023();
-            } else {
-                y *= twopk;
-            }
-            return y - 1.0;
-        }
-        ui = ((0x3ff - k) as u64) << 52;
-        let uf = f64::from_bits(ui);
-        if k < 20 {
-            (x - e + (1.0 - uf)) * twopk
-        } else {
-            (x - (e + uf) + 1.0) * twopk
-        }
-    }
-
-    pub fn tanh(value: Scalar) -> Scalar {
-        let bits = value.to_bits();
-        let negative = bits >> 63 != 0;
-        let high = ((bits >> 32) as u32) & 0x7fff_ffff;
-        if high >= 0x7ff0_0000 {
-            if value.is_nan() {
-                return value;
-            }
-            return if negative { -1.0 } else { 1.0 };
-        }
-        let x = f64::from_bits(bits & 0x7fff_ffff_ffff_ffff);
-        if high >= 0x4036_0000 {
-            return if negative { -1.0 } else { 1.0 };
-        }
-        if high < 0x3e30_0000 {
-            return value;
-        }
-        let z = if high >= 0x3ff0_0000 {
-            let t = expm1(2.0 * x);
-            1.0 - 2.0 / (t + 2.0)
-        } else {
-            let t = expm1(-2.0 * x);
-            -t / (t + 2.0)
-        };
-        if negative {
-            -z
-        } else {
-            z
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CompoundSpec {
@@ -570,12 +337,12 @@ pub fn evaluate_corner_into(params: &TireParams, out: &mut TireResult) {
     let sigma_y_ss = scalar::clamp(-v_lat / v_den_y, -2.5, 2.5);
     let v_roll = scalar::js_max(scalar::js_max(abs_v_long, abs_v_wheel), TIRE_ROLL_MIN);
     let ax = if dt > 0.0 {
-        1.0 - v8::exp(-(v_roll * dt) / spec.relax_long)
+        1.0 - scalar::exp(-(v_roll * dt) / spec.relax_long)
     } else {
         1.0
     };
     let ay = if dt > 0.0 {
-        1.0 - v8::exp(-(v_roll * dt) / spec.relax_lat)
+        1.0 - scalar::exp(-(v_roll * dt) / spec.relax_lat)
     } else {
         1.0
     };
@@ -617,7 +384,7 @@ pub fn evaluate_corner_into(params: &TireParams, out: &mut TireResult) {
     let sx = spec.cx * next_kappa;
     let sy = spec.cy * next_sigma_y;
     let s = scalar::js_hypot2(sx, sy);
-    let th = v8::tanh(s);
+    let th = scalar::tanh(s);
     let f_comb = f_max * th;
     let mut fx = 0.0;
     let mut fy = 0.0;
@@ -689,7 +456,7 @@ pub fn evaluate_corner_into(params: &TireParams, out: &mut TireResult) {
 
 #[cfg(test)]
 mod v8_tanh_tests {
-    use super::v8;
+    use fs01_math::scalar;
 
     #[test]
     fn node22_boundaries_match_math_tanh_by_bits() {
@@ -720,7 +487,7 @@ mod v8_tanh_tests {
             (0x7ff8_0000_0000_0000, 0x7ff8_0000_0000_0000),
         ];
         for (input, expected) in vectors {
-            let actual = v8::tanh(f64::from_bits(input)).to_bits();
+            let actual = scalar::tanh(f64::from_bits(input)).to_bits();
             assert_eq!(actual, expected, "tanh input bits {input:016x}");
         }
     }
@@ -740,7 +507,7 @@ mod v8_tanh_tests {
         let mut digest = 0xcbf2_9ce4_8422_2325_u64;
         for _ in 0..2000 {
             let value = (random() * 2.0 - 1.0) * 2.0;
-            for byte in v8::tanh(value).to_bits().to_le_bytes() {
+            for byte in scalar::tanh(value).to_bits().to_le_bytes() {
                 digest ^= u64::from(byte);
                 digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
             }

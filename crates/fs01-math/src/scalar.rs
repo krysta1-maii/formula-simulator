@@ -585,6 +585,159 @@ pub fn tanh(value: Scalar) -> Scalar {
     }
 }
 
+/// ECMAScript Math.exp using the Node 22 / V8 12.4 ieee754 fdlibm kernel.
+#[allow(clippy::excessive_precision)]
+pub fn exp(mut x: Scalar) -> Scalar {
+    const LN2_HI: Scalar = 6.931_471_803_691_238_164_90e-01;
+    const LN2_LO: Scalar = 1.908_214_929_270_587_700_02e-10;
+    const INV_LN2: Scalar = core::f64::consts::LOG2_E;
+    const P1: Scalar = 1.666_666_666_666_660_190_37e-01;
+    const P2: Scalar = -2.777_777_777_701_559_338_42e-03;
+    const P3: Scalar = 6.613_756_321_437_934_361_17e-05;
+    const P4: Scalar = -1.653_390_220_546_525_153_90e-06;
+    const P5: Scalar = 4.138_136_797_057_238_460_39e-08;
+
+    let hi: Scalar;
+    let lo: Scalar;
+    let k: i32;
+    let mut hx = (x.to_bits() >> 32) as u32;
+    let sign = (hx >> 31) as i32;
+    hx &= 0x7fff_ffff;
+
+    if hx >= 0x4086_232b {
+        if x.is_nan() {
+            return x;
+        }
+        if x > 709.782_712_893_383_973_096 {
+            x *= f64::from_bits(0x7fe0_0000_0000_0000);
+            return x;
+        }
+        if x < -708.396_418_532_264_106_22 {
+            // V8 only forces a floating-point exception here; omitting that
+            // flag does not change the returned binary64 value.
+            if x < -745.133_219_101_941_108_42 {
+                return 0.0;
+            }
+        }
+    }
+
+    if hx > 0x3fd6_2e42 {
+        if hx >= 0x3ff0_a2b2 {
+            k = (INV_LN2 * x + if sign == 0 { 0.5 } else { -0.5 }) as i32;
+        } else {
+            k = 1 - sign - sign;
+        }
+        hi = x - k as Scalar * LN2_HI;
+        lo = k as Scalar * LN2_LO;
+        x = hi - lo;
+    } else if hx > 0x3e30_0000 {
+        k = 0;
+        hi = x;
+        lo = 0.0;
+    } else {
+        return 1.0 + x;
+    }
+
+    let xx = x * x;
+    let c = x - xx * (P1 + xx * (P2 + xx * (P3 + xx * (P4 + xx * P5))));
+    let y = 1.0 + (x * c / (2.0 - c) - lo + hi);
+    if k == 0 {
+        y
+    } else {
+        pow_scalbn(y, k)
+    }
+}
+
+/// ECMAScript Math.log1p using the Node 22 / V8 12.4 ieee754 fdlibm kernel.
+#[allow(clippy::excessive_precision)]
+pub fn log1p(value: Scalar) -> Scalar {
+    const LN2_HI: Scalar = 6.931_471_803_691_238_164_90e-01;
+    const LN2_LO: Scalar = 1.908_214_929_270_587_700_02e-10;
+    const LP1: Scalar = 6.666_666_666_666_735_130e-01;
+    const LP2: Scalar = 3.999_999_999_940_941_908e-01;
+    const LP3: Scalar = 2.857_142_874_366_239_149e-01;
+    const LP4: Scalar = 2.222_219_843_214_978_396e-01;
+    const LP5: Scalar = 1.818_357_216_161_805_012e-01;
+    const LP6: Scalar = 1.531_383_769_920_937_332e-01;
+    const LP7: Scalar = 1.479_819_860_511_658_591e-01;
+    let x = value;
+    let hx = (x.to_bits() >> 32) as u32 as i32;
+    let ax = (hx as u32) & 0x7fff_ffff;
+    let mut k = 1_i32;
+    let mut f = 0.0;
+    let mut c = 0.0;
+    let mut hu = 0_u32;
+    let mut u;
+    if hx < 0x3fda_827a {
+        if ax >= 0x3ff0_0000 {
+            if x == -1.0 {
+                return Scalar::NEG_INFINITY;
+            }
+            return Scalar::NAN;
+        }
+        if ax < 0x3e20_0000 {
+            if ax < 0x3c90_0000 {
+                return x;
+            }
+            return x - x * x * 0.5;
+        }
+        if hx > 0 || hx <= 0xbfd2_bec4_u32 as i32 {
+            k = 0;
+            f = x;
+            hu = 1;
+        }
+    }
+    if hx >= 0x7ff0_0000 {
+        return x + x;
+    }
+    if k != 0 {
+        if hx < 0x4340_0000 {
+            u = 1.0 + x;
+            hu = (u.to_bits() >> 32) as u32;
+            k = ((hu >> 20) as i32) - 1023;
+            c = if k > 0 { 1.0 - (u - x) } else { x - (u - 1.0) };
+            c /= u;
+        } else {
+            u = x;
+            hu = (u.to_bits() >> 32) as u32;
+            k = ((hu >> 20) as i32) - 1023;
+            c = 0.0;
+        }
+        hu &= 0x000f_ffff;
+        if hu < 0x6a09e {
+            u = f64::from_bits((u.to_bits() & 0xffff_ffff) | ((hu | 0x3ff0_0000) as u64) << 32);
+        } else {
+            k += 1;
+            u = f64::from_bits((u.to_bits() & 0xffff_ffff) | ((hu | 0x3fe0_0000) as u64) << 32);
+            hu = (0x0010_0000 - hu) >> 2;
+        }
+        f = u - 1.0;
+    }
+    let hfsq = 0.5 * f * f;
+    if hu == 0 {
+        if f == 0.0 {
+            if k == 0 {
+                return 0.0;
+            }
+            c += k as Scalar * LN2_LO;
+            return k as Scalar * LN2_HI + c;
+        }
+        let r = hfsq * (1.0 - 0.666_666_666_666_666_66 * f);
+        if k == 0 {
+            return f - r;
+        }
+        return k as Scalar * LN2_HI - ((r - (k as Scalar * LN2_LO + c)) - f);
+    }
+    let s = f / (2.0 + f);
+    let z = s * s;
+    let r = z * (LP1 + z * (LP2 + z * (LP3 + z * (LP4 + z * (LP5 + z * (LP6 + z * LP7))))));
+    if k == 0 {
+        f - (hfsq - s * (hfsq + r))
+    } else {
+        k as Scalar * LN2_HI - ((hfsq - (s * (hfsq + r) + (k as Scalar * LN2_LO + c))) - f)
+    }
+}
+
 #[inline]
 pub fn sqrt(value: Scalar) -> Scalar {
     libm::sqrt(value)

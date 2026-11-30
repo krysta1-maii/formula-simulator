@@ -245,11 +245,8 @@ impl SimInstance {
         let identity =
             fs01_physics::sweep::SweepIdentity::new(&source, &config.input, step_hz, seed)
                 .map_err(|error| ApiError::bad_config(error.message))?;
-        // ReplayRecorder still has a u32 seed in its internal checkpoint type.
-        // Keep that private identity independent and publish the full u64
-        // SweepIdentity through every external snapshot/ack/sweep boundary.
         let recorder_identity =
-            ExperimentIdentity::new_with_seed(&source, &config.input, step_hz, 0)?;
+            ExperimentIdentity::new_with_seed(&source, &config.input, step_hz, seed)?;
         let mut recorder = if record_replay {
             Some(ReplayRecorder::new(
                 config.input,
@@ -517,8 +514,12 @@ impl SimInstance {
                 self.seed,
             )
             .map_err(|error| ApiError::bad_config(error.message))?;
-            let recorder_identity =
-                ExperimentIdentity::new_with_seed(&source, &next_config.input, self.step_hz, 0)?;
+            let recorder_identity = ExperimentIdentity::new_with_seed(
+                &source,
+                &next_config.input,
+                self.step_hz,
+                self.seed,
+            )?;
             let mut next_recorder = if self.recorder.is_some() {
                 Some(ReplayRecorder::new(
                     next_config.input,
@@ -870,8 +871,12 @@ impl SimInstance {
             self.seed,
         )
         .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.message))?;
-        let recorder_identity =
-            ExperimentIdentity::new_with_seed(&source, &next_config.input, self.step_hz, 0)?;
+        let recorder_identity = ExperimentIdentity::new_with_seed(
+            &source,
+            &next_config.input,
+            self.step_hz,
+            self.seed,
+        )?;
         let mut next_recorder = if self.recorder.is_some() {
             Some(ReplayRecorder::new(
                 next_config.input,

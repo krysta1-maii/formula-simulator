@@ -9,11 +9,11 @@ extern crate alloc;
 use alloc::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 use fs01_math::scalar;
-use sha2::{Digest, Sha256};
 
 use crate::{
     config::{ConditionV3, InputV3, RigConfigV3, SetupV3, SpecV3},
     dynamics::{Evaluation, Sim},
+    replay::{cbor_len, cbor_text, domain_hash, encode_input as replay_encode_input, hash_hex},
     trim::{compute_trim, TrimInput, TrimResult},
     Axle, Scalar,
 };
@@ -281,14 +281,18 @@ impl SweepIdentity {
         step_hz: u32,
         seed: u64,
     ) -> Result<Self, SweepError> {
-        let physics_config_hash = crate::replay::physics_config_hash(source, step_hz)
-            .map_err(|error| invalid(format!("invalid physics identity: {error:?}")))?;
-        let experiment_config_hash = experiment_hash(physics_config_hash, initial_input, seed)?;
-        Ok(Self {
-            physics_config_hash,
-            experiment_config_hash,
+        let identity = crate::replay::ExperimentIdentity::new_with_seed(
+            source,
+            initial_input,
             step_hz,
             seed,
+        )
+        .map_err(|error| invalid(format!("invalid experiment identity: {error:?}")))?;
+        Ok(Self {
+            physics_config_hash: identity.physics_config_hash,
+            experiment_config_hash: identity.experiment_config_hash,
+            step_hz: identity.step_hz,
+            seed: identity.seed,
         })
     }
 }
@@ -716,8 +720,12 @@ fn validate_request(
             ));
         }
         if request.base_input_event_seq == 0 {
-            let computed_experiment =
-                experiment_hash(computed_physics_hash, &request.base.input, request.seed)?;
+            let computed_experiment = crate::replay::experiment_config_hash(
+                computed_physics_hash,
+                &request.base.input,
+                request.seed,
+            )
+            .map_err(|error| invalid(format!("invalid sweep experiment identity: {error:?}")))?;
             if identity.experiment_config_hash != computed_experiment {
                 return Err(invalid(
                     "captured experimentConfigHash does not match initial input",
@@ -729,7 +737,12 @@ fn validate_request(
             identity.experiment_config_hash,
         )
     } else {
-        let experiment = experiment_hash(computed_physics_hash, &request.base.input, request.seed)?;
+        let experiment = crate::replay::experiment_config_hash(
+            computed_physics_hash,
+            &request.base.input,
+            request.seed,
+        )
+        .map_err(|error| invalid(format!("invalid sweep experiment identity: {error:?}")))?;
         (computed_physics_hash, experiment)
     };
     let mut grid = SweepGrid {
@@ -749,160 +762,14 @@ fn validate_request(
     Ok(grid)
 }
 
-fn cbor_len(out: &mut Vec<u8>, major: u8, length: usize) {
-    let length = length as u64;
-    if length <= 23 {
-        out.push((major << 5) | length as u8);
-    } else if length <= u8::MAX as u64 {
-        out.extend_from_slice(&[(major << 5) | 24, length as u8]);
-    } else if length <= u16::MAX as u64 {
-        out.push((major << 5) | 25);
-        out.extend_from_slice(&(length as u16).to_be_bytes());
-    } else {
-        out.push((major << 5) | 27);
-        out.extend_from_slice(&length.to_be_bytes());
-    }
-}
-
-fn cbor_text(out: &mut Vec<u8>, value: &str) {
-    cbor_len(out, 3, value.len());
-    out.extend_from_slice(value.as_bytes());
-}
-
 fn cbor_number(out: &mut Vec<u8>, value: Scalar) -> Result<(), SweepError> {
-    if !value.is_finite() {
-        return Err(invalid(
-            "non-finite numbers cannot enter deterministic CBOR",
-        ));
-    }
-    out.push(0xfb);
-    out.extend_from_slice(&value.to_bits().to_be_bytes());
-    Ok(())
-}
-
-fn cbor_bool(out: &mut Vec<u8>, value: bool) {
-    out.push(if value { 0xf5 } else { 0xf4 });
-}
-
-fn encode_params(
-    out: &mut Vec<u8>,
-    params: &crate::config::ExcitationParams,
-) -> Result<(), SweepError> {
-    cbor_len(out, 5, 15);
-    cbor_text(out, "amplitudeMm");
-    cbor_number(out, params.amplitude_mm)?;
-    cbor_text(out, "brakePeak");
-    cbor_number(out, params.brake_peak)?;
-    cbor_text(out, "cycles");
-    cbor_number(out, params.cycles)?;
-    cbor_text(out, "fEndHz");
-    cbor_number(out, params.f_end_hz)?;
-    cbor_text(out, "fStartHz");
-    cbor_number(out, params.f_start_hz)?;
-    cbor_text(out, "freqHz");
-    cbor_number(out, params.freq_hz)?;
-    cbor_text(out, "impulseKind");
-    if let Some(kind) = params.impulse_kind {
-        cbor_text(out, kind.as_str());
-    } else {
-        out.push(0xf6);
-    }
-    cbor_text(out, "pulseLengthM");
-    cbor_number(out, params.pulse_length_m)?;
-    cbor_text(out, "scale");
-    cbor_number(out, params.scale)?;
-    cbor_text(out, "side");
-    cbor_text(out, params.side.as_str());
-    cbor_text(out, "speedHold");
-    cbor_bool(out, params.speed_hold);
-    cbor_text(out, "speedKph");
-    cbor_number(out, params.speed_kph)?;
-    cbor_text(out, "steerDeg");
-    cbor_number(out, params.steer_deg)?;
-    cbor_text(out, "sweepDuration");
-    cbor_number(out, params.sweep_duration)?;
-    cbor_text(out, "throttlePeak");
-    cbor_number(out, params.throttle_peak)
-}
-
-fn encode_excitation(
-    out: &mut Vec<u8>,
-    spec: &crate::config::ExcitationSpec,
-) -> Result<(), SweepError> {
-    cbor_len(out, 5, 7);
-    cbor_text(out, "cycleCount");
-    cbor_number(out, spec.cycle_count as Scalar)?;
-    cbor_text(out, "duration");
-    cbor_number(out, spec.duration)?;
-    cbor_text(out, "kind");
-    cbor_text(out, spec.kind.as_str());
-    cbor_text(out, "loop");
-    cbor_bool(out, spec.r#loop);
-    cbor_text(out, "loopMode");
-    cbor_text(out, spec.loop_mode.as_str());
-    cbor_text(out, "params");
-    encode_params(out, &spec.params)?;
-    cbor_text(out, "startTime");
-    cbor_number(out, spec.start_time)
+    crate::replay::cbor_number(out, value)
+        .map_err(|_| invalid("non-finite numbers cannot enter deterministic CBOR"))
 }
 
 fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), SweepError> {
-    cbor_len(out, 5, 6);
-    cbor_text(out, "brake");
-    cbor_number(out, input.brake)?;
-    cbor_text(out, "excitation");
-    if let Some(spec) = input.excitation {
-        encode_excitation(out, &spec)?;
-    } else {
-        out.push(0xf6);
-    }
-    cbor_text(out, "excitationLoop");
-    cbor_bool(out, input.excitation_loop);
-    cbor_text(out, "steerDeg");
-    cbor_number(out, input.steer_deg)?;
-    cbor_text(out, "steerHold");
-    cbor_bool(out, input.steer_hold);
-    cbor_text(out, "throttle");
-    cbor_number(out, input.throttle)
-}
-
-fn domain_hash(domain: &[u8], encoded: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(domain);
-    hasher.update([0]);
-    hasher.update(encoded);
-    let digest = hasher.finalize();
-    let mut output = [0; 32];
-    output.copy_from_slice(&digest);
-    output
-}
-
-fn hash_hex(hash: [u8; 32]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(64);
-    for byte in hash {
-        output.push(HEX[(byte >> 4) as usize] as char);
-        output.push(HEX[(byte & 15) as usize] as char);
-    }
-    output
-}
-
-fn experiment_hash(
-    physics_hash: [u8; 32],
-    input: &InputV3,
-    seed: u64,
-) -> Result<[u8; 32], SweepError> {
-    let mut encoded = Vec::new();
-    cbor_len(&mut encoded, 5, 4);
-    cbor_text(&mut encoded, "initialInput");
-    encode_input(&mut encoded, input)?;
-    cbor_text(&mut encoded, "physicsConfigHash");
-    cbor_text(&mut encoded, &hash_hex(physics_hash));
-    cbor_text(&mut encoded, "seed");
-    cbor_number(&mut encoded, seed as Scalar)?;
-    cbor_text(&mut encoded, "thermalModel");
-    cbor_text(&mut encoded, "brake-disc-v1");
-    Ok(domain_hash(b"FS01-EXPERIMENT-CONFIG-V1", &encoded))
+    replay_encode_input(out, input)
+        .map_err(|error| invalid(format!("invalid input in sweep request: {error:?}")))
 }
 
 fn encode_axis(out: &mut Vec<u8>, axis: &ResolvedSweepAxis) -> Result<(), SweepError> {

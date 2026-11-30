@@ -325,6 +325,16 @@ mod tests {
                 snapshot["replay"]["experimentConfigHash"],
                 info["ack"]["experimentConfigHash"]
             );
+            with_instance_mut(handle, |instance| {
+                let replay_snap = instance.replay_snapshot()?;
+                assert_eq!(replay_snap.identity.seed, seed);
+                assert_eq!(
+                    replay_snap.identity.experiment_config_hash,
+                    instance.sweep_identity().experiment_config_hash
+                );
+                Ok(())
+            })
+            .unwrap();
             if zero_hash.is_empty() {
                 let zero = create_instance("{}", 500, 0).unwrap();
                 let zero_info: Value = serde_json::from_str(&instance_info(zero).unwrap()).unwrap();

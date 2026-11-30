@@ -34,235 +34,6 @@ const SIM_BUMP_STIFFNESS: Scalar = 420000.0;
 const SIM_BUMP_REF: Scalar = 0.012;
 const SIM_BUMP_DAMPING: Scalar = 4500.0;
 
-mod v8 {
-    // Long decimal thresholds are normative fdlibm constants.
-    #![allow(clippy::excessive_precision)]
-
-    use fs01_math::Scalar;
-
-    const LN2_HI: Scalar = 6.931_471_803_691_238_164_90e-01;
-    const LN2_LO: Scalar = 1.908_214_929_270_587_700_02e-10;
-    const INV_LN2: Scalar = core::f64::consts::LOG2_E;
-
-    fn two_p1023() -> Scalar {
-        f64::from_bits(0x7fe0_0000_0000_0000)
-    }
-
-    fn expm1(mut x: Scalar) -> Scalar {
-        const O_THRESHOLD: Scalar = 7.097_827_128_933_839_730_96e2;
-        const Q1: Scalar = -3.333_333_333_333_313_164_28e-02;
-        const Q2: Scalar = 1.587_301_587_254_814_601_65e-03;
-        const Q3: Scalar = -7.936_507_578_674_879_424_73e-05;
-        const Q4: Scalar = 4.008_217_827_329_362_395_52e-06;
-        const Q5: Scalar = -2.010_992_181_836_243_713_26e-07;
-
-        let hi: Scalar;
-        let lo: Scalar;
-        let k: i32;
-        let c: Scalar;
-        let mut ui = x.to_bits();
-        let hx = ((ui >> 32) & 0x7fff_ffff) as u32;
-        let sign = (ui >> 63) as i32;
-
-        if hx >= 0x4043_687a {
-            if x.is_nan() {
-                return x;
-            }
-            if sign != 0 {
-                return -1.0;
-            }
-            if x > O_THRESHOLD {
-                x *= two_p1023();
-                return x;
-            }
-        }
-
-        if hx > 0x3fd6_2e42 {
-            if hx < 0x3ff0_a2b2 {
-                if sign == 0 {
-                    hi = x - LN2_HI;
-                    lo = LN2_LO;
-                    k = 1;
-                } else {
-                    hi = x + LN2_HI;
-                    lo = -LN2_LO;
-                    k = -1;
-                }
-            } else {
-                k = (INV_LN2 * x + if sign != 0 { -0.5 } else { 0.5 }) as i32;
-                let t = k as Scalar;
-                hi = x - t * LN2_HI;
-                lo = t * LN2_LO;
-            }
-            x = hi - lo;
-            c = (hi - x) - lo;
-        } else if hx < 0x3c90_0000 {
-            return x;
-        } else {
-            c = 0.0;
-            k = 0;
-        }
-
-        let hfx = 0.5 * x;
-        let hxs = x * hfx;
-        let r1 = 1.0 + hxs * (Q1 + hxs * (Q2 + hxs * (Q3 + hxs * (Q4 + hxs * Q5))));
-        let t = 3.0 - r1 * hfx;
-        let mut e = hxs * ((r1 - t) / (6.0 - x * t));
-        if k == 0 {
-            return x - (x * e - hxs);
-        }
-        e = x * (e - c) - c;
-        e -= hxs;
-        if k == -1 {
-            return 0.5 * (x - e) - 0.5;
-        }
-        if k == 1 {
-            if x < -0.25 {
-                return -2.0 * (e - (x + 0.5));
-            }
-            return 1.0 + 2.0 * (x - e);
-        }
-
-        ui = ((0x3ff + k) as u64) << 52;
-        let twopk = f64::from_bits(ui);
-        let mut y;
-        if !(0..=56).contains(&k) {
-            y = x - e + 1.0;
-            if k == 1024 {
-                y = y * 2.0 * two_p1023();
-            } else {
-                y *= twopk;
-            }
-            return y - 1.0;
-        }
-        ui = ((0x3ff - k) as u64) << 52;
-        let uf = f64::from_bits(ui);
-        if k < 20 {
-            (x - e + (1.0 - uf)) * twopk
-        } else {
-            (x - (e + uf) + 1.0) * twopk
-        }
-    }
-
-    pub fn log1p(value: Scalar) -> Scalar {
-        const LN2_HI: Scalar = 6.931_471_803_691_238_164_90e-01;
-        const LN2_LO: Scalar = 1.908_214_929_270_587_700_02e-10;
-        const LP1: Scalar = 6.666_666_666_666_735_130e-01;
-        const LP2: Scalar = 3.999_999_999_940_941_908e-01;
-        const LP3: Scalar = 2.857_142_874_366_239_149e-01;
-        const LP4: Scalar = 2.222_219_843_214_978_396e-01;
-        const LP5: Scalar = 1.818_357_216_161_805_012e-01;
-        const LP6: Scalar = 1.531_383_769_920_937_332e-01;
-        const LP7: Scalar = 1.479_819_860_511_658_591e-01;
-        let x = value;
-        let hx = (x.to_bits() >> 32) as u32 as i32;
-        let ax = (hx as u32) & 0x7fff_ffff;
-        let mut k = 1_i32;
-        let mut f = 0.0;
-        let mut c = 0.0;
-        let mut hu = 0_u32;
-        let mut u;
-        if hx < 0x3fda_827a {
-            if ax >= 0x3ff0_0000 {
-                if x == -1.0 {
-                    return Scalar::NEG_INFINITY;
-                }
-                return Scalar::NAN;
-            }
-            if ax < 0x3e20_0000 {
-                if ax < 0x3c90_0000 {
-                    return x;
-                }
-                return x - x * x * 0.5;
-            }
-            if hx > 0 || hx <= 0xbfd2_bec4_u32 as i32 {
-                k = 0;
-                f = x;
-                hu = 1;
-            }
-        }
-        if hx >= 0x7ff0_0000 {
-            return x + x;
-        }
-        if k != 0 {
-            if hx < 0x4340_0000 {
-                u = 1.0 + x;
-                hu = (u.to_bits() >> 32) as u32;
-                k = ((hu >> 20) as i32) - 1023;
-                c = if k > 0 { 1.0 - (u - x) } else { x - (u - 1.0) };
-                c /= u;
-            } else {
-                u = x;
-                hu = (u.to_bits() >> 32) as u32;
-                k = ((hu >> 20) as i32) - 1023;
-                c = 0.0;
-            }
-            hu &= 0x000f_ffff;
-            if hu < 0x6a09e {
-                u = f64::from_bits((u.to_bits() & 0xffff_ffff) | ((hu | 0x3ff0_0000) as u64) << 32);
-            } else {
-                k += 1;
-                u = f64::from_bits((u.to_bits() & 0xffff_ffff) | ((hu | 0x3fe0_0000) as u64) << 32);
-                hu = (0x0010_0000 - hu) >> 2;
-            }
-            f = u - 1.0;
-        }
-        let hfsq = 0.5 * f * f;
-        if hu == 0 {
-            if f == 0.0 {
-                if k == 0 {
-                    return 0.0;
-                }
-                c += k as Scalar * LN2_LO;
-                return k as Scalar * LN2_HI + c;
-            }
-            let r = hfsq * (1.0 - 0.666_666_666_666_666_66 * f);
-            if k == 0 {
-                return f - r;
-            }
-            return k as Scalar * LN2_HI - ((r - (k as Scalar * LN2_LO + c)) - f);
-        }
-        let s = f / (2.0 + f);
-        let z = s * s;
-        let r = z * (LP1 + z * (LP2 + z * (LP3 + z * (LP4 + z * (LP5 + z * (LP6 + z * LP7))))));
-        if k == 0 {
-            f - (hfsq - s * (hfsq + r))
-        } else {
-            k as Scalar * LN2_HI - ((hfsq - (s * (hfsq + r) + (k as Scalar * LN2_LO + c))) - f)
-        }
-    }
-
-    pub fn tanh(value: Scalar) -> Scalar {
-        let bits = value.to_bits();
-        let negative = bits >> 63 != 0;
-        let high = ((bits >> 32) as u32) & 0x7fff_ffff;
-        if high >= 0x7ff0_0000 {
-            if value.is_nan() {
-                return value;
-            }
-            return if negative { -1.0 } else { 1.0 };
-        }
-        let x = f64::from_bits(bits & 0x7fff_ffff_ffff_ffff);
-        if high >= 0x4036_0000 {
-            return if negative { -1.0 } else { 1.0 };
-        }
-        if high < 0x3e30_0000 {
-            return value;
-        }
-        let z = if high >= 0x3ff0_0000 {
-            let t = expm1(2.0 * x);
-            1.0 - 2.0 / (t + 2.0)
-        } else {
-            let t = expm1(-2.0 * x);
-            -t / (t + 2.0)
-        };
-        if negative {
-            -z
-        } else {
-            z
-        }
-    }
-}
 
 /// Independent input boundary used by dynamics and the parity executable.
 #[derive(Clone, Copy, Debug)]
@@ -644,9 +415,9 @@ fn atanh(value: Scalar) -> Scalar {
     }
     let result = if high < 0x3fe0_0000 {
         let t = x + x;
-        0.5 * v8::log1p(t + t * x / (1.0 - x))
+        0.5 * scalar::log1p(t + t * x / (1.0 - x))
     } else {
-        0.5 * v8::log1p((x + x) / (1.0 - x))
+        0.5 * scalar::log1p((x + x) / (1.0 - x))
     };
     if negative {
         -result
@@ -691,12 +462,12 @@ pub fn invert_tire_kappa(
             saturated: kappa.abs() > TRIM_MAX_KAPPA,
         };
     }
-    let tanh_b = v8::tanh(b);
+    let tanh_b = scalar::tanh(b);
     let mut u = y * (b / scalar::js_max(tanh_b, 1e-9));
     u = scalar::clamp(u, -cx * 1.5, cx * 1.5);
     for _ in 0..12 {
         let s = scalar::js_hypot2(u, b);
-        let th = v8::tanh(s);
+        let th = scalar::tanh(s);
         let g = (u / s) * th;
         let error = g - y;
         if error.abs() < 1e-13 {
@@ -716,7 +487,7 @@ pub fn invert_tire_kappa(
     }
     let kappa = u / cx;
     let s_final = scalar::js_hypot2(u, b);
-    let g_final = (u / scalar::js_max(s_final, 1e-12)) * v8::tanh(s_final);
+    let g_final = (u / scalar::js_max(s_final, 1e-12)) * scalar::tanh(s_final);
     TireInverse {
         kappa: scalar::clamp(kappa, -1.5, 1.5),
         saturated: kappa.abs() > TRIM_MAX_KAPPA || (g_final - y).abs() > 1e-3,
@@ -1259,7 +1030,7 @@ fn evaluate_candidate(
             let rolling = DRIVELINE_ROLL_RESIST
                 * normals[index]
                 * wheel_radius
-                * v8::tanh(omegas[index] / 0.5);
+                * scalar::tanh(omegas[index] / 0.5);
             let fx_target = -(rolling + DRIVELINE_SPIN_DAMP * omegas[index]) / wheel_radius;
             let inverse = invert_tire_kappa(
                 fx_target,
@@ -1303,7 +1074,7 @@ fn evaluate_candidate(
             let rolling = DRIVELINE_ROLL_RESIST
                 * normals[index]
                 * wheel_radius
-                * v8::tanh(omegas[index] / 0.5);
+                * scalar::tanh(omegas[index] / 0.5);
             let fx_target = (drive - rolling - DRIVELINE_SPIN_DAMP * omegas[index]) / wheel_radius;
             let inverse = invert_tire_kappa(
                 fx_target,
