@@ -12,8 +12,10 @@ use fs01_math::scalar;
 
 use crate::{
     config::{ConditionV3, InputV3, RigConfigV3, SetupV3, SpecV3},
-    dynamics::{Evaluation, Sim},
+    dynamics::{Evaluation, Sim, SweepStepScratch},
     replay::{cbor_len, cbor_text, domain_hash, encode_input as replay_encode_input, hash_hex},
+    static_solver::build_base_suspension,
+    suspension::SuspensionGeometry,
     trim::{compute_trim, TrimInput, TrimResult},
     Axle, Scalar,
 };
@@ -462,7 +464,7 @@ pub struct SweepResult {
 }
 
 /// Validated work description shared unchanged by every cell.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct SweepGrid {
     pub axes: [ResolvedSweepAxis; 2],
     pub total_steps: usize,
@@ -471,9 +473,25 @@ pub struct SweepGrid {
     pub sample_stride: usize,
     pub sample_count: usize,
     pub dt: Scalar,
+    pub base_suspension: SuspensionGeometry,
     pub physics_config_hash: String,
     pub experiment_config_hash: String,
     pub sweep_request_hash: String,
+}
+
+impl PartialEq for SweepGrid {
+    fn eq(&self, other: &Self) -> bool {
+        self.axes == other.axes
+            && self.total_steps == other.total_steps
+            && self.active_steps == other.active_steps
+            && self.tail_steps == other.tail_steps
+            && self.sample_stride == other.sample_stride
+            && self.sample_count == other.sample_count
+            && self.dt == other.dt
+            && self.physics_config_hash == other.physics_config_hash
+            && self.experiment_config_hash == other.experiment_config_hash
+            && self.sweep_request_hash == other.sweep_request_hash
+    }
 }
 
 impl SweepGrid {
@@ -753,6 +771,7 @@ fn validate_request(
         sample_stride,
         sample_count,
         dt: 1.0 / request.step_hz as Scalar,
+        base_suspension: build_base_suspension(&source),
         physics_config_hash: hash_hex(physics_hash),
         experiment_config_hash: hash_hex(experiment_hash),
         sweep_request_hash: String::new(),
@@ -860,15 +879,6 @@ fn pending_cell(request: &SweepRequest, grid: &SweepGrid, index: usize) -> Sweep
     }
 }
 
-fn capture_at_step(sim: &mut Sim, dt: Scalar) -> Evaluation {
-    let seeds = sim.corner_seed;
-    let ratios = sim.corner_ratio;
-    let evaluation = sim.evaluate(dt);
-    sim.corner_seed = seeds;
-    sim.corner_ratio = ratios;
-    evaluation
-}
-
 fn sim_is_finite(sim: &Sim) -> bool {
     let state = sim.state;
     [
@@ -901,6 +911,16 @@ fn sim_is_finite(sim: &Sim) -> bool {
 /// outer scheduler, so an already running cell always finishes at its boundary.
 #[must_use]
 pub fn execute_cell(request: &SweepRequest, grid: &SweepGrid, index: usize) -> SweepCell {
+    let mut scratch = Box::new(SweepStepScratch::new());
+    execute_cell_with_scratch(request, grid, index, &mut scratch)
+}
+
+fn execute_cell_with_scratch(
+    request: &SweepRequest,
+    grid: &SweepGrid,
+    index: usize,
+    scratch: &mut SweepStepScratch,
+) -> SweepCell {
     let mut cell = pending_cell(request, grid, index);
     let config = match config_for_cell(request, grid, index) {
         Ok(config) => config,
@@ -910,7 +930,7 @@ pub fn execute_cell(request: &SweepRequest, grid: &SweepGrid, index: usize) -> S
         }
     };
     let source = config.to_flat_v08();
-    let mut sim = Sim::new(source);
+    let mut sim = Sim::new_with_suspension(source, grid.base_suspension);
     let trim = compute_trim(&TrimInput::new(&source).with_reference(&sim.reference));
     cell.trim = SweepTrimCell {
         achieved_lat_g: trim.achieved_lat_g,
@@ -925,18 +945,20 @@ pub fn execute_cell(request: &SweepRequest, grid: &SweepGrid, index: usize) -> S
     sim.apply_input(request.base.input);
 
     let mut statistics = CellStatistics::new(grid.sample_count);
+    scratch.has_cached = false;
     for step in 1..=grid.total_steps {
-        sim.step(grid.dt);
+        sim.step_fast(grid.dt, scratch);
         if !sim_is_finite(&sim) {
             cell.status = CellStatus::Numerics;
             return cell;
         }
         if step % grid.sample_stride == 0 {
-            let evaluation = capture_at_step(&mut sim, grid.dt);
-            if !statistics.push(&sim, &evaluation) {
+            sim.capture_fast_boundary_into(grid.dt, scratch);
+            if !statistics.push(&sim, &scratch.boundary_eval) {
                 cell.status = CellStatus::Numerics;
                 return cell;
             }
+            scratch.has_cached = step < grid.total_steps;
         }
     }
     let metrics: Vec<Scalar> = request
@@ -1354,20 +1376,27 @@ fn run_native_impl(
         None => SweepGrid::new(request)?,
     };
     let completed = AtomicUsize::new(0);
-    let cells: Vec<SweepCell> = (0..grid.len())
-        .into_par_iter()
-        .map(|index| {
-            if cancellation.is_cancelled() {
-                return pending_cell(request, &grid, index);
-            }
-            let cell = execute_cell(request, &grid, index);
-            if let Some(sink) = sink {
-                let count = completed.fetch_add(1, Ordering::AcqRel) + 1;
-                publish_cell(sink, request, &grid, &cell, count);
-            }
-            cell
-        })
+    let mut cells: Vec<SweepCell> = (0..grid.len())
+        .map(|index| pending_cell(request, &grid, index))
         .collect();
+    cells
+        .par_iter_mut()
+        .enumerate()
+        .with_max_len(4)
+        .for_each_init(
+            || Box::new(SweepStepScratch::new()),
+            |scratch, (index, slot)| {
+                if cancellation.is_cancelled() {
+                    return;
+                }
+                let cell = execute_cell_with_scratch(request, &grid, index, scratch);
+                if let Some(sink) = sink {
+                    let count = completed.fetch_add(1, Ordering::AcqRel) + 1;
+                    publish_cell(sink, request, &grid, &cell, count);
+                }
+                *slot = cell;
+            },
+        );
     let mut result = empty_result(request, &grid);
     for cell in &cells {
         commit_cell(&mut result, cell);

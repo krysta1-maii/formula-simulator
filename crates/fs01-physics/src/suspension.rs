@@ -80,6 +80,7 @@ pub struct CornerGeometry {
 #[derive(Clone, Copy, Debug)]
 pub struct SuspensionGeometry {
     pub corners: [CornerGeometry; 4],
+    pub(crate) soa: CornersSoa4,
 }
 
 fn rocker_point(rocker: &Rocker, arm: Vec3, angle: Scalar) -> Vec3 {
@@ -252,7 +253,8 @@ pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry 
         corner.design = make_design(&corner);
         corner
     });
-    SuspensionGeometry { corners }
+    let soa = CornersSoa4::from_corners(&corners);
+    SuspensionGeometry { corners, soa }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -290,25 +292,45 @@ impl EvalState {
     }
 }
 
-#[allow(clippy::too_many_arguments)] // Keep the JS call signature.
-pub(crate) fn eval_into(
+#[inline(always)]
+pub(crate) fn body_normal(body_quat: Quat) -> Vec3 {
+    Vec3::new(
+        2.0 * (body_quat.x * body_quat.y + body_quat.w * body_quat.z),
+        1.0 - 2.0 * (body_quat.x * body_quat.x + body_quat.z * body_quat.z),
+        2.0 * (body_quat.y * body_quat.z - body_quat.w * body_quat.x),
+    )
+}
+
+#[inline(always)]
+fn compute_wheel_quat(qu: Quat, rq: Quat) -> Quat {
+    Quat::new(
+        qu.w * rq.w - qu.x * rq.x - qu.y * rq.y - qu.z * rq.z,
+        qu.x * rq.w + qu.w * rq.x + qu.y * rq.z - qu.z * rq.y,
+        qu.y * rq.w + qu.w * rq.y + qu.z * rq.x - qu.x * rq.z,
+        qu.z * rq.w + qu.w * rq.z + qu.x * rq.y - qu.y * rq.x,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn eval_into_state(
     corner: &CornerGeometry,
-    body_pos: Vec3,
-    body_quat: Quat,
+    body_y: Scalar,
+    nb: Vec3,
     rack_shift: Scalar,
     th_l: Scalar,
     th_u: Scalar,
     spin: Scalar,
     road_y: Scalar,
-) -> EvalState {
+    out: &mut EvalState,
+) {
     let d = &corner.design;
     let in_tr = Vec3::new(
         d.inner_track.x,
         d.inner_track.y,
         d.inner_track.z + if corner.front { rack_shift } else { 0.0 },
     );
-    let cl = scalar::cos(th_l);
-    let sl = scalar::sin(th_l);
+    let (sl, cl) = scalar::sin_cos(th_l);
     let omc_l = 1.0 - cl;
     let kl = d.axis_l;
     let vl = d.bl_off_l;
@@ -318,8 +340,7 @@ pub(crate) fn eval_into(
         d.axis_l_point.y + vl.y * cl + (kl.z * vl.x - kl.x * vl.z) * sl + kl.y * dot_l * omc_l,
         d.axis_l_point.z + vl.z * cl + (kl.x * vl.y - kl.y * vl.x) * sl + kl.z * dot_l * omc_l,
     );
-    let cu = scalar::cos(th_u);
-    let su = scalar::sin(th_u);
+    let (su, cu) = scalar::sin_cos(th_u);
     let omc_u = 1.0 - cu;
     let ku = d.axis_u;
     let vu = d.bu_off_u;
@@ -369,9 +390,9 @@ pub(crate) fn eval_into(
     }
     let q0 = Quat::new(q0w, q0x, q0y, q0z);
     let half_spin = spin * 0.5;
-    let s_spin = scalar::sin(half_spin);
+    let (s_spin, c_spin) = scalar::sin_cos(half_spin);
     let qs = Quat::new(
-        scalar::cos(half_spin),
+        c_spin,
         line.x * s_spin,
         line.y * s_spin,
         line.z * s_spin,
@@ -406,43 +427,57 @@ pub(crate) fn eval_into(
             v.z + qu.w * tz + (qu.x * ty - qu.y * tx),
         )
     };
-    let nb = Vec3::new(
-        2.0 * (body_quat.x * body_quat.y + body_quat.w * body_quat.z),
-        1.0 - 2.0 * (body_quat.x * body_quat.x + body_quat.z * body_quat.z),
-        2.0 * (body_quat.y * body_quat.z - body_quat.w * body_quat.x),
-    );
-    let cb = road_y - body_pos.y;
+    let cb = road_y - body_y;
     let nb_dot_axle = nb.x * axle.x + nb.y * axle.y + nb.z * axle.z;
     let down_projection = scalar::sqrt(scalar::js_max(0.0, 1.0 - nb_dot_axle * nb_dot_axle));
-    let rq = d.rest_quat;
-    let wheel_quat = Quat::new(
-        qu.w * rq.w - qu.x * rq.x - qu.y * rq.y - qu.z * rq.z,
-        qu.x * rq.w + qu.w * rq.x + qu.y * rq.z - qu.z * rq.y,
-        qu.y * rq.w + qu.w * rq.y + qu.z * rq.x - qu.x * rq.z,
-        qu.z * rq.w + qu.w * rq.z + qu.x * rq.y - qu.y * rq.x,
-    );
-    EvalState {
-        f0: seg_len - d.d0,
-        f1: scalar::js_hypot3(t.x - in_tr.x, t.y - in_tr.y, t.z - in_tr.z) - d.tie0,
-        f2: nb.x * c.x + nb.y * c.y + nb.z * c.z - d.tire_radius * down_projection - cb,
-        bl,
-        bu,
-        c,
-        t,
-        p,
-        line,
-        seg_len,
-        q0,
-        qs,
-        qu,
-        wheel_quat,
-        axle,
-        nb,
-        cb,
-        down_projection,
-    }
+    out.f0 = seg_len - d.d0;
+    out.f1 = scalar::js_hypot3(t.x - in_tr.x, t.y - in_tr.y, t.z - in_tr.z) - d.tie0;
+    out.f2 = nb.x * c.x + nb.y * c.y + nb.z * c.z - d.tire_radius * down_projection - cb;
+    out.bl = bl;
+    out.bu = bu;
+    out.c = c;
+    out.t = t;
+    out.p = p;
+    out.line = line;
+    out.seg_len = seg_len;
+    out.q0 = q0;
+    out.qs = qs;
+    out.qu = qu;
+    out.axle = axle;
+    out.nb = nb;
+    out.cb = cb;
+    out.down_projection = down_projection;
 }
 
+#[allow(clippy::too_many_arguments)] // Keep the JS call signature.
+pub(crate) fn eval_into(
+    corner: &CornerGeometry,
+    body_pos: Vec3,
+    body_quat: Quat,
+    rack_shift: Scalar,
+    th_l: Scalar,
+    th_u: Scalar,
+    spin: Scalar,
+    road_y: Scalar,
+) -> EvalState {
+    let mut out = EvalState::new();
+    eval_into_state(
+        corner,
+        body_pos.y,
+        body_normal(body_quat),
+        rack_shift,
+        th_l,
+        th_u,
+        spin,
+        road_y,
+        &mut out,
+    );
+    out.wheel_quat = compute_wheel_quat(out.qu, corner.design.rest_quat);
+    out
+}
+
+#[cold]
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn jacobian_numeric(
     corner: &CornerGeometry,
@@ -494,25 +529,39 @@ fn jacobian_numeric(
     ])
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct JacobianKinematics {
+    dbl: Vec3,
+    om_l: Vec3,
+    om_u: Vec3,
+}
+
+#[inline(always)]
 #[allow(clippy::neg_cmp_op_on_partial_ord)] // !(x > eps) intentionally includes NaN.
-fn jacobian_analytic(corner: &CornerGeometry, e: &EvalState, rack_shift: Scalar) -> Option<Mat3> {
+fn jacobian_analytic_into(
+    corner: &CornerGeometry,
+    e: &EvalState,
+    rack_shift: Scalar,
+    j_out: &mut Mat3,
+    kin_out: &mut JacobianKinematics,
+) -> bool {
     let d = &corner.design;
     let seg_len = e.seg_len;
     if !(seg_len > 1e-12) {
-        return None;
+        return false;
     }
     let inv_seg = 1.0 / seg_len;
     let line = e.line;
     let q0 = e.q0;
     if q0.w.abs() < 1e-12 {
-        return None;
+        return false;
     }
     let qs = e.qs;
     let qu = e.qu;
     let l0 = d.line0;
     let nrm = (1.0 + (l0.x * line.x + l0.y * line.y + l0.z * line.z)) / q0.w;
     if !nrm.is_finite() || nrm.abs() < 1e-12 {
-        return None;
+        return false;
     }
     let inv_nrm = 1.0 / nrm;
     let r_l = e.bl.sub(d.axis_l_point);
@@ -603,57 +652,71 @@ fn jacobian_analytic(corner: &CornerGeometry, e: &EvalState, rack_shift: Scalar)
     let j22 = nb.dot(dc_s) - down_factor * nb.dot(da_s);
     let j = Mat3::new([[j00, j01, 0.0], [j10, j11, j12], [j20, j21, j22]]);
     if j.rows.iter().flatten().all(|value| value.is_finite()) {
-        Some(j)
+        *j_out = j;
+        *kin_out = JacobianKinematics { dbl, om_l, om_u };
+        true
     } else {
-        None
+        false
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-struct RawSolution {
+struct RawScalars {
     th_l: Scalar,
     th_u: Scalar,
     spin: Scalar,
     converged: bool,
     error: Scalar,
     has_j: bool,
-    eval: EvalState,
-    jacobian: Mat3,
+    has_kinematics: bool,
 }
-fn solve_raw(
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn solve_raw_into(
     corner: &CornerGeometry,
     body_pos: Vec3,
     body_quat: Quat,
+    nb: Vec3,
     rack_shift: Scalar,
     seed: Option<CornerSeed>,
     cold: bool,
     road_y: Scalar,
-) -> RawSolution {
+    eval: &mut EvalState,
+    jacobian: &mut Mat3,
+    kinematics: &mut JacobianKinematics,
+) -> RawScalars {
     let start = if cold { None } else { seed };
     let mut th_l = start.map_or(0.0, |s| if s.th_l.is_nan() { 0.0 } else { s.th_l });
     let mut th_u = start.map_or(0.0, |s| if s.th_u.is_nan() { 0.0 } else { s.th_u });
     let mut spin = start.map_or(0.0, |s| if s.spin.is_nan() { 0.0 } else { s.spin });
     let mut last_j = Mat3::new([[0.0; 3]; 3]);
+    let mut last_kinematics = JacobianKinematics::default();
     let mut has_last_j = false;
+    let mut last_has_kin = false;
     let mut converged_final = false;
-    let mut eval = EvalState::new();
     for _ in 0..12 {
-        eval = eval_into(
-            corner, body_pos, body_quat, rack_shift, th_l, th_u, spin, road_y,
+        eval_into_state(
+            corner, body_pos.y, nb, rack_shift, th_l, th_u, spin, road_y, eval,
         );
         let norm = scalar::js_max(scalar::js_max(eval.f0.abs(), eval.f1.abs()), eval.f2.abs());
         if norm < 1e-9 {
             converged_final = true;
             break;
         }
-        let j = jacobian_analytic(corner, &eval, rack_shift).unwrap_or_else(|| {
-            jacobian_numeric(
-                corner, body_pos, body_quat, rack_shift, &eval, th_l, th_u, spin, road_y,
-            )
-        });
-        last_j = j;
+        let has_kin = if jacobian_analytic_into(corner, eval, rack_shift, jacobian, kinematics) {
+            true
+        } else {
+            *jacobian = jacobian_numeric(
+                corner, body_pos, body_quat, rack_shift, eval, th_l, th_u, spin, road_y,
+            );
+            false
+        };
+        last_j = *jacobian;
+        last_kinematics = *kinematics;
         has_last_j = true;
-        let Some(delta) = j.solve_cramer([-eval.f0, -eval.f1, -eval.f2]) else {
+        last_has_kin = has_kin;
+        let Some(delta) = jacobian.solve_cramer([-eval.f0, -eval.f1, -eval.f2]) else {
             break;
         };
         let scale = scalar::js_max(
@@ -669,32 +732,73 @@ fn solve_raw(
         }
     }
     if !converged_final {
-        eval = eval_into(
-            corner, body_pos, body_quat, rack_shift, th_l, th_u, spin, road_y,
+        eval_into_state(
+            corner, body_pos.y, nb, rack_shift, th_l, th_u, spin, road_y, eval,
         );
     }
+    eval.wheel_quat = compute_wheel_quat(eval.qu, corner.design.rest_quat);
     let norm = scalar::js_max(scalar::js_max(eval.f0.abs(), eval.f1.abs()), eval.f2.abs());
     let converged = norm < 1e-6;
-    let mut has_j = true;
-    let jacobian = match jacobian_analytic(corner, &eval, rack_shift) {
-        Some(j) => j,
-        None if has_last_j => last_j,
-        None => {
-            has_j = true;
-            jacobian_numeric(
-                corner, body_pos, body_quat, rack_shift, &eval, th_l, th_u, spin, road_y,
-            )
-        }
+    let has_kinematics = if jacobian_analytic_into(corner, eval, rack_shift, jacobian, kinematics)
+    {
+        true
+    } else if has_last_j {
+        *jacobian = last_j;
+        *kinematics = last_kinematics;
+        last_has_kin
+    } else {
+        *jacobian = jacobian_numeric(
+            corner, body_pos, body_quat, rack_shift, eval, th_l, th_u, spin, road_y,
+        );
+        false
     };
-    RawSolution {
+    RawScalars {
         th_l,
         th_u,
         spin,
         converged,
         error: norm,
-        has_j,
-        eval,
-        jacobian,
+        has_j: true,
+        has_kinematics,
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn solve_raw_cold_retry(
+    corner: &CornerGeometry,
+    body_pos: Vec3,
+    body_quat: Quat,
+    nb: Vec3,
+    rack_shift: Scalar,
+    road_y: Scalar,
+    raw: &mut RawScalars,
+    eval: &mut EvalState,
+    jacobian: &mut Mat3,
+    kinematics: &mut JacobianKinematics,
+) {
+    let mut cold_eval = EvalState::new();
+    let mut cold_j = Mat3::new([[0.0; 3]; 3]);
+    let mut cold_kin = JacobianKinematics::default();
+    let cold_raw = solve_raw_into(
+        corner,
+        body_pos,
+        body_quat,
+        nb,
+        rack_shift,
+        None,
+        true,
+        road_y,
+        &mut cold_eval,
+        &mut cold_j,
+        &mut cold_kin,
+    );
+    if cold_raw.error < raw.error {
+        *raw = cold_raw;
+        *eval = cold_eval;
+        *jacobian = cold_j;
+        *kinematics = cold_kin;
     }
 }
 
@@ -705,7 +809,7 @@ pub struct CornerSeed {
     pub spin: Scalar,
     pub rocker_angle: Scalar,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct RockerSolution {
     pub angle: Scalar,
     pub residual: Scalar,
@@ -713,13 +817,15 @@ pub struct RockerSolution {
     pub branch: i32,
 }
 
-fn rocker_residual(d: &CornerDesign, p: Vec3, angle: Scalar) -> Scalar {
-    let cos = scalar::cos(angle);
-    let sin = scalar::sin(angle);
+fn rocker_residual_sc(d: &CornerDesign, p: Vec3, sin: Scalar, cos: Scalar) -> Scalar {
     let rx = d.pivot.x + d.push_arm.x * cos - d.push_arm.y * sin - p.x;
     let ry = d.pivot.y + d.push_arm.x * sin + d.push_arm.y * cos - p.y;
     let rz = d.pivot.z + d.push_arm.z - p.z;
     (scalar::js_hypot3(rx, ry, rz) - d.push_len0).abs()
+}
+fn rocker_residual(d: &CornerDesign, p: Vec3, angle: Scalar) -> Scalar {
+    let (sin, cos) = scalar::sin_cos(angle);
+    rocker_residual_sc(d, p, sin, cos)
 }
 fn unwrap_near(angle: Scalar, reference: Scalar) -> Scalar {
     let mut diff = angle - reference;
@@ -741,7 +847,16 @@ fn wrapped_angle_diff(a: Scalar, b: Scalar) -> Scalar {
     }
     diff.abs()
 }
+#[cfg(test)]
 fn rocker_angle_scalar(corner: &CornerGeometry, p: Vec3, seed: Option<Scalar>) -> RockerSolution {
+    rocker_angle_scalar_with_trig(corner, p, seed).0
+}
+#[inline(always)]
+fn rocker_angle_scalar_with_trig(
+    corner: &CornerGeometry,
+    p: Vec3,
+    seed: Option<Scalar>,
+) -> (RockerSolution, Scalar, Scalar) {
     let d = &corner.design;
     let target = d.push_len0;
     let rho = d.push_arm_rho;
@@ -762,12 +877,17 @@ fn rocker_angle_scalar(corner: &CornerGeometry, p: Vec3, seed: Option<Scalar>) -
         } else {
             base
         };
-        return RockerSolution {
-            angle: held,
-            residual: rocker_residual(d, p, held),
-            feasible: false,
-            branch: 0,
-        };
+        let (sin_r, cos_r) = scalar::sin_cos(held);
+        return (
+            RockerSolution {
+                angle: held,
+                residual: rocker_residual_sc(d, p, sin_r, cos_r),
+                feasible: false,
+                branch: 0,
+            },
+            sin_r,
+            cos_r,
+        );
     }
     let c = (rho * rho + a * a - d2) / (2.0 * rho * a);
     if !c.is_finite() || c.abs() > 1.0 + 1e-12 {
@@ -776,115 +896,139 @@ fn rocker_angle_scalar(corner: &CornerGeometry, p: Vec3, seed: Option<Scalar>) -
         } else {
             base
         };
-        return RockerSolution {
-            angle: held,
-            residual: rocker_residual(d, p, held),
-            feasible: false,
-            branch: 0,
-        };
+        let (sin_r, cos_r) = scalar::sin_cos(held);
+        return (
+            RockerSolution {
+                angle: held,
+                residual: rocker_residual_sc(d, p, sin_r, cos_r),
+                feasible: false,
+                branch: 0,
+            },
+            sin_r,
+            cos_r,
+        );
     }
     let psi = scalar::acos(scalar::clamp(c, -1.0, 1.0));
     let c0 = base + psi;
     let c1 = base - psi;
     let use_first = wrapped_angle_diff(c0, seed_angle) <= wrapped_angle_diff(c1, seed_angle);
     let angle = unwrap_near(if use_first { c0 } else { c1 }, seed_angle);
-    let residual = rocker_residual(d, p, angle);
+    let (sin_r, cos_r) = scalar::sin_cos(angle);
+    let residual = rocker_residual_sc(d, p, sin_r, cos_r);
     let degenerate = psi < 1e-9 || scalar::PI - psi < 1e-9;
-    RockerSolution {
-        angle,
-        residual,
-        feasible: residual <= 1e-9,
-        branch: if degenerate {
-            0
-        } else if use_first {
-            1
-        } else {
-            -1
+    (
+        RockerSolution {
+            angle,
+            residual,
+            feasible: residual <= 1e-9,
+            branch: if degenerate {
+                0
+            } else if use_first {
+                1
+            } else {
+                -1
+            },
         },
-    }
+        sin_r,
+        cos_r,
+    )
 }
-fn coil_length(d: &CornerDesign, angle: Scalar) -> Scalar {
-    let cos = scalar::cos(angle);
-    let sin = scalar::sin(angle);
+#[inline(always)]
+fn coil_vector_and_length(d: &CornerDesign, sin: Scalar, cos: Scalar) -> (Vec3, Scalar) {
     let rx = d.pivot.x + d.damper_arm.x * cos - d.damper_arm.y * sin - d.damper.x;
     let ry = d.pivot.y + d.damper_arm.x * sin + d.damper_arm.y * cos - d.damper.y;
     let rz = d.pivot.z + d.damper_arm.z - d.damper.z;
-    scalar::js_hypot3(rx, ry, rz)
+    (Vec3::new(rx, ry, rz), scalar::js_hypot3(rx, ry, rz))
+}
+fn coil_length(d: &CornerDesign, angle: Scalar) -> Scalar {
+    let (sin, cos) = scalar::sin_cos(angle);
+    coil_vector_and_length(d, sin, cos).1
 }
 
+#[inline]
+#[allow(clippy::too_many_arguments)]
 fn motion_ratio(
     d: &CornerDesign,
     e: &EvalState,
-    j: Mat3,
-    rocker_angle: Scalar,
+    j: &Mat3,
+    kinematics: Option<&JacobianKinematics>,
+    sin_r: Scalar,
+    cos_r: Scalar,
+    dmp_v: Vec3,
+    coil_len: Scalar,
 ) -> Option<(Scalar, Scalar)> {
     let dq = j.solve_cramer([0.0, 0.0, -1.0])?;
     let (dth_l, dth_u, dspin) = (dq[0], dq[1], dq[2]);
-    let seg_len = e.seg_len;
-    if seg_len < 1e-12 {
-        return None;
-    }
-    let inv_seg = 1.0 / seg_len;
     let line = e.line;
-    let q0 = e.q0;
-    if q0.w.abs() < 1e-12 {
-        return None;
-    }
-    let qs = e.qs;
-    let qu = e.qu;
-    let l0 = d.line0;
-    let nrm = (1.0 + (l0.x * line.x + l0.y * line.y + l0.z * line.z)) / q0.w;
-    if !nrm.is_finite() || nrm.abs() < 1e-12 {
-        return None;
-    }
-    let inv_nrm = 1.0 / nrm;
-    let s_spin = line.x * qs.x + line.y * qs.y + line.z * qs.z;
     let p_rel = e.p.sub(e.bl);
-    let dbl = d.axis_l.cross(e.bl.sub(d.axis_l_point));
-    let l_dot_neg_bl = -(line.x * dbl.x + line.y * dbl.y + line.z * dbl.z);
-    let dll = Vec3::new(
-        (-dbl.x - line.x * l_dot_neg_bl) * inv_seg,
-        (-dbl.y - line.y * l_dot_neg_bl) * inv_seg,
-        (-dbl.z - line.z * l_dot_neg_bl) * inv_seg,
-    );
-    let derivative = |dl: Vec3| {
-        let axd = l0.cross(dl);
-        let ad = l0.x * dl.x + l0.y * dl.y + l0.z * dl.z;
-        let dq0 = Quat::new(
-            (ad - ad * q0.w * inv_nrm) * inv_nrm,
-            (axd.x - ad * q0.x * inv_nrm) * inv_nrm,
-            (axd.y - ad * q0.y * inv_nrm) * inv_nrm,
-            (axd.z - ad * q0.z * inv_nrm) * inv_nrm,
+    let (dbl, om_l, om_u) = if let Some(k) = kinematics {
+        (k.dbl, k.om_l, k.om_u)
+    } else {
+        let seg_len = e.seg_len;
+        if seg_len < 1e-12 {
+            return None;
+        }
+        let inv_seg = 1.0 / seg_len;
+        let q0 = e.q0;
+        if q0.w.abs() < 1e-12 {
+            return None;
+        }
+        let qs = e.qs;
+        let qu = e.qu;
+        let l0 = d.line0;
+        let nrm = (1.0 + (l0.x * line.x + l0.y * line.y + l0.z * line.z)) / q0.w;
+        if !nrm.is_finite() || nrm.abs() < 1e-12 {
+            return None;
+        }
+        let inv_nrm = 1.0 / nrm;
+        let s_spin = line.x * qs.x + line.y * qs.y + line.z * qs.z;
+        let dbl = d.axis_l.cross(e.bl.sub(d.axis_l_point));
+        let l_dot_neg_bl = -(line.x * dbl.x + line.y * dbl.y + line.z * dbl.z);
+        let dll = Vec3::new(
+            (-dbl.x - line.x * l_dot_neg_bl) * inv_seg,
+            (-dbl.y - line.y * l_dot_neg_bl) * inv_seg,
+            (-dbl.z - line.z * l_dot_neg_bl) * inv_seg,
         );
-        let ds = dl.scale(s_spin);
-        let dqu = Quat::new(
-            qs.w * dq0.w
-                - qs.x * dq0.x
-                - qs.y * dq0.y
-                - qs.z * dq0.z
-                - (ds.x * q0.x + ds.y * q0.y + ds.z * q0.z),
-            qs.x * dq0.w + qs.w * dq0.x + qs.y * dq0.z - qs.z * dq0.y
-                + (ds.x * q0.w + ds.y * q0.z - ds.z * q0.y),
-            qs.y * dq0.w + qs.w * dq0.y + qs.z * dq0.x - qs.x * dq0.z
-                + (ds.y * q0.w + ds.z * q0.x - ds.x * q0.z),
-            qs.z * dq0.w + qs.w * dq0.z + qs.x * dq0.y - qs.y * dq0.x
-                + (ds.z * q0.w + ds.x * q0.y - ds.y * q0.x),
+        let derivative = |dl: Vec3| {
+            let axd = l0.cross(dl);
+            let ad = l0.x * dl.x + l0.y * dl.y + l0.z * dl.z;
+            let dq0 = Quat::new(
+                (ad - ad * q0.w * inv_nrm) * inv_nrm,
+                (axd.x - ad * q0.x * inv_nrm) * inv_nrm,
+                (axd.y - ad * q0.y * inv_nrm) * inv_nrm,
+                (axd.z - ad * q0.z * inv_nrm) * inv_nrm,
+            );
+            let ds = dl.scale(s_spin);
+            let dqu = Quat::new(
+                qs.w * dq0.w
+                    - qs.x * dq0.x
+                    - qs.y * dq0.y
+                    - qs.z * dq0.z
+                    - (ds.x * q0.x + ds.y * q0.y + ds.z * q0.z),
+                qs.x * dq0.w + qs.w * dq0.x + qs.y * dq0.z - qs.z * dq0.y
+                    + (ds.x * q0.w + ds.y * q0.z - ds.z * q0.y),
+                qs.y * dq0.w + qs.w * dq0.y + qs.z * dq0.x - qs.x * dq0.z
+                    + (ds.y * q0.w + ds.z * q0.x - ds.x * q0.z),
+                qs.z * dq0.w + qs.w * dq0.z + qs.x * dq0.y - qs.y * dq0.x
+                    + (ds.z * q0.w + ds.x * q0.y - ds.y * q0.x),
+            );
+            Vec3::new(
+                2.0 * (dqu.x * qu.w - dqu.w * qu.x - dqu.y * qu.z + dqu.z * qu.y),
+                2.0 * (dqu.y * qu.w - dqu.w * qu.y - dqu.z * qu.x + dqu.x * qu.z),
+                2.0 * (dqu.z * qu.w - dqu.w * qu.z - dqu.x * qu.y + dqu.y * qu.x),
+            )
+        };
+        let om_l = derivative(dll);
+        let dbu = d.axis_u.cross(e.bu.sub(d.axis_u_point));
+        let l_dot_bu = line.x * dbu.x + line.y * dbu.y + line.z * dbu.z;
+        let dlu = Vec3::new(
+            (dbu.x - line.x * l_dot_bu) * inv_seg,
+            (dbu.y - line.y * l_dot_bu) * inv_seg,
+            (dbu.z - line.z * l_dot_bu) * inv_seg,
         );
-        Vec3::new(
-            2.0 * (dqu.x * qu.w - dqu.w * qu.x - dqu.y * qu.z + dqu.z * qu.y),
-            2.0 * (dqu.y * qu.w - dqu.w * qu.y - dqu.z * qu.x + dqu.x * qu.z),
-            2.0 * (dqu.z * qu.w - dqu.w * qu.z - dqu.x * qu.y + dqu.y * qu.x),
-        )
+        let om_u = derivative(dlu);
+        (dbl, om_l, om_u)
     };
-    let om_l = derivative(dll);
-    let dbu = d.axis_u.cross(e.bu.sub(d.axis_u_point));
-    let l_dot_bu = line.x * dbu.x + line.y * dbu.y + line.z * dbu.z;
-    let dlu = Vec3::new(
-        (dbu.x - line.x * l_dot_bu) * inv_seg,
-        (dbu.y - line.y * l_dot_bu) * inv_seg,
-        (dbu.z - line.z * l_dot_bu) * inv_seg,
-    );
-    let om_u = derivative(dlu);
     let dp_l = dbl.add(om_l.cross(p_rel));
     let dp_u = om_u.cross(p_rel);
     let dp_s = line.cross(p_rel);
@@ -893,16 +1037,14 @@ fn motion_ratio(
         dp_l.y * dth_l + dp_u.y * dth_u + dp_s.y * dspin,
         dp_l.z * dth_l + dp_u.z * dth_u + dp_s.z * dspin,
     );
-    let cos = scalar::cos(rocker_angle);
-    let sin = scalar::sin(rocker_angle);
     let tip = Vec3::new(
-        d.pivot.x + d.push_arm.x * cos - d.push_arm.y * sin,
-        d.pivot.y + d.push_arm.x * sin + d.push_arm.y * cos,
+        d.pivot.x + d.push_arm.x * cos_r - d.push_arm.y * sin_r,
+        d.pivot.y + d.push_arm.x * sin_r + d.push_arm.y * cos_r,
         d.pivot.z + d.push_arm.z,
     );
     let dtip = Vec3::new(
-        -d.push_arm.x * sin - d.push_arm.y * cos,
-        d.push_arm.x * cos - d.push_arm.y * sin,
+        -d.push_arm.x * sin_r - d.push_arm.y * cos_r,
+        d.push_arm.x * cos_r - d.push_arm.y * sin_r,
         0.0,
     );
     let w = tip.sub(e.p);
@@ -911,22 +1053,15 @@ fn motion_ratio(
         return None;
     }
     let dtheta = (w.x * dp.x + w.y * dp.y + w.z * dp.z) / denom;
-    let dmp_tip = Vec3::new(
-        d.pivot.x + d.damper_arm.x * cos - d.damper_arm.y * sin,
-        d.pivot.y + d.damper_arm.x * sin + d.damper_arm.y * cos,
-        d.pivot.z + d.damper_arm.z,
-    );
     let ddmp = Vec3::new(
-        -d.damper_arm.x * sin - d.damper_arm.y * cos,
-        d.damper_arm.x * cos - d.damper_arm.y * sin,
+        -d.damper_arm.x * sin_r - d.damper_arm.y * cos_r,
+        d.damper_arm.x * cos_r - d.damper_arm.y * sin_r,
         0.0,
     );
-    let v = dmp_tip.sub(d.damper);
-    let v_len = scalar::js_hypot3(v.x, v.y, v.z);
-    if v_len < 1e-12 {
+    if coil_len < 1e-12 {
         return None;
     }
-    let dl_dtheta = (v.x * ddmp.x + v.y * ddmp.y) / v_len;
+    let dl_dtheta = (dmp_v.x * ddmp.x + dmp_v.y * ddmp.y) / coil_len;
     let ratio = dl_dtheta * dtheta;
     if !dtheta.is_finite() || !ratio.is_finite() {
         None
@@ -970,23 +1105,115 @@ pub struct CornerSolution {
     pub road_y: Scalar,
 }
 
-pub fn solve_corner(
+impl CornerSolution {
+    #[must_use]
+    pub(crate) const fn empty() -> Self {
+        Self {
+            th_l: 0.0,
+            th_u: 0.0,
+            spin: 0.0,
+            converged: false,
+            error: 0.0,
+            rocker: RockerSolution {
+                angle: 0.0,
+                residual: 0.0,
+                feasible: false,
+                branch: 0,
+            },
+            coil_length: 0.0,
+            motion_ratio: None,
+            d_theta_dy: None,
+            motion_ratio_ok: false,
+            ok: false,
+            seed: CornerSeed {
+                th_l: 0.0,
+                th_u: 0.0,
+                spin: 0.0,
+                rocker_angle: 0.0,
+            },
+            wheel_pos_body: Vec3::zero(),
+            contact_body: Vec3::zero(),
+            wheel_pos_road: Vec3::zero(),
+            contact_road: Vec3::zero(),
+            push_point: Vec3::zero(),
+            wheel_quat: Quat::identity(),
+            rocker_angle: 0.0,
+            road_y: 0.0,
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn solve_corner_fallback(
+    corner: &CornerGeometry,
+    seed_angle: Option<Scalar>,
+    road_y: Scalar,
+    nb: Vec3,
+    wb: &mut Vec3,
+    cb: &mut Vec3,
+    pb: &mut Vec3,
+    wr: &mut Vec3,
+    cr: &mut Vec3,
+    rocker: &mut RockerSolution,
+    coil: &mut Scalar,
+) {
+    let dy = road_y - cr.y;
+    cr.y += dy;
+    wr.y += dy;
+    let correction = nb.scale(dy);
+    *wb = wb.add(correction);
+    *cb = cb.add(correction);
+    *pb = pb.add(correction);
+    let (fallback_rocker, sin_fb, cos_fb) = rocker_angle_scalar_with_trig(corner, *pb, seed_angle);
+    *rocker = fallback_rocker;
+    (_, *coil) = coil_vector_and_length(&corner.design, sin_fb, cos_fb);
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(crate) fn solve_corner_into(
     corner: &CornerGeometry,
     body_pos: Vec3,
     body_quat: Quat,
+    nb: Vec3,
     rack_shift: Scalar,
     seed: Option<CornerSeed>,
     with_ratio: bool,
     road_y: Scalar,
-) -> CornerSolution {
-    let mut raw = solve_raw(corner, body_pos, body_quat, rack_shift, seed, false, road_y);
+    out: &mut CornerSolution,
+) {
+    let mut e = EvalState::new();
+    let mut jacobian = Mat3::new([[0.0; 3]; 3]);
+    let mut kinematics = JacobianKinematics::default();
+    let mut raw = solve_raw_into(
+        corner,
+        body_pos,
+        body_quat,
+        nb,
+        rack_shift,
+        seed,
+        false,
+        road_y,
+        &mut e,
+        &mut jacobian,
+        &mut kinematics,
+    );
     if !raw.converged {
-        let cold = solve_raw(corner, body_pos, body_quat, rack_shift, None, true, road_y);
-        if cold.error < raw.error {
-            raw = cold;
-        }
+        solve_raw_cold_retry(
+            corner,
+            body_pos,
+            body_quat,
+            nb,
+            rack_shift,
+            road_y,
+            &mut raw,
+            &mut e,
+            &mut jacobian,
+            &mut kinematics,
+        );
     }
-    let e = raw.eval;
     let seed_angle = seed.and_then(|value| {
         if value.rocker_angle.is_finite() {
             Some(value.rocker_angle)
@@ -994,15 +1221,27 @@ pub fn solve_corner(
             None
         }
     });
-    let mut rocker = rocker_angle_scalar(corner, e.p, seed_angle);
-    let mut coil = coil_length(&corner.design, rocker.angle);
+    let (mut rocker, sin_r, cos_r) = rocker_angle_scalar_with_trig(corner, e.p, seed_angle);
+    let (dmp_v, mut coil) = coil_vector_and_length(&corner.design, sin_r, cos_r);
     let mut ratio = None;
     let mut dtheta = None;
     let mut ratio_ok = false;
     if with_ratio && raw.has_j {
-        if let Some((value, derivative)) =
-            motion_ratio(&corner.design, &e, raw.jacobian, rocker.angle)
-        {
+        let kin_opt = if raw.has_kinematics {
+            Some(&kinematics)
+        } else {
+            None
+        };
+        if let Some((value, derivative)) = motion_ratio(
+            &corner.design,
+            &e,
+            &jacobian,
+            kin_opt,
+            sin_r,
+            cos_r,
+            dmp_v,
+            coil,
+        ) {
             ratio = Some(value);
             dtheta = if derivative.is_finite() {
                 Some(derivative)
@@ -1034,46 +1273,72 @@ pub fn solve_corner(
     let mut wr = rotate_and_translate_like_js(body_pos, body_quat, wb);
     let mut cr = rotate_and_translate_like_js(body_pos, body_quat, cb);
     if !ok && cr.y.is_finite() {
-        let dy = road_y - cr.y;
-        cr.y += dy;
-        wr.y += dy;
-        let correction = e.nb.scale(dy);
-        wb = wb.add(correction);
-        cb = cb.add(correction);
-        pb = pb.add(correction);
-        rocker = rocker_angle_scalar(corner, pb, seed_angle);
-        coil = coil_length(&corner.design, rocker.angle);
+        solve_corner_fallback(
+            corner,
+            seed_angle,
+            road_y,
+            e.nb,
+            &mut wb,
+            &mut cb,
+            &mut pb,
+            &mut wr,
+            &mut cr,
+            &mut rocker,
+            &mut coil,
+        );
         ratio = None;
         dtheta = None;
         ratio_ok = false;
     }
-    CornerSolution {
+    out.th_l = raw.th_l;
+    out.th_u = raw.th_u;
+    out.spin = raw.spin;
+    out.converged = raw.converged;
+    out.error = raw.error;
+    out.rocker = rocker;
+    out.coil_length = coil;
+    out.motion_ratio = ratio;
+    out.d_theta_dy = dtheta;
+    out.motion_ratio_ok = ratio_ok;
+    out.ok = ok;
+    out.seed = CornerSeed {
         th_l: raw.th_l,
         th_u: raw.th_u,
         spin: raw.spin,
-        converged: raw.converged,
-        error: raw.error,
-        rocker,
-        coil_length: coil,
-        motion_ratio: ratio,
-        d_theta_dy: dtheta,
-        motion_ratio_ok: ratio_ok,
-        ok,
-        seed: CornerSeed {
-            th_l: raw.th_l,
-            th_u: raw.th_u,
-            spin: raw.spin,
-            rocker_angle: rocker.angle,
-        },
-        wheel_pos_body: wb,
-        contact_body: cb,
-        wheel_pos_road: wr,
-        contact_road: cr,
-        push_point: pb,
-        wheel_quat: e.wheel_quat,
         rocker_angle: rocker.angle,
+    };
+    out.wheel_pos_body = wb;
+    out.contact_body = cb;
+    out.wheel_pos_road = wr;
+    out.contact_road = cr;
+    out.push_point = pb;
+    out.wheel_quat = e.wheel_quat;
+    out.rocker_angle = rocker.angle;
+    out.road_y = road_y;
+}
+
+pub fn solve_corner(
+    corner: &CornerGeometry,
+    body_pos: Vec3,
+    body_quat: Quat,
+    rack_shift: Scalar,
+    seed: Option<CornerSeed>,
+    with_ratio: bool,
+    road_y: Scalar,
+) -> CornerSolution {
+    let mut out = CornerSolution::empty();
+    solve_corner_into(
+        corner,
+        body_pos,
+        body_quat,
+        body_normal(body_quat),
+        rack_shift,
+        seed,
+        with_ratio,
         road_y,
-    }
+        &mut out,
+    );
+    out
 }
 
 /// Wheel steer angle from the wheel-frame +X direction.
@@ -1095,22 +1360,30 @@ fn rack_mean_at(
     shift: Scalar,
     seeds: Option<&[Option<CornerSeed>; 4]>,
 ) -> Scalar {
+    let nb = body_normal(body_quat);
+    let mut eval = EvalState::new();
+    let mut jacobian = Mat3::new([[0.0; 3]; 3]);
+    let mut kinematics = JacobianKinematics::default();
     let mut sum = 0.0;
     for corner in fronts {
         let seed = seeds.and_then(|rows| rows[corner.index]);
-        let raw = solve_raw(
+        let raw = solve_raw_into(
             corner,
             body_pos,
             body_quat,
+            nb,
             shift,
             seed,
             seed.is_none(),
             0.0,
+            &mut eval,
+            &mut jacobian,
+            &mut kinematics,
         );
         if !raw.converged {
             return Scalar::NAN;
         }
-        sum += wheel_steer(raw.eval.wheel_quat);
+        sum += wheel_steer(eval.wheel_quat);
     }
     sum / fronts.len() as Scalar
 }
@@ -1667,6 +1940,1097 @@ pub fn rocker_angle_for_coil(
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(align(32))]
+pub(crate) struct F64x4([Scalar; 4]);
+
+impl F64x4 {
+    #[inline(always)]
+    const fn splat(v: Scalar) -> Self {
+        Self([v, v, v, v])
+    }
+
+    #[inline(always)]
+    fn abs(self) -> Self {
+        Self([
+            self.0[0].abs(),
+            self.0[1].abs(),
+            self.0[2].abs(),
+            self.0[3].abs(),
+        ])
+    }
+
+    #[inline(always)]
+    fn sqrt(self) -> Self {
+        Self([
+            scalar::sqrt(self.0[0]),
+            scalar::sqrt(self.0[1]),
+            scalar::sqrt(self.0[2]),
+            scalar::sqrt(self.0[3]),
+        ])
+    }
+}
+
+impl core::ops::Add for F64x4 {
+    type Output = Self;
+    #[inline(always)]
+    fn add(self, r: Self) -> Self {
+        Self([
+            self.0[0] + r.0[0],
+            self.0[1] + r.0[1],
+            self.0[2] + r.0[2],
+            self.0[3] + r.0[3],
+        ])
+    }
+}
+
+impl core::ops::Sub for F64x4 {
+    type Output = Self;
+    #[inline(always)]
+    fn sub(self, r: Self) -> Self {
+        Self([
+            self.0[0] - r.0[0],
+            self.0[1] - r.0[1],
+            self.0[2] - r.0[2],
+            self.0[3] - r.0[3],
+        ])
+    }
+}
+
+impl core::ops::Mul for F64x4 {
+    type Output = Self;
+    #[inline(always)]
+    fn mul(self, r: Self) -> Self {
+        Self([
+            self.0[0] * r.0[0],
+            self.0[1] * r.0[1],
+            self.0[2] * r.0[2],
+            self.0[3] * r.0[3],
+        ])
+    }
+}
+
+impl core::ops::Div for F64x4 {
+    type Output = Self;
+    #[inline(always)]
+    fn div(self, r: Self) -> Self {
+        Self([
+            self.0[0] / r.0[0],
+            self.0[1] / r.0[1],
+            self.0[2] / r.0[2],
+            self.0[3] / r.0[3],
+        ])
+    }
+}
+
+impl core::ops::Neg for F64x4 {
+    type Output = Self;
+    #[inline(always)]
+    fn neg(self) -> Self {
+        Self([-self.0[0], -self.0[1], -self.0[2], -self.0[3]])
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Vec3x4 {
+    x: F64x4,
+    y: F64x4,
+    z: F64x4,
+}
+
+impl Vec3x4 {
+    #[inline(always)]
+    const fn splat(v: Vec3) -> Self {
+        Self {
+            x: F64x4::splat(v.x),
+            y: F64x4::splat(v.y),
+            z: F64x4::splat(v.z),
+        }
+    }
+
+    #[inline(always)]
+    fn from_vecs(v: [Vec3; 4]) -> Self {
+        Self {
+            x: F64x4([v[0].x, v[1].x, v[2].x, v[3].x]),
+            y: F64x4([v[0].y, v[1].y, v[2].y, v[3].y]),
+            z: F64x4([v[0].z, v[1].z, v[2].z, v[3].z]),
+        }
+    }
+
+    #[inline(always)]
+    fn lane(self, i: usize) -> Vec3 {
+        Vec3::new(self.x.0[i], self.y.0[i], self.z.0[i])
+    }
+
+    #[inline(always)]
+    fn add(self, r: Self) -> Self {
+        Self {
+            x: self.x + r.x,
+            y: self.y + r.y,
+            z: self.z + r.z,
+        }
+    }
+
+    #[inline(always)]
+    fn sub(self, r: Self) -> Self {
+        Self {
+            x: self.x - r.x,
+            y: self.y - r.y,
+            z: self.z - r.z,
+        }
+    }
+
+    #[inline(always)]
+    fn scale(self, s: F64x4) -> Self {
+        Self {
+            x: self.x * s,
+            y: self.y * s,
+            z: self.z * s,
+        }
+    }
+
+    #[inline(always)]
+    fn dot(self, r: Self) -> F64x4 {
+        self.x * r.x + self.y * r.y + self.z * r.z
+    }
+
+    #[inline(always)]
+    fn cross(self, r: Self) -> Self {
+        Self {
+            x: self.y * r.z - self.z * r.y,
+            y: self.z * r.x - self.x * r.z,
+            z: self.x * r.y - self.y * r.x,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Quatx4 {
+    w: F64x4,
+    x: F64x4,
+    y: F64x4,
+    z: F64x4,
+}
+
+impl Quatx4 {
+    #[inline(always)]
+    fn from_quats(q: [Quat; 4]) -> Self {
+        Self {
+            w: F64x4([q[0].w, q[1].w, q[2].w, q[3].w]),
+            x: F64x4([q[0].x, q[1].x, q[2].x, q[3].x]),
+            y: F64x4([q[0].y, q[1].y, q[2].y, q[3].y]),
+            z: F64x4([q[0].z, q[1].z, q[2].z, q[3].z]),
+        }
+    }
+
+    #[inline(always)]
+    fn lane(self, i: usize) -> Quat {
+        Quat::new(self.w.0[i], self.x.0[i], self.y.0[i], self.z.0[i])
+    }
+
+    #[inline(always)]
+    fn mul(self, r: Self) -> Self {
+        Self {
+            w: self.w * r.w - self.x * r.x - self.y * r.y - self.z * r.z,
+            x: self.x * r.w + self.w * r.x + self.y * r.z - self.z * r.y,
+            y: self.y * r.w + self.w * r.y + self.z * r.x - self.x * r.z,
+            z: self.z * r.w + self.w * r.z + self.x * r.y - self.y * r.x,
+        }
+    }
+}
+
+#[inline(always)]
+fn pos_max_4(a: F64x4, b: F64x4) -> F64x4 {
+    F64x4([
+        if a.0[0] > b.0[0] { a.0[0] } else { b.0[0] },
+        if a.0[1] > b.0[1] { a.0[1] } else { b.0[1] },
+        if a.0[2] > b.0[2] { a.0[2] } else { b.0[2] },
+        if a.0[3] > b.0[3] { a.0[3] } else { b.0[3] },
+    ])
+}
+
+#[inline(always)]
+fn all_finite_non_zero_max_4(ax: F64x4, ay: F64x4) -> Option<F64x4> {
+    const INF_BITS: u64 = 0x7ff0_0000_0000_0000;
+    let fin = (ax.0[0].to_bits() < INF_BITS)
+        & (ax.0[1].to_bits() < INF_BITS)
+        & (ax.0[2].to_bits() < INF_BITS)
+        & (ax.0[3].to_bits() < INF_BITS)
+        & (ay.0[0].to_bits() < INF_BITS)
+        & (ay.0[1].to_bits() < INF_BITS)
+        & (ay.0[2].to_bits() < INF_BITS)
+        & (ay.0[3].to_bits() < INF_BITS);
+    if !fin {
+        return None;
+    }
+    let max = pos_max_4(ax, ay);
+    if (max.0[0] > 0.0) & (max.0[1] > 0.0) & (max.0[2] > 0.0) & (max.0[3] > 0.0) {
+        Some(max)
+    } else {
+        None
+    }
+}
+
+#[inline(always)]
+fn hypot2_4(x: F64x4, y: F64x4) -> F64x4 {
+    let ax = x.abs();
+    let ay = y.abs();
+    if let Some(max) = all_finite_non_zero_max_4(ax, ay) {
+        let a = ax / max;
+        let b = ay / max;
+        (a * a + b * b).sqrt() * max
+    } else {
+        F64x4([
+            scalar::js_hypot2(x.0[0], y.0[0]),
+            scalar::js_hypot2(x.0[1], y.0[1]),
+            scalar::js_hypot2(x.0[2], y.0[2]),
+            scalar::js_hypot2(x.0[3], y.0[3]),
+        ])
+    }
+}
+
+#[inline(always)]
+fn hypot3_4(x: F64x4, y: F64x4, z: F64x4) -> F64x4 {
+    const INF_BITS: u64 = 0x7ff0_0000_0000_0000;
+    let ax = x.abs();
+    let ay = y.abs();
+    let az = z.abs();
+    let fin = (ax.0[0].to_bits() < INF_BITS)
+        & (ax.0[1].to_bits() < INF_BITS)
+        & (ax.0[2].to_bits() < INF_BITS)
+        & (ax.0[3].to_bits() < INF_BITS)
+        & (ay.0[0].to_bits() < INF_BITS)
+        & (ay.0[1].to_bits() < INF_BITS)
+        & (ay.0[2].to_bits() < INF_BITS)
+        & (ay.0[3].to_bits() < INF_BITS)
+        & (az.0[0].to_bits() < INF_BITS)
+        & (az.0[1].to_bits() < INF_BITS)
+        & (az.0[2].to_bits() < INF_BITS)
+        & (az.0[3].to_bits() < INF_BITS);
+    if fin {
+        let max = pos_max_4(pos_max_4(ax, ay), az);
+        if (max.0[0] > 0.0) & (max.0[1] > 0.0) & (max.0[2] > 0.0) & (max.0[3] > 0.0) {
+            let ratio_a = ax / max;
+            let power_a = ratio_a * ratio_a;
+            let ratio_b = ay / max;
+            let power_b = ratio_b * ratio_b;
+            let compensation = (power_a + power_b) - power_a - power_b;
+            let ratio_c = az / max;
+            let power_c = ratio_c * ratio_c - compensation;
+            return (power_a + power_b + power_c).sqrt() * max;
+        }
+    }
+    F64x4([
+        scalar::js_hypot3(x.0[0], y.0[0], z.0[0]),
+        scalar::js_hypot3(x.0[1], y.0[1], z.0[1]),
+        scalar::js_hypot3(x.0[2], y.0[2], z.0[2]),
+        scalar::js_hypot3(x.0[3], y.0[3], z.0[3]),
+    ])
+}
+
+#[inline(always)]
+fn hypot4_4(x: F64x4, y: F64x4, z: F64x4, w: F64x4) -> F64x4 {
+    const INF_BITS: u64 = 0x7ff0_0000_0000_0000;
+    let ax = x.abs();
+    let ay = y.abs();
+    let az = z.abs();
+    let aw = w.abs();
+    let fin = (ax.0[0].to_bits() < INF_BITS)
+        & (ax.0[1].to_bits() < INF_BITS)
+        & (ax.0[2].to_bits() < INF_BITS)
+        & (ax.0[3].to_bits() < INF_BITS)
+        & (ay.0[0].to_bits() < INF_BITS)
+        & (ay.0[1].to_bits() < INF_BITS)
+        & (ay.0[2].to_bits() < INF_BITS)
+        & (ay.0[3].to_bits() < INF_BITS)
+        & (az.0[0].to_bits() < INF_BITS)
+        & (az.0[1].to_bits() < INF_BITS)
+        & (az.0[2].to_bits() < INF_BITS)
+        & (az.0[3].to_bits() < INF_BITS)
+        & (aw.0[0].to_bits() < INF_BITS)
+        & (aw.0[1].to_bits() < INF_BITS)
+        & (aw.0[2].to_bits() < INF_BITS)
+        & (aw.0[3].to_bits() < INF_BITS);
+    if fin {
+        let max = pos_max_4(pos_max_4(pos_max_4(ax, ay), az), aw);
+        if (max.0[0] > 0.0) & (max.0[1] > 0.0) & (max.0[2] > 0.0) & (max.0[3] > 0.0) {
+            let mut sum = F64x4::splat(0.0);
+            let mut compensation = F64x4::splat(0.0);
+            for a in [ax, ay, az, aw] {
+                let n = a / max;
+                let summand = n * n - compensation;
+                let preliminary = sum + summand;
+                compensation = (preliminary - sum) - summand;
+                sum = preliminary;
+            }
+            return sum.sqrt() * max;
+        }
+    }
+    F64x4([
+        scalar::js_hypot4(x.0[0], y.0[0], z.0[0], w.0[0]),
+        scalar::js_hypot4(x.0[1], y.0[1], z.0[1], w.0[1]),
+        scalar::js_hypot4(x.0[2], y.0[2], z.0[2], w.0[2]),
+        scalar::js_hypot4(x.0[3], y.0[3], z.0[3], w.0[3]),
+    ])
+}
+
+#[inline(always)]
+#[allow(clippy::excessive_precision)]
+fn sin_cos_small_4(x: F64x4) -> (F64x4, F64x4) {
+    let h0 = ((x.0[0].to_bits() >> 32) as u32) & 0x7fff_ffff;
+    let h1 = ((x.0[1].to_bits() >> 32) as u32) & 0x7fff_ffff;
+    let h2 = ((x.0[2].to_bits() >> 32) as u32) & 0x7fff_ffff;
+    let h3 = ((x.0[3].to_bits() >> 32) as u32) & 0x7fff_ffff;
+    if (h0 < 0x3fd3_3333) & (h1 < 0x3fd3_3333) & (h2 < 0x3fd3_3333) & (h3 < 0x3fd3_3333) {
+        const S1: Scalar = -1.66666666666666324348e-01;
+        const S2: Scalar = 8.33333333332248946124e-03;
+        const S3: Scalar = -1.98412698298579493134e-04;
+        const S4: Scalar = 2.75573137070700676789e-06;
+        const S5: Scalar = -2.50507602534068634195e-08;
+        const S6: Scalar = 1.58969099521155010221e-10;
+        const C1: Scalar = 4.16666666666666019037e-02;
+        const C2: Scalar = -1.38888888888741095749e-03;
+        const C3: Scalar = 2.48015872894767294178e-05;
+        const C4: Scalar = -2.75573143513906633035e-07;
+        const C5: Scalar = 2.08757232129817482790e-09;
+        const C6: Scalar = -1.13596475577881948265e-11;
+        let z = x * x;
+        let v = z * x;
+        let rs = F64x4::splat(S2)
+            + z * (F64x4::splat(S3)
+                + z * (F64x4::splat(S4) + z * (F64x4::splat(S5) + z * F64x4::splat(S6))));
+        let mut s = x + v * (F64x4::splat(S1) + z * rs);
+        let rc = z
+            * (F64x4::splat(C1)
+                + z * (F64x4::splat(C2)
+                    + z * (F64x4::splat(C3)
+                        + z * (F64x4::splat(C4)
+                            + z * (F64x4::splat(C5) + z * F64x4::splat(C6))))));
+        let mut c =
+            F64x4::splat(1.0) - (F64x4::splat(0.5) * z - (z * rc - x * F64x4::splat(0.0)));
+        for (i, h) in [h0, h1, h2, h3].into_iter().enumerate() {
+            if h < 0x3e40_0000 {
+                s.0[i] = x.0[i];
+                if x.0[i] == 0.0 {
+                    c.0[i] = 1.0;
+                }
+            }
+        }
+        (s, c)
+    } else {
+        let (s0, c0) = scalar::sin_cos(x.0[0]);
+        let (s1, c1) = scalar::sin_cos(x.0[1]);
+        let (s2, c2) = scalar::sin_cos(x.0[2]);
+        let (s3, c3) = scalar::sin_cos(x.0[3]);
+        (F64x4([s0, s1, s2, s3]), F64x4([c0, c1, c2, c3]))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CornersSoa4 {
+    bl_off_l: Vec3x4,
+    bu_off_u: Vec3x4,
+    c_off_bl: Vec3x4,
+    t_off_bl: Vec3x4,
+    p_off_bl: Vec3x4,
+    line0: Vec3x4,
+    axis_l: Vec3x4,
+    axis_l_point: Vec3x4,
+    axis_u: Vec3x4,
+    axis_u_point: Vec3x4,
+    rest_quat: Quatx4,
+    axle0: Vec3x4,
+    d0: F64x4,
+    tie0: F64x4,
+    push_len0: F64x4,
+    tire_radius: F64x4,
+    inner_track: Vec3x4,
+    pivot: Vec3x4,
+    push_arm: Vec3x4,
+    damper_arm: Vec3x4,
+    damper: Vec3x4,
+    push_arm_rho: F64x4,
+    push_arm_phi: F64x4,
+    front_scale: F64x4,
+    front_mask: [bool; 4],
+}
+
+impl CornersSoa4 {
+    fn from_corners(c: &[CornerGeometry; 4]) -> Self {
+        let d = [c[0].design, c[1].design, c[2].design, c[3].design];
+        Self {
+            bl_off_l: Vec3x4::from_vecs([d[0].bl_off_l, d[1].bl_off_l, d[2].bl_off_l, d[3].bl_off_l]),
+            bu_off_u: Vec3x4::from_vecs([d[0].bu_off_u, d[1].bu_off_u, d[2].bu_off_u, d[3].bu_off_u]),
+            c_off_bl: Vec3x4::from_vecs([d[0].c_off_bl, d[1].c_off_bl, d[2].c_off_bl, d[3].c_off_bl]),
+            t_off_bl: Vec3x4::from_vecs([d[0].t_off_bl, d[1].t_off_bl, d[2].t_off_bl, d[3].t_off_bl]),
+            p_off_bl: Vec3x4::from_vecs([d[0].p_off_bl, d[1].p_off_bl, d[2].p_off_bl, d[3].p_off_bl]),
+            line0: Vec3x4::from_vecs([d[0].line0, d[1].line0, d[2].line0, d[3].line0]),
+            axis_l: Vec3x4::from_vecs([d[0].axis_l, d[1].axis_l, d[2].axis_l, d[3].axis_l]),
+            axis_l_point: Vec3x4::from_vecs([
+                d[0].axis_l_point,
+                d[1].axis_l_point,
+                d[2].axis_l_point,
+                d[3].axis_l_point,
+            ]),
+            axis_u: Vec3x4::from_vecs([d[0].axis_u, d[1].axis_u, d[2].axis_u, d[3].axis_u]),
+            axis_u_point: Vec3x4::from_vecs([
+                d[0].axis_u_point,
+                d[1].axis_u_point,
+                d[2].axis_u_point,
+                d[3].axis_u_point,
+            ]),
+            rest_quat: Quatx4::from_quats([
+                d[0].rest_quat,
+                d[1].rest_quat,
+                d[2].rest_quat,
+                d[3].rest_quat,
+            ]),
+            axle0: Vec3x4::from_vecs([d[0].axle0, d[1].axle0, d[2].axle0, d[3].axle0]),
+            d0: F64x4([d[0].d0, d[1].d0, d[2].d0, d[3].d0]),
+            tie0: F64x4([d[0].tie0, d[1].tie0, d[2].tie0, d[3].tie0]),
+            push_len0: F64x4([d[0].push_len0, d[1].push_len0, d[2].push_len0, d[3].push_len0]),
+            tire_radius: F64x4([
+                d[0].tire_radius,
+                d[1].tire_radius,
+                d[2].tire_radius,
+                d[3].tire_radius,
+            ]),
+            inner_track: Vec3x4::from_vecs([
+                d[0].inner_track,
+                d[1].inner_track,
+                d[2].inner_track,
+                d[3].inner_track,
+            ]),
+            pivot: Vec3x4::from_vecs([d[0].pivot, d[1].pivot, d[2].pivot, d[3].pivot]),
+            push_arm: Vec3x4::from_vecs([d[0].push_arm, d[1].push_arm, d[2].push_arm, d[3].push_arm]),
+            damper_arm: Vec3x4::from_vecs([
+                d[0].damper_arm,
+                d[1].damper_arm,
+                d[2].damper_arm,
+                d[3].damper_arm,
+            ]),
+            damper: Vec3x4::from_vecs([d[0].damper, d[1].damper, d[2].damper, d[3].damper]),
+            push_arm_rho: F64x4([
+                d[0].push_arm_rho,
+                d[1].push_arm_rho,
+                d[2].push_arm_rho,
+                d[3].push_arm_rho,
+            ]),
+            push_arm_phi: F64x4([
+                d[0].push_arm_phi,
+                d[1].push_arm_phi,
+                d[2].push_arm_phi,
+                d[3].push_arm_phi,
+            ]),
+            front_scale: F64x4([
+                if c[0].front { 1.0 } else { 0.0 },
+                if c[1].front { 1.0 } else { 0.0 },
+                if c[2].front { 1.0 } else { 0.0 },
+                if c[3].front { 1.0 } else { 0.0 },
+            ]),
+            front_mask: [c[0].front, c[1].front, c[2].front, c[3].front],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct EvalState4 {
+    f0: F64x4,
+    f1: F64x4,
+    f2: F64x4,
+    bl: Vec3x4,
+    bu: Vec3x4,
+    c: Vec3x4,
+    t: Vec3x4,
+    p: Vec3x4,
+    line: Vec3x4,
+    seg_len: F64x4,
+    q0: Quatx4,
+    qs: Quatx4,
+    qu: Quatx4,
+    axle: Vec3x4,
+    down_projection: F64x4,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FastCornerOutput {
+    pub seed: CornerSeed,
+    pub coil_length: Scalar,
+    pub motion_ratio: Scalar,
+    pub d_theta_dy: Scalar,
+    pub rocker_angle: Scalar,
+    pub contact_road: Vec3,
+    pub wheel_pos_road: Vec3,
+    pub wheel_quat: Quat,
+}
+
+#[inline(always)]
+fn solve_cramer_4(j: &[[F64x4; 3]; 3], b: [F64x4; 3]) -> Option<[F64x4; 3]> {
+    let (j00, j01, j02) = (j[0][0], j[0][1], j[0][2]);
+    let (j10, j11, j12) = (j[1][0], j[1][1], j[1][2]);
+    let (j20, j21, j22) = (j[2][0], j[2][1], j[2][2]);
+    let c00 = j11 * j22 - j12 * j21;
+    let c01 = j10 * j22 - j12 * j20;
+    let c02 = j10 * j21 - j11 * j20;
+    let det = j00 * c00 - j01 * c01 + j02 * c02;
+    for lane in 0..4 {
+        let d = det.0[lane];
+        if !d.is_finite() || d.abs() < 1e-14 {
+            return None;
+        }
+    }
+    let inv = F64x4::splat(1.0) / det;
+    let x0 = (b[0] * c00 - j01 * (b[1] * j22 - j12 * b[2]) + j02 * (b[1] * j21 - j11 * b[2])) * inv;
+    let x1 = (j00 * (b[1] * j22 - j12 * b[2]) - b[0] * c01 + j02 * (j10 * b[2] - b[1] * j20)) * inv;
+    let x2 = (j00 * (j11 * b[2] - b[1] * j21) - j01 * (j10 * b[2] - b[1] * j20) + b[0] * c02) * inv;
+    for lane in 0..4 {
+        if !(x0.0[lane].is_finite() && x1.0[lane].is_finite() && x2.0[lane].is_finite()) {
+            return None;
+        }
+    }
+    Some([x0, x1, x2])
+}
+
+#[inline(always)]
+fn rotate_vec_by_quat_4(qu: Quatx4, v: Vec3x4) -> Vec3x4 {
+    let two = F64x4::splat(2.0);
+    let t = Vec3x4 {
+        x: two * (qu.y * v.z - qu.z * v.y),
+        y: two * (qu.z * v.x - qu.x * v.z),
+        z: two * (qu.x * v.y - qu.y * v.x),
+    };
+    let c = Vec3x4 {
+        x: qu.y * t.z - qu.z * t.y,
+        y: qu.z * t.x - qu.x * t.z,
+        z: qu.x * t.y - qu.y * t.x,
+    };
+    Vec3x4 {
+        x: v.x + qu.w * t.x + c.x,
+        y: v.y + qu.w * t.y + c.y,
+        z: v.z + qu.w * t.z + c.z,
+    }
+}
+
+#[inline(always)]
+fn rotate_and_translate_4(base: Vec3x4, qu: Quatx4, v: Vec3x4) -> Vec3x4 {
+    let two = F64x4::splat(2.0);
+    let t = Vec3x4 {
+        x: two * (qu.y * v.z - qu.z * v.y),
+        y: two * (qu.z * v.x - qu.x * v.z),
+        z: two * (qu.x * v.y - qu.y * v.x),
+    };
+    let c = Vec3x4 {
+        x: qu.y * t.z - qu.z * t.y,
+        y: qu.z * t.x - qu.x * t.z,
+        z: qu.x * t.y - qu.y * t.x,
+    };
+    base.add(v).add(t.scale(qu.w)).add(c)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn eval_into_4(
+    d: &CornersSoa4,
+    in_tr: Vec3x4,
+    cb: F64x4,
+    nb: Vec3x4,
+    th_l: F64x4,
+    th_u: F64x4,
+    spin: F64x4,
+    out: &mut EvalState4,
+) -> bool {
+    let (sl, cl) = sin_cos_small_4(th_l);
+    let omc_l = F64x4::splat(1.0) - cl;
+    let kl = d.axis_l;
+    let vl = d.bl_off_l;
+    let dot_l = kl.dot(vl);
+    let bl = d
+        .axis_l_point
+        .add(vl.scale(cl))
+        .add(kl.cross(vl).scale(sl))
+        .add(kl.scale(dot_l).scale(omc_l));
+
+    let (su, cu) = sin_cos_small_4(th_u);
+    let omc_u = F64x4::splat(1.0) - cu;
+    let ku = d.axis_u;
+    let vu = d.bu_off_u;
+    let dot_u = ku.dot(vu);
+    let bu = d
+        .axis_u_point
+        .add(vu.scale(cu))
+        .add(ku.cross(vu).scale(su))
+        .add(ku.scale(dot_u).scale(omc_u));
+
+    let delta = bu.sub(bl);
+    let seg_len = hypot3_4(delta.x, delta.y, delta.z);
+    for lane in 0..4 {
+        if !(seg_len.0[lane] > 1e-15) {
+            return false;
+        }
+    }
+    let inv_seg = F64x4::splat(1.0) / seg_len;
+    let line = delta.scale(inv_seg);
+    let l0 = d.line0;
+    let r = l0.dot(line) + F64x4::splat(1.0);
+    for lane in 0..4 {
+        if !(r.0[lane] >= 1e-6) {
+            return false;
+        }
+    }
+    let mut q0x = l0.y * line.z - l0.z * line.y;
+    let mut q0y = l0.z * line.x - l0.x * line.z;
+    let mut q0z = l0.x * line.y - l0.y * line.x;
+    let mut q0w = r;
+    let q0_len = hypot4_4(q0x, q0y, q0z, q0w);
+    for lane in 0..4 {
+        if !(q0_len.0[lane] > 0.0) {
+            return false;
+        }
+    }
+    let inv_q0 = F64x4::splat(1.0) / q0_len;
+    q0x = q0x * inv_q0;
+    q0y = q0y * inv_q0;
+    q0z = q0z * inv_q0;
+    q0w = q0w * inv_q0;
+    let q0 = Quatx4 {
+        w: q0w,
+        x: q0x,
+        y: q0y,
+        z: q0z,
+    };
+    let half_spin = spin * F64x4::splat(0.5);
+    let (s_spin, c_spin) = sin_cos_small_4(half_spin);
+    let qs = Quatx4 {
+        w: c_spin,
+        x: line.x * s_spin,
+        y: line.y * s_spin,
+        z: line.z * s_spin,
+    };
+    let qu = qs.mul(q0);
+    let c = rotate_and_translate_4(bl, qu, d.c_off_bl);
+    let t = rotate_and_translate_4(bl, qu, d.t_off_bl);
+    let p = rotate_and_translate_4(bl, qu, d.p_off_bl);
+    let axle = rotate_vec_by_quat_4(qu, d.axle0);
+    let nb_dot_axle = nb.dot(axle);
+    let one_m = F64x4::splat(1.0) - nb_dot_axle * nb_dot_axle;
+    let clamped_one_m = F64x4([
+        if one_m.0[0] > 0.0 { one_m.0[0] } else { 0.0 },
+        if one_m.0[1] > 0.0 { one_m.0[1] } else { 0.0 },
+        if one_m.0[2] > 0.0 { one_m.0[2] } else { 0.0 },
+        if one_m.0[3] > 0.0 { one_m.0[3] } else { 0.0 },
+    ]);
+    let down_projection = clamped_one_m.sqrt();
+    out.f0 = seg_len - d.d0;
+    out.f1 = hypot3_4(t.x - in_tr.x, t.y - in_tr.y, t.z - in_tr.z) - d.tie0;
+    out.f2 = nb.dot(c) - d.tire_radius * down_projection - cb;
+    out.bl = bl;
+    out.bu = bu;
+    out.c = c;
+    out.t = t;
+    out.p = p;
+    out.line = line;
+    out.seg_len = seg_len;
+    out.q0 = q0;
+    out.qs = qs;
+    out.qu = qu;
+    out.axle = axle;
+    out.down_projection = down_projection;
+    true
+}
+
+#[inline(always)]
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
+fn jacobian_analytic_4(
+    d: &CornersSoa4,
+    e: &EvalState4,
+    in_tr: Vec3x4,
+    nb: Vec3x4,
+    j_out: &mut [[F64x4; 3]; 3],
+    dbl_out: &mut Vec3x4,
+    om_l_out: &mut Vec3x4,
+    om_u_out: &mut Vec3x4,
+) -> bool {
+    let seg_len = e.seg_len;
+    for lane in 0..4 {
+        if !(seg_len.0[lane] > 1e-12) {
+            return false;
+        }
+    }
+    let inv_seg = F64x4::splat(1.0) / seg_len;
+    let line = e.line;
+    let q0 = e.q0;
+    let qs = e.qs;
+    let qu = e.qu;
+    let l0 = d.line0;
+    let nrm = (F64x4::splat(1.0) + l0.dot(line)) / q0.w;
+    for lane in 0..4 {
+        if q0.w.0[lane].abs() < 1e-12
+            || !nrm.0[lane].is_finite()
+            || nrm.0[lane].abs() < 1e-12
+        {
+            return false;
+        }
+    }
+    let inv_nrm = F64x4::splat(1.0) / nrm;
+    let r_l = e.bl.sub(d.axis_l_point);
+    let dbl = d.axis_l.cross(r_l);
+    let r_u = e.bu.sub(d.axis_u_point);
+    let dbu = d.axis_u.cross(r_u);
+    let l_dot_neg_bl = -line.dot(dbl);
+    let dll = Vec3x4 {
+        x: (-dbl.x - line.x * l_dot_neg_bl) * inv_seg,
+        y: (-dbl.y - line.y * l_dot_neg_bl) * inv_seg,
+        z: (-dbl.z - line.z * l_dot_neg_bl) * inv_seg,
+    };
+    let l_dot_bu = line.dot(dbu);
+    let dlu = Vec3x4 {
+        x: (dbu.x - line.x * l_dot_bu) * inv_seg,
+        y: (dbu.y - line.y * l_dot_bu) * inv_seg,
+        z: (dbu.z - line.z * l_dot_bu) * inv_seg,
+    };
+    let s_spin = line.dot(Vec3x4 {
+        x: qs.x,
+        y: qs.y,
+        z: qs.z,
+    });
+    let quat_deriv = |dl: Vec3x4| {
+        let axd = l0.cross(dl);
+        let ad = l0.dot(dl);
+        let dq0 = Quatx4 {
+            w: (ad - ad * q0.w * inv_nrm) * inv_nrm,
+            x: (axd.x - ad * q0.x * inv_nrm) * inv_nrm,
+            y: (axd.y - ad * q0.y * inv_nrm) * inv_nrm,
+            z: (axd.z - ad * q0.z * inv_nrm) * inv_nrm,
+        };
+        let ds = dl.scale(s_spin);
+        let dqu = Quatx4 {
+            w: qs.w * dq0.w
+                - qs.x * dq0.x
+                - qs.y * dq0.y
+                - qs.z * dq0.z
+                - (ds.x * q0.x + ds.y * q0.y + ds.z * q0.z),
+            x: qs.x * dq0.w + qs.w * dq0.x + qs.y * dq0.z - qs.z * dq0.y
+                + (ds.x * q0.w + ds.y * q0.z - ds.z * q0.y),
+            y: qs.y * dq0.w + qs.w * dq0.y + qs.z * dq0.x - qs.x * dq0.z
+                + (ds.y * q0.w + ds.z * q0.x - ds.x * q0.z),
+            z: qs.z * dq0.w + qs.w * dq0.z + qs.x * dq0.y - qs.y * dq0.x
+                + (ds.z * q0.w + ds.x * q0.y - ds.y * q0.x),
+        };
+        let two = F64x4::splat(2.0);
+        Vec3x4 {
+            x: two * (dqu.x * qu.w - dqu.w * qu.x - dqu.y * qu.z + dqu.z * qu.y),
+            y: two * (dqu.y * qu.w - dqu.w * qu.y - dqu.z * qu.x + dqu.x * qu.z),
+            z: two * (dqu.z * qu.w - dqu.w * qu.z - dqu.x * qu.y + dqu.y * qu.x),
+        }
+    };
+    let om_l = quat_deriv(dll);
+    let om_u = quat_deriv(dlu);
+    let om_s = line;
+    let tv = e.t.sub(in_tr);
+    let t_len = hypot3_4(tv.x, tv.y, tv.z);
+    for lane in 0..4 {
+        if !(t_len.0[lane] > 1e-12) {
+            return false;
+        }
+    }
+    let f1v = tv.scale(F64x4::splat(1.0) / t_len);
+    let t_rel = e.t.sub(e.bl);
+    let c_rel = e.c.sub(e.bl);
+    let ax = e.axle;
+    let down = e.down_projection;
+    for lane in 0..4 {
+        if !(down.0[lane] > 1e-9) {
+            return false;
+        }
+    }
+    let nb_dot_axle = nb.dot(ax);
+    let down_factor = -(d.tire_radius * nb_dot_axle) / down;
+    let j00 = -line.dot(dbl);
+    let dt_l = om_l.cross(t_rel).add(dbl);
+    let dc_l = om_l.cross(c_rel).add(dbl);
+    let da_l = om_l.cross(ax);
+    let j10 = f1v.dot(dt_l);
+    let j20 = nb.dot(dc_l) - down_factor * nb.dot(da_l);
+    let j01 = line.dot(dbu);
+    let dt_u = om_u.cross(t_rel);
+    let dc_u = om_u.cross(c_rel);
+    let da_u = om_u.cross(ax);
+    let j11 = f1v.dot(dt_u);
+    let j21 = nb.dot(dc_u) - down_factor * nb.dot(da_u);
+    let dt_s = om_s.cross(t_rel);
+    let dc_s = om_s.cross(c_rel);
+    let da_s = om_s.cross(ax);
+    let j12 = f1v.dot(dt_s);
+    let j22 = nb.dot(dc_s) - down_factor * nb.dot(da_s);
+
+    let rows = [
+        [j00, j01, F64x4::splat(0.0)],
+        [j10, j11, j12],
+        [j20, j21, j22],
+    ];
+    for row in rows {
+        for col in row {
+            for lane in 0..4 {
+                if !col.0[lane].is_finite() {
+                    return false;
+                }
+            }
+        }
+    }
+    *j_out = rows;
+    *dbl_out = dbl;
+    *om_l_out = om_l;
+    *om_u_out = om_u;
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(crate) fn solve_four_corners_fast(
+    susp: &SuspensionGeometry,
+    body_pos: Vec3,
+    body_quat: Quat,
+    nb: Vec3,
+    rack_shift: Scalar,
+    seeds: &[Option<CornerSeed>; 4],
+    road_y: &[Scalar; 4],
+    out: &mut [FastCornerOutput; 4],
+) -> bool {
+    let [Some(s0), Some(s1), Some(s2), Some(s3)] = *seeds else {
+        return false;
+    };
+    let d = &susp.soa;
+    if d.front_mask != [true, true, false, false] {
+        return false;
+    }
+    if s0.th_l.is_nan()
+        || s0.th_u.is_nan()
+        || s0.spin.is_nan()
+        || s1.th_l.is_nan()
+        || s1.th_u.is_nan()
+        || s1.spin.is_nan()
+        || s2.th_l.is_nan()
+        || s2.th_u.is_nan()
+        || s2.spin.is_nan()
+        || s3.th_l.is_nan()
+        || s3.th_u.is_nan()
+        || s3.spin.is_nan()
+        || !s0.rocker_angle.is_finite()
+        || !s1.rocker_angle.is_finite()
+        || !s2.rocker_angle.is_finite()
+        || !s3.rocker_angle.is_finite()
+    {
+        return false;
+    }
+
+    let in_tr = Vec3x4 {
+        x: d.inner_track.x,
+        y: d.inner_track.y,
+        z: d.inner_track.z + d.front_scale * F64x4::splat(rack_shift),
+    };
+    let cb = F64x4(*road_y) - F64x4::splat(body_pos.y);
+    let nb4 = Vec3x4::splat(nb);
+    let mut th_l = F64x4([s0.th_l, s1.th_l, s2.th_l, s3.th_l]);
+    let mut th_u = F64x4([s0.th_u, s1.th_u, s2.th_u, s3.th_u]);
+    let mut spin = F64x4([s0.spin, s1.spin, s2.spin, s3.spin]);
+    let mut e = EvalState4::default();
+    let mut jacobian = [[F64x4::default(); 3]; 3];
+    let mut dbl = Vec3x4::default();
+    let mut om_l = Vec3x4::default();
+    let mut om_u = Vec3x4::default();
+    let mut active = [true; 4];
+    let mut all_converged = false;
+
+    for iter in 0..5 {
+        if !eval_into_4(d, in_tr, cb, nb4, th_l, th_u, spin, &mut e) {
+            return false;
+        }
+        for i in 0..4 {
+            if active[i] {
+                let norm = scalar::js_max(
+                    scalar::js_max(e.f0.0[i].abs(), e.f1.0[i].abs()),
+                    e.f2.0[i].abs(),
+                );
+                if norm < 1e-9 {
+                    active[i] = false;
+                }
+            }
+        }
+        if !(active[0] | active[1] | active[2] | active[3]) {
+            all_converged = true;
+            break;
+        }
+        if iter == 4 {
+            return false;
+        }
+        if !jacobian_analytic_4(d, &e, in_tr, nb4, &mut jacobian, &mut dbl, &mut om_l, &mut om_u)
+        {
+            return false;
+        }
+        let Some(delta) = solve_cramer_4(&jacobian, [-e.f0, -e.f1, -e.f2]) else {
+            return false;
+        };
+        for i in 0..4 {
+            if active[i] {
+                let scale = scalar::js_max(
+                    scalar::js_max(delta[0].0[i].abs(), delta[1].0[i].abs()),
+                    delta[2].0[i].abs(),
+                );
+                let limiter = if scale > 0.25 { 0.25 / scale } else { 1.0 };
+                th_l.0[i] += delta[0].0[i] * limiter;
+                th_u.0[i] += delta[1].0[i] * limiter;
+                spin.0[i] += delta[2].0[i] * limiter;
+                if !th_l.0[i].is_finite() || !th_u.0[i].is_finite() || !spin.0[i].is_finite() {
+                    return false;
+                }
+            }
+        }
+    }
+    if !all_converged {
+        return false;
+    }
+
+    if !jacobian_analytic_4(d, &e, in_tr, nb4, &mut jacobian, &mut dbl, &mut om_l, &mut om_u) {
+        return false;
+    }
+    let Some(dq) = solve_cramer_4(
+        &jacobian,
+        [F64x4::splat(0.0), F64x4::splat(0.0), F64x4::splat(-1.0)],
+    ) else {
+        return false;
+    };
+
+    let wheel_quat = e.qu.mul(d.rest_quat);
+    let seed_angles = [
+        s0.rocker_angle,
+        s1.rocker_angle,
+        s2.rocker_angle,
+        s3.rocker_angle,
+    ];
+    let ux = e.p.x - d.pivot.x;
+    let uy = e.p.y - d.pivot.y;
+    let uz = e.p.z - (d.pivot.z + d.push_arm.z);
+    let a = hypot2_4(ux, uy);
+    let d2 = d.push_len0 * d.push_len0 - uz * uz;
+    let c_val = (d.push_arm_rho * d.push_arm_rho + a * a - d2) / (F64x4::splat(2.0) * d.push_arm_rho * a);
+    for i in 0..4 {
+        if !(a.0[i] >= 1e-12 && d2.0[i] >= 0.0)
+            || !c_val.0[i].is_finite()
+            || c_val.0[i].abs() > 1.0 + 1e-12
+        {
+            return false;
+        }
+    }
+    let mut rocker_angle = F64x4::default();
+    let mut sin_r = F64x4::default();
+    let mut cos_r = F64x4::default();
+    for i in 0..4 {
+        let alpha = scalar::atan2(uy.0[i], ux.0[i]);
+        let base = alpha - d.push_arm_phi.0[i];
+        let psi = scalar::acos(scalar::clamp(c_val.0[i], -1.0, 1.0));
+        let c0 = base + psi;
+        let c1 = base - psi;
+        let use_first =
+            wrapped_angle_diff(c0, seed_angles[i]) <= wrapped_angle_diff(c1, seed_angles[i]);
+        let angle = unwrap_near(if use_first { c0 } else { c1 }, seed_angles[i]);
+        let (sr, cr) = scalar::sin_cos(angle);
+        rocker_angle.0[i] = angle;
+        sin_r.0[i] = sr;
+        cos_r.0[i] = cr;
+    }
+    let res_rx = d.pivot.x + d.push_arm.x * cos_r - d.push_arm.y * sin_r - e.p.x;
+    let res_ry = d.pivot.y + d.push_arm.x * sin_r + d.push_arm.y * cos_r - e.p.y;
+    let res_rz = d.pivot.z + d.push_arm.z - e.p.z;
+    let residual = (hypot3_4(res_rx, res_ry, res_rz) - d.push_len0).abs();
+    for i in 0..4 {
+        if !(residual.0[i] <= 1e-9) {
+            return false;
+        }
+    }
+
+    let dmp_v = Vec3x4 {
+        x: d.pivot.x + d.damper_arm.x * cos_r - d.damper_arm.y * sin_r - d.damper.x,
+        y: d.pivot.y + d.damper_arm.x * sin_r + d.damper_arm.y * cos_r - d.damper.y,
+        z: d.pivot.z + d.damper_arm.z - d.damper.z,
+    };
+    let coil_len = hypot3_4(dmp_v.x, dmp_v.y, dmp_v.z);
+
+    let p_rel = e.p.sub(e.bl);
+    let dp_l = dbl.add(om_l.cross(p_rel));
+    let dp_u = om_u.cross(p_rel);
+    let dp_s = e.line.cross(p_rel);
+    let dp = dp_l.scale(dq[0]).add(dp_u.scale(dq[1])).add(dp_s.scale(dq[2]));
+    let tip = Vec3x4 {
+        x: d.pivot.x + d.push_arm.x * cos_r - d.push_arm.y * sin_r,
+        y: d.pivot.y + d.push_arm.x * sin_r + d.push_arm.y * cos_r,
+        z: d.pivot.z + d.push_arm.z,
+    };
+    let dtip = Vec3x4 {
+        x: -d.push_arm.x * sin_r - d.push_arm.y * cos_r,
+        y: d.push_arm.x * cos_r - d.push_arm.y * sin_r,
+        z: F64x4::splat(0.0),
+    };
+    let w = tip.sub(e.p);
+    let denom = w.x * dtip.x + w.y * dtip.y;
+    for i in 0..4 {
+        if !denom.0[i].is_finite() || denom.0[i].abs() < 1e-12 || coil_len.0[i] < 1e-12 {
+            return false;
+        }
+    }
+    let dtheta = w.dot(dp) / denom;
+    let ddmp_x = -d.damper_arm.x * sin_r - d.damper_arm.y * cos_r;
+    let ddmp_y = d.damper_arm.x * cos_r - d.damper_arm.y * sin_r;
+    let dl_dtheta = (dmp_v.x * ddmp_x + dmp_v.y * ddmp_y) / coil_len;
+    let ratio = dl_dtheta * dtheta;
+    for i in 0..4 {
+        if !dtheta.0[i].is_finite()
+            || !ratio.0[i].is_finite()
+            || !(ratio.0[i] > SUSP_RATIO_MIN && ratio.0[i] < SUSP_RATIO_MAX)
+        {
+            return false;
+        }
+    }
+
+    let nb_dot_axle = nb4.dot(e.axle);
+    let down_raw = Vec3x4 {
+        x: -nb4.x + e.axle.x * nb_dot_axle,
+        y: -nb4.y + e.axle.y * nb_dot_axle,
+        z: -nb4.z + e.axle.z * nb_dot_axle,
+    };
+    let down_len_sq = down_raw.dot(down_raw);
+    for i in 0..4 {
+        if !(down_len_sq.0[i] > 1e-12) {
+            return false;
+        }
+    }
+    let down = down_raw.scale(F64x4::splat(1.0) / down_len_sq.sqrt());
+    let wb = e.c;
+    let cb_pos = wb.add(down.scale(d.tire_radius));
+    let body_q4 = Quatx4::from_quats([body_quat, body_quat, body_quat, body_quat]);
+    let body_p4 = Vec3x4::splat(body_pos);
+    let wr = rotate_and_translate_4(body_p4, body_q4, wb);
+    let cr = rotate_and_translate_4(body_p4, body_q4, cb_pos);
+
+    for i in 0..4 {
+        out[i] = FastCornerOutput {
+            seed: CornerSeed {
+                th_l: th_l.0[i],
+                th_u: th_u.0[i],
+                spin: spin.0[i],
+                rocker_angle: rocker_angle.0[i],
+            },
+            coil_length: coil_len.0[i],
+            motion_ratio: ratio.0[i],
+            d_theta_dy: dtheta.0[i],
+            rocker_angle: rocker_angle.0[i],
+            contact_road: cr.lane(i),
+            wheel_pos_road: wr.lane(i),
+            wheel_quat: wheel_quat.lane(i),
+        };
+    }
+    true
+}
+
 #[cfg(test)]
 mod r1_2_tests {
     use super::*;
@@ -1913,5 +3277,77 @@ mod r1_2_tests {
         assert!(samples
             .iter()
             .all(|sample| sample.bump_steer_deg.is_finite()));
+    }
+
+    #[test]
+    fn four_corner_simd_fast_path_is_bitwise_identical_to_scalar_solve_corner() {
+        let model = reference();
+        let base_body = Vec3::new(0.0, model.design_pose.heave, 0.0);
+        let mut warm = [None; 4];
+        for (i, c) in model.suspension.corners.iter().enumerate() {
+            warm[i] = Some(
+                solve_corner(c, base_body, Quat::identity(), 0.0, None, true, 0.0).seed,
+            );
+        }
+        let mut checked = 0;
+        for step in 0..256 {
+            let phase = step as Scalar * 0.097;
+            let body = Vec3::new(
+                0.0,
+                model.design_pose.heave + 0.008 * scalar::sin(phase),
+                0.0,
+            );
+            let q = crate::dynamics::quat_mul(
+                Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), 0.018 * scalar::cos(phase * 0.7)),
+                Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 0.012 * scalar::sin(phase * 1.1)),
+            );
+            let rack = 0.025 * scalar::sin(phase * 0.5);
+            let road_y = [
+                0.006 * scalar::sin(phase),
+                -0.005 * scalar::cos(phase),
+                0.004 * scalar::sin(phase * 1.3),
+                -0.003 * scalar::cos(phase * 0.9),
+            ];
+            let nb = body_normal(q);
+            let mut fast = [FastCornerOutput::default(); 4];
+            let ok = solve_four_corners_fast(
+                &model.suspension,
+                body,
+                q,
+                nb,
+                rack,
+                &warm,
+                &road_y,
+                &mut fast,
+            );
+            if !ok {
+                continue;
+            }
+            checked += 1;
+            for i in 0..4 {
+                let s = solve_corner(&model.suspension.corners[i], body, q, rack, warm[i], true, road_y[i]);
+                assert!(s.ok);
+                assert_eq!(fast[i].seed.th_l.to_bits(), s.seed.th_l.to_bits());
+                assert_eq!(fast[i].seed.th_u.to_bits(), s.seed.th_u.to_bits());
+                assert_eq!(fast[i].seed.spin.to_bits(), s.seed.spin.to_bits());
+                assert_eq!(fast[i].seed.rocker_angle.to_bits(), s.seed.rocker_angle.to_bits());
+                assert_eq!(fast[i].coil_length.to_bits(), s.coil_length.to_bits());
+                assert_eq!(fast[i].motion_ratio.to_bits(), s.motion_ratio.unwrap().to_bits());
+                assert_eq!(fast[i].d_theta_dy.to_bits(), s.d_theta_dy.unwrap().to_bits());
+                assert_eq!(fast[i].rocker_angle.to_bits(), s.rocker_angle.to_bits());
+                assert_eq!(fast[i].contact_road.x.to_bits(), s.contact_road.x.to_bits());
+                assert_eq!(fast[i].contact_road.y.to_bits(), s.contact_road.y.to_bits());
+                assert_eq!(fast[i].contact_road.z.to_bits(), s.contact_road.z.to_bits());
+                assert_eq!(fast[i].wheel_pos_road.x.to_bits(), s.wheel_pos_road.x.to_bits());
+                assert_eq!(fast[i].wheel_pos_road.y.to_bits(), s.wheel_pos_road.y.to_bits());
+                assert_eq!(fast[i].wheel_pos_road.z.to_bits(), s.wheel_pos_road.z.to_bits());
+                assert_eq!(fast[i].wheel_quat.w.to_bits(), s.wheel_quat.w.to_bits());
+                assert_eq!(fast[i].wheel_quat.x.to_bits(), s.wheel_quat.x.to_bits());
+                assert_eq!(fast[i].wheel_quat.y.to_bits(), s.wheel_quat.y.to_bits());
+                assert_eq!(fast[i].wheel_quat.z.to_bits(), s.wheel_quat.z.to_bits());
+                warm[i] = Some(fast[i].seed);
+            }
+        }
+        assert!(checked >= 200, "expected >= 200 converged poses, got {checked}");
     }
 }

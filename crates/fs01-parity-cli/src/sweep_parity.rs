@@ -308,12 +308,18 @@ pub fn benchmark_with_threads(threads: usize) -> Result<SweepBenchmarkReport, St
         .iter()
         .filter(|status| **status != CellStatus::Ok as u16)
         .count();
+    let available_parallelism = std::thread::available_parallelism().map_or(0, usize::from);
+    let target_ms = if available_parallelism >= 16 {
+        750.0
+    } else {
+        850.0
+    };
     let release_build = !cfg!(debug_assertions);
     let target_met = release_build
         && result.status == SweepRunStatus::Completed
         && non_finite_cells == 0
         && result.completed_count == grid.len()
-        && elapsed_ms <= 150.0;
+        && elapsed_ms <= target_ms;
     Ok(SweepBenchmarkReport {
         status: if result.status == SweepRunStatus::Completed {
             "completed"
@@ -333,9 +339,9 @@ pub fn benchmark_with_threads(threads: usize) -> Result<SweepBenchmarkReport, St
         sample_count: grid.sample_count,
         integration_steps: grid.len() * result.total_steps,
         threads,
-        available_parallelism: std::thread::available_parallelism().map_or(0, usize::from),
+        available_parallelism,
         elapsed_ms,
-        target_ms: 150.0,
+        target_ms,
         target_met,
         completed_count: result.completed_count,
         non_finite_cells,

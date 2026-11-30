@@ -2,6 +2,7 @@ use crate::Scalar;
 
 pub const PI: Scalar = core::f64::consts::PI;
 
+#[inline(always)]
 #[allow(clippy::excessive_precision)]
 fn v8_kernel_sin(x: Scalar, y: Scalar, iy: i32) -> Scalar {
     const S1: Scalar = -1.66666666666666324348e-01;
@@ -24,6 +25,7 @@ fn v8_kernel_sin(x: Scalar, y: Scalar, iy: i32) -> Scalar {
     }
 }
 
+#[inline(always)]
 #[allow(clippy::excessive_precision)]
 fn v8_kernel_cos(x: Scalar, y: Scalar) -> Scalar {
     const C1: Scalar = 4.16666666666666019037e-02;
@@ -52,12 +54,18 @@ fn v8_kernel_cos(x: Scalar, y: Scalar) -> Scalar {
 }
 
 /// ECMAScript Math.sin using the Node 22 / V8 12.4 ieee754 fdlibm kernels.
-#[allow(clippy::eq_op)]
+#[inline(always)]
 pub fn sin(value: Scalar) -> Scalar {
     let high = pow_high_word(value) & 0x7fff_ffff;
     if high <= 0x3fe9_21fb {
         return v8_kernel_sin(value, 0.0, 0);
     }
+    sin_slow(value, high)
+}
+
+#[inline(never)]
+#[allow(clippy::eq_op)]
+fn sin_slow(value: Scalar, high: i32) -> Scalar {
     if high >= 0x7ff0_0000 {
         return value - value;
     }
@@ -69,8 +77,118 @@ pub fn sin(value: Scalar) -> Scalar {
         _ => -v8_kernel_cos(y[0], y[1]),
     }
 }
+#[inline]
 #[allow(clippy::excessive_precision, clippy::approx_constant, clippy::eq_op)]
 fn v8_rem_pio2(x: Scalar) -> (i32, [Scalar; 2]) {
+    const NPIO2_HW: &[i32] = &[
+        0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB,
+        0x402921FB, 0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB,
+        0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A, 0x403DD85A, 0x403F6A7A, 0x40407E4C,
+        0x4041475C, 0x4042106C, 0x4042D97C, 0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB,
+        0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB,
+    ];
+    const INV_PIO2: Scalar = 6.36619772367581382433e-01;
+    const PIO2_1: Scalar = 1.57079632673412561417e+00;
+    const PIO2_1T: Scalar = 6.07710050650619224932e-11;
+    const PIO2_2: Scalar = 6.07710050630396597660e-11;
+    const PIO2_2T: Scalar = 2.02226624879595063154e-21;
+
+    let hx = pow_high_word(x);
+    let ix = hx & 0x7fff_ffff;
+    if ix <= 0x3fe9_21fb {
+        return (0, [x, 0.0]);
+    }
+    let y0: Scalar;
+    let y1: Scalar;
+    if ix < 0x4002_d97c {
+        if hx > 0 {
+            let mut z = x - PIO2_1;
+            if ix != 0x3ff9_21fb {
+                y0 = z - PIO2_1T;
+                y1 = (z - y0) - PIO2_1T;
+            } else {
+                z -= PIO2_2;
+                y0 = z - PIO2_2T;
+                y1 = (z - y0) - PIO2_2T;
+            }
+            return (1, [y0, y1]);
+        }
+        let mut z = x + PIO2_1;
+        if ix != 0x3ff9_21fb {
+            y0 = z + PIO2_1T;
+            y1 = (z - y0) + PIO2_1T;
+        } else {
+            z += PIO2_2;
+            y0 = z + PIO2_2T;
+            y1 = (z - y0) + PIO2_2T;
+        }
+        return (-1, [y0, y1]);
+    }
+    if ix <= 0x4139_21fb {
+        let t = x.abs();
+        let n = (t * INV_PIO2 + 0.5) as i32;
+        let n_float = n as Scalar;
+        let mut r = t - n_float * PIO2_1;
+        let mut w = n_float * PIO2_1T;
+        if n < 32 && ix != NPIO2_HW[(n - 1) as usize] {
+            y0 = r - w;
+        } else {
+            (y0, r, w) = v8_rem_pio2_medium_cancel(ix, n_float, r, w);
+        }
+        y1 = (r - y0) - w;
+        if hx < 0 {
+            return (-n, [-y0, -y1]);
+        }
+        return (n, [y0, y1]);
+    }
+    if ix >= 0x7ff0_0000 {
+        let nan = x - x;
+        return (0, [nan, nan]);
+    }
+
+    v8_rem_pio2_huge(x, hx, ix)
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::excessive_precision)]
+fn v8_rem_pio2_medium_cancel(
+    ix: i32,
+    n_float: Scalar,
+    mut r: Scalar,
+    mut w: Scalar,
+) -> (Scalar, Scalar, Scalar) {
+    const PIO2_2: Scalar = 6.07710050630396597660e-11;
+    const PIO2_2T: Scalar = 2.02226624879595063154e-21;
+    const PIO2_3: Scalar = 2.02226624871116645580e-21;
+    const PIO2_3T: Scalar = 8.47842766036889956997e-32;
+    let j = ix >> 20;
+    let mut y0 = r - w;
+    let mut high = pow_high_word(y0) as u32;
+    let mut i = j - ((high >> 20) & 0x7ff) as i32;
+    if i > 16 {
+        let t = r;
+        w = n_float * PIO2_2;
+        r = t - w;
+        w = n_float * PIO2_2T - ((t - r) - w);
+        y0 = r - w;
+        high = pow_high_word(y0) as u32;
+        i = j - ((high >> 20) & 0x7ff) as i32;
+        if i > 49 {
+            let t = r;
+            w = n_float * PIO2_3;
+            r = t - w;
+            w = n_float * PIO2_3T - ((t - r) - w);
+            y0 = r - w;
+        }
+    }
+    (y0, r, w)
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::excessive_precision, clippy::approx_constant)]
+fn v8_rem_pio2_huge(x: Scalar, hx: i32, ix: i32) -> (i32, [Scalar; 2]) {
     const TWO_OVER_PI: &[i32] = &[
         0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163,
         0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129,
@@ -81,93 +199,9 @@ fn v8_rem_pio2(x: Scalar) -> (i32, [Scalar; 2]) {
         0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA,
         0x73A8C9, 0x60E27B, 0xC08C6B,
     ];
-    const NPIO2_HW: &[i32] = &[
-        0x3FF921FB, 0x400921FB, 0x4012D97C, 0x401921FB, 0x401F6A7A, 0x4022D97C, 0x4025FDBB,
-        0x402921FB, 0x402C463A, 0x402F6A7A, 0x4031475C, 0x4032D97C, 0x40346B9C, 0x4035FDBB,
-        0x40378FDB, 0x403921FB, 0x403AB41B, 0x403C463A, 0x403DD85A, 0x403F6A7A, 0x40407E4C,
-        0x4041475C, 0x4042106C, 0x4042D97C, 0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB,
-        0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB,
-    ];
     const TWO24: Scalar = 1.67772160000000000000e+07;
-    const INV_PIO2: Scalar = 6.36619772367581382433e-01;
-    const PIO2_1: Scalar = 1.57079632673412561417e+00;
-    const PIO2_1T: Scalar = 6.07710050650619224932e-11;
-    const PIO2_2: Scalar = 6.07710050630396597660e-11;
-    const PIO2_2T: Scalar = 2.02226624879595063154e-21;
-    const PIO2_3: Scalar = 2.02226624871116645580e-21;
-    const PIO2_3T: Scalar = 8.47842766036889956997e-32;
 
-    let hx = pow_high_word(x);
-    let ix = hx & 0x7fff_ffff;
-    if ix <= 0x3fe9_21fb {
-        return (0, [x, 0.0]);
-    }
     let mut y = [0.0; 3];
-    if ix < 0x4002_d97c {
-        if hx > 0 {
-            let mut z = x - PIO2_1;
-            if ix != 0x3ff9_21fb {
-                y[0] = z - PIO2_1T;
-                y[1] = (z - y[0]) - PIO2_1T;
-            } else {
-                z -= PIO2_2;
-                y[0] = z - PIO2_2T;
-                y[1] = (z - y[0]) - PIO2_2T;
-            }
-            return (1, [y[0], y[1]]);
-        }
-        let mut z = x + PIO2_1;
-        if ix != 0x3ff9_21fb {
-            y[0] = z + PIO2_1T;
-            y[1] = (z - y[0]) + PIO2_1T;
-        } else {
-            z += PIO2_2;
-            y[0] = z + PIO2_2T;
-            y[1] = (z - y[0]) + PIO2_2T;
-        }
-        return (-1, [y[0], y[1]]);
-    }
-    if ix <= 0x4139_21fb {
-        let t = x.abs();
-        let n = (t * INV_PIO2 + 0.5) as i32;
-        let n_float = n as Scalar;
-        let mut r = t - n_float * PIO2_1;
-        let mut w = n_float * PIO2_1T;
-        if n < 32 && ix != NPIO2_HW[(n - 1) as usize] {
-            y[0] = r - w;
-        } else {
-            let j = ix >> 20;
-            y[0] = r - w;
-            let mut high = pow_high_word(y[0]) as u32;
-            let mut i = j - ((high >> 20) & 0x7ff) as i32;
-            if i > 16 {
-                let t = r;
-                w = n_float * PIO2_2;
-                r = t - w;
-                w = n_float * PIO2_2T - ((t - r) - w);
-                y[0] = r - w;
-                high = pow_high_word(y[0]) as u32;
-                i = j - ((high >> 20) & 0x7ff) as i32;
-                if i > 49 {
-                    let t = r;
-                    w = n_float * PIO2_3;
-                    r = t - w;
-                    w = n_float * PIO2_3T - ((t - r) - w);
-                    y[0] = r - w;
-                }
-            }
-        }
-        y[1] = (r - y[0]) - w;
-        if hx < 0 {
-            return (-n, [-y[0], -y[1]]);
-        }
-        return (n, [y[0], y[1]]);
-    }
-    if ix >= 0x7ff0_0000 {
-        let nan = x - x;
-        return (0, [nan, nan]);
-    }
-
     let low = x.to_bits() as u32;
     let mut z = pow_with_low_word(0.0, low);
     let e0 = (ix >> 20) - 1046;
@@ -418,12 +452,18 @@ fn v8_kernel_rem_pio2(
 }
 
 /// ECMAScript Math.cos using the same V8 reduction and kernels as sin.
-#[allow(clippy::eq_op)]
+#[inline(always)]
 pub fn cos(value: Scalar) -> Scalar {
     let high = pow_high_word(value) & 0x7fff_ffff;
     if high <= 0x3fe9_21fb {
         return v8_kernel_cos(value, 0.0);
     }
+    cos_slow(value, high)
+}
+
+#[inline(never)]
+#[allow(clippy::eq_op)]
+fn cos_slow(value: Scalar, high: i32) -> Scalar {
     if high >= 0x7ff0_0000 {
         return value - value;
     }
@@ -435,16 +475,46 @@ pub fn cos(value: Scalar) -> Scalar {
         _ => v8_kernel_sin(y[0], y[1], 1),
     }
 }
+
+/// Bit-exact `(sin(value), cos(value))` sharing a single range reduction.
+#[inline(always)]
+pub fn sin_cos(value: Scalar) -> (Scalar, Scalar) {
+    let high = pow_high_word(value) & 0x7fff_ffff;
+    if high <= 0x3fe9_21fb {
+        return (v8_kernel_sin(value, 0.0, 0), v8_kernel_cos(value, 0.0));
+    }
+    sin_cos_slow(value, high)
+}
+
+#[inline]
+#[allow(clippy::eq_op)]
+fn sin_cos_slow(value: Scalar, high: i32) -> (Scalar, Scalar) {
+    if high >= 0x7ff0_0000 {
+        let nan = value - value;
+        return (nan, nan);
+    }
+    let (n, y) = v8_rem_pio2(value);
+    match n & 3 {
+        0 => (v8_kernel_sin(y[0], y[1], 1), v8_kernel_cos(y[0], y[1])),
+        1 => (v8_kernel_cos(y[0], y[1]), -v8_kernel_sin(y[0], y[1], 1)),
+        2 => (-v8_kernel_sin(y[0], y[1], 1), -v8_kernel_cos(y[0], y[1])),
+        _ => (-v8_kernel_cos(y[0], y[1]), v8_kernel_sin(y[0], y[1], 1)),
+    }
+}
 #[inline]
 pub fn asin(value: Scalar) -> Scalar {
     libm::asin(value)
 }
 
+#[inline]
 pub fn acos(value: Scalar) -> Scalar {
     libm::acos(value)
 }
-#[inline]
+#[inline(always)]
 pub fn atan2(y: Scalar, x: Scalar) -> Scalar {
+    if y == 0.0 && x > 0.0 {
+        return y;
+    }
     libm::atan2(y, x)
 }
 #[inline]
@@ -740,7 +810,14 @@ pub fn log1p(value: Scalar) -> Scalar {
 
 #[inline]
 pub fn sqrt(value: Scalar) -> Scalar {
-    libm::sqrt(value)
+    #[cfg(feature = "std")]
+    {
+        value.sqrt()
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        libm::sqrt(value)
+    }
 }
 #[inline]
 fn pow_with_low_word(value: Scalar, low: u32) -> Scalar {
@@ -1047,38 +1124,30 @@ pub fn pow(x: Scalar, y: Scalar) -> Scalar {
     sign * z
 }
 
-#[inline]
+#[inline(always)]
 pub fn js_max(a: Scalar, b: Scalar) -> Scalar {
-    if a.is_nan() || b.is_nan() {
-        Scalar::NAN
-    } else if a > b {
+    if a > b {
         a
     } else if b > a {
         b
-    } else if a == 0.0 && b == 0.0 {
-        if a.is_sign_positive() || b.is_sign_positive() {
-            0.0
-        } else {
-            -0.0
-        }
+    } else if a.is_nan() || b.is_nan() {
+        Scalar::NAN
+    } else if a == 0.0 {
+        f64::from_bits(a.to_bits() & b.to_bits())
     } else {
         a
     }
 }
-#[inline]
+#[inline(always)]
 pub fn js_min(a: Scalar, b: Scalar) -> Scalar {
-    if a.is_nan() || b.is_nan() {
-        Scalar::NAN
-    } else if a < b {
+    if a < b {
         a
     } else if b < a {
         b
-    } else if a == 0.0 && b == 0.0 {
-        if a.is_sign_negative() || b.is_sign_negative() {
-            -0.0
-        } else {
-            0.0
-        }
+    } else if a.is_nan() || b.is_nan() {
+        Scalar::NAN
+    } else if a == 0.0 {
+        f64::from_bits(a.to_bits() | b.to_bits())
     } else {
         a
     }
@@ -1144,17 +1213,103 @@ pub fn js_hypot(values: &[Scalar]) -> Scalar {
     sqrt(sum) * max
 }
 
-#[inline]
+const INF_BITS: u64 = 0x7ff0_0000_0000_0000;
+
+#[cold]
+#[inline(never)]
+fn js_hypot_nonfinite(abs_bits: &[u64]) -> Scalar {
+    if abs_bits.contains(&INF_BITS) {
+        Scalar::INFINITY
+    } else {
+        Scalar::NAN
+    }
+}
+
+#[inline(always)]
+fn pos_max(a: Scalar, b: Scalar) -> Scalar {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+#[inline(always)]
 pub fn js_hypot2(x: Scalar, y: Scalar) -> Scalar {
-    js_hypot(&[x, y])
+    let ax = x.abs();
+    let ay = y.abs();
+    let bx = ax.to_bits();
+    let by = ay.to_bits();
+    if (bx >= INF_BITS) | (by >= INF_BITS) {
+        return js_hypot_nonfinite(&[bx, by]);
+    }
+    let max = pos_max(ax, ay);
+    if max == 0.0 {
+        return 0.0;
+    }
+    let a = ax / max;
+    let b = ay / max;
+    sqrt(a * a + b * b) * max
 }
-#[inline]
+
+#[inline(always)]
 pub fn js_hypot3(x: Scalar, y: Scalar, z: Scalar) -> Scalar {
-    js_hypot(&[x, y, z])
+    let ax = x.abs();
+    let ay = y.abs();
+    let az = z.abs();
+    let bx = ax.to_bits();
+    let by = ay.to_bits();
+    let bz = az.to_bits();
+    if (bx >= INF_BITS) | (by >= INF_BITS) | (bz >= INF_BITS) {
+        return js_hypot_nonfinite(&[bx, by, bz]);
+    }
+    let max = pos_max(pos_max(ax, ay), az);
+    if max == 0.0 {
+        return 0.0;
+    }
+    let power_a = {
+        let ratio = ax / max;
+        ratio * ratio
+    };
+    let power_b = {
+        let ratio = ay / max;
+        ratio * ratio
+    };
+    let compensation = (power_a + power_b) - power_a - power_b;
+    let power_c = {
+        let ratio = az / max;
+        ratio * ratio - compensation
+    };
+    sqrt(power_a + power_b + power_c) * max
 }
-#[inline]
+
+#[inline(always)]
 pub fn js_hypot4(x: Scalar, y: Scalar, z: Scalar, w: Scalar) -> Scalar {
-    js_hypot(&[x, y, z, w])
+    let ax = x.abs();
+    let ay = y.abs();
+    let az = z.abs();
+    let aw = w.abs();
+    let bx = ax.to_bits();
+    let by = ay.to_bits();
+    let bz = az.to_bits();
+    let bw = aw.to_bits();
+    if (bx >= INF_BITS) | (by >= INF_BITS) | (bz >= INF_BITS) | (bw >= INF_BITS) {
+        return js_hypot_nonfinite(&[bx, by, bz, bw]);
+    }
+    let max = pos_max(pos_max(pos_max(ax, ay), az), aw);
+    if max == 0.0 {
+        return 0.0;
+    }
+    let mut sum = 0.0;
+    let mut compensation = 0.0;
+    for a in [ax, ay, az, aw] {
+        let n = a / max;
+        let summand = n * n - compensation;
+        let preliminary = sum + summand;
+        compensation = (preliminary - sum) - summand;
+        sum = preliminary;
+    }
+    sqrt(sum) * max
 }
 
 #[cfg(test)]

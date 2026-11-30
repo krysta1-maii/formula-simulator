@@ -394,7 +394,50 @@ pub fn effective_torsion_rate(k: Scalar, base_load: Scalar, dth: Scalar, d2: Sca
     effective / (dth * dth)
 }
 
+#[must_use]
+pub fn build_base_suspension(source: &FlatStateV08) -> SuspensionGeometry {
+    let dims = compute_dims(source);
+    let wheels = [
+        Wheel {
+            index: 0,
+            front: true,
+            x: dims.x_f,
+            z: -dims.z_f,
+            z_sign: -1.0,
+        },
+        Wheel {
+            index: 1,
+            front: true,
+            x: dims.x_f,
+            z: dims.z_f,
+            z_sign: 1.0,
+        },
+        Wheel {
+            index: 2,
+            front: false,
+            x: dims.x_r,
+            z: -dims.z_r,
+            z_sign: -1.0,
+        },
+        Wheel {
+            index: 3,
+            front: false,
+            x: dims.x_r,
+            z: dims.z_r,
+            z_sign: 1.0,
+        },
+    ];
+    suspension_build(&dims, &wheels)
+}
+
 pub fn compute_static(source: &FlatStateV08) -> StaticReference {
+    compute_static_with_suspension(source, None)
+}
+
+pub fn compute_static_with_suspension(
+    source: &FlatStateV08,
+    prebuilt_suspension: Option<SuspensionGeometry>,
+) -> StaticReference {
     let dims = compute_dims(source);
     let frame = compute_road_frame(source);
     let mass = mass_from_source(source);
@@ -577,7 +620,7 @@ pub fn compute_static(source: &FlatStateV08) -> StaticReference {
             damping_ratio.rear
         }) * critical_damping[i];
     }
-    let suspension = suspension_build(&dims, &wheels);
+    let suspension = prebuilt_suspension.unwrap_or_else(|| suspension_build(&dims, &wheels));
     let design_quat = if design_pitch == 0.0 {
         Quat::identity()
     } else {

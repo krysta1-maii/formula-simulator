@@ -5,8 +5,8 @@ use crate::{
     config::{FlatStateV08, Regime, Venue, DEG, GRAVITY, RAD},
     driveline::{self, BrakeDiscThermal, TorqueParams, TorqueResult, WheelStepInput},
     excitation::{self, ExcitationRuntime, LoopAction},
-    static_solver::{compute_static, StaticReference},
-    suspension::{self, CornerSeed, CornerSolution},
+    static_solver::{compute_static, compute_static_with_suspension, SpringDesign, StaticReference},
+    suspension::{self, CornerGeometry, CornerSeed, CornerSolution, SuspensionGeometry},
     tire::{self, TireResult, TireStatus},
 };
 use fs01_math::{scalar, Mat3, Quat, Scalar, Vec3};
@@ -298,6 +298,7 @@ pub struct Sim {
     pub contact: ContactState,
     pub corner_seed: [Option<CornerSeed>; 4],
     pub corner_ratio: [Option<Scalar>; 4],
+    aero_eval: aero::AeroConfig,
     pub solver_degraded: bool,
     pub solver_failed: bool,
     pub solver_failure_steps: usize,
@@ -343,36 +344,32 @@ pub fn rotate(q: Quat, v: Vec3) -> Vec3 {
 pub fn rotate_inverse(q: Quat, v: Vec3) -> Vec3 {
     rotate(Quat::new(q.w, -q.x, -q.y, -q.z), v)
 }
-fn rotate_and_translate_like_js(body: Vec3, q: Quat, v: Vec3) -> Vec3 {
-    let tx = 2.0 * (q.y * v.z - q.z * v.y);
-    let ty = 2.0 * (q.z * v.x - q.x * v.z);
-    let tz = 2.0 * (q.x * v.y - q.y * v.x);
-    Vec3::new(
-        body.x + v.x + q.w * tx + (q.y * tz - q.z * ty),
-        body.y + v.y + q.w * ty + (q.z * tx - q.x * tz),
-        body.z + v.z + q.w * tz + (q.x * ty - q.y * tx),
-    )
-}
 pub fn quat_from_euler(yaw: Scalar, pitch: Scalar, roll: Scalar) -> Quat {
-    let cy = scalar::cos(yaw * 0.5);
-    let sy = scalar::sin(yaw * 0.5);
-    let cp = scalar::cos(pitch * 0.5);
-    let sp = scalar::sin(pitch * 0.5);
-    let cr = scalar::cos(roll * 0.5);
-    let sr = scalar::sin(roll * 0.5);
+    let (sy, cy) = scalar::sin_cos(yaw * 0.5);
+    let (sp, cp) = scalar::sin_cos(pitch * 0.5);
+    let (sr, cr) = scalar::sin_cos(roll * 0.5);
     quat_normalize(quat_mul(
         quat_mul(Quat::new(cy, 0.0, sy, 0.0), Quat::new(cp, 0.0, 0.0, sp)),
         Quat::new(cr, sr, 0.0, 0.0),
     ))
 }
-pub fn euler_from_quat(q: Quat) -> Vec3 {
+#[inline]
+fn yaw_from_quat(q: Quat) -> Scalar {
+    let r20 = 2.0 * (q.x * q.z - q.w * q.y);
+    scalar::atan2(-r20, 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+}
+#[inline]
+fn pitch_roll_from_quat(q: Quat) -> (Scalar, Scalar) {
     let r10 = 2.0 * (q.x * q.y + q.w * q.z);
     let r11 = 1.0 - 2.0 * (q.x * q.x + q.z * q.z);
     let r12 = 2.0 * (q.y * q.z - q.w * q.x);
-    let r20 = 2.0 * (q.x * q.z - q.w * q.y);
     let pitch = scalar::asin(scalar::clamp(r10, -1.0, 1.0));
     let roll = scalar::atan2(-r12, r11);
-    let yaw = scalar::atan2(-r20, 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    (pitch, roll)
+}
+pub fn euler_from_quat(q: Quat) -> Vec3 {
+    let (pitch, roll) = pitch_roll_from_quat(q);
+    let yaw = yaw_from_quat(q);
     Vec3::new(yaw, pitch, roll)
 }
 pub fn quat_derivative(q: Quat, omega: Vec3) -> Quat {
@@ -431,7 +428,17 @@ impl Default for Evaluation {
 
 impl Sim {
     pub fn new(source: FlatStateV08) -> Self {
-        let reference = compute_static(&source);
+        Self::new_from_reference(source, compute_static(&source))
+    }
+
+    pub fn new_with_suspension(source: FlatStateV08, suspension: SuspensionGeometry) -> Self {
+        Self::new_from_reference(
+            source,
+            compute_static_with_suspension(&source, Some(suspension)),
+        )
+    }
+
+    fn new_from_reference(source: FlatStateV08, reference: StaticReference) -> Self {
         let q = quat_from_euler(0.0, reference.pitch, reference.roll);
         let position =
             cg_from_body_point(Vec3::new(0.0, reference.heave, 0.0), q, reference.cg_body);
@@ -440,6 +447,7 @@ impl Sim {
         } else {
             0.0
         };
+        let aero_eval = aero::config_from_source(&reference.source, reference.dims.l);
         let mut sim = Self {
             reference,
             state: BodyState {
@@ -475,6 +483,7 @@ impl Sim {
             contact: ContactState::default(),
             corner_seed: [None; 4],
             corner_ratio: [None; 4],
+            aero_eval,
             solver_degraded: false,
             solver_failed: false,
             solver_failure_steps: 0,
@@ -894,11 +903,63 @@ impl Sim {
     }
 
     pub fn evaluate(&mut self, dt: Scalar) -> Evaluation {
-        self.evaluate_impl(dt)
+        let mut out = Evaluation::default();
+        evaluate_sim_into(self, dt, true, &mut out);
+        out
     }
 
-    fn evaluate_impl(&mut self, dt: Scalar) -> Evaluation {
-        evaluate_sim(self, dt)
+    pub fn evaluate_fast(&mut self, dt: Scalar) -> Evaluation {
+        let mut out = Evaluation::default();
+        evaluate_sim_into(self, dt, false, &mut out);
+        out
+    }
+
+    /// Capture one sample-boundary evaluation in-place while preserving seed/ratio
+    /// for deterministic step reuse when the next step's pre-pass keeps inputs unchanged.
+    pub fn capture_fast_boundary_into(&mut self, dt: Scalar, scratch: &mut SweepStepScratch) {
+        let seeds = self.corner_seed;
+        let ratios = self.corner_ratio;
+        evaluate_sim_into(self, dt, false, &mut scratch.boundary_eval);
+        scratch.next_seed = self.corner_seed;
+        scratch.next_ratio = self.corner_ratio;
+        scratch.rack_shift = self.rack_shift;
+        scratch.maneuver_altered_speed = self.maneuver_altered_speed;
+        self.corner_seed = seeds;
+        self.corner_ratio = ratios;
+    }
+}
+
+/// Reusable in-place scratch storage avoiding per-step stack copies during sweeps.
+#[derive(Clone, Copy, Debug)]
+pub struct SweepStepScratch {
+    pub step_eval: Evaluation,
+    pub boundary_eval: Evaluation,
+    pub has_cached: bool,
+    pub next_seed: [Option<CornerSeed>; 4],
+    pub next_ratio: [Option<Scalar>; 4],
+    pub rack_shift: Scalar,
+    pub maneuver_altered_speed: bool,
+}
+
+impl SweepStepScratch {
+    #[inline(never)]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            step_eval: Evaluation::default(),
+            boundary_eval: Evaluation::default(),
+            has_cached: false,
+            next_seed: [None; 4],
+            next_ratio: [None; 4],
+            rack_shift: 0.0,
+            maneuver_altered_speed: false,
+        }
+    }
+}
+
+impl Default for SweepStepScratch {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -979,15 +1040,155 @@ fn record_friction(
     }
 }
 
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn corner_fallback_step(
+    geom: &CornerGeometry,
+    row: &SpringDesign,
+    rel_y: Scalar,
+    rel_vel: Scalar,
+    corner: &mut CornerEvaluation,
+    solved: &mut CornerSolution,
+    seed_slot: &mut Option<CornerSeed>,
+) {
+    let d_ld_delta = row.d_ld_delta;
+    let design_y = if row.design_corner_y == 0.0 {
+        0.0
+    } else {
+        row.design_corner_y
+    };
+    let travel = scalar::clamp(rel_y - design_y, -0.08, 0.08);
+    let speed = scalar::clamp(rel_vel, -2.0, 2.0);
+    let length_dot = -d_ld_delta * speed;
+    corner.length_dot = length_dot;
+    corner.fallback_reason = Some(if !solved.converged {
+        "frame"
+    } else if !solved.rocker.feasible {
+        "rocker"
+    } else {
+        "ratio"
+    });
+    solved.ok = false;
+    let fallback = suspension::rocker_angle_for_coil(
+        geom,
+        row.length0 - d_ld_delta * travel,
+        Some(solved.rocker.angle),
+    );
+    corner.coil_length = fallback.length;
+    solved.rocker_angle = fallback.angle;
+    solved.seed.rocker_angle = fallback.angle;
+    // JS stores this seed object by reference, so the fallback update is
+    // visible to the next substep. Copy the updated value explicitly.
+    *seed_slot = Some(solved.seed);
+    solved.rocker = suspension::RockerSolution {
+        angle: fallback.angle,
+        residual: suspension::rocker_residual_for_test(
+            geom,
+            solved.push_point,
+            fallback.angle,
+        ),
+        feasible: false,
+        branch: 0,
+    };
+    corner.coil_source = "fallback";
+    corner.spring_force = scalar::clamp(
+        -row.torsion_rate * (fallback.angle - row.ref_angle) * row.d_theta_dy,
+        -20000.0,
+        20000.0,
+    );
+    corner.damping_force = scalar::clamp(
+        row.coil_damping * length_dot * d_ld_delta,
+        -20000.0,
+        20000.0,
+    );
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn fill_parking_telemetry(
+    out: &mut Evaluation,
+    body: &BodyState,
+    friction_coefficient: Scalar,
+    compound: crate::config::TireCompound,
+    width_f: Scalar,
+    width_r: Scalar,
+    fwd_x: Scalar,
+    fwd_z: Scalar,
+    right_x: Scalar,
+    right_z: Scalar,
+    wheel_radius: Scalar,
+) {
+    for index in 0..4 {
+        let friction = out.corners[index].friction;
+        let mu_eff = tire::effective_mu(
+            out.corners[index].force,
+            friction_coefficient,
+            compound,
+            if index < 2 { width_f } else { width_r },
+        );
+        let f_max = if out.corners[index].force > 1e-6 {
+            mu_eff * out.corners[index].force
+        } else {
+            0.0
+        };
+        let fx = friction.x * fwd_x + friction.z * fwd_z;
+        let fy = friction.x * right_x + friction.z * right_z;
+        let u = if f_max > 1e-6 {
+            scalar::js_hypot2(fx, fy) / f_max
+        } else {
+            0.0
+        };
+        let mut summary = TireResult {
+            fx,
+            fy,
+            f_max,
+            mu_eff,
+            usage: u,
+            status: if out.corners[index].force <= 1.0 {
+                TireStatus::Lift
+            } else if u >= 0.90 {
+                TireStatus::Slide
+            } else {
+                TireStatus::Grip
+            },
+            v_wheel: body.wheel_omega[index] * wheel_radius,
+            ..TireResult::default()
+        };
+        summary.force_road_x = friction.x;
+        summary.force_road_z = friction.z;
+        out.corners[index].tire = summary;
+    }
+}
+
 // Fixed FL/FR/RL/RR loops are part of the deterministic JS evaluation order.
 #[allow(clippy::needless_range_loop)]
-fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
-    let reference = sim.reference;
-    let source = reference.source;
-    let body = sim.state;
+fn evaluate_sim_into(
+    sim: &mut Sim,
+    dt: Scalar,
+    full_telemetry: bool,
+    out: &mut Evaluation,
+) {
+    let Sim {
+        ref reference,
+        state: body,
+        ref tire_state,
+        ref driver_input,
+        time,
+        excitation: sim_excitation,
+        maneuver_altered_speed,
+        contact: previous_contact,
+        ref mut corner_seed,
+        ref mut corner_ratio,
+        ref aero_eval,
+        rack_shift,
+        trim,
+        ..
+    } = *sim;
+    let source = &reference.source;
     let mass = reference.mass;
     let q = body.quaternion;
-    let euler = euler_from_quat(q);
     let cg_body = reference.cg_body;
     let cg = body.position;
     let body_point = body_point_from_cg(cg, q, cg_body);
@@ -998,15 +1199,30 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
         force: Vec3::new(mass * gravity.x, mass * gravity.y, mass * gravity.z),
         parts: MomentParts::default(),
     };
-    let active_spec = sim.excitation.and_then(|runtime| {
-        excitation::active_excitation(Some(&runtime.spec), sim.time).map(|_| runtime.spec)
+    let active_spec = sim_excitation.and_then(|runtime| {
+        excitation::active_excitation(Some(&runtime.spec), time).map(|_| runtime.spec)
     });
-    let exc = excitation::evaluate(active_spec.as_ref(), sim.time, reference.dims.l);
-    let mut corners = [CornerEvaluation::default(); 4];
+    let exc = excitation::evaluate(active_spec.as_ref(), time, reference.dims.l);
+    let mut wheel_quats = [None; 4];
+    let mut solver_ok = true;
     let mut degraded = false;
+    let nb = suspension::body_normal(q);
+    let mut fast_out = [suspension::FastCornerOutput::default(); 4];
+    let used_fast = !full_telemetry
+        && suspension::solve_four_corners_fast(
+            &reference.suspension,
+            body_point,
+            q,
+            nb,
+            rack_shift,
+            corner_seed,
+            &exc.road_y,
+            &mut fast_out,
+        );
+    let mut solved = CornerSolution::empty();
     for index in 0..4 {
-        let wheel = reference.wheels[index];
-        let row = reference.spring_design[index];
+        let wheel = &reference.wheels[index];
+        let row = &reference.spring_design[index];
         let arm = Vec3::new(wheel.x - cg_body.x, -cg_body.y, wheel.z - cg_body.z);
         let arm_road = rotate(q, arm);
         let corner_y = cg.y + arm_road.y;
@@ -1016,103 +1232,102 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
         let road_vel = exc.road_vel_y[index];
         let rel_y = corner_y - road_y;
         let rel_vel = corner_velocity - road_vel;
-        let mut corner = CornerEvaluation {
-            index,
-            corner_y,
-            corner_rel_y: rel_y,
-            corner_velocity_y: corner_velocity,
-            corner_rel_vel_y: rel_vel,
-            road_y,
-            road_vel_y: road_vel,
-            ..CornerEvaluation::default()
-        };
         let geom = &reference.suspension.corners[index];
-        let mut solved = suspension::solve_corner(
-            geom,
-            body_point,
-            q,
-            sim.rack_shift,
-            sim.corner_seed[index],
-            true,
-            road_y,
-        );
-        if solved.ok {
-            solved.wheel_pos_road =
-                rotate_and_translate_like_js(body_point, q, solved.wheel_pos_body);
-            solved.contact_road = rotate_and_translate_like_js(body_point, q, solved.contact_body);
-        }
-        sim.corner_seed[index] = Some(solved.seed);
+
+        let prev_seed = corner_seed[index];
+        let (solved_ok, motion_ratio_val, d_theta_dy_opt, rocker_angle, coil_length, contact_road, wheel_pos_road, wheel_quat) =
+            if used_fast {
+                let fc = &fast_out[index];
+                corner_seed[index] = Some(fc.seed);
+                (
+                    true,
+                    Some(fc.motion_ratio),
+                    Some(fc.d_theta_dy),
+                    fc.rocker_angle,
+                    fc.coil_length,
+                    fc.contact_road,
+                    fc.wheel_pos_road,
+                    fc.wheel_quat,
+                )
+            } else {
+                suspension::solve_corner_into(
+                    geom,
+                    body_point,
+                    q,
+                    nb,
+                    rack_shift,
+                    prev_seed,
+                    true,
+                    road_y,
+                    &mut solved,
+                );
+                corner_seed[index] = Some(solved.seed);
+                (
+                    solved.ok,
+                    solved.motion_ratio,
+                    solved.d_theta_dy,
+                    solved.rocker_angle,
+                    solved.coil_length,
+                    solved.contact_road,
+                    solved.wheel_pos_road,
+                    solved.wheel_quat,
+                )
+            };
+
         let (ratio_ok, ratio) = ratio_state(
-            &mut sim.corner_ratio[index],
+            &mut corner_ratio[index],
             row.d_ld_delta,
-            solved.motion_ratio,
+            motion_ratio_val,
         );
-        if !ratio_ok || !solved.ok {
+        if !ratio_ok || !solved_ok {
             degraded = true;
         }
+        let corner = &mut out.corners[index];
+        corner.index = index;
+        corner.corner_y = corner_y;
+        corner.corner_rel_y = rel_y;
+        corner.corner_velocity_y = corner_velocity;
+        corner.corner_rel_vel_y = rel_vel;
+        corner.road_y = road_y;
+        corner.road_vel_y = road_vel;
+        corner.bump_stop_force = 0.0;
+        corner.fallback_reason = None;
+        corner.friction = Vec3::zero();
+
         let delta_dot = -rel_vel;
-        if solved.ok && ratio_ok {
+        if solved_ok && ratio_ok {
             let d_ld_delta = -ratio;
             let length_dot = d_ld_delta * delta_dot;
-            corner.coil_length = solved.coil_length;
+            corner.coil_length = coil_length;
             corner.length_dot = length_dot;
             corner.coil_source = "mechanism";
-            let s_th = solved
-                .d_theta_dy
+            let s_th = d_theta_dy_opt
                 .filter(|value| value.is_finite())
                 .unwrap_or(row.d_theta_dy);
-            corner.spring_force = -row.torsion_rate * (solved.rocker_angle - row.ref_angle) * s_th;
+            corner.spring_force = -row.torsion_rate * (rocker_angle - row.ref_angle) * s_th;
             corner.damping_force = row.coil_damping * length_dot * d_ld_delta;
         } else {
-            let d_ld_delta = row.d_ld_delta;
-            let design_y = if row.design_corner_y == 0.0 {
-                0.0
-            } else {
-                row.design_corner_y
-            };
-            let travel = scalar::clamp(rel_y - design_y, -0.08, 0.08);
-            let speed = scalar::clamp(rel_vel, -2.0, 2.0);
-            let length_dot = -d_ld_delta * speed;
-            corner.length_dot = length_dot;
-            corner.fallback_reason = Some(if !solved.converged {
-                "frame"
-            } else if !solved.rocker.feasible {
-                "rocker"
-            } else {
-                "ratio"
-            });
-            solved.ok = false;
-            let fallback = suspension::rocker_angle_for_coil(
-                geom,
-                row.length0 - d_ld_delta * travel,
-                Some(solved.rocker.angle),
-            );
-            corner.coil_length = fallback.length;
-            solved.rocker_angle = fallback.angle;
-            solved.seed.rocker_angle = fallback.angle;
-            // JS stores this seed object by reference, so the fallback update is
-            // visible to the next substep. Copy the updated value explicitly.
-            sim.corner_seed[index] = Some(solved.seed);
-            solved.rocker = suspension::RockerSolution {
-                angle: fallback.angle,
-                residual: suspension::rocker_residual_for_test(
+            if used_fast {
+                suspension::solve_corner_into(
                     geom,
-                    solved.push_point,
-                    fallback.angle,
-                ),
-                feasible: false,
-                branch: 0,
-            };
-            corner.coil_source = "fallback";
-            corner.spring_force = scalar::clamp(
-                -row.torsion_rate * (fallback.angle - row.ref_angle) * row.d_theta_dy,
-                -20000.0,
-                20000.0,
-            );
-            corner.damping_force = scalar::clamp(
-                row.coil_damping * length_dot * d_ld_delta,
-                -20000.0,
-                20000.0,
+                    body_point,
+                    q,
+                    nb,
+                    rack_shift,
+                    prev_seed,
+                    true,
+                    road_y,
+                    &mut solved,
+                );
+            }
+            corner_fallback_step(
+                geom,
+                row,
+                rel_y,
+                rel_vel,
+                corner,
+                &mut solved,
+                &mut corner_seed[index],
             );
         }
         let design_y = if row.design_corner_y == 0.0 {
@@ -1136,10 +1351,14 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
             corner.bump_stop_force = scalar::js_max(0.0, elastic + viscous);
         }
         corner.motion_ratio = ratio;
-        corner.contact = solved.contact_road;
-        corner.wheel_pos = solved.wheel_pos_road;
+        corner.contact = contact_road;
+        corner.wheel_pos = wheel_pos_road;
         corner.raw_force = corner.spring_force + corner.damping_force + corner.bump_stop_force;
-        corner.solved = Some(solved);
+        wheel_quats[index] = Some(wheel_quat);
+        if !solved_ok {
+            solver_ok = false;
+        }
+        corner.solved = if full_telemetry { Some(solved) } else { None };
         let contact_arm = corner.contact.sub(cg);
         corner.contact_velocity = Vec3::new(
             body.velocity.x + (omega_road.y * contact_arm.z - omega_road.z * contact_arm.y),
@@ -1150,7 +1369,6 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
             body.velocity.x + omega_road.y * contact_arm.z,
             body.velocity.z - omega_road.y * contact_arm.x,
         ];
-        corners[index] = corner;
     }
     for pair in [[0, 1], [2, 3]] {
         let left = pair[0];
@@ -1160,31 +1378,29 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
         } else {
             reference.arb_rate.rear
         };
-        let delta = corners[left].corner_rel_y - corners[right].corner_rel_y;
-        corners[left].arb_force = -rate * delta;
-        corners[right].arb_force = rate * delta;
-        corners[left].raw_force += corners[left].arb_force;
-        corners[right].raw_force += corners[right].arb_force;
+        let delta = out.corners[left].corner_rel_y - out.corners[right].corner_rel_y;
+        out.corners[left].arb_force = -rate * delta;
+        out.corners[right].arb_force = rate * delta;
+        out.corners[left].raw_force += out.corners[left].arb_force;
+        out.corners[right].raw_force += out.corners[right].arb_force;
     }
     let mut sum_normal = 0.0;
-    for corner in &mut corners {
+    for corner in &mut out.corners {
         corner.force = scalar::js_max(0.0, corner.raw_force);
         sum_normal += corner.force;
         accum.apply(corner.contact, Vec3::new(0.0, corner.force, 0.0), 0);
     }
     let normal_moment_y = accum.parts.normal.y;
-    let aero_config = aero::config_from_source(&source, reference.dims.l);
-    let aero = aero::evaluate(Some(&aero_config), body_point, q, cg, body.velocity);
+    let aero = aero::evaluate(Some(aero_eval), body_point, q, cg, body.velocity);
     if aero.downforce_n > 0.0 {
         accum.apply(aero.cop_road, aero.downforce_road, 3);
     }
     if aero.drag_n > 0.0 {
         accum.apply(cg, aero.drag_road, 3);
     }
-    let impulse = sim
-        .excitation
+    let impulse = sim_excitation
         .and_then(|runtime| runtime.impulse)
-        .filter(|impulse| impulse.active(sim.time));
+        .filter(|impulse| impulse.active(time));
     let impulse_lever = impulse.map(|impulse| {
         let offset = if impulse.at_cg {
             cg_body
@@ -1215,7 +1431,7 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
     let at_rest = body.velocity.x.abs() < SIM_REST_SPEED
         && body.velocity.z.abs() < SIM_REST_SPEED
         && omega_road.y.abs() < SIM_REST_SPEED;
-    let trim_throttle = sim.trim.map_or(0.0, |trim| {
+    let trim_throttle = trim.map_or(0.0, |trim| {
         if trim.throttle.is_finite() {
             trim.throttle
         } else {
@@ -1223,13 +1439,13 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
         }
     });
     let maneuver = exc.controls;
-    let driver_brake = maneuver.map_or(sim.driver_input.brake, |controls| controls.brake);
-    let manual_throttle = sim.driver_input.throttle;
+    let driver_brake = maneuver.map_or(driver_input.brake, |controls| controls.brake);
+    let manual_throttle = driver_input.throttle;
     let use_trim = maneuver.is_none()
-        && !sim.maneuver_altered_speed
+        && !maneuver_altered_speed
         && trim_throttle > 0.0
         && driver_brake <= 1e-3
-        && sim.contact.mode == ContactMode::Slip;
+        && previous_contact.mode == ContactMode::Slip;
     let driver_throttle = maneuver.map_or_else(
         || {
             scalar::clamp(
@@ -1277,7 +1493,7 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
     let mut hold_capacity = capacity;
     if use_tire {
         let mut peak_sum = 0.0;
-        for (index, corner) in corners.iter().enumerate() {
+        for (index, corner) in out.corners.iter().enumerate() {
             peak_sum += tire::peak_force(
                 corner.force,
                 friction_coefficient,
@@ -1300,16 +1516,15 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
     let right_x = -fwd_z;
     let right_z = fwd_x;
     let body_forward_speed = body.velocity.x * fwd_x + body.velocity.z * fwd_z;
-    let previous_contact = sim.contact;
     let mut max_slip = 0.0;
-    for corner in &corners {
+    for corner in &out.corners {
         max_slip = scalar::js_max(
             max_slip,
             scalar::js_hypot2(corner.slip_velocity[0], corner.slip_velocity[1]),
         );
     }
     let planar_speed = scalar::js_hypot2(body.velocity.x, body.velocity.z);
-    let lifted = corners.iter().any(|corner| corner.force <= 1e-6);
+    let lifted = out.corners.iter().any(|corner| corner.force <= 1e-6);
     let mut mode = previous_contact.mode;
     let mut reason = previous_contact.reason;
     let mut mode_changed = false;
@@ -1344,9 +1559,9 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
         }
         mode_changed = mode == ContactMode::Slip;
     }
-    let mut friction_forces = [Vec3::zero(); 4];
+    out.friction_forces = [Vec3::zero(); 4];
     let mut usage = 0.0;
-    let mut arrest = ArrestState {
+    out.arrest = ArrestState {
         joint_scale: 1.0,
         k_planar: 1.0,
         k_yaw: 1.0,
@@ -1385,8 +1600,8 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
                 Scalar::NAN
             },
             rear_lateral_slip: scalar::js_max(
-                sim.tire_state.sigma_y[2].abs(),
-                sim.tire_state.sigma_y[3].abs(),
+                tire_state.sigma_y[2].abs(),
+                tire_state.sigma_y[3].abs(),
             ),
             wheel_radius,
             wheel_omega: body.wheel_omega,
@@ -1396,122 +1611,99 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
         brake_eff = result.brake_eff;
         torques = Some(result);
         for index in 0..4 {
-            let heading =
-                tire::wheel_heading(q, corners[index].solved.map(|solved| solved.wheel_quat));
+            let heading = tire::wheel_heading(q, wheel_quats[index]);
             let tire_result = tire::evaluate_corner(&tire::TireParams {
-                normal_n: corners[index].force,
+                normal_n: out.corners[index].force,
                 surface_grip: friction_coefficient,
                 compound,
                 tire_width: if index < 2 { width_f } else { width_r },
-                v_patch_x: corners[index].slip_velocity[0],
-                v_patch_z: corners[index].slip_velocity[1],
+                v_patch_x: out.corners[index].slip_velocity[0],
+                v_patch_z: out.corners[index].slip_velocity[1],
                 fwd_x: heading.fwd_x,
                 fwd_z: heading.fwd_z,
                 right_x: heading.right_x,
                 right_z: heading.right_z,
                 wheel_omega: body.wheel_omega[index],
                 wheel_radius,
-                prev_kappa: sim.tire_state.kappa[index],
-                prev_sigma_y: sim.tire_state.sigma_y[index],
+                prev_kappa: tire_state.kappa[index],
+                prev_sigma_y: tire_state.sigma_y[index],
                 dt,
                 braking: brake_eff > 0.05,
                 driving: throttle_eff > 0.05 && index >= 2,
             });
-            corners[index].tire = tire_result;
+            out.corners[index].tire = tire_result;
             record_friction(
                 index,
                 Vec3::new(tire_result.force_road_x, 0.0, tire_result.force_road_z),
                 Some(tire_result.usage),
-                &mut corners,
+                &mut out.corners,
                 &mut accum,
-                &mut friction_forces,
+                &mut out.friction_forces,
                 &mut usage,
                 friction_coefficient,
             );
         }
-    } else if sum_normal > 1e-6 {
-        if mode == ContactMode::Hold {
-            for index in 0..4 {
-                let share = corners[index].force / sum_normal;
-                record_friction(
-                    index,
-                    Vec3::new(
-                        -external_tangent.x * share,
-                        0.0,
-                        -external_tangent.z * share,
-                    ),
-                    None,
-                    &mut corners,
+    } else {
+        if sum_normal > 1e-6 {
+            if mode == ContactMode::Hold {
+                for index in 0..4 {
+                    let share = out.corners[index].force / sum_normal;
+                    record_friction(
+                        index,
+                        Vec3::new(
+                            -external_tangent.x * share,
+                            0.0,
+                            -external_tangent.z * share,
+                        ),
+                        None,
+                        &mut out.corners,
+                        &mut accum,
+                        &mut out.friction_forces,
+                        &mut usage,
+                        friction_coefficient,
+                    );
+                }
+            } else {
+                apply_sliding_parking_friction(
+                    reference,
+                    &body,
+                    &mut out.corners,
                     &mut accum,
-                    &mut friction_forces,
+                    &mut out.friction_forces,
                     &mut usage,
-                    friction_coefficient,
+                    external_tangent,
+                    impulse,
+                    impulse_lever,
+                    normal_moment_y,
+                    demand,
+                    planar_speed,
+                    max_slip,
+                    lifted,
+                    dt,
+                    omega_road,
+                    &mut out.arrest,
                 );
             }
-        } else {
-            apply_sliding_parking_friction(
-                &reference,
+        }
+        if full_telemetry {
+            fill_parking_telemetry(
+                out,
                 &body,
-                &mut corners,
-                &mut accum,
-                &mut friction_forces,
-                &mut usage,
-                external_tangent,
-                impulse,
-                impulse_lever,
-                normal_moment_y,
-                demand,
-                planar_speed,
-                max_slip,
-                lifted,
-                dt,
-                omega_road,
-                &mut arrest,
+                friction_coefficient,
+                compound,
+                width_f,
+                width_r,
+                fwd_x,
+                fwd_z,
+                right_x,
+                right_z,
+                wheel_radius,
             );
-        }
-    }
-    for index in 0..4 {
-        if use_tire && mode == ContactMode::Slip {
-            continue;
-        }
-        let friction = corners[index].friction;
-        let mu_eff = tire::effective_mu(
-            corners[index].force,
-            friction_coefficient,
-            compound,
-            if index < 2 { width_f } else { width_r },
-        );
-        let f_max = if corners[index].force > 1e-6 {
-            mu_eff * corners[index].force
         } else {
-            0.0
-        };
-        let fx = friction.x * fwd_x + friction.z * fwd_z;
-        let fy = friction.x * right_x + friction.z * right_z;
-        let u = if f_max > 1e-6 {
-            scalar::js_hypot2(fx, fy) / f_max
-        } else {
-            0.0
-        };
-        let mut summary = TireResult {
-            fx,
-            fy,
-            f_max,
-            mu_eff,
-            usage: u,
-            status: if corners[index].force <= 1.0 {
-                TireStatus::Lift
-            } else if u >= 0.90 {
-                TireStatus::Slide
-            } else {
-                TireStatus::Grip
-            },
-            v_wheel: body.wheel_omega[index] * wheel_radius,
-            ..TireResult::default()
-        };
-        summary.force_road_x = friction.x;
-        summary.force_road_z = friction.z;
-        corners[index].tire = summary;
+            for index in 0..4 {
+                out.corners[index].tire.alpha_deg = 0.0;
+            }
+        }
     }
     if let (Some(impulse), Some(lever)) = (impulse, impulse_lever) {
         accum.apply(
@@ -1529,7 +1721,7 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
         accum.parts.normal.y + accum.parts.friction.y + accum.parts.impulse.y + accum.parts.aero.y,
         accum.parts.normal.z + accum.parts.friction.z + accum.parts.impulse.z + accum.parts.aero.z,
     );
-    let step_index = (sim.time / dt + 0.5) as usize;
+    let step_index = (time / dt + 0.5) as usize;
     let branch = if use_tire && mode == ContactMode::Slip {
         ContactBranch::Tire
     } else {
@@ -1544,7 +1736,7 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
             previous_contact.dwell
         },
         since: if mode_changed {
-            sim.time
+            time
         } else {
             previous_contact.since
         },
@@ -1576,46 +1768,44 @@ fn evaluate_sim(sim: &mut Sim, dt: Scalar) -> Evaluation {
     } else {
         accum.force.z / mass
     };
-    Evaluation {
-        force: accum.force,
-        moment,
-        moment_parts: accum.parts,
-        aero,
-        corners,
-        friction_forces,
-        cg,
-        body_point,
-        ref_pos: body_point,
-        euler,
-        omega_road,
-        velocity: body.velocity,
-        body_forward: [fwd_x, fwd_z],
-        body_right: [right_x, right_z],
-        body_forward_speed,
-        accel_long_g: (accel_x * fwd_x + accel_z * fwd_z) / GRAVITY,
-        accel_lat_g: (accel_x * right_x + accel_z * right_z) / GRAVITY,
-        sum_normal,
-        normal_moment_y,
-        external_tangent,
-        demand,
-        capacity: hold_capacity,
-        holding: mode == ContactMode::Hold,
-        sliding: mode == ContactMode::Slip,
-        tire_branch: branch == ContactBranch::Tire,
-        throttle_eff,
-        brake_eff,
-        torques,
-        maneuver_controls: maneuver,
-        contact_next,
-        arrest,
-        impulse,
-        at_rest,
-        degraded,
-        solver_ok: corners.iter().all(|corner| match corner.solved {
-            None => true,
-            Some(solved) => solved.ok,
-        }),
-    }
+    out.force = accum.force;
+    out.moment = moment;
+    out.moment_parts = accum.parts;
+    out.aero = aero;
+    out.cg = cg;
+    out.body_point = body_point;
+    out.ref_pos = body_point;
+    out.euler = if full_telemetry {
+        euler_from_quat(q)
+    } else if mode == ContactMode::Hold {
+        Vec3::new(yaw_from_quat(q), 0.0, 0.0)
+    } else {
+        Vec3::zero()
+    };
+    out.omega_road = omega_road;
+    out.velocity = body.velocity;
+    out.body_forward = [fwd_x, fwd_z];
+    out.body_right = [right_x, right_z];
+    out.body_forward_speed = body_forward_speed;
+    out.accel_long_g = (accel_x * fwd_x + accel_z * fwd_z) / GRAVITY;
+    out.accel_lat_g = (accel_x * right_x + accel_z * right_z) / GRAVITY;
+    out.sum_normal = sum_normal;
+    out.normal_moment_y = normal_moment_y;
+    out.external_tangent = external_tangent;
+    out.demand = demand;
+    out.capacity = hold_capacity;
+    out.holding = mode == ContactMode::Hold;
+    out.sliding = mode == ContactMode::Slip;
+    out.tire_branch = branch == ContactBranch::Tire;
+    out.throttle_eff = throttle_eff;
+    out.brake_eff = brake_eff;
+    out.torques = torques;
+    out.maneuver_controls = maneuver;
+    out.contact_next = contact_next;
+    out.impulse = impulse;
+    out.at_rest = at_rest;
+    out.degraded = degraded;
+    out.solver_ok = solver_ok;
 }
 
 fn road_inverse_inertia(q: Quat, reference: &StaticReference) -> [[Scalar; 3]; 3] {
@@ -1656,6 +1846,7 @@ struct JointArrest {
 }
 
 // Preserve the JS signature, k accumulation order, and !(x > 0) NaN rejection.
+#[inline(never)]
 #[allow(
     clippy::too_many_arguments,
     clippy::needless_range_loop,
@@ -1789,6 +1980,7 @@ fn joint_arrest_impulses(
     })
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 // Corner output and floating-point accumulation deliberately retain JS order.
 #[allow(clippy::needless_range_loop)]
@@ -1963,16 +2155,24 @@ fn apply_sliding_parking_friction(
 }
 
 impl Sim {
-    // Wheel updates must remain in FL/FR/RL/RR order for state and event parity.
-    #[allow(clippy::needless_range_loop)]
     pub fn integrate(&mut self, dt: Scalar) -> Evaluation {
-        let reference = self.reference;
+        self.run_maneuver_prepass();
+        let mut evaluation = self.evaluate(dt);
+        evaluation.contact_next = self.apply_eval_step(&evaluation, dt);
+        evaluation
+    }
+
+    fn run_maneuver_prepass(&mut self) {
         if let Some(runtime) = self.excitation {
             if excitation::category(runtime.spec.kind) == excitation::ExcitationCategory::Maneuver {
                 if !runtime.spec.params.speed_hold {
                     self.maneuver_altered_speed = true;
                 }
-                let pre = excitation::evaluate(Some(&runtime.spec), self.time, reference.dims.l);
+                let pre = excitation::evaluate(
+                    Some(&runtime.spec),
+                    self.time,
+                    self.reference.dims.l,
+                );
                 if let Some(controls) = pre
                     .controls
                     .filter(|controls| controls.steer_deg.is_finite())
@@ -2003,7 +2203,7 @@ impl Sim {
                                 0.06,
                             );
                             let next = suspension::rack_for_steer(
-                                &reference.suspension.corners,
+                                &self.reference.suspension.corners,
                                 self.reference_point(),
                                 self.state.quaternion,
                                 target * DEG,
@@ -2024,11 +2224,15 @@ impl Sim {
                 }
             }
         }
-        let evaluation = self.evaluate(dt);
+    }
+
+    // Wheel updates must remain in FL/FR/RL/RR order for state and event parity.
+    #[allow(clippy::needless_range_loop)]
+    fn apply_eval_step(&mut self, evaluation: &Evaluation, dt: Scalar) -> ContactState {
         let body = self.state;
         let q = body.quaternion;
-        let mass = reference.mass;
-        let inertia = reference.inertia;
+        let mass = self.reference.mass;
+        let inertia = self.reference.inertia;
         let mut accel = Vec3::new(
             evaluation.force.x / mass,
             evaluation.force.y / mass,
@@ -2058,13 +2262,13 @@ impl Sim {
         let mut applied_brake = [0.0; 4];
         if evaluation.tire_branch {
             if let Some(torques) = evaluation.torques {
-                let radius = if reference.dims.r > 0.05 {
-                    reference.dims.r
+                let radius = if self.reference.dims.r > 0.05 {
+                    self.reference.dims.r
                 } else {
                     0.355
                 };
                 for index in 0..4 {
-                    let corner = evaluation.corners[index];
+                    let corner = &evaluation.corners[index];
                     let step = driveline::step_wheel(&WheelStepInput {
                         omega: self.state.wheel_omega[index],
                         drive_torque: torques.drive[index],
@@ -2172,16 +2376,16 @@ impl Sim {
             q.z + derivative.z * dt,
         ));
         if evaluation.holding {
-            let next_euler = euler_from_quat(next_q);
-            next_q = quat_from_euler(evaluation.euler.x, next_euler.y, next_euler.z);
+            let (next_pitch, next_roll) = pitch_roll_from_quat(next_q);
+            next_q = quat_from_euler(evaluation.euler.x, next_pitch, next_roll);
         }
         self.state.quaternion = next_q;
-        let bound = if reference.source.venue == Venue::ProvingGround {
+        let bound = if self.reference.source.venue == Venue::ProvingGround {
             SIM_PROVING_BOUND
         } else {
             SIM_BOUND_X
         };
-        let bound_z = if reference.source.venue == Venue::ProvingGround {
+        let bound_z = if self.reference.source.venue == Venue::ProvingGround {
             SIM_PROVING_BOUND
         } else {
             SIM_BOUND_Z
@@ -2235,12 +2439,12 @@ impl Sim {
         if !finite {
             self.flags.finite = false;
             self.flags.recovered = true;
-            let q0 = quat_from_euler(0.0, reference.pitch, reference.roll);
+            let q0 = quat_from_euler(0.0, self.reference.pitch, self.reference.roll);
             self.state = BodyState {
                 position: cg_from_body_point(
-                    Vec3::new(0.0, reference.heave, 0.0),
+                    Vec3::new(0.0, self.reference.heave, 0.0),
                     q0,
-                    reference.cg_body,
+                    self.reference.cg_body,
                 ),
                 quaternion: q0,
                 ..BodyState::default()
@@ -2290,8 +2494,8 @@ impl Sim {
                 evaluation.capacity
             };
             let can_park = evaluation.demand <= effective_capacity * (1.0 - SIM_HOLD_HYSTERESIS);
-            let radius = if reference.dims.r > 0.05 {
-                reference.dims.r
+            let radius = if self.reference.dims.r > 0.05 {
+                self.reference.dims.r
             } else {
                 0.355
             };
@@ -2375,16 +2579,42 @@ impl Sim {
                 self.calibrate_rack();
             }
         }
-        Evaluation {
-            contact_next,
-            ..evaluation
-        }
+        contact_next
     }
 
     pub fn step(&mut self, dt: Scalar) -> Evaluation {
         self.sync_previous_visual();
         let evaluation = self.integrate(dt);
-        self.contact = evaluation.contact_next;
+        self.finish_step_loop(evaluation.contact_next);
+        evaluation
+    }
+
+    /// Fast scalar step for headless sweep execution: reuses boundary evaluations
+    /// and skips visual-frame bookkeeping unless looping excitations need it.
+    pub fn step_fast(&mut self, dt: Scalar, scratch: &mut SweepStepScratch) {
+        if self.excitation.is_some_and(|runtime| runtime.spec.r#loop) {
+            self.sync_previous_visual();
+        }
+        self.run_maneuver_prepass();
+        let eval_ref = if scratch.has_cached
+            && scratch.rack_shift.to_bits() == self.rack_shift.to_bits()
+            && scratch.maneuver_altered_speed == self.maneuver_altered_speed
+        {
+            scratch.has_cached = false;
+            self.corner_seed = scratch.next_seed;
+            self.corner_ratio = scratch.next_ratio;
+            &scratch.boundary_eval
+        } else {
+            scratch.has_cached = false;
+            evaluate_sim_into(self, dt, false, &mut scratch.step_eval);
+            &scratch.step_eval
+        };
+        let contact_next = self.apply_eval_step(eval_ref, dt);
+        self.finish_step_loop(contact_next);
+    }
+
+    fn finish_step_loop(&mut self, contact_next: ContactState) {
+        self.contact = contact_next;
         if self.excitation.is_some_and(|runtime| runtime.spec.r#loop) {
             let mut runtime = self.excitation.expect("checked excitation");
             if let Some(action) = runtime.advance_loop(
@@ -2432,7 +2662,6 @@ impl Sim {
                 self.excitation = Some(runtime);
             }
         }
-        evaluation
     }
 
     pub fn run_for(&mut self, seconds: Scalar, dt: Scalar) {
@@ -2514,6 +2743,7 @@ impl Sim {
         let delta_velocity = omega.cross(delta_arm);
         self.state.position = point.add(new_arm);
         self.state.velocity = self.state.velocity.add(delta_velocity);
+        self.aero_eval = aero::config_from_source(&next.source, next.dims.l);
         self.reference = next;
         self.driver_input.throttle = scalar::clamp(
             if source.throttle.is_finite() {
