@@ -1,8 +1,5 @@
-use std::{
-    cell::RefCell,
-    collections::BTreeMap,
-    sync::atomic::{AtomicU32, Ordering},
-};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::{
     frame::{CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_SCALAR_COUNT},
@@ -12,15 +9,83 @@ use crate::{
 #[derive(Default)]
 struct Registry {
     initialized: bool,
-    instances: BTreeMap<u32, Box<SimInstance>>,
+    instances: Vec<(u32, Box<SimInstance>)>,
 }
 
 thread_local! {
-    static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
+    static REGISTRY: RefCell<Registry> = const {
+        RefCell::new(Registry {
+            initialized: false,
+            instances: Vec::new(),
+        })
+    };
+}
+
+#[cold]
+#[inline(never)]
+fn borrow_err() -> ApiError {
+    ApiError::msg("E_INTERNAL", "registry borrow conflict")
+}
+
+fn with_registry<R>(f: impl FnOnce(&Registry) -> ApiResult<R>) -> ApiResult<R> {
+    REGISTRY.with(|registry| {
+        let guard = registry.try_borrow().map_err(|_| borrow_err())?;
+        f(&guard)
+    })
+}
+
+fn with_registry_mut<R>(f: impl FnOnce(&mut Registry) -> ApiResult<R>) -> ApiResult<R> {
+    REGISTRY.with(|registry| {
+        let mut guard = registry.try_borrow_mut().map_err(|_| borrow_err())?;
+        f(&mut guard)
+    })
+}
+
+#[inline(never)]
+fn call_ref_str(handle: u32, f: fn(&SimInstance, u32) -> String) -> ApiResult<String> {
+    with_instance(handle, |instance| Ok(f(instance, handle)))
+}
+
+#[inline(never)]
+fn call_mut_str0(handle: u32, f: fn(&mut SimInstance) -> ApiResult<String>) -> ApiResult<String> {
+    with_instance_mut(handle, f)
+}
+
+#[inline(never)]
+fn call_mut_str1(
+    handle: u32,
+    arg: &str,
+    f: fn(&mut SimInstance, &str) -> ApiResult<String>,
+) -> ApiResult<String> {
+    with_instance_mut(handle, |instance| f(instance, arg))
+}
+
+#[inline(never)]
+fn find_instance(instances: &[(u32, Box<SimInstance>)], handle: u32) -> ApiResult<&SimInstance> {
+    instances
+        .iter()
+        .find(|(id, _)| *id == handle)
+        .map(|(_, inst)| inst.as_ref())
+        .ok_or_else(|| ApiError::new("E_DISPOSED", "instance is not live"))
+}
+
+#[inline(never)]
+fn find_instance_mut(
+    instances: &mut [(u32, Box<SimInstance>)],
+    handle: u32,
+) -> ApiResult<&mut SimInstance> {
+    instances
+        .iter_mut()
+        .find(|(id, _)| *id == handle)
+        .map(|(_, inst)| inst.as_mut())
+        .ok_or_else(|| ApiError::new("E_DISPOSED", "instance is not live"))
 }
 
 pub fn init() -> u32 {
-    REGISTRY.with(|registry| registry.borrow_mut().initialized = true);
+    let _ = with_registry_mut(|registry| {
+        registry.initialized = true;
+        Ok(())
+    });
     PROTOCOL_VERSION
 }
 
@@ -42,6 +107,7 @@ pub fn create_instance(config_json: &str, step_hz: u32, seed: u64) -> ApiResult<
     create_instance_with_replay(config_json, step_hz, seed, true)
 }
 
+#[inline(never)]
 pub fn create_instance_with_replay(
     config_json: &str,
     step_hz: u32,
@@ -49,14 +115,13 @@ pub fn create_instance_with_replay(
     record_replay: bool,
 ) -> ApiResult<u32> {
     let instance = SimInstance::from_json_with_replay(config_json, step_hz, seed, record_replay)?;
-    REGISTRY.with(|registry| {
-        let mut registry = registry.borrow_mut();
-        ensure_initialized(&mut registry);
+    with_registry_mut(|registry| {
+        ensure_initialized(registry);
         let mut handle = allocate_handle();
-        while registry.instances.contains_key(&handle) {
+        while registry.instances.iter().any(|(id, _)| *id == handle) {
             handle = allocate_handle();
         }
-        registry.instances.insert(handle, Box::new(instance));
+        registry.instances.push((handle, Box::new(instance)));
         Ok(handle)
     })
 }
@@ -65,34 +130,21 @@ pub(crate) fn with_instance<T>(
     handle: u32,
     operation: impl FnOnce(&SimInstance) -> ApiResult<T>,
 ) -> ApiResult<T> {
-    REGISTRY.with(|registry| {
-        let registry = registry.borrow();
-        let instance = registry
-            .instances
-            .get(&handle)
-            .ok_or_else(|| ApiError::new("E_DISPOSED", format!("instance {handle} is not live")))?;
-        operation(instance)
-    })
+    with_registry(|registry| operation(find_instance(&registry.instances, handle)?))
 }
 
 pub(crate) fn with_instance_mut<T>(
     handle: u32,
     operation: impl FnOnce(&mut SimInstance) -> ApiResult<T>,
 ) -> ApiResult<T> {
-    REGISTRY.with(|registry| {
-        let mut registry = registry.borrow_mut();
-        let instance = registry
-            .instances
-            .get_mut(&handle)
-            .ok_or_else(|| ApiError::new("E_DISPOSED", format!("instance {handle} is not live")))?;
-        operation(instance)
-    })
+    with_registry_mut(|registry| operation(find_instance_mut(&mut registry.instances, handle)?))
 }
 
 pub fn instance_info(handle: u32) -> ApiResult<String> {
-    with_instance(handle, |instance| Ok(instance.info_json(handle)))
+    call_ref_str(handle, SimInstance::info_json)
 }
 
+#[inline(never)]
 pub fn configure(
     handle: u32,
     patch_json: &str,
@@ -109,41 +161,48 @@ pub fn configure(
 }
 
 pub fn set_input(handle: u32, patch_json: &str) -> ApiResult<String> {
-    with_instance_mut(handle, |instance| instance.set_input(patch_json))
+    call_mut_str1(handle, patch_json, SimInstance::set_input)
 }
 
+#[inline(never)]
 pub fn step(handle: u32, substeps: u32) -> ApiResult<u32> {
     with_instance_mut(handle, |instance| instance.step(substeps))
 }
 
+#[inline(never)]
 pub fn plan_step(handle: u32, frame_dt_seconds: f64) -> ApiResult<u32> {
     with_instance_mut(handle, |instance| instance.plan_step(frame_dt_seconds))
 }
 
+fn trim_with_handle(instance: &SimInstance, _handle: u32) -> String {
+    instance.trim_json()
+}
+
 pub fn trim(handle: u32) -> ApiResult<String> {
-    with_instance(handle, |instance| Ok(instance.trim_json()))
+    call_ref_str(handle, trim_with_handle)
 }
 
 pub fn capture_snapshot(handle: u32) -> ApiResult<String> {
-    with_instance_mut(handle, |instance| instance.capture_snapshot_json())
+    call_mut_str0(handle, SimInstance::capture_snapshot_json)
 }
 
 pub fn sweep_apply(handle: u32, request_json: &str) -> ApiResult<String> {
-    with_instance_mut(handle, |instance| instance.sweep_apply(request_json))
+    call_mut_str1(handle, request_json, SimInstance::sweep_apply)
 }
 
 pub fn reset(handle: u32) -> ApiResult<String> {
-    with_instance_mut(handle, |instance| instance.reset())
+    call_mut_str0(handle, SimInstance::reset)
 }
 
 pub fn reset_dynamics(handle: u32) -> ApiResult<String> {
-    with_instance_mut(handle, |instance| instance.reset_dynamics())
+    call_mut_str0(handle, SimInstance::reset_dynamics)
 }
 
 pub fn open_replay(handle: u32, request_json: &str) -> ApiResult<String> {
-    with_instance_mut(handle, |instance| instance.open_replay(request_json))
+    call_mut_str1(handle, request_json, SimInstance::open_replay)
 }
 
+#[inline(never)]
 pub fn seek_replay(handle: u32, replay_session_id: &str, sample_index: u32) -> ApiResult<String> {
     with_instance_mut(handle, |instance| {
         instance.seek_replay(replay_session_id, sample_index)
@@ -151,15 +210,15 @@ pub fn seek_replay(handle: u32, replay_session_id: &str, sample_index: u32) -> A
 }
 
 pub fn close_replay(handle: u32, replay_session_id: &str) -> ApiResult<String> {
-    with_instance_mut(handle, |instance| instance.close_replay(replay_session_id))
+    call_mut_str1(handle, replay_session_id, SimInstance::close_replay)
 }
 
 pub fn step_forward(handle: u32, replay_session_id: &str) -> ApiResult<String> {
-    with_instance_mut(handle, |instance| instance.step_forward(replay_session_id))
+    call_mut_str1(handle, replay_session_id, SimInstance::step_forward)
 }
 
 pub fn step_backward(handle: u32, replay_session_id: &str) -> ApiResult<String> {
-    with_instance_mut(handle, |instance| instance.step_backward(replay_session_id))
+    call_mut_str1(handle, replay_session_id, SimInstance::step_backward)
 }
 
 pub fn copy_frame(
@@ -168,31 +227,46 @@ pub fn copy_frame(
     extension: &mut [f64; EXTENSION_FRAME_SCALAR_COUNT],
 ) -> ApiResult<()> {
     with_instance(handle, |instance| {
-        *core = instance.frame().core.to_words();
-        *extension = instance.frame().extension.to_words();
+        *core = *instance.frame_core();
+        *extension = *instance.frame_ext();
         Ok(())
     })
 }
 
+#[inline(never)]
 pub(crate) fn sole_live_handle() -> Option<u32> {
-    REGISTRY.with(|registry| {
-        let registry = registry.borrow();
-        if registry.instances.len() == 1 {
-            registry.instances.keys().next().copied()
+    with_registry(|registry| {
+        Ok(if registry.instances.len() == 1 {
+            registry.instances.first().map(|(id, _)| *id)
         } else {
             None
-        }
+        })
     })
+    .unwrap_or(None)
 }
 
+#[inline(never)]
 pub fn dispose(handle: u32) -> bool {
     crate::sweep::dispose_session(handle);
-    REGISTRY.with(|registry| registry.borrow_mut().instances.remove(&handle).is_some())
+    with_registry_mut(|registry| {
+        Ok(
+            if let Some(pos) = registry.instances.iter().position(|(id, _)| *id == handle) {
+                registry.instances.swap_remove(pos);
+                true
+            } else {
+                false
+            },
+        )
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
 pub(crate) fn reset_for_test() {
-    REGISTRY.with(|registry| *registry.borrow_mut() = Registry::default());
+    let _ = with_registry_mut(|registry| {
+        *registry = Registry::default();
+        Ok(())
+    });
 }
 
 #[cfg(test)]

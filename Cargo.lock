@@ -317,7 +317,9 @@ dependencies = [
 name = "fs01-math"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "libm",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -342,11 +344,13 @@ dependencies = [
  "arrow-schema",
  "bytes",
  "fs01-math",
+ "js-sys",
  "parquet",
  "rayon",
+ "ryu",
  "serde",
  "serde_json",
- "sha2",
+ "wasm-bindgen",
 ]
 
 [[package]]

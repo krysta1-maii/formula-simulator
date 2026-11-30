@@ -80,6 +80,7 @@ pub struct CornerGeometry {
 #[derive(Clone, Copy, Debug)]
 pub struct SuspensionGeometry {
     pub corners: [CornerGeometry; 4],
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) soa: CornersSoa4,
 }
 
@@ -148,8 +149,10 @@ fn make_design(corner: &CornerGeometry) -> CornerDesign {
 }
 
 #[allow(clippy::approx_constant)] // 0.318 m is a hardpoint, not FRAC_1_PI.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry {
-    let corners = wheels.map(|wheel| {
+    let corners = core::array::from_fn(|i| {
+        let wheel = wheels[i];
         let index = wheel.index;
         let front = wheel.front;
         let z_sign = wheel.z_sign;
@@ -253,8 +256,12 @@ pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry 
         corner.design = make_design(&corner);
         corner
     });
+    #[cfg(not(target_arch = "wasm32"))]
     let soa = CornersSoa4::from_corners(&corners);
-    SuspensionGeometry { corners, soa }
+    #[cfg(not(target_arch = "wasm32"))]
+    return SuspensionGeometry { corners, soa };
+    #[cfg(target_arch = "wasm32")]
+    SuspensionGeometry { corners }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -312,7 +319,7 @@ fn compute_wheel_quat(qu: Quat, rq: Quat) -> Quat {
 }
 
 #[allow(clippy::too_many_arguments)]
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 fn eval_into_state(
     corner: &CornerGeometry,
     body_y: Scalar,
@@ -536,7 +543,7 @@ struct JacobianKinematics {
     om_u: Vec3,
 }
 
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 #[allow(clippy::neg_cmp_op_on_partial_ord)] // !(x > eps) intentionally includes NaN.
 fn jacobian_analytic_into(
     corner: &CornerGeometry,
@@ -851,7 +858,7 @@ fn wrapped_angle_diff(a: Scalar, b: Scalar) -> Scalar {
 fn rocker_angle_scalar(corner: &CornerGeometry, p: Vec3, seed: Option<Scalar>) -> RockerSolution {
     rocker_angle_scalar_with_trig(corner, p, seed).0
 }
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 fn rocker_angle_scalar_with_trig(
     corner: &CornerGeometry,
     p: Vec3,
@@ -1317,6 +1324,7 @@ pub(crate) fn solve_corner_into(
     out.road_y = road_y;
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn solve_corner(
     corner: &CornerGeometry,
     body_pos: Vec3,
@@ -1633,6 +1641,7 @@ fn clean_torque(value: Scalar) -> Scalar {
 }
 
 /// Total and incremental torsion-bar torque, including the non-mechanism fallback.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn torsion_virtual_work_torque(
     torsion_rate: Option<Scalar>,
     rocker_angle: Option<Scalar>,
@@ -1686,6 +1695,7 @@ impl TorsionSlopeInput {
 /// Anti-roll-bar virtual-work torque for one axle, using the right-corner force.
 #[allow(clippy::too_many_arguments)] // Preserve the JS axle parameter boundary.
 #[allow(clippy::neg_cmp_op_on_partial_ord)] // !(rate > 0) intentionally rejects NaN.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn arb_virtual_work_torque(
     rate: Scalar,
     right_force: Scalar,
@@ -1891,6 +1901,7 @@ impl InstantRatioFilter {
 }
 
 /// Closed-form inverse of damper-coil length, clamped to the geometric range.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn rocker_angle_for_coil(
     corner: &CornerGeometry,
     requested_length: Scalar,
@@ -1939,6 +1950,10 @@ pub fn rocker_angle_for_coil(
         target,
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod simd4 {
+    use super::*;
 
 #[derive(Clone, Copy, Debug, Default)]
 #[repr(align(32))]
@@ -2356,7 +2371,7 @@ pub(crate) struct CornersSoa4 {
 }
 
 impl CornersSoa4 {
-    fn from_corners(c: &[CornerGeometry; 4]) -> Self {
+    pub(super) fn from_corners(c: &[CornerGeometry; 4]) -> Self {
         let d = [c[0].design, c[1].design, c[2].design, c[3].design];
         Self {
             bl_off_l: Vec3x4::from_vecs([d[0].bl_off_l, d[1].bl_off_l, d[2].bl_off_l, d[3].bl_off_l]),
@@ -3030,6 +3045,10 @@ pub(crate) fn solve_four_corners_fast(
     }
     true
 }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use simd4::{solve_four_corners_fast, CornersSoa4, FastCornerOutput};
 
 #[cfg(test)]
 mod r1_2_tests {
@@ -3279,6 +3298,7 @@ mod r1_2_tests {
             .all(|sample| sample.bump_steer_deg.is_finite()));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn four_corner_simd_fast_path_is_bitwise_identical_to_scalar_solve_corner() {
         let model = reference();

@@ -1,7 +1,7 @@
 #![no_std]
 //! Deterministic FS-01 configuration, road, suspension, and static physics.
 
-#[cfg(any(feature = "std", test))]
+#[cfg(any(feature = "wire", feature = "std", test))]
 extern crate std;
 
 pub use fs01_math::Scalar;
@@ -10,6 +10,8 @@ pub mod config;
 pub mod driveline;
 pub mod dynamics;
 pub mod excitation;
+#[cfg(feature = "wire")]
+pub mod json_lite;
 pub mod replay;
 pub mod road;
 pub mod selftest;
@@ -18,7 +20,7 @@ pub mod suspension;
 pub mod sweep;
 pub mod tire;
 pub mod trim;
-#[cfg(feature = "std")]
+#[cfg(feature = "wire")]
 pub mod wire;
 
 pub const CORNER_COUNT: usize = 4;

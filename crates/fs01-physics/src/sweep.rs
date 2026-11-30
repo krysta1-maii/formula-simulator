@@ -6,7 +6,11 @@
 
 extern crate alloc;
 
-use alloc::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec, vec::Vec};
+#[cfg(feature = "std")]
+use alloc::collections::BTreeMap;
+#[cfg(feature = "parquet")]
+use alloc::format;
+use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 use fs01_math::scalar;
 
@@ -289,7 +293,7 @@ impl SweepIdentity {
             step_hz,
             seed,
         )
-        .map_err(|error| invalid(format!("invalid experiment identity: {error:?}")))?;
+        .map_err(|error| invalid_join("invalid experiment identity: ", error.message()))?;
         Ok(Self {
             physics_config_hash: identity.physics_config_hash,
             experiment_config_hash: identity.experiment_config_hash,
@@ -407,7 +411,10 @@ pub struct ProtocolError {
     pub request_id: Option<String>,
     pub fatal: bool,
     pub message: String,
+    #[cfg(feature = "std")]
     pub details: Option<Box<BTreeMap<String, String>>>,
+    #[cfg(not(feature = "std"))]
+    pub details: Option<Box<Vec<(String, String)>>>,
 }
 
 impl ProtocolError {
@@ -570,19 +577,32 @@ pub type SweepResultV1 = SweepResult;
 
 const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
 
-fn invalid(message: impl Into<String>) -> SweepError {
+#[cold]
+#[inline(never)]
+fn invalid(message: &str) -> SweepError {
     ProtocolError::sweep_invalid(message)
 }
 
+#[cold]
+#[inline(never)]
+fn invalid_join(a: &str, b: &str) -> SweepError {
+    let mut s = String::with_capacity(a.len() + b.len());
+    s.push_str(a);
+    s.push_str(b);
+    ProtocolError::sweep_invalid(s)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn integer_steps(duration: Scalar, step_hz: u32, label: &str) -> Result<usize, SweepError> {
     if !duration.is_finite() || duration < 0.0 {
-        return Err(invalid(format!("{label} must be finite and non-negative")));
+        return Err(invalid_join(label, " must be finite and non-negative"));
     }
     let scaled = duration * step_hz as Scalar;
     if !scaled.is_finite() || scaled < 0.0 || scaled >= usize::MAX as Scalar {
-        return Err(invalid(format!(
-            "{label} does not contain an integer number of fixed steps"
-        )));
+        return Err(invalid_join(
+            label,
+            " does not contain an integer number of fixed steps",
+        ));
     }
     let floor = scaled as usize;
     let nearest = if scaled - floor as Scalar >= 0.5 {
@@ -593,19 +613,21 @@ fn integer_steps(duration: Scalar, step_hz: u32, label: &str) -> Result<usize, S
         floor
     };
     if (scaled - nearest as Scalar).abs() > 1e-9 {
-        return Err(invalid(format!(
-            "{label} does not contain an integer number of fixed steps"
-        )));
+        return Err(invalid_join(
+            label,
+            " does not contain an integer number of fixed steps",
+        ));
     }
     Ok(nearest)
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn resolve_axis(axis: SweepAxis) -> Result<ResolvedSweepAxis, SweepError> {
     if !(16..=48).contains(&axis.count) {
-        return Err(invalid(format!(
-            "{} count must be an integer in [16, 48]",
-            axis.path.as_str()
-        )));
+        return Err(invalid_join(
+            axis.path.as_str(),
+            " count must be an integer in [16, 48]",
+        ));
     }
     let (minimum, maximum) = axis.path.range();
     if !axis.start.is_finite()
@@ -615,10 +637,10 @@ fn resolve_axis(axis: SweepAxis) -> Result<ResolvedSweepAxis, SweepError> {
         || axis.end < minimum
         || axis.end > maximum
     {
-        return Err(invalid(format!(
-            "{} endpoints must already be finite and within [{minimum}, {maximum}]",
-            axis.path.as_str()
-        )));
+        return Err(invalid_join(
+            axis.path.as_str(),
+            " endpoints must already be finite and within axis range",
+        ));
     }
     let mut values = Vec::with_capacity(axis.count);
     let denominator = (axis.count - 1) as Scalar;
@@ -725,7 +747,7 @@ fn validate_request(
     ];
     let source = base_flat(&request.base);
     let computed_physics_hash = crate::replay::physics_config_hash(&source, request.step_hz)
-        .map_err(|error| invalid(format!("invalid base physics configuration: {error:?}")))?;
+        .map_err(|error| invalid_join("invalid base physics configuration: ", error.message()))?;
     let (physics_hash, experiment_hash) = if let Some(identity) = captured_identity {
         if identity.step_hz != request.step_hz || identity.seed != request.seed {
             return Err(invalid(
@@ -743,7 +765,7 @@ fn validate_request(
                 &request.base.input,
                 request.seed,
             )
-            .map_err(|error| invalid(format!("invalid sweep experiment identity: {error:?}")))?;
+            .map_err(|error| invalid_join("invalid sweep experiment identity: ", error.message()))?;
             if identity.experiment_config_hash != computed_experiment {
                 return Err(invalid(
                     "captured experimentConfigHash does not match initial input",
@@ -760,7 +782,7 @@ fn validate_request(
             &request.base.input,
             request.seed,
         )
-        .map_err(|error| invalid(format!("invalid sweep experiment identity: {error:?}")))?;
+        .map_err(|error| invalid_join("invalid sweep experiment identity: ", error.message()))?;
         (computed_physics_hash, experiment)
     };
     let mut grid = SweepGrid {
@@ -788,7 +810,7 @@ fn cbor_number(out: &mut Vec<u8>, value: Scalar) -> Result<(), SweepError> {
 
 fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), SweepError> {
     replay_encode_input(out, input)
-        .map_err(|error| invalid(format!("invalid input in sweep request: {error:?}")))
+        .map_err(|error| invalid_join("invalid input in sweep request: ", error.message()))
 }
 
 fn encode_axis(out: &mut Vec<u8>, axis: &ResolvedSweepAxis) -> Result<(), SweepError> {
@@ -809,6 +831,7 @@ fn encode_axis(out: &mut Vec<u8>, axis: &ResolvedSweepAxis) -> Result<(), SweepE
     Ok(())
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn request_hash(
     request: &SweepRequest,
     grid: &SweepGrid,
@@ -915,7 +938,9 @@ pub fn execute_cell(request: &SweepRequest, grid: &SweepGrid, index: usize) -> S
     execute_cell_with_scratch(request, grid, index, &mut scratch)
 }
 
-fn execute_cell_with_scratch(
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+pub fn execute_cell_with_scratch(
     request: &SweepRequest,
     grid: &SweepGrid,
     index: usize,
@@ -1038,11 +1063,20 @@ impl CellStatistics {
         let speed_kph = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z) * 3.6;
         let yaw_rate_deg = evaluation.omega_road.y * 180.0 / scalar::PI;
         let position = [sim.state.position.x, sim.state.position.z];
-        let alphas = corners.map(|corner| corner.tire.alpha_deg);
-        if !loads.into_iter().all(Scalar::is_finite)
-            || !gaps.into_iter().all(Scalar::is_finite)
-            || !alphas.into_iter().all(Scalar::is_finite)
-            || ![
+        let alphas = [
+            corners[0].tire.alpha_deg,
+            corners[1].tire.alpha_deg,
+            corners[2].tire.alpha_deg,
+            corners[3].tire.alpha_deg,
+        ];
+        #[inline(never)]
+        fn all_finite(xs: &[Scalar]) -> bool {
+            xs.iter().all(|v| v.is_finite())
+        }
+        if !all_finite(&loads)
+            || !all_finite(&gaps)
+            || !all_finite(&alphas)
+            || !all_finite(&[
                 ride_front,
                 ride_rear,
                 speed_kph,
@@ -1053,9 +1087,7 @@ impl CellStatistics {
                 position[1],
                 sim.time,
                 sim.steer_applied,
-            ]
-            .into_iter()
-            .all(Scalar::is_finite)
+            ])
         {
             return false;
         }

@@ -14,15 +14,16 @@ use crate::{
     },
     static_solver::{compute_static, Pair, StaticReference},
     suspension::{
-        rocker_angle_for_coil, solve_corner, wheel_steer, CornerSeed,
+        body_normal, rocker_angle_for_coil, wheel_steer, CornerSeed,
         CornerSolution as SuspensionSolution, InstantRatioFilter,
     },
     tire::{
-        compound_spec, evaluate_corner, peak_force, wheel_heading, TireParams, TireResult,
+        compound_spec, peak_force, wheel_heading, TireParams, TireResult,
         TIRE_V_EPS,
     },
     Axle,
 };
+#[cfg(feature = "std")]
 use core::fmt::{self, Write as _};
 use fs01_math::{scalar, Quat, Scalar, Vec3};
 
@@ -134,6 +135,7 @@ pub struct TrimLabel {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TrimLabelOverflow;
 
+#[cfg(feature = "std")]
 impl fmt::Display for TrimLabelOverflow {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("trim label exceeds its 256-byte capacity")
@@ -153,9 +155,12 @@ impl TrimLabel {
 
     #[must_use]
     pub fn from_static(value: &'static str) -> Self {
-        Self::try_from(value).expect("static trim label exceeds 256-byte capacity")
+        let mut out = Self::empty();
+        let _ = out.push_str(value);
+        out
     }
 
+    #[cfg(feature = "std")]
     pub fn try_from_fmt(arguments: fmt::Arguments<'_>) -> Result<Self, TrimLabelOverflow> {
         let mut output = Self::empty();
         output.write_fmt(arguments).map_err(|_| TrimLabelOverflow)?;
@@ -164,7 +169,29 @@ impl TrimLabel {
 
     #[must_use]
     pub fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.bytes[..self.len]).expect("TrimLabel always contains UTF-8")
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+
+    fn push_str(&mut self, value: &str) -> bool {
+        let Some(new_len) = self.len.checked_add(value.len()) else {
+            return false;
+        };
+        if new_len > Self::CAPACITY {
+            return false;
+        }
+        self.bytes[self.len..new_len].copy_from_slice(value.as_bytes());
+        self.len = new_len;
+        true
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn push_byte(&mut self, byte: u8) -> bool {
+        if self.len >= Self::CAPACITY {
+            return false;
+        }
+        self.bytes[self.len] = byte;
+        self.len += 1;
+        true
     }
 
     #[must_use]
@@ -184,6 +211,7 @@ impl Default for TrimLabel {
     }
 }
 
+#[cfg(feature = "std")]
 impl TryFrom<&str> for TrimLabel {
     type Error = TrimLabelOverflow;
 
@@ -194,6 +222,7 @@ impl TryFrom<&str> for TrimLabel {
     }
 }
 
+#[cfg(feature = "std")]
 impl fmt::Write for TrimLabel {
     fn write_str(&mut self, value: &str) -> fmt::Result {
         let new_len = self.len.checked_add(value.len()).ok_or(fmt::Error)?;
@@ -206,31 +235,60 @@ impl fmt::Write for TrimLabel {
     }
 }
 
+#[cfg(feature = "std")]
 impl fmt::Display for TrimLabel {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(self.as_str())
     }
 }
 
-fn build_label(build: impl FnOnce(&mut TrimLabel) -> fmt::Result) -> TrimLabel {
+fn build_label(build: impl FnOnce(&mut TrimLabel) -> bool) -> TrimLabel {
     let mut label = TrimLabel::empty();
-    build(&mut label).expect("trim label exceeds capacity or supported numeric range");
+    let _ = build(&mut label);
     label
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn div_rem_u128_u32(n: u128, d: u32) -> (u128, u32) {
+    let d64 = u64::from(d);
+    let mut q = 0_u128;
+    let mut rem = 0_u64;
+    for shift in [96_u32, 64, 32, 0] {
+        let limb = ((n >> shift) & 0xffff_ffff) as u64;
+        let cur = (rem << 32) | limb;
+        q |= u128::from(cur / d64) << shift;
+        rem = cur % d64;
+    }
+    (q, rem as u32)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> bool {
+    if !matches!(digits, 2 | 3) || !value.is_finite() || value.abs() >= 1e21 {
+        return false;
+    }
+    match js_sys::Number::from(value).to_fixed(digits as u8) {
+        Ok(s) => s.as_string().is_some_and(|text| output.push_str(&text)),
+        Err(_) => false,
+    }
 }
 
 // Number.prototype.toFixed chooses the larger integer on an exact tie. Work
 // directly from the binary64 rational value instead of rounding value * 10^f.
-fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> fmt::Result {
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> bool {
     let scale = match digits {
-        2 => 100_u128,
-        3 => 1000_u128,
-        _ => return Err(fmt::Error),
+        2 => 100_u32,
+        3 => 1000_u32,
+        _ => return false,
     };
     if !value.is_finite() || value.abs() >= 1e21 {
-        return Err(fmt::Error);
+        return false;
     }
-    if value < 0.0 {
-        output.write_str("-")?;
+    if value < 0.0 && !output.push_byte(b'-') {
+        return false;
     }
     let bits = value.abs().to_bits();
     let encoded_exponent = ((bits >> 52) & 0x7ff) as i32;
@@ -245,12 +303,15 @@ fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> fmt::Re
     } else {
         encoded_exponent - 1023 - 52
     };
-    let numerator = u128::from(mantissa) * scale;
+    let numerator = u128::from(mantissa) * u128::from(scale);
     let rounded = if binary_exponent >= 0 {
-        let factor = 1_u128
-            .checked_shl(binary_exponent as u32)
-            .ok_or(fmt::Error)?;
-        numerator.checked_mul(factor).ok_or(fmt::Error)?
+        let Some(factor) = 1_u128.checked_shl(binary_exponent as u32) else {
+            return false;
+        };
+        let Some(prod) = numerator.checked_mul(factor) else {
+            return false;
+        };
+        prod
     } else {
         let shift = (-binary_exponent) as u32;
         if shift >= 128 {
@@ -262,12 +323,40 @@ fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> fmt::Re
             quotient + u128::from(remainder >= halfway)
         }
     };
-    let integer = rounded / scale;
-    let fraction = rounded % scale;
+    let (mut integer, fraction) = div_rem_u128_u32(rounded, scale);
+    let mut digits_buf = [0_u8; 40];
+    let mut len = 0usize;
+    if integer == 0 {
+        digits_buf[0] = b'0';
+        len = 1;
+    } else {
+        while integer > 0 {
+            let (next_int, rem) = div_rem_u128_u32(integer, 10);
+            digits_buf[len] = b'0' + rem as u8;
+            integer = next_int;
+            len += 1;
+        }
+        digits_buf[..len].reverse();
+    }
+    for &b in &digits_buf[..len] {
+        if !output.push_byte(b) {
+            return false;
+        }
+    }
+    if !output.push_byte(b'.') {
+        return false;
+    }
     match digits {
-        2 => write!(output, "{integer}.{fraction:02}"),
-        3 => write!(output, "{integer}.{fraction:03}"),
-        _ => unreachable!(),
+        2 => {
+            output.push_byte(b'0' + ((fraction / 10) % 10) as u8)
+                && output.push_byte(b'0' + (fraction % 10) as u8)
+        }
+        3 => {
+            output.push_byte(b'0' + ((fraction / 100) % 10) as u8)
+                && output.push_byte(b'0' + ((fraction / 10) % 10) as u8)
+                && output.push_byte(b'0' + (fraction % 10) as u8)
+        }
+        _ => false,
     }
 }
 
@@ -341,17 +430,12 @@ fn quaternion_from_euler(pitch: Scalar, roll: Scalar) -> Quat {
 // Indexed writes preserve the golden elimination order; negated `>` also
 // rejects NaN, which is required by the singular-system guard.
 #[allow(clippy::needless_range_loop, clippy::neg_cmp_op_on_partial_ord)]
-#[must_use]
-pub fn solve_linear<const N: usize>(
-    matrix: [[Scalar; N]; N],
-    rhs: [Scalar; N],
-) -> Option<[Scalar; N]> {
-    let mut augmented = matrix;
-    let mut right = rhs;
-    for col in 0..N {
+#[inline(never)]
+fn solve_linear_n(n: usize, augmented: &mut [[Scalar; 6]; 6], right: &mut [Scalar; 6]) -> bool {
+    for col in 0..n {
         let mut pivot = col;
         let mut best = augmented[col][col].abs();
-        for (row, values) in augmented.iter().enumerate().skip(col + 1) {
+        for (row, values) in augmented.iter().enumerate().take(n).skip(col + 1) {
             let magnitude = values[col].abs();
             if magnitude > best {
                 best = magnitude;
@@ -359,36 +443,58 @@ pub fn solve_linear<const N: usize>(
             }
         }
         if !(best > 1e-12) || !best.is_finite() {
-            return None;
+            return false;
         }
         if pivot != col {
             augmented.swap(pivot, col);
             right.swap(pivot, col);
         }
         let diagonal = augmented[col][col];
-        for row in col + 1..N {
+        for row in col + 1..n {
             let factor = augmented[row][col] / diagonal;
             if factor == 0.0 {
                 continue;
             }
-            for column in col..N {
+            for column in col..n {
                 augmented[row][column] -= factor * augmented[col][column];
             }
             right[row] -= factor * right[col];
         }
     }
-    let mut result = [0.0; N];
-    for row in (0..N).rev() {
+    for row in (0..n).rev() {
         let mut sum = right[row];
-        for column in row + 1..N {
-            sum -= augmented[row][column] * result[column];
+        for column in row + 1..n {
+            sum -= augmented[row][column] * right[column];
         }
-        result[row] = sum / augmented[row][row];
-        if !result[row].is_finite() {
-            return None;
+        let val = sum / augmented[row][row];
+        if !val.is_finite() {
+            return false;
+        }
+        right[row] = val;
+    }
+    true
+}
+
+#[must_use]
+pub fn solve_linear<const N: usize>(
+    matrix: [[Scalar; N]; N],
+    rhs: [Scalar; N],
+) -> Option<[Scalar; N]> {
+    if N > 6 {
+        return None;
+    }
+    let mut augmented = [[0.0; 6]; 6];
+    let mut right = [0.0; 6];
+    for row in 0..N {
+        right[row] = rhs[row];
+        for col in 0..N {
+            augmented[row][col] = matrix[row][col];
         }
     }
-    Some(result)
+    if !solve_linear_n(N, &mut augmented, &mut right) {
+        return None;
+    }
+    Some(core::array::from_fn(|i| right[i]))
 }
 
 // Math.atanh is not available in core. Preserve V8's fdlibm log1p path and
@@ -564,6 +670,22 @@ struct EvalCorner {
     tire: TireResult,
 }
 
+impl EvalCorner {
+    const fn empty() -> Self {
+        Self {
+            corner_rel_y: 0.0,
+            remaining_gap_mm: 0.0,
+            raw_force: 0.0,
+            force: 0.0,
+            arb_force: 0.0,
+            contact: Vec3::zero(),
+            slip_velocity: [0.0; 2],
+            solved: SuspensionSolution::empty(),
+            tire: TireResult::empty(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Evaluation {
     force: Vec3,
@@ -582,14 +704,70 @@ struct Evaluation {
     solver_ok: bool,
 }
 
+impl Evaluation {
+    const fn empty() -> Self {
+        Self {
+            force: Vec3::zero(),
+            moment: Vec3::zero(),
+            moment_normal: Vec3::zero(),
+            moment_friction: Vec3::zero(),
+            moment_aero: Vec3::zero(),
+            aero: aero::AeroResult {
+                enabled: false,
+                speed: 0.0,
+                q_bar: 0.0,
+                cl_a: 0.0,
+                cd_a: 0.0,
+                aero_level: 0.0,
+                aero_balance_pct: 44.0,
+                x_cop: 0.0,
+                downforce_n: 0.0,
+                drag_n: 0.0,
+                downforce_front_eq_n: 0.0,
+                downforce_rear_eq_n: 0.0,
+                cop_road: Vec3::zero(),
+                downforce_road: Vec3::zero(),
+                drag_road: Vec3::zero(),
+            },
+            corners: [EvalCorner::empty(); 4],
+            solver_ok: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct EvalPack {
-    ev: Evaluation,
+    corner_rel_y: [Scalar; 4],
+    remaining_gap_mm: [Scalar; 4],
+    corner_force: [Scalar; 4],
+    tire_usage: [Scalar; 4],
+    tire_alpha_deg: [Scalar; 4],
+    front_steer_rad: Scalar,
+    solver_ok: bool,
     res6: [Scalar; 6],
     omegas: [Scalar; 4],
     kappas: [Scalar; 4],
     sigma_ys: [Scalar; 4],
     rear_traction_saturated: bool,
+}
+
+impl EvalPack {
+    const fn empty() -> Self {
+        Self {
+            corner_rel_y: [0.0; 4],
+            remaining_gap_mm: [0.0; 4],
+            corner_force: [0.0; 4],
+            tire_usage: [0.0; 4],
+            tire_alpha_deg: [0.0; 4],
+            front_steer_rad: 0.0,
+            solver_ok: false,
+            res6: [0.0; 6],
+            omegas: [0.0; 4],
+            kappas: [0.0; 4],
+            sigma_ys: [0.0; 4],
+            rear_traction_saturated: false,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -604,6 +782,7 @@ struct Scratch<'a> {
     // JS simEvaluate shares this result object across candidates. The final
     // packed telemetry observes the latest call, including a rejected trial.
     latest_aero: aero::AeroResult,
+    ev: Evaluation,
 }
 
 impl<'a> Scratch<'a> {
@@ -634,6 +813,7 @@ impl<'a> Scratch<'a> {
             ratios: InstantRatioFilter::new(),
             aero,
             latest_aero: aero::AeroResult::default(),
+            ev: Evaluation::empty(),
         }
     }
 }
@@ -650,7 +830,8 @@ fn apply_force(point: Vec3, force: Vec3, cg: Vec3, total_force: &mut Vec3, bucke
 }
 
 #[allow(clippy::too_many_arguments)]
-fn evaluate_dynamic(
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn evaluate_dynamic_into(
     scratch: &mut Scratch<'_>,
     body_point: Vec3,
     cg: Vec3,
@@ -659,7 +840,7 @@ fn evaluate_dynamic(
     omega_body: Vec3,
     rack_shift: Scalar,
     throttle: Scalar,
-) -> Evaluation {
+) {
     let reference = scratch.reference;
     let source = &reference.source;
     let mass = reference.mass;
@@ -687,8 +868,9 @@ fn evaluate_dynamic(
         0.375
     };
 
-    let mut slots: [Option<EvalCorner>; 4] = [None, None, None, None];
-    for (index, slot) in slots.iter_mut().enumerate() {
+    let nb = body_normal(q);
+    scratch.ev.corners = [EvalCorner::empty(); 4];
+    for (index, slot) in scratch.ev.corners.iter_mut().enumerate() {
         let wheel = reference.wheels[index];
         let arm = Vec3::new(
             wheel.x - reference.cg_body.x,
@@ -702,16 +884,18 @@ fn evaluate_dynamic(
         let corner_rel_y = corner_y;
         let corner_rel_vel_y = corner_velocity_y;
         let row = reference.spring_design[index];
-        let mut solved = solve_corner(
+        crate::suspension::solve_corner_into(
             &reference.suspension.corners[index],
             body_point,
             q,
+            nb,
             rack_shift,
             scratch.seeds[index],
             true,
             0.0,
+            &mut slot.solved,
         );
-        scratch.seeds[index] = Some(solved.seed);
+        scratch.seeds[index] = Some(slot.solved.seed);
         let design_ratio = if row.d_ld_delta.abs() > 1e-6 {
             row.d_ld_delta.abs()
         } else {
@@ -719,16 +903,17 @@ fn evaluate_dynamic(
         };
         let ratio = scratch
             .ratios
-            .evaluate(index, solved.motion_ratio, design_ratio);
+            .evaluate(index, slot.solved.motion_ratio, design_ratio);
         let delta_dot = -corner_rel_vel_y;
-        let (spring_force, damping_force) = if solved.ok && ratio.ok {
+        let (spring_force, damping_force) = if slot.solved.ok && ratio.ok {
             let d_ld_delta = -ratio.ratio;
-            let slope = solved
+            let slope = slot
+                .solved
                 .d_theta_dy
                 .filter(|value| value.is_finite())
                 .unwrap_or(row.d_theta_dy);
             (
-                -row.torsion_rate * (solved.rocker_angle - row.ref_angle) * slope,
+                -row.torsion_rate * (slot.solved.rocker_angle - row.ref_angle) * slope,
                 row.coil_damping * (d_ld_delta * delta_dot) * d_ld_delta,
             )
         } else {
@@ -741,15 +926,15 @@ fn evaluate_dynamic(
             let travel = scalar::clamp(corner_rel_y - design_y, -0.08, 0.08);
             let speed = scalar::clamp(corner_rel_vel_y, -2.0, 2.0);
             let length_dot = -d_ld_delta * speed;
-            solved.ok = false;
+            slot.solved.ok = false;
             let fallback = rocker_angle_for_coil(
                 &reference.suspension.corners[index],
                 row.length0 - d_ld_delta * travel,
-                Some(solved.rocker.angle),
+                Some(slot.solved.rocker.angle),
             );
-            solved.rocker_angle = fallback.angle;
-            solved.seed.rocker_angle = fallback.angle;
-            scratch.seeds[index] = Some(solved.seed);
+            slot.solved.rocker_angle = fallback.angle;
+            slot.solved.seed.rocker_angle = fallback.angle;
+            scratch.seeds[index] = Some(slot.solved.seed);
             (
                 scalar::clamp(
                     -row.torsion_rate * (fallback.angle - row.ref_angle) * row.d_theta_dy,
@@ -786,7 +971,7 @@ fn evaluate_dynamic(
         }
         // Match 03-suspension.js road-point expression order exactly. The
         // general Vec3 apply+add helper adds bodyPos last; golden adds it first.
-        let local = solved.contact_body;
+        let local = slot.solved.contact_body;
         let tx = 2.0 * (q.y * local.z - q.z * local.y);
         let ty = 2.0 * (q.z * local.x - q.x * local.z);
         let tz = 2.0 * (q.x * local.y - q.y * local.x);
@@ -795,31 +980,26 @@ fn evaluate_dynamic(
             body_point.y + local.y + q.w * ty + (q.z * tx - q.x * tz),
             body_point.z + local.z + q.w * tz + (q.x * ty - q.y * tx),
         );
-        if !solved.ok && solved.contact_road.is_finite() {
+        if !slot.solved.ok && slot.solved.contact_road.is_finite() {
             // The degraded solver has already projected and re-closed this exact
             // road point. Re-rotating its corrected body point changes ULPs.
-            contact = solved.contact_road;
+            contact = slot.solved.contact_road;
         }
         let contact_arm = contact.sub(cg);
-        let slip_velocity = [
+        slot.corner_rel_y = corner_rel_y;
+        slot.remaining_gap_mm = remaining_gap * 1000.0;
+        slot.raw_force = spring_force + damping_force + bump_force;
+        slot.force = 0.0;
+        slot.arb_force = 0.0;
+        slot.contact = contact;
+        slot.slip_velocity = [
             velocity.x + omega_road.y * contact_arm.z,
             velocity.z - omega_road.y * contact_arm.x,
         ];
-        *slot = Some(EvalCorner {
-            corner_rel_y,
-            remaining_gap_mm: remaining_gap * 1000.0,
-            raw_force: spring_force + damping_force + bump_force,
-            force: 0.0,
-            arb_force: 0.0,
-            contact,
-            slip_velocity,
-            solved,
-            tire: TireResult::default(),
-        });
     }
-    let mut corners = slots.map(|slot| slot.expect("every trim corner is evaluated"));
     for pair in [[0usize, 1usize], [2usize, 3usize]] {
-        let travel_delta = corners[pair[0]].corner_rel_y - corners[pair[1]].corner_rel_y;
+        let travel_delta =
+            scratch.ev.corners[pair[0]].corner_rel_y - scratch.ev.corners[pair[1]].corner_rel_y;
         let rate = if pair[0] == 0 {
             reference.arb_rate.front
         } else {
@@ -827,12 +1007,12 @@ fn evaluate_dynamic(
         };
         let left = -rate * travel_delta;
         let right = rate * travel_delta;
-        corners[pair[0]].arb_force = left;
-        corners[pair[1]].arb_force = right;
-        corners[pair[0]].raw_force += left;
-        corners[pair[1]].raw_force += right;
+        scratch.ev.corners[pair[0]].arb_force = left;
+        scratch.ev.corners[pair[1]].arb_force = right;
+        scratch.ev.corners[pair[0]].raw_force += left;
+        scratch.ev.corners[pair[1]].raw_force += right;
     }
-    for corner in &mut corners {
+    for corner in &mut scratch.ev.corners {
         corner.force = scalar::js_max(0.0, corner.raw_force);
         apply_force(
             corner.contact,
@@ -886,31 +1066,33 @@ fn evaluate_dynamic(
         wheel_radius,
         wheel_omega: scratch.wheel_omega,
     });
-    for (index, corner) in corners.iter_mut().enumerate() {
+    for (index, corner) in scratch.ev.corners.iter_mut().enumerate() {
         let heading = wheel_heading(q, Some(corner.solved.wheel_quat));
-        let tire = evaluate_corner(&TireParams {
-            normal_n: corner.force,
-            surface_grip: source.friction,
-            compound: source.tire_compound,
-            tire_width: if index < 2 { width_front } else { width_rear },
-            v_patch_x: corner.slip_velocity[0],
-            v_patch_z: corner.slip_velocity[1],
-            fwd_x: heading.fwd_x,
-            fwd_z: heading.fwd_z,
-            right_x: heading.right_x,
-            right_z: heading.right_z,
-            wheel_omega: scratch.wheel_omega[index],
-            wheel_radius,
-            prev_kappa: scratch.kappa[index],
-            prev_sigma_y: scratch.sigma_y[index],
-            dt: SIM_DT,
-            braking: false,
-            driving: torques.throttle_eff > 0.05 && index >= 2,
-        });
-        corner.tire = tire;
+        crate::tire::evaluate_corner_into(
+            &TireParams {
+                normal_n: corner.force,
+                surface_grip: source.friction,
+                compound: source.tire_compound,
+                tire_width: if index < 2 { width_front } else { width_rear },
+                v_patch_x: corner.slip_velocity[0],
+                v_patch_z: corner.slip_velocity[1],
+                fwd_x: heading.fwd_x,
+                fwd_z: heading.fwd_z,
+                right_x: heading.right_x,
+                right_z: heading.right_z,
+                wheel_omega: scratch.wheel_omega[index],
+                wheel_radius,
+                prev_kappa: scratch.kappa[index],
+                prev_sigma_y: scratch.sigma_y[index],
+                dt: SIM_DT,
+                braking: false,
+                driving: torques.throttle_eff > 0.05 && index >= 2,
+            },
+            &mut corner.tire,
+        );
         apply_force(
             corner.contact,
-            Vec3::new(tire.force_road_x, 0.0, tire.force_road_z),
+            Vec3::new(corner.tire.force_road_x, 0.0, corner.tire.force_road_z),
             cg,
             &mut force,
             &mut friction_moment,
@@ -921,18 +1103,16 @@ fn evaluate_dynamic(
         normal_moment.y + friction_moment.y + aero_moment.y,
         normal_moment.z + friction_moment.z + aero_moment.z,
     );
-    Evaluation {
-        force,
-        moment,
-        moment_normal: normal_moment,
-        moment_friction: friction_moment,
-        moment_aero: aero_moment,
-        aero: aero_result,
-        solver_ok: corners.iter().all(|corner| corner.solved.ok),
-        corners,
-    }
+    scratch.ev.force = force;
+    scratch.ev.moment = moment;
+    scratch.ev.moment_normal = normal_moment;
+    scratch.ev.moment_friction = friction_moment;
+    scratch.ev.moment_aero = aero_moment;
+    scratch.ev.aero = aero_result;
+    scratch.ev.solver_ok = scratch.ev.corners.iter().all(|corner| corner.solved.ok);
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn evaluate_candidate(
     scratch: &mut Scratch<'_>,
     v0: Scalar,
@@ -940,6 +1120,20 @@ fn evaluate_candidate(
     z: [Scalar; 6],
     is_corner: bool,
 ) -> EvalPack {
+    let mut out = EvalPack::empty();
+    evaluate_candidate_into(scratch, v0, r0, z, is_corner, &mut out);
+    out
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn evaluate_candidate_into(
+    scratch: &mut Scratch<'_>,
+    v0: Scalar,
+    r0: Scalar,
+    z: [Scalar; 6],
+    is_corner: bool,
+    out: &mut EvalPack,
+) {
     let reference = scratch.reference;
     let source = &reference.source;
     let mass = reference.mass;
@@ -990,7 +1184,7 @@ fn evaluate_candidate(
             *omega = nominal_omega;
         }
     }
-    let geometric = evaluate_dynamic(
+    evaluate_dynamic_into(
         scratch,
         body_point,
         cg,
@@ -1006,7 +1200,7 @@ fn evaluate_candidate(
     let mut normals = [0.0; 4];
     let mut kappas = [0.0; 4];
     let mut omegas = [nominal_omega; 4];
-    for (index, corner) in geometric.corners.iter().enumerate() {
+    for (index, corner) in scratch.ev.corners.iter().enumerate() {
         normals[index] = corner.force;
         f_maxs[index] = peak_force(
             corner.force,
@@ -1093,7 +1287,7 @@ fn evaluate_candidate(
     scratch.wheel_omega = omegas;
     scratch.kappa = kappas;
     scratch.sigma_y = sigma_ys;
-    let ev = evaluate_dynamic(
+    evaluate_dynamic_into(
         scratch,
         body_point,
         cg,
@@ -1112,12 +1306,12 @@ fn evaluate_candidate(
     );
     let gyro_road = rotate(q, omega_body.cross(inertia_moment));
     let mut res6 = [
-        ev.force.x - mass * a_req_x,
-        ev.force.y,
-        ev.force.z - mass * a_req_z,
-        ev.moment.x - gyro_road.x,
-        ev.moment.y - gyro_road.y,
-        ev.moment.z - gyro_road.z,
+        scratch.ev.force.x - mass * a_req_x,
+        scratch.ev.force.y,
+        scratch.ev.force.z - mass * a_req_z,
+        scratch.ev.moment.x - gyro_road.x,
+        scratch.ev.moment.y - gyro_road.y,
+        scratch.ev.moment.z - gyro_road.z,
     ];
     if throttle > 1.0 {
         let rear_average = scalar::js_max(1.0, 0.5 * (omegas[2] + omegas[3]));
@@ -1131,14 +1325,26 @@ fn evaluate_candidate(
         res6[0] += (throttle * max_drive_torque) / wheel_radius;
     }
     let _ = cg;
-    EvalPack {
-        ev,
-        res6,
-        omegas,
-        kappas,
-        sigma_ys,
-        rear_traction_saturated,
+    let corners = &scratch.ev.corners;
+    for i in 0..4 {
+        out.corner_rel_y[i] = corners[i].corner_rel_y;
+        out.remaining_gap_mm[i] = corners[i].remaining_gap_mm;
+        out.corner_force[i] = corners[i].force;
+        out.tire_usage[i] = corners[i].tire.usage;
+        out.tire_alpha_deg[i] = corners[i].tire.alpha_deg;
     }
+    out.front_steer_rad = if corners[0].solved.ok && corners[1].solved.ok {
+        0.5 * (wheel_steer(corners[0].solved.wheel_quat)
+            + wheel_steer(corners[1].solved.wheel_quat))
+    } else {
+        0.0
+    };
+    out.solver_ok = scratch.ev.solver_ok;
+    out.res6 = res6;
+    out.omegas = omegas;
+    out.kappas = kappas;
+    out.sigma_ys = sigma_ys;
+    out.rear_traction_saturated = rear_traction_saturated;
 }
 
 fn residual_norm(values: &[Scalar]) -> Scalar {
@@ -1165,6 +1371,7 @@ struct CruiseSolution {
     rear_traction_saturated: bool,
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn solve_cruise(
     scratch: &mut Scratch<'_>,
     v0: Scalar,
@@ -1229,6 +1436,7 @@ fn solve_cruise(
     let eps = [1e-5, 1e-5, 1e-5, 1e-4];
     let max_step = [0.018, 0.02, 0.02, 0.30];
     let mut current = evaluate_candidate(scratch, v0, 0.0, z, false);
+    let mut candidate = EvalPack::empty();
     let mut residual = residual_indices.map(|index| current.res6[index]);
     let mut norm = residual_norm(&residual);
     let mut iterations = 0u32;
@@ -1241,10 +1449,10 @@ fn solve_cruise(
         for column in 0..4 {
             let mut perturbed_z = z;
             perturbed_z[active[column]] += eps[column];
-            let perturbed = evaluate_candidate(scratch, v0, 0.0, perturbed_z, false);
+            evaluate_candidate_into(scratch, v0, 0.0, perturbed_z, false, &mut candidate);
             for row in 0..4 {
                 jacobian[row][column] =
-                    (perturbed.res6[residual_indices[row]] - residual[row]) / eps[column];
+                    (candidate.res6[residual_indices[row]] - residual[row]) / eps[column];
             }
         }
         let Some(delta) = solve_linear(jacobian, residual.map(|value| -value)) else {
@@ -1267,7 +1475,7 @@ fn solve_cruise(
             trial_z[1] = scalar::clamp(trial_z[1], -0.18, 0.18);
             trial_z[2] = scalar::clamp(trial_z[2], -0.18, 0.18);
             trial_z[5] = scalar::clamp(trial_z[5], -0.2, 1.8);
-            let candidate = evaluate_candidate(scratch, v0, 0.0, trial_z, false);
+            evaluate_candidate_into(scratch, v0, 0.0, trial_z, false, &mut candidate);
             let trial_residual = residual_indices.map(|index| candidate.res6[index]);
             let trial_norm = residual_norm(&trial_residual);
             if trial_norm < norm {
@@ -1284,7 +1492,7 @@ fn solve_cruise(
         }
     }
     let power_limited = z[5] > 1.0005;
-    let solver_failed = !current.ev.solver_ok;
+    let solver_failed = !current.solver_ok;
     let base_converged =
         norm < 0.5 && !power_limited && !current.rear_traction_saturated && !solver_failed;
     let full_residual = residual_norm(&current.res6);
@@ -1338,6 +1546,7 @@ impl CornerSolution {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn solve_corner_point(
     scratch: &mut Scratch<'_>,
     v0: Scalar,
@@ -1350,6 +1559,7 @@ fn solve_corner_point(
     let eps = [1e-5, 1e-5, 1e-5, 1e-5, 1e-5, 1e-4];
     let max_step = [0.015, 0.02, 0.03, 0.04, 0.006, 0.25];
     let mut current = evaluate_candidate(scratch, v0, r0, z, true);
+    let mut candidate = EvalPack::empty();
     let mut residual = current.res6;
     let mut norm = residual_norm(&residual);
     let mut iterations = 0u32;
@@ -1362,9 +1572,9 @@ fn solve_corner_point(
         for column in 0..6 {
             let mut perturbed_z = z;
             perturbed_z[column] += eps[column];
-            let perturbed = evaluate_candidate(scratch, v0, r0, perturbed_z, true);
+            evaluate_candidate_into(scratch, v0, r0, perturbed_z, true, &mut candidate);
             for row in 0..6 {
-                jacobian[row][column] = (perturbed.res6[row] - residual[row]) / eps[column];
+                jacobian[row][column] = (candidate.res6[row] - residual[row]) / eps[column];
             }
         }
         let Some(delta) = solve_linear(jacobian, residual.map(|value| -value)) else {
@@ -1389,7 +1599,7 @@ fn solve_corner_point(
             trial_z[3] = scalar::clamp(trial_z[3], -0.35, 0.35);
             trial_z[4] = scalar::clamp(trial_z[4], -TRIM_MAX_RACK_M, TRIM_MAX_RACK_M);
             trial_z[5] = scalar::clamp(trial_z[5], -0.1, 1.6);
-            let candidate = evaluate_candidate(scratch, v0, r0, trial_z, true);
+            evaluate_candidate_into(scratch, v0, r0, trial_z, true, &mut candidate);
             let trial_norm = residual_norm(&candidate.res6);
             if trial_norm < norm {
                 z = trial_z;
@@ -1404,21 +1614,15 @@ fn solve_corner_point(
             break;
         }
     }
-    let front_steer = if current.ev.corners[0].solved.ok && current.ev.corners[1].solved.ok {
-        0.5 * (wheel_steer(current.ev.corners[0].solved.wheel_quat)
-            + wheel_steer(current.ev.corners[1].solved.wheel_quat))
-    } else {
-        0.0
-    };
-    let steer_deg = front_steer * RAD;
+    let steer_deg = current.front_steer_rad * RAD;
     let mut max_usage = 0.0;
     let mut min_load = Scalar::INFINITY;
-    for corner in &current.ev.corners {
-        if corner.force < min_load {
-            min_load = corner.force;
+    for i in 0..4 {
+        if current.corner_force[i] < min_load {
+            min_load = current.corner_force[i];
         }
-        if corner.tire.usage > max_usage {
-            max_usage = corner.tire.usage;
+        if current.tire_usage[i] > max_usage {
+            max_usage = current.tire_usage[i];
         }
     }
     let power_limited = z[5] > 1.0005;
@@ -1439,7 +1643,7 @@ fn solve_corner_point(
             && !power_limited
             && !steer_limited
             && !grip_limited
-            && current.ev.solver_ok
+            && current.solver_ok
             && min_load > 1.0,
     }
 }
@@ -1451,6 +1655,7 @@ struct Failure {
     label: TrimLabel,
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn classify_cruise_failure(solution: &CruiseSolution) -> Failure {
     if solution.power_limited {
         Failure {
@@ -1467,10 +1672,9 @@ fn classify_cruise_failure(solution: &CruiseSolution) -> Failure {
     } else if solution.solver_failed {
         let lifted = solution
             .eval_pack
-            .ev
-            .corners
+            .corner_force
             .iter()
-            .any(|corner| corner.force <= 1.0);
+            .any(|&force| force <= 1.0);
         Failure {
             reason: if lifted {
                 TrimReason::Lift
@@ -1493,6 +1697,7 @@ fn classify_cruise_failure(solution: &CruiseSolution) -> Failure {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn classify_corner_limit(solution: &CornerSolution) -> Failure {
     if solution.power_limited {
         return Failure {
@@ -1508,11 +1713,11 @@ fn classify_corner_limit(solution: &CornerSolution) -> Failure {
             label: TrimLabel::from_static("转向满舵（前轴极限）"),
         };
     }
-    let corners = &solution.eval_pack.ev.corners;
-    let front_usage = 0.5 * (corners[0].tire.usage + corners[1].tire.usage);
-    let rear_usage = 0.5 * (corners[2].tire.usage + corners[3].tire.usage);
-    let front_alpha = 0.5 * (corners[0].tire.alpha_deg.abs() + corners[1].tire.alpha_deg.abs());
-    let rear_alpha = 0.5 * (corners[2].tire.alpha_deg.abs() + corners[3].tire.alpha_deg.abs());
+    let ep = &solution.eval_pack;
+    let front_usage = 0.5 * (ep.tire_usage[0] + ep.tire_usage[1]);
+    let rear_usage = 0.5 * (ep.tire_usage[2] + ep.tire_usage[3]);
+    let front_alpha = 0.5 * (ep.tire_alpha_deg[0].abs() + ep.tire_alpha_deg[1].abs());
+    let rear_alpha = 0.5 * (ep.tire_alpha_deg[2].abs() + ep.tire_alpha_deg[3].abs());
     if solution.eval_pack.rear_traction_saturated
         || rear_usage > front_usage + 0.015
         || (rear_usage >= front_usage - 0.01 && rear_alpha > front_alpha + 0.35)
@@ -1532,6 +1737,7 @@ fn classify_corner_limit(solution: &CornerSolution) -> Failure {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn pack_result(
     regime: Regime,
     aero: aero::AeroResult,
@@ -1544,13 +1750,13 @@ fn pack_result(
     solution: &CornerSolution,
 ) -> TrimResult {
     let z = solution.z;
-    let corners = &solution.eval_pack.ev.corners;
+    let ep = &solution.eval_pack;
     let front =
-        DESIGN_RIDE_HEIGHT_F + 0.5 * (corners[0].corner_rel_y + corners[1].corner_rel_y) * 1000.0;
+        DESIGN_RIDE_HEIGHT_F + 0.5 * (ep.corner_rel_y[0] + ep.corner_rel_y[1]) * 1000.0;
     let rear =
-        DESIGN_RIDE_HEIGHT_R + 0.5 * (corners[2].corner_rel_y + corners[3].corner_rel_y) * 1000.0;
+        DESIGN_RIDE_HEIGHT_R + 0.5 * (ep.corner_rel_y[2] + ep.corner_rel_y[3]) * 1000.0;
     let bottomed =
-        corners.iter().any(|corner| corner.remaining_gap_mm <= 0.0) || front <= 0.0 || rear <= 0.0;
+        ep.remaining_gap_mm.iter().any(|&gap| gap <= 0.0) || front <= 0.0 || rear <= 0.0;
     let v0 = speed_kph / 3.6;
     let yaw_rate = if achieved_lat_g.abs() > 1e-6 && v0 > 0.1 {
         -(achieved_lat_g * GRAVITY) / v0
@@ -1573,9 +1779,10 @@ fn pack_result(
     if !feasible && max_lat_g > 0.0 {
         let base = limit_label;
         limit_label = build_label(|output| {
-            write!(output, "{base} · 极限 ")?;
-            write_js_fixed(output, max_lat_g, 2)?;
-            output.write_str(" G")
+            output.push_str(base.as_str())
+                && output.push_str(" · 极限 ")
+                && write_js_fixed(output, max_lat_g, 2)
+                && output.push_str(" G")
         });
     }
     TrimResult {
@@ -1628,6 +1835,7 @@ fn pack_result(
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn static_result(reference: &StaticReference) -> TrimResult {
     TrimResult {
         regime: Regime::Static,
@@ -1684,6 +1892,7 @@ pub fn evaluate_residual(
 
 /// Compute static, cruise, or circular-corner trim without global state.
 #[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
     let owned;
     let reference = if let Some(reference) = input.reference {
@@ -1740,36 +1949,45 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
                 reason: TrimReason::Unsupported,
                 axle: None,
                 label: build_label(|output| {
-                    output.write_str(if is_straight {
+                    if !output.push_str(if is_straight {
                         "直道巡航仅支持零坡度、零横坡且横向质心居中的平路（"
                     } else {
                         "定弯稳态配平仅支持零坡度、零横坡的水平路面（"
-                    })?;
+                    }) {
+                        return false;
+                    }
                     let mut separator = "";
                     if source.slope.is_finite() && source.slope.abs() > 1e-9 {
-                        output.write_str(separator)?;
-                        output.write_str("坡度=")?;
-                        write_js_fixed(output, source.slope, 3)?;
-                        output.write_str("°")?;
+                        if !output.push_str(separator)
+                            || !output.push_str("坡度=")
+                            || !write_js_fixed(output, source.slope, 3)
+                            || !output.push_str("°")
+                        {
+                            return false;
+                        }
                         separator = "，";
                     }
                     if source.bank.is_finite() && source.bank.abs() > 1e-9 {
-                        output.write_str(separator)?;
-                        output.write_str("横坡=")?;
-                        write_js_fixed(output, source.bank, 3)?;
-                        output.write_str("°")?;
+                        if !output.push_str(separator)
+                            || !output.push_str("横坡=")
+                            || !write_js_fixed(output, source.bank, 3)
+                            || !output.push_str("°")
+                        {
+                            return false;
+                        }
                         separator = "，";
                     }
                     if is_straight
                         && source.cg_lateral.is_finite()
                         && source.cg_lateral.abs() > 1e-9
+                        && (!output.push_str(separator)
+                            || !output.push_str("横向质心偏移=")
+                            || !write_js_fixed(output, source.cg_lateral, 3)
+                            || !output.push_str(" m"))
                     {
-                        output.write_str(separator)?;
-                        output.write_str("横向质心偏移=")?;
-                        write_js_fixed(output, source.cg_lateral, 3)?;
-                        output.write_str(" m")?;
+                        return false;
                     }
-                    output.write_str("）")
+                    output.push_str("）")
                 }),
             }),
             &solution,

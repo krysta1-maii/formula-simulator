@@ -1,17 +1,17 @@
-use std::fmt::Write as _;
-
 use fs01_math::scalar;
 use fs01_physics::{
-    config::{InputV3, PlaybackRate, RigConfigV3, SpecV3},
+    config::{InputV3, RigConfigV3, SpecV3},
     dynamics::{Evaluation, Sim, SIM_MAX_BACKLOG, SIM_MAX_FRAME_DT, SIM_MAX_SUBSTEPS},
+    json_lite::{self, obj_get, JVal, JsonError, JsonWriter},
     replay::{ExperimentIdentity, ReplayError, ReplayRecorder, ReplaySession, RevisionToken},
+    sweep::LimitAxle,
     trim::{compute_trim, TrimInput},
     wire::{self, ConfigWarning},
 };
-use serde::Deserialize;
-use serde_json::{json, Value};
 
-use crate::frame::{write_frame, write_frame_into, FramePair};
+use crate::frame::{
+    write_frame_words_into, CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_SCALAR_COUNT,
+};
 
 pub const PROTOCOL_VERSION: u32 = 5;
 pub const MAX_SAFE_INTEGER: u64 = 1_u64 << 53;
@@ -24,6 +24,16 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    #[cold]
+    #[inline(never)]
+    #[must_use]
+    pub fn msg(code: &'static str, message: &str) -> Self {
+        Self {
+            code,
+            message: message.to_owned(),
+        }
+    }
+
     #[must_use]
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
@@ -32,43 +42,45 @@ impl ApiError {
         }
     }
 
+    #[cold]
+    #[inline(never)]
     fn bad_config(message: impl Into<String>) -> Self {
         Self::new("E_BAD_CONFIG", message)
     }
 
+    #[cold]
+    #[inline(never)]
     fn numerics(message: impl Into<String>) -> Self {
         Self::new("E_NUMERICS", message)
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Display for ApiError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "{}: {}", self.code, self.message)
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::error::Error for ApiError {}
 
 impl From<ReplayError> for ApiError {
     fn from(error: ReplayError) -> Self {
-        Self::new(error.code(), format!("replay operation failed: {error:?}"))
+        Self::new(error.code(), error.message())
     }
 }
 
-impl From<serde_json::Error> for ApiError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::bad_config(error.to_string())
+impl From<JsonError> for ApiError {
+    fn from(error: JsonError) -> Self {
+        Self::bad_config(error.message)
     }
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
 pub(crate) fn hash_hex(hash: &[u8; 32]) -> String {
-    let mut output = String::with_capacity(64);
-    for byte in hash {
-        write!(&mut output, "{byte:02x}").expect("writing a String cannot fail");
-    }
-    output
+    json_lite::hash_hex(hash)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -89,11 +101,19 @@ fn validate_seed(seed: u64) -> ApiResult<()> {
     }
 }
 
+#[inline(never)]
+fn bad_field_err(prefix: &str, key: &str) -> ApiError {
+    let mut msg = String::with_capacity(prefix.len() + key.len());
+    msg.push_str(prefix);
+    msg.push_str(key);
+    ApiError::bad_config(msg)
+}
+
 fn checked_revision(value: f64, name: &str) -> ApiResult<u64> {
     if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > MAX_SAFE_SEED as f64 {
-        return Err(ApiError::bad_config(format!(
-            "{name} must be an ECMAScript safe non-negative integer"
-        )));
+        let mut msg = String::from(name);
+        msg.push_str(" must be an ECMAScript safe non-negative integer");
+        return Err(ApiError::bad_config(msg));
     }
     Ok(value as u64)
 }
@@ -111,21 +131,6 @@ fn increment_revision(value: u64) -> ApiResult<u64> {
     Ok(next)
 }
 
-fn parse_config_value(mut value: Value) -> ApiResult<RigConfigV3> {
-    // The public TS wire shape uses a numeric playbackRate while the Rust
-    // storage enum uses its exact string representation.
-    if let Some(rate) = value
-        .get_mut("view")
-        .and_then(Value::as_object_mut)
-        .and_then(|view| view.get_mut("playbackRate"))
-    {
-        if let Some(number) = rate.as_f64() {
-            *rate = serde_json::to_value(PlaybackRate::nearest(number))?;
-        }
-    }
-    Ok(serde_json::from_value(value)?)
-}
-
 fn geometry_values(spec: &SpecV3) -> [f64; 6] {
     [
         spec.wheelbase,
@@ -137,16 +142,14 @@ fn geometry_values(spec: &SpecV3) -> [f64; 6] {
     ]
 }
 
-fn capture_sweep_sample(sim: &mut Sim, dt: f64) -> Evaluation {
+fn capture_sweep_sample_into(sim: &mut Sim, dt: f64, out: &mut Evaluation) {
     let seeds = sim.corner_seed;
     let ratios = sim.corner_ratio;
-    let evaluation = sim.evaluate(dt);
+    sim.evaluate_into(dt, out);
     sim.corner_seed = seeds;
     sim.corner_ratio = ratios;
-    evaluation
 }
 
-#[derive(Clone)]
 struct CompletedSweep {
     request: fs01_physics::sweep::SweepRequest,
     result: fs01_physics::sweep::SweepResult,
@@ -154,30 +157,104 @@ struct CompletedSweep {
     base_effective_step: usize,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SweepApplyInput {
-    run_id: String,
-    cell_index: u32,
-    expected: SweepApplyPrecondition,
+#[inline(never)]
+fn req_obj<'a>(obj: &'a [(String, JVal)], key: &str) -> ApiResult<&'a [(String, JVal)]> {
+    obj_get(obj, key)
+        .and_then(JVal::as_object)
+        .ok_or_else(|| bad_field_err("missing or invalid object field ", key))
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SweepApplyPrecondition {
+#[inline(never)]
+fn req_str<'a>(obj: &'a [(String, JVal)], key: &str) -> ApiResult<&'a str> {
+    obj_get(obj, key)
+        .and_then(JVal::as_str)
+        .ok_or_else(|| bad_field_err("missing or invalid string field ", key))
+}
+
+#[inline(never)]
+fn req_u64(obj: &[(String, JVal)], key: &str) -> ApiResult<u64> {
+    obj_get(obj, key)
+        .and_then(JVal::as_u64)
+        .ok_or_else(|| bad_field_err("missing or invalid integer field ", key))
+}
+
+#[inline(never)]
+fn req_u32(obj: &[(String, JVal)], key: &str) -> ApiResult<u32> {
+    let v = req_u64(obj, key)?;
+    u32::try_from(v).map_err(|_| bad_field_err("integer out of u32 range for ", key))
+}
+
+#[inline(never)]
+fn opt_usize(obj: &[(String, JVal)], key: &str) -> ApiResult<Option<usize>> {
+    match obj_get(obj, key) {
+        None | Some(JVal::Null) => Ok(None),
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .ok_or_else(|| bad_field_err("invalid non-negative integer for ", key))?;
+            usize::try_from(n)
+                .map(Some)
+                .map_err(|_| bad_field_err("integer overflow for ", key))
+        }
+    }
+}
+
+struct SweepApplyInput<'a> {
+    run_id: &'a str,
+    cell_index: u32,
+    expected: SweepApplyPrecondition<'a>,
+}
+
+impl<'a> SweepApplyInput<'a> {
+    fn parse(root: &'a JVal) -> ApiResult<Self> {
+        let obj = root
+            .as_object()
+            .ok_or_else(|| ApiError::bad_config("expected sweepApply JSON object"))?;
+        let exp = req_obj(obj, "expected")?;
+        let rev = req_obj(exp, "revisions")?;
+        Ok(Self {
+            run_id: req_str(obj, "runId")?,
+            cell_index: req_u32(obj, "cellIndex")?,
+            expected: SweepApplyPrecondition {
+                revisions: fs01_physics::sweep::RevisionToken {
+                    geometry_revision: req_u64(rev, "geometryRevision")?,
+                    setup_revision: req_u64(rev, "setupRevision")?,
+                },
+                physics_config_hash: req_str(exp, "physicsConfigHash")?,
+                experiment_config_hash: req_str(exp, "experimentConfigHash")?,
+                input_event_seq: req_u64(exp, "inputEventSeq")?,
+            },
+        })
+    }
+}
+
+struct SweepApplyPrecondition<'a> {
     revisions: fs01_physics::sweep::RevisionToken,
-    physics_config_hash: String,
-    experiment_config_hash: String,
+    physics_config_hash: &'a str,
+    experiment_config_hash: &'a str,
     input_event_seq: u64,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct OpenReplayInput {
     source: String,
     session_id: String,
     replay_session_id: String,
     initial_sample_index: Option<usize>,
+}
+
+impl OpenReplayInput {
+    fn parse(json: &str) -> ApiResult<Self> {
+        let root = json_lite::parse(json)?;
+        let obj = root
+            .as_object()
+            .ok_or_else(|| ApiError::bad_config("expected openReplay JSON object"))?;
+        Ok(Self {
+            source: req_str(obj, "source")?.to_owned(),
+            session_id: req_str(obj, "sessionId")?.to_owned(),
+            replay_session_id: req_str(obj, "replaySessionId")?.to_owned(),
+            initial_sample_index: opt_usize(obj, "initialSampleIndex")?,
+        })
+    }
 }
 
 struct ReplayState {
@@ -189,9 +266,50 @@ struct ReplayState {
     live_evaluation: Evaluation,
 }
 
+#[inline(never)]
+fn build_experiment_sim(
+    config: &RigConfigV3,
+    step_hz: u32,
+    seed: u64,
+    revisions: RevisionToken,
+    record_replay: bool,
+) -> ApiResult<(
+    fs01_physics::sweep::SweepIdentity,
+    ExperimentIdentity,
+    Option<ReplayRecorder>,
+    Box<Sim>,
+)> {
+    let source = config.to_flat_v08();
+    let identity =
+        fs01_physics::sweep::SweepIdentity::new(&source, &config.input, step_hz, seed)
+            .map_err(|error| ApiError::bad_config(error.message))?;
+    let recorder_identity =
+        ExperimentIdentity::new_with_seed(&source, &config.input, step_hz, seed)?;
+    let mut recorder = if record_replay {
+        Some(ReplayRecorder::new(
+            config.input,
+            recorder_identity,
+            revisions,
+        )?)
+    } else {
+        None
+    };
+    let mut sim = Box::new(Sim::new(source));
+    sim.apply_input(config.input);
+    if let Some(recorder) = recorder.as_mut() {
+        recorder.capture(&mut sim)?;
+    }
+    Ok((identity, recorder_identity, recorder, sim))
+}
+
+#[inline(never)]
+fn missing_recorder_err() -> ApiError {
+    ApiError::new("E_NOT_READY", "replay recorder is unavailable")
+}
+
 pub struct SimInstance {
     config: RigConfigV3,
-    sim: Sim,
+    sim: Box<Sim>,
     recorder: Option<ReplayRecorder>,
     replay_identity: ExperimentIdentity,
     initial_input: InputV3,
@@ -202,12 +320,13 @@ pub struct SimInstance {
     step_hz: u32,
     seed: u64,
     identity: fs01_physics::sweep::SweepIdentity,
-    excitation_input: Option<Value>,
-    initial_excitation_input: Option<Value>,
+    excitation_input: Option<JVal>,
+    initial_excitation_input: Option<JVal>,
     completed_sweep: Option<CompletedSweep>,
     frame_seq: u64,
-    frame: FramePair,
-    last_evaluation: Evaluation,
+    frame_core: [f64; CORE_FRAME_SCALAR_COUNT],
+    frame_ext: [f64; EXTENSION_FRAME_SCALAR_COUNT],
+    last_evaluation: Box<Evaluation>,
     replay: Option<ReplayState>,
     startup_warnings: Vec<ConfigWarning>,
 }
@@ -218,6 +337,7 @@ impl SimInstance {
         Self::from_json_with_replay(config_json, step_hz, seed, true)
     }
 
+    #[inline(never)]
     pub fn from_json_with_replay(
         config_json: &str,
         step_hz: u32,
@@ -230,39 +350,30 @@ impl SimInstance {
             ));
         }
         validate_seed(seed)?;
-        let input: Value = serde_json::from_str(config_json)?;
+        let input = json_lite::parse(config_json)?;
         let excitation_input = input
             .get("input")
-            .and_then(Value::as_object)
-            .and_then(|input| input.get("excitation"))
-            .and_then(Value::as_object)
-            .cloned()
-            .map(Value::Object);
-        let normalized = wire::load_config_v3(&input)
-            .map_err(|error| ApiError::bad_config(format!("{error:?}")))?;
-        let config = parse_config_value(normalized.config)?;
-        let source = config.to_flat_v08();
-        let identity =
-            fs01_physics::sweep::SweepIdentity::new(&source, &config.input, step_hz, seed)
-                .map_err(|error| ApiError::bad_config(error.message))?;
-        let recorder_identity =
-            ExperimentIdentity::new_with_seed(&source, &config.input, step_hz, seed)?;
-        let mut recorder = if record_replay {
-            Some(ReplayRecorder::new(
-                config.input,
-                recorder_identity,
-                RevisionToken::default(),
-            )?)
-        } else {
-            None
-        };
-        let mut sim = Sim::new(source);
-        sim.apply_input(config.input);
-        if let Some(recorder) = recorder.as_mut() {
-            recorder.capture(&mut sim)?;
-        }
-        let last_evaluation = sim.capture_committed();
-        let frame = write_frame(&sim, &last_evaluation, 1, RevisionToken::default(), false);
+            .and_then(JVal::as_object)
+            .and_then(|input| obj_get(input, "excitation"))
+            .and_then(JVal::as_object)
+            .map(|object| JVal::Obj(object.to_vec()));
+        let normalized = wire::load_config_v3_lite(&input)
+            .map_err(|error| ApiError::bad_config(error.message))?;
+        let config = normalized.config;
+        let (identity, recorder_identity, recorder, mut sim) =
+            build_experiment_sim(&config, step_hz, seed, RevisionToken::default(), record_replay)?;
+        let last_evaluation = Box::new(sim.capture_committed());
+        let mut frame_core = [0.0; CORE_FRAME_SCALAR_COUNT];
+        let mut frame_ext = [0.0; EXTENSION_FRAME_SCALAR_COUNT];
+        write_frame_words_into(
+            &sim,
+            &last_evaluation,
+            1,
+            RevisionToken::default(),
+            false,
+            &mut frame_core,
+            &mut frame_ext,
+        );
         Ok(Self {
             config,
             sim,
@@ -280,7 +391,8 @@ impl SimInstance {
             excitation_input,
             completed_sweep: None,
             frame_seq: 1,
-            frame,
+            frame_core,
+            frame_ext,
             last_evaluation,
             replay: None,
             startup_warnings: normalized.warnings,
@@ -288,8 +400,13 @@ impl SimInstance {
     }
 
     #[must_use]
-    pub const fn frame(&self) -> &FramePair {
-        &self.frame
+    pub const fn frame_core(&self) -> &[f64; CORE_FRAME_SCALAR_COUNT] {
+        &self.frame_core
+    }
+
+    #[must_use]
+    pub const fn frame_ext(&self) -> &[f64; EXTENSION_FRAME_SCALAR_COUNT] {
+        &self.frame_ext
     }
 
     #[cfg(test)]
@@ -345,18 +462,15 @@ impl SimInstance {
         }
     }
 
-    fn step_fixed(&mut self, dt: f64) -> ApiResult<Evaluation> {
-        if self.recorder.is_some() {
-            let evaluation = {
-                let recorder = self.recorder.as_mut().expect("checked recorder");
-                recorder.step(&mut self.sim, dt)?
-            };
+    fn step_fixed_into(&mut self, dt: f64, out: &mut Evaluation) -> ApiResult<()> {
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.step_into(&mut self.sim, dt, out)?;
             self.sync_timeline_from_recorder();
-            return Ok(evaluation);
+            return Ok(());
         }
 
         let reset_count = self.sim.scheduler.reset_count;
-        let evaluation = self.sim.step(dt);
+        self.sim.step_into(dt, out);
         if self.sim.scheduler.reset_count > reset_count {
             self.segment = self
                 .segment
@@ -374,7 +488,7 @@ impl SimInstance {
             };
             self.next_input_event_seq()?;
         }
-        Ok(evaluation)
+        Ok(())
     }
 
     fn next_frame_seq(&mut self) -> ApiResult<u64> {
@@ -392,30 +506,36 @@ impl SimInstance {
         Ok(next)
     }
 
-    fn publish(&mut self, evaluation: Evaluation) -> ApiResult<()> {
+    fn publish_current(&mut self) -> ApiResult<()> {
         let frame_seq = self.next_frame_seq()?;
-        self.last_evaluation = evaluation;
-        write_frame_into(
+        write_frame_words_into(
             &self.sim,
             &self.last_evaluation,
             frame_seq,
             self.revisions,
             false,
-            &mut self.frame,
+            &mut self.frame_core,
+            &mut self.frame_ext,
         );
         Ok(())
     }
 
+    fn publish(&mut self, evaluation: Evaluation) -> ApiResult<()> {
+        *self.last_evaluation = evaluation;
+        self.publish_current()
+    }
+
     fn publish_replay(&mut self, sim: &Sim, evaluation: Evaluation) -> ApiResult<()> {
         let frame_seq = self.next_frame_seq()?;
-        self.last_evaluation = evaluation;
-        write_frame_into(
+        *self.last_evaluation = evaluation;
+        write_frame_words_into(
             sim,
             &self.last_evaluation,
             frame_seq,
             self.revisions,
             true,
-            &mut self.frame,
+            &mut self.frame_core,
+            &mut self.frame_ext,
         );
         Ok(())
     }
@@ -432,38 +552,68 @@ impl SimInstance {
     }
 
     fn capture_and_publish(&mut self) -> ApiResult<()> {
-        let evaluation = self.sim.capture_committed();
-        self.publish(evaluation)
+        let mut eval_box = Box::new(Evaluation::default());
+        self.sim.capture_committed_into(&mut eval_box);
+        self.last_evaluation = eval_box;
+        self.publish_current()
     }
 
-    fn ack(&self) -> Value {
-        json!({
-            "effectiveStep": self.sim.step_count,
-            "inputEventSeq": self.input_event_seq,
-            "frameSeq": self.frame_seq,
-            "revisions": {
-                "geometryRevision": self.revisions.geometry_revision,
-                "setupRevision": self.revisions.setup_revision,
-            },
-            "physicsConfigHash": hash_hex(&self.identity.physics_config_hash),
-            "experimentConfigHash": hash_hex(&self.identity.experiment_config_hash),
-        })
+    #[inline(never)]
+    fn write_ack_fields(&self, w: &mut JsonWriter) {
+        w.fields_u64(
+            "effectiveStep,inputEventSeq,frameSeq",
+            &[
+                self.sim.step_count as u64,
+                self.input_event_seq,
+                self.frame_seq,
+            ],
+        );
+        w.key("revisions");
+        w.begin_obj();
+        w.fields_u64(
+            "geometryRevision,setupRevision",
+            &[
+                self.revisions.geometry_revision,
+                self.revisions.setup_revision,
+            ],
+        );
+        w.end_obj();
+        w.fields_str(
+            "physicsConfigHash,experimentConfigHash",
+            &[
+                &hash_hex(&self.identity.physics_config_hash),
+                &hash_hex(&self.identity.experiment_config_hash),
+            ],
+        );
     }
 
+    #[inline(never)]
+    fn write_ack(&self, w: &mut JsonWriter) {
+        w.begin_obj();
+        self.write_ack_fields(w);
+        w.end_obj();
+    }
+
+    #[inline(never)]
     pub fn info_json(&self, handle: u32) -> String {
-        json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "handle": handle,
-            "config": wire::config_to_value(&self.config),
-            "stepHz": self.step_hz,
-            "seed": self.seed,
-            "recordReplay": self.recorder.is_some(),
-            "ack": self.ack(),
-            "warnings": self.startup_warnings,
-        })
-        .to_string()
+        let mut w = JsonWriter::with_capacity(2048);
+        w.begin_obj();
+        w.field_u32("protocolVersion", PROTOCOL_VERSION);
+        w.field_u32("handle", handle);
+        w.key("config");
+        wire::write_rig_config_json(&mut w, &self.config);
+        w.field_u32("stepHz", self.step_hz);
+        w.field_u64("seed", self.seed);
+        w.field_bool("recordReplay", self.recorder.is_some());
+        w.key("ack");
+        self.write_ack(&mut w);
+        w.key("warnings");
+        wire::write_warnings_json(&mut w, &self.startup_warnings);
+        w.end_obj();
+        w.finish()
     }
 
+    #[inline(never)]
     pub fn configure(
         &mut self,
         patch_json: &str,
@@ -481,19 +631,13 @@ impl SimInstance {
         if expected != self.revisions {
             return Err(ApiError::new(
                 "E_STALE_REVISION",
-                format!(
-                    "expected {}/{}, current {}/{}",
-                    expected.geometry_revision,
-                    expected.setup_revision,
-                    self.revisions.geometry_revision,
-                    self.revisions.setup_revision
-                ),
+                "expected revision does not match current instance revisions",
             ));
         }
-        let patch: Value = serde_json::from_str(patch_json)?;
-        let normalized = wire::apply_config_patch(&self.config, &patch)
-            .map_err(|error| ApiError::bad_config(format!("{error:?}")))?;
-        let mut next_config = parse_config_value(normalized.config)?;
+        let patch = json_lite::parse(patch_json)?;
+        let normalized = wire::apply_config_patch_lite(&self.config, &patch)
+            .map_err(|error| ApiError::bad_config(error.message))?;
+        let mut next_config = normalized.config;
         next_config.input = self.current_input;
         let physical_changed = next_config.spec != self.config.spec
             || next_config.setup != self.config.setup
@@ -506,34 +650,14 @@ impl SimInstance {
             }
             next_revisions.setup_revision = increment_revision(next_revisions.setup_revision)?;
 
-            let source = next_config.to_flat_v08();
-            let next_identity = fs01_physics::sweep::SweepIdentity::new(
-                &source,
-                &next_config.input,
-                self.step_hz,
-                self.seed,
-            )
-            .map_err(|error| ApiError::bad_config(error.message))?;
-            let recorder_identity = ExperimentIdentity::new_with_seed(
-                &source,
-                &next_config.input,
-                self.step_hz,
-                self.seed,
-            )?;
-            let mut next_recorder = if self.recorder.is_some() {
-                Some(ReplayRecorder::new(
-                    next_config.input,
-                    recorder_identity,
+            let (next_identity, recorder_identity, next_recorder, next_sim) =
+                build_experiment_sim(
+                    &next_config,
+                    self.step_hz,
+                    self.seed,
                     next_revisions,
-                )?)
-            } else {
-                None
-            };
-            let mut next_sim = Sim::new(source);
-            next_sim.apply_input(next_config.input);
-            if let Some(recorder) = next_recorder.as_mut() {
-                recorder.capture(&mut next_sim)?;
-            }
+                    self.recorder.is_some(),
+                )?;
             self.sim = next_sim;
             self.recorder = next_recorder;
             self.replay_identity = recorder_identity;
@@ -548,22 +672,26 @@ impl SimInstance {
         }
         self.config = next_config;
         self.completed_sweep = None;
-        Ok(json!({
-            "config": wire::config_to_value(&self.config),
-            "ack": self.ack(),
-            "warnings": normalized.warnings,
-        })
-        .to_string())
+        let mut w = JsonWriter::with_capacity(2048);
+        w.begin_obj();
+        w.key("config");
+        wire::write_rig_config_json(&mut w, &self.config);
+        w.key("ack");
+        self.write_ack(&mut w);
+        w.key("warnings");
+        wire::write_warnings_json(&mut w, &normalized.warnings);
+        w.end_obj();
+        Ok(w.finish())
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn set_input(&mut self, patch_json: &str) -> ApiResult<String> {
         self.ensure_live()?;
-        let patch: Value = serde_json::from_str(patch_json)?;
-        let normalized = wire::apply_input_patch(&self.current_input, &patch, self.sim.time)
-            .map_err(|error| ApiError::bad_config(format!("{error:?}")))?;
-        let input: InputV3 = serde_json::from_value(normalized.input)?;
-        if self.recorder.is_some() {
-            let recorder = self.recorder.as_mut().expect("checked recorder");
+        let patch = json_lite::parse(patch_json)?;
+        let normalized = wire::apply_input_patch_lite(&self.current_input, &patch, self.sim.time)
+            .map_err(|error| ApiError::bad_config(error.message))?;
+        let input = normalized.input;
+        if let Some(recorder) = self.recorder.as_mut() {
             recorder.input(&mut self.sim, input)?;
             self.sync_timeline_from_recorder();
         } else {
@@ -573,8 +701,8 @@ impl SimInstance {
         }
         self.excitation_input = if input.excitation.is_some() {
             match patch.get("excitation") {
-                Some(Value::Object(object)) => Some(Value::Object(object.clone())),
-                Some(Value::Null) => None,
+                Some(JVal::Obj(object)) => Some(JVal::Obj(object.clone())),
+                Some(JVal::Null) => None,
                 _ => self.excitation_input.clone(),
             }
         } else {
@@ -583,13 +711,21 @@ impl SimInstance {
         self.config.input = input;
         self.capture_and_publish()?;
         self.completed_sweep = None;
-        Ok(json!({
-            "input": input,
-            "effectiveLoop": normalized.effective_loop,
-            "ack": self.ack(),
-            "warnings": normalized.warnings,
-        })
-        .to_string())
+        let mut w = JsonWriter::with_capacity(1024);
+        w.begin_obj();
+        w.key("input");
+        wire::write_input_json(&mut w, &input);
+        w.key("effectiveLoop");
+        match normalized.effective_loop {
+            Some(v) => w.bool(v),
+            None => w.null(),
+        }
+        w.key("ack");
+        self.write_ack(&mut w);
+        w.key("warnings");
+        wire::write_warnings_json(&mut w, &normalized.warnings);
+        w.end_obj();
+        Ok(w.finish())
     }
 
     fn ensure_steppable(&self) -> ApiResult<()> {
@@ -602,23 +738,26 @@ impl SimInstance {
         }
     }
 
+    #[inline(never)]
     pub fn step(&mut self, substeps: u32) -> ApiResult<u32> {
         self.ensure_live()?;
         self.ensure_steppable()?;
         let dt = 1.0 / f64::from(self.step_hz);
-        let mut evaluation = self.last_evaluation;
-        for _ in 0..substeps {
-            evaluation = self.step_fixed(dt)?;
-        }
         if substeps > 0 {
+            let mut eval_box = Box::new(Evaluation::default());
+            for _ in 0..substeps {
+                self.step_fixed_into(dt, &mut eval_box)?;
+            }
+            self.last_evaluation = eval_box;
             self.config.input = self.current_input;
-            self.publish(evaluation)?;
+            self.publish_current()?;
         }
         Ok(substeps)
     }
 
     /// Converts wall-clock time to bounded fixed steps, executes them, and
     /// updates the same scheduler counters as Sim::advance.
+    #[inline(never)]
     pub fn plan_step(&mut self, frame_dt_seconds: f64) -> ApiResult<u32> {
         self.ensure_live()?;
         self.ensure_steppable()?;
@@ -640,9 +779,9 @@ impl SimInstance {
         }
         let dt = 1.0 / f64::from(self.step_hz);
         let mut steps = 0_usize;
-        let mut evaluation = self.last_evaluation;
+        let mut eval_box = Box::new(Evaluation::default());
         while self.sim.scheduler.accumulator >= dt && steps < SIM_MAX_SUBSTEPS {
-            evaluation = self.step_fixed(dt)?;
+            self.step_fixed_into(dt, &mut eval_box)?;
             self.sim.scheduler.accumulator -= dt;
             steps += 1;
         }
@@ -664,8 +803,9 @@ impl SimInstance {
             self.sim.scheduler.time_scale = 1.0;
         }
         if steps > 0 {
+            self.last_evaluation = eval_box;
             self.config.input = self.current_input;
-            self.publish(evaluation)?;
+            self.publish_current()?;
         }
         Ok(steps as u32)
     }
@@ -674,21 +814,21 @@ impl SimInstance {
         self.identity
     }
 
-    fn command_ack(&self, command: &str) -> Value {
-        let mut ack = self.ack();
-        if let Some(object) = ack.as_object_mut() {
-            object.insert("command".to_owned(), json!(command));
-            object.insert("applied".to_owned(), json!(true));
-            object.insert("warnings".to_owned(), json!([]));
-        }
-        ack
+    #[inline(never)]
+    fn write_command_ack_prefix(&self, w: &mut JsonWriter, command: &str) {
+        self.write_ack_fields(w);
+        w.field_str("command", command);
+        w.field_bool("applied", true);
+        w.key("warnings");
+        w.begin_arr();
+        w.end_arr();
     }
 
+    #[inline(never)]
     fn reset_with_input(&mut self, input: InputV3, full: bool) -> ApiResult<String> {
         self.ensure_live()?;
         let source = self.config.to_flat_v08();
-        if self.recorder.is_some() {
-            let recorder = self.recorder.as_mut().expect("checked recorder");
+        if let Some(recorder) = self.recorder.as_mut() {
             recorder.reset(&mut self.sim, source, input, false)?;
             recorder.capture(&mut self.sim)?;
             self.sync_timeline_from_recorder();
@@ -708,9 +848,11 @@ impl SimInstance {
         }
         self.completed_sweep = None;
         self.capture_and_publish()?;
-        Ok(self
-            .command_ack(if full { "reset" } else { "resetDynamics" })
-            .to_string())
+        let mut w = JsonWriter::with_capacity(512);
+        w.begin_obj();
+        self.write_command_ack_prefix(&mut w, if full { "reset" } else { "resetDynamics" });
+        w.end_obj();
+        Ok(w.finish())
     }
 
     pub fn reset(&mut self) -> ApiResult<String> {
@@ -721,6 +863,28 @@ impl SimInstance {
         self.reset_with_input(self.current_input, false)
     }
 
+    pub(crate) fn commit_sweep_result(
+        &mut self,
+        request: fs01_physics::sweep::SweepRequest,
+        grid: fs01_physics::sweep::SweepGrid,
+        result: fs01_physics::sweep::SweepResult,
+    ) {
+        self.completed_sweep = if result.status == fs01_physics::sweep::SweepRunStatus::Completed
+            && result.completed_count == grid.len()
+        {
+            Some(CompletedSweep {
+                request,
+                result,
+                grid,
+                base_effective_step: self.sim.step_count,
+            })
+        } else {
+            None
+        };
+    }
+
+    #[cfg(test)]
+    #[inline(never)]
     pub fn store_sweep_result(
         &mut self,
         request: fs01_physics::sweep::SweepRequest,
@@ -770,6 +934,7 @@ impl SimInstance {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn register_sweep_result(
         &mut self,
         request: fs01_physics::sweep::SweepRequest,
@@ -779,50 +944,51 @@ impl SimInstance {
         self.store_sweep_result(request, result)
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn sweep_apply(&mut self, request_json: &str) -> ApiResult<String> {
         self.ensure_live()?;
-        let apply: SweepApplyInput = serde_json::from_str(request_json)?;
-        let completed = self.completed_sweep.clone().ok_or_else(|| {
-            ApiError::new(
+        let root = json_lite::parse(request_json)?;
+        let apply = SweepApplyInput::parse(&root)?;
+        let completed = self.completed_sweep.as_ref().ok_or_else(|| {
+            ApiError::msg(
                 "E_STALE_REVISION",
                 "no completed sweep is retained for this session",
             )
         })?;
         let request = &completed.request;
         let result = &completed.result;
+        self.validate_sweep_request(request).map_err(|err| {
+            ApiError::new(
+                if err.code == "E_BUSY" { "E_BUSY" } else { "E_STALE_REVISION" },
+                "sweepApply base, identity, revisions, or input timeline is stale",
+            )
+        })?;
         let current_physics = hash_hex(&self.identity.physics_config_hash);
         let current_experiment = hash_hex(&self.identity.experiment_config_hash);
         let current_matches = apply.run_id == request.run_id
             && apply.expected.revisions.geometry_revision == self.revisions.geometry_revision
             && apply.expected.revisions.setup_revision == self.revisions.setup_revision
-            && request.base_revisions.geometry_revision == self.revisions.geometry_revision
-            && request.base_revisions.setup_revision == self.revisions.setup_revision
             && apply.expected.physics_config_hash == current_physics
             && apply.expected.experiment_config_hash == current_experiment
             && result.physics_config_hash == current_physics
             && result.experiment_config_hash == current_experiment
             && apply.expected.input_event_seq == self.input_event_seq
-            && request.base_input_event_seq == self.input_event_seq
-            && self.sim.step_count == completed.base_effective_step
-            && request.base.input == self.current_input
-            && request.base.spec == self.config.spec
-            && request.base.setup == self.config.setup
-            && request.base.condition == self.config.condition;
+            && self.sim.step_count == completed.base_effective_step;
         if !current_matches {
-            return Err(ApiError::new(
+            return Err(ApiError::msg(
                 "E_STALE_REVISION",
                 "sweepApply base, identity, revisions, or input timeline is stale",
             ));
         }
         let index = apply.cell_index as usize;
         if index >= completed.grid.len() {
-            return Err(ApiError::new(
+            return Err(ApiError::msg(
                 "E_SWEEP_INVALID",
                 "cellIndex is outside the sweep grid",
             ));
         }
         if result.cell_status.get(index).copied() != Some(0) {
-            return Err(ApiError::new(
+            return Err(ApiError::msg(
                 "E_SWEEP_INVALID",
                 "sweep cell is not a successful applicable cell",
             ));
@@ -845,11 +1011,20 @@ impl SimInstance {
             && stored_trim.max_lat_g.to_bits() == cell.trim.max_lat_g.to_bits()
             && stored_trim.limit_axle == cell.trim.limit_axle;
         if cell.status != fs01_physics::sweep::CellStatus::Ok || !metrics_match || !trim_match {
-            return Err(ApiError::new(
+            return Err(ApiError::msg(
                 "E_SWEEP_INVALID",
                 "retained sweep cell does not match a fresh real execution",
             ));
         }
+
+        let (total_steps, active_steps, tail_steps, grid_samples, grid_dt, sample_stride) = (
+            completed.grid.total_steps,
+            completed.grid.active_steps,
+            completed.grid.tail_steps,
+            completed.grid.sample_count,
+            completed.grid.dt,
+            completed.grid.sample_stride,
+        );
 
         // This constructor starts from request.base and writes exactly the two
         // selected axes. View and current input are session state, not sweep axes.
@@ -864,33 +1039,14 @@ impl SimInstance {
         // field. A stale cell, failed trim, recorder error or non-finite run thus
         // leaves the current car and its timeline untouched.
         let source = next_config.to_flat_v08();
-        let next_identity = fs01_physics::sweep::SweepIdentity::new(
-            &source,
-            &next_config.input,
-            self.step_hz,
-            self.seed,
-        )
-        .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.message))?;
-        let recorder_identity = ExperimentIdentity::new_with_seed(
-            &source,
-            &next_config.input,
-            self.step_hz,
-            self.seed,
-        )?;
-        let mut next_recorder = if self.recorder.is_some() {
-            Some(ReplayRecorder::new(
-                next_config.input,
-                recorder_identity,
+        let (next_identity, recorder_identity, mut next_recorder, mut next_sim) =
+            build_experiment_sim(
+                &next_config,
+                self.step_hz,
+                self.seed,
                 next_revisions,
-            )?)
-        } else {
-            None
-        };
-        let mut next_sim = Sim::new(source);
-        next_sim.apply_input(next_config.input);
-        if let Some(recorder) = next_recorder.as_mut() {
-            recorder.capture(&mut next_sim)?;
-        }
+                self.recorder.is_some(),
+            )?;
 
         // sweepApply creates a new experiment, then performs an explicit t=0
         // reset and trimApply. Both events belong to the new timeline.
@@ -909,7 +1065,7 @@ impl SimInstance {
             &TrimInput::new(&next_sim.reference.source).with_reference(&next_sim.reference),
         );
         if !trim.feasible {
-            return Err(ApiError::new(
+            return Err(ApiError::msg(
                 "E_SWEEP_INVALID",
                 "a successful sweep cell must remain trim-feasible during apply",
             ));
@@ -929,30 +1085,29 @@ impl SimInstance {
                 .map_or(0, |event| event.event_seq);
         }
 
-        let mut evaluation = next_sim.capture_committed();
+        let mut eval_box = Box::new(Evaluation::default());
+        next_sim.capture_committed_into(&mut eval_box);
         let mut sample_count = 0_usize;
-        for step in 1..=completed.grid.total_steps {
-            evaluation = if let Some(recorder) = next_recorder.as_mut() {
-                recorder.step(&mut next_sim, completed.grid.dt)?
+        for step in 1..=total_steps {
+            if let Some(recorder) = next_recorder.as_mut() {
+                recorder.step_into(&mut next_sim, grid_dt, &mut eval_box)?;
             } else {
-                next_sim.step(completed.grid.dt)
-            };
+                next_sim.step_into(grid_dt, &mut eval_box);
+            }
             if next_sim.solver_failed || !next_sim.flags.finite {
                 return Err(ApiError::numerics(
                     "sweepApply integration stopped after a failed/non-finite frame",
                 ));
             }
-            if step % completed.grid.sample_stride == 0 {
+            if step % sample_stride == 0 {
                 // Match execute_cell's sample-boundary evaluation exactly. The
                 // shared CellStatistics pass above remains the sole metric math.
-                evaluation = capture_sweep_sample(&mut next_sim, completed.grid.dt);
+                capture_sweep_sample_into(&mut next_sim, grid_dt, &mut eval_box);
                 sample_count += 1;
             }
         }
-        if next_sim.step_count != completed.grid.total_steps
-            || sample_count != completed.grid.sample_count
-        {
-            return Err(ApiError::new(
+        if next_sim.step_count != total_steps || sample_count != grid_samples {
+            return Err(ApiError::msg(
                 "E_INTERNAL",
                 "sweepApply did not execute the captured grid steps and samples",
             ));
@@ -968,20 +1123,13 @@ impl SimInstance {
         let next_frame_seq = self
             .frame_seq
             .checked_add(1)
-            .ok_or_else(|| ApiError::new("E_SESSION_EXPIRED", "frame sequence overflow"))?;
+            .ok_or_else(|| ApiError::msg("E_SESSION_EXPIRED", "frame sequence overflow"))?;
         if next_frame_seq >= MAX_SAFE_INTEGER {
-            return Err(ApiError::new(
+            return Err(ApiError::msg(
                 "E_SESSION_EXPIRED",
                 "start a new session before frameSeq reaches 2^53-1",
             ));
         }
-        let next_frame = write_frame(
-            &next_sim,
-            &evaluation,
-            next_frame_seq,
-            next_revisions,
-            false,
-        );
         let initial_excitation_input = self.excitation_input.clone();
 
         self.config = next_config;
@@ -997,21 +1145,48 @@ impl SimInstance {
         self.revisions = next_revisions;
         self.completed_sweep = None;
         self.frame_seq = next_frame_seq;
-        self.frame = next_frame;
-        self.last_evaluation = evaluation;
-        let mut ack = self.command_ack("sweepApply");
-        if let Some(object) = ack.as_object_mut() {
-            object.insert("cellIndex".to_owned(), json!(index));
-            object.insert("metrics".to_owned(), json!(cell.metrics));
-            object.insert("trim".to_owned(), json!(cell.trim));
-            object.insert("totalSteps".to_owned(), json!(completed.grid.total_steps));
-            object.insert("activeSteps".to_owned(), json!(completed.grid.active_steps));
-            object.insert("tailSteps".to_owned(), json!(completed.grid.tail_steps));
-            object.insert("sampleCount".to_owned(), json!(sample_count));
-        }
-        Ok(ack.to_string())
+        self.last_evaluation = eval_box;
+        write_frame_words_into(
+            &self.sim,
+            &self.last_evaluation,
+            next_frame_seq,
+            next_revisions,
+            false,
+            &mut self.frame_core,
+            &mut self.frame_ext,
+        );
+        let mut w = JsonWriter::with_capacity(1024);
+        w.begin_obj();
+        self.write_command_ack_prefix(&mut w, "sweepApply");
+        w.field_usize("cellIndex", index);
+        w.key("metrics");
+        w.f64_slice(&cell.metrics);
+        w.key("trim");
+        w.begin_obj();
+        w.field_f64("achievedLatG", cell.trim.achieved_lat_g);
+        w.field_f64("maxLatG", cell.trim.max_lat_g);
+        w.field_opt_str(
+            "limitAxle",
+            cell.trim.limit_axle.map(|axle| match axle {
+                LimitAxle::Front => "front",
+                LimitAxle::Rear => "rear",
+            }),
+        );
+        w.end_obj();
+        w.fields_u64(
+            "totalSteps,activeSteps,tailSteps,sampleCount",
+            &[
+                total_steps as u64,
+                active_steps as u64,
+                tail_steps as u64,
+                sample_count as u64,
+            ],
+        );
+        w.end_obj();
+        Ok(w.finish())
     }
 
+    #[inline(never)]
     pub fn validate_sweep_request(
         &self,
         request: &fs01_physics::sweep::SweepRequest,
@@ -1056,41 +1231,46 @@ impl SimInstance {
         Ok(state)
     }
 
+    #[inline(never)]
     fn replay_info(&self) -> ApiResult<String> {
         let state = self
             .replay
             .as_ref()
             .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
-        let sample = self
-            .recorder
-            .as_ref()
-            .expect("replay recorder")
+        let recorder = self.recorder.as_ref().ok_or_else(missing_recorder_err)?;
+        let sample = recorder
             .ring
             .get(state.sample_index)
             .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "replay cursor is out of range"))?;
         let snapshot = &sample.snapshot;
-        Ok(json!({
-            "replaySessionId": state.replay_session_id,
-            "sessionId": state.session_id,
-            "source": state.source,
-            "active": true,
-            "sampleIndex": state.sample_index,
-            "sampleCount": self.recorder.as_ref().expect("replay recorder").ring.len(),
-            "segment": sample.segment,
-            "t": snapshot.t,
-            "liveTime": state.session.live_time,
-            "stepCount": snapshot.step_count,
-            "inputEventSeq": snapshot.input_event_seq,
-            "revisions": {
-                "geometryRevision": snapshot.revisions.geometry_revision,
-                "setupRevision": snapshot.revisions.setup_revision,
-            },
-            "physicsConfigHash": hash_hex(&self.identity.physics_config_hash),
-            "experimentConfigHash": hash_hex(&self.identity.experiment_config_hash),
-        })
-        .to_string())
+        let mut w = JsonWriter::with_capacity(768);
+        w.begin_obj();
+        w.field_str("replaySessionId", &state.replay_session_id);
+        w.field_str("sessionId", &state.session_id);
+        w.field_str("source", &state.source);
+        w.field_bool("active", true);
+        w.field_usize("sampleIndex", state.sample_index);
+        w.field_usize("sampleCount", recorder.ring.len());
+        w.field_u32("segment", sample.segment);
+        w.field_f64("t", snapshot.t);
+        w.field_f64("liveTime", state.session.live_time);
+        w.field_usize("stepCount", snapshot.step_count);
+        w.field_u64("inputEventSeq", snapshot.input_event_seq);
+        w.key("revisions");
+        w.begin_obj();
+        w.field_u64("geometryRevision", snapshot.revisions.geometry_revision);
+        w.field_u64("setupRevision", snapshot.revisions.setup_revision);
+        w.end_obj();
+        w.field_str("physicsConfigHash", &hash_hex(&self.identity.physics_config_hash));
+        w.field_str(
+            "experimentConfigHash",
+            &hash_hex(&self.identity.experiment_config_hash),
+        );
+        w.end_obj();
+        Ok(w.finish())
     }
 
+    #[inline(never)]
     pub fn open_replay(&mut self, request_json: &str) -> ApiResult<String> {
         self.ensure_live()?;
         if self.recorder.is_none() {
@@ -1099,7 +1279,7 @@ impl SimInstance {
                 "recordReplay=false disables the live ring",
             ));
         }
-        let request: OpenReplayInput = serde_json::from_str(request_json)?;
+        let request = OpenReplayInput::parse(request_json)?;
         if request.source != "live-ring" {
             return Err(ApiError::new(
                 "E_REPLAY_INCOMPATIBLE",
@@ -1111,31 +1291,27 @@ impl SimInstance {
                 "sessionId and replaySessionId must be non-empty",
             ));
         }
-        let index = request.initial_sample_index.unwrap_or_else(|| {
-            self.recorder
-                .as_ref()
-                .expect("replay recorder")
-                .ring
-                .len()
-                .saturating_sub(1)
-        });
-        if index >= self.recorder.as_ref().expect("replay recorder").ring.len() {
+        let ring_len = self
+            .recorder
+            .as_ref()
+            .ok_or_else(missing_recorder_err)?
+            .ring
+            .len();
+        let index = request
+            .initial_sample_index
+            .unwrap_or_else(|| ring_len.saturating_sub(1));
+        if index >= ring_len {
             return Err(ApiError::new(
                 "E_BAD_SEQUENCE",
                 "initialSampleIndex is outside the live ring",
             ));
         }
-        let mut session = ReplaySession::open(
-            self.recorder.as_mut().expect("replay recorder"),
-            &mut self.sim,
-        )?;
-        let scratch = match session.seek(self.recorder.as_ref().expect("replay recorder"), index) {
+        let recorder = self.recorder.as_mut().ok_or_else(missing_recorder_err)?;
+        let mut session = ReplaySession::open(recorder, &mut self.sim)?;
+        let scratch = match session.seek(recorder, index) {
             Ok(scratch) => scratch,
             Err(error) => {
-                session.close(
-                    self.recorder.as_mut().expect("replay recorder"),
-                    &mut self.sim,
-                )?;
+                session.close(recorder, &mut self.sim)?;
                 return Err(error.into());
             }
         };
@@ -1145,12 +1321,13 @@ impl SimInstance {
             replay_session_id: request.replay_session_id,
             source: request.source,
             sample_index: index,
-            live_evaluation: self.last_evaluation,
+            live_evaluation: *self.last_evaluation,
         });
         self.publish_replay(&scratch.sim, scratch.evaluation)?;
         self.replay_info()
     }
 
+    #[inline(never)]
     pub fn seek_replay(&mut self, replay_session_id: &str, sample_index: u32) -> ApiResult<String> {
         let scratch = {
             let state = self
@@ -1164,7 +1341,7 @@ impl SimInstance {
                 ));
             }
             let scratch = state.session.seek(
-                self.recorder.as_ref().expect("replay recorder"),
+                self.recorder.as_ref().ok_or_else(missing_recorder_err)?,
                 sample_index as usize,
             )?;
             state.sample_index = sample_index as usize;
@@ -1174,6 +1351,7 @@ impl SimInstance {
         self.replay_info()
     }
 
+    #[inline(never)]
     fn step_replay(&mut self, replay_session_id: &str, forward: bool) -> ApiResult<String> {
         let scratch = {
             let state = self
@@ -1186,14 +1364,11 @@ impl SimInstance {
                     "replaySessionId does not match the active session",
                 ));
             }
+            let recorder = self.recorder.as_ref().ok_or_else(missing_recorder_err)?;
             let scratch = if forward {
-                state
-                    .session
-                    .step_forward(self.recorder.as_ref().expect("replay recorder"))?
+                state.session.step_forward(recorder)?
             } else {
-                state
-                    .session
-                    .step_backward(self.recorder.as_ref().expect("replay recorder"))?
+                state.session.step_backward(recorder)?
             };
             state.sample_index = if forward {
                 state.sample_index.checked_add(1)
@@ -1215,36 +1390,45 @@ impl SimInstance {
         self.step_replay(replay_session_id, false)
     }
 
+    #[inline(never)]
     pub fn close_replay(&mut self, replay_session_id: &str) -> ApiResult<String> {
         self.replay_state(replay_session_id)?;
-        let mut state = self.replay.take().expect("checked replay state");
-        let report = state.session.close(
-            self.recorder.as_mut().expect("replay recorder"),
-            &mut self.sim,
-        )?;
+        let recorder = self.recorder.as_mut().ok_or_else(missing_recorder_err)?;
+        let mut state = self
+            .replay
+            .take()
+            .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
+        let report = state.session.close(recorder, &mut self.sim)?;
         self.publish(state.live_evaluation)?;
-        Ok(json!({
-            "bitwiseIdentical": report.bitwise_identical,
-            "ack": self.ack(),
-        })
-        .to_string())
+        let mut w = JsonWriter::with_capacity(512);
+        w.begin_obj();
+        w.field_bool("bitwiseIdentical", report.bitwise_identical);
+        w.key("ack");
+        self.write_ack(&mut w);
+        w.end_obj();
+        Ok(w.finish())
     }
 
+    #[inline(never)]
     pub fn trim_json(&self) -> String {
         let result = compute_trim(
             &TrimInput::new(&self.sim.reference.source).with_reference(&self.sim.reference),
         );
-        json!({
-            "result": crate::snapshot::trim_to_value(&result),
-            "ack": self.ack(),
-        })
-        .to_string()
+        let mut w = JsonWriter::with_capacity(1024);
+        w.begin_obj();
+        w.key("result");
+        crate::snapshot::write_trim_json(&mut w, &result);
+        w.key("ack");
+        self.write_ack(&mut w);
+        w.end_obj();
+        w.finish()
     }
 
+    #[inline(never)]
     pub fn capture_snapshot_json(&mut self) -> ApiResult<String> {
         self.ensure_live()?;
         let snapshot = self.capture_snapshot_state()?;
-        if snapshot.t != self.frame.core.sim_time
+        if snapshot.t != self.frame_core[1]
             || snapshot.revisions != self.revisions
             || snapshot.step_count != self.sim.step_count
         {
@@ -1253,15 +1437,15 @@ impl SimInstance {
                 "snapshot and displayed frame belong to different instants",
             ));
         }
-        Ok(crate::snapshot::telemetry_to_value(
+        Ok(crate::snapshot::telemetry_to_json(
             &snapshot,
             &self.identity,
             self.excitation_input.as_ref(),
             self.frame_seq,
-            &self.frame,
+            &self.frame_core,
+            &self.frame_ext,
             &self.last_evaluation,
-        )
-        .to_string())
+        ))
     }
 
     #[cfg(test)]
@@ -1446,10 +1630,11 @@ mod tests {
         let trim = compute_trim(&TrimInput::new(&source).with_reference(&reference.reference));
         reference.apply_trim(&trim);
         reference.apply_input(request.base.input);
+        let mut tmp_eval = Evaluation::default();
         for step in 1..=grid.total_steps {
-            let _ = reference.step(grid.dt);
+            reference.step_into(grid.dt, &mut tmp_eval);
             if step % grid.sample_stride == 0 {
-                let _ = capture_sweep_sample(&mut reference, grid.dt);
+                capture_sweep_sample_into(&mut reference, grid.dt, &mut tmp_eval);
             }
         }
         reference.scheduler.reset_count = 1;

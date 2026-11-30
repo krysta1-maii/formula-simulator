@@ -1,7 +1,29 @@
 #![cfg(target_arch = "wasm32")]
 
 use js_sys::{Float64Array, Object, Reflect};
-use wasm_bindgen::prelude::*;
+use wasm_bindgen::{prelude::*, JsCast};
+
+#[inline(never)]
+pub(crate) fn copy_f64_from_js(dst: &mut [f64], src: &Float64Array) {
+    let mem: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+    let view = Float64Array::new_with_byte_offset_and_length(
+        &mem.buffer(),
+        dst.as_mut_ptr() as u32,
+        dst.len() as u32,
+    );
+    view.set(src, 0);
+}
+
+#[inline(never)]
+pub(crate) fn copy_f64_to_js(dst: &Float64Array, src: &[f64]) {
+    let mem: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
+    let view = Float64Array::new_with_byte_offset_and_length(
+        &mem.buffer(),
+        src.as_ptr() as u32,
+        src.len() as u32,
+    );
+    dst.set(&view, 0);
+}
 
 use crate::{
     frame::{CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_SCALAR_COUNT},
@@ -9,6 +31,7 @@ use crate::{
     registry,
 };
 
+#[inline(never)]
 fn error_value(error: ApiError) -> JsValue {
     let object = Object::new();
     let _ = Reflect::set(
@@ -29,6 +52,7 @@ fn error_value(error: ApiError) -> JsValue {
     object.into()
 }
 
+#[inline(never)]
 fn invalid_frame(message: &'static str) -> JsValue {
     error_value(ApiError::new("E_BAD_FRAME_VIEW", message))
 }
@@ -111,9 +135,9 @@ pub fn wasm_export_frame(
         ));
     }
     registry::with_instance(handle, |instance| {
-        core.copy_from(&instance.frame().core.to_words());
-        extension.copy_from(&instance.frame().extension.to_words());
-        Ok(instance.frame().core.frame_seq)
+        copy_f64_to_js(core, instance.frame_core());
+        copy_f64_to_js(extension, instance.frame_ext());
+        Ok(instance.frame_core()[0])
     })
     .map_err(error_value)
 }
@@ -121,7 +145,7 @@ pub fn wasm_export_frame(
 #[wasm_bindgen(js_name = core_frame_ptr)]
 pub fn wasm_core_frame_ptr(handle: u32) -> Result<u32, JsValue> {
     registry::with_instance(handle, |instance| {
-        Ok(core::ptr::from_ref(&instance.frame().core) as u32)
+        Ok(instance.frame_core().as_ptr() as u32)
     })
     .map_err(error_value)
 }
@@ -129,7 +153,7 @@ pub fn wasm_core_frame_ptr(handle: u32) -> Result<u32, JsValue> {
 #[wasm_bindgen(js_name = extension_frame_ptr)]
 pub fn wasm_extension_frame_ptr(handle: u32) -> Result<u32, JsValue> {
     registry::with_instance(handle, |instance| {
-        Ok(core::ptr::from_ref(&instance.frame().extension) as u32)
+        Ok(instance.frame_ext().as_ptr() as u32)
     })
     .map_err(error_value)
 }
@@ -241,9 +265,22 @@ pub fn wasm_run_sweep_cell_detached(
 pub fn wasm_register_sweep_result(
     handle: u32,
     request_json: &str,
-    result_json: &str,
+    run_id: &str,
+    status_code: u32,
+    completed_count: u32,
+    packed_words: &Float64Array,
 ) -> Result<bool, JsValue> {
-    crate::sweep::register_sweep_result(handle, request_json, result_json).map_err(error_value)
+    let mut words = vec![0.0_f64; packed_words.length() as usize];
+    copy_f64_from_js(&mut words, packed_words);
+    crate::sweep::register_sweep_result_packed(
+        handle,
+        request_json,
+        run_id,
+        status_code,
+        completed_count,
+        &words,
+    )
+    .map_err(error_value)
 }
 
 #[wasm_bindgen(js_name = prepare_sweep_cell)]

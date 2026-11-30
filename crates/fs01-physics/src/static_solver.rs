@@ -328,6 +328,7 @@ struct StaticEvaluation {
     mz: Scalar,
 }
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn evaluate_static(
     h: Scalar,
     p: Scalar,
@@ -394,10 +395,8 @@ pub fn effective_torsion_rate(k: Scalar, base_load: Scalar, dth: Scalar, d2: Sca
     effective / (dth * dth)
 }
 
-#[must_use]
-pub fn build_base_suspension(source: &FlatStateV08) -> SuspensionGeometry {
-    let dims = compute_dims(source);
-    let wheels = [
+fn make_wheels(dims: &Dims) -> [Wheel; 4] {
+    [
         Wheel {
             index: 0,
             front: true,
@@ -426,7 +425,13 @@ pub fn build_base_suspension(source: &FlatStateV08) -> SuspensionGeometry {
             z: dims.z_r,
             z_sign: 1.0,
         },
-    ];
+    ]
+}
+
+#[must_use]
+pub fn build_base_suspension(source: &FlatStateV08) -> SuspensionGeometry {
+    let dims = compute_dims(source);
+    let wheels = make_wheels(&dims);
     suspension_build(&dims, &wheels)
 }
 
@@ -434,6 +439,7 @@ pub fn compute_static(source: &FlatStateV08) -> StaticReference {
     compute_static_with_suspension(source, None)
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn compute_static_with_suspension(
     source: &FlatStateV08,
     prebuilt_suspension: Option<SuspensionGeometry>,
@@ -502,36 +508,7 @@ pub fn compute_static_with_suspension(
     let t = -cg_design_y / frame.gravity_local.y;
     let px = x_cg + t * frame.gravity_local.x;
     let pz = z_cg + t * frame.gravity_local.z;
-    let wheels = [
-        Wheel {
-            index: 0,
-            front: true,
-            x: dims.x_f,
-            z: -dims.z_f,
-            z_sign: -1.0,
-        },
-        Wheel {
-            index: 1,
-            front: true,
-            x: dims.x_f,
-            z: dims.z_f,
-            z_sign: 1.0,
-        },
-        Wheel {
-            index: 2,
-            front: false,
-            x: dims.x_r,
-            z: -dims.z_r,
-            z_sign: -1.0,
-        },
-        Wheel {
-            index: 3,
-            front: false,
-            x: dims.x_r,
-            z: dims.z_r,
-            z_sign: 1.0,
-        },
-    ];
+    let wheels = make_wheels(&dims);
     let front_pct = source.front_weight_pct / 100.0;
     let front_axle = total_weight * front_pct;
     let rear_axle = total_weight - front_axle;
@@ -543,13 +520,12 @@ pub fn compute_static_with_suspension(
         rear_axle * (1.0 - right_share_r),
         rear_axle * right_share_r,
     ];
-    let spring_rates = wheels.map(|wheel| {
-        (if wheel.front {
-            source.wheel_rate_f
-        } else {
-            source.wheel_rate_r
-        }) * 1000.0
-    });
+    let spring_rates = [
+        source.wheel_rate_f * 1000.0,
+        source.wheel_rate_f * 1000.0,
+        source.wheel_rate_r * 1000.0,
+        source.wheel_rate_r * 1000.0,
+    ];
     let arb_rate = Pair {
         front: (source.arb_front / 100.0) * ARB_MAX_RATE_FRONT,
         rear: (source.arb_rear / 100.0) * ARB_MAX_RATE_REAR,
@@ -608,7 +584,7 @@ pub fn compute_static_with_suspension(
             1.5,
         ),
     };
-    let corner_mass = base_loads.map(|value| value / GRAVITY);
+    let corner_mass = core::array::from_fn(|i| base_loads[i] / GRAVITY);
     let mut critical_damping = [0.0; 4];
     let mut damper_rate_wheel = [0.0; 4];
     for i in 0..4 {
@@ -627,9 +603,21 @@ pub fn compute_static_with_suspension(
         Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), design_pitch)
     };
     let design_body_pos = Vec3::new(0.0, design_heave, 0.0);
-    let design_level: [CornerSolution; 4] = suspension
-        .corners
-        .map(|corner| solve_corner(&corner, design_body_pos, design_quat, 0.0, None, true, 0.0));
+    let design_nb = crate::suspension::body_normal(design_quat);
+    let mut design_level = [CornerSolution::empty(); 4];
+    for (i, slot) in design_level.iter_mut().enumerate() {
+        crate::suspension::solve_corner_into(
+            &suspension.corners[i],
+            design_body_pos,
+            design_quat,
+            design_nb,
+            0.0,
+            None,
+            true,
+            0.0,
+            slot,
+        );
+    }
     let mut corner_ratio = [0.0; 4];
     let mut corner_dtheta = [0.0; 4];
     for i in 0..4 {
@@ -653,35 +641,42 @@ pub fn compute_static_with_suspension(
     };
     let eps = 1e-4;
     let mut corner_d2 = [0.0; 4];
+    let mut tmp_sol = CornerSolution::empty();
     for i in 0..4 {
         let solution = &design_level[i];
         if !solution.ok || !solution.d_theta_dy.is_some_and(|value| value.is_finite()) {
             continue;
         }
-        let hi = solve_corner(
+        crate::suspension::solve_corner_into(
             &suspension.corners[i],
             Vec3::new(0.0, design_heave + eps, 0.0),
             design_quat,
+            design_nb,
             0.0,
             Some(solution.seed),
             true,
             0.0,
+            &mut tmp_sol,
         );
-        let lo = solve_corner(
+        let hi_ok = tmp_sol.ok;
+        let hi_dtheta = tmp_sol.d_theta_dy;
+        crate::suspension::solve_corner_into(
             &suspension.corners[i],
             Vec3::new(0.0, design_heave - eps, 0.0),
             design_quat,
+            design_nb,
             0.0,
             Some(solution.seed),
             true,
             0.0,
+            &mut tmp_sol,
         );
-        if hi.ok
-            && lo.ok
-            && hi.d_theta_dy.is_some_and(|value| value.is_finite())
-            && lo.d_theta_dy.is_some_and(|value| value.is_finite())
+        if hi_ok
+            && tmp_sol.ok
+            && hi_dtheta.is_some_and(|value| value.is_finite())
+            && tmp_sol.d_theta_dy.is_some_and(|value| value.is_finite())
         {
-            corner_d2[i] = (hi.d_theta_dy.unwrap() - lo.d_theta_dy.unwrap()) / (2.0 * eps);
+            corner_d2[i] = (hi_dtheta.unwrap() - tmp_sol.d_theta_dy.unwrap()) / (2.0 * eps);
         }
     }
     let mut spring_rate_coil = [0.0; 4];
@@ -757,52 +752,31 @@ pub fn compute_static_with_suspension(
         }
         let h_step = 1e-4;
         let a_step = 1e-5;
-        let eh = evaluate_static(
-            heave + h_step,
-            pitch,
-            roll,
-            &wheels,
-            &suspension,
-            &spring_design,
-            arb_rate,
-            &mut seeds,
-        );
-        let ep = evaluate_static(
-            heave,
-            pitch + a_step,
-            roll,
-            &wheels,
-            &suspension,
-            &spring_design,
-            arb_rate,
-            &mut seeds,
-        );
-        let er = evaluate_static(
-            heave,
-            pitch,
-            roll + a_step,
-            &wheels,
-            &suspension,
-            &spring_design,
-            arb_rate,
-            &mut seeds,
-        );
+        let mut cols = [[0.0; 3]; 3];
+        for (col, slot) in cols.iter_mut().enumerate() {
+            let (dh, dp, dr, step) = match col {
+                0 => (h_step, 0.0, 0.0, h_step),
+                1 => (0.0, a_step, 0.0, a_step),
+                _ => (0.0, 0.0, a_step, a_step),
+            };
+            let ev = evaluate_static(
+                heave + dh,
+                pitch + dp,
+                roll + dr,
+                &wheels,
+                &suspension,
+                &spring_design,
+                arb_rate,
+                &mut seeds,
+            );
+            slot[0] = (ev.sum - evaluation.sum) / step;
+            slot[1] = (ev.mx - evaluation.mx) / step;
+            slot[2] = (ev.mz - evaluation.mz) / step;
+        }
         let j = Mat3::new([
-            [
-                (eh.sum - evaluation.sum) / h_step,
-                (ep.sum - evaluation.sum) / a_step,
-                (er.sum - evaluation.sum) / a_step,
-            ],
-            [
-                (eh.mx - evaluation.mx) / h_step,
-                (ep.mx - evaluation.mx) / a_step,
-                (er.mx - evaluation.mx) / a_step,
-            ],
-            [
-                (eh.mz - evaluation.mz) / h_step,
-                (ep.mz - evaluation.mz) / a_step,
-                (er.mz - evaluation.mz) / a_step,
-            ],
+            [cols[0][0], cols[1][0], cols[2][0]],
+            [cols[0][1], cols[1][1], cols[2][1]],
+            [cols[0][2], cols[1][2], cols[2][2]],
         ]);
         let Some(delta) = j.solve_gaussian([-residual[0], -residual[1], -residual[2]]) else {
             break;
@@ -963,7 +937,7 @@ pub fn compute_static_with_suspension(
         torsion_twist_deg,
         suspension,
         spring_design,
-        final_seeds: seeds.map(|seed| seed.expect("four final corner seeds")),
+        final_seeds: core::array::from_fn(|i| seeds[i].unwrap_or(design_level[i].seed)),
         inertia,
         stiffness: Stiffness {
             heave: heave_stiffness,
@@ -1015,7 +989,7 @@ pub fn compute_static_with_suspension(
             rear: roll * RAD,
         },
         corner_y,
-        travel_mm: corner_y.map(|value| -value * 1000.0),
+        travel_mm: core::array::from_fn(|i| -corner_y[i] * 1000.0),
         raw_loads,
         loads,
         lifted_count,
@@ -1043,8 +1017,8 @@ pub fn compute_static_with_suspension(
         contact_ok: lifted_count == 0 && min_load > 0.01,
         cg_body: Vec3::new(x_cg, h_cg, z_cg),
         aero,
-        contact_points: wheels.map(|wheel| Vec3::new(wheel.x, 0.0, wheel.z)),
-        wheel_centers: wheels.map(|wheel| Vec3::new(wheel.x, dims.r, wheel.z)),
+        contact_points: core::array::from_fn(|i| Vec3::new(wheels[i].x, 0.0, wheels[i].z)),
+        wheel_centers: core::array::from_fn(|i| Vec3::new(wheels[i].x, dims.r, wheels[i].z)),
         static_features,
     }
 }

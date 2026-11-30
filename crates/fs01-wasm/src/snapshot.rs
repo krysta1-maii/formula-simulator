@@ -1,409 +1,442 @@
 use fs01_physics::{
-    config::{ExcitationKind, LoopMode},
+    config::LoopMode,
     dynamics::{ContactBranch, ContactMode, Evaluation, TrimRuntime},
     excitation::{self, ExcitationRuntime, ImpulseState},
+    json_lite::{hash_hex, obj_get, JVal, JsonWriter},
     replay::ReplaySnapshot,
     trim::TrimResult,
-    Axle,
+    wire, Axle,
 };
-use serde_json::{json, Value};
 
-use crate::{frame::FramePair, instance::hash_hex};
+use crate::frame::{CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_SCALAR_COUNT};
 
-pub(crate) fn trim_to_value(trim: &TrimResult) -> Value {
-    json!({
-        "regime": trim.regime.as_str(),
-        "feasible": trim.feasible,
-        "reason": trim.reason.map(|reason| reason.as_str()),
-        "limitAxle": trim.limit_axle.map(|axle| match axle {
-            Axle::Front => "front",
-            Axle::Rear => "rear",
-        }),
-        "limitLabel": trim.limit_label.as_str(),
-        "speedKph": trim.speed_kph,
-        "targetLatG": trim.target_lat_g,
-        "achievedLatG": trim.achieved_lat_g,
-        "maxLatG": trim.max_lat_g,
-        "turnRadiusM": trim.turn_radius_m,
-        "u0": {
-            "steerDeg": trim.u0.steer_deg,
-            "throttle": trim.u0.throttle,
-            "brake": trim.u0.brake,
-            "rackShift": trim.u0.rack_shift,
-        },
-        "x0": {
-            "heave": trim.x0.heave,
-            "pitch": trim.x0.pitch,
-            "roll": trim.x0.roll,
-            "betaRad": trim.x0.beta_rad,
-            "betaDeg": trim.x0.beta_deg,
-            "yawRate": trim.x0.yaw_rate,
-            "wheelOmega": trim.x0.wheel_omega,
-            "kappa": trim.x0.kappa,
-            "sigmaY": trim.x0.sigma_y,
-        },
-        "aero": {
-            "downforceN": trim.aero.downforce_n,
-            "dragN": trim.aero.drag_n,
-            "downforceFrontEqN": trim.aero.downforce_front_eq_n,
-            "downforceRearEqN": trim.aero.downforce_rear_eq_n,
-            "xCoP": trim.aero.x_co_p,
-        },
-        "rideHeightMm": {
-            "front": trim.ride_height_mm.front,
-            "rear": trim.ride_height_mm.rear,
-        },
-        "bottomed": trim.bottomed,
-        "residual": trim.residual,
-        "iterations": trim.iterations,
-    })
+#[inline(never)]
+pub(crate) fn write_trim_json(w: &mut JsonWriter, trim: &TrimResult) {
+    let limit_axle = trim.limit_axle.map(|axle| match axle {
+        Axle::Front => "front",
+        Axle::Rear => "rear",
+    });
+    w.begin_obj();
+    w.field_str("regime", trim.regime.as_str());
+    w.field_bool("feasible", trim.feasible);
+    w.field_opt_str("reason", trim.reason.map(|reason| reason.as_str()));
+    w.field_opt_str("limitAxle", limit_axle);
+    w.field_str("limitLabel", trim.limit_label.as_str());
+    w.fields_f64(
+        "speedKph,targetLatG,achievedLatG,maxLatG,turnRadiusM",
+        &[
+            trim.speed_kph,
+            trim.target_lat_g,
+            trim.achieved_lat_g,
+            trim.max_lat_g,
+            trim.turn_radius_m,
+        ],
+    );
+    w.key("u0");
+    w.begin_obj();
+    w.fields_f64(
+        "steerDeg,throttle,brake,rackShift",
+        &[
+            trim.u0.steer_deg,
+            trim.u0.throttle,
+            trim.u0.brake,
+            trim.u0.rack_shift,
+        ],
+    );
+    w.end_obj();
+    w.key("x0");
+    w.begin_obj();
+    w.fields_f64(
+        "heave,pitch,roll,betaRad,betaDeg,yawRate",
+        &[
+            trim.x0.heave,
+            trim.x0.pitch,
+            trim.x0.roll,
+            trim.x0.beta_rad,
+            trim.x0.beta_deg,
+            trim.x0.yaw_rate,
+        ],
+    );
+    w.key("wheelOmega");
+    w.f64_slice(&trim.x0.wheel_omega);
+    w.key("kappa");
+    w.f64_slice(&trim.x0.kappa);
+    w.key("sigmaY");
+    w.f64_slice(&trim.x0.sigma_y);
+    w.end_obj();
+    w.key("aero");
+    w.begin_obj();
+    w.fields_f64(
+        "downforceN,dragN,downforceFrontEqN,downforceRearEqN,xCoP",
+        &[
+            trim.aero.downforce_n,
+            trim.aero.drag_n,
+            trim.aero.downforce_front_eq_n,
+            trim.aero.downforce_rear_eq_n,
+            trim.aero.x_co_p,
+        ],
+    );
+    w.end_obj();
+    w.key("rideHeightMm");
+    w.begin_obj();
+    w.field_f64("front", trim.ride_height_mm.front);
+    w.field_f64("rear", trim.ride_height_mm.rear);
+    w.end_obj();
+    w.field_bool("bottomed", trim.bottomed);
+    w.field_f64("residual", trim.residual);
+    w.field_u32("iterations", trim.iterations);
+    w.end_obj();
 }
 
-fn trim_runtime_to_value(runtime: Option<TrimRuntime>) -> Value {
-    runtime.map_or(Value::Null, |runtime| {
-        json!({
-            "baseSteerDeg": runtime.base_steer_deg,
-            "throttle": runtime.throttle,
-            "targetSpeedMs": runtime.target_speed_ms,
-            "active": runtime.active,
-        })
-    })
-}
-
-fn impulse_to_value(impulse: Option<ImpulseState>) -> Value {
-    impulse.map_or(Value::Null, |impulse| {
-        json!({
-            "kind": impulse.kind.as_str(),
-            "label": impulse.kind.as_str(),
-            "forceRoad": impulse.force_road,
-            "atCg": impulse.at_cg,
-            "offset": impulse.offset,
-            "until": impulse.until,
-        })
-    })
-}
-
-struct PresetMetadata {
-    label: &'static str,
-    venue: Option<&'static str>,
-    regime: Option<&'static str>,
-    speed_kph: f64,
-    speed_hold: bool,
-}
-
-fn preset_metadata(kind: ExcitationKind) -> PresetMetadata {
-    let (label, venue, regime, speed_kph, speed_hold) = match kind {
-        ExcitationKind::KerbStrike => ("单侧吃路肩", None, None, 120.0, false),
-        ExcitationKind::KerbSawtooth => ("连续锯齿路肩", None, None, 110.0, false),
-        ExcitationKind::HeaveSweep => ("同相升沉扫频", None, None, 0.0, false),
-        ExcitationKind::RollWarp => ("反相侧倾激励", None, None, 0.0, false),
-        ExcitationKind::ImpulseHeave => ("垂向脉冲", None, None, 0.0, false),
-        ExcitationKind::ImpulseRoll => ("侧倾脉冲", None, None, 0.0, false),
-        ExcitationKind::ImpulsePitch => ("俯仰脉冲", None, None, 0.0, false),
-        ExcitationKind::Launch => (
-            "起步加速",
-            Some("provingGround"),
-            Some("static"),
-            0.0,
-            false,
-        ),
-        ExcitationKind::HeavyBrake => (
-            "高速重刹",
-            Some("provingGround"),
-            Some("cruise"),
-            200.0,
-            false,
-        ),
-        ExcitationKind::TrailBrake => (
-            "带刹入弯",
-            Some("provingGround"),
-            Some("cruise"),
-            160.0,
-            false,
-        ),
-        ExcitationKind::StepSteer => (
-            "阶跃转向",
-            Some("provingGround"),
-            Some("cruise"),
-            140.0,
-            true,
-        ),
-        ExcitationKind::ChicaneFlick => (
-            "S 弯翻身",
-            Some("provingGround"),
-            Some("cruise"),
-            150.0,
-            true,
-        ),
-        ExcitationKind::ExitPower => (
-            "出弯给油",
-            Some("provingGround"),
-            Some("cruise"),
-            85.0,
-            false,
-        ),
-        ExcitationKind::AeroHeavyBrake => (
-            "300→80 高速重刹",
-            Some("provingGround"),
-            Some("cruise"),
-            300.0,
-            false,
-        ),
-        ExcitationKind::AeroHighSpeedKerb => (
-            "290 高速吃路肩",
-            Some("provingGround"),
-            Some("cruise"),
-            290.0,
-            true,
-        ),
-        ExcitationKind::AeroSlowSteer => (
-            "90 慢弯阶跃",
-            Some("provingGround"),
-            Some("cruise"),
-            90.0,
-            true,
-        ),
-        ExcitationKind::AeroFastSteer => (
-            "240 快弯阶跃",
-            Some("provingGround"),
-            Some("cruise"),
-            240.0,
-            true,
-        ),
-    };
-    PresetMetadata {
-        label,
-        venue,
-        regime,
-        speed_kph,
-        speed_hold,
+fn write_trim_runtime_json(w: &mut JsonWriter, runtime: Option<TrimRuntime>) {
+    match runtime {
+        None => w.null(),
+        Some(runtime) => {
+            w.begin_obj();
+            w.field_f64("baseSteerDeg", runtime.base_steer_deg);
+            w.field_f64("throttle", runtime.throttle);
+            w.field_f64("targetSpeedMs", runtime.target_speed_ms);
+            w.field_bool("active", runtime.active);
+            w.end_obj();
+        }
     }
 }
 
-fn excitation_params_input(params: &fs01_physics::config::ExcitationParams) -> Value {
-    let mut value = json!(params);
-    if let Some(object) = value.as_object_mut() {
-        // impulseKind is a derived ExcitationParams output, not an accepted
-        // ExcitationParamsInput field. The kind determines it on restoration.
-        object.remove("impulseKind");
+fn write_impulse_json(w: &mut JsonWriter, impulse: Option<ImpulseState>) {
+    match impulse {
+        None => w.null(),
+        Some(impulse) => {
+            w.begin_obj();
+            w.field_str("kind", impulse.kind.as_str());
+            w.field_str("label", impulse.kind.as_str());
+            w.key("forceRoad");
+            w.f64_slice(&impulse.force_road);
+            w.field_bool("atCg", impulse.at_cg);
+            w.key("offset");
+            w.f64_slice(&impulse.offset);
+            w.field_f64("until", impulse.until);
+            w.end_obj();
+        }
     }
-    value
 }
 
-fn excitation_to_value(
+#[inline(never)]
+fn write_excitation_json(
+    w: &mut JsonWriter,
     excitation: Option<ExcitationRuntime>,
-    original_input: Option<&Value>,
-) -> Value {
-    excitation.map_or(Value::Null, |runtime| {
-        let spec = runtime.spec;
-        let category = match excitation::category(spec.kind) {
-            excitation::ExcitationCategory::Road => "road",
-            excitation::ExcitationCategory::Impulse => "impulse",
-            excitation::ExcitationCategory::Maneuver => "maneuver",
-        };
-        let metadata = preset_metadata(spec.kind);
-        let original_params = original_input
-            .and_then(|input| input.get("params"))
-            .and_then(Value::as_object);
-        let explicit_speed = original_params
-            .and_then(|params| params.get("speedKph"))
-            .and_then(Value::as_f64)
-            .filter(|speed| speed.is_finite());
-        let explicit_speed_hold = original_params
-            .and_then(|params| params.get("speedHold"))
-            .and_then(Value::as_bool);
-        let loop_mode = match spec.loop_mode {
-            LoopMode::Continuous => "continuous",
-            LoopMode::Reset => "reset",
-        };
-        json!({
-            "kind": spec.kind.as_str(),
-            "label": metadata.label,
-            "category": category,
-            "startTime": spec.start_time,
-            "duration": spec.duration,
-            "tailDuration": excitation::tail_duration(spec.kind),
-            "loop": spec.r#loop,
-            "loopMode": loop_mode,
-            "cycleCount": spec.cycle_count,
-            "tailEntered": runtime.tail_entered,
-            "defaultVenue": metadata.venue,
-            "defaultRegime": metadata.regime,
-            "defaultSpeedKph": explicit_speed.map_or(metadata.speed_kph, |speed| {
-                fs01_math::scalar::clamp(speed, 0.0, 330.0)
-            }),
-            "defaultSpeedHold": explicit_speed_hold.unwrap_or(metadata.speed_hold),
-            "params": spec.params,
-            // A complete normalized ExcitationSpecInput. Reapplying these five
-            // fields reproduces the current reset-loop, including cycle count.
-            "initParams": {
-                "duration": spec.duration,
-                "loop": spec.r#loop,
-                "loopMode": loop_mode,
-                "cycleCount": spec.cycle_count,
-                "params": excitation_params_input(&spec.params),
-            },
-        })
-    })
+    original_input: Option<&JVal>,
+) {
+    let Some(runtime) = excitation else {
+        w.null();
+        return;
+    };
+    let spec = runtime.spec;
+    let category = match excitation::category(spec.kind) {
+        excitation::ExcitationCategory::Road => "road",
+        excitation::ExcitationCategory::Impulse => "impulse",
+        excitation::ExcitationCategory::Maneuver => "maneuver",
+    };
+    let metadata = wire::excitation_preset_meta(spec.kind);
+    let original_params = original_input
+        .and_then(|input| input.get("params"))
+        .and_then(JVal::as_object);
+    let explicit_speed = original_params
+        .and_then(|params| obj_get(params, "speedKph"))
+        .and_then(JVal::as_f64)
+        .filter(|speed| speed.is_finite());
+    let explicit_speed_hold = original_params
+        .and_then(|params| obj_get(params, "speedHold"))
+        .and_then(JVal::as_bool);
+    let loop_mode = match spec.loop_mode {
+        LoopMode::Continuous => "continuous",
+        LoopMode::Reset => "reset",
+    };
+    w.begin_obj();
+    w.fields_str("kind,label,category", &[spec.kind.as_str(), metadata.label, category]);
+    w.fields_f64(
+        "startTime,duration,tailDuration",
+        &[
+            spec.start_time,
+            spec.duration,
+            excitation::tail_duration(spec.kind),
+        ],
+    );
+    w.field_bool("loop", spec.r#loop);
+    w.field_str("loopMode", loop_mode);
+    w.field_u32("cycleCount", spec.cycle_count);
+    w.field_bool("tailEntered", runtime.tail_entered);
+    w.field_opt_str("defaultVenue", metadata.venue);
+    w.field_opt_str("defaultRegime", metadata.regime);
+    w.field_f64(
+        "defaultSpeedKph",
+        explicit_speed.map_or(metadata.speed_kph, |speed| {
+            fs01_math::scalar::clamp(speed, 0.0, 330.0)
+        }),
+    );
+    w.field_bool(
+        "defaultSpeedHold",
+        explicit_speed_hold.unwrap_or(metadata.speed_hold),
+    );
+    w.key("params");
+    wire::write_excitation_params_json(w, &spec.params, true);
+    w.key("initParams");
+    w.begin_obj();
+    w.field_f64("duration", spec.duration);
+    w.field_bool("loop", spec.r#loop);
+    w.field_str("loopMode", loop_mode);
+    w.field_u32("cycleCount", spec.cycle_count);
+    w.key("params");
+    wire::write_excitation_params_json(w, &spec.params, false);
+    w.end_obj();
+    w.end_obj();
 }
 
-fn frame_bytes(words: &[f64]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(words.len() * 8);
-    for word in words {
-        bytes.extend_from_slice(&word.to_le_bytes());
-    }
-    bytes
-}
-
-pub(crate) fn telemetry_to_value(
+#[inline(never)]
+pub(crate) fn telemetry_to_json(
     snapshot: &ReplaySnapshot,
     identity: &fs01_physics::sweep::SweepIdentity,
-    original_excitation: Option<&Value>,
+    original_excitation: Option<&JVal>,
     frame_seq: u64,
-    frame: &FramePair,
+    core_words: &[f64; CORE_FRAME_SCALAR_COUNT],
+    extension_words: &[f64; EXTENSION_FRAME_SCALAR_COUNT],
     evaluation: &Evaluation,
-) -> Value {
+) -> String {
     let state = snapshot.state;
     let contact_branch = match (snapshot.contact.mode, snapshot.contact.branch) {
         (ContactMode::Hold, _) => "HOLD",
         (ContactMode::Slip, ContactBranch::Tire) => "TIRE_DYNAMIC",
         (ContactMode::Slip, ContactBranch::Parking) => "SLIP",
     };
-    let core_words = frame.core.to_words();
-    let extension_words = frame.extension.to_words();
-    let diagnostics: Vec<Value> = evaluation
-        .corners
-        .iter()
-        .map(|corner| {
-            json!({
-                "fallbackReason": corner.fallback_reason,
-                "motionRatioState": if corner.solved.is_some_and(|solved| solved.motion_ratio_ok) {
-                    "ok"
-                } else {
-                    "unavailable"
-                },
-                "rockerFeasible": corner.solved.is_some_and(|solved| solved.rocker.feasible),
-            })
-        })
-        .collect();
 
-    json!({
-        "replay": {
-            "t": snapshot.t,
-            "stepCount": snapshot.step_count,
-            "stepHz": identity.step_hz,
-            "seed": identity.seed,
-            "geometryRevision": snapshot.revisions.geometry_revision,
-            "setupRevision": snapshot.revisions.setup_revision,
-            "physicsConfigHash": hash_hex(&identity.physics_config_hash),
-            "experimentConfigHash": hash_hex(&identity.experiment_config_hash),
-            "currentInput": snapshot.current_input,
-            "inputEventSeq": snapshot.input_event_seq,
-            "state": {
-                "x": state.position.x,
-                "y": state.position.y,
-                "z": state.position.z,
-                "vx": state.velocity.x,
-                "vy": state.velocity.y,
-                "vz": state.velocity.z,
-                "qw": state.quaternion.w,
-                "qx": state.quaternion.x,
-                "qy": state.quaternion.y,
-                "qz": state.quaternion.z,
-                "wx": state.omega_body.x,
-                "wy": state.omega_body.y,
-                "wz": state.omega_body.z,
-                "wheelOmega": state.wheel_omega,
-                "wheelAngle": state.wheel_angle,
+    let mut w = JsonWriter::with_capacity(8192);
+    w.begin_obj();
+    w.key("replay");
+    w.begin_obj();
+    w.field_f64("t", snapshot.t);
+    w.fields_u64(
+        "stepCount,stepHz,seed,geometryRevision,setupRevision",
+        &[
+            snapshot.step_count as u64,
+            u64::from(identity.step_hz),
+            identity.seed,
+            snapshot.revisions.geometry_revision,
+            snapshot.revisions.setup_revision,
+        ],
+    );
+    w.fields_str(
+        "physicsConfigHash,experimentConfigHash",
+        &[
+            &hash_hex(&identity.physics_config_hash),
+            &hash_hex(&identity.experiment_config_hash),
+        ],
+    );
+    w.key("currentInput");
+    wire::write_input_json(&mut w, &snapshot.current_input);
+    w.field_u64("inputEventSeq", snapshot.input_event_seq);
+    w.key("state");
+    w.begin_obj();
+    w.fields_f64(
+        "x,y,z,vx,vy,vz,qw,qx,qy,qz,wx,wy,wz",
+        &[
+            state.position.x,
+            state.position.y,
+            state.position.z,
+            state.velocity.x,
+            state.velocity.y,
+            state.velocity.z,
+            state.quaternion.w,
+            state.quaternion.x,
+            state.quaternion.y,
+            state.quaternion.z,
+            state.omega_body.x,
+            state.omega_body.y,
+            state.omega_body.z,
+        ],
+    );
+    w.key("wheelOmega");
+    w.f64_slice(&state.wheel_omega);
+    w.key("wheelAngle");
+    w.f64_slice(&state.wheel_angle);
+    w.end_obj();
+    w.key("tireState");
+    w.begin_obj();
+    w.key("kappa");
+    w.f64_slice(&snapshot.tire_state.kappa);
+    w.key("sigmaY");
+    w.f64_slice(&snapshot.tire_state.sigma_y);
+    w.end_obj();
+    w.key("driverInput");
+    w.begin_obj();
+    w.field_f64("throttle", snapshot.driver_input.throttle);
+    w.field_f64("brake", snapshot.driver_input.brake);
+    w.end_obj();
+    w.field_f64("rackShift", snapshot.rack_shift);
+    w.field_f64("steerApplied", snapshot.steer_applied);
+    w.field_opt_f64("rackSlope", snapshot.rack_slope);
+    w.key("contact");
+    w.begin_obj();
+    w.fields_str("mode,branch", &[snapshot.contact.mode.as_str(), contact_branch]);
+    w.field_usize("dwell", snapshot.contact.dwell);
+    w.field_f64("since", snapshot.contact.since);
+    w.fields_u64(
+        "changes,lastChangeStep",
+        &[
+            snapshot.contact.changes as u64,
+            snapshot.contact.last_change_step as u64,
+        ],
+    );
+    w.field_opt_str(
+        "reason",
+        snapshot.contact.reason.map(|reason| reason.as_str()),
+    );
+    w.fields_f64(
+        "slipSpeed,usage",
+        &[snapshot.contact.slip_speed, snapshot.contact.usage],
+    );
+    w.end_obj();
+    w.field_bool("maneuverAlteredSpeed", snapshot.maneuver_altered_speed);
+    w.key("trim");
+    match snapshot.trim.as_ref() {
+        Some(trim) => write_trim_json(&mut w, trim),
+        None => w.null(),
+    }
+    w.key("trimRuntime");
+    write_trim_runtime_json(&mut w, snapshot.trim_runtime);
+    w.key("excitation");
+    write_excitation_json(&mut w, snapshot.excitation, original_excitation);
+    w.key("impulse");
+    write_impulse_json(&mut w, snapshot.impulse);
+    w.key("roadHeight");
+    w.f64_slice(&snapshot.road_height);
+    w.key("roadVel");
+    w.f64_slice(&snapshot.road_vel);
+    w.key("flags");
+    w.begin_obj();
+    w.fields_bool(
+        "holding,sliding,finite,boundary,recovered",
+        &[
+            snapshot.flags.holding,
+            snapshot.flags.sliding,
+            snapshot.flags.finite,
+            snapshot.flags.boundary,
+            snapshot.flags.recovered,
+        ],
+    );
+    w.end_obj();
+    w.field_bool("solverDegraded", snapshot.solver_degraded);
+    w.field_bool("solverFailed", snapshot.solver_failed);
+    w.field_usize("solverFailureSteps", snapshot.solver_failure_steps);
+    w.key("cornerSeed");
+    w.begin_arr();
+    for seed in snapshot.corner_seed {
+        match seed {
+            None => w.null(),
+            Some(seed) => {
+                w.begin_obj();
+                w.fields_f64(
+                    "thL,thU,spin,rockerAngle",
+                    &[seed.th_l, seed.th_u, seed.spin, seed.rocker_angle],
+                );
+                w.end_obj();
+            }
+        }
+    }
+    w.end_arr();
+    w.key("cornerRatio");
+    w.begin_arr();
+    for ratio in snapshot.corner_ratio {
+        w.opt_f64(ratio);
+    }
+    w.end_arr();
+    w.key("previousVisual");
+    w.begin_obj();
+    w.fields_f64(
+        "x,y,z,qw,qx,qy,qz",
+        &[
+            snapshot.previous_visual.position.x,
+            snapshot.previous_visual.position.y,
+            snapshot.previous_visual.position.z,
+            snapshot.previous_visual.quaternion.w,
+            snapshot.previous_visual.quaternion.x,
+            snapshot.previous_visual.quaternion.y,
+            snapshot.previous_visual.quaternion.z,
+        ],
+    );
+    w.key("wheelAngle");
+    w.f64_slice(&snapshot.previous_visual.wheel_angle);
+    w.field_f64("time", snapshot.previous_visual.time);
+    w.end_obj();
+    w.key("scheduler");
+    w.begin_obj();
+    w.field_bool("running", snapshot.scheduler.running);
+    w.field_f64("accumulator", snapshot.scheduler.accumulator);
+    w.field_usize("lastSubsteps", snapshot.scheduler.last_substeps);
+    w.fields_f64(
+        "droppedTime,lastFrameDt,lastAdvance,timeScale",
+        &[
+            snapshot.scheduler.dropped_time,
+            snapshot.scheduler.last_frame_dt,
+            snapshot.scheduler.last_advance,
+            snapshot.scheduler.time_scale,
+        ],
+    );
+    w.field_usize("resetCount", snapshot.scheduler.reset_count);
+    w.field_f64("advanceCarry", snapshot.scheduler.advance_carry);
+    w.end_obj();
+    w.key("brakeDiscTempC");
+    w.f64_slice(&snapshot.brake_disc_temp_c);
+    w.end_obj();
+
+    w.key("frame");
+    w.begin_obj();
+    w.field_u64("frameSeq", frame_seq);
+    w.key("core");
+    w.f64_slice(core_words);
+    w.key("extension");
+    w.f64_slice(extension_words);
+    // Exact little-endian binary64 representation; unlike JSON numbers,
+    // these bytes also preserve quiet NaN motion-ratio/residual slots.
+    w.key("coreBytes");
+    w.f64_words_as_bytes_array(core_words);
+    w.key("extensionBytes");
+    w.f64_words_as_bytes_array(extension_words);
+    w.end_obj();
+
+    w.key("diagnostics");
+    w.begin_obj();
+    w.key("fallbackReason");
+    w.begin_arr();
+    for corner in &evaluation.corners {
+        w.opt_str(corner.fallback_reason);
+    }
+    w.end_arr();
+    w.key("motionRatioState");
+    w.begin_arr();
+    for corner in &evaluation.corners {
+        w.str(
+            if corner.solved.is_some_and(|solved| solved.motion_ratio_ok) {
+                "ok"
+            } else {
+                "unavailable"
             },
-            "tireState": {
-                "kappa": snapshot.tire_state.kappa,
-                "sigmaY": snapshot.tire_state.sigma_y,
-            },
-            "driverInput": {
-                "throttle": snapshot.driver_input.throttle,
-                "brake": snapshot.driver_input.brake,
-            },
-            "rackShift": snapshot.rack_shift,
-            "steerApplied": snapshot.steer_applied,
-            "rackSlope": snapshot.rack_slope,
-            "contact": {
-                "mode": snapshot.contact.mode.as_str(),
-                "branch": contact_branch,
-                "dwell": snapshot.contact.dwell,
-                "since": snapshot.contact.since,
-                "changes": snapshot.contact.changes,
-                "lastChangeStep": snapshot.contact.last_change_step,
-                "reason": snapshot.contact.reason.map(|reason| reason.as_str()),
-                "slipSpeed": snapshot.contact.slip_speed,
-                "usage": snapshot.contact.usage,
-            },
-            "maneuverAlteredSpeed": snapshot.maneuver_altered_speed,
-            "trim": snapshot.trim.as_ref().map(trim_to_value),
-            "trimRuntime": trim_runtime_to_value(snapshot.trim_runtime),
-            "excitation": excitation_to_value(snapshot.excitation, original_excitation),
-            "impulse": impulse_to_value(snapshot.impulse),
-            "roadHeight": snapshot.road_height,
-            "roadVel": snapshot.road_vel,
-            "flags": {
-                "holding": snapshot.flags.holding,
-                "sliding": snapshot.flags.sliding,
-                "finite": snapshot.flags.finite,
-                "boundary": snapshot.flags.boundary,
-                "recovered": snapshot.flags.recovered,
-            },
-            "solverDegraded": snapshot.solver_degraded,
-            "solverFailed": snapshot.solver_failed,
-            "solverFailureSteps": snapshot.solver_failure_steps,
-            "cornerSeed": snapshot.corner_seed.map(|seed| seed.map(|seed| json!({
-                "thL": seed.th_l,
-                "thU": seed.th_u,
-                "spin": seed.spin,
-                "rockerAngle": seed.rocker_angle,
-            }))),
-            "cornerRatio": snapshot.corner_ratio,
-            "previousVisual": {
-                "x": snapshot.previous_visual.position.x,
-                "y": snapshot.previous_visual.position.y,
-                "z": snapshot.previous_visual.position.z,
-                "qw": snapshot.previous_visual.quaternion.w,
-                "qx": snapshot.previous_visual.quaternion.x,
-                "qy": snapshot.previous_visual.quaternion.y,
-                "qz": snapshot.previous_visual.quaternion.z,
-                "wheelAngle": snapshot.previous_visual.wheel_angle,
-                "time": snapshot.previous_visual.time,
-            },
-            "scheduler": {
-                "running": snapshot.scheduler.running,
-                "accumulator": snapshot.scheduler.accumulator,
-                "lastSubsteps": snapshot.scheduler.last_substeps,
-                "droppedTime": snapshot.scheduler.dropped_time,
-                "lastFrameDt": snapshot.scheduler.last_frame_dt,
-                "lastAdvance": snapshot.scheduler.last_advance,
-                "timeScale": snapshot.scheduler.time_scale,
-                "resetCount": snapshot.scheduler.reset_count,
-                "advanceCarry": snapshot.scheduler.advance_carry,
-            },
-            "brakeDiscTempC": snapshot.brake_disc_temp_c,
-        },
-        "frame": {
-            "frameSeq": frame_seq,
-            "core": core_words.as_slice(),
-            "extension": extension_words.as_slice(),
-            // Exact little-endian binary64 representation; unlike JSON numbers,
-            // these bytes also preserve quiet NaN motion-ratio/residual slots.
-            "coreBytes": frame_bytes(&core_words),
-            "extensionBytes": frame_bytes(&extension_words),
-        },
-        "diagnostics": {
-            "fallbackReason": diagnostics.iter().map(|row| row["fallbackReason"].clone()).collect::<Vec<_>>(),
-            "motionRatioState": diagnostics.iter().map(|row| row["motionRatioState"].clone()).collect::<Vec<_>>(),
-            "rockerFeasible": diagnostics.iter().map(|row| row["rockerFeasible"].clone()).collect::<Vec<_>>(),
-            "solverOk": evaluation.solver_ok,
-        },
-        "summary": Value::Null,
-        "warnings": [],
-    })
+        );
+    }
+    w.end_arr();
+    w.key("rockerFeasible");
+    w.begin_arr();
+    for corner in &evaluation.corners {
+        w.bool(corner.solved.is_some_and(|solved| solved.rocker.feasible));
+    }
+    w.end_arr();
+    w.field_bool("solverOk", evaluation.solver_ok);
+    w.end_obj();
+
+    w.field_null("summary");
+    w.key("warnings");
+    w.begin_arr();
+    w.end_arr();
+    w.end_obj();
+    w.finish()
 }
 
 #[cfg(test)]

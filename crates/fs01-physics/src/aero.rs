@@ -101,6 +101,7 @@ impl AeroResult {
 }
 
 #[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn config_from_source(source: &FlatStateV08, wheelbase: Scalar) -> AeroConfig {
     let ref_cl_a = scalar::clamp(
         if source.aero_ref_cl_a.is_finite() {
@@ -166,6 +167,7 @@ pub fn config_from_source(source: &FlatStateV08, wheelbase: Scalar) -> AeroConfi
 }
 
 #[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn evaluate(
     config: Option<&AeroConfig>,
     body_pos: Vec3,

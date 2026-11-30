@@ -10,11 +10,13 @@ pub const STORAGE_SCHEMA_VERSION: u32 = 3;
 macro_rules! string_enum {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        #[repr(u8)]
         #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
         pub enum $name {
             $(#[cfg_attr(feature = "std", serde(rename = $text))] $variant),+
         }
         impl $name {
+            pub const VARIANTS: &'static [Self] = &[$(Self::$variant),+];
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $text),+ }
             }
@@ -22,6 +24,10 @@ macro_rules! string_enum {
             #[allow(clippy::should_implement_trait)]
             pub fn from_str(value: &str) -> Option<Self> {
                 match value { $($text => Some(Self::$variant),)+ _ => None }
+            }
+            #[must_use]
+            pub fn parse_idx(value: &str) -> Option<usize> {
+                Self::from_str(value).map(|v| v as usize)
             }
         }
     };

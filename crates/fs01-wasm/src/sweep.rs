@@ -1,57 +1,92 @@
 //! WASM/native sweep adapter. All numerical work is delegated to fs01-physics.
 
-use std::{
-    collections::BTreeMap,
-    sync::{Mutex, OnceLock},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Mutex, OnceLock};
+#[cfg(target_arch = "wasm32")]
+use std::cell::RefCell;
 
-use fs01_physics::sweep::{
-    self, CancellationToken, SweepError, SweepRequest, SweepResult, SweepRunStatus,
+use fs01_physics::{
+    json_lite::{self, obj_get, JVal, JsonWriter},
+    sweep::{
+        self, CancellationToken, LimitAxle, NumericSetupPath, ProtocolError, RevisionToken,
+        SweepAxis, SweepBase, SweepError, SweepMetric, SweepMetricSeries, SweepRequest,
+        SweepResult, SweepRunStatus, SweepTrimCell, TailPolicy,
+    },
 };
-use serde_json::{json, Value};
 
 use crate::{
     instance::{ApiError, ApiResult},
     registry,
 };
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct SweepKey {
-    handle: u32,
-    run_id: String,
-}
-
 #[derive(Debug)]
 struct ActiveSweep {
-    key: SweepKey,
+    handle: u32,
+    run_id: String,
     token: CancellationToken,
+}
+
+type SweepVec = Vec<(u32, String, CancellationToken)>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn with_entries<R>(f: impl FnOnce(&mut SweepVec) -> R) -> ApiResult<R> {
+    static ENTRIES: OnceLock<Mutex<SweepVec>> = OnceLock::new();
+    let mut guard = ENTRIES
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .map_err(|_| ApiError::new("E_INTERNAL", "sweep cancellation registry is poisoned"))?;
+    Ok(f(&mut guard))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn with_pending<R>(f: impl FnOnce(&mut SweepVec) -> R) -> ApiResult<R> {
+    static PENDING: OnceLock<Mutex<SweepVec>> = OnceLock::new();
+    let mut guard = PENDING
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .map_err(|_| ApiError::new("E_INTERNAL", "pending sweep registry is poisoned"))?;
+    Ok(f(&mut guard))
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static ENTRIES: RefCell<SweepVec> = const { RefCell::new(Vec::new()) };
+    static PENDING: RefCell<SweepVec> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
+fn sweep_borrow_err(msg: &'static str) -> ApiError {
+    ApiError::msg("E_INTERNAL", msg)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn with_entries<R>(f: impl FnOnce(&mut SweepVec) -> R) -> ApiResult<R> {
+    ENTRIES.with(|cell| {
+        let mut guard = cell
+            .try_borrow_mut()
+            .map_err(|_| sweep_borrow_err("sweep cancellation borrow conflict"))?;
+        Ok(f(&mut guard))
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn with_pending<R>(f: impl FnOnce(&mut SweepVec) -> R) -> ApiResult<R> {
+    PENDING.with(|cell| {
+        let mut guard = cell
+            .try_borrow_mut()
+            .map_err(|_| sweep_borrow_err("pending sweep borrow conflict"))?;
+        Ok(f(&mut guard))
+    })
 }
 
 impl Drop for ActiveSweep {
     fn drop(&mut self) {
-        if let Ok(mut entries) = entries().lock() {
-            entries.remove(&self.key);
-        }
+        let _ = with_entries(|entries| {
+            entries.retain(|(h, id, _)| !(*h == self.handle && *id == self.run_id));
+        });
     }
-}
-
-/// Only active work is retained. Completed, failed and cancelled runs leave no
-/// tombstone, so runId reuse and repeated Worker/session reconstruction are bounded.
-fn entries() -> &'static Mutex<BTreeMap<SweepKey, CancellationToken>> {
-    static ENTRIES: OnceLock<Mutex<BTreeMap<SweepKey, CancellationToken>>> = OnceLock::new();
-    ENTRIES.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-fn pending() -> &'static Mutex<BTreeMap<u32, (String, CancellationToken)>> {
-    static PENDING: OnceLock<Mutex<BTreeMap<u32, (String, CancellationToken)>>> = OnceLock::new();
-    PENDING.get_or_init(|| Mutex::new(BTreeMap::new()))
-}
-
-fn lock_entries() -> ApiResult<std::sync::MutexGuard<'static, BTreeMap<SweepKey, CancellationToken>>>
-{
-    entries()
-        .lock()
-        .map_err(|_| ApiError::new("E_INTERNAL", "sweep cancellation registry is poisoned"))
 }
 
 fn sweep_error(error: SweepError) -> ApiError {
@@ -63,51 +98,53 @@ fn sweep_error(error: SweepError) -> ApiError {
     ApiError::new(code, error.message)
 }
 
+#[inline(never)]
 fn begin(handle: u32, run_id: &str) -> ApiResult<ActiveSweep> {
-    let key = SweepKey {
+    let duplicate = with_entries(|entries| entries.iter().any(|(h, id, _)| *h == handle && id == run_id))?;
+    if duplicate {
+        return Err(ApiError::msg("E_BUSY", "sweep is already running for instance"));
+    }
+    let token = with_pending(|pending_guard| {
+        if let Some(pos) = pending_guard
+            .iter()
+            .position(|(h, id, _)| *h == handle && id == run_id)
+        {
+            pending_guard.swap_remove(pos).2
+        } else {
+            CancellationToken::default()
+        }
+    })?;
+    with_entries(|entries| {
+        entries.push((handle, run_id.to_owned(), token.clone()));
+    })?;
+    Ok(ActiveSweep {
         handle,
         run_id: run_id.to_owned(),
-    };
-    let mut entries = lock_entries()?;
-    if entries.contains_key(&key) {
-        return Err(ApiError::new(
-            "E_BUSY",
-            format!("sweep {run_id} is already running for instance {handle}"),
-        ));
-    }
-    let token = pending()
-        .lock()
-        .map_err(|_| ApiError::new("E_INTERNAL", "pending sweep registry is poisoned"))?
-        .remove(&handle)
-        .filter(|(pending_run_id, _)| pending_run_id == run_id)
-        .map(|(_, token)| token)
-        .unwrap_or_default();
-    entries.insert(key.clone(), token.clone());
-    Ok(ActiveSweep { key, token })
+        token,
+    })
 }
 
+#[inline(never)]
 pub(crate) fn dispose_session(handle: u32) {
-    if let Ok(mut pending) = pending().lock() {
-        pending.remove(&handle);
-    }
-    if let Ok(mut entries) = entries().lock() {
-        entries.retain(|key, token| {
-            if key.handle == handle {
+    let _ = with_pending(|pending| pending.retain(|(h, _, _)| *h != handle));
+    let _ = with_entries(|entries| {
+        entries.retain(|(h, _, token)| {
+            if *h == handle {
                 token.cancel();
                 false
             } else {
                 true
             }
         });
-    }
+    });
 }
 
+#[inline(never)]
 fn validated_request(
     handle: u32,
     request_json: &str,
 ) -> ApiResult<(SweepRequest, sweep::SweepIdentity)> {
-    let request: SweepRequest = serde_json::from_str(request_json)
-        .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.to_string()))?;
+    let request = parse_request_only(request_json)?;
     let identity = registry::with_instance(handle, |instance| {
         instance.validate_sweep_request(&request)?;
         Ok(instance.sweep_identity())
@@ -130,118 +167,209 @@ fn execute_full(
     }
 }
 
-fn tagged_f64(value: f64) -> Value {
-    if value == 0.0 && value.is_sign_negative() {
-        json!({"$f64": "-0"})
-    } else if value.is_nan() {
-        json!({"$f64": "NaN"})
-    } else if value == f64::INFINITY {
-        json!({"$f64": "+Infinity"})
-    } else if value == f64::NEG_INFINITY {
-        json!({"$f64": "-Infinity"})
-    } else {
-        json!(value)
+const fn limit_axle_str(axle: Option<LimitAxle>) -> Option<&'static str> {
+    match axle {
+        Some(LimitAxle::Front) => Some("front"),
+        Some(LimitAxle::Rear) => Some("rear"),
+        None => None,
     }
 }
 
-fn words_bytes(values: impl IntoIterator<Item = f64>) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for value in values {
-        bytes.extend_from_slice(&value.to_le_bytes());
+const fn sweep_status_str(status: SweepRunStatus) -> &'static str {
+    match status {
+        SweepRunStatus::Completed => "completed",
+        SweepRunStatus::Cancelled => "cancelled",
+        SweepRunStatus::Failed => "failed",
     }
-    bytes
 }
 
-fn result_to_value(result: &SweepResult) -> ApiResult<Value> {
-    let mut value = serde_json::to_value(result)
-        .map_err(|error| ApiError::new("E_INTERNAL", error.to_string()))?;
-    let metrics: Vec<Value> = result
-        .metrics
-        .iter()
-        .map(|series| {
-            json!({
-                "metric": series.metric,
-                "values": series.values.iter().map(|value| tagged_f64(*value)).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
-    let metric_bytes: Vec<Vec<u8>> = result
-        .metrics
-        .iter()
-        .map(|series| words_bytes(series.values.iter().copied()))
-        .collect();
-    let cell_trim: Vec<Value> = result
-        .cell_trim
-        .iter()
-        .map(|trim| {
-            json!({
-                "achievedLatG": tagged_f64(trim.achieved_lat_g),
-                "maxLatG": tagged_f64(trim.max_lat_g),
-                "limitAxle": trim.limit_axle,
-            })
-        })
-        .collect();
-    let cell_trim_bytes: Vec<Vec<u8>> = result
-        .cell_trim
-        .iter()
-        .map(|trim| words_bytes([trim.achieved_lat_g, trim.max_lat_g]))
-        .collect();
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| ApiError::new("E_INTERNAL", "sweep result is not an object"))?;
-    object.insert("metrics".to_owned(), Value::Array(metrics));
-    object.insert("metricBytes".to_owned(), json!(metric_bytes));
-    object.insert("cellTrim".to_owned(), Value::Array(cell_trim));
-    object.insert("cellTrimBytes".to_owned(), json!(cell_trim_bytes));
-    Ok(value)
+#[inline(never)]
+fn write_protocol_error_json(w: &mut JsonWriter, error: Option<&ProtocolError>) {
+    let Some(err) = error else {
+        w.null();
+        return;
+    };
+    w.begin_obj();
+    w.field_str("code", &err.code);
+    w.field_opt_str("sessionId", err.session_id.as_deref());
+    w.field_opt_str("requestId", err.request_id.as_deref());
+    w.field_bool("fatal", err.fatal);
+    w.field_str("message", &err.message);
+    w.key("details");
+    match err.details.as_deref() {
+        None => w.null(),
+        Some(map) => {
+            w.begin_obj();
+            for (k, v) in map {
+                w.key_escaped(k);
+                w.str(v);
+            }
+            w.end_obj();
+        }
+    }
+    w.end_obj();
 }
 
+#[inline(never)]
 fn serialize_result(result: &SweepResult) -> ApiResult<String> {
-    serde_json::to_string(&result_to_value(result)?)
-        .map_err(|error| ApiError::new("E_INTERNAL", error.to_string()))
+    let mut w = JsonWriter::with_capacity(4096);
+    w.begin_obj();
+    w.field_str("runId", &result.run_id);
+    w.field_str("status", sweep_status_str(result.status));
+    w.key("axes");
+    w.begin_arr();
+    for axis in &result.axes {
+        w.begin_obj();
+        w.field_str("path", axis.path.as_str());
+        w.field_f64("start", axis.start);
+        w.field_f64("end", axis.end);
+        w.field_usize("count", axis.count);
+        w.key("values");
+        w.f64_slice(&axis.values);
+        w.end_obj();
+    }
+    w.end_arr();
+    w.key("metrics");
+    w.begin_arr();
+    for series in &result.metrics {
+        w.begin_obj();
+        w.field_str("metric", series.metric.as_str());
+        w.key("values");
+        w.begin_arr();
+        for &v in &series.values {
+            w.tagged_f64(v);
+        }
+        w.end_arr();
+        w.end_obj();
+    }
+    w.end_arr();
+    w.key("cellStatus");
+    w.begin_arr();
+    for &status in &result.cell_status {
+        w.u32(u32::from(status));
+    }
+    w.end_arr();
+    w.key("cellTrim");
+    w.begin_arr();
+    for trim in &result.cell_trim {
+        w.begin_obj();
+        w.key("achievedLatG");
+        w.tagged_f64(trim.achieved_lat_g);
+        w.key("maxLatG");
+        w.tagged_f64(trim.max_lat_g);
+        w.field_opt_str("limitAxle", limit_axle_str(trim.limit_axle));
+        w.end_obj();
+    }
+    w.end_arr();
+    w.fields_str(
+        "physicsConfigHash,experimentConfigHash,sweepRequestHash",
+        &[
+            &result.physics_config_hash,
+            &result.experiment_config_hash,
+            &result.sweep_request_hash,
+        ],
+    );
+    w.field_f64("durationS", result.duration_s);
+    w.fields_u64(
+        "stepHz,seed,totalSteps,activeSteps,tailSteps,sampleStride,completedCount",
+        &[
+            u64::from(result.step_hz),
+            result.seed,
+            result.total_steps as u64,
+            result.active_steps as u64,
+            result.tail_steps as u64,
+            result.sample_stride as u64,
+            result.completed_count as u64,
+        ],
+    );
+    w.key("error");
+    write_protocol_error_json(&mut w, result.error.as_ref());
+    w.key("baseRevisions");
+    w.begin_obj();
+    w.field_u64("geometryRevision", result.base_revisions.geometry_revision);
+    w.field_u64("setupRevision", result.base_revisions.setup_revision);
+    w.end_obj();
+    w.field_u64("baseInputEventSeq", result.base_input_event_seq);
+    w.key("metricBytes");
+    w.begin_arr();
+    for series in &result.metrics {
+        w.f64_words_as_bytes_array(&series.values);
+    }
+    w.end_arr();
+    w.key("cellTrimBytes");
+    w.begin_arr();
+    for trim in &result.cell_trim {
+        w.f64_words_as_bytes_array(&[trim.achieved_lat_g, trim.max_lat_g]);
+    }
+    w.end_arr();
+    w.end_obj();
+    Ok(w.finish())
 }
 
 /// Executes the real sequential WASM or rayon native kernel. JSON is decoded
 /// before the first cell and encoded only after the final cell.
+#[inline(never)]
 pub fn run_sweep(handle: u32, request_json: &str) -> ApiResult<String> {
     let (request, identity) = validated_request(handle, request_json)?;
+    let grid =
+        sweep::SweepGrid::new_with_identity(&request, &identity).map_err(sweep_error)?;
     let active = begin(handle, &request.run_id)?;
     let result = execute_full(&request, &active.token, &identity);
     drop(active);
     let result = result.map_err(sweep_error)?;
+    let json = serialize_result(&result)?;
     registry::with_instance_mut(handle, |instance| {
-        instance.store_sweep_result(request.clone(), result.clone())
+        instance.commit_sweep_result(request, grid, result);
+        Ok(())
     })?;
-    serialize_result(&result)
+    Ok(json)
 }
 
-fn empty_result(request: &SweepRequest, identity: &sweep::SweepIdentity) -> ApiResult<SweepResult> {
+fn empty_result(
+    request: &SweepRequest,
+    identity: Option<&sweep::SweepIdentity>,
+) -> ApiResult<SweepResult> {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
-    sweep::run_sequential_with_identity(request, &cancelled, identity).map_err(sweep_error)
+    match identity {
+        Some(id) => sweep::run_sequential_with_identity(request, &cancelled, id),
+        None => sweep::run_sequential(request, &cancelled),
+    }
+    .map_err(sweep_error)
+}
+
+#[inline(never)]
+fn sweep_template_core(
+    request: &SweepRequest,
+    identity: Option<&sweep::SweepIdentity>,
+) -> ApiResult<String> {
+    serialize_result(&empty_result(request, identity)?)
 }
 
 /// Returns genuine grid/hash/pending-cell metadata without executing a cell or
 /// registering runId in the active cancellation map.
 pub fn sweep_template(handle: u32, request_json: &str) -> ApiResult<String> {
     let (request, identity) = validated_request(handle, request_json)?;
-    serialize_result(&empty_result(&request, &identity)?)
+    sweep_template_core(&request, Some(&identity))
 }
 
-fn execute_one(
+#[inline(never)]
+fn run_sweep_cell_core(
     request: &SweepRequest,
-    grid: &sweep::SweepGrid,
-    mut result: SweepResult,
+    identity: Option<&sweep::SweepIdentity>,
     cell_index: u32,
 ) -> ApiResult<String> {
+    let grid = match identity {
+        Some(id) => sweep::SweepGrid::new_with_identity(request, id),
+        None => sweep::SweepGrid::new(request),
+    }
+    .map_err(sweep_error)?;
+    let mut result = empty_result(request, identity)?;
     let index = cell_index as usize;
     if index >= grid.len() {
-        return Err(ApiError::new(
-            "E_SWEEP_INVALID",
-            format!("cellIndex {index} is outside grid length {}", grid.len()),
-        ));
+        return Err(sw_err("cellIndex is outside grid length"));
     }
-    let cell = sweep::execute_cell(request, grid, index);
+    let cell = sweep::execute_cell(request, &grid, index);
     result.cell_status[index] = cell.status as u16;
     result.cell_trim[index] = cell.trim;
     for (series, value) in result.metrics.iter_mut().zip(&cell.metrics) {
@@ -257,26 +385,227 @@ fn execute_one(
 /// other cell enters Sim::step. The returned shape remains SweepResultV1.
 pub fn run_sweep_cell(handle: u32, request_json: &str, cell_index: u32) -> ApiResult<String> {
     let (request, identity) = validated_request(handle, request_json)?;
-    let grid = sweep::SweepGrid::new_with_identity(&request, &identity).map_err(sweep_error)?;
-    let empty = empty_result(&request, &identity)?;
-    execute_one(&request, &grid, empty, cell_index)
+    run_sweep_cell_core(&request, Some(&identity), cell_index)
 }
 
+#[inline(never)]
+fn sw_err(msg: &str) -> ApiError {
+    ApiError::new("E_SWEEP_INVALID", msg)
+}
+
+#[inline(never)]
+fn sw_field_err(prefix: &str, key: &str) -> ApiError {
+    let mut s = String::with_capacity(prefix.len() + key.len());
+    s.push_str(prefix);
+    s.push_str(key);
+    ApiError::new("E_SWEEP_INVALID", s)
+}
+
+struct JReader {
+    err: Option<ApiError>,
+}
+
+impl JReader {
+    fn new() -> Self {
+        Self { err: None }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail(&mut self, prefix: &str, key: &str) {
+        if self.err.is_none() {
+            self.err = Some(sw_field_err(prefix, key));
+        }
+    }
+
+    #[inline(never)]
+    fn obj<'a>(&mut self, obj: &'a [(String, JVal)], key: &str) -> &'a [(String, JVal)] {
+        match obj_get(obj, key).and_then(JVal::as_object) {
+            Some(v) => v,
+            None => {
+                self.fail("missing or invalid object field ", key);
+                &[]
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn arr<'a>(&mut self, obj: &'a [(String, JVal)], key: &str) -> &'a [JVal] {
+        match obj_get(obj, key).and_then(JVal::as_array) {
+            Some(v) => v,
+            None => {
+                self.fail("missing or invalid array field ", key);
+                &[]
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn str<'a>(&mut self, obj: &'a [(String, JVal)], key: &str) -> &'a str {
+        match obj_get(obj, key).and_then(JVal::as_str) {
+            Some(v) => v,
+            None => {
+                self.fail("missing or invalid string field ", key);
+                ""
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn f64(&mut self, obj: &[(String, JVal)], key: &str) -> f64 {
+        match obj_get(obj, key).and_then(JVal::as_f64) {
+            Some(v) => v,
+            None => {
+                self.fail("missing or invalid number field ", key);
+                0.0
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn u64(&mut self, obj: &[(String, JVal)], key: &str) -> u64 {
+        match obj_get(obj, key).and_then(JVal::as_u64) {
+            Some(v) => v,
+            None => {
+                self.fail("missing or invalid integer field ", key);
+                0
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn u32(&mut self, obj: &[(String, JVal)], key: &str) -> u32 {
+        match u32::try_from(self.u64(obj, key)) {
+            Ok(v) => v,
+            Err(_) => {
+                self.fail("integer out of u32 range: ", key);
+                0
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn usize(&mut self, obj: &[(String, JVal)], key: &str) -> usize {
+        match usize::try_from(self.u64(obj, key)) {
+            Ok(v) => v,
+            Err(_) => {
+                self.fail("integer out of usize range: ", key);
+                0
+            }
+        }
+    }
+
+    fn finish(self) -> ApiResult<()> {
+        match self.err {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
+fn parse_revisions(r: &mut JReader, obj: &[(String, JVal)]) -> RevisionToken {
+    RevisionToken {
+        geometry_revision: r.u64(obj, "geometryRevision"),
+        setup_revision: r.u64(obj, "setupRevision"),
+    }
+}
+
+#[inline(never)]
+fn parse_setup_path(text: &str) -> ApiResult<NumericSetupPath> {
+    NumericSetupPath::ALL
+        .iter()
+        .copied()
+        .find(|path| path.as_str() == text)
+        .ok_or_else(|| sw_field_err("unknown sweep setup path ", text))
+}
+
+#[inline(never)]
+fn parse_metric(text: &str) -> ApiResult<SweepMetric> {
+    SweepMetric::ALL
+        .iter()
+        .copied()
+        .find(|metric| metric.as_str() == text)
+        .ok_or_else(|| sw_field_err("unknown sweep metric ", text))
+}
+
+fn parse_axis(r: &mut JReader, value: &JVal) -> ApiResult<SweepAxis> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| sw_err("sweep axis must be an object"))?;
+    let path = parse_setup_path(r.str(obj, "path"))?;
+    Ok(SweepAxis {
+        path,
+        start: r.f64(obj, "start"),
+        end: r.f64(obj, "end"),
+        count: r.usize(obj, "count"),
+    })
+}
+
+#[inline(never)]
 fn parse_request_only(request_json: &str) -> ApiResult<SweepRequest> {
-    serde_json::from_str(request_json)
-        .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.to_string()))
-}
-
-fn standalone_empty(request: &SweepRequest) -> ApiResult<SweepResult> {
-    let cancelled = CancellationToken::new();
-    cancelled.cancel();
-    sweep::run_sequential(request, &cancelled).map_err(sweep_error)
+    let root = json_lite::parse(request_json).map_err(|error| sw_err(&error.message))?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| sw_err("sweep request must be a JSON object"))?;
+    let mut r = JReader::new();
+    let base_val = obj_get(obj, "base").ok_or_else(|| sw_err("missing base"))?;
+    let axes_arr = r.arr(obj, "axes");
+    if r.err.is_none() && axes_arr.len() != 2 {
+        return Err(sw_err("axes must contain exactly two sweep axes"));
+    }
+    let metrics_arr = r.arr(obj, "metrics");
+    if let Some(err) = r.err {
+        return Err(err);
+    }
+    let mut metrics = Vec::with_capacity(metrics_arr.len());
+    for item in metrics_arr {
+        let text = item
+            .as_str()
+            .ok_or_else(|| sw_err("sweep metric must be a string"))?;
+        metrics.push(parse_metric(text)?);
+    }
+    let tail_policy = match r.str(obj, "tailPolicy") {
+        "preset" => TailPolicy::Preset,
+        other => {
+            if r.err.is_some() {
+                TailPolicy::Preset
+            } else {
+                return Err(sw_field_err("unknown tailPolicy ", other));
+            }
+        }
+    };
+    let axes = [
+        parse_axis(&mut r, &axes_arr[0])?,
+        parse_axis(&mut r, &axes_arr[1])?,
+    ];
+    let (spec, setup, condition, input) =
+        fs01_physics::wire::parse_sweep_base_lite(base_val).map_err(|e| sw_err(&e.message))?;
+    let rev_obj = r.obj(obj, "baseRevisions");
+    let request = SweepRequest {
+        run_id: r.str(obj, "runId").to_owned(),
+        base: SweepBase {
+            spec,
+            setup,
+            condition,
+            input,
+        },
+        base_revisions: parse_revisions(&mut r, rev_obj),
+        base_input_event_seq: r.u64(obj, "baseInputEventSeq"),
+        axes,
+        metrics,
+        duration_s: r.f64(obj, "durationS"),
+        step_hz: r.u32(obj, "stepHz"),
+        seed: r.u64(obj, "seed"),
+        tail_policy,
+    };
+    r.finish()?;
+    Ok(request)
 }
 
 pub fn sweep_template_standalone(handle: u32, request_json: &str) -> ApiResult<String> {
     registry::with_instance(handle, |_| Ok(()))?;
     let request = parse_request_only(request_json)?;
-    serialize_result(&standalone_empty(&request)?)
+    sweep_template_core(&request, None)
 }
 
 pub fn run_sweep_cell_standalone(
@@ -286,9 +615,7 @@ pub fn run_sweep_cell_standalone(
 ) -> ApiResult<String> {
     registry::with_instance(handle, |_| Ok(()))?;
     let request = parse_request_only(request_json)?;
-    let grid = sweep::SweepGrid::new(&request).map_err(sweep_error)?;
-    let empty = standalone_empty(&request)?;
-    execute_one(&request, &grid, empty, cell_index)
+    run_sweep_cell_core(&request, None, cell_index)
 }
 
 fn parse_hash(text: &str) -> ApiResult<[u8; 32]> {
@@ -326,6 +653,7 @@ fn detached_identity(
     })
 }
 
+#[inline(never)]
 pub fn sweep_template_detached(
     request_json: &str,
     physics_hash: &str,
@@ -333,9 +661,10 @@ pub fn sweep_template_detached(
 ) -> ApiResult<String> {
     let request = parse_request_only(request_json)?;
     let identity = detached_identity(&request, physics_hash, experiment_hash)?;
-    serialize_result(&empty_result(&request, &identity)?)
+    sweep_template_core(&request, Some(&identity))
 }
 
+#[inline(never)]
 pub fn run_sweep_cell_detached(
     request_json: &str,
     cell_index: u32,
@@ -344,125 +673,98 @@ pub fn run_sweep_cell_detached(
 ) -> ApiResult<String> {
     let request = parse_request_only(request_json)?;
     let identity = detached_identity(&request, physics_hash, experiment_hash)?;
-    let grid = sweep::SweepGrid::new_with_identity(&request, &identity).map_err(sweep_error)?;
-    let empty = empty_result(&request, &identity)?;
-    execute_one(&request, &grid, empty, cell_index)
+    run_sweep_cell_core(&request, Some(&identity), cell_index)
 }
 
-fn parse_tagged_number(value: &Value) -> ApiResult<f64> {
-    if let Some(number) = value.as_f64() {
-        return Ok(number);
-    }
-    if value.is_null() {
-        return Ok(f64::NAN);
-    }
-    let tag = value
-        .get("$f64")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ApiError::new("E_SWEEP_INVALID", "invalid sweep f64 value"))?;
-    Ok(match tag {
-        "-0" => -0.0,
-        "NaN" => f64::NAN,
-        "+Infinity" => f64::INFINITY,
-        "-Infinity" => f64::NEG_INFINITY,
-        _ => return Err(ApiError::new("E_SWEEP_INVALID", "unknown $f64 tag")),
-    })
-}
-
-fn decode_byte_words(value: &Value) -> ApiResult<Vec<f64>> {
-    let bytes = value
-        .as_array()
-        .ok_or_else(|| ApiError::new("E_SWEEP_INVALID", "binary64 bytes must be an array"))?;
-    if bytes.len() % 8 != 0 {
-        return Err(ApiError::new(
-            "E_SWEEP_INVALID",
-            "binary64 byte length is not divisible by 8",
-        ));
-    }
-    let mut words = Vec::with_capacity(bytes.len() / 8);
-    for chunk in bytes.chunks(8) {
-        let mut word = [0_u8; 8];
-        for (index, value) in chunk.iter().enumerate() {
-            let number = value
-                .as_u64()
-                .filter(|number| *number <= 255)
-                .ok_or_else(|| ApiError::new("E_SWEEP_INVALID", "invalid binary64 byte"))?;
-            word[index] = number as u8;
-        }
-        words.push(f64::from_le_bytes(word));
-    }
-    Ok(words)
-}
-
-fn parse_registered_result(result_json: &str) -> ApiResult<SweepResult> {
-    let mut value: Value = serde_json::from_str(result_json)
-        .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.to_string()))?;
-    let original_metrics = value["metrics"].clone();
-    let original_trim = value["cellTrim"].clone();
-    let metric_bytes = value["metricBytes"].clone();
-    let trim_bytes = value["cellTrimBytes"].clone();
-    if let Some(metrics) = value["metrics"].as_array_mut() {
-        for series in metrics {
-            if let Some(values) = series["values"].as_array_mut() {
-                for number in values {
-                    if !number.is_number() {
-                        *number = json!(0.0);
-                    }
-                }
-            }
-        }
-    }
-    if let Some(trims) = value["cellTrim"].as_array_mut() {
-        for trim in trims {
-            for key in ["achievedLatG", "maxLatG"] {
-                if !trim[key].is_number() {
-                    trim[key] = json!(0.0);
-                }
-            }
-        }
-    }
-    let mut result: SweepResult = serde_json::from_value(value)
-        .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.to_string()))?;
-    for (index, series) in result.metrics.iter_mut().enumerate() {
-        if !metric_bytes.is_null() {
-            series.values = decode_byte_words(&metric_bytes[index])?;
-        } else {
-            series.values = original_metrics[index]["values"]
-                .as_array()
-                .ok_or_else(|| ApiError::new("E_SWEEP_INVALID", "metric values must be an array"))?
-                .iter()
-                .map(parse_tagged_number)
-                .collect::<ApiResult<Vec<_>>>()?;
-        }
-    }
-    for (index, trim) in result.cell_trim.iter_mut().enumerate() {
-        if !trim_bytes.is_null() {
-            let words = decode_byte_words(&trim_bytes[index])?;
-            if words.len() != 2 {
-                return Err(ApiError::new(
-                    "E_SWEEP_INVALID",
-                    "cellTrimBytes must contain two f64 values",
-                ));
-            }
-            trim.achieved_lat_g = words[0];
-            trim.max_lat_g = words[1];
-        } else {
-            trim.achieved_lat_g = parse_tagged_number(&original_trim[index]["achievedLatG"])?;
-            trim.max_lat_g = parse_tagged_number(&original_trim[index]["maxLatG"])?;
-        }
-    }
-    Ok(result)
-}
-
-pub fn register_sweep_result(
+#[inline(never)]
+pub fn register_sweep_result_packed(
     handle: u32,
     request_json: &str,
-    result_json: &str,
+    run_id: &str,
+    status_code: u32,
+    completed_count: u32,
+    packed_words: &[f64],
 ) -> ApiResult<bool> {
     let request = parse_request_only(request_json)?;
-    let result = parse_registered_result(result_json)?;
+    if run_id != request.run_id {
+        return Err(sw_err("sweep result runId differs from request"));
+    }
+    let status = match status_code {
+        0 => SweepRunStatus::Completed,
+        1 => SweepRunStatus::Cancelled,
+        2 => SweepRunStatus::Failed,
+        _ => return Err(sw_err("unknown sweep run status")),
+    };
     registry::with_instance_mut(handle, |instance| {
-        instance.register_sweep_result(request, result)
+        instance.validate_sweep_request(&request)?;
+        let grid = sweep::SweepGrid::new_with_identity(&request, &instance.sweep_identity())
+            .map_err(sweep_error)?;
+        let total = grid.len();
+        let metric_count = request.metrics.len();
+        let stride = 4 + metric_count;
+        if packed_words.len() != total * stride {
+            return Err(sw_err("packed sweep word length mismatch"));
+        }
+        let mut cell_status = Vec::with_capacity(total);
+        let mut cell_trim = Vec::with_capacity(total);
+        let mut metrics: Vec<SweepMetricSeries> = request
+            .metrics
+            .iter()
+            .map(|&metric| SweepMetricSeries {
+                metric,
+                values: Vec::with_capacity(total),
+            })
+            .collect();
+        for i in 0..total {
+            let row = &packed_words[i * stride..(i + 1) * stride];
+            let code_f = row[0];
+            if !code_f.is_finite()
+                || code_f < 0.0
+                || code_f.fract() != 0.0
+                || code_f > f64::from(u16::MAX)
+            {
+                return Err(sw_err("invalid cellStatus integer"));
+            }
+            cell_status.push(code_f as u16);
+            let limit_axle = match row[3] {
+                0.0 => None,
+                1.0 => Some(LimitAxle::Front),
+                2.0 => Some(LimitAxle::Rear),
+                _ => return Err(sw_err("invalid limitAxle code")),
+            };
+            cell_trim.push(SweepTrimCell {
+                achieved_lat_g: row[1],
+                max_lat_g: row[2],
+                limit_axle,
+            });
+            for m in 0..metric_count {
+                metrics[m].values.push(row[4 + m]);
+            }
+        }
+        let result = SweepResult {
+            run_id: request.run_id.clone(),
+            status,
+            axes: grid.axes.clone(),
+            metrics,
+            cell_status,
+            cell_trim,
+            physics_config_hash: grid.physics_config_hash.clone(),
+            experiment_config_hash: grid.experiment_config_hash.clone(),
+            sweep_request_hash: grid.sweep_request_hash.clone(),
+            duration_s: request.duration_s,
+            step_hz: request.step_hz,
+            seed: request.seed,
+            total_steps: grid.total_steps,
+            active_steps: grid.active_steps,
+            tail_steps: grid.tail_steps,
+            sample_stride: grid.sample_stride,
+            completed_count: completed_count as usize,
+            error: None,
+            base_revisions: request.base_revisions,
+            base_input_event_seq: request.base_input_event_seq,
+        };
+        instance.commit_sweep_result(request, grid, result);
+        Ok(())
     })?;
     Ok(true)
 }
@@ -485,19 +787,21 @@ pub fn prepare_sweep_cell_detached(
 
 /// Cancels new-cell dispatch for every active session using this runId.
 /// Unknown or already-finished ids return false and allocate no tombstone.
+#[inline(never)]
 pub fn cancel(run_id: &str) -> ApiResult<bool> {
-    let entries = lock_entries()?;
-    let mut found = false;
-    for (key, token) in entries.iter() {
-        if key.run_id == run_id {
-            token.cancel();
-            found = true;
+    let found = with_entries(|entries| {
+        let mut hit = false;
+        for (_, id, token) in entries.iter() {
+            if id == run_id {
+                token.cancel();
+                hit = true;
+            }
         }
-    }
+        hit
+    })?;
     if found {
         return Ok(true);
     }
-    drop(entries);
     // One pending id per live instance bounds pre-cancellation state. It is
     // consumed by begin and removed by dispose; unknown global ids are inert.
     let Some(handle) = registry::sole_live_handle() else {
@@ -505,21 +809,21 @@ pub fn cancel(run_id: &str) -> ApiResult<bool> {
     };
     let token = CancellationToken::new();
     token.cancel();
-    pending()
-        .lock()
-        .map_err(|_| ApiError::new("E_INTERNAL", "pending sweep registry is poisoned"))?
-        .insert(handle, (run_id.to_owned(), token));
+    with_pending(|guard| {
+        if let Some(slot) = guard.iter_mut().find(|(h, _, _)| *h == handle) {
+            slot.1 = run_id.to_owned();
+            slot.2 = token;
+        } else {
+            guard.push((handle, run_id.to_owned(), token));
+        }
+    })?;
     Ok(true)
 }
 
 #[cfg(test)]
 pub(crate) fn reset_for_test() {
-    if let Ok(mut pending) = pending().lock() {
-        pending.clear();
-    }
-    if let Ok(mut entries) = entries().lock() {
-        entries.clear();
-    }
+    let _ = with_pending(|pending| pending.clear());
+    let _ = with_entries(|entries| entries.clear());
 }
 
 #[cfg(test)]
@@ -577,12 +881,12 @@ mod tests {
         assert_eq!(result["totalSteps"], 10);
         assert_eq!(result["metricBytes"][0].as_array().unwrap().len(), 256 * 8);
         assert_eq!(result["cellTrimBytes"][0].as_array().unwrap().len(), 16);
-        assert!(entries().lock().unwrap().is_empty());
-        assert!(pending().lock().unwrap().is_empty());
+        assert!(with_entries(|e| e.is_empty()).unwrap());
+        assert!(with_pending(|p| p.is_empty()).unwrap());
 
         let second = run_sweep(handle, &request(handle, "native-real")).unwrap();
         assert_eq!(first, second);
-        assert!(entries().lock().unwrap().is_empty());
+        assert!(with_entries(|e| e.is_empty()).unwrap());
 
         assert!(cancel("single-session-precancel").unwrap());
         let cancelled: Value = serde_json::from_str(
@@ -591,8 +895,8 @@ mod tests {
         .unwrap();
         assert_eq!(cancelled["status"], "cancelled");
         assert_eq!(cancelled["completedCount"], 0);
-        assert!(entries().lock().unwrap().is_empty());
-        assert!(pending().lock().unwrap().is_empty());
+        assert!(with_entries(|e| e.is_empty()).unwrap());
+        assert!(with_pending(|p| p.is_empty()).unwrap());
     }
 
     #[test]
@@ -608,7 +912,7 @@ mod tests {
                     .unwrap();
             assert_eq!(result["completedCount"], 256);
             assert!(registry::dispose(handle));
-            assert!(entries().lock().unwrap().is_empty());
+            assert!(with_entries(|e| e.is_empty()).unwrap());
         }
     }
 
@@ -621,7 +925,7 @@ mod tests {
         assert!(cancel("active").unwrap());
         assert!(active.token.is_cancelled());
         dispose_session(77);
-        assert!(entries().lock().unwrap().is_empty());
+        assert!(with_entries(|e| e.is_empty()).unwrap());
         drop(active);
         let other = begin(77, "active").unwrap();
         assert!(!other.token.is_cancelled());
@@ -653,10 +957,15 @@ mod tests {
 
     #[test]
     fn special_float_tags_cover_nan_infinities_and_negative_zero() {
-        assert_eq!(tagged_f64(f64::NAN), json!({"$f64":"NaN"}));
-        assert_eq!(tagged_f64(f64::INFINITY), json!({"$f64":"+Infinity"}));
-        assert_eq!(tagged_f64(f64::NEG_INFINITY), json!({"$f64":"-Infinity"}));
-        assert_eq!(tagged_f64(-0.0), json!({"$f64":"-0"}));
-        assert_eq!(tagged_f64(1.5), json!(1.5));
+        let render = |v: f64| -> Value {
+            let mut w = JsonWriter::new();
+            w.tagged_f64(v);
+            serde_json::from_str(&w.finish()).unwrap()
+        };
+        assert_eq!(render(f64::NAN), json!({"$f64":"NaN"}));
+        assert_eq!(render(f64::INFINITY), json!({"$f64":"+Infinity"}));
+        assert_eq!(render(f64::NEG_INFINITY), json!({"$f64":"-Infinity"}));
+        assert_eq!(render(-0.0), json!({"$f64":"-0"}));
+        assert_eq!(render(1.5), json!(1.5));
     }
 }

@@ -7,12 +7,17 @@ use crate::config::{
     detect_chassis_preset, CameraMode, ChassisPreset, ConditionV3, ExcitationKind,
     ExcitationParams, ExcitationSide, ExcitationSpec, InputV3, LoadUnit, LoopMode, PlaybackRate,
     QualityPreset, Regime, RenderBackend, RigConfigV3, SetupV3, SpecV3, TireCompound, Venue,
-    ViewV3, STORAGE_SCHEMA_VERSION,
+    ViewV3,
 };
+#[cfg(feature = "std")]
+use crate::config::STORAGE_SCHEMA_VERSION;
+use crate::json_lite::{self, obj_contains_key, obj_get, JVal, JsonWriter};
 use crate::Scalar;
+#[cfg(feature = "std")]
 use serde::Serialize;
+#[cfg(feature = "std")]
 use serde_json::{Map, Value};
-use std::{borrow::ToOwned, format, string::String, vec::Vec};
+use std::{borrow::ToOwned, string::String, vec::Vec};
 
 pub const STORAGE_KEY_V1: &str = "fs01.dynamic.setup.v1";
 pub const STORAGE_KEY_SETUP_V2: &str = "fs01.rig.setup.v2";
@@ -22,6 +27,7 @@ pub const STORAGE_KEY_SETUP_V3: &str = "fs01.rig.setup.v3";
 pub const STORAGE_KEY_CONDITION_V3: &str = "fs01.rig.condition.v3";
 pub const STORAGE_KEY_VIEW_V3: &str = "fs01.rig.view.v3";
 
+#[cfg(feature = "std")]
 const LAYERED_KEYS: &[&str] = &[
     STORAGE_KEY_SETUP_V2,
     STORAGE_KEY_CONDITION_V2,
@@ -30,85 +36,21 @@ const LAYERED_KEYS: &[&str] = &[
     STORAGE_KEY_CONDITION_V3,
     STORAGE_KEY_VIEW_V3,
 ];
-const SPEC_KEYS: &[&str] = &[
-    "chassisPreset",
-    "wheelbase",
-    "trackFront",
-    "trackRear",
-    "wheelRadius",
-    "tireWidthF",
-    "tireWidthR",
-    "dryMass",
-    "inertiaScale",
-    "maxDriveTorque",
-    "maxBrakeTorque",
-    "aeroRefClA",
-    "aeroRefCdA",
-];
-const SETUP_KEYS: &[&str] = &[
-    "fuelMass",
-    "frontWeightPct",
-    "cgHeight",
-    "cgLateral",
-    "wheelRateF",
-    "wheelRateR",
-    "dampingF",
-    "dampingR",
-    "arbFront",
-    "arbRear",
-    "rideHeightF",
-    "rideHeightR",
-    "bumpStopGapF",
-    "bumpStopGapR",
-    "tireCompound",
-    "brakeBias",
-    "aeroLevel",
-    "aeroBalance",
-    "mass",
-];
-const CONDITION_KEYS: &[&str] = &[
-    "venue",
-    "regime",
-    "slope",
-    "bank",
-    "surfaceGrip",
-    "friction",
-    "speedKph",
-    "targetLatG",
-    "turnRadiusM",
-    "speedHold",
-];
-const INPUT_KEYS: &[&str] = &[
-    "steer",
-    "steerDeg",
-    "steerHold",
-    "throttle",
-    "brake",
-    "excitationLoop",
-    "excitation",
-];
-const VIEW_KEYS: &[&str] = &[
-    "units",
-    "xray",
-    "showLoads",
-    "showTireForces",
-    "showAeroCoP",
-    "showCG",
-    "showLabels",
-    "showParts",
-    "showTires",
-    "cameraMode",
-    "playbackRate",
-    "renderBackend",
-    "qualityPreset",
-    "showBrakeGlow",
-    "showSparks",
-    "showTireMarks",
-    "showAeroFlow",
-];
+pub const SPEC_NUM_CSV: &str = "wheelbase,trackFront,trackRear,wheelRadius,tireWidthF,tireWidthR,dryMass,inertiaScale,maxDriveTorque,maxBrakeTorque,aeroRefClA,aeroRefCdA";
+pub const SETUP_NUM_A_CSV: &str = "fuelMass,frontWeightPct,cgHeight,cgLateral,wheelRateF,wheelRateR,dampingF,dampingR,arbFront,arbRear,rideHeightF,rideHeightR,bumpStopGapF,bumpStopGapR";
+pub const SETUP_NUM_B_CSV: &str = "brakeBias,aeroLevel,aeroBalance";
+pub const COND_NUM_CSV: &str = "slope,bank,surfaceGrip,speedKph,targetLatG,turnRadiusM";
+pub const EXC_TAIL_NUM_CSV: &str = "pulseLengthM,freqHz,cycles,fStartHz,fEndHz,sweepDuration,scale,steerDeg,throttlePeak,brakePeak";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+const SPEC_KEYS_CSV: &str = "chassisPreset,wheelbase,trackFront,trackRear,wheelRadius,tireWidthF,tireWidthR,dryMass,inertiaScale,maxDriveTorque,maxBrakeTorque,aeroRefClA,aeroRefCdA";
+const SETUP_KEYS_CSV: &str = "fuelMass,frontWeightPct,cgHeight,cgLateral,wheelRateF,wheelRateR,dampingF,dampingR,arbFront,arbRear,rideHeightF,rideHeightR,bumpStopGapF,bumpStopGapR,tireCompound,brakeBias,aeroLevel,aeroBalance,mass";
+const CONDITION_KEYS_CSV: &str = "venue,regime,slope,bank,surfaceGrip,friction,speedKph,targetLatG,turnRadiusM,speedHold";
+const INPUT_KEYS_CSV: &str = "steer,steerDeg,steerHold,throttle,brake,excitationLoop,excitation";
+const VIEW_KEYS_CSV: &str = "units,xray,showLoads,showTireForces,showAeroCoP,showCG,showLabels,showParts,showTires,cameraMode,playbackRate,renderBackend,qualityPreset,showBrakeGlow,showSparks,showTireMarks,showAeroFlow";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "std", derive(Serialize))]
+#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
 pub enum ConfigWarningCode {
     Missing,
     InvalidType,
@@ -118,7 +60,22 @@ pub enum ConfigWarningCode {
     UnsafeInteger,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+impl ConfigWarningCode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::InvalidType => "invalidType",
+            Self::InvalidEnum => "invalidEnum",
+            Self::Clamped => "clamped",
+            Self::UnknownField => "unknownField",
+            Self::UnsafeInteger => "unsafeInteger",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "std", derive(Serialize))]
 pub struct ConfigWarning {
     pub path: String,
     pub code: ConfigWarningCode,
@@ -135,15 +92,17 @@ impl ConfigWarning {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "std", derive(Serialize))]
 pub enum WireErrorCode {
-    #[serde(rename = "E_BAD_CONFIG")]
+    #[cfg_attr(feature = "std", serde(rename = "E_BAD_CONFIG"))]
     BadConfig,
-    #[serde(rename = "E_MIGRATION")]
+    #[cfg_attr(feature = "std", serde(rename = "E_MIGRATION"))]
     Migration,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "std", derive(Serialize))]
 pub struct WireError {
     pub code: WireErrorCode,
     pub path: String,
@@ -159,6 +118,7 @@ impl WireError {
         }
     }
 
+    #[cfg(feature = "std")]
     fn migration(path: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: WireErrorCode::Migration,
@@ -167,6 +127,7 @@ impl WireError {
         }
     }
 
+    #[cfg(feature = "std")]
     fn into_migration(self) -> Self {
         Self {
             code: WireErrorCode::Migration,
@@ -175,18 +136,34 @@ impl WireError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfigLiteOutcome {
+    pub config: RigConfigV3,
+    pub warnings: Vec<ConfigWarning>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InputLiteOutcome {
+    pub input: InputV3,
+    pub effective_loop: Option<bool>,
+    pub warnings: Vec<ConfigWarning>,
+}
+
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ConfigOutcome {
     pub config: Value,
     pub warnings: Vec<ConfigWarning>,
 }
 
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ExcitationOutcome {
     pub excitation: Value,
     pub warnings: Vec<ConfigWarning>,
 }
 
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InputOutcome {
@@ -195,12 +172,14 @@ pub struct InputOutcome {
     pub warnings: Vec<ConfigWarning>,
 }
 
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct StorageWrite {
     pub key: String,
     pub value: String,
 }
 
+#[cfg(feature = "std")]
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationOutcome {
@@ -212,116 +191,248 @@ pub struct MigrationOutcome {
     pub read_only: bool,
 }
 
-pub fn config_to_value(config: &RigConfigV3) -> Value {
-    let mut value =
-        serde_json::to_value(config).expect("normalized RigConfigV3 is JSON serializable");
-    if let Some(view) = value.get_mut("view").and_then(Value::as_object_mut) {
-        view.insert(
-            "playbackRate".to_owned(),
-            serde_json::json!(config.view.playback_rate.value()),
-        );
+#[inline(never)]
+pub fn write_warnings_json(w: &mut JsonWriter, warnings: &[ConfigWarning]) {
+    w.begin_arr();
+    for item in warnings {
+        w.begin_obj();
+        w.field_str("path", &item.path);
+        w.field_str("code", item.code.as_str());
+        w.field_str("message", &item.message);
+        w.end_obj();
     }
-    value
+    w.end_arr();
 }
 
-pub fn flat_v08_to_value(config: &RigConfigV3) -> Value {
-    let mut value =
-        serde_json::to_value(config.to_flat_v08()).expect("FlatStateV08 is JSON serializable");
-    if let Some(flat) = value.as_object_mut() {
-        flat.insert(
-            "playbackRate".to_owned(),
-            serde_json::json!(config.view.playback_rate.value()),
-        );
+#[inline(never)]
+pub fn write_excitation_params_json(
+    w: &mut JsonWriter,
+    params: &ExcitationParams,
+    include_impulse_kind: bool,
+) {
+    w.begin_obj();
+    w.field_f64("amplitudeMm", params.amplitude_mm);
+    w.field_f64("speedKph", params.speed_kph);
+    w.field_str("side", params.side.as_str());
+    w.fields_f64(
+        EXC_TAIL_NUM_CSV,
+        &[
+            params.pulse_length_m,
+            params.freq_hz,
+            params.cycles,
+            params.f_start_hz,
+            params.f_end_hz,
+            params.sweep_duration,
+            params.scale,
+            params.steer_deg,
+            params.throttle_peak,
+            params.brake_peak,
+        ],
+    );
+    w.field_bool("speedHold", params.speed_hold);
+    if include_impulse_kind {
+        w.field_opt_str("impulseKind", params.impulse_kind.map(|k| k.as_str()));
     }
-    value
+    w.end_obj();
 }
 
-/// Full v3 load preserves explicit experiment input and checks impulseKind.
-pub fn load_config_v3(input: &Value) -> Result<ConfigOutcome, WireError> {
-    clean_config(input, &RigConfigV3::default(), true, true)
+#[inline(never)]
+pub fn write_excitation_spec_json(w: &mut JsonWriter, spec: &ExcitationSpec) {
+    w.begin_obj();
+    w.field_str("kind", spec.kind.as_str());
+    w.field_f64("startTime", spec.start_time);
+    w.field_f64("duration", spec.duration);
+    w.field_bool("loop", spec.r#loop);
+    w.field_str("loopMode", spec.loop_mode.as_str());
+    w.field_u32("cycleCount", spec.cycle_count);
+    w.key("params");
+    write_excitation_params_json(w, &spec.params, true);
+    w.end_obj();
 }
 
-/// Partial spec/setup/condition/view patch. Input uses apply_input_patch.
-pub fn apply_config_patch(base: &RigConfigV3, patch: &Value) -> Result<ConfigOutcome, WireError> {
-    clean_config(patch, base, false, false)
+#[inline(never)]
+pub fn write_spec_json(w: &mut JsonWriter, spec: &SpecV3) {
+    w.begin_obj();
+    w.field_str("chassisPreset", spec.chassis_preset.as_str());
+    w.fields_f64(
+        SPEC_NUM_CSV,
+        &[
+            spec.wheelbase,
+            spec.track_front,
+            spec.track_rear,
+            spec.wheel_radius,
+            spec.tire_width_f,
+            spec.tire_width_r,
+            spec.dry_mass,
+            spec.inertia_scale,
+            spec.max_drive_torque,
+            spec.max_brake_torque,
+            spec.aero_ref_cl_a,
+            spec.aero_ref_cd_a,
+        ],
+    );
+    w.end_obj();
 }
 
-/// Explicit replay/sweep input restore; no automatic-storage clearing occurs.
-pub fn load_experiment_input(
-    input: &Value,
-    current_time: Scalar,
-) -> Result<InputOutcome, WireError> {
-    reject_dangerous_keys(input, "input")?;
-    let object = expect_object(input, "input")?;
-    let mut ctx = CleanCtx::new(NumberMode::Strict, false);
-    let normalized = clean_input(
-        object,
-        &InputV3::default(),
-        &mut ctx,
-        current_time,
+#[inline(never)]
+pub fn write_setup_json(w: &mut JsonWriter, setup: &SetupV3) {
+    w.begin_obj();
+    w.fields_f64(
+        SETUP_NUM_A_CSV,
+        &[
+            setup.fuel_mass,
+            setup.front_weight_pct,
+            setup.cg_height,
+            setup.cg_lateral,
+            setup.wheel_rate_f,
+            setup.wheel_rate_r,
+            setup.damping_f,
+            setup.damping_r,
+            setup.arb_front,
+            setup.arb_rear,
+            setup.ride_height_f,
+            setup.ride_height_r,
+            setup.bump_stop_gap_f,
+            setup.bump_stop_gap_r,
+        ],
+    );
+    w.field_str("tireCompound", setup.tire_compound.as_str());
+    w.fields_f64(
+        SETUP_NUM_B_CSV,
+        &[setup.brake_bias, setup.aero_level, setup.aero_balance],
+    );
+    w.end_obj();
+}
+
+#[inline(never)]
+pub fn write_condition_json(w: &mut JsonWriter, condition: &ConditionV3) {
+    w.begin_obj();
+    w.field_str("venue", condition.venue.as_str());
+    w.field_str("regime", condition.regime.as_str());
+    w.fields_f64(
+        "slope,bank,surfaceGrip,speedKph,targetLatG,turnRadiusM",
+        &[
+            condition.slope,
+            condition.bank,
+            condition.surface_grip,
+            condition.speed_kph,
+            condition.target_lat_g,
+            condition.turn_radius_m,
+        ],
+    );
+    w.field_bool("speedHold", condition.speed_hold);
+    w.end_obj();
+}
+
+#[inline(never)]
+pub fn write_input_json(w: &mut JsonWriter, input: &InputV3) {
+    w.begin_obj();
+    w.field_f64("steerDeg", input.steer_deg);
+    w.field_bool("steerHold", input.steer_hold);
+    w.field_f64("throttle", input.throttle);
+    w.field_f64("brake", input.brake);
+    w.field_bool("excitationLoop", input.excitation_loop);
+    w.key("excitation");
+    match input.excitation.as_ref() {
+        Some(spec) => write_excitation_spec_json(w, spec),
+        None => w.null(),
+    }
+    w.end_obj();
+}
+
+#[inline(never)]
+pub fn write_view_json(w: &mut JsonWriter, view: &ViewV3) {
+    w.begin_obj();
+    w.field_str("units", view.units.as_str());
+    w.fields_bool(
+        "xray,showLoads,showTireForces,showAeroCoP,showCG,showLabels,showParts,showTires",
+        &[
+            view.xray,
+            view.show_loads,
+            view.show_tire_forces,
+            view.show_aero_co_p,
+            view.show_cg,
+            view.show_labels,
+            view.show_parts,
+            view.show_tires,
+        ],
+    );
+    w.field_str("cameraMode", view.camera_mode.as_str());
+    w.field_f64("playbackRate", view.playback_rate.value());
+    w.field_str("renderBackend", view.render_backend.as_str());
+    w.field_str("qualityPreset", view.quality_preset.as_str());
+    w.fields_bool(
+        "showBrakeGlow,showSparks,showTireMarks,showAeroFlow",
+        &[
+            view.show_brake_glow,
+            view.show_sparks,
+            view.show_tire_marks,
+            view.show_aero_flow,
+        ],
+    );
+    w.end_obj();
+}
+
+#[inline(never)]
+pub fn write_rig_config_json(w: &mut JsonWriter, config: &RigConfigV3) {
+    w.begin_obj();
+    w.key("spec");
+    write_spec_json(w, &config.spec);
+    w.key("setup");
+    write_setup_json(w, &config.setup);
+    w.key("condition");
+    write_condition_json(w, &config.condition);
+    w.key("input");
+    write_input_json(w, &config.input);
+    w.key("view");
+    write_view_json(w, &config.view);
+    w.end_obj();
+}
+
+/// Full v3 load preserving explicit experiment input without serde.
+pub fn load_config_v3_lite(input: &JVal) -> Result<ConfigLiteOutcome, WireError> {
+    clean_config_lite(
+        input,
+        &RigConfigV3::default(),
+        "config",
+        "spec,setup,condition,input,view",
+        true,
+        true,
+        true,
         ExcitationMode::NormalizedReplay,
-    )?;
-    Ok(InputOutcome {
-        input: serde_json::to_value(normalized).expect("InputV3 is JSON serializable"),
-        effective_loop: normalized.excitation.map(|item| item.r#loop),
-        warnings: ctx.warnings,
-    })
+    )
 }
 
-pub fn normalize_excitation(
-    input: &Value,
-    default_loop: bool,
-    current_time: Scalar,
-) -> Result<ExcitationOutcome, WireError> {
-    reject_dangerous_keys(input, "excitation")?;
-    let mut warnings = Vec::new();
-    let excitation = normalize_excitation_inner(
-        input,
-        default_loop,
-        current_time,
-        "excitation",
-        ExcitationMode::PublicInput,
-        &mut warnings,
-    )?;
-    Ok(ExcitationOutcome {
-        excitation: serde_json::to_value(excitation).expect("ExcitationSpec is JSON serializable"),
-        warnings,
-    })
-}
-
-pub fn import_replay_excitation(
-    input: &Value,
-    current_time: Scalar,
-) -> Result<ExcitationOutcome, WireError> {
-    reject_dangerous_keys(input, "excitation")?;
-    let mut warnings = Vec::new();
-    let excitation = normalize_excitation_inner(
-        input,
+/// Partial spec/setup/condition/view patch without serde.
+pub fn apply_config_patch_lite(
+    base: &RigConfigV3,
+    patch: &JVal,
+) -> Result<ConfigLiteOutcome, WireError> {
+    clean_config_lite(
+        patch,
+        base,
+        "config",
+        "spec,setup,condition,view",
         false,
-        current_time,
-        "excitation",
+        false,
+        true,
         ExcitationMode::NormalizedReplay,
-        &mut warnings,
-    )?;
-    Ok(ExcitationOutcome {
-        excitation: serde_json::to_value(excitation).expect("ExcitationSpec is JSON serializable"),
-        warnings,
-    })
+    )
 }
 
-/// Construct first and return a new value, so errors cannot leave half a patch.
-pub fn apply_input_patch(
+/// Input patch without serde.
+pub fn apply_input_patch_lite(
     base: &InputV3,
-    patch: &Value,
+    patch: &JVal,
     current_time: Scalar,
-) -> Result<InputOutcome, WireError> {
+) -> Result<InputLiteOutcome, WireError> {
     reject_dangerous_keys(patch, "input")?;
     let object = expect_object(patch, "input")?;
     let mut ctx = CleanCtx::new(NumberMode::Strict, false);
-    ctx.unknown(object, "input", INPUT_KEYS);
+    ctx.unknown_csv(object, "input", INPUT_KEYS_CSV);
     let mut next = *base;
 
-    if object.contains_key("steerDeg") {
+    if obj_contains_key(object, "steerDeg") {
         next.steer_deg = strict_optional_number(
             object,
             "steerDeg",
@@ -331,7 +442,7 @@ pub fn apply_input_patch(
             18.0,
             &mut ctx.warnings,
         )?;
-    } else if object.contains_key("steer") {
+    } else if obj_contains_key(object, "steer") {
         next.steer_deg = strict_optional_number(
             object,
             "steer",
@@ -342,10 +453,10 @@ pub fn apply_input_patch(
             &mut ctx.warnings,
         )?;
     }
-    if object.contains_key("steerHold") {
+    if obj_contains_key(object, "steerHold") {
         next.steer_hold = strict_patch_bool(object, "steerHold", "input")?;
     }
-    if object.contains_key("throttle") {
+    if obj_contains_key(object, "throttle") {
         next.throttle = strict_optional_number(
             object,
             "throttle",
@@ -356,7 +467,7 @@ pub fn apply_input_patch(
             &mut ctx.warnings,
         )?;
     }
-    if object.contains_key("brake") {
+    if obj_contains_key(object, "brake") {
         next.brake = strict_optional_number(
             object,
             "brake",
@@ -368,7 +479,7 @@ pub fn apply_input_patch(
         )?;
     }
 
-    let preference = if object.contains_key("excitationLoop") {
+    let preference = if obj_contains_key(object, "excitationLoop") {
         Some(strict_patch_bool(object, "excitationLoop", "input")?)
     } else {
         None
@@ -376,7 +487,7 @@ pub fn apply_input_patch(
     if let Some(value) = preference {
         next.excitation_loop = value;
     }
-    match object.get("excitation") {
+    match obj_get(object, "excitation") {
         None => {
             if let Some(value) = preference {
                 let expired = next.excitation.as_ref().is_some_and(|excitation| {
@@ -390,8 +501,8 @@ pub fn apply_input_patch(
                 }
             }
         }
-        Some(Value::Null) => next.excitation = None,
-        Some(value @ Value::Object(_)) => {
+        Some(JVal::Null) => next.excitation = None,
+        Some(value @ JVal::Obj(_)) => {
             let excitation = normalize_excitation_inner(
                 value,
                 next.excitation_loop,
@@ -409,13 +520,192 @@ pub fn apply_input_patch(
             ))
         }
     }
-    Ok(InputOutcome {
-        input: serde_json::to_value(next).expect("InputV3 is JSON serializable"),
+    Ok(InputLiteOutcome {
+        input: next,
         effective_loop: next.excitation.map(|item| item.r#loop),
         warnings: ctx.warnings,
     })
 }
 
+/// Parses a `RigConfigV3` directly from an already-normalized or wire JSON object via cleaner rules.
+pub fn parse_rig_config_v3_lite(input: &JVal) -> Result<RigConfigV3, WireError> {
+    Ok(load_config_v3_lite(input)?.config)
+}
+
+/// Strictly parses a normalized sweep base `{ spec, setup, condition, input }` without fallbacks.
+#[inline(never)]
+pub fn parse_sweep_base_lite(
+    base: &JVal,
+) -> Result<(SpecV3, SetupV3, ConditionV3, InputV3), WireError> {
+    let outcome = clean_config_lite(
+        base,
+        &RigConfigV3::default(),
+        "base",
+        "spec,setup,condition,input",
+        true,
+        true,
+        false,
+        ExcitationMode::SweepBase,
+    )?;
+    if let Some(warning) = outcome.warnings.first() {
+        return Err(WireError::bad_config(
+            warning.path.clone(),
+            warning.message.clone(),
+        ));
+    }
+    let spec_obj = expect_object(base, "base").ok().and_then(|root| match obj_get(root, "spec") {
+        Some(JVal::Obj(entries)) => Some(entries.as_slice()),
+        _ => None,
+    });
+    if let Some(so) = spec_obj {
+        if obj_get(so, "chassisPreset").and_then(JVal::as_str)
+            != Some(outcome.config.spec.chassis_preset.as_str())
+        {
+            return Err(WireError::bad_config(
+                "spec.chassisPreset",
+                "chassisPreset does not match numeric spec values",
+            ));
+        }
+    }
+    Ok((
+        outcome.config.spec,
+        outcome.config.setup,
+        outcome.config.condition,
+        outcome.config.input,
+    ))
+}
+
+#[cfg(feature = "std")]
+pub fn config_to_value(config: &RigConfigV3) -> Value {
+    let mut value =
+        serde_json::to_value(config).expect("normalized RigConfigV3 is JSON serializable");
+    if let Some(view) = value.get_mut("view").and_then(Value::as_object_mut) {
+        view.insert(
+            "playbackRate".to_owned(),
+            serde_json::json!(config.view.playback_rate.value()),
+        );
+    }
+    value
+}
+
+#[cfg(feature = "std")]
+pub fn flat_v08_to_value(config: &RigConfigV3) -> Value {
+    let mut value =
+        serde_json::to_value(config.to_flat_v08()).expect("FlatStateV08 is JSON serializable");
+    if let Some(flat) = value.as_object_mut() {
+        flat.insert(
+            "playbackRate".to_owned(),
+            serde_json::json!(config.view.playback_rate.value()),
+        );
+    }
+    value
+}
+
+/// Full v3 load preserves explicit experiment input and checks impulseKind.
+#[cfg(feature = "std")]
+pub fn load_config_v3(input: &Value) -> Result<ConfigOutcome, WireError> {
+    let lite = load_config_v3_lite(&json_lite::from_serde_value(input))?;
+    Ok(ConfigOutcome {
+        config: config_to_value(&lite.config),
+        warnings: lite.warnings,
+    })
+}
+
+/// Partial spec/setup/condition/view patch. Input uses apply_input_patch.
+#[cfg(feature = "std")]
+pub fn apply_config_patch(base: &RigConfigV3, patch: &Value) -> Result<ConfigOutcome, WireError> {
+    let lite = apply_config_patch_lite(base, &json_lite::from_serde_value(patch))?;
+    Ok(ConfigOutcome {
+        config: config_to_value(&lite.config),
+        warnings: lite.warnings,
+    })
+}
+
+/// Explicit replay/sweep input restore; no automatic-storage clearing occurs.
+#[cfg(feature = "std")]
+pub fn load_experiment_input(
+    input: &Value,
+    current_time: Scalar,
+) -> Result<InputOutcome, WireError> {
+    let jval = json_lite::from_serde_value(input);
+    reject_dangerous_keys(&jval, "input")?;
+    let object = expect_object(&jval, "input")?;
+    let mut ctx = CleanCtx::new(NumberMode::Strict, false);
+    let normalized = clean_input(
+        object,
+        &InputV3::default(),
+        &mut ctx,
+        current_time,
+        ExcitationMode::NormalizedReplay,
+    )?;
+    Ok(InputOutcome {
+        input: serde_json::to_value(normalized).expect("InputV3 is JSON serializable"),
+        effective_loop: normalized.excitation.map(|item| item.r#loop),
+        warnings: ctx.warnings,
+    })
+}
+
+#[cfg(feature = "std")]
+pub fn normalize_excitation(
+    input: &Value,
+    default_loop: bool,
+    current_time: Scalar,
+) -> Result<ExcitationOutcome, WireError> {
+    let jval = json_lite::from_serde_value(input);
+    reject_dangerous_keys(&jval, "excitation")?;
+    let mut warnings = Vec::new();
+    let excitation = normalize_excitation_inner(
+        &jval,
+        default_loop,
+        current_time,
+        "excitation",
+        ExcitationMode::PublicInput,
+        &mut warnings,
+    )?;
+    Ok(ExcitationOutcome {
+        excitation: serde_json::to_value(excitation).expect("ExcitationSpec is JSON serializable"),
+        warnings,
+    })
+}
+
+#[cfg(feature = "std")]
+pub fn import_replay_excitation(
+    input: &Value,
+    current_time: Scalar,
+) -> Result<ExcitationOutcome, WireError> {
+    let jval = json_lite::from_serde_value(input);
+    reject_dangerous_keys(&jval, "excitation")?;
+    let mut warnings = Vec::new();
+    let excitation = normalize_excitation_inner(
+        &jval,
+        false,
+        current_time,
+        "excitation",
+        ExcitationMode::NormalizedReplay,
+        &mut warnings,
+    )?;
+    Ok(ExcitationOutcome {
+        excitation: serde_json::to_value(excitation).expect("ExcitationSpec is JSON serializable"),
+        warnings,
+    })
+}
+
+/// Construct first and return a new value, so errors cannot leave half a patch.
+#[cfg(feature = "std")]
+pub fn apply_input_patch(
+    base: &InputV3,
+    patch: &Value,
+    current_time: Scalar,
+) -> Result<InputOutcome, WireError> {
+    let lite = apply_input_patch_lite(base, &json_lite::from_serde_value(patch), current_time)?;
+    Ok(InputOutcome {
+        input: serde_json::to_value(lite.input).expect("InputV3 is JSON serializable"),
+        effective_loop: lite.effective_loop,
+        warnings: lite.warnings,
+    })
+}
+
+#[cfg(feature = "std")]
 pub fn storage_write_plan(config: &RigConfigV3, app_version: &str) -> Vec<StorageWrite> {
     let setup = serde_json::json!({
         "schemaVersion": STORAGE_SCHEMA_VERSION,
@@ -445,8 +735,11 @@ pub fn storage_write_plan(config: &RigConfigV3, app_version: &str) -> Vec<Storag
 }
 
 /// Storage is a JSON object of raw JSON strings; null means an absent key.
+#[cfg(feature = "std")]
 pub fn migrate_storage(storage: &Value, app_version: &str) -> Result<MigrationOutcome, WireError> {
-    let object = expect_object(storage, "storage")?;
+    let object = storage
+        .as_object()
+        .ok_or_else(|| WireError::bad_config("storage", "expected a JSON object"))?;
     for key in object.keys() {
         if matches!(key.as_str(), "__proto__" | "constructor" | "prototype") {
             return Err(WireError::bad_config(
@@ -515,7 +808,37 @@ pub fn migrate_storage(storage: &Value, app_version: &str) -> Result<MigrationOu
 #[derive(Clone, Copy)]
 enum NumberMode {
     Strict,
+    #[cfg(feature = "std")]
     Legacy,
+}
+
+#[cold]
+#[inline(never)]
+fn clamped_range_msg(low: Scalar, high: Scalar) -> String {
+    let mut out = Vec::from(&b"finite number clamped to ["[..]);
+    json_lite::push_f64_into(&mut out, low);
+    out.extend_from_slice(b", ");
+    json_lite::push_f64_into(&mut out, high);
+    out.push(b']');
+    String::from_utf8(out).unwrap_or_default()
+}
+
+#[cold]
+#[inline(never)]
+fn warn_at(
+    warnings: &mut Vec<ConfigWarning>,
+    layer: &str,
+    key: &str,
+    code: ConfigWarningCode,
+    message: &str,
+) {
+    warnings.push(ConfigWarning::new(field_path(layer, key), code, message));
+}
+
+#[cold]
+#[inline(never)]
+fn bad_config_at(layer: &str, key: &str, message: &str) -> WireError {
+    WireError::bad_config(field_path(layer, key), message)
 }
 
 struct CleanCtx {
@@ -533,170 +856,197 @@ impl CleanCtx {
         }
     }
 
-    fn missing(&self, path: String) -> Option<ConfigWarning> {
-        self.full.then(|| {
-            ConfigWarning::new(
-                path,
+    #[cold]
+    #[inline(never)]
+    fn missing_at(&mut self, layer: &str, key: &str) {
+        if self.full {
+            warn_at(
+                &mut self.warnings,
+                layer,
+                key,
                 ConfigWarningCode::Missing,
                 "missing field; base retained",
-            )
-        })
+            );
+        }
     }
 
+    #[inline(never)]
     fn number(
         &mut self,
-        object: &Map<String, Value>,
+        object: &[(String, JVal)],
         layer: &str,
         key: &str,
         base: Scalar,
         low: Scalar,
         high: Scalar,
     ) -> Scalar {
-        let path = field_path(layer, key);
-        let Some(value) = object.get(key) else {
-            if let Some(warning) = self.missing(path) {
-                self.warnings.push(warning);
+        let Some(value) = obj_get(object, key) else {
+            if self.full {
+                self.missing_at(layer, key);
             }
             return base;
         };
         let Some(number) = self.number_value(value) else {
-            self.warnings.push(ConfigWarning::new(
-                path,
+            warn_at(
+                &mut self.warnings,
+                layer,
+                key,
                 ConfigWarningCode::InvalidType,
                 "expected a finite number; base retained",
-            ));
+            );
             return base;
         };
-        let clamped = number.clamp(low, high);
+        let clamped = fs01_math::scalar::clamp(number, low, high);
         if clamped != number {
             self.warnings.push(ConfigWarning::new(
-                path,
+                field_path(layer, key),
                 ConfigWarningCode::Clamped,
-                format!("finite number clamped to [{low}, {high}]"),
+                clamped_range_msg(low, high),
             ));
         }
         clamped
     }
 
-    fn number_value(&self, value: &Value) -> Option<Scalar> {
+    fn number_value(&self, value: &JVal) -> Option<Scalar> {
         match self.number_mode {
             NumberMode::Strict => strict_number_value(value),
-            NumberMode::Legacy => legacy_number_value(value),
+            #[cfg(feature = "std")]
+            NumberMode::Legacy => {
+                let sv = json_lite::to_serde_value(value);
+                legacy_number_value(&sv)
+            }
         }
     }
 
-    fn boolean(&mut self, object: &Map<String, Value>, layer: &str, key: &str, base: bool) -> bool {
-        let path = field_path(layer, key);
-        match object.get(key) {
+    #[inline(never)]
+    fn boolean(&mut self, object: &[(String, JVal)], layer: &str, key: &str, base: bool) -> bool {
+        match obj_get(object, key) {
             None => {
-                if let Some(warning) = self.missing(path) {
-                    self.warnings.push(warning);
+                if self.full {
+                    self.missing_at(layer, key);
                 }
                 base
             }
-            Some(Value::Bool(value)) => *value,
+            Some(JVal::Bool(value)) => *value,
             Some(_) => {
-                self.warnings.push(ConfigWarning::new(
-                    path,
+                warn_at(
+                    &mut self.warnings,
+                    layer,
+                    key,
                     ConfigWarningCode::InvalidType,
                     "expected boolean; base retained",
-                ));
+                );
                 base
             }
         }
     }
 
-    fn enumeration<T: Copy>(
+    #[inline(never)]
+    fn enum_idx(
         &mut self,
-        object: &Map<String, Value>,
+        object: &[(String, JVal)],
         layer: &str,
         key: &str,
-        base: T,
-        parse: impl Fn(&str) -> Option<T>,
-    ) -> T {
-        let path = field_path(layer, key);
-        match object.get(key) {
+        base: usize,
+        parse: fn(&str) -> Option<usize>,
+    ) -> usize {
+        match obj_get(object, key) {
             None => {
-                if let Some(warning) = self.missing(path) {
-                    self.warnings.push(warning);
+                if self.full {
+                    self.missing_at(layer, key);
                 }
                 base
             }
-            Some(Value::String(value)) => parse(value).unwrap_or_else(|| {
-                self.warnings.push(ConfigWarning::new(
-                    path,
+            Some(JVal::Str(value)) => parse(value).unwrap_or_else(|| {
+                warn_at(
+                    &mut self.warnings,
+                    layer,
+                    key,
                     ConfigWarningCode::InvalidEnum,
                     "unknown enum; base retained",
-                ));
+                );
                 base
             }),
             Some(_) => {
-                self.warnings.push(ConfigWarning::new(
-                    path,
+                warn_at(
+                    &mut self.warnings,
+                    layer,
+                    key,
                     ConfigWarningCode::InvalidType,
                     "expected enum string; base retained",
-                ));
+                );
                 base
             }
         }
     }
 
-    fn playback_rate(&mut self, object: &Map<String, Value>, base: PlaybackRate) -> PlaybackRate {
-        let path = "view.playbackRate";
-        match object.get("playbackRate") {
+    fn playback_rate(&mut self, object: &[(String, JVal)], base: PlaybackRate) -> PlaybackRate {
+        match obj_get(object, "playbackRate") {
             None => {
-                if let Some(warning) = self.missing(path.to_owned()) {
-                    self.warnings.push(warning);
+                if self.full {
+                    self.missing_at("view", "playbackRate");
                 }
                 base
             }
             Some(value) => match self.number_value(value) {
                 Some(number) => PlaybackRate::nearest(number),
                 None => {
-                    self.warnings.push(ConfigWarning::new(
-                        path,
+                    warn_at(
+                        &mut self.warnings,
+                        "view",
+                        "playbackRate",
                         ConfigWarningCode::InvalidType,
                         "expected finite number; base playback rate retained",
-                    ));
+                    );
                     base
                 }
             },
         }
     }
 
-    fn unknown(&mut self, object: &Map<String, Value>, layer: &str, allowed: &[&str]) {
-        for key in object.keys() {
-            if !allowed.contains(&key.as_str()) {
-                self.warnings.push(ConfigWarning::new(
-                    field_path(layer, key),
-                    ConfigWarningCode::UnknownField,
-                    "unknown field ignored",
-                ));
-            }
+    #[inline(never)]
+    fn unknown_csv(&mut self, object: &[(String, JVal)], layer: &str, allowed_csv: &str) {
+        unknown_fields_csv(object, layer, allowed_csv, &mut self.warnings);
+    }
+}
+
+#[inline(never)]
+fn unknown_fields_csv(
+    object: &[(String, JVal)],
+    layer: &str,
+    allowed_csv: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) {
+    for (key, _) in object {
+        if !allowed_csv.split(',').any(|allowed| allowed == key.as_str()) {
+            warn_at(
+                warnings,
+                layer,
+                key,
+                ConfigWarningCode::UnknownField,
+                "unknown field ignored",
+            );
         }
     }
 }
 
-fn clean_config(
-    input: &Value,
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[allow(clippy::too_many_arguments)]
+fn clean_config_lite(
+    input: &JVal,
     base: &RigConfigV3,
+    root_name: &str,
+    allowed_root_csv: &str,
     full: bool,
     include_input: bool,
-) -> Result<ConfigOutcome, WireError> {
-    reject_dangerous_keys(input, "config")?;
-    let object = expect_object(input, "config")?;
+    include_view: bool,
+    exc_mode: ExcitationMode,
+) -> Result<ConfigLiteOutcome, WireError> {
+    reject_dangerous_keys(input, root_name)?;
+    let object = expect_object(input, root_name)?;
     let mut ctx = CleanCtx::new(NumberMode::Strict, full);
-    const ROOT_WITH_INPUT: &[&str] = &["spec", "setup", "condition", "input", "view"];
-    const ROOT_WITHOUT_INPUT: &[&str] = &["spec", "setup", "condition", "view"];
-    ctx.unknown(
-        object,
-        "",
-        if include_input {
-            ROOT_WITH_INPUT
-        } else {
-            ROOT_WITHOUT_INPUT
-        },
-    );
+    let unknown_prefix = if root_name == "config" { "" } else { root_name };
+    ctx.unknown_csv(object, unknown_prefix, allowed_root_csv);
 
     let (spec, setup) = clean_spec_setup(
         layer_object(object, "spec", &mut ctx)?,
@@ -709,50 +1059,47 @@ fn clean_config(
         Some(value) => clean_condition(value, &base.condition, &mut ctx),
         None => base.condition,
     };
-    let view = match layer_object(object, "view", &mut ctx)? {
-        Some(value) => clean_view(value, &base.view, &mut ctx),
-        None => base.view,
+    let view = if include_view {
+        match layer_object(object, "view", &mut ctx)? {
+            Some(value) => clean_view(value, &base.view, &mut ctx),
+            None => base.view,
+        }
+    } else {
+        base.view
     };
     let input = if include_input {
         match layer_object(object, "input", &mut ctx)? {
-            Some(value) => clean_input(
-                value,
-                &base.input,
-                &mut ctx,
-                0.0,
-                ExcitationMode::NormalizedReplay,
-            )?,
+            Some(value) => clean_input(value, &base.input, &mut ctx, 0.0, exc_mode)?,
             None => base.input,
         }
     } else {
         base.input
     };
-    let config = RigConfigV3 {
-        spec,
-        setup,
-        condition,
-        input,
-        view,
-    };
-    Ok(ConfigOutcome {
-        config: config_to_value(&config),
+    Ok(ConfigLiteOutcome {
+        config: RigConfigV3 {
+            spec,
+            setup,
+            condition,
+            input,
+            view,
+        },
         warnings: ctx.warnings,
     })
 }
 
 fn layer_object<'a>(
-    root: &'a Map<String, Value>,
+    root: &'a [(String, JVal)],
     layer: &str,
     ctx: &mut CleanCtx,
-) -> Result<Option<&'a Map<String, Value>>, WireError> {
-    match root.get(layer) {
+) -> Result<Option<&'a [(String, JVal)]>, WireError> {
+    match obj_get(root, layer) {
         None => {
-            if let Some(warning) = ctx.missing(layer.to_owned()) {
-                ctx.warnings.push(warning);
+            if ctx.full {
+                ctx.missing_at("", layer);
             }
             Ok(None)
         }
-        Some(Value::Object(value)) => Ok(Some(value)),
+        Some(JVal::Obj(value)) => Ok(Some(value.as_slice())),
         Some(_) => {
             ctx.warnings.push(ConfigWarning::new(
                 layer,
@@ -764,9 +1111,10 @@ fn layer_object<'a>(
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn clean_spec_setup(
-    spec_object: Option<&Map<String, Value>>,
-    setup_object: Option<&Map<String, Value>>,
+    spec_object: Option<&[(String, JVal)]>,
+    setup_object: Option<&[(String, JVal)]>,
     base_spec: &SpecV3,
     base_setup: &SetupV3,
     ctx: &mut CleanCtx,
@@ -774,17 +1122,17 @@ fn clean_spec_setup(
     let mut spec = *base_spec;
     let mut setup = *base_setup;
     if let Some(object) = spec_object {
-        ctx.unknown(object, "spec", SPEC_KEYS);
-        let selected = ctx.enumeration(
+        ctx.unknown_csv(object, "spec", SPEC_KEYS_CSV);
+        let selected = ChassisPreset::VARIANTS[ctx.enum_idx(
             object,
             "spec",
             "chassisPreset",
-            spec.chassis_preset,
-            ChassisPreset::from_str,
-        );
+            spec.chassis_preset as usize,
+            ChassisPreset::parse_idx,
+        )];
         let valid_preset = matches!(
-            object.get("chassisPreset"),
-            Some(Value::String(value)) if ChassisPreset::from_str(value).is_some()
+            obj_get(object, "chassisPreset"),
+            Some(JVal::Str(value)) if ChassisPreset::from_str(value).is_some()
         );
         if valid_preset {
             match selected {
@@ -793,133 +1141,33 @@ fn clean_spec_setup(
                 ChassisPreset::Custom => {}
             }
         }
-        spec.wheelbase = ctx.number(object, "spec", "wheelbase", spec.wheelbase, 3.20, 3.90);
-        spec.track_front = ctx.number(object, "spec", "trackFront", spec.track_front, 1.45, 1.75);
-        spec.track_rear = ctx.number(object, "spec", "trackRear", spec.track_rear, 1.40, 1.72);
-        spec.wheel_radius =
-            ctx.number(object, "spec", "wheelRadius", spec.wheel_radius, 0.31, 0.39);
-        spec.tire_width_f = ctx.number(object, "spec", "tireWidthF", spec.tire_width_f, 0.24, 0.50);
-        spec.tire_width_r = ctx.number(object, "spec", "tireWidthR", spec.tire_width_r, 0.24, 0.50);
-        spec.dry_mass = ctx.number(object, "spec", "dryMass", spec.dry_mass, 580.0, 1000.0);
-        spec.inertia_scale = ctx.number(
-            object,
-            "spec",
-            "inertiaScale",
-            spec.inertia_scale,
-            0.80,
-            1.20,
-        );
-        spec.max_drive_torque = ctx.number(
-            object,
-            "spec",
-            "maxDriveTorque",
-            spec.max_drive_torque,
-            2000.0,
-            6000.0,
-        );
-        spec.max_brake_torque = ctx.number(
-            object,
-            "spec",
-            "maxBrakeTorque",
-            spec.max_brake_torque,
-            8000.0,
-            22000.0,
-        );
-        spec.aero_ref_cl_a = ctx.number(object, "spec", "aeroRefClA", spec.aero_ref_cl_a, 1.0, 6.0);
-        spec.aero_ref_cd_a = ctx.number(object, "spec", "aeroRefCdA", spec.aero_ref_cd_a, 0.4, 2.0);
+        spec_numbers_clean(object, &mut spec, ctx);
     }
     if let Some(object) = setup_object {
-        ctx.unknown(object, "setup", SETUP_KEYS);
-        setup.fuel_mass = ctx.number(object, "setup", "fuelMass", setup.fuel_mass, 0.0, 110.0);
-        setup.front_weight_pct = ctx.number(
-            object,
-            "setup",
-            "frontWeightPct",
-            setup.front_weight_pct,
-            40.0,
-            55.0,
-        );
-        setup.cg_height = ctx.number(object, "setup", "cgHeight", setup.cg_height, 0.15, 0.60);
-        setup.cg_lateral = ctx.number(object, "setup", "cgLateral", setup.cg_lateral, -0.12, 0.12);
-        setup.wheel_rate_f = ctx.number(
-            object,
-            "setup",
-            "wheelRateF",
-            setup.wheel_rate_f,
-            50.0,
-            320.0,
-        );
-        setup.wheel_rate_r = ctx.number(
-            object,
-            "setup",
-            "wheelRateR",
-            setup.wheel_rate_r,
-            50.0,
-            320.0,
-        );
-        setup.damping_f = ctx.number(object, "setup", "dampingF", setup.damping_f, 0.05, 1.20);
-        setup.damping_r = ctx.number(object, "setup", "dampingR", setup.damping_r, 0.05, 1.20);
-        setup.arb_front = ctx.number(object, "setup", "arbFront", setup.arb_front, 0.0, 100.0);
-        setup.arb_rear = ctx.number(object, "setup", "arbRear", setup.arb_rear, 0.0, 100.0);
-        setup.ride_height_f = ctx.number(
-            object,
-            "setup",
-            "rideHeightF",
-            setup.ride_height_f,
-            15.0,
-            60.0,
-        );
-        setup.ride_height_r = ctx.number(
-            object,
-            "setup",
-            "rideHeightR",
-            setup.ride_height_r,
-            20.0,
-            80.0,
-        );
-        setup.bump_stop_gap_f = ctx.number(
-            object,
-            "setup",
-            "bumpStopGapF",
-            setup.bump_stop_gap_f,
-            15.0,
-            55.0,
-        );
-        setup.bump_stop_gap_r = ctx.number(
-            object,
-            "setup",
-            "bumpStopGapR",
-            setup.bump_stop_gap_r,
-            15.0,
-            55.0,
-        );
-        setup.tire_compound = ctx.enumeration(
+        ctx.unknown_csv(object, "setup", SETUP_KEYS_CSV);
+        setup_numbers_clean(object, &mut setup, ctx);
+        setup.tire_compound = TireCompound::VARIANTS[ctx.enum_idx(
             object,
             "setup",
             "tireCompound",
-            setup.tire_compound,
-            TireCompound::from_str,
-        );
-        setup.brake_bias = ctx.number(object, "setup", "brakeBias", setup.brake_bias, 48.0, 68.0);
-        setup.aero_level = ctx.number(object, "setup", "aeroLevel", setup.aero_level, 0.0, 100.0);
-        setup.aero_balance = ctx.number(
-            object,
-            "setup",
-            "aeroBalance",
-            setup.aero_balance,
-            38.0,
-            52.0,
-        );
+            setup.tire_compound as usize,
+            TireCompound::parse_idx,
+        )];
+        const SETUP_BOUNDS_B: [(Scalar, Scalar); 3] = [(48.0, 68.0), (0.0, 100.0), (38.0, 52.0)];
+        let mut vb = [setup.brake_bias, setup.aero_level, setup.aero_balance];
+        ctx.numbers_csv(object, "setup", SETUP_NUM_B_CSV, &SETUP_BOUNDS_B, &mut vb);
+        setup.brake_bias = vb[0];
+        setup.aero_level = vb[1];
+        setup.aero_balance = vb[2];
 
         let valid_dry = spec_object
-            .and_then(|value| value.get("dryMass"))
+            .and_then(|value| obj_get(value, "dryMass"))
             .and_then(|value| ctx.number_value(value))
             .is_some();
-        let valid_fuel = object
-            .get("fuelMass")
+        let valid_fuel = obj_get(object, "fuelMass")
             .and_then(|value| ctx.number_value(value))
             .is_some();
-        if !valid_dry && !valid_fuel && object.contains_key("mass") {
+        if !valid_dry && !valid_fuel && obj_contains_key(object, "mass") {
             let target = ctx.number(
                 object,
                 "setup",
@@ -930,8 +1178,8 @@ fn clean_spec_setup(
             );
             let mut dry = target - setup.fuel_mass;
             if !(580.0..=1000.0).contains(&dry) {
-                dry = dry.clamp(580.0, 1000.0);
-                setup.fuel_mass = (target - dry).clamp(0.0, 110.0);
+                dry = fs01_math::scalar::clamp(dry, 580.0, 1000.0);
+                setup.fuel_mass = fs01_math::scalar::clamp(target - dry, 0.0, 110.0);
             }
             spec.dry_mass = dry;
         }
@@ -940,18 +1188,160 @@ fn clean_spec_setup(
     (spec, setup)
 }
 
+impl CleanCtx {
+    #[inline(never)]
+    fn numbers_csv(
+        &mut self,
+        object: &[(String, JVal)],
+        section: &str,
+        keys_csv: &str,
+        bounds: &[(Scalar, Scalar)],
+        vals: &mut [Scalar],
+    ) {
+        for (idx, key) in keys_csv.split(',').enumerate() {
+            let (low, high) = bounds[idx];
+            vals[idx] = self.number(object, section, key, vals[idx], low, high);
+        }
+    }
+
+    #[inline(never)]
+    fn booleans_csv(
+        &mut self,
+        object: &[(String, JVal)],
+        section: &str,
+        keys_csv: &str,
+        vals: &mut [bool],
+    ) {
+        for (idx, key) in keys_csv.split(',').enumerate() {
+            vals[idx] = self.boolean(object, section, key, vals[idx]);
+        }
+    }
+}
+
+#[inline(never)]
+fn spec_numbers_clean(object: &[(String, JVal)], spec: &mut SpecV3, ctx: &mut CleanCtx) {
+    const BOUNDS: [(Scalar, Scalar); 12] = [
+        (3.20, 3.90),
+        (1.45, 1.75),
+        (1.40, 1.72),
+        (0.31, 0.39),
+        (0.24, 0.50),
+        (0.24, 0.50),
+        (580.0, 1000.0),
+        (0.80, 1.20),
+        (2000.0, 6000.0),
+        (8000.0, 22000.0),
+        (1.0, 6.0),
+        (0.4, 2.0),
+    ];
+    let mut vals = [
+        spec.wheelbase,
+        spec.track_front,
+        spec.track_rear,
+        spec.wheel_radius,
+        spec.tire_width_f,
+        spec.tire_width_r,
+        spec.dry_mass,
+        spec.inertia_scale,
+        spec.max_drive_torque,
+        spec.max_brake_torque,
+        spec.aero_ref_cl_a,
+        spec.aero_ref_cd_a,
+    ];
+    ctx.numbers_csv(object, "spec", SPEC_NUM_CSV, &BOUNDS, &mut vals);
+    spec.wheelbase = vals[0];
+    spec.track_front = vals[1];
+    spec.track_rear = vals[2];
+    spec.wheel_radius = vals[3];
+    spec.tire_width_f = vals[4];
+    spec.tire_width_r = vals[5];
+    spec.dry_mass = vals[6];
+    spec.inertia_scale = vals[7];
+    spec.max_drive_torque = vals[8];
+    spec.max_brake_torque = vals[9];
+    spec.aero_ref_cl_a = vals[10];
+    spec.aero_ref_cd_a = vals[11];
+}
+
+#[inline(never)]
+fn setup_numbers_clean(object: &[(String, JVal)], setup: &mut SetupV3, ctx: &mut CleanCtx) {
+    const BOUNDS: [(Scalar, Scalar); 14] = [
+        (0.0, 110.0),
+        (40.0, 55.0),
+        (0.15, 0.60),
+        (-0.12, 0.12),
+        (50.0, 320.0),
+        (50.0, 320.0),
+        (0.05, 1.20),
+        (0.05, 1.20),
+        (0.0, 100.0),
+        (0.0, 100.0),
+        (15.0, 60.0),
+        (20.0, 80.0),
+        (15.0, 55.0),
+        (15.0, 55.0),
+    ];
+    let mut vals = [
+        setup.fuel_mass,
+        setup.front_weight_pct,
+        setup.cg_height,
+        setup.cg_lateral,
+        setup.wheel_rate_f,
+        setup.wheel_rate_r,
+        setup.damping_f,
+        setup.damping_r,
+        setup.arb_front,
+        setup.arb_rear,
+        setup.ride_height_f,
+        setup.ride_height_r,
+        setup.bump_stop_gap_f,
+        setup.bump_stop_gap_r,
+    ];
+    ctx.numbers_csv(object, "setup", SETUP_NUM_A_CSV, &BOUNDS, &mut vals);
+    setup.fuel_mass = vals[0];
+    setup.front_weight_pct = vals[1];
+    setup.cg_height = vals[2];
+    setup.cg_lateral = vals[3];
+    setup.wheel_rate_f = vals[4];
+    setup.wheel_rate_r = vals[5];
+    setup.damping_f = vals[6];
+    setup.damping_r = vals[7];
+    setup.arb_front = vals[8];
+    setup.arb_rear = vals[9];
+    setup.ride_height_f = vals[10];
+    setup.ride_height_r = vals[11];
+    setup.bump_stop_gap_f = vals[12];
+    setup.bump_stop_gap_r = vals[13];
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn clean_condition(
-    object: &Map<String, Value>,
+    object: &[(String, JVal)],
     base: &ConditionV3,
     ctx: &mut CleanCtx,
 ) -> ConditionV3 {
-    ctx.unknown(object, "condition", CONDITION_KEYS);
+    ctx.unknown_csv(object, "condition", CONDITION_KEYS_CSV);
     let mut out = *base;
-    out.venue = ctx.enumeration(object, "condition", "venue", out.venue, Venue::from_str);
-    out.regime = ctx.enumeration(object, "condition", "regime", out.regime, Regime::from_str);
-    out.slope = ctx.number(object, "condition", "slope", out.slope, -10.0, 10.0);
-    out.bank = ctx.number(object, "condition", "bank", out.bank, -10.0, 10.0);
-    out.surface_grip = if object.contains_key("surfaceGrip") {
+    out.venue = Venue::VARIANTS[ctx.enum_idx(
+        object,
+        "condition",
+        "venue",
+        out.venue as usize,
+        Venue::parse_idx,
+    )];
+    out.regime = Regime::VARIANTS[ctx.enum_idx(
+        object,
+        "condition",
+        "regime",
+        out.regime as usize,
+        Regime::parse_idx,
+    )];
+    const COND_BOUNDS_A: [(Scalar, Scalar); 2] = [(-10.0, 10.0), (-10.0, 10.0)];
+    let mut va = [out.slope, out.bank];
+    ctx.numbers_csv(object, "condition", "slope,bank", &COND_BOUNDS_A, &mut va);
+    out.slope = va[0];
+    out.bank = va[1];
+    out.surface_grip = if obj_contains_key(object, "surfaceGrip") {
         ctx.number(
             object,
             "condition",
@@ -960,7 +1350,7 @@ fn clean_condition(
             0.20,
             1.80,
         )
-    } else if object.contains_key("friction") {
+    } else if obj_contains_key(object, "friction") {
         ctx.number(
             object,
             "condition",
@@ -970,89 +1360,120 @@ fn clean_condition(
             1.80,
         )
     } else {
-        if let Some(warning) = ctx.missing("condition.surfaceGrip".to_owned()) {
-            ctx.warnings.push(warning);
+        if ctx.full {
+            ctx.missing_at("condition", "surfaceGrip");
         }
         out.surface_grip
     };
-    out.speed_kph = ctx.number(object, "condition", "speedKph", out.speed_kph, 0.0, 330.0);
-    out.target_lat_g = ctx.number(
+    const COND_BOUNDS_B: [(Scalar, Scalar); 3] = [(0.0, 330.0), (-4.5, 4.5), (0.0, 2000.0)];
+    let mut vb = [out.speed_kph, out.target_lat_g, out.turn_radius_m];
+    ctx.numbers_csv(
         object,
         "condition",
-        "targetLatG",
-        out.target_lat_g,
-        -4.5,
-        4.5,
+        "speedKph,targetLatG,turnRadiusM",
+        &COND_BOUNDS_B,
+        &mut vb,
     );
-    out.turn_radius_m = ctx.number(
-        object,
-        "condition",
-        "turnRadiusM",
-        out.turn_radius_m,
-        0.0,
-        2000.0,
-    );
+    out.speed_kph = vb[0];
+    out.target_lat_g = vb[1];
+    out.turn_radius_m = vb[2];
     out.speed_hold = ctx.boolean(object, "condition", "speedHold", out.speed_hold);
     out
 }
 
-fn clean_view(object: &Map<String, Value>, base: &ViewV3, ctx: &mut CleanCtx) -> ViewV3 {
-    ctx.unknown(object, "view", VIEW_KEYS);
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn clean_view(object: &[(String, JVal)], base: &ViewV3, ctx: &mut CleanCtx) -> ViewV3 {
+    ctx.unknown_csv(object, "view", VIEW_KEYS_CSV);
     let mut out = *base;
-    out.units = ctx.enumeration(object, "view", "units", out.units, LoadUnit::from_str);
-    out.xray = ctx.boolean(object, "view", "xray", out.xray);
-    out.show_loads = ctx.boolean(object, "view", "showLoads", out.show_loads);
-    out.show_tire_forces = ctx.boolean(object, "view", "showTireForces", out.show_tire_forces);
-    out.show_aero_co_p = ctx.boolean(object, "view", "showAeroCoP", out.show_aero_co_p);
-    out.show_cg = ctx.boolean(object, "view", "showCG", out.show_cg);
-    out.show_labels = ctx.boolean(object, "view", "showLabels", out.show_labels);
-    out.show_parts = ctx.boolean(object, "view", "showParts", out.show_parts);
-    out.show_tires = ctx.boolean(object, "view", "showTires", out.show_tires);
-    out.camera_mode = ctx.enumeration(
+    out.units = LoadUnit::VARIANTS[ctx.enum_idx(
+        object,
+        "view",
+        "units",
+        out.units as usize,
+        LoadUnit::parse_idx,
+    )];
+    let mut ba = [
+        out.xray,
+        out.show_loads,
+        out.show_tire_forces,
+        out.show_aero_co_p,
+        out.show_cg,
+        out.show_labels,
+        out.show_parts,
+        out.show_tires,
+    ];
+    ctx.booleans_csv(
+        object,
+        "view",
+        "xray,showLoads,showTireForces,showAeroCoP,showCG,showLabels,showParts,showTires",
+        &mut ba,
+    );
+    out.xray = ba[0];
+    out.show_loads = ba[1];
+    out.show_tire_forces = ba[2];
+    out.show_aero_co_p = ba[3];
+    out.show_cg = ba[4];
+    out.show_labels = ba[5];
+    out.show_parts = ba[6];
+    out.show_tires = ba[7];
+    out.camera_mode = CameraMode::VARIANTS[ctx.enum_idx(
         object,
         "view",
         "cameraMode",
-        out.camera_mode,
-        CameraMode::from_str,
-    );
+        out.camera_mode as usize,
+        CameraMode::parse_idx,
+    )];
     out.playback_rate = ctx.playback_rate(object, out.playback_rate);
-    out.render_backend = ctx.enumeration(
+    out.render_backend = RenderBackend::VARIANTS[ctx.enum_idx(
         object,
         "view",
         "renderBackend",
-        out.render_backend,
-        RenderBackend::from_str,
-    );
-    out.quality_preset = ctx.enumeration(
+        out.render_backend as usize,
+        RenderBackend::parse_idx,
+    )];
+    out.quality_preset = QualityPreset::VARIANTS[ctx.enum_idx(
         object,
         "view",
         "qualityPreset",
-        out.quality_preset,
-        QualityPreset::from_str,
+        out.quality_preset as usize,
+        QualityPreset::parse_idx,
+    )];
+    let mut bb = [
+        out.show_brake_glow,
+        out.show_sparks,
+        out.show_tire_marks,
+        out.show_aero_flow,
+    ];
+    ctx.booleans_csv(
+        object,
+        "view",
+        "showBrakeGlow,showSparks,showTireMarks,showAeroFlow",
+        &mut bb,
     );
-    out.show_brake_glow = ctx.boolean(object, "view", "showBrakeGlow", out.show_brake_glow);
-    out.show_sparks = ctx.boolean(object, "view", "showSparks", out.show_sparks);
-    out.show_tire_marks = ctx.boolean(object, "view", "showTireMarks", out.show_tire_marks);
-    out.show_aero_flow = ctx.boolean(object, "view", "showAeroFlow", out.show_aero_flow);
+    out.show_brake_glow = bb[0];
+    out.show_sparks = bb[1];
+    out.show_tire_marks = bb[2];
+    out.show_aero_flow = bb[3];
     out
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn clean_input(
-    object: &Map<String, Value>,
+    object: &[(String, JVal)],
     base: &InputV3,
     ctx: &mut CleanCtx,
     current_time: Scalar,
     excitation_mode: ExcitationMode,
 ) -> Result<InputV3, WireError> {
-    ctx.unknown(object, "input", INPUT_KEYS);
+    ctx.unknown_csv(object, "input", INPUT_KEYS_CSV);
     let mut out = *base;
-    out.steer_deg = if object.contains_key("steerDeg") {
+    out.steer_deg = if obj_contains_key(object, "steerDeg") {
         ctx.number(object, "input", "steerDeg", out.steer_deg, -18.0, 18.0)
-    } else if object.contains_key("steer") {
+    } else if obj_contains_key(object, "steer") {
         ctx.number(object, "input", "steer", out.steer_deg, -18.0, 18.0)
     } else {
-        if let Some(warning) = ctx.missing("input.steerDeg".to_owned()) {
-            ctx.warnings.push(warning);
+        if ctx.full {
+            ctx.missing_at("input", "steerDeg");
         }
         out.steer_deg
     };
@@ -1060,14 +1481,14 @@ fn clean_input(
     out.throttle = ctx.number(object, "input", "throttle", out.throttle, 0.0, 1.0);
     out.brake = ctx.number(object, "input", "brake", out.brake, 0.0, 1.0);
     out.excitation_loop = ctx.boolean(object, "input", "excitationLoop", out.excitation_loop);
-    match object.get("excitation") {
+    match obj_get(object, "excitation") {
         None => {
-            if let Some(warning) = ctx.missing("input.excitation".to_owned()) {
-                ctx.warnings.push(warning);
+            if ctx.full {
+                ctx.missing_at("input", "excitation");
             }
         }
-        Some(Value::Null) => out.excitation = None,
-        Some(value @ Value::Object(_)) => {
+        Some(JVal::Null) => out.excitation = None,
+        Some(value @ JVal::Obj(_)) => {
             out.excitation = Some(normalize_excitation_inner(
                 value,
                 out.excitation_loop,
@@ -1091,138 +1512,141 @@ fn clean_input(
 enum ExcitationMode {
     PublicInput,
     NormalizedReplay,
+    SweepBase,
+}
+
+#[derive(Clone, Copy)]
+pub struct ExcitationPresetMeta {
+    pub label: &'static str,
+    pub venue: Option<&'static str>,
+    pub regime: Option<&'static str>,
+    pub speed_kph: Scalar,
+    pub speed_hold: bool,
+    pub duration: Scalar,
+    pub continuous_loop: bool,
+    param_speed_kph: Scalar,
+    amplitude_mm: Scalar,
+    pulse_length_m: Scalar,
+    f_end_hz: Scalar,
+    sweep_duration: Option<Scalar>,
+    steer_deg: Scalar,
+    throttle_peak: Scalar,
+    brake_peak: Scalar,
+}
+
+impl ExcitationPresetMeta {
+    const fn row(
+        label: &'static str,
+        venue: Option<&'static str>,
+        regime: Option<&'static str>,
+        speed_kph: Scalar,
+        speed_hold: bool,
+        duration: Scalar,
+        continuous_loop: bool,
+        param_speed_kph: Scalar,
+        amplitude_mm: Scalar,
+        pulse_length_m: Scalar,
+        f_end_hz: Scalar,
+        sweep_duration: Option<Scalar>,
+        steer_deg: Scalar,
+        throttle_peak: Scalar,
+        brake_peak: Scalar,
+    ) -> Self {
+        Self {
+            label,
+            venue,
+            regime,
+            speed_kph,
+            speed_hold,
+            duration,
+            continuous_loop,
+            param_speed_kph,
+            amplitude_mm,
+            pulse_length_m,
+            f_end_hz,
+            sweep_duration,
+            steer_deg,
+            throttle_peak,
+            brake_peak,
+        }
+    }
+}
+
+const PRESET_TABLE: [ExcitationPresetMeta; 17] = [
+    ExcitationPresetMeta::row("单侧吃路肩", None, None, 120.0, false, 1.8, true, 120.0, 25.0, 2.2, 8.0, None, 6.0, 1.0, 1.0),
+    ExcitationPresetMeta::row("连续锯齿路肩", None, None, 110.0, false, 2.2, true, 110.0, 18.0, 2.2, 8.0, None, 6.0, 1.0, 1.0),
+    ExcitationPresetMeta::row("同相升沉扫频", None, None, 0.0, false, 4.0, true, 120.0, 10.0, 2.2, 8.0, Some(3.2), 6.0, 1.0, 1.0),
+    ExcitationPresetMeta::row("反相侧倾激励", None, None, 0.0, false, 3.5, true, 120.0, 12.0, 2.2, 6.0, Some(2.7), 6.0, 1.0, 1.0),
+    ExcitationPresetMeta::row("垂向脉冲", None, None, 0.0, false, 0.12, true, 120.0, 0.0, 2.2, 8.0, None, 6.0, 1.0, 1.0),
+    ExcitationPresetMeta::row("侧倾脉冲", None, None, 0.0, false, 0.12, true, 120.0, 0.0, 2.2, 8.0, None, 6.0, 1.0, 1.0),
+    ExcitationPresetMeta::row("俯仰脉冲", None, None, 0.0, false, 0.12, true, 120.0, 0.0, 2.2, 8.0, None, 6.0, 1.0, 1.0),
+    ExcitationPresetMeta::row("起步加速", Some("provingGround"), Some("static"), 0.0, false, 3.8, false, 120.0, 0.0, 2.2, 8.0, None, 6.0, 0.64, 1.0),
+    ExcitationPresetMeta::row("高速重刹", Some("provingGround"), Some("cruise"), 200.0, false, 4.5, false, 200.0, 0.0, 2.2, 8.0, None, 6.0, 1.0, 0.345),
+    ExcitationPresetMeta::row("带刹入弯", Some("provingGround"), Some("cruise"), 160.0, false, 3.5, false, 160.0, 0.0, 2.2, 8.0, None, 3.2, 1.0, 0.32),
+    ExcitationPresetMeta::row("阶跃转向", Some("provingGround"), Some("cruise"), 140.0, true, 3.5, false, 140.0, 0.0, 2.2, 8.0, None, 2.2, 1.0, 1.0),
+    ExcitationPresetMeta::row("S 弯翻身", Some("provingGround"), Some("cruise"), 150.0, true, 3.4, true, 150.0, 0.0, 2.2, 8.0, None, 2.2, 1.0, 1.0),
+    ExcitationPresetMeta::row("出弯给油", Some("provingGround"), Some("cruise"), 85.0, false, 3.2, false, 85.0, 0.0, 2.2, 8.0, None, 3.2, 0.34, 1.0),
+    ExcitationPresetMeta::row("300→80 高速重刹", Some("provingGround"), Some("cruise"), 300.0, false, 3.4, false, 300.0, 0.0, 2.2, 8.0, None, 6.0, 1.0, 0.385),
+    ExcitationPresetMeta::row("290 高速吃路肩", Some("provingGround"), Some("cruise"), 290.0, true, 1.8, true, 290.0, 22.0, 3.0, 8.0, None, 6.0, 1.0, 1.0),
+    ExcitationPresetMeta::row("90 慢弯阶跃", Some("provingGround"), Some("cruise"), 90.0, true, 3.2, false, 90.0, 0.0, 2.2, 8.0, None, 3.8, 1.0, 1.0),
+    ExcitationPresetMeta::row("240 快弯阶跃", Some("provingGround"), Some("cruise"), 240.0, true, 3.2, false, 240.0, 0.0, 2.2, 8.0, None, 1.2, 1.0, 1.0),
+];
+
+#[must_use]
+#[inline(never)]
+pub fn excitation_preset_meta(kind: ExcitationKind) -> &'static ExcitationPresetMeta {
+    &PRESET_TABLE[kind as usize]
 }
 
 fn preset_duration(kind: ExcitationKind) -> Scalar {
-    match kind {
-        ExcitationKind::KerbStrike => 1.8,
-        ExcitationKind::KerbSawtooth => 2.2,
-        ExcitationKind::HeaveSweep => 4.0,
-        ExcitationKind::RollWarp => 3.5,
-        ExcitationKind::ImpulseHeave
-        | ExcitationKind::ImpulseRoll
-        | ExcitationKind::ImpulsePitch => 0.12,
-        ExcitationKind::Launch => 3.8,
-        ExcitationKind::HeavyBrake => 4.5,
-        ExcitationKind::TrailBrake | ExcitationKind::StepSteer => 3.5,
-        ExcitationKind::ChicaneFlick | ExcitationKind::AeroHeavyBrake => 3.4,
-        ExcitationKind::ExitPower
-        | ExcitationKind::AeroSlowSteer
-        | ExcitationKind::AeroFastSteer => 3.2,
-        ExcitationKind::AeroHighSpeedKerb => 1.8,
-    }
+    excitation_preset_meta(kind).duration
 }
 
 fn preset_loop_mode(kind: ExcitationKind) -> LoopMode {
-    match kind {
-        ExcitationKind::KerbStrike
-        | ExcitationKind::KerbSawtooth
-        | ExcitationKind::HeaveSweep
-        | ExcitationKind::RollWarp
-        | ExcitationKind::ImpulseHeave
-        | ExcitationKind::ImpulseRoll
-        | ExcitationKind::ImpulsePitch
-        | ExcitationKind::ChicaneFlick
-        | ExcitationKind::AeroHighSpeedKerb => LoopMode::Continuous,
-        _ => LoopMode::Reset,
+    if excitation_preset_meta(kind).continuous_loop {
+        LoopMode::Continuous
+    } else {
+        LoopMode::Reset
     }
 }
 
+#[inline(never)]
 fn preset_for(kind: ExcitationKind, duration: Scalar) -> ExcitationSpec {
-    let mut params = ExcitationParams {
-        amplitude_mm: 0.0,
-        speed_kph: 120.0,
-        side: ExcitationSide::Left,
-        pulse_length_m: 2.2,
-        freq_hz: 8.0,
-        cycles: 6.0,
-        f_start_hz: 1.0,
-        f_end_hz: 8.0,
-        sweep_duration: (duration - 0.8).max(0.5),
-        scale: 1.0,
-        steer_deg: 6.0,
-        throttle_peak: 1.0,
-        brake_peak: 1.0,
-        speed_hold: false,
-        impulse_kind: kind.impulse_kind(),
-    };
-    match kind {
-        ExcitationKind::KerbStrike => params.amplitude_mm = 25.0,
-        ExcitationKind::KerbSawtooth => {
-            params.amplitude_mm = 18.0;
-            params.speed_kph = 110.0;
-        }
-        ExcitationKind::HeaveSweep => {
-            params.amplitude_mm = 10.0;
-            params.sweep_duration = 3.2;
-        }
-        ExcitationKind::RollWarp => {
-            params.amplitude_mm = 12.0;
-            params.f_end_hz = 6.0;
-            params.sweep_duration = 2.7;
-        }
-        ExcitationKind::ImpulseHeave
-        | ExcitationKind::ImpulseRoll
-        | ExcitationKind::ImpulsePitch => {}
-        ExcitationKind::Launch => params.throttle_peak = 0.64,
-        ExcitationKind::HeavyBrake => {
-            params.speed_kph = 200.0;
-            params.brake_peak = 0.345;
-        }
-        ExcitationKind::TrailBrake => {
-            params.speed_kph = 160.0;
-            params.brake_peak = 0.32;
-            params.steer_deg = 3.2;
-        }
-        ExcitationKind::StepSteer => {
-            params.speed_kph = 140.0;
-            params.steer_deg = 2.2;
-            params.speed_hold = true;
-        }
-        ExcitationKind::ChicaneFlick => {
-            params.speed_kph = 150.0;
-            params.steer_deg = 2.2;
-            params.speed_hold = true;
-        }
-        ExcitationKind::ExitPower => {
-            params.speed_kph = 85.0;
-            params.steer_deg = 3.2;
-            params.throttle_peak = 0.34;
-        }
-        ExcitationKind::AeroHeavyBrake => {
-            params.speed_kph = 300.0;
-            params.brake_peak = 0.385;
-        }
-        ExcitationKind::AeroHighSpeedKerb => {
-            params.amplitude_mm = 22.0;
-            params.speed_kph = 290.0;
-            params.pulse_length_m = 3.0;
-            params.speed_hold = true;
-        }
-        ExcitationKind::AeroSlowSteer => {
-            params.speed_kph = 90.0;
-            params.steer_deg = 3.8;
-            params.speed_hold = true;
-        }
-        ExcitationKind::AeroFastSteer => {
-            params.speed_kph = 240.0;
-            params.steer_deg = 1.2;
-            params.speed_hold = true;
-        }
-    }
+    let m = excitation_preset_meta(kind);
     ExcitationSpec {
         kind,
         start_time: 0.0,
         duration,
         r#loop: false,
-        loop_mode: preset_loop_mode(kind),
+        loop_mode: if m.continuous_loop {
+            LoopMode::Continuous
+        } else {
+            LoopMode::Reset
+        },
         cycle_count: 1,
-        params,
+        params: ExcitationParams {
+            amplitude_mm: m.amplitude_mm,
+            speed_kph: m.param_speed_kph,
+            side: ExcitationSide::Left,
+            pulse_length_m: m.pulse_length_m,
+            freq_hz: 8.0,
+            cycles: 6.0,
+            f_start_hz: 1.0,
+            f_end_hz: m.f_end_hz,
+            sweep_duration: m.sweep_duration.unwrap_or_else(|| (duration - 0.8).max(0.5)),
+            scale: 1.0,
+            steer_deg: m.steer_deg,
+            throttle_peak: m.throttle_peak,
+            brake_peak: m.brake_peak,
+            speed_hold: m.speed_hold,
+            impulse_kind: kind.impulse_kind(),
+        },
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn normalize_excitation_inner(
-    input: &Value,
+    input: &JVal,
     default_loop: bool,
     current_time: Scalar,
     prefix: &str,
@@ -1230,322 +1654,277 @@ fn normalize_excitation_inner(
     warnings: &mut Vec<ConfigWarning>,
 ) -> Result<ExcitationSpec, WireError> {
     let object = expect_object(input, prefix)?;
-    const EXCITATION_KEYS: &[&str] = &[
-        "kind",
-        "startTime",
-        "duration",
-        "loop",
-        "loopMode",
-        "cycleCount",
-        "params",
-    ];
-    let mut diagnostic_ctx = CleanCtx::new(NumberMode::Strict, false);
-    diagnostic_ctx.unknown(object, prefix, EXCITATION_KEYS);
-    warnings.append(&mut diagnostic_ctx.warnings);
+    const EXCITATION_KEYS_CSV: &str = "kind,startTime,duration,loop,loopMode,cycleCount,params";
+    unknown_fields_csv(object, prefix, EXCITATION_KEYS_CSV, warnings);
 
-    let kind_path = field_path(prefix, "kind");
-    let kind = match object.get("kind") {
-        Some(Value::String(value)) => ExcitationKind::from_str(value)
-            .ok_or_else(|| WireError::bad_config(&kind_path, "unknown excitation kind"))?,
-        Some(_) => return Err(WireError::bad_config(&kind_path, "kind must be a string")),
-        None => return Err(WireError::bad_config(&kind_path, "kind is required")),
+    let kind = match obj_get(object, "kind") {
+        Some(JVal::Str(value)) => ExcitationKind::from_str(value)
+            .ok_or_else(|| bad_config_at(prefix, "kind", "unknown excitation kind"))?,
+        Some(_) => return Err(bad_config_at(prefix, "kind", "kind must be a string")),
+        None => return Err(bad_config_at(prefix, "kind", "kind is required")),
     };
-    let duration = match object.get("duration") {
-        None | Some(Value::Null) => preset_duration(kind),
+    let duration = match obj_get(object, "duration") {
+        None | Some(JVal::Null) => preset_duration(kind),
         Some(value) => {
-            let number = required_strict_number(value, field_path(prefix, "duration"))?;
+            let number = required_strict_number(value, prefix, "duration")?;
             let clamped = number.max(0.05);
-            push_clamp_warning(
-                warnings,
-                field_path(prefix, "duration"),
-                number,
-                clamped,
-                "duration clamped to at least 0.05 s",
-            );
+            if number != clamped {
+                warn_at(
+                    warnings,
+                    prefix,
+                    "duration",
+                    ConfigWarningCode::Clamped,
+                    "duration clamped to at least 0.05 s",
+                );
+            }
             clamped
         }
     };
     let mut out = preset_for(kind, duration);
-    out.start_time = match object.get("startTime") {
-        None | Some(Value::Null) => {
+    out.start_time = match obj_get(object, "startTime") {
+        None | Some(JVal::Null) => {
             if !current_time.is_finite() {
-                return Err(WireError::bad_config(
-                    field_path(prefix, "startTime"),
+                return Err(bad_config_at(
+                    prefix,
+                    "startTime",
                     "current simulation time must be finite",
                 ));
             }
             current_time
         }
-        Some(value) => required_strict_number(value, field_path(prefix, "startTime"))?,
+        Some(value) => required_strict_number(value, prefix, "startTime")?,
     };
-    out.r#loop = match object.get("loop") {
-        None | Some(Value::Null) => default_loop,
-        Some(Value::Bool(value)) => *value,
+    out.r#loop = match obj_get(object, "loop") {
+        None | Some(JVal::Null) => default_loop,
+        Some(JVal::Bool(value)) => *value,
         Some(_) => {
-            return Err(WireError::bad_config(
-                field_path(prefix, "loop"),
+            return Err(bad_config_at(
+                prefix,
+                "loop",
                 "loop must be boolean or null",
             ))
         }
     };
-    out.loop_mode = match object.get("loopMode") {
-        None | Some(Value::Null) => preset_loop_mode(kind),
-        Some(Value::String(value)) => LoopMode::from_str(value).ok_or_else(|| {
-            WireError::bad_config(field_path(prefix, "loopMode"), "unknown loop mode")
-        })?,
+    out.loop_mode = match obj_get(object, "loopMode") {
+        None | Some(JVal::Null) => preset_loop_mode(kind),
+        Some(JVal::Str(value)) => LoopMode::from_str(value)
+            .ok_or_else(|| bad_config_at(prefix, "loopMode", "unknown loop mode"))?,
         Some(_) => {
-            return Err(WireError::bad_config(
-                field_path(prefix, "loopMode"),
+            return Err(bad_config_at(
+                prefix,
+                "loopMode",
                 "loopMode must be a string or null",
             ))
         }
     };
-    out.cycle_count = match object.get("cycleCount") {
-        None | Some(Value::Null) => 1,
+    out.cycle_count = match obj_get(object, "cycleCount") {
+        None | Some(JVal::Null) => 1,
         Some(value) => {
-            let number = required_strict_number(value, field_path(prefix, "cycleCount"))?;
-            rounded_cycle_count(number, field_path(prefix, "cycleCount"), warnings)?
+            let number = required_strict_number(value, prefix, "cycleCount")?;
+            rounded_cycle_count(number, prefix, "cycleCount", warnings)?
         }
     };
 
-    let empty = Map::new();
-    let params = match object.get("params") {
-        None => &empty,
-        Some(Value::Object(value)) => value,
-        Some(_) => {
-            return Err(WireError::bad_config(
-                field_path(prefix, "params"),
-                "params must be an object",
-            ))
-        }
+    let empty: &[(String, JVal)] = &[];
+    let params = match obj_get(object, "params") {
+        None => empty,
+        Some(JVal::Obj(value)) => value.as_slice(),
+        Some(_) => return Err(bad_config_at(prefix, "params", "params must be an object")),
     };
-    const PARAM_KEYS: &[&str] = &[
-        "amplitudeMm",
-        "speedKph",
-        "side",
-        "pulseLengthM",
-        "freqHz",
-        "cycles",
-        "fStartHz",
-        "fEndHz",
-        "sweepDuration",
-        "scale",
-        "steerDeg",
-        "throttlePeak",
-        "brakePeak",
-        "speedHold",
-    ];
-    const NORMALIZED_PARAM_KEYS: &[&str] = &[
-        "amplitudeMm",
-        "speedKph",
-        "side",
-        "pulseLengthM",
-        "freqHz",
-        "cycles",
-        "fStartHz",
-        "fEndHz",
-        "sweepDuration",
-        "scale",
-        "steerDeg",
-        "throttlePeak",
-        "brakePeak",
-        "speedHold",
-        "impulseKind",
-    ];
+    const PARAM_KEYS_CSV: &str = "amplitudeMm,speedKph,side,pulseLengthM,freqHz,cycles,fStartHz,fEndHz,sweepDuration,scale,steerDeg,throttlePeak,brakePeak,speedHold";
+    const NORMALIZED_PARAM_KEYS_CSV: &str = "amplitudeMm,speedKph,side,pulseLengthM,freqHz,cycles,fStartHz,fEndHz,sweepDuration,scale,steerDeg,throttlePeak,brakePeak,speedHold,impulseKind";
     let params_prefix = field_path(prefix, "params");
-    let mut diagnostic_ctx = CleanCtx::new(NumberMode::Strict, false);
-    diagnostic_ctx.unknown(
+    unknown_fields_csv(
         params,
         &params_prefix,
         if mode == ExcitationMode::PublicInput {
-            PARAM_KEYS
+            PARAM_KEYS_CSV
         } else {
-            NORMALIZED_PARAM_KEYS
+            NORMALIZED_PARAM_KEYS_CSV
         },
+        warnings,
     );
-    warnings.append(&mut diagnostic_ctx.warnings);
-    let impulse_path = field_path(&params_prefix, "impulseKind");
     match mode {
-        ExcitationMode::PublicInput if params.contains_key("impulseKind") => {
-            return Err(WireError::bad_config(
-                impulse_path,
+        ExcitationMode::PublicInput if obj_contains_key(params, "impulseKind") => {
+            return Err(bad_config_at(
+                &params_prefix,
+                "impulseKind",
                 "impulseKind is derived and forbidden in public input",
             ));
         }
         ExcitationMode::NormalizedReplay => {
-            let actual = params.get("impulseKind").ok_or_else(|| {
-                WireError::bad_config(&impulse_path, "normalized replay must contain impulseKind")
+            let actual = obj_get(params, "impulseKind").ok_or_else(|| {
+                bad_config_at(
+                    &params_prefix,
+                    "impulseKind",
+                    "normalized replay must contain impulseKind",
+                )
             })?;
             let valid = match kind.impulse_kind() {
                 None => actual.is_null(),
                 Some(expected) => actual.as_str() == Some(expected.as_str()),
             };
             if !valid {
-                return Err(WireError::bad_config(
-                    impulse_path,
+                return Err(bad_config_at(
+                    &params_prefix,
+                    "impulseKind",
                     "impulseKind does not match the value derived from kind",
                 ));
+            }
+        }
+        ExcitationMode::SweepBase => {
+            if let Some(actual) = obj_get(params, "impulseKind") {
+                let valid = match kind.impulse_kind() {
+                    None => actual.is_null(),
+                    Some(expected) => actual.as_str() == Some(expected.as_str()),
+                };
+                if !valid {
+                    return Err(bad_config_at(
+                        &params_prefix,
+                        "impulseKind",
+                        "impulseKind does not match the value derived from kind",
+                    ));
+                }
             }
         }
         _ => {}
     }
 
-    out.params.amplitude_mm = strict_optional_number(
+    let mut amp_speed = [out.params.amplitude_mm, out.params.speed_kph];
+    strict_opt_numbers_csv(
         params,
-        "amplitudeMm",
         &params_prefix,
-        out.params.amplitude_mm,
-        0.0,
-        45.0,
         warnings,
+        "amplitudeMm,speedKph",
+        &[(0.0, 45.0), (0.0, 340.0)],
+        &mut amp_speed,
     )?;
-    out.params.speed_kph = strict_optional_number(
-        params,
-        "speedKph",
-        &params_prefix,
-        out.params.speed_kph,
-        0.0,
-        340.0,
-        warnings,
-    )?;
-    if let Some(value) = params.get("side") {
+    out.params.amplitude_mm = amp_speed[0];
+    out.params.speed_kph = amp_speed[1];
+    if let Some(value) = obj_get(params, "side") {
         out.params.side = match value {
-            Value::String(value) => ExcitationSide::from_str(value).ok_or_else(|| {
-                WireError::bad_config(
-                    field_path(&params_prefix, "side"),
-                    "unknown excitation side",
-                )
+            JVal::Str(value) => ExcitationSide::from_str(value).ok_or_else(|| {
+                bad_config_at(&params_prefix, "side", "unknown excitation side")
             })?,
-            _ => {
-                return Err(WireError::bad_config(
-                    field_path(&params_prefix, "side"),
-                    "side must be a string",
-                ))
-            }
+            _ => return Err(bad_config_at(&params_prefix, "side", "side must be a string")),
         };
     }
-    out.params.pulse_length_m = strict_optional_number(
+    let mut pulse_freq = [out.params.pulse_length_m, out.params.freq_hz];
+    strict_opt_numbers_csv(
         params,
-        "pulseLengthM",
         &params_prefix,
-        out.params.pulse_length_m,
-        0.6,
-        8.0,
         warnings,
+        "pulseLengthM,freqHz",
+        &[(0.6, 8.0), (1.0, 20.0)],
+        &mut pulse_freq,
     )?;
-    out.params.freq_hz = strict_optional_number(
-        params,
-        "freqHz",
-        &params_prefix,
-        out.params.freq_hz,
-        1.0,
-        20.0,
-        warnings,
-    )?;
-    if let Some(value) = params.get("cycles") {
-        let number = required_strict_number(value, field_path(&params_prefix, "cycles"))?;
-        let clamped = number.round().clamp(1.0, 16.0);
-        push_clamp_warning(
-            warnings,
-            field_path(&params_prefix, "cycles"),
-            number,
-            clamped,
-            "cycles rounded and clamped to [1, 16]",
-        );
+    out.params.pulse_length_m = pulse_freq[0];
+    out.params.freq_hz = pulse_freq[1];
+    if let Some(value) = obj_get(params, "cycles") {
+        let number = required_strict_number(value, &params_prefix, "cycles")?;
+        let clamped = fs01_math::scalar::clamp(number.round(), 1.0, 16.0);
+        if number != clamped {
+            warn_at(
+                warnings,
+                &params_prefix,
+                "cycles",
+                ConfigWarningCode::Clamped,
+                "cycles rounded and clamped to [1, 16]",
+            );
+        }
         out.params.cycles = clamped;
     }
-    out.params.f_start_hz = strict_optional_number(
+    let mut f_band = [out.params.f_start_hz, out.params.f_end_hz];
+    strict_opt_numbers_csv(
         params,
-        "fStartHz",
         &params_prefix,
-        out.params.f_start_hz,
-        0.5,
-        15.0,
         warnings,
+        "fStartHz,fEndHz",
+        &[(0.5, 15.0), (0.5, 15.0)],
+        &mut f_band,
     )?;
-    out.params.f_end_hz = strict_optional_number(
-        params,
-        "fEndHz",
-        &params_prefix,
-        out.params.f_end_hz,
-        0.5,
-        15.0,
-        warnings,
-    )?;
-    let sweep = match params.get("sweepDuration") {
-        Some(value) => required_strict_number(value, field_path(&params_prefix, "sweepDuration"))?,
+    out.params.f_start_hz = f_band[0];
+    out.params.f_end_hz = f_band[1];
+    let sweep = match obj_get(params, "sweepDuration") {
+        Some(value) => required_strict_number(value, &params_prefix, "sweepDuration")?,
         None => out.params.sweep_duration,
     };
     // Legacy clamp gives the lower bound precedence if duration is below 0.2.
     let clamped_sweep = 0.2_f64.max(duration.min(sweep));
-    push_clamp_warning(
-        warnings,
-        field_path(&params_prefix, "sweepDuration"),
-        sweep,
-        clamped_sweep,
-        "sweepDuration clamped against duration",
-    );
+    if sweep != clamped_sweep {
+        warn_at(
+            warnings,
+            &params_prefix,
+            "sweepDuration",
+            ConfigWarningCode::Clamped,
+            "sweepDuration clamped against duration",
+        );
+    }
     out.params.sweep_duration = clamped_sweep;
-    out.params.scale = strict_optional_number(
-        params,
-        "scale",
-        &params_prefix,
+    let mut exc_tail = [
         out.params.scale,
-        0.2,
-        2.5,
-        warnings,
-    )?;
-    out.params.steer_deg = strict_optional_number(
-        params,
-        "steerDeg",
-        &params_prefix,
         out.params.steer_deg,
-        -18.0,
-        18.0,
-        warnings,
-    )?;
-    out.params.throttle_peak = strict_optional_number(
-        params,
-        "throttlePeak",
-        &params_prefix,
         out.params.throttle_peak,
-        0.0,
-        1.0,
-        warnings,
-    )?;
-    out.params.brake_peak = strict_optional_number(
-        params,
-        "brakePeak",
-        &params_prefix,
         out.params.brake_peak,
-        0.0,
-        1.0,
+    ];
+    strict_opt_numbers_csv(
+        params,
+        &params_prefix,
         warnings,
+        "scale,steerDeg,throttlePeak,brakePeak",
+        &[(0.2, 2.5), (-18.0, 18.0), (0.0, 1.0), (0.0, 1.0)],
+        &mut exc_tail,
     )?;
-    if let Some(value) = params.get("speedHold") {
+    out.params.scale = exc_tail[0];
+    out.params.steer_deg = exc_tail[1];
+    out.params.throttle_peak = exc_tail[2];
+    out.params.brake_peak = exc_tail[3];
+    if let Some(value) = obj_get(params, "speedHold") {
         out.params.speed_hold = value.as_bool().ok_or_else(|| {
-            WireError::bad_config(
-                field_path(&params_prefix, "speedHold"),
-                "speedHold must be boolean",
-            )
+            bad_config_at(&params_prefix, "speedHold", "speedHold must be boolean")
         })?;
     }
     out.params.impulse_kind = kind.impulse_kind();
     Ok(out)
 }
 
+#[inline(never)]
 fn strict_patch_bool(
-    object: &Map<String, Value>,
+    object: &[(String, JVal)],
     key: &str,
     layer: &str,
 ) -> Result<bool, WireError> {
-    object.get(key).and_then(Value::as_bool).ok_or_else(|| {
-        WireError::bad_config(field_path(layer, key), "expected a boolean input field")
-    })
+    obj_get(object, key)
+        .and_then(JVal::as_bool)
+        .ok_or_else(|| bad_config_at(layer, key, "expected a boolean input field"))
 }
 
+#[inline(never)]
+fn strict_opt_numbers_csv(
+    object: &[(String, JVal)],
+    prefix: &str,
+    warnings: &mut Vec<ConfigWarning>,
+    keys_csv: &str,
+    bounds: &[(Scalar, Scalar)],
+    values: &mut [Scalar],
+) -> Result<(), WireError> {
+    for (idx, key) in keys_csv.split(',').enumerate() {
+        values[idx] = strict_optional_number(
+            object,
+            key,
+            prefix,
+            values[idx],
+            bounds[idx].0,
+            bounds[idx].1,
+            warnings,
+        )?;
+    }
+    Ok(())
+}
+
+#[inline(never)]
 fn strict_optional_number(
-    object: &Map<String, Value>,
+    object: &[(String, JVal)],
     key: &str,
     layer: &str,
     base: Scalar,
@@ -1553,73 +1932,64 @@ fn strict_optional_number(
     high: Scalar,
     warnings: &mut Vec<ConfigWarning>,
 ) -> Result<Scalar, WireError> {
-    let Some(value) = object.get(key) else {
+    let Some(value) = obj_get(object, key) else {
         return Ok(base);
     };
-    let number = required_strict_number(value, field_path(layer, key))?;
-    let clamped = number.clamp(low, high);
-    push_clamp_warning(
-        warnings,
-        field_path(layer, key),
-        number,
-        clamped,
-        format!("finite number clamped to [{low}, {high}]"),
-    );
+    let number = required_strict_number(value, layer, key)?;
+    let clamped = fs01_math::scalar::clamp(number, low, high);
+    if number != clamped {
+        warnings.push(ConfigWarning::new(
+            field_path(layer, key),
+            ConfigWarningCode::Clamped,
+            clamped_range_msg(low, high),
+        ));
+    }
     Ok(clamped)
 }
 
 fn rounded_cycle_count(
     number: Scalar,
-    path: String,
+    layer: &str,
+    key: &str,
     warnings: &mut Vec<ConfigWarning>,
 ) -> Result<u32, WireError> {
     let rounded = number.round();
     if rounded > Scalar::from(u32::MAX) {
-        return Err(WireError::bad_config(
-            path,
+        return Err(bad_config_at(
+            layer,
+            key,
             "cycleCount exceeds u32 normalized representation (unsafeInteger)",
         ));
     }
     let clamped = rounded.max(1.0);
-    push_clamp_warning(
-        warnings,
-        path,
-        number,
-        clamped,
-        "cycleCount rounded and clamped to at least one",
-    );
+    if number != clamped {
+        warn_at(
+            warnings,
+            layer,
+            key,
+            ConfigWarningCode::Clamped,
+            "cycleCount rounded and clamped to at least one",
+        );
+    }
     Ok(clamped as u32)
 }
 
-fn push_clamp_warning(
-    warnings: &mut Vec<ConfigWarning>,
-    path: String,
-    original: Scalar,
-    normalized: Scalar,
-    message: impl Into<String>,
-) {
-    if original != normalized {
-        warnings.push(ConfigWarning::new(
-            path,
-            ConfigWarningCode::Clamped,
-            message,
-        ));
-    }
-}
-
-fn required_strict_number(value: &Value, path: String) -> Result<Scalar, WireError> {
+#[inline(never)]
+fn required_strict_number(value: &JVal, layer: &str, key: &str) -> Result<Scalar, WireError> {
     strict_number_value(value).ok_or_else(|| {
-        WireError::bad_config(
-            path,
+        bad_config_at(
+            layer,
+            key,
             "expected finite JSON number; strings, booleans and null are forbidden",
         )
     })
 }
 
-fn strict_number_value(value: &Value) -> Option<Scalar> {
+fn strict_number_value(value: &JVal) -> Option<Scalar> {
     value.as_f64().filter(|number| number.is_finite())
 }
 
+#[cfg(feature = "std")]
 fn legacy_number_value(value: &Value) -> Option<Scalar> {
     let number = match value {
         Value::Number(_) => value.as_f64()?,
@@ -1637,6 +2007,7 @@ fn legacy_number_value(value: &Value) -> Option<Scalar> {
     number.is_finite().then_some(number)
 }
 
+#[cfg(feature = "std")]
 fn legacy_string_number(text: &str) -> Option<Scalar> {
     let trimmed = text.trim_matches(is_ecmascript_whitespace);
     if trimmed.is_empty() {
@@ -1665,6 +2036,7 @@ fn legacy_string_number(text: &str) -> Option<Scalar> {
     number.filter(|number| number.is_finite())
 }
 
+#[cfg(feature = "std")]
 fn legacy_radix_number(digits: &str, radix: u32) -> Option<Scalar> {
     if digits.is_empty() {
         return None;
@@ -1677,6 +2049,7 @@ fn legacy_radix_number(digits: &str, radix: u32) -> Option<Scalar> {
     Some(number)
 }
 
+#[cfg(feature = "std")]
 fn legacy_array_string(array: &[Value]) -> String {
     let mut output = String::new();
     for (index, value) in array.iter().enumerate() {
@@ -1691,7 +2064,7 @@ fn legacy_array_string(array: &[Value]) -> String {
                     // JavaScript Number::toString maps negative zero to "0".
                     output.push('0');
                 } else {
-                    output.push_str(&format!("{number}"));
+                    output.push_str(&std::format!("{number}"));
                 }
             }
             Value::String(text) => output.push_str(text),
@@ -1702,6 +2075,7 @@ fn legacy_array_string(array: &[Value]) -> String {
     output
 }
 
+#[cfg(feature = "std")]
 fn is_ecmascript_whitespace(character: char) -> bool {
     matches!(
         character,
@@ -1723,18 +2097,21 @@ fn is_ecmascript_whitespace(character: char) -> bool {
     )
 }
 
-fn expect_object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, WireError> {
+fn expect_object<'a>(
+    value: &'a JVal,
+    path: &str,
+) -> Result<&'a [(String, JVal)], WireError> {
     value
         .as_object()
         .ok_or_else(|| WireError::bad_config(path, "expected a JSON object"))
 }
 
-fn reject_dangerous_keys(value: &Value, path: &str) -> Result<(), WireError> {
+fn reject_dangerous_keys(value: &JVal, path: &str) -> Result<(), WireError> {
     match value {
-        Value::Object(object) => {
+        JVal::Obj(object) => {
             for (key, value) in object {
                 let child_path = field_path(path, key);
-                if matches!(key.as_str(), "__proto__" | "constructor" | "prototype") {
+                if key == "__proto__" || key == "constructor" || key == "prototype" {
                     return Err(WireError::bad_config(
                         child_path,
                         "dangerous prototype-related key is forbidden",
@@ -1743,9 +2120,19 @@ fn reject_dangerous_keys(value: &Value, path: &str) -> Result<(), WireError> {
                 reject_dangerous_keys(value, &child_path)?;
             }
         }
-        Value::Array(array) => {
+        JVal::Arr(array) => {
+            let mut suffix = Vec::with_capacity(24);
             for (index, value) in array.iter().enumerate() {
-                reject_dangerous_keys(value, &format!("{path}[{index}]"))?;
+                suffix.clear();
+                suffix.push(b'[');
+                json_lite::push_u64_into(&mut suffix, index as u64);
+                suffix.push(b']');
+                let mut child_path = String::with_capacity(path.len() + suffix.len());
+                child_path.push_str(path);
+                if let Ok(s) = core::str::from_utf8(&suffix) {
+                    child_path.push_str(s);
+                }
+                reject_dangerous_keys(value, &child_path)?;
             }
         }
         _ => {}
@@ -1757,25 +2144,33 @@ fn field_path(prefix: &str, key: &str) -> String {
     if prefix.is_empty() {
         key.to_owned()
     } else {
-        format!("{prefix}.{key}")
+        let mut s = String::with_capacity(prefix.len() + 1 + key.len());
+        s.push_str(prefix);
+        s.push('.');
+        s.push_str(key);
+        s
     }
 }
 
+#[cfg(feature = "std")]
 fn raw_present(storage: &Map<String, Value>, key: &str) -> bool {
     matches!(storage.get(key), Some(value) if !value.is_null())
 }
 
+#[cfg(feature = "std")]
 fn parse_raw(storage: &Map<String, Value>, key: &str) -> Result<Value, WireError> {
     let raw = storage
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| WireError::migration(key, "stored value must be a raw JSON string"))?;
     let value: Value = serde_json::from_str(raw)
-        .map_err(|error| WireError::migration(key, format!("damaged JSON: {error}")))?;
-    reject_dangerous_keys(&value, key).map_err(WireError::into_migration)?;
+        .map_err(|error| WireError::migration(key, std::format!("damaged JSON: {error}")))?;
+    reject_dangerous_keys(&json_lite::from_serde_value(&value), key)
+        .map_err(WireError::into_migration)?;
     Ok(value)
 }
 
+#[cfg(feature = "std")]
 fn require_v3_envelope<'a>(
     value: &'a Value,
     key: &str,
@@ -1784,7 +2179,12 @@ fn require_v3_envelope<'a>(
     let root = value
         .as_object()
         .ok_or_else(|| WireError::migration(key, "v3 envelope must be an object"))?;
-    if root.get("schemaVersion").and_then(strict_number_value) != Some(3.0) {
+    if root
+        .get("schemaVersion")
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite())
+        != Some(3.0)
+    {
         return Err(WireError::migration(
             key,
             "v3 envelope requires numeric schemaVersion = 3",
@@ -1808,6 +2208,7 @@ fn require_v3_envelope<'a>(
     Ok(root)
 }
 
+#[cfg(feature = "std")]
 struct SetupGroup {
     spec: SpecV3,
     setup: SetupV3,
@@ -1816,6 +2217,7 @@ struct SetupGroup {
     write: bool,
 }
 
+#[cfg(feature = "std")]
 fn migrate_setup_group(storage: &Map<String, Value>) -> SetupGroup {
     let mut result = SetupGroup {
         spec: SpecV3::default(),
@@ -1827,15 +2229,19 @@ fn migrate_setup_group(storage: &Map<String, Value>) -> SetupGroup {
     if raw_present(storage, STORAGE_KEY_SETUP_V3) {
         match parse_raw(storage, STORAGE_KEY_SETUP_V3).and_then(|value| {
             let root = require_v3_envelope(&value, STORAGE_KEY_SETUP_V3, &["spec", "setup"])?;
+            let jroot = match json_lite::from_serde_value(&Value::Object(root.clone())) {
+                JVal::Obj(o) => o,
+                _ => unreachable!(),
+            };
             let mut ctx = CleanCtx::new(NumberMode::Strict, false);
-            ctx.unknown(
-                root,
+            ctx.unknown_csv(
+                &jroot,
                 "setupEnvelope",
-                &["schemaVersion", "appVersion", "spec", "setup"],
+                "schemaVersion,appVersion,spec,setup",
             );
             let (spec, setup) = clean_spec_setup(
-                root.get("spec").and_then(Value::as_object),
-                root.get("setup").and_then(Value::as_object),
+                obj_get(&jroot, "spec").and_then(JVal::as_object),
+                obj_get(&jroot, "setup").and_then(JVal::as_object),
                 &SpecV3::default(),
                 &SetupV3::default(),
                 &mut ctx,
@@ -1878,6 +2284,7 @@ fn migrate_setup_group(storage: &Map<String, Value>) -> SetupGroup {
     result
 }
 
+#[cfg(feature = "std")]
 struct LayerGroup<T> {
     value: T,
     warnings: Vec<ConfigWarning>,
@@ -1885,6 +2292,7 @@ struct LayerGroup<T> {
     write: bool,
 }
 
+#[cfg(feature = "std")]
 fn migrate_condition_group(storage: &Map<String, Value>) -> LayerGroup<ConditionV3> {
     let mut result = LayerGroup {
         value: ConditionV3::default(),
@@ -1895,11 +2303,14 @@ fn migrate_condition_group(storage: &Map<String, Value>) -> LayerGroup<Condition
     if raw_present(storage, STORAGE_KEY_CONDITION_V3) {
         match parse_raw(storage, STORAGE_KEY_CONDITION_V3).and_then(|value| {
             let root = require_v3_envelope(&value, STORAGE_KEY_CONDITION_V3, &["condition"])?;
+            let jroot = match json_lite::from_serde_value(&Value::Object(root.clone())) {
+                JVal::Obj(o) => o,
+                _ => unreachable!(),
+            };
             let mut ctx = CleanCtx::new(NumberMode::Strict, false);
-            ctx.unknown(root, "conditionEnvelope", &["schemaVersion", "condition"]);
-            let layer = root
-                .get("condition")
-                .and_then(Value::as_object)
+            ctx.unknown_csv(&jroot, "conditionEnvelope", "schemaVersion,condition");
+            let layer = obj_get(&jroot, "condition")
+                .and_then(JVal::as_object)
                 .expect("validated condition");
             Ok((
                 clean_condition(layer, &ConditionV3::default(), &mut ctx),
@@ -1939,6 +2350,7 @@ fn migrate_condition_group(storage: &Map<String, Value>) -> LayerGroup<Condition
     result
 }
 
+#[cfg(feature = "std")]
 fn migrate_view_group(storage: &Map<String, Value>) -> LayerGroup<ViewV3> {
     let mut result = LayerGroup {
         value: ViewV3::default(),
@@ -1949,16 +2361,16 @@ fn migrate_view_group(storage: &Map<String, Value>) -> LayerGroup<ViewV3> {
     if raw_present(storage, STORAGE_KEY_VIEW_V3) {
         match parse_raw(storage, STORAGE_KEY_VIEW_V3).and_then(|value| {
             let root = require_v3_envelope(&value, STORAGE_KEY_VIEW_V3, &["view"])?;
+            let jroot = match json_lite::from_serde_value(&Value::Object(root.clone())) {
+                JVal::Obj(o) => o,
+                _ => unreachable!(),
+            };
             let mut ctx = CleanCtx::new(NumberMode::Strict, false);
-            ctx.unknown(root, "viewEnvelope", &["schemaVersion", "view"]);
-            let layer = root
-                .get("view")
-                .and_then(Value::as_object)
+            ctx.unknown_csv(&jroot, "viewEnvelope", "schemaVersion,view");
+            let layer = obj_get(&jroot, "view")
+                .and_then(JVal::as_object)
                 .expect("validated view");
-            Ok((
-                clean_view(layer, &ViewV3::default(), &mut ctx),
-                ctx.warnings,
-            ))
+            Ok((clean_view(layer, &ViewV3::default(), &mut ctx), ctx.warnings))
         }) {
             Ok((view, warnings)) => {
                 result.value = view;
@@ -1993,6 +2405,7 @@ fn migrate_view_group(storage: &Map<String, Value>) -> LayerGroup<ViewV3> {
     result
 }
 
+#[cfg(feature = "std")]
 fn clean_v2_setup(value: Value) -> Result<(SpecV3, SetupV3, Vec<ConfigWarning>), WireError> {
     let root = value.as_object().ok_or_else(|| {
         WireError::migration(STORAGE_KEY_SETUP_V2, "v2 setup envelope must be an object")
@@ -2024,10 +2437,12 @@ fn clean_v2_setup(value: Value) -> Result<(SpecV3, SetupV3, Vec<ConfigWarning>),
         merged.extend(setup.clone());
     }
     let (spec_value, setup_value) = split_spec_setup(&merged);
+    let jspec = json_lite::from_serde_value(&spec_value);
+    let jsetup = json_lite::from_serde_value(&setup_value);
     let mut ctx = CleanCtx::new(NumberMode::Legacy, false);
     let (spec, setup) = clean_spec_setup(
-        spec_value.as_object(),
-        setup_value.as_object(),
+        jspec.as_object(),
+        jsetup.as_object(),
         &SpecV3::default(),
         &SetupV3::default(),
         &mut ctx,
@@ -2036,6 +2451,18 @@ fn clean_v2_setup(value: Value) -> Result<(SpecV3, SetupV3, Vec<ConfigWarning>),
     Ok((spec, setup, warnings))
 }
 
+#[cfg(feature = "std")]
+fn filter_keys_csv(root: &Map<String, Value>, allowed_csv: &str) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (k, v) in root {
+        if allowed_csv.split(',').any(|allowed| allowed == k.as_str()) {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    out
+}
+
+#[cfg(feature = "std")]
 fn clean_v2_condition(value: Value) -> Result<(ConditionV3, Vec<ConfigWarning>), WireError> {
     let root = value.as_object().ok_or_else(|| {
         WireError::migration(
@@ -2045,26 +2472,38 @@ fn clean_v2_condition(value: Value) -> Result<(ConditionV3, Vec<ConfigWarning>),
     })?;
     let mut warnings = Vec::new();
     warn_unknown_legacy(root, "condition", &[], &mut warnings);
-    let filtered = filter_keys(root, CONDITION_KEYS);
+    let filtered = Value::Object(filter_keys_csv(root, CONDITION_KEYS_CSV));
+    let jfiltered = json_lite::from_serde_value(&filtered);
     let mut ctx = CleanCtx::new(NumberMode::Legacy, false);
-    let condition = clean_condition(&filtered, &ConditionV3::default(), &mut ctx);
+    let condition = clean_condition(
+        jfiltered.as_object().expect("object"),
+        &ConditionV3::default(),
+        &mut ctx,
+    );
     warnings.extend(ctx.warnings);
     Ok((condition, warnings))
 }
 
+#[cfg(feature = "std")]
 fn clean_v2_view(value: Value) -> Result<(ViewV3, Vec<ConfigWarning>), WireError> {
     let root = value.as_object().ok_or_else(|| {
         WireError::migration(STORAGE_KEY_VIEW_V2, "v2 view must be a direct flat object")
     })?;
     let mut warnings = Vec::new();
     warn_unknown_legacy(root, "view", &[], &mut warnings);
-    let filtered = filter_keys(root, VIEW_KEYS);
+    let filtered = Value::Object(filter_keys_csv(root, VIEW_KEYS_CSV));
+    let jfiltered = json_lite::from_serde_value(&filtered);
     let mut ctx = CleanCtx::new(NumberMode::Legacy, false);
-    let view = clean_view(&filtered, &ViewV3::default(), &mut ctx);
+    let view = clean_view(
+        jfiltered.as_object().expect("object"),
+        &ViewV3::default(),
+        &mut ctx,
+    );
     warnings.extend(ctx.warnings);
     Ok((view, warnings))
 }
 
+#[cfg(feature = "std")]
 fn clean_v1(value: Value) -> Result<(RigConfigV3, Vec<ConfigWarning>), WireError> {
     let root = value
         .as_object()
@@ -2082,18 +2521,26 @@ fn clean_v1(value: Value) -> Result<(RigConfigV3, Vec<ConfigWarning>), WireError
     );
     let migrated = migrate_legacy_modern(root, version, false);
     let (spec_value, setup_value) = split_spec_setup(&migrated);
-    let condition_value = filter_keys(&migrated, CONDITION_KEYS);
-    let view_value = filter_keys(&migrated, VIEW_KEYS);
+    let condition_value = Value::Object(filter_keys_csv(&migrated, CONDITION_KEYS_CSV));
+    let view_value = Value::Object(filter_keys_csv(&migrated, VIEW_KEYS_CSV));
+    let jspec = json_lite::from_serde_value(&spec_value);
+    let jsetup = json_lite::from_serde_value(&setup_value);
+    let jcond = json_lite::from_serde_value(&condition_value);
+    let jview = json_lite::from_serde_value(&view_value);
     let mut ctx = CleanCtx::new(NumberMode::Legacy, false);
     let (spec, setup) = clean_spec_setup(
-        spec_value.as_object(),
-        setup_value.as_object(),
+        jspec.as_object(),
+        jsetup.as_object(),
         &SpecV3::default(),
         &SetupV3::default(),
         &mut ctx,
     );
-    let condition = clean_condition(&condition_value, &ConditionV3::default(), &mut ctx);
-    let view = clean_view(&view_value, &ViewV3::default(), &mut ctx);
+    let condition = clean_condition(
+        jcond.as_object().expect("object"),
+        &ConditionV3::default(),
+        &mut ctx,
+    );
+    let view = clean_view(jview.as_object().expect("object"), &ViewV3::default(), &mut ctx);
     warnings.extend(ctx.warnings);
     Ok((
         RigConfigV3 {
@@ -2107,12 +2554,20 @@ fn clean_v1(value: Value) -> Result<(RigConfigV3, Vec<ConfigWarning>), WireError
     ))
 }
 
+#[cfg(feature = "std")]
 fn is_legacy_key(key: &str) -> bool {
-    [SPEC_KEYS, SETUP_KEYS, CONDITION_KEYS, INPUT_KEYS, VIEW_KEYS]
-        .into_iter()
-        .any(|keys| keys.contains(&key))
+    [
+        SPEC_KEYS_CSV,
+        SETUP_KEYS_CSV,
+        CONDITION_KEYS_CSV,
+        INPUT_KEYS_CSV,
+        VIEW_KEYS_CSV,
+    ]
+    .into_iter()
+    .any(|csv| csv.split(',').any(|k| k == key))
 }
 
+#[cfg(feature = "std")]
 fn warn_unknown_legacy(
     object: &Map<String, Value>,
     prefix: &str,
@@ -2130,20 +2585,14 @@ fn warn_unknown_legacy(
     }
 }
 
-fn filter_keys(object: &Map<String, Value>, keys: &[&str]) -> Map<String, Value> {
-    object
-        .iter()
-        .filter(|(key, _)| keys.contains(&key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
-}
-
+#[cfg(feature = "std")]
 fn split_spec_setup(object: &Map<String, Value>) -> (Value, Value) {
-    let spec = filter_keys(object, SPEC_KEYS);
-    let setup = filter_keys(object, SETUP_KEYS);
+    let spec = filter_keys_csv(object, SPEC_KEYS_CSV);
+    let setup = filter_keys_csv(object, SETUP_KEYS_CSV);
     (Value::Object(spec), Value::Object(setup))
 }
 
+#[cfg(feature = "std")]
 fn migrate_legacy_modern(
     spec: &Map<String, Value>,
     version: Scalar,

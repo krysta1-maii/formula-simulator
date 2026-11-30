@@ -207,6 +207,7 @@ pub struct WheelStepResult {
 }
 
 /// Semi-implicit one-wheel step with a strict no-reversal brake arrest.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn step_wheel(input: &WheelStepInput) -> WheelStepResult {
     let inertia = if input.wheel_inertia.is_finite() && input.wheel_inertia > 0.05 {
         input.wheel_inertia
@@ -345,6 +346,7 @@ impl BrakeDiscThermal {
     /// Advance display temperature after physics. Heat is strictly one-way: the
     /// applied brake and wheel speeds are borrowed, never fed back into torque.
     #[allow(clippy::too_many_arguments)] // Explicit per-substep boundary avoids dynamics coupling.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn step(
         &mut self,
         applied_brake: &[Scalar; 4],

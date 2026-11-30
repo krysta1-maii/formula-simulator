@@ -12,6 +12,10 @@ find_wasm_bindgen() {
     command -v wasm-bindgen
   elif [[ -x "${repo_root}/target/wasm-tools/bin/wasm-bindgen" ]]; then
     printf '%s\n' "${repo_root}/target/wasm-tools/bin/wasm-bindgen"
+  elif git_common="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null)" && \
+       common_root="$(cd "${git_common}/.." 2>/dev/null && pwd)" && \
+       [[ -x "${common_root}/target/wasm-tools/bin/wasm-bindgen" ]]; then
+    printf '%s\n' "${common_root}/target/wasm-tools/bin/wasm-bindgen"
   else
     return 127
   fi
@@ -22,6 +26,8 @@ run_wasm_opt() {
     "${WASM_OPT_BIN}" "$@"
   elif command -v wasm-opt >/dev/null 2>&1; then
     wasm-opt "$@"
+  elif [[ -x "${repo_root}/node_modules/.bin/wasm-opt" ]]; then
+    "${repo_root}/node_modules/.bin/wasm-opt" "$@"
   elif command -v pnpm >/dev/null 2>&1 && pnpm exec wasm-opt --version >/dev/null 2>&1; then
     pnpm exec wasm-opt "$@"
   else
@@ -31,28 +37,32 @@ run_wasm_opt() {
 
 case "${mode}" in
   --native)
-    cargo test -p fs01-wasm
+    cargo test -p fs01-wasm --locked
     ;;
   --check)
-    cargo test -p fs01-wasm
+    cargo test -p fs01-wasm --locked
     if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then
       printf '%s\n' '缺少 wasm32-unknown-unknown target；请运行：rustup target add wasm32-unknown-unknown' >&2
       exit 2
     fi
-    cargo check -p fs01-wasm --target wasm32-unknown-unknown
+    wasm_rustflags="-C target-feature=+simd128 -C passes=mergefunc --remap-path-prefix=${HOME}/.cargo/registry/src/=/ --remap-path-prefix=/rustc/=/"
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${wasm_rustflags}" \
+      cargo check -p fs01-wasm --target wasm32-unknown-unknown --locked
     ;;
   build|--build)
-    cargo test -p fs01-wasm
+    cargo test -p fs01-wasm --locked
     if ! rustup target list --installed | grep -qx 'wasm32-unknown-unknown'; then
       printf '%s\n' '缺少 wasm32-unknown-unknown target；请运行：rustup target add wasm32-unknown-unknown' >&2
       exit 2
     fi
-    cargo build --release -p fs01-wasm --target wasm32-unknown-unknown
+    wasm_rustflags="-C target-feature=+simd128 -C passes=mergefunc --remap-path-prefix=${HOME}/.cargo/registry/src/=/ --remap-path-prefix=/rustc/=/"
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${wasm_rustflags}" \
+      cargo build --manifest-path "${repo_root}/Cargo.toml" -p fs01-wasm --target wasm32-unknown-unknown --profile wasm-release --locked
     target_dir="${CARGO_TARGET_DIR:-${repo_root}/target}"
     if [[ "${target_dir}" != /* ]]; then
       target_dir="${repo_root}/${target_dir}"
     fi
-    wasm="${target_dir}/wasm32-unknown-unknown/release/fs01_wasm.wasm"
+    wasm="${target_dir}/wasm32-unknown-unknown/wasm-release/fs01_wasm.wasm"
 
     if ! command -v node >/dev/null 2>&1; then
       printf '%s\n' '缺少 Node.js，无法执行 WASM export 静态核验。' >&2
@@ -68,22 +78,37 @@ case "${mode}" in
       exit 2
     fi
 
-    optimized="${wasm}"
-    if run_wasm_opt --version >/dev/null 2>&1; then
-      optimized="${target_dir}/wasm32-unknown-unknown/release/fs01_wasm_opt.wasm"
-      run_wasm_opt -O3 --enable-simd "${wasm}" -o "${optimized}"
-    else
-      printf '%s\n' '错误：缺少 wasm-opt；默认和 CI 构建必须执行 wasm-opt -O3。' >&2
+    if ! run_wasm_opt --version >/dev/null 2>&1; then
+      printf '%s\n' '错误：缺少 wasm-opt；默认和 CI 构建必须执行 wasm-opt -Oz。' >&2
       exit 2
     fi
 
+    wasm_opt_flags=(
+      -Oz
+      --converge
+      --enable-simd
+      --enable-bulk-memory
+      --enable-sign-ext
+      --enable-mutable-globals
+      --enable-nontrapping-float-to-int
+      --enable-reference-types
+      --enable-multivalue
+      --strip-producers
+      --strip-target-features
+      --strip-debug
+    )
+
     out_dir="${FS01_WASM_OUT_DIR:-${crate_dir}/pkg}"
     bindgen_target="${FS01_WASM_BINDGEN_TARGET:-bundler}"
-    "${wasm_bindgen}" --target "${bindgen_target}" --out-name fs01_wasm --out-dir "${out_dir}" "${optimized}"
+    "${wasm_bindgen}" --target "${bindgen_target}" --out-name fs01_wasm --out-dir "${out_dir}" "${wasm}"
+    run_wasm_opt "${wasm_opt_flags[@]}" "${out_dir}/fs01_wasm_bg.wasm" -o "${out_dir}/fs01_wasm_bg.wasm.opt"
+    mv "${out_dir}/fs01_wasm_bg.wasm.opt" "${out_dir}/fs01_wasm_bg.wasm"
     node "${crate_dir}/verify-exports.mjs" "${out_dir}/fs01_wasm_bg.wasm" bound
 
     smoke_dir="${target_dir}/fs01-wasm-node"
-    "${wasm_bindgen}" --target nodejs --out-name fs01_wasm --out-dir "${smoke_dir}" "${optimized}"
+    "${wasm_bindgen}" --target nodejs --out-name fs01_wasm --out-dir "${smoke_dir}" "${wasm}"
+    run_wasm_opt "${wasm_opt_flags[@]}" "${smoke_dir}/fs01_wasm_bg.wasm" -o "${smoke_dir}/fs01_wasm_bg.wasm.opt"
+    mv "${smoke_dir}/fs01_wasm_bg.wasm.opt" "${smoke_dir}/fs01_wasm_bg.wasm"
     printf '{"type":"commonjs"}\n' > "${smoke_dir}/package.json"
     node "${crate_dir}/smoke-node.cjs" "${smoke_dir}"
 
@@ -99,15 +124,8 @@ case "${mode}" in
     else
       printf 'WASM_SIZE {"targetMet":false,"rawBytes":%s,"gzipBytes":%s,"limitBytes":122880}\n' \
         "${raw_bytes}" "${gzip_bytes}"
-      ci_strict=0
-      if [[ -n "${CI:-}" && "${CI}" != 0 && "${CI}" != false ]]; then
-        ci_strict=1
-      fi
-      if [[ "${FS01_WASM_ALLOW_OVER_BUDGET:-0}" != 1 || "${ci_strict}" == 1 ]]; then
-        printf '%s\n' '错误：WASM gzip 超过 120 KiB；默认和 CI 构建失败。' >&2
-        exit 1
-      fi
-      printf '%s\n' 'DIAGNOSTIC ONLY：FS01_WASM_ALLOW_OVER_BUDGET=1，targetMet=false，不得作为合入门禁通过。' >&2
+      printf '%s\n' '错误：WASM gzip 超过 120 KiB（122880 B）；构建已严格拦截。' >&2
+      exit 1
     fi
     printf 'WASM 包已生成：%s\n' "${out_dir}"
     ;;

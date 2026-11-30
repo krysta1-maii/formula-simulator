@@ -344,6 +344,7 @@ pub fn rotate(q: Quat, v: Vec3) -> Vec3 {
 pub fn rotate_inverse(q: Quat, v: Vec3) -> Vec3 {
     rotate(Quat::new(q.w, -q.x, -q.y, -q.z), v)
 }
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn quat_from_euler(yaw: Scalar, pitch: Scalar, roll: Scalar) -> Quat {
     let (sy, cy) = scalar::sin_cos(yaw * 0.5);
     let (sp, cp) = scalar::sin_cos(pitch * 0.5);
@@ -358,7 +359,8 @@ fn yaw_from_quat(q: Quat) -> Scalar {
     let r20 = 2.0 * (q.x * q.z - q.w * q.y);
     scalar::atan2(-r20, 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 }
-#[inline]
+#[cfg_attr(not(target_arch = "wasm32"), inline)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn pitch_roll_from_quat(q: Quat) -> (Scalar, Scalar) {
     let r10 = 2.0 * (q.x * q.y + q.w * q.z);
     let r11 = 1.0 - 2.0 * (q.x * q.x + q.z * q.z);
@@ -367,6 +369,7 @@ fn pitch_roll_from_quat(q: Quat) -> (Scalar, Scalar) {
     let roll = scalar::atan2(-r12, r11);
     (pitch, roll)
 }
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn euler_from_quat(q: Quat) -> Vec3 {
     let (pitch, roll) = pitch_roll_from_quat(q);
     let yaw = yaw_from_quat(q);
@@ -550,7 +553,13 @@ impl Sim {
         self.rack_shift
     }
 
-    fn set_initial_pose(&mut self, heave: Scalar, pitch: Scalar, roll: Scalar) -> Evaluation {
+    fn set_initial_pose_into(
+        &mut self,
+        heave: Scalar,
+        pitch: Scalar,
+        roll: Scalar,
+        out: &mut Evaluation,
+    ) {
         let q = quat_from_euler(0.0, pitch, roll);
         self.state.position =
             cg_from_body_point(Vec3::new(0.0, heave, 0.0), q, self.reference.cg_body);
@@ -560,9 +569,10 @@ impl Sim {
         self.corner_seed = [None; 4];
         self.corner_ratio = [None; 4];
         self.rack_slope = None;
-        let evaluation = self.evaluate(SIM_DT);
+        evaluate_sim_into(self, SIM_DT, true, out);
         #[cfg(feature = "std")]
         if std::env::var_os("FS01_DEBUG_INIT").is_some() {
+            let evaluation = &*out;
             std::eprintln!(
                 "POSE h={heave:?} p={pitch:?} r={roll:?} pos={:?} q={:?} res={:?}",
                 [
@@ -617,12 +627,12 @@ impl Sim {
                 direct.motion_ratio
             );
         }
-        evaluation
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn sync_initial_reference(&mut self, evaluation: &Evaluation) {
-        let loads = evaluation.corners.map(|corner| corner.force);
-        let raw = evaluation.corners.map(|corner| corner.raw_force);
+        let loads = core::array::from_fn(|i| evaluation.corners[i].force);
+        let raw = core::array::from_fn(|i| evaluation.corners[i].raw_force);
         let sum = loads.iter().fold(0.0, |sum, value| sum + value);
         let front = loads[0] + loads[1];
         let left = loads[0] + loads[2];
@@ -633,8 +643,9 @@ impl Sim {
         self.reference.reference_point = evaluation.ref_pos;
         self.reference.pose_deg.front = self.reference.pitch * RAD;
         self.reference.pose_deg.rear = self.reference.roll * RAD;
-        self.reference.corner_y = evaluation.corners.map(|corner| corner.corner_y);
-        self.reference.travel_mm = self.reference.corner_y.map(|value| -value * 1000.0);
+        self.reference.corner_y = core::array::from_fn(|i| evaluation.corners[i].corner_y);
+        self.reference.travel_mm =
+            core::array::from_fn(|i| -self.reference.corner_y[i] * 1000.0);
         self.reference.raw_loads = raw;
         self.reference.loads = loads;
         self.reference.sum_loads = sum;
@@ -672,11 +683,12 @@ impl Sim {
             && self.reference.moment_z_error < 0.05;
         self.reference.contact_ok =
             self.reference.lifted_count == 0 && self.reference.min_load > 0.01;
-        self.reference.contact_points = evaluation
-            .corners
-            .map(|corner| Vec3::new(corner.contact.x, 0.0, corner.contact.z));
-        self.reference.wheel_centers = evaluation.corners.map(|corner| corner.wheel_pos);
-        self.reference.arb_force = evaluation.corners.map(|corner| corner.arb_force);
+        self.reference.contact_points = core::array::from_fn(|i| {
+            Vec3::new(evaluation.corners[i].contact.x, 0.0, evaluation.corners[i].contact.z)
+        });
+        self.reference.wheel_centers =
+            core::array::from_fn(|i| evaluation.corners[i].wheel_pos);
+        self.reference.arb_force = core::array::from_fn(|i| evaluation.corners[i].arb_force);
         for (index, corner) in evaluation.corners.iter().enumerate() {
             self.reference.torsion_twist_deg[index] = corner.solved.map_or(0.0, |solved| {
                 if solved.rocker_angle.is_finite() {
@@ -696,11 +708,13 @@ impl Sim {
 
     fn initialize_reference(&mut self) {
         self.calibrate_rack();
+        let mut evaluation = Evaluation::default();
+        let mut probe = Evaluation::default();
         for outer in 0..2 {
             let mut h = self.reference.heave;
             let mut p = self.reference.pitch;
             let mut r = self.reference.roll;
-            let mut evaluation = self.set_initial_pose(h, p, r);
+            self.set_initial_pose_into(h, p, r, &mut evaluation);
             for _iter in 0..10 {
                 let residual = [evaluation.force.y, evaluation.moment.x, evaluation.moment.z];
                 #[cfg(feature = "std")]
@@ -716,12 +730,12 @@ impl Sim {
                 }
                 let dh = 1e-5;
                 let da = 1e-6;
-                let eh_eval = self.set_initial_pose(h + dh, p, r);
-                let eh = [eh_eval.force.y, eh_eval.moment.x, eh_eval.moment.z];
-                let ep_eval = self.set_initial_pose(h, p + da, r);
-                let ep = [ep_eval.force.y, ep_eval.moment.x, ep_eval.moment.z];
-                let er_eval = self.set_initial_pose(h, p, r + da);
-                let er = [er_eval.force.y, er_eval.moment.x, er_eval.moment.z];
+                self.set_initial_pose_into(h + dh, p, r, &mut probe);
+                let eh = [probe.force.y, probe.moment.x, probe.moment.z];
+                self.set_initial_pose_into(h, p + da, r, &mut probe);
+                let ep = [probe.force.y, probe.moment.x, probe.moment.z];
+                self.set_initial_pose_into(h, p, r + da, &mut probe);
+                let er = [probe.force.y, probe.moment.x, probe.moment.z];
                 let j = Mat3::new([
                     [
                         (eh[0] - residual[0]) / dh,
@@ -750,18 +764,18 @@ impl Sim {
                 h += scalar::clamp(delta[0], -0.02, 0.02);
                 p += scalar::clamp(delta[1], -0.02, 0.02);
                 r += scalar::clamp(delta[2], -0.02, 0.02);
-                evaluation = self.set_initial_pose(h, p, r);
+                self.set_initial_pose_into(h, p, r, &mut evaluation);
             }
             self.sync_initial_reference(&evaluation);
             let previous_rack = self.rack_shift;
             self.calibrate_rack();
             if (self.rack_shift - previous_rack).abs() < 1e-10 && outer == 0 {
-                let evaluation = self.set_initial_pose(h, p, r);
+                self.set_initial_pose_into(h, p, r, &mut evaluation);
                 self.sync_initial_reference(&evaluation);
                 break;
             }
         }
-        let evaluation = self.evaluate(SIM_DT);
+        evaluate_sim_into(self, SIM_DT, true, &mut evaluation);
         self.sync_initial_reference(&evaluation);
         self.solver_degraded = evaluation.degraded;
         self.solver_failed = false;
@@ -988,6 +1002,7 @@ impl ForceAccumulator {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn ratio_state(
     previous: &mut Option<Scalar>,
     row_d_ld_delta: Scalar,
@@ -1017,6 +1032,7 @@ fn ratio_state(
 
 // Keep the JS call signature and output ordering intact.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn record_friction(
     index: usize,
     force: Vec3,
@@ -1207,7 +1223,9 @@ fn evaluate_sim_into(
     let mut solver_ok = true;
     let mut degraded = false;
     let nb = suspension::body_normal(q);
+    #[cfg(not(target_arch = "wasm32"))]
     let mut fast_out = [suspension::FastCornerOutput::default(); 4];
+    #[cfg(not(target_arch = "wasm32"))]
     let used_fast = !full_telemetry
         && suspension::solve_four_corners_fast(
             &reference.suspension,
@@ -1235,11 +1253,12 @@ fn evaluate_sim_into(
         let geom = &reference.suspension.corners[index];
 
         let prev_seed = corner_seed[index];
-        let (solved_ok, motion_ratio_val, d_theta_dy_opt, rocker_angle, coil_length, contact_road, wheel_pos_road, wheel_quat) =
-            if used_fast {
+        let (solved_ok, motion_ratio_val, d_theta_dy_opt, rocker_angle, coil_length, contact_road, wheel_pos_road, wheel_quat) = {
+            #[cfg(not(target_arch = "wasm32"))]
+            let fast = if used_fast {
                 let fc = &fast_out[index];
                 corner_seed[index] = Some(fc.seed);
-                (
+                Some((
                     true,
                     Some(fc.motion_ratio),
                     Some(fc.d_theta_dy),
@@ -1248,7 +1267,14 @@ fn evaluate_sim_into(
                     fc.contact_road,
                     fc.wheel_pos_road,
                     fc.wheel_quat,
-                )
+                ))
+            } else {
+                None
+            };
+            #[cfg(target_arch = "wasm32")]
+            let fast: Option<(bool, Option<Scalar>, Option<Scalar>, Scalar, Scalar, Vec3, Vec3, Quat)> = None;
+            if let Some(res) = fast {
+                res
             } else {
                 suspension::solve_corner_into(
                     geom,
@@ -1272,7 +1298,8 @@ fn evaluate_sim_into(
                     solved.wheel_pos_road,
                     solved.wheel_quat,
                 )
-            };
+            }
+        };
 
         let (ratio_ok, ratio) = ratio_state(
             &mut corner_ratio[index],
@@ -1307,6 +1334,7 @@ fn evaluate_sim_into(
             corner.spring_force = -row.torsion_rate * (rocker_angle - row.ref_angle) * s_th;
             corner.damping_force = row.coil_damping * length_dot * d_ld_delta;
         } else {
+            #[cfg(not(target_arch = "wasm32"))]
             if used_fast {
                 suspension::solve_corner_into(
                     geom,
@@ -1808,6 +1836,7 @@ fn evaluate_sim_into(
     out.solver_ok = solver_ok;
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn road_inverse_inertia(q: Quat, reference: &StaticReference) -> [[Scalar; 3]; 3] {
     let columns = [
         rotate(q, Vec3::new(1.0, 0.0, 0.0)),
@@ -2155,13 +2184,21 @@ fn apply_sliding_parking_friction(
 }
 
 impl Sim {
-    pub fn integrate(&mut self, dt: Scalar) -> Evaluation {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn integrate_into(&mut self, dt: Scalar, out: &mut Evaluation) {
         self.run_maneuver_prepass();
-        let mut evaluation = self.evaluate(dt);
-        evaluation.contact_next = self.apply_eval_step(&evaluation, dt);
+        evaluate_sim_into(self, dt, true, out);
+        out.contact_next = self.apply_eval_step(out, dt);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn integrate(&mut self, dt: Scalar) -> Evaluation {
+        let mut evaluation = Evaluation::default();
+        self.integrate_into(dt, &mut evaluation);
         evaluation
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn run_maneuver_prepass(&mut self) {
         if let Some(runtime) = self.excitation {
             if excitation::category(runtime.spec.kind) == excitation::ExcitationCategory::Maneuver {
@@ -2228,6 +2265,7 @@ impl Sim {
 
     // Wheel updates must remain in FL/FR/RL/RR order for state and event parity.
     #[allow(clippy::needless_range_loop)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn apply_eval_step(&mut self, evaluation: &Evaluation, dt: Scalar) -> ContactState {
         let body = self.state;
         let q = body.quaternion;
@@ -2582,10 +2620,17 @@ impl Sim {
         contact_next
     }
 
-    pub fn step(&mut self, dt: Scalar) -> Evaluation {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn step_into(&mut self, dt: Scalar, out: &mut Evaluation) {
         self.sync_previous_visual();
-        let evaluation = self.integrate(dt);
-        self.finish_step_loop(evaluation.contact_next);
+        self.integrate_into(dt, out);
+        self.finish_step_loop(out.contact_next);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn step(&mut self, dt: Scalar) -> Evaluation {
+        let mut evaluation = Evaluation::default();
+        self.step_into(dt, &mut evaluation);
         evaluation
     }
 
@@ -2615,52 +2660,52 @@ impl Sim {
 
     fn finish_step_loop(&mut self, contact_next: ContactState) {
         self.contact = contact_next;
-        if self.excitation.is_some_and(|runtime| runtime.spec.r#loop) {
-            let mut runtime = self.excitation.expect("checked excitation");
-            if let Some(action) = runtime.advance_loop(
-                self.time,
-                [
-                    self.reference.cg_body.x,
-                    self.reference.cg_body.y,
-                    self.reference.cg_body.z,
-                ],
-            ) {
-                match action {
-                    LoopAction::Continuous => {
-                        let shift = excitation::continuous_tile_shift(
-                            self.state.position.x,
-                            self.state.position.z,
-                            self.reference.source.venue == Venue::ProvingGround,
-                        );
-                        self.state.position.x -= shift[0];
-                        self.state.position.z -= shift[1];
-                        self.previous_visual.position.x -= shift[0];
-                        self.previous_visual.position.z -= shift[1];
-                        self.excitation = Some(runtime);
-                    }
-                    LoopAction::ResetRequired => {
-                        let source = self.reference.source;
-                        let running = self.scheduler.running;
-                        let mut spec = runtime.spec;
-                        spec.cycle_count = spec.cycle_count.max(1).saturating_add(1);
-                        spec.start_time = 0.0;
-                        spec.r#loop = true;
-                        self.reset(source);
-                        self.scheduler.running = running;
-                        self.excitation = Some(ExcitationRuntime::new(
-                            spec,
-                            self.time,
-                            [
-                                self.reference.cg_body.x,
-                                self.reference.cg_body.y,
-                                self.reference.cg_body.z,
-                            ],
-                        ));
-                    }
+        let Some(mut runtime) = self.excitation.filter(|runtime| runtime.spec.r#loop) else {
+            return;
+        };
+        if let Some(action) = runtime.advance_loop(
+            self.time,
+            [
+                self.reference.cg_body.x,
+                self.reference.cg_body.y,
+                self.reference.cg_body.z,
+            ],
+        ) {
+            match action {
+                LoopAction::Continuous => {
+                    let shift = excitation::continuous_tile_shift(
+                        self.state.position.x,
+                        self.state.position.z,
+                        self.reference.source.venue == Venue::ProvingGround,
+                    );
+                    self.state.position.x -= shift[0];
+                    self.state.position.z -= shift[1];
+                    self.previous_visual.position.x -= shift[0];
+                    self.previous_visual.position.z -= shift[1];
+                    self.excitation = Some(runtime);
                 }
-            } else {
-                self.excitation = Some(runtime);
+                LoopAction::ResetRequired => {
+                    let source = self.reference.source;
+                    let running = self.scheduler.running;
+                    let mut spec = runtime.spec;
+                    spec.cycle_count = spec.cycle_count.max(1).saturating_add(1);
+                    spec.start_time = 0.0;
+                    spec.r#loop = true;
+                    self.reset(source);
+                    self.scheduler.running = running;
+                    self.excitation = Some(ExcitationRuntime::new(
+                        spec,
+                        self.time,
+                        [
+                            self.reference.cg_body.x,
+                            self.reference.cg_body.y,
+                            self.reference.cg_body.z,
+                        ],
+                    ));
+                }
             }
+        } else {
+            self.excitation = Some(runtime);
         }
     }
 
@@ -2670,8 +2715,9 @@ impl Sim {
         } else {
             (seconds / dt + 0.5).max(0.0) as usize
         };
+        let mut eval = Evaluation::default();
         for _ in 0..steps {
-            self.step(dt);
+            self.step_into(dt, &mut eval);
         }
     }
 
@@ -2693,8 +2739,9 @@ impl Sim {
             self.scheduler.accumulator = SIM_MAX_BACKLOG;
         }
         let mut steps = 0;
+        let mut eval = Evaluation::default();
         while self.scheduler.accumulator >= SIM_DT && steps < SIM_MAX_SUBSTEPS {
-            self.step(SIM_DT);
+            self.step_into(SIM_DT, &mut eval);
             self.scheduler.accumulator -= SIM_DT;
             steps += 1;
         }
@@ -2717,6 +2764,7 @@ impl Sim {
         steps
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn reset(&mut self, source: FlatStateV08) {
         let count = self.scheduler.reset_count + 1;
         *self = Sim::new(source);
@@ -2732,6 +2780,7 @@ impl Sim {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn retarget(&mut self, source: FlatStateV08) {
         let previous = self.reference;
         let point = self.reference_point();
@@ -2807,12 +2856,24 @@ impl Sim {
     }
 
     /// Evaluation used by golden capture; corner history is restored exactly.
-    pub fn capture_committed(&mut self) -> Evaluation {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn evaluate_into(&mut self, dt: Scalar, out: &mut Evaluation) {
+        evaluate_sim_into(self, dt, true, out);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn capture_committed_into(&mut self, out: &mut Evaluation) {
         let seeds = self.corner_seed;
         let ratios = self.corner_ratio;
-        let evaluation = self.evaluate(SIM_DT);
+        evaluate_sim_into(self, SIM_DT, true, out);
         self.corner_seed = seeds;
         self.corner_ratio = ratios;
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn capture_committed(&mut self) -> Evaluation {
+        let mut evaluation = Evaluation::default();
+        self.capture_committed_into(&mut evaluation);
         evaluation
     }
 }

@@ -28,7 +28,8 @@ impl Quat {
     pub fn from_xyzw(x: Scalar, y: Scalar, z: Scalar, w: Scalar) -> Self {
         Self { w, x, y, z }
     }
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn from_axis_angle(axis: Vec3, angle: Scalar) -> Self {
         let half = angle / 2.0;
         let s = scalar::sin(half);
@@ -42,7 +43,8 @@ impl Quat {
     pub fn inverse_unit(self) -> Self {
         self.conjugate()
     }
-    #[inline]
+    #[cfg_attr(not(target_arch = "wasm32"), inline)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn multiply(self, other: Self) -> Self {
         Self::new(
             self.w * other.w - self.x * other.x - self.y * other.y - self.z * other.z,

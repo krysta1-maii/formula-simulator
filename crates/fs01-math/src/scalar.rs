@@ -2,7 +2,7 @@ use crate::Scalar;
 
 pub const PI: Scalar = core::f64::consts::PI;
 
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 #[allow(clippy::excessive_precision)]
 fn v8_kernel_sin(x: Scalar, y: Scalar, iy: i32) -> Scalar {
     const S1: Scalar = -1.66666666666666324348e-01;
@@ -25,7 +25,7 @@ fn v8_kernel_sin(x: Scalar, y: Scalar, iy: i32) -> Scalar {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 #[allow(clippy::excessive_precision)]
 fn v8_kernel_cos(x: Scalar, y: Scalar) -> Scalar {
     const C1: Scalar = 4.16666666666666019037e-02;
@@ -54,7 +54,7 @@ fn v8_kernel_cos(x: Scalar, y: Scalar) -> Scalar {
 }
 
 /// ECMAScript Math.sin using the Node 22 / V8 12.4 ieee754 fdlibm kernels.
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 pub fn sin(value: Scalar) -> Scalar {
     let high = pow_high_word(value) & 0x7fff_ffff;
     if high <= 0x3fe9_21fb {
@@ -66,17 +66,27 @@ pub fn sin(value: Scalar) -> Scalar {
 #[inline(never)]
 #[allow(clippy::eq_op)]
 fn sin_slow(value: Scalar, high: i32) -> Scalar {
-    if high >= 0x7ff0_0000 {
-        return value - value;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = high;
+        js_sys::Math::sin(value)
     }
-    let (n, y) = v8_rem_pio2(value);
-    match n & 3 {
-        0 => v8_kernel_sin(y[0], y[1], 1),
-        1 => v8_kernel_cos(y[0], y[1]),
-        2 => -v8_kernel_sin(y[0], y[1], 1),
-        _ => -v8_kernel_cos(y[0], y[1]),
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if high >= 0x7ff0_0000 {
+            return value - value;
+        }
+        let (n, y) = v8_rem_pio2(value);
+        match n & 3 {
+            0 => v8_kernel_sin(y[0], y[1], 1),
+            1 => v8_kernel_cos(y[0], y[1]),
+            2 => -v8_kernel_sin(y[0], y[1], 1),
+            _ => -v8_kernel_cos(y[0], y[1]),
+        }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 #[allow(clippy::excessive_precision, clippy::approx_constant, clippy::eq_op)]
 fn v8_rem_pio2(x: Scalar) -> (i32, [Scalar; 2]) {
@@ -149,6 +159,7 @@ fn v8_rem_pio2(x: Scalar) -> (i32, [Scalar; 2]) {
     v8_rem_pio2_huge(x, hx, ix)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[cold]
 #[inline(never)]
 #[allow(clippy::excessive_precision)]
@@ -185,6 +196,7 @@ fn v8_rem_pio2_medium_cancel(
     (y0, r, w)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[cold]
 #[inline(never)]
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
@@ -223,6 +235,7 @@ fn v8_rem_pio2_huge(x: Scalar, hx: i32, ix: i32) -> (i32, [Scalar; 2]) {
     (n, [y[0], y[1]])
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::excessive_precision,
     clippy::needless_range_loop,
@@ -297,7 +310,14 @@ fn v8_kernel_rem_pio2(
         }
 
         z = pow_scalbn(z, q0);
-        z -= 8.0 * libm::floor(z * 0.125);
+        #[cfg(feature = "std")]
+        {
+            z -= 8.0 * (z * 0.125).floor();
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            z -= 8.0 * libm::floor(z * 0.125);
+        }
         let mut n = z as i32;
         z -= n as Scalar;
         let mut ih = 0;
@@ -452,7 +472,7 @@ fn v8_kernel_rem_pio2(
 }
 
 /// ECMAScript Math.cos using the same V8 reduction and kernels as sin.
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 pub fn cos(value: Scalar) -> Scalar {
     let high = pow_high_word(value) & 0x7fff_ffff;
     if high <= 0x3fe9_21fb {
@@ -464,20 +484,28 @@ pub fn cos(value: Scalar) -> Scalar {
 #[inline(never)]
 #[allow(clippy::eq_op)]
 fn cos_slow(value: Scalar, high: i32) -> Scalar {
-    if high >= 0x7ff0_0000 {
-        return value - value;
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = high;
+        js_sys::Math::cos(value)
     }
-    let (n, y) = v8_rem_pio2(value);
-    match n & 3 {
-        0 => v8_kernel_cos(y[0], y[1]),
-        1 => -v8_kernel_sin(y[0], y[1], 1),
-        2 => -v8_kernel_cos(y[0], y[1]),
-        _ => v8_kernel_sin(y[0], y[1], 1),
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if high >= 0x7ff0_0000 {
+            return value - value;
+        }
+        let (n, y) = v8_rem_pio2(value);
+        match n & 3 {
+            0 => v8_kernel_cos(y[0], y[1]),
+            1 => -v8_kernel_sin(y[0], y[1], 1),
+            2 => -v8_kernel_cos(y[0], y[1]),
+            _ => v8_kernel_sin(y[0], y[1], 1),
+        }
     }
 }
 
 /// Bit-exact `(sin(value), cos(value))` sharing a single range reduction.
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 pub fn sin_cos(value: Scalar) -> (Scalar, Scalar) {
     let high = pow_high_word(value) & 0x7fff_ffff;
     if high <= 0x3fe9_21fb {
@@ -489,27 +517,56 @@ pub fn sin_cos(value: Scalar) -> (Scalar, Scalar) {
 #[inline]
 #[allow(clippy::eq_op)]
 fn sin_cos_slow(value: Scalar, high: i32) -> (Scalar, Scalar) {
-    if high >= 0x7ff0_0000 {
-        let nan = value - value;
-        return (nan, nan);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = high;
+        (js_sys::Math::sin(value), js_sys::Math::cos(value))
     }
-    let (n, y) = v8_rem_pio2(value);
-    match n & 3 {
-        0 => (v8_kernel_sin(y[0], y[1], 1), v8_kernel_cos(y[0], y[1])),
-        1 => (v8_kernel_cos(y[0], y[1]), -v8_kernel_sin(y[0], y[1], 1)),
-        2 => (-v8_kernel_sin(y[0], y[1], 1), -v8_kernel_cos(y[0], y[1])),
-        _ => (-v8_kernel_cos(y[0], y[1]), v8_kernel_sin(y[0], y[1], 1)),
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if high >= 0x7ff0_0000 {
+            let nan = value - value;
+            return (nan, nan);
+        }
+        let (n, y) = v8_rem_pio2(value);
+        match n & 3 {
+            0 => (v8_kernel_sin(y[0], y[1], 1), v8_kernel_cos(y[0], y[1])),
+            1 => (v8_kernel_cos(y[0], y[1]), -v8_kernel_sin(y[0], y[1], 1)),
+            2 => (-v8_kernel_sin(y[0], y[1], 1), -v8_kernel_cos(y[0], y[1])),
+            _ => (-v8_kernel_cos(y[0], y[1]), v8_kernel_sin(y[0], y[1], 1)),
+        }
     }
 }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn asin(value: Scalar) -> Scalar {
+    js_sys::Math::asin(value)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn asin(value: Scalar) -> Scalar {
     libm::asin(value)
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn acos(value: Scalar) -> Scalar {
+    js_sys::Math::acos(value)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn acos(value: Scalar) -> Scalar {
     libm::acos(value)
 }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn atan2(y: Scalar, x: Scalar) -> Scalar {
+    js_sys::Math::atan2(y, x)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[inline(always)]
 pub fn atan2(y: Scalar, x: Scalar) -> Scalar {
     if y == 0.0 && x > 0.0 {
@@ -517,14 +574,93 @@ pub fn atan2(y: Scalar, x: Scalar) -> Scalar {
     }
     libm::atan2(y, x)
 }
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn atan(value: Scalar) -> Scalar {
+    js_sys::Math::atan(value)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub fn atan(value: Scalar) -> Scalar {
     libm::atan(value)
 }
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::excessive_precision)]
+fn v8_kernel_tan(mut x: Scalar, mut y: Scalar, odd: i32) -> Scalar {
+    const T: [Scalar; 13] = [
+        3.333_333_333_333_340_919_86e-01,
+        1.333_333_333_332_012_426_99e-01,
+        5.396_825_397_622_605_213_77e-02,
+        2.186_948_829_485_954_245_99e-02,
+        8.863_239_823_599_300_057_37e-03,
+        3.592_079_107_591_312_353_56e-03,
+        1.456_209_454_325_290_255_16e-03,
+        5.880_412_408_202_640_968_74e-04,
+        2.464_631_348_184_699_068_12e-04,
+        7.817_944_429_395_570_923_00e-05,
+        7.140_724_913_826_081_903_05e-05,
+        -1.855_863_748_552_754_566_54e-05,
+        2.590_730_518_636_337_128_84e-05,
+    ];
+    const PIO4: Scalar = 7.853_981_633_974_482_789_99e-01;
+    const PIO4_LO: Scalar = 3.061_616_997_868_383_017_93e-17;
+    let hx = (x.to_bits() >> 32) as u32;
+    let big = (hx & 0x7fff_ffff) >= 0x3fe5_9428;
+    if big {
+        if (hx >> 31) != 0 {
+            x = -x;
+            y = -y;
+        }
+        x = (PIO4 - x) + (PIO4_LO - y);
+        y = 0.0;
+    }
+    let z = x * x;
+    let w = z * z;
+    let r = T[1] + w * (T[3] + w * (T[5] + w * (T[7] + w * (T[9] + w * T[11]))));
+    let v = z * (T[2] + w * (T[4] + w * (T[6] + w * (T[8] + w * (T[10] + w * T[12])))));
+    let s = z * x;
+    let r = y + z * (s * (r + v) + y) + s * T[0];
+    let w = x + r;
+    if big {
+        let s = 1.0 - 2.0 * odd as Scalar;
+        let v = s - 2.0 * (x + (r - w * w / (w + s)));
+        return if (hx >> 31) != 0 { -v } else { v };
+    }
+    if odd == 0 {
+        return w;
+    }
+    let w0 = pow_with_low_word(w, 0);
+    let v = r - (w0 - x);
+    let a = -1.0 / w;
+    let a0 = pow_with_low_word(a, 0);
+    a0 + a * (1.0 + a0 * w0 + a0 * v)
+}
+
+#[cfg(target_arch = "wasm32")]
 #[inline]
 pub fn tan(value: Scalar) -> Scalar {
-    libm::tan(value)
+    js_sys::Math::tan(value)
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::eq_op)]
+pub fn tan(value: Scalar) -> Scalar {
+    let ix = (value.to_bits() >> 32) as u32 & 0x7fff_ffff;
+    if ix <= 0x3fe9_21fb {
+        if ix < 0x3e40_0000 {
+            return value;
+        }
+        return v8_kernel_tan(value, 0.0, 0);
+    }
+    if ix >= 0x7ff0_0000 {
+        return value - value;
+    }
+    let (n, y) = v8_rem_pio2(value);
+    v8_kernel_tan(y[0], y[1], n & 1)
+}
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::excessive_precision)]
 fn v8_expm1(mut x: Scalar) -> Scalar {
     const O_THRESHOLD: Scalar = 7.097_827_128_933_839_730_96e2;
@@ -623,7 +759,14 @@ fn v8_expm1(mut x: Scalar) -> Scalar {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn tanh(value: Scalar) -> Scalar {
+    js_sys::Math::tanh(value)
+}
+
 /// ECMAScript Math.tanh using the Node 22 / V8 12.4 ieee754 kernel.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn tanh(value: Scalar) -> Scalar {
     let bits = value.to_bits();
     let negative = bits >> 63 != 0;
@@ -655,7 +798,14 @@ pub fn tanh(value: Scalar) -> Scalar {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn exp(x: Scalar) -> Scalar {
+    js_sys::Math::exp(x)
+}
+
 /// ECMAScript Math.exp using the Node 22 / V8 12.4 ieee754 fdlibm kernel.
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::excessive_precision)]
 pub fn exp(mut x: Scalar) -> Scalar {
     const LN2_HI: Scalar = 6.931_471_803_691_238_164_90e-01;
@@ -718,7 +868,14 @@ pub fn exp(mut x: Scalar) -> Scalar {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn log1p(value: Scalar) -> Scalar {
+    js_sys::Math::log1p(value)
+}
+
 /// ECMAScript Math.log1p using the Node 22 / V8 12.4 ieee754 fdlibm kernel.
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::excessive_precision)]
 pub fn log1p(value: Scalar) -> Scalar {
     const LN2_HI: Scalar = 6.931_471_803_691_238_164_90e-01;
@@ -814,11 +971,16 @@ pub fn sqrt(value: Scalar) -> Scalar {
     {
         value.sqrt()
     }
-    #[cfg(not(feature = "std"))]
+    #[cfg(all(not(feature = "std"), target_arch = "wasm32"))]
+    {
+        js_sys::Math::sqrt(value)
+    }
+    #[cfg(all(not(feature = "std"), not(target_arch = "wasm32")))]
     {
         libm::sqrt(value)
     }
 }
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn pow_with_low_word(value: Scalar, low: u32) -> Scalar {
     f64::from_bits((value.to_bits() & 0xffff_ffff_0000_0000) | u64::from(low))
@@ -834,6 +996,7 @@ fn pow_high_word(value: Scalar) -> i32 {
     (value.to_bits() >> 32) as i32
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pow_scalbn(mut value: Scalar, mut exponent: i32) -> Scalar {
     const EXP_MAX: i32 = 1023;
     const EXP_MIN: i32 = -1022;
@@ -867,9 +1030,22 @@ fn pow_scalbn(mut value: Scalar, mut exponent: i32) -> Scalar {
     value * scale
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn pow(x: Scalar, y: Scalar) -> Scalar {
+    if y == 2.0 {
+        return x * x;
+    }
+    if y == 0.5 && x >= 0.0 {
+        return sqrt(x);
+    }
+    js_sys::Math::pow(x, y)
+}
+
 /// ECMAScript Math.pow using the Node 22 / V8 12.4 ieee754 fdlibm kernel.
 // eq_op preserves the V8 infinity-NaN expression; late initialization keeps
 // the two-part log2 accumulator in the reference branch order.
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(
     clippy::excessive_precision,
     clippy::approx_constant,
@@ -960,7 +1136,7 @@ pub fn pow(x: Scalar, y: Scalar) -> Scalar {
             return x * x;
         }
         if hy == 0x3fe0_0000 && hx >= 0 {
-            return libm::sqrt(x);
+            return sqrt(x);
         }
     }
 
@@ -1234,7 +1410,7 @@ fn pos_max(a: Scalar, b: Scalar) -> Scalar {
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 pub fn js_hypot2(x: Scalar, y: Scalar) -> Scalar {
     let ax = x.abs();
     let ay = y.abs();
@@ -1252,7 +1428,7 @@ pub fn js_hypot2(x: Scalar, y: Scalar) -> Scalar {
     sqrt(a * a + b * b) * max
 }
 
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 pub fn js_hypot3(x: Scalar, y: Scalar, z: Scalar) -> Scalar {
     let ax = x.abs();
     let ay = y.abs();
@@ -1283,7 +1459,7 @@ pub fn js_hypot3(x: Scalar, y: Scalar, z: Scalar) -> Scalar {
     sqrt(power_a + power_b + power_c) * max
 }
 
-#[inline(always)]
+#[cfg_attr(not(target_arch = "wasm32"), inline(always))]
 pub fn js_hypot4(x: Scalar, y: Scalar, z: Scalar, w: Scalar) -> Scalar {
     let ax = x.abs();
     let ay = y.abs();

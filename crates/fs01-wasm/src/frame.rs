@@ -107,6 +107,7 @@ impl FrameTransportBuffer {
 }
 
 impl Default for FrameTransportBuffer {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn default() -> Self {
         Self::zeroed()
     }
@@ -148,6 +149,7 @@ impl FrameExtensionBuffer {
 }
 
 impl Default for FrameExtensionBuffer {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn default() -> Self {
         Self::zeroed()
     }
@@ -164,6 +166,7 @@ pub struct FramePair {
 impl FrameTransportBuffer {
     /// Copies the repr(C) fields into their frozen scalar order without heap allocation.
     #[must_use]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn to_words(&self) -> [Scalar; CORE_FRAME_SCALAR_COUNT] {
         let mut words = [0.0; CORE_FRAME_SCALAR_COUNT];
         words[0] = self.frame_seq;
@@ -210,6 +213,7 @@ impl FrameTransportBuffer {
 impl FrameExtensionBuffer {
     /// Copies the extension fields into their frozen scalar order.
     #[must_use]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn to_words(&self) -> [Scalar; EXTENSION_FRAME_SCALAR_COUNT] {
         let mut words = [0.0; EXTENSION_FRAME_SCALAR_COUNT];
         words[0..3].copy_from_slice(&self.cg_world);
@@ -243,14 +247,16 @@ pub fn write_frame(
     pair
 }
 
-/// Overwrites a previously allocated frame pair without retaining stale fields.
-pub fn write_frame_into(
+/// Writes every frozen telemetry scalar directly into flat core `[144]` and extension `[30]` buffers.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn write_frame_words_into(
     sim: &fs01_physics::dynamics::Sim,
     evaluation: &fs01_physics::dynamics::Evaluation,
     frame_seq: u64,
     revisions: fs01_physics::replay::RevisionToken,
     replay: bool,
-    pair: &mut FramePair,
+    core: &mut [Scalar; CORE_FRAME_SCALAR_COUNT],
+    extension: &mut [Scalar; EXTENSION_FRAME_SCALAR_COUNT],
 ) {
     use fs01_math::{scalar, Quat, Vec3};
     use fs01_physics::{
@@ -266,12 +272,17 @@ pub fn write_frame_into(
         value as Scalar
     }
 
-    fn vec(value: Vec3) -> [Scalar; 3] {
-        [value.x, value.y, value.z]
+    fn copy_vec(dst: &mut [Scalar], value: Vec3) {
+        dst[0] = value.x;
+        dst[1] = value.y;
+        dst[2] = value.z;
     }
 
-    fn quat(value: Quat) -> [Scalar; 4] {
-        [value.w, value.x, value.y, value.z]
+    fn copy_quat(dst: &mut [Scalar], value: Quat) {
+        dst[0] = value.w;
+        dst[1] = value.x;
+        dst[2] = value.y;
+        dst[3] = value.z;
     }
 
     fn slope(
@@ -285,38 +296,29 @@ pub fn write_frame_into(
         }
     }
 
-    *pair = FramePair::default();
-    let core = &mut pair.core;
-    let extension = &mut pair.extension;
+    core.fill(0.0);
+    extension.fill(0.0);
     let reference = &sim.reference;
     let body_quat = quat_normalize(sim.state.quaternion);
 
-    core.frame_seq = integer_word(frame_seq);
-    core.sim_time = sim.time;
-    core.geometry_revision = integer_word(revisions.geometry_revision);
-    core.setup_revision = integer_word(revisions.setup_revision);
-    core.body_pos = vec(evaluation.body_point);
-    core.body_quat = quat(body_quat);
-    core.vel_road = vec(evaluation.velocity);
-    core.omega_body = vec(sim.state.omega_body);
-    core.accel_g = [evaluation.accel_long_g, evaluation.accel_lat_g];
-    core.ride_height_mm = [
-        DESIGN_RIDE_HEIGHT_F
-            + 0.5
-                * (evaluation.corners[0].corner_rel_y + evaluation.corners[1].corner_rel_y)
-                * 1000.0,
-        DESIGN_RIDE_HEIGHT_R
-            + 0.5
-                * (evaluation.corners[2].corner_rel_y + evaluation.corners[3].corner_rel_y)
-                * 1000.0,
-    ];
-    core.wheel_angle = sim.state.wheel_angle;
-    core.wheel_omega = sim.state.wheel_omega;
-    core.brake_disc_temp_c = sim.thermal.temperature_c;
-    core.aero_downforce_n = scalar::js_max(0.0, evaluation.aero.downforce_n);
-    core.aero_drag_n = scalar::js_max(0.0, evaluation.aero.drag_n);
+    core[0] = integer_word(frame_seq);
+    core[1] = sim.time;
+    core[2] = integer_word(revisions.geometry_revision);
+    core[3] = integer_word(revisions.setup_revision);
+    copy_vec(&mut core[5..8], evaluation.body_point);
+    copy_quat(&mut core[8..12], body_quat);
+    copy_vec(&mut core[12..15], evaluation.velocity);
+    copy_vec(&mut core[15..18], sim.state.omega_body);
+    core[18] = evaluation.accel_long_g;
+    core[19] = evaluation.accel_lat_g;
+    core[20] = DESIGN_RIDE_HEIGHT_F
+        + 0.5 * (evaluation.corners[0].corner_rel_y + evaluation.corners[1].corner_rel_y) * 1000.0;
+    core[21] = DESIGN_RIDE_HEIGHT_R
+        + 0.5 * (evaluation.corners[2].corner_rel_y + evaluation.corners[3].corner_rel_y) * 1000.0;
+    core[142] = scalar::js_max(0.0, evaluation.aero.downforce_n);
+    core[143] = scalar::js_max(0.0, evaluation.aero.drag_n);
 
-    extension.cg_world = vec(evaluation.cg);
+    copy_vec(&mut extension[0..3], evaluation.cg);
     let gravity = reference.frame.gravity_local;
     let gravity_len = scalar::js_hypot3(gravity.x, gravity.y, gravity.z);
     let down = if gravity_len > 0.0 {
@@ -329,18 +331,14 @@ pub fn write_frame_into(
     } else {
         0.0
     };
-    extension.proj_world = [
-        evaluation.cg.x + projection_t * down.x,
-        0.0,
-        evaluation.cg.z + projection_t * down.z,
-    ];
+    extension[3] = evaluation.cg.x + projection_t * down.x;
+    extension[4] = 0.0;
+    extension[5] = evaluation.cg.z + projection_t * down.z;
     // dynamics::euler_from_quat returns [yaw, pitch, roll].
-    extension.euler_deg = [
-        evaluation.euler.z * RAD,
-        evaluation.euler.y * RAD,
-        evaluation.euler.x * RAD,
-    ];
-    extension.aero_cop_road = vec(evaluation.aero.cop_road);
+    extension[6] = evaluation.euler.z * RAD;
+    extension[7] = evaluation.euler.y * RAD;
+    extension[8] = evaluation.euler.x * RAD;
+    copy_vec(&mut extension[25..28], evaluation.aero.cop_road);
 
     for index in 0..CORNER_COUNT {
         let corner = &evaluation.corners[index];
@@ -365,11 +363,13 @@ pub fn write_frame_into(
             reference.torsion_ratio.rear
         };
 
-        core.wheel_pos[index * 3..index * 3 + 3].copy_from_slice(&vec(corner.wheel_pos));
-        core.wheel_quat[index * 4..index * 4 + 4].copy_from_slice(&quat(wheel_quat));
-        core.contact_road[index * 3..index * 3 + 3].copy_from_slice(&vec(corner.contact));
-        core.rocker_angle[index] = rocker_angle;
-        core.torsion_twist_deg[index] =
+        copy_vec(&mut core[22 + index * 3..25 + index * 3], corner.wheel_pos);
+        copy_quat(&mut core[34 + index * 4..38 + index * 4], wheel_quat);
+        core[50 + index] = sim.state.wheel_angle[index];
+        core[54 + index] = sim.state.wheel_omega[index];
+        copy_vec(&mut core[58 + index * 3..61 + index * 3], corner.contact);
+        core[70 + index] = rocker_angle;
+        core[74 + index] =
             if let Some(solution) = solved.filter(|solution| solution.rocker_angle.is_finite()) {
                 (solution.rocker_angle - design.rocker_angle0) * RAD
             } else if design.d_theta_dy.is_finite() {
@@ -377,7 +377,7 @@ pub fn write_frame_into(
             } else {
                 0.0
             };
-        core.torsion_torque_nm[index] = torsion_virtual_work_torque(
+        core[78 + index] = torsion_virtual_work_torque(
             Some(design.torsion_rate),
             solved.and_then(|solution| {
                 solution
@@ -392,32 +392,33 @@ pub fn write_frame_into(
             torsion_ratio,
         )
         .total;
-        core.damper_len_m[index] = corner.coil_length;
-        core.motion_ratio[index] = solved
+        core[82 + index] = corner.coil_length;
+        core[86 + index] = solved
             .and_then(|solution| solution.motion_ratio)
             .unwrap_or(Scalar::NAN);
-        core.spring_f[index] = corner.spring_force;
-        core.damp_f[index] = corner.damping_force;
-        core.bump_f[index] = scalar::js_max(0.0, corner.bump_stop_force);
-        core.arb_f[index] = corner.arb_force;
-        core.normal_load[index] = scalar::js_max(0.0, corner.force);
-        core.rem_gap_mm[index] = corner.remaining_gap_mm;
-        core.tire_fx[index] = corner.tire.fx;
-        core.tire_fy[index] = corner.tire.fy;
-        core.tire_fmax[index] = scalar::js_max(0.0, corner.tire.f_max);
-        core.tire_usage[index] = if corner.tire.f_max > 1e-6 {
+        core[90 + index] = corner.spring_force;
+        core[94 + index] = corner.damping_force;
+        core[98 + index] = scalar::js_max(0.0, corner.bump_stop_force);
+        core[102 + index] = corner.arb_force;
+        core[106 + index] = scalar::js_max(0.0, corner.force);
+        core[110 + index] = corner.remaining_gap_mm;
+        core[118 + index] = corner.tire.fx;
+        core[122 + index] = corner.tire.fy;
+        core[126 + index] = scalar::js_max(0.0, corner.tire.f_max);
+        core[130 + index] = if corner.tire.f_max > 1e-6 {
             scalar::js_hypot2(corner.tire.fx, corner.tire.fy) / corner.tire.f_max
         } else {
             0.0
         };
-        core.tire_status_code[index] = Scalar::from(corner.tire.status.code());
+        core[134 + index] = Scalar::from(corner.tire.status.code());
+        core[138 + index] = sim.thermal.temperature_c[index];
 
-        extension.road_u_mm[index] = corner.road_y * 1000.0;
-        extension.rocker_residual_mm[index] =
+        extension[9 + index] = corner.road_y * 1000.0;
+        extension[13 + index] =
             solved.map_or(Scalar::NAN, |solution| solution.rocker.residual * 1000.0);
-        extension.tire_alpha_deg[index] = corner.tire.alpha_deg;
+        extension[17 + index] = corner.tire.alpha_deg;
         // Report committed relaxation, not speculative next_kappa from capture.
-        extension.tire_kappa[index] = sim.tire_state.kappa[index];
+        extension[21 + index] = sim.tire_state.kappa[index];
     }
 
     for (axle, (left, right)) in [(0_usize, 1_usize), (2_usize, 3_usize)]
@@ -429,8 +430,8 @@ pub fn write_frame_into(
         } else {
             (reference.arb_rate.rear, 0.135, 0.040_249, 9.762_1)
         };
-        core.arb_twist_deg[axle] = (core.rocker_angle[right] - core.rocker_angle[left]) * RAD;
-        core.arb_torque_nm[axle] = arb_virtual_work_torque(
+        core[114 + axle] = (core[70 + right] - core[70 + left]) * RAD;
+        core[116 + axle] = arb_virtual_work_torque(
             rate,
             evaluation.corners[right].arb_force,
             lever_m,
@@ -446,10 +447,8 @@ pub fn write_frame_into(
     // rear flap 1). These are display-only values derived from live setup.
     let level = (scalar::clamp(reference.source.aero_level, 0.0, 100.0) - 65.0) / 100.0;
     let balance = (scalar::clamp(reference.source.aero_balance, 38.0, 52.0) - 44.0) / 100.0;
-    extension.aero_flap_rad = [
-        -0.32 - (level * 0.24 + balance * 0.35),
-        -0.25 + 0.70 * (-level * 0.30 + balance * 0.35),
-    ];
+    extension[28] = -0.32 - (level * 0.24 + balance * 0.35);
+    extension[29] = -0.25 + 0.70 * (-level * 0.30 + balance * 0.35);
 
     let failed = sim.solver_failed || !sim.flags.finite;
     let degraded = !failed && (sim.solver_degraded || evaluation.degraded || !evaluation.solver_ok);
@@ -457,7 +456,7 @@ pub fn write_frame_into(
         .corners
         .iter()
         .any(|corner| corner.remaining_gap_mm <= 0.0)
-        || core.ride_height_mm.iter().any(|height| *height <= 0.0);
+        || core[20..22].iter().any(|height| *height <= 0.0);
     let lifted = evaluation
         .corners
         .iter()
@@ -483,7 +482,70 @@ pub fn write_frame_into(
     flags |= u64::from(sim.flags.finite) << 6;
     flags |= branch << 7;
     flags |= u64::from(replay) << 9;
-    core.solver_flags = integer_word(flags);
+    core[4] = integer_word(flags);
+}
+
+/// Overwrites a previously allocated frame pair without retaining stale fields.
+pub fn write_frame_into(
+    sim: &fs01_physics::dynamics::Sim,
+    evaluation: &fs01_physics::dynamics::Evaluation,
+    frame_seq: u64,
+    revisions: fs01_physics::replay::RevisionToken,
+    replay: bool,
+    pair: &mut FramePair,
+) {
+    let mut cw = [0.0; CORE_FRAME_SCALAR_COUNT];
+    let mut ew = [0.0; EXTENSION_FRAME_SCALAR_COUNT];
+    write_frame_words_into(sim, evaluation, frame_seq, revisions, replay, &mut cw, &mut ew);
+    let core = &mut pair.core;
+    core.frame_seq = cw[0];
+    core.sim_time = cw[1];
+    core.geometry_revision = cw[2];
+    core.setup_revision = cw[3];
+    core.solver_flags = cw[4];
+    core.body_pos.copy_from_slice(&cw[5..8]);
+    core.body_quat.copy_from_slice(&cw[8..12]);
+    core.vel_road.copy_from_slice(&cw[12..15]);
+    core.omega_body.copy_from_slice(&cw[15..18]);
+    core.accel_g.copy_from_slice(&cw[18..20]);
+    core.ride_height_mm.copy_from_slice(&cw[20..22]);
+    core.wheel_pos.copy_from_slice(&cw[22..34]);
+    core.wheel_quat.copy_from_slice(&cw[34..50]);
+    core.wheel_angle.copy_from_slice(&cw[50..54]);
+    core.wheel_omega.copy_from_slice(&cw[54..58]);
+    core.contact_road.copy_from_slice(&cw[58..70]);
+    core.rocker_angle.copy_from_slice(&cw[70..74]);
+    core.torsion_twist_deg.copy_from_slice(&cw[74..78]);
+    core.torsion_torque_nm.copy_from_slice(&cw[78..82]);
+    core.damper_len_m.copy_from_slice(&cw[82..86]);
+    core.motion_ratio.copy_from_slice(&cw[86..90]);
+    core.spring_f.copy_from_slice(&cw[90..94]);
+    core.damp_f.copy_from_slice(&cw[94..98]);
+    core.bump_f.copy_from_slice(&cw[98..102]);
+    core.arb_f.copy_from_slice(&cw[102..106]);
+    core.normal_load.copy_from_slice(&cw[106..110]);
+    core.rem_gap_mm.copy_from_slice(&cw[110..114]);
+    core.arb_twist_deg.copy_from_slice(&cw[114..116]);
+    core.arb_torque_nm.copy_from_slice(&cw[116..118]);
+    core.tire_fx.copy_from_slice(&cw[118..122]);
+    core.tire_fy.copy_from_slice(&cw[122..126]);
+    core.tire_fmax.copy_from_slice(&cw[126..130]);
+    core.tire_usage.copy_from_slice(&cw[130..134]);
+    core.tire_status_code.copy_from_slice(&cw[134..138]);
+    core.brake_disc_temp_c.copy_from_slice(&cw[138..142]);
+    core.aero_downforce_n = cw[142];
+    core.aero_drag_n = cw[143];
+
+    let ext = &mut pair.extension;
+    ext.cg_world.copy_from_slice(&ew[0..3]);
+    ext.proj_world.copy_from_slice(&ew[3..6]);
+    ext.euler_deg.copy_from_slice(&ew[6..9]);
+    ext.road_u_mm.copy_from_slice(&ew[9..13]);
+    ext.rocker_residual_mm.copy_from_slice(&ew[13..17]);
+    ext.tire_alpha_deg.copy_from_slice(&ew[17..21]);
+    ext.tire_kappa.copy_from_slice(&ew[21..25]);
+    ext.aero_cop_road.copy_from_slice(&ew[25..28]);
+    ext.aero_flap_rad.copy_from_slice(&ew[28..30]);
 }
 
 const _: () = assert!(size_of::<FrameTransportBuffer>() == CORE_FRAME_BYTES);
@@ -867,5 +929,39 @@ mod tests {
             baseline.extension.aero_flap_rad,
             changed.extension.aero_flap_rad
         );
+    }
+
+    #[test]
+    fn write_frame_words_into_matches_to_words_bitwise() {
+        use fs01_physics::{
+            config::RigConfigV3,
+            dynamics::{Sim, SIM_DT},
+            replay::RevisionToken,
+        };
+
+        use super::{
+            write_frame, write_frame_words_into, CORE_FRAME_SCALAR_COUNT,
+            EXTENSION_FRAME_SCALAR_COUNT,
+        };
+
+        let mut config = RigConfigV3::default();
+        config.input.steer_deg = 2.0;
+        let mut sim = Sim::new(config.to_flat_v08());
+        sim.apply_input(config.input);
+        let eval = sim.step(SIM_DT);
+        let revs = RevisionToken {
+            geometry_revision: 3,
+            setup_revision: 5,
+        };
+        let pair = write_frame(&sim, &eval, 7, revs, true);
+        let mut cw = [0.0; CORE_FRAME_SCALAR_COUNT];
+        let mut ew = [0.0; EXTENSION_FRAME_SCALAR_COUNT];
+        write_frame_words_into(&sim, &eval, 7, revs, true, &mut cw, &mut ew);
+        for (a, b) in cw.iter().zip(pair.core.to_words().iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        for (a, b) in ew.iter().zip(pair.extension.to_words().iter()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
     }
 }

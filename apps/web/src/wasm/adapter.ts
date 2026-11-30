@@ -46,7 +46,10 @@ export interface WasmBindings {
   ): string;
   prepare_sweep_cell(handle: number, requestJson: string): boolean;
   prepare_sweep_cell_detached(requestJson: string, physicsHash: string, experimentHash: string): boolean;
-  register_sweep_result(handle: number, requestJson: string, resultJson: string): boolean;
+  register_sweep_result(
+    handle: number, requestJson: string, runId: string,
+    statusCode: number, completedCount: number, packedWords: Float64Array,
+  ): boolean;
   cancel(runId: string): boolean;
   dispose(handle: number): boolean;
 }
@@ -270,9 +273,11 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   registerSweepResult(request: SweepRequestV1, result: SweepResultV1): void {
     const context = this.context();
     const sweepRequest = validateSweepRequest(request);
+    const { statusCode, words } = packSweepResultWords(result);
     const registered = this.call(context.bindings, 'register_sweep_result', false,
-      () => context.bindings.register_sweep_result(context.handle,
-        JSON.stringify(sweepRequest), serializeSweepResult(result)));
+      () => context.bindings.register_sweep_result(
+        context.handle, JSON.stringify(sweepRequest), result.runId, statusCode, result.completedCount, words,
+      ));
     if (!registered) {
       throw new ProtocolException('E_INTERNAL', 'WASM rejected the aggregated sweep result');
     }
@@ -700,9 +705,11 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       }
       result.status = active.controller.signal.aborted ? 'cancelled' : 'completed';
       result.error = null;
+      const { statusCode, words } = packSweepResultWords(result);
       const registered = this.call(context.bindings, 'register_sweep_result', false,
-        () => context.bindings.register_sweep_result(context.handle,
-          JSON.stringify(request), serializeSweepResult(result)));
+        () => context.bindings.register_sweep_result(
+          context.handle, JSON.stringify(request), result.runId, statusCode, result.completedCount, words,
+        ));
       if (!registered) throw new ProtocolException('E_INTERNAL', 'WASM rejected the aggregated sweep result');
       return result;
     } finally {
@@ -892,41 +899,24 @@ function numericArray(value: unknown, path: string): number[] {
   return value as number[];
 }
 
-function serializeSweepResult(result: SweepResultV1): string {
-  return JSON.stringify({
-    ...result,
-    metrics: result.metrics.map((series) => ({
-      metric: series.metric,
-      values: Array.from(series.values, taggedF64),
-    })),
-    cellStatus: Array.from(result.cellStatus),
-    cellTrim: result.cellTrim.map((trim) => ({
-      ...trim,
-      achievedLatG: taggedF64(trim.achievedLatG),
-      maxLatG: taggedF64(trim.maxLatG),
-    })),
-    metricBytes: result.metrics.map((series) => binary64Bytes(series.values)),
-    cellTrimBytes: result.cellTrim.map((trim) => binary64Bytes([trim.achievedLatG, trim.maxLatG])),
-  });
-}
-
-function taggedF64(value: number): number | { $f64: string } {
-  if (Object.is(value, -0)) return { $f64: '-0' };
-  if (Number.isNaN(value)) return { $f64: 'NaN' };
-  if (value === Number.POSITIVE_INFINITY) return { $f64: '+Infinity' };
-  if (value === Number.NEGATIVE_INFINITY) return { $f64: '-Infinity' };
-  return value;
-}
-
-function binary64Words(values: readonly number[] | Float64Array): Uint8Array {
-  const output = new Uint8Array(values.length * 8);
-  const view = new DataView(output.buffer);
-  for (let index = 0; index < values.length; index += 1) view.setFloat64(index * 8, values[index]!, true);
-  return output;
-}
-
-function binary64Bytes(values: readonly number[] | Float64Array): number[] {
-  return Array.from(binary64Words(values));
+function packSweepResultWords(result: SweepResultV1): { statusCode: number; words: Float64Array } {
+  const statusCode = result.status === 'completed' ? 0 : result.status === 'cancelled' ? 1 : 2;
+  const total = result.cellStatus.length;
+  const metricCount = result.metrics.length;
+  const stride = 4 + metricCount;
+  const words = new Float64Array(total * stride);
+  for (let i = 0; i < total; i += 1) {
+    const offset = i * stride;
+    const trim = result.cellTrim[i]!;
+    words[offset] = result.cellStatus[i]!;
+    words[offset + 1] = trim.achievedLatG;
+    words[offset + 2] = trim.maxLatG;
+    words[offset + 3] = trim.limitAxle === 'front' ? 1 : trim.limitAxle === 'rear' ? 2 : 0;
+    for (let m = 0; m < metricCount; m += 1) {
+      words[offset + 4 + m] = result.metrics[m]!.values[i]!;
+    }
+  }
+  return { statusCode, words };
 }
 
 function commitSweepCell(target: SweepResultV1, single: SweepResultV1, cellIndex: number): void {

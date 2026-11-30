@@ -19,9 +19,8 @@ use crate::{
     suspension::CornerSeed,
     trim::{TrimResult, TrimState},
 };
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use fs01_math::{Quat, Scalar, Vec3};
-use sha2::{Digest, Sha256};
 
 pub const REPLAY_SAMPLE_HZ: u32 = 100;
 pub const REPLAY_CAPACITY: usize = 6000;
@@ -65,154 +64,148 @@ fn cbor_bool(out: &mut Vec<u8>, value: bool) {
     out.push(if value { 0xf5 } else { 0xf4 });
 }
 
+#[inline(never)]
+fn cbor_kv_num(out: &mut Vec<u8>, key: &str, value: Scalar) -> Result<(), ReplayError> {
+    cbor_text(out, key);
+    cbor_number(out, value)
+}
+
+#[inline(never)]
+fn cbor_kv_text(out: &mut Vec<u8>, key: &str, value: &str) {
+    cbor_text(out, key);
+    cbor_text(out, value);
+}
+
+#[inline(never)]
+fn cbor_kv_nums(out: &mut Vec<u8>, keys_csv: &str, vals: &[Scalar]) -> Result<(), ReplayError> {
+    for (idx, k) in keys_csv.as_bytes().split(|&b| b == b',').enumerate() {
+        cbor_len(out, 3, k.len());
+        out.extend_from_slice(k);
+        cbor_number(out, vals[idx])?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn encode_spec(out: &mut Vec<u8>, spec: &SpecV3) -> Result<(), ReplayError> {
     cbor_len(out, 5, 13);
-    cbor_text(out, "aeroRefCdA");
-    cbor_number(out, spec.aero_ref_cd_a)?;
-    cbor_text(out, "aeroRefClA");
-    cbor_number(out, spec.aero_ref_cl_a)?;
-    cbor_text(out, "chassisPreset");
-    cbor_text(out, spec.chassis_preset.as_str());
-    cbor_text(out, "dryMass");
-    cbor_number(out, spec.dry_mass)?;
-    cbor_text(out, "inertiaScale");
-    cbor_number(out, spec.inertia_scale)?;
-    cbor_text(out, "maxBrakeTorque");
-    cbor_number(out, spec.max_brake_torque)?;
-    cbor_text(out, "maxDriveTorque");
-    cbor_number(out, spec.max_drive_torque)?;
-    cbor_text(out, "tireWidthF");
-    cbor_number(out, spec.tire_width_f)?;
-    cbor_text(out, "tireWidthR");
-    cbor_number(out, spec.tire_width_r)?;
-    cbor_text(out, "trackFront");
-    cbor_number(out, spec.track_front)?;
-    cbor_text(out, "trackRear");
-    cbor_number(out, spec.track_rear)?;
-    cbor_text(out, "wheelRadius");
-    cbor_number(out, spec.wheel_radius)?;
-    cbor_text(out, "wheelbase");
-    cbor_number(out, spec.wheelbase)?;
-    Ok(())
+    cbor_kv_nums(out, "aeroRefCdA,aeroRefClA", &[spec.aero_ref_cd_a, spec.aero_ref_cl_a])?;
+    cbor_kv_text(out, "chassisPreset", spec.chassis_preset.as_str());
+    cbor_kv_nums(
+        out,
+        "dryMass,inertiaScale,maxBrakeTorque,maxDriveTorque,tireWidthF,tireWidthR,trackFront,trackRear,wheelRadius,wheelbase",
+        &[
+            spec.dry_mass,
+            spec.inertia_scale,
+            spec.max_brake_torque,
+            spec.max_drive_torque,
+            spec.tire_width_f,
+            spec.tire_width_r,
+            spec.track_front,
+            spec.track_rear,
+            spec.wheel_radius,
+            spec.wheelbase,
+        ],
+    )
 }
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn encode_setup(out: &mut Vec<u8>, setup: &SetupV3) -> Result<(), ReplayError> {
     cbor_len(out, 5, 18);
-    cbor_text(out, "aeroBalance");
-    cbor_number(out, setup.aero_balance)?;
-    cbor_text(out, "aeroLevel");
-    cbor_number(out, setup.aero_level)?;
-    cbor_text(out, "arbFront");
-    cbor_number(out, setup.arb_front)?;
-    cbor_text(out, "arbRear");
-    cbor_number(out, setup.arb_rear)?;
-    cbor_text(out, "brakeBias");
-    cbor_number(out, setup.brake_bias)?;
-    cbor_text(out, "bumpStopGapF");
-    cbor_number(out, setup.bump_stop_gap_f)?;
-    cbor_text(out, "bumpStopGapR");
-    cbor_number(out, setup.bump_stop_gap_r)?;
-    cbor_text(out, "cgHeight");
-    cbor_number(out, setup.cg_height)?;
-    cbor_text(out, "cgLateral");
-    cbor_number(out, setup.cg_lateral)?;
-    cbor_text(out, "dampingF");
-    cbor_number(out, setup.damping_f)?;
-    cbor_text(out, "dampingR");
-    cbor_number(out, setup.damping_r)?;
-    cbor_text(out, "frontWeightPct");
-    cbor_number(out, setup.front_weight_pct)?;
-    cbor_text(out, "fuelMass");
-    cbor_number(out, setup.fuel_mass)?;
-    cbor_text(out, "rideHeightF");
-    cbor_number(out, setup.ride_height_f)?;
-    cbor_text(out, "rideHeightR");
-    cbor_number(out, setup.ride_height_r)?;
-    cbor_text(out, "tireCompound");
-    cbor_text(out, setup.tire_compound.as_str());
-    cbor_text(out, "wheelRateF");
-    cbor_number(out, setup.wheel_rate_f)?;
-    cbor_text(out, "wheelRateR");
-    cbor_number(out, setup.wheel_rate_r)?;
-    Ok(())
+    cbor_kv_nums(
+        out,
+        "aeroBalance,aeroLevel,arbFront,arbRear,brakeBias,bumpStopGapF,bumpStopGapR,cgHeight,cgLateral,dampingF,dampingR,frontWeightPct,fuelMass,rideHeightF,rideHeightR",
+        &[
+            setup.aero_balance,
+            setup.aero_level,
+            setup.arb_front,
+            setup.arb_rear,
+            setup.brake_bias,
+            setup.bump_stop_gap_f,
+            setup.bump_stop_gap_r,
+            setup.cg_height,
+            setup.cg_lateral,
+            setup.damping_f,
+            setup.damping_r,
+            setup.front_weight_pct,
+            setup.fuel_mass,
+            setup.ride_height_f,
+            setup.ride_height_r,
+        ],
+    )?;
+    cbor_kv_text(out, "tireCompound", setup.tire_compound.as_str());
+    cbor_kv_nums(out, "wheelRateF,wheelRateR", &[setup.wheel_rate_f, setup.wheel_rate_r])
 }
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn encode_condition(out: &mut Vec<u8>, condition: &ConditionV3) -> Result<(), ReplayError> {
     cbor_len(out, 5, 9);
-    cbor_text(out, "bank");
-    cbor_number(out, condition.bank)?;
-    cbor_text(out, "regime");
-    cbor_text(out, condition.regime.as_str());
-    cbor_text(out, "slope");
-    cbor_number(out, condition.slope)?;
+    cbor_kv_num(out, "bank", condition.bank)?;
+    cbor_kv_text(out, "regime", condition.regime.as_str());
+    cbor_kv_num(out, "slope", condition.slope)?;
     cbor_text(out, "speedHold");
     cbor_bool(out, condition.speed_hold);
-    cbor_text(out, "speedKph");
-    cbor_number(out, condition.speed_kph)?;
-    cbor_text(out, "surfaceGrip");
-    cbor_number(out, condition.surface_grip)?;
-    cbor_text(out, "targetLatG");
-    cbor_number(out, condition.target_lat_g)?;
-    cbor_text(out, "turnRadiusM");
-    cbor_number(out, condition.turn_radius_m)?;
-    cbor_text(out, "venue");
-    cbor_text(out, condition.venue.as_str());
+    cbor_kv_nums(
+        out,
+        "speedKph,surfaceGrip,targetLatG,turnRadiusM",
+        &[
+            condition.speed_kph,
+            condition.surface_grip,
+            condition.target_lat_g,
+            condition.turn_radius_m,
+        ],
+    )?;
+    cbor_kv_text(out, "venue", condition.venue.as_str());
     Ok(())
 }
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn encode_params(out: &mut Vec<u8>, params: &ExcitationParams) -> Result<(), ReplayError> {
     cbor_len(out, 5, 15);
-    cbor_text(out, "amplitudeMm");
-    cbor_number(out, params.amplitude_mm)?;
-    cbor_text(out, "brakePeak");
-    cbor_number(out, params.brake_peak)?;
-    cbor_text(out, "cycles");
-    cbor_number(out, params.cycles)?;
-    cbor_text(out, "fEndHz");
-    cbor_number(out, params.f_end_hz)?;
-    cbor_text(out, "fStartHz");
-    cbor_number(out, params.f_start_hz)?;
-    cbor_text(out, "freqHz");
-    cbor_number(out, params.freq_hz)?;
+    cbor_kv_nums(
+        out,
+        "amplitudeMm,brakePeak,cycles,fEndHz,fStartHz,freqHz",
+        &[
+            params.amplitude_mm,
+            params.brake_peak,
+            params.cycles,
+            params.f_end_hz,
+            params.f_start_hz,
+            params.freq_hz,
+        ],
+    )?;
     cbor_text(out, "impulseKind");
     if let Some(kind) = params.impulse_kind {
         cbor_text(out, kind.as_str());
     } else {
         out.push(0xf6);
     }
-    cbor_text(out, "pulseLengthM");
-    cbor_number(out, params.pulse_length_m)?;
-    cbor_text(out, "scale");
-    cbor_number(out, params.scale)?;
-    cbor_text(out, "side");
-    cbor_text(out, params.side.as_str());
+    cbor_kv_nums(out, "pulseLengthM,scale", &[params.pulse_length_m, params.scale])?;
+    cbor_kv_text(out, "side", params.side.as_str());
     cbor_text(out, "speedHold");
     cbor_bool(out, params.speed_hold);
-    cbor_text(out, "speedKph");
-    cbor_number(out, params.speed_kph)?;
-    cbor_text(out, "steerDeg");
-    cbor_number(out, params.steer_deg)?;
-    cbor_text(out, "sweepDuration");
-    cbor_number(out, params.sweep_duration)?;
-    cbor_text(out, "throttlePeak");
-    cbor_number(out, params.throttle_peak)?;
-    Ok(())
+    cbor_kv_nums(
+        out,
+        "speedKph,steerDeg,sweepDuration,throttlePeak",
+        &[
+            params.speed_kph,
+            params.steer_deg,
+            params.sweep_duration,
+            params.throttle_peak,
+        ],
+    )
 }
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn encode_excitation(out: &mut Vec<u8>, spec: &ExcitationSpec) -> Result<(), ReplayError> {
     cbor_len(out, 5, 7);
-    cbor_text(out, "cycleCount");
-    cbor_number(out, spec.cycle_count as Scalar)?;
-    cbor_text(out, "duration");
-    cbor_number(out, spec.duration)?;
-    cbor_text(out, "kind");
-    cbor_text(out, spec.kind.as_str());
+    cbor_kv_num(out, "cycleCount", spec.cycle_count as Scalar)?;
+    cbor_kv_num(out, "duration", spec.duration)?;
+    cbor_kv_text(out, "kind", spec.kind.as_str());
     cbor_text(out, "loop");
     cbor_bool(out, spec.r#loop);
-    cbor_text(out, "loopMode");
-    cbor_text(out, spec.loop_mode.as_str());
+    cbor_kv_text(out, "loopMode", spec.loop_mode.as_str());
     cbor_text(out, "params");
     encode_params(out, &spec.params)?;
-    cbor_text(out, "startTime");
-    cbor_number(out, spec.start_time)?;
-    Ok(())
+    cbor_kv_num(out, "startTime", spec.start_time)
 }
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), ReplayError> {
     if !input_is_valid(input) {
         return Err(ReplayError::InvalidSnapshot);
@@ -245,14 +238,98 @@ pub(crate) fn hash_hex(hash: [u8; 32]) -> String {
     }
     out
 }
+fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) {
+    #[rustfmt::skip]
+    const K: [u32; 64] = [
+        0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5,
+        0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174,
+        0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
+        0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7, 0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967,
+        0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85,
+        0xa2bf_e8a1, 0xa81a_664b, 0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
+        0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
+        0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+    ];
+    let mut w = [0_u32; 64];
+    for i in 0..16 {
+        let j = i * 4;
+        w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+    }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
+    }
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    for i in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(K[i])
+            .wrapping_add(w[i]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+    let next = [a, b, c, d, e, f, g, h];
+    for i in 0..8 {
+        state[i] = state[i].wrapping_add(next[i]);
+    }
+}
+
+#[inline(never)]
 pub(crate) fn domain_hash(domain: &[u8], encoded: &[u8]) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(domain);
-    hasher.update([0]);
-    hasher.update(encoded);
-    let digest = hasher.finalize();
-    let mut out = [0; 32];
-    out.copy_from_slice(&digest);
+    let mut state: [u32; 8] = [
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
+    ];
+    let mut buf = [0_u8; 64];
+    let mut pos = 0_usize;
+    let mut total_bytes = 0_u64;
+    for part in [domain, &[0_u8][..], encoded] {
+        total_bytes = total_bytes.wrapping_add(part.len() as u64);
+        for &byte in part {
+            buf[pos] = byte;
+            pos += 1;
+            if pos == 64 {
+                sha256_compress(&mut state, &buf);
+                pos = 0;
+            }
+        }
+    }
+    buf[pos] = 0x80;
+    pos += 1;
+    if pos > 56 {
+        buf[pos..].fill(0);
+        sha256_compress(&mut state, &buf);
+        pos = 0;
+    }
+    buf[pos..56].fill(0);
+    buf[56..64].copy_from_slice(&(total_bytes * 8).to_be_bytes());
+    sha256_compress(&mut state, &buf);
+    let mut out = [0_u8; 32];
+    for i in 0..8 {
+        out[i * 4..i * 4 + 4].copy_from_slice(&state[i].to_be_bytes());
+    }
     out
 }
 
@@ -424,8 +501,18 @@ impl ReplaySnapshot {
             trim_runtime: sim.trim,
             excitation: sim.excitation,
             impulse: sim.excitation.and_then(|runtime| runtime.impulse),
-            road_height: evaluation.corners.map(|corner| corner.road_y),
-            road_vel: evaluation.corners.map(|corner| corner.road_vel_y),
+            road_height: [
+                evaluation.corners[0].road_y,
+                evaluation.corners[1].road_y,
+                evaluation.corners[2].road_y,
+                evaluation.corners[3].road_y,
+            ],
+            road_vel: [
+                evaluation.corners[0].road_vel_y,
+                evaluation.corners[1].road_vel_y,
+                evaluation.corners[2].road_vel_y,
+                evaluation.corners[3].road_vel_y,
+            ],
             flags: sim.flags,
             solver_degraded: sim.solver_degraded,
             solver_failed: sim.solver_failed,
@@ -536,6 +623,7 @@ impl ReplaySnapshot {
     }
 
     /// Build an independent continuation. No field of the live Sim is borrowed.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn restore_scratch(&self) -> Result<Sim, ReplayError> {
         self.validate()?;
         let mut sim = Sim::new(self.source);
@@ -566,6 +654,7 @@ impl ReplaySnapshot {
     }
 
     /// Bit-sensitive comparison, including signed zero and every mutable field.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn bitwise_eq(&self, other: &Self) -> bool {
         source_bits_eq(&self.source, &other.source)
             && self.identity == other.identity
@@ -575,8 +664,8 @@ impl ReplaySnapshot {
             && input_bits_eq(&self.current_input, &other.current_input)
             && self.input_event_seq == other.input_event_seq
             && body_bits_eq(&self.state, &other.state)
-            && array_bits(&self.tire_state.kappa, &other.tire_state.kappa)
-            && array_bits(&self.tire_state.sigma_y, &other.tire_state.sigma_y)
+            && slice_bits(&self.tire_state.kappa, &other.tire_state.kappa)
+            && slice_bits(&self.tire_state.sigma_y, &other.tire_state.sigma_y)
             && bits(self.driver_input.throttle, other.driver_input.throttle)
             && bits(self.driver_input.brake, other.driver_input.brake)
             && bits(self.rack_shift, other.rack_shift)
@@ -588,8 +677,8 @@ impl ReplaySnapshot {
             && option_trim_runtime_eq(self.trim_runtime, other.trim_runtime)
             && option_excitation_eq(self.excitation, other.excitation)
             && option_impulse_eq(self.impulse, other.impulse)
-            && array_bits(&self.road_height, &other.road_height)
-            && array_bits(&self.road_vel, &other.road_vel)
+            && slice_bits(&self.road_height, &other.road_height)
+            && slice_bits(&self.road_vel, &other.road_vel)
             && self.flags == other.flags
             && self.solver_degraded == other.solver_degraded
             && self.solver_failed == other.solver_failed
@@ -615,8 +704,8 @@ impl ReplaySnapshot {
                 .all(|(a, b)| option_bits(*a, *b))
             && previous_bits_eq(&self.previous_visual, &other.previous_visual)
             && scheduler_bits_eq(&self.scheduler, &other.scheduler)
-            && array_bits(&self.brake_disc_temp_c, &other.brake_disc_temp_c)
-            && array_bits(&self.initial_residual, &other.initial_residual)
+            && slice_bits(&self.brake_disc_temp_c, &other.brake_disc_temp_c)
+            && slice_bits(&self.initial_residual, &other.initial_residual)
     }
 }
 
@@ -664,8 +753,9 @@ fn option_impulse_valid(impulse: Option<ImpulseState>) -> bool {
     })
 }
 
-fn source_bits_eq(a: &FlatStateV08, b: &FlatStateV08) -> bool {
-    let av = [
+#[inline(never)]
+fn flat_scalars(a: &FlatStateV08) -> [Scalar; 41] {
+    [
         a.dry_mass,
         a.fuel_mass,
         a.mass,
@@ -707,51 +797,11 @@ fn source_bits_eq(a: &FlatStateV08, b: &FlatStateV08) -> bool {
         a.brake,
         a.friction,
         a.surface_grip,
-    ];
-    let bv = [
-        b.dry_mass,
-        b.fuel_mass,
-        b.mass,
-        b.inertia_scale,
-        b.max_drive_torque,
-        b.max_brake_torque,
-        b.aero_ref_cl_a,
-        b.aero_ref_cd_a,
-        b.front_weight_pct,
-        b.cg_height,
-        b.cg_lateral,
-        b.wheelbase,
-        b.track_front,
-        b.track_rear,
-        b.wheel_radius,
-        b.tire_width_f,
-        b.tire_width_r,
-        b.wheel_rate_f,
-        b.wheel_rate_r,
-        b.damping_f,
-        b.damping_r,
-        b.arb_front,
-        b.arb_rear,
-        b.ride_height_f,
-        b.ride_height_r,
-        b.bump_stop_gap_f,
-        b.bump_stop_gap_r,
-        b.brake_bias,
-        b.aero_level,
-        b.aero_balance,
-        b.slope,
-        b.bank,
-        b.speed_kph,
-        b.target_lat_g,
-        b.turn_radius_m,
-        b.steer,
-        b.steer_deg,
-        b.throttle,
-        b.brake,
-        b.friction,
-        b.surface_grip,
-    ];
-    array_bits(&av, &bv)
+    ]
+}
+
+fn source_bits_eq(a: &FlatStateV08, b: &FlatStateV08) -> bool {
+    slice_bits(&flat_scalars(a), &flat_scalars(b))
         && a.chassis_preset == b.chassis_preset
         && a.tire_compound == b.tire_compound
         && a.venue == b.venue
@@ -775,8 +825,8 @@ fn source_bits_eq(a: &FlatStateV08, b: &FlatStateV08) -> bool {
 fn bits(a: Scalar, b: Scalar) -> bool {
     a.to_bits() == b.to_bits()
 }
-fn array_bits<const N: usize>(a: &[Scalar; N], b: &[Scalar; N]) -> bool {
-    a.iter().zip(b.iter()).all(|(a, b)| bits(*a, *b))
+fn slice_bits(a: &[Scalar], b: &[Scalar]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| bits(*a, *b))
 }
 fn option_bits(a: Option<Scalar>, b: Option<Scalar>) -> bool {
     match (a, b) {
@@ -796,8 +846,8 @@ fn body_bits_eq(a: &BodyState, b: &BodyState) -> bool {
         && vec_bits(a.velocity, b.velocity)
         && quat_bits(a.quaternion, b.quaternion)
         && vec_bits(a.omega_body, b.omega_body)
-        && array_bits(&a.wheel_omega, &b.wheel_omega)
-        && array_bits(&a.wheel_angle, &b.wheel_angle)
+        && slice_bits(&a.wheel_omega, &b.wheel_omega)
+        && slice_bits(&a.wheel_angle, &b.wheel_angle)
 }
 fn contact_bits_eq(a: &ContactState, b: &ContactState) -> bool {
     a.mode == b.mode
@@ -813,7 +863,7 @@ fn contact_bits_eq(a: &ContactState, b: &ContactState) -> bool {
 fn previous_bits_eq(a: &PreviousVisual, b: &PreviousVisual) -> bool {
     vec_bits(a.position, b.position)
         && quat_bits(a.quaternion, b.quaternion)
-        && array_bits(&a.wheel_angle, &b.wheel_angle)
+        && slice_bits(&a.wheel_angle, &b.wheel_angle)
         && bits(a.time, b.time)
 }
 fn scheduler_bits_eq(a: &Scheduler, b: &Scheduler) -> bool {
@@ -831,18 +881,36 @@ fn params_bits_eq(a: &ExcitationParams, b: &ExcitationParams) -> bool {
     a.side == b.side
         && a.speed_hold == b.speed_hold
         && a.impulse_kind == b.impulse_kind
-        && bits(a.amplitude_mm, b.amplitude_mm)
-        && bits(a.speed_kph, b.speed_kph)
-        && bits(a.pulse_length_m, b.pulse_length_m)
-        && bits(a.freq_hz, b.freq_hz)
-        && bits(a.cycles, b.cycles)
-        && bits(a.f_start_hz, b.f_start_hz)
-        && bits(a.f_end_hz, b.f_end_hz)
-        && bits(a.sweep_duration, b.sweep_duration)
-        && bits(a.scale, b.scale)
-        && bits(a.steer_deg, b.steer_deg)
-        && bits(a.throttle_peak, b.throttle_peak)
-        && bits(a.brake_peak, b.brake_peak)
+        && slice_bits(
+            &[
+                a.amplitude_mm,
+                a.speed_kph,
+                a.pulse_length_m,
+                a.freq_hz,
+                a.cycles,
+                a.f_start_hz,
+                a.f_end_hz,
+                a.sweep_duration,
+                a.scale,
+                a.steer_deg,
+                a.throttle_peak,
+                a.brake_peak,
+            ],
+            &[
+                b.amplitude_mm,
+                b.speed_kph,
+                b.pulse_length_m,
+                b.freq_hz,
+                b.cycles,
+                b.f_start_hz,
+                b.f_end_hz,
+                b.sweep_duration,
+                b.scale,
+                b.steer_deg,
+                b.throttle_peak,
+                b.brake_peak,
+            ],
+        )
 }
 fn spec_bits_eq(a: &ExcitationSpec, b: &ExcitationSpec) -> bool {
     a.kind == b.kind
@@ -871,8 +939,8 @@ fn option_impulse_eq(a: Option<ImpulseState>, b: Option<ImpulseState>) -> bool {
         (Some(a), Some(b)) => {
             a.kind == b.kind
                 && a.at_cg == b.at_cg
-                && array_bits(&a.force_road, &b.force_road)
-                && array_bits(&a.offset, &b.offset)
+                && slice_bits(&a.force_road, &b.force_road)
+                && slice_bits(&a.offset, &b.offset)
                 && bits(a.until, b.until)
         }
         _ => false,
@@ -908,9 +976,9 @@ fn trim_state_bits_eq(a: &TrimState, b: &TrimState) -> bool {
         && bits(a.beta_rad, b.beta_rad)
         && bits(a.beta_deg, b.beta_deg)
         && bits(a.yaw_rate, b.yaw_rate)
-        && array_bits(&a.wheel_omega, &b.wheel_omega)
-        && array_bits(&a.kappa, &b.kappa)
-        && array_bits(&a.sigma_y, &b.sigma_y)
+        && slice_bits(&a.wheel_omega, &b.wheel_omega)
+        && slice_bits(&a.kappa, &b.kappa)
+        && slice_bits(&a.sigma_y, &b.sigma_y)
 }
 fn option_trim_eq(a: Option<TrimResult>, b: Option<TrimResult>) -> bool {
     match (a, b) {
@@ -921,26 +989,49 @@ fn option_trim_eq(a: Option<TrimResult>, b: Option<TrimResult>) -> bool {
                 && a.reason == b.reason
                 && a.limit_axle == b.limit_axle
                 && a.limit_label == b.limit_label
-                && bits(a.speed_kph, b.speed_kph)
-                && bits(a.target_lat_g, b.target_lat_g)
-                && bits(a.achieved_lat_g, b.achieved_lat_g)
-                && bits(a.max_lat_g, b.max_lat_g)
-                && bits(a.turn_radius_m, b.turn_radius_m)
-                && bits(a.u0.steer_deg, b.u0.steer_deg)
-                && bits(a.u0.throttle, b.u0.throttle)
-                && bits(a.u0.brake, b.u0.brake)
-                && bits(a.u0.rack_shift, b.u0.rack_shift)
-                && trim_state_bits_eq(&a.x0, &b.x0)
-                && bits(a.aero.downforce_n, b.aero.downforce_n)
-                && bits(a.aero.drag_n, b.aero.drag_n)
-                && bits(a.aero.downforce_front_eq_n, b.aero.downforce_front_eq_n)
-                && bits(a.aero.downforce_rear_eq_n, b.aero.downforce_rear_eq_n)
-                && bits(a.aero.x_co_p, b.aero.x_co_p)
-                && bits(a.ride_height_mm.front, b.ride_height_mm.front)
-                && bits(a.ride_height_mm.rear, b.ride_height_mm.rear)
                 && a.bottomed == b.bottomed
-                && bits(a.residual, b.residual)
                 && a.iterations == b.iterations
+                && slice_bits(
+                    &[
+                        a.speed_kph,
+                        a.target_lat_g,
+                        a.achieved_lat_g,
+                        a.max_lat_g,
+                        a.turn_radius_m,
+                        a.u0.steer_deg,
+                        a.u0.throttle,
+                        a.u0.brake,
+                        a.u0.rack_shift,
+                        a.aero.downforce_n,
+                        a.aero.drag_n,
+                        a.aero.downforce_front_eq_n,
+                        a.aero.downforce_rear_eq_n,
+                        a.aero.x_co_p,
+                        a.ride_height_mm.front,
+                        a.ride_height_mm.rear,
+                        a.residual,
+                    ],
+                    &[
+                        b.speed_kph,
+                        b.target_lat_g,
+                        b.achieved_lat_g,
+                        b.max_lat_g,
+                        b.turn_radius_m,
+                        b.u0.steer_deg,
+                        b.u0.throttle,
+                        b.u0.brake,
+                        b.u0.rack_shift,
+                        b.aero.downforce_n,
+                        b.aero.drag_n,
+                        b.aero.downforce_front_eq_n,
+                        b.aero.downforce_rear_eq_n,
+                        b.aero.x_co_p,
+                        b.ride_height_mm.front,
+                        b.ride_height_mm.rear,
+                        b.residual,
+                    ],
+                )
+                && trim_state_bits_eq(&a.x0, &b.x0)
         }
         _ => false,
     }
@@ -1083,7 +1174,7 @@ pub struct ReplayRecorder {
     pub input_events: Vec<InputTimelineEvent>,
     pub ring: ReplayRing,
     pub segment: u32,
-    active_snapshot: Option<ReplaySnapshot>,
+    active_snapshot: Option<Box<ReplaySnapshot>>,
 }
 
 impl ReplayRecorder {
@@ -1187,7 +1278,7 @@ impl ReplayRecorder {
                 self.input_events
                     .iter()
                     .find(|event| event.event_seq == baseline_seq)
-                    .expect("checked baseline")
+                    .ok_or(ReplayError::InvalidSnapshot)?
                     .resulting_input
             };
             let mut last_seq = baseline_seq;
@@ -1228,6 +1319,7 @@ impl ReplayRecorder {
         Ok(())
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn snapshot(&self, sim: &mut Sim) -> Result<ReplaySnapshot, ReplayError> {
         ReplaySnapshot::capture(
             sim,
@@ -1237,15 +1329,22 @@ impl ReplayRecorder {
             self.revisions,
         )
     }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn capture(&mut self, sim: &mut Sim) -> Result<bool, ReplayError> {
         let snapshot = self.snapshot(sim)?;
         self.ring.capture(snapshot, self.segment)
     }
 
     /// Record every live substep so an automatic reset-loop cannot fall between samples.
-    pub fn step(&mut self, sim: &mut Sim, dt: Scalar) -> Result<Evaluation, ReplayError> {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn step_into(
+        &mut self,
+        sim: &mut Sim,
+        dt: Scalar,
+        out: &mut Evaluation,
+    ) -> Result<(), ReplayError> {
         let reset_count = sim.scheduler.reset_count;
-        let evaluation = sim.step(dt);
+        sim.step_into(dt, out);
         if sim.scheduler.reset_count > reset_count {
             self.segment = self.segment.checked_add(1).ok_or(ReplayError::Sequence)?;
             let runtime = sim.excitation.ok_or(ReplayError::InvalidSnapshot)?;
@@ -1266,6 +1365,13 @@ impl ReplayRecorder {
             self.append(sim, InputEventKind::ResetLoop, input, trim)?;
         }
         self.capture(sim)?;
+        Ok(())
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn step(&mut self, sim: &mut Sim, dt: Scalar) -> Result<Evaluation, ReplayError> {
+        let mut evaluation = Evaluation::default();
+        self.step_into(sim, dt, &mut evaluation)?;
         Ok(evaluation)
     }
 
@@ -1310,6 +1416,7 @@ impl ReplayRecorder {
         input.excitation = None;
         self.append(sim, InputEventKind::StopExcitation, input, None)
     }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn reset(
         &mut self,
         sim: &mut Sim,
@@ -1336,6 +1443,7 @@ impl ReplayRecorder {
             trim,
         )
     }
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn apply_trim(&mut self, sim: &mut Sim, trim: &TrimResult) -> Result<u64, ReplayError> {
         sim.apply_trim(trim);
         let input = self.current_input;
@@ -1353,7 +1461,7 @@ pub struct ReplayScratch {
 
 #[derive(Clone, Debug)]
 pub struct ReplaySession {
-    before: ReplaySnapshot,
+    before: Box<ReplaySnapshot>,
     pub live_time: Scalar,
     cursor: Option<usize>,
     closed: Option<ReplayIsolationReport>,
@@ -1367,17 +1475,21 @@ pub struct ReplayIsolationReport {
 impl ReplaySession {
     pub fn open(recorder: &mut ReplayRecorder, live: &mut Sim) -> Result<Self, ReplayError> {
         let current = recorder.snapshot(live)?;
-        let before = recorder.active_snapshot.unwrap_or(current);
+        let before = match recorder.active_snapshot.as_ref() {
+            Some(existing) => existing.clone(),
+            None => Box::new(current),
+        };
         if before.identity != current.identity {
             return Err(ReplayError::Incompatible);
         }
         if recorder.active_snapshot.is_none() {
-            recorder.active_snapshot = Some(before);
+            recorder.active_snapshot = Some(before.clone());
             live.scheduler.running = false;
         }
+        let live_time = before.t;
         Ok(Self {
             before,
-            live_time: before.t,
+            live_time,
             cursor: recorder.ring.len().checked_sub(1),
             closed: None,
         })
@@ -1485,6 +1597,19 @@ impl ReplayError {
             Self::OutOfRange | Self::Sequence => "E_BAD_SEQUENCE",
             Self::AlreadyOpen => "E_BUSY",
             Self::NotOpen => "E_NOT_READY",
+        }
+    }
+
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::AlreadyOpen => "replay stream is already open",
+            Self::NotOpen => "replay stream is not open",
+            Self::InvalidStepHz => "invalid replay stepHz",
+            Self::InvalidSeed => "invalid replay seed",
+            Self::InvalidSnapshot => "invalid replay snapshot",
+            Self::Incompatible => "incompatible replay snapshot",
+            Self::OutOfRange => "replay frame index out of range",
+            Self::Sequence => "invalid replay sequence operation",
         }
     }
 }

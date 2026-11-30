@@ -175,8 +175,9 @@ pub struct TireResult {
     pub status: TireStatus,
 }
 
-impl Default for TireResult {
-    fn default() -> Self {
+impl TireResult {
+    #[must_use]
+    pub const fn empty() -> Self {
         Self {
             v_long: 0.0,
             v_lat: 0.0,
@@ -201,6 +202,12 @@ impl Default for TireResult {
     }
 }
 
+impl Default for TireResult {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WheelHeading {
     pub fwd_x: Scalar,
@@ -221,6 +228,7 @@ impl Default for WheelHeading {
 }
 
 #[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn effective_mu(
     normal_n: Scalar,
     surface_grip: Scalar,
@@ -248,6 +256,7 @@ pub fn effective_mu(
 }
 
 #[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn peak_force(
     normal_n: Scalar,
     surface_grip: Scalar,
@@ -261,6 +270,7 @@ pub fn peak_force(
 }
 
 #[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn wheel_heading(q_body: Quat, q_wheel: Option<Quat>) -> WheelHeading {
     let q = q_wheel.map_or(q_body, |wheel| q_body.multiply(wheel));
     let mut fx = 1.0 - 2.0 * (q.y * q.y + q.z * q.z);
