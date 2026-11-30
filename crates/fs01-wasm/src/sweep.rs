@@ -856,17 +856,10 @@ fn build_warmed_grid(
         return Err(sw_err("too many sweep metrics"));
     }
     let grid = sweep::SweepGrid::new_with_identity(&request, identity).map_err(sweep_error)?;
-    let mut scratch = Box::new(SweepStepScratch::new());
-    if !grid.is_empty() {
-        let mut warm = [0.0_f64; 12];
-        let _ = sweep::execute_cell_into_slice(
-            &request,
-            &grid,
-            0,
-            &mut scratch,
-            &mut warm[..metric_count],
-        );
-    }
+    let scratch = Box::new(SweepStepScratch::new());
+    drop(Vec::<u8>::with_capacity(
+        grid.sample_count.saturating_mul(64) + 65536,
+    ));
     Ok(PreparedSweepGrid {
         request,
         grid,

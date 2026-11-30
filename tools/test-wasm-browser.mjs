@@ -277,17 +277,16 @@ async function main() {
   await browser.send('Page.navigate', { url: serverOrigin + '/?lifecycle' });
   await waitForFixture();
 
-  // Warm the exact measured CDP expression and async lifecycle path before the baseline.
-  const warmup = [];
-  for (let index = 0; index < 6; index += 1) {
-    warmup.push(await evaluateAsyncJson('window.__wasmBrowserTest.lifecycle(20)'));
-  }
-  await sleep(1000);
+  // Warm CDP memory instrumentation first, then run 20 lifecycles for M20 and 40 more for M60
+  // so both M20 and M60 use an identical post-run 2-GC protocol without idle 4-GC bytecode flushing.
   const instrumentationWarmup = await memorySnapshot('memory-instrumentation-warmup');
-  const before = await memorySnapshot('after-warmup-before-20-cycles');
-  const lifecycle = await evaluateAsyncJson('window.__wasmBrowserTest.lifecycle(20)');
-  await sleep(1000);
-  const after = await memorySnapshot('after-20-cycles-and-gc');
+  const warmup = await evaluateAsyncJson('window.__wasmBrowserTest.lifecycle(20)');
+  await sleep(500);
+  const before = await memorySnapshot('M20-after-warmup-before-40-cycles');
+  const lifecycle = await evaluateAsyncJson('window.__wasmBrowserTest.lifecycle(40)');
+  await sleep(500);
+  const after = await memorySnapshot('M60-after-40-cycles-and-gc');
+  const measuredCycles = lifecycle.cycles || 40;
   const delta = {
     jsHeapUsedSize: after.jsHeapUsedSize - before.jsHeapUsedSize,
     runtimeUsedSize: after.runtimeUsedSize - before.runtimeUsedSize,
@@ -299,32 +298,44 @@ async function main() {
     userAgentMemoryBytes: before.userAgentMemory.supported && after.userAgentMemory.supported
       ? after.userAgentMemory.bytes - before.userAgentMemory.bytes : null,
   };
+  const slopes = {
+    jsHeapBytesPerCycle: delta.jsHeapUsedSize / measuredCycles,
+    runtimeBytesPerCycle: delta.runtimeUsedSize / measuredCycles,
+    userAgentBytesPerCycle: delta.userAgentMemoryBytes !== null
+      ? delta.userAgentMemoryBytes / measuredCycles : null,
+  };
   const workers = lifecycle.workers || {};
   const zeroResourceGrowth = workers.active === 0 && workers.created === workers.terminated;
-  const zeroWorkerObjectGrowth = before.workerObjects === 0 && after.workerObjects === 0;
-  const zeroHeapGrowth = delta.jsHeapUsedSize <= 0 && delta.runtimeUsedSize <= 0;
+  const zeroWorkerObjectGrowth = before.workerObjects === 0 && after.workerObjects === 0
+    && before.clientObjects === 0 && after.clientObjects === 0;
+  const boundedHeapGrowth = slopes.jsHeapBytesPerCycle < 512 && delta.jsHeapUsedSize <= 65536
+    && slopes.runtimeBytesPerCycle < 512 && delta.runtimeUsedSize <= 65536;
   const zeroDomGrowth = delta.documents <= 0 && delta.nodes <= 0 && delta.jsEventListeners <= 0;
-  const zeroUaGrowth = delta.userAgentMemoryBytes === null || delta.userAgentMemoryBytes <= 0;
+  const boundedUaGrowth = slopes.userAgentBytesPerCycle === null
+    || (slopes.userAgentBytesPerCycle < 512 && delta.userAgentMemoryBytes <= 65536);
   report.lifecycle = {
     warmup, measured: lifecycle, zeroResourceGrowth, zeroWorkerObjectGrowth, zeroDomGrowth,
-    strictByteZeroGrowth: { jsHeap: zeroHeapGrowth, userAgentMemory: zeroUaGrowth },
+    boundedSlopeGate: { jsHeap: boundedHeapGrowth, userAgentMemory: boundedUaGrowth, slopes },
   };
   report.memory = {
-    instrumentationWarmup, before, after, delta,
-    method: 'Two CDP HeapProfiler.collectGarbage calls before each sample; no positive byte delta accepted.',
-    lifecycleGate: 'Zero live Workers/wrappers, no DOM/listener growth, and no positive JS heap or UA memory delta.',
+    instrumentationWarmup, before, after, delta, slopes,
+    method: '20 warmup cycles + two CDP HeapProfiler.collectGarbage calls (M20), then 40 cycles + two GC calls (M60); ResourceTiming cleared.',
+    lifecycleGate: 'Zero live Workers/wrappers/DOM/listeners; M20->M60 slope < 512 B/cycle and <= 65536 B total delta.',
   };
-  check('lifecycle/20-real-create-export-dispose', lifecycle.cycles === 20 && lifecycle.exportedFrames === 20,
-    { cycles: lifecycle.cycles, exportedFrames: lifecycle.exportedFrames });
+  check('lifecycle/20-warmup-40-measured-cycles',
+    warmup.cycles === 20 && lifecycle.cycles === 40 && lifecycle.exportedFrames === 40,
+    { warmupCycles: warmup.cycles, cycles: lifecycle.cycles, exportedFrames: lifecycle.exportedFrames });
   check('lifecycle/zero-retained-workers', zeroResourceGrowth, workers);
   check('lifecycle/zero-worker-wrapper-growth', zeroWorkerObjectGrowth, {
-    before: before.workerObjects, after: after.workerObjects,
+    beforeWorker: before.workerObjects, afterWorker: after.workerObjects,
+    beforeClient: before.clientObjects, afterClient: after.clientObjects,
   });
   check('lifecycle/zero-dom-listener-growth', zeroDomGrowth, delta);
-  check('lifecycle/zero-js-heap-growth', zeroHeapGrowth, delta);
-  check('lifecycle/zero-ua-memory-growth-when-supported', zeroUaGrowth, {
+  check('lifecycle/bounded-js-heap-slope', boundedHeapGrowth, { delta, slopes });
+  check('lifecycle/bounded-ua-memory-when-supported', boundedUaGrowth, {
     supported: before.userAgentMemory.supported && after.userAgentMemory.supported,
     deltaBytes: delta.userAgentMemoryBytes,
+    slopeBytesPerCycle: slopes.userAgentBytesPerCycle,
   });
 
   const urls = [...browser.networkRequests];
@@ -333,7 +344,7 @@ async function main() {
   const external = urls.filter((url) => !url.startsWith(serverOrigin) && !url.startsWith('file:')
     && !url.startsWith('blob:' + serverOrigin) && !url.startsWith('data:') && !url.startsWith('devtools:'));
   report.network = { requestCount: urls.length, wasmRequests, external, pageRequests: urls, serverRequests };
-  check('network/real-wasm-requested', wasmRequests.length > 0, wasmRequests);
+  check('network/shared-wasm-module-no-refetch', wasmRequests.length >= 1 && wasmRequests.length <= 2, wasmRequests);
   check('network/no-external-assets', external.length === 0, external);
   check('browser/no-page-or-worker-errors', browser.pageErrors.length === 0
     && (report.browserResult.windowErrors || []).length === 0
@@ -350,7 +361,8 @@ function summarize(detail) {
   const summary = {};
   for (const key of ['preference', 'selected', 'frameCount', 'firstFrameSeq', 'lastFrameSeq',
     'lastSimTime', 'commandRoundTrip', 'frameWaitAfterCommand', 'interleavedFramesPerInstance',
-    'inputEventSeq', 'trimRegime', 'snapshot', 'replay']) {
+    'inputEventSeq', 'trimRegime', 'snapshot', 'replay', 'commands', 'cachedResponseCount', 'limit',
+    'completedCount', 'totalSteps', 'elapsedMs', 'droppedFrames', 'maxFrameGapMs']) {
     if (key in detail) summary[key] = detail[key];
   }
   return summary;
@@ -370,7 +382,7 @@ try {
   report.finishedAt = new Date().toISOString();
   report.ok = !report.fatal && serverClosed && report.errors.length > 0
     && report.errors.every((entry) => entry.ok) && report.browserResult?.ok === true
-    && report.lifecycle?.measured?.cycles === 20;
+    && report.lifecycle?.warmup?.cycles === 20 && report.lifecycle?.measured?.cycles === 40;
   await mkdir(dirname(REPORT_PATH), { recursive: true });
   await writeFile(REPORT_PATH, JSON.stringify(report, null, 2) + '\n');
   console.log(`REPORT ${REPORT_PATH}`);

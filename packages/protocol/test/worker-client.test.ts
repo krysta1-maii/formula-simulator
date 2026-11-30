@@ -254,4 +254,19 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     await expect(client.control('play')).rejects.toMatchObject({ code: 'E_DISPOSED' });
     await client.dispose();
   });
+
+  it('bounds cached command responses to the FIFO window and clears on dispose', async () => {
+    const { worker, client } = await initialized();
+    for (let index = 0; index < 600; index += 1) {
+      await client.request('control', { command: 'play' }, { requestId: `cmd-${index}` });
+    }
+    expect(client.cachedResponseCount).toBe(128);
+    const beforeReplay = worker.requests.length;
+    await client.request('control', { command: 'play' }, { requestId: 'cmd-599' });
+    expect(worker.requests.length).toBe(beforeReplay);
+    await client.request('control', { command: 'play' }, { requestId: 'cmd-0' });
+    expect(worker.requests.length).toBe(beforeReplay + 1);
+    await client.dispose();
+    expect(client.cachedResponseCount).toBe(0);
+  });
 });

@@ -1,8 +1,11 @@
 import { createPhysicsWorkerClient } from '../../src/runtime';
-import { makeConfig } from '../../../../packages/protocol/test/fixtures';
-import type {
-  BackendReady, ConfigAck, FrameView, PhysicsWorkerClient, RevisionToken,
-  TelemetrySnapshotV1, TransportMode, TransportPreference,
+import { SweepWorkerPool } from '../../src/runtime/SweepWorkerPool';
+import { WasmSweepWorkerAdapter } from '../../src/wasm/sweep-pool-adapter';
+import { makeConfig, makeSweepRequest } from '../../../../packages/protocol/test/fixtures';
+import {
+  MAX_CACHED_RESPONSES,
+  type BackendReady, type ConfigAck, type FrameView, type PhysicsWorkerClient, type RevisionToken,
+  type SweepEventSink, type TelemetrySnapshotV1, type TransportMode, type TransportPreference,
 } from '@fs01/protocol';
 
 type Preference = TransportPreference;
@@ -480,6 +483,8 @@ async function initLifecycleClient(preference: Preference, label: string): Promi
 
 async function lifecycle(cycles: number): Promise<unknown> {
   assert(Number.isSafeInteger(cycles) && cycles >= 0, 'invalid lifecycle cycle count');
+  performance.setResourceTimingBufferSize?.(0);
+  performance.clearResourceTimings?.();
   const modes: TransportMode[] = [];
   let exportedFrames = 0;
   for (let index = 0; index < cycles; index += 1) {
@@ -513,6 +518,106 @@ async function measureMemory(): Promise<unknown> {
   }
 }
 
+const NOOP_SWEEP_SINK: SweepEventSink = {
+  onProgress() {},
+  onCell() {},
+};
+
+async function exerciseBoundedCacheSession(): Promise<unknown> {
+  const { client } = await initClient('auto', 'bounded-cache');
+  try {
+    for (let index = 0; index < 2000; index += 1) {
+      const ack = await client.setInput({ throttle: 0.25 + (index % 10) * 0.01 });
+      assert(ack.applied, `bounded-cache setInput #${index} was not applied`);
+    }
+    assert(
+      client.cachedResponseCount <= MAX_CACHED_RESPONSES,
+      `cachedResponseCount ${client.cachedResponseCount} exceeded ${MAX_CACHED_RESPONSES}`,
+    );
+    return {
+      commands: 2000,
+      cachedResponseCount: client.cachedResponseCount,
+      limit: MAX_CACHED_RESPONSES,
+    };
+  } finally {
+    await client.dispose();
+  }
+}
+
+async function exerciseSweepPool32x32(): Promise<unknown> {
+  const clients = Array.from({ length: 4 }, () =>
+    createPhysicsWorkerClient({ requestTimeoutMs: 60000, disposeTimeoutMs: 8000 }),
+  );
+  const pool = new SweepWorkerPool(clients, new WasmSweepWorkerAdapter(), {
+    concurrency: 4,
+    sessionIdPrefix: 'browser-sweep',
+  });
+  try {
+    const base = makeSweepRequest();
+    const warmup = await pool.startSweep({
+      ...base,
+      runId: 'browser-warmup-16x16',
+      axes: [
+        { path: 'setup.wheelRateF', start: 100, end: 115, count: 16 },
+        { path: 'setup.wheelRateR', start: 120, end: 135, count: 16 },
+      ],
+      durationS: 0.2,
+      stepHz: 500,
+    }, NOOP_SWEEP_SINK);
+    assert(warmup.completedCount === 256, `warmup 16x16 completed ${warmup.completedCount}`);
+    await pool.releaseResult(warmup.runId);
+
+    let rafActive = true;
+    let lastRaf: number | null = null;
+    let frameCount = 0;
+    let droppedFrames = 0;
+    let maxFrameGapMs = 0;
+    let rafHandle = 0;
+    const tick = (now: number): void => {
+      frameCount += 1;
+      if (lastRaf !== null) {
+        const dt = now - lastRaf;
+        if (dt > maxFrameGapMs) maxFrameGapMs = dt;
+        if (dt > 33.4) droppedFrames += 1;
+      }
+      lastRaf = now;
+      if (rafActive) rafHandle = requestAnimationFrame(tick);
+    };
+    rafHandle = requestAnimationFrame(tick);
+
+    const started = performance.now();
+    let elapsedMs = 0;
+    let result;
+    try {
+      result = await pool.startSweep({
+        ...base,
+        runId: 'browser-32x32-3000',
+        axes: [
+          { path: 'setup.wheelRateF', start: 100, end: 115, count: 32 },
+          { path: 'setup.wheelRateR', start: 120, end: 135, count: 32 },
+        ],
+        durationS: 6.0,
+        stepHz: 500,
+      }, NOOP_SWEEP_SINK);
+      elapsedMs = performance.now() - started;
+    } finally {
+      rafActive = false;
+      cancelAnimationFrame(rafHandle);
+    }
+
+    const totalSteps = result.totalSteps;
+    const completedCount = result.completedCount;
+    await pool.releaseResult(result.runId);
+    assert(completedCount === 1024, `32x32 sweep completed ${completedCount} cells`);
+    assert(totalSteps === 3000, `32x32 totalSteps ${totalSteps} != 3000`);
+    assert(elapsedMs <= 2200, `4-worker 32x32 sweep took ${elapsedMs.toFixed(1)} ms (> 2200 ms)`);
+    assert(droppedFrames === 0, `main thread dropped ${droppedFrames} animation frames (max gap ${maxFrameGapMs.toFixed(1)} ms)`);
+    return { completedCount, totalSteps, elapsedMs, droppedFrames, frameCount, maxFrameGapMs };
+  } finally {
+    await pool.dispose();
+  }
+}
+
 async function run(): Promise<unknown> {
   checks.length = 0;
   const environment = {
@@ -532,6 +637,8 @@ async function run(): Promise<unknown> {
   await section('transport/explicit-transferable-60-frames', () => exerciseTransport('transferable', 60));
   await section('instances/interleaved-revisions', exerciseMultipleInstances);
   await section('state/input-trim-config-replay-cache', exerciseStateAndCache);
+  await section('session/2000-commands-bounded-cache', exerciseBoundedCacheSession);
+  await section('sweep/4-worker-pool-32x32-60fps', exerciseSweepPool32x32);
 
   return {
     ok: checks.every((check) => check.ok) && windowErrors.length === 0 && workerStats.errors.length === 0,

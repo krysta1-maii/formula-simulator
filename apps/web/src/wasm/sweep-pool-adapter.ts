@@ -38,6 +38,7 @@ export interface WasmSweepWorkerAdapterOptions extends WasmPhysicsAdapterOptions
 
 /** Real fs01-wasm cell adapter for SweepWorkerPool; no cell result is synthesized here. */
 export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
+  readonly maxBatchSize = 8;
   private readonly wasmOptions: WasmPhysicsAdapterOptions;
   private readonly view: ViewV3;
   private readonly resultOwner: WasmSweepResultOwner | null;
@@ -75,6 +76,30 @@ export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
       );
     } finally {
       temporary?.dispose();
+    }
+  }
+
+  async executeBatch(tasks: readonly SweepCellTask[], emit: SweepCellEmitter): Promise<void> {
+    if (tasks.length === 0) return;
+    const first = tasks[0]!;
+    if (first.signal.aborted) return;
+    const { prepareSweepGrid, runSweepCellFast } = first.client;
+    if (tasks.length === 1 || typeof prepareSweepGrid !== 'function' || typeof runSweepCellFast !== 'function') {
+      for (const task of tasks) {
+        if (task.signal.aborted) return;
+        await this.executeCell(task, emit);
+      }
+      return;
+    }
+    const gridId = await this.ensureWorkerGrid(first, prepareSweepGrid);
+    if (first.signal.aborted) return;
+    const words = await runSweepCellFast.call(first.client, gridId, first.cellIndex, tasks.length);
+    if (first.signal.aborted) return;
+    const stride = 4 + first.request.metrics.length;
+    for (let offset = 0; offset < tasks.length; offset += 1) {
+      const task = tasks[offset]!;
+      if (task.signal.aborted) return;
+      emit(decodeFastCell(words.subarray(offset * stride, (offset + 1) * stride), task.cellIndex, first.request));
     }
   }
 

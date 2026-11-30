@@ -222,4 +222,24 @@ describe('apps/web Worker runtime with mock adapter (not browser/WASM evidence)'
     });
     await runtime.dispose();
   });
+
+  it('bounds worker response cache across 600 commands and clears on dispose', async () => {
+    const messages: WorkerResponse[] = [];
+    const host: WorkerHost = {
+      onmessage: null,
+      postMessage(message) { messages.push(message as WorkerResponse); },
+    };
+    const controlAdapter = adapter();
+    controlAdapter.execute = (value) => makeAck(value.requestId!, 'play');
+    const runtime = new PhysicsWorkerRuntime(host, controlAdapter);
+    const send = (value: WorkerRequest) => host.onmessage?.({ data: value } as MessageEvent);
+    send(request('init', transferableInit(), 1, 'init'));
+    for (let index = 0; index < 600; index += 1) {
+      send(request('control', { command: 'play' }, index + 2, `cmd-${index}`));
+    }
+    await waitUntil(() => messages.filter((message) => message.type === 'ack').length === 600);
+    expect(runtime.cachedResponseCount).toBe(128);
+    await runtime.dispose();
+    expect(runtime.cachedResponseCount).toBe(0);
+  });
 });

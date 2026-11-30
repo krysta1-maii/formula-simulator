@@ -538,7 +538,7 @@ fn sin_cos_slow(value: Scalar, high: i32) -> (Scalar, Scalar) {
     }
 }
 #[cfg(target_arch = "wasm32")]
-#[inline]
+#[inline(always)]
 pub fn asin(value: Scalar) -> Scalar {
     js_sys::Math::asin(value)
 }
@@ -550,7 +550,7 @@ pub fn asin(value: Scalar) -> Scalar {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[inline]
+#[inline(always)]
 pub fn acos(value: Scalar) -> Scalar {
     js_sys::Math::acos(value)
 }
@@ -561,7 +561,7 @@ pub fn acos(value: Scalar) -> Scalar {
     libm::acos(value)
 }
 #[cfg(target_arch = "wasm32")]
-#[inline]
+#[inline(always)]
 pub fn atan2(y: Scalar, x: Scalar) -> Scalar {
     if y == 0.0 && x > 0.0 {
         return y;
@@ -579,7 +579,7 @@ pub fn atan2(y: Scalar, x: Scalar) -> Scalar {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[inline]
+#[inline(always)]
 pub fn atan(value: Scalar) -> Scalar {
     js_sys::Math::atan(value)
 }
@@ -642,7 +642,7 @@ fn v8_kernel_tan(mut x: Scalar, mut y: Scalar, odd: i32) -> Scalar {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[inline]
+#[inline(always)]
 pub fn tan(value: Scalar) -> Scalar {
     js_sys::Math::tan(value)
 }
@@ -763,7 +763,7 @@ fn v8_expm1(mut x: Scalar) -> Scalar {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[inline]
+#[inline(always)]
 pub fn tanh(value: Scalar) -> Scalar {
     js_sys::Math::tanh(value)
 }
@@ -802,7 +802,7 @@ pub fn tanh(value: Scalar) -> Scalar {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[inline]
+#[inline(always)]
 pub fn exp(x: Scalar) -> Scalar {
     if x == 0.0 {
         return 1.0;
@@ -875,7 +875,7 @@ pub fn exp(mut x: Scalar) -> Scalar {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[inline]
+#[inline(always)]
 pub fn log1p(value: Scalar) -> Scalar {
     js_sys::Math::log1p(value)
 }
@@ -971,7 +971,7 @@ pub fn log1p(value: Scalar) -> Scalar {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn sqrt(value: Scalar) -> Scalar {
     #[cfg(feature = "std")]
     {
@@ -1037,7 +1037,7 @@ fn pow_scalbn(mut value: Scalar, mut exponent: i32) -> Scalar {
 }
 
 #[cfg(target_arch = "wasm32")]
-#[inline]
+#[inline(always)]
 pub fn pow(x: Scalar, y: Scalar) -> Scalar {
     if y == 2.0 {
         return x * x;
@@ -1395,12 +1395,14 @@ pub fn js_hypot(values: &[Scalar]) -> Scalar {
     sqrt(sum) * max
 }
 
-const INF_BITS: u64 = 0x7ff0_0000_0000_0000;
-
 #[cold]
 #[inline(never)]
-fn js_hypot_nonfinite(abs_bits: &[u64]) -> Scalar {
-    if abs_bits.contains(&INF_BITS) {
+fn js_hypot4_nonfinite(a: Scalar, b: Scalar, c: Scalar, d: Scalar) -> Scalar {
+    if a == Scalar::INFINITY
+        || b == Scalar::INFINITY
+        || c == Scalar::INFINITY
+        || d == Scalar::INFINITY
+    {
         Scalar::INFINITY
     } else {
         Scalar::NAN
@@ -1420,10 +1422,8 @@ fn pos_max(a: Scalar, b: Scalar) -> Scalar {
 pub fn js_hypot2(x: Scalar, y: Scalar) -> Scalar {
     let ax = x.abs();
     let ay = y.abs();
-    let bx = ax.to_bits();
-    let by = ay.to_bits();
-    if (bx >= INF_BITS) | (by >= INF_BITS) {
-        return js_hypot_nonfinite(&[bx, by]);
+    if !(ax <= Scalar::MAX && ay <= Scalar::MAX) {
+        return js_hypot4_nonfinite(ax, ay, 0.0, 0.0);
     }
     let max = pos_max(ax, ay);
     if max == 0.0 {
@@ -1439,11 +1439,8 @@ pub fn js_hypot3(x: Scalar, y: Scalar, z: Scalar) -> Scalar {
     let ax = x.abs();
     let ay = y.abs();
     let az = z.abs();
-    let bx = ax.to_bits();
-    let by = ay.to_bits();
-    let bz = az.to_bits();
-    if (bx >= INF_BITS) | (by >= INF_BITS) | (bz >= INF_BITS) {
-        return js_hypot_nonfinite(&[bx, by, bz]);
+    if !(ax <= Scalar::MAX && ay <= Scalar::MAX && az <= Scalar::MAX) {
+        return js_hypot4_nonfinite(ax, ay, az, 0.0);
     }
     let max = pos_max(pos_max(ax, ay), az);
     if max == 0.0 {
@@ -1471,12 +1468,8 @@ pub fn js_hypot4(x: Scalar, y: Scalar, z: Scalar, w: Scalar) -> Scalar {
     let ay = y.abs();
     let az = z.abs();
     let aw = w.abs();
-    let bx = ax.to_bits();
-    let by = ay.to_bits();
-    let bz = az.to_bits();
-    let bw = aw.to_bits();
-    if (bx >= INF_BITS) | (by >= INF_BITS) | (bz >= INF_BITS) | (bw >= INF_BITS) {
-        return js_hypot_nonfinite(&[bx, by, bz, bw]);
+    if !(ax <= Scalar::MAX && ay <= Scalar::MAX && az <= Scalar::MAX && aw <= Scalar::MAX) {
+        return js_hypot4_nonfinite(ax, ay, az, aw);
     }
     let max = pos_max(pos_max(pos_max(ax, ay), az), aw);
     if max == 0.0 {

@@ -45,6 +45,8 @@ function commandFor(request: WorkerRequest): string | undefined {
 }
 
 /** Protocol adapter for the real WASM module; it does not implement physics itself. */
+export const MAX_CACHED_RESPONSES = 128;
+
 export class PhysicsWorkerRuntime {
   private readonly host: WorkerHost;
   private readonly adapter: PhysicsWorkerAdapter;
@@ -88,6 +90,20 @@ export class PhysicsWorkerRuntime {
 
   get isReady(): boolean {
     return this.ready && !this.stopped;
+  }
+
+  get cachedResponseCount(): number {
+    return this.responses.size;
+  }
+
+  private rememberResponse(requestId: string, response: CachedResponse): void {
+    if (this.responses.has(requestId)) {
+      this.responses.delete(requestId);
+    } else if (this.responses.size >= MAX_CACHED_RESPONSES) {
+      const oldest = this.responses.keys().next().value;
+      if (oldest !== undefined) this.responses.delete(oldest);
+    }
+    this.responses.set(requestId, response);
   }
 
   publishLatest(): number | null {
@@ -146,6 +162,7 @@ export class PhysicsWorkerRuntime {
     this.stopped = true;
     this.ready = false;
     await this.adapter.dispose?.();
+    this.responses.clear();
     this.shared?.dispose();
     this.transferable?.dispose();
   }
@@ -253,6 +270,7 @@ export class PhysicsWorkerRuntime {
         this.shared?.dispose();
         this.transferable?.dispose();
         this.respond('disposed', requestId, null);
+        this.responses.clear();
         return;
       }
       const activeRunId = request.type === 'sweepStart' && typeof request.payload === 'object'
@@ -280,7 +298,7 @@ export class PhysicsWorkerRuntime {
         sessionId: this.sessionId, requestId,
       });
       const response: CachedResponse = { type: 'error', payload: protocolError.toProtocolError() };
-      this.responses.set(requestId, response);
+      this.rememberResponse(requestId, response);
       if (request.type === 'init' && !this.sessionId) {
         // A failed init has no committed session, but its error still belongs to the
         // requested session and must not be replaced by E_NOT_READY from post().
@@ -295,6 +313,7 @@ export class PhysicsWorkerRuntime {
       if (protocolError.fatal) {
         this.stopped = true;
         this.ready = false;
+        this.responses.clear();
         this.shared?.stop(true);
         this.transferable?.dispose();
       }
@@ -355,7 +374,7 @@ export class PhysicsWorkerRuntime {
 
   private respond(type: WorkerResponseType, requestId: string, payload: unknown): void {
     if (type !== 'sweepCellFastResult') {
-      this.responses.set(requestId, { type, payload });
+      this.rememberResponse(requestId, { type, payload });
       this.post(type, requestId, payload);
       return;
     }
@@ -390,6 +409,7 @@ export class PhysicsWorkerRuntime {
     if (protocolError.fatal || this.badMessages >= 2) {
       this.stopped = true;
       this.ready = false;
+      this.responses.clear();
       this.shared?.stop(true);
       this.transferable?.dispose();
     }

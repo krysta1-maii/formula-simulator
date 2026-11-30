@@ -88,6 +88,8 @@ function nonEmpty(value: string, path: string): string {
   return value;
 }
 
+export const MAX_CACHED_RESPONSES = 128;
+
 /** Worker-backed PhysicsBackend. Frame traffic never uses JSON or structured cloning of payloads. */
 export class PhysicsWorkerClient implements PhysicsBackend {
   private readonly worker: WorkerEndpoint;
@@ -278,12 +280,16 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     }).then((result) => result.gridId);
   }
 
-  async runSweepCellFast(gridId: string, cellIndex: number): Promise<Float64Array> {
+  async runSweepCellFast(gridId: string, cellIndex: number, cellCount = 1): Promise<Float64Array> {
     nonEmpty(gridId, 'gridId');
     if (!Number.isSafeInteger(cellIndex) || cellIndex < 0) {
       throw new ProtocolException('E_SWEEP_INVALID', 'cellIndex must be a non-negative safe integer');
     }
-    const result = await this.request<SweepCellFastResult>('sweepCellFast', { gridId, cellIndex });
+    if (!Number.isSafeInteger(cellCount) || cellCount < 1 || cellCount > 32) {
+      throw new ProtocolException('E_SWEEP_INVALID', 'cellCount must be an integer in [1, 32]');
+    }
+    const payload = cellCount > 1 ? { gridId, cellIndex, cellCount } : { gridId, cellIndex };
+    const result = await this.request<SweepCellFastResult>('sweepCellFast', payload);
     return new Float64Array(result.words);
   }
 
@@ -596,9 +602,23 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     if (!this.pending.delete(pending.requestId)) return;
     this.clearTimeout(pending);
     if (pending.type !== 'sweepCellFast') {
-      this.responseCache.set(pending.requestId, { ok: true, value });
+      this.rememberResponse(pending.requestId, { ok: true, value });
     }
     pending.resolve(value);
+  }
+
+  get cachedResponseCount(): number {
+    return this.responseCache.size;
+  }
+
+  private rememberResponse(requestId: string, response: CachedResponse): void {
+    if (this.responseCache.has(requestId)) {
+      this.responseCache.delete(requestId);
+    } else if (this.responseCache.size >= MAX_CACHED_RESPONSES) {
+      const oldest = this.responseCache.keys().next().value;
+      if (oldest !== undefined) this.responseCache.delete(oldest);
+    }
+    this.responseCache.set(requestId, response);
   }
 
   private rejectPending(pending: PendingRequest, error: ProtocolException, cache: boolean): void {
@@ -608,7 +628,9 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       this.sweepRequests.delete(pending.runId);
       if (this.activeSweepRunId === pending.runId) this.activeSweepRunId = null;
     }
-    if (cache) this.responseCache.set(pending.requestId, { ok: false, error });
+    if (cache && pending.type !== 'sweepCellFast') {
+      this.rememberResponse(pending.requestId, { ok: false, error });
+    }
     pending.reject(error);
   }
 
@@ -652,6 +674,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       pending.reject(error);
     }
     this.pending.clear();
+    this.responseCache.clear();
     this.sweepRequests.clear();
     this.activeSweepRunId = null;
     this.finalize();
@@ -670,6 +693,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       pending.reject(new ProtocolException('E_DISPOSED', 'Physics backend is disposed'));
     }
     this.pending.clear();
+    this.responseCache.clear();
     this.sweepRequests.clear();
     this.activeSweepRunId = null;
     this.worker.onmessage = null;

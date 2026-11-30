@@ -50,9 +50,11 @@ export type SweepCellEmitter = (cell: SweepWorkerCellResult) => void;
  * establishes that session and does not make the first run's base a later precondition.
  */
 export interface SweepWorkerAdapter {
+  readonly maxBatchSize?: number;
   /** Prepares each run independently with real grid metadata and fresh pool-owned arrays. */
   createEmptyResult(request: SweepRequestV1): SweepResultV1 | Promise<SweepResultV1>;
   executeCell(task: SweepCellTask, emit: SweepCellEmitter): void | Promise<void>;
+  executeBatch?(tasks: readonly SweepCellTask[], emit: SweepCellEmitter): void | Promise<void>;
   /** Registers a completed aggregate with an explicit owner before startSweep resolves. */
   registerResult?(request: SweepRequestV1, result: SweepResultV1): void | Promise<void>;
   /** Defaults to client.cancelSweep(runId) when omitted. */
@@ -332,6 +334,56 @@ export class SweepWorkerPool {
 
   private async workerLoop(run: RunRecord, worker: WorkerSlot): Promise<void> {
     while (!run.finalized && !run.cancelRequested && !run.failure) {
+      if (typeof this.adapter.executeBatch === 'function') {
+        const remaining = run.total - run.nextCell;
+        if (remaining <= 0) return;
+        const count = Math.min(
+          Math.max(1, this.adapter.maxBatchSize ?? 1),
+          remaining,
+          Math.max(1, Math.floor(remaining / (this.concurrency * 2))),
+        );
+        const startCell = run.nextCell;
+        run.nextCell += count;
+        const yCount = run.request.axes[1].count;
+        const axes = run.axes;
+        const batch: MutableCellTask[] = new Array(count);
+        for (let offset = 0; offset < count; offset += 1) {
+          const cellIndex = startCell + offset;
+          const ix = Math.floor(cellIndex / yCount);
+          const iy = cellIndex % yCount;
+          batch[offset] = {
+            ...worker.context,
+            request: run.request,
+            gridIdentity: {
+              physicsConfigHash: run.result!.physicsConfigHash,
+              experimentConfigHash: run.result!.experimentConfigHash,
+            },
+            cellIndex,
+            ix,
+            iy,
+            axisValues: [axes[0].values[ix]!, axes[1].values[iy]!],
+            signal: run.controller.signal,
+            emitted: false,
+          };
+        }
+        try {
+          await this.adapter.executeBatch(batch, (cell) => {
+            const match = batch[cell.cellIndex - startCell];
+            if (match) this.acceptCell(run, match, cell);
+          });
+        } catch (error) {
+          if (!run.finalized && (!run.cancelRequested || run.failure)) this.fail(run, error);
+        }
+        if (run.finalized || run.failure) return;
+        for (const task of batch) {
+          if (!task.emitted && !run.cancelRequested) {
+            this.fail(run, new ProtocolException('E_BAD_MESSAGE',
+              `Cell ${task.cellIndex} resolved without emitting a result`));
+            return;
+          }
+        }
+        continue;
+      }
       const cellIndex = run.nextCell;
       if (cellIndex >= run.total) return;
       run.nextCell += 1;

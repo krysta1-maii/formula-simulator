@@ -107,6 +107,39 @@ export interface WasmPhysicsAdapter extends PhysicsWorkerAdapter {
 
 const generated = generatedBindings as unknown as GeneratedBindings;
 let productionBindings: Promise<WasmBindings> | null = null;
+let precompiledWasmModule: WebAssembly.Module | null = null;
+let compiledModulePromise: Promise<WebAssembly.Module> | null = null;
+
+/** Supplies a precompiled WebAssembly.Module received from the main thread. */
+export function setPrecompiledWasmModule(module: WebAssembly.Module): void {
+  precompiledWasmModule = module;
+}
+
+async function finishInstantiate(instance: WebAssembly.Instance): Promise<WasmBindings> {
+  const exports = instance.exports as WebAssembly.Exports & { __wbindgen_start(): void };
+  const memory = exports.memory;
+  if (!(memory instanceof WebAssembly.Memory)) {
+    throw new Error('fs01-wasm does not export its WebAssembly.Memory');
+  }
+  generated.__wbg_set_wasm(exports);
+  exports.__wbindgen_start();
+  const bindings = Object.create(generated) as WasmBindings;
+  Object.defineProperty(bindings, 'memory', { value: memory, enumerable: true });
+  return bindings;
+}
+
+/** Instantiates generated bundler bindings from a shared precompiled WebAssembly.Module. */
+export async function instantiateWasmModule(module: WebAssembly.Module): Promise<WasmBindings> {
+  try {
+    const imports = {
+      [GENERATED_IMPORT_MODULE]: generated,
+    } as unknown as WebAssembly.Imports;
+    const instance = await WebAssembly.instantiate(module, imports);
+    return await finishInstantiate(instance);
+  } catch (error) {
+    throw toProtocolException(error, 'E_WASM_INIT', 'instantiate');
+  }
+}
 
 /** Initializes the generated bundler bindings without native Wasm ESM imports. */
 export async function instantiateWasmBindings(bytes: BufferSource): Promise<WasmBindings> {
@@ -115,28 +148,45 @@ export async function instantiateWasmBindings(bytes: BufferSource): Promise<Wasm
       [GENERATED_IMPORT_MODULE]: generated,
     } as unknown as WebAssembly.Imports;
     const { instance } = await WebAssembly.instantiate(bytes, imports);
-    const exports = instance.exports as WebAssembly.Exports & { __wbindgen_start(): void };
-    const memory = exports.memory;
-    if (!(memory instanceof WebAssembly.Memory)) {
-      throw new Error('fs01-wasm does not export its WebAssembly.Memory');
-    }
-    generated.__wbg_set_wasm(exports);
-    exports.__wbindgen_start();
-    const bindings = Object.create(generated) as WasmBindings;
-    Object.defineProperty(bindings, 'memory', { value: memory, enumerable: true });
-    return bindings;
+    return await finishInstantiate(instance);
   } catch (error) {
     throw toProtocolException(error, 'E_WASM_INIT', 'instantiate');
   }
 }
 
+async function loadCompiledProductionModule(): Promise<WebAssembly.Module> {
+  const response = await fetch(GENERATED_WASM_URL);
+  if (!response.ok) {
+    throw new Error(`WASM fetch failed with HTTP ${response.status}`);
+  }
+  if (typeof WebAssembly.compileStreaming === 'function') {
+    try {
+      return await WebAssembly.compileStreaming(response.clone());
+    } catch {
+      // Fallback when local static servers serve .wasm without application/wasm MIME.
+    }
+  }
+  return await WebAssembly.compile(await response.arrayBuffer());
+}
+
+/** Compiles the production WASM module once per document so Workers avoid re-downloading it. */
+export function compileProductionWasmModule(): Promise<WebAssembly.Module> {
+  if (!compiledModulePromise) {
+    compiledModulePromise = loadCompiledProductionModule().catch((error) => {
+      compiledModulePromise = null;
+      throw toProtocolException(error, 'E_WASM_INIT', 'compile');
+    });
+  }
+  return compiledModulePromise;
+}
+
 async function loadProductionBindings(): Promise<WasmBindings> {
   try {
-    const response = await fetch(GENERATED_WASM_URL);
-    if (!response.ok) {
-      throw new Error(`WASM fetch failed with HTTP ${response.status}`);
+    if (precompiledWasmModule) {
+      return await instantiateWasmModule(precompiledWasmModule);
     }
-    return await instantiateWasmBindings(await response.arrayBuffer());
+    const module = await compileProductionWasmModule();
+    return await instantiateWasmModule(module);
   } catch (error) {
     throw toProtocolException(error, 'E_WASM_INIT', 'load');
   }
@@ -736,10 +786,29 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     if (!Number.isSafeInteger(cellIndex) || (cellIndex as number) < 0 || (cellIndex as number) > 0xffff_ffff) {
       throw new ProtocolException('E_SWEEP_INVALID', 'cellIndex must be a non-negative uint32 integer');
     }
+    const cellCount = payload.cellCount === undefined ? 1 : payload.cellCount;
+    if (!Number.isSafeInteger(cellCount) || (cellCount as number) < 1 || (cellCount as number) > 32) {
+      throw new ProtocolException('E_SWEEP_INVALID', 'cellCount must be an integer in [1, 32]');
+    }
+    const count = cellCount as number;
+    const baseCell = cellIndex as number;
     const scratch = (this.cellScratch ??= new Float64Array(16));
-    const written = this.call(context.bindings, 'run_sweep_cell_into', true,
-      () => context.bindings.run_sweep_cell_into(gridHandle, cellIndex as number, scratch));
-    return { cellIndex: cellIndex as number, words: scratch.slice(0, written).buffer };
+    const stride = this.call(context.bindings, 'run_sweep_cell_into', true,
+      () => context.bindings.run_sweep_cell_into(gridHandle, baseCell, scratch));
+    if (count === 1) {
+      return { cellIndex: baseCell, words: scratch.slice(0, stride).buffer };
+    }
+    const out = new Float64Array(count * stride);
+    out.set(scratch.subarray(0, stride), 0);
+    for (let offset = 1; offset < count; offset += 1) {
+      const nextWritten = this.call(context.bindings, 'run_sweep_cell_into', true,
+        () => context.bindings.run_sweep_cell_into(gridHandle, baseCell + offset, scratch));
+      if (nextWritten !== stride) {
+        throw new ProtocolException('E_INTERNAL', 'inconsistent sweep cell scalar stride across batch');
+      }
+      out.set(scratch.subarray(0, stride), offset * stride);
+    }
+    return { cellIndex: baseCell, words: out.buffer };
   }
 
   private disposeSweepGridFast(request: WorkerRequest, context: AdapterContext): null {

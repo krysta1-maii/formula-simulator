@@ -1,6 +1,81 @@
-import { PhysicsWorkerClient, type PhysicsWorkerClientOptions } from '@fs01/protocol';
+import { PhysicsWorkerClient, type PhysicsWorkerClientOptions, type WorkerEndpoint } from '@fs01/protocol';
+import { compileProductionWasmModule } from './wasm/adapter';
 
 export function createPhysicsWorkerClient(options: PhysicsWorkerClientOptions = {}): PhysicsWorkerClient {
-  const worker = new Worker(new URL('./workers/physics.worker.ts', import.meta.url), { type: 'module' });
-  return new PhysicsWorkerClient(worker, options);
+  let target: Worker | null = new Worker(new URL('./workers/physics.worker.ts', import.meta.url), { type: 'module' });
+  let terminated = false;
+  let moduleSettled = false;
+  let queued: Array<{ message: unknown; transfer?: Transferable[] }> | null = [];
+
+  const dispatch = (message: unknown, transfer?: Transferable[]): void => {
+    if (!target || terminated) return;
+    if (transfer !== undefined) {
+      target.postMessage(message, transfer);
+    } else {
+      target.postMessage(message);
+    }
+  };
+
+  void compileProductionWasmModule().then(
+    (module) => {
+      moduleSettled = true;
+      if (terminated || !target) {
+        queued = null;
+        return;
+      }
+      target.postMessage({ __fs01WasmModule: module });
+      const pending = queued;
+      queued = null;
+      if (pending) {
+        for (const item of pending) {
+          dispatch(item.message, item.transfer);
+        }
+      }
+    },
+    () => {
+      moduleSettled = true;
+      const pending = queued;
+      queued = null;
+      if (pending && !terminated && target) {
+        for (const item of pending) {
+          dispatch(item.message, item.transfer);
+        }
+      }
+    },
+  );
+
+  const endpoint: WorkerEndpoint = {
+    postMessage(message: unknown, transfer?: Transferable[]): void {
+      if (terminated || !target) return;
+      if (!moduleSettled && queued) {
+        queued.push(transfer !== undefined ? { message, transfer } : { message });
+        return;
+      }
+      dispatch(message, transfer);
+    },
+    terminate(): void {
+      if (terminated) return;
+      terminated = true;
+      queued = null;
+      const current = target;
+      target = null;
+      if (current) {
+        current.onmessage = null;
+        current.onerror = null;
+        current.onmessageerror = null;
+        current.terminate();
+      }
+    },
+    set onmessage(handler: WorkerEndpoint['onmessage']) {
+      if (target) target.onmessage = handler;
+    },
+    set onerror(handler: WorkerEndpoint['onerror']) {
+      if (target) target.onerror = handler;
+    },
+    set onmessageerror(handler: WorkerEndpoint['onmessageerror']) {
+      if (target) target.onmessageerror = handler;
+    },
+  };
+
+  return new PhysicsWorkerClient(endpoint, options);
 }

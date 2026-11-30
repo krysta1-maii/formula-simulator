@@ -66,6 +66,7 @@ export interface SweepGridPreparedResult {
 export interface SweepCellFastPayload {
   gridId: string;
   cellIndex: number;
+  cellCount?: number;
 }
 
 export interface SweepCellFastResult {
