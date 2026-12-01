@@ -5,8 +5,8 @@
 | 契约 ID | `fs01.contracts.v5-nextgen` |
 | 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准） |
 | 物理与迁移基线 | `v0.8.0`，提交 `3ef35ad` |
-| 目标 | `v1.0.0` Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
-| 上位文件 | `v1-rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
+| 目标 | `v0.8.0` 架构重构收口（不升 `v1.0.0`）：Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
+| 上位文件 | `rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
 | 本契约效力 | 五层配置、版本迁移、实时帧内存、Worker/后端协议、快照/回放、扫掠、离线资产和性能门禁的唯一跨语言来源 |
 | 冻结范围 | 本文中的 MUST/MUST NOT/SHALL 均为强制要求；实现前不得改名、改单位、改序号或复用保留位 |
 
@@ -15,7 +15,7 @@
 1. `contracts.v1` 至 `contracts.v4` 已冻结的坐标、力矩桶、轮胎、驱动、气动、配平和物理零退化规则继续有效。本契约不重写物理公式，不允许借重构改变运算顺序、接触分支或弹簧参考角语义。
 2. `v0.8.0` 的 `src/js/*` 与 `tools/*` 在 R5 归档前是黄金真值源。实现差异先由 `fs01-parity-cli` 定位，不得以“Rust 更自然”为理由接受数值分叉。
 3. 实时渲染路径禁止 JSON、`serde_wasm_bindgen` 大对象和逐帧结构化克隆。JSON 仅用于非实时的设置导入、诊断和 manifest；回放使用第 9.4 节规定的版本化格式。
-4. 物理、视图和传输分离。`view` 永不反向写物理状态；新增制动盘温度只是回放可复原的展示状态，不进入 `v1.0.0` 制动力矩、轮胎摩擦或配平方程。
+4. 物理、视图和传输分离。`view` 永不反向写物理状态；新增制动盘温度只是回放可复原的展示状态，不进入当前 `v0.8.0` 架构重构版的制动力矩、轮胎摩擦或配平方程。
 5. 所有数组角点顺序固定为 `[FL, FR, RL, RR]`；车轴数组固定为 `[front, rear]`。向量未特别说明时为 `[x,y,z]`，长度单位见各表，禁止依赖宿主语言默认顺序。
 6. 坐标沿用 `v0.8.0`：路面系 `+X` 向车头、`+Y` 向上、`+Z` 向右；车体系到路面系的旋转为 \(R=R_y(\psi)R_z(\theta)R_x(\phi)\)。正俯仰抬车头，正侧倾压低右侧，正横摆使车头向左。
 7. 所有跨语言 JSON 字段使用 lower camel case。Rust 内部使用 snake case，并由 serde 显式映射；特别地 `showCG` 不得自动变成 `showCg`。
@@ -1058,7 +1058,7 @@ export interface SweepRequestV1 {
   durationS:number;            // 默认6.0，(0,60]，是含激励和尾段的总积分时长
   stepHz:StepHz;
   seed:number;
-  tailPolicy:'preset';         // v1.0固定
+  tailPolicy:'preset';         // 当前重构版（v0.8.0）固定
 }
 export interface SweepMetricSeries {
   metric:SweepMetric;

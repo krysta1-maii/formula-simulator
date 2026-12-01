@@ -3,8 +3,8 @@
 | 项目 | 内容 |
 | --- | --- |
 | 基线版本 | `0.8.0`（提交 `3ef35ad` 物理/造型真值基线）；当前已完成 `R0`、`R1`、`R1.1` 与 `R2` 全门禁收敛（见 [`r1-rust-wasm-stage-report.md`](r1-rust-wasm-stage-report.md)、[`r2-asset-pipeline-stage-report.md`](r2-asset-pipeline-stage-report.md)） |
-| 目标版本 | `v1.0.0`（次世代工程架构重构收口）→ `v1.1.0+`（承接原 P4 高阶物理选装包） |
-| 计划与修订 | 初版 2026-11-29；`v5.1`（`R1.1-0`）校准标量保序扫掠与生命周期内存门禁；`v5.2`（`R2-0`，2026-12-01）归档主册并校准 R2 离线资产预算、拓扑分类与跨阶段门禁归属 |
+| 目标版本 | 仍保持 `v0.8.0`（本轮完成次世代工程架构重构后版本仍维持 `v0.8.0`，不升级至 `v1.0.0`）→ 后续 `0.9.0+`（承接原 P4 高阶物理选装包） |
+| 计划与修订 | 初版 2026-11-29；`v5.1`（`R1.1-0`）校准标量保序扫掠与生命周期内存门禁；`v5.2`（`R2-0`，2026-12-01）归档主册并校准 R2 离线资产预算、拓扑分类与跨阶段门禁归属；2026-12-01 补充 `R5` 阶段 Node LTS 基线切换与离线压缩确定性解耦计划，并明确本轮重构收口版本号维持 `v0.8.0`（不进 `v1.0.0`） |
 | 总体框架 | **方案 B：Rust 确定性物理与配平核心（编译至 WebAssembly SIMD & 原生多线程双目标）+ Vite/TypeScript Monorepo + Three.js WebGPU/TSL 次世代渲染管线 + `.glb`/`.ktx2` 离线烘焙资产 + SolidJS 细粒度信号工作台 & GPU 示波器 + Tauri v2 跨平台桌面客户端** |
 | 设计依据 | [`DESIGN.md`](../../DESIGN.md) 第 20–21 节、[`contracts.v5-nextgen.md`](contracts.v5-nextgen.md)、[`contracts.v4.md`](contracts.v4.md)、[`f1-test-rig-plan.md`](f1-test-rig-plan.md) |
 | 核心承诺 | **物理数值零退化**（与 `0.8.0` 黄金参考核逐模块对拍通过）、**高价值几何造型与算法最大化复用**、**Web PWA 与原生桌面双端同源交付**、**重构期并轨推进零停机窗口** |
@@ -114,7 +114,7 @@ formula-simulator/
 ├── tools/                         # [迁移期保留并扩展] 既有审计/测试套件 + Golden Vector 导出器 + WASM 浏览器验证器
 └── docs/
     └── plan/
-        ├── v1-rust-webgpu-refactor-plan.md   # 本施工计划主册
+        ├── rust-webgpu-refactor-plan.md      # 本施工计划主册（原 v1-rust-webgpu-refactor-plan.md）
         ├── contracts.v5-nextgen.md           # 跨语言 Schema、二进制内存布局、离线资产与性能门禁唯一契约
         ├── r1-rust-wasm-stage-report.md      # R1 / R1.1 交付与严格门禁实测报告
         └── r1.1-remediation-plan.md          # R1.1 修复与门禁收敛归档记录
@@ -175,7 +175,7 @@ flowchart LR
   R2 --> R3
   R1 --> R4["R4 SolidJS 工作台 / GPU 示波器 / 热力图"]
   R3 --> R4
-  R4 --> R5["R5 Tauri v2 桌面端与 v1.0 切换收口"]
+  R4 --> R5["R5 Tauri v2 桌面端与 v0.8.0 架构切换收口"]
 ```
 
 ---
@@ -204,7 +204,7 @@ flowchart LR
 
 | 批次 | 工作内容 | 涉及主要模块 | 出口验收门禁（R2 纯离线独立阻断） |
 | --- | --- | --- | --- |
-| **R2-0** | 归档施工主册并发布契约 `v5.2` 离线资产门禁校准：消除 `120 KiB` 原始 GLB 与 `650 KiB` 含浮点环境总量的算术冲突，区分闭合壳体与开放贴花几何判据，并将 R3/R5 运行时门禁从 R2 入库阻断中解耦 | `docs/plan/v1-rust-webgpu-refactor-plan.md`、`docs/plan/contracts.v5-nextgen.md`、`docs/README.md` | 纯文档基线提交；既有 `pnpm -r test`（含契约漂移守卫）、`cargo test --workspace --locked` 与 `npm run build:check` 全绿 |
+| **R2-0** | 归档施工主册并发布契约 `v5.2` 离线资产门禁校准：消除 `120 KiB` 原始 GLB 与 `650 KiB` 含浮点环境总量的算术冲突，区分闭合壳体与开放贴花几何判据，并将 R3/R5 运行时门禁从 R2 入库阻断中解耦 | `docs/plan/rust-webgpu-refactor-plan.md`（原 `v1-rust-webgpu-refactor-plan.md`）、`docs/plan/contracts.v5-nextgen.md`、`docs/README.md` | 纯文档基线提交；既有 `pnpm -r test`（含契约漂移守卫）、`cargo test --workspace --locked` 与 `npm run build:check` 全绿 |
 | **R2-1** | 建立 `packages/asset-pipeline` 网格与贴花烘焙器：复用 `build-car-asset.mjs` 全部 2026 F1 曲面放样与翼型扫掠方程，离线完成法向感知三平面 UV 分裂、MikkTSpace `TANGENT` 生成、`aZoneId`（`0..6` 共 7 类变形区映射至 9 个命名核心车身网格，保留 4 个 `envelope-*` 闭合包络名）写入；将 `20-car.js` 运行时执行的 18 处 `makeConformingPatchGeometry` 拉花/字标贴花（`rear-wing-decal` 保持活动襟翼局部节点坐标，不并入静态尾翼）及 4 处非贴花 `Raycaster` 表面附着件（后底板拉杆、车鼻皮托管、侧箱与引擎盖散热百叶窗）统一完成离线烘焙或解析锚点导出，产出启用 `EXT_meshopt_compression` + `KHR_mesh_quantization` 的标准 `fs01-2026-car.glb` | `packages/asset-pipeline/src/mesh-baker.mjs` | ① **分类几何健康**：9 个 `closedShell` 分裂/量化前源流形 100% 水密且 `signedVolume > 0`，导出 `.glb` 上 `0` 退化面、法向/切线单位有限、`0` 倒置面、`0` 跨轴撕裂 UV 三角；`decalPatch` 断言离线投射 `rayMisses === 0`、朝外法向一致、`0` 埋入顶点；<br>② **双层体积门禁**：`fs01-2026-car.glb` 原始字节 **`<= 600 KiB`** 且 `gzip -9` **`<= 280 KiB`**；<br>③ **解码性能**：固定参考 runner 预热后 30 次测 GLB 解析 + Meshopt 缓冲区解码 **`p95 < 5.0 ms`**；<br>④ **离线参数矩阵变形探针**：合法尺寸矩阵下 `rearBodyGapMm === 0`、`rearWingPylonOverlapMm === 0`、`floorWheelPenetrations === 0`（含 `0°/±18°` 转向）、`bargeboardMaxAbsZ <= frontWingMaxAbsZ + 1e-4`、贴花 `0` 埋入 |
 | **R2-2** | 离线纹理、POT 图集与确定性软灯箱环境烘焙器：覆盖 `10-scene.js`（14 项）与 `20-car.js`（11 项）全部 25 项程序化贴图及新增双层斜纹碳纤维 PBR 贴图（允许将字标/铭牌合并为 2 的幂次 POT 拉花图集以消除 `512×96` / `512×384` / `512×192` NPOT mip 对齐边界，并将线性粗糙度/金属度/各向异性合并通道打包），基于仓库自带开源字体与纯 CPU 渲染器编码 `.ktx2`（法向/高精刻度/字标图集用 `UASTC + Zstd`，漫反射用 `ETC1S` 或 `UASTC + Zstd`），同时由纯 CPU 确定性积分产出软灯箱 HDR PMREM 环境资产（`studio-env.ktx2` 或支持原生 `DecompressionStream` 解压的压缩 `studio-env.bin`）与 `manifest.v1.json` | `packages/asset-pipeline/src/texture-baker.mjs`、`packages/asset-pipeline/src/verify-assets.mjs` | ① **磁盘总预算**：全部 `.ktx2` + `studio-env` + `manifest.v1.json` 合计 **`<= 1,400 KiB`**；<br>② **LDR 显存压缩率**：LDR `.ktx2` 按目标桌面（`BC7/BC5/BC3/BC1`）与移动（`ASTC_4x4/ETC2`）压缩格式逐面逐 mip 求和，相对同尺寸同 mip `RGBA8` 基线下降 **`>= 65%`**（浮点 HDR 环境图独立核算）；<br>③ **编码与元数据校验**：KTX2 Header / DFD / `supercompressionScheme`（ETC1S=`1`、UASTC+Zstd=`2`）、sRGB/Linear 色彩空间与 `manifest.v1.json` 全字段断言全绿；<br>④ **可重复构建**：独立输出目录连续构建两次全部产物 `SHA-256` 100% 一致 |
 
@@ -233,13 +233,26 @@ flowchart LR
 
 ---
 
-### 阶段 R5：Tauri v2 跨平台桌面封装、全量验收切换与 `v1.0.0` 收口（`apps/desktop` & Cutover）
+### 阶段 R5：Tauri v2 跨平台桌面封装、全量验收切换与 `v0.8.0` 重构收口（`apps/desktop` & Cutover）
 
 | 批次 | 工作内容 | 涉及主要模块 | 出口验收门禁 |
 | --- | --- | --- | --- |
 | **R5-1** | 搭建 `apps/desktop`（Tauri v2）：将 `crates/fs01-physics` 原生链接至 Tauri Rust 宿主，通过二进制 `ipc::Channel` 暴露原生 `rayon` 扫掠、原生文件保存/打开对话框（`.parquet` / `.csv` / `.fs01replay`），并支持将底部示波坞弹出为独立副屏原生窗口 | `apps/desktop/src-tauri/*` | Linux / macOS / Windows 编译通过，最终安装包体积 **`<= 10 MB`**（`MB = 1,000,000`）；冷启动至 `fs01-app-ready` 耗时 **`<= 300 ms`**（10 次最差值亦须通过） |
 | **R5-2** | 端到端自动化验证体系与离线能力收口：配置 `apps/web` PWA Service Worker 离线缓存；建立 Playwright 无头浏览器套件覆盖 UI 无障碍、相机/剖视包络、回放定格、Carpet Plot 扫掠、WebGPU/WebGL2 视觉稳定性与生命周期内存斜率门禁 | `apps/web/e2e/*`、CI 工作流 | 全套 Rust/对拍/前端/Playwright E2E 与参考 runner 性能门禁 **100% 绿灯**；阻断外网状态下 warmed Web PWA 与 Tauri 桌面端核心功能完整可用 |
-| **R5-3** | `v1.0.0` 正式切换、文档同步与旧链归档：归档旧版拼接脚本 `tools/build.mjs` 与 `src/js/*`（保留黄金测试向量文件供长期回归）；同步更新根 `README.md`、`DESIGN.md`、[`docs/README.md`](../README.md) 并采集次世代预览图；冻结 `v1.1.0`（原 P4）扩展口 | `README.md`、`DESIGN.md`、`docs/*` | 全仓构建、Rust 测试、前端测试、桌面端冒烟与文档门禁一次性通过 |
+| **R5-3** | `v0.8.0` 次世代架构正式切换（版本号维持 `0.8.0` 不升 `v1.0.0`）、Node LTS 工具链解耦升级、旧链归档与文档同步：① 归档旧版单文件拼接脚本 `tools/build.mjs`、`tools/check-build.mjs`、`src/js/*` 与根单页 `index.html`（保留黄金测试向量文件供 `fs01-parity-cli` 长期回归），退役旧 `deflateRawSync` 字节锁链条；② 按契约 §14.2 先行完成契约修订，将 `packages/asset-pipeline` 的宿主 `node:zlib` 压缩替换为锁版本确定性实现，并在**零门禁放宽**前提下将运行时基线从即将 EOL 的 Node 22 切换至新一代 Node LTS；③ 同步更新根 `README.md`、`DESIGN.md`、[`docs/README.md`](../README.md) 并采集次世代预览图，冻结后续 `0.9.0+`（原 P4）扩展口 | `docs/plan/contracts.v5-nextgen.md`、`packages/asset-pipeline/*`、`package.json`、`.nvmrc`、`.github/workflows/ci.yml`、`README.md`、`DESIGN.md`、`docs/*` | 全仓构建、R2 跨受支持 LTS 确定性复建（23/23 `SHA-256` 全等）、Rust 对拍、前端测试、Playwright E2E、桌面端冒烟与文档门禁在新 LTS CI 基线下一次性通过 |
+
+#### R5 Node LTS 切换与确定性门禁保真细则
+
+1. **阶段时机与冻结纪律（`R3–R4` 按兵不动，`R5-3` 顺势收口）**：
+   - 在 `R3`、`R4` 及 `R5-1/R5-2` 推进期间，继续维持现行 `Node 22.22.1` 基线与 `v5.2` 门禁不变，不在功能批次中顺手切换 Node 版本或重刷双轨资产哈希（仅允许在不改受控产物的前提下补充构建脚本宿主 Node 主版本前置防呆提示）。
+   - 选择 `R5-3` 执行切换，使旧版 `18-car-asset.js` / `index.html` 的 `node:zlib`（`deflateRawSync`）字节门禁随旧链归档自然退役，避免为旧单页产物重复维护新 Node 基线。
+   - **排期兜底触发器**：鉴于 Node 22 将于 **`2027-04-30` 正式 EOL**，若 `R3/R4` 周期拉长预计无法在该日期前进入 `R5-3`，则在 **`R3` 验收完毕、`R4` 启动前的阶段边界**单独插入一个纯工具链与契约校准批次先行完成下述解耦与 LTS 迁移，严禁与业务功能 PR 混提。
+2. **解耦宿主 `node:zlib` 而非放宽门禁**：
+   - **保持全部质量与确定性门禁 100% 严苛度不变**：GLB/纹理/环境体积上限、LDR 显存降幅、几何水密/贴花净空、81 组尺寸矩阵以及 `verify:deterministic` 双独立目录与入库 `assets/` 逐文件 `SHA-256` 全等断言均**不予放宽**。
+   - 将 `packages/asset-pipeline`（`common.mjs` 的 `gzip9` 与 `environment-baker.mjs` 的 `studio-env.bin` 封装）从随 Node 大版本漂移的内置 C++ `node:zlib` 替换为 `pnpm-lock.yaml` 精确锁定的纯 JS/WASM 确定性 `gzip` 实现（固定压缩级别、`mtime = 0`、`OS = 3`）；同时将 `computeSourceHash()` 与 `manifest.v1.json#toolVersions` 从根 `package.json#engines.node` 字符串解耦（改为锁定烘焙器与确定性压缩器包版本），确保不同受支持 Node LTS 主版本下重建结果逐字节一致。
+3. **“开发范围放宽 + CI/烘焙单点锁定”双层版本策略**：
+   - **日常开发与测试范围放宽**：根 `package.json#engines.node` 由单点补丁号 `"22.22.1"` 调整为受支持的主流 LTS 语义范围（如 `">=24.0.0 <27"`，覆盖 Node 24 LTS 与 Node 26 Active LTS；任何过渡期下限亦不得低于 `22.15.0`，以满足 `verify-assets.mjs` 的 `zstdDecompressSync` 与浏览器套件全局 `WebSocket` API 下限）。
+   - **标准参考环境继续单点锁定**：`.nvmrc` 与 `.github/workflows/ci.yml` 统一升级并固定至新一代 LTS 明确版本（Node 24 LTS 或 Node 26 Active LTS），配合包管理器配置（如 `.npmrc` / `pnpm` 引擎约束）或构建入口校验防止本地误用未受支持运行时。
 
 ---
 
@@ -247,7 +260,7 @@ flowchart LR
 
 详细测量定义与参考硬件约束见 [`contracts.v5-nextgen.md`](contracts.v5-nextgen.md) §12–§13：
 
-| 维度 | 指标项 | `v0.8.0` 单文件 HTML 现状 | `v1.0.0`（方案 B）冻结门禁 | 阻断阶段 |
+| 维度 | 指标项 | `v0.8.0` 单文件 HTML 现状 | `v0.8.0`（方案 B 重构目标）冻结门禁 | 阻断阶段 |
 | --- | --- | --- | --- | --- |
 | **加载与体积** | 首屏冷启动可交互时间（TTI，本地/高速网） | `~650–1,400 ms`（含 `>= 480 ms` 强制等待 + 同步烘焙） | **Web `<= 220 ms` / Tauri 桌面 `<= 300 ms`** | R4 / R5 |
 | **加载与体积** | 物理引擎净荷体积 | `~320 KB` 未压缩内联源码 | **`.wasm` `wasm-opt -O3` 后 `gzip <= 120 KiB`**（R1.1 实测 `119.6 KiB` ✓） | R1 |
@@ -282,3 +295,4 @@ flowchart LR
 | **RSK-03** | 静态网页托管环境缺少 COOP/COEP 响应头导致 `SharedArrayBuffer` 禁用 | 部署至不支持自定义安全头的简易静态服务器 | 已于 R1 闭环：`FrameTransportBuffer` 自动检测 `crossOriginIsolated`，无缝切换 SAB 三重缓冲与预分配双缓冲 `Transferable` 移交 |
 | **RSK-04** | 集成显卡或移动设备在高分辨率开启 GTAO + Bloom 时 GPU 帧耗偏高 | 4K 笔记本核显或手机横屏运行实验台 | 在 `view` 层内置三档渲染预设（`ultra` / `balanced` / `performance`），支持自动调节 DPR 上限与半分辨率后处理 |
 | **RSK-05** | 多平台离线烘焙结果因系统字体或 GPU 光栅差异漂移 | Linux CI 与 macOS/Windows 开发机重跑资产烘焙 | 仓库内置开源字体文件，采用纯 Node/CPU 确定性光栅与软灯箱环境积分，配合单线程确定性 BasisU/Meshopt 编码参数，确保双目录构建 `SHA-256` 逐字节一致 |
+| **RSK-06** | 宿主 Node 大版本迭代引发内置 `zlib` 压缩字节漂移，及 Node 22 临近 EOL（`2027-04-30`） | 开发机在 Node 24/26 下重建资产导致门禁失配（如 `R2-F01`），或长期停留在 EOL 运行时阻碍依赖安全升级 | `R3–R4` 维持 `Node 22.22.1` 基线冻结；于 `R5-3`（若排期跨 `2027-04-30` 则前移至 `R3/R4` 阶段边界）将离线管线 `gzip` 替换为锁版本确定性实现并解耦 `engines.node` 源码哈希，在不放宽 `SHA-256` 门禁的前提下放宽开发 `engines` 范围并将 CI 迁至 Node 24/26 LTS |

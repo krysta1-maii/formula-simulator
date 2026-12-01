@@ -20,7 +20,7 @@ import { ZONE_IDS, ZONE_NAMES } from '../src/deformation.mjs';
 import { CAR_SOURCES, SCENE_SOURCES } from '../src/raster.mjs';
 
 const contract = readFileSync(join(REPO_ROOT, 'docs/plan/contracts.v5-nextgen.md'), 'utf8');
-const plan = readFileSync(join(REPO_ROOT, 'docs/plan/v1-rust-webgpu-refactor-plan.md'), 'utf8');
+const plan = readFileSync(join(REPO_ROOT, 'docs/plan/rust-webgpu-refactor-plan.md'), 'utf8');
 const generator = readFileSync(join(REPO_ROOT, 'tools/build-car-asset.mjs'), 'utf8');
 const car = readFileSync(join(REPO_ROOT, 'src/js/20-car.js'), 'utf8');
 const scene = readFileSync(join(REPO_ROOT, 'src/js/10-scene.js'), 'utf8');
