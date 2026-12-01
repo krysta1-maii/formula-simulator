@@ -1151,26 +1151,57 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 
 ## 12. 离线资产契约与自动门禁（v5.2 / R2-0 校准）
 
-### 12.1 产物和坐标
+### 12.1 产物、坐标与 R3 消费线协议
 
-资产管线只写受控 `.glb/.ktx2/studio-env.{bin,ktx2}/manifest.v1.json`，客户端不得运行时烘焙。glTF 使用米、弧度、右手 FS 坐标（`+X` 车头、`+Y` 上、`+Z` 右），节点层级、局部枢轴与图元角色（`closedShell | decalPatch | detailMesh`）由 `manifest.v1.json` 明确。材质严格区分 `sRGB`（BaseColor/Emissive/拉花图集）与 `linear`（Normal 及允许通道合并打包的 Roughness/Metallic/Anisotropy）。允许将多张高 DPI 字标/铭牌合并为 2 的幂次（POT）图集以消除 NPOT mip 4×4 块对齐边界；离线烘焙必须使用仓库自带开源字体与纯 CPU 确定性光栅/软灯箱积分算法，禁止依赖宿主系统字体或 GPU 驱动光栅。环境包允许采用 `KTX2`（`RGB9E5` / `RGBA16F` + Zstd）或支持浏览器原生零依赖 `DecompressionStream` / Node `zlib` 解压的受控压缩 `studio-env.bin`。
+资产管线只写受控 `.glb/.ktx2/studio-env.{bin,ktx2}/manifest.v1.json`，客户端不得运行时烘焙。glTF 使用米、弧度、右手 FS 坐标（`+X` 车头、`+Y` 上、`+Z` 右），节点层级、局部枢轴与图元角色（`closedShell | decalPatch | detailMesh`）由 `manifest.v1.json` 的 `nodes` 明确（不维护冗余的顶层 `attachments` 数组）。材质严格区分 `sRGB`（BaseColor/Emissive/拉花图集）与 `linear`（Normal 及允许通道合并打包的 Roughness/Metallic/Anisotropy）。允许将多张高 DPI 字标/铭牌合并为 2 的幂次（POT）图集以消除 NPOT mip 4×4 块对齐边界；离线烘焙必须使用仓库自带开源字体与纯 CPU 确定性光栅/软灯箱积分算法，禁止依赖宿主系统字体或 GPU 驱动光栅。环境包允许采用 `KTX2`（`RGB9E5` / `RGBA16F` + Zstd）或支持浏览器原生零依赖 `DecompressionStream` / Node `zlib` 解压的受控压缩 `studio-env.bin`。
 
-`manifest.v1.json` 记录每个产物的 `sha256/bytes/gzipBytes(仅GLB)/sourceHash/toolVersions/primitiveRole/vertexCount/triangleCount/textureDimensions/mipLevels/gpuFormat/sRGB`。所有 URL 必须为同源本地资源；禁止 CDN、远程字体、远程 HDR 或在线转码。
+**GLB 量化、变形与贴花消费契约（R2.1 冻结）**：
+
+1. **`KHR_mesh_quantization` 前置解量化**：`quantize({ quantizationVolume: 'mesh' })` 为各网格节点写入独立 `translation`/`scale` 并以 `INT16 normalized` 存储 `POSITION`。R3 TSL 顶点着色器必须先乘节点解量化矩阵 `node.getMatrix()` 还原米制坐标，再执行参数化变形（清单记录于 `sourceStats.positionDequantization`）。
+2. **分角色 `uvQuantization` 规则**（`sourceStats.uvQuantizationByRole`）：
+   - `closedShell`：固定可逆三平面量化 `originalUV = storedUV * 16 - 8`（`scale: [16, 16], offset: [-8, -8]`）；
+   - `decalPatch`：`scale: [1, 1], offset: [0, 0]`，导出为 glTF 标准顶向下 `TEXCOORD_0.y = 1 - v`（`uvTopDown: true`），使 `atlasUV = uv * uvSize + uvTopLeft` 与顶左 KTX2 严格对齐；
+   - `detailMesh`：逐节点动态 AABB 量化，R3 按各节点清单中的 `uvQuantization.scale/offset` 还原（GLB 不启用 `KHR_texture_transform`）。
+3. **七变形区、专用分区与切线变换**：标准 `_ZONE_ID`（`aZoneId`，未归一化 `UNSIGNED_BYTE` / `5121`）取 `0..6`（`front`/`rear`/`bodyRearBridge`/`gearbox`/`frontSpan`/`rearSpan`/`bridge`），并冻结两项专用分区值与切线变换规则：
+   - `zoneId = 255`（`rearWingFlap2Local`）：`rear-wing-decal` 声明 `coordinateSpace: "rear-wing-flap2-local"`、`parentNode: "rear-wing-flap2"`、`deformationMode: "rear-wing-flap2-local"`；清单于 `activeNodes` 及节点 `activePivot` 冻结 `rear-wing-flap2` 枢轴元数据与完整世界变换公式（`basePosition: [-2.248, 0.872, 0]`、`baseAngle: -0.34`、`aeroScale: 0.88`、`localDeformationRule: "z*=rearSpanScale"`，`p_world = T([basePosition[0] + dRear, basePosition[1], basePosition[2]]) · Rz(baseAngle + aeroAngle * aeroScale) · diag(1, 1, rearSpanScale) · p_local`），局部系仅沿 Z 缩放，不得沿旋转后的局部 X 叠加 `dRear`；
+   - `zoneId = 254`（`dual:bridge+bodyRearBridge`）：`rear-floor-stays` 声明 `deformationMode: "dual-anchor-sweep"`，携带逐顶点 `_ZONE_WEIGHT`（`SCALAR`、`FLOAT` / `5126`、4 字节步长、`w ∈ [0, 1]`，`0 = stayA(bridge)`，`1 = stayB(bodyRearBridge)`）与 `dualZone` 完整双锚点/局部标架/位置/法线/切线变换公式（含 `stayA` `zInsetM = -0.004`、`stayB` `refAbsZ = 0.3674762547016144`、`upHint = [0, 1, 0]`）；
+   - 切线随变形雅可比同步变换（`deformTangent`）：$t' = \mathrm{normalize}(J t - (n' \cdot J t) n')$，保持 handedness $w$。
+4. **贴花渲染提示与百叶形变边界**：7 组文字贴花（`atlasBinding !== null`）在 GLB 材质声明 `alphaMode: "BLEND"`，并在清单 `renderHints` 给出 `alphaMode: "BLEND"`、`blendMode: "straight-alpha"`（`SRC_ALPHA, ONE_MINUS_SRC_ALPHA`）、`premultipliedAlpha: false`、`depthWrite: false`、`polygonOffset: { factor: -1, units: -1 }`；11 组非文字涂装贴花（`atlasBinding: null`）声明 `alphaMode: "OPAQUE"`、`depthWrite: true`、`polygonOffset: { factor: -1, units: -1 }`。`sidepod-louvers`（22 片）与 `engine-cover-louvers`（20 片）作为 `bodyRearBridge` 连续 `detailMesh` 随车身纵向拉伸（`deformationApproximation: { mode: "bodyRearBridge-continuous", boundMm: 7.0 }`，极限轴距 `L = 3.90 m` 下相对原刚体放置最大偏离 `<= 7.0 mm`），属明确接受的 R2/R3 几何近似边界。
+
+**纹理、图集与碳纤维 PBR 消费契约（R2.1 冻结）**：
+
+- 全部 20 张 `.ktx2` 统一保持 glTF 顶左纹素布局（`isYFlip: false`），并在清单显式写入 `texelOrigin: "top-left"` 与 `flipY: false`；对于**非 GLB 运行时程序化网格**（如 `steeringOled`、`vernierDial`、`baseGauge`、`tyreSidewall`、`tyreSidewallSub`、`padPlate`）若沿用传统底向上 UV，由于压缩 KTX2 不支持 `flipY = true`，R3 消费时**必须显式执行 V 轴翻转 `v' = 1.0 - v`**（在网格 UV 生成阶段或着色器采样阶段完成）。7 张双轴平铺纹理（`asphalt`/`provingGround`/`carbon`/`carbonBump`/`rubber`/`rubberBump`/`radiatorCore`）统一输出 `sampler.wrapS = wrapT = "repeat"`，`torsionStripe` 沿周向保持 `wrapS = "repeat"` / `wrapT = "clamp-to-edge"`，其余为 `"clamp-to-edge"`。
+- `decalAtlas.ktx2`（`1024×2048` POT，UASTC+Zstd）合并同构左右侧箱标为单一 `sidepod-26`，共 8 个子区，全部满足 `>= 16 px` 外边距与 `>= 32 px` 区间隔离带（4×4 块对齐、零边界裁切），清单输出 `sourceWidth`/`sourceHeight`、打包后区域尺寸、`uvTopLeft`、`uvSize`、半纹素内缩 `uvClamp`、`gutterPx: 16`、`maxSafeMipLevel: 4` 与 `uvTransform: "uv*uvSize+uvTopLeft"`。
+- `carbonNormal.ktx2` 采用 Linear UASTC+Zstd，`gpuFormat: { desktop: "BC7", mobile: "ASTC_4x4" }`（与 UASTC RGB DFD 及 Three.js r180 `KTX2Loader` 实测路径一致），`isNormalMap: true`，遵循 glTF 2.0 §3.9.3.1 OpenGL 法线约定 `normalYConvention: "opengl"`（`+Y = up`），采用与 `carbon`/`carbonBump` 同源的 `cell = 16` 单频织纹高度场。
+- `carbonPbr.ktx2` 采用 Linear UASTC+Zstd，通道排布为 `R = anisotropy`、`G = roughness`、`B = metallic`、`A = unused`（`pbrEncoding: "gltf-roughness-g-metallic-b-anisotropy-r"`、`valueSpace: "absolute"`），直接兼容 glTF/Three.js `roughnessMap`（`.g`）与 `metalnessMap`（`.b`）；其中 `metallic ∈ [0.06, 0.10]`（对应原碳纤维 `0.08`）、`roughness ∈ [0.24, 0.51]`，同源 `cell = 16` 织纹。
+
+**`studio-env.bin` 二进制线协议与 Three.js r180 WebGPU 消费契约（R2.1 冻结）**：
+
+- **封装与字节布局（`wireProtocol`）**：外层为 RFC 1952 `gzip`（固定 `mtime = 0`、Unix `OS = 3`），解压载荷依次为：
+  1. Offset `0..7`：8 字节 ASCII 魔数 `"FS01ENV1"`；
+  2. Offset `8..11`：`uint32LE` 头字节长度 `headerLen`；
+  3. Offset `12..12+headerLen-1`：UTF-8 JSON 头（含 `wireProtocol`、`sphericalHarmonics`、`webgpuConsumer` 等元数据）；
+  4. 补零填充至 4 字节对齐边界（`dataAlignment: 4`）；
+  5. `6,291,456 B`（`768 × 1024 × 4 × 2 B`）`RGBA16F` Float16 CubeUV 数据（`layout: "three-r149-cubeuv-full-texture-bottom-up"`，面序 `['+X','+Y','+Z','-X','-Y','-Z']`，`+Y` 顶棚灯箱亮度严格大于 `-Y` 地面反光，Alpha 恒为 Float16 `1.0` / `0x3c00`，7-bit 显式尾数舍入并做 `0x7bff` 饱和钳制）；
+  6. 紧接于数据偏移 `6,291,456` 的 `108 B`（`9 × 3 × 4 B`）`Float32LE` 二阶三带 9 系数 RGB 球谐（`layout: "coefficient-major-RGB"`，物理量语义明确为 `quantity: "radiance"`，非余弦核卷积后 irradiance）。
+- **Three.js r180 `WebGPURenderer` 消费规则（`webgpuConsumer`）**：解压后以 `DataTexture` 上传（`RGBAFormat`、`HalfFloatType`、`colorSpace = 'linear-srgb'`、`mapping = CubeUVReflectionMapping`、`flipY = false`、`generateMipmaps = false`、`minFilter = magFilter = LinearFilter`、`cubeUvTexelWidth = 1/768`、`cubeUvTexelHeight = 1/1024`、`cubeUvMaxMip = 8`）；**必须设置 `texture.isPMREMTexture = true` 且遵循 `forbidPMREMNode: true`**——**严禁**将此纹理直接挂入 `scene.environment` 或 `material.envMap` 经 r180 内置 `PMREMNode` 消费（因 `PMREMNode.setup` 会无条件执行 `uvNode.y.negate()` 导致光照上下倒置）；R3 必须通过自定义 TSL `environmentNode` 直接以世界方向调用 `textureCubeUV`（`orientation: "world-y-up"`、`samplingMode: "tsl-textureCubeUV-world-dir"`，不翻转 `sampleDir.y`），并在 R3 自动化断言 `+Y` 采样命中顶棚亮灯箱。
+
+`manifest.v1.json` 记录每个产物的 `sha256/bytes/gzipBytes(仅GLB)/sourceHash/toolVersions/primitiveRole/vertexCount/triangleCount/textureDimensions/mipLevels/gpuFormat/sRGB` 及上述消费契约字段。所有 URL 必须为同源本地资源；禁止 CDN、远程字体、远程 HDR 或在线转码。
 
 ### 12.2 离线资产门禁（R2 阻断）与关联下游运行门禁（R3 / R5 阻断）
 
 | 门禁 | 冻结阈值 | 阻断阶段 | 自动验证方法 |
 | --- | --- | --- | --- |
 | 车身GLB体积 | 原始 `.glb <= 600 KiB` 且 `gzip -9 <= 280 KiB` | R2-1 | 启用 `EXT_meshopt_compression` + `KHR_mesh_quantization`；精确字节数，`KiB = 1024` |
-| 分件、变形区与表面附着件 | 9个命名核心车身网格（保留4个`envelope-*`名）+ `aZoneId ∈ 0..6`（7变形区）；18处贴花与4处表面附着件全离线化 | R2-1 | 解析 GLB 节点/图元与 `_ZONE_ID`；后底板拉杆、车鼻皮托管、侧箱/引擎盖百叶窗完成离线烘焙或解析锚点导出；`rear-wing-decal` 保持活动襟翼局部节点坐标 |
-| 分类几何健康 | `closedShell` 源流形100%水密且 `signedVolume > 0`，导出0退化面、0倒置面、0跨轴撕裂UV；`decalPatch` 0投射漏点、0埋入 | R2-1 | `closedShell` 在分裂/量化前验水密半边配对与正体积，导出 `.glb` 验法向/切线单位有限、`dot(n_face, n_vert_avg) > 0` 与三平面同轴 UV；`decalPatch` 豁免闭合体积与外周边界配对，验 `rayMisses === 0`、朝外法向与正偏移净空 |
-| 切线/分区属性 | MikkTSpace `TANGENT`、预分裂 `TEXCOORD_0`、`_ZONE_ID` (`aZoneId`) 齐全 | R2-1 | accessor 长度、4字节对齐 stride、有限性与 `aZoneId` 白名单（`0..6`）断言 |
-| Meshopt解码 | `< 5.0 ms` | R2-1 | 固定参考 runner 预热 `MeshoptDecoder` 后 30 次测 GLB 容器解析 + 顶点/索引缓冲区解码 `p95`，另报冷 decoder 首次值（不含 Three.js 场景对象分配与 GPU 上传） |
+| 分件、变形区与表面附着件 | 9个命名核心车身网格（保留4个`envelope-*`名）+ `aZoneId ∈ 0..6`（7变形区，另冻结专用分区 `254`/`255`）；18处贴花与4处表面附着件全离线化 | R2-1 | 解析 GLB 节点/图元、`_ZONE_ID` 与 `_ZONE_WEIGHT`；后底板拉杆（双锚点 `zoneId=254`）、车鼻皮托管、侧箱/引擎盖百叶窗完成离线烘焙导出；`rear-wing-decal` 保持 `rear-wing-flap2` 活动襟翼局部节点坐标（`zoneId=255`） |
+| 分类几何健康 | `closedShell` 源流形100%水密且 `signedVolume > 0`，导出0退化面、0倒置面、0跨轴撕裂UV；`decalPatch` 0投射漏点、0埋入；`detailMesh` 0退化面、0倒置面、切线正交且锚点误差达标 | R2-1 | `closedShell` 在分裂/量化前验水密半边配对与正体积，导出 `.glb` 验法向/切线单位有限、`dot(n_face, n_vert_avg) > 0` 与三平面同轴 UV；`decalPatch` 豁免闭合体积与外周边界配对，验 `rayMisses === 0`、朝外法向及相对量化宿主壳体的真实正净空（`quantizedBuriedVertices === 0`）；`detailMesh` 验实几何存在（4 类无绕过）、非零有限包围盒、0退化/倒置面、`max|N·T| <= 0.05` 及双锚点拉杆 `<= 0.5 mm` 读回误差 |
+| 切线/分区属性 | MikkTSpace `TANGENT`、预分裂 `TEXCOORD_0`、`_ZONE_ID` (`aZoneId`) 齐全 | R2-1 | accessor 长度、原始类型/非归一化校验、`EXT_meshopt_compression` 与未压缩 `bufferView` 4字节对齐 stride/offset、`max|N·T| <= 0.05` 及 `aZoneId` 白名单（`0..6` 及 `254`/`255`）与节点一致断言 |
+| Meshopt解码 | `< 5.0 ms` | R2-1 | 固定参考 runner 预热 `MeshoptDecoder` 后测 GLB 容器解析 + 顶点/索引缓冲区解码 `p95`，另报冷 decoder 首次值（不含 Three.js 场景对象分配与 GPU 上传） |
 | 纹理与环境总量 | 全部 `.ktx2`（覆盖25项程序化贴图及新增碳纤维PBR通道）+ `studio-env` + `manifest <= 1,400 KiB` | R2-2 | 白名单递归求和精确磁盘字节（`KiB = 1024`），不含 `.glb`/decoder/WASM |
-| LDR显存下降 | LDR `.ktx2` 同尺寸同 mip 相对 `RGBA8` 基线 `>= 65%` | R2-2 | 按标准桌面（`BC7/BC5/BC3/BC1`）与移动（`ASTC_4x4/ETC2`）目标压缩格式逐面逐 mip 求和；浮点 HDR `studio-env` 独立核算不混入 LDR `RGBA8` 分母；无硬件块压缩的虚拟化软件光栅环境豁免运行时压缩格式断言 |
-| 编码选择 | 法向/高精刻度/字标图集用 `UASTC+Zstd`；漫反射用 `ETC1S` 或 `UASTC+Zstd` | R2-2 | KTX2 header/DFD/`supercompressionScheme`（ETC1S=`1` BasisLZ，UASTC+Zstd=`2` ZSTD）及 sRGB/Linear 断言；允许线性粗糙度/金属度/各向异性合并通道打包 |
-| 可重复构建 | 两次产物 `SHA-256` 完全一致 | R2-1 / R2-2 | 仓库自带字体 + 纯 CPU 确定性烘焙 + 单线程确定性编码参数，独立输出目录逐项 hash 对比 |
-| 参数矩阵变形与包络 | 合法尺寸下0接缝、0底板/翼柱穿模、0贴花埋入；内部悬架越界 `= 0` | R2-1（离线）/ R3-2（浏览器） | R2-1 离线运行 TSL 同构解析变形探针遍历尺寸矩阵，断言 `rearBodyGapMm === 0`、`rearWingPylonOverlapMm === 0`、`floorWheelPenetrations === 0`（含 `0°/±18°` 转向）、`bargeboardMaxAbsZ <= frontWingMaxAbsZ + 1e-4`（保留分件间设计水密套叠裙边）；内部悬架 `outside === 0` 浏览器 `scene probe` 于 R3-2 阻断 |
+| LDR显存下降 | LDR `.ktx2` 同尺寸同 mip 相对 `RGBA8` 基线 `>= 65%` | R2-2 | 按标准桌面（`BC7/BC5/BC3/BC1`）与移动（`ASTC_4x4/ETC2`）目标压缩格式逐面逐 mip 独立查表求和；浮点 HDR `studio-env` 独立核算不混入 LDR `RGBA8` 分母；无硬件块压缩的虚拟化软件光栅环境豁免运行时压缩格式断言 |
+| 编码选择 | 法向/高精刻度/字标图集用 `UASTC+Zstd`；漫反射用 `ETC1S` 或 `UASTC+Zstd` | R2-2 | KTX2 header/DFD/`supercompressionScheme`（ETC1S=`1` BasisLZ，UASTC+Zstd=`2` ZSTD）、POT/完整 mip 链、Zstd/BasisLZ 可解压性、DFD Alpha 与 `sampler.wrap` / `texelOrigin` / sRGB 双向断言；允许线性粗糙度/金属度/各向异性合并通道打包 |
+| 可重复构建 | 两次产物 `SHA-256` 完全一致（且与仓库已提交资产目录一致） | R2-1 / R2-2 | 仓库自带字体 + 纯 CPU 确定性烘焙 + 单线程确定性编码参数，在锁定 OS/架构 + Node `22.22.1` + `pnpm-lock.yaml` 环境下双独立进程重建并逐项比对已提交目录 `SHA-256` |
+| 参数矩阵变形与包络 | 合法尺寸下0接缝、0底板/翼柱穿模、0贴花埋入；内部悬架越界 `= 0` | R2-1（离线）/ R3-2（浏览器） | R2-1 离线遍历 81 组尺寸矩阵并同步对烘焙量化读回 GLB 执行变形对拍，断言 `rearBodyGapMm === 0`、`rearWingPylonOverlapMm === 0`、`floorWheelPenetrations === 0`（含 `0°/±18°` 转向）、`floorStayMisses === 0`、`rearWingDecalMaxErrMm <= 0.5`、`rearFloorStaysMaxErrMm <= 0.5`、`quantizedDecalBuriedVertices === 0`、`bargeboardMaxAbsZ <= frontWingMaxAbsZ + 1e-4`；内部悬架 `outside === 0` 浏览器 `scene probe` 于 R3-2 阻断 |
 | 零运行时烘焙 | 启动 `Canvas2D` 纹理绘制 `= 0`；首帧运行时 `PMREM = 0`；`buildCar/updateDims Raycaster = 0` | R3-1 / R3-2 | Playwright `initScript` 包装 API 计数（明确豁免按需诊断探针 `sceneProbe` / `suspensionPackagingProbe` 与交互拾取射线） |
 | 断网离线运行 | warmed PWA 和 Tauri 断网核心功能可用 | R5-1 / R5-2 | 阻断外网、离线 reload 和桌面断网 smoke |
 
@@ -1228,4 +1259,4 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 3. **绝对性能依赖固定硬件（v5.1 勘误校准）**，§0 严格标量求值顺序下 `3,072,000 × 2.5 μs / 8 = 960 ms` 与早期 `150 ms` / `600 ms` 存在算术冲突；标量保序合并门禁校准为 6C/12T 参考机 8 线程原生扫掠 `<= 850 ms`（8P 核 `<= 750 ms`）、Web 4-Worker Pool `<= 2200 ms`，生命周期门禁以确定性对象/句柄零增长配合清除 ResourceTiming 干扰后的多轮双次 GC 堆斜率（`< 512 B/轮`）及单会话缓存上限（`<= 128`）校验。
 4. **v0.8快照并非完整检查点**；v5显式补入solverFailureSteps、rackSlope、previousVisual、scheduler和制动温度，回放不能只用144/30显示帧恢复积分。
 5. **历史文档与v0.8源码有旧值差异**，迁移以3ef35ad源码和本文为准，不能回退旧几何或旧heavyBrake时长。
-6. **离线资产预算、拓扑分类与阶段门禁归属（v5.2 / R2-0 校准）**：`v0.8.0` 无 UV/切线/贴花的 9 分件裸 `deflate` 资产已为 `154.27 KiB`，且 `EXT_meshopt_compression` 不含熵编码，补齐三平面分裂 UV、MikkTSpace 切线、`aZoneId`、18 处贴花与 4 处表面附着件后，车身 `.glb` 校准为原始 `<= 600 KiB` 且 `gzip -9 <= 280 KiB`；全仓 25 项程序化贴图离线化（含 POT 拉花图集与通道合并）加确定性压缩软灯箱环境包与 `manifest.v1.json` 总预算校准为 `<= 1,400 KiB`；几何健康区分 `closedShell` 闭合流形与 `decalPatch` 开放贴花片；浏览器零启动烘焙/内部悬架包络与 PWA/Tauri 断网门禁分别归口 R3 与 R5 阻断，确保 R2 纯离线独立闭环。
+6. **离线资产预算、拓扑分类与阶段门禁归属（v5.2 / R2-0 校准；R2.1 消费协议补全）**：`v0.8.0` 无 UV/切线/贴花的 9 分件裸 `deflate` 资产已为 `154.27 KiB`，且 `EXT_meshopt_compression` 不含熵编码，补齐三平面分裂 UV、MikkTSpace 切线、`aZoneId`、18 处贴花与 4 处表面附着件后，车身 `.glb` 校准为原始 `<= 600 KiB` 且 `gzip -9 <= 280 KiB`；全仓 25 项程序化贴图离线化（含 POT 拉花图集与通道合并）加确定性压缩软灯箱环境包与 `manifest.v1.json` 总预算校准为 `<= 1,400 KiB`；几何健康区分 `closedShell` 闭合流形、`decalPatch` 开放贴花片与 `detailMesh` 附着件；R2.1 进一步在 §12.1/§12.2 冻结 `studio-env.bin` 二进制线协议与 WebGPU `PMREMNode` 消费规则、`KHR_mesh_quantization` 前置解量化、三类 `uvQuantization`、`deformTangent`、专用分区 `254`/`255`、碳纤维 PBR/法线约定以及百叶窗 `bodyRearBridge` 连续拉伸边界（`<= 7.0 mm`），不改变任何已冻结的体积、显存或解码耗时门限；浏览器零启动烘焙/内部悬架包络与 PWA/Tauri 断网门禁分别归口 R3 与 R5 阻断，确保 R2 纯离线独立闭环。

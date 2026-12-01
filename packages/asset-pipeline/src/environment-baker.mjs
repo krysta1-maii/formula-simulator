@@ -18,7 +18,11 @@ const MAX_SAMPLES = 20;
 const INITIAL_SIGMA = 0.032;
 const NEAR = 0.1;
 const FAR = 100;
-const MAGIC = Buffer.from('FS01ENV1', 'ascii');
+const MAGIC_TEXT = 'FS01ENV1';
+const MAGIC = Buffer.from(MAGIC_TEXT, 'ascii');
+const EXPLICIT_MANTISSA_BITS = 7;
+const QUANTIZATION_MAX_RELATIVE_ERROR = 2 ** -(EXPLICIT_MANTISSA_BITS + 1); // 0.00390625
+const HALF_FLOAT_MAX_FINITE = 0x7bff; // 65504
 const BACKGROUND = Object.freeze([12 / 255, 19 / 255, 29 / 255]); // r149 legacy Color(hex), no sRGB conversion.
 
 const RECTANGLES = Object.freeze([
@@ -290,16 +294,24 @@ function blur(input, output, lodIn, lodOut, sigma, poleAxis = [0, 1, 0]) {
 
 const floatConversion = new Float32Array(1);
 const integerConversion = new Uint32Array(floatConversion.buffer);
-function float16(value) {
+
+export function float16(value) {
+  if (Number.isNaN(value)) return 0x7e00;
   floatConversion[0] = value;
   const bits = integerConversion[0];
   const sign = (bits >>> 16) & 0x8000;
+  if (value === 0) return sign;
   const exponent = ((bits >>> 23) & 0xff) - 127 + 15;
   const mantissa = bits & 0x7fffff;
   if (exponent <= 0) {
-    if (exponent < -10 || mantissa === 0) return sign;
-    const shifted = (mantissa | 0x800000) >> (14 - exponent);
-    return sign + shifted;
+    if (exponent < -10) return sign;
+    const significand = mantissa | 0x800000;
+    const shift = 14 - exponent;
+    const shifted = significand >>> shift;
+    const roundBit = 1 << (shift - 1);
+    const remainder = significand & ((1 << shift) - 1);
+    const rounded = (remainder > roundBit || (remainder === roundBit && (shifted & 1))) ? shifted + 1 : shifted;
+    return sign | rounded;
   }
   if (exponent >= 31) return sign | 0x7c00;
   let half = sign | (exponent << 10) | (mantissa >>> 13);
@@ -308,15 +320,21 @@ function float16(value) {
   return half;
 }
 
-function packFloat16(buffer) {
+export function packFloat16(buffer) {
   const bytes = new Uint8Array(buffer.length * 2);
   const view = new DataView(bytes.buffer);
-  // Six explicit mantissa bits bound the relative quantization error below 2^-7.
-  // This is intentional, documented lossy storage, not a lossless Float16 claim.
+  // Seven explicit mantissa bits bound relative quantization error below 2^-8 (0.390625%)
+  // while keeping studio-env.bin gzip9 within the 1,400 KiB non-GLB asset budget.
+  // Saturation at 0x7bff (65504) prevents rounding carry overflow to +Infinity.
+  const dropBits = 10 - EXPLICIT_MANTISSA_BITS;
+  const roundBias = 1 << (dropBits - 1); // 4
+  const keepMask = (~((1 << dropBits) - 1)) & 0x7fff; // 0x7ff8
   for (let i = 0; i < buffer.length; i += 1) {
     const half = float16(buffer[i]);
-    const quantized = (half & 0x8000) | (((half & 0x7fff) + 8) & 0x7ff0);
-    view.setUint16(i * 2, quantized, true);
+    const sign = half & 0x8000;
+    const magnitude = half & 0x7fff;
+    const quantized = Math.min(HALF_FLOAT_MAX_FINITE, (magnitude + roundBias) & keepMask);
+    view.setUint16(i * 2, sign | quantized, true);
   }
   return bytes;
 }
@@ -367,8 +385,11 @@ export function createEnvironment() {
   }
   const sh = sphericalHarmonics(target);
   const cubeUvBytes = packFloat16(target);
-  const shBytes = new Uint8Array(sh.byteLength);
-  new Float32Array(shBytes.buffer).set(sh);
+  const shBytes = new Uint8Array(sh.length * 4);
+  const shView = new DataView(shBytes.buffer);
+  for (let i = 0; i < sh.length; i += 1) {
+    shView.setFloat32(i * 4, sh[i], true);
+  }
   const levels = CUBE_UV_SIZE_LODS.map((size, lod) => ({ lod, size, sigma: CUBE_UV_SIGMAS[lod], ...lodRect(lod) }));
   const algorithm = {
     name: 'cpu-ray-lightformer-three-r149-cubeuv-spherical-gaussian',
@@ -391,14 +412,58 @@ export function createEnvironment() {
     background: [...BACKGROUND],
     colorManagement: 'three-r149-legacy-hex-components-as-linear',
     sphericalHarmonicsSamples: 4096,
-    storageQuantization: 'rgba16f-round-to-nearest-6-explicit-mantissa-bits',
-    explicitMantissaBits: 6,
-    quantizationMaxRelativeError: 0.0078125
+    storageQuantization: 'rgba16f-round-to-nearest-7-explicit-mantissa-bits-clamped-65504',
+    explicitMantissaBits: EXPLICIT_MANTISSA_BITS,
+    quantizationMaxRelativeError: QUANTIZATION_MAX_RELATIVE_ERROR
+  };
+  const wireProtocol = {
+    container: 'gzip',
+    magic: MAGIC_TEXT,
+    magicBytes: MAGIC.length,
+    headerLengthOffset: MAGIC.length,
+    headerLengthType: 'uint32LE',
+    headerEncoding: 'utf-8-json',
+    dataAlignment: 4,
+    cubeUvFormat: 'RGBA16F',
+    cubeUvByteLength: cubeUvBytes.byteLength,
+    sphericalHarmonicsOffset: cubeUvBytes.byteLength,
+    sphericalHarmonicsByteLength: shBytes.byteLength
+  };
+  const sphericalHarmonicsSpec = {
+    offset: cubeUvBytes.byteLength,
+    byteLength: shBytes.byteLength,
+    format: 'Float32LE',
+    type: 'Float32',
+    order: 2,
+    bands: 3,
+    coefficients: 9,
+    layout: 'coefficient-major-RGB',
+    quantity: 'radiance'
+  };
+  const webgpuConsumer = {
+    textureType: 'DataTexture',
+    format: 'RGBAFormat',
+    type: 'HalfFloatType',
+    colorSpace: 'linear-srgb',
+    mapping: 'CubeUVReflectionMapping',
+    flipY: false,
+    generateMipmaps: false,
+    minFilter: 'LinearFilter',
+    magFilter: 'LinearFilter',
+    isPMREMTexture: true,
+    forbidPMREMNode: true,
+    orientation: 'world-y-up',
+    cubeUvTexelWidth: 1 / WIDTH,
+    cubeUvTexelHeight: 1 / HEIGHT,
+    cubeUvMaxMip: LOD_MAX,
+    samplingMode: 'tsl-textureCubeUV-world-dir',
+    note: 'MUST NOT assign directly to scene.environment or material.envMap in Three.js r180 WebGPURenderer because PMREMNode.setup unconditionally negates uvNode.y; set isPMREMTexture=true (guards against runtime PMREMGenerator) and sample via custom scene.environmentNode calling textureCubeUV(texture(tex), materialEnvRotation.mul(uvNode), levelNode, 1/768, 1/1024, 8) with unflipped worldDir (or pre-negate uvNode.y before pmremTexture).'
   };
   const header = {
     format: ENVIRONMENT_FORMAT,
     endianness: 'little',
     compression: 'gzip',
+    wireProtocol,
     textureDimensions: { width: WIDTH, height: HEIGHT },
     gpuFormat: 'RGBA16F',
     colorSpace: 'linear',
@@ -408,7 +473,8 @@ export function createEnvironment() {
     faceOrder: ['+X', '+Y', '+Z', '-X', '-Y', '-Z'],
     source: { type: 'cubeUV', lod: 0, width: 768, height: 512, offset: 0 },
     cubeUV: { offset: 0, byteLength: cubeUvBytes.byteLength, bytesPerTexel: 8, levels },
-    sphericalHarmonics: { offset: cubeUvBytes.byteLength, byteLength: shBytes.byteLength, bands: 3, coefficients: 9, type: 'Float32', order: 'coefficient-major-RGB' },
+    sphericalHarmonics: sphericalHarmonicsSpec,
+    webgpuConsumer,
     algorithm
   };
   const headerBytes = Buffer.from(JSON.stringify(header), 'utf8');
@@ -428,6 +494,7 @@ export function createEnvironment() {
     sha256: createHash('sha256').update(compressed).digest('hex'),
     format: ENVIRONMENT_FORMAT,
     compression: 'gzip',
+    wireProtocol,
     textureDimensions: { width: WIDTH, height: HEIGHT },
     mipLevels: CUBE_UV_SIZE_LODS.length,
     generateMipmaps: false,
@@ -435,7 +502,10 @@ export function createEnvironment() {
     uncompressedBytes: raw.byteLength,
     cubeUvBytes: cubeUvBytes.byteLength,
     sphericalHarmonicsBytes: shBytes.byteLength,
+    sphericalHarmonics: sphericalHarmonicsSpec,
+    webgpuConsumer,
     layout: header.layout,
+    faceOrder: [...header.faceOrder],
     sizeLods: [...CUBE_UV_SIZE_LODS],
     sigmas: [...CUBE_UV_SIGMAS],
     algorithm,

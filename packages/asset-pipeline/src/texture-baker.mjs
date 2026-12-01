@@ -20,7 +20,7 @@ import { bakeEnvironment } from './environment-baker.mjs';
 
 const KIB = 1024;
 export const TEXTURE_ENVIRONMENT_BUDGET_BYTES = 1400 * KIB;
-export const RESERVED_MANIFEST_BYTES = 30 * KIB;
+export const RESERVED_MANIFEST_BYTES = 120 * KIB;
 
 const RULES = Object.freeze({
   asphalt: { codec: 'ETC1S', targets: ['baseColor'] },
@@ -42,7 +42,7 @@ const RULES = Object.freeze({
   radiatorCore: { codec: 'ETC1S', targets: ['baseColor'] },
   decalAtlas: { codec: 'UASTC', targets: ['decalAtlas', 'lettering', 'alpha'] },
   carbonNormal: { codec: 'UASTC', targets: ['normal'], normal: true },
-  carbonPbr: { codec: 'UASTC', targets: ['roughness', 'metallic', 'anisotropy'] }
+  carbonPbr: { codec: 'UASTC', targets: ['anisotropy', 'roughness', 'metallic'] }
 });
 
 const ORIGINAL_ORDER = Object.freeze([
@@ -64,7 +64,6 @@ function mipDimensions(width, height) {
 }
 
 function targetFormats(rule, alpha) {
-  if (rule.normal) return { desktop: 'BC5', mobile: 'ASTC_4x4' };
   if (rule.codec === 'UASTC') return { desktop: 'BC7', mobile: 'ASTC_4x4' };
   return alpha
     ? { desktop: 'BC3', mobile: 'ETC2_RGBA' }
@@ -109,12 +108,10 @@ export async function encodeRawKTX2(raster, { codec = 'UASTC', normal = false } 
     isSetKTX2SRGBTransferFunc: raster.srgb,
     isPerceptual: raster.srgb,
     isNormalMap: normal,
-    qualityLevel: 160,
-    compressionLevel: 2,
-    uastcLDRQualityLevel: 2,
-    enableRDO: true,
-    rdoQualityLevel: 1.25,
-    isHDR: false
+    isHDR: false,
+    ...(isUASTC
+      ? { uastcLDRQualityLevel: 2, enableRDO: true, rdoQualityLevel: 1.25 }
+      : { qualityLevel: 160, compressionLevel: 2 })
   });
 }
 
@@ -138,7 +135,8 @@ async function encodeOne(name, raster, outputDir) {
   if (!isPowerOfTwo(raster.width) || !isPowerOfTwo(raster.height)) {
     throw new Error('NPOT output is forbidden: ' + name + ' ' + raster.width + 'x' + raster.height);
   }
-  const bytes = await encodeRawKTX2(raster, { codec: rule.codec, normal: rule.normal === true });
+  const isNormalMap = rule.normal === true;
+  const bytes = await encodeRawKTX2(raster, { codec: rule.codec, normal: isNormalMap });
   const container = validateKTX2(bytes, raster, rule);
   const destination = path.resolve(outputDir, 'textures', name + '.ktx2');
   if (path.dirname(destination) !== path.resolve(outputDir, 'textures')) throw new Error('Texture output escapes outputDir');
@@ -153,6 +151,9 @@ async function encodeOne(name, raster, outputDir) {
     mipLevels: container.levels.length,
     gpuFormat,
     sRGB: raster.srgb,
+    texelOrigin: 'top-left',
+    flipY: false,
+    isNormalMap,
     supercompressionScheme: container.supercompressionScheme,
     codec: rule.codec,
     source: raster.source,
@@ -164,15 +165,26 @@ async function encodeOne(name, raster, outputDir) {
       generateMipmap: true,
       singleThreaded: true,
       perceptual: raster.srgb,
-      normalMap: rule.normal === true,
+      normalMap: isNormalMap,
       uastcQualityLevel: rule.codec === 'UASTC' ? 2 : null,
       uastcRdoQualityLevel: rule.codec === 'UASTC' ? 1.25 : null,
       etc1sQualityLevel: rule.codec === 'ETC1S' ? 160 : null,
       etc1sCompressionLevel: rule.codec === 'ETC1S' ? 2 : null
     }
   };
+  if (raster.normalYConvention) metadata.normalYConvention = raster.normalYConvention;
+  if (raster.pbrEncoding) metadata.pbrEncoding = raster.pbrEncoding;
+  if (raster.valueSpace) metadata.valueSpace = raster.valueSpace;
   if (raster.channels) metadata.channels = raster.channels;
-  if (raster.regions) metadata.atlas = { width: raster.width, height: raster.height, regions: raster.regions };
+  if (raster.regions) {
+    metadata.atlas = {
+      width: raster.width,
+      height: raster.height,
+      gutterPx: raster.gutterPx,
+      maxSafeMipLevel: raster.maxSafeMipLevel,
+      regions: raster.regions
+    };
+  }
   return metadata;
 }
 
@@ -202,7 +214,7 @@ export async function bakeTextures({ outputDir }) {
   const totalBytes = totals.ktx2Bytes + environment.bytes;
   const totalWithReservedManifestBytes = totalBytes + RESERVED_MANIFEST_BYTES;
   if (totalWithReservedManifestBytes > TEXTURE_ENVIRONMENT_BUDGET_BYTES) {
-    throw new Error('Texture/environment budget exceeded including 30 KiB manifest reserve: ' + totalWithReservedManifestBytes);
+    throw new Error('Texture/environment budget exceeded including reserved manifest bytes (' + RESERVED_MANIFEST_BYTES + '): ' + totalWithReservedManifestBytes);
   }
   const desktopReduction = reduction(totals.rgba8Bytes, totals.desktopGpuBytes);
   const mobileReduction = reduction(totals.rgba8Bytes, totals.mobileGpuBytes);
@@ -215,10 +227,17 @@ export async function bakeTextures({ outputDir }) {
     carSources: [...CAR_SOURCES],
     notes: [
       '10-scene.js has 13 create*Texture functions; the 14th scene source is the separate padPlate Canvas path inside createMaterials.',
-      '20-car.js has 11 source functions. textMaterialSidepod is invoked with left and right cache keys and receives two atlas regions.',
-      'The 25 original source items map to 18 KTX2 outputs through one POT decal atlas; carbonNormal and carbonPbr are two additional generated outputs.'
+      '20-car.js has 11 source functions. textMaterialSidepod produces byte-identical left/right decals that share one merged sidepod-26 atlas region.',
+      'The 25 original source items map to 18 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs.'
     ],
-    atlas: { name: 'decalAtlas', width: atlas.width, height: atlas.height, regions: atlas.regions },
+    atlas: {
+      name: 'decalAtlas',
+      width: atlas.width,
+      height: atlas.height,
+      gutterPx: atlas.gutterPx,
+      maxSafeMipLevel: atlas.maxSafeMipLevel,
+      regions: atlas.regions
+    },
     addedSources: ['carbonNormal', 'carbonPbr'],
     outputTextureCount: textures.length
   };

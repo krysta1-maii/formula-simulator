@@ -17,11 +17,17 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Set up Node.js 22
+      - name: Set up Node.js 22.22.1
         # actions/setup-node v4.4.0
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 22
+          node-version: '22.22.1'
+      - name: Set up pnpm
+        run: |
+          npm install -g "$(node -p 'require("./package.json").packageManager')"
+          pnpm --version
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
       - name: Set up stable Chrome
         id: chrome
         # browser-actions/setup-chrome v1.7.3
@@ -43,11 +49,11 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Set up Node.js 22
+      - name: Set up Node.js 22.22.1
         # actions/setup-node v4.4.0
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 22
+          node-version: '22.22.1'
       - name: Run performance budgets
         # Warmups, batches, repeated rounds and 400 samples reduce runner jitter.
         run: npm run bench

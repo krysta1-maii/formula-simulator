@@ -2,13 +2,32 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { compareAssetDirectories, verifyAssets } from './verify-assets.mjs';
-import { REPO_ROOT } from './common.mjs';
+import { DEFAULT_OUTPUT_DIR, REPO_ROOT } from './common.mjs';
 
 const base = join(REPO_ROOT, 'target');
 mkdirSync(base, { recursive: true });
 const target = mkdtempSync(join(base, 'r2-determinism-'));
 const left = join(target, 'left');
 const right = join(target, 'right');
+
+const cleanup = () => {
+  try {
+    rmSync(target, { recursive: true, force: true });
+  } catch {
+    // Ignore cleanup errors during signal shutdown.
+  }
+};
+const onSigint = () => {
+  cleanup();
+  process.exit(130);
+};
+const onSigterm = () => {
+  cleanup();
+  process.exit(143);
+};
+process.on('SIGINT', onSigint);
+process.on('SIGTERM', onSigterm);
+
 let succeeded = false;
 try {
   for (const outputDir of [left, right]) {
@@ -23,8 +42,11 @@ try {
   }
   const verification = await verifyAssets({ outputDir: left });
   const reproducibility = compareAssetDirectories(left, right);
-  console.log(JSON.stringify({ verification, reproducibility }, null, 2));
+  const committed = compareAssetDirectories(DEFAULT_OUTPUT_DIR, left);
+  console.log(JSON.stringify({ verification, reproducibility, committed }, null, 2));
   succeeded = true;
 } finally {
-  if (succeeded) rmSync(target, { recursive: true, force: true });
+  process.off('SIGINT', onSigint);
+  process.off('SIGTERM', onSigterm);
+  if (succeeded) cleanup();
 }

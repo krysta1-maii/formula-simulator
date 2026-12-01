@@ -7,7 +7,7 @@ import { DEFAULT_OUTPUT_DIR, parseOption } from './common.mjs';
 const outputDir = parseOption('--assets', DEFAULT_OUTPUT_DIR);
 const bytes = readFileSync(join(outputDir, 'fs01-2026-car.glb'));
 const manifest = JSON.parse(readFileSync(join(outputDir, 'manifest.v1.json'), 'utf8'));
-const metrics = await benchmarkMeshopt(bytes, { warmup: 30, samples: 30 });
+const metrics = await benchmarkMeshopt(bytes, { warmup: 30, samples: 60, coldProcess: true });
 console.log(JSON.stringify({
   ...metrics,
   runner: {

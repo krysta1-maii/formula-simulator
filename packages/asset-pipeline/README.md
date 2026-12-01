@@ -1,23 +1,23 @@
 # FS-01 R2 离线资产管线
 
-本包把车身曲面、贴花、表面附着件、Canvas 纹理和软灯箱环境提前到构建期生成。它只在 Node 进程内运行，不是浏览器运行时依赖。
+本包把车身曲面、贴花、表面附着件、Canvas 纹理和软灯箱环境提前到构建期生成。它只在 Node 进程内运行（锁定基线 Node `22.22.1`、`pnpm@12.5.1`；传递依赖 `sharp` 要求 `Node >= 20.9.0`），不是浏览器运行时依赖。
 
 ## 使用方法
 
 在仓库根目录执行：
 
 ~~~sh
-pnpm install
+pnpm install --frozen-lockfile
 npm run build:assets:r2
 pnpm --dir packages/asset-pipeline verify
 pnpm --dir packages/asset-pipeline verify:deterministic
 ~~~
 
-- build：生成正式受控产物。
-- verify：检查二进制格式、几何、纹理、环境、字节预算和 Meshopt 解码时间。
-- verify:deterministic：在两个独立目录、两个新进程中完整重建，再逐文件比较 SHA-256。
-- bench:glb：按 30 次预热、30 次正式测量输出运行环境和中位数、p95、最大值。
-- test：运行单元、契约漂移和损坏夹具测试。
+- `build`：先写入临时 staging 目录、通过验证后再原子替换正式受控产物目录。
+- `verify`：检查二进制格式、几何（含三射线奇偶量化穿透、切线正交与 81 组 GLB 读回变形对拍）、KTX2 容器与像素解码、环境包载荷、字节预算和 Meshopt 解码时间。
+- `verify:deterministic`：在两个独立目录、两个新进程中完整重建，逐文件比较双构建及仓库已提交 `assets/` 目录的 `SHA-256`（二进制逐字节确定性门禁针对固定 OS/架构、Node `22.22.1` 与 `pnpm-lock.yaml` 环境）。
+- `bench:glb`：在独立进程中输出冷态首次解码与预热后 60 次测量的中位数、p95、最大值及 runner 元数据。
+- `test`：运行单元、契约漂移和损坏夹具负例测试。
 
 也可以指定空输出目录：
 
@@ -26,21 +26,29 @@ node packages/asset-pipeline/src/build.mjs --output target/my-assets
 node packages/asset-pipeline/src/verify-assets.mjs --assets target/my-assets
 ~~~
 
-## 产物
+## 产物与 R3 消费契约
 
-正式产物位于 assets/：
+完整冻结契约见 [`docs/plan/contracts.v5-nextgen.md`](../../docs/plan/contracts.v5-nextgen.md) §12。正式产物位于 `assets/`：
 
-- fs01-2026-car.glb：9 个核心车身分件、18 个逻辑贴花组、4 类附着件；使用 Meshopt、网格量化、三平面 UV、MikkTSpace 切线和 _ZONE_ID。
-- textures/*.ktx2：原 25 个逻辑纹理源及新增碳纤维 PBR 通道。字标合并为 POT 图集；清单保存源到图集区域的映射。
-- studio-env.bin：确定性 CPU 软灯箱积分和 PMREM 数据。使用 gzip 封装，浏览器 DecompressionStream 与 Node zlib 均可解码。
-- manifest.v1.json：文件哈希、字节数、源码哈希、工具版本、节点角色、枢轴、纹理尺寸、mip、GPU 格式和色彩空间。
+- **`fs01-2026-car.glb`**：9 个核心车身分件（`closedShell`）、18 个逻辑贴花组（`decalPatch`）、4 类附着件（`detailMesh`）；启用 `EXT_meshopt_compression` 与 `KHR_mesh_quantization`、三平面 UV、MikkTSpace 切线、`_ZONE_ID`（`UNSIGNED_BYTE`，非归一化）与 `_ZONE_WEIGHT`（`FLOAT`）。
+  - **前置解量化**：`quantize({ quantizationVolume: 'mesh' })` 为每个网格节点写入 `translation`/`scale`。R3 顶点着色器必须先乘 `node.getMatrix()` 还原米制坐标，再执行变形（见 `sourceStats.positionDequantization`）。
+  - **UV 反量化规则**（`sourceStats.uvQuantizationByRole`）：`closedShell` 为 `originalUV = storedUV * 16 - 8`；`decalPatch` 按 glTF 顶向下 `TEXCOORD_0.y = 1 - v` 导出（`scale=[1,1], offset=[0,0]`）；`detailMesh` 按各节点动态 AABB `uvQuantization` 还原。
+  - **变形分区与切线变换**：标准 7 区 `_ZONE_ID ∈ 0..6`；`rear-wing-decal` 使用 `zoneId = 255`（`coordinateSpace: "rear-wing-flap2-local"`，`parentNode: "rear-wing-flap2"`，枢轴元数据 `basePosition: [-2.248, 0.872, 0]`、`baseAngle: -0.34`、`aeroScale: 0.88`，完整世界变换 `T([basePosition[0]+dRear, ...]) · Rz(baseAngle + aeroAngle*aeroScale) · diag(1,1,rearSpanScale) · p_local`）；`rear-floor-stays` 使用 `zoneId = 254`（`deformationMode: "dual-anchor-sweep"`）配合逐顶点 `_ZONE_WEIGHT ∈ [0, 1]` 在 `bridge (6)`（`zInsetM = -0.004`）与 `bodyRearBridge (2)`（`refAbsZ = 0.3674762547016144`）双锚点标架间变换（完整位置/法线/切线公式见 `dualZone`）；切线由 `deformation.mjs` 导出的 `deformTangent` 按雅可比正交变换并保留 handedness $w$。
+  - **贴花混合与百叶边界**：7 组文字贴花通过节点 `atlasBinding` 显式指向图集区域，GLB 材质声明 `alphaMode: "BLEND"`，清单 `renderHints` 标注 `blendMode: "straight-alpha"`、`premultipliedAlpha: false`、`depthWrite: false` 与 `polygonOffset: { factor: -1, units: -1 }`，R3 按 `atlasUV = uv * uvSize + uvTopLeft` 采样（可配 `uvClamp` 与 `maxSafeMipLevel: 4`）；11 组非文字贴花 `atlasBinding: null`、`alphaMode: "OPAQUE"`。17 组投射贴花经三射线奇偶校验、活动后翼贴花经 65 点解析底面校验，18/18 均满足 `quantizedBuriedVertices === 0`。`sidepod-louvers` 与 `engine-cover-louvers` 按 `bodyRearBridge` 连续拉伸（极限轴距最大偏离 `<= 7.0 mm`，实测 `6.83 mm`，已写入契约边界）。
+- **`textures/*.ktx2`**：20 张 POT 完整 mip 链 KTX2，统一顶左纹素（`texelOrigin: "top-left"`、`flipY: false`）。对于非 GLB 运行时底向上 UV 网格（如 `steeringOled`、`vernierDial`、`baseGauge`、`tyreSidewall`、`tyreSidewallSub`、`padPlate`），R3 消费时必须显式应用 `v' = 1.0 - v`。
+  - 7 张双轴平铺纹理（`asphalt`/`provingGround`/`carbon`/`carbonBump`/`rubber`/`rubberBump`/`radiatorCore`）声明 `sampler.wrapS = wrapT = "repeat"`，`torsionStripe` 保持 `wrapS = "repeat"` / `wrapT = "clamp-to-edge"`，其余为 `"clamp-to-edge"`。
+  - `decalAtlas.ktx2`（`1024×2048`，UASTC+Zstd）含 8 个子区（合并同构左右 `sidepod-26`），提供 `>= 16 px` 外边距与 `>= 32 px` 区间隔离带（4×4 块对齐、零边界裁切），清单记录 `sourceWidth`/`sourceHeight` 与打包区域尺寸，`padPlate` 不绑定到车身。
+  - `carbonNormal.ktx2`：Linear UASTC+Zstd，`gpuFormat: { desktop: "BC7", mobile: "ASTC_4x4" }`、`isNormalMap: true`、`normalYConvention: "opengl"`（`+Y = up`），单频 `cell=16` 织纹与 `carbon`/`carbonBump` 同源。
+  - `carbonPbr.ktx2`：Linear UASTC+Zstd，`R = anisotropy`、`G = roughness`、`B = metallic`（`pbrEncoding: "gltf-roughness-g-metallic-b-anisotropy-r"`、`valueSpace: "absolute"`，`metallic ∈ [0.06, 0.10]` 匹配原 `0.08`，`roughness ∈ [0.24, 0.51]`），同源 `cell=16` 织纹。
+- **`studio-env.bin`**：确定性 CPU 软灯箱积分与 11 级 PMREM CubeUV + 二阶 SH9 环境包。
+  - **二进制线协议（`wireProtocol`）**：RFC 1952 `gzip`（`mtime=0`, Unix `OS=3`），浏览器 `DecompressionStream` 与 Node `zlib` 解压逐字节一致。解压后依次为：`0..7` 魔数 `"FS01ENV1"`、`8..11` `uint32LE` `headerLen`、`12..12+headerLen-1` UTF-8 JSON 头、4 字节对齐填充、`6,291,456 B` `RGBA16F` Float16 CubeUV（7-bit 显式尾数舍入 + `0x7bff` 饱和钳制，Alpha 恒为 `1.0` / `0x3c00`，`+Y` 顶棚 > `-Y` 地面）、`108 B` `Float32LE` 9 系数 RGB 球谐（物理量 `quantity: "radiance"`）。
+  - **Three.js r180 WebGPU 消费规则（`webgpuConsumer`）**：创建 `DataTexture`（`RGBAFormat`, `HalfFloatType`, `linear-srgb`, `CubeUVReflectionMapping`, `flipY = false`, `generateMipmaps = false`, `LinearFilter`），必须设置 `texture.isPMREMTexture = true` 且遵循 `forbidPMREMNode: true`（严禁直挂 `scene.environment` / `material.envMap` 走 r180 `PMREMNode`，因其会对 `uvNode.y` 取反）；R3 必须通过自定义 TSL `environmentNode` 直接以世界方向调用 `textureCubeUV`（`orientation: "world-y-up"`、`samplingMode: "tsl-textureCubeUV-world-dir"`，不翻转 `sampleDir.y`）。
+- **`manifest.v1.json`**：记录文件哈希、字节数、源码哈希、工具版本、节点角色、枢轴、双锚点/解量化规则、纹理尺寸/mip/GPU 格式/色彩空间/采样器与环境线协议（不再输出冗余的顶层 `attachments: []`）。
 
-文字贴花保留原始 UV，并通过节点 atlasBinding 显式指向图集区域。R3 按 atlasUV = uv * uvSize + uvTopLeft 重映射，不依赖隐式材质名称。11 个非文字贴花的 atlasBinding 明确为 null。核心和附着件统一使用 unmapped-ref-source 坐标；后翼贴花保留活动襟翼局部节点和解析净空验证数据。
-
-字体固定保存在 fonts/，许可证见 fonts/LICENSE.txt。构建不访问 CDN、远程字体、远程 HDR 或在线转码服务。
+字体固定保存在 `fonts/`，完整许可证（含 Bitstream Vera 与 Arev Fonts 声明）见 `fonts/LICENSE.txt`。构建不访问 CDN、远程字体、远程 HDR 或在线转码服务。
 
 ## 验证边界
 
-R2 只负责离线资产闭环。浏览器启动时 Canvas2D/PMREM/Raycaster 计数、WebGPU 渲染、PWA/Tauri 断网运行分别属于 R3 和 R5，不在本包中冒充已通过。
+R2 只负责离线资产闭环。浏览器启动时 Canvas2D/PMREM/Raycaster 计数、WebGPU 渲染、内部悬架包络探针、PWA/Tauri 断网运行分别属于 R3 和 R5，不在本包中冒充已通过。
 
 性能时间不包含 Three.js 场景对象分配或 GPU 上传。绝对耗时门禁仍以固定参考 runner 为准；功能测试不会通过修改阈值绕过失败。

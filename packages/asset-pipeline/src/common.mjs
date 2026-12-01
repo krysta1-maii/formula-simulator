@@ -23,24 +23,36 @@ export const CORE_MESH_NAMES = Object.freeze([
   'floor-venturi',
 ]);
 
-export const TOOL_VERSIONS = Object.freeze({
-  '@gltf-transform/core': '4.5.1',
-  '@gltf-transform/extensions': '4.5.1',
-  '@gltf-transform/functions': '4.5.1',
-  '@napi-rs/canvas': '1.2.1',
-  'ktx-parse': '1.1.0',
-  'ktx2-encoder': '0.6.0',
-  meshoptimizer: '1.1.0',
-  mikktspace: '1.1.1',
-  three: '0.180.0',
-});
+function readLockedVersions() {
+  const pipelinePkg = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8'));
+  const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+  const deps = Object.fromEntries(
+    Object.entries(pipelinePkg.dependencies ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
+  const lockedNode = String(rootPkg.engines?.node ?? '').trim();
+  if (!lockedNode) throw new Error('Root package.json must declare engines.node');
+  const nodeVersion = lockedNode.startsWith('v') ? lockedNode : 'v' + lockedNode;
+  return {
+    lockedNode: lockedNode.replace(/^v/, ''),
+    toolVersions: Object.freeze(deps),
+    manifestToolVersions: Object.freeze({ ...deps, node: nodeVersion }),
+  };
+}
+
+const LOCKED = readLockedVersions();
+export const LOCKED_NODE_VERSION = LOCKED.lockedNode;
+export const TOOL_VERSIONS = LOCKED.toolVersions;
+export const MANIFEST_TOOL_VERSIONS = LOCKED.manifestToolVersions;
 
 export function sha256(data) {
   return createHash('sha256').update(data).digest('hex');
 }
 
 export function gzip9(data) {
-  return gzipSync(data, { level: 9, mtime: 0 });
+  const out = gzipSync(data, { level: 9, mtime: 0 });
+  out.writeUInt32LE(0, 4);
+  out[9] = 3; // Fixed Unix OS byte for cross-OS determinism.
+  return out;
 }
 
 export function toPosix(path) {
@@ -90,6 +102,10 @@ function sourceFiles() {
 
 export function computeSourceHash() {
   const hash = createHash('sha256');
+  const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
+  hash.update('package.json#engines.node\0');
+  hash.update(String(rootPkg.engines?.node ?? '').trim());
+  hash.update('\0');
   for (const path of sourceFiles()) {
     hash.update(toPosix(relative(REPO_ROOT, path)));
     hash.update('\0');
@@ -120,7 +136,7 @@ export function artifactRecord(input, sourceHash) {
     bytes: input.bytes,
     ...(input.kind === 'mesh' ? { gzipBytes: input.gzipBytes } : {}),
     sourceHash,
-    toolVersions: { ...TOOL_VERSIONS, node: process.version },
+    toolVersions: { ...MANIFEST_TOOL_VERSIONS },
     primitiveRole: input.primitiveRole ?? null,
     vertexCount: input.vertexCount ?? 0,
     triangleCount: input.triangleCount ?? 0,
@@ -139,6 +155,11 @@ export function artifactRecord(input, sourceHash) {
     ...(input.targets ? { targets: input.targets } : {}),
     ...(input.alpha !== undefined ? { alpha: input.alpha } : {}),
     ...(input.isNormalMap !== undefined ? { isNormalMap: input.isNormalMap } : {}),
+    ...(input.texelOrigin !== undefined ? { texelOrigin: input.texelOrigin } : {}),
+    ...(input.flipY !== undefined ? { flipY: input.flipY } : {}),
+    ...(input.normalYConvention !== undefined ? { normalYConvention: input.normalYConvention } : {}),
+    ...(input.pbrEncoding !== undefined ? { pbrEncoding: input.pbrEncoding } : {}),
+    ...(input.valueSpace !== undefined ? { valueSpace: input.valueSpace } : {}),
     ...(input.format ? { format: input.format } : {}),
     ...(input.compression ? { compression: input.compression } : {}),
     ...(input.uncompressedBytes !== undefined ? { uncompressedBytes: input.uncompressedBytes } : {}),
@@ -152,5 +173,8 @@ export function artifactRecord(input, sourceHash) {
     ...(input.generateMipmaps !== undefined ? { generateMipmaps: input.generateMipmaps } : {}),
     ...(input.cubeUvBytes !== undefined ? { cubeUvBytes: input.cubeUvBytes } : {}),
     ...(input.sphericalHarmonicsBytes !== undefined ? { sphericalHarmonicsBytes: input.sphericalHarmonicsBytes } : {}),
+    ...(input.wireProtocol !== undefined ? { wireProtocol: input.wireProtocol } : {}),
+    ...(input.sphericalHarmonics !== undefined ? { sphericalHarmonics: input.sphericalHarmonics } : {}),
+    ...(input.webgpuConsumer !== undefined ? { webgpuConsumer: input.webgpuConsumer } : {}),
   };
 }

@@ -12,7 +12,7 @@ P1–P3 阶段契约与基线验收见 [施工契约 v4](docs/plan/contracts.v4.
 
 - **2026 FIA F1 整车三维重塑与全尺寸参数化包络（`tools/build-car-asset.mjs`、`src/js/18-car-asset.js`、`src/js/20-car.js`）**：
   - 默认底盘原型切换为 **`2026 新规 F1`**（轴距 `L = 3.40 m`、前/后轮距 `1.60 / 1.51 m`、车轮半径 `R = 0.355 m`、前/后胎宽 `280 / 375 mm`、干重 `798 kg`、默认质心 `(-0.153, 0.30, 0) m`），并保留 `轻量化短轴 F1` 预设；通过 `STORAGE_SCHEMA_VERSION = 2` 自动将 `0.7.0` 存量默认配置平滑迁移至 2026 新规尺寸；
-  - 离线烘焙 2026 平底主动气动 F1 **9 分件**高精曲面（**38,454 顶点 / 65,972 三角面**，100% 朝外法向零翻转、`0` 撕裂 UV 三角与解析 $J^{-T}$ 光滑法向，Deflate 压缩净荷 `165,481 B`，模块体积 `240,524 B` / `350 KiB` 上限，零外部请求）：包含平底阶梯底板与前缘导流板（浅扩散器）、鸭嘴窄鼻锥、FIA Art. C3.10 内收端板+外侧结构主动前翼、**三片式无梁翼主动尾翼**、下洗侧箱、热压罐碳纤维 Halo、2026 气动头盔/HANS 与蝴蝶形 OLED 方向盘，并配内存 3D 软灯箱 PMREM 浮点 HDR 棚拍光影；
+  - 离线烘焙 2026 平底主动气动 F1 **9 分件**高精曲面（**38,454 顶点 / 65,972 三角面**，100% 朝外法向零翻转、`0` 撕裂 UV 三角与解析 $J^{-T}$ 光滑法向，Deflate 压缩净荷 `157,971 B`，模块体积 `230,508 B` / `350 KiB` 上限，零外部请求）：包含平底阶梯底板与前缘导流板（浅扩散器）、鸭嘴窄鼻锥、FIA Art. C3.10 内收端板+外侧结构主动前翼、**三片式无梁翼主动尾翼**、下洗侧箱、热压罐碳纤维 Halo、2026 气动头盔/HANS 与蝴蝶形 OLED 方向盘，并配内存 3D 软灯箱 PMREM 浮点 HDR 棚拍光影；
   - 引入 `bodyRearBridge` 后体桥接与平滑底板/后轮切口缩放，在 `L = 3.20..3.90 m`、极限轮距与轮径下实现零接缝、零底板穿模，4 个机构剖视相机（`inspectSteering/Drivetrain/Arb/ArbRear`）动态跟踪实时硬点锚点。
 - **同轴钛合金扭杆弹簧 + 卧式细长液压减震筒（`src/js/03-suspension.js`、`src/js/00-core.js`、`src/js/05-body-dynamics.js`）**：
   - 前推杆 + 后拉杆双横臂驱动碳纤维摇臂，摇臂沿 Z 枢轴扭转**同轴花键钛合金扭杆弹簧**（`dθ/dy = 9.696 / 9.762 rad/m`）并驱动近水平**细长液压减震筒**（默认减震运动比 `MR_0 = 1.210 / 0.500`，设计长 `385.9 / 388.3 mm`，倾角 `0.74° / 17.08°`，低车高大压缩全程单调无死点锁死）；
@@ -44,11 +44,13 @@ P1–P3 阶段契约与基线验收见 [施工契约 v4](docs/plan/contracts.v4.
 # 重新烘焙离线高精车身压缩资产 src/js/18-car-asset.js（修改 build-car-asset.mjs 后执行）
 npm run build:assets
 
-# R2：生成并验收 packages/asset-pipeline/assets 中的 GLB/KTX2/环境包
+# R2：先安装工作区依赖，再生成并验收 packages/asset-pipeline/assets 中的 GLB/KTX2/环境包
+pnpm install --frozen-lockfile
 npm run build:assets:r2
 pnpm --dir packages/asset-pipeline verify
-# 两个新进程、两个独立目录逐文件校验 SHA-256
+# 两个新进程、两个独立目录逐文件校验 SHA-256（并核对已提交资产目录）
 pnpm --dir packages/asset-pipeline verify:deterministic
+npm run ci:r2
 
 # 重新生成自包含的 index.html，无第三方构建依赖
 npm run build
@@ -81,7 +83,7 @@ npm run bench
 # 构建产物与高精资产一致性（默认严格校验，不写盘）
 npm run build:check
 
-# 完整门禁：严格构建校验、Node 套件、严格 Chrome 套件与审计基线
+# 完整门禁（需先执行 pnpm install --frozen-lockfile）：严格构建校验、R2 离线资产门禁、Node 套件、严格 Chrome 套件与审计基线
 npm run ci
 
 # 审计基线（核对全部 10 项审计与 0.2.0 只读基线一致）
@@ -103,9 +105,9 @@ npm run dev
 # 打开 http://127.0.0.1:8731
 ```
 
-构建脚本把 `src/index.template.html`、`src/styles.css`、`src/js/*.js`（含由 `tools/build-car-asset.mjs` 烘焙生成的 2026 FIA F1 九分件资产 `src/js/18-car-asset.js`，模块体积 `240,524 B`，受 `350 KiB` 上限门禁保护）和 `vendor/three.min.js` 合并成单个 `index.html`。这也是入口文件体积约 `1.90 MiB`（`1,999,618 B`，受 `2.4 MiB` 上限门禁保护，并内置严格离线 CSP 策略；精确字节数与 SHA-256 由 `npm run build:check` 严格校验）的原因。
+构建脚本把 `src/index.template.html`、`src/styles.css`、`src/js/*.js`（含由 `tools/build-car-asset.mjs` 烘焙生成的 2026 FIA F1 九分件资产 `src/js/18-car-asset.js`，模块体积 `230,508 B`，受 `350 KiB` 上限门禁保护）和 `vendor/three.min.js` 合并成单个 `index.html`。这也是入口文件体积约 `1.90 MiB`（`1,989,602 B`，受 `2.4 MiB` 上限门禁保护，并内置严格离线 CSP 策略；精确字节数与 SHA-256 由 `npm run build:check` 严格校验）的原因。
 
-Node 版本有两档约束。`package.json` 的 `engines.node` 为 `>=18`，该下限覆盖全部非浏览器命令：`npm run build:assets`、`npm run build`、`npm run build:check`、`npm run ci:node`（含 `test:core`、`test:dynamics`、`test:invariants`、`test:seven-post`、`test:tire`、`test:aero`、`test:v1`、`test:runtime`、`test:review-physics`、`test:review-render`、`test:dev-server`、`test:capture-docs`、`test:build`）、`npm run bench` 与 Node 侧审计脚本。浏览器命令（`npm run test:ui`、`npm run test:review-ui`、`npm run test:visual-stability`、`npm run test:browser`、`npm run test:suspension`、`npm run test:camera`、`npm run docs:capture` 以及 `npm run audit` 的 browser 组）通过 CDP 连接 Chrome，依赖 Node 21+ 提供的全局 `WebSocket`；在 Node 18/20 上不能运行这些命令，也不能把 `engines >=18` 解读为浏览器测试的版本下限。统一 `npm run ci` 和 `npm run ci:browser` 将缺少 Chrome 或 WebSocket 视为失败；本地单独运行浏览器套件仍可按提示跳过。当前验证环境为 Node v22.22.1 与 Google Chrome，仓库工作流使用 Node 22 和稳定版 Chrome。
+仓库在 `package.json` 锁定 `engines.node` 为 `22.22.1`（`packageManager` 为 `pnpm@12.5.1`），`.github/workflows/ci.yml` 亦固定使用 Node `22.22.1` 与稳定版 Chrome。`src/js/18-car-asset.js`、`index.html` 以及 R2 受控产物均以 Node `22.22.1` 内置 `zlib` 为确定性基线；切换其他 Node 主版本会因 `zlib` 压缩字节差异触发 `npm run build:check` 失败。离线资产管线 `packages/asset-pipeline`（`npm run build:assets:r2`、`npm run ci:r2`）需先执行 `pnpm install --frozen-lockfile`，其传递依赖 `sharp` 声明 `Node >= 20.9.0`；`verify:deterministic` 的二进制逐字节确定性门禁针对固定 OS/架构、Node `22.22.1` 与锁定 `pnpm-lock.yaml` 环境。浏览器命令（`npm run test:ui`、`npm run test:review-ui`、`npm run test:visual-stability`、`npm run test:browser`、`npm run test:suspension`、`npm run test:camera`、`npm run docs:capture` 以及 `npm run audit` 的 browser 组）通过 CDP 连接 Chrome，依赖 Node 21+ 提供的全局 `WebSocket`。统一 `npm run ci`（含 `build:check`、`ci:r2`、`ci:node`、`ci:browser` 与 `audit:baseline`）需先完成 `pnpm install --frozen-lockfile`，并将缺少 Chrome 或 WebSocket 视为失败；本地单独运行浏览器套件仍可按提示跳过。
 
 ## 页面操作
 
