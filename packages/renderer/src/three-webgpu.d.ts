@@ -1727,6 +1727,7 @@ declare module 'three/tsl' {
   export const tangentLocal: TSLNode;
   export const screenUV: TSLNode;
   export const screenCoordinate: TSLNode;
+  export function viewportDepthTexture(uvNode?: TSLInput, levelNode?: TSLInput): TSLNode;
   export const viewportLinearDepth: TSLNode;
   export const linearDepth: (depth?: TSLInput) => TSLNode;
   export const cameraPosition: TSLNode;

@@ -10,7 +10,8 @@ import {
   Vector3,
 } from 'three/webgpu';
 import type { Group } from 'three/webgpu';
-import { attribute, float, fract, mrt, sin, smoothstep, uniform, vec3, vec4 } from 'three/tsl';
+import { attribute, float, fract, sin, smoothstep, uniform, vec4 } from 'three/tsl';
+import { isolateTransparentMrtNormal } from '../postprocessing';
 import type { CarFxAnchors, LifecycleTrackerLike } from '../types';
 
 export const STREAMLINE_COUNT = 12;
@@ -21,8 +22,13 @@ export const AERO_MIN_SPEED_MPS = 0.5;
 const REF_HALF_TRACK_F = 0.80;
 const REF_HALF_TRACK_R = 0.755;
 
+const FRONT_Z_STATIONS: readonly [number, number, number, number] = [-0.66, -0.32, 0.32, 0.66];
+const REAR_Z_STATIONS: readonly [number, number, number, number] = [-0.42, -0.18, 0.18, 0.42];
+const DIFF_Z_STATIONS: readonly [number, number, number, number] = [-0.34, -0.14, 0.14, 0.34];
+
 export interface AeroStreamlinesUpdateInput {
   simTime: number;
+  dtS: number;
   wheelbase: number;
   trackFront: number;
   trackRear: number;
@@ -57,6 +63,7 @@ export class AeroStreamlinesFx {
   private colors: Float32Array | null = null;
   private phaseUniform: any = null;
   private opacityUniform: any = null;
+  private phase = 0;
   private activeStreamlines = 0;
 
   // Scratch vectors/quaternions (0 per-frame allocations)
@@ -80,6 +87,10 @@ export class AeroStreamlinesFx {
 
   getActiveStreamlines(): number {
     return this.activeStreamlines;
+  }
+
+  getPhase(): number {
+    return this.phase;
   }
 
   getActivePassCount(): number {
@@ -149,77 +160,70 @@ export class AeroStreamlinesFx {
     const rearFlap = Number.isFinite(input.aeroFlapRad[1]) ? input.aeroFlapRad[1] : -0.22;
     const copFrontBalance = Math.min(0.65, Math.max(0.35, this.copLocal.x / Math.max(1, L) + 0.5));
 
-    const frontZStations = [-0.66, -0.32, 0.32, 0.66];
-    const rearZStations = [-0.42, -0.18, 0.18, 0.42];
-    const diffZStations = [-0.34, -0.14, 0.14, 0.34];
-
-    // Update shader phase & intensity uniforms.
-    this.phaseUniform.value = input.simTime * (1.8 + speed * 0.065);
+    // Monotonic phase integration strictly driven by simDt so heavy braking deceleration never
+    // reverses airflow direction, and pause/same-frame (simDt === 0) freezes phase cleanly.
+    const simDt = Number.isFinite(input.dtS) && input.dtS > 0 ? input.dtS : 0;
+    const speedFactor = 1.8 + speed * 0.065;
+    if (simDt > 0) {
+      this.phase = (this.phase + simDt * speedFactor) % 1;
+    }
+    this.phaseUniform.value = this.phase;
     this.opacityUniform.value = Math.min(0.88, 0.34 + dfRatio * 0.45 + dragRatio * 0.12);
 
     // 1. Front wing streamlines (0..3)
     const fwUpwash = (0.14 + Math.max(0, -frontFlap) * 0.32) * (0.55 + 0.45 * dfRatio);
+    const fwLen = 1.35 + 0.35 * speedRatio;
+    const fwIntensity = 0.72 + 0.48 * copFrontBalance;
     for (let s = 0; s < 4; s += 1) {
-      const z = frontZStations[s]! * frontSpanScale;
-      const halfWidth = 0.016;
-      const intensity = 0.72 + 0.48 * copFrontBalance;
-      this.writeRibbon(
+      this.writeFrontWingRibbon(
         s,
-        halfWidth,
-        0.22 * intensity,
-        0.80 * intensity,
-        1.0 * intensity,
-        (t, out) => {
-          const x = (xF + 1.05) - t * (1.35 + 0.35 * speedRatio);
-          const dip = Math.sin(t * Math.PI) * 0.04;
-          const wakeLift = Math.pow(Math.max(0, (t - 0.38) / 0.62), 1.55) * fwUpwash;
-          const y = frontWingY + 0.05 - dip + wakeLift;
-          out.set(x, y, z * (1 + 0.06 * t));
-        },
+        0.016,
+        0.22 * fwIntensity,
+        0.80 * fwIntensity,
+        1.0 * fwIntensity,
+        xF + 1.05,
+        fwLen,
+        frontWingY + 0.05,
+        fwUpwash,
+        FRONT_Z_STATIONS[s]! * frontSpanScale,
       );
     }
 
     // 2. Rear wing streamlines (4..7)
     const rwUpwash = (0.20 + Math.max(0, -rearFlap) * 0.42) * (0.5 + 0.5 * dfRatio);
+    const rwLen = 1.45 + 0.4 * speedRatio;
+    const rwIntensity = 0.72 + 0.48 * (1 - copFrontBalance);
     for (let s = 0; s < 4; s += 1) {
-      const z = rearZStations[s]! * rearSpanScale;
-      const halfWidth = 0.018;
-      const intensity = 0.72 + 0.48 * (1 - copFrontBalance);
-      this.writeRibbon(
+      this.writeRearWingRibbon(
         4 + s,
-        halfWidth,
-        0.26 * intensity,
-        0.74 * intensity,
-        1.0 * intensity,
-        (t, out) => {
-          const x = (xR + 0.18) - t * (1.45 + 0.4 * speedRatio);
-          const dip = Math.sin(t * Math.PI * 0.7) * 0.04;
-          const wakeLift = Math.pow(Math.max(0, (t - 0.32) / 0.68), 1.45) * rwUpwash;
-          const y = rearWingY + 0.06 - dip + wakeLift;
-          out.set(x, y, z * (1 + 0.08 * t));
-        },
+        0.018,
+        0.26 * rwIntensity,
+        0.74 * rwIntensity,
+        1.0 * rwIntensity,
+        xR + 0.18,
+        rwLen,
+        rearWingY + 0.06,
+        rwUpwash,
+        REAR_Z_STATIONS[s]! * rearSpanScale,
       );
     }
 
     // 3. Diffuser / CoP streamlines (8..11)
     const diffKick = (0.24 + 0.20 * dfRatio) * (0.65 + 0.35 * speedRatio);
+    const diffLen = 1.65 + 0.35 * speedRatio;
+    const diffIntensity = 0.78 + 0.35 * dfRatio;
     for (let s = 0; s < 4; s += 1) {
-      const z = diffZStations[s]!;
-      const halfWidth = 0.017;
-      const intensity = 0.78 + 0.35 * dfRatio;
-      this.writeRibbon(
+      this.writeDiffuserRibbon(
         8 + s,
-        halfWidth,
-        0.34 * intensity,
-        0.92 * intensity,
-        0.86 * intensity,
-        (t, out) => {
-          const x = (diffuserX + 0.72) - t * (1.65 + 0.35 * speedRatio);
-          const ramp = Math.pow(Math.max(0, (t - 0.25) / 0.75), 1.65);
-          const y = (diffuserY - 0.04) + ramp * diffKick;
-          const zExpand = z * (1 + 0.24 * ramp);
-          out.set(x, y, zExpand);
-        },
+        0.017,
+        0.34 * diffIntensity,
+        0.92 * diffIntensity,
+        0.86 * diffIntensity,
+        diffuserX + 0.72,
+        diffLen,
+        diffuserY - 0.04,
+        diffKick,
+        DIFF_Z_STATIONS[s]!,
       );
     }
 
@@ -230,7 +234,11 @@ export class AeroStreamlinesFx {
   }
 
   reset(): void {
+    this.phase = 0;
     this.activeStreamlines = 0;
+    if (this.phaseUniform) {
+      this.phaseUniform.value = 0;
+    }
     if (this.mesh) {
       this.mesh.visible = false;
     }
@@ -238,6 +246,7 @@ export class AeroStreamlinesFx {
 
   dispose(): void {
     this.enabled = false;
+    this.phase = 0;
     this.activeStreamlines = 0;
 
     if (this.mesh) {
@@ -269,42 +278,109 @@ export class AeroStreamlinesFx {
     this.opacityUniform = null;
   }
 
-  private writeRibbon(
+  private writeRibbonPoint(
+    baseVertex: number,
+    pointIndex: number,
+    halfWidth: number,
+    r: number,
+    g: number,
+    b: number,
+  ): void {
+    if (!this.positions || !this.colors) return;
+
+    this.ptScratch.applyQuaternion(this.bodyQuat).add(this.bodyPosVec);
+
+    const vLeft = (baseVertex + pointIndex * 2) * 3;
+    const vRight = (baseVertex + pointIndex * 2 + 1) * 3;
+
+    this.positions[vLeft] = this.ptScratch.x;
+    this.positions[vLeft + 1] = this.ptScratch.y + halfWidth;
+    this.positions[vLeft + 2] = this.ptScratch.z;
+
+    this.positions[vRight] = this.ptScratch.x;
+    this.positions[vRight + 1] = this.ptScratch.y - halfWidth;
+    this.positions[vRight + 2] = this.ptScratch.z;
+
+    this.colors[vLeft] = r;
+    this.colors[vLeft + 1] = g;
+    this.colors[vLeft + 2] = b;
+
+    this.colors[vRight] = r;
+    this.colors[vRight + 1] = g;
+    this.colors[vRight + 2] = b;
+  }
+
+  private writeFrontWingRibbon(
     streamIndex: number,
     halfWidth: number,
     r: number,
     g: number,
     b: number,
-    samplePoint: (t: number, out: Vector3) => void,
+    startX: number,
+    lengthX: number,
+    baseY: number,
+    upwash: number,
+    zBase: number,
   ): void {
-    if (!this.positions || !this.colors) return;
-
-    const vertsPerStream = POINTS_PER_STREAMLINE * 2;
-    const baseVertex = streamIndex * vertsPerStream;
-
+    const baseVertex = streamIndex * POINTS_PER_STREAMLINE * 2;
+    const invMax = 1 / (POINTS_PER_STREAMLINE - 1);
     for (let p = 0; p < POINTS_PER_STREAMLINE; p += 1) {
-      const t = p / (POINTS_PER_STREAMLINE - 1);
-      samplePoint(t, this.ptScratch);
-      this.ptScratch.applyQuaternion(this.bodyQuat).add(this.bodyPosVec);
+      const t = p * invMax;
+      const x = startX - t * lengthX;
+      const dip = Math.sin(t * Math.PI) * 0.04;
+      const wakeLift = Math.pow(Math.max(0, (t - 0.38) / 0.62), 1.55) * upwash;
+      const y = baseY - dip + wakeLift;
+      this.ptScratch.set(x, y, zBase * (1 + 0.06 * t));
+      this.writeRibbonPoint(baseVertex, p, halfWidth, r, g, b);
+    }
+  }
 
-      const vLeft = (baseVertex + p * 2) * 3;
-      const vRight = (baseVertex + p * 2 + 1) * 3;
+  private writeRearWingRibbon(
+    streamIndex: number,
+    halfWidth: number,
+    r: number,
+    g: number,
+    b: number,
+    startX: number,
+    lengthX: number,
+    baseY: number,
+    upwash: number,
+    zBase: number,
+  ): void {
+    const baseVertex = streamIndex * POINTS_PER_STREAMLINE * 2;
+    const invMax = 1 / (POINTS_PER_STREAMLINE - 1);
+    for (let p = 0; p < POINTS_PER_STREAMLINE; p += 1) {
+      const t = p * invMax;
+      const x = startX - t * lengthX;
+      const dip = Math.sin(t * Math.PI * 0.7) * 0.04;
+      const wakeLift = Math.pow(Math.max(0, (t - 0.32) / 0.68), 1.45) * upwash;
+      const y = baseY - dip + wakeLift;
+      this.ptScratch.set(x, y, zBase * (1 + 0.08 * t));
+      this.writeRibbonPoint(baseVertex, p, halfWidth, r, g, b);
+    }
+  }
 
-      this.positions[vLeft] = this.ptScratch.x;
-      this.positions[vLeft + 1] = this.ptScratch.y + halfWidth;
-      this.positions[vLeft + 2] = this.ptScratch.z;
-
-      this.positions[vRight] = this.ptScratch.x;
-      this.positions[vRight + 1] = this.ptScratch.y - halfWidth;
-      this.positions[vRight + 2] = this.ptScratch.z;
-
-      this.colors[vLeft] = r;
-      this.colors[vLeft + 1] = g;
-      this.colors[vLeft + 2] = b;
-
-      this.colors[vRight] = r;
-      this.colors[vRight + 1] = g;
-      this.colors[vRight + 2] = b;
+  private writeDiffuserRibbon(
+    streamIndex: number,
+    halfWidth: number,
+    r: number,
+    g: number,
+    b: number,
+    startX: number,
+    lengthX: number,
+    baseY: number,
+    diffKick: number,
+    zBase: number,
+  ): void {
+    const baseVertex = streamIndex * POINTS_PER_STREAMLINE * 2;
+    const invMax = 1 / (POINTS_PER_STREAMLINE - 1);
+    for (let p = 0; p < POINTS_PER_STREAMLINE; p += 1) {
+      const t = p * invMax;
+      const x = startX - t * lengthX;
+      const ramp = Math.pow(Math.max(0, (t - 0.25) / 0.75), 1.65);
+      const y = baseY + ramp * diffKick;
+      this.ptScratch.set(x, y, zBase * (1 + 0.24 * ramp));
+      this.writeRibbonPoint(baseVertex, p, halfWidth, r, g, b);
     }
   }
 
@@ -366,20 +442,16 @@ export class AeroStreamlinesFx {
     const phaseUniform = uniform(0);
     const opacityUniform = uniform(0.5);
 
-    const material = new MeshBasicNodeMaterial({
-      transparent: true,
-      depthWrite: false,
-      side: DoubleSide,
-      blending: AdditiveBlending,
-      premultipliedAlpha: false,
-      toneMapped: false,
-    });
-    const baseSetup = material.setup.bind(material);
-    material.setup = (builder: any): any => {
-      const hasNormalMrt = Boolean(builder?.renderer?.getMRT?.()?.has?.('normal'));
-      material.mrtNode = hasNormalMrt ? mrt({ normal: vec3(0, 0, 0) }) : null;
-      return baseSetup(builder);
-    };
+    const material = isolateTransparentMrtNormal(
+      new MeshBasicNodeMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: DoubleSide,
+        blending: AdditiveBlending,
+        premultipliedAlpha: false,
+        toneMapped: false,
+      }),
+    );
     const uvNode = attribute('uv', 'vec2');
     const flowPhase = fract(uvNode.x.mul(2.2).sub(phaseUniform));
     // WGSL requires low < high in smoothstep; compute falling edge via (1 - smoothstep(0.55, 1.0, x)).

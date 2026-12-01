@@ -24,6 +24,9 @@ export * from './skidSparks';
 export * from './tireMarks';
 export * from './aeroStreamlines';
 
+/** Maximum contiguous simulation time step before treating the jump as a seek/discontinuity. */
+export const FX_MAX_CONTIGUOUS_STEP_S = 0.25;
+
 export interface FxControllerOptions {
   tracker?: LifecycleTrackerLike | null | undefined;
   onBrakeGlowHookChange?: ((hook: BrakeGlowHook | null) => void) | undefined;
@@ -34,6 +37,12 @@ interface TelemetryScratch {
   simTime: number;
   bodyPos: [number, number, number];
   bodyQuatWxyz: [number, number, number, number];
+  wheelQuatWxyz: [
+    [number, number, number, number],
+    [number, number, number, number],
+    [number, number, number, number],
+    [number, number, number, number],
+  ];
   velRoad: [number, number, number];
   rideHeightMm: [number, number];
   wheelOmega: [number, number, number, number];
@@ -63,6 +72,12 @@ function createTelemetryScratch(): TelemetryScratch {
     simTime: 0,
     bodyPos: [0, 0, 0],
     bodyQuatWxyz: [1, 0, 0, 0],
+    wheelQuatWxyz: [
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+    ],
     velRoad: [0, 0, 0],
     rideHeightMm: [30, 45],
     wheelOmega: [0, 0, 0, 0],
@@ -101,6 +116,16 @@ function copyTelemetryFromBuffers(
   out.bodyQuatWxyz[1] = core[bq + 1] ?? 0;
   out.bodyQuatWxyz[2] = core[bq + 2] ?? 0;
   out.bodyQuatWxyz[3] = core[bq + 3] ?? 0;
+
+  const wq = CORE_FRAME_OFFSETS.wheel_quat;
+  for (let i = 0; i < 4; i += 1) {
+    const qOff = wq + i * 4;
+    const dstQ = out.wheelQuatWxyz[i]!;
+    dstQ[0] = core[qOff] ?? 0;
+    dstQ[1] = core[qOff + 1] ?? 0;
+    dstQ[2] = core[qOff + 2] ?? 0;
+    dstQ[3] = core[qOff + 3] ?? 0;
+  }
 
   const vr = CORE_FRAME_OFFSETS.vel_road;
   out.velRoad[0] = core[vr] ?? 0;
@@ -150,6 +175,13 @@ function copyTelemetryFromBuffers(
  * Strictly read-only consumer of `FrameView` and `ViewV3` toggles (`showBrakeGlow`, `showSparks`,
  * `showTireMarks`, `showAeroFlow`). Lazily allocates GPU resources only when enabled and disposes
  * them immediately on toggle-off or `dispose()` with zero physics or replay side effects.
+ *
+ * Playback gating (R3-F13):
+ * - Automatically clears all sub-effects on `reset`/`seek` (`simTime < lastSimTime - 1e-6`,
+ *   `lastSimTime > 0 && simTime === 0`, or non-contiguous jump `simTime - lastSimTime > 0.25`).
+ * - Drives all particle emission, aging, tire-mark fading, and streamline phase strictly from
+ *   `simDt = Math.max(0, simTime - lastSimTime)` (zero wall-clock fallback; `simDt === 0` or
+ *   `frameSeq === lastFrameSeq` freezes all dynamic FX state cleanly).
  */
 export class FxController implements FxControllerHandle {
   readonly root: Group;
@@ -162,6 +194,7 @@ export class FxController implements FxControllerHandle {
   private readonly telemetry = createTelemetryScratch();
   private readonly glowIntensitiesScratch: [number, number, number, number] = [0, 0, 0, 0];
   private lastSimTime: number | null = null;
+  private lastFrameSeq: number | null = null;
   private disposed = false;
 
   constructor(
@@ -196,11 +229,16 @@ export class FxController implements FxControllerHandle {
     this.skidSparks.setEnabled(Boolean(view.showSparks));
     this.tireMarks.setEnabled(Boolean(view.showTireMarks));
     this.aeroStreamlines.setEnabled(Boolean(view.showAeroFlow));
+
+    if (this.getActivePassCount() === 0) {
+      this.lastSimTime = null;
+      this.lastFrameSeq = null;
+    }
   }
 
   update(
     frame: FrameView | FrameTelemetryInput,
-    dtS: number,
+    _dtS: number,
     config: RigConfigV3,
     anchors?: CarFxAnchors,
   ): void {
@@ -223,15 +261,36 @@ export class FxController implements FxControllerHandle {
       copyTelemetryFromBuffers(frame.core, frame.extension, t);
     }
 
-    let effectiveDtS = dtS;
-    if (Number.isFinite(t.simTime) && t.simTime > 0) {
-      if (this.lastSimTime !== null && t.simTime > this.lastSimTime) {
-        effectiveDtS = Math.min(0.05, t.simTime - this.lastSimTime);
-      }
-      this.lastSimTime = t.simTime;
-    } else if (t.simTime === 0) {
-      this.lastSimTime = 0;
+    const simTime = Number.isFinite(t.simTime) ? t.simTime : 0;
+    const frameSeq = Number.isFinite(t.frameSeq) ? t.frameSeq : 0;
+
+    // R3-F13: Auto-clear all sub-effects on reset, backward seek, or non-contiguous forward jump.
+    const isDiscontinuity =
+      this.lastSimTime !== null && (
+        simTime < this.lastSimTime - 1e-6
+        || (this.lastSimTime > 0 && simTime === 0)
+        || (simTime - this.lastSimTime) > FX_MAX_CONTIGUOUS_STEP_S
+      );
+
+    if (isDiscontinuity) {
+      this.brakeGlow.reset();
+      this.skidSparks.reset();
+      this.tireMarks.reset();
+      this.aeroStreamlines.reset();
+      this.lastSimTime = null;
+      this.lastFrameSeq = null;
     }
+
+    // Strict simulation time delta: zero wall-clock fallback; paused / same-frame => simDt === 0.
+    let simDt = 0;
+    if (
+      this.lastSimTime !== null
+      && (this.lastFrameSeq === null || frameSeq !== this.lastFrameSeq)
+    ) {
+      simDt = Math.max(0, simTime - this.lastSimTime);
+    }
+    this.lastSimTime = simTime;
+    this.lastFrameSeq = frameSeq;
 
     if (this.brakeGlow.isEnabled) {
       this.brakeGlow.updateFromTemps(t.brakeDiscTempC);
@@ -239,8 +298,8 @@ export class FxController implements FxControllerHandle {
 
     if (this.skidSparks.isEnabled) {
       this.skidSparks.update({
-        frameSeq: t.frameSeq,
-        dtS: effectiveDtS,
+        frameSeq,
+        dtS: simDt,
         wheelbase: config.spec.wheelbase,
         bodyPos: t.bodyPos,
         bodyQuatWxyz: t.bodyQuatWxyz,
@@ -253,11 +312,13 @@ export class FxController implements FxControllerHandle {
 
     if (this.tireMarks.isEnabled) {
       this.tireMarks.update({
-        frameSeq: t.frameSeq,
-        dtS: effectiveDtS,
+        frameSeq,
+        dtS: simDt,
         venue: config.condition.venue,
         tireWidthF: config.spec.tireWidthF,
         tireWidthR: config.spec.tireWidthR,
+        bodyQuatWxyz: t.bodyQuatWxyz,
+        wheelQuatWxyz: t.wheelQuatWxyz,
         velRoad: t.velRoad,
         wheelOmega: t.wheelOmega,
         contactRoad: t.contactRoad,
@@ -268,7 +329,8 @@ export class FxController implements FxControllerHandle {
 
     if (this.aeroStreamlines.isEnabled) {
       this.aeroStreamlines.update({
-        simTime: t.simTime,
+        simTime,
+        dtS: simDt,
         wheelbase: config.spec.wheelbase,
         trackFront: config.spec.trackFront,
         trackRear: config.spec.trackRear,
@@ -286,6 +348,7 @@ export class FxController implements FxControllerHandle {
 
   reset(): void {
     this.lastSimTime = null;
+    this.lastFrameSeq = null;
     this.brakeGlow.reset();
     this.skidSparks.reset();
     this.tireMarks.reset();
@@ -331,6 +394,8 @@ export class FxController implements FxControllerHandle {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.lastSimTime = null;
+    this.lastFrameSeq = null;
     this.brakeGlow.dispose();
     this.skidSparks.dispose();
     this.tireMarks.dispose();

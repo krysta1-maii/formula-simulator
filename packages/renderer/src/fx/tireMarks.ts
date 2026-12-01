@@ -14,8 +14,27 @@ import {
   Vector3,
 } from 'three/webgpu';
 import type { Group } from 'three/webgpu';
-import { abs, attribute, clamp, dot, normalView, sin, vec3, vec4 } from 'three/tsl';
+import {
+  abs,
+  attribute,
+  cameraFar,
+  cameraNear,
+  clamp,
+  cos,
+  dot,
+  float,
+  linearDepth,
+  normalView,
+  normalize,
+  positionLocal,
+  sin,
+  smoothstep,
+  vec3,
+  vec4,
+  viewportDepthTexture,
+} from 'three/tsl';
 import type { Venue } from '@fs01/protocol';
+import { isolateTransparentMrtNormal } from '../postprocessing';
 import type { LifecycleTrackerLike } from '../types';
 
 export const MAX_TIRE_MARK_SEGMENTS = 512;
@@ -41,6 +60,15 @@ export interface TireMarksUpdateInput {
   venue: Venue;
   tireWidthF: number;
   tireWidthR: number;
+  bodyQuatWxyz?: readonly [number, number, number, number] | undefined;
+  wheelQuatWxyz?:
+    | readonly [
+        readonly [number, number, number, number],
+        readonly [number, number, number, number],
+        readonly [number, number, number, number],
+        readonly [number, number, number, number],
+      ]
+    | undefined;
   velRoad: readonly [number, number, number];
   wheelOmega: readonly [number, number, number, number];
   contactRoad: readonly [
@@ -54,12 +82,14 @@ export interface TireMarksUpdateInput {
 }
 
 /**
- * R3-4 Tire Marks Ribbon Buffer + Lockup Blue-White Tire Smoke.
+ * R3-4 Tire Marks Ribbon Buffer + Soft-Particle Lockup Blue-White Tire Smoke.
  *
  * - Proving-ground dynamic tire mark ribbon buffer (1 draw call when active, 0 when silent/disabled),
- *   fades smoothly over `TIRE_MARK_LIFETIME_S`, and clears on reset or venue change.
- * - Lockup/spin/slide blue-white tire smoke (`InstancedMesh`, 1 draw call when active, 0 when silent).
- * - Strictly silent at rest or under `GRIP (0)` / `LIFT (1)`.
+ *   fades strictly by `simDt` over `TIRE_MARK_LIFETIME_S`, and clears on reset/seek or venue change.
+ * - Soft-particle lockup/spin/slide tire smoke (`InstancedMesh`, 1 draw call when active, 0 when
+ *   silent) anchored behind & slightly outboard of the tire contact patch in vehicle/wheel-local
+ *   horizontal basis, with multi-octave procedural swirl noise, scene-depth Soft Particle fade,
+ *   tightened `instancedMesh.count`, and MRT normal isolation.
  */
 export class TireMarksFx {
   private readonly parentGroup: Group;
@@ -90,23 +120,31 @@ export class TireMarksFx {
   private smokeMat: MeshBasicNodeMaterial | null = null;
   private smokeColorAttr: InstancedBufferAttribute | null = null;
   private smokeAlphaAttr: InstancedBufferAttribute | null = null;
+  private smokeSeedAttr: InstancedBufferAttribute | null = null;
   private smokePosPool: Float32Array | null = null;
   private smokeVelPool: Float32Array | null = null;
   private smokeAgePool: Float32Array | null = null;
   private smokeLifePool: Float32Array | null = null;
   private smokeScalePool: Float32Array | null = null;
+  private smokeSeedBasePool: Float32Array | null = null;
   private smokeColorPool: Float32Array | null = null;
   private smokeAlphaPool: Float32Array | null = null;
+  private smokeSeedPool: Float32Array | null = null;
   private activeSmokeCount = 0;
   private smokeOverwriteCursor = 0;
-  private smokeEmitAccum = new Float32Array(4);
+  private readonly smokeEmitAccum = new Float32Array(4);
 
   // Pre-allocated scratch math objects (0 per-frame heap allocations)
+  private readonly bodyQuat = new Quaternion();
+  private readonly wheelQuat = new Quaternion();
+  private readonly bodyFwd = new Vector3(1, 0, 0);
+  private readonly bodyRight = new Vector3(0, 0, 1);
+  private readonly wheelFwd = new Vector3(1, 0, 0);
+  private readonly wheelRight = new Vector3(0, 0, 1);
   private readonly puffPos = new Vector3();
   private readonly puffQuat = new Quaternion();
   private readonly puffScale = new Vector3();
   private readonly puffMatrix = new Matrix4();
-  private readonly zeroMatrix = new Matrix4().makeScale(0, 0, 0);
 
   constructor(parentGroup: Group, enabled: boolean, tracker: LifecycleTrackerLike | null = null) {
     this.parentGroup = parentGroup;
@@ -166,9 +204,20 @@ export class TireMarksFx {
     }
     this.lastVenue = input.venue;
 
-    const dt = Number.isFinite(input.dtS) && input.dtS > 0 ? Math.min(input.dtS, 0.05) : 0;
+    const dt = Number.isFinite(input.dtS) && input.dtS > 0 ? Math.min(input.dtS, 0.25) : 0;
+
+    // Strict simDt === 0 freeze gating (R3-F13): zero emission, zero aging, zero fade.
+    if (dt <= 0) {
+      this.markGeo.setDrawRange(0, this.activeMarkCount * 6);
+      this.markMesh.visible = this.activeMarkCount > 0;
+      this.smokeMesh.count = this.activeSmokeCount;
+      this.smokeMesh.visible = this.activeSmokeCount > 0;
+      return;
+    }
+
     const speed = Math.hypot(input.velRoad[0], input.velRoad[2]);
 
+    this.extractBodyBasis(input.bodyQuatWxyz);
     this.updateMarks(input, dt, speed);
     this.updateSmoke(input, dt, speed);
   }
@@ -189,10 +238,7 @@ export class TireMarksFx {
     this.smokeEmitAccum.fill(0);
     this.lastFrameSeq = -1;
     if (this.smokeMesh) {
-      for (let idx = 0; idx < MAX_SMOKE_PUFFS; idx += 1) {
-        this.smokeMesh.setMatrixAt(idx, this.zeroMatrix);
-      }
-      this.smokeMesh.instanceMatrix.needsUpdate = true;
+      this.smokeMesh.count = 0;
       this.smokeMesh.visible = false;
     }
   }
@@ -258,13 +304,61 @@ export class TireMarksFx {
     this.markBaseAlphas = null;
     this.smokeColorAttr = null;
     this.smokeAlphaAttr = null;
+    this.smokeSeedAttr = null;
     this.smokePosPool = null;
     this.smokeVelPool = null;
     this.smokeAgePool = null;
     this.smokeLifePool = null;
     this.smokeScalePool = null;
+    this.smokeSeedBasePool = null;
     this.smokeColorPool = null;
     this.smokeAlphaPool = null;
+    this.smokeSeedPool = null;
+  }
+
+  private extractBodyBasis(bodyQuatWxyz?: readonly [number, number, number, number]): void {
+    if (bodyQuatWxyz) {
+      this.bodyQuat.set(bodyQuatWxyz[1], bodyQuatWxyz[2], bodyQuatWxyz[3], bodyQuatWxyz[0]);
+      if (this.bodyQuat.lengthSq() > 1e-12) {
+        this.bodyQuat.normalize();
+        this.bodyFwd.set(1, 0, 0).applyQuaternion(this.bodyQuat);
+        this.bodyFwd.y = 0;
+        if (this.bodyFwd.lengthSq() > 1e-8) {
+          this.bodyFwd.normalize();
+          this.bodyRight.set(-this.bodyFwd.z, 0, this.bodyFwd.x);
+          return;
+        }
+      }
+    }
+    this.bodyFwd.set(1, 0, 0);
+    this.bodyRight.set(0, 0, 1);
+  }
+
+  private extractWheelBasis(
+    corner: number,
+    wheelQuatWxyz?: TireMarksUpdateInput['wheelQuatWxyz'],
+  ): void {
+    const q = wheelQuatWxyz?.[corner];
+    if (q) {
+      this.wheelQuat.set(q[1], q[2], q[3], q[0]);
+      if (this.wheelQuat.lengthSq() > 1e-12) {
+        this.wheelQuat.normalize();
+        // Local +Z (0, 0, 1) is the spin-invariant wheel axle pointing to vehicle right (+Z).
+        this.wheelRight.set(0, 0, 1).applyQuaternion(this.wheelQuat);
+        this.wheelRight.y = 0;
+        if (this.wheelRight.lengthSq() > 1e-8) {
+          this.wheelRight.normalize();
+          if (this.wheelRight.dot(this.bodyRight) < 0) {
+            this.wheelRight.negate();
+          }
+          // Right-handed Y-up: fwd = right × up = (right.z, 0, -right.x)
+          this.wheelFwd.set(this.wheelRight.z, 0, -this.wheelRight.x);
+          return;
+        }
+      }
+    }
+    this.wheelFwd.copy(this.bodyFwd);
+    this.wheelRight.copy(this.bodyRight);
   }
 
   private updateMarks(input: TireMarksUpdateInput, dt: number, speed: number): void {
@@ -412,12 +506,13 @@ export class TireMarksFx {
 
   private updateSmoke(input: TireMarksUpdateInput, dt: number, speed: number): void {
     if (!this.smokeMesh || !this.smokePosPool || !this.smokeVelPool || !this.smokeAgePool
-        || !this.smokeLifePool || !this.smokeScalePool || !this.smokeColorPool
-        || !this.smokeAlphaPool || !this.smokeColorAttr || !this.smokeAlphaAttr) {
+        || !this.smokeLifePool || !this.smokeScalePool || !this.smokeSeedBasePool
+        || !this.smokeColorPool || !this.smokeAlphaPool || !this.smokeSeedPool
+        || !this.smokeColorAttr || !this.smokeAlphaAttr || !this.smokeSeedAttr) {
       return;
     }
 
-    // 1. Advance existing smoke puffs.
+    // 1. Advance existing smoke puffs strictly by simDt.
     let i = 0;
     while (i < this.activeSmokeCount) {
       const nextAge = this.smokeAgePool[i]! + dt;
@@ -437,15 +532,15 @@ export class TireMarksFx {
       this.smokePosPool[base + 1]! += this.smokeVelPool[base + 1]! * dt;
       this.smokePosPool[base + 2]! += this.smokeVelPool[base + 2]! * dt;
 
-      // Air drag and gentle buoyancy
-      const drag = Math.max(0, 1 - dt * 1.8);
+      // Air drag (step-size invariant exponential decay) and gentle thermal buoyancy
+      const drag = Math.exp(-dt * 1.9);
       this.smokeVelPool[base]! *= drag;
-      this.smokeVelPool[base + 1]! = this.smokeVelPool[base + 1]! * drag + dt * 0.45;
+      this.smokeVelPool[base + 1]! = this.smokeVelPool[base + 1]! * drag + dt * 0.42;
       this.smokeVelPool[base + 2]! *= drag;
       i += 1;
     }
 
-    // 2. Emit blue-white smoke puffs on LOCK / SPIN / SLIDE when slipping.
+    // 2. Emit soft wispy blue-white smoke puffs behind & slightly outboard of the tire contact patch.
     for (let corner = 0; corner < 4; corner += 1) {
       const status = input.tireStatusCode[corner] ?? 0;
       const omega = Math.abs(input.wheelOmega[corner] ?? 0);
@@ -462,14 +557,14 @@ export class TireMarksFx {
       if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) continue;
 
       const rateHz = status === TIRE_STATUS_LOCK ? 75 : 50;
-      const stepDt = dt > 0 ? dt : 1 / 60;
-      if (this.smokeEmitAccum[corner]! === 0) {
-        this.smokeEmitAccum[corner] = 0.8;
-      }
-      this.smokeEmitAccum[corner]! += stepDt * rateHz;
-      const emitCount = Math.min(3, Math.floor(this.smokeEmitAccum[corner]!));
+      this.smokeEmitAccum[corner]! += dt * rateHz;
+      const emitCount = Math.min(8, Math.floor(this.smokeEmitAccum[corner]!));
       if (emitCount <= 0) continue;
       this.smokeEmitAccum[corner]! -= emitCount;
+
+      this.extractWheelBasis(corner, input.wheelQuatWxyz);
+      const outboardSign = corner % 2 === 0 ? -1 : 1;
+      const halfTireW = (corner < 2 ? input.tireWidthF : input.tireWidthR) * 0.5;
 
       for (let e = 0; e < emitCount; e += 1) {
         let idx: number;
@@ -484,54 +579,65 @@ export class TireMarksFx {
         const hash = (((input.frameSeq * 1103515245 + corner * 12345 + e * 69069) >>> 0) % 1024) / 1024;
         const hash2 = (((input.frameSeq * 214013 + corner * 2531011 + e * 17) >>> 0) % 1024) / 1024;
 
+        // Anchor cleanly behind & slightly outboard of the tire contact patch so smoke clears
+        // the wheel rim, glowing brake disc, and sidepod floor edge at every yaw angle.
+        const rearOffset = 0.42 + 0.16 * hash;
+        const outboardOffset = outboardSign * (halfTireW * 0.72 + 0.08 + 0.07 * hash2);
         const base = idx * 3;
-        this.smokePosPool[base] = cx - Math.sign(input.velRoad[0] || 1) * (0.30 + 0.18 * hash) + (hash - 0.5) * 0.22;
-        this.smokePosPool[base + 1] = cy + 0.18 + hash2 * 0.18;
-        this.smokePosPool[base + 2] = cz + (corner % 2 === 0 ? -0.22 : 0.22) + (hash2 - 0.5) * 0.22;
+        this.smokePosPool[base] =
+          cx - this.wheelFwd.x * rearOffset + this.wheelRight.x * outboardOffset;
+        this.smokePosPool[base + 1] = cy + 0.11 + hash2 * 0.10;
+        this.smokePosPool[base + 2] =
+          cz - this.wheelFwd.z * rearOffset + this.wheelRight.z * outboardOffset;
 
-        this.smokeVelPool[base] = -input.velRoad[0] * 0.08 + (hash - 0.5) * 1.4;
-        this.smokeVelPool[base + 1] = 0.85 + hash2 * 0.85;
-        this.smokeVelPool[base + 2] = -input.velRoad[2] * 0.08 + (hash2 - 0.5) * 1.5;
+        // Drift strictly along vehicle/wheel-local reverse motion (-wheelFwd) + gentle outboard curl.
+        const backDrift = Math.max(2.2, speed * (0.14 + 0.08 * hash));
+        const outDrift = outboardSign * (0.35 + 0.55 * hash2) + (hash - 0.5) * 0.65;
+        this.smokeVelPool[base] = -this.wheelFwd.x * backDrift + this.wheelRight.x * outDrift;
+        this.smokeVelPool[base + 1] = 0.55 + hash2 * 0.55;
+        this.smokeVelPool[base + 2] = -this.wheelFwd.z * backDrift + this.wheelRight.z * outDrift;
 
         this.smokeAgePool[idx] = 0;
-        this.smokeLifePool[idx] = 0.40 + 0.28 * hash;
-        this.smokeScalePool[idx] = 0.80 + 0.42 * hash2;
+        this.smokeLifePool[idx] = 0.44 + 0.30 * hash;
+        this.smokeScalePool[idx] = 0.72 + 0.36 * hash2;
+        this.smokeSeedBasePool[idx] = (hash * 6.2831853 + hash2 * 3.1415926);
       }
     }
 
+    // Tighten InstancedMesh.count to activeSmokeCount and hide mesh when empty.
     if (this.activeSmokeCount === 0) {
+      this.smokeMesh.count = 0;
       this.smokeMesh.visible = false;
       return;
     }
 
     for (let idx = 0; idx < this.activeSmokeCount; idx += 1) {
       const base = idx * 3;
-      const u = Math.min(1, Math.max(0, this.smokeAgePool[idx]! / Math.max(1e-4, this.smokeLifePool[idx]!)));
-      const s = this.smokeScalePool[idx]! * (0.85 + u * 2.1);
+      const age = this.smokeAgePool[idx]!;
+      const u = Math.min(1, Math.max(0, age / Math.max(1e-4, this.smokeLifePool[idx]!)));
+      const s = this.smokeScalePool[idx]! * (0.78 + u * 2.05);
 
       this.puffPos.set(this.smokePosPool[base]!, this.smokePosPool[base + 1]!, this.smokePosPool[base + 2]!);
-      this.puffScale.set(s, s * 0.78, s);
+      this.puffScale.set(s, s * 0.72, s);
       this.puffMatrix.compose(this.puffPos, this.puffQuat, this.puffScale);
       this.smokeMesh.setMatrixAt(idx, this.puffMatrix);
 
-      // Lockup blue-white smoke tint with fast attack envelope so short brake bursts show visible smoke.
-      this.smokeColorPool[base] = 0.84 + 0.10 * (1 - u);
-      this.smokeColorPool[base + 1] = 0.90 + 0.08 * (1 - u);
-      this.smokeColorPool[base + 2] = 0.98 + 0.02 * (1 - u);
-      const attack = 0.62 + 0.38 * Math.min(1, u * 12);
-      const decay = Math.pow(1 - u, 1.4);
-      this.smokeAlphaPool[idx] = 0.52 * attack * decay;
+      // Translucent wispy lockup blue-white smoke tint (restrained peak alpha to avoid chalky blobs).
+      this.smokeColorPool[base] = 0.80 + 0.12 * (1 - u);
+      this.smokeColorPool[base + 1] = 0.87 + 0.09 * (1 - u);
+      this.smokeColorPool[base + 2] = 0.96 + 0.04 * (1 - u);
+      const attack = 0.50 + 0.50 * Math.min(1, u * 10);
+      const decay = Math.pow(1 - u, 1.55);
+      this.smokeAlphaPool[idx] = 0.38 * attack * decay;
+      this.smokeSeedPool[idx] = this.smokeSeedBasePool[idx]! + age * 1.15;
     }
 
-    for (let idx = this.activeSmokeCount; idx < MAX_SMOKE_PUFFS; idx += 1) {
-      this.smokeMesh.setMatrixAt(idx, this.zeroMatrix);
-      this.smokeAlphaPool[idx] = 0;
-    }
-
+    this.smokeMesh.count = this.activeSmokeCount;
     this.smokeMesh.visible = true;
     this.smokeMesh.instanceMatrix.needsUpdate = true;
     this.smokeColorAttr.needsUpdate = true;
     this.smokeAlphaAttr.needsUpdate = true;
+    this.smokeSeedAttr.needsUpdate = true;
   }
 
   private copyMarkSegment(src: number, dst: number): void {
@@ -552,7 +658,7 @@ export class TireMarksFx {
 
   private copySmokePuff(src: number, dst: number): void {
     if (!this.smokePosPool || !this.smokeVelPool || !this.smokeAgePool
-        || !this.smokeLifePool || !this.smokeScalePool) {
+        || !this.smokeLifePool || !this.smokeScalePool || !this.smokeSeedBasePool) {
       return;
     }
     const s3 = src * 3;
@@ -566,6 +672,7 @@ export class TireMarksFx {
     this.smokeAgePool[dst] = this.smokeAgePool[src]!;
     this.smokeLifePool[dst] = this.smokeLifePool[src]!;
     this.smokeScalePool[dst] = this.smokeScalePool[src]!;
+    this.smokeSeedBasePool[dst] = this.smokeSeedBasePool[src]!;
   }
 
   private allocateGpuResources(): void {
@@ -615,17 +722,19 @@ export class TireMarksFx {
     markGeo.setIndex(new BufferAttribute(markIndices, 1));
     markGeo.setDrawRange(0, 0);
 
-    const markMat = new MeshBasicNodeMaterial({
-      transparent: true,
-      depthWrite: false,
-      side: DoubleSide,
-      blending: NormalBlending,
-      premultipliedAlpha: false,
-      toneMapped: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
+    const markMat = isolateTransparentMrtNormal(
+      new MeshBasicNodeMaterial({
+        transparent: true,
+        depthWrite: false,
+        side: DoubleSide,
+        blending: NormalBlending,
+        premultipliedAlpha: false,
+        toneMapped: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+    );
     const edgeFade = sin(attribute('uv', 'vec2').x.mul(Math.PI));
     const markAlpha = attribute('aMarkAlpha', 'float').mul(edgeFade);
     markMat.colorNode = vec4(vec3(0.035, 0.035, 0.04), markAlpha);
@@ -644,36 +753,73 @@ export class TireMarksFx {
     const smokeAgePool = new Float32Array(MAX_SMOKE_PUFFS);
     const smokeLifePool = new Float32Array(MAX_SMOKE_PUFFS);
     const smokeScalePool = new Float32Array(MAX_SMOKE_PUFFS);
+    const smokeSeedBasePool = new Float32Array(MAX_SMOKE_PUFFS);
     const smokeColorPool = new Float32Array(MAX_SMOKE_PUFFS * 3);
     const smokeAlphaPool = new Float32Array(MAX_SMOKE_PUFFS);
+    const smokeSeedPool = new Float32Array(MAX_SMOKE_PUFFS);
 
-    const smokeGeo = new IcosahedronGeometry(0.21, 2);
+    const smokeGeo = new IcosahedronGeometry(0.24, 2);
     const smokeColorAttr = new InstancedBufferAttribute(smokeColorPool, 3);
     smokeColorAttr.setUsage(DynamicDrawUsage);
     const smokeAlphaAttr = new InstancedBufferAttribute(smokeAlphaPool, 1);
     smokeAlphaAttr.setUsage(DynamicDrawUsage);
+    const smokeSeedAttr = new InstancedBufferAttribute(smokeSeedPool, 1);
+    smokeSeedAttr.setUsage(DynamicDrawUsage);
     smokeGeo.setAttribute('aSmokeColor', smokeColorAttr);
     smokeGeo.setAttribute('aSmokeAlpha', smokeAlphaAttr);
+    smokeGeo.setAttribute('aSmokeSeed', smokeSeedAttr);
 
-    const smokeMat = new MeshBasicNodeMaterial({
-      transparent: true,
-      depthWrite: false,
-      blending: NormalBlending,
-      premultipliedAlpha: false,
-      toneMapped: false,
-    });
+    const smokeMat = isolateTransparentMrtNormal(
+      new MeshBasicNodeMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: NormalBlending,
+        premultipliedAlpha: false,
+        toneMapped: false,
+      }),
+    );
+
+    // Multi-octave procedural radial swirl noise + Soft Particle scene-depth fade (R3-F18).
+    // Portable pure-TSL graph compatible with both WebGPU (WGSL) and WebGL2 (GLSL).
+    const pNorm = normalize(positionLocal);
+    const seedNode = attribute('aSmokeSeed', 'float');
+    const n1 = sin(pNorm.x.mul(4.5).add(seedNode.mul(3.1)))
+      .mul(cos(pNorm.y.mul(4.2).sub(seedNode.mul(2.3))))
+      .mul(sin(pNorm.z.mul(4.8).add(seedNode.mul(1.9))));
+    const pwX = pNorm.x.add(n1.mul(0.35));
+    const pwY = pNorm.y.sub(n1.mul(0.25));
+    const pwZ = pNorm.z.add(n1.mul(0.35));
+    const n2 = sin(pwX.mul(9.3).sub(seedNode.mul(4.7)))
+      .mul(cos(pwZ.mul(8.9).add(seedNode.mul(3.6))))
+      .add(cos(pwY.mul(9.7).add(seedNode.mul(2.1))).mul(0.5));
+    const n3 = sin(pwX.mul(18.5).add(pwY.mul(14.2)).add(seedNode.mul(6.3)))
+      .mul(cos(pwZ.mul(17.8).sub(seedNode.mul(5.1))));
+    const swirlDensity = clamp(
+      float(0.56).add(n1.mul(0.28)).add(n2.mul(0.16)).add(n3.mul(0.10)),
+      0.0,
+      1.0,
+    );
+
     const ndotv = clamp(abs(dot(normalView, vec3(0, 0, 1))), 0.0, 1.0);
-    const viewFacing = ndotv.mul(ndotv);
-    const smokeAlpha = attribute('aSmokeAlpha', 'float').mul(viewFacing);
-    smokeMat.colorNode = vec4(attribute('aSmokeColor', 'vec3'), smokeAlpha);
+    const radialSoft = ndotv.mul(ndotv);
+    const wispyMask = smoothstep(0.10, 0.85, radialSoft.mul(swirlDensity.mul(0.85).add(0.30)));
+
+    // Soft Particle scene-depth fade: dissolves smoke smoothly over 0.32 m near ground & bodywork
+    // so track white lines and sidepod floor edges never slice harshly through smoke puffs.
+    const sceneLinearDepth = linearDepth(viewportDepthTexture());
+    const fragLinearDepth = linearDepth();
+    const depthDeltaMeters = sceneLinearDepth.sub(fragLinearDepth).mul(cameraFar.sub(cameraNear));
+    const softDepthFade = smoothstep(0.0, 0.32, clamp(depthDeltaMeters, 0.0, 0.32));
+
+    const volShade = clamp(normalView.y.mul(0.18).add(0.88), 0.72, 1.05);
+    const smokeRgb = attribute('aSmokeColor', 'vec3').mul(volShade);
+    const smokeAlpha = attribute('aSmokeAlpha', 'float').mul(wispyMask).mul(softDepthFade);
+    smokeMat.colorNode = vec4(smokeRgb, smokeAlpha);
 
     const smokeMesh = new InstancedMesh(smokeGeo, smokeMat, MAX_SMOKE_PUFFS);
     smokeMesh.name = 'fx-tire-smoke';
     smokeMesh.instanceMatrix.setUsage(DynamicDrawUsage);
-    for (let idx = 0; idx < MAX_SMOKE_PUFFS; idx += 1) {
-      smokeMesh.setMatrixAt(idx, this.zeroMatrix);
-    }
-    smokeMesh.instanceMatrix.needsUpdate = true;
+    smokeMesh.count = 0;
     smokeMesh.visible = false;
     smokeMesh.frustumCulled = false;
     smokeMesh.castShadow = false;
@@ -705,10 +851,13 @@ export class TireMarksFx {
     this.smokeAgePool = smokeAgePool;
     this.smokeLifePool = smokeLifePool;
     this.smokeScalePool = smokeScalePool;
+    this.smokeSeedBasePool = smokeSeedBasePool;
     this.smokeColorPool = smokeColorPool;
     this.smokeAlphaPool = smokeAlphaPool;
+    this.smokeSeedPool = smokeSeedPool;
     this.smokeColorAttr = smokeColorAttr;
     this.smokeAlphaAttr = smokeAlphaAttr;
+    this.smokeSeedAttr = smokeSeedAttr;
     this.smokeGeo = smokeGeo;
     this.smokeMat = smokeMat;
     this.smokeMesh = smokeMesh;

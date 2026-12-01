@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Group, InstancedMesh, Matrix4, Mesh, Quaternion, Vector3 } from 'three/webgpu';
 import {
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
@@ -9,10 +10,15 @@ import {
   type ViewV3,
 } from '@fs01/protocol';
 import { LifecycleTracker } from '../src/lifecycle';
+import { QUALITY_PRESETS, TRANSPARENT_MRT_NORMAL_NODE } from '../src/postprocessing';
 import {
+  AeroStreamlinesFx,
   BRAKE_GLOW_MAX_KELVIN,
   BRAKE_GLOW_MIN_KELVIN,
   FxController,
+  SPARK_BASE_THICKNESS_M,
+  SPARK_MAX_ASPECT_RATIO,
+  SPARK_MIN_ASPECT_RATIO,
   TIRE_MARK_LIFETIME_S,
   TIRE_STATUS_GRIP,
   TIRE_STATUS_LIFT,
@@ -114,6 +120,12 @@ function makeFrameBuffers(opts: {
   simTime?: number;
   bodyPos?: [number, number, number];
   bodyQuat?: [number, number, number, number];
+  wheelQuat?: [
+    [number, number, number, number],
+    [number, number, number, number],
+    [number, number, number, number],
+    [number, number, number, number],
+  ];
   velRoad?: [number, number, number];
   rideHeightMm?: [number, number];
   wheelOmega?: [number, number, number, number];
@@ -138,6 +150,11 @@ function makeFrameBuffers(opts: {
   const bp = opts.bodyPos ?? [0, 0, 0];
   core.set(bp, CORE_FRAME_OFFSETS.body_pos);
   core.set(opts.bodyQuat ?? [1, 0, 0, 0], CORE_FRAME_OFFSETS.body_quat);
+  if (opts.wheelQuat) {
+    for (let i = 0; i < 4; i += 1) {
+      core.set(opts.wheelQuat[i]!, CORE_FRAME_OFFSETS.wheel_quat + i * 4);
+    }
+  }
   core.set(opts.velRoad ?? [0, 0, 0], CORE_FRAME_OFFSETS.vel_road);
   core.set(opts.rideHeightMm ?? [30, 45], CORE_FRAME_OFFSETS.ride_height_mm);
   core.set(opts.wheelOmega ?? [0, 0, 0, 0], CORE_FRAME_OFFSETS.wheel_omega);
@@ -695,6 +712,555 @@ describe('R3-4 FX modules', () => {
     }
     expect(maxDelta).toBeGreaterThan(0.05);
 
+    fx.dispose();
+  });
+
+  it('auto-clears residual FX on simTime backward seek, reset to zero, and >0.25s forward jump even with monotonic frameSeq (R3-F13)', () => {
+    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const fx = createFxController(config.view);
+    const anchors = makeDefaultAnchors();
+
+    let seq = 1;
+    const seedActiveFx = (startTime: number, steps: number): number => {
+      let t = startTime;
+      for (let i = 0; i < steps; i += 1) {
+        const x = i * 1.1;
+        fx.update(
+          makeFrameBuffers({
+            frameSeq: seq++,
+            simTime: t,
+            bodyPos: [x, -0.01, 0],
+            velRoad: [70, 0, 0],
+            rideHeightMm: [10, 20],
+            bumpF: [6000, 5000, 4000, 0],
+            tireStatusCode: [TIRE_STATUS_LOCK, TIRE_STATUS_LOCK, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP],
+            tireUsage: [1.0, 1.0, 0.5, 0.5],
+            brakeDiscTempC: [760, 760, 300, 300],
+            aeroDownforceN: 8000,
+          }),
+          0.016,
+          config,
+          anchors,
+        );
+        t += 0.016;
+      }
+      return t - 0.016;
+    };
+
+    // Build up active sparks, tire marks, and smoke puffs
+    const tEnd1 = seedActiveFx(0.10, 14);
+    const activeBefore = fx.getStats();
+    expect(activeBefore.activeSparks).toBeGreaterThan(0);
+    expect(activeBefore.activeTireMarks).toBeGreaterThan(0);
+    expect(activeBefore.activeSmokePuffs).toBeGreaterThan(0);
+    expect(activeBefore.activeStreamlines).toBe(12);
+
+    // 1. Backward replay seek (simTime < lastSimTime - 1e-6) with monotonically increasing frameSeq
+    fx.update(
+      makeFrameBuffers({
+        frameSeq: seq++,
+        simTime: tEnd1 - 0.05,
+        bodyPos: [0, 0, 0],
+        velRoad: [70, 0, 0],
+        bumpF: [6000, 5000, 4000, 0],
+        tireStatusCode: [TIRE_STATUS_LOCK, TIRE_STATUS_LOCK, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP],
+        aeroDownforceN: 8000,
+      }),
+      0.016,
+      config,
+      anchors,
+    );
+    const afterBackward = fx.getStats();
+    expect(afterBackward.activeSparks).toBe(0);
+    expect(afterBackward.activeTireMarks).toBe(0);
+    expect(afterBackward.activeSmokePuffs).toBe(0);
+
+    // 2. Rebuild FX, then reset to simTime === 0 with monotonic frameSeq
+    seedActiveFx(0.50, 14);
+    expect(fx.getStats().activeSparks).toBeGreaterThan(0);
+    expect(fx.getStats().activeTireMarks).toBeGreaterThan(0);
+    expect(fx.getStats().activeSmokePuffs).toBeGreaterThan(0);
+
+    fx.update(
+      makeFrameBuffers({
+        frameSeq: seq++,
+        simTime: 0,
+        bodyPos: [0, 0, 0],
+        velRoad: [0, 0, 0],
+        bumpF: [0, 0, 0, 0],
+        tireStatusCode: [TIRE_STATUS_GRIP, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP],
+        brakeDiscTempC: [20, 20, 20, 20],
+        aeroDownforceN: 0,
+      }),
+      0.016,
+      config,
+      anchors,
+    );
+    const afterZeroReset = fx.getStats();
+    expect(afterZeroReset.activeSparks).toBe(0);
+    expect(afterZeroReset.activeTireMarks).toBe(0);
+    expect(afterZeroReset.activeSmokePuffs).toBe(0);
+    expect(afterZeroReset.activeStreamlines).toBe(0);
+
+    // 3. Rebuild FX, then non-contiguous forward seek jump (> 0.25 s)
+    const tEnd3 = seedActiveFx(1.00, 14);
+    expect(fx.getStats().activeSparks).toBeGreaterThan(0);
+    expect(fx.getStats().activeTireMarks).toBeGreaterThan(0);
+    expect(fx.getStats().activeSmokePuffs).toBeGreaterThan(0);
+
+    fx.update(
+      makeFrameBuffers({
+        frameSeq: seq++,
+        simTime: tEnd3 + 0.50,
+        bodyPos: [50, 0, 0],
+        velRoad: [70, 0, 0],
+        bumpF: [6000, 0, 0, 0],
+        tireStatusCode: [TIRE_STATUS_LOCK, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP],
+        aeroDownforceN: 7000,
+      }),
+      0.016,
+      config,
+      anchors,
+    );
+    const afterJump = fx.getStats();
+    expect(afterJump.activeSparks).toBe(0);
+    expect(afterJump.activeTireMarks).toBe(0);
+    expect(afterJump.activeSmokePuffs).toBe(0);
+
+    fx.dispose();
+  });
+
+  it('freezes emission, aging, and fading 100% when paused or re-rendering same frame (simDt === 0) (R3-F13)', () => {
+    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const fx = createFxController(config.view);
+    const anchors = makeDefaultAnchors();
+
+    // Advance 12 active frames to populate sparks, tire marks, smoke, and streamlines
+    let lastFrame!: FrameTelemetryInput;
+    for (let step = 1; step <= 12; step += 1) {
+      const x = step * 1.0;
+      lastFrame = makeFrameBuffers({
+        frameSeq: step,
+        simTime: step * 0.016,
+        bodyPos: [x, -0.01, 0],
+        velRoad: [65, 0, 0],
+        rideHeightMm: [10, 20],
+        bumpF: [6500, 0, 4500, 0],
+        tireStatusCode: [TIRE_STATUS_LOCK, TIRE_STATUS_LOCK, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP],
+        tireUsage: [1.0, 1.0, 0.5, 0.5],
+        aeroDownforceN: 7500,
+      });
+      fx.update(lastFrame, 0.016, config, anchors);
+    }
+
+    const beforeStats = fx.getStats();
+    expect(beforeStats.activeSparks).toBeGreaterThan(0);
+    expect(beforeStats.activeTireMarks).toBeGreaterThan(0);
+    expect(beforeStats.activeSmokePuffs).toBeGreaterThan(0);
+
+    const sparkMesh = fx.root.getObjectByName('fx-skid-sparks') as InstancedMesh;
+    const smokeMesh = fx.root.getObjectByName('fx-tire-smoke') as InstancedMesh;
+    const markMesh = fx.root.getObjectByName('fx-tire-marks') as Mesh;
+
+    const sparkMatSnapshot = new Float32Array(sparkMesh.instanceMatrix.array);
+    const smokeMatSnapshot = new Float32Array(smokeMesh.instanceMatrix.array);
+    const markAlphaSnapshot = new Float32Array(
+      (markMesh.geometry.getAttribute('aMarkAlpha') as { array: Float32Array }).array,
+    );
+
+    // Simulate 120 frames of camera orbiting while paused (wall-clock dtS = 0.016, same frameSeq & simTime)
+    for (let k = 0; k < 120; k += 1) {
+      fx.update(lastFrame, 0.016, config, anchors);
+    }
+
+    // Also simulate 60 frames with advancing frameSeq but constant simTime (paused replay stream)
+    for (let k = 1; k <= 60; k += 1) {
+      const pausedFrame = makeFrameBuffers({
+        frameSeq: 12 + k,
+        simTime: 12 * 0.016,
+        bodyPos: [12, -0.01, 0],
+        velRoad: [65, 0, 0],
+        rideHeightMm: [10, 20],
+        bumpF: [6500, 0, 4500, 0],
+        tireStatusCode: [TIRE_STATUS_LOCK, TIRE_STATUS_LOCK, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP],
+        tireUsage: [1.0, 1.0, 0.5, 0.5],
+        aeroDownforceN: 7500,
+      });
+      fx.update(pausedFrame, 0.016, config, anchors);
+    }
+
+    const afterStats = fx.getStats();
+    expect(afterStats.activeSparks).toBe(beforeStats.activeSparks);
+    expect(afterStats.activeTireMarks).toBe(beforeStats.activeTireMarks);
+    expect(afterStats.activeSmokePuffs).toBe(beforeStats.activeSmokePuffs);
+    expect(Array.from(sparkMesh.instanceMatrix.array)).toEqual(Array.from(sparkMatSnapshot));
+    expect(Array.from(smokeMesh.instanceMatrix.array)).toEqual(Array.from(smokeMatSnapshot));
+    expect(Array.from((markMesh.geometry.getAttribute('aMarkAlpha') as { array: Float32Array }).array)).toEqual(
+      Array.from(markAlphaSnapshot),
+    );
+
+    fx.dispose();
+  });
+
+  it('scales evolution rate strictly by simTime under 0.05x slow-motion and 2x fast-forward (R3-F13)', () => {
+    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const anchors = makeDefaultAnchors();
+
+    const runAtRate = (rate: number, frameCount: number) => {
+      const fx = createFxController(config.view);
+      const stepSimDt = (1 / 60) * rate;
+      for (let step = 0; step < frameCount; step += 1) {
+        const simTime = step * stepSimDt;
+        const x = simTime * 60;
+        fx.update(
+          makeFrameBuffers({
+            frameSeq: step + 1,
+            simTime,
+            bodyPos: [x, -0.01, 0],
+            velRoad: [60, 0, 0],
+            rideHeightMm: [10, 20],
+            bumpF: [5500, 0, 0, 0],
+            tireStatusCode: [TIRE_STATUS_LOCK, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP],
+            tireUsage: [1.0, 0, 0, 0],
+            aeroDownforceN: 7000,
+          }),
+          // Intentionally pass misleading constant wall-clock dtS = 1/60 to verify wall-clock is ignored
+          1 / 60,
+          config,
+          anchors,
+        );
+      }
+      const stats = fx.getStats();
+      fx.dispose();
+      return stats;
+    };
+
+    // Over 10 wall-clock frames:
+    // 0.05x advances 0.0075 s simTime -> emits far fewer smoke/sparks than 2x (0.30 s simTime).
+    const slowStats = runAtRate(0.05, 10);
+    const fastStats = runAtRate(2.0, 10);
+    expect(slowStats.activeSmokePuffs).toBeLessThan(2);
+    expect(fastStats.activeSmokePuffs).toBeGreaterThan(10);
+    expect(slowStats.activeSparks).toBeLessThan(fastStats.activeSparks);
+
+    // Matching total simulated time (0.20 s) at 0.05x (241 frames) vs 2x (7 frames) yields comparable smoke evolution
+    const rootSlow = new Group();
+    const rootFast = new Group();
+    const streamSlow = new AeroStreamlinesFx(rootSlow, true);
+    const streamFast = new AeroStreamlinesFx(rootFast, true);
+    const totalSimS = 0.10;
+    const dtSlow = (1 / 60) * 0.05;
+    const dtFast = (1 / 60) * 2.0;
+    const nSlow = Math.round(totalSimS / dtSlow);
+    const nFast = Math.round(totalSimS / dtFast);
+    const common = {
+      wheelbase: 3.4,
+      trackFront: 1.6,
+      trackRear: 1.51,
+      bodyPos: [0, 0, 0] as const,
+      bodyQuatWxyz: [1, 0, 0, 0] as const,
+      velRoad: [50, 0, 0] as const,
+      aeroDownforceN: 6000,
+      aeroDragN: 1500,
+      aeroCopRoad: [0, 0.3, 0] as const,
+      aeroFlapRad: [-0.25, -0.22] as const,
+    };
+    for (let i = 0; i < nSlow; i += 1) {
+      streamSlow.update({ ...common, simTime: (i + 1) * dtSlow, dtS: dtSlow });
+    }
+    for (let i = 0; i < nFast; i += 1) {
+      streamFast.update({ ...common, simTime: (i + 1) * dtFast, dtS: dtFast });
+    }
+    expect(streamSlow.getPhase()).toBeCloseTo(streamFast.getPhase(), 2);
+    streamSlow.dispose();
+    streamFast.dispose();
+  });
+
+  it('integrates aeroStreamlines phase monotonically without reversal under heavy braking deceleration (R3-F27)', () => {
+    const root = new Group();
+    const streamlines = new AeroStreamlinesFx(root, true);
+
+    let prevPhase = 0;
+    let unwrapped = 0;
+    const dtS = 0.02;
+    // Heavy deceleration from 85 m/s down to 15 m/s
+    for (let step = 1; step <= 35; step += 1) {
+      const speed = 85 - step * 2.0;
+      streamlines.update({
+        simTime: step * dtS,
+        dtS,
+        wheelbase: 3.4,
+        trackFront: 1.6,
+        trackRear: 1.51,
+        bodyPos: [step * 1.0, 0, 0],
+        bodyQuatWxyz: [1, 0, 0, 0],
+        velRoad: [speed, 0, 0],
+        aeroDownforceN: Math.max(500, speed * speed * 1.5),
+        aeroDragN: Math.max(150, speed * speed * 0.4),
+        aeroCopRoad: [step * 1.0 - 0.1, 0.3, 0],
+        aeroFlapRad: [-0.30, -0.25],
+      });
+
+      const phase = streamlines.getPhase();
+      expect(phase).toBeGreaterThanOrEqual(0);
+      expect(phase).toBeLessThan(1);
+
+      let delta = phase - prevPhase;
+      if (delta < 0) delta += 1; // forward wrap across 1.0 -> 0.0
+      const expectedDelta = dtS * (1.8 + speed * 0.065);
+      expect(delta).toBeCloseTo(expectedDelta, 6);
+      expect(delta).toBeGreaterThan(0);
+      unwrapped += delta;
+      prevPhase = phase;
+    }
+
+    expect(unwrapped).toBeGreaterThan(3.0);
+
+    // Paused (dtS === 0) freezes streamline phase exactly
+    const frozenPhase = streamlines.getPhase();
+    streamlines.update({
+      simTime: 0.70,
+      dtS: 0,
+      wheelbase: 3.4,
+      trackFront: 1.6,
+      trackRear: 1.51,
+      bodyPos: [35, 0, 0],
+      bodyQuatWxyz: [1, 0, 0, 0],
+      velRoad: [15, 0, 0],
+      aeroDownforceN: 600,
+      aeroDragN: 180,
+      aeroCopRoad: [34.9, 0.3, 0],
+      aeroFlapRad: [-0.30, -0.25],
+    });
+    expect(streamlines.getPhase()).toBe(frozenPhase);
+
+    streamlines.dispose();
+  });
+
+  it('aligns smoke & spark trajectories along vehicle-local reverse motion at 90° and 180° yaw (R3-F27)', () => {
+    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const anchors = makeDefaultAnchors();
+    const yAxis = new Vector3(0, 1, 0);
+    const q = new Quaternion();
+    const fwd = new Vector3();
+    const right = new Vector3();
+    const mat = new Matrix4();
+    const pos = new Vector3();
+    const rot = new Quaternion();
+    const scl = new Vector3();
+    const dir = new Vector3();
+
+    for (const yawDeg of [90, 180]) {
+      const yawRad = (yawDeg * Math.PI) / 180;
+      q.setFromAxisAngle(yAxis, yawRad);
+      const bodyQuat: [number, number, number, number] = [q.w, q.x, q.y, q.z];
+      fwd.set(1, 0, 0).applyQuaternion(q);
+      right.set(0, 0, 1).applyQuaternion(q);
+
+      const fx = createFxController(config.view);
+      const speed = 55;
+      const velRoad: [number, number, number] = [fwd.x * speed, 0, fwd.z * speed];
+
+      // Step 0 anchors simTime; step 1 emits sparks & smoke; step 2 advances them along their velocity
+      for (let step = 0; step < 4; step += 1) {
+        const bx = fwd.x * step * 0.9;
+        const bz = fwd.z * step * 0.9;
+        const flContact: [number, number, number] = [
+          bx + fwd.x * 1.7 - right.x * 0.8,
+          0,
+          bz + fwd.z * 1.7 - right.z * 0.8,
+        ];
+        const frContact: [number, number, number] = [
+          bx + fwd.x * 1.7 + right.x * 0.8,
+          0,
+          bz + fwd.z * 1.7 + right.z * 0.8,
+        ];
+        const rlContact: [number, number, number] = [
+          bx - fwd.x * 1.7 - right.x * 0.755,
+          0,
+          bz - fwd.z * 1.7 - right.z * 0.755,
+        ];
+        const rrContact: [number, number, number] = [
+          bx - fwd.x * 1.7 + right.x * 0.755,
+          0,
+          bz - fwd.z * 1.7 + right.z * 0.755,
+        ];
+
+        fx.update(
+          makeFrameBuffers({
+            frameSeq: step + 1,
+            simTime: step * 0.016,
+            bodyPos: [bx, 0, bz],
+            bodyQuat,
+            velRoad,
+            rideHeightMm: [10, 20],
+            contactRoad: [flContact, frContact, rlContact, rrContact],
+            bumpF: [6500, 0, 0, 0],
+            tireStatusCode: [TIRE_STATUS_LOCK, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP, TIRE_STATUS_GRIP],
+            tireUsage: [1.0, 0, 0, 0],
+          }),
+          0.016,
+          config,
+          anchors,
+        );
+      }
+
+      const sparkMesh = fx.root.getObjectByName('fx-skid-sparks') as InstancedMesh;
+      const smokeMesh = fx.root.getObjectByName('fx-tire-smoke') as InstancedMesh;
+      expect(sparkMesh.count).toBeGreaterThan(0);
+      expect(smokeMesh.count).toBeGreaterThan(0);
+
+      // Every spark streak +X axis (its velocity direction) must point strongly along -fwd
+      for (let i = 0; i < sparkMesh.count; i += 1) {
+        sparkMesh.getMatrixAt(i, mat);
+        mat.decompose(pos, rot, scl);
+        dir.set(1, 0, 0).applyQuaternion(rot);
+        const backAlignment = -(dir.x * fwd.x + dir.z * fwd.z);
+        expect(backAlignment).toBeGreaterThan(0.7);
+      }
+
+      // FL smoke puffs must lie behind (dot with -fwd > 0) and outboard (dot with -right > 0) of FL contact patch
+      const bxLast = fwd.x * 3 * 0.9;
+      const bzLast = fwd.z * 3 * 0.9;
+      const flLastX = bxLast + fwd.x * 1.7 - right.x * 0.8;
+      const flLastZ = bzLast + fwd.z * 1.7 - right.z * 0.8;
+      let meanBack = 0;
+      let meanOutboard = 0;
+      for (let i = 0; i < smokeMesh.count; i += 1) {
+        smokeMesh.getMatrixAt(i, mat);
+        mat.decompose(pos, rot, scl);
+        const relX = pos.x - flLastX;
+        const relZ = pos.z - flLastZ;
+        meanBack += -(relX * fwd.x + relZ * fwd.z);
+        meanOutboard += -(relX * right.x + relZ * right.z);
+      }
+      meanBack /= smokeMesh.count;
+      meanOutboard /= smokeMesh.count;
+      expect(meanBack).toBeGreaterThan(0.35);
+      expect(meanOutboard).toBeGreaterThan(0.10);
+
+      fx.dispose();
+    }
+  });
+
+  it('maps 4-corner bumpStopForce asymmetrically to FL/FR floor & RL/RR diffuser skid blocks, stretches streaks 8:1~18:1, and tightens instancedMesh.count (R3-F18, R3-F27)', () => {
+    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const anchors = makeDefaultAnchors();
+    const mat = new Matrix4();
+    const pos = new Vector3();
+    const rot = new Quaternion();
+    const scl = new Vector3();
+
+    const sampleSideSparks = (bumpF: [number, number, number, number]) => {
+      const fx = createFxController(config.view);
+      for (let step = 0; step < 3; step += 1) {
+        fx.update(
+          makeFrameBuffers({
+            frameSeq: step + 1,
+            simTime: step * 0.016,
+            bodyPos: [0, 0, 0],
+            velRoad: [75, 0, 0],
+            rideHeightMm: [10, 18],
+            bumpF,
+          }),
+          0.016,
+          config,
+          anchors,
+        );
+      }
+      const sparkMesh = fx.root.getObjectByName('fx-skid-sparks') as InstancedMesh;
+      const active = fx.getStats().activeSparks;
+      expect(active).toBeGreaterThan(0);
+      expect(sparkMesh.count).toBe(active);
+      expect(sparkMesh.visible).toBe(true);
+
+      const zs: number[] = [];
+      const xs: number[] = [];
+      for (let i = 0; i < active; i += 1) {
+        sparkMesh.getMatrixAt(i, mat);
+        mat.decompose(pos, rot, scl);
+        xs.push(pos.x);
+        zs.push(pos.z);
+
+        // Verify high-speed needle streak aspect ratio strictly within [8:1, 18:1]
+        const worldWidth = SPARK_BASE_THICKNESS_M * scl.y;
+        const aspect = scl.x / worldWidth;
+        expect(aspect).toBeGreaterThanOrEqual(SPARK_MIN_ASPECT_RATIO - 1e-4);
+        expect(aspect).toBeLessThanOrEqual(SPARK_MAX_ASPECT_RATIO + 1e-4);
+      }
+
+      // Verify bright golden-white HDR core > 2.5 on fresh sparks
+      const colorAttr = sparkMesh.geometry.getAttribute('aSparkColor') as { array: Float32Array };
+      let maxRed = 0;
+      for (let i = 0; i < active; i += 1) {
+        const r = colorAttr.array[i * 3]!;
+        if (r > maxRed) maxRed = r;
+      }
+      expect(maxRed).toBeGreaterThan(2.5);
+
+      fx.dispose();
+      return {
+        meanX: xs.reduce((a, b) => a + b, 0) / xs.length,
+        meanZ: zs.reduce((a, b) => a + b, 0) / zs.length,
+        maxX: Math.max(...xs),
+      };
+    };
+
+    // Single-side left kerb strike (FL + RL): strictly left-side (-Z)
+    const leftSide = sampleSideSparks([6400, 0, 4800, 0]);
+    expect(leftSide.meanZ).toBeLessThan(-0.20);
+
+    // Single-side right kerb strike (FR + RR): strictly right-side (+Z)
+    const rightSide = sampleSideSparks([0, 6400, 0, 4800]);
+    expect(rightSide.meanZ).toBeGreaterThan(0.20);
+
+    // Front-only vs rear-only longitudinal separation (front floor leading edge vs rear diffuser)
+    const frontLeft = sampleSideSparks([6400, 0, 0, 0]);
+    const rearLeft = sampleSideSparks([0, 0, 6400, 0]);
+    expect(frontLeft.meanX).toBeGreaterThan(rearLeft.meanX + 1.0);
+
+    // Symmetric front-axle bottoming activates center-front keel block (near skidBlocks[0].x = 1.14)
+    const symmetricFront = sampleSideSparks([5000, 5000, 0, 0]);
+    expect(Math.abs(symmetricFront.meanZ)).toBeLessThan(0.25);
+    expect(symmetricFront.maxX).toBeGreaterThan(frontLeft.maxX + 0.35);
+
+    // Tightened count === 0 & visible === false when empty for both sparks and smoke meshes
+    const emptyFx = createFxController(config.view);
+    const emptySparks = emptyFx.root.getObjectByName('fx-skid-sparks') as InstancedMesh;
+    const emptySmoke = emptyFx.root.getObjectByName('fx-tire-smoke') as InstancedMesh;
+    expect(emptySparks.count).toBe(0);
+    expect(emptySparks.visible).toBe(false);
+    expect(emptySmoke.count).toBe(0);
+    expect(emptySmoke.visible).toBe(false);
+    emptyFx.dispose();
+  });
+
+  it('produces >1.0 HDR luminance at 559°C brake glow and isolates MRT normals on all transparent FX materials (R3-F16)', () => {
+    // 559 °C heavy braking rotor must exceed R3.1-4 bloomThreshold (0.85 / 0.88 / 0.95)
+    const s559 = computeBrakeGlowSample(559);
+    const luma559 = 0.2126 * s559.emissive[0] + 0.7152 * s559.emissive[1] + 0.0722 * s559.emissive[2];
+    expect(s559.intensity).toBeCloseTo((559 - 350) / 850, 6);
+    expect(s559.emissive[0]).toBeGreaterThanOrEqual(5.0);
+    expect(s559.emissive[0]).toBeLessThanOrEqual(6.2);
+    expect(luma559).toBeGreaterThan(1.0);
+    expect(luma559).toBeGreaterThan(QUALITY_PRESETS.ultra.bloomThreshold);
+    expect(luma559).toBeGreaterThan(QUALITY_PRESETS.balanced.bloomThreshold);
+    expect(luma559).toBeGreaterThan(QUALITY_PRESETS.performance.bloomThreshold);
+
+    // All 4 transparent FX materials must have MRT normal isolation configured at creation time
+    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const fx = createFxController(config.view);
+    for (const meshName of ['fx-tire-marks', 'fx-tire-smoke', 'fx-skid-sparks', 'fx-aero-streamlines']) {
+      const obj = fx.root.getObjectByName(meshName) as {
+        material?: {
+          userData?: Record<string, unknown>;
+          mrtNode?: unknown;
+        };
+      } | undefined;
+      expect(obj, `${meshName} should exist on fx.root`).toBeDefined();
+      expect(obj!.material?.userData?.fs01IsolateMrtNormal).toBe(true);
+      expect(obj!.material?.mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
+    }
     fx.dispose();
   });
 });
