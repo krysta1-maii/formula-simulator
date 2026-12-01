@@ -1,9 +1,27 @@
-import { CORE_FRAME_OFFSETS, CORE_FRAME_WORD_COUNT, FRAME_EXTENSION_OFFSETS, FRAME_EXTENSION_WORD_COUNT } from '@fs01/protocol';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  CORE_FRAME_OFFSETS,
+  CORE_FRAME_WORD_COUNT,
+  FRAME_EXTENSION_OFFSETS,
+  FRAME_EXTENSION_WORD_COUNT,
+} from '@fs01/protocol';
 import type { SpecV3, ViewV3 } from '@fs01/protocol';
 import * as THREE from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
-import { createVenue } from '../src/venue';
-import type { LifecycleTrackerLike } from '../src/types';
+import {
+  PROVING_GROUND_FOG_COLOR_HEX,
+  PROVING_GROUND_FOG_DENSITY,
+  TRANSPARENT_MRT_NORMAL_NODE,
+} from '../src/postprocessing';
+import { DEFAULT_RIG_CONFIG, createRendererEngine } from '../src/engine';
+import {
+  VENUE_PG_ENV_MAP_INTENSITY,
+  VENUE_RIG_ENV_MAP_INTENSITY,
+  createVenue,
+} from '../src/venue';
+import type { LifecycleTrackerLike, LoadedR2Assets } from '../src/types';
 
 const OFF = CORE_FRAME_OFFSETS as unknown as Record<string, number> as Record<string, number> & Record<string, any>;
 const EXT = FRAME_EXTENSION_OFFSETS as unknown as Record<string, number> as Record<string, number> & Record<string, any>;
@@ -20,7 +38,7 @@ function view(over: Partial<ViewV3> = {}): ViewV3 {
   } as ViewV3;
 }
 
-function makeFrames(opts: { roadU?: number; bodyX?: number; bodyZ?: number } = {}) {
+function makeFrames(opts: { roadU?: number | [number, number, number, number]; bodyX?: number; bodyZ?: number } = {}) {
   const core = new Float64Array(CORE_FRAME_WORD_COUNT);
   const ext = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
   core.set([opts.bodyX ?? 0, 0.3, opts.bodyZ ?? 0], OFF.body_pos);
@@ -28,6 +46,9 @@ function makeFrames(opts: { roadU?: number; bodyX?: number; bodyZ?: number } = {
   core.set([36, 40], OFF.ride_height_mm);
   const cx = [1.3, 1.3, -1.4, -1.4];
   const cz = [-0.8, 0.8, -0.78, 0.78];
+  const roadUs = Array.isArray(opts.roadU)
+    ? opts.roadU
+    : [opts.roadU ?? 0, opts.roadU ?? 0, opts.roadU ?? 0, opts.roadU ?? 0];
   for (let i = 0; i < 4; i += 1) {
     core.set([cx[i]!, 0, cz[i]!], OFF.contact_road + 3 * i);
     core[OFF.normal_load + i] = 1800 + 100 * i;
@@ -35,7 +56,7 @@ function makeFrames(opts: { roadU?: number; bodyX?: number; bodyZ?: number } = {
     core[OFF.tire_fy + i] = -400;
     core[OFF.tire_usage + i] = i === 0 ? 0.95 : 0.4;
     core[OFF.tire_status_code + i] = i === 1 ? 2 : 0;
-    ext[EXT.road_u_mm + i] = opts.roadU ?? 0;
+    ext[EXT.road_u_mm + i] = roadUs[i] ?? 0;
   }
   core[OFF.aero_downforce_n] = 1200;
   ext.set([0.1, 0.35, 0], EXT.cg_world);
@@ -61,6 +82,7 @@ function makeLifecycleSpy() {
     trackTexture: (t: any) => t,
     trackRenderTarget: (t: any) => t,
     trackGpuPass: (t: any) => t,
+    trackOther: (t: any) => t,
     trackObjectTree() {},
     untrack: () => false,
     disposeResource(r: any) {
@@ -69,13 +91,18 @@ function makeLifecycleSpy() {
       r.dispose?.();
       return true;
     },
+    disposeTrackedOrDirect(r: any) {
+      const existed = tracked.delete(r);
+      r?.dispose?.();
+      return existed || Boolean(r?.dispose);
+    },
     getStats: () => ({}) as any,
     dispose() {},
   } as unknown as LifecycleTrackerLike;
   return { lifecycle, counts, tracked };
 }
 
-describe('R3 venue (merged scenery + instanced overlays)', () => {
+describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & instanced overlays)', () => {
   it('builds with empty textures and respects the <=6 draw-call budget for both venues', () => {
     const venue = createVenue({ textures: {} });
     venue.applyView(view());
@@ -94,13 +121,78 @@ describe('R3 venue (merged scenery + instanced overlays)', () => {
     venue.dispose();
   });
 
-  it('builds with fake textures too', () => {
+  it('enables receiveShadow, calibrates low envMapIntensity (0.025..0.04), and isolates transparent MRT normals (R3-F15, R3-F16)', () => {
     const tex = new THREE.Texture();
     const venue = createVenue({
-      textures: { asphalt: tex, provingGround: tex, floor: tex, floorGlow: tex, shadow: tex, baseGauge: tex },
+      textures: { asphalt: tex, provingGround: tex, floor: tex, floorGlow: tex, baseGauge: tex },
       initialVenue: 'provingGround',
     });
+
+    const litMesh = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
+    const pgTile = venue.root.getObjectByName('venue-pg-tile') as THREE.Mesh;
+    expect(litMesh.receiveShadow).toBe(true);
+    expect(litMesh.castShadow).toBe(false);
+    expect(pgTile.receiveShadow).toBe(true);
+    expect(pgTile.castShadow).toBe(false);
+
+    const litMat = litMesh.material as any;
+    const pgMat = pgTile.material as any;
+    expect(litMat.envMapIntensity).toBeCloseTo(VENUE_RIG_ENV_MAP_INTENSITY, 5);
+    expect(pgMat.envMapIntensity).toBeCloseTo(VENUE_PG_ENV_MAP_INTENSITY, 5);
+    expect(litMat.envMapIntensity).toBeGreaterThanOrEqual(0.025);
+    expect(litMat.envMapIntensity).toBeLessThanOrEqual(0.04);
+    expect(pgMat.envMapIntensity).toBeGreaterThanOrEqual(0.025);
+    expect(pgMat.envMapIntensity).toBeLessThanOrEqual(0.04);
+
+    // All transparent venue decals and overlays must isolate MRT normal writes
+    const transparentNames = [
+      'venue-decals-rig',
+      'venue-decals-pg',
+      'venue-loads',
+      'venue-tireForces',
+      'venue-cg',
+      'venue-aeroCoP',
+    ];
+    for (const name of transparentNames) {
+      const obj = venue.root.getObjectByName(name) as THREE.Mesh;
+      expect(obj).toBeTruthy();
+      expect((obj.material as any).mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
+      expect((obj.material as any).userData?.fs01IsolateMrtNormal).toBe(true);
+    }
+
     expect(venue.getVisibleDrawCalls()).toBeLessThanOrEqual(6);
+    venue.dispose();
+    tex.dispose();
+  });
+
+  it('removes duplicate contact shadow blob and adds crisp visual kerb strips to provingGround decals (R3-F15, R3-F18, R3-F30)', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const venueSrc = readFileSync(resolve(here, '../src/venue.ts'), 'utf8');
+    expect(venueSrc).not.toContain('TEX_SHADOW');
+    expect(venueSrc).not.toContain('uBlobOpacity');
+
+    const venue = createVenue({ textures: {}, initialVenue: 'provingGround' });
+    const pgDecals = venue.root.getObjectByName('venue-decals-pg') as THREE.Mesh;
+    expect(pgDecals.userData.hasKerbStrips).toBe(true);
+
+    // Inspect merged geometry to confirm kerb strip vertices (aDecal.z === 1) exist along both z = +-1.35 m
+    const pos = pgDecals.geometry.getAttribute('position');
+    const dec = pgDecals.geometry.getAttribute('aDecal');
+    let leftKerbVerts = 0;
+    let rightKerbVerts = 0;
+    for (let i = 0; i < pos.count; i += 1) {
+      if (Math.abs(dec.getZ(i) - 1) < 1e-4) {
+        const z = pos.getZ(i);
+        if (z < -1.0) leftKerbVerts += 1;
+        if (z > 1.0) rightKerbVerts += 1;
+      }
+    }
+    expect(leftKerbVerts).toBeGreaterThanOrEqual(4);
+    expect(rightKerbVerts).toBeGreaterThanOrEqual(4);
+
+    // Proving-ground decals are 100% procedural (zero texture samples in colorNode)
+    expect(JSON.stringify((pgDecals.material as any).colorNode)).not.toContain('TextureNode');
+
     venue.dispose();
   });
 
@@ -149,29 +241,51 @@ describe('R3 venue (merged scenery + instanced overlays)', () => {
     expect(tile.position.z).toBe(-40);
     const loads = venue.root.getObjectByName('venue-loads') as THREE.InstancedMesh;
     const m = loads.instanceMatrix.array as Float32Array;
-    // shaft 0 has a non-trivial vertical scale (loads present); heads sit above the shafts.
     expect(m[5]).toBeGreaterThan(0.02);
     expect(m[4 * 16 + 13]).toBeGreaterThan(m[13]!);
-    // tire force heads / shafts populated for |F| > 25 N
     const tires = venue.root.getObjectByName('venue-tireForces') as THREE.InstancedMesh;
     const ta = tires.instanceMatrix.array as Float32Array;
     expect(Math.hypot(ta[4]!, ta[5]!, ta[6]!)).toBeGreaterThan(0.03);
     venue.dispose();
   });
 
-  it('shows shaker pads only on the rig and when |road_u| > 0.01 mm (via uniform w)', () => {
+  it('drives shaker pad uniform positions/visibility strictly on rig when |road_u| > 0.01 mm (R3-F29)', () => {
     const venue = createVenue({ textures: {}, initialVenue: 'rig' });
     const lit = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
-    const getPads = () => {
-      // positionNode is a TSL graph; reach the uniforms through the material's cached nodes is brittle,
-      // so verify indirectly: frames must not throw and the material keeps a custom positionNode.
-      return (lit.material as any).positionNode;
-    };
-    expect(getPads()).toBeTruthy();
+    const pads = lit.userData.shakerPadUniforms as Array<{ value: THREE.Vector4 }>;
+    expect(Array.isArray(pads)).toBe(true);
+    expect(pads.length).toBe(4);
+
+    // Quiet rig frame: all 4 shaker pads hidden (w === 0)
     const quiet = makeFrames({ roadU: 0 });
-    const active = makeFrames({ roadU: 0.5 });
-    expect(() => venue.applyFrame(quiet.core, quiet.ext, SPEC)).not.toThrow();
-    expect(() => venue.applyFrame(active.core, active.ext, SPEC)).not.toThrow();
+    venue.applyFrame(quiet.core, quiet.ext, SPEC);
+    for (let i = 0; i < 4; i += 1) {
+      expect(pads[i]!.value.w).toBe(0);
+    }
+
+    // Active asymmetric 7-post shaker frame on rig
+    const active = makeFrames({ roadU: [25, -18, 0, 12] });
+    venue.applyFrame(active.core, active.ext, SPEC);
+    expect(pads[0]!.value.w).toBe(1);
+    expect(pads[0]!.value.x).toBeCloseTo(1.3, 4);
+    expect(pads[0]!.value.y).toBeCloseTo(0.008 + 0.025, 5);
+    expect(pads[0]!.value.z).toBeCloseTo(-0.8, 4);
+
+    expect(pads[1]!.value.w).toBe(1);
+    expect(pads[1]!.value.y).toBeCloseTo(0.006, 5); // clamped floor when road_u < -2 mm
+
+    expect(pads[2]!.value.w).toBe(0); // RL road_u === 0 stays hidden
+
+    expect(pads[3]!.value.w).toBe(1);
+    expect(pads[3]!.value.y).toBeCloseTo(0.008 + 0.012, 5);
+
+    // Switching to provingGround hides all 4 shaker pads even with non-zero road_u
+    venue.applyVenue('provingGround');
+    venue.applyFrame(active.core, active.ext, SPEC);
+    for (let i = 0; i < 4; i += 1) {
+      expect(pads[i]!.value.w).toBe(0);
+    }
+
     venue.dispose();
   });
 
@@ -185,7 +299,6 @@ describe('R3 venue (merged scenery + instanced overlays)', () => {
       expect(uv.getX(i)).toBeCloseTo(ref.getX(i) * 12, 6);
       expect(uv.getY(i)).toBeCloseTo((1 - ref.getY(i)) * 12, 6);
     }
-    // Merged lit mesh: asphalt top uses repeat [1.35, 1]; every uv.y stays inside [0, 1] after the flip.
     const lit = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
     const luv = lit.geometry.getAttribute('uv');
     let maxU = 0;
@@ -229,6 +342,113 @@ describe('R3 venue (merged scenery + instanced overlays)', () => {
     venue.dispose();
     expect(gd).toBe(geos.length);
     expect(md).toBe(mats.length);
-    expect(() => venue.applyFrame(new Float64Array(CORE_FRAME_WORD_COUNT), new Float64Array(FRAME_EXTENSION_WORD_COUNT), SPEC)).not.toThrow();
+    expect(() =>
+      venue.applyFrame(
+        new Float64Array(CORE_FRAME_WORD_COUNT),
+        new Float64Array(FRAME_EXTENSION_WORD_COUNT),
+        SPEC,
+      ),
+    ).not.toThrow();
+  });
+
+  it('wires scene.backgroundNode, toggles FogExp2 only in provingGround, and keeps scene.environment === null (R3-F14, R3-F15)', async () => {
+    const fakeEnvTex = new THREE.DataTexture(
+      new Uint16Array(4),
+      1,
+      1,
+      THREE.RGBAFormat,
+      THREE.HalfFloatType,
+    );
+    fakeEnvTex.userData = {
+      forbidPMREMNode: true,
+      orientation: 'world-y-up',
+      cubeUvTexelWidth: 1 / 768,
+      cubeUvTexelHeight: 1 / 1024,
+      cubeUvMaxMip: 8,
+    };
+    const mockAssets: LoadedR2Assets = {
+      manifest: {
+        version: 1,
+        artifacts: [],
+        nodes: [],
+        atlasRegions: {},
+        environment: { background: [12 / 255, 19 / 255, 29 / 255] },
+      } as any,
+      manifestByNodeName: new Map(),
+      manifestByArtifactName: new Map(),
+      atlasRegions: new Map(),
+      carGltf: {
+        scene: new THREE.Group(),
+        scenes: [],
+        animations: [],
+        asset: {},
+      },
+      textures: {} as any,
+      studioEnv: {
+        header: {},
+        width: 768,
+        height: 1024,
+        cubeUvMaxMip: 8,
+        cubeUvTexelWidth: 1 / 768,
+        cubeUvTexelHeight: 1 / 1024,
+        cubeUvHalfFloatData: new Uint16Array(4),
+        sh9Coefficients: new Float32Array(27),
+        sh9Vectors: Array.from({ length: 9 }, () => [0, 0, 0] as [number, number, number]),
+        texture: fakeEnvTex,
+      },
+      dispose() {
+        fakeEnvTex.dispose();
+      },
+    };
+    const fakeRenderer = {
+      domElement: { parentNode: null },
+      shadowMap: { enabled: false },
+      info: { autoReset: true, render: { drawCalls: 0, triangles: 0 }, reset() {} },
+      async init() {},
+      setPixelRatio() {},
+      setSize() {},
+      render() {},
+      dispose() {},
+    };
+
+    const engine = await createRendererEngine({
+      container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
+      assets: mockAssets,
+      autoAssemble: false,
+      renderBackend: 'webgl2',
+      rendererFactory: { create: () => fakeRenderer },
+      initialConfig: {
+        ...DEFAULT_RIG_CONFIG,
+        condition: { ...DEFAULT_RIG_CONFIG.condition, venue: 'rig' },
+      },
+    });
+
+    // Rig mode: native backgroundNode attached, scene.environment strictly null, no fog
+    expect(engine.scene.environment).toBeNull();
+    expect(engine.scene.environmentNode).toBeTruthy();
+    expect(engine.scene.backgroundNode).toBeTruthy();
+    expect(engine.scene.fog).toBeNull();
+
+    // Switch to provingGround: FogExp2 mounted with horizon-matched color & density
+    engine.applyConfig({
+      ...DEFAULT_RIG_CONFIG,
+      condition: { ...DEFAULT_RIG_CONFIG.condition, venue: 'provingGround' },
+    });
+    expect(engine.scene.fog).toBeTruthy();
+    expect((engine.scene.fog as THREE.FogExp2).isFogExp2).toBe(true);
+    expect((engine.scene.fog as THREE.FogExp2).color.getHex()).toBe(PROVING_GROUND_FOG_COLOR_HEX);
+    expect((engine.scene.fog as THREE.FogExp2).density).toBeCloseTo(PROVING_GROUND_FOG_DENSITY, 6);
+
+    // Switch back to rig: fog cleared
+    engine.applyConfig({
+      ...DEFAULT_RIG_CONFIG,
+      condition: { ...DEFAULT_RIG_CONFIG.condition, venue: 'rig' },
+    });
+    expect(engine.scene.fog).toBeNull();
+
+    engine.dispose();
+    expect(engine.scene.backgroundNode).toBeNull();
+    expect(engine.scene.fog).toBeNull();
+    mockAssets.dispose();
   });
 });

@@ -25,13 +25,21 @@ import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
 import type { SpecV3, ViewV3 } from '@fs01/protocol';
 import * as THREE from 'three/webgpu';
 import {
+  Fn,
+  If,
   abs,
   attribute,
+  cameraPosition,
+  exp,
   float,
+  fract,
   length,
+  mix,
   positionLocal,
+  positionWorld,
   select,
   smoothstep,
+  step,
   texture,
   uniform,
   uv,
@@ -39,6 +47,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
+import { PROVING_GROUND_FOG_DENSITY, isolateTransparentMrtNormal } from './postprocessing';
 import type { LifecycleTrackerLike, TextureName } from './types';
 
 export interface VenueFrameInput {
@@ -78,12 +87,19 @@ const LOAD_ARROW_MAX_HEIGHT = 1.35;
 const HALF_PI = Math.PI / 2;
 const SQRT_HALF = Math.SQRT1_2;
 
-// Texture selector ids stored in aDecal.z.
+// Texture selector ids stored in aDecal.z (rig decals).
 const TEX_NONE = 0;
 const TEX_FLOOR = 1;
 const TEX_GLOW = 2;
 const TEX_GAUGE = 3;
-const TEX_SHADOW = 4;
+
+// Procedural selector ids stored in aDecal.z (provingGround decals; zero texture samples).
+const PG_DECAL_SOLID = 0;
+const PG_DECAL_KERB = 1;
+
+/** Ground IBL exposure calibrated to prevent distant asphalt washout (R3-F15). */
+export const VENUE_RIG_ENV_MAP_INTENSITY = 0.035;
+export const VENUE_PG_ENV_MAP_INTENSITY = 0.03;
 
 function need(table: Readonly<Record<string, number>>, key: string): number {
   const v = table[key];
@@ -94,7 +110,6 @@ const OFF = (k: string) => need(CORE_FRAME_OFFSETS as Readonly<Record<string, nu
 const EXT = (k: string) => need(FRAME_EXTENSION_OFFSETS as Readonly<Record<string, number>>, k);
 const O_BODY_POS = OFF('body_pos');
 const O_BODY_QUAT = OFF('body_quat');
-const O_RIDE = OFF('ride_height_mm');
 const O_CONTACT = OFF('contact_road');
 const O_LOAD = OFF('normal_load');
 const O_FX = OFF('tire_fx');
@@ -342,8 +357,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   root.add(rigGroup, pgGroup);
 
   /* ---- shared uniforms ---- */
-  const uBlob = uniform(new THREE.Matrix4());
-  const uBlobOpacity = uniform(0.5);
   const uPad = [0, 1, 2, 3].map(() => uniform(new THREE.Vector4(0, 0, 0, 0)));
 
   /* ================= LIT static (rig pedestal + pad + shaker pads) ================= */
@@ -412,14 +425,34 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
 
   const asphaltTex = textures.asphalt;
   const litMaterial = trackM(new THREE.MeshStandardNodeMaterial(), 'lit');
+  litMaterial.envMapIntensity = VENUE_RIG_ENV_MAP_INTENSITY;
   {
     const vcol = attribute('color', 'vec3');
     const pbr = attribute('aPbr', 'vec2');
     const misc = attribute('aMisc', 'vec2');
-    const asph = asphaltTex ? texture(asphaltTex, uv()).rgb : vec3(1, 1, 1);
-    litMaterial.colorNode = vec4(vcol.mul(select(misc.x.greaterThan(0.5), asph, vec3(1, 1, 1))), 1.0);
+    const uvN = uv();
+    const asph = asphaltTex ? texture(asphaltTex, uvN).rgb : vec3(1, 1, 1);
+
+    // Procedural machined grip crosshatch & perimeter bevel detail on 7-post shaker pad plates (no padPlate.ktx2 in R2).
+    const padGrid = fract(uvN.mul(vec2(14.0, 12.0)));
+    const grooveX = step(0.12, padGrid.x).mul(step(padGrid.x, 0.88));
+    const grooveY = step(0.12, padGrid.y).mul(step(padGrid.y, 0.88));
+    const plateBorder = step(0.06, uvN.x).mul(step(uvN.x, 0.94)).mul(step(0.06, uvN.y)).mul(step(uvN.y, 0.94));
+    const plateShade = mix(float(1.18), mix(float(0.76), float(1.04), grooveX.mul(grooveY)), plateBorder);
+    const isPadPlate = misc.y.greaterThan(0.5);
+
+    const baseRgb = select(
+      misc.x.greaterThan(0.5),
+      vcol.mul(asph),
+      select(isPadPlate, vcol.mul(plateShade), vcol),
+    );
+    litMaterial.colorNode = vec4(baseRgb, 1.0);
     litMaterial.metalnessNode = pbr.x;
-    litMaterial.roughnessNode = pbr.y;
+    litMaterial.roughnessNode = select(
+      isPadPlate,
+      mix(pbr.y.add(0.16), pbr.y, grooveX.mul(grooveY)),
+      pbr.y,
+    );
     const idx = misc.y;
     const off = select(
       idx.lessThan(1.5),
@@ -432,6 +465,9 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   const litMesh = new THREE.Mesh(litGeometry, litMaterial);
   litMesh.name = 'venue-lit';
   litMesh.frustumCulled = false;
+  litMesh.castShadow = false;
+  litMesh.receiveShadow = true;
+  litMesh.userData.shakerPadUniforms = uPad;
   rigGroup.add(litMesh);
 
   /* ================= DECALS (unlit, premultiplied, one material for floor/glow/gauge/lines/blob) ================= */
@@ -498,22 +534,29 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         addDecal(rigDecals, b, flat(b, bx, 0.015, bz - sz * 0.25), decalValues(0xd9d3c8, 0.38, false, TEX_NONE));
       }
     }
-    // Dynamic contact blob (moved by uBlob / uBlobOpacity).
-    const blob = new THREE.PlaneGeometry(5.8, 2.35);
-    addDecal(rigDecals, blob, flat(blob, 0, 0, 0), decalValues(0x000000, 0.5, false, TEX_SHADOW, 1));
+    // Rear-deck calibration plate frame (procedural detail replacing absent padPlate.ktx2).
+    const plateOuter = flatQuad(0.34, 1.85);
+    addDecal(rigDecals, plateOuter, flat(plateOuter, -4.8, 0.014, 0), decalValues(0x28323e, 0.72, false, TEX_NONE));
+    const plateAccent = flatQuad(0.032, 1.72);
+    addDecal(rigDecals, plateAccent, flat(plateAccent, -4.66, 0.0145, 0), decalValues(0xff6738, 0.82, false, TEX_NONE));
+    const plateRule = flatQuad(0.016, 1.72);
+    addDecal(rigDecals, plateRule, flat(plateRule, -4.94, 0.0145, 0), decalValues(0x9fb0c4, 0.55, false, TEX_NONE));
   }
   const pgDecals: MergePart[] = [];
   {
     for (const radius of [30, 60]) {
       const g = new THREE.RingGeometry(radius - 0.14, radius + 0.14, 128);
-      addDecal(pgDecals, g, flat(g, 0, 0.012, -radius), decalValues(0x45d9c8, 0.34, false, TEX_NONE));
+      addDecal(pgDecals, g, flat(g, 0, 0.012, -radius), decalValues(0x45d9c8, 0.34, false, PG_DECAL_SOLID));
     }
-    const run = new THREE.PlaneGeometry(400, 0.18);
-    addDecal(pgDecals, run, flat(run, 160, 0.01, 0), decalValues(0xe2dcd0, 0.42, false, TEX_NONE));
+    const run = new THREE.PlaneGeometry(500, 0.18);
+    addDecal(pgDecals, run, flat(run, 210, 0.01, 0), decalValues(0xe2dcd0, 0.42, false, PG_DECAL_SOLID));
     const gate = new THREE.PlaneGeometry(0.32, 12);
-    addDecal(pgDecals, gate, flat(gate, 0, 0.014, 0), decalValues(0xff6738, 0.65, false, TEX_NONE));
-    const blob = new THREE.PlaneGeometry(5.8, 2.35);
-    addDecal(pgDecals, blob, flat(blob, 0, 0, 0), decalValues(0x000000, 0.5, false, TEX_SHADOW, 1));
+    addDecal(pgDecals, gate, flat(gate, 0, 0.014, 0), decalValues(0xff6738, 0.65, false, PG_DECAL_SOLID));
+    // Crisp visual kerb strips framing the provingGround excitation track (z = +-1.35 m, 0 extra draw calls).
+    for (const zKerb of [-1.35, 1.35]) {
+      const kerbStrip = new THREE.PlaneGeometry(500, 0.58);
+      addDecal(pgDecals, kerbStrip, flat(kerbStrip, 210, 0.011, zKerb), decalValues(0xffffff, 0.92, false, PG_DECAL_KERB));
+    }
   }
 
   const premultBlend = {
@@ -530,37 +573,88 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     fog: false,
   } as const;
 
-  const makeDecalMaterial = (label: string) => {
+  const makeRigDecalMaterial = (label: string) => {
     const m = trackM(new THREE.MeshBasicNodeMaterial(), label);
     Object.assign(m, premultBlend);
     m.polygonOffset = true;
     m.polygonOffsetFactor = -2;
     m.polygonOffsetUnits = -2;
+    isolateTransparentMrtNormal(m);
+
     const uvN = uv();
     const vcol = attribute('color', 'vec3');
     const dec = attribute('aDecal', 'vec4');
-    const radial = float(1).sub(smoothstep(0.1, 0.5, length(uvN.sub(vec2(0.5, 0.5)))));
-    const none = vec4(1, 1, 1, 1);
-    const tFloor = textures.floor ? texture(textures.floor, uvN) : none;
-    const tGlow = textures.floorGlow ? texture(textures.floorGlow, uvN) : vec4(1, 1, 1, radial);
-    const tGauge = textures.baseGauge ? texture(textures.baseGauge, uvN) : vec4(1, 1, 1, 0);
-    const tShadow = textures.shadow ? texture(textures.shadow, uvN) : vec4(1, 1, 1, radial);
-    const idx = dec.z;
-    const sampled = select(
-      idx.lessThan(0.5),
-      none,
-      select(idx.lessThan(1.5), tFloor, select(idx.lessThan(2.5), tGlow, select(idx.lessThan(3.5), tGauge, tShadow))),
-    );
-    const opacity = select(dec.w.greaterThan(0.5), uBlobOpacity, dec.x);
-    const alpha = opacity.mul(sampled.a);
+
+    // Conditional branch with explicit LOD 0 avoids unconditional 4x texture sampling (R3-F30)
+    // while remaining 100% compliant with WGSL uniform control-flow rules.
+    const sampleRigDecal = Fn(() => {
+      const idx = dec.z;
+      const outSample = vec4(1, 1, 1, 1).toVar();
+      If(idx.greaterThan(0.5), () => {
+        If(idx.lessThan(1.5), () => {
+          if (textures.floor) {
+            outSample.assign(texture(textures.floor, uvN, 0));
+          }
+        }).ElseIf(idx.lessThan(2.5), () => {
+          if (textures.floorGlow) {
+            outSample.assign(texture(textures.floorGlow, uvN, 0));
+          } else {
+            const radial = float(1).sub(smoothstep(0.1, 0.5, length(uvN.sub(vec2(0.5, 0.5)))));
+            outSample.assign(vec4(1, 1, 1, radial));
+          }
+        }).Else(() => {
+          if (textures.baseGauge) {
+            outSample.assign(texture(textures.baseGauge, uvN, 0));
+          } else {
+            outSample.assign(vec4(1, 1, 1, 0));
+          }
+        });
+      });
+      return outSample;
+    });
+
+    const sampled = sampleRigDecal();
+    const alpha = dec.x.mul(sampled.a);
     m.colorNode = vec4(vcol.mul(sampled.rgb).mul(alpha), alpha.mul(float(1).sub(dec.y)));
-    m.positionNode = select(dec.w.greaterThan(0.5), uBlob.mul(vec4(positionLocal, 1.0)).xyz, positionLocal);
+    return m;
+  };
+
+  const makePgDecalMaterial = (label: string) => {
+    const m = trackM(new THREE.MeshBasicNodeMaterial(), label);
+    Object.assign(m, premultBlend);
+    m.polygonOffset = true;
+    m.polygonOffsetFactor = -2;
+    m.polygonOffsetUnits = -2;
+    isolateTransparentMrtNormal(m);
+
+    // Zero texture samples on provingGround decals: procedural red/white rumble kerbs + FogExp2-matched distance fade.
+    const uvN = uv();
+    const vcol = attribute('color', 'vec3');
+    const dec = attribute('aDecal', 'vec4');
+
+    const kerbPhase = fract(positionWorld.x.mul(1 / 3.0));
+    const isRedBlock = step(0.5, kerbPhase);
+    const kerbRed = vec3(0.694, 0.021, 0.012); // #d9261c linear
+    const kerbWhite = vec3(0.847, 0.806, 0.715); // #ede8dc linear
+    const sawtooth = fract(positionWorld.x.mul(1 / 0.75));
+    const grooveShade = mix(float(0.74), float(1.0), smoothstep(0.0, 0.14, sawtooth).mul(smoothstep(1.0, 0.88, sawtooth)));
+    const edgeShade = mix(float(0.65), float(1.0), smoothstep(0.0, 0.1, uvN.y).mul(smoothstep(1.0, 0.9, uvN.y)));
+    const kerbRgb = mix(kerbWhite, kerbRed, isRedBlock).mul(grooveShade).mul(edgeShade);
+
+    const isKerb = dec.z.greaterThan(0.5);
+    const decalRgb = select(isKerb, kerbRgb, vcol);
+
+    // Fade premultiplied decals at the exact FogExp2 rate so horizon lines/kerbs vanish seamlessly into fog.
+    const camDist = length(positionWorld.sub(cameraPosition));
+    const fogFactor = exp(camDist.mul(PROVING_GROUND_FOG_DENSITY).pow(2).negate());
+    const alpha = dec.x.mul(fogFactor);
+    m.colorNode = vec4(decalRgb.mul(alpha), alpha.mul(float(1).sub(dec.y)));
     return m;
   };
 
   const rigDecalMesh = new THREE.Mesh(
     trackG(mergeParts(rigDecals, decalSpecs, true), 'decals-rig'),
-    makeDecalMaterial('decals-rig'),
+    makeRigDecalMaterial('decals-rig'),
   );
   rigDecalMesh.name = 'venue-decals-rig';
   rigDecalMesh.renderOrder = -1;
@@ -583,6 +677,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     pgTileMaterial.colorNode = textures.provingGround ? vec4(col.mul(texture(textures.provingGround, uv()).rgb), 1) : vec4(col, 1);
     pgTileMaterial.roughness = 0.96;
     pgTileMaterial.metalness = 0.02;
+    pgTileMaterial.envMapIntensity = VENUE_PG_ENV_MAP_INTENSITY;
     pgTileMaterial.polygonOffset = true;
     pgTileMaterial.polygonOffsetFactor = 1;
     pgTileMaterial.polygonOffsetUnits = 1;
@@ -590,15 +685,18 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   const pgTile = new THREE.Mesh(pgTileGeometry, pgTileMaterial);
   pgTile.name = 'venue-pg-tile';
   pgTile.position.y = 0.002;
+  pgTile.castShadow = false;
+  pgTile.receiveShadow = true;
   pgGroup.add(pgTile);
 
   const pgDecalMesh = new THREE.Mesh(
     trackG(mergeParts(pgDecals, decalSpecs, true), 'decals-pg'),
-    makeDecalMaterial('decals-pg'),
+    makePgDecalMaterial('decals-pg'),
   );
   pgDecalMesh.name = 'venue-decals-pg';
   pgDecalMesh.renderOrder = -1;
   pgDecalMesh.frustumCulled = false;
+  pgDecalMesh.userData.hasKerbStrips = true;
   pgGroup.add(pgDecalMesh);
 
   /* ================= Instanced overlays ================= */
@@ -629,6 +727,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     const material = trackM(new THREE.MeshBasicNodeMaterial(), name);
     Object.assign(material, premultBlend);
     material.depthTest = depthTest;
+    isolateTransparentMrtNormal(material);
     const kindA = attribute('aKind', 'float');
     const data = attribute('iData', 'vec4');
     const icol = attribute('iColor', 'vec3');
@@ -846,15 +945,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       if (venue === 'provingGround') {
         pgTile.position.set(Math.floor(bx / PG_TILE) * PG_TILE, 0.002, Math.floor(bz / PG_TILE) * PG_TILE);
       }
-
-      // Contact blob follows body yaw & ride height (opacity .42 + .24*closeness).
-      const rhF = core[O_RIDE]!;
-      const rhR = core[O_RIDE + 1]!;
-      const avgRh = Number.isFinite(rhF) && Number.isFinite(rhR) && (rhF !== 0 || rhR !== 0) ? 0.5 * (rhF + rhR) : 37.5;
-      const closeness = clamp(1 - (avgRh - 18) / 70, 0, 1);
-      const spread = 1.04 - 0.07 * closeness;
-      writeTRS(uBlob.value.elements, 0, bx, 0.011, bz, 0, Math.sin(yaw * 0.5), 0, Math.cos(yaw * 0.5), spread, 1, spread);
-      uBlobOpacity.value = 0.42 + 0.24 * closeness;
 
       // Per-corner shared data.
       let sumLoad = 0;

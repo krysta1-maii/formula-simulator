@@ -24,6 +24,7 @@ import {
 import { attribute, float, select, texture, uv, vec3 } from 'three/tsl';
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
 import type { RigConfigV3, SpecV3, ViewV3 } from '@fs01/protocol';
+import { isolateTransparentMrtNormal } from './postprocessing';
 import type {
   CarAssemblyHandle,
   CarFxAnchors,
@@ -445,8 +446,15 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   };
   const xrayMaterial = (name: string): any =>
     deformed('xrayShell', `xray:${name}`, 'closedShell', () => {
-      const m = new MeshBasicNodeMaterial({ color: 0x73c2ff, transparent: true, opacity: 0.16, depthWrite: false });
+      const m = new MeshBasicNodeMaterial({
+        color: 0x86b5ff,
+        transparent: true,
+        opacity: 0.12,
+        depthWrite: false,
+        toneMapped: false,
+      });
       m.positionNode = dynamicPosition();
+      isolateTransparentMrtNormal(m);
       return trackMat(m, `mat:xray:${name}`);
     });
 
@@ -465,8 +473,10 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
     if (atlas) m.colorNode = texture(atlas, clampedAtlasUvNode());
     m.positionNode = dynamicPosition();
+    isolateTransparentMrtNormal(m);
     return trackMat(m, 'mat:decals-text');
   });
+  isolateTransparentMrtNormal(textMaterial);
   // Enforce per-region fragment UV clamping across all 7 merged text decals via per-vertex `aUvClamp`.
   if (assets.textures['decalAtlas']) {
     textMaterial.colorNode = texture(assets.textures['decalAtlas'], clampedAtlasUvNode());
@@ -548,6 +558,12 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   const shellPaint = mk(trackGeo(mergeSourceParts(shellGroups.paint), 'geo:shell-paint'), normalMaterials.paint, 'shell-paint');
   const shellPaintDeep = mk(trackGeo(mergeSourceParts(shellGroups.paintDeep), 'geo:shell-paint-deep'), normalMaterials.paintDeep, 'shell-paint-deep');
   const shellCarbon = mk(trackGeo(mergeSourceParts(shellGroups.carbon), 'geo:shell-carbon'), normalMaterials.carbon, 'shell-carbon');
+  shellPaint.userData.originalMaterial = normalMaterials.paint;
+  shellPaint.userData.xrayMaterial = xrayMaterials.paint;
+  shellPaintDeep.userData.originalMaterial = normalMaterials.paintDeep;
+  shellPaintDeep.userData.xrayMaterial = xrayMaterials.paintDeep;
+  shellCarbon.userData.originalMaterial = normalMaterials.carbon;
+  shellCarbon.userData.xrayMaterial = xrayMaterials.carbon;
   const textMesh = mk(trackGeo(mergeSourceParts(textDecals, [], true), 'geo:decals-text'), textMaterial, 'decals-text', 3);
   const accentsMesh = mk(
     trackGeo(mergeSourceParts(accentsParts, buildProceduralAccentBodyParts()), 'geo:accents'),
@@ -645,7 +661,10 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     shellPaint.material = xray ? xrayMaterials.paint : normalMaterials.paint;
     shellPaintDeep.material = xray ? xrayMaterials.paintDeep : normalMaterials.paintDeep;
     shellCarbon.material = xray ? xrayMaterials.carbon : normalMaterials.carbon;
-    for (const m of [shellPaint, shellPaintDeep, shellCarbon]) m.renderOrder = xray ? 4 : 0;
+    // R3-F28: deterministic layered renderOrder for the 3 co-origin X-Ray shells (inner carbon -> deep -> outer paint).
+    shellCarbon.renderOrder = xray ? 4 : 0;
+    shellPaintDeep.renderOrder = xray ? 5 : 0;
+    shellPaint.renderOrder = xray ? 6 : 0;
     textMesh.visible = !xray;
     accentsMesh.visible = !xray;
     shadowPartsMesh.visible = !xray;

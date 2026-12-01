@@ -1673,6 +1673,12 @@ declare module 'three/tsl' {
   ): TSLNode;
   export function getShIrradianceAt(normalNode: TSLInput, shCoefficients: TSLInput): TSLNode;
   export function normalMap(node: TSLInput, scaleNode?: TSLInput): TSLNode;
+  export function convertToTexture(
+    node: TSLInput,
+    width?: number | null,
+    height?: number | null,
+    options?: Record<string, any>,
+  ): TSLNode;
   export function pass(scene: Scene, camera: Camera, options?: Record<string, any>): PassNode;
   export function mrt(outputs: Record<string, TSLInput>): TSLNode;
   export function toneMapping(mapping: number, exposure: TSLInput, color: TSLInput): TSLNode;

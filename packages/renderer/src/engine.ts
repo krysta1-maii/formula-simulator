@@ -16,7 +16,13 @@ import { createStudioEnvironmentHook } from './environment';
 import { createFxController } from './fx/index';
 import { createLifecycleTracker, LifecycleTracker } from './lifecycle';
 import { createPbrMaterialLibrary, type ExtendedPbrMaterialLibrary } from './materials';
-import { createPostProcessingPipeline } from './postprocessing';
+import {
+  PROVING_GROUND_FOG_COLOR_HEX,
+  PROVING_GROUND_FOG_DENSITY,
+  createPostProcessingPipeline,
+  createSceneBackgroundNode,
+  type SceneBackdropHandle,
+} from './postprocessing';
 import {
   sceneProbe,
   suspensionPackagingProbe,
@@ -514,6 +520,7 @@ export class RendererEngine {
   private readonly ownsAssets: boolean;
   private renderer: any;
   private sceneLights: SceneLightsRig | null;
+  private sceneBackdrop: SceneBackdropHandle | null;
   private activeBackend: 'webgpu' | 'webgl2';
   private requestedBackend: RenderBackend;
   private qualityPreset: QualityPreset;
@@ -547,6 +554,7 @@ export class RendererEngine {
     scene: any;
     roadGroup: any;
     sceneLights: SceneLightsRig;
+    sceneBackdrop: SceneBackdropHandle;
     cameraController: CameraController;
     assets: LoadedR2Assets;
     ownsAssets: boolean;
@@ -566,6 +574,7 @@ export class RendererEngine {
     this.scene = params.scene;
     this.roadGroup = params.roadGroup;
     this.sceneLights = params.sceneLights;
+    this.sceneBackdrop = params.sceneBackdrop;
     this.cameraController = params.cameraController;
     this.assets = params.assets;
     this.ownsAssets = params.ownsAssets;
@@ -622,6 +631,7 @@ export class RendererEngine {
     let assets: LoadedR2Assets | null = null;
     let studioEnv: StudioEnvSampleHook | null = null;
     let sceneLights: SceneLightsRig | null = null;
+    let sceneBackdrop: SceneBackdropHandle | null = null;
     let cameraController: CameraController | null = null;
     let materials: ExtendedPbrMaterialLibrary | null = null;
     let car: CarAssemblyHandle | null = null;
@@ -685,6 +695,13 @@ export class RendererEngine {
         bg[2] ?? 29 / 255,
         THREE.LinearSRGBColorSpace,
       );
+      sceneBackdrop = createSceneBackgroundNode(config.condition.venue);
+      scene.backgroundNode = sceneBackdrop.backgroundNode;
+      if (config.condition.venue === 'provingGround') {
+        scene.fog = new THREE.FogExp2(PROVING_GROUND_FOG_COLOR_HEX, PROVING_GROUND_FOG_DENSITY);
+      } else {
+        scene.fog = null;
+      }
 
       const roadGroup = new THREE.Group();
       roadGroup.name = 'roadGroup';
@@ -706,6 +723,7 @@ export class RendererEngine {
         scene,
         roadGroup,
         sceneLights,
+        sceneBackdrop,
         cameraController,
         assets,
         ownsAssets,
@@ -756,6 +774,10 @@ export class RendererEngine {
               wheelRadiusM: config.spec.wheelRadius,
               tireWidthF: config.spec.tireWidthF,
               tireWidthR: config.spec.tireWidthR,
+              wheelbaseM: config.spec.wheelbase,
+              trackFrontM: config.spec.trackFront,
+              trackRearM: config.spec.trackRear,
+              initialVenue: config.condition.venue,
             })
           : null;
 
@@ -784,6 +806,7 @@ export class RendererEngine {
       if (engine) {
         engine.dispose();
       } else {
+        try { sceneBackdrop?.dispose(); } catch { /* ignore rollback error */ }
         try { cameraController?.dispose(); } catch { /* ignore rollback error */ }
         try { sceneLights?.dispose(lifecycle); } catch { /* ignore rollback error */ }
         try { studioEnv?.dispose(); } catch { /* ignore rollback error */ }
@@ -1175,6 +1198,10 @@ export class RendererEngine {
             wheelRadiusM: this.currentConfig.spec.wheelRadius,
             tireWidthF: this.currentConfig.spec.tireWidthF,
             tireWidthR: this.currentConfig.spec.tireWidthR,
+            wheelbaseM: this.currentConfig.spec.wheelbase,
+            trackFrontM: this.currentConfig.spec.trackFront,
+            trackRearM: this.currentConfig.spec.trackRear,
+            initialVenue: this.currentConfig.condition.venue,
           });
         }
         this.renderer = nextRenderer;
@@ -1305,17 +1332,31 @@ export class RendererEngine {
     this.postProcessing?.setSize(this.width, this.height, effectiveDpr);
   }
 
+  private syncVenueEnvironment(venue: Venue): void {
+    this.sceneBackdrop?.setVenue(venue);
+    this.postProcessing?.setVenue?.(venue);
+    if (venue === 'provingGround') {
+      if (!this.scene.fog || !this.scene.fog.isFogExp2) {
+        this.scene.fog = new THREE.FogExp2(PROVING_GROUND_FOG_COLOR_HEX, PROVING_GROUND_FOG_DENSITY);
+      }
+    } else {
+      this.scene.fog = null;
+    }
+  }
+
   applyConfig(config: RigConfigV3): void {
     this.currentConfig = config;
     this.appliedSpec = { ...config.spec };
     this.appliedVenue = config.condition.venue;
     this.car?.updateDims(config.spec);
+    this.postProcessing?.updateDims?.(config.spec);
     if (this.car) {
       this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
     }
     this.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
     this.cameraController.setVenue(config.condition.venue);
     this.venue?.applyVenue(config.condition.venue);
+    this.syncVenueEnvironment(config.condition.venue);
     this.syncKeyLightShadow(config.condition.venue, this.lastCarWorld);
     this.applyView(config.view);
   }
@@ -1352,6 +1393,7 @@ export class RendererEngine {
     if (!specsEqual(this.appliedSpec, config.spec)) {
       this.appliedSpec = { ...config.spec };
       this.car?.updateDims(config.spec);
+      this.postProcessing?.updateDims?.(config.spec);
       if (this.car) {
         this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
       }
@@ -1362,6 +1404,7 @@ export class RendererEngine {
     if (this.appliedVenue !== config.condition.venue) {
       this.appliedVenue = config.condition.venue;
       this.venue?.applyVenue(config.condition.venue);
+      this.syncVenueEnvironment(config.condition.venue);
     }
     this.cameraController.setVenue(config.condition.venue);
     this.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
@@ -1389,7 +1432,14 @@ export class RendererEngine {
       this.car?.applyFrame(core, extension, config);
       this.venue?.applyVenue(config.condition.venue);
       this.venue?.applyFrame(core, extension, config.spec);
-      this.postProcessing?.updateContactShadows(core, config.view, config.condition.venue);
+      const steerRad = Number.isFinite(config?.input?.steerDeg)
+        ? config.input.steerDeg * DEG_TO_RAD
+        : 0;
+      this.postProcessing?.updateContactShadows(core, config.view, config.condition.venue, {
+        extension,
+        spec: config.spec,
+        steerRad,
+      });
 
       const bpOff = CORE_FRAME_OFFSETS.body_pos;
       const bqOff = CORE_FRAME_OFFSETS.body_quat;
@@ -1558,6 +1608,14 @@ export class RendererEngine {
       this.sceneLights.dispose(this.lifecycle);
       this.sceneLights = null;
     }
+    if (this.sceneBackdrop) {
+      if (this.scene.backgroundNode === this.sceneBackdrop.backgroundNode) {
+        this.scene.backgroundNode = null;
+      }
+      this.sceneBackdrop.dispose();
+      this.sceneBackdrop = null;
+    }
+    this.scene.fog = null;
     this.studioEnv.dispose();
     if (this.ownsAssets) {
       this.assets.dispose();

@@ -366,19 +366,15 @@ export interface CarAssemblyHandle {
 
 export interface PbrMaterialLibrary {
   readonly bodyPaint: any;
+  readonly paintDeep: any;
   readonly carbonAnisotropic: any;
   readonly carbonMatte: any;
   readonly titanium: any;
-  readonly aluminum: any;
   readonly brakeRotor: any;
-  readonly tireTread: any;
-  readonly tireSidewall: any;
-  readonly cockpitGlass: any;
   readonly xrayShell: any;
   readonly decalTextBlend: any;
-  readonly decalLiveryOpaque: any;
-  readonly asphalt: any;
-  readonly provingGround: any;
+  getMaterial(key: string): any;
+  getMaterialCount(): number;
   createDeformedVariant(
     baseMaterialKey: string,
     hooks: DeformShaderHooks,
@@ -396,11 +392,24 @@ export interface PostProcessingTimingStats {
   readonly timerQuerySupported: boolean;
 }
 
+export interface ContactShadowUpdateOptions {
+  readonly extension?: Float64Array | null;
+  readonly spec?: SpecV3 | null;
+  readonly steerRad?: number;
+}
+
 export interface PostProcessingHandle {
   readonly preset: QualityPreset;
   setQualityPreset(preset: QualityPreset): void;
   setSize(width: number, height: number, dpr: number): void;
-  updateContactShadows(core: Float64Array, view: ViewV3, venue: Venue): void;
+  setVenue?(venue: Venue): void;
+  updateDims?(spec: SpecV3): void;
+  updateContactShadows(
+    core: Float64Array,
+    view: ViewV3,
+    venue: Venue,
+    options?: ContactShadowUpdateOptions,
+  ): void;
   render(scene: any, camera: any): Promise<void> | void;
   getTimingStats(): PostProcessingTimingStats;
   getPassCount?(): number;

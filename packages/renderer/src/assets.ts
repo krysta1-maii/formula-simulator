@@ -162,16 +162,40 @@ export function parseStudioEnvBinary(decompressed: Uint8Array): ParsedStudioEnv 
     );
   }
 
-  // Copy into aligned typed arrays so Float16 DataTexture upload never hits alignment issues.
-  const cubeUvHalfFloatData = new Uint16Array(STUDIO_ENV_WIDTH * STUDIO_ENV_HEIGHT * 4);
-  for (let i = 0; i < cubeUvHalfFloatData.length; i += 1) {
-    cubeUvHalfFloatData[i] = view.getUint16(dataStart + i * 2, true);
+  // Copy into aligned typed arrays via Uint16Array bulk copy on little-endian hosts (R3-F30)
+  // so Float16 DataTexture upload avoids per-texel DataView overhead and alignment faults.
+  const texelCount = STUDIO_ENV_WIDTH * STUDIO_ENV_HEIGHT * 4;
+  const hostLittleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
+  const absDataOffset = decompressed.byteOffset + dataStart;
+  let cubeUvHalfFloatData: Uint16Array;
+  if (hostLittleEndian && (absDataOffset & 1) === 0) {
+    cubeUvHalfFloatData = new Uint16Array(texelCount);
+    cubeUvHalfFloatData.set(new Uint16Array(decompressed.buffer, absDataOffset, texelCount));
+  } else if (hostLittleEndian) {
+    const alignedCopy = decompressed.slice(dataStart, dataStart + STUDIO_ENV_CUBEUV_BYTES);
+    cubeUvHalfFloatData = new Uint16Array(
+      alignedCopy.buffer,
+      alignedCopy.byteOffset,
+      texelCount,
+    );
+  } else {
+    cubeUvHalfFloatData = new Uint16Array(texelCount);
+    for (let i = 0; i < texelCount; i += 1) {
+      cubeUvHalfFloatData[i] = view.getUint16(dataStart + i * 2, true);
+    }
   }
 
   const shOffset = dataStart + STUDIO_ENV_CUBEUV_BYTES;
-  const sh9Coefficients = new Float32Array(STUDIO_ENV_SH9_FLOATS);
-  for (let i = 0; i < STUDIO_ENV_SH9_FLOATS; i += 1) {
-    sh9Coefficients[i] = view.getFloat32(shOffset + i * 4, true);
+  const absShOffset = decompressed.byteOffset + shOffset;
+  let sh9Coefficients: Float32Array;
+  if (hostLittleEndian && (absShOffset & 3) === 0) {
+    sh9Coefficients = new Float32Array(STUDIO_ENV_SH9_FLOATS);
+    sh9Coefficients.set(new Float32Array(decompressed.buffer, absShOffset, STUDIO_ENV_SH9_FLOATS));
+  } else {
+    sh9Coefficients = new Float32Array(STUDIO_ENV_SH9_FLOATS);
+    for (let i = 0; i < STUDIO_ENV_SH9_FLOATS; i += 1) {
+      sh9Coefficients[i] = view.getFloat32(shOffset + i * 4, true);
+    }
   }
 
   const sh9Vectors: [number, number, number][] = [];
@@ -250,6 +274,27 @@ export function validateManifestV1(manifest: ManifestV1): void {
   }
 }
 
+const HIGH_DETAIL_ANISOTROPY_TEXTURES = new Set<string>([
+  'asphalt',
+  'provingGround',
+  'carbon',
+  'carbonNormal',
+  'carbonPbr',
+  'carbonBump',
+  'decalAtlas',
+  'baseGauge',
+  'floor',
+  'rubber',
+  'rubberBump',
+  'tyreSidewall',
+  'tyreSidewallSub',
+  'brakeRotor',
+  'radiatorCore',
+  'steeringOled',
+  'torsionStripe',
+  'vernierDial',
+]);
+
 export function applyManifestTextureMetadata(
   texture: any,
   artifact: ManifestArtifact,
@@ -265,6 +310,14 @@ export function applyManifestTextureMetadata(
   } else {
     texture.repeat.set(1, 1);
   }
+  const hasRepeat =
+    Boolean(artifact.sampler?.repeat) &&
+    ((artifact.sampler!.repeat![0] ?? 1) > 1 || (artifact.sampler!.repeat![1] ?? 1) > 1);
+  const isHighDetail =
+    HIGH_DETAIL_ANISOTROPY_TEXTURES.has(artifact.name) ||
+    hasRepeat ||
+    Boolean(artifact.isNormalMap);
+  texture.anisotropy = isHighDetail ? 8 : 4;
   texture.userData = {
     ...texture.userData,
     manifestName: artifact.name,
