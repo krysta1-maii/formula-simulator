@@ -6,6 +6,14 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  validateCondition,
+  validateInput,
+  validateRigConfig,
+  validateSetup,
+  validateSpec,
+  validateView,
+} from '@fs01/protocol';
+import {
   DEFAULT_RIG_CONFIG,
   EXPECTED_TEXTURE_NAMES,
   applyManifestTextureMetadata,
@@ -561,6 +569,91 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
         }
       }
     }
+  });
+
+  it('aligns DEFAULT_RIG_CONFIG with frozen contract §2.1-§2.5 and passes all protocol validators', () => {
+    expect(validateSpec(DEFAULT_RIG_CONFIG.spec)).toBe(DEFAULT_RIG_CONFIG.spec);
+    expect(validateSetup(DEFAULT_RIG_CONFIG.setup)).toBe(DEFAULT_RIG_CONFIG.setup);
+    expect(validateCondition(DEFAULT_RIG_CONFIG.condition)).toBe(DEFAULT_RIG_CONFIG.condition);
+    expect(validateInput(DEFAULT_RIG_CONFIG.input)).toBe(DEFAULT_RIG_CONFIG.input);
+    expect(validateView(DEFAULT_RIG_CONFIG.view)).toBe(DEFAULT_RIG_CONFIG.view);
+    expect(validateRigConfig(DEFAULT_RIG_CONFIG)).toBe(DEFAULT_RIG_CONFIG);
+
+    expect(DEFAULT_RIG_CONFIG).toEqual({
+      spec: {
+        chassisPreset: 'modern',
+        wheelbase: 3.40,
+        trackFront: 1.60,
+        trackRear: 1.51,
+        wheelRadius: 0.355,
+        tireWidthF: 0.280,
+        tireWidthR: 0.375,
+        dryMass: 798,
+        inertiaScale: 1.00,
+        maxDriveTorque: 4200,
+        maxBrakeTorque: 14000,
+        aeroRefClA: 3.60,
+        aeroRefCdA: 1.10,
+      },
+      setup: {
+        fuelMass: 0,
+        frontWeightPct: 45.5,
+        cgHeight: 0.30,
+        cgLateral: 0.00,
+        wheelRateF: 140,
+        wheelRateR: 160,
+        dampingF: 0.35,
+        dampingR: 0.38,
+        arbFront: 60,
+        arbRear: 60,
+        rideHeightF: 30,
+        rideHeightR: 45,
+        bumpStopGapF: 50,
+        bumpStopGapR: 55,
+        tireCompound: 'C3',
+        brakeBias: 56,
+        aeroLevel: 65,
+        aeroBalance: 44.0,
+      },
+      condition: {
+        venue: 'rig',
+        regime: 'static',
+        slope: 0,
+        bank: 0,
+        surfaceGrip: 1.40,
+        speedKph: 0,
+        targetLatG: 0,
+        turnRadiusM: 0,
+        speedHold: false,
+      },
+      input: {
+        steerDeg: 0,
+        steerHold: true,
+        throttle: 0,
+        brake: 0,
+        excitationLoop: false,
+        excitation: null,
+      },
+      view: {
+        units: 'N',
+        xray: false,
+        showLoads: true,
+        showTireForces: true,
+        showAeroCoP: true,
+        showCG: true,
+        showLabels: false,
+        showParts: true,
+        showTires: true,
+        cameraMode: 'preset',
+        playbackRate: 1,
+        renderBackend: 'auto',
+        qualityPreset: 'balanced',
+        showBrakeGlow: true,
+        showSparks: true,
+        showTireMarks: true,
+        showAeroFlow: true,
+      },
+    });
   });
 });
 

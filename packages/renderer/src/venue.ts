@@ -266,14 +266,14 @@ function mergeParts(parts: MergePart[], specs: AttrSpec[], withNormal: boolean):
   out.setAttribute('position', new THREE.BufferAttribute(position, 3));
   if (normal) out.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
   out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-  specs.forEach((s, k) => out.setAttribute(s.name, new THREE.BufferAttribute(extra[k], s.size)));
+  specs.forEach((s, k) => out.setAttribute(s.name, new THREE.BufferAttribute(extra[k]!, s.size)));
   out.setIndex(new THREE.BufferAttribute(index, 1));
   out.computeBoundingSphere();
   out.computeBoundingBox();
   return out;
 }
 
-function rgb(hex: number): number[] {
+function rgb(hex: number): [number, number, number] {
   const c = new THREE.Color(hex);
   return [c.r, c.g, c.b];
 }
@@ -875,7 +875,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       // Shaker pads (inside the merged lit mesh): visible only on the rig with |road_u| > 0.01 mm.
       for (let i = 0; i < 4; i += 1) {
         const roadU = extension[E_ROAD_U + i]!;
-        const pad = uPad[i].value as THREE.Vector4;
+        const pad = uPad[i]!.value as THREE.Vector4;
         if (rig && Math.abs(roadU) > PAD_MIN_ROAD_U_MM) {
           const cx = core[O_CONTACT + 3 * i]!;
           const cyy = core[O_CONTACT + 3 * i + 1]!;
@@ -1087,7 +1087,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       if (disposed) return;
       disposed = true;
       root.removeFromParent();
-      for (let i = root.children.length - 1; i >= 0; i -= 1) root.remove(root.children[i]);
+      for (let i = root.children.length - 1; i >= 0; i -= 1) root.remove(root.children[i]!);
       const disposeOne = (r: { dispose(): void }) => {
         if (lifecycle && lifecycle.disposeResource(r)) return;
         r.dispose();
@@ -1102,13 +1102,13 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   return handle;
 }
 
-const NORMAL_COLOR = (() => {
+const NORMAL_COLOR: readonly [number, number, number] = (() => {
   const c = new THREE.Color(0xffc873);
-  return [c.r, c.g, c.b];
+  return [c.r, c.g, c.b] as const;
 })();
-const SAT_COLOR = (() => {
+const SAT_COLOR: readonly [number, number, number] = (() => {
   const c = new THREE.Color(0xff5a42);
-  return [c.r, c.g, c.b];
+  return [c.r, c.g, c.b] as const;
 })();
 
 function meshDraws(o: any): number {

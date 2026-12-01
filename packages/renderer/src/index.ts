@@ -1,3 +1,4 @@
+/// <reference path="./three-webgpu.d.ts" />
 export * from './types';
 export * from './lifecycle';
 export * from './assets';

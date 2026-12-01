@@ -36,7 +36,7 @@ class MockStudioEnvNode extends TempNode {
   constructor() {
     super('vec3');
   }
-  setup(): any {
+  override setup(): any {
     return vec3(0.2, 0.25, 0.3);
   }
 }

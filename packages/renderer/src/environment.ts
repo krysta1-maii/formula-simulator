@@ -184,7 +184,7 @@ export function verifyStudioEnvLuminance(parsed: ParsedStudioEnv): {
  * Consumed by Three.js EnvironmentNode via builder.context.{getUV, getTextureLevel}.
  */
 class StudioCubeUVEnvironmentNode extends THREE.TempNode {
-  static get type(): string {
+  static override get type(): string {
     return 'StudioCubeUVEnvironmentNode';
   }
 
@@ -201,7 +201,7 @@ class StudioCubeUVEnvironmentNode extends THREE.TempNode {
     this._maxMip = float(maxMip);
   }
 
-  setup(builder: any): any {
+  override setup(builder: any): any {
     let uvNode = builder.context?.getUV ? builder.context.getUV(this) : normalWorld;
     // World-y-up: strictly NO uvNode.y.negate()!
     uvNode = vec3(uvNode);
