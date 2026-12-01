@@ -5,3 +5,4 @@ export * from './series';
 export * from './summary';
 export * from './waveform';
 export * from './frictionCircles';
+export * from './carpetPlot';

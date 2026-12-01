@@ -26,6 +26,9 @@ import { exportEngineeringPoster, type PosterExportResult } from '../export/post
 import {
   createReplayOscilloscopeController, type ReplayOscilloscopeController,
 } from '../replay/controller';
+import {
+  createSweepController, type SweepController, type SweepControllerOptions,
+} from '../sweep/controller';
 
 export type LeftPanelTab = 'setup' | 'condition' | 'view';
 export type CornerIndex = 0 | 1 | 2 | 3;
@@ -115,6 +118,7 @@ export interface WorkbenchStoreOptions {
   readonly assetBaseUrl?: string;
   readonly basisTranscoderPath?: string;
   readonly autoStart?: boolean;
+  readonly sweepOptions?: SweepControllerOptions;
 }
 
 const EXCLUSIVE_PANEL_MAX_WIDTH = 1360;
@@ -314,6 +318,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   let lastRenderStats: RenderFrameStats | null = null;
   let cleanupPointerListeners: (() => void) | null = null;
   let renderInFlight = false;
+  let lastInputEventSeq = 0;
 
   const isMobileLayout = () => viewportWidth() <= MOBILE_DRAWER_MAX_WIDTH;
   const isExclusivePanelLayout = () =>
@@ -539,6 +544,36 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     showToast,
   });
 
+  const sweep: SweepController = createSweepController(
+    {
+      getClient: () => client,
+      getSpec: () => spec(),
+      getSetup: () => setup(),
+      getCondition: () => condition(),
+      getView: () => view(),
+      getRevisions: () => revisions(),
+      getPhysicsConfigHash: () => physicsConfigHash(),
+      getInputEventSeq: () => lastInputEventSeq,
+      onSweepApplied: (update) => {
+        lastInputEventSeq = update.inputEventSeq;
+        batch(() => {
+          setSetup((prev) => ({ ...prev, ...update.setupPatch }));
+          setInput({ ...update.input });
+          setRevisions({ ...update.revisions });
+          setPhysicsConfigHash(update.physicsConfigHash);
+          setExperimentConfigHash(update.experimentConfigHash);
+          setTempPreset(null);
+        });
+        persistRigLayers(getFullConfig(), ['setup'], options.storage);
+        renderer?.applyConfig(getFullConfig());
+        pullLatestFrame(true);
+        oscilloscope.drainFromBackend();
+      },
+      showToast,
+    },
+    options.sweepOptions,
+  );
+
   function stepRenderLoop(nowMs: number): void {
     if (disposed) return;
     rafId = requestAnimationFrame(stepRenderLoop);
@@ -620,6 +655,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
             if (ack.warnings.length > 0) setWarnings(ack.warnings);
           });
           renderer?.applyConfig(getFullConfig());
+          sweep.notifyLiveConfigChanged();
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           showToast(`配置更新失败：${msg}`);
@@ -1045,6 +1081,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     }
     if (replaySession()) await closeReplay();
     const ack = await client.setInput(patch);
+    lastInputEventSeq = ack.inputEventSeq;
     setInput({ ...ack.input });
     setExperimentConfigHash(ack.experimentConfigHash);
   }
@@ -1112,7 +1149,8 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
 
   async function stopExcitation(): Promise<void> {
     if (!client || !client.isReady) return;
-    await client.control('stopExcitation');
+    const ack = await client.control('stopExcitation');
+    lastInputEventSeq = ack.inputEventSeq;
     setInput((prev) => ({ ...prev, excitation: null, excitationLoop: false }));
     showToast('已停止激励工况');
   }
@@ -1332,6 +1370,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     renderer?.dispose();
     renderer = null;
     oscilloscope.dispose();
+    await sweep.dispose().catch(() => undefined);
     const c = client;
     client = null;
     if (c) {
@@ -1375,6 +1414,8 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     oscilloscope,
     carpetPlotOpen,
     setCarpetPlotOpen,
+    toggleCarpetPlot: () => setCarpetPlotOpen((prev) => !prev),
+    sweep,
     // Layout & responsive panels
     viewportWidth, activeLeftTab, setActiveLeftTab,
     leftPanelOpen, setLeftPanelOpen, toggleLeftPanel,
@@ -1443,6 +1484,12 @@ export function getWorkbenchStore(): WorkbenchStore {
         importReplayFile: (data: File | ArrayBuffer | Uint8Array) =>
           singletonStore!.oscilloscope.importReplayFile(data),
         captureSnapshot: () => singletonStore!.captureSnapshot(),
+      };
+      (window as unknown as Record<string, unknown>).__FS01_SWEEP__ = {
+        controller: singletonStore.sweep,
+        getPerfStats: () => singletonStore!.sweep.getPerfStats(),
+        getCompletedResult: () => singletonStore!.sweep.getCompletedResult(),
+        getCompletedRequest: () => singletonStore!.sweep.getCompletedRequest(),
       };
     }
   }

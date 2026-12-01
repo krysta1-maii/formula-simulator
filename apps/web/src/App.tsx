@@ -9,6 +9,7 @@ import { RightPanel } from './components/RightPanel';
 import { HealthBar } from './components/HealthBar';
 import { SelfTestModal } from './components/SelfTestModal';
 import { OscilloscopeDock } from './components/OscilloscopeDock';
+import { SweepModal } from './components/SweepModal';
 
 const NUMBER_CAMERA_PRESETS: readonly CameraPresetName[] = [
   'threeQuarter',
@@ -69,6 +70,12 @@ export default function App(props: AppProps = {}) {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
 
       const lower = event.key.toLowerCase();
+      if (lower === 'c') {
+        store.toggleCarpetPlot();
+        event.preventDefault();
+        return;
+      }
+      if (store.carpetPlotOpen()) return;
       if (event.key === ' ' || event.code === 'Space') {
         if (event.target instanceof HTMLButtonElement) return;
         void store.togglePlayPause();
@@ -118,6 +125,7 @@ export default function App(props: AppProps = {}) {
       <OscilloscopeDock store={store} />
       <HealthBar store={store} />
       <SelfTestModal store={store} />
+      <SweepModal store={store} />
 
       <Show when={store.isMobileLayout() && store.mobileDrawerOpen()}>
         <div

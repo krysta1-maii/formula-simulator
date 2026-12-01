@@ -244,18 +244,26 @@ export function TopBar(props: TopBarProps) {
 
           <button
             type="button"
-            id="btnCarpetPlaceholder"
-            class={s.carpetPlotOpen() ? 'text-btn is-placeholder is-active' : 'text-btn is-placeholder'}
-            title="双参数调校热力图（R4-3 扩展槽位）"
+            id="btnCarpetToggle"
+            class={s.carpetPlotOpen() ? 'text-btn is-active' : 'text-btn'}
+            title="双参数调校响应曲面热力图 Carpet Plot (C)"
+            aria-controls="sweepModal"
+            aria-expanded={s.carpetPlotOpen()}
             aria-pressed={s.carpetPlotOpen()}
-            onClick={() => {
-              const next = !s.carpetPlotOpen();
-              s.setCarpetPlotOpen(next);
-              if (next) s.showToast('Carpet Plot 双参数扫掠工作台将于 R4-3 批次挂载');
-            }}
+            onClick={() => s.toggleCarpetPlot()}
           >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="3" width="7" height="7" rx="1" />
+              <rect x="14" y="3" width="7" height="7" rx="1" />
+              <rect x="3" y="14" width="7" height="7" rx="1" />
+              <rect x="14" y="14" width="7" height="7" rx="1" />
+            </svg>
             <span class="btn-label">热力图</span>
-            <span class="placeholder-tag">R4-3</span>
+            <Show when={s.sweep.status() === 'running'}>
+              <span class="osc-count-badge">
+                {s.sweep.completedCells()}/{s.sweep.totalCells()}
+              </span>
+            </Show>
           </button>
 
           <button

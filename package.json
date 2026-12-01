@@ -14,6 +14,8 @@
     "ci:r3": "npm run ci:r3:unit && npm run ci:r3:browser",
     "ci:r4:workbench": "node tools/verify-r4-workbench.mjs",
     "ci:r4:oscilloscope": "node tools/verify-r4-oscilloscope.mjs",
+    "ci:r4:sweep": "node tools/verify-r4-sweep.mjs",
+    "ci:r4": "pnpm -r typecheck && pnpm -r test && pnpm -r build && npm run ci:r4:workbench && npm run ci:r4:oscilloscope && npm run ci:r4:sweep",
     "build": "node tools/build.mjs",
     "build:check": "node tools/check-build.mjs --strict",
     "export:golden": "node tools/export-golden-vectors.mjs",

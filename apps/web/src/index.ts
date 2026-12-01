@@ -11,4 +11,6 @@ export * from './persistence/defaults';
 export * from './persistence/storage';
 export * from './stores/workbench';
 export * from './replay/controller';
+export * from './sweep/catalog';
+export * from './sweep/controller';
 export * from './export/poster';

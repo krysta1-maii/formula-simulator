@@ -1,0 +1,499 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { SweepResultV1 } from '@fs01/protocol';
+import {
+  CARPET_METRIC_CATALOG,
+  CARPET_METRIC_IDS,
+  CarpetPlotRenderer,
+  buildColormapCssGradient,
+  computeContourLevels,
+  extractMarchingSquaresContours,
+  sweepStatusCodeToCarpetStatus,
+  type CarpetCellHover,
+} from '../src/index';
+
+interface MockCarpetGLTracker {
+  readonly gl: WebGL2RenderingContext;
+  readonly liveBuffers: Set<object>;
+  readonly liveVaos: Set<object>;
+  readonly livePrograms: Set<object>;
+  readonly liveShaders: Set<object>;
+  readonly liveTextures: Set<object>;
+  readonly liveQueries: Set<object>;
+  texImage2DCalls: number;
+  texSubImage2DCalls: number;
+  bufferSubDataCalls: number;
+  drawArraysCalls: number;
+}
+
+function createMockCarpetGL(withTimerExt = true): MockCarpetGLTracker {
+  const liveBuffers = new Set<object>();
+  const liveVaos = new Set<object>();
+  const livePrograms = new Set<object>();
+  const liveShaders = new Set<object>();
+  const liveTextures = new Set<object>();
+  const liveQueries = new Set<object>();
+  let nextId = 1;
+
+  const tracker: MockCarpetGLTracker = {
+    gl: null as unknown as WebGL2RenderingContext,
+    liveBuffers,
+    liveVaos,
+    livePrograms,
+    liveShaders,
+    liveTextures,
+    liveQueries,
+    texImage2DCalls: 0,
+    texSubImage2DCalls: 0,
+    bufferSubDataCalls: 0,
+    drawArraysCalls: 0,
+  };
+
+  const gl: Record<string, unknown> = {
+    VERTEX_SHADER: 0x8b31,
+    FRAGMENT_SHADER: 0x8b30,
+    COMPILE_STATUS: 0x8b81,
+    LINK_STATUS: 0x8b82,
+    ARRAY_BUFFER: 0x8892,
+    DYNAMIC_DRAW: 0x88e8,
+    FLOAT: 0x1406,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE0: 0x84c0,
+    TEXTURE1: 0x84c1,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    LINEAR: 0x2601,
+    NEAREST: 0x2600,
+    CLAMP_TO_EDGE: 0x812f,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
+    DEPTH_TEST: 0x0b71,
+    CULL_FACE: 0x0b44,
+    BLEND: 0x0be2,
+    SCISSOR_TEST: 0x0c11,
+    SRC_ALPHA: 0x0302,
+    ONE_MINUS_SRC_ALPHA: 0x0303,
+    COLOR_BUFFER_BIT: 0x4000,
+    TRIANGLE_STRIP: 0x0005,
+    LINES: 0x0001,
+    QUERY_RESULT_AVAILABLE: 0x8867,
+    QUERY_RESULT: 0x8866,
+
+    createShader: () => {
+      const s = { id: nextId++ };
+      liveShaders.add(s);
+      return s;
+    },
+    shaderSource: () => {},
+    compileShader: () => {},
+    getShaderParameter: () => true,
+    getShaderInfoLog: () => '',
+    deleteShader: (s: object | null) => { if (s) liveShaders.delete(s); },
+
+    createProgram: () => {
+      const p = { id: nextId++ };
+      livePrograms.add(p);
+      return p;
+    },
+    attachShader: () => {},
+    linkProgram: () => {},
+    getProgramParameter: () => true,
+    getProgramInfoLog: () => '',
+    deleteProgram: (p: object | null) => { if (p) livePrograms.delete(p); },
+    useProgram: () => {},
+
+    getUniformLocation: () => ({ id: nextId++ }),
+    uniform1i: () => {},
+    uniform2f: () => {},
+    uniform4f: () => {},
+
+    createBuffer: () => {
+      const b = { id: nextId++ };
+      liveBuffers.add(b);
+      return b;
+    },
+    deleteBuffer: (b: object | null) => { if (b) liveBuffers.delete(b); },
+    bindBuffer: () => {},
+    bufferData: () => {},
+    bufferSubData: () => {
+      tracker.bufferSubDataCalls += 1;
+    },
+
+    createVertexArray: () => {
+      const v = { id: nextId++ };
+      liveVaos.add(v);
+      return v;
+    },
+    deleteVertexArray: (v: object | null) => { if (v) liveVaos.delete(v); },
+    bindVertexArray: () => {},
+    enableVertexAttribArray: () => {},
+    vertexAttribPointer: () => {},
+
+    createTexture: () => {
+      const t = { id: nextId++ };
+      liveTextures.add(t);
+      return t;
+    },
+    deleteTexture: (t: object | null) => { if (t) liveTextures.delete(t); },
+    activeTexture: () => {},
+    bindTexture: () => {},
+    texParameteri: () => {},
+    texImage2D: () => {
+      tracker.texImage2DCalls += 1;
+    },
+    texSubImage2D: () => {
+      tracker.texSubImage2DCalls += 1;
+    },
+
+    disable: () => {},
+    enable: () => {},
+    blendFunc: () => {},
+    viewport: () => {},
+    clearColor: () => {},
+    clear: () => {},
+    drawArrays: () => {
+      tracker.drawArraysCalls += 1;
+    },
+
+    getExtension: (name: string) => {
+      if (withTimerExt && name === 'EXT_disjoint_timer_query_webgl2') {
+        return {
+          TIME_ELAPSED_EXT: 0x88bf,
+          GPU_DISJOINT_EXT: 0x8fbb,
+        };
+      }
+      return null;
+    },
+    getParameter: () => false,
+    createQuery: () => {
+      const q = { id: nextId++ };
+      liveQueries.add(q);
+      return q;
+    },
+    deleteQuery: (q: object | null) => { if (q) liveQueries.delete(q); },
+    beginQuery: () => {},
+    endQuery: () => {},
+    getQueryParameter: (_q: unknown, pname: number) => (pname === 0x8867 ? true : 250_000),
+  };
+
+  (tracker as { gl: WebGL2RenderingContext }).gl = gl as unknown as WebGL2RenderingContext;
+  return tracker;
+}
+
+interface MockCanvasWithEvents {
+  readonly canvas: HTMLCanvasElement;
+  dispatch(type: string, event: Record<string, unknown>): void;
+  readonly listenerCount: () => number;
+}
+
+function createMockCanvas(gl: WebGL2RenderingContext | null): MockCanvasWithEvents {
+  const listeners = new Map<string, Set<(e: unknown) => void>>();
+  const canvas = {
+    width: 520,
+    height: 360,
+    getContext: (type: string) => (type === 'webgl2' ? gl : null),
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 520, height: 360 }),
+    addEventListener: (type: string, fn: (e: unknown) => void) => {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener: (type: string, fn: (e: unknown) => void) => {
+      listeners.get(type)?.delete(fn);
+    },
+  } as unknown as HTMLCanvasElement;
+
+  return {
+    canvas,
+    dispatch(type, event) {
+      const set = listeners.get(type);
+      if (!set) return;
+      for (const fn of set) fn(event);
+    },
+    listenerCount() {
+      let n = 0;
+      for (const set of listeners.values()) n += set.size;
+      return n;
+    },
+  };
+}
+
+describe('CARPET_METRIC_CATALOG & Marching Squares iso-contours', () => {
+  it('exposes all 11 protocol SweepMetric definitions and colormap gradients', () => {
+    expect(CARPET_METRIC_IDS).toHaveLength(11);
+    for (const id of CARPET_METRIC_IDS) {
+      const def = CARPET_METRIC_CATALOG[id];
+      expect(def.id).toBe(id);
+      expect(def.label.length).toBeGreaterThan(0);
+      expect(def.extract({ [id]: 42.5 })).toBe(42.5);
+      expect(Number.isNaN(def.extract({}))).toBe(true);
+    }
+    expect(buildColormapCssGradient('viridis')).toContain('linear-gradient(to right');
+    expect(buildColormapCssGradient('turbo')).toContain('linear-gradient(to right');
+    expect(sweepStatusCodeToCarpetStatus(0)).toBe('ok');
+    expect(sweepStatusCodeToCarpetStatus(1)).toBe('trim');
+    expect(sweepStatusCodeToCarpetStatus(-1)).toBe('pending');
+  });
+
+  it('extracts exact Marching Squares contours on analytic bilinear surfaces & respects masks', () => {
+    const nx = 8;
+    const ny = 8;
+    const values = new Float64Array(nx * ny);
+    const valid = new Uint8Array(nx * ny);
+    valid.fill(1);
+
+    // Analytic surface: f(ix, iy) = ix + 2 * iy
+    for (let ix = 0; ix < nx; ix += 1) {
+      for (let iy = 0; iy < ny; iy += 1) {
+        values[ix * ny + iy] = ix + 2 * iy;
+      }
+    }
+
+    const levels = computeContourLevels(0, 21, 6);
+    expect(levels).toHaveLength(6);
+    const segs = extractMarchingSquaresContours(values, valid, nx, ny, levels);
+    expect(segs.length).toBeGreaterThan(20);
+
+    // For every emitted endpoint (u, v), evaluate analytic f(u*nx - 0.5, v*ny - 0.5) === level
+    for (const seg of segs) {
+      const x0 = seg.u0 * nx - 0.5;
+      const y0 = seg.v0 * ny - 0.5;
+      const x1 = seg.u1 * nx - 0.5;
+      const y1 = seg.v1 * ny - 0.5;
+      expect(x0 + 2 * y0).toBeCloseTo(seg.level, 5);
+      expect(x1 + 2 * y1).toBeCloseTo(seg.level, 5);
+    }
+
+    // Saddle case (case 5): BL=10, BR=0, TR=10, TL=0 -> 2 segments at level 5
+    const saddleVals = new Float64Array([10, 0, 0, 10]); // ix=0:[10,0], ix=1:[0,10]
+    const saddleMask = new Uint8Array([1, 1, 1, 1]);
+    const saddleSegs = extractMarchingSquaresContours(saddleVals, saddleMask, 2, 2, [5]);
+    expect(saddleSegs).toHaveLength(2);
+
+    // Mask out one corner -> 0 segments emitted for masked quad
+    saddleMask[0] = 0;
+    expect(extractMarchingSquaresContours(saddleVals, saddleMask, 2, 2, [5])).toHaveLength(0);
+  });
+});
+
+describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU benchmark', () => {
+  it('handles streaming 32x32 cells, metric switching, hover/click hit-testing, and 0-leak disposal', () => {
+    const mock = createMockCarpetGL(true);
+    const { canvas, dispatch, listenerCount } = createMockCanvas(mock.gl);
+    const onHover = vi.fn<(h: CarpetCellHover | null) => void>();
+    const onClick = vi.fn<(h: CarpetCellHover) => void>();
+
+    const renderer = new CarpetPlotRenderer(canvas, {
+      colormap: 'viridis',
+      onHoverChange: onHover,
+      onCellClick: onClick,
+    });
+    expect(renderer.backend).toBe('webgl2');
+    expect(mock.liveTextures.size).toBe(2);
+    expect(mock.liveBuffers.size).toBe(2);
+    expect(mock.liveVaos.size).toBe(3);
+    expect(mock.livePrograms.size).toBe(3);
+
+    const nx = 32;
+    const ny = 32;
+    const xValues = Array.from({ length: nx }, (_, i) => 100 + i * 5);
+    const yValues = Array.from({ length: ny }, (_, i) => 20 + i * 1.5);
+    renderer.resize(520, 360, 2);
+    renderer.setGridConfig({
+      xAxis: { path: 'setup.wheelRateF', label: '前轮刚度', unit: 'N/mm' },
+      yAxis: { path: 'setup.rideHeightF', label: '前车高', unit: 'mm' },
+      xValues,
+      yValues,
+      metricId: 'cplvN',
+      metricOrder: ['cplvN', 'brakeDistM', 'bottomMs'],
+    });
+
+    // Stream all 1,024 cells (1 infeasible trim cell at (0, 0), rest valid)
+    for (let ix = 0; ix < nx; ix += 1) {
+      for (let iy = 0; iy < ny; iy += 1) {
+        const idx = ix * ny + iy;
+        if (ix === 0 && iy === 0) {
+          renderer.setCellByIndex(idx, [Number.NaN, Number.NaN, Number.NaN], 1);
+        } else {
+          const cplv = 120 + (ix - 14) ** 2 * 0.8 + (iy - 16) ** 2 * 0.6;
+          const brake = 55 + ix * 0.15 - iy * 0.08;
+          renderer.setCellByIndex(idx, [cplv, brake, ix > 25 ? 40 : 0], 0);
+        }
+      }
+    }
+
+    // Dirty-flag coalescing: single render uploads textures once!
+    renderer.setCurrentSetupPoint(170, 44);
+    renderer.render();
+    expect(mock.texImage2DCalls).toBe(2); // colorTex + maskTex allocated once
+    expect(mock.texSubImage2DCalls).toBe(0);
+
+    const vp1 = renderer.getViewportSnapshot();
+    expect(vp1.completedCount).toBe(1024);
+    expect(vp1.validCount).toBe(1023);
+    expect(vp1.failedCount).toBe(1);
+    expect(vp1.contourLevels.length).toBe(8);
+    expect(vp1.valueMin).toBeCloseTo(120, 6);
+
+    // Metric switch recomputes range & re-uploads via texSubImage2D (no texture reallocation)
+    renderer.setMetric('brakeDistM');
+    renderer.render();
+    expect(mock.texImage2DCalls).toBe(2);
+    expect(mock.texSubImage2DCalls).toBe(2);
+    const vp2 = renderer.getViewportSnapshot();
+    expect(vp2.metricId).toBe('brakeDistM');
+    expect(vp2.valueMax).toBeLessThan(70);
+
+    // Pointer interaction hit-testing
+    renderer.attachInteraction();
+    expect(listenerCount()).toBe(3);
+
+    const plot = renderer.getPlotRect();
+    // Click near center of cell (10, 20): clientX = rect.left(10) + plot.x + (10.5/32)*plot.width
+    const targetLocalX = plot.x + (10.5 / nx) * plot.width;
+    const targetLocalY = plot.y + (1 - 20.5 / ny) * plot.height;
+    dispatch('pointermove', { clientX: 10 + targetLocalX, clientY: 20 + targetLocalY });
+    expect(onHover).toHaveBeenCalledTimes(1);
+    const hoverArg = onHover.mock.calls[0]![0]!;
+    expect(hoverArg.ix).toBe(10);
+    expect(hoverArg.iy).toBe(20);
+    expect(hoverArg.cellIndex).toBe(10 * ny + 20);
+    expect(hoverArg.xValue).toBe(xValues[10]);
+    expect(hoverArg.yValue).toBe(yValues[20]);
+    expect(hoverArg.status).toBe('ok');
+    expect(hoverArg.metrics.cplvN).toBeCloseTo(120 + (10 - 14) ** 2 * 0.8 + (20 - 16) ** 2 * 0.6, 5);
+
+    dispatch('click', { clientX: 10 + targetLocalX, clientY: 20 + targetLocalY });
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onClick.mock.calls[0]![0]!.cellIndex).toBe(10 * ny + 20);
+
+    // Outside plot clears hover
+    dispatch('pointerleave', {});
+    expect(onHover).toHaveBeenLastCalledWith(null);
+
+    // Bulk load SweepResultV1
+    const mockResult: SweepResultV1 = {
+      runId: 'run-1',
+      status: 'completed',
+      axes: [
+        { path: 'setup.arbFront', start: 10, end: 50, count: 16, values: Array.from({ length: 16 }, (_, i) => 10 + (40 * i) / 15) },
+        { path: 'setup.arbRear', start: 10, end: 50, count: 16, values: Array.from({ length: 16 }, (_, i) => 10 + (40 * i) / 15) },
+      ],
+      metrics: [
+        { metric: 'cplvN', values: Float64Array.from({ length: 256 }, (_, i) => 100 + i) },
+      ],
+      cellStatus: new Uint16Array(256),
+      cellTrim: [],
+      physicsConfigHash: '0'.repeat(64),
+      experimentConfigHash: '0'.repeat(64),
+      sweepRequestHash: '0'.repeat(64),
+      durationS: 6,
+      stepHz: 500,
+      seed: 1,
+      totalSteps: 3000,
+      activeSteps: 1000,
+      tailSteps: 200,
+      sampleStride: 5,
+      completedCount: 256,
+      error: null,
+      baseRevisions: { geometryRevision: 1, setupRevision: 1 },
+      baseInputEventSeq: 0,
+    };
+    renderer.applySweepResult(mockResult);
+    renderer.render();
+    expect(renderer.getViewportSnapshot().nx).toBe(16);
+    expect(renderer.getViewportSnapshot().validCount).toBe(256);
+
+    // Idempotent 0-leak disposal
+    renderer.dispose();
+    renderer.dispose();
+    expect(renderer.disposed).toBe(true);
+    expect(listenerCount()).toBe(0);
+    expect(mock.liveTextures.size).toBe(0);
+    expect(mock.liveBuffers.size).toBe(0);
+    expect(mock.liveVaos.size).toBe(0);
+    expect(mock.livePrograms.size).toBe(0);
+    expect(mock.liveShaders.size).toBe(0);
+    expect(mock.liveQueries.size).toBe(0);
+  });
+
+  it('meets 32x32 render CPU budget (p95 <= 2.0 ms, 0 long tasks) for both streaming & hover renders', () => {
+    const mock = createMockCarpetGL(false);
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new CarpetPlotRenderer(canvas);
+    const nx = 32;
+    const ny = 32;
+
+    renderer.resize(640, 420, 2);
+    renderer.setGridConfig({
+      xAxis: { path: 'setup.wheelRateF' },
+      yAxis: { path: 'setup.wheelRateR' },
+      xValues: Array.from({ length: nx }, (_, i) => 80 + i * 6),
+      yValues: Array.from({ length: ny }, (_, i) => 80 + i * 6),
+      metricId: 'cplvN',
+    });
+
+    // Warmup with full 1,024-cell smooth physical surface + 30 dirty streaming renders
+    // so V8 optimizes rebuildDerivedData() + extractMarchingSquaresIntoBuffer() prior to timing.
+    const smoothMetric = (ix: number, iy: number, phase: number): number =>
+      150 + Math.sin(ix * 0.25 + phase) * 40 + Math.cos(iy * 0.25) * 35 + ix * 1.2;
+
+    for (let ix = 0; ix < nx; ix += 1) {
+      for (let iy = 0; iy < ny; iy += 1) {
+        renderer.setCell(ix, iy, { cplvN: smoothMetric(ix, iy, 0) }, 'ok');
+      }
+    }
+    for (let i = 0; i < 30; i += 1) {
+      const idx = (i * 17) % 1024;
+      const ix = Math.floor(idx / ny);
+      const iy = idx % ny;
+      renderer.setCellByIndex(idx, { cplvN: smoothMetric(ix, iy, i * 0.01) }, 0);
+      renderer.render();
+    }
+    renderer.resetPerfStats();
+
+    // Benchmark 120 streaming frames (16 cells arriving per frame on a smooth physical
+    // response surface, rebuilding Marching Squares contours + uploading textures each frame)
+    for (let f = 0; f < 120; f += 1) {
+      const phase = (f + 1) * 0.005;
+      for (let k = 0; k < 16; k += 1) {
+        const idx = (f * 16 + k) % 1024;
+        const ix = Math.floor(idx / ny);
+        const iy = idx % ny;
+        renderer.setCellByIndex(idx, { cplvN: smoothMetric(ix, iy, phase) }, 0);
+      }
+      renderer.setHoveredCell(f % 32, (f * 3) % 32);
+      renderer.render();
+    }
+
+    const streamStats = renderer.getPerfStats();
+    expect(streamStats.uploadCount).toBe(120);
+    expect(streamStats.cpuMs.p95).toBeLessThanOrEqual(2.0);
+    expect(streamStats.cpuMs.max).toBeLessThan(50.0);
+
+    // Benchmark 120 pure hover/overlay frames -> 0 texture/contour re-uploads!
+    renderer.resetPerfStats();
+    for (let f = 0; f < 120; f += 1) {
+      renderer.setHoveredCell(f % 32, (f * 5) % 32);
+      renderer.render();
+    }
+    const hoverStats = renderer.getPerfStats();
+    expect(hoverStats.uploadCount).toBe(0);
+    expect(hoverStats.cpuMs.p95).toBeLessThanOrEqual(2.0);
+
+    renderer.dispose();
+  });
+
+  it('falls back cleanly to canvas2d-fallback when WebGL2 is unavailable', () => {
+    const { canvas } = createMockCanvas(null);
+    const renderer = new CarpetPlotRenderer(canvas);
+    expect(renderer.backend).toBe('canvas2d-fallback');
+    renderer.render();
+    renderer.dispose();
+    expect(renderer.disposed).toBe(true);
+  });
+});
