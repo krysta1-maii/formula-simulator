@@ -2,9 +2,9 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 基线版本 | `0.8.0`（提交 `3ef35ad` 物理/造型真值基线）；当前已完成 `R0`、`R1`、`R1.1` 与 `R2` 全门禁收敛（见 [`r1-rust-wasm-stage-report.md`](r1-rust-wasm-stage-report.md)、[`r2-asset-pipeline-stage-report.md`](r2-asset-pipeline-stage-report.md)） |
+| 基线版本 | `0.8.0`（提交 `3ef35ad` 物理/造型真值基线）；当前已完成 `R0`、`R1`（含 `R1.1`）、`R2`（含 `R2.1`）、`R3`（含 `R3.1`）与 **`R4`（`R4-0`～`R4-3`）** 全门禁收敛（见 [`r1-rust-wasm-stage-report.md`](r1-rust-wasm-stage-report.md)、[`r2-asset-pipeline-stage-report.md`](r2-asset-pipeline-stage-report.md)、[`r3-renderer-stage-report.md`](r3-renderer-stage-report.md)、[`r4-workbench-stage-report.md`](r4-workbench-stage-report.md)） |
 | 目标版本 | 仍保持 `v0.8.0`（本轮完成次世代工程架构重构后版本仍维持 `v0.8.0`，不升级至 `v1.0.0`）→ 后续 `0.9.0+`（承接原 P4 高阶物理选装包） |
-| 计划与修订 | 初版 2026-11-29；`v5.1`（`R1.1-0`）校准标量保序扫掠与生命周期内存门禁；`v5.2`（`R2-0`，2026-12-01）归档主册并校准 R2 离线资产预算、拓扑分类与跨阶段门禁归属；2026-12-01 补充 `R5` 阶段 Node LTS 基线切换与离线压缩确定性解耦计划，并明确本轮重构收口版本号维持 `v0.8.0`（不进 `v1.0.0`）；2026-12-02 合并 [`r4-gate-review-2026-12-01.md`](../review/r4/r4-gate-review-2026-12-01.md) 全部 R4 门禁预审修正建议（`R4-G01`～`R4-G08`），增设 `R4-0` 契约与协议底座校准前置批次（待 `R3.1` 闭环后执行 `v5.3` 冻结） |
+| 计划与修订 | 初版 2026-11-29；`v5.1`（`R1.1-0`）校准标量保序扫掠与生命周期内存门禁；`v5.2`（`R2-0`，2026-12-01）归档主册并校准 R2 离线资产预算、拓扑分类与跨阶段门禁归属；2026-12-01 补充 `R5` 阶段 Node LTS 基线切换与离线压缩确定性解耦计划，并明确本轮重构收口版本号维持 `v0.8.0`（不进 `v1.0.0`）；2026-12-02 合并 [`r4-gate-review-2026-12-01.md`](../review/r4/r4-gate-review-2026-12-01.md) 全部 R4 门禁预审修正建议（`R4-G01`～`R4-G08`），依次完成 `R4-0`（`v5.3` 冻结，`d6e4338`）、`R4-1`（`39588ce`）、`R4-2`（`fa33119`）与 `R4-3`（`073b368`）全量闭环并归档 [`r4-workbench-stage-report.md`](r4-workbench-stage-report.md)，进入 `R5` 就绪态 |
 | 总体框架 | **方案 B：Rust 确定性物理与配平核心（编译至 WebAssembly SIMD & 原生多线程双目标）+ Vite/TypeScript Monorepo + Three.js WebGPU/TSL 次世代渲染管线 + `.glb`/`.ktx2` 离线烘焙资产 + SolidJS 细粒度信号工作台 & GPU 示波器 + Tauri v2 跨平台桌面客户端** |
 | 设计依据 | [`DESIGN.md`](../../DESIGN.md) 第 20–21 节、[`contracts.v5-nextgen.md`](contracts.v5-nextgen.md)、[`contracts.v4.md`](contracts.v4.md)、[`f1-test-rig-plan.md`](f1-test-rig-plan.md) |
 | 核心承诺 | **物理数值零退化**（与 `0.8.0` 黄金参考核逐模块对拍通过）、**高价值几何造型与算法最大化复用**、**Web PWA 与原生桌面双端同源交付**、**重构期并轨推进零停机窗口** |
@@ -117,7 +117,10 @@ formula-simulator/
         ├── rust-webgpu-refactor-plan.md      # 本施工计划主册（原 v1-rust-webgpu-refactor-plan.md）
         ├── contracts.v5-nextgen.md           # 跨语言 Schema、二进制内存布局、离线资产与性能门禁唯一契约
         ├── r1-rust-wasm-stage-report.md      # R1 / R1.1 交付与严格门禁实测报告
-        └── r1.1-remediation-plan.md          # R1.1 修复与门禁收敛归档记录
+        ├── r1.1-remediation-plan.md          # R1.1 修复与门禁收敛归档记录
+        ├── r2-asset-pipeline-stage-report.md # R2 / R2.1 离线资产管线阶段实测报告
+        ├── r3-renderer-stage-report.md       # R3 / R3.1 WebGPU/TSL 渲染管线阶段实测报告
+        └── r4-workbench-stage-report.md      # R4 SolidJS 工作台、GPU 示波器与双参数热力图阶段实测报告
 ```
 
 ### 2.1 原 `src/js/*` 到新架构的精确映射表
@@ -170,10 +173,10 @@ formula-simulator/
 ```mermaid
 flowchart LR
   R0["R0 底座与黄金对拍护栏 ✓"] --> R1["R1 / R1.1 Rust 物理核与 WASM ✓"]
-  R0 --> R2["R2 .glb / .ktx2 离线资产管线"]
-  R1 --> R3["R3 WebGPU / TSL 次世代渲染"]
+  R0 --> R2["R2 / R2.1 .glb / .ktx2 离线资产管线 ✓"]
+  R1 --> R3["R3 / R3.1 WebGPU / TSL 次世代渲染 ✓"]
   R2 --> R3
-  R1 --> R4["R4 SolidJS 工作台 / GPU 示波器 / 热力图"]
+  R1 --> R4["R4 SolidJS 工作台 / GPU 示波器 / 热力图 ✓"]
   R3 --> R4
   R4 --> R5["R5 Tauri v2 桌面端与 v0.8.0 架构切换收口"]
 ```
@@ -210,9 +213,9 @@ flowchart LR
 
 ---
 
-### 阶段 R3：Three.js WebGPU / TSL 次世代渲染引擎与 GPU 变形（`packages/renderer`）
+### 阶段 R3（含 R3.1 整改收口）：Three.js WebGPU / TSL 次世代渲染引擎与 GPU 变形（`packages/renderer`，已完成 ✓）
 
-**施工状态**：R3-1 ~ R3-4 初版已交付（见 [`r3-renderer-stage-report.md`](r3-renderer-stage-report.md)），经独立全面审阅（见 [`../review/r3/r3-review-2026-12-01.md`](../review/r3/r3-review-2026-12-01.md)）判定有条件阻塞（`NO-GO for R4`），当前正按 [`r3.1-remediation-plan.md`](r3.1-remediation-plan.md) 执行 `R3.1-1` ～ `R3.1-6` 审阅整改与门禁收口。
+**施工状态**：`R3-1 ~ R3-4` 与 `R3.1-1 ~ R3.1-6` 全部整改与 26/26 无头 Chrome CDP + 真实 WASM 门禁已闭环（`19bb3e7`），详见 [`r3-renderer-stage-report.md`](r3-renderer-stage-report.md) 与 [`r3.1-remediation-plan.md`](r3.1-remediation-plan.md)。
 
 **阶段目标**：升级至 Three.js r170+ `WebGPURenderer`（自动回退 WebGL2），消费 R2 受控资产清零客户端启动烘焙，用 GPU 着色器接管参数化底盘变形与扭杆检扭，通过合批压降 Draw Calls，并落地次世代工业数字孪生光影与物理特效。
 
@@ -225,9 +228,12 @@ flowchart LR
 
 ---
 
-### 阶段 R4：SolidJS 细粒度信号工作台、GPU 示波器与调校热力图（`apps/web` & `packages/oscilloscope`）
+### 阶段 R4：SolidJS 细粒度信号工作台、GPU 示波器与调校热力图（`apps/web` & `packages/oscilloscope`，已完成 ✓）
 
-**前置与施工纪律（已合并 [`r4-gate-review-2026-12-01.md`](../review/r4/r4-gate-review-2026-12-01.md) `R4-G01`～`R4-G08`）**：在 `R3.1` 全量整改闭环前维持现行 `v5.2` 契约不变；进入 R4 后必须先行完成前置批次 **`R4-0`**（按契约 §14.2 将 [`contracts.v5-nextgen.md`](contracts.v5-nextgen.md) 升至 `v5.3` 并同步演进 `@fs01/protocol`、`fs01-wasm` 与 Worker 底座），再依次推进 `R4-1`、`R4-2`、`R4-3`。
+**施工状态**：`R4-0`（`d6e4338`）、`R4-1`（`39588ce`）、`R4-2`（`fa33119`）与 `R4-3`（`073b368`）已全部合入并通过全仓自动化门禁，完整实测记录与 `DEFERRED_NO_HW_GPU` 边界说明见 **[`r4-workbench-stage-report.md`](r4-workbench-stage-report.md)**：
+- **核心门禁实测摘要**：`cargo test --workspace --locked` `179 passed`、`fs01-wasm` `gzip = 146,713 B <= 147,456 B`（42/42 导出 + Node 冒烟）、`test:golden` `94/94`、`fs01-parity-cli` `3,404,178` 项比较 `0` 分歧、`pnpm -r` 全工作区（`47 + 86 + 15 + 41 + 52` 单测）全绿、`ci:r2` `23/23` SHA-256 一致、`ci:r3` `26/26`（`0` 泄漏）、`ci:r4:workbench` `19/19`（`fs01-shell-ready` 冷启 `p95 = 167.81 ms <= 220 ms`、`fs01-ui-telemetry` `median = 0.02 ms / p95 = 0.08 ms`）、`ci:r4:oscilloscope` `8/8`（`6,000` 帧 A/B 波形 CPU `p95 = 0.335 ms` / 摩擦圆 `p95 = 0.385 ms` / `longTasks = []`）、`ci:r4:sweep` `8/8`（3D 并发 `32×32` 扫掠 `1,864.4 ms` / Carpet CPU `p95 = 0.845 ms` / 一键 `sweepApply` `bitExact maxAbsDiff = 0` / `E_STALE_REVISION` 拒收 / `longTasks = []`）、`test-wasm-browser.mjs` `18/18`（4-Worker 内核 `2,026.13 ms <= 2,200 ms`, `droppedFrames = 0`）。
+
+**前置与施工纪律（已闭环 [`r4-gate-review-2026-12-01.md`](../review/r4/r4-gate-review-2026-12-01.md) `R4-G01`～`R4-G08`）**：按契约 §14.2 先行完成 `R4-0`（[`contracts.v5-nextgen.md`](contracts.v5-nextgen.md) 升至 `v5.3` 并同步 `@fs01/protocol`、`fs01-wasm` 与 Worker 底座），再依次闭环 `R4-1`、`R4-2`、`R4-3`。
 
 | 批次 | 工作内容 | 涉及主要模块 | 出口验收门禁 |
 | --- | --- | --- | --- |
