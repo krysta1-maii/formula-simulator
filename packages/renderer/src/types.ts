@@ -264,9 +264,12 @@ export interface LifecycleTrackerLike {
   trackTexture<T extends { dispose?: () => void }>(texture: T, label?: string): T;
   trackRenderTarget<T extends { dispose?: () => void }>(target: T, label?: string): T;
   trackGpuPass<T extends { dispose?: () => void }>(pass: T, label?: string): T;
+  trackOther<T extends { dispose?: () => void }>(resource: T, label?: string): T;
   trackObjectTree(root: any, labelPrefix?: string): void;
   untrack(resource: unknown): boolean;
   disposeResource(resource: unknown): boolean;
+  disposeTrackedOrDirect(resource: unknown): boolean;
+  getDisposeErrors?(): readonly unknown[];
   getStats(): LifecycleStats;
   dispose(): void;
 }
@@ -400,6 +403,7 @@ export interface PostProcessingHandle {
   updateContactShadows(core: Float64Array, view: ViewV3, venue: Venue): void;
   render(scene: any, camera: any): Promise<void> | void;
   getTimingStats(): PostProcessingTimingStats;
+  getPassCount?(): number;
   dispose(): void;
 }
 
@@ -468,6 +472,7 @@ export interface CameraStateSnapshot {
   readonly position: readonly [number, number, number];
   readonly userMoved: boolean;
   readonly headingLocked: boolean;
+  readonly dragging: boolean;
 }
 
 export interface CameraControllerHandle {
@@ -475,6 +480,7 @@ export interface CameraControllerHandle {
   readonly mode: CameraMode;
   readonly preset: CameraPresetName | null;
   readonly projection: CameraProjection;
+  readonly dragging: boolean;
   setMode(mode: CameraMode, opts?: { immediate?: boolean }): void;
   setPreset(name: CameraPresetName, opts?: { immediate?: boolean }): void;
   setProjection(projection: CameraProjection, opts?: { silent?: boolean }): void;
@@ -487,11 +493,14 @@ export interface CameraControllerHandle {
   setMechanicsAnchors(anchors: Partial<CarMechanicsPoints>): void;
   setVenue(venue: Venue): void;
   setSafeArea(rect: CameraSafeAreaRect): void;
+  getSafeArea(): CameraSafeAreaRect;
   setViewportSize(width: number, height: number): void;
   setAutoRotate(enabled: boolean): void;
   setReducedMotion(enabled: boolean): void;
+  setDragging(dragging: boolean): void;
   orbitBy(dTheta: number, dPhi: number): void;
   zoomBy(scale: number): void;
+  zoomAt(viewportX: number, viewportY: number, scale: number): void;
   panBy(dx: number, dy: number): void;
   update(dtS: number, simAdvanceS?: number): void;
   getSnapshot(): CameraStateSnapshot;
@@ -529,12 +538,23 @@ export interface SuspensionPackagingProbeResult {
   readonly violations: readonly SuspensionPackagingViolation[];
 }
 
+export interface DrawCallBreakdown {
+  readonly mainScene: number;
+  readonly shadow: number;
+  readonly postProcessing: number;
+  readonly total: number;
+}
+
 export interface RenderFrameStats {
   readonly frameSeq: number | null;
   readonly simTime: number | null;
   readonly backend: Exclude<RenderBackend, 'auto'>;
   readonly qualityPreset: QualityPreset;
   readonly drawCalls: number;
+  readonly mainSceneDrawCalls: number;
+  readonly shadowDrawCalls: number;
+  readonly postProcessingPasses: number;
+  readonly drawCallBreakdown: DrawCallBreakdown;
   readonly triangles: number;
   readonly gpuFrameMs: number | null;
   readonly cpuFrameMs: number;

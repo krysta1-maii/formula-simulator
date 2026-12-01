@@ -3,6 +3,7 @@ import {
   Fn,
   float,
   getShIrradianceAt,
+  materialEnvRotation,
   normalWorld,
   texture,
   textureCubeUV,
@@ -19,6 +20,7 @@ const CUBE_UV_SIZE_LODS = [256, 128, 64, 32, 16, 16, 16, 16, 16, 16, 16] as cons
 const CUBE_UV_CUBE_SIZE = 256;
 const CUBE_UV_LOD_MIN = 4;
 const CUBE_UV_LOD_MAX = 8;
+const CUBE_UV_MIP_MIN = -2;
 
 /**
  * Decodes an IEEE 754 binary16 (half-float) uint16 into a JS number.
@@ -136,11 +138,17 @@ export function sampleStudioEnvCpu(
   worldDir: readonly [number, number, number],
   roughness = 0,
 ): [number, number, number] {
-  const mip = Math.max(4, Math.min(parsed.cubeUvMaxMip, roughnessToMip(roughness) + 4));
-  // Note: Three.js PMREM layout maps mipInt 4..8 to LOD 4..8 (size 256..16) -> 8 - mipInt.
-  const lodFloat = Math.max(0, Math.min(CUBE_UV_LOD_MAX - CUBE_UV_LOD_MIN, CUBE_UV_LOD_MAX - mip));
+  // Match Three.js r180 textureCubeUV: clamp(roughnessToMip(roughness), -2, cubeUvMaxMip)
+  // without spurious +4 offset so roughness maps accurately across all 11 CubeUV LODs (0..10).
+  const maxLod = CUBE_UV_SIZE_LODS.length - 1;
+  const clampedRoughness = Number.isFinite(roughness) ? Math.max(0, Math.min(1, roughness)) : 0;
+  const mip = Math.max(
+    CUBE_UV_MIP_MIN,
+    Math.min(parsed.cubeUvMaxMip, roughnessToMip(clampedRoughness)),
+  );
+  const lodFloat = Math.max(0, Math.min(maxLod, parsed.cubeUvMaxMip - mip));
   const lod0 = Math.floor(lodFloat);
-  const lod1 = Math.min(CUBE_UV_LOD_MAX - CUBE_UV_LOD_MIN, lod0 + 1);
+  const lod1 = Math.min(maxLod, lod0 + 1);
   const frac = lodFloat - lod0;
   const c0 = sampleCubeUvLodCpu(parsed, lod0, worldDir);
   if (frac === 0) return c0;
@@ -203,8 +211,8 @@ class StudioCubeUVEnvironmentNode extends THREE.TempNode {
 
   override setup(builder: any): any {
     let uvNode = builder.context?.getUV ? builder.context.getUV(this) : normalWorld;
-    // World-y-up: strictly NO uvNode.y.negate()!
-    uvNode = vec3(uvNode);
+    // World-y-up: strictly NO uvNode.y.negate(), while honoring material/scene environment rotation.
+    uvNode = materialEnvRotation.mul(vec3(uvNode));
 
     const levelNode = builder.context?.getTextureLevel
       ? builder.context.getTextureLevel(this)

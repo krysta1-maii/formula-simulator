@@ -1,13 +1,16 @@
 import * as THREE from 'three/webgpu';
-import type {
-  FrameView,
-  QualityPreset,
-  RenderBackend,
-  RigConfigV3,
-  ViewV3,
+import {
+  CORE_FRAME_OFFSETS,
+  type FrameView,
+  type QualityPreset,
+  type RenderBackend,
+  type RigConfigV3,
+  type SpecV3,
+  type Venue,
+  type ViewV3,
 } from '@fs01/protocol';
 import { loadR2Assets } from './assets';
-import { createCameraController, CameraController } from './camera';
+import { CAMERA_CAR_REF_Y, createCameraController, CameraController } from './camera';
 import { countVisibleDrawCalls, createCar, type CarAssembly } from './car';
 import { createStudioEnvironmentHook } from './environment';
 import { createFxController } from './fx/index';
@@ -23,9 +26,11 @@ import {
 import { createVenue, type VenueHandle } from './venue';
 import type {
   CarAssemblyHandle,
+  DrawCallBreakdown,
   FrameTelemetryInput,
   FxControllerHandle,
   FxStats,
+  LifecycleTrackerLike,
   LoadedR2Assets,
   PbrMaterialLibrary,
   PostProcessingHandle,
@@ -35,6 +40,280 @@ import type {
   StudioEnvSampleHook,
   SuspensionPackagingProbeResult,
 } from './types';
+
+/** Bit 6 in core[4] (solver_flags): matches crates/fs01-wasm/src/frame.rs `sim.flags.finite << 6`. */
+export const SOLVER_FLAG_FINITE = 1 << 6;
+
+const DEG_TO_RAD = Math.PI / 180;
+const _axisX = new THREE.Vector3(1, 0, 0);
+const _axisZ = new THREE.Vector3(0, 0, 1);
+const _slopeQuat = new THREE.Quaternion();
+const _bankQuat = new THREE.Quaternion();
+const _carWorldTmp = new THREE.Vector3();
+
+// Fixed directional key-light offset and orthonormal basis for shadow texel snapping.
+const _keyLightOffset = new THREE.Vector3(6.4, 8.9, 5.6);
+const _keyLightDir = _keyLightOffset.clone().normalize();
+const _keyLightU = new THREE.Vector3(0, 1, 0).cross(_keyLightDir).normalize();
+const _keyLightV = new THREE.Vector3().crossVectors(_keyLightDir, _keyLightU).normalize();
+const _keyLightSnap = new THREE.Vector3();
+
+export interface SceneLightsRig {
+  readonly hemi: any;
+  readonly key: any;
+  readonly fill: any;
+  readonly rim: any;
+  readonly overhead: any;
+  readonly all: readonly any[];
+  readonly targets: readonly any[];
+  mount(scene: any): void;
+  unmount(scene: any): void;
+  dispose(lifecycle?: LifecycleTrackerLike): void;
+}
+
+/**
+ * Factory creating brand-new studio/proving-ground light instances.
+ * Rebuilding fresh instances on backend hot-switch eliminates Three.js r180
+ * `ShadowNode._cameraFrameId` cache collisions across WebGPU/WebGL2 renderers.
+ */
+export function createSceneLights(lifecycle?: LifecycleTrackerLike): SceneLightsRig {
+  const hemi = new THREE.HemisphereLight(0xa4bee0, 0x0c1119, 0.22);
+  hemi.name = 'light:hemi';
+
+  const key = new THREE.DirectionalLight(0xfff6ec, 1.24);
+  key.name = 'light:key';
+  key.position.set(6.4, 9.2, 5.6);
+  key.target.position.set(0, 0.3, 0);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  key.shadow.camera.near = 1;
+  key.shadow.camera.far = 30;
+  key.shadow.camera.left = -7.5;
+  key.shadow.camera.right = 7.5;
+  key.shadow.camera.top = 7.5;
+  key.shadow.camera.bottom = -7.5;
+  key.shadow.bias = -0.0002;
+  key.shadow.normalBias = 0.018;
+
+  const fill = new THREE.DirectionalLight(0x7ca6f0, 0.44);
+  fill.name = 'light:fill';
+  fill.position.set(-8.0, 4.2, -6.2);
+  fill.target.position.set(0, 0.5, 0);
+
+  const rim = new THREE.DirectionalLight(0xffab80, 0.40);
+  rim.name = 'light:rim';
+  rim.position.set(-4.8, 3.0, 8.2);
+  rim.target.position.set(0, 0.4, 0);
+
+  const overhead = new THREE.SpotLight(0xe0ecff, 0.16, 28, 0.62, 1, 1.4);
+  overhead.name = 'light:overhead';
+  overhead.position.set(0, 11, 0.8);
+  overhead.target.position.set(0, 0, 0);
+
+  const all = [hemi, key, fill, rim, overhead] as const;
+  const targets = [key.target, fill.target, rim.target, overhead.target] as const;
+
+  if (lifecycle) {
+    for (const light of all) {
+      lifecycle.trackOther(light, light.name);
+    }
+  }
+
+  let mountedScene: any = null;
+  let disposed = false;
+
+  const disposeItem = (item: any, tracker?: LifecycleTrackerLike): void => {
+    if (!item || typeof item !== 'object') return;
+    const activeTracker = tracker ?? lifecycle;
+    if (activeTracker) {
+      activeTracker.disposeTrackedOrDirect(item);
+    } else if (typeof item.dispose === 'function') {
+      try {
+        item.dispose();
+      } catch {
+        // Best-effort light/shadow cleanup.
+      }
+    }
+  };
+
+  const unmount = (scene: any): void => {
+    if (!scene || typeof scene.remove !== 'function') return;
+    for (const light of all) {
+      if (light.parent === scene) scene.remove(light);
+    }
+    for (const target of targets) {
+      if (target.parent === scene) scene.remove(target);
+    }
+    if (mountedScene === scene) {
+      mountedScene = null;
+    }
+  };
+
+  return {
+    hemi,
+    key,
+    fill,
+    rim,
+    overhead,
+    all,
+    targets,
+    mount(scene: any): void {
+      if (!scene || typeof scene.add !== 'function') return;
+      mountedScene = scene;
+      for (const light of all) {
+        scene.add(light);
+      }
+      for (const target of targets) {
+        scene.add(target);
+      }
+    },
+    unmount,
+    dispose(tracker?: LifecycleTrackerLike): void {
+      if (disposed) return;
+      disposed = true;
+      if (mountedScene) {
+        unmount(mountedScene);
+      }
+      for (let i = all.length - 1; i >= 0; i -= 1) {
+        const light = all[i] as any;
+        const shadow = light?.shadow;
+        if (shadow) {
+          if (shadow.map) {
+            if (shadow.map.depthTexture) {
+              disposeItem(shadow.map.depthTexture, tracker);
+            }
+            disposeItem(shadow.map, tracker);
+            shadow.map = null;
+          }
+          if (shadow.mapPass) {
+            if (shadow.mapPass.depthTexture) {
+              disposeItem(shadow.mapPass.depthTexture, tracker);
+            }
+            disposeItem(shadow.mapPass, tracker);
+            shadow.mapPass = null;
+          }
+        }
+        disposeItem(light, tracker);
+      }
+    },
+  };
+}
+
+/**
+ * Extracts vehicle heading yaw (rad) around +Y from body quaternion [w, x, y, z]
+ * matching FS-01's right-handed +X forward / +Y up / +Z right coordinate system.
+ */
+export function extractBodyYawRad(qw: number, qx: number, qy: number, qz: number): number {
+  const sinyCosp = 2 * (qw * qy - qz * qx);
+  const cosyCosp = 1 - 2 * (qy * qy + qz * qz);
+  return Math.atan2(sinyCosp, cosyCosp);
+}
+
+/**
+ * Validates frame header `solver_flags` `finite` bit (bit 6) and checks `body_pos`,
+ * `body_quat`, and `wheel_pos` with `Number.isFinite`.
+ */
+export function isFramePoseFinite(core: Float64Array): boolean {
+  const solverFlags = core[CORE_FRAME_OFFSETS.solver_flags] ?? 0;
+  if (!Number.isFinite(solverFlags)) return false;
+  const flagsInt = Math.trunc(solverFlags);
+  if (flagsInt !== 0 && (flagsInt & SOLVER_FLAG_FINITE) === 0) {
+    return false;
+  }
+
+  const bpOff = CORE_FRAME_OFFSETS.body_pos;
+  for (let i = 0; i < 3; i += 1) {
+    if (!Number.isFinite(core[bpOff + i])) return false;
+  }
+
+  const bqOff = CORE_FRAME_OFFSETS.body_quat;
+  for (let i = 0; i < 4; i += 1) {
+    if (!Number.isFinite(core[bqOff + i])) return false;
+  }
+
+  const wpOff = CORE_FRAME_OFFSETS.wheel_pos;
+  for (let i = 0; i < 12; i += 1) {
+    if (!Number.isFinite(core[wpOff + i])) return false;
+  }
+
+  return true;
+}
+
+function specsEqual(a: SpecV3 | null, b: SpecV3): boolean {
+  if (!a) return false;
+  return (
+    a.chassisPreset === b.chassisPreset &&
+    a.wheelbase === b.wheelbase &&
+    a.trackFront === b.trackFront &&
+    a.trackRear === b.trackRear &&
+    a.wheelRadius === b.wheelRadius &&
+    a.tireWidthF === b.tireWidthF &&
+    a.tireWidthR === b.tireWidthR &&
+    a.dryMass === b.dryMass &&
+    a.inertiaScale === b.inertiaScale &&
+    a.maxDriveTorque === b.maxDriveTorque &&
+    a.maxBrakeTorque === b.maxBrakeTorque &&
+    a.aeroRefClA === b.aeroRefClA &&
+    a.aeroRefCdA === b.aeroRefCdA
+  );
+}
+
+function viewsEqual(a: ViewV3 | null, b: ViewV3): boolean {
+  if (!a) return false;
+  return (
+    a.units === b.units &&
+    a.xray === b.xray &&
+    a.showLoads === b.showLoads &&
+    a.showTireForces === b.showTireForces &&
+    a.showAeroCoP === b.showAeroCoP &&
+    a.showCG === b.showCG &&
+    a.showLabels === b.showLabels &&
+    a.showParts === b.showParts &&
+    a.showTires === b.showTires &&
+    a.cameraMode === b.cameraMode &&
+    a.playbackRate === b.playbackRate &&
+    a.renderBackend === b.renderBackend &&
+    a.qualityPreset === b.qualityPreset &&
+    a.showBrakeGlow === b.showBrakeGlow &&
+    a.showSparks === b.showSparks &&
+    a.showTireMarks === b.showTireMarks &&
+    a.showAeroFlow === b.showAeroFlow
+  );
+}
+
+function countShadowDrawCalls(
+  scene: any,
+  lights: SceneLightsRig | null,
+  renderer: any,
+): number {
+  if (!scene || !lights) return 0;
+  if (renderer?.shadowMap && renderer.shadowMap.enabled === false) return 0;
+
+  let activeShadowLights = 0;
+  for (const light of lights.all) {
+    if (light && light.visible !== false && light.castShadow === true) {
+      activeShadowLights += 1;
+    }
+  }
+  if (activeShadowLights === 0) return 0;
+
+  let shadowCasters = 0;
+  const visit = (obj: any): void => {
+    if (!obj || obj.visible === false) return;
+    if ((obj.isMesh || obj.isInstancedMesh) && obj.castShadow === true) {
+      if (!obj.isInstancedMesh || (typeof obj.count === 'number' && obj.count > 0)) {
+        shadowCasters += 1;
+      }
+    }
+    if (Array.isArray(obj.children)) {
+      for (const child of obj.children) {
+        visit(child);
+      }
+    }
+  };
+  visit(scene);
+  return activeShadowLights * shadowCasters;
+}
 
 export interface BackendResolution {
   readonly requested: RenderBackend;
@@ -232,7 +511,9 @@ export class RendererEngine {
 
   private readonly container: HTMLElement;
   private readonly rendererFactory: WebGPURendererFactory;
+  private readonly ownsAssets: boolean;
   private renderer: any;
+  private sceneLights: SceneLightsRig | null;
   private activeBackend: 'webgpu' | 'webgl2';
   private requestedBackend: RenderBackend;
   private qualityPreset: QualityPreset;
@@ -241,12 +522,20 @@ export class RendererEngine {
   private baseDpr: number;
   private currentConfig: RigConfigV3;
 
+  private appliedSpec: SpecV3 | null = null;
+  private appliedView: ViewV3 | null = null;
+  private appliedVenue: Venue | null = null;
+  private appliedSlope = Number.NaN;
+  private appliedBank = Number.NaN;
+  private readonly lastCarWorld = new THREE.Vector3(0, CAMERA_CAR_REF_Y, 0);
+
   private materials: PbrMaterialLibrary | null = null;
   private car: CarAssemblyHandle | null = null;
   private venue: VenueHandle | null = null;
   private postProcessing: PostProcessingHandle | null = null;
   private fx: FxControllerHandle | null = null;
 
+  private backendSwitchLock: Promise<void> = Promise.resolve();
   private lastFrameSeq: number | null = null;
   private lastSimTime: number | null = null;
   private lastStats: RenderFrameStats;
@@ -257,8 +546,10 @@ export class RendererEngine {
     lifecycle: LifecycleTracker;
     scene: any;
     roadGroup: any;
+    sceneLights: SceneLightsRig;
     cameraController: CameraController;
     assets: LoadedR2Assets;
+    ownsAssets: boolean;
     studioEnv: StudioEnvSampleHook;
     renderer: any;
     activeBackend: 'webgpu' | 'webgl2';
@@ -274,8 +565,10 @@ export class RendererEngine {
     this.lifecycle = params.lifecycle;
     this.scene = params.scene;
     this.roadGroup = params.roadGroup;
+    this.sceneLights = params.sceneLights;
     this.cameraController = params.cameraController;
     this.assets = params.assets;
+    this.ownsAssets = params.ownsAssets;
     this.studioEnv = params.studioEnv;
     this.renderer = params.renderer;
     this.activeBackend = params.activeBackend;
@@ -293,6 +586,15 @@ export class RendererEngine {
       backend: this.activeBackend,
       qualityPreset: this.qualityPreset,
       drawCalls: 0,
+      mainSceneDrawCalls: 0,
+      shadowDrawCalls: 0,
+      postProcessingPasses: 0,
+      drawCallBreakdown: {
+        mainScene: 0,
+        shadow: 0,
+        postProcessing: 0,
+        total: 0,
+      },
       triangles: 0,
       gpuFrameMs: null,
       cpuFrameMs: 0,
@@ -314,136 +616,189 @@ export class RendererEngine {
         ? window.devicePixelRatio
         : 1);
     const rendererFactory = options.rendererFactory ?? defaultRendererFactory;
+    const ownsAssets = !options.assets;
 
-    const { renderer, activeBackend } = await RendererEngine.initRendererBackend(
-      rendererFactory,
-      requestedBackend,
-      width,
-      height,
-      Math.min(baseDpr, getQualityDprCap(qualityPreset)),
-    );
+    let renderer: any = null;
+    let assets: LoadedR2Assets | null = null;
+    let studioEnv: StudioEnvSampleHook | null = null;
+    let sceneLights: SceneLightsRig | null = null;
+    let cameraController: CameraController | null = null;
+    let materials: ExtendedPbrMaterialLibrary | null = null;
+    let car: CarAssemblyHandle | null = null;
+    let venue: VenueHandle | null = null;
+    let fx: FxControllerHandle | null = null;
+    let postProcessing: PostProcessingHandle | null = null;
+    let engine: RendererEngine | null = null;
 
-    if (
-      renderer.domElement &&
-      options.container &&
-      typeof options.container.appendChild === 'function' &&
-      renderer.domElement.parentNode !== options.container
-    ) {
-      options.container.appendChild(renderer.domElement);
-    }
+    try {
+      const initResult = await RendererEngine.initRendererBackend(
+        rendererFactory,
+        requestedBackend,
+        width,
+        height,
+        Math.min(baseDpr, getQualityDprCap(qualityPreset)),
+      );
+      renderer = initResult.renderer;
+      const activeBackend = initResult.activeBackend;
 
-    const assets =
-      options.assets ??
-      (await loadR2Assets({
-        ...(options.assetBaseUrl !== undefined ? { assetBaseUrl: options.assetBaseUrl } : {}),
-        ...(options.basisTranscoderPath !== undefined
-          ? { basisTranscoderPath: options.basisTranscoderPath }
-          : {}),
-        ...(options.assetFetcher !== undefined ? { fetcher: options.assetFetcher } : {}),
-        renderer,
-        lifecycle,
-      }));
+      if (
+        renderer.domElement &&
+        options.container &&
+        typeof options.container.appendChild === 'function' &&
+        renderer.domElement.parentNode !== options.container
+      ) {
+        options.container.appendChild(renderer.domElement);
+      }
 
-    const studioEnv = createStudioEnvironmentHook(assets.studioEnv, lifecycle);
-    const scene = new THREE.Scene();
+      assets =
+        options.assets ??
+        (await loadR2Assets({
+          ...(options.assetBaseUrl !== undefined ? { assetBaseUrl: options.assetBaseUrl } : {}),
+          ...(options.basisTranscoderPath !== undefined
+            ? { basisTranscoderPath: options.basisTranscoderPath }
+            : {}),
+          ...(options.assetFetcher !== undefined ? { fetcher: options.assetFetcher } : {}),
+          renderer,
+          lifecycle,
+        }));
 
-    // §12.1: NEVER set scene.environment (triggers r180 PMREMNode Y-flip); use custom environmentNode.
-    scene.environment = null;
-    scene.environmentNode = studioEnv.environmentNode;
+      // Only track studioEnv.texture in engine.lifecycle when this engine owns the loaded assets;
+      // external options.assets must NEVER be disposed on rollback or engine.dispose().
+      studioEnv = createStudioEnvironmentHook(
+        assets.studioEnv,
+        ownsAssets ? lifecycle : undefined,
+      );
+      const scene = new THREE.Scene();
 
-    const bg = (assets.manifest.environment?.background as number[] | undefined) ?? [
-      12 / 255,
-      19 / 255,
-      29 / 255,
-    ];
-    scene.background = new THREE.Color().setRGB(
-      bg[0] ?? 12 / 255,
-      bg[1] ?? 19 / 255,
-      bg[2] ?? 29 / 255,
-      THREE.LinearSRGBColorSpace,
-    );
+      // §12.1: NEVER set scene.environment (triggers r180 PMREMNode Y-flip); use custom environmentNode.
+      scene.environment = null;
+      scene.environmentNode = studioEnv.environmentNode;
 
-    const roadGroup = new THREE.Group();
-    roadGroup.name = 'roadGroup';
-    scene.add(roadGroup);
+      const bg = (assets.manifest.environment?.background as number[] | undefined) ?? [
+        12 / 255,
+        19 / 255,
+        29 / 255,
+      ];
+      scene.background = new THREE.Color().setRGB(
+        bg[0] ?? 12 / 255,
+        bg[1] ?? 19 / 255,
+        bg[2] ?? 29 / 255,
+        THREE.LinearSRGBColorSpace,
+      );
 
-    RendererEngine.setupStudioLights(scene);
+      const roadGroup = new THREE.Group();
+      roadGroup.name = 'roadGroup';
+      scene.add(roadGroup);
 
-    const cameraController = createCameraController({
-      width,
-      height,
-      ...(options.reducedMotion !== undefined ? { reducedMotion: options.reducedMotion } : {}),
-      ...(options.onCameraChange !== undefined ? { onChange: options.onCameraChange } : {}),
-    });
+      sceneLights = createSceneLights(lifecycle);
+      sceneLights.mount(scene);
 
-    const engine = new RendererEngine({
-      container: options.container,
-      lifecycle,
-      scene,
-      roadGroup,
-      cameraController,
-      assets,
-      studioEnv,
-      renderer,
-      activeBackend,
-      requestedBackend,
-      qualityPreset,
-      width,
-      height,
-      baseDpr,
-      rendererFactory,
-      config,
-    });
-
-    if (options.autoAssemble !== false) {
-      const materials: ExtendedPbrMaterialLibrary = createPbrMaterialLibrary({
-        textures: assets.textures,
-        studioEnv,
-        lifecycle,
+      cameraController = createCameraController({
+        width,
+        height,
+        ...(options.reducedMotion !== undefined ? { reducedMotion: options.reducedMotion } : {}),
+        ...(options.onCameraChange !== undefined ? { onChange: options.onCameraChange } : {}),
       });
-      const car = createCar({
+
+      engine = new RendererEngine({
+        container: options.container,
+        lifecycle,
+        scene,
+        roadGroup,
+        sceneLights,
+        cameraController,
         assets,
-        spec: config.spec,
-        materials,
-        lifecycle,
-        initialView: config.view,
+        ownsAssets,
+        studioEnv,
+        renderer,
+        activeBackend,
+        requestedBackend,
+        qualityPreset,
+        width,
+        height,
+        baseDpr,
+        rendererFactory,
+        config,
       });
-      const venue = createVenue({
-        textures: assets.textures,
-        lifecycle,
-        initialVenue: config.condition.venue,
-      });
-      const fx = createFxController(config.view, {
-        tracker: lifecycle,
-        onBrakeGlowHookChange: (hook) => materials.setBrakeGlowHook(hook),
-      });
-      const postProcessing = renderer?.isWebGPURenderer
-        ? createPostProcessingPipeline({
-            renderer,
-            scene,
-            camera: cameraController.camera,
-            preset: qualityPreset,
-            width,
-            height,
-            dpr: baseDpr,
-            lifecycle,
-            wheelRadiusM: config.spec.wheelRadius,
-            tireWidthF: config.spec.tireWidthF,
-            tireWidthR: config.spec.tireWidthR,
-          })
-        : null;
 
-      engine.attachModules({
-        materials,
-        car,
-        venue,
-        fx,
-        postProcessing,
-      });
-      engine.applyConfig(config);
+      if (options.autoAssemble !== false) {
+        materials = createPbrMaterialLibrary({
+          textures: assets.textures,
+          studioEnv,
+          lifecycle,
+        });
+        car = createCar({
+          assets,
+          spec: config.spec,
+          materials,
+          lifecycle,
+          initialView: config.view,
+        });
+        venue = createVenue({
+          textures: assets.textures,
+          lifecycle,
+          initialVenue: config.condition.venue,
+        });
+        fx = createFxController(config.view, {
+          tracker: lifecycle,
+          onBrakeGlowHookChange: (hook) => materials?.setBrakeGlowHook(hook),
+        });
+        postProcessing = renderer?.isWebGPURenderer
+          ? createPostProcessingPipeline({
+              renderer,
+              scene,
+              camera: cameraController.camera,
+              preset: qualityPreset,
+              width,
+              height,
+              dpr: baseDpr,
+              lifecycle,
+              wheelRadiusM: config.spec.wheelRadius,
+              tireWidthF: config.spec.tireWidthF,
+              tireWidthR: config.spec.tireWidthR,
+            })
+          : null;
+
+        engine.attachModules({
+          materials,
+          car,
+          venue,
+          fx,
+          postProcessing,
+        });
+        engine.applyConfig(config);
+      } else {
+        engine.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
+        engine.syncKeyLightShadow(config.condition.venue, engine.lastCarWorld);
+      }
+
+      return engine;
+    } catch (err) {
+      // Roll back and dispose all local modules (including any constructed before attachModules)
+      // in reverse order, while NEVER disposing externally injected options.assets.
+      try { postProcessing?.dispose(); } catch { /* ignore rollback error */ }
+      try { fx?.dispose(); } catch { /* ignore rollback error */ }
+      try { venue?.dispose(); } catch { /* ignore rollback error */ }
+      try { car?.dispose(); } catch { /* ignore rollback error */ }
+      try { materials?.dispose(); } catch { /* ignore rollback error */ }
+      if (engine) {
+        engine.dispose();
+      } else {
+        try { cameraController?.dispose(); } catch { /* ignore rollback error */ }
+        try { sceneLights?.dispose(lifecycle); } catch { /* ignore rollback error */ }
+        try { studioEnv?.dispose(); } catch { /* ignore rollback error */ }
+        if (ownsAssets && assets) {
+          try { assets.dispose(); } catch { /* ignore rollback error */ }
+        }
+        try { lifecycle.dispose(); } catch { /* ignore rollback error */ }
+        const dom = renderer?.domElement;
+        if (dom && dom.parentNode === options.container) {
+          try { options.container.removeChild(dom); } catch { /* ignore rollback error */ }
+        }
+        RendererEngine.disposeRendererGracefully(renderer);
+      }
+      throw err;
     }
-
-    return engine;
   }
 
   private static async createWebGL2ContextWithRetry(): Promise<{ canvas: HTMLCanvasElement; context: WebGL2RenderingContext } | null> {
@@ -582,7 +937,12 @@ export class RendererEngine {
       // Seamless WebGL2 fallback if WebGPU device creation / adapter request fails.
       RendererEngine.disposeRendererGracefully(renderer);
       renderer = factory.create(await makeParams(true));
-      await renderer.init();
+      try {
+        await renderer.init();
+      } catch (fallbackErr) {
+        RendererEngine.disposeRendererGracefully(renderer);
+        throw fallbackErr;
+      }
       activeBackend = 'webgl2';
     }
 
@@ -591,47 +951,13 @@ export class RendererEngine {
     if ('shadowMap' in renderer && renderer.shadowMap) {
       renderer.shadowMap.enabled = true;
     }
+    // Disable autoReset because RendererEngine drives manual renderFrame() calls
+    // and explicitly resets renderer.info once per frame.
+    if (renderer.info && 'autoReset' in renderer.info) {
+      renderer.info.autoReset = false;
+    }
 
     return { renderer, activeBackend };
-  }
-
-  private static setupStudioLights(scene: any): void {
-    const hemi = new THREE.HemisphereLight(0xa4bee0, 0x0c1119, 0.22);
-    scene.add(hemi);
-
-    const key = new THREE.DirectionalLight(0xfff6ec, 1.24);
-    key.position.set(6.4, 9.2, 5.6);
-    key.target.position.set(0, 0.3, 0);
-    key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
-    key.shadow.camera.near = 1;
-    key.shadow.camera.far = 30;
-    key.shadow.camera.left = -7.5;
-    key.shadow.camera.right = 7.5;
-    key.shadow.camera.top = 7.5;
-    key.shadow.camera.bottom = -7.5;
-    key.shadow.bias = -0.0002;
-    key.shadow.normalBias = 0.018;
-    scene.add(key);
-    scene.add(key.target);
-
-    const fill = new THREE.DirectionalLight(0x7ca6f0, 0.44);
-    fill.position.set(-8.0, 4.2, -6.2);
-    fill.target.position.set(0, 0.5, 0);
-    scene.add(fill);
-    scene.add(fill.target);
-
-    const rim = new THREE.DirectionalLight(0xffab80, 0.40);
-    rim.position.set(-4.8, 3.0, 8.2);
-    rim.target.position.set(0, 0.4, 0);
-    scene.add(rim);
-    scene.add(rim.target);
-
-    const overhead = new THREE.SpotLight(0xe0ecff, 0.16, 28, 0.62, 1, 1.4);
-    overhead.position.set(0, 11, 0.8);
-    overhead.target.position.set(0, 0, 0);
-    scene.add(overhead);
-    scene.add(overhead.target);
   }
 
   get backend(): 'webgpu' | 'webgl2' {
@@ -640,6 +966,10 @@ export class RendererEngine {
 
   getRenderer(): any {
     return this.renderer;
+  }
+
+  getSceneLights(): SceneLightsRig | null {
+    return this.sceneLights;
   }
 
   getCar(): CarAssemblyHandle | null {
@@ -664,6 +994,22 @@ export class RendererEngine {
 
   getVisibleDrawCallCount(): number {
     return countVisibleDrawCalls(this.scene);
+  }
+
+  getShadowDrawCallCount(): number {
+    return countShadowDrawCalls(this.scene, this.sceneLights, this.renderer);
+  }
+
+  getDrawCallBreakdown(): DrawCallBreakdown {
+    const mainScene = this.getVisibleDrawCallCount();
+    const shadow = this.getShadowDrawCallCount();
+    const postProcessing = this.postProcessing?.getPassCount?.() ?? 0;
+    return {
+      mainScene,
+      shadow,
+      postProcessing,
+      total: mainScene + shadow + postProcessing,
+    };
   }
 
   runSceneProbe(options?: SceneProbeOptions): SceneProbeResult {
@@ -729,20 +1075,60 @@ export class RendererEngine {
   }
 
   async setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'> {
+    const prev = this.backendSwitchLock;
+    let release!: () => void;
+    this.backendSwitchLock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await this.setRenderBackendLocked(backend);
+    } finally {
+      release();
+    }
+  }
+
+  private async setRenderBackendLocked(backend: RenderBackend): Promise<'webgpu' | 'webgl2'> {
     if (this.disposed) throw new Error('RendererEngine is disposed');
+
     const resolved = resolveBackendSelection(backend);
-    if (backend === this.requestedBackend && resolved.selected === this.activeBackend) {
+    let effectiveTarget: 'webgpu' | 'webgl2' = resolved.selected;
+    if (
+      effectiveTarget === 'webgpu' &&
+      this.rendererFactory === defaultRendererFactory &&
+      this.activeBackend === 'webgl2'
+    ) {
+      const probe = await RendererEngine.probeWebGpuAdapter();
+      if (!probe.available) {
+        effectiveTarget = 'webgl2';
+      }
+    }
+
+    // Short-circuit whenever the resolved target backend is already active (including 'auto').
+    if (effectiveTarget === this.activeBackend && this.renderer) {
+      this.requestedBackend = backend;
       return this.activeBackend;
     }
-    this.requestedBackend = backend;
 
+    const prevRequested = this.requestedBackend;
+    const prevBackend = this.activeBackend;
     const hadPostProcessing = Boolean(this.postProcessing);
+
     if (this.postProcessing) {
       this.postProcessing.dispose();
       this.postProcessing = null;
     }
 
+    // Remove & dispose old lights + key.shadow.map before tearing down renderer so
+    // the next backend mounts fresh light instances free of ShadowNode._cameraFrameId collisions.
+    if (this.sceneLights) {
+      this.sceneLights.unmount(this.scene);
+      this.sceneLights.dispose(this.lifecycle);
+      this.sceneLights = null;
+    }
+
     const oldRenderer = this.renderer;
+    this.renderer = null;
     const oldDom = oldRenderer?.domElement;
     if (oldDom && oldDom.parentNode === this.container) {
       this.container.removeChild(oldDom);
@@ -754,41 +1140,150 @@ export class RendererEngine {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
+    if (this.disposed) {
+      throw new Error('RendererEngine is disposed');
+    }
+
     const dpr = Math.min(this.baseDpr, getQualityDprCap(this.qualityPreset));
-    const next = await RendererEngine.initRendererBackend(
-      this.rendererFactory,
-      backend,
-      this.width,
-      this.height,
-      dpr,
-    );
-    this.renderer = next.renderer;
-    this.activeBackend = next.activeBackend;
-    if (
-      this.renderer.domElement &&
-      this.container &&
-      typeof this.container.appendChild === 'function'
-    ) {
-      this.container.appendChild(this.renderer.domElement);
-    }
+    const mountRendererAndLights = (
+      nextRenderer: any,
+      nextBackend: 'webgpu' | 'webgl2',
+      nextRequested: RenderBackend,
+    ): void => {
+      let nextLights: SceneLightsRig | null = null;
+      let nextPost: PostProcessingHandle | null = null;
+      try {
+        if (
+          nextRenderer.domElement &&
+          this.container &&
+          typeof this.container.appendChild === 'function'
+        ) {
+          this.container.appendChild(nextRenderer.domElement);
+        }
+        nextLights = createSceneLights(this.lifecycle);
+        nextLights.mount(this.scene);
+        if (hadPostProcessing && nextRenderer?.isWebGPURenderer) {
+          nextPost = createPostProcessingPipeline({
+            renderer: nextRenderer,
+            scene: this.scene,
+            camera: this.cameraController.camera,
+            preset: this.qualityPreset,
+            width: this.width,
+            height: this.height,
+            dpr: this.baseDpr,
+            lifecycle: this.lifecycle,
+            wheelRadiusM: this.currentConfig.spec.wheelRadius,
+            tireWidthF: this.currentConfig.spec.tireWidthF,
+            tireWidthR: this.currentConfig.spec.tireWidthR,
+          });
+        }
+        this.renderer = nextRenderer;
+        this.activeBackend = nextBackend;
+        this.requestedBackend = nextRequested;
+        this.sceneLights = nextLights;
+        this.postProcessing = nextPost;
+        this.syncKeyLightShadow(this.currentConfig.condition.venue, this.lastCarWorld);
+      } catch (mountErr) {
+        try { nextPost?.dispose(); } catch { /* ignore */ }
+        if (nextLights) {
+          try { nextLights.unmount(this.scene); } catch { /* ignore */ }
+          try { nextLights.dispose(this.lifecycle); } catch { /* ignore */ }
+        }
+        const dom = nextRenderer?.domElement;
+        if (dom && dom.parentNode === this.container) {
+          try { this.container.removeChild(dom); } catch { /* ignore */ }
+        }
+        RendererEngine.disposeRendererGracefully(nextRenderer);
+        throw mountErr;
+      }
+    };
 
-    if (hadPostProcessing && this.renderer?.isWebGPURenderer) {
-      this.postProcessing = createPostProcessingPipeline({
-        renderer: this.renderer,
-        scene: this.scene,
-        camera: this.cameraController.camera,
-        preset: this.qualityPreset,
-        width: this.width,
-        height: this.height,
-        dpr: this.baseDpr,
-        lifecycle: this.lifecycle,
-        wheelRadiusM: this.currentConfig.spec.wheelRadius,
-        tireWidthF: this.currentConfig.spec.tireWidthF,
-        tireWidthR: this.currentConfig.spec.tireWidthR,
-      });
+    try {
+      const next = await RendererEngine.initRendererBackend(
+        this.rendererFactory,
+        backend,
+        this.width,
+        this.height,
+        dpr,
+      );
+      if (this.disposed) {
+        RendererEngine.disposeRendererGracefully(next.renderer);
+        throw new Error('RendererEngine is disposed');
+      }
+      mountRendererAndLights(next.renderer, next.activeBackend, backend);
+      return this.activeBackend;
+    } catch (err) {
+      // Attempt safe rollback to the previous working backend if engine is still alive.
+      if (!this.disposed) {
+        try {
+          const recovered = await RendererEngine.initRendererBackend(
+            this.rendererFactory,
+            prevBackend,
+            this.width,
+            this.height,
+            dpr,
+          );
+          if (this.disposed) {
+            RendererEngine.disposeRendererGracefully(recovered.renderer);
+          } else {
+            mountRendererAndLights(recovered.renderer, recovered.activeBackend, prevRequested);
+          }
+        } catch {
+          // Leave clean null state with zero partial resources leaked.
+          this.renderer = null;
+          this.sceneLights = null;
+          this.postProcessing = null;
+        }
+      }
+      throw err;
     }
+  }
 
-    return this.activeBackend;
+  private syncRoadSlopeBank(slopeDeg: number, bankDeg: number): void {
+    const safeSlope = Number.isFinite(slopeDeg) ? slopeDeg : 0;
+    const safeBank = Number.isFinite(bankDeg) ? bankDeg : 0;
+    if (safeSlope === this.appliedSlope && safeBank === this.appliedBank) return;
+    this.appliedSlope = safeSlope;
+    this.appliedBank = safeBank;
+    // Match crates/fs01-physics/src/road.rs compute_road_frame(): q = Rz(slope) * Rx(bank).
+    _slopeQuat.setFromAxisAngle(_axisZ, safeSlope * DEG_TO_RAD);
+    _bankQuat.setFromAxisAngle(_axisX, safeBank * DEG_TO_RAD);
+    this.roadGroup.quaternion.copy(_slopeQuat).multiply(_bankQuat);
+    this.roadGroup.updateMatrixWorld(true);
+  }
+
+  private syncKeyLightShadow(venue: Venue, carWorld: { x: number; y: number; z: number }): void {
+    const key = this.sceneLights?.key;
+    if (!key) return;
+    if (venue === 'provingGround') {
+      // Quantize shadow target onto directional shadow-map texel grid so long-distance
+      // driving never runs out of shadow frustum and avoids shadow-edge swimming.
+      const cx = Number.isFinite(carWorld.x) ? carWorld.x : 0;
+      const cy = Number.isFinite(carWorld.y) ? carWorld.y : CAMERA_CAR_REF_Y;
+      const cz = Number.isFinite(carWorld.z) ? carWorld.z : 0;
+      _keyLightSnap.set(cx, cy - 0.25, cz);
+      const frustumSpan = Math.max(
+        1e-3,
+        (key.shadow?.camera?.right ?? 7.5) - (key.shadow?.camera?.left ?? -7.5),
+      );
+      const mapW = Math.max(1, key.shadow?.mapSize?.x ?? 2048);
+      const texel = frustumSpan / mapW;
+      const pu = Math.round(_keyLightSnap.dot(_keyLightU) / texel) * texel;
+      const pv = Math.round(_keyLightSnap.dot(_keyLightV) / texel) * texel;
+      const pd = _keyLightSnap.dot(_keyLightDir);
+      _keyLightSnap
+        .copy(_keyLightU)
+        .multiplyScalar(pu)
+        .addScaledVector(_keyLightV, pv)
+        .addScaledVector(_keyLightDir, pd);
+      key.target.position.copy(_keyLightSnap);
+      key.position.copy(_keyLightSnap).add(_keyLightOffset);
+    } else {
+      key.position.set(6.4, 9.2, 5.6);
+      key.target.position.set(0, 0.3, 0);
+    }
+    key.target.updateMatrixWorld?.();
+    key.updateMatrixWorld?.();
   }
 
   setQualityPreset(preset: QualityPreset): void {
@@ -812,16 +1307,21 @@ export class RendererEngine {
 
   applyConfig(config: RigConfigV3): void {
     this.currentConfig = config;
+    this.appliedSpec = { ...config.spec };
+    this.appliedVenue = config.condition.venue;
     this.car?.updateDims(config.spec);
     if (this.car) {
       this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
     }
+    this.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
     this.cameraController.setVenue(config.condition.venue);
     this.venue?.applyVenue(config.condition.venue);
+    this.syncKeyLightShadow(config.condition.venue, this.lastCarWorld);
     this.applyView(config.view);
   }
 
   applyView(view: ViewV3): void {
+    this.appliedView = { ...view };
     if (view.qualityPreset !== this.qualityPreset) {
       this.setQualityPreset(view.qualityPreset);
     }
@@ -847,76 +1347,187 @@ export class RendererEngine {
 
     this.currentConfig = config;
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    // Detect spec/view/venue/slope/bank changes by value (or reference) and sync automatically.
+    if (!specsEqual(this.appliedSpec, config.spec)) {
+      this.appliedSpec = { ...config.spec };
+      this.car?.updateDims(config.spec);
+      if (this.car) {
+        this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
+      }
+    }
+    if (!viewsEqual(this.appliedView, config.view)) {
+      this.applyView(config.view);
+    }
+    if (this.appliedVenue !== config.condition.venue) {
+      this.appliedVenue = config.condition.venue;
+      this.venue?.applyVenue(config.condition.venue);
+    }
     this.cameraController.setVenue(config.condition.venue);
+    this.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
+
+    let simAdvanceS = 0;
 
     const applyPayload = (
       core: Float64Array,
       extension: Float64Array,
       seq: number,
       simTime: number,
-    ): void => {
-      this.lastFrameSeq = seq;
-      this.lastSimTime = simTime;
+    ): boolean => {
+      if (!isFramePoseFinite(core)) {
+        return false;
+      }
+
+      const prevSimTime = this.lastSimTime;
+      const validSimTime = Number.isFinite(simTime);
+      if (validSimTime) {
+        simAdvanceS = prevSimTime !== null ? Math.max(0, simTime - prevSimTime) : 0;
+        this.lastSimTime = simTime;
+      }
+      this.lastFrameSeq = Number.isFinite(seq) ? seq : this.lastFrameSeq;
+
       this.car?.applyFrame(core, extension, config);
       this.venue?.applyVenue(config.condition.venue);
       this.venue?.applyFrame(core, extension, config.spec);
       this.postProcessing?.updateContactShadows(core, config.view, config.condition.venue);
 
-      const bx = core[5] ?? 0;
-      const by = core[6] ?? 0.55;
-      const bz = core[7] ?? 0;
-      const qw = core[8] ?? 1;
-      const qx = core[9] ?? 0;
-      const qy = core[10] ?? 0;
-      const qz = core[11] ?? 0;
-      const sinyCosp = 2 * (qw * qy + qz * qx);
-      const cosyCosp = 1 - 2 * (qy * qy + qz * qz);
-      const yaw = Math.atan2(sinyCosp, cosyCosp);
-      this.cameraController.setCarPose([bx, by, bz], yaw);
+      const bpOff = CORE_FRAME_OFFSETS.body_pos;
+      const bqOff = CORE_FRAME_OFFSETS.body_quat;
+      const bx = core[bpOff] ?? 0;
+      const bz = core[bpOff + 2] ?? 0;
+      let qw = core[bqOff] ?? 1;
+      let qx = core[bqOff + 1] ?? 0;
+      let qy = core[bqOff + 2] ?? 0;
+      let qz = core[bqOff + 3] ?? 0;
+      const qNormSq = qw * qw + qx * qx + qy * qy + qz * qz;
+      if (qNormSq <= 1e-12) {
+        qw = 1;
+        qx = 0;
+        qy = 0;
+        qz = 0;
+      } else if (Math.abs(qNormSq - 1) > 1e-6) {
+        const invNorm = 1 / Math.sqrt(qNormSq);
+        qw *= invNorm;
+        qx *= invNorm;
+        qy *= invNorm;
+        qz *= invNorm;
+      }
+      const yaw = extractBodyYawRad(qw, qx, qy, qz);
+
+      // Use road-plane reference height (CAMERA_CAR_REF_Y) transformed through roadGroup so
+      // slope/bank tilt is respected while isolating camera target from suspension vertical chatter.
+      _carWorldTmp.set(bx, CAMERA_CAR_REF_Y, bz);
+      this.roadGroup.localToWorld(_carWorldTmp);
+      this.lastCarWorld.copy(_carWorldTmp);
+
+      const rq = this.roadGroup.quaternion;
+      this.cameraController.setCarPose(
+        [_carWorldTmp.x, _carWorldTmp.y, _carWorldTmp.z],
+        yaw,
+        [rq.x, rq.y, rq.z, rq.w],
+      );
+      return true;
     };
 
     if (frame) {
       if ('read' in frame && typeof frame.read === 'function') {
         frame.read((core, extension) => {
-          applyPayload(core, extension, frame.frameSeq, frame.simTime);
-          this.fx?.update(
-            { frameSeq: frame.frameSeq, simTime: frame.simTime, core, extension },
-            dtS,
-            config,
-            this.car?.fxAnchors,
-          );
+          const valid = applyPayload(core, extension, frame.frameSeq, frame.simTime);
+          if (valid) {
+            this.fx?.update(
+              { frameSeq: frame.frameSeq, simTime: frame.simTime, core, extension },
+              dtS,
+              config,
+              this.car?.fxAnchors,
+            );
+          }
         });
       } else {
         const snapshot = frame as FrameTelemetryInput;
-        applyPayload(snapshot.core, snapshot.extension, snapshot.frameSeq, snapshot.simTime);
-        this.fx?.update(snapshot, dtS, config, this.car?.fxAnchors);
+        const valid = applyPayload(
+          snapshot.core,
+          snapshot.extension,
+          snapshot.frameSeq,
+          snapshot.simTime,
+        );
+        if (valid) {
+          this.fx?.update(snapshot, dtS, config, this.car?.fxAnchors);
+        }
       }
     }
 
-    this.cameraController.update(dtS);
+    this.syncKeyLightShadow(config.condition.venue, this.lastCarWorld);
+    this.cameraController.update(dtS, simAdvanceS);
+
+    // Reset per-frame renderer info baseline before manual renderFrame() submission so
+    // renderer.info.render.drawCalls and triangles strictly report this single frame.
+    const info = this.renderer?.info;
+    const preInfoRender = info?.render;
+    const hasInfoReset = typeof info?.reset === 'function';
+    if (hasInfoReset) {
+      info.reset();
+    }
+    const preDrawCalls =
+      typeof preInfoRender?.drawCalls === 'number' ? preInfoRender.drawCalls : null;
+    const preTriangles =
+      typeof preInfoRender?.triangles === 'number' ? preInfoRender.triangles : null;
 
     if (this.postProcessing) {
       await this.postProcessing.render(this.scene, this.cameraController.camera);
-    } else if (typeof this.renderer.renderAsync === 'function') {
+    } else if (typeof this.renderer?.renderAsync === 'function') {
       await this.renderer.renderAsync(this.scene, this.cameraController.camera);
-    } else {
+    } else if (typeof this.renderer?.render === 'function') {
       this.renderer.render(this.scene, this.cameraController.camera);
     }
 
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const timing = this.postProcessing?.getTimingStats();
-    const infoRender = this.renderer?.info?.render;
+    const postInfoRender = this.renderer?.info?.render;
+
+    const mainSceneDrawCalls = this.getVisibleDrawCallCount();
+    const shadowDrawCalls = this.getShadowDrawCallCount();
+    const postProcessingPasses = this.postProcessing?.getPassCount?.() ?? 0;
+
+    let singleFrameDrawCalls: number;
+    if (typeof postInfoRender?.drawCalls === 'number') {
+      if (hasInfoReset) {
+        singleFrameDrawCalls = postInfoRender.drawCalls;
+      } else if (preDrawCalls !== null && postInfoRender.drawCalls > preDrawCalls) {
+        singleFrameDrawCalls = postInfoRender.drawCalls - preDrawCalls;
+      } else {
+        singleFrameDrawCalls = postInfoRender.drawCalls;
+      }
+    } else {
+      singleFrameDrawCalls = mainSceneDrawCalls + shadowDrawCalls + postProcessingPasses;
+    }
+
+    let singleFrameTriangles = 0;
+    if (typeof postInfoRender?.triangles === 'number') {
+      if (hasInfoReset) {
+        singleFrameTriangles = postInfoRender.triangles;
+      } else if (preTriangles !== null && postInfoRender.triangles > preTriangles) {
+        singleFrameTriangles = postInfoRender.triangles - preTriangles;
+      } else {
+        singleFrameTriangles = postInfoRender.triangles;
+      }
+    }
 
     this.lastStats = {
       frameSeq: this.lastFrameSeq,
       simTime: this.lastSimTime,
       backend: this.activeBackend,
       qualityPreset: this.qualityPreset,
-      drawCalls:
-        typeof infoRender?.calls === 'number'
-          ? infoRender.calls
-          : this.getVisibleDrawCallCount(),
-      triangles: typeof infoRender?.triangles === 'number' ? infoRender.triangles : 0,
+      drawCalls: singleFrameDrawCalls,
+      mainSceneDrawCalls,
+      shadowDrawCalls,
+      postProcessingPasses,
+      drawCallBreakdown: {
+        mainScene: mainSceneDrawCalls,
+        shadow: shadowDrawCalls,
+        postProcessing: postProcessingPasses,
+        total: singleFrameDrawCalls,
+      },
+      triangles: singleFrameTriangles,
       gpuFrameMs: timing?.gpuFrameMs ?? null,
       cpuFrameMs: timing?.cpuSubmitMs ?? Math.max(0, t1 - t0),
       fxStats: this.fx?.getStats() ?? DEFAULT_FX_STATS,
@@ -942,8 +1553,15 @@ export class RendererEngine {
     this.car?.dispose();
     this.materials?.dispose();
     this.cameraController.dispose();
+    if (this.sceneLights) {
+      this.sceneLights.unmount(this.scene);
+      this.sceneLights.dispose(this.lifecycle);
+      this.sceneLights = null;
+    }
     this.studioEnv.dispose();
-    this.assets.dispose();
+    if (this.ownsAssets) {
+      this.assets.dispose();
+    }
     this.lifecycle.dispose();
 
     const dom = this.renderer?.domElement;
@@ -951,6 +1569,7 @@ export class RendererEngine {
       this.container.removeChild(dom);
     }
     RendererEngine.disposeRendererGracefully(this.renderer);
+    this.renderer = null;
   }
 }
 

@@ -155,6 +155,11 @@ interface HTMLCanvasElement {
 declare module 'three/webgpu' {
   export const REVISION: string;
 
+  // Coordinate systems
+  export type CoordinateSystem = number;
+  export const WebGLCoordinateSystem: CoordinateSystem;
+  export const WebGPUCoordinateSystem: CoordinateSystem;
+
   // Color spaces
   export type ColorSpace = '' | 'srgb' | 'srgb-linear' | (string & {});
   export const NoColorSpace: ColorSpace;
@@ -1722,6 +1727,7 @@ declare module 'three/tsl' {
   export const cameraNear: TSLNode;
   export const cameraFar: TSLNode;
   export const instanceIndex: TSLNode;
+  export const materialEnvRotation: TSLNode;
   export const output: TSLNode;
 }
 

@@ -363,55 +363,98 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
   const carArtifact = manifestByArtifactName.get('fs01-2026-car')!;
   const envArtifact = manifestByArtifactName.get('studio-env')!;
 
-  // 1. Load GLB with MeshoptDecoder
-  await MeshoptDecoder.ready;
-  const gltfLoader = new GLTFLoader();
-  gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-  const glbUrl = resolveLocalAssetUrl(assetBaseUrl, carArtifact.url);
-  const glbBuffer = await fetchBytes(glbUrl);
-  const carGltf = await gltfLoader.parseAsync(glbBuffer, assetBaseUrl);
-  if (lifecycle && carGltf.scene) {
-    lifecycle.trackObjectTree(carGltf.scene, 'r2:carGltf');
-  }
-
-  // 2. Load studio-env.bin (DecompressionStream + FS01ENV1 -> CubeUV DataTexture + SH9)
-  const envUrl = resolveLocalAssetUrl(assetBaseUrl, envArtifact.url);
-  const envCompressed = await fetchBytes(envUrl);
-  const envDecompressed = await decompressGzipBytes(envCompressed);
-  const parsedEnv = parseStudioEnvBinary(envDecompressed);
-  const envTexture = createStudioEnvDataTexture(parsedEnv);
-  if (lifecycle) {
-    lifecycle.trackTexture(envTexture, 'r2:studio-env');
-  }
-
-  // 3. Load all 20 .ktx2 textures via local KTX2Loader
-  const ktx2Loader = new KTX2Loader();
-  ktx2Loader.setTranscoderPath(basisTranscoderPath);
-  if (options.renderer) {
-    if (typeof ktx2Loader.detectSupportAsync === 'function' && options.renderer.isWebGPURenderer) {
-      await ktx2Loader.detectSupportAsync(options.renderer);
-    } else {
-      ktx2Loader.detectSupport(options.renderer);
+  const disposeAssetItem = (item: any): void => {
+    if (!item || typeof item !== 'object') return;
+    if (lifecycle) {
+      lifecycle.disposeTrackedOrDirect(item);
+    } else if (typeof item.dispose === 'function') {
+      try {
+        item.dispose();
+      } catch {
+        // Best-effort cleanup during rollback/teardown.
+      }
     }
-    ktx2Loader.workerConfig = normalizeKtx2WorkerConfig(
-      ktx2Loader.workerConfig as Ktx2WorkerConfig,
-      options.preferPortableDesktopCompression ?? true,
-    );
-  } else {
-    // Headless/pre-init fallback config when no GPU device is attached yet.
-    ktx2Loader.workerConfig = normalizeKtx2WorkerConfig({
-      astcSupported: false,
-      astcHDRSupported: false,
-      etc1Supported: false,
-      etc2Supported: false,
-      dxtSupported: true,
-      bptcSupported: true,
-      pvrtcSupported: false,
-    });
-  }
+  };
 
+  const disposeGltfScene = (sceneRoot: any): void => {
+    if (!sceneRoot || typeof sceneRoot.traverse !== 'function') return;
+    const collected: any[] = [];
+    sceneRoot.traverse((obj: any) => {
+      if (obj.geometry) collected.push(obj.geometry);
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          collected.push(mat);
+          if (mat.map) collected.push(mat.map);
+          if (mat.normalMap) collected.push(mat.normalMap);
+          if (mat.roughnessMap) collected.push(mat.roughnessMap);
+          if (mat.metalnessMap) collected.push(mat.metalnessMap);
+          if (mat.aoMap) collected.push(mat.aoMap);
+          if (mat.emissiveMap) collected.push(mat.emissiveMap);
+        }
+      }
+    });
+    for (let i = collected.length - 1; i >= 0; i -= 1) {
+      disposeAssetItem(collected[i]);
+    }
+  };
+
+  let carGltf: any = null;
+  let parsedEnv: ParsedStudioEnv | null = null;
+  let envTexture: any = null;
   const texturesRecord: Partial<Record<TextureName, any>> = {};
+  const createdTextures: any[] = [];
+  let ktx2Loader: any = null;
+
   try {
+    // 1. Load GLB with MeshoptDecoder
+    await MeshoptDecoder.ready;
+    const gltfLoader = new GLTFLoader();
+    gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+    const glbUrl = resolveLocalAssetUrl(assetBaseUrl, carArtifact.url);
+    const glbBuffer = await fetchBytes(glbUrl);
+    carGltf = await gltfLoader.parseAsync(glbBuffer, assetBaseUrl);
+    if (lifecycle && carGltf.scene) {
+      lifecycle.trackObjectTree(carGltf.scene, 'r2:carGltf');
+    }
+
+    // 2. Load studio-env.bin (DecompressionStream + FS01ENV1 -> CubeUV DataTexture + SH9)
+    const envUrl = resolveLocalAssetUrl(assetBaseUrl, envArtifact.url);
+    const envCompressed = await fetchBytes(envUrl);
+    const envDecompressed = await decompressGzipBytes(envCompressed);
+    parsedEnv = parseStudioEnvBinary(envDecompressed);
+    envTexture = createStudioEnvDataTexture(parsedEnv);
+    if (lifecycle) {
+      lifecycle.trackTexture(envTexture, 'r2:studio-env');
+    }
+
+    // 3. Load all 20 .ktx2 textures via local KTX2Loader
+    ktx2Loader = new KTX2Loader();
+    ktx2Loader.setTranscoderPath(basisTranscoderPath);
+    if (options.renderer) {
+      if (typeof ktx2Loader.detectSupportAsync === 'function' && options.renderer.isWebGPURenderer) {
+        await ktx2Loader.detectSupportAsync(options.renderer);
+      } else {
+        ktx2Loader.detectSupport(options.renderer);
+      }
+      ktx2Loader.workerConfig = normalizeKtx2WorkerConfig(
+        ktx2Loader.workerConfig as Ktx2WorkerConfig,
+        options.preferPortableDesktopCompression ?? true,
+      );
+    } else {
+      // Headless/pre-init fallback config when no GPU device is attached yet.
+      ktx2Loader.workerConfig = normalizeKtx2WorkerConfig({
+        astcSupported: false,
+        astcHDRSupported: false,
+        etc1Supported: false,
+        etc2Supported: false,
+        dxtSupported: true,
+        bptcSupported: true,
+        pvrtcSupported: false,
+      });
+    }
+
     const textureArtifacts = EXPECTED_TEXTURE_NAMES.map((name) => {
       const artifact = manifestByArtifactName.get(name);
       if (!artifact) {
@@ -420,7 +463,7 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
       return artifact;
     });
 
-    await Promise.all(
+    const settled = await Promise.allSettled(
       textureArtifacts.map(async (artifact) => {
         const texUrl = resolveLocalAssetUrl(assetBaseUrl, artifact.url);
         const texBytes = await fetchBytes(texUrl);
@@ -431,30 +474,43 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
         if (lifecycle) {
           lifecycle.trackTexture(tex, `r2:${artifact.name}`);
         }
+        createdTextures.push(tex);
         texturesRecord[artifact.name as TextureName] = tex;
       }),
     );
+
+    const firstRejection = settled.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (firstRejection) {
+      throw firstRejection.reason;
+    }
+  } catch (err) {
+    // Roll back everything created during this load attempt in reverse order.
+    for (let i = createdTextures.length - 1; i >= 0; i -= 1) {
+      disposeAssetItem(createdTextures[i]);
+    }
+    if (envTexture) {
+      disposeAssetItem(envTexture);
+    }
+    if (carGltf?.scene) {
+      disposeGltfScene(carGltf.scene);
+    }
+    throw err;
   } finally {
-    ktx2Loader.dispose();
+    ktx2Loader?.dispose?.();
   }
 
   let disposed = false;
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
-    envTexture.dispose?.();
-    for (const name of EXPECTED_TEXTURE_NAMES) {
-      texturesRecord[name]?.dispose?.();
+    for (let i = EXPECTED_TEXTURE_NAMES.length - 1; i >= 0; i -= 1) {
+      const name = EXPECTED_TEXTURE_NAMES[i]!;
+      disposeAssetItem(texturesRecord[name]);
     }
-    if (carGltf.scene && typeof carGltf.scene.traverse === 'function') {
-      carGltf.scene.traverse((obj: any) => {
-        obj.geometry?.dispose?.();
-        if (obj.material) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          for (const mat of mats) mat?.dispose?.();
-        }
-      });
-    }
+    disposeAssetItem(envTexture);
+    disposeGltfScene(carGltf?.scene);
   };
 
   return {
@@ -465,7 +521,7 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
     carGltf,
     textures: texturesRecord as Readonly<Record<TextureName, any>>,
     studioEnv: {
-      ...parsedEnv,
+      ...parsedEnv!,
       texture: envTexture,
     },
     dispose,

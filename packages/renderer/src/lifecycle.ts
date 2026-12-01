@@ -41,6 +41,9 @@ const MATERIAL_TEXTURE_SLOTS = [
  */
 export class LifecycleTracker implements LifecycleTrackerLike {
   private readonly active = new Map<unknown, TrackedEntry>();
+  private readonly inFlight = new Set<unknown>();
+  private readonly disposedDirect = new WeakSet<object>();
+  private readonly disposeErrors: unknown[] = [];
   private totalCreatedCount = 0;
   private totalDisposedCount = 0;
 
@@ -83,6 +86,10 @@ export class LifecycleTracker implements LifecycleTrackerLike {
 
   trackGpuPass<T extends { dispose?: () => void }>(pass: T, label?: string): T {
     return this.trackInternal('gpuPass', pass, label);
+  }
+
+  trackOther<T extends { dispose?: () => void }>(resource: T, label?: string): T {
+    return this.trackInternal('other', resource, label);
   }
 
   trackObjectTree(root: any, labelPrefix?: string): void {
@@ -148,10 +155,50 @@ export class LifecycleTracker implements LifecycleTrackerLike {
   disposeResource(resource: unknown): boolean {
     const entry = this.active.get(resource);
     if (!entry) return false;
-    this.active.delete(resource);
-    entry.disposeFn();
-    this.totalDisposedCount += 1;
+    if (this.inFlight.has(resource)) return true;
+    this.inFlight.add(resource);
+    try {
+      entry.disposeFn();
+    } catch (err) {
+      this.disposeErrors.push(err);
+    } finally {
+      this.inFlight.delete(resource);
+      this.active.delete(resource);
+      this.totalDisposedCount += 1;
+    }
     return true;
+  }
+
+  /**
+   * Disposes a tracked resource through the ledger, OR directly invokes `.dispose()`
+   * on lazily-created untracked Three.js objects (e.g. BloomNode internal NodeMaterials,
+   * runtime shadow.map RenderTargets/DepthTextures) so GPU disposal is never skipped.
+   */
+  disposeTrackedOrDirect(resource: unknown): boolean {
+    if (resource == null || typeof resource !== 'object') return false;
+    if (this.active.has(resource)) {
+      return this.disposeResource(resource);
+    }
+    if (this.disposedDirect.has(resource)) {
+      return false;
+    }
+    const disposable = resource as { dispose?: () => void };
+    if (typeof disposable.dispose !== 'function') {
+      return false;
+    }
+    this.disposedDirect.add(resource);
+    try {
+      disposable.dispose();
+    } catch (err) {
+      this.disposeErrors.push(err);
+    } finally {
+      this.totalDisposedCount += 1;
+    }
+    return true;
+  }
+
+  getDisposeErrors(): readonly unknown[] {
+    return this.disposeErrors;
   }
 
   getStats(): LifecycleStats {
@@ -202,13 +249,20 @@ export class LifecycleTracker implements LifecycleTrackerLike {
 
   dispose(): void {
     if (this.active.size === 0) return;
-    const entries = Array.from(this.active.values());
-    // Clear before invoking dispose callbacks so re-entrant calls remain idempotent.
-    this.active.clear();
-    for (const entry of entries) {
+    // Snapshot without clearing this.active upfront; iterate in reverse (LIFO) with per-item
+    // error isolation and delete each entry after attempting disposal.
+    const snapshot = Array.from(this.active.entries());
+    for (let i = snapshot.length - 1; i >= 0; i -= 1) {
+      const [resource, entry] = snapshot[i]!;
+      if (!this.active.has(resource) || this.inFlight.has(resource)) continue;
+      this.inFlight.add(resource);
       try {
         entry.disposeFn();
+      } catch (err) {
+        this.disposeErrors.push(err);
       } finally {
+        this.inFlight.delete(resource);
+        this.active.delete(resource);
         this.totalDisposedCount += 1;
       }
     }

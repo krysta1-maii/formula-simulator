@@ -442,60 +442,100 @@ export function createPostProcessingPipeline(
     }
   }
 
+  function disposeOne(item: any): void {
+    if (!item || typeof item !== 'object') return;
+    if (lifecycle) {
+      lifecycle.disposeTrackedOrDirect(item);
+    } else if (typeof item.dispose === 'function') {
+      try {
+        item.dispose();
+      } catch {
+        // Best-effort cleanup when no lifecycle tracker is attached.
+      }
+    }
+  }
+
+  function disposeRenderTargetAndDepth(rt: any): void {
+    if (!rt || typeof rt !== 'object') return;
+    if (rt.depthTexture) {
+      disposeOne(rt.depthTexture);
+    }
+    disposeOne(rt);
+  }
+
   function disposeBuiltPasses(): void {
     if (!activePasses) return;
     const built = activePasses;
     activePasses = null;
 
-    // Dispose SMAA RTTNode render target + quad material if present
-    const smaaRtt = built.smaaPass?.textureNode;
-    if (smaaRtt?.isRTTNode) {
-      if (smaaRtt.renderTarget) {
-        if (lifecycle) lifecycle.disposeResource(smaaRtt.renderTarget);
-        else smaaRtt.renderTarget.dispose?.();
+    // Dispose SMAA RTTNode render target + quad material and internal targets/textures/materials
+    if (built.smaaPass) {
+      const smaaRtt = built.smaaPass.textureNode;
+      if (smaaRtt?.isRTTNode) {
+        disposeRenderTargetAndDepth(smaaRtt.renderTarget);
+        disposeOne(smaaRtt._quadMesh?.material);
       }
-      if (smaaRtt._quadMesh?.material) {
-        if (lifecycle) lifecycle.disposeResource(smaaRtt._quadMesh.material);
-        else smaaRtt._quadMesh.material.dispose?.();
-      }
+      disposeRenderTargetAndDepth(built.smaaPass._renderTargetEdges);
+      disposeRenderTargetAndDepth(built.smaaPass._renderTargetWeights);
+      disposeRenderTargetAndDepth(built.smaaPass._renderTargetBlend);
+      disposeOne(built.smaaPass._areaTexture);
+      disposeOne(built.smaaPass._searchTexture);
+      disposeOne(built.smaaPass._materialEdges);
+      disposeOne(built.smaaPass._materialWeights);
+      disposeOne(built.smaaPass._materialBlend);
     }
 
-    // Dispose internal BloomNode materials that BloomNode.dispose() omits
+    // Dispose ALL 7 lazy BloomNode internal NodeMaterials + render targets via disposeTrackedOrDirect
     if (built.bloomPass) {
       const bloomMats = [
         built.bloomPass._compositeMaterial,
         built.bloomPass._highPassFilterMaterial,
-        ...(Array.isArray(built.bloomPass._separableBlurMaterials) ? built.bloomPass._separableBlurMaterials : []),
+        ...(Array.isArray(built.bloomPass._separableBlurMaterials)
+          ? built.bloomPass._separableBlurMaterials
+          : []),
       ];
       for (const m of bloomMats) {
-        if (m && typeof m.dispose === 'function') {
-          if (lifecycle) lifecycle.disposeResource(m);
-          else m.dispose();
+        disposeOne(m);
+      }
+      disposeRenderTargetAndDepth(built.bloomPass._renderTargetBright);
+      if (Array.isArray(built.bloomPass._renderTargetsHorizontal)) {
+        for (const rt of built.bloomPass._renderTargetsHorizontal) {
+          disposeRenderTargetAndDepth(rt);
+        }
+      }
+      if (Array.isArray(built.bloomPass._renderTargetsVertical)) {
+        for (const rt of built.bloomPass._renderTargetsVertical) {
+          disposeRenderTargetAndDepth(rt);
         }
       }
     }
 
-    // Dispose GTAONode noise texture if present
-    if (built.aoPass?._noiseNode?.value) {
-      if (lifecycle) lifecycle.disposeResource(built.aoPass._noiseNode.value);
-      else built.aoPass._noiseNode.value.dispose?.();
+    // Dispose GTAONode noise texture, render target, and material
+    if (built.aoPass) {
+      disposeOne(built.aoPass._noiseNode?.value);
+      disposeRenderTargetAndDepth(built.aoPass._aoRenderTarget);
+      disposeOne(built.aoPass._material);
     }
 
-    for (const rt of built.trackedTargets) {
-      if (lifecycle) lifecycle.disposeResource(rt);
-      else rt?.dispose?.();
+    // Dispose scenePass render target (+ depthTexture) and PostProcessing quad material
+    if (built.scenePass?.renderTarget) {
+      disposeRenderTargetAndDepth(built.scenePass.renderTarget);
     }
-    for (const tex of built.trackedTextures) {
-      if (lifecycle) lifecycle.disposeResource(tex);
-      else tex?.dispose?.();
+    if (built.postProcessing?._quadMesh?.material) {
+      disposeOne(built.postProcessing._quadMesh.material);
     }
-    for (const mat of built.trackedMaterials) {
-      if (lifecycle) lifecycle.disposeResource(mat);
-      else mat?.dispose?.();
+
+    for (let i = built.trackedTargets.length - 1; i >= 0; i -= 1) {
+      disposeRenderTargetAndDepth(built.trackedTargets[i]);
     }
-    for (const p of built.trackedPasses) {
-      if (lifecycle) lifecycle.disposeResource(p);
-      else p?.dispose?.();
+    for (let i = built.trackedTextures.length - 1; i >= 0; i -= 1) {
+      disposeOne(built.trackedTextures[i]);
+    }
+    for (let i = built.trackedMaterials.length - 1; i >= 0; i -= 1) {
+      disposeOne(built.trackedMaterials[i]);
+    }
+    for (let i = built.trackedPasses.length - 1; i >= 0; i -= 1) {
+      disposeOne(built.trackedPasses[i]);
     }
   }
 
@@ -806,6 +846,28 @@ export function createPostProcessingPipeline(
       };
     },
 
+    getPassCount(): number {
+      if (!activePasses) return 0;
+      let passes = 1; // final fullscreen composite output pass
+      if (activePasses.aoPass) {
+        passes += 1;
+      }
+      if (activePasses.bloomPass) {
+        const nMips =
+          typeof activePasses.bloomPass._nMips === 'number'
+            ? activePasses.bloomPass._nMips
+            : 5;
+        passes += 2 + 2 * nMips; // high-pass + H/V separable blurs + composite
+      }
+      if (activePasses.smaaPass) {
+        passes += 3; // edges + weights + blend
+        if (activePasses.smaaPass.textureNode?.isRTTNode) {
+          passes += 1;
+        }
+      }
+      return passes;
+    },
+
     dispose(): void {
       if (disposed) return;
       disposed = true;
@@ -815,13 +877,8 @@ export function createPostProcessingPipeline(
         mountedParent.remove(contactShadowRig.mesh);
       }
       mountedParent = null;
-      if (lifecycle) {
-        lifecycle.disposeResource(contactShadowRig.geometry);
-        lifecycle.disposeResource(contactShadowRig.material);
-      } else {
-        contactShadowRig.geometry.dispose();
-        contactShadowRig.material.dispose();
-      }
+      disposeOne(contactShadowRig.geometry);
+      disposeOne(contactShadowRig.material);
     },
   };
 }

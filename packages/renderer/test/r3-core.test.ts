@@ -16,14 +16,21 @@ import {
 import {
   DEFAULT_RIG_CONFIG,
   EXPECTED_TEXTURE_NAMES,
+  SOLVER_FLAG_FINITE,
   applyManifestTextureMetadata,
   createCameraController,
   createLifecycleTracker,
+  createPostProcessingPipeline,
+  createSceneLights,
   createStudioEnvDataTexture,
   createStudioEnvironmentHook,
   decompressGzipBytes,
+  extractBodyYawRad,
+  isFramePoseFinite,
+  loadR2Assets,
   normalizeKtx2WorkerConfig,
   parseStudioEnvBinary,
+  rec709Luminance,
   resolveBackendSelection,
   resolveLocalAssetUrl,
   sampleStudioEnvCpu,
@@ -654,6 +661,722 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
         showAeroFlow: true,
       },
     });
+  });
+
+  it('tracks single-frame info.render.drawCalls (not cumulative calls) and splits main/shadow/postprocessing counts', async () => {
+    const [gzBytes, manifestRaw] = await Promise.all([
+      readFile(path.join(ASSETS_DIR, 'studio-env.bin')),
+      readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
+    ]);
+    const parsedEnv = parseStudioEnvBinary(await decompressGzipBytes(gzBytes));
+    const envTex = createStudioEnvDataTexture(parsedEnv);
+    const manifest = JSON.parse(manifestRaw) as ManifestV1;
+
+    const fakeAssets: LoadedR2Assets = {
+      manifest,
+      manifestByNodeName: new Map(manifest.nodes.map((n) => [n.name, n])),
+      manifestByArtifactName: new Map(manifest.artifacts.map((a) => [a.name, a])),
+      atlasRegions: new Map(),
+      carGltf: { scene: new THREE.Group(), scenes: [], animations: [], asset: {} },
+      textures: {} as LoadedR2Assets['textures'],
+      studioEnv: { ...parsedEnv, texture: envTex },
+      dispose: vi.fn(() => envTex.dispose()),
+    };
+
+    let resetCount = 0;
+    const mockInfo = {
+      autoReset: true,
+      render: { calls: 4100, drawCalls: 999, triangles: 999999 },
+      reset() {
+        resetCount += 1;
+        this.render.drawCalls = 0;
+        this.render.triangles = 0;
+      },
+    };
+    const rendererFactory = {
+      create() {
+        return {
+          domElement: { parentNode: null },
+          backend: { isWebGPUBackend: false, isWebGLBackend: true },
+          shadowMap: { enabled: false },
+          info: mockInfo,
+          init: async () => {},
+          setPixelRatio: () => {},
+          setSize: () => {},
+          render: () => {
+            mockInfo.render.calls += 25;
+            mockInfo.render.drawCalls += 25;
+            mockInfo.render.triangles += 180000;
+          },
+          dispose: () => {},
+        };
+      },
+    };
+
+    const container = { clientWidth: 1280, clientHeight: 720 } as unknown as HTMLElement;
+    const engine = await RendererEngine.create({
+      container,
+      renderBackend: 'webgl2',
+      assets: fakeAssets,
+      rendererFactory,
+      autoAssemble: false,
+    });
+
+    // autoReset must be disabled for manual renderFrame() management
+    expect(mockInfo.autoReset).toBe(false);
+
+    // Add 3 visible meshes, 2 of which cast shadows
+    const geo = engine.lifecycle.trackGeometry(new THREE.BoxGeometry(1, 1, 1), 'test-box');
+    const mat = engine.lifecycle.trackMaterial(new THREE.MeshBasicMaterial(), 'test-mat');
+    for (let i = 0; i < 3; i += 1) {
+      const m = new THREE.Mesh(geo, mat);
+      m.castShadow = i < 2;
+      engine.roadGroup.add(m);
+    }
+
+    const s1 = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+    const s2 = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+
+    expect(resetCount).toBe(2);
+    // Must read single-frame drawCalls (25), NEVER cumulative calls (4125 / 4150)
+    expect(s1.drawCalls).toBe(25);
+    expect(s2.drawCalls).toBe(25);
+    expect(s2.triangles).toBe(180000);
+    expect(s2.mainSceneDrawCalls).toBe(3);
+    expect(s2.shadowDrawCalls).toBe(2);
+    expect(s2.postProcessingPasses).toBe(0);
+    expect(s2.drawCallBreakdown).toEqual({
+      mainScene: 3,
+      shadow: 2,
+      postProcessing: 0,
+      total: 25,
+    });
+
+    engine.dispose();
+    // External options.assets must NEVER be disposed by engine.dispose()
+    expect(fakeAssets.dispose).not.toHaveBeenCalled();
+    envTex.dispose();
+  });
+
+  it('recreates fresh light instances, disposes runtime shadow.map + depthTexture, enforces serial mutex & rolls back on backend switch failure', async () => {
+    const [gzBytes, manifestRaw] = await Promise.all([
+      readFile(path.join(ASSETS_DIR, 'studio-env.bin')),
+      readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
+    ]);
+    const parsedEnv = parseStudioEnvBinary(await decompressGzipBytes(gzBytes));
+    const envTex = createStudioEnvDataTexture(parsedEnv);
+    const manifest = JSON.parse(manifestRaw) as ManifestV1;
+
+    const fakeAssets: LoadedR2Assets = {
+      manifest,
+      manifestByNodeName: new Map(manifest.nodes.map((n) => [n.name, n])),
+      manifestByArtifactName: new Map(manifest.artifacts.map((a) => [a.name, a])),
+      atlasRegions: new Map(),
+      carGltf: { scene: new THREE.Group(), scenes: [], animations: [], asset: {} },
+      textures: {} as LoadedR2Assets['textures'],
+      studioEnv: { ...parsedEnv, texture: envTex },
+      dispose: vi.fn(() => envTex.dispose()),
+    };
+
+    const origNavGpu = (globalThis as { navigator?: { gpu?: unknown } }).navigator?.gpu;
+    const hadNav = typeof globalThis.navigator !== 'undefined';
+    if (hadNav) {
+      Object.defineProperty(globalThis.navigator, 'gpu', { value: {}, configurable: true });
+    }
+
+    let createCount = 0;
+    let inFlightInits = 0;
+    let maxConcurrentInits = 0;
+    let failNextWebGL = false;
+    const disposedRenderers: number[] = [];
+
+    const rendererFactory = {
+      create(params: Record<string, unknown>) {
+        const id = ++createCount;
+        const isWebGL = Boolean(params.forceWebGL);
+        return {
+          id,
+          domElement: { parentNode: null },
+          backend: { isWebGPUBackend: !isWebGL, isWebGLBackend: isWebGL },
+          shadowMap: { enabled: false },
+          info: { autoReset: true, render: { calls: 0, drawCalls: 0, triangles: 0 }, reset() {} },
+          init: async () => {
+            inFlightInits += 1;
+            maxConcurrentInits = Math.max(maxConcurrentInits, inFlightInits);
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            inFlightInits -= 1;
+            if (isWebGL && failNextWebGL) {
+              failNextWebGL = false;
+              throw new Error('Simulated WebGL2 context loss during switch');
+            }
+          },
+          setPixelRatio: () => {},
+          setSize: () => {},
+          render: () => {},
+          dispose: () => {
+            disposedRenderers.push(id);
+          },
+        };
+      },
+    };
+
+    try {
+      const container = { clientWidth: 1280, clientHeight: 720 } as unknown as HTMLElement;
+      const engine = await RendererEngine.create({
+        container,
+        renderBackend: 'auto',
+        assets: fakeAssets,
+        rendererFactory,
+        autoAssemble: false,
+      });
+
+      expect(engine.backend).toBe('webgpu');
+      expect(createCount).toBe(1);
+
+      // Short-circuit: 'auto' already resolved to 'webgpu', so requesting 'webgpu' or 'auto' must be a no-op
+      expect(await engine.setRenderBackend('webgpu')).toBe('webgpu');
+      expect(await engine.setRenderBackend('auto')).toBe('webgpu');
+      expect(createCount).toBe(1);
+
+      // Attach a simulated runtime shadow.map + depthTexture on old key light
+      const oldLights = engine.getSceneLights()!;
+      const oldKey = oldLights.key;
+      const oldHemi = oldLights.hemi;
+      const depthDispose = vi.fn();
+      const mapDispose = vi.fn();
+      const keyDisposeSpy = vi.spyOn(oldKey, 'dispose');
+      oldKey.shadow.map = {
+        depthTexture: { dispose: depthDispose },
+        dispose: mapDispose,
+      };
+
+      // Concurrent calls must serialize through the Promise mutex
+      const [r1, r2] = await Promise.all([
+        engine.setRenderBackend('webgl2'),
+        engine.setRenderBackend('webgpu'),
+      ]);
+      expect(r1).toBe('webgl2');
+      expect(r2).toBe('webgpu');
+      expect(maxConcurrentInits).toBe(1);
+
+      // Old key light & runtime shadow map + depthTexture were disposed and removed from scene
+      expect(depthDispose).toHaveBeenCalledTimes(1);
+      expect(mapDispose).toHaveBeenCalledTimes(1);
+      expect(keyDisposeSpy).toHaveBeenCalledTimes(1);
+      expect(oldKey.parent).toBeNull();
+      expect(oldHemi.parent).toBeNull();
+
+      // New lights are brand-new instances mounted on scene
+      const newLights = engine.getSceneLights()!;
+      expect(newLights.key).not.toBe(oldKey);
+      expect(newLights.hemi).not.toBe(oldHemi);
+      expect(newLights.key.parent).toBe(engine.scene);
+      expect(newLights.hemi.parent).toBe(engine.scene);
+
+      // Failed switch rolls back cleanly to previous backend with fresh lights and no leaked partial renderer
+      failNextWebGL = true;
+      const failedCountBefore = disposedRenderers.length;
+      await expect(engine.setRenderBackend('webgl2')).rejects.toThrow(
+        'Simulated WebGL2 context loss during switch',
+      );
+      expect(engine.backend).toBe('webgpu');
+      expect(engine.getRenderer()).not.toBeNull();
+      expect(engine.getSceneLights()).not.toBeNull();
+      expect(disposedRenderers.length).toBeGreaterThan(failedCountBefore);
+
+      engine.dispose();
+      expect(engine.lifecycle.getStats().leakCount).toBe(0);
+    } finally {
+      envTex.dispose();
+      if (hadNav) {
+        if (origNavGpu === undefined) {
+          delete (globalThis.navigator as { gpu?: unknown }).gpu;
+        } else {
+          Object.defineProperty(globalThis.navigator, 'gpu', {
+            value: origNavGpu,
+            configurable: true,
+          });
+        }
+      }
+    }
+  });
+
+  it('lifecycle.dispose() iterates in reverse without pre-clearing active, isolates per-item errors, and disposeTrackedOrDirect() disposes lazy untracked materials', () => {
+    const tracker = createLifecycleTracker();
+    const order: string[] = [];
+    let activeDuringFirstDispose = -1;
+
+    const r0 = tracker.trackOther({ dispose: () => { order.push('r0'); } }, 'r0');
+    const r1 = tracker.trackOther({ dispose: () => { order.push('r1'); } }, 'r1');
+    tracker.trackOther(
+      {
+        dispose: () => {
+          order.push('r2:throw');
+          throw new Error('simulated GPU dispose fault');
+        },
+      },
+      'r2',
+    );
+    tracker.trackOther(
+      {
+        dispose: () => {
+          // Must NOT have pre-cleared active upfront
+          activeDuringFirstDispose = tracker.getStats().totalActive;
+          order.push('r3');
+        },
+      },
+      'r3',
+    );
+
+    expect(() => tracker.dispose()).not.toThrow();
+    expect(activeDuringFirstDispose).toBe(4);
+    expect(order).toEqual(['r3', 'r2:throw', 'r1', 'r0']);
+    expect(tracker.getDisposeErrors().length).toBe(1);
+    expect(tracker.getStats().leakCount).toBe(0);
+    expect(r0).toBeDefined();
+    expect(r1).toBeDefined();
+
+    // disposeTrackedOrDirect() on lazily-created UNTRACKED objects (like BloomNode 7 NodeMaterials)
+    const lazyDisposes = Array.from({ length: 7 }, () => vi.fn());
+    const lazyMats = lazyDisposes.map((fn) => ({ dispose: fn }));
+    for (const m of lazyMats) {
+      expect(tracker.disposeTrackedOrDirect(m)).toBe(true);
+      // Idempotent second call must not double-dispose
+      expect(tracker.disposeTrackedOrDirect(m)).toBe(false);
+    }
+    for (const fn of lazyDisposes) {
+      expect(fn).toHaveBeenCalledTimes(1);
+    }
+
+    // Verify postprocessing.dispose() disposes lazily attached BloomNode/GTAO materials via disposeTrackedOrDirect
+    const ppTracker = createLifecycleTracker();
+    const scene = new THREE.Scene();
+    const cam = new THREE.PerspectiveCamera(36, 16 / 9, 0.1, 120);
+    const fakeRenderer = {
+      isWebGPURenderer: true,
+      setPixelRatio: () => {},
+      setSize: () => {},
+      hasFeature: () => false,
+    };
+    const pp = createPostProcessingPipeline({
+      renderer: fakeRenderer,
+      scene,
+      camera: cam,
+      preset: 'performance',
+      width: 640,
+      height: 360,
+      dpr: 1,
+      lifecycle: ppTracker,
+    });
+    // Force pass count check
+    expect(pp.getPassCount?.()).toBeGreaterThan(0);
+    pp.dispose();
+    expect(ppTracker.getStats().leakCount).toBe(0);
+  });
+
+  it('preserves external options.assets on create() rollback and rolls back loadR2Assets() partial failures with 0 leaks', async () => {
+    const [gzBytes, glbBytes, manifestRaw] = await Promise.all([
+      readFile(path.join(ASSETS_DIR, 'studio-env.bin')),
+      readFile(path.join(ASSETS_DIR, 'fs01-2026-car.glb')),
+      readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
+    ]);
+    const parsedEnv = parseStudioEnvBinary(await decompressGzipBytes(gzBytes));
+    const envTex = createStudioEnvDataTexture(parsedEnv);
+    const envTexDisposeSpy = vi.spyOn(envTex, 'dispose');
+    const manifest = JSON.parse(manifestRaw) as ManifestV1;
+
+    // 1. loadR2Assets partial failure after GLB loads (corrupt studio-env.bin) must roll back GLB with 0 leaks
+    const loadTracker = createLifecycleTracker();
+    await expect(
+      loadR2Assets({
+        assetBaseUrl: '/assets',
+        lifecycle: loadTracker,
+        fetcher: async (url: string) => {
+          if (url.endsWith('manifest.v1.json')) {
+            return new TextEncoder().encode(manifestRaw).buffer;
+          }
+          if (url.endsWith('.glb')) {
+            return glbBytes.buffer.slice(
+              glbBytes.byteOffset,
+              glbBytes.byteOffset + glbBytes.byteLength,
+            );
+          }
+          if (url.endsWith('studio-env.bin')) {
+            throw new Error('Simulated studio-env fetch failure');
+          }
+          throw new Error(`Unexpected url ${url}`);
+        },
+      }),
+    ).rejects.toThrow('Simulated studio-env fetch failure');
+    expect(loadTracker.getStats().totalCreated).toBeGreaterThan(0);
+    expect(loadTracker.getStats().leakCount).toBe(0);
+
+    // 2. RendererEngine.create() failing mid-way must roll back renderer & never dispose external options.assets
+    const externalDispose = vi.fn();
+    const externalAssets: LoadedR2Assets = {
+      manifest,
+      manifestByNodeName: new Map(manifest.nodes.map((n) => [n.name, n])),
+      manifestByArtifactName: new Map(manifest.artifacts.map((a) => [a.name, a])),
+      atlasRegions: new Map(),
+      // Intentionally invalid carGltf triggers failure during autoAssemble createCar()
+      carGltf: null as unknown as LoadedR2Assets['carGltf'],
+      textures: {} as LoadedR2Assets['textures'],
+      studioEnv: { ...parsedEnv, texture: envTex },
+      dispose: externalDispose,
+    };
+
+    const rendererDispose = vi.fn();
+    const rendererFactory = {
+      create() {
+        return {
+          domElement: { parentNode: null },
+          backend: { isWebGPUBackend: false, isWebGLBackend: true },
+          shadowMap: { enabled: false },
+          info: { autoReset: true, render: { calls: 0, drawCalls: 0, triangles: 0 }, reset() {} },
+          init: async () => {},
+          setPixelRatio: () => {},
+          setSize: () => {},
+          render: () => {},
+          dispose: rendererDispose,
+        };
+      },
+    };
+
+    const container = { clientWidth: 1280, clientHeight: 720 } as unknown as HTMLElement;
+    await expect(
+      RendererEngine.create({
+        container,
+        renderBackend: 'webgl2',
+        assets: externalAssets,
+        rendererFactory,
+        autoAssemble: true,
+      }),
+    ).rejects.toThrow();
+
+    expect(rendererDispose).toHaveBeenCalledTimes(1);
+    expect(externalDispose).not.toHaveBeenCalled();
+    expect(envTexDisposeSpy).not.toHaveBeenCalled();
+    envTex.dispose();
+  });
+
+  it('extracts body yaw with correct sign, rotates roadGroup for slope/bank, follows provingGround shadow, auto-syncs config & guards non-finite frames', async () => {
+    // 1. Verify quaternion yaw extraction sign under combined yaw + pitch + roll
+    const euler = new THREE.Euler(0.18, 0.65, -0.14, 'YXZ');
+    const q = new THREE.Quaternion().setFromEuler(euler);
+    const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+    const expectedYaw = Math.atan2(-fwd.z, fwd.x);
+    expect(extractBodyYawRad(q.w, q.x, q.y, q.z)).toBeCloseTo(expectedYaw, 12);
+
+    // Also verify solver_flags finite bit + NaN guards
+    const goodCore = new Float64Array(144);
+    goodCore[4] = SOLVER_FLAG_FINITE;
+    goodCore[8] = 1;
+    expect(isFramePoseFinite(goodCore)).toBe(true);
+
+    const badFlagCore = new Float64Array(goodCore);
+    badFlagCore[4] = 2; // solver failed, finite bit 6 === 0
+    expect(isFramePoseFinite(badFlagCore)).toBe(false);
+
+    const nanPosCore = new Float64Array(goodCore);
+    nanPosCore[5] = Number.NaN;
+    expect(isFramePoseFinite(nanPosCore)).toBe(false);
+
+    const infWheelCore = new Float64Array(goodCore);
+    infWheelCore[25] = Number.POSITIVE_INFINITY;
+    expect(isFramePoseFinite(infWheelCore)).toBe(false);
+
+    // 2. Test engine.renderFrame(): slope/bank roadGroup rotation, provingGround follow shadow,
+    // config.view/spec auto-sync, simAdvanceS forwarding, and NaN rejection
+    const [gzBytes, manifestRaw] = await Promise.all([
+      readFile(path.join(ASSETS_DIR, 'studio-env.bin')),
+      readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
+    ]);
+    const parsedEnv = parseStudioEnvBinary(await decompressGzipBytes(gzBytes));
+    const envTex = createStudioEnvDataTexture(parsedEnv);
+    const manifest = JSON.parse(manifestRaw) as ManifestV1;
+
+    const fakeAssets: LoadedR2Assets = {
+      manifest,
+      manifestByNodeName: new Map(manifest.nodes.map((n) => [n.name, n])),
+      manifestByArtifactName: new Map(manifest.artifacts.map((a) => [a.name, a])),
+      atlasRegions: new Map(),
+      carGltf: { scene: new THREE.Group(), scenes: [], animations: [], asset: {} },
+      textures: {} as LoadedR2Assets['textures'],
+      studioEnv: { ...parsedEnv, texture: envTex },
+      dispose: vi.fn(),
+    };
+
+    const rendererFactory = {
+      create() {
+        return {
+          domElement: { parentNode: null },
+          backend: { isWebGPUBackend: false, isWebGLBackend: true },
+          shadowMap: { enabled: false },
+          info: { autoReset: true, render: { calls: 0, drawCalls: 1, triangles: 12 }, reset() {} },
+          init: async () => {},
+          setPixelRatio: () => {},
+          setSize: () => {},
+          render: () => {},
+          dispose: () => {},
+        };
+      },
+    };
+
+    const container = { clientWidth: 1280, clientHeight: 720 } as unknown as HTMLElement;
+    const engine = await RendererEngine.create({
+      container,
+      renderBackend: 'webgl2',
+      assets: fakeAssets,
+      rendererFactory,
+      autoAssemble: false,
+    });
+
+    const updateDimsSpy = vi.fn();
+    const applyViewSpy = vi.fn();
+    const applyFrameSpy = vi.fn();
+    engine.attachModules({
+      car: {
+        root: new THREE.Group(),
+        bodyPivot: new THREE.Group(),
+        deformHooks: {} as any,
+        fxAnchors: {} as any,
+        updateDims: updateDimsSpy,
+        applyFrame: applyFrameSpy,
+        applyView: applyViewSpy,
+        getDrawCallEstimate: () => ({ normal: 1, xray: 1, breakdown: {} }),
+        getMechanicsPoints: () => ({
+          steeringPoint: [1.58, 0.34, 0],
+          diffPoint: [-1.64, 0.28, 0],
+          arbFront: [1.515, 0.4, 0],
+          arbRear: [-1.275, 0.27, 0],
+        }),
+        dispose: () => {},
+      },
+    });
+    const camUpdateSpy = vi.spyOn(engine.cameraController, 'update');
+
+    // Slope + bank rotates roadGroup: q = Rz(slope) * Rx(bank)
+    const slopedConfig = {
+      ...DEFAULT_RIG_CONFIG,
+      spec: { ...DEFAULT_RIG_CONFIG.spec, wheelbase: 3.65 },
+      condition: {
+        ...DEFAULT_RIG_CONFIG.condition,
+        venue: 'provingGround' as const,
+        slope: 8,
+        bank: -5,
+      },
+      view: { ...DEFAULT_RIG_CONFIG.view, xray: true, cameraMode: 'chase' as const },
+    };
+
+    const frame1Core = new Float64Array(144);
+    frame1Core[4] = SOLVER_FLAG_FINITE;
+    frame1Core[5] = 120; // x = 120 m (far outside fixed [-7.5, 7.5] frustum!)
+    frame1Core[6] = 0.55;
+    frame1Core[7] = -45;
+    frame1Core[8] = 1;
+
+    await engine.renderFrame(
+      { frameSeq: 1, simTime: 1.0, core: frame1Core, extension: new Float64Array(30) },
+      0.016,
+      slopedConfig,
+    );
+
+    const expectedRoadQ = new THREE.Quaternion()
+      .setFromAxisAngle(new THREE.Vector3(0, 0, 1), (8 * Math.PI) / 180)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), (-5 * Math.PI) / 180));
+    expect(engine.roadGroup.quaternion.angleTo(expectedRoadQ)).toBeLessThan(1e-6);
+
+    // Auto-synced config.spec and config.view
+    expect(updateDimsSpy).toHaveBeenCalledTimes(1);
+    expect(applyViewSpy).toHaveBeenCalledTimes(1);
+
+    // Key light shadow target snapped within 1 shadow texel of car's rotated world position
+    const expectedCarWorld = new THREE.Vector3(120, 0.55, -45).applyQuaternion(expectedRoadQ);
+    const keyLight = engine.getSceneLights()!.key;
+    const expectedTarget = expectedCarWorld.clone().add(new THREE.Vector3(0, -0.25, 0));
+    const texelSize = 15 / 2048;
+    expect(keyLight.target.position.distanceTo(expectedTarget)).toBeLessThan(texelSize * 1.5);
+    expect(keyLight.position.x - keyLight.target.position.x).toBeCloseTo(6.4, 5);
+    expect(keyLight.position.y - keyLight.target.position.y).toBeCloseTo(8.9, 5);
+    expect(keyLight.position.z - keyLight.target.position.z).toBeCloseTo(5.6, 5);
+
+    // Second frame advances simTime by 0.05s -> simAdvanceS === 0.05 forwarded to cameraController.update()
+    await engine.renderFrame(
+      { frameSeq: 2, simTime: 1.05, core: frame1Core, extension: new Float64Array(30) },
+      0.016,
+      slopedConfig,
+    );
+    expect(camUpdateSpy).toHaveBeenLastCalledWith(0.016, expect.closeTo(0.05, 6));
+    expect(applyFrameSpy).toHaveBeenCalledTimes(2);
+
+    // Non-finite frame must be rejected cleanly without calling applyFrame or poisoning camera
+    await engine.renderFrame(
+      { frameSeq: 3, simTime: 1.1, core: badFlagCore, extension: new Float64Array(30) },
+      0.016,
+      slopedConfig,
+    );
+    expect(applyFrameSpy).toHaveBeenCalledTimes(2);
+    const snap = engine.cameraController.getSnapshot();
+    expect(snap.position.every(Number.isFinite)).toBe(true);
+    expect(snap.target.every(Number.isFinite)).toBe(true);
+
+    // Switching back to rig resets key light back to studio origin
+    await engine.renderFrame(null, 0.016, DEFAULT_RIG_CONFIG);
+    expect(keyLight.target.position.x).toBeCloseTo(0, 6);
+    expect(keyLight.target.position.y).toBeCloseTo(0.3, 6);
+    expect(keyLight.target.position.z).toBeCloseTo(0, 6);
+    expect(keyLight.position.x).toBeCloseTo(6.4, 6);
+    expect(keyLight.position.y).toBeCloseTo(9.2, 6);
+    expect(keyLight.position.z).toBeCloseTo(5.6, 6);
+
+    engine.dispose();
+    envTex.dispose();
+  });
+
+  it('camera preserves safeArea across setViewportSize, keeps stable camera ref across persp/ortho, filters elevation chatter, and supports zoomAt + drag chase-pause', () => {
+    const cam = createCameraController({ width: 1280, height: 720, reducedMotion: false });
+    const initialCameraRef = cam.camera;
+
+    // Stable camera reference across perspective <-> orthographic preset switches
+    cam.setPreset('side', { immediate: true });
+    expect(cam.camera).toBe(initialCameraRef);
+    expect(cam.camera.isOrthographicCamera).toBe(true);
+    expect(cam.camera.isPerspectiveCamera).toBe(false);
+
+    cam.setPreset('threeQuarter', { immediate: true });
+    expect(cam.camera).toBe(initialCameraRef);
+    expect(cam.camera.isPerspectiveCamera).toBe(true);
+    expect(cam.camera.isOrthographicCamera).toBe(false);
+
+    // WebGPU coordinateSystem ([0, 1] NDC) must survive updateProjectionMatrix(), setViewportSize(),
+    // setSafeArea(), setVenue(), and update() in BOTH perspective and orthographic modes.
+    cam.camera.coordinateSystem = THREE.WebGPUCoordinateSystem;
+    cam.camera.updateProjectionMatrix();
+    const assertWebGpuPerspNdc = () => {
+      const near = cam.camera.near;
+      const far = cam.camera.far;
+      const e = cam.camera.projectionMatrix.elements;
+      expect(e[15]).toBeCloseTo(0, 6);
+      expect(e[10]).toBeCloseTo(-far / (far - near), 6);
+      expect(e[14]).toBeCloseTo((-far * near) / (far - near), 6);
+    };
+    const assertWebGpuOrthoNdc = () => {
+      const near = cam.camera.near;
+      const far = cam.camera.far;
+      const e = cam.camera.projectionMatrix.elements;
+      expect(e[15]).toBeCloseTo(1, 6);
+      expect(e[10]).toBeCloseTo(-1 / (far - near), 6);
+      expect(e[14]).toBeCloseTo(-near / (far - near), 6);
+    };
+
+    assertWebGpuPerspNdc();
+    cam.setViewportSize(1440, 810);
+    assertWebGpuPerspNdc();
+    cam.update(1 / 60);
+    assertWebGpuPerspNdc();
+
+    cam.setPreset('side', { immediate: true });
+    expect(cam.camera).toBe(initialCameraRef);
+    assertWebGpuOrthoNdc();
+    // Simulate WebGPURenderer calling activeCamera.updateProjectionMatrix() directly in ortho mode
+    cam.camera.updateProjectionMatrix();
+    assertWebGpuOrthoNdc();
+    cam.setViewportSize(1280, 720);
+    assertWebGpuOrthoNdc();
+    cam.setVenue('provingGround');
+    assertWebGpuOrthoNdc();
+    cam.update(1 / 60);
+    assertWebGpuOrthoNdc();
+    cam.setVenue('rig');
+    cam.setPreset('threeQuarter', { immediate: true });
+    assertWebGpuPerspNdc();
+
+    // setViewportSize preserves HUD safeArea insets
+    cam.setSafeArea({ left: 100, top: 40, width: 1000, height: 600 });
+    cam.setViewportSize(1480, 820);
+    expect(cam.getSafeArea()).toEqual({ left: 100, top: 40, width: 1200, height: 700 });
+
+    // Elevation chatter isolation in followOrbit
+    cam.setCarPose([5, 0.55, 0], 0);
+    cam.setMode('followOrbit', { immediate: true });
+    let maxDevY = 0;
+    for (let i = 0; i < 30; i += 1) {
+      const bounceY = 0.55 + (i % 2 === 0 ? 0.08 : -0.08);
+      cam.setCarPose([5 + i * 0.2, bounceY, 0], 0);
+      cam.update(1 / 60);
+      maxDevY = Math.max(maxDevY, Math.abs(cam.getSnapshot().target[1] - 0.55));
+    }
+    expect(maxDevY).toBeLessThan(0.01);
+
+    // Pointer-drag pauses chase auto-recentering
+    cam.setCarPose([0, 0.55, 0], 0);
+    cam.setMode('chase', { immediate: true });
+    const thetaBefore = cam.getSnapshot().theta;
+    cam.setDragging(true);
+    expect(cam.dragging).toBe(true);
+    cam.setCarPose([1, 0.55, 0], 1.0);
+    cam.update(0.1, 0.1);
+    expect(cam.getSnapshot().theta).toBeCloseTo(thetaBefore, 5);
+
+    cam.setDragging(false);
+    cam.update(0.2, 0.2);
+    expect(Math.abs(cam.getSnapshot().theta - thetaBefore)).toBeGreaterThan(0.2);
+
+    // zoomAt shifts target toward off-center cursor point & ignores non-finite inputs
+    cam.setPreset('threeQuarter', { immediate: true });
+    const [bx, by, bz] = cam.getSnapshot().target;
+    cam.zoomAt(1100, 360, 0.65);
+    cam.update(0.5);
+    const [ax, ay, az] = cam.getSnapshot().target;
+    expect(Math.hypot(ax - bx, ay - by, az - bz)).toBeGreaterThan(0.05);
+
+    // Non-finite guards never poison camera state
+    cam.setCarPose([Number.NaN, Number.POSITIVE_INFINITY, 0], Number.NaN);
+    cam.orbitBy(Number.NaN, Number.NaN);
+    cam.zoomBy(Number.NaN);
+    cam.zoomAt(Number.NaN, 100, 0.8);
+    cam.panBy(Number.POSITIVE_INFINITY, Number.NaN);
+    cam.update(Number.NaN, Number.NaN);
+    const safeSnap = cam.getSnapshot();
+    expect(safeSnap.position.every(Number.isFinite)).toBe(true);
+    expect(safeSnap.target.every(Number.isFinite)).toBe(true);
+    expect(Number.isFinite(safeSnap.theta)).toBe(true);
+    expect(Number.isFinite(safeSnap.phi)).toBe(true);
+    expect(Number.isFinite(safeSnap.zoom)).toBe(true);
+
+    cam.dispose();
+  });
+
+  it('sampleStudioEnvCpu removes spurious +4 mip offset across roughness range while keeping +Y/-Y luminance ratio', async () => {
+    const gzBytes = await readFile(path.join(ASSETS_DIR, 'studio-env.bin'));
+    const parsed = parseStudioEnvBinary(await decompressGzipBytes(gzBytes));
+
+    const lumCheck = verifyStudioEnvLuminance(parsed);
+    expect(lumCheck.passed).toBe(true);
+    expect(lumCheck.ratio).toBeGreaterThan(30);
+
+    const sharpPlus = rec709Luminance(sampleStudioEnvCpu(parsed, [0, 1, 0], 0));
+    const sharpMinus = rec709Luminance(sampleStudioEnvCpu(parsed, [0, -1, 0], 0));
+    const midPlus = rec709Luminance(sampleStudioEnvCpu(parsed, [0, 1, 0], 0.21));
+    const roughPlus = rec709Luminance(sampleStudioEnvCpu(parsed, [0, 1, 0], 1.0));
+    const roughMinus = rec709Luminance(sampleStudioEnvCpu(parsed, [0, -1, 0], 1.0));
+
+    // Roughness = 0 matches peak sharpness (+Y/-Y ~= 41.7x)
+    expect(sharpPlus / Math.max(1e-6, sharpMinus)).toBeCloseTo(lumCheck.ratio, 3);
+    // Without the spurious +4 offset, roughness=0.21 samples mip 4 (blurred), strictly distinct from roughness=0 (mip 8)
+    expect(midPlus).not.toBeCloseTo(sharpPlus, 2);
+    // Roughness = 1.0 samples maximally blurred diffuse LOD 10 with much lower contrast than mirror roughness = 0
+    expect(roughPlus / Math.max(1e-6, roughMinus)).toBeLessThan(lumCheck.ratio * 0.5);
+
+    // Ensure createSceneLights helper builds & disposes cleanly standalone
+    const tracker = createLifecycleTracker();
+    const lights = createSceneLights(tracker);
+    const scene = new THREE.Scene();
+    lights.mount(scene);
+    expect(lights.key.parent).toBe(scene);
+    lights.dispose(tracker);
+    expect(lights.key.parent).toBeNull();
+    expect(tracker.getStats().leakCount).toBe(0);
   });
 });
 
