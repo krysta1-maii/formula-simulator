@@ -949,24 +949,39 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       }
     } else {
       if (!this.initData) throw new ProtocolException('E_NOT_READY', 'WASM instance is not initialized');
-      const tempId = `${this.initData.sessionId}:csv-export:${++this.replaySequence}`;
-      this.call(context.bindings, 'open_replay', false,
-        () => context.bindings.open_replay(context.handle, JSON.stringify({
+      // Export from the live ring via a read-only CBOR snapshot decoded inside a
+      // disposable scratch instance so the live handle's frameSeq & SharedArrayBuffer
+      // serial stay strictly 1:1 with zero side effects on live state.
+      const rawBytes = this.call(context.bindings, 'export_replay', false,
+        () => context.bindings.export_replay(context.handle, JSON.stringify({
+          appVersion: '0.8.0',
+          createdAt: '1970-01-01T00:00:00.000Z',
           source: 'live-ring',
-          sessionId: this.initData!.sessionId,
-          replaySessionId: tempId,
-          initialSampleIndex: null,
         })));
+      const scratchHandle = this.call(context.bindings, 'create_instance', false,
+        () => context.bindings.create_instance('{}', 500, 0, false));
       try {
-        series = this.readReplaySeriesForId(tempId, context);
-      } finally {
-        const closed = parseJson<{ bitwiseIdentical: boolean; ack: WasmAck }>(
-          this.call(context.bindings, 'close_replay', false,
-            () => context.bindings.close_replay(context.handle, tempId)),
+        const tempId = `${this.initData.sessionId}:csv-export:${++this.replaySequence}`;
+        this.call(context.bindings, 'open_replay_bytes', false,
+          () => context.bindings.open_replay_bytes(scratchHandle, JSON.stringify({
+            source: 'fs01replay',
+            sessionId: this.initData!.sessionId,
+            replaySessionId: tempId,
+            initialSampleIndex: null,
+          }), rawBytes));
+        const sampleCount = this.call(context.bindings, 'replay_sample_count', false,
+          () => context.bindings.replay_sample_count(scratchHandle, tempId));
+        const words = new Float64Array(sampleCount * TELEMETRY_SAMPLE_WORD_COUNT);
+        const meta = parseJson<Omit<ReplaySeriesData, 'words'>>(
+          this.call(context.bindings, 'read_replay_series', false,
+            () => context.bindings.read_replay_series(scratchHandle, tempId, words)),
         );
-        this.refreshInfo(context);
-        if (!closed.bitwiseIdentical) {
-          throw new ProtocolException('E_INTERNAL', 'CSV export replay close did not preserve live checkpoint');
+        series = { ...meta, words: words.buffer };
+      } finally {
+        try {
+          context.bindings.dispose(scratchHandle);
+        } catch {
+          // Best-effort cleanup of scratch handle.
         }
       }
     }

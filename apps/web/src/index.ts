@@ -10,4 +10,5 @@ export type { WasmSweepWorkerAdapterOptions } from './wasm/sweep-pool-adapter';
 export * from './persistence/defaults';
 export * from './persistence/storage';
 export * from './stores/workbench';
+export * from './replay/controller';
 export * from './export/poster';

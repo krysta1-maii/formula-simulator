@@ -23,6 +23,9 @@ import {
   type StorageLike,
 } from '../persistence/storage';
 import { exportEngineeringPoster, type PosterExportResult } from '../export/poster';
+import {
+  createReplayOscilloscopeController, type ReplayOscilloscopeController,
+} from '../replay/controller';
 
 export type LeftPanelTab = 'setup' | 'condition' | 'view';
 export type CornerIndex = 0 | 1 | 2 | 3;
@@ -525,6 +528,17 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     return false;
   }
 
+  const oscilloscope: ReplayOscilloscopeController = createReplayOscilloscopeController({
+    getClient: () => client,
+    getUnits: () => view().units,
+    getSetupLabel: () => `${spec().chassisPreset.toUpperCase()} · ${setup().tireCompound} · RH ${setup().rideHeightF}/${setup().rideHeightR}`,
+    getReplaySession: () => replaySession(),
+    setReplaySession,
+    setRunning,
+    pullLatestFrame,
+    showToast,
+  });
+
   function stepRenderLoop(nowMs: number): void {
     if (disposed) return;
     rafId = requestAnimationFrame(stepRenderLoop);
@@ -541,6 +555,10 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     }
 
     pullLatestFrame(false);
+    oscilloscope.drainFromBackend();
+    if (oscilloscopeOpen()) {
+      oscilloscope.renderFrame();
+    }
 
     if (renderer && !renderInFlight && hasFrame) {
       renderInFlight = true;
@@ -649,6 +667,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       await activeClient.setPlaybackRate(cfg.view.playbackRate);
     }
     workerReady = true;
+    oscilloscope.drainFromBackend();
     maybeFireShellReady();
     startLoop();
     return ready;
@@ -911,6 +930,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     await client.control('reset');
     renderer?.getFx()?.reset();
     pullLatestFrame(true);
+    oscilloscope.drainFromBackend();
     showToast('已重置实验状态');
   }
 
@@ -935,39 +955,44 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   async function stepFrame(direction: 'forward' | 'backward'): Promise<void> {
     if (!client || !client.isReady) return;
     if (direction === 'forward') {
-      if (replaySession()) {
-        await client.control('stepForward');
+      const active = replaySession();
+      if (active) {
+        if (active.sampleIndex < active.sampleCount - 1) {
+          const next = await client.seekReplay(active.replaySessionId, active.sampleIndex + 1);
+          setReplaySession(next);
+          pullLatestFrame(true);
+          oscilloscope.syncCursorFromWorkbench(next);
+        }
       } else {
         setRunning(false);
         await client.control('stepForward');
+        pullLatestFrame(true);
+        oscilloscope.drainFromBackend();
+        oscilloscope.syncCursorFromWorkbench(null);
       }
-      pullLatestFrame(true);
       return;
     }
     // Backward step (-10 ms) uses isolated live-ring replay session per Contract §9.3.
     let activeReplay = replaySession();
     if (!activeReplay) {
       setRunning(false);
+      oscilloscope.drainFromBackend();
       activeReplay = await client.openReplay({ source: 'live-ring', initialSampleIndex: null });
       setReplaySession(activeReplay);
     }
     if (activeReplay.sampleIndex > 0) {
-      await client.control('stepBackward');
-      const nextIdx = activeReplay.sampleIndex - 1;
-      setReplaySession({ ...activeReplay, sampleIndex: nextIdx });
+      const prev = await client.seekReplay(activeReplay.replaySessionId, activeReplay.sampleIndex - 1);
+      setReplaySession(prev);
+      pullLatestFrame(true);
+      oscilloscope.syncCursorFromWorkbench(prev);
+      return;
     }
     pullLatestFrame(true);
+    oscilloscope.syncCursorFromWorkbench(activeReplay);
   }
 
   async function closeReplay(): Promise<void> {
-    const active = replaySession();
-    if (!active || !client || !client.isReady) {
-      setReplaySession(null);
-      return;
-    }
-    await client.closeReplay(active.replaySessionId);
-    setReplaySession(null);
-    pullLatestFrame(true);
+    await oscilloscope.returnToLive();
   }
 
   // Configuration update actions.
@@ -1133,6 +1158,9 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     }
     if (patch.playbackRate !== undefined) {
       void setPlaybackRate(patch.playbackRate).catch(() => undefined);
+    }
+    if (patch.units !== undefined) {
+      oscilloscope.syncUnits(patch.units);
     }
     renderer?.applyView(next);
     if (patch.showLabels === false) {
@@ -1303,6 +1331,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     viewportResizeObserver = null;
     renderer?.dispose();
     renderer = null;
+    oscilloscope.dispose();
     const c = client;
     client = null;
     if (c) {
@@ -1339,9 +1368,13 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     tempPreset,
     // Self-test modal
     selfTestOpen, selfTestLoading, selfTestReport, selfTestError,
-    // R4-2 / R4-3 dock/modal placeholders
-    oscilloscopeOpen, setOscilloscopeOpen,
-    carpetPlotOpen, setCarpetPlotOpen,
+    // R4-2 Oscilloscope & R4-3 Carpet Plot dock/modal state
+    oscilloscopeOpen,
+    setOscilloscopeOpen,
+    toggleOscilloscope: () => setOscilloscopeOpen((prev) => !prev),
+    oscilloscope,
+    carpetPlotOpen,
+    setCarpetPlotOpen,
     // Layout & responsive panels
     viewportWidth, activeLeftTab, setActiveLeftTab,
     leftPanelOpen, setLeftPanelOpen, toggleLeftPanel,
@@ -1368,6 +1401,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     exportSetupJson, importSetupJson, exportScreenshot,
     // Verification / diagnostics helpers
     syncTelemetryFromBuffers,
+    captureSnapshot: () => (client && client.isReady ? client.captureSnapshot() : Promise.resolve(null)),
     getFullConfig,
     getBootMilestones: () => ({ ...bootMilestones }),
     getTelemetryTimingSummary,
@@ -1397,6 +1431,18 @@ export function getWorkbenchStore(): WorkbenchStore {
         getTelemetryTimingSummary: () => singletonStore!.getTelemetryTimingSummary(),
         getRendererStats: () => singletonStore!.getRendererStats(),
         exportScreenshot: (download = false) => singletonStore!.exportScreenshot(download),
+      };
+      (window as unknown as Record<string, unknown>).__FS01_OSC__ = {
+        controller: singletonStore.oscilloscope,
+        getPerfStats: () => singletonStore!.oscilloscope.getPerfStats(),
+        resetPerfStats: () => singletonStore!.oscilloscope.resetPerfStats(),
+        loadSyntheticSeries: (count?: number, pinBaseline?: boolean) =>
+          singletonStore!.oscilloscope.loadSyntheticSeriesForBenchmark(count, pinBaseline),
+        exportReplayFile: (format?: 'fs01replay' | 'csv', compression?: 'gzip' | 'none', download = false) =>
+          singletonStore!.oscilloscope.exportReplayFile(format, compression, download),
+        importReplayFile: (data: File | ArrayBuffer | Uint8Array) =>
+          singletonStore!.oscilloscope.importReplayFile(data),
+        captureSnapshot: () => singletonStore!.captureSnapshot(),
       };
     }
   }

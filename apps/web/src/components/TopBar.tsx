@@ -223,18 +223,23 @@ export function TopBar(props: TopBarProps) {
         <div class="topbar-actions">
           <button
             type="button"
-            id="btnOscPlaceholder"
-            class={s.oscilloscopeOpen() ? 'text-btn is-placeholder is-active' : 'text-btn is-placeholder'}
-            title="底部 GPU 示波坞（R4-2 扩展槽位）"
+            id="btnOscToggle"
+            class={s.oscilloscopeOpen() ? 'text-btn is-active' : 'text-btn'}
+            title="底部 100 Hz GPU 示波坞与 2×2 摩擦圆 (O)"
+            aria-controls="oscDock"
+            aria-expanded={s.oscilloscopeOpen()}
             aria-pressed={s.oscilloscopeOpen()}
-            onClick={() => {
-              const next = !s.oscilloscopeOpen();
-              s.setOscilloscopeOpen(next);
-              if (next) s.showToast('GPU 示波坞将于 R4-2 批次挂载此槽位');
-            }}
+            onClick={() => s.toggleOscilloscope()}
           >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 12h3.5l2.2-6 3.6 12 2.4-7.5 1.8 1.5H21" />
+            </svg>
             <span class="btn-label">示波坞</span>
-            <span class="placeholder-tag">R4-2</span>
+            <Show when={s.oscilloscope.sampleCount() > 0}>
+              <span class="osc-count-badge">
+                {s.oscilloscope.sourceMode() === 'file' ? 'FILE' : s.oscilloscope.sampleCount()}
+              </span>
+            </Show>
           </button>
 
           <button

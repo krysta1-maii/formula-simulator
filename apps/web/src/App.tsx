@@ -8,6 +8,7 @@ import { LeftPanel } from './components/LeftPanel';
 import { RightPanel } from './components/RightPanel';
 import { HealthBar } from './components/HealthBar';
 import { SelfTestModal } from './components/SelfTestModal';
+import { OscilloscopeDock } from './components/OscilloscopeDock';
 
 const NUMBER_CAMERA_PRESETS: readonly CameraPresetName[] = [
   'threeQuarter',
@@ -81,6 +82,9 @@ export default function App(props: AppProps = {}) {
       } else if (lower === 'x') {
         store.toggleXray();
         event.preventDefault();
+      } else if (lower === 'o') {
+        store.toggleOscilloscope();
+        event.preventDefault();
       } else if (lower === 'r') {
         if (event.shiftKey) {
           void store.resetSimulation();
@@ -103,11 +107,15 @@ export default function App(props: AppProps = {}) {
   });
 
   return (
-    <div class="workbench-root" data-layout={store.isMobileLayout() ? 'mobile' : store.isExclusivePanelLayout() ? 'exclusive' : 'desktop'}>
+    <div
+      class={store.oscilloscopeOpen() ? 'workbench-root has-osc-dock' : 'workbench-root'}
+      data-layout={store.isMobileLayout() ? 'mobile' : store.isExclusivePanelLayout() ? 'exclusive' : 'desktop'}
+    >
       <ViewportOverlay store={store} />
       <TopBar store={store} />
       <LeftPanel store={store} />
       <RightPanel store={store} />
+      <OscilloscopeDock store={store} />
       <HealthBar store={store} />
       <SelfTestModal store={store} />
 

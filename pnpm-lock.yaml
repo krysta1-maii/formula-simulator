@@ -184,6 +184,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@fs01/oscilloscope':
+        specifier: workspace:*
+        version: link:../../packages/oscilloscope
       '@fs01/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
@@ -227,6 +230,12 @@ importers:
       three:
         specifier: 0.180.0
         version: 0.180.0
+
+  packages/oscilloscope:
+    dependencies:
+      '@fs01/protocol':
+        specifier: workspace:*
+        version: link:../protocol
 
   packages/protocol: {}
 

@@ -1,0 +1,788 @@
+import { batch, createSignal } from 'solid-js';
+import {
+  TELEMETRY_SAMPLE_OFFSETS,
+  type LoadUnit, type PhysicsWorkerClient, type ReplayCompression, type ReplayExportFormat,
+  type ReplayExportResult, type ReplaySeriesData, type ReplaySessionInfo,
+} from '@fs01/protocol';
+import {
+  FrictionCirclesRenderer, OSCILLOSCOPE_CAPACITY, OSCILLOSCOPE_SAMPLE_STRIDE,
+  OscilloscopeSeries, WaveformRenderer, computeSeriesSummary, computeSummaryDelta,
+  type ChannelCursorReadout, type CursorChangeSource, type FrictionCirclesStateSnapshot,
+  type OscilloscopeChannelGroupId, type OscilloscopePerfStats, type SeriesSummary,
+  type SeriesSummaryDelta, type WaveformViewportSnapshot,
+} from '@fs01/oscilloscope';
+
+export interface PinnedBaselineA {
+  readonly label: string;
+  readonly pinnedAtIso: string;
+  readonly sampleCount: number;
+  readonly durationSec: number;
+  readonly series: OscilloscopeSeries;
+  readonly summary: SeriesSummary | null;
+}
+
+export interface ReplayControllerHost {
+  getClient(): PhysicsWorkerClient | null;
+  getUnits(): LoadUnit;
+  getSetupLabel(): string;
+  getReplaySession(): ReplaySessionInfo | null;
+  setReplaySession(info: ReplaySessionInfo | null): void;
+  setRunning(running: boolean): void;
+  pullLatestFrame(forceSync?: boolean): boolean;
+  showToast(message: string, durationMs?: number): void;
+}
+
+export interface ReplayImportResult {
+  readonly session: ReplaySessionInfo;
+  readonly series: ReplaySeriesData;
+}
+
+const SUMMARY_REFRESH_INTERVAL_MS = 160;
+const FRICTION_SNAPSHOT_INTERVAL_MS = 80;
+
+export function createReplayOscilloscopeController(host: ReplayControllerHost) {
+  const liveSeries = new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY);
+  const fileSeries = new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY);
+
+  // Reactive UI signals for OscilloscopeDock.tsx.
+  const [channelGroup, setChannelGroupSignal] = createSignal<OscilloscopeChannelGroupId>('loads');
+  const [sampleCount, setSampleCount] = createSignal(0);
+  const [durationSec, setDurationSec] = createSignal(0);
+  const [totalDropped, setTotalDropped] = createSignal(0);
+  const [sourceMode, setSourceMode] = createSignal<'live' | 'file'>('live');
+  const [cursorIndex, setCursorIndexSignal] = createSignal<number | null>(null);
+  const [cursorTimeSec, setCursorTimeSec] = createSignal<number | null>(null);
+  const [hoverIndex, setHoverIndex] = createSignal<number | null>(null);
+  const [cursorReadout, setCursorReadout] = createSignal<ChannelCursorReadout | null>(null);
+  const [viewport, setViewport] = createSignal<WaveformViewportSnapshot | null>(null);
+  const [activeSummary, setActiveSummary] = createSignal<SeriesSummary | null>(null);
+  const [baselineA, setBaselineA] = createSignal<PinnedBaselineA | null>(null);
+  const [compareEnabled, setCompareEnabledSignal] = createSignal(true);
+  const [summaryDelta, setSummaryDelta] = createSignal<SeriesSummaryDelta | null>(null);
+  const [frictionState, setFrictionState] = createSignal<FrictionCirclesStateSnapshot | null>(null);
+  const [fileSeriesMeta, setFileSeriesMeta] = createSignal<Omit<ReplaySeriesData, 'words'> | null>(null);
+  const [busyIo, setBusyIo] = createSignal(false);
+
+  // WebGL2 renderers (mounted lazily when OscilloscopeDock mounts).
+  let waveformRenderer: WaveformRenderer | null = null;
+  let frictionRenderer: FrictionCirclesRenderer | null = null;
+  let waveformResizeObserver: ResizeObserver | null = null;
+  let frictionResizeObserver: ResizeObserver | null = null;
+
+  // Coalesced latest-request-wins seek state for 60+ Hz drag scrubbing.
+  let seekInFlight = false;
+  let pendingSeekIndex: number | null = null;
+  let seekEpoch = 0;
+
+  // Throttle heavy KPI / HUD snapshot recalculation while streaming live.
+  let lastSummaryMs = 0;
+  let lastFrictionSnapshotMs = 0;
+  let lastSummaryVersion = -1;
+  let lastSyncedUnits: LoadUnit = host.getUnits();
+  let disposed = false;
+
+  const activeSeries = (): OscilloscopeSeries =>
+    sourceMode() === 'file' ? fileSeries : liveSeries;
+
+  const effectiveBaselineSeries = (): OscilloscopeSeries | null =>
+    compareEnabled() ? (baselineA()?.series ?? null) : null;
+
+  function recomputeSummary(force = false): void {
+    const series = activeSeries();
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!force && series.version === lastSummaryVersion) return;
+    if (!force && now - lastSummaryMs < SUMMARY_REFRESH_INTERVAL_MS) return;
+    lastSummaryMs = now;
+    lastSummaryVersion = series.version;
+
+    const sum = computeSeriesSummary(series);
+    const pin = baselineA();
+    const delta = pin?.summary && sum ? computeSummaryDelta(pin.summary, sum) : null;
+    batch(() => {
+      setActiveSummary(sum);
+      setSummaryDelta(delta);
+    });
+  }
+
+  function refreshCursorReadout(indexOverride?: number | null): void {
+    const series = activeSeries();
+    const idx = indexOverride !== undefined
+      ? indexOverride
+      : (hoverIndex() ?? cursorIndex() ?? (series.count > 0 ? series.count - 1 : null));
+    if (idx === null || series.count === 0) {
+      setCursorReadout(null);
+      return;
+    }
+    const clamped = Math.max(0, Math.min(series.count - 1, idx));
+    const readout = series.getChannelReadoutAt(
+      channelGroup(),
+      clamped,
+      host.getUnits(),
+      effectiveBaselineSeries(),
+    );
+    setCursorReadout(readout);
+  }
+
+  function syncFrictionFromSeriesIndex(index: number, rebuildTrail: boolean): void {
+    if (!frictionRenderer) return;
+    const series = activeSeries();
+    if (series.count === 0) return;
+    const clamped = Math.max(0, Math.min(series.count - 1, index));
+    frictionRenderer.updateFromSeriesIndex(series, clamped, { rebuildTrail });
+    setFrictionState(frictionRenderer.getStateSnapshot());
+  }
+
+  function bindSeriesToWaveform(): void {
+    if (!waveformRenderer) return;
+    waveformRenderer.setSeries(activeSeries(), effectiveBaselineSeries());
+    setViewport(waveformRenderer.getViewportSnapshot());
+  }
+
+  function syncSeriesStats(): void {
+    const series = activeSeries();
+    batch(() => {
+      setSampleCount(series.count);
+      setDurationSec(series.durationSec);
+    });
+  }
+
+  /**
+   * Drains lossless 100 Hz telemetry samples from PhysicsWorkerClient into the live ring.
+   * Called on every rAF tick regardless of whether the dock is open (zero drops at 0.05x-2x).
+   */
+  function drainFromBackend(): number {
+    const client = host.getClient();
+    if (!client || !client.isReady) return 0;
+    const batchData = client.drainTelemetrySamples();
+    if (!batchData) return 0;
+
+    if (batchData.droppedCount > 0) {
+      setTotalDropped((prev) => prev + batchData.droppedCount);
+    }
+    liveSeries.appendBatch(batchData.words, batchData.sampleCount, batchData.reset);
+
+    if (sourceMode() === 'live') {
+      syncSeriesStats();
+      if (batchData.reset) {
+        frictionRenderer?.clearTrails();
+        waveformRenderer?.resetView();
+      }
+      if (frictionRenderer && liveSeries.count > 0 && cursorIndex() === null) {
+        // Push newly arrived samples into the 2x2 breathing friction circle trail cleanly.
+        const startIdx = Math.max(0, liveSeries.count - Math.min(batchData.sampleCount, 60));
+        for (let i = startIdx; i < liveSeries.count; i += 1) {
+          frictionRenderer.updateFromSeriesIndex(liveSeries, i, { rebuildTrail: false });
+        }
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (now - lastFrictionSnapshotMs >= FRICTION_SNAPSHOT_INTERVAL_MS) {
+          lastFrictionSnapshotMs = now;
+          setFrictionState(frictionRenderer.getStateSnapshot());
+        }
+      }
+      recomputeSummary(batchData.reset);
+      if (cursorIndex() === null && hoverIndex() === null && liveSeries.count > 0) {
+        refreshCursorReadout(liveSeries.count - 1);
+      }
+    }
+    return batchData.sampleCount;
+  }
+
+  /**
+   * Latest-request-wins coalesced Worker seek for 60+ Hz bidirectional cursor scrubbing.
+   */
+  function scheduleWorkerSeek(targetIndex: number): void {
+    pendingSeekIndex = targetIndex;
+    if (seekInFlight) return;
+    const myEpoch = seekEpoch;
+    seekInFlight = true;
+    void (async () => {
+      try {
+        while (pendingSeekIndex !== null && !disposed && myEpoch === seekEpoch) {
+          const nextIdx = pendingSeekIndex;
+          pendingSeekIndex = null;
+          const client = host.getClient();
+          if (!client || !client.isReady) break;
+
+          let session = host.getReplaySession();
+          if (!session) {
+            // Open isolated live-ring replay directly at the scrubbed sample index.
+            host.setRunning(false);
+            session = await client.openReplay({
+              source: 'live-ring',
+              initialSampleIndex: nextIdx,
+            });
+            if (disposed || myEpoch !== seekEpoch) break;
+            host.setReplaySession(session);
+            host.pullLatestFrame(true);
+            continue;
+          }
+
+          const clampedIdx = Math.max(0, Math.min(session.sampleCount - 1, nextIdx));
+          const updated = await client.seekReplay(session.replaySessionId, clampedIdx);
+          if (disposed || myEpoch !== seekEpoch) break;
+          host.setReplaySession(updated);
+          host.pullLatestFrame(true);
+        }
+      } catch (error) {
+        if (!disposed && myEpoch === seekEpoch) {
+          const msg = error instanceof Error ? error.message : String(error);
+          host.showToast(`回放定位失败：${msg}`);
+        }
+      } finally {
+        seekInFlight = false;
+      }
+    })();
+  }
+
+  /** Moves cursor programmatically or from user drag and triggers coalesced 3D pose scrub. */
+  function scrubToIndex(sampleIndex: number, syncWorker = true): void {
+    const series = activeSeries();
+    if (series.count === 0) return;
+    const clamped = Math.max(0, Math.min(series.count - 1, Math.round(sampleIndex)));
+    const tSec = series.getTimeAt(clamped);
+    batch(() => {
+      setCursorIndexSignal(clamped);
+      setCursorTimeSec(tSec);
+    });
+    waveformRenderer?.setCursorIndex(clamped, true);
+    refreshCursorReadout(clamped);
+    syncFrictionFromSeriesIndex(clamped, true);
+    if (syncWorker) {
+      scheduleWorkerSeek(clamped);
+    }
+  }
+
+  /** Called by workbenchStore when TopBar ±10ms step moves the active replay/live sample. */
+  function syncCursorFromWorkbench(session: ReplaySessionInfo | null): void {
+    if (session) {
+      const series = activeSeries();
+      const clamped = series.count > 0
+        ? Math.max(0, Math.min(series.count - 1, session.sampleIndex))
+        : session.sampleIndex;
+      batch(() => {
+        setCursorIndexSignal(clamped);
+        setCursorTimeSec(session.t);
+      });
+      waveformRenderer?.setCursorIndex(clamped, true);
+      refreshCursorReadout(clamped);
+      syncFrictionFromSeriesIndex(clamped, true);
+      return;
+    }
+    // Live stepForward without replay session: place cursor on latest live sample.
+    if (sourceMode() === 'live' && liveSeries.count > 0) {
+      const latestIdx = liveSeries.count - 1;
+      batch(() => {
+        setCursorIndexSignal(latestIdx);
+        setCursorTimeSec(liveSeries.getTimeAt(latestIdx));
+      });
+      waveformRenderer?.setCursorIndex(latestIdx, false);
+      refreshCursorReadout(latestIdx);
+      syncFrictionFromSeriesIndex(latestIdx, false);
+    }
+  }
+
+  /** Exits replay/file inspection and returns cleanly to live streaming with zero pollution. */
+  async function returnToLive(): Promise<void> {
+    seekEpoch += 1;
+    pendingSeekIndex = null;
+    const client = host.getClient();
+    const session = host.getReplaySession();
+    if (session && client && client.isReady) {
+      await client.closeReplay(session.replaySessionId);
+      host.setReplaySession(null);
+      host.pullLatestFrame(true);
+    }
+    batch(() => {
+      setSourceMode('live');
+      setFileSeriesMeta(null);
+      setCursorIndexSignal(null);
+      setCursorTimeSec(null);
+      setHoverIndex(null);
+    });
+    lastSummaryVersion = -1;
+    syncSeriesStats();
+    bindSeriesToWaveform();
+    waveformRenderer?.setCursorIndex(null, false);
+    waveformRenderer?.resetView();
+    if (liveSeries.count > 0) {
+      syncFrictionFromSeriesIndex(liveSeries.count - 1, true);
+      refreshCursorReadout(liveSeries.count - 1);
+    } else {
+      frictionRenderer?.clearTrails();
+      setCursorReadout(null);
+    }
+    recomputeSummary(true);
+  }
+
+  /** Pins the current active series as Baseline A for A/B waveform & KPI delta comparison. */
+  function pinBaselineA(label?: string): PinnedBaselineA | null {
+    const series = activeSeries();
+    if (series.count === 0) {
+      host.showToast('当前示波缓冲为空，无法固定基线 A');
+      return null;
+    }
+    const snapshot = series.cloneSnapshot();
+    const summary = computeSeriesSummary(snapshot);
+    const pinned: PinnedBaselineA = {
+      label: label ?? host.getSetupLabel(),
+      pinnedAtIso: new Date().toISOString(),
+      sampleCount: snapshot.count,
+      durationSec: snapshot.durationSec,
+      series: snapshot,
+      summary,
+    };
+    const curSum = computeSeriesSummary(series);
+    batch(() => {
+      setBaselineA(pinned);
+      setCompareEnabledSignal(true);
+      setActiveSummary(curSum);
+      setSummaryDelta(pinned.summary && curSum ? computeSummaryDelta(pinned.summary, curSum) : null);
+    });
+    waveformRenderer?.setBaselineSeries(snapshot);
+    refreshCursorReadout();
+    host.showToast(`已固定基线 A（${snapshot.count} 帧）`);
+    return pinned;
+  }
+
+  function clearBaselineA(): void {
+    batch(() => {
+      setBaselineA(null);
+      setSummaryDelta(null);
+    });
+    waveformRenderer?.setBaselineSeries(null);
+    refreshCursorReadout();
+    host.showToast('已清除基线 A');
+  }
+
+  function setCompareEnabled(enabled: boolean): void {
+    setCompareEnabledSignal(enabled);
+    waveformRenderer?.setBaselineSeries(enabled ? (baselineA()?.series ?? null) : null);
+    refreshCursorReadout();
+  }
+
+  function setChannelGroup(group: OscilloscopeChannelGroupId): void {
+    setChannelGroupSignal(group);
+    waveformRenderer?.setChannelGroup(group);
+    if (waveformRenderer) setViewport(waveformRenderer.getViewportSnapshot());
+    refreshCursorReadout();
+  }
+
+  function syncUnits(units: LoadUnit): void {
+    if (units === lastSyncedUnits) return;
+    lastSyncedUnits = units;
+    waveformRenderer?.setUnits(units);
+    if (waveformRenderer) setViewport(waveformRenderer.getViewportSnapshot());
+    refreshCursorReadout();
+  }
+
+  function zoomIn(): void {
+    waveformRenderer?.zoomIn();
+    if (waveformRenderer) setViewport(waveformRenderer.getViewportSnapshot());
+  }
+
+  function zoomOut(): void {
+    waveformRenderer?.zoomOut();
+    if (waveformRenderer) setViewport(waveformRenderer.getViewportSnapshot());
+  }
+
+  function resetView(): void {
+    waveformRenderer?.resetView();
+    if (waveformRenderer) setViewport(waveformRenderer.getViewportSnapshot());
+  }
+
+  /**
+   * Worker-async `.fs01replay` (gzip or raw) / `.csv` export using Transferable (R4-G07).
+   */
+  async function exportReplayFile(
+    format: ReplayExportFormat = 'fs01replay',
+    compression: ReplayCompression = format === 'csv' ? 'none' : 'gzip',
+    triggerDownload = true,
+  ): Promise<ReplayExportResult> {
+    const client = host.getClient();
+    if (!client || !client.isReady) {
+      throw new Error('物理引擎尚未就绪');
+    }
+    setBusyIo(true);
+    try {
+      const session = host.getReplaySession();
+      const useActiveReplay = session !== null && session.source === 'fs01replay';
+      const result = await client.exportReplay({
+        format,
+        compression,
+        source: useActiveReplay ? 'active-replay' : 'live-ring',
+        replaySessionId: useActiveReplay ? session.replaySessionId : null,
+      });
+      if (triggerDownload && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof document !== 'undefined') {
+        const blob = new Blob([result.data], { type: result.mimeType });
+        const url = URL.createObjectURL(blob);
+        try {
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = result.suggestedFileName;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+        } finally {
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+      }
+      const kb = (result.byteLength / 1024).toFixed(1);
+      host.showToast(`已导出 ${result.suggestedFileName}（${result.sampleCount} 帧 · ${kb} KiB）`);
+      return result;
+    } finally {
+      setBusyIo(false);
+    }
+  }
+
+  /**
+   * Worker-async `.fs01replay` (raw or gzip) import with zero live simulation pollution (R4-G07).
+   */
+  async function importReplayFile(
+    input: File | ArrayBuffer | Uint8Array,
+    expected?: { physicsConfigHash?: string | null; experimentConfigHash?: string | null },
+  ): Promise<ReplayImportResult> {
+    const client = host.getClient();
+    if (!client || !client.isReady) {
+      throw new Error('物理引擎尚未就绪');
+    }
+    setBusyIo(true);
+    seekEpoch += 1;
+    pendingSeekIndex = null;
+    try {
+      // Close any existing replay session cleanly before opening the external file.
+      const prevSession = host.getReplaySession();
+      if (prevSession) {
+        await client.closeReplay(prevSession.replaySessionId);
+        host.setReplaySession(null);
+      }
+
+      let transferBuffer: ArrayBuffer;
+      if (input instanceof ArrayBuffer) {
+        transferBuffer = input.slice(0);
+      } else if (input instanceof Uint8Array) {
+        const copy = new Uint8Array(input.byteLength);
+        copy.set(input);
+        transferBuffer = copy.buffer;
+      } else {
+        transferBuffer = await input.arrayBuffer();
+      }
+
+      host.setRunning(false);
+      const session = await client.openReplay({
+        source: 'fs01replay',
+        data: transferBuffer,
+        expectedPhysicsConfigHash: expected?.physicsConfigHash ?? null,
+        expectedExperimentConfigHash: expected?.experimentConfigHash ?? null,
+      });
+      const seriesData = await client.readReplaySeries(session.replaySessionId);
+      const packedWords = new Float64Array(seriesData.words);
+      fileSeries.loadSeries(packedWords, seriesData.sampleCount);
+
+      const { words: _discardWords, ...meta } = seriesData;
+      host.setReplaySession(session);
+      host.pullLatestFrame(true);
+
+      batch(() => {
+        setSourceMode('file');
+        setFileSeriesMeta(meta);
+        setCursorIndexSignal(session.sampleIndex);
+        setCursorTimeSec(session.t);
+        setHoverIndex(null);
+      });
+      lastSummaryVersion = -1;
+      syncSeriesStats();
+      bindSeriesToWaveform();
+      waveformRenderer?.resetView();
+      waveformRenderer?.setCursorIndex(session.sampleIndex, true);
+      syncFrictionFromSeriesIndex(session.sampleIndex, true);
+      refreshCursorReadout(session.sampleIndex);
+      recomputeSummary(true);
+
+      host.showToast(`已载入回放文件（${seriesData.sampleCount} 帧 · ${(seriesData.sampleCount / 100).toFixed(2)} s）`);
+      return { session, series: seriesData };
+    } finally {
+      setBusyIo(false);
+    }
+  }
+
+  /** Mounts the WebGL2 waveform canvas and attaches interaction + ResizeObserver. */
+  function mountWaveformCanvas(canvas: HTMLCanvasElement): () => void {
+    unmountWaveformCanvas();
+    const renderer = new WaveformRenderer(canvas, {
+      capacity: OSCILLOSCOPE_CAPACITY,
+      channelGroup: channelGroup(),
+      units: host.getUnits(),
+      onCursorChange: (idx: number | null, _timeSec: number | null, source: CursorChangeSource) => {
+        if (idx === null) {
+          setCursorIndexSignal(null);
+          setCursorTimeSec(null);
+          refreshCursorReadout();
+          return;
+        }
+        const syncWorker = source === 'pointer' || source === 'drag' || source === 'keyboard';
+        scrubToIndex(idx, syncWorker);
+      },
+      onHoverChange: (idx: number | null) => {
+        setHoverIndex(idx);
+        refreshCursorReadout(idx);
+      },
+      onViewportChange: (vp: WaveformViewportSnapshot) => {
+        setViewport(vp);
+      },
+    });
+    waveformRenderer = renderer;
+    const rect = canvas.getBoundingClientRect();
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    renderer.resize(Math.max(200, Math.round(rect.width || 640)), Math.max(100, Math.round(rect.height || 180)), dpr);
+    renderer.setSeries(activeSeries(), effectiveBaselineSeries());
+    renderer.attachInteraction(canvas);
+    const cur = cursorIndex();
+    if (cur !== null) renderer.setCursorIndex(cur, true);
+    renderer.render();
+    setViewport(renderer.getViewportSnapshot());
+
+    if (typeof ResizeObserver !== 'undefined') {
+      waveformResizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry || !waveformRenderer) return;
+        const w = Math.max(120, Math.round(entry.contentRect.width));
+        const h = Math.max(80, Math.round(entry.contentRect.height));
+        const curDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+        waveformRenderer.resize(w, h, curDpr);
+        waveformRenderer.render();
+        setViewport(waveformRenderer.getViewportSnapshot());
+      });
+      waveformResizeObserver.observe(canvas);
+    }
+
+    return () => unmountWaveformCanvas();
+  }
+
+  function unmountWaveformCanvas(): void {
+    waveformResizeObserver?.disconnect();
+    waveformResizeObserver = null;
+    if (waveformRenderer) {
+      waveformRenderer.detachInteraction();
+      waveformRenderer.dispose();
+      waveformRenderer = null;
+    }
+  }
+
+  /** Mounts the WebGL2 2×2 breathing friction circles canvas. */
+  function mountFrictionCanvas(canvas: HTMLCanvasElement): () => void {
+    unmountFrictionCanvas();
+    const renderer = new FrictionCirclesRenderer(canvas);
+    frictionRenderer = renderer;
+    const rect = canvas.getBoundingClientRect();
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    renderer.resize(Math.max(120, Math.round(rect.width || 220)), Math.max(120, Math.round(rect.height || 180)), dpr);
+    const series = activeSeries();
+    if (series.count > 0) {
+      const idx = cursorIndex() ?? (series.count - 1);
+      renderer.updateFromSeriesIndex(series, idx, { rebuildTrail: true });
+    }
+    renderer.render();
+    setFrictionState(renderer.getStateSnapshot());
+
+    if (typeof ResizeObserver !== 'undefined') {
+      frictionResizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry || !frictionRenderer) return;
+        const w = Math.max(100, Math.round(entry.contentRect.width));
+        const h = Math.max(100, Math.round(entry.contentRect.height));
+        const curDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+        frictionRenderer.resize(w, h, curDpr);
+        frictionRenderer.render();
+      });
+      frictionResizeObserver.observe(canvas);
+    }
+
+    return () => unmountFrictionCanvas();
+  }
+
+  function unmountFrictionCanvas(): void {
+    frictionResizeObserver?.disconnect();
+    frictionResizeObserver = null;
+    if (frictionRenderer) {
+      frictionRenderer.dispose();
+      frictionRenderer = null;
+    }
+  }
+
+  /** Renders active GPU canvases once per rAF when the dock is visible. */
+  function renderFrame(): void {
+    syncUnits(host.getUnits());
+    waveformRenderer?.render();
+    frictionRenderer?.render();
+  }
+
+  /**
+   * Deterministic full-buffer stress loader (for automated R4-2 6,000-frame A/B verification).
+   * Populates the live oscilloscope series with `count` physically plausible 100 Hz samples
+   * without mutating the live WASM physics state.
+   */
+  function loadSyntheticSeriesForBenchmark(count: number = OSCILLOSCOPE_CAPACITY, pinBaseline = true): number {
+    const n = Math.max(1, Math.min(OSCILLOSCOPE_CAPACITY, Math.trunc(count)));
+    const words = new Float64Array(n * OSCILLOSCOPE_SAMPLE_STRIDE);
+    for (let i = 0; i < n; i += 1) {
+      const off = i * OSCILLOSCOPE_SAMPLE_STRIDE;
+      const t = i * 0.01;
+      const w1 = Math.sin(t * 2.4);
+      const w2 = Math.cos(t * 1.7);
+      const w3 = Math.sin(t * 5.2) * 0.35;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.sample_seq] = i + 1;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.t] = t;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.step_count] = i * 5;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.segment] = 0;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.flags] = (i % 400 >= 120 && i % 400 < 126) ? 1 : 0;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.heave_mm] = -4.5 + w1 * 3.8 + w3;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.pitch_deg] = -0.35 + w2 * 0.85;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.roll_deg] = w1 * 1.45;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.rh_f_mm] = 27.0 + w2 * 4.2;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.rh_r_mm] = 42.0 - w2 * 4.5;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.pos_x_m] = i * 0.55;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.pos_z_m] = Math.sin(t * 0.35) * 4.0;
+      for (let c = 0; c < 4; c += 1) {
+        const side = c % 2 === 0 ? -1 : 1;
+        const front = c < 2 ? 1 : -1;
+        const fz = 2250 + front * w2 * 480 + side * w1 * 620 + w3 * 120;
+        const fMax = fz * 1.48;
+        const fx = front * w2 * 950;
+        const fy = w1 * 1450;
+        const usage = fMax > 1 ? Math.hypot(fx, fy) / fMax : 0;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.loads + c] = fz;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.road_mm + c] = w3 * 8;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.travel_mm + c] = 8 + w1 * 5 * side;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.rem_gap_mm + c] = Math.max(2, 24 - Math.abs(w1 * 12));
+        words[off + TELEMETRY_SAMPLE_OFFSETS.spring_f + c] = fz * 0.78;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.damper_f + c] = w3 * 420;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.arb_f + c] = side * w1 * 360;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.bump_f + c] = 0;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.wheel_kph + c] = 200 + w2 * 45;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.tire_fx + c] = fx;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.tire_fy + c] = fy;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.tire_fmax + c] = fMax;
+        words[off + TELEMETRY_SAMPLE_OFFSETS.tire_usage + c] = usage;
+      }
+      words[off + TELEMETRY_SAMPLE_OFFSETS.speed_kph] = 200 + w2 * 45;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.accel_long_g] = w2 * 1.8;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.accel_lat_g] = w1 * 2.4;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.yaw_rate_deg] = w1 * 18;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.understeer_deg] = w1 * 0.8;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.steer_deg] = w1 * 3.5;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.downforce_n] = 4800 + w2 * 1400;
+      words[off + TELEMETRY_SAMPLE_OFFSETS.drag_n] = 1550 + w2 * 420;
+    }
+
+    liveSeries.loadSeries(words, n);
+    if (pinBaseline) {
+      // Shift baseline A slightly so A vs B delta is visibly distinct.
+      const baseWords = new Float64Array(words);
+      for (let i = 0; i < n; i += 1) {
+        const off = i * OSCILLOSCOPE_SAMPLE_STRIDE;
+        baseWords[off + TELEMETRY_SAMPLE_OFFSETS.rh_f_mm] = words[off + TELEMETRY_SAMPLE_OFFSETS.rh_f_mm]! + 1.5;
+        for (let c = 0; c < 4; c += 1) {
+          baseWords[off + TELEMETRY_SAMPLE_OFFSETS.loads + c] =
+            words[off + TELEMETRY_SAMPLE_OFFSETS.loads + c]! * 0.96;
+        }
+      }
+      const baseSeries = new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY);
+      baseSeries.loadSeries(baseWords, n);
+      const baseSum = computeSeriesSummary(baseSeries);
+      setBaselineA({
+        label: 'Benchmark Baseline A',
+        pinnedAtIso: new Date().toISOString(),
+        sampleCount: baseSeries.count,
+        durationSec: baseSeries.durationSec,
+        series: baseSeries,
+        summary: baseSum,
+      });
+      setCompareEnabledSignal(true);
+    }
+    setSourceMode('live');
+    lastSummaryVersion = -1;
+    syncSeriesStats();
+    bindSeriesToWaveform();
+    waveformRenderer?.resetView();
+    syncFrictionFromSeriesIndex(n - 1, true);
+    refreshCursorReadout(n - 1);
+    recomputeSummary(true);
+    renderFrame();
+    return n;
+  }
+
+  function getPerfStats(): {
+    waveform: OscilloscopePerfStats | null;
+    friction: OscilloscopePerfStats | null;
+  } {
+    return {
+      waveform: waveformRenderer?.getPerfStats() ?? null,
+      friction: frictionRenderer?.getPerfStats() ?? null,
+    };
+  }
+
+  function resetPerfStats(): void {
+    waveformRenderer?.resetPerfStats();
+    frictionRenderer?.resetPerfStats();
+  }
+
+  function dispose(): void {
+    disposed = true;
+    seekEpoch += 1;
+    pendingSeekIndex = null;
+    unmountWaveformCanvas();
+    unmountFrictionCanvas();
+  }
+
+  return {
+    // Reactive accessors
+    channelGroup,
+    sampleCount,
+    durationSec,
+    totalDropped,
+    sourceMode,
+    cursorIndex,
+    cursorTimeSec,
+    hoverIndex,
+    cursorReadout,
+    viewport,
+    activeSummary,
+    baselineA,
+    compareEnabled,
+    summaryDelta,
+    frictionState,
+    fileSeriesMeta,
+    busyIo,
+    // Series & renderer accessors
+    getLiveSeries: () => liveSeries,
+    getActiveSeries: activeSeries,
+    getWaveformRenderer: () => waveformRenderer,
+    getFrictionRenderer: () => frictionRenderer,
+    // Actions
+    drainFromBackend,
+    renderFrame,
+    mountWaveformCanvas,
+    unmountWaveformCanvas,
+    mountFrictionCanvas,
+    unmountFrictionCanvas,
+    setChannelGroup,
+    syncUnits,
+    zoomIn,
+    zoomOut,
+    resetView,
+    scrubToIndex,
+    syncCursorFromWorkbench,
+    returnToLive,
+    pinBaselineA,
+    clearBaselineA,
+    setCompareEnabled,
+    exportReplayFile,
+    importReplayFile,
+    loadSyntheticSeriesForBenchmark,
+    getPerfStats,
+    resetPerfStats,
+    dispose,
+  };
+}
+
+export type ReplayOscilloscopeController = ReturnType<typeof createReplayOscilloscopeController>;

@@ -1692,6 +1692,9 @@ fn validate_decoded_timeline(
             ) {
                 (Some(rt), Some(inp)) => spec_bits_eq(&rt, &inp),
                 (None, None) => true,
+                (None, Some(inp)) => {
+                    !inp.r#loop && sample.snapshot.t >= inp.start_time + inp.duration
+                }
                 _ => false,
             };
             if !matches_spec {
@@ -1911,4 +1914,36 @@ pub fn write_input_events_json(w: &mut JsonWriter, events: &[InputTimelineEvent]
         w.end_obj();
     }
     w.end_arr();
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::instance::SimInstance;
+
+    #[test]
+    fn non_looping_reset_maneuver_round_trips_after_completion() {
+        let mut inst = SimInstance::from_json_with_replay("{}", 500, 0, true).expect("create instance");
+        inst.configure(
+            r#"{"condition":{"venue":"provingGround","regime":"cruise","speedKph":200,"speedHold":false,"slope":0,"bank":0}}"#,
+            0.0,
+            0.0,
+        )
+        .expect("configure cruise");
+        inst.set_input(
+            r#"{"steerDeg":0,"throttle":0,"brake":0,"excitationLoop":false,"excitation":{"kind":"heavyBrake","startTime":null,"duration":4.5,"loop":false,"loopMode":"reset","cycleCount":1,"params":{"brakePeak":0.345}}}"#,
+        )
+        .expect("set heavyBrake input");
+        // Advance past duration (4.5s) + maneuver tail (0.4s) so sim.excitation clears naturally.
+        inst.step(2600).expect("step past maneuver completion");
+        let bytes = inst.export_replay(None).expect("export replay");
+        let opened = inst
+            .open_replay_bytes(
+                r#"{"source":"fs01replay","sessionId":"test","replaySessionId":"hb-done","initialSampleIndex":null}"#,
+                &bytes,
+            )
+            .expect("re-open completed non-looping reset maneuver replay");
+        assert!(opened.contains(r#""sampleCount":521"#));
+        let closed = inst.close_replay("hb-done").expect("close replay");
+        assert!(closed.contains(r#""bitwiseIdentical":true"#));
+    }
 }
