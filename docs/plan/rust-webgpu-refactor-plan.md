@@ -212,6 +212,8 @@ flowchart LR
 
 ### 阶段 R3：Three.js WebGPU / TSL 次世代渲染引擎与 GPU 变形（`packages/renderer`）
 
+**施工状态**：R3-1 ~ R3-4 初版已交付（见 [`r3-renderer-stage-report.md`](r3-renderer-stage-report.md)），经独立全面审阅（见 [`../review/r3/r3-review-2026-12-01.md`](../review/r3/r3-review-2026-12-01.md)）判定有条件阻塞（`NO-GO for R4`），当前正按 [`r3.1-remediation-plan.md`](r3.1-remediation-plan.md) 执行 `R3.1-1` ～ `R3.1-6` 审阅整改与门禁收口。
+
 **阶段目标**：升级至 Three.js r170+ `WebGPURenderer`（自动回退 WebGL2），消费 R2 受控资产清零客户端启动烘焙，用 GPU 着色器接管参数化底盘变形与扭杆检扭，通过合批压降 Draw Calls，并落地次世代工业数字孪生光影与物理特效。
 
 | 批次 | 工作内容 | 涉及主要模块 | 出口验收门禁 |
