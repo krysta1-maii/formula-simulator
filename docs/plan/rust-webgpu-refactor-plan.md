@@ -4,7 +4,7 @@
 | --- | --- |
 | 基线版本 | `0.8.0`（提交 `3ef35ad` 物理/造型真值基线）；当前已完成 `R0`、`R1`、`R1.1` 与 `R2` 全门禁收敛（见 [`r1-rust-wasm-stage-report.md`](r1-rust-wasm-stage-report.md)、[`r2-asset-pipeline-stage-report.md`](r2-asset-pipeline-stage-report.md)） |
 | 目标版本 | 仍保持 `v0.8.0`（本轮完成次世代工程架构重构后版本仍维持 `v0.8.0`，不升级至 `v1.0.0`）→ 后续 `0.9.0+`（承接原 P4 高阶物理选装包） |
-| 计划与修订 | 初版 2026-11-29；`v5.1`（`R1.1-0`）校准标量保序扫掠与生命周期内存门禁；`v5.2`（`R2-0`，2026-12-01）归档主册并校准 R2 离线资产预算、拓扑分类与跨阶段门禁归属；2026-12-01 补充 `R5` 阶段 Node LTS 基线切换与离线压缩确定性解耦计划，并明确本轮重构收口版本号维持 `v0.8.0`（不进 `v1.0.0`） |
+| 计划与修订 | 初版 2026-11-29；`v5.1`（`R1.1-0`）校准标量保序扫掠与生命周期内存门禁；`v5.2`（`R2-0`，2026-12-01）归档主册并校准 R2 离线资产预算、拓扑分类与跨阶段门禁归属；2026-12-01 补充 `R5` 阶段 Node LTS 基线切换与离线压缩确定性解耦计划，并明确本轮重构收口版本号维持 `v0.8.0`（不进 `v1.0.0`）；2026-12-02 合并 [`r4-gate-review-2026-12-01.md`](../review/r4/r4-gate-review-2026-12-01.md) 全部 R4 门禁预审修正建议（`R4-G01`～`R4-G08`），增设 `R4-0` 契约与协议底座校准前置批次（待 `R3.1` 闭环后执行 `v5.3` 冻结） |
 | 总体框架 | **方案 B：Rust 确定性物理与配平核心（编译至 WebAssembly SIMD & 原生多线程双目标）+ Vite/TypeScript Monorepo + Three.js WebGPU/TSL 次世代渲染管线 + `.glb`/`.ktx2` 离线烘焙资产 + SolidJS 细粒度信号工作台 & GPU 示波器 + Tauri v2 跨平台桌面客户端** |
 | 设计依据 | [`DESIGN.md`](../../DESIGN.md) 第 20–21 节、[`contracts.v5-nextgen.md`](contracts.v5-nextgen.md)、[`contracts.v4.md`](contracts.v4.md)、[`f1-test-rig-plan.md`](f1-test-rig-plan.md) |
 | 核心承诺 | **物理数值零退化**（与 `0.8.0` 黄金参考核逐模块对拍通过）、**高价值几何造型与算法最大化复用**、**Web PWA 与原生桌面双端同源交付**、**重构期并轨推进零停机窗口** |
@@ -227,11 +227,21 @@ flowchart LR
 
 ### 阶段 R4：SolidJS 细粒度信号工作台、GPU 示波器与调校热力图（`apps/web` & `packages/oscilloscope`）
 
+**前置与施工纪律（已合并 [`r4-gate-review-2026-12-01.md`](../review/r4/r4-gate-review-2026-12-01.md) `R4-G01`～`R4-G08`）**：在 `R3.1` 全量整改闭环前维持现行 `v5.2` 契约不变；进入 R4 后必须先行完成前置批次 **`R4-0`**（按契约 §14.2 将 [`contracts.v5-nextgen.md`](contracts.v5-nextgen.md) 升至 `v5.3` 并同步演进 `@fs01/protocol`、`fs01-wasm` 与 Worker 底座），再依次推进 `R4-1`、`R4-2`、`R4-3`。
+
 | 批次 | 工作内容 | 涉及主要模块 | 出口验收门禁 |
 | --- | --- | --- | --- |
-| **R4-1** | `apps/web` SolidJS 五层实验台工作台重构：完整迁移顶栏常驻播控条（`0.05×–2×` 六档倍速、`±10 ms` 单步、定格徽标）、左栏三页签、临时预设非破坏还原条、右栏静态调校特征卡、`#elasticCard` 弹性件瞬态卡、四角载荷条、底部单行模型健康栏及 30 项自检弹窗；保留 `v0.8.0 / v1 / v2 -> v3` `localStorage` 无损迁移与 JSON 调车单导入导出 | `apps/web/src/{components,stores,persistence}/*` | `60 Hz` 遥测刷新下主线程 UI 脚本耗时 **`<= 0.3 ms/帧`**；移除浮动 3D 标签 `backdrop-filter`；键盘快捷键、点击精调、双击复位、`1280` 互斥面板与 `<= 980 px` 移动抽屉全部通过无障碍回归 |
-| **R4-2** | `packages/oscilloscope` 硬件加速多通道示波坞、呼吸摩擦圆与 `.fs01replay` 文件回放：基于 WebGL2/WebGPU 重写时域波形图与 2×2 呼吸式摩擦圆；支持 `60.0 s`（`6,000` 帧）无级缩放、Pin A / Compare B 虚实叠图、游标双向定格重建 3D 姿态及导出/打开 `.csv` / `.fs01replay`（契约 §9.4） | `packages/oscilloscope/src/*`、`apps/web/src/replay/*` | `6,000` 帧满缓冲 + A/B 同屏缩放拖动保持 `120 Hz`（10 s `rAF p95 <= 8.33 ms`、`long task = 0`）；`.fs01replay` 往返校验与实时物理状态零污染通过 |
-| **R4-3** | **上线「双参数调校响应曲面（Setup Carpet Plot）」工作台**：支持任选 X/Y 两个允许调校轴（共 17 个数值轴，契约 §10.1）及网格分辨率，后台调度 4-Worker WASM Pool（Web）或原生 `rayon`（Tauri）并行执行指定工况，实时绘制等高线热力图，支持悬停读数、中途取消与**点击热力图任意格点一键 `sweepApply` 套用** | `packages/oscilloscope/src/carpetPlot.ts`、`apps/web/src/components/SweepModal.tsx` | 扫掠运行期间前台 3D 视口零掉帧；陈旧 revision 套用严格拒绝（`E_STALE_REVISION`）；未修改状态下 `sweepApply` 后单次实跑与该格逐位一致 |
+| **R4-0** | **契约 `v5.3` 与 R4 协议/WASM 底座校准（`R4-G01`～`R4-G08` 闭环前置）**：<br>① 升级 [`contracts.v5-nextgen.md`](contracts.v5-nextgen.md) 至 `v5.3`（更新 §8.1/§8.3、§9.4、§10.1–§10.3、§12.2、§13/§14.3）；<br>② 扩充 `PhysicsBackend` 与 Worker 协议：增补 `setPlaybackRate(rate)`、`exportReplay()`、`readReplaySeries(replaySessionId)`、`runSelfTests(expected?)`、`BackendReady`/`ConfigAck` 附带 `staticFeatures`（含 `levelLoads` 与 `±30 mm` 悬架运动学曲线 `suspKinematicsSweep`），以及定长无锁 **`100 Hz` 示波遥测采样环形队列（或批量增量拉取通道）**；大载荷二进制消息（`openReplay`/`exportReplay` 等）强制走 `Transferable` 且绕过 `MAX_CACHED_RESPONSES = 128` 幂等缓存；<br>③ 补齐 `fs01-wasm` 对 `selftest`（30 项自检）、`.fs01replay` 完整状态导入校验/导出与 `staticFeatures` 的导出，并按**方案 A（推荐）**校准单包体积门限至 `gzip <= 144 KiB`（保留 `crates/fs01-wasm/build.sh` 硬阻断；备选方案 B 见下方细则）；<br>④ 解耦扫掠工况与实时步数锁：允许 `SweepRequestV1.base.input` 独立指定 `startTime = 0, loop = false` 目标预设工况，移除 `crates/fs01-wasm/src/instance.rs` 中未文档化的 `step_count == base_effective_step` 与 `live.current_input` 相等锁，保持 `revisions` + `physicsConfigHash` 原子校验 | `docs/plan/contracts.v5-nextgen.md`、`packages/protocol/*`、`crates/fs01-wasm/*`、`apps/web/src/{workers,wasm}/*` | `contract-drift.test.ts`、`schema.test.ts`、`cargo test --workspace --locked`、`pnpm -r typecheck && pnpm -r test`、`.wasm` `gzip <= 144 KiB` 硬拦截与既有 `ci:r2`/`ci:r3` 100% 绿灯；`100 Hz` 采样环在 `0.05×–2×` 倍速下零丢帧单测通过；实时推进步数后 `sweepApply` 在配置未变时成功且逐位一致、修改 `spec/setup/condition` 后严格拒绝 `E_STALE_REVISION` |
+| **R4-1** | `apps/web` SolidJS 五层实验台工作台重构：完整迁移顶栏常驻播控条（`0.05×–2×` 六档倍速对接 `setPlaybackRate`、`±10 ms` 单步、定格徽标）、左栏三页签、临时预设非破坏还原条、右栏静态调校特征卡（消费 `staticFeatures` 与 `#kinematicsCanvas`）、`#elasticCard` 弹性件瞬态卡、四角载荷条、底部单行模型健康栏、30 项自检弹窗（消费 `runSelfTests`）与兼容 `preserveDrawingBuffer: false` 的按需工程截图海报导出（`exportScreenshot`）；将 `packages/renderer/src/assets.ts` 的 `loadR2Assets()`（GLB / `studio-env.bin` / `KTX2Loader`）改造为并行流水线；保留 `v0.8.0 / v1 / v2 -> v3` `localStorage` 无损迁移与 JSON 调车单导入导出 | `apps/web/src/{components,stores,persistence}/*`、`packages/renderer/src/assets.ts` | ① **主线程遥测 UI**：仅统计 `performance.mark('fs01-ui-telemetry-start/end')` 包裹的纯主线程遥测 Signal 同步脚本段（不含 3D 渲染、示波器绘制与异步 Layout），预热 30 帧后采样 300 帧达到 **`median <= 0.15 ms`、`p95 <= 0.35 ms`**（另报 `p99`/`max` 供诊断）；<br>② **两级 Web TTI**：**`fs01-shell-ready`**（SolidJS 工作台可交互 + `PhysicsWorker` `BackendReady`）本地高速网冷启动 **`p95 <= 220 ms`**；**`fs01-app-ready`**（含 20 张 KTX2 转码 + WebGPU 首帧 TSL 编译输出首个有效 3D 帧）实体 GPU 参考机**冷启动 `<= 600 ms`、热缓存重载 `<= 250 ms`**（无头 `SwiftShader` 标记 `DEFERRED_NO_HW_GPU` 豁免绝对冷启耗时）；<br>③ **零烘焙边界**：E2E 断言精确限定于 `packages/renderer` 3D 纹理烘焙/上传路径 **`canvas2dTextureUploads === 0`** 与首屏启动期 3D 贴图 `Canvas2D === 0`，显式豁免 UI 工程海报导出与非 3D 2D 图表/文字层；<br>④ 移除浮动 3D 标签 `backdrop-filter`；键盘快捷键、点击精调、双击复位、`1280` 互斥面板与 `<= 980 px` 移动抽屉全部通过无障碍回归 |
+| **R4-2** | `packages/oscilloscope` 硬件加速多通道示波坞、呼吸摩擦圆与 `.fs01replay` 文件回放：消费 `100 Hz` 无损采样环基于 WebGL2/WebGPU 重写时域波形图与 2×2 呼吸式摩擦圆；支持 `60.0 s`（`6,000` 帧）无级缩放、Pin A / Compare B 虚实叠图、游标双向定格重建 3D 姿态及通过 Worker 异步导出/打开 `.csv` / `.fs01replay`（契约 §9.4，支持在确定性 CBOR 外层包裹同规确定性 RFC 1952 `gzip`，全程走 `Transferable` 且绕过 `MAX_CACHED_RESPONSES = 128` 响应缓存） | `packages/oscilloscope/src/*`、`apps/web/src/replay/*` | ① **示波器单帧渲染预算（硬阻断）**：`6,000` 帧满缓冲 + A/B 同屏缩放拖动下，示波器自身每帧 CPU 提交 **`p95 <= 2.0 ms`**（有硬件 GPU 时间戳时同步验示波器 GPU **`p95 <= 1.5 ms`**），且主线程 **`long task (> 50 ms) === 0`**；<br>② **宿主帧率稳定性**：实体 GPU 参考机维持宿主原生刷新率不掉帧（`60 Hz` 屏 `rAF p95 <= 18.5 ms`；`120 Hz` VSync 实体参考机单列验证 `p95 <= 9.5 ms`）；无头 `SwiftShader` 仅考核单帧纯 CPU 数据准备耗时与 `long task === 0`，豁免墙钟 `rAF` 间隔；<br>③ `.fs01replay` 往返校验与实时物理状态零污染通过；大文件导入/导出全程在 Worker 异步处理且主线程单任务阻塞 **`< 50 ms`** |
+| **R4-3** | **上线「双参数调校响应曲面（Setup Carpet Plot）」工作台**：支持任选 X/Y 两个允许调校轴（共 17 个数值轴，契约 §10.1）、网格分辨率及独立于当前实时车输入的指定工况预设（`startTime = 0, loop = false`），后台调度 Web WASM Worker Pool（支持自适应 `3-Worker` 为前台 3D 留核）或原生 `rayon`（Tauri）并行执行，实时绘制等高线热力图，支持悬停读数、中途取消与**点击热力图任意格点一键 `sweepApply` 原子套用并重跑验证** | `packages/oscilloscope/src/carpetPlot.ts`、`apps/web/src/components/SweepModal.tsx` | ① 保留 `<= 2,200 ms`（`droppedFrames === 0`）作为 `test-wasm-browser.mjs` 纯 `SweepWorkerPool` 内核基准门禁；<br>② **完整 3D 工作台并发扫掠门禁**：6C/12T 实体 GPU 参考机总耗时 **`<= 2,800 ms`**，前台 `rAF` 帧间隔 **`p95 <= 20.0 ms`**、**`long task (> 50 ms) === 0`**（允许全过程 `> 33.4 ms` 偶发帧 `<= 2` 帧）；无头 `SwiftShader` 仅考核功能正确性与主线程 `long task === 0`；<br>③ 陈旧 `revisions` / `physicsConfigHash` 套用严格拒绝（`E_STALE_REVISION`）；未修改 `spec/setup/condition` 状态下 `sweepApply` 后按 `request.base.input` 单次实跑与该格逐位一致 |
+
+#### R4 门禁校准与跨阶段资产哈希同步细则（`R4-G01` ～ `R4-G08`）
+
+1. **契约先行与零破坏演进**：`R3.1` 整改期间保持 `contracts.v5-nextgen.md`（`v5.2`）冻结不变；进入 `R4-0` 后一次性完成 `v5.3` 契约修订与 `@fs01/protocol` / `fs01-wasm` 同步更新，确保 `contract-drift.test.ts` 全程绿灯。
+2. **`.wasm` 体积预算双方案裁决（`R4-G03`）**：默认采用**方案 A（推荐，单模块简洁架构）**，将纳入 30 项自检、`.fs01replay` 编解码与 `staticFeatures` 导出后的单包上限校准至 **`gzip <= 144 KiB`（`147,456 B`）** 并保持 `crates/fs01-wasm/build.sh` 硬阻断；若后续需严守首屏冷包体积，可切换**方案 B（双包按需拆包）**：核心实时物理包维持 `gzip <= 120 KiB`，非首屏冷路径（30 项自检 + `.fs01replay` 编解码器）编译为独立按需加载辅助包（`gzip <= 48 KiB`）。
+3. **R4 期间 `pnpm-lock.yaml` 变动与 R2 资产哈希同步细则（`R4-G08`）**：在 `R5-3` 彻底解耦 `pnpm-lock.yaml` 之前，R4 新建 `packages/oscilloscope` 或安装 `solid-js` / `vite-plugin-solid` 必将改动根 `pnpm-lock.yaml`。允许且必须在锁定的 **`Node v22.22.1`** 环境下仅同步更新 `packages/asset-pipeline/assets/manifest.v1.json` 中的 `sourceHash`（对齐 `R3.1-1` 做法），同时强断言全部 **22 项二进制产物**（`.glb`、`.ktx2`、`studio-env.bin`）字节与 `SHA-256` **100% 不变**且 `npm run ci:r2` 全绿。
+4. **无头 `SwiftShader` 软光栅分级验证纪律**：在无实体 GPU 的 CI / WSL2 `SwiftShader` 环境下，诚实标记 `DEFERRED_NO_HW_GPU` 豁免依赖硬件光栅的墙钟 `rAF` 间隔与 `fs01-app-ready` 绝对冷启耗时，但仍强制拦截纯 CPU 数据准备耗时、主线程 `long task === 0`、零泄漏、协议一致与数值逐位对拍。
 
 ---
 
@@ -246,7 +256,7 @@ flowchart LR
 #### R5 Node LTS 切换与确定性门禁保真细则
 
 1. **阶段时机与冻结纪律（`R3–R4` 按兵不动，`R5-3` 顺势收口）**：
-   - 在 `R3`、`R4` 及 `R5-1/R5-2` 推进期间，继续维持现行 `Node 22.22.1` 基线与 `v5.2` 门禁不变，不在功能批次中顺手切换 Node 版本或重刷双轨资产哈希（仅允许在不改受控产物的前提下补充构建脚本宿主 Node 主版本前置防呆提示）。
+   - 在 `R3`、`R4` 及 `R5-1/R5-2` 推进期间，继续维持现行 `Node 22.22.1` 基线（契约按 `v5.2 → R4-0 v5.3` 受控演进），不在功能批次中顺手切换 Node 版本或改动 22 项二进制资产字节（仅允许按 `R4` 细则在锁定 `Node 22.22.1` 下同步因前端依赖新增触发的 `manifest.v1.json#sourceHash`，并强断言 22 项二进制产物 `SHA-256` 100% 不变，以及补充宿主 Node 主版本前置防呆提示）。
    - 选择 `R5-3` 执行切换，使旧版 `18-car-asset.js` / `index.html` 的 `node:zlib`（`deflateRawSync`）字节门禁随旧链归档自然退役，避免为旧单页产物重复维护新 Node 基线。
    - **排期兜底触发器**：鉴于 Node 22 将于 **`2027-04-30` 正式 EOL**，若 `R3/R4` 周期拉长预计无法在该日期前进入 `R5-3`，则在 **`R3` 验收完毕、`R4` 启动前的阶段边界**单独插入一个纯工具链与契约校准批次先行完成下述解耦与 LTS 迁移，严禁与业务功能 PR 混提。
 2. **解耦宿主 `node:zlib` 而非放宽门禁**：
@@ -258,23 +268,23 @@ flowchart LR
 
 ---
 
-## 5. 定量性能、加载与质量门禁对照表（v5.2 校准基线）
+## 5. 定量性能、加载与质量门禁对照表（`v5.2` 现行基线 + `R4-0 / v5.3` 校准目标）
 
-详细测量定义与参考硬件约束见 [`contracts.v5-nextgen.md`](contracts.v5-nextgen.md) §12–§13：
+详细测量定义与参考硬件约束见 [`contracts.v5-nextgen.md`](contracts.v5-nextgen.md) §12–§13（标有 `R4-0` 的校准门限将在 `R3.1` 闭环后随 `v5.3` 契约正式冻结）：
 
-| 维度 | 指标项 | `v0.8.0` 单文件 HTML 现状 | `v0.8.0`（方案 B 重构目标）冻结门禁 | 阻断阶段 |
+| 维度 | 指标项 | `v0.8.0` 单文件 HTML 现状 | `v0.8.0`（方案 B 重构目标）门禁基线 | 阻断阶段 |
 | --- | --- | --- | --- | --- |
-| **加载与体积** | 首屏冷启动可交互时间（TTI，本地/高速网） | `~650–1,400 ms`（含 `>= 480 ms` 强制等待 + 同步烘焙） | **Web `<= 220 ms` / Tauri 桌面 `<= 300 ms`** | R4 / R5 |
-| **加载与体积** | 物理引擎净荷体积 | `~320 KB` 未压缩内联源码 | **`.wasm` `wasm-opt -O3` 后 `gzip <= 120 KiB`**（R1.1 实测 `119.6 KiB` ✓） | R1 |
+| **加载与体积** | 首屏冷启动可交互时间（TTI，本地/高速网） | `~650–1,400 ms`（含 `>= 480 ms` 强制等待 + 同步烘焙） | **Web `fs01-shell-ready` 冷启 `p95 <= 220 ms`；实体 GPU `fs01-app-ready` 冷启 `<= 600 ms` / 热重载 `<= 250 ms`（SwiftShader 豁免绝对冷启耗时）；Tauri 桌面 `<= 300 ms`**（`R4-0` 校准） | R4 / R5 |
+| **加载与体积** | 物理引擎净荷体积 | `~320 KB` 未压缩内联源码 | **R1 核心 `.wasm` `gzip <= 120 KiB`（R1.1 实测 `119.6 KiB` ✓）；`R4-0` 纳入自检/回放/静力特征导出后单包 `gzip <= 144 KiB`（备选双包 `<= 120 + 48 KiB`）** | R1 / R4-0 |
 | **加载与体积** | 2026 F1 车身网格资产与解码 | `230.5 KB` Base64 JS（`154.3 KiB` 无 UV/切线/贴花裸压缩包）+ 主线程纯 JS 解压分裂 | **Meshopt `.glb` 原始 `<= 600 KiB`、`gzip <= 280 KiB`；解码 `p95 < 5.0 ms`** | R2-1 |
-| **加载与体积** | 离线纹理、图集与软灯箱环境包 | 启动期主线程 25 张 Canvas 2D 贴图 + 运行时 `PMREMGenerator` | **`.ktx2 + studio-env + manifest <= 1,400 KiB`；LDR 显存下降 `>= 65%`；启动 Canvas2D / 首帧 PMREM `= 0`** | R2-2 / R3-1 |
+| **加载与体积** | 离线纹理、图集与软灯箱环境包 | 启动期主线程 25 张 Canvas 2D 贴图 + 运行时 `PMREMGenerator` | **`.ktx2 + studio-env + manifest <= 1,400 KiB`；LDR 显存下降 `>= 65%`；3D 纹理路径启动 `Canvas2D` / 首帧 `PMREM = 0`**（UI 海报导出与非 3D 图表于 `R4-0` 显式豁免） | R2-2 / R3-1 / R4-1 |
 | **计算与吞吐** | 单车全链路单子步耗时（`500 Hz`） | Node V8 中位 `8.1 μs`（运行于主线程） | **Rust 原生 `<= 2.5 μs` / WASM Worker `<= 5.0 μs`（主线程物理 `0 ms`）**（R1.1 实测 `< 1.8 μs` ✓） | R1 |
-| **计算与吞吐** | `32 × 32`（`1,024 × 3,000` 步标量保序）扫掠 | 主线程不可行（串行 `~25–35 s` 且卡死界面） | **原生 8T `<= 850 ms`（6C/12T）/ `<= 750 ms`（8P 核）；Web 4-Worker `<= 2,200 ms`（前台零掉帧）**（R1.1 实测 `666.7 ms` / `2,145 ms` ✓） | R1 |
+| **计算与吞吐** | `32 × 32`（`1,024 × 3,000` 步标量保序）扫掠 | 主线程不可行（串行 `~25–35 s` 且卡死界面） | **原生 8T `<= 850 ms`（6C/12T）/ `<= 750 ms`（8P 核）；纯 `SweepWorkerPool` 4-Worker `<= 2,200 ms`（0 掉帧 ✓）；R4-3 完整 3D 工作台并发 `<= 2,800 ms`（实体 GPU `rAF p95 <= 20 ms`、`long task = 0`，`> 33.4 ms <= 2` 帧；SwiftShader 豁免墙钟帧率）** | R1 / R4-3 |
 | **渲染与 UI** | 整车常态/剖视 3D Draw Calls | `220+` 次独立 Mesh 提交 + CPU 扭杆顶点重传 | **`<= 28` 次**（`InstancedMesh`/`BatchedMesh` + GPU TSL 变形） | R3-2 |
 | **渲染与 UI** | 改变轴距/轮距时的车身几何重建耗时 | 数毫秒至十余毫秒 CPU 重建 + 射线投射 + 穿模遍历 | **`0 ms`（`0` 次 CPU rebuild、`buildCar Raycaster = 0`）** | R3-2 |
 | **渲染与 UI** | 1080p/1440p 整套场景 + 后处理 GPU 帧耗 | 前向无后处理 + 浏览器高开销 CSS 合成 | **`<= 3.5 ms`（Balanced 参考档）** | R3-3 |
-| **渲染与 UI** | 主线程每帧遥测 UI 更新耗时 | 命令式全量查询改写百余个 DOM 节点 + 多重 `backdrop-filter` | **`<= 0.3 ms/帧`**（SolidJS 细粒度 Signal 直绑） | R4-1 |
-| **示波与生命周期** | 100 Hz 环形缓冲与生命周期内存稳定性 | `6.0 s`（`600` 帧）；无长会话隔离门禁 | **`6,000` 帧 `120 Hz`；确定性资源泄漏 `=== 0`、20→60 轮双次 GC 堆斜率 `< 512 B/轮`、缓存 `<= 128` 条** | R1 / R4 / R5 |
+| **渲染与 UI** | 主线程每帧遥测 UI 更新耗时 | 命令式全量查询改写百余个 DOM 节点 + 多重 `backdrop-filter` | **纯遥测 Signal 同步段（`fs01-ui-telemetry` mark，预热 30 帧采 300 帧）`median <= 0.15 ms`、`p95 <= 0.35 ms`**（另报 `p99`/`max`，`R4-0` 校准） | R4-1 |
+| **示波与生命周期** | 100 Hz 环形缓冲、示波器与生命周期内存稳定性 | `6.0 s`（`600` 帧）；无长会话隔离门禁 | **`6,000` 帧 + A/B 缩放拖动：示波器单帧 CPU `p95 <= 2.0 ms`（GPU `<= 1.5 ms`）、`long task = 0`、实体 GPU 维持原生刷新率（`60 Hz p95 <= 18.5 ms` / `120 Hz p95 <= 9.5 ms`；SwiftShader 豁免墙钟 `rAF`）；文件导入导出 Worker 异步处理且主线程阻塞 `< 50 ms`；资源泄漏 `=== 0`、堆斜率 `< 512 B/轮`、常规命令缓存 `<= 128` 条（大载荷二进制走 `Transferable` 旁路缓存）** | R1 / R4 / R5 |
 | **数值正确性** | 相对 `v0.8.0` 黄金物理基准误差 | 基准真值（12 套 Node 测试 + 51 项审计 PASS） | **静力/机构 `<= 1e-12`、6 s 轨迹 `<= 1e-9`（R1 实测 `0` 分歧 ✓）、历史门禁 100% PASS** | R1–R5 |
 
 ---
