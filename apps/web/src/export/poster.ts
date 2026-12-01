@@ -1,0 +1,221 @@
+import type { RigConfigV3, StaticFeatures } from '@fs01/protocol';
+import { APP_VERSION } from '../persistence/defaults';
+
+export interface PosterTelemetrySnapshot {
+  readonly simTime: number;
+  readonly speedKph: number;
+  readonly rideHeightFrontMm: number;
+  readonly rideHeightRearMm: number;
+  readonly downforceN: number;
+  readonly dragN: number;
+  readonly normalLoads: readonly [number, number, number, number];
+  readonly accelLongG: number;
+  readonly accelLatG: number;
+}
+
+export interface PosterExportOptions {
+  /** Freshly captured 3D canvas or ImageBitmap from RendererEngine.captureFrame*(). */
+  readonly source: CanvasImageSource;
+  readonly sourceWidth: number;
+  readonly sourceHeight: number;
+  readonly config: RigConfigV3;
+  readonly staticFeatures: StaticFeatures | null;
+  readonly telemetry: PosterTelemetrySnapshot;
+  readonly triggerDownload?: boolean;
+}
+
+export interface PosterExportResult {
+  readonly blob: Blob;
+  readonly width: number;
+  readonly height: number;
+  readonly fileName: string;
+}
+
+function formatStamp(date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function formatLocalDate(date = new Date()): string {
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function drawRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const r = Math.min(radius, width / 2, height / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + width, y, x + width, y + height, r);
+  ctx.arcTo(x + width, y + height, x, y + height, r);
+  ctx.arcTo(x, y + height, x, y, r);
+  ctx.arcTo(x, y, x + width, y, r);
+  ctx.closePath();
+}
+
+function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('Failed to encode engineering poster PNG'));
+    }, 'image/png');
+  });
+}
+
+/**
+ * Composes an on-demand engineering poster PNG combining the live 3D frame with
+ * chassis setup & telemetry callouts. Strictly on-demand (zero startup Canvas2D).
+ */
+export async function exportEngineeringPoster(
+  options: PosterExportOptions,
+): Promise<PosterExportResult> {
+  const width = Math.max(320, Math.round(options.sourceWidth));
+  const height = Math.max(240, Math.round(options.sourceHeight));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('2D canvas context is unavailable for poster export');
+  }
+
+  // Dark studio backdrop gradient behind the rendered 3D frame.
+  const background = ctx.createLinearGradient(0, 0, 0, height);
+  background.addColorStop(0, '#0b111a');
+  background.addColorStop(0.44, '#080d14');
+  background.addColorStop(1, '#04070b');
+  ctx.fillStyle = background;
+  ctx.fillRect(0, 0, width, height);
+
+  ctx.drawImage(options.source, 0, 0, width, height);
+
+  // Subtle edge vignette for technical callout legibility.
+  const vignette = ctx.createRadialGradient(
+    width / 2,
+    height * 0.45,
+    Math.min(width, height) * 0.2,
+    width / 2,
+    height * 0.45,
+    Math.max(width, height) * 0.75,
+  );
+  vignette.addColorStop(0, 'rgba(0,0,0,0)');
+  vignette.addColorStop(1, 'rgba(0,0,0,0.34)');
+  ctx.fillStyle = vignette;
+  ctx.fillRect(0, 0, width, height);
+
+  const scale = Math.max(0.55, Math.min(1.6, Math.min(width / 470, height / 1000)));
+  const pad = Math.round(34 * scale);
+
+  // Header branding bar.
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = 'rgba(236,241,246,0.95)';
+  ctx.font = `600 ${Math.round(22 * scale)}px "Helvetica Neue", Arial, sans-serif`;
+  ctx.fillText('FS-01  /  DYNAMIC CHASSIS RIG', pad, pad + 26 * scale);
+  ctx.fillStyle = 'rgba(255,103,56,0.95)';
+  ctx.fillRect(pad, pad + 37 * scale, 38 * scale, 3 * scale);
+  ctx.fillStyle = 'rgba(151,167,185,0.85)';
+  ctx.font = `500 ${Math.round(11 * scale)}px ui-monospace, monospace`;
+  ctx.fillText(
+    `FS-01 · v${APP_VERSION}  ·  SIX-DOF · 7-POST & MANEUVER  ·  ${formatLocalDate()}`,
+    pad,
+    pad + 58 * scale,
+  );
+
+  // Bottom-left engineering telemetry & setup summary card.
+  const cardW = Math.round(416 * scale);
+  const cardH = Math.round(216 * scale);
+  const cardX = pad;
+  const cardY = height - pad - cardH;
+  ctx.fillStyle = 'rgba(6,10,15,0.84)';
+  drawRoundRect(ctx, cardX, cardY, cardW, cardH, 12 * scale);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.lineWidth = Math.max(1, 1.2 * scale);
+  ctx.stroke();
+
+  const { spec, setup, condition } = options.config;
+  const { telemetry, staticFeatures } = options;
+  const totalMass = spec.dryMass + setup.fuelMass;
+  const lx = cardX + 18 * scale;
+  let ly = cardY + 28 * scale;
+  const lineStep = 21 * scale;
+
+  ctx.fillStyle = 'rgba(255,103,56,0.95)';
+  ctx.font = `600 ${Math.round(11 * scale)}px ui-monospace, monospace`;
+  ctx.fillText(
+    `${spec.chassisPreset.toUpperCase()} · ${condition.venue.toUpperCase()} · ${condition.regime.toUpperCase()} · t=${telemetry.simTime.toFixed(2)}s`,
+    lx,
+    ly,
+  );
+
+  ly += lineStep * 1.15;
+  ctx.fillStyle = 'rgba(232,238,245,0.94)';
+  ctx.font = `500 ${Math.round(12 * scale)}px ui-monospace, monospace`;
+  ctx.fillText(
+    `MASS ${totalMass.toFixed(0)} kg (F ${setup.frontWeightPct.toFixed(1)}%) · TYRE ${setup.tireCompound} · BB ${setup.brakeBias.toFixed(1)}%`,
+    lx,
+    ly,
+  );
+
+  ly += lineStep;
+  ctx.fillText(
+    `SPR F/R ${setup.wheelRateF.toFixed(0)}/${setup.wheelRateR.toFixed(0)} N/mm · ARB ${setup.arbFront.toFixed(0)}/${setup.arbRear.toFixed(0)}%`,
+    lx,
+    ly,
+  );
+
+  ly += lineStep;
+  ctx.fillText(
+    `RH F/R ${telemetry.rideHeightFrontMm.toFixed(1)}/${telemetry.rideHeightRearMm.toFixed(1)} mm · AERO ${setup.aeroLevel.toFixed(0)}% (F ${setup.aeroBalance.toFixed(1)}%)`,
+    lx,
+    ly,
+  );
+
+  ly += lineStep;
+  ctx.fillText(
+    `SPD ${telemetry.speedKph.toFixed(1)} km/h · DF ${telemetry.downforceN.toFixed(0)} N · DRAG ${telemetry.dragN.toFixed(0)} N`,
+    lx,
+    ly,
+  );
+
+  ly += lineStep;
+  const [fl, fr, rl, rr] = telemetry.normalLoads;
+  ctx.fillStyle = 'rgba(156,184,214,0.92)';
+  ctx.fillText(
+    `LOADS FL ${fl.toFixed(0)} · FR ${fr.toFixed(0)} · RL ${rl.toFixed(0)} · RR ${rr.toFixed(0)} N`,
+    lx,
+    ly,
+  );
+
+  ly += lineStep;
+  const freqLine = staticFeatures
+    ? `FREQ H/R/P ${staticFeatures.frequencies.heave.toFixed(2)}/${staticFeatures.frequencies.roll.toFixed(2)}/${staticFeatures.frequencies.pitch.toFixed(2)} Hz · ROLL F ${staticFeatures.frontRollStiffnessPct.toFixed(1)}%`
+    : `ACCEL LONG ${telemetry.accelLongG.toFixed(2)} g · LAT ${telemetry.accelLatG.toFixed(2)} g`;
+  ctx.fillStyle = 'rgba(151,167,185,0.88)';
+  ctx.fillText(freqLine, lx, ly);
+
+  const blob = await canvasToPngBlob(canvas);
+  const fileName = `fs01-rig-${formatStamp()}.png`;
+
+  if (options.triggerDownload !== false && typeof URL !== 'undefined' && typeof document !== 'undefined') {
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  }
+
+  return { blob, width, height, fileName };
+}

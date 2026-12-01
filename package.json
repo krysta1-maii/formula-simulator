@@ -12,6 +12,7 @@
     "ci:r3:unit": "pnpm -r typecheck && pnpm -r test && pnpm -r build",
     "ci:r3:browser": "node tools/verify-r3-renderer.mjs",
     "ci:r3": "npm run ci:r3:unit && npm run ci:r3:browser",
+    "ci:r4:workbench": "node tools/verify-r4-workbench.mjs",
     "build": "node tools/build.mjs",
     "build:check": "node tools/check-build.mjs --strict",
     "export:golden": "node tools/export-golden-vectors.mjs",

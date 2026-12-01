@@ -7,3 +7,7 @@ export { createWasmPhysicsAdapter } from './wasm/adapter';
 export type { WasmPhysicsAdapter, WasmPhysicsAdapterOptions } from './wasm/adapter';
 export { createWasmSweepWorkerAdapter, WasmSweepWorkerAdapter } from './wasm/sweep-pool-adapter';
 export type { WasmSweepWorkerAdapterOptions } from './wasm/sweep-pool-adapter';
+export * from './persistence/defaults';
+export * from './persistence/storage';
+export * from './stores/workbench';
+export * from './export/poster';

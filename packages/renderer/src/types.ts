@@ -571,6 +571,24 @@ export interface RenderFrameStats {
   readonly lifecycle: LifecycleStats;
 }
 
+export type Vec3Tuple = readonly [number, number, number];
+export type Vec3Like =
+  | Vec3Tuple
+  | { readonly x: number; readonly y: number; readonly z: number };
+
+export interface ProjectedScreenPoint {
+  x: number;
+  y: number;
+  z?: number;
+  visible: boolean;
+}
+
+export interface CaptureFrameOptions {
+  readonly width?: number;
+  readonly height?: number;
+  readonly skipRender?: boolean;
+}
+
 export interface RendererInitOptions {
   readonly container: HTMLElement;
   readonly assetBaseUrl?: string;
@@ -583,6 +601,8 @@ export interface RendererInitOptions {
   readonly height?: number;
   readonly reducedMotion?: boolean;
   readonly assets?: LoadedR2Assets;
-  readonly assetFetcher?: (url: string) => Promise<ArrayBuffer>;
+  readonly assetFetcher?: (url: string, signal?: AbortSignal) => Promise<ArrayBuffer>;
+  readonly assetSignal?: AbortSignal;
+  readonly ktx2Concurrency?: number;
   readonly onCameraChange?: (reason: string) => void;
 }

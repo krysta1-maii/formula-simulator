@@ -31,6 +31,7 @@ import {
 } from './probes';
 import { createVenue, type VenueHandle } from './venue';
 import type {
+  CaptureFrameOptions,
   CarAssemblyHandle,
   DrawCallBreakdown,
   FrameTelemetryInput,
@@ -40,11 +41,13 @@ import type {
   LoadedR2Assets,
   PbrMaterialLibrary,
   PostProcessingHandle,
+  ProjectedScreenPoint,
   RenderFrameStats,
   RendererInitOptions,
   SceneProbeResult,
   StudioEnvSampleHook,
   SuspensionPackagingProbeResult,
+  Vec3Like,
 } from './types';
 
 /** Bit 6 in core[4] (solver_flags): matches crates/fs01-wasm/src/frame.rs `sim.flags.finite << 6`. */
@@ -58,6 +61,79 @@ const _axisZ = new THREE.Vector3(0, 0, 1);
 const _slopeQuat = new THREE.Quaternion();
 const _bankQuat = new THREE.Quaternion();
 const _carWorldTmp = new THREE.Vector3();
+const _projWorldVec = new THREE.Vector3();
+const _projRoadVec = new THREE.Vector3();
+
+function readVec3Into(src: Vec3Like, target: THREE.Vector3): boolean {
+  let x: number;
+  let y: number;
+  let z: number;
+  if (Array.isArray(src)) {
+    x = src[0] ?? Number.NaN;
+    y = src[1] ?? Number.NaN;
+    z = src[2] ?? Number.NaN;
+  } else {
+    const obj = src as { readonly x: number; readonly y: number; readonly z: number };
+    x = obj.x;
+    y = obj.y;
+    z = obj.z;
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return false;
+  }
+  target.set(x, y, z);
+  return true;
+}
+
+/**
+ * Projects a 3D world-space coordinate into CSS viewport pixels without allocating when `out` is supplied.
+ * Handles both WebGL (`[-1, 1]`) and WebGPU (`[0, 1]`) clip-space Z conventions.
+ */
+export function projectWorldPointToScreen(
+  worldPos: Vec3Like,
+  camera: any,
+  viewportWidth: number,
+  viewportHeight: number,
+  out: ProjectedScreenPoint = { x: 0, y: 0, z: 2, visible: false },
+  marginPx = 80,
+): ProjectedScreenPoint {
+  if (
+    !camera ||
+    !Number.isFinite(viewportWidth) ||
+    !Number.isFinite(viewportHeight) ||
+    viewportWidth <= 0 ||
+    viewportHeight <= 0 ||
+    !readVec3Into(worldPos, _projWorldVec)
+  ) {
+    out.x = 0;
+    out.y = 0;
+    out.z = 2;
+    out.visible = false;
+    return out;
+  }
+
+  _projWorldVec.project(camera);
+  const x = (_projWorldVec.x * 0.5 + 0.5) * viewportWidth;
+  const y = (-_projWorldVec.y * 0.5 + 0.5) * viewportHeight;
+  const z = _projWorldVec.z;
+  const minZ = camera.coordinateSystem === THREE.WebGPUCoordinateSystem ? 0 : -1;
+  const safeMargin = Number.isFinite(marginPx) ? Math.max(0, marginPx) : 80;
+
+  out.x = Number.isFinite(x) ? x : 0;
+  out.y = Number.isFinite(y) ? y : 0;
+  out.z = Number.isFinite(z) ? z : 2;
+  out.visible =
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    Number.isFinite(z) &&
+    z >= minZ &&
+    z <= 1 &&
+    x > -safeMargin &&
+    x < viewportWidth + safeMargin &&
+    y > -safeMargin &&
+    y < viewportHeight + safeMargin;
+  return out;
+}
 
 // Fixed directional key-light offset and orthonormal basis for shadow texel snapping.
 const _keyLightOffset = new THREE.Vector3(6.4, 8.9, 5.6);
@@ -643,15 +719,52 @@ export class RendererEngine {
     let engine: RendererEngine | null = null;
 
     try {
-      const initResult = await RendererEngine.initRendererBackend(
+      // Overlap WebGPU/WebGL2 backend initialization with the parallel R2 asset pipeline.
+      const initPromise = RendererEngine.initRendererBackend(
         rendererFactory,
         requestedBackend,
         width,
         height,
         Math.min(baseDpr, getQualityDprCap(qualityPreset)),
       );
-      renderer = initResult.renderer;
-      const activeBackend = initResult.activeBackend;
+      const rendererForAssets = initPromise.then((res) => res.renderer);
+      rendererForAssets.catch(() => {});
+
+      const assetsPromise = options.assets
+        ? Promise.resolve(options.assets)
+        : loadR2Assets({
+            ...(options.assetBaseUrl !== undefined ? { assetBaseUrl: options.assetBaseUrl } : {}),
+            ...(options.basisTranscoderPath !== undefined
+              ? { basisTranscoderPath: options.basisTranscoderPath }
+              : {}),
+            ...(options.assetFetcher !== undefined ? { fetcher: options.assetFetcher } : {}),
+            ...(options.assetSignal !== undefined ? { signal: options.assetSignal } : {}),
+            ...(options.ktx2Concurrency !== undefined
+              ? { ktx2Concurrency: options.ktx2Concurrency }
+              : {}),
+            renderer: rendererForAssets,
+            lifecycle,
+          });
+
+      const [initSettled, assetsSettled] = await Promise.allSettled([
+        initPromise,
+        assetsPromise,
+      ]);
+      if (initSettled.status === 'fulfilled') {
+        renderer = initSettled.value.renderer;
+      }
+      if (assetsSettled.status === 'fulfilled') {
+        assets = assetsSettled.value;
+      }
+      if (initSettled.status === 'rejected') {
+        throw initSettled.reason;
+      }
+      if (assetsSettled.status === 'rejected') {
+        throw assetsSettled.reason;
+      }
+      const loadedAssets = assetsSettled.value;
+      assets = loadedAssets;
+      const activeBackend = initSettled.value.activeBackend;
 
       if (
         renderer.domElement &&
@@ -662,22 +775,10 @@ export class RendererEngine {
         options.container.appendChild(renderer.domElement);
       }
 
-      assets =
-        options.assets ??
-        (await loadR2Assets({
-          ...(options.assetBaseUrl !== undefined ? { assetBaseUrl: options.assetBaseUrl } : {}),
-          ...(options.basisTranscoderPath !== undefined
-            ? { basisTranscoderPath: options.basisTranscoderPath }
-            : {}),
-          ...(options.assetFetcher !== undefined ? { fetcher: options.assetFetcher } : {}),
-          renderer,
-          lifecycle,
-        }));
-
       // Only track studioEnv.texture in engine.lifecycle when this engine owns the loaded assets;
       // external options.assets must NEVER be disposed on rollback or engine.dispose().
       studioEnv = createStudioEnvironmentHook(
-        assets.studioEnv,
+        loadedAssets.studioEnv,
         ownsAssets ? lifecycle : undefined,
       );
       const scene = new THREE.Scene();
@@ -686,7 +787,7 @@ export class RendererEngine {
       scene.environment = null;
       scene.environmentNode = studioEnv.environmentNode;
 
-      const bg = (assets.manifest.environment?.background as number[] | undefined) ?? [
+      const bg = (loadedAssets.manifest.environment?.background as number[] | undefined) ?? [
         12 / 255,
         19 / 255,
         29 / 255,
@@ -727,7 +828,7 @@ export class RendererEngine {
         sceneLights,
         sceneBackdrop,
         cameraController,
-        assets,
+        assets: loadedAssets,
         ownsAssets,
         studioEnv,
         renderer,
@@ -743,19 +844,19 @@ export class RendererEngine {
 
       if (options.autoAssemble !== false) {
         materials = createPbrMaterialLibrary({
-          textures: assets.textures,
+          textures: loadedAssets.textures,
           studioEnv,
           lifecycle,
         });
         car = createCar({
-          assets,
+          assets: loadedAssets,
           spec: config.spec,
           materials,
           lifecycle,
           initialView: config.view,
         });
         venue = createVenue({
-          textures: assets.textures,
+          textures: loadedAssets.textures,
           lifecycle,
           initialVenue: config.condition.venue,
         });
@@ -1064,8 +1165,72 @@ export class RendererEngine {
     return this.activeBackend;
   }
 
+  getActiveBackend(): 'webgpu' | 'webgl2' {
+    return this.activeBackend;
+  }
+
   getRenderer(): any {
     return this.renderer;
+  }
+
+  getCanvas(): HTMLCanvasElement | null {
+    return (this.renderer?.domElement as HTMLCanvasElement | undefined) ?? null;
+  }
+
+  getCamera(): any {
+    return this.cameraController.camera;
+  }
+
+  getViewportSize(): { readonly width: number; readonly height: number } {
+    return { width: this.width, height: this.height };
+  }
+
+  /**
+   * Projects a world-space 3D point into viewport CSS coordinates (zero-alloc when `out` is reused).
+   */
+  projectWorldToScreen(
+    worldPos: Vec3Like,
+    out?: ProjectedScreenPoint,
+    marginPx = 80,
+  ): ProjectedScreenPoint {
+    const target = out ?? { x: 0, y: 0, z: 2, visible: false };
+    if (this.disposed) {
+      target.x = 0;
+      target.y = 0;
+      target.z = 2;
+      target.visible = false;
+      return target;
+    }
+    const camera = this.cameraController.camera;
+    return projectWorldPointToScreen(
+      worldPos,
+      camera,
+      this.width,
+      this.height,
+      target,
+      marginPx,
+    );
+  }
+
+  /**
+   * Projects a road-frame 3D point (e.g. physics body/wheel coordinates) through `roadGroup`
+   * into viewport CSS coordinates (respecting slope/bank tilt, zero-alloc when `out` is reused).
+   */
+  projectRoadToScreen(
+    roadPos: Vec3Like,
+    out?: ProjectedScreenPoint,
+    marginPx = 80,
+  ): ProjectedScreenPoint {
+    const target = out ?? { x: 0, y: 0, z: 2, visible: false };
+    if (this.disposed || !readVec3Into(roadPos, _projRoadVec)) {
+      target.x = 0;
+      target.y = 0;
+      target.z = 2;
+      target.visible = false;
+      return target;
+    }
+    this.roadGroup.localToWorld(_projRoadVec);
+    return this.projectWorldToScreen(_projRoadVec, target, marginPx);
   }
 
   getSceneLights(): SceneLightsRig | null {
@@ -1603,13 +1768,7 @@ export class RendererEngine {
     const preTriangles =
       typeof preInfoRender?.triangles === 'number' ? preInfoRender.triangles : null;
 
-    if (this.postProcessing) {
-      await this.postProcessing.render(this.scene, this.cameraController.camera);
-    } else if (typeof this.renderer?.renderAsync === 'function') {
-      await this.renderer.renderAsync(this.scene, this.cameraController.camera);
-    } else if (typeof this.renderer?.render === 'function') {
-      this.renderer.render(this.scene, this.cameraController.camera);
-    }
+    await this.renderCurrentScene();
 
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const timing = this.postProcessing?.getTimingStats();
@@ -1667,11 +1826,123 @@ export class RendererEngine {
     return this.lastStats;
   }
 
+  private async renderCurrentScene(): Promise<void> {
+    if (this.postProcessing) {
+      await this.postProcessing.render(this.scene, this.cameraController.camera);
+    } else if (typeof this.renderer?.renderAsync === 'function') {
+      await this.renderer.renderAsync(this.scene, this.cameraController.camera);
+    } else if (typeof this.renderer?.render === 'function') {
+      this.renderer.render(this.scene, this.cameraController.camera);
+    }
+  }
+
+  private static canvasToBlob(
+    canvas: HTMLCanvasElement,
+    mimeType: string,
+    quality?: number,
+  ): Promise<Blob> {
+    if (typeof canvas.toBlob !== 'function') {
+      return Promise.reject(new Error('Canvas.toBlob is unavailable in this runtime'));
+    }
+    return new Promise<Blob>((resolve, reject) => {
+      try {
+        canvas.toBlob(
+          (blob) => {
+            if (blob) {
+              resolve(blob);
+            } else {
+              reject(new Error(`Failed to encode captured frame as ${mimeType}`));
+            }
+          },
+          mimeType,
+          quality,
+        );
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  /**
+   * On-demand frame capture compatible with `preserveDrawingBuffer: false` on both WebGPU and WebGL2.
+   * Renders the current scene and snapshots pixels synchronously in the same turn before swap.
+   */
+  async captureFrameCanvas(options?: CaptureFrameOptions): Promise<HTMLCanvasElement> {
+    if (this.disposed) {
+      throw new Error('RendererEngine is disposed');
+    }
+    const source = this.getCanvas();
+    if (!source) {
+      throw new Error('Renderer canvas is unavailable');
+    }
+    if (!options?.skipRender) {
+      await this.renderCurrentScene();
+      if (this.disposed) {
+        throw new Error('RendererEngine is disposed');
+      }
+    }
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      throw new Error('Cannot capture frame canvas: document.createElement is unavailable');
+    }
+    const effectiveDpr = Math.min(this.baseDpr, getQualityDprCap(this.qualityPreset));
+    const srcW = Math.max(1, Number(source.width) || Math.round(this.width * effectiveDpr));
+    const srcH = Math.max(1, Number(source.height) || Math.round(this.height * effectiveDpr));
+    const dstW = Math.max(1, Math.round(options?.width ?? srcW));
+    const dstH = Math.max(1, Math.round(options?.height ?? srcH));
+
+    const target = document.createElement('canvas');
+    target.width = dstW;
+    target.height = dstH;
+    const ctx = target.getContext('2d');
+    if (!ctx) {
+      throw new Error('Cannot capture frame canvas: 2D context is unavailable');
+    }
+    ctx.drawImage(source, 0, 0, dstW, dstH);
+    return target;
+  }
+
+  /**
+   * On-demand encoded Blob capture compatible with `preserveDrawingBuffer: false` on WebGPU and WebGL2.
+   */
+  async captureFrameBlob(
+    mimeType = 'image/png',
+    quality?: number,
+    options?: CaptureFrameOptions,
+  ): Promise<Blob> {
+    if (this.disposed) {
+      throw new Error('RendererEngine is disposed');
+    }
+    const source = this.getCanvas();
+    if (!source) {
+      throw new Error('Renderer canvas is unavailable');
+    }
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      const snapshot = await this.captureFrameCanvas(options);
+      try {
+        return await RendererEngine.canvasToBlob(snapshot, mimeType, quality);
+      } finally {
+        snapshot.width = 0;
+        snapshot.height = 0;
+      }
+    }
+    if (!options?.skipRender) {
+      await this.renderCurrentScene();
+      if (this.disposed) {
+        throw new Error('RendererEngine is disposed');
+      }
+    }
+    return RendererEngine.canvasToBlob(source, mimeType, quality);
+  }
+
   getStats(): RenderFrameStats {
     return {
       ...this.lastStats,
       lifecycle: this.lifecycle.getStats(),
     };
+  }
+
+  getLastFrameStats(): RenderFrameStats {
+    return this.getStats();
   }
 
   dispose(): void {
@@ -1720,6 +1991,8 @@ export class RendererEngine {
     this.renderer = null;
   }
 }
+
+export { RendererEngine as FS01Renderer };
 
 export async function createRendererEngine(
   options: RendererEngineCreateOptions,

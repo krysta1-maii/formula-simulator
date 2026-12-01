@@ -1,0 +1,164 @@
+import { Show, createSignal, type JSX } from 'solid-js';
+
+export interface ParamSliderProps {
+  id: string;
+  param?: string;
+  label: string;
+  note?: string;
+  value: () => number;
+  defaultValue: number;
+  min: number;
+  max: number;
+  step: number;
+  format: (value: number) => string;
+  isPercent?: boolean;
+  scaleLabels?: readonly [string, string, string];
+  extraRight?: JSX.Element;
+  onInput: (value: number) => void;
+  onReset?: (defaultValue: number) => void;
+  onPointerUp?: () => void;
+}
+
+function clampValue(v: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, v));
+}
+
+export function ParamSlider(props: ParamSliderProps) {
+  const [editing, setEditing] = createSignal(false);
+  const [draft, setDraft] = createSignal('');
+  let editInputRef: HTMLInputElement | undefined;
+  let outputRef: HTMLOutputElement | undefined;
+
+  const fillPercent = () => {
+    const span = props.max - props.min;
+    if (span <= 0) return '0%';
+    const pct = clampValue(((props.value() - props.min) / span) * 100, 0, 100);
+    return `${pct.toFixed(2)}%`;
+  };
+
+  const openEditor = () => {
+    const raw = props.value();
+    setDraft(props.isPercent ? String(Math.round(raw * 100)) : String(Number(raw.toFixed(4))));
+    setEditing(true);
+    queueMicrotask(() => {
+      editInputRef?.focus();
+      editInputRef?.select();
+    });
+  };
+
+  const commitEditor = (apply: boolean) => {
+    if (!editing()) return;
+    setEditing(false);
+    if (!apply) return;
+    const trimmed = draft().trim();
+    const parsed = trimmed === '' ? Number.NaN : Number(trimmed);
+    if (!Number.isFinite(parsed)) return;
+    const mapped = props.isPercent ? parsed / 100 : parsed;
+    const clamped = clampValue(mapped, props.min, props.max);
+    props.onInput(clamped);
+  };
+
+  const handleRangeInput: JSX.EventHandler<HTMLInputElement, InputEvent> = (event) => {
+    const next = Number(event.currentTarget.value);
+    if (Number.isFinite(next)) {
+      props.onInput(clampValue(next, props.min, props.max));
+    }
+  };
+
+  const handleDoubleClick = () => {
+    props.onInput(props.defaultValue);
+    props.onReset?.(props.defaultValue);
+  };
+
+  return (
+    <div class="control">
+      <div class="control-head">
+        <label for={props.id}>
+          {props.label}
+          <Show when={props.note}>
+            {' '}
+            <span class="label-note">{props.note}</span>
+          </Show>
+        </label>
+        <div class="control-head-right">
+          {props.extraRight}
+          <Show
+            when={editing()}
+            fallback={
+              <output
+                ref={outputRef}
+                id={`${props.id}Out`}
+                for={props.id}
+                class="param-output"
+                tabIndex={0}
+                role="button"
+                title="点击或按回车键入精确数值，双击滑块恢复默认"
+                aria-label={`${props.label} 当前值 ${props.format(props.value())}，点击输入数值`}
+                onClick={openEditor}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openEditor();
+                  }
+                }}
+              >
+                {props.format(props.value())}
+              </output>
+            }
+          >
+            <input
+              ref={editInputRef}
+              type="number"
+              class="inline-num-edit"
+              aria-label={`编辑 ${props.label}`}
+              min={props.isPercent ? 0 : props.min}
+              max={props.isPercent ? 100 : props.max}
+              step={props.isPercent ? 1 : props.step}
+              value={draft()}
+              onInput={(e) => setDraft(e.currentTarget.value)}
+              onBlur={() => commitEditor(true)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitEditor(true);
+                  outputRef?.focus({ preventScroll: true });
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  commitEditor(false);
+                  outputRef?.focus({ preventScroll: true });
+                }
+              }}
+            />
+          </Show>
+        </div>
+      </div>
+
+      <input
+        type="range"
+        id={props.id}
+        data-param={props.param ?? props.id}
+        min={props.min}
+        max={props.max}
+        step={props.step}
+        value={props.value()}
+        aria-valuetext={props.format(props.value())}
+        style={{ '--fill': fillPercent() }}
+        onInput={handleRangeInput}
+        onDblClick={handleDoubleClick}
+        onPointerUp={() => props.onPointerUp?.()}
+      />
+
+      <Show when={props.scaleLabels}>
+        {(labels) => (
+          <div class="range-scale">
+            <span>{labels()[0]}</span>
+            <span>{labels()[1]}</span>
+            <span>{labels()[2]}</span>
+          </div>
+        )}
+      </Show>
+    </div>
+  );
+}

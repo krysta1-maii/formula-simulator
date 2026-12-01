@@ -10,6 +10,11 @@
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
-    "@fs01/protocol": "workspace:*"
+    "@fs01/protocol": "workspace:*",
+    "@fs01/renderer": "workspace:*",
+    "solid-js": "^1.9.5"
+  },
+  "devDependencies": {
+    "vite-plugin-solid": "^2.11.0"
   }
 }

@@ -335,8 +335,10 @@ export interface LoadR2AssetsOptions {
   readonly basisTranscoderPath?: string;
   readonly renderer?: any;
   readonly lifecycle?: LifecycleTrackerLike;
-  readonly fetcher?: (url: string) => Promise<ArrayBuffer>;
+  readonly fetcher?: (url: string, signal?: AbortSignal) => Promise<ArrayBuffer>;
   readonly preferPortableDesktopCompression?: boolean;
+  readonly signal?: AbortSignal;
+  readonly ktx2Concurrency?: number;
 }
 
 export interface Ktx2WorkerConfig {
@@ -473,8 +475,34 @@ function acquireSharedKtx2Loader(basisTranscoderPath: string, workerConfig: Ktx2
   return loader;
 }
 
-async function defaultFetchArrayBuffer(url: string): Promise<ArrayBuffer> {
-  const response = await fetch(url);
+const DEFAULT_KTX2_CONCURRENCY = 6;
+
+function createAbortError(signal?: AbortSignal): Error {
+  const reason = signal?.reason;
+  if (reason instanceof Error) {
+    return reason;
+  }
+  const message =
+    typeof reason === 'string' && reason.length > 0 ? reason : 'R2 asset load aborted';
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException(message, 'AbortError');
+  }
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw createAbortError(signal);
+  }
+}
+
+async function defaultFetchArrayBuffer(
+  url: string,
+  signal?: AbortSignal,
+): Promise<ArrayBuffer> {
+  const response = await fetch(url, signal ? { signal } : undefined);
   if (!response.ok) {
     throw new Error(`Failed to fetch R2 asset ${url}: HTTP ${response.status}`);
   }
@@ -482,7 +510,7 @@ async function defaultFetchArrayBuffer(url: string): Promise<ArrayBuffer> {
 }
 
 /**
- * Controlled local-only R2 asset loader.
+ * Controlled local-only R2 asset loader with concurrent GLB / studio-env / KTX2 pipeline.
  * Zero CDN calls, zero Canvas2D texture baking, zero runtime PMREMGenerator.
  */
 export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<LoadedR2Assets> {
@@ -490,9 +518,14 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
   const basisTranscoderPath = options.basisTranscoderPath ?? `${assetBaseUrl.replace(/\/$/, '')}/basis/`;
   const fetchBytes = options.fetcher ?? defaultFetchArrayBuffer;
   const lifecycle = options.lifecycle;
+  const signal = options.signal;
+
+  throwIfAborted(signal);
 
   const manifestUrl = resolveLocalAssetUrl(assetBaseUrl, 'manifest.v1.json');
-  const manifestBuffer = await fetchBytes(manifestUrl);
+  const manifestBuffer = await fetchBytes(manifestUrl, signal);
+  throwIfAborted(signal);
+
   const manifest = JSON.parse(new TextDecoder('utf-8').decode(manifestBuffer)) as ManifestV1;
   validateManifestV1(manifest);
 
@@ -516,6 +549,19 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
 
   const carArtifact = manifestByArtifactName.get('fs01-2026-car')!;
   const envArtifact = manifestByArtifactName.get('studio-env')!;
+  const glbUrl = resolveLocalAssetUrl(assetBaseUrl, carArtifact.url);
+  const envUrl = resolveLocalAssetUrl(assetBaseUrl, envArtifact.url);
+  const textureTasks = EXPECTED_TEXTURE_NAMES.map((name) => {
+    const artifact = manifestByArtifactName.get(name);
+    if (!artifact) {
+      throw new Error(`Missing texture artifact in manifest: ${name}`);
+    }
+    return {
+      name,
+      artifact,
+      url: resolveLocalAssetUrl(assetBaseUrl, artifact.url),
+    };
+  });
 
   const disposeAssetItem = (item: any): void => {
     if (!item || typeof item !== 'object') return;
@@ -557,63 +603,134 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
   let carGltf: any = null;
   let parsedEnv: ParsedStudioEnv | null = null;
   let envTexture: any = null;
-  const texturesRecord: Partial<Record<TextureName, any>> = {};
+  const loadedTextureMap = new Map<TextureName, any>();
   const createdTextures: any[] = [];
-  let ktx2Loader: any = null;
+  const texturesRecord: Partial<Record<TextureName, any>> = {};
+  let ktx2StopStarting = false;
 
   try {
-    // 1. Load GLB with MeshoptDecoder
-    await MeshoptDecoder.ready;
-    const gltfLoader = new GLTFLoader();
-    gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-    const glbUrl = resolveLocalAssetUrl(assetBaseUrl, carArtifact.url);
-    const glbBuffer = await fetchBytes(glbUrl);
-    carGltf = await gltfLoader.parseAsync(glbBuffer, assetBaseUrl);
-    if (lifecycle && carGltf.scene) {
-      lifecycle.trackObjectTree(carGltf.scene, 'r2:carGltf');
-    }
-
-    // 2. Load studio-env.bin (DecompressionStream + FS01ENV1 -> CubeUV DataTexture + SH9)
-    const envUrl = resolveLocalAssetUrl(assetBaseUrl, envArtifact.url);
-    const envCompressed = await fetchBytes(envUrl);
-    const envDecompressed = await decompressGzipBytes(envCompressed);
-    parsedEnv = parseStudioEnvBinary(envDecompressed);
-    envTexture = createStudioEnvDataTexture(parsedEnv);
-    if (lifecycle) {
-      lifecycle.trackTexture(envTexture, 'r2:studio-env');
-    }
-
-    // 3. Load all 20 .ktx2 textures via shared local KTX2Loader (avoids re-fetching
-    // basis_transcoder.js/.wasm and re-spawning 4 Basis workers on every engine cycle).
-    const workerConfig = await detectKtx2WorkerConfig(
-      options.renderer,
-      options.preferPortableDesktopCompression ?? true,
-    );
-    ktx2Loader = acquireSharedKtx2Loader(basisTranscoderPath, workerConfig);
-
-    const textureArtifacts = EXPECTED_TEXTURE_NAMES.map((name) => {
-      const artifact = manifestByArtifactName.get(name);
-      if (!artifact) {
-        throw new Error(`Missing texture artifact in manifest: ${name}`);
+    // Concurrent pipeline fed by manifest:
+    // (a) GLB fetch + MeshoptDecoder ready + GLTFLoader.parseAsync
+    const glbPromise = (async (): Promise<void> => {
+      throwIfAborted(signal);
+      const [, glbBuffer] = await Promise.all([
+        MeshoptDecoder.ready,
+        fetchBytes(glbUrl, signal),
+      ]);
+      throwIfAborted(signal);
+      const gltfLoader = new GLTFLoader();
+      gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+      const parsed = await gltfLoader.parseAsync(glbBuffer, assetBaseUrl);
+      carGltf = parsed;
+      if (lifecycle && parsed?.scene) {
+        lifecycle.trackObjectTree(parsed.scene, 'r2:carGltf');
       }
-      return artifact;
-    });
+      throwIfAborted(signal);
+    })();
 
-    const settled = await Promise.allSettled(
-      textureArtifacts.map(async (artifact) => {
-        const texUrl = resolveLocalAssetUrl(assetBaseUrl, artifact.url);
-        const texBytes = await fetchBytes(texUrl);
-        const tex = await new Promise<any>((resolve, reject) => {
-          ktx2Loader.parse(texBytes, resolve, reject);
-        });
-        applyManifestTextureMetadata(tex, artifact);
-        if (lifecycle) {
-          lifecycle.trackTexture(tex, `r2:${artifact.name}`);
+    // (b) studio-env.bin fetch + gzip DecompressionStream + FS01ENV1 CubeUV DataTexture + SH9
+    const envPromise = (async (): Promise<void> => {
+      throwIfAborted(signal);
+      const envCompressed = await fetchBytes(envUrl, signal);
+      throwIfAborted(signal);
+      const envDecompressed = await decompressGzipBytes(envCompressed);
+      throwIfAborted(signal);
+      const parsed = parseStudioEnvBinary(envDecompressed);
+      const tex = createStudioEnvDataTexture(parsed);
+      parsedEnv = parsed;
+      envTexture = tex;
+      if (lifecycle) {
+        lifecycle.trackTexture(tex, 'r2:studio-env');
+      }
+      throwIfAborted(signal);
+    })();
+
+    // (c) 20 .ktx2 texture fetches + shared KTX2Loader transcodes with bounded concurrency
+    const ktx2Promise = (async (): Promise<void> => {
+      throwIfAborted(signal);
+      const ktx2LoaderPromise = (async () => {
+        const resolvedRenderer = await options.renderer;
+        throwIfAborted(signal);
+        const workerConfig = await detectKtx2WorkerConfig(
+          resolvedRenderer,
+          options.preferPortableDesktopCompression ?? true,
+        );
+        throwIfAborted(signal);
+        return acquireSharedKtx2Loader(basisTranscoderPath, workerConfig);
+      })();
+      // Attach no-op rejection handler so failures in parallel fetches never produce unhandledRejection.
+      ktx2LoaderPromise.catch(() => {});
+
+      const requestedConcurrency =
+        typeof options.ktx2Concurrency === 'number' && Number.isFinite(options.ktx2Concurrency)
+          ? Math.trunc(options.ktx2Concurrency)
+          : DEFAULT_KTX2_CONCURRENCY;
+      const concurrency = Math.max(1, Math.min(textureTasks.length, requestedConcurrency));
+      let nextIndex = 0;
+      let hasError = false;
+      let firstError: unknown = null;
+
+      const runWorker = async (): Promise<void> => {
+        while (true) {
+          if (hasError || ktx2StopStarting || signal?.aborted) {
+            return;
+          }
+          const idx = nextIndex;
+          if (idx >= textureTasks.length) {
+            return;
+          }
+          nextIndex += 1;
+          const task = textureTasks[idx]!;
+          try {
+            const texBytes = await fetchBytes(task.url, signal);
+            throwIfAborted(signal);
+            if (hasError || ktx2StopStarting) {
+              return;
+            }
+            const ktx2Loader = await ktx2LoaderPromise;
+            throwIfAborted(signal);
+            if (hasError || ktx2StopStarting) {
+              return;
+            }
+            const tex = await new Promise<any>((resolve, reject) => {
+              ktx2Loader.parse(texBytes, resolve, reject);
+            });
+            applyManifestTextureMetadata(tex, task.artifact);
+            if (lifecycle) {
+              lifecycle.trackTexture(tex, `r2:${task.artifact.name}`);
+            }
+            createdTextures.push(tex);
+            loadedTextureMap.set(task.name, tex);
+          } catch (err) {
+            if (!hasError) {
+              hasError = true;
+              ktx2StopStarting = true;
+              firstError = err;
+            }
+            return;
+          }
         }
-        createdTextures.push(tex);
-        texturesRecord[artifact.name as TextureName] = tex;
-      }),
-    );
+      };
+
+      const workers: Promise<void>[] = [];
+      for (let w = 0; w < concurrency; w += 1) {
+        workers.push(runWorker());
+      }
+      await Promise.all(workers);
+
+      throwIfAborted(signal);
+      if (hasError) {
+        throw firstError;
+      }
+      await ktx2LoaderPromise;
+    })();
+
+    // Await all 3 branches via allSettled before rollback so no late-settling branch can leak.
+    const settled = await Promise.allSettled([glbPromise, envPromise, ktx2Promise]);
+
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
 
     const firstRejection = settled.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected',
@@ -621,7 +738,17 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
     if (firstRejection) {
       throw firstRejection.reason;
     }
+
+    // Bind textures in deterministic canonical order regardless of concurrent completion order.
+    for (const name of EXPECTED_TEXTURE_NAMES) {
+      const tex = loadedTextureMap.get(name);
+      if (!tex) {
+        throw new Error(`Missing transcoded texture after parallel R2 load: ${name}`);
+      }
+      texturesRecord[name] = tex;
+    }
   } catch (err) {
+    ktx2StopStarting = true;
     // Roll back everything created during this load attempt in reverse order.
     for (let i = createdTextures.length - 1; i >= 0; i -= 1) {
       disposeAssetItem(createdTextures[i]);
