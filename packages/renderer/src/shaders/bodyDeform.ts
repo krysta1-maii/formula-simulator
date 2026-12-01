@@ -248,26 +248,48 @@ export interface DeformDimsLike {
 
 const clampNum = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
+/** Write the 12 float uniform values into `out` without heap allocation. */
+export function computeDeformUniformValuesInto(
+  dims: DeformDimsLike,
+  aeroFront: number,
+  aeroRear: number,
+  out: DeformUniformValues,
+): DeformUniformValues {
+  const L = dims.wheelbase;
+  out.wheelbase = L;
+  out.trackFront = dims.trackFront;
+  out.trackRear = dims.trackRear;
+  out.wheelRadius = dims.wheelRadius;
+  out.tireWidthF = dims.tireWidthF ?? REF_DIMS.wF;
+  out.tireWidthR = dims.tireWidthR;
+  out.dFront = L / 2 - REF_DIMS.xF;
+  out.dRear = -L / 2 - REF_DIMS.xR;
+  out.frontSpanScale = (dims.trackFront + 0.2) / 1.8;
+  out.rearSpanScale = clampNum(dims.trackRear / 2 - 0.22, 0.44, 0.58) / 0.535;
+  out.aeroFlapFrontRad = aeroFront;
+  out.aeroFlapRearRad = aeroRear;
+  return out;
+}
+
 /** The 12 float uniform values derived from spec dimensions (exactly what is uploaded to the GPU). */
 export function computeDeformUniformValues(
   dims: DeformDimsLike,
   aeroFlapRad: readonly [number, number] = [0, 0],
 ): DeformUniformValues {
-  const L = dims.wheelbase;
-  return {
-    wheelbase: L,
-    trackFront: dims.trackFront,
-    trackRear: dims.trackRear,
-    wheelRadius: dims.wheelRadius,
-    tireWidthF: dims.tireWidthF ?? REF_DIMS.wF,
-    tireWidthR: dims.tireWidthR,
-    dFront: L / 2 - REF_DIMS.xF,
-    dRear: -L / 2 - REF_DIMS.xR,
-    frontSpanScale: (dims.trackFront + 0.2) / 1.8,
-    rearSpanScale: clampNum(dims.trackRear / 2 - 0.22, 0.44, 0.58) / 0.535,
-    aeroFlapFrontRad: aeroFlapRad[0],
-    aeroFlapRearRad: aeroFlapRad[1],
-  };
+  return computeDeformUniformValuesInto(dims, aeroFlapRad[0], aeroFlapRad[1], {
+    wheelbase: 0,
+    trackFront: 0,
+    trackRear: 0,
+    wheelRadius: 0,
+    tireWidthF: 0,
+    tireWidthR: 0,
+    dFront: 0,
+    dRear: 0,
+    frontSpanScale: 0,
+    rearSpanScale: 0,
+    aeroFlapFrontRad: 0,
+    aeroFlapRearRad: 0,
+  });
 }
 
 export function dimsFromUniformValues(v: DeformUniformValues, k: Const): DeformDimsN {
@@ -434,9 +456,11 @@ export interface Deformed {
 /** Standard zones 0..6: position map + analytic J^-T normal + deformTangent (Gram–Schmidt). */
 function standardZoneG(d: DeformDimsN, zone: number, p: V3, n: V3, t: V3, k: Const): Deformed {
   const m = mapZoneG(d, zone, p[0], p[1], p[2], k);
+  const safeSx = memo(guardLen(m.sx), k);
+  const safeSz = memo(guardLen(m.sz), k);
   // Normal: (n.x - szx/sz*n.z)/sx, n.y, n.z/sz  (J^-T), then normalize.
-  const ntx = n[0].sub(m.szx.div(m.sz).mul(n[2])).div(m.sx);
-  const ntz = n[2].div(m.sz);
+  const ntx = n[0].sub(m.szx.div(safeSz).mul(n[2])).div(safeSx);
+  const ntz = n[2].div(safeSz);
   const nn = memo3(normalize3([ntx, n[1], ntz], k), k);
   // J * t = [sx*tx, ty, szx*tx + sz*tz]
   const jt: V3 = memo3([m.sx.mul(t[0]), t[1], m.szx.mul(t[0]).add(m.sz.mul(t[2]))], k);
@@ -469,7 +493,8 @@ function flapZoneG(d: DeformDimsN, cfg: FlapConfig, p: V3, n: V3, t: V3, k: Cons
   const pl: V3 = [p[0], p[1], p[2].mul(span)];
   const pw = rot(pl);
   const world: V3 = [pw[0].add(shift.add(cfg.pivot[0])), pw[1].add(cfg.pivot[1]), pw[2]];
-  const nn = memo3(normalize3(rot([n[0], n[1], n[2].div(span)]), k), k);
+  const safeSpan = memo(guardLen(span), k);
+  const nn = memo3(normalize3(rot([n[0], n[1], n[2].div(safeSpan)]), k), k);
   const jt = memo3(rot([t[0], t[1], t[2].mul(span)]), k);
   const o = sub3(jt, scale3(nn, dot3(nn, jt)));
   const tt = normalize3(o, k);
@@ -735,6 +760,12 @@ export function uvNodeFromSpec(spec: UvRoleSpec): any {
   return base.mul(vec2(spec.scale[0], spec.scale[1])).add(vec2(spec.offset[0], spec.offset[1]));
 }
 
+/** Per-vertex atlas region UV clamp node for merged multi-region text decal meshes (`aUvClamp` vec4). */
+export function clampedAtlasUvNode(): any {
+  const bounds = attribute('aUvClamp', 'vec4');
+  return tslUv().max(vec2(bounds.x, bounds.y)).min(vec2(bounds.z, bounds.w));
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* Uniforms                                                                                    */
 /* ------------------------------------------------------------------------------------------ */
@@ -760,6 +791,21 @@ export interface BodyDeformUniforms extends DeformUniforms {
   readonly writeCount: number;
 }
 
+const UNIFORM_KEYS: readonly (keyof DeformUniformValues)[] = [
+  'wheelbase',
+  'trackFront',
+  'trackRear',
+  'wheelRadius',
+  'tireWidthF',
+  'tireWidthR',
+  'dFront',
+  'dRear',
+  'frontSpanScale',
+  'rearSpanScale',
+  'aeroFlapFrontRad',
+  'aeroFlapRearRad',
+];
+
 export function createDeformUniforms(initial?: SpecV3 | DeformDimsLike): BodyDeformUniforms {
   const spec0: DeformDimsLike = initial ?? {
     wheelbase: REF_DIMS.L,
@@ -770,6 +816,7 @@ export function createDeformUniforms(initial?: SpecV3 | DeformDimsLike): BodyDef
     tireWidthR: REF_DIMS.wR,
   };
   const values: DeformUniformValues = computeDeformUniformValues(spec0);
+  const scratchNext: DeformUniformValues = { ...values };
   const nodes = {
     wheelbase: uniform(values.wheelbase),
     trackFront: uniform(values.trackFront),
@@ -803,14 +850,18 @@ export function createDeformUniforms(initial?: SpecV3 | DeformDimsLike): BodyDef
       return writes;
     },
     update(spec: SpecV3 | DeformDimsLike, aeroFlapRad?: readonly [number, number]): void {
-      const next = computeDeformUniformValues(spec, aeroFlapRad ?? [values.aeroFlapFrontRad, values.aeroFlapRearRad]);
-      (Object.keys(next) as (keyof DeformUniformValues)[]).forEach((key) => {
-        if (values[key] !== next[key]) {
-          (values as unknown as Record<string, number>)[key] = next[key];
-          nodes[key].value = next[key];
+      const af = aeroFlapRad ? aeroFlapRad[0] : values.aeroFlapFrontRad;
+      const ar = aeroFlapRad ? aeroFlapRad[1] : values.aeroFlapRearRad;
+      computeDeformUniformValuesInto(spec, af, ar, scratchNext);
+      for (let i = 0; i < UNIFORM_KEYS.length; i += 1) {
+        const key = UNIFORM_KEYS[i]!;
+        const nv = scratchNext[key];
+        if (values[key] !== nv) {
+          values[key] = nv;
+          nodes[key].value = nv;
           writes += 1;
         }
-      });
+      }
     },
     getUniformCount(): number {
       return DEFORM_UNIFORM_FLOAT_COUNT;

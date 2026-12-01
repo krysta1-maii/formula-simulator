@@ -21,10 +21,12 @@ import {
   ExtrudeGeometry,
   LatheGeometry,
   Matrix4,
+  PlaneGeometry,
   Quaternion,
   RingGeometry,
   Shape,
   SphereGeometry,
+  TorusGeometry,
   TubeGeometry,
   Vector2,
   Vector3,
@@ -48,6 +50,7 @@ export const ATTR_SIZE: Readonly<Record<string, number>> = Object.freeze({
   aTint: 1,
   aBand: 1,
   aPivot: 3,
+  aUvClamp: 4,
   color: 3,
 });
 
@@ -197,62 +200,148 @@ export const M = (x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, 
 /* ---------------------------------------------------------------------------------------- */
 
 const airfoilYt = (u: number, thickness: number): number =>
-  0.5 * thickness * (2.969 * Math.sqrt(u) - 1.26 * u - 3.516 * u * u + 2.843 * u * u * u - 1.015 * u ** 4);
+  Math.max(
+    0.0007,
+    0.5 * thickness * (2.969 * Math.sqrt(Math.max(0, u)) - 1.26 * u - 3.516 * u * u + 2.843 * u * u * u - 1.015 * u ** 4),
+  );
 const airfoilYc = (u: number, chord: number, camber: number): number => -camber * chord * 4 * u * (1 - u) * (1 - 0.15 * u);
 
 export interface FlapSpec {
   readonly zFrom: number;
   readonly zTo: number;
   readonly spanSegs?: number;
+  readonly profileSegs?: number;
   readonly chordFrom: number;
   readonly chordTo: number;
   readonly thickness: number;
   readonly camber: number;
+  readonly pitch?: number;
+  readonly capStart?: boolean;
+  readonly capEnd?: boolean;
   /** x offset (LE) as a function of span fraction t in [0,1] (flap-local). */
   readonly xOffset: (t: number) => number;
   readonly yOffset: (t: number) => number;
 }
 
-/** Cambered swept airfoil patch in flap-local space (LE at x = 0, chord toward -x), outward normals. */
+/**
+ * Watertight cambered swept airfoil in flap-local space (LE at x = 0, chord toward -x),
+ * outward normals and closed end-caps (matches legacy `makeSweptAirfoilGeometry`).
+ */
 export function makeFlapGeometry(spec: FlapSpec): BufferGeometry {
   const spanSegs = spec.spanSegs ?? 10;
-  const n = 12;
-  const ringPoints = n * 2;
+  const halfSegs = Math.max(4, Math.floor((spec.profileSegs ?? 22) / 2));
+  const ringVerts = halfSegs * 2 + 1;
+  const pitch = spec.pitch ?? 0;
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
   const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const sections: { x: number; y: number; z: number; chord: number }[] = [];
   for (let s = 0; s <= spanSegs; s += 1) {
     const t = s / spanSegs;
-    const z = spec.zFrom + (spec.zTo - spec.zFrom) * t;
-    const chord = spec.chordFrom + (spec.chordTo - spec.chordFrom) * t;
-    const x0 = spec.xOffset(t);
-    const y0 = spec.yOffset(t);
-    const ring: [number, number][] = [];
-    for (let i = 0; i <= n; i += 1) {
-      const u = (1 - Math.cos((Math.PI * i) / n)) / 2;
-      ring.push([x0 - u * chord, y0 + airfoilYc(u, chord, spec.camber) + airfoilYt(u, spec.thickness)]);
-    }
-    for (let i = n - 1; i >= 1; i -= 1) {
-      const u = (1 - Math.cos((Math.PI * i) / n)) / 2;
-      ring.push([x0 - u * chord, y0 + airfoilYc(u, chord, spec.camber) - airfoilYt(u, spec.thickness)]);
-    }
-    for (const [x, y] of ring) positions.push(x, y, z);
+    sections.push({
+      x: spec.xOffset(t),
+      y: spec.yOffset(t),
+      z: spec.zFrom + (spec.zTo - spec.zFrom) * t,
+      chord: spec.chordFrom + (spec.chordTo - spec.chordFrom) * t,
+    });
   }
-  const indices: number[] = [];
   const flip = spec.zTo < spec.zFrom;
-  for (let s = 0; s < spanSegs; s += 1) {
-    for (let i = 0; i < ringPoints; i += 1) {
-      const a = s * ringPoints + i;
-      const b = s * ringPoints + ((i + 1) % ringPoints);
-      const c = (s + 1) * ringPoints + i;
-      const d = (s + 1) * ringPoints + ((i + 1) % ringPoints);
-      if (flip) indices.push(a, b, c, b, d, c);
-      else indices.push(a, c, b, b, c, d);
+
+  const evalPt = (sec: { x: number; y: number; z: number; chord: number }, j: number): [number, number, number] => {
+    const isUpper = j <= halfSegs;
+    const phase = isUpper ? 1 - j / halfSegs : (j - halfSegs) / halfSegs;
+    const u = 0.5 * (1 - Math.cos(phase * Math.PI));
+    const yt = airfoilYt(u, spec.thickness);
+    const yc = airfoilYc(u, sec.chord, spec.camber);
+    const lx = -u * sec.chord;
+    const ly = yc + (isUpper ? yt : -yt);
+    const rx = lx * cp - ly * sp;
+    const ry = lx * sp + ly * cp;
+    return [sec.x + rx, sec.y + ry, sec.z];
+  };
+
+  for (let s = 0; s <= spanSegs; s += 1) {
+    const sec = sections[s]!;
+    for (let j = 0; j < ringVerts; j += 1) {
+      const [px, py, pz] = evalPt(sec, j);
+      positions.push(px, py, pz);
+      uvs.push((j / (ringVerts - 1)) * sec.chord * 4.0, pz * 2.2);
     }
   }
+
+  for (let s = 0; s < spanSegs; s += 1) {
+    for (let j = 0; j < ringVerts - 1; j += 1) {
+      const a = s * ringVerts + j;
+      const an = a + 1;
+      const b = (s + 1) * ringVerts + j;
+      const bn = b + 1;
+      if (flip) indices.push(a, bn, b, a, an, bn);
+      else indices.push(a, b, bn, a, bn, an);
+    }
+    const aTE = s * ringVerts + (ringVerts - 1);
+    const anTE = s * ringVerts;
+    const bTE = (s + 1) * ringVerts + (ringVerts - 1);
+    const bnTE = (s + 1) * ringVerts;
+    if (flip) indices.push(aTE, bnTE, bTE, aTE, anTE, bnTE);
+    else indices.push(aTE, bTE, bnTE, aTE, bnTE, anTE);
+  }
+
+  const addCap = (sIdx: number, outwardPlusZ: boolean): void => {
+    const sec = sections[sIdx]!;
+    const base = positions.length / 3;
+    for (let j = 0; j < ringVerts; j += 1) {
+      const [px, py, pz] = evalPt(sec, j);
+      positions.push(px, py, pz);
+      uvs.push(px * 2.2, py * 2.2);
+    }
+    for (let k = 0; k < halfSegs; k += 1) {
+      const topA = base + k;
+      const topB = base + k + 1;
+      const botA = base + (ringVerts - 1 - k);
+      const botB = base + (ringVerts - 2 - k);
+      if (outwardPlusZ) {
+        indices.push(topA, botA, topB);
+        if (k < halfSegs - 1) indices.push(topB, botA, botB);
+      } else {
+        indices.push(topA, topB, botA);
+        if (k < halfSegs - 1) indices.push(topB, botB, botA);
+      }
+    }
+  };
+  if (spec.capStart !== false) addCap(0, flip);
+  if (spec.capEnd !== false) addCap(spanSegs, !flip);
+
   const g = new BufferGeometry();
   g.setAttribute('position', new BufferAttribute(new Float32Array(positions), 3));
+  g.setAttribute('uv', new BufferAttribute(new Float32Array(uvs), 2));
   g.setIndex(indices);
   g.computeVertexNormals();
   return g;
+}
+
+/** Exact watertight active rear-wing upper flap geometry (`rear-wing-flap2` local space). */
+export function buildRearWingFlap2Geometry(): BufferGeometry {
+  return makeFlapGeometry({
+    zFrom: -0.511,
+    zTo: 0.511,
+    spanSegs: 18,
+    profileSegs: 18,
+    chordFrom: 0.124,
+    chordTo: 0.124,
+    thickness: 0.011,
+    camber: 0.052,
+    xOffset: (t) => {
+      const u = 2 * t - 1;
+      return 0.008 * u * u;
+    },
+    yOffset: (t) => {
+      const u = 2 * t - 1;
+      return 0.008 * u * u;
+    },
+  });
 }
 
 /* ---------------------------------------------------------------------------------------- */
@@ -275,7 +364,14 @@ const box = (w: number, h: number, d: number, x: number, y: number, z: number, s
 const X_COCKPIT = 0;
 const X_AIRBOX = REF_DIMS.xF - 2.06;
 
-export function buildProceduralBodyParts(): ProceduralBodyPart[] {
+/** Reference-space pivot for the rotating butterfly steering wheel assembly (shifts with dFront). */
+export const STEERING_WHEEL_PIVOT: readonly [number, number, number] = Object.freeze([X_COCKPIT + 0.3, 0.562, 0]);
+
+/**
+ * Shadow-casting structural procedural body parts: Halo, helmet & visor, mirrors, T-cam,
+ * exhaust, active aero pod, and all 4 active aero flaps (with rear span camber, Gurney & teal accent).
+ */
+export function buildProceduralShadowBodyParts(): ProceduralBodyPart[] {
   const parts: ProceduralBodyPart[] = [];
   const add = (geometry: BufferGeometry, zone: number, color: number): void => {
     parts.push({ geometry, zone, color });
@@ -314,44 +410,28 @@ export function buildProceduralBodyParts(): ProceduralBodyPart[] {
     0x12161e,
   );
 
-  // Bell-style helmet + visor, steering wheel, mirrors, T-cam, radiators.
+  // Bell-style helmet + visor, mirrors, T-cam.
   const helmet = new SphereGeometry(1, 24, 16);
   helmet.applyMatrix4(M(X_COCKPIT - 0.055, 0.728, 0, 0, 0, 0, 0.123, 0.117, 0.103));
   add(helmet, ZONE.front, 0xe8edf0);
   const visor = new SphereGeometry(1, 16, 10, 0, Math.PI * 2, Math.PI * 0.3, Math.PI * 0.25);
   visor.applyMatrix4(M(X_COCKPIT - 0.055 + 0.015, 0.735, 0, 0, 0, 0, 0.128, 0.122, 0.108));
   add(visor, ZONE.front, 0x30485c);
-  add(box(0.02, 0.1, 0.27, X_COCKPIT + 0.3, 0.562, 0), ZONE.front, 0x171c24);
-  add(box(0.004, 0.046, 0.092, X_COCKPIT + 0.288, 0.584, 0), ZONE.front, 0x0b1a2a);
   for (const sign of [-1, 1]) {
     add(box(0.07, 0.025, 0.12, X_COCKPIT + 0.38, 0.688, sign * 0.48), ZONE.front, 0x101a2c);
     add(box(0.03, 0.012, 0.24, X_COCKPIT + 0.33, 0.64, sign * 0.36), ZONE.front, 0x171c24);
     add(box(0.088, 0.025, 0.025, X_AIRBOX - 0.06 + 0.005, 1.024, sign * 0.112), ZONE.front, sign > 0 ? 0xf5d547 : 0x171c24);
-    const rad = box(0.295, 0.168, 0.012, REF_DIMS.xF - 1.34, 0.445, sign * 0.426);
-    add(rad, ZONE.front, 0x6b7787);
   }
   add(box(0.07, 0.074, 0.236, X_AIRBOX - 0.06, 1.0, 0), ZONE.front, 0x171c24);
-  add(box(0.06, 0.05, 0.1, X_AIRBOX - 0.02, 0.9, 0), ZONE.front, 0x06080c);
 
-  // Floor plank + skid plates (floor/bridge zone).
-  add(box(2.55, 0.008, 0.29, (REF_DIMS.xF - 0.45 + (REF_DIMS.xR + 0.4)) * 0.5, 0.036, 0, 40), ZONE.bridge, 0x5c4a35);
-  for (const sx of [REF_DIMS.xF - 0.56, REF_DIMS.xF - 1.38, REF_DIMS.xR + 1.12, REF_DIMS.xR + 0.5]) {
-    add(box(0.11, 0.004, 0.14, sx, 0.031, 0, 2), ZONE.bridge, 0x9ca7b3);
-  }
-
-  // Rear: exhaust, rain light, active aero pod, endplate LEDs (rearSpan zone).
+  // Rear: exhaust, active aero pod.
   const pipe = new CylinderGeometry(0.051, 0.051, 0.16, 28, 1, true);
   pipe.rotateZ(Math.PI / 2);
   pipe.translate(REF_DIMS.xR - 0.4, 0.485, 0);
   add(pipe, ZONE.rear, 0x6a5d52);
-  add(box(0.014, 0.088, 0.062, REF_DIMS.xR - 0.57, 0.38, 0), ZONE.rear, 0x0d0f14);
-  add(box(0.007, 0.074, 0.048, REF_DIMS.xR - 0.575, 0.38, 0), ZONE.rear, 0xff2a1a);
   const pod = new SphereGeometry(1, 16, 10);
   pod.applyMatrix4(M(REF_DIMS.xR - 0.42, 0.838, 0, 0, 0, -0.1, 0.105, 0.029, 0.022));
   add(pod, ZONE.rear, 0x171c24);
-  for (const sign of [-1, 1]) {
-    add(box(0.01, 0.175, 0.01, REF_DIMS.xR - 0.721, 0.69, sign * 0.522), ZONE.rearSpan, 0xff2a1a);
-  }
 
   // Active flaps (flap-local geometry; the deformer applies pivot, aero rotation and span scale).
   const frontFlapZ: [number, number] = [0.13, 0.654];
@@ -385,39 +465,219 @@ export function buildProceduralBodyParts(): ProceduralBodyPart[] {
       0x161c26,
     );
   }
+  // 2026 Active Rear Wing Flap 1 (middle element, matches src/js/20-car.js:3509-3524).
   add(
     makeFlapGeometry({
       zFrom: -0.514,
       zTo: 0.514,
       spanSegs: 18,
+      profileSegs: 18,
       chordFrom: 0.145,
       chordTo: 0.145,
       thickness: 0.013,
       camber: 0.055,
-      xOffset: () => 0,
-      yOffset: () => 0,
+      xOffset: (t) => {
+        const u = 2 * t - 1;
+        return 0.012 * u * u;
+      },
+      yOffset: (t) => {
+        const u = 2 * t - 1;
+        return 0.016 * u * u;
+      },
     }),
     ZONE.rearFlap1,
     0x161c26,
   );
+  // 2026 Active Rear Wing Flap 2 (upper element, matches src/js/20-car.js:3533-3548).
+  add(buildRearWingFlap2Geometry(), ZONE.rearWingFlap2Local, 0x161c26);
+  // Signal Vermilion trailing-edge Gurney strip on flap2 (matches src/js/20-car.js:3552-3567).
   add(
     makeFlapGeometry({
-      zFrom: -0.511,
-      zTo: 0.511,
-      spanSegs: 18,
-      chordFrom: 0.124,
-      chordTo: 0.124,
-      thickness: 0.011,
-      camber: 0.052,
-      xOffset: () => 0,
-      yOffset: () => 0,
+      zFrom: -(0.511 - 0.008),
+      zTo: 0.511 - 0.008,
+      spanSegs: 14,
+      profileSegs: 8,
+      chordFrom: 0.014,
+      chordTo: 0.014,
+      thickness: 0.005,
+      camber: 0,
+      pitch: -0.38,
+      xOffset: (t) => {
+        const u = 2 * t - 1;
+        return -0.112 + 0.008 * u * u;
+      },
+      yOffset: (t) => {
+        const u = 2 * t - 1;
+        return 0.008 * u * u + 0.006;
+      },
     }),
     ZONE.rearWingFlap2Local,
-    0x161c26,
+    0xe53325,
   );
-  // Vermilion trailing-edge gurney strip on flap2 (flap-local).
-  add(box(0.014, 0.006, 1.0, -0.118, 0.004, 0), ZONE.rearWingFlap2Local, 0xe53325);
+  // Electric Ice Teal active-aero pinstripe ahead of the Gurney lip (matches src/js/20-car.js:3571-3586).
+  add(
+    makeFlapGeometry({
+      zFrom: -(0.511 - 0.014),
+      zTo: 0.511 - 0.014,
+      spanSegs: 14,
+      profileSegs: 8,
+      chordFrom: 0.011,
+      chordTo: 0.011,
+      thickness: 0.003,
+      camber: 0,
+      pitch: -0.18,
+      xOffset: (t) => {
+        const u = 2 * t - 1;
+        return -0.095 + 0.008 * u * u;
+      },
+      yOffset: (t) => {
+        const u = 2 * t - 1;
+        return 0.008 * u * u + 0.005;
+      },
+    }),
+    ZONE.rearWingFlap2Local,
+    0x0ec4b2,
+  );
   return parts;
+}
+
+/** Non-shadow accent procedural parts (plank, titanium skid blocks, rain light, endplate LEDs). */
+export function buildProceduralAccentBodyParts(): ProceduralBodyPart[] {
+  const parts: ProceduralBodyPart[] = [];
+  const add = (geometry: BufferGeometry, zone: number, color: number): void => {
+    parts.push({ geometry, zone, color });
+  };
+
+  add(box(0.06, 0.05, 0.1, X_AIRBOX - 0.02, 0.9, 0), ZONE.front, 0x06080c);
+
+  // Floor plank + 4 titanium skid plates (all in ZONE.bridge).
+  add(box(2.55, 0.008, 0.29, (REF_DIMS.xF - 0.45 + (REF_DIMS.xR + 0.4)) * 0.5, 0.036, 0, 40), ZONE.bridge, 0x5c4a35);
+  for (const sx of [REF_DIMS.xF - 0.56, REF_DIMS.xF - 1.38, REF_DIMS.xR + 1.12, REF_DIMS.xR + 0.5]) {
+    add(box(0.11, 0.004, 0.14, sx, 0.031, 0, 2), ZONE.bridge, 0x9ca7b3);
+  }
+
+  // Rear rain light + endplate LEDs (rearSpan zone).
+  add(box(0.014, 0.088, 0.062, REF_DIMS.xR - 0.57, 0.38, 0), ZONE.rear, 0x0d0f14);
+  add(box(0.007, 0.074, 0.048, REF_DIMS.xR - 0.575, 0.38, 0), ZONE.rear, 0xff2a1a);
+  for (const sign of [-1, 1]) {
+    add(box(0.01, 0.175, 0.01, REF_DIMS.xR - 0.721, 0.69, sign * 0.522), ZONE.rearSpan, 0xff2a1a);
+  }
+  return parts;
+}
+
+export function buildProceduralBodyParts(): ProceduralBodyPart[] {
+  return [...buildProceduralShadowBodyParts(), ...buildProceduralAccentBodyParts()];
+}
+
+/**
+ * Standalone butterfly steering wheel assembly in local coordinates centered on the steering column axis.
+ * `aBand = 1` selects the `-X`-facing OLED screen (top-left KTX2 V-flipped UVs); `aBand = 0` uses vertex color.
+ */
+export function buildSteeringWheelGeometry(): BufferGeometry {
+  const parts: PartSpec[] = [];
+  const shape = new Shape();
+  shape.moveTo(-0.132, 0.048);
+  shape.quadraticCurveTo(-0.105, 0.074, -0.055, 0.072);
+  shape.quadraticCurveTo(0, 0.062, 0.055, 0.072);
+  shape.quadraticCurveTo(0.105, 0.074, 0.132, 0.048);
+  shape.quadraticCurveTo(0.142, 0.0, 0.128, -0.056);
+  shape.quadraticCurveTo(0.092, -0.074, 0.052, -0.062);
+  shape.quadraticCurveTo(0, -0.048, -0.052, -0.062);
+  shape.quadraticCurveTo(-0.092, -0.074, -0.128, -0.056);
+  shape.quadraticCurveTo(-0.142, 0.0, -0.132, 0.048);
+  shape.closePath();
+
+  const plate = new ExtrudeGeometry(shape, {
+    depth: 0.018,
+    bevelEnabled: true,
+    bevelSize: 0.003,
+    bevelThickness: 0.003,
+    bevelSegments: 2,
+    curveSegments: 10,
+  });
+  plate.translate(0, 0, -0.009);
+  plate.rotateY(Math.PI / 2);
+  parts.push({ geometry: plate, color: 0x171c24, attrs: { aBand: 0 } });
+
+  for (const sign of [-1, 1]) {
+    const grip = new CylinderGeometry(0.013, 0.013, 0.108, 10);
+    grip.translate(-0.004, 0, sign * 0.128);
+    parts.push({ geometry: grip, color: 0x12161d, attrs: { aBand: 0 } });
+
+    const paddle = new BoxGeometry(0.01, 0.026, 0.064);
+    paddle.translate(0.018, 0.014, sign * 0.072);
+    parts.push({ geometry: paddle, color: 0x222832, attrs: { aBand: 0 } });
+  }
+
+  const addDial = (y: number, z: number, r: number, color: number): void => {
+    const dial = new CylinderGeometry(r, r * 1.08, 0.009, 10);
+    dial.rotateZ(Math.PI / 2);
+    dial.translate(-0.015, y, z);
+    parts.push({ geometry: dial, color, attrs: { aBand: 0 } });
+  };
+  addDial(-0.026, -0.036, 0.0095, 0xe53325);
+  addDial(0.036, -0.074, 0.0065, 0xe53325);
+  addDial(0.012, 0.074, 0.0065, 0xe53325);
+  addDial(-0.026, 0.0, 0.01, 0x0ec4b2);
+  addDial(-0.026, 0.036, 0.0095, 0x0ec4b2);
+  addDial(0.036, 0.074, 0.0065, 0x0ec4b2);
+  addDial(0.012, -0.074, 0.0065, 0x0ec4b2);
+
+  // Telemetry OLED screen facing -X toward the driver (top-left KTX2: v' = 1 - v).
+  const oled = new PlaneGeometry(0.092, 0.046);
+  const ouv = oled.getAttribute('uv');
+  for (let i = 0; i < ouv.count; i += 1) ouv.setXY(i, ouv.getX(i), 1 - ouv.getY(i));
+  oled.rotateY(-Math.PI / 2);
+  oled.translate(-0.0135, 0.022, 0);
+  parts.push({ geometry: oled, color: 0xffffff, attrs: { aBand: 1 } });
+
+  const merged = mergeParts(parts, ['color', 'aBand']);
+  for (const p of parts) p.geometry.dispose();
+  return merged;
+}
+
+/** Left & right slanted sidepod radiator cores (`ZONE.front`, top-left KTX2 V-flipped UVs). */
+export function buildRadiatorCoreGeometry(): BufferGeometry {
+  const parts: PartSpec[] = [];
+  for (const sign of [-1, 1]) {
+    const plane = new PlaneGeometry(0.295, 0.168);
+    const puv = plane.getAttribute('uv');
+    for (let i = 0; i < puv.count; i += 1) puv.setXY(i, puv.getX(i), 1 - puv.getY(i));
+    plane.rotateY(Math.PI / 2);
+    const q = new Quaternion().setFromEuler(new Euler(0, -sign * 0.31, -0.26, 'YXZ'));
+    const mat = new Matrix4().compose(new Vector3(REF_DIMS.xF - 1.34, 0.445, sign * 0.426), q, new Vector3(1, 1, 1));
+    parts.push({
+      geometry: plane,
+      matrix: mat,
+      color: 0x8a95a3,
+      attrs: { aZone: ZONE.front, aWeight: 0 },
+    });
+  }
+  const merged = mergeParts(parts, ['aZone', 'aWeight', 'color']);
+  for (const p of parts) p.geometry.dispose();
+  return merged;
+}
+
+/** Ribbed rubber CV boot with steel end collars (length 0.11 m, radius 0.034 m along local Y). */
+export function buildCvBootGeometry(length = 0.11, radius = 0.034): BufferGeometry {
+  const parts: PartSpec[] = [];
+  const tube = new CylinderGeometry(radius * 0.78, radius * 0.78, length, 14, 1, false);
+  parts.push({ geometry: tube, color: 0x16191f });
+  for (let i = -1; i <= 1; i += 1) {
+    const rib = new TorusGeometry(radius * 0.82, radius * 0.22, 8, 16);
+    rib.rotateX(Math.PI / 2);
+    rib.translate(0, i * length * 0.28, 0);
+    parts.push({ geometry: rib, color: 0x191d24 });
+  }
+  for (const sign of [-1, 1]) {
+    const collar = new TorusGeometry(radius * 0.78, radius * 0.1, 6, 16);
+    collar.rotateX(Math.PI / 2);
+    collar.translate(0, sign * length * 0.5, 0);
+    parts.push({ geometry: collar, color: 0x8896a8 });
+  }
+  const merged = mergeParts(parts, ['color']);
+  for (const p of parts) p.geometry.dispose();
+  return merged;
 }
 
 /* ---------------------------------------------------------------------------------------- */

@@ -13,6 +13,7 @@
 import {
   BufferAttribute,
   BufferGeometry,
+  DoubleSide,
   Group,
   Matrix4,
   Mesh,
@@ -20,7 +21,7 @@ import {
   MeshStandardNodeMaterial,
   Quaternion,
 } from 'three/webgpu';
-import { attribute, texture, uv, vec3 } from 'three/tsl';
+import { attribute, float, select, texture, uv, vec3 } from 'three/tsl';
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
 import type { RigConfigV3, SpecV3, ViewV3 } from '@fs01/protocol';
 import type {
@@ -39,6 +40,7 @@ import {
   REF_DIMS,
   ZONE,
   bakeUv,
+  clampedAtlasUvNode,
   createDeformHooks,
   createDeformUniforms,
   deformVertexCPU,
@@ -47,8 +49,50 @@ import {
   type BodyDeformHooks,
   type BodyDeformUniforms,
 } from './shaders/bodyDeform';
-import { buildProceduralBodyParts, linearColor, mergeParts, type PartSpec } from './carGeometry';
+import {
+  STEERING_WHEEL_PIVOT,
+  buildProceduralAccentBodyParts,
+  buildProceduralShadowBodyParts,
+  buildRadiatorCoreGeometry,
+  buildSteeringWheelGeometry,
+  linearColor,
+  mergeParts,
+  type PartSpec,
+} from './carGeometry';
 import { compoundColorHex, createSuspensionAssembly, type SuspensionAssembly } from './suspension';
+
+const DEG = Math.PI / 180;
+const RAD = 180 / Math.PI;
+
+/** Neutral active-aero absolute angles emitted by WASM `frame.rs:450-451`. */
+export const AERO_FRONT_BASE_RAD = -0.32;
+export const AERO_REAR_BASE_RAD = -0.25;
+export const AERO_REAR_SCALE = 0.7;
+export const STEERING_WHEEL_RATIO = 2.1;
+
+/**
+ * Decode WASM `extension[28..29]` absolute flap angles back to contract §12.1 delta angles
+ * (`bodyDeform.ts` applies `Rz(baseAngle + aeroAngle * aeroScale)`).
+ * Returns `[0, 0]` before the first valid frame (`frame_seq <= 0`) or on non-finite input.
+ */
+export function decodeAeroFlapDeltaRad(
+  core: Float64Array,
+  extension: Float64Array,
+  out: [number, number] = [0, 0],
+): [number, number] {
+  const seq = core[CORE_FRAME_OFFSETS['frame_seq'] ?? 0] ?? 0;
+  const off = FRAME_EXTENSION_OFFSETS['aero_flap_rad'] ?? 28;
+  const rawFront = extension[off] ?? 0;
+  const rawRear = extension[off + 1] ?? 0;
+  if (!(seq > 0) || !Number.isFinite(rawFront) || !Number.isFinite(rawRear)) {
+    out[0] = 0;
+    out[1] = 0;
+    return out;
+  }
+  out[0] = rawFront - AERO_FRONT_BASE_RAD;
+  out[1] = (rawRear - AERO_REAR_BASE_RAD) / AERO_REAR_SCALE;
+  return out;
+}
 
 /* ------------------------------------------------------------------------------------------ */
 /* GLB source extraction (one-time, CPU)                                                       */
@@ -69,6 +113,7 @@ export interface SourcePart {
   readonly index: Uint32Array;
   readonly weight: Float32Array | null;
   readonly color: [number, number, number] | null;
+  readonly uvClamp: readonly [number, number, number, number] | null;
   readonly isTextDecal: boolean;
 }
 
@@ -164,6 +209,10 @@ export function extractSourceParts(assets: CarAssetInput): SourcePart[] {
     }
     const mat = obj.material;
     const color: [number, number, number] | null = mat?.color ? [mat.color.r, mat.color.g, mat.color.b] : null;
+    const uvClamp: readonly [number, number, number, number] | null =
+      spec.role === 'decalPatch' && spec.atlas
+        ? [spec.atlas.uvClamp[0], spec.atlas.uvClamp[1], spec.atlas.uvClamp[2], spec.atlas.uvClamp[3]]
+        : null;
     out.push({
       name: node.name,
       role: node.primitiveRole,
@@ -176,6 +225,7 @@ export function extractSourceParts(assets: CarAssetInput): SourcePart[] {
       index,
       weight,
       color,
+      uvClamp,
       isTextDecal: node.primitiveRole === 'decalPatch' && Boolean(node.atlasBinding),
     });
   }
@@ -262,6 +312,9 @@ export interface CarAssembly extends CarAssemblyHandle {
     readonly shellCarbon: Mesh;
     readonly textDecals: Mesh;
     readonly accents: Mesh;
+    readonly shadowParts: Mesh;
+    readonly steeringWheel: Mesh;
+    readonly radiators: Mesh;
   };
   readonly spec: SpecV3;
   readonly view: ViewV3 | null;
@@ -295,27 +348,38 @@ function geometryFromSource(part: SourcePart): BufferGeometry {
 }
 
 const BODY_SCHEMA = ['aZone', 'aWeight', 'color'] as const;
+const TEXT_DECAL_SCHEMA = ['aZone', 'aWeight', 'color', 'aUvClamp'] as const;
 
-function mergeSourceParts(parts: readonly SourcePart[], procedural: readonly { geometry: BufferGeometry; zone: number; color: number }[] = []): BufferGeometry {
+function mergeSourceParts(
+  parts: readonly SourcePart[],
+  procedural: readonly { geometry: BufferGeometry; zone: number; color: number }[] = [],
+  includeUvClamp = false,
+): BufferGeometry {
   const specs: PartSpec[] = [];
   const temps: BufferGeometry[] = [];
   for (const p of parts) {
     const g = geometryFromSource(p);
     temps.push(g);
     const rgb = p.color ?? [0.5, 0.5, 0.55];
+    const attrs: Record<string, number | readonly number[]> = { aZone: p.zoneId, aWeight: 0 };
+    if (includeUvClamp) {
+      attrs['aUvClamp'] = p.uvClamp ?? [0, 0, 1, 1];
+    }
     specs.push({
       geometry: g,
       color: [rgb[0], rgb[1], rgb[2]],
-      attrs: { aZone: p.zoneId, aWeight: 0 },
+      attrs,
       ...(p.weight
         ? { perVertex: (name: string, _x: number, _y: number, _z: number, i: number) => (name === 'aWeight' ? p.weight![i]! : undefined) }
         : {}),
     });
   }
   for (const pp of procedural) {
-    specs.push({ geometry: pp.geometry, color: linearColor(pp.color), attrs: { aZone: pp.zone, aWeight: 0 } });
+    const attrs: Record<string, number | readonly number[]> = { aZone: pp.zone, aWeight: 0 };
+    if (includeUvClamp) attrs['aUvClamp'] = [0, 0, 1, 1];
+    specs.push({ geometry: pp.geometry, color: linearColor(pp.color), attrs });
   }
-  const merged = mergeParts(specs, BODY_SCHEMA);
+  const merged = mergeParts(specs, includeUvClamp ? TEXT_DECAL_SCHEMA : BODY_SCHEMA);
   for (const g of temps) g.dispose();
   for (const pp of procedural) pp.geometry.dispose();
   return merged;
@@ -399,10 +463,15 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   const textMaterial: any = deformed('decalTextBlend', 'decals-text', 'decalPatch', () => {
     const atlas = assets.textures['decalAtlas'];
     const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-    if (atlas) m.colorNode = texture(atlas, uv());
+    if (atlas) m.colorNode = texture(atlas, clampedAtlasUvNode());
     m.positionNode = dynamicPosition();
     return trackMat(m, 'mat:decals-text');
   });
+  // Enforce per-region fragment UV clamping across all 7 merged text decals via per-vertex `aUvClamp`.
+  if (assets.textures['decalAtlas']) {
+    textMaterial.colorNode = texture(assets.textures['decalAtlas'], clampedAtlasUvNode());
+  }
+
   const accentMaterial: any = (() => {
     const m = new MeshStandardNodeMaterial({
       metalness: 0.2,
@@ -415,6 +484,55 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     m.positionNode = dynamicPosition();
     if (envNode) m.envNode = envNode;
     return trackMat(m, 'mat:accents');
+  })();
+
+  const shadowPartsMaterial: any = (() => {
+    const m = new MeshStandardNodeMaterial({
+      metalness: 0.25,
+      roughness: 0.36,
+    });
+    m.colorNode = vec3(attribute('color', 'vec3'));
+    m.positionNode = dynamicPosition();
+    if (envNode) m.envNode = envNode;
+    return trackMat(m, 'mat:body-aero-cockpit');
+  })();
+
+  const steeringWheelMaterial: any = (() => {
+    const m = new MeshStandardNodeMaterial({
+      metalness: 0.24,
+      roughness: 0.44,
+    });
+    const band = attribute('aBand', 'float');
+    const vcol = vec3(attribute('color', 'vec3'));
+    const oledTex = assets.textures['steeringOled'];
+    if (oledTex) {
+      const oledRgb = texture(oledTex, uv()).rgb;
+      m.colorNode = select(band.greaterThan(0.5), oledRgb, vcol);
+      m.emissiveNode = select(band.greaterThan(0.5), oledRgb.mul(0.85), vec3(0, 0, 0));
+    } else {
+      m.colorNode = select(band.greaterThan(0.5), vec3(0.06, 0.16, 0.24), vcol);
+      m.emissiveNode = select(band.greaterThan(0.5), vec3(0.04, 0.12, 0.18), vec3(0, 0, 0));
+    }
+    m.roughnessNode = select(band.greaterThan(0.5), float(0.18), float(0.44));
+    if (envNode) m.envNode = envNode;
+    return trackMat(m, 'mat:steering-wheel');
+  })();
+
+  const radiatorMaterial: any = (() => {
+    const m = new MeshStandardNodeMaterial({
+      metalness: 0.72,
+      roughness: 0.42,
+      side: DoubleSide,
+    });
+    const radTex = assets.textures['radiatorCore'];
+    if (radTex) {
+      m.colorNode = texture(radTex, uv()).rgb.mul(vec3(0.54, 0.58, 0.64));
+    } else {
+      m.colorNode = vec3(attribute('color', 'vec3'));
+    }
+    m.positionNode = dynamicPosition();
+    if (envNode) m.envNode = envNode;
+    return trackMat(m, 'mat:radiators');
   })();
 
   // ---- geometries / meshes ------------------------------------------------------------------------------------
@@ -430,15 +548,36 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   const shellPaint = mk(trackGeo(mergeSourceParts(shellGroups.paint), 'geo:shell-paint'), normalMaterials.paint, 'shell-paint');
   const shellPaintDeep = mk(trackGeo(mergeSourceParts(shellGroups.paintDeep), 'geo:shell-paint-deep'), normalMaterials.paintDeep, 'shell-paint-deep');
   const shellCarbon = mk(trackGeo(mergeSourceParts(shellGroups.carbon), 'geo:shell-carbon'), normalMaterials.carbon, 'shell-carbon');
-  const textMesh = mk(trackGeo(mergeSourceParts(textDecals), 'geo:decals-text'), textMaterial, 'decals-text', 3);
+  const textMesh = mk(trackGeo(mergeSourceParts(textDecals, [], true), 'geo:decals-text'), textMaterial, 'decals-text', 3);
   const accentsMesh = mk(
-    trackGeo(mergeSourceParts(accentsParts, buildProceduralBodyParts()), 'geo:accents'),
+    trackGeo(mergeSourceParts(accentsParts, buildProceduralAccentBodyParts()), 'geo:accents'),
     accentMaterial,
     'body-accents',
     2,
   );
+  const shadowPartsMesh = mk(
+    trackGeo(mergeSourceParts([], buildProceduralShadowBodyParts()), 'geo:body-aero-cockpit'),
+    shadowPartsMaterial,
+    'body-aero-cockpit',
+    0,
+  );
+  const steeringWheelMesh = mk(
+    trackGeo(buildSteeringWheelGeometry(), 'geo:steering-wheel'),
+    steeringWheelMaterial,
+    'steering-wheel',
+    0,
+  );
+  steeringWheelMesh.position.set(
+    STEERING_WHEEL_PIVOT[0] + uniforms.values.dFront,
+    STEERING_WHEEL_PIVOT[1],
+    STEERING_WHEEL_PIVOT[2],
+  );
+  const radiatorMesh = mk(trackGeo(buildRadiatorCoreGeometry(), 'geo:radiators'), radiatorMaterial, 'sidepod-radiators', 1);
   textMesh.castShadow = false;
   accentsMesh.castShadow = false;
+  shadowPartsMesh.castShadow = true;
+  steeringWheelMesh.castShadow = true;
+  radiatorMesh.castShadow = false;
 
   const root = new Group();
   root.name = 'fs01-car-root';
@@ -446,7 +585,16 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   bodyPivot.name = 'fs01-body-pivot';
   bodyPivot.matrixAutoUpdate = true;
   root.add(bodyPivot);
-  bodyPivot.add(shellPaint, shellPaintDeep, shellCarbon, textMesh, accentsMesh);
+  bodyPivot.add(
+    shellPaint,
+    shellPaintDeep,
+    shellCarbon,
+    textMesh,
+    accentsMesh,
+    shadowPartsMesh,
+    steeringWheelMesh,
+    radiatorMesh,
+  );
 
   const suspension = createSuspensionAssembly({
     textures: assets.textures,
@@ -456,7 +604,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     envNode,
     spec,
   });
-  geometryBuilds += 12; // suspension geometries (build-time only)
+  geometryBuilds += 13; // suspension geometries including CV boots (build-time only)
   bodyPivot.add(suspension.bodyGroup);
   root.add(suspension.roadGroup);
 
@@ -480,12 +628,12 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     diffuserPos: [REF_DIMS.xR + 0.32, 0.095, 0],
   };
   const refreshAnchors = (): void => {
-    const dF = uniforms.values.dFront;
     const dR = uniforms.values.dRear;
-    skidRef.forEach((x, i) => {
-      const blocks = fxAnchors.skidBlocks as unknown as [number, number, number][];
-      blocks[i] = [x + (i < 2 ? dF : dR), 0.031, 0];
-    });
+    const blocks = fxAnchors.skidBlocks as unknown as [number, number, number][];
+    for (let i = 0; i < skidRef.length; i += 1) {
+      const p = deformVertexCPU(ZONE.bridge, [skidRef[i]!, 0.031, 0], spec).position;
+      blocks[i] = [p[0], p[1], p[2]];
+    }
     (fxAnchors as unknown as { diffuserPos: [number, number, number] }).diffuserPos = [REF_DIMS.xR + 0.32 + dR, 0.095, 0];
   };
   refreshAnchors();
@@ -500,6 +648,9 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     for (const m of [shellPaint, shellPaintDeep, shellCarbon]) m.renderOrder = xray ? 4 : 0;
     textMesh.visible = !xray;
     accentsMesh.visible = !xray;
+    shadowPartsMesh.visible = !xray;
+    steeringWheelMesh.visible = !xray;
+    radiatorMesh.visible = !xray;
   };
 
   const applyViewInternal = (view: Pick<ViewV3, 'xray' | 'showTires'>): void => {
@@ -509,10 +660,15 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   applyViewInternal(defaultView);
 
   const bodyQ = new Quaternion();
+  const bodyQInv = new Quaternion();
+  const flWheelQ = new Quaternion();
+  const aeroDeltaScratch: [number, number] = [0, 0];
   const off = {
+    frameSeq: CORE_FRAME_OFFSETS['frame_seq'] ?? 0,
     bodyPos: CORE_FRAME_OFFSETS['body_pos'] ?? 5,
     bodyQuat: CORE_FRAME_OFFSETS['body_quat'] ?? 8,
     wheelPos: CORE_FRAME_OFFSETS['wheel_pos'] ?? 22,
+    wheelQuat: CORE_FRAME_OFFSETS['wheel_quat'] ?? 34,
     flap: FRAME_EXTENSION_OFFSETS['aero_flap_rad'] ?? 28,
   };
 
@@ -525,7 +681,16 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     uniforms,
     sourceParts,
     suspension,
-    bodyMeshes: { shellPaint, shellPaintDeep, shellCarbon, textDecals: textMesh, accents: accentsMesh },
+    bodyMeshes: {
+      shellPaint,
+      shellPaintDeep,
+      shellCarbon,
+      textDecals: textMesh,
+      accents: accentsMesh,
+      shadowParts: shadowPartsMesh,
+      steeringWheel: steeringWheelMesh,
+      radiators: radiatorMesh,
+    },
     get spec() {
       return spec;
     },
@@ -536,6 +701,11 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       updateDimsCalls += 1;
       spec = next;
       uniforms.update(next);
+      steeringWheelMesh.position.set(
+        STEERING_WHEEL_PIVOT[0] + uniforms.values.dFront,
+        STEERING_WHEEL_PIVOT[1],
+        STEERING_WHEEL_PIVOT[2],
+      );
       suspension.updateDims(next);
       refreshAnchors();
     },
@@ -546,17 +716,37 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       if (bodyQ.lengthSq() < 1e-12) bodyQ.identity();
       bodyPivot.quaternion.copy(bodyQ.normalize());
       bodyPivot.updateMatrix();
-      uniforms.update(spec, [extension[off.flap] ?? 0, extension[off.flap + 1] ?? 0]);
-      suspension.setCompoundColor(compoundColorHex(config.setup.tireCompound));
-      suspension.applyFrame(core, extension, bodyPivot.matrix);
-      for (let i = 0; i < 4; i += 1) {
-        (rotors[i]!.position as unknown as number[]).splice(
-          0,
-          3,
-          core[off.wheelPos + i * 3] ?? 0,
-          core[off.wheelPos + i * 3 + 1] ?? 0,
-          core[off.wheelPos + i * 3 + 2] ?? 0,
+      decodeAeroFlapDeltaRad(core, extension, aeroDeltaScratch);
+      uniforms.update(spec, aeroDeltaScratch);
+
+      // Drive steering wheel rotation around steering column axis from steerDeg (fallback to FL local yaw on live excitations).
+      let steerDeg = Number.isFinite(config?.input?.steerDeg) ? config.input.steerDeg : 0;
+      if (Math.abs(steerDeg) < 1e-4 && (core[off.frameSeq] ?? 0) > 0) {
+        flWheelQ.set(
+          core[off.wheelQuat + 1] ?? 0,
+          core[off.wheelQuat + 2] ?? 0,
+          core[off.wheelQuat + 3] ?? 0,
+          core[off.wheelQuat] ?? 1,
         );
+        if (flWheelQ.lengthSq() > 1e-12) {
+          flWheelQ.normalize();
+          bodyQInv.copy(bodyQ).invert().multiply(flWheelQ);
+          const yaw = Math.atan2(
+            2 * (bodyQInv.w * bodyQInv.y - bodyQInv.x * bodyQInv.z),
+            1 - 2 * (bodyQInv.y * bodyQInv.y + bodyQInv.z * bodyQInv.z),
+          );
+          if (Number.isFinite(yaw)) steerDeg = Math.max(-18, Math.min(18, yaw * RAD));
+        }
+      }
+      steeringWheelMesh.rotation.x = -steerDeg * DEG * STEERING_WHEEL_RATIO;
+
+      suspension.setCompoundColor(compoundColorHex(config?.setup?.tireCompound ?? 'C3'));
+      suspension.applyFrame(core, extension, bodyPivot.matrix, config?.setup ?? null);
+      for (let i = 0; i < 4; i += 1) {
+        const pos = rotors[i]!.position as unknown as [number, number, number];
+        pos[0] = core[off.wheelPos + i * 3] ?? 0;
+        pos[1] = core[off.wheelPos + i * 3 + 1] ?? 0;
+        pos[2] = core[off.wheelPos + i * 3 + 2] ?? 0;
       }
     },
     applyView(view: ViewV3): void {
@@ -573,12 +763,12 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       const xray = countVisibleDrawCalls(root);
       const breakdown: Record<string, number> = {};
       applyViewInternal({ xray: true, showTires: true });
-      root.traverse((o: any) => {
-        if (o.isMesh && o.visible !== false) breakdown[`xray:${o.name}`] = 1;
+      root.traverseVisible((o: any) => {
+        if (o.isMesh) breakdown[`xray:${o.name}`] = 1;
       });
       applyViewInternal({ xray: false, showTires: true });
-      root.traverse((o: any) => {
-        if (o.isMesh && o.visible !== false) breakdown[o.name] = 1;
+      root.traverseVisible((o: any) => {
+        if (o.isMesh) breakdown[o.name] = 1;
       });
       applyViewInternal({ xray: wasXray, showTires: wasTires });
       void saved;

@@ -21,18 +21,89 @@ import {
   uv as tslUv,
 } from 'three/tsl';
 import { CORE_FRAME_OFFSETS } from '@fs01/protocol';
+import type { SetupV3, SpecV3 } from '@fs01/protocol';
 import type { LifecycleTrackerLike } from '../types';
-import { Num, jsConst, tslConst, type Const, type N, type V3 } from './bodyDeform';
+import { Num, REF_DIMS, jsConst, tslConst, type Const, type N, type V3 } from './bodyDeform';
 
 export const TORSION_BAR_COUNT = 4;
 export const ARB_COUNT = 2;
 export const BAR_INSTANCE_COUNT = TORSION_BAR_COUNT + ARB_COUNT;
-/** Number of float uniforms updated per frame (twist[6] + torque[6]); refTorque/sense are build-time. */
-export const BAR_PER_FRAME_UNIFORM_FLOATS = BAR_INSTANCE_COUNT * 2;
+/** Number of float uniforms updated per frame (twist[6] + torque[6] + arbForce[2] + arbHeave[2]). */
+export const BAR_PER_FRAME_UNIFORM_FLOATS = BAR_INSTANCE_COUNT * 2 + ARB_COUNT * 2;
 
 export const TORSION_VIS_GAIN = 3.0;
 export const ARB_VIS_GAIN = 3.0;
 export const ARB_TORQUE_FULL_NM = 450;
+export const ARB_FORCE_FULL_N = 1400;
+export const TORSION_REF_RATIO_FRONT = 12.0337;
+export const TORSION_REF_RATIO_REAR = 9.1791;
+
+const GRAVITY = 9.81;
+const DEFAULT_DRY_MASS_KG = 798;
+const DEFAULT_ARB_STIFFNESS = 60;
+
+export interface BarReferenceParams {
+  /** Per-corner static 1G reference torsion torque [FL, FR, RL, RR] (N·m). */
+  readonly cornerRefTorqueNm: [number, number, number, number];
+  /** Full-scale ARB torque normalization [front, rear] (N·m). */
+  readonly arbTorqueFullNm: [number, number];
+  /** Full-scale ARB force normalization [front, rear] (N). */
+  readonly arbForceFullN: [number, number];
+}
+
+const clampScalar = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+
+/**
+ * Dynamically compute per-corner torsion bar reference torques and ARB force/torque
+ * normalization from current `spec` and `setup` (zero hardcoded static constants).
+ */
+export function computeBarReferenceParams(
+  spec?: Partial<SpecV3> | null,
+  setup?: Partial<SetupV3> | null,
+): BarReferenceParams {
+  const dryMass = Number.isFinite(spec?.dryMass) ? (spec!.dryMass as number) : DEFAULT_DRY_MASS_KG;
+  const fuelMass = Number.isFinite(setup?.fuelMass) ? (setup!.fuelMass as number) : 0;
+  const totalMass = Math.max(100, dryMass + Math.max(0, fuelMass));
+  const frontFrac = clampScalar((Number.isFinite(setup?.frontWeightPct) ? (setup!.frontWeightPct as number) : 45.5) / 100, 0.25, 0.75);
+  const cgLat = Number.isFinite(setup?.cgLateral) ? (setup!.cgLateral as number) : 0;
+  const tf = Math.max(0.5, Number.isFinite(spec?.trackFront) ? (spec!.trackFront as number) : REF_DIMS.tf);
+  const tr = Math.max(0.5, Number.isFinite(spec?.trackRear) ? (spec!.trackRear as number) : REF_DIMS.tr);
+
+  const frontAxleLoad = totalMass * GRAVITY * frontFrac;
+  const rearAxleLoad = totalMass * GRAVITY * (1 - frontFrac);
+  const latFactorF = clampScalar((2 * cgLat) / tf, -0.4, 0.4);
+  const latFactorR = clampScalar((2 * cgLat) / tr, -0.4, 0.4);
+  const flLoad = 0.5 * frontAxleLoad * (1 - latFactorF);
+  const frLoad = 0.5 * frontAxleLoad * (1 + latFactorF);
+  const rlLoad = 0.5 * rearAxleLoad * (1 - latFactorR);
+  const rrLoad = 0.5 * rearAxleLoad * (1 + latFactorR);
+
+  const dThetaDyF = TORSION_REF_RATIO_FRONT * (REF_DIMS.tf / tf);
+  const dThetaDyR = TORSION_REF_RATIO_REAR * (REF_DIMS.tr / tr);
+
+  const massScale = totalMass / DEFAULT_DRY_MASS_KG;
+  const arbF = Number.isFinite(setup?.arbFront) ? (setup!.arbFront as number) : DEFAULT_ARB_STIFFNESS;
+  const arbR = Number.isFinite(setup?.arbRear) ? (setup!.arbRear as number) : DEFAULT_ARB_STIFFNESS;
+  const arbScaleF = Math.sqrt(clampScalar(arbF / DEFAULT_ARB_STIFFNESS, 0.25, 2.5));
+  const arbScaleR = Math.sqrt(clampScalar(arbR / DEFAULT_ARB_STIFFNESS, 0.25, 2.5));
+
+  return {
+    cornerRefTorqueNm: [
+      Math.max(1, flLoad / dThetaDyF),
+      Math.max(1, frLoad / dThetaDyF),
+      Math.max(1, rlLoad / dThetaDyR),
+      Math.max(1, rrLoad / dThetaDyR),
+    ],
+    arbTorqueFullNm: [
+      Math.max(10, ARB_TORQUE_FULL_NM * massScale * arbScaleF),
+      Math.max(10, ARB_TORQUE_FULL_NM * massScale * arbScaleR),
+    ],
+    arbForceFullN: [
+      Math.max(50, ARB_FORCE_FULL_N * massScale * arbScaleF),
+      Math.max(50, ARB_FORCE_FULL_N * massScale * arbScaleR),
+    ],
+  };
+}
 
 const lin = (hex: number): [number, number, number] => {
   const c = new Color(hex);
@@ -90,10 +161,19 @@ export function torsionThermalG(k: Const, ratio: N): Thermal {
 }
 
 /** Bipolar ARB roll-resistance ramp (`applyArbThermalMaterial`): +warm amber->orange-red, -cool cyan->cobalt. */
-export function arbThermalG(k: Const, signedTorqueNm: N): Thermal {
+export function arbThermalG(
+  k: Const,
+  signedTorqueNm: N,
+  arbForceN: N = k(0),
+  arbTorqueFullNm: N = k(ARB_TORQUE_FULL_NM),
+  arbForceFullN: N = k(ARB_FORCE_FULL_N),
+): Thermal {
   const P = ARB_PALETTE;
   const absT = signedTorqueNm.abs();
-  const u = absT.div(ARB_TORQUE_FULL_NM).clamp(0, 1);
+  const absF = arbForceN.abs();
+  const uT = absT.div(arbTorqueFullNm.max(1e-3));
+  const uF = absF.div(arbForceFullN.max(1e-3));
+  const u = uT.max(uF).clamp(0, 1);
   const neutral = c3(k, P.neutral);
   const t1 = u.div(0.45);
   const t2 = u.sub(0.45).div(0.55);
@@ -104,8 +184,9 @@ export function arbThermalG(k: Const, signedTorqueNm: N): Thermal {
   const isLow = u.lessThanEqual(0.45);
   const warm = sel3(isLow, lowWarm, hiWarm);
   const cool = sel3(isLow, lowCool, hiCool);
-  const positive = signedTorqueNm.greaterThan(0);
-  const active = absT.greaterThanEqual(1e-3);
+  const hasTorque = absT.greaterThanEqual(1e-6);
+  const positive = hasTorque.select(signedTorqueNm.greaterThan(0).select(1, 0), arbForceN.greaterThan(0).select(1, 0)).greaterThan(0.5);
+  const active = absT.greaterThanEqual(1e-3).or(absF.greaterThanEqual(1e-3));
   const colored = sel3(positive, warm, cool);
   return {
     color: sel3(active, colored, neutral),
@@ -118,15 +199,22 @@ export function torsionThermalCPU(ratio: number): { color: [number, number, numb
   const o = torsionThermalG(jsConst, new Num(ratio));
   return { color: [o.color[0].v, o.color[1].v, o.color[2].v], emissive: o.emissive.v };
 }
-export function arbThermalCPU(signedTorqueNm: number): { color: [number, number, number]; emissive: number } {
-  const o = arbThermalG(jsConst, new Num(signedTorqueNm));
+export function arbThermalCPU(
+  signedTorqueNm: number,
+  arbForceN = 0,
+  arbTorqueFullNm = ARB_TORQUE_FULL_NM,
+  arbForceFullN = ARB_FORCE_FULL_N,
+): { color: [number, number, number]; emissive: number } {
+  const o = arbThermalG(jsConst, new Num(signedTorqueNm), new Num(arbForceN), new Num(arbTorqueFullNm), new Num(arbForceFullN));
   return { color: [o.color[0].v, o.color[1].v, o.color[2].v], emissive: o.emissive.v };
 }
 
-/** Helix angle endpoints (rad) for a bar: torsion (0 -> gain*twist) or ARB (-/+ half of gain*twist). */
-export function helixEndpointsRad(isArb: boolean, twistDeg: number): [number, number] {
+/** Helix angle endpoints (rad) for a bar: torsion (0 -> gain*twist) or ARB (mid -/+ half of gain*twist). */
+export function helixEndpointsRad(isArb: boolean, twistDeg: number, commonModeRad = 0): [number, number] {
   const rad = (twistDeg * Math.PI) / 180;
-  return isArb ? [-0.5 * rad * ARB_VIS_GAIN, 0.5 * rad * ARB_VIS_GAIN] : [0, rad * TORSION_VIS_GAIN];
+  return isArb
+    ? [commonModeRad - 0.5 * rad * ARB_VIS_GAIN, commonModeRad + 0.5 * rad * ARB_VIS_GAIN]
+    : [0, rad * TORSION_VIS_GAIN];
 }
 
 export interface UnitBarGeometryOptions {
@@ -192,6 +280,10 @@ export interface TorsionBarShaderOptions {
   readonly senseSigns?: readonly number[];
   /** Static reference torque (N·m) per corner used for the unipolar load ratio. */
   readonly refTorqueNm?: readonly number[];
+  /** Initial vehicle spec used to compute dynamic corner reference torques & ARB normalization. */
+  readonly spec?: Partial<SpecV3> | null;
+  /** Initial setup used to compute dynamic corner reference torques & ARB normalization. */
+  readonly setup?: Partial<SetupV3> | null;
   readonly lifecycle?: LifecycleTrackerLike | null;
 }
 
@@ -202,10 +294,15 @@ export interface TorsionBarShader {
     readonly twistDeg: { array: number[] };
     readonly torqueNm: { array: number[] };
     readonly refTorqueNm: { array: number[] };
+    readonly arbForceN: { array: number[] };
+    readonly refForceN: { array: number[] };
+    readonly commonModeRad: { array: number[] };
     readonly senseSign: { array: number[] };
   };
   setReferenceTorque(corner: number, nm: number): void;
-  /** Read-only consumer of the telemetry frame: writes only the 12 per-frame uniform floats. */
+  updateReferenceParams(spec?: Partial<SpecV3> | null, setup?: Partial<SetupV3> | null): void;
+  setArbCommonModeRad(axle: number, rad: number): void;
+  /** Read-only consumer of the telemetry frame: writes only per-frame uniform floats. */
   applyFrame(core: Float64Array): void;
   getPerFrameUniformFloatCount(): number;
   dispose(): void;
@@ -214,10 +311,14 @@ export interface TorsionBarShader {
 export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): TorsionBarShader {
   const geometry = createUnitBarGeometry();
   const senseInit = Array.from({ length: BAR_INSTANCE_COUNT }, (_, i) => opts.senseSigns?.[i] ?? 1);
-  const refInit = [162, 162, 212, 212].map((v, i) => opts.refTorqueNm?.[i] ?? v);
+  const dynParams = computeBarReferenceParams(opts.spec, opts.setup);
+  const refInit = dynParams.cornerRefTorqueNm.map((v, i) => opts.refTorqueNm?.[i] ?? v);
   const twist = uniformArray(new Array(BAR_INSTANCE_COUNT).fill(0), 'float');
   const torque = uniformArray(new Array(BAR_INSTANCE_COUNT).fill(0), 'float');
-  const refTorque = uniformArray([...refInit, 1, 1], 'float');
+  const refTorque = uniformArray([...refInit, dynParams.arbTorqueFullNm[0], dynParams.arbTorqueFullNm[1]], 'float');
+  const arbForce = uniformArray(new Array(BAR_INSTANCE_COUNT).fill(0), 'float');
+  const refForce = uniformArray([1, 1, 1, 1, dynParams.arbForceFullN[0], dynParams.arbForceFullN[1]], 'float');
+  const commonMode = uniformArray(new Array(BAR_INSTANCE_COUNT).fill(0), 'float');
   const sense = uniformArray(senseInit, 'float');
 
   const material = new MeshStandardNodeMaterial();
@@ -227,12 +328,13 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
   const id = instanceIndex;
   const isArb = id.greaterThanEqual(TORSION_BAR_COUNT);
   const twistRad = twist.element(id).mul(Math.PI / 180);
-  const theta0 = isArb.select(twistRad.mul(-0.5 * ARB_VIS_GAIN), float(0));
-  const theta1 = isArb.select(twistRad.mul(0.5 * ARB_VIS_GAIN), twistRad.mul(TORSION_VIS_GAIN));
+  const midRad = commonMode.element(id);
+  const theta0 = isArb.select(midRad.sub(twistRad.mul(0.5 * ARB_VIS_GAIN)), float(0));
+  const theta1 = isArb.select(midRad.add(twistRad.mul(0.5 * ARB_VIS_GAIN)), twistRad.mul(TORSION_VIS_GAIN));
   const senseId = sense.element(id);
 
   const tors = torsionThermalG(tslConst, torque.element(id).max(0).div(refTorque.element(id).max(1e-3)));
-  const arb = arbThermalG(tslConst, torque.element(id));
+  const arb = arbThermalG(tslConst, torque.element(id), arbForce.element(id), refTorque.element(id), refForce.element(id));
   const color = vec3(
     isArb.select(arb.color[0], tors.color[0]),
     isArb.select(arb.color[1], tors.color[1]),
@@ -258,6 +360,9 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
     twistDeg: twist as unknown as { array: number[] },
     torqueNm: torque as unknown as { array: number[] },
     refTorqueNm: refTorque as unknown as { array: number[] },
+    arbForceN: arbForce as unknown as { array: number[] },
+    refForceN: refForce as unknown as { array: number[] },
+    commonModeRad: commonMode as unknown as { array: number[] },
     senseSign: sense as unknown as { array: number[] },
   };
 
@@ -267,6 +372,7 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
 
   const twistBase = CORE_FRAME_OFFSETS['torsion_twist_deg'] ?? 74;
   const torqueBase = CORE_FRAME_OFFSETS['torsion_torque_nm'] ?? 78;
+  const arbForceBase = CORE_FRAME_OFFSETS['arb_f'] ?? 102;
   const arbTwistBase = CORE_FRAME_OFFSETS['arb_twist_deg'] ?? 114;
   const arbTorqueBase = CORE_FRAME_OFFSETS['arb_torque_nm'] ?? 116;
 
@@ -277,9 +383,25 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
     setReferenceTorque(corner: number, nm: number): void {
       if (corner >= 0 && corner < TORSION_BAR_COUNT && Number.isFinite(nm) && nm > 0) arrays.refTorqueNm.array[corner] = nm;
     },
+    updateReferenceParams(spec?: Partial<SpecV3> | null, setup?: Partial<SetupV3> | null): void {
+      const p = computeBarReferenceParams(spec, setup);
+      const rt = arrays.refTorqueNm.array;
+      const rf = arrays.refForceN.array;
+      for (let i = 0; i < TORSION_BAR_COUNT; i += 1) rt[i] = p.cornerRefTorqueNm[i]!;
+      rt[TORSION_BAR_COUNT] = p.arbTorqueFullNm[0];
+      rt[TORSION_BAR_COUNT + 1] = p.arbTorqueFullNm[1];
+      rf[TORSION_BAR_COUNT] = p.arbForceFullN[0];
+      rf[TORSION_BAR_COUNT + 1] = p.arbForceFullN[1];
+    },
+    setArbCommonModeRad(axle: number, rad: number): void {
+      if (axle >= 0 && axle < ARB_COUNT && Number.isFinite(rad)) {
+        arrays.commonModeRad.array[TORSION_BAR_COUNT + axle] = rad;
+      }
+    },
     applyFrame(core: Float64Array): void {
       const tw = arrays.twistDeg.array;
       const tq = arrays.torqueNm.array;
+      const af = arrays.arbForceN.array;
       for (let i = 0; i < TORSION_BAR_COUNT; i += 1) {
         tw[i] = core[twistBase + i] ?? 0;
         tq[i] = core[torqueBase + i] ?? 0;
@@ -287,6 +409,8 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
       for (let i = 0; i < ARB_COUNT; i += 1) {
         tw[TORSION_BAR_COUNT + i] = core[arbTwistBase + i] ?? 0;
         tq[TORSION_BAR_COUNT + i] = core[arbTorqueBase + i] ?? 0;
+        // Right corner ARB force on each axle (FL=0, FR=1; RL=2, RR=3) matching frame.rs:436.
+        af[TORSION_BAR_COUNT + i] = core[arbForceBase + i * 2 + 1] ?? 0;
       }
     },
     getPerFrameUniformFloatCount: () => BAR_PER_FRAME_UNIFORM_FLOATS,
