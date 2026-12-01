@@ -1,0 +1,1197 @@
+/**
+ * suspension.ts — R3-2 suspension / wheel / mechanical assembly.
+ *
+ * Hardpoints are ported from src/js/03-suspension.js `buildCornerData` at the REFERENCE wheelbase and shifted by
+ * dFront / dRear at update time (pure translation of body-frame hardpoints), so a wheelbase change never rebuilds
+ * a mesh. All symmetric / repeated mechanical parts are consolidated into InstancedMesh draws:
+ *
+ *   exposed (always visible)           : wishbones(carbon rods) · metal rods + halfshafts · joints · skin bushings   = 4
+ *   wheels (per-wheel instance matrix)  : tyres(+sidewall labels) · rims(+lips+nuts) · rotors(brake-glow hook) · kit = 4
+ *   internal / x-ray only (body frame)  : internalKit(rockers+clamps+...) · dials · torsion+ARB bars · cylinders  = 4
+ *
+ * Instance matrices are written on the CPU every frame (cheap, no vertex data); vertex buffers are never touched.
+ */
+import {
+  Color,
+  DynamicDrawUsage,
+  Group,
+  InstancedBufferAttribute,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  MeshStandardNodeMaterial,
+  Quaternion,
+  Vector3,
+  CircleGeometry,
+  CylinderGeometry,
+  ExtrudeGeometry,
+  Shape,
+  BoxGeometry,
+  TorusGeometry,
+  SphereGeometry,
+  Vector2,
+  type BufferGeometry,
+} from 'three/webgpu';
+import {
+  Fn,
+  attribute,
+  float,
+  instanceIndex,
+  positionGeometry,
+  positionLocal,
+  normalGeometry,
+  normalLocal,
+  select,
+  texture,
+  uniform,
+  uniformArray,
+  uv,
+  vec3,
+} from 'three/tsl';
+import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
+import type { SpecV3 } from '@fs01/protocol';
+import type { LifecycleTrackerLike } from './types';
+import { REF_DIMS, type BodyDeformUniforms } from './shaders/bodyDeform';
+import {
+  createTorsionBarShader,
+  BAR_INSTANCE_COUNT,
+  TORSION_BAR_COUNT,
+  type TorsionBarShader,
+} from './shaders/torsionBar';
+import {
+  M,
+  REF_WHEEL,
+  TYRE_BAND,
+  buildBushingKitGeometry,
+  buildRimKitGeometry,
+  buildRotorGeometry,
+  buildUnitCylinder,
+  buildUnitSphere,
+  buildUnitTyreGeometry,
+  buildUprightKitGeometry,
+  mergeParts,
+  type PartSpec,
+} from './carGeometry';
+
+const DEG = Math.PI / 180;
+const AXIS_Y = new Vector3(0, 1, 0);
+
+const at = (arr: ArrayLike<number>, i: number): number => arr[i] ?? 0;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Hardpoints                                                                                  */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface CornerHardpoints {
+  readonly key: 'FL' | 'FR' | 'RL' | 'RR';
+  readonly index: number;
+  readonly front: boolean;
+  readonly zSign: -1 | 1;
+  readonly body: {
+    readonly lowerFront: Vector3;
+    readonly lowerRear: Vector3;
+    readonly upperFront: Vector3;
+    readonly upperRear: Vector3;
+    readonly track: Vector3;
+    readonly rocker: Vector3;
+    readonly damper: Vector3;
+    readonly diff: Vector3;
+  };
+  readonly wheelLocal: {
+    readonly lower: Vector3;
+    readonly upper: Vector3;
+    readonly track: Vector3;
+    readonly push: Vector3;
+    readonly drive: Vector3;
+  };
+  readonly rocker: {
+    readonly pivot: Vector3;
+    readonly pushArm: Vector3;
+    readonly damperArm: Vector3;
+    readonly arbArm: Vector3;
+    readonly baseAngle: number;
+    readonly gain: number;
+  };
+  readonly camber: number;
+}
+
+const V = (x: number, y: number, z: number): Vector3 => new Vector3(x, y, z);
+
+/** Port of `buildCornerData(model)` for the reference wheelbase (wheel.x = ±1.70 m). */
+export function buildRefCorners(): CornerHardpoints[] {
+  const wheels = [
+    { key: 'FL', x: REF_DIMS.xF, front: true, zSign: -1 },
+    { key: 'FR', x: REF_DIMS.xF, front: true, zSign: 1 },
+    { key: 'RL', x: REF_DIMS.xR, front: false, zSign: -1 },
+    { key: 'RR', x: REF_DIMS.xR, front: false, zSign: 1 },
+  ] as const;
+  return wheels.map((wheel, index) => {
+    const { front, zSign } = wheel;
+    const x = wheel.x;
+    const body = {
+      lowerFront: front ? V(x + 0.24, 0.266, zSign * 0.106) : V(x + 0.26, 0.18, zSign * 0.104),
+      lowerRear: front ? V(x - 0.3, 0.274, zSign * 0.132) : V(x - 0.015, 0.205, zSign * 0.088),
+      upperFront: front ? V(x + 0.1, 0.386, zSign * 0.12) : V(x + 0.2, 0.348, zSign * 0.102),
+      upperRear: front ? V(x - 0.32, 0.362, zSign * 0.156) : V(x - 0.18, 0.362, zSign * 0.084),
+      track: front ? V(x - 0.12, 0.318, zSign * 0.092) : V(x + 0.06, 0.262, zSign * 0.102),
+      rocker: front ? V(x - 0.275, 0.425, zSign * 0.112) : V(x + 0.24, 0.22, zSign * 0.072),
+      damper: front ? V(x - 0.66, 0.305, zSign * 0.088) : V(x + 0.52, 0.36, zSign * 0.042),
+      diff: V(x + 0.06, 0.275, zSign * 0.098),
+    };
+    const wheelLocal = {
+      lower: V(0.015, -0.215, -zSign * 0.105),
+      upper: V(-0.01, 0.215, -zSign * 0.105),
+      track: front ? V(-0.102, -0.0105, -zSign * 0.105) : V(0.065, -0.0505, -zSign * 0.105),
+      push: front ? V(0.02, -0.175, -zSign * 0.097) : V(0.0, 0.212, -zSign * 0.08),
+      drive: V(0.0, 0.0, -zSign * 0.06),
+    };
+    const rocker = {
+      pivot: body.rocker.clone(),
+      pushArm: front ? V(-0.016, -0.023, 0) : V(-0.0268, -0.0085, 0),
+      damperArm: front ? V(0.0, -0.125, 0) : V(-0.09, 0.026, 0),
+      arbArm: front ? V(-0.034, 0.02, 0) : V(0.036, 0.018, 0),
+      baseAngle: 0,
+      gain: front ? 9.7 : 9.8,
+    };
+    return {
+      key: wheel.key,
+      index,
+      front,
+      zSign,
+      body,
+      wheelLocal,
+      rocker,
+      camber: -zSign * (front ? 1.15 : 0.8) * DEG,
+    } as CornerHardpoints;
+  });
+}
+
+const ARB_LAYOUT = {
+  front: { xOffset: 0.09, yOffset: -0.016, armLength: 0.105, armInset: 0.036 },
+  rear: { xOffset: 0.185, yOffset: 0.006, armLength: 0.135, armInset: 0.022 },
+} as const;
+const ARB_REST_ANGLE = Math.PI + 0.15;
+
+export interface ArbRef {
+  readonly axle: 'front' | 'rear';
+  readonly barX: number;
+  readonly barY: number;
+  readonly armZ: number;
+  readonly armLength: number;
+  readonly planarLinkLength: number;
+  readonly linkZSpan: number;
+  readonly leftIndex: number;
+  readonly rightIndex: number;
+}
+
+function rockerPoint(corner: CornerHardpoints, arm: Vector3, angle: number, out: Vector3): Vector3 {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return out.set(
+    corner.rocker.pivot.x + arm.x * c - arm.y * s,
+    corner.rocker.pivot.y + arm.x * s + arm.y * c,
+    corner.rocker.pivot.z + arm.z,
+  );
+}
+
+export function buildArbRefs(corners: readonly CornerHardpoints[]): ArbRef[] {
+  const out: ArbRef[] = [];
+  const tmp = new Vector3();
+  for (const axle of ['front', 'rear'] as const) {
+    const left = corners.find((c) => (axle === 'front' ? c.front : !c.front) && c.zSign < 0);
+    const right = corners.find((c) => (axle === 'front' ? c.front : !c.front) && c.zSign > 0);
+    if (!left || !right) continue;
+    const layout = ARB_LAYOUT[axle];
+    const zEnd = Math.abs(left.rocker.pivot.z);
+    const armZ = Math.max(0.035, zEnd - layout.armInset);
+    const linkZSpan = zEnd - armZ;
+    const barX = left.rocker.pivot.x + layout.xOffset;
+    const barY = left.rocker.pivot.y + layout.yOffset;
+    const anchorRest = rockerPoint(left, left.rocker.arbArm, left.rocker.baseAngle, tmp);
+    const tipRestX = barX + layout.armLength * Math.cos(ARB_REST_ANGLE);
+    const tipRestY = barY + layout.armLength * Math.sin(ARB_REST_ANGLE);
+    const linkLength = Math.hypot(tipRestX - anchorRest.x, tipRestY - anchorRest.y, linkZSpan);
+    const planar = Math.sqrt(Math.max(1e-8, linkLength * linkLength - linkZSpan * linkZSpan));
+    out.push({
+      axle,
+      barX,
+      barY,
+      armZ,
+      armLength: layout.armLength,
+      planarLinkLength: planar,
+      linkZSpan,
+      leftIndex: left.index,
+      rightIndex: right.index,
+    });
+  }
+  return out;
+}
+
+const shortestDelta = (a: number, b: number): number => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+
+/** Planar 4-bar closure for the ARB arm (port of `solveArbAngle`). */
+export function solveArbAngle(arb: ArbRef, anchorX: number, anchorY: number, prevAngle: number): number {
+  const dx = anchorX - arb.barX;
+  const dy = anchorY - arb.barY;
+  const d = Math.hypot(dx, dy);
+  const L = arb.armLength;
+  const r = arb.planarLinkLength;
+  if (d > 1e-6 && d <= L + r - 1e-6 && d >= Math.abs(L - r) + 1e-6) {
+    const a = (L * L - r * r + d * d) / (2 * d);
+    const h = Math.sqrt(Math.max(0, L * L - a * a));
+    const ux = dx / d;
+    const uy = dy / d;
+    const c1 = Math.atan2(a * uy + h * ux, a * ux - h * uy);
+    const c2 = Math.atan2(a * uy - h * ux, a * ux + h * uy);
+    return Math.abs(shortestDelta(c1, prevAngle)) <= Math.abs(shortestDelta(c2, prevAngle)) ? c1 : c2;
+  }
+  return Math.atan2(dy, dx);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Internal kit (xray-only, body frame, REF coordinates)                                       */
+/* ------------------------------------------------------------------------------------------ */
+
+const KIT_SCHEMA = ['color', 'aZone', 'aCorner', 'aRot', 'aPivot'] as const;
+
+function convexHull2D(points: [number, number][]): [number, number][] {
+  const sorted = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (sorted.length < 3) return sorted;
+  const cross = (o: [number, number], a: [number, number], b: [number, number]): number =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower: [number, number][] = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2]!, lower[lower.length - 1]!, p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper: [number, number][] = [];
+  for (let i = sorted.length - 1; i >= 0; i -= 1) {
+    const p = sorted[i]!;
+    while (upper.length >= 2 && cross(upper[upper.length - 2]!, upper[upper.length - 1]!, p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function rockerPlateGeometry(corner: CornerHardpoints): BufferGeometry {
+  const specs = [
+    { arm: corner.rocker.pushArm, hole: 0.0055, rim: 0.0045 },
+    { arm: corner.rocker.damperArm, hole: 0.007, rim: 0.005 },
+    { arm: corner.rocker.arbArm, hole: 0.0055, rim: 0.0045 },
+  ];
+  const points: [number, number][] = [];
+  for (let i = 0; i < 18; i += 1) {
+    const a = (i / 18) * Math.PI * 2;
+    points.push([Math.cos(a) * 0.02, Math.sin(a) * 0.02]);
+  }
+  for (const s of specs) {
+    const outer = s.hole + s.rim;
+    for (let i = 0; i < 18; i += 1) {
+      const a = (i / 18) * Math.PI * 2;
+      points.push([s.arm.x + Math.cos(a) * outer, s.arm.y + Math.sin(a) * outer]);
+    }
+  }
+  const hull = convexHull2D(points);
+  const shape = new Shape(hull.map(([x, y]) => new Vector2(x, y)));
+  const g = new ExtrudeGeometry(shape, { depth: 0.011, bevelEnabled: false, steps: 1 });
+  g.translate(0, 0, -0.0055);
+  return g;
+}
+
+/** Build the single merged internal kit (rockers rotate in the shader via aCorner/aRot/aPivot). */
+export function buildInternalKitGeometry(corners: readonly CornerHardpoints[], arbs: readonly ArbRef[]): BufferGeometry {
+  const parts: PartSpec[] = [];
+  const addPart = (
+    geometry: BufferGeometry,
+    matrix: Matrix4,
+    color: number,
+    zone: 0 | 1,
+    corner = 0,
+    rot = 0,
+    pivot: Vector3 | null = null,
+  ): void => {
+    parts.push({
+      geometry,
+      matrix,
+      color,
+      attrs: {
+        aZone: zone,
+        aCorner: corner,
+        aRot: rot,
+        aPivot: pivot ? [pivot.x, pivot.y, pivot.z] : [0, 0, 0],
+      },
+    });
+  };
+  const ti = 0x9ca7b3;
+  const dark = 0x343b44;
+  const steel = 0x8896a8;
+  for (const c of corners) {
+    const zone: 0 | 1 = c.front ? 0 : 1;
+    const p = c.rocker.pivot;
+    const zs = c.zSign;
+    const thick = 0.011;
+    // Rocker plate + eye rings + hub collars (rotate with the rocker angle).
+    addPart(rockerPlateGeometry(c), M(p.x, p.y, p.z), 0x171c24, zone, c.index, 1, p);
+    for (const arm of [c.rocker.pushArm, c.rocker.damperArm, c.rocker.arbArm]) {
+      const eye = new TorusGeometry(0.0086, 0.0032, 6, 14);
+      addPart(eye, M(p.x + arm.x, p.y + arm.y, p.z), ti, zone, c.index, 1, p);
+    }
+    const inboardZ = -zs * (thick * 0.5 + 0.0055);
+    const gold = new CylinderGeometry(0.013, 0.013, 0.01, 18);
+    gold.rotateX(Math.PI / 2);
+    addPart(gold, M(p.x, p.y, p.z + inboardZ), 0xe0a33c, zone, c.index, 1, p);
+    const spline = new CylinderGeometry(0.0112, 0.0112, 0.0045, 16);
+    spline.rotateX(Math.PI / 2);
+    addPart(spline, M(p.x, p.y, p.z - zs * (thick * 0.5 + 0.0115)), ti, zone, c.index, 1, p);
+    const key = new BoxGeometry(0.0024, 0.0026, 0.0095);
+    addPart(key, M(p.x, p.y + 0.013, p.z + inboardZ), 0x24e0f0, zone, c.index, 1, p);
+    const bearing = new TorusGeometry(0.012, 0.0035, 6, 16);
+    addPart(bearing, M(p.x, p.y, p.z + zs * (thick * 0.5 + 0.003)), ti, zone, c.index, 1, p);
+    // Static axle / collar / damper mount.
+    const axle = new CylinderGeometry(0.0075, 0.0075, 0.025, 12);
+    axle.rotateX(Math.PI / 2);
+    addPart(axle, M(p.x, p.y, p.z + zs * 0.0065), ti, zone, c.index, 0, null);
+    const dm = c.body.damper;
+    const dBoss = new CylinderGeometry(0.013, 0.013, 0.036, 14);
+    dBoss.rotateX(Math.PI / 2);
+    addPart(dBoss, M(dm.x, dm.y, dm.z), dark, zone, c.index, 0, null);
+    // Vernier zero pin (static) and live needle (rotates by torsion twist).
+    const dialZ = c.rocker.pivot.z + zs * 0.019;
+    addPart(new BoxGeometry(0.0018, 0.0046, 0.0014), M(p.x, p.y + 0.0108, dialZ + zs * 0.0008), 0x24e0f0, zone, c.index, 0, null);
+    addPart(new BoxGeometry(0.0018, 0.011, 0.0016), M(p.x, p.y + 0.0062, dialZ + zs * 0.0012), 0xff4824, zone, c.index, 2, new Vector3(p.x, p.y, p.z));
+  }
+  // Torsion clamps (per axle, centered on the car axis).
+  for (const axle of ['front', 'rear'] as const) {
+    const c = corners.find((k) => (axle === 'front' ? k.front : !k.front));
+    if (!c) continue;
+    const zone: 0 | 1 = axle === 'front' ? 0 : 1;
+    const p = c.rocker.pivot;
+    addPart(new BoxGeometry(0.036, 0.034, 0.028), M(p.x, p.y, 0), dark, zone);
+    for (const ys of [-1, 1]) addPart(new BoxGeometry(0.038, 0.004, 0.018), M(p.x, p.y + ys * 0.017, 0), ti, zone);
+    addPart(new BoxGeometry(0.0024, 0.0024, 0.028), M(p.x, p.y + 0.0185, 0), 0x24e0f0, zone);
+    for (const bx of [-0.012, 0.012]) {
+      for (const bz of [-0.006, 0.006]) addPart(new SphereGeometry(0.0026, 6, 4), M(p.x + bx, p.y + 0.019, bz), steel, zone);
+    }
+  }
+  // ARB bearings.
+  for (const arb of arbs) {
+    const zone: 0 | 1 = arb.axle === 'front' ? 0 : 1;
+    for (const s of [-1, 1]) {
+      const b = new CylinderGeometry(0.016, 0.016, 0.022, 14);
+      b.rotateX(Math.PI / 2);
+      addPart(b, M(arb.barX, arb.barY, s * arb.armZ * 0.58), dark, zone);
+    }
+  }
+  // Steering: pinion housing, column, rack saddles (front); differential casing + cover + ribs (rear).
+  const front = corners.find((k) => k.front);
+  if (front) {
+    const rackX = front.body.track.x;
+    const rackY = front.body.track.y;
+    const rackHalf = Math.abs(front.body.track.z);
+    addPart(new BoxGeometry(0.058, 0.046, 0.058), M(rackX, rackY + 0.03, 0), dark, 0);
+    const col = new CylinderGeometry(0.012, 0.012, 1, 10);
+    const a = V(REF_DIMS.xF - 1.24, 0.46, 0);
+    const b = V(rackX, rackY + 0.044, 0);
+    const dir = b.clone().sub(a);
+    const len = dir.length();
+    const q = new Quaternion().setFromUnitVectors(AXIS_Y, dir.clone().normalize());
+    col.applyMatrix4(new Matrix4().compose(a.clone().lerp(b, 0.5), q, V(1, len, 1)));
+    addPart(col, new Matrix4(), dark, 0);
+    for (const s of [-1, 1]) addPart(new BoxGeometry(0.04, 0.036, 0.032), M(rackX, rackY - 0.018, s * rackHalf * 0.56), dark, 0);
+  }
+  const rear = corners.find((k) => !k.front);
+  if (rear) {
+    const dx = rear.body.diff.x;
+    const dy = rear.body.diff.y;
+    const hz = Math.abs(rear.body.diff.z);
+    addPart(new BoxGeometry(0.17, 0.134, 0.15), M(dx, dy + 0.005, 0), dark, 1);
+    addPart(new BoxGeometry(0.08, 0.106, 0.126), M(dx + 0.095, dy + 0.005, 0), steel, 1);
+    for (let i = -1; i <= 1; i += 1) addPart(new BoxGeometry(0.014, 0.128, 0.148), M(dx + i * 0.042, dy + 0.005, 0), steel, 1);
+    const axleTube = new CylinderGeometry(0.022, 0.022, hz * 2, 14);
+    axleTube.rotateX(Math.PI / 2);
+    addPart(axleTube, M(dx, dy, 0), steel, 1);
+    for (const s of [-1, 1]) {
+      const fl = new CylinderGeometry(0.034, 0.034, 0.022, 16);
+      fl.rotateX(Math.PI / 2);
+      addPart(fl, M(dx, dy, s * (hz - 0.014)), ti, 1);
+    }
+  }
+  return mergeParts(parts, KIT_SCHEMA);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Instanced mesh helper                                                                       */
+/* ------------------------------------------------------------------------------------------ */
+
+function makeInstanced(
+  geometry: BufferGeometry,
+  material: unknown,
+  count: number,
+  name: string,
+  withColor = false,
+): InstancedMesh {
+  const mesh = new InstancedMesh(geometry, material as never, count);
+  mesh.name = name;
+  mesh.instanceMatrix.setUsage(DynamicDrawUsage);
+  mesh.frustumCulled = false;
+  const identity = new Matrix4().makeScale(0, 0, 0);
+  for (let i = 0; i < count; i += 1) mesh.setMatrixAt(i, identity);
+  if (withColor) {
+    mesh.instanceColor = new InstancedBufferAttribute(new Float32Array(count * 3).fill(1), 3);
+  }
+  return mesh;
+}
+
+const _dir = new Vector3();
+const _mid = new Vector3();
+const _q = new Quaternion();
+const _s = new Vector3();
+const _m = new Matrix4();
+const _unitQ = new Quaternion();
+const _zero = new Matrix4().makeScale(0, 0, 0);
+
+function setRod(mesh: InstancedMesh, i: number, a: Vector3, b: Vector3, radius: number): void {
+  _dir.subVectors(b, a);
+  const len = _dir.length();
+  if (len < 1e-6) {
+    mesh.setMatrixAt(i, _zero);
+    return;
+  }
+  _mid.addVectors(a, b).multiplyScalar(0.5);
+  _dir.multiplyScalar(1 / len);
+  _q.setFromUnitVectors(AXIS_Y, _dir);
+  _s.set(radius, len, radius);
+  _m.compose(_mid, _q, _s);
+  mesh.setMatrixAt(i, _m);
+}
+
+function setSphere(mesh: InstancedMesh, i: number, p: Vector3, radius: number): void {
+  _s.set(radius, radius, radius);
+  _m.compose(p, _unitQ, _s);
+  mesh.setMatrixAt(i, _m);
+}
+
+function setColor(mesh: InstancedMesh, i: number, hex: number): void {
+  const c = new Color(hex);
+  const attr = mesh.instanceColor as InstancedBufferAttribute;
+  attr.setXYZ(i, c.r, c.g, c.b);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Assembly                                                                                    */
+/* ------------------------------------------------------------------------------------------ */
+
+export interface SuspensionOptions {
+  readonly textures: Partial<Record<string, any>>;
+  readonly materials?: any | null;
+  readonly lifecycle?: LifecycleTrackerLike | null;
+  readonly uniforms: BodyDeformUniforms;
+  readonly envNode?: any;
+  readonly spec: SpecV3;
+}
+
+export interface SuspensionView {
+  readonly xray: boolean;
+  readonly showTires: boolean;
+}
+
+export interface SuspensionAssembly {
+  /** Road-frame group (children placed with road-frame instance matrices). */
+  readonly roadGroup: Group;
+  /** Body-frame group (parent must be the `bodyPivot`). */
+  readonly bodyGroup: Group;
+  readonly meshes: {
+    readonly tyres: InstancedMesh;
+    readonly rims: InstancedMesh;
+    readonly rotors: InstancedMesh;
+    readonly kit: InstancedMesh;
+    readonly wishbones: InstancedMesh;
+    readonly rods: InstancedMesh;
+    readonly joints: InstancedMesh;
+    readonly bushings: InstancedMesh;
+    readonly internalKit: any;
+    readonly dials: InstancedMesh;
+    readonly bars: InstancedMesh;
+    readonly cylinders: InstancedMesh;
+  };
+  readonly internalMeshes: readonly any[];
+  readonly corners: readonly CornerHardpoints[];
+  readonly bars: TorsionBarShader;
+  setCompoundColor(hex: number): void;
+  updateDims(spec: SpecV3): void;
+  applyView(view: SuspensionView): void;
+  applyFrame(core: Float64Array, ext: Float64Array, bodyMatrix: Matrix4): void;
+  getInternalSamplePoints(spec: SpecV3, rockerAngles?: readonly number[]): Float32Array;
+  getHardpointsBody(spec: SpecV3): { rocker: Vector3; damper: Vector3; pushTip: Vector3; damperTip: Vector3; corner: string }[];
+  getMechanicsPoints(spec: SpecV3): {
+    steeringPoint: [number, number, number];
+    diffPoint: [number, number, number];
+    arbFront: [number, number, number];
+    arbRear: [number, number, number];
+  };
+  getRotorGeometryRadius(): number;
+  dispose(): void;
+}
+
+const COMPOUND_COLORS: Record<string, number> = { C1: 0xf2f2f2, C3: 0xf5d547, C5: 0xe53325, Inter: 0x3cb44b };
+export function compoundColorHex(compound: string): number {
+  return COMPOUND_COLORS[compound] ?? COMPOUND_COLORS.C3!;
+}
+
+export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAssembly {
+  const { textures, materials, lifecycle, uniforms } = opts;
+  const track = <T extends { dispose?: () => void }>(r: T, label: string): T => {
+    if (!lifecycle) return r;
+    if ('isBufferGeometry' in (r as object)) return lifecycle.trackGeometry(r, label);
+    if ('isMaterial' in (r as object)) return lifecycle.trackMaterial(r, label);
+    return r;
+  };
+  const owned: { dispose?: () => void }[] = [];
+  const own = <T extends { dispose?: () => void }>(r: T, label: string): T => {
+    const t = track(r, label);
+    owned.push(t);
+    return t;
+  };
+
+  const corners = buildRefCorners();
+  const arbs = buildArbRefs(corners);
+  const roadGroup = new Group();
+  roadGroup.name = 'suspension-road-frame';
+  const bodyGroup = new Group();
+  bodyGroup.name = 'suspension-body-frame';
+  const internalGroup = new Group();
+  internalGroup.name = 'internal-body-frame';
+  const internalRoad = new Group();
+  internalRoad.name = 'internal-road-frame';
+  bodyGroup.add(internalGroup);
+  roadGroup.add(internalRoad);
+
+  // ---- materials (pbr library when present, fallback otherwise) ------------------------------------------
+  const lib = materials ?? null;
+  const envNode = opts.envNode ?? lib?.getMaterial?.('titanium')?.envNode ?? null;
+  const simple = (color: number, metalness: number, roughness: number, label: string): any => {
+    const m = new MeshStandardNodeMaterial({ color, metalness, roughness });
+    if (envNode) m.envNode = envNode;
+    return own(m, `mat:${label}`);
+  };
+  const vcMaterial = (label: string, metalness: number, roughness: number): any => {
+    const m = new MeshStandardNodeMaterial({ metalness, roughness, vertexColors: true });
+    if (envNode) m.envNode = envNode;
+    return own(m, `mat:${label}`);
+  };
+  const matTitanium = lib?.titanium ?? simple(0x9ca7b3, 0.9, 0.25, 'ti');
+  const matCarbon = lib?.carbonMatte ?? simple(0x171c24, 0.12, 0.62, 'carbon-matte');
+  const matRotor = lib?.brakeRotor ?? simple(0x4c4640, 0.7, 0.45, 'rotor');
+
+  const compound = uniform(new Color(COMPOUND_COLORS.C3));
+  const tyreMaterial = (() => {
+    const m = new MeshStandardNodeMaterial({ envMapIntensity: 0.28 });
+    const band = attribute('aBand', 'float');
+    const rubber = textures.rubber ? texture(textures.rubber, uv()).rgb.mul(0.065) : vec3(0.04, 0.042, 0.048);
+    const tread = rubber;
+    const sidewall = vec3(0.045, 0.045, 0.05);
+    const sw = textures.tyreSidewall ? texture(textures.tyreSidewall, uv()) : null;
+    const sub = textures.tyreSidewallSub ? texture(textures.tyreSidewallSub, uv()) : null;
+    const labelColor = sw ? compound.mul(sw.rgb) : compound;
+    const subColor = sub ? sub.rgb : vec3(1, 1, 1);
+    m.colorNode = select(
+      band.lessThan(0.5),
+      tread,
+      select(band.lessThan(1.5), sidewall, select(band.lessThan(2.5), labelColor, subColor)),
+    );
+    const labelAlpha = select(band.lessThan(2.5), sw ? sw.a : float(1), sub ? sub.a : float(1));
+    m.opacityNode = select(band.greaterThan(1.5), labelAlpha, float(1));
+    m.alphaTest = 0.4;
+    m.roughnessNode = select(band.lessThan(0.5), float(0.78), select(band.lessThan(1.5), float(0.92), float(0.7)));
+    m.metalness = 0.0;
+    if (envNode) m.envNode = envNode;
+    return own(m, 'mat:tyre');
+  })();
+
+  const rimTint = uniformArray([0xff3a2a, 0x2a6bff, 0xff3a2a, 0x2a6bff].map((h) => h), 'float');
+  void rimTint;
+  const nutColors = uniformArray([new Color(0xff3a2a), new Color(0x2a6bff), new Color(0xff3a2a), new Color(0x2a6bff)], 'color');
+  const rimMaterial = (() => {
+    const m = new MeshStandardNodeMaterial({ metalness: 0.88, roughness: 0.28, vertexColors: true });
+    const tint = attribute('aTint', 'float');
+    m.colorNode = select(tint.greaterThan(0.5), nutColors.element(instanceIndex), vec3(attribute('color', 'vec3')));
+    m.vertexColors = false;
+    if (envNode) m.envNode = envNode;
+    return own(m, 'mat:rim');
+  })();
+
+  const sideArr = uniformArray([-1, 1, -1, 1], 'float');
+  const kitMaterial = (() => {
+    const m = new MeshStandardNodeMaterial({ metalness: 0.45, roughness: 0.42, vertexColors: true });
+    const side = attribute('aSide', 'float');
+    m.positionNode = Fn(() => select(side.equal(sideArr.element(instanceIndex)), positionLocal, vec3(0, 0, 0)))();
+    if (envNode) m.envNode = envNode;
+    return own(m, 'mat:kit');
+  })();
+
+  // ---- geometries ---------------------------------------------------------------------------------------
+  const tyreGeo = own(buildUnitTyreGeometry(), 'geo:tyre');
+  const rimGeo = own(buildRimKitGeometry(), 'geo:rim');
+  const rotorGeo = own(buildRotorGeometry(), 'geo:rotor');
+  const kitGeoR = buildUprightKitGeometry(1, corners[1]!.wheelLocal);
+  const kitGeoL = buildUprightKitGeometry(-1, corners[0]!.wheelLocal);
+  const kitGeo = own(
+    mergeParts(
+      [
+        { geometry: kitGeoR, attrs: { aSide: 1 }, perVertex: (n: string, _x, _y, _z, i: number) => (n === 'color' ? [kitGeoR.getAttribute('color').getX(i), kitGeoR.getAttribute('color').getY(i), kitGeoR.getAttribute('color').getZ(i)] : undefined) },
+        { geometry: kitGeoL, attrs: { aSide: -1 }, perVertex: (n: string, _x, _y, _z, i: number) => (n === 'color' ? [kitGeoL.getAttribute('color').getX(i), kitGeoL.getAttribute('color').getY(i), kitGeoL.getAttribute('color').getZ(i)] : undefined) },
+      ],
+      ['color', 'aSide'],
+    ),
+    'geo:upright-kit',
+  );
+  kitGeoR.dispose();
+  kitGeoL.dispose();
+  const cylGeo = own(buildUnitCylinder(10), 'geo:unit-cylinder');
+  const sphereGeo = own(buildUnitSphere(), 'geo:unit-sphere');
+  const bushingGeo = own(buildBushingKitGeometry(), 'geo:bushing-kit');
+  const internalKitGeo = own(buildInternalKitGeometry(corners, arbs), 'geo:internal-kit');
+  const dialGeo = (() => {
+    const g = new CircleGeometry(1, 28);
+    const t = g.getAttribute('uv');
+    // vernierDial.ktx2 top-left: procedural bottom-up circle uvs -> v' = 1 - v (contract §12.1).
+    for (let i = 0; i < t.count; i += 1) t.setXY(i, t.getX(i), 1 - t.getY(i));
+    return own(g, 'geo:dial');
+  })();
+
+  // ---- internal-kit shader (rockers rotate about their pivot; needles by torsion twist) -----------------
+  const rockerAngles = uniformArray([0, 0, 0, 0], 'float');
+  const twistRad = uniformArray([0, 0, 0, 0], 'float');
+  const internalKitMaterial = (() => {
+    const m = new MeshStandardNodeMaterial({ metalness: 0.5, roughness: 0.4 });
+    const zone = attribute('aZone', 'float');
+    const cornerId = attribute('aCorner', 'float').toInt();
+    const rot = attribute('aRot', 'float');
+    const pivot = attribute('aPivot', 'vec3');
+    const color = attribute('color', 'vec3');
+    const theta = select(rot.equal(1), rockerAngles.element(cornerId), select(rot.equal(2), twistRad.element(cornerId), float(0)));
+    const c = theta.cos();
+    const s = theta.sin();
+    const shift = select(zone.equal(0), uniforms.tslFull.dFront, uniforms.tslFull.dRear);
+    m.positionNode = Fn(() => {
+      const rel = positionGeometry.sub(pivot);
+      const rotated = vec3(c.mul(rel.x).sub(s.mul(rel.y)), s.mul(rel.x).add(c.mul(rel.y)), rel.z);
+      const n = normalGeometry;
+      normalLocal.assign(vec3(c.mul(n.x).sub(s.mul(n.y)), s.mul(n.x).add(c.mul(n.y)), n.z));
+      return pivot.add(rotated).add(vec3(shift, 0, 0));
+    })();
+    m.colorNode = color;
+    if (envNode) m.envNode = envNode;
+    return own(m, 'mat:internal-kit');
+  })();
+
+  // ---- bars (torsion + ARB shader) ----------------------------------------------------------------------
+  const bars = createTorsionBarShader({
+    stripeTexture: textures.torsionStripe,
+    senseSigns: [-1, 1, -1, 1, 1, 1],
+    lifecycle: lifecycle ?? null,
+  });
+  if (envNode) (bars.material as any).envNode = envNode;
+
+  // ---- meshes -------------------------------------------------------------------------------------------
+  const dialMaterial = (() => {
+    const base = textures.vernierDial ? texture(textures.vernierDial, uv()) : null;
+    const m = new MeshStandardNodeMaterial({ metalness: 0.2, roughness: 0.5, side: 2 });
+    if (base) {
+      m.colorNode = base.rgb;
+      m.opacityNode = base.a;
+      m.transparent = true;
+      m.alphaTest = 0.05;
+    } else {
+      m.color = new Color(0x151b24);
+    }
+    return own(m, 'mat:dial');
+  })();
+
+  const tyres = makeInstanced(tyreGeo, tyreMaterial, 4, 'wheel-tyres');
+  const rims = makeInstanced(rimGeo, rimMaterial, 4, 'wheel-rims');
+  const rotors = makeInstanced(rotorGeo, matRotor, 4, 'wheel-brake-rotors');
+  const kit = makeInstanced(kitGeo, kitMaterial, 4, 'wheel-upright-kit');
+  const wishbones = makeInstanced(cylGeo, matCarbon, 16, 'susp-wishbones');
+  const rods = makeInstanced(cylGeo, matTitanium, 10, 'susp-rods');
+  const joints = makeInstanced(sphereGeo, matTitanium, 52, 'susp-joints');
+  const bushings = makeInstanced(bushingGeo, vcMaterial('bushing', 0.6, 0.4), 4, 'susp-skin-bushings');
+  const internalKit: any = (() => {
+    const mesh = new Mesh(internalKitGeo, internalKitMaterial);
+    mesh.name = 'internal-kit';
+    mesh.frustumCulled = false;
+    return mesh;
+  })();
+  const dials = makeInstanced(dialGeo, dialMaterial, 8, 'internal-dials');
+  const barsMesh = makeInstanced(bars.geometry, bars.material, BAR_INSTANCE_COUNT, 'internal-bars');
+  const cylinders = makeInstanced(cylGeo, simple(0xffffff, 0.8, 0.3, 'internal-cylinders'), 40, 'internal-cylinders', true);
+
+  // color tweaks for instanced cylinders (instanceColor multiplies the material color)
+  const cylColor = (i: number, hex: number): void => setColor(cylinders, i, hex);
+  for (let i = 0; i < 4; i += 1) {
+    const base = i * 7;
+    cylColor(base + 0, 0x343b44);
+    cylColor(base + 1, 0xe0a33c);
+    cylColor(base + 2, 0x9ca7b3);
+    cylColor(base + 3, 0xe0a33c);
+    cylColor(base + 4, 0x8896a8);
+    cylColor(base + 5, 0xff7a2a);
+    cylColor(base + 6, 0x9ca7b3);
+  }
+  cylColor(28, 0x8896a8);
+  for (let i = 29; i < 37; i += 1) cylColor(i, 0x9ca7b3);
+  (cylinders.instanceColor as InstancedBufferAttribute).needsUpdate = true;
+
+  const wheelMeshes = [tyres, rims, rotors, kit];
+  const roadMeshes = [tyres, rims, rotors, kit, wishbones, rods, joints, bushings];
+  for (const mesh of roadMeshes) roadGroup.add(mesh);
+  internalRoad.add(cylinders);
+  internalGroup.add(internalKit, dials, barsMesh);
+  internalGroup.visible = false;
+  internalRoad.visible = false;
+
+  // ---- dynamic state ------------------------------------------------------------------------------------
+  let spec: SpecV3 = opts.spec;
+  const tieLen0 = [0, 0, 0, 0];
+  const rackShift = { v: 0 };
+  const prevArmAngles = arbs.map(() => [ARB_REST_ANGLE, ARB_REST_ANGLE]);
+  const bodyPoint = (corner: CornerHardpoints, p: Vector3, out: Vector3): Vector3 => {
+    const shift = corner.front ? uniforms.values.dFront : uniforms.values.dRear;
+    return out.set(p.x + shift, p.y, p.z);
+  };
+
+  const bodyStaticDirty = { v: true };
+  const writeBodyStatic = (): void => {
+    const dFront = uniforms.values.dFront;
+    const dRear = uniforms.values.dRear;
+    // torsion bars (instances 0..3): from clamp end z0 = zSign*0.014 to rocker z1; local z in [0,1].
+    const m = new Matrix4();
+    for (const c of corners) {
+      const sh = c.front ? dFront : dRear;
+      const z0 = c.zSign * 0.014;
+      const z1 = c.rocker.pivot.z;
+      const L = Math.abs(z1 - z0);
+      const p = c.rocker.pivot;
+      if (c.zSign > 0) m.compose(V(p.x + sh, p.y, z0), _unitQ, V(0.0075, 0.0075, L));
+      else m.compose(V(p.x + sh, p.y, z0), new Quaternion().setFromAxisAngle(AXIS_Y, Math.PI), V(0.0075, 0.0075, L));
+      barsMesh.setMatrixAt(c.index, m);
+    }
+    arbs.forEach((arb, k) => {
+      const sh = arb.axle === 'front' ? dFront : dRear;
+      m.compose(V(arb.barX + sh, arb.barY, -arb.armZ), _unitQ, V(0.01, 0.01, arb.armZ * 2));
+      barsMesh.setMatrixAt(TORSION_BAR_COUNT + k, m);
+    });
+    barsMesh.instanceMatrix.needsUpdate = true;
+    // dials: 4 hub dials (outboard of rocker) + 4 clamp end-face dials.
+    let di = 0;
+    for (const c of corners) {
+      const sh = c.front ? dFront : dRear;
+      const p = c.rocker.pivot;
+      const dz = p.z + c.zSign * 0.019;
+      const q = c.zSign < 0 ? new Quaternion().setFromAxisAngle(AXIS_Y, Math.PI) : _unitQ;
+      m.compose(V(p.x + sh, p.y, dz), q, V(0.0135, 0.0135, 0.0135));
+      dials.setMatrixAt(di, m);
+      di += 1;
+    }
+    for (const axle of ['front', 'rear'] as const) {
+      const c = corners.find((k) => (axle === 'front' ? k.front : !k.front));
+      if (!c) continue;
+      const sh = c.front ? dFront : dRear;
+      for (const zs of [-1, 1]) {
+        const q = zs < 0 ? new Quaternion().setFromAxisAngle(AXIS_Y, Math.PI) : _unitQ;
+        m.compose(V(c.rocker.pivot.x + sh, c.rocker.pivot.y, zs * 0.0162), q, V(0.0132, 0.0132, 0.0132));
+        dials.setMatrixAt(di, m);
+        di += 1;
+      }
+    }
+    dials.instanceMatrix.needsUpdate = true;
+    bodyStaticDirty.v = false;
+  };
+
+  const recomputeDesign = (): void => {
+    const tf = spec.trackFront;
+    const tr = spec.trackRear;
+    const R = spec.wheelRadius;
+    for (const c of corners) {
+      const sh = c.front ? uniforms.values.dFront : uniforms.values.dRear;
+      const wx = (c.front ? 1 : -1) * (spec.wheelbase / 2);
+      const wz = c.zSign * 0.5 * (c.front ? tf : tr);
+      const q = new Quaternion().setFromAxisAngle(V(1, 0, 0), c.camber);
+      const t0 = c.wheelLocal.track.clone().applyQuaternion(q).add(V(wx, R, wz));
+      const bt = V(c.body.track.x + sh, c.body.track.y, c.body.track.z);
+      tieLen0[c.index] = t0.distanceTo(bt);
+    }
+  };
+  recomputeDesign();
+  writeBodyStatic();
+
+  // ---- per-frame scratch ---------------------------------------------------------------------------------
+  const wheelM = new Matrix4();
+  const wheelQ = new Quaternion();
+  const wheelP = new Vector3();
+  const spinQ = new Quaternion();
+  const A = new Vector3();
+  const B = new Vector3();
+  const C3 = new Vector3();
+  const D3 = new Vector3();
+  const mat = new Matrix4();
+  const flipQ = new Quaternion().setFromAxisAngle(AXIS_Y, Math.PI);
+  const identityQ = new Quaternion();
+  const scaleV = new Vector3();
+  const posV = new Vector3();
+  const nutShift = new Vector3();
+  const zAxis = new Vector3(0, 0, 1);
+
+  const resolveWheel = (_cIdx: number, p: Vector3, out: Vector3): Vector3 => out.copy(p).applyMatrix4(wheelM);
+
+  const setRodBody = (mesh: InstancedMesh, i: number, a: Vector3, b: Vector3, r: number, bodyM: Matrix4): void => {
+    A.copy(a).applyMatrix4(bodyM);
+    B.copy(b).applyMatrix4(bodyM);
+    setRod(mesh, i, A, B, r);
+  };
+
+  const frameOffsets = {
+    wheelPos: CORE_FRAME_OFFSETS['wheel_pos'] ?? 22,
+    wheelQuat: CORE_FRAME_OFFSETS['wheel_quat'] ?? 34,
+    wheelAngle: CORE_FRAME_OFFSETS['wheel_angle'] ?? 50,
+    rocker: CORE_FRAME_OFFSETS['rocker_angle'] ?? 70,
+    twist: CORE_FRAME_OFFSETS['torsion_twist_deg'] ?? 74,
+    damperLen: CORE_FRAME_OFFSETS['damper_len_m'] ?? 82,
+  };
+  void FRAME_EXTENSION_OFFSETS;
+
+  const rotorR = REF_WHEEL.R * 0.465;
+  const hubA = new Vector3();
+
+  const applyFrame = (core: Float64Array, _ext: Float64Array, bodyM: Matrix4): void => {
+    const R = spec.wheelRadius;
+    const sR = R / REF_WHEEL.R;
+    const bodyShiftF = uniforms.values.dFront;
+    const bodyShiftR = uniforms.values.dRear;
+    const bodyQuat = new Quaternion();
+    bodyM.decompose(posV, bodyQuat, scaleV);
+    let wishIdx = 0;
+    let rodIdx = 0;
+    let jointIdx = 0;
+    let bushIdx = 0;
+    let damperPartIdx = 0;
+    const rackInner = [V(0, 0, 0), V(0, 0, 0)];
+    let rackN = 0;
+    let rackX = 0;
+    let rackY = 0;
+    const tipPush: Vector3[] = [];
+    const tipDamp: Vector3[] = [];
+    const tipArb: Vector3[] = [];
+
+    for (const c of corners) {
+      const i = c.index;
+      wheelP.set(at(core, frameOffsets.wheelPos + i * 3), at(core, frameOffsets.wheelPos + i * 3 + 1), at(core, frameOffsets.wheelPos + i * 3 + 2));
+      // frame order [w,x,y,z] -> three (x,y,z,w)
+      wheelQ.set(
+        at(core, frameOffsets.wheelQuat + i * 4 + 1),
+        at(core, frameOffsets.wheelQuat + i * 4 + 2),
+        at(core, frameOffsets.wheelQuat + i * 4 + 3),
+        at(core, frameOffsets.wheelQuat + i * 4),
+      );
+      if (wheelQ.lengthSq() < 1e-12) wheelQ.identity();
+      wheelQ.normalize();
+      wheelM.compose(wheelP, wheelQ, new Vector3(1, 1, 1));
+      const width = c.front ? spec.tireWidthF : spec.tireWidthR;
+      const halfW = width * 0.5;
+      const spin = -at(core, frameOffsets.wheelAngle + i);
+      spinQ.setFromAxisAngle(zAxis, spin);
+      const wheelSpinQ = wheelQ.clone().multiply(spinQ);
+
+      // tyres: unit geometry scaled (R, R, halfW).
+      mat.compose(wheelP, wheelSpinQ, scaleV.set(R, R, halfW));
+      tyres.setMatrixAt(i, mat);
+      // rims: uniform xy scale, fixed axial profile scaled by width ratio; left wheels rotate pi about Y.
+      const rimQ = c.zSign < 0 ? wheelSpinQ.clone().multiply(flipQ) : wheelSpinQ;
+      mat.compose(wheelP, rimQ, scaleV.set(sR, sR, halfW / REF_WHEEL.halfWRear));
+      rims.setMatrixAt(i, mat);
+      // rotors (+ bell hat): z offset -zSign * width * 0.20.
+      nutShift.set(0, 0, -c.zSign * width * 0.2).applyQuaternion(wheelSpinQ);
+      mat.compose(posV.copy(wheelP).add(nutShift), wheelSpinQ, scaleV.set(sR, sR, 1));
+      rotors.setMatrixAt(i, mat);
+      // upright kit (non-spinning).
+      nutShift.set(0, 0, -c.zSign * (width - 0.3) * 0.3).applyQuaternion(wheelQ);
+      mat.compose(posV.copy(wheelP).add(nutShift), wheelQ, scaleV.set(sR, sR, 1));
+      kit.setMatrixAt(i, mat);
+
+      // ---- links --------------------------------------------------------------------------------------
+      const rAngle = at(core, frameOffsets.rocker + i);
+      const sh = c.front ? bodyShiftF : bodyShiftR;
+      const bp = (p: Vector3, out: Vector3): Vector3 => bodyPoint(c, p, out).applyMatrix4(bodyM);
+      const wp = (p: Vector3, out: Vector3): Vector3 => resolveWheel(i, p, out);
+      const wishR = c.front ? 0.016 : 0.018;
+      const lowerW = wp(c.wheelLocal.lower, C3).clone();
+      const upperW = wp(c.wheelLocal.upper, D3).clone();
+      const trackW = wp(c.wheelLocal.track, hubA).clone();
+      const pushW = resolveWheel(i, c.wheelLocal.push, new Vector3());
+      const lowerF = bp(c.body.lowerFront, new Vector3());
+      const lowerRr = bp(c.body.lowerRear, new Vector3());
+      const upperF = bp(c.body.upperFront, new Vector3());
+      const upperRr = bp(c.body.upperRear, new Vector3());
+      setRod(wishbones, wishIdx++, lowerF, lowerW, wishR);
+      setRod(wishbones, wishIdx++, lowerRr, lowerW, wishR);
+      setRod(wishbones, wishIdx++, upperF, upperW, wishR * 0.84);
+      setRod(wishbones, wishIdx++, upperRr, upperW, wishR * 0.84);
+      for (const [pa, pb] of [
+        [lowerF, lowerW],
+        [lowerRr, lowerW],
+        [upperF, upperW],
+        [upperRr, upperW],
+      ] as const) {
+        setSphere(joints, jointIdx++, pa, 0.014);
+        setSphere(joints, jointIdx++, pb, 0.014);
+      }
+      // rocker tips (body frame -> road)
+      const pushTipBody = rockerPoint(c, c.rocker.pushArm, rAngle, new Vector3());
+      const damperTipBody = rockerPoint(c, c.rocker.damperArm, rAngle, new Vector3());
+      const arbTipBody = rockerPoint(c, c.rocker.arbArm, rAngle, new Vector3());
+      pushTipBody.x += sh;
+      damperTipBody.x += sh;
+      arbTipBody.x += sh;
+      tipPush.push(pushTipBody);
+      tipDamp.push(damperTipBody);
+      tipArb.push(arbTipBody);
+      const pushTipRoad = pushTipBody.clone().applyMatrix4(bodyM);
+      const damperTipRoad = damperTipBody.clone().applyMatrix4(bodyM);
+      // tie rod: inner point slides along the rack axis; solve rack shift from the wheel-side joint.
+      const trackInnerBase = bodyPoint(c, c.body.track, new Vector3());
+      const invBody = bodyM.clone().invert();
+      const wBody = trackW.clone().applyMatrix4(invBody);
+      if (c.front) {
+        const dx = trackInnerBase.x - wBody.x;
+        const dy = trackInnerBase.y - wBody.y;
+        const inside = Math.max(0, tieLen0[i]! * tieLen0[i]! - dx * dx - dy * dy);
+        const innerZ = wBody.z - c.zSign * Math.sqrt(inside);
+        rackInner[rackN] = V(trackInnerBase.x, trackInnerBase.y, innerZ);
+        rackN += 1;
+        rackX = trackInnerBase.x;
+        rackY = trackInnerBase.y;
+      }
+      const tieInnerRoad = c.front
+        ? V(trackInnerBase.x, trackInnerBase.y, rackInner[rackN - 1]!.z).applyMatrix4(bodyM)
+        : trackInnerBase.clone().applyMatrix4(bodyM);
+      setRod(rods, rodIdx++, tieInnerRoad, trackW, c.front ? 0.013 : 0.012);
+      setRod(rods, rodIdx++, pushW, pushTipRoad, c.front ? 0.013 : 0.014);
+      setSphere(joints, jointIdx++, tieInnerRoad, 0.014);
+      setSphere(joints, jointIdx++, trackW, 0.014);
+      setSphere(joints, jointIdx++, pushW, 0.014);
+      setSphere(joints, jointIdx++, pushTipRoad, 0.014);
+      // skin bushing along the push/pull rod (analytic placement; no ray probing).
+      const axis = new Vector3().subVectors(pushTipRoad, pushW);
+      const rodLen = axis.length();
+      if (rodLen > 1e-6) {
+        axis.multiplyScalar(1 / rodLen);
+        const place = pushTipRoad.clone().addScaledVector(axis, -0.32 * rodLen);
+        const qb = new Quaternion().setFromUnitVectors(zAxis, axis.clone().negate());
+        const sc = c.front ? 0.865 : 1;
+        mat.compose(place, qb, scaleV.set(sc, sc, 1));
+        bushings.setMatrixAt(bushIdx++, mat);
+      }
+      // rear halfshaft: diff (body) -> wheel drive point.
+      if (!c.front) {
+        const diffRoad = bp(c.body.diff, new Vector3());
+        const driveW = wp(c.wheelLocal.drive, new Vector3());
+        const k = i - 2;
+        _dir.subVectors(driveW, diffRoad);
+        const len = _dir.length();
+        if (len > 0.22) {
+          const shorten = _dir.clone().multiplyScalar(0.11 / len);
+          setRod(rods, 8 + k, diffRoad.clone().add(shorten), driveW.clone().sub(shorten), 0.016);
+        } else {
+          rods.setMatrixAt(8 + k, _zero);
+        }
+        setSphere(joints, 48 + k * 2, diffRoad, 0.026);
+        setSphere(joints, 49 + k * 2, driveW, 0.026);
+      }
+
+      // ---- damper (telescoping hydraulic): body.damper -> damper tip --------------------------------------
+      const dA = bodyPoint(c, c.body.damper, new Vector3()).applyMatrix4(bodyM);
+      const dB = damperTipRoad;
+      _dir.subVectors(dB, dA);
+      const dLen = _dir.length();
+      const base = i * 7;
+      if (dLen > 1e-5) {
+        const mid = dA.clone().add(dB).multiplyScalar(0.5);
+        _dir.multiplyScalar(1 / dLen);
+        const q = new Quaternion().setFromUnitVectors(AXIS_Y, _dir);
+        const bodyStart = -dLen * 0.5 + 0.012;
+        const bodyLen = Math.min(0.215, Math.max(0.06, dLen - 0.045));
+        const sealY = bodyStart + bodyLen;
+        const rodStart = Math.max(bodyStart + 0.015, sealY - 0.045);
+        const rodEnd = dLen * 0.5 - 0.01;
+        const rodLen = Math.max(0.02, rodEnd - rodStart);
+        const bumpY = Math.min(rodEnd - 0.012, Math.max(sealY + 0.019, rodEnd - 0.022));
+        const parts: [number, number, number][] = [
+          [bodyStart + bodyLen * 0.5, 0.0155, bodyLen],
+          [bodyStart + bodyLen * 0.24, 0.0165, Math.min(0.046, bodyLen * 0.3)],
+          [bodyStart, 0.017, 0.014],
+          [sealY, 0.0175, 0.016],
+          [(rodStart + rodEnd) * 0.5, 0.007, rodLen],
+          [bumpY, 0.013, 0.02],
+          [rodEnd, 0.011, 0.014],
+        ];
+        for (let k = 0; k < 7; k += 1) {
+          const [y, r, l] = parts[k]!;
+          posV.copy(mid).addScaledVector(_dir, y);
+          mat.compose(posV, q, scaleV.set(r, l, r));
+          cylinders.setMatrixAt(base + k, mat);
+        }
+        void damperPartIdx;
+        damperPartIdx += 7;
+      } else {
+        for (let k = 0; k < 7; k += 1) cylinders.setMatrixAt(base + k, _zero);
+      }
+    }
+    // rack rod (instance 28)
+    if (rackN === 2) {
+      const rackZ = 0.5 * (rackInner[0]!.z + rackInner[1]!.z);
+      rackShift.v = rackZ;
+      const left = rackInner[0]!.clone();
+      const right = rackInner[1]!.clone();
+      const aL = V(rackX, rackY, Math.min(left.z, right.z));
+      const aR = V(rackX, rackY, Math.max(left.z, right.z));
+      setRodBody(cylinders, 28, aL, aR, 0.014, bodyM);
+    }
+    // ARB arms + droplinks (instances 29..36)
+    let cyl = 29;
+    arbs.forEach((arb, k) => {
+      const sh = arb.axle === 'front' ? bodyShiftF : bodyShiftR;
+      for (const sign of [-1, 1] as const) {
+        const cIdx = sign < 0 ? arb.leftIndex : arb.rightIndex;
+        const anchor = tipArb[cIdx]!;
+        const prev = prevArmAngles[k]![sign < 0 ? 0 : 1]!;
+        const angle = solveArbAngle(arb, anchor.x - sh + sh, anchor.y, prev);
+        prevArmAngles[k]![sign < 0 ? 0 : 1] = angle;
+        const centre = V(arb.barX + sh, arb.barY, sign * arb.armZ);
+        const tip = V(arb.barX + sh + arb.armLength * Math.cos(angle), arb.barY + arb.armLength * Math.sin(angle), sign * arb.armZ);
+        setRodBody(cylinders, cyl++, centre, tip, 0.009, bodyM);
+        setRodBody(cylinders, cyl++, tip, anchor, 0.0065, bodyM);
+      }
+    });
+    // torque / twist uniforms (bars shader reads the same frame arrays)
+    bars.applyFrame(core);
+    for (const c of corners) {
+      rockerAngles.array[c.index] = at(core, frameOffsets.rocker + c.index);
+      twistRad.array[c.index] = (at(core, frameOffsets.twist + c.index) * Math.PI) / 180;
+    }
+    void identityQ;
+    for (const mesh of [tyres, rims, rotors, kit, wishbones, rods, joints, bushings, cylinders]) mesh.instanceMatrix.needsUpdate = true;
+  };
+
+  const getInternalSamplePoints = (s: SpecV3, angles: readonly number[] = [0, 0, 0, 0]): Float32Array => {
+    const pos = internalKitGeo.getAttribute('position');
+    const zoneA = internalKitGeo.getAttribute('aZone');
+    const cornerA = internalKitGeo.getAttribute('aCorner');
+    const rotA = internalKitGeo.getAttribute('aRot');
+    const pivA = internalKitGeo.getAttribute('aPivot');
+    const out = new Float32Array(pos.count * 3);
+    const dF = s.wheelbase / 2 - REF_DIMS.xF;
+    const dR = -s.wheelbase / 2 - REF_DIMS.xR;
+    for (let i = 0; i < pos.count; i += 1) {
+      const th = rotA.getX(i) === 1 ? (angles[cornerA.getX(i)] ?? 0) : 0;
+      const cs = Math.cos(th);
+      const sn = Math.sin(th);
+      const rx = pos.getX(i) - pivA.getX(i);
+      const ry = pos.getY(i) - pivA.getY(i);
+      out[i * 3] = pivA.getX(i) + cs * rx - sn * ry + (zoneA.getX(i) === 0 ? dF : dR);
+      out[i * 3 + 1] = pivA.getY(i) + sn * rx + cs * ry;
+      out[i * 3 + 2] = pos.getZ(i);
+    }
+    return out;
+  };
+
+  const assembly: SuspensionAssembly = {
+    roadGroup,
+    bodyGroup,
+    meshes: {
+      tyres,
+      rims,
+      rotors,
+      kit,
+      wishbones,
+      rods,
+      joints,
+      bushings,
+      internalKit,
+      dials,
+      bars: barsMesh,
+      cylinders,
+    },
+    internalMeshes: [internalKit, dials, barsMesh, cylinders],
+    corners,
+    bars,
+    setCompoundColor(hex: number): void {
+      compound.value.setHex(hex);
+    },
+    updateDims(next: SpecV3): void {
+      spec = next;
+      recomputeDesign();
+      writeBodyStatic();
+    },
+    applyView(view: SuspensionView): void {
+      internalGroup.visible = view.xray;
+      internalRoad.visible = view.xray;
+      tyres.visible = view.showTires;
+      rims.visible = view.showTires;
+    },
+    applyFrame,
+    getInternalSamplePoints,
+    getHardpointsBody(s: SpecV3) {
+      const dF = s.wheelbase / 2 - REF_DIMS.xF;
+      const dR = -s.wheelbase / 2 - REF_DIMS.xR;
+      return corners.map((c) => {
+        const sh = c.front ? dF : dR;
+        const pt = (p: Vector3): Vector3 => V(p.x + sh, p.y, p.z);
+        const pushTip = rockerPoint(c, c.rocker.pushArm, c.rocker.baseAngle, new Vector3());
+        const damperTip = rockerPoint(c, c.rocker.damperArm, c.rocker.baseAngle, new Vector3());
+        return {
+          corner: c.key,
+          rocker: pt(c.rocker.pivot),
+          damper: pt(c.body.damper),
+          pushTip: pt(pushTip),
+          damperTip: pt(damperTip),
+        };
+      });
+    },
+    getMechanicsPoints(s: SpecV3) {
+      const dF = s.wheelbase / 2 - REF_DIMS.xF;
+      const dR = -s.wheelbase / 2 - REF_DIMS.xR;
+      const front = corners.find((c) => c.front)!;
+      const rear = corners.find((c) => !c.front)!;
+      const arbF = arbs.find((a) => a.axle === 'front');
+      const arbR = arbs.find((a) => a.axle === 'rear');
+      return {
+        steeringPoint: [front.body.track.x + dF, front.body.track.y + 0.06, 0],
+        diffPoint: [rear.body.diff.x + dR, rear.body.diff.y + 0.09, 0],
+        arbFront: [(arbF?.barX ?? 0) + dF, (arbF?.barY ?? 0) + 0.055, 0],
+        arbRear: [(arbR?.barX ?? 0) + dR, (arbR?.barY ?? 0) + 0.055, 0],
+      };
+    },
+    getRotorGeometryRadius: () => rotorR,
+    dispose(): void {
+      for (const mesh of [...roadMeshes, internalKit, dials, barsMesh, cylinders]) {
+        mesh.removeFromParent();
+        mesh.dispose?.();
+      }
+      bars.dispose();
+      for (const r of owned) {
+        if (lifecycle) lifecycle.disposeResource(r);
+        else r.dispose?.();
+      }
+      owned.length = 0;
+    },
+  };
+  void wheelMeshes;
+  void TYRE_BAND;
+  void rackShift;
+  void CylinderGeometry;
+  void SphereGeometry;
+  void BoxGeometry;
+  return assembly;
+}

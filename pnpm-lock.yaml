@@ -220,6 +220,18 @@ importers:
 
   packages/protocol: {}
 
+  packages/renderer:
+    dependencies:
+      '@fs01/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      meshoptimizer:
+        specifier: 1.1.0
+        version: 1.1.0
+      three:
+        specifier: 0.180.0
+        version: 0.180.0
+
 packages:
 
   '@emnapi/runtime@1.11.3':

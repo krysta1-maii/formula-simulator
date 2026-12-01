@@ -1,0 +1,373 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { Raycaster } from 'three/webgpu';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import type { SpecV3 } from '@fs01/protocol';
+import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
+// eslint-disable-next-line import/no-unresolved
+import * as ref from '../../asset-pipeline/src/deformation.mjs';
+import { createCar, deformSourcePartCPU, extractSourceParts, type CarAssetInput } from '../src/car';
+import {
+  FLAP_CONFIGS,
+  ZONE,
+  computeDeformUniformValues,
+  createDeformHooks,
+  createDeformUniforms,
+  deformVertexCPU,
+  deformVertexDynamicCPU,
+  stayConstsFromManifest,
+} from '../src/shaders/bodyDeform';
+import { arbThermalCPU, torsionThermalCPU } from '../src/shaders/torsionBar';
+import { sceneProbe, suspensionPackagingProbe } from '../src/probes';
+
+const ASSETS_DIR = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '../../asset-pipeline/assets');
+
+const ZONE_NAMES = ['front', 'rear', 'bodyRearBridge', 'gearbox', 'frontSpan', 'rearSpan', 'bridge'] as const;
+const at = <T,>(arr: ArrayLike<T>, i: number): T => arr[i] as T;
+
+const DIMS_CASES = [
+  { wheelbase: 3.4, trackFront: 1.6, trackRear: 1.51, wheelRadius: 0.355, tireWidthF: 0.28, tireWidthR: 0.375 },
+  { wheelbase: 3.2, trackFront: 1.45, trackRear: 1.4, wheelRadius: 0.31, tireWidthF: 0.24, tireWidthR: 0.24 },
+  { wheelbase: 3.9, trackFront: 1.75, trackRear: 1.72, wheelRadius: 0.39, tireWidthF: 0.5, tireWidthR: 0.5 },
+  { wheelbase: 3.65, trackFront: 1.5, trackRear: 1.65, wheelRadius: 0.37, tireWidthF: 0.3, tireWidthR: 0.45 },
+];
+
+const refDims = (d: (typeof DIMS_CASES)[number]) => ({
+  wheelbase: d.wheelbase,
+  trackFront: d.trackFront,
+  trackRear: d.trackRear,
+  wheelRadius: d.wheelRadius,
+  tireWidthF: d.tireWidthF,
+  tireWidthR: d.tireWidthR,
+});
+
+/** Deterministic sample points spanning each zone's interesting breakpoints. */
+function samplePoints(): [number, number, number][] {
+  const xs = [-2.4, -1.9, -1.7, -1.6, -1.4, -1.3, -1.2, -0.9, -0.58, -0.3, 0.0, 0.18, 0.3, 0.7, 1.2, 2.1, 2.6];
+  const zs = [-0.9, -0.6, -0.3, -0.1, 0, 0.1, 0.22, 0.4, 0.668, 0.9];
+  const pts: [number, number, number][] = [];
+  for (const x of xs) for (const z of zs) pts.push([x, 0.1 + ((x + z) % 0.5), z]);
+  return pts;
+}
+
+const close = (a: ArrayLike<number>, b: ArrayLike<number>, tol: number) => {
+  for (let i = 0; i < 3; i += 1) expect(Math.abs(at(a, i) - at(b, i))).toBeLessThanOrEqual(tol);
+};
+
+describe('R3-2 bodyDeform: CPU-vs-reference parity (all deformation zones)', () => {
+  for (const [dimsIndex, dims] of DIMS_CASES.entries()) {
+    it(`zones 0..6 position/normal/tangent match deformation.mjs @dims#${dimsIndex}`, () => {
+      const rd = refDims(dims);
+      const n0: [number, number, number] = [0.3, 0.8, -0.5];
+      const nl = Math.hypot(...n0);
+      const n = n0.map((v) => v / nl) as [number, number, number];
+      const t0: [number, number, number] = [0.9, -0.1, 0.4];
+      const tl = Math.hypot(...t0);
+      const t = t0.map((v) => v / tl) as [number, number, number];
+      for (let zi = 0; zi <= 6; zi += 1) {
+        const name = at(ZONE_NAMES, zi);
+        for (const p of samplePoints()) {
+          const dp = ref.deformPoint(name, p, rd);
+          const dn = ref.deformNormal(name, n, p, rd);
+          const dt = ref.deformTangent(name, [t[0], t[1], t[2], -1], n, p, rd);
+          const mine = deformVertexCPU(zi, p, dims, { normal: n, tangent: t });
+          close(mine.position, [dp.x, dp.y, dp.z], 1e-9);
+          close(mine.normal, [dn.x, dn.y, dn.z], 1e-9);
+          close(mine.tangent, [dt.x, dt.y, dt.z], 1e-9);
+          const dyn = deformVertexDynamicCPU(zi, p, dims, { normal: n, tangent: t });
+          close(dyn.position, mine.position, 1e-12);
+          close(dyn.normal, mine.normal, 1e-12);
+          close(dyn.tangent, mine.tangent, 1e-12);
+        }
+      }
+    });
+
+    it(`zone 255 rear-wing-flap2-local world formula matches deformation.mjs @dims#${dimsIndex}`, () => {
+      const rd = refDims(dims);
+      for (const aero of [-0.3, 0, 0.21, 0.5]) {
+        for (const p of [
+          [-0.06, -0.01, 0.2],
+          [0.02, 0.03, -0.45],
+          [0, 0, 0],
+        ] as [number, number, number][]) {
+          const w = ref.deformRearWingFlapLocalToWorld(p, rd, aero);
+          const mine = deformVertexCPU(ZONE.rearWingFlap2Local, p, dims, { aeroFlapRad: [0, aero] });
+          close(mine.position, [w.x, w.y, w.z], 1e-9);
+        }
+      }
+    });
+
+    it(`zone 254 dual-anchor-sweep position matches deformation.mjs @dims#${dimsIndex}`, () => {
+      const rd = refDims(dims);
+      const meta = ref.buildRearFloorStaysDualZoneMeta(0.3674762547016144);
+      const stay = stayConstsFromManifest(meta);
+      for (const sign of [-1, 1]) {
+        for (const w of [0, 0.25, 0.6, 1]) {
+          // a point along the reference stay axis, offset sideways
+          const x = -1.15 + 0.04 * w;
+          const y = 0.115 + (0.34 - 0.115) * w + 0.004;
+          const z = sign * (0.664 + (0.3674762547016144 - 0.664) * w) + 0.003;
+          const expected = ref.deformRearFloorStayPoint([x, y, z], w, rd, meta);
+          const mine = deformVertexCPU(ZONE.dualAnchorStay, [x, y, z], dims, { weight: w, stay });
+          close(mine.position, [expected.x, expected.y, expected.z], 1e-9);
+        }
+      }
+    });
+  }
+
+  it('flap config table covers manifest rear flap2 activePivot values', () => {
+    const cfg = FLAP_CONFIGS[255]!;
+    expect(cfg.pivot[0]).toBeCloseTo(-2.248, 12);
+    expect(cfg.pivot[1]).toBeCloseTo(0.872, 12);
+    expect(cfg.baseAngle).toBeCloseTo(-0.34, 12);
+    expect(cfg.aeroScale).toBeCloseTo(0.88, 12);
+  });
+});
+
+describe('R3-2 bodyDeform: uniform-only dimension updates', () => {
+  it('uses fewer than 16 float uniforms and dimension changes only write uniforms', () => {
+    const uniforms = createDeformUniforms();
+    expect(uniforms.getUniformCount()).toBeLessThan(16);
+    const hooks = createDeformHooks(uniforms);
+    expect(hooks.getUniformCount()).toBeLessThan(16);
+    const before = uniforms.writeCount;
+    for (const d of DIMS_CASES) uniforms.update(refDims(d) as never, [0.1, -0.2]);
+    expect(uniforms.writeCount).toBeGreaterThan(before);
+    const lastCase = at(DIMS_CASES, DIMS_CASES.length - 1);
+    const v = uniforms.values;
+    expect(v.wheelbase).toBe(lastCase.wheelbase);
+    expect(v.aeroFlapRearRad).toBe(-0.2);
+    // idempotent: re-applying identical dims performs zero uniform writes
+    const w = uniforms.writeCount;
+    uniforms.update(refDims(lastCase) as never, [0.1, -0.2]);
+    expect(uniforms.writeCount).toBe(w);
+  });
+
+  it('derived uniforms equal the reference scale formulas', () => {
+    for (const d of DIMS_CASES) {
+      const v = computeDeformUniformValues(refDims(d));
+      expect(v.rearSpanScale).toBeCloseTo(ref.rearSpanScaleForDims(refDims(d)), 12);
+      expect(v.frontSpanScale).toBeCloseTo((d.trackFront + 0.2) / 1.8, 12);
+      expect(v.dFront).toBeCloseTo(d.wheelbase / 2 - 1.7, 12);
+      expect(v.dRear).toBeCloseTo(-d.wheelbase / 2 + 1.7, 12);
+    }
+  });
+});
+
+
+/* ------------------------------------------------------------------------------------------ */
+/* Real GLB fixture                                                                            */
+/* ------------------------------------------------------------------------------------------ */
+
+let fixture: CarAssetInput | null = null;
+async function loadFixture(): Promise<CarAssetInput> {
+  if (fixture) return fixture;
+  const glb = await readFile(path.join(ASSETS_DIR, 'fs01-2026-car.glb'));
+  const manifest = JSON.parse(await readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'));
+  await MeshoptDecoder.ready;
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  const ab = glb.buffer.slice(glb.byteOffset, glb.byteOffset + glb.byteLength);
+  const gltf = await loader.parseAsync(ab, ASSETS_DIR);
+  fixture = { manifest, carGltf: { scene: gltf.scene }, textures: {} };
+  return fixture;
+}
+
+const SPEC0: SpecV3 = {
+  chassisPreset: 'modern',
+  wheelbase: 3.4,
+  trackFront: 1.6,
+  trackRear: 1.51,
+  wheelRadius: 0.355,
+  tireWidthF: 0.28,
+  tireWidthR: 0.375,
+  dryMass: 800,
+  inertiaScale: 1,
+  maxDriveTorque: 1000,
+  maxBrakeTorque: 4000,
+  aeroRefClA: 4,
+  aeroRefCdA: 1,
+} as SpecV3;
+
+const specOf = (d: (typeof DIMS_CASES)[number]): SpecV3 => ({ ...SPEC0, ...refDims(d) }) as SpecV3;
+
+function syntheticFrame(spec: SpecV3): { core: Float64Array; ext: Float64Array } {
+  const core = new Float64Array(144);
+  const ext = new Float64Array(30);
+  const o = CORE_FRAME_OFFSETS;
+  core[o['body_pos']! + 1] = 0.02;
+  core[o['body_quat']!] = 1;
+  const xs = [spec.wheelbase / 2, spec.wheelbase / 2, -spec.wheelbase / 2, -spec.wheelbase / 2];
+  const zs = [-spec.trackFront / 2, spec.trackFront / 2, -spec.trackRear / 2, spec.trackRear / 2];
+  for (let i = 0; i < 4; i += 1) {
+    core[o['wheel_pos']! + i * 3] = xs[i]!;
+    core[o['wheel_pos']! + i * 3 + 1] = spec.wheelRadius;
+    core[o['wheel_pos']! + i * 3 + 2] = zs[i]!;
+    core[o['wheel_quat']! + i * 4] = 1;
+    core[o['torsion_twist_deg']! + i] = 2 * (i + 1);
+    core[o['torsion_torque_nm']! + i] = 120 + 20 * i;
+    core[o['wheel_angle']! + i] = 0.3 * i;
+  }
+  core[o['arb_twist_deg']!] = 1.5;
+  core[o['arb_twist_deg']! + 1] = -2;
+  core[o['arb_torque_nm']!] = 120;
+  core[o['arb_torque_nm']! + 1] = -80;
+  ext[FRAME_EXTENSION_OFFSETS['aero_flap_rad']!] = -0.05;
+  ext[FRAME_EXTENSION_OFFSETS['aero_flap_rad']! + 1] = 0.12;
+  return { core, ext };
+}
+
+describe('R3-2 real GLB: dequantized source parts vs deformation.mjs (all 9 zones)', () => {
+  it('extracts the 31 manifest primitives (9 shells, 18 decal groups, 4 details)', async () => {
+    const parts = extractSourceParts(await loadFixture());
+    expect(parts.length).toBe(31);
+    expect(parts.filter((p) => p.role === 'closedShell').length).toBe(9);
+    expect(parts.filter((p) => p.role === 'decalPatch').length).toBe(18);
+    expect(parts.filter((p) => p.role === 'detailMesh').length).toBe(4);
+    expect(parts.filter((p) => p.isTextDecal).length).toBe(7);
+    const zones = new Set(parts.map((p) => p.zoneId));
+    for (const z of [0, 1, 2, 3, 4, 5, 6, 254, 255]) {
+      if (z === 0 || z === 1) continue; // front/rear not used by GLB nodes themselves (used by procedural parts)
+      expect(zones.has(z)).toBe(true);
+    }
+  });
+
+  it('GLB vertices deformed by the shared graph equal deformation.mjs for every zone and dims', async () => {
+    const parts = extractSourceParts(await loadFixture());
+    const meta = ref.buildRearFloorStaysDualZoneMeta(0.3674762547016144);
+    for (const d of DIMS_CASES) {
+      const spec = specOf(d);
+      const rd = refDims(d);
+      for (const part of parts) {
+        const stride = Math.max(1, Math.floor(part.position.length / 3 / 60));
+        const mine = deformSourcePartCPU(part, spec, [0, 0.2], { stride });
+        let k = 0;
+        for (let i = 0; i < part.position.length / 3; i += stride, k += 1) {
+          const p: [number, number, number] = [part.position[i * 3]!, part.position[i * 3 + 1]!, part.position[i * 3 + 2]!];
+          let e: { x: number; y: number; z: number };
+          if (part.zoneId === 254) e = ref.deformRearFloorStayPoint(p, part.weight![i]!, rd, meta);
+          else if (part.zoneId === 255) e = ref.deformRearWingFlapLocalToWorld(p, rd, 0.2);
+          else e = ref.deformPoint(Object.keys(ref.ZONE_IDS).find((n) => ref.ZONE_IDS[n] === part.zoneId)!, p, rd);
+          // deformSourcePartCPU stores float32 output (GPU precision): tolerance ~ 1 ulp at metre scale.
+          expect(Math.abs(mine[k * 3]! - e.x)).toBeLessThan(5e-7);
+          expect(Math.abs(mine[k * 3 + 1]! - e.y)).toBeLessThan(5e-7);
+          expect(Math.abs(mine[k * 3 + 2]! - e.z)).toBeLessThan(5e-7);
+        }
+      }
+    }
+  });
+});
+
+describe('R3-2 torsion bar thermal ramps (unipolar + bipolar)', () => {
+  it('unipolar ramp matches legacy piecewise thresholds', () => {
+    expect(torsionThermalCPU(0).emissive).toBe(0);
+    expect(torsionThermalCPU(0.35).emissive).toBeCloseTo(0, 12);
+    expect(torsionThermalCPU(1).emissive).toBeCloseTo(0.05, 12);
+    expect(torsionThermalCPU(1.48).emissive).toBeCloseTo(0.23, 12);
+    expect(torsionThermalCPU(2.08).emissive).toBeCloseTo(0.4, 12);
+    expect(torsionThermalCPU(2.88).emissive).toBeCloseTo(0.55, 12);
+    expect(torsionThermalCPU(10).emissive).toBeCloseTo(0.55, 12);
+  });
+  it('bipolar ARB ramp is neutral at zero, warm for +, cool for -', () => {
+    expect(arbThermalCPU(0).emissive).toBe(0);
+    const pos = arbThermalCPU(400);
+    const neg = arbThermalCPU(-400);
+    expect(pos.emissive).toBeGreaterThan(0.4);
+    expect(neg.emissive).toBeCloseTo(pos.emissive, 12);
+    expect(pos.color[0]).toBeGreaterThan(pos.color[2]);
+    expect(neg.color[2]).toBeGreaterThan(neg.color[0]);
+  });
+});
+
+describe('R3-2 createCar: draw calls, zero rebuilds, zero Raycaster on dim updates', () => {
+  it('builds, stays <= 28 draw calls (normal & xray), and dimension sweeps only write uniforms', async () => {
+    const counts = { calls: 0 };
+    const proto = Raycaster.prototype as any;
+    const orig = [proto.intersectObject, proto.intersectObjects];
+    proto.intersectObject = function (...a: unknown[]) {
+      counts.calls += 1;
+      return orig[0].apply(this, a);
+    };
+    proto.intersectObjects = function (...a: unknown[]) {
+      counts.calls += 1;
+      return orig[1].apply(this, a);
+    };
+    try {
+      const car = createCar({ assets: await loadFixture(), spec: SPEC0 });
+      const est = car.getDrawCallEstimate();
+      console.log('DRAWCALLS', JSON.stringify(est));
+      expect(est.normal).toBeLessThanOrEqual(28);
+      expect(est.xray).toBeLessThanOrEqual(28);
+      expect(est.normal).toBeLessThanOrEqual(22);
+      expect(est.xray).toBeLessThanOrEqual(24);
+
+      const before = car.getBuildStats();
+      const writes0 = before.uniformWrites;
+      let t0 = performance.now();
+      for (const d of DIMS_CASES) car.updateDims(specOf(d));
+      for (let w = 3.2; w <= 3.9001; w += 0.05) car.updateDims({ ...SPEC0, wheelbase: w } as SpecV3);
+      const dt = performance.now() - t0;
+      const after = car.getBuildStats();
+      expect(after.geometryBuilds).toBe(before.geometryBuilds);
+      expect(after.raycasterCalls).toBe(0);
+      expect(after.updateDimsCalls).toBeGreaterThan(10);
+      expect(after.uniformWrites).toBeGreaterThan(writes0);
+      expect(car.uniforms.getUniformCount()).toBeLessThan(16);
+      expect(dt).toBeLessThan(500);
+      expect(counts.calls).toBe(0);
+
+      const { core, ext } = syntheticFrame(specOf(DIMS_CASES[2]!));
+      car.updateDims(specOf(DIMS_CASES[2]!));
+      car.applyFrame(core, ext, { setup: { tireCompound: 'C5' } } as never);
+      expect(car.uniforms.values.aeroFlapRearRad).toBeCloseTo(0.12, 12);
+      expect(counts.calls).toBe(0);
+      car.dispose();
+    } finally {
+      proto.intersectObject = orig[0];
+      proto.intersectObjects = orig[1];
+    }
+  });
+});
+
+
+const PROBE_SPECS: SpecV3[] = [
+  SPEC0,
+  ...DIMS_CASES.map(specOf),
+  { ...SPEC0, wheelbase: 3.2, trackFront: 1.45, trackRear: 1.4, wheelRadius: 0.39, tireWidthF: 0.5, tireWidthR: 0.5 } as SpecV3,
+  { ...SPEC0, wheelbase: 3.9, trackFront: 1.45, trackRear: 1.4, wheelRadius: 0.31, tireWidthF: 0.24, tireWidthR: 0.24 } as SpecV3,
+  { ...SPEC0, wheelbase: 3.9, trackFront: 1.75, trackRear: 1.72, wheelRadius: 0.39, tireWidthF: 0.5, tireWidthR: 0.5 } as SpecV3,
+];
+
+describe('R3-2 on-demand probes (never run by buildCar/updateDims)', () => {
+  it('sceneProbe passes all scene gates across extreme dimensions', async () => {
+    const car = createCar({ assets: await loadFixture(), spec: SPEC0 });
+    for (const spec of PROBE_SPECS) {
+      const r = sceneProbe(car, { spec, decalStride: 5 });
+      if (!r.passed) console.log('SCENE-PROBE-FAIL', JSON.stringify({ wheelbase: spec.wheelbase, trackFront: spec.trackFront, trackRear: spec.trackRear, R: spec.wheelRadius, r }));
+      expect(r.rearBodyGapMm).toBe(0);
+      expect(r.rearWingPylonOverlapMm).toBe(0);
+      expect(r.floorWheelPenetrations).toBe(0);
+      expect(r.floorStayMisses).toBe(0);
+      expect(r.quantizedDecalBuriedVertices).toBe(0);
+      expect(r.rearWingDecalMaxErrMm).toBeLessThanOrEqual(0.5);
+      expect(r.rearFloorStaysMaxErrMm).toBeLessThanOrEqual(0.5);
+      expect(r.bargeboardMaxAbsZ).toBeLessThanOrEqual(r.frontWingMaxAbsZ + 1e-4);
+      expect(r.passed).toBe(true);
+    }
+    car.dispose();
+  }, 120_000);
+
+  it('suspensionPackagingProbe: internal suspension outside === 0 across dims and steer 0/+-18', async () => {
+    const car = createCar({ assets: await loadFixture(), spec: SPEC0 });
+    for (const spec of PROBE_SPECS) {
+      const r = suspensionPackagingProbe(car, { spec, stride: 11 });
+      if (!r.passed) console.log('PACKAGING-FAIL', spec.wheelbase, JSON.stringify(r.violations.slice(0, 8)), r.outside, r.checkedPoints);
+      expect(r.checkedPoints).toBeGreaterThan(40);
+      expect(r.outside).toBe(0);
+    }
+    car.dispose();
+  }, 120_000);
+});
