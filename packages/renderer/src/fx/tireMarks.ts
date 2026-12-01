@@ -24,6 +24,7 @@ import {
   dot,
   float,
   linearDepth,
+  mix,
   normalView,
   normalize,
   positionLocal,
@@ -38,7 +39,7 @@ import { isolateTransparentMrtNormal } from '../postprocessing';
 import type { LifecycleTrackerLike } from '../types';
 
 export const MAX_TIRE_MARK_SEGMENTS = 512;
-export const MAX_SMOKE_PUFFS = 128;
+export const MAX_SMOKE_PUFFS = 256;
 export const TIRE_MARK_LIFETIME_S = 10.0;
 export const TIRE_SMOKE_MIN_SPEED_MPS = 0.8;
 export const TIRE_SMOKE_MIN_OMEGA_RADS = 2.0;
@@ -142,6 +143,8 @@ export class TireMarksFx {
   private readonly wheelFwd = new Vector3(1, 0, 0);
   private readonly wheelRight = new Vector3(0, 0, 1);
   private readonly puffPos = new Vector3();
+  private readonly puffDir = new Vector3();
+  private readonly xAxis = new Vector3(1, 0, 0);
   private readonly puffQuat = new Quaternion();
   private readonly puffScale = new Vector3();
   private readonly puffMatrix = new Matrix4();
@@ -433,7 +436,7 @@ export class TireMarksFx {
       }
 
       if (dist >= 0.04) {
-        const halfW = (corner < 2 ? input.tireWidthF : input.tireWidthR) * 0.44;
+        const halfW = (corner < 2 ? input.tireWidthF : input.tireWidthR) * 0.48;
         const nx = -dz / dist;
         const nz = dx / dist;
 
@@ -455,8 +458,8 @@ export class TireMarksFx {
         }
 
         const vOff = targetIdx * 12;
-        const y0 = py + 0.005;
-        const y1 = cy + 0.005;
+        const y0 = py + 0.008;
+        const y1 = cy + 0.008;
         // v0: prev left, v1: prev right, v2: curr left, v3: curr right
         this.markPositions[vOff] = px + nx * halfW;
         this.markPositions[vOff + 1] = y0;
@@ -475,8 +478,8 @@ export class TireMarksFx {
         this.markPositions[vOff + 11] = cz - nz * halfW;
 
         const usage = Number.isFinite(input.tireUsage[corner]) ? input.tireUsage[corner]! : 1;
-        const lockBoost = status === TIRE_STATUS_LOCK ? 0.85 : 0.65;
-        const baseAlpha = Math.min(0.88, Math.max(0.32, lockBoost * (0.65 + 0.35 * Math.min(1.2, usage))));
+        const lockBoost = status === TIRE_STATUS_LOCK ? 0.94 : 0.76;
+        const baseAlpha = Math.min(0.95, Math.max(0.45, lockBoost * (0.72 + 0.28 * Math.min(1.2, usage))));
 
         this.markAges[targetIdx] = 0;
         this.markBaseAlphas[targetIdx] = baseAlpha;
@@ -556,15 +559,18 @@ export class TireMarksFx {
       const cz = contact[2];
       if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) continue;
 
-      const rateHz = status === TIRE_STATUS_LOCK ? 75 : 50;
+      const rateHz = status === TIRE_STATUS_LOCK ? 210 : 135;
       this.smokeEmitAccum[corner]! += dt * rateHz;
-      const emitCount = Math.min(8, Math.floor(this.smokeEmitAccum[corner]!));
+      const emitCount = Math.min(12, Math.floor(this.smokeEmitAccum[corner]!));
       if (emitCount <= 0) continue;
       this.smokeEmitAccum[corner]! -= emitCount;
 
       this.extractWheelBasis(corner, input.wheelQuatWxyz);
+      const isFront = corner < 2;
       const outboardSign = corner % 2 === 0 ? -1 : 1;
-      const halfTireW = (corner < 2 ? input.tireWidthF : input.tireWidthR) * 0.5;
+      const halfTireW = (isFront ? input.tireWidthF : input.tireWidthR) * 0.5;
+      // Sub-step spacing along the car's per-frame travel distance prevents separated beads at high speed.
+      const stepDist = Math.min(1.8, speed * dt);
 
       for (let e = 0; e < emitCount; e += 1) {
         let idx: number;
@@ -578,28 +584,32 @@ export class TireMarksFx {
 
         const hash = (((input.frameSeq * 1103515245 + corner * 12345 + e * 69069) >>> 0) % 1024) / 1024;
         const hash2 = (((input.frameSeq * 214013 + corner * 2531011 + e * 17) >>> 0) % 1024) / 1024;
+        const subFrac = (e + 0.15 + 0.7 * hash) / emitCount;
 
-        // Anchor cleanly behind & slightly outboard of the tire contact patch so smoke clears
-        // the wheel rim, glowing brake disc, and sidepod floor edge at every yaw angle.
-        const rearOffset = 0.42 + 0.16 * hash;
-        const outboardOffset = outboardSign * (halfTireW * 0.72 + 0.08 + 0.07 * hash2);
+        // Anchor behind & outboard of the tire contact patch; front tires shift slightly further
+        // outboard & rearward to prevent bargeboard / floor-fence edge clipping (R3-F18).
+        const rearOffset = (isFront ? 0.50 : 0.44) + 0.12 * hash + subFrac * stepDist;
+        const outboardOffset =
+          outboardSign *
+          (halfTireW * (isFront ? 1.04 : 0.68) + (isFront ? 0.16 : 0.08) + 0.08 * hash2 + subFrac * (isFront ? 0.09 : 0.04));
         const base = idx * 3;
         this.smokePosPool[base] =
           cx - this.wheelFwd.x * rearOffset + this.wheelRight.x * outboardOffset;
-        this.smokePosPool[base + 1] = cy + 0.11 + hash2 * 0.10;
+        this.smokePosPool[base + 1] = cy + 0.10 + hash2 * 0.09 + subFrac * 0.04;
         this.smokePosPool[base + 2] =
           cz - this.wheelFwd.z * rearOffset + this.wheelRight.z * outboardOffset;
 
-        // Drift strictly along vehicle/wheel-local reverse motion (-wheelFwd) + gentle outboard curl.
-        const backDrift = Math.max(2.2, speed * (0.14 + 0.08 * hash));
-        const outDrift = outboardSign * (0.35 + 0.55 * hash2) + (hash - 0.5) * 0.65;
+        // Drift along vehicle/wheel-local reverse motion (-wheelFwd) + outboard wake curl.
+        const backDrift = Math.max(2.6, speed * (0.16 + 0.09 * hash));
+        const outDrift =
+          outboardSign * (isFront ? 0.72 + 0.58 * hash2 : 0.36 + 0.48 * hash2) + (hash - 0.5) * 0.55;
         this.smokeVelPool[base] = -this.wheelFwd.x * backDrift + this.wheelRight.x * outDrift;
-        this.smokeVelPool[base + 1] = 0.55 + hash2 * 0.55;
+        this.smokeVelPool[base + 1] = 0.48 + hash2 * 0.48;
         this.smokeVelPool[base + 2] = -this.wheelFwd.z * backDrift + this.wheelRight.z * outDrift;
 
-        this.smokeAgePool[idx] = 0;
-        this.smokeLifePool[idx] = 0.44 + 0.30 * hash;
-        this.smokeScalePool[idx] = 0.72 + 0.36 * hash2;
+        this.smokeAgePool[idx] = subFrac * dt;
+        this.smokeLifePool[idx] = 0.52 + 0.32 * hash;
+        this.smokeScalePool[idx] = 1.02 + 0.44 * hash2;
         this.smokeSeedBasePool[idx] = (hash * 6.2831853 + hash2 * 3.1415926);
       }
     }
@@ -615,21 +625,33 @@ export class TireMarksFx {
       const base = idx * 3;
       const age = this.smokeAgePool[idx]!;
       const u = Math.min(1, Math.max(0, age / Math.max(1e-4, this.smokeLifePool[idx]!)));
-      const s = this.smokeScalePool[idx]! * (0.78 + u * 2.05);
+      const s = this.smokeScalePool[idx]! * (0.95 + u * 2.15);
+
+      const vx = this.smokeVelPool[base]!;
+      const vy = this.smokeVelPool[base + 1]! * 0.18;
+      const vz = this.smokeVelPool[base + 2]!;
+      const vLen = Math.hypot(vx, vy, vz);
+      if (vLen > 1e-4) {
+        this.puffDir.set(vx / vLen, vy / vLen, vz / vLen);
+      } else {
+        this.puffDir.set(-this.bodyFwd.x, 0, -this.bodyFwd.z);
+      }
+      this.puffQuat.setFromUnitVectors(this.xAxis, this.puffDir);
 
       this.puffPos.set(this.smokePosPool[base]!, this.smokePosPool[base + 1]!, this.smokePosPool[base + 2]!);
-      this.puffScale.set(s, s * 0.72, s);
+      // Elongate along local +X (aligned to velocity trail) so overlapping puffs merge into continuous wisps.
+      this.puffScale.set(s * 2.05, s * 0.58, s * 1.12);
       this.puffMatrix.compose(this.puffPos, this.puffQuat, this.puffScale);
       this.smokeMesh.setMatrixAt(idx, this.puffMatrix);
 
-      // Translucent wispy lockup blue-white smoke tint (restrained peak alpha to avoid chalky blobs).
-      this.smokeColorPool[base] = 0.80 + 0.12 * (1 - u);
-      this.smokeColorPool[base + 1] = 0.87 + 0.09 * (1 - u);
-      this.smokeColorPool[base + 2] = 0.96 + 0.04 * (1 - u);
-      const attack = 0.50 + 0.50 * Math.min(1, u * 10);
-      const decay = Math.pow(1 - u, 1.55);
-      this.smokeAlphaPool[idx] = 0.38 * attack * decay;
-      this.smokeSeedPool[idx] = this.smokeSeedBasePool[idx]! + age * 1.15;
+      // Translucent wispy lockup blue-white smoke tint calibrated for dense overlapping plumes.
+      this.smokeColorPool[base] = 0.78 + 0.12 * (1 - u);
+      this.smokeColorPool[base + 1] = 0.85 + 0.09 * (1 - u);
+      this.smokeColorPool[base + 2] = 0.95 + 0.05 * (1 - u);
+      const attack = 0.42 + 0.58 * Math.min(1, u * 8);
+      const decay = Math.pow(1 - u, 1.45);
+      this.smokeAlphaPool[idx] = 0.22 * attack * decay;
+      this.smokeSeedPool[idx] = this.smokeSeedBasePool[idx]! + age * 1.35;
     }
 
     this.smokeMesh.count = this.activeSmokeCount;
@@ -735,9 +757,17 @@ export class TireMarksFx {
         polygonOffsetUnits: -2,
       }),
     );
-    const edgeFade = sin(attribute('uv', 'vec2').x.mul(Math.PI));
+    const markU = attribute('uv', 'vec2').x;
+    const edgeFade = smoothstep(0.0, 0.14, markU).mul(smoothstep(1.0, 0.86, markU));
+    const leftShoulder = smoothstep(0.08, 0.23, markU).mul(smoothstep(0.42, 0.26, markU));
+    const rightShoulder = smoothstep(0.58, 0.74, markU).mul(smoothstep(0.92, 0.77, markU));
+    const shoulderBand = clamp(leftShoulder.add(rightShoulder), 0.0, 1.0);
+    const microStreak = sin(markU.mul(28.0)).mul(0.5).add(0.5);
+    const baseRubber = vec3(0.048, 0.048, 0.056);
+    const scuffedShoulder = vec3(0.118, 0.116, 0.130);
+    const markRgb = mix(baseRubber, scuffedShoulder, clamp(shoulderBand.mul(0.85).add(microStreak.mul(0.18)), 0.0, 1.0));
     const markAlpha = attribute('aMarkAlpha', 'float').mul(edgeFade);
-    markMat.colorNode = vec4(vec3(0.035, 0.035, 0.04), markAlpha);
+    markMat.colorNode = vec4(markRgb, markAlpha);
 
     const markMesh = new Mesh(markGeo, markMat);
     markMesh.name = 'fx-tire-marks';
@@ -779,30 +809,30 @@ export class TireMarksFx {
       }),
     );
 
-    // Multi-octave procedural radial swirl noise + Soft Particle scene-depth fade (R3-F18).
+    // Multi-octave procedural turbulent swirl noise + Soft Particle scene-depth fade (R3-F18).
     // Portable pure-TSL graph compatible with both WebGPU (WGSL) and WebGL2 (GLSL).
     const pNorm = normalize(positionLocal);
     const seedNode = attribute('aSmokeSeed', 'float');
-    const n1 = sin(pNorm.x.mul(4.5).add(seedNode.mul(3.1)))
-      .mul(cos(pNorm.y.mul(4.2).sub(seedNode.mul(2.3))))
-      .mul(sin(pNorm.z.mul(4.8).add(seedNode.mul(1.9))));
-    const pwX = pNorm.x.add(n1.mul(0.35));
-    const pwY = pNorm.y.sub(n1.mul(0.25));
-    const pwZ = pNorm.z.add(n1.mul(0.35));
-    const n2 = sin(pwX.mul(9.3).sub(seedNode.mul(4.7)))
-      .mul(cos(pwZ.mul(8.9).add(seedNode.mul(3.6))))
-      .add(cos(pwY.mul(9.7).add(seedNode.mul(2.1))).mul(0.5));
-    const n3 = sin(pwX.mul(18.5).add(pwY.mul(14.2)).add(seedNode.mul(6.3)))
-      .mul(cos(pwZ.mul(17.8).sub(seedNode.mul(5.1))));
+    const n1 = sin(pNorm.x.mul(2.8).add(seedNode.mul(3.1)))
+      .mul(cos(pNorm.y.mul(5.2).sub(seedNode.mul(2.3))))
+      .mul(sin(pNorm.z.mul(5.4).add(seedNode.mul(1.9))));
+    const pwX = pNorm.x.add(n1.mul(0.45));
+    const pwY = pNorm.y.sub(n1.mul(0.35));
+    const pwZ = pNorm.z.add(n1.mul(0.45));
+    const n2 = sin(pwX.mul(6.8).sub(seedNode.mul(4.7)))
+      .mul(cos(pwZ.mul(9.6).add(seedNode.mul(3.6))))
+      .add(cos(pwY.mul(10.2).add(seedNode.mul(2.1))).mul(0.5));
+    const n3 = sin(pwX.mul(14.5).add(pwY.mul(15.2)).add(seedNode.mul(6.3)))
+      .mul(cos(pwZ.mul(18.4).sub(seedNode.mul(5.1))));
     const swirlDensity = clamp(
-      float(0.56).add(n1.mul(0.28)).add(n2.mul(0.16)).add(n3.mul(0.10)),
+      float(0.44).add(n1.mul(0.36)).add(n2.mul(0.24)).add(n3.mul(0.14)),
       0.0,
       1.0,
     );
 
     const ndotv = clamp(abs(dot(normalView, vec3(0, 0, 1))), 0.0, 1.0);
     const radialSoft = ndotv.mul(ndotv);
-    const wispyMask = smoothstep(0.10, 0.85, radialSoft.mul(swirlDensity.mul(0.85).add(0.30)));
+    const wispyMask = smoothstep(0.14, 0.88, radialSoft.mul(swirlDensity.mul(0.95).add(0.22)));
 
     // Soft Particle scene-depth fade: dissolves smoke smoothly over 0.32 m near ground & bodywork
     // so track white lines and sidepod floor edges never slice harshly through smoke puffs.

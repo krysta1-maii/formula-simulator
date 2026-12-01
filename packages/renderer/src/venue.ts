@@ -285,6 +285,13 @@ function mergeParts(parts: MergePart[], specs: AttrSpec[], withNormal: boolean):
   out.setIndex(new THREE.BufferAttribute(index, 1));
   out.computeBoundingSphere();
   out.computeBoundingBox();
+  const disposedInputs = new Set<THREE.BufferGeometry>();
+  for (const p of parts) {
+    if (!disposedInputs.has(p.geo)) {
+      disposedInputs.add(p.geo);
+      p.geo.dispose();
+    }
+  }
   return out;
 }
 

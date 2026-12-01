@@ -11,6 +11,7 @@ import {
 } from '@fs01/protocol';
 import {
   createRendererEngine,
+  QUALITY_PRESETS,
   RendererEngine,
   type CameraPresetName,
   type FrameTelemetryInput,
@@ -94,6 +95,70 @@ function assert(cond: unknown, message: string): asserts cond {
 
 function delay(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function waitAnimationFrames(count = 1): Promise<void> {
+  return new Promise((resolve) => {
+    let rem = Math.max(1, count);
+    const step = () => {
+      rem -= 1;
+      if (rem <= 0) resolve();
+      else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+
+interface GpuWebGpuPassRecord {
+  colorAttachments: number;
+  hasDepthAttachment: boolean;
+  depthOnly: boolean;
+  draws: number;
+  drawIndexed: number;
+  totalDraws: number;
+  label: string | null;
+}
+
+interface GpuWebGl2PassRecord {
+  isDefaultFb: boolean;
+  hasColorAttachment: boolean;
+  hasDepthAttachment: boolean;
+  depthOnly: boolean;
+  draws: number;
+}
+
+interface GpuProbeSnapshot {
+  webgpu: {
+    renderPassCount: number;
+    totalDraws: number;
+    shadowPassCount: number;
+    shadowDraws: number;
+    mainScenePassCount: number;
+    mainSceneDraws: number;
+    mainSceneColorAttachments: number;
+    postPassCount: number;
+    postDraws: number;
+    renderPasses: GpuWebGpuPassRecord[];
+  };
+  webgl2: {
+    drawArrays: number;
+    drawElements: number;
+    drawArraysInstanced: number;
+    drawElementsInstanced: number;
+    totalDraws: number;
+    shadowPassCount: number;
+    shadowDraws: number;
+    passes: GpuWebGl2PassRecord[];
+  };
+}
+
+interface GpuProbeApi {
+  reset(): void;
+  snapshot(): GpuProbeSnapshot;
+}
+
+function getGpuProbe(): GpuProbeApi | null {
+  return (window as unknown as { __r3GpuProbe?: GpuProbeApi }).__r3GpuProbe ?? null;
 }
 
 function percentile(values: number[], fraction: number): number {
@@ -274,17 +339,31 @@ function compareFramesBitExact(a: readonly FrameTelemetryInput[], b: readonly Fr
   return { ok: true, comparedFrames: a.length };
 }
 
-function checkDomOverlays(): { ok: boolean; violations: unknown[] } {
+function scanDomOverlays(): {
+  inspectedElements: number;
+  canvasCount: number;
+  canvasCoversViewport: boolean;
+  violations: unknown[];
+} {
   const violations: unknown[] = [];
   const vw = Math.max(1, window.innerWidth);
   const vh = Math.max(1, window.innerHeight);
-  for (const el of Array.from(document.querySelectorAll('*'))) {
+  const allNodes = Array.from(document.querySelectorAll('*'));
+  let canvasCount = 0;
+  let canvasCoversViewport = false;
+  for (const el of allNodes) {
+    const rect = el.getBoundingClientRect();
+    if (el.tagName === 'CANVAS') {
+      canvasCount += 1;
+      if (rect.width >= vw * 0.99 && rect.height >= vh * 0.99) {
+        canvasCoversViewport = true;
+      }
+    }
     const style = getComputedStyle(el);
     const bf = (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).backdropFilter ||
       (style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter ||
       'none';
     const mbm = style.mixBlendMode || 'normal';
-    const rect = el.getBoundingClientRect();
     const areaRatio = (rect.width * rect.height) / (vw * vh);
     if ((bf !== 'none' && bf !== '') || (mbm !== 'normal' && mbm !== '')) {
       violations.push({
@@ -296,7 +375,56 @@ function checkDomOverlays(): { ok: boolean; violations: unknown[] } {
       });
     }
   }
-  return { ok: violations.length === 0, violations };
+  return {
+    inspectedElements: allNodes.length,
+    canvasCount,
+    canvasCoversViewport,
+    violations,
+  };
+}
+
+function checkDomOverlays(): {
+  ok: boolean;
+  inspectedElements: number;
+  canvasCount: number;
+  canvasCoversViewport: boolean;
+  selfTestDetectedViolation: boolean;
+  violations: unknown[];
+} {
+  // Negative self-test: temporarily mount a real DOM overlay with backdrop-filter to prove
+  // the detector is non-vacuous and catches forbidden CSS compositing layers.
+  const probeEl = document.createElement('div');
+  probeEl.id = '__r3-dom-overlay-selftest';
+  probeEl.style.position = 'fixed';
+  probeEl.style.inset = '0';
+  probeEl.style.pointerEvents = 'none';
+  probeEl.style.backdropFilter = 'blur(4px)';
+  document.body.appendChild(probeEl);
+  let selfTestDetectedViolation = false;
+  try {
+    const probeScan = scanDomOverlays();
+    selfTestDetectedViolation = probeScan.violations.some(
+      (v) => (v as { id?: string | null }).id === '__r3-dom-overlay-selftest',
+    );
+  } finally {
+    probeEl.remove();
+  }
+
+  const liveScan = scanDomOverlays();
+  const ok =
+    selfTestDetectedViolation &&
+    liveScan.inspectedElements >= 4 &&
+    liveScan.canvasCount >= 1 &&
+    liveScan.canvasCoversViewport &&
+    liveScan.violations.length === 0;
+  return {
+    ok,
+    inspectedElements: liveScan.inspectedElements,
+    canvasCount: liveScan.canvasCount,
+    canvasCoversViewport: liveScan.canvasCoversViewport,
+    selfTestDetectedViolation,
+    violations: liveScan.violations,
+  };
 }
 
 // Persistent engine & pose frames for screenshot capture after runAll()
@@ -373,10 +501,14 @@ async function runAll() {
   liveEngine = engine;
 
   await section('r3-1/webgpu-init-and-studio-env', async () => {
-    const expectWebGpu = Boolean(gpuInfo.adapter && !('error' in gpuInfo.adapter));
+    const hasWebGpuAdapter = Boolean(gpuInfo.adapter && !('error' in gpuInfo.adapter));
     assert(
-      !expectWebGpu || engine.backend === 'webgpu',
-      `expected webgpu when adapter exists, got ${engine.backend}`,
+      hasWebGpuAdapter,
+      `Primary run requires an active WebGPU adapter, got ${JSON.stringify(gpuInfo.adapter)}`,
+    );
+    assert(
+      engine.backend === 'webgpu',
+      `Primary run MUST initialize on webgpu backend, got ${engine.backend}`,
     );
     assert(engine.scene.environment === null, 'scene.environment must be null (PMREMNode forbidden)');
     assert(Boolean(engine.scene.environmentNode), 'scene.environmentNode missing');
@@ -386,9 +518,28 @@ async function runAll() {
     assert(envTex.generateMipmaps === false, 'studioEnv.texture.generateMipmaps must be false');
     const lum = engine.studioEnv.verifyLuminanceUpGreaterThanDown();
     assert(lum.passed && lum.plusY > lum.minusY, `studio-env +Y (${lum.plusY}) must exceed -Y (${lum.minusY})`);
+    const gpuProbe = getGpuProbe();
+    await waitAnimationFrames(1);
+    gpuProbe?.reset();
     const firstStats = await engine.renderFrame(null, 1 / 60, initialConfig);
-    console.log('[R3] first engine.renderFrame done', JSON.stringify({ drawCalls: firstStats.drawCalls, triangles: firstStats.triangles, cpuMs: firstStats.cpuFrameMs }));
+    await waitAnimationFrames(1);
+    const firstGpu = gpuProbe?.snapshot() ?? null;
+    console.log(
+      '[R3] first engine.renderFrame done',
+      JSON.stringify({
+        drawCalls: firstStats.drawCalls,
+        breakdown: firstStats.drawCallBreakdown,
+        triangles: firstStats.triangles,
+        cpuMs: firstStats.cpuFrameMs,
+        gpuTotalDraws: firstGpu?.webgpu.totalDraws ?? null,
+      }),
+    );
     runtimeInst.firstFrameRendered = true;
+    assert(firstStats.triangles > 0, `firstFrame triangles must be > 0, got ${firstStats.triangles}`);
+    assert(
+      firstGpu !== null && firstGpu.webgpu.totalDraws > 0,
+      `WebGPU GPUCommandEncoder recorded 0 draws on first frame: ${JSON.stringify(firstGpu)}`,
+    );
     assert(runtimeInst.pmremFirstFrameCalls === 0 && runtimeInst.pmremCalls === 0,
       `runtime PMREM calls must be 0, got ${runtimeInst.pmremCalls}`);
     assert(runtimeInst.raycasterBuildOrUpdateCalls === 0,
@@ -398,7 +549,16 @@ async function runAll() {
       studioEnvLum: lum,
       pmremCalls: runtimeInst.pmremCalls,
       raycasterBuildCalls: runtimeInst.raycasterBuildOrUpdateCalls,
-      firstFrame: { drawCalls: firstStats.drawCalls, triangles: firstStats.triangles },
+      firstFrame: {
+        drawCalls: firstStats.drawCalls,
+        drawCallBreakdown: firstStats.drawCallBreakdown,
+        triangles: firstStats.triangles,
+        gpuPasses: firstGpu.webgpu.renderPassCount,
+        gpuTotalDraws: firstGpu.webgpu.totalDraws,
+        gpuMainSceneDraws: firstGpu.webgpu.mainSceneDraws,
+        gpuShadowDraws: firstGpu.webgpu.shadowDraws,
+        gpuPostDraws: firstGpu.webgpu.postDraws,
+      },
     };
   });
 
@@ -448,13 +608,25 @@ async function runAll() {
       { wheelbase: 3.40, trackFront: 1.60, trackRear: 1.51, wheelRadius: 0.355, tireWidthF: 0.28, tireWidthR: 0.375 },
     ];
     const updateTimesMs: number[] = [];
+    const sweepGpuDraws: number[] = [];
+    const gpuProbe = getGpuProbe();
     runtimeInst.inBuildOrUpdate = true;
     for (const s of sweeps) {
       const cfg = makeTestConfig({ spec: s });
       const t0 = performance.now();
       engine.applyConfig(cfg);
       updateTimesMs.push(performance.now() - t0);
-      await engine.renderFrame(null, 1 / 60, cfg);
+      await waitAnimationFrames(1);
+      gpuProbe?.reset();
+      const st = await engine.renderFrame(null, 1 / 60, cfg);
+      await waitAnimationFrames(1);
+      const gpuSnap = gpuProbe?.snapshot() ?? null;
+      assert(st.triangles > 0, `sweep frame rendered 0 triangles for spec ${JSON.stringify(s)}`);
+      assert(
+        gpuSnap !== null && gpuSnap.webgpu.totalDraws > 0,
+        `sweep frame submitted 0 WebGPU draws for spec ${JSON.stringify(s)}`,
+      );
+      sweepGpuDraws.push(gpuSnap.webgpu.totalDraws);
     }
     runtimeInst.inBuildOrUpdate = false;
     const afterStats = car.getBuildStats?.();
@@ -469,6 +641,7 @@ async function runAll() {
       geometryBuildsAfter: afterStats.geometryBuilds,
       updateDimsCalls: afterStats.updateDimsCalls - beforeStats.updateDimsCalls,
       raycasterCalls: runtimeInst.raycasterBuildOrUpdateCalls,
+      sweepGpuDraws,
       updateTimesMs: updateTimesMs.map((v) => Number(v.toFixed(3))),
     };
   });
@@ -505,45 +678,128 @@ async function runAll() {
   });
 
   await section('r3-2/draw-calls-normal-and-xray-le-28', async () => {
-    const normalCfg = makeTestConfig({ view: { xray: false } });
+    const gpuProbe = getGpuProbe();
+    const normalCfg = makeTestConfig({ view: { xray: false, qualityPreset: 'balanced' } });
     engine.applyConfig(normalCfg);
+    await waitAnimationFrames(1);
+    gpuProbe?.reset();
     const normalStats = await engine.renderFrame(null, 1 / 60, normalCfg);
+    await waitAnimationFrames(1);
+    const normalGpu = gpuProbe?.snapshot() ?? null;
+    console.log('[R3] normalGpu passes:', JSON.stringify(normalGpu?.webgpu));
     const normalVisible = engine.getVisibleDrawCallCount();
     assert(normalVisible <= 28, `normal visible draw calls ${normalVisible} > 28`);
+    assert(normalStats.mainSceneDrawCalls <= 28, `normal mainSceneDrawCalls ${normalStats.mainSceneDrawCalls} > 28`);
+    assert(normalGpu !== null && normalGpu.webgpu.totalDraws > 0, 'normal frame recorded 0 WebGPU draws');
+    assert(
+      normalGpu.webgpu.mainSceneDraws > 0 && normalGpu.webgpu.mainSceneDraws <= 28,
+      `normal GPU main-scene draws ${normalGpu.webgpu.mainSceneDraws} outside (0, 28]`,
+    );
+    assert(normalGpu.webgpu.shadowDraws > 0, `normal shadow pass draws must be > 0, got ${normalGpu.webgpu.shadowDraws}`);
 
-    const xrayCfg = makeTestConfig({ view: { xray: true } });
+    // Repeat frame to prove engine.renderFrame().drawCalls is single-frame (NOT cumulative info.render.calls)
+    await waitAnimationFrames(1);
+    const repeatNormalStats = await engine.renderFrame(null, 1 / 60, normalCfg);
+    await waitAnimationFrames(1);
+    assert(
+      repeatNormalStats.drawCalls === normalStats.drawCalls,
+      `single-frame drawCalls drifted across identical frames: ${normalStats.drawCalls} -> ${repeatNormalStats.drawCalls}`,
+    );
+
+    const xrayCfg = makeTestConfig({ view: { xray: true, qualityPreset: 'balanced' } });
     engine.applyConfig(xrayCfg);
+    await waitAnimationFrames(1);
+    gpuProbe?.reset();
     const xrayStats = await engine.renderFrame(null, 1 / 60, xrayCfg);
+    await waitAnimationFrames(1);
+    const xrayGpu = gpuProbe?.snapshot() ?? null;
     const xrayVisible = engine.getVisibleDrawCallCount();
     assert(xrayVisible <= 28, `xray visible draw calls ${xrayVisible} > 28`);
+    assert(xrayStats.mainSceneDrawCalls <= 28, `xray mainSceneDrawCalls ${xrayStats.mainSceneDrawCalls} > 28`);
+    assert(xrayGpu !== null && xrayGpu.webgpu.totalDraws > 0, 'xray frame recorded 0 WebGPU draws');
+    assert(
+      xrayGpu.webgpu.mainSceneDraws > 0 && xrayGpu.webgpu.mainSceneDraws <= 28,
+      `xray GPU main-scene draws ${xrayGpu.webgpu.mainSceneDraws} outside (0, 28]`,
+    );
 
     engine.applyConfig(normalCfg);
+    await waitAnimationFrames(1);
     await engine.renderFrame(null, 1 / 60, normalCfg);
+    await waitAnimationFrames(1);
     return {
       normalVisible,
       normalRendererCalls: normalStats.drawCalls,
+      normalBreakdown: normalStats.drawCallBreakdown,
+      normalGpu: {
+        renderPasses: normalGpu.webgpu.renderPassCount,
+        mainSceneDraws: normalGpu.webgpu.mainSceneDraws,
+        shadowDraws: normalGpu.webgpu.shadowDraws,
+        postDraws: normalGpu.webgpu.postDraws,
+        totalDraws: normalGpu.webgpu.totalDraws,
+      },
       xrayVisible,
       xrayRendererCalls: xrayStats.drawCalls,
+      xrayBreakdown: xrayStats.drawCallBreakdown,
+      xrayGpu: {
+        renderPasses: xrayGpu.webgpu.renderPassCount,
+        mainSceneDraws: xrayGpu.webgpu.mainSceneDraws,
+        shadowDraws: xrayGpu.webgpu.shadowDraws,
+        postDraws: xrayGpu.webgpu.postDraws,
+        totalDraws: xrayGpu.webgpu.totalDraws,
+      },
       estimate: engine.getCar()?.getDrawCallEstimate(),
     };
   });
 
-  // === R3-3: Quality Presets, DOM Overlay Check, Frame Timing ===
+  // === R3-3: Quality Presets (3-Preset Structural Diff, 1080p, Honest HW GPU Gate, DOM Overlay Check) ===
   await section('r3-3/quality-presets-and-timing', async () => {
-    const presetResults: Record<string, unknown> = {};
+    const gpuProbe = getGpuProbe();
+    const isFallbackAdapter = Boolean(
+      (gpuInfo.adapter as { info?: { isFallbackAdapter?: boolean } } | null)?.info?.isFallbackAdapter,
+    );
+
+    const presetResults: Record<
+      string,
+      {
+        triangles: number;
+        passCount: number;
+        gpuRenderPassCount: number;
+        gpuPostPassCount: number;
+        gpuMainSceneColorAttachments: number;
+        gpuTotalDraws: number;
+        gtaoResolutionScale: number;
+        gtaoSamples: number;
+        dprCap: number;
+        backingSizeAtDpr2: [number, number];
+        timerQuerySupported: boolean;
+        cpuSubmit: ReturnType<typeof summarizeTiming>;
+        gpuFrame: ReturnType<typeof summarizeTiming> | null;
+      }
+    > = {};
+
     for (const preset of ['balanced', 'performance', 'ultra'] as QualityPreset[]) {
+      const presetT0 = performance.now();
       const cfg = makeTestConfig({ view: { qualityPreset: preset } });
       engine.applyConfig(cfg);
+      // Probe structural backing resolution difference under baseDpr = 2 (ultra 2.0 vs balanced 1.5 vs performance 1.0)
+      engine.resize(1280, 720, 2);
+      const canvas = engine.getRenderer()?.domElement as HTMLCanvasElement | undefined;
+      const backingSizeAtDpr2: [number, number] = [canvas?.width ?? 0, canvas?.height ?? 0];
+      engine.resize(1280, 720, 1);
+
       for (let w = 0; w < 30; w += 1) {
         await engine.renderFrame(null, 1 / 60, cfg);
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        await waitAnimationFrames(1);
       }
       const cpuTimes: number[] = [];
       const gpuTimes: number[] = [];
       let lastTriangles = 0;
+      let lastGpuSnap: GpuProbeSnapshot | null = null;
       for (let i = 0; i < 30; i += 1) {
+        if (i === 29) gpuProbe?.reset();
         const st = await engine.renderFrame(null, 1 / 60, cfg);
-        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        await waitAnimationFrames(1);
+        if (i === 29) lastGpuSnap = gpuProbe?.snapshot() ?? null;
         lastTriangles = st.triangles;
         cpuTimes.push(st.cpuFrameMs);
         if (st.gpuFrameMs !== null && Number.isFinite(st.gpuFrameMs)) {
@@ -551,18 +807,137 @@ async function runAll() {
         }
       }
       assert(lastTriangles > 0, `preset ${preset} rendered 0 triangles (possible device lost)`);
+      assert(lastGpuSnap !== null && lastGpuSnap.webgpu.totalDraws > 0, `preset ${preset} submitted 0 GPU draws`);
       const ppTiming = engine.getPostProcessing()?.getTimingStats() ?? null;
+      const passCount = engine.getPostProcessing()?.getPassCount?.() ?? 0;
+      const qCfg = QUALITY_PRESETS[preset];
       presetResults[preset] = {
         triangles: lastTriangles,
+        passCount,
+        gpuRenderPassCount: lastGpuSnap.webgpu.renderPassCount,
+        gpuPostPassCount: lastGpuSnap.webgpu.postPassCount,
+        gpuMainSceneColorAttachments: lastGpuSnap.webgpu.mainSceneColorAttachments,
+        gpuTotalDraws: lastGpuSnap.webgpu.totalDraws,
+        gtaoResolutionScale: qCfg.gtaoResolutionScale,
+        gtaoSamples: qCfg.gtaoSamples,
+        dprCap: qCfg.dprCap,
+        backingSizeAtDpr2,
         timerQuerySupported: ppTiming?.timerQuerySupported ?? false,
         cpuSubmit: summarizeTiming(cpuTimes),
         gpuFrame: gpuTimes.length > 0 ? summarizeTiming(gpuTimes) : null,
       };
+      console.log(
+        `[R3] preset ${preset} done in ${(performance.now() - presetT0).toFixed(0)} ms`,
+        JSON.stringify({
+          tris: lastTriangles,
+          passCount,
+          gpuPasses: lastGpuSnap.webgpu.renderPassCount,
+          mrt: lastGpuSnap.webgpu.mainSceneColorAttachments,
+          cpuP95: presetResults[preset]!.cpuSubmit.p95Ms,
+        }),
+      );
     }
+
+    // Hard-assert real structural pass & RT differences across ultra / balanced / performance
+    const pUltra = presetResults.ultra!;
+    const pBalanced = presetResults.balanced!;
+    const pPerf = presetResults.performance!;
+    assert(
+      pBalanced.passCount > pPerf.passCount,
+      `balanced passCount (${pBalanced.passCount}) must exceed performance (${pPerf.passCount})`,
+    );
+    assert(
+      pBalanced.gpuRenderPassCount > pPerf.gpuRenderPassCount,
+      `balanced GPU render passes (${pBalanced.gpuRenderPassCount}) must exceed performance (${pPerf.gpuRenderPassCount})`,
+    );
+    assert(
+      pBalanced.gpuMainSceneColorAttachments === 2 && pPerf.gpuMainSceneColorAttachments === 1,
+      `expected MRT color attachments balanced=2 performance=1, got balanced=${pBalanced.gpuMainSceneColorAttachments} performance=${pPerf.gpuMainSceneColorAttachments}`,
+    );
+    assert(
+      pUltra.gtaoResolutionScale > pBalanced.gtaoResolutionScale && pUltra.gtaoSamples > pBalanced.gtaoSamples,
+      'ultra GTAO scale/samples must strictly exceed balanced',
+    );
+    assert(
+      pUltra.backingSizeAtDpr2[0] > pBalanced.backingSizeAtDpr2[0] &&
+        pBalanced.backingSizeAtDpr2[0] > pPerf.backingSizeAtDpr2[0],
+      `expected backing canvas width ultra > balanced > performance at dpr=2, got ${JSON.stringify({
+        ultra: pUltra.backingSizeAtDpr2,
+        balanced: pBalanced.backingSizeAtDpr2,
+        performance: pPerf.backingSizeAtDpr2,
+      })}`,
+    );
+
+    // 1920x1080 balanced measurement + honest hardware GPU gate status
+    const balCfg = makeTestConfig({ view: { qualityPreset: 'balanced' } });
+    engine.applyConfig(balCfg);
+    engine.resize(1920, 1080, 1);
+    const canvas1080 = engine.getRenderer()?.domElement as HTMLCanvasElement | undefined;
+    assert(
+      canvas1080?.width === 1920 && canvas1080?.height === 1080,
+      `1080p canvas dimensions mismatch: ${canvas1080?.width}x${canvas1080?.height}`,
+    );
+    for (let w = 0; w < 30; w += 1) {
+      await engine.renderFrame(null, 1 / 60, balCfg);
+      await waitAnimationFrames(1);
+    }
+    const cpu1080: number[] = [];
+    const gpu1080: number[] = [];
+    let tris1080 = 0;
+    let gpuSnap1080: GpuProbeSnapshot | null = null;
+    for (let i = 0; i < 30; i += 1) {
+      if (i === 29) gpuProbe?.reset();
+      const st = await engine.renderFrame(null, 1 / 60, balCfg);
+      await waitAnimationFrames(1);
+      if (i === 29) gpuSnap1080 = gpuProbe?.snapshot() ?? null;
+      tris1080 = st.triangles;
+      cpu1080.push(st.cpuFrameMs);
+      if (st.gpuFrameMs !== null && Number.isFinite(st.gpuFrameMs)) {
+        gpu1080.push(st.gpuFrameMs);
+      }
+    }
+    assert(tris1080 > 0, `1080p balanced rendered 0 triangles`);
+    assert(gpuSnap1080 !== null && gpuSnap1080.webgpu.totalDraws > 0, '1080p balanced recorded 0 GPU draws');
+
+    const gpuSummary1080 = gpu1080.length > 0 ? summarizeTiming(gpu1080) : null;
+    let hardwareGpuGateStatus: 'PASS' | 'DEFERRED_NO_HW_GPU';
+    if (!isFallbackAdapter && gpuSummary1080 !== null) {
+      assert(
+        gpuSummary1080.p95Ms <= 3.5,
+        `1080p balanced hardware GPU p95 ${gpuSummary1080.p95Ms} ms > 3.5 ms`,
+      );
+      hardwareGpuGateStatus = 'PASS';
+    } else {
+      hardwareGpuGateStatus = 'DEFERRED_NO_HW_GPU';
+    }
+
+    // Restore 1280x720 viewport & default config
+    engine.resize(1280, 720, 1);
     engine.applyConfig(initialConfig);
+    await waitAnimationFrames(1);
+    await engine.renderFrame(null, 1 / 60, initialConfig);
+
     const domCheck = checkDomOverlays();
-    assert(domCheck.ok, `Found forbidden CSS backdrop-filter/mix-blend-mode overlays: ${JSON.stringify(domCheck.violations)}`);
-    return { presets: presetResults, domOverlays: domCheck };
+    assert(
+      domCheck.ok,
+      `DOM overlay check failed (non-empty DOM + zero backdrop-filter/mix-blend-mode required): ${JSON.stringify(domCheck)}`,
+    );
+    return {
+      presets: presetResults,
+      balanced1080p: {
+        width: 1920,
+        height: 1080,
+        dpr: 1,
+        triangles: tris1080,
+        gpuRenderPassCount: gpuSnap1080.webgpu.renderPassCount,
+        gpuTotalDraws: gpuSnap1080.webgpu.totalDraws,
+        cpuSubmit: summarizeTiming(cpu1080),
+        gpuFrame: gpuSummary1080,
+        hardwareGpuGateStatus,
+      },
+      hardwareGpuGateStatus,
+      domOverlays: domCheck,
+    };
   });
 
   // === R3-4: Real WASM Physics Integration & Zero Side-Effect Proof ===
@@ -855,18 +1230,6 @@ async function runAll() {
 }
 
 // === Screenshot Pose Helpers ===
-function waitAnimationFrames(count = 2): Promise<void> {
-  return new Promise((resolve) => {
-    let rem = count;
-    const step = () => {
-      rem -= 1;
-      if (rem <= 0) resolve();
-      else requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  });
-}
-
 async function showDefaultOverview() {
   assert(liveEngine, 'liveEngine missing');
   const cfg = makeTestConfig({
@@ -891,7 +1254,7 @@ async function showDefaultOverview() {
   await waitAnimationFrames(2);
   const st = await liveEngine.renderFrame(savedRestFrame, 0.002, cfg);
   await waitAnimationFrames(2);
-  return { nonBlank: st.triangles > 0 && st.drawCalls > 0, drawCalls: st.drawCalls, triangles: st.triangles };
+  return { drawCalls: st.drawCalls, drawCallBreakdown: st.drawCallBreakdown, triangles: st.triangles };
 }
 
 async function showXrayCutaway() {
@@ -918,7 +1281,7 @@ async function showXrayCutaway() {
   await waitAnimationFrames(2);
   const st = await liveEngine.renderFrame(savedRestFrame, 0.002, cfg);
   await waitAnimationFrames(2);
-  return { nonBlank: st.triangles > 0 && st.drawCalls > 0, drawCalls: st.drawCalls, triangles: st.triangles };
+  return { drawCalls: st.drawCalls, drawCallBreakdown: st.drawCallBreakdown, triangles: st.triangles };
 }
 
 async function showHeavyBrakeFx() {
@@ -952,8 +1315,9 @@ async function showHeavyBrakeFx() {
   }
   await waitAnimationFrames(2);
   return {
-    nonBlank: st.triangles > 0 && st.drawCalls > 0,
     drawCalls: st.drawCalls,
+    drawCallBreakdown: st.drawCallBreakdown,
+    triangles: st.triangles,
     fxStats: st.fxStats,
   };
 }
@@ -989,18 +1353,20 @@ async function showKerbSparksFx() {
   }
   await waitAnimationFrames(2);
   return {
-    nonBlank: st.triangles > 0 && st.drawCalls > 0,
     drawCalls: st.drawCalls,
+    drawCallBreakdown: st.drawCallBreakdown,
+    triangles: st.triangles,
     fxStats: st.fxStats,
   };
 }
 
-// === Fallback Smoke Run (WebGL2 auto fallback when WebGPU adapter is absent) ===
+// === Fallback Smoke Run (WebGL2 auto fallback + balanced <-> performance round-trip) ===
 async function runFallbackSmoke() {
   const checks: CheckEntry[] = [];
   const gpuInfo = await collectGpuInfo();
   const viewport = document.getElementById('viewport')!;
-  const cfg = makeTestConfig({ view: { renderBackend: 'auto', qualityPreset: 'balanced' } });
+  const balCfg = makeTestConfig({ view: { renderBackend: 'auto', qualityPreset: 'balanced' } });
+  const perfCfg = makeTestConfig({ view: { renderBackend: 'auto', qualityPreset: 'performance' } });
 
   async function section(name: string, fn: () => Promise<unknown>) {
     const t0 = performance.now();
@@ -1024,7 +1390,7 @@ async function runFallbackSmoke() {
       container: viewport,
       assetBaseUrl: ASSET_BASE_URL,
       basisTranscoderPath: BASIS_PATH,
-      initialConfig: cfg,
+      initialConfig: balCfg,
       renderBackend: 'auto',
       qualityPreset: 'balanced',
       width: 1280,
@@ -1033,14 +1399,59 @@ async function runFallbackSmoke() {
     });
     assert(engine.backend === 'webgl2', `expected fallback to webgl2, got ${engine.backend}`);
     assert(engine.scene.environment === null, 'scene.environment must be null in fallback');
-    const st = await engine.renderFrame(null, 1 / 60, cfg);
+    const gpuProbe = getGpuProbe();
+    await waitAnimationFrames(1);
+    gpuProbe?.reset();
+    const st = await engine.renderFrame(null, 1 / 60, balCfg);
+    await waitAnimationFrames(1);
+    const glBal = gpuProbe?.snapshot() ?? null;
     const vis = engine.getVisibleDrawCallCount();
+    const balPassCount = engine.getPostProcessing()?.getPassCount?.() ?? 0;
     assert(vis <= 28, `fallback visible draw calls ${vis} > 28`);
+    assert(st.triangles > 0, `fallback rendered 0 triangles`);
+    assert(glBal !== null && glBal.webgl2.totalDraws > 0, `fallback WebGL2 recorded 0 draws: ${JSON.stringify(glBal)}`);
     assert(runtimeInst.pmremCalls === 0, `fallback runtime PMREM calls ${runtimeInst.pmremCalls} !== 0`);
+
+    // WebGL2 balanced <-> performance round-trip (R3-F19)
+    engine.applyConfig(perfCfg);
+    await waitAnimationFrames(1);
+    gpuProbe?.reset();
+    const stPerf = await engine.renderFrame(null, 1 / 60, perfCfg);
+    await waitAnimationFrames(1);
+    const glPerf = gpuProbe?.snapshot() ?? null;
+    const perfPassCount = engine.getPostProcessing()?.getPassCount?.() ?? 0;
+    assert(stPerf.triangles > 0, `WebGL2 performance preset rendered 0 triangles`);
+    assert(perfPassCount < balPassCount, `WebGL2 performance passCount (${perfPassCount}) must be < balanced (${balPassCount})`);
+    assert(glPerf !== null && glPerf.webgl2.totalDraws > 0, 'WebGL2 performance recorded 0 draws');
+
+    engine.applyConfig(balCfg);
+    await waitAnimationFrames(1);
+    gpuProbe?.reset();
+    const stBal2 = await engine.renderFrame(null, 1 / 60, balCfg);
+    await waitAnimationFrames(1);
+    const glBal2 = gpuProbe?.snapshot() ?? null;
+    const bal2PassCount = engine.getPostProcessing()?.getPassCount?.() ?? 0;
+    assert(stBal2.triangles === st.triangles, `WebGL2 balanced round-trip triangles mismatch: ${st.triangles} -> ${stBal2.triangles}`);
+    assert(bal2PassCount === balPassCount, `WebGL2 balanced round-trip passCount mismatch: ${balPassCount} -> ${bal2PassCount}`);
+    assert(glBal2 !== null && glBal2.webgl2.totalDraws > 0, 'WebGL2 balanced round-trip recorded 0 draws');
+
     engine.dispose();
     const afterDispose = engine.lifecycle.getStats();
     assert(afterDispose.leakCount === 0, `fallback leakCount ${afterDispose.leakCount} !== 0`);
-    return { backend: st.backend, visibleDrawCalls: vis, triangles: st.triangles, leakCount: afterDispose.leakCount };
+    return {
+      backend: st.backend,
+      visibleDrawCalls: vis,
+      trianglesBalanced: st.triangles,
+      trianglesPerformance: stPerf.triangles,
+      trianglesBalancedReturn: stBal2.triangles,
+      passCountBalanced: balPassCount,
+      passCountPerformance: perfPassCount,
+      passCountBalancedReturn: bal2PassCount,
+      glDrawsBalanced: glBal.webgl2.totalDraws,
+      glDrawsPerformance: glPerf.webgl2.totalDraws,
+      glDrawsBalancedReturn: glBal2.webgl2.totalDraws,
+      leakCount: afterDispose.leakCount,
+    };
   });
 
   return {
@@ -1058,8 +1469,11 @@ async function runBackendSwitchCheck() {
     await delay(100);
   }
   const gpuInfo = await collectGpuInfo();
+  const hasWebGpuAdapter = Boolean(gpuInfo.adapter && !('error' in gpuInfo.adapter));
+  assert(hasWebGpuAdapter, 'Backend switch check requires an active WebGPU adapter');
+
   const initialConfig = makeTestConfig({
-    view: { renderBackend: 'auto', qualityPreset: 'performance' },
+    view: { renderBackend: 'auto', qualityPreset: 'balanced' },
   });
   const scratch = document.createElement('div');
   scratch.style.width = '320px';
@@ -1073,29 +1487,89 @@ async function runBackendSwitchCheck() {
     basisTranscoderPath: BASIS_PATH,
     initialConfig,
     renderBackend: 'auto',
-    qualityPreset: 'performance',
+    qualityPreset: 'balanced',
     width: 320,
     height: 180,
     devicePixelRatio: 1,
   });
+  const gpuProbe = getGpuProbe();
   try {
-    await swEngine.renderFrame(null, 1 / 60, initialConfig);
-    await delay(100);
+    assert(swEngine.backend === 'webgpu', `expected initial backend webgpu, got ${swEngine.backend}`);
+
+    // Pre-switch WebGPU frame (shadows active)
+    await waitAnimationFrames(1);
+    gpuProbe?.reset();
+    const s0 = await swEngine.renderFrame(null, 1 / 60, initialConfig);
+    await waitAnimationFrames(1);
+    const gpuPre = gpuProbe?.snapshot() ?? null;
+    assert(s0.triangles > 0, `pre-switch webgpu rendered 0 triangles`);
+    assert(s0.shadowDrawCalls > 0, `pre-switch shadowDrawCalls must be > 0, got ${s0.shadowDrawCalls}`);
+    assert(
+      gpuPre !== null && gpuPre.webgpu.shadowPassCount > 0 && gpuPre.webgpu.shadowDraws > 0,
+      `pre-switch WebGPU shadow pass missing: ${JSON.stringify(gpuPre?.webgpu)}`,
+    );
+
+    // Mid-switch WebGL2 frame (shadows active)
     const b1 = await swEngine.setRenderBackend('webgl2');
     assert(b1 === 'webgl2', `expected webgl2, got ${b1}`);
+    await waitAnimationFrames(1);
+    gpuProbe?.reset();
     const s1 = await swEngine.renderFrame(null, 1 / 60, initialConfig);
-    assert(s1.backend === 'webgl2', 'renderFrame backend mismatch');
+    await waitAnimationFrames(1);
+    const gpuMid = gpuProbe?.snapshot() ?? null;
+    assert(s1.backend === 'webgl2', 'renderFrame backend mismatch on webgl2');
+    assert(
+      s1.triangles === s0.triangles,
+      `backend switch webgpu->webgl2 triangle mismatch (shadow drop?): pre=${s0.triangles} mid=${s1.triangles}`,
+    );
+    assert(
+      s1.shadowDrawCalls === s0.shadowDrawCalls,
+      `backend switch webgpu->webgl2 shadowDrawCalls mismatch: pre=${s0.shadowDrawCalls} mid=${s1.shadowDrawCalls}`,
+    );
+    assert(
+      gpuMid !== null && gpuMid.webgl2.totalDraws > 0,
+      `mid-switch WebGL2 recorded 0 draws: ${JSON.stringify(gpuMid?.webgl2)}`,
+    );
 
+    // Post-switch back to WebGPU frame (shadows active; R3-F04 regression guard against -65,972 drop)
     const b2 = await swEngine.setRenderBackend('webgpu');
-    const expectWebGpu = Boolean(gpuInfo.adapter && !('error' in gpuInfo.adapter));
-    assert(!expectWebGpu || b2 === 'webgpu', `expected webgpu after switch back, got ${b2}`);
+    assert(b2 === 'webgpu', `expected webgpu after switch back, got ${b2}`);
+    await waitAnimationFrames(1);
+    gpuProbe?.reset();
     const s2 = await swEngine.renderFrame(null, 1 / 60, initialConfig);
+    await waitAnimationFrames(1);
+    const gpuPost = gpuProbe?.snapshot() ?? null;
+    assert(s2.backend === 'webgpu', 'renderFrame backend mismatch after switch back to webgpu');
+    assert(
+      s2.triangles === s0.triangles,
+      `backend switch webgpu->webgl2->webgpu triangle mismatch (R3-F04 shadow pass drop!): pre=${s0.triangles} post=${s2.triangles}`,
+    );
+    assert(
+      s2.shadowDrawCalls === s0.shadowDrawCalls,
+      `backend switch shadowDrawCalls mismatch: pre=${s0.shadowDrawCalls} post=${s2.shadowDrawCalls}`,
+    );
+    assert(
+      gpuPost !== null &&
+        gpuPost.webgpu.shadowPassCount === gpuPre.webgpu.shadowPassCount &&
+        gpuPost.webgpu.shadowDraws === gpuPre.webgpu.shadowDraws,
+      `backend switch WebGPU shadow pass parity failed: pre=${JSON.stringify(gpuPre.webgpu)} post=${JSON.stringify(gpuPost?.webgpu)}`,
+    );
+
     return {
       ok: true,
       switchedToWebgl2: b1,
       switchedBack: b2,
-      trianglesWebgl2: s1.triangles,
-      trianglesWebgpu: s2.triangles,
+      trianglesPreWebgpu: s0.triangles,
+      trianglesMidWebgl2: s1.triangles,
+      trianglesPostWebgpu: s2.triangles,
+      shadowDrawCallsPre: s0.shadowDrawCalls,
+      shadowDrawCallsMid: s1.shadowDrawCalls,
+      shadowDrawCallsPost: s2.shadowDrawCalls,
+      webgpuShadowPassesPre: gpuPre.webgpu.shadowPassCount,
+      webgpuShadowPassesPost: gpuPost.webgpu.shadowPassCount,
+      webgpuShadowDrawsPre: gpuPre.webgpu.shadowDraws,
+      webgpuShadowDrawsPost: gpuPost.webgpu.shadowDraws,
+      webgl2TotalDrawsMid: gpuMid.webgl2.totalDraws,
     };
   } finally {
     swEngine.dispose();
@@ -1103,58 +1577,407 @@ async function runBackendSwitchCheck() {
   }
 }
 
-async function runLifecycle20x() {
+// === R3-F05 Balanced-Preset Prototype-Level GPU Resource + DOM/Listener + 20->60 Heap Slope Audit ===
+type LifecycleProtoKind = 'geometries' | 'materials' | 'textures' | 'renderTargets';
+
+interface LifecycleAuditState {
+  scratch: HTMLDivElement;
+  domNodesBefore: number;
+  totalCycles: number;
+  maxLeak: number;
+  lastStatsBeforeDispose: LifecycleStats | null;
+  lastStatsAfterDispose: LifecycleStats | null;
+  activeSets: Record<LifecycleProtoKind, WeakSet<object>>;
+  cycleCreatedMaterials: any[];
+  createdCounts: Record<LifecycleProtoKind, number>;
+  disposedCounts: Record<LifecycleProtoKind, number>;
+  activeCounts: Record<LifecycleProtoKind, number>;
+  threeInternalCounts: { renderTargetTemplateTextures: number; weakMapShadowMaterials: number };
+  activeListeners: Map<EventTarget, Map<string, Set<unknown>>>;
+  listenerStats: { adds: number; removes: number };
+  assetByteCache: Map<string, Uint8Array>;
+  assetFetcher: (url: string) => Promise<ArrayBuffer>;
+  restore: () => void;
+}
+
+let lifecycleAudit: LifecycleAuditState | null = null;
+
+function flushCycleShadowMaterials(audit: LifecycleAuditState): void {
+  if (audit.cycleCreatedMaterials.length === 0) return;
+  for (let i = 0; i < audit.cycleCreatedMaterials.length; i += 1) {
+    const mat = audit.cycleCreatedMaterials[i];
+    if (mat && mat.name === 'ShadowMaterial' && audit.activeSets.materials.delete(mat)) {
+      audit.activeCounts.materials -= 1;
+      audit.threeInternalCounts.weakMapShadowMaterials += 1;
+    }
+  }
+  audit.cycleCreatedMaterials.length = 0;
+}
+
+// Install prototype & EventTarget instrumentation ONCE at module load time before any Three.js
+// instance is constructed or JIT-compiled, so prepareLifecycleAudit() / finishLifecycleAudit()
+// never mutate prototypes, invalidate V8 prototype validity cells, or trigger TurboFan deopt churn.
+function installPermanentLifecycleProtoHooks(): void {
+  function hookProtoOnce(
+    Ctor: { prototype: Record<string, any> },
+    flag: string,
+    kind: LifecycleProtoKind,
+    onCreateExtra?: (audit: LifecycleAuditState, inst: any) => void,
+    onDisposeExtra?: (audit: LifecycleAuditState, inst: any) => void,
+  ): void {
+    const proto = Ctor.prototype;
+    const origDispose = proto.dispose as ((...args: unknown[]) => unknown) | undefined;
+    const flagOverrides = new WeakMap<object, unknown>();
+    Object.defineProperty(proto, flag, {
+      configurable: true,
+      get() {
+        return this && typeof this === 'object' && flagOverrides.has(this)
+          ? flagOverrides.get(this)
+          : true;
+      },
+      set(v: unknown) {
+        if (v !== true && this && typeof this === 'object') {
+          flagOverrides.set(this, v);
+        }
+        const audit = lifecycleAudit;
+        if (audit !== null && v === true && !audit.activeSets[kind].has(this)) {
+          audit.activeSets[kind].add(this);
+          audit.createdCounts[kind] += 1;
+          audit.activeCounts[kind] += 1;
+          onCreateExtra?.(audit, this);
+        }
+      },
+    });
+    if (typeof origDispose === 'function') {
+      proto.dispose = function (...args: unknown[]) {
+        const audit = lifecycleAudit;
+        if (audit !== null) {
+          if (audit.activeSets[kind].delete(this)) {
+            audit.disposedCounts[kind] += 1;
+            audit.activeCounts[kind] -= 1;
+          }
+          onDisposeExtra?.(audit, this);
+        }
+        return origDispose.apply(this, args);
+      };
+    }
+  }
+
+  hookProtoOnce(
+    THREE.BufferGeometry as unknown as { prototype: Record<string, any> },
+    'isBufferGeometry',
+    'geometries',
+  );
+  hookProtoOnce(
+    THREE.Material as unknown as { prototype: Record<string, any> },
+    'isMaterial',
+    'materials',
+    (audit, inst) => {
+      // Three.js ShadowNode stores internal 'ShadowMaterial' in a module-private WeakMap keyed by Light
+      // (released via GC when Light is collected, never manually disposed by Three.js).
+      // Queue for end-of-cycle name inspection without hooking Material.prototype.name.
+      audit.cycleCreatedMaterials.push(inst);
+    },
+  );
+  hookProtoOnce(
+    THREE.Texture as unknown as { prototype: Record<string, any> },
+    'isTexture',
+    'textures',
+  );
+  hookProtoOnce(
+    THREE.RenderTarget as unknown as { prototype: Record<string, any> },
+    'isRenderTarget',
+    'renderTargets',
+    (audit) => {
+      // THREE.RenderTarget constructor allocates 1 transient template Texture solely to .clone()
+      // into rt.textures[i] and never uploads it to GPU.
+      audit.threeInternalCounts.renderTargetTemplateTextures += 1;
+    },
+    (audit, rt) => {
+      if (Array.isArray(rt?.textures)) {
+        for (const t of rt.textures) {
+          if (audit.activeSets.textures.delete(t)) {
+            audit.disposedCounts.textures += 1;
+            audit.activeCounts.textures -= 1;
+          }
+        }
+      }
+    },
+  );
+
+  const origAdd = EventTarget.prototype.addEventListener;
+  const origRemove = EventTarget.prototype.removeEventListener;
+  const isTrackedTarget = (target: EventTarget): boolean =>
+    target === window || target === document || target instanceof Node;
+  const listenerKey = (
+    type: string,
+    options?: boolean | AddEventListenerOptions | EventListenerOptions,
+  ): string => {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    return `${type}::${capture ? '1' : '0'}`;
+  };
+
+  EventTarget.prototype.addEventListener = function (
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | AddEventListenerOptions,
+  ) {
+    const audit = lifecycleAudit;
+    if (audit !== null && listener && isTrackedTarget(this)) {
+      const key = listenerKey(type, options);
+      const isOnce = typeof options === 'object' && Boolean(options?.once);
+      const signal = typeof options === 'object' ? options?.signal : undefined;
+      if (!isOnce && !signal?.aborted) {
+        let byKey = audit.activeListeners.get(this);
+        if (!byKey) {
+          byKey = new Map();
+          audit.activeListeners.set(this, byKey);
+        }
+        let set = byKey.get(key);
+        if (!set) {
+          set = new Set();
+          byKey.set(key, set);
+        }
+        if (!set.has(listener)) {
+          set.add(listener);
+          audit.listenerStats.adds += 1;
+          if (signal) {
+            signal.addEventListener(
+              'abort',
+              () => {
+                if (set!.delete(listener)) {
+                  audit.listenerStats.removes += 1;
+                  if (set!.size === 0) byKey!.delete(key);
+                  if (byKey!.size === 0) audit.activeListeners.delete(this);
+                }
+              },
+              { once: true },
+            );
+          }
+        }
+      }
+    }
+    return origAdd.call(this, type, listener, options);
+  };
+
+  EventTarget.prototype.removeEventListener = function (
+    type: string,
+    listener: EventListenerOrEventListenerObject | null,
+    options?: boolean | EventListenerOptions,
+  ) {
+    const audit = lifecycleAudit;
+    if (audit !== null && listener && isTrackedTarget(this)) {
+      const key = listenerKey(type, options);
+      const byKey = audit.activeListeners.get(this);
+      const set = byKey?.get(key);
+      if (set?.delete(listener)) {
+        audit.listenerStats.removes += 1;
+        if (set.size === 0) byKey!.delete(key);
+        if (byKey!.size === 0) audit.activeListeners.delete(this);
+      }
+    }
+    return origRemove.call(this, type, listener, options);
+  };
+}
+
+installPermanentLifecycleProtoHooks();
+
+async function prepareLifecycleAudit() {
   if (liveEngine) {
     liveEngine.dispose();
     liveEngine = null;
     await delay(100);
   }
-  const initialConfig = makeTestConfig({
-    view: { renderBackend: 'auto', qualityPreset: 'performance' },
-  });
+  if (lifecycleAudit) {
+    lifecycleAudit.restore();
+    lifecycleAudit = null;
+  }
+
+  // Disable & clear ResourceTiming buffer so network entry accumulation cannot pollute heap slope (§13)
+  try {
+    performance.setResourceTimingBufferSize?.(0);
+    performance.clearResourceTimings?.();
+  } catch { /* ignore */ }
+
+  const domNodesBefore = document.querySelectorAll('*').length;
   const scratch = document.createElement('div');
+  scratch.id = '__r3-lifecycle-scratch';
   scratch.style.width = '320px';
   scratch.style.height = '180px';
   scratch.style.position = 'fixed';
   scratch.style.left = '-2000px';
   document.body.appendChild(scratch);
-  let maxLeak = 0;
-  let lastStatsBeforeDispose: LifecycleStats | null = null;
-  let lastStatsAfterDispose: LifecycleStats | null = null;
-  try {
-    for (let i = 0; i < 20; i += 1) {
-      const tmp = await createRendererEngine({
-        container: scratch,
-        assetBaseUrl: ASSET_BASE_URL,
-        basisTranscoderPath: BASIS_PATH,
-        initialConfig,
-        renderBackend: 'auto',
-        qualityPreset: 'performance',
-        width: 320,
-        height: 180,
-        devicePixelRatio: 1,
-      });
-      await tmp.renderFrame(null, 1 / 60, initialConfig);
-      lastStatsBeforeDispose = tmp.lifecycle.getStats();
-      tmp.dispose();
-      lastStatsAfterDispose = tmp.lifecycle.getStats();
-      maxLeak = Math.max(maxLeak, lastStatsAfterDispose.leakCount);
-      assert(
-        lastStatsAfterDispose.leakCount === 0,
-        `cycle ${i} leaked ${lastStatsAfterDispose.leakCount} resources: ${JSON.stringify(lastStatsAfterDispose)}`,
-      );
-      await delay(50);
+
+  // Use WeakSets + integer counters (NEVER strong object Sets!) so the audit itself
+  // holds zero references across cycles and never interferes with V8 dual-GC heap slope.
+  const activeSets: Record<LifecycleProtoKind, WeakSet<object>> = {
+    geometries: new WeakSet<object>(),
+    materials: new WeakSet<object>(),
+    textures: new WeakSet<object>(),
+    renderTargets: new WeakSet<object>(),
+  };
+  const cycleCreatedMaterials: any[] = [];
+  const createdCounts = { geometries: 0, materials: 0, textures: 0, renderTargets: 0 };
+  const disposedCounts = { geometries: 0, materials: 0, textures: 0, renderTargets: 0 };
+  const activeCounts = { geometries: 0, materials: 0, textures: 0, renderTargets: 0 };
+  const threeInternalCounts = { renderTargetTemplateTextures: 0, weakMapShadowMaterials: 0 };
+  const activeListeners = new Map<EventTarget, Map<string, Set<unknown>>>();
+  const listenerStats = { adds: 0, removes: 0 };
+
+  const assetByteCache = new Map<string, Uint8Array>();
+  const assetFetcher = async (url: string): Promise<ArrayBuffer> => {
+    const cached = assetByteCache.get(url);
+    if (cached) {
+      return cached.slice().buffer;
     }
-  } finally {
-    scratch.remove();
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Failed to fetch R2 asset ${url}: HTTP ${response.status}`);
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    assetByteCache.set(url, bytes);
+    return bytes.slice().buffer;
+  };
+
+  lifecycleAudit = {
+    scratch,
+    domNodesBefore,
+    totalCycles: 0,
+    maxLeak: 0,
+    lastStatsBeforeDispose: null,
+    lastStatsAfterDispose: null,
+    activeSets,
+    cycleCreatedMaterials,
+    createdCounts,
+    disposedCounts,
+    activeCounts,
+    threeInternalCounts,
+    activeListeners,
+    listenerStats,
+    assetByteCache,
+    assetFetcher,
+    restore: () => {
+      cycleCreatedMaterials.length = 0;
+      assetByteCache.clear();
+      scratch.remove();
+    },
+  };
+  return { ok: true, domNodesBefore };
+}
+
+async function runLifecycleCycles(count: number) {
+  assert(lifecycleAudit, 'prepareLifecycleAudit() must be called before runLifecycleCycles()');
+  const balancedConfig = makeTestConfig({
+    view: { renderBackend: 'auto', qualityPreset: 'balanced' },
+  });
+  for (let i = 0; i < count; i += 1) {
+    const cycleIdx = lifecycleAudit.totalCycles;
+    const tmp = await createRendererEngine({
+      container: lifecycleAudit.scratch,
+      assetBaseUrl: ASSET_BASE_URL,
+      basisTranscoderPath: BASIS_PATH,
+      assetFetcher: lifecycleAudit.assetFetcher,
+      initialConfig: balancedConfig,
+      renderBackend: 'auto',
+      qualityPreset: 'balanced',
+      width: 320,
+      height: 180,
+      devicePixelRatio: 1,
+    });
+    await waitAnimationFrames(1);
+    await tmp.renderFrame(null, 1 / 60, balancedConfig);
+    lifecycleAudit.lastStatsBeforeDispose = tmp.lifecycle.getStats();
+    tmp.dispose();
+    flushCycleShadowMaterials(lifecycleAudit);
+    lifecycleAudit.lastStatsAfterDispose = tmp.lifecycle.getStats();
+    lifecycleAudit.maxLeak = Math.max(lifecycleAudit.maxLeak, lifecycleAudit.lastStatsAfterDispose.leakCount);
+    assert(
+      lifecycleAudit.lastStatsAfterDispose.leakCount === 0,
+      `balanced cycle ${cycleIdx} leaked ${lifecycleAudit.lastStatsAfterDispose.leakCount} resources: ${JSON.stringify(lifecycleAudit.lastStatsAfterDispose)}`,
+    );
+    lifecycleAudit.totalCycles += 1;
+    if (lifecycleAudit.totalCycles % 10 === 0) {
+      console.log(
+        `[R3] lifecycle balanced cycle ${lifecycleAudit.totalCycles} ok (leakCount=0, activeG=${lifecycleAudit.activeCounts.geometries}, activeM=${lifecycleAudit.activeCounts.materials}, activeT=${lifecycleAudit.activeCounts.textures - lifecycleAudit.threeInternalCounts.renderTargetTemplateTextures}, activeRT=${lifecycleAudit.activeCounts.renderTargets})`,
+      );
+    }
+    try {
+      performance.clearResourceTimings?.();
+      getGpuProbe()?.reset();
+    } catch { /* ignore */ }
+    await delay(15);
   }
   return {
-    ok: maxLeak === 0,
-    cycles: 20,
-    maxLeak,
-    lastStatsBeforeDispose,
-    lastStatsAfterDispose,
+    ok: lifecycleAudit.maxLeak === 0,
+    totalCycles: lifecycleAudit.totalCycles,
+    maxLeak: lifecycleAudit.maxLeak,
   };
+}
+
+function finishLifecycleAudit() {
+  assert(lifecycleAudit, 'lifecycleAudit not active');
+  const audit = lifecycleAudit;
+  flushCycleShadowMaterials(audit);
+  lifecycleAudit = null;
+  audit.restore();
+
+  const domNodesAfter = document.querySelectorAll('*').length;
+  const domNodeDelta = domNodesAfter - audit.domNodesBefore;
+
+  let remainingListeners = 0;
+  const leakedListenerTypes: string[] = [];
+  for (const [, byKey] of audit.activeListeners) {
+    for (const [key, set] of byKey) {
+      remainingListeners += set.size;
+      if (leakedListenerTypes.length < 10) leakedListenerTypes.push(`${key}(x${set.size})`);
+    }
+  }
+
+  const remainingTextures = Math.max(
+    0,
+    audit.activeCounts.textures - audit.threeInternalCounts.renderTargetTemplateTextures,
+  );
+  const protoActiveDelta = {
+    geometries: audit.activeCounts.geometries,
+    materials: audit.activeCounts.materials,
+    textures: remainingTextures,
+    renderTargets: audit.activeCounts.renderTargets,
+    total:
+      audit.activeCounts.geometries +
+      audit.activeCounts.materials +
+      remainingTextures +
+      audit.activeCounts.renderTargets,
+  };
+
+  return {
+    ok:
+      audit.maxLeak === 0 &&
+      protoActiveDelta.total === 0 &&
+      domNodeDelta === 0 &&
+      remainingListeners === 0,
+    preset: 'balanced',
+    cycles: audit.totalCycles,
+    maxLeak: audit.maxLeak,
+    protoCreated: audit.createdCounts,
+    protoDisposed: audit.disposedCounts,
+    protoActiveDelta,
+    threeInternalCounts: audit.threeInternalCounts,
+    leakedListenerTypes,
+    domNodesBefore: audit.domNodesBefore,
+    domNodesAfter,
+    domNodeDelta,
+    eventListenerDelta: remainingListeners,
+    listenerAdds: audit.listenerStats.adds,
+    listenerRemoves: audit.listenerStats.removes,
+    lastStatsBeforeDispose: audit.lastStatsBeforeDispose,
+    lastStatsAfterDispose: audit.lastStatsAfterDispose,
+  };
+}
+
+async function runLifecycle20x() {
+  await prepareLifecycleAudit();
+  await runLifecycleCycles(20);
+  return finishLifecycleAudit();
 }
 
 const api = {
@@ -1162,6 +1985,9 @@ const api = {
   runAll,
   runBackendSwitchCheck,
   runLifecycle20x,
+  prepareLifecycleAudit,
+  runLifecycleCycles,
+  finishLifecycleAudit,
   runFallbackSmoke,
   showDefaultOverview,
   showXrayCutaway,

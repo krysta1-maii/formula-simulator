@@ -98,7 +98,11 @@ export function orthoTangent(nx: number, ny: number, nz: number): [number, numbe
  * Merge parts into ONE indexed geometry with attributes: position(f32 metric), normal, tangent(vec4), uv, and the
  * schema attributes (default 0 when a part omits them). Returns a freshly allocated geometry.
  */
-export function mergeParts(parts: readonly PartSpec[], schema: readonly string[] = []): BufferGeometry {
+export function mergeParts(
+  parts: readonly PartSpec[],
+  schema: readonly string[] = [],
+  disposeInputs = false,
+): BufferGeometry {
   let vertexCount = 0;
   let indexCount = 0;
   for (const p of parts) {
@@ -187,6 +191,15 @@ export function mergeParts(parts: readonly PartSpec[], schema: readonly string[]
   out.setIndex(new BufferAttribute(index, 1));
   out.computeBoundingSphere();
   out.computeBoundingBox();
+  if (disposeInputs) {
+    const disposed = new Set<BufferGeometry>();
+    for (const p of parts) {
+      if (!disposed.has(p.geometry)) {
+        disposed.add(p.geometry);
+        p.geometry.dispose();
+      }
+    }
+  }
   return out;
 }
 
@@ -776,7 +789,7 @@ function mergeBand(parts: readonly PartSpec[]): BufferGeometry {
       ? { ...p, perVertex: (name: string, _x: number, _y: number, _z: number, i: number) => (name === 'aBand' ? bandAttr.getX(i) : undefined) }
       : p,
   );
-  const g = mergeParts(withVertex, ['aBand']);
+  const g = mergeParts(withVertex, ['aBand'], true);
   // keep the lathe's tiling uv scale, rings keep planar uv.
   return g;
 }
@@ -886,7 +899,7 @@ export function buildRimKitGeometry(): BufferGeometry {
   pin.rotateX(Math.PI / 2);
   pin.translate(0, 0, zHub + 0.06);
   parts.push({ geometry: pin, color: 0x9ca7b3 });
-  return mergeParts(parts, ['color', 'aTint']);
+  return mergeParts(parts, ['color', 'aTint'], true);
 }
 
 /** Brake rotor + bell hat + 10 drive bobbins (reference radius; z centered at 0; instance sets z). */
@@ -909,7 +922,7 @@ export function buildRotorGeometry(): BufferGeometry {
     bob.translate(Math.cos(a) * rotorR * 0.5, Math.sin(a) * rotorR * 0.5, 0);
     parts.push({ geometry: bob });
   }
-  return mergeParts(parts, []);
+  return mergeParts(parts, [], true);
 }
 
 /** Left (-1) / right (+1) upright kit: plate, ball-joint bosses, 6-piston caliper, drum shroud, brake scoop. */
@@ -991,7 +1004,7 @@ export function buildUprightKitGeometry(sideZ: -1 | 1, wheelLocalHardpoints: { l
   const fin = new BoxGeometry(0.14, 0.008, 0.044);
   fin.translate(-0.06, -0.12, -zSign * (width * 0.5 + 0.026));
   parts.push({ geometry: fin, color: 0x171c24 });
-  return mergeParts(parts, ['color']);
+  return mergeParts(parts, ['color'], true);
 }
 
 /** Shared unit cylinder (Y axis, radius 1, length 1) for rods, dampers, bars, tubes. */
@@ -1018,7 +1031,7 @@ export function buildBushingKitGeometry(): BufferGeometry {
   collar.rotateX(Math.PI / 2);
   collar.translate(0, 0, -0.028);
   parts.push({ geometry: collar, color: 0x9ca7b3 });
-  return mergeParts(parts, ['color']);
+  return mergeParts(parts, ['color'], true);
 }
 
 export const tmpPartMatrix = new Matrix4();

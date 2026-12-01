@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import * as THREE from 'three/webgpu';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
@@ -1377,6 +1378,231 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     lights.dispose(tracker);
     expect(lights.key.parent).toBeNull();
     expect(tracker.getStats().leakCount).toBe(0);
+  });
+
+  it('exercises real shadow + postprocessing pipeline inside RendererEngine and enforces dispose() idempotence + post-dispose guards (R3-F29)', async () => {
+    const [gzBytes, glbBytes, manifestRaw] = await Promise.all([
+      readFile(path.join(ASSETS_DIR, 'studio-env.bin')),
+      readFile(path.join(ASSETS_DIR, 'fs01-2026-car.glb')),
+      readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
+    ]);
+    const parsedEnv = parseStudioEnvBinary(await decompressGzipBytes(gzBytes));
+    const envTex = createStudioEnvDataTexture(parsedEnv);
+    const manifest = JSON.parse(manifestRaw) as ManifestV1;
+
+    await MeshoptDecoder.ready;
+    const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    const ab = glbBytes.buffer.slice(glbBytes.byteOffset, glbBytes.byteOffset + glbBytes.byteLength);
+    const carGltf = await loader.parseAsync(ab, ASSETS_DIR);
+
+    const realAssets: LoadedR2Assets = {
+      manifest,
+      manifestByNodeName: new Map(manifest.nodes.map((n) => [n.name, n])),
+      manifestByArtifactName: new Map(manifest.artifacts.map((a) => [a.name, a])),
+      atlasRegions: new Map(),
+      carGltf,
+      textures: {} as LoadedR2Assets['textures'],
+      studioEnv: { ...parsedEnv, texture: envTex },
+      dispose: () => {
+        envTex.dispose();
+        carGltf.scene.traverse((obj: any) => {
+          obj.geometry?.dispose?.();
+          if (obj.material) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) m?.dispose?.();
+          }
+        });
+      },
+    };
+
+    const renderAsyncSpy = vi.fn(async () => {});
+    const disposeSpy = vi.fn();
+    let curDpr = 1;
+    let curW = 1280;
+    let curH = 720;
+    let curRt: any = null;
+    const clearColor = new THREE.Color(0x0c131d);
+    let clearAlpha = 1;
+    const mockRenderer = {
+      isWebGPURenderer: true,
+      toneMapping: 0,
+      outputColorSpace: THREE.SRGBColorSpace,
+      samples: 0,
+      xr: { enabled: false },
+      domElement: { parentNode: null },
+      backend: { isWebGPUBackend: true, isWebGLBackend: false, trackTimestamp: false },
+      shadowMap: { enabled: false },
+      info: {
+        autoReset: true,
+        render: { calls: 0, drawCalls: 24, triangles: 120000 },
+        reset() {
+          this.render.drawCalls = 24;
+          this.render.triangles = 120000;
+        },
+      },
+      hasFeature: () => false,
+      init: async () => {},
+      setPixelRatio: (dpr: number) => {
+        curDpr = dpr;
+      },
+      getPixelRatio: () => curDpr,
+      setSize: (w: number, h: number) => {
+        curW = w;
+        curH = h;
+      },
+      getSize: (t: { width: number; height: number }) => {
+        t.width = curW;
+        t.height = curH;
+        return t;
+      },
+      getDrawingBufferSize: (t: { width: number; height: number; set?: (x: number, y: number) => any }) => {
+        const w = Math.round(curW * curDpr);
+        const h = Math.round(curH * curDpr);
+        if (typeof t?.set === 'function') return t.set(w, h);
+        t.width = w;
+        t.height = h;
+        return t;
+      },
+      getColorBufferType: () => 1016,
+      getRenderTarget: () => curRt,
+      setRenderTarget: (rt: any) => {
+        curRt = rt;
+      },
+      getClearColor: (t: THREE.Color) => t.copy(clearColor),
+      setClearColor: (c: THREE.Color, a = 1) => {
+        clearColor.copy(c);
+        clearAlpha = a;
+      },
+      getClearAlpha: () => clearAlpha,
+      setClearAlpha: (a: number) => {
+        clearAlpha = a;
+      },
+      getMRT: () => null,
+      setMRT: () => {},
+      render: () => {},
+      renderAsync: renderAsyncSpy,
+      dispose: disposeSpy,
+    };
+
+    const container = { clientWidth: 1280, clientHeight: 720 } as unknown as HTMLElement;
+    const engine = await RendererEngine.create({
+      container,
+      renderBackend: 'auto',
+      qualityPreset: 'balanced',
+      assets: realAssets,
+      rendererFactory: { create: () => mockRenderer },
+      autoAssemble: true,
+    });
+
+    // Real shadow map & real postprocessing pipeline must be active
+    expect(mockRenderer.shadowMap.enabled).toBe(true);
+    expect(engine.getPostProcessing()).not.toBeNull();
+    expect(engine.getShadowDrawCallCount()).toBeGreaterThan(0);
+
+    const balPasses = engine.getPostProcessing()!.getPassCount!();
+    expect(balPasses).toBeGreaterThan(10);
+
+    // Switch quality presets through engine and verify real pass-count changes
+    engine.setQualityPreset('performance');
+    const perfPasses = engine.getPostProcessing()!.getPassCount!();
+    expect(perfPasses).toBeLessThan(balPasses);
+
+    engine.setQualityPreset('ultra');
+    const ultraPasses = engine.getPostProcessing()!.getPassCount!();
+    expect(ultraPasses).toBe(balPasses);
+
+    const stats = await engine.renderFrame(null, 1 / 60, {
+      ...DEFAULT_RIG_CONFIG,
+      view: { ...DEFAULT_RIG_CONFIG.view, qualityPreset: 'balanced' },
+    });
+    expect(stats.shadowDrawCalls).toBeGreaterThan(0);
+    expect(stats.postProcessingPasses).toBeGreaterThan(10);
+    expect(stats.mainSceneDrawCalls).toBeLessThanOrEqual(28);
+
+    // Idempotent dispose() must only dispose underlying renderer once and leave 0 leaks
+    engine.dispose();
+    engine.dispose();
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+    expect(engine.lifecycle.getStats().leakCount).toBe(0);
+
+    // Post-dispose call guards: renderFrame & setRenderBackend reject; mutators safely no-op
+    await expect(engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG)).rejects.toThrow(
+      'RendererEngine is disposed',
+    );
+    await expect(engine.setRenderBackend('webgl2')).rejects.toThrow('RendererEngine is disposed');
+    expect(() => engine.setQualityPreset('performance')).not.toThrow();
+    expect(() => engine.resize(640, 360, 1)).not.toThrow();
+    expect(() => engine.applyConfig(DEFAULT_RIG_CONFIG)).not.toThrow();
+    expect(() => engine.applyView(DEFAULT_RIG_CONFIG.view)).not.toThrow();
+
+    realAssets.dispose();
+  });
+
+  it('negative tests: rejects corrupted GLB & corrupted studio-env.bin magic and rolls back partially created resources with 0 leaks (R3-F29)', async () => {
+    const [glbBytes, manifestRaw] = await Promise.all([
+      readFile(path.join(ASSETS_DIR, 'fs01-2026-car.glb')),
+      readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
+    ]);
+
+    // 1. Direct parseStudioEnvBinary negative tests (bad magic, too short, truncated payload)
+    expect(() => parseStudioEnvBinary(new Uint8Array(4))).toThrow(/Invalid studio-env payload length/);
+    const badMagic = new Uint8Array(64);
+    badMagic.set(new TextEncoder().encode('BADMAGIC'), 0);
+    expect(() => parseStudioEnvBinary(badMagic)).toThrow(/Invalid studio-env magic/);
+
+    const truncatedHeader = new Uint8Array(32);
+    truncatedHeader.set(new TextEncoder().encode('FS01ENV1'), 0);
+    new DataView(truncatedHeader.buffer).setUint32(8, 9999, true);
+    expect(() => parseStudioEnvBinary(truncatedHeader)).toThrow(/header length out of bounds/);
+
+    // 2. loadR2Assets with corrupted GLB bytes must throw and leave 0 leaks
+    const corruptGlbTracker = createLifecycleTracker();
+    await expect(
+      loadR2Assets({
+        assetBaseUrl: '/assets',
+        lifecycle: corruptGlbTracker,
+        fetcher: async (url: string) => {
+          if (url.endsWith('manifest.v1.json')) {
+            return new TextEncoder().encode(manifestRaw).buffer;
+          }
+          if (url.endsWith('.glb')) {
+            return new Uint8Array([0x00, 0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03]).buffer;
+          }
+          throw new Error(`Unexpected fetch ${url}`);
+        },
+      }),
+    ).rejects.toThrow();
+    expect(corruptGlbTracker.getStats().leakCount).toBe(0);
+
+    // 3. loadR2Assets with valid GLB followed by gzipped studio-env.bin with corrupted magic
+    // must throw on magic validation AND roll back all already-parsed GLB geometries/materials with 0 leaks
+    const corruptEnvGz = gzipSync(Buffer.from(badMagic));
+    const corruptEnvTracker = createLifecycleTracker();
+    await expect(
+      loadR2Assets({
+        assetBaseUrl: '/assets',
+        lifecycle: corruptEnvTracker,
+        fetcher: async (url: string) => {
+          if (url.endsWith('manifest.v1.json')) {
+            return new TextEncoder().encode(manifestRaw).buffer;
+          }
+          if (url.endsWith('.glb')) {
+            return glbBytes.buffer.slice(glbBytes.byteOffset, glbBytes.byteOffset + glbBytes.byteLength);
+          }
+          if (url.endsWith('studio-env.bin')) {
+            return corruptEnvGz.buffer.slice(
+              corruptEnvGz.byteOffset,
+              corruptEnvGz.byteOffset + corruptEnvGz.byteLength,
+            );
+          }
+          throw new Error(`Unexpected fetch ${url}`);
+        },
+      }),
+    ).rejects.toThrow(/Invalid studio-env magic/);
+    expect(corruptEnvTracker.getStats().totalCreated).toBeGreaterThan(0);
+    expect(corruptEnvTracker.getStats().totalActive).toBe(0);
+    expect(corruptEnvTracker.getStats().leakCount).toBe(0);
   });
 });
 

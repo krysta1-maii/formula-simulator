@@ -14,6 +14,7 @@ import {
 } from 'three/webgpu';
 import {
   attribute,
+  clamp,
   convertToTexture,
   dot,
   exp,
@@ -76,10 +77,10 @@ export interface QualityPresetConfig {
 /**
  * Calibrated post-processing presets.
  *
- * Bloom thresholds (`ultra: 0.85`, `balanced: 0.88`, `performance: 0.95`, `smoothWidth: 0.12`)
- * sit cleanly above diffuse glacier-white `bodyPaint` luminance (~0.55–0.78) so white bodywork
- * stays sharp while allowing 559 °C brake discs (paired with R3.1-5 HDR emission gain) to bloom
- * warmly without requiring extreme clipping-prone HDR values.
+ * Bloom thresholds (`ultra: 1.35`, `balanced: 1.40`, `performance: 1.48`, `smoothWidth: 0.10`)
+ * sit cleanly above clearcoat bodywork reflections of the 5.0 HDR overhead softbox (~0.85–1.25)
+ * so white/blue sidepod shoulders stay razor-sharp with zero white halos while 559 °C brake discs
+ * (`BRAKE_GLOW_HDR_GAIN = 38.0`, Rec.709 luma ~2.24) and titanium sparks bloom warmly.
  */
 export const QUALITY_PRESETS: Readonly<Record<QualityPreset, QualityPresetConfig>> = Object.freeze({
   ultra: Object.freeze({
@@ -99,8 +100,8 @@ export const QUALITY_PRESETS: Readonly<Record<QualityPreset, QualityPresetConfig
     bloomEnabled: true,
     bloomStrength: 0.34,
     bloomRadius: 0.45,
-    bloomThreshold: 0.85,
-    bloomSmoothWidth: 0.12,
+    bloomThreshold: 1.35,
+    bloomSmoothWidth: 0.10,
     smaaEnabled: true,
     contactShadowsEnabled: true,
     grainIntensity: 0.02,
@@ -122,8 +123,8 @@ export const QUALITY_PRESETS: Readonly<Record<QualityPreset, QualityPresetConfig
     bloomEnabled: true,
     bloomStrength: 0.3,
     bloomRadius: 0.4,
-    bloomThreshold: 0.88,
-    bloomSmoothWidth: 0.12,
+    bloomThreshold: 1.40,
+    bloomSmoothWidth: 0.10,
     smaaEnabled: true,
     contactShadowsEnabled: true,
     grainIntensity: 0.016,
@@ -145,8 +146,8 @@ export const QUALITY_PRESETS: Readonly<Record<QualityPreset, QualityPresetConfig
     bloomEnabled: true,
     bloomStrength: 0.22,
     bloomRadius: 0.32,
-    bloomThreshold: 0.95,
-    bloomSmoothWidth: 0.12,
+    bloomThreshold: 1.48,
+    bloomSmoothWidth: 0.10,
     smaaEnabled: false,
     contactShadowsEnabled: true,
     grainIntensity: 0.012,
@@ -618,6 +619,13 @@ export function createPostProcessingPipeline(
       });
     }
     visitMat(contactShadowRig.material);
+    // Include Three.js r180 internal scene.backgroundNode mesh material (stored in renderer._background,
+    // outside scene.children) so MRT preset switches (balanced/ultra <-> performance) never leave
+    // Background.material stuck on a stale 2-attachment WebGPU RenderPipeline.
+    const bgMat = renderer?._background?.get?.(scene)?.backgroundMesh?.material;
+    if (bgMat) {
+      visitMat(bgMat);
+    }
     if (forceInvalidate) {
       for (const mat of patchedMaterials) {
         syncMaterialMrtState(mat, gtaoEnabled, true);
@@ -678,10 +686,20 @@ export function createPostProcessingPipeline(
     activePasses = null;
 
     const disposedOnce = new Set<object>();
+    const severPassMaterialNodes = (mat: any): void => {
+      if (!mat || typeof mat !== 'object' || !mat.isMaterial) return;
+      if ('fragmentNode' in mat) mat.fragmentNode = null;
+      if ('vertexNode' in mat) mat.vertexNode = null;
+      if ('colorNode' in mat) mat.colorNode = null;
+      if ('opacityNode' in mat) mat.opacityNode = null;
+      if ('mrtNode' in mat) mat.mrtNode = null;
+      if ('envNode' in mat) mat.envNode = null;
+    };
     const disposeUnique = (item: any): void => {
       if (!item || typeof item !== 'object') return;
       if (disposedOnce.has(item)) return;
       disposedOnce.add(item);
+      severPassMaterialNodes(item);
       disposeOne(item);
     };
     const disposeUniqueRt = (rt: any): void => {
@@ -694,8 +712,18 @@ export function createPostProcessingPipeline(
 
     // Dispose SMAA RTTNode render target + quad material and internal targets/textures/materials
     if (built.smaaPass) {
+      if (built.smaaPass._areaTexture?.image) {
+        built.smaaPass._areaTexture.image.onload = null;
+      }
+      if (built.smaaPass._searchTexture?.image) {
+        built.smaaPass._searchTexture.image.onload = null;
+      }
       const smaaRtt = built.smaaPass.textureNode ?? built.smaaInputNode;
+      if ('textureNode' in built.smaaPass) {
+        built.smaaPass.textureNode = null;
+      }
       if (smaaRtt?.isRTTNode) {
+        if ('node' in smaaRtt) smaaRtt.node = null;
         disposeUniqueRt(smaaRtt.renderTarget);
         disposeUnique(smaaRtt._quadMesh?.material);
       }
@@ -708,6 +736,7 @@ export function createPostProcessingPipeline(
       disposeUnique(built.smaaPass._materialWeights);
       disposeUnique(built.smaaPass._materialBlend);
     } else if (built.smaaInputNode?.isRTTNode) {
+      if ('node' in built.smaaInputNode) built.smaaInputNode.node = null;
       disposeUniqueRt(built.smaaInputNode.renderTarget);
       disposeUnique(built.smaaInputNode._quadMesh?.material);
     }
@@ -758,8 +787,13 @@ export function createPostProcessingPipeline(
     if (built.scenePass?.renderTarget) {
       disposeUniqueRt(built.scenePass.renderTarget);
     }
-    if (built.postProcessing?._quadMesh?.material) {
-      disposeUnique(built.postProcessing._quadMesh.material);
+    if (built.postProcessing) {
+      if ('outputNode' in built.postProcessing) {
+        built.postProcessing.outputNode = null;
+      }
+      if (built.postProcessing._quadMesh?.material) {
+        disposeUnique(built.postProcessing._quadMesh.material);
+      }
     }
 
     for (let i = built.trackedTargets.length - 1; i >= 0; i -= 1) {
@@ -853,6 +887,7 @@ export function createPostProcessingPipeline(
         if (denoisePass.noiseNode?.value) trackedTextures.push(denoisePass.noiseNode.value);
         if (denoisePass.textureNode?.isRTTNode) {
           if (denoisePass.textureNode.renderTarget) {
+            denoisePass.textureNode.renderTarget.depthBuffer = false;
             trackedTargets.push(denoisePass.textureNode.renderTarget);
           }
           if (denoisePass.textureNode._quadMesh?.material) {
@@ -869,8 +904,21 @@ export function createPostProcessingPipeline(
 
     let bloomPass: any = null;
     if (config.bloomEnabled) {
+      // Firefly clamp + achromatic clearcoat specular suppression before BloomNode:
+      // Narrow GGX clearcoat lobes reflecting the directional key light / 5.0 HDR overhead softbox
+      // produce neutral/cool spikes (b >= 0.72 * r) that otherwise explode the 5-mip bloom pyramid,
+      // whereas physical thermal emitters (559°C–1200°C brake rotors and titanium sparks) carry
+      // strong warm chroma (r > b). Gating near-achromatic specular spikes keeps bodywork clearcoat
+      // razor-sharp with zero white halos while preserving full warm bloom on brake discs & sparks.
+      const clampedHdr = hdrColor.min(vec3(10.0, 10.0, 10.0));
+      const warmExcess = clamp(
+        clampedHdr.r.sub(clampedHdr.b.mul(1.15)).div(clampedHdr.r.max(0.001)),
+        0.0,
+        1.0,
+      );
+      const bloomSource = clampedHdr.mul(smoothstep(0.08, 0.32, warmExcess));
       bloomPass = bloom(
-        vec4(hdrColor, float(1.0)),
+        vec4(bloomSource, float(1.0)),
         config.bloomStrength,
         config.bloomRadius,
         config.bloomThreshold,
@@ -894,8 +942,11 @@ export function createPostProcessingPipeline(
     let smaaInputNode: any = null;
     let postAaSrgbNode: any = ldrSrgbNode;
     if (config.smaaEnabled && typeof Image !== 'undefined') {
-      // Render LDR sRGB input & SMAA intermediate targets as RGBA8 (UnsignedByteType) to halve RT memory.
-      smaaInputNode = convertToTexture(ldrSrgbNode, null, null, { type: UnsignedByteType });
+      // Render LDR sRGB input & SMAA intermediate targets as RGBA8 (UnsignedByteType) without depth buffer.
+      smaaInputNode = convertToTexture(ldrSrgbNode, null, null, {
+        type: UnsignedByteType,
+        depthBuffer: false,
+      });
       smaaPass = smaa(smaaInputNode);
       if (smaaPass._renderTargetEdges?.texture) {
         smaaPass._renderTargetEdges.texture.type = UnsignedByteType;

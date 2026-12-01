@@ -268,7 +268,9 @@ function applyCarbonPbrNodes(
   const tintUniform = uniform(new Color(tintHex));
   if (carbonTex) {
     const albedo = texture(carbonTex, carbonUv);
-    mat.colorNode = vec4(tintUniform.mul(albedo.rgb), 1.0);
+    // Boost diagonal carbon twill contrast in linear space so horizontal floor weave reads crisp & deep.
+    const contrastedAlbedo = albedo.rgb.max(0.0001).pow(1.35);
+    mat.colorNode = vec4(tintUniform.mul(contrastedAlbedo), 1.0);
   } else {
     mat.color = new Color(tintHex);
   }
@@ -288,23 +290,24 @@ function applyCarbonPbrNodes(
   if (carbonPbrTex) {
     // R = anisotropy [0.55..0.95], G = roughness [0.24..0.51], B = metallic [0.06..0.10] (absolute space).
     // R3-F17: restrain anisotropy stretch and raise base satin roughness so horizontal floor/diffuser
-    // carbon reads as deep diagonal weave rather than washed-out metallic silver-grey.
+    // carbon reads as deep dark diagonal weave rather than washed-out cool silver-grey sheen.
     const pbr = texture(carbonPbrTex, carbonUv);
     mat.anisotropy = 1.0;
-    mat.anisotropyNode = DIAGONAL_TWILL_DIR.mul(pbr.r.mul(0.58));
+    mat.anisotropyNode = DIAGONAL_TWILL_DIR.mul(pbr.r.mul(0.52));
     mat.roughness = 1.0;
-    mat.roughnessNode = clamp(pbr.g.add(0.10), 0.32, 0.68);
+    mat.roughnessNode = clamp(pbr.g.add(0.16), 0.40, 0.74);
     mat.metalness = 1.0;
     mat.metalnessNode = pbr.b;
   } else {
-    mat.anisotropy = 0.42;
+    mat.anisotropy = 0.38;
     mat.anisotropyRotation = Math.PI * 0.25;
-    mat.roughness = 0.46;
+    mat.roughness = 0.54;
     mat.metalness = 0.08;
   }
 
   mat.clearcoat = clearcoat;
   mat.clearcoatRoughness = clearcoatRoughness;
+  mat.specularIntensity = 0.65;
   mat.envMapIntensity = envMapIntensity;
 }
 
@@ -363,7 +366,7 @@ export function createPbrMaterialLibrary(
 
   // --- Diagonal-Weave Satin Clearcoat Carbon Fiber (consumed by car.ts) ---
   const carbonAnisotropic = track(new MeshPhysicalNodeMaterial(), 'mat:carbonAnisotropic');
-  applyCarbonPbrNodes(carbonAnisotropic, textures, uv(), 0x141921, 0.24, 0.28, 0.48);
+  applyCarbonPbrNodes(carbonAnisotropic, textures, uv(), 0x161b23, 0.06, 0.42, 0.22);
   carbonAnisotropic.envNode = envNode;
 
   // --- Matte Carbon & Suspension Metals (consumed by suspension.ts) ---
@@ -482,7 +485,7 @@ export function createPbrMaterialLibrary(
     }
 
     if (baseMaterialKey === 'carbonAnisotropic') {
-      applyCarbonPbrNodes(variant, textures, uvNode ?? uv(), 0x141921, 0.24, 0.28, 0.48);
+      applyCarbonPbrNodes(variant, textures, uvNode ?? uv(), 0x161b23, 0.06, 0.42, 0.22);
     } else if (baseMaterialKey === 'decalTextBlend' && textures.decalAtlas) {
       variant.map = null;
       let sampledUv = uvNode ?? uv();

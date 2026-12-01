@@ -1236,13 +1236,13 @@ describe('R3-4 FX modules', () => {
   });
 
   it('produces >1.0 HDR luminance at 559°C brake glow and isolates MRT normals on all transparent FX materials (R3-F16)', () => {
-    // 559 °C heavy braking rotor must exceed R3.1-4 bloomThreshold (0.85 / 0.88 / 0.95)
+    // 559 °C heavy braking rotor must exceed raised bloomThreshold (1.35 / 1.40 / 1.48)
     const s559 = computeBrakeGlowSample(559);
     const luma559 = 0.2126 * s559.emissive[0] + 0.7152 * s559.emissive[1] + 0.0722 * s559.emissive[2];
     expect(s559.intensity).toBeCloseTo((559 - 350) / 850, 6);
-    expect(s559.emissive[0]).toBeGreaterThanOrEqual(5.0);
-    expect(s559.emissive[0]).toBeLessThanOrEqual(6.2);
-    expect(luma559).toBeGreaterThan(1.0);
+    expect(s559.emissive[0]).toBeGreaterThanOrEqual(8.0);
+    expect(s559.emissive[0]).toBeLessThanOrEqual(10.5);
+    expect(luma559).toBeGreaterThan(1.8);
     expect(luma559).toBeGreaterThan(QUALITY_PRESETS.ultra.bloomThreshold);
     expect(luma559).toBeGreaterThan(QUALITY_PRESETS.balanced.bloomThreshold);
     expect(luma559).toBeGreaterThan(QUALITY_PRESETS.performance.bloomThreshold);

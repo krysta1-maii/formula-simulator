@@ -420,7 +420,7 @@ export function buildInternalKitGeometry(corners: readonly CornerHardpoints[], a
       addPart(fl, M(dx, dy, s * (hz - 0.014)), ti, 1);
     }
   }
-  return mergeParts(parts, KIT_SCHEMA);
+  return mergeParts(parts, KIT_SCHEMA, true);
 }
 
 /* ------------------------------------------------------------------------------------------ */

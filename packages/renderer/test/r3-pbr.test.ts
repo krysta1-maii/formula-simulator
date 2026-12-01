@@ -288,7 +288,7 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(QUALITY_PRESETS.ultra.denoiseEnabled).toBe(true);
     expect(QUALITY_PRESETS.ultra.denoiseRadius).toBeGreaterThan(0);
     expect(QUALITY_PRESETS.ultra.bloomEnabled).toBe(true);
-    expect(QUALITY_PRESETS.ultra.bloomThreshold).toBeCloseTo(0.85, 4);
+    expect(QUALITY_PRESETS.ultra.bloomThreshold).toBeCloseTo(1.35, 4);
     expect(QUALITY_PRESETS.ultra.smaaEnabled).toBe(true);
     expect(capDevicePixelRatio(3.0, 'ultra')).toBe(2.0);
     expect(capDevicePixelRatio(1.25, 'ultra')).toBe(1.25);
@@ -299,7 +299,7 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(QUALITY_PRESETS.balanced.denoiseEnabled).toBe(true);
     expect(QUALITY_PRESETS.balanced.denoiseRadius).toBeGreaterThan(0);
     expect(QUALITY_PRESETS.balanced.bloomEnabled).toBe(true);
-    expect(QUALITY_PRESETS.balanced.bloomThreshold).toBeCloseTo(0.88, 4);
+    expect(QUALITY_PRESETS.balanced.bloomThreshold).toBeCloseTo(1.40, 4);
     expect(QUALITY_PRESETS.balanced.smaaEnabled).toBe(true);
     expect(capDevicePixelRatio(2.5, 'balanced')).toBe(1.5);
     expect(capDevicePixelRatio(1.0, 'balanced')).toBe(1.0);
@@ -307,7 +307,7 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     // Performance: GTAO & Denoise disabled, lightweight Bloom, SMAA disabled, DPR locked at 1.0
     expect(QUALITY_PRESETS.performance.gtaoEnabled).toBe(false);
     expect(QUALITY_PRESETS.performance.denoiseEnabled).toBe(false);
-    expect(QUALITY_PRESETS.performance.bloomThreshold).toBeCloseTo(0.95, 4);
+    expect(QUALITY_PRESETS.performance.bloomThreshold).toBeCloseTo(1.48, 4);
     expect(QUALITY_PRESETS.performance.smaaEnabled).toBe(false);
     expect(QUALITY_PRESETS.performance.contactShadowsEnabled).toBe(true);
     expect(capDevicePixelRatio(2.0, 'performance')).toBe(1.0);
@@ -500,10 +500,11 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(carbon.roughness).toBe(1.0);
     expect(carbon.metalness).toBe(1.0);
     // Floor carbon clearcoat lowered and roughness/envMapIntensity restrained against silver washout
-    expect(carbon.clearcoat).toBeLessThanOrEqual(0.3);
-    expect(carbon.clearcoat).toBeGreaterThan(0.15);
-    expect(carbon.clearcoatRoughness).toBeGreaterThanOrEqual(0.24);
-    expect(carbon.envMapIntensity).toBeLessThanOrEqual(0.55);
+    expect(carbon.clearcoat).toBeLessThanOrEqual(0.10);
+    expect(carbon.clearcoat).toBeGreaterThan(0.0);
+    expect(carbon.clearcoatRoughness).toBeGreaterThanOrEqual(0.35);
+    expect(carbon.envMapIntensity).toBeLessThanOrEqual(0.25);
+    expect(carbon.specularIntensity).toBeLessThanOrEqual(0.70);
     expect(carbon.normalMapType).toBe(TangentSpaceNormalMap);
 
     // Inspect TSL node graph references for carbonNormal negative Y scale and carbonPbr R/G/B swizzles
@@ -872,6 +873,11 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     });
     isolateTransparentMrtNormal(transparentMat);
 
+    const bgMat = new MeshBasicNodeMaterial({ color: 0x0c131d });
+    const bgMap = new WeakMap<object, { backgroundMesh: { material: any } }>();
+    bgMap.set(scene, { backgroundMesh: { material: bgMat } });
+    (renderer as any)._background = bgMap;
+
     const mesh = new Mesh(geo, protoMat);
     mesh.userData.originalMaterial = ownKeyMat;
     mesh.userData.xrayMaterial = transparentMat;
@@ -886,21 +892,26 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
 
     const v0 = protoMat.version;
     const ownV0 = ownKeyMat.version;
+    const bgV0 = bgMat.version;
     expect(protoMat.customProgramCacheKey()).toContain('mrt1');
     expect(ownKeyMat.customProgramCacheKey()).toBe('custom-base-key|mrt1');
+    expect(bgMat.customProgramCacheKey()).toContain('mrt1');
     expect(transparentMat.mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
 
     // balanced -> ultra keeps gtaoEnabled=true (no unnecessary rebuild)
     pp.setQualityPreset('ultra');
     expect(protoMat.version).toBe(v0);
+    expect(bgMat.version).toBe(bgV0);
     expect(protoMat.customProgramCacheKey()).toContain('mrt1');
 
     // ultra -> performance flips gtaoEnabled true->false (2 MRT -> 1 color target) and clears transparent mrtNode safely
     pp.setQualityPreset('performance');
     expect(protoMat.version).toBeGreaterThan(v0);
     expect(ownKeyMat.version).toBeGreaterThan(ownV0);
+    expect(bgMat.version).toBeGreaterThan(bgV0);
     expect(protoMat.customProgramCacheKey()).toContain('mrt0');
     expect(ownKeyMat.customProgramCacheKey()).toBe('custom-base-key|mrt0');
+    expect(bgMat.customProgramCacheKey()).toContain('mrt0');
     expect(transparentMat.mrtNode).toBeNull();
     expect(renderer._nodes.nodeBuilderCache.clear).not.toHaveBeenCalled();
 
@@ -909,12 +920,14 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     pp.setQualityPreset('balanced');
     expect(protoMat.version).toBeGreaterThan(v1);
     expect(protoMat.customProgramCacheKey()).toContain('mrt1');
+    expect(bgMat.customProgramCacheKey()).toContain('mrt1');
     expect(transparentMat.mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
     expect(renderer._nodes.nodeBuilderCache.clear).not.toHaveBeenCalled();
 
     // dispose() restores original customProgramCacheKey & mrtNode reversibly
     pp.dispose();
     expect(Object.prototype.hasOwnProperty.call(protoMat, 'customProgramCacheKey')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(bgMat, 'customProgramCacheKey')).toBe(false);
     expect(protoMat.customProgramCacheKey()).not.toContain('mrt');
     expect(ownKeyMat.customProgramCacheKey).toBe(ownKeyFn);
     expect(ownKeyMat.customProgramCacheKey()).toBe('custom-base-key');
@@ -923,6 +936,7 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     geo.dispose();
     protoMat.dispose();
     ownKeyMat.dispose();
+    bgMat.dispose();
     transparentMat.dispose();
   });
 

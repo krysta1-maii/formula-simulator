@@ -35,6 +35,37 @@ const MATERIAL_TEXTURE_SLOTS = [
   'iridescenceThicknessMap',
 ] as const;
 
+const MATERIAL_NODE_SLOTS = [
+  'envNode',
+  'colorNode',
+  'roughnessNode',
+  'metalnessNode',
+  'normalNode',
+  'emissiveNode',
+  'clearcoatNode',
+  'clearcoatRoughnessNode',
+  'clearcoatNormalNode',
+  'opacityNode',
+  'positionNode',
+  'vertexNode',
+  'fragmentNode',
+  'mrtNode',
+  'backdropNode',
+  'castShadowNode',
+  'receivedShadowNode',
+] as const;
+
+function severMaterialNodeSlots(resource: unknown): void {
+  if (!resource || typeof resource !== 'object') return;
+  const mat = resource as Record<string, unknown>;
+  if (mat.isMaterial !== true) return;
+  for (const slot of MATERIAL_NODE_SLOTS) {
+    if (mat[slot] != null) {
+      mat[slot] = null;
+    }
+  }
+}
+
 /**
  * Deterministic resource accounting for geometries, materials, textures,
  * render targets, and GPU passes. Guarantees idempotent disposal with 0 leaks.
@@ -158,6 +189,9 @@ export class LifecycleTracker implements LifecycleTrackerLike {
     if (this.inFlight.has(resource)) return true;
     this.inFlight.add(resource);
     try {
+      if (entry.kind === 'material') {
+        severMaterialNodeSlots(resource);
+      }
       entry.disposeFn();
     } catch (err) {
       this.disposeErrors.push(err);
@@ -188,6 +222,7 @@ export class LifecycleTracker implements LifecycleTrackerLike {
     }
     this.disposedDirect.add(resource);
     try {
+      severMaterialNodeSlots(resource);
       disposable.dispose();
     } catch (err) {
       this.disposeErrors.push(err);
@@ -257,6 +292,9 @@ export class LifecycleTracker implements LifecycleTrackerLike {
       if (!this.active.has(resource) || this.inFlight.has(resource)) continue;
       this.inFlight.add(resource);
       try {
+        if (entry.kind === 'material') {
+          severMaterialNodeSlots(resource);
+        }
         entry.disposeFn();
       } catch (err) {
         this.disposeErrors.push(err);

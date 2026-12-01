@@ -372,6 +372,107 @@ export function normalizeKtx2WorkerConfig(
   return { ...config };
 }
 
+const MAX_SHARED_KTX2_LOADERS = 4;
+const sharedKtx2Loaders = new Map<string, any>();
+
+async function detectKtx2WorkerConfig(
+  renderer: any,
+  preferPortableDesktopCompression: boolean,
+): Promise<Ktx2WorkerConfig> {
+  if (!renderer) {
+    return normalizeKtx2WorkerConfig(
+      {
+        astcSupported: false,
+        astcHDRSupported: false,
+        etc1Supported: false,
+        etc2Supported: false,
+        dxtSupported: true,
+        bptcSupported: true,
+        pvrtcSupported: false,
+      },
+      preferPortableDesktopCompression,
+    );
+  }
+  let raw: Ktx2WorkerConfig;
+  if (renderer.isWebGPURenderer === true && typeof renderer.hasFeatureAsync === 'function') {
+    const [astc, etc2, bc, pvrtc] = await Promise.all([
+      renderer.hasFeatureAsync('texture-compression-astc'),
+      renderer.hasFeatureAsync('texture-compression-etc2'),
+      renderer.hasFeatureAsync('texture-compression-bc'),
+      renderer.hasFeatureAsync('texture-compression-pvrtc'),
+    ]);
+    raw = {
+      astcSupported: Boolean(astc),
+      astcHDRSupported: false,
+      etc1Supported: Boolean(etc2),
+      etc2Supported: Boolean(etc2),
+      dxtSupported: Boolean(bc),
+      bptcSupported: Boolean(bc),
+      pvrtcSupported: Boolean(pvrtc),
+    };
+  } else if (renderer.isWebGPURenderer === true && typeof renderer.hasFeature === 'function') {
+    const etc2 = Boolean(renderer.hasFeature('texture-compression-etc2'));
+    const bc = Boolean(renderer.hasFeature('texture-compression-bc'));
+    raw = {
+      astcSupported: Boolean(renderer.hasFeature('texture-compression-astc')),
+      astcHDRSupported: false,
+      etc1Supported: etc2,
+      etc2Supported: etc2,
+      dxtSupported: bc,
+      bptcSupported: bc,
+      pvrtcSupported: Boolean(renderer.hasFeature('texture-compression-pvrtc')),
+    };
+  } else if (renderer.extensions && typeof renderer.extensions.has === 'function') {
+    const hasAstc = Boolean(renderer.extensions.has('WEBGL_compressed_texture_astc'));
+    const astcExt = hasAstc ? renderer.extensions.get?.('WEBGL_compressed_texture_astc') : null;
+    const profiles = astcExt?.getSupportedProfiles?.();
+    raw = {
+      astcSupported: hasAstc,
+      astcHDRSupported: Boolean(Array.isArray(profiles) && profiles.includes('hdr')),
+      etc1Supported: Boolean(renderer.extensions.has('WEBGL_compressed_texture_etc1')),
+      etc2Supported: Boolean(renderer.extensions.has('WEBGL_compressed_texture_etc')),
+      dxtSupported: Boolean(renderer.extensions.has('WEBGL_compressed_texture_s3tc')),
+      bptcSupported: Boolean(renderer.extensions.has('EXT_texture_compression_bptc')),
+      pvrtcSupported: Boolean(
+        renderer.extensions.has('WEBGL_compressed_texture_pvrtc') ||
+          renderer.extensions.has('WEBKIT_WEBGL_compressed_texture_pvrtc'),
+      ),
+    };
+  } else {
+    raw = {
+      astcSupported: false,
+      astcHDRSupported: false,
+      etc1Supported: false,
+      etc2Supported: false,
+      dxtSupported: true,
+      bptcSupported: true,
+      pvrtcSupported: false,
+    };
+  }
+  return normalizeKtx2WorkerConfig(raw, preferPortableDesktopCompression);
+}
+
+function acquireSharedKtx2Loader(basisTranscoderPath: string, workerConfig: Ktx2WorkerConfig): any {
+  const key = `${basisTranscoderPath}|${Number(workerConfig.astcSupported)}${Number(workerConfig.astcHDRSupported)}${Number(workerConfig.etc1Supported)}${Number(workerConfig.etc2Supported)}${Number(workerConfig.dxtSupported)}${Number(workerConfig.bptcSupported)}${Number(workerConfig.pvrtcSupported)}`;
+  const existing = sharedKtx2Loaders.get(key);
+  if (existing) {
+    return existing;
+  }
+  if (sharedKtx2Loaders.size >= MAX_SHARED_KTX2_LOADERS) {
+    const oldestKey = sharedKtx2Loaders.keys().next().value;
+    if (oldestKey !== undefined) {
+      const oldest = sharedKtx2Loaders.get(oldestKey);
+      sharedKtx2Loaders.delete(oldestKey);
+      oldest?.dispose?.();
+    }
+  }
+  const loader = new KTX2Loader();
+  loader.setTranscoderPath(basisTranscoderPath);
+  loader.workerConfig = { ...workerConfig };
+  sharedKtx2Loaders.set(key, loader);
+  return loader;
+}
+
 async function defaultFetchArrayBuffer(url: string): Promise<ArrayBuffer> {
   const response = await fetch(url);
   if (!response.ok) {
@@ -482,31 +583,13 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
       lifecycle.trackTexture(envTexture, 'r2:studio-env');
     }
 
-    // 3. Load all 20 .ktx2 textures via local KTX2Loader
-    ktx2Loader = new KTX2Loader();
-    ktx2Loader.setTranscoderPath(basisTranscoderPath);
-    if (options.renderer) {
-      if (typeof ktx2Loader.detectSupportAsync === 'function' && options.renderer.isWebGPURenderer) {
-        await ktx2Loader.detectSupportAsync(options.renderer);
-      } else {
-        ktx2Loader.detectSupport(options.renderer);
-      }
-      ktx2Loader.workerConfig = normalizeKtx2WorkerConfig(
-        ktx2Loader.workerConfig as Ktx2WorkerConfig,
-        options.preferPortableDesktopCompression ?? true,
-      );
-    } else {
-      // Headless/pre-init fallback config when no GPU device is attached yet.
-      ktx2Loader.workerConfig = normalizeKtx2WorkerConfig({
-        astcSupported: false,
-        astcHDRSupported: false,
-        etc1Supported: false,
-        etc2Supported: false,
-        dxtSupported: true,
-        bptcSupported: true,
-        pvrtcSupported: false,
-      });
-    }
+    // 3. Load all 20 .ktx2 textures via shared local KTX2Loader (avoids re-fetching
+    // basis_transcoder.js/.wasm and re-spawning 4 Basis workers on every engine cycle).
+    const workerConfig = await detectKtx2WorkerConfig(
+      options.renderer,
+      options.preferPortableDesktopCompression ?? true,
+    );
+    ktx2Loader = acquireSharedKtx2Loader(basisTranscoderPath, workerConfig);
 
     const textureArtifacts = EXPECTED_TEXTURE_NAMES.map((name) => {
       const artifact = manifestByArtifactName.get(name);
@@ -550,8 +633,6 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
       disposeGltfScene(carGltf.scene);
     }
     throw err;
-  } finally {
-    ktx2Loader?.dispose?.();
   }
 
   let disposed = false;

@@ -10,13 +10,32 @@ permissions:
 jobs:
   toolchain:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Check out repository
         # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Set up Rust stable & wasm32 target
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+          rustc --version
+          cargo --version
+      - name: Cache wasm-bindgen-cli 0.2.130
+        id: cache-wasm-bindgen
+        # actions/cache v4.0.2
+        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
+        with:
+          path: target/wasm-tools
+          key: ${{ runner.os }}-wasm-bindgen-cli-0.2.130
+      - name: Install wasm-bindgen-cli 0.2.130
+        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
+        run: |
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked --root target/wasm-tools
+          target/wasm-tools/bin/wasm-bindgen --version
       - name: Set up Node.js 22.22.1
         # actions/setup-node v4.4.0
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -28,6 +47,10 @@ jobs:
           pnpm --version
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
+      - name: Run Rust workspace tests and build WASM package
+        run: |
+          cargo test --workspace --locked
+          crates/fs01-wasm/build.sh build
       - name: Set up stable Chrome
         id: chrome
         # browser-actions/setup-chrome v1.7.3

@@ -8,11 +8,12 @@ export const BRAKE_GLOW_TEMP_SPAN_C = 850;
 export const BRAKE_GLOW_MIN_KELVIN = 673.15;
 export const BRAKE_GLOW_MAX_KELVIN = 1673.15;
 /**
- * Calibrated HDR radiation gain against R3.1-4 bloom thresholds (`0.85 / 0.88 / 0.95`).
- * At 559 °C (`u ≈ 0.246`), produces `emissive.r ≈ 5.66` and linear Rec.709 luminance `≈ 1.35`
- * so heavy-braking rotors trigger warm red-orange bloom cleanly while white bodywork stays crisp.
+ * Calibrated HDR radiation gain against raised bloom thresholds (`1.35 / 1.40 / 1.48`).
+ * At 559 °C (`u ≈ 0.246`), produces `emissive.r ≈ 9.34` and linear Rec.709 luminance `≈ 2.24`
+ * so heavy-braking rotors trigger warm red-orange bloom cleanly while clearcoat sidepod reflections
+ * stay crisp with zero white bloom blowout.
  */
-export const BRAKE_GLOW_HDR_GAIN = 23.0;
+export const BRAKE_GLOW_HDR_GAIN = 38.0;
 
 export interface BrakeGlowSample {
   intensity: number;

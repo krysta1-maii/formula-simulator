@@ -51,6 +51,8 @@ import type {
 export const SOLVER_FLAG_FINITE = 1 << 6;
 
 const DEG_TO_RAD = Math.PI / 180;
+const NOOP_DELETE = (): null => null;
+const NOOP_DEVICE_LOST = (): void => {};
 const _axisX = new THREE.Vector3(1, 0, 0);
 const _axisZ = new THREE.Vector3(0, 0, 1);
 const _slopeQuat = new THREE.Quaternion();
@@ -851,26 +853,73 @@ export class RendererEngine {
     if (!renderer) return;
     try {
       if ('onDeviceLost' in renderer) {
-        renderer.onDeviceLost = () => {};
+        renderer.onDeviceLost = NOOP_DEVICE_LOST;
       }
       if (renderer.backend && 'trackTimestamp' in renderer.backend) {
         renderer.backend.trackTimestamp = false;
       }
       const gl = renderer.backend?.gl;
+      const quadListeners = renderer.__fs01QuadGeoListeners as
+        | Array<{ geo: { removeEventListener?: (t: string, fn: unknown) => void }; fn: unknown }>
+        | undefined;
+      if (Array.isArray(quadListeners)) {
+        for (const entry of quadListeners) {
+          try {
+            entry.geo?.removeEventListener?.('dispose', entry.fn);
+          } catch { /* ignore */ }
+        }
+        quadListeners.length = 0;
+      }
+      try {
+        const quadMat = renderer._quad?.material;
+        if (quadMat && typeof quadMat === 'object') {
+          if ('fragmentNode' in quadMat) quadMat.fragmentNode = null;
+          if ('vertexNode' in quadMat) quadMat.vertexNode = null;
+          if ('colorNode' in quadMat) quadMat.colorNode = null;
+          if ('mrtNode' in quadMat) quadMat.mrtNode = null;
+          quadMat.dispose?.();
+        }
+      } catch { /* ignore */ }
+      try {
+        const texUtils = renderer.backend?.textureUtils;
+        if (texUtils) {
+          texUtils.depthTexture?.dispose?.();
+          if (texUtils.defaultTexture && typeof texUtils.defaultTexture === 'object') {
+            for (const tex of Object.values(texUtils.defaultTexture)) {
+              (tex as { dispose?: () => void })?.dispose?.();
+            }
+          }
+          if (texUtils.defaultCubeTexture && typeof texUtils.defaultCubeTexture === 'object') {
+            for (const tex of Object.values(texUtils.defaultCubeTexture)) {
+              (tex as { dispose?: () => void })?.dispose?.();
+            }
+          }
+        }
+      } catch { /* ignore */ }
       renderer.dispose?.();
       // Three.js r180 RenderObjects.dispose() clears chainMaps & Nodes without detaching
       // RenderObject.onMaterialDispose listeners; guard dead _nodes.delete so later material
       // disposal on the live scene never crashes reading nodeBuilderState.usedTimes.
       if (renderer._nodes && typeof renderer._nodes.delete === 'function') {
-        renderer._nodes.delete = () => null;
+        renderer._nodes.delete = NOOP_DELETE;
       }
       if (renderer._pipelines && typeof renderer._pipelines.delete === 'function') {
-        renderer._pipelines.delete = () => null;
+        renderer._pipelines.delete = NOOP_DELETE;
       }
       if (renderer._bindings && typeof renderer._bindings.delete === 'function') {
-        renderer._bindings.delete = () => null;
+        renderer._bindings.delete = NOOP_DELETE;
       }
       gl?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+      // Three.js r180 WebGPUBackend inherits empty Backend.dispose(), leaving GPUCanvasContext
+      // configured and GPUDevice (plus its pending device.lost.then closure over renderer) alive.
+      const gpuContext = renderer.backend?.context;
+      if (gpuContext && typeof gpuContext.unconfigure === 'function') {
+        gpuContext.unconfigure();
+      }
+      const gpuDevice = renderer.backend?.device;
+      if (gpuDevice && typeof gpuDevice.destroy === 'function') {
+        gpuDevice.destroy();
+      }
     } catch {
       // Best-effort cleanup on backend teardown
     }
@@ -978,6 +1027,34 @@ export class RendererEngine {
     // and explicitly resets renderer.info once per frame.
     if (renderer.info && 'autoReset' in renderer.info) {
       renderer.info.autoReset = false;
+    }
+
+    // Work around Three.js r180 Geometries.initGeometry() attaching a permanent 'dispose'
+    // listener onto QuadMesh's module-level singleton QuadGeometry without removing it on
+    // renderer.dispose(). That listener closes over the RenderObject -> PassNode -> Scene
+    // (~15 MB/cycle). Track per-renderer QuadMesh listeners so disposeRendererGracefully()
+    // detaches only this dead renderer's listeners without affecting other live engines.
+    const geoms = renderer._geometries;
+    if (geoms && typeof geoms.initGeometry === 'function' && !renderer.__fs01QuadGeoListeners) {
+      const recorded: Array<{ geo: any; fn: unknown }> = [];
+      renderer.__fs01QuadGeoListeners = recorded;
+      const origInitGeometry = geoms.initGeometry.bind(geoms);
+      geoms.initGeometry = function patchedInitGeometry(renderObject: any) {
+        const geo = renderObject?.geometry;
+        if (renderObject?.object?.isQuadMesh && geo && typeof geo === 'object') {
+          const prevArr = geo._listeners?.dispose;
+          const prevLen = Array.isArray(prevArr) ? prevArr.length : 0;
+          const res = origInitGeometry(renderObject);
+          const nextArr = geo._listeners?.dispose;
+          if (Array.isArray(nextArr) && nextArr.length > prevLen) {
+            for (let i = prevLen; i < nextArr.length; i += 1) {
+              recorded.push({ geo, fn: nextArr[i] });
+            }
+          }
+          return res;
+        }
+        return origInitGeometry(renderObject);
+      };
     }
 
     return { renderer, activeBackend };
@@ -1314,6 +1391,7 @@ export class RendererEngine {
   }
 
   setQualityPreset(preset: QualityPreset): void {
+    if (this.disposed) return;
     this.qualityPreset = preset;
     const dpr = Math.min(this.baseDpr, getQualityDprCap(preset));
     this.renderer?.setPixelRatio?.(dpr);
@@ -1322,6 +1400,7 @@ export class RendererEngine {
   }
 
   resize(width: number, height: number, dpr = this.baseDpr): void {
+    if (this.disposed) return;
     this.width = Math.max(1, width);
     this.height = Math.max(1, height);
     this.baseDpr = dpr;
@@ -1345,6 +1424,7 @@ export class RendererEngine {
   }
 
   applyConfig(config: RigConfigV3): void {
+    if (this.disposed) return;
     this.currentConfig = config;
     this.appliedSpec = { ...config.spec };
     this.appliedVenue = config.condition.venue;
@@ -1362,6 +1442,7 @@ export class RendererEngine {
   }
 
   applyView(view: ViewV3): void {
+    if (this.disposed) return;
     this.appliedView = { ...view };
     if (view.qualityPreset !== this.qualityPreset) {
       this.setQualityPreset(view.qualityPreset);
@@ -1598,10 +1679,15 @@ export class RendererEngine {
     this.disposed = true;
 
     this.fx?.dispose();
+    this.fx = null;
     this.postProcessing?.dispose();
+    this.postProcessing = null;
     this.venue?.dispose();
+    this.venue = null;
     this.car?.dispose();
+    this.car = null;
     this.materials?.dispose();
+    this.materials = null;
     this.cameraController.dispose();
     if (this.sceneLights) {
       this.sceneLights.unmount(this.scene);
@@ -1615,7 +1701,11 @@ export class RendererEngine {
       this.sceneBackdrop.dispose();
       this.sceneBackdrop = null;
     }
+    this.scene.environmentNode = null;
+    this.scene.background = null;
     this.scene.fog = null;
+    this.roadGroup?.clear?.();
+    this.scene.clear?.();
     this.studioEnv.dispose();
     if (this.ownsAssets) {
       this.assets.dispose();
