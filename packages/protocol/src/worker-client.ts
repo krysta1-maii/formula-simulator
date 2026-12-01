@@ -1,24 +1,28 @@
 import type {
-  BackendCommand, BackendReady, CommandAck, ConfigAck, FrameView, InputAck, OpenReplayRequest,
-  PhysicsBackend, PhysicsInit, ReplaySessionInfo, RevisionToken, SweepCellApplyRequest,
-  SweepEventSink, SweepRequestV1, SweepResultV1, TelemetrySnapshotV1, TransportInit,
-  TrimResponse,
+  BackendCommand, BackendReady, CommandAck, ConfigAck, ExportReplayOptions, FrameView,
+  InputAck, OpenReplayRequest, PhysicsBackend, PhysicsInit, ReplayExportResult,
+  ReplaySeriesData, ReplaySessionInfo, RevisionToken, SelfTestExpected, SelfTestReport,
+  SweepCellApplyRequest, SweepEventSink, SweepRequestV1, SweepResultV1,
+  TelemetrySampleBatch, TelemetrySnapshotV1, TransportInit, TrimResponse,
 } from './backend';
 import type { ConditionV3, InputPatch, SetupV3, SpecV3 } from './schema';
 import { ProtocolException, asProtocolException } from './errors';
 import type {
-  FrameMessagePayload, RecycleMessagePayload, SweepCellFastResult, SweepGridPreparedResult,
-  WorkerRequest, WorkerRequestType, WorkerResponse, WorkerResponseType,
+  FrameMessagePayload, PlaybackRateSetPayload, RecycleMessagePayload, SweepCellFastResult,
+  SweepGridPreparedResult, WorkerRequest, WorkerRequestType, WorkerResponse, WorkerResponseType,
 } from './messages';
-import { WORKER_PROTOCOL } from './messages';
+import { CACHE_BYPASS_REQUEST_TYPES, WORKER_PROTOCOL } from './messages';
+import { TelemetrySampleRing } from './telemetry-ring';
 import { TransferableFrameConsumer, createTransferableBufferPairs } from './transferable';
 import {
   isSharedTransportAvailable as sharedAvailable,
-  validateBackendReady, validateCommandAck, validateInputPatch, validateOpenReplayRequest,
-  validatePhysicsInit, validateProtocolError, validateReplaySessionInfo, validateRevisionToken,
-  validateSweepCell, validateSweepCellApplyRequest, validateSweepProgress, validateSweepRequest,
-  validateSweepResult, validateTelemetrySnapshot, validateTransportInit, validateTrimResponse,
-  validateWorkerEnvelope,
+  validateBackendReady, validateCommandAck, validateExportReplayOptions, validateInputPatch,
+  validateOpenReplayRequest, validatePhysicsInit, validatePlaybackRate, validateProtocolError,
+  validateReplayExportResult, validateReplaySeriesData, validateReplaySessionInfo,
+  validateRevisionToken, validateSelfTestExpected, validateSelfTestReport, validateSweepCell,
+  validateSweepCellApplyRequest, validateSweepProgress, validateSweepRequest,
+  validateSweepResult, validateTelemetrySamplesPayload, validateTelemetrySnapshot,
+  validateTransportInit, validateTrimResponse, validateWorkerEnvelope,
 } from './validation';
 import { createSharedFrameBuffer as createBuffer, SharedFrameConsumer as Consumer } from './shared';
 
@@ -67,9 +71,10 @@ export interface ClientRequestOptions {
 }
 
 const RESPONSE_TYPES = new Set<WorkerResponseType>([
-  'ack', 'event', 'disposed', 'frame', 'snapshot', 'replayOpened', 'replayClosed',
-  'sweepProgress', 'sweepCell', 'sweepResult', 'sweepGridPrepared', 'sweepCellFastResult',
-  'sweepGridDisposed', 'error',
+  'ack', 'event', 'disposed', 'playbackRateSet', 'frame', 'telemetrySamples',
+  'snapshot', 'replayOpened', 'replayClosed', 'replayExported', 'replaySeriesResult',
+  'selfTestReport', 'sweepProgress', 'sweepCell', 'sweepResult',
+  'sweepGridPrepared', 'sweepCellFastResult', 'sweepGridDisposed', 'error',
 ]);
 const CONTROL_COMMANDS = new Set<BackendCommand>([
   'play', 'pause', 'resume', 'stepForward', 'stepBackward', 'reset', 'resetDynamics', 'stopExcitation',
@@ -97,6 +102,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   private readonly pending = new Map<string, PendingRequest>();
   private readonly responseCache = new Map<string, CachedResponse>();
   private readonly sweepRequests = new Map<string, string>();
+  private readonly telemetryRing = new TelemetrySampleRing();
   private shared: Consumer | null = null;
   private transferable: TransferableFrameConsumer | null = null;
   private sessionId: string | null = null;
@@ -200,6 +206,13 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     return this.request<CommandAck>('control', { command }, { command });
   }
 
+  async setPlaybackRate(rate: number): Promise<void> {
+    const validated = validatePlaybackRate(rate);
+    await this.request<PlaybackRateSetPayload>('setPlaybackRate', { rate: validated }, {
+      command: 'setPlaybackRate',
+    });
+  }
+
   computeTrim(expected?: RevisionToken): Promise<TrimResponse> {
     if (expected) validateRevisionToken(expected, 'expected');
     return this.request<TrimResponse>('trim', { expected: expected ?? null }, { command: 'trim' });
@@ -216,13 +229,22 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     return this.transferable.readLatestFrame();
   }
 
+  drainTelemetrySamples(): TelemetrySampleBatch | null {
+    if (this.disposed || this.disposing) throw new ProtocolException('E_DISPOSED', 'Physics backend is disposed');
+    if (!this.ready) throw new ProtocolException('E_NOT_READY', 'Physics backend is not initialized');
+    return this.telemetryRing.drain();
+  }
+
   captureSnapshot(): Promise<TelemetrySnapshotV1> {
     return this.request<TelemetrySnapshotV1>('snapshot', null, { command: 'snapshot' });
   }
 
   openReplay(request: OpenReplayRequest): Promise<ReplaySessionInfo> {
     validateOpenReplayRequest(request);
-    return this.request<ReplaySessionInfo>('replayOpen', request, { command: 'replayOpen' });
+    const transfer: Transferable[] = request.source === 'fs01replay' ? [request.data] : [];
+    return this.request<ReplaySessionInfo>('replayOpen', request, {
+      command: 'replayOpen', transfer,
+    });
   }
 
   seekReplay(replaySessionId: string, sampleIndex: number): Promise<ReplaySessionInfo> {
@@ -236,6 +258,25 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   async closeReplay(replaySessionId: string): Promise<void> {
     nonEmpty(replaySessionId, 'replaySessionId');
     await this.request<null>('replayClose', { replaySessionId }, { command: 'replayClose' });
+  }
+
+  exportReplay(options?: ExportReplayOptions): Promise<ReplayExportResult> {
+    const validated = validateExportReplayOptions(options);
+    return this.request<ReplayExportResult>('replayExport', validated, { command: 'replayExport' });
+  }
+
+  readReplaySeries(replaySessionId: string): Promise<ReplaySeriesData> {
+    nonEmpty(replaySessionId, 'replaySessionId');
+    return this.request<ReplaySeriesData>('replaySeries', { replaySessionId }, {
+      command: 'replaySeries',
+    });
+  }
+
+  runSelfTests(expected?: SelfTestExpected): Promise<SelfTestReport> {
+    const validated = expected !== undefined ? validateSelfTestExpected(expected) : null;
+    return this.request<SelfTestReport>('selfTests', { expected: validated }, {
+      command: 'selfTests',
+    });
   }
 
   async startSweep(request: SweepRequestV1, sink: SweepEventSink): Promise<SweepResultV1> {
@@ -372,12 +413,15 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     if (!this.sessionId) return Promise.reject(new ProtocolException('E_NOT_READY', 'Missing physics session'));
     const nextSeq = this.seq + 1;
     const requestId = internal.requestId ?? `${this.sessionId}:${nextSeq}:${++this.requestCounter}`;
+    const bypassCache = CACHE_BYPASS_REQUEST_TYPES.has(type);
     const duplicatePending = this.pending.get(requestId);
     if (duplicatePending) return duplicatePending.promise.then(duplicateResponse) as Promise<T>;
-    const cached = this.responseCache.get(requestId);
-    if (cached) {
-      if (cached.ok) return Promise.resolve(duplicateResponse(cached.value) as T);
-      return Promise.reject(cached.error);
+    if (!bypassCache) {
+      const cached = this.responseCache.get(requestId);
+      if (cached) {
+        if (cached.ok) return Promise.resolve(duplicateResponse(cached.value) as T);
+        return Promise.reject(cached.error);
+      }
     }
 
     let resolve!: (value: unknown) => void;
@@ -442,6 +486,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       }
       switch (message.type) {
         case 'frame': this.onFrame(message.payload as FrameMessagePayload); break;
+        case 'telemetrySamples': this.onTelemetrySamples(message.payload); break;
         case 'error': this.onError(message.payload); break;
         case 'sweepProgress': this.onSweepProgress(message.payload); break;
         case 'sweepCell': this.onSweepCell(message.payload); break;
@@ -460,6 +505,14 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected transferable frame', { fatal: true });
     }
     this.transferable.install(payload);
+  }
+
+  private onTelemetrySamples(value: unknown): void {
+    if (!this.ready) {
+      throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected telemetry samples before ready', { fatal: true });
+    }
+    const payload = validateTelemetrySamplesPayload(value);
+    this.telemetryRing.pushBuffer(payload.words, payload.experimentConfigHash, payload.reset);
   }
 
   private onError(value: unknown): void {
@@ -509,6 +562,16 @@ export class PhysicsWorkerClient implements PhysicsBackend {
         if (pending.type !== 'dispose') throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected disposed response', { fatal: true });
         result = null;
         break;
+      case 'playbackRateSet':
+        if (pending.type !== 'setPlaybackRate') {
+          throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected playbackRateSet response', { fatal: true });
+        }
+        if (typeof message.payload !== 'object' || message.payload === null) {
+          throw new ProtocolException('E_BAD_MESSAGE', 'playbackRateSet payload must be an object', { fatal: true });
+        }
+        validatePlaybackRate((message.payload as { rate?: unknown }).rate, 'playbackRateSet.rate');
+        result = message.payload;
+        break;
       case 'snapshot':
         if (pending.type !== 'snapshot') throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected snapshot response', { fatal: true });
         result = validateTelemetrySnapshot(message.payload);
@@ -523,6 +586,24 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       case 'replayClosed':
         if (pending.type !== 'replayClose') throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected replayClosed response', { fatal: true });
         result = null;
+        break;
+      case 'replayExported':
+        if (pending.type !== 'replayExport') {
+          throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected replayExported response', { fatal: true });
+        }
+        result = validateReplayExportResult(message.payload);
+        break;
+      case 'replaySeriesResult':
+        if (pending.type !== 'replaySeries') {
+          throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected replaySeriesResult response', { fatal: true });
+        }
+        result = validateReplaySeriesData(message.payload);
+        break;
+      case 'selfTestReport':
+        if (pending.type !== 'selfTests') {
+          throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected selfTestReport response', { fatal: true });
+        }
+        result = validateSelfTestReport(message.payload);
         break;
       case 'sweepGridPrepared':
         if (pending.type !== 'sweepGridPrepare') {
@@ -601,7 +682,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   private resolvePending(pending: PendingRequest, value: unknown): void {
     if (!this.pending.delete(pending.requestId)) return;
     this.clearTimeout(pending);
-    if (pending.type !== 'sweepCellFast') {
+    if (!CACHE_BYPASS_REQUEST_TYPES.has(pending.type)) {
       this.rememberResponse(pending.requestId, { ok: true, value });
     }
     pending.resolve(value);
@@ -628,7 +709,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       this.sweepRequests.delete(pending.runId);
       if (this.activeSweepRunId === pending.runId) this.activeSweepRunId = null;
     }
-    if (cache && pending.type !== 'sweepCellFast') {
+    if (cache && !CACHE_BYPASS_REQUEST_TYPES.has(pending.type)) {
       this.rememberResponse(pending.requestId, { ok: false, error });
     }
     pending.reject(error);
@@ -676,6 +757,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     this.pending.clear();
     this.responseCache.clear();
     this.sweepRequests.clear();
+    this.telemetryRing.clear();
     this.activeSweepRunId = null;
     this.finalize();
   }
@@ -695,6 +777,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     this.pending.clear();
     this.responseCache.clear();
     this.sweepRequests.clear();
+    this.telemetryRing.clear();
     this.activeSweepRunId = null;
     this.worker.onmessage = null;
     this.worker.onerror = null;

@@ -50,7 +50,10 @@ const timer = setInterval(() => {
   }
   if (!runtime.isReady) return;
   try {
-    if (adapter.advance(frameDtSeconds) > 0) runtime.publishLatest();
+    if (adapter.advance(frameDtSeconds) > 0) {
+      runtime.publishLatest();
+      runtime.publishTelemetrySamples();
+    }
   } catch (error) {
     clearInterval(timer);
     runtime.reportBackgroundError(error);

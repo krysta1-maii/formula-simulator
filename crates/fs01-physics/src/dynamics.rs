@@ -430,6 +430,7 @@ impl Default for Evaluation {
 }
 
 impl Sim {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn new(source: FlatStateV08) -> Self {
         Self::new_from_reference(source, compute_static(&source))
     }
@@ -2709,6 +2710,7 @@ impl Sim {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn run_for(&mut self, seconds: Scalar, dt: Scalar) {
         let steps = if seconds <= 0.0 {
             0

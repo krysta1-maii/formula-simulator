@@ -141,3 +141,48 @@ export const FRAME_EXTENSION_BYTE_LENGTH = FRAME_EXTENSION_LAYOUT.byteLength;
 
 export const FRAME_PAIR_WORD_COUNT = CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_WORD_COUNT;
 export const FRAME_PAIR_BYTE_LENGTH = CORE_FRAME_BYTE_LENGTH + FRAME_EXTENSION_BYTE_LENGTH;
+
+/** §9.2.1: 100 Hz lossless oscilloscope telemetry sample layout (72 f64 = 576 B). */
+export const TELEMETRY_SAMPLE_LAYOUT = defineFrameLayout([
+  ['sample_seq', 1],
+  ['t', 1],
+  ['step_count', 1],
+  ['segment', 1],
+  ['flags', 1],
+  ['heave_mm', 1],
+  ['pitch_deg', 1],
+  ['roll_deg', 1],
+  ['rh_f_mm', 1],
+  ['rh_r_mm', 1],
+  ['pos_x_m', 1],
+  ['pos_z_m', 1],
+  ['loads', 4],
+  ['road_mm', 4],
+  ['travel_mm', 4],
+  ['rem_gap_mm', 4],
+  ['spring_f', 4],
+  ['damper_f', 4],
+  ['arb_f', 4],
+  ['bump_f', 4],
+  ['speed_kph', 1],
+  ['wheel_kph', 4],
+  ['accel_long_g', 1],
+  ['accel_lat_g', 1],
+  ['yaw_rate_deg', 1],
+  ['understeer_deg', 1],
+  ['steer_deg', 1],
+  ['downforce_n', 1],
+  ['drag_n', 1],
+  ['tire_fx', 4],
+  ['tire_fy', 4],
+  ['tire_fmax', 4],
+  ['tire_usage', 4],
+] as const, 72);
+
+export type TelemetrySampleFieldName = (typeof TELEMETRY_SAMPLE_LAYOUT.entries)[number]['name'];
+
+export const TELEMETRY_SAMPLE_FIELDS = TELEMETRY_SAMPLE_LAYOUT.fields;
+export const TELEMETRY_SAMPLE_OFFSETS = TELEMETRY_SAMPLE_LAYOUT.offsets;
+export const TELEMETRY_SAMPLE_LENGTHS = TELEMETRY_SAMPLE_LAYOUT.lengths;
+export const TELEMETRY_SAMPLE_WORD_COUNT = TELEMETRY_SAMPLE_LAYOUT.wordCount;
+export const TELEMETRY_SAMPLE_BYTE_LENGTH = TELEMETRY_SAMPLE_LAYOUT.byteLength;

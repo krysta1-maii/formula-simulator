@@ -424,11 +424,13 @@ pub struct FlatStateV08 {
     pub playback_rate: PlaybackRate,
 }
 impl Default for FlatStateV08 {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn default() -> Self {
         RigConfigV3::default().to_flat_v08()
     }
 }
 impl RigConfigV3 {
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn to_flat_v08(self) -> FlatStateV08 {
         FlatStateV08 {
             chassis_preset: self.spec.chassis_preset,

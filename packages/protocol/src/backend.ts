@@ -54,6 +54,37 @@ export interface ConfigWarning {
   message: string;
 }
 
+export interface KinematicsSamplePoint {
+  bumpMm: number;
+  motionRatio: number | null;
+  camberDeltaDeg: number;
+  bumpSteerDeg: number;
+  ok: boolean;
+}
+
+export interface SuspKinematicsSweep {
+  front: KinematicsSamplePoint[];
+  rear: KinematicsSamplePoint[];
+}
+
+export interface StaticFeatures {
+  frontWeightPct: number;
+  frontRollStiffnessPct: number;
+  aeroBalancePct: number;
+  aeroLevel: number;
+  aeroClA: number;
+  aeroCdA: number;
+  downforceAt300N: number;
+  dragAt300N: number;
+  frequencies: { heave: number; roll: number; pitch: number };
+  heaveDampingRatio: number;
+  dampingRatio: { front: number; rear: number };
+  rideHeightStaticMm: { front: number; rear: number };
+  bumpStopGapMm: { front: number; rear: number };
+  levelLoads: number[];
+  suspKinematicsSweep: SuspKinematicsSweep;
+}
+
 export interface BackendReady {
   protocolVersion: 5;
   sessionId: string;
@@ -67,14 +98,16 @@ export interface BackendReady {
   experimentConfigHash: Sha256Hex;
   effectiveStep: 0;
   inputEventSeq: 0;
+  staticFeatures: StaticFeatures;
   warnings: ConfigWarning[];
 }
 
 export type BackendCommand =
   | 'configure' | 'input' | 'play' | 'pause' | 'resume'
   | 'stepForward' | 'stepBackward' | 'reset' | 'resetDynamics'
-  | 'stopExcitation' | 'trim' | 'snapshot'
-  | 'replayOpen' | 'replaySeek' | 'replayClose' | 'sweepApply' | 'dispose';
+  | 'stopExcitation' | 'setPlaybackRate' | 'trim' | 'snapshot'
+  | 'replayOpen' | 'replaySeek' | 'replayClose' | 'replayExport' | 'replaySeries'
+  | 'selfTests' | 'sweepApply' | 'dispose';
 
 export interface CommandAck {
   sessionId: string;
@@ -94,6 +127,7 @@ export interface ConfigAck extends CommandAck {
   config: RigConfigV3;
   physicsConfigHash: Sha256Hex;
   experimentConfigHash: Sha256Hex;
+  staticFeatures: StaticFeatures;
 }
 
 export interface InputAck extends CommandAck {
@@ -112,6 +146,14 @@ export interface FrameView {
   readonly released: boolean;
   read<T>(reader: (core:Float64Array, extension:Float64Array) => T): T;
   release(): void;
+}
+
+export interface TelemetrySampleBatch {
+  experimentConfigHash: Sha256Hex;
+  reset: boolean;
+  sampleCount: number;
+  droppedCount: number;
+  words: Float64Array;
 }
 
 export type OpenReplayRequest =
@@ -135,6 +177,67 @@ export interface ReplaySessionInfo {
   revisions: RevisionToken;
   physicsConfigHash: Sha256Hex;
   experimentConfigHash: Sha256Hex;
+}
+
+export type ReplayExportFormat = 'fs01replay' | 'csv';
+export type ReplayCompression = 'none' | 'gzip';
+
+export interface ExportReplayOptions {
+  format?: ReplayExportFormat;
+  compression?: ReplayCompression;
+  source?: 'live-ring' | 'active-replay';
+  replaySessionId?: string | null;
+}
+
+export interface ReplayExportResult {
+  format: ReplayExportFormat;
+  compression: ReplayCompression;
+  mimeType: string;
+  suggestedFileName: string;
+  byteLength: number;
+  sampleCount: number;
+  physicsConfigHash: Sha256Hex;
+  experimentConfigHash: Sha256Hex;
+  data: ArrayBuffer;
+}
+
+export interface ReplaySeriesData {
+  replaySessionId: string;
+  source: 'live-ring' | 'fs01replay';
+  stepHz: StepHz;
+  sampleHz: 100;
+  sampleCount: number;
+  stride: 72;
+  physicsConfigHash: Sha256Hex;
+  experimentConfigHash: Sha256Hex;
+  initialInput: InputV3;
+  inputEvents: InputTimelineEvent[];
+  summary: ManeuverSummaryV1 | null;
+  words: ArrayBuffer;
+}
+
+export interface SelfTestExpected {
+  revisions?: RevisionToken;
+  physicsConfigHash?: Sha256Hex;
+}
+
+export interface SelfTestItem {
+  id: string;
+  group: 'static' | 'dynamic';
+  name: string;
+  ok: boolean;
+}
+
+export interface SelfTestReport {
+  revisions: RevisionToken;
+  physicsConfigHash: Sha256Hex;
+  total: 30;
+  passed: number;
+  allPass: boolean;
+  staticCount: 14;
+  dynamicCount: 16;
+  durationMs: number;
+  tests: SelfTestItem[];
 }
 
 export interface SweepProgressEvent {
@@ -174,12 +277,17 @@ export interface PhysicsBackend {
   setInput(patch:InputPatch): Promise<InputAck>;
   control(command:'play'|'pause'|'resume'|'stepForward'|'stepBackward'|
     'reset'|'resetDynamics'|'stopExcitation'): Promise<CommandAck>;
+  setPlaybackRate(rate:number): Promise<void>;
   computeTrim(expected?:RevisionToken): Promise<TrimResponse>;
   readLatestFrame(): FrameView | null;
+  drainTelemetrySamples(): TelemetrySampleBatch | null;
   captureSnapshot(): Promise<TelemetrySnapshotV1>;
   openReplay(request:OpenReplayRequest): Promise<ReplaySessionInfo>;
   seekReplay(replaySessionId:string, sampleIndex:number): Promise<ReplaySessionInfo>;
   closeReplay(replaySessionId:string): Promise<void>;
+  exportReplay(options?:ExportReplayOptions): Promise<ReplayExportResult>;
+  readReplaySeries(replaySessionId:string): Promise<ReplaySeriesData>;
+  runSelfTests(expected?:SelfTestExpected): Promise<SelfTestReport>;
   startSweep(request:SweepRequestV1, sink:SweepEventSink): Promise<SweepResultV1>;
   cancelSweep(runId:string): Promise<void>;
   applySweepCell(request:SweepCellApplyRequest): Promise<CommandAck>;
@@ -187,9 +295,10 @@ export interface PhysicsBackend {
 }
 
 export const PHYSICS_BACKEND_METHODS = [
-  'init', 'configure', 'setInput', 'control', 'computeTrim', 'readLatestFrame',
-  'captureSnapshot', 'openReplay', 'seekReplay', 'closeReplay', 'startSweep',
-  'cancelSweep', 'applySweepCell', 'dispose',
+  'init', 'configure', 'setInput', 'control', 'setPlaybackRate', 'computeTrim',
+  'readLatestFrame', 'drainTelemetrySamples', 'captureSnapshot', 'openReplay',
+  'seekReplay', 'closeReplay', 'exportReplay', 'readReplaySeries', 'runSelfTests',
+  'startSweep', 'cancelSweep', 'applySweepCell', 'dispose',
 ] as const;
 
 export interface TrimResult {
@@ -444,8 +553,8 @@ export interface SweepResultV1 {
 export interface SweepApplyPrecondition {
   revisions:RevisionToken;
   physicsConfigHash:Sha256Hex;
-  experimentConfigHash:Sha256Hex;
-  inputEventSeq:number;
+  experimentConfigHash?:Sha256Hex;
+  inputEventSeq?:number;
 }
 export interface SweepCellApplyRequest {
   runId:string;

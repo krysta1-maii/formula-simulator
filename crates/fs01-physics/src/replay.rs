@@ -34,7 +34,7 @@ fn validate_step_hz(step_hz: u32) -> Result<(), ReplayError> {
     }
 }
 
-pub(crate) fn cbor_len(out: &mut Vec<u8>, major: u8, length: usize) {
+pub fn cbor_len(out: &mut Vec<u8>, major: u8, length: usize) {
     let length = length as u64;
     if length <= 23 {
         out.push((major << 5) | length as u8);
@@ -48,11 +48,11 @@ pub(crate) fn cbor_len(out: &mut Vec<u8>, major: u8, length: usize) {
         out.extend_from_slice(&length.to_be_bytes());
     }
 }
-pub(crate) fn cbor_text(out: &mut Vec<u8>, value: &str) {
+pub fn cbor_text(out: &mut Vec<u8>, value: &str) {
     cbor_len(out, 3, value.len());
     out.extend_from_slice(value.as_bytes());
 }
-pub(crate) fn cbor_number(out: &mut Vec<u8>, value: Scalar) -> Result<(), ReplayError> {
+pub fn cbor_number(out: &mut Vec<u8>, value: Scalar) -> Result<(), ReplayError> {
     if !value.is_finite() {
         return Err(ReplayError::InvalidSnapshot);
     }
@@ -60,24 +60,24 @@ pub(crate) fn cbor_number(out: &mut Vec<u8>, value: Scalar) -> Result<(), Replay
     out.extend_from_slice(&value.to_bits().to_be_bytes());
     Ok(())
 }
-fn cbor_bool(out: &mut Vec<u8>, value: bool) {
+pub fn cbor_bool(out: &mut Vec<u8>, value: bool) {
     out.push(if value { 0xf5 } else { 0xf4 });
 }
 
 #[inline(never)]
-fn cbor_kv_num(out: &mut Vec<u8>, key: &str, value: Scalar) -> Result<(), ReplayError> {
+pub fn cbor_kv_num(out: &mut Vec<u8>, key: &str, value: Scalar) -> Result<(), ReplayError> {
     cbor_text(out, key);
     cbor_number(out, value)
 }
 
 #[inline(never)]
-fn cbor_kv_text(out: &mut Vec<u8>, key: &str, value: &str) {
+pub fn cbor_kv_text(out: &mut Vec<u8>, key: &str, value: &str) {
     cbor_text(out, key);
     cbor_text(out, value);
 }
 
 #[inline(never)]
-fn cbor_kv_nums(out: &mut Vec<u8>, keys_csv: &str, vals: &[Scalar]) -> Result<(), ReplayError> {
+pub fn cbor_kv_nums(out: &mut Vec<u8>, keys_csv: &str, vals: &[Scalar]) -> Result<(), ReplayError> {
     for (idx, k) in keys_csv.as_bytes().split(|&b| b == b',').enumerate() {
         cbor_len(out, 3, k.len());
         out.extend_from_slice(k);
@@ -87,7 +87,7 @@ fn cbor_kv_nums(out: &mut Vec<u8>, keys_csv: &str, vals: &[Scalar]) -> Result<()
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn encode_spec(out: &mut Vec<u8>, spec: &SpecV3) -> Result<(), ReplayError> {
+pub fn encode_spec(out: &mut Vec<u8>, spec: &SpecV3) -> Result<(), ReplayError> {
     cbor_len(out, 5, 13);
     cbor_kv_nums(out, "aeroRefCdA,aeroRefClA", &[spec.aero_ref_cd_a, spec.aero_ref_cl_a])?;
     cbor_kv_text(out, "chassisPreset", spec.chassis_preset.as_str());
@@ -109,7 +109,7 @@ fn encode_spec(out: &mut Vec<u8>, spec: &SpecV3) -> Result<(), ReplayError> {
     )
 }
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn encode_setup(out: &mut Vec<u8>, setup: &SetupV3) -> Result<(), ReplayError> {
+pub fn encode_setup(out: &mut Vec<u8>, setup: &SetupV3) -> Result<(), ReplayError> {
     cbor_len(out, 5, 18);
     cbor_kv_nums(
         out,
@@ -136,7 +136,7 @@ fn encode_setup(out: &mut Vec<u8>, setup: &SetupV3) -> Result<(), ReplayError> {
     cbor_kv_nums(out, "wheelRateF,wheelRateR", &[setup.wheel_rate_f, setup.wheel_rate_r])
 }
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn encode_condition(out: &mut Vec<u8>, condition: &ConditionV3) -> Result<(), ReplayError> {
+pub fn encode_condition(out: &mut Vec<u8>, condition: &ConditionV3) -> Result<(), ReplayError> {
     cbor_len(out, 5, 9);
     cbor_kv_num(out, "bank", condition.bank)?;
     cbor_kv_text(out, "regime", condition.regime.as_str());
@@ -157,7 +157,7 @@ fn encode_condition(out: &mut Vec<u8>, condition: &ConditionV3) -> Result<(), Re
     Ok(())
 }
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn encode_params(out: &mut Vec<u8>, params: &ExcitationParams) -> Result<(), ReplayError> {
+pub fn encode_params(out: &mut Vec<u8>, params: &ExcitationParams) -> Result<(), ReplayError> {
     cbor_len(out, 5, 15);
     cbor_kv_nums(
         out,
@@ -193,7 +193,7 @@ fn encode_params(out: &mut Vec<u8>, params: &ExcitationParams) -> Result<(), Rep
     )
 }
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn encode_excitation(out: &mut Vec<u8>, spec: &ExcitationSpec) -> Result<(), ReplayError> {
+pub fn encode_excitation(out: &mut Vec<u8>, spec: &ExcitationSpec) -> Result<(), ReplayError> {
     cbor_len(out, 5, 7);
     cbor_kv_num(out, "cycleCount", spec.cycle_count as Scalar)?;
     cbor_kv_num(out, "duration", spec.duration)?;
@@ -206,7 +206,7 @@ fn encode_excitation(out: &mut Vec<u8>, spec: &ExcitationSpec) -> Result<(), Rep
     cbor_kv_num(out, "startTime", spec.start_time)
 }
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub(crate) fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), ReplayError> {
+pub fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), ReplayError> {
     if !input_is_valid(input) {
         return Err(ReplayError::InvalidSnapshot);
     }
@@ -619,11 +619,9 @@ impl ReplaySnapshot {
         }
     }
 
-    /// Build an independent continuation. No field of the live Sim is borrowed.
+    /// Copy all mutable snapshot fields onto an existing scratch Sim built from the same source.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
-    pub fn restore_scratch(&self) -> Result<Sim, ReplayError> {
-        self.validate()?;
-        let mut sim = Sim::new(self.source);
+    pub fn restore_fields_into(&self, sim: &mut Sim) {
         sim.state = self.state;
         sim.tire_state = self.tire_state;
         sim.driver_input = self.driver_input;
@@ -647,6 +645,14 @@ impl ReplaySnapshot {
         sim.trim = self.trim_runtime;
         sim.trim_result = self.trim;
         sim.initial_residual = self.initial_residual;
+    }
+
+    /// Build an independent continuation. No field of the live Sim is borrowed.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn restore_scratch(&self) -> Result<Sim, ReplayError> {
+        self.validate()?;
+        let mut sim = Sim::new(self.source);
+        self.restore_fields_into(&mut sim);
         Ok(sim)
     }
 
@@ -913,7 +919,7 @@ fn params_bits_eq(a: &ExcitationParams, b: &ExcitationParams) -> bool {
             ],
         )
 }
-fn spec_bits_eq(a: &ExcitationSpec, b: &ExcitationSpec) -> bool {
+pub fn spec_bits_eq(a: &ExcitationSpec, b: &ExcitationSpec) -> bool {
     a.kind == b.kind
         && bits(a.start_time, b.start_time)
         && bits(a.duration, b.duration)
@@ -922,7 +928,7 @@ fn spec_bits_eq(a: &ExcitationSpec, b: &ExcitationSpec) -> bool {
         && a.cycle_count == b.cycle_count
         && params_bits_eq(&a.params, &b.params)
 }
-fn input_bits_eq(a: &InputV3, b: &InputV3) -> bool {
+pub fn input_bits_eq(a: &InputV3, b: &InputV3) -> bool {
     bits(a.steer_deg, b.steer_deg)
         && a.steer_hold == b.steer_hold
         && bits(a.throttle, b.throttle)

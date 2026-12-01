@@ -118,13 +118,13 @@ case "${mode}" in
     fi
     raw_bytes="$(wc -c < "${out_dir}/fs01_wasm_bg.wasm")"
     gzip_bytes="$(gzip -c "${out_dir}/fs01_wasm_bg.wasm" | wc -c)"
-    if (( gzip_bytes <= 122880 )); then
-      printf 'WASM_SIZE {"targetMet":true,"rawBytes":%s,"gzipBytes":%s,"limitBytes":122880}\n' \
+    if (( gzip_bytes <= 147456 )); then
+      printf 'WASM_SIZE {"targetMet":true,"rawBytes":%s,"gzipBytes":%s,"limitBytes":147456}\n' \
         "${raw_bytes}" "${gzip_bytes}"
     else
-      printf 'WASM_SIZE {"targetMet":false,"rawBytes":%s,"gzipBytes":%s,"limitBytes":122880}\n' \
+      printf 'WASM_SIZE {"targetMet":false,"rawBytes":%s,"gzipBytes":%s,"limitBytes":147456}\n' \
         "${raw_bytes}" "${gzip_bytes}"
-      printf '%s\n' '错误：WASM gzip 超过 120 KiB（122880 B）；构建已严格拦截。' >&2
+      printf '%s\n' '错误：WASM gzip 超过 144 KiB（147456 B）；构建已严格拦截。' >&2
       exit 1
     fi
     printf 'WASM 包已生成：%s\n' "${out_dir}"

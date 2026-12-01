@@ -1,7 +1,8 @@
 import type {
-  BackendReady, CommandAck, ConfigAck, ConfigWarning, FramePairSnapshot, InputAck,
-  OpenReplayRequest, PhysicsInit, ProtocolError, ProtocolErrorCode, ReplaySessionInfo,
-  RevisionToken, SweepCellApplyRequest, SweepCellEvent, SweepProgressEvent, SweepRequestV1,
+  BackendReady, CommandAck, ConfigAck, ConfigWarning, ExportReplayOptions, FramePairSnapshot,
+  InputAck, OpenReplayRequest, PhysicsInit, ProtocolError, ProtocolErrorCode, ReplayExportResult,
+  ReplaySeriesData, ReplaySessionInfo, RevisionToken, SelfTestExpected, SelfTestReport,
+  StaticFeatures, SweepCellApplyRequest, SweepCellEvent, SweepProgressEvent, SweepRequestV1,
   SweepResultV1, TelemetrySnapshotV1, TransportInit, TrimResponse,
 } from './backend';
 import type {
@@ -11,19 +12,26 @@ import {
   CONDITION_V3_FIELDS, INPUT_V3_FIELDS, RIG_CONFIG_V3_FIELDS, SETUP_V3_FIELDS,
   SPEC_V3_FIELDS, VIEW_V3_FIELDS,
 } from './schema';
-import { CORE_FRAME_BYTE_LENGTH, FRAME_EXTENSION_BYTE_LENGTH } from './frame-layout';
+import {
+  CORE_FRAME_BYTE_LENGTH, FRAME_EXTENSION_BYTE_LENGTH,
+  TELEMETRY_SAMPLE_BYTE_LENGTH, TELEMETRY_SAMPLE_WORD_COUNT,
+} from './frame-layout';
 import { readFrameHeader } from './frame-io';
 import { ProtocolException, PROTOCOL_ERROR_CODES } from './errors';
-import { WORKER_PROTOCOL, type WorkerEnvelope } from './messages';
+import { WORKER_PROTOCOL, type TelemetrySamplesPayload, type WorkerEnvelope } from './messages';
 import { assertSharedFrameBuffer, isSharedArrayBuffer, SHARED_CONTROL, SHARED_FRAME_BYTE_LENGTH } from './shared';
 import { resolveSweepAxisValues, SETUP_NUMERIC_RANGES } from './sweep';
 import type { SweepAxis } from './backend';
 
+export const PLAYBACK_RATE_MIN = 0.05;
+export const PLAYBACK_RATE_MAX = 2.0;
+
 const SHA256 = /^[0-9a-f]{64}$/;
 const BACKEND_COMMANDS = new Set([
   'configure', 'input', 'play', 'pause', 'resume', 'stepForward', 'stepBackward',
-  'reset', 'resetDynamics', 'stopExcitation', 'trim', 'snapshot', 'replayOpen',
-  'replaySeek', 'replayClose', 'sweepApply', 'dispose',
+  'reset', 'resetDynamics', 'stopExcitation', 'setPlaybackRate', 'trim', 'snapshot',
+  'replayOpen', 'replaySeek', 'replayClose', 'replayExport', 'replaySeries',
+  'selfTests', 'sweepApply', 'dispose',
 ]);
 const EXCITATION_KINDS = new Set<ExcitationKind>([
   'kerbStrike', 'kerbSawtooth', 'heaveSweep', 'rollWarp', 'impulseHeave',
@@ -304,13 +312,61 @@ function warnings(value: unknown): ConfigWarning[] {
   return value as ConfigWarning[];
 }
 
+export function validatePlaybackRate(value: unknown, path = 'playbackRate'): number {
+  return finite(value, path, [PLAYBACK_RATE_MIN, PLAYBACK_RATE_MAX], 'E_BAD_CONFIG');
+}
+
+export function validateStaticFeatures(value: unknown, path = 'staticFeatures'): StaticFeatures {
+  const record = object(value, path);
+  required(record, [
+    'frontWeightPct', 'frontRollStiffnessPct', 'aeroBalancePct', 'aeroLevel',
+    'aeroClA', 'aeroCdA', 'downforceAt300N', 'dragAt300N', 'frequencies',
+    'heaveDampingRatio', 'dampingRatio', 'rideHeightStaticMm', 'bumpStopGapMm',
+    'levelLoads', 'suspKinematicsSweep',
+  ], path);
+  for (const key of [
+    'frontWeightPct', 'frontRollStiffnessPct', 'aeroBalancePct', 'aeroLevel',
+    'aeroClA', 'aeroCdA', 'downforceAt300N', 'dragAt300N', 'heaveDampingRatio',
+  ]) {
+    finite(record[key], `${path}.${key}`, undefined, 'E_BAD_MESSAGE');
+  }
+  const freq = object(record.frequencies, `${path}.frequencies`);
+  for (const key of ['heave', 'roll', 'pitch']) {
+    finite(freq[key], `${path}.frequencies.${key}`, undefined, 'E_BAD_MESSAGE');
+  }
+  for (const pairKey of ['dampingRatio', 'rideHeightStaticMm', 'bumpStopGapMm']) {
+    const pair = object(record[pairKey], `${path}.${pairKey}`);
+    finite(pair.front, `${path}.${pairKey}.front`, undefined, 'E_BAD_MESSAGE');
+    finite(pair.rear, `${path}.${pairKey}.rear`, undefined, 'E_BAD_MESSAGE');
+  }
+  numbers(record.levelLoads, `${path}.levelLoads`, 4);
+  const sweep = object(record.suspKinematicsSweep, `${path}.suspKinematicsSweep`);
+  for (const axle of ['front', 'rear']) {
+    const points = sweep[axle];
+    if (!Array.isArray(points) || points.length === 0) {
+      fail('E_BAD_MESSAGE', `${path}.suspKinematicsSweep.${axle}`, 'non-empty point array required');
+    }
+    for (const [index, ptVal] of points.entries()) {
+      const pt = object(ptVal, `${path}.suspKinematicsSweep.${axle}[${index}]`);
+      finite(pt.bumpMm, `${path}.suspKinematicsSweep.${axle}[${index}].bumpMm`, undefined, 'E_BAD_MESSAGE');
+      if (pt.motionRatio !== null) {
+        finite(pt.motionRatio, `${path}.suspKinematicsSweep.${axle}[${index}].motionRatio`, undefined, 'E_BAD_MESSAGE');
+      }
+      finite(pt.camberDeltaDeg, `${path}.suspKinematicsSweep.${axle}[${index}].camberDeltaDeg`, undefined, 'E_BAD_MESSAGE');
+      finite(pt.bumpSteerDeg, `${path}.suspKinematicsSweep.${axle}[${index}].bumpSteerDeg`, undefined, 'E_BAD_MESSAGE');
+      boolean(pt.ok, `${path}.suspKinematicsSweep.${axle}[${index}].ok`, 'E_BAD_MESSAGE');
+    }
+  }
+  return value as StaticFeatures;
+}
+
 export function validateBackendReady(value: unknown, expected?: {
   sessionId: string; epoch: number; transport?: 'shared' | 'transferable';
 }): BackendReady {
   const record = object(value, 'ready');
   required(record, ['protocolVersion', 'sessionId', 'epoch', 'backend', 'transport', 'capabilities',
     'config', 'revisions', 'physicsConfigHash', 'experimentConfigHash', 'effectiveStep',
-    'inputEventSeq', 'warnings'], 'ready');
+    'inputEventSeq', 'staticFeatures', 'warnings'], 'ready');
   if (record.protocolVersion !== 5) fail('E_PROTOCOL_VERSION', 'ready.protocolVersion', '5 required');
   string(record.sessionId, 'ready.sessionId');
   integer(record.epoch, 'ready.epoch', 1);
@@ -330,6 +386,7 @@ export function validateBackendReady(value: unknown, expected?: {
   hash(record.physicsConfigHash, 'ready.physicsConfigHash');
   hash(record.experimentConfigHash, 'ready.experimentConfigHash');
   if (record.effectiveStep !== 0 || record.inputEventSeq !== 0) fail('E_BAD_MESSAGE', 'ready', 'zero initial counters required');
+  validateStaticFeatures(record.staticFeatures, 'ready.staticFeatures');
   warnings(record.warnings);
   return value as BackendReady;
 }
@@ -377,6 +434,7 @@ export function validateCommandAck(value: unknown, expected?: {
     validateRigConfig(config.config);
     hash(config.physicsConfigHash, 'ack.physicsConfigHash');
     hash(config.experimentConfigHash, 'ack.experimentConfigHash');
+    validateStaticFeatures(config.staticFeatures, 'ack.staticFeatures');
   }
   if (record.command === 'input') {
     const input = value as InputAck;
@@ -612,6 +670,158 @@ export function validateOpenReplayRequest(value: unknown): OpenReplayRequest {
   return value as OpenReplayRequest;
 }
 
+export function validateExportReplayOptions(value?: unknown): ExportReplayOptions {
+  if (value === undefined) return {};
+  const record = object(value, 'replayExport');
+  if (record.format !== undefined) {
+    enumeration(record.format, ['fs01replay', 'csv'], 'replayExport.format', 'E_BAD_MESSAGE');
+  }
+  if (record.compression !== undefined) {
+    enumeration(record.compression, ['none', 'gzip'], 'replayExport.compression', 'E_BAD_MESSAGE');
+  }
+  if (record.source !== undefined) {
+    enumeration(record.source, ['live-ring', 'active-replay'], 'replayExport.source', 'E_BAD_MESSAGE');
+  }
+  if (record.source === 'active-replay') {
+    string(record.replaySessionId, 'replayExport.replaySessionId');
+  } else if (record.replaySessionId !== undefined && record.replaySessionId !== null) {
+    string(record.replaySessionId, 'replayExport.replaySessionId');
+  }
+  return value as ExportReplayOptions;
+}
+
+export function validateReplayExportResult(value: unknown): ReplayExportResult {
+  const record = object(value, 'replayExportResult');
+  required(record, [
+    'format', 'compression', 'mimeType', 'suggestedFileName', 'byteLength',
+    'sampleCount', 'physicsConfigHash', 'experimentConfigHash', 'data',
+  ], 'replayExportResult');
+  const format = enumeration(record.format, ['fs01replay', 'csv'], 'replayExportResult.format', 'E_BAD_MESSAGE');
+  const compression = enumeration(record.compression, ['none', 'gzip'], 'replayExportResult.compression', 'E_BAD_MESSAGE');
+  if (format === 'csv' && compression !== 'none') {
+    fail('E_BAD_MESSAGE', 'replayExportResult.compression', 'csv export must use compression=none');
+  }
+  string(record.mimeType, 'replayExportResult.mimeType');
+  string(record.suggestedFileName, 'replayExportResult.suggestedFileName');
+  if (!(record.data instanceof ArrayBuffer)) {
+    fail('E_BUFFER_DETACHED', 'replayExportResult.data', 'ArrayBuffer required');
+  }
+  const byteLength = integer(record.byteLength, 'replayExportResult.byteLength', 0);
+  if (record.data.byteLength !== byteLength) {
+    fail('E_BUFFER_DETACHED', 'replayExportResult.byteLength', 'byteLength mismatch');
+  }
+  const sampleCount = integer(record.sampleCount, 'replayExportResult.sampleCount', 1);
+  if (sampleCount > 6000) fail('E_BAD_MESSAGE', 'replayExportResult.sampleCount', '<=6000 required');
+  hash(record.physicsConfigHash, 'replayExportResult.physicsConfigHash');
+  hash(record.experimentConfigHash, 'replayExportResult.experimentConfigHash');
+  return value as ReplayExportResult;
+}
+
+export function validateReplaySeriesData(value: unknown): ReplaySeriesData {
+  const record = object(value, 'replaySeries');
+  required(record, [
+    'replaySessionId', 'source', 'stepHz', 'sampleHz', 'sampleCount', 'stride',
+    'physicsConfigHash', 'experimentConfigHash', 'initialInput', 'inputEvents',
+    'summary', 'words',
+  ], 'replaySeries');
+  string(record.replaySessionId, 'replaySeries.replaySessionId');
+  enumeration(record.source, ['live-ring', 'fs01replay'], 'replaySeries.source', 'E_BAD_MESSAGE');
+  if (![500, 1000, 2000].includes(record.stepHz as number)) {
+    fail('E_BAD_MESSAGE', 'replaySeries.stepHz', '500/1000/2000 required');
+  }
+  if (record.sampleHz !== 100) fail('E_BAD_MESSAGE', 'replaySeries.sampleHz', '100 required');
+  const sampleCount = integer(record.sampleCount, 'replaySeries.sampleCount', 1);
+  if (sampleCount > 6000) fail('E_BAD_MESSAGE', 'replaySeries.sampleCount', '<=6000 required');
+  if (record.stride !== TELEMETRY_SAMPLE_WORD_COUNT) {
+    fail('E_BAD_MESSAGE', 'replaySeries.stride', `${TELEMETRY_SAMPLE_WORD_COUNT} required`);
+  }
+  hash(record.physicsConfigHash, 'replaySeries.physicsConfigHash');
+  hash(record.experimentConfigHash, 'replaySeries.experimentConfigHash');
+  validateInput(record.initialInput);
+  if (!Array.isArray(record.inputEvents)) {
+    fail('E_BAD_MESSAGE', 'replaySeries.inputEvents', 'array required');
+  }
+  for (const [index, evVal] of record.inputEvents.entries()) {
+    const ev = object(evVal, `replaySeries.inputEvents[${index}]`);
+    integer(ev.segment, `replaySeries.inputEvents[${index}].segment`);
+    integer(ev.effectiveStep, `replaySeries.inputEvents[${index}].effectiveStep`);
+    integer(ev.eventSeq, `replaySeries.inputEvents[${index}].eventSeq`, 1);
+    enumeration(ev.kind, ['input', 'stopExcitation', 'reset', 'resetLoop', 'trimApply'],
+      `replaySeries.inputEvents[${index}].kind`, 'E_BAD_MESSAGE');
+    validateInput(ev.resultingInput);
+    if (ev.trim !== null) validateTrimResult(ev.trim);
+  }
+  if (record.summary !== null) object(record.summary, 'replaySeries.summary');
+  if (!(record.words instanceof ArrayBuffer)
+      || record.words.byteLength !== sampleCount * TELEMETRY_SAMPLE_BYTE_LENGTH) {
+    fail('E_BUFFER_DETACHED', 'replaySeries.words',
+      `ArrayBuffer of ${sampleCount * TELEMETRY_SAMPLE_BYTE_LENGTH} bytes required`);
+  }
+  return value as ReplaySeriesData;
+}
+
+export function validateSelfTestExpected(value?: unknown): SelfTestExpected {
+  if (value === undefined) return {};
+  const record = object(value, 'selfTests.expected');
+  if (record.revisions !== undefined) {
+    validateRevisionToken(record.revisions, 'selfTests.expected.revisions');
+  }
+  if (record.physicsConfigHash !== undefined) {
+    hash(record.physicsConfigHash, 'selfTests.expected.physicsConfigHash');
+  }
+  return value as SelfTestExpected;
+}
+
+export function validateSelfTestReport(value: unknown): SelfTestReport {
+  const record = object(value, 'selfTestReport');
+  required(record, [
+    'revisions', 'physicsConfigHash', 'total', 'passed', 'allPass',
+    'staticCount', 'dynamicCount', 'durationMs', 'tests',
+  ], 'selfTestReport');
+  validateRevisionToken(record.revisions, 'selfTestReport.revisions');
+  hash(record.physicsConfigHash, 'selfTestReport.physicsConfigHash');
+  if (record.total !== 30) fail('E_BAD_MESSAGE', 'selfTestReport.total', '30 required');
+  if (record.staticCount !== 14) fail('E_BAD_MESSAGE', 'selfTestReport.staticCount', '14 required');
+  if (record.dynamicCount !== 16) fail('E_BAD_MESSAGE', 'selfTestReport.dynamicCount', '16 required');
+  const passed = integer(record.passed, 'selfTestReport.passed', 0);
+  if (passed > 30) fail('E_BAD_MESSAGE', 'selfTestReport.passed', '<=30 required');
+  const allPass = boolean(record.allPass, 'selfTestReport.allPass', 'E_BAD_MESSAGE');
+  if (allPass !== (passed === 30)) fail('E_BAD_MESSAGE', 'selfTestReport.allPass', 'must equal passed === 30');
+  finite(record.durationMs, 'selfTestReport.durationMs', [0, Number.MAX_SAFE_INTEGER], 'E_BAD_MESSAGE');
+  if (!Array.isArray(record.tests) || record.tests.length !== 30) {
+    fail('E_BAD_MESSAGE', 'selfTestReport.tests', '30 items required');
+  }
+  let okCount = 0;
+  for (const [index, itemVal] of record.tests.entries()) {
+    const item = object(itemVal, `selfTestReport.tests[${index}]`);
+    string(item.id, `selfTestReport.tests[${index}].id`);
+    const expectedGroup = index < 14 ? 'static' : 'dynamic';
+    if (item.group !== expectedGroup) {
+      fail('E_BAD_MESSAGE', `selfTestReport.tests[${index}].group`, `${expectedGroup} required`);
+    }
+    string(item.name, `selfTestReport.tests[${index}].name`);
+    if (boolean(item.ok, `selfTestReport.tests[${index}].ok`, 'E_BAD_MESSAGE')) okCount += 1;
+  }
+  if (okCount !== passed) fail('E_BAD_MESSAGE', 'selfTestReport.passed', 'passed count mismatch');
+  return value as SelfTestReport;
+}
+
+export function validateTelemetrySamplesPayload(value: unknown): TelemetrySamplesPayload {
+  const record = object(value, 'telemetrySamples');
+  required(record, ['experimentConfigHash', 'segment', 'sampleCount', 'reset', 'words'], 'telemetrySamples');
+  hash(record.experimentConfigHash, 'telemetrySamples.experimentConfigHash');
+  integer(record.segment, 'telemetrySamples.segment');
+  const sampleCount = integer(record.sampleCount, 'telemetrySamples.sampleCount');
+  if (sampleCount > 6000) fail('E_BAD_MESSAGE', 'telemetrySamples.sampleCount', '<=6000 required');
+  boolean(record.reset, 'telemetrySamples.reset', 'E_BAD_MESSAGE');
+  if (!(record.words instanceof ArrayBuffer)
+      || record.words.byteLength !== sampleCount * TELEMETRY_SAMPLE_BYTE_LENGTH) {
+    fail('E_BUFFER_DETACHED', 'telemetrySamples.words',
+      `ArrayBuffer of ${sampleCount * TELEMETRY_SAMPLE_BYTE_LENGTH} bytes required`);
+  }
+  return value as TelemetrySamplesPayload;
+}
+
 export function validateSweepCellApplyRequest(value: unknown): SweepCellApplyRequest {
   const record = object(value, 'sweepApply');
   string(record.runId, 'sweepApply.runId');
@@ -619,8 +829,12 @@ export function validateSweepCellApplyRequest(value: unknown): SweepCellApplyReq
   const expected = object(record.expected, 'sweepApply.expected');
   validateRevisionToken(expected.revisions, 'sweepApply.expected.revisions');
   hash(expected.physicsConfigHash, 'sweepApply.expected.physicsConfigHash');
-  hash(expected.experimentConfigHash, 'sweepApply.expected.experimentConfigHash');
-  integer(expected.inputEventSeq, 'sweepApply.expected.inputEventSeq');
+  if (expected.experimentConfigHash !== undefined) {
+    hash(expected.experimentConfigHash, 'sweepApply.expected.experimentConfigHash');
+  }
+  if (expected.inputEventSeq !== undefined) {
+    integer(expected.inputEventSeq, 'sweepApply.expected.inputEventSeq');
+  }
   return value as SweepCellApplyRequest;
 }
 

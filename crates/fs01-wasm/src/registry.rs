@@ -27,18 +27,38 @@ fn borrow_err() -> ApiError {
     ApiError::msg("E_INTERNAL", "registry borrow conflict")
 }
 
-fn with_registry<R>(f: impl FnOnce(&Registry) -> ApiResult<R>) -> ApiResult<R> {
+#[inline(never)]
+fn with_registry_dyn(f: &mut dyn FnMut(&Registry)) -> ApiResult<()> {
     REGISTRY.with(|registry| {
         let guard = registry.try_borrow().map_err(|_| borrow_err())?;
-        f(&guard)
+        f(&guard);
+        Ok(())
     })
 }
 
-fn with_registry_mut<R>(f: impl FnOnce(&mut Registry) -> ApiResult<R>) -> ApiResult<R> {
+#[inline(never)]
+fn with_registry_mut_dyn(f: &mut dyn FnMut(&mut Registry)) -> ApiResult<()> {
     REGISTRY.with(|registry| {
         let mut guard = registry.try_borrow_mut().map_err(|_| borrow_err())?;
-        f(&mut guard)
+        f(&mut guard);
+        Ok(())
     })
+}
+
+fn with_registry<R>(mut f: impl FnMut(&Registry) -> ApiResult<R>) -> ApiResult<R> {
+    let mut out: Option<ApiResult<R>> = None;
+    with_registry_dyn(&mut |registry| {
+        out = Some(f(registry));
+    })?;
+    out.unwrap_or_else(|| Err(borrow_err()))
+}
+
+fn with_registry_mut<R>(mut f: impl FnMut(&mut Registry) -> ApiResult<R>) -> ApiResult<R> {
+    let mut out: Option<ApiResult<R>> = None;
+    with_registry_mut_dyn(&mut |registry| {
+        out = Some(f(registry));
+    })?;
+    out.unwrap_or_else(|| Err(borrow_err()))
 }
 
 #[inline(never)]
@@ -114,34 +134,156 @@ pub fn create_instance_with_replay(
     seed: u64,
     record_replay: bool,
 ) -> ApiResult<u32> {
-    let instance = SimInstance::from_json_with_replay(config_json, step_hz, seed, record_replay)?;
+    let mut instance = Some(Box::new(SimInstance::from_json_with_replay(
+        config_json,
+        step_hz,
+        seed,
+        record_replay,
+    )?));
     with_registry_mut(|registry| {
         ensure_initialized(registry);
         let mut handle = allocate_handle();
         while registry.instances.iter().any(|(id, _)| *id == handle) {
             handle = allocate_handle();
         }
-        registry.instances.push((handle, Box::new(instance)));
+        if let Some(inst) = instance.take() {
+            registry.instances.push((handle, inst));
+        }
         Ok(handle)
     })
 }
 
+#[inline(never)]
+fn with_instance_dyn(handle: u32, f: &mut dyn FnMut(&SimInstance) -> ApiResult<()>) -> ApiResult<()> {
+    let mut err: Option<ApiError> = None;
+    with_registry_dyn(&mut |registry| match find_instance(&registry.instances, handle) {
+        Ok(inst) => {
+            if let Err(e) = f(inst) {
+                err = Some(e);
+            }
+        }
+        Err(e) => err = Some(e),
+    })?;
+    match err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+#[inline(never)]
+fn with_instance_mut_dyn(
+    handle: u32,
+    f: &mut dyn FnMut(&mut SimInstance) -> ApiResult<()>,
+) -> ApiResult<()> {
+    let mut err: Option<ApiError> = None;
+    with_registry_mut_dyn(
+        &mut |registry| match find_instance_mut(&mut registry.instances, handle) {
+            Ok(inst) => {
+                if let Err(e) = f(inst) {
+                    err = Some(e);
+                }
+            }
+            Err(e) => err = Some(e),
+        },
+    )?;
+    match err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn with_instance<T>(
     handle: u32,
-    operation: impl FnOnce(&SimInstance) -> ApiResult<T>,
+    mut operation: impl FnMut(&SimInstance) -> ApiResult<T>,
 ) -> ApiResult<T> {
-    with_registry(|registry| operation(find_instance(&registry.instances, handle)?))
+    let mut out: Option<T> = None;
+    with_instance_dyn(handle, &mut |inst| {
+        out = Some(operation(inst)?);
+        Ok(())
+    })?;
+    out.ok_or_else(borrow_err)
 }
 
 pub(crate) fn with_instance_mut<T>(
     handle: u32,
-    operation: impl FnOnce(&mut SimInstance) -> ApiResult<T>,
+    mut operation: impl FnMut(&mut SimInstance) -> ApiResult<T>,
 ) -> ApiResult<T> {
-    with_registry_mut(|registry| operation(find_instance_mut(&mut registry.instances, handle)?))
+    let mut out: Option<T> = None;
+    with_instance_mut_dyn(handle, &mut |inst| {
+        out = Some(operation(inst)?);
+        Ok(())
+    })?;
+    out.ok_or_else(borrow_err)
 }
 
 pub fn instance_info(handle: u32) -> ApiResult<String> {
     call_ref_str(handle, SimInstance::info_json)
+}
+
+fn static_features_with_handle(instance: &SimInstance, _handle: u32) -> String {
+    instance.static_features_json()
+}
+
+pub fn static_features(handle: u32) -> ApiResult<String> {
+    call_ref_str(handle, static_features_with_handle)
+}
+
+#[inline(never)]
+fn call_ref_u32(handle: u32, f: fn(&SimInstance) -> u32) -> ApiResult<u32> {
+    with_instance(handle, |instance| Ok(f(instance)))
+}
+
+#[inline(never)]
+fn call_ref_str_opt(
+    handle: u32,
+    arg: Option<&str>,
+    f: fn(&SimInstance, Option<&str>) -> ApiResult<String>,
+) -> ApiResult<String> {
+    with_instance(handle, |instance| f(instance, arg))
+}
+
+#[inline(never)]
+pub fn run_self_tests(handle: u32, expected_json: Option<&str>) -> ApiResult<String> {
+    call_ref_str_opt(handle, expected_json, SimInstance::run_self_tests)
+}
+
+pub fn pending_telemetry_sample_count(handle: u32) -> ApiResult<u32> {
+    call_ref_u32(handle, SimInstance::pending_telemetry_sample_count)
+}
+
+pub fn live_sample_count(handle: u32) -> ApiResult<u32> {
+    call_ref_u32(handle, SimInstance::live_sample_count)
+}
+
+#[inline(never)]
+pub fn drain_telemetry_samples(handle: u32, out: &mut [f64]) -> ApiResult<u32> {
+    with_instance_mut(handle, |instance| instance.drain_telemetry_samples(out))
+}
+
+#[inline(never)]
+pub fn export_replay(handle: u32, options_json: Option<&str>) -> ApiResult<Vec<u8>> {
+    with_instance(handle, |instance| instance.export_replay(options_json))
+}
+
+#[inline(never)]
+pub fn open_replay_bytes(handle: u32, request_json: &str, bytes: &[u8]) -> ApiResult<String> {
+    with_instance_mut(handle, |instance| instance.open_replay_bytes(request_json, bytes))
+}
+
+#[inline(never)]
+pub fn replay_sample_count(handle: u32, replay_session_id: &str) -> ApiResult<u32> {
+    with_instance(handle, |instance| instance.replay_sample_count(replay_session_id))
+}
+
+#[inline(never)]
+pub fn read_replay_series(
+    handle: u32,
+    replay_session_id: &str,
+    out_words: &mut [f64],
+) -> ApiResult<String> {
+    with_instance_mut(handle, |instance| {
+        instance.read_replay_series(replay_session_id, out_words)
+    })
 }
 
 #[inline(never)]

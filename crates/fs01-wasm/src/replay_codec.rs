@@ -1,0 +1,1914 @@
+//! Compact FS01RPL5 deterministic CBOR encoder/decoder and §9.4 validation.
+//! Uses zero-drop-glue error flags (`u8`) internally to keep wasm32 binary tiny.
+
+use fs01_math::{Quat, Vec3};
+use fs01_physics::{
+    config::{
+        ChassisPreset, ConditionV3, ExcitationKind, ExcitationParams, ExcitationSide,
+        ExcitationSpec, ImpulseKind, InputV3, LoopMode, Regime, RigConfigV3, SetupV3, SpecV3,
+        TireCompound, Venue, ViewV3,
+    },
+    dynamics::{
+        ContactBranch, ContactMode, ContactReason, DriverInput, Flags, Scheduler, Sim, TrimRuntime,
+    },
+    excitation::{self, ExcitationCategory, ExcitationRuntime, ImpulseState},
+    json_lite::JsonWriter,
+    replay::{
+        cbor_bool, cbor_kv_num, cbor_kv_nums, cbor_kv_text, cbor_len, cbor_number, cbor_text,
+        encode_condition, encode_input, encode_params, encode_setup, encode_spec,
+        experiment_config_hash, input_bits_eq, physics_config_hash, spec_bits_eq,
+        ExperimentIdentity, InputEventKind, InputTimelineEvent, ReplaySample, ReplaySnapshot,
+        RevisionToken, MAX_SAFE_SEED, REPLAY_CAPACITY,
+    },
+    suspension::CornerSeed,
+    trim::{TrimAero, TrimControl, TrimLabel, TrimReason, TrimResult, TrimState},
+    wire, Axle,
+};
+
+use crate::{
+    frame::{
+        write_frame_words_into, CORE_FRAME_BYTES, CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_BYTES,
+        EXTENSION_FRAME_SCALAR_COUNT,
+    },
+    instance::{new_boxed_eval, new_boxed_sim, ApiError, ApiResult},
+};
+
+pub const FS01RPL5_MAGIC: &[u8; 8] = b"FS01RPL5";
+const CONTRACT_ID: &str = "fs01.contracts.v5-nextgen";
+const THERMAL_MODEL: &str = "brake-disc-v1";
+
+const ERR_NONE: u8 = 0;
+const ERR_SNAP: u8 = 1;
+const ERR_INCOMPAT: u8 = 2;
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn hash_hex_buf(hash: &[u8; 32]) -> [u8; 64] {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = [0_u8; 64];
+    for i in 0..32 {
+        out[i * 2] = HEX[(hash[i] >> 4) as usize];
+        out[i * 2 + 1] = HEX[(hash[i] & 0x0f) as usize];
+    }
+    out
+}
+
+fn hex_str(buf: &[u8; 64]) -> &str {
+    core::str::from_utf8(buf).unwrap_or("")
+}
+
+pub struct DecodedReplayFile {
+    pub config: RigConfigV3,
+    pub identity: ExperimentIdentity,
+    pub initial_input: InputV3,
+    pub input_events: Vec<InputTimelineEvent>,
+    pub samples: Vec<ReplaySample>,
+    pub scratch_sim: Box<Sim>,
+}
+
+#[cold]
+#[inline(never)]
+fn invalid_snap() -> ApiError {
+    ApiError::msg("E_SNAPSHOT_INVALID", "invalid replay snapshot or CBOR payload")
+}
+
+#[cold]
+#[inline(never)]
+fn incompatible() -> ApiError {
+    ApiError::msg("E_REPLAY_INCOMPATIBLE", "incompatible replay file header or hash")
+}
+
+const fn event_kind_str(kind: InputEventKind) -> &'static str {
+    match kind {
+        InputEventKind::Input => "input",
+        InputEventKind::StopExcitation => "stopExcitation",
+        InputEventKind::Reset => "reset",
+        InputEventKind::ResetLoop => "resetLoop",
+        InputEventKind::TrimApply => "trimApply",
+    }
+}
+
+// ============================================================================
+// Zero-Drop-Glue CBOR Encoder
+// ============================================================================
+
+struct CborEnc {
+    out: Vec<u8>,
+    err: bool,
+}
+
+impl CborEnc {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            out: Vec::with_capacity(cap),
+            err: false,
+        }
+    }
+
+    fn fail(&mut self) {
+        self.err = true;
+    }
+
+    fn map(&mut self, n: usize) {
+        cbor_len(&mut self.out, 5, n);
+    }
+
+    fn arr(&mut self, n: usize) {
+        cbor_len(&mut self.out, 4, n);
+    }
+
+    fn text(&mut self, s: &str) {
+        cbor_text(&mut self.out, s);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_map(&mut self, k: &str, n: usize) {
+        self.text(k);
+        self.map(n);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_bools(&mut self, keys_csv: &str, vals: &[bool]) {
+        for (&v, k) in vals.iter().zip(keys_csv.as_bytes().split(|&b| b == b',')) {
+            cbor_len(&mut self.out, 3, k.len());
+            self.out.extend_from_slice(k);
+            cbor_bool(&mut self.out, v);
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_f64_le_bytes(&mut self, k: &str, words: &[f64]) {
+        self.text(k);
+        cbor_len(&mut self.out, 2, words.len() * 8);
+        for w in words {
+            self.out.extend_from_slice(&w.to_le_bytes());
+        }
+    }
+
+    fn null(&mut self) {
+        self.out.push(0xf6);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn num(&mut self, v: f64) {
+        if cbor_number(&mut self.out, v).is_err() {
+            self.fail();
+        }
+    }
+
+    fn kv_text(&mut self, k: &str, v: &str) {
+        cbor_kv_text(&mut self.out, k, v);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_opt_text(&mut self, k: &str, v: Option<&str>) {
+        self.text(k);
+        match v {
+            Some(s) => self.text(s),
+            None => self.null(),
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_bool(&mut self, k: &str, v: bool) {
+        self.text(k);
+        cbor_bool(&mut self.out, v);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_num(&mut self, k: &str, v: f64) {
+        if cbor_kv_num(&mut self.out, k, v).is_err() {
+            self.fail();
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_nums(&mut self, keys_csv: &str, vals: &[f64]) {
+        if cbor_kv_nums(&mut self.out, keys_csv, vals).is_err() {
+            self.fail();
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_opt_num(&mut self, k: &str, v: Option<f64>) {
+        self.text(k);
+        match v {
+            Some(n) => self.num(n),
+            None => self.null(),
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_arr(&mut self, k: &str, vals: &[f64]) {
+        self.text(k);
+        self.arr(vals.len());
+        for &v in vals {
+            self.num(v);
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn encode_trim(&mut self, trim: &TrimResult) {
+        self.map(17);
+        self.kv_num("achievedLatG", trim.achieved_lat_g);
+        self.kv_map("aero", 5);
+        self.kv_nums(
+            "downforceFrontEqN,downforceN,downforceRearEqN,dragN,xCoP",
+            &[
+                trim.aero.downforce_front_eq_n,
+                trim.aero.downforce_n,
+                trim.aero.downforce_rear_eq_n,
+                trim.aero.drag_n,
+                trim.aero.x_co_p,
+            ],
+        );
+        self.kv_bools("bottomed,feasible", &[trim.bottomed, trim.feasible]);
+        self.kv_num("iterations", f64::from(trim.iterations));
+        self.kv_opt_text(
+            "limitAxle",
+            trim.limit_axle.map(|a| match a {
+                Axle::Front => "front",
+                Axle::Rear => "rear",
+            }),
+        );
+        self.kv_text("limitLabel", trim.limit_label.as_str());
+        self.kv_num("maxLatG", trim.max_lat_g);
+        self.kv_opt_text("reason", trim.reason.map(TrimReason::as_str));
+        self.kv_text("regime", trim.regime.as_str());
+        // §9.4 permits TrimResult.residual == +Infinity.
+        self.text("residual");
+        if trim.residual.is_nan() || trim.residual == f64::NEG_INFINITY {
+            self.fail();
+        } else {
+            self.out.push(0xfb);
+            self.out.extend_from_slice(&trim.residual.to_bits().to_be_bytes());
+        }
+        self.kv_map("rideHeightMm", 2);
+        self.kv_nums(
+            "front,rear",
+            &[trim.ride_height_mm.front, trim.ride_height_mm.rear],
+        );
+        self.kv_nums(
+            "speedKph,targetLatG,turnRadiusM",
+            &[trim.speed_kph, trim.target_lat_g, trim.turn_radius_m],
+        );
+        self.kv_map("u0", 4);
+        self.kv_nums(
+            "brake,rackShift,steerDeg,throttle",
+            &[
+                trim.u0.brake,
+                trim.u0.rack_shift,
+                trim.u0.steer_deg,
+                trim.u0.throttle,
+            ],
+        );
+        self.kv_map("x0", 9);
+        self.kv_nums(
+            "betaDeg,betaRad,heave",
+            &[trim.x0.beta_deg, trim.x0.beta_rad, trim.x0.heave],
+        );
+        self.kv_arr("kappa", &trim.x0.kappa);
+        self.kv_nums("pitch,roll", &[trim.x0.pitch, trim.x0.roll]);
+        self.kv_arr("sigmaY", &trim.x0.sigma_y);
+        self.kv_arr("wheelOmega", &trim.x0.wheel_omega);
+        self.kv_num("yawRate", trim.x0.yaw_rate);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn encode_exc_runtime(&mut self, runtime: &ExcitationRuntime) {
+        let spec = runtime.spec;
+        let cat = match excitation::category(spec.kind) {
+            ExcitationCategory::Road => "road",
+            ExcitationCategory::Impulse => "impulse",
+            ExcitationCategory::Maneuver => "maneuver",
+        };
+        let meta = wire::excitation_preset_meta(spec.kind);
+        let lm = spec.loop_mode.as_str();
+        self.map(16);
+        self.kv_text("category", cat);
+        self.kv_num("cycleCount", f64::from(spec.cycle_count));
+        self.kv_opt_text("defaultRegime", meta.regime);
+        self.kv_bool("defaultSpeedHold", meta.speed_hold);
+        self.kv_num("defaultSpeedKph", meta.speed_kph);
+        self.kv_opt_text("defaultVenue", meta.venue);
+        self.kv_num("duration", spec.duration);
+        self.kv_map("initParams", 5);
+        self.kv_nums(
+            "cycleCount,duration",
+            &[f64::from(spec.cycle_count), spec.duration],
+        );
+        self.kv_bool("loop", spec.r#loop);
+        self.kv_text("loopMode", lm);
+        self.text("params");
+        if encode_params(&mut self.out, &spec.params).is_err() {
+            self.fail();
+        }
+        self.kv_text("kind", spec.kind.as_str());
+        self.kv_text("label", meta.label);
+        self.kv_bool("loop", spec.r#loop);
+        self.kv_text("loopMode", lm);
+        self.text("params");
+        if encode_params(&mut self.out, &spec.params).is_err() {
+            self.fail();
+        }
+        self.kv_nums(
+            "startTime,tailDuration",
+            &[spec.start_time, excitation::tail_duration(spec.kind)],
+        );
+        self.kv_bool("tailEntered", runtime.tail_entered);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn encode_snapshot(&mut self, snap: &ReplaySnapshot, phys_hex: &str, exp_hex: &str) {
+        let branch_str = match (snap.contact.mode, snap.contact.branch) {
+            (ContactMode::Hold, _) => "HOLD",
+            (ContactMode::Slip, ContactBranch::Tire) => "TIRE_DYNAMIC",
+            (ContactMode::Slip, ContactBranch::Parking) => "SLIP",
+        };
+        self.map(30);
+        self.kv_arr("brakeDiscTempC", &snap.brake_disc_temp_c);
+        self.kv_map("contact", 9);
+        self.kv_text("branch", branch_str);
+        self.kv_nums(
+            "changes,dwell,lastChangeStep",
+            &[
+                snap.contact.changes as f64,
+                snap.contact.dwell as f64,
+                snap.contact.last_change_step as f64,
+            ],
+        );
+        self.kv_text("mode", snap.contact.mode.as_str());
+        self.kv_opt_text("reason", snap.contact.reason.map(ContactReason::as_str));
+        self.kv_nums(
+            "since,slipSpeed,usage",
+            &[
+                snap.contact.since,
+                snap.contact.slip_speed,
+                snap.contact.usage,
+            ],
+        );
+        self.text("cornerRatio");
+        self.arr(4);
+        for ratio in snap.corner_ratio {
+            match ratio {
+                Some(v) => self.num(v),
+                None => self.null(),
+            }
+        }
+        self.text("cornerSeed");
+        self.arr(4);
+        for seed in snap.corner_seed {
+            match seed {
+                None => self.null(),
+                Some(s) => {
+                    self.map(4);
+                    self.kv_nums(
+                        "rockerAngle,spin,thL,thU",
+                        &[s.rocker_angle, s.spin, s.th_l, s.th_u],
+                    );
+                }
+            }
+        }
+        self.text("currentInput");
+        if encode_input(&mut self.out, &snap.current_input).is_err() {
+            self.fail();
+        }
+        self.kv_map("driverInput", 2);
+        self.kv_nums(
+            "brake,throttle",
+            &[snap.driver_input.brake, snap.driver_input.throttle],
+        );
+        self.text("excitation");
+        match snap.excitation.as_ref() {
+            Some(rt) => self.encode_exc_runtime(rt),
+            None => self.null(),
+        }
+        self.kv_text("experimentConfigHash", exp_hex);
+        self.kv_map("flags", 5);
+        self.kv_bools(
+            "boundary,finite,holding,recovered,sliding",
+            &[
+                snap.flags.boundary,
+                snap.flags.finite,
+                snap.flags.holding,
+                snap.flags.recovered,
+                snap.flags.sliding,
+            ],
+        );
+        self.kv_num("geometryRevision", snap.revisions.geometry_revision as f64);
+        self.text("impulse");
+        match snap.impulse.as_ref() {
+            Some(imp) => {
+                self.map(6);
+                self.kv_bool("atCg", imp.at_cg);
+                self.kv_arr("forceRoad", &imp.force_road);
+                self.kv_text("kind", imp.kind.as_str());
+                self.kv_text("label", imp.kind.as_str());
+                self.kv_arr("offset", &imp.offset);
+                self.kv_num("until", imp.until);
+            }
+            None => self.null(),
+        }
+        self.kv_num("inputEventSeq", snap.input_event_seq as f64);
+        self.kv_bool("maneuverAlteredSpeed", snap.maneuver_altered_speed);
+        self.kv_text("physicsConfigHash", phys_hex);
+        self.kv_map("previousVisual", 9);
+        let pv = snap.previous_visual;
+        self.kv_nums(
+            "qw,qx,qy,qz,time",
+            &[
+                pv.quaternion.w,
+                pv.quaternion.x,
+                pv.quaternion.y,
+                pv.quaternion.z,
+                pv.time,
+            ],
+        );
+        self.kv_arr("wheelAngle", &pv.wheel_angle);
+        self.kv_nums("x,y,z", &[pv.position.x, pv.position.y, pv.position.z]);
+        self.kv_num("rackShift", snap.rack_shift);
+        self.kv_opt_num("rackSlope", snap.rack_slope);
+        self.kv_arr("roadHeight", &snap.road_height);
+        self.kv_arr("roadVel", &snap.road_vel);
+        self.kv_map("scheduler", 9);
+        let sc = snap.scheduler;
+        self.kv_nums(
+            "accumulator,advanceCarry,droppedTime,lastAdvance,lastFrameDt,lastSubsteps,resetCount",
+            &[
+                sc.accumulator,
+                sc.advance_carry,
+                sc.dropped_time,
+                sc.last_advance,
+                sc.last_frame_dt,
+                sc.last_substeps as f64,
+                sc.reset_count as f64,
+            ],
+        );
+        self.kv_bool("running", sc.running);
+        self.kv_num("timeScale", sc.time_scale);
+        self.kv_num("setupRevision", snap.revisions.setup_revision as f64);
+        self.kv_bools(
+            "solverDegraded,solverFailed",
+            &[snap.solver_degraded, snap.solver_failed],
+        );
+        self.kv_num("solverFailureSteps", snap.solver_failure_steps as f64);
+        self.kv_map("state", 15);
+        let st = snap.state;
+        self.kv_nums(
+            "qw,qx,qy,qz,vx,vy,vz",
+            &[
+                st.quaternion.w,
+                st.quaternion.x,
+                st.quaternion.y,
+                st.quaternion.z,
+                st.velocity.x,
+                st.velocity.y,
+                st.velocity.z,
+            ],
+        );
+        self.kv_arr("wheelAngle", &st.wheel_angle);
+        self.kv_arr("wheelOmega", &st.wheel_omega);
+        self.kv_nums(
+            "wx,wy,wz,x,y,z",
+            &[
+                st.omega_body.x,
+                st.omega_body.y,
+                st.omega_body.z,
+                st.position.x,
+                st.position.y,
+                st.position.z,
+            ],
+        );
+        self.kv_nums(
+            "steerApplied,stepCount,t",
+            &[snap.steer_applied, snap.step_count as f64, snap.t],
+        );
+        self.kv_map("tireState", 2);
+        self.kv_arr("kappa", &snap.tire_state.kappa);
+        self.kv_arr("sigmaY", &snap.tire_state.sigma_y);
+        self.text("trim");
+        match snap.trim.as_ref() {
+            Some(t) => self.encode_trim(t),
+            None => self.null(),
+        }
+    }
+}
+
+/// Encodes any validated sample sequence (live ring or opened replay) into deterministic FS01RPL5 CBOR bytes.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[allow(clippy::too_many_arguments)]
+pub fn encode_replay_samples<'a>(
+    config: &RigConfigV3,
+    identity: ExperimentIdentity,
+    initial_input: &InputV3,
+    input_events: &[InputTimelineEvent],
+    initial_trim: Option<&TrimResult>,
+    sample_count: usize,
+    get_sample: &(dyn Fn(usize) -> Option<&'a ReplaySample> + 'a),
+    app_version: &str,
+    created_at: &str,
+) -> ApiResult<Vec<u8>> {
+    if sample_count == 0 || sample_count > REPLAY_CAPACITY {
+        return Err(invalid_snap());
+    }
+    let phys_buf = hash_hex_buf(&identity.physics_config_hash);
+    let exp_buf = hash_hex_buf(&identity.experiment_config_hash);
+    let phys_hex = hex_str(&phys_buf);
+    let exp_hex = hex_str(&exp_buf);
+
+    let source = config.to_flat_v08();
+    let mut scratch = new_boxed_sim(source);
+    let mut eval_box = new_boxed_eval();
+    let mut core_words = [0.0_f64; CORE_FRAME_SCALAR_COUNT];
+    let mut ext_words = [0.0_f64; EXTENSION_FRAME_SCALAR_COUNT];
+
+    let mut e = CborEnc::with_capacity(8 + 2048 + sample_count * 2600);
+    e.out.extend_from_slice(FS01RPL5_MAGIC);
+    e.map(16);
+    e.kv_text("appVersion", app_version);
+    e.kv_map("config", 3);
+    e.text("condition");
+    if encode_condition(&mut e.out, &config.condition).is_err() {
+        e.fail();
+    }
+    e.text("setup");
+    if encode_setup(&mut e.out, &config.setup).is_err() {
+        e.fail();
+    }
+    e.text("spec");
+    if encode_spec(&mut e.out, &config.spec).is_err() {
+        e.fail();
+    }
+    e.kv_text("contract", CONTRACT_ID);
+    e.kv_text("createdAt", created_at);
+    e.kv_text("experimentConfigHash", exp_hex);
+    e.kv_nums("formatMajor,formatMinor", &[1.0, 0.0]);
+    e.text("initialInput");
+    if encode_input(&mut e.out, initial_input).is_err() {
+        e.fail();
+    }
+    e.text("initialTrim");
+    match initial_trim {
+        Some(t) => e.encode_trim(t),
+        None => e.null(),
+    }
+    e.text("inputEvents");
+    e.arr(input_events.len());
+    for event in input_events {
+        e.map(6);
+        e.kv_nums(
+            "effectiveStep,eventSeq",
+            &[event.effective_step as f64, event.event_seq as f64],
+        );
+        e.kv_text("kind", event_kind_str(event.kind));
+        e.text("resultingInput");
+        if encode_input(&mut e.out, &event.resulting_input).is_err() {
+            e.fail();
+        }
+        e.kv_num("segment", f64::from(event.segment));
+        e.text("trim");
+        match event.trim.as_ref() {
+            Some(t) => e.encode_trim(t),
+            None => e.null(),
+        }
+    }
+    e.kv_text("physicsConfigHash", phys_hex);
+    e.kv_num("sampleHz", 100.0);
+    e.text("samples");
+    e.arr(sample_count);
+    for idx in 0..sample_count {
+        let Some(sample) = get_sample(idx) else {
+            return Err(invalid_snap());
+        };
+        sample.snapshot.restore_fields_into(&mut scratch);
+        scratch.capture_committed_into(&mut eval_box);
+        write_frame_words_into(
+            &scratch,
+            &eval_box,
+            sample.frame_seq,
+            sample.snapshot.revisions,
+            false,
+            &mut core_words,
+            &mut ext_words,
+        );
+        e.map(6);
+        e.kv_f64_le_bytes("core", &core_words);
+        e.kv_f64_le_bytes("extension", &ext_words);
+        e.kv_nums(
+            "frameSeq,ordinal,segment",
+            &[
+                sample.frame_seq as f64,
+                idx as f64,
+                f64::from(sample.segment),
+            ],
+        );
+        e.text("snapshot");
+        e.encode_snapshot(&sample.snapshot, phys_hex, exp_hex);
+    }
+    e.kv_nums("seed,stepHz", &[identity.seed as f64, f64::from(identity.step_hz)]);
+    e.kv_text("thermalModel", THERMAL_MODEL);
+    if e.err {
+        Err(invalid_snap())
+    } else {
+        Ok(e.out)
+    }
+}
+
+// ============================================================================
+// Zero-Drop-Glue Deterministic CBOR Reader & §9.4 Validator
+// ============================================================================
+
+struct CborReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    err: u8,
+}
+
+impl<'a> CborReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            pos: 0,
+            err: ERR_NONE,
+        }
+    }
+
+    fn fail(&mut self, code: u8) {
+        if self.err == ERR_NONE {
+            self.err = code;
+        }
+    }
+
+    fn finish(&self) -> ApiResult<()> {
+        match self.err {
+            ERR_NONE => Ok(()),
+            ERR_INCOMPAT => Err(incompatible()),
+            _ => Err(invalid_snap()),
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn take(&mut self, n: usize) -> &'a [u8] {
+        if self.err != ERR_NONE {
+            return &[];
+        }
+        match self.pos.checked_add(n) {
+            Some(end) if end <= self.data.len() => {
+                let s = &self.data[self.pos..end];
+                self.pos = end;
+                s
+            }
+            _ => {
+                self.fail(ERR_SNAP);
+                &[]
+            }
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn is_null(&mut self) -> bool {
+        if self.err != ERR_NONE {
+            return true;
+        }
+        match self.data.get(self.pos) {
+            Some(&0xf6) => {
+                self.pos += 1;
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.fail(ERR_SNAP);
+                true
+            }
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn read_len(&mut self, expected_major: u8) -> usize {
+        let b = self.take(1);
+        if b.is_empty() {
+            return 0;
+        }
+        let major = b[0] >> 5;
+        let ai = b[0] & 31;
+        if major != expected_major {
+            self.fail(ERR_SNAP);
+            return 0;
+        }
+        let len: u64 = match ai {
+            0..=23 => u64::from(ai),
+            24 => self.take(1).first().map_or(0, |&v| u64::from(v)),
+            25 => {
+                let s = self.take(2);
+                if s.len() == 2 {
+                    u64::from(u16::from_be_bytes([s[0], s[1]]))
+                } else {
+                    0
+                }
+            }
+            26 => {
+                let s = self.take(4);
+                if s.len() == 4 {
+                    u64::from(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+                } else {
+                    0
+                }
+            }
+            27 => {
+                let s = self.take(8);
+                if s.len() == 8 {
+                    u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
+                } else {
+                    0
+                }
+            }
+            _ => {
+                self.fail(ERR_SNAP);
+                0
+            }
+        };
+        match usize::try_from(len) {
+            Ok(v) => v,
+            Err(_) => {
+                self.fail(ERR_SNAP);
+                0
+            }
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn map_len(&mut self, expected: usize) {
+        if self.read_len(5) != expected {
+            self.fail(ERR_SNAP);
+        }
+    }
+
+    fn arr_len(&mut self) -> usize {
+        self.read_len(4)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn text(&mut self) -> &'a str {
+        let len = self.read_len(3);
+        let bytes = self.take(len);
+        match core::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                self.fail(ERR_SNAP);
+                ""
+            }
+        }
+    }
+
+    fn bytes(&mut self) -> &'a [u8] {
+        let len = self.read_len(2);
+        self.take(len)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn expect_key_bytes(&mut self, key: &[u8]) {
+        let len = self.read_len(3);
+        let got = self.take(len);
+        if got != key {
+            self.fail(ERR_SNAP);
+        }
+    }
+
+    fn expect_key(&mut self, key: &str) {
+        self.expect_key_bytes(key.as_bytes());
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn expect_map(&mut self, key: &str, expected: usize) {
+        self.expect_key(key);
+        self.map_len(expected);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn bool(&mut self) -> bool {
+        let b = self.take(1);
+        match b.first() {
+            Some(&0xf4) => false,
+            Some(&0xf5) => true,
+            _ => {
+                self.fail(ERR_SNAP);
+                false
+            }
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn f64_raw(&mut self, allow_pos_inf: bool) -> f64 {
+        let h = self.take(1);
+        if h.first() != Some(&0xfb) {
+            self.fail(ERR_SNAP);
+            return 0.0;
+        }
+        let s = self.take(8);
+        if s.len() != 8 {
+            return 0.0;
+        }
+        let v = f64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]);
+        if v.is_nan() || v == f64::NEG_INFINITY || (!allow_pos_inf && !v.is_finite()) {
+            self.fail(ERR_SNAP);
+            return 0.0;
+        }
+        v
+    }
+
+    fn f64(&mut self) -> f64 {
+        self.f64_raw(false)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn to_u64(&mut self, v: f64) -> u64 {
+        if v < 0.0 || v.fract() != 0.0 || v > MAX_SAFE_SEED as f64 {
+            self.fail(ERR_SNAP);
+            return 0;
+        }
+        v as u64
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn to_u32(&mut self, v: f64) -> u32 {
+        match u32::try_from(self.to_u64(v)) {
+            Ok(n) => n,
+            Err(_) => {
+                self.fail(ERR_SNAP);
+                0
+            }
+        }
+    }
+
+    fn to_usize(&mut self, v: f64) -> usize {
+        self.to_u32(v) as usize
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_f64(&mut self, k: &str) -> f64 {
+        self.expect_key(k);
+        self.f64()
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_bool(&mut self, k: &str) -> bool {
+        self.expect_key(k);
+        self.bool()
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_text(&mut self, k: &str) -> &'a str {
+        self.expect_key(k);
+        self.text()
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_opt_text(&mut self, k: &str) -> Option<&'a str> {
+        self.expect_key(k);
+        if self.is_null() {
+            None
+        } else {
+            Some(self.text())
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_opt_f64(&mut self, k: &str) -> Option<f64> {
+        self.expect_key(k);
+        if self.is_null() {
+            None
+        } else {
+            Some(self.f64())
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_f64s(&mut self, keys_csv: &str, out: &mut [f64]) {
+        for (slot, k) in out.iter_mut().zip(keys_csv.as_bytes().split(|&b| b == b',')) {
+            self.expect_key_bytes(k);
+            *slot = self.f64();
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_bools(&mut self, keys_csv: &str, out: &mut [bool]) {
+        for (slot, k) in out.iter_mut().zip(keys_csv.as_bytes().split(|&b| b == b',')) {
+            self.expect_key_bytes(k);
+            *slot = self.bool();
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn kv_arr(&mut self, k: &str, out: &mut [f64]) {
+        self.expect_key(k);
+        if self.arr_len() != out.len() {
+            self.fail(ERR_SNAP);
+            return;
+        }
+        for slot in out {
+            *slot = self.f64();
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn skip_val(&mut self) {
+        let h = self.take(1);
+        if h.is_empty() {
+            return;
+        }
+        let major = h[0] >> 5;
+        let ai = h[0] & 31;
+        if major == 7 {
+            match ai {
+                20..=22 => {}
+                27 => {
+                    let _ = self.take(8);
+                }
+                _ => self.fail(ERR_SNAP),
+            }
+            return;
+        }
+        self.pos -= 1;
+        let n = self.read_len(major);
+        match major {
+            0 | 1 => {}
+            2 | 3 => {
+                let _ = self.take(n);
+            }
+            4 => {
+                for _ in 0..n {
+                    self.skip_val();
+                    if self.err != ERR_NONE {
+                        break;
+                    }
+                }
+            }
+            5 => {
+                for _ in 0..n {
+                    self.skip_val();
+                    self.skip_val();
+                    if self.err != ERR_NONE {
+                        break;
+                    }
+                }
+            }
+            _ => self.fail(ERR_SNAP),
+        }
+    }
+
+    fn parse_enum<T: Copy>(&mut self, opt: Option<T>, fallback: T) -> T {
+        match opt {
+            Some(v) => v,
+            None => {
+                self.fail(ERR_SNAP);
+                fallback
+            }
+        }
+    }
+}
+
+fn lookup_str<T: Copy>(s: &str, table: &[(&str, T)]) -> Option<T> {
+    for &(k, v) in table {
+        if s == k {
+            return Some(v);
+        }
+    }
+    None
+}
+
+fn parse_trim_reason(s: &str) -> Option<TrimReason> {
+    lookup_str(
+        s,
+        &[
+            ("power", TrimReason::Power),
+            ("traction", TrimReason::Traction),
+            ("grip", TrimReason::Grip),
+            ("steer", TrimReason::Steer),
+            ("lift", TrimReason::Lift),
+            ("speed", TrimReason::Speed),
+            ("unsupported", TrimReason::Unsupported),
+            ("residual", TrimReason::Residual),
+        ],
+    )
+}
+
+fn parse_contact_reason(s: &str) -> Option<ContactReason> {
+    lookup_str(
+        s,
+        &[
+            ("speed", ContactReason::Speed),
+            ("yaw", ContactReason::Yaw),
+            ("slip", ContactReason::Slip),
+            ("drive", ContactReason::Drive),
+            ("wheel", ContactReason::Wheel),
+            ("lift", ContactReason::Lift),
+            ("demand", ContactReason::Demand),
+            ("cruise", ContactReason::Cruise),
+            ("corner", ContactReason::Corner),
+        ],
+    )
+}
+
+fn parse_event_kind(s: &str) -> Option<InputEventKind> {
+    lookup_str(
+        s,
+        &[
+            ("input", InputEventKind::Input),
+            ("stopExcitation", InputEventKind::StopExcitation),
+            ("reset", InputEventKind::Reset),
+            ("resetLoop", InputEventKind::ResetLoop),
+            ("trimApply", InputEventKind::TrimApply),
+        ],
+    )
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_spec(r: &mut CborReader<'_>) -> SpecV3 {
+    r.map_len(13);
+    let mut a = [0.0; 2];
+    r.kv_f64s("aeroRefCdA,aeroRefClA", &mut a);
+    let cp_s = r.kv_text("chassisPreset");
+    let chassis_preset = r.parse_enum(ChassisPreset::from_str(cp_s), ChassisPreset::Modern);
+    let mut b = [0.0; 10];
+    r.kv_f64s(
+        "dryMass,inertiaScale,maxBrakeTorque,maxDriveTorque,tireWidthF,tireWidthR,trackFront,trackRear,wheelRadius,wheelbase",
+        &mut b,
+    );
+    SpecV3 {
+        chassis_preset,
+        wheelbase: b[9],
+        track_front: b[6],
+        track_rear: b[7],
+        wheel_radius: b[8],
+        tire_width_f: b[4],
+        tire_width_r: b[5],
+        dry_mass: b[0],
+        inertia_scale: b[1],
+        max_drive_torque: b[3],
+        max_brake_torque: b[2],
+        aero_ref_cl_a: a[1],
+        aero_ref_cd_a: a[0],
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_setup(r: &mut CborReader<'_>) -> SetupV3 {
+    r.map_len(18);
+    let mut a = [0.0; 15];
+    r.kv_f64s(
+        "aeroBalance,aeroLevel,arbFront,arbRear,brakeBias,bumpStopGapF,bumpStopGapR,cgHeight,cgLateral,dampingF,dampingR,frontWeightPct,fuelMass,rideHeightF,rideHeightR",
+        &mut a,
+    );
+    let tc_s = r.kv_text("tireCompound");
+    let tire_compound = r.parse_enum(TireCompound::from_str(tc_s), TireCompound::C3);
+    let mut b = [0.0; 2];
+    r.kv_f64s("wheelRateF,wheelRateR", &mut b);
+    SetupV3 {
+        fuel_mass: a[12],
+        front_weight_pct: a[11],
+        cg_height: a[7],
+        cg_lateral: a[8],
+        wheel_rate_f: b[0],
+        wheel_rate_r: b[1],
+        damping_f: a[9],
+        damping_r: a[10],
+        arb_front: a[2],
+        arb_rear: a[3],
+        ride_height_f: a[13],
+        ride_height_r: a[14],
+        bump_stop_gap_f: a[5],
+        bump_stop_gap_r: a[6],
+        brake_bias: a[4],
+        aero_level: a[1],
+        aero_balance: a[0],
+        tire_compound,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_condition(r: &mut CborReader<'_>) -> ConditionV3 {
+    r.map_len(9);
+    let bank = r.kv_f64("bank");
+    let reg_s = r.kv_text("regime");
+    let regime = r.parse_enum(Regime::from_str(reg_s), Regime::Static);
+    let slope = r.kv_f64("slope");
+    let speed_hold = r.kv_bool("speedHold");
+    let mut a = [0.0; 4];
+    r.kv_f64s("speedKph,surfaceGrip,targetLatG,turnRadiusM", &mut a);
+    let ven_s = r.kv_text("venue");
+    let venue = r.parse_enum(Venue::from_str(ven_s), Venue::Rig);
+    ConditionV3 {
+        venue,
+        regime,
+        speed_kph: a[0],
+        speed_hold,
+        target_lat_g: a[2],
+        turn_radius_m: a[3],
+        slope,
+        bank,
+        surface_grip: a[1],
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_params(r: &mut CborReader<'_>) -> ExcitationParams {
+    r.map_len(15);
+    let mut a = [0.0; 6];
+    r.kv_f64s("amplitudeMm,brakePeak,cycles,fEndHz,fStartHz,freqHz", &mut a);
+    let impulse_kind = match r.kv_opt_text("impulseKind") {
+        Some(s) => Some(r.parse_enum(ImpulseKind::from_str(s), ImpulseKind::Heave)),
+        None => None,
+    };
+    let mut b = [0.0; 2];
+    r.kv_f64s("pulseLengthM,scale", &mut b);
+    let side_s = r.kv_text("side");
+    let side = r.parse_enum(ExcitationSide::from_str(side_s), ExcitationSide::Left);
+    let speed_hold = r.kv_bool("speedHold");
+    let mut c = [0.0; 4];
+    r.kv_f64s("speedKph,steerDeg,sweepDuration,throttlePeak", &mut c);
+    ExcitationParams {
+        amplitude_mm: a[0],
+        speed_kph: c[0],
+        pulse_length_m: b[0],
+        side,
+        freq_hz: a[5],
+        cycles: a[2],
+        f_start_hz: a[4],
+        f_end_hz: a[3],
+        sweep_duration: c[2],
+        impulse_kind,
+        scale: b[1],
+        steer_deg: c[1],
+        throttle_peak: c[3],
+        brake_peak: a[1],
+        speed_hold,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_exc_spec(r: &mut CborReader<'_>) -> ExcitationSpec {
+    r.map_len(7);
+    let mut cd = [0.0; 2];
+    r.kv_f64s("cycleCount,duration", &mut cd);
+    let cycle_count = r.to_u32(cd[0]);
+    let duration = cd[1];
+    let k_s = r.kv_text("kind");
+    let kind = r.parse_enum(ExcitationKind::from_str(k_s), ExcitationKind::KerbStrike);
+    let r#loop = r.kv_bool("loop");
+    let lm_s = r.kv_text("loopMode");
+    let loop_mode = r.parse_enum(LoopMode::from_str(lm_s), LoopMode::Continuous);
+    r.expect_key("params");
+    let params = decode_params(r);
+    let start_time = r.kv_f64("startTime");
+    if params.impulse_kind != kind.impulse_kind() || cycle_count < 1 || duration <= 0.0 {
+        r.fail(ERR_SNAP);
+    }
+    ExcitationSpec {
+        kind,
+        start_time,
+        duration,
+        r#loop,
+        loop_mode,
+        cycle_count,
+        params,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_input(r: &mut CborReader<'_>) -> InputV3 {
+    r.map_len(6);
+    let brake = r.kv_f64("brake");
+    r.expect_key("excitation");
+    let excitation = if r.is_null() {
+        None
+    } else {
+        Some(decode_exc_spec(r))
+    };
+    let excitation_loop = r.kv_bool("excitationLoop");
+    let steer_deg = r.kv_f64("steerDeg");
+    let steer_hold = r.kv_bool("steerHold");
+    let throttle = r.kv_f64("throttle");
+    InputV3 {
+        steer_deg,
+        steer_hold,
+        throttle,
+        brake,
+        excitation_loop,
+        excitation,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_trim(r: &mut CborReader<'_>) -> TrimResult {
+    r.map_len(17);
+    let achieved_lat_g = r.kv_f64("achievedLatG");
+    r.expect_map("aero", 5);
+    let mut aero = [0.0; 5];
+    r.kv_f64s(
+        "downforceFrontEqN,downforceN,downforceRearEqN,dragN,xCoP",
+        &mut aero,
+    );
+    let mut bf = [false; 2];
+    r.kv_bools("bottomed,feasible", &mut bf);
+    let (bottomed, feasible) = (bf[0], bf[1]);
+    let iter_f = r.kv_f64("iterations");
+    let iterations = r.to_u32(iter_f);
+    let limit_axle = match r.kv_opt_text("limitAxle") {
+        None => None,
+        Some("front") => Some(Axle::Front),
+        Some("rear") => Some(Axle::Rear),
+        Some(_) => {
+            r.fail(ERR_SNAP);
+            None
+        }
+    };
+    let label_s = r.kv_text("limitLabel");
+    let limit_label = match TrimLabel::try_from_str(label_s) {
+        Ok(l) => l,
+        Err(_) => {
+            r.fail(ERR_SNAP);
+            TrimLabel::empty()
+        }
+    };
+    let max_lat_g = r.kv_f64("maxLatG");
+    let reason = match r.kv_opt_text("reason") {
+        None => None,
+        Some(s) => Some(r.parse_enum(parse_trim_reason(s), TrimReason::Residual)),
+    };
+    let reg_s = r.kv_text("regime");
+    let regime = r.parse_enum(Regime::from_str(reg_s), Regime::Static);
+    r.expect_key("residual");
+    let residual = r.f64_raw(true);
+    r.expect_map("rideHeightMm", 2);
+    let mut rh = [0.0; 2];
+    r.kv_f64s("front,rear", &mut rh);
+    let mut scalars = [0.0; 3];
+    r.kv_f64s("speedKph,targetLatG,turnRadiusM", &mut scalars);
+    r.expect_map("u0", 4);
+    let mut u0 = [0.0; 4];
+    r.kv_f64s("brake,rackShift,steerDeg,throttle", &mut u0);
+    r.expect_map("x0", 9);
+    let mut x0a = [0.0; 3];
+    r.kv_f64s("betaDeg,betaRad,heave", &mut x0a);
+    let mut kappa = [0.0; 4];
+    r.kv_arr("kappa", &mut kappa);
+    let mut x0b = [0.0; 2];
+    r.kv_f64s("pitch,roll", &mut x0b);
+    let mut sigma_y = [0.0; 4];
+    r.kv_arr("sigmaY", &mut sigma_y);
+    let mut wheel_omega = [0.0; 4];
+    r.kv_arr("wheelOmega", &mut wheel_omega);
+    let yaw_rate = r.kv_f64("yawRate");
+    TrimResult {
+        regime,
+        feasible,
+        reason,
+        limit_axle,
+        limit_label,
+        speed_kph: scalars[0],
+        target_lat_g: scalars[1],
+        achieved_lat_g,
+        max_lat_g,
+        turn_radius_m: scalars[2],
+        u0: TrimControl {
+            steer_deg: u0[2],
+            throttle: u0[3],
+            brake: u0[0],
+            rack_shift: u0[1],
+        },
+        x0: TrimState {
+            heave: x0a[2],
+            pitch: x0b[0],
+            roll: x0b[1],
+            beta_rad: x0a[1],
+            beta_deg: x0a[0],
+            yaw_rate,
+            wheel_omega,
+            kappa,
+            sigma_y,
+        },
+        aero: TrimAero {
+            downforce_n: aero[1],
+            drag_n: aero[3],
+            downforce_front_eq_n: aero[0],
+            downforce_rear_eq_n: aero[2],
+            x_co_p: aero[4],
+        },
+        ride_height_mm: fs01_physics::static_solver::Pair {
+            front: rh[0],
+            rear: rh[1],
+        },
+        bottomed,
+        residual,
+        iterations,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_excitation_runtime(r: &mut CborReader<'_>) -> ExcitationRuntime {
+    r.map_len(16);
+    let category = r.kv_text("category");
+    let cc_f = r.kv_f64("cycleCount");
+    let cycle_count = r.to_u32(cc_f);
+    for k in ["defaultRegime", "defaultSpeedHold", "defaultSpeedKph", "defaultVenue"] {
+        r.expect_key(k);
+        r.skip_val();
+    }
+    let duration = r.kv_f64("duration");
+    r.expect_key("initParams");
+    r.skip_val();
+    let k_s = r.kv_text("kind");
+    let kind = r.parse_enum(ExcitationKind::from_str(k_s), ExcitationKind::KerbStrike);
+    let _ = r.kv_text("label");
+    let r#loop = r.kv_bool("loop");
+    let lm_s = r.kv_text("loopMode");
+    let loop_mode = r.parse_enum(LoopMode::from_str(lm_s), LoopMode::Continuous);
+    r.expect_key("params");
+    let params = decode_params(r);
+    let mut st_td = [0.0; 2];
+    r.kv_f64s("startTime,tailDuration", &mut st_td);
+    let tail_entered = r.kv_bool("tailEntered");
+
+    let expected_cat = match excitation::category(kind) {
+        ExcitationCategory::Road => "road",
+        ExcitationCategory::Impulse => "impulse",
+        ExcitationCategory::Maneuver => "maneuver",
+    };
+    if category != expected_cat
+        || (st_td[1] - excitation::tail_duration(kind)).abs() > 1e-12
+        || params.impulse_kind != kind.impulse_kind()
+        || cycle_count < 1
+        || duration <= 0.0
+    {
+        r.fail(ERR_SNAP);
+    }
+    ExcitationRuntime {
+        spec: ExcitationSpec {
+            kind,
+            start_time: st_td[0],
+            duration,
+            r#loop,
+            loop_mode,
+            cycle_count,
+            params,
+        },
+        impulse: None,
+        tail_entered,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_snapshot_into(
+    r: &mut CborReader<'_>,
+    out: &mut ReplaySnapshot,
+    phys_hex: &str,
+    exp_hex: &str,
+) {
+    r.map_len(30);
+    r.kv_arr("brakeDiscTempC", &mut out.brake_disc_temp_c);
+    r.expect_map("contact", 9);
+    let branch_str = r.kv_text("branch");
+    let mut cdl = [0.0; 3];
+    r.kv_f64s("changes,dwell,lastChangeStep", &mut cdl);
+    out.contact.changes = r.to_usize(cdl[0]);
+    out.contact.dwell = r.to_usize(cdl[1]);
+    out.contact.last_change_step = r.to_usize(cdl[2]);
+    let mode = match r.kv_text("mode") {
+        "HOLD" => ContactMode::Hold,
+        "SLIP" => ContactMode::Slip,
+        _ => {
+            r.fail(ERR_SNAP);
+            ContactMode::Hold
+        }
+    };
+    out.contact.mode = mode;
+    out.contact.branch = match (mode, branch_str) {
+        (ContactMode::Hold, "HOLD") | (ContactMode::Slip, "SLIP") => ContactBranch::Parking,
+        (ContactMode::Slip, "TIRE_DYNAMIC") => ContactBranch::Tire,
+        _ => {
+            r.fail(ERR_SNAP);
+            ContactBranch::Parking
+        }
+    };
+    out.contact.reason = r
+        .kv_opt_text("reason")
+        .map(|s| r.parse_enum(parse_contact_reason(s), ContactReason::Speed));
+    let mut cs = [0.0; 3];
+    r.kv_f64s("since,slipSpeed,usage", &mut cs);
+    out.contact.since = cs[0];
+    out.contact.slip_speed = cs[1];
+    out.contact.usage = cs[2];
+
+    r.expect_key("cornerRatio");
+    if r.arr_len() != 4 {
+        r.fail(ERR_SNAP);
+    }
+    for slot in &mut out.corner_ratio {
+        *slot = if r.is_null() { None } else { Some(r.f64()) };
+    }
+
+    r.expect_key("cornerSeed");
+    if r.arr_len() != 4 {
+        r.fail(ERR_SNAP);
+    }
+    for slot in &mut out.corner_seed {
+        *slot = if r.is_null() {
+            None
+        } else {
+            r.map_len(4);
+            let mut s = [0.0; 4];
+            r.kv_f64s("rockerAngle,spin,thL,thU", &mut s);
+            Some(CornerSeed {
+                th_l: s[2],
+                th_u: s[3],
+                spin: s[1],
+                rocker_angle: s[0],
+            })
+        };
+    }
+
+    r.expect_key("currentInput");
+    out.current_input = decode_input(r);
+    r.expect_map("driverInput", 2);
+    let mut di = [0.0; 2];
+    r.kv_f64s("brake,throttle", &mut di);
+    out.driver_input = DriverInput {
+        throttle: di[1],
+        brake: di[0],
+    };
+
+    r.expect_key("excitation");
+    out.excitation = if r.is_null() {
+        None
+    } else {
+        Some(decode_excitation_runtime(r))
+    };
+    if r.kv_text("experimentConfigHash") != exp_hex {
+        r.fail(ERR_INCOMPAT);
+    }
+    r.expect_map("flags", 5);
+    let mut fl = [false; 5];
+    r.kv_bools("boundary,finite,holding,recovered,sliding", &mut fl);
+    out.flags = Flags {
+        boundary: fl[0],
+        finite: fl[1],
+        holding: fl[2],
+        recovered: fl[3],
+        sliding: fl[4],
+    };
+    let gr_f = r.kv_f64("geometryRevision");
+    out.revisions.geometry_revision = r.to_u64(gr_f);
+    r.expect_key("impulse");
+    out.impulse = if r.is_null() {
+        None
+    } else {
+        r.map_len(6);
+        let at_cg = r.kv_bool("atCg");
+        let mut force_road = [0.0; 3];
+        r.kv_arr("forceRoad", &mut force_road);
+        let ik_s = r.kv_text("kind");
+        let kind = r.parse_enum(ImpulseKind::from_str(ik_s), ImpulseKind::Heave);
+        let _ = r.kv_text("label");
+        let mut offset = [0.0; 3];
+        r.kv_arr("offset", &mut offset);
+        let until = r.kv_f64("until");
+        Some(ImpulseState {
+            kind,
+            force_road,
+            at_cg,
+            offset,
+            until,
+        })
+    };
+    if let Some(rt) = out.excitation.as_mut() {
+        rt.impulse = out.impulse;
+    } else if out.impulse.is_some() {
+        r.fail(ERR_SNAP);
+    }
+    let ies_f = r.kv_f64("inputEventSeq");
+    out.input_event_seq = r.to_u64(ies_f);
+    out.maneuver_altered_speed = r.kv_bool("maneuverAlteredSpeed");
+    if r.kv_text("physicsConfigHash") != phys_hex {
+        r.fail(ERR_INCOMPAT);
+    }
+    r.expect_map("previousVisual", 9);
+    let mut pva = [0.0; 5];
+    r.kv_f64s("qw,qx,qy,qz,time", &mut pva);
+    r.kv_arr("wheelAngle", &mut out.previous_visual.wheel_angle);
+    let mut pvb = [0.0; 3];
+    r.kv_f64s("x,y,z", &mut pvb);
+    out.previous_visual.position = Vec3::new(pvb[0], pvb[1], pvb[2]);
+    out.previous_visual.quaternion = Quat::new(pva[0], pva[1], pva[2], pva[3]);
+    out.previous_visual.time = pva[4];
+    out.rack_shift = r.kv_f64("rackShift");
+    out.rack_slope = r.kv_opt_f64("rackSlope");
+    r.kv_arr("roadHeight", &mut out.road_height);
+    r.kv_arr("roadVel", &mut out.road_vel);
+    r.expect_map("scheduler", 9);
+    let mut sca = [0.0; 7];
+    r.kv_f64s(
+        "accumulator,advanceCarry,droppedTime,lastAdvance,lastFrameDt,lastSubsteps,resetCount",
+        &mut sca,
+    );
+    out.scheduler = Scheduler {
+        running: r.kv_bool("running"),
+        accumulator: sca[0],
+        last_substeps: r.to_usize(sca[5]),
+        dropped_time: sca[2],
+        last_frame_dt: sca[4],
+        last_advance: sca[3],
+        time_scale: r.kv_f64("timeScale"),
+        reset_count: r.to_usize(sca[6]),
+        advance_carry: sca[1],
+    };
+    let sr_f = r.kv_f64("setupRevision");
+    out.revisions.setup_revision = r.to_u64(sr_f);
+    let mut sd = [false; 2];
+    r.kv_bools("solverDegraded,solverFailed", &mut sd);
+    out.solver_degraded = sd[0];
+    out.solver_failed = sd[1];
+    let sfs_f = r.kv_f64("solverFailureSteps");
+    out.solver_failure_steps = r.to_usize(sfs_f);
+    r.expect_map("state", 15);
+    let mut sta = [0.0; 7];
+    r.kv_f64s("qw,qx,qy,qz,vx,vy,vz", &mut sta);
+    r.kv_arr("wheelAngle", &mut out.state.wheel_angle);
+    r.kv_arr("wheelOmega", &mut out.state.wheel_omega);
+    let mut stb = [0.0; 6];
+    r.kv_f64s("wx,wy,wz,x,y,z", &mut stb);
+    out.state.position = Vec3::new(stb[3], stb[4], stb[5]);
+    out.state.velocity = Vec3::new(sta[4], sta[5], sta[6]);
+    out.state.quaternion = Quat::new(sta[0], sta[1], sta[2], sta[3]);
+    out.state.omega_body = Vec3::new(stb[0], stb[1], stb[2]);
+    let mut sst = [0.0; 3];
+    r.kv_f64s("steerApplied,stepCount,t", &mut sst);
+    out.steer_applied = sst[0];
+    out.step_count = r.to_usize(sst[1]);
+    out.t = sst[2];
+    r.expect_map("tireState", 2);
+    r.kv_arr("kappa", &mut out.tire_state.kappa);
+    r.kv_arr("sigmaY", &mut out.tire_state.sigma_y);
+    r.expect_key("trim");
+    out.trim = if r.is_null() {
+        None
+    } else {
+        Some(decode_trim(r))
+    };
+    out.trim_runtime = out.trim.map(|tr| TrimRuntime {
+        base_steer_deg: tr.u0.steer_deg,
+        throttle: tr.u0.throttle,
+        target_speed_ms: tr.speed_kph / 3.6,
+        active: true,
+    });
+}
+
+fn read_le_f64(bytes: &[u8], word_idx: usize) -> f64 {
+    let o = word_idx * 8;
+    f64::from_le_bytes([
+        bytes[o],
+        bytes[o + 1],
+        bytes[o + 2],
+        bytes[o + 3],
+        bytes[o + 4],
+        bytes[o + 5],
+        bytes[o + 6],
+        bytes[o + 7],
+    ])
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn validate_frame_bytes(core: &[u8], ext: &[u8], frame_seq: u64, snap: &ReplaySnapshot) -> bool {
+    if core.len() != CORE_FRAME_BYTES || ext.len() != EXTENSION_FRAME_BYTES {
+        return false;
+    }
+    if read_le_f64(core, 0) != frame_seq as f64
+        || read_le_f64(core, 1).to_bits() != snap.t.to_bits()
+        || read_le_f64(core, 2) != snap.revisions.geometry_revision as f64
+        || read_le_f64(core, 3) != snap.revisions.setup_revision as f64
+    {
+        return false;
+    }
+    let flags_f = read_le_f64(core, 4);
+    if !flags_f.is_finite() || flags_f < 0.0 || flags_f.fract() != 0.0 || flags_f > 1023.0 {
+        return false;
+    }
+    let flags = flags_f as u32;
+    if (flags & 3) == 3 || ((flags >> 7) & 3) == 3 {
+        return false;
+    }
+    for i in 0..4 {
+        let tc = read_le_f64(core, 134 + i);
+        if !tc.is_finite() || tc < 0.0 || tc.fract() != 0.0 || tc > 4.0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn validate_decoded_timeline(
+    identity: ExperimentIdentity,
+    initial_input: &InputV3,
+    input_events: &[InputTimelineEvent],
+    samples: &mut [ReplaySample],
+) -> ApiResult<()> {
+    let stride = identity.sample_stride();
+    let mut ev_seg = 0_u32;
+    let mut ev_step = 0_usize;
+    let mut ok = true;
+    for (idx, event) in input_events.iter().enumerate() {
+        let valid_seg = if event.segment == ev_seg {
+            event.effective_step >= ev_step
+        } else {
+            event.segment == ev_seg + 1
+                && event.effective_step == 0
+                && matches!(event.kind, InputEventKind::Reset | InputEventKind::ResetLoop)
+        };
+        let needs_trim = matches!(
+            event.kind,
+            InputEventKind::Reset | InputEventKind::ResetLoop | InputEventKind::TrimApply
+        );
+        if event.event_seq != idx as u64 + 1 || !valid_seg || needs_trim != event.trim.is_some() {
+            ok = false;
+            break;
+        }
+        ev_seg = event.segment;
+        ev_step = event.effective_step;
+    }
+    if !ok {
+        return Err(invalid_snap());
+    }
+
+    for sample in samples {
+        sample.snapshot.identity = identity;
+        if sample.snapshot.step_count % stride != 0 {
+            return Err(invalid_snap());
+        }
+        sample.snapshot.validate()?;
+
+        let (baseline_seq, mut expected_input) = if sample.segment == 0 {
+            (0_u64, *initial_input)
+        } else {
+            let mut found = None;
+            for ev in input_events {
+                if ev.segment == sample.segment
+                    && ev.effective_step == 0
+                    && matches!(ev.kind, InputEventKind::Reset | InputEventKind::ResetLoop)
+                {
+                    found = Some((ev.event_seq, ev.resulting_input));
+                    break;
+                }
+            }
+            let Some(pair) = found else {
+                return Err(invalid_snap());
+            };
+            pair
+        };
+        let mut last_seq = baseline_seq;
+        for ev in input_events {
+            if ev.segment == sample.segment
+                && ev.effective_step <= sample.snapshot.step_count
+                && ev.event_seq >= baseline_seq
+                && ev.event_seq <= sample.snapshot.input_event_seq
+            {
+                expected_input = ev.resulting_input;
+                last_seq = ev.event_seq;
+            }
+        }
+        if last_seq != sample.snapshot.input_event_seq
+            || !input_bits_eq(&expected_input, &sample.snapshot.current_input)
+        {
+            return Err(invalid_snap());
+        }
+        let reset_mode = sample
+            .snapshot
+            .excitation
+            .map(|rt| rt.spec)
+            .or(sample.snapshot.current_input.excitation)
+            .is_some_and(|spec| spec.loop_mode == LoopMode::Reset);
+        if reset_mode {
+            let matches_spec = match (
+                sample.snapshot.excitation.map(|rt| rt.spec),
+                sample.snapshot.current_input.excitation,
+            ) {
+                (Some(rt), Some(inp)) => spec_bits_eq(&rt, &inp),
+                (None, None) => true,
+                _ => false,
+            };
+            if !matches_spec {
+                return Err(invalid_snap());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Decodes and validates a complete FS01RPL5 CBOR binary according to §9.4.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn decode_replay_file(
+    bytes: &[u8],
+    expected_physics_hash: Option<&str>,
+    expected_experiment_hash: Option<&str>,
+) -> ApiResult<DecodedReplayFile> {
+    if bytes.len() < 8 || &bytes[..8] != FS01RPL5_MAGIC {
+        return Err(incompatible());
+    }
+    let mut r = CborReader::new(&bytes[8..]);
+    r.map_len(16);
+    let _ = r.kv_text("appVersion");
+    r.expect_map("config", 3);
+    r.expect_key("condition");
+    let condition = decode_condition(&mut r);
+    r.expect_key("setup");
+    let setup = decode_setup(&mut r);
+    r.expect_key("spec");
+    let spec = decode_spec(&mut r);
+    if r.kv_text("contract") != CONTRACT_ID {
+        r.fail(ERR_INCOMPAT);
+    }
+    let _ = r.kv_text("createdAt");
+    let header_exp_hex = r.kv_text("experimentConfigHash");
+    let mut ver = [0.0; 2];
+    r.kv_f64s("formatMajor,formatMinor", &mut ver);
+    if r.to_u32(ver[0]) != 1 || r.to_u32(ver[1]) != 0 {
+        r.fail(ERR_INCOMPAT);
+    }
+    r.expect_key("initialInput");
+    let initial_input = decode_input(&mut r);
+    r.expect_key("initialTrim");
+    if !r.is_null() {
+        let _ = decode_trim(&mut r);
+    }
+    r.expect_key("inputEvents");
+    let event_len = r.arr_len();
+    r.finish()?;
+    let mut input_events = Vec::with_capacity(event_len.min(1024));
+    for _ in 0..event_len {
+        r.map_len(6);
+        let mut ee = [0.0; 2];
+        r.kv_f64s("effectiveStep,eventSeq", &mut ee);
+        let effective_step = r.to_usize(ee[0]);
+        let event_seq = r.to_u64(ee[1]);
+        let k_s = r.kv_text("kind");
+        let kind = r.parse_enum(parse_event_kind(k_s), InputEventKind::Input);
+        r.expect_key("resultingInput");
+        let resulting_input = decode_input(&mut r);
+        let seg_f = r.kv_f64("segment");
+        let segment = r.to_u32(seg_f);
+        r.expect_key("trim");
+        let trim = if r.is_null() {
+            None
+        } else {
+            Some(decode_trim(&mut r))
+        };
+        if r.err != ERR_NONE {
+            break;
+        }
+        input_events.push(InputTimelineEvent {
+            segment,
+            effective_step,
+            event_seq,
+            kind,
+            resulting_input,
+            trim,
+        });
+    }
+    let header_phys_hex = r.kv_text("physicsConfigHash");
+    let shz_f = r.kv_f64("sampleHz");
+    if r.to_u32(shz_f) != 100 {
+        r.fail(ERR_INCOMPAT);
+    }
+    r.expect_key("samples");
+    let sample_count = r.arr_len();
+    r.finish()?;
+    if sample_count == 0 || sample_count > REPLAY_CAPACITY {
+        return Err(invalid_snap());
+    }
+
+    let config = RigConfigV3 {
+        spec,
+        setup,
+        condition,
+        input: initial_input,
+        view: ViewV3::default(),
+    };
+    let source = config.to_flat_v08();
+    let mut scratch_sim = new_boxed_sim(source);
+
+    let placeholder_identity = ExperimentIdentity::new_with_seed(&source, &initial_input, 500, 0)?;
+    let template = ReplaySnapshot::capture(
+        &mut scratch_sim,
+        initial_input,
+        0,
+        placeholder_identity,
+        RevisionToken::default(),
+    )?;
+
+    let mut samples = Vec::with_capacity(sample_count);
+    let mut prev_frame_seq: Option<u64> = None;
+    let mut prev_segment: Option<u32> = None;
+    let mut prev_step: Option<usize> = None;
+
+    for idx in 0..sample_count {
+        r.map_len(6);
+        r.expect_key("core");
+        let core_bytes = r.bytes();
+        r.expect_key("extension");
+        let ext_bytes = r.bytes();
+        let mut fos = [0.0; 3];
+        r.kv_f64s("frameSeq,ordinal,segment", &mut fos);
+        let frame_seq = r.to_u64(fos[0]);
+        let ordinal = r.to_usize(fos[1]);
+        let segment = r.to_u32(fos[2]);
+        r.expect_key("snapshot");
+        samples.push(ReplaySample {
+            ordinal: idx as u64,
+            segment,
+            frame_seq,
+            snapshot: template,
+        });
+        let snap = &mut samples[idx].snapshot;
+        decode_snapshot_into(&mut r, snap, header_phys_hex, header_exp_hex);
+        if r.err != ERR_NONE
+            || ordinal != idx
+            || frame_seq == 0
+            || prev_frame_seq.is_some_and(|p| frame_seq <= p)
+            || prev_segment.is_some_and(|p| segment < p || segment > p + 1)
+            || (prev_segment == Some(segment) && prev_step.is_some_and(|p| snap.step_count <= p))
+            || !validate_frame_bytes(core_bytes, ext_bytes, frame_seq, snap)
+        {
+            r.fail(ERR_SNAP);
+            break;
+        }
+        prev_frame_seq = Some(frame_seq);
+        prev_segment = Some(segment);
+        prev_step = Some(snap.step_count);
+    }
+
+    let mut ss = [0.0; 2];
+    r.kv_f64s("seed,stepHz", &mut ss);
+    let seed = r.to_u64(ss[0]);
+    let step_hz = r.to_u32(ss[1]);
+    if r.kv_text("thermalModel") != THERMAL_MODEL {
+        r.fail(ERR_INCOMPAT);
+    }
+    if r.pos != r.data.len() {
+        r.fail(ERR_SNAP);
+    }
+    r.finish()?;
+
+    if !matches!(step_hz, 500 | 1000 | 2000) {
+        return Err(incompatible());
+    }
+    let phys_hash = physics_config_hash(&source, step_hz)?;
+    let exp_hash = experiment_config_hash(phys_hash, &initial_input, seed)?;
+    let computed_phys_buf = hash_hex_buf(&phys_hash);
+    let computed_exp_buf = hash_hex_buf(&exp_hash);
+    let computed_phys_hex = hex_str(&computed_phys_buf);
+    let computed_exp_hex = hex_str(&computed_exp_buf);
+    if computed_phys_hex != header_phys_hex
+        || computed_exp_hex != header_exp_hex
+        || expected_physics_hash.is_some_and(|h| h != computed_phys_hex)
+        || expected_experiment_hash.is_some_and(|h| h != computed_exp_hex)
+    {
+        return Err(incompatible());
+    }
+
+    let identity = ExperimentIdentity {
+        physics_config_hash: phys_hash,
+        experiment_config_hash: exp_hash,
+        step_hz,
+        seed,
+    };
+    validate_decoded_timeline(identity, &initial_input, &input_events, &mut samples)?;
+
+    Ok(DecodedReplayFile {
+        config,
+        identity,
+        initial_input,
+        input_events,
+        samples,
+        scratch_sim,
+    })
+}
+
+/// Writes `InputTimelineEvent[]` as JSON for `readReplaySeries`.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn write_input_events_json(w: &mut JsonWriter, events: &[InputTimelineEvent]) {
+    w.begin_arr();
+    for ev in events {
+        w.begin_obj();
+        w.field_u32("segment", ev.segment);
+        w.field_usize("effectiveStep", ev.effective_step);
+        w.field_u64("eventSeq", ev.event_seq);
+        w.field_str("kind", event_kind_str(ev.kind));
+        w.key("resultingInput");
+        wire::write_input_json(w, &ev.resulting_input);
+        w.key("trim");
+        match ev.trim.as_ref() {
+            Some(t) => crate::snapshot::write_trim_json(w, t),
+            None => w.null(),
+        }
+        w.end_obj();
+    }
+    w.end_arr();
+}

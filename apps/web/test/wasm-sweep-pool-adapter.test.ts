@@ -205,7 +205,9 @@ describe('SweepWorkerPool with real WASM single-cell adapter', () => {
       expect(result.activeSteps).toBe(25);
       expect(result.tailSteps).toBe(200);
       expect(result.sampleStride).toBe(5);
-      expect(result.experimentConfigHash).toBe(identity.experimentConfigHash);
+      expect(result.physicsConfigHash).toBe(identity.physicsConfigHash);
+      // v5.3: sweep experimentConfigHash is computed from request.base.input, not live initialInput.
+      expect(result.experimentConfigHash).not.toBe(identity.experimentConfigHash);
       const cellIndex = result.cellStatus.findIndex((status) => status === 0);
       expect(cellIndex).toBeGreaterThanOrEqual(0);
 
@@ -215,7 +217,7 @@ describe('SweepWorkerPool with real WASM single-cell adapter', () => {
         expected: {
           revisions: ready.revisions,
           physicsConfigHash: identity.physicsConfigHash,
-          experimentConfigHash: identity.experimentConfigHash,
+          experimentConfigHash: result.experimentConfigHash,
           inputEventSeq: input.inputEventSeq,
         },
       };
@@ -262,7 +264,7 @@ describe('SweepWorkerPool with real WASM single-cell adapter', () => {
     }
   }, 30_000);
 
-  it('rejects invalid cells and advanced live timelines without changing the car', async () => {
+  it('decouples sweepApply from live stepping/input and rejects invalid cells or mutated config', async () => {
     const owner = createWasmPhysicsAdapter({ loadBindings: () => bindings });
     const pool = new SweepWorkerPool(
       [new LocalRealClient()],
@@ -270,30 +272,64 @@ describe('SweepWorkerPool with real WASM single-cell adapter', () => {
     );
     try {
       const ready = await owner.initialize(transferableInit());
-      const input = owner.execute(liveRequest('input', { throttle: 0.4 })) as InputAck;
       const identity = owner.getSweepIdentity();
       const template = makeSweepRequest();
+      // Independent preset input (different from live currentInput) with startTime=0, loop=false
+      const presetInput = {
+        ...ready.config.input,
+        throttle: 0.4,
+        excitationLoop: false,
+        excitation: {
+          kind: 'stepSteer' as const,
+          startTime: 0,
+          duration: 0.2,
+          loop: false,
+          loopMode: 'continuous' as const,
+          cycleCount: 1,
+          params: {
+            amplitudeMm: 25,
+            speedKph: 140,
+            side: 'left' as const,
+            pulseLengthM: 0.9,
+            freqHz: 1.5,
+            cycles: 1,
+            fStartHz: 0.5,
+            fEndHz: 5,
+            sweepDuration: 0.2,
+            scale: 1,
+            steerDeg: 2,
+            throttlePeak: 0.85,
+            brakePeak: 0.85,
+            speedHold: false,
+            impulseKind: null,
+          },
+        },
+      };
       const request = {
         ...template,
-        runId: 'real-owner-stale',
+        runId: 'real-owner-decoupled',
+        metrics: ['cplvN', 'minGapMm'],
         base: {
           spec: ready.config.spec,
           setup: ready.config.setup,
           condition: ready.config.condition,
-          input: input.input,
+          input: presetInput,
         },
         baseRevisions: ready.revisions,
-        baseInputEventSeq: input.inputEventSeq,
+        baseInputEventSeq: 0,
+        durationS: 0.62,
       } as SweepRequestV1;
-      await pool.startSweep(request);
+      const result = await pool.startSweep(request);
+      validateSweepResult(result, request.runId);
+      const cellIndex = result.cellStatus.findIndex((status) => status === 0);
+      expect(cellIndex).toBeGreaterThanOrEqual(0);
+
       const apply = {
         runId: request.runId,
-        cellIndex: 0,
+        cellIndex,
         expected: {
           revisions: ready.revisions,
           physicsConfigHash: identity.physicsConfigHash,
-          experimentConfigHash: identity.experimentConfigHash,
-          inputEventSeq: input.inputEventSeq,
         },
       };
       const before = owner.execute(liveRequest('snapshot', null)) as TelemetrySnapshotV1;
@@ -301,18 +337,58 @@ describe('SweepWorkerPool with real WASM single-cell adapter', () => {
         .toThrowError(expect.objectContaining({ code: 'E_SWEEP_INVALID' }));
       expect(owner.execute(liveRequest('snapshot', null))).toEqual(before);
 
+      // Advance live simulation AND mutate live input — sweepApply MUST still succeed bit-exact!
       const stepped = owner.execute(liveRequest('control', { command: 'stepForward' })) as CommandAck;
       expect(stepped.effectiveStep).toBe(5);
-      const afterStep = owner.execute(liveRequest('snapshot', null)) as TelemetrySnapshotV1;
-      expect(() => owner.execute(liveRequest('sweepApply', apply)))
-        .toThrowError(expect.objectContaining({ code: 'E_STALE_REVISION' }));
-      expect(owner.execute(liveRequest('snapshot', null))).toEqual(afterStep);
+      owner.execute(liveRequest('input', { throttle: 0.85, steerDeg: -3 }));
+      owner.execute(liveRequest('control', { command: 'stepForward' }));
 
-      owner.execute(liveRequest('input', { throttle: 0.5 }));
-      const afterInput = owner.execute(liveRequest('snapshot', null)) as TelemetrySnapshotV1;
-      expect(() => owner.execute(liveRequest('sweepApply', apply)))
-        .toThrowError(expect.objectContaining({ code: 'E_STALE_REVISION' }));
-      expect(owner.execute(liveRequest('snapshot', null))).toEqual(afterInput);
+      const applied = owner.execute(liveRequest('sweepApply', apply)) as RealApplyAck;
+      expect(applied).toMatchObject({
+        command: 'sweepApply', applied: true, cellIndex, effectiveStep: 310,
+        revisions: { geometryRevision: 0, setupRevision: 1 },
+      });
+      for (let metricIndex = 0; metricIndex < result.metrics.length; metricIndex += 1) {
+        expect(applied.metrics[metricIndex]).toBe(result.metrics[metricIndex]!.values[cellIndex]);
+      }
+      expect(applied.trim.achievedLatG).toBe(result.cellTrim[cellIndex]!.achievedLatG);
+      expect(applied.trim.maxLatG).toBe(result.cellTrim[cellIndex]!.maxLatG);
+      expect(applied.trim.limitAxle).toBe(result.cellTrim[cellIndex]!.limitAxle);
+
+      // Now run a fresh sweep at the updated revisions, then mutate setup -> MUST fail E_STALE_REVISION!
+      const nextReadyConfig = owner.execute(liveRequest('configure', {
+        patch: {}, expected: applied.revisions,
+      })) as ConfigAck;
+      const staleSweepReq = {
+        ...request,
+        runId: 'real-owner-stale-config',
+        base: {
+          spec: nextReadyConfig.config.spec,
+          setup: nextReadyConfig.config.setup,
+          condition: nextReadyConfig.config.condition,
+          input: presetInput,
+        },
+        baseRevisions: nextReadyConfig.revisions,
+        baseInputEventSeq: 0,
+      } as SweepRequestV1;
+      await pool.startSweep(staleSweepReq);
+
+      const mutated = owner.execute(liveRequest('configure', {
+        patch: { setup: { fuelMass: 45 } },
+        expected: nextReadyConfig.revisions,
+      })) as ConfigAck;
+      expect(mutated.revisions.setupRevision).toBe(nextReadyConfig.revisions.setupRevision + 1);
+      const afterConfigMutation = owner.execute(liveRequest('snapshot', null)) as TelemetrySnapshotV1;
+
+      expect(() => owner.execute(liveRequest('sweepApply', {
+        runId: staleSweepReq.runId,
+        cellIndex,
+        expected: {
+          revisions: nextReadyConfig.revisions,
+          physicsConfigHash: nextReadyConfig.physicsConfigHash,
+        },
+      }))).toThrowError(expect.objectContaining({ code: 'E_STALE_REVISION' }));
+      expect(owner.execute(liveRequest('snapshot', null))).toEqual(afterConfigMutation);
     } finally {
       await pool.dispose();
       owner.dispose();

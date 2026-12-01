@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CORE_FRAME_LAYOUT,
   FRAME_EXTENSION_LAYOUT,
+  TELEMETRY_SAMPLE_LAYOUT,
   type FrameLayout,
 } from '../src/frame-layout';
 import {
@@ -123,12 +124,15 @@ function expectTypesMatchFrozenBlock(startMarker: string, endMarker: string): vo
 }
 
 describe('contracts.v5-nextgen drift guards', () => {
-  it('matches every core and extension offset, length and order in the frozen tables', () => {
+  it('matches every core, extension, and 100 Hz telemetry sample offset, length and order in the frozen tables', () => {
     expect(comparableEntries(CORE_FRAME_LAYOUT)).toEqual(
       parseLayout('## 4. 核心 FrameTransportBuffer', '### 4.1'),
     );
     expect(comparableEntries(FRAME_EXTENSION_LAYOUT)).toEqual(
       parseLayout('## 5. 扩展 FrameExtensionBuffer', '## 6. SharedArrayBuffer'),
+    );
+    expect(comparableEntries(TELEMETRY_SAMPLE_LAYOUT)).toEqual(
+      parseLayout('#### 9.2.1 `100 Hz` 示波遥测采样记录布局', '### 9.3 隔离seek和恢复'),
     );
   });
 

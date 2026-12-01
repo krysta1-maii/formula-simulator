@@ -9,4 +9,5 @@ export * from './frame-io';
 export * from './frame-view';
 export * from './shared';
 export * from './transferable';
+export * from './telemetry-ring';
 export * from './worker-client';

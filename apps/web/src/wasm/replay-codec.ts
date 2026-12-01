@@ -1,0 +1,199 @@
+import {
+  FS01_REPLAY_MAX_UNCOMPRESSED_BYTES, ProtocolException, TELEMETRY_SAMPLE_LAYOUT,
+  detectReplayContainerFormat,
+} from '@fs01/protocol';
+
+const CORNER_SUFFIXES = ['FL', 'FR', 'RL', 'RR'] as const;
+const TEXT_ENCODER = new TextEncoder();
+
+const CSV_HEADER_LINE = TELEMETRY_SAMPLE_LAYOUT.entries.flatMap((entry) => {
+  if (entry.length === 1) return [entry.name];
+  if (entry.length === 4) return CORNER_SUFFIXES.map((corner) => `${entry.name}_${corner}`);
+  return Array.from({ length: entry.length }, (_, index) => `${entry.name}_${index}`);
+}).join(',');
+
+function concatUint8Arrays(chunks: readonly Uint8Array[], totalLength: number): Uint8Array {
+  if (chunks.length === 1) return chunks[0]!;
+  const combined = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
+
+function toOwnedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (bytes.buffer instanceof ArrayBuffer
+      && bytes.byteOffset === 0
+      && bytes.byteLength === bytes.buffer.byteLength) {
+    return bytes.buffer;
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+/**
+ * Compresses raw bytes with standard RFC 1952 gzip via Web CompressionStream
+ * and normalizes header MTIME=0 and OS=3 (Unix) for deterministic output.
+ */
+export async function compressDeterministicGzip(raw: Uint8Array): Promise<ArrayBuffer> {
+  if (typeof CompressionStream === 'undefined') {
+    throw new ProtocolException('E_UNSUPPORTED', 'CompressionStream("gzip") is unavailable in this runtime');
+  }
+  const compressor = new CompressionStream('gzip');
+  const writer = compressor.writable.getWriter();
+  const reader = compressor.readable.getReader();
+
+  const writePromise = (async () => {
+    try {
+      await writer.write(raw as Uint8Array<ArrayBuffer>);
+      await writer.close();
+    } catch (error) {
+      await writer.abort(error).catch(() => undefined);
+      throw error;
+    }
+  })();
+
+  const chunks: Uint8Array[] = [];
+  let totalLength = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        totalLength += value.byteLength;
+      }
+    }
+    await writePromise;
+  } catch (error) {
+    throw new ProtocolException('E_IO', 'Failed to gzip-compress replay payload', { cause: error });
+  }
+
+  const out = concatUint8Arrays(chunks, totalLength);
+  if (out.byteLength < 18 || out[0] !== 0x1f || out[1] !== 0x8b || out[2] !== 0x08) {
+    throw new ProtocolException('E_INTERNAL', 'CompressionStream("gzip") produced an invalid RFC 1952 header');
+  }
+  // Normalize RFC 1952 MTIME (bytes 4..7) to 0 and OS (byte 9) to Unix (3).
+  // When FLG == 0 (no FHCRC), header bytes are outside the RFC 1952 payload CRC32.
+  if (out[3] === 0) {
+    out[4] = 0;
+    out[5] = 0;
+    out[6] = 0;
+    out[7] = 0;
+    out[9] = 3;
+  }
+  return toOwnedArrayBuffer(out);
+}
+
+/**
+ * Decompresses RFC 1952 gzip bytes with a strict upper bound to prevent OOM bombs.
+ */
+export async function decompressGzipBounded(
+  compressed: Uint8Array,
+  maxBytes: number = FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
+): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new ProtocolException('E_UNSUPPORTED', 'DecompressionStream("gzip") is unavailable in this runtime');
+  }
+  const decompressor = new DecompressionStream('gzip');
+  const writer = decompressor.writable.getWriter();
+  const reader = decompressor.readable.getReader();
+
+  const writePromise = (async () => {
+    try {
+      await writer.write(compressed as Uint8Array<ArrayBuffer>);
+      await writer.close();
+    } catch {
+      // Errors are surfaced through reader.read() or cancellation.
+    }
+  })();
+
+  const chunks: Uint8Array[] = [];
+  let totalLength = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        totalLength += value.byteLength;
+        if (totalLength > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new ProtocolException(
+            'E_REPLAY_INCOMPATIBLE',
+            `Decompressed replay payload exceeds maximum limit of ${maxBytes} bytes`,
+          );
+        }
+        chunks.push(value);
+      }
+    }
+    await writePromise;
+  } catch (error) {
+    if (error instanceof ProtocolException) throw error;
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Failed to decompress gzip replay payload', {
+      cause: error,
+    });
+  }
+
+  return concatUint8Arrays(chunks, totalLength);
+}
+
+/**
+ * Detects raw FS01RPL5 vs gzip-wrapped FS01RPL5 container and returns the raw
+ * FS01RPL5 CBOR bytes, enforcing the 64 MiB uncompressed limit.
+ */
+export async function decodeReplayContainerBytes(buffer: ArrayBuffer): Promise<Uint8Array> {
+  if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay buffer is empty or detached');
+  }
+  const bytes = new Uint8Array(buffer);
+  const format = detectReplayContainerFormat(bytes);
+  if (format === 'raw') {
+    if (bytes.byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+      throw new ProtocolException(
+        'E_REPLAY_INCOMPATIBLE',
+        `Raw replay payload exceeds maximum limit of ${FS01_REPLAY_MAX_UNCOMPRESSED_BYTES} bytes`,
+      );
+    }
+    return bytes;
+  }
+  if (format === 'gzip') {
+    const decompressed = await decompressGzipBounded(bytes, FS01_REPLAY_MAX_UNCOMPRESSED_BYTES);
+    if (detectReplayContainerFormat(decompressed) !== 'raw') {
+      throw new ProtocolException(
+        'E_REPLAY_INCOMPATIBLE',
+        'Gzip-decompressed replay payload does not start with FS01RPL5 magic',
+      );
+    }
+    return decompressed;
+  }
+  throw new ProtocolException(
+    'E_REPLAY_INCOMPATIBLE',
+    'Unrecognized replay container magic (expected FS01RPL5 or RFC 1952 gzip)',
+  );
+}
+
+/**
+ * Formats packed 72-f64 100 Hz telemetry samples into UTF-8 CSV bytes inside the Worker.
+ */
+export function formatTelemetrySeriesCsv(words: Float64Array, sampleCount: number): ArrayBuffer {
+  const stride = TELEMETRY_SAMPLE_LAYOUT.wordCount;
+  if (words.length < sampleCount * stride) {
+    throw new ProtocolException('E_INTERNAL', 'Insufficient telemetry words for CSV export');
+  }
+  const lines = new Array<string>(sampleCount + 1);
+  lines[0] = CSV_HEADER_LINE;
+  const cols = new Array<string>(stride);
+  for (let row = 0; row < sampleCount; row += 1) {
+    const base = row * stride;
+    for (let col = 0; col < stride; col += 1) {
+      const value = words[base + col]!;
+      cols[col] = Number.isFinite(value) ? String(value) : '';
+    }
+    lines[row + 1] = cols.join(',');
+  }
+  const encoded = TEXT_ENCODER.encode(`${lines.join('\n')}\n`);
+  return toOwnedArrayBuffer(encoded);
+}

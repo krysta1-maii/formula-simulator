@@ -439,6 +439,7 @@ pub fn build_base_suspension(source: &FlatStateV08) -> SuspensionGeometry {
     suspension_build(&dims, &wheels)
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn compute_static(source: &FlatStateV08) -> StaticReference {
     compute_static_with_suspension(source, None)
 }
@@ -1060,6 +1061,7 @@ fn bank_arb_roll_cases(source: &FlatStateV08) -> (StaticReference, StaticReferen
     )
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn run_self_tests(source: &FlatStateV08) -> [SelfTest; 14] {
     let mut tests = [SelfTest {
         name: "",

@@ -1,9 +1,15 @@
 import type {
   BackendReady,
   CommandAck,
+  ExportReplayOptions,
   ProtocolError,
+  ReplayExportResult,
+  ReplaySeriesData,
   ReplaySessionInfo,
   RevisionToken,
+  SelfTestExpected,
+  SelfTestReport,
+  Sha256Hex,
   SweepCellEvent,
   SweepProgressEvent,
   SweepRequestV1,
@@ -14,6 +20,34 @@ import type {
 
 export const WORKER_PROTOCOL = 'fs01.worker.v5' as const;
 
+export const FS01_REPLAY_MAGIC = 'FS01RPL5' as const;
+export const FS01_REPLAY_MAGIC_BYTES = Object.freeze([
+  0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35,
+] as const);
+export const GZIP_MAGIC_BYTES = Object.freeze([0x1f, 0x8b] as const);
+export const FS01_REPLAY_MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+
+export type ReplayContainerFormat = 'raw' | 'gzip' | 'unknown';
+
+export function detectReplayContainerFormat(bytes: Uint8Array): ReplayContainerFormat {
+  if (bytes.byteLength >= 2
+      && bytes[0] === GZIP_MAGIC_BYTES[0]
+      && bytes[1] === GZIP_MAGIC_BYTES[1]) {
+    return 'gzip';
+  }
+  if (bytes.byteLength >= FS01_REPLAY_MAGIC_BYTES.length) {
+    let match = true;
+    for (let i = 0; i < FS01_REPLAY_MAGIC_BYTES.length; i += 1) {
+      if (bytes[i] !== FS01_REPLAY_MAGIC_BYTES[i]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return 'raw';
+  }
+  return 'unknown';
+}
+
 export interface WorkerEnvelope {
   protocol: typeof WORKER_PROTOCOL;
   sessionId: string;
@@ -23,16 +57,29 @@ export interface WorkerEnvelope {
 }
 
 export type WorkerRequestType =
-  | 'init' | 'configure' | 'input' | 'control' | 'trim' | 'snapshot'
-  | 'replayOpen' | 'replaySeek' | 'replayClose' | 'sweepStart' | 'sweepCancel'
+  | 'init' | 'configure' | 'input' | 'control' | 'setPlaybackRate' | 'trim' | 'snapshot'
+  | 'replayOpen' | 'replaySeek' | 'replayClose' | 'replayExport' | 'replaySeries'
+  | 'selfTests' | 'sweepStart' | 'sweepCancel'
   | 'sweepApply' | 'sweepGridPrepare' | 'sweepCellFast' | 'sweepGridDispose'
   | 'recycle' | 'dispose';
 
 export type WorkerResponseType =
-  | 'ack' | 'event' | 'disposed' | 'frame' | 'snapshot'
-  | 'replayOpened' | 'replayClosed' | 'sweepProgress' | 'sweepCell'
+  | 'ack' | 'event' | 'disposed' | 'playbackRateSet' | 'frame' | 'telemetrySamples'
+  | 'snapshot' | 'replayOpened' | 'replayClosed' | 'replayExported' | 'replaySeriesResult'
+  | 'selfTestReport' | 'sweepProgress' | 'sweepCell'
   | 'sweepResult' | 'sweepGridPrepared' | 'sweepCellFastResult' | 'sweepGridDisposed'
   | 'error';
+
+/**
+ * Request types carrying large binary / Transferable payloads that MUST bypass
+ * MAX_CACHED_RESPONSES = 128 in both PhysicsWorkerClient and PhysicsWorkerRuntime.
+ */
+export const CACHE_BYPASS_REQUEST_TYPES: ReadonlySet<WorkerRequestType> = new Set<WorkerRequestType>([
+  'replayOpen',
+  'replayExport',
+  'replaySeries',
+  'sweepCellFast',
+]);
 
 export interface WorkerRequest<Payload = unknown> extends WorkerEnvelope {
   type: WorkerRequestType;
@@ -52,6 +99,30 @@ export interface FrameMessagePayload {
 }
 
 export interface RecycleMessagePayload extends FrameMessagePayload {}
+
+export interface SetPlaybackRatePayload {
+  rate: number;
+}
+
+export interface PlaybackRateSetPayload {
+  rate: number;
+}
+
+export interface TelemetrySamplesPayload {
+  experimentConfigHash: Sha256Hex;
+  segment: number;
+  sampleCount: number;
+  reset: boolean;
+  words: ArrayBuffer;
+}
+
+export interface ReplaySeriesRequestPayload {
+  replaySessionId: string;
+}
+
+export interface SelfTestsRequestPayload {
+  expected: SelfTestExpected | null;
+}
 
 export interface SweepGridPreparePayload {
   request: SweepRequestV1;
@@ -78,9 +149,22 @@ export interface SweepGridDisposePayload {
   gridId: string;
 }
 
+export type WorkerRequestPayload =
+  | ExportReplayOptions
+  | SetPlaybackRatePayload
+  | ReplaySeriesRequestPayload
+  | SelfTestsRequestPayload
+  | SweepGridPreparePayload
+  | SweepCellFastPayload
+  | SweepGridDisposePayload
+  | RecycleMessagePayload
+  | unknown;
+
 export type WorkerResponsePayload =
   | BackendReady | CommandAck | TrimResponse | TelemetrySnapshotV1
-  | ReplaySessionInfo | SweepProgressEvent | SweepCellEvent | SweepResultV1
+  | PlaybackRateSetPayload | TelemetrySamplesPayload
+  | ReplaySessionInfo | ReplayExportResult | ReplaySeriesData | SelfTestReport
+  | SweepProgressEvent | SweepCellEvent | SweepResultV1
   | SweepGridPreparedResult | SweepCellFastResult
   | FrameMessagePayload | ProtocolError | null;
 

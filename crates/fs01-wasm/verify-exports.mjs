@@ -7,7 +7,10 @@ if (!wasmPath) {
 const module = new WebAssembly.Module(fs.readFileSync(wasmPath));
 const present = new Set(WebAssembly.Module.exports(module).map((entry) => entry.name));
 const required = [
-  'init', 'create_instance', 'trim', 'configure', 'set_input', 'step',
+  'init', 'create_instance', 'instance_info', 'static_features', 'run_self_tests',
+  'pending_telemetry_sample_count', 'live_sample_count', 'drain_telemetry_samples',
+  'export_replay', 'open_replay_bytes', 'replay_sample_count', 'read_replay_series',
+  'trim', 'configure', 'set_input', 'step',
   'plan_step', 'export_frame', 'capture_snapshot', 'run_sweep', 'run_sweep_cell',
   'sweep_template', 'open_replay', 'seek_replay', 'close_replay', 'step_forward',
   'step_backward', 'sweep_apply', 'reset', 'resetDynamics', 'sweep_template_standalone',

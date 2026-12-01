@@ -2,7 +2,7 @@
 
 use crate::{
     config::{ExcitationKind, FlatStateV08, Regime, TireCompound, Venue, RAD},
-    dynamics::{euler_from_quat, Sim, SIM_DT},
+    dynamics::{euler_from_quat, Evaluation, Sim, SIM_DT},
     excitation,
     static_solver::{run_self_tests, SelfTest},
     tire::{self, TireStatus},
@@ -44,46 +44,86 @@ fn record(tests: &mut [SelfTest; 16], index: &mut usize, name: &'static str, ok:
     *index += 1;
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn start_with(
     sim: &mut Sim,
     kind: ExcitationKind,
-    update: impl FnOnce(&mut crate::config::ExcitationSpec),
+    update: fn(&mut crate::config::ExcitationSpec),
 ) {
     let mut spec = excitation::preset(kind, sim.time);
     update(&mut spec);
     sim.start_excitation_spec(spec);
 }
 
-fn load_error(sim: &mut Sim) -> Scalar {
-    let evaluation = sim.capture_committed();
-    evaluation
-        .corners
-        .iter()
-        .enumerate()
-        .fold(0.0, |error, (index, corner)| {
-            scalar::js_max(error, (corner.force - sim.reference.loads[index]).abs())
-        })
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn settled_sim(source: &FlatStateV08, seconds: Scalar) -> Sim {
+    let mut sim = Sim::new(*source);
+    if seconds > 0.0 {
+        sim.run_for(seconds, SIM_DT);
+    }
+    sim
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn max_load_error(eval: &Evaluation, target: &[Scalar; 4]) -> Scalar {
+    let mut error = 0.0;
+    for index in 0..4 {
+        error = scalar::js_max(error, (eval.corners[index].force - target[index]).abs());
+    }
+    error
 }
 
 fn planar_speed(sim: &Sim) -> Scalar {
     scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z)
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn first_lock_at_bias(base_default: &FlatStateV08, bias: Scalar, eval: &mut Evaluation) -> (Option<usize>, Scalar, bool) {
+    let mut source = *base_default;
+    source.venue = Venue::ProvingGround;
+    source.regime = Regime::Cruise;
+    source.speed_kph = 160.0;
+    source.brake_bias = bias;
+    let mut sim = Sim::new(source);
+    start_with(&mut sim, ExcitationKind::HeavyBrake, |spec| {
+        spec.params.brake_peak = 0.72;
+        spec.duration = 2.0;
+    });
+    let mut first = None;
+    let mut min_omega = Scalar::INFINITY;
+    for _ in 0..450 {
+        sim.step_into(SIM_DT, eval);
+        for index in 0..4 {
+            min_omega = scalar::js_min(min_omega, sim.state.wheel_omega[index]);
+            if first.is_none() && eval.corners[index].tire.status == TireStatus::Lock {
+                first = Some(index);
+            }
+        }
+    }
+    (first, min_omega, sim.flags.finite)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
     let mut tests = [SelfTest {
         name: "",
         ok: false,
     }; 16];
     let mut n = 0;
+    let mut eval = Evaluation::default();
+    let base_default = FlatStateV08::default();
 
     let mut level_source = *source;
     level_source.slope = 0.0;
     level_source.bank = 0.0;
-    let mut level_sim = Sim::new(level_source);
-    level_sim.run_for(2.5, SIM_DT);
-    let level_error = load_error(&mut level_sim);
-    let level_evaluation = level_sim.capture_committed();
-    let level_pose = (level_evaluation.euler.y.abs() + level_evaluation.euler.z.abs()) * RAD;
+    let mut level_sim = settled_sim(&level_source, 2.5);
+    level_sim.capture_committed_into(&mut eval);
+    let level_error = max_load_error(&eval, &level_sim.reference.loads);
+    let level_pose = (eval.euler.y.abs() + eval.euler.z.abs()) * RAD;
+    let level_nonneg = eval
+        .corners
+        .iter()
+        .all(|corner| corner.force >= 0.0 && corner.force.is_finite());
     record(
         &mut tests,
         &mut n,
@@ -94,18 +134,10 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
     let mut tilted_source = *source;
     tilted_source.slope = 8.0;
     tilted_source.bank = 7.0;
-    let mut tilted_sim = Sim::new(tilted_source);
-    tilted_sim.run_for(4.0, SIM_DT);
+    let mut tilted_sim = settled_sim(&tilted_source, 4.0);
     let tilted_target = crate::static_solver::compute_static(&tilted_source);
-    let tilted_evaluation = tilted_sim.capture_committed();
-    let tilted_error =
-        tilted_evaluation
-            .corners
-            .iter()
-            .enumerate()
-            .fold(0.0, |error, (index, corner)| {
-                scalar::js_max(error, (corner.force - tilted_target.loads[index]).abs())
-            });
+    tilted_sim.capture_committed_into(&mut eval);
+    let tilted_error = max_load_error(&eval, &tilted_target.loads);
     record(
         &mut tests,
         &mut n,
@@ -113,12 +145,11 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
         tilted_error < 3.0 && tilted_sim.flags.finite,
     );
 
-    let mut heave_sim = Sim::new(*source);
-    heave_sim.run_for(1.5, SIM_DT);
+    let mut heave_sim = settled_sim(source, 1.5);
     heave_sim.start_excitation(ExcitationKind::ImpulseHeave);
     let mut heave_peak = 0.0;
     for _ in 0..600 {
-        heave_sim.step(SIM_DT);
+        heave_sim.step_into(SIM_DT, &mut eval);
         heave_peak = scalar::js_max(
             heave_peak,
             (heave_sim.reference_point().y - heave_sim.reference.heave).abs(),
@@ -139,17 +170,15 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
     let mut hard_source = *source;
     hard_source.arb_front = 100.0;
     hard_source.arb_rear = 100.0;
-    let mut roll_soft = Sim::new(soft_source);
-    let mut roll_hard = Sim::new(hard_source);
-    roll_soft.run_for(1.2, SIM_DT);
-    roll_hard.run_for(1.2, SIM_DT);
+    let mut roll_soft = settled_sim(&soft_source, 1.2);
+    let mut roll_hard = settled_sim(&hard_source, 1.2);
     roll_soft.start_excitation(ExcitationKind::ImpulseRoll);
     roll_hard.start_excitation(ExcitationKind::ImpulseRoll);
     let mut soft_roll = 0.0;
     let mut hard_roll = 0.0;
     for _ in 0..450 {
-        roll_soft.step(SIM_DT);
-        roll_hard.step(SIM_DT);
+        roll_soft.step_into(SIM_DT, &mut eval);
+        roll_hard.step_into(SIM_DT, &mut eval);
         soft_roll = scalar::js_max(
             soft_roll,
             euler_from_quat(roll_soft.state.quaternion).z.abs(),
@@ -166,10 +195,8 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
         hard_roll < soft_roll && soft_roll > 1e-5,
     );
 
-    let mut det_a = Sim::new(*source);
-    let mut det_b = Sim::new(*source);
-    det_a.run_for(0.4, SIM_DT);
-    det_b.run_for(0.4, SIM_DT);
+    let mut det_a = settled_sim(source, 0.4);
+    let mut det_b = settled_sim(source, 0.4);
     det_a.start_excitation(ExcitationKind::ImpulsePitch);
     det_b.start_excitation(ExcitationKind::ImpulsePitch);
     det_a.run_for(0.5, SIM_DT);
@@ -179,15 +206,13 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
         + (det_a.state.quaternion.z - det_b.state.quaternion.z).abs();
     record(&mut tests, &mut n, "固定步长可重复", det_delta < 1e-12);
 
-    let mut frame_sim = Sim::new(*source);
-    frame_sim.run_for(0.4, SIM_DT);
+    let mut frame_sim = settled_sim(source, 0.4);
     frame_sim.start_excitation(ExcitationKind::ImpulseRoll);
     let mut frame_steps = 0;
     for _ in 0..90 {
         frame_steps += frame_sim.advance(1.0 / 60.0);
     }
-    let mut fixed_sim = Sim::new(*source);
-    fixed_sim.run_for(0.4, SIM_DT);
+    let mut fixed_sim = settled_sim(source, 0.4);
     fixed_sim.start_excitation(ExcitationKind::ImpulseRoll);
     fixed_sim.run_for(frame_steps as Scalar * SIM_DT, SIM_DT);
     let frame_delta = (frame_sim.reference_point().y - fixed_sim.reference_point().y).abs()
@@ -204,8 +229,7 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
     slide_source.slope = 10.0;
     slide_source.bank = 10.0;
     slide_source.friction = 0.2;
-    let mut slide_sim = Sim::new(slide_source);
-    slide_sim.run_for(2.0, SIM_DT);
+    let slide_sim = settled_sim(&slide_source, 2.0);
     let slide_distance = scalar::js_hypot2(slide_sim.state.position.x, slide_sim.state.position.z);
     record(
         &mut tests,
@@ -214,21 +238,12 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
         slide_distance > 0.05 && slide_sim.flags.finite,
     );
 
-    record(
-        &mut tests,
-        &mut n,
-        "动态法向载荷非负",
-        level_evaluation
-            .corners
-            .iter()
-            .all(|corner| corner.force >= 0.0 && corner.force.is_finite()),
-    );
+    record(&mut tests, &mut n, "动态法向载荷非负", level_nonneg);
 
-    let mut hold_sim = Sim::new(level_source);
-    hold_sim.run_for(0.5, SIM_DT);
+    let mut hold_sim = settled_sim(&level_source, 0.5);
     hold_sim.state.velocity.x = 0.0005;
     for _ in 0..4 {
-        hold_sim.step(SIM_DT);
+        hold_sim.step_into(SIM_DT, &mut eval);
     }
     record(
         &mut tests,
@@ -238,11 +253,10 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
             && hold_sim.contact.mode == crate::dynamics::ContactMode::Hold,
     );
 
-    let mut stop_sim = Sim::new(level_source);
-    stop_sim.run_for(0.5, SIM_DT);
+    let mut stop_sim = settled_sim(&level_source, 0.5);
     let stop_x = stop_sim.state.position.x;
     stop_sim.state.velocity.x = 0.01;
-    stop_sim.step(SIM_DT);
+    stop_sim.step_into(SIM_DT, &mut eval);
     let stop_dx = stop_sim.state.position.x - stop_x;
     record(
         &mut tests,
@@ -254,8 +268,7 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
     let mut sweep_source = level_source;
     sweep_source.arb_front = 100.0;
     sweep_source.arb_rear = 100.0;
-    let mut sweep_sim = Sim::new(sweep_source);
-    sweep_sim.run_for(0.2, SIM_DT);
+    let mut sweep_sim = settled_sim(&sweep_source, 0.2);
     start_with(&mut sweep_sim, ExcitationKind::HeaveSweep, |spec| {
         spec.params.amplitude_mm = 10.0;
         spec.params.f_start_hz = 2.0;
@@ -267,12 +280,12 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
     let mut sweep_heave_peak = 0.0;
     let mut sweep_max_arb = 0.0;
     for _ in 0..300 {
-        let evaluation = sweep_sim.step(SIM_DT);
+        sweep_sim.step_into(SIM_DT, &mut eval);
         sweep_heave_peak = scalar::js_max(
             sweep_heave_peak,
-            (evaluation.ref_pos.y - sweep_h0).abs() * 1000.0,
+            (eval.ref_pos.y - sweep_h0).abs() * 1000.0,
         );
-        for corner in &evaluation.corners {
+        for corner in &eval.corners {
             sweep_max_arb = scalar::js_max(sweep_max_arb, corner.arb_force.abs());
         }
     }
@@ -290,16 +303,15 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
     bump_source.damping_r = 0.25;
     bump_source.bump_stop_gap_f = 15.0;
     bump_source.bump_stop_gap_r = 15.0;
-    let mut bump_sim = Sim::new(bump_source);
-    bump_sim.run_for(0.2, SIM_DT);
+    let mut bump_sim = settled_sim(&bump_source, 0.2);
     start_with(&mut bump_sim, ExcitationKind::ImpulseHeave, |spec| {
         spec.params.scale = 2.0
     });
     let mut max_bump = 0.0;
     let mut min_bump = Scalar::INFINITY;
     for _ in 0..200 {
-        let evaluation = bump_sim.step(SIM_DT);
-        for corner in &evaluation.corners {
+        bump_sim.step_into(SIM_DT, &mut eval);
+        for corner in &eval.corners {
             max_bump = scalar::js_max(max_bump, corner.bump_stop_force);
             min_bump = scalar::js_min(min_bump, corner.bump_stop_force);
         }
@@ -311,34 +323,8 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
         bump_sim.flags.finite && max_bump > 500.0 && min_bump >= 0.0,
     );
 
-    let first_lock_at_bias = |bias: Scalar| {
-        let source = FlatStateV08 {
-            venue: Venue::ProvingGround,
-            regime: Regime::Cruise,
-            speed_kph: 160.0,
-            brake_bias: bias,
-            ..FlatStateV08::default()
-        };
-        let mut sim = Sim::new(source);
-        start_with(&mut sim, ExcitationKind::HeavyBrake, |spec| {
-            spec.params.brake_peak = 0.72;
-            spec.duration = 2.0;
-        });
-        let mut first = None;
-        let mut min_omega = Scalar::INFINITY;
-        for _ in 0..450 {
-            let evaluation = sim.step(SIM_DT);
-            for index in 0..4 {
-                min_omega = scalar::js_min(min_omega, sim.state.wheel_omega[index]);
-                if first.is_none() && evaluation.corners[index].tire.status == TireStatus::Lock {
-                    first = Some(index);
-                }
-            }
-        }
-        (first, min_omega, sim.flags.finite)
-    };
-    let lock_f = first_lock_at_bias(66.0);
-    let lock_r = first_lock_at_bias(48.0);
+    let lock_f = first_lock_at_bias(&base_default, 66.0, &mut eval);
+    let lock_r = first_lock_at_bias(&base_default, 48.0, &mut eval);
     record(
         &mut tests,
         &mut n,
@@ -351,17 +337,15 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
             && lock_r.0.is_some_and(|index| index >= 2),
     );
 
-    let width = FlatStateV08::default().tire_width_f;
+    let width = base_default.tire_width_f;
     let f_even = tire::peak_force(2000.0, 1.4, TireCompound::C3, width) * 2.0;
     let f_transfer = tire::peak_force(3200.0, 1.4, TireCompound::C3, width)
         + tire::peak_force(800.0, 1.4, TireCompound::C3, width);
-    let corner_source = FlatStateV08 {
-        venue: Venue::ProvingGround,
-        regime: Regime::Cruise,
-        speed_kph: 140.0,
-        speed_hold: true,
-        ..FlatStateV08::default()
-    };
+    let mut corner_source = base_default;
+    corner_source.venue = Venue::ProvingGround;
+    corner_source.regime = Regime::Cruise;
+    corner_source.speed_kph = 140.0;
+    corner_source.speed_hold = true;
     let mut corner_sim = Sim::new(corner_source);
     start_with(&mut corner_sim, ExcitationKind::StepSteer, |spec| {
         spec.params.steer_deg = 6.0;
@@ -369,12 +353,12 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
     });
     let mut max_usage = 0.0;
     for _ in 0..400 {
-        let evaluation = corner_sim.step(SIM_DT);
-        for corner in &evaluation.corners {
+        corner_sim.step_into(SIM_DT, &mut eval);
+        for corner in &eval.corners {
             max_usage = scalar::js_max(max_usage, corner.tire.usage);
         }
     }
-    let corner_evaluation = corner_sim.capture_committed();
+    corner_sim.capture_committed_into(&mut eval);
     record(
         &mut tests,
         &mut n,
@@ -382,73 +366,68 @@ pub fn run_dynamic_self_tests(source: &FlatStateV08) -> [SelfTest; 16] {
         corner_sim.flags.finite
             && f_even > f_transfer + 50.0
             && max_usage <= 1.0 + 1e-6
-            && corner_evaluation.accel_lat_g.abs() > 0.5,
+            && eval.accel_lat_g.abs() > 0.5,
     );
 
-    let mut aero_source = FlatStateV08 {
-        venue: Venue::ProvingGround,
-        regime: Regime::Static,
-        aero_level: 80.0,
-        aero_balance: 40.0,
-        ..FlatStateV08::default()
-    };
+    let mut aero_source = base_default;
+    aero_source.venue = Venue::ProvingGround;
+    aero_source.regime = Regime::Static;
+    aero_source.aero_level = 80.0;
+    aero_source.aero_balance = 40.0;
     let mut aero_40 = Sim::new(aero_source);
     aero_source.aero_balance = 50.0;
     let mut aero_50 = Sim::new(aero_source);
-    let d0 = aero_40.capture_committed().aero.downforce_n;
+    aero_40.capture_committed_into(&mut eval);
+    let d0 = eval.aero.downforce_n;
     aero_40.state.velocity.x = 40.0;
-    let d40 = aero_40.capture_committed().aero.downforce_n;
+    aero_40.capture_committed_into(&mut eval);
+    let d40 = eval.aero.downforce_n;
     aero_40.state.velocity.x = 80.0;
-    let eval_40 = aero_40.capture_committed();
+    aero_40.capture_committed_into(&mut eval);
+    let df40 = eval.aero.downforce_n;
+    let mz40 = eval.moment_parts.aero.z;
+    let sn40 = eval.sum_normal;
     aero_50.state.velocity.x = 80.0;
-    let eval_50 = aero_50.capture_committed();
-    let ratio = if d40 > 1.0 {
-        eval_40.aero.downforce_n / d40
-    } else {
-        0.0
-    };
+    aero_50.capture_committed_into(&mut eval);
+    let df50 = eval.aero.downforce_n;
+    let mz50 = eval.moment_parts.aero.z;
+    let ratio = if d40 > 1.0 { df40 / d40 } else { 0.0 };
     record(
         &mut tests,
         &mut n,
         "气动下压力平方律与平衡隔离",
         d0 == 0.0
             && (ratio - 4.0).abs() < 1e-9
-            && (eval_40.aero.downforce_n - eval_50.aero.downforce_n).abs() < 1e-6
-            && eval_50.moment_parts.aero.z < eval_40.moment_parts.aero.z - 1000.0
-            && (eval_40.sum_normal - aero_40.reference.total_weight).abs() < 1.0,
+            && (df40 - df50).abs() < 1e-6
+            && mz50 < mz40 - 1000.0
+            && (sn40 - aero_40.reference.total_weight).abs() < 1.0,
     );
 
-    let cruise_source = FlatStateV08 {
-        venue: Venue::ProvingGround,
-        regime: Regime::Cruise,
-        speed_kph: 260.0,
-        ..FlatStateV08::default()
-    };
+    let mut cruise_source = base_default;
+    cruise_source.venue = Venue::ProvingGround;
+    cruise_source.regime = Regime::Cruise;
+    cruise_source.speed_kph = 260.0;
     let mut cruise = Sim::new(cruise_source);
     let cruise_v0 = planar_speed(&cruise);
     let cruise_h0 = cruise.reference_point().y;
     cruise.run_for(0.5, SIM_DT);
     let cruise_dv = (planar_speed(&cruise) - cruise_v0).abs() / scalar::js_max(cruise_v0, 1.0);
     let cruise_dh = (cruise.reference_point().y - cruise_h0).abs();
-    let trim_corner_source = FlatStateV08 {
-        venue: Venue::ProvingGround,
-        regime: Regime::Corner,
-        speed_kph: 220.0,
-        target_lat_g: 2.0,
-        ..FlatStateV08::default()
-    };
+    let mut trim_corner_source = base_default;
+    trim_corner_source.venue = Venue::ProvingGround;
+    trim_corner_source.regime = Regime::Corner;
+    trim_corner_source.speed_kph = 220.0;
+    trim_corner_source.target_lat_g = 2.0;
     let mut trim_corner = Sim::new(trim_corner_source);
     let corner_v0 = planar_speed(&trim_corner);
     trim_corner.run_for(0.5, SIM_DT);
     let corner_dv = (planar_speed(&trim_corner) - corner_v0).abs() / scalar::js_max(corner_v0, 1.0);
-    let over_source = FlatStateV08 {
-        venue: Venue::ProvingGround,
-        regime: Regime::Corner,
-        speed_kph: 140.0,
-        target_lat_g: 4.2,
-        tire_compound: TireCompound::C1,
-        ..FlatStateV08::default()
-    };
+    let mut over_source = base_default;
+    over_source.venue = Venue::ProvingGround;
+    over_source.regime = Regime::Corner;
+    over_source.speed_kph = 140.0;
+    over_source.target_lat_g = 4.2;
+    over_source.tire_compound = TireCompound::C1;
     let over = compute_trim(&TrimInput::new(&over_source));
     record(
         &mut tests,

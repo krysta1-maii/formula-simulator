@@ -62,6 +62,11 @@ fn str_js(result: crate::instance::ApiResult<String>) -> Result<String, JsValue>
     result.map_err(error_value)
 }
 
+#[inline(never)]
+fn u32_js(result: crate::instance::ApiResult<u32>) -> Result<u32, JsValue> {
+    result.map_err(error_value)
+}
+
 #[wasm_bindgen(js_name = init)]
 pub fn wasm_init() -> u32 {
     registry::init()
@@ -75,13 +80,103 @@ pub fn wasm_create_instance(
     record_replay: Option<bool>,
 ) -> Result<u32, JsValue> {
     let seed = crate::instance::checked_seed(seed).map_err(error_value)?;
-    registry::create_instance_with_replay(config_json, step_hz, seed, record_replay.unwrap_or(true))
-        .map_err(error_value)
+    u32_js(registry::create_instance_with_replay(
+        config_json,
+        step_hz,
+        seed,
+        record_replay.unwrap_or(true),
+    ))
 }
 
 #[wasm_bindgen(js_name = instance_info)]
 pub fn wasm_instance_info(handle: u32) -> Result<String, JsValue> {
     str_js(registry::instance_info(handle))
+}
+
+#[wasm_bindgen(js_name = static_features)]
+pub fn wasm_static_features(handle: u32) -> Result<String, JsValue> {
+    str_js(registry::static_features(handle))
+}
+
+#[wasm_bindgen(js_name = run_self_tests)]
+pub fn wasm_run_self_tests(
+    handle: u32,
+    expected_json: Option<String>,
+) -> Result<String, JsValue> {
+    str_js(registry::run_self_tests(handle, expected_json.as_deref()))
+}
+
+#[wasm_bindgen(js_name = pending_telemetry_sample_count)]
+pub fn wasm_pending_telemetry_sample_count(handle: u32) -> Result<u32, JsValue> {
+    u32_js(registry::pending_telemetry_sample_count(handle))
+}
+
+#[wasm_bindgen(js_name = live_sample_count)]
+pub fn wasm_live_sample_count(handle: u32) -> Result<u32, JsValue> {
+    u32_js(registry::live_sample_count(handle))
+}
+
+#[wasm_bindgen(js_name = drain_telemetry_samples)]
+pub fn wasm_drain_telemetry_samples(handle: u32, out: &Float64Array) -> Result<u32, JsValue> {
+    let max_samples = (out.length() as usize) / crate::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT;
+    if max_samples == 0 {
+        return Ok(0);
+    }
+    let pending = u32_js(registry::pending_telemetry_sample_count(handle))? as usize;
+    let to_drain = pending.min(max_samples);
+    if to_drain == 0 {
+        return Ok(0);
+    }
+    let mut buf = vec![0.0_f64; to_drain * crate::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT];
+    let drained = u32_js(registry::drain_telemetry_samples(handle, &mut buf))?;
+    let words = drained as usize * crate::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT;
+    if words > 0 {
+        copy_f64_to_js(out, &buf[..words]);
+    }
+    Ok(drained)
+}
+
+#[wasm_bindgen(js_name = export_replay)]
+pub fn wasm_export_replay(
+    handle: u32,
+    options_json: Option<String>,
+) -> Result<Vec<u8>, JsValue> {
+    registry::export_replay(handle, options_json.as_deref()).map_err(error_value)
+}
+
+#[wasm_bindgen(js_name = open_replay_bytes)]
+pub fn wasm_open_replay_bytes(
+    handle: u32,
+    request_json: &str,
+    bytes: &[u8],
+) -> Result<String, JsValue> {
+    str_js(registry::open_replay_bytes(handle, request_json, bytes))
+}
+
+#[wasm_bindgen(js_name = replay_sample_count)]
+pub fn wasm_replay_sample_count(handle: u32, replay_session_id: &str) -> Result<u32, JsValue> {
+    u32_js(registry::replay_sample_count(handle, replay_session_id))
+}
+
+#[wasm_bindgen(js_name = read_replay_series)]
+pub fn wasm_read_replay_series(
+    handle: u32,
+    replay_session_id: &str,
+    out_words: &Float64Array,
+) -> Result<String, JsValue> {
+    let sample_count = u32_js(registry::replay_sample_count(handle, replay_session_id))? as usize;
+    let expected_words = sample_count * crate::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT;
+    if out_words.length() as usize != expected_words {
+        return Err(invalid_frame(
+            "read_replay_series view must contain exactly sampleCount * 72 f64 slots",
+        ));
+    }
+    let mut buf = vec![0.0_f64; expected_words];
+    let meta = str_js(registry::read_replay_series(handle, replay_session_id, &mut buf))?;
+    if !buf.is_empty() {
+        copy_f64_to_js(out_words, &buf);
+    }
+    Ok(meta)
 }
 
 #[wasm_bindgen(js_name = trim)]
@@ -111,12 +206,12 @@ pub fn wasm_set_input(handle: u32, patch_json: &str) -> Result<String, JsValue> 
 
 #[wasm_bindgen(js_name = step)]
 pub fn wasm_step(handle: u32, substeps: u32) -> Result<u32, JsValue> {
-    registry::step(handle, substeps).map_err(error_value)
+    u32_js(registry::step(handle, substeps))
 }
 
 #[wasm_bindgen(js_name = plan_step)]
 pub fn wasm_plan_step(handle: u32, frame_dt_seconds: f64) -> Result<u32, JsValue> {
-    registry::plan_step(handle, frame_dt_seconds).map_err(error_value)
+    u32_js(registry::plan_step(handle, frame_dt_seconds))
 }
 
 /// Copies one already committed pair into caller-owned, preallocated views.
@@ -148,18 +243,16 @@ pub fn wasm_export_frame(
 
 #[wasm_bindgen(js_name = core_frame_ptr)]
 pub fn wasm_core_frame_ptr(handle: u32) -> Result<u32, JsValue> {
-    registry::with_instance(handle, |instance| {
+    u32_js(registry::with_instance(handle, |instance| {
         Ok(instance.frame_core().as_ptr() as u32)
-    })
-    .map_err(error_value)
+    }))
 }
 
 #[wasm_bindgen(js_name = extension_frame_ptr)]
 pub fn wasm_extension_frame_ptr(handle: u32) -> Result<u32, JsValue> {
-    registry::with_instance(handle, |instance| {
+    u32_js(registry::with_instance(handle, |instance| {
         Ok(instance.frame_ext().as_ptr() as u32)
-    })
-    .map_err(error_value)
+    }))
 }
 
 #[wasm_bindgen(js_name = capture_snapshot)]

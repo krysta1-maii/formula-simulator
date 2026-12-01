@@ -160,6 +160,15 @@ impl TrimLabel {
         out
     }
 
+    pub fn try_from_str(value: &str) -> Result<Self, TrimLabelOverflow> {
+        let mut out = Self::empty();
+        if out.push_str(value) {
+            Ok(out)
+        } else {
+            Err(TrimLabelOverflow)
+        }
+    }
+
     #[cfg(feature = "std")]
     pub fn try_from_fmt(arguments: fmt::Arguments<'_>) -> Result<Self, TrimLabelOverflow> {
         let mut output = Self::empty();

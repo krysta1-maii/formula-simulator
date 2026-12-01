@@ -5,14 +5,18 @@ import { WORKER_PROTOCOL, type WorkerRequest, type WorkerResponseType } from '..
 import { SharedFrameProducer, createSharedFrameBuffer } from '../src/shared';
 import type { BackendCommand, PhysicsInit, ProtocolErrorCode, RevisionToken } from '../src/backend';
 import {
-  HASH_A, HASH_B, makeAck, makeInit, makeReady, makeReplayInfo, makeSweepRequest, makeSweepResult,
+  HASH_A, HASH_B, makeAck, makeInit, makeReady, makeReplayExportResult, makeReplayInfo,
+  makeReplaySeriesData, makeSelfTestReport, makeStaticFeatures, makeSweepRequest,
+  makeSweepResult, makeTelemetrySampleWords,
 } from './fixtures';
+import { TELEMETRY_SAMPLE_WORD_COUNT } from '../src/frame-layout';
 
 class ProtocolMockWorker implements WorkerEndpoint {
   onmessage: ((event: MessageEvent<unknown>) => unknown) | null = null;
   onerror: ((event: ErrorEvent) => unknown) | null = null;
   onmessageerror: ((event: MessageEvent<unknown>) => unknown) | null = null;
   readonly requests: WorkerRequest[] = [];
+  readonly transfers: Transferable[][] = [];
   terminated = false;
   holdControl = false;
   staleConfigure = false;
@@ -20,9 +24,10 @@ class ProtocolMockWorker implements WorkerEndpoint {
   sweepStart: WorkerRequest | null = null;
   private eventSeq = 0;
 
-  postMessage(message: unknown, _transfer: Transferable[] = []): void {
+  postMessage(message: unknown, transfer: Transferable[] = []): void {
     const request = message as WorkerRequest;
     this.requests.push(request);
+    this.transfers.push(transfer);
     switch (request.type) {
       case 'init': {
         const init = request.payload as PhysicsInit;
@@ -38,6 +43,7 @@ class ProtocolMockWorker implements WorkerEndpoint {
           ...makeAck(request.requestId!, 'configure', this.revisions),
           config: makeReady('transferable').config,
           physicsConfigHash: HASH_A, experimentConfigHash: HASH_B,
+          staticFeatures: makeStaticFeatures(),
         });
         break;
       case 'control': {
@@ -46,10 +52,28 @@ class ProtocolMockWorker implements WorkerEndpoint {
         this.emit('ack', request.requestId, makeAck(request.requestId!, command, this.revisions));
         break;
       }
+      case 'setPlaybackRate': {
+        const rate = (request.payload as { rate: number }).rate;
+        this.emit('playbackRateSet', request.requestId, { rate });
+        break;
+      }
       case 'replayOpen': case 'replaySeek':
         this.emit('replayOpened', request.requestId, makeReplayInfo());
         break;
       case 'replayClose': this.emit('replayClosed', request.requestId, null); break;
+      case 'replayExport': {
+        const opts = (request.payload as { format?: 'fs01replay' | 'csv'; compression?: 'none' | 'gzip' }) ?? {};
+        const format = opts.format ?? 'fs01replay';
+        const compression = format === 'csv' ? 'none' : (opts.compression ?? 'gzip');
+        this.emit('replayExported', request.requestId, makeReplayExportResult(format, compression));
+        break;
+      }
+      case 'replaySeries':
+        this.emit('replaySeriesResult', request.requestId, makeReplaySeriesData(5));
+        break;
+      case 'selfTests':
+        this.emit('selfTestReport', request.requestId, makeSelfTestReport(30));
+        break;
       case 'sweepStart': this.sweepStart = request; break;
       case 'sweepCancel': this.emit('event', request.requestId, null); break;
       case 'dispose': this.emit('disposed', request.requestId, null); break;
@@ -268,5 +292,99 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     expect(worker.requests.length).toBe(beforeReplay + 1);
     await client.dispose();
     expect(client.cachedResponseCount).toBe(0);
+  });
+
+  it('supports v5.3 setPlaybackRate, runSelfTests, exportReplay, readReplaySeries, and Transferable cache bypass', async () => {
+    const { worker, client } = await initialized();
+    const initialCached = client.cachedResponseCount;
+
+    await client.setPlaybackRate(0.05);
+    await client.setPlaybackRate(2.0);
+    await expect(client.setPlaybackRate(0.01)).rejects.toMatchObject({ code: 'E_BAD_CONFIG' });
+    await expect(client.setPlaybackRate(4.0)).rejects.toMatchObject({ code: 'E_BAD_CONFIG' });
+
+    const report = await client.runSelfTests({ revisions: client.revisions, physicsConfigHash: HASH_A });
+    expect(report.total).toBe(30);
+    expect(report.allPass).toBe(true);
+    expect(report.staticCount).toBe(14);
+    expect(report.dynamicCount).toBe(16);
+
+    const beforeBinaryCached = client.cachedResponseCount;
+    expect(beforeBinaryCached).toBeGreaterThan(initialCached);
+
+    const exported = await client.exportReplay({ format: 'fs01replay', compression: 'gzip' });
+    expect(exported.format).toBe('fs01replay');
+    expect(exported.compression).toBe('gzip');
+    expect(exported.data.byteLength).toBe(exported.byteLength);
+
+    const csvExport = await client.exportReplay({ format: 'csv' });
+    expect(csvExport.format).toBe('csv');
+    expect(csvExport.compression).toBe('none');
+
+    const replayBuf = new ArrayBuffer(16);
+    const opened = await client.openReplay({
+      source: 'fs01replay',
+      data: replayBuf,
+      expectedPhysicsConfigHash: null,
+      expectedExperimentConfigHash: null,
+    });
+    expect(opened.replaySessionId).toBe('replay-1');
+    // Verify openReplay transferred the binary ArrayBuffer via Transferable list
+    const openIdx = worker.requests.findIndex((r) => r.type === 'replayOpen');
+    expect(worker.transfers[openIdx]).toEqual([replayBuf]);
+
+    const series = await client.readReplaySeries(opened.replaySessionId);
+    expect(series.sampleCount).toBe(5);
+    expect(series.stride).toBe(TELEMETRY_SAMPLE_WORD_COUNT);
+    expect(series.words.byteLength).toBe(5 * TELEMETRY_SAMPLE_WORD_COUNT * 8);
+
+    // replayExport, replayOpen, and replaySeries MUST bypass the 128-entry response cache
+    expect(client.cachedResponseCount).toBe(beforeBinaryCached);
+
+    await client.dispose();
+  });
+
+  it('delivers lossless 100 Hz telemetry samples across both transferable and shared transports', async () => {
+    for (const mode of ['transferable', 'shared'] as const) {
+      const worker = new ProtocolMockWorker();
+      const client = new PhysicsWorkerClient(worker, { crossOriginIsolated: mode === 'shared' });
+      const transport = mode === 'shared'
+        ? { mode: 'shared' as const, buffer: createSharedFrameBuffer(1) }
+        : {
+          mode: 'transferable' as const,
+          core: [new ArrayBuffer(1152), new ArrayBuffer(1152)] as [ArrayBuffer, ArrayBuffer],
+          extension: [new ArrayBuffer(240), new ArrayBuffer(240)] as [ArrayBuffer, ArrayBuffer],
+        };
+      const ready = await client.init(makeInit(transport));
+      expect(ready.staticFeatures.levelLoads).toHaveLength(4);
+      expect(ready.staticFeatures.suspKinematicsSweep.front).toHaveLength(13);
+      expect(client.drainTelemetrySamples()).toBeNull();
+
+      worker.emit('telemetrySamples', null, {
+        experimentConfigHash: HASH_B,
+        segment: 0,
+        sampleCount: 3,
+        reset: false,
+        words: makeTelemetrySampleWords(3, 1),
+      });
+      worker.emit('telemetrySamples', null, {
+        experimentConfigHash: HASH_B,
+        segment: 0,
+        sampleCount: 4,
+        reset: false,
+        words: makeTelemetrySampleWords(4, 4),
+      });
+
+      const batch = client.drainTelemetrySamples();
+      expect(batch).not.toBeNull();
+      expect(batch!.sampleCount).toBe(7);
+      expect(batch!.droppedCount).toBe(0);
+      expect(batch!.reset).toBe(false);
+      const seqs = Array.from({ length: 7 }, (_, i) => batch!.words[i * TELEMETRY_SAMPLE_WORD_COUNT]);
+      expect(seqs).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(client.drainTelemetrySamples()).toBeNull();
+
+      await client.dispose();
+    }
   });
 });

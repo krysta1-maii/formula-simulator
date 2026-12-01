@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 契约 ID | `fs01.contracts.v5-nextgen` |
-| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准） |
+| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准） |
 | 物理与迁移基线 | `v0.8.0`，提交 `3ef35ad` |
 | 目标 | `v0.8.0` 架构重构收口（不升 `v1.0.0`）：Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
 | 上位文件 | `rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
@@ -557,6 +557,37 @@ export interface ConfigWarning {
   message: string;         // 仅诊断，不作机器分支
 }
 
+export interface KinematicsSamplePoint {
+  bumpMm: number;
+  motionRatio: number | null;
+  camberDeltaDeg: number;
+  bumpSteerDeg: number;
+  ok: boolean;
+}
+
+export interface SuspKinematicsSweep {
+  front: KinematicsSamplePoint[]; // ±30 mm, 12 步共 13 点（FL）
+  rear: KinematicsSamplePoint[];  // ±30 mm, 12 步共 13 点（RL）
+}
+
+export interface StaticFeatures {
+  frontWeightPct: number;
+  frontRollStiffnessPct: number;
+  aeroBalancePct: number;
+  aeroLevel: number;
+  aeroClA: number;
+  aeroCdA: number;
+  downforceAt300N: number;
+  dragAt300N: number;
+  frequencies: { heave: number; roll: number; pitch: number };
+  heaveDampingRatio: number;
+  dampingRatio: { front: number; rear: number };
+  rideHeightStaticMm: { front: number; rear: number };
+  bumpStopGapMm: { front: number; rear: number };
+  levelLoads: number[];           // 4 项 [FL,FR,RL,RR]，单位 N
+  suspKinematicsSweep: SuspKinematicsSweep;
+}
+
 export interface BackendReady {
   protocolVersion: 5;
   sessionId: string;
@@ -570,14 +601,16 @@ export interface BackendReady {
   experimentConfigHash: Sha256Hex;
   effectiveStep: 0;
   inputEventSeq: 0;          // 实验起点的输入事件序号
+  staticFeatures: StaticFeatures;
   warnings: ConfigWarning[];
 }
 
 export type BackendCommand =
   | 'configure' | 'input' | 'play' | 'pause' | 'resume'
   | 'stepForward' | 'stepBackward' | 'reset' | 'resetDynamics'
-  | 'stopExcitation' | 'trim' | 'snapshot'
-  | 'replayOpen' | 'replaySeek' | 'replayClose' | 'sweepApply' | 'dispose';
+  | 'stopExcitation' | 'setPlaybackRate' | 'trim' | 'snapshot'
+  | 'replayOpen' | 'replaySeek' | 'replayClose' | 'replayExport' | 'replaySeries'
+  | 'selfTests' | 'sweepApply' | 'dispose';
 
 export interface CommandAck {
   sessionId: string;
@@ -597,6 +630,7 @@ export interface ConfigAck extends CommandAck {
   config: RigConfigV3;
   physicsConfigHash: Sha256Hex;
   experimentConfigHash: Sha256Hex;
+  staticFeatures: StaticFeatures;
 }
 
 export interface InputAck extends CommandAck {
@@ -615,6 +649,14 @@ export interface FrameView {
   readonly released: boolean;
   read<T>(reader: (core:Float64Array, extension:Float64Array) => T): T;
   release(): void;                     // 幂等；必须在同步finally中调用
+}
+
+export interface TelemetrySampleBatch {
+  experimentConfigHash: Sha256Hex;
+  reset: boolean;          // 自上次 drain 后是否发生实验重置（消费方须先清示波缓冲）
+  sampleCount: number;     // 整数 >= 0（仅 reset===true 时允许为 0）
+  droppedCount: number;    // 超过 6000 帧未消费时的溢出计数；正常实时消费恒为 0
+  words: Float64Array;     // 长度 === sampleCount * 72（§9.2.1 冻结布局）
 }
 
 export type OpenReplayRequest =
@@ -638,6 +680,67 @@ export interface ReplaySessionInfo {
   revisions: RevisionToken;
   physicsConfigHash: Sha256Hex;
   experimentConfigHash: Sha256Hex;
+}
+
+export type ReplayExportFormat = 'fs01replay' | 'csv';
+export type ReplayCompression = 'none' | 'gzip';
+
+export interface ExportReplayOptions {
+  format?: ReplayExportFormat;        // 默认 'fs01replay'
+  compression?: ReplayCompression;    // 仅 format==='fs01replay' 生效，默认 'gzip'
+  source?: 'live-ring' | 'active-replay'; // 默认 'live-ring'
+  replaySessionId?: string | null;    // source==='active-replay' 时必填
+}
+
+export interface ReplayExportResult {
+  format: ReplayExportFormat;
+  compression: ReplayCompression;
+  mimeType: string;
+  suggestedFileName: string;
+  byteLength: number;
+  sampleCount: number;     // [1,6000]
+  physicsConfigHash: Sha256Hex;
+  experimentConfigHash: Sha256Hex;
+  data: ArrayBuffer;       // Transferable 移交主线程；csv 为 UTF-8 字节
+}
+
+export interface ReplaySeriesData {
+  replaySessionId: string;
+  source: 'live-ring' | 'fs01replay';
+  stepHz: StepHz;
+  sampleHz: 100;
+  sampleCount: number;     // [1,6000]
+  stride: 72;              // 固定等于 §9.2.1 TELEMETRY_SAMPLE_WORD_COUNT
+  physicsConfigHash: Sha256Hex;
+  experimentConfigHash: Sha256Hex;
+  initialInput: InputV3;
+  inputEvents: InputTimelineEvent[];
+  summary: ManeuverSummaryV1 | null;
+  words: ArrayBuffer;      // Transferable，byteLength === sampleCount * 72 * 8
+}
+
+export interface SelfTestExpected {
+  revisions?: RevisionToken;
+  physicsConfigHash?: Sha256Hex;
+}
+
+export interface SelfTestItem {
+  id: string;              // 'static-01'..'static-14' | 'dynamic-01'..'dynamic-16'
+  group: 'static' | 'dynamic';
+  name: string;
+  ok: boolean;
+}
+
+export interface SelfTestReport {
+  revisions: RevisionToken;
+  physicsConfigHash: Sha256Hex;
+  total: 30;
+  passed: number;          // [0, 30]
+  allPass: boolean;        // passed === 30
+  staticCount: 14;
+  dynamicCount: 16;
+  durationMs: number;      // Worker 内执行耗时（ms）
+  tests: SelfTestItem[];   // 固定 30 项：前 14 项 static，后 16 项 dynamic
 }
 
 export interface SweepProgressEvent {
@@ -675,12 +778,17 @@ export interface PhysicsBackend {
   setInput(patch:InputPatch): Promise<InputAck>;
   control(command:'play'|'pause'|'resume'|'stepForward'|'stepBackward'|
     'reset'|'resetDynamics'|'stopExcitation'): Promise<CommandAck>;
+  setPlaybackRate(rate:number): Promise<void>;
   computeTrim(expected?:RevisionToken): Promise<TrimResponse>;
   readLatestFrame(): FrameView | null;
+  drainTelemetrySamples(): TelemetrySampleBatch | null;
   captureSnapshot(): Promise<TelemetrySnapshotV1>;
   openReplay(request:OpenReplayRequest): Promise<ReplaySessionInfo>;
   seekReplay(replaySessionId:string, sampleIndex:number): Promise<ReplaySessionInfo>;
   closeReplay(replaySessionId:string): Promise<void>;
+  exportReplay(options?:ExportReplayOptions): Promise<ReplayExportResult>;
+  readReplaySeries(replaySessionId:string): Promise<ReplaySeriesData>;
+  runSelfTests(expected?:SelfTestExpected): Promise<SelfTestReport>;
   startSweep(request:SweepRequestV1, sink:SweepEventSink): Promise<SweepResultV1>;
   cancelSweep(runId:string): Promise<void>;
   applySweepCell(request:SweepCellApplyRequest): Promise<CommandAck>;
@@ -755,23 +863,28 @@ interface Envelope {
 | M→W | `configure` | patch+expected revisions → ConfigAck；stale时不提交 |
 | M→W | `input` | InputPatch → InputAck；Worker按§2.4完成清洗、规范化和impulseKind派生，在下个子步边界生效 |
 | M→W | `control` | 播控命令 → CommandAck |
+| M→W | `setPlaybackRate` | `{ rate }`（`[0.05, 2.0]` 有限数）→ `playbackRateSet`（同步 Worker 步进倍速，不改变固定子步 `dt` 确定性） |
 | M→W | `trim` | expected revisions → TrimResponse |
 | M→W | `snapshot` | 空payload → TelemetrySnapshotV1，不在rAF热路径调用 |
-| M→W | `replayOpen` | OpenReplayRequest → ReplaySessionInfo |
+| M→W | `replayOpen` | OpenReplayRequest → ReplaySessionInfo；`source==='fs01replay'` 时**强制**通过 `Transferable` 移交 `data`，且**绕过** `MAX_CACHED_RESPONSES = 128` 幂等响应缓存 |
 | M→W | `replaySeek` | replaySessionId+sampleIndex → ReplaySessionInfo和成对帧 |
 | M→W | `replayClose` | replaySessionId → 空响应或ProtocolError |
+| M→W | `replayExport` | ExportReplayOptions → `replayExported`（`ReplayExportResult`）；`data` **强制**通过 `Transferable` 移交主线程，且**绕过** `MAX_CACHED_RESPONSES = 128` 缓存 |
+| M→W | `replaySeries` | `{ replaySessionId }` → `replaySeriesResult`（`ReplaySeriesData`）；`words` **强制**通过 `Transferable` 移交主线程，且**绕过** `MAX_CACHED_RESPONSES = 128` 缓存 |
+| M→W | `selfTests` | `{ expected: SelfTestExpected \| null }` → `selfTestReport`（30 项自检：14 静力 + 16 动态，不污染实时 `Sim` 状态） |
 | M→W | `sweepStart` | §10 SweepRequestV1 → SweepResultV1，另发sink事件 |
 | M→W | `sweepCancel` | runId → §10 cancelled结果或空响应 |
 | M→W | `sweepApply` | SweepCellApplyRequest → CommandAck；原子校验并按§10.3套用/实跑 |
 | M→W | `recycle` | Transferable成对buffer、frameSeq、epoch，无独立ack |
 | M→W | `dispose` | 空payload → disposed事件 |
-| W→M | `ack/event/disposed` | 上述响应、health变化、清洗warning |
+| W→M | `ack/event/disposed/playbackRateSet` | 上述响应、health变化、清洗warning、倍速生效确认 |
 | W→M | `frame` | 仅Transferable；shared通过rAF拉取 |
-| W→M | `snapshot/replayOpened/replayClosed` | 与requestId对应的非实时响应 |
+| W→M | `telemetrySamples` | `requestId: null`，`{ experimentConfigHash, segment, sampleCount, reset, words: ArrayBuffer }`；在 `shared` 与 `transferable` 两种模式下均以 `Transferable` 移交每个已提交 `100 Hz` 采样边界的定长 72-f64 批量数据，客户端写入定长 6,000 帧无损环并由 `drainTelemetrySamples()` 拉取 |
+| W→M | `snapshot/replayOpened/replayClosed/replayExported/replaySeriesResult/selfTestReport` | 与requestId对应的非实时响应（大载荷二进制强制 `Transferable` 且绕过 128 条缓存） |
 | W→M | `sweepProgress/sweepCell/sweepResult` | runId隔离，可丢弃已取消任务迟到事件 |
 | W→M | `error` | ProtocolError；requestId可空表示非特定请求错误 |
 
-Worker 在消息边界串行处理命令，在子步边界应用配置/input。`configure` 的 expected 不符时不得提交任何一层，返回 `E_STALE_REVISION` 和当前 revisions。旧 session/epoch 的事件直接丢弃。
+Worker 在消息边界串行处理命令，在子步边界应用配置/input。`configure` 的 expected 不符时不得提交任何一层，返回 `E_STALE_REVISION` 和当前 revisions。旧 session/epoch 的事件直接丢弃。**大载荷缓存旁路铁律（v5.3）**：`replayOpen`、`replayExport`、`replaySeries` 与内部高速扫掠 `sweepCellFast` 必须在客户端与 Worker 双端**严格绕过 `MAX_CACHED_RESPONSES = 128` 幂等响应缓存**，并在所有含 `ArrayBuffer` 载荷的跨线程消息中显式传递 `Transferable` 列表，严禁在响应缓存中滞留多 MB 缓冲区或已 detached 的 `ArrayBuffer`。
 
 ### 8.4 配置哈希与确定性编码
 
@@ -779,7 +892,7 @@ Worker 在消息边界串行处理命令，在子步边界应用配置/input。`
 
 1. **`physicsConfigHash`**：`SHA-256("FS01-PHYSICS-CONFIG-V1" || 0x00 || encode({spec,setup,condition,stepHz}))`。覆盖完全规范化后的三层物理配置和积分频率；不含 view、input、seed、revision、appVersion。
 2. **`experimentConfigHash`**：`SHA-256("FS01-EXPERIMENT-CONFIG-V1" || 0x00 || encode({physicsConfigHash,initialInput,seed,thermalModel:"brake-disc-v1"}))`。`initialInput` 是**实验起点**的完整规范化 InputV3，包含 `excitationLoop`、完整 `excitation`（含派生只读impulseKind）或null。该hash是固定实验身份，普通input、stopExcitation、reset/reset-loop和trimApply事件都不重新计算它；后续输入由时间线表达。
-3. **`sweepRequestHash`**：`SHA-256("FS01-SWEEP-REQUEST-V1" || 0x00 || encode({experimentConfigHash,baseInput:base.input,axes,metrics,durationS,totalSteps,activeSteps,tailSteps,sampleStride,tailPolicy}))`。axes使用实际端点、count和展开的values，metrics保留请求顺序；baseInput是启动扫掠时捕获的currentInput，避免固定实验身份下不同当前输入得到同hash；所有§10.2派生步数均纳入。
+3. **`sweepRequestHash`**：`SHA-256("FS01-SWEEP-REQUEST-V1" || 0x00 || encode({experimentConfigHash,baseInput:base.input,axes,metrics,durationS,totalSteps,activeSteps,tailSteps,sampleStride,tailPolicy}))`。axes使用实际端点、count和展开的values，metrics保留请求顺序；在 `v5.3` 中 `base.input` 允许由扫掠工作台独立指定 `startTime === 0 && loop === false && excitationLoop === false` 的目标预设工况，扫掠的 `experimentConfigHash` 相应基于 `request.base`（即 `{physicsConfigHash,initialInput:base.input,seed,thermalModel:"brake-disc-v1"}`）计算而非锁死实时车当前输入；所有§10.2派生步数均纳入。
 
 其中 `0x00` 是单个零字节，不是字符 `'0'` 或反斜杠。`encode` 是 **FS01 deterministic CBOR profile**：定长 map/array；map 键为 UTF-8 文本并按原始 UTF-8 字节字典序排序；字符串不带 tag；数组保持本契约顺序；布尔和 null 用 CBOR 标准值；**所有 number 一律编码为 CBOR float64（0xfb 后跟 8 字节 big-endian IEEE-754 binary64），即使数值是整数也不得缩短为 CBOR integer**。不得使用 NaN/Infinity、undefined、浮点 map key 或额外 map 字段。SHA-256 输出小写 64 字符 hex。
 
@@ -969,6 +1082,47 @@ export interface TelemetrySnapshotV1 {
 3. 每次捕获深拷贝全部数组和可变对象。核心/扩展和ReplaySnapshot的t/revisions及experimentConfigHash必须一致；snapshot.currentInput/inputEventSeq与该时刻最后事件一致。live ring除6000个样本外还保存当前实验的完整inputEvents，样本回卷不得删除校验保留样本所需的输入时间线。
 4. 非循环成绩单尾段沿用road 0.6 s、maneuver 0.4 s、impulse 1.4 s；滚动窗口始终保留最近60 s。
 5. Pin A深拷贝配置头、样本、完整快照索引、inputEvents和成绩单。A/B先比较physicsConfigHash、experimentConfigHash和stepHz，再取相同时间/segment范围起点的currentInput；起点输入必须相同，且范围内input/reset/trim事件按(segment,effectiveStep,事件先后)规范化后的kind/resultingInput/trim逐项一致。只比较初始hash或只看范围内事件而忽略起点currentInput都不允许叠图。
+6. **无损 `100 Hz` 遥测采样流与定长环（v5.3）**：为防止 `60 Hz` 最新帧传输在 `0.05×–2×` 倍速下跳过 `100 Hz` 采样边界，Worker 必须在每个已提交 `100 Hz` 采样边界将样本追加至内部批量队列，并在每个 Worker 调度周期及离散步进/套用命令后通过 `telemetrySamples` 事件以 `Transferable` `ArrayBuffer` 移交主线程；`PhysicsWorkerClient` 维护固定容量 **6,000 帧（`3,456,000 B`）** 预分配定长环形缓冲，由 `drainTelemetrySamples()` 按序无损拉取（在 `shared` 与 `transferable` 两种传输模式下行为完全一致）。`readReplaySeries(replaySessionId)` 复用完全相同的 **72 f64（`576 B`）** 采样布局返回打开回放会话的完整波形与 `ManeuverSummaryV1` 成绩单。
+
+#### 9.2.1 `100 Hz` 示波遥测采样记录布局：72 字段精确偏移（`576 B`）
+
+每条 `100 Hz` 遥测记录固定 **72 个小端 IEEE-754 `f64`（`576 B`）**，顺序、长度与字节偏移冻结如下：
+
+| 字段 | f64 index | byte offset | n | 语义与单位 |
+| --- | --- | --- | --- | --- |
+| `sample_seq` | 0 | 0..7 | 1 | 实验内单调递增 `100 Hz` 样本序号（1-based 安全整数；新实验归 1，reset-loop 不归零） |
+| `t` | 1 | 8..15 | 1 | 仿真时钟，s |
+| `step_count` | 2 | 16..23 | 1 | 当前 segment 内子步号（安全整数 `>= 0`） |
+| `segment` | 3 | 24..31 | 1 | reset-loop / 显式 reset 段号（安全整数 `>= 0`） |
+| `flags` | 4 | 32..39 | 1 | 标志位整数：`bit0=bottomed`、`bit1=lifted`、`bit2=excitationActive`、`bits3..5=lockWheelCode`（`0=无, 1=FL, 2=FR, 3=RL, 4=RR`） |
+| `heave_mm` | 5 | 40..47 | 1 | 车身垂向位移 `refPos.y × 1000`，mm |
+| `pitch_deg` | 6 | 48..55 | 1 | 俯仰角，deg |
+| `roll_deg` | 7 | 56..63 | 1 | 侧倾角，deg |
+| `rh_f_mm` | 8 | 64..71 | 1 | 前车高，mm |
+| `rh_r_mm` | 9 | 72..79 | 1 | 后车高，mm |
+| `pos_x_m` | 10 | 80..87 | 1 | 路面系纵向位置 `state.x`，m |
+| `pos_z_m` | 11 | 88..95 | 1 | 路面系横向位置 `state.z`，m |
+| `loads[4]` | 12..15 | 96..127 | 4 | 四角法向轮载 `[FL,FR,RL,RR]`，N |
+| `road_mm[4]` | 16..19 | 128..159 | 4 | 四角路面激励高度 `[FL,FR,RL,RR]`，mm |
+| `travel_mm[4]` | 20..23 | 160..191 | 4 | 四角车轮行程 `[FL,FR,RL,RR]`（`-cornerRelY × 1000`），mm |
+| `rem_gap_mm[4]` | 24..27 | 192..223 | 4 | 四角缓冲块剩余间隙 `[FL,FR,RL,RR]`，mm |
+| `spring_f[4]` | 28..31 | 224..255 | 4 | 四角弹簧力 `[FL,FR,RL,RR]`，N |
+| `damper_f[4]` | 32..35 | 256..287 | 4 | 四角减振器力 `[FL,FR,RL,RR]`，N |
+| `arb_f[4]` | 36..39 | 288..319 | 4 | 四角防倾杆力 `[FL,FR,RL,RR]`，N |
+| `bump_f[4]` | 40..43 | 320..351 | 4 | 四角缓冲块力 `[FL,FR,RL,RR]`，N |
+| `speed_kph` | 44 | 352..359 | 1 | 车体平面车速，km/h |
+| `wheel_kph[4]` | 45..48 | 360..391 | 4 | 四角车轮圆周速度 `[FL,FR,RL,RR]`，km/h |
+| `accel_long_g` | 49 | 392..399 | 1 | 纵向加速度，g |
+| `accel_lat_g` | 50 | 400..407 | 1 | 横向加速度，g |
+| `yaw_rate_deg` | 51 | 408..415 | 1 | 横摆角速度 `omegaRoad.y`，deg/s |
+| `understeer_deg` | 52 | 416..423 | 1 | 稳态转向不足角，deg |
+| `steer_deg` | 53 | 424..431 | 1 | 实际施加转角 `steerApplied`，deg |
+| `downforce_n` | 54 | 432..439 | 1 | 气动总下压力，N |
+| `drag_n` | 55 | 440..447 | 1 | 气动总阻力，N |
+| `tire_fx[4]` | 56..59 | 448..479 | 4 | 四角轮胎纵向力 `[FL,FR,RL,RR]`，N |
+| `tire_fy[4]` | 60..63 | 480..511 | 4 | 四角轮胎侧向力 `[FL,FR,RL,RR]`，N |
+| `tire_fmax[4]` | 64..67 | 512..543 | 4 | 四角摩擦圆极限力 `[FL,FR,RL,RR]`，N |
+| `tire_usage[4]` | 68..71 | 544..575 | 4 | 四角摩擦圆利用率 `[FL,FR,RL,RR]` |
 
 ### 9.3 隔离seek和恢复
 
@@ -978,9 +1132,18 @@ export interface TelemetrySnapshotV1 {
 4. scratch只置replay位，不写live ring、自检缓存或扫掠统计。seek使用快照中已有制动温度，不因拖动时间轴额外加热或冷却。
 5. 自动验证对进入前和close后live快照做规范化逐字节比较，新增字段必须逐一断言，不能用前几个刚体字段相同代替完整隔离。
 
-### 9.4 `.fs01replay` samples envelope 与互通校验
+### 9.4 `.fs01replay` samples envelope、确定性 gzip 封装与互通校验（v5.3）
 
-文件前8字节为ASCII `FS01RPL5`，后接以下对象的确定性CBOR。map/array和键排序沿用§8.4 profile；唯一非有限CBOR浮点例外是v4允许的`TrimResult.residual=Infinity`，核心/扩展中的允许NaN位于byte string内部。
+未压缩规范载荷（raw `.fs01replay`）前 8 字节为 ASCII `FS01RPL5`（`[0x46,0x53,0x30,0x31,0x52,0x50,0x4c,0x35]`），后接以下对象的确定性 CBOR。为防止 6,000 帧完整回放（未压缩约 `28–34 MB`）造成主线程阻塞与磁盘冗余，**v5.3 冻结以下封装与异步传输规则**：
+
+1. **可选确定性 RFC 1952 `gzip` 外层封装**：导出 `.fs01replay` 允许默认（`compression: 'gzip'`）或按需（`compression: 'none'`）输出。`gzip` 模式以标准 RFC 1952 头（魔数 `0x1f 0x8b`、`CM = 8`、`FLG = 0`、固定 `MTIME = 0`、Unix `OS = 3`，与 §12.1 `studio-env.bin` 一致）包裹完整的 `FS01RPL5` + 确定性 CBOR 字节流；原始模式直接以 `FS01RPL5` 开头。
+2. **无歧义自动识别与双格式互通**：因为 `0x1f 0x8b` 与 `0x46 0x53`（`"FS"`）严格互斥，任意导入器（Web Worker / Node / Tauri）读取 `.fs01replay` 时必须先检测前 2 字节：
+   - 若为 `0x1f 0x8b`：在 Worker / 后台线程内异步执行 `gzip` 解压（强制设置解压上限 `<= 64 MiB` 防炸弹 OOM，超限返 `E_REPLAY_INCOMPATIBLE`），随后校验解压载荷前 8 字节为 `FS01RPL5` 再进入 CBOR 校验；
+   - 若前 8 字节直接为 `FS01RPL5`：直接进入 CBOR 校验；
+   - 其他任意魔数或截断文件：立即拒绝并返回 `E_REPLAY_INCOMPATIBLE`，不得污染实时仿真状态。
+3. **Worker 异步编解码、`Transferable` 移交与缓存旁路**：所有 `.fs01replay` CBOR/gzip 编解码与 `.csv` 文本序列化**必须在 Worker（或 Tauri 原生后台线程）内完成**，严禁在主线程同步执行；跨线程载荷（`openReplay` 的 `data`、`exportReplay` 的 `data`、`readReplaySeries` 的 `words`）**必须通过 `Transferable` 移交**，且两端均**严格绕过 `MAX_CACHED_RESPONSES = 128` 幂等响应缓存**。
+
+map/array和键排序沿用§8.4 profile；唯一非有限CBOR浮点例外是v4允许的`TrimResult.residual=Infinity`，核心/扩展中的允许NaN位于byte string内部。
 
 ```ts
 export interface ReplaySampleEnvelopeV1 {
@@ -1093,9 +1256,9 @@ export interface SweepResultV1 {
 }
 export interface SweepApplyPrecondition {
   revisions:RevisionToken;
-  physicsConfigHash:Sha256Hex; // 必须等于request捕获的base hash
-  experimentConfigHash:Sha256Hex;
-  inputEventSeq:number;
+  physicsConfigHash:Sha256Hex; // 必须等于当前 live 及 sweep 捕获的 physicsConfigHash
+  experimentConfigHash?:Sha256Hex; // 可选诊断回显；v5.3 不再锁死 live initialInput
+  inputEventSeq?:number;       // 可选诊断回显；v5.3 不再锁死 live inputEventSeq / stepCount
 }
 export interface SweepCellApplyRequest {
   runId:string;                // 后端必须仍保留其完整request/result
@@ -1106,7 +1269,7 @@ export interface SweepCellApplyRequest {
 
 start/end必须有限且已经位于该setup字段的§2.2合法范围内，count合法且两轴不同；扫掠轴**不得clamp或静默收窄**，越界直接`E_SWEEP_INVALID`。允许start<end或start>end，每轴值为`v_i=start+(end-start)*i/(count-1)`，含两个端点。X/Y扁平索引固定`index=ix*yCount+iy`，与并行完成顺序无关。
 
-每格从独立SimInstance的**t=0**开始：应用基准配置和该格patch，执行同一trim，施加同一激励，运行相同totalSteps，使用共享Rust成绩统计函数。禁止从上一格继承接触锁存、轮胎松弛、制动温度、激励时钟、scheduler或cornerSeed。startSweep还要核对baseRevisions、baseInputEventSeq、两个base hash及base.input与捕获源一致，否则E_STALE_REVISION；baseRevisions/baseInputEventSeq是会话前置条件，不进入跨会话确定性的sweepRequestHash。
+每格从独立SimInstance的**t=0**开始：应用基准配置和该格patch，执行同一trim，施加同一激励，运行相同totalSteps，使用共享Rust成绩统计函数。禁止从上一格继承接触锁存、轮胎松弛、制动温度、激励时钟、scheduler或cornerSeed。**实态解耦规则（v5.3）**：`SweepRequestV1.base.input` 允许由扫掠工作台独立指定任意满足 §2.4 与 §10.2（`excitation === null` 或 `startTime === 0 && loop === false && excitationLoop === false`）的预设工况，**不再要求等于前台实时车的 `currentInput`**；扫掠结果的 `experimentConfigHash` 基于 `request.base` 计算（`{ physicsConfigHash, initialInput: request.base.input, seed, thermalModel: "brake-disc-v1" }`）。`startSweep` 核对 `baseRevisions`、`request.base.{spec,setup,condition}`、`stepHz` 与 `seed` 与当前实时实例一致（否则 `E_STALE_REVISION`）；`baseRevisions` / `baseInputEventSeq` 仅作为会话前置审计元数据，不进入跨会话确定性的 `sweepRequestHash`。实时车继续步进、`setInput` 或 `reset`（只要未通过 `configure` 变更 `spec/setup/condition`）**不得**清除已保留的 `completedSweep` 状态。
 
 ### 10.2 duration、step、采样和尾段闭合
 
@@ -1124,12 +1287,12 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 
 取消立即阻止新格调度，在格边界收尾并返回`status='cancelled'`的部分结果。迟到事件通过runId丢弃。Web Worker Pool和Tauri Rayon都不读写live SimInstance、不修改localStorage。
 
-**点击套用使用原子sweepApply命令，不是无保护的另一次configure。** 后端按runId取回完整base request/result，并在同一消息边界验证：
+**点击套用使用原子sweepApply命令，不是无保护的另一次configure。** 后端按runId取回完整base request/result，并在同一消息边界验证（v5.3 实态解耦口径）：
 
-1. expected/current revisions相等且等于baseRevisions，current physicsConfigHash/experimentConfigHash等于捕获base的两个hash，current inputEventSeq等于baseInputEventSeq；另将完整currentInput与base.input逐字段比较，防止只改回相同值却绕过时间线检查。
-2. 当前物理配置仍等于base.spec/setup/condition，包括全部非轴字段和当前轴值。扫掠运行期间任何configure、input、reset或时间线变化都会使后续套用失效；UI可以锁定这些命令，但后端不能依赖UI锁定。
-3. 任一条件不符或cellIndex无效，返回E_STALE_REVISION/E_SWEEP_INVALID，且**不得修改当前车配置、输入或运行态**。校验与写入在同一Worker消息边界完成，无check-then-act竞态。
-4. 成功后配置patch只写该格两个轴的值，其他字段保持base；随后单次实跑强制执行相同t=0 reset、同构trim、恢复base.input/currentInput，并采用同一totalSteps/activeSteps/tailSteps/sampleStride和采样路径。reset产生的新时间线事件在实跑后正常追加。
+1. `expected.revisions` 与当前实时 `revisions` 相等且等于 `request.baseRevisions`；`expected.physicsConfigHash` 与当前实时 `physicsConfigHash` 相等且等于 `result.physicsConfigHash`（若调用方额外传入可选 `expected.experimentConfigHash`，仅核对其等于 `result.experimentConfigHash`，不与前台实时车的初始输入 hash 强制相等）。
+2. 当前实时物理配置仍等于 `request.base.{spec,setup,condition}`，包括全部非轴字段和当前轴值。扫掠运行期间或结束后，**前台实时车继续推进 `stepCount`、修改实时 `currentInput`/`inputEventSeq` 或执行 `reset` 不使已完成的扫掠失效**（显式移除未文档化的 live `step_count == base_effective_step` 与 `live.current_input == base.input` 相等锁）；唯有 `configure` 变更 `spec/setup/condition` 会使后续套用失效。
+3. 任一条件不符或cellIndex无效（或该格 `cellStatus !== 0`），返回 `E_STALE_REVISION` / `E_SWEEP_INVALID`，且**不得修改当前车配置、输入或运行态**。校验与写入在同一Worker消息边界完成，无check-then-act竞态。
+4. 成功后配置patch只写该格两个轴的值，其他 `spec/setup/condition` 字段保持 `base`；随后在实时实例上原子重置至 `t=0`、将 `request.base.input` 作为新实验 `initialInput`、执行同构 `trim` 并按同一 `totalSteps/activeSteps/tailSteps/sampleStride` 与采样路径完成单次实跑（清空旧实验 live ring 并记录该次实跑的 `100 Hz` 样本）。新实验 `revisions`/`physicsConfigHash`/`experimentConfigHash` 同步刷新。
 
 同一后端、同一构建、同一sweepRequestHash重复扫掠逐位一致。只有在上述前置条件全部满足且sweepApply成功时，该格与随后单次实跑才承诺同后端逐位一致；中途修改必须拒绝而不是继续承诺。跨Web/native每个有限metric绝对差`<1e-6`（各自单位），并满足既有物理parity。不可配平用cellStatus表达，不以0冒充有效成绩。
 
@@ -1202,33 +1365,33 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 | 编码选择 | 法向/高精刻度/字标图集用 `UASTC+Zstd`；漫反射用 `ETC1S` 或 `UASTC+Zstd` | R2-2 | KTX2 header/DFD/`supercompressionScheme`（ETC1S=`1` BasisLZ，UASTC+Zstd=`2` ZSTD）、POT/完整 mip 链、Zstd/BasisLZ 可解压性、DFD Alpha 与 `sampler.wrap` / `texelOrigin` / sRGB 双向断言；允许线性粗糙度/金属度/各向异性合并通道打包 |
 | 可重复构建 | 两次产物 `SHA-256` 完全一致（且与仓库已提交资产目录一致） | R2-1 / R2-2 | 仓库自带字体 + 纯 CPU 确定性烘焙 + 单线程确定性编码参数，在锁定 OS/架构 + Node `22.22.1` + `pnpm-lock.yaml` 环境下双独立进程重建并逐项比对已提交目录 `SHA-256` |
 | 参数矩阵变形与包络 | 合法尺寸下0接缝、0底板/翼柱穿模、0贴花埋入；内部悬架越界 `= 0` | R2-1（离线）/ R3-2（浏览器） | R2-1 离线遍历 81 组尺寸矩阵并同步对烘焙量化读回 GLB 执行变形对拍，断言 `rearBodyGapMm === 0`、`rearWingPylonOverlapMm === 0`、`floorWheelPenetrations === 0`（含 `0°/±18°` 转向）、`floorStayMisses === 0`、`rearWingDecalMaxErrMm <= 0.5`、`rearFloorStaysMaxErrMm <= 0.5`、`quantizedDecalBuriedVertices === 0`、`bargeboardMaxAbsZ <= frontWingMaxAbsZ + 1e-4`；内部悬架 `outside === 0` 浏览器 `scene probe` 于 R3-2 阻断 |
-| 零运行时烘焙 | 启动 `Canvas2D` 纹理绘制 `= 0`；首帧运行时 `PMREM = 0`；`buildCar/updateDims Raycaster = 0` | R3-1 / R3-2 | Playwright `initScript` 包装 API 计数（明确豁免按需诊断探针 `sceneProbe` / `suspensionPackagingProbe` 与交互拾取射线） |
+| 零运行时烘焙 | `packages/renderer` 3D 场景纹理上传 `canvas2dTextureUploads === 0` 且首屏启动期 3D 贴图烘焙 `Canvas2D === 0`；首帧运行时 `PMREM = 0`；`buildCar/updateDims Raycaster = 0` | R3-1 / R3-2 / R4-1 | Playwright `initScript` / 渲染器探针精确统计 3D 贴图/材质上传路径（明确豁免 UI 工程截图海报导出 `exportScreenshot`、非 3D 贴图用途的 2D 图表/文字层如 `#kinematicsCanvas` 或示波器文字图集，以及按需诊断探针 `sceneProbe` / `suspensionPackagingProbe` 与交互拾取射线） |
 | 断网离线运行 | warmed PWA 和 Tauri 断网核心功能可用 | R5-1 / R5-2 | 阻断外网、离线 reload 和桌面断网 smoke |
 
 未通过 R2 阻断校验的资产不得入库。修改建模或贴图烘焙脚本必须重跑完整离线验证；常规 CI 可消费受控产物和纯 Node/WASM 解码器。
 
-## 13. 性能、加载和质量门禁
+## 13. 性能、加载和质量门禁（v5.3 / R4-0 校准）
 
-绝对耗时门禁只在固定版本、固定电源策略的参考runner作为merge gate。报告必须含CPU/物理核、内存、OS、浏览器、GPU/driver、DPR、分辨率、构建hash和节流状态。除冷启动外先预热至少30轮；未明确统计量的耗时按p95，并同时报告中位数和最大值。
+绝对耗时门禁只在固定版本、固定电源策略的参考runner作为merge gate。报告必须含CPU/物理核、内存、OS、浏览器、GPU/driver、DPR、分辨率、构建hash和节流状态。除冷启动外先预热至少30轮；未明确统计量的耗时按p95，并同时报告中位数和最大值。**软光栅分级验证规则（v5.3）**：在无实体 GPU 的 CI / WSL2 `SwiftShader` 软件光栅环境下，诚实标记 `DEFERRED_NO_HW_GPU` 豁免依赖硬件光栅的墙钟 `rAF` 间隔与 `fs01-app-ready` 绝对冷启耗时，但仍强制拦截纯 CPU 数据准备耗时、主线程 `long task (> 50 ms) === 0`、零泄漏、协议一致与数值逐位对拍。
 
 | 维度 | 冻结门禁 | 自动验证定义 |
 | --- | --- | --- |
-| WASM体积 | wasm-opt -O3后gzip<=120 KiB | 固定gzip参数计最终wasm字节 |
-| Web TTI | 本地/高速网冷启动<=220 ms | navigationStart到首个有效3D帧、输入绑定和Worker ready后的fs01-app-ready |
-| Tauri TTI | 冷启动<=300 ms | 独立进程spawn到同一ready标记，10次最差值也须通过 |
-| 原生单子步 | 500 Hz全链路<=2.5 μs | 固定golden，预热后>=100,000步，测完整step |
-| WASM Worker单子步 | <=5.0 μs，主线程物理占用0 ms | Worker performance.now；主线程trace无evaluate/integrate |
-| 8核原生扫掠 | 32×32、6 s、1024×3000步<=850 ms（6C/12T参考机）/ <=750 ms（8P核） | §10.2标量保序工作量；含调度/trim/统计，不含Parquet写盘 |
-| Web扫掠 | 同任务<=2200 ms，前台零掉帧 | 固定4-Worker Pool标量保序，同时rAF标准场景，dropped frame=0 |
-| GLB解码 | <5 ms | §12.2方法（GLB解析+Meshopt缓冲区解码p95，R2-1阻断） |
-| 常态/剖视Draw Calls | <=28 | renderer.info或等效pass统计，阴影/后处理另列 |
-| 参数化几何CPU重建 | 0 ms、0次rebuild | builder计数不增加，只更新<16 float uniform |
-| GPU帧 | 1080p/1440p<=3.5 ms | timestamp query，Balanced参考档 |
-| 主线程UI | 60 Hz遥测<=0.3 ms/帧 | Performance trace，报告p95/p99 |
-| 示波器 | 6000帧+A/B同屏120 Hz | 10 s rAF p95<=8.33 ms、long task=0 |
-| 生命周期 | 20次destroy/rebuild泄漏=0，20→60轮斜率<512 B/轮 | 几何、材质、纹理、RenderTarget、Worker、Client、DOM/listener和buffer增量===0；禁ResourceTiming干扰后双次GC堆斜率<512 B/轮且波动<=64 KiB；单会话2000次命令缓存<=128条 |
-| 桌面安装包 | 各平台<=10 MB | 最终发布包，MB=1,000,000 |
-| 数值正确性 | 静力/机构<=1e-12；6 s轨迹<=1e-9；历史测试100% PASS | parity-cli逐字段abs/rel报告 |
+| WASM体积 | 方案 A（默认单包）：`wasm-opt -Oz/-O3` 后 `gzip <= 144 KiB`（`147,456 B`）；备选方案 B（双包拆包）：核心包 `<= 120 KiB` + 按需冷路径辅助包 `<= 48 KiB` | 固定 gzip 参数计最终 `.wasm` 字节，`crates/fs01-wasm/build.sh` 超限硬阻断（含 30 项自检、`.fs01replay` 编解码与 `staticFeatures` 导出） |
+| Web TTI（两级） | ① `fs01-shell-ready`：本地/高速网冷启动 `p95 <= 220 ms`；② `fs01-app-ready`：实体 GPU 参考机冷启动 `<= 600 ms`、热缓存重载 `<= 250 ms` | ① `navigationStart` 至 SolidJS 工作台可交互 + `PhysicsWorker` `BackendReady`；② 至 20 张 `.ktx2` 转码 + WebGPU 首帧 TSL 编译输出首个有效 3D 帧（无头 `SwiftShader` 标记 `DEFERRED_NO_HW_GPU` 豁免绝对冷启耗时） |
+| Tauri TTI | 冷启动 `<= 300 ms` | 独立进程 spawn 到 `fs01-app-ready` 标记，10 次最差值也须通过 |
+| 原生单子步 | 500 Hz全链路 `<= 2.5 μs` | 固定golden，预热后>=100,000步，测完整step |
+| WASM Worker单子步 | `<= 5.0 μs`，主线程物理占用 `0 ms` | Worker performance.now；主线程trace无evaluate/integrate |
+| 8核原生扫掠 | 32×32、6 s、1024×3000步 `<= 850 ms`（6C/12T参考机）/ `<= 750 ms`（8P核） | §10.2标量保序工作量；含调度/trim/统计，不含Parquet写盘 |
+| Web扫掠 | ① 纯 `SweepWorkerPool` 4-Worker 内核基准：`<= 2,200 ms` 且 `droppedFrames === 0`；② R4-3 完整 3D 工作台并发：6C/12T 实体 GPU 参考机 `<= 2,800 ms`、前台 `rAF p95 <= 20.0 ms`、`long task === 0`（`> 33.4 ms` 偶发帧 `<= 2` 帧） | ① `test-wasm-browser.mjs` 标量保序基准；② 完整工作台允许自适应 3-Worker 为前台 3D 留核；无头 `SwiftShader` 仅核功能正确性与主线程 `long task === 0`（`DEFERRED_NO_HW_GPU` 豁免墙钟帧率） |
+| GLB解码 | `< 5 ms` | §12.2方法（GLB解析+Meshopt缓冲区解码p95，R2-1阻断） |
+| 常态/剖视Draw Calls | `<= 28` | renderer.info或等效pass统计，阴影/后处理另列 |
+| 参数化几何CPU重建 | `0 ms`、`0`次rebuild | builder计数不增加，只更新<16 float uniform |
+| GPU帧 | 1080p/1440p `<= 3.5 ms` | timestamp query，Balanced参考档 |
+| 主线程UI | 纯遥测 Signal 同步段 `median <= 0.15 ms`、`p95 <= 0.35 ms` | 仅计 `performance.mark('fs01-ui-telemetry-start/end')` 包裹的纯主线程 Signal 脚本段（不含 3D 渲染、示波器绘制与异步 Layout），预热 30 帧后采 300 帧，另报 `p99`/`max` 供诊断 |
+| 示波器 | 6,000 帧满缓冲 + A/B 缩放拖动：单帧 CPU 提交 `p95 <= 2.0 ms`（有硬件 GPU 时间戳时 GPU `p95 <= 1.5 ms`）、`long task === 0`、实体 GPU 维持原生刷新率 | 实体 GPU 参考机：`60 Hz` 屏 `rAF p95 <= 18.5 ms`、`120 Hz` VSync 屏单列 `rAF p95 <= 9.5 ms`；无头 `SwiftShader` 标记 `DEFERRED_NO_HW_GPU` 仅核单帧纯 CPU 数据准备耗时与 `long task === 0`；大文件导入/导出在 Worker 异步处理，主线程单任务阻塞 `< 50 ms` |
+| 生命周期 | 20次destroy/rebuild泄漏 `= 0`，20→60轮斜率 `< 512 B/轮` | 几何、材质、纹理、RenderTarget、Worker、Client、DOM/listener和buffer增量===0；禁ResourceTiming干扰后双次GC堆斜率<512 B/轮且波动<=64 KiB；常规命令缓存 `<= 128` 条（`replayOpen`/`replayExport`/`replaySeries`/`sweepCellFast` 强制 `Transferable` 并旁路缓存） |
+| 桌面安装包 | 各平台 `<= 10 MB` | 最终发布包，MB=1,000,000 |
+| 数值正确性 | 静力/机构 `<= 1e-12`；6 s轨迹 `<= 1e-9`；历史测试 100% PASS | parity-cli逐字段abs/rel报告 |
 
 “主线程物理0 ms”不包括视图读取和recycle；“0 ms几何重建”指重建没有发生。
 
@@ -1244,7 +1407,7 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 6. **WASM grow测试**：在snapshot、replayOpen/seek、scratch、CBOR、import和sweep导出中分别注入memory.grow，验证返回前全部内部视图刷新且外部传输槽identity不变；热循环grow必须E_INTERNAL。
 7. **迁移golden**：逐键v3优先、混合版本、损坏v3只读恢复且不覆盖、v2扁平condition/view和全部§2.7用例，在兼容适配器、Rust和TS中结果一致。
 8. **快照/回放**：逐字段覆盖currentInput/inputEventSeq、solverFailureSteps、rackSlope、previousVisual、scheduler.advanceCarry和制动温度；6000帧回卷、随机seek和close后live逐位一致。文件round-trip验证每个envelope的core+extension、ordinal/segment、时间、stepCount、revisions、激励/脉冲运行态及三个hash路径；从initialInput重放inputEvents，逐快照核对currentInput，并覆盖普通input、stop、trimApply、手动reset和自动reset-loop的新段基线。A/B还须测试相同初始hash但窗口起点currentInput不同、窗口内事件流不同均拒绝叠图。
-9. **扫掠一致性**：遍历全部17个允许path，越界轴和excitation.startTime!=0不得clamp/rebase；验证非法短时长、非整数步、非整数采样和tail越界均E_SWEEP_INVALID。小网格验证索引/取消/失败格，再运行32×32性能档；6 s必须恰好3000步/600样本。套用测试分别注入configure、非轴字段变化、input/时间线变化、revision/inputEventSeq变化，必须E_STALE_REVISION且当前车逐位不变；完全无修改时sweepApply后的单次实跑与该格逐位一致。
+9. **扫掠一致性**：遍历全部17个允许path，越界轴和excitation.startTime!=0不得clamp/rebase；验证非法短时长、非整数步、非整数采样和tail越界均E_SWEEP_INVALID。小网格验证索引/取消/失败格，再运行32×32性能档；6 s必须恰好3000步/600样本。套用测试分别验证：① 前台实时推进 `stepCount` 或改变实时 `currentInput` 后（`spec/setup/condition` 未改），`sweepApply` 原子成功且单次实跑与该格逐位一致；② 注入 `configure` 变更 `spec/setup/condition` 或 `revisions`/`physicsConfigHash` 过期时，严格返回 `E_STALE_REVISION` 且当前车逐位不变。
 10. **热模型**：无制动温升为0，实际appliedBrake与轮速决定非负功率，前后冷却速度项正确，暂停/纯评估/seek不推进，reset/trim回20°C，限幅和有限性通过；开关showBrakeGlow前后温度序列逐位一致且物理轨迹不变。
 11. 建议命令归口为`cargo test --workspace`、`pnpm -r typecheck/test`、`node tools/verify-contracts-v5.mjs`和既有`npm run ci:node/ci:browser`。这些由后续批次实现，本文不声称已经通过。
 
@@ -1260,3 +1423,4 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 4. **v0.8快照并非完整检查点**；v5显式补入solverFailureSteps、rackSlope、previousVisual、scheduler和制动温度，回放不能只用144/30显示帧恢复积分。
 5. **历史文档与v0.8源码有旧值差异**，迁移以3ef35ad源码和本文为准，不能回退旧几何或旧heavyBrake时长。
 6. **离线资产预算、拓扑分类与阶段门禁归属（v5.2 / R2-0 校准；R2.1 消费协议补全）**：`v0.8.0` 无 UV/切线/贴花的 9 分件裸 `deflate` 资产已为 `154.27 KiB`，且 `EXT_meshopt_compression` 不含熵编码，补齐三平面分裂 UV、MikkTSpace 切线、`aZoneId`、18 处贴花与 4 处表面附着件后，车身 `.glb` 校准为原始 `<= 600 KiB` 且 `gzip -9 <= 280 KiB`；全仓 25 项程序化贴图离线化（含 POT 拉花图集与通道合并）加确定性压缩软灯箱环境包与 `manifest.v1.json` 总预算校准为 `<= 1,400 KiB`；几何健康区分 `closedShell` 闭合流形、`decalPatch` 开放贴花片与 `detailMesh` 附着件；R2.1 进一步在 §12.1/§12.2 冻结 `studio-env.bin` 二进制线协议与 WebGPU `PMREMNode` 消费规则、`KHR_mesh_quantization` 前置解量化、三类 `uvQuantization`、`deformTangent`、专用分区 `254`/`255`、碳纤维 PBR/法线约定以及百叶窗 `bodyRearBridge` 连续拉伸边界（`<= 7.0 mm`），不改变任何已冻结的体积、显存或解码耗时门限；浏览器零启动烘焙/内部悬架包络与 PWA/Tauri 断网门禁分别归口 R3 与 R5 阻断，确保 R2 纯离线独立闭环。
+7. **R4 通道扩充、实态扫掠解耦与定量门禁校准（v5.3 / R4-0 校准，依据 `docs/review/r4/r4-gate-review-2026-12-01.md` `R4-G01`–`R4-G08`）**：① 扩充 `PhysicsBackend` 与 Worker 协议增补 `setPlaybackRate`、`drainTelemetrySamples`（固定 72-f64 布局、6,000 帧无损环）、`exportReplay`、`readReplaySeries`、`runSelfTests`（30 项自检）及 `BackendReady`/`ConfigAck` 附带的 `staticFeatures`（含 `levelLoads` 与 `±30 mm` `suspKinematicsSweep`），避免主线程执行任何物理计算并消除 `0.05×–2×` 倍速下 `100 Hz` 丢帧；② 规定 `.fs01replay` 编解码与 `.csv` 导出全程在 Worker 异步完成，支持可选确定性 RFC 1952 `gzip`（`0x1f 0x8b`）与原始 `FS01RPL5` 双格式无歧义互通，大载荷二进制消息强制走 `Transferable` 并绕过 `MAX_CACHED_RESPONSES = 128` 响应缓存；③ 解耦 `SweepRequestV1.base.input` 与前台实时步数/输入锁，使扫掠期间前台实时仿真可自由运行且 `sweepApply` 仅校验 `revisions` + `physicsConfigHash` + `spec/setup/condition` 未变；④ 明确 `Canvas2D === 0` 作用域仅限 3D 场景纹理烘焙/上传路径，按硬件物理下限校准 `.wasm` 体积（`<= 144 KiB` / 备选 `120+48 KiB`）、两级 Web TTI、纯遥测 Signal 段、示波器单帧提交预算、完整工作台并发扫掠及 `SwiftShader` `DEFERRED_NO_HW_GPU` 软光栅分级豁免规则。

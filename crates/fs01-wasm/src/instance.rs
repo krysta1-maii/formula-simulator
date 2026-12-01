@@ -1,16 +1,23 @@
 use fs01_math::scalar;
 use fs01_physics::{
-    config::{InputV3, RigConfigV3, SpecV3},
+    config::{ConditionV3, InputV3, RigConfigV3, SpecV3},
     dynamics::{Evaluation, Sim, SIM_MAX_BACKLOG, SIM_MAX_FRAME_DT, SIM_MAX_SUBSTEPS},
     json_lite::{self, obj_get, JVal, JsonError, JsonWriter},
-    replay::{ExperimentIdentity, ReplayError, ReplayRecorder, ReplaySession, RevisionToken},
+    replay::{
+        ExperimentIdentity, ReplayError, ReplayRecorder, ReplaySession, ReplaySnapshot,
+        RevisionToken, REPLAY_CAPACITY, REPLAY_SAMPLE_HZ,
+    },
     sweep::LimitAxle,
-    trim::{compute_trim, TrimInput},
+    trim::{compute_trim, TrimInput, TrimResult},
     wire::{self, ConfigWarning},
 };
 
-use crate::frame::{
-    write_frame_words_into, CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_SCALAR_COUNT,
+use crate::{
+    frame::{
+        write_frame_words_into, CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_SCALAR_COUNT,
+    },
+    replay_codec::{self, DecodedReplayFile},
+    telemetry::{self, TELEMETRY_SAMPLE_SCALAR_COUNT},
 };
 
 pub const PROTOCOL_VERSION: u32 = 5;
@@ -154,7 +161,6 @@ struct CompletedSweep {
     request: fs01_physics::sweep::SweepRequest,
     result: fs01_physics::sweep::SweepResult,
     grid: fs01_physics::sweep::SweepGrid,
-    base_effective_step: usize,
 }
 
 #[inline(never)]
@@ -199,6 +205,28 @@ fn opt_usize(obj: &[(String, JVal)], key: &str) -> ApiResult<Option<usize>> {
     }
 }
 
+#[inline(never)]
+fn opt_str<'a>(obj: &'a [(String, JVal)], key: &str) -> ApiResult<Option<&'a str>> {
+    match obj_get(obj, key) {
+        None | Some(JVal::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(Some)
+            .ok_or_else(|| bad_field_err("invalid string for ", key)),
+    }
+}
+
+#[inline(never)]
+fn opt_u64(obj: &[(String, JVal)], key: &str) -> ApiResult<Option<u64>> {
+    match obj_get(obj, key) {
+        None | Some(JVal::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| bad_field_err("invalid integer for ", key)),
+    }
+}
+
 struct SweepApplyInput<'a> {
     run_id: &'a str,
     cell_index: u32,
@@ -221,8 +249,8 @@ impl<'a> SweepApplyInput<'a> {
                     setup_revision: req_u64(rev, "setupRevision")?,
                 },
                 physics_config_hash: req_str(exp, "physicsConfigHash")?,
-                experiment_config_hash: req_str(exp, "experimentConfigHash")?,
-                input_event_seq: req_u64(exp, "inputEventSeq")?,
+                experiment_config_hash: opt_str(exp, "experimentConfigHash")?,
+                _input_event_seq: opt_u64(exp, "inputEventSeq")?,
             },
         })
     }
@@ -231,8 +259,8 @@ impl<'a> SweepApplyInput<'a> {
 struct SweepApplyPrecondition<'a> {
     revisions: fs01_physics::sweep::RevisionToken,
     physics_config_hash: &'a str,
-    experiment_config_hash: &'a str,
-    input_event_seq: u64,
+    experiment_config_hash: Option<&'a str>,
+    _input_event_seq: Option<u64>,
 }
 
 struct OpenReplayInput {
@@ -240,6 +268,8 @@ struct OpenReplayInput {
     session_id: String,
     replay_session_id: String,
     initial_sample_index: Option<usize>,
+    expected_physics_hash: Option<String>,
+    expected_experiment_hash: Option<String>,
 }
 
 impl OpenReplayInput {
@@ -253,12 +283,27 @@ impl OpenReplayInput {
             session_id: req_str(obj, "sessionId")?.to_owned(),
             replay_session_id: req_str(obj, "replaySessionId")?.to_owned(),
             initial_sample_index: opt_usize(obj, "initialSampleIndex")?,
+            expected_physics_hash: opt_str(obj, "expectedPhysicsConfigHash")?.map(str::to_owned),
+            expected_experiment_hash: opt_str(obj, "expectedExperimentConfigHash")?
+                .map(str::to_owned),
         })
     }
 }
 
+enum ReplaySource {
+    LiveRing {
+        session: ReplaySession,
+    },
+    ExternalFile {
+        file: Box<DecodedReplayFile>,
+        before: Box<ReplaySnapshot>,
+        live_was_running: bool,
+        live_time: f64,
+    },
+}
+
 struct ReplayState {
-    session: ReplaySession,
+    backend: ReplaySource,
     session_id: String,
     replay_session_id: String,
     source: String,
@@ -266,7 +311,17 @@ struct ReplayState {
     live_evaluation: Evaluation,
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn new_boxed_sim(source: fs01_physics::config::FlatStateV08) -> Box<Sim> {
+    Box::new(Sim::new(source))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn new_boxed_eval() -> Box<Evaluation> {
+    Box::new(Evaluation::default())
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn build_experiment_sim(
     config: &RigConfigV3,
     step_hz: u32,
@@ -294,7 +349,7 @@ fn build_experiment_sim(
     } else {
         None
     };
-    let mut sim = Box::new(Sim::new(source));
+    let mut sim = new_boxed_sim(source);
     sim.apply_input(config.input);
     if let Some(recorder) = recorder.as_mut() {
         recorder.capture(&mut sim)?;
@@ -307,6 +362,76 @@ fn missing_recorder_err() -> ApiError {
     ApiError::new("E_NOT_READY", "replay recorder is unavailable")
 }
 
+struct SampleRing {
+    data: Vec<f64>,
+    head: usize,
+    count: usize,
+}
+
+impl SampleRing {
+    fn new() -> Self {
+        Self {
+            data: Vec::new(),
+            head: 0,
+            count: 0,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn clear(&mut self) {
+        self.data.clear();
+        self.head = 0;
+        self.count = 0;
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn push(&mut self, rec: &[f64; TELEMETRY_SAMPLE_SCALAR_COUNT]) {
+        const S: usize = TELEMETRY_SAMPLE_SCALAR_COUNT;
+        if self.count < REPLAY_CAPACITY {
+            let cap_slots = self.data.len() / S;
+            if cap_slots < REPLAY_CAPACITY && self.head == 0 {
+                self.data.extend_from_slice(rec);
+            } else {
+                let tail = (self.head + self.count) % REPLAY_CAPACITY;
+                if self.data.len() < REPLAY_CAPACITY * S {
+                    self.data.resize(REPLAY_CAPACITY * S, 0.0);
+                }
+                self.data[tail * S..(tail + 1) * S].copy_from_slice(rec);
+            }
+            self.count += 1;
+        } else {
+            self.data[self.head * S..(self.head + 1) * S].copy_from_slice(rec);
+            self.head = (self.head + 1) % REPLAY_CAPACITY;
+        }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn drain_into(&mut self, out: &mut [f64]) -> usize {
+        const S: usize = TELEMETRY_SAMPLE_SCALAR_COUNT;
+        let max_samples = out.len() / S;
+        let n = self.count.min(max_samples);
+        if n == 0 {
+            return 0;
+        }
+        let slots = self.data.len() / S;
+        for i in 0..n {
+            let idx = (self.head + i) % slots;
+            out[i * S..(i + 1) * S].copy_from_slice(&self.data[idx * S..(idx + 1) * S]);
+        }
+        self.count -= n;
+        if self.count == 0 {
+            self.head = 0;
+            self.data.clear();
+        } else {
+            self.head = (self.head + n) % slots;
+        }
+        n
+    }
+}
+
 pub struct SimInstance {
     config: RigConfigV3,
     sim: Box<Sim>,
@@ -314,10 +439,12 @@ pub struct SimInstance {
     replay_identity: ExperimentIdentity,
     initial_input: InputV3,
     current_input: InputV3,
+    initial_trim: Option<TrimResult>,
     input_event_seq: u64,
     segment: u32,
     revisions: RevisionToken,
     step_hz: u32,
+    sample_stride: usize,
     seed: u64,
     identity: fs01_physics::sweep::SweepIdentity,
     excitation_input: Option<JVal>,
@@ -327,6 +454,8 @@ pub struct SimInstance {
     frame_core: [f64; CORE_FRAME_SCALAR_COUNT],
     frame_ext: [f64; EXTENSION_FRAME_SCALAR_COUNT],
     last_evaluation: Box<Evaluation>,
+    pending_samples: SampleRing,
+    next_sample_seq: u64,
     replay: Option<ReplayState>,
     startup_warnings: Vec<ConfigWarning>,
 }
@@ -374,6 +503,12 @@ impl SimInstance {
             &mut frame_core,
             &mut frame_ext,
         );
+        let sample_stride = (step_hz / REPLAY_SAMPLE_HZ) as usize;
+        let initial_trim = sim.trim_result;
+        let mut initial_rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+        telemetry::write_telemetry_sample_into(&sim, &last_evaluation, 1, 0, &mut initial_rec);
+        let mut pending_samples = SampleRing::new();
+        pending_samples.push(&initial_rec);
         Ok(Self {
             config,
             sim,
@@ -381,10 +516,12 @@ impl SimInstance {
             replay_identity: recorder_identity,
             initial_input: config.input,
             current_input: config.input,
+            initial_trim,
             input_event_seq: 0,
             segment: 0,
             revisions: RevisionToken::default(),
             step_hz,
+            sample_stride,
             seed,
             identity,
             initial_excitation_input: excitation_input.clone(),
@@ -394,6 +531,8 @@ impl SimInstance {
             frame_core,
             frame_ext,
             last_evaluation,
+            pending_samples,
+            next_sample_seq: 2,
             replay: None,
             startup_warnings: normalized.warnings,
         })
@@ -448,11 +587,11 @@ impl SimInstance {
         Ok(next)
     }
 
-    fn capture_snapshot_state(&mut self) -> ApiResult<fs01_physics::replay::ReplaySnapshot> {
+    fn capture_snapshot_state(&mut self) -> ApiResult<ReplaySnapshot> {
         if let Some(recorder) = self.recorder.as_ref() {
             Ok(recorder.snapshot(&mut self.sim)?)
         } else {
-            Ok(fs01_physics::replay::ReplaySnapshot::capture(
+            Ok(ReplaySnapshot::capture(
                 &mut self.sim,
                 self.current_input,
                 self.input_event_seq,
@@ -462,31 +601,65 @@ impl SimInstance {
         }
     }
 
+    fn push_telemetry_sample(&mut self, eval: &Evaluation) {
+        let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+        telemetry::write_telemetry_sample_into(
+            &self.sim,
+            eval,
+            self.next_sample_seq,
+            self.segment,
+            &mut rec,
+        );
+        self.next_sample_seq = self.next_sample_seq.wrapping_add(1).max(1);
+        self.pending_samples.push(&rec);
+    }
+
+    #[must_use]
+    pub fn pending_telemetry_sample_count(&self) -> u32 {
+        self.pending_samples.len() as u32
+    }
+
+    #[must_use]
+    pub fn live_sample_count(&self) -> u32 {
+        self.recorder
+            .as_ref()
+            .map_or(0, |recorder| recorder.ring.len() as u32)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn drain_telemetry_samples(&mut self, out: &mut [f64]) -> ApiResult<u32> {
+        Ok(self.pending_samples.drain_into(out) as u32)
+    }
+
     fn step_fixed_into(&mut self, dt: f64, out: &mut Evaluation) -> ApiResult<()> {
         if let Some(recorder) = self.recorder.as_mut() {
             recorder.step_into(&mut self.sim, dt, out)?;
             self.sync_timeline_from_recorder();
-            return Ok(());
+        } else {
+            let reset_count = self.sim.scheduler.reset_count;
+            self.sim.step_into(dt, out);
+            if self.sim.scheduler.reset_count > reset_count {
+                self.segment = self
+                    .segment
+                    .checked_add(1)
+                    .ok_or_else(|| ApiError::new("E_SESSION_EXPIRED", "segment overflow"))?;
+                let runtime = self.sim.excitation.ok_or(ReplayError::InvalidSnapshot)?;
+                let source = self.sim.reference.source;
+                self.current_input = InputV3 {
+                    steer_deg: self.sim.steer_applied,
+                    steer_hold: source.steer_hold,
+                    throttle: self.sim.driver_input.throttle,
+                    brake: self.sim.driver_input.brake,
+                    excitation_loop: source.excitation_loop,
+                    excitation: Some(runtime.spec),
+                };
+                self.next_input_event_seq()?;
+            }
         }
-
-        let reset_count = self.sim.scheduler.reset_count;
-        self.sim.step_into(dt, out);
-        if self.sim.scheduler.reset_count > reset_count {
-            self.segment = self
-                .segment
-                .checked_add(1)
-                .ok_or_else(|| ApiError::new("E_SESSION_EXPIRED", "segment overflow"))?;
-            let runtime = self.sim.excitation.ok_or(ReplayError::InvalidSnapshot)?;
-            let source = self.sim.reference.source;
-            self.current_input = InputV3 {
-                steer_deg: self.sim.steer_applied,
-                steer_hold: source.steer_hold,
-                throttle: self.sim.driver_input.throttle,
-                brake: self.sim.driver_input.brake,
-                excitation_loop: source.excitation_loop,
-                excitation: Some(runtime.spec),
-            };
-            self.next_input_event_seq()?;
+        if self.sim.step_count % self.sample_stride == 0 {
+            let mut sample_eval = Box::new(Evaluation::default());
+            self.sim.capture_committed_into(&mut sample_eval);
+            self.push_telemetry_sample(&sample_eval);
         }
         Ok(())
     }
@@ -525,14 +698,19 @@ impl SimInstance {
         self.publish_current()
     }
 
-    fn publish_replay(&mut self, sim: &Sim, evaluation: Evaluation) -> ApiResult<()> {
+    fn publish_replay_with_revisions(
+        &mut self,
+        sim: &Sim,
+        evaluation: Evaluation,
+        revisions: RevisionToken,
+    ) -> ApiResult<()> {
         let frame_seq = self.next_frame_seq()?;
         *self.last_evaluation = evaluation;
         write_frame_words_into(
             sim,
             &self.last_evaluation,
             frame_seq,
-            self.revisions,
+            revisions,
             true,
             &mut self.frame_core,
             &mut self.frame_ext,
@@ -552,7 +730,7 @@ impl SimInstance {
     }
 
     fn capture_and_publish(&mut self) -> ApiResult<()> {
-        let mut eval_box = Box::new(Evaluation::default());
+        let mut eval_box = new_boxed_eval();
         self.sim.capture_committed_into(&mut eval_box);
         self.last_evaluation = eval_box;
         self.publish_current()
@@ -596,7 +774,7 @@ impl SimInstance {
 
     #[inline(never)]
     pub fn info_json(&self, handle: u32) -> String {
-        let mut w = JsonWriter::with_capacity(2048);
+        let mut w = JsonWriter::with_capacity(4096);
         w.begin_obj();
         w.field_u32("protocolVersion", PROTOCOL_VERSION);
         w.field_u32("handle", handle);
@@ -607,10 +785,70 @@ impl SimInstance {
         w.field_bool("recordReplay", self.recorder.is_some());
         w.key("ack");
         self.write_ack(&mut w);
+        w.key("staticFeatures");
+        telemetry::write_static_features_json(&mut w, &self.sim);
         w.key("warnings");
         wire::write_warnings_json(&mut w, &self.startup_warnings);
         w.end_obj();
         w.finish()
+    }
+
+    #[inline(never)]
+    pub fn static_features_json(&self) -> String {
+        let mut w = JsonWriter::with_capacity(2048);
+        telemetry::write_static_features_json(&mut w, &self.sim);
+        w.finish()
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn run_self_tests(&self, expected_json: Option<&str>) -> ApiResult<String> {
+        let current_physics = hash_hex(&self.identity.physics_config_hash);
+        if let Some(raw) = expected_json {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && trimmed != "null" {
+                let root = json_lite::parse(trimmed)?;
+                let obj = root
+                    .as_object()
+                    .ok_or_else(|| ApiError::bad_config("expected selfTests precondition object"))?;
+                if let Some(rev_val) = obj_get(obj, "revisions") {
+                    if !rev_val.is_null() {
+                        let rev = rev_val
+                            .as_object()
+                            .ok_or_else(|| ApiError::bad_config("invalid revisions object"))?;
+                        let expected_rev = RevisionToken {
+                            geometry_revision: req_u64(rev, "geometryRevision")?,
+                            setup_revision: req_u64(rev, "setupRevision")?,
+                        };
+                        if expected_rev != self.revisions {
+                            return Err(ApiError::msg(
+                                "E_STALE_REVISION",
+                                "expected revisions do not match current instance",
+                            ));
+                        }
+                    }
+                }
+                if let Some(hash) = opt_str(obj, "physicsConfigHash")? {
+                    if hash != current_physics {
+                        return Err(ApiError::msg(
+                            "E_STALE_REVISION",
+                            "expected physicsConfigHash does not match current instance",
+                        ));
+                    }
+                }
+            }
+        }
+        let baseline = RigConfigV3 {
+            spec: self.config.spec,
+            setup: self.config.setup,
+            condition: ConditionV3::default(),
+            input: InputV3::default(),
+            view: self.config.view,
+        }
+        .to_flat_v08();
+        let report = fs01_physics::selftest::run_all(&baseline);
+        let mut w = JsonWriter::with_capacity(2048);
+        telemetry::write_self_test_report_json(&mut w, self.revisions, &current_physics, &report);
+        Ok(w.finish())
     }
 
     #[inline(never)]
@@ -658,6 +896,7 @@ impl SimInstance {
                     next_revisions,
                     self.recorder.is_some(),
                 )?;
+            self.initial_trim = next_sim.trim_result;
             self.sim = next_sim;
             self.recorder = next_recorder;
             self.replay_identity = recorder_identity;
@@ -668,16 +907,22 @@ impl SimInstance {
             self.initial_excitation_input = self.excitation_input.clone();
             self.identity = next_identity;
             self.revisions = next_revisions;
+            self.completed_sweep = None;
             self.capture_and_publish()?;
+            self.pending_samples.clear();
+            self.next_sample_seq = 1;
+            let init_eval = *self.last_evaluation;
+            self.push_telemetry_sample(&init_eval);
         }
         self.config = next_config;
-        self.completed_sweep = None;
-        let mut w = JsonWriter::with_capacity(2048);
+        let mut w = JsonWriter::with_capacity(4096);
         w.begin_obj();
         w.key("config");
         wire::write_rig_config_json(&mut w, &self.config);
         w.key("ack");
         self.write_ack(&mut w);
+        w.key("staticFeatures");
+        telemetry::write_static_features_json(&mut w, &self.sim);
         w.key("warnings");
         wire::write_warnings_json(&mut w, &normalized.warnings);
         w.end_obj();
@@ -710,7 +955,6 @@ impl SimInstance {
         };
         self.config.input = input;
         self.capture_and_publish()?;
-        self.completed_sweep = None;
         let mut w = JsonWriter::with_capacity(1024);
         w.begin_obj();
         w.key("input");
@@ -744,7 +988,7 @@ impl SimInstance {
         self.ensure_steppable()?;
         let dt = 1.0 / f64::from(self.step_hz);
         if substeps > 0 {
-            let mut eval_box = Box::new(Evaluation::default());
+            let mut eval_box = new_boxed_eval();
             for _ in 0..substeps {
                 self.step_fixed_into(dt, &mut eval_box)?;
             }
@@ -779,7 +1023,7 @@ impl SimInstance {
         }
         let dt = 1.0 / f64::from(self.step_hz);
         let mut steps = 0_usize;
-        let mut eval_box = Box::new(Evaluation::default());
+        let mut eval_box = new_boxed_eval();
         while self.sim.scheduler.accumulator >= dt && steps < SIM_MAX_SUBSTEPS {
             self.step_fixed_into(dt, &mut eval_box)?;
             self.sim.scheduler.accumulator -= dt;
@@ -810,6 +1054,7 @@ impl SimInstance {
         Ok(steps as u32)
     }
 
+    #[cfg(test)]
     pub fn sweep_identity(&self) -> fs01_physics::sweep::SweepIdentity {
         self.identity
     }
@@ -846,8 +1091,9 @@ impl SimInstance {
         if full {
             self.excitation_input = self.initial_excitation_input.clone();
         }
-        self.completed_sweep = None;
         self.capture_and_publish()?;
+        let reset_eval = *self.last_evaluation;
+        self.push_telemetry_sample(&reset_eval);
         let mut w = JsonWriter::with_capacity(512);
         w.begin_obj();
         self.write_command_ack_prefix(&mut w, if full { "reset" } else { "resetDynamics" });
@@ -872,7 +1118,7 @@ impl SimInstance {
         packed_words: &[f64],
     ) -> ApiResult<()> {
         self.validate_sweep_request(&request)?;
-        let grid = fs01_physics::sweep::SweepGrid::new_with_identity(&request, &self.sweep_identity())
+        let grid = fs01_physics::sweep::SweepGrid::new(&request)
             .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.message))?;
         let total = grid.len();
         let metric_count = request.metrics.len();
@@ -955,7 +1201,6 @@ impl SimInstance {
                 request,
                 result,
                 grid,
-                base_effective_step: self.sim.step_count,
             })
         } else {
             None
@@ -969,9 +1214,8 @@ impl SimInstance {
         request: fs01_physics::sweep::SweepRequest,
         result: fs01_physics::sweep::SweepResult,
     ) -> ApiResult<()> {
-        let grid =
-            fs01_physics::sweep::SweepGrid::new_with_identity(&request, &self.sweep_identity())
-                .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.message))?;
+        let grid = fs01_physics::sweep::SweepGrid::new(&request)
+            .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.message))?;
         let coherent = result.run_id == request.run_id
             && result.physics_config_hash == grid.physics_config_hash
             && result.experiment_config_hash == grid.experiment_config_hash
@@ -1005,7 +1249,6 @@ impl SimInstance {
                 request,
                 result,
                 grid,
-                base_effective_step: self.sim.step_count,
             })
         } else {
             None
@@ -1044,16 +1287,16 @@ impl SimInstance {
             )
         })?;
         let current_physics = hash_hex(&self.identity.physics_config_hash);
-        let current_experiment = hash_hex(&self.identity.experiment_config_hash);
+        let experiment_matches = apply
+            .expected
+            .experiment_config_hash
+            .map_or(true, |expected| expected == result.experiment_config_hash);
         let current_matches = apply.run_id == request.run_id
             && apply.expected.revisions.geometry_revision == self.revisions.geometry_revision
             && apply.expected.revisions.setup_revision == self.revisions.setup_revision
             && apply.expected.physics_config_hash == current_physics
-            && apply.expected.experiment_config_hash == current_experiment
             && result.physics_config_hash == current_physics
-            && result.experiment_config_hash == current_experiment
-            && apply.expected.input_event_seq == self.input_event_seq
-            && self.sim.step_count == completed.base_effective_step;
+            && experiment_matches;
         if !current_matches {
             return Err(ApiError::msg("E_STALE_REVISION", STALE_MSG));
         }
@@ -1116,10 +1359,9 @@ impl SimInstance {
         );
 
         // This constructor starts from request.base and writes exactly the two
-        // selected axes. View and current input are session state, not sweep axes.
+        // selected axes. View stays session state; input comes from request.base.input.
         let mut next_config = fs01_physics::sweep::config_for_cell(request, &completed.grid, index)
             .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.message))?;
-        next_config.input = self.current_input;
         next_config.view = self.config.view;
         let mut next_revisions = self.revisions;
         next_revisions.setup_revision = increment_revision(next_revisions.setup_revision)?;
@@ -1167,8 +1409,16 @@ impl SimInstance {
         }
         next_sim.apply_input(request.base.input);
 
-        let mut eval_box = Box::new(Evaluation::default());
+        let mut eval_box = new_boxed_eval();
         next_sim.capture_committed_into(&mut eval_box);
+        let mut next_pending = SampleRing::new();
+        let mut next_sample_seq = 1_u64;
+        let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+        let seg_now = next_recorder.as_ref().map_or(next_segment, |r| r.segment);
+        telemetry::write_telemetry_sample_into(&next_sim, &eval_box, next_sample_seq, seg_now, &mut rec);
+        next_sample_seq += 1;
+        next_pending.push(&rec);
+
         let mut sample_count = 0_usize;
         for step in 1..=total_steps {
             if let Some(recorder) = next_recorder.as_mut() {
@@ -1185,6 +1435,16 @@ impl SimInstance {
                 // Match execute_cell's sample-boundary evaluation exactly. The
                 // shared CellStatistics pass above remains the sole metric math.
                 capture_sweep_sample_into(&mut next_sim, grid_dt, &mut eval_box);
+                let cur_seg = next_recorder.as_ref().map_or(next_segment, |r| r.segment);
+                telemetry::write_telemetry_sample_into(
+                    &next_sim,
+                    &eval_box,
+                    next_sample_seq,
+                    cur_seg,
+                    &mut rec,
+                );
+                next_sample_seq += 1;
+                next_pending.push(&rec);
                 sample_count += 1;
             }
         }
@@ -1212,7 +1472,6 @@ impl SimInstance {
                 "start a new session before frameSeq reaches 2^53-1",
             ));
         }
-        let initial_excitation_input = self.excitation_input.clone();
 
         self.config = next_config;
         self.sim = next_sim;
@@ -1220,14 +1479,18 @@ impl SimInstance {
         self.replay_identity = recorder_identity;
         self.initial_input = next_config.input;
         self.current_input = next_config.input;
+        self.initial_trim = Some(trim);
         self.input_event_seq = next_input_event_seq;
         self.segment = next_segment;
-        self.initial_excitation_input = initial_excitation_input;
+        self.initial_excitation_input = None;
+        self.excitation_input = None;
         self.identity = next_identity;
         self.revisions = next_revisions;
         self.completed_sweep = None;
         self.frame_seq = next_frame_seq;
         self.last_evaluation = eval_box;
+        self.pending_samples = next_pending;
+        self.next_sample_seq = next_sample_seq;
         write_frame_words_into(
             &self.sim,
             &self.last_evaluation,
@@ -1274,14 +1537,11 @@ impl SimInstance {
         request: &fs01_physics::sweep::SweepRequest,
     ) -> ApiResult<()> {
         self.ensure_live()?;
-        let event_seq = self.input_event_seq;
         let base_matches = request.base.spec == self.config.spec
             && request.base.setup == self.config.setup
             && request.base.condition == self.config.condition
-            && request.base.input == self.current_input
             && request.base_revisions.geometry_revision == self.revisions.geometry_revision
-            && request.base_revisions.setup_revision == self.revisions.setup_revision
-            && request.base_input_event_seq == event_seq;
+            && request.base_revisions.setup_revision == self.revisions.setup_revision;
         if !base_matches {
             return Err(ApiError::new(
                 "E_STALE_REVISION",
@@ -1294,8 +1554,14 @@ impl SimInstance {
                 "sweep stepHz or seed differs from the captured experiment",
             ));
         }
-        fs01_physics::sweep::SweepGrid::new_with_identity(request, &self.sweep_identity())
+        let grid = fs01_physics::sweep::SweepGrid::new(request)
             .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.message))?;
+        if grid.physics_config_hash != hash_hex(&self.identity.physics_config_hash) {
+            return Err(ApiError::new(
+                "E_STALE_REVISION",
+                "sweep physicsConfigHash does not match the live instance",
+            ));
+        }
         Ok(())
     }
 
@@ -1319,11 +1585,37 @@ impl SimInstance {
             .replay
             .as_ref()
             .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
-        let recorder = self.recorder.as_ref().ok_or_else(missing_recorder_err)?;
-        let sample = recorder
-            .ring
-            .get(state.sample_index)
-            .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "replay cursor is out of range"))?;
+        let (sample, sample_count, live_time, phys_hash, exp_hash) = match &state.backend {
+            ReplaySource::LiveRing { session } => {
+                let recorder = self.recorder.as_ref().ok_or_else(missing_recorder_err)?;
+                let sample = recorder
+                    .ring
+                    .get(state.sample_index)
+                    .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "replay cursor is out of range"))?;
+                (
+                    sample,
+                    recorder.ring.len(),
+                    session.live_time,
+                    self.identity.physics_config_hash,
+                    self.identity.experiment_config_hash,
+                )
+            }
+            ReplaySource::ExternalFile {
+                file, live_time, ..
+            } => {
+                let sample = file
+                    .samples
+                    .get(state.sample_index)
+                    .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "replay cursor is out of range"))?;
+                (
+                    sample,
+                    file.samples.len(),
+                    *live_time,
+                    file.identity.physics_config_hash,
+                    file.identity.experiment_config_hash,
+                )
+            }
+        };
         let snapshot = &sample.snapshot;
         let mut w = JsonWriter::with_capacity(768);
         w.begin_obj();
@@ -1332,10 +1624,10 @@ impl SimInstance {
         w.field_str("source", &state.source);
         w.field_bool("active", true);
         w.field_usize("sampleIndex", state.sample_index);
-        w.field_usize("sampleCount", recorder.ring.len());
+        w.field_usize("sampleCount", sample_count);
         w.field_u32("segment", sample.segment);
         w.field_f64("t", snapshot.t);
-        w.field_f64("liveTime", state.session.live_time);
+        w.field_f64("liveTime", live_time);
         w.field_usize("stepCount", snapshot.step_count);
         w.field_u64("inputEventSeq", snapshot.input_event_seq);
         w.key("revisions");
@@ -1343,11 +1635,8 @@ impl SimInstance {
         w.field_u64("geometryRevision", snapshot.revisions.geometry_revision);
         w.field_u64("setupRevision", snapshot.revisions.setup_revision);
         w.end_obj();
-        w.field_str("physicsConfigHash", &hash_hex(&self.identity.physics_config_hash));
-        w.field_str(
-            "experimentConfigHash",
-            &hash_hex(&self.identity.experiment_config_hash),
-        );
+        w.field_str("physicsConfigHash", &hash_hex(&phys_hash));
+        w.field_str("experimentConfigHash", &hash_hex(&exp_hash));
         w.end_obj();
         Ok(w.finish())
     }
@@ -1365,13 +1654,29 @@ impl SimInstance {
         if request.source != "live-ring" {
             return Err(ApiError::new(
                 "E_REPLAY_INCOMPATIBLE",
-                "fs01replay file decoding is unavailable; source must be live-ring",
+                "use open_replay_bytes for fs01replay binary files",
             ));
         }
         if request.session_id.is_empty() || request.replay_session_id.is_empty() {
             return Err(ApiError::bad_config(
                 "sessionId and replaySessionId must be non-empty",
             ));
+        }
+        if let Some(exp_p) = request.expected_physics_hash.as_deref() {
+            if exp_p != hash_hex(&self.identity.physics_config_hash) {
+                return Err(ApiError::msg(
+                    "E_REPLAY_INCOMPATIBLE",
+                    "expectedPhysicsConfigHash mismatch",
+                ));
+            }
+        }
+        if let Some(exp_e) = request.expected_experiment_hash.as_deref() {
+            if exp_e != hash_hex(&self.identity.experiment_config_hash) {
+                return Err(ApiError::msg(
+                    "E_REPLAY_INCOMPATIBLE",
+                    "expectedExperimentConfigHash mismatch",
+                ));
+            }
         }
         let ring_len = self
             .recorder
@@ -1397,71 +1702,411 @@ impl SimInstance {
                 return Err(error.into());
             }
         };
+        let rev = scratch.snapshot.revisions;
         self.replay = Some(ReplayState {
-            session,
+            backend: ReplaySource::LiveRing { session },
             session_id: request.session_id,
             replay_session_id: request.replay_session_id,
             source: request.source,
             sample_index: index,
             live_evaluation: *self.last_evaluation,
         });
-        self.publish_replay(&scratch.sim, scratch.evaluation)?;
+        self.publish_replay_with_revisions(&scratch.sim, scratch.evaluation, rev)?;
         self.replay_info()
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn open_replay_bytes(&mut self, request_json: &str, bytes: &[u8]) -> ApiResult<String> {
+        self.ensure_live()?;
+        let request = OpenReplayInput::parse(request_json)?;
+        if request.source != "fs01replay" {
+            return Err(ApiError::new(
+                "E_REPLAY_INCOMPATIBLE",
+                "open_replay_bytes requires source='fs01replay'",
+            ));
+        }
+        if request.session_id.is_empty() || request.replay_session_id.is_empty() {
+            return Err(ApiError::bad_config(
+                "sessionId and replaySessionId must be non-empty",
+            ));
+        }
+        let mut file = Box::new(replay_codec::decode_replay_file(
+            bytes,
+            request.expected_physics_hash.as_deref(),
+            request.expected_experiment_hash.as_deref(),
+        )?);
+        let sample_count = file.samples.len();
+        let index = request
+            .initial_sample_index
+            .unwrap_or_else(|| sample_count.saturating_sub(1));
+        if index >= sample_count {
+            return Err(ApiError::new(
+                "E_BAD_SEQUENCE",
+                "initialSampleIndex is outside the replay file",
+            ));
+        }
+        let before = Box::new(self.capture_snapshot_state()?);
+        let live_was_running = self.sim.scheduler.running;
+        let live_time = before.t;
+        self.sim.scheduler.running = false;
+
+        let rev = {
+            let sample_snap = &file.samples[index].snapshot;
+            sample_snap.restore_fields_into(&mut file.scratch_sim);
+            file.scratch_sim.scheduler.running = false;
+            sample_snap.revisions
+        };
+        let live_evaluation = *self.last_evaluation;
+        file.scratch_sim.capture_committed_into(&mut self.last_evaluation);
+
+        let frame_seq = self.next_frame_seq()?;
+        write_frame_words_into(
+            &file.scratch_sim,
+            &self.last_evaluation,
+            frame_seq,
+            rev,
+            true,
+            &mut self.frame_core,
+            &mut self.frame_ext,
+        );
+        self.replay = Some(ReplayState {
+            backend: ReplaySource::ExternalFile {
+                file,
+                before,
+                live_was_running,
+                live_time,
+            },
+            session_id: request.session_id,
+            replay_session_id: request.replay_session_id,
+            source: request.source,
+            sample_index: index,
+            live_evaluation,
+        });
+        self.replay_info()
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn export_replay(&self, options_json: Option<&str>) -> ApiResult<Vec<u8>> {
+        let parsed = match options_json.map(str::trim) {
+            Some(s) if !s.is_empty() && s != "null" => Some(json_lite::parse(s)?),
+            _ => None,
+        };
+        let mut app_version = "0.8.0";
+        let mut created_at = "1970-01-01T00:00:00.000Z";
+        let mut source_kind = "live-ring";
+        let mut replay_session_id: Option<&str> = None;
+        if let Some(root) = parsed.as_ref() {
+            let obj = root
+                .as_object()
+                .ok_or_else(|| ApiError::bad_config("exportReplay options must be an object"))?;
+            if let Some(v) = opt_str(obj, "appVersion")? {
+                app_version = v;
+            }
+            if let Some(v) = opt_str(obj, "createdAt")? {
+                created_at = v;
+            }
+            if let Some(v) = opt_str(obj, "source")? {
+                source_kind = v;
+            }
+            replay_session_id = opt_str(obj, "replaySessionId")?;
+        }
+        if source_kind == "active-replay" {
+            let state = self
+                .replay
+                .as_ref()
+                .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
+            if let Some(id) = replay_session_id {
+                if state.replay_session_id != id {
+                    return Err(ApiError::new(
+                        "E_NOT_READY",
+                        "replaySessionId does not match the active session",
+                    ));
+                }
+            }
+            if let ReplaySource::ExternalFile { file, .. } = &state.backend {
+                return replay_codec::encode_replay_samples(
+                    &file.config,
+                    file.identity,
+                    &file.initial_input,
+                    &file.input_events,
+                    None,
+                    file.samples.len(),
+                    &|i| file.samples.get(i),
+                    app_version,
+                    created_at,
+                );
+            }
+        }
+        let recorder = self.recorder.as_ref().ok_or_else(|| {
+            ApiError::new("E_UNSUPPORTED", "recordReplay=false disables the live ring")
+        })?;
+        replay_codec::encode_replay_samples(
+            &self.config,
+            recorder.identity,
+            &recorder.initial_input,
+            &recorder.input_events,
+            self.initial_trim.as_ref(),
+            recorder.ring.len(),
+            &|i| recorder.ring.get(i),
+            app_version,
+            created_at,
+        )
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn replay_sample_count(&self, replay_session_id: &str) -> ApiResult<u32> {
+        let state = self.replay_state(replay_session_id)?;
+        let len = match &state.backend {
+            ReplaySource::LiveRing { .. } => {
+                self.recorder
+                    .as_ref()
+                    .ok_or_else(missing_recorder_err)?
+                    .ring
+                    .len()
+            }
+            ReplaySource::ExternalFile { file, .. } => file.samples.len(),
+        };
+        Ok(len as u32)
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn read_replay_series(
+        &mut self,
+        replay_session_id: &str,
+        out_words: &mut [f64],
+    ) -> ApiResult<String> {
+        #[cfg_attr(target_arch = "wasm32", inline(never))]
+        fn pack_series<'a>(
+            scratch: &mut Sim,
+            count: usize,
+            get: &(dyn Fn(usize) -> Option<&'a fs01_physics::replay::ReplaySample> + 'a),
+            out_words: &mut [f64],
+        ) -> ApiResult<Option<f64>> {
+            if out_words.len() != count * TELEMETRY_SAMPLE_SCALAR_COUNT {
+                return Err(ApiError::msg(
+                    "E_BAD_FRAME_VIEW",
+                    "read_replay_series buffer length mismatch",
+                ));
+            }
+            let mut eval_box = new_boxed_eval();
+            let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+            let mut exc_dur = None;
+            for idx in 0..count {
+                let Some(sample) = get(idx) else {
+                    return Err(ApiError::msg("E_BAD_SEQUENCE", "replay sample missing"));
+                };
+                if exc_dur.is_none() {
+                    exc_dur = sample.snapshot.excitation.map(|e| e.spec.duration);
+                }
+                sample.snapshot.restore_fields_into(scratch);
+                scratch.capture_committed_into(&mut eval_box);
+                telemetry::write_telemetry_sample_into(
+                    scratch,
+                    &eval_box,
+                    (idx + 1) as u64,
+                    sample.segment,
+                    &mut rec,
+                );
+                let off = idx * TELEMETRY_SAMPLE_SCALAR_COUNT;
+                out_words[off..off + TELEMETRY_SAMPLE_SCALAR_COUNT].copy_from_slice(&rec);
+            }
+            Ok(exc_dur)
+        }
+
+        let state = self
+            .replay
+            .as_mut()
+            .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
+        if state.replay_session_id != replay_session_id {
+            return Err(ApiError::new(
+                "E_NOT_READY",
+                "replaySessionId does not match the active session",
+            ));
+        }
+        let (step_hz, sample_count, phys_hash, exp_hash, initial_input, input_events_slice, exc_dur) =
+            match &mut state.backend {
+                ReplaySource::LiveRing { .. } => {
+                    let recorder = self.recorder.as_ref().ok_or_else(missing_recorder_err)?;
+                    let count = recorder.ring.len();
+                    let mut scratch = new_boxed_sim(self.config.to_flat_v08());
+                    let exc_dur = pack_series(&mut scratch, count, &|i| recorder.ring.get(i), out_words)?
+                        .or_else(|| recorder.initial_input.excitation.map(|e| e.duration));
+                    (
+                        recorder.identity.step_hz,
+                        count,
+                        recorder.identity.physics_config_hash,
+                        recorder.identity.experiment_config_hash,
+                        recorder.initial_input,
+                        recorder.input_events.as_slice(),
+                        exc_dur,
+                    )
+                }
+                ReplaySource::ExternalFile { file, .. } => {
+                    let count = file.samples.len();
+                    let exc_dur =
+                        pack_series(&mut file.scratch_sim, count, &|i| file.samples.get(i), out_words)?
+                            .or_else(|| file.initial_input.excitation.map(|e| e.duration));
+                    (
+                        file.identity.step_hz,
+                        count,
+                        file.identity.physics_config_hash,
+                        file.identity.experiment_config_hash,
+                        file.initial_input,
+                        file.input_events.as_slice(),
+                        exc_dur,
+                    )
+                }
+            };
+        let summary = telemetry::compute_maneuver_summary(out_words, exc_dur);
+        let mut w = JsonWriter::with_capacity(2048);
+        w.begin_obj();
+        w.field_str("replaySessionId", &state.replay_session_id);
+        w.field_str("source", &state.source);
+        w.fields_u64(
+            "stepHz,sampleHz,sampleCount,stride",
+            &[
+                u64::from(step_hz),
+                100,
+                sample_count as u64,
+                TELEMETRY_SAMPLE_SCALAR_COUNT as u64,
+            ],
+        );
+        w.fields_str(
+            "physicsConfigHash,experimentConfigHash",
+            &[&hash_hex(&phys_hash), &hash_hex(&exp_hash)],
+        );
+        w.key("initialInput");
+        wire::write_input_json(&mut w, &initial_input);
+        w.key("inputEvents");
+        replay_codec::write_input_events_json(&mut w, input_events_slice);
+        w.key("summary");
+        telemetry::write_maneuver_summary_json(&mut w, summary.as_ref());
+        w.end_obj();
+        Ok(w.finish())
     }
 
     #[inline(never)]
     pub fn seek_replay(&mut self, replay_session_id: &str, sample_index: u32) -> ApiResult<String> {
-        let scratch = {
-            let state = self
-                .replay
-                .as_mut()
-                .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
-            if state.replay_session_id != replay_session_id {
-                return Err(ApiError::new(
-                    "E_NOT_READY",
-                    "replaySessionId does not match the active session",
-                ));
+        let index = sample_index as usize;
+        let frame_seq = self.next_frame_seq()?;
+        let state = self
+            .replay
+            .as_mut()
+            .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
+        if state.replay_session_id != replay_session_id {
+            return Err(ApiError::new(
+                "E_NOT_READY",
+                "replaySessionId does not match the active session",
+            ));
+        }
+        match &mut state.backend {
+            ReplaySource::LiveRing { session } => {
+                let scratch = session.seek(
+                    self.recorder.as_ref().ok_or_else(missing_recorder_err)?,
+                    index,
+                )?;
+                state.sample_index = index;
+                *self.last_evaluation = scratch.evaluation;
+                write_frame_words_into(
+                    &scratch.sim,
+                    &self.last_evaluation,
+                    frame_seq,
+                    scratch.snapshot.revisions,
+                    true,
+                    &mut self.frame_core,
+                    &mut self.frame_ext,
+                );
             }
-            let scratch = state.session.seek(
-                self.recorder.as_ref().ok_or_else(missing_recorder_err)?,
-                sample_index as usize,
-            )?;
-            state.sample_index = sample_index as usize;
-            scratch
-        };
-        self.publish_replay(&scratch.sim, scratch.evaluation)?;
+            ReplaySource::ExternalFile { file, .. } => {
+                let sample = file
+                    .samples
+                    .get(index)
+                    .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "replay cursor is out of range"))?;
+                let snap = sample.snapshot;
+                snap.restore_fields_into(&mut file.scratch_sim);
+                file.scratch_sim.scheduler.running = false;
+                let evaluation = file.scratch_sim.capture_committed();
+                state.sample_index = index;
+                *self.last_evaluation = evaluation;
+                write_frame_words_into(
+                    &file.scratch_sim,
+                    &self.last_evaluation,
+                    frame_seq,
+                    snap.revisions,
+                    true,
+                    &mut self.frame_core,
+                    &mut self.frame_ext,
+                );
+            }
+        }
         self.replay_info()
     }
 
     #[inline(never)]
     fn step_replay(&mut self, replay_session_id: &str, forward: bool) -> ApiResult<String> {
-        let scratch = {
-            let state = self
-                .replay
-                .as_mut()
-                .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
-            if state.replay_session_id != replay_session_id {
-                return Err(ApiError::new(
-                    "E_NOT_READY",
-                    "replaySessionId does not match the active session",
-                ));
-            }
-            let recorder = self.recorder.as_ref().ok_or_else(missing_recorder_err)?;
-            let scratch = if forward {
-                state.session.step_forward(recorder)?
-            } else {
-                state.session.step_backward(recorder)?
-            };
-            state.sample_index = if forward {
+        let target = {
+            let state = self.replay_state(replay_session_id)?;
+            let next = if forward {
                 state.sample_index.checked_add(1)
             } else {
                 state.sample_index.checked_sub(1)
             }
             .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "replay cursor overflow"))?;
-            scratch
+            if let ReplaySource::ExternalFile { file, .. } = &state.backend {
+                let from = file
+                    .samples
+                    .get(state.sample_index)
+                    .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "replay cursor out of range"))?;
+                let to = file
+                    .samples
+                    .get(next)
+                    .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "replay cursor out of range"))?;
+                let dir = if forward { 1_i64 } else { -1_i64 };
+                let expected_steps = file.identity.sample_stride() as i64;
+                let step_delta = to.snapshot.step_count as i64 - from.snapshot.step_count as i64;
+                let expected_dt = (dir as f64) / f64::from(REPLAY_SAMPLE_HZ);
+                if from.segment != to.segment
+                    || step_delta != dir * expected_steps
+                    || ((to.snapshot.t - from.snapshot.t) - expected_dt).abs() > 1e-9
+                {
+                    return Err(ApiError::new("E_BAD_SEQUENCE", "replay step crossed segment boundary"));
+                }
+            }
+            next
         };
-        self.publish_replay(&scratch.sim, scratch.evaluation)?;
-        self.replay_info()
+        let is_live = matches!(
+            self.replay.as_ref().map(|s| &s.backend),
+            Some(ReplaySource::LiveRing { .. })
+        );
+        if is_live {
+            let frame_seq = self.next_frame_seq()?;
+            let state = self
+                .replay
+                .as_mut()
+                .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
+            if let ReplaySource::LiveRing { session } = &mut state.backend {
+                let recorder = self.recorder.as_ref().ok_or_else(missing_recorder_err)?;
+                let scratch = if forward {
+                    session.step_forward(recorder)?
+                } else {
+                    session.step_backward(recorder)?
+                };
+                state.sample_index = target;
+                *self.last_evaluation = scratch.evaluation;
+                write_frame_words_into(
+                    &scratch.sim,
+                    &self.last_evaluation,
+                    frame_seq,
+                    scratch.snapshot.revisions,
+                    true,
+                    &mut self.frame_core,
+                    &mut self.frame_ext,
+                );
+            }
+            self.replay_info()
+        } else {
+            self.seek_replay(replay_session_id, target as u32)
+        }
     }
 
     pub fn step_forward(&mut self, replay_session_id: &str) -> ApiResult<String> {
@@ -1475,16 +2120,29 @@ impl SimInstance {
     #[inline(never)]
     pub fn close_replay(&mut self, replay_session_id: &str) -> ApiResult<String> {
         self.replay_state(replay_session_id)?;
-        let recorder = self.recorder.as_mut().ok_or_else(missing_recorder_err)?;
-        let mut state = self
+        let state = self
             .replay
             .take()
             .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
-        let report = state.session.close(recorder, &mut self.sim)?;
+        let bitwise_identical = match state.backend {
+            ReplaySource::LiveRing { mut session } => {
+                let recorder = self.recorder.as_mut().ok_or_else(missing_recorder_err)?;
+                session.close(recorder, &mut self.sim)?.bitwise_identical
+            }
+            ReplaySource::ExternalFile {
+                before,
+                live_was_running,
+                ..
+            } => {
+                self.sim.scheduler.running = live_was_running;
+                let after = self.capture_snapshot_state()?;
+                before.bitwise_eq(&after)
+            }
+        };
         self.publish(state.live_evaluation)?;
         let mut w = JsonWriter::with_capacity(512);
         w.begin_obj();
-        w.field_bool("bitwiseIdentical", report.bitwise_identical);
+        w.field_bool("bitwiseIdentical", bitwise_identical);
         w.key("ack");
         self.write_ack(&mut w);
         w.end_obj();
@@ -1531,7 +2189,7 @@ impl SimInstance {
     }
 
     #[cfg(test)]
-    pub fn replay_snapshot(&mut self) -> ApiResult<fs01_physics::replay::ReplaySnapshot> {
+    pub fn replay_snapshot(&mut self) -> ApiResult<ReplaySnapshot> {
         self.capture_snapshot_state()
     }
 }
@@ -1571,13 +2229,8 @@ mod tests {
         .unwrap()
     }
 
-    fn completed_result(instance: &SimInstance, request: &SweepRequest) -> SweepResult {
-        let result = sweep::run_sequential_with_identity(
-            request,
-            &CancellationToken::new(),
-            &instance.sweep_identity(),
-        )
-        .unwrap();
+    fn completed_result(_instance: &SimInstance, request: &SweepRequest) -> SweepResult {
+        let result = sweep::run_sequential(request, &CancellationToken::new()).unwrap();
         assert_eq!(result.status, SweepRunStatus::Completed);
         assert_eq!(result.completed_count, 256);
         result
@@ -1591,8 +2244,6 @@ mod tests {
             "expected": {
                 "revisions": info["ack"]["revisions"],
                 "physicsConfigHash": info["ack"]["physicsConfigHash"],
-                "experimentConfigHash": info["ack"]["experimentConfigHash"],
-                "inputEventSeq": info["ack"]["inputEventSeq"],
             }
         })
         .to_string()
@@ -1611,8 +2262,7 @@ mod tests {
         instance
             .register_sweep_result(request.clone(), result.clone())
             .unwrap();
-        let grid =
-            sweep::SweepGrid::new_with_identity(&request, &instance.sweep_identity()).unwrap();
+        let grid = sweep::SweepGrid::new(&request).unwrap();
         let index = result
             .cell_status
             .iter()
@@ -1739,14 +2389,56 @@ mod tests {
     }
 
     #[test]
-    fn sweep_apply_rejects_invalid_or_advanced_live_state_without_any_mutation() {
+    fn sweep_apply_decouples_live_steps_and_input_but_rejects_stale_physics_config() {
+        // R4-G04: live stepping and live input changes do NOT invalidate sweepApply
+        // when spec/setup/condition (revisions + physicsConfigHash) remain unchanged.
         let mut instance = SimInstance::from_json("{}", 500, 0).unwrap();
-        instance.set_input(r#"{"throttle":0.4}"#).unwrap();
-        let request = request(&instance, "apply-stale", 0.02);
+        instance.step(10).unwrap();
+        let info: Value = serde_json::from_str(&instance.info_json(0)).unwrap();
+        // Independent sweep preset input (startTime=0, loop=false) different from live input!
+        let mut sweep_input = info["config"]["input"].clone();
+        sweep_input["throttle"] = json!(0.35);
+        sweep_input["excitation"] = json!({
+            "kind": "stepSteer",
+            "startTime": 0.0,
+            "duration": 0.05,
+            "loop": false,
+            "loopMode": "continuous",
+            "cycleCount": 1,
+            "params": {
+                "amplitudeMm": 25.0, "speedKph": 120.0, "side": "left", "pulseLengthM": 2.0,
+                "freqHz": 1.5, "cycles": 2.0, "fStartHz": 0.8, "fEndHz": 6.0, "sweepDuration": 4.0,
+                "scale": 1.0, "steerDeg": 2.0, "throttlePeak": 0.8, "brakePeak": 0.8,
+                "speedHold": false, "impulseKind": null
+            }
+        });
+        let request: SweepRequest = serde_json::from_value(json!({
+            "runId": "apply-decoupled",
+            "base": {
+                "spec": info["config"]["spec"],
+                "setup": info["config"]["setup"],
+                "condition": info["config"]["condition"],
+                "input": sweep_input,
+            },
+            "baseRevisions": info["ack"]["revisions"],
+            "baseInputEventSeq": info["ack"]["inputEventSeq"],
+            "axes": [
+                {"path":"setup.wheelRateF","start":100.0,"end":101.0,"count":16},
+                {"path":"setup.dampingR","start":0.3,"end":0.31,"count":16}
+            ],
+            "metrics": ["cplvN", "minGapMm"],
+            "durationS": 0.46,
+            "stepHz": 500,
+            "seed": info["seed"],
+            "tailPolicy": "preset"
+        }))
+        .unwrap();
         let result = completed_result(&instance, &request);
         instance
-            .register_sweep_result(request.clone(), result)
+            .register_sweep_result(request.clone(), result.clone())
             .unwrap();
+
+        // Invalid cellIndex must be rejected without mutating live state.
         let before = instance.capture_snapshot_json().unwrap();
         let invalid = instance
             .sweep_apply(&apply_request(&instance, &request.run_id, 256))
@@ -1754,22 +2446,166 @@ mod tests {
         assert_eq!(invalid.code, "E_SWEEP_INVALID");
         assert_eq!(instance.capture_snapshot_json().unwrap(), before);
 
-        // Stepping alone changes neither revision nor inputEventSeq. The
-        // captured effectiveStep precondition must nevertheless reject apply.
-        instance.step(5).unwrap();
-        let after_step = instance.capture_snapshot_json().unwrap();
-        let stale = instance
-            .sweep_apply(&apply_request(&instance, &request.run_id, 0))
-            .unwrap_err();
-        assert_eq!(stale.code, "E_STALE_REVISION");
-        assert_eq!(instance.capture_snapshot_json().unwrap(), after_step);
+        // Advance live sim by 15 steps AND change live input: sweepApply MUST STILL SUCCEED!
+        instance.step(15).unwrap();
+        instance.set_input(r#"{"throttle":0.6,"steerDeg":1.5}"#).unwrap();
+        let grid = sweep::SweepGrid::new(&request).unwrap();
+        let cell = sweep::execute_cell(&request, &grid, 0);
+        let applied: Value = serde_json::from_str(
+            &instance
+                .sweep_apply(&apply_request(&instance, &request.run_id, 0))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(applied["cellIndex"], 0);
+        assert_eq!(
+            applied["metrics"][0].as_f64().unwrap().to_bits(),
+            cell.metrics[0].to_bits()
+        );
+        assert_eq!(
+            applied["metrics"][1].as_f64().unwrap().to_bits(),
+            cell.metrics[1].to_bits()
+        );
+        assert_eq!(instance.current_input, request.base.input);
 
-        instance.set_input(r#"{"throttle":0.5}"#).unwrap();
-        let after_input = instance.capture_snapshot_json().unwrap();
+        // Now register another sweep, mutate setup via configure, and confirm E_STALE_REVISION.
+        let req2 = self::request(&instance, "apply-mutated", 0.46);
+        let res2 = completed_result(&instance, &req2);
+        instance
+            .register_sweep_result(req2.clone(), res2)
+            .unwrap();
+        let pre_apply = apply_request(&instance, &req2.run_id, 0);
+        let rev = instance.revisions;
+        instance
+            .configure(
+                r#"{"setup":{"fuelMass":25.0}}"#,
+                rev.geometry_revision as f64,
+                rev.setup_revision as f64,
+            )
+            .unwrap();
+        let after_cfg = instance.capture_snapshot_json().unwrap();
+        let stale = instance.sweep_apply(&pre_apply).unwrap_err();
+        assert_eq!(stale.code, "E_STALE_REVISION");
+        assert_eq!(instance.capture_snapshot_json().unwrap(), after_cfg);
+    }
+
+    #[test]
+    fn self_tests_and_static_features_cover_all_30_checks_and_kinematics() {
+        let instance = SimInstance::from_json("{}", 500, 0).unwrap();
+        let info: Value = serde_json::from_str(&instance.info_json(0)).unwrap();
+        let sf = &info["staticFeatures"];
+        assert!(sf["downforceAt300N"].as_f64().unwrap() > 0.0);
+        assert!(sf["frontRollStiffnessPct"].as_f64().unwrap() > 0.0);
+        assert!(sf["frequencies"]["heave"].as_f64().unwrap() > 0.0);
+        assert_eq!(sf["levelLoads"].as_array().unwrap().len(), 4);
+        assert_eq!(sf["suspKinematicsSweep"]["front"].as_array().unwrap().len(), 13);
+        assert_eq!(sf["suspKinematicsSweep"]["rear"].as_array().unwrap().len(), 13);
+
+        let report: Value = serde_json::from_str(&instance.run_self_tests(None).unwrap()).unwrap();
+        assert_eq!(report["total"], 30);
+        assert_eq!(report["passed"], 30);
+        assert_eq!(report["allPass"], true);
+        assert_eq!(report["staticCount"], 14);
+        assert_eq!(report["dynamicCount"], 16);
+        let tests = report["tests"].as_array().unwrap();
+        assert_eq!(tests.len(), 30);
+        assert_eq!(tests[0]["id"], "static-01");
+        assert_eq!(tests[0]["group"], "static");
+        assert_eq!(tests[13]["id"], "static-14");
+        assert_eq!(tests[14]["id"], "dynamic-01");
+        assert_eq!(tests[14]["group"], "dynamic");
+        assert_eq!(tests[29]["id"], "dynamic-16");
+
         let stale = instance
-            .sweep_apply(&apply_request(&instance, &request.run_id, 0))
+            .run_self_tests(Some(r#"{"revisions":{"geometryRevision":99,"setupRevision":0}}"#))
             .unwrap_err();
         assert_eq!(stale.code, "E_STALE_REVISION");
-        assert_eq!(instance.capture_snapshot_json().unwrap(), after_input);
+    }
+
+    #[test]
+    fn lossless_100hz_drain_and_fs01replay_round_trip_preserve_isolation() {
+        let mut live = SimInstance::from_json("{}", 500, 42).unwrap();
+        // Step at 0.05x, 1x, 2x equivalent dt chunks (total 25 steps = 5 x 100 Hz boundaries + t=0 = 6 samples)
+        live.step(5).unwrap();
+        live.set_input(r#"{"throttle":0.3,"steerDeg":1.5}"#).unwrap();
+        live.step(10).unwrap();
+        live.reset_dynamics().unwrap();
+        live.step(10).unwrap();
+
+        let pending = live.pending_telemetry_sample_count() as usize;
+        // t=0 (seg0), +1 (step5), +2 (step10,15), reset t=0 (seg1), +2 (step5,10) = 7 samples
+        assert_eq!(pending, 7);
+        let mut drained_words = vec![0.0_f64; pending * TELEMETRY_SAMPLE_SCALAR_COUNT];
+        assert_eq!(live.drain_telemetry_samples(&mut drained_words).unwrap() as usize, pending);
+        assert_eq!(live.pending_telemetry_sample_count(), 0);
+        for i in 0..pending {
+            assert_eq!(drained_words[i * TELEMETRY_SAMPLE_SCALAR_COUNT], (i + 1) as f64);
+        }
+
+        // Export FS01RPL5 CBOR bytes
+        let cbor = live
+            .export_replay(Some(r#"{"appVersion":"0.8.0","createdAt":"2026-12-01T00:00:00.000Z"}"#))
+            .unwrap();
+        assert_eq!(&cbor[..8], b"FS01RPL5");
+
+        // Open on a DIFFERENT live instance with a different setup to verify full isolation!
+        let mut host = SimInstance::from_json(r#"{"setup":{"fuelMass":45.0}}"#, 500, 7).unwrap();
+        host.step(5).unwrap();
+        let host_before = host.replay_snapshot().unwrap();
+        let opened: Value = serde_json::from_str(
+            &host
+                .open_replay_bytes(
+                    r#"{"source":"fs01replay","sessionId":"host","replaySessionId":"file-1","initialSampleIndex":null}"#,
+                    &cbor,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(opened["source"], "fs01replay");
+        assert_eq!(opened["sampleCount"], pending);
+        assert_eq!(opened["sampleIndex"], pending - 1);
+
+        let mut series_words = vec![0.0_f64; pending * TELEMETRY_SAMPLE_SCALAR_COUNT];
+        let series_meta: Value = serde_json::from_str(
+            &host.read_replay_series("file-1", &mut series_words).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(series_meta["sampleCount"], pending);
+        assert_eq!(series_meta["stride"], 72);
+        assert!(series_meta["summary"].is_object());
+        assert_eq!(series_meta["inputEvents"].as_array().unwrap().len(), 2);
+        // Every single 100 Hz drained sample must match read_replay_series bit-for-bit!
+        for i in 0..drained_words.len() {
+            assert_eq!(
+                series_words[i].to_bits(),
+                drained_words[i].to_bits(),
+                "word {i} mismatch between live 100 Hz drain and FS01RPL5 replay series"
+            );
+        }
+
+        // Seek & step backward/forward
+        let sought: Value = serde_json::from_str(&host.seek_replay("file-1", 0).unwrap()).unwrap();
+        assert_eq!(sought["sampleIndex"], 0);
+        let fwd: Value = serde_json::from_str(&host.step_forward("file-1").unwrap()).unwrap();
+        assert_eq!(fwd["sampleIndex"], 1);
+        let back: Value = serde_json::from_str(&host.step_backward("file-1").unwrap()).unwrap();
+        assert_eq!(back["sampleIndex"], 0);
+
+        // Close replay and confirm host live instance is 100% bit-exact untouched!
+        let closed: Value = serde_json::from_str(&host.close_replay("file-1").unwrap()).unwrap();
+        assert_eq!(closed["bitwiseIdentical"], true);
+        let host_after = host.replay_snapshot().unwrap();
+        assert!(host_before.bitwise_eq(&host_after));
+
+        // Corrupt magic -> E_REPLAY_INCOMPATIBLE
+        let mut bad = cbor.clone();
+        bad[0] = b'X';
+        let err = host
+            .open_replay_bytes(
+                r#"{"source":"fs01replay","sessionId":"host","replaySessionId":"bad","initialSampleIndex":null}"#,
+                &bad,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "E_REPLAY_INCOMPATIBLE");
     }
 }

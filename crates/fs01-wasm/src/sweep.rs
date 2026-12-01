@@ -246,30 +246,23 @@ pub(crate) fn dispose_session(handle: u32) {
 }
 
 #[inline(never)]
-fn validated_request(
-    handle: u32,
-    request_json: &str,
-) -> ApiResult<(SweepRequest, sweep::SweepIdentity)> {
+fn validated_request(handle: u32, request_json: &str) -> ApiResult<SweepRequest> {
     let request = parse_request_only(request_json)?;
-    let identity = registry::with_instance(handle, |instance| {
-        instance.validate_sweep_request(&request)?;
-        Ok(instance.sweep_identity())
-    })?;
-    Ok((request, identity))
+    registry::with_instance(handle, |instance| instance.validate_sweep_request(&request))?;
+    Ok(request)
 }
 
 fn execute_full(
     request: &SweepRequest,
     token: &CancellationToken,
-    identity: &sweep::SweepIdentity,
 ) -> Result<SweepResult, SweepError> {
     #[cfg(target_arch = "wasm32")]
     {
-        sweep::run_sequential_with_identity(request, token, identity)
+        sweep::run_sequential(request, token)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        sweep::run_with_identity(request, token, identity)
+        sweep::run(request, token)
     }
 }
 
@@ -416,40 +409,32 @@ fn serialize_result(result: &SweepResult) -> ApiResult<String> {
 /// before the first cell and encoded only after the final cell.
 #[inline(never)]
 pub fn run_sweep(handle: u32, request_json: &str) -> ApiResult<String> {
-    let (request, identity) = validated_request(handle, request_json)?;
-    let grid =
-        sweep::SweepGrid::new_with_identity(&request, &identity).map_err(sweep_error)?;
+    let request = validated_request(handle, request_json)?;
+    let grid = sweep::SweepGrid::new(&request).map_err(sweep_error)?;
     let active = begin(handle, &request.run_id)?;
-    let result = execute_full(&request, &active.token, &identity);
+    let result = execute_full(&request, &active.token);
     drop(active);
     let result = result.map_err(sweep_error)?;
     let json = serialize_result(&result)?;
+    let mut payload = Some((request, grid, result));
     registry::with_instance_mut(handle, |instance| {
-        instance.commit_sweep_result(request, grid, result);
+        if let Some((req, g, res)) = payload.take() {
+            instance.commit_sweep_result(req, g, res);
+        }
         Ok(())
     })?;
     Ok(json)
 }
 
-fn empty_result(
-    request: &SweepRequest,
-    identity: Option<&sweep::SweepIdentity>,
-) -> ApiResult<SweepResult> {
+fn empty_result(request: &SweepRequest) -> ApiResult<SweepResult> {
     let cancelled = CancellationToken::new();
     cancelled.cancel();
-    match identity {
-        Some(id) => sweep::run_sequential_with_identity(request, &cancelled, id),
-        None => sweep::run_sequential(request, &cancelled),
-    }
-    .map_err(sweep_error)
+    sweep::run_sequential(request, &cancelled).map_err(sweep_error)
 }
 
 #[inline(never)]
-fn sweep_template_core(
-    request: &SweepRequest,
-    identity: Option<&sweep::SweepIdentity>,
-) -> ApiResult<String> {
-    serialize_result(&empty_result(request, identity)?)
+fn sweep_template_core(request: &SweepRequest) -> ApiResult<String> {
+    serialize_result(&empty_result(request)?)
 }
 
 /// Returns genuine grid/hash/pending-cell metadata without executing a cell or
@@ -459,17 +444,9 @@ pub fn sweep_template(handle: u32, request_json: &str) -> ApiResult<String> {
 }
 
 #[inline(never)]
-fn run_sweep_cell_core(
-    request: &SweepRequest,
-    identity: Option<&sweep::SweepIdentity>,
-    cell_index: u32,
-) -> ApiResult<String> {
-    let grid = match identity {
-        Some(id) => sweep::SweepGrid::new_with_identity(request, id),
-        None => sweep::SweepGrid::new(request),
-    }
-    .map_err(sweep_error)?;
-    let mut result = empty_result(request, identity)?;
+fn run_sweep_cell_core(request: &SweepRequest, cell_index: u32) -> ApiResult<String> {
+    let grid = sweep::SweepGrid::new(request).map_err(sweep_error)?;
+    let mut result = empty_result(request)?;
     let index = cell_index as usize;
     if index >= grid.len() {
         return Err(sw_err("cellIndex is outside grid length"));
@@ -719,6 +696,23 @@ fn parse_request_only(request_json: &str) -> ApiResult<SweepRequest> {
 }
 
 #[inline(never)]
+fn validate_detached_hashes(
+    request: &SweepRequest,
+    physics_hash: &str,
+    experiment_hash: &str,
+) -> ApiResult<sweep::SweepGrid> {
+    let parsed_physics = parse_hash(physics_hash)?;
+    if !experiment_hash.is_empty() {
+        let _ = parse_hash(experiment_hash)?;
+    }
+    let grid = sweep::SweepGrid::new(request).map_err(sweep_error)?;
+    if grid.physics_config_hash != crate::instance::hash_hex(&parsed_physics) {
+        return Err(sw_err("captured physicsConfigHash does not match sweep base"));
+    }
+    Ok(grid)
+}
+
+#[inline(never)]
 fn sweep_json_dispatch(
     mode: u8,
     handle: u32,
@@ -727,33 +721,22 @@ fn sweep_json_dispatch(
     physics_hash: &str,
     experiment_hash: &str,
 ) -> ApiResult<String> {
-    match mode & 3 {
-        0 => {
-            let (request, identity) = validated_request(handle, request_json)?;
-            if mode >= 4 {
-                run_sweep_cell_core(&request, Some(&identity), cell_index)
-            } else {
-                sweep_template_core(&request, Some(&identity))
-            }
-        }
+    let request = match mode & 3 {
+        0 => validated_request(handle, request_json)?,
         1 => {
             registry::with_instance(handle, |_| Ok(()))?;
-            let request = parse_request_only(request_json)?;
-            if mode >= 4 {
-                run_sweep_cell_core(&request, None, cell_index)
-            } else {
-                sweep_template_core(&request, None)
-            }
+            parse_request_only(request_json)?
         }
         _ => {
-            let request = parse_request_only(request_json)?;
-            let identity = detached_identity(&request, physics_hash, experiment_hash)?;
-            if mode >= 4 {
-                run_sweep_cell_core(&request, Some(&identity), cell_index)
-            } else {
-                sweep_template_core(&request, Some(&identity))
-            }
+            let req = parse_request_only(request_json)?;
+            let _ = validate_detached_hashes(&req, physics_hash, experiment_hash)?;
+            req
         }
+    };
+    if mode >= 4 {
+        run_sweep_cell_core(&request, cell_index)
+    } else {
+        sweep_template_core(&request)
     }
 }
 
@@ -789,19 +772,6 @@ fn parse_hash(text: &str) -> ApiResult<[u8; 32]> {
         *byte = (nibble(text.as_bytes()[index * 2]) << 4) | nibble(text.as_bytes()[index * 2 + 1]);
     }
     Ok(hash)
-}
-
-fn detached_identity(
-    request: &SweepRequest,
-    physics_hash: &str,
-    experiment_hash: &str,
-) -> ApiResult<sweep::SweepIdentity> {
-    Ok(sweep::SweepIdentity {
-        physics_config_hash: parse_hash(physics_hash)?,
-        experiment_config_hash: parse_hash(experiment_hash)?,
-        step_hz: request.step_hz,
-        seed: request.seed,
-    })
 }
 
 pub fn sweep_template_detached(
@@ -840,8 +810,12 @@ pub fn register_sweep_result_packed(
         2 => SweepRunStatus::Failed,
         _ => return Err(sw_err("unknown sweep run status")),
     };
+    let mut req = Some(request);
     registry::with_instance_mut(handle, |instance| {
-        instance.register_packed_sweep(request, status, completed_count, packed_words)
+        if let Some(r) = req.take() {
+            instance.register_packed_sweep(r, status, completed_count, packed_words)?;
+        }
+        Ok(())
     })?;
     Ok(true)
 }
@@ -849,13 +823,11 @@ pub fn register_sweep_result_packed(
 #[inline(never)]
 fn build_warmed_grid(
     request: SweepRequest,
-    identity: &sweep::SweepIdentity,
+    grid: sweep::SweepGrid,
 ) -> ApiResult<PreparedSweepGrid> {
-    let metric_count = request.metrics.len();
-    if metric_count > 12 {
+    if request.metrics.len() > 12 {
         return Err(sw_err("too many sweep metrics"));
     }
-    let grid = sweep::SweepGrid::new_with_identity(&request, identity).map_err(sweep_error)?;
     let scratch = Box::new(SweepStepScratch::new());
     drop(Vec::<u8>::with_capacity(
         grid.sample_count.saturating_mul(64) + 65536,
@@ -890,8 +862,8 @@ pub fn prepare_sweep_grid_detached(
     experiment_hash: &str,
 ) -> ApiResult<u32> {
     let request = parse_request_only(request_json)?;
-    let identity = detached_identity(&request, physics_hash, experiment_hash)?;
-    let entry = build_warmed_grid(request, &identity)?;
+    let grid = validate_detached_hashes(&request, physics_hash, experiment_hash)?;
+    let entry = build_warmed_grid(request, grid)?;
     on_state!(s => Ok(s.insert_grid(entry)))
 }
 
@@ -974,6 +946,12 @@ mod tests {
         let result: Value = serde_json::from_str(&first).unwrap();
         assert_eq!(result["status"], "completed");
         assert_eq!(
+            result["physicsConfigHash"],
+            captured["ack"]["physicsConfigHash"]
+        );
+        // Under v5.3, sweep experimentConfigHash is computed from request.base.input
+        // (throttle=0.4), distinct from the live initial_input (throttle=0.0).
+        assert_ne!(
             result["experimentConfigHash"],
             captured["ack"]["experimentConfigHash"]
         );

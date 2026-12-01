@@ -113,20 +113,69 @@ const request = (runId) => JSON.stringify({
 });
 const swept = JSON.parse(wasm.run_sweep(handle, request('node-real')));
 assert(swept.status === 'completed' && swept.completedCount === 256, 'sweep');
-assert(swept.experimentConfigHash === info.ack.experimentConfigHash, 'sweep identity');
+assert(swept.physicsConfigHash === info.ack.physicsConfigHash, 'sweep physics identity');
 assert(swept.metricBytes[0].length === 256 * 8, 'metric binary64 bytes');
 assert(swept.cellTrimBytes[0].length === 16, 'trim binary64 bytes');
-const template = JSON.parse(wasm.sweep_template(handle, request('pool-template')));
+
+// v5.3 new exports smoke check: staticFeatures, runSelfTests, 100Hz drain, FS01RPL5 export/open/series, decoupled sweepApply
+assert(Array.isArray(info.staticFeatures.levelLoads) && info.staticFeatures.levelLoads.length === 4, 'staticFeatures levelLoads');
+assert(info.staticFeatures.suspKinematicsSweep.front.length === 13, 'staticFeatures kinematics front');
+const selfTests = JSON.parse(wasm.run_self_tests(handle, null));
+assert(selfTests.total === 30 && selfTests.passed === 30 && selfTests.allPass === true, '30 self-tests');
+const pendingSamples = wasm.pending_telemetry_sample_count(handle);
+assert(pendingSamples >= 2, 'pending 100Hz telemetry samples');
+const sampleBuf = new Float64Array(pendingSamples * 72);
+assert(wasm.drain_telemetry_samples(handle, sampleBuf) === pendingSamples, 'drain 100Hz telemetry samples');
+const replayBytes = wasm.export_replay(handle, JSON.stringify({ appVersion: '0.8.0', createdAt: '2026-12-01T00:00:00.000Z' }));
+assert(replayBytes.length > 8 && Buffer.from(replayBytes.slice(0, 8)).toString('ascii') === 'FS01RPL5', 'export FS01RPL5');
+const fileOpened = JSON.parse(wasm.open_replay_bytes(handle, JSON.stringify({
+  source: 'fs01replay', sessionId: 'node-session', replaySessionId: 'node-file-replay', initialSampleIndex: null,
+}), replayBytes));
+assert(fileOpened.source === 'fs01replay' && fileOpened.sampleCount === wasm.replay_sample_count(handle, 'node-file-replay'), 'open FS01RPL5');
+const seriesBuf = new Float64Array(fileOpened.sampleCount * 72);
+const seriesMeta = JSON.parse(wasm.read_replay_series(handle, 'node-file-replay', seriesBuf));
+assert(seriesMeta.stride === 72 && seriesMeta.sampleCount === fileOpened.sampleCount && seriesMeta.summary !== null, 'read replay series');
+assert(JSON.parse(wasm.close_replay(handle, 'node-file-replay')).bitwiseIdentical === true, 'close FS01RPL5 isolation');
+// Decoupled sweepApply after stepping live sim
+assert(wasm.step(handle, 5) === 5, 'advance live after sweep');
+const applied = JSON.parse(wasm.sweep_apply(handle, JSON.stringify({
+  runId: 'node-real',
+  cellIndex: 0,
+  expected: { revisions: info.ack.revisions, physicsConfigHash: info.ack.physicsConfigHash },
+})));
+assert(applied.command === 'sweepApply' && applied.cellIndex === 0, 'decoupled sweepApply');
+const infoAfterApply = JSON.parse(wasm.instance_info(handle));
+const requestAfterApply = (runId) => JSON.stringify({
+  runId,
+  base: {
+    spec: infoAfterApply.config.spec,
+    setup: infoAfterApply.config.setup,
+    condition: infoAfterApply.config.condition,
+    input: infoAfterApply.config.input,
+  },
+  baseRevisions: infoAfterApply.ack.revisions,
+  baseInputEventSeq: infoAfterApply.ack.inputEventSeq,
+  axes: [
+    { path: 'setup.wheelRateF', start: 100, end: 101, count: 16 },
+    { path: 'setup.dampingR', start: 0.3, end: 0.31, count: 16 },
+  ],
+  metrics: ['cplvN', 'minGapMm'],
+  durationS: 0.02,
+  stepHz: 500,
+  seed: infoAfterApply.seed,
+  tailPolicy: 'preset',
+});
+const template = JSON.parse(wasm.sweep_template(handle, requestAfterApply('pool-template')));
 assert(template.completedCount === 0 && template.cellStatus.length === 256, 'sweep template');
 const beforeCell = wasm.capture_snapshot(handle);
-const reqJson = request('pool-cell');
+const reqJson = requestAfterApply('pool-cell');
 const poolCell = JSON.parse(wasm.run_sweep_cell(handle, reqJson, 17));
 assert(poolCell.completedCount === 1 && poolCell.cellStatus[17] !== 3, 'single sweep cell');
 assert(poolCell.cellStatus[16] === 3 && poolCell.cellStatus[18] === 3, 'other cells pending');
 const gridHandle = wasm.prepare_sweep_grid_detached(
   reqJson,
-  info.ack.physicsConfigHash,
-  info.ack.experimentConfigHash,
+  infoAfterApply.ack.physicsConfigHash,
+  infoAfterApply.ack.experimentConfigHash,
 );
 const fastOut = new Float64Array(16);
 const written = wasm.run_sweep_cell_into(gridHandle, 17, fastOut);
@@ -142,7 +191,7 @@ assert(
 assert(wasm.dispose_sweep_grid(gridHandle) && !wasm.dispose_sweep_grid(gridHandle), 'dispose sweep grid');
 assert(wasm.capture_snapshot(handle) === beforeCell, 'single cell live isolation');
 assert(wasm.cancel('node-precancel'), 'precancel token');
-const cancelled = JSON.parse(wasm.run_sweep(handle, request('node-precancel')));
+const cancelled = JSON.parse(wasm.run_sweep(handle, requestAfterApply('node-precancel')));
 assert(cancelled.status === 'cancelled' && cancelled.completedCount === 0, 'cancelled sweep');
 assert(wasm.dispose(handle) && !wasm.dispose(handle), 'dispose');
 assert(!wasm.cancel('unknown-after-dispose'), 'no tombstone after dispose');

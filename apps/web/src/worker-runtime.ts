@@ -1,11 +1,14 @@
 import {
-  ProtocolException, WORKER_PROTOCOL, asProtocolException,
+  CACHE_BYPASS_REQUEST_TYPES, ProtocolException, WORKER_PROTOCOL, asProtocolException,
   SharedFrameProducer, TransferableFrameProducer, validateBackendReady, validateCommandAck,
-  validatePhysicsInit, validateReplaySessionInfo, validateSweepCell, validateSweepProgress,
-  validateSweepResult, validateTelemetrySnapshot, validateTrimResponse, validateWorkerEnvelope,
-  type BackendReady, type PhysicsInit, type RevisionToken,
-  type SweepCellEvent, type SweepProgressEvent, type TransportInit,
-  type WorkerRequest, type WorkerRequestType, type WorkerResponse, type WorkerResponseType,
+  validatePhysicsInit, validatePlaybackRate, validateReplayExportResult, validateReplaySeriesData,
+  validateReplaySessionInfo, validateSelfTestReport, validateSweepCell, validateSweepProgress,
+  validateSweepResult, validateTelemetrySamplesPayload, validateTelemetrySnapshot,
+  validateTrimResponse, validateWorkerEnvelope,
+  type BackendReady, type PhysicsInit, type ReplayExportResult, type ReplaySeriesData,
+  type RevisionToken, type SweepCellEvent, type SweepProgressEvent, type TelemetrySamplesPayload,
+  type TransportInit, type WorkerRequest, type WorkerRequestType, type WorkerResponse,
+  type WorkerResponseType,
 } from '@fs01/protocol';
 
 export interface WorkerHost {
@@ -17,6 +20,7 @@ export interface PhysicsWorkerAdapter {
   initialize(init: PhysicsInit): BackendReady | Promise<BackendReady>;
   execute(request: WorkerRequest): unknown | Promise<unknown>;
   exportFrame(core: Float64Array, extension: Float64Array, frameSeq: number): number | void;
+  drainTelemetrySamples?(): TelemetrySamplesPayload | null;
   getRevisions(): RevisionToken;
   /** Called at message arrival, before the ordered command queue. */
   requestSweepCancellation?(runId: string): void;
@@ -29,9 +33,10 @@ interface CachedResponse {
 }
 
 const REQUEST_TYPES = new Set<WorkerRequestType>([
-  'init', 'configure', 'input', 'control', 'trim', 'snapshot', 'replayOpen',
-  'replaySeek', 'replayClose', 'sweepStart', 'sweepCancel', 'sweepApply',
-  'sweepGridPrepare', 'sweepCellFast', 'sweepGridDispose', 'recycle', 'dispose',
+  'init', 'configure', 'input', 'control', 'setPlaybackRate', 'trim', 'snapshot',
+  'replayOpen', 'replaySeek', 'replayClose', 'replayExport', 'replaySeries', 'selfTests',
+  'sweepStart', 'sweepCancel', 'sweepApply', 'sweepGridPrepare', 'sweepCellFast',
+  'sweepGridDispose', 'recycle', 'dispose',
 ]);
 
 function commandFor(request: WorkerRequest): string | undefined {
@@ -122,6 +127,16 @@ export class PhysicsWorkerRuntime {
     }
     if (published !== null) this.lastPublishedFrameSeq = published;
     return published;
+  }
+
+  /** Drains any newly committed 100 Hz telemetry samples and transfers them to the client. */
+  publishTelemetrySamples(): number {
+    if (!this.ready || this.stopped || !this.adapter.drainTelemetrySamples) return 0;
+    const batch = this.adapter.drainTelemetrySamples();
+    if (!batch) return 0;
+    validateTelemetrySamplesPayload(batch);
+    this.post('telemetrySamples', null, batch, [batch.words]);
+    return batch.sampleCount;
   }
 
   /** Reports a fatal asynchronous stepping/export failure through the Worker protocol. */
@@ -218,18 +233,23 @@ export class PhysicsWorkerRuntime {
       return;
     }
     if (!request.requestId) throw new ProtocolException('E_BAD_MESSAGE', 'Command requestId is required');
-    const duplicate = this.responses.get(request.requestId);
-    if (duplicate) {
-      if (!this.sessionId && duplicate.type === 'error') {
-        await this.sendError(duplicate.payload, request.sessionId, request.requestId, request.epoch);
-      } else this.post(duplicate.type, request.requestId, duplicateResponse(duplicate.payload));
-      return;
+    const bypassCache = CACHE_BYPASS_REQUEST_TYPES.has(request.type);
+    if (!bypassCache) {
+      const duplicate = this.responses.get(request.requestId);
+      if (duplicate) {
+        if (!this.sessionId && duplicate.type === 'error') {
+          await this.sendError(duplicate.payload, request.sessionId, request.requestId, request.epoch);
+        } else this.post(duplicate.type, request.requestId, duplicateResponse(duplicate.payload));
+        return;
+      }
     }
     const running = this.inFlight.get(request.requestId);
     if (running) {
       await running;
-      const cached = this.responses.get(request.requestId);
-      if (cached) this.post(cached.type, request.requestId, duplicateResponse(cached.payload));
+      if (!bypassCache) {
+        const cached = this.responses.get(request.requestId);
+        if (cached) this.post(cached.type, request.requestId, duplicateResponse(cached.payload));
+      }
       return;
     }
     const task = this.execute(request);
@@ -257,9 +277,11 @@ export class PhysicsWorkerRuntime {
         });
         this.ready = true;
         this.lastPublishedFrameSeq = 0;
-        this.respond('event', requestId, ready);
-        // Transferable frames must follow ready because the client rejects early frames.
+        this.respond('init', 'event', requestId, ready);
+        // Transferable frames and initial 100 Hz telemetry samples must follow ready
+        // because the client rejects early frames/events before BackendReady.
         this.publishLatest();
+        this.publishTelemetrySamples();
         return;
       }
       if (this.stopped || !this.ready) throw new ProtocolException('E_DISPOSED', 'Worker is disposed');
@@ -269,7 +291,7 @@ export class PhysicsWorkerRuntime {
         this.stopped = true;
         this.shared?.dispose();
         this.transferable?.dispose();
-        this.respond('disposed', requestId, null);
+        this.respond('dispose', 'disposed', requestId, null);
         this.responses.clear();
         return;
       }
@@ -292,13 +314,18 @@ export class PhysicsWorkerRuntime {
         // Publish before the ack so awaiting a mutating command also observes its frame.
         this.publishLatest();
       }
-      this.respond(responseType, requestId, payload);
+      if (mayProduceTelemetrySamples(request)) {
+        this.publishTelemetrySamples();
+      }
+      this.respond(request.type, responseType, requestId, payload);
     } catch (error) {
       const protocolError = asProtocolException(error, 'E_INTERNAL', {
         sessionId: this.sessionId, requestId,
       });
       const response: CachedResponse = { type: 'error', payload: protocolError.toProtocolError() };
-      this.rememberResponse(requestId, response);
+      if (!CACHE_BYPASS_REQUEST_TYPES.has(request.type)) {
+        this.rememberResponse(requestId, response);
+      }
       if (request.type === 'init' && !this.sessionId) {
         // A failed init has no committed session, but its error still belongs to the
         // requested session and must not be replaced by E_NOT_READY from post().
@@ -343,10 +370,19 @@ export class PhysicsWorkerRuntime {
           ...(command ? { command } : {}),
         });
         return 'ack';
+      case 'setPlaybackRate':
+        if (typeof payload !== 'object' || payload === null) {
+          throw new ProtocolException('E_BAD_MESSAGE', 'setPlaybackRate must return { rate }');
+        }
+        validatePlaybackRate((payload as { rate?: unknown }).rate, 'playbackRateSet.rate');
+        return 'playbackRateSet';
       case 'trim': validateTrimResponse(payload, requestId); return 'ack';
       case 'snapshot': validateTelemetrySnapshot(payload); return 'snapshot';
       case 'replayOpen': case 'replaySeek': validateReplaySessionInfo(payload, requestId); return 'replayOpened';
       case 'replayClose': return 'replayClosed';
+      case 'replayExport': validateReplayExportResult(payload); return 'replayExported';
+      case 'replaySeries': validateReplaySeriesData(payload); return 'replaySeriesResult';
+      case 'selfTests': validateSelfTestReport(payload); return 'selfTestReport';
       case 'sweepStart': validateSweepResult(payload, requestId); return 'sweepResult';
       case 'sweepCancel':
         if (payload === null || payload === undefined) return 'event';
@@ -372,14 +408,14 @@ export class PhysicsWorkerRuntime {
     }
   }
 
-  private respond(type: WorkerResponseType, requestId: string, payload: unknown): void {
-    if (type !== 'sweepCellFastResult') {
+  private respond(
+    requestType: WorkerRequestType, type: WorkerResponseType, requestId: string, payload: unknown,
+  ): void {
+    const transfer = extractResponseTransferables(type, payload);
+    if (!CACHE_BYPASS_REQUEST_TYPES.has(requestType) && transfer.length === 0) {
       this.rememberResponse(requestId, { type, payload });
-      this.post(type, requestId, payload);
-      return;
     }
-    const words = (payload as { words?: unknown }).words;
-    this.post(type, requestId, payload, words instanceof ArrayBuffer ? [words] : []);
+    this.post(type, requestId, payload, transfer);
   }
 
   private post(
@@ -435,6 +471,33 @@ function duplicateResponse(payload: unknown): unknown {
     return { ...payload, applied: false };
   }
   return payload;
+}
+
+function extractResponseTransferables(type: WorkerResponseType, payload: unknown): Transferable[] {
+  if (typeof payload !== 'object' || payload === null) return [];
+  switch (type) {
+    case 'sweepCellFastResult': {
+      const words = (payload as { words?: unknown }).words;
+      return words instanceof ArrayBuffer ? [words] : [];
+    }
+    case 'replayExported': {
+      const data = (payload as Partial<ReplayExportResult>).data;
+      return data instanceof ArrayBuffer ? [data] : [];
+    }
+    case 'replaySeriesResult': {
+      const words = (payload as Partial<ReplaySeriesData>).words;
+      return words instanceof ArrayBuffer ? [words] : [];
+    }
+    default:
+      return [];
+  }
+}
+
+function mayProduceTelemetrySamples(request: WorkerRequest): boolean {
+  return request.type === 'configure'
+    || request.type === 'input'
+    || request.type === 'control'
+    || request.type === 'sweepApply';
 }
 
 function hasUnpublishedCommandFrame(
