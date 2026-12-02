@@ -60,6 +60,18 @@ impl ApiError {
     fn numerics(message: impl Into<String>) -> Self {
         Self::new("E_NUMERICS", message)
     }
+
+    #[must_use]
+    pub fn is_fatal(&self) -> bool {
+        matches!(
+            self.code,
+            "E_PROTOCOL_VERSION"
+                | "E_WASM_INIT"
+                | "E_BUFFER_DETACHED"
+                | "E_NUMERICS"
+                | "E_INTERNAL"
+        )
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -128,10 +140,10 @@ fn checked_revision(value: f64, name: &str) -> ApiResult<u64> {
 fn increment_revision(value: u64) -> ApiResult<u64> {
     let next = value
         .checked_add(1)
-        .ok_or_else(|| ApiError::new("E_SESSION_EXPIRED", "revision overflow"))?;
+        .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "revision overflow"))?;
     if next >= MAX_SAFE_INTEGER {
         return Err(ApiError::new(
-            "E_SESSION_EXPIRED",
+            "E_BAD_SEQUENCE",
             "start a new session before revision reaches 2^53-1",
         ));
     }
@@ -336,6 +348,7 @@ fn build_experiment_sim(
     seed: u64,
     revisions: RevisionToken,
     record_replay: bool,
+    capture_initial: bool,
 ) -> ApiResult<(
     fs01_physics::sweep::SweepIdentity,
     ExperimentIdentity,
@@ -359,8 +372,10 @@ fn build_experiment_sim(
     };
     let mut sim = new_boxed_sim(source);
     sim.apply_input(config.input);
-    if let Some(recorder) = recorder.as_mut() {
-        recorder.capture(&mut sim)?;
+    if capture_initial {
+        if let Some(recorder) = recorder.as_mut() {
+            recorder.capture(&mut sim)?;
+        }
     }
     Ok((identity, recorder_identity, recorder, sim))
 }
@@ -421,18 +436,24 @@ impl SampleRing {
         }
     }
 
+    /// Returns up to `max_samples` oldest samples as two contiguous f64 slices
+    /// (pre-wrap and post-wrap) along with the drained sample count, without allocation.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn drain_into(&mut self, out: &mut [f64]) -> usize {
+    fn peek_drain_slices(&self, max_samples: usize) -> (&[f64], &[f64], usize) {
         const S: usize = TELEMETRY_SAMPLE_SCALAR_COUNT;
-        let max_samples = out.len() / S;
         let n = self.count.min(max_samples);
         if n == 0 {
-            return 0;
+            return (&[], &[], 0);
         }
-        for i in 0..n {
-            let idx = (self.head + i) % REPLAY_CAPACITY;
-            out[i * S..(i + 1) * S].copy_from_slice(&self.data[idx * S..(idx + 1) * S]);
-        }
+        let first_samples = n.min(REPLAY_CAPACITY - self.head);
+        let second_samples = n - first_samples;
+        let first = &self.data[self.head * S..(self.head + first_samples) * S];
+        let second = &self.data[..second_samples * S];
+        (first, second, n)
+    }
+
+    fn consume(&mut self, n: usize) {
+        let n = n.min(self.count);
         self.count -= n;
         if self.count == 0 {
             self.head = 0;
@@ -440,6 +461,22 @@ impl SampleRing {
         } else {
             self.head = (self.head + n) % REPLAY_CAPACITY;
         }
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn drain_into(&mut self, out: &mut [f64]) -> usize {
+        const S: usize = TELEMETRY_SAMPLE_SCALAR_COUNT;
+        let max_samples = out.len() / S;
+        let (first, second, n) = self.peek_drain_slices(max_samples);
+        if n == 0 {
+            return 0;
+        }
+        let first_len = first.len();
+        out[..first_len].copy_from_slice(first);
+        if !second.is_empty() {
+            out[first_len..first_len + second.len()].copy_from_slice(second);
+        }
+        self.consume(n);
         n
     }
 }
@@ -447,10 +484,10 @@ impl SampleRing {
 fn advance_frame_seq(frame_seq: &mut u64) -> ApiResult<u64> {
     let next = frame_seq
         .checked_add(1)
-        .ok_or_else(|| ApiError::new("E_SESSION_EXPIRED", "frame sequence overflow"))?;
+        .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "frame sequence overflow"))?;
     if next >= MAX_SAFE_INTEGER {
         return Err(ApiError::new(
-            "E_SESSION_EXPIRED",
+            "E_BAD_SEQUENCE",
             "start a new session before frameSeq reaches 2^53-1",
         ));
     }
@@ -517,8 +554,14 @@ impl SimInstance {
         let normalized = wire::load_config_v3_lite(&input)
             .map_err(|error| ApiError::bad_config(error.message))?;
         let config = normalized.config;
-        let (identity, recorder_identity, recorder, mut sim) =
-            build_experiment_sim(&config, step_hz, seed, RevisionToken::default(), record_replay)?;
+        let (identity, recorder_identity, recorder, mut sim) = build_experiment_sim(
+            &config,
+            step_hz,
+            seed,
+            RevisionToken::default(),
+            record_replay,
+            true,
+        )?;
         let mut last_evaluation = new_boxed_eval();
         sim.capture_committed_with_dt_into(1.0 / f64::from(step_hz), &mut last_evaluation);
         let mut frame_core = [0.0; CORE_FRAME_SCALAR_COUNT];
@@ -607,10 +650,10 @@ impl SimInstance {
         let next = self
             .input_event_seq
             .checked_add(1)
-            .ok_or_else(|| ApiError::new("E_SESSION_EXPIRED", "input event overflow"))?;
+            .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "input event overflow"))?;
         if next > MAX_SAFE_SEED {
             return Err(ApiError::new(
-                "E_SESSION_EXPIRED",
+                "E_BAD_SEQUENCE",
                 "input event sequence exceeds 2^53-1",
             ));
         }
@@ -662,6 +705,22 @@ impl SimInstance {
         Ok(self.pending_samples.drain_into(out) as u32)
     }
 
+    #[cfg(any(target_arch = "wasm32", test))]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub(crate) fn drain_telemetry_slices(
+        &mut self,
+        max_samples: usize,
+        mut copy: impl FnMut(&[f64], &[f64]),
+    ) -> u32 {
+        let (first, second, n) = self.pending_samples.peek_drain_slices(max_samples);
+        if n == 0 {
+            return 0;
+        }
+        copy(first, second);
+        self.pending_samples.consume(n);
+        n as u32
+    }
+
     fn step_fixed(&mut self, dt: f64) -> ApiResult<bool> {
         if let Some(recorder) = self.recorder.as_mut() {
             recorder.step_into(&mut self.sim, dt, &mut self.step_evaluation)?;
@@ -673,7 +732,7 @@ impl SimInstance {
                 self.segment = self
                     .segment
                     .checked_add(1)
-                    .ok_or_else(|| ApiError::new("E_SESSION_EXPIRED", "segment overflow"))?;
+                    .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "segment overflow"))?;
                 let runtime = self.sim.excitation.ok_or(ReplayError::InvalidSnapshot)?;
                 let source = self.sim.reference.source;
                 self.current_input = InputV3 {
@@ -934,6 +993,7 @@ impl SimInstance {
                     self.seed,
                     next_revisions,
                     self.recorder.is_some(),
+                    true,
                 )?;
             self.initial_trim = next_sim.trim_result;
             self.sim = next_sim;
@@ -1131,7 +1191,7 @@ impl SimInstance {
             self.segment = self
                 .segment
                 .checked_add(1)
-                .ok_or_else(|| ApiError::new("E_SESSION_EXPIRED", "segment overflow"))?;
+                .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "segment overflow"))?;
             self.current_input = input;
             self.next_input_event_seq()?;
         }
@@ -1462,15 +1522,17 @@ impl SimInstance {
                 self.seed,
                 next_revisions,
                 self.recorder.is_some(),
+                false,
             )?;
 
         // sweepApply creates a new experiment, then performs an explicit t=0
-        // reset and trimApply. Both events belong to the new timeline.
+        // reset and trimApply. Both events belong to the new timeline; capture
+        // the sole initial t=0 ring sample only after trim and input are applied
+        // so live_sample_count matches pending_telemetry_sample_count (§10.3 #4).
         let mut next_segment = 0_u32;
         let mut next_input_event_seq = 0_u64;
         if let Some(recorder) = next_recorder.as_mut() {
             recorder.reset(&mut next_sim, source, next_config.input, false)?;
-            recorder.capture(&mut next_sim)?;
         } else {
             next_sim.reset(source);
             next_sim.apply_input(next_config.input);
@@ -1493,6 +1555,9 @@ impl SimInstance {
             next_input_event_seq = 2;
         }
         next_sim.apply_input(request.base.input);
+        if let Some(recorder) = next_recorder.as_mut() {
+            recorder.capture(&mut next_sim)?;
+        }
 
         let mut eval_box = new_boxed_eval();
         next_sim.capture_committed_with_dt_into(grid_dt, &mut eval_box);
@@ -1550,10 +1615,10 @@ impl SimInstance {
         let next_frame_seq = self
             .frame_seq
             .checked_add(1)
-            .ok_or_else(|| ApiError::msg("E_SESSION_EXPIRED", "frame sequence overflow"))?;
+            .ok_or_else(|| ApiError::msg("E_BAD_SEQUENCE", "frame sequence overflow"))?;
         if next_frame_seq >= MAX_SAFE_INTEGER {
             return Err(ApiError::msg(
-                "E_SESSION_EXPIRED",
+                "E_BAD_SEQUENCE",
                 "start a new session before frameSeq reaches 2^53-1",
             ));
         }
@@ -1991,7 +2056,7 @@ impl SimInstance {
         ) -> ApiResult<Option<f64>> {
             if out_words.len() != count * TELEMETRY_SAMPLE_SCALAR_COUNT {
                 return Err(ApiError::msg(
-                    "E_BAD_FRAME_VIEW",
+                    "E_BAD_MESSAGE",
                     "read_replay_series buffer length mismatch",
                 ));
             }
@@ -3175,9 +3240,16 @@ mod tests {
                 sample_count
             );
 
-            // Live ring contains seg0 t=0 baseline + seg1 t=0 + grid.sample_count stepped samples.
+            // Live ring captures the sole post-trim t=0 sample + grid.sample_count stepped samples,
+            // strictly matching pending_telemetry_sample_count (§10.3 #4).
             let ring_count = sweep_inst.live_sample_count() as usize;
-            assert_eq!(ring_count, sample_count + 1);
+            assert_eq!(ring_count, sample_count);
+            sweep_inst
+                .recorder
+                .as_ref()
+                .expect("recorder active")
+                .validate()
+                .expect("sweep_apply recorder timeline must remain valid");
             let mut live_series = vec![0.0_f64; ring_count * TELEMETRY_SAMPLE_SCALAR_COUNT];
             let live_meta: Value = serde_json::from_str(
                 &sweep_inst.read_replay_series("", &mut live_series).unwrap(),
@@ -3207,15 +3279,14 @@ mod tests {
                     "stepHz={step_hz}: word {i} mismatch between live-ring and exported FS01RPL5 series"
                 );
             }
-            // All stepped samples (1..sample_count in sweep_drained vs 2..ring_count in live_series)
-            // must match bit-for-bit across all physics telemetry words (skipping word 0 = sample_seq).
-            for s in 1..sample_count {
-                let d_base = s * TELEMETRY_SAMPLE_SCALAR_COUNT;
-                let r_base = (s + 1) * TELEMETRY_SAMPLE_SCALAR_COUNT;
-                for f in 1..TELEMETRY_SAMPLE_SCALAR_COUNT {
+            // Every sample (0..sample_count, including post-trim t=0) must match bit-for-bit
+            // between sweep_drained and live_series across all 72 telemetry words.
+            for s in 0..sample_count {
+                let base = s * TELEMETRY_SAMPLE_SCALAR_COUNT;
+                for f in 0..TELEMETRY_SAMPLE_SCALAR_COUNT {
                     assert_eq!(
-                        live_series[r_base + f].to_bits(),
-                        sweep_drained[d_base + f].to_bits(),
+                        live_series[base + f].to_bits(),
+                        sweep_drained[base + f].to_bits(),
                         "stepHz={step_hz} sample={s} field={f}: sweep_apply drain vs replay series mismatch"
                     );
                 }
@@ -3314,5 +3385,179 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn error_code_fatal_bits_and_frozen_codes_align_contract() {
+        for fatal_code in [
+            "E_PROTOCOL_VERSION",
+            "E_WASM_INIT",
+            "E_BUFFER_DETACHED",
+            "E_NUMERICS",
+            "E_INTERNAL",
+        ] {
+            assert!(
+                ApiError::msg(fatal_code, "test").is_fatal(),
+                "{fatal_code} must be fatal per §8.5"
+            );
+        }
+        for non_fatal_code in [
+            "E_BAD_MESSAGE",
+            "E_BAD_CONFIG",
+            "E_STALE_REVISION",
+            "E_BAD_SEQUENCE",
+            "E_NOT_READY",
+            "E_DISPOSED",
+            "E_BUSY",
+            "E_UNSUPPORTED",
+            "E_SAB_UNAVAILABLE",
+            "E_SNAPSHOT_INVALID",
+            "E_REPLAY_INCOMPATIBLE",
+            "E_SWEEP_INVALID",
+            "E_CANCELLED",
+            "E_MIGRATION",
+            "E_IO",
+        ] {
+            assert!(
+                !ApiError::msg(non_fatal_code, "test").is_fatal(),
+                "{non_fatal_code} must be non-fatal per §8.5"
+            );
+        }
+
+        // Sequence/revision overflows map to frozen E_BAD_SEQUENCE.
+        assert_eq!(increment_revision(MAX_SAFE_SEED).unwrap_err().code, "E_BAD_SEQUENCE");
+        let mut seq = MAX_SAFE_SEED;
+        assert_eq!(advance_frame_seq(&mut seq).unwrap_err().code, "E_BAD_SEQUENCE");
+
+        // Mismatched read_replay_series buffer maps to frozen E_BAD_MESSAGE.
+        let mut inst = SimInstance::from_json("{}", 500, 0).unwrap();
+        let mut wrong_len = vec![0.0_f64; 10];
+        let err = inst.read_replay_series("", &mut wrong_len).unwrap_err();
+        assert_eq!(err.code, "E_BAD_MESSAGE");
+        assert!(!err.is_fatal());
+    }
+
+    #[test]
+    fn sweep_apply_records_single_post_trim_t0_sample_aligned_with_pending_ring() {
+        let cfg = r#"{
+            "condition": {
+                "venue": "provingGround",
+                "regime": "cruise",
+                "speedKph": 160.0,
+                "speedHold": true
+            }
+        }"#;
+        let mut inst = SimInstance::from_json(cfg, 500, 11).unwrap();
+        let req = request(&inst, "p2-2-single-t0", 0.20);
+        let grid = sweep::SweepGrid::new(&req).unwrap();
+        let cell = sweep::execute_cell(&req, &grid, 0);
+        assert_eq!(cell.status, CellStatus::Ok);
+        let total_cells = grid.len();
+        let res = SweepResult {
+            run_id: req.run_id.clone(),
+            status: SweepRunStatus::Completed,
+            axes: grid.axes.clone(),
+            metrics: req
+                .metrics
+                .iter()
+                .enumerate()
+                .map(|(m, &metric)| sweep::SweepMetricSeries {
+                    metric,
+                    values: vec![cell.metrics[m]; total_cells],
+                })
+                .collect(),
+            cell_status: vec![CellStatus::Ok as u16; total_cells],
+            cell_trim: vec![cell.trim; total_cells],
+            physics_config_hash: grid.physics_config_hash.clone(),
+            experiment_config_hash: grid.experiment_config_hash.clone(),
+            sweep_request_hash: grid.sweep_request_hash.clone(),
+            duration_s: req.duration_s,
+            step_hz: 500,
+            seed: 11,
+            total_steps: grid.total_steps,
+            active_steps: grid.active_steps,
+            tail_steps: grid.tail_steps,
+            sample_stride: grid.sample_stride,
+            completed_count: total_cells,
+            error: None,
+            base_revisions: req.base_revisions,
+            base_input_event_seq: req.base_input_event_seq,
+        };
+        inst.register_sweep_result(req.clone(), res).unwrap();
+        inst.sweep_apply(&apply_request(&inst, &req.run_id, 0)).unwrap();
+
+        assert_eq!(inst.live_sample_count() as usize, grid.sample_count + 1);
+        assert_eq!(
+            inst.pending_telemetry_sample_count(),
+            inst.live_sample_count(),
+            "live_sample_count and pending_telemetry_sample_count must align after sweep_apply"
+        );
+        let recorder = inst.recorder.as_ref().unwrap();
+        recorder.validate().expect("recorder timeline valid");
+        let first = recorder.ring.get(0).expect("initial post-trim sample");
+        assert_eq!(first.segment, 1);
+        assert_eq!(first.snapshot.step_count, 0);
+        assert_eq!(first.snapshot.input_event_seq, 2);
+        assert!(first.snapshot.trim.is_some());
+        assert_eq!(first.snapshot.t, 0.0);
+        let second = recorder.ring.get(1).expect("first stepped sample");
+        assert_eq!(second.snapshot.step_count, grid.sample_stride);
+    }
+
+    #[test]
+    fn sample_ring_two_segment_slice_drain_handles_wrap_and_partial_drains() {
+        const S: usize = TELEMETRY_SAMPLE_SCALAR_COUNT;
+        let mut ring = SampleRing::new();
+        let total_pushed = REPLAY_CAPACITY + 13;
+        for seq in 1..=total_pushed {
+            let mut rec = [0.0_f64; S];
+            rec[0] = seq as f64;
+            rec[S - 1] = (seq as f64) * 0.5;
+            ring.push(&rec);
+        }
+        assert_eq!(ring.len(), REPLAY_CAPACITY);
+        assert_eq!(ring.dropped(), 13);
+
+        // Drain first 20 samples: crosses the wrap boundary (head == 13, tail wraps at 6000)
+        // Wait: head == 13, so remaining before end is REPLAY_CAPACITY - 13 = 5987.
+        // Drain 5980 first so head advances to 5993, leaving 20 samples that span the wrap (7 before + 13 after)!
+        let mut collected = Vec::with_capacity(REPLAY_CAPACITY * S);
+        let (f1, s1, n1) = ring.peek_drain_slices(REPLAY_CAPACITY - 20);
+        assert_eq!(n1, REPLAY_CAPACITY - 20);
+        assert_eq!(f1.len(), (REPLAY_CAPACITY - 20) * S);
+        assert!(s1.is_empty());
+        collected.extend_from_slice(f1);
+        ring.consume(n1);
+        assert_eq!(ring.len(), 20);
+
+        let (f2, s2, n2) = ring.peek_drain_slices(20);
+        assert_eq!(n2, 20);
+        assert_eq!(f2.len(), 7 * S, "7 samples before ring end");
+        assert_eq!(s2.len(), 13 * S, "13 wrapped samples from ring start");
+        collected.extend_from_slice(f2);
+        collected.extend_from_slice(s2);
+        ring.consume(n2);
+        assert_eq!(ring.len(), 0);
+        assert_eq!(ring.dropped(), 0);
+
+        for i in 0..REPLAY_CAPACITY {
+            let expected_seq = (14 + i) as f64;
+            assert_eq!(collected[i * S], expected_seq);
+            assert_eq!(collected[i * S + S - 1], expected_seq * 0.5);
+        }
+
+        // Also exercise SimInstance::drain_telemetry_slices directly.
+        let mut inst = SimInstance::from_json("{}", 500, 0).unwrap();
+        inst.step(15).unwrap(); // t=0 + 3 stepped samples = 4 samples
+        let mut out = Vec::new();
+        let drained = inst.drain_telemetry_slices(2, |a, b| {
+            out.extend_from_slice(a);
+            out.extend_from_slice(b);
+        });
+        assert_eq!(drained, 2);
+        assert_eq!(out.len(), 2 * S);
+        assert_eq!(out[0], 1.0);
+        assert_eq!(out[S], 2.0);
+        assert_eq!(inst.pending_telemetry_sample_count(), 2);
     }
 }

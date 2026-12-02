@@ -55,19 +55,12 @@ string_enum!(ExcitationKind {
 });
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum PlaybackRate {
-    #[cfg_attr(feature = "std", serde(rename = "0.05"))]
     R005,
-    #[cfg_attr(feature = "std", serde(rename = "0.1"))]
     R01,
-    #[cfg_attr(feature = "std", serde(rename = "0.25"))]
     R025,
-    #[cfg_attr(feature = "std", serde(rename = "0.5"))]
     R05,
-    #[cfg_attr(feature = "std", serde(rename = "1"))]
     R1,
-    #[cfg_attr(feature = "std", serde(rename = "2"))]
     R2,
 }
 impl PlaybackRate {
@@ -89,6 +82,15 @@ impl PlaybackRate {
             Self::R2 => 2.0,
         }
     }
+    #[must_use]
+    pub fn from_exact(value: Scalar) -> Option<Self> {
+        if !value.is_finite() {
+            return None;
+        }
+        Self::ALL
+            .into_iter()
+            .find(|candidate| candidate.value() == value)
+    }
     pub fn nearest(value: Scalar) -> Self {
         let mut best = Self::R1;
         let mut best_diff = Scalar::INFINITY;
@@ -100,6 +102,72 @@ impl PlaybackRate {
             }
         }
         best
+    }
+}
+
+#[cfg(feature = "std")]
+impl serde::Serialize for PlaybackRate {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_f64(self.value())
+    }
+}
+
+#[cfg(feature = "std")]
+impl<'de> serde::Deserialize<'de> for PlaybackRate {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct PlaybackRateVisitor;
+
+        impl serde::de::Visitor<'_> for PlaybackRateVisitor {
+            type Value = PlaybackRate;
+
+            fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                formatter.write_str("a playback rate number (0.05, 0.1, 0.25, 0.5, 1, or 2)")
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                PlaybackRate::from_exact(value)
+                    .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Float(value), &self))
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    1 => Ok(PlaybackRate::R1),
+                    2 => Ok(PlaybackRate::R2),
+                    _ => Err(E::invalid_value(
+                        serde::de::Unexpected::Unsigned(value),
+                        &self,
+                    )),
+                }
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    1 => Ok(PlaybackRate::R1),
+                    2 => Ok(PlaybackRate::R2),
+                    _ => Err(E::invalid_value(
+                        serde::de::Unexpected::Signed(value),
+                        &self,
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(PlaybackRateVisitor)
     }
 }
 

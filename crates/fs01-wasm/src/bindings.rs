@@ -15,14 +15,19 @@ pub(crate) fn copy_f64_from_js(dst: &mut [f64], src: &Float64Array) {
 }
 
 #[inline(never)]
-pub(crate) fn copy_f64_to_js(dst: &Float64Array, src: &[f64]) {
+pub(crate) fn copy_f64_to_js_at(dst: &Float64Array, dst_offset: u32, src: &[f64]) {
     let mem: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
     let view = Float64Array::new_with_byte_offset_and_length(
         &mem.buffer(),
         src.as_ptr() as u32,
         src.len() as u32,
     );
-    dst.set(&view, 0);
+    dst.set(&view, dst_offset);
+}
+
+#[inline(never)]
+pub(crate) fn copy_f64_to_js(dst: &Float64Array, src: &[f64]) {
+    copy_f64_to_js_at(dst, 0, src);
 }
 
 use crate::{
@@ -47,14 +52,14 @@ fn error_value(error: ApiError) -> JsValue {
     let _ = Reflect::set(
         &object,
         &JsValue::from_str("fatal"),
-        &JsValue::from_bool(matches!(error.code, "E_DISPOSED" | "E_INTERNAL")),
+        &JsValue::from_bool(error.is_fatal()),
     );
     object.into()
 }
 
 #[inline(never)]
 fn invalid_frame(message: &'static str) -> JsValue {
-    error_value(ApiError::new("E_BAD_FRAME_VIEW", message))
+    error_value(ApiError::new("E_BAD_MESSAGE", message))
 }
 
 #[inline(never)]
@@ -122,18 +127,16 @@ pub fn wasm_drain_telemetry_samples(handle: u32, out: &Float64Array) -> Result<u
     if max_samples == 0 {
         return Ok(0);
     }
-    let pending = u32_js(registry::pending_telemetry_sample_count(handle))? as usize;
-    let to_drain = pending.min(max_samples);
-    if to_drain == 0 {
-        return Ok(0);
-    }
-    let mut buf = vec![0.0_f64; to_drain * crate::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT];
-    let drained = u32_js(registry::drain_telemetry_samples(handle, &mut buf))?;
-    let words = drained as usize * crate::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT;
-    if words > 0 {
-        copy_f64_to_js(out, &buf[..words]);
-    }
-    Ok(drained)
+    u32_js(registry::with_instance_mut(handle, |instance| {
+        Ok(instance.drain_telemetry_slices(max_samples, |first, second| {
+            if !first.is_empty() {
+                copy_f64_to_js_at(out, 0, first);
+            }
+            if !second.is_empty() {
+                copy_f64_to_js_at(out, first.len() as u32, second);
+            }
+        }))
+    }))
 }
 
 #[wasm_bindgen(js_name = export_replay)]

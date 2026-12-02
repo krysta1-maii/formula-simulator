@@ -251,9 +251,8 @@ fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) {
         0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
     ];
     let mut w = [0_u32; 64];
-    for i in 0..16 {
-        let j = i * 4;
-        w[i] = u32::from_be_bytes([block[j], block[j + 1], block[j + 2], block[j + 3]]);
+    for (word, chunk) in w.iter_mut().take(16).zip(block.chunks_exact(4)) {
+        *word = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
     }
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -2049,11 +2048,13 @@ mod tests {
 
     #[test]
     fn non_looping_reset_maneuver_validates_after_completion() {
-        let mut source = FlatStateV08::default();
-        source.venue = crate::config::Venue::ProvingGround;
-        source.regime = crate::config::Regime::Cruise;
-        source.speed_kph = 200.0;
-        source.speed_hold = false;
+        let source = FlatStateV08 {
+            venue: crate::config::Venue::ProvingGround,
+            regime: crate::config::Regime::Cruise,
+            speed_kph: 200.0,
+            speed_hold: false,
+            ..FlatStateV08::default()
+        };
         let mut sim = Sim::new(source);
         let initial = input_for(&sim);
         let mut recorder = ReplayRecorder::new(

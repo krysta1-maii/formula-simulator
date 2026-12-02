@@ -290,6 +290,28 @@ fn parquet_batch_and_file_keep_row_order_and_metrics() {
     assert_eq!(decoded.schema().field(10).name(), "cplvN");
 }
 
+#[cfg(feature = "parquet")]
+#[test]
+fn parquet_batch_rejects_overflow_and_mismatched_axis_lengths_without_panicking() {
+    let base = run_sequential(&request(), &CancellationToken::new()).unwrap();
+
+    let mut overflow = base.clone();
+    overflow.axes[0].count = usize::MAX;
+    overflow.axes[1].count = 2;
+    let err = fs01_physics::sweep::parquet_batch(&overflow).expect_err("overflow must fail");
+    assert_eq!(err.code, "E_IO");
+
+    let mut short_x = base.clone();
+    short_x.axes[0].values.pop();
+    let err = fs01_physics::sweep::parquet_batch(&short_x).expect_err("short x axis must fail");
+    assert_eq!(err.code, "E_IO");
+
+    let mut short_y = base.clone();
+    short_y.axes[1].values.pop();
+    let err = fs01_physics::sweep::parquet_batch(&short_y).expect_err("short y axis must fail");
+    assert_eq!(err.code, "E_IO");
+}
+
 #[test]
 fn captured_identity_survives_current_input_timeline_changes() {
     let mut request = request();

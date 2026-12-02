@@ -83,7 +83,12 @@ pub(crate) fn write_trim_json(w: &mut JsonWriter, trim: &TrimResult) {
     w.field_f64("rear", trim.ride_height_mm.rear);
     w.end_obj();
     w.field_bool("bottomed", trim.bottomed);
-    w.field_f64("residual", trim.residual);
+    w.key("residual");
+    if trim.residual.is_finite() {
+        w.f64(trim.residual);
+    } else {
+        w.tagged_f64(trim.residual);
+    }
     w.field_u32("iterations", trim.iterations);
     w.end_obj();
 }
@@ -441,8 +446,10 @@ pub(crate) fn telemetry_to_json(
 
 #[cfg(test)]
 mod tests {
+    use fs01_physics::json_lite::JsonWriter;
     use serde_json::{json, Value};
 
+    use super::write_trim_json;
     use crate::instance::SimInstance;
 
     #[test]
@@ -538,5 +545,50 @@ mod tests {
         assert_eq!(brake["defaultVenue"], "provingGround");
         assert_eq!(brake["defaultRegime"], "cruise");
         assert_eq!(brake["defaultSpeedKph"], 330.0);
+    }
+
+    #[test]
+    fn write_trim_json_encodes_finite_and_positive_infinity_residual() {
+        use fs01_physics::{
+            config::Regime,
+            static_solver::Pair,
+            trim::{TrimAero, TrimControl, TrimLabel, TrimReason, TrimResult, TrimState},
+        };
+
+        let mut trim = TrimResult {
+            regime: Regime::Cruise,
+            feasible: false,
+            reason: Some(TrimReason::Residual),
+            limit_axle: None,
+            limit_label: TrimLabel::from_static("residual"),
+            speed_kph: 200.0,
+            target_lat_g: 0.0,
+            achieved_lat_g: 0.0,
+            max_lat_g: 0.0,
+            turn_radius_m: 0.0,
+            u0: TrimControl::default(),
+            x0: TrimState::default(),
+            aero: TrimAero::default(),
+            ride_height_mm: Pair {
+                front: 30.0,
+                rear: 45.0,
+            },
+            bottomed: false,
+            residual: 1.25e-6,
+            iterations: 4,
+        };
+
+        let mut w_fin = JsonWriter::new();
+        write_trim_json(&mut w_fin, &trim);
+        let parsed_fin: Value = serde_json::from_str(&w_fin.finish()).expect("valid finite JSON");
+        assert_eq!(parsed_fin["residual"], json!(1.25e-6));
+
+        trim.residual = f64::INFINITY;
+        let mut w_inf = JsonWriter::new();
+        write_trim_json(&mut w_inf, &trim);
+        let raw_inf = w_inf.finish();
+        assert!(!raw_inf.contains(":Infinity"), "must remain strict RFC 8259 JSON");
+        let parsed_inf: Value = serde_json::from_str(&raw_inf).expect("valid tagged +Infinity JSON");
+        assert_eq!(parsed_inf["residual"], json!({"$f64": "+Infinity"}));
     }
 }

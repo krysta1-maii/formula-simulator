@@ -1273,7 +1273,18 @@ fn evaluate_sim_into(
                 None
             };
             #[cfg(target_arch = "wasm32")]
-            let fast: Option<(bool, Option<Scalar>, Option<Scalar>, Scalar, Scalar, Vec3, Vec3, Quat)> = None;
+            type FastCornerTuple = (
+                bool,
+                Option<Scalar>,
+                Option<Scalar>,
+                Scalar,
+                Scalar,
+                Vec3,
+                Vec3,
+                Quat,
+            );
+            #[cfg(target_arch = "wasm32")]
+            let fast: Option<FastCornerTuple> = None;
             if let Some(res) = fast {
                 res
             } else {

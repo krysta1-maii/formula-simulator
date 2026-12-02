@@ -147,15 +147,10 @@ pub fn parse_flat(value: &Value) -> Result<FlatStateV08, String> {
             .get("playbackRate")
             .and_then(Value::as_f64)
             .unwrap_or(1.0);
-        let name = match rate {
-            value if (value - 0.05).abs() < f64::EPSILON => "0.05",
-            value if (value - 0.1).abs() < f64::EPSILON => "0.1",
-            value if (value - 0.25).abs() < f64::EPSILON => "0.25",
-            value if (value - 0.5).abs() < f64::EPSILON => "0.5",
-            value if (value - 2.0).abs() < f64::EPSILON => "2",
-            _ => "1",
-        };
-        object.insert("playbackRate".to_owned(), Value::String(name.to_owned()));
+        object.insert(
+            "playbackRate".to_owned(),
+            json!(fs01_physics::config::PlaybackRate::nearest(rate).value()),
+        );
     }
     serde_json::from_value(adjusted)
         .map_err(|error| format!("invalid FlatStateV08 source: {error}"))

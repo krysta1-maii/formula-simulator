@@ -172,37 +172,6 @@ pub fn preset(kind: ExcitationKind, start_time: Scalar) -> ExcitationSpec {
     }
 }
 
-/// Construct runtime physics data from already normalized wire parameters.
-pub fn create_normalized(
-    kind: ExcitationKind,
-    start_time: Scalar,
-    params: ExcitationParams,
-    duration: Scalar,
-    loop_enabled: bool,
-    cycle_count: u32,
-) -> ExcitationSpec {
-    ExcitationSpec {
-        kind,
-        start_time: if start_time.is_finite() {
-            start_time
-        } else {
-            0.0
-        },
-        duration: scalar::js_max(
-            0.05,
-            if duration.is_finite() {
-                duration
-            } else {
-                preset_duration(kind)
-            },
-        ),
-        r#loop: loop_enabled,
-        loop_mode: preset_loop_mode(kind),
-        cycle_count: cycle_count.max(1),
-        params,
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Wave {
     pub y: Scalar,

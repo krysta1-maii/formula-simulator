@@ -607,6 +607,7 @@ fn v8_kernel_tan(mut x: Scalar, mut y: Scalar, odd: i32) -> Scalar {
         -1.855_863_748_552_754_566_54e-05,
         2.590_730_518_636_337_128_84e-05,
     ];
+    #[allow(clippy::approx_constant)]
     const PIO4: Scalar = 7.853_981_633_974_482_789_99e-01;
     const PIO4_LO: Scalar = 3.061_616_997_868_383_017_93e-17;
     let hx = (x.to_bits() >> 32) as u32;
@@ -1036,14 +1037,24 @@ fn pow_scalbn(mut value: Scalar, mut exponent: i32) -> Scalar {
     value * scale
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+#[inline(always)]
+fn pow_fast_path(x: Scalar, y: Scalar) -> Option<Scalar> {
+    if y == 2.0 {
+        return Some(x * x);
+    }
+    if y == 0.5 && x >= 0.0 {
+        // Normalize -0.0 to +0.0 so pow(-0.0, 0.5) returns +0.0 per ECMAScript / IEEE 754.
+        return Some(sqrt(x + 0.0));
+    }
+    None
+}
+
 #[cfg(target_arch = "wasm32")]
 #[inline(always)]
 pub fn pow(x: Scalar, y: Scalar) -> Scalar {
-    if y == 2.0 {
-        return x * x;
-    }
-    if y == 0.5 && x >= 0.0 {
-        return sqrt(x);
+    if let Some(fast) = pow_fast_path(x, y) {
+        return fast;
     }
     js_sys::Math::pow(x, y)
 }
@@ -1684,5 +1695,36 @@ mod tanh_tests {
             }
         }
         assert_eq!(digest, 0xcd8f_bb95_5193_5065);
+    }
+
+    #[test]
+    fn pow_half_signed_zero_matches_native_and_ecmascript() {
+        use super::{pow, pow_fast_path};
+
+        let pos_zero_bits = 0.0_f64.to_bits();
+        assert_eq!(pow(-0.0, 0.5).to_bits(), pos_zero_bits);
+        assert_eq!(pow(0.0, 0.5).to_bits(), pos_zero_bits);
+        assert_eq!(
+            pow_fast_path(-0.0, 0.5).expect("fast path for -0.0^0.5").to_bits(),
+            pos_zero_bits
+        );
+        assert_eq!(
+            pow_fast_path(0.0, 0.5).expect("fast path for +0.0^0.5").to_bits(),
+            pos_zero_bits
+        );
+        for x in [0.25_f64, 1.0, 4.0, 9.0, f64::INFINITY] {
+            assert_eq!(
+                pow_fast_path(x, 0.5).expect("fast path").to_bits(),
+                pow(x, 0.5).to_bits(),
+                "pow({x}, 0.5)"
+            );
+        }
+        assert!(pow_fast_path(-1.0, 0.5).is_none());
+        assert!(pow_fast_path(f64::NEG_INFINITY, 0.5).is_none());
+        assert!(pow_fast_path(f64::NAN, 0.5).is_none());
+        assert_eq!(
+            pow_fast_path(-0.0, 2.0).expect("fast path for (-0.0)^2").to_bits(),
+            pos_zero_bits
+        );
     }
 }

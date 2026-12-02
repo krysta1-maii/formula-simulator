@@ -1460,8 +1460,15 @@ pub fn parquet_batch(result: &SweepResult) -> Result<arrow_array::RecordBatch, S
     use arrow_array::{ArrayRef, Float64Array, StringArray, UInt16Array, UInt32Array};
     use arrow_schema::{DataType, Field, Schema};
 
-    let rows = result.axes[0].count * result.axes[1].count;
-    if result.cell_status.len() != rows
+    let x_count = result.axes[0].count;
+    let y_count = result.axes[1].count;
+    let rows = x_count
+        .checked_mul(y_count)
+        .filter(|&count| u32::try_from(count).is_ok())
+        .ok_or_else(|| ProtocolError::io("sweep grid dimensions overflow"))?;
+    if result.axes[0].values.len() != x_count
+        || result.axes[1].values.len() != y_count
+        || result.cell_status.len() != rows
         || result.cell_trim.len() != rows
         || result
             .metrics

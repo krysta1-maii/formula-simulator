@@ -2579,6 +2579,7 @@ fn eval_into_4(
     let delta = bu.sub(bl);
     let seg_len = hypot3_4(delta.x, delta.y, delta.z);
     for lane in 0..4 {
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(seg_len.0[lane] > 1e-15) {
             return false;
         }
@@ -2588,6 +2589,7 @@ fn eval_into_4(
     let l0 = d.line0;
     let r = l0.dot(line) + F64x4::splat(1.0);
     for lane in 0..4 {
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(r.0[lane] >= 1e-6) {
             return false;
         }
@@ -2598,6 +2600,7 @@ fn eval_into_4(
     let mut q0w = r;
     let q0_len = hypot4_4(q0x, q0y, q0z, q0w);
     for lane in 0..4 {
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(q0_len.0[lane] > 0.0) {
             return false;
         }
@@ -2654,7 +2657,7 @@ fn eval_into_4(
 }
 
 #[inline(always)]
-#[allow(clippy::neg_cmp_op_on_partial_ord)]
+#[allow(clippy::neg_cmp_op_on_partial_ord, clippy::too_many_arguments)]
 fn jacobian_analytic_4(
     d: &CornersSoa4,
     e: &EvalState4,
@@ -2860,14 +2863,14 @@ pub(crate) fn solve_four_corners_fast(
         if !eval_into_4(d, in_tr, cb, nb4, th_l, th_u, spin, &mut e) {
             return false;
         }
-        for i in 0..4 {
-            if active[i] {
+        for (i, is_active) in active.iter_mut().enumerate() {
+            if *is_active {
                 let norm = scalar::js_max(
                     scalar::js_max(e.f0.0[i].abs(), e.f1.0[i].abs()),
                     e.f2.0[i].abs(),
                 );
                 if norm < 1e-9 {
-                    active[i] = false;
+                    *is_active = false;
                 }
             }
         }
@@ -2885,8 +2888,8 @@ pub(crate) fn solve_four_corners_fast(
         let Some(delta) = solve_cramer_4(&jacobian, [-e.f0, -e.f1, -e.f2]) else {
             return false;
         };
-        for i in 0..4 {
-            if active[i] {
+        for (i, &is_active) in active.iter().enumerate() {
+            if is_active {
                 let scale = scalar::js_max(
                     scalar::js_max(delta[0].0[i].abs(), delta[1].0[i].abs()),
                     delta[2].0[i].abs(),
@@ -2939,15 +2942,15 @@ pub(crate) fn solve_four_corners_fast(
     let mut rocker_angle = F64x4::default();
     let mut sin_r = F64x4::default();
     let mut cos_r = F64x4::default();
-    for i in 0..4 {
+    for (i, &seed_angle) in seed_angles.iter().enumerate() {
         let alpha = scalar::atan2(uy.0[i], ux.0[i]);
         let base = alpha - d.push_arm_phi.0[i];
         let psi = scalar::acos(scalar::clamp(c_val.0[i], -1.0, 1.0));
         let c0 = base + psi;
         let c1 = base - psi;
         let use_first =
-            wrapped_angle_diff(c0, seed_angles[i]) <= wrapped_angle_diff(c1, seed_angles[i]);
-        let angle = unwrap_near(if use_first { c0 } else { c1 }, seed_angles[i]);
+            wrapped_angle_diff(c0, seed_angle) <= wrapped_angle_diff(c1, seed_angle);
+        let angle = unwrap_near(if use_first { c0 } else { c1 }, seed_angle);
         let (sr, cr) = scalar::sin_cos(angle);
         rocker_angle.0[i] = angle;
         sin_r.0[i] = sr;
@@ -2958,6 +2961,7 @@ pub(crate) fn solve_four_corners_fast(
     let res_rz = d.pivot.z + d.push_arm.z - e.p.z;
     let residual = (hypot3_4(res_rx, res_ry, res_rz) - d.push_len0).abs();
     for i in 0..4 {
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(residual.0[i] <= 1e-9) {
             return false;
         }
@@ -3014,6 +3018,7 @@ pub(crate) fn solve_four_corners_fast(
     };
     let down_len_sq = down_raw.dot(down_raw);
     for i in 0..4 {
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(down_len_sq.0[i] > 1e-12) {
             return false;
         }
@@ -3026,8 +3031,8 @@ pub(crate) fn solve_four_corners_fast(
     let wr = rotate_and_translate_4(body_p4, body_q4, wb);
     let cr = rotate_and_translate_4(body_p4, body_q4, cb_pos);
 
-    for i in 0..4 {
-        out[i] = FastCornerOutput {
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = FastCornerOutput {
             seed: CornerSeed {
                 th_l: th_l.0[i],
                 th_u: th_u.0[i],

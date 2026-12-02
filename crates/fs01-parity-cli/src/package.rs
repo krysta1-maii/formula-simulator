@@ -350,6 +350,27 @@ fn parse_sums(bytes: &[u8]) -> Result<BTreeMap<String, String>, String> {
     Ok(entries)
 }
 
+fn normalize_relative_package_path(relative: &Path) -> Result<String, String> {
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(part) => {
+                let text = part
+                    .to_str()
+                    .ok_or_else(|| format!("{}: non-UTF-8 package path", relative.display()))?;
+                parts.push(text);
+            }
+            _ => {
+                return Err(format!("unsafe package path: {:?}", relative));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("unsafe package path: {:?}", relative));
+    }
+    Ok(parts.join("/"))
+}
+
 fn validate_package_path(path: &str) -> Result<(), String> {
     let valid = !path.is_empty()
         && !path.starts_with('/')
@@ -375,10 +396,7 @@ fn walk_files(root: &Path, directory: &Path, output: &mut Vec<String>) -> Result
         let relative = path
             .strip_prefix(root)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        let name = relative
-            .to_str()
-            .ok_or_else(|| format!("{}: non-UTF-8 package path", path.display()))?
-            .to_owned();
+        let name = normalize_relative_package_path(relative)?;
         validate_package_path(&name)?;
         let metadata =
             fs::symlink_metadata(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -394,4 +412,45 @@ fn walk_files(root: &Path, directory: &Path, output: &mut Vec<String>) -> Result
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_relative_package_path, validate_package_path};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn normalizes_nested_relative_paths_with_forward_slashes() {
+        let nested = PathBuf::from("dynamics")
+            .join("sub")
+            .join("launch.detail.fsgv");
+        let normalized = normalize_relative_package_path(&nested).expect("valid relative path");
+        assert_eq!(normalized, "dynamics/sub/launch.detail.fsgv");
+        validate_package_path(&normalized).expect("normalized path must validate");
+
+        let single = Path::new("manifest.json");
+        let single_norm = normalize_relative_package_path(single).expect("valid root file");
+        assert_eq!(single_norm, "manifest.json");
+        validate_package_path(&single_norm).expect("single path must validate");
+    }
+
+    #[test]
+    fn rejects_unsafe_relative_and_backslash_package_paths() {
+        for unsafe_path in [
+            Path::new(""),
+            Path::new("."),
+            Path::new("./manifest.json"),
+            Path::new("../manifest.json"),
+            Path::new("dynamics/../manifest.json"),
+            Path::new("/abs/manifest.json"),
+        ] {
+            assert!(
+                normalize_relative_package_path(unsafe_path).is_err(),
+                "expected {unsafe_path:?} to be rejected"
+            );
+        }
+        assert!(validate_package_path("dynamics\\launch.detail.fsgv").is_err());
+        assert!(validate_package_path("/dynamics/launch.detail.fsgv").is_err());
+        assert!(validate_package_path("").is_err());
+    }
 }

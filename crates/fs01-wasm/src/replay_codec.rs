@@ -697,38 +697,51 @@ impl<'a> CborReader<'a> {
             self.fail(ERR_SNAP);
             return 0;
         }
-        let len: u64 = match ai {
-            0..=23 => u64::from(ai),
-            24 => self.take(1).first().map_or(0, |&v| u64::from(v)),
+        let (len, min_len): (u64, u64) = match ai {
+            0..=23 => (u64::from(ai), 0),
+            24 => (self.take(1).first().map_or(0, |&v| u64::from(v)), 24),
             25 => {
                 let s = self.take(2);
-                if s.len() == 2 {
-                    u64::from(u16::from_be_bytes([s[0], s[1]]))
-                } else {
-                    0
-                }
+                (
+                    if s.len() == 2 {
+                        u64::from(u16::from_be_bytes([s[0], s[1]]))
+                    } else {
+                        0
+                    },
+                    u64::from(u8::MAX) + 1,
+                )
             }
             26 => {
                 let s = self.take(4);
-                if s.len() == 4 {
-                    u64::from(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
-                } else {
-                    0
-                }
+                (
+                    if s.len() == 4 {
+                        u64::from(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+                    } else {
+                        0
+                    },
+                    u64::from(u16::MAX) + 1,
+                )
             }
             27 => {
                 let s = self.take(8);
-                if s.len() == 8 {
-                    u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
-                } else {
-                    0
-                }
+                (
+                    if s.len() == 8 {
+                        u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
+                    } else {
+                        0
+                    },
+                    u64::from(u32::MAX) + 1,
+                )
             }
             _ => {
                 self.fail(ERR_SNAP);
-                0
+                return 0;
             }
         };
+        if len < min_len {
+            self.fail(ERR_SNAP);
+            return 0;
+        }
         match usize::try_from(len) {
             Ok(v) => v,
             Err(_) => {
@@ -823,7 +836,7 @@ impl<'a> CborReader<'a> {
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn to_u64(&mut self, v: f64) -> u64 {
+    fn checked_u64(&mut self, v: f64) -> u64 {
         if v < 0.0 || v.fract() != 0.0 || v > MAX_SAFE_SEED as f64 {
             self.fail(ERR_SNAP);
             return 0;
@@ -832,8 +845,8 @@ impl<'a> CborReader<'a> {
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn to_u32(&mut self, v: f64) -> u32 {
-        match u32::try_from(self.to_u64(v)) {
+    fn checked_u32(&mut self, v: f64) -> u32 {
+        match u32::try_from(self.checked_u64(v)) {
             Ok(n) => n,
             Err(_) => {
                 self.fail(ERR_SNAP);
@@ -842,8 +855,8 @@ impl<'a> CborReader<'a> {
         }
     }
 
-    fn to_usize(&mut self, v: f64) -> usize {
-        self.to_u32(v) as usize
+    fn checked_usize(&mut self, v: f64) -> usize {
+        self.checked_u32(v) as usize
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1179,10 +1192,8 @@ fn decode_params_inner(r: &mut CborReader<'_>, require_impulse: bool) -> (Excita
     let mut a = [0.0; 6];
     r.kv_f64s("amplitudeMm,brakePeak,cycles,fEndHz,fStartHz,freqHz", &mut a);
     let impulse_kind = if has_impulse {
-        match r.kv_opt_text("impulseKind") {
-            Some(s) => Some(r.parse_enum(ImpulseKind::from_str(s), ImpulseKind::Heave)),
-            None => None,
-        }
+        r.kv_opt_text("impulseKind")
+            .map(|s| r.parse_enum(ImpulseKind::from_str(s), ImpulseKind::Heave))
     } else {
         None
     };
@@ -1224,7 +1235,7 @@ fn decode_exc_spec(r: &mut CborReader<'_>) -> ExcitationSpec {
     r.map_len(7);
     let mut cd = [0.0; 2];
     r.kv_f64s("cycleCount,duration", &mut cd);
-    let cycle_count = r.to_u32(cd[0]);
+    let cycle_count = r.checked_u32(cd[0]);
     let duration = cd[1];
     let k_s = r.kv_text("kind");
     let kind = r.parse_enum(ExcitationKind::from_str(k_s), ExcitationKind::KerbStrike);
@@ -1291,7 +1302,7 @@ fn decode_trim(r: &mut CborReader<'_>) -> TrimResult {
     r.kv_bools("bottomed,feasible", &mut bf);
     let (bottomed, feasible) = (bf[0], bf[1]);
     let iter_f = r.kv_f64("iterations");
-    let iterations = r.to_u32(iter_f);
+    let iterations = r.checked_u32(iter_f);
     let limit_axle = match r.kv_opt_text("limitAxle") {
         None => None,
         Some("front") => Some(Axle::Front),
@@ -1310,10 +1321,9 @@ fn decode_trim(r: &mut CborReader<'_>) -> TrimResult {
         }
     };
     let max_lat_g = r.kv_f64("maxLatG");
-    let reason = match r.kv_opt_text("reason") {
-        None => None,
-        Some(s) => Some(r.parse_enum(parse_trim_reason(s), TrimReason::Residual)),
-    };
+    let reason = r
+        .kv_opt_text("reason")
+        .map(|s| r.parse_enum(parse_trim_reason(s), TrimReason::Residual));
     let reg_s = r.kv_text("regime");
     let regime = r.parse_enum(Regime::from_str(reg_s), Regime::Static);
     r.expect_key("residual");
@@ -1388,7 +1398,7 @@ fn decode_excitation_runtime(r: &mut CborReader<'_>) -> ExcitationRuntime {
     r.map_len(16);
     let category = r.kv_text("category");
     let cc_f = r.kv_f64("cycleCount");
-    let cycle_count = r.to_u32(cc_f);
+    let cycle_count = r.checked_u32(cc_f);
     if let Some(s) = r.kv_opt_text("defaultRegime") {
         let _ = r.parse_enum(Regime::from_str(s), Regime::Static);
     }
@@ -1403,7 +1413,7 @@ fn decode_excitation_runtime(r: &mut CborReader<'_>) -> ExcitationRuntime {
     let duration = r.kv_f64("duration");
     r.expect_map("initParams", 5);
     if let Some(v) = r.kv_opt_f64("cycleCount") {
-        if r.to_u32(v) < 1 {
+        if r.checked_u32(v) < 1 {
             r.fail(ERR_SNAP);
         }
     }
@@ -1474,9 +1484,9 @@ fn decode_snapshot_into(
     let branch_str = r.kv_text("branch");
     let mut cdl = [0.0; 3];
     r.kv_f64s("changes,dwell,lastChangeStep", &mut cdl);
-    out.contact.changes = r.to_usize(cdl[0]);
-    out.contact.dwell = r.to_usize(cdl[1]);
-    out.contact.last_change_step = r.to_usize(cdl[2]);
+    out.contact.changes = r.checked_usize(cdl[0]);
+    out.contact.dwell = r.checked_usize(cdl[1]);
+    out.contact.last_change_step = r.checked_usize(cdl[2]);
     let mode = match r.kv_text("mode") {
         "HOLD" => ContactMode::Hold,
         "SLIP" => ContactMode::Slip,
@@ -1561,7 +1571,7 @@ fn decode_snapshot_into(
         sliding: fl[4],
     };
     let gr_f = r.kv_f64("geometryRevision");
-    out.revisions.geometry_revision = r.to_u64(gr_f);
+    out.revisions.geometry_revision = r.checked_u64(gr_f);
     r.expect_key("impulse");
     out.impulse = if r.is_null() {
         None
@@ -1590,7 +1600,7 @@ fn decode_snapshot_into(
         r.fail(ERR_SNAP);
     }
     let ies_f = r.kv_f64("inputEventSeq");
-    out.input_event_seq = r.to_u64(ies_f);
+    out.input_event_seq = r.checked_u64(ies_f);
     out.maneuver_altered_speed = r.kv_bool("maneuverAlteredSpeed");
     if r.kv_text("physicsConfigHash") != phys_hex {
         r.fail(ERR_INCOMPAT);
@@ -1617,22 +1627,22 @@ fn decode_snapshot_into(
     out.scheduler = Scheduler {
         running: r.kv_bool("running"),
         accumulator: sca[0],
-        last_substeps: r.to_usize(sca[5]),
+        last_substeps: r.checked_usize(sca[5]),
         dropped_time: sca[2],
         last_frame_dt: sca[4],
         last_advance: sca[3],
         time_scale: r.kv_f64("timeScale"),
-        reset_count: r.to_usize(sca[6]),
+        reset_count: r.checked_usize(sca[6]),
         advance_carry: sca[1],
     };
     let sr_f = r.kv_f64("setupRevision");
-    out.revisions.setup_revision = r.to_u64(sr_f);
+    out.revisions.setup_revision = r.checked_u64(sr_f);
     let mut sd = [false; 2];
     r.kv_bools("solverDegraded,solverFailed", &mut sd);
     out.solver_degraded = sd[0];
     out.solver_failed = sd[1];
     let sfs_f = r.kv_f64("solverFailureSteps");
-    out.solver_failure_steps = r.to_usize(sfs_f);
+    out.solver_failure_steps = r.checked_usize(sfs_f);
     r.expect_map("state", 15);
     let mut sta = [0.0; 7];
     r.kv_f64s("qw,qx,qy,qz,vx,vy,vz", &mut sta);
@@ -1647,7 +1657,7 @@ fn decode_snapshot_into(
     let mut sst = [0.0; 3];
     r.kv_f64s("steerApplied,stepCount,t", &mut sst);
     out.steer_applied = sst[0];
-    out.step_count = r.to_usize(sst[1]);
+    out.step_count = r.checked_usize(sst[1]);
     out.t = sst[2];
     r.expect_map("tireState", 2);
     r.kv_arr("kappa", &mut out.tire_state.kappa);
@@ -1871,7 +1881,7 @@ pub fn decode_replay_file(
     let header_exp_hex = r.kv_text("experimentConfigHash");
     let mut ver = [0.0; 2];
     r.kv_f64s("formatMajor,formatMinor", &mut ver);
-    if r.to_u32(ver[0]) != 1 || r.to_u32(ver[1]) != 0 {
+    if r.checked_u32(ver[0]) != 1 || r.checked_u32(ver[1]) != 0 {
         r.fail(ERR_INCOMPAT);
     }
     r.expect_key("initialInput");
@@ -1890,14 +1900,14 @@ pub fn decode_replay_file(
         r.map_len(6);
         let mut ee = [0.0; 2];
         r.kv_f64s("effectiveStep,eventSeq", &mut ee);
-        let effective_step = r.to_usize(ee[0]);
-        let event_seq = r.to_u64(ee[1]);
+        let effective_step = r.checked_usize(ee[0]);
+        let event_seq = r.checked_u64(ee[1]);
         let k_s = r.kv_text("kind");
         let kind = r.parse_enum(parse_event_kind(k_s), InputEventKind::Input);
         r.expect_key("resultingInput");
         let resulting_input = decode_input(&mut r);
         let seg_f = r.kv_f64("segment");
-        let segment = r.to_u32(seg_f);
+        let segment = r.checked_u32(seg_f);
         r.expect_key("trim");
         let trim = if r.is_null() {
             None
@@ -1923,7 +1933,7 @@ pub fn decode_replay_file(
         return Err(incompatible());
     }
     let shz_f = r.kv_f64("sampleHz");
-    if r.to_u32(shz_f) != 100 {
+    if r.checked_u32(shz_f) != 100 {
         r.fail(ERR_INCOMPAT);
     }
     r.expect_key("samples");
@@ -1962,9 +1972,9 @@ pub fn decode_replay_file(
         let ext_bytes = r.bytes();
         let mut fos = [0.0; 3];
         r.kv_f64s("frameSeq,ordinal,segment", &mut fos);
-        let frame_seq = r.to_u64(fos[0]);
-        let ordinal = r.to_usize(fos[1]);
-        let segment = r.to_u32(fos[2]);
+        let frame_seq = r.checked_u64(fos[0]);
+        let ordinal = r.checked_usize(fos[1]);
+        let segment = r.checked_u32(fos[2]);
         r.expect_key("snapshot");
         samples.push(ReplaySample {
             ordinal: idx as u64,
@@ -1992,8 +2002,8 @@ pub fn decode_replay_file(
 
     let mut ss = [0.0; 2];
     r.kv_f64s("seed,stepHz", &mut ss);
-    let seed = r.to_u64(ss[0]);
-    let step_hz = r.to_u32(ss[1]);
+    let seed = r.checked_u64(ss[0]);
+    let step_hz = r.checked_u32(ss[1]);
     if r.kv_text("thermalModel") != THERMAL_MODEL {
         r.fail(ERR_INCOMPAT);
     }
@@ -2373,5 +2383,44 @@ mod tests {
             &mut decoded.samples,
         )
         .expect("contiguous timeline must pass");
+    }
+
+    #[test]
+    fn read_len_rejects_non_minimal_cbor_lengths_per_rfc8949() {
+        // Non-minimal lengths for major type 4 (array):
+        // ai=24 with len=0 or len=23 (must be >= 24)
+        for bad in [
+            vec![0x98, 0x00],
+            vec![0x98, 23],
+            // ai=25 with len=255 (must be >= 256)
+            vec![0x99, 0x00, 0xff],
+            // ai=26 with len=65535 (must be >= 65536)
+            vec![0x9a, 0x00, 0x00, 0xff, 0xff],
+            // ai=27 with len=u32::MAX (must be >= 2^32)
+            vec![0x9b, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff],
+            // ai=31 indefinite length
+            vec![0x9f],
+        ] {
+            let mut r = CborReader::new(&bad);
+            let _ = r.read_len(4);
+            let err = r
+                .finish()
+                .expect_err(&format!("non-minimal CBOR length {bad:02x?} must fail"));
+            assert_eq!(err.code, "E_SNAPSHOT_INVALID");
+        }
+
+        // Exact minimal boundary lengths pass:
+        // ai=23 -> 23, ai=24 -> 24, ai=25 -> 256, ai=26 -> 65536
+        for (bytes, expected) in [
+            (vec![0x97], 23_usize),
+            (vec![0x98, 24], 24_usize),
+            (vec![0x99, 0x01, 0x00], 256_usize),
+            (vec![0x9a, 0x00, 0x01, 0x00, 0x00], 65_536_usize),
+        ] {
+            let mut r = CborReader::new(&bytes);
+            let got = r.read_len(4);
+            r.finish().expect("minimal CBOR length must succeed");
+            assert_eq!(got, expected);
+        }
     }
 }

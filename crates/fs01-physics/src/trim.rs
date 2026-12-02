@@ -1335,12 +1335,12 @@ fn evaluate_candidate_into(
     }
     let _ = cg;
     let corners = &scratch.ev.corners;
-    for i in 0..4 {
-        out.corner_rel_y[i] = corners[i].corner_rel_y;
-        out.remaining_gap_mm[i] = corners[i].remaining_gap_mm;
-        out.corner_force[i] = corners[i].force;
-        out.tire_usage[i] = corners[i].tire.usage;
-        out.tire_alpha_deg[i] = corners[i].tire.alpha_deg;
+    for (i, corner) in corners.iter().enumerate() {
+        out.corner_rel_y[i] = corner.corner_rel_y;
+        out.remaining_gap_mm[i] = corner.remaining_gap_mm;
+        out.corner_force[i] = corner.force;
+        out.tire_usage[i] = corner.tire.usage;
+        out.tire_alpha_deg[i] = corner.tire.alpha_deg;
     }
     out.front_steer_rad = if corners[0].solved.ok && corners[1].solved.ok {
         0.5 * (wheel_steer(corners[0].solved.wheel_quat)
@@ -1405,8 +1405,8 @@ fn damped_newton_trim(
     let mut current = evaluate_candidate(scratch, v0, spec.r0, z, spec.solve_beta);
     let mut candidate = EvalPack::empty();
     let mut residual = [0.0; 6];
-    for row in 0..n {
-        residual[row] = current.res6[spec.res_idx[row]];
+    for (row, slot) in residual.iter_mut().enumerate().take(n) {
+        *slot = current.res6[spec.res_idx[row]];
     }
     let mut norm = residual_norm(&residual[..n]);
     let mut iterations = 0u32;
@@ -1440,28 +1440,27 @@ fn damped_newton_trim(
             break;
         }
         let mut step_scale = 1.0;
-        for column in 0..n {
-            if right[column].abs() > spec.max_step[column] {
-                step_scale =
-                    scalar::js_min(step_scale, spec.max_step[column] / right[column].abs());
+        for (column, &rhs) in right.iter().enumerate().take(n) {
+            if rhs.abs() > spec.max_step[column] {
+                step_scale = scalar::js_min(step_scale, spec.max_step[column] / rhs.abs());
             }
         }
         let mut accepted = false;
         for line_search in 0..6 {
             let alpha = step_scale * scalar::pow(0.5, line_search as Scalar);
             let mut trial_z = z;
-            for column in 0..n {
+            for (column, &rhs) in right.iter().enumerate().take(n) {
                 let idx = spec.active[column];
                 trial_z[idx] = scalar::clamp(
-                    trial_z[idx] + alpha * right[column],
+                    trial_z[idx] + alpha * rhs,
                     spec.clamp_min[column],
                     spec.clamp_max[column],
                 );
             }
             evaluate_candidate_into(scratch, v0, spec.r0, trial_z, spec.solve_beta, &mut candidate);
             let mut trial_residual = [0.0; 6];
-            for row in 0..n {
-                trial_residual[row] = candidate.res6[spec.res_idx[row]];
+            for (row, slot) in trial_residual.iter_mut().enumerate().take(n) {
+                *slot = candidate.res6[spec.res_idx[row]];
             }
             let trial_norm = residual_norm(&trial_residual[..n]);
             if trial_norm < norm {

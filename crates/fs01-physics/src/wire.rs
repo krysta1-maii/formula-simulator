@@ -1535,6 +1535,7 @@ pub struct ExcitationPresetMeta {
 }
 
 impl ExcitationPresetMeta {
+    #[allow(clippy::too_many_arguments)]
     const fn row(
         label: &'static str,
         venue: Option<&'static str>,

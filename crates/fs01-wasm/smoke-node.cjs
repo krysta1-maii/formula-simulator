@@ -6,11 +6,17 @@ const wasm = require(path.join(packageDir, 'fs01_wasm.js'));
 const assert = (condition, message) => {
   if (!condition) throw new Error(message);
 };
-const expectCode = (code, operation) => {
+const expectCode = (code, operation, expectedFatal) => {
   try {
     operation();
   } catch (error) {
     assert(error && error.code === code, 'expected ' + code + ', got ' + JSON.stringify(error));
+    if (expectedFatal !== undefined) {
+      assert(
+        error.fatal === expectedFatal,
+        'expected ' + code + ' fatal=' + expectedFatal + ', got ' + JSON.stringify(error),
+      );
+    }
     return;
   }
   throw new Error('expected WASM error ' + code);
@@ -51,6 +57,8 @@ const handle = wasm.create_instance('{}', 500, 0);
 const core = new Float64Array(144);
 const extension = new Float64Array(30);
 assert(wasm.export_frame(handle, core, extension) === 1, 'initial frame');
+expectCode('E_BAD_MESSAGE', () => wasm.export_frame(handle, new Float64Array(10), extension), false);
+expectCode('E_BAD_MESSAGE', () => wasm.export_frame(handle, core, new Float64Array(10)), false);
 assert(core[0] === 1 && core[1] === 0, 'initial telemetry');
 assert(wasm.step(handle, 5) === 5, 'step count');
 assert(wasm.export_frame(handle, core, extension) === 2, 'stepped frame');
@@ -144,6 +152,10 @@ const applied = JSON.parse(wasm.sweep_apply(handle, JSON.stringify({
   expected: { revisions: info.ack.revisions, physicsConfigHash: info.ack.physicsConfigHash },
 })));
 assert(applied.command === 'sweepApply' && applied.cellIndex === 0, 'decoupled sweepApply');
+assert(
+  wasm.live_sample_count(handle) === wasm.pending_telemetry_sample_count(handle),
+  'sweepApply aligns live_sample_count with pending_telemetry_sample_count',
+);
 const infoAfterApply = JSON.parse(wasm.instance_info(handle));
 const requestAfterApply = (runId) => JSON.stringify({
   runId,
@@ -198,6 +210,7 @@ assert(wasm.cancel('node-precancel'), 'precancel token');
 const cancelled = JSON.parse(wasm.run_sweep(handle, requestAfterApply('node-precancel')));
 assert(cancelled.status === 'cancelled' && cancelled.completedCount === 0, 'cancelled sweep');
 assert(wasm.dispose(handle) && !wasm.dispose(handle), 'dispose');
+expectCode('E_DISPOSED', () => wasm.step(handle, 1), false);
 assert(!wasm.cancel('unknown-after-dispose'), 'no tombstone after dispose');
 
 console.log(JSON.stringify({

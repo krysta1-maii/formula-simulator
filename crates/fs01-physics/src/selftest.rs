@@ -67,8 +67,8 @@ fn settled_sim(source: &FlatStateV08, seconds: Scalar) -> Sim {
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn max_load_error(eval: &Evaluation, target: &[Scalar; 4]) -> Scalar {
     let mut error = 0.0;
-    for index in 0..4 {
-        error = scalar::js_max(error, (eval.corners[index].force - target[index]).abs());
+    for (corner, &expected) in eval.corners.iter().zip(target.iter()) {
+        error = scalar::js_max(error, (corner.force - expected).abs());
     }
     error
 }

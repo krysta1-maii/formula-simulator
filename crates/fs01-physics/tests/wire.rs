@@ -1299,3 +1299,31 @@ fn v5_view_fields_are_cleaned_without_touching_physics() {
         config_to_value(&RigConfigV3::default())["spec"]
     );
 }
+
+#[test]
+fn playback_rate_serde_uses_json_numbers_per_contract() {
+    for rate in PlaybackRate::ALL {
+        let serialized = serde_json::to_value(rate).expect("serialize PlaybackRate");
+        assert!(serialized.is_number(), "expected JSON number, got {serialized}");
+        assert_eq!(serialized.as_f64(), Some(rate.value()));
+        let round_trip: PlaybackRate =
+            serde_json::from_value(serialized).expect("deserialize numeric PlaybackRate");
+        assert_eq!(round_trip, rate);
+    }
+    assert_eq!(
+        serde_json::from_value::<PlaybackRate>(json!(1)).unwrap(),
+        PlaybackRate::R1
+    );
+    assert_eq!(
+        serde_json::from_value::<PlaybackRate>(json!(2)).unwrap(),
+        PlaybackRate::R2
+    );
+    assert!(serde_json::from_value::<PlaybackRate>(json!("1")).is_err());
+    assert!(serde_json::from_value::<PlaybackRate>(json!(0.3)).is_err());
+
+    let cfg = RigConfigV3::default();
+    let cfg_json = serde_json::to_value(cfg).expect("serialize RigConfigV3");
+    assert_eq!(cfg_json["view"]["playbackRate"], json!(1.0));
+    let decoded: RigConfigV3 = serde_json::from_value(cfg_json).expect("deserialize RigConfigV3");
+    assert_eq!(decoded.view.playback_rate, PlaybackRate::R1);
+}
