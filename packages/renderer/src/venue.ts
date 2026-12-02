@@ -110,6 +110,7 @@ const OFF = (k: string) => need(CORE_FRAME_OFFSETS as Readonly<Record<string, nu
 const EXT = (k: string) => need(FRAME_EXTENSION_OFFSETS as Readonly<Record<string, number>>, k);
 const O_BODY_POS = OFF('body_pos');
 const O_BODY_QUAT = OFF('body_quat');
+const O_WHEEL_QUAT = OFF('wheel_quat');
 const O_CONTACT = OFF('contact_road');
 const O_LOAD = OFF('normal_load');
 const O_FX = OFF('tire_fx');
@@ -644,8 +645,16 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     const kerbRed = vec3(0.694, 0.021, 0.012); // #d9261c linear
     const kerbWhite = vec3(0.847, 0.806, 0.715); // #ede8dc linear
     const sawtooth = fract(positionWorld.x.mul(1 / 0.75));
-    const grooveShade = mix(float(0.74), float(1.0), smoothstep(0.0, 0.14, sawtooth).mul(smoothstep(1.0, 0.88, sawtooth)));
-    const edgeShade = mix(float(0.65), float(1.0), smoothstep(0.0, 0.1, uvN.y).mul(smoothstep(1.0, 0.9, uvN.y)));
+    const grooveShade = mix(
+      float(0.74),
+      float(1.0),
+      smoothstep(0.0, 0.14, sawtooth).mul(float(1.0).sub(smoothstep(0.88, 1.0, sawtooth))),
+    );
+    const edgeShade = mix(
+      float(0.65),
+      float(1.0),
+      smoothstep(0.0, 0.1, uvN.y).mul(float(1.0).sub(smoothstep(0.9, 1.0, uvN.y))),
+    );
     const kerbRgb = mix(kerbWhite, kerbRed, isRedBlock).mul(grooveShade).mul(edgeShade);
 
     const isKerb = dec.z.greaterThan(0.5);
@@ -971,13 +980,18 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
 
       // Shaker pads (inside the merged lit mesh): visible only on the rig with |road_u| > 0.01 mm.
       for (let i = 0; i < 4; i += 1) {
-        const roadU = extension[E_ROAD_U + i]!;
+        const rawRoadUMm = extension[E_ROAD_U + i];
+        const hasRoadU = typeof rawRoadUMm === 'number' && Number.isFinite(rawRoadUMm);
+        const roadU = hasRoadU ? rawRoadUMm : 0;
         const pad = uPad[i]!.value as THREE.Vector4;
         if (rig && Math.abs(roadU) > PAD_MIN_ROAD_U_MM) {
           const cx = core[O_CONTACT + 3 * i]!;
           const cyy = core[O_CONTACT + 3 * i + 1]!;
           const cz = core[O_CONTACT + 3 * i + 2]!;
-          pad.set(cx, Math.max(0.006, 0.008 + cyy + roadU * 0.001), cz, 1);
+          // Rust physics sets contact_road.y == road_y when grounded and extension.road_u_mm == road_y * 1000.
+          // Use road_u directly (fallback to contact_road.y) so pad travel is 1x road_y, never 2x.
+          const roadY = hasRoadU ? roadU * 0.001 : Number.isFinite(cyy) ? cyy : 0;
+          pad.set(cx, Math.max(0.006, 0.008 + roadY), cz, 1);
         } else {
           pad.set(0, 0, 0, 0);
         }
@@ -991,7 +1005,14 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         const tr = spec ? spec.trackRear : 1.5;
         for (let i = 0; i < 4; i += 1) {
           const cx = core[O_CONTACT + 3 * i]!;
-          const roadY = core[O_CONTACT + 3 * i + 1]! + extension[E_ROAD_U + i]! * 0.001;
+          const rawRoadUMm = extension[E_ROAD_U + i];
+          const cyy = core[O_CONTACT + 3 * i + 1]!;
+          const roadY =
+            typeof rawRoadUMm === 'number' && Number.isFinite(rawRoadUMm)
+              ? rawRoadUMm * 0.001
+              : Number.isFinite(cyy)
+                ? cyy
+                : 0;
           const cz = core[O_CONTACT + 3 * i + 2]!;
           const load = core[O_LOAD + i]!;
           const front = i < 2;
@@ -1038,9 +1059,45 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         for (let i = 0; i < 4; i += 1) {
           const fx = core[O_FX + i]!;
           const fy = core[O_FY + i]!;
-          // fx: wheel-forward, fy: wheel-right => road-plane direction via body yaw.
-          const vx = fx * cy + fy * sy;
-          const vz = -fx * sy + fy * cy;
+          // Contract §4.1.9: tire_fx along wheel-local forward, tire_fy along wheel-local right.
+          // Extract per-wheel horizontal basis from spin-invariant local +Z axle in wheel_quat (fallback: body yaw).
+          let wFwdX = cy;
+          let wFwdZ = -sy;
+          let wRightX = sy;
+          let wRightZ = cy;
+          const wqOff = O_WHEEL_QUAT + i * 4;
+          const wqw = core[wqOff]!;
+          const wqx = core[wqOff + 1]!;
+          const wqy = core[wqOff + 2]!;
+          const wqz = core[wqOff + 3]!;
+          const wqLenSq = wqw * wqw + wqx * wqx + wqy * wqy + wqz * wqz;
+          if (Number.isFinite(wqLenSq) && wqLenSq > 1e-12) {
+            const invLen = 1 / Math.sqrt(wqLenSq);
+            const nw = wqw * invLen;
+            const nx = wqx * invLen;
+            const ny = wqy * invLen;
+            const nz = wqz * invLen;
+            // Rotate local +Z (0, 0, 1) by unit wheel_quat and project onto horizontal XZ plane.
+            let rx = 2 * (nx * nz + nw * ny);
+            let rz = 1 - 2 * (nx * nx + ny * ny);
+            const rLenSq = rx * rx + rz * rz;
+            if (rLenSq > 1e-8) {
+              const invRLen = 1 / Math.sqrt(rLenSq);
+              rx *= invRLen;
+              rz *= invRLen;
+              if (rx * sy + rz * cy < 0) {
+                rx = -rx;
+                rz = -rz;
+              }
+              // Right-handed Y-up: fwd = right x up = (rz, 0, -rx).
+              wRightX = rx;
+              wRightZ = rz;
+              wFwdX = rz;
+              wFwdZ = -rx;
+            }
+          }
+          const vx = fx * wFwdX + fy * wRightX;
+          const vz = fx * wFwdZ + fy * wRightZ;
           const mag = Math.hypot(fx, fy);
           const load = core[O_LOAD + i]!;
           if (mag > 25 && load > 0.5) {
@@ -1049,7 +1106,14 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
             const dx = vx / mag;
             const dz = vz / mag;
             const cx = core[O_CONTACT + 3 * i]!;
-            const roadY = core[O_CONTACT + 3 * i + 1]! + extension[E_ROAD_U + i]! * 0.001;
+            const rawRoadUMm = extension[E_ROAD_U + i];
+            const cyy = core[O_CONTACT + 3 * i + 1]!;
+            const roadY =
+              typeof rawRoadUMm === 'number' && Number.isFinite(rawRoadUMm)
+                ? rawRoadUMm * 0.001
+                : Number.isFinite(cyy)
+                  ? cyy
+                  : 0;
             const cz = core[O_CONTACT + 3 * i + 2]!;
             // setFromUnitVectors(+Y, horizontal dir): 90deg about (dz, 0, -dx).
             const qxx = dz * SQRT_HALF;

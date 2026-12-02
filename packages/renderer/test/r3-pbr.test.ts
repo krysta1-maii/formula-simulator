@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
@@ -731,13 +731,15 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     for (let i = 0; i < 4; i += 1) {
       core[CORE_FRAME_OFFSETS.normal_load + i] = loads[i]!;
       core[CORE_FRAME_OFFSETS.contact_road + i * 3] = i < 2 ? 1.8 : -1.8;
-      core[CORE_FRAME_OFFSETS.contact_road + i * 3 + 1] = 0;
+      core[CORE_FRAME_OFFSETS.contact_road + i * 3 + 1] = i === 1 ? 0.09 : 0;
       core[CORE_FRAME_OFFSETS.contact_road + i * 3 + 2] = i % 2 === 0 ? -0.8 : 0.8;
       core[CORE_FRAME_OFFSETS.wheel_pos + i * 3 + 1] = i === 1 ? 0.45 : 0.36;
     }
 
     // 1. Non-coplanar positive offset above rig padTop (0.004) + steer angle + road_u_mm[0] shaker height
+    // Match real Rust physics: contact_road.y == road_y (+0.035 m) when grounded on +35 mm shaker pad.
     ext[FRAME_EXTENSION_OFFSETS.road_u_mm] = 35; // FL shaker pad raised +35 mm
+    core[CORE_FRAME_OFFSETS.contact_road + 1] = 0.035;
     core[CORE_FRAME_OFFSETS.wheel_pos + 1] = 0.36 + 0.035; // FL wheel rides on raised pad
     pp.updateContactShadows(core, BASE_TEST_VIEW, 'rig', {
       extension: ext,
@@ -777,8 +779,8 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     // Zero burial / zero coplanar Z-fighting: padTop is at y = 0.004
     expect(p4.y).toBeGreaterThan(0.006); // underbody sits cleanly above padTop (0.009)
     expect(p2.y).toBeGreaterThan(p4.y); // wheel sits cleanly above underbody (0.010 > 0.009)
-    // FL shaker pad raised +35 mm lifts FL shadow above 0.04 m
-    expect(p0.y).toBeGreaterThan(0.04);
+    // FL shaker pad raised +35 mm lifts FL shadow by 1x road_u (0.008 + 0.035 + 0.003 = 0.046 m, never 2x 0.081 m)
+    expect(p0.y).toBeCloseTo(0.008 + 0.035 + 0.003, 5);
     // Front wheel shadow rotated by steerRad (0.25 rad) while rear wheel stays unsteered
     const flForward = new Vector3(1, 0, 0).applyQuaternion(q0);
     const flYaw = Math.atan2(-flForward.z, flForward.x);
@@ -816,6 +818,128 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
 
     pp.dispose();
     expect(lifecycle.getStats().leakCount).toBe(0);
+  });
+
+  it('prevents 2x road_u double-counting across +25mm lift, -25mm drop (rawLift === 0), and 30mm real wheel lift (V-P1-1)', () => {
+    const wheelR = 0.36;
+    const loadN = 1800;
+
+    // Pure formula checks for +25 mm, -25 mm, and 30 mm real lift
+    const up25 = computeWheelContactShadow(loadN, wheelR + 0.025, 0.025, wheelR, 0.305);
+    expect(up25.liftM).toBe(0);
+    expect(up25.opacity).toBeCloseTo(0.68, 5);
+
+    const down25 = computeWheelContactShadow(loadN, wheelR - 0.025, -0.025, wheelR, 0.305);
+    expect(down25.liftM).toBe(0);
+    expect(down25.opacity).toBeCloseTo(0.68, 5);
+
+    const lifted30 = computeWheelContactShadow(loadN, wheelR + 0.025 + 0.03, 0.025, wheelR, 0.305);
+    expect(lifted30.liftM).toBeCloseTo(0.03, 6);
+    expect(lifted30.opacity).toBeCloseTo(0.68 * Math.exp(-0.03 * 22), 5);
+    expect(lifted30.opacity).toBeLessThan(up25.opacity);
+
+    // End-to-end PostProcessing updateContactShadows with realistic Rust physics frame:
+    // contact_road.y == road_y when grounded, contact_road.y == road_y + lift when airborne.
+    const scene = new Scene();
+    const camera = new PerspectiveCamera(36, 16 / 9, 0.1, 100);
+    const renderer = createMockRenderer();
+    const pp = createPostProcessingPipeline({
+      renderer,
+      scene,
+      camera,
+      preset: 'balanced',
+      wheelRadiusM: wheelR,
+    });
+
+    const core = new Float64Array(CORE_FRAME_WORD_COUNT);
+    const ext = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
+    core[CORE_FRAME_OFFSETS.body_quat] = 1;
+    core[CORE_FRAME_OFFSETS.ride_height_mm] = 30;
+    core[CORE_FRAME_OFFSETS.ride_height_mm + 1] = 45;
+
+    // 0: +25 mm grounded, 1: -25 mm grounded, 2: +25 mm pad + 30 mm real lift, 3: 0 mm flat grounded
+    const roadUMms = [25, -25, 25, 0];
+    const liftMs = [0, 0, 0.03, 0];
+    for (let i = 0; i < 4; i += 1) {
+      const roadYM = roadUMms[i]! * 0.001;
+      const contactY = roadYM + liftMs[i]!;
+      ext[FRAME_EXTENSION_OFFSETS.road_u_mm + i] = roadUMms[i]!;
+      core[CORE_FRAME_OFFSETS.normal_load + i] = loadN;
+      core[CORE_FRAME_OFFSETS.contact_road + i * 3] = i < 2 ? 1.8 : -1.8;
+      core[CORE_FRAME_OFFSETS.contact_road + i * 3 + 1] = contactY;
+      core[CORE_FRAME_OFFSETS.contact_road + i * 3 + 2] = i % 2 === 0 ? -0.8 : 0.8;
+      core[CORE_FRAME_OFFSETS.wheel_pos + i * 3 + 1] = contactY + wheelR;
+    }
+
+    pp.updateContactShadows(core, BASE_TEST_VIEW, 'rig', { extension: ext });
+    const shadowMesh = scene.getObjectByName('fs01-tire-contact-shadows') as any;
+    const alphas = shadowMesh.geometry.getAttribute('aShadowAlpha').array as Float32Array;
+    const m = new Matrix4();
+    const p = new Vector3();
+    const q = new Quaternion();
+    const s = new Vector3();
+
+    // Corner 0 (+25 mm grounded): shadow at 0.008 + 0.025 + 0.003 = 0.036 m (not 0.061 m), zero lift fade
+    shadowMesh.getMatrixAt(0, m);
+    m.decompose(p, q, s);
+    expect(p.y).toBeCloseTo(0.008 + 0.025 + 0.003, 5);
+    expect(alphas[0]).toBeCloseTo(0.68, 4);
+
+    // Corner 1 (-25 mm grounded): shadow clamped at 0.006 + 0.003 = 0.009 m, rawLift === 0 (no false airborne fade)
+    shadowMesh.getMatrixAt(1, m);
+    m.decompose(p, q, s);
+    expect(p.y).toBeCloseTo(0.006 + 0.003, 5);
+    expect(alphas[1]).toBeCloseTo(0.68, 4);
+
+    // Corner 2 (+25 mm pad + 30 mm real wheel lift): shadow stays on pad (0.036 m), properly faded by exp(-0.03*22)
+    shadowMesh.getMatrixAt(2, m);
+    m.decompose(p, q, s);
+    expect(p.y).toBeCloseTo(0.008 + 0.025 + 0.003, 5);
+    expect(alphas[2]).toBeCloseTo(0.68 * Math.exp(-0.03 * 22), 4);
+    expect(alphas[2]).toBeLessThan(alphas[0]!);
+
+    // Corner 3 (0 mm flat grounded): baseline full grounded opacity
+    expect(alphas[3]).toBeCloseTo(0.68, 4);
+
+    pp.dispose();
+  });
+
+  it('static guard: every TSL smoothstep(edge0, edge1, x) in packages/renderer/src obeys edge0 < edge1 (V-P1-2)', () => {
+    const here = dirname(fileURLToPath(import.meta.url));
+    const srcRoot = resolve(here, '../src');
+    const tsFiles: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = resolve(dir, entry);
+        const st = statSync(full);
+        if (st.isDirectory()) {
+          walk(full);
+        } else if (entry.endsWith('.ts') && !entry.endsWith('.d.ts')) {
+          tsFiles.push(full);
+        }
+      }
+    };
+    walk(srcRoot);
+
+    const smoothstepRe = /\bsmoothstep\s*\(\s*(?:float\s*\(\s*)?([+-]?\d+(?:\.\d+)?)\s*\)?\s*,\s*(?:float\s*\(\s*)?([+-]?\d+(?:\.\d+)?)\s*\)?\s*,/g;
+    let totalChecked = 0;
+    const violations: string[] = [];
+
+    for (const file of tsFiles) {
+      const content = readFileSync(file, 'utf8');
+      for (const match of content.matchAll(smoothstepRe)) {
+        totalChecked += 1;
+        const edge0 = Number(match[1]);
+        const edge1 = Number(match[2]);
+        if (!(edge0 < edge1)) {
+          const line = content.slice(0, match.index ?? 0).split('\n').length;
+          violations.push(`${file}:${line} smoothstep(${match[1]}, ${match[2]}, ...)`);
+        }
+      }
+    }
+
+    expect(totalChecked).toBeGreaterThanOrEqual(20);
+    expect(violations).toEqual([]);
   });
 
   it('reports GPU timestamp queries when supported and falls back cleanly to CPU submit timing without swallowing errors (R3-F29)', async () => {

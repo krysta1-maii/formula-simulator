@@ -758,9 +758,9 @@ export class TireMarksFx {
       }),
     );
     const markU = attribute('uv', 'vec2').x;
-    const edgeFade = smoothstep(0.0, 0.14, markU).mul(smoothstep(1.0, 0.86, markU));
-    const leftShoulder = smoothstep(0.08, 0.23, markU).mul(smoothstep(0.42, 0.26, markU));
-    const rightShoulder = smoothstep(0.58, 0.74, markU).mul(smoothstep(0.92, 0.77, markU));
+    const edgeFade = smoothstep(0.0, 0.14, markU).mul(float(1.0).sub(smoothstep(0.86, 1.0, markU)));
+    const leftShoulder = smoothstep(0.08, 0.23, markU).mul(float(1.0).sub(smoothstep(0.26, 0.42, markU)));
+    const rightShoulder = smoothstep(0.58, 0.74, markU).mul(float(1.0).sub(smoothstep(0.77, 0.92, markU)));
     const shoulderBand = clamp(leftShoulder.add(rightShoulder), 0.0, 1.0);
     const microStreak = sin(markU.mul(28.0)).mul(0.5).add(0.5);
     const baseRubber = vec3(0.048, 0.048, 0.056);

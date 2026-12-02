@@ -247,13 +247,13 @@ export function createSceneBackgroundNode(initialVenue: Venue = 'rig'): SceneBac
   );
 
   const dMain = length(uvScreen.sub(vec2(0.54, 0.34)).div(vec2(0.49, 0.39)));
-  const glowMain = vec3(0.050, 0.091, 0.162).mul(smoothstep(1.0, 0.0, dMain).mul(0.32));
+  const glowMain = vec3(0.050, 0.091, 0.162).mul(float(1.0).sub(smoothstep(0.0, 1.0, dMain)).mul(0.32));
 
   const dAccent = length(uvScreen.sub(vec2(0.82, 0.76)).div(vec2(0.35, 0.27)));
-  const glowAccent = vec3(1.0, 0.136, 0.040).mul(smoothstep(1.0, 0.0, dAccent).mul(0.065));
+  const glowAccent = vec3(1.0, 0.136, 0.040).mul(float(1.0).sub(smoothstep(0.0, 1.0, dAccent)).mul(0.065));
 
   const dTeal = length(uvScreen.sub(vec2(0.18, 0.68)).div(vec2(0.31, 0.25)));
-  const glowTeal = vec3(0.059, 0.694, 0.584).mul(smoothstep(1.0, 0.0, dTeal).mul(0.032));
+  const glowTeal = vec3(0.059, 0.694, 0.584).mul(float(1.0).sub(smoothstep(0.0, 1.0, dTeal)).mul(0.032));
 
   const studioBackdrop = baseGrad.add(glowMain).add(glowAccent).add(glowTeal);
 
@@ -372,14 +372,16 @@ function buildTonemapAndSrgbNode(hdrNode: any, exposureValue: number): any {
   const exposureUniform = uniform(exposureValue);
   let tonemapped = toneMapping(ACESFilmicToneMapping, exposureUniform, hdrNode);
 
-  const topWash = smoothstep(0.17, 0.0, uvScreen.y).mul(0.55);
+  const topWash = float(1.0).sub(smoothstep(0.0, 0.17, uvScreen.y)).mul(0.55);
   const bottomWash = smoothstep(0.78, 1.0, uvScreen.y).mul(0.34);
   const framingDarken = float(1.0).sub(topWash.max(bottomWash));
 
-  const bottomWarmMask = smoothstep(
-    1.0,
-    0.0,
-    length(uvScreen.sub(vec2(0.5, 1.05)).div(vec2(0.39, 0.21))),
+  const bottomWarmMask = float(1.0).sub(
+    smoothstep(
+      0.0,
+      1.0,
+      length(uvScreen.sub(vec2(0.5, 1.05)).div(vec2(0.39, 0.21))),
+    ),
   );
   const bottomWarm = vec3(
     BOTTOM_WARM_LINEAR[0],
@@ -413,7 +415,7 @@ function createContactShadowRig(lifecycle: LifecycleTrackerLike | null) {
 
   const centered = uv().sub(vec2(0.5, 0.5)).mul(2.0);
   const r2 = dot(centered, centered);
-  const falloff = exp(r2.mul(-3.1)).mul(smoothstep(1.0, 0.22, r2));
+  const falloff = exp(r2.mul(-3.1)).mul(float(1.0).sub(smoothstep(0.22, 1.0, r2)));
   const instAlpha = attribute('aShadowAlpha', 'float');
 
   const material = new MeshBasicNodeMaterial({
@@ -1131,10 +1133,14 @@ export function createPostProcessingPipeline(
         const loadN = core[nOff + i] ?? 0;
         const tireWidth = i < 2 ? currentTireWidthF : currentTireWidthR;
 
-        const rawRoadUMm = extension ? (extension[roadUOff + i] ?? 0) : 0;
-        const roadUMm = Number.isFinite(rawRoadUMm) ? rawRoadUMm : 0;
+        const rawRoadUMm = extension ? extension[roadUOff + i] : undefined;
+        const hasRoadU = typeof rawRoadUMm === 'number' && Number.isFinite(rawRoadUMm);
+        const roadUMm = hasRoadU ? rawRoadUMm : 0;
         const roadUM = roadUMm * 0.001;
-        const effectiveContactY = cy + roadUM;
+        const safeCy = Number.isFinite(cy) ? cy : 0;
+        // Rust physics writes contact_road.y == road_y when grounded and extension.road_u_mm == road_y * 1000.
+        // Use roadUM directly as ground elevation (fallback to contact_road.y) to avoid double-counting 2x road_u.
+        const effectiveContactY = hasRoadU ? roadUM : safeCy;
 
         // Non-coplanar positive normal offset above rig padTop (0.004), active shaker pad, or provingGround tile (0.002).
         const shakerActive = isRig && Math.abs(roadUMm) > PAD_MIN_ROAD_U_MM;
@@ -1142,7 +1148,7 @@ export function createPostProcessingPipeline(
           ? Math.max(0.006, 0.008 + effectiveContactY)
           : Math.max(effectiveContactY, baseFloorY);
         const shadowY = shakerActive ? surfaceY + 0.003 : surfaceY + 0.006;
-        sumRoadY += Number.isFinite(cy) ? cy : 0;
+        sumRoadY += effectiveContactY;
 
         const state = computeWheelContactShadow(
           loadN,
