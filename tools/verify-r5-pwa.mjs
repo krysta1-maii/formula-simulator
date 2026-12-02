@@ -924,20 +924,31 @@ async function runVitePreviewSmokeSuite(chromePath) {
   const port = await allocateFreePort();
   const origin = `http://127.0.0.1:${port}`;
   const pnpmBin = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+  const detached = process.platform !== 'win32';
   const preview = spawn(
     pnpmBin,
     ['--dir', 'apps/web', 'exec', 'vite', 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
-    { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] },
+    { cwd: ROOT, detached, stdio: ['ignore', 'pipe', 'pipe'] },
   );
 
   let previewLog = '';
   preview.stdout.on('data', (d) => { previewLog = (previewLog + d.toString()).slice(-4000); });
   preview.stderr.on('data', (d) => { previewLog = (previewLog + d.toString()).slice(-4000); });
 
+  const killPreviewTree = (signal) => {
+    if (detached && preview.pid) {
+      try { process.kill(-preview.pid, signal); return; } catch { /* fallback below */ }
+    }
+    try { preview.kill(signal); } catch { /* ignore */ }
+  };
+
   const stopPreview = async () => {
-    try { preview.kill('SIGTERM'); } catch { /* ignore */ }
+    killPreviewTree('SIGTERM');
     await sleep(150);
-    try { preview.kill('SIGKILL'); } catch { /* ignore */ }
+    killPreviewTree('SIGKILL');
+    try { preview.stdout.destroy(); } catch { /* ignore */ }
+    try { preview.stderr.destroy(); } catch { /* ignore */ }
+    try { preview.unref(); } catch { /* ignore */ }
   };
 
   let cdp = null;

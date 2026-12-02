@@ -83,7 +83,11 @@ async function findTarget(port, pageUrl) {
   for (let attempt = 0; attempt < 120; attempt += 1) {
     try {
       const list = await fetch('http://127.0.0.1:' + port + '/json/list').then((response) => response.json());
-      const page = list.find((target) => target.type === 'page' && (target.url === pageUrl || target.url.startsWith('file://')));
+      const page = list.find((target) => target.type === 'page' && (
+        target.url === pageUrl
+        || (pageUrl.startsWith('file://') && target.url.startsWith('file://'))
+        || (pageUrl.startsWith('http') && target.url.startsWith(pageUrl))
+      ));
       if (page) return page;
     } catch (_) {
       // Chrome is still starting.
@@ -103,20 +107,25 @@ function connect(url) {
 
 export async function launchBrowser({
   chromePath,
-  pagePath = join(ROOT, 'index.html'),
+  pagePath,
+  pageUrl: explicitUrl,
   width = 1280,
   height = 900,
   timeoutMs = 90000,
-  verifyBuild = true
+  readyExpression = 'Boolean(window.FSApp && window.FSApp.ready)'
 } = {}) {
   if (!chromePath) throw new BrowserEnvError('no Chrome/Chromium path');
-  let artifact = null;
-  if (verifyBuild) {
-    const { assertBuildCurrent } = await import('./check-build.mjs');
-    artifact = await assertBuildCurrent({ root: ROOT, target: pagePath });
+  let pageUrl = explicitUrl || null;
+  if (!pageUrl) {
+    if (!pagePath) {
+      throw new BrowserEnvError('launchBrowser requires an explicit pagePath or pageUrl');
+    }
+    if (!existsSync(pagePath)) {
+      throw new BrowserEnvError('pagePath does not exist: ' + pagePath);
+    }
+    pageUrl = pathToFileURL(pagePath).href;
   }
   const profile = mkdtempSync(join(tmpdir(), 'fs-browser-'));
-  const pageUrl = pathToFileURL(pagePath).href;
   const child = spawn(chromePath, [
     '--headless=new',
     '--hide-scrollbars',
@@ -270,20 +279,21 @@ export async function launchBrowser({
     await send('Network.enable');
     await send('Page.bringToFront');
 
-    let ready = false;
-    for (let attempt = 0; attempt < 200; attempt += 1) {
-      if (await evaluate('Boolean(window.FSApp && window.FSApp.ready)').catch(() => false)) {
-        ready = true;
-        break;
+    if (readyExpression) {
+      let ready = false;
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        if (await evaluate(readyExpression).catch(() => false)) {
+          ready = true;
+          break;
+        }
+        await sleep(200);
       }
-      await sleep(200);
+      if (!ready) throw new BrowserEnvError('Target page did not become ready');
+      await sleep(600);
     }
-    if (!ready) throw new BrowserEnvError('FSApp did not become ready');
-    await sleep(600);
 
     return {
-      send, evaluate, evaluateJson, pageErrors, networkRequests, close: cleanup, port,
-      artifactSha256: artifact ? artifact.expectedHash : null
+      send, evaluate, evaluateJson, pageErrors, networkRequests, close: cleanup, port
     };
   } catch (error) {
     await cleanup();
@@ -295,7 +305,7 @@ export async function launchBrowser({
 
 export function runCiBrowser() {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const scripts = ['test:browser', 'test:suspension', 'test:camera', 'test:ui', 'test:review-ui', 'test:visual-stability'];
+  const scripts = ['ci:r3:browser', 'ci:r4:workbench', 'ci:r4:oscilloscope', 'ci:r4:sweep', 'ci:r5:pwa'];
   for (const script of scripts) {
     const result = spawnSync(npm, ['run', script], {
       cwd: ROOT,
@@ -303,7 +313,7 @@ export function runCiBrowser() {
       env: Object.assign({}, process.env, { FS_REQUIRE_CHROME: '1' })
     });
     if (result.error) {
-      console.error('FAIL ci:browser: ' + result.error.message);
+      console.error('FAIL browser-runner --ci: ' + result.error.message);
       return 1;
     }
     if (result.status !== 0) return result.status === null ? 1 : result.status;

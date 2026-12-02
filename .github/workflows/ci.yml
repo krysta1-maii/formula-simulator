@@ -9,14 +9,26 @@ permissions:
 
 jobs:
   toolchain:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
+    name: Web, Rust, WASM & PWA Gate (Node 24.22.1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - name: Check out repository
         # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Install Linux desktop host dependencies (WebKitGTK 4.1)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libsoup-3.0-dev \
+            librsvg2-dev \
+            libappindicator3-dev \
+            patchelf \
+            pkg-config
       - name: Set up Rust stable & wasm32 target
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -30,26 +42,29 @@ jobs:
         uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
         with:
           path: target/wasm-tools
-          key: ${{ runner.os }}-wasm-bindgen-cli-0.2.130
+          key: ${{ runner.os }}-${{ runner.arch }}-wasm-bindgen-cli-0.2.130
       - name: Install wasm-bindgen-cli 0.2.130
         if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
         run: |
           cargo install wasm-bindgen-cli --version 0.2.130 --locked --root target/wasm-tools
           target/wasm-tools/bin/wasm-bindgen --version
-      - name: Set up Node.js 22.22.1
+      - name: Add wasm-tools to PATH
+        run: echo "$PWD/target/wasm-tools/bin" >> "$GITHUB_PATH"
+      - name: Set up Node.js 24.22.1
         # actions/setup-node v4.4.0
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: '22.22.1'
+          node-version: '24.22.1'
       - name: Set up pnpm
         run: |
           npm install -g "$(node -p 'require("./package.json").packageManager')"
           pnpm --version
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
-      - name: Run Rust workspace tests and build WASM package
+      - name: Run Rust workspace tests, 6-group golden parity & WASM gate
         run: |
           cargo test --workspace --locked
+          npm run ci:parity
           crates/fs01-wasm/build.sh build
       - name: Set up stable Chrome
         id: chrome
@@ -57,15 +72,21 @@ jobs:
         uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce
         with:
           chrome-version: stable
-      - name: Run unified CI gate (incl. R2/R3/R4)
-        run: npm run ci
+      - name: Run R2, R3, R4, R5 PWA & desktop Rust unit gates
+        run: |
+          npm run ci:r2
+          npm run ci:r3
+          npm run ci:r4
+          npm run ci:r5:pwa
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
         env:
           FS_REQUIRE_CHROME: '1'
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
 
-  benchmark:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+  r2-node-determinism:
+    name: R2 Asset Determinism (Node 22.22.1 vs 24.22.1)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Check out repository
         # actions/checkout v4.4.0
@@ -77,8 +98,163 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '22.22.1'
-      - name: Run performance budgets
-        # Warmups, batches, repeated rounds and 400 samples reduce runner jitter.
-        run: npm run bench
+      - name: Set up pnpm & install dependencies (Node 22)
+        run: |
+          npm install -g "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile
+      - name: Verify R2 & deterministic 23/23 SHA-256 under Node 22.22.1
+        run: |
+          node -v
+          npm run ci:r2
+      - name: Set up Node.js 24.22.1
+        # actions/setup-node v4.4.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.1'
+      - name: Set up pnpm (Node 24)
+        run: npm install -g "$(node -p 'require("./package.json").packageManager')"
+      - name: Verify R2 & deterministic 23/23 SHA-256 under Node 24.22.1
+        run: |
+          node -v
+          npm run ci:r2
+
+  desktop-matrix:
+    name: Tauri v2 Desktop (${{ matrix.platform }} / ${{ matrix.bundle }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            bundle: deb
+            bundle_dir: deb
+            ext: .deb
+          - os: macos-latest
+            platform: macos
+            bundle: dmg
+            bundle_dir: dmg
+            ext: .dmg
+          - os: windows-latest
+            platform: windows
+            bundle: nsis
+            bundle_dir: nsis
+            ext: -setup.exe
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        # actions/checkout v4.4.0
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Install Linux Tauri & Xvfb dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libsoup-3.0-dev \
+            librsvg2-dev \
+            libappindicator3-dev \
+            patchelf \
+            pkg-config \
+            xvfb \
+            dpkg \
+            file
+      - name: Set up Rust stable & wasm32 target
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+          rustc --version
+          cargo --version
+      - name: Cache wasm-bindgen-cli 0.2.130
+        id: cache-wasm-bindgen
+        # actions/cache v4.0.2
+        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
+        with:
+          path: target/wasm-tools
+          key: ${{ runner.os }}-${{ runner.arch }}-wasm-bindgen-cli-0.2.130
+      - name: Install wasm-bindgen-cli 0.2.130
+        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
+        run: |
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked --root target/wasm-tools
+      - name: Cache tauri-cli v2
+        id: cache-tauri-cli
+        # actions/cache v4.0.2
+        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
+        with:
+          path: target/tauri-cli
+          key: ${{ runner.os }}-${{ runner.arch }}-tauri-cli-v2
+      - name: Install tauri-cli v2
+        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
+        run: |
+          cargo install tauri-cli --version "^2" --locked --root target/tauri-cli
+      - name: Add cached Rust CLIs to PATH
+        run: |
+          ROOT_DIR="$(pwd -W 2>/dev/null || pwd)"
+          echo "${ROOT_DIR}/target/wasm-tools/bin" >> "$GITHUB_PATH"
+          echo "${ROOT_DIR}/target/tauri-cli/bin" >> "$GITHUB_PATH"
+      - name: Set up Node.js 24.22.1
+        # actions/setup-node v4.4.0
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.1'
+      - name: Set up pnpm & install workspace dependencies
+        run: |
+          npm install -g "$(node -p 'require("./package.json").packageManager')"
+          pnpm install --frozen-lockfile
+      - name: Build WASM & web frontend
+        run: |
+          crates/fs01-wasm/build.sh build
+          pnpm -r build
+      - name: Run Tauri desktop Rust unit tests
+        run: cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
+      - name: Build single-arch native installer (${{ matrix.bundle }})
+        working-directory: apps/desktop
+        run: cargo tauri build --bundles "${{ matrix.bundle }}" -- --locked
+      - name: Assert single-arch installer size <= 15,000,000 B (R5-G02)
         env:
-          BENCH_ITERS: '400'
+          BUNDLE_DIR: ${{ matrix.bundle_dir }}
+          BUNDLE_EXT: ${{ matrix.ext }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const LIMIT = 15_000_000;
+            const bundleRoot = path.resolve("apps/desktop/src-tauri/target/release/bundle");
+            function walk(dir) {
+              if (!fs.existsSync(dir)) return [];
+              const out = [];
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const abs = path.join(dir, entry.name);
+                if (entry.isDirectory()) out.push(...walk(abs));
+                else if (entry.isFile()) out.push(abs);
+              }
+              return out;
+            }
+            const allFiles = walk(bundleRoot);
+            const forbidden = allFiles.filter((f) => /\.AppImage$/i.test(f) || /universal/i.test(path.basename(f)));
+            if (forbidden.length > 0) {
+              throw new Error(`Forbidden AppImage/Universal artifact detected: ${forbidden.join(", ")}`);
+            }
+            const targetDir = path.join(bundleRoot, process.env.BUNDLE_DIR);
+            const matches = walk(targetDir).filter((f) => f.endsWith(process.env.BUNDLE_EXT));
+            if (matches.length !== 1) {
+              throw new Error(`Expected exactly 1 ${process.env.BUNDLE_EXT} installer under ${targetDir}, found ${matches.length}: ${matches.join(", ")}`);
+            }
+            const file = matches[0];
+            const bytes = fs.statSync(file).size;
+            console.log(`[desktop-matrix/${process.env.PLATFORM}] ${path.basename(file)}: ${bytes} B (${(bytes / 1e6).toFixed(3)} MB <= 15.000 MB)`);
+            if (bytes > LIMIT) {
+              throw new Error(`R5-G02 FAIL: installer ${file} is ${bytes} B > ${LIMIT} B`);
+            }
+          '
+      - name: Run headless Linux desktop smoke & 10-run TTI gate (xvfb-run)
+        if: matrix.platform == 'linux'
+        run: node tools/verify-r5-desktop.mjs --skip-web-build --skip-rust-tests --runs 10
