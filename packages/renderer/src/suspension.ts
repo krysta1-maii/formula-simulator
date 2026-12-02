@@ -650,8 +650,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     return own(m, 'mat:cv-boot');
   })();
 
-  const rimTint = uniformArray([0xff3a2a, 0x2a6bff, 0xff3a2a, 0x2a6bff].map((h) => h), 'float');
-  void rimTint;
   const nutColors = uniformArray([new Color(0xff3a2a), new Color(0x2a6bff), new Color(0xff3a2a), new Color(0x2a6bff)], 'color');
   const rimMaterial = (() => {
     const m = new MeshStandardNodeMaterial({ metalness: 0.88, roughness: 0.28, vertexColors: true });
@@ -982,7 +980,9 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const staticExt = new Float64Array(30);
   const identityM = new Matrix4();
 
-  const resolveWheel = (_cIdx: number, p: Vector3, out: Vector3): Vector3 => out.copy(p).applyMatrix4(wheelM);
+  const bodyPointRoad = (corner: CornerHardpoints, p: Vector3, bodyM: Matrix4, out: Vector3): Vector3 =>
+    bodyPoint(corner, p, out).applyMatrix4(bodyM);
+  const wheelPointRoad = (p: Vector3, out: Vector3): Vector3 => out.copy(p).applyMatrix4(wheelM);
 
   const setRodBody = (mesh: InstancedMesh, i: number, a: Vector3, b: Vector3, r: number, bodyM: Matrix4): void => {
     A.copy(a).applyMatrix4(bodyM);
@@ -1060,17 +1060,15 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       // ---- links --------------------------------------------------------------------------------------
       const rAngle = at(core, frameOffsets.rocker + i);
       const sh = c.front ? bodyShiftF : bodyShiftR;
-      const bp = (p: Vector3, out: Vector3): Vector3 => bodyPoint(c, p, out).applyMatrix4(bodyM);
-      const wp = (p: Vector3, out: Vector3): Vector3 => resolveWheel(i, p, out);
       const wishR = c.front ? 0.016 : 0.018;
-      wp(c.wheelLocal.lower, lowerW);
-      wp(c.wheelLocal.upper, upperW);
-      wp(c.wheelLocal.track, trackW);
-      wp(c.wheelLocal.push, pushW);
-      bp(c.body.lowerFront, lowerF);
-      bp(c.body.lowerRear, lowerRr);
-      bp(c.body.upperFront, upperF);
-      bp(c.body.upperRear, upperRr);
+      wheelPointRoad(c.wheelLocal.lower, lowerW);
+      wheelPointRoad(c.wheelLocal.upper, upperW);
+      wheelPointRoad(c.wheelLocal.track, trackW);
+      wheelPointRoad(c.wheelLocal.push, pushW);
+      bodyPointRoad(c, c.body.lowerFront, bodyM, lowerF);
+      bodyPointRoad(c, c.body.lowerRear, bodyM, lowerRr);
+      bodyPointRoad(c, c.body.upperFront, bodyM, upperF);
+      bodyPointRoad(c, c.body.upperRear, bodyM, upperRr);
       setRod(wishbones, wishIdx++, lowerF, lowerW, wishR);
       setRod(wishbones, wishIdx++, lowerRr, lowerW, wishR);
       setRod(wishbones, wishIdx++, upperF, upperW, wishR * 0.84);
@@ -1134,8 +1132,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
 
       // rear halfshaft + inner/outer rubber CV boots: diff (body) -> wheel drive point.
       if (!c.front) {
-        bp(c.body.diff, diffRoad);
-        wp(c.wheelLocal.drive, driveW);
+        bodyPointRoad(c, c.body.diff, bodyM, diffRoad);
+        wheelPointRoad(c.wheelLocal.drive, driveW);
         const k = i - 2;
         _dir.subVectors(driveW, diffRoad);
         const len = _dir.length();

@@ -13,10 +13,12 @@ import {
   WAVEFORM_MIN_WINDOW_SEC,
   WaveformRenderer,
   computeAxisTicks,
+  inferFrictionTireState,
   normXToTime,
   normYToValue,
   panTimeWindow,
   timeToNormX,
+  tireStatusCodeToFrictionState,
   valueToNormY,
   zoomTimeWindow,
 } from '../src/index';
@@ -618,6 +620,110 @@ describe('WaveformRenderer WebGL2 lifecycle, incremental VBO & 6,000-frame A/B b
     for (const set of listeners.values()) remainingListeners += set.size;
     expect(remainingListeners).toBe(0);
   });
+
+  it('P2-4 & P3-1: shifts cursor on full-ring wrap, clears on eviction/epoch clear without resurrection, and normalizes CSS-scaled pointer hit', () => {
+    const mock = createMockWebGL2(false);
+    const listeners = new Map<string, Set<(e: unknown) => void>>();
+    // Simulate a CSS-scaled canvas (rendered at 320px rect while internal cssWidth is 640px -> 0.5x scale)
+    const canvas = {
+      width: 640,
+      height: 200,
+      getContext: (type: string) => (type === 'webgl2' ? mock.gl : null),
+      getBoundingClientRect: () => ({ left: 20, top: 10, width: 320, height: 100 }),
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: (e: unknown) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    } as unknown as HTMLCanvasElement;
+
+    const cursorEvents: Array<{ idx: number | null; t: number | null; src: string }> = [];
+    const renderer = new WaveformRenderer(canvas, {
+      capacity: 100,
+      channelGroup: 'loads',
+      onCursorChange: (idx, t, src) => cursorEvents.push({ idx, t, src }),
+    });
+    renderer.resize(640, 200, 1);
+
+    const series = new OscilloscopeSeries(100);
+    const fill = new Float64Array(100 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    for (let i = 0; i < 100; i += 1) {
+      fill[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.t] = i * 0.01;
+      fill[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.loads] = 2000 + i;
+    }
+    series.appendBatch(fill, 100);
+    renderer.setSeries(series);
+    renderer.render();
+
+    // Pin cursor at sample 20 (t = 0.20s)
+    renderer.setCursorIndex(20, true);
+    expect(renderer.getCursorIndex()).toBe(20);
+    const pinnedTime = series.getTimeAt(20);
+
+    // Append 12 new samples past full ring -> newlyDropped = 12 -> cursor shifts to 8 (still t = 0.20s)
+    const batch12 = new Float64Array(12 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    for (let i = 0; i < 12; i += 1) {
+      batch12[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.t] = (100 + i) * 0.01;
+      batch12[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.loads] = 2100 + i;
+    }
+    series.appendBatch(batch12, 12);
+    renderer.render();
+    expect(renderer.getCursorIndex()).toBe(8);
+    expect(series.getTimeAt(8)).toBeCloseTo(pinnedTime, 9);
+    expect(cursorEvents[cursorEvents.length - 1]).toEqual({
+      idx: 8,
+      t: pinnedTime,
+      src: 'programmatic',
+    });
+
+    // Append 10 more samples -> shifted = 8 - 10 = -2 < 0 -> cursor cleared & callback receives null
+    const batch10 = new Float64Array(10 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    for (let i = 0; i < 10; i += 1) {
+      batch10[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.t] = (112 + i) * 0.01;
+      batch10[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.loads] = 2120 + i;
+    }
+    series.appendBatch(batch10, 10);
+    renderer.render();
+    expect(renderer.getCursorIndex()).toBeNull();
+    expect(cursorEvents[cursorEvents.length - 1]).toEqual({
+      idx: null,
+      t: null,
+      src: 'programmatic',
+    });
+
+    // Pin cursor again, then clear series (epochGeneration changes) & refill before next render -> must clear with NO resurrection
+    renderer.setCursorIndex(30, true);
+    expect(renderer.getCursorIndex()).toBe(30);
+    series.clear();
+    series.appendBatch(fill.subarray(0, 40 * OSCILLOSCOPE_SAMPLE_STRIDE), 40);
+    renderer.render();
+    expect(renderer.getCursorIndex()).toBeNull();
+    expect(cursorEvents[cursorEvents.length - 1]).toEqual({
+      idx: null,
+      t: null,
+      src: 'programmatic',
+    });
+
+    // P3-1: CSS-scaled pointer hit (rect.width=320 vs cssWidth=640):
+    // Auto-follow window is max(1.0s, durB) = 1.0s; at normX=0.25 -> tRel=0.25s -> sample index 25
+    // (unscaled clientX would wrongly land near normX=0.087 -> sample index ~9).
+    renderer.attachInteraction(canvas);
+    const vp = renderer.getViewportSnapshot();
+    const targetCssX = vp.plotRect.x + vp.plotRect.width * 0.25;
+    const scaledClientX = 20 + targetCssX * (320 / 640);
+    for (const fn of listeners.get('pointerdown') ?? []) {
+      fn({ button: 0, clientX: scaledClientX, pointerId: 1, preventDefault: () => {} });
+    }
+    expect(renderer.getCursorIndex()).toBe(25);
+
+    renderer.dispose();
+  });
 });
 
 describe('FrictionCirclesRenderer WebGL2 lifecycle & breathing trail ring', () => {
@@ -703,11 +809,40 @@ describe('FrictionCirclesRenderer WebGL2 lifecycle & breathing trail ring', () =
       expect(Number.isFinite(corner.fMax)).toBe(true);
     }
 
-    // Repeated render() while unchanged does not increment uploadCount
+    // Repeated render() while unchanged does not increment uploadCount and performs 0 bufferSubData calls (P2-6)
     const uploadsBefore = renderer.getPerfStats().uploadCount;
+    mock.bufferSubDataCalls = 0;
+    mock.bufferSubDataBytes = 0;
     renderer.render();
     renderer.render();
     expect(renderer.getPerfStats().uploadCount).toBe(uploadsBefore);
+    expect(mock.bufferSubDataCalls).toBe(0);
+    expect(mock.bufferSubDataBytes).toBe(0);
+
+    // P3-3: invalid status codes return null instead of silently masking as 'NORMAL',
+    // and inferFrictionTireState safely falls through to physics-based derivation.
+    expect(tireStatusCodeToFrictionState(0)).toBe('NORMAL');
+    expect(tireStatusCodeToFrictionState(4)).toBe('SLIDE');
+    expect(tireStatusCodeToFrictionState(-1)).toBeNull();
+    expect(tireStatusCodeToFrictionState(99)).toBeNull();
+    expect(tireStatusCodeToFrictionState(Number.NaN)).toBeNull();
+    expect(tireStatusCodeToFrictionState(1.5)).toBeNull();
+    expect(
+      inferFrictionTireState({
+        statusCode: 99,
+        loadN: 0,
+        fMax: 0,
+        usage: 0,
+      }),
+    ).toBe('AIR');
+    expect(
+      inferFrictionTireState({
+        statusCode: -1,
+        loadN: 2000,
+        fMax: 3000,
+        usage: 0.95,
+      }),
+    ).toBe('SLIDE');
 
     // updateFromSample with NaN fields also yields finite state
     renderer.updateFromSample({

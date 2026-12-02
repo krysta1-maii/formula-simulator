@@ -113,8 +113,18 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function tireStatusCodeToFrictionState(code: number): FrictionTireState {
-  switch (Math.trunc(code)) {
+/**
+ * Maps Contract §4.3 tire status integer codes (`0..4`) to `FrictionTireState`.
+ * Returns `null` for unrecognized, non-finite, or non-integer codes instead of
+ * silently masking them as `'NORMAL'`.
+ */
+export function tireStatusCodeToFrictionState(code: number): FrictionTireState | null {
+  if (!Number.isFinite(code)) return null;
+  const intCode = Math.trunc(code);
+  if (intCode !== code) return null;
+  switch (intCode) {
+    case 0:
+      return 'NORMAL';
     case 1:
       return 'AIR';
     case 2:
@@ -124,8 +134,47 @@ export function tireStatusCodeToFrictionState(code: number): FrictionTireState {
     case 4:
       return 'SLIDE';
     default:
-      return 'NORMAL';
+      return null;
   }
+}
+
+function inferFrictionTireStateScalar(
+  state: FrictionTireState | undefined,
+  statusCode: number | undefined,
+  loadN: number | undefined,
+  fMax: number,
+  usage: number,
+  isLocked: boolean,
+  wheelSpeedKph: number | undefined,
+  carSpeedKph: number | undefined,
+): FrictionTireState {
+  if (state) return state;
+  if (statusCode !== undefined && Number.isFinite(statusCode)) {
+    const mapped = tireStatusCodeToFrictionState(statusCode);
+    if (mapped !== null) return mapped;
+  }
+  if ((loadN !== undefined && loadN <= 1.0) || fMax <= 1.0) {
+    return 'AIR';
+  }
+  if (isLocked) return 'LOCK';
+  if (
+    wheelSpeedKph !== undefined
+    && carSpeedKph !== undefined
+    && carSpeedKph > 8
+    && wheelSpeedKph < carSpeedKph * 0.25
+  ) {
+    return 'LOCK';
+  }
+  if (
+    wheelSpeedKph !== undefined
+    && carSpeedKph !== undefined
+    && wheelSpeedKph > Math.max(15, carSpeedKph * 1.25)
+    && usage >= 0.85
+  ) {
+    return 'SPIN';
+  }
+  if (usage >= 0.92) return 'SLIDE';
+  return 'NORMAL';
 }
 
 export function inferFrictionTireState(params: {
@@ -138,32 +187,16 @@ export function inferFrictionTireState(params: {
   wheelSpeedKph?: number | undefined;
   carSpeedKph?: number | undefined;
 }): FrictionTireState {
-  if (params.state) return params.state;
-  if (params.statusCode !== undefined && Number.isFinite(params.statusCode)) {
-    return tireStatusCodeToFrictionState(params.statusCode);
-  }
-  if ((params.loadN !== undefined && params.loadN <= 1.0) || params.fMax <= 1.0) {
-    return 'AIR';
-  }
-  if (params.isLocked) return 'LOCK';
-  if (
-    params.wheelSpeedKph !== undefined
-    && params.carSpeedKph !== undefined
-    && params.carSpeedKph > 8
-    && params.wheelSpeedKph < params.carSpeedKph * 0.25
-  ) {
-    return 'LOCK';
-  }
-  if (
-    params.wheelSpeedKph !== undefined
-    && params.carSpeedKph !== undefined
-    && params.wheelSpeedKph > Math.max(15, params.carSpeedKph * 1.25)
-    && params.usage >= 0.85
-  ) {
-    return 'SPIN';
-  }
-  if (params.usage >= 0.92) return 'SLIDE';
-  return 'NORMAL';
+  return inferFrictionTireStateScalar(
+    params.state,
+    params.statusCode,
+    params.loadN,
+    params.fMax,
+    params.usage,
+    Boolean(params.isLocked),
+    params.wheelSpeedKph,
+    params.carSpeedKph,
+  );
 }
 
 const FLAT_VERT_SRC = `#version 300 es
@@ -341,6 +374,8 @@ export class FrictionCirclesRenderer {
   private readonly triScratch: Float32Array;
   private readonly lineScratch: Float32Array;
   private readonly dashedLineScratch: Float32Array;
+  private readonly dashVertOffset: number;
+  private readonly dashByteOffset: number;
   private readonly dotScratch: Float32Array;
   private readonly cosTable: Float32Array;
   private readonly sinTable: Float32Array;
@@ -374,6 +409,8 @@ export class FrictionCirclesRenderer {
     this.triScratch = new Float32Array(MAX_TRI_VERTS * 6);
     this.lineScratch = new Float32Array(lineMaxVerts * 6);
     this.dashedLineScratch = new Float32Array(4 * CIRCLE_SEGMENTS * 2 * 6);
+    this.dashVertOffset = lineMaxVerts;
+    this.dashByteOffset = this.lineScratch.byteLength;
     this.dotScratch = new Float32Array(MAX_DOT_VERTS * 6);
 
     this.cosTable = new Float32Array(CIRCLE_SEGMENTS + 1);
@@ -535,7 +572,7 @@ export class FrictionCirclesRenderer {
 
     [this.triVbo, this.triVao] = setupVboVao(this.triScratch.byteLength);
     [this.lineVbo, this.lineVao] = setupVboVao(
-      Math.max(this.lineScratch.byteLength, this.dashedLineScratch.byteLength),
+      this.lineScratch.byteLength + this.dashedLineScratch.byteLength,
     );
     [this.dotVbo, this.dotVao] = setupVboVao(this.dotScratch.byteLength);
 
@@ -642,14 +679,16 @@ export class FrictionCirclesRenderer {
       const usage = inp.usage !== undefined && Number.isFinite(inp.usage)
         ? clamp(inp.usage, 0, 1.5)
         : (fMax > 1e-6 ? Math.hypot(fx, fy) / fMax : 0);
-      const state = inferFrictionTireState({
-        state: inp.state,
-        statusCode: inp.statusCode,
-        loadN: inp.loadN,
+      const state = inferFrictionTireStateScalar(
+        inp.state,
+        inp.statusCode,
+        inp.loadN,
         fMax,
         usage,
-        wheelSpeedKph: inp.wheelSpeedKph,
-      });
+        false,
+        inp.wheelSpeedKph,
+        undefined,
+      );
 
       const target = this.corners[i]!;
       target.fx = fx;
@@ -701,14 +740,16 @@ export class FrictionCirclesRenderer {
       const loadN = Number.isFinite(rawLoad) ? rawLoad : 0;
       const wSpd = Number.isFinite(rawWSpd) ? rawWSpd : 0;
       const isLocked = sample.lockWheel === FRICTION_CORNER_KEYS[i];
-      const state = inferFrictionTireState({
+      const state = inferFrictionTireStateScalar(
+        undefined,
+        undefined,
         loadN,
         fMax,
         usage,
         isLocked,
-        wheelSpeedKph: wSpd,
-        carSpeedKph: safeCarSpd,
-      });
+        wSpd,
+        safeCarSpd,
+      );
 
       const target = this.corners[i]!;
       target.fx = fx;
@@ -783,14 +824,16 @@ export class FrictionCirclesRenderer {
           : (fMax > 1e-6 ? clamp(Math.hypot(fx, fy) / fMax, 0, 1.5) : 0);
         const loadN = Number.isFinite(rawLoad) ? rawLoad : 0;
         const wSpd = Number.isFinite(rawWSpd) ? rawWSpd : 0;
-        const state = inferFrictionTireState({
+        const state = inferFrictionTireStateScalar(
+          undefined,
+          undefined,
           loadN,
           fMax,
           usage,
-          isLocked: lockWheel === FRICTION_CORNER_KEYS[c],
-          wheelSpeedKph: wSpd,
-          carSpeedKph: carSpd,
-        });
+          lockWheel === FRICTION_CORNER_KEYS[c],
+          wSpd,
+          carSpd,
+        );
 
         this.pushTrailPoint(c as 0 | 1 | 2 | 3, fx, fy, fMax, state, t);
         if (isLast) {
@@ -1022,22 +1065,28 @@ export class FrictionCirclesRenderer {
         gl.drawArrays(gl.TRIANGLES, 0, triVerts);
       }
 
-      // 2. Dashed outer reference rings
-      if (dashVerts > 0) {
+      // 2. Dashed outer reference rings & 3. Solid rings, crosshairs, dividers & fading trails
+      // Partitioned in lineVbo: solid at [0 .. lineVerts), dashed at [dashVertOffset .. dashVertOffset + dashVerts)
+      // so static frames execute 0 bufferSubData calls.
+      if (dashVerts > 0 || lineVerts > 0) {
         gl.bindVertexArray(this.lineVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVbo);
-        gl.uniform3f(this.flatDashLoc, 3.0, 3.0, 1.0);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, dashBuf.subarray(0, dashVerts * 6));
-        gl.drawArrays(gl.LINES, 0, dashVerts);
-        gl.uniform3f(this.flatDashLoc, 0, 0, 0);
-      }
-
-      // 3. Solid rings, crosshairs, dividers & fading trails
-      if (lineVerts > 0) {
-        gl.bindVertexArray(this.lineVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVbo);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, lineBuf.subarray(0, lineVerts * 6));
-        gl.drawArrays(gl.LINES, 0, lineVerts);
+        if (needUpload) {
+          if (dashVerts > 0) {
+            gl.bufferSubData(gl.ARRAY_BUFFER, this.dashByteOffset, dashBuf.subarray(0, dashVerts * 6));
+          }
+          if (lineVerts > 0) {
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, lineBuf.subarray(0, lineVerts * 6));
+          }
+        }
+        if (dashVerts > 0) {
+          gl.uniform3f(this.flatDashLoc, 3.0, 3.0, 1.0);
+          gl.drawArrays(gl.LINES, this.dashVertOffset, dashVerts);
+          gl.uniform3f(this.flatDashLoc, 0, 0, 0);
+        }
+        if (lineVerts > 0) {
+          gl.drawArrays(gl.LINES, 0, lineVerts);
+        }
       }
 
       // 4. Tip dots

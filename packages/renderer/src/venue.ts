@@ -1121,7 +1121,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
             writeTRS(m, i, cx, 0.032 + roadY, cz, qxx, 0, qzz, SQRT_HALF, 1, shaftLen, 1);
             writeTRS(m, 4 + i, cx + dx * shaftLen, 0.032 + roadY, cz + dz * shaftLen, qxx, 0, qzz, SQRT_HALF, 1, 1, 1);
             const status = core[O_STATUS + i]!;
-            const sat = core[O_USAGE + i]! >= 0.85 || status === 2 || status === 3;
+            const sat = core[O_USAGE + i]! >= 0.85 || status === 2 || status === 3 || status === 4;
             for (let k = 0; k < 2; k += 1) {
               const idx = i + 4 * k;
               if (sat) {
@@ -1253,6 +1253,10 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         if (lifecycle && lifecycle.disposeResource(r)) return;
         r.dispose();
       };
+      loads.mesh.dispose();
+      tires.mesh.dispose();
+      cg.mesh.dispose();
+      aero.mesh.dispose();
       for (const g of ownedGeometries) disposeOne(g);
       for (const m of ownedMaterials) disposeOne(m);
       ownedGeometries.length = 0;

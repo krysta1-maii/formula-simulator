@@ -63,6 +63,7 @@ const _bankQuat = new THREE.Quaternion();
 const _carWorldTmp = new THREE.Vector3();
 const _projWorldVec = new THREE.Vector3();
 const _projRoadVec = new THREE.Vector3();
+const EMPTY_FLOAT64 = new Float64Array(0);
 
 function readVec3Into(src: Vec3Like, target: THREE.Vector3): boolean {
   let x: number;
@@ -621,6 +622,8 @@ export class RendererEngine {
   private fx: FxControllerHandle | null = null;
 
   private backendSwitchLock: Promise<void> = Promise.resolve();
+  private pendingBackendOps = 0;
+  private inFlightRender: Promise<void> | null = null;
   private contextLost = false;
   private contextRecovering = false;
   private contextRecoveryCount = 0;
@@ -629,6 +632,25 @@ export class RendererEngine {
   private recoveringFromRenderer: any = null;
   private pendingRecovery: Promise<void> | null = null;
   private rendererRecoveryCleanup: (() => void) | null = null;
+  private sceneStructureListenerCleanup: (() => void) | null = null;
+  private drawCallsDirty = true;
+  private cachedMainSceneDrawCalls = 0;
+  private cachedShadowDrawCalls = 0;
+  private lastFxActiveDrawCalls = -1;
+  private lastShadowMapEnabled: boolean | null = null;
+  private readonly carPosePosScratch: [number, number, number] = [0, 0, 0];
+  private readonly carPoseRoadQuatScratch: [number, number, number, number] = [0, 0, 0, 1];
+  private readonly contactShadowOptsScratch: {
+    extension: Float64Array | null;
+    spec: SpecV3 | null;
+    steerRad: number;
+  } = { extension: null, spec: null, steerRad: 0 };
+  private readonly fxFrameInputScratch: {
+    frameSeq: number;
+    simTime: number;
+    core: Float64Array;
+    extension: Float64Array;
+  } = { frameSeq: 0, simTime: 0, core: EMPTY_FLOAT64, extension: EMPTY_FLOAT64 };
   private lastFrameSeq: number | null = null;
   private lastSimTime: number | null = null;
   private lastStats: RenderFrameStats;
@@ -698,6 +720,7 @@ export class RendererEngine {
     };
 
     this.attachRendererRecoveryHandlers(this.renderer, this.activeBackend);
+    this.attachSceneStructureListeners();
   }
 
   static async create(options: RendererEngineCreateOptions): Promise<RendererEngine> {
@@ -1358,17 +1381,73 @@ export class RendererEngine {
     }
     if (modules.postProcessing !== undefined) {
       this.postProcessing = modules.postProcessing ?? null;
+      this.postProcessing?.setSize(this.width, this.height, this.baseDpr, {
+        skipRendererResize: true,
+      });
       this.postProcessing?.setQualityPreset(this.qualityPreset);
-      this.postProcessing?.setSize(
-        this.width,
-        this.height,
-        Math.min(this.baseDpr, getQualityDprCap(this.qualityPreset)),
-      );
+    }
+    this.markSceneStructureDirty(true);
+  }
+
+  private markSceneStructureDirty(syncMaterials = false): void {
+    this.drawCallsDirty = true;
+    if (syncMaterials) {
+      this.postProcessing?.markMaterialsDirty?.();
+    }
+  }
+
+  private attachSceneStructureListeners(): void {
+    const onChildAdded = (): void => {
+      this.markSceneStructureDirty(true);
+    };
+    const onChildRemoved = (): void => {
+      this.drawCallsDirty = true;
+    };
+    const targets: any[] = [];
+    for (const node of [this.scene, this.roadGroup]) {
+      if (node && typeof node.addEventListener === 'function' && typeof node.removeEventListener === 'function') {
+        node.addEventListener('childadded', onChildAdded);
+        node.addEventListener('childremoved', onChildRemoved);
+        targets.push(node);
+      }
+    }
+    this.sceneStructureListenerCleanup = () => {
+      for (const node of targets) {
+        try {
+          node.removeEventListener('childadded', onChildAdded);
+          node.removeEventListener('childremoved', onChildRemoved);
+        } catch {
+          // Best-effort cleanup.
+        }
+      }
+    };
+  }
+
+  private refreshDrawCallCountsIfDirty(): void {
+    const shadowEnabled = this.renderer?.shadowMap ? this.renderer.shadowMap.enabled !== false : true;
+    if (shadowEnabled !== this.lastShadowMapEnabled) {
+      this.lastShadowMapEnabled = shadowEnabled;
+      this.drawCallsDirty = true;
+    }
+    if (!this.drawCallsDirty) return;
+    this.cachedMainSceneDrawCalls = countVisibleDrawCalls(this.scene);
+    this.cachedShadowDrawCalls = countShadowDrawCalls(this.scene, this.sceneLights, this.renderer);
+    this.drawCallsDirty = false;
+  }
+
+  private async waitForBackendReady(): Promise<void> {
+    while (this.pendingRecovery || this.pendingBackendOps > 0) {
+      const pending = this.pendingRecovery ?? this.backendSwitchLock;
+      await pending.catch(() => {});
+      if (this.disposed) {
+        throw new Error('RendererEngine is disposed');
+      }
     }
   }
 
   private async runSerialized<T>(fn: () => Promise<T>): Promise<T> {
     const prev = this.backendSwitchLock;
+    this.pendingBackendOps += 1;
     let release!: () => void;
     this.backendSwitchLock = new Promise<void>((resolve) => {
       release = resolve;
@@ -1377,6 +1456,7 @@ export class RendererEngine {
     try {
       return await fn();
     } finally {
+      this.pendingBackendOps -= 1;
       release();
     }
   }
@@ -1616,6 +1696,13 @@ export class RendererEngine {
     const prevBackend = this.activeBackend;
     const hadPostProcessing = Boolean(this.postProcessing);
 
+    if (this.inFlightRender) {
+      await this.inFlightRender.catch(() => {});
+      if (this.disposed) {
+        throw new Error('RendererEngine is disposed');
+      }
+    }
+
     if (this.postProcessing) {
       this.postProcessing.dispose();
       this.postProcessing = null;
@@ -1692,6 +1779,7 @@ export class RendererEngine {
         this.contextLost = false;
         this.attachRendererRecoveryHandlers(nextRenderer, nextBackend);
         this.syncKeyLightShadow(this.currentConfig.condition.venue, this.lastCarWorld);
+        this.markSceneStructureDirty(true);
       } catch (mountErr) {
         this.detachRendererRecoveryHandlers(nextRenderer);
         try { nextPost?.dispose(); } catch { /* ignore */ }
@@ -1807,10 +1895,15 @@ export class RendererEngine {
   setQualityPreset(preset: QualityPreset): void {
     if (this.disposed) return;
     this.qualityPreset = preset;
+    this.markSceneStructureDirty(true);
     const dpr = Math.min(this.baseDpr, getQualityDprCap(preset));
     this.renderer?.setPixelRatio?.(dpr);
-    this.postProcessing?.setQualityPreset(preset);
-    this.postProcessing?.setSize(this.width, this.height, dpr);
+    if (this.postProcessing) {
+      this.postProcessing.setQualityPreset(preset);
+      this.postProcessing.setSize(this.width, this.height, this.baseDpr, {
+        skipRendererResize: true,
+      });
+    }
   }
 
   resize(width: number, height: number, dpr = this.baseDpr): void {
@@ -1822,7 +1915,9 @@ export class RendererEngine {
     this.renderer?.setPixelRatio?.(effectiveDpr);
     this.renderer?.setSize?.(this.width, this.height, true);
     this.cameraController.setViewportSize(this.width, this.height);
-    this.postProcessing?.setSize(this.width, this.height, effectiveDpr);
+    this.postProcessing?.setSize(this.width, this.height, this.baseDpr, {
+      skipRendererResize: true,
+    });
   }
 
   private syncVenueEnvironment(venue: Venue): void {
@@ -1853,6 +1948,7 @@ export class RendererEngine {
     this.syncVenueEnvironment(config.condition.venue);
     this.syncKeyLightShadow(config.condition.venue, this.lastCarWorld);
     this.applyView(config.view);
+    this.markSceneStructureDirty(true);
   }
 
   applyView(view: ViewV3): void {
@@ -1870,6 +1966,7 @@ export class RendererEngine {
     if (this.materials && this.fx) {
       this.materials.setBrakeGlowHook(this.fx.getBrakeGlowHook());
     }
+    this.markSceneStructureDirty(true);
   }
 
   async renderFrame(
@@ -1881,12 +1978,7 @@ export class RendererEngine {
       throw new Error('RendererEngine is disposed');
     }
 
-    if (this.pendingRecovery) {
-      await this.pendingRecovery;
-      if (this.disposed) {
-        throw new Error('RendererEngine is disposed');
-      }
-    }
+    await this.waitForBackendReady();
 
     this.currentConfig = config;
     if (this.contextLost || this.contextRecovering || !this.renderer) {
@@ -1930,6 +2022,7 @@ export class RendererEngine {
       this.appliedVenue = config.condition.venue;
       this.venue?.applyVenue(config.condition.venue);
       this.syncVenueEnvironment(config.condition.venue);
+      this.markSceneStructureDirty(true);
     }
     this.cameraController.setVenue(config.condition.venue);
     this.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
@@ -1955,16 +2048,15 @@ export class RendererEngine {
       this.lastFrameSeq = Number.isFinite(seq) ? seq : this.lastFrameSeq;
 
       this.car?.applyFrame(core, extension, config);
-      this.venue?.applyVenue(config.condition.venue);
       this.venue?.applyFrame(core, extension, config.spec);
       const steerRad = Number.isFinite(config?.input?.steerDeg)
         ? config.input.steerDeg * DEG_TO_RAD
         : 0;
-      this.postProcessing?.updateContactShadows(core, config.view, config.condition.venue, {
-        extension,
-        spec: config.spec,
-        steerRad,
-      });
+      const csOpts = this.contactShadowOptsScratch;
+      csOpts.extension = extension;
+      csOpts.spec = config.spec;
+      csOpts.steerRad = steerRad;
+      this.postProcessing?.updateContactShadows(core, config.view, config.condition.venue, csOpts);
 
       const bpOff = CORE_FRAME_OFFSETS.body_pos;
       const bqOff = CORE_FRAME_OFFSETS.body_quat;
@@ -1996,10 +2088,17 @@ export class RendererEngine {
       this.lastCarWorld.copy(_carWorldTmp);
 
       const rq = this.roadGroup.quaternion;
+      this.carPosePosScratch[0] = _carWorldTmp.x;
+      this.carPosePosScratch[1] = _carWorldTmp.y;
+      this.carPosePosScratch[2] = _carWorldTmp.z;
+      this.carPoseRoadQuatScratch[0] = rq.x;
+      this.carPoseRoadQuatScratch[1] = rq.y;
+      this.carPoseRoadQuatScratch[2] = rq.z;
+      this.carPoseRoadQuatScratch[3] = rq.w;
       this.cameraController.setCarPose(
-        [_carWorldTmp.x, _carWorldTmp.y, _carWorldTmp.z],
+        this.carPosePosScratch,
         yaw,
-        [rq.x, rq.y, rq.z, rq.w],
+        this.carPoseRoadQuatScratch,
       );
       return true;
     };
@@ -2008,13 +2107,13 @@ export class RendererEngine {
       if ('read' in frame && typeof frame.read === 'function') {
         frame.read((core, extension) => {
           const valid = applyPayload(core, extension, frame.frameSeq, frame.simTime);
-          if (valid) {
-            this.fx?.update(
-              { frameSeq: frame.frameSeq, simTime: frame.simTime, core, extension },
-              dtS,
-              config,
-              this.car?.fxAnchors,
-            );
+          if (valid && this.fx) {
+            const fxInput = this.fxFrameInputScratch;
+            fxInput.frameSeq = frame.frameSeq;
+            fxInput.simTime = frame.simTime;
+            fxInput.core = core;
+            fxInput.extension = extension;
+            this.fx.update(fxInput, dtS, config, this.car?.fxAnchors);
           }
         });
       } else {
@@ -2029,6 +2128,16 @@ export class RendererEngine {
           this.fx?.update(snapshot, dtS, config, this.car?.fxAnchors);
         }
       }
+    }
+
+    const fxActiveDraws = this.fx
+      ? (typeof this.fx.getActiveDrawCalls === 'function'
+          ? this.fx.getActiveDrawCalls()
+          : this.fx.getStats().activeDrawCalls)
+      : 0;
+    if (fxActiveDraws !== this.lastFxActiveDrawCalls) {
+      this.lastFxActiveDrawCalls = fxActiveDraws;
+      this.drawCallsDirty = true;
     }
 
     this.syncKeyLightShadow(config.condition.venue, this.lastCarWorld);
@@ -2053,8 +2162,9 @@ export class RendererEngine {
     const timing = this.postProcessing?.getTimingStats();
     const postInfoRender = this.renderer?.info?.render;
 
-    const mainSceneDrawCalls = this.getVisibleDrawCallCount();
-    const shadowDrawCalls = this.getShadowDrawCallCount();
+    this.refreshDrawCallCountsIfDirty();
+    const mainSceneDrawCalls = this.cachedMainSceneDrawCalls;
+    const shadowDrawCalls = this.cachedShadowDrawCalls;
     const postProcessingPasses = this.postProcessing?.getPassCount?.() ?? 0;
 
     let singleFrameDrawCalls: number;
@@ -2109,12 +2219,23 @@ export class RendererEngine {
     if (this.disposed || this.contextLost || this.contextRecovering || !this.renderer) {
       return;
     }
-    if (this.postProcessing) {
-      await this.postProcessing.render(this.scene, this.cameraController.camera);
-    } else if (typeof this.renderer?.renderAsync === 'function') {
-      await this.renderer.renderAsync(this.scene, this.cameraController.camera);
-    } else if (typeof this.renderer?.render === 'function') {
-      this.renderer.render(this.scene, this.cameraController.camera);
+    const submit = async (): Promise<void> => {
+      if (this.postProcessing) {
+        await this.postProcessing.render(this.scene, this.cameraController.camera);
+      } else if (typeof this.renderer?.renderAsync === 'function') {
+        await this.renderer.renderAsync(this.scene, this.cameraController.camera);
+      } else if (typeof this.renderer?.render === 'function') {
+        this.renderer.render(this.scene, this.cameraController.camera);
+      }
+    };
+    const task = submit();
+    this.inFlightRender = task;
+    try {
+      await task;
+    } finally {
+      if (this.inFlightRender === task) {
+        this.inFlightRender = null;
+      }
     }
   }
 
@@ -2153,6 +2274,7 @@ export class RendererEngine {
     if (this.disposed) {
       throw new Error('RendererEngine is disposed');
     }
+    await this.waitForBackendReady();
     const source = this.getCanvas();
     if (!source) {
       throw new Error('Renderer canvas is unavailable');
@@ -2163,12 +2285,13 @@ export class RendererEngine {
         throw new Error('RendererEngine is disposed');
       }
     }
+    const activeSource = this.getCanvas() ?? source;
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
       throw new Error('Cannot capture frame canvas: document.createElement is unavailable');
     }
     const effectiveDpr = Math.min(this.baseDpr, getQualityDprCap(this.qualityPreset));
-    const srcW = Math.max(1, Number(source.width) || Math.round(this.width * effectiveDpr));
-    const srcH = Math.max(1, Number(source.height) || Math.round(this.height * effectiveDpr));
+    const srcW = Math.max(1, Number(activeSource.width) || Math.round(this.width * effectiveDpr));
+    const srcH = Math.max(1, Number(activeSource.height) || Math.round(this.height * effectiveDpr));
     const dstW = Math.max(1, Math.round(options?.width ?? srcW));
     const dstH = Math.max(1, Math.round(options?.height ?? srcH));
 
@@ -2179,7 +2302,7 @@ export class RendererEngine {
     if (!ctx) {
       throw new Error('Cannot capture frame canvas: 2D context is unavailable');
     }
-    ctx.drawImage(source, 0, 0, dstW, dstH);
+    ctx.drawImage(activeSource, 0, 0, dstW, dstH);
     return target;
   }
 
@@ -2194,6 +2317,7 @@ export class RendererEngine {
     if (this.disposed) {
       throw new Error('RendererEngine is disposed');
     }
+    await this.waitForBackendReady();
     const source = this.getCanvas();
     if (!source) {
       throw new Error('Renderer canvas is unavailable');
@@ -2213,7 +2337,7 @@ export class RendererEngine {
         throw new Error('RendererEngine is disposed');
       }
     }
-    return RendererEngine.canvasToBlob(source, mimeType, quality);
+    return RendererEngine.canvasToBlob(this.getCanvas() ?? source, mimeType, quality);
   }
 
   getStats(): RenderFrameStats {
@@ -2231,6 +2355,11 @@ export class RendererEngine {
     if (this.disposed) return;
     this.disposed = true;
     this.detachRendererRecoveryHandlers(this.renderer);
+    if (this.sceneStructureListenerCleanup) {
+      this.sceneStructureListenerCleanup();
+      this.sceneStructureListenerCleanup = null;
+    }
+    this.inFlightRender = null;
     this.contextLost = false;
     this.contextRecovering = false;
     this.recoveringFromRenderer = null;

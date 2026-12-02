@@ -38,7 +38,7 @@ export const ARB_FORCE_FULL_N = 1400;
 export const TORSION_REF_RATIO_FRONT = 12.0337;
 export const TORSION_REF_RATIO_REAR = 9.1791;
 
-const GRAVITY = 9.81;
+const GRAVITY = 9.80665;
 const DEFAULT_DRY_MASS_KG = 798;
 const DEFAULT_ARB_STIFFNESS = 60;
 

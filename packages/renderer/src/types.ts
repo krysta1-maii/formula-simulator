@@ -398,12 +398,18 @@ export interface ContactShadowUpdateOptions {
   readonly steerRad?: number;
 }
 
+export interface PostProcessingSizeOptions {
+  readonly updateStyle?: boolean;
+  readonly skipRendererResize?: boolean;
+}
+
 export interface PostProcessingHandle {
   readonly preset: QualityPreset;
   setQualityPreset(preset: QualityPreset): void;
-  setSize(width: number, height: number, dpr: number): void;
+  setSize(width: number, height: number, dpr: number, options?: PostProcessingSizeOptions): void;
   setVenue?(venue: Venue): void;
   updateDims?(spec: SpecV3): void;
+  markMaterialsDirty?(): void;
   updateContactShadows(
     core: Float64Array,
     view: ViewV3,
@@ -446,6 +452,7 @@ export interface FxControllerHandle {
   ): void;
   reset(): void;
   getActivePassCount(): number;
+  getActiveDrawCalls?(): number;
   getStats(): FxStats;
   dispose(): void;
 }

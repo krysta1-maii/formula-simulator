@@ -47,6 +47,7 @@ import type {
   ContactShadowUpdateOptions,
   LifecycleTrackerLike,
   PostProcessingHandle,
+  PostProcessingSizeOptions,
   PostProcessingTimingStats,
 } from './types';
 
@@ -298,6 +299,13 @@ export interface WheelContactShadowState {
   readonly liftM: number;
 }
 
+export interface MutableWheelContactShadowState {
+  opacity: number;
+  scaleX: number;
+  scaleZ: number;
+  liftM: number;
+}
+
 export interface CreatePostProcessingOptions {
   readonly renderer: any;
   readonly scene: any;
@@ -337,15 +345,15 @@ export function computeWheelContactShadow(
   contactY: number,
   wheelRadiusM = 0.36,
   tireWidthM = 0.35,
+  out: MutableWheelContactShadowState = { opacity: 0, scaleX: 0, scaleZ: 0, liftM: 0 },
 ): WheelContactShadowState {
   const radiusScale = wheelRadiusM > 0.05 && Number.isFinite(wheelRadiusM) ? wheelRadiusM / 0.36 : 1.0;
   if (!Number.isFinite(normalLoadN) || normalLoadN <= 1e-3) {
-    return {
-      opacity: 0,
-      scaleX: 0.56 * radiusScale,
-      scaleZ: Math.max(0.24, tireWidthM * 1.45),
-      liftM: Math.max(0, wheelY - contactY - wheelRadiusM),
-    };
+    out.opacity = 0;
+    out.scaleX = 0.56 * radiusScale;
+    out.scaleZ = Math.max(0.24, tireWidthM * 1.45);
+    out.liftM = Math.max(0, wheelY - contactY - wheelRadiusM);
+    return out;
   }
   const loadRatio = Math.min(1, Math.max(0, normalLoadN / 1800));
   const loadFactor = Math.pow(loadRatio, 0.55);
@@ -355,12 +363,11 @@ export function computeWheelContactShadow(
   const liftFactor = Math.exp(-rawLift * 22);
   const opacity = 0.68 * loadFactor * liftFactor;
   const spread = 1 + Math.min(0.35, rawLift * 2.5);
-  return {
-    opacity: opacity < 1e-4 ? 0 : opacity,
-    scaleX: 0.58 * radiusScale * spread,
-    scaleZ: Math.max(0.24, tireWidthM * 1.45) * spread,
-    liftM: rawLift,
-  };
+  out.opacity = opacity < 1e-4 ? 0 : opacity;
+  out.scaleX = 0.58 * radiusScale * spread;
+  out.scaleZ = Math.max(0.24, tireWidthM * 1.45) * spread;
+  out.liftM = rawLift;
+  return out;
 }
 
 /**
@@ -535,6 +542,38 @@ export function createPostProcessingPipeline(
   const yawQuat = new Quaternion();
   const wheelYawQuat = new Quaternion();
   const upAxis = new Vector3(0, 1, 0);
+  const wheelShadowScratch: MutableWheelContactShadowState = {
+    opacity: 0,
+    scaleX: 0,
+    scaleZ: 0,
+    liftM: 0,
+  };
+
+  // Dirty-flag driven material MRT sync: steady-state frames avoid full scene.traverse().
+  let materialsDirty = true;
+  let listenedScene: any = null;
+  const onSceneChildAdded = (): void => {
+    materialsDirty = true;
+  };
+  const detachSceneListener = (): void => {
+    if (listenedScene && typeof listenedScene.removeEventListener === 'function') {
+      try {
+        listenedScene.removeEventListener('childadded', onSceneChildAdded);
+      } catch {
+        // Best-effort listener cleanup.
+      }
+    }
+    listenedScene = null;
+  };
+  const attachSceneListener = (scene: any): void => {
+    if (listenedScene === scene) return;
+    detachSceneListener();
+    if (scene && typeof scene.addEventListener === 'function') {
+      scene.addEventListener('childadded', onSceneChildAdded);
+      listenedScene = scene;
+    }
+  };
+  attachSceneListener(currentScene);
 
   // Active post-processing pass objects
   interface BuiltPasses {
@@ -879,6 +918,7 @@ export function createPostProcessingPipeline(
     currentMrtKey = config.gtaoEnabled ? 'mrt1' : 'mrt0';
     const mrtChanged = lastBuiltGtaoEnabled !== null && lastBuiltGtaoEnabled !== config.gtaoEnabled;
     collectAndSyncSceneMaterials(scene, config.gtaoEnabled, mrtChanged);
+    materialsDirty = false;
     lastBuiltGtaoEnabled = config.gtaoEnabled;
 
     const trackedTargets: any[] = [];
@@ -1045,16 +1085,21 @@ export function createPostProcessingPipeline(
     trackPassResources(activePasses);
   }
 
-  function applyRendererSize(width: number, height: number, dpr: number): void {
+  function applyRendererSize(
+    width: number,
+    height: number,
+    dpr: number,
+    sizeOptions?: PostProcessingSizeOptions,
+  ): void {
     const safeW = Math.max(1, Math.round(width));
     const safeH = Math.max(1, Math.round(height));
     const cappedDpr = capDevicePixelRatio(dpr, currentPreset);
-    if (renderer) {
+    if (renderer && !sizeOptions?.skipRendererResize) {
       if (typeof renderer.setPixelRatio === 'function') {
         renderer.setPixelRatio(cappedDpr);
       }
       if (typeof renderer.setSize === 'function') {
-        renderer.setSize(safeW, safeH, false);
+        renderer.setSize(safeW, safeH, sizeOptions?.updateStyle ?? false);
       }
     }
     if (activePasses?.scenePass && typeof activePasses.scenePass.setSize === 'function') {
@@ -1106,12 +1151,22 @@ export function createPostProcessingPipeline(
       }
     },
 
-    setSize(width: number, height: number, dpr: number): void {
+    setSize(
+      width: number,
+      height: number,
+      dpr: number,
+      sizeOptions?: PostProcessingSizeOptions,
+    ): void {
       if (disposed) return;
       currentWidth = width;
       currentHeight = height;
       currentRawDpr = dpr;
-      applyRendererSize(width, height, dpr);
+      applyRendererSize(width, height, dpr, sizeOptions);
+    },
+
+    markMaterialsDirty(): void {
+      if (disposed) return;
+      materialsDirty = true;
     },
 
     setVenue(venue: Venue): void {
@@ -1205,6 +1260,7 @@ export function createPostProcessingPipeline(
           effectiveContactY,
           currentWheelRadiusM,
           tireWidth,
+          wheelShadowScratch,
         );
         contactShadowRig.alphaArray[i] = state.opacity;
 
@@ -1278,16 +1334,25 @@ export function createPostProcessingPipeline(
       if (scene !== currentScene || camera !== currentCamera) {
         currentScene = scene;
         currentCamera = camera;
+        attachSceneListener(scene);
         mountContactShadows(scene);
         buildPasses(currentPreset, scene, camera);
         applyRendererSize(currentWidth, currentHeight, currentRawDpr);
       } else if (!activePasses) {
+        attachSceneListener(scene);
         mountContactShadows(scene);
         buildPasses(currentPreset, scene, camera);
         applyRendererSize(currentWidth, currentHeight, currentRawDpr);
-      } else {
-        // Keep lazily added materials (e.g. FX toggled on) synced with current MRT mode.
+      } else if (materialsDirty) {
+        // Sync newly added or swapped materials (e.g. X-Ray / FX toggled on) with current MRT mode.
         collectAndSyncSceneMaterials(scene, activePasses.gtaoEnabled, false);
+        materialsDirty = false;
+      } else {
+        // O(1) check for lazily-created Three.js r180 internal background mesh material (zero traversal).
+        const bgMat = renderer?._background?.get?.(scene)?.backgroundMesh?.material;
+        if (bgMat && !materialPatches.has(bgMat)) {
+          syncMaterialMrtState(bgMat, activePasses.gtaoEnabled, false);
+        }
       }
 
       const t0 = performance.now();
@@ -1363,6 +1428,7 @@ export function createPostProcessingPipeline(
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      detachSceneListener();
       disposeBuiltPasses();
       restorePatchedMaterials();
       if (ownedBackdrop) {
@@ -1377,6 +1443,7 @@ export function createPostProcessingPipeline(
         mountedParent.remove(contactShadowRig.mesh);
       }
       mountedParent = null;
+      contactShadowRig.mesh.dispose();
       disposeOne(contactShadowRig.geometry);
       disposeOne(contactShadowRig.material);
     },

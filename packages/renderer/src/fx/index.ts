@@ -15,9 +15,9 @@ import type {
   LifecycleTrackerLike,
 } from '../types';
 import { BrakeGlowFx } from './brakeGlow';
-import { SkidSparksFx } from './skidSparks';
-import { TireMarksFx } from './tireMarks';
-import { AeroStreamlinesFx } from './aeroStreamlines';
+import { SkidSparksFx, type SkidSparksUpdateInput } from './skidSparks';
+import { TireMarksFx, type TireMarksUpdateInput } from './tireMarks';
+import { AeroStreamlinesFx, type AeroStreamlinesUpdateInput } from './aeroStreamlines';
 
 export * from './brakeGlow';
 export * from './skidSparks';
@@ -193,6 +193,9 @@ export class FxController implements FxControllerHandle {
   private readonly onBrakeGlowHookChange: ((hook: BrakeGlowHook | null) => void) | undefined;
   private readonly telemetry = createTelemetryScratch();
   private readonly glowIntensitiesScratch: [number, number, number, number] = [0, 0, 0, 0];
+  private readonly skidSparksInputScratch: SkidSparksUpdateInput;
+  private readonly tireMarksInputScratch: TireMarksUpdateInput;
+  private readonly aeroStreamlinesInputScratch: AeroStreamlinesUpdateInput;
   private lastSimTime: number | null = null;
   private lastFrameSeq: number | null = null;
   private disposed = false;
@@ -204,6 +207,48 @@ export class FxController implements FxControllerHandle {
     this.root = new Group();
     this.root.name = 'fx-root';
     this.onBrakeGlowHookChange = options.onBrakeGlowHookChange;
+
+    const t = this.telemetry;
+    this.skidSparksInputScratch = {
+      frameSeq: 0,
+      dtS: 0,
+      wheelbase: 3.4,
+      bodyPos: t.bodyPos,
+      bodyQuatWxyz: t.bodyQuatWxyz,
+      velRoad: t.velRoad,
+      rideHeightMm: t.rideHeightMm,
+      bumpF: t.bumpF,
+      anchors: undefined,
+    };
+    this.tireMarksInputScratch = {
+      frameSeq: 0,
+      dtS: 0,
+      venue: 'rig',
+      tireWidthF: 0.28,
+      tireWidthR: 0.375,
+      bodyQuatWxyz: t.bodyQuatWxyz,
+      wheelQuatWxyz: t.wheelQuatWxyz,
+      velRoad: t.velRoad,
+      wheelOmega: t.wheelOmega,
+      contactRoad: t.contactRoad,
+      tireUsage: t.tireUsage,
+      tireStatusCode: t.tireStatusCode,
+    };
+    this.aeroStreamlinesInputScratch = {
+      simTime: 0,
+      dtS: 0,
+      wheelbase: 3.4,
+      trackFront: 1.6,
+      trackRear: 1.51,
+      bodyPos: t.bodyPos,
+      bodyQuatWxyz: t.bodyQuatWxyz,
+      velRoad: t.velRoad,
+      aeroDownforceN: 0,
+      aeroDragN: 0,
+      aeroCopRoad: t.aeroCopRoad,
+      aeroFlapRad: t.aeroFlapRad,
+      anchors: undefined,
+    };
 
     const tracker = options.tracker ?? null;
     this.brakeGlow = new BrakeGlowFx(Boolean(initialView.showBrakeGlow), tracker);
@@ -297,52 +342,35 @@ export class FxController implements FxControllerHandle {
     }
 
     if (this.skidSparks.isEnabled) {
-      this.skidSparks.update({
-        frameSeq,
-        dtS: simDt,
-        wheelbase: config.spec.wheelbase,
-        bodyPos: t.bodyPos,
-        bodyQuatWxyz: t.bodyQuatWxyz,
-        velRoad: t.velRoad,
-        rideHeightMm: t.rideHeightMm,
-        bumpF: t.bumpF,
-        anchors,
-      });
+      const inp = this.skidSparksInputScratch;
+      inp.frameSeq = frameSeq;
+      inp.dtS = simDt;
+      inp.wheelbase = config.spec.wheelbase;
+      inp.anchors = anchors;
+      this.skidSparks.update(inp);
     }
 
     if (this.tireMarks.isEnabled) {
-      this.tireMarks.update({
-        frameSeq,
-        dtS: simDt,
-        venue: config.condition.venue,
-        tireWidthF: config.spec.tireWidthF,
-        tireWidthR: config.spec.tireWidthR,
-        bodyQuatWxyz: t.bodyQuatWxyz,
-        wheelQuatWxyz: t.wheelQuatWxyz,
-        velRoad: t.velRoad,
-        wheelOmega: t.wheelOmega,
-        contactRoad: t.contactRoad,
-        tireUsage: t.tireUsage,
-        tireStatusCode: t.tireStatusCode,
-      });
+      const inp = this.tireMarksInputScratch;
+      inp.frameSeq = frameSeq;
+      inp.dtS = simDt;
+      inp.venue = config.condition.venue;
+      inp.tireWidthF = config.spec.tireWidthF;
+      inp.tireWidthR = config.spec.tireWidthR;
+      this.tireMarks.update(inp);
     }
 
     if (this.aeroStreamlines.isEnabled) {
-      this.aeroStreamlines.update({
-        simTime,
-        dtS: simDt,
-        wheelbase: config.spec.wheelbase,
-        trackFront: config.spec.trackFront,
-        trackRear: config.spec.trackRear,
-        bodyPos: t.bodyPos,
-        bodyQuatWxyz: t.bodyQuatWxyz,
-        velRoad: t.velRoad,
-        aeroDownforceN: t.aeroDownforceN,
-        aeroDragN: t.aeroDragN,
-        aeroCopRoad: t.aeroCopRoad,
-        aeroFlapRad: t.aeroFlapRad,
-        anchors,
-      });
+      const inp = this.aeroStreamlinesInputScratch;
+      inp.simTime = simTime;
+      inp.dtS = simDt;
+      inp.wheelbase = config.spec.wheelbase;
+      inp.trackFront = config.spec.trackFront;
+      inp.trackRear = config.spec.trackRear;
+      inp.aeroDownforceN = t.aeroDownforceN;
+      inp.aeroDragN = t.aeroDragN;
+      inp.anchors = anchors;
+      this.aeroStreamlines.update(inp);
     }
   }
 

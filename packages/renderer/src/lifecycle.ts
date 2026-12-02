@@ -198,6 +198,9 @@ export class LifecycleTracker implements LifecycleTrackerLike {
     } finally {
       this.inFlight.delete(resource);
       this.active.delete(resource);
+      if (resource != null && typeof resource === 'object') {
+        this.disposedDirect.add(resource);
+      }
       this.totalDisposedCount += 1;
     }
     return true;
@@ -301,6 +304,9 @@ export class LifecycleTracker implements LifecycleTrackerLike {
       } finally {
         this.inFlight.delete(resource);
         this.active.delete(resource);
+        if (resource != null && typeof resource === 'object') {
+          this.disposedDirect.add(resource);
+        }
         this.totalDisposedCount += 1;
       }
     }

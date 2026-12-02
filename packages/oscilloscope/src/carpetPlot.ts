@@ -310,7 +310,8 @@ const DEFAULT_BG: readonly [number, number, number, number] = Object.freeze([
 ]);
 
 const MAX_GRID_DIM = 64;
-const MAX_CONTOUR_SEGMENTS = 16384;
+const INITIAL_CONTOUR_SEGMENTS = 16384;
+const MAX_CONTOUR_SEGMENTS_CAP = 131072;
 const MAX_OVERLAY_VERTS = 256;
 
 const METRIC_INDEX_BY_ID: Readonly<Record<CarpetMetricId, number>> = Object.freeze({
@@ -480,8 +481,9 @@ const MS_EDGE_TABLE: readonly (readonly number[])[] = Object.freeze([
 ]);
 
 function edgeInterp(a: number, b: number, level: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(level)) return 0.5;
   const denom = b - a;
-  if (Math.abs(denom) < 1e-12) return 0.5;
+  if (!Number.isFinite(denom) || Math.abs(denom) < 1e-12) return 0.5;
   return clamp((level - a) / denom, 0, 1);
 }
 
@@ -523,6 +525,14 @@ export function extractMarchingSquaresContours(
       const v10 = values[i10]!;
       const v11 = values[i11]!;
       const v01 = values[i01]!;
+      if (
+        !Number.isFinite(v00)
+        || !Number.isFinite(v10)
+        || !Number.isFinite(v11)
+        || !Number.isFinite(v01)
+      ) {
+        continue;
+      }
       const qMin = Math.min(v00, v10, v11, v01);
       const qMax = Math.max(v00, v10, v11, v01);
 
@@ -531,7 +541,7 @@ export function extractMarchingSquaresContours(
 
       for (let li = 0; li < levels.length; li += 1) {
         const level = levels[li]!;
-        if (level < qMin || level > qMax) continue;
+        if (!Number.isFinite(level) || level < qMin || level > qMax) continue;
 
         const code =
           (v00 >= level ? 1 : 0) |
@@ -593,9 +603,11 @@ function extractMarchingSquaresIntoBuffer(
   nx: number,
   ny: number,
   levels: readonly number[],
-  out: Float32Array,
-  maxSegments: number,
+  initialOut: Float32Array,
+  growOut?: (requiredSegments: number) => Float32Array | null,
 ): number {
+  let out = initialOut;
+  let maxSegments = out.length >>> 2;
   let segCount = 0;
   const levelCount = levels.length;
   if (nx < 2 || ny < 2 || levelCount === 0) return 0;
@@ -625,6 +637,14 @@ function extractMarchingSquaresIntoBuffer(
       const v10 = values[i10]!;
       const v11 = values[i11]!;
       const v01 = values[i01]!;
+      if (
+        !Number.isFinite(v00)
+        || !Number.isFinite(v10)
+        || !Number.isFinite(v11)
+        || !Number.isFinite(v01)
+      ) {
+        continue;
+      }
       const min01 = v00 < v10 ? v00 : v10;
       const min23 = v11 < v01 ? v11 : v01;
       const qMin = min01 < min23 ? min01 : min23;
@@ -639,6 +659,7 @@ function extractMarchingSquaresIntoBuffer(
 
       for (let li = 0; li < levelCount; li += 1) {
         const level = levels[li]!;
+        if (!Number.isFinite(level)) continue;
         if (level < qMin) continue;
         if (level > qMax) break;
 
@@ -662,7 +683,13 @@ function extractMarchingSquaresIntoBuffer(
         }
 
         for (let eIdx = 0; eIdx < edges.length; eIdx += 2) {
-          if (segCount >= maxSegments) return segCount;
+          if (segCount >= maxSegments) {
+            const grown = growOut?.(segCount + 1) ?? null;
+            if (!grown) return segCount;
+            out = grown;
+            maxSegments = out.length >>> 2;
+            if (segCount >= maxSegments) return segCount;
+          }
           const e0 = edges[eIdx]!;
           const e1 = edges[eIdx + 1]!;
           const o = segCount * 4;
@@ -899,7 +926,9 @@ export class CarpetPlotRenderer {
   // Pre-allocated zero-GC scratch arrays
   private readonly colorTexScratch: Uint8Array;
   private readonly maskTexScratch: Uint8Array;
-  private readonly contourSegScratch: Float32Array;
+  private contourSegScratch: Float32Array;
+  private contourSegCapacity = INITIAL_CONTOUR_SEGMENTS;
+  private contourVboCapacity = 0;
   private readonly overlayScratch: Float32Array;
   private contourVertCount = 0;
 
@@ -956,7 +985,8 @@ export class CarpetPlotRenderer {
 
     this.colorTexScratch = new Uint8Array(maxCells * 4);
     this.maskTexScratch = new Uint8Array(maxCells * 4);
-    this.contourSegScratch = new Float32Array(MAX_CONTOUR_SEGMENTS * 4);
+    this.contourSegCapacity = INITIAL_CONTOUR_SEGMENTS;
+    this.contourSegScratch = new Float32Array(this.contourSegCapacity * 4);
     this.overlayScratch = new Float32Array(MAX_OVERLAY_VERTS * 6);
 
     this.initContext();
@@ -1040,6 +1070,7 @@ export class CarpetPlotRenderer {
     this.overlayProgram = null;
     this.texAllocatedW = 0;
     this.texAllocatedH = 0;
+    this.contourVboCapacity = 0;
     this.dataDirty = true;
     this.gl = null;
   }
@@ -1106,6 +1137,7 @@ export class CarpetPlotRenderer {
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.contourVbo);
     gl.bufferData(gl.ARRAY_BUFFER, this.contourSegScratch.byteLength, gl.DYNAMIC_DRAW);
+    this.contourVboCapacity = this.contourSegCapacity;
     gl.bindVertexArray(this.contourVao);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
@@ -1161,6 +1193,7 @@ export class CarpetPlotRenderer {
     if (this.overlayProgram) { gl.deleteProgram(this.overlayProgram); this.overlayProgram = null; }
     this.texAllocatedW = 0;
     this.texAllocatedH = 0;
+    this.contourVboCapacity = 0;
   }
 
   get backend(): RendererBackend {
@@ -1197,7 +1230,7 @@ export class CarpetPlotRenderer {
     this.dataDirty = true;
   }
 
-  setGridConfig(config: CarpetGridConfig): void {
+  private configureGridInternal(config: CarpetGridConfig): void {
     const nx = clamp(Math.trunc(config.xValues.length), 2, MAX_GRID_DIM);
     const ny = clamp(Math.trunc(config.yValues.length), 2, MAX_GRID_DIM);
     this.nx = nx;
@@ -1219,9 +1252,89 @@ export class CarpetPlotRenderer {
     this.completedCount = 0;
     this.validCount = 0;
     this.failedCount = 0;
+    this.valueMin = 0;
+    this.valueMax = 1;
+    this.contourLevels = [];
+    this.contourVertCount = 0;
     this.selectedCell = null;
     this.hoveredCell = null;
     this.dataDirty = true;
+  }
+
+  private syncDerivedCountsAndRange(): void {
+    const total = this.nx * this.ny;
+    const mIdx = METRIC_INDEX_BY_ID[this.metricId];
+
+    let minVal = Number.POSITIVE_INFINITY;
+    let maxVal = Number.NEGATIVE_INFINITY;
+    let completed = 0;
+    let valid = 0;
+    let failed = 0;
+
+    for (let i = 0; i < total; i += 1) {
+      const code = this.statusCodes[i]!;
+      const val = this.metricStore[i * NUM_METRICS + mIdx]!;
+      this.activeValues[i] = val;
+      if (code >= 0) {
+        completed += 1;
+        if (code === 0 && Number.isFinite(val)) {
+          valid += 1;
+          this.validMask[i] = 1;
+          if (val < minVal) minVal = val;
+          if (val > maxVal) maxVal = val;
+        } else {
+          failed += 1;
+          this.validMask[i] = 0;
+        }
+      } else {
+        this.validMask[i] = 0;
+      }
+    }
+
+    this.completedCount = completed;
+    this.validCount = valid;
+    this.failedCount = failed;
+
+    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
+      this.valueMin = 0;
+      this.valueMax = 1;
+      this.contourLevels = [];
+    } else if (Math.abs(maxVal - minVal) < 1e-9) {
+      this.valueMin = minVal - 0.5;
+      this.valueMax = maxVal + 0.5;
+      this.contourLevels = [];
+    } else {
+      this.valueMin = minVal;
+      this.valueMax = maxVal;
+      this.contourLevels = this.showContours
+        ? computeContourLevels(minVal, maxVal, this.contourCount)
+        : [];
+    }
+  }
+
+  private growContourSegScratch(requiredSegments: number): Float32Array | null {
+    if (requiredSegments <= this.contourSegCapacity) {
+      return this.contourSegScratch;
+    }
+    if (this.contourSegCapacity >= MAX_CONTOUR_SEGMENTS_CAP) {
+      return null;
+    }
+    let nextCap = this.contourSegCapacity;
+    while (nextCap < requiredSegments && nextCap < MAX_CONTOUR_SEGMENTS_CAP) {
+      nextCap = Math.min(MAX_CONTOUR_SEGMENTS_CAP, nextCap * 2);
+    }
+    if (nextCap <= this.contourSegCapacity) {
+      return null;
+    }
+    const grown = new Float32Array(nextCap * 4);
+    grown.set(this.contourSegScratch);
+    this.contourSegScratch = grown;
+    this.contourSegCapacity = nextCap;
+    return this.contourSegScratch;
+  }
+
+  setGridConfig(config: CarpetGridConfig): void {
+    this.configureGridInternal(config);
     this.onViewportChangeCb?.(this.getViewportSnapshot());
   }
 
@@ -1259,6 +1372,9 @@ export class CarpetPlotRenderer {
     const code = carpetStatusToCode(status);
     this.statusCodes[cellIndex] = code;
     const base = cellIndex * NUM_METRICS;
+    // Clear stale metric slots before writing so overwriting an existing cell with
+    // a failed or partial metric payload never leaves residual values behind.
+    this.metricStore.fill(Number.NaN, base, base + NUM_METRICS);
 
     if (Array.isArray(metrics)) {
       const order = this.metricOrder;
@@ -1292,7 +1408,7 @@ export class CarpetPlotRenderer {
     const [axX, axY] = result.axes;
     const nextMetric = metricId ?? result.metrics[0]?.metric ?? this.metricId;
     const order = result.metrics.map((m) => m.metric);
-    this.setGridConfig({
+    this.configureGridInternal({
       xAxis: {
         path: axX.path,
         label: (this.xAxis.path === axX.path ? this.xAxis.label : undefined) ?? axX.path,
@@ -1310,8 +1426,9 @@ export class CarpetPlotRenderer {
     });
     const total = this.nx * this.ny;
     for (let i = 0; i < total; i += 1) {
-      const code = result.cellStatus[i] ?? 3;
-      this.statusCodes[i] = code === 3 ? -1 : code;
+      const rawCode = result.cellStatus[i];
+      this.statusCodes[i] =
+        typeof rawCode === 'number' && Number.isFinite(rawCode) ? Math.trunc(rawCode) : -1;
       const base = i * NUM_METRICS;
       for (let s = 0; s < result.metrics.length; s += 1) {
         const series = result.metrics[s]!;
@@ -1319,7 +1436,9 @@ export class CarpetPlotRenderer {
         this.metricStore[base + mIdx] = series.values[i] ?? Number.NaN;
       }
     }
+    this.syncDerivedCountsAndRange();
     this.dataDirty = true;
+    this.onViewportChangeCb?.(this.getViewportSnapshot());
   }
 
   setMetric(metricId: CarpetMetricId): void {
@@ -1431,7 +1550,9 @@ export class CarpetPlotRenderer {
 
     const toLocal = (e: PointerEvent | MouseEvent): [number, number] => {
       const rect = element.getBoundingClientRect();
-      return [e.clientX - rect.left, e.clientY - rect.top];
+      const lx = rect.width > 0 ? (e.clientX - rect.left) * (this.cssWidth / rect.width) : 0;
+      const ly = rect.height > 0 ? (e.clientY - rect.top) * (this.cssHeight / rect.height) : 0;
+      return [lx, ly];
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -1494,54 +1615,7 @@ export class CarpetPlotRenderer {
 
     const nx = this.nx;
     const ny = this.ny;
-    const total = nx * ny;
-    const mIdx = METRIC_INDEX_BY_ID[this.metricId];
-
-    let minVal = Number.POSITIVE_INFINITY;
-    let maxVal = Number.NEGATIVE_INFINITY;
-    let completed = 0;
-    let valid = 0;
-    let failed = 0;
-
-    for (let i = 0; i < total; i += 1) {
-      const code = this.statusCodes[i]!;
-      const val = this.metricStore[i * NUM_METRICS + mIdx]!;
-      this.activeValues[i] = val;
-      if (code >= 0) {
-        completed += 1;
-        if (code === 0 && Number.isFinite(val)) {
-          valid += 1;
-          this.validMask[i] = 1;
-          if (val < minVal) minVal = val;
-          if (val > maxVal) maxVal = val;
-        } else {
-          failed += 1;
-          this.validMask[i] = 0;
-        }
-      } else {
-        this.validMask[i] = 0;
-      }
-    }
-
-    this.completedCount = completed;
-    this.validCount = valid;
-    this.failedCount = failed;
-
-    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
-      this.valueMin = 0;
-      this.valueMax = 1;
-      this.contourLevels = [];
-    } else if (Math.abs(maxVal - minVal) < 1e-9) {
-      this.valueMin = minVal - 0.5;
-      this.valueMax = maxVal + 0.5;
-      this.contourLevels = [];
-    } else {
-      this.valueMin = minVal;
-      this.valueMax = maxVal;
-      this.contourLevels = this.showContours
-        ? computeContourLevels(minVal, maxVal, this.contourCount)
-        : [];
-    }
+    this.syncDerivedCountsAndRange();
 
     // Fill RGBA8 heatmap & status mask textures (OpenGL row-major: y is row, x is col)
     const lut = COLORMAP_LUTS[this.colormap];
@@ -1582,7 +1656,7 @@ export class CarpetPlotRenderer {
       }
     }
 
-    // Marching Squares iso-contours directly into pre-allocated scratch
+    // Marching Squares iso-contours directly into growable scratch (capped at 131,072 segments)
     const segCount = this.showContours && this.contourLevels.length > 0
       ? extractMarchingSquaresIntoBuffer(
           this.activeValues,
@@ -1591,7 +1665,7 @@ export class CarpetPlotRenderer {
           ny,
           this.contourLevels,
           this.contourSegScratch,
-          MAX_CONTOUR_SEGMENTS,
+          (requiredSegments) => this.growContourSegScratch(requiredSegments),
         )
       : 0;
     this.contourVertCount = segCount * 2;
@@ -1619,6 +1693,10 @@ export class CarpetPlotRenderer {
 
       if (this.contourVertCount > 0) {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.contourVbo);
+        if (this.contourVboCapacity < this.contourSegCapacity) {
+          gl.bufferData(gl.ARRAY_BUFFER, this.contourSegScratch.byteLength, gl.DYNAMIC_DRAW);
+          this.contourVboCapacity = this.contourSegCapacity;
+        }
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.contourSegScratch.subarray(0, this.contourVertCount * 2));
         gl.bindBuffer(gl.ARRAY_BUFFER, null);
       }

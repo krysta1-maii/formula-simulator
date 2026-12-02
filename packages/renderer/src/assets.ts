@@ -485,6 +485,20 @@ function acquireSharedKtx2Loader(basisTranscoderPath: string, workerConfig: Ktx2
   return entry;
 }
 
+/**
+ * Explicitly disposes all cached shared KTX2Loader worker pools and clears the cache.
+ */
+export function disposeSharedKtx2Loaders(): void {
+  for (const entry of sharedKtx2Loaders.values()) {
+    try {
+      entry.loader?.dispose?.();
+    } catch {
+      // Best-effort worker pool teardown.
+    }
+  }
+  sharedKtx2Loaders.clear();
+}
+
 const DEFAULT_KTX2_CONCURRENCY = 6;
 
 function createAbortError(signal?: AbortSignal): Error {

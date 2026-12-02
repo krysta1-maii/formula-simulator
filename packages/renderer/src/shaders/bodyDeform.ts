@@ -453,6 +453,29 @@ export interface Deformed {
   t: V3;
 }
 
+/**
+ * Gram–Schmidt orthogonalization of deformed tangent `jt` against unit normal `nn`,
+ * guarding `oLen` against 0 before division and falling back to an orthogonal cross vector.
+ */
+function orthogonalizeTangentG(nn: V3, jt: V3, k: Const): V3 {
+  const proj = dot3(nn, jt);
+  const o: V3 = memo3(sub3(jt, scale3(nn, proj)), k);
+  const oLen = memo(dot3(o, o).sqrt(), k);
+  const safeOLen = memo(guardLen(oLen), k);
+  // Fallback when degenerate: cross(u, n') with u = (|ny|<0.9 ? (0,1,0) : (1,0,0)).
+  const useY = nn[1].abs().lessThan(0.9);
+  const ux = memo(useY.select(0, 1), k);
+  const uy = memo(useY.select(1, 0), k);
+  const fb: V3 = memo3([uy.mul(nn[2]), ux.negate().mul(nn[2]), ux.mul(nn[1]).sub(uy.mul(nn[0]))], k);
+  const fbLen = memo(guardLen(dot3(fb, fb).sqrt()), k);
+  const good = oLen.greaterThan(1e-8);
+  return [
+    good.select(o[0].div(safeOLen), fb[0].div(fbLen)),
+    good.select(o[1].div(safeOLen), fb[1].div(fbLen)),
+    good.select(o[2].div(safeOLen), fb[2].div(fbLen)),
+  ];
+}
+
 /** Standard zones 0..6: position map + analytic J^-T normal + deformTangent (Gram–Schmidt). */
 function standardZoneG(d: DeformDimsN, zone: number, p: V3, n: V3, t: V3, k: Const): Deformed {
   const m = mapZoneG(d, zone, p[0], p[1], p[2], k);
@@ -464,20 +487,8 @@ function standardZoneG(d: DeformDimsN, zone: number, p: V3, n: V3, t: V3, k: Con
   const nn = memo3(normalize3([ntx, n[1], ntz], k), k);
   // J * t = [sx*tx, ty, szx*tx + sz*tz]
   const jt: V3 = memo3([m.sx.mul(t[0]), t[1], m.szx.mul(t[0]).add(m.sz.mul(t[2]))], k);
-  const proj = dot3(nn, jt);
-  const o: V3 = memo3(sub3(jt, scale3(nn, proj)), k);
-  const oLen = memo(dot3(o, o).sqrt(), k);
-  // Fallback when degenerate: cross(u, n') with u = (|ny|<0.9 ? (0,1,0) : (1,0,0)).
-  const useY = nn[1].abs().lessThan(0.9);
-  const ux = memo(useY.select(0, 1), k);
-  const uy = memo(useY.select(1, 0), k);
-  const fb: V3 = memo3([uy.mul(nn[2]), ux.negate().mul(nn[2]), ux.mul(nn[1]).sub(uy.mul(nn[0]))], k);
-  const fbLen = memo(guardLen(dot3(fb, fb).sqrt()), k);
-  const good = oLen.greaterThan(1e-8);
-  const tx = good.select(o[0].div(oLen), fb[0].div(fbLen));
-  const ty = good.select(o[1].div(oLen), fb[1].div(fbLen));
-  const tz = good.select(o[2].div(oLen), fb[2].div(fbLen));
-  return { p: [m.x, m.y, m.z], n: nn, t: [tx, ty, tz] };
+  const tt = orthogonalizeTangentG(nn, jt, k);
+  return { p: [m.x, m.y, m.z], n: nn, t: tt };
 }
 
 /** Active-flap local space: p_world = T(pivot + d) * Rz(base + aero*scale) * diag(1,1,spanScale) * p_local. */
@@ -496,8 +507,7 @@ function flapZoneG(d: DeformDimsN, cfg: FlapConfig, p: V3, n: V3, t: V3, k: Cons
   const safeSpan = memo(guardLen(span), k);
   const nn = memo3(normalize3(rot([n[0], n[1], n[2].div(safeSpan)]), k), k);
   const jt = memo3(rot([t[0], t[1], t[2].mul(span)]), k);
-  const o = sub3(jt, scale3(nn, dot3(nn, jt)));
-  const tt = normalize3(o, k);
+  const tt = orthogonalizeTangentG(nn, jt, k);
   return { p: world, n: nn, t: tt };
 }
 
@@ -570,7 +580,7 @@ function stayZoneG(d: DeformDimsN, sc: StayConsts, p: V3, n: V3, t: V3, weight: 
   const nn = memo3(normalize3(add3(add3(scale3(f1.T, nLocal[0]), scale3(f1.U, nLocal[1])), scale3(f1.V, nLocal[2])), k), k);
   const tLocal: V3 = [dot3(t, f0.T).mul(f1.len.div(f0.len)), dot3(t, f0.U), dot3(t, f0.V)];
   const tRaw = memo3(add3(add3(scale3(f1.T, tLocal[0]), scale3(f1.U, tLocal[1])), scale3(f1.V, tLocal[2])), k);
-  const tt = normalize3(sub3(tRaw, scale3(nn, dot3(nn, tRaw))), k);
+  const tt = orthogonalizeTangentG(nn, tRaw, k);
   return { p: pos, n: nn, t: tt };
 }
 
@@ -963,6 +973,16 @@ export function createDeformHooks(uniforms: BodyDeformUniforms = createDeformUni
     return vec3(out.p[0], out.p[1], out.p[2]);
   };
 
+  const deformDynamicGraph = (opts: NodeHookOptions & { stay?: ManifestDualZone | null } = {}): Deformed => {
+    const merged: NodeHookOptions = { ...opts, preDequantized: true };
+    const { p, n, t } = inputs({ scale: 1, translation: [0, 0, 0] }, merged);
+    const zone = attribute('aZone', 'float');
+    const weight = attribute('aWeight', 'float');
+    return deformDynamicZoneG(dimsN, zone, p, n, t, weight, tslConst, {
+      stay: stayConstsFromManifest(opts.stay ?? null),
+    });
+  };
+
   const nodeMatrices = new Map<string, { elements: ArrayLike<number> } | null>();
   // eslint-disable-next-line prefer-const
   let hooksRef: BodyDeformHooks;
@@ -991,7 +1011,13 @@ export function createDeformHooks(uniforms: BodyDeformUniforms = createDeformUni
     },
 
     normalNodeForNode(_nodeName: string, node: ManifestNode, nodeMatrix: any, opts: NodeHookOptions = {}): any {
-      const dq = dequantFromMatrix(nodeMatrix);
+      if (node.zoneId === DYNAMIC_ZONE_ID) {
+        return Fn(() => {
+          const out = deformDynamicGraph({ ...opts, stay: node.dualZone ?? null });
+          return vec3(out.n[0], out.n[1], out.n[2]);
+        })();
+      }
+      const dq = dequantFromMatrix(nodeMatrix ?? nodeMatrices.get(_nodeName) ?? null);
       return Fn(() => {
         const out = deformGraphForZone(node.zoneId, {
           ...opts,
@@ -1003,7 +1029,13 @@ export function createDeformHooks(uniforms: BodyDeformUniforms = createDeformUni
     },
 
     tangentNodeForNode(_nodeName: string, node: ManifestNode, nodeMatrix: any, opts: NodeHookOptions = {}): any {
-      const dq = dequantFromMatrix(nodeMatrix);
+      if (node.zoneId === DYNAMIC_ZONE_ID) {
+        return Fn(() => {
+          const out = deformDynamicGraph({ ...opts, stay: node.dualZone ?? null });
+          return vec4(out.t[0], out.t[1], out.t[2], tangentGeometry.w);
+        })();
+      }
+      const dq = dequantFromMatrix(nodeMatrix ?? nodeMatrices.get(_nodeName) ?? null);
       return Fn(() => {
         const out = deformGraphForZone(node.zoneId, {
           ...opts,
@@ -1021,12 +1053,7 @@ export function createDeformHooks(uniforms: BodyDeformUniforms = createDeformUni
     positionNodeDynamic(opts: NodeHookOptions & { stay?: ManifestDualZone | null } = {}): any {
       const merged: NodeHookOptions = { ...opts, preDequantized: true };
       return Fn(() => {
-        const { p, n, t } = inputs({ scale: 1, translation: [0, 0, 0] }, merged);
-        const zone = attribute('aZone', 'float');
-        const weight = attribute('aWeight', 'float');
-        const out = deformDynamicZoneG(dimsN, zone, p, n, t, weight, tslConst, {
-          stay: stayConstsFromManifest(opts.stay ?? null),
-        });
+        const out = deformDynamicGraph(merged);
         return finish(out, merged);
       })();
     },

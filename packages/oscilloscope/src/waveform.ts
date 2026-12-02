@@ -465,6 +465,9 @@ export class WaveformRenderer {
 
   private cursorIndex: number | null = null;
   private cursorPinned = false;
+  private cursorSeries: OscilloscopeSeries | null = null;
+  private cursorEpochGeneration = -1;
+  private cursorDroppedCount = 0;
   private hoverNormX: number | null = null;
 
   private readonly cpuTiming = new TimingWindow();
@@ -792,14 +795,71 @@ export class WaveformRenderer {
     if ('onViewportChange' in callbacks) this.onViewportChangeCb = callbacks.onViewportChange;
   }
 
-  setCursorIndex(sampleIndex: number | null, pinned = true): void {
-    if (sampleIndex === null || !this.seriesB || this.seriesB.count === 0) {
-      this.cursorIndex = null;
-      this.cursorPinned = false;
+  private assignCursor(idx: number, pinned: boolean, series: OscilloscopeSeries): void {
+    this.cursorIndex = idx;
+    this.cursorPinned = pinned;
+    this.cursorSeries = series;
+    this.cursorEpochGeneration = series.epochGeneration;
+    this.cursorDroppedCount = series.droppedCount;
+  }
+
+  private clearCursorInternal(
+    notify: boolean,
+    source: CursorChangeSource = 'programmatic',
+  ): void {
+    const hadCursor = this.cursorIndex !== null || this.cursorPinned;
+    this.cursorIndex = null;
+    this.cursorPinned = false;
+    this.cursorSeries = null;
+    this.cursorEpochGeneration = -1;
+    this.cursorDroppedCount = 0;
+    if (notify && hadCursor) {
+      this.onCursorChangeCb?.(null, null, source);
+    }
+  }
+
+  private reconcileCursorWithSeriesB(series: OscilloscopeSeries | null): void {
+    if (this.cursorIndex === null && !this.cursorPinned) return;
+    if (
+      !series
+      || series.count === 0
+      || series !== this.cursorSeries
+      || series.epochGeneration !== this.cursorEpochGeneration
+    ) {
+      this.clearCursorInternal(true, 'programmatic');
       return;
     }
-    this.cursorIndex = clamp(Math.round(sampleIndex), 0, this.seriesB.count - 1);
-    this.cursorPinned = pinned;
+    if (this.cursorIndex !== null) {
+      const newlyDropped = Math.max(0, series.droppedCount - this.cursorDroppedCount);
+      if (newlyDropped > 0) {
+        this.cursorDroppedCount = series.droppedCount;
+        const shifted = this.cursorIndex - newlyDropped;
+        if (shifted < 0) {
+          this.clearCursorInternal(true, 'programmatic');
+        } else {
+          this.cursorIndex = shifted;
+          this.onCursorChangeCb?.(shifted, series.getTimeAt(shifted), 'programmatic');
+        }
+      } else if (this.cursorIndex >= series.count) {
+        this.clearCursorInternal(true, 'programmatic');
+      }
+    }
+  }
+
+  getCursorIndex(): number | null {
+    return this.cursorIndex;
+  }
+
+  setCursorIndex(sampleIndex: number | null, pinned = true): void {
+    if (sampleIndex === null || !this.seriesB || this.seriesB.count === 0) {
+      this.clearCursorInternal(false);
+      return;
+    }
+    this.assignCursor(
+      clamp(Math.round(sampleIndex), 0, this.seriesB.count - 1),
+      pinned,
+      this.seriesB,
+    );
   }
 
   setHoverNormX(normX: number | null): void {
@@ -989,7 +1049,7 @@ export class WaveformRenderer {
     const getNormXFromClientX = (clientX: number): number => {
       const rect = element.getBoundingClientRect();
       const plot = this.getPlotRect();
-      const localX = clientX - rect.left;
+      const localX = rect.width > 0 ? (clientX - rect.left) * (this.cssWidth / rect.width) : 0;
       return clamp((localX - plot.x) / Math.max(1, plot.width), 0, 1);
     };
 
@@ -1002,8 +1062,7 @@ export class WaveformRenderer {
       const tRel = normXToTime(normX, this.viewport.viewStartSec, this.viewport.viewWindowSec);
       const idx = series.findNearestIndexByRelTime(tRel);
       if (idx >= 0) {
-        this.cursorIndex = idx;
-        this.cursorPinned = true;
+        this.assignCursor(idx, true, series);
         this.onCursorChangeCb?.(idx, series.getTimeAt(idx), source);
       }
     };
@@ -1045,7 +1104,9 @@ export class WaveformRenderer {
 
     const onPointerMove = (e: PointerEvent) => {
       if (mode === 'pan') {
-        const dx = e.clientX - lastPanX;
+        const rect = element.getBoundingClientRect();
+        const scaleX = rect.width > 0 ? this.cssWidth / rect.width : 1;
+        const dx = (e.clientX - lastPanX) * scaleX;
         lastPanX = e.clientX;
         this.panByPixels(dx);
         this.render();
@@ -1086,9 +1147,7 @@ export class WaveformRenderer {
 
     const onDoubleClick = () => {
       if (this.cursorIndex !== null || this.cursorPinned) {
-        this.cursorIndex = null;
-        this.cursorPinned = false;
-        this.onCursorChangeCb?.(null, null, 'clear');
+        this.clearCursorInternal(true, 'clear');
       } else {
         this.resetView();
       }
@@ -1123,9 +1182,7 @@ export class WaveformRenderer {
         if (this.cursorIndex !== null || this.cursorPinned) {
           e.preventDefault();
           e.stopPropagation();
-          this.cursorIndex = null;
-          this.cursorPinned = false;
-          this.onCursorChangeCb?.(null, null, 'clear');
+          this.clearCursorInternal(true, 'clear');
           this.render();
         }
         return;
@@ -1141,8 +1198,7 @@ export class WaveformRenderer {
       e.preventDefault();
       e.stopPropagation();
       const clamped = clamp(next, 0, series.count - 1);
-      this.cursorIndex = clamped;
-      this.cursorPinned = true;
+      this.assignCursor(clamped, true, series);
       this.onCursorChangeCb?.(clamped, series.getTimeAt(clamped), 'keyboard');
       this.render();
     };
@@ -1249,6 +1305,10 @@ export class WaveformRenderer {
     series: OscilloscopeSeries | null,
     group: ChannelGroupDef,
   ): boolean {
+    if (cache === this.cacheB) {
+      this.reconcileCursorWithSeriesB(series);
+    }
+
     if (!series || series.count === 0) {
       cache.series = series;
       cache.groupId = group.id;

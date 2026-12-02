@@ -584,4 +584,140 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(getContext2dCalls).toBe(0);
     renderer.dispose();
   });
+
+  it('P2-5, P3-1 & P3-2: guards NaN contours, preserves cancelled(3), emits single populated applySweepResult viewport event, clears stale cell metrics, grows contour VBO dynamically, and normalizes CSS-scaled pointer hit', () => {
+    // 1. P2-5(a): NaN / Infinity guard in extractMarchingSquaresContours even if validMask is 1
+    const nanVals = new Float64Array([10, Number.NaN, 20, 30]);
+    const allValid = new Uint8Array([1, 1, 1, 1]);
+    const nanSegs = extractMarchingSquaresContours(nanVals, allValid, 2, 2, [15, 25]);
+    expect(nanSegs).toHaveLength(0);
+
+    const mock = createMockCarpetGL(false);
+    let bufferDataCalls = 0;
+    const origBufferData = mock.gl.bufferData.bind(mock.gl);
+    (mock.gl as unknown as Record<string, unknown>).bufferData = (...args: unknown[]) => {
+      bufferDataCalls += 1;
+      return (origBufferData as (...a: unknown[]) => void)(...args);
+    };
+
+    const listeners = new Map<string, Set<(e: unknown) => void>>();
+    // CSS-scaled canvas: rect is 260x180 (0.5x of cssWidth 520 x cssHeight 360)
+    const canvas = {
+      width: 520,
+      height: 360,
+      getContext: (type: string) => (type === 'webgl2' ? mock.gl : null),
+      getBoundingClientRect: () => ({ left: 10, top: 20, width: 260, height: 180 }),
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: (e: unknown) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    } as unknown as HTMLCanvasElement;
+
+    const vpEvents: Array<{ completedCount: number; validCount: number; failedCount: number }> = [];
+    const onHover = vi.fn<(h: CarpetCellHover | null) => void>();
+    const renderer = new CarpetPlotRenderer(canvas, {
+      contourCount: 16,
+      onViewportChange: (vp) =>
+        vpEvents.push({
+          completedCount: vp.completedCount,
+          validCount: vp.validCount,
+          failedCount: vp.failedCount,
+        }),
+      onHoverChange: onHover,
+    });
+    renderer.resize(520, 360, 1);
+
+    // 2. P2-5(b) & P3-2: applySweepResult preserves cancelled(3) and notifies once with populated counts
+    const sweepResult: SweepResultV1 = {
+      runId: 'run-cancel',
+      status: 'cancelled',
+      axes: [
+        { path: 'setup.arbFront', start: 10, end: 30, count: 2, values: [10, 30] },
+        { path: 'setup.arbRear', start: 10, end: 30, count: 2, values: [10, 30] },
+      ],
+      metrics: [
+        { metric: 'cplvN', values: new Float64Array([100, 200, Number.NaN, Number.NaN]) },
+        { metric: 'brakeDistM', values: new Float64Array([50, 52, Number.NaN, Number.NaN]) },
+      ],
+      cellStatus: new Uint16Array([0, 0, 3, 1]), // 2 ok, 1 cancelled(3), 1 trim(1)
+      cellTrim: [],
+      physicsConfigHash: '0'.repeat(64),
+      experimentConfigHash: '0'.repeat(64),
+      sweepRequestHash: '0'.repeat(64),
+      durationS: 2,
+      stepHz: 500,
+      seed: 1,
+      totalSteps: 1000,
+      activeSteps: 500,
+      tailSteps: 100,
+      sampleStride: 5,
+      completedCount: 4,
+      error: null,
+      baseRevisions: { geometryRevision: 1, setupRevision: 1 },
+      baseInputEventSeq: 0,
+    };
+    vpEvents.length = 0;
+    renderer.applySweepResult(sweepResult);
+    expect(vpEvents).toHaveLength(1);
+    expect(vpEvents[0]).toEqual({ completedCount: 4, validCount: 2, failedCount: 2 });
+
+    const cancelledCell = renderer.getCellInfo(1, 0);
+    expect(cancelledCell?.status).toBe('cancelled');
+    expect(cancelledCell?.statusCode).toBe(3);
+
+    // 3. P3-2: overwriting an existing cell with failed/partial metrics clears stale metricStore values
+    renderer.setCell(0, 0, { cplvN: 111, brakeDistM: 55 }, 'ok');
+    expect(renderer.getCellInfo(0, 0)?.metrics.brakeDistM).toBe(55);
+    renderer.setCell(0, 0, { cplvN: 120 }, 'ok');
+    expect(renderer.getCellInfo(0, 0)?.metrics.cplvN).toBe(120);
+    expect(renderer.getCellInfo(0, 0)?.metrics.brakeDistM).toBeUndefined();
+    renderer.setCell(0, 0, {}, 'numerics');
+    expect(renderer.getCellInfo(0, 0)?.metrics.cplvN).toBeUndefined();
+    expect(Number.isNaN(renderer.getCellInfo(0, 0)!.metricValue)).toBe(true);
+
+    // 4. P3-1: CSS-scaled pointer hit test (rect 260x180 vs css 520x360)
+    renderer.attachInteraction();
+    const plot = renderer.getPlotRect();
+    // Center of cell (1, 1) in CSS space
+    const cssX = plot.x + (1.5 / 2) * plot.width;
+    const cssY = plot.y + (1 - 1.5 / 2) * plot.height;
+    const scaledClientX = 10 + cssX * (260 / 520);
+    const scaledClientY = 20 + cssY * (180 / 360);
+    for (const fn of listeners.get('pointermove') ?? []) {
+      fn({ clientX: scaledClientX, clientY: scaledClientY });
+    }
+    expect(onHover).toHaveBeenCalledTimes(1);
+    expect(onHover.mock.calls[0]![0]!.ix).toBe(1);
+    expect(onHover.mock.calls[0]![0]!.iy).toBe(1);
+
+    // 5. P2-5(c): Dynamic contour buffer & GPU VBO growth beyond 16,384 segments on dense 64x64 saddle grid
+    const nDense = 64;
+    const denseVals = Array.from({ length: nDense }, (_, i) => i);
+    renderer.setGridConfig({
+      xAxis: { path: 'setup.wheelRateF' },
+      yAxis: { path: 'setup.wheelRateR' },
+      xValues: denseVals,
+      yValues: denseVals,
+      metricId: 'cplvN',
+    });
+    // Checkerboard 0 / 100 across 64x64 produces 63*63*16*2 = 127,008 segments (> 16,384)
+    for (let ix = 0; ix < nDense; ix += 1) {
+      for (let iy = 0; iy < nDense; iy += 1) {
+        renderer.setCell(ix, iy, { cplvN: (ix + iy) % 2 === 0 ? 0 : 100 }, 'ok');
+      }
+    }
+    const bufferDataBefore = bufferDataCalls;
+    renderer.render();
+    // GPU contour VBO must have grown via gl.bufferData (exceeding initial 16,384-segment capacity)
+    expect(bufferDataCalls).toBeGreaterThan(bufferDataBefore);
+
+    renderer.dispose();
+  });
 });
