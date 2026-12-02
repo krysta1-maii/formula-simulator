@@ -2542,7 +2542,7 @@ mod tests {
             "cycleCount": 1,
             "params": {
                 "amplitudeMm": 25.0, "speedKph": 120.0, "side": "left", "pulseLengthM": 2.0,
-                "freqHz": 1.5, "cycles": 2.0, "fStartHz": 0.8, "fEndHz": 6.0, "sweepDuration": 4.0,
+                "freqHz": 1.5, "cycles": 2.0, "fStartHz": 0.8, "fEndHz": 6.0, "sweepDuration": 0.2,
                 "scale": 1.0, "steerDeg": 2.0, "throttlePeak": 0.8, "brakePeak": 0.8,
                 "speedHold": false, "impulseKind": null
             }

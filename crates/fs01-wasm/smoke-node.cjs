@@ -189,6 +189,10 @@ assert(
   'binary sweep metrics bitwise match',
 );
 assert(wasm.dispose_sweep_grid(gridHandle) && !wasm.dispose_sweep_grid(gridHandle), 'dispose sweep grid');
+expectCode(
+  'E_SWEEP_INVALID',
+  () => wasm.register_sweep_result(handle, '{}', 'oversized', 0, 0, new Float64Array(48 * 48 * 15 + 1)),
+);
 assert(wasm.capture_snapshot(handle) === beforeCell, 'single cell live isolation');
 assert(wasm.cancel('node-precancel'), 'precancel token');
 const cancelled = JSON.parse(wasm.run_sweep(handle, requestAfterApply('node-precancel')));

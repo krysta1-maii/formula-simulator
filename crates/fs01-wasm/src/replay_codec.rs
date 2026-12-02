@@ -15,10 +15,11 @@ use fs01_physics::{
     json_lite::JsonWriter,
     replay::{
         cbor_bool, cbor_kv_num, cbor_kv_nums, cbor_kv_text, cbor_len, cbor_number, cbor_text,
-        encode_condition, encode_input, encode_params, encode_setup, encode_spec,
-        experiment_config_hash, input_bits_eq, physics_config_hash, spec_bits_eq,
-        ExperimentIdentity, InputEventKind, InputTimelineEvent, ReplaySample, ReplaySnapshot,
-        MAX_SAFE_SEED, REPLAY_CAPACITY,
+        condition_v3_is_valid, encode_condition, encode_input, encode_params, encode_setup,
+        encode_spec, excitation_params_is_valid, experiment_config_hash, input_bits_eq,
+        input_is_valid, physics_config_hash, setup_v3_is_valid, spec_bits_eq, spec_is_valid,
+        spec_v3_is_valid, ExperimentIdentity, InputEventKind, InputTimelineEvent, ReplaySample,
+        ReplaySnapshot, MAX_SAFE_SEED, REPLAY_CAPACITY,
     },
     suspension::CornerSeed,
     trim::{TrimAero, TrimControl, TrimLabel, TrimReason, TrimResult, TrimState},
@@ -911,13 +912,15 @@ impl<'a> CborReader<'a> {
         }
     }
 
+    #[cfg(test)]
     const MAX_SKIP_DEPTH: u8 = 32;
 
+    #[cfg(test)]
     fn skip_val(&mut self) {
         self.skip_val_depth(0);
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    #[cfg(test)]
     fn skip_val_depth(&mut self, depth: u8) {
         if self.err != ERR_NONE {
             return;
@@ -1067,7 +1070,7 @@ fn decode_spec(r: &mut CborReader<'_>) -> SpecV3 {
         "dryMass,inertiaScale,maxBrakeTorque,maxDriveTorque,tireWidthF,tireWidthR,trackFront,trackRear,wheelRadius,wheelbase",
         &mut b,
     );
-    SpecV3 {
+    let spec = SpecV3 {
         chassis_preset,
         wheelbase: b[9],
         track_front: b[6],
@@ -1081,7 +1084,11 @@ fn decode_spec(r: &mut CborReader<'_>) -> SpecV3 {
         max_brake_torque: b[2],
         aero_ref_cl_a: a[1],
         aero_ref_cd_a: a[0],
+    };
+    if !spec_v3_is_valid(&spec) {
+        r.fail(ERR_SNAP);
     }
+    spec
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1096,7 +1103,7 @@ fn decode_setup(r: &mut CborReader<'_>) -> SetupV3 {
     let tire_compound = r.parse_enum(TireCompound::from_str(tc_s), TireCompound::C3);
     let mut b = [0.0; 2];
     r.kv_f64s("wheelRateF,wheelRateR", &mut b);
-    SetupV3 {
+    let setup = SetupV3 {
         fuel_mass: a[12],
         front_weight_pct: a[11],
         cg_height: a[7],
@@ -1115,7 +1122,11 @@ fn decode_setup(r: &mut CborReader<'_>) -> SetupV3 {
         aero_level: a[1],
         aero_balance: a[0],
         tire_compound,
+    };
+    if !setup_v3_is_valid(&setup) {
+        r.fail(ERR_SNAP);
     }
+    setup
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1130,7 +1141,7 @@ fn decode_condition(r: &mut CborReader<'_>) -> ConditionV3 {
     r.kv_f64s("speedKph,surfaceGrip,targetLatG,turnRadiusM", &mut a);
     let ven_s = r.kv_text("venue");
     let venue = r.parse_enum(Venue::from_str(ven_s), Venue::Rig);
-    ConditionV3 {
+    let condition = ConditionV3 {
         venue,
         regime,
         speed_kph: a[0],
@@ -1140,17 +1151,40 @@ fn decode_condition(r: &mut CborReader<'_>) -> ConditionV3 {
         slope,
         bank,
         surface_grip: a[1],
+    };
+    if !condition_v3_is_valid(&condition) {
+        r.fail(ERR_SNAP);
     }
+    condition
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn decode_params(r: &mut CborReader<'_>) -> ExcitationParams {
-    r.map_len(15);
+fn decode_params_inner(r: &mut CborReader<'_>, require_impulse: bool) -> (ExcitationParams, bool) {
+    let n = r.read_len(5);
+    let has_impulse = if require_impulse {
+        if n != 15 {
+            r.fail(ERR_SNAP);
+        }
+        true
+    } else {
+        match n {
+            15 => true,
+            14 => false,
+            _ => {
+                r.fail(ERR_SNAP);
+                true
+            }
+        }
+    };
     let mut a = [0.0; 6];
     r.kv_f64s("amplitudeMm,brakePeak,cycles,fEndHz,fStartHz,freqHz", &mut a);
-    let impulse_kind = match r.kv_opt_text("impulseKind") {
-        Some(s) => Some(r.parse_enum(ImpulseKind::from_str(s), ImpulseKind::Heave)),
-        None => None,
+    let impulse_kind = if has_impulse {
+        match r.kv_opt_text("impulseKind") {
+            Some(s) => Some(r.parse_enum(ImpulseKind::from_str(s), ImpulseKind::Heave)),
+            None => None,
+        }
+    } else {
+        None
     };
     let mut b = [0.0; 2];
     r.kv_f64s("pulseLengthM,scale", &mut b);
@@ -1159,23 +1193,30 @@ fn decode_params(r: &mut CborReader<'_>) -> ExcitationParams {
     let speed_hold = r.kv_bool("speedHold");
     let mut c = [0.0; 4];
     r.kv_f64s("speedKph,steerDeg,sweepDuration,throttlePeak", &mut c);
-    ExcitationParams {
-        amplitude_mm: a[0],
-        speed_kph: c[0],
-        pulse_length_m: b[0],
-        side,
-        freq_hz: a[5],
-        cycles: a[2],
-        f_start_hz: a[4],
-        f_end_hz: a[3],
-        sweep_duration: c[2],
-        impulse_kind,
-        scale: b[1],
-        steer_deg: c[1],
-        throttle_peak: c[3],
-        brake_peak: a[1],
-        speed_hold,
-    }
+    (
+        ExcitationParams {
+            amplitude_mm: a[0],
+            speed_kph: c[0],
+            pulse_length_m: b[0],
+            side,
+            freq_hz: a[5],
+            cycles: a[2],
+            f_start_hz: a[4],
+            f_end_hz: a[3],
+            sweep_duration: c[2],
+            impulse_kind,
+            scale: b[1],
+            steer_deg: c[1],
+            throttle_peak: c[3],
+            brake_peak: a[1],
+            speed_hold,
+        },
+        has_impulse,
+    )
+}
+
+fn decode_params(r: &mut CborReader<'_>) -> ExcitationParams {
+    decode_params_inner(r, true).0
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1193,10 +1234,7 @@ fn decode_exc_spec(r: &mut CborReader<'_>) -> ExcitationSpec {
     r.expect_key("params");
     let params = decode_params(r);
     let start_time = r.kv_f64("startTime");
-    if params.impulse_kind != kind.impulse_kind() || cycle_count < 1 || duration <= 0.0 {
-        r.fail(ERR_SNAP);
-    }
-    ExcitationSpec {
+    let spec = ExcitationSpec {
         kind,
         start_time,
         duration,
@@ -1204,7 +1242,11 @@ fn decode_exc_spec(r: &mut CborReader<'_>) -> ExcitationSpec {
         loop_mode,
         cycle_count,
         params,
+    };
+    if !spec_is_valid(&spec) {
+        r.fail(ERR_SNAP);
     }
+    spec
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1221,14 +1263,18 @@ fn decode_input(r: &mut CborReader<'_>) -> InputV3 {
     let steer_deg = r.kv_f64("steerDeg");
     let steer_hold = r.kv_bool("steerHold");
     let throttle = r.kv_f64("throttle");
-    InputV3 {
+    let input = InputV3 {
         steer_deg,
         steer_hold,
         throttle,
         brake,
         excitation_loop,
         excitation,
+    };
+    if !input_is_valid(&input) {
+        r.fail(ERR_SNAP);
     }
+    input
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1343,13 +1389,37 @@ fn decode_excitation_runtime(r: &mut CborReader<'_>) -> ExcitationRuntime {
     let category = r.kv_text("category");
     let cc_f = r.kv_f64("cycleCount");
     let cycle_count = r.to_u32(cc_f);
-    for k in ["defaultRegime", "defaultSpeedHold", "defaultSpeedKph", "defaultVenue"] {
-        r.expect_key(k);
-        r.skip_val();
+    if let Some(s) = r.kv_opt_text("defaultRegime") {
+        let _ = r.parse_enum(Regime::from_str(s), Regime::Static);
+    }
+    let _ = r.kv_bool("defaultSpeedHold");
+    let dsk = r.kv_f64("defaultSpeedKph");
+    if !(0.0..=340.0).contains(&dsk) {
+        r.fail(ERR_SNAP);
+    }
+    if let Some(s) = r.kv_opt_text("defaultVenue") {
+        let _ = r.parse_enum(Venue::from_str(s), Venue::Rig);
     }
     let duration = r.kv_f64("duration");
-    r.expect_key("initParams");
-    r.skip_val();
+    r.expect_map("initParams", 5);
+    if let Some(v) = r.kv_opt_f64("cycleCount") {
+        if r.to_u32(v) < 1 {
+            r.fail(ERR_SNAP);
+        }
+    }
+    let init_dur = r.kv_opt_f64("duration");
+    if init_dur.is_some_and(|d| d < 0.05) {
+        r.fail(ERR_SNAP);
+    }
+    r.expect_key("loop");
+    if !r.is_null() {
+        let _ = r.bool();
+    }
+    if let Some(s) = r.kv_opt_text("loopMode") {
+        let _ = r.parse_enum(LoopMode::from_str(s), LoopMode::Continuous);
+    }
+    r.expect_key("params");
+    let (init_params, init_has_impulse) = decode_params_inner(r, false);
     let k_s = r.kv_text("kind");
     let kind = r.parse_enum(ExcitationKind::from_str(k_s), ExcitationKind::KerbStrike);
     let _ = r.kv_text("label");
@@ -1367,24 +1437,25 @@ fn decode_excitation_runtime(r: &mut CborReader<'_>) -> ExcitationRuntime {
         ExcitationCategory::Impulse => "impulse",
         ExcitationCategory::Maneuver => "maneuver",
     };
+    let spec = ExcitationSpec {
+        kind,
+        start_time: st_td[0],
+        duration,
+        r#loop,
+        loop_mode,
+        cycle_count,
+        params,
+    };
     if category != expected_cat
         || (st_td[1] - excitation::tail_duration(kind)).abs() > 1e-12
-        || params.impulse_kind != kind.impulse_kind()
-        || cycle_count < 1
-        || duration <= 0.0
+        || !spec_is_valid(&spec)
+        || !excitation_params_is_valid(&init_params, init_dur.unwrap_or(duration))
+        || (init_has_impulse && init_params.impulse_kind != kind.impulse_kind())
     {
         r.fail(ERR_SNAP);
     }
     ExcitationRuntime {
-        spec: ExcitationSpec {
-            kind,
-            start_time: st_td[0],
-            duration,
-            r#loop,
-            loop_mode,
-            cycle_count,
-            params,
-        },
+        spec,
         impulse: None,
         tail_entered,
     }
@@ -1609,6 +1680,10 @@ fn read_le_f64(bytes: &[u8], word_idx: usize) -> f64 {
     ])
 }
 
+fn is_finite_or_qnan(v: f64) -> bool {
+    v.is_finite() || (v.is_nan() && (v.to_bits() & (1_u64 << 51)) != 0)
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn validate_frame_bytes(core: &[u8], ext: &[u8], frame_seq: u64, snap: &ReplaySnapshot) -> bool {
     if core.len() != CORE_FRAME_BYTES || ext.len() != EXTENSION_FRAME_BYTES {
@@ -1632,6 +1707,28 @@ fn validate_frame_bytes(core: &[u8], ext: &[u8], frame_seq: u64, snap: &ReplaySn
     for i in 0..4 {
         let tc = read_le_f64(core, 134 + i);
         if !tc.is_finite() || tc < 0.0 || tc.fract() != 0.0 || tc > 4.0 {
+            return false;
+        }
+    }
+    for i in 0..CORE_FRAME_SCALAR_COUNT {
+        let v = read_le_f64(core, i);
+        let ok = if (86..90).contains(&i) {
+            is_finite_or_qnan(v)
+        } else {
+            v.is_finite()
+        };
+        if !ok {
+            return false;
+        }
+    }
+    for i in 0..EXTENSION_FRAME_SCALAR_COUNT {
+        let v = read_le_f64(ext, i);
+        let ok = if (13..17).contains(&i) {
+            is_finite_or_qnan(v)
+        } else {
+            v.is_finite()
+        };
+        if !ok {
             return false;
         }
     }
@@ -1672,11 +1769,19 @@ fn validate_decoded_timeline(
         return Err(invalid_snap());
     }
 
+    let mut prev_seg: Option<u32> = None;
+    let mut prev_step: Option<usize> = None;
     for sample in samples {
         sample.snapshot.identity = identity;
-        if sample.snapshot.step_count % stride != 0 {
+        if sample.snapshot.step_count % stride != 0
+            || (prev_seg == Some(sample.segment)
+                && prev_step
+                    .is_some_and(|p| Some(sample.snapshot.step_count) != p.checked_add(stride)))
+        {
             return Err(invalid_snap());
         }
+        prev_seg = Some(sample.segment);
+        prev_step = Some(sample.snapshot.step_count);
         sample.snapshot.validate()?;
 
         let (baseline_seq, mut expected_input) = if sample.segment == 0 {
@@ -2068,5 +2173,205 @@ mod tests {
             "re-exported external replay must preserve initialTrim"
         );
         inst.close_replay("ext-trim").expect("close external replay");
+    }
+
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack
+            .windows(needle.len())
+            .position(|w| w == needle)
+            .expect("needle not found in CBOR bytes")
+    }
+
+    fn patch_cbor_kv_f64(bytes: &mut [u8], key: &str, new_val: f64) {
+        let mut pat = Vec::with_capacity(key.len() + 2);
+        fs01_physics::replay::cbor_text(&mut pat, key);
+        pat.push(0xfb);
+        let pos = find_subslice(bytes, &pat) + pat.len();
+        bytes[pos..pos + 8].copy_from_slice(&new_val.to_be_bytes());
+    }
+
+    #[test]
+    fn frame_bytes_validator_enforces_finite_slots_and_qnan_whitelist() {
+        use super::{validate_frame_bytes, CORE_FRAME_BYTES, EXTENSION_FRAME_BYTES};
+        use crate::frame::{CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_SCALAR_COUNT};
+        use fs01_physics::{
+            config::{FlatStateV08, InputV3},
+            replay::{ExperimentIdentity, ReplaySnapshot},
+        };
+
+        let source = FlatStateV08::default();
+        let id = ExperimentIdentity::new(&source, &InputV3::default(), 500).unwrap();
+        let snap = ReplaySnapshot::blank(source, id);
+        let mut core_words = [0.0_f64; CORE_FRAME_SCALAR_COUNT];
+        let ext_words = [0.0_f64; EXTENSION_FRAME_SCALAR_COUNT];
+        core_words[0] = 1.0; // frame_seq
+        core_words[1] = snap.t;
+
+        let to_bytes = |words: &[f64]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(words.len() * 8);
+            for w in words {
+                out.extend_from_slice(&w.to_le_bytes());
+            }
+            out
+        };
+
+        let core_ok = to_bytes(&core_words);
+        let ext_ok = to_bytes(&ext_words);
+        assert_eq!(core_ok.len(), CORE_FRAME_BYTES);
+        assert_eq!(ext_ok.len(), EXTENSION_FRAME_BYTES);
+        assert!(validate_frame_bytes(&core_ok, &ext_ok, 1, &snap));
+
+        // Quiet NaN allowed in motion_ratio (core[86..90]) and rocker_residual_mm (ext[13..17]).
+        for idx in 86..90 {
+            let mut cw = core_words;
+            cw[idx] = f64::NAN;
+            assert!(validate_frame_bytes(&to_bytes(&cw), &ext_ok, 1, &snap));
+        }
+        for idx in 13..17 {
+            let mut ew = ext_words;
+            ew[idx] = f64::NAN;
+            assert!(validate_frame_bytes(&core_ok, &to_bytes(&ew), 1, &snap));
+        }
+
+        // ±Infinity and signaling NaN rejected even in motion_ratio / rocker_residual_mm.
+        let snan = f64::from_bits(0x7ff0_0000_0000_0001);
+        for bad in [f64::INFINITY, f64::NEG_INFINITY, snan] {
+            let mut cw = core_words;
+            cw[86] = bad;
+            assert!(!validate_frame_bytes(&to_bytes(&cw), &ext_ok, 1, &snap));
+            let mut ew = ext_words;
+            ew[13] = bad;
+            assert!(!validate_frame_bytes(&core_ok, &to_bytes(&ew), 1, &snap));
+        }
+
+        // Non-whitelisted core and ext slots strictly reject NaN and ±Infinity.
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut cw = core_words;
+            cw[5] = bad;
+            assert!(!validate_frame_bytes(&to_bytes(&cw), &ext_ok, 1, &snap));
+            let mut cw2 = core_words;
+            cw2[142] = bad;
+            assert!(!validate_frame_bytes(&to_bytes(&cw2), &ext_ok, 1, &snap));
+            let mut ew = ext_words;
+            ew[0] = bad;
+            assert!(!validate_frame_bytes(&core_ok, &to_bytes(&ew), 1, &snap));
+            let mut ew2 = ext_words;
+            ew2[29] = bad;
+            assert!(!validate_frame_bytes(&core_ok, &to_bytes(&ew2), 1, &snap));
+        }
+    }
+
+    #[test]
+    fn decode_rejects_out_of_range_spec_setup_condition_and_brake_temp() {
+        let mut inst = SimInstance::from_json_with_replay("{}", 500, 0, true).unwrap();
+        inst.step(10).unwrap();
+        let baseline = inst.export_replay(None).unwrap();
+        decode_replay_file(&baseline, None, None).expect("baseline decodes");
+
+        // Out-of-range dryMass (< 580)
+        let mut bad_dry = baseline.clone();
+        patch_cbor_kv_f64(&mut bad_dry, "dryMass", 100.0);
+        assert_eq!(
+            decode_replay_file(&bad_dry, None, None).err().unwrap().code,
+            "E_SNAPSHOT_INVALID"
+        );
+
+        // Out-of-range wheelbase (> 3.90)
+        let mut bad_wb = baseline.clone();
+        patch_cbor_kv_f64(&mut bad_wb, "wheelbase", 9.5);
+        assert_eq!(
+            decode_replay_file(&bad_wb, None, None).err().unwrap().code,
+            "E_SNAPSHOT_INVALID"
+        );
+
+        // Out-of-range brakeDiscTempC (< 20 and > 1400)
+        let mut pat = Vec::new();
+        fs01_physics::replay::cbor_text(&mut pat, "brakeDiscTempC");
+        pat.push(0x84); // array(4)
+        pat.push(0xfb); // float64
+        for bad_temp in [5.0_f64, 1500.0_f64] {
+            let mut bad_brake = baseline.clone();
+            let pos = find_subslice(&bad_brake, &pat) + pat.len();
+            bad_brake[pos..pos + 8].copy_from_slice(&bad_temp.to_be_bytes());
+            assert_eq!(
+                decode_replay_file(&bad_brake, None, None)
+                    .err()
+                    .unwrap()
+                    .code,
+                "E_SNAPSHOT_INVALID"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_rejects_invalid_excitation_runtime_metadata_and_init_params() {
+        let mut inst = SimInstance::from_json_with_replay("{}", 500, 0, true).unwrap();
+        inst.set_input(
+            r#"{"excitation":{"kind":"kerbStrike","startTime":0,"duration":1.2,"loop":false,"loopMode":"continuous","cycleCount":1,"params":{"amplitudeMm":25}}}"#,
+        )
+        .unwrap();
+        inst.step(5).unwrap();
+        let baseline = inst.export_replay(None).unwrap();
+        decode_replay_file(&baseline, None, None).expect("baseline with excitation decodes");
+
+        // Out-of-range defaultSpeedKph (> 340)
+        let mut bad_speed = baseline.clone();
+        patch_cbor_kv_f64(&mut bad_speed, "defaultSpeedKph", 999.0);
+        assert_eq!(
+            decode_replay_file(&bad_speed, None, None)
+                .err()
+                .unwrap()
+                .code,
+            "E_SNAPSHOT_INVALID"
+        );
+
+        // Invalid defaultRegime enum value (replace null 0xf6 with "bogus")
+        let mut pat = Vec::new();
+        fs01_physics::replay::cbor_text(&mut pat, "defaultRegime");
+        let pos = find_subslice(&baseline, &pat) + pat.len();
+        assert_eq!(baseline[pos], 0xf6);
+        let mut bad_regime = Vec::with_capacity(baseline.len() + 6);
+        bad_regime.extend_from_slice(&baseline[..pos]);
+        fs01_physics::replay::cbor_text(&mut bad_regime, "bogus");
+        bad_regime.extend_from_slice(&baseline[pos + 1..]);
+        assert_eq!(
+            decode_replay_file(&bad_regime, None, None)
+                .err()
+                .unwrap()
+                .code,
+            "E_SNAPSHOT_INVALID"
+        );
+    }
+
+    #[test]
+    fn validate_decoded_timeline_rejects_step_gap_within_segment() {
+        use super::validate_decoded_timeline;
+
+        let mut inst = SimInstance::from_json_with_replay("{}", 500, 0, true).unwrap();
+        inst.step(10).unwrap(); // produces samples at steps 0, 5, 10
+        let baseline = inst.export_replay(None).unwrap();
+        let mut decoded = decode_replay_file(&baseline, None, None).unwrap();
+        assert_eq!(decoded.samples.len(), 3);
+
+        // Drop the middle sample (step 5) so segment 0 jumps directly 0 -> 10 (stride is 5).
+        let mut gapped = vec![decoded.samples[0], decoded.samples[2]];
+        gapped[1].ordinal = 1;
+        let err = validate_decoded_timeline(
+            decoded.identity,
+            &decoded.initial_input,
+            &decoded.input_events,
+            &mut gapped,
+        )
+        .expect_err("step gap within segment must be rejected");
+        assert_eq!(err.code, "E_SNAPSHOT_INVALID");
+
+        // Unmodified contiguous timeline still passes.
+        validate_decoded_timeline(
+            decoded.identity,
+            &decoded.initial_input,
+            &decoded.input_events,
+            &mut decoded.samples,
+        )
+        .expect("contiguous timeline must pass");
     }
 }

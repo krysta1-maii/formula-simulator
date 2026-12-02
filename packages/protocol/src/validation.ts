@@ -65,6 +65,12 @@ const PARAM_RANGES: Record<string, readonly [number, number]> = {
   sweepDuration: [0.2, Number.MAX_SAFE_INTEGER], scale: [0.2, 2.5],
   steerDeg: [-18, 18], throttlePeak: [0, 1], brakePeak: [0, 1],
 };
+const EXCITATION_SPEC_KEYS = new Set([
+  'kind', 'startTime', 'duration', 'loop', 'loopMode', 'cycleCount', 'params',
+]);
+const EXCITATION_PARAM_INPUT_KEYS = new Set([
+  ...Object.keys(PARAM_RANGES), 'side', 'speedHold',
+]);
 
 function fail(code: ProtocolErrorCode, path: string, expected: string): never {
   throw new ProtocolException(code, `Invalid ${path}: ${expected}`, { details: { path } });
@@ -189,7 +195,7 @@ export function validateInput(value: unknown): InputV3 {
       'input.excitation', 'E_BAD_CONFIG');
     const kind = enumeration(excitation.kind, [...EXCITATION_KINDS], 'input.excitation.kind');
     finite(excitation.startTime, 'input.excitation.startTime', [0, Number.MAX_SAFE_INTEGER]);
-    finite(excitation.duration, 'input.excitation.duration', [0.05, Number.MAX_SAFE_INTEGER]);
+    const duration = finite(excitation.duration, 'input.excitation.duration', [0.05, Number.MAX_SAFE_INTEGER]);
     boolean(excitation.loop, 'input.excitation.loop');
     enumeration(excitation.loopMode, ['continuous', 'reset'], 'input.excitation.loopMode');
     integer(excitation.cycleCount, 'input.excitation.cycleCount', 1, 'E_BAD_CONFIG');
@@ -197,6 +203,10 @@ export function validateInput(value: unknown): InputV3 {
     required(params, [...Object.keys(PARAM_RANGES), 'side', 'speedHold', 'impulseKind'],
       'input.excitation.params', 'E_BAD_CONFIG');
     validateNumbers(params, PARAM_RANGES, 'input.excitation.params');
+    const maxSweepDuration = Math.max(0.2, duration);
+    if ((params.sweepDuration as number) > maxSweepDuration) {
+      fail('E_BAD_CONFIG', 'input.excitation.params.sweepDuration', `must be <= ${maxSweepDuration}`);
+    }
     integer(params.cycles, 'input.excitation.params.cycles', 1, 'E_BAD_CONFIG');
     enumeration(params.side, ['left', 'right'], 'input.excitation.params.side');
     boolean(params.speedHold, 'input.excitation.params.speedHold');
@@ -656,14 +666,55 @@ export function validateInputPatch(value: unknown): InputPatch {
   }
   if ('excitation' in record && record.excitation !== null) {
     const excitation = object(record.excitation, 'inputPatch.excitation', 'E_BAD_CONFIG');
+    for (const key of Object.keys(excitation)) {
+      if (!EXCITATION_SPEC_KEYS.has(key)) {
+        fail('E_BAD_CONFIG', `inputPatch.excitation.${key}`, 'unknown field');
+      }
+    }
     required(excitation, ['kind', 'params'], 'inputPatch.excitation', 'E_BAD_CONFIG');
     enumeration(excitation.kind, [...EXCITATION_KINDS], 'inputPatch.excitation.kind');
+    if ('startTime' in excitation && excitation.startTime !== null) {
+      finite(excitation.startTime, 'inputPatch.excitation.startTime', [0, Number.MAX_SAFE_INTEGER]);
+    }
+    let explicitDuration: number | null = null;
+    if ('duration' in excitation && excitation.duration !== null) {
+      explicitDuration = finite(excitation.duration, 'inputPatch.excitation.duration', [0.05, Number.MAX_SAFE_INTEGER]);
+    }
+    if ('loop' in excitation && excitation.loop !== null) {
+      boolean(excitation.loop, 'inputPatch.excitation.loop');
+    }
+    if ('loopMode' in excitation && excitation.loopMode !== null) {
+      enumeration(excitation.loopMode, ['continuous', 'reset'], 'inputPatch.excitation.loopMode');
+    }
+    if ('cycleCount' in excitation && excitation.cycleCount !== null) {
+      integer(excitation.cycleCount, 'inputPatch.excitation.cycleCount', 1, 'E_BAD_CONFIG');
+    }
     const params = object(excitation.params, 'inputPatch.excitation.params', 'E_BAD_CONFIG');
     if (Object.prototype.hasOwnProperty.call(params, 'impulseKind')) {
       fail('E_BAD_CONFIG', 'inputPatch.excitation.params.impulseKind', 'derived field is forbidden');
     }
+    for (const key of Object.keys(params)) {
+      if (!EXCITATION_PARAM_INPUT_KEYS.has(key)) {
+        fail('E_BAD_CONFIG', `inputPatch.excitation.params.${key}`, 'unknown field');
+      }
+    }
     for (const [key, range] of Object.entries(PARAM_RANGES)) {
       if (key in params) finite(params[key], `inputPatch.excitation.params.${key}`, range);
+    }
+    if ('cycles' in params) {
+      integer(params.cycles, 'inputPatch.excitation.params.cycles', 1, 'E_BAD_CONFIG');
+    }
+    if ('side' in params) {
+      enumeration(params.side, ['left', 'right'], 'inputPatch.excitation.params.side');
+    }
+    if ('speedHold' in params) {
+      boolean(params.speedHold, 'inputPatch.excitation.params.speedHold');
+    }
+    if (explicitDuration !== null && 'sweepDuration' in params) {
+      const maxSweepDuration = Math.max(0.2, explicitDuration);
+      if ((params.sweepDuration as number) > maxSweepDuration) {
+        fail('E_BAD_CONFIG', 'inputPatch.excitation.params.sweepDuration', `must be <= ${maxSweepDuration}`);
+      }
     }
   }
   return value as InputPatch;

@@ -378,7 +378,9 @@ pub fn wasm_register_sweep_result(
     completed_count: u32,
     packed_words: &Float64Array,
 ) -> Result<bool, JsValue> {
-    let mut words = vec![0.0_f64; packed_words.length() as usize];
+    let len = crate::sweep::check_packed_sweep_len(packed_words.length() as usize)
+        .map_err(error_value)?;
+    let mut words = vec![0.0_f64; len];
     copy_f64_from_js(&mut words, packed_words);
     crate::sweep::register_sweep_result_packed(
         handle,

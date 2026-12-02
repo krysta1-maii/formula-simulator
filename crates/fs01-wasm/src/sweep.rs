@@ -792,6 +792,15 @@ pub fn run_sweep_cell_detached(
 }
 
 pub const SWEEP_STATUS_CROSS_BACKEND_FLAG: u32 = 0x100;
+pub(crate) const MAX_PACKED_SWEEP_WORDS: usize = 48 * 48 * (4 + 11);
+
+#[inline(never)]
+pub(crate) fn check_packed_sweep_len(len: usize) -> ApiResult<usize> {
+    if len > MAX_PACKED_SWEEP_WORDS {
+        return Err(sw_err("packed sweep words exceed limit"));
+    }
+    Ok(len)
+}
 
 #[inline(never)]
 pub fn register_sweep_result_packed(
@@ -802,6 +811,7 @@ pub fn register_sweep_result_packed(
     completed_count: u32,
     packed_words: &[f64],
 ) -> ApiResult<bool> {
+    check_packed_sweep_len(packed_words.len())?;
     let request = parse_request_only(request_json)?;
     if run_id != request.run_id {
         return Err(sw_err("sweep result runId differs from request"));
@@ -1051,5 +1061,28 @@ mod tests {
         assert_eq!(render(f64::NEG_INFINITY), json!({"$f64":"-Infinity"}));
         assert_eq!(render(-0.0), json!({"$f64":"-0"}));
         assert_eq!(render(1.5), json!(1.5));
+    }
+
+    #[test]
+    fn packed_sweep_length_upper_bound_rejects_oversized_buffers_before_alloc() {
+        assert_eq!(
+            check_packed_sweep_len(MAX_PACKED_SWEEP_WORDS).unwrap(),
+            MAX_PACKED_SWEEP_WORDS
+        );
+        assert_eq!(
+            check_packed_sweep_len(MAX_PACKED_SWEEP_WORDS + 1)
+                .unwrap_err()
+                .code,
+            "E_SWEEP_INVALID"
+        );
+        assert_eq!(
+            check_packed_sweep_len(usize::MAX).unwrap_err().code,
+            "E_SWEEP_INVALID"
+        );
+
+        let oversized = vec![0.0_f64; MAX_PACKED_SWEEP_WORDS + 1];
+        let err = register_sweep_result_packed(0, "{}", "oversized", 0, 0, &oversized)
+            .expect_err("oversized packed_words must fail with E_SWEEP_INVALID");
+        assert_eq!(err.code, "E_SWEEP_INVALID");
     }
 }

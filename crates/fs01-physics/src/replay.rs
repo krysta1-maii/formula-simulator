@@ -504,7 +504,7 @@ impl ReplaySnapshot {
             corner_ratio: [None; 4],
             previous_visual: PreviousVisual::default(),
             scheduler: Scheduler::default(),
-            brake_disc_temp_c: [0.0; 4],
+            brake_disc_temp_c: [crate::driveline::BRAKE_DISC_AMBIENT_C; 4],
             initial_residual: [0.0; 4],
         }
     }
@@ -626,7 +626,18 @@ impl ReplaySnapshot {
                     .into_iter()
                     .all(Scalar::is_finite)
             });
-        if !(finite && arrays_finite && optional_finite)
+        let cfg = RigConfigV3::from_flat_v08(self.source);
+        let brake_temps_ok = self.brake_disc_temp_c.iter().all(|&t| {
+            t.is_finite()
+                && (crate::driveline::BRAKE_DISC_AMBIENT_C..=crate::driveline::BRAKE_DISC_MAX_C)
+                    .contains(&t)
+        });
+        if !(finite && arrays_finite && optional_finite && brake_temps_ok)
+            || !spec_v3_is_valid(&cfg.spec)
+            || !setup_v3_is_valid(&cfg.setup)
+            || !condition_v3_is_valid(&cfg.condition)
+            || !self.driver_input.throttle.is_finite()
+            || !self.driver_input.brake.is_finite()
             || self.scheduler.accumulator < 0.0
             || self.scheduler.dropped_time < 0.0
             || self.scheduler.last_frame_dt < 0.0
@@ -750,14 +761,138 @@ impl ReplaySnapshot {
     }
 }
 
-fn spec_is_valid(spec: &ExcitationSpec) -> bool {
-    let p = spec.params;
-    spec.start_time.is_finite()
-        && spec.duration.is_finite()
-        && spec.duration > 0.0
-        && spec.cycle_count >= 1
-        && p.impulse_kind == spec.kind.impulse_kind()
-        && [
+#[inline(never)]
+fn in_ranges(vals: &[Scalar], bounds: &[(Scalar, Scalar)]) -> bool {
+    vals.iter()
+        .zip(bounds.iter())
+        .all(|(&v, &(lo, hi))| v.is_finite() && v >= lo && v <= hi)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn spec_v3_is_valid(s: &SpecV3) -> bool {
+    const BOUNDS: [(Scalar, Scalar); 12] = [
+        (3.20, 3.90),
+        (1.45, 1.75),
+        (1.40, 1.72),
+        (0.31, 0.39),
+        (0.24, 0.50),
+        (0.24, 0.50),
+        (580.0, 1000.0),
+        (0.80, 1.20),
+        (2000.0, 6000.0),
+        (8000.0, 22000.0),
+        (1.0, 6.0),
+        (0.4, 2.0),
+    ];
+    in_ranges(
+        &[
+            s.wheelbase,
+            s.track_front,
+            s.track_rear,
+            s.wheel_radius,
+            s.tire_width_f,
+            s.tire_width_r,
+            s.dry_mass,
+            s.inertia_scale,
+            s.max_drive_torque,
+            s.max_brake_torque,
+            s.aero_ref_cl_a,
+            s.aero_ref_cd_a,
+        ],
+        &BOUNDS,
+    )
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn setup_v3_is_valid(s: &SetupV3) -> bool {
+    const BOUNDS: [(Scalar, Scalar); 17] = [
+        (0.0, 110.0),
+        (40.0, 55.0),
+        (0.15, 0.60),
+        (-0.12, 0.12),
+        (50.0, 320.0),
+        (50.0, 320.0),
+        (0.05, 1.20),
+        (0.05, 1.20),
+        (0.0, 100.0),
+        (0.0, 100.0),
+        (15.0, 60.0),
+        (20.0, 80.0),
+        (15.0, 55.0),
+        (15.0, 55.0),
+        (48.0, 68.0),
+        (0.0, 100.0),
+        (38.0, 52.0),
+    ];
+    in_ranges(
+        &[
+            s.fuel_mass,
+            s.front_weight_pct,
+            s.cg_height,
+            s.cg_lateral,
+            s.wheel_rate_f,
+            s.wheel_rate_r,
+            s.damping_f,
+            s.damping_r,
+            s.arb_front,
+            s.arb_rear,
+            s.ride_height_f,
+            s.ride_height_r,
+            s.bump_stop_gap_f,
+            s.bump_stop_gap_r,
+            s.brake_bias,
+            s.aero_level,
+            s.aero_balance,
+        ],
+        &BOUNDS,
+    )
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn condition_v3_is_valid(c: &ConditionV3) -> bool {
+    const BOUNDS: [(Scalar, Scalar); 6] = [
+        (-10.0, 10.0),
+        (-10.0, 10.0),
+        (0.20, 1.80),
+        (0.0, 330.0),
+        (-4.5, 4.5),
+        (0.0, 2000.0),
+    ];
+    in_ranges(
+        &[
+            c.slope,
+            c.bank,
+            c.surface_grip,
+            c.speed_kph,
+            c.target_lat_g,
+            c.turn_radius_m,
+        ],
+        &BOUNDS,
+    )
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn excitation_params_is_valid(p: &ExcitationParams, duration: Scalar) -> bool {
+    const BOUNDS: [(Scalar, Scalar); 11] = [
+        (0.0, 45.0),
+        (0.0, 340.0),
+        (0.6, 8.0),
+        (1.0, 20.0),
+        (1.0, 16.0),
+        (0.5, 15.0),
+        (0.5, 15.0),
+        (0.2, 2.5),
+        (-18.0, 18.0),
+        (0.0, 1.0),
+        (0.0, 1.0),
+    ];
+    let max_sweep = if p.impulse_kind.is_some() {
+        duration.max(0.5)
+    } else {
+        duration.max(0.2)
+    };
+    in_ranges(
+        &[
             p.amplitude_mm,
             p.speed_kph,
             p.pulse_length_m,
@@ -765,16 +900,31 @@ fn spec_is_valid(spec: &ExcitationSpec) -> bool {
             p.cycles,
             p.f_start_hz,
             p.f_end_hz,
-            p.sweep_duration,
             p.scale,
             p.steer_deg,
             p.throttle_peak,
             p.brake_peak,
-        ]
-        .into_iter()
-        .all(Scalar::is_finite)
+        ],
+        &BOUNDS,
+    ) && p.cycles.fract() == 0.0
+        && p.sweep_duration.is_finite()
+        && p.sweep_duration >= 0.2
+        && p.sweep_duration <= max_sweep
 }
-fn input_is_valid(input: &InputV3) -> bool {
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn spec_is_valid(spec: &ExcitationSpec) -> bool {
+    spec.start_time.is_finite()
+        && spec.start_time >= 0.0
+        && spec.duration.is_finite()
+        && spec.duration >= 0.05
+        && spec.cycle_count >= 1
+        && spec.params.impulse_kind == spec.kind.impulse_kind()
+        && excitation_params_is_valid(&spec.params, spec.duration)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn input_is_valid(input: &InputV3) -> bool {
     input.steer_deg.is_finite()
         && input.steer_deg.abs() <= 18.0
         && input.throttle.is_finite()
@@ -1917,6 +2067,7 @@ mod tests {
         spec.r#loop = false;
         spec.loop_mode = LoopMode::Reset;
         spec.duration = 0.25;
+        spec.params.sweep_duration = 0.25;
         let input = InputV3 {
             excitation_loop: false,
             excitation: Some(spec),
@@ -1930,5 +2081,59 @@ mod tests {
         recorder
             .validate()
             .expect("completed non-looping reset maneuver should validate");
+    }
+
+    #[test]
+    fn snapshot_validate_rejects_out_of_range_params_and_brake_temp() {
+        let mut sim = Sim::new(FlatStateV08::default());
+        let input = input_for(&sim);
+        let recorder = ReplayRecorder::new(
+            input,
+            ExperimentIdentity::new(&sim.reference.source, &input, 500).expect("identity"),
+            RevisionToken::default(),
+        )
+        .expect("recorder");
+        let base = recorder.snapshot(&mut sim).expect("valid baseline");
+
+        // Out-of-range brake disc temperature (< 20 and > 1400)
+        for bad_t in [19.9, 1400.1] {
+            let mut s = base;
+            s.brake_disc_temp_c[0] = bad_t;
+            assert_eq!(s.validate(), Err(ReplayError::InvalidSnapshot));
+        }
+
+        // Out-of-range dry_mass & wheelbase (with matching physics_config_hash)
+        for mutate in [
+            Box::new(|src: &mut FlatStateV08| src.dry_mass = 500.0) as Box<dyn Fn(&mut FlatStateV08)>,
+            Box::new(|src: &mut FlatStateV08| src.wheelbase = 4.5),
+            Box::new(|src: &mut FlatStateV08| src.wheel_rate_f = 10.0),
+            Box::new(|src: &mut FlatStateV08| src.speed_kph = 400.0),
+        ] {
+            let mut s = base;
+            mutate(&mut s.source);
+            s.identity.physics_config_hash =
+                physics_config_hash(&s.source, s.identity.step_hz).unwrap();
+            assert_eq!(s.validate(), Err(ReplayError::InvalidSnapshot));
+        }
+
+        // ExcitationSpec parameter range checks
+        let valid_spec = crate::excitation::preset(ExcitationKind::HeaveSweep, 0.0);
+        assert!(spec_is_valid(&valid_spec));
+
+        let mut bad_sweep = valid_spec;
+        bad_sweep.params.sweep_duration = bad_sweep.duration + 0.5;
+        assert!(!spec_is_valid(&bad_sweep));
+
+        let mut bad_cycles = valid_spec;
+        bad_cycles.params.cycles = 2.5;
+        assert!(!spec_is_valid(&bad_cycles));
+
+        let mut bad_amp = valid_spec;
+        bad_amp.params.amplitude_mm = 50.0;
+        assert!(!spec_is_valid(&bad_amp));
+
+        let mut bad_dur = valid_spec;
+        bad_dur.duration = 0.01;
+        assert!(!spec_is_valid(&bad_dur));
     }
 }
