@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1320" />
+      <stop offset="100%" stop-color="#070b11" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#f97316" />
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="96" fill="url(#bg)" stroke="#1e293b" stroke-width="12" />
+  <path d="M96 312 L152 260 L228 242 L318 246 L388 268 L420 296 L420 318 L96 318 Z" fill="#111c2d" stroke="#38bdf8" stroke-width="8" stroke-linejoin="round" />
+  <circle cx="158" cy="322" r="34" fill="#070b11" stroke="#e2e8f0" stroke-width="10" />
+  <circle cx="158" cy="322" r="10" fill="#38bdf8" />
+  <circle cx="358" cy="322" r="34" fill="#070b11" stroke="#e2e8f0" stroke-width="10" />
+  <circle cx="358" cy="322" r="10" fill="#f97316" />
+  <path d="M96 196 C150 196, 172 132, 224 132 C276 132, 294 210, 344 210 C376 210, 396 176, 418 164" fill="none" stroke="url(#accent)" stroke-width="14" stroke-linecap="round" />
+  <text x="256" y="424" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="64" font-weight="700" letter-spacing="6" fill="#e6edf5">FS-01</text>
+</svg>

@@ -1,14 +1,17 @@
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, readFile } from 'node:fs/promises';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
+import { buildPrecacheManifest, injectPrecacheManifest } from './src/pwa/precache';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
 const R2_ASSETS_DIR = resolve(REPO_ROOT, 'packages/asset-pipeline/assets');
+const PUBLIC_SW_TEMPLATE = resolve(HERE, 'public/sw.js');
 
 function resolveBasisTranscoderDir(): string {
   const require = createRequire(import.meta.url);
@@ -20,11 +23,16 @@ function resolveBasisTranscoderDir(): string {
 
 const MIME_BY_EXT: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.glb': 'model/gltf-binary',
   '.bin': 'application/octet-stream',
   '.ktx2': 'image/ktx2',
   '.js': 'text/javascript; charset=utf-8',
   '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
 };
 
 function resolveSafeAssetPath(baseDir: string, rawRel: string): string | null {
@@ -54,6 +62,17 @@ function createStaticAssetMiddleware(r2Dir: string, basisDir: string) {
       next();
       return;
     }
+    if (pathname === '/sw.js') {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Service-Worker-Allowed', '/');
+      next();
+      return;
+    }
+    if (pathname === '/manifest.webmanifest') {
+      res.setHeader('Content-Type', MIME_BY_EXT['.webmanifest']!);
+      next();
+      return;
+    }
     let filePath: string | null = null;
     if (pathname.startsWith('/assets/basis/')) {
       const rel = pathname.slice('/assets/basis/'.length);
@@ -71,12 +90,64 @@ function createStaticAssetMiddleware(r2Dir: string, basisDir: string) {
       const data = await readFile(filePath);
       res.statusCode = 200;
       res.setHeader('Content-Type', MIME_BY_EXT[extname(filePath)] ?? 'application/octet-stream');
+      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+      res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       res.end(data);
     } catch {
       next();
     }
   };
+}
+
+async function collectDistFiles(rootDir: string, currentDir = rootDir): Promise<string[]> {
+  const entries = await readdir(currentDir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const fullPath = join(currentDir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectDistFiles(rootDir, fullPath)));
+    } else if (entry.isFile()) {
+      files.push(fullPath);
+    }
+  }
+  return files;
+}
+
+async function emitDeterministicServiceWorker(outDir: string): Promise<void> {
+  if (!existsSync(join(outDir, 'index.html'))) {
+    return;
+  }
+  const template = await readFile(PUBLIC_SW_TEMPLATE, 'utf8');
+  const distFiles = await collectDistFiles(outDir);
+  const manifestInputs = await Promise.all(
+    distFiles.map(async (absPath) => {
+      const relPath = relative(outDir, absPath).split(sep).join('/');
+      const buf = await readFile(absPath);
+      const sha256 = createHash('sha256').update(buf).digest('hex');
+      return { path: relPath, sha256, bytes: buf.byteLength };
+    }),
+  );
+  const manifest = buildPrecacheManifest(manifestInputs, {
+    versionPrefix: 'v0.8.0',
+    hashManifest: (canonicalPayload) => createHash('sha256').update(canonicalPayload).digest('hex'),
+  });
+  const requiredExact = [
+    '/index.html',
+    '/manifest.webmanifest',
+    '/assets/fs01-2026-car.glb',
+    '/assets/studio-env.bin',
+    '/assets/manifest.v1.json',
+    '/assets/basis/basis_transcoder.js',
+    '/assets/basis/basis_transcoder.wasm',
+  ];
+  for (const reqPath of requiredExact) {
+    if (!manifest.assets.includes(reqPath)) {
+      throw new Error(`PWA precache manifest missing required asset: ${reqPath}`);
+    }
+  }
+  const swSource = injectPrecacheManifest(template, manifest);
+  await writeFile(join(outDir, 'sw.js'), swSource, 'utf8');
 }
 
 function fs01AssetsPlugin(): Plugin {
@@ -101,6 +172,9 @@ function fs01AssetsPlugin(): Plugin {
       await mkdir(targetBasis, { recursive: true });
       await cp(join(basisDir, 'basis_transcoder.js'), join(targetBasis, 'basis_transcoder.js'));
       await cp(join(basisDir, 'basis_transcoder.wasm'), join(targetBasis, 'basis_transcoder.wasm'));
+    },
+    async closeBundle() {
+      await emitDeterministicServiceWorker(outDir);
     },
   };
 }

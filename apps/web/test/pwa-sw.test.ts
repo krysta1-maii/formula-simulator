@@ -1,0 +1,467 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  CACHE_PREFIX,
+  ISOLATION_HEADERS,
+  buildPrecacheManifest,
+  canonicalizeCachePathname,
+  hasIsolationHeaders,
+  injectPrecacheManifest,
+  isRemoteUrl,
+  isTauriHost,
+  normalizeLocalAssetUrl,
+  scheduleDeferredServiceWorkerRegistration,
+  shouldRegisterServiceWorker,
+  withIsolationHeaders,
+} from '../src/pwa';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = resolve(HERE, '..');
+const PUBLIC_DIR = join(WEB_DIR, 'public');
+
+describe('PWA host detection & Tauri mutual exclusion (§8.6.4)', () => {
+  it('detects all Tauri desktop host variants and skips SW registration', () => {
+    const tauriCases = [
+      { protocol: 'tauri:', hostname: 'localhost', href: 'tauri://localhost/', hasServiceWorkerApi: true },
+      { protocol: 'http:', hostname: 'tauri.localhost', href: 'http://tauri.localhost/', hasServiceWorkerApi: true },
+      { protocol: 'https:', hostname: 'tauri.localhost', href: 'https://tauri.localhost/', hasServiceWorkerApi: true },
+      { protocol: 'https:', hostname: 'app.tauri.localhost', href: 'https://app.tauri.localhost/', hasServiceWorkerApi: true },
+      { protocol: 'https:', hostname: 'fs01.local', hasTauriInternals: true, hasServiceWorkerApi: true, isSecureContext: true },
+      { protocol: 'https:', hostname: 'fs01.local', hasTauriGlobal: true, hasServiceWorkerApi: true, isSecureContext: true },
+    ];
+
+    for (const env of tauriCases) {
+      expect(isTauriHost(env)).toBe(true);
+      expect(shouldRegisterServiceWorker(env)).toEqual({ allowed: false, reason: 'tauri-host' });
+
+      const register = vi.fn();
+      const handle = scheduleDeferredServiceWorkerRegistration({
+        env,
+        serviceWorker: { register },
+        windowTarget: {
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        },
+      });
+      expect(handle.getSnapshot().state).toBe('skipped');
+      expect(handle.getSnapshot().reason).toBe('tauri-host');
+      expect(register).not.toHaveBeenCalled();
+    }
+  });
+
+  it('allows HTTPS and localhost HTTP web origins while rejecting file: and insecure remote HTTP', () => {
+    expect(
+      shouldRegisterServiceWorker({
+        protocol: 'https:',
+        hostname: 'sim.example.org',
+        isSecureContext: true,
+        hasServiceWorkerApi: true,
+      }),
+    ).toEqual({ allowed: true, reason: 'ok' });
+
+    expect(
+      shouldRegisterServiceWorker({
+        protocol: 'http:',
+        hostname: '127.0.0.1',
+        isSecureContext: true,
+        hasServiceWorkerApi: true,
+      }),
+    ).toEqual({ allowed: true, reason: 'ok' });
+
+    expect(
+      shouldRegisterServiceWorker({
+        protocol: 'http:',
+        hostname: 'localhost',
+        isSecureContext: true,
+        hasServiceWorkerApi: true,
+      }),
+    ).toEqual({ allowed: true, reason: 'ok' });
+
+    expect(
+      shouldRegisterServiceWorker({
+        protocol: 'file:',
+        hostname: '',
+        isSecureContext: false,
+        hasServiceWorkerApi: true,
+      }),
+    ).toEqual({ allowed: false, reason: 'unsupported-protocol' });
+
+    expect(
+      shouldRegisterServiceWorker({
+        protocol: 'http:',
+        hostname: 'example.com',
+        isSecureContext: false,
+        hasServiceWorkerApi: true,
+      }),
+    ).toEqual({ allowed: false, reason: 'insecure-context' });
+
+    expect(
+      shouldRegisterServiceWorker({
+        protocol: 'https:',
+        hostname: 'sim.example.org',
+        isSecureContext: true,
+        hasServiceWorkerApi: false,
+      }),
+    ).toEqual({ allowed: false, reason: 'unsupported-api' });
+  });
+});
+
+describe('Deferred idle Service Worker registration (R5-G07)', () => {
+  it('never registers before fs01-app-ready, then defers via timer + requestIdleCallback', async () => {
+    const listeners = new Map<string, Set<() => void>>();
+    const timers: Array<{ id: number; fn: () => void; ms: number }> = [];
+    const idleQueue: Array<{ id: number; fn: () => void; timeout: number }> = [];
+    let clock = 100;
+    let nextId = 1;
+
+    const register = vi.fn(async () => ({} as ServiceWorkerRegistration));
+    const win = {
+      addEventListener(type: string, listener: () => void) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(listener);
+      },
+      removeEventListener(type: string, listener: () => void) {
+        listeners.get(type)?.delete(listener);
+      },
+      requestIdleCallback(cb: () => void, opts?: { timeout: number }) {
+        const id = nextId++;
+        idleQueue.push({ id, fn: cb, timeout: opts?.timeout ?? 0 });
+        return id;
+      },
+      cancelIdleCallback(id: number) {
+        const idx = idleQueue.findIndex((item) => item.id === id);
+        if (idx >= 0) idleQueue.splice(idx, 1);
+      },
+      __FS01_BOOT__: { appReadyMs: null as number | null },
+      __FS01_PWA__: undefined,
+    };
+
+    const handle = scheduleDeferredServiceWorkerRegistration({
+      env: { protocol: 'http:', hostname: '127.0.0.1', isSecureContext: true, hasServiceWorkerApi: true },
+      windowTarget: win,
+      serviceWorker: { register },
+      now: () => clock,
+      minDelayAfterAppReadyMs: 60,
+      idleTimeoutMs: 500,
+      setTimeoutFn: ((fn: () => void, ms?: number) => {
+        const id = nextId++;
+        timers.push({ id, fn, ms: ms ?? 0 });
+        return id as unknown as ReturnType<typeof setTimeout>;
+      }) as typeof setTimeout,
+      clearTimeoutFn: ((id: ReturnType<typeof setTimeout>) => {
+        const idx = timers.findIndex((t) => t.id === (id as unknown as number));
+        if (idx >= 0) timers.splice(idx, 1);
+      }) as typeof clearTimeout,
+    });
+
+    expect(handle.getSnapshot().state).toBe('waiting-app-ready');
+    expect(register).not.toHaveBeenCalled();
+    expect(timers).toHaveLength(0);
+
+    // Emit fs01-app-ready at t = 420 ms
+    clock = 420;
+    win.__FS01_BOOT__.appReadyMs = 420;
+    for (const cb of listeners.get('fs01-app-ready') ?? []) cb();
+
+    expect(handle.getSnapshot().state).toBe('scheduled-idle');
+    expect(handle.getSnapshot().appReadyObservedAtMs).toBe(420);
+    expect(register).not.toHaveBeenCalled();
+    expect(timers).toHaveLength(1);
+    expect(timers[0]!.ms).toBe(60);
+
+    // Fire macrotask delay -> schedules idle callback
+    clock = 480;
+    timers.shift()!.fn();
+    expect(register).not.toHaveBeenCalled();
+    expect(idleQueue).toHaveLength(1);
+    expect(idleQueue[0]!.timeout).toBe(500);
+
+    // Fire idle callback -> invokes navigator.serviceWorker.register strictly after app-ready
+    clock = 515;
+    idleQueue.shift()!.fn();
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(register).toHaveBeenCalledWith('/sw.js', { scope: '/', updateViaCache: 'none' });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const snap = handle.getSnapshot();
+    expect(snap.state).toBe('registered');
+    expect(snap.registerCalledAtMs).toBe(515);
+    expect(snap.registerCalledAtMs!).toBeGreaterThan(snap.appReadyObservedAtMs!);
+    expect(snap.registeredAtMs).toBeGreaterThanOrEqual(515);
+  });
+
+  it('cancels pending registration cleanly on dispose()', () => {
+    const timers: Array<{ id: number; fn: () => void }> = [];
+    let nextId = 1;
+    const register = vi.fn();
+    const win = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      __FS01_BOOT__: { appReadyMs: 250 },
+    };
+
+    const handle = scheduleDeferredServiceWorkerRegistration({
+      env: { protocol: 'https:', hostname: 'fs01.app', isSecureContext: true, hasServiceWorkerApi: true },
+      windowTarget: win,
+      serviceWorker: { register },
+      setTimeoutFn: ((fn: () => void) => {
+        const id = nextId++;
+        timers.push({ id, fn });
+        return id as unknown as ReturnType<typeof setTimeout>;
+      }) as typeof setTimeout,
+      clearTimeoutFn: ((id: ReturnType<typeof setTimeout>) => {
+        const idx = timers.findIndex((t) => t.id === (id as unknown as number));
+        if (idx >= 0) timers.splice(idx, 1);
+      }) as typeof clearTimeout,
+    });
+
+    expect(timers).toHaveLength(1);
+    handle.dispose();
+    expect(timers).toHaveLength(0);
+    expect(register).not.toHaveBeenCalled();
+  });
+});
+
+describe('COOP/COEP/CORP response header preservation & precache manifest', () => {
+  it('preserves content headers and ensures COOP/COEP/CORP on cached/fallback responses', async () => {
+    const raw = new Response('<html>ok</html>', {
+      status: 200,
+      statusText: 'OK',
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'X-Custom-Tag': 'fs01',
+      },
+    });
+    expect(hasIsolationHeaders(raw.headers)).toBe(false);
+
+    const wrapped = withIsolationHeaders(raw);
+    expect(hasIsolationHeaders(wrapped.headers)).toBe(true);
+    expect(wrapped.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(wrapped.headers.get('x-custom-tag')).toBe('fs01');
+    expect(wrapped.headers.get('cross-origin-opener-policy')).toBe(ISOLATION_HEADERS['Cross-Origin-Opener-Policy']);
+    expect(wrapped.headers.get('cross-origin-embedder-policy')).toBe(ISOLATION_HEADERS['Cross-Origin-Embedder-Policy']);
+    expect(wrapped.headers.get('cross-origin-resource-policy')).toBe(ISOLATION_HEADERS['Cross-Origin-Resource-Policy']);
+    expect(await wrapped.text()).toBe('<html>ok</html>');
+
+    const empty = withIsolationHeaders(new Response(null, { status: 204 }));
+    expect(empty.status).toBe(204);
+    expect(hasIsolationHeaders(empty.headers)).toBe(true);
+  });
+
+  it('builds deterministic local-only precache manifests and rejects remote URLs', () => {
+    const entriesA = [
+      { path: 'assets/studio-env.bin', sha256: 'a'.repeat(64), bytes: 416514 },
+      { path: 'index.html', sha256: 'b'.repeat(64), bytes: 700 },
+      { path: 'sw.js', sha256: 'c'.repeat(64), bytes: 5000 },
+      { path: 'assets/app.js.map', sha256: 'd'.repeat(64), bytes: 999 },
+      { path: 'manifest.webmanifest', sha256: 'e'.repeat(64), bytes: 800 },
+    ];
+    const entriesB = [...entriesA].reverse();
+
+    const mA = buildPrecacheManifest(entriesA);
+    const mB = buildPrecacheManifest(entriesB);
+    expect(mA).toEqual(mB);
+    expect(mA.cacheName).toBe(`${CACHE_PREFIX}${mA.version}`);
+    expect(mA.assets).toEqual(['/assets/studio-env.bin', '/index.html', '/manifest.webmanifest']);
+    expect(mA.totalBytes).toBe(416514 + 700 + 800);
+
+    expect(isRemoteUrl('https://cdn.example.com/a.js')).toBe(true);
+    expect(isRemoteUrl('//cdn.example.com/a.js')).toBe(true);
+    expect(isRemoteUrl('/assets/index.js')).toBe(false);
+    expect(() => normalizeLocalAssetUrl('https://cdn.example.com/font.woff2')).toThrow(/Remote URL/);
+    expect(() => normalizeLocalAssetUrl('../secret.txt')).toThrow(/Unsafe/);
+    expect(canonicalizeCachePathname('/')).toBe('/index.html');
+    expect(canonicalizeCachePathname('/assets/a.wasm')).toBe('/assets/a.wasm');
+  });
+
+  it('executes injected public/sw.js offline lifecycle with COOP/COEP/CORP intact', async () => {
+    const template = readFileSync(join(PUBLIC_DIR, 'sw.js'), 'utf8');
+    const injected = injectPrecacheManifest(template, {
+      version: 'v0.8.0-0123456789abcdef',
+      assets: ['/index.html', '/assets/app.js', '/manifest.webmanifest'],
+    });
+    expect(injected).toContain('v0.8.0-0123456789abcdef');
+    expect(injected).not.toContain('__FS01_PRECACHE_VERSION__');
+    expect(injected).not.toContain('__FS01_PRECACHE_MANIFEST__');
+
+    // Minimal ServiceWorkerGlobalScope sandbox to verify install, activate, offline fetch & status message.
+    const cacheStorageMap = new Map<string, Map<string, Response>>();
+    cacheStorageMap.set('fs01-pwa-precache-stale-old', new Map());
+
+    const openCache = async (name: string) => {
+      if (!cacheStorageMap.has(name)) cacheStorageMap.set(name, new Map());
+      const store = cacheStorageMap.get(name)!;
+      return {
+        async put(req: string | Request, res: Response) {
+          const key = typeof req === 'string' ? req : req.url;
+          store.set(key, res);
+        },
+        async match(req: string | Request) {
+          const rawKey = typeof req === 'string' ? req : req.url;
+          const cleanKey = rawKey.split('?')[0]!;
+          const found = store.get(rawKey) ?? store.get(cleanKey);
+          return found ? found.clone() : undefined;
+        },
+        async keys() {
+          return Array.from(store.keys()).map((url) => new Request(url));
+        },
+      };
+    };
+
+    const listeners = new Map<string, Array<(e: any) => void>>();
+    let online = true;
+    let skipWaitingCalled = false;
+    let claimCalled = false;
+
+    const sandbox: Record<string, unknown> = {
+      URL,
+      Request,
+      Response,
+      Headers,
+      Set,
+      Promise,
+      Array,
+      Object,
+      Error,
+      caches: {
+        open: openCache,
+        keys: async () => Array.from(cacheStorageMap.keys()),
+        delete: async (k: string) => cacheStorageMap.delete(k),
+      },
+      fetch: async (input: string | Request) => {
+        if (!online) throw new TypeError('Failed to fetch (offline)');
+        const url = typeof input === 'string' ? input : input.url;
+        if (url.endsWith('/index.html')) {
+          return new Response('<!doctype html><title>FS-01</title>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          });
+        }
+        return new Response(`asset:${url}`, {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream' },
+        });
+      },
+      location: { origin: 'http://127.0.0.1:4173' },
+      addEventListener: (type: string, fn: (e: any) => void) => {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type)!.push(fn);
+      },
+      skipWaiting: async () => { skipWaitingCalled = true; },
+      clients: {
+        claim: async () => { claimCalled = true; },
+      },
+    };
+    sandbox.self = sandbox;
+
+    vm.runInNewContext(injected, sandbox);
+
+    // 1. Install -> precaches all 3 assets with COOP/COEP/CORP
+    const installPromises: Promise<unknown>[] = [];
+    for (const fn of listeners.get('install') ?? []) {
+      fn({ waitUntil: (p: Promise<unknown>) => installPromises.push(p) });
+    }
+    await Promise.all(installPromises);
+    expect(skipWaitingCalled).toBe(true);
+
+    // 2. Activate -> prunes stale cache and claims clients
+    const activatePromises: Promise<unknown>[] = [];
+    for (const fn of listeners.get('activate') ?? []) {
+      fn({ waitUntil: (p: Promise<unknown>) => activatePromises.push(p) });
+    }
+    await Promise.all(activatePromises);
+    expect(claimCalled).toBe(true);
+    expect(cacheStorageMap.has('fs01-pwa-precache-stale-old')).toBe(false);
+    expect(cacheStorageMap.get('fs01-pwa-precache-v0.8.0-0123456789abcdef')?.size).toBe(3);
+
+    // 3. Go offline and test root navigation & subresource fetch
+    online = false;
+    let navResponsePromise: Promise<Response> | null = null;
+    for (const fn of listeners.get('fetch') ?? []) {
+      fn({
+        request: new Request('http://127.0.0.1:4173/', { method: 'GET' }),
+        respondWith: (p: Promise<Response>) => { navResponsePromise = p; },
+      });
+    }
+    const navRes = await navResponsePromise!;
+    expect(navRes.status).toBe(200);
+    expect(hasIsolationHeaders(navRes.headers)).toBe(true);
+    expect(await navRes.text()).toContain('FS-01');
+
+    // 4. Offline SPA navigation fallback for unknown route -> cached /index.html with isolation headers
+    let fallbackPromise: Promise<Response> | null = null;
+    for (const fn of listeners.get('fetch') ?? []) {
+      fn({
+        request: {
+          url: 'http://127.0.0.1:4173/session/offline',
+          method: 'GET',
+          mode: 'navigate',
+          destination: 'document',
+        },
+        respondWith: (p: Promise<Response>) => { fallbackPromise = p; },
+      });
+    }
+    const fallbackRes = await fallbackPromise!;
+    expect(fallbackRes.status).toBe(200);
+    expect(hasIsolationHeaders(fallbackRes.headers)).toBe(true);
+
+    // 5. Status message probe
+    const reply = await new Promise<any>((resolveReply) => {
+      for (const fn of listeners.get('message') ?? []) {
+        fn({
+          data: { type: 'FS01_SW_STATUS' },
+          ports: [{ postMessage: (msg: any) => resolveReply(msg) }],
+        });
+      }
+    });
+    expect(reply).toMatchObject({
+      type: 'FS01_SW_STATUS_REPLY',
+      version: 'v0.8.0-0123456789abcdef',
+      expectedCount: 3,
+      cachedCount: 3,
+    });
+  });
+});
+
+describe('Local PWA manifest & index.html zero-CDN hygiene', () => {
+  it('verifies manifest.webmanifest references only existing local icons and zero remote URLs', () => {
+    const rawManifest = readFileSync(join(PUBLIC_DIR, 'manifest.webmanifest'), 'utf8');
+    expect(rawManifest).not.toMatch(/https?:\/\//i);
+    const manifest = JSON.parse(rawManifest) as {
+      start_url: string;
+      scope: string;
+      display: string;
+      icons: Array<{ src: string; type: string }>;
+    };
+    expect(manifest.start_url).toBe('/');
+    expect(manifest.scope).toBe('/');
+    expect(manifest.display).toBe('standalone');
+    expect(manifest.icons.length).toBeGreaterThanOrEqual(3);
+    for (const icon of manifest.icons) {
+      expect(icon.src.startsWith('/')).toBe(true);
+      expect(isRemoteUrl(icon.src)).toBe(false);
+      const localPath = join(PUBLIC_DIR, icon.src.replace(/^\/+/, ''));
+      expect(existsSync(localPath)).toBe(true);
+      if (icon.type === 'image/png') {
+        const bytes = readFileSync(localPath);
+        expect(bytes[0]).toBe(0x89);
+        expect(bytes[1]).toBe(0x50);
+        expect(bytes[2]).toBe(0x4e);
+        expect(bytes[3]).toBe(0x47);
+      }
+    }
+  });
+
+  it('verifies index.html links local manifest & icons with zero external CDN URLs', () => {
+    const html = readFileSync(join(WEB_DIR, 'index.html'), 'utf8');
+    expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
+    expect(html).toContain('<meta name="theme-color" content="#070b11" />');
+    expect(html).toContain('<meta name="apple-mobile-web-app-capable" content="yes" />');
+    expect(html).not.toMatch(/https?:\/\//i);
+  });
+});

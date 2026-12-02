@@ -1,5 +1,6 @@
 import { render } from 'solid-js/web';
 import App from './App';
+import { scheduleDeferredServiceWorkerRegistration } from './pwa';
 import { getWorkbenchStore } from './stores/workbench';
 
 const store = getWorkbenchStore();
@@ -22,6 +23,9 @@ if (root) {
 if (typeof window !== 'undefined') {
   const onResize = () => store.updateViewportWidth(window.innerWidth);
   window.addEventListener('resize', onResize, { passive: true });
+  // Contract v5.4 §8.6.4 / R5-G07: register Service Worker strictly after fs01-app-ready
+  // during idle time, and explicitly skip under Tauri desktop hosts.
+  scheduleDeferredServiceWorkerRegistration();
 }
 
 // Retain entry-point exports for worker/sweep tooling bundles.
