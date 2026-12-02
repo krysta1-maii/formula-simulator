@@ -216,6 +216,9 @@ async function readDevToolsPort(profile, getStderr) {
   throw new Error('Timed out waiting for Chrome DevToolsActivePort: ' + getStderr().slice(-800));
 }
 
+const GLOBAL_TIMEOUT_MS = Number(process.env.FS_VERIFY_TIMEOUT_MS) || 600_000;
+const activeCleanups = new Set();
+
 async function launchCdpChrome(chromePath, allowedOrigin, width = 1280, height = 800) {
   const profile = mkdtempSync(join(tmpdir(), 'fs-r5-pwa-'));
   const useHwGpu = process.env.FS_USE_HW_GPU === '1' || process.env.FS_USE_HW_GPU === 'true';
@@ -252,25 +255,49 @@ async function launchCdpChrome(chromePath, allowedOrigin, width = 1280, height =
   });
 
   let socket = null;
+  let socketClosed = false;
   let closed = false;
   const pending = new Map();
+
+  const rejectPending = (reason) => {
+    if (!pending.size) return;
+    const error = new Error(reason);
+    const entries = Array.from(pending.values());
+    pending.clear();
+    for (const req of entries) req.reject(error);
+  };
 
   const cleanup = async () => {
     if (closed) return;
     closed = true;
+    socketClosed = true;
+    activeCleanups.delete(cleanup);
     process.removeListener('SIGINT', onSigInt);
     process.removeListener('SIGTERM', onSigTerm);
-    for (const req of pending.values()) req.reject(new Error('CDP session closed'));
-    pending.clear();
-    try { socket?.close(); } catch { /* ignore */ }
+    rejectPending('CDP session closed');
+    try {
+      if (socket) {
+        socket.onclose = null;
+        socket.onerror = null;
+        socket.close();
+      }
+    } catch { /* ignore */ }
     try { child.kill('SIGKILL'); } catch { /* ignore */ }
     await sleep(150);
     try { rmSync(profile, { recursive: true, force: true }); } catch { /* ignore */ }
   };
+  activeCleanups.add(cleanup);
   const onSigInt = () => { cleanup().finally(() => process.exit(130)); };
   const onSigTerm = () => { cleanup().finally(() => process.exit(143)); };
   process.once('SIGINT', onSigInt);
   process.once('SIGTERM', onSigTerm);
+
+  child.once('exit', (code, signal) => {
+    if (!closed) {
+      socketClosed = true;
+      rejectPending(`Chrome exited unexpectedly (${signal || code})`);
+    }
+  });
 
   try {
     const port = await readDevToolsPort(profile, () => stderrTail);
@@ -293,6 +320,16 @@ async function launchCdpChrome(chromePath, allowedOrigin, width = 1280, height =
       ws.onerror = () => rej(new Error('CDP websocket connection failed'));
     });
 
+    socket.onclose = (event) => {
+      socketClosed = true;
+      const code = event && typeof event.code === 'number' ? event.code : 'unknown';
+      rejectPending(`CDP websocket closed (code ${code})`);
+    };
+    socket.onerror = () => {
+      socketClosed = true;
+      rejectPending('CDP websocket error');
+    };
+
     let nextId = 0;
     const pageErrors = [];
     const consoleErrors = [];
@@ -305,14 +342,19 @@ async function launchCdpChrome(chromePath, allowedOrigin, width = 1280, height =
     const requestUrlById = new Map();
 
     const send = (method, params = {}, sessionId = undefined) => new Promise((resolvePromise, rejectPromise) => {
-      if (closed || !socket || socket.readyState !== WebSocket.OPEN) {
+      if (closed || socketClosed || !socket || socket.readyState !== WebSocket.OPEN) {
         rejectPromise(new Error('CDP socket closed'));
         return;
       }
       const id = ++nextId;
       pending.set(id, { resolve: resolvePromise, reject: rejectPromise });
       const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-      socket.send(JSON.stringify(payload));
+      try {
+        socket.send(JSON.stringify(payload));
+      } catch (error) {
+        pending.delete(id);
+        rejectPromise(new Error(`CDP websocket send failed: ${error?.message || error}`));
+      }
     });
 
     socket.onmessage = (event) => {
@@ -949,7 +991,9 @@ async function runVitePreviewSmokeSuite(chromePath) {
     try { preview.stdout.destroy(); } catch { /* ignore */ }
     try { preview.stderr.destroy(); } catch { /* ignore */ }
     try { preview.unref(); } catch { /* ignore */ }
+    activeCleanups.delete(stopPreview);
   };
+  activeCleanups.add(stopPreview);
 
   let cdp = null;
   try {
@@ -1058,6 +1102,12 @@ async function runVitePreviewSmokeSuite(chromePath) {
 
 async function main() {
   const chromePath = browserGate('verify-r5-pwa');
+  const globalWatchdog = setTimeout(() => {
+    Promise.allSettled(Array.from(activeCleanups, (fn) => fn())).finally(() => {
+      console.error(`FATAL verify-r5-pwa timed out after ${GLOBAL_TIMEOUT_MS} ms`);
+      process.exit(2);
+    });
+  }, GLOBAL_TIMEOUT_MS);
   const chromeVer = spawnSync(chromePath, ['--version'], { encoding: 'utf8' });
 
   const report = {
@@ -1072,10 +1122,14 @@ async function main() {
     checks: [],
   };
 
-  report.staticBundle = await verifyStaticDistPwaBundle();
-  report.isolatedOffline = await runIsolatedOfflineSuite(chromePath);
-  report.nonIsolatedFallback = await runNonIsolatedTransferableFallbackSuite(chromePath);
-  await runVitePreviewSmokeSuite(chromePath);
+  try {
+    report.staticBundle = await verifyStaticDistPwaBundle();
+    report.isolatedOffline = await runIsolatedOfflineSuite(chromePath);
+    report.nonIsolatedFallback = await runNonIsolatedTransferableFallbackSuite(chromePath);
+    await runVitePreviewSmokeSuite(chromePath);
+  } finally {
+    clearTimeout(globalWatchdog);
+  }
 
   report.checks = checks;
   report.ok = checks.every((c) => c.ok);

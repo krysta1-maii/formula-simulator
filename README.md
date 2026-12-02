@@ -26,7 +26,7 @@
   - **双参数调校响应曲面（Setup Carpet Plot）** 支持 17 个数值调校轴、`16×16 / 24×24 / 32×32` 网格、Viridis/Turbo 双线性着色 + 实时 Marching Squares 等高线、中途取消与点击格点一键原子 `sweepApply`。
 - **PWA 延迟离线与 Tauri v2 混合桌面端（`apps/web/src/pwa`、`apps/desktop`）**：
   - Web 端在 `fs01-app-ready` 完成后空闲延迟注册 Service Worker（不劣化 `fs01-shell-ready p95 <= 220 ms`），确定性预缓存全部 35 项本地同源产物并透传 `COOP/COEP/CORP` 头，真断网重载仍维持 `SharedArrayBuffer` 与完整核心功能；
-  - Tauri v2 桌面端采用 **`tauri-hybrid` 混合双引擎**：前台实时循环运行于 WebView `PhysicsWorker`（零跨进程逐帧 IPC），后台扫掠走原生 `fs01-physics + rayon` 二进制 `ipc::Channel` 并经 `crossBackend: true` 原子套用；提供原生文件对话框（打开 `.fs01replay`/`.json`，保存 `.fs01replay`/`.csv`/`.json`/扫掠网格 `.parquet`）与纯二进制跨窗同步（`InvokeBody::Raw` + `ipc::Channel`）独立副屏示波坞；启用 `strip = "symbols"` 的单架构系统 WebView 安装包 `<= 15 MB`（Linux `.deb` 实测 `4.20 MB`）。
+  - Tauri v2 桌面端采用 **`tauri-hybrid` 混合双引擎**：前台实时循环运行于 WebView `PhysicsWorker`（零跨进程逐帧 IPC），后台扫掠走原生 `fs01-physics + rayon` 二进制 `ipc::Channel` 并经 `crossBackend: true` 原子套用；提供原生文件对话框（打开 `.fs01replay`/`.json`，保存 `.fs01replay`/`.csv`/`.json`/扫掠网格 `.parquet`）与纯二进制跨窗同步（`InvokeBody::Raw` + `ipc::Channel`）独立副屏示波坞；启用 `strip = "symbols"` 的单架构系统 WebView 安装包 `<= 15 MB`（Linux `.deb` 实测 `4.216 MB`）。
 
 ![次世代 WebGPU/TSL 工作台、CoP 气动流线与五层面板](docs/15-nextgen-workbench.png)
 
@@ -47,7 +47,7 @@
 - **Node.js LTS**：`>=24.0.0 <27`（`.nvmrc` 与 GitHub Actions CI 锁定 **`24.22.1`**）；包管理器 **`pnpm@12.5.1`**。
 - **Rust 工具链**：Rust stable（含 `wasm32-unknown-unknown` target 与 `wasm-bindgen-cli`）。
 - **无头浏览器（可选，供 E2E 与截图）**：Google Chrome / Chromium（经原生 CDP + Node 全局 `WebSocket` 连接）。
-- **桌面端构建（可选，Tauri v2）**：Linux 需 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev` 等 Tauri v2 系统依赖；macOS 需 Xcode Command Line Tools；Windows 需 MSVC + WebView2。
+- **桌面端构建（可选，Tauri v2）**：Linux 需 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev`、`libsoup-3.0-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev`、`patchelf`、`pkg-config`（与 `.github/workflows/ci.yml` 对齐）；macOS 需 Xcode Command Line Tools；Windows 需 MSVC + WebView2。
 
 ### 构建、运行与桌面端
 
@@ -69,8 +69,8 @@ npm run dev
 npm run preview
 
 # 6. Tauri v2 桌面端开发与单架构原生打包（deb / nsis / dmg）
-cargo tauri dev --config apps/desktop/src-tauri/tauri.conf.json
-cargo tauri build --config apps/desktop/src-tauri/tauri.conf.json
+cd apps/desktop && cargo tauri dev
+cd apps/desktop && cargo tauri build
 ```
 
 ### 验证、对拍与全量 CI 门禁
@@ -83,8 +83,11 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
 # Rust 物理核 ↔ crates/fs01-parity-cli/golden/v0.8.0 六组黄金真值差分对拍（0 分歧门禁 + verify-sweep）
 npm run ci:parity
 
-# WASM 单包构建与 148 KiB 体积守卫 + Node/浏览器冒烟
+# WASM 确定性单包构建与 148 KiB 体积守卫 + Node 冒烟
 npm run ci:wasm
+
+# Chrome 浏览器端 WASM 协议、COOP/COEP SAB 与 20->60 轮堆斜率门禁
+npm run ci:wasm:browser
 
 # R2：离线资产管线单测、几何/体积/显存校验与双进程 23/23 SHA-256 确定性复建
 npm run ci:r2
@@ -127,7 +130,7 @@ npm run docs:capture
 | 右栏遥测面板 | 静态调校特征卡（三联平衡尺 + 运动比曲线）、六自由度姿态与动态车高/气动载荷、**`#elasticCard` 弹性件与阻尼瞬态卡**（四角扭杆扭矩/扭角、阻尼/限位力与前后 ARB 虚功扭矩）、四角载荷与行程余量、底部单行健康状态栏 |
 | 底部 GPU 示波坞 | WebGL2 **`60.0 s / 6,000` 帧** 100 Hz 多通道示波器（6 通道组）、2×2 呼吸摩擦圆、Pin A / Compare B 虚实叠图与成绩单、双向定格游标、Worker 异步 `.fs01replay`/`.csv` 导入导出；Tauri 桌面版支持点击「独立副屏」弹出纯二进制同步独立窗口 |
 | 双参数热力图 | 选择任意 2 个数值调校轴（共 17 轴）、网格（`16×16 / 24×24 / 32×32`）与独立扫掠工况，后台并行计算并实时绘制 Viridis/Turbo 热力图 + Marching Squares 等高线，点击任意格点一键原子套用 `sweepApply`；桌面版支持导出 `.parquet` |
-| 响应式布局 | `981–1180 px` 桌面自动启用左右侧栏互斥；`≤ 980 px` 竖屏/横屏切换为抽屉面板 |
+| 响应式布局 | `981–1360 px` 桌面自动启用左右侧栏互斥；`≤ 980 px` 竖屏/横屏切换为抽屉面板 |
 
 遥测面板可在 `N` 和 `kg`（按 `g = 9.80665 m/s²` 换算）之间切换。参数按五层 Schema（`STORAGE_SCHEMA_VERSION = 3`）保存在 `localStorage` 中，自动无损迁移 `v0.8.0 / v1 / v2` 历史存档。
 

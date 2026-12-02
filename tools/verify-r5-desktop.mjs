@@ -423,16 +423,55 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
     const child = spawn(cmd, cmdArgs, {
       cwd: REPO_ROOT,
       env,
+      detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     let stdout = '';
     let stderr = '';
+    let settled = false;
     child.stdout.on('data', (d) => { stdout += d.toString(); });
     child.stderr.on('data', (d) => { stderr += d.toString(); });
 
+    const killProcessGroup = (signal = 'SIGKILL') => {
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, signal);
+          return;
+        } catch {
+          // Process group may already have exited; fall back to direct child kill.
+        }
+      }
+      try {
+        child.kill(signal);
+      } catch {
+        // Already exited.
+      }
+    };
+
+    const onSigInt = () => {
+      killProcessGroup('SIGKILL');
+      try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      process.exit(130);
+    };
+    const onSigTerm = () => {
+      killProcessGroup('SIGKILL');
+      try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      process.exit(143);
+    };
+    const removeSignalHandlers = () => {
+      process.removeListener('SIGINT', onSigInt);
+      process.removeListener('SIGTERM', onSigTerm);
+    };
+    process.once('SIGINT', onSigInt);
+    process.once('SIGTERM', onSigTerm);
+
     const timer = setTimeout(() => {
-      child.kill('SIGKILL');
+      if (settled) return;
+      settled = true;
+      removeSignalHandlers();
+      killProcessGroup('SIGKILL');
+      try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
       rejectPromise(
         new Error(
           `Timed out (${timeoutMs} ms) waiting for fs01-desktop (${mode}).\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`,
@@ -441,12 +480,25 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
     }, timeoutMs);
 
     child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      removeSignalHandlers();
+      killProcessGroup('SIGKILL');
+      try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
       rejectPromise(err);
     });
 
     child.on('exit', (code, signal) => {
       clearTimeout(timer);
+      removeSignalHandlers();
+      // Ensure no stray Xvfb or child processes remain in the detached process group.
+      killProcessGroup('SIGKILL');
+      if (settled) {
+        try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+        return;
+      }
+      settled = true;
       const wallTotalMs = performance.now() - t0;
       let report = null;
       if (existsSync(reportPath)) {
@@ -462,14 +514,15 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
         const pqPath = join(tempDir, 'smoke-sweep.parquet');
         if (existsSync(pqPath)) {
           const buf = readFileSync(pqPath);
-          const headMagic = buf.subarray(0, 4).toString('ascii');
-          const tailMagic = buf.subarray(buf.length - 4).toString('ascii');
+          const hasMinLength = buf.length >= 8;
+          const headMagic = hasMinLength ? buf.subarray(0, 4).toString('ascii') : '';
+          const tailMagic = hasMinLength ? buf.subarray(buf.length - 4).toString('ascii') : '';
           parquetDiskCheck = {
             exists: true,
             bytes: buf.byteLength,
             headMagic,
             tailMagic,
-            validParquetMagic: headMagic === 'PAR1' && tailMagic === 'PAR1',
+            validParquetMagic: hasMinLength && headMagic === 'PAR1' && tailMagic === 'PAR1',
           };
         } else {
           parquetDiskCheck = { exists: false, validParquetMagic: false };

@@ -8,10 +8,9 @@ import { dirname, extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
-import { launchBrowser, sleep } from './browser-runner.mjs';
+import { browserGate, launchBrowser, sleep } from './browser-runner.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const CHROME = '/usr/bin/google-chrome';
 const TMP_ROOT = resolve(ROOT, 'target/.tmp-review/wasm-browser');
 const SITE_ROOT = resolve(TMP_ROOT, 'site');
 const REPORT_PATH = resolve(ROOT, 'target/.tmp-review/wasm-browser-report.json');
@@ -31,7 +30,7 @@ const MIME = new Map([
 const report = {
   ok: false,
   startedAt: new Date().toISOString(),
-  chromeBinary: CHROME,
+  chromeBinary: null,
   wasm: null,
   browser: null,
   server: null,
@@ -204,8 +203,9 @@ async function memorySnapshot(label) {
 }
 
 
-async function main() {
-  assert(existsSync(CHROME), `required Chrome is missing: ${CHROME}`);
+async function main(chromePath) {
+  report.chromeBinary = chromePath;
+  assert(existsSync(chromePath), `required Chrome is missing: ${chromePath}`);
   assert(existsSync(WASM_PATH), `real WASM package is missing: ${WASM_PATH}; run crates/fs01-wasm/build.sh build first`);
   assert(existsSync(FIXTURE_PATH), `browser fixture is missing: ${FIXTURE_PATH}`);
   const expectedTmp = resolve(ROOT, 'target/.tmp-review/wasm-browser');
@@ -222,7 +222,7 @@ async function main() {
     sha256: createHash('sha256').update(wasmBytes).digest('hex'),
     builtBy: 'crates/fs01-wasm/build.sh build (required precondition)',
   };
-  const chromeVersion = spawnSync(CHROME, ['--version'], { encoding: 'utf8' });
+  const chromeVersion = spawnSync(chromePath, ['--version'], { encoding: 'utf8' });
   report.browser = {
     cliVersion: chromeVersion.status === 0 ? chromeVersion.stdout.trim() : null,
     cliError: chromeVersion.status === 0 ? null : chromeVersion.stderr.trim(),
@@ -247,9 +247,8 @@ async function main() {
 
   await startServer();
   browser = await launchBrowser({
-    chromePath: CHROME,
+    chromePath,
     pagePath: BOOTSTRAP_PATH,
-    verifyBuild: false,
     timeoutMs: 300000,
   });
   Object.assign(report.browser, await browser.send('Browser.getVersion'));
@@ -368,8 +367,10 @@ function summarize(detail) {
   return summary;
 }
 
+const chromePath = browserGate('test-wasm-browser');
+
 try {
-  await main();
+  await main(chromePath);
 } catch (error) {
   report.fatal = errorInfo(error);
   console.error('FATAL ' + JSON.stringify(report.fatal));

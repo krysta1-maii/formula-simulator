@@ -35,6 +35,30 @@ run_wasm_opt() {
   fi
 }
 
+build_wasm_rustflags() {
+  local cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
+  local registry_src="${cargo_home}/registry/src"
+  local flags="-C target-feature=+simd128 -C passes=mergefunc"
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*)
+      if command -v cygpath >/dev/null 2>&1; then
+        local win_src mix_src
+        win_src="$(cygpath -w "${registry_src}")\\"
+        mix_src="$(cygpath -m "${registry_src}")/"
+        flags+=" --remap-path-prefix=${win_src}=/ --remap-path-prefix=${mix_src}=/"
+      else
+        local norm_src="${registry_src//\\//}"
+        flags+=" --remap-path-prefix=${norm_src%/}/=/"
+      fi
+      ;;
+    *)
+      flags+=" --remap-path-prefix=${registry_src%/}/=/"
+      ;;
+  esac
+  flags+=" --remap-path-prefix=/rustc/=/"
+  printf '%s\n' "${flags}"
+}
+
 case "${mode}" in
   --native)
     cargo test -p fs01-wasm --locked
@@ -45,7 +69,7 @@ case "${mode}" in
       printf '%s\n' '缺少 wasm32-unknown-unknown target；请运行：rustup target add wasm32-unknown-unknown' >&2
       exit 2
     fi
-    wasm_rustflags="-C target-feature=+simd128 -C passes=mergefunc --remap-path-prefix=${HOME}/.cargo/registry/src/=/ --remap-path-prefix=/rustc/=/"
+    wasm_rustflags="$(build_wasm_rustflags)"
     CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${wasm_rustflags}" \
       cargo check -p fs01-wasm --target wasm32-unknown-unknown --locked
     ;;
@@ -55,11 +79,12 @@ case "${mode}" in
       printf '%s\n' '缺少 wasm32-unknown-unknown target；请运行：rustup target add wasm32-unknown-unknown' >&2
       exit 2
     fi
-    wasm_rustflags="-C target-feature=+simd128 -C passes=mergefunc --remap-path-prefix=${HOME}/.cargo/registry/src/=/ --remap-path-prefix=/rustc/=/"
+    wasm_rustflags="$(build_wasm_rustflags)"
     CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${wasm_rustflags}" \
       cargo build --manifest-path "${repo_root}/Cargo.toml" -p fs01-wasm --target wasm32-unknown-unknown --profile wasm-release --locked
     target_dir="${CARGO_TARGET_DIR:-${repo_root}/target}"
-    if [[ "${target_dir}" != /* ]]; then
+    target_dir="${target_dir//\\//}"
+    if [[ "${target_dir}" != /* && ! "${target_dir}" =~ ^[A-Za-z]:/ ]]; then
       target_dir="${repo_root}/${target_dir}"
     fi
     wasm="${target_dir}/wasm32-unknown-unknown/wasm-release/fs01_wasm.wasm"

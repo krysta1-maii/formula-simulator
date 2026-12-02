@@ -16,10 +16,10 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { build } from 'vite';
+import { browserGate } from './browser-runner.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const CHROME = process.env.CHROME_PATH || '/usr/bin/google-chrome';
 const TMP_ROOT = resolve(ROOT, 'target/.tmp-review/r3-renderer');
 const SITE_ROOT = resolve(TMP_ROOT, 'site');
 const REPORT_PATH = resolve(ROOT, 'target/.tmp-review/r3-renderer-report.json');
@@ -889,9 +889,9 @@ async function startStaticServer() {
   };
 }
 
-async function launchChromeSession({ flags, width = 1280, height = 720, timeoutMs = 1500000 }) {
+async function launchChromeSession({ chromePath, flags, width = 1280, height = 720, timeoutMs = 1500000 }) {
   const profile = mkdtempSync(join(tmpdir(), 'fs-r3-chrome-'));
-  const child = spawn(CHROME, [
+  const child = spawn(chromePath, [
     '--headless=new',
     '--hide-scrollbars',
     '--mute-audio',
@@ -930,150 +930,198 @@ async function launchChromeSession({ flags, width = 1280, height = 720, timeoutM
     }
   });
 
-  let port = null;
-  for (let i = 0; i < 100 && !port; i += 1) {
-    try {
-      const first = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split('\n')[0];
-      const parsed = Number(first);
-      if (Number.isInteger(parsed) && parsed > 0) port = parsed;
-    } catch { /* wait */ }
-    if (!port) await sleep(100);
-  }
-  if (!port) {
-    child.kill('SIGKILL');
-    rmSync(profile, { recursive: true, force: true });
-    throw new Error('Chrome did not write DevToolsActivePort: ' + stderr);
-  }
-
-  let target = null;
-  for (let i = 0; i < 80 && !target; i += 1) {
-    try {
-      const list = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
-      target = list.find((t) => t.type === 'page') || null;
-    } catch { /* wait */ }
-    if (!target) await sleep(100);
-  }
-  if (!target) {
-    child.kill('SIGKILL');
-    rmSync(profile, { recursive: true, force: true });
-    throw new Error('Chrome exposed no page target');
-  }
-
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((res, rej) => {
-    socket.onopen = res;
-    socket.onerror = () => rej(new Error('CDP websocket open failed'));
-  });
-
-  let nextId = 1;
+  let socket = null;
+  let socketClosed = false;
   let closed = false;
+  let watchdog = null;
   const pending = new Map();
-  const pageErrors = [];
-  const networkRequests = [];
+
+  const rejectPending = (reason) => {
+    if (!pending.size) return;
+    const error = new Error(reason);
+    const entries = Array.from(pending.values());
+    pending.clear();
+    for (const entry of entries) entry.reject(error);
+  };
 
   const cleanup = async () => {
     if (closed) return;
     closed = true;
-    for (const entry of pending.values()) entry.reject(new Error('CDP session closed'));
-    pending.clear();
-    try { socket.close(); } catch { /* noop */ }
+    socketClosed = true;
+    process.removeListener('SIGINT', onSigInt);
+    process.removeListener('SIGTERM', onSigTerm);
+    if (watchdog) {
+      clearTimeout(watchdog);
+      watchdog = null;
+    }
+    rejectPending('CDP session closed');
+    try {
+      if (socket) {
+        socket.onclose = null;
+        socket.onerror = null;
+        socket.close();
+      }
+    } catch { /* noop */ }
     try { child.kill('SIGKILL'); } catch { /* noop */ }
     await sleep(150);
     try { rmSync(profile, { recursive: true, force: true }); } catch { /* noop */ }
   };
+  const onSigInt = () => { cleanup().finally(() => process.exit(130)); };
+  const onSigTerm = () => { cleanup().finally(() => process.exit(143)); };
+  process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
 
-  socket.onmessage = (event) => {
-    const msg = JSON.parse(event.data);
-    if (msg.method === 'Log.entryAdded') {
-      const e = msg.params?.entry;
-      console.log('[CHROME LOG]', e?.level, e?.source, e?.text);
+  child.once('exit', (code, signal) => {
+    if (!closed) {
+      socketClosed = true;
+      rejectPending(`Chrome exited unexpectedly (${signal || code})`);
     }
-    if (msg.method === 'Network.requestWillBeSent' && msg.params?.request) {
-      networkRequests.push(msg.params.request.url);
+  });
+
+  try {
+    watchdog = setTimeout(() => {
+      cleanup().finally(() => {
+        console.error(`FATAL R3 verifier timed out after ${timeoutMs}ms`);
+        process.exit(2);
+      });
+    }, timeoutMs);
+
+    let port = null;
+    for (let i = 0; i < 100 && !port; i += 1) {
+      try {
+        const first = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split('\n')[0];
+        const parsed = Number(first);
+        if (Number.isInteger(parsed) && parsed > 0) port = parsed;
+      } catch { /* wait */ }
+      if (!port) await sleep(100);
     }
-    if (msg.method === 'Runtime.exceptionThrown') {
-      const txt = msg.params?.exceptionDetails?.text || 'exception';
-      console.log('[CHROME EXC]', txt, msg.params?.exceptionDetails?.exception?.description || '');
-      pageErrors.push(txt);
+    if (!port) {
+      throw new Error('Chrome did not write DevToolsActivePort: ' + stderr);
     }
-    if (msg.method === 'Runtime.consoleAPICalled') {
-      const text = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-      if (msg.params?.type === 'error') {
-        console.log('[CHROME ERR]', text);
-        pageErrors.push(text);
-      } else if (text.startsWith('[R3]')) {
-        console.log(text);
-      } else if (msg.params?.type === 'warning') {
-        console.log('[CHROME WARN]', text);
+
+    let target = null;
+    for (let i = 0; i < 80 && !target; i += 1) {
+      try {
+        const list = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
+        target = list.find((t) => t.type === 'page') || null;
+      } catch { /* wait */ }
+      if (!target) await sleep(100);
+    }
+    if (!target) {
+      throw new Error('Chrome exposed no page target');
+    }
+
+    socket = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((res, rej) => {
+      socket.onopen = res;
+      socket.onerror = () => rej(new Error('CDP websocket open failed'));
+    });
+
+    socket.onclose = (event) => {
+      socketClosed = true;
+      const code = event && typeof event.code === 'number' ? event.code : 'unknown';
+      rejectPending(`CDP websocket closed (code ${code})`);
+    };
+    socket.onerror = () => {
+      socketClosed = true;
+      rejectPending('CDP websocket error');
+    };
+
+    let nextId = 1;
+    const pageErrors = [];
+    const networkRequests = [];
+
+    socket.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.method === 'Log.entryAdded') {
+        const e = msg.params?.entry;
+        console.log('[CHROME LOG]', e?.level, e?.source, e?.text);
       }
-    }
-    if (msg.id && pending.has(msg.id)) {
-      const entry = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) entry.reject(new Error(JSON.stringify(msg.error)));
-      else entry.resolve(msg.result);
-    }
-  };
+      if (msg.method === 'Network.requestWillBeSent' && msg.params?.request) {
+        networkRequests.push(msg.params.request.url);
+      }
+      if (msg.method === 'Runtime.exceptionThrown') {
+        const txt = msg.params?.exceptionDetails?.text || 'exception';
+        console.log('[CHROME EXC]', txt, msg.params?.exceptionDetails?.exception?.description || '');
+        pageErrors.push(txt);
+      }
+      if (msg.method === 'Runtime.consoleAPICalled') {
+        const text = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
+        if (msg.params?.type === 'error') {
+          console.log('[CHROME ERR]', text);
+          pageErrors.push(text);
+        } else if (text.startsWith('[R3]')) {
+          console.log(text);
+        } else if (msg.params?.type === 'warning') {
+          console.log('[CHROME WARN]', text);
+        }
+      }
+      if (msg.id && pending.has(msg.id)) {
+        const entry = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) entry.reject(new Error(JSON.stringify(msg.error)));
+        else entry.resolve(msg.result);
+      }
+    };
 
-  const send = (method, params = {}) => new Promise((res, rej) => {
-    if (closed || socket.readyState !== WebSocket.OPEN) {
-      rej(new Error('CDP socket closed'));
-      return;
-    }
-    const id = nextId++;
-    pending.set(id, { resolve: res, reject: rej });
-    socket.send(JSON.stringify({ id, method, params }));
-  });
-
-  const evaluate = async (expression) => {
-    const res = await send('Runtime.evaluate', {
-      expression,
-      returnByValue: true,
-      awaitPromise: true,
+    const send = (method, params = {}) => new Promise((res, rej) => {
+      if (closed || socketClosed || !socket || socket.readyState !== WebSocket.OPEN) {
+        rej(new Error('CDP socket closed'));
+        return;
+      }
+      const id = nextId++;
+      pending.set(id, { resolve: res, reject: rej });
+      try {
+        socket.send(JSON.stringify({ id, method, params }));
+      } catch (error) {
+        pending.delete(id);
+        rej(new Error(`CDP websocket send failed: ${error?.message || error}`));
+      }
     });
-    if (res.exceptionDetails) {
-      throw new Error(JSON.stringify(res.exceptionDetails.exception || res.exceptionDetails));
-    }
-    return res.result?.value;
-  };
 
-  const evaluateJson = async (expression) => {
-    const str = await evaluate(`Promise.resolve(${expression}).then((v) => JSON.stringify(v))`);
-    return JSON.parse(str);
-  };
+    const evaluate = async (expression) => {
+      const res = await send('Runtime.evaluate', {
+        expression,
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (res.exceptionDetails) {
+        throw new Error(JSON.stringify(res.exceptionDetails.exception || res.exceptionDetails));
+      }
+      return res.result?.value;
+    };
 
-  const watchdog = setTimeout(() => {
-    cleanup().finally(() => {
-      console.error(`FATAL R3 verifier timed out after ${timeoutMs}ms`);
-      process.exit(2);
+    const evaluateJson = async (expression) => {
+      const str = await evaluate(`Promise.resolve(${expression}).then((v) => JSON.stringify(v))`);
+      return JSON.parse(str);
+    };
+
+    await send('Runtime.enable');
+    await send('Log.enable');
+    await send('Page.enable');
+    await send('Network.enable');
+    await send('Performance.enable');
+    await send('HeapProfiler.enable');
+    await send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
     });
-  }, timeoutMs);
 
-  await send('Runtime.enable');
-  await send('Log.enable');
-  await send('Page.enable');
-  await send('Network.enable');
-  await send('Performance.enable');
-  await send('HeapProfiler.enable');
-  await send('Emulation.setDeviceMetricsOverride', {
-    width,
-    height,
-    deviceScaleFactor: 1,
-    mobile: false,
-  });
-
-  return {
-    send,
-    evaluate,
-    evaluateJson,
-    pageErrors,
-    gpuValidationErrors,
-    networkRequests,
-    async close() {
-      clearTimeout(watchdog);
-      await cleanup();
-    },
-  };
+    return {
+      send,
+      evaluate,
+      evaluateJson,
+      pageErrors,
+      gpuValidationErrors,
+      networkRequests,
+      close: cleanup,
+    };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }
 
 async function readJsHeapAfterDualGc(session) {
@@ -1087,8 +1135,8 @@ async function readJsHeapAfterDualGc(session) {
   return heapEntry.value;
 }
 
-async function prepareSite() {
-  assert(existsSync(CHROME), `Chrome missing at ${CHROME}`);
+async function prepareSite(chromePath) {
+  assert(existsSync(chromePath), `Chrome missing at ${chromePath}`);
   assert(existsSync(WASM_PATH), `WASM missing at ${WASM_PATH}`);
   assert(existsSync(ASSETS_DIR), `R2 assets missing at ${ASSETS_DIR}`);
   assert(existsSync(FIXTURE_HTML), `Browser test fixture missing at ${FIXTURE_HTML}`);
@@ -1176,21 +1224,23 @@ async function main() {
     return Boolean(ok);
   }
 
+  const chromePath = browserGate('verify-r3-renderer');
   let http = null;
   let chrome = null;
   try {
-    await prepareSite();
+    await prepareSite(chromePath);
     http = await startStaticServer();
 
-    const chromeVer = spawnSync(CHROME, ['--version'], { encoding: 'utf8' });
+    const chromeVer = spawnSync(chromePath, ['--version'], { encoding: 'utf8' });
     report.browser = {
-      binary: CHROME,
+      binary: chromePath,
       cliVersion: chromeVer.status === 0 ? chromeVer.stdout.trim() : null,
     };
 
     if (!fallbackOnly) {
       // === RUN 1: Primary WebGPU + WebGL2 capable session ===
       chrome = await launchChromeSession({
+        chromePath,
         flags: [
           '--enable-unsafe-webgpu',
           '--use-angle=vulkan',
@@ -1333,6 +1383,7 @@ async function main() {
 
     // === RUN 2: WebGL2-only automatic fallback session (no --enable-unsafe-webgpu) ===
     chrome = await launchChromeSession({
+      chromePath,
       flags: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'],
       width: 1280,
       height: 720,

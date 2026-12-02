@@ -401,6 +401,9 @@ async function readDevToolsPort(profile, getStderr) {
   throw new Error('Timed out waiting for Chrome DevToolsActivePort: ' + getStderr().slice(-800));
 }
 
+const GLOBAL_TIMEOUT_MS = Number(process.env.FS_VERIFY_TIMEOUT_MS) || 600_000;
+const activeCleanups = new Set();
+
 async function launchCdpChrome(chromePath, width = 1440, height = 900) {
   const profile = mkdtempSync(join(tmpdir(), 'fs-r4-osc-'));
   const useHwGpu = process.env.FS_USE_HW_GPU === '1' || process.env.FS_USE_HW_GPU === 'true';
@@ -437,25 +440,49 @@ async function launchCdpChrome(chromePath, width = 1440, height = 900) {
   });
 
   let socket = null;
+  let socketClosed = false;
   let closed = false;
   const pending = new Map();
+
+  const rejectPending = (reason) => {
+    if (!pending.size) return;
+    const error = new Error(reason);
+    const entries = Array.from(pending.values());
+    pending.clear();
+    for (const req of entries) req.reject(error);
+  };
 
   const cleanup = async () => {
     if (closed) return;
     closed = true;
+    socketClosed = true;
+    activeCleanups.delete(cleanup);
     process.removeListener('SIGINT', onSigInt);
     process.removeListener('SIGTERM', onSigTerm);
-    for (const req of pending.values()) req.reject(new Error('CDP session closed'));
-    pending.clear();
-    try { socket?.close(); } catch { /* ignore */ }
+    rejectPending('CDP session closed');
+    try {
+      if (socket) {
+        socket.onclose = null;
+        socket.onerror = null;
+        socket.close();
+      }
+    } catch { /* ignore */ }
     try { child.kill('SIGKILL'); } catch { /* ignore */ }
     await sleep(150);
     try { rmSync(profile, { recursive: true, force: true }); } catch { /* ignore */ }
   };
+  activeCleanups.add(cleanup);
   const onSigInt = () => { cleanup().finally(() => process.exit(130)); };
   const onSigTerm = () => { cleanup().finally(() => process.exit(143)); };
   process.once('SIGINT', onSigInt);
   process.once('SIGTERM', onSigTerm);
+
+  child.once('exit', (code, signal) => {
+    if (!closed) {
+      socketClosed = true;
+      rejectPending(`Chrome exited unexpectedly (${signal || code})`);
+    }
+  });
 
   try {
     const port = await readDevToolsPort(profile, () => stderrTail);
@@ -478,6 +505,16 @@ async function launchCdpChrome(chromePath, width = 1440, height = 900) {
       ws.onerror = () => rej(new Error('CDP websocket connection failed'));
     });
 
+    socket.onclose = (event) => {
+      socketClosed = true;
+      const code = event && typeof event.code === 'number' ? event.code : 'unknown';
+      rejectPending(`CDP websocket closed (code ${code})`);
+    };
+    socket.onerror = () => {
+      socketClosed = true;
+      rejectPending('CDP websocket error');
+    };
+
     let nextId = 0;
     const pageErrors = [];
     const consoleErrors = [];
@@ -487,14 +524,19 @@ async function launchCdpChrome(chromePath, width = 1440, height = 900) {
     const httpErrors = [];
 
     const send = (method, params = {}, sessionId = undefined) => new Promise((resolvePromise, rejectPromise) => {
-      if (closed || !socket || socket.readyState !== WebSocket.OPEN) {
+      if (closed || socketClosed || !socket || socket.readyState !== WebSocket.OPEN) {
         rejectPromise(new Error('CDP socket closed'));
         return;
       }
       const id = ++nextId;
       pending.set(id, { resolve: resolvePromise, reject: rejectPromise });
       const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-      socket.send(JSON.stringify(payload));
+      try {
+        socket.send(JSON.stringify(payload));
+      } catch (error) {
+        pending.delete(id);
+        rejectPromise(new Error(`CDP websocket send failed: ${error?.message || error}`));
+      }
     });
 
     socket.onmessage = (event) => {
@@ -585,13 +627,23 @@ async function main() {
   assert(existsSync(join(DIST_DIR, 'index.html')), `apps/web/dist missing at ${DIST_DIR}; run pnpm --dir apps/web build first`);
 
   const chromePath = browserGate('verify-r4-oscilloscope');
+  const globalWatchdog = setTimeout(() => {
+    Promise.allSettled(Array.from(activeCleanups, (fn) => fn())).finally(() => {
+      console.error(`FATAL verify-r4-oscilloscope timed out after ${GLOBAL_TIMEOUT_MS} ms`);
+      process.exit(2);
+    });
+  }, GLOBAL_TIMEOUT_MS);
   const metadata = collectHostMetadata(1440, 900);
   const chromeCliVer = spawnSync(chromePath, ['--version'], { encoding: 'utf8' });
 
-  const server = await startStaticServer(DIST_DIR);
-  const cdp = await launchCdpChrome(chromePath, 1440, 900);
+  let server = null;
+  let cdp = null;
+  let report = null;
+  try {
+    server = await startStaticServer(DIST_DIR);
+    cdp = await launchCdpChrome(chromePath, 1440, 900);
 
-  const report = {
+    report = {
     ok: false,
     startedAt: new Date().toISOString(),
     metadata,
@@ -613,7 +665,6 @@ async function main() {
     serverErrors: [],
   };
 
-  try {
     Object.assign(report.browser, await cdp.send('Browser.getVersion'));
 
     await cdp.send('Page.navigate', { url: server.origin + '/' });
@@ -1238,8 +1289,9 @@ async function main() {
     report.serverErrors = server.serverErrors;
     report.ok = checks.every((c) => c.ok);
   } finally {
-    await cdp.close();
-    await server.close();
+    clearTimeout(globalWatchdog);
+    if (cdp) await cdp.close();
+    if (server) await server.close();
   }
 
   await mkdir(REPORT_DIR, { recursive: true });

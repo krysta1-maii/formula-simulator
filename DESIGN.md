@@ -809,7 +809,7 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 1. **前台实时与后台原生分工**：500 Hz 实时积分、100 Hz 示波采样与历史帧定格仍运行于 WebView 内 `PhysicsWorker`（`fs01-wasm`），避免逐帧跨进程 IPC 抖动；双参数扫掠通过 Tauri v2 二进制 `ipc::Channel` 直接调用宿主原生链接的 `fs01-physics` + `rayon` 全核线程池，完成后经 `sweepRegisterResult`（显式标记 `crossBackend: true`）注册回实时 Worker。同后端维持 `0 ULP` `to_bits()` 严校，跨引擎（Linux WebKitGTK / macOS WKWebView JavaScriptCore `libm` vs 原生内置 V8 `fdlibm`）按契约 §10.3 在 `< 1e-6` 容差内完成原子 `sweepApply` 复核（实测 `maxAbsDiff ≈ 1.1e-12`）。
 2. **原生文件对话框读写对称性（§8.6.2）**：**打开**严格限定 `.fs01replay`（含完整 `ReplaySnapshotV1` 检查点）与调车单 `.json`，拒绝打开 `.parquet`/`.csv`（返回 `E_UNSUPPORTED`）；**保存**覆盖 `6,000` 帧时域 `.fs01replay` / `.csv`、调车单 `.json` 以及扫掠网格原生 `.parquet`（`crates/fs01-physics/src/sweep.rs#write_parquet` 冻结 10 固定列 + 请求指标列）。
 3. **独立副屏示波坞二进制桥（§8.6.3）**：底部示波坞可弹出为独立 Tauri `WebviewWindow`；主窗向宿主推送 `100 Hz × 72 f64` 增量帧、满环 `6,000 × 72 f64`（`3.456 MB`）快照与 `Pin A` 基准均强制走 `InvokeBody::Raw`（显式拒绝 `InvokeBody::Json`）+ 二进制 `ipc::Channel` 广播，严禁大数组 JSON `emit`；仅游标索引、通道组与开关等小标量控制信令走轻量事件；副窗关闭时自动退订清理，订阅者计数严格归零。
-4. **单架构精简分发**：`tauri.conf.json` 启用 `strip = "symbols"`，锁定三端单架构系统 WebView 安装包 `["deb", "nsis", "dmg"]`（显式排除捆绑 WebKitGTK 的 `.AppImage` 与双架构 Universal 包），安装包上限 `<= 15 MB`（Linux `.deb` 实测 `4.20 MB`）。
+4. **单架构精简分发**：`tauri.conf.json` 启用 `strip = "symbols"`，锁定三端单架构系统 WebView 安装包 `["deb", "nsis", "dmg"]`（显式排除捆绑 WebKitGTK 的 `.AppImage` 与双架构 Universal 包），安装包上限 `<= 15 MB`（Linux `.deb` 实测 `4.216 MB`）。
 
 ### 22.5 PWA 延迟离线缓存架构（`apps/web/src/pwa/*` + `public/sw.js`）
 

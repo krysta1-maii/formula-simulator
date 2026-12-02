@@ -4,6 +4,8 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "jsx": "preserve",
+    "jsxImportSource": "solid-js",
     "resolveJsonModule": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
@@ -22,6 +24,20 @@
     "vitest.config.ts",
     "packages/protocol/src/**/*.ts",
     "packages/protocol/test/**/*.ts",
-    "packages/protocol/vite.config.ts"
+    "packages/protocol/vite.config.ts",
+    "packages/oscilloscope/src/**/*.ts",
+    "packages/oscilloscope/test/**/*.ts",
+    "packages/oscilloscope/vite.config.ts",
+    "packages/oscilloscope/vitest.config.ts",
+    "packages/renderer/src/**/*.ts",
+    "packages/renderer/test/**/*.ts",
+    "packages/renderer/vite.config.ts",
+    "packages/renderer/vitest.config.ts",
+    "apps/web/src/**/*.ts",
+    "apps/web/src/**/*.tsx",
+    "apps/web/test/**/*.ts",
+    "apps/web/test/**/*.tsx",
+    "apps/web/vite.config.ts",
+    "apps/web/vitest.config.ts"
   ]
 }
