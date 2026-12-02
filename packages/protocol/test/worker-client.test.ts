@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PhysicsWorkerClient, type WorkerEndpoint } from '../src/worker-client';
+import {
+  MAX_TIMED_OUT_REQUEST_IDS, PhysicsWorkerClient, type PhysicsWorkerClientOptions, type WorkerEndpoint,
+} from '../src/worker-client';
 import { ProtocolException } from '../src/errors';
-import { WORKER_PROTOCOL, type WorkerRequest, type WorkerResponseType } from '../src/messages';
+import { WORKER_PROTOCOL, type WorkerRequest, type WorkerRequestType, type WorkerResponseType } from '../src/messages';
 import { SharedFrameProducer, createSharedFrameBuffer } from '../src/shared';
 import type { BackendCommand, PhysicsInit, ProtocolErrorCode, RevisionToken } from '../src/backend';
 import {
@@ -19,6 +21,8 @@ class ProtocolMockWorker implements WorkerEndpoint {
   readonly transfers: Transferable[][] = [];
   terminated = false;
   holdControl = false;
+  holdTypes = new Set<WorkerRequestType>();
+  throwOnDispose = false;
   staleConfigure = false;
   replayClosePayload: { revisions: RevisionToken; running: boolean } | null = null;
   revisions: RevisionToken = { geometryRevision: 0, setupRevision: 0 };
@@ -29,6 +33,10 @@ class ProtocolMockWorker implements WorkerEndpoint {
     const request = message as WorkerRequest;
     this.requests.push(request);
     this.transfers.push(transfer);
+    if (request.type === 'dispose' && this.throwOnDispose) {
+      throw new Error('Worker transport closed');
+    }
+    if (this.holdTypes.has(request.type)) return;
     switch (request.type) {
       case 'init': {
         const init = request.payload as PhysicsInit;
@@ -88,6 +96,14 @@ class ProtocolMockWorker implements WorkerEndpoint {
         break;
       case 'sweepStart': this.sweepStart = request; break;
       case 'sweepCancel': this.emit('event', request.requestId, null); break;
+      case 'sweepCellFast': {
+        const cellIndex = (request.payload as { cellIndex: number }).cellIndex;
+        this.emit('sweepCellFastResult', request.requestId, {
+          cellIndex,
+          words: new Float64Array([0, 0.5, 1.2, 1, 0.01]).buffer,
+        });
+        break;
+      }
       case 'dispose': this.emit('disposed', request.requestId, null); break;
       default: throw new Error(`Unexpected mock request: ${request.type}`);
     }
@@ -126,9 +142,11 @@ class ProtocolMockWorker implements WorkerEndpoint {
   }
 }
 
-async function initialized(): Promise<{ worker: ProtocolMockWorker; client: PhysicsWorkerClient }> {
+async function initialized(
+  options: PhysicsWorkerClientOptions = {},
+): Promise<{ worker: ProtocolMockWorker; client: PhysicsWorkerClient }> {
   const worker = new ProtocolMockWorker();
-  const client = new PhysicsWorkerClient(worker, { crossOriginIsolated: false });
+  const client = new PhysicsWorkerClient(worker, { crossOriginIsolated: false, ...options });
   await client.init({ ...makeInit({ mode: 'transferable', ...{
     core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
     extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
@@ -462,5 +480,189 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     expect(applyAck.staticFeatures!.levelLoads).toHaveLength(4);
 
     await client.dispose();
+  });
+
+  it('silently drops late in-flight responses and non-fatal errors while disposing without E_BAD_SEQUENCE (P-P1-1)', async () => {
+    const { worker, client } = await initialized();
+    worker.holdTypes.add('configure');
+    worker.holdTypes.add('replaySeries');
+    worker.holdTypes.add('dispose');
+
+    const inflightConfig = client.configure({ setup: { fuelMass: 25 } }, {
+      geometryRevision: 0, setupRevision: 0,
+    });
+    const inflightSeries = client.readReplaySeries('replay-1');
+    const inflightConfig2 = client.configure({ setup: { fuelMass: 30 } }, {
+      geometryRevision: 0, setupRevision: 0,
+    });
+
+    const configReq = worker.requests.find((r) => r.type === 'configure')!;
+    const seriesReq = worker.requests.find((r) => r.type === 'replaySeries')!;
+    const configReq2 = worker.requests.filter((r) => r.type === 'configure')[1]!;
+
+    const dispose1 = client.dispose();
+    const dispose2 = client.dispose();
+
+    await expect(inflightConfig).rejects.toMatchObject({ code: 'E_DISPOSED' });
+    await expect(inflightSeries).rejects.toMatchObject({ code: 'E_DISPOSED' });
+    await expect(inflightConfig2).rejects.toMatchObject({ code: 'E_DISPOSED' });
+
+    const disposeReq = worker.requests.find((r) => r.type === 'dispose')!;
+    expect(worker.terminated).toBe(false);
+
+    // Worker finishes in-flight configure, replaySeries, and a late non-fatal error before disposed
+    worker.emit('ack', configReq.requestId, {
+      ...makeAck(configReq.requestId!, 'configure', { geometryRevision: 0, setupRevision: 1 }),
+      config: makeReady('transferable').config,
+      physicsConfigHash: HASH_A,
+      experimentConfigHash: HASH_B,
+      staticFeatures: makeStaticFeatures(),
+    });
+    worker.emit('replaySeriesResult', seriesReq.requestId, makeReplaySeriesData(4));
+    worker.emitError(configReq2.requestId!, 'E_STALE_REVISION', false, {
+      revisions: { geometryRevision: 0, setupRevision: 1 },
+    });
+
+    // Must not have faulted/terminated before the actual disposed message arrives
+    expect(worker.terminated).toBe(false);
+
+    worker.emit('disposed', disposeReq.requestId, null);
+    await expect(dispose1).resolves.toBeUndefined();
+    await expect(dispose2).resolves.toBeUndefined();
+    await expect(client.dispose()).resolves.toBeUndefined();
+    expect(worker.terminated).toBe(true);
+  });
+
+  it('finalizes cleanly and keeps dispose idempotent on timeout or transport throw (P-P1-1)', async () => {
+    vi.useFakeTimers();
+    try {
+      const { worker, client } = await initialized({ disposeTimeoutMs: 50 });
+      worker.holdTypes.add('dispose');
+
+      const first = client.dispose();
+      const second = client.dispose();
+      expect(worker.terminated).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(first).resolves.toBeUndefined();
+      await expect(second).resolves.toBeUndefined();
+      await expect(client.dispose()).resolves.toBeUndefined();
+      expect(worker.terminated).toBe(true);
+      expect(client.isReady).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const { worker: brokenWorker, client: brokenClient } = await initialized();
+    brokenWorker.throwOnDispose = true;
+    await expect(brokenClient.dispose()).resolves.toBeUndefined();
+    await expect(brokenClient.dispose()).resolves.toBeUndefined();
+    expect(brokenWorker.terminated).toBe(true);
+    expect(brokenClient.isReady).toBe(false);
+  });
+
+  it('drops late success and non-fatal error responses after request timeout without killing the worker (P-P1-2)', async () => {
+    vi.useFakeTimers();
+    try {
+      const { worker, client } = await initialized({ requestTimeoutMs: 40 });
+      worker.holdTypes.add('control');
+      worker.holdTypes.add('configure');
+      worker.holdTypes.add('replayExport');
+      worker.holdTypes.add('sweepCellFast');
+
+      // 1) Normal request timeout -> late success response
+      const timedOutControl = client.control('pause');
+      const controlReq = worker.requests.find((r) => r.type === 'control')!;
+      // 2) Normal request timeout -> late non-fatal E_STALE_REVISION error
+      const timedOutConfigure = client.configure({ setup: { fuelMass: 25 } }, {
+        geometryRevision: 0, setupRevision: 0,
+      });
+      const configureReq = worker.requests.find((r) => r.type === 'configure')!;
+      // 3) Cache-bypass replayExport timeout -> late success response
+      const timedOutExport = client.exportReplay({ format: 'fs01replay', compression: 'gzip' });
+      const exportReq = worker.requests.find((r) => r.type === 'replayExport')!;
+      // 4) Cache-bypass sweepCellFast timeout -> late success + late non-fatal error
+      const timedOutSweepFastOk = client.runSweepCellFast('grid:1', 0);
+      const timedOutSweepFastErr = client.runSweepCellFast('grid:1', 1);
+      const sweepFastReqs = worker.requests.filter((r) => r.type === 'sweepCellFast');
+
+      const cachedBeforeTimeout = client.cachedResponseCount;
+
+      const settled = Promise.allSettled([
+        timedOutControl, timedOutConfigure, timedOutExport, timedOutSweepFastOk, timedOutSweepFastErr,
+      ]);
+      await vi.advanceTimersByTimeAsync(50);
+      const results = await settled;
+      for (const item of results) {
+        expect(item.status).toBe('rejected');
+        if (item.status === 'rejected') {
+          expect(item.reason).toMatchObject({ code: 'E_IO', fatal: false });
+        }
+      }
+
+      // Cache-bypass requests (replayExport, sweepCellFast) MUST NOT enter responseCache
+      expect(client.cachedResponseCount).toBe(cachedBeforeTimeout + 2);
+      expect(client.timedOutRequestCount).toBe(5);
+      expect(client.isReady).toBe(true);
+      expect(worker.terminated).toBe(false);
+
+      // Deliver all late responses and late non-fatal errors
+      worker.emit('ack', controlReq.requestId, makeAck(controlReq.requestId!, 'pause', worker.revisions));
+      worker.emitError(configureReq.requestId!, 'E_STALE_REVISION', false, {
+        revisions: { geometryRevision: 3, setupRevision: 4 },
+      });
+      worker.emit('replayExported', exportReq.requestId, makeReplayExportResult('fs01replay', 'gzip'));
+      worker.emit('sweepCellFastResult', sweepFastReqs[0]!.requestId, {
+        cellIndex: 0, words: new Float64Array([0, 0.5, 1.0, 1, 0.02]).buffer,
+      });
+      worker.emitError(sweepFastReqs[1]!.requestId!, 'E_STALE_REVISION', false, {
+        revisions: { geometryRevision: 3, setupRevision: 5 },
+      });
+
+      expect(client.timedOutRequestCount).toBe(0);
+      expect(client.revisions).toEqual({ geometryRevision: 3, setupRevision: 5 });
+      expect(client.isReady).toBe(true);
+      expect(worker.terminated).toBe(false);
+
+      // Subsequent live requests continue working cleanly
+      worker.holdTypes.clear();
+      await expect(client.control('play')).resolves.toMatchObject({ applied: true, command: 'play' });
+      const fastWords = await client.runSweepCellFast('grid:1', 2);
+      expect(fastWords).toBeInstanceOf(Float64Array);
+      expect(fastWords.length).toBe(5);
+
+      await client.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds timedOutRequestIds to FIFO 256 and still faults on late fatal error (P-P1-2)', async () => {
+    vi.useFakeTimers();
+    try {
+      const { worker, client } = await initialized({ requestTimeoutMs: 10 });
+      worker.holdTypes.add('sweepCellFast');
+
+      const pendingPromises: Array<Promise<unknown>> = [];
+      for (let i = 0; i < MAX_TIMED_OUT_REQUEST_IDS + 20; i += 1) {
+        pendingPromises.push(client.runSweepCellFast('grid:1', i).catch((err: unknown) => err));
+      }
+      await vi.advanceTimersByTimeAsync(20);
+      await Promise.all(pendingPromises);
+
+      expect(client.timedOutRequestCount).toBe(MAX_TIMED_OUT_REQUEST_IDS);
+      expect(client.isReady).toBe(true);
+
+      // A late FATAL error for a timed-out request MUST still fault the session
+      const lastTimedOut = worker.requests[worker.requests.length - 1]!;
+      worker.emitError(lastTimedOut.requestId!, 'E_INTERNAL', true);
+      expect(client.isReady).toBe(false);
+      expect(worker.terminated).toBe(true);
+      expect(client.timedOutRequestCount).toBe(0);
+
+      await client.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

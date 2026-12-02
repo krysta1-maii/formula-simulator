@@ -343,8 +343,12 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   sweepTemplate(request: SweepRequestV1): SweepResultV1 {
     const context = this.context();
     const sweepRequest = validateSweepRequest(request);
-    return this.decodeSweepResult(this.call(context.bindings, 'sweep_template', false,
-      () => context.bindings.sweep_template(context.handle, JSON.stringify(sweepRequest))));
+    try {
+      return this.decodeSweepResult(this.call(context.bindings, 'sweep_template', false,
+        () => context.bindings.sweep_template(context.handle, JSON.stringify(sweepRequest))));
+    } catch (error) {
+      throw this.toAdapterError(error, 'E_INTERNAL', 'sweep_template');
+    }
   }
 
   sweepTemplateDetached(
@@ -375,10 +379,15 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     const sweepRequest = validateSweepRequest(request);
     const { statusCode, words } = packSweepResultWords(result);
     const packedStatus = options?.crossBackend === true ? (statusCode | 0x100) : statusCode;
-    const registered = this.call(context.bindings, 'register_sweep_result', false,
-      () => context.bindings.register_sweep_result(
-        context.handle, JSON.stringify(sweepRequest), result.runId, packedStatus, result.completedCount, words,
-      ));
+    let registered: boolean;
+    try {
+      registered = this.call(context.bindings, 'register_sweep_result', false,
+        () => context.bindings.register_sweep_result(
+          context.handle, JSON.stringify(sweepRequest), result.runId, packedStatus, result.completedCount, words,
+        ));
+    } catch (error) {
+      throw this.toAdapterError(error, 'E_INTERNAL', 'register_sweep_result');
+    }
     if (!registered) {
       throw new ProtocolException('E_INTERNAL', 'WASM rejected the aggregated sweep result');
     }
@@ -438,14 +447,12 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       const result = this.executeValid(request);
       if (result instanceof Promise) {
         return result.catch((error) => {
-          throw toProtocolException(error, 'E_INTERNAL', request.type,
-            this.initData?.sessionId, request.requestId);
+          throw this.toAdapterError(error, 'E_INTERNAL', request.type, request.requestId);
         });
       }
       return result;
     } catch (error) {
-      throw toProtocolException(error, 'E_INTERNAL', request.type,
-        this.initData?.sessionId, request.requestId);
+      throw this.toAdapterError(error, 'E_INTERNAL', request.type, request.requestId);
     }
   }
 
@@ -689,7 +696,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       if (expected.geometryRevision !== current.geometryRevision
           || expected.setupRevision !== current.setupRevision) {
         throw new ProtocolException('E_STALE_REVISION', 'Trim revision precondition failed', {
-          details: { expected, current },
+          details: { expected, current, revisions: current },
         });
       }
     }
@@ -1291,6 +1298,26 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     this.memory = null;
     this.memoryBuffer = null;
     this.memoryView = null;
+  }
+
+  private toAdapterError(
+    error: unknown,
+    fallbackCode: ProtocolErrorCode,
+    operation: string,
+    requestId?: string | null,
+  ): ProtocolException {
+    const protocolError = toProtocolException(
+      error, fallbackCode, operation, this.initData?.sessionId, requestId,
+    );
+    if (protocolError.code !== 'E_STALE_REVISION') return protocolError;
+    const existing = protocolError.details ?? {};
+    return new ProtocolException(protocolError.code, protocolError.message, {
+      sessionId: protocolError.sessionId,
+      requestId: protocolError.requestId,
+      fatal: protocolError.fatal,
+      details: { ...existing, revisions: this.getRevisions() },
+      cause: protocolError.cause ?? protocolError,
+    });
   }
 
   private context(): AdapterContext {

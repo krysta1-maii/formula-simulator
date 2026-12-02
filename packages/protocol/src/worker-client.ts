@@ -94,6 +94,7 @@ function nonEmpty(value: string, path: string): string {
 }
 
 export const MAX_CACHED_RESPONSES = 128;
+export const MAX_TIMED_OUT_REQUEST_IDS = 256;
 
 /** Worker-backed PhysicsBackend. Frame traffic never uses JSON or structured cloning of payloads. */
 export class PhysicsWorkerClient implements PhysicsBackend {
@@ -101,6 +102,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   private readonly options: PhysicsWorkerClientOptions;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly responseCache = new Map<string, CachedResponse>();
+  private readonly timedOutRequestIds = new Set<string>();
   private readonly sweepRequests = new Map<string, string>();
   private readonly telemetryRing = new TelemetrySampleRing();
   private shared: Consumer | null = null;
@@ -378,12 +380,19 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       if (pending.type !== 'dispose') {
         this.pending.delete(requestId);
         this.clearTimeout(pending);
+        if (pending.runId) {
+          this.sweepRequests.delete(pending.runId);
+          if (this.activeSweepRunId === pending.runId) this.activeSweepRunId = null;
+        }
         pending.reject(new ProtocolException('E_DISPOSED', 'Physics backend is disposing'));
       }
     }
     const request = this.sendRequest<null>('dispose', null, {
       command: 'dispose', timeoutMs: this.options.disposeTimeoutMs ?? 5000, allowNotReady: true,
-    }).then(() => undefined).finally(() => this.finalize());
+    }).then(
+      () => undefined,
+      () => undefined,
+    ).finally(() => this.finalize());
     this.disposePromise = request;
     return request;
   }
@@ -467,6 +476,8 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     const timeoutMs = internal.timeoutMs ?? this.options.requestTimeoutMs ?? 0;
     if (timeoutMs > 0) {
       pending.timeout = setTimeout(() => {
+        if (this.pending.get(requestId) !== pending) return;
+        this.rememberTimedOutRequest(requestId);
         const error = new ProtocolException('E_IO', `Worker request timed out: ${type}`, {
           sessionId: this.sessionId, requestId, fatal: false,
         });
@@ -505,6 +516,14 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       if (!RESPONSE_TYPES.has(message.type)) {
         throw new ProtocolException('E_BAD_MESSAGE', 'Unknown Worker response type', { fatal: true });
       }
+      if (this.disposing) {
+        if (message.type === 'disposed') {
+          this.onRequestResponse(message);
+        } else if (message.type === 'error') {
+          this.onError(message.payload);
+        }
+        return;
+      }
       switch (message.type) {
         case 'frame': this.onFrame(message.payload as FrameMessagePayload); break;
         case 'telemetrySamples': this.onTelemetrySamples(message.payload); break;
@@ -541,8 +560,12 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     const error = asProtocolException(data, 'E_INTERNAL');
     const pending = data.requestId ? this.pending.get(data.requestId) : undefined;
     if (pending) this.rejectPending(pending, error, true);
-    if (error.fatal || !pending) this.fault(error);
     if (error.code === 'E_STALE_REVISION') this.updateRevisionFromDetails(error.details);
+    if (!pending) {
+      const timedOut = data.requestId ? this.timedOutRequestIds.delete(data.requestId) : false;
+      if (!error.fatal && (timedOut || this.disposing)) return;
+    }
+    if (error.fatal || !pending) this.fault(error);
   }
 
   private onRequestResponse(message: WorkerResponse): void {
@@ -550,6 +573,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     if (!requestId) throw new ProtocolException('E_BAD_MESSAGE', 'Response is missing requestId', { fatal: true });
     const pending = this.pending.get(requestId);
     if (!pending) {
+      if (this.timedOutRequestIds.delete(requestId)) return;
       if (this.responseCache.has(requestId)) return;
       throw new ProtocolException('E_BAD_SEQUENCE', 'Response has no pending request', { fatal: true });
     }
@@ -703,7 +727,10 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     const startRequestId = this.sweepRequests.get(runId);
     const pending = (startRequestId ? this.pending.get(startRequestId) : undefined)
       ?? (requestId ? this.pending.get(requestId) : undefined);
-    if (!pending) return;
+    if (!pending) {
+      if (requestId) this.timedOutRequestIds.delete(requestId);
+      return;
+    }
     const result = validateSweepResult(message.payload, pending.requestId);
     if (result.runId !== runId) throw new ProtocolException('E_BAD_MESSAGE', 'Sweep result runId mismatch', { fatal: true });
     this.resolvePending(pending, result);
@@ -733,6 +760,10 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     return this.responseCache.size;
   }
 
+  get timedOutRequestCount(): number {
+    return this.timedOutRequestIds.size;
+  }
+
   private rememberResponse(requestId: string, response: CachedResponse): void {
     if (this.responseCache.has(requestId)) {
       this.responseCache.delete(requestId);
@@ -741,6 +772,16 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       if (oldest !== undefined) this.responseCache.delete(oldest);
     }
     this.responseCache.set(requestId, response);
+  }
+
+  private rememberTimedOutRequest(requestId: string): void {
+    if (this.timedOutRequestIds.has(requestId)) {
+      this.timedOutRequestIds.delete(requestId);
+    } else if (this.timedOutRequestIds.size >= MAX_TIMED_OUT_REQUEST_IDS) {
+      const oldest = this.timedOutRequestIds.values().next().value;
+      if (oldest !== undefined) this.timedOutRequestIds.delete(oldest);
+    }
+    this.timedOutRequestIds.add(requestId);
   }
 
   private rejectPending(pending: PendingRequest, error: ProtocolException, cache: boolean): void {
@@ -797,6 +838,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     }
     this.pending.clear();
     this.responseCache.clear();
+    this.timedOutRequestIds.clear();
     this.sweepRequests.clear();
     this.telemetryRing.clear();
     this.activeSweepRunId = null;
@@ -817,6 +859,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     }
     this.pending.clear();
     this.responseCache.clear();
+    this.timedOutRequestIds.clear();
     this.sweepRequests.clear();
     this.telemetryRing.clear();
     this.activeSweepRunId = null;
