@@ -29,6 +29,19 @@ import {
 import {
   createSweepController, type SweepController, type SweepControllerOptions,
 } from '../sweep/controller';
+import {
+  closeDetachedOscWindow,
+  isDetachedOscilloscopeWindow,
+  isTauriDesktop,
+  listenOscControl,
+  listenOscDetached,
+  openDetachedOscWindow,
+  openNativeSetupJson,
+  reportDesktopMilestone,
+  saveNativeBinaryFile,
+  startDesktopSmokeDriverIfConfigured,
+  type OscControlMessage,
+} from '../desktop';
 
 export type LeftPanelTab = 'setup' | 'condition' | 'view';
 export type CornerIndex = 0 | 1 | 2 | 3;
@@ -273,6 +286,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
 
   // Future R4-2 / R4-3 workbench slots (clean placeholders for TopBar).
   const [oscilloscopeOpen, setOscilloscopeOpen] = createSignal(false);
+  const [oscilloscopeDetached, setOscilloscopeDetached] = createSignal(false);
   const [carpetPlotOpen, setCarpetPlotOpen] = createSignal(false);
 
   // Responsive layout signals (1280px mutually exclusive panels & <=980px mobile drawer).
@@ -413,6 +427,8 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   let lastInputEventSeq = 0;
   let labelsWereVisible = false;
   let mountGeneration = 0;
+  let unlistenOscDetached: (() => Promise<void>) | null = null;
+  let unlistenOscControl: (() => Promise<void>) | null = null;
 
   const isMobileLayout = () => viewportWidth() <= MOBILE_DRAWER_MAX_WIDTH;
   const isExclusivePanelLayout = () =>
@@ -493,6 +509,16 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('fs01-shell-ready', { detail: { ...bootMilestones } }));
     }
+    if (isTauriDesktop() && !isDetachedOscilloscopeWindow()) {
+      void reportDesktopMilestone({
+        milestone: 'fs01-shell-ready',
+        webElapsedMs: now,
+        transport: bootMilestones.transport,
+        backend: bootMilestones.backend,
+        deferredNoHwGpu: bootMilestones.deferredNoHwGpu,
+        gpuAdapterInfo: bootMilestones.gpuAdapterInfo,
+      });
+    }
   }
 
   function maybeFireAppReady(): void {
@@ -506,6 +532,16 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     syncBootGlobal();
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('fs01-app-ready', { detail: { ...bootMilestones } }));
+    }
+    if (isTauriDesktop() && !isDetachedOscilloscopeWindow()) {
+      void reportDesktopMilestone({
+        milestone: 'fs01-app-ready',
+        webElapsedMs: now,
+        transport: bootMilestones.transport,
+        backend: bootMilestones.backend,
+        deferredNoHwGpu: bootMilestones.deferredNoHwGpu,
+        gpuAdapterInfo: bootMilestones.gpuAdapterInfo,
+      });
     }
   }
 
@@ -690,6 +726,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     setRunning,
     pullLatestFrame,
     showToast,
+    isOscDetached: () => oscilloscopeDetached(),
   };
   const oscilloscope: ReplayOscilloscopeController = createReplayOscilloscopeController(replayHost);
 
@@ -757,7 +794,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
 
     pullLatestFrame(false);
     oscilloscope.drainFromBackend();
-    if (oscilloscopeOpen()) {
+    if (oscilloscopeOpen() && !oscilloscopeDetached()) {
       oscilloscope.renderFrame();
     }
 
@@ -850,6 +887,21 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   }
 
   async function bootWorker(): Promise<BackendReady> {
+    if (isDetachedOscilloscopeWindow()) {
+      // Secondary oscilloscope window consumes pure binary IPC from the host and never
+      // spawns a duplicate PhysicsWorker (Contract §8.6.3).
+      return {
+        protocolVersion: 5,
+        sessionId: 'detached-oscilloscope',
+        transport: 'transferable',
+        config: getFullConfig(),
+        revisions: revisions(),
+        physicsConfigHash: '',
+        experimentConfigHash: '',
+        staticFeatures: null as unknown as StaticFeatures,
+        warnings: [],
+      } as unknown as BackendReady;
+    }
     try {
       setBootError(null);
       const activeClient = options.clientFactory
@@ -1536,22 +1588,98 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   // JSON setup sheet export & import.
   function exportSetupJson(triggerDownload = true): string {
     const text = exportSetupSheetJson(getFullConfig());
-    if (triggerDownload && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof document !== 'undefined') {
-      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      try {
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `fs01-setup-${new Date().toISOString().slice(0, 10)}.json`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-      } finally {
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const fileName = `fs01-setup-${new Date().toISOString().slice(0, 10)}.json`;
+    if (triggerDownload) {
+      if (isTauriDesktop()) {
+        void saveNativeBinaryFile('json', text, fileName).then(
+          (res) => {
+            if (res.saved) {
+              showToast(`已导出 JSON 调校单（${(res.byteLength / 1024).toFixed(1)} KiB）`);
+            }
+          },
+          (err) => {
+            showToast(`导出 JSON 失败：${err instanceof Error ? err.message : String(err)}`);
+          },
+        );
+        return text;
+      }
+      if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof document !== 'undefined') {
+        const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        try {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+        } finally {
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
       }
     }
     showToast('已导出 JSON 调校单');
     return text;
+  }
+
+  async function importSetupJsonFromNativeDialog(directPath?: string): Promise<boolean> {
+    const opened = await openNativeSetupJson(directPath);
+    if (opened.cancelled || !opened.text) return false;
+    await importSetupJson(opened.text);
+    return true;
+  }
+
+  async function ensureDesktopOscListeners(): Promise<void> {
+    if (!isTauriDesktop() || isDetachedOscilloscopeWindow()) return;
+    if (!unlistenOscDetached) {
+      unlistenOscDetached = await listenOscDetached((payload) => {
+        if (disposed) return;
+        setOscilloscopeDetached(Boolean(payload?.detached));
+        if (!payload?.detached) {
+          setOscilloscopeOpen(true);
+        }
+      });
+    }
+    if (!unlistenOscControl) {
+      unlistenOscControl = await listenOscControl((msg: OscControlMessage) => {
+        if (disposed || msg.sourceWindow === 'main') return;
+        if (msg.action === 'channel-group' && msg.channelGroup) {
+          oscilloscope.setChannelGroup(msg.channelGroup);
+        } else if (msg.action === 'cursor' && typeof msg.cursorIndex === 'number') {
+          oscilloscope.scrubToIndex(msg.cursorIndex, true);
+        } else if (msg.action === 'clear-cursor') {
+          oscilloscope.clearCursor();
+        } else if (msg.action === 'return-to-live') {
+          void oscilloscope.returnToLive();
+        } else if (msg.action === 'pin-baseline-a') {
+          oscilloscope.pinBaselineA();
+        } else if (msg.action === 'clear-baseline-a') {
+          oscilloscope.clearBaselineA();
+        } else if (msg.action === 'compare-enabled' && typeof msg.compareEnabled === 'boolean') {
+          oscilloscope.setCompareEnabled(msg.compareEnabled);
+        }
+      });
+    }
+  }
+
+  async function popoutOscilloscope(): Promise<void> {
+    if (!isTauriDesktop()) {
+      showToast('独立副屏示波坞仅在 Tauri 桌面版可用');
+      return;
+    }
+    await ensureDesktopOscListeners();
+    setOscilloscopeDetached(true);
+    await oscilloscope.syncDetachedWindowBinary();
+    await openDetachedOscWindow();
+    showToast('示波坞已弹出至独立副屏窗口（二进制直传）');
+  }
+
+  async function redockOscilloscope(): Promise<void> {
+    if (!isTauriDesktop()) return;
+    await closeDetachedOscWindow().catch(() => false);
+    setOscilloscopeDetached(false);
+    setOscilloscopeOpen(true);
+    showToast('示波坞已回归主窗口');
   }
 
   async function importSetupJson(jsonText: string): Promise<void> {
@@ -1666,6 +1794,18 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     renderer?.dispose();
     renderer = null;
     oscilloscope.dispose();
+    if (unlistenOscDetached) {
+      await unlistenOscDetached().catch(() => undefined);
+      unlistenOscDetached = null;
+    }
+    if (unlistenOscControl) {
+      await unlistenOscControl().catch(() => undefined);
+      unlistenOscControl = null;
+    }
+    if (oscilloscopeDetached() && isTauriDesktop()) {
+      await closeDetachedOscWindow().catch(() => undefined);
+      setOscilloscopeDetached(false);
+    }
     await sweep.dispose().catch(() => undefined);
     const c = client;
     client = null;
@@ -1707,6 +1847,9 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     oscilloscopeOpen,
     setOscilloscopeOpen,
     toggleOscilloscope: () => setOscilloscopeOpen((prev) => !prev),
+    oscilloscopeDetached,
+    popoutOscilloscope,
+    redockOscilloscope,
     oscilloscope,
     carpetPlotOpen,
     setCarpetPlotOpen,
@@ -1736,7 +1879,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     updateView, setQualityPreset, setRenderBackend,
     selectCameraPreset, selectCameraMode, toggleXray,
     runSelfTests, closeSelfTestModal,
-    exportSetupJson, importSetupJson, exportScreenshot,
+    exportSetupJson, importSetupJson, importSetupJsonFromNativeDialog, exportScreenshot,
     // Verification / diagnostics helpers
     pullLatestFrame,
     syncTelemetryFromBuffers,
@@ -1793,6 +1936,15 @@ export function getWorkbenchStore(): WorkbenchStore {
         getCompletedResult: () => singletonStore!.sweep.getCompletedResult(),
         getCompletedRequest: () => singletonStore!.sweep.getCompletedRequest(),
       };
+      (window as unknown as Record<string, unknown>).__FS01_DESKTOP__ = {
+        isTauriDesktop,
+        isDetachedOscilloscopeWindow,
+        popoutOscilloscope: () => singletonStore!.popoutOscilloscope(),
+        redockOscilloscope: () => singletonStore!.redockOscilloscope(),
+        importSetupJsonFromNativeDialog: (path?: string) =>
+          singletonStore!.importSetupJsonFromNativeDialog(path),
+      };
+      startDesktopSmokeDriverIfConfigured(singletonStore);
     }
   }
   return singletonStore;

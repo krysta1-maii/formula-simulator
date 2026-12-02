@@ -4,6 +4,15 @@ import {
   type SweepRequestV1, type SweepResultV1, type WorkerEndpoint,
 } from '@fs01/protocol';
 import { compileProductionWasmModule } from './wasm/adapter';
+import { isTauriDesktop } from './desktop/tauri-ipc';
+
+export type Fs01RuntimeMode = 'tauri-hybrid' | 'web';
+
+export function getRuntimeMode(): Fs01RuntimeMode {
+  return isTauriDesktop() ? 'tauri-hybrid' : 'web';
+}
+
+export { isTauriDesktop };
 
 /**
  * Registers a completed pooled SweepResultV1 on a live PhysicsBackend via the

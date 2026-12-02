@@ -1,0 +1,559 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  type PhysicsWorkerClient,
+  type SweepRequestV1,
+  type SweepResultV1,
+} from '@fs01/protocol';
+import {
+  OSCILLOSCOPE_CAPACITY,
+  OSCILLOSCOPE_SAMPLE_STRIDE,
+  OscilloscopeSeries,
+} from '@fs01/oscilloscope';
+import {
+  OSC_FRAME_BASELINE_A,
+  OSC_FRAME_FULL_SNAPSHOT,
+  OSC_FRAME_LIVE_BATCH,
+  SWEEP_FRAME_CELL_BATCH,
+  SWEEP_FRAME_FINAL_RESULT,
+  TauriBinaryChannel,
+  TauriNativeSweepRunner,
+  decodeOpenReplayBinaryResponse,
+  decodeOscBinaryFrame,
+  decodeSweepCellBatchFrame,
+  decodeSweepFinalResultFrame,
+  isTauriDesktop,
+  openNativeReplayFile,
+  packSeriesChronologicalBytes,
+  pushOscLiveBatchBinary,
+  saveNativeBinaryFile,
+  type NativeSweepRunner,
+} from '../src/desktop';
+import { createDefaultRigConfig } from '../src/persistence/defaults';
+import { createSweepController } from '../src/sweep/controller';
+
+function installMockTauriInternals() {
+  const callbacks = new Map<number, (payload: unknown) => void>();
+  let nextId = 1;
+  const invokeSpy = vi.fn();
+
+  const internals = {
+    invoke: invokeSpy,
+    transformCallback: (cb: (payload: unknown) => void, once?: boolean) => {
+      const id = nextId++;
+      callbacks.set(id, (payload) => {
+        if (once) callbacks.delete(id);
+        cb(payload);
+      });
+      return id;
+    },
+    unregisterCallback: (id: number) => {
+      callbacks.delete(id);
+    },
+  };
+
+  (globalThis as unknown as { window?: Record<string, unknown> }).window = {
+    ...(globalThis as unknown as { window?: Record<string, unknown> }).window,
+    __TAURI_INTERNALS__: internals,
+    location: { protocol: 'tauri:', hostname: 'localhost', search: '' },
+  };
+
+  return {
+    callbacks,
+    invokeSpy,
+    emitCallback(id: number, payload: unknown) {
+      callbacks.get(id)?.(payload);
+    },
+  };
+}
+
+function uninstallMockTauriInternals() {
+  const win = (globalThis as unknown as { window?: Record<string, unknown> }).window;
+  if (win) {
+    delete win.__TAURI_INTERNALS__;
+  }
+}
+
+function buildFinalSweepFrame(result: SweepResultV1): ArrayBuffer {
+  const nx = result.axes[0].count;
+  const ny = result.axes[1].count;
+  const total = nx * ny;
+  const metricCount = result.metrics.length;
+  const metaJson = new TextEncoder().encode(JSON.stringify({
+    runId: result.runId,
+    axes: [
+      { path: result.axes[0].path, start: result.axes[0].start, end: result.axes[0].end, count: nx },
+      { path: result.axes[1].path, start: result.axes[1].start, end: result.axes[1].end, count: ny },
+    ],
+    metrics: result.metrics.map((m) => m.metric),
+    physicsConfigHash: result.physicsConfigHash,
+    experimentConfigHash: result.experimentConfigHash,
+    sweepRequestHash: result.sweepRequestHash,
+    seed: result.seed,
+    baseRevisions: result.baseRevisions,
+    baseInputEventSeq: result.baseInputEventSeq,
+    error: result.error,
+  }));
+
+  const align8 = (n: number) => (n + 7) & ~7;
+  const metaEnd = align8(56 + metaJson.byteLength);
+  const axesEnd = metaEnd + (nx + ny) * 8;
+  const statusEnd = align8(axesEnd + total * 2);
+  const trimEnd = align8(statusEnd + total * 16 + total);
+  const totalBytes = trimEnd + metricCount * total * 8;
+
+  const buf = new ArrayBuffer(totalBytes);
+  const view = new DataView(buf);
+  const u8 = new Uint8Array(buf);
+  view.setUint8(0, SWEEP_FRAME_FINAL_RESULT);
+  view.setUint8(1, result.status === 'completed' ? 0 : result.status === 'cancelled' ? 1 : 2);
+  view.setUint32(4, nx, true);
+  view.setUint32(8, ny, true);
+  view.setUint32(12, metricCount, true);
+  view.setUint32(16, result.completedCount, true);
+  view.setUint32(20, result.totalSteps, true);
+  view.setUint32(24, result.activeSteps, true);
+  view.setUint32(28, result.tailSteps, true);
+  view.setUint32(32, result.sampleStride, true);
+  view.setUint32(36, result.stepHz, true);
+  view.setFloat64(40, result.durationS, true);
+  view.setUint32(48, metaJson.byteLength, true);
+  u8.set(metaJson, 56);
+
+  let off = metaEnd;
+  for (let i = 0; i < nx; i += 1) {
+    view.setFloat64(off + i * 8, result.axes[0].values[i]!, true);
+  }
+  off += nx * 8;
+  for (let i = 0; i < ny; i += 1) {
+    view.setFloat64(off + i * 8, result.axes[1].values[i]!, true);
+  }
+  off += ny * 8;
+  for (let i = 0; i < total; i += 1) {
+    view.setUint16(off + i * 2, result.cellStatus[i]!, true);
+  }
+  off = statusEnd;
+  for (let i = 0; i < total; i += 1) {
+    view.setFloat64(off + i * 8, result.cellTrim[i]!.achievedLatG, true);
+  }
+  off += total * 8;
+  for (let i = 0; i < total; i += 1) {
+    view.setFloat64(off + i * 8, result.cellTrim[i]!.maxLatG, true);
+  }
+  off += total * 8;
+  for (let i = 0; i < total; i += 1) {
+    const axle = result.cellTrim[i]!.limitAxle;
+    view.setUint8(off + i, axle === 'front' ? 1 : axle === 'rear' ? 2 : 0);
+  }
+  off = trimEnd;
+  for (const series of result.metrics) {
+    for (let i = 0; i < total; i += 1) {
+      view.setFloat64(off + i * 8, series.values[i]!, true);
+    }
+    off += total * 8;
+  }
+  return buf;
+}
+
+describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
+  afterEach(() => {
+    uninstallMockTauriInternals();
+    vi.restoreAllMocks();
+  });
+
+  it('TauriBinaryChannel delivers out-of-order packets in index order and unregisters on end', () => {
+    const mock = installMockTauriInternals();
+    expect(isTauriDesktop()).toBe(true);
+
+    const received: number[] = [];
+    let ended = false;
+    const ch = new TauriBinaryChannel<number>(
+      (msg) => received.push(msg),
+      () => { ended = true; },
+    );
+
+    expect(ch.toJSON()).toBe(`__CHANNEL__:${ch.id}`);
+    expect(mock.callbacks.has(ch.id)).toBe(true);
+
+    // Deliver index 2, then 0, then end@3, then 1 => must deliver 0, 1, 2 then end!
+    mock.emitCallback(ch.id, { index: 2, message: 200 });
+    expect(received).toEqual([]);
+    mock.emitCallback(ch.id, { index: 0, message: 100 });
+    expect(received).toEqual([100]);
+    mock.emitCallback(ch.id, { index: 3, end: true });
+    expect(ended).toBe(false);
+    mock.emitCallback(ch.id, { index: 1, message: 150 });
+    expect(received).toEqual([100, 150, 200]);
+    expect(ended).toBe(true);
+    expect(mock.callbacks.has(ch.id)).toBe(false);
+  });
+
+  it('decodes binary sweep cell batch and final SweepResultV1 preserving NaN bits', () => {
+    // 1. Cell batch frame (tag 0x01)
+    const batchBuf = new ArrayBuffer(16 + 8 + 2 * 8);
+    const bv = new DataView(batchBuf);
+    bv.setUint8(0, SWEEP_FRAME_CELL_BATCH);
+    bv.setUint16(2, 1, true);
+    bv.setUint32(4, 3, true);
+    bv.setUint32(8, 4, true);
+    bv.setUint32(12, 2, true);
+    bv.setUint32(16, 2, true);
+    bv.setUint16(20, 0, true);
+    bv.setFloat64(24, 42.25, true);
+    bv.setFloat64(32, Number.NaN, true);
+
+    const batch = decodeSweepCellBatchFrame(batchBuf);
+    expect(batch.completedCount).toBe(3);
+    expect(batch.totalCount).toBe(4);
+    expect(batch.cells).toHaveLength(1);
+    expect(batch.cells[0]!.cellIndex).toBe(2);
+    expect(batch.cells[0]!.metrics[0]).toBe(42.25);
+    expect(Number.isNaN(batch.cells[0]!.metrics[1])).toBe(true);
+
+    // 2. Final result frame (tag 0x02)
+    const expected: SweepResultV1 = {
+      runId: 'native-run-1',
+      status: 'completed',
+      axes: [
+        { path: 'setup.wheelRateF', start: 140, end: 180, count: 2, values: [140, 180] },
+        { path: 'setup.wheelRateR', start: 120, end: 160, count: 2, values: [120, 160] },
+      ],
+      metrics: [
+        { metric: 'cplvN', values: new Float64Array([101.5, 102.5, Number.NaN, 104.5]) },
+        { metric: 'minRideHeightMm', values: new Float64Array([24.1, 24.2, 24.3, 24.4]) },
+      ],
+      cellStatus: new Uint16Array([0, 0, 1, 0]),
+      cellTrim: [
+        { achievedLatG: 1.5, maxLatG: 2.1, limitAxle: 'front' },
+        { achievedLatG: 1.6, maxLatG: 2.2, limitAxle: 'rear' },
+        { achievedLatG: Number.NaN, maxLatG: Number.NaN, limitAxle: null },
+        { achievedLatG: 1.7, maxLatG: 2.3, limitAxle: null },
+      ],
+      physicsConfigHash: 'a'.repeat(64),
+      experimentConfigHash: 'b'.repeat(64),
+      sweepRequestHash: 'c'.repeat(64),
+      durationS: 0.4,
+      stepHz: 500,
+      seed: 0,
+      totalSteps: 200,
+      activeSteps: 0,
+      tailSteps: 0,
+      sampleStride: 5,
+      completedCount: 4,
+      error: null,
+      baseRevisions: { geometryRevision: 1, setupRevision: 2 },
+      baseInputEventSeq: 7,
+    };
+
+    const encoded = buildFinalSweepFrame(expected);
+    const decoded = decodeSweepFinalResultFrame(encoded);
+    expect(decoded.runId).toBe('native-run-1');
+    expect(decoded.status).toBe('completed');
+    expect(Array.from(decoded.cellStatus)).toEqual([0, 0, 1, 0]);
+    expect(decoded.cellTrim[0]!.limitAxle).toBe('front');
+    expect(decoded.cellTrim[1]!.limitAxle).toBe('rear');
+    expect(decoded.cellTrim[2]!.limitAxle).toBeNull();
+    expect(Number.isNaN(decoded.cellTrim[2]!.achievedLatG)).toBe(true);
+    expect(decoded.metrics[0]!.values[0]).toBe(101.5);
+    expect(Number.isNaN(decoded.metrics[0]!.values[2])).toBe(true);
+    expect(decoded.metrics[1]!.values[3]).toBe(24.4);
+  });
+
+  it('createSweepController uses native runner with crossBackend=true and <1e-6 sweepApply', async () => {
+    const cfg = createDefaultRigConfig();
+    const registeredCalls: Array<{ crossBackend?: boolean }> = [];
+
+    const mockNativeRunner: NativeSweepRunner = {
+      activeRunId: null,
+      isDisposed: false,
+      async startSweep(req, sink) {
+        const total = req.axes[0].count * req.axes[1].count;
+        const metrics = req.metrics.map((metric, mIdx) => ({
+          metric,
+          values: Float64Array.from({ length: total }, (_, i) => 100 + mIdx + i * 0.1),
+        }));
+        sink.onCell({ runId: req.runId, cellIndex: 0, metrics: metrics.map((m) => m.values[0]!), status: 0 });
+        sink.onProgress({ runId: req.runId, completedCount: total, total, lastCellIndex: total - 1 });
+        return {
+          runId: req.runId,
+          status: 'completed',
+          axes: [
+            { ...req.axes[0], values: Array.from({ length: req.axes[0].count }, (_, i) => req.axes[0].start + i) },
+            { ...req.axes[1], values: Array.from({ length: req.axes[1].count }, (_, i) => req.axes[1].start + i) },
+          ],
+          metrics,
+          cellStatus: new Uint16Array(total),
+          cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
+          physicsConfigHash: 'p'.repeat(64),
+          experimentConfigHash: 'e'.repeat(64),
+          sweepRequestHash: 's'.repeat(64),
+          durationS: req.durationS,
+          stepHz: req.stepHz,
+          seed: req.seed,
+          totalSteps: 200,
+          activeSteps: 0,
+          tailSteps: 0,
+          sampleStride: 5,
+          completedCount: total,
+          error: null,
+          baseRevisions: req.baseRevisions,
+          baseInputEventSeq: req.baseInputEventSeq,
+        };
+      },
+      async cancelSweep() {},
+      async releaseResult() {},
+      async exportParquet() {
+        return { saved: true, path: '/tmp/test.parquet', byteLength: 4096 };
+      },
+      async dispose() {},
+    };
+
+    const fakeLiveClient = {
+      isReady: true,
+      async applySweepCell(req: { cellIndex: number }) {
+        // Simulate 2e-9 cross-backend ULP delta between native fdlibm and JSC libm (< 1e-6).
+        return {
+          revisions: { geometryRevision: 1, setupRevision: 2 },
+          cellIndex: req.cellIndex,
+          metrics: Array.from({ length: 11 }, (_, mIdx) => 100 + mIdx + req.cellIndex * 0.1 + 2e-9),
+          totalSteps: 200,
+          sampleCount: 40,
+        };
+      },
+      async captureSnapshot() {
+        return {
+          replay: {
+            currentInput: cfg.input,
+            physicsConfigHash: 'q'.repeat(64),
+            experimentConfigHash: 'r'.repeat(64),
+            inputEventSeq: 1,
+          },
+        };
+      },
+    } as unknown as PhysicsWorkerClient;
+
+    const controller = createSweepController(
+      {
+        getClient: () => fakeLiveClient,
+        getSpec: () => cfg.spec,
+        getSetup: () => cfg.setup,
+        getCondition: () => cfg.condition,
+        getView: () => cfg.view,
+        getRevisions: () => ({ geometryRevision: 1, setupRevision: 1 }),
+        getPhysicsConfigHash: () => 'p'.repeat(64),
+        getInputEventSeq: () => 0,
+        onSweepApplied: () => undefined,
+        showToast: () => undefined,
+      },
+      {
+        nativeSweepRunner: mockNativeRunner,
+        registerSweepResult: (_req, _res, opts) => {
+          registeredCalls.push(opts ?? {});
+        },
+      },
+    );
+
+    expect(controller.isNativeBackend()).toBe(true);
+    controller.setGridSize('16x16');
+    const res = await controller.startSweep({ durationS: 0.4 });
+    expect(res?.status).toBe('completed');
+    expect(registeredCalls).toEqual([{ crossBackend: true }]);
+
+    const summary = await controller.applyCell(1, 2);
+    expect(summary).not.toBeNull();
+    expect(summary!.crossBackend).toBe(true);
+    expect(summary!.bitExact).toBe(false);
+    expect(summary!.withinTolerance).toBe(true);
+    expect(summary!.maxAbsDiff).toBeLessThan(1e-6);
+
+    const parquet = await controller.exportParquet('/tmp/test.parquet');
+    expect(parquet?.saved).toBe(true);
+    await controller.dispose();
+  });
+
+  it('enforces InvokeBody::Raw binary file I/O and rejects .parquet open with E_UNSUPPORTED', async () => {
+    const mock = installMockTauriInternals();
+
+    // Save replay uses Uint8Array raw body (never JSON)
+    mock.invokeSpy.mockResolvedValueOnce({ saved: true, path: '/tmp/out.fs01replay', byteLength: 12 });
+    const rawPayload = new Uint8Array([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35, 1, 2, 3, 4]);
+    const saved = await saveNativeBinaryFile('fs01replay', rawPayload, 'demo.fs01replay');
+    expect(saved.saved).toBe(true);
+    const [cmd, body, opts] = mock.invokeSpy.mock.calls[0]!;
+    expect(cmd).toBe('fs01_save_binary_file');
+    expect(body).toBeInstanceOf(Uint8Array);
+    expect((opts as { headers: Record<string, string> }).headers['x-fs01-format']).toBe('fs01replay');
+
+    // Open replay decodes binary framing
+    const nameBytes = new TextEncoder().encode('clip.fs01replay');
+    const openBuf = new ArrayBuffer(5 + nameBytes.byteLength + rawPayload.byteLength);
+    const ov = new DataView(openBuf);
+    ov.setUint8(0, 0);
+    ov.setUint32(1, nameBytes.byteLength, true);
+    new Uint8Array(openBuf, 5, nameBytes.byteLength).set(nameBytes);
+    new Uint8Array(openBuf, 5 + nameBytes.byteLength).set(rawPayload);
+    const parsed = decodeOpenReplayBinaryResponse(openBuf);
+    expect(parsed.cancelled).toBe(false);
+    expect(parsed.fileName).toBe('clip.fs01replay');
+    expect(parsed.data?.byteLength).toBe(rawPayload.byteLength);
+
+    // Host rejecting .parquet open maps cleanly to ProtocolException('E_UNSUPPORTED')
+    mock.invokeSpy.mockRejectedValueOnce({
+      code: 'E_UNSUPPORTED',
+      message: 'Contract §8.6.2 forbids opening .parquet as replay',
+      fatal: false,
+    });
+    await expect(openNativeReplayFile('/tmp/bad.parquet')).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_UNSUPPORTED',
+    });
+  });
+
+  it('encodes and decodes 6,000-frame oscilloscope ring snapshots and Pin A purely in binary', async () => {
+    const mock = installMockTauriInternals();
+    mock.invokeSpy.mockResolvedValue(4);
+
+    // Wrapped ring chronological packing
+    const series = new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY);
+    const batch1 = new Float64Array(4_500 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    for (let i = 0; i < 4_500; i += 1) batch1[i * OSCILLOSCOPE_SAMPLE_STRIDE] = i + 1;
+    const batch2 = new Float64Array(2_500 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    for (let i = 0; i < 2_500; i += 1) batch2[i * OSCILLOSCOPE_SAMPLE_STRIDE] = 4_501 + i;
+    series.appendBatch(batch1, 4_500, true);
+    series.appendBatch(batch2, 2_500, false);
+
+    const packed = packSeriesChronologicalBytes(series);
+    expect(packed.byteLength).toBe(6_000 * 72 * 8); // exact 3,456,000 B
+    const unpackedF64 = new Float64Array(packed.buffer);
+    expect(unpackedF64[0]).toBe(1001);
+    expect(unpackedF64[(6_000 - 1) * 72]).toBe(7000);
+
+    // Live batch push uses raw Uint8Array (zero JSON)
+    await pushOscLiveBatchBinary(batch2.subarray(0, 4 * 72), 4, false, 0);
+    const [cmd, rawBody, opts] = mock.invokeSpy.mock.calls[0]!;
+    expect(cmd).toBe('fs01_osc_push_binary');
+    expect(rawBody).toBeInstanceOf(Uint8Array);
+    expect((rawBody as Uint8Array).byteLength).toBe(4 * 72 * 8);
+    expect((opts as { headers: Record<string, string> }).headers['x-fs01-osc-kind']).toBe('live-batch');
+
+    // Decode live batch frame (0x01)
+    const liveBuf = new ArrayBuffer(16 + 2 * 72 * 8);
+    const lv = new DataView(liveBuf);
+    lv.setUint8(0, OSC_FRAME_LIVE_BATCH);
+    lv.setUint8(1, 1);
+    lv.setUint32(4, 2, true);
+    lv.setUint32(8, 3, true);
+    lv.setFloat64(16, 99, true);
+    const decodedLive = decodeOscBinaryFrame(liveBuf);
+    expect(decodedLive.kind).toBe('live-batch');
+    if (decodedLive.kind === 'live-batch') {
+      expect(decodedLive.reset).toBe(true);
+      expect(decodedLive.sampleCount).toBe(2);
+      expect(decodedLive.droppedCount).toBe(3);
+      expect(decodedLive.words[0]).toBe(99);
+    }
+
+    // Decode full snapshot frame (0x02)
+    const snapBuf = new ArrayBuffer(16 + packed.byteLength);
+    const sv = new DataView(snapBuf);
+    sv.setUint8(0, OSC_FRAME_FULL_SNAPSHOT);
+    sv.setUint8(1, 0);
+    sv.setUint32(4, 6_000, true);
+    sv.setUint32(8, 5, true);
+    new Uint8Array(snapBuf, 16).set(packed);
+    const decodedSnap = decodeOscBinaryFrame(snapBuf);
+    expect(decodedSnap.kind).toBe('full-snapshot');
+    if (decodedSnap.kind === 'full-snapshot') {
+      expect(decodedSnap.sampleCount).toBe(6_000);
+      expect(decodedSnap.words[0]).toBe(1001);
+      expect(decodedSnap.words[(6_000 - 1) * 72]).toBe(7000);
+    }
+
+    // Decode Pin A baseline frame (0x03)
+    const label = new TextEncoder().encode('Pin A Test');
+    const headerPadded = (8 + label.byteLength + 7) & ~7;
+    const baseBuf = new ArrayBuffer(headerPadded + 72 * 8);
+    const baseView = new DataView(baseBuf);
+    baseView.setUint8(0, OSC_FRAME_BASELINE_A);
+    baseView.setUint16(2, label.byteLength, true);
+    baseView.setUint32(4, 1, true);
+    new Uint8Array(baseBuf, 8, label.byteLength).set(label);
+    baseView.setFloat64(headerPadded, 777, true);
+    const decodedBase = decodeOscBinaryFrame(baseBuf);
+    expect(decodedBase.kind).toBe('baseline-a');
+    if (decodedBase.kind === 'baseline-a') {
+      expect(decodedBase.label).toBe('Pin A Test');
+      expect(decodedBase.sampleCount).toBe(1);
+      expect(decodedBase.words[0]).toBe(777);
+    }
+  });
+
+  it('TauriNativeSweepRunner streams cell batches and resolves final result over binary channel', async () => {
+    const mock = installMockTauriInternals();
+    const cfg = createDefaultRigConfig();
+    const runner = new TauriNativeSweepRunner();
+
+    const req: SweepRequestV1 = {
+      runId: 'stream-1',
+      base: { spec: cfg.spec, setup: cfg.setup, condition: cfg.condition, input: cfg.input },
+      baseRevisions: { geometryRevision: 1, setupRevision: 1 },
+      baseInputEventSeq: 0,
+      axes: [
+        { path: 'setup.wheelRateF', start: 140, end: 180, count: 16 },
+        { path: 'setup.wheelRateR', start: 120, end: 160, count: 16 },
+      ],
+      metrics: ['cplvN'],
+      durationS: 0.2,
+      stepHz: 500,
+      seed: 0,
+      tailPolicy: 'preset',
+    };
+
+    const totalCells = 16 * 16;
+    const finalRes: SweepResultV1 = {
+      runId: req.runId,
+      status: 'completed',
+      axes: [
+        { ...req.axes[0], values: Array.from({ length: 16 }, (_, i) => 140 + (40 * i) / 15) },
+        { ...req.axes[1], values: Array.from({ length: 16 }, (_, i) => 120 + (40 * i) / 15) },
+      ],
+      metrics: [{ metric: 'cplvN', values: Float64Array.from({ length: totalCells }, (_, i) => 10 + i) }],
+      cellStatus: new Uint16Array(totalCells),
+      cellTrim: Array.from({ length: totalCells }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
+      physicsConfigHash: '1'.repeat(64),
+      experimentConfigHash: '2'.repeat(64),
+      sweepRequestHash: '3'.repeat(64),
+      durationS: 0.2,
+      stepHz: 500,
+      seed: 0,
+      totalSteps: 100,
+      activeSteps: 0,
+      tailSteps: 0,
+      sampleStride: 5,
+      completedCount: totalCells,
+      error: null,
+      baseRevisions: req.baseRevisions,
+      baseInputEventSeq: 0,
+    };
+
+    mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'fs01_sweep_start') {
+        const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
+        setTimeout(() => {
+          mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrame(finalRes) });
+          mock.emitCallback(ch.id, { index: 1, end: true });
+        }, 5);
+        return { runId: req.runId, totalCells, backend: 'tauri-hybrid-rayon' };
+      }
+      return true;
+    });
+
+    const got = await runner.startSweep(req, {
+      onCell: () => undefined,
+      onProgress: () => undefined,
+    });
+    expect(got.runId).toBe('stream-1');
+    expect(got.completedCount).toBe(totalCells);
+    expect(got.metrics[0]!.values[totalCells - 1]).toBe(10 + totalCells - 1);
+    await runner.dispose();
+  });
+});

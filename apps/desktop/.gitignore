@@ -1,0 +1,6 @@
+dist/*.deb
+dist/*.rpm
+dist/*.exe
+dist/*.dmg
+src-tauri/gen/
+src-tauri/target/

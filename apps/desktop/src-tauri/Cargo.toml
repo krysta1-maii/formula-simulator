@@ -1,0 +1,54 @@
+[workspace]
+
+[package]
+name = "fs01-desktop"
+version = "0.8.0"
+edition = "2021"
+rust-version = "1.77"
+publish = false
+description = "Formula Simulator FS-01 Tauri v2 hybrid desktop host"
+
+[lib]
+name = "fs01_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "fs01-desktop"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_lifetimes = "warn"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+fs01-physics = { path = "../../../crates/fs01-physics", features = ["rayon", "parquet"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[dev-dependencies]
+parquet = { version = "53.4.0", default-features = false, features = ["arrow"] }
+tempfile = "3"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+incremental = false
+overflow-checks = false
+
+[profile.release.package.fs01-math]
+opt-level = 3
+
+[profile.release.package.fs01-physics]
+opt-level = 3

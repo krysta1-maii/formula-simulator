@@ -1,0 +1,66 @@
+export {
+  TauriBinaryChannel,
+  finishDesktopSmoke,
+  getDesktopHostInfo,
+  isDetachedOscilloscopeWindow,
+  isTauriDesktop,
+  mapDesktopError,
+  reportDesktopMilestone,
+  tauriInvoke,
+  tauriInvokeRaw,
+  tauriListen,
+  type DesktopHostInfo,
+  type DesktopMilestonePayload,
+  type DesktopMilestoneRecord,
+  type TauriEventEnvelope,
+  type TauriInvokeOptions,
+} from './tauri-ipc';
+
+export {
+  SWEEP_FRAME_CELL_BATCH,
+  SWEEP_FRAME_FINAL_RESULT,
+  TauriNativeSweepRunner,
+  decodeSweepCellBatchFrame,
+  decodeSweepFinalResultFrame,
+  type DecodedSweepCellBatch,
+  type NativeSweepRunner,
+} from './native-sweep';
+
+export {
+  decodeOpenReplayBinaryResponse,
+  openNativeReplayFile,
+  openNativeSetupJson,
+  saveNativeBinaryFile,
+  saveNativeSweepParquet,
+  type FileSaveResponse,
+  type OpenReplayResponse,
+  type OpenSetupJsonResponse,
+} from './file-dialogs';
+
+export {
+  OSC_CONTROL_EVENT,
+  OSC_DETACHED_EVENT,
+  OSC_FRAME_BASELINE_A,
+  OSC_FRAME_FULL_SNAPSHOT,
+  OSC_FRAME_LIVE_BATCH,
+  closeDetachedOscWindow,
+  decodeOscBinaryFrame,
+  getOscBridgeStats,
+  listenOscControl,
+  listenOscDetached,
+  openDetachedOscWindow,
+  packSeriesChronologicalBytes,
+  pushOscBaselineABinary,
+  pushOscFullSnapshotBinary,
+  pushOscLiveBatchBinary,
+  sendOscControl,
+  subscribeOscBinaryChannel,
+  type DecodedOscBinaryFrame,
+  type OscBridgeStats,
+  type OscControlMessage,
+  type OscControlState,
+  type OscSubscribeAck,
+} from './osc-bridge';
+
+export { DetachedOscilloscopeApp } from './DetachedOscilloscopeApp';
+export { startDesktopSmokeDriverIfConfigured } from './smoke-driver';

@@ -1,0 +1,57 @@
+{
+  "productName": "FS-01 Formula Simulator",
+  "version": "0.8.0",
+  "identifier": "com.fs01.simulator",
+  "mainBinaryName": "fs01-desktop",
+  "build": {
+    "frontendDist": "../../web/dist",
+    "devUrl": "http://127.0.0.1:4173",
+    "beforeDevCommand": "pnpm --dir ../../web dev --host 127.0.0.1 --port 4173",
+    "beforeBuildCommand": "pnpm --dir ../../web build"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "FS-01 · F1 动态实验台",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 960,
+        "minHeight": 640,
+        "resizable": true,
+        "visible": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost blob: data:; worker-src 'self' blob:; child-src 'self' blob:;"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "nsis", "dmg"],
+    "shortDescription": "Formula Simulator FS-01 5-layer F1 vehicle dynamics rig",
+    "longDescription": "Formula Simulator FS-01 desktop workbench with hybrid WASM real-time physics, native multi-core Rayon parameter sweeps, Parquet export, and detached oscilloscope bridge.",
+    "category": "DeveloperTool",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.icns"
+    ],
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    }
+  }
+}

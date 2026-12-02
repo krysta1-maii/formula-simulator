@@ -143,6 +143,11 @@ function SweepModalInner(props: SweepModalProps) {
             <h2 id="sweepModalTitle">双参数调校响应曲面（Setup Carpet Plot）</h2>
           </div>
           <div class="sweep-head-actions">
+            <Show when={sw.isNativeBackend()}>
+              <span id="sweepBackendBadge" class="sweep-rev-pill">
+                tauri-hybrid · rayon
+              </span>
+            </Show>
             <span class="sweep-rev-pill">
               rev {s.revisions().geometryRevision}/{s.revisions().setupRevision}
             </span>
@@ -569,14 +574,32 @@ function SweepModalInner(props: SweepModalProps) {
                         {res().yPath.replace('setup.', '')}={fmtNum(res().yValue, resY?.precision ?? 2)} ·{' '}
                         {res().bitExact
                           ? '逐位一致 maxAbsDiff=0'
-                          : Number.isFinite(res().maxAbsDiff)
-                            ? `maxAbsDiff=${res().maxAbsDiff.toExponential(2)}`
-                            : '未返回校验指标'}
+                          : res().crossBackend && res().withinTolerance
+                            ? `跨引擎校验通过 (<1e-6) maxAbsDiff=${res().maxAbsDiff.toExponential(2)}`
+                            : Number.isFinite(res().maxAbsDiff)
+                              ? `maxAbsDiff=${res().maxAbsDiff.toExponential(2)}`
+                              : '未返回校验指标'}
                       </span>
                     );
                   }}
                 </Show>
               </div>
+              <Show when={sw.isNativeBackend()}>
+                <button
+                  type="button"
+                  id="btnSweepExportParquet"
+                  class="btn btn-ghost"
+                  disabled={isRunning() || sw.status() !== 'completed'}
+                  title="将已完成扫参网格导出为 Apache Parquet（§8.6.2 冻结列定义）"
+                  onClick={() => {
+                    void sw.exportParquet().catch((err) => {
+                      s.showToast(`导出 Parquet 失败：${err instanceof Error ? err.message : String(err)}`);
+                    });
+                  }}
+                >
+                  导出 .parquet
+                </button>
+              </Show>
               <button
                 type="button"
                 id="btnSweepApplyCell"

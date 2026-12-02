@@ -2,6 +2,7 @@ import { For, Show } from 'solid-js';
 import type { CameraPresetName } from '@fs01/renderer';
 import type { WorkbenchStore } from '../stores/workbench';
 import { formatLoad } from './format';
+import { isTauriDesktop } from '../desktop';
 
 export interface TopBarProps {
   store: WorkbenchStore;
@@ -265,6 +266,22 @@ export function TopBar(props: TopBarProps) {
               </span>
             </Show>
           </button>
+
+          <Show when={isTauriDesktop()}>
+            <button
+              type="button"
+              id="btnTopOpenSetup"
+              class="text-btn"
+              title="通过系统原生对话框打开五层调车单 .json（§8.6.2）"
+              onClick={() => {
+                void s.importSetupJsonFromNativeDialog().catch((err) => {
+                  s.showToast(`打开调校单失败：${err instanceof Error ? err.message : String(err)}`);
+                });
+              }}
+            >
+              <span class="btn-label">打开调校单</span>
+            </button>
+          </Show>
 
           <button
             type="button"

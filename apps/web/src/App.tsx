@@ -10,6 +10,7 @@ import { HealthBar } from './components/HealthBar';
 import { SelfTestModal } from './components/SelfTestModal';
 import { OscilloscopeDock } from './components/OscilloscopeDock';
 import { SweepModal } from './components/SweepModal';
+import { DetachedOscilloscopeApp, isDetachedOscilloscopeWindow } from './desktop';
 
 const NUMBER_CAMERA_PRESETS: readonly CameraPresetName[] = [
   'threeQuarter',
@@ -32,6 +33,9 @@ export interface AppProps {
 }
 
 export default function App(props: AppProps = {}) {
+  if (!props.store && isDetachedOscilloscopeWindow()) {
+    return <DetachedOscilloscopeApp />;
+  }
   const store = props.store ?? getWorkbenchStore();
 
   onMount(() => {

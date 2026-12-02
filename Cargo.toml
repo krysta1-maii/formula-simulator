@@ -5,6 +5,9 @@ members = [
     "crates/fs01-wasm",
     "crates/fs01-parity-cli",
 ]
+exclude = [
+    "apps/desktop/src-tauri",
+]
 resolver = "2"
 
 [workspace.package]

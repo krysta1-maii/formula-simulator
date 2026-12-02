@@ -11,6 +11,7 @@ import {
   type SeriesSummaryDelta,
 } from '@fs01/oscilloscope';
 import type { WorkbenchStore } from '../stores/workbench';
+import { isTauriDesktop } from '../desktop';
 
 export interface OscilloscopeDockProps {
   store: WorkbenchStore;
@@ -205,6 +206,18 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
           </button>
         </Show>
 
+        <Show when={isTauriDesktop()}>
+          <button
+            type="button"
+            id="btnOscPopout"
+            class="osc-btn is-accent"
+            title="弹出为独立副屏示波窗口（纯二进制跨窗同步）"
+            onClick={() => void s.popoutOscilloscope()}
+          >
+            独立副屏
+          </button>
+        </Show>
+
         <button
           type="button"
           id="btnOscDockClose"
@@ -307,7 +320,15 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
             class="osc-btn is-accent"
             disabled={osc.busyIo()}
             title="导入 .fs01replay 文件（独立回放隔离，不污染实时仿真）"
-            onClick={() => replayFileInputRef?.click()}
+            onClick={() => {
+              if (isTauriDesktop()) {
+                void osc.openReplayFromNativeDialog().catch((err) => {
+                  s.showToast(`导入回放失败：${err instanceof Error ? err.message : String(err)}`);
+                });
+              } else {
+                replayFileInputRef?.click();
+              }
+            }}
           >
             导入回放
           </button>
@@ -554,7 +575,27 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
 export function OscilloscopeDock(props: OscilloscopeDockProps) {
   return (
     <Show when={props.store.oscilloscopeOpen()}>
-      <OscilloscopeDockInner store={props.store} />
+      <Show
+        when={!props.store.oscilloscopeDetached()}
+        fallback={
+          <section id="oscDockDetachedBanner" class="osc-dock is-detached-placeholder" aria-label="独立副屏示波坞占位条">
+            <div class="osc-dock-bar">
+              <span class="osc-mode-badge is-live">副屏独立窗口运行中 · 二进制直传</span>
+              <span class="osc-bar-spacer" />
+              <button
+                type="button"
+                id="btnOscRedock"
+                class="osc-btn is-accent"
+                onClick={() => void props.store.redockOscilloscope()}
+              >
+                回归主窗
+              </button>
+            </div>
+          </section>
+        }
+      >
+        <OscilloscopeDockInner store={props.store} />
+      </Show>
     </Show>
   );
 }

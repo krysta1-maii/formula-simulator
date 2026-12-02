@@ -13,6 +13,15 @@ import {
   type OscilloscopeChannelGroupId, type OscilloscopePerfStats, type SeriesSummary,
   type SeriesSummaryDelta, type WaveformViewportSnapshot,
 } from '@fs01/oscilloscope';
+import {
+  isTauriDesktop,
+  openNativeReplayFile,
+  pushOscBaselineABinary,
+  pushOscFullSnapshotBinary,
+  pushOscLiveBatchBinary,
+  saveNativeBinaryFile,
+  sendOscControl,
+} from '../desktop';
 
 export interface PinnedBaselineA {
   readonly label: string;
@@ -33,6 +42,7 @@ export interface ReplayControllerHost {
   setRunning(running: boolean): void;
   pullLatestFrame(forceSync?: boolean): boolean;
   showToast(message: string, durationMs?: number): void;
+  isOscDetached?(): boolean;
 }
 
 export interface ReplayImportResult {
@@ -224,6 +234,14 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setTotalDropped((prev) => prev + batchData.droppedCount);
     }
     liveSeries.appendBatch(batchData.words, batchData.sampleCount, batchData.reset);
+    if (host.isOscDetached?.() && sourceMode() === 'live' && isTauriDesktop()) {
+      void pushOscLiveBatchBinary(
+        batchData.words,
+        batchData.sampleCount,
+        batchData.reset,
+        batchData.droppedCount,
+      ).catch(() => undefined);
+    }
 
     if (sourceMode() === 'live') {
       syncSeriesStats();
@@ -444,6 +462,17 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setCursorReadout(null);
     }
     recomputeSummary(true);
+    if (host.isOscDetached?.() && isTauriDesktop()) {
+      void pushOscFullSnapshotBinary(liveSeries, 'live').catch(() => undefined);
+      void sendOscControl({
+        sourceWindow: 'main',
+        action: 'sync-state',
+        sourceMode: 'live',
+        isReplay: false,
+        cursorIndex: null,
+        running: host.getRunning?.() ?? true,
+      }).catch(() => undefined);
+    }
   }
 
   /** Pins the current active series as Baseline A for A/B waveform & KPI delta comparison. */
@@ -472,6 +501,14 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     });
     waveformRenderer?.setBaselineSeries(snapshot);
     refreshCursorReadout();
+    if (host.isOscDetached?.() && isTauriDesktop()) {
+      void pushOscBaselineABinary(pinned.label, pinned.series).catch(() => undefined);
+      void sendOscControl({
+        sourceWindow: 'main',
+        action: 'compare-enabled',
+        compareEnabled: true,
+      }).catch(() => undefined);
+    }
     host.showToast(`已固定基线 A（${snapshot.count} 帧）`);
     return pinned;
   }
@@ -483,6 +520,9 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     });
     waveformRenderer?.setBaselineSeries(null);
     refreshCursorReadout();
+    if (host.isOscDetached?.() && isTauriDesktop()) {
+      void pushOscBaselineABinary('', null).catch(() => undefined);
+    }
     host.showToast('已清除基线 A');
   }
 
@@ -490,6 +530,13 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     setCompareEnabledSignal(enabled);
     waveformRenderer?.setBaselineSeries(enabled ? (baselineA()?.series ?? null) : null);
     refreshCursorReadout();
+    if (host.isOscDetached?.() && isTauriDesktop()) {
+      void sendOscControl({
+        sourceWindow: 'main',
+        action: 'compare-enabled',
+        compareEnabled: enabled,
+      }).catch(() => undefined);
+    }
   }
 
   function setChannelGroup(group: OscilloscopeChannelGroupId): void {
@@ -500,6 +547,13 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setViewport(waveformRenderer.getViewportSnapshot());
     }
     refreshCursorReadout();
+    if (host.isOscDetached?.() && isTauriDesktop()) {
+      void sendOscControl({
+        sourceWindow: 'main',
+        action: 'channel-group',
+        channelGroup: group,
+      }).catch(() => undefined);
+    }
   }
 
   function syncUnits(units: LoadUnit): void {
@@ -563,18 +617,26 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
         source: useActiveReplay ? 'active-replay' : 'live-ring',
         replaySessionId: useActiveReplay ? session.replaySessionId : null,
       });
-      if (triggerDownload && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof document !== 'undefined') {
-        const blob = new Blob([result.data], { type: result.mimeType });
-        const url = URL.createObjectURL(blob);
-        try {
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = result.suggestedFileName;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-        } finally {
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (triggerDownload) {
+        if (isTauriDesktop()) {
+          const saved = await saveNativeBinaryFile(format, result.data, result.suggestedFileName);
+          if (!saved.saved) {
+            host.showToast('已取消保存');
+            return result;
+          }
+        } else if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof document !== 'undefined') {
+          const blob = new Blob([result.data], { type: result.mimeType });
+          const url = URL.createObjectURL(blob);
+          try {
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = result.suggestedFileName;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+          } finally {
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          }
         }
       }
       const kb = (result.byteLength / 1024).toFixed(1);
@@ -699,6 +761,17 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       syncFrictionFromSeriesIndex(session.sampleIndex, true);
       refreshCursorReadout(session.sampleIndex);
       recomputeSummary(true);
+      if (host.isOscDetached?.() && isTauriDesktop()) {
+        void pushOscFullSnapshotBinary(fileSeries, 'file').catch(() => undefined);
+        void sendOscControl({
+          sourceWindow: 'main',
+          action: 'sync-state',
+          sourceMode: 'file',
+          isReplay: true,
+          cursorIndex: session.sampleIndex,
+          running: false,
+        }).catch(() => undefined);
+      }
 
       host.showToast(`已载入回放文件（${seriesData.sampleCount} 帧 · ${(seriesData.sampleCount / 100).toFixed(2)} s）`);
       return { session, series: seriesData };
@@ -742,6 +815,32 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       ioInFlight = false;
       setBusyIo(false);
     }
+  }
+
+  /** Opens `.fs01replay` via OS native Open Dialog (Contract §8.6.2, forbids .parquet/.csv). */
+  async function openReplayFromNativeDialog(directPath?: string): Promise<ReplayImportResult | null> {
+    const opened = await openNativeReplayFile(directPath);
+    if (opened.cancelled || !opened.data) return null;
+    return importReplayFile(opened.data);
+  }
+
+  /** Syncs the full current series + Pin A baseline to the Tauri binary oscilloscope bridge. */
+  async function syncDetachedWindowBinary(): Promise<void> {
+    if (!isTauriDesktop()) return;
+    await pushOscFullSnapshotBinary(activeSeries(), sourceMode());
+    const pin = baselineA();
+    await pushOscBaselineABinary(pin?.label ?? '', pin?.series ?? null);
+    await sendOscControl({
+      sourceWindow: 'main',
+      action: 'sync-state',
+      channelGroup: channelGroup(),
+      units: host.getUnits(),
+      cursorIndex: cursorIndex(),
+      compareEnabled: compareEnabled(),
+      running: host.getRunning?.() ?? true,
+      isReplay: host.getReplaySession() !== null,
+      sourceMode: sourceMode(),
+    });
   }
 
   /** Mounts the WebGL2 waveform canvas and attaches interaction + ResizeObserver. */
@@ -1026,6 +1125,8 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     setCompareEnabled,
     exportReplayFile,
     importReplayFile,
+    openReplayFromNativeDialog,
+    syncDetachedWindowBinary,
     loadSyntheticSeriesForBenchmark,
     getPerfStats,
     resetPerfStats,

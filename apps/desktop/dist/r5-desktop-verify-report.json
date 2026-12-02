@@ -1,0 +1,276 @@
+{
+  "schemaVersion": 1,
+  "timestampIso": "2026-12-02T03:11:33.896Z",
+  "ok": true,
+  "staticConfig": {
+    "productName": "FS-01 Formula Simulator",
+    "version": "0.8.0",
+    "identifier": "com.fs01.simulator",
+    "targets": [
+      "deb",
+      "nsis",
+      "dmg"
+    ],
+    "stripSymbols": true
+  },
+  "packaging": {
+    "debPath": "/home/andyk/.gemini/antigravity/worktrees/09c91b3e-8d4a-4ba7-9765-b40e5224bae6/swarm-desktop-host-47bc67d6/apps/desktop/dist/fs01-desktop_0.8.0_amd64.deb",
+    "arch": "amd64",
+    "binaryBytes": 8690088,
+    "debBytes": 4200872,
+    "debMegabytes": 4.201,
+    "limitBytes": 15000000,
+    "strippedVerified": true,
+    "dpkgInfoSnippet": " new Debian package, version 2.0.\n size 4200872 bytes: control archive=520 bytes.\n     424 bytes,    12 lines      control\n Package: fs01-desktop\n Version: 0.8.0\n Architecture: amd64\n Maintainer: FS-01 Engineering <dev@fs01.local>\n Installed-Size: 8487\n Depends: libwebkit2gtk-4.1-0, libgtk-3-0\n Section: devel\n Priority: optional\n Description: Formula Simulator FS-01 desktop workbench"
+  },
+  "tti": {
+    "runs": 10,
+    "gateStatus": "DEFERRED_NO_HW_GPU",
+    "deferredNoHwGpu": true,
+    "limits": {
+      "shellReadyP95Ms": 450,
+      "appReadyP95Ms": 950
+    },
+    "spawnToShellReady": {
+      "count": 10,
+      "minMs": 1300.91,
+      "medianMs": 1389.99,
+      "p95Ms": 1471.61,
+      "maxMs": 1471.61
+    },
+    "spawnToAppReady": {
+      "count": 10,
+      "minMs": 9721.43,
+      "medianMs": 10078.88,
+      "p95Ms": 10575.83,
+      "maxMs": 10575.83
+    },
+    "samples": [
+      {
+        "runIndex": 1,
+        "spawnToShellReadyMs": 1300.91,
+        "spawnToAppReadyMs": 9892.75,
+        "webShellReadyMs": 647,
+        "webAppReadyMs": 9239,
+        "transport": "transferable",
+        "backend": "webgl2",
+        "deferredNoHwGpu": true,
+        "gpuAdapterInfo": "Apple GPU",
+        "serviceWorkerRegistrations": 0
+      },
+      {
+        "runIndex": 2,
+        "spawnToShellReadyMs": 1423.12,
+        "spawnToAppReadyMs": 10148.41,
+        "webShellReadyMs": 667,
+        "webAppReadyMs": 9392,
+        "transport": "transferable",
+        "backend": "webgl2",
+        "deferredNoHwGpu": true,
+        "gpuAdapterInfo": "Apple GPU",
+        "serviceWorkerRegistrations": 0
+      },
+      {
+        "runIndex": 3,
+        "spawnToShellReadyMs": 1348.32,
+        "spawnToAppReadyMs": 9766.65,
+        "webShellReadyMs": 638,
+        "webAppReadyMs": 9056,
+        "transport": "transferable",
+        "backend": "webgl2",
+        "deferredNoHwGpu": true,
+        "gpuAdapterInfo": "Apple GPU",
+        "serviceWorkerRegistrations": 0
+      },
+      {
+        "runIndex": 4,
+        "spawnToShellReadyMs": 1411.43,
+        "spawnToAppReadyMs": 10418.77,
+        "webShellReadyMs": 649,
+        "webAppReadyMs": 9656,
+        "transport": "transferable",
+        "backend": "webgl2",
+        "deferredNoHwGpu": true,
+        "gpuAdapterInfo": "Apple GPU",
+        "serviceWorkerRegistrations": 0
+      },
+      {
+        "runIndex": 5,
+        "spawnToShellReadyMs": 1425.34,
+        "spawnToAppReadyMs": 10125.03,
+        "webShellReadyMs": 656,
+        "webAppReadyMs": 9356,
+        "transport": "transferable",
+        "backend": "webgl2",
+        "deferredNoHwGpu": true,
+        "gpuAdapterInfo": "Apple GPU",
+        "serviceWorkerRegistrations": 0
+      },
+      {
+        "runIndex": 6,
+        "spawnToShellReadyMs": 1369.32,
+        "spawnToAppReadyMs": 10154.34,
+        "webShellReadyMs": 638,
+        "webAppReadyMs": 9422,
+        "transport": "transferable",
+        "backend": "webgl2",
+        "deferredNoHwGpu": true,
+        "gpuAdapterInfo": "Apple GPU",
+        "serviceWorkerRegistrations": 0
+      },
+      {
+        "runIndex": 7,
+        "spawnToShellReadyMs": 1397.37,
+        "spawnToAppReadyMs": 10032.72,
+        "webShellReadyMs": 655,
+        "webAppReadyMs": 9290,
+        "transport": "transferable",
+        "backend": "webgl2",
+        "deferredNoHwGpu": true,
+        "gpuAdapterInfo": "Apple GPU",
+        "serviceWorkerRegistrations": 0
+      },
+      {
+        "runIndex": 8,
+        "spawnToShellReadyMs": 1334.68,
+        "spawnToAppReadyMs": 9721.43,
+        "webShellReadyMs": 622,
+        "webAppReadyMs": 9008,
+        "transport": "transferable",
+        "backend": "webgl2",
+        "deferredNoHwGpu": true,
+        "gpuAdapterInfo": "Apple GPU",
+        "serviceWorkerRegistrations": 0
+      },
+      {
+        "runIndex": 9,
+        "spawnToShellReadyMs": 1382.61,
+        "spawnToAppReadyMs": 9767.33,
+        "webShellReadyMs": 639,
+        "webAppReadyMs": 9024,
+        "transport": "transferable",
+        "backend": "webgl2",
+        "deferredNoHwGpu": true,
+        "gpuAdapterInfo": "Apple GPU",
+        "serviceWorkerRegistrations": 0
+      },
+      {
+        "runIndex": 10,
+        "spawnToShellReadyMs": 1471.61,
+        "spawnToAppReadyMs": 10575.83,
+        "webShellReadyMs": 726,
+        "webAppReadyMs": 9828,
+        "transport": "transferable",
+        "backend": "webgl2",
+        "deferredNoHwGpu": true,
+        "gpuAdapterInfo": "Apple GPU",
+        "serviceWorkerRegistrations": 0
+      }
+    ]
+  },
+  "e2e": {
+    "bootError": null,
+    "consoleErrors": [],
+    "fileIo": {
+      "csvOpenRejectedCode": "E_UNSUPPORTED",
+      "csvSave": {
+        "byteLength": 355849,
+        "path": "/tmp/fs01-smoke-e2e-au0bhp/smoke-telemetry.csv",
+        "saved": true
+      },
+      "importedReplaySampleCount": 345,
+      "parquetOpenRejectedCode": "E_UNSUPPORTED",
+      "parquetSave": {
+        "byteLength": 16864,
+        "path": "/tmp/fs01-smoke-e2e-au0bhp/smoke-sweep.parquet",
+        "saved": true
+      },
+      "replaySave": {
+        "byteLength": 317907,
+        "path": "/tmp/fs01-smoke-e2e-au0bhp/smoke-replay.fs01replay",
+        "saved": true
+      },
+      "setupSave": {
+        "byteLength": 1490,
+        "path": "/tmp/fs01-smoke-e2e-au0bhp/smoke-setup.json",
+        "saved": true
+      }
+    },
+    "hostInfo": {
+      "allowDirectIo": true,
+      "arch": "x86_64",
+      "cpuThreads": 12,
+      "os": "linux",
+      "runtimeMode": "tauri-hybrid",
+      "smokeMode": "e2e",
+      "smokeReportPath": "/tmp/fs01-smoke-e2e-au0bhp/report.json",
+      "smokeTempDir": "/tmp/fs01-smoke-e2e-au0bhp",
+      "version": "0.8.0"
+    },
+    "hostMilestones": {
+      "backend": "webgl2",
+      "deferredNoHwGpu": true,
+      "gpuAdapterInfo": "Apple GPU",
+      "spawnToAppReadyMs": 10203.202238,
+      "spawnToShellReadyMs": 1407.511333,
+      "transport": "transferable",
+      "webAppReadyMs": 9442,
+      "webShellReadyMs": 647
+    },
+    "milestones": {
+      "appReadyMs": 9442,
+      "backend": "webgl2",
+      "deferredNoHwGpu": false,
+      "gpuAdapterInfo": "Apple GPU",
+      "shellReadyMs": 647,
+      "transport": "transferable"
+    },
+    "mode": "e2e",
+    "nativeSweep": {
+      "applySummary": {
+        "bitExact": false,
+        "crossBackend": true,
+        "maxAbsDiff": 1.0800249583553523e-12,
+        "withinTolerance": true
+      },
+      "backend": "tauri-hybrid-rayon",
+      "completedCount": 256,
+      "elapsedMs": 1660,
+      "runId": "carpet:1796181076558:1"
+    },
+    "offlineChecks": {
+      "backend": "webgl2",
+      "deferredNoHwGpu": false,
+      "protocol": "tauri:",
+      "serviceWorkerRegistrations": 0,
+      "transport": "transferable"
+    },
+    "ok": true,
+    "oscBridge": {
+      "statsAfterClose": {
+        "baselineCount": 6000,
+        "binaryBytesSent": 10368064,
+        "binaryFramesSent": 3,
+        "detached": false,
+        "ringCount": 6000,
+        "subscriberCount": 0
+      },
+      "statsWhileOpen": {
+        "baselineCount": 6000,
+        "binaryBytesSent": 10368064,
+        "binaryFramesSent": 3,
+        "detached": true,
+        "ringCount": 6000,
+        "subscriberCount": 1
+      }
+    },
+    "pageErrors": [],
+    "parquetDiskCheck": {
+      "exists": true,
+      "bytes": 16864,
+      "headMagic": "PAR1",
+      "tailMagic": "PAR1",
+      "validParquetMagic": true
+    }
+  }
+}

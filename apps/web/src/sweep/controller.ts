@@ -35,6 +35,12 @@ import { SweepWorkerPool, type SweepPoolClient } from '../runtime/SweepWorkerPoo
 import { WasmSweepWorkerAdapter } from '../wasm/sweep-pool-adapter';
 import type { WasmBindings } from '../wasm/adapter';
 import {
+  TauriNativeSweepRunner,
+  isTauriDesktop,
+  type FileSaveResponse,
+  type NativeSweepRunner,
+} from '../desktop';
+import {
   ALL_SWEEP_METRICS,
   SWEEP_AXIS_BY_PATH,
   SWEEP_AXIS_CATALOG,
@@ -108,6 +114,8 @@ export interface SweepControllerOptions {
   ) => Promise<void> | void;
   /** Marks sweep results as originating from a cross-engine backend (e.g. tauri-hybrid native rayon, v5.4 §10.3 < 1e-6). */
   readonly crossBackend?: boolean;
+  /** Optional native Tauri Rayon sweep runner override (auto-selected in Tauri desktop host). */
+  readonly nativeSweepRunner?: NativeSweepRunner;
 }
 
 export interface SweepStartOptions {
@@ -222,6 +230,10 @@ export function createSweepController(
 
   // Non-reactive internal handles
   let pool: SweepWorkerPool | null = null;
+  let nativeRunner: NativeSweepRunner | null = options.nativeSweepRunner ?? null;
+  const useNativeBackend = (): boolean =>
+    Boolean(options.nativeSweepRunner)
+    || (!options.sweepClientFactory && !options.loadBindings && isTauriDesktop());
   let renderer: CarpetPlotRenderer | null = null;
   let resizeObserver: ResizeObserver | null = null;
   let completedRun: CompletedSweepRecord | null = null;
@@ -312,6 +324,12 @@ export function createSweepController(
       pool = null;
     }
     await target.dispose().catch(() => undefined);
+  }
+
+  function ensureNativeRunner(): NativeSweepRunner {
+    if (nativeRunner && !nativeRunner.isDisposed) return nativeRunner;
+    nativeRunner = options.nativeSweepRunner ?? new TauriNativeSweepRunner();
+    return nativeRunner;
   }
 
   function ensurePool(): SweepWorkerPool {
@@ -583,7 +601,8 @@ export function createSweepController(
       releaseStartLock = resolve;
     });
 
-    let activePool: SweepWorkerPool;
+    let activePool: SweepWorkerPool | null = null;
+    let activeNative: NativeSweepRunner | null = null;
     let request: SweepRequestV1;
     let xValues: number[];
     let yValues: number[];
@@ -591,11 +610,16 @@ export function createSweepController(
     let capturedRevisions: RevisionToken;
     let capturedPhysicsHash: string;
     let sweepRunId: string;
+    const runUsesNative = useNativeBackend();
 
     try {
       await prevTransition;
       if (disposed || myGen !== startGeneration) return null;
 
+      if (nativeRunner && (nativeRunner.activeRunId || activeRunId)) {
+        const cancelId = nativeRunner.activeRunId ?? activeRunId;
+        if (cancelId) await nativeRunner.cancelSweep(cancelId).catch(() => undefined);
+      }
       if (pool && pool.activeRunId) {
         await pool.cancelSweep(pool.activeRunId).catch(() => undefined);
       } else if (activeRunId && pool) {
@@ -612,9 +636,16 @@ export function createSweepController(
         return null;
       }
 
-      activePool = ensurePool();
-      if (completedRun) {
-        await activePool.releaseResult(completedRun.request.runId).catch(() => undefined);
+      if (runUsesNative) {
+        activeNative = ensureNativeRunner();
+        if (completedRun) {
+          await activeNative.releaseResult(completedRun.request.runId).catch(() => undefined);
+        }
+      } else {
+        activePool = ensurePool();
+        if (completedRun) {
+          await activePool.releaseResult(completedRun.request.runId).catch(() => undefined);
+        }
       }
       if (disposed || myGen !== startGeneration) return null;
 
@@ -707,9 +738,17 @@ export function createSweepController(
     const isCurrentRun = (): boolean =>
       !disposed && activeRunId === sweepRunId && myGen === startGeneration;
 
+    const releaseActiveRun = async (id: string): Promise<void> => {
+      if (activeNative) {
+        await activeNative.releaseResult(id).catch(() => undefined);
+      } else if (activePool) {
+        await activePool.releaseResult(id).catch(() => undefined);
+      }
+    };
+
     try {
-      const result = await activePool.startSweep(request, {
-        onCell(event) {
+      const sink = {
+        onCell(event: SweepCellEvent) {
           if (!isCurrentRun()) return;
           const item: QueuedCellUpdate = {
             cellIndex: event.cellIndex,
@@ -721,15 +760,18 @@ export function createSweepController(
           latestCompletedCount = Math.max(latestCompletedCount, partialGridBuffer?.cells.size ?? pendingCells.length);
           scheduleCellFlush();
         },
-        onProgress(event) {
+        onProgress(event: { completedCount: number }) {
           if (!isCurrentRun()) return;
           latestCompletedCount = Math.max(latestCompletedCount, event.completedCount);
           scheduleCellFlush();
         },
-      });
+      };
+      const result = activeNative
+        ? await activeNative.startSweep(request, sink)
+        : await activePool!.startSweep(request, sink);
 
       if (!isCurrentRun()) {
-        await activePool.releaseResult(sweepRunId).catch(() => undefined);
+        await releaseActiveRun(sweepRunId);
         return result;
       }
 
@@ -745,7 +787,7 @@ export function createSweepController(
           setCompletedCells(result.completedCount);
           setElapsedMs(finalElapsedMs);
         });
-        await activePool.releaseResult(sweepRunId).catch(() => undefined);
+        await releaseActiveRun(sweepRunId);
         host.showToast(`扫参已取消（已完成 ${result.completedCount}/${total}）`);
         return result;
       }
@@ -759,14 +801,16 @@ export function createSweepController(
           setLastError(msg);
           setElapsedMs(finalElapsedMs);
         });
-        await activePool.releaseResult(sweepRunId).catch(() => undefined);
+        await releaseActiveRun(sweepRunId);
         return result;
       }
 
       // Register the completed aggregate on the live PhysicsWorker so one-click
-      // `applyCell()` executes Rust `sweep_apply` atomically & bit-exact!
+      // `applyCell()` executes Rust `sweep_apply` atomically.
+      // In tauri-hybrid native rayon mode, mark `crossBackend: true` per Contract §10.3 (< 1e-6).
       let regStale = false;
-      const regOpts = options.crossBackend === true ? { crossBackend: true } : undefined;
+      const isCross = options.crossBackend === true || runUsesNative;
+      const regOpts = isCross ? { crossBackend: true } : undefined;
       try {
         if (options.registerSweepResult) {
           await options.registerSweepResult(request, result, regOpts);
@@ -782,7 +826,7 @@ export function createSweepController(
       }
 
       if (!isCurrentRun()) {
-        await activePool.releaseResult(sweepRunId).catch(() => undefined);
+        await releaseActiveRun(sweepRunId);
         return result;
       }
 
@@ -817,9 +861,9 @@ export function createSweepController(
       host.showToast(`扫参完成：${result.completedCount}/${total} 格 · ${(finalElapsedMs / 1000).toFixed(2)}s`);
       return result;
     } catch (error) {
-      await activePool.releaseResult(sweepRunId).catch(() => undefined);
+      await releaseActiveRun(sweepRunId);
       // R4-F21: Tear down poisoned/broken pool so subsequent sweeps rebuild cleanly.
-      if (activePool.hasBrokenWorker || activePool.isDisposed) {
+      if (activePool && (activePool.hasBrokenWorker || activePool.isDisposed)) {
         await destroyPool(activePool);
       }
       if (!isCurrentRun()) {
@@ -840,10 +884,35 @@ export function createSweepController(
 
   /** Immediately cancels any active background sweep and waits for pool cleanup. */
   async function cancelSweep(): Promise<void> {
+    if (nativeRunner) {
+      const nativeId = nativeRunner.activeRunId ?? activeRunId;
+      if (nativeId) {
+        await nativeRunner.cancelSweep(nativeId).catch(() => undefined);
+      }
+    }
     const targetPool = pool;
     const idToCancel = targetPool?.activeRunId ?? activeRunId;
     if (!targetPool || !idToCancel) return;
     await targetPool.cancelSweep(idToCancel).catch(() => undefined);
+  }
+
+  /** Exports the completed native Rayon sweep grid to Apache Parquet (Contract §8.6.2). */
+  async function exportParquet(directPath?: string): Promise<FileSaveResponse | null> {
+    const run = completedRun;
+    if (!run || status() !== 'completed') {
+      host.showToast('请先完成一次扫参后再导出 .parquet');
+      return null;
+    }
+    if (!useNativeBackend()) {
+      throw new ProtocolException('E_UNSUPPORTED', 'Parquet 原生落盘仅在 Tauri 桌面端可用');
+    }
+    const runner = ensureNativeRunner();
+    const suggested = `fs01-sweep-${run.request.axes[0].path.replace('setup.', '')}-${run.request.axes[1].path.replace('setup.', '')}.parquet`;
+    const saved = await runner.exportParquet(run.request.runId, suggested, directPath);
+    if (saved.saved) {
+      host.showToast(`已导出 Parquet 扫参网格（${(saved.byteLength / 1024).toFixed(1)} KiB）`);
+    }
+    return saved;
   }
 
   /**
@@ -912,7 +981,7 @@ export function createSweepController(
           if (!sameBitwiseMetric(a, b)) bitExact = false;
         }
       }
-      const isCrossBackend = options.crossBackend === true;
+      const isCrossBackend = options.crossBackend === true || useNativeBackend();
       const withinTolerance = isCrossBackend ? (hasAuthoritativeMetrics && maxAbsDiff < 1e-6) : bitExact;
 
       // Read authoritative hashes & inputEventSeq without mutating the applied live state.
@@ -1052,6 +1121,11 @@ export function createSweepController(
     if (p) {
       await p.dispose().catch(() => undefined);
     }
+    const nr = nativeRunner;
+    nativeRunner = null;
+    if (nr) {
+      await nr.dispose().catch(() => undefined);
+    }
   }
 
   return {
@@ -1060,6 +1134,7 @@ export function createSweepController(
     gridPresets: SWEEP_GRID_PRESETS as readonly SweepGridPreset[],
     maneuverPresets: SWEEP_MANEUVER_PRESETS as readonly SweepManeuverPreset[],
     metrics: metricList,
+    isNativeBackend: useNativeBackend,
     // Config accessors
     xAxisPath,
     yAxisPath,
@@ -1104,6 +1179,7 @@ export function createSweepController(
     startSweep,
     cancelSweep,
     applyCell,
+    exportParquet,
     mountCanvas,
     unmountCanvas,
     notifyLiveConfigChanged,
