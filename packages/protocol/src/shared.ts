@@ -169,7 +169,6 @@ export class SharedFrameProducer {
 
   dispose(): void {
     if (!this.stopped) this.stop(false);
-    Atomics.store(this.control, SHARED_CONTROL.CONSUMER_SLOT, -1n);
   }
 
   private assertReady(): void {
@@ -211,11 +210,23 @@ export class SharedFrameConsumer {
     return this.skipped;
   }
 
+  /**
+   * Claims the latest published SAB slot as an active FrameView lease.
+   *
+   * Consumption semantics differ intentionally from `TransferableFrameConsumer.readLatestFrame()`:
+   * - `shared` (triple-buffer SAB): non-destructive snapshot of `PUBLISHED_SLOT`. Calling
+   *   `claimLatest()` again after releasing a lease, before a newer frame is published, returns
+   *   a fresh lease pointing to the same `frameSeq`.
+   * - `transferable` (double-buffer ownership transfer): releasing a lease recycles the owned
+   *   buffer pair back to the Worker, so repeated `readLatestFrame()` calls return `null` until
+   *   the Worker transfers a newer pair.
+   */
   claimLatest(): FrameView | null {
     this.gate.assertCanAcquire();
     if (this.disposed) throw new ProtocolException('E_DISPOSED', 'Shared consumer is disposed');
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const epoch = Atomics.load(this.control, SHARED_CONTROL.EPOCH);
+      if (epoch !== BigInt(this.epoch)) return null;
       const published = Atomics.load(this.control, SHARED_CONTROL.PUBLISHED_SLOT);
       if (published < 0n) return null;
       if (published >= BigInt(SHARED_SLOT_COUNT)) {
@@ -232,8 +243,7 @@ export class SharedFrameConsumer {
       const stable = Atomics.load(this.control, SHARED_CONTROL.EPOCH) === epoch
         && Atomics.load(this.control, SHARED_CONTROL.PUBLISHED_SLOT) === published
         && Atomics.load(this.control, SHARED_CONTROL.PUBLISHED_SERIAL) === serial
-        && Atomics.load(this.control, slotSerialIndex(slot)) === serial
-        && epoch === BigInt(this.epoch);
+        && Atomics.load(this.control, slotSerialIndex(slot)) === serial;
       if (!stable) {
         Atomics.store(this.control, SHARED_CONTROL.CONSUMER_SLOT, -1n);
         continue;

@@ -219,6 +219,12 @@ export function makeSweepResult(status: SweepResultV1['status'] = 'completed'): 
     physicsConfigHash: HASH_A, experimentConfigHash: HASH_B, sweepRequestHash: 'c'.repeat(64),
     durationS: request.durationS, stepHz: request.stepHz, seed: 0, totalSteps: 10,
     activeSteps: 0, tailSteps: 0, sampleStride: 5, completedCount: status === 'completed' ? cells : 0,
-    error: null, baseRevisions: request.baseRevisions, baseInputEventSeq: 0,
+    error: status === 'failed'
+      ? {
+        code: 'E_NUMERICS', sessionId: 'session-1', requestId: 'request-1',
+        fatal: false, message: 'sweep failed', details: null,
+      }
+      : null,
+    baseRevisions: request.baseRevisions, baseInputEventSeq: 0,
   };
 }

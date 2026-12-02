@@ -115,6 +115,31 @@ describe('BigInt64 SAB serial triple buffer', () => {
     expect(Atomics.load(control, SHARED_CONTROL.CONSUMER_SLOT)).toBe(-1n);
   });
 
+  it('keeps CONSUMER_SLOT consumer-owned on producer dispose and short-circuits stale epoch without spinning (P2-2)', () => {
+    const buffer = createSharedFrameBuffer(1);
+    const producer = new SharedFrameProducer(buffer, 1);
+    const consumer = new SharedFrameConsumer(buffer, 1);
+    publish(producer, 0.01);
+    const view = consumer.claimLatest();
+    expect(view?.frameSeq).toBe(1);
+    const control = new BigInt64Array(buffer);
+    expect(Atomics.load(control, SHARED_CONTROL.CONSUMER_SLOT)).toBe(0n);
+
+    // Producer dispose bumps epoch but MUST NOT clobber CONSUMER_SLOT owned by consumer.
+    producer.dispose();
+    expect(Atomics.load(control, SHARED_CONTROL.EPOCH)).toBe(2n);
+    expect(Atomics.load(control, SHARED_CONTROL.CONSUMER_SLOT)).toBe(0n);
+    expectCode(() => view!.read((core) => core[0]), 'E_DISPOSED');
+    view!.release();
+    expect(Atomics.load(control, SHARED_CONTROL.CONSUMER_SLOT)).toBe(-1n);
+
+    // Subsequent claimLatest on stale epoch returns null immediately without touching CONSUMER_SLOT.
+    const storeSpy = vi.spyOn(Atomics, 'store');
+    expect(consumer.claimLatest()).toBeNull();
+    expect(storeSpy).not.toHaveBeenCalled();
+    consumer.dispose();
+  });
+
   it('passes a real Node worker_threads SAB stress test (not browser/WASM evidence)', async () => {
     const buffer = createSharedFrameBuffer(1);
     const consumer = new SharedFrameConsumer(buffer, 1);

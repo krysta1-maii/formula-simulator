@@ -4,6 +4,20 @@ import { CORE_FRAME_BYTE_LENGTH, CORE_FRAME_LAYOUT, CORE_FRAME_WORD_COUNT,
 import type { RevisionToken } from './backend';
 import { ProtocolException } from './errors';
 
+export const SOLVER_FLAGS_MAX = 0x7ff as const;
+export const MAX_TIRE_STATUS_CODE = 4 as const;
+
+export function isValidSolverFlags(flags: number): boolean {
+  if (!Number.isSafeInteger(flags) || flags < 0 || flags > SOLVER_FLAGS_MAX) return false;
+  if ((flags & 0b11) === 3) return false;
+  if (((flags >>> 7) & 0b11) === 3) return false;
+  return true;
+}
+
+export function isValidTireStatusCode(code: number): boolean {
+  return Number.isSafeInteger(code) && code >= 0 && code <= MAX_TIRE_STATUS_CODE;
+}
+
 export interface FrameHeader {
   frameSeq: number;
   simTime: number;
@@ -67,8 +81,12 @@ export function writeFrameArray(
     throw new ProtocolException('E_BAD_MESSAGE',
       `Field ${name} requires ${entry.length} values, received ${values.length}`);
   }
+  const allowNaN = (layout === CORE_FRAME_LAYOUT && name === 'motion_ratio')
+    || (layout === FRAME_EXTENSION_LAYOUT && name === 'rocker_residual_mm');
   for (let index = 0; index < values.length; index += 1) {
-    if (!Number.isFinite(values[index])) {
+    const value = values[index];
+    if (typeof value !== 'number'
+        || (!Number.isFinite(value) && !(allowNaN && Number.isNaN(value)))) {
       throw new ProtocolException('E_BAD_MESSAGE', `Non-finite value in ${name}[${index}]`);
     }
   }
@@ -116,7 +134,7 @@ export function readFrameHeader(core: Float64Array): FrameHeader {
       || !Number.isFinite(simTime) || simTime < 0
       || !Number.isSafeInteger(geometryRevision) || geometryRevision < 0
       || !Number.isSafeInteger(setupRevision) || setupRevision < 0
-      || !Number.isSafeInteger(solverFlags) || solverFlags < 0) {
+      || !isValidSolverFlags(solverFlags)) {
     throw new ProtocolException('E_BAD_MESSAGE', 'Invalid frame header', {
       details: { frameSeq, simTime, geometryRevision, setupRevision, solverFlags },
     });
@@ -133,7 +151,7 @@ export function writeFrameHeader(core: Float64Array, header: FrameHeader): void 
       || !Number.isFinite(header.simTime) || header.simTime < 0
       || !Number.isSafeInteger(header.revisions.geometryRevision) || header.revisions.geometryRevision < 0
       || !Number.isSafeInteger(header.revisions.setupRevision) || header.revisions.setupRevision < 0
-      || !Number.isSafeInteger(header.solverFlags) || header.solverFlags < 0) {
+      || !isValidSolverFlags(header.solverFlags)) {
     throw new ProtocolException('E_BAD_MESSAGE', 'Invalid frame header');
   }
   core[0] = header.frameSeq;

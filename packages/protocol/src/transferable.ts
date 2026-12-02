@@ -109,6 +109,12 @@ export class TransferableFrameConsumer {
     this.current = incoming;
   }
 
+  /**
+   * Claims the latest transferred buffer pair as an active FrameView lease.
+   * Unlike `SharedFrameConsumer.claimLatest()`, releasing the lease recycles the
+   * owned buffers back to the Worker, so repeated calls without a newly transferred
+   * frame return `null`.
+   */
   readLatestFrame(): FrameView | null {
     this.gate.assertCanAcquire();
     if (this.disposed) throw new ProtocolException('E_DISPOSED', 'Transferable consumer is disposed');

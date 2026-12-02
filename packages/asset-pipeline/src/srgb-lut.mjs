@@ -263,9 +263,18 @@ export const SRGB8_TO_LINEAR = Object.freeze([
 ]);
 
 export function srgbHexToLinearRgba(color) {
-  const hex = typeof color === "number"
-    ? (color >>> 0) & 0xffffff
-    : (color && typeof color.getHex === "function" ? color.getHex() : 0xffffff);
+  let raw;
+  if (typeof color === "number") {
+    raw = color;
+  } else if (color !== null && typeof color === "object" && typeof color.getHex === "function") {
+    raw = color.getHex();
+  } else {
+    throw new TypeError("srgbHexToLinearRgba requires a finite hex number or { getHex(): number }");
+  }
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    throw new TypeError("srgbHexToLinearRgba requires a finite numeric hex color");
+  }
+  const hex = (raw >>> 0) & 0xffffff;
   return [
     SRGB8_TO_LINEAR[(hex >>> 16) & 0xff],
     SRGB8_TO_LINEAR[(hex >>> 8) & 0xff],

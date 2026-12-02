@@ -14,15 +14,15 @@ cargo build \
   --target-dir "$TARGET_DIR" \
   --release \
   --offline \
-  ${CARGO_LOCKED:+--locked}
+  --locked
 
 RAW_WASM="$TARGET_DIR/wasm32-unknown-unknown/release/fs01_zlib_wasm.wasm"
 WASM_OPT="$REPO_ROOT/node_modules/.bin/wasm-opt"
-if [ -x "$WASM_OPT" ]; then
-  "$WASM_OPT" -Oz --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug --strip-producers "$RAW_WASM" -o "$OUT_WASM"
-else
-  cp "$RAW_WASM" "$OUT_WASM"
+if [ ! -x "$WASM_OPT" ]; then
+  echo "error: required wasm-opt binary not found or not executable at $WASM_OPT (run pnpm install)" >&2
+  exit 1
 fi
+"$WASM_OPT" -Oz --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --strip-debug --strip-producers "$RAW_WASM" -o "$OUT_WASM"
 
 ls -lh "$OUT_WASM"
 sha256sum "$OUT_WASM"

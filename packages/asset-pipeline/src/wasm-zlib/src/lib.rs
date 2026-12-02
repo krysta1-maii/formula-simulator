@@ -84,6 +84,8 @@ pub extern "C" fn gzip9_compress(in_ptr: *const u8, in_len: usize) -> *mut u8 {
     copy_to_wasm_buf(&compressed)
 }
 
+const MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
+
 #[no_mangle]
 pub extern "C" fn gunzip_decompress(in_ptr: *const u8, in_len: usize) -> *mut u8 {
     if in_len == 0 || in_ptr.is_null() {
@@ -92,9 +94,10 @@ pub extern "C" fn gunzip_decompress(in_ptr: *const u8, in_len: usize) -> *mut u8
     }
     // SAFETY: caller allocated in_ptr with at least in_len valid bytes.
     let input = unsafe { std::slice::from_raw_parts(in_ptr, in_len) };
-    let mut decoder = GzDecoder::new(input);
+    let decoder = GzDecoder::new(input);
+    let mut limited = decoder.take((MAX_DECOMPRESSED_BYTES as u64) + 1);
     let mut output = Vec::new();
-    if decoder.read_to_end(&mut output).is_err() {
+    if limited.read_to_end(&mut output).is_err() || output.len() > MAX_DECOMPRESSED_BYTES {
         LAST_LEN.store(0, Ordering::Relaxed);
         return std::ptr::null_mut();
     }

@@ -1,13 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
-  createTransferableBufferPairs, validateExportReplayOptions, validateInput, validateInputPatch,
+  CORE_FRAME_BYTE_LENGTH, FRAME_EXTENSION_BYTE_LENGTH, createTransferableBufferPairs,
+  isSharedTransportAvailable, validateExportReplayOptions, validateInput, validateInputPatch,
   validatePhysicsInit, validatePlaybackRate, validateReplayExportResult, validateReplaySeriesData,
   validateSelfTestReport, validateStaticFeatures, validateSweepCellApplyRequest,
-  validateSweepRequest, validateTelemetrySamplesPayload, validateWorkerEnvelope,
+  validateSweepRequest, validateSweepResult, validateTelemetrySamplesPayload,
+  validateTelemetrySnapshot, validateTransportInit, validateTrimResponse, validateWorkerEnvelope,
+  writeFrameHeader,
 } from '../src';
 import {
   HASH_A, HASH_B, makeInit, makeReplayExportResult, makeReplaySeriesData, makeSelfTestReport,
-  makeStaticFeatures, makeSweepRequest, makeTelemetrySampleWords,
+  makeStaticFeatures, makeSweepRequest, makeSweepResult, makeTelemetrySampleWords,
 } from './fixtures';
 
 describe('protocol runtime validation', () => {
@@ -216,5 +219,178 @@ describe('protocol runtime validation', () => {
     expect(validateTelemetrySamplesPayload(samples)).toBe(samples);
     expect(() => validateTelemetrySamplesPayload({ ...samples, sampleCount: 3 }))
       .toThrowError(expect.objectContaining({ code: 'E_BUFFER_DETACHED' }));
+  });
+
+  it('guards isSharedTransportAvailable against SAB/BigInt64Array construction errors (P2-3)', () => {
+    expect(isSharedTransportAvailable(false)).toBe(false);
+    expect(isSharedTransportAvailable(true)).toBe(true);
+
+    const sabSpy = vi.spyOn(globalThis, 'SharedArrayBuffer').mockImplementation(function () {
+      throw new RangeError('SAB blocked');
+    } as unknown as typeof SharedArrayBuffer);
+    try {
+      expect(isSharedTransportAvailable(true)).toBe(false);
+    } finally {
+      sabSpy.mockRestore();
+    }
+
+    const bigIntSpy = vi.spyOn(globalThis, 'BigInt64Array').mockImplementation(function () {
+      throw new TypeError('BigInt64Array blocked');
+    } as unknown as typeof BigInt64Array);
+    try {
+      expect(isSharedTransportAvailable(true)).toBe(false);
+    } finally {
+      bigIntSpy.mockRestore();
+    }
+  });
+
+  it('rejects duplicate ArrayBuffers in validateTransportInit (P2-4)', () => {
+    const pairs = createTransferableBufferPairs();
+    expect(validateTransportInit({ mode: 'transferable', core: pairs.core, extension: pairs.extension })).toBeTruthy();
+
+    expect(() => validateTransportInit({
+      mode: 'transferable',
+      core: [pairs.core[0], pairs.core[0]],
+      extension: pairs.extension,
+    })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+
+    expect(() => validateTransportInit({
+      mode: 'transferable',
+      core: pairs.core,
+      extension: [pairs.extension[0], pairs.extension[0]],
+    })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+  });
+
+  it('rejects negative and -Infinity TrimResult residuals while accepting >= 0 and +Infinity (P2-6)', () => {
+    const makeTrim = (residual: number) => ({
+      requestId: 'req-trim-1',
+      result: {
+        regime: 'corner' as const,
+        feasible: Number.isFinite(residual),
+        reason: null,
+        limitAxle: null,
+        limitLabel: '',
+        speedKph: 180,
+        targetLatG: 2.0,
+        achievedLatG: 2.0,
+        maxLatG: 2.4,
+        turnRadiusM: 127.5,
+        u0: { steerDeg: 3.1, throttle: 0.4, brake: 0, rackShift: 0.01 },
+        x0: {
+          heave: 0, pitch: 0, roll: 0, betaRad: 0, betaDeg: 0, yawRate: 0,
+          wheelOmega: [140, 140, 140, 140], kappa: [0, 0, 0, 0], sigmaY: [0, 0, 0, 0],
+        },
+        aero: { downforceN: 3500, dragN: 1000, downforceFrontEqN: 1540, downforceRearEqN: 1960, xCoP: -0.2 },
+        rideHeightMm: { front: 26, rear: 41 },
+        bottomed: false,
+        residual,
+        iterations: 12,
+      },
+      revisions: { geometryRevision: 0, setupRevision: 0 },
+      physicsConfigHash: HASH_A,
+      experimentConfigHash: HASH_B,
+      effectiveStep: 0,
+    });
+
+    expect(validateTrimResponse(makeTrim(0), 'req-trim-1')).toBeTruthy();
+    expect(validateTrimResponse(makeTrim(1e-7), 'req-trim-1')).toBeTruthy();
+    expect(validateTrimResponse(makeTrim(Number.POSITIVE_INFINITY), 'req-trim-1')).toBeTruthy();
+
+    for (const bad of [-0.001, -1, Number.NEGATIVE_INFINITY, Number.NaN]) {
+      expect(() => validateTrimResponse(makeTrim(bad), 'req-trim-1')).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+      );
+    }
+  });
+
+  it('rejects malformed SweepResult axes, metrics, completedCount, and status/error invariants (P2-6)', () => {
+    expect(validateSweepResult(makeSweepResult('completed'))).toBeTruthy();
+    expect(validateSweepResult(makeSweepResult('failed'))).toBeTruthy();
+
+    // Unknown axis path (not in SETUP_NUMERIC_RANGES)
+    const badAxisPath = makeSweepResult('completed');
+    (badAxisPath.axes[0] as { path: string }).path = 'setup.tireCompound';
+    expect(() => validateSweepResult(badAxisPath)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+
+    // Duplicate axis paths
+    const dupAxes = makeSweepResult('completed');
+    dupAxes.axes[1] = { ...dupAxes.axes[0] };
+    expect(() => validateSweepResult(dupAxes)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+
+    // Empty metrics
+    const emptyMetrics = makeSweepResult('completed');
+    emptyMetrics.metrics = [];
+    expect(() => validateSweepResult(emptyMetrics)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+
+    // Duplicate metrics
+    const dupMetrics = makeSweepResult('completed');
+    dupMetrics.metrics.push({ metric: 'cplvN', values: new Float64Array(256).fill(1) });
+    expect(() => validateSweepResult(dupMetrics)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+
+    // completedCount > cells
+    const overCompleted = makeSweepResult('completed');
+    overCompleted.completedCount = 257;
+    expect(() => validateSweepResult(overCompleted)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+
+    // completed with non-null error
+    const completedWithErr = makeSweepResult('completed');
+    completedWithErr.error = {
+      code: 'E_INTERNAL', sessionId: 'session-1', requestId: null, fatal: false, message: 'err', details: null,
+    };
+    expect(() => validateSweepResult(completedWithErr)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+
+    // failed with null error
+    const failedWithoutErr = makeSweepResult('failed');
+    failedWithoutErr.error = null;
+    expect(() => validateSweepResult(failedWithoutErr)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+  });
+
+  it('validates TelemetrySnapshot diagnostics array lengths and element types and rejects invalid solver_flags (P2-5/P2-6)', () => {
+    const makeSnapshot = (overrides?: {
+      solverFlags?: number;
+      diagnostics?: Record<string, unknown>;
+    }) => {
+      const core = new ArrayBuffer(CORE_FRAME_BYTE_LENGTH);
+      const extension = new ArrayBuffer(FRAME_EXTENSION_BYTE_LENGTH);
+      const coreView = new Float64Array(core);
+      writeFrameHeader(coreView, {
+        frameSeq: 1, simTime: 0.01, revisions: { geometryRevision: 0, setupRevision: 0 }, solverFlags: 64,
+      });
+      if (overrides?.solverFlags !== undefined) coreView[4] = overrides.solverFlags;
+      return {
+        replay: {},
+        frame: { frameSeq: 1, core, extension },
+        diagnostics: {
+          fallbackReason: [null, 'geom-limit', null, null],
+          motionRatioState: ['ok', 'unavailable', 'ok', 'ok'],
+          rockerFeasible: [true, false, true, true],
+          solverOk: true,
+          ...overrides?.diagnostics,
+        },
+        summary: null,
+        warnings: [],
+      };
+    };
+
+    expect(validateTelemetrySnapshot(makeSnapshot())).toBeTruthy();
+
+    // Invalid solver_flags inside snapshot frame core
+    expect(() => validateTelemetrySnapshot(makeSnapshot({ solverFlags: 3 }))).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+    );
+
+    const invalidDiagnostics: Array<Record<string, unknown>> = [
+      { fallbackReason: [null, null, null] },
+      { fallbackReason: [null, 123, null, null] },
+      { motionRatioState: ['ok', 'ok', 'ok'] },
+      { motionRatioState: ['ok', 'broken', 'ok', 'ok'] },
+      { rockerFeasible: [true, true, true] },
+      { rockerFeasible: [true, 'true', true, true] },
+    ];
+    for (const badDiag of invalidDiagnostics) {
+      expect(() => validateTelemetrySnapshot(makeSnapshot({ diagnostics: badDiag }))).toThrowError(
+        expect.objectContaining({ code: 'E_SNAPSHOT_INVALID' }),
+      );
+    }
   });
 });

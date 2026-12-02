@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CORE_FRAME_LAYOUT, FRAME_EXTENSION_LAYOUT, copyFramePair, createCoreFrameView,
-  createFrameExtensionView, readFrameArray, readFrameHeader, readFrameScalar,
-  writeCoreFrameField, writeExtensionFrameField, writeFrameHeader,
+  CORE_FRAME_LAYOUT, FRAME_EXTENSION_LAYOUT, SOLVER_FLAGS_MAX, copyFramePair, createCoreFrameView,
+  createFrameExtensionView, isValidSolverFlags, isValidTireStatusCode, readFrameArray,
+  readFrameHeader, readFrameScalar, writeCoreFrameField, writeExtensionFrameField, writeFrameHeader,
 } from '../src';
 
 describe('144/30 frame readers and writers', () => {
@@ -40,5 +40,52 @@ describe('144/30 frame readers and writers', () => {
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
     expect(() => readFrameScalar(CORE_FRAME_LAYOUT, new Float64Array(143), 'sim_time')).toThrowError(
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+  });
+
+  it('allows quiet NaN only for motion_ratio and rocker_residual_mm and enforces solver_flags/tire_status_code (P2-5)', () => {
+    const core = new Float64Array(144);
+    const extension = new Float64Array(30);
+
+    // Quiet NaN allowed for motion_ratio & rocker_residual_mm, Infinity still rejected
+    writeCoreFrameField(core, 'motion_ratio', [1.1, Number.NaN, 0.9, Number.NaN]);
+    expect(Number.isNaN(readFrameArray(CORE_FRAME_LAYOUT, core, 'motion_ratio')[1]!)).toBe(true);
+    writeExtensionFrameField(extension, 'rocker_residual_mm', [0.01, Number.NaN, 0.02, 0.03]);
+    expect(Number.isNaN(readFrameArray(FRAME_EXTENSION_LAYOUT, extension, 'rocker_residual_mm')[1]!)).toBe(true);
+
+    for (const bad of [Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      expect(() => writeCoreFrameField(core, 'motion_ratio', [1, bad, 1, 1])).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+      expect(() => writeExtensionFrameField(extension, 'rocker_residual_mm', [0, bad, 0, 0])).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+    }
+    expect(() => writeCoreFrameField(core, 'body_pos', [0, Number.NaN, 0])).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+    expect(() => writeExtensionFrameField(extension, 'cg_world', [0, Number.NaN, 0])).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+
+    // Strict solver_flags validation: bits 0..1 != 3, bits 7..8 != 3, <= 0x7ff
+    const maxValidFlags = 0x77e; // solver=2(failed), bits 2..6=1, contact=2(TIRE_DYNAMIC), replay=1, configPending=1
+    expect(isValidSolverFlags(0)).toBe(true);
+    expect(isValidSolverFlags(64)).toBe(true);
+    expect(isValidSolverFlags(maxValidFlags)).toBe(true);
+    writeFrameHeader(core, {
+      frameSeq: 1, simTime: 0, revisions: { geometryRevision: 0, setupRevision: 0 }, solverFlags: maxValidFlags,
+    });
+    expect(readFrameHeader(core).solverFlags).toBe(maxValidFlags);
+
+    for (const badFlags of [3, 64 | 3, 3 << 7, 64 | (3 << 7), SOLVER_FLAGS_MAX + 1, 1 << 12, -1, 1.5, Number.NaN]) {
+      expect(isValidSolverFlags(badFlags)).toBe(false);
+      core[4] = badFlags;
+      expect(() => readFrameHeader(core)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+      expect(() => writeFrameHeader(core, {
+        frameSeq: 1, simTime: 0, revisions: { geometryRevision: 0, setupRevision: 0 }, solverFlags: badFlags,
+      })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+    }
+
+    // Tire status codes: 0..4 valid, others invalid
+    for (const code of [0, 1, 2, 3, 4]) expect(isValidTireStatusCode(code)).toBe(true);
+    for (const bad of [-1, 5, 6, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(isValidTireStatusCode(bad)).toBe(false);
+    }
   });
 });

@@ -879,7 +879,7 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
       const b = atlas.regions[j];
       const gapX = Math.max(b.x - (a.x + a.width), a.x - (b.x + b.width));
       const gapY = Math.max(b.y - (a.y + a.height), a.y - (b.y + b.height));
-      assert.ok(Math.max(gapX, gapY) >= 16, `atlas regions ${a.name} and ${b.name} violate 16px gutter`);
+      assert.ok(Math.max(gapX, gapY) >= 32, `atlas regions ${a.name} and ${b.name} violate 32px gutter`);
     }
   }
 

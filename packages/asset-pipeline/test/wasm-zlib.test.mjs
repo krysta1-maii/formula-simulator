@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import test from 'node:test';
 import { gzip9, sha256, PACKAGE_ROOT } from '../src/common.mjs';
 import { WASM_ZLIB_SHA256, WASM_ZLIB_VERSION, gunzipWasm, gzip9Wasm } from '../src/wasm-zlib.mjs';
@@ -57,4 +57,10 @@ test('WASM zlib handles empty payloads, rejects corrupt streams, and is determin
   );
   assert.equal(child.status, 0, child.stderr);
   assert.equal(child.stdout, expectedSha);
+});
+
+test('WASM gunzip enforces 64 MiB decompression limit instead of OOMing (P3-4)', () => {
+  const oversized = Buffer.alloc(64 * 1024 * 1024 + 1);
+  const bomb = gzipSync(oversized, { level: 1 });
+  assert.throws(() => gunzipWasm(bomb), /codec failed/);
 });

@@ -280,6 +280,9 @@ export function validateTransportInit(value: unknown, epoch?: number): Transport
         fail('E_BUFFER_DETACHED', `transport.extension[${index}]`, `${FRAME_EXTENSION_BYTE_LENGTH} bytes required`);
       }
     }
+    if (new Set([...record.core, ...record.extension]).size !== 4) {
+      fail('E_BAD_MESSAGE', 'transport', 'four distinct transferable buffers required');
+    }
     return value as TransportInit;
   }
   return fail('E_BAD_MESSAGE', 'transport.mode', 'shared or transferable required');
@@ -497,7 +500,9 @@ function validateTrimResult(value: unknown): void {
   finite(ride.front, 'trim.result.rideHeightMm.front', undefined, 'E_BAD_MESSAGE');
   finite(ride.rear, 'trim.result.rideHeightMm.rear', undefined, 'E_BAD_MESSAGE');
   boolean(result.bottomed, 'trim.result.bottomed', 'E_BAD_MESSAGE');
-  if (typeof result.residual !== 'number' || Number.isNaN(result.residual)) fail('E_BAD_MESSAGE', 'trim.result.residual', 'number required');
+  if (typeof result.residual !== 'number' || Number.isNaN(result.residual) || result.residual < 0) {
+    fail('E_BAD_MESSAGE', 'trim.result.residual', 'non-negative number or +Infinity required');
+  }
   integer(result.iterations, 'trim.result.iterations');
 }
 
@@ -570,12 +575,20 @@ export function validateSweepResult(value: unknown, requestId?: string): SweepRe
     'seed', 'totalSteps', 'activeSteps', 'tailSteps', 'sampleStride', 'completedCount',
     'error', 'baseRevisions', 'baseInputEventSeq'], 'sweepResult');
   string(record.runId, 'sweepResult.runId');
-  enumeration(record.status, ['completed', 'cancelled', 'failed'], 'sweepResult.status', 'E_BAD_MESSAGE');
+  const status = enumeration(record.status, ['completed', 'cancelled', 'failed'], 'sweepResult.status', 'E_BAD_MESSAGE');
   if (!Array.isArray(record.axes) || record.axes.length !== 2) fail('E_BAD_MESSAGE', 'sweepResult.axes', 'two axes required');
   let cells = 1;
+  const axisPaths = new Set<string>();
   for (const [index, axis] of record.axes.entries()) {
     const item = object(axis, `sweepResult.axes[${index}]`);
-    string(item.path, `sweepResult.axes[${index}].path`);
+    const axisPath = string(item.path, `sweepResult.axes[${index}].path`);
+    if (!Object.prototype.hasOwnProperty.call(SETUP_NUMERIC_RANGES, axisPath)) {
+      fail('E_BAD_MESSAGE', `sweepResult.axes[${index}].path`, 'numeric setup path required');
+    }
+    if (axisPaths.has(axisPath)) {
+      fail('E_BAD_MESSAGE', 'sweepResult.axes', 'axes must differ');
+    }
+    axisPaths.add(axisPath);
     finite(item.start, 'sweepResult.axes.start', undefined, 'E_BAD_MESSAGE');
     finite(item.end, 'sweepResult.axes.end', undefined, 'E_BAD_MESSAGE');
     const count = integer(item.count, 'sweepResult.axes.count', 16);
@@ -584,16 +597,24 @@ export function validateSweepResult(value: unknown, requestId?: string): SweepRe
     if (values[0] !== item.start || values[count - 1] !== item.end) fail('E_BAD_MESSAGE', 'sweepResult.axes.values', 'endpoints mismatch');
     cells *= count;
   }
-  if (!Array.isArray(record.metrics)) fail('E_BAD_MESSAGE', 'sweepResult.metrics', 'array required');
+  if (!Array.isArray(record.metrics) || record.metrics.length === 0) {
+    fail('E_BAD_MESSAGE', 'sweepResult.metrics', 'at least one metric required');
+  }
+  const seenMetrics = new Set<string>();
   for (const [index, metric] of record.metrics.entries()) {
     const item = object(metric, `sweepResult.metrics[${index}]`);
-    if (typeof item.metric !== 'string' || !SWEEP_METRICS.has(item.metric)) fail('E_BAD_MESSAGE', 'sweepResult.metrics.metric', 'unknown metric');
-    if (!(item.values instanceof Float64Array) || item.values.length !== cells) fail('E_BAD_MESSAGE', 'sweepResult.metrics.values', `Float64Array(${cells}) required`);
+    if (typeof item.metric !== 'string' || !SWEEP_METRICS.has(item.metric) || seenMetrics.has(item.metric)) {
+      fail('E_BAD_MESSAGE', `sweepResult.metrics[${index}].metric`, 'unique known metric required');
+    }
+    seenMetrics.add(item.metric);
+    if (!(item.values instanceof Float64Array) || item.values.length !== cells) {
+      fail('E_BAD_MESSAGE', `sweepResult.metrics[${index}].values`, `Float64Array(${cells}) required`);
+    }
   }
   if (!(record.cellStatus instanceof Uint16Array) || record.cellStatus.length !== cells) fail('E_BAD_MESSAGE', 'sweepResult.cellStatus', `Uint16Array(${cells}) required`);
   const cellStatus = record.cellStatus;
-  for (const [index, status] of cellStatus.entries()) {
-    if (status > 5) fail('E_BAD_MESSAGE', `sweepResult.cellStatus[${index}]`, '0..5 required');
+  for (const [index, cellStat] of cellStatus.entries()) {
+    if (cellStat > 5) fail('E_BAD_MESSAGE', `sweepResult.cellStatus[${index}]`, '0..5 required');
   }
   if (!Array.isArray(record.cellTrim) || record.cellTrim.length !== cells) fail('E_BAD_MESSAGE', 'sweepResult.cellTrim', `${cells} cells required`);
   for (const [metricIndex, metric] of record.metrics.entries()) {
@@ -618,6 +639,15 @@ export function validateSweepResult(value: unknown, requestId?: string): SweepRe
   integer(record.seed, 'sweepResult.seed');
   for (const key of ['totalSteps', 'activeSteps', 'tailSteps', 'sampleStride', 'completedCount', 'baseInputEventSeq']) {
     integer(record[key], `sweepResult.${key}`);
+  }
+  if ((record.completedCount as number) > cells) {
+    fail('E_BAD_MESSAGE', 'sweepResult.completedCount', `<= ${cells} required`);
+  }
+  if (status === 'completed' && record.error !== null) {
+    fail('E_BAD_MESSAGE', 'sweepResult.error', 'must be null for completed sweep');
+  }
+  if (status === 'failed' && record.error === null) {
+    fail('E_BAD_MESSAGE', 'sweepResult.error', 'ProtocolError required for failed sweep');
   }
   if (record.error !== null) validateProtocolError(record.error);
   validateRevisionToken(record.baseRevisions, 'sweepResult.baseRevisions');
@@ -645,8 +675,28 @@ export function validateTelemetrySnapshot(value: unknown): TelemetrySnapshotV1 {
   validateFramePairSnapshot(record.frame);
   const diagnostics = object(record.diagnostics, 'snapshot.diagnostics');
   required(diagnostics, ['fallbackReason', 'motionRatioState', 'rockerFeasible', 'solverOk'], 'snapshot.diagnostics');
-  if (!Array.isArray(diagnostics.fallbackReason) || !Array.isArray(diagnostics.motionRatioState)
-      || !Array.isArray(diagnostics.rockerFeasible)) fail('E_SNAPSHOT_INVALID', 'snapshot.diagnostics', 'arrays required');
+  if (!Array.isArray(diagnostics.fallbackReason) || diagnostics.fallbackReason.length !== 4) {
+    fail('E_SNAPSHOT_INVALID', 'snapshot.diagnostics.fallbackReason', '4 elements required');
+  }
+  for (const [index, item] of diagnostics.fallbackReason.entries()) {
+    if (item !== null && typeof item !== 'string') {
+      fail('E_SNAPSHOT_INVALID', `snapshot.diagnostics.fallbackReason[${index}]`, 'string or null required');
+    }
+  }
+  if (!Array.isArray(diagnostics.motionRatioState) || diagnostics.motionRatioState.length !== 4) {
+    fail('E_SNAPSHOT_INVALID', 'snapshot.diagnostics.motionRatioState', '4 elements required');
+  }
+  for (const [index, item] of diagnostics.motionRatioState.entries()) {
+    if (item !== 'ok' && item !== 'unavailable') {
+      fail('E_SNAPSHOT_INVALID', `snapshot.diagnostics.motionRatioState[${index}]`, "'ok' or 'unavailable' required");
+    }
+  }
+  if (!Array.isArray(diagnostics.rockerFeasible) || diagnostics.rockerFeasible.length !== 4) {
+    fail('E_SNAPSHOT_INVALID', 'snapshot.diagnostics.rockerFeasible', '4 elements required');
+  }
+  for (const [index, item] of diagnostics.rockerFeasible.entries()) {
+    boolean(item, `snapshot.diagnostics.rockerFeasible[${index}]`, 'E_SNAPSHOT_INVALID');
+  }
   boolean(diagnostics.solverOk, 'snapshot.diagnostics.solverOk', 'E_SNAPSHOT_INVALID');
   if (record.summary !== null) object(record.summary, 'snapshot.summary');
   warnings(record.warnings);
@@ -876,11 +926,23 @@ export function validateTelemetrySamplesPayload(value: unknown): TelemetrySample
   integer(record.segment, 'telemetrySamples.segment');
   const sampleCount = integer(record.sampleCount, 'telemetrySamples.sampleCount');
   if (sampleCount > 6000) fail('E_BAD_MESSAGE', 'telemetrySamples.sampleCount', '<=6000 required');
-  boolean(record.reset, 'telemetrySamples.reset', 'E_BAD_MESSAGE');
+  const reset = boolean(record.reset, 'telemetrySamples.reset', 'E_BAD_MESSAGE');
+  if (sampleCount === 0 && !reset) {
+    fail('E_BAD_MESSAGE', 'telemetrySamples', 'non-empty batch or reset required');
+  }
   if (!(record.words instanceof ArrayBuffer)
+      || ('detached' in record.words && (record.words as ArrayBuffer & { detached?: boolean }).detached)
       || record.words.byteLength !== sampleCount * TELEMETRY_SAMPLE_BYTE_LENGTH) {
     fail('E_BUFFER_DETACHED', 'telemetrySamples.words',
       `ArrayBuffer of ${sampleCount * TELEMETRY_SAMPLE_BYTE_LENGTH} bytes required`);
+  }
+  try {
+    new Float64Array(record.words);
+  } catch (error) {
+    throw new ProtocolException('E_BUFFER_DETACHED', 'Invalid telemetrySamples.words: buffer is detached', {
+      details: { path: 'telemetrySamples.words' },
+      cause: error,
+    });
   }
   return value as TelemetrySamplesPayload;
 }
@@ -967,7 +1029,16 @@ export function validateSweepRequest(value: unknown): SweepRequestV1 {
 }
 
 export function isSharedTransportAvailable(crossOriginIsolated: boolean): boolean {
-  return crossOriginIsolated && typeof SharedArrayBuffer !== 'undefined'
-    && typeof Atomics !== 'undefined' && typeof BigInt64Array !== 'undefined'
-    && isSharedArrayBuffer(new SharedArrayBuffer(SHARED_FRAME_BYTE_LENGTH));
+  if (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined'
+      || typeof Atomics === 'undefined' || typeof BigInt64Array === 'undefined') {
+    return false;
+  }
+  try {
+    const buffer = new SharedArrayBuffer(SHARED_FRAME_BYTE_LENGTH);
+    if (!isSharedArrayBuffer(buffer)) return false;
+    new BigInt64Array(buffer, 0, 8);
+    return true;
+  } catch {
+    return false;
+  }
 }

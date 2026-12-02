@@ -89,7 +89,9 @@ function duplicateResponse(value: unknown): unknown {
 }
 
 function nonEmpty(value: string, path: string): string {
-  if (value.length === 0) throw new ProtocolException('E_BAD_MESSAGE', `${path} must not be empty`);
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new ProtocolException('E_BAD_MESSAGE', `${path} must not be empty`);
+  }
   return value;
 }
 
@@ -153,8 +155,9 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   async init(options: PhysicsWorkerInit): Promise<BackendReady> {
     if (this.disposed || this.disposing) throw new ProtocolException('E_DISPOSED', 'Physics backend is disposed');
     if (this.initializing || this.ready) throw new ProtocolException('E_BUSY', 'Physics backend is already initialized');
+    const sessionId = nonEmpty(options.sessionId, 'init.sessionId');
     this.initializing = true;
-    this.sessionId = nonEmpty(options.sessionId, 'init.sessionId');
+    this.sessionId = sessionId;
     this.epoch = options.epoch;
     const preference = options.transport ?? 'auto';
     const automatic = preference === 'auto';
@@ -171,20 +174,34 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       if (automatic && this.transportMode === 'shared' && protocolError.code === 'E_SAB_UNAVAILABLE') {
         this.shared?.dispose();
         this.shared = null;
+        this.transportMode = null;
         try {
           transport = this.resolveTransport('transferable', options.epoch);
           const init = { ...options, transport } as PhysicsInit;
           validatePhysicsInit(init);
           return await this.sendInit(init, transport);
         } catch (fallbackError) {
+          const fallbackProtocolError = asProtocolException(fallbackError, 'E_WASM_INIT', {
+            sessionId: this.sessionId, requestId: null,
+          });
           this.initializing = false;
-          throw asProtocolException(fallbackError, 'E_WASM_INIT');
+          this.transferable?.dispose();
+          this.transferable = null;
+          this.transportMode = null;
+          if (fallbackProtocolError.fatal) this.fault(fallbackProtocolError);
+          throw fallbackProtocolError;
         }
       }
       this.initializing = false;
-      this.shared?.dispose();
-      this.transferable?.dispose();
-      if (protocolError.fatal) this.fault(protocolError);
+      if (protocolError.fatal) {
+        this.fault(protocolError);
+      } else {
+        this.shared?.dispose();
+        this.transferable?.dispose();
+      }
+      this.shared = null;
+      this.transferable = null;
+      this.transportMode = null;
       throw protocolError;
     }
   }

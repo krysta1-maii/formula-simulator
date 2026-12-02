@@ -665,4 +665,113 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
       vi.useRealTimers();
     }
   });
+
+  it('does not leak initializing state when init fails validation before send (P2-4)', async () => {
+    const worker = new ProtocolMockWorker();
+    const client = new PhysicsWorkerClient(worker, { crossOriginIsolated: false });
+    const baseInit = makeInit({
+      mode: 'transferable',
+      core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
+      extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
+    });
+
+    await expect(client.init({ ...baseInit, sessionId: '', transport: 'auto' }))
+      .rejects.toMatchObject({ code: 'E_BAD_MESSAGE' });
+    expect(worker.terminated).toBe(false);
+    expect(client.isReady).toBe(false);
+
+    // Subsequent valid init MUST NOT fail with E_BUSY
+    const ready = await client.init({ ...baseInit, transport: 'auto' });
+    expect(ready.sessionId).toBe('session-1');
+    expect(client.isReady).toBe(true);
+    await client.dispose();
+  });
+
+  it('cleans up transferable consumer and faults on fatal error during auto shared->transferable fallback (P2-4)', async () => {
+    // 1) Auto fallback succeeds when Worker rejects shared with non-fatal E_SAB_UNAVAILABLE
+    const okWorker = new ProtocolMockWorker();
+    let okInitCalls = 0;
+    const origOkPost = okWorker.postMessage.bind(okWorker);
+    okWorker.postMessage = (message: unknown, transfer?: Transferable[]) => {
+      const req = message as WorkerRequest;
+      if (req.type === 'init' && ++okInitCalls === 1) {
+        okWorker.requests.push(req);
+        okWorker.transfers.push(transfer ?? []);
+        okWorker.emitError(req.requestId!, 'E_SAB_UNAVAILABLE', false);
+        return;
+      }
+      origOkPost(message, transfer);
+    };
+    const okClient = new PhysicsWorkerClient(okWorker, { crossOriginIsolated: true });
+    const okReady = await okClient.init({ ...makeInit({
+      mode: 'transferable',
+      core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
+      extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
+    }), transport: 'auto' });
+    expect(okReady.transport).toBe('transferable');
+    expect(okClient.isReady).toBe(true);
+    await okClient.dispose();
+
+    // 2) Auto fallback fails with non-fatal error -> cleans up transferable and resets initializing (retry succeeds)
+    const retryWorker = new ProtocolMockWorker();
+    let retryInitCalls = 0;
+    const origRetryPost = retryWorker.postMessage.bind(retryWorker);
+    retryWorker.postMessage = (message: unknown, transfer?: Transferable[]) => {
+      const req = message as WorkerRequest;
+      if (req.type === 'init') {
+        retryInitCalls += 1;
+        if (retryInitCalls === 1) {
+          retryWorker.requests.push(req);
+          retryWorker.transfers.push(transfer ?? []);
+          retryWorker.emitError(req.requestId!, 'E_SAB_UNAVAILABLE', false);
+          return;
+        }
+        if (retryInitCalls === 2) {
+          retryWorker.requests.push(req);
+          retryWorker.transfers.push(transfer ?? []);
+          retryWorker.emitError(req.requestId!, 'E_WASM_INIT', false);
+          return;
+        }
+      }
+      origRetryPost(message, transfer);
+    };
+    const retryClient = new PhysicsWorkerClient(retryWorker, { crossOriginIsolated: true });
+    const baseOpts = {
+      ...makeInit({
+        mode: 'transferable',
+        core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
+        extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
+      }),
+      transport: 'auto' as const,
+    };
+    await expect(retryClient.init(baseOpts)).rejects.toMatchObject({ code: 'E_WASM_INIT', fatal: false });
+    expect(retryWorker.terminated).toBe(false);
+    expect(retryClient.isReady).toBe(false);
+    // Retry works cleanly without E_BUSY or stale transferable consumer
+    const retried = await retryClient.init({ ...baseOpts, transport: 'transferable' });
+    expect(retried.transport).toBe('transferable');
+    await retryClient.dispose();
+
+    // 3) Auto fallback fails with fatal error (e.g. postMessage throws fatal ProtocolException) -> faults & terminates worker
+    const fatalWorker = new ProtocolMockWorker();
+    let fatalInitCalls = 0;
+    fatalWorker.postMessage = (message: unknown, transfer?: Transferable[]) => {
+      const req = message as WorkerRequest;
+      fatalWorker.requests.push(req);
+      fatalWorker.transfers.push(transfer ?? []);
+      if (req.type === 'init') {
+        fatalInitCalls += 1;
+        if (fatalInitCalls === 1) {
+          fatalWorker.emitError(req.requestId!, 'E_SAB_UNAVAILABLE', false);
+          return;
+        }
+        throw new ProtocolException('E_WASM_INIT', 'fatal transferable init failure', { fatal: true });
+      }
+    };
+    const fatalClient = new PhysicsWorkerClient(fatalWorker, { crossOriginIsolated: true });
+    await expect(fatalClient.init(baseOpts)).rejects.toMatchObject({ code: 'E_WASM_INIT', fatal: true });
+    expect(fatalWorker.terminated).toBe(true);
+    expect(fatalClient.isReady).toBe(false);
+    await expect(fatalClient.init(baseOpts)).rejects.toMatchObject({ code: 'E_DISPOSED' });
+  });
 });

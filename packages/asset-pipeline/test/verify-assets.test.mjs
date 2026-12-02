@@ -435,4 +435,24 @@ test('p95 equal to 5ms is not a passing strict boundary', () => {
   assert.doesNotThrow(() => assertDecodePerformance({ p95: 4.999 }));
 });
 
+test('decal atlas inter-region gutter between 16px and 28px fails 32px contract gate (P2-7)', async () => {
+  for (const gapPx of [16, 20, 24, 28]) {
+    const dir = fresh(`atlas-gutter-${gapPx}`);
+    await writeValidFixture(dir, (state) => {
+      const atlas = state.manifest.sourceCoverage.atlas;
+      const a = atlas.regions.find((r) => r.name === 'number-nose-26');
+      const b = atlas.regions.find((r) => r.name === 'rw-ep-26');
+      b.x = a.x + a.width + gapPx;
+      b.uvTopLeft = [b.x / atlas.width, b.y / atlas.height];
+      b.uvClamp = [
+        (b.x + 0.5) / atlas.width,
+        (b.y + 0.5) / atlas.height,
+        (b.x + b.width - 0.5) / atlas.width,
+        (b.y + b.height - 0.5) / atlas.height,
+      ];
+    });
+    await assert.rejects(verifyAssets({ outputDir: dir, performanceGate: false }), /violate 32px gutter/);
+  }
+});
+
 after(() => rmSync(testRoot, { recursive: true, force: true }));

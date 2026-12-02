@@ -132,13 +132,25 @@ export class TelemetrySampleRing {
   }
 
   pushBuffer(buffer: ArrayBuffer, experimentConfigHash: Sha256Hex, reset: boolean): void {
+    if (!(buffer instanceof ArrayBuffer)) {
+      throw new ProtocolException('E_BAD_MESSAGE', 'Telemetry buffer must be an ArrayBuffer');
+    }
+    if ('detached' in buffer && (buffer as ArrayBuffer & { detached?: boolean }).detached) {
+      throw new ProtocolException('E_BUFFER_DETACHED', 'Telemetry buffer is detached');
+    }
     if (buffer.byteLength % TELEMETRY_SAMPLE_BYTE_LENGTH !== 0) {
       throw new ProtocolException(
         'E_BAD_MESSAGE',
         `Telemetry buffer byteLength must be a multiple of ${TELEMETRY_SAMPLE_BYTE_LENGTH}`,
       );
     }
-    this.pushBatch(new Float64Array(buffer), experimentConfigHash, reset);
+    let words: Float64Array;
+    try {
+      words = new Float64Array(buffer);
+    } catch (error) {
+      throw new ProtocolException('E_BUFFER_DETACHED', 'Telemetry buffer is detached', { cause: error });
+    }
+    this.pushBatch(words, experimentConfigHash, reset);
   }
 
   drain(): TelemetrySampleBatch | null {

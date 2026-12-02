@@ -15,8 +15,8 @@ export class FrameViewLease implements FrameView {
   readonly frameSeq: number;
   readonly simTime: number;
   readonly revisions: RevisionToken;
-  readonly core: Float64Array;
-  readonly extension: Float64Array;
+  private readonly core: Float64Array;
+  private readonly extension: Float64Array;
   private releasedFlag = false;
   private readonly gate: LeaseGate;
   private readonly releaseCallback: ReleaseCallback;

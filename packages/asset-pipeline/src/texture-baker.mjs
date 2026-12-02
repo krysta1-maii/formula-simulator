@@ -20,7 +20,7 @@ import { bakeEnvironment } from './environment-baker.mjs';
 
 const KIB = 1024;
 export const TEXTURE_ENVIRONMENT_BUDGET_BYTES = 1400 * KIB;
-export const RESERVED_MANIFEST_BYTES = 120 * KIB;
+export const RESERVED_MANIFEST_BYTES = 132 * KIB;
 
 const RULES = Object.freeze({
   asphalt: { codec: 'ETC1S', targets: ['baseColor'] },

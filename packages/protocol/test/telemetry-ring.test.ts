@@ -1,7 +1,9 @@
+import { MessageChannel } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import {
   FS01_REPLAY_MAGIC_BYTES,
   GZIP_MAGIC_BYTES,
+  ProtocolException,
   TELEMETRY_RING_CAPACITY,
   TELEMETRY_SAMPLE_BYTE_LENGTH,
   TELEMETRY_SAMPLE_FLAGS,
@@ -12,6 +14,7 @@ import {
   decodeTelemetrySampleLockWheel,
   detectReplayContainerFormat,
   encodeTelemetrySampleFlags,
+  validateTelemetrySamplesPayload,
 } from '../src';
 import { HASH_A, HASH_B, makeTelemetrySampleWords } from './fixtures';
 
@@ -116,5 +119,51 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
     expect(detectReplayContainerFormat(gzip)).toBe('gzip');
     expect(detectReplayContainerFormat(new Uint8Array([0x00, 0x01]))).toBe('unknown');
     expect(detectReplayContainerFormat(new Uint8Array([]))).toBe('unknown');
+  });
+
+  it('throws E_BUFFER_DETACHED on detached 0-byte ArrayBuffer and rejects empty non-reset payloads (P3-2)', () => {
+    const ring = new TelemetrySampleRing(8);
+    const detached = new ArrayBuffer(TELEMETRY_SAMPLE_BYTE_LENGTH);
+    const channel = new MessageChannel();
+    try {
+      channel.port1.postMessage({}, [detached]);
+      expect(detached.byteLength).toBe(0);
+
+      expect(() => ring.pushBuffer(detached, HASH_A, false)).toThrowError(ProtocolException);
+      expect(() => ring.pushBuffer(detached, HASH_A, false)).toThrowError(
+        expect.objectContaining({ code: 'E_BUFFER_DETACHED' }),
+      );
+
+      // Empty non-reset telemetrySamples payload is rejected
+      expect(() => validateTelemetrySamplesPayload({
+        experimentConfigHash: HASH_A,
+        segment: 0,
+        sampleCount: 0,
+        reset: false,
+        words: new ArrayBuffer(0),
+      })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+
+      // Empty reset payload with a valid 0-byte buffer is accepted
+      const resetOnly = {
+        experimentConfigHash: HASH_A,
+        segment: 0,
+        sampleCount: 0,
+        reset: true,
+        words: new ArrayBuffer(0),
+      };
+      expect(validateTelemetrySamplesPayload(resetOnly)).toBe(resetOnly);
+
+      // Empty reset payload with a detached 0-byte buffer is rejected with E_BUFFER_DETACHED
+      expect(() => validateTelemetrySamplesPayload({
+        experimentConfigHash: HASH_A,
+        segment: 0,
+        sampleCount: 0,
+        reset: true,
+        words: detached,
+      })).toThrowError(expect.objectContaining({ code: 'E_BUFFER_DETACHED' }));
+    } finally {
+      channel.port1.close();
+      channel.port2.close();
+    }
   });
 });

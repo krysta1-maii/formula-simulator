@@ -130,10 +130,12 @@ export function parseOption(name, fallback = null) {
   return resolve(value);
 }
 
+const compareCodePoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
 export function listFilesRecursive(root) {
   const out = [];
   const visit = (dir) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareCodePoint(a.name, b.name))) {
       if (entry.isDirectory() && entry.name === 'target') continue;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) visit(path);
@@ -141,7 +143,7 @@ export function listFilesRecursive(root) {
     }
   };
   if (statSync(root).isDirectory()) visit(root);
-  return out.sort();
+  return out.sort((a, b) => compareCodePoint(toPosix(relative(root, a)), toPosix(relative(root, b))));
 }
 
 /**
@@ -169,7 +171,7 @@ export function resolveDependencyClosure() {
       if (visited.has(id)) return;
       visited.add(id);
     }
-    const deps = Object.keys(pkg.dependencies ?? {}).sort();
+    const deps = Object.keys(pkg.dependencies ?? {}).sort(compareCodePoint);
     for (const dep of deps) {
       const depDir = findPackageDir(pkgDir, dep);
       if (!depDir) {
@@ -179,7 +181,7 @@ export function resolveDependencyClosure() {
     }
   };
   walk(PACKAGE_ROOT, true);
-  return [...visited].sort();
+  return [...visited].sort(compareCodePoint);
 }
 
 function sourceFiles() {
@@ -188,13 +190,18 @@ function sourceFiles() {
     'src',
     'fonts',
   ];
-  const files = [];
+  const byRel = new Map();
   for (const rel of fixed) {
     const path = join(PACKAGE_ROOT, rel);
-    if (statSync(path).isDirectory()) files.push(...listFilesRecursive(path));
-    else files.push(path);
+    const list = statSync(path).isDirectory() ? listFilesRecursive(path) : [path];
+    for (const filePath of list) {
+      const posixRel = toPosix(relative(PACKAGE_ROOT, filePath));
+      if (!byRel.has(posixRel)) byRel.set(posixRel, filePath);
+    }
   }
-  return [...new Set(files)].sort();
+  return [...byRel.entries()]
+    .sort(([a], [b]) => compareCodePoint(a, b))
+    .map(([rel, abs]) => ({ rel, abs }));
 }
 
 export function computeSourceHash() {
@@ -209,10 +216,10 @@ export function computeSourceHash() {
   hash.update('\0');
   hash.update(WASM_ZLIB_SHA256);
   hash.update('\0');
-  for (const path of sourceFiles()) {
-    hash.update(toPosix(relative(PACKAGE_ROOT, path)));
+  for (const { rel, abs } of sourceFiles()) {
+    hash.update(rel);
     hash.update('\0');
-    hash.update(readFileSync(path));
+    hash.update(readFileSync(abs));
     hash.update('\0');
   }
   return hash.digest('hex');
