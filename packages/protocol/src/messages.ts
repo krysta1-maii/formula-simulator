@@ -59,7 +59,7 @@ export interface WorkerEnvelope {
 export type WorkerRequestType =
   | 'init' | 'configure' | 'input' | 'control' | 'setPlaybackRate' | 'trim' | 'snapshot'
   | 'replayOpen' | 'replaySeek' | 'replayClose' | 'replayExport' | 'replaySeries'
-  | 'selfTests' | 'sweepStart' | 'sweepCancel'
+  | 'selfTests' | 'sweepStart' | 'sweepCancel' | 'sweepRegisterResult'
   | 'sweepApply' | 'sweepGridPrepare' | 'sweepCellFast' | 'sweepGridDispose'
   | 'recycle' | 'dispose';
 
@@ -67,7 +67,7 @@ export type WorkerResponseType =
   | 'ack' | 'event' | 'disposed' | 'playbackRateSet' | 'frame' | 'telemetrySamples'
   | 'snapshot' | 'replayOpened' | 'replayClosed' | 'replayExported' | 'replaySeriesResult'
   | 'selfTestReport' | 'sweepProgress' | 'sweepCell'
-  | 'sweepResult' | 'sweepGridPrepared' | 'sweepCellFastResult' | 'sweepGridDisposed'
+  | 'sweepResult' | 'sweepResultRegistered' | 'sweepGridPrepared' | 'sweepCellFastResult' | 'sweepGridDisposed'
   | 'error';
 
 /**
@@ -78,6 +78,7 @@ export const CACHE_BYPASS_REQUEST_TYPES: ReadonlySet<WorkerRequestType> = new Se
   'replayOpen',
   'replayExport',
   'replaySeries',
+  'sweepRegisterResult',
   'sweepCellFast',
 ]);
 
@@ -149,11 +150,22 @@ export interface SweepGridDisposePayload {
   gridId: string;
 }
 
+export interface SweepRegisterResultPayload {
+  request: SweepRequestV1;
+  result: SweepResultV1;
+}
+
+export interface ReplayClosedPayload {
+  revisions: RevisionToken;
+  running: boolean;
+}
+
 export type WorkerRequestPayload =
   | ExportReplayOptions
   | SetPlaybackRatePayload
   | ReplaySeriesRequestPayload
   | SelfTestsRequestPayload
+  | SweepRegisterResultPayload
   | SweepGridPreparePayload
   | SweepCellFastPayload
   | SweepGridDisposePayload
@@ -163,7 +175,7 @@ export type WorkerRequestPayload =
 export type WorkerResponsePayload =
   | BackendReady | CommandAck | TrimResponse | TelemetrySnapshotV1
   | PlaybackRateSetPayload | TelemetrySamplesPayload
-  | ReplaySessionInfo | ReplayExportResult | ReplaySeriesData | SelfTestReport
+  | ReplaySessionInfo | ReplayClosedPayload | ReplayExportResult | ReplaySeriesData | SelfTestReport
   | SweepProgressEvent | SweepCellEvent | SweepResultV1
   | SweepGridPreparedResult | SweepCellFastResult
   | FrameMessagePayload | ProtocolError | null;

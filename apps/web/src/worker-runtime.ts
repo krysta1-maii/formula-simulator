@@ -1,9 +1,9 @@
 import {
   CACHE_BYPASS_REQUEST_TYPES, ProtocolException, WORKER_PROTOCOL, asProtocolException,
   SharedFrameProducer, TransferableFrameProducer, validateBackendReady, validateCommandAck,
-  validatePhysicsInit, validatePlaybackRate, validateReplayExportResult, validateReplaySeriesData,
-  validateReplaySessionInfo, validateSelfTestReport, validateSweepCell, validateSweepProgress,
-  validateSweepResult, validateTelemetrySamplesPayload, validateTelemetrySnapshot,
+  validatePhysicsInit, validatePlaybackRate, validateReplayClosedPayload, validateReplayExportResult,
+  validateReplaySeriesData, validateReplaySessionInfo, validateSelfTestReport, validateSweepCell,
+  validateSweepProgress, validateSweepResult, validateTelemetrySamplesPayload, validateTelemetrySnapshot,
   validateTrimResponse, validateWorkerEnvelope,
   type BackendReady, type PhysicsInit, type ReplayExportResult, type ReplaySeriesData,
   type RevisionToken, type SweepCellEvent, type SweepProgressEvent, type TelemetrySamplesPayload,
@@ -35,7 +35,7 @@ interface CachedResponse {
 const REQUEST_TYPES = new Set<WorkerRequestType>([
   'init', 'configure', 'input', 'control', 'setPlaybackRate', 'trim', 'snapshot',
   'replayOpen', 'replaySeek', 'replayClose', 'replayExport', 'replaySeries', 'selfTests',
-  'sweepStart', 'sweepCancel', 'sweepApply', 'sweepGridPrepare', 'sweepCellFast',
+  'sweepStart', 'sweepCancel', 'sweepRegisterResult', 'sweepApply', 'sweepGridPrepare', 'sweepCellFast',
   'sweepGridDispose', 'recycle', 'dispose',
 ]);
 
@@ -379,7 +379,7 @@ export class PhysicsWorkerRuntime {
       case 'trim': validateTrimResponse(payload, requestId); return 'ack';
       case 'snapshot': validateTelemetrySnapshot(payload); return 'snapshot';
       case 'replayOpen': case 'replaySeek': validateReplaySessionInfo(payload, requestId); return 'replayOpened';
-      case 'replayClose': return 'replayClosed';
+      case 'replayClose': validateReplayClosedPayload(payload); return 'replayClosed';
       case 'replayExport': validateReplayExportResult(payload); return 'replayExported';
       case 'replaySeries': validateReplaySeriesData(payload); return 'replaySeriesResult';
       case 'selfTests': validateSelfTestReport(payload); return 'selfTestReport';
@@ -388,6 +388,8 @@ export class PhysicsWorkerRuntime {
         if (payload === null || payload === undefined) return 'event';
         validateSweepResult(payload, requestId);
         return 'sweepResult';
+      case 'sweepRegisterResult':
+        return 'sweepResultRegistered';
       case 'sweepGridPrepare':
         if (typeof payload !== 'object' || payload === null
             || typeof (payload as { gridId?: unknown }).gridId !== 'string'
@@ -503,13 +505,12 @@ function mayProduceTelemetrySamples(request: WorkerRequest): boolean {
 function hasUnpublishedCommandFrame(
   request: WorkerRequest, payload: unknown, lastPublishedFrameSeq: number,
 ): boolean {
-  if (request.type === 'replayClose') {
-    // Rust close_replay always publishes the restored live frame.
+  if (request.type === 'replayOpen' || request.type === 'replaySeek' || request.type === 'replayClose') {
+    // Rust replay open/seek/close always publish the newly selected/restored frame.
     return true;
   }
   if (request.type !== 'configure' && request.type !== 'input'
-      && request.type !== 'control' && request.type !== 'sweepApply'
-      && request.type !== 'replayOpen' && request.type !== 'replaySeek') return false;
+      && request.type !== 'control' && request.type !== 'sweepApply') return false;
   if (typeof payload !== 'object' || payload === null) return false;
   const frameSeq = (payload as { frameSeq?: unknown }).frameSeq;
   return typeof frameSeq === 'number' && Number.isSafeInteger(frameSeq)

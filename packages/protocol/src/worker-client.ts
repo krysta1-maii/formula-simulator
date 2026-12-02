@@ -2,7 +2,7 @@ import type {
   BackendCommand, BackendReady, CommandAck, ConfigAck, ExportReplayOptions, FrameView,
   InputAck, OpenReplayRequest, PhysicsBackend, PhysicsInit, ReplayExportResult,
   ReplaySeriesData, ReplaySessionInfo, RevisionToken, SelfTestExpected, SelfTestReport,
-  SweepCellApplyRequest, SweepEventSink, SweepRequestV1, SweepResultV1,
+  SweepApplyAck, SweepCellApplyRequest, SweepEventSink, SweepRequestV1, SweepResultV1,
   TelemetrySampleBatch, TelemetrySnapshotV1, TransportInit, TrimResponse,
 } from './backend';
 import type { ConditionV3, InputPatch, SetupV3, SpecV3 } from './schema';
@@ -18,7 +18,7 @@ import {
   isSharedTransportAvailable as sharedAvailable,
   validateBackendReady, validateCommandAck, validateExportReplayOptions, validateInputPatch,
   validateOpenReplayRequest, validatePhysicsInit, validatePlaybackRate, validateProtocolError,
-  validateReplayExportResult, validateReplaySeriesData, validateReplaySessionInfo,
+  validateReplayClosedPayload, validateReplayExportResult, validateReplaySeriesData, validateReplaySessionInfo,
   validateRevisionToken, validateSelfTestExpected, validateSelfTestReport, validateSweepCell,
   validateSweepCellApplyRequest, validateSweepProgress, validateSweepRequest,
   validateSweepResult, validateTelemetrySamplesPayload, validateTelemetrySnapshot,
@@ -73,7 +73,7 @@ export interface ClientRequestOptions {
 const RESPONSE_TYPES = new Set<WorkerResponseType>([
   'ack', 'event', 'disposed', 'playbackRateSet', 'frame', 'telemetrySamples',
   'snapshot', 'replayOpened', 'replayClosed', 'replayExported', 'replaySeriesResult',
-  'selfTestReport', 'sweepProgress', 'sweepCell', 'sweepResult',
+  'selfTestReport', 'sweepProgress', 'sweepCell', 'sweepResult', 'sweepResultRegistered',
   'sweepGridPrepared', 'sweepCellFastResult', 'sweepGridDisposed', 'error',
 ]);
 const CONTROL_COMMANDS = new Set<BackendCommand>([
@@ -112,6 +112,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   private requestCounter = 0;
   private transportMode: 'shared' | 'transferable' | null = null;
   private currentRevisions: RevisionToken = { geometryRevision: 0, setupRevision: 0 };
+  private backendRunning = false;
   private ready = false;
   private initializing = false;
   private disposed = false;
@@ -141,6 +142,10 @@ export class PhysicsWorkerClient implements PhysicsBackend {
 
   get isReady(): boolean {
     return this.ready && !this.disposed && !this.disposing;
+  }
+
+  get isRunning(): boolean {
+    return this.ready && !this.disposed && !this.disposing && this.backendRunning;
   }
 
   async init(options: PhysicsWorkerInit): Promise<BackendReady> {
@@ -303,9 +308,15 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     await this.request<null>('sweepCancel', { runId });
   }
 
-  applySweepCell(request: SweepCellApplyRequest): Promise<CommandAck> {
+  async registerSweepResult(request: SweepRequestV1, result: SweepResultV1): Promise<void> {
+    validateSweepRequest(request);
+    validateSweepResult(result);
+    await this.request<null>('sweepRegisterResult', { request, result });
+  }
+
+  applySweepCell(request: SweepCellApplyRequest): Promise<SweepApplyAck> {
     validateSweepCellApplyRequest(request);
-    return this.request<CommandAck>('sweepApply', request, { command: 'sweepApply' });
+    return this.request<SweepApplyAck>('sweepApply', request, { command: 'sweepApply' });
   }
 
   prepareSweepGrid(
@@ -546,6 +557,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
         });
         this.ready = true;
         this.initializing = false;
+        this.backendRunning = true;
         this.currentRevisions = (result as BackendReady).revisions;
         break;
       case 'ack':
@@ -555,7 +567,13 @@ export class PhysicsWorkerClient implements PhysicsBackend {
             sessionId: this.sessionId ?? '', epoch: this.epoch, requestId,
             ...(pending.command ? { command: pending.command } : {}),
           });
-          this.currentRevisions = (result as CommandAck).revisions;
+          const ack = result as CommandAck;
+          this.currentRevisions = ack.revisions;
+          if (ack.command === 'play' || ack.command === 'resume') {
+            this.backendRunning = true;
+          } else if (ack.command === 'pause' || ack.command === 'stepForward') {
+            this.backendRunning = false;
+          }
         }
         break;
       case 'disposed':
@@ -582,11 +600,18 @@ export class PhysicsWorkerClient implements PhysicsBackend {
         }
         result = validateReplaySessionInfo(message.payload, requestId);
         this.currentRevisions = (result as ReplaySessionInfo).revisions;
+        this.backendRunning = false;
         break;
-      case 'replayClosed':
+      case 'replayClosed': {
         if (pending.type !== 'replayClose') throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected replayClosed response', { fatal: true });
+        const closed = validateReplayClosedPayload(message.payload);
+        if (closed) {
+          this.currentRevisions = closed.revisions;
+          this.backendRunning = closed.running;
+        }
         result = null;
         break;
+      }
       case 'replayExported':
         if (pending.type !== 'replayExport') {
           throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected replayExported response', { fatal: true });
@@ -630,6 +655,12 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       case 'sweepGridDisposed':
         if (pending.type !== 'sweepGridDispose') {
           throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected sweepGridDisposed response', { fatal: true });
+        }
+        result = null;
+        break;
+      case 'sweepResultRegistered':
+        if (pending.type !== 'sweepRegisterResult') {
+          throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected sweepResultRegistered response', { fatal: true });
         }
         result = null;
         break;

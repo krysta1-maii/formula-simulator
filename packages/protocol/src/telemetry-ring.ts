@@ -98,7 +98,7 @@ export class TelemetrySampleRing {
     let srcStartSample = 0;
     let copySamples = incomingCount;
     if (copySamples > this.capacity) {
-      this.droppedSinceDrain += copySamples - this.capacity;
+      this.droppedSinceDrain += this.count + (copySamples - this.capacity);
       srcStartSample = copySamples - this.capacity;
       copySamples = this.capacity;
       this.head = 0;

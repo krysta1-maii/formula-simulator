@@ -4,13 +4,13 @@ import {
   detectReplayContainerFormat, validateExportReplayOptions, validateInputPatch,
   validateOpenReplayRequest, validatePlaybackRate, validateRevisionToken, validateSelfTestExpected,
   validateSelfTestReport, validateStaticFeatures, validateSweepCellApplyRequest,
-  validateSweepRequest,
+  validateSweepRequest, validateSweepResult,
   type BackendCommand, type BackendReady, type CommandAck, type ConfigAck, type ConfigWarning,
   type InputAck, type OpenReplayRequest, type PhysicsInit, type ProtocolErrorCode,
-  type ReplayExportResult, type ReplaySeriesData, type ReplaySessionInfo, type RevisionToken,
-  type RigConfigV3, type SelfTestReport, type StaticFeatures, type SweepRequestV1,
-  type SweepResultV1, type TelemetrySamplesPayload, type TelemetrySnapshotV1, type TrimResponse,
-  type WorkerRequest,
+  type ReplayClosedPayload, type ReplayExportResult, type ReplaySeriesData, type ReplaySessionInfo,
+  type RevisionToken, type RigConfigV3, type SelfTestReport, type StaticFeatures,
+  type SweepApplyAck, type SweepRequestV1, type SweepResultV1, type TelemetrySamplesPayload,
+  type TelemetrySnapshotV1, type TrimResponse, type WorkerRequest,
 } from '@fs01/protocol';
 import type { PhysicsWorkerAdapter } from '../worker-runtime';
 import {
@@ -544,6 +544,8 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
         return this.exportReplay(request, context);
       case 'replaySeries':
         return this.readReplaySeries(request, context);
+      case 'sweepRegisterResult':
+        return this.registerSweepResultRequest(request);
       case 'sweepApply':
         return this.applySweepCell(request, context);
       case 'sweepGridPrepare':
@@ -711,7 +713,15 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     };
   }
 
-  private applySweepCell(request: WorkerRequest, context: AdapterContext): CommandAck {
+  private registerSweepResultRequest(request: WorkerRequest): null {
+    const payload = record(request.payload, 'sweepRegisterResult');
+    const sweepRequest = validateSweepRequest(payload.request);
+    const sweepResult = validateSweepResult(payload.result);
+    this.registerSweepResult(sweepRequest, sweepResult);
+    return null;
+  }
+
+  private applySweepCell(request: WorkerRequest, context: AdapterContext): SweepApplyAck {
     const apply = validateSweepCellApplyRequest(request.payload);
     const result = parseJson<{
       cellIndex: number;
@@ -725,9 +735,11 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       () => context.bindings.sweep_apply(context.handle, JSON.stringify(apply))));
     this.pendingTelemetryReset = true;
     this.refreshInfo(context);
+    const staticFeatures = validateStaticFeatures(this.info!.staticFeatures, 'ack.staticFeatures');
     return {
       ...this.commandAck(request, 'sweepApply', this.info?.warnings ?? []),
       ...result,
+      staticFeatures,
     };
   }
 
@@ -773,7 +785,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     this.replayInfo = info;
     this.running = false;
     this.refreshInfo(context);
-    return this.withReplayFrameSeq(info);
+    return info;
   }
 
   private async openReplayGzip(
@@ -807,7 +819,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     this.replayInfo = info;
     this.running = false;
     this.refreshInfo(context);
-    return this.withReplayFrameSeq(info);
+    return info;
   }
 
   private seekReplay(request: WorkerRequest, context: AdapterContext): ReplaySessionInfo {
@@ -822,7 +834,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       () => context.bindings.seek_replay(context.handle, replaySessionId, sampleIndex as number)));
     this.replayInfo = info;
     this.refreshInfo(context);
-    return this.withReplayFrameSeq(info);
+    return info;
   }
 
   private replayStep(
@@ -839,9 +851,10 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     return this.commandAck(request, command, this.info?.warnings ?? []);
   }
 
-  private closeReplay(request: WorkerRequest, context: AdapterContext): null {
+  private closeReplay(request: WorkerRequest, context: AdapterContext): ReplayClosedPayload {
     const payload = record(request.payload, 'replayClose');
     const replaySessionId = this.activeReplayId(payload.replaySessionId);
+    const restoredRunning = this.replayWasRunning;
     try {
       const result = parseJson<{ bitwiseIdentical: boolean; ack: WasmAck }>(
         this.call(context.bindings, 'close_replay', false,
@@ -851,11 +864,14 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       if (!result.bitwiseIdentical) {
         throw new ProtocolException('E_INTERNAL', 'Replay close did not preserve the live checkpoint');
       }
-      return null;
+      return {
+        revisions: cloneRevisions(result.ack.revisions),
+        running: restoredRunning,
+      };
     } finally {
       this.replaySessionId = null;
       this.replayInfo = null;
-      this.running = this.replayWasRunning;
+      this.running = restoredRunning;
       this.replayWasRunning = false;
     }
   }
@@ -938,52 +954,17 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     if (source === 'active-replay') {
       const replaySessionId = this.activeReplayId(requestedReplaySessionId);
       series = this.readReplaySeriesForId(replaySessionId, context);
-    } else if (this.replaySessionId !== null) {
-      if (this.replayInfo?.source === 'live-ring') {
-        series = this.readReplaySeriesForId(this.replaySessionId, context);
-      } else {
-        throw new ProtocolException(
-          'E_BUSY',
-          'Close active file replay before exporting live-ring CSV',
-        );
-      }
     } else {
-      if (!this.initData) throw new ProtocolException('E_NOT_READY', 'WASM instance is not initialized');
-      // Export from the live ring via a read-only CBOR snapshot decoded inside a
-      // disposable scratch instance so the live handle's frameSeq & SharedArrayBuffer
-      // serial stay strictly 1:1 with zero side effects on live state.
-      const rawBytes = this.call(context.bindings, 'export_replay', false,
-        () => context.bindings.export_replay(context.handle, JSON.stringify({
-          appVersion: '0.8.0',
-          createdAt: '1970-01-01T00:00:00.000Z',
-          source: 'live-ring',
-        })));
-      const scratchHandle = this.call(context.bindings, 'create_instance', false,
-        () => context.bindings.create_instance('{}', 500, 0, false));
-      try {
-        const tempId = `${this.initData.sessionId}:csv-export:${++this.replaySequence}`;
-        this.call(context.bindings, 'open_replay_bytes', false,
-          () => context.bindings.open_replay_bytes(scratchHandle, JSON.stringify({
-            source: 'fs01replay',
-            sessionId: this.initData!.sessionId,
-            replaySessionId: tempId,
-            initialSampleIndex: null,
-          }), rawBytes));
-        const sampleCount = this.call(context.bindings, 'replay_sample_count', false,
-          () => context.bindings.replay_sample_count(scratchHandle, tempId));
-        const words = new Float64Array(sampleCount * TELEMETRY_SAMPLE_WORD_COUNT);
-        const meta = parseJson<Omit<ReplaySeriesData, 'words'>>(
-          this.call(context.bindings, 'read_replay_series', false,
-            () => context.bindings.read_replay_series(scratchHandle, tempId, words)),
-        );
-        series = { ...meta, words: words.buffer };
-      } finally {
-        try {
-          context.bindings.dispose(scratchHandle);
-        } catch {
-          // Best-effort cleanup of scratch handle.
-        }
-      }
+      // Read directly from the live ring without CBOR round-trip or scratch SimInstance,
+      // preserving linear memory and supporting live-ring CSV export even during file replay.
+      const sampleCount = this.call(context.bindings, 'live_sample_count', false,
+        () => context.bindings.live_sample_count(context.handle));
+      const words = new Float64Array(sampleCount * TELEMETRY_SAMPLE_WORD_COUNT);
+      const meta = parseJson<Omit<ReplaySeriesData, 'words'>>(
+        this.call(context.bindings, 'read_replay_series', false,
+          () => context.bindings.read_replay_series(context.handle, '', words)),
+      );
+      series = { ...meta, words: words.buffer };
     }
     const data = formatTelemetrySeriesCsv(new Float64Array(series.words), series.sampleCount);
     return {
@@ -1004,12 +985,6 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       throw new ProtocolException('E_NOT_READY', 'replaySessionId does not match the active session');
     }
     return value;
-  }
-
-  private withReplayFrameSeq(info: ReplaySessionInfo): ReplaySessionInfo {
-    const frameSeq = this.info?.ack.frameSeq;
-    if (!frameSeq) throw new ProtocolException('E_INTERNAL', 'Replay frame sequence is unavailable');
-    return { ...info, frameSeq } as ReplaySessionInfo;
   }
 
   private sweep(request: WorkerRequest, context: AdapterContext): SweepResultV1 | Promise<SweepResultV1> {

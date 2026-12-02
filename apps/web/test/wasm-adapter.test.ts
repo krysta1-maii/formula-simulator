@@ -174,11 +174,11 @@ describe('production WASM adapter with real generated fs01-wasm', () => {
     const before = adapter.execute(request('snapshot', null)) as TelemetrySnapshotV1;
     const opened = adapter.execute(request('replayOpen', {
       source: 'live-ring', initialSampleIndex: null,
-    })) as ReplaySessionInfo & { frameSeq: number };
+    })) as ReplaySessionInfo;
     validateReplaySessionInfo(opened);
     expect(opened).toMatchObject({ source: 'live-ring', active: true, sampleCount: 3, sampleIndex: 2 });
     expect(opened.t).toBeCloseTo(0.02, 12);
-    expect(opened.frameSeq).toBe(3);
+    expect(opened).not.toHaveProperty('frameSeq');
 
     const core = new Float64Array(144);
     const extension = new Float64Array(30);
@@ -201,15 +201,17 @@ describe('production WASM adapter with real generated fs01-wasm', () => {
 
     const sought = adapter.execute(request('replaySeek', {
       replaySessionId: opened.replaySessionId, sampleIndex: 0,
-    })) as ReplaySessionInfo & { frameSeq: number };
+    })) as ReplaySessionInfo;
     validateReplaySessionInfo(sought);
-    expect(sought).toMatchObject({ sampleIndex: 0, t: 0, frameSeq: 6 });
+    expect(sought).toMatchObject({ sampleIndex: 0, t: 0 });
+    expect(sought).not.toHaveProperty('frameSeq');
     expect(adapter.exportFrame(core, extension, 6)).toBe(6);
     expect(core[1]).toBe(0);
     expect(() => adapter.execute(request('input', { throttle: 0.5 })))
       .toThrowError(expect.objectContaining({ code: 'E_BUSY' }));
 
-    expect(adapter.execute(request('replayClose', { replaySessionId: opened.replaySessionId }))).toBeNull();
+    expect(adapter.execute(request('replayClose', { replaySessionId: opened.replaySessionId })))
+      .toEqual({ revisions: { geometryRevision: 0, setupRevision: 0 }, running: true });
     expect(adapter.exportFrame(core, extension, 7)).toBe(7);
     expect(core[1]).toBeCloseTo(0.02, 12);
     expect((core[4] ?? 0) & (1 << 9)).toBe(0);

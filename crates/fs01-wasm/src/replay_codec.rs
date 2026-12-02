@@ -18,7 +18,7 @@ use fs01_physics::{
         encode_condition, encode_input, encode_params, encode_setup, encode_spec,
         experiment_config_hash, input_bits_eq, physics_config_hash, spec_bits_eq,
         ExperimentIdentity, InputEventKind, InputTimelineEvent, ReplaySample, ReplaySnapshot,
-        RevisionToken, MAX_SAFE_SEED, REPLAY_CAPACITY,
+        MAX_SAFE_SEED, REPLAY_CAPACITY,
     },
     suspension::CornerSeed,
     trim::{TrimAero, TrimControl, TrimLabel, TrimReason, TrimResult, TrimState},
@@ -60,6 +60,7 @@ pub struct DecodedReplayFile {
     pub config: RigConfigV3,
     pub identity: ExperimentIdentity,
     pub initial_input: InputV3,
+    pub initial_trim: Option<TrimResult>,
     pub input_events: Vec<InputTimelineEvent>,
     pub samples: Vec<ReplaySample>,
     pub scratch_sim: Box<Sim>,
@@ -909,8 +910,21 @@ impl<'a> CborReader<'a> {
         }
     }
 
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    const MAX_SKIP_DEPTH: u8 = 32;
+
     fn skip_val(&mut self) {
+        self.skip_val_depth(0);
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn skip_val_depth(&mut self, depth: u8) {
+        if self.err != ERR_NONE {
+            return;
+        }
+        if depth >= Self::MAX_SKIP_DEPTH {
+            self.fail(ERR_SNAP);
+            return;
+        }
         let h = self.take(1);
         if h.is_empty() {
             return;
@@ -921,7 +935,8 @@ impl<'a> CborReader<'a> {
             match ai {
                 20..=22 => {}
                 27 => {
-                    let _ = self.take(8);
+                    self.pos -= 1;
+                    let _ = self.f64();
                 }
                 _ => self.fail(ERR_SNAP),
             }
@@ -929,23 +944,41 @@ impl<'a> CborReader<'a> {
         }
         self.pos -= 1;
         let n = self.read_len(major);
+        if self.err != ERR_NONE {
+            return;
+        }
         match major {
-            0 | 1 => {}
-            2 | 3 => {
+            2 => {
                 let _ = self.take(n);
+            }
+            3 => {
+                let s = self.take(n);
+                if core::str::from_utf8(s).is_err() {
+                    self.fail(ERR_SNAP);
+                }
             }
             4 => {
                 for _ in 0..n {
-                    self.skip_val();
+                    self.skip_val_depth(depth + 1);
                     if self.err != ERR_NONE {
                         break;
                     }
                 }
             }
             5 => {
+                let mut prev_key: Option<&[u8]> = None;
                 for _ in 0..n {
-                    self.skip_val();
-                    self.skip_val();
+                    let klen = self.read_len(3);
+                    let k = self.take(klen);
+                    if self.err != ERR_NONE
+                        || core::str::from_utf8(k).is_err()
+                        || prev_key.is_some_and(|p| p >= k)
+                    {
+                        self.fail(ERR_SNAP);
+                        break;
+                    }
+                    prev_key = Some(k);
+                    self.skip_val_depth(depth + 1);
                     if self.err != ERR_NONE {
                         break;
                     }
@@ -1738,9 +1771,11 @@ pub fn decode_replay_file(
     r.expect_key("initialInput");
     let initial_input = decode_input(&mut r);
     r.expect_key("initialTrim");
-    if !r.is_null() {
-        let _ = decode_trim(&mut r);
-    }
+    let initial_trim = if r.is_null() {
+        None
+    } else {
+        Some(decode_trim(&mut r))
+    };
     r.expect_key("inputEvents");
     let event_len = r.arr_len();
     r.finish()?;
@@ -1776,6 +1811,11 @@ pub fn decode_replay_file(
         });
     }
     let header_phys_hex = r.kv_text("physicsConfigHash");
+    if expected_physics_hash.is_some_and(|h| h != header_phys_hex)
+        || expected_experiment_hash.is_some_and(|h| h != header_exp_hex)
+    {
+        return Err(incompatible());
+    }
     let shz_f = r.kv_f64("sampleHz");
     if r.to_u32(shz_f) != 100 {
         r.fail(ERR_INCOMPAT);
@@ -1795,16 +1835,13 @@ pub fn decode_replay_file(
         view: ViewV3::default(),
     };
     let source = config.to_flat_v08();
-    let mut scratch_sim = new_boxed_sim(source);
-
-    let placeholder_identity = ExperimentIdentity::new_with_seed(&source, &initial_input, 500, 0)?;
-    let template = ReplaySnapshot::capture(
-        &mut scratch_sim,
-        initial_input,
-        0,
-        placeholder_identity,
-        RevisionToken::default(),
-    )?;
+    let placeholder_identity = ExperimentIdentity {
+        physics_config_hash: [0; 32],
+        experiment_config_hash: [0; 32],
+        step_hz: 500,
+        seed: 0,
+    };
+    let template = ReplaySnapshot::blank(source, placeholder_identity);
 
     let mut samples = Vec::with_capacity(sample_count);
     let mut prev_frame_seq: Option<u64> = None;
@@ -1882,12 +1919,18 @@ pub fn decode_replay_file(
         step_hz,
         seed,
     };
+    let scratch_sim = new_boxed_sim(source);
+    let initial_residual = scratch_sim.initial_residual;
+    for sample in &mut samples {
+        sample.snapshot.initial_residual = initial_residual;
+    }
     validate_decoded_timeline(identity, &initial_input, &input_events, &mut samples)?;
 
     Ok(DecodedReplayFile {
         config,
         identity,
         initial_input,
+        initial_trim,
         input_events,
         samples,
         scratch_sim,
@@ -1918,6 +1961,7 @@ pub fn write_input_events_json(w: &mut JsonWriter, events: &[InputTimelineEvent]
 
 #[cfg(test)]
 mod tests {
+    use super::{decode_replay_file, CborReader};
     use crate::instance::SimInstance;
 
     #[test]
@@ -1945,5 +1989,83 @@ mod tests {
         assert!(opened.contains(r#""sampleCount":521"#));
         let closed = inst.close_replay("hb-done").expect("close replay");
         assert!(closed.contains(r#""bitwiseIdentical":true"#));
+    }
+
+    #[test]
+    fn skip_val_rejects_deep_nesting_and_non_v84_types() {
+        // 30,000 nested 1-element CBOR arrays (0x81 * 30000 + 0xf6 null) must fail
+        // cleanly with E_SNAPSHOT_INVALID instead of overflowing the call stack.
+        let mut deep = vec![0x81_u8; 30_000];
+        deep.push(0xf6);
+        let mut r = CborReader::new(&deep);
+        r.skip_val();
+        let err = r.finish().expect_err("deep nesting must fail");
+        assert_eq!(err.code, "E_SNAPSHOT_INVALID");
+
+        // 33 nested arrays (> MAX_SKIP_DEPTH = 32) also rejected.
+        let mut depth33 = vec![0x81_u8; 33];
+        depth33.push(0xf6);
+        let mut r33 = CborReader::new(&depth33);
+        r33.skip_val();
+        assert_eq!(r33.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+
+        // CBOR integer (major 0) violates §8.4 (numbers must be 0xfb float64).
+        let mut r_int = CborReader::new(&[0x01]);
+        r_int.skip_val();
+        assert_eq!(r_int.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+
+        // Non-finite float64 (NaN) violates §8.4.
+        let mut nan_bytes = vec![0xfb_u8];
+        nan_bytes.extend_from_slice(&f64::NAN.to_be_bytes());
+        let mut r_nan = CborReader::new(&nan_bytes);
+        r_nan.skip_val();
+        assert_eq!(r_nan.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+
+        // Unsorted map keys violate §8.4.
+        // map(2): "b": null, "a": null
+        let unsorted_map = [0xa2_u8, 0x61, b'b', 0xf6, 0x61, b'a', 0xf6];
+        let mut r_map = CborReader::new(&unsorted_map);
+        r_map.skip_val();
+        assert_eq!(r_map.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+
+        // Valid sorted map with finite f64 passes.
+        let mut valid_map = vec![0xa2_u8, 0x61, b'a', 0xfb];
+        valid_map.extend_from_slice(&1.5_f64.to_be_bytes());
+        valid_map.extend_from_slice(&[0x61, b'b', 0xf5]);
+        let mut r_ok = CborReader::new(&valid_map);
+        r_ok.skip_val();
+        r_ok.finish().expect("valid §8.4 map should pass skip_val");
+    }
+
+    #[test]
+    fn reexport_external_replay_preserves_initial_trim() {
+        let mut inst = SimInstance::from_json_with_replay("{}", 500, 0, true).expect("create");
+        inst.configure(
+            r#"{"condition":{"venue":"provingGround","regime":"cruise","speedKph":160,"speedHold":true,"slope":0,"bank":0}}"#,
+            0.0,
+            0.0,
+        )
+        .expect("configure cruise");
+        inst.step(20).expect("step");
+        let original = inst.export_replay(None).expect("export live");
+        let decoded1 = decode_replay_file(&original, None, None).expect("decode original");
+        assert!(decoded1.initial_trim.is_some(), "cruise replay must carry initialTrim");
+
+        inst.open_replay_bytes(
+            r#"{"source":"fs01replay","sessionId":"test","replaySessionId":"ext-trim","initialSampleIndex":null}"#,
+            &original,
+        )
+        .expect("open external replay");
+        let reexported = inst
+            .export_replay(Some(
+                r#"{"source":"active-replay","replaySessionId":"ext-trim"}"#,
+            ))
+            .expect("re-export external replay");
+        let decoded2 = decode_replay_file(&reexported, None, None).expect("decode re-exported");
+        assert!(
+            decoded2.initial_trim.is_some(),
+            "re-exported external replay must preserve initialTrim"
+        );
+        inst.close_replay("ext-trim").expect("close external replay");
     }
 }

@@ -18,7 +18,7 @@ import {
 } from './frame-layout';
 import { readFrameHeader } from './frame-io';
 import { ProtocolException, PROTOCOL_ERROR_CODES } from './errors';
-import { WORKER_PROTOCOL, type TelemetrySamplesPayload, type WorkerEnvelope } from './messages';
+import { WORKER_PROTOCOL, type ReplayClosedPayload, type TelemetrySamplesPayload, type WorkerEnvelope } from './messages';
 import { assertSharedFrameBuffer, isSharedArrayBuffer, SHARED_CONTROL, SHARED_FRAME_BYTE_LENGTH } from './shared';
 import { resolveSweepAxisValues, SETUP_NUMERIC_RANGES } from './sweep';
 import type { SweepAxis } from './backend';
@@ -442,7 +442,19 @@ export function validateCommandAck(value: unknown, expected?: {
     if (input.effectiveLoop !== null) boolean(input.effectiveLoop, 'ack.effectiveLoop', 'E_BAD_MESSAGE');
     hash(input.experimentConfigHash, 'ack.experimentConfigHash');
   }
+  if (record.command === 'sweepApply' && record.staticFeatures !== undefined) {
+    validateStaticFeatures(record.staticFeatures, 'ack.staticFeatures');
+  }
   return value as CommandAck;
+}
+
+export function validateReplayClosedPayload(value: unknown): ReplayClosedPayload | null {
+  if (value === null || value === undefined) return null;
+  const record = object(value, 'replayClosed');
+  required(record, ['revisions', 'running'], 'replayClosed');
+  const revisions = validateRevisionToken(record.revisions, 'replayClosed.revisions');
+  const running = boolean(record.running, 'replayClosed.running', 'E_BAD_MESSAGE');
+  return { revisions, running };
 }
 
 function validateTrimResult(value: unknown): void {
@@ -541,7 +553,7 @@ export function validateSweepCell(value: unknown): SweepCellEvent {
   return value as SweepCellEvent;
 }
 
-export function validateSweepResult(value: unknown, requestId: string): SweepResultV1 {
+export function validateSweepResult(value: unknown, requestId?: string): SweepResultV1 {
   const record = object(value, 'sweepResult');
   required(record, ['runId', 'status', 'axes', 'metrics', 'cellStatus', 'cellTrim',
     'physicsConfigHash', 'experimentConfigHash', 'sweepRequestHash', 'durationS', 'stepHz',

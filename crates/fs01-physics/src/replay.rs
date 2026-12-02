@@ -473,6 +473,42 @@ pub struct ReplaySnapshot {
 }
 
 impl ReplaySnapshot {
+    pub fn blank(source: FlatStateV08, identity: ExperimentIdentity) -> Self {
+        Self {
+            source,
+            identity,
+            revisions: RevisionToken::default(),
+            t: 0.0,
+            step_count: 0,
+            current_input: InputV3::default(),
+            input_event_seq: 0,
+            state: BodyState::default(),
+            tire_state: TireState::default(),
+            driver_input: DriverInput::default(),
+            rack_shift: 0.0,
+            steer_applied: 0.0,
+            rack_slope: None,
+            contact: ContactState::default(),
+            maneuver_altered_speed: false,
+            trim: None,
+            trim_runtime: None,
+            excitation: None,
+            impulse: None,
+            road_height: [0.0; 4],
+            road_vel: [0.0; 4],
+            flags: Flags::default(),
+            solver_degraded: false,
+            solver_failed: false,
+            solver_failure_steps: 0,
+            corner_seed: [None; 4],
+            corner_ratio: [None; 4],
+            previous_visual: PreviousVisual::default(),
+            scheduler: Scheduler::default(),
+            brake_disc_temp_c: [0.0; 4],
+            initial_residual: [0.0; 4],
+        }
+    }
+
     pub fn capture(
         sim: &mut Sim,
         current_input: InputV3,
@@ -1203,7 +1239,7 @@ impl ReplayRecorder {
             revisions,
             initial_input,
             current_input: initial_input,
-            input_events: Vec::new(),
+            input_events: Vec::with_capacity(64),
             ring: ReplayRing::new(identity)?,
             segment: 0,
             active_snapshot: None,
@@ -1316,6 +1352,9 @@ impl ReplayRecorder {
                     // The explicit spec loop and the global preference are independent.
                     (Some(runtime), Some(input)) => spec_bits_eq(&runtime, &input),
                     (None, None) => true,
+                    (None, Some(input)) => {
+                        !input.r#loop && snapshot.t >= input.start_time + input.duration
+                    }
                     _ => false,
                 };
                 if !specs_match {
@@ -1850,5 +1889,40 @@ mod tests {
             trim: None,
         });
         assert_eq!(recorder.validate(), Err(ReplayError::Sequence));
+    }
+
+    #[test]
+    fn non_looping_reset_maneuver_validates_after_completion() {
+        let mut source = FlatStateV08::default();
+        source.venue = crate::config::Venue::ProvingGround;
+        source.regime = crate::config::Regime::Cruise;
+        source.speed_kph = 200.0;
+        source.speed_hold = false;
+        let mut sim = Sim::new(source);
+        let initial = input_for(&sim);
+        let mut recorder = ReplayRecorder::new(
+            initial,
+            ExperimentIdentity::new(&sim.reference.source, &initial, 500).expect("identity"),
+            RevisionToken::default(),
+        )
+        .expect("recorder");
+        recorder.capture(&mut sim).expect("initial sample");
+        let mut spec = crate::excitation::preset(ExcitationKind::HeavyBrake, 0.0);
+        spec.r#loop = false;
+        spec.loop_mode = LoopMode::Reset;
+        spec.duration = 0.25;
+        let input = InputV3 {
+            excitation_loop: false,
+            excitation: Some(spec),
+            ..initial
+        };
+        recorder.input(&mut sim, input).expect("start non-looping reset maneuver");
+        for _ in 0..200 {
+            recorder.step(&mut sim, SIM_DT).expect("step past completion");
+        }
+        assert!(sim.excitation.is_none());
+        recorder
+            .validate()
+            .expect("completed non-looping reset maneuver should validate");
     }
 }

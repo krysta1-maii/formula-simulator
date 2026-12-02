@@ -10,6 +10,7 @@ import {
 } from '@fs01/protocol';
 import { makeConfig } from '../../../packages/protocol/test/fixtures';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
+import { registerPooledSweepResult } from '../src/runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/wasm/adapter';
 import { compressDeterministicGzip, decompressGzipBounded } from '../src/wasm/replay-codec';
 
@@ -456,6 +457,252 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
         .toEqual(Array.from(new Float64Array(beforeLive.frame.core).slice(1)));
       expect(Array.from(new Float64Array(afterLive.frame.extension)))
         .toEqual(Array.from(new Float64Array(beforeLive.frame.extension)));
+    } finally {
+      await h.cleanup();
+    }
+  }, 30_000);
+
+  it('preserves SharedArrayBuffer frameSeq lockstep after failed replay seeks/steps (R4-F02)', async () => {
+    const h = await createRealHarness('shared');
+    try {
+      await h.client.init({
+        protocolVersion: 5,
+        sessionId: 'r4-f02-sab-lockstep',
+        epoch: 1,
+        config: makeConfig(),
+        stepHz: 500,
+        seed: 1,
+        transport: 'shared',
+        recordReplay: true,
+      });
+      await h.client.control('pause');
+      await h.client.control('stepForward');
+      await h.client.control('stepForward');
+      await h.client.control('reset');
+      await h.client.control('stepForward');
+
+      const opened = await h.client.openReplay({ source: 'live-ring', initialSampleIndex: null });
+      expect(opened.sampleCount).toBeGreaterThanOrEqual(4);
+      // Out-of-bounds seek and stepForward past the end must fail WITHOUT advancing frameSeq
+      await expect(h.client.seekReplay(opened.replaySessionId, 99_999))
+        .rejects.toMatchObject({ code: 'E_BAD_SEQUENCE' });
+      await expect(h.client.control('stepForward'))
+        .rejects.toMatchObject({ code: 'E_BAD_SEQUENCE' });
+
+      // Subsequent valid seek and closeReplay MUST stay strictly locked with SAB serial!
+      const sought = await h.client.seekReplay(opened.replaySessionId, 0);
+      expect(sought.sampleIndex).toBe(0);
+      await expect(h.client.control('stepBackward'))
+        .rejects.toMatchObject({ code: 'E_BAD_SEQUENCE' });
+      await h.client.closeReplay(opened.replaySessionId);
+      expect(h.client.isReady).toBe(true);
+      expect(h.client.isRunning).toBe(false);
+      const frame = h.client.readLatestFrame();
+      expect(frame).not.toBeNull();
+      frame?.release();
+    } finally {
+      await h.cleanup();
+    }
+  }, 20_000);
+
+  it('rejects malicious deep-nested CBOR with E_SNAPSHOT_INVALID instead of stack overflow (R4-F08)', async () => {
+    const h = await createRealHarness('transferable');
+    try {
+      await h.client.init({
+        protocolVersion: 5,
+        sessionId: 'r4-f08-cbor-depth',
+        epoch: 1,
+        config: makeConfig(),
+        stepHz: 500,
+        seed: 2,
+        transport: 'transferable',
+        recordReplay: true,
+      });
+      await h.client.control('pause');
+      await h.client.setInput({
+        excitation: {
+          kind: 'kerbStrike',
+          startTime: null,
+          duration: 1.2,
+          loop: false,
+          loopMode: 'reset',
+          cycleCount: 1,
+          params: {},
+        },
+      });
+      await h.client.control('stepForward');
+      const exported = await h.client.exportReplay({ format: 'fs01replay', compression: 'none' });
+      const raw = new Uint8Array(exported.data);
+      // Locate "defaultRegime" key followed by its 1-byte value (null 0xf6) and inject 30,000 nested 0x81 arrays
+      const needle = new TextEncoder().encode('defaultRegime');
+      let pos = -1;
+      for (let i = 0; i <= raw.length - needle.length; i += 1) {
+        let match = true;
+        for (let j = 0; j < needle.length; j += 1) {
+          if (raw[i + j] !== needle[j]) { match = false; break; }
+        }
+        if (match) { pos = i + needle.length; break; }
+      }
+      expect(pos).toBeGreaterThan(0);
+      const prefix = raw.slice(0, pos);
+      const suffix = raw.slice(pos + 1); // replace 1-byte null with 30,000 * 0x81 + 0xf6
+      const malicious = new Uint8Array(prefix.length + 30_001 + suffix.length);
+      malicious.set(prefix, 0);
+      malicious.fill(0x81, prefix.length, prefix.length + 30_000);
+      malicious[prefix.length + 30_000] = 0xf6;
+      malicious.set(suffix, prefix.length + 30_001);
+
+      await expect(h.client.openReplay({
+        source: 'fs01replay',
+        data: malicious.buffer,
+        expectedPhysicsConfigHash: null,
+        expectedExperimentConfigHash: null,
+      })).rejects.toMatchObject({ code: 'E_SNAPSHOT_INVALID' });
+      expect(h.client.isReady).toBe(true);
+    } finally {
+      await h.cleanup();
+    }
+  }, 20_000);
+
+  it('zero memory.grow during sustained hot-path burst stepping without draining (R4-F09)', async () => {
+    const h = await createRealHarness('shared');
+    try {
+      await h.client.init({
+        protocolVersion: 5,
+        sessionId: 'r4-f09-zero-grow',
+        epoch: 1,
+        config: makeConfig(),
+        stepHz: 500,
+        seed: 3,
+        transport: 'shared',
+        recordReplay: true,
+      });
+      // Advance 65+ seconds in 1/60s hot-path ticks (> 6,500 telemetry samples, past full 6,000 wraparound)
+      // WITHOUT draining telemetry samples. Any memory.grow inside plan_step throws E_INTERNAL!
+      let totalSubsteps = 0;
+      for (let tick = 0; tick < 3950; tick += 1) {
+        totalSubsteps += h.adapter.advance(1 / 60);
+      }
+      expect(totalSubsteps).toBeGreaterThan(32_000);
+      expect(h.client.isReady).toBe(true);
+      const drained = h.adapter.drainTelemetrySamples();
+      expect(drained).not.toBeNull();
+      expect(drained!.sampleCount).toBe(6000);
+    } finally {
+      await h.cleanup();
+    }
+  }, 30_000);
+
+  it('supports serialized registerSweepResult, staticFeatures on sweepApply, closeReplay revision/running sync, and live-ring CSV during file replay (R4-F07/F14/F22/F30/F32)', async () => {
+    const h = await createRealHarness('transferable');
+    try {
+      const ready = await h.client.init({
+        protocolVersion: 5,
+        sessionId: 'r4-f07-f14-f22-f30-f32',
+        epoch: 1,
+        config: makeConfig(),
+        stepHz: 500,
+        seed: 5,
+        transport: 'transferable',
+        recordReplay: true,
+      });
+      expect(h.client.isRunning).toBe(true);
+      await h.client.control('pause');
+      expect(h.client.isRunning).toBe(false);
+      await h.client.control('stepForward');
+      await h.client.control('stepForward');
+
+      // Export a file at revisions {0,0}, then configure to bump setupRevision to 1
+      const fileExp = await h.client.exportReplay({ format: 'fs01replay', compression: 'none' });
+      const cfgAck = await h.client.configure(
+        { setup: { fuelMass: 65 } },
+        ready.revisions,
+      );
+      expect(cfgAck.revisions.setupRevision).toBe(1);
+      await h.client.control('play');
+      expect(h.client.isRunning).toBe(true);
+
+      // Open external replay (revisions {0,0}) while running=true
+      const openedExt = await h.client.openReplay({
+        source: 'fs01replay',
+        data: fileExp.data.slice(0),
+        expectedPhysicsConfigHash: null,
+        expectedExperimentConfigHash: null,
+      });
+      expect(h.client.revisions.setupRevision).toBe(0);
+      expect(h.client.isRunning).toBe(false);
+
+      // R4-F32: live-ring CSV export MUST succeed directly even while external file replay is open!
+      const liveCsv = await h.client.exportReplay({ format: 'csv', source: 'live-ring' });
+      expect(liveCsv.format).toBe('csv');
+      expect(liveCsv.physicsConfigHash).toBe(cfgAck.physicsConfigHash);
+      expect(liveCsv.sampleCount).toBeGreaterThanOrEqual(1);
+
+      // R4-F14 & R4-F30: closeReplay restores BOTH live revisions {0,1} AND running=true!
+      await h.client.closeReplay(openedExt.replaySessionId);
+      expect(h.client.revisions).toEqual(cfgAck.revisions);
+      expect(h.client.isRunning).toBe(true);
+
+      // R4-F07 & R4-F22: registerPooledSweepResult via serialized protocol + sweepApply returns refreshed staticFeatures
+      const sweepReq = {
+        runId: 'r4-f07-f22-run',
+        base: {
+          spec: cfgAck.config.spec,
+          setup: cfgAck.config.setup,
+          condition: cfgAck.config.condition,
+          input: cfgAck.config.input,
+        },
+        baseRevisions: cfgAck.revisions,
+        baseInputEventSeq: cfgAck.inputEventSeq,
+        axes: [
+          { path: 'setup.wheelRateF' as const, start: 180, end: 240, count: 16 },
+          { path: 'setup.wheelRateR' as const, start: 140, end: 200, count: 16 },
+        ] as [
+          { path: 'setup.wheelRateF'; start: number; end: number; count: number },
+          { path: 'setup.wheelRateR'; start: number; end: number; count: number },
+        ],
+        metrics: ['minRideHeightMm' as const],
+        durationS: 0.2,
+        stepHz: 500 as const,
+        seed: 5,
+        tailPolicy: 'preset' as const,
+      };
+      const template = h.adapter.sweepTemplate(sweepReq);
+      // Populate cell 0 using the real detached WASM kernel so applySweepCell matches bit-exact
+      const gridId = await h.client.prepareSweepGrid(
+        sweepReq, cfgAck.physicsConfigHash, cfgAck.experimentConfigHash,
+      );
+      const words = await h.client.runSweepCellFast(gridId, 0, 1);
+      await h.client.disposeSweepGrid(gridId);
+      template.status = 'completed';
+      template.completedCount = 256;
+      template.cellStatus[0] = words[0]!;
+      template.cellTrim[0] = {
+        achievedLatG: words[1]!,
+        maxLatG: words[2]!,
+        limitAxle: words[3] === 1 ? 'front' : words[3] === 2 ? 'rear' : null,
+      };
+      template.metrics[0]!.values[0] = words[4]!;
+      for (let i = 1; i < 256; i += 1) {
+        template.cellStatus[i] = 4; // skipped
+        template.cellTrim[i] = { achievedLatG: Number.NaN, maxLatG: Number.NaN, limitAxle: null };
+        template.metrics[0]!.values[i] = Number.NaN;
+      }
+
+      await registerPooledSweepResult(h.client, sweepReq, template);
+      const applyAck = await h.client.applySweepCell({
+        runId: sweepReq.runId,
+        cellIndex: 0,
+        expected: {
+          revisions: cfgAck.revisions,
+          physicsConfigHash: cfgAck.physicsConfigHash,
+        },
+      });
+      expect(applyAck.staticFeatures).toBeDefined();
+      validateStaticFeatures(applyAck.staticFeatures!);
+      expect(applyAck.staticFeatures!.frequencies.heave)
+        .not.toBe(cfgAck.staticFeatures.frequencies.heave);
+      expect(applyAck.metrics).toEqual([words[4]!]);
     } finally {
       await h.cleanup();
     }

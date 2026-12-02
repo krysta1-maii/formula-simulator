@@ -1,4 +1,3 @@
-import { asProtocolException, type SweepRequestV1, type SweepResultV1 } from '@fs01/protocol';
 import { createWasmPhysicsAdapter, setPrecompiledWasmModule } from '../wasm/adapter';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../worker-runtime';
 
@@ -25,37 +24,11 @@ const adapter = createWasmPhysicsAdapter();
 const runtime = new PhysicsWorkerRuntime(host, adapter);
 
 nativeHost.onmessage = (event: MessageEvent) => {
-  const data = event.data as {
-    __fs01WasmModule?: unknown;
-    __fs01RegisterSweepResult?: {
-      id: number;
-      request: SweepRequestV1;
-      result: SweepResultV1;
-    };
-  } | null;
-  if (data && typeof data === 'object') {
-    if ('__fs01WasmModule' in data && data.__fs01WasmModule instanceof WebAssembly.Module) {
-      setPrecompiledWasmModule(data.__fs01WasmModule);
-      return;
-    }
-    if ('__fs01RegisterSweepResult' in data && data.__fs01RegisterSweepResult) {
-      const { id, request, result } = data.__fs01RegisterSweepResult;
-      try {
-        adapter.registerSweepResult(request, result);
-        nativeHost.postMessage({ __fs01RegisterSweepResultAck: { id, ok: true } });
-      } catch (error) {
-        const pe = asProtocolException(error, 'E_INTERNAL');
-        nativeHost.postMessage({
-          __fs01RegisterSweepResultAck: {
-            id,
-            ok: false,
-            code: pe.code,
-            message: pe.message,
-          },
-        });
-      }
-      return;
-    }
+  const data = event.data as { __fs01WasmModule?: unknown } | null;
+  if (data && typeof data === 'object'
+      && '__fs01WasmModule' in data && data.__fs01WasmModule instanceof WebAssembly.Module) {
+    setPrecompiledWasmModule(data.__fs01WasmModule);
+    return;
   }
   runtimeHandler?.(event);
 };

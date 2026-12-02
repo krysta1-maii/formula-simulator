@@ -92,6 +92,23 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
     expect(resetBatch!.sampleCount).toBe(2);
   });
 
+  it('counts overwritten existing samples when an over-capacity batch arrives (R4-F31)', () => {
+    const ring = new TelemetrySampleRing(4);
+    ring.pushBuffer(makeTelemetrySampleWords(3, 1), HASH_A, false);
+    expect(ring.pendingCount).toBe(3);
+    expect(ring.droppedCount).toBe(0);
+
+    // Pushing 6 samples into capacity 4 drops all 3 existing + (6 - 4) = 5 total dropped.
+    ring.pushBuffer(makeTelemetrySampleWords(6, 4), HASH_A, false);
+    expect(ring.pendingCount).toBe(4);
+    expect(ring.droppedCount).toBe(5);
+    const drained = ring.drain();
+    expect(drained).not.toBeNull();
+    expect(drained!.droppedCount).toBe(5);
+    expect(drained!.sampleCount).toBe(4);
+    expect([0, 1, 2, 3].map((i) => drained!.words[i * TELEMETRY_SAMPLE_WORD_COUNT])).toEqual([6, 7, 8, 9]);
+  });
+
   it('detects raw FS01RPL5 vs deterministic gzip replay containers unambiguously', () => {
     const raw = new Uint8Array([...FS01_REPLAY_MAGIC_BYTES, 0xa0]);
     const gzip = new Uint8Array([...GZIP_MAGIC_BYTES, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]);

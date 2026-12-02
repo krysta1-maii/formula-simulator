@@ -363,17 +363,19 @@ fn missing_recorder_err() -> ApiError {
 }
 
 struct SampleRing {
-    data: Vec<f64>,
+    data: Box<[f64]>,
     head: usize,
     count: usize,
+    dropped: u64,
 }
 
 impl SampleRing {
     fn new() -> Self {
         Self {
-            data: Vec::new(),
+            data: vec![0.0; REPLAY_CAPACITY * TELEMETRY_SAMPLE_SCALAR_COUNT].into_boxed_slice(),
             head: 0,
             count: 0,
+            dropped: 0,
         }
     }
 
@@ -381,30 +383,33 @@ impl SampleRing {
         self.count
     }
 
+    #[cfg(test)]
+    fn capacity_samples(&self) -> usize {
+        self.data.len() / TELEMETRY_SAMPLE_SCALAR_COUNT
+    }
+
+    #[cfg(test)]
+    fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
     fn clear(&mut self) {
-        self.data.clear();
         self.head = 0;
         self.count = 0;
+        self.dropped = 0;
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn push(&mut self, rec: &[f64; TELEMETRY_SAMPLE_SCALAR_COUNT]) {
         const S: usize = TELEMETRY_SAMPLE_SCALAR_COUNT;
         if self.count < REPLAY_CAPACITY {
-            let cap_slots = self.data.len() / S;
-            if cap_slots < REPLAY_CAPACITY && self.head == 0 {
-                self.data.extend_from_slice(rec);
-            } else {
-                let tail = (self.head + self.count) % REPLAY_CAPACITY;
-                if self.data.len() < REPLAY_CAPACITY * S {
-                    self.data.resize(REPLAY_CAPACITY * S, 0.0);
-                }
-                self.data[tail * S..(tail + 1) * S].copy_from_slice(rec);
-            }
+            let tail = (self.head + self.count) % REPLAY_CAPACITY;
+            self.data[tail * S..(tail + 1) * S].copy_from_slice(rec);
             self.count += 1;
         } else {
             self.data[self.head * S..(self.head + 1) * S].copy_from_slice(rec);
             self.head = (self.head + 1) % REPLAY_CAPACITY;
+            self.dropped = self.dropped.saturating_add(1);
         }
     }
 
@@ -416,20 +421,33 @@ impl SampleRing {
         if n == 0 {
             return 0;
         }
-        let slots = self.data.len() / S;
         for i in 0..n {
-            let idx = (self.head + i) % slots;
+            let idx = (self.head + i) % REPLAY_CAPACITY;
             out[i * S..(i + 1) * S].copy_from_slice(&self.data[idx * S..(idx + 1) * S]);
         }
         self.count -= n;
         if self.count == 0 {
             self.head = 0;
-            self.data.clear();
+            self.dropped = 0;
         } else {
-            self.head = (self.head + n) % slots;
+            self.head = (self.head + n) % REPLAY_CAPACITY;
         }
         n
     }
+}
+
+fn advance_frame_seq(frame_seq: &mut u64) -> ApiResult<u64> {
+    let next = frame_seq
+        .checked_add(1)
+        .ok_or_else(|| ApiError::new("E_SESSION_EXPIRED", "frame sequence overflow"))?;
+    if next >= MAX_SAFE_INTEGER {
+        return Err(ApiError::new(
+            "E_SESSION_EXPIRED",
+            "start a new session before frameSeq reaches 2^53-1",
+        ));
+    }
+    *frame_seq = next;
+    Ok(next)
 }
 
 pub struct SimInstance {
@@ -454,6 +472,8 @@ pub struct SimInstance {
     frame_core: [f64; CORE_FRAME_SCALAR_COUNT],
     frame_ext: [f64; EXTENSION_FRAME_SCALAR_COUNT],
     last_evaluation: Box<Evaluation>,
+    step_evaluation: Box<Evaluation>,
+    sample_evaluation: Box<Evaluation>,
     pending_samples: SampleRing,
     next_sample_seq: u64,
     replay: Option<ReplayState>,
@@ -531,6 +551,8 @@ impl SimInstance {
             frame_core,
             frame_ext,
             last_evaluation,
+            step_evaluation: new_boxed_eval(),
+            sample_evaluation: new_boxed_eval(),
             pending_samples,
             next_sample_seq: 2,
             replay: None,
@@ -601,11 +623,11 @@ impl SimInstance {
         }
     }
 
-    fn push_telemetry_sample(&mut self, eval: &Evaluation) {
+    fn push_last_telemetry_sample(&mut self) {
         let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
         telemetry::write_telemetry_sample_into(
             &self.sim,
-            eval,
+            &self.last_evaluation,
             self.next_sample_seq,
             self.segment,
             &mut rec,
@@ -631,13 +653,13 @@ impl SimInstance {
         Ok(self.pending_samples.drain_into(out) as u32)
     }
 
-    fn step_fixed_into(&mut self, dt: f64, out: &mut Evaluation) -> ApiResult<()> {
+    fn step_fixed(&mut self, dt: f64) -> ApiResult<()> {
         if let Some(recorder) = self.recorder.as_mut() {
-            recorder.step_into(&mut self.sim, dt, out)?;
+            recorder.step_into(&mut self.sim, dt, &mut self.step_evaluation)?;
             self.sync_timeline_from_recorder();
         } else {
             let reset_count = self.sim.scheduler.reset_count;
-            self.sim.step_into(dt, out);
+            self.sim.step_into(dt, &mut self.step_evaluation);
             if self.sim.scheduler.reset_count > reset_count {
                 self.segment = self
                     .segment
@@ -657,26 +679,23 @@ impl SimInstance {
             }
         }
         if self.sim.step_count % self.sample_stride == 0 {
-            let mut sample_eval = Box::new(Evaluation::default());
-            self.sim.capture_committed_into(&mut sample_eval);
-            self.push_telemetry_sample(&sample_eval);
+            self.sim.capture_committed_into(&mut self.sample_evaluation);
+            let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+            telemetry::write_telemetry_sample_into(
+                &self.sim,
+                &self.sample_evaluation,
+                self.next_sample_seq,
+                self.segment,
+                &mut rec,
+            );
+            self.next_sample_seq = self.next_sample_seq.wrapping_add(1).max(1);
+            self.pending_samples.push(&rec);
         }
         Ok(())
     }
 
     fn next_frame_seq(&mut self) -> ApiResult<u64> {
-        let next = self
-            .frame_seq
-            .checked_add(1)
-            .ok_or_else(|| ApiError::new("E_SESSION_EXPIRED", "frame sequence overflow"))?;
-        if next >= MAX_SAFE_INTEGER {
-            return Err(ApiError::new(
-                "E_SESSION_EXPIRED",
-                "start a new session before frameSeq reaches 2^53-1",
-            ));
-        }
-        self.frame_seq = next;
-        Ok(next)
+        advance_frame_seq(&mut self.frame_seq)
     }
 
     fn publish_current(&mut self) -> ApiResult<()> {
@@ -730,9 +749,7 @@ impl SimInstance {
     }
 
     fn capture_and_publish(&mut self) -> ApiResult<()> {
-        let mut eval_box = new_boxed_eval();
-        self.sim.capture_committed_into(&mut eval_box);
-        self.last_evaluation = eval_box;
+        self.sim.capture_committed_into(&mut self.last_evaluation);
         self.publish_current()
     }
 
@@ -911,8 +928,7 @@ impl SimInstance {
             self.capture_and_publish()?;
             self.pending_samples.clear();
             self.next_sample_seq = 1;
-            let init_eval = *self.last_evaluation;
-            self.push_telemetry_sample(&init_eval);
+            self.push_last_telemetry_sample();
         }
         self.config = next_config;
         let mut w = JsonWriter::with_capacity(4096);
@@ -988,11 +1004,10 @@ impl SimInstance {
         self.ensure_steppable()?;
         let dt = 1.0 / f64::from(self.step_hz);
         if substeps > 0 {
-            let mut eval_box = new_boxed_eval();
             for _ in 0..substeps {
-                self.step_fixed_into(dt, &mut eval_box)?;
+                self.step_fixed(dt)?;
             }
-            self.last_evaluation = eval_box;
+            core::mem::swap(&mut self.last_evaluation, &mut self.step_evaluation);
             self.config.input = self.current_input;
             self.publish_current()?;
         }
@@ -1023,9 +1038,8 @@ impl SimInstance {
         }
         let dt = 1.0 / f64::from(self.step_hz);
         let mut steps = 0_usize;
-        let mut eval_box = new_boxed_eval();
         while self.sim.scheduler.accumulator >= dt && steps < SIM_MAX_SUBSTEPS {
-            self.step_fixed_into(dt, &mut eval_box)?;
+            self.step_fixed(dt)?;
             self.sim.scheduler.accumulator -= dt;
             steps += 1;
         }
@@ -1047,7 +1061,7 @@ impl SimInstance {
             self.sim.scheduler.time_scale = 1.0;
         }
         if steps > 0 {
-            self.last_evaluation = eval_box;
+            core::mem::swap(&mut self.last_evaluation, &mut self.step_evaluation);
             self.config.input = self.current_input;
             self.publish_current()?;
         }
@@ -1092,8 +1106,7 @@ impl SimInstance {
             self.excitation_input = self.initial_excitation_input.clone();
         }
         self.capture_and_publish()?;
-        let reset_eval = *self.last_evaluation;
-        self.push_telemetry_sample(&reset_eval);
+        self.push_last_telemetry_sample();
         let mut w = JsonWriter::with_capacity(512);
         w.begin_obj();
         self.write_command_ack_prefix(&mut w, if full { "reset" } else { "resetDynamics" });
@@ -1746,6 +1759,7 @@ impl SimInstance {
             ));
         }
         let before = Box::new(self.capture_snapshot_state()?);
+        let frame_seq = advance_frame_seq(&mut self.frame_seq)?;
         let live_was_running = self.sim.scheduler.running;
         let live_time = before.t;
         self.sim.scheduler.running = false;
@@ -1759,7 +1773,6 @@ impl SimInstance {
         let live_evaluation = *self.last_evaluation;
         file.scratch_sim.capture_committed_into(&mut self.last_evaluation);
 
-        let frame_seq = self.next_frame_seq()?;
         write_frame_words_into(
             &file.scratch_sim,
             &self.last_evaluation,
@@ -1810,31 +1823,39 @@ impl SimInstance {
             }
             replay_session_id = opt_str(obj, "replaySessionId")?;
         }
-        if source_kind == "active-replay" {
-            let state = self
-                .replay
-                .as_ref()
-                .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
-            if let Some(id) = replay_session_id {
-                if state.replay_session_id != id {
-                    return Err(ApiError::new(
-                        "E_NOT_READY",
-                        "replaySessionId does not match the active session",
-                    ));
+        match source_kind {
+            "active-replay" => {
+                let state = self
+                    .replay
+                    .as_ref()
+                    .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
+                if let Some(id) = replay_session_id {
+                    if state.replay_session_id != id {
+                        return Err(ApiError::new(
+                            "E_NOT_READY",
+                            "replaySessionId does not match the active session",
+                        ));
+                    }
+                }
+                if let ReplaySource::ExternalFile { file, .. } = &state.backend {
+                    return replay_codec::encode_replay_samples(
+                        &file.config,
+                        file.identity,
+                        &file.initial_input,
+                        &file.input_events,
+                        file.initial_trim.as_ref(),
+                        file.samples.len(),
+                        &|i| file.samples.get(i),
+                        app_version,
+                        created_at,
+                    );
                 }
             }
-            if let ReplaySource::ExternalFile { file, .. } = &state.backend {
-                return replay_codec::encode_replay_samples(
-                    &file.config,
-                    file.identity,
-                    &file.initial_input,
-                    &file.input_events,
-                    None,
-                    file.samples.len(),
-                    &|i| file.samples.get(i),
-                    app_version,
-                    created_at,
-                );
+            "live-ring" => {}
+            _ => {
+                return Err(ApiError::bad_config(
+                    "exportReplay source must be 'live-ring' or 'active-replay'",
+                ));
             }
         }
         let recorder = self.recorder.as_ref().ok_or_else(|| {
@@ -1855,6 +1876,16 @@ impl SimInstance {
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn replay_sample_count(&self, replay_session_id: &str) -> ApiResult<u32> {
+        if replay_session_id.is_empty() {
+            return Ok(self
+                .recorder
+                .as_ref()
+                .ok_or_else(|| {
+                    ApiError::new("E_UNSUPPORTED", "recordReplay=false disables the live ring")
+                })?
+                .ring
+                .len() as u32);
+        }
         let state = self.replay_state(replay_session_id)?;
         let len = match &state.backend {
             ReplaySource::LiveRing { .. } => {
@@ -1913,55 +1944,72 @@ impl SimInstance {
             Ok(exc_dur)
         }
 
-        let state = self
-            .replay
-            .as_mut()
-            .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
-        if state.replay_session_id != replay_session_id {
-            return Err(ApiError::new(
-                "E_NOT_READY",
-                "replaySessionId does not match the active session",
-            ));
-        }
-        let (step_hz, sample_count, phys_hash, exp_hash, initial_input, input_events_slice, exc_dur) =
-            match &mut state.backend {
-                ReplaySource::LiveRing { .. } => {
-                    let recorder = self.recorder.as_ref().ok_or_else(missing_recorder_err)?;
-                    let count = recorder.ring.len();
-                    let mut scratch = new_boxed_sim(self.config.to_flat_v08());
-                    let exc_dur = pack_series(&mut scratch, count, &|i| recorder.ring.get(i), out_words)?
-                        .or_else(|| recorder.initial_input.excitation.map(|e| e.duration));
-                    (
-                        recorder.identity.step_hz,
-                        count,
-                        recorder.identity.physics_config_hash,
-                        recorder.identity.experiment_config_hash,
-                        recorder.initial_input,
-                        recorder.input_events.as_slice(),
-                        exc_dur,
-                    )
-                }
-                ReplaySource::ExternalFile { file, .. } => {
-                    let count = file.samples.len();
-                    let exc_dur =
-                        pack_series(&mut file.scratch_sim, count, &|i| file.samples.get(i), out_words)?
-                            .or_else(|| file.initial_input.excitation.map(|e| e.duration));
-                    (
-                        file.identity.step_hz,
-                        count,
-                        file.identity.physics_config_hash,
-                        file.identity.experiment_config_hash,
-                        file.initial_input,
-                        file.input_events.as_slice(),
-                        exc_dur,
-                    )
-                }
+        let (session_id_out, source_out, step_hz, sample_count, phys_hash, exp_hash, initial_input, input_events_slice, exc_dur) =
+            if replay_session_id.is_empty()
+                || matches!(
+                    self.replay_state(replay_session_id)?.backend,
+                    ReplaySource::LiveRing { .. }
+                )
+            {
+                let (sid, src) = if replay_session_id.is_empty() {
+                    ("live-ring", "live-ring")
+                } else {
+                    let st = self.replay_state(replay_session_id)?;
+                    (st.replay_session_id.as_str(), st.source.as_str())
+                };
+                let recorder = self.recorder.as_ref().ok_or_else(|| {
+                    if replay_session_id.is_empty() {
+                        ApiError::new("E_UNSUPPORTED", "recordReplay=false disables the live ring")
+                    } else {
+                        missing_recorder_err()
+                    }
+                })?;
+                let count = recorder.ring.len();
+                let mut scratch = new_boxed_sim(self.config.to_flat_v08());
+                let exc_dur = pack_series(&mut scratch, count, &|i| recorder.ring.get(i), out_words)?
+                    .or_else(|| recorder.initial_input.excitation.map(|e| e.duration));
+                (
+                    sid,
+                    src,
+                    recorder.identity.step_hz,
+                    count,
+                    recorder.identity.physics_config_hash,
+                    recorder.identity.experiment_config_hash,
+                    recorder.initial_input,
+                    recorder.input_events.as_slice(),
+                    exc_dur,
+                )
+            } else {
+                let state = self
+                    .replay
+                    .as_mut()
+                    .ok_or_else(|| ApiError::new("E_NOT_READY", "no replay session is open"))?;
+                let sid = state.replay_session_id.as_str();
+                let src = state.source.as_str();
+                let ReplaySource::ExternalFile { file, .. } = &mut state.backend else {
+                    return Err(ApiError::new("E_INTERNAL", "expected external replay"));
+                };
+                let count = file.samples.len();
+                let exc_dur =
+                    pack_series(&mut file.scratch_sim, count, &|i| file.samples.get(i), out_words)?
+                        .or_else(|| file.initial_input.excitation.map(|e| e.duration));
+                (
+                    sid,
+                    src,
+                    file.identity.step_hz,
+                    count,
+                    file.identity.physics_config_hash,
+                    file.identity.experiment_config_hash,
+                    file.initial_input,
+                    file.input_events.as_slice(),
+                    exc_dur,
+                )
             };
         let summary = telemetry::compute_maneuver_summary(out_words, exc_dur);
         let mut w = JsonWriter::with_capacity(2048);
         w.begin_obj();
-        w.field_str("replaySessionId", &state.replay_session_id);
-        w.field_str("source", &state.source);
+        w.field_str("replaySessionId", session_id_out);
+        w.field_str("source", source_out);
         w.fields_u64(
             "stepHz,sampleHz,sampleCount,stride",
             &[
@@ -1988,7 +2036,6 @@ impl SimInstance {
     #[inline(never)]
     pub fn seek_replay(&mut self, replay_session_id: &str, sample_index: u32) -> ApiResult<String> {
         let index = sample_index as usize;
-        let frame_seq = self.next_frame_seq()?;
         let state = self
             .replay
             .as_mut()
@@ -2005,6 +2052,7 @@ impl SimInstance {
                     self.recorder.as_ref().ok_or_else(missing_recorder_err)?,
                     index,
                 )?;
+                let frame_seq = advance_frame_seq(&mut self.frame_seq)?;
                 state.sample_index = index;
                 *self.last_evaluation = scratch.evaluation;
                 write_frame_words_into(
@@ -2023,11 +2071,11 @@ impl SimInstance {
                     .get(index)
                     .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "replay cursor is out of range"))?;
                 let snap = sample.snapshot;
+                let frame_seq = advance_frame_seq(&mut self.frame_seq)?;
                 snap.restore_fields_into(&mut file.scratch_sim);
                 file.scratch_sim.scheduler.running = false;
-                let evaluation = file.scratch_sim.capture_committed();
+                file.scratch_sim.capture_committed_into(&mut self.last_evaluation);
                 state.sample_index = index;
-                *self.last_evaluation = evaluation;
                 write_frame_words_into(
                     &file.scratch_sim,
                     &self.last_evaluation,
@@ -2079,7 +2127,6 @@ impl SimInstance {
             Some(ReplaySource::LiveRing { .. })
         );
         if is_live {
-            let frame_seq = self.next_frame_seq()?;
             let state = self
                 .replay
                 .as_mut()
@@ -2091,6 +2138,7 @@ impl SimInstance {
                 } else {
                     session.step_backward(recorder)?
                 };
+                let frame_seq = advance_frame_seq(&mut self.frame_seq)?;
                 state.sample_index = target;
                 *self.last_evaluation = scratch.evaluation;
                 write_frame_words_into(
@@ -2607,5 +2655,112 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(err.code, "E_REPLAY_INCOMPATIBLE");
+    }
+
+    #[test]
+    fn failed_replay_seek_and_step_never_leak_frame_seq() {
+        let mut inst = SimInstance::from_json_with_replay("{}", 500, 0, true).unwrap();
+        inst.step(20).unwrap();
+        // Force a reset so segment 0 -> segment 1 boundary exists inside the live ring.
+        inst.reset().unwrap();
+        inst.step(10).unwrap();
+
+        // Failing seek without an active replay session must not increment frame_seq.
+        let seq_before_open = inst.frame_seq;
+        assert_eq!(inst.seek_replay("missing", 0).unwrap_err().code, "E_NOT_READY");
+        assert_eq!(inst.frame_seq, seq_before_open);
+
+        let opened: Value = serde_json::from_str(
+            &inst
+                .open_replay(
+                    r#"{"source":"live-ring","sessionId":"s1","replaySessionId":"r1","initialSampleIndex":null}"#,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let last_idx = opened["sampleIndex"].as_u64().unwrap() as u32;
+        let seq_after_open = inst.frame_seq;
+        assert_eq!(seq_after_open, seq_before_open + 1);
+
+        // Wrong replaySessionId -> E_NOT_READY, frame_seq untouched.
+        assert_eq!(inst.seek_replay("wrong-id", 0).unwrap_err().code, "E_NOT_READY");
+        assert_eq!(inst.frame_seq, seq_after_open);
+
+        // Out-of-bounds seek -> E_BAD_SEQUENCE, frame_seq untouched.
+        assert_eq!(inst.seek_replay("r1", 99_999).unwrap_err().code, "E_BAD_SEQUENCE");
+        assert_eq!(inst.frame_seq, seq_after_open);
+
+        // step_forward past the end of LiveRing -> E_BAD_SEQUENCE, frame_seq untouched.
+        assert_eq!(inst.step_forward("r1").unwrap_err().code, "E_BAD_SEQUENCE");
+        assert_eq!(inst.frame_seq, seq_after_open);
+
+        // Seek to start of segment 1 and attempt step_backward across segment boundary -> E_BAD_SEQUENCE, frame_seq untouched.
+        let seg1_start = last_idx - 2;
+        inst.seek_replay("r1", seg1_start).unwrap();
+        let seq_at_seg1 = inst.frame_seq;
+        assert_eq!(seq_at_seg1, seq_after_open + 1);
+        assert_eq!(inst.step_backward("r1").unwrap_err().code, "E_BAD_SEQUENCE");
+        assert_eq!(inst.frame_seq, seq_at_seg1);
+
+        // Seek to 0 and attempt step_backward -> E_BAD_SEQUENCE, frame_seq untouched.
+        inst.seek_replay("r1", 0).unwrap();
+        let seq_at_zero = inst.frame_seq;
+        assert_eq!(seq_at_zero, seq_at_seg1 + 1);
+        assert_eq!(inst.step_backward("r1").unwrap_err().code, "E_BAD_SEQUENCE");
+        assert_eq!(inst.frame_seq, seq_at_zero);
+
+        // Closing replay must publish exact contiguous next frame_seq (+1).
+        let closed: Value = serde_json::from_str(&inst.close_replay("r1").unwrap()).unwrap();
+        assert_eq!(closed["bitwiseIdentical"], true);
+        assert_eq!(inst.frame_seq, seq_at_zero + 1);
+        assert_eq!(inst.frame_core()[0], (seq_at_zero + 1) as f64);
+    }
+
+    #[test]
+    fn sample_ring_preallocated_tracks_dropped_and_direct_live_csv_works_during_file_replay() {
+        let mut ring = SampleRing::new();
+        assert_eq!(ring.capacity_samples(), REPLAY_CAPACITY);
+        let rec = [1.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+        for _ in 0..(REPLAY_CAPACITY + 7) {
+            ring.push(&rec);
+        }
+        assert_eq!(ring.len(), REPLAY_CAPACITY);
+        assert_eq!(ring.dropped(), 7);
+        let mut drained = vec![0.0_f64; REPLAY_CAPACITY * TELEMETRY_SAMPLE_SCALAR_COUNT];
+        assert_eq!(ring.drain_into(&mut drained), REPLAY_CAPACITY);
+        assert_eq!(ring.len(), 0);
+        assert_eq!(ring.dropped(), 0);
+        assert_eq!(ring.capacity_samples(), REPLAY_CAPACITY);
+
+        // Verify direct live-ring read works even while an external replay is open,
+        // and unknown export_replay source is rejected.
+        let mut src = SimInstance::from_json_with_replay("{}", 500, 0, true).unwrap();
+        src.step(15).unwrap();
+        let cbor = src.export_replay(None).unwrap();
+        assert_eq!(
+            src.export_replay(Some(r#"{"source":"bogus"}"#))
+                .unwrap_err()
+                .code,
+            "E_BAD_CONFIG"
+        );
+
+        let mut host = SimInstance::from_json_with_replay(r#"{"setup":{"fuelMass":40.0}}"#, 500, 1, true).unwrap();
+        host.step(10).unwrap();
+        let live_count = host.live_sample_count() as usize;
+        let seq_before = host.frame_seq;
+        host.open_replay_bytes(
+            r#"{"source":"fs01replay","sessionId":"h","replaySessionId":"ext-1","initialSampleIndex":null}"#,
+            &cbor,
+        )
+        .unwrap();
+        assert_eq!(host.frame_seq, seq_before + 1);
+
+        let mut words = vec![0.0_f64; live_count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+        let meta: Value = serde_json::from_str(&host.read_replay_series("", &mut words).unwrap()).unwrap();
+        assert_eq!(meta["source"], "live-ring");
+        assert_eq!(meta["sampleCount"], live_count);
+        // Direct read must NOT mutate frame_seq or close active external replay.
+        assert_eq!(host.frame_seq, seq_before + 1);
+        host.close_replay("ext-1").unwrap();
     }
 }

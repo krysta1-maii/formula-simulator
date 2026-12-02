@@ -117,7 +117,7 @@ case "${mode}" in
       exit 2
     fi
     raw_bytes="$(wc -c < "${out_dir}/fs01_wasm_bg.wasm")"
-    gzip_bytes="$(gzip -c "${out_dir}/fs01_wasm_bg.wasm" | wc -c)"
+    gzip_bytes="$(gzip -9 -cn < "${out_dir}/fs01_wasm_bg.wasm" | wc -c)"
     if (( gzip_bytes <= 147456 )); then
       printf 'WASM_SIZE {"targetMet":true,"rawBytes":%s,"gzipBytes":%s,"limitBytes":147456}\n' \
         "${raw_bytes}" "${gzip_bytes}"

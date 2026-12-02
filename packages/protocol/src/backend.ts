@@ -138,6 +138,18 @@ export interface InputAck extends CommandAck {
   experimentConfigHash: Sha256Hex;
 }
 
+export interface SweepApplyAck extends CommandAck {
+  command: 'sweepApply';
+  cellIndex?: number;
+  metrics?: number[];
+  trim?: SweepResultV1['cellTrim'][number];
+  totalSteps?: number;
+  activeSteps?: number;
+  tailSteps?: number;
+  sampleCount?: number;
+  staticFeatures?: StaticFeatures;
+}
+
 export interface FrameView {
   readonly transport: TransportMode;
   readonly frameSeq: number;

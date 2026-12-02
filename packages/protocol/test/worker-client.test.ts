@@ -20,6 +20,7 @@ class ProtocolMockWorker implements WorkerEndpoint {
   terminated = false;
   holdControl = false;
   staleConfigure = false;
+  replayClosePayload: { revisions: RevisionToken; running: boolean } | null = null;
   revisions: RevisionToken = { geometryRevision: 0, setupRevision: 0 };
   sweepStart: WorkerRequest | null = null;
   private eventSeq = 0;
@@ -60,7 +61,18 @@ class ProtocolMockWorker implements WorkerEndpoint {
       case 'replayOpen': case 'replaySeek':
         this.emit('replayOpened', request.requestId, makeReplayInfo());
         break;
-      case 'replayClose': this.emit('replayClosed', request.requestId, null); break;
+      case 'replayClose':
+        this.emit('replayClosed', request.requestId, this.replayClosePayload);
+        break;
+      case 'sweepRegisterResult':
+        this.emit('sweepResultRegistered', request.requestId, null);
+        break;
+      case 'sweepApply':
+        this.emit('ack', request.requestId, {
+          ...makeAck(request.requestId!, 'sweepApply', { geometryRevision: 1, setupRevision: 2 }),
+          staticFeatures: makeStaticFeatures(),
+        });
+        break;
       case 'replayExport': {
         const opts = (request.payload as { format?: 'fs01replay' | 'csv'; compression?: 'none' | 'gzip' }) ?? {};
         const format = opts.format ?? 'fs01replay';
@@ -386,5 +398,60 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
 
       await client.dispose();
     }
+  });
+
+  it('restores revisions and running state on replayClosed and registers sweeps via protocol (R4-F07/F14/F22/F30)', async () => {
+    const worker = new ProtocolMockWorker();
+    const client = new PhysicsWorkerClient(worker);
+    await client.init(makeInit({
+      mode: 'transferable',
+      core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
+      extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
+    }));
+    expect(client.isRunning).toBe(true);
+
+    // Pause -> openReplay -> closeReplay restores paused state and live revisions
+    await client.control('pause');
+    expect(client.isRunning).toBe(false);
+    worker.replayClosePayload = {
+      revisions: { geometryRevision: 7, setupRevision: 11 },
+      running: false,
+    };
+    const opened = await client.openReplay({ source: 'live-ring', initialSampleIndex: null });
+    expect(client.isRunning).toBe(false);
+    await client.closeReplay(opened.replaySessionId);
+    expect(client.revisions).toEqual({ geometryRevision: 7, setupRevision: 11 });
+    expect(client.isRunning).toBe(false);
+
+    // Play -> openReplay -> closeReplay restores running=true
+    await client.control('play');
+    expect(client.isRunning).toBe(true);
+    worker.replayClosePayload = {
+      revisions: { geometryRevision: 7, setupRevision: 12 },
+      running: true,
+    };
+    const opened2 = await client.openReplay({ source: 'live-ring', initialSampleIndex: null });
+    expect(client.isRunning).toBe(false);
+    await client.closeReplay(opened2.replaySessionId);
+    expect(client.revisions).toEqual({ geometryRevision: 7, setupRevision: 12 });
+    expect(client.isRunning).toBe(true);
+
+    // Formal sweepRegisterResult bypasses response cache and sweepApply returns staticFeatures
+    const cachedBefore = client.cachedResponseCount;
+    const sweepReq = makeSweepRequest();
+    const sweepRes = makeSweepResult('completed');
+    await client.registerSweepResult(sweepReq, sweepRes);
+    expect(client.cachedResponseCount).toBe(cachedBefore);
+    expect(worker.requests.some((r) => r.type === 'sweepRegisterResult')).toBe(true);
+
+    const applyAck = await client.applySweepCell({
+      runId: sweepReq.runId,
+      cellIndex: 0,
+      expected: { revisions: client.revisions, physicsConfigHash: HASH_A },
+    });
+    expect(applyAck.staticFeatures).toBeDefined();
+    expect(applyAck.staticFeatures!.levelLoads).toHaveLength(4);
+
+    await client.dispose();
   });
 });
