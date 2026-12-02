@@ -516,7 +516,9 @@ impl ReplaySnapshot {
         identity: ExperimentIdentity,
         revisions: RevisionToken,
     ) -> Result<Self, ReplayError> {
-        let evaluation = sim.capture_committed();
+        validate_step_hz(identity.step_hz)?;
+        let mut evaluation = Evaluation::default();
+        sim.capture_committed_with_dt_into(1.0 / Scalar::from(identity.step_hz), &mut evaluation);
         let snapshot = Self {
             source: sim.reference.source,
             identity,
@@ -1554,7 +1556,11 @@ impl ReplaySession {
         }
         let mut sim = sample.snapshot.restore_scratch()?;
         sim.scheduler.running = false;
-        let evaluation = sim.capture_committed();
+        let mut evaluation = Evaluation::default();
+        sim.capture_committed_with_dt_into(
+            1.0 / Scalar::from(sample.snapshot.identity.step_hz),
+            &mut evaluation,
+        );
         self.cursor = Some(index);
         Ok(ReplayScratch {
             snapshot: sample.snapshot,

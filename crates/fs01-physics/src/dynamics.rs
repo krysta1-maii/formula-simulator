@@ -2864,12 +2864,17 @@ impl Sim {
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
-    pub fn capture_committed_into(&mut self, out: &mut Evaluation) {
+    pub fn capture_committed_with_dt_into(&mut self, dt: Scalar, out: &mut Evaluation) {
         let seeds = self.corner_seed;
         let ratios = self.corner_ratio;
-        evaluate_sim_into(self, SIM_DT, true, out);
+        evaluate_sim_into(self, dt, true, out);
         self.corner_seed = seeds;
         self.corner_ratio = ratios;
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn capture_committed_into(&mut self, out: &mut Evaluation) {
+        self.capture_committed_with_dt_into(SIM_DT, out);
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -2973,6 +2978,52 @@ mod dynamics_tests {
         assert_eq!(
             sim.thermal.temperature_c,
             [driveline::BRAKE_DISC_AMBIENT_C; 4]
+        );
+    }
+
+    #[test]
+    fn capture_committed_with_dt_respects_dt_and_preserves_solver_history() {
+        let mut source = cruise_source();
+        source.steer = 4.0;
+        source.steer_deg = 4.0;
+        let mut sim = Sim::new(source);
+        // Cruise with steer activates tire relaxation, which depends directly on dt.
+        sim.step_into(1.0 / 1000.0, &mut Evaluation::default());
+
+        let seeds_before = sim.corner_seed;
+        let ratios_before = sim.corner_ratio;
+
+        let mut eval_500 = Evaluation::default();
+        sim.capture_committed_into(&mut eval_500);
+        assert_eq!(sim.corner_seed, seeds_before);
+        assert_eq!(sim.corner_ratio, ratios_before);
+
+        let mut eval_500_explicit = Evaluation::default();
+        sim.capture_committed_with_dt_into(SIM_DT, &mut eval_500_explicit);
+        assert_eq!(eval_500.force.x.to_bits(), eval_500_explicit.force.x.to_bits());
+        assert_eq!(eval_500.force.y.to_bits(), eval_500_explicit.force.y.to_bits());
+        assert_eq!(eval_500.force.z.to_bits(), eval_500_explicit.force.z.to_bits());
+
+        let mut eval_1000 = Evaluation::default();
+        sim.capture_committed_with_dt_into(1.0 / 1000.0, &mut eval_1000);
+        assert_eq!(sim.corner_seed, seeds_before);
+        assert_eq!(sim.corner_ratio, ratios_before);
+
+        let mut eval_2000 = Evaluation::default();
+        sim.capture_committed_with_dt_into(1.0 / 2000.0, &mut eval_2000);
+        assert_eq!(sim.corner_seed, seeds_before);
+        assert_eq!(sim.corner_ratio, ratios_before);
+
+        let mut eval_direct = Evaluation::default();
+        let mut direct_sim = sim.clone();
+        direct_sim.evaluate_into(1.0 / 2000.0, &mut eval_direct);
+        assert_eq!(eval_2000.force.x.to_bits(), eval_direct.force.x.to_bits());
+        assert_eq!(eval_2000.force.y.to_bits(), eval_direct.force.y.to_bits());
+        assert_eq!(eval_2000.force.z.to_bits(), eval_direct.force.z.to_bits());
+        assert_ne!(
+            eval_500.force.z.to_bits(),
+            eval_2000.force.z.to_bits(),
+            "capture_committed_with_dt_into must use the caller dt rather than hardcoded SIM_DT"
         );
     }
 }

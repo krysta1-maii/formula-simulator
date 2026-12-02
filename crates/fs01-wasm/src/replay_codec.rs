@@ -574,6 +574,7 @@ pub fn encode_replay_samples<'a>(
     }
     e.kv_text("physicsConfigHash", phys_hex);
     e.kv_num("sampleHz", 100.0);
+    let dt = 1.0 / f64::from(identity.step_hz);
     e.text("samples");
     e.arr(sample_count);
     for idx in 0..sample_count {
@@ -581,7 +582,7 @@ pub fn encode_replay_samples<'a>(
             return Err(invalid_snap());
         };
         sample.snapshot.restore_fields_into(&mut scratch);
-        scratch.capture_committed_into(&mut eval_box);
+        scratch.capture_committed_with_dt_into(dt, &mut eval_box);
         write_frame_words_into(
             &scratch,
             &eval_box,

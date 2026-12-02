@@ -149,14 +149,6 @@ fn geometry_values(spec: &SpecV3) -> [f64; 6] {
     ]
 }
 
-fn capture_sweep_sample_into(sim: &mut Sim, dt: f64, out: &mut Evaluation) {
-    let seeds = sim.corner_seed;
-    let ratios = sim.corner_ratio;
-    sim.evaluate_into(dt, out);
-    sim.corner_seed = seeds;
-    sim.corner_ratio = ratios;
-}
-
 const CROSS_BACKEND_SWEEP_ABS_TOL: f64 = 1e-6;
 
 #[inline]
@@ -527,7 +519,8 @@ impl SimInstance {
         let config = normalized.config;
         let (identity, recorder_identity, recorder, mut sim) =
             build_experiment_sim(&config, step_hz, seed, RevisionToken::default(), record_replay)?;
-        let last_evaluation = Box::new(sim.capture_committed());
+        let mut last_evaluation = new_boxed_eval();
+        sim.capture_committed_with_dt_into(1.0 / f64::from(step_hz), &mut last_evaluation);
         let mut frame_core = [0.0; CORE_FRAME_SCALAR_COUNT];
         let mut frame_ext = [0.0; EXTENSION_FRAME_SCALAR_COUNT];
         write_frame_words_into(
@@ -669,7 +662,7 @@ impl SimInstance {
         Ok(self.pending_samples.drain_into(out) as u32)
     }
 
-    fn step_fixed(&mut self, dt: f64) -> ApiResult<()> {
+    fn step_fixed(&mut self, dt: f64) -> ApiResult<bool> {
         if let Some(recorder) = self.recorder.as_mut() {
             recorder.step_into(&mut self.sim, dt, &mut self.step_evaluation)?;
             self.sync_timeline_from_recorder();
@@ -694,8 +687,10 @@ impl SimInstance {
                 self.next_input_event_seq()?;
             }
         }
-        if self.sim.step_count % self.sample_stride == 0 {
-            self.sim.capture_committed_into(&mut self.sample_evaluation);
+        let sampled = self.sim.step_count % self.sample_stride == 0;
+        if sampled {
+            self.sim
+                .capture_committed_with_dt_into(dt, &mut self.sample_evaluation);
             let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
             telemetry::write_telemetry_sample_into(
                 &self.sim,
@@ -707,7 +702,16 @@ impl SimInstance {
             self.next_sample_seq = self.next_sample_seq.wrapping_add(1).max(1);
             self.pending_samples.push(&rec);
         }
-        Ok(())
+        Ok(sampled)
+    }
+
+    fn sync_post_step_evaluation(&mut self, dt: f64, sampled_last: bool) {
+        if sampled_last {
+            core::mem::swap(&mut self.last_evaluation, &mut self.sample_evaluation);
+        } else {
+            self.sim
+                .capture_committed_with_dt_into(dt, &mut self.last_evaluation);
+        }
     }
 
     fn next_frame_seq(&mut self) -> ApiResult<u64> {
@@ -765,7 +769,9 @@ impl SimInstance {
     }
 
     fn capture_and_publish(&mut self) -> ApiResult<()> {
-        self.sim.capture_committed_into(&mut self.last_evaluation);
+        let dt = 1.0 / f64::from(self.step_hz);
+        self.sim
+            .capture_committed_with_dt_into(dt, &mut self.last_evaluation);
         self.publish_current()
     }
 
@@ -1019,15 +1025,23 @@ impl SimInstance {
         self.ensure_live()?;
         self.ensure_steppable()?;
         let dt = 1.0 / f64::from(self.step_hz);
+        let mut executed = 0_u32;
         if substeps > 0 {
+            let mut sampled_last = false;
             for _ in 0..substeps {
-                self.step_fixed(dt)?;
+                sampled_last = self.step_fixed(dt)?;
+                executed += 1;
+                if self.sim.solver_failed || !self.sim.flags.finite {
+                    break;
+                }
             }
-            core::mem::swap(&mut self.last_evaluation, &mut self.step_evaluation);
-            self.config.input = self.current_input;
-            self.publish_current()?;
+            if executed > 0 {
+                self.sync_post_step_evaluation(dt, sampled_last);
+                self.config.input = self.current_input;
+                self.publish_current()?;
+            }
         }
-        Ok(substeps)
+        Ok(executed)
     }
 
     /// Converts wall-clock time to bounded fixed steps, executes them, and
@@ -1054,10 +1068,14 @@ impl SimInstance {
         }
         let dt = 1.0 / f64::from(self.step_hz);
         let mut steps = 0_usize;
+        let mut sampled_last = false;
         while self.sim.scheduler.accumulator >= dt && steps < SIM_MAX_SUBSTEPS {
-            self.step_fixed(dt)?;
+            sampled_last = self.step_fixed(dt)?;
             self.sim.scheduler.accumulator -= dt;
             steps += 1;
+            if self.sim.solver_failed || !self.sim.flags.finite {
+                break;
+            }
         }
         self.sim.scheduler.last_substeps = steps;
         self.sim.scheduler.last_frame_dt = wall;
@@ -1077,7 +1095,7 @@ impl SimInstance {
             self.sim.scheduler.time_scale = 1.0;
         }
         if steps > 0 {
-            core::mem::swap(&mut self.last_evaluation, &mut self.step_evaluation);
+            self.sync_post_step_evaluation(dt, sampled_last);
             self.config.input = self.current_input;
             self.publish_current()?;
         }
@@ -1477,7 +1495,7 @@ impl SimInstance {
         next_sim.apply_input(request.base.input);
 
         let mut eval_box = new_boxed_eval();
-        next_sim.capture_committed_into(&mut eval_box);
+        next_sim.capture_committed_with_dt_into(grid_dt, &mut eval_box);
         let mut next_pending = SampleRing::new();
         let mut next_sample_seq = 1_u64;
         let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
@@ -1501,7 +1519,7 @@ impl SimInstance {
             if step % sample_stride == 0 {
                 // Match execute_cell's sample-boundary evaluation exactly. The
                 // shared CellStatistics pass above remains the sole metric math.
-                capture_sweep_sample_into(&mut next_sim, grid_dt, &mut eval_box);
+                next_sim.capture_committed_with_dt_into(grid_dt, &mut eval_box);
                 let cur_seg = next_recorder.as_ref().map_or(next_segment, |r| r.segment);
                 telemetry::write_telemetry_sample_into(
                     &next_sim,
@@ -1825,7 +1843,10 @@ impl SimInstance {
             sample_snap.revisions
         };
         let live_evaluation = *self.last_evaluation;
-        file.scratch_sim.capture_committed_into(&mut self.last_evaluation);
+        file.scratch_sim.capture_committed_with_dt_into(
+            1.0 / f64::from(file.identity.step_hz),
+            &mut self.last_evaluation,
+        );
 
         write_frame_words_into(
             &file.scratch_sim,
@@ -1963,6 +1984,7 @@ impl SimInstance {
         #[cfg_attr(target_arch = "wasm32", inline(never))]
         fn pack_series<'a>(
             scratch: &mut Sim,
+            dt: f64,
             count: usize,
             get: &(dyn Fn(usize) -> Option<&'a fs01_physics::replay::ReplaySample> + 'a),
             out_words: &mut [f64],
@@ -1984,7 +2006,7 @@ impl SimInstance {
                     exc_dur = sample.snapshot.excitation.map(|e| e.spec.duration);
                 }
                 sample.snapshot.restore_fields_into(scratch);
-                scratch.capture_committed_into(&mut eval_box);
+                scratch.capture_committed_with_dt_into(dt, &mut eval_box);
                 telemetry::write_telemetry_sample_into(
                     scratch,
                     &eval_box,
@@ -2020,8 +2042,10 @@ impl SimInstance {
                 })?;
                 let count = recorder.ring.len();
                 let mut scratch = new_boxed_sim(self.config.to_flat_v08());
-                let exc_dur = pack_series(&mut scratch, count, &|i| recorder.ring.get(i), out_words)?
-                    .or_else(|| recorder.initial_input.excitation.map(|e| e.duration));
+                let dt = 1.0 / f64::from(recorder.identity.step_hz);
+                let exc_dur =
+                    pack_series(&mut scratch, dt, count, &|i| recorder.ring.get(i), out_words)?
+                        .or_else(|| recorder.initial_input.excitation.map(|e| e.duration));
                 (
                     sid,
                     src,
@@ -2044,9 +2068,15 @@ impl SimInstance {
                     return Err(ApiError::new("E_INTERNAL", "expected external replay"));
                 };
                 let count = file.samples.len();
-                let exc_dur =
-                    pack_series(&mut file.scratch_sim, count, &|i| file.samples.get(i), out_words)?
-                        .or_else(|| file.initial_input.excitation.map(|e| e.duration));
+                let dt = 1.0 / f64::from(file.identity.step_hz);
+                let exc_dur = pack_series(
+                    &mut file.scratch_sim,
+                    dt,
+                    count,
+                    &|i| file.samples.get(i),
+                    out_words,
+                )?
+                .or_else(|| file.initial_input.excitation.map(|e| e.duration));
                 (
                     sid,
                     src,
@@ -2128,7 +2158,10 @@ impl SimInstance {
                 let frame_seq = advance_frame_seq(&mut self.frame_seq)?;
                 snap.restore_fields_into(&mut file.scratch_sim);
                 file.scratch_sim.scheduler.running = false;
-                file.scratch_sim.capture_committed_into(&mut self.last_evaluation);
+                file.scratch_sim.capture_committed_with_dt_into(
+                    1.0 / f64::from(file.identity.step_hz),
+                    &mut self.last_evaluation,
+                );
                 state.sample_index = index;
                 write_frame_words_into(
                     &file.scratch_sim,
@@ -2468,7 +2501,7 @@ mod tests {
         for step in 1..=grid.total_steps {
             reference.step_into(grid.dt, &mut tmp_eval);
             if step % grid.sample_stride == 0 {
-                capture_sweep_sample_into(&mut reference, grid.dt, &mut tmp_eval);
+                reference.capture_committed_with_dt_into(grid.dt, &mut tmp_eval);
             }
         }
         reference.scheduler.reset_count = 1;
@@ -2869,5 +2902,417 @@ mod tests {
         // Direct read must NOT mutate frame_seq or close active external replay.
         assert_eq!(host.frame_seq, seq_before + 1);
         host.close_replay("ext-1").unwrap();
+    }
+
+    #[test]
+    fn step_and_plan_step_publish_single_phase_post_step_frame() {
+        use fs01_physics::{
+            config::RAD,
+            dynamics::{body_point_from_cg, euler_from_quat, quat_normalize},
+        };
+
+        let cfg = r#"{
+            "condition": {
+                "venue": "provingGround",
+                "regime": "cruise",
+                "speedKph": 180.0,
+                "speedHold": true
+            },
+            "input": {
+                "steerDeg": 5.0,
+                "throttle": 0.6
+            }
+        }"#;
+        let mut inst = SimInstance::from_json(cfg, 500, 0).unwrap();
+        let dt = 1.0 / 500.0;
+
+        let verify_post_step = |inst: &SimInstance, prev_body_pos: [f64; 3], label: &str| {
+            let core = inst.frame_core();
+            let ext = inst.frame_ext();
+            assert_eq!(core[1].to_bits(), inst.sim.time.to_bits(), "{label}: sim_time");
+
+            let q = quat_normalize(inst.sim.state.quaternion);
+            assert_eq!(core[8].to_bits(), q.w.to_bits(), "{label}: body_quat.w");
+            assert_eq!(core[9].to_bits(), q.x.to_bits(), "{label}: body_quat.x");
+            assert_eq!(core[10].to_bits(), q.y.to_bits(), "{label}: body_quat.y");
+            assert_eq!(core[11].to_bits(), q.z.to_bits(), "{label}: body_quat.z");
+
+            let expected_euler = euler_from_quat(q);
+            assert_eq!(
+                ext[6].to_bits(),
+                (expected_euler.z * RAD).to_bits(),
+                "{label}: roll_deg must match body_quat"
+            );
+            assert_eq!(
+                ext[7].to_bits(),
+                (expected_euler.y * RAD).to_bits(),
+                "{label}: pitch_deg must match body_quat"
+            );
+            assert_eq!(
+                ext[8].to_bits(),
+                (expected_euler.x * RAD).to_bits(),
+                "{label}: yaw_deg must match body_quat"
+            );
+
+            let expected_body_pos = body_point_from_cg(
+                inst.sim.state.position,
+                inst.sim.state.quaternion,
+                inst.sim.reference.cg_body,
+            );
+            assert_eq!(core[5].to_bits(), expected_body_pos.x.to_bits(), "{label}: body_pos.x");
+            assert_eq!(core[6].to_bits(), expected_body_pos.y.to_bits(), "{label}: body_pos.y");
+            assert_eq!(core[7].to_bits(), expected_body_pos.z.to_bits(), "{label}: body_pos.z");
+            assert_ne!(
+                [core[5].to_bits(), core[6].to_bits(), core[7].to_bits()],
+                [
+                    prev_body_pos[0].to_bits(),
+                    prev_body_pos[1].to_bits(),
+                    prev_body_pos[2].to_bits(),
+                ],
+                "{label}: body_pos must advance to post-step pose"
+            );
+
+            assert_eq!(core[12].to_bits(), inst.sim.state.velocity.x.to_bits(), "{label}: vel.x");
+            assert_eq!(core[13].to_bits(), inst.sim.state.velocity.y.to_bits(), "{label}: vel.y");
+            assert_eq!(core[14].to_bits(), inst.sim.state.velocity.z.to_bits(), "{label}: vel.z");
+
+            let mut oracle_sim = (*inst.sim).clone();
+            let mut oracle_eval = Evaluation::default();
+            oracle_sim.capture_committed_with_dt_into(dt, &mut oracle_eval);
+            let mut ref_core = [0.0_f64; CORE_FRAME_SCALAR_COUNT];
+            let mut ref_ext = [0.0_f64; EXTENSION_FRAME_SCALAR_COUNT];
+            write_frame_words_into(
+                &oracle_sim,
+                &oracle_eval,
+                inst.frame_seq,
+                inst.revisions,
+                false,
+                &mut ref_core,
+                &mut ref_ext,
+            );
+            for i in 0..CORE_FRAME_SCALAR_COUNT {
+                assert_eq!(
+                    core[i].to_bits(),
+                    ref_core[i].to_bits(),
+                    "{label}: frame_core[{i}] out of phase with committed post-step state"
+                );
+            }
+            for i in 0..EXTENSION_FRAME_SCALAR_COUNT {
+                assert_eq!(
+                    ext[i].to_bits(),
+                    ref_ext[i].to_bits(),
+                    "{label}: frame_ext[{i}] out of phase with committed post-step state"
+                );
+            }
+        };
+
+        // Non-boundary step (step_count = 1, 4) and boundary step (step_count = 5, 10)
+        for (count, label) in [
+            (1_u32, "step(1) non-boundary"),
+            (3_u32, "step(3) non-boundary"),
+            (1_u32, "step(1) landing on sample boundary"),
+            (5_u32, "step(5) landing on sample boundary"),
+        ] {
+            let prev = [inst.frame_core()[5], inst.frame_core()[6], inst.frame_core()[7]];
+            assert_eq!(inst.step(count).unwrap(), count);
+            verify_post_step(&inst, prev, label);
+        }
+
+        // plan_step() non-boundary (3 substeps -> step 13) and boundary (2 substeps -> step 15)
+        for (wall_dt, expected_steps, label) in [
+            (0.006, 3_u32, "plan_step(3) non-boundary"),
+            (0.004, 2_u32, "plan_step(2) landing on sample boundary"),
+        ] {
+            let prev = [inst.frame_core()[5], inst.frame_core()[6], inst.frame_core()[7]];
+            assert_eq!(inst.plan_step(wall_dt).unwrap(), expected_steps);
+            verify_post_step(&inst, prev, label);
+        }
+    }
+
+    #[test]
+    fn step_and_plan_step_break_immediately_on_solver_failure_or_non_finite() {
+        // 1) solver_failed mid-batch in step(): fails on substep 2 of 10
+        let mut s_fail = SimInstance::from_json("{}", 500, 0).unwrap();
+        s_fail.sim.state.position.y = 5.0; // unreachable suspension kinematics -> degraded
+        s_fail.sim.solver_failure_steps = 8; // 9 on step 1, 10 -> solver_failed on step 2
+        let executed = s_fail.step(10).unwrap();
+        assert_eq!(executed, 2, "step() must break immediately on solver_failed");
+        assert_eq!(s_fail.sim.step_count, 2);
+        assert!(s_fail.sim.solver_failed);
+        assert_eq!(s_fail.frame_core()[4] as u64 & 0b11, 2);
+        assert_eq!(s_fail.frame_core()[1].to_bits(), s_fail.sim.time.to_bits());
+        assert_eq!(s_fail.step(1).unwrap_err().code, "E_NUMERICS");
+        assert_eq!(s_fail.sim.step_count, 2);
+
+        // 2) solver_failed mid-batch in plan_step(): fails on substep 2 of 10
+        let mut p_fail = SimInstance::from_json("{}", 500, 0).unwrap();
+        p_fail.sim.state.position.y = 5.0;
+        p_fail.sim.solver_failure_steps = 8;
+        let executed = p_fail.plan_step(0.02).unwrap();
+        assert_eq!(executed, 2, "plan_step() must break immediately on solver_failed");
+        assert_eq!(p_fail.sim.step_count, 2);
+        assert_eq!(p_fail.sim.scheduler.last_substeps, 2);
+        assert!(p_fail.sim.solver_failed);
+        assert_eq!(p_fail.frame_core()[4] as u64 & 0b11, 2);
+        assert_eq!(p_fail.frame_core()[1].to_bits(), p_fail.sim.time.to_bits());
+        assert_eq!(p_fail.plan_step(0.002).unwrap_err().code, "E_NUMERICS");
+        assert_eq!(p_fail.sim.step_count, 2);
+
+        // 3) non-finite state mid-batch in step(): fails on substep 1 of 10
+        let mut s_nan = SimInstance::from_json("{}", 500, 0).unwrap();
+        s_nan.sim.state.velocity.y = f64::NAN; // triggers !finite recovery on step 1 -> !flags.finite
+        let executed = s_nan.step(10).unwrap();
+        assert_eq!(executed, 1, "step() must break immediately on non-finite frame");
+        assert_eq!(s_nan.sim.step_count, 1);
+        assert!(!s_nan.sim.flags.finite);
+        assert_eq!(s_nan.frame_core()[4] as u64 & 0b11, 2);
+        assert_eq!((s_nan.frame_core()[4] as u64 >> 6) & 1, 0);
+        assert_eq!(s_nan.frame_core()[1].to_bits(), s_nan.sim.time.to_bits());
+        assert_eq!(s_nan.step(1).unwrap_err().code, "E_NUMERICS");
+        assert_eq!(s_nan.sim.step_count, 1);
+
+        // 4) non-finite state mid-batch in plan_step(): fails on substep 1 of 10
+        let mut p_nan = SimInstance::from_json("{}", 500, 0).unwrap();
+        p_nan.sim.state.velocity.y = f64::NAN;
+        let executed = p_nan.plan_step(0.02).unwrap();
+        assert_eq!(executed, 1, "plan_step() must break immediately on non-finite frame");
+        assert_eq!(p_nan.sim.step_count, 1);
+        assert_eq!(p_nan.sim.scheduler.last_substeps, 1);
+        assert!(!p_nan.sim.flags.finite);
+        assert_eq!(p_nan.frame_core()[4] as u64 & 0b11, 2);
+        assert_eq!((p_nan.frame_core()[4] as u64 >> 6) & 1, 0);
+        assert_eq!(p_nan.frame_core()[1].to_bits(), p_nan.sim.time.to_bits());
+        assert_eq!(p_nan.plan_step(0.002).unwrap_err().code, "E_NUMERICS");
+        assert_eq!(p_nan.sim.step_count, 1);
+    }
+
+    #[test]
+    fn high_step_hz_drain_export_replay_series_and_sweep_apply_match_bitwise() {
+        for step_hz in [1000_u32, 2000_u32] {
+            // Cruise + stepSteer exercises dt-dependent tire relaxation across 1000 Hz and 2000 Hz.
+            let cfg = r#"{
+                "condition": {
+                    "venue": "provingGround",
+                    "regime": "cruise",
+                    "speedKph": 180.0,
+                    "speedHold": true
+                }
+            }"#;
+            let mut sweep_inst = SimInstance::from_json(cfg, step_hz, 42).unwrap();
+            sweep_inst
+                .set_input(
+                    r#"{"throttle":0.4,"excitation":{"kind":"stepSteer","startTime":0.0,"duration":0.05,"loop":false,"loopMode":"continuous","cycleCount":1,"params":{"steerDeg":3.0}}}"#,
+                )
+                .unwrap();
+            let info: Value = serde_json::from_str(&sweep_inst.info_json(0)).unwrap();
+            let sweep_req: SweepRequest = serde_json::from_value(json!({
+                "runId": format!("dt-parity-{step_hz}"),
+                "base": {
+                    "spec": info["config"]["spec"],
+                    "setup": info["config"]["setup"],
+                    "condition": info["config"]["condition"],
+                    "input": info["config"]["input"],
+                },
+                "baseRevisions": info["ack"]["revisions"],
+                "baseInputEventSeq": info["ack"]["inputEventSeq"],
+                "axes": [
+                    {"path":"setup.wheelRateF","start":100.0,"end":100.0,"count":16},
+                    {"path":"setup.dampingR","start":0.3,"end":0.3,"count":16}
+                ],
+                "metrics": ["cplvN", "minGapMm"],
+                "durationS": 0.46,
+                "stepHz": step_hz,
+                "seed": 42,
+                "tailPolicy": "preset"
+            }))
+            .unwrap();
+            let grid = sweep::SweepGrid::new(&sweep_req).unwrap();
+            let cell = sweep::execute_cell(&sweep_req, &grid, 0);
+            assert_eq!(cell.status, CellStatus::Ok);
+            let total_cells = grid.len();
+            let result = SweepResult {
+                run_id: sweep_req.run_id.clone(),
+                status: SweepRunStatus::Completed,
+                axes: grid.axes.clone(),
+                metrics: sweep_req
+                    .metrics
+                    .iter()
+                    .enumerate()
+                    .map(|(m, &metric)| sweep::SweepMetricSeries {
+                        metric,
+                        values: vec![cell.metrics[m]; total_cells],
+                    })
+                    .collect(),
+                cell_status: vec![CellStatus::Ok as u16; total_cells],
+                cell_trim: vec![cell.trim; total_cells],
+                physics_config_hash: grid.physics_config_hash.clone(),
+                experiment_config_hash: grid.experiment_config_hash.clone(),
+                sweep_request_hash: grid.sweep_request_hash.clone(),
+                duration_s: sweep_req.duration_s,
+                step_hz,
+                seed: 42,
+                total_steps: grid.total_steps,
+                active_steps: grid.active_steps,
+                tail_steps: grid.tail_steps,
+                sample_stride: grid.sample_stride,
+                completed_count: total_cells,
+                error: None,
+                base_revisions: sweep_req.base_revisions,
+                base_input_event_seq: sweep_req.base_input_event_seq,
+            };
+            sweep_inst
+                .register_sweep_result(sweep_req.clone(), result)
+                .unwrap();
+            sweep_inst
+                .sweep_apply(&apply_request(&sweep_inst, &sweep_req.run_id, 0))
+                .unwrap();
+
+            let sample_count = sweep_inst.pending_telemetry_sample_count() as usize;
+            assert_eq!(sample_count, grid.sample_count + 1);
+            let mut sweep_drained = vec![0.0_f64; sample_count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+            assert_eq!(
+                sweep_inst.drain_telemetry_samples(&mut sweep_drained).unwrap() as usize,
+                sample_count
+            );
+
+            // Live ring contains seg0 t=0 baseline + seg1 t=0 + grid.sample_count stepped samples.
+            let ring_count = sweep_inst.live_sample_count() as usize;
+            assert_eq!(ring_count, sample_count + 1);
+            let mut live_series = vec![0.0_f64; ring_count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+            let live_meta: Value = serde_json::from_str(
+                &sweep_inst.read_replay_series("", &mut live_series).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(live_meta["stepHz"], step_hz);
+
+            // Export FS01RPL5 CBOR and re-open on an isolated host instance
+            let cbor = sweep_inst.export_replay(None).unwrap();
+            let mut host = SimInstance::from_json("{}", 500, 0).unwrap();
+            host.open_replay_bytes(
+                r#"{"source":"fs01replay","sessionId":"h","replaySessionId":"ext","initialSampleIndex":0}"#,
+                &cbor,
+            )
+            .unwrap();
+            let mut ext_series = vec![0.0_f64; ring_count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+            let ext_meta: Value = serde_json::from_str(
+                &host.read_replay_series("ext", &mut ext_series).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(ext_meta["stepHz"], step_hz);
+            // Live-ring read_replay_series and exported FS01RPL5 read_replay_series must match bit-for-bit.
+            for i in 0..live_series.len() {
+                assert_eq!(
+                    ext_series[i].to_bits(),
+                    live_series[i].to_bits(),
+                    "stepHz={step_hz}: word {i} mismatch between live-ring and exported FS01RPL5 series"
+                );
+            }
+            // All stepped samples (1..sample_count in sweep_drained vs 2..ring_count in live_series)
+            // must match bit-for-bit across all physics telemetry words (skipping word 0 = sample_seq).
+            for s in 1..sample_count {
+                let d_base = s * TELEMETRY_SAMPLE_SCALAR_COUNT;
+                let r_base = (s + 1) * TELEMETRY_SAMPLE_SCALAR_COUNT;
+                for f in 1..TELEMETRY_SAMPLE_SCALAR_COUNT {
+                    assert_eq!(
+                        live_series[r_base + f].to_bits(),
+                        sweep_drained[d_base + f].to_bits(),
+                        "stepHz={step_hz} sample={s} field={f}: sweep_apply drain vs replay series mismatch"
+                    );
+                }
+            }
+
+            // Compare live-ring seek_replay frames against external FS01RPL5 seek_replay frames
+            sweep_inst
+                .open_replay(
+                    r#"{"source":"live-ring","sessionId":"s","replaySessionId":"live","initialSampleIndex":0}"#,
+                )
+                .unwrap();
+            for idx in 0..ring_count as u32 {
+                sweep_inst.seek_replay("live", idx).unwrap();
+                host.seek_replay("ext", idx).unwrap();
+                let lc = sweep_inst.frame_core();
+                let ec = host.frame_core();
+                // Skip word 0 (frame_seq differs between instances)
+                for w in 1..CORE_FRAME_SCALAR_COUNT {
+                    assert_eq!(
+                        lc[w].to_bits(),
+                        ec[w].to_bits(),
+                        "stepHz={step_hz} sample={idx}: frame_core[{w}] mismatch between live-ring seek and FS01RPL5 seek"
+                    );
+                }
+                let le = sweep_inst.frame_ext();
+                let ee = host.frame_ext();
+                for w in 0..EXTENSION_FRAME_SCALAR_COUNT {
+                    assert_eq!(
+                        le[w].to_bits(),
+                        ee[w].to_bits(),
+                        "stepHz={step_hz} sample={idx}: frame_ext[{w}] mismatch between live-ring seek and FS01RPL5 seek"
+                    );
+                }
+            }
+            sweep_inst.close_replay("live").unwrap();
+            host.close_replay("ext").unwrap();
+
+            // Compare against a live SimInstance stepped in mixed non-boundary chunks at the same step_hz
+            let cell_cfg = sweep::config_for_cell(&sweep_req, &grid, 0).unwrap();
+            let cell_json = serde_json::to_string(&cell_cfg).unwrap();
+            let mut live_step = SimInstance::from_json(&cell_json, step_hz, 42).unwrap();
+            let mut remaining = grid.total_steps as u32;
+            let chunk_pattern = [3_u32, 7, 11, 5];
+            let mut p = 0;
+            while remaining > 0 {
+                let n = chunk_pattern[p % chunk_pattern.len()].min(remaining);
+                assert_eq!(live_step.step(n).unwrap(), n);
+                remaining -= n;
+                p += 1;
+            }
+            let live_count = live_step.pending_telemetry_sample_count() as usize;
+            assert_eq!(live_count, sample_count);
+            assert_eq!(live_step.live_sample_count() as usize, sample_count);
+            let mut live_drained = vec![0.0_f64; live_count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+            assert_eq!(
+                live_step.drain_telemetry_samples(&mut live_drained).unwrap() as usize,
+                live_count
+            );
+            // Live drain must match live read_replay_series and exported FS01RPL5 bit-for-bit.
+            let mut live_step_series = vec![0.0_f64; live_count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+            live_step.read_replay_series("", &mut live_step_series).unwrap();
+            let live_cbor = live_step.export_replay(None).unwrap();
+            host.open_replay_bytes(
+                r#"{"source":"fs01replay","sessionId":"h","replaySessionId":"ext-live","initialSampleIndex":0}"#,
+                &live_cbor,
+            )
+            .unwrap();
+            let mut live_ext_series = vec![0.0_f64; live_count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+            host.read_replay_series("ext-live", &mut live_ext_series).unwrap();
+            host.close_replay("ext-live").unwrap();
+            for i in 0..live_drained.len() {
+                assert_eq!(
+                    live_step_series[i].to_bits(),
+                    live_drained[i].to_bits(),
+                    "stepHz={step_hz}: word {i} mismatch between live drain and live read_replay_series"
+                );
+                assert_eq!(
+                    live_ext_series[i].to_bits(),
+                    live_drained[i].to_bits(),
+                    "stepHz={step_hz}: word {i} mismatch between live drain and exported FS01RPL5"
+                );
+            }
+            // And live stepped samples must match sweep_apply drained samples bit-for-bit
+            // (skipping word 3 = segment, since sweep_apply resets into segment 1).
+            for s in 0..sample_count {
+                let base = s * TELEMETRY_SAMPLE_SCALAR_COUNT;
+                for f in 0..TELEMETRY_SAMPLE_SCALAR_COUNT {
+                    if f == 3 {
+                        continue;
+                    }
+                    assert_eq!(
+                        live_drained[base + f].to_bits(),
+                        sweep_drained[base + f].to_bits(),
+                        "stepHz={step_hz} sample={s} field={f}: live drain vs sweep_apply drain mismatch"
+                    );
+                }
+            }
+        }
     }
 }
