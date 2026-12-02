@@ -81,6 +81,7 @@ export function DetachedOscilloscopeApp() {
   const [isReplay, setIsReplay] = createSignal(false);
   const [frictionState, setFrictionState] = createSignal<FrictionCirclesStateSnapshot | null>(null);
   const [framesReceived, setFramesReceived] = createSignal(0);
+  const [bridgeError, setBridgeError] = createSignal<string | null>(null);
 
   let waveformCanvasRef: HTMLCanvasElement | undefined;
   let frictionCanvasRef: HTMLCanvasElement | undefined;
@@ -377,8 +378,12 @@ export function DetachedOscilloscopeApp() {
         }
         refreshReadout();
         scheduleRender();
-      } catch {
-        // Ignore if host closes during startup.
+      } catch (err) {
+        if (!disposed) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setBridgeError(msg);
+          console.error('[FS-01 detached oscilloscope] binary bridge init failed:', err);
+        }
       }
     })();
 
@@ -543,7 +548,13 @@ export function DetachedOscilloscopeApp() {
           <div class="osc-cursor-readout">
             <Show
               when={cursorReadout()}
-              fallback={<span class="osc-cursor-hint">独立副屏二进制示波桥已连接 · {activeGroupDef().label}</span>}
+              fallback={
+                <span class="osc-cursor-hint">
+                  {bridgeError()
+                    ? `示波桥连接异常：${bridgeError()}`
+                    : `独立副屏二进制示波桥已连接 · ${activeGroupDef().label}`}
+                </span>
+              }
             >
               {(ro) => (
                 <>

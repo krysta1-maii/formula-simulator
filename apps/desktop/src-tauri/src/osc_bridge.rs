@@ -618,13 +618,16 @@ pub fn fs01_osc_push_binary(
 }
 
 #[tauri::command]
-pub fn fs01_osc_subscribe(
+pub async fn fs01_osc_subscribe(
     webview: tauri::Webview,
     on_frame: Channel<InvokeResponseBody>,
     state: State<'_, Arc<OscBridgeState>>,
-) -> OscSubscribeAck {
+) -> Result<OscSubscribeAck, DesktopError> {
     let label = webview.label().to_owned();
-    state.subscribe(label, on_frame)
+    let state_arc = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || state_arc.subscribe(label, on_frame))
+        .await
+        .map_err(|e| DesktopError::internal(format!("oscilloscope subscribe task join failed: {e}")))
 }
 
 #[tauri::command]
@@ -647,56 +650,73 @@ pub fn fs01_osc_send_control(
 }
 
 #[tauri::command]
-pub fn fs01_osc_open_window(
+pub async fn fs01_osc_open_window(
     app: AppHandle,
     state: State<'_, Arc<OscBridgeState>>,
 ) -> Result<bool, DesktopError> {
-    if let Some(existing) = app.get_webview_window(OSC_WINDOW_LABEL) {
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        state.set_detached(true);
-        let _ = app.emit(
+    // Must run off the main UI thread (async + spawn_blocking): on Windows WebView2,
+    // calling `WebviewWindowBuilder::build()` inside a synchronous Tauri command deadlocks
+    // the COM/WebView2 controller creation callback (wry#583).
+    let state_arc = Arc::clone(state.inner());
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, DesktopError> {
+        if let Some(existing) = app_clone.get_webview_window(OSC_WINDOW_LABEL) {
+            let _ = existing.unminimize();
+            let _ = existing.show();
+            let _ = existing.set_focus();
+            state_arc.set_detached(true);
+            let _ = app_clone.emit(
+                OSC_DETACHED_EVENT,
+                serde_json::json!({ "detached": true }),
+            );
+            return Ok(true);
+        }
+
+        let url = WebviewUrl::App(std::path::PathBuf::from("index.html?window=oscilloscope"));
+        WebviewWindowBuilder::new(&app_clone, OSC_WINDOW_LABEL, url)
+            .title("FS-01 · 独立副屏示波坞 (100 Hz)")
+            .inner_size(1120.0, 420.0)
+            .min_inner_size(720.0, 320.0)
+            .background_color(tauri::window::Color(7, 11, 17, 255))
+            .resizable(true)
+            .visible(true)
+            .build()
+            .map_err(|e| DesktopError::internal(format!("cannot create oscilloscope window: {e}")))?;
+
+        state_arc.set_detached(true);
+        let _ = app_clone.emit(
             OSC_DETACHED_EVENT,
             serde_json::json!({ "detached": true }),
         );
-        return Ok(true);
-    }
-
-    let url = WebviewUrl::App(std::path::PathBuf::from("index.html?window=oscilloscope"));
-    WebviewWindowBuilder::new(&app, OSC_WINDOW_LABEL, url)
-        .title("FS-01 · 独立副屏示波坞 (100 Hz)")
-        .inner_size(1120.0, 420.0)
-        .min_inner_size(720.0, 320.0)
-        .resizable(true)
-        .visible(true)
-        .build()
-        .map_err(|e| DesktopError::internal(format!("cannot create oscilloscope window: {e}")))?;
-
-    state.set_detached(true);
-    let _ = app.emit(
-        OSC_DETACHED_EVENT,
-        serde_json::json!({ "detached": true }),
-    );
-    Ok(true)
+        Ok(true)
+    })
+    .await
+    .map_err(|e| DesktopError::internal(format!("oscilloscope window task join failed: {e}")))?
 }
 
 #[tauri::command]
-pub fn fs01_osc_close_window(
+pub async fn fs01_osc_close_window(
     app: AppHandle,
     state: State<'_, Arc<OscBridgeState>>,
 ) -> Result<bool, DesktopError> {
-    if let Some(win) = app.get_webview_window(OSC_WINDOW_LABEL) {
-        win.close()
-            .map_err(|e| DesktopError::internal(format!("cannot close oscilloscope window: {e}")))?;
-        Ok(true)
-    } else {
-        state.on_window_destroyed(OSC_WINDOW_LABEL);
-        let _ = app.emit(
-            OSC_DETACHED_EVENT,
-            serde_json::json!({ "detached": false }),
-        );
-        Ok(false)
-    }
+    let state_arc = Arc::clone(state.inner());
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, DesktopError> {
+        if let Some(win) = app_clone.get_webview_window(OSC_WINDOW_LABEL) {
+            win.close()
+                .map_err(|e| DesktopError::internal(format!("cannot close oscilloscope window: {e}")))?;
+            Ok(true)
+        } else {
+            state_arc.on_window_destroyed(OSC_WINDOW_LABEL);
+            let _ = app_clone.emit(
+                OSC_DETACHED_EVENT,
+                serde_json::json!({ "detached": false }),
+            );
+            Ok(false)
+        }
+    })
+    .await
+    .map_err(|e| DesktopError::internal(format!("oscilloscope close task join failed: {e}")))?
 }
 
 #[tauri::command]

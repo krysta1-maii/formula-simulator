@@ -212,7 +212,11 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
             id="btnOscPopout"
             class="osc-btn is-accent"
             title="弹出为独立副屏示波窗口（纯二进制跨窗同步）"
-            onClick={() => void s.popoutOscilloscope()}
+            onClick={() => {
+              void s.popoutOscilloscope().catch((err) => {
+                s.showToast(`独立副屏弹出失败：${err instanceof Error ? err.message : String(err)}`);
+              });
+            }}
           >
             独立副屏
           </button>
