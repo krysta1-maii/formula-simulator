@@ -3,7 +3,7 @@
 本索引按**权威层级与时效**分类管理全仓文档。
 
 - **当前已交付主页面基线（`0.8.0` · 2026 FIA F1 重塑、同轴扭杆悬架与 100 Hz 三维瞬态回放，含 P1–P3 完整基线）**：以根目录 [`README.md`](../README.md) 与 [`DESIGN.md`](../DESIGN.md)（特别是第 20–21 节）为当前 `0.8.0` 单文件交付唯一事实来源；P1–P3 阶段冻结契约与 `0.7.0` 基线验收记录见 [`施工契约 v4`](plan/contracts.v4.md)（继承 [v3](plan/contracts.v3.md) / [v2](plan/contracts.v2.md)）及 [`0.7.0 基线验收记录`](plan/acceptance.md)。
-- **次世代 `v0.8.0` 架构重构主线（Rust/WASM + WebGPU + SolidJS + Tauri，并轨推进中；完成重构后仍维持 `v0.8.0`，不升 `v1.0.0`）**：以 **[`次世代技术路线重构与分阶段施工计划`](plan/rust-webgpu-refactor-plan.md)** 与 **[`下一代跨语言施工契约 v5`（现行 `v5.3`）](plan/contracts.v5-nextgen.md)** 为唯一权威契约来源；其中 `R0`、`R1`（含 `R1.1`）、`R2`（含 `R2.1`）、`R3`（含 `R3.1`）与 **`R4`（`R4-0`～`R4-3`）** 已全部完成全门禁收敛（见 [`R1 阶段实测报告`](plan/r1-rust-wasm-stage-report.md)、[`R1.1 修复归档计划`](plan/r1.1-remediation-plan.md)、[`R2 资产管线阶段报告`](plan/r2-asset-pipeline-stage-report.md)、[`R3 阶段报告`](plan/r3-renderer-stage-report.md)、[`R3 审阅报告`](review/r3/r3-review-2026-12-01.md)、[`R3.1 整改计划`](plan/r3.1-remediation-plan.md)、[`R4 门禁预审备忘录`](review/r4/r4-gate-review-2026-12-01.md) 与 **[`R4 工作台/示波器/热力图阶段报告`](plan/r4-workbench-stage-report.md)**），**下一主施工阶段为 `R5`（Tauri v2 桌面宿主、PWA 与 `v0.8.0` 切换收口）**。原 P4 高阶物理选装规划见 [`FS-01 动态实验台演进与分阶段施工计划`](plan/f1-test-rig-plan.md)，将于本轮 `v0.8.0` 架构重构收口后在 `0.9.0+` 承接。
+- **次世代 `v0.8.0` 架构重构主线（Rust/WASM + WebGPU + SolidJS + Tauri，并轨推进中；完成重构后仍维持 `v0.8.0`，不升 `v1.0.0`）**：以 **[`次世代技术路线重构与分阶段施工计划`](plan/rust-webgpu-refactor-plan.md)** 与 **[`下一代跨语言施工契约 v5`（现行 `v5.3`）](plan/contracts.v5-nextgen.md)** 为唯一权威契约来源；其中 `R0`、`R1`（含 `R1.1`）、`R2`（含 `R2.1`）、`R3`（含 `R3.1`）与 **`R4`（含 `R4.1` 整改收口）** 已全部闭环并通过全量串行门禁验收（见 [`R1 阶段实测报告`](plan/r1-rust-wasm-stage-report.md)、[`R1.1 修复归档计划`](plan/r1.1-remediation-plan.md)、[`R2 资产管线阶段报告`](plan/r2-asset-pipeline-stage-report.md)、[`R3 阶段报告`](plan/r3-renderer-stage-report.md)、[`R3 审阅报告`](review/r3/r3-review-2026-12-01.md)、[`R3.1 整改计划`](plan/r3.1-remediation-plan.md)、[`R4 门禁预审备忘录`](review/r4/r4-gate-review-2026-12-01.md)、[`R4 工作台/示波器/热力图阶段报告`](plan/r4-workbench-stage-report.md)、[`R4 审阅报告（2026-12-02）`](review/r4/r4-review-2026-12-02.md) 与 **[`R4.1 审阅整改与收口归档计划`](plan/r4.1-remediation-plan.md)**），已正式解除 `NO-GO for R5`，下一阶段进入 `R5`（Tauri v2 桌面宿主、PWA 与 `v0.8.0` 切换收口）。原 P4 高阶物理选装规划见 [`FS-01 动态实验台演进与分阶段施工计划`](plan/f1-test-rig-plan.md)，将于本轮 `v0.8.0` 架构重构收口后在 `0.9.0+` 承接。
 - **历史归档材料**：保留各历史基线（`0.2.0`、`0.3.0`、`0.4.0`）当时的审查、计划、契约与测试计数，只读归档，不作为 `0.5.0+` 施工契约。
 
 ---
@@ -27,7 +27,7 @@
 
 | 文档 | 状态与范围 |
 | --- | --- |
-| **[FS-01 次世代技术路线重构与分阶段施工计划](plan/rust-webgpu-refactor-plan.md)** | **当前主施工入口（`R0` / `R1` / `R1.1` / `R2` / `R2.1` / `R3` / `R3.1` / `R4` ✓，进入 `R5` 就绪态）**。定义方案 B（Rust/WASM 双目标物理核 + `.glb/.ktx2` 离线资产 + Three.js WebGPU/TSL + SolidJS + Tauri v2）的 `R0–R5` 分阶段路线与 `v5.3` 门禁基线 |
+| **[FS-01 次世代技术路线重构与分阶段施工计划](plan/rust-webgpu-refactor-plan.md)** | **当前主施工入口（`R0` / `R1` / `R1.1` / `R2` / `R2.1` / `R3` / `R3.1` / `R4` / `R4.1` ✓，放行 `R5`）**。定义方案 B（Rust/WASM 双目标物理核 + `.glb/.ktx2` 离线资产 + Three.js WebGPU/TSL + SolidJS + Tauri v2）的 `R0–R5` 分阶段路线与 `v5.3` 门禁基线 |
 | **[下一代跨语言施工契约 v5](plan/contracts.v5-nextgen.md)** | **生效中（现行 `v5.3`，含 `v5.1` R1.1 标量扫掠/内存校准、`v5.2` R2-0 离线资产校准与 `v5.3` R4-0 协议/回放/扫掠/门禁校准）**。五层配置、实时帧二进制布局（144+30）、100 Hz 遥测采样布局（72 f64）、Worker 协议、回放/扫掠、离线资产与性能门禁的唯一跨语言契约 |
 | [R1 Rust / WASM 阶段实测报告](plan/r1-rust-wasm-stage-report.md) | `R1` 与 `R1.1` 阶段交付边界、六组黄金对拍零分歧证明与 17 项严格验收命令实测记录 |
 | [R1.1 修复与门禁收敛施工计划](plan/r1.1-remediation-plan.md) | `R1.1-0` 至 `R1.1-5` 整改账本、技术裁决与收口归档记录 |
@@ -37,7 +37,9 @@
 | [R3 WebGPU / TSL 渲染引擎审阅报告（2026-12-01）](review/r3/r3-review-2026-12-01.md) | `bc4bf44` 六路并行独立审阅与交叉复核结论（R3-F01～R3-F30：5 P0 / 15 P1 / 9 组 P2 / P3，有条件阻塞 `NO-GO for R4` 及 R3.1 整改清单） |
 | **[R3.1 WebGPU / TSL 渲染引擎审阅整改施工计划](plan/r3.1-remediation-plan.md)** | **`R3.1-1` 至 `R3.1-6` 整改账本（100% 映射 `R3-F01`～`R3-F30`）、零门禁放宽裁决与放行 `R4` 收口判据** |
 | [R4 门禁可行性与契约校准预审备忘录（2026-12-01）](review/r4/r4-gate-review-2026-12-01.md) | `R4-G01`～`R4-G08` 门禁可行性预审结论与 `R4-0`（契约 `v5.3`）校准依据（已正式合入 `contracts.v5-nextgen.md` `v5.3` 与主册 §4/§5） |
-| **[R4 SolidJS 工作台、GPU 示波器与双参数热力图阶段报告](plan/r4-workbench-stage-report.md)** | **`R4-0`～`R4-3` 完整交付边界（`d6e4338` / `39588ce` / `fa33119` / `073b368`）、`v5.3` 全量自动化门禁实测数据、`DEFERRED_NO_HW_GPU` 声明与 `R5` 移交就绪记录** |
+| [R4 SolidJS 工作台、GPU 示波器与双参数热力图阶段报告](plan/r4-workbench-stage-report.md) | `R4-0`～`R4-3` 与 `R4.1` 整改收口完整交付边界、`v5.3` 全量串行门禁终验数据、`DEFERRED_NO_HW_GPU` 声明与 `R5` 移交记录 |
+| [R4 SolidJS 工作台、GPU 示波器与双参数热力图审阅报告（2026-12-02）](review/r4/r4-review-2026-12-02.md) | `29aef07` 六路并行独立审阅、交叉复核与 `Node v22.22.1` 全量复跑结论（`R4-F01`～`R4-F44`：5 P0 / 21 P1 / 19 项去重 P2 / P3，已于 `R4.1` 100% 闭环） |
+| **[R4.1 审阅整改与收口归档计划](plan/r4.1-remediation-plan.md)** | **`R4.1-1` 至 `R4.1-4` 整改账本（100% 映射 `R4-F01`～`R4-F44`）、零门限放宽裁决、12 项全量串行门禁终验数据与放行 `R5` 判据** |
 | [FS-01 动态实验台演进与分阶段施工计划](plan/f1-test-rig-plan.md) | `P1 (0.5.0 ✓) → P2 (0.6.0 ✓) → P3 (0.7.0 ✓) → 0.8.0 (✓)` 架构依据，及后续 `0.9.0+`（原 P4 高阶物理选装包）设计蓝图 |
 
 ---

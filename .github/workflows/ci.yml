@@ -10,7 +10,7 @@ permissions:
 jobs:
   toolchain:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Check out repository
         # actions/checkout v4.4.0
@@ -57,7 +57,7 @@ jobs:
         uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce
         with:
           chrome-version: stable
-      - name: Run unified CI gate
+      - name: Run unified CI gate (incl. R2/R3/R4)
         run: npm run ci
         env:
           FS_REQUIRE_CHROME: '1'

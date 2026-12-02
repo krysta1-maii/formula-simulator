@@ -3,7 +3,7 @@
 > 审阅日期：2026-12-01（Asia/Shanghai）  
 > 审阅前提：忽略工作区未提交改动，假设 `R3 / R3.1` 全部出口门禁按 [`r3.1-remediation-plan.md`](../../plan/r3.1-remediation-plan.md) 收口通过  
 > 对照基线：[`rust-webgpu-refactor-plan.md`](../../plan/rust-webgpu-refactor-plan.md)（`v5.2`）、[`contracts.v5-nextgen.md`](../../plan/contracts.v5-nextgen.md)（`v5.2`）、[`r1-rust-wasm-stage-report.md`](../../plan/r1-rust-wasm-stage-report.md)、[`r2-asset-pipeline-stage-report.md`](../../plan/r2-asset-pipeline-stage-report.md)  
-> 文档用途：暂存 `R4` 门禁可行性审阅结论与校准草案；待 `R3.1` 整改合入后，作为先行批次 **`R4-0`（契约 `v5.3` 与主册门禁校准）** 并入施工文档的直接依据
+> 文档用途：暂存 `R4` 门禁可行性审阅结论与校准草案；**已于 `R4-0`（`d6e4338`）全部并入 `contracts.v5-nextgen.md`（`v5.3`）与主册，并于 `R4.1`（2026-12-02）完成全量门禁真测闭环（见 [`r4.1-remediation-plan.md`](../../plan/r4.1-remediation-plan.md)）**
 
 ---
 
@@ -151,14 +151,14 @@
 
 待 `R3.1` 全量门禁合入后，按以下清单一次性更新施工文档与协议底座：
 
-- [ ] **`docs/plan/contracts.v5-nextgen.md`（升级至 `v5.3` / `R4-0` 校准）**
-  - [ ] **§8.1 / §8.3**：为 `PhysicsBackend` 与 Worker 消息增补 `setPlaybackRate`、`exportReplay`、`readReplaySeries`、`runSelfTests`、`staticFeatures` 载荷及 `100 Hz` 示波采样环读取契约；规定大载荷二进制消息强制走 `Transferable` 且不进 `MAX_CACHED_RESPONSES = 128` 缓存；
-  - [ ] **§9.4**：明确 `.fs01replay` Worker 流式编解码 / 可选确定性 `gzip` 封装及 `Transferable` 导入导出规范；
-  - [ ] **§10.1–§10.3**：允许 `SweepRequestV1.base.input` 独立指定 `t = 0` 非循环预设工况；明确 `sweepApply` 前置条件仅校验 `revisions` 与 `physicsConfigHash`（`spec/setup/condition` 未变），移除未文档化的实时 `step_count` 与 `live.current_input` 相等锁；
-  - [ ] **§12.2**：明确 `Canvas2D === 0` 门禁作用域仅限 3D 场景纹理烘焙/上传，豁免 UI 截图海报导出与非 3D 图表文字层；
-  - [ ] **§13 / §14.3**：更新 `WASM 体积`（`<= 144 KiB` 或主从拆包）、`Web TTI`（`shell <= 220 ms` / 实体 GPU `app-ready` 冷启 `<= 600 ms`、热启 `<= 250 ms`）、`主线程 UI`（纯遥测 Signal 段 `median <= 0.15 ms, p95 <= 0.35 ms`）、`示波器`（单帧提交 `p95 <= 2.0 ms` + `long task === 0` + 宿主原生帧率）、`Web 工作台并发扫掠`（`<= 2,800 ms` + 实体 GPU `rAF p95 <= 20 ms`）及软光栅 `SwiftShader` 分级豁免条款。
-- [ ] **`docs/plan/rust-webgpu-refactor-plan.md`**
-  - [ ] **§4 阶段 R4 表**：插入 `R4-0` 契约与协议底座校准批次，同步更新 `R4-1`、`R4-2`、`R4-3` 出口验收门禁措辞，并补注 `pnpm-lock.yaml` 变动时同步 `manifest.v1.json#sourceHash` 的操作细则；
-  - [ ] **§5 定量门禁对照表**：将标题更新为 `v5.3 校准基线`，同步刷新 Web TTI、WASM 体积、Web 并发扫掠、主线程遥测 UI 与示波器门禁栏。
-- [ ] **`docs/README.md`**
-  - [ ] 将本审阅备忘录与更新后的 `v5.3` 契约归档编入文档索引。
+- [x] **`docs/plan/contracts.v5-nextgen.md`（升级至 `v5.3` / `R4-0` 校准）**
+  - [x] **§8.1 / §8.3**：为 `PhysicsBackend` 与 Worker 消息增补 `setPlaybackRate`、`exportReplay`、`readReplaySeries`、`runSelfTests`、`staticFeatures` 载荷及 `100 Hz` 示波采样环读取契约；规定大载荷二进制消息强制走 `Transferable` 且不进 `MAX_CACHED_RESPONSES = 128` 缓存；
+  - [x] **§9.4**：明确 `.fs01replay` Worker 流式编解码 / 可选确定性 `gzip` 封装及 `Transferable` 导入导出规范；
+  - [x] **§10.1–§10.3**：允许 `SweepRequestV1.base.input` 独立指定 `t = 0` 非循环预设工况；明确 `sweepApply` 前置条件仅校验 `revisions` 与 `physicsConfigHash`（`spec/setup/condition` 未变），移除未文档化的实时 `step_count` 与 `live.current_input` 相等锁；
+  - [x] **§12.2**：明确 `Canvas2D === 0` 门禁作用域仅限 3D 场景纹理烘焙/上传，豁免 UI 截图海报导出与非 3D 图表文字层；
+  - [x] **§13 / §14.3**：更新 `WASM 体积`（`<= 144 KiB` 或主从拆包）、`Web TTI`（`shell <= 220 ms` / 实体 GPU `app-ready` 冷启 `<= 600 ms`、热启 `<= 250 ms`）、`主线程 UI`（纯遥测 Signal 段 `median <= 0.15 ms, p95 <= 0.35 ms`）、`示波器`（单帧提交 `p95 <= 2.0 ms` + `long task === 0` + 宿主原生帧率）、`Web 工作台并发扫掠`（`<= 2,800 ms` + 实体 GPU `rAF p95 <= 20 ms`）及软光栅 `SwiftShader` 分级豁免条款。
+- [x] **`docs/plan/rust-webgpu-refactor-plan.md`**
+  - [x] **§4 阶段 R4 表**：插入 `R4-0` 契约与协议底座校准批次，同步更新 `R4-1`、`R4-2`、`R4-3` 出口验收门禁措辞，并补注 `pnpm-lock.yaml` 变动时同步 `manifest.v1.json#sourceHash` 的操作细则；
+  - [x] **§5 定量门禁对照表**：将标题更新为 `v5.3 校准基线`，同步刷新 Web TTI、WASM 体积、Web 并发扫掠、主线程遥测 UI 与示波器门禁栏。
+- [x] **`docs/README.md`**
+  - [x] 将本审阅备忘录与更新后的 `v5.3` 契约归档编入文档索引。

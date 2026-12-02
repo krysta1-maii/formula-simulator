@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node src/build.mjs",
+    "build": "node src/check-syntax.mjs",
+    "build:assets": "node src/build.mjs",
     "verify": "node src/verify-assets.mjs",
     "verify:deterministic": "node src/reproduce.mjs",
     "bench:glb": "node src/bench-glb.mjs",

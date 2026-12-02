@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "build:assets": "node tools/build-car-asset.mjs",
-    "build:assets:r2": "pnpm --dir packages/asset-pipeline build",
+    "build:assets:r2": "pnpm --dir packages/asset-pipeline run build:assets",
     "ci:r2": "pnpm --dir packages/asset-pipeline typecheck && pnpm --dir packages/asset-pipeline test && pnpm --dir packages/asset-pipeline verify && pnpm --dir packages/asset-pipeline verify:deterministic",
     "ci:r3:unit": "pnpm -r typecheck && pnpm -r test && pnpm -r build",
     "ci:r3:browser": "node tools/verify-r3-renderer.mjs",
@@ -33,7 +33,7 @@
     "test:review-render": "node tools/test-review-render.mjs",
     "test:build": "node tools/test-build.mjs",
     "ci:node": "npm test && npm run test:invariants && npm run test:seven-post && npm run test:tire && npm run test:aero && npm run test:v1 && npm run test:runtime && npm run test:review-physics && npm run test:review-render && npm run test:dev-server && npm run test:capture-docs && npm run test:build",
-    "ci": "npm run build:check && npm run ci:r2 && npm run ci:r3 && npm run ci:node && npm run ci:browser && npm run audit:baseline",
+    "ci": "npm run build:check && npm run ci:r2 && npm run ci:r3 && npm run ci:r4 && npm run ci:node && npm run ci:browser && npm run audit:baseline",
     "bench": "node tools/bench.mjs",
     "test:browser": "node tools/test-dynamics-browser.mjs",
     "test:suspension": "node tools/test-suspension-packaging.mjs",
