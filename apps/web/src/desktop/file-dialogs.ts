@@ -66,11 +66,11 @@ export async function openNativeSetupJson(directPath?: string): Promise<OpenSetu
 }
 
 /**
- * Saves `.fs01replay`, `.csv`, or `.json` via `InvokeBody::Raw` and OS native Save Dialog
+ * Saves `.fs01replay`, `.csv`, `.json`, or `.png` via `InvokeBody::Raw` and OS native Save Dialog
  * with zero JSON array serialization.
  */
 export async function saveNativeBinaryFile(
-  format: 'fs01replay' | 'csv' | 'json',
+  format: 'fs01replay' | 'csv' | 'json' | 'png',
   data: Uint8Array | ArrayBuffer | string,
   suggestedFileName: string,
   directPath?: string,

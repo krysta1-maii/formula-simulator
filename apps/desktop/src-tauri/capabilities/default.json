@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "FS-01 desktop workbench and detached oscilloscope window permissions",
-  "windows": ["main", "oscilloscope"],
+  "description": "FS-01 main desktop workbench window permissions (includes native file dialogs)",
+  "windows": ["main"],
   "permissions": [
     "core:default",
     "core:event:default",

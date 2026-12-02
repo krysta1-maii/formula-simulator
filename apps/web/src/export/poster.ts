@@ -1,6 +1,7 @@
 import type { RigConfigV3, StaticFeatures } from '@fs01/protocol';
 import { APP_VERSION } from '../persistence/defaults';
 import { GRAVITY, formatLoad } from '../components/format';
+import { isTauriDesktop, saveNativeBinaryFile } from '../desktop';
 
 export interface PosterTelemetrySnapshot {
   readonly simTime: number;
@@ -30,6 +31,7 @@ export interface PosterExportResult {
   readonly width: number;
   readonly height: number;
   readonly fileName: string;
+  readonly saved?: boolean;
 }
 
 function formatStamp(date = new Date()): string {
@@ -232,19 +234,26 @@ export async function exportEngineeringPoster(
   }
   const fileName = `fs01-rig-${formatStamp()}.png`;
 
-  if (options.triggerDownload !== false && typeof URL !== 'undefined' && typeof document !== 'undefined') {
-    const url = URL.createObjectURL(blob);
-    try {
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = fileName;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+  let saved = true;
+  if (options.triggerDownload !== false) {
+    if (isTauriDesktop()) {
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const res = await saveNativeBinaryFile('png', bytes, fileName);
+      saved = res.saved;
+    } else if (typeof URL !== 'undefined' && typeof document !== 'undefined') {
+      const url = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
     }
   }
 
-  return { blob, width, height, fileName };
+  return { blob, width, height, fileName, saved };
 }

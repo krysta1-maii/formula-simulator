@@ -176,6 +176,7 @@ pub fn run_with_start_time(started_at: Instant) {
         milestones: Mutex::new(MilestoneRecord::default()),
     });
 
+    let sweep_for_events = Arc::clone(&sweep_state);
     let osc_for_events = Arc::clone(&osc_state);
 
     tauri::Builder::default()
@@ -183,9 +184,25 @@ pub fn run_with_start_time(started_at: Instant) {
         .manage(sweep_state)
         .manage(osc_state)
         .manage(metrics)
-        .on_window_event(move |window, event| {
-            if matches!(event, WindowEvent::Destroyed) {
+        .on_window_event(move |window, event| match event {
+            WindowEvent::CloseRequested { .. } => {
+                if window.label() == "main" {
+                    sweep_for_events.cancel_all();
+                    if let Some(osc_win) = window.app_handle().get_webview_window(OSC_WINDOW_LABEL)
+                    {
+                        let _ = osc_win.close();
+                    }
+                }
+            }
+            WindowEvent::Destroyed => {
                 let label = window.label();
+                if label == "main" {
+                    sweep_for_events.cancel_all();
+                    if let Some(osc_win) = window.app_handle().get_webview_window(OSC_WINDOW_LABEL)
+                    {
+                        let _ = osc_win.close();
+                    }
+                }
                 let was_detached = osc_for_events.on_window_destroyed(label);
                 if label == OSC_WINDOW_LABEL && was_detached {
                     let _ = window.app_handle().emit(
@@ -194,6 +211,7 @@ pub fn run_with_start_time(started_at: Instant) {
                     );
                 }
             }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             fs01_host_info,

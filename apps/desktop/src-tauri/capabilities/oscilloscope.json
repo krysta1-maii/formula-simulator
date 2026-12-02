@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "oscilloscope",
+  "description": "FS-01 detached secondary oscilloscope window minimal permissions (events and window only, no dialog)",
+  "windows": ["oscilloscope"],
+  "permissions": [
+    "core:event:default",
+    "core:window:default"
+  ]
+}

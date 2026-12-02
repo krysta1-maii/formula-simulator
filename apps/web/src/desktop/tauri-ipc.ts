@@ -1,4 +1,4 @@
-import { ProtocolException } from '@fs01/protocol';
+import { PROTOCOL_ERROR_CODES, ProtocolException } from '@fs01/protocol';
 
 type ProtocolErrorCode = ConstructorParameters<typeof ProtocolException>[0];
 
@@ -89,29 +89,7 @@ export function isDetachedOscilloscopeWindow(): boolean {
   }
 }
 
-const KNOWN_ERROR_CODES = new Set<string>([
-  'E_PROTOCOL_VERSION',
-  'E_BAD_MESSAGE',
-  'E_BAD_CONFIG',
-  'E_INVALID_CONFIG',
-  'E_STALE_REVISION',
-  'E_BAD_SEQUENCE',
-  'E_NOT_READY',
-  'E_DISPOSED',
-  'E_BUSY',
-  'E_UNSUPPORTED',
-  'E_WASM_INIT',
-  'E_SAB_UNAVAILABLE',
-  'E_BUFFER_DETACHED',
-  'E_NUMERICS',
-  'E_SNAPSHOT_INVALID',
-  'E_REPLAY_INCOMPATIBLE',
-  'E_SWEEP_INVALID',
-  'E_CANCELLED',
-  'E_MIGRATION',
-  'E_IO',
-  'E_INTERNAL',
-]);
+const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<string>(PROTOCOL_ERROR_CODES);
 
 export function mapDesktopError(err: unknown): ProtocolException {
   if (err instanceof ProtocolException) return err;
@@ -284,11 +262,22 @@ export async function tauriListen<T>(
     }
   }, false);
 
-  const eventId = await tauriInvoke<number>('plugin:event|listen', {
-    event,
-    target: { kind: 'Any' },
-    handler: cbId,
-  });
+  let eventId: number;
+  try {
+    eventId = await tauriInvoke<number>('plugin:event|listen', {
+      event,
+      target: { kind: 'Any' },
+      handler: cbId,
+    });
+  } catch (err) {
+    active = false;
+    try {
+      internals.unregisterCallback(cbId);
+    } catch {
+      // Ignore callback cleanup errors.
+    }
+    throw err;
+  }
 
   return async () => {
     if (!active) return;

@@ -87,6 +87,8 @@ export interface SweepControllerHost {
   readonly getRevisions: () => RevisionToken;
   readonly getPhysicsConfigHash: () => string;
   readonly getInputEventSeq: () => number;
+  /** Optional shared config serialization queue (workbench `configQueue`) to prevent revision races. */
+  readonly enqueueConfigTask?: <T>(task: () => Promise<T>) => Promise<T>;
   readonly onSweepApplied: (update: {
     setupPatch: Partial<SetupV3>;
     input: InputV3;
@@ -946,100 +948,110 @@ export function createSweepController(
     setStaleError(null);
     setLastError(null);
 
-    const applyReq: SweepCellApplyRequest = {
-      runId: run.request.runId,
-      cellIndex,
-      expected: {
-        revisions: { ...run.baseRevisions },
-        physicsConfigHash: run.basePhysicsConfigHash,
-        experimentConfigHash: run.result.experimentConfigHash,
-        inputEventSeq: run.request.baseInputEventSeq,
-      },
-    };
+    const runSerialized = host.enqueueConfigTask ?? (<T,>(fn: () => Promise<T>) => fn());
 
     try {
-      const ack = (await liveClient.applySweepCell(applyReq)) as SweepApplyAckPayload;
-      const xPath = run.request.axes[0].path;
-      const yPath = run.request.axes[1].path;
-      const xMeta = SWEEP_AXIS_BY_PATH[xPath];
-      const yMeta = SWEEP_AXIS_BY_PATH[yPath];
-      const xValue = run.xValues[ix]!;
-      const yValue = run.yValues[iy]!;
-
-      const cellMetrics = run.result.metrics.map((series) => series.values[cellIndex]!);
-      // R4-F26: Never fall back to cellMetrics when ack.metrics is absent (prevents tautological bitExact=true).
-      const hasAuthoritativeMetrics = Array.isArray(ack.metrics) && ack.metrics.length === cellMetrics.length;
-      const appliedMetrics = hasAuthoritativeMetrics ? [...ack.metrics!] : [];
-      let maxAbsDiff = hasAuthoritativeMetrics ? 0 : Number.POSITIVE_INFINITY;
-      let bitExact = hasAuthoritativeMetrics;
-      if (hasAuthoritativeMetrics) {
-        for (let i = 0; i < cellMetrics.length; i += 1) {
-          const a = appliedMetrics[i]!;
-          const b = cellMetrics[i]!;
-          const diff = metricAbsDiff(a, b);
-          if (diff > maxAbsDiff) maxAbsDiff = diff;
-          if (!sameBitwiseMetric(a, b)) bitExact = false;
+      return await runSerialized(async () => {
+        const currentClient = host.getClient();
+        const currentRun = completedRun;
+        if (disposed || !currentClient || !currentClient.isReady || !currentRun || status() !== 'completed') {
+          return null;
         }
-      }
-      const isCrossBackend = options.crossBackend === true || useNativeBackend();
-      const withinTolerance = isCrossBackend ? (hasAuthoritativeMetrics && maxAbsDiff < 1e-6) : bitExact;
 
-      // Read authoritative hashes & inputEventSeq without mutating the applied live state.
-      const snap = await liveClient.captureSnapshot();
-      const setupPatch: Partial<SetupV3> = {
-        [xMeta.key]: xValue,
-        [yMeta.key]: yValue,
-      };
-      host.onSweepApplied({
-        setupPatch,
-        input: snap.replay.currentInput,
-        revisions: { ...ack.revisions },
-        physicsConfigHash: snap.replay.physicsConfigHash,
-        experimentConfigHash: snap.replay.experimentConfigHash,
-        inputEventSeq: snap.replay.inputEventSeq,
-        ...(ack.staticFeatures ? { staticFeatures: ack.staticFeatures } : {}),
+        const applyReq: SweepCellApplyRequest = {
+          runId: currentRun.request.runId,
+          cellIndex,
+          expected: {
+            revisions: { ...currentRun.baseRevisions },
+            physicsConfigHash: currentRun.basePhysicsConfigHash,
+            experimentConfigHash: currentRun.result.experimentConfigHash,
+            inputEventSeq: currentRun.request.baseInputEventSeq,
+          },
+        };
+
+        const ack = (await currentClient.applySweepCell(applyReq)) as SweepApplyAckPayload;
+        const xPath = currentRun.request.axes[0].path;
+        const yPath = currentRun.request.axes[1].path;
+        const xMeta = SWEEP_AXIS_BY_PATH[xPath];
+        const yMeta = SWEEP_AXIS_BY_PATH[yPath];
+        const xValue = currentRun.xValues[ix]!;
+        const yValue = currentRun.yValues[iy]!;
+
+        const cellMetrics = currentRun.result.metrics.map((series) => series.values[cellIndex]!);
+        // R4-F26: Never fall back to cellMetrics when ack.metrics is absent (prevents tautological bitExact=true).
+        const hasAuthoritativeMetrics = Array.isArray(ack.metrics) && ack.metrics.length === cellMetrics.length;
+        const appliedMetrics = hasAuthoritativeMetrics ? [...ack.metrics!] : [];
+        let maxAbsDiff = hasAuthoritativeMetrics ? 0 : Number.POSITIVE_INFINITY;
+        let bitExact = hasAuthoritativeMetrics;
+        if (hasAuthoritativeMetrics) {
+          for (let i = 0; i < cellMetrics.length; i += 1) {
+            const a = appliedMetrics[i]!;
+            const b = cellMetrics[i]!;
+            const diff = metricAbsDiff(a, b);
+            if (diff > maxAbsDiff) maxAbsDiff = diff;
+            if (!sameBitwiseMetric(a, b)) bitExact = false;
+          }
+        }
+        const isCrossBackend = options.crossBackend === true || useNativeBackend();
+        const withinTolerance = isCrossBackend ? (hasAuthoritativeMetrics && maxAbsDiff < 1e-6) : bitExact;
+
+        // Read authoritative hashes & inputEventSeq without mutating the applied live state.
+        const snap = await currentClient.captureSnapshot();
+        const setupPatch: Partial<SetupV3> = {
+          [xMeta.key]: xValue,
+          [yMeta.key]: yValue,
+        };
+        host.onSweepApplied({
+          setupPatch,
+          input: snap.replay.currentInput,
+          revisions: { ...ack.revisions },
+          physicsConfigHash: snap.replay.physicsConfigHash,
+          experimentConfigHash: snap.replay.experimentConfigHash,
+          inputEventSeq: snap.replay.inputEventSeq,
+          ...(ack.staticFeatures ? { staticFeatures: ack.staticFeatures } : {}),
+        });
+
+        const summary: SweepApplySummary = {
+          runId: currentRun.request.runId,
+          cellIndex,
+          ix,
+          iy,
+          xPath,
+          yPath,
+          xValue,
+          yValue,
+          appliedMetrics,
+          cellMetrics,
+          metricOrder: currentRun.request.metrics,
+          maxAbsDiff,
+          bitExact,
+          crossBackend: isCrossBackend,
+          withinTolerance,
+          totalSteps: ack.totalSteps ?? currentRun.result.totalSteps,
+          sampleCount: ack.sampleCount ?? 0,
+          appliedAtIso: new Date().toISOString(),
+        };
+
+        batch(() => {
+          setLastApplyResult(summary);
+          setStaleError(null);
+        });
+        syncCurrentSetupMarker();
+        if (renderer) {
+          renderer.setSelectedCell(ix, iy);
+          renderer.render();
+          setViewport(renderer.getViewportSnapshot());
+        }
+        const matchBadge = bitExact
+          ? 'bit-exact'
+          : Number.isFinite(maxAbsDiff)
+            ? `diff=${maxAbsDiff.toExponential(2)}`
+            : '未返回校验指标';
+        host.showToast(
+          `已应用 (${xMeta.shortLabel}=${xValue.toFixed(xMeta.precision)}, ${yMeta.shortLabel}=${yValue.toFixed(yMeta.precision)}) · ${matchBadge}`,
+        );
+        return summary;
       });
-
-      const summary: SweepApplySummary = {
-        runId: run.request.runId,
-        cellIndex,
-        ix,
-        iy,
-        xPath,
-        yPath,
-        xValue,
-        yValue,
-        appliedMetrics,
-        cellMetrics,
-        metricOrder: run.request.metrics,
-        maxAbsDiff,
-        bitExact,
-        crossBackend: isCrossBackend,
-        withinTolerance,
-        totalSteps: ack.totalSteps ?? run.result.totalSteps,
-        sampleCount: ack.sampleCount ?? 0,
-        appliedAtIso: new Date().toISOString(),
-      };
-
-      batch(() => {
-        setLastApplyResult(summary);
-        setStaleError(null);
-      });
-      syncCurrentSetupMarker();
-      if (renderer) {
-        renderer.setSelectedCell(ix, iy);
-        renderer.render();
-        setViewport(renderer.getViewportSnapshot());
-      }
-      const matchBadge = bitExact
-        ? 'bit-exact'
-        : Number.isFinite(maxAbsDiff)
-          ? `diff=${maxAbsDiff.toExponential(2)}`
-          : '未返回校验指标';
-      host.showToast(
-        `已应用 (${xMeta.shortLabel}=${xValue.toFixed(xMeta.precision)}, ${yMeta.shortLabel}=${yValue.toFixed(yMeta.precision)}) · ${matchBadge}`,
-      );
-      return summary;
     } catch (error) {
       if (error instanceof ProtocolException && error.code === 'E_STALE_REVISION') {
         const msg = `E_STALE_REVISION: 调校/工况在扫参后已变更，拒绝应用过期单元格（当前调校未被修改）`;

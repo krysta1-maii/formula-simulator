@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  PROTOCOL_ERROR_CODES,
   type PhysicsWorkerClient,
   type SweepRequestV1,
   type SweepResultV1,
@@ -22,16 +23,19 @@ import {
   decodeSweepCellBatchFrame,
   decodeSweepFinalResultFrame,
   isTauriDesktop,
+  mapDesktopError,
   openNativeReplayFile,
   packSeriesChronologicalBytes,
   pushOscBaselineABinary,
   pushOscLiveBatchBinary,
   saveNativeBinaryFile,
+  tauriListen,
   type NativeSweepRunner,
 } from '../src/desktop';
 import { createDefaultRigConfig } from '../src/persistence/defaults';
 import { createReplayOscilloscopeController } from '../src/replay/controller';
 import { createSweepController } from '../src/sweep/controller';
+import { createWorkbenchStore } from '../src/stores/workbench';
 
 function installMockTauriInternals() {
   const callbacks = new Map<number, (payload: unknown) => void>();
@@ -866,5 +870,148 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     resolvers.shift()!();
     await flushMicrotasks();
     controller.dispose();
+  });
+
+  it('P2-3: tauriListen unregisters callback when plugin:event|listen rejects and mapDesktopError aligns with PROTOCOL_ERROR_CODES', async () => {
+    const mock = installMockTauriInternals();
+    mock.invokeSpy.mockRejectedValueOnce({
+      code: 'E_UNSUPPORTED',
+      message: 'listen denied',
+      fatal: false,
+    });
+
+    await expect(tauriListen('fs01:osc-control', () => undefined)).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_UNSUPPORTED',
+    });
+    // Callback MUST be cleaned up in catch branch (zero leak).
+    expect(mock.callbacks.size).toBe(0);
+
+    // Every frozen protocol error code maps cleanly; non-existent E_INVALID_CONFIG falls back to E_INTERNAL.
+    for (const code of PROTOCOL_ERROR_CODES) {
+      expect(mapDesktopError({ code, message: 'msg' }).code).toBe(code);
+    }
+    expect(mapDesktopError({ code: 'E_INVALID_CONFIG', message: 'bogus' }).code).toBe('E_INTERNAL');
+    expect(mapDesktopError('E_INVALID_CONFIG: bogus').code).toBe('E_INTERNAL');
+  });
+
+  it('P2-4: saveNativeBinaryFile supports png format via InvokeBody::Raw', async () => {
+    const mock = installMockTauriInternals();
+    mock.invokeSpy.mockResolvedValueOnce({ saved: true, path: '/tmp/poster.png', byteLength: 12 });
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const res = await saveNativeBinaryFile('png', pngBytes, 'fs01-rig.png');
+    expect(res.saved).toBe(true);
+    const [cmd, body, opts] = mock.invokeSpy.mock.calls[0]!;
+    expect(cmd).toBe('fs01_save_binary_file');
+    expect(body).toBeInstanceOf(Uint8Array);
+    expect((opts as { headers: Record<string, string> }).headers['x-fs01-format']).toBe('png');
+  });
+
+  it('P2-5: ensureDesktopOscListeners deduplicates concurrent popout calls, rolls back on open failure, and syncUnits/playback broadcast sendOscControl', async () => {
+    const mock = installMockTauriInternals();
+    let listenCount = 0;
+    const oscControlMessages: Array<Record<string, unknown>> = [];
+    let failOpenWindow = false;
+    let firstListenResolve: ((id: number) => void) | null = null;
+    const triggerFirstListen = (id: number) => {
+      firstListenResolve?.(id);
+    };
+
+    mock.invokeSpy.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'plugin:event|listen') {
+        listenCount += 1;
+        if (listenCount === 1) {
+          return new Promise<number>((resolve) => {
+            firstListenResolve = resolve;
+          });
+        }
+        return Promise.resolve(listenCount);
+      }
+      if (cmd === 'plugin:event|unlisten') return Promise.resolve(null);
+      if (cmd === 'fs01_osc_push_binary') return Promise.resolve(0);
+      if (cmd === 'fs01_osc_send_control') {
+        oscControlMessages.push((args?.message ?? {}) as Record<string, unknown>);
+        return Promise.resolve(null);
+      }
+      if (cmd === 'fs01_osc_open_window') {
+        if (failOpenWindow) return Promise.reject({ code: 'E_INTERNAL', message: 'window open failed' });
+        return Promise.resolve(true);
+      }
+      if (cmd === 'fs01_osc_close_window') return Promise.resolve(true);
+      return Promise.resolve(true);
+    });
+
+    const fakeClient = {
+      isReady: true,
+      isRunning: true,
+      control: vi.fn(async () => ({ revisions: { geometryRevision: 1, setupRevision: 1 }, inputEventSeq: 0 })),
+      readLatestFrame: () => null,
+      drainTelemetrySamples: () => null,
+      dispose: vi.fn(async () => undefined),
+    } as unknown as PhysicsWorkerClient;
+
+    const store = createWorkbenchStore({
+      storage: null,
+      clientFactory: () => fakeClient,
+      autoStart: false,
+    });
+
+    // Inject ready fake client by stubbing init
+    (fakeClient as unknown as { init: () => Promise<unknown> }).init = async () => ({
+      protocolVersion: 5,
+      sessionId: 'test',
+      transport: 'transferable',
+      config: createDefaultRigConfig(),
+      revisions: { geometryRevision: 1, setupRevision: 1 },
+      physicsConfigHash: 'a'.repeat(64),
+      experimentConfigHash: 'b'.repeat(64),
+      staticFeatures: null,
+      warnings: [],
+    });
+    await store.bootWorker();
+
+    try {
+      // 1. Concurrent popout calls must share a single inflight ensureDesktopOscListeners promise (exactly 2 listens total, not 4).
+      failOpenWindow = true;
+      const p1 = store.popoutOscilloscope().catch((e) => e);
+      const p2 = store.popoutOscilloscope().catch((e) => e);
+      await Promise.resolve();
+      triggerFirstListen(1);
+      const [err1, err2] = await Promise.all([p1, p2]);
+      expect(err1).toBeInstanceOf(Error);
+      expect(err2).toBeInstanceOf(Error);
+      expect(listenCount).toBe(2);
+      // Failed open window MUST roll back oscilloscopeDetached to false!
+      expect(store.oscilloscopeDetached()).toBe(false);
+
+      // 2. Successful popout sets detached=true, then syncUnits & playback controls broadcast sendOscControl.
+      failOpenWindow = false;
+      await store.popoutOscilloscope();
+      expect(store.oscilloscopeDetached()).toBe(true);
+      expect(listenCount).toBe(2); // Already registered, no duplicates!
+
+      oscControlMessages.length = 0;
+      store.updateView({ units: 'kg' });
+      expect(oscControlMessages.some((m) => m.action === 'units' && m.units === 'kg')).toBe(true);
+
+      oscControlMessages.length = 0;
+      await store.pause();
+      expect(oscControlMessages.some((m) => m.action === 'sync-state' && m.running === false)).toBe(true);
+
+      oscControlMessages.length = 0;
+      await store.play();
+      expect(oscControlMessages.some((m) => m.action === 'sync-state' && m.running === true)).toBe(true);
+
+      oscControlMessages.length = 0;
+      await store.stepFrame('forward');
+      expect(oscControlMessages.some((m) => m.action === 'sync-state' && m.running === false)).toBe(true);
+
+      oscControlMessages.length = 0;
+      await store.resetSimulation();
+      expect(oscControlMessages.some((m) => m.action === 'sync-state' && m.cursorIndex === null)).toBe(true);
+    } finally {
+      await store.dispose();
+    }
   });
 });

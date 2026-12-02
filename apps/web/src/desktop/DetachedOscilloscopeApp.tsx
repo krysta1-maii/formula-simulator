@@ -234,12 +234,15 @@ export function DetachedOscilloscopeApp() {
       const idx = msg.cursorIndex ?? null;
       setCursorIndex(idx);
       waveformRenderer?.setCursorIndex(idx, idx !== null);
-      if (idx !== null && series.count > 0) {
-        syncFriction(idx, true);
+      if (series.count > 0) {
+        syncFriction(idx ?? (series.count - 1), true);
       }
     } else if (msg.action === 'clear-cursor') {
       setCursorIndex(null);
       waveformRenderer?.setCursorIndex(null, false);
+      if (series.count > 0) {
+        syncFriction(series.count - 1, true);
+      }
     }
     refreshReadout();
     scheduleRender();
@@ -269,6 +272,15 @@ export function DetachedOscilloscopeApp() {
         onCursorChange: (idx: number | null, _t: number | null, source: CursorChangeSource) => {
           setCursorIndex(idx);
           if (idx === null) {
+            if (series.count > 0) {
+              const latestIdx = series.count - 1;
+              syncFriction(latestIdx, true);
+              refreshReadout(hoverIndex() ?? latestIdx);
+            } else {
+              frictionRenderer?.clearTrails();
+              setCursorReadout(null);
+            }
+            scheduleRender();
             if (source === 'clear') {
               void sendOscControl({ sourceWindow: 'oscilloscope', action: 'return-to-live' }).catch(() => undefined);
             } else {
@@ -278,6 +290,7 @@ export function DetachedOscilloscopeApp() {
           }
           syncFriction(idx, true);
           refreshReadout(idx);
+          scheduleRender();
           void sendOscControl({
             sourceWindow: 'oscilloscope',
             action: 'cursor',
@@ -330,9 +343,23 @@ export function DetachedOscilloscopeApp() {
 
     void (async () => {
       try {
-        unsubControl = await listenOscControl(applyIncomingControl);
+        const offControl = await listenOscControl(applyIncomingControl);
+        if (disposed) {
+          await offControl().catch(() => undefined);
+          return;
+        }
+        unsubControl = offControl;
+
         const sub = await subscribeOscBinaryChannel(applyBinaryFrame);
+        if (disposed) {
+          await sub.unsubscribe().catch(() => undefined);
+          const off = unsubControl;
+          unsubControl = null;
+          await off?.().catch(() => undefined);
+          return;
+        }
         unsubBinary = sub.unsubscribe;
+
         const st = sub.ack.controlState;
         batch(() => {
           if (st.channelGroup) setChannelGroup(st.channelGroup);
@@ -345,15 +372,28 @@ export function DetachedOscilloscopeApp() {
         });
         waveformRenderer?.setChannelGroup(channelGroup());
         waveformRenderer?.setUnits(units());
+        if (st.cursorIndex !== null && st.cursorIndex !== undefined) {
+          waveformRenderer?.setCursorIndex(st.cursorIndex, true);
+        }
+        refreshReadout();
         scheduleRender();
       } catch {
         // Ignore if host closes during startup.
       }
     })();
 
+    const cleanupSubscriptions = () => {
+      const offBin = unsubBinary;
+      const offCtrl = unsubControl;
+      unsubBinary = null;
+      unsubControl = null;
+      void offBin?.().catch(() => undefined);
+      void offCtrl?.().catch(() => undefined);
+    };
+
     const onBeforeUnload = () => {
-      void unsubBinary?.();
-      void unsubControl?.();
+      disposed = true;
+      cleanupSubscriptions();
     };
     window.addEventListener('beforeunload', onBeforeUnload);
 
@@ -368,8 +408,7 @@ export function DetachedOscilloscopeApp() {
       frictionRenderer?.dispose();
       waveformRenderer = null;
       frictionRenderer = null;
-      void unsubBinary?.();
-      void unsubControl?.();
+      cleanupSubscriptions();
     });
   });
 

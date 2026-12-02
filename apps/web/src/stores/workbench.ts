@@ -429,6 +429,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   let mountGeneration = 0;
   let unlistenOscDetached: (() => Promise<void>) | null = null;
   let unlistenOscControl: (() => Promise<void>) | null = null;
+  let ensureOscListenersPromise: Promise<void> | null = null;
 
   const isMobileLayout = () => viewportWidth() <= MOBILE_DRAWER_MAX_WIDTH;
   const isExclusivePanelLayout = () =>
@@ -734,6 +735,12 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     (oscilloscope as ReplayOscilloscopeController & { clearCursor?: () => void }).clearCursor?.();
   }
 
+  function enqueueConfigTask<T>(fn: () => Promise<T>): Promise<T> {
+    const task = configQueue.then(() => fn());
+    configQueue = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
   const sweep: SweepController = createSweepController(
     {
       getClient: () => client,
@@ -744,6 +751,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       getRevisions: () => revisions(),
       getPhysicsConfigHash: () => physicsConfigHash(),
       getInputEventSeq: () => lastInputEventSeq,
+      enqueueConfigTask,
       onSweepApplied: (update: {
         setupPatch: Partial<SetupV3>;
         input: InputV3;
@@ -840,18 +848,24 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   }
 
   // Serialized Worker config commit to avoid stale revision races.
+  // Rolls back optimistic spec/setup/condition signals if client.configure() rejects.
   function enqueueConfigure(
     patch: { spec?: Partial<SpecV3>; setup?: Partial<SetupV3>; condition?: Partial<ConditionV3> },
     persistGroups: readonly PersistenceGroup[],
   ): Promise<void> {
-    const task = configQueue.then(async () => {
-      if (patch.spec) setSpec((prev) => ({ ...prev, ...patch.spec }));
-      if (patch.setup) setSetup((prev) => ({ ...prev, ...patch.setup }));
-      if (patch.condition) setCondition((prev) => ({ ...prev, ...patch.condition }));
+    return enqueueConfigTask(async () => {
+      const prevSpec = patch.spec ? { ...spec() } : null;
+      const prevSetup = patch.setup ? { ...setup() } : null;
+      const prevCondition = patch.condition ? { ...condition() } : null;
 
-      // Invalidate previous self-test report whenever chassis/setup/condition changes.
-      setSelfTestReport(null);
-      setSelfTestError(null);
+      batch(() => {
+        if (patch.spec) setSpec((prev) => ({ ...prev, ...patch.spec }));
+        if (patch.setup) setSetup((prev) => ({ ...prev, ...patch.setup }));
+        if (patch.condition) setCondition((prev) => ({ ...prev, ...patch.condition }));
+        // Invalidate previous self-test report whenever chassis/setup/condition changes.
+        setSelfTestReport(null);
+        setSelfTestError(null);
+      });
 
       if (client && client.isReady) {
         try {
@@ -869,12 +883,19 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
           renderer?.applyConfig(getFullConfig());
           sweep.notifyLiveConfigChanged();
         } catch (error) {
+          batch(() => {
+            if (prevSpec) setSpec(prevSpec);
+            if (prevSetup) setSetup(prevSetup);
+            if (prevCondition) setCondition(prevCondition);
+          });
           const msg = error instanceof Error ? error.message : String(error);
           showToast(`配置更新失败：${msg}`);
           throw error;
         }
       }
-      // Never write live setup/spec into fs01.rig.setup.v3 while a temporary maneuver preset is active.
+      // R4-F11 policy: while a temporary maneuver preset is active, isolate all setup/spec
+      // edits in memory (skip persisting 'setup' into fs01.rig.setup.v3) so temporary preset
+      // overrides never overwrite the saved garage setup until restore/import/reset/sweepApply.
       const effectivePersist = tempPreset() !== null
         ? persistGroups.filter((group) => group !== 'setup')
         : persistGroups;
@@ -882,8 +903,6 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
         persistLayersChecked(effectivePersist);
       }
     });
-    configQueue = task.catch(() => undefined);
-    return task;
   }
 
   async function bootWorker(): Promise<BackendReady> {
@@ -1202,6 +1221,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       await client.control('play');
       setRunning(true);
     }
+    oscilloscope.syncDetachedPlaybackState();
   }
 
   async function pause(): Promise<void> {
@@ -1209,6 +1229,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     if (!running()) return;
     await client.control('pause');
     setRunning(false);
+    oscilloscope.syncDetachedPlaybackState();
   }
 
   async function play(): Promise<void> {
@@ -1219,6 +1240,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     clearOscilloscopeCursor();
     await client.control('play');
     setRunning(true);
+    oscilloscope.syncDetachedPlaybackState();
   }
 
   async function resetSimulation(): Promise<void> {
@@ -1231,6 +1253,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     renderer?.getFx()?.reset();
     pullLatestFrame(true);
     oscilloscope.drainFromBackend();
+    oscilloscope.syncDetachedPlaybackState();
     showToast('已重置实验状态');
   }
 
@@ -1323,7 +1346,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   }
 
   async function updateSetup(patch: Partial<SetupV3>): Promise<void> {
-    // If user edits setup manually while tempPreset is active, keep persisting user's explicit edit.
+    // Persistence isolation while tempPreset is active is enforced centrally in enqueueConfigure (R4-F11).
     await enqueueConfigure({ setup: patch }, ['setup']);
   }
 
@@ -1482,6 +1505,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       renderer?.getFx()?.reset();
       pullLatestFrame(true);
       oscilloscope.drainFromBackend();
+      oscilloscope.syncDetachedPlaybackState();
     }
     showToast('已恢复全部默认参数');
   }
@@ -1630,35 +1654,59 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   }
 
   async function ensureDesktopOscListeners(): Promise<void> {
-    if (!isTauriDesktop() || isDetachedOscilloscopeWindow()) return;
-    if (!unlistenOscDetached) {
-      unlistenOscDetached = await listenOscDetached((payload) => {
-        if (disposed) return;
-        setOscilloscopeDetached(Boolean(payload?.detached));
-        if (!payload?.detached) {
-          setOscilloscopeOpen(true);
+    if (!isTauriDesktop() || isDetachedOscilloscopeWindow() || disposed) return;
+    if (unlistenOscDetached && unlistenOscControl) return;
+    if (ensureOscListenersPromise) return ensureOscListenersPromise;
+
+    const pending = (async () => {
+      if (!unlistenOscDetached) {
+        const off = await listenOscDetached((payload) => {
+          if (disposed) return;
+          setOscilloscopeDetached(Boolean(payload?.detached));
+          if (!payload?.detached) {
+            setOscilloscopeOpen(true);
+          }
+        });
+        if (disposed) {
+          await off().catch(() => undefined);
+          return;
         }
-      });
-    }
-    if (!unlistenOscControl) {
-      unlistenOscControl = await listenOscControl((msg: OscControlMessage) => {
-        if (disposed || msg.sourceWindow === 'main') return;
-        if (msg.action === 'channel-group' && msg.channelGroup) {
-          oscilloscope.setChannelGroup(msg.channelGroup);
-        } else if (msg.action === 'cursor' && typeof msg.cursorIndex === 'number') {
-          oscilloscope.scrubToIndex(msg.cursorIndex, true);
-        } else if (msg.action === 'clear-cursor') {
-          oscilloscope.clearCursor();
-        } else if (msg.action === 'return-to-live') {
-          void oscilloscope.returnToLive();
-        } else if (msg.action === 'pin-baseline-a') {
-          oscilloscope.pinBaselineA();
-        } else if (msg.action === 'clear-baseline-a') {
-          oscilloscope.clearBaselineA();
-        } else if (msg.action === 'compare-enabled' && typeof msg.compareEnabled === 'boolean') {
-          oscilloscope.setCompareEnabled(msg.compareEnabled);
+        unlistenOscDetached = off;
+      }
+      if (!unlistenOscControl) {
+        const off = await listenOscControl((msg: OscControlMessage) => {
+          if (disposed || msg.sourceWindow === 'main') return;
+          if (msg.action === 'channel-group' && msg.channelGroup) {
+            oscilloscope.setChannelGroup(msg.channelGroup);
+          } else if (msg.action === 'cursor' && typeof msg.cursorIndex === 'number') {
+            oscilloscope.scrubToIndex(msg.cursorIndex, true);
+          } else if (msg.action === 'clear-cursor') {
+            oscilloscope.clearCursor();
+          } else if (msg.action === 'return-to-live') {
+            void oscilloscope.returnToLive();
+          } else if (msg.action === 'pin-baseline-a') {
+            oscilloscope.pinBaselineA();
+          } else if (msg.action === 'clear-baseline-a') {
+            oscilloscope.clearBaselineA();
+          } else if (msg.action === 'compare-enabled' && typeof msg.compareEnabled === 'boolean') {
+            oscilloscope.setCompareEnabled(msg.compareEnabled);
+          }
+        });
+        if (disposed) {
+          await off().catch(() => undefined);
+          return;
         }
-      });
+        unlistenOscControl = off;
+      }
+    })();
+
+    ensureOscListenersPromise = pending;
+    try {
+      await pending;
+    } finally {
+      if (ensureOscListenersPromise === pending) {
+        ensureOscListenersPromise = null;
+      }
     }
   }
 
@@ -1667,11 +1715,19 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       showToast('独立副屏示波坞仅在 Tauri 桌面版可用');
       return;
     }
+    const wasDetached = oscilloscopeDetached();
     await ensureDesktopOscListeners();
     setOscilloscopeDetached(true);
-    await oscilloscope.syncDetachedWindowBinary();
-    await openDetachedOscWindow();
-    showToast('示波坞已弹出至独立副屏窗口（二进制直传）');
+    try {
+      await oscilloscope.syncDetachedWindowBinary();
+      await openDetachedOscWindow();
+      showToast('示波坞已弹出至独立副屏窗口（二进制直传）');
+    } catch (error) {
+      if (!wasDetached) {
+        setOscilloscopeDetached(false);
+      }
+      throw error;
+    }
   }
 
   async function redockOscilloscope(): Promise<void> {
@@ -1760,7 +1816,11 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
         },
         triggerDownload,
       });
-      showToast(`已导出工程海报：${result.fileName}`);
+      if (triggerDownload && result.saved === false) {
+        showToast('已取消保存');
+      } else {
+        showToast(`已导出工程海报：${result.fileName}`);
+      }
       return result;
     } finally {
       exportInFlight = false;
@@ -1794,6 +1854,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     renderer?.dispose();
     renderer = null;
     oscilloscope.dispose();
+    ensureOscListenersPromise = null;
     if (unlistenOscDetached) {
       await unlistenOscDetached().catch(() => undefined);
       unlistenOscDetached = null;

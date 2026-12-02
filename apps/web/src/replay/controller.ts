@@ -499,6 +499,20 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
   }
 
+  /** Broadcasts lightweight scalar playback & cursor state to the detached oscilloscope window. */
+  function syncDetachedPlaybackState(): void {
+    if (!host.isOscDetached?.() || !isTauriDesktop()) return;
+    void sendOscControl({
+      sourceWindow: 'main',
+      action: 'sync-state',
+      units: host.getUnits(),
+      cursorIndex: cursorIndex(),
+      running: host.getRunning?.() ?? true,
+      isReplay: host.getReplaySession() !== null,
+      sourceMode: sourceMode(),
+    }).catch(() => undefined);
+  }
+
   /** Called by workbenchStore when TopBar ±10ms step moves the active replay/live sample. */
   function syncCursorFromWorkbench(session: ReplaySessionInfo | null): void {
     if (session) {
@@ -513,6 +527,7 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       waveformRenderer?.setCursorIndex(clamped, true);
       refreshCursorReadout(clamped);
       syncFrictionFromSeriesIndex(clamped, true);
+      syncDetachedPlaybackState();
       return;
     }
     // Live stepForward without replay session: place cursor on latest live sample.
@@ -526,6 +541,7 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       refreshCursorReadout(latestIdx);
       syncFrictionFromSeriesIndex(latestIdx, false);
     }
+    syncDetachedPlaybackState();
   }
 
   /** Exits replay/file inspection and returns cleanly to live streaming with zero pollution. */
@@ -679,6 +695,13 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setViewport(waveformRenderer.getViewportSnapshot());
     }
     refreshCursorReadout();
+    if (host.isOscDetached?.() && isTauriDesktop()) {
+      void sendOscControl({
+        sourceWindow: 'main',
+        action: 'units',
+        units,
+      }).catch(() => undefined);
+    }
   }
 
   function zoomIn(): void {
@@ -1244,6 +1267,7 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     importReplayFile,
     openReplayFromNativeDialog,
     syncDetachedWindowBinary,
+    syncDetachedPlaybackState,
     loadSyntheticSeriesForBenchmark,
     getPerfStats,
     resetPerfStats,

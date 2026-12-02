@@ -622,7 +622,11 @@ function SweepModalInner(props: SweepModalProps) {
         </div>
 
         <div class="modal-foot">
-          <span>后台 Web WASM Worker Pool 并行执行 · 前台 3D 视口零阻塞</span>
+          <span>
+            {sw.isNativeBackend()
+              ? '后台原生 Rust Rayon 多核并行扫掠（纯二进制流）· 前台 3D 视口零阻塞'
+              : '后台 Web WASM Worker Pool 并行执行 · 前台 3D 视口零阻塞'}
+          </span>
           <span>按 C 切换热力图 · 按 Esc 关闭</span>
         </div>
       </div>

@@ -264,9 +264,15 @@ export async function subscribeOscBinaryChannel(
     onFrame(decodeOscBinaryFrame(buffer));
   });
 
-  const ack = await tauriInvoke<OscSubscribeAck>('fs01_osc_subscribe', {
-    onFrame: channel,
-  });
+  let ack: OscSubscribeAck;
+  try {
+    ack = await tauriInvoke<OscSubscribeAck>('fs01_osc_subscribe', {
+      onFrame: channel,
+    });
+  } catch (err) {
+    channel.close();
+    throw err;
+  }
 
   let unsubscribed = false;
   const unsubscribe = async () => {

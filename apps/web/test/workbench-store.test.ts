@@ -673,4 +673,247 @@ describe('SolidJS workbench store with real WASM Worker', () => {
       await conn.close();
     }
   }, 20_000);
+
+  it('P2-6: rolls back optimistic spec/setup/condition on configure failure and serializes sweep applyCell through configQueue', async () => {
+    const storage = new MemoryStorage();
+    const events: string[] = [];
+    let currentRev = { geometryRevision: 1, setupRevision: 1 };
+    let resolveApply!: () => void;
+    const applyGate = new Promise<void>((resolve) => {
+      resolveApply = resolve;
+    });
+    let configureShouldFail = false;
+    let lastConfigureSetupRev: number | null = null;
+
+    const baseCfg = {
+      spec: {
+        chassisPreset: 'modern' as const,
+        wheelbase: 3.6,
+        trackFront: 1.62,
+        trackRear: 1.56,
+        wheelRadius: 0.36,
+        tireWidthF: 0.305,
+        tireWidthR: 0.405,
+        dryMass: 798,
+        inertiaScale: 1,
+        maxDriveTorque: 12000,
+        maxBrakeTorque: 26000,
+        aeroRefClA: 3.85,
+        aeroRefCdA: 1.15,
+      },
+      setup: {
+        fuelMass: 55,
+        frontWeightPct: 46,
+        rideHeightF: 28,
+        rideHeightR: 42,
+        wheelRateF: 160,
+        wheelRateR: 140,
+        damperBumpF: 45,
+        damperReboundF: 55,
+        damperBumpR: 42,
+        damperReboundR: 52,
+        arbFront: 50,
+        arbRear: 50,
+        bumpGapF: 18,
+        bumpGapR: 22,
+        aeroLevel: 50,
+        aeroBalance: 44,
+        brakeBias: 56,
+        tireCompound: 'C3' as const,
+      },
+      condition: {
+        venue: 'rig' as const,
+        regime: 'static' as const,
+        speedKph: 0,
+        speedHold: false,
+        targetLatG: 0,
+        slope: 0,
+        bank: 0,
+        roadGrip: 1.4,
+      },
+      input: {
+        steerDeg: 0,
+        steerHold: false,
+        throttle: 0,
+        brake: 0,
+        excitationLoop: false,
+        excitation: null,
+      },
+      view: {
+        units: 'N' as const,
+        cameraMode: 'preset' as const,
+        qualityPreset: 'balanced' as const,
+        renderBackend: 'auto' as const,
+        playbackRate: 1 as const,
+        xray: false,
+        showLabels: false,
+        showForces: true,
+        showAero: true,
+        showTires: true,
+      },
+    };
+
+    const fakeClient = {
+      isReady: true,
+      async init() {
+        return {
+          protocolVersion: 5,
+          sessionId: 'p2-6-test',
+          transport: 'transferable',
+          config: structuredClone(baseCfg),
+          revisions: { ...currentRev },
+          physicsConfigHash: 'p'.repeat(64),
+          experimentConfigHash: 'e'.repeat(64),
+          staticFeatures: null,
+          warnings: [],
+        };
+      },
+      async configure(
+        patch: { spec?: Record<string, unknown>; setup?: Record<string, unknown>; condition?: Record<string, unknown> },
+        expectedRev: { geometryRevision: number; setupRevision: number },
+      ) {
+        events.push(`configure:start:rev=${expectedRev.setupRevision}`);
+        lastConfigureSetupRev = expectedRev.setupRevision;
+        if (configureShouldFail) {
+          throw new Error('E_BAD_CONFIG: rejected by worker');
+        }
+        currentRev = { ...currentRev, setupRevision: currentRev.setupRevision + 1 };
+        const merged = {
+          spec: { ...baseCfg.spec, ...(patch.spec ?? {}) },
+          setup: { ...baseCfg.setup, ...(patch.setup ?? {}) },
+          condition: { ...baseCfg.condition, ...(patch.condition ?? {}) },
+        };
+        events.push(`configure:end:rev=${currentRev.setupRevision}`);
+        return {
+          config: merged,
+          revisions: { ...currentRev },
+          physicsConfigHash: 'p'.repeat(64),
+          experimentConfigHash: 'e'.repeat(64),
+          staticFeatures: null,
+          warnings: [],
+        };
+      },
+      async applySweepCell(req: { cellIndex: number }) {
+        events.push('applySweepCell:start');
+        await applyGate;
+        currentRev = { ...currentRev, setupRevision: currentRev.setupRevision + 1 };
+        events.push(`applySweepCell:end:rev=${currentRev.setupRevision}`);
+        return {
+          revisions: { ...currentRev },
+          cellIndex: req.cellIndex,
+          metrics: Array.from({ length: 11 }, () => 100),
+          totalSteps: 100,
+          sampleCount: 20,
+        };
+      },
+      async captureSnapshot() {
+        return {
+          replay: {
+            currentInput: baseCfg.input,
+            physicsConfigHash: 'q'.repeat(64),
+            experimentConfigHash: 'r'.repeat(64),
+            inputEventSeq: 1,
+          },
+        };
+      },
+      readLatestFrame: () => null,
+      drainTelemetrySamples: () => null,
+      dispose: async () => undefined,
+    } as unknown as PhysicsWorkerClient;
+
+    const mockNativeRunner = {
+      activeRunId: null,
+      isDisposed: false,
+      async startSweep(req: any) {
+        const total = req.axes[0].count * req.axes[1].count;
+        return {
+          runId: req.runId,
+          status: 'completed' as const,
+          axes: [
+            { ...req.axes[0], values: Array.from({ length: req.axes[0].count }, (_, i) => req.axes[0].start + i) },
+            { ...req.axes[1], values: Array.from({ length: req.axes[1].count }, (_, i) => req.axes[1].start + i) },
+          ] as [any, any],
+          metrics: req.metrics.map((metric: any) => ({
+            metric,
+            values: Float64Array.from({ length: total }, () => 100),
+          })),
+          cellStatus: new Uint16Array(total),
+          cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
+          physicsConfigHash: 'p'.repeat(64),
+          experimentConfigHash: 'e'.repeat(64),
+          sweepRequestHash: 's'.repeat(64),
+          durationS: req.durationS,
+          stepHz: req.stepHz,
+          seed: req.seed,
+          totalSteps: 100,
+          activeSteps: 0,
+          tailSteps: 0,
+          sampleStride: 5,
+          completedCount: total,
+          error: null,
+          baseRevisions: req.baseRevisions,
+          baseInputEventSeq: 0,
+        };
+      },
+      cancelSweep: async () => undefined,
+      releaseResult: async () => undefined,
+      exportParquet: async () => ({ saved: true, path: '/tmp/a.parquet', byteLength: 128 }),
+      dispose: async () => undefined,
+    };
+
+    const store = createWorkbenchStore({
+      storage,
+      clientFactory: () => fakeClient,
+      autoStart: false,
+      sweepOptions: {
+        nativeSweepRunner: mockNativeRunner,
+        registerSweepResult: () => undefined,
+      },
+    });
+
+    try {
+      await store.bootWorker();
+      const origWheelRateF = store.setup().wheelRateF;
+      const origDryMass = store.spec().dryMass;
+      const origSpeed = store.condition().speedKph;
+
+      // 1. Failed configure must roll back optimistic spec/setup/condition signals.
+      configureShouldFail = true;
+      await expect(store.updateSetup({ wheelRateF: 250 })).rejects.toThrow('E_BAD_CONFIG');
+      expect(store.setup().wheelRateF).toBe(origWheelRateF);
+      await expect(store.updateSpec({ dryMass: 999 })).rejects.toThrow('E_BAD_CONFIG');
+      expect(store.spec().dryMass).toBe(origDryMass);
+      await expect(store.updateCondition({ speedKph: 310 })).rejects.toThrow('E_BAD_CONFIG');
+      expect(store.condition().speedKph).toBe(origSpeed);
+
+      // 2. Sweep applyCell must serialize through configQueue so a concurrent updateSetup
+      //    waits for onSweepApplied to commit the incremented revision before running.
+      configureShouldFail = false;
+      store.sweep.setGridSize('16x16');
+      await store.sweep.startSweep({ durationS: 0.1 });
+
+      events.length = 0;
+      const applyPromise = store.sweep.applyCell(0, 0);
+      const editPromise = store.updateSetup({ brakeBias: 58 });
+
+      await Promise.resolve();
+      await Promise.resolve();
+      // While applySweepCell is in flight, updateSetup MUST wait on configQueue.
+      expect(events).toEqual(['applySweepCell:start']);
+
+      resolveApply();
+      await Promise.all([applyPromise, editPromise]);
+
+      expect(events).toEqual([
+        'applySweepCell:start',
+        'applySweepCell:end:rev=2',
+        'configure:start:rev=2',
+        'configure:end:rev=3',
+      ]);
+      expect(lastConfigureSetupRev).toBe(2);
+      expect(store.revisions().setupRevision).toBe(3);
+    } finally {
+      await store.dispose();
+    }
+  });
 });

@@ -9,6 +9,7 @@ import type {
   Venue,
 } from '@fs01/protocol';
 import type { LeftPanelTab, WorkbenchStore } from '../stores/workbench';
+import { isTauriDesktop } from '../desktop';
 import { ParamSlider } from './ParamSlider';
 import { PARAM_DEFAULTS, formatSigned } from './format';
 
@@ -1318,7 +1319,15 @@ export function LeftPanel(props: LeftPanelProps) {
           type="button"
           id="btnImportJson"
           class="btn btn-accent"
-          onClick={() => fileInputRef?.click()}
+          onClick={() => {
+            if (isTauriDesktop()) {
+              void s.importSetupJsonFromNativeDialog().catch((err) => {
+                s.showToast(`导入失败：${err instanceof Error ? err.message : String(err)}`);
+              });
+            } else {
+              fileInputRef?.click();
+            }
+          }}
         >
           导入 JSON
         </button>

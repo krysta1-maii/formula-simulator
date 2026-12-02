@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -9,8 +10,10 @@ use crate::error::DesktopError;
 
 const MAX_REPLAY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SETUP_JSON_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
 const FS01_REPLAY_MAGIC: &[u8; 8] = b"FS01RPL5";
 const GZIP_MAGIC: &[u8; 2] = &[0x1f, 0x8b];
+const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpenKind {
@@ -23,27 +26,34 @@ pub enum SaveFormat {
     Fs01Replay,
     Csv,
     Json,
+    Png,
     Parquet,
 }
 
-impl SaveFormat {
-    pub fn from_str(raw: &str) -> Result<Self, DesktopError> {
+impl std::str::FromStr for SaveFormat {
+    type Err = DesktopError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "fs01replay" => Ok(Self::Fs01Replay),
             "csv" => Ok(Self::Csv),
             "json" => Ok(Self::Json),
+            "png" => Ok(Self::Png),
             "parquet" => Ok(Self::Parquet),
             other => Err(DesktopError::unsupported(format!(
-                "unsupported save format `{other}`; expected fs01replay, csv, json, or parquet"
+                "unsupported save format `{other}`; expected fs01replay, csv, json, png, or parquet"
             ))),
         }
     }
+}
 
+impl SaveFormat {
     pub fn extension(self) -> &'static str {
         match self {
             Self::Fs01Replay => "fs01replay",
             Self::Csv => "csv",
             Self::Json => "json",
+            Self::Png => "png",
             Self::Parquet => "parquet",
         }
     }
@@ -53,6 +63,7 @@ impl SaveFormat {
             Self::Fs01Replay => "FS-01 Replay (.fs01replay)",
             Self::Csv => "CSV Telemetry (.csv)",
             Self::Json => "FS-01 Setup Sheet (.json)",
+            Self::Png => "PNG Engineering Poster (.png)",
             Self::Parquet => "Apache Parquet Sweep (.parquet)",
         }
     }
@@ -133,18 +144,78 @@ pub fn validate_replay_magic(bytes: &[u8]) -> Result<(), DesktopError> {
     Ok(())
 }
 
-pub fn ensure_save_extension(mut path: PathBuf, format: SaveFormat) -> Result<PathBuf, DesktopError> {
+pub fn validate_png_bytes(bytes: &[u8]) -> Result<(), DesktopError> {
+    if bytes.is_empty() {
+        return Err(DesktopError::bad_message("PNG payload is empty"));
+    }
+    if bytes.len() > MAX_PNG_BYTES {
+        return Err(DesktopError::bad_message(
+            "PNG payload exceeds 32 MiB limit",
+        ));
+    }
+    if bytes.len() < PNG_MAGIC.len() || &bytes[..PNG_MAGIC.len()] != PNG_MAGIC {
+        return Err(DesktopError::bad_message(
+            "invalid PNG header (expected 8-byte PNG signature)",
+        ));
+    }
+    Ok(())
+}
+
+fn append_extension(path: PathBuf, expected: &str) -> PathBuf {
+    let mut os = path.into_os_string();
+    if !os.to_string_lossy().ends_with('.') {
+        os.push(".");
+    }
+    os.push(expected);
+    PathBuf::from(os)
+}
+
+/// Ensures the save path carries the required extension for `format`.
+/// - When `strict == true` (automated `direct_path` override): rejects mismatched non-empty
+///   extensions with `E_UNSUPPORTED` while appending `.expected` when no extension is present.
+/// - When `strict == false` (interactive OS Save Dialog): allows filenames containing dots
+///   such as `car.v1` by appending `.expected` (`car.v1.json`) whenever the trailing extension
+///   does not already match.
+pub fn ensure_save_extension(
+    path: PathBuf,
+    format: SaveFormat,
+    strict: bool,
+) -> Result<PathBuf, DesktopError> {
     let expected = format.extension();
     match lowercase_ext(&path) {
         Some(ext) if ext == expected => Ok(path),
-        None => {
-            path.set_extension(expected);
-            Ok(path)
-        }
+        None => Ok(append_extension(path, expected)),
+        Some(_) if !strict => Ok(append_extension(path, expected)),
         Some(other) => Err(DesktopError::unsupported(format!(
             "save path extension `.{other}` does not match required `.{expected}`"
         ))),
     }
+}
+
+/// Reads a file from disk with a strict byte ceiling, avoiding `metadata -> read` TOCTOU
+/// races and 32-bit `u64 as usize` truncation.
+pub fn read_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+    too_large_err: impl FnOnce() -> DesktopError,
+) -> Result<Vec<u8>, DesktopError> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| DesktopError::io(format!("cannot open file: {e}")))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| DesktopError::io(format!("cannot stat file: {e}")))?;
+    if meta.len() > max_bytes as u64 {
+        return Err(too_large_err());
+    }
+    let prealloc = usize::try_from(meta.len()).unwrap_or(max_bytes).min(max_bytes);
+    let mut data = Vec::with_capacity(prealloc);
+    file.take(max_bytes as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| DesktopError::io(format!("cannot read file: {e}")))?;
+    if data.len() > max_bytes {
+        return Err(too_large_err());
+    }
+    Ok(data)
 }
 
 pub fn resolve_open_path(
@@ -194,7 +265,7 @@ pub fn resolve_save_path(
                 "direct path override is disabled outside automated verification",
             ));
         }
-        let path = ensure_save_extension(PathBuf::from(raw), format)?;
+        let path = ensure_save_extension(PathBuf::from(raw), format, true)?;
         return Ok(Some(path));
     }
 
@@ -210,7 +281,7 @@ pub fn resolve_save_path(
     let path = file_path
         .into_path()
         .map_err(|e| DesktopError::io(format!("invalid dialog save path: {e}")))?;
-    let path = ensure_save_extension(path, format)?;
+    let path = ensure_save_extension(path, format, false)?;
     Ok(Some(path))
 }
 
@@ -241,15 +312,9 @@ pub async fn fs01_open_replay_file(
         let Some(path) = resolve_open_path(&app_clone, OpenKind::Replay, direct_path)? else {
             return Ok(encode_open_replay_binary(None, &[]));
         };
-        let meta = std::fs::metadata(&path)
-            .map_err(|e| DesktopError::io(format!("cannot stat replay file: {e}")))?;
-        if meta.len() as usize > MAX_REPLAY_BYTES {
-            return Err(DesktopError::replay_incompatible(
-                "replay file exceeds 64 MiB limit",
-            ));
-        }
-        let data = std::fs::read(&path)
-            .map_err(|e| DesktopError::io(format!("cannot read replay file: {e}")))?;
+        let data = read_file_bounded(&path, MAX_REPLAY_BYTES, || {
+            DesktopError::replay_incompatible("replay file exceeds 64 MiB limit")
+        })?;
         validate_replay_magic(&data)?;
         let file_name = path
             .file_name()
@@ -278,13 +343,11 @@ pub async fn fs01_open_setup_json(
                 text: None,
             });
         };
-        let meta = std::fs::metadata(&path)
-            .map_err(|e| DesktopError::io(format!("cannot stat setup json: {e}")))?;
-        if meta.len() as usize > MAX_SETUP_JSON_BYTES {
-            return Err(DesktopError::io("setup JSON file exceeds 4 MiB limit"));
-        }
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| DesktopError::io(format!("cannot read setup JSON: {e}")))?;
+        let bytes = read_file_bounded(&path, MAX_SETUP_JSON_BYTES, || {
+            DesktopError::io("setup JSON file exceeds 4 MiB limit")
+        })?;
+        let text = String::from_utf8(bytes)
+            .map_err(|e| DesktopError::io(format!("setup JSON is not valid UTF-8: {e}")))?;
         let file_name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -327,7 +390,7 @@ pub(crate) fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Saves raw binary payloads (`.fs01replay`, `.csv`, `.json`) via `InvokeBody::Raw`
+/// Saves raw binary payloads (`.fs01replay`, `.csv`, `.json`, `.png`) via `InvokeBody::Raw`
 /// and OS native Save Dialog without JSON array serialization.
 #[tauri::command]
 pub async fn fs01_save_binary_file(
@@ -336,7 +399,7 @@ pub async fn fs01_save_binary_file(
 ) -> Result<FileSaveResponse, DesktopError> {
     let format_raw = decode_header_str(&request, "x-fs01-format")
         .ok_or_else(|| DesktopError::unsupported("missing x-fs01-format header"))?;
-    let format = SaveFormat::from_str(&format_raw)?;
+    let format = format_raw.parse::<SaveFormat>()?;
     if format == SaveFormat::Parquet {
         return Err(DesktopError::unsupported(
             "use fs01_sweep_export_parquet for native Parquet export",
@@ -357,6 +420,8 @@ pub async fn fs01_save_binary_file(
 
     if format == SaveFormat::Fs01Replay {
         validate_replay_magic(&payload)?;
+    } else if format == SaveFormat::Png {
+        validate_png_bytes(&payload)?;
     }
 
     let app_clone = app.clone();
@@ -445,19 +510,88 @@ mod tests {
 
     #[test]
     fn enforces_save_extension_symmetry() {
+        // Strict direct_path mode: appends when absent, preserves when matching, rejects mismatch.
         assert_eq!(
-            ensure_save_extension(PathBuf::from("/tmp/out"), SaveFormat::Parquet).unwrap(),
+            ensure_save_extension(PathBuf::from("/tmp/out"), SaveFormat::Parquet, true).unwrap(),
             PathBuf::from("/tmp/out.parquet")
         );
         assert_eq!(
-            ensure_save_extension(PathBuf::from("/tmp/out.csv"), SaveFormat::Csv).unwrap(),
+            ensure_save_extension(PathBuf::from("/tmp/out.csv"), SaveFormat::Csv, true).unwrap(),
             PathBuf::from("/tmp/out.csv")
         );
         assert_eq!(
-            ensure_save_extension(PathBuf::from("/tmp/out.txt"), SaveFormat::Fs01Replay)
+            ensure_save_extension(PathBuf::from("/tmp/out.txt"), SaveFormat::Fs01Replay, true)
                 .unwrap_err()
                 .code,
             "E_UNSUPPORTED"
         );
+        assert_eq!(
+            ensure_save_extension(PathBuf::from("/tmp/car.v1"), SaveFormat::Json, true)
+                .unwrap_err()
+                .code,
+            "E_UNSUPPORTED"
+        );
+
+        // Interactive dialog mode: appends `.expected` for dotted filenames whose suffix differs.
+        assert_eq!(
+            ensure_save_extension(PathBuf::from("/tmp/car.v1"), SaveFormat::Json, false).unwrap(),
+            PathBuf::from("/tmp/car.v1.json")
+        );
+        assert_eq!(
+            ensure_save_extension(PathBuf::from("/tmp/car.v1.json"), SaveFormat::Json, false)
+                .unwrap(),
+            PathBuf::from("/tmp/car.v1.json")
+        );
+        assert_eq!(
+            ensure_save_extension(PathBuf::from("/tmp/poster.v2"), SaveFormat::Png, false)
+                .unwrap(),
+            PathBuf::from("/tmp/poster.v2.png")
+        );
+        assert_eq!(
+            ensure_save_extension(PathBuf::from("/tmp/poster"), SaveFormat::Png, false).unwrap(),
+            PathBuf::from("/tmp/poster.png")
+        );
+    }
+
+    #[test]
+    fn validates_png_format_magic_and_size_limit() {
+        assert_eq!("png".parse::<SaveFormat>().unwrap(), SaveFormat::Png);
+        assert_eq!(SaveFormat::Png.extension(), "png");
+
+        let mut valid_png = PNG_MAGIC.to_vec();
+        valid_png.extend_from_slice(&[0, 0, 0, 13]);
+        assert!(validate_png_bytes(&valid_png).is_ok());
+
+        assert_eq!(validate_png_bytes(b"").unwrap_err().code, "E_BAD_MESSAGE");
+        assert_eq!(
+            validate_png_bytes(b"NOT_A_PNG_FILE").unwrap_err().code,
+            "E_BAD_MESSAGE"
+        );
+        assert_eq!(
+            validate_png_bytes(&PNG_MAGIC[..4]).unwrap_err().code,
+            "E_BAD_MESSAGE"
+        );
+
+        let mut oversized = vec![0_u8; MAX_PNG_BYTES + 1];
+        oversized[..PNG_MAGIC.len()].copy_from_slice(PNG_MAGIC);
+        assert_eq!(
+            validate_png_bytes(&oversized).unwrap_err().code,
+            "E_BAD_MESSAGE"
+        );
+    }
+
+    #[test]
+    fn read_file_bounded_enforces_exact_ceiling() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("bounded.bin");
+        std::fs::write(&path, vec![0xAB_u8; 64]).expect("write");
+
+        let ok = read_file_bounded(&path, 64, || DesktopError::io("too large"))
+            .expect("exact limit should pass");
+        assert_eq!(ok.len(), 64);
+
+        let err = read_file_bounded(&path, 63, || DesktopError::replay_incompatible("over limit"))
+            .expect_err("file 1 byte over limit must be rejected");
+        assert_eq!(err.code, "E_REPLAY_INCOMPATIBLE");
     }
 }

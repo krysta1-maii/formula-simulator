@@ -157,4 +157,51 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
     expect(blobFailCanvases[0]!.width).toBe(0);
     expect(blobFailCanvases[0]!.height).toBe(0);
   });
+
+  it('P2-4: routes poster PNG save through native Tauri binary file dialog when running on desktop', async () => {
+    installMockCanvas();
+    const invokeSpy = vi.fn().mockResolvedValueOnce({
+      saved: true,
+      path: '/tmp/poster.png',
+      byteLength: 4,
+    });
+    vi.stubGlobal('window', {
+      __TAURI_INTERNALS__: {
+        invoke: invokeSpy,
+        transformCallback: () => 1,
+        unregisterCallback: () => undefined,
+      },
+      location: { protocol: 'tauri:', hostname: 'localhost', search: '' },
+    });
+
+    const res = await exportEngineeringPoster({
+      source: {} as CanvasImageSource,
+      sourceWidth: 640,
+      sourceHeight: 360,
+      config: createDefaultRigConfig(),
+      staticFeatures: null,
+      telemetry: baseTelemetry,
+      triggerDownload: true,
+    });
+
+    expect(res.saved).toBe(true);
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+    const [cmd, body, opts] = invokeSpy.mock.calls[0]!;
+    expect(cmd).toBe('fs01_save_binary_file');
+    expect(body).toBeInstanceOf(Uint8Array);
+    expect((opts as { headers: Record<string, string> }).headers['x-fs01-format']).toBe('png');
+
+    // Cancelled save dialog propagates saved=false.
+    invokeSpy.mockResolvedValueOnce({ saved: false, path: null, byteLength: 0 });
+    const cancelled = await exportEngineeringPoster({
+      source: {} as CanvasImageSource,
+      sourceWidth: 640,
+      sourceHeight: 360,
+      config: createDefaultRigConfig(),
+      staticFeatures: null,
+      telemetry: baseTelemetry,
+      triggerDownload: true,
+    });
+    expect(cancelled.saved).toBe(false);
+  });
 });

@@ -83,6 +83,7 @@ struct SubscriberEntry {
     channel: Channel<InvokeResponseBody>,
 }
 
+#[derive(Default)]
 struct OscRingBuffer {
     /// Fixed circular storage (`6,000 * 72 * 8 = 3,456,000 B`), allocated lazily on first push
     /// and kept flat to avoid per-batch heap churn.
@@ -91,18 +92,6 @@ struct OscRingBuffer {
     count: usize,
     dropped_total: u64,
     source_mode: u8, // 0 = live, 1 = file
-}
-
-impl Default for OscRingBuffer {
-    fn default() -> Self {
-        Self {
-            data: Vec::new(),
-            head: 0,
-            count: 0,
-            dropped_total: 0,
-            source_mode: 0,
-        }
-    }
 }
 
 impl OscRingBuffer {
@@ -115,6 +104,7 @@ impl OscRingBuffer {
     fn clear(&mut self) {
         self.head = 0;
         self.count = 0;
+        self.dropped_total = 0;
     }
 
     fn append_raw_batch(&mut self, raw_bytes: &[u8], reset: bool, dropped: u32) -> Result<usize, DesktopError> {
@@ -1026,5 +1016,37 @@ mod tests {
                 OSC_FRAME_LIVE_BATCH
             ]
         );
+    }
+
+    #[test]
+    fn append_raw_batch_resets_dropped_total_on_reset() {
+        let state = OscBridgeState::default();
+        let batch = make_sample_bytes(2, 0.0);
+
+        state.push_live_batch(&batch, false, 7).unwrap();
+        {
+            let guard = state.inner.lock().unwrap();
+            let snap = guard.ring.encode_snapshot_frame();
+            let dropped = u64::from_le_bytes(snap[8..16].try_into().unwrap());
+            assert_eq!(dropped, 7);
+        }
+
+        // Reset with dropped=0 must zero dropped_total cleanly.
+        state.push_live_batch(&batch, true, 0).unwrap();
+        {
+            let guard = state.inner.lock().unwrap();
+            let snap = guard.ring.encode_snapshot_frame();
+            let dropped = u64::from_le_bytes(snap[8..16].try_into().unwrap());
+            assert_eq!(dropped, 0);
+        }
+
+        // Reset with dropped=2 must record only the new session's dropped count.
+        state.push_live_batch(&batch, true, 2).unwrap();
+        {
+            let guard = state.inner.lock().unwrap();
+            let snap = guard.ring.encode_snapshot_frame();
+            let dropped = u64::from_le_bytes(snap[8..16].try_into().unwrap());
+            assert_eq!(dropped, 2);
+        }
     }
 }

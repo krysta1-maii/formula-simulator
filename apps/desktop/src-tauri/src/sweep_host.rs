@@ -19,6 +19,7 @@ use crate::file_io::{resolve_save_path, FileSaveResponse, SaveFormat};
 pub const SWEEP_FRAME_CELL_BATCH: u8 = 0x01;
 pub const SWEEP_FRAME_FINAL_RESULT: u8 = 0x02;
 
+const MAX_ACTIVE_SWEEPS: usize = 1;
 const MAX_RETAINED_RESULTS: usize = 4;
 const CELL_BATCH_FLUSH_SIZE: usize = 16;
 
@@ -65,6 +66,16 @@ impl SweepHostState {
         }
     }
 
+    pub fn cancel_all(&self) -> usize {
+        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
+        let mut count = 0;
+        for token in guard.values() {
+            token.cancel();
+            count += 1;
+        }
+        count
+    }
+
     pub fn release(&self, run_id: &str) -> bool {
         let mut guard = self.retained.lock().unwrap_or_else(|e| e.into_inner());
         guard.remove(run_id)
@@ -75,23 +86,48 @@ impl SweepHostState {
         guard.results.get(run_id).cloned()
     }
 
+    pub fn get_completed_retained(&self, run_id: &str) -> Result<SweepResult, DesktopError> {
+        let result = self.get_retained(run_id).ok_or_else(|| {
+            DesktopError::sweep_invalid(format!(
+                "no completed native sweep result found for runId `{run_id}`"
+            ))
+        })?;
+        if result.status != SweepRunStatus::Completed {
+            return Err(DesktopError::sweep_invalid(format!(
+                "cannot export native sweep `{run_id}` with status `{:?}`; only completed results may be exported to Parquet",
+                result.status
+            )));
+        }
+        Ok(result)
+    }
+
     pub fn store_retained(&self, run_id: String, result: SweepResult) {
         let mut guard = self.retained.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert(run_id, result);
     }
 
-    fn register_active(&self, run_id: &str, token: CancellationToken) -> Result<(), DesktopError> {
+    pub fn register_active(
+        &self,
+        run_id: &str,
+        token: CancellationToken,
+    ) -> Result<(), DesktopError> {
         let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
         if guard.contains_key(run_id) {
             return Err(DesktopError::busy(format!(
                 "sweep run `{run_id}` is already running"
             )));
         }
+        if guard.len() >= MAX_ACTIVE_SWEEPS {
+            let existing = guard.keys().next().map(String::as_str).unwrap_or("unknown");
+            return Err(DesktopError::busy(format!(
+                "another native sweep run `{existing}` is already running; cancel it before starting `{run_id}`"
+            )));
+        }
         guard.insert(run_id.to_owned(), token);
         Ok(())
     }
 
-    fn finish_active(&self, run_id: &str) {
+    pub fn finish_active(&self, run_id: &str) {
         let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
         guard.remove(run_id);
     }
@@ -199,6 +235,7 @@ pub fn encode_cell_batch_frame(
 /// - `[40..48]` f64 duration_s
 /// - `[48..52]` u32 meta_json_len
 /// - `[52..56]` u32 reserved = 0
+///
 /// Followed by:
 /// - `meta_json_bytes` (padded to 8-byte alignment)
 /// - `axis_x_values`: `[f64; nx]`
@@ -478,6 +515,12 @@ pub fn write_sweep_result_to_parquet_path(
     result: &SweepResult,
     path: &PathBuf,
 ) -> Result<usize, DesktopError> {
+    if result.status != SweepRunStatus::Completed {
+        return Err(DesktopError::sweep_invalid(format!(
+            "cannot export sweep `{}` with status `{:?}`; only completed results may be exported to Parquet",
+            result.run_id, result.status
+        )));
+    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -501,11 +544,7 @@ pub async fn fs01_sweep_export_parquet(
     direct_path: Option<String>,
     state: State<'_, Arc<SweepHostState>>,
 ) -> Result<FileSaveResponse, DesktopError> {
-    let result = state.get_retained(&run_id).ok_or_else(|| {
-        DesktopError::sweep_invalid(format!(
-            "no completed native sweep result found for runId `{run_id}`"
-        ))
-    })?;
+    let result = state.get_completed_retained(&run_id)?;
 
     let default_name = suggested_name.unwrap_or_else(|| format!("fs01-sweep-{run_id}.parquet"));
     let app_clone = app.clone();
@@ -539,8 +578,10 @@ mod tests {
 
     fn sample_request() -> SweepRequest {
         let cfg = RigConfigV3::default();
-        let mut condition = ConditionV3::default();
-        condition.speed_kph = 0.0;
+        let condition = ConditionV3 {
+            speed_kph: 0.0,
+            ..Default::default()
+        };
         SweepRequest {
             run_id: String::from("test-native-sweep-1"),
             base: SweepBase {
@@ -645,5 +686,85 @@ mod tests {
         let mut reader = builder.build().expect("reader");
         let batch = reader.next().expect("batch").expect("ok");
         assert_eq!(batch.num_rows(), 256);
+    }
+
+    #[test]
+    fn register_active_limits_concurrency_to_one_and_cancel_all_cancels_active() {
+        let state = SweepHostState::default();
+        let token1 = CancellationToken::new();
+        let token2 = CancellationToken::new();
+
+        assert!(state.register_active("run-1", token1.clone()).is_ok());
+
+        // Same run_id rejected with E_BUSY
+        let dup_err = state
+            .register_active("run-1", CancellationToken::new())
+            .expect_err("duplicate run_id must be rejected");
+        assert_eq!(dup_err.code, "E_BUSY");
+
+        // Second distinct run_id rejected with E_BUSY while run-1 is active
+        let concurrent_err = state
+            .register_active("run-2", token2.clone())
+            .expect_err("second concurrent sweep must be rejected");
+        assert_eq!(concurrent_err.code, "E_BUSY");
+
+        // cancel_all cancels active tokens
+        assert!(!token1.is_cancelled());
+        assert_eq!(state.cancel_all(), 1);
+        assert!(token1.is_cancelled());
+
+        // After finishing run-1, run-2 can be registered cleanly
+        state.finish_active("run-1");
+        assert!(state.register_active("run-2", token2).is_ok());
+        assert_eq!(state.cancel_all(), 1);
+    }
+
+    #[test]
+    fn parquet_export_rejects_cancelled_and_failed_results() {
+        let req = sample_request();
+        let token = CancellationToken::new();
+        let completed = run_native(&req, &token).expect("completed sweep");
+
+        let mut cancelled = completed.clone();
+        cancelled.run_id = String::from("run-cancelled");
+        cancelled.status = SweepRunStatus::Cancelled;
+
+        let mut failed = completed.clone();
+        failed.run_id = String::from("run-failed");
+        failed.status = SweepRunStatus::Failed;
+
+        let state = SweepHostState::default();
+        state.store_retained(completed.run_id.clone(), completed);
+        state.store_retained(cancelled.run_id.clone(), cancelled.clone());
+        state.store_retained(failed.run_id.clone(), failed.clone());
+
+        assert!(state.get_completed_retained(&req.run_id).is_ok());
+        assert_eq!(
+            state
+                .get_completed_retained("run-cancelled")
+                .unwrap_err()
+                .code,
+            "E_SWEEP_INVALID"
+        );
+        assert_eq!(
+            state.get_completed_retained("run-failed").unwrap_err().code,
+            "E_SWEEP_INVALID"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bad_path = dir.path().join("cancelled.parquet");
+        assert_eq!(
+            write_sweep_result_to_parquet_path(&cancelled, &bad_path)
+                .unwrap_err()
+                .code,
+            "E_SWEEP_INVALID"
+        );
+        assert!(!bad_path.exists());
+        assert_eq!(
+            write_sweep_result_to_parquet_path(&failed, &bad_path)
+                .unwrap_err()
+                .code,
+            "E_SWEEP_INVALID"
+        );
     }
 }
