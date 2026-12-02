@@ -4,9 +4,9 @@ import vm from 'node:vm';
 import { createCanvas, GlobalFonts, setTextRenderer } from '@napi-rs/canvas';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../', import.meta.url));
-const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
-const SCENE_PATH = REPO_ROOT + 'src/js/10-scene.js';
-const CAR_PATH = REPO_ROOT + 'src/js/20-car.js';
+const LEGACY_GEOMETRY_DIR = fileURLToPath(new URL('./legacy-geometry/', import.meta.url));
+const SCENE_PATH = LEGACY_GEOMETRY_DIR + '10-scene.js';
+const CAR_PATH = LEGACY_GEOMETRY_DIR + '20-car.js';
 
 export const SCENE_SOURCES = Object.freeze([
   'createAsphaltTexture',
@@ -374,7 +374,7 @@ function rasterizePadPlate() {
     canvasTexture: cpuCanvasTexture
   }, { name: 'fs01-padplate-cpu-raster' });
   new vm.Script(snippet, { filename: SCENE_PATH + '#padPlate' }).runInContext(context);
-  return textureToRaster(context.TEX.padPlate, 'src/js/10-scene.js#createMaterials.padPlate');
+  return textureToRaster(context.TEX.padPlate, 'packages/asset-pipeline/src/legacy-geometry/10-scene.js#createMaterials.padPlate');
 }
 
 export function rasterizeSceneTexture(functionName, context = null) {
@@ -382,7 +382,7 @@ export function rasterizeSceneTexture(functionName, context = null) {
   registerFixedFonts();
   if (functionName === 'createMaterials#padPlate') return rasterizePadPlate();
   const activeContext = context ?? createSceneContext();
-  return textureToRaster(activeContext[functionName](), 'src/js/10-scene.js#' + functionName);
+  return textureToRaster(activeContext[functionName](), 'packages/asset-pipeline/src/legacy-geometry/10-scene.js#' + functionName);
 }
 
 export function rasterizeCarTexture(functionName, side = 'left', context = null) {
@@ -390,7 +390,7 @@ export function rasterizeCarTexture(functionName, side = 'left', context = null)
   registerFixedFonts();
   const activeContext = context ?? createCarContext();
   const suffix = functionName === 'textMaterialSidepod' ? '(' + side + ')' : '';
-  return textureToRaster(activeContext[functionName](side), 'src/js/20-car.js#' + functionName + suffix);
+  return textureToRaster(activeContext[functionName](side), 'packages/asset-pipeline/src/legacy-geometry/20-car.js#' + functionName + suffix);
 }
 
 export function rasterizeOriginalSources() {
@@ -412,7 +412,7 @@ export function rasterizeOriginalSources() {
     if (functionName === 'textMaterialSidepod') {
       // Left and right sidepod decals are byte-identical in 20-car.js and share one atlas region.
       const left = rasterizeCarTexture(functionName, 'left', carContext);
-      decals[base] = { ...left, source: 'src/js/20-car.js#textMaterialSidepod' };
+      decals[base] = { ...left, source: 'packages/asset-pipeline/src/legacy-geometry/20-car.js#textMaterialSidepod' };
     } else {
       decals[base] = rasterizeCarTexture(functionName, 'left', carContext);
     }
@@ -533,7 +533,7 @@ export function makeDecalAtlas(decals) {
     });
   }
   return {
-    ...textureToRaster(cpuCanvasTexture(canvas), 'src/js/20-car.js#seven-textMaterial-functions-plus-padPlate'),
+    ...textureToRaster(cpuCanvasTexture(canvas), 'packages/asset-pipeline/src/legacy-geometry/20-car.js#seven-textMaterial-functions-plus-padPlate'),
     gutterPx: ATLAS_GUTTER_PX,
     maxSafeMipLevel: ATLAS_MAX_SAFE_MIP_LEVEL,
     regions

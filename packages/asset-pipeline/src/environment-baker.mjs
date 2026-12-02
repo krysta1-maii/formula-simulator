@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { gzipSync, gunzipSync } from 'node:zlib';
+import { gunzipWasm, gzip9Wasm } from './wasm-zlib.mjs';
 
 export const ENVIRONMENT_FORMAT = 'fs01-studio-env.v1';
 export const CUBE_UV_WIDTH = 768;
@@ -483,9 +483,7 @@ export function createEnvironment() {
   prefix.writeUInt32LE(headerBytes.byteLength, MAGIC.length);
   const dataPadding = Buffer.alloc((4 - ((prefix.length + headerBytes.length) % 4)) % 4);
   const raw = Buffer.concat([prefix, headerBytes, dataPadding, Buffer.from(cubeUvBytes), Buffer.from(shBytes)]);
-  const compressed = gzipSync(raw, { level: 9, mtime: 0 });
-  compressed.writeUInt32LE(0, 4);
-  compressed[9] = 3; // Fixed Unix OS byte, independent of the host running Node.
+  const compressed = gzip9Wasm(raw);
   const bytes = compressed.byteLength;
   return {
     name: 'studio-env',
@@ -524,7 +522,7 @@ export async function bakeEnvironment({ outputDir }) {
 }
 
 export function readEnvironment(compressed) {
-  const raw = gunzipSync(compressed);
+  const raw = gunzipWasm(compressed);
   if (!raw.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error('Invalid environment magic');
   const headerLength = raw.readUInt32LE(MAGIC.length);
   const headerStart = MAGIC.length + 4;

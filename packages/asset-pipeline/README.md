@@ -1,6 +1,6 @@
 # FS-01 R2 离线资产管线
 
-本包把车身曲面、贴花、表面附着件、Canvas 纹理和软灯箱环境提前到构建期生成。它只在 Node 进程内运行（锁定基线 Node `22.22.1`、`pnpm@12.5.1`；传递依赖 `sharp` 要求 `Node >= 20.9.0`），不是浏览器运行时依赖。
+本包把车身曲面、贴花、表面附着件、Canvas 纹理和软灯箱环境提前到构建期生成。它只在 Node 进程内运行（支持 Node `>= 22.15.0`，含 Node 22/24/26 LTS；`gzip -9` 统一经内嵌锁版本 Rust→WASM `flate2/miniz_oxide` 模块 `src/wasm-zlib/fs01-zlib.wasm` 完成，完全脱离宿主 C++ `node:zlib` 与根 `src/js/*` / `pnpm-lock.yaml`），不是浏览器运行时依赖。
 
 ## 使用方法
 
@@ -15,7 +15,7 @@ pnpm --dir packages/asset-pipeline verify:deterministic
 
 - `build`：先写入临时 staging 目录、通过验证后再原子替换正式受控产物目录。
 - `verify`：检查二进制格式、几何（含三射线奇偶量化穿透、切线正交与 81 组 GLB 读回变形对拍）、KTX2 容器与像素解码、环境包载荷、字节预算和 Meshopt 解码时间。
-- `verify:deterministic`：在两个独立目录、两个新进程中完整重建，逐文件比较双构建及仓库已提交 `assets/` 目录的 `SHA-256`（二进制逐字节确定性门禁针对固定 OS/架构、Node `22.22.1` 与 `pnpm-lock.yaml` 环境）。
+- `verify:deterministic`：在两个独立目录、两个新进程中完整重建，逐文件比较双构建及仓库已提交 `assets/` 目录的 `SHA-256`（二进制逐字节确定性门禁跨 Node 22 / Node 24 LTS 全等，且仅锁定 `@fs01/asset-pipeline` 自身源码、字体与依赖闭环）。
 - `bench:glb`：在独立进程中输出冷态首次解码与预热后 60 次测量的中位数、p95、最大值及 runner 元数据。
 - `test`：运行单元、契约漂移和损坏夹具负例测试。
 

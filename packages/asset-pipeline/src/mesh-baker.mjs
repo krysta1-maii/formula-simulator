@@ -6,7 +6,7 @@ import { dequantize, quantize, reorder, tangents, unweld, weld } from '@gltf-tra
 import { generateTangents } from 'mikktspace';
 import { MeshoptDecoder, MeshoptEncoder } from 'meshoptimizer';
 import * as THREE from 'three';
-import { buildCarAssetSourceParts } from '../../../tools/build-car-asset.mjs';
+import { buildCarAssetSourceParts } from './legacy-geometry/car-asset-source.mjs';
 import { benchmarkMeshopt } from './binary.mjs';
 import {
   MAX_GLB_BYTES,
@@ -31,6 +31,7 @@ import {
   splitTriplanarUV
 } from './deformation.mjs';
 import { getAtlasBinding } from './raster.mjs';
+import { srgbHexToLinearRgba } from './srgb-lut.mjs';
 
 const ASSET_NAME = 'fs01-2026-car';
 const FILE_NAME = ASSET_NAME + '.glb';
@@ -199,7 +200,7 @@ function buildSourceStats(sourceParts) {
       bakedYMax: 0.358,
       correctionM: -0.002,
       baselinePreserved: true,
-      reason: 'Avoid the unhit rear-upper corner at x=xF+0.630 during offline GLB bake without mutating 0.8.0 runtime src/js/20-car.js.'
+      reason: 'Avoid the unhit rear-upper corner at x=xF+0.630 during offline GLB bake without mutating the frozen v0.8.0 legacy-geometry/20-car.js snapshot.'
     }
   };
 }
@@ -510,8 +511,7 @@ function materialFor(doc, cache, name, color, { doubleSided = false, alphaMode =
   let rgba;
   if (Array.isArray(color)) rgba = color;
   else {
-    const c = new THREE.Color(color);
-    rgba = [c.r, c.g, c.b, 1];
+    rgba = srgbHexToLinearRgba(color);
   }
   const material = doc.createMaterial().setName(name)
     .setBaseColorFactor(rgba)

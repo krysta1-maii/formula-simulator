@@ -8,7 +8,7 @@ import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { dequantize } from '@gltf-transform/functions';
 import { MeshoptDecoder } from 'meshoptimizer';
 import * as THREE from 'three';
-import { buildCarAssetSourceParts } from '../../../tools/build-car-asset.mjs';
+import { buildCarAssetSourceParts } from '../src/legacy-geometry/car-asset-source.mjs';
 import {
   LOGICAL_PATCH_GROUPS,
   REAR_WING_FLAP2_META,

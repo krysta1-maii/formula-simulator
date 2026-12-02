@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   CORE_MESH_NAMES,
-  LOCKED_NODE_VERSION,
+  LEGACY_GEOMETRY_DIR,
   MANIFEST_TOOL_VERSIONS,
   MAX_GLB_BYTES,
   MAX_GLB_GZIP_BYTES,
@@ -13,17 +13,21 @@ import {
   PACKAGE_ROOT,
   REPO_ROOT,
   TOOL_VERSIONS,
+  WASM_ZLIB_VERSION,
   computeSourceHash,
+  listFilesRecursive,
+  resolveDependencyClosure,
   stableJson,
+  validateNodeEngineSpec,
 } from '../src/common.mjs';
 import { ZONE_IDS, ZONE_NAMES } from '../src/deformation.mjs';
 import { CAR_SOURCES, SCENE_SOURCES } from '../src/raster.mjs';
 
 const contract = readFileSync(join(REPO_ROOT, 'docs/plan/contracts.v5-nextgen.md'), 'utf8');
 const plan = readFileSync(join(REPO_ROOT, 'docs/plan/rust-webgpu-refactor-plan.md'), 'utf8');
-const generator = readFileSync(join(REPO_ROOT, 'tools/build-car-asset.mjs'), 'utf8');
-const car = readFileSync(join(REPO_ROOT, 'src/js/20-car.js'), 'utf8');
-const scene = readFileSync(join(REPO_ROOT, 'src/js/10-scene.js'), 'utf8');
+const generator = readFileSync(join(LEGACY_GEOMETRY_DIR, 'car-asset-source.mjs'), 'utf8');
+const car = readFileSync(join(LEGACY_GEOMETRY_DIR, '20-car.js'), 'utf8');
+const scene = readFileSync(join(LEGACY_GEOMETRY_DIR, '10-scene.js'), 'utf8');
 const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
 const pipelinePkg = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8'));
 
@@ -40,7 +44,7 @@ function stripJsComments(source) {
     .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
 }
 
-test('R2 constants match the frozen v5.2 contract section 12', () => {
+test('R2 constants match the frozen contract section 12', () => {
   const sec12 = extractSection12(contract);
   assert.equal(MAX_GLB_BYTES, 614400);
   assert.equal(MAX_GLB_GZIP_BYTES, 286720);
@@ -57,13 +61,44 @@ test('R2 constants match the frozen v5.2 contract section 12', () => {
   assert.match(sec12, /detailMesh/);
 });
 
-test('TOOL_VERSIONS and locked node version match package.json dynamically', () => {
+test('TOOL_VERSIONS, MANIFEST_TOOL_VERSIONS, and Node engine spec are decoupled from single-point Node pinning', () => {
   assert.deepEqual(TOOL_VERSIONS, pipelinePkg.dependencies);
-  assert.equal(LOCKED_NODE_VERSION, rootPkg.engines.node);
-  assert.equal(MANIFEST_TOOL_VERSIONS.node, 'v' + rootPkg.engines.node);
+  assert.deepEqual(MANIFEST_TOOL_VERSIONS, { ...pipelinePkg.dependencies, zlibWasm: WASM_ZLIB_VERSION });
+  assert.equal(Object.hasOwn(MANIFEST_TOOL_VERSIONS, 'node'), false, 'manifest toolVersions must not pin host Node version');
+
+  const parsedRoot = validateNodeEngineSpec(rootPkg.engines?.node);
+  assert.ok(parsedRoot.minimum[0] >= 22);
+
+  // Supports both legacy single-point Node pins and R5-3 LTS semver ranges.
+  assert.deepEqual(validateNodeEngineSpec('22.22.1'), { spec: '22.22.1', isRange: false, minimum: [22, 22, 1] });
+  assert.deepEqual(validateNodeEngineSpec('24.22.1'), { spec: '24.22.1', isRange: false, minimum: [24, 22, 1] });
+  assert.deepEqual(validateNodeEngineSpec('>=24.0.0 <27'), { spec: '>=24.0.0 <27', isRange: true, minimum: [24, 0, 0] });
+  assert.deepEqual(validateNodeEngineSpec('>=22.15.0 <27'), { spec: '>=22.15.0 <27', isRange: true, minimum: [22, 15, 0] });
+  assert.throws(() => validateNodeEngineSpec(''), /non-empty/);
+  assert.throws(() => validateNodeEngineSpec('20.19.0'), /below minimum/);
+  assert.throws(() => validateNodeEngineSpec('>=22.14.0 <27'), /below minimum/);
+  assert.throws(() => validateNodeEngineSpec('<27'), /lower bound/);
+  assert.throws(() => validateNodeEngineSpec('>=26.0.0 <24.0.0'), /upper bound/);
 });
 
-test('nine core names and seven zone order match ZONE_IDS and remain traceable to source', () => {
+test('asset-pipeline runtime sources have zero imports or reads from src/js, tools/build-car-asset, or root pnpm-lock.yaml', () => {
+  const srcFiles = listFilesRecursive(join(PACKAGE_ROOT, 'src')).filter((file) => file.endsWith('.mjs'));
+  for (const file of srcFiles) {
+    if (file.includes('legacy-geometry')) continue;
+    const code = stripJsComments(readFileSync(file, 'utf8'));
+    assert.doesNotMatch(code, /\bsrc\/js\//, `${file} must not reference repo-root src/js/*`);
+    assert.doesNotMatch(code, /build-car-asset\.mjs/, `${file} must not reference tools/build-car-asset.mjs`);
+    assert.doesNotMatch(code, /pnpm-lock\.yaml/, `${file} must not read root pnpm-lock.yaml`);
+    assert.doesNotMatch(code, /\bgzipSync\b/, `${file} must use deterministic WASM gzip9 instead of host node:zlib gzipSync`);
+  }
+  const closure = resolveDependencyClosure();
+  assert.ok(closure.length >= Object.keys(pipelinePkg.dependencies).length);
+  for (const [name, version] of Object.entries(pipelinePkg.dependencies)) {
+    assert.ok(closure.includes(`${name}@${version}`), `missing ${name}@${version} in dependency closure`);
+  }
+});
+
+test('nine core names and seven zone order match ZONE_IDS and remain traceable to cohesive legacy source', () => {
   for (const name of CORE_MESH_NAMES) assert.ok(generator.includes("'" + name + "'"), name);
   const expectedZones = ['front', 'rear', 'bodyRearBridge', 'gearbox', 'frontSpan', 'rearSpan', 'bridge'];
   assert.deepEqual(ZONE_NAMES, expectedZones);
@@ -96,13 +131,13 @@ test('all 25 logical texture sources match SCENE_SOURCES and CAR_SOURCES', () =>
   const carCode = stripJsComments(car);
   for (const id of SCENE_SOURCES) {
     if (id === 'createMaterials#padPlate') {
-      assert.ok(sceneCode.includes('TEX.padPlate'), 'missing TEX.padPlate in 10-scene.js');
+      assert.ok(sceneCode.includes('TEX.padPlate'), 'missing TEX.padPlate in legacy-geometry/10-scene.js');
     } else {
-      assert.match(sceneCode, new RegExp(`\\bfunction\\s+${id}\\s*\\(`), 'missing ' + id + ' in 10-scene.js');
+      assert.match(sceneCode, new RegExp(`\\bfunction\\s+${id}\\s*\\(`), 'missing ' + id + ' in legacy-geometry/10-scene.js');
     }
   }
   for (const id of CAR_SOURCES) {
-    assert.match(carCode, new RegExp(`\\bfunction\\s+${id}\\s*\\(`), 'missing ' + id + ' in 20-car.js');
+    assert.match(carCode, new RegExp(`\\bfunction\\s+${id}\\s*\\(`), 'missing ' + id + ' in legacy-geometry/20-car.js');
   }
 });
 

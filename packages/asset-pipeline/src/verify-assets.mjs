@@ -12,11 +12,11 @@ import { read as readKtx2 } from 'ktx-parse';
 import {
   CORE_MESH_NAMES,
   DEFAULT_OUTPUT_DIR,
-  LOCKED_NODE_VERSION,
   MANIFEST_TOOL_VERSIONS,
   MAX_GLB_BYTES,
   MAX_GLB_GZIP_BYTES,
   MAX_TEXTURE_ENV_MANIFEST_BYTES,
+  WASM_ZLIB_VERSION,
   computeSourceHash,
   gzip9,
   listFilesRecursive,
@@ -243,7 +243,7 @@ function verifyRearWingAnalytic(record, positions) {
     const sqrtU = Math.sqrt(u);
     const yc = -camber * chord * 4 * u * (1 - u) * (1 - 0.15 * u);
     const yt = 0.5 * thickness * (
-      2.969 * sqrtU - 1.26 * u - 3.516 * u * u + 2.843 * u * u * u - 1.015 * u ** 4
+      2.969 * sqrtU - 1.26 * u - 3.516 * u * u + 2.843 * u * u * u - 1.015 * u * u * u * u
     );
     const dyc = -4 * camber * chord * (1 - 2.3 * u + 0.45 * u * u);
     const dyt = 0.5 * thickness * (
@@ -926,11 +926,7 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
   const actualGzipBytes = gzip9(meshBytes).byteLength;
   assert.ok(meshRecord.gzipBytes <= MAX_GLB_GZIP_BYTES, 'GLB gzip byte budget exceeded');
   assert.ok(actualGzipBytes <= MAX_GLB_GZIP_BYTES, 'actual GLB gzip byte budget exceeded');
-  const hostNodeMajor = process.versions.node.split('.')[0];
-  const lockedNodeMajor = LOCKED_NODE_VERSION.split('.')[0];
-  if (hostNodeMajor === lockedNodeMajor) {
-    assert.equal(meshRecord.gzipBytes, actualGzipBytes, `GLB gzipBytes mismatch on locked Node ${lockedNodeMajor} baseline`);
-  }
+  assert.equal(meshRecord.gzipBytes, actualGzipBytes, 'GLB gzipBytes mismatch against deterministic WASM zlib');
 
   const glb = parseGlb(meshBytes);
   assert.ok(glb.json.extensionsRequired?.includes('EXT_meshopt_compression'));
@@ -1039,7 +1035,7 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
     glbGzipActualBytes: actualGzipBytes,
     gzipBaselineExactMatch: meshRecord.gzipBytes === actualGzipBytes,
     hostNodeVersion: process.version,
-    lockedNodeVersion: 'v' + LOCKED_NODE_VERSION,
+    zlibCodec: WASM_ZLIB_VERSION,
     decodeMs,
     textureEnvironmentManifestBytes,
     memory,

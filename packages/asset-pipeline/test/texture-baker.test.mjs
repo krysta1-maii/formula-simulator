@@ -182,7 +182,7 @@ test('DejaVu font LICENSE.txt includes complete Bitstream Vera and Arev Fonts co
 });
 
 test('25 source items, repeat/wrapS/wrapT, merged 8-region POT atlas with transparent gutters, and unified carbon PBR', async () => {
-  const sceneJs = await readFile(new URL('../../../src/js/10-scene.js', import.meta.url), 'utf8');
+  const sceneJs = await readFile(new URL('../src/legacy-geometry/10-scene.js', import.meta.url), 'utf8');
   const createFunctions = sceneJs.match(/^function create[A-Za-z0-9_]*Texture\(/gm) ?? [];
   assert.equal(createFunctions.length, 13, 'padPlate is not a create*Texture function');
   assert.equal(SCENE_SOURCES.length, 14);

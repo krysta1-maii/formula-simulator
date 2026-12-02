@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import { createCanvas } from '@napi-rs/canvas';
 
 const MODULE_ROOT = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolvePath(MODULE_ROOT, '../../..');
+const LEGACY_GEOMETRY_DIR = resolvePath(MODULE_ROOT, 'legacy-geometry');
 const BODY_X_SPLIT = -0.58;
 const DEG = Math.PI / 180;
 
@@ -780,7 +780,7 @@ export function analyzeRearWingDecalPositions(positions, surface, { residualTole
     }
     const sqrtU = Math.sqrt(u);
     const yc = -camber * chord * 4 * u * (1 - u) * (1 - 0.15 * u);
-    const yt = 0.5 * thickness * (2.969 * sqrtU - 1.26 * u - 3.516 * u * u + 2.843 * u * u * u - 1.015 * u ** 4);
+    const yt = 0.5 * thickness * (2.969 * sqrtU - 1.26 * u - 3.516 * u * u + 2.843 * u * u * u - 1.015 * u * u * u * u);
     const dyc = -4 * camber * chord * (1 - 2.3 * u + 0.45 * u * u);
     const dyt = 0.5 * thickness * (2.969 * 0.5 / sqrtU - 1.26 - 7.032 * u + 8.529 * u * u - 4.06 * u * u * u);
     const surfaceY = yc - yt + spanCamber * fracZ * fracZ;
@@ -813,12 +813,12 @@ export function analyzeRearWingDecalPositions(positions, surface, { residualTole
 /** Execute the actual buildBodywork implementation against the exported source shells. */
 export async function createBodyworkRuntime(sourceParts, geometryOverride = null, runtimeOptions = {}) {
   if (!sourceParts) {
-    const { buildCarAssetSourceParts } = await import('../../../tools/build-car-asset.mjs');
+    const { buildCarAssetSourceParts } = await import('./legacy-geometry/car-asset-source.mjs');
     sourceParts = buildCarAssetSourceParts();
   }
   const [carSource, coreSource] = await Promise.all([
-    readFile(resolvePath(REPO_ROOT, 'src/js/20-car.js'), 'utf8'),
-    readFile(resolvePath(REPO_ROOT, 'src/js/00-core.js'), 'utf8')
+    readFile(resolvePath(LEGACY_GEOMETRY_DIR, '20-car.js'), 'utf8'),
+    readFile(resolvePath(LEGACY_GEOMETRY_DIR, '00-core.js'), 'utf8')
   ]);
   const coreStart = coreSource.indexOf('function computeDims(');
   const coreEnd = coreSource.indexOf('function computeBodyInertia', coreStart);

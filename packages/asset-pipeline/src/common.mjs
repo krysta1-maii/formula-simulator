@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gzipSync } from 'node:zlib';
+import { WASM_ZLIB_SHA256, WASM_ZLIB_VERSION, gzip9Wasm } from './wasm-zlib.mjs';
 
 export const PACKAGE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export const REPO_ROOT = dirname(dirname(PACKAGE_ROOT));
+export const LEGACY_GEOMETRY_DIR = join(PACKAGE_ROOT, 'src', 'legacy-geometry');
 export const DEFAULT_OUTPUT_DIR = join(PACKAGE_ROOT, 'assets');
+export const MIN_SUPPORTED_NODE_VERSION = '22.15.0';
 export const KIB = 1024;
 export const MAX_GLB_BYTES = 600 * KIB;
 export const MAX_GLB_GZIP_BYTES = 280 * KIB;
@@ -23,36 +25,97 @@ export const CORE_MESH_NAMES = Object.freeze([
   'floor-venturi',
 ]);
 
+function compareVersionTuples(a, b) {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+function parseVersionTuple(raw) {
+  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(String(raw).trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)];
+}
+
+/**
+ * Validate a Node engine specification (either a single pinned version like
+ * "22.22.1" or a semver range like ">=24.0.0 <27") and verify its lower bound
+ * meets MIN_SUPPORTED_NODE_VERSION (22.15.0, required for zstdDecompressSync).
+ */
+export function validateNodeEngineSpec(spec, minRequired = MIN_SUPPORTED_NODE_VERSION) {
+  const trimmed = String(spec ?? '').trim();
+  if (!trimmed) {
+    throw new Error('engines.node must be a non-empty version or semver range');
+  }
+  const minTuple = parseVersionTuple(minRequired);
+  if (!minTuple) throw new Error(`Invalid minRequired version: ${minRequired}`);
+
+  const exact = parseVersionTuple(trimmed);
+  if (exact) {
+    if (compareVersionTuples(exact, minTuple) < 0) {
+      throw new Error(`engines.node (${trimmed}) is below minimum supported Node ${minRequired}`);
+    }
+    return { spec: trimmed, isRange: false, minimum: exact };
+  }
+
+  const tokens = trimmed.split(/\s+/);
+  let lower = null;
+  let upper = null;
+  for (const token of tokens) {
+    const m = /^(>=|<=|>|<|\^|~|=)?(v?\d+(?:\.\d+)?(?:\.\d+)?)$/.exec(token);
+    if (!m) {
+      throw new Error(`Unsupported engines.node comparator: "${token}" in "${trimmed}"`);
+    }
+    const op = m[1] ?? '=';
+    const tuple = parseVersionTuple(m[2]);
+    if (!tuple) throw new Error(`Invalid version in engines.node: "${token}"`);
+    if (op === '>=' || op === '^' || op === '~' || op === '=') {
+      if (!lower || compareVersionTuples(tuple, lower) > 0) lower = tuple;
+    } else if (op === '>') {
+      const bumped = [tuple[0], tuple[1], tuple[2] + 1];
+      if (!lower || compareVersionTuples(bumped, lower) > 0) lower = bumped;
+    } else if (op === '<' || op === '<=') {
+      if (!upper || compareVersionTuples(tuple, upper) < 0) upper = tuple;
+    }
+  }
+  if (!lower) {
+    throw new Error(`engines.node (${trimmed}) must declare an explicit lower bound >= ${minRequired}`);
+  }
+  if (compareVersionTuples(lower, minTuple) < 0) {
+    throw new Error(`engines.node (${trimmed}) lower bound is below minimum supported Node ${minRequired}`);
+  }
+  if (upper && compareVersionTuples(upper, lower) <= 0) {
+    throw new Error(`engines.node (${trimmed}) upper bound must exceed lower bound`);
+  }
+  return { spec: trimmed, isRange: true, minimum: lower };
+}
+
 function readLockedVersions() {
   const pipelinePkg = JSON.parse(readFileSync(join(PACKAGE_ROOT, 'package.json'), 'utf8'));
-  const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
   const deps = Object.fromEntries(
     Object.entries(pipelinePkg.dependencies ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
   );
-  const lockedNode = String(rootPkg.engines?.node ?? '').trim();
-  if (!lockedNode) throw new Error('Root package.json must declare engines.node');
-  const nodeVersion = lockedNode.startsWith('v') ? lockedNode : 'v' + lockedNode;
+  const manifestEntries = Object.entries({ ...deps, zlibWasm: WASM_ZLIB_VERSION }).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
   return {
-    lockedNode: lockedNode.replace(/^v/, ''),
     toolVersions: Object.freeze(deps),
-    manifestToolVersions: Object.freeze({ ...deps, node: nodeVersion }),
+    manifestToolVersions: Object.freeze(Object.fromEntries(manifestEntries)),
   };
 }
 
 const LOCKED = readLockedVersions();
-export const LOCKED_NODE_VERSION = LOCKED.lockedNode;
 export const TOOL_VERSIONS = LOCKED.toolVersions;
 export const MANIFEST_TOOL_VERSIONS = LOCKED.manifestToolVersions;
+export { WASM_ZLIB_SHA256, WASM_ZLIB_VERSION };
 
 export function sha256(data) {
   return createHash('sha256').update(data).digest('hex');
 }
 
 export function gzip9(data) {
-  const out = gzipSync(data, { level: 9, mtime: 0 });
-  out.writeUInt32LE(0, 4);
-  out[9] = 3; // Fixed Unix OS byte for cross-OS determinism.
-  return out;
+  return gzip9Wasm(data);
 }
 
 export function toPosix(path) {
@@ -71,6 +134,7 @@ export function listFilesRecursive(root) {
   const out = [];
   const visit = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
+      if (entry.isDirectory() && entry.name === 'target') continue;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) visit(path);
       else if (entry.isFile()) out.push(path);
@@ -80,20 +144,53 @@ export function listFilesRecursive(root) {
   return out.sort();
 }
 
+/**
+ * Walk @fs01/asset-pipeline's own non-optional dependency closure from local
+ * node_modules, returning a sorted, OS-independent list of "name@version" keys.
+ * Optional dependencies are excluded so platform-specific native prebuilds do
+ * not introduce cross-OS hash drift.
+ */
+export function resolveDependencyClosure() {
+  const visited = new Set();
+  const findPackageDir = (fromDir, depName) => {
+    let cur = fromDir;
+    while (true) {
+      const cand = join(cur, 'node_modules', depName, 'package.json');
+      if (existsSync(cand)) return realpathSync(dirname(cand));
+      const parent = dirname(cur);
+      if (parent === cur) return null;
+      cur = parent;
+    }
+  };
+  const walk = (pkgDir, isRoot) => {
+    const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
+    if (!isRoot) {
+      const id = `${pkg.name}@${pkg.version}`;
+      if (visited.has(id)) return;
+      visited.add(id);
+    }
+    const deps = Object.keys(pkg.dependencies ?? {}).sort();
+    for (const dep of deps) {
+      const depDir = findPackageDir(pkgDir, dep);
+      if (!depDir) {
+        throw new Error(`Unable to resolve @fs01/asset-pipeline dependency "${dep}" from ${pkgDir}`);
+      }
+      walk(depDir, false);
+    }
+  };
+  walk(PACKAGE_ROOT, true);
+  return [...visited].sort();
+}
+
 function sourceFiles() {
   const fixed = [
-    'packages/asset-pipeline/package.json',
-    'packages/asset-pipeline/src',
-    'packages/asset-pipeline/fonts',
-    'src/js/00-core.js',
-    'src/js/10-scene.js',
-    'src/js/20-car.js',
-    'tools/build-car-asset.mjs',
-    'pnpm-lock.yaml',
+    'package.json',
+    'src',
+    'fonts',
   ];
   const files = [];
   for (const rel of fixed) {
-    const path = join(REPO_ROOT, rel);
+    const path = join(PACKAGE_ROOT, rel);
     if (statSync(path).isDirectory()) files.push(...listFilesRecursive(path));
     else files.push(path);
   }
@@ -102,12 +199,18 @@ function sourceFiles() {
 
 export function computeSourceHash() {
   const hash = createHash('sha256');
-  const rootPkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
-  hash.update('package.json#engines.node\0');
-  hash.update(String(rootPkg.engines?.node ?? '').trim());
+  hash.update('asset-pipeline-dependency-closure\0');
+  for (const depId of resolveDependencyClosure()) {
+    hash.update(depId);
+    hash.update('\0');
+  }
+  hash.update('wasm-zlib\0');
+  hash.update(WASM_ZLIB_VERSION);
+  hash.update('\0');
+  hash.update(WASM_ZLIB_SHA256);
   hash.update('\0');
   for (const path of sourceFiles()) {
-    hash.update(toPosix(relative(REPO_ROOT, path)));
+    hash.update(toPosix(relative(PACKAGE_ROOT, path)));
     hash.update('\0');
     hash.update(readFileSync(path));
     hash.update('\0');
