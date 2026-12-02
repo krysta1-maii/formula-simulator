@@ -339,6 +339,7 @@ export interface LoadR2AssetsOptions {
   readonly preferPortableDesktopCompression?: boolean;
   readonly signal?: AbortSignal;
   readonly ktx2Concurrency?: number;
+  readonly ktx2TimeoutMs?: number;
 }
 
 export interface Ktx2WorkerConfig {
@@ -375,11 +376,72 @@ export function normalizeKtx2WorkerConfig(
 }
 
 const MAX_SHARED_KTX2_LOADERS = 4;
+const DEFAULT_KTX2_TRANSCODE_TIMEOUT_MS = 20_000;
 interface SharedKtx2LoaderEntry {
+  readonly key: string;
   readonly loader: any;
   inFlight: number;
+  fatalError: Error | null;
+  readonly abortWaiters: Set<(err: Error) => void>;
 }
 const sharedKtx2Loaders = new Map<string, SharedKtx2LoaderEntry>();
+
+function failSharedKtx2LoaderEntry(entry: SharedKtx2LoaderEntry, error: Error): void {
+  if (!entry.fatalError) {
+    entry.fatalError = error;
+  }
+  if (sharedKtx2Loaders.get(entry.key) === entry) {
+    sharedKtx2Loaders.delete(entry.key);
+  }
+  const waiters = Array.from(entry.abortWaiters);
+  entry.abortWaiters.clear();
+  for (const notify of waiters) {
+    try {
+      notify(entry.fatalError);
+    } catch {
+      // Ignore secondary waiter callback failures.
+    }
+  }
+  try {
+    entry.loader?.dispose?.();
+  } catch {
+    // Best-effort worker pool teardown.
+  }
+}
+
+function attachKtx2WorkerPoolErrorGuard(entry: SharedKtx2LoaderEntry): void {
+  const pool = entry.loader?.workerPool;
+  if (!pool || typeof pool.setWorkerCreator !== 'function') {
+    return;
+  }
+  const origSetWorkerCreator = pool.setWorkerCreator.bind(pool);
+  pool.setWorkerCreator = (workerCreator: () => any) => {
+    origSetWorkerCreator(() => {
+      const worker = workerCreator();
+      if (worker && typeof worker.addEventListener === 'function') {
+        worker.addEventListener('error', (event: any) => {
+          const detail =
+            (typeof event?.message === 'string' && event.message.trim().length > 0
+              ? event.message.trim()
+              : event?.error instanceof Error
+                ? event.error.message
+                : '') || 'worker execution error';
+          failSharedKtx2LoaderEntry(
+            entry,
+            new Error(`KTX2 transcoder worker failed: ${detail}`),
+          );
+        });
+        worker.addEventListener('messageerror', () => {
+          failSharedKtx2LoaderEntry(
+            entry,
+            new Error('KTX2 transcoder worker message deserialization failed'),
+          );
+        });
+      }
+      return worker;
+    });
+  };
+}
 
 async function detectKtx2WorkerConfig(
   renderer: any,
@@ -480,7 +542,14 @@ function acquireSharedKtx2Loader(basisTranscoderPath: string, workerConfig: Ktx2
   const loader = new KTX2Loader();
   loader.setTranscoderPath(basisTranscoderPath);
   loader.workerConfig = { ...workerConfig };
-  const entry: SharedKtx2LoaderEntry = { loader, inFlight: 0 };
+  const entry: SharedKtx2LoaderEntry = {
+    key,
+    loader,
+    inFlight: 0,
+    fatalError: null,
+    abortWaiters: new Set(),
+  };
+  attachKtx2WorkerPoolErrorGuard(entry);
   sharedKtx2Loaders.set(key, entry);
   return entry;
 }
@@ -699,6 +768,12 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
         typeof options.ktx2Concurrency === 'number' && Number.isFinite(options.ktx2Concurrency)
           ? Math.trunc(options.ktx2Concurrency)
           : DEFAULT_KTX2_CONCURRENCY;
+      const ktx2TimeoutMs =
+        typeof options.ktx2TimeoutMs === 'number' &&
+        Number.isFinite(options.ktx2TimeoutMs) &&
+        options.ktx2TimeoutMs > 0
+          ? options.ktx2TimeoutMs
+          : DEFAULT_KTX2_TRANSCODE_TIMEOUT_MS;
       const concurrency = Math.max(1, Math.min(textureTasks.length, requestedConcurrency));
       let nextIndex = 0;
       let hasError = false;
@@ -726,11 +801,68 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
             if (hasError || ktx2StopStarting) {
               return;
             }
+            if (loaderEntry.fatalError) {
+              throw loaderEntry.fatalError;
+            }
             loaderEntry.inFlight += 1;
             let tex: any;
             try {
               tex = await new Promise<any>((resolve, reject) => {
-                loaderEntry.loader.parse(texBytes, resolve, reject);
+                let settled = false;
+                let timerId: ReturnType<typeof setTimeout> | null = null;
+                const cleanup = (): void => {
+                  if (timerId !== null) {
+                    clearTimeout(timerId);
+                    timerId = null;
+                  }
+                  loaderEntry.abortWaiters.delete(onPoolFatal);
+                  signal?.removeEventListener('abort', onSignalAbort);
+                };
+                const finishResolve = (parsedTex: any): void => {
+                  if (settled) {
+                    disposeAssetItem(parsedTex);
+                    return;
+                  }
+                  settled = true;
+                  cleanup();
+                  resolve(parsedTex);
+                };
+                const finishReject = (err: unknown): void => {
+                  if (settled) {
+                    return;
+                  }
+                  settled = true;
+                  cleanup();
+                  reject(err);
+                };
+                const onPoolFatal = (err: Error): void => {
+                  finishReject(err);
+                };
+                const onSignalAbort = (): void => {
+                  finishReject(createAbortError(signal));
+                };
+
+                loaderEntry.abortWaiters.add(onPoolFatal);
+                if (signal) {
+                  if (signal.aborted) {
+                    onSignalAbort();
+                    return;
+                  }
+                  signal.addEventListener('abort', onSignalAbort, { once: true });
+                }
+                timerId = setTimeout(() => {
+                  const timeoutErr = new Error(
+                    `KTX2 texture transcode timed out after ${ktx2TimeoutMs} ms (${task.artifact.name}); check basis_transcoder worker and CSP`,
+                  );
+                  failSharedKtx2LoaderEntry(loaderEntry, timeoutErr);
+                  finishReject(timeoutErr);
+                }, ktx2TimeoutMs);
+
+                try {
+                  loaderEntry.loader.parse(texBytes, finishResolve, finishReject);
+                } catch (syncErr) {
+                  finishReject(syncErr);
+                }
               });
             } finally {
               loaderEntry.inFlight = Math.max(0, loaderEntry.inFlight - 1);

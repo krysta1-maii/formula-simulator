@@ -187,6 +187,11 @@ function assertStaticConfig() {
   if (/https?:\/\/(?!ipc\.localhost|tauri\.localhost)/i.test(csp)) {
     throw new Error(`tauri.conf.json CSP must remain strictly offline (no remote hosts): ${csp}`);
   }
+  if (!csp.includes("'wasm-unsafe-eval'") || !csp.includes("'unsafe-eval'")) {
+    throw new Error(
+      `tauri.conf.json CSP must include 'wasm-unsafe-eval' and 'unsafe-eval' (required by Three.js basis_transcoder.js Embind in WebView2 blob workers): ${csp}`,
+    );
+  }
   return {
     productName: tauriConf.productName,
     version: tauriConf.version,
