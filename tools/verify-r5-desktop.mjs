@@ -1,23 +1,34 @@
 #!/usr/bin/env node
 /**
- * R5-1 Tauri v2 Desktop Host & Hybrid Bridge Automated Verification Gate.
+ * R5-1 Tauri v2 Desktop Host & Hybrid Bridge Automated Verification Gate (Linux).
  *
  * Verifies:
  *  1. Root workspace (`cargo test --workspace --locked`) & desktop crate Rust unit tests
  *  2. Release profile (`strip = "symbols"`) & tri-platform single-arch bundle config (deb/nsis/dmg, no AppImage)
- *  3. Linux single-arch `.deb` build & hard size gate <= 15,000,000 B (R5-G02)
- *  4. >= 10 independent process spawns under `xvfb-run` verifying `fs01-shell-ready` & `fs01-app-ready`,
- *     0 errors, offline-only execution, SW-disabled, adaptive webgpu/webgl2 & shared/transferable,
- *     with honest `DEFERRED_NO_HW_GPU` marking when running on software rasterizer (R5-G01/G07/G08)
+ *  3. Linux single-arch `.deb` artifact reuse (`--deb` or `apps/desktop/src-tauri/target/release/bundle/deb/*.deb`,
+ *     falling back to local `dpkg-deb` build when absent) & hard size gate <= 15,000,000 B + strip check (R5-G02)
+ *  4. >= 10 independent process spawns verifying `fs01-shell-ready` & `fs01-app-ready`,
+ *     0 page/console errors, offline-only execution, `serviceWorkerRegistrations === 0`,
+ *     and genuine runtime GPU classification (`DEFERRED_NO_HW_GPU` only when software rasterizer is detected,
+ *     enforcing hardware p95 <= 450ms / 950ms `PASS`/`FAIL` otherwise; R5-G01/G07/G08)
  *  5. Real-host E2E spawn verifying native rayon binary-channel sweep + `crossBackend: true` `sweepApply < 1e-6`,
  *     `.parquet`/`.fs01replay`/`.csv`/`.json` open/save symmetry & negative `.parquet`/`.csv` open rejection,
  *     and independent detached oscilloscope window binary sync + close zero-leak (R5-G04/G05).
  */
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -25,17 +36,41 @@ const REPO_ROOT = resolve(HERE, '..');
 const DESKTOP_DIR = join(REPO_ROOT, 'apps/desktop');
 const TAURI_DIR = join(DESKTOP_DIR, 'src-tauri');
 const DIST_DIR = join(DESKTOP_DIR, 'dist');
+const TAURI_DEB_BUNDLE_DIR = join(TAURI_DIR, 'target/release/bundle/deb');
+const DEFAULT_REPORT_PATH = join(REPO_ROOT, 'target/.tmp-review/r5-desktop-verify-report.json');
 
 const DEB_SIZE_LIMIT_BYTES = 15_000_000; // Contract v5.4 §13: <= 15 MB (decimal)
 const SHELL_READY_P95_LIMIT_MS = 450;
 const APP_READY_P95_LIMIT_MS = 950;
+const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
+
+function assertLinuxHost() {
+  if (process.platform !== 'linux') {
+    throw new Error(
+      `verify-r5-desktop.mjs only supports Linux hosts (requires xvfb-run, dpkg-deb, and Linux .deb bundles); `
+      + `detected platform "${process.platform}". On macOS/Windows, use \`cargo tauri build\` and the CI desktop-matrix job instead.`,
+    );
+  }
+}
+
+function assertCommandAvailable(cmd, hint) {
+  const probe = spawnSync('which', [cmd], { env: buildEnv(), encoding: 'utf8' });
+  if (probe.status !== 0) {
+    throw new Error(`Required Linux tool "${cmd}" not found in PATH. ${hint}`);
+  }
+}
 
 function parseArgs(argv) {
+  const envHwGpu = process.env.FS_USE_HW_GPU === '1' || process.env.FS_USE_HW_GPU === 'true';
   const args = {
     runs: 10,
     skipWebBuild: false,
     skipRustTests: false,
-    reportPath: join(DIST_DIR, 'r5-desktop-verify-report.json'),
+    debPath: null,
+    hwGpu: envHwGpu,
+    requireHwGpu: false,
+    forceSoftwareGpu: false,
+    reportPath: DEFAULT_REPORT_PATH,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -45,6 +80,19 @@ function parseArgs(argv) {
       args.skipWebBuild = true;
     } else if (a === '--skip-rust-tests') {
       args.skipRustTests = true;
+    } else if (a === '--deb' && argv[i + 1]) {
+      args.debPath = resolve(argv[++i]);
+    } else if (a === '--hw-gpu') {
+      args.hwGpu = true;
+      args.forceSoftwareGpu = false;
+    } else if (a === '--require-hw-gpu') {
+      args.hwGpu = true;
+      args.requireHwGpu = true;
+      args.forceSoftwareGpu = false;
+    } else if (a === '--software-gpu') {
+      args.hwGpu = false;
+      args.requireHwGpu = false;
+      args.forceSoftwareGpu = true;
     } else if (a === '--report' && argv[i + 1]) {
       args.reportPath = resolve(argv[++i]);
     }
@@ -52,7 +100,7 @@ function parseArgs(argv) {
   return args;
 }
 
-function buildEnv(extra = {}) {
+function buildEnv(extra = {}, stripKeys = []) {
   const home = process.env.HOME || '';
   const prepend = [
     join(home, '.cargo/bin'),
@@ -60,11 +108,15 @@ function buildEnv(extra = {}) {
     join(home, '.local/share/pnpm'),
     join(home, '.local/bin'),
   ].filter(Boolean);
-  return {
+  const env = {
     ...process.env,
     PATH: `${prepend.join(':')}:${process.env.PATH || ''}`,
     ...extra,
   };
+  for (const key of stripKeys) {
+    delete env[key];
+  }
+  return env;
 }
 
 function runSyncChecked(cmd, args, opts = {}) {
@@ -80,6 +132,14 @@ function runSyncChecked(cmd, args, opts = {}) {
     throw new Error(`Command failed (${res.status}): ${cmd} ${args.join(' ')}${tail}`);
   }
   return res;
+}
+
+function toRepoDisplayPath(absPath) {
+  const rel = relative(REPO_ROOT, absPath);
+  if (rel && !rel.startsWith('..') && !isAbsolute(rel)) {
+    return rel.split(sep).join('/');
+  }
+  return absPath;
 }
 
 function nearestRankPercentile(values, p) {
@@ -141,7 +201,80 @@ function detectDebianArch() {
   return out || (process.arch === 'arm64' ? 'arm64' : 'amd64');
 }
 
-function packageLinuxDeb(binaryPath, version) {
+function findOfficialTauriDeb() {
+  if (!existsSync(TAURI_DEB_BUNDLE_DIR)) return null;
+  const candidates = readdirSync(TAURI_DEB_BUNDLE_DIR)
+    .filter((name) => name.endsWith('.deb'))
+    .map((name) => {
+      const absPath = join(TAURI_DEB_BUNDLE_DIR, name);
+      return { absPath, mtimeMs: statSync(absPath).mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return candidates[0]?.absPath ?? null;
+}
+
+function findPackagedBinaryInDir(rootDir) {
+  const usrBin = join(rootDir, 'usr/bin');
+  if (!existsSync(usrBin)) return null;
+  const preferred = join(usrBin, 'fs01-desktop');
+  if (existsSync(preferred)) return preferred;
+  const entries = readdirSync(usrBin, { withFileTypes: true }).filter((e) => e.isFile());
+  return entries[0] ? join(usrBin, entries[0].name) : null;
+}
+
+function inspectLinuxDeb(debPath, fallbackBinaryPath, source) {
+  if (!existsSync(debPath)) {
+    throw new Error(`Expected .deb artifact not found at ${debPath}`);
+  }
+  const debBytes = statSync(debPath).size;
+  if (debBytes > DEB_SIZE_LIMIT_BYTES) {
+    throw new Error(
+      `R5-G02 FAIL: .deb size ${debBytes} B (${(debBytes / 1e6).toFixed(2)} MB) exceeds 15,000,000 B limit (${debPath})`,
+    );
+  }
+
+  const infoText = runSyncChecked('dpkg-deb', ['-I', debPath], { capture: true }).stdout;
+  const archMatch = /^\s*Architecture:\s*(\S+)/m.exec(infoText);
+  const arch = archMatch ? archMatch[1] : detectDebianArch();
+
+  let binaryBytes = existsSync(fallbackBinaryPath) ? statSync(fallbackBinaryPath).size : 0;
+  let strippedVerified = false;
+  let fileProbeRan = false;
+
+  const extractDir = mkdtempSync(join(tmpdir(), 'fs01-deb-inspect-'));
+  try {
+    runSyncChecked('dpkg-deb', ['-x', debPath, extractDir], { capture: true });
+    const packagedBin = findPackagedBinaryInDir(extractDir) || fallbackBinaryPath;
+    if (packagedBin && existsSync(packagedBin)) {
+      binaryBytes = statSync(packagedBin).size;
+      const fileProbe = spawnSync('file', [packagedBin], { encoding: 'utf8' });
+      if (fileProbe.status === 0) {
+        fileProbeRan = true;
+        strippedVerified = /\bstripped\b/.test(fileProbe.stdout) && !/not stripped/.test(fileProbe.stdout);
+      }
+    }
+  } finally {
+    rmSync(extractDir, { recursive: true, force: true });
+  }
+
+  if (fileProbeRan && !strippedVerified) {
+    throw new Error(`R5-G02 FAIL: binary inside ${debPath} is not stripped (expected strip = "symbols")`);
+  }
+
+  return {
+    debPath: toRepoDisplayPath(debPath),
+    source,
+    arch,
+    binaryBytes,
+    debBytes,
+    debMegabytes: Number((debBytes / 1_000_000).toFixed(3)),
+    limitBytes: DEB_SIZE_LIMIT_BYTES,
+    strippedVerified,
+    dpkgInfoSnippet: infoText.split('\n').slice(0, 12).join('\n'),
+  };
+}
+
+function packageFallbackLinuxDeb(binaryPath, version) {
   mkdirSync(DIST_DIR, { recursive: true });
   const arch = detectDebianArch();
   const debName = `fs01-desktop_${version}_${arch}.deb`;
@@ -203,41 +336,61 @@ function packageLinuxDeb(binaryPath, version) {
     rmSync(stage, { recursive: true, force: true });
   }
 
-  const binaryBytes = statSync(binaryPath).size;
-  const debBytes = statSync(debPath).size;
-  const infoText = runSyncChecked('dpkg-deb', ['-I', debPath], { capture: true }).stdout;
+  return inspectLinuxDeb(debPath, binaryPath, 'fallback-dpkg-deb');
+}
 
-  // Check symbols are stripped using `file` if available.
-  let strippedVerified = false;
-  const fileProbe = spawnSync('file', [binaryPath], { encoding: 'utf8' });
-  if (fileProbe.status === 0) {
-    strippedVerified = /\bstripped\b/.test(fileProbe.stdout) && !/not stripped/.test(fileProbe.stdout);
+function detectSoftwareGpuRun(report, launchOpts) {
+  const hm = report?.hostMilestones || {};
+  const milestones = report?.milestones || {};
+  const gpuProbe = report?.gpuProbe || {};
+  const rendererParts = [gpuProbe.renderer, gpuProbe.vendor, hm.gpuAdapterInfo, milestones.gpuAdapterInfo]
+    .filter((v) => typeof v === 'string' && v.trim().length > 0);
+  const combinedRenderer = rendererParts.join(' / ');
+
+  const reasons = [];
+  if (launchOpts.useXvfb) reasons.push('xvfb-run');
+  if (launchOpts.forceSoftwareGl) reasons.push('LIBGL_ALWAYS_SOFTWARE=1');
+  if (hm.deferredNoHwGpu === true) reasons.push('hostMilestones.deferredNoHwGpu');
+  if (milestones.deferredNoHwGpu === true) reasons.push('milestones.deferredNoHwGpu');
+  if (gpuProbe.softwareGpu === true) reasons.push('gpuProbe.softwareGpu');
+  if (combinedRenderer && SOFTWARE_GPU_PATTERN.test(combinedRenderer)) {
+    reasons.push(`renderer:${combinedRenderer}`);
   }
 
-  if (debBytes > DEB_SIZE_LIMIT_BYTES) {
-    throw new Error(
-      `R5-G02 FAIL: .deb size ${debBytes} B (${(debBytes / 1e6).toFixed(2)} MB) exceeds 15,000,000 B limit`,
-    );
-  }
   return {
-    debPath,
-    arch,
-    binaryBytes,
-    debBytes,
-    debMegabytes: Number((debBytes / 1_000_000).toFixed(3)),
-    limitBytes: DEB_SIZE_LIMIT_BYTES,
-    strippedVerified,
-    dpkgInfoSnippet: infoText.split('\n').slice(0, 12).join('\n'),
+    softwareGpu: reasons.length > 0,
+    reasons,
+    renderer: gpuProbe.renderer || hm.gpuAdapterInfo || milestones.gpuAdapterInfo || null,
   };
 }
 
-function spawnHeadlessDesktop(binaryPath, mode, extraEnv = {}, timeoutMs = 60_000) {
+function assertCleanDesktopRunReport(report, label) {
+  const swRegs = report?.serviceWorkerRegistrations ?? report?.offlineChecks?.serviceWorkerRegistrations;
+  if (swRegs !== 0) {
+    throw new Error(`${label} violated SW-free desktop gate: serviceWorkerRegistrations=${JSON.stringify(swRegs)}`);
+  }
+  if (!Array.isArray(report?.consoleErrors) || report.consoleErrors.length !== 0) {
+    throw new Error(`${label} recorded consoleErrors: ${JSON.stringify(report?.consoleErrors)}`);
+  }
+  if (!Array.isArray(report?.pageErrors) || report.pageErrors.length !== 0) {
+    throw new Error(`${label} recorded pageErrors: ${JSON.stringify(report?.pageErrors)}`);
+  }
+}
+
+function spawnDesktopRun(binaryPath, mode, opts = {}) {
+  const {
+    useXvfb = true,
+    forceSoftwareGl = useXvfb,
+    extraEnv = {},
+    timeoutMs = 60_000,
+  } = opts;
+
   return new Promise((resolvePromise, rejectPromise) => {
     const tempDir = mkdtempSync(join(tmpdir(), `fs01-smoke-${mode}-`));
     const reportPath = join(tempDir, 'report.json');
     const t0 = performance.now();
 
-    const env = buildEnv({
+    const baseEnv = {
       FS01_SMOKE_MODE: mode,
       FS01_SMOKE_REPORT_PATH: reportPath,
       FS01_SMOKE_TEMP_DIR: tempDir,
@@ -247,23 +400,31 @@ function spawnHeadlessDesktop(binaryPath, mode, extraEnv = {}, timeoutMs = 60_00
       HTTPS_PROXY: 'http://127.0.0.1:9',
       ALL_PROXY: 'http://127.0.0.1:9',
       NO_PROXY: 'localhost,127.0.0.1,tauri.localhost,ipc.localhost',
-      // Headless WebKitGTK software GL stability flags under Xvfb
-      FS01_HEADLESS_XVFB: '1',
-      WEBKIT_DISABLE_DMABUF_RENDERER: '1',
-      LIBGL_ALWAYS_SOFTWARE: '1',
-      GDK_BACKEND: 'x11',
       ...extraEnv,
-    });
+    };
 
-    const child = spawn(
-      'xvfb-run',
-      ['-a', '-s', '-screen 0 1440x900x24', binaryPath],
-      {
-        cwd: REPO_ROOT,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    );
+    const stripEnvKeys = [];
+    if (useXvfb || forceSoftwareGl) {
+      // Headless WebKitGTK software GL stability flags under Xvfb
+      if (useXvfb) {
+        baseEnv.FS01_HEADLESS_XVFB = '1';
+        baseEnv.GDK_BACKEND = 'x11';
+      }
+      baseEnv.WEBKIT_DISABLE_DMABUF_RENDERER = '1';
+      baseEnv.LIBGL_ALWAYS_SOFTWARE = '1';
+    } else {
+      stripEnvKeys.push('FS01_HEADLESS_XVFB', 'LIBGL_ALWAYS_SOFTWARE', 'WEBKIT_DISABLE_DMABUF_RENDERER');
+    }
+
+    const env = buildEnv(baseEnv, stripEnvKeys);
+    const cmd = useXvfb ? 'xvfb-run' : binaryPath;
+    const cmdArgs = useXvfb ? ['-a', '-s', '-screen 0 1440x900x24', binaryPath] : [];
+
+    const child = spawn(cmd, cmdArgs, {
+      cwd: REPO_ROOT,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
 
     let stdout = '';
     let stderr = '';
@@ -329,7 +490,22 @@ function spawnHeadlessDesktop(binaryPath, mode, extraEnv = {}, timeoutMs = 60_00
 }
 
 async function main() {
+  assertLinuxHost();
   const args = parseArgs(process.argv.slice(2));
+
+  const useXvfb = !args.hwGpu;
+  const forceSoftwareGl = args.forceSoftwareGpu || useXvfb;
+
+  assertCommandAvailable('dpkg-deb', 'Install dpkg (e.g. `sudo apt-get install dpkg`).');
+  if (args.debPath && !existsSync(args.debPath)) {
+    throw new Error(`--deb artifact not found at ${args.debPath}`);
+  }
+  if (useXvfb) {
+    assertCommandAvailable('xvfb-run', 'Install xvfb (e.g. `sudo apt-get install xvfb`) or pass --hw-gpu on a live display.');
+  } else if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    throw new Error('--hw-gpu / FS_USE_HW_GPU=1 requires an active DISPLAY or WAYLAND_DISPLAY session.');
+  }
+
   console.log('[verify-r5-desktop] Checking static Tauri & Cargo configuration...');
   const staticConfig = assertStaticConfig();
 
@@ -345,39 +521,66 @@ async function main() {
     runSyncChecked('cargo', ['test', '--manifest-path', join(TAURI_DIR, 'Cargo.toml'), '--locked']);
   }
 
-  console.log('[verify-r5-desktop] Building release binary (`strip = "symbols"`)...');
-  runSyncChecked('cargo', [
-    'build',
-    '--manifest-path',
-    join(TAURI_DIR, 'Cargo.toml'),
-    '--release',
-    '--locked',
-  ]);
-
   const binaryPath = join(TAURI_DIR, 'target/release/fs01-desktop');
+  const existingOfficialDeb = args.debPath || findOfficialTauriDeb();
+  const canReuseExistingBinary = Boolean(
+    existingOfficialDeb
+    && existsSync(binaryPath)
+    && (args.debPath || (args.skipWebBuild && args.skipRustTests)),
+  );
+
+  if (!canReuseExistingBinary) {
+    console.log('[verify-r5-desktop] Building release binary (`strip = "symbols"`)...');
+    runSyncChecked('cargo', [
+      'build',
+      '--manifest-path',
+      join(TAURI_DIR, 'Cargo.toml'),
+      '--release',
+      '--locked',
+    ]);
+  }
+
   if (!existsSync(binaryPath)) {
     throw new Error(`Expected release binary not found at ${binaryPath}`);
   }
 
-  console.log('[verify-r5-desktop] Packaging single-architecture Linux .deb and enforcing <= 15,000,000 B gate...');
-  const debInfo = packageLinuxDeb(binaryPath, staticConfig.version);
+  let debInfo;
+  if (args.debPath) {
+    console.log(`[verify-r5-desktop] Verifying caller-provided .deb artifact (${args.debPath})...`);
+    debInfo = inspectLinuxDeb(args.debPath, binaryPath, 'cli-deb');
+  } else {
+    const officialDeb = findOfficialTauriDeb();
+    const binMtime = statSync(binaryPath).mtimeMs;
+    if (officialDeb && statSync(officialDeb).mtimeMs + 2_000 >= binMtime) {
+      console.log(`[verify-r5-desktop] Reusing official Tauri .deb artifact (${officialDeb})...`);
+      debInfo = inspectLinuxDeb(officialDeb, binaryPath, 'tauri-bundle-deb');
+    } else {
+      console.log('[verify-r5-desktop] Official Tauri .deb not found or stale; falling back to local dpkg-deb packaging...');
+      debInfo = packageFallbackLinuxDeb(binaryPath, staticConfig.version);
+    }
+  }
   console.log(
-    `[verify-r5-desktop] .deb built: ${debInfo.debPath} (${debInfo.debBytes} B = ${debInfo.debMegabytes} MB <= 15.000 MB, binary=${debInfo.binaryBytes} B, stripped=${debInfo.strippedVerified})`,
+    `[verify-r5-desktop] .deb verified [${debInfo.source}]: ${debInfo.debPath} (${debInfo.debBytes} B = ${debInfo.debMegabytes} MB <= 15.000 MB, binary=${debInfo.binaryBytes} B, stripped=${debInfo.strippedVerified})`,
   );
 
-  console.log(`[verify-r5-desktop] Running ${args.runs} independent headless spawns under xvfb-run for Tauri TTI...`);
+  const launchOpts = { useXvfb, forceSoftwareGl };
+  const launchModeLabel = useXvfb ? 'xvfb-run (headless software GL)' : 'direct display (hardware GPU candidate)';
+  console.log(`[verify-r5-desktop] Running ${args.runs} independent spawns via ${launchModeLabel} for Tauri TTI...`);
+
   const ttiRuns = [];
   for (let i = 0; i < args.runs; i += 1) {
-    const run = await spawnHeadlessDesktop(binaryPath, 'tti', {}, 60_000);
+    const run = await spawnDesktopRun(binaryPath, 'tti', { ...launchOpts, timeoutMs: 60_000 });
     if (run.exitCode !== 0 || !run.report || !run.report.ok) {
       throw new Error(
         `TTI spawn #${i + 1} failed (exit=${run.exitCode}): ${JSON.stringify(run.report)}\nSTDERR:\n${run.stderr}`,
       );
     }
+    assertCleanDesktopRunReport(run.report, `TTI spawn #${i + 1}`);
     const hm = run.report.hostMilestones;
     if (typeof hm?.spawnToShellReadyMs !== 'number' || typeof hm?.spawnToAppReadyMs !== 'number') {
       throw new Error(`TTI spawn #${i + 1} missing hostMilestones: ${JSON.stringify(hm)}`);
     }
+    const gpuDetection = detectSoftwareGpuRun(run.report, launchOpts);
     ttiRuns.push({
       runIndex: i + 1,
       spawnToShellReadyMs: Number(hm.spawnToShellReadyMs.toFixed(2)),
@@ -386,18 +589,26 @@ async function main() {
       webAppReadyMs: hm.webAppReadyMs != null ? Number(hm.webAppReadyMs.toFixed(2)) : null,
       transport: hm.transport,
       backend: hm.backend,
-      deferredNoHwGpu: Boolean(hm.deferredNoHwGpu),
-      gpuAdapterInfo: hm.gpuAdapterInfo || null,
+      deferredNoHwGpu: gpuDetection.softwareGpu,
+      softwareGpu: gpuDetection.softwareGpu,
+      softwareGpuReasons: gpuDetection.reasons,
+      gpuAdapterInfo: gpuDetection.renderer,
       serviceWorkerRegistrations: run.report.serviceWorkerRegistrations,
+      consoleErrorCount: run.report.consoleErrors.length,
     });
     console.log(
-      `  [run ${i + 1}/${args.runs}] shell=${hm.spawnToShellReadyMs.toFixed(1)} ms, app=${hm.spawnToAppReadyMs.toFixed(1)} ms, backend=${hm.backend}, transport=${hm.transport}, swGpu=${hm.deferredNoHwGpu}`,
+      `  [run ${i + 1}/${args.runs}] shell=${hm.spawnToShellReadyMs.toFixed(1)} ms, app=${hm.spawnToAppReadyMs.toFixed(1)} ms, backend=${hm.backend}, transport=${hm.transport}, swGpu=${gpuDetection.softwareGpu}`,
     );
   }
 
   const shellSummary = summarizeTimings(ttiRuns.map((r) => r.spawnToShellReadyMs));
   const appSummary = summarizeTimings(ttiRuns.map((r) => r.spawnToAppReadyMs));
-  const anySoftwareGpu = true; // Headless xvfb-run + LIBGL_ALWAYS_SOFTWARE=1 software rasterizer
+  const anySoftwareGpu = args.forceSoftwareGpu || ttiRuns.some((r) => r.softwareGpu);
+  if (args.requireHwGpu && anySoftwareGpu) {
+    throw new Error(
+      `R5-G01 FAIL: --require-hw-gpu was requested but software rasterizer was detected (${JSON.stringify(ttiRuns.map((r) => r.softwareGpuReasons))})`,
+    );
+  }
   const ttiGateStatus = anySoftwareGpu
     ? 'DEFERRED_NO_HW_GPU'
     : (shellSummary.p95Ms <= SHELL_READY_P95_LIMIT_MS && appSummary.p95Ms <= APP_READY_P95_LIMIT_MS
@@ -409,18 +620,18 @@ async function main() {
     );
   }
 
-  console.log('[verify-r5-desktop] Running full real-host E2E verification under xvfb-run...');
-  const e2eRun = await spawnHeadlessDesktop(
-    binaryPath,
-    'e2e',
-    { FS01_TEST_ALLOW_DIRECT_IO: '1' },
-    90_000,
-  );
+  console.log(`[verify-r5-desktop] Running full real-host E2E verification via ${launchModeLabel}...`);
+  const e2eRun = await spawnDesktopRun(binaryPath, 'e2e', {
+    ...launchOpts,
+    extraEnv: { FS01_TEST_ALLOW_DIRECT_IO: '1' },
+    timeoutMs: 90_000,
+  });
   if (e2eRun.exitCode !== 0 || !e2eRun.report || !e2eRun.report.ok) {
     throw new Error(
       `Desktop E2E failed (exit=${e2eRun.exitCode}): ${JSON.stringify(e2eRun.report, null, 2)}\nSTDERR:\n${e2eRun.stderr}`,
     );
   }
+  assertCleanDesktopRunReport(e2eRun.report, 'Desktop E2E');
   if (!e2eRun.parquetDiskCheck?.validParquetMagic) {
     throw new Error(`Parquet file on disk failed PAR1 magic validation: ${JSON.stringify(e2eRun.parquetDiskCheck)}`);
   }
@@ -429,6 +640,12 @@ async function main() {
     schemaVersion: 1,
     timestampIso: new Date().toISOString(),
     ok: true,
+    launchMode: {
+      useXvfb,
+      forceSoftwareGl,
+      hwGpuRequested: args.hwGpu,
+      requireHwGpu: args.requireHwGpu,
+    },
     staticConfig,
     packaging: debInfo,
     tti: {
@@ -451,7 +668,9 @@ async function main() {
 
   mkdirSync(dirname(args.reportPath), { recursive: true });
   writeFileSync(args.reportPath, JSON.stringify(finalReport, null, 2));
-  console.log(`[verify-r5-desktop] ALL R5-1 DESKTOP GATES PASSED! Report written to ${args.reportPath}`);
+  console.log(
+    `[verify-r5-desktop] ALL R5-1 DESKTOP GATES PASSED (${ttiGateStatus})! Report written to ${args.reportPath}`,
+  );
 }
 
 main().catch((err) => {

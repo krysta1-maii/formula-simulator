@@ -48,6 +48,51 @@ function joinPath(dir: string, file: string): string {
   return dir.endsWith('/') || dir.endsWith('\\') ? `${dir}${file}` : `${dir}/${file}`;
 }
 
+const SOFTWARE_GPU_RENDERER_RE = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
+
+function probeDesktopGpuRenderer(
+  milestones: ReturnType<WorkbenchStore['getBootMilestones']>,
+): {
+  renderer: string | null;
+  vendor: string | null;
+  softwareGpu: boolean;
+  source: string;
+} {
+  let renderer: string | null = milestones.gpuAdapterInfo ?? null;
+  let vendor: string | null = null;
+  let source = milestones.gpuAdapterInfo ? 'boot-milestones' : 'none';
+
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = (canvas.getContext('webgl2') ?? canvas.getContext('webgl')) as WebGLRenderingContext | null;
+    if (gl) {
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const unmaskedRenderer = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '').trim() : '';
+      const unmaskedVendor = dbg ? String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) ?? '').trim() : '';
+      const stdRenderer = String(gl.getParameter(gl.RENDERER) ?? '').trim();
+      const stdVendor = String(gl.getParameter(gl.VENDOR) ?? '').trim();
+      const probedRenderer = unmaskedRenderer || stdRenderer || null;
+      const probedVendor = unmaskedVendor || stdVendor || null;
+      if (probedRenderer && (!renderer || SOFTWARE_GPU_RENDERER_RE.test(probedRenderer))) {
+        renderer = probedRenderer;
+        source = unmaskedRenderer ? 'webgl-unmasked' : 'webgl-standard';
+      }
+      vendor = probedVendor;
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  } catch {
+    // Fall back to boot milestones GPU info when WebGL probing is unavailable.
+  }
+
+  const softwareGpu = Boolean(
+    milestones.deferredNoHwGpu
+    || (renderer !== null && SOFTWARE_GPU_RENDERER_RE.test(renderer))
+    || (vendor !== null && SOFTWARE_GPU_RENDERER_RE.test(vendor)),
+  );
+
+  return { renderer, vendor, softwareGpu, source };
+}
+
 /**
  * Automated real-host smoke driver activated ONLY when the Tauri host is launched
  * with `FS01_SMOKE_MODE=tti` or `FS01_SMOKE_MODE=e2e` by `tools/verify-r5-desktop.mjs`.
@@ -86,6 +131,7 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchStore): void
       await waitUntil(() => store.appReady(), 45_000, 'fs01-app-ready');
 
       const milestones = store.getBootMilestones();
+      const gpuProbe = probeDesktopGpuRenderer(milestones);
       const swRegistrations = typeof navigator !== 'undefined' && 'serviceWorker' in navigator
         ? await navigator.serviceWorker.getRegistrations().then((r) => r.length).catch(() => 0)
         : 0;
@@ -93,9 +139,14 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchStore): void
       if (hostInfo.smokeMode === 'tti') {
         const report = {
           mode: 'tti',
-          ok: store.bootError() === null && pageErrors.length === 0,
+          ok:
+            store.bootError() === null
+            && pageErrors.length === 0
+            && consoleErrors.length === 0
+            && swRegistrations === 0,
           hostInfo,
           milestones,
+          gpuProbe,
           serviceWorkerRegistrations: swRegistrations,
           bootError: store.bootError(),
           consoleErrors,
@@ -228,6 +279,7 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchStore): void
           ok:
             store.bootError() === null
             && pageErrors.length === 0
+            && consoleErrors.length === 0
             && swRegistrations === 0
             && applySummary.crossBackend
             && applySummary.withinTolerance
@@ -244,6 +296,8 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchStore): void
             && !statsAfterClose.detached,
           hostInfo,
           milestones,
+          gpuProbe,
+          serviceWorkerRegistrations: swRegistrations,
           offlineChecks,
           nativeSweep: {
             backend: store.sweep.isNativeBackend() ? 'tauri-hybrid-rayon' : 'web-pool',

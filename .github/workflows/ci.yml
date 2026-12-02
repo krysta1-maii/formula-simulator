@@ -257,4 +257,11 @@ jobs:
           '
       - name: Run headless Linux desktop smoke & 10-run TTI gate (xvfb-run)
         if: matrix.platform == 'linux'
-        run: node tools/verify-r5-desktop.mjs --skip-web-build --skip-rust-tests --runs 10
+        run: |
+          shopt -s nullglob
+          debs=(apps/desktop/src-tauri/target/release/bundle/deb/*.deb)
+          if [ "${#debs[@]}" -ne 1 ]; then
+            echo "Expected 1 official Tauri .deb bundle, found ${#debs[@]}" >&2
+            exit 1
+          fi
+          node tools/verify-r5-desktop.mjs --skip-web-build --skip-rust-tests --deb "${debs[0]}" --runs 10

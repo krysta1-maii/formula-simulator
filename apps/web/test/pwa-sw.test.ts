@@ -314,6 +314,7 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     };
 
     const listeners = new Map<string, Array<(e: any) => void>>();
+    const precacheFetchInitLog: Array<{ url: string; init: RequestInit | undefined }> = [];
     let online = true;
     let skipWaitingCalled = false;
     let claimCalled = false;
@@ -333,9 +334,12 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
         keys: async () => Array.from(cacheStorageMap.keys()),
         delete: async (k: string) => cacheStorageMap.delete(k),
       },
-      fetch: async (input: string | Request) => {
+      fetch: async (input: string | Request, init?: RequestInit) => {
         if (!online) throw new TypeError('Failed to fetch (offline)');
         const url = typeof input === 'string' ? input : input.url;
+        if (typeof input === 'string') {
+          precacheFetchInitLog.push({ url, init });
+        }
         if (url.endsWith('/index.html')) {
           return new Response('<!doctype html><title>FS-01</title>', {
             status: 200,
@@ -361,13 +365,17 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
 
     vm.runInNewContext(injected, sandbox);
 
-    // 1. Install -> precaches all 3 assets with COOP/COEP/CORP
+    // 1. Install -> precaches all 3 assets with cache: 'reload' and COOP/COEP/CORP
     const installPromises: Promise<unknown>[] = [];
     for (const fn of listeners.get('install') ?? []) {
       fn({ waitUntil: (p: Promise<unknown>) => installPromises.push(p) });
     }
     await Promise.all(installPromises);
     expect(skipWaitingCalled).toBe(true);
+    expect(precacheFetchInitLog).toHaveLength(3);
+    for (const entry of precacheFetchInitLog) {
+      expect(entry.init).toEqual({ credentials: 'same-origin', cache: 'reload' });
+    }
 
     // 2. Activate -> prunes stale cache and claims clients
     const activatePromises: Promise<unknown>[] = [];
@@ -425,6 +433,196 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
       expectedCount: 3,
       cachedCount: 3,
     });
+  });
+
+  it('guards runtime cache.put against 206, Range, Vary: *, non-static paths, and QuotaExceededError', async () => {
+    const template = readFileSync(join(PUBLIC_DIR, 'sw.js'), 'utf8');
+    const cacheVersion = 'v0.8.0-fedcba9876543210';
+    const cacheName = `fs01-pwa-precache-${cacheVersion}`;
+    const injected = injectPrecacheManifest(template, {
+      version: cacheVersion,
+      assets: ['/index.html', '/manifest.webmanifest'],
+    });
+
+    const cacheStorageMap = new Map<string, Map<string, Response>>();
+    let failPutWith: Error | null = null;
+    const putKeys: string[] = [];
+
+    const openCache = async (name: string) => {
+      if (!cacheStorageMap.has(name)) cacheStorageMap.set(name, new Map());
+      const store = cacheStorageMap.get(name)!;
+      return {
+        async put(req: string | Request, res: Response) {
+          const key = typeof req === 'string' ? req : req.url;
+          putKeys.push(key);
+          if (failPutWith) {
+            throw failPutWith;
+          }
+          store.set(key, res);
+        },
+        async match(req: string | Request) {
+          const rawKey = typeof req === 'string' ? req : req.url;
+          const cleanKey = rawKey.split('?')[0]!;
+          const found = store.get(rawKey) ?? store.get(cleanKey);
+          return found ? found.clone() : undefined;
+        },
+        async keys() {
+          return Array.from(store.keys()).map((url) => new Request(url));
+        },
+      };
+    };
+
+    const listeners = new Map<string, Array<(e: any) => void>>();
+    const fetchCalls: Array<{ url: string; init: RequestInit | undefined }> = [];
+
+    const sandbox: Record<string, unknown> = {
+      URL,
+      Request,
+      Response,
+      Headers,
+      Set,
+      Promise,
+      Array,
+      Object,
+      Error,
+      caches: {
+        open: openCache,
+        keys: async () => Array.from(cacheStorageMap.keys()),
+        delete: async (k: string) => cacheStorageMap.delete(k),
+      },
+      fetch: async (input: string | Request, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.url;
+        fetchCalls.push({ url, init });
+        if (url.endsWith('/assets/partial.bin')) {
+          return new Response('part', {
+            status: 206,
+            statusText: 'Partial Content',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'Content-Range': 'bytes 0-3/100',
+            },
+          });
+        }
+        if (url.endsWith('/assets/vary-star.js')) {
+          return new Response('export const v = 1;', {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/javascript; charset=utf-8',
+              Vary: 'Accept-Encoding, *',
+            },
+          });
+        }
+        if (url.endsWith('/assets/range-ok.bin')) {
+          return new Response('full-or-range', {
+            status: 200,
+            headers: { 'Content-Type': 'application/octet-stream' },
+          });
+        }
+        if (url.includes('/assets/cacheable-chunk.js')) {
+          return new Response('export const chunk = true;', {
+            status: 200,
+            headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
+          });
+        }
+        if (url.includes('/assets/quota-chunk.js')) {
+          return new Response('export const quota = true;', {
+            status: 200,
+            headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
+          });
+        }
+        return new Response(`ok:${url}`, {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
+      },
+      location: { origin: 'http://127.0.0.1:4173' },
+      addEventListener: (type: string, fn: (e: any) => void) => {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type)!.push(fn);
+      },
+      skipWaiting: async () => undefined,
+      clients: { claim: async () => undefined },
+    };
+    sandbox.self = sandbox;
+
+    vm.runInNewContext(injected, sandbox);
+
+    const runFetch = async (request: Request): Promise<Response> => {
+      let responsePromise: Promise<Response> | null = null;
+      for (const fn of listeners.get('fetch') ?? []) {
+        fn({
+          request,
+          respondWith: (p: Promise<Response>) => { responsePromise = p; },
+        });
+      }
+      expect(responsePromise).not.toBeNull();
+      return responsePromise!;
+    };
+
+    // 1. Install verifies precacheAll uses cache: 'reload'
+    const installPromises: Promise<unknown>[] = [];
+    for (const fn of listeners.get('install') ?? []) {
+      fn({ waitUntil: (p: Promise<unknown>) => installPromises.push(p) });
+    }
+    await Promise.all(installPromises);
+    expect(fetchCalls).toHaveLength(2);
+    for (const call of fetchCalls) {
+      expect(call.init).toEqual({ credentials: 'same-origin', cache: 'reload' });
+    }
+    putKeys.length = 0;
+
+    // 2. 206 Partial Content -> returns isolated response, never written to cache
+    const partialRes = await runFetch(new Request('http://127.0.0.1:4173/assets/partial.bin', { method: 'GET' }));
+    expect(partialRes.status).toBe(206);
+    expect(hasIsolationHeaders(partialRes.headers)).toBe(true);
+    expect(await partialRes.text()).toBe('part');
+    expect(putKeys).toHaveLength(0);
+    expect(cacheStorageMap.get(cacheName)?.has('http://127.0.0.1:4173/assets/partial.bin')).toBe(false);
+
+    // 3. Request with Range header -> bypasses cache lookup and never writes to cache
+    const rangeRes = await runFetch(
+      new Request('http://127.0.0.1:4173/assets/range-ok.bin', {
+        method: 'GET',
+        headers: { Range: 'bytes=0-3' },
+      }),
+    );
+    expect(rangeRes.status).toBe(200);
+    expect(hasIsolationHeaders(rangeRes.headers)).toBe(true);
+    expect(putKeys).toHaveLength(0);
+
+    // 4. Vary: * response -> returns isolated response, never written to cache
+    const varyRes = await runFetch(new Request('http://127.0.0.1:4173/assets/vary-star.js', { method: 'GET' }));
+    expect(varyRes.status).toBe(200);
+    expect(hasIsolationHeaders(varyRes.headers)).toBe(true);
+    expect(await varyRes.text()).toBe('export const v = 1;');
+    expect(putKeys).toHaveLength(0);
+
+    // 5. Query-parameterized & non-static paths -> never cached (prevents unbounded growth)
+    const queryRes = await runFetch(new Request('http://127.0.0.1:4173/assets/cacheable-chunk.js?v=123', { method: 'GET' }));
+    expect(queryRes.status).toBe(200);
+    expect(hasIsolationHeaders(queryRes.headers)).toBe(true);
+    const dynamicRes = await runFetch(new Request('http://127.0.0.1:4173/api/session/42', { method: 'GET' }));
+    expect(dynamicRes.status).toBe(200);
+    expect(hasIsolationHeaders(dynamicRes.headers)).toBe(true);
+    expect(putKeys).toHaveLength(0);
+
+    // 6. Clean static same-origin 200 asset -> cached cleanly
+    const cleanRes = await runFetch(new Request('http://127.0.0.1:4173/assets/cacheable-chunk.js', { method: 'GET' }));
+    expect(cleanRes.status).toBe(200);
+    expect(hasIsolationHeaders(cleanRes.headers)).toBe(true);
+    expect(await cleanRes.text()).toBe('export const chunk = true;');
+    expect(putKeys).toEqual(['http://127.0.0.1:4173/assets/cacheable-chunk.js']);
+    expect(cacheStorageMap.get(cacheName)?.has('http://127.0.0.1:4173/assets/cacheable-chunk.js')).toBe(true);
+
+    // 7. cache.put throwing QuotaExceededError -> swallowed, isolated 200 response still succeeds
+    const quotaErr = new Error('Storage quota exceeded');
+    quotaErr.name = 'QuotaExceededError';
+    failPutWith = quotaErr;
+    const quotaRes = await runFetch(new Request('http://127.0.0.1:4173/assets/quota-chunk.js', { method: 'GET' }));
+    expect(quotaRes.status).toBe(200);
+    expect(hasIsolationHeaders(quotaRes.headers)).toBe(true);
+    expect(await quotaRes.text()).toBe('export const quota = true;');
+    expect(cacheStorageMap.get(cacheName)?.has('http://127.0.0.1:4173/assets/quota-chunk.js')).toBe(false);
   });
 });
 
