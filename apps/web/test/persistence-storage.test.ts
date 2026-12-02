@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { validateSpec } from '@fs01/protocol';
 import {
-  CHASSIS_PRESETS, LEGACY_MODERN_V07, RIG_DEFAULTS, STORAGE_KEYS, createDefaultRigConfig,
+  CHASSIS_PRESETS, LEGACY_MODERN_V07, RIG_DEFAULTS, SPEC_NUMERIC_RANGES, STORAGE_KEYS, createDefaultRigConfig,
 } from '../src/persistence/defaults';
 import {
   exportSetupSheetJson, importSetupSheetJson, loadPersistedRigConfig, persistRigLayers,
@@ -280,5 +281,30 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
     // Rejects prototype pollution and corrupt JSON.
     expect(() => importSetupSheetJson('{"__proto__":{"polluted":true}}')).toThrow();
     expect(() => importSetupSheetJson('{broken')).toThrow();
+  });
+
+  it('aligns tireWidthF/tireWidthR ranges to contract [0.24, 0.50] and passes protocol validateSpec (R4-F29)', () => {
+    expect(SPEC_NUMERIC_RANGES.tireWidthF).toEqual([0.24, 0.50]);
+    expect(SPEC_NUMERIC_RANGES.tireWidthR).toEqual([0.24, 0.50]);
+
+    const imported = importSetupSheetJson(JSON.stringify({
+      schemaVersion: 3,
+      spec: { tireWidthF: 0.22, tireWidthR: 0.48 },
+      setup: { wheelRateF: 150 },
+    }));
+    expect(imported.spec.tireWidthF).toBe(0.24);
+    expect(imported.spec.tireWidthR).toBe(0.48);
+    expect(imported.warnings.some((w) => w.path === 'spec.tireWidthF' && w.code === 'clamped')).toBe(true);
+    expect(() => validateSpec(imported.spec)).not.toThrow();
+  });
+
+  it('rejects empty, malformed, or unrecognized JSON setup sheets instead of silently resetting as legacy v1 (R4-F36)', () => {
+    expect(() => importSetupSheetJson('{}')).toThrow(/empty/i);
+    expect(() => importSetupSheetJson('{"hello":"world"}')).toThrow(/unrecognized/i);
+    expect(() => importSetupSheetJson('{"schemaVersion":3}')).toThrow(/spec or setup/i);
+    expect(() => importSetupSheetJson('{"spec":"bad"}')).toThrow(/spec must be an object/i);
+    expect(() => importSetupSheetJson('{"setup":123}')).toThrow(/setup must be an object/i);
+    expect(() => importSetupSheetJson('{"spec":{},"setup":{}}')).toThrow(/no recognized/i);
+    expect(() => importSetupSheetJson('{"schemaVersion":3,"spec":{"unknownKey":1},"setup":{}}')).toThrow(/no recognized/i);
   });
 });

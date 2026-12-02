@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { MessageChannel } from 'node:worker_threads';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  CORE_FRAME_OFFSETS, PhysicsWorkerClient, type WorkerEndpoint,
+  CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS, PhysicsWorkerClient, type WorkerEndpoint,
 } from '@fs01/protocol';
+import type { ProjectedScreenPoint, RendererEngine } from '@fs01/renderer';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/wasm/adapter';
 import { createWorkbenchStore } from '../src/stores/workbench';
@@ -17,10 +18,19 @@ const bindingsPromise = instantiateWasmBindings(wasmBytes);
 
 class MemoryStorage implements StorageLike {
   readonly data = new Map<string, string>();
+  failWriteKeys = new Set<string>();
   getItem(key: string): string | null { return this.data.get(key) ?? null; }
-  setItem(key: string, value: string): void { this.data.set(key, value); }
+  setItem(key: string, value: string): void {
+    if (this.failWriteKeys.has(key)) throw new Error(`Simulated write failure on ${key}`);
+    this.data.set(key, value);
+  }
   removeItem(key: string): void { this.data.delete(key); }
 }
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 function createConnectedClient(): {
   client: PhysicsWorkerClient;
@@ -166,4 +176,501 @@ describe('SolidJS workbench store with real WASM Worker', () => {
       await conn.close();
     }
   }, 30_000);
+
+  it('R4-F01: reads pitchDeg from euler_deg[1] (not yaw) and heaveMm directly from body_pos[1]*1000', async () => {
+    const storage = new MemoryStorage();
+    const conn = createConnectedClient();
+    const store = createWorkbenchStore({
+      storage,
+      clientFactory: () => conn.client,
+      autoStart: false,
+    });
+
+    try {
+      await store.bootWorker();
+
+      // 1. Resting static equilibrium from real WASM must show ~0 mm heave (NOT -300 mm).
+      const core = new Float64Array(144);
+      const ext = new Float64Array(30);
+      conn.adapter.advance(1 / 60);
+      const seq = Number(conn.adapter.exportFrame(core, ext, 1) ?? 1);
+      store.syncTelemetryFromBuffers(core, ext, seq, core[CORE_FRAME_OFFSETS.sim_time]!);
+      expect(Math.abs(store.telemetry.heaveMm())).toBeLessThan(5);
+      expect(store.telemetry.heaveMm()).toBeCloseTo(core[CORE_FRAME_OFFSETS.body_pos + 1]! * 1000, 6);
+
+      // 2. Explicit distinct roll/pitch/yaw & body_pos[1] must map 1:1 without yaw bleed or -300 offset.
+      core[CORE_FRAME_OFFSETS.body_pos + 1] = 0.0125; // +12.5 mm
+      ext[FRAME_EXTENSION_OFFSETS.euler_deg] = 1.75; // roll
+      ext[FRAME_EXTENSION_OFFSETS.euler_deg + 1] = -2.4; // pitch
+      ext[FRAME_EXTENSION_OFFSETS.euler_deg + 2] = 37.5; // yaw
+      store.syncTelemetryFromBuffers(core, ext, seq + 1, 0.5);
+      expect(store.telemetry.heaveMm()).toBeCloseTo(12.5, 6);
+      expect(store.telemetry.rollDeg()).toBeCloseTo(1.75, 6);
+      expect(store.telemetry.pitchDeg()).toBeCloseTo(-2.4, 6);
+    } finally {
+      await store.dispose();
+      await conn.close();
+    }
+  }, 20_000);
+
+  it('R4-F10: bootWorker catches worker init/factory failures and populates bootError', async () => {
+    const storage = new MemoryStorage();
+    const store = createWorkbenchStore({
+      storage,
+      clientFactory: () => ({
+        isReady: false,
+        init: async () => {
+          throw new Error('WASM worker boot boom');
+        },
+        dispose: async () => {},
+      } as unknown as PhysicsWorkerClient),
+      autoStart: false,
+    });
+
+    try {
+      await store.bootWorker().catch(() => {});
+      expect(store.bootError()).toContain('WASM worker boot boom');
+    } finally {
+      await store.dispose();
+    }
+  });
+
+  it('R4-F11: isolates localStorage during tempPreset across edits and merges consecutive preset overrides', async () => {
+    const storage = new MemoryStorage();
+    const conn = createConnectedClient();
+    const store = createWorkbenchStore({
+      storage,
+      clientFactory: () => conn.client,
+      autoStart: false,
+      maneuverSetupPresets: {
+        aeroHighSpeedKerb: {
+          rideHeightF: 24,
+          aeroLevel: 80,
+        },
+        aeroHeavyBrake: {
+          aeroLevel: 92,
+          brakeBias: 61,
+        },
+      },
+    });
+
+    try {
+      await store.bootWorker();
+      await store.updateSetup({ rideHeightF: 34, aeroLevel: 55, brakeBias: 54 });
+      const persistedBefore = JSON.parse(storage.getItem(STORAGE_KEYS.setupV3)!);
+      expect(persistedBefore.setup.rideHeightF).toBe(34);
+      expect(persistedBefore.setup.aeroLevel).toBe(55);
+      expect(persistedBefore.setup.brakeBias).toBe(54);
+
+      // 1. Trigger first temporary maneuver preset.
+      await store.triggerExcitationPreset('aeroHighSpeedKerb');
+      expect(store.tempPreset()?.kind).toBe('aeroHighSpeedKerb');
+      expect(store.setup().rideHeightF).toBe(24);
+      expect(store.setup().aeroLevel).toBe(80);
+
+      // 2. Manual edits during tempPreset MUST NOT leak temporary overrides into fs01.rig.setup.v3.
+      await store.updateSetup({ wheelRateF: 210 });
+      await store.updateSpec({ dryMass: 820 });
+      await store.applyChassisPreset('lightweight');
+      const persistedDuring = JSON.parse(storage.getItem(STORAGE_KEYS.setupV3)!);
+      expect(persistedDuring.setup.rideHeightF).toBe(34);
+      expect(persistedDuring.setup.aeroLevel).toBe(55);
+      expect(persistedDuring.setup.wheelRateF).toBe(persistedBefore.setup.wheelRateF);
+      expect(persistedDuring.spec.dryMass).toBe(persistedBefore.spec.dryMass);
+
+      // 3. Trigger a second maneuver preset with overlapping + new override keys -> merges savedSetup & updates label.
+      await store.triggerExcitationPreset('aeroHeavyBrake');
+      expect(store.tempPreset()?.kind).toBe('aeroHeavyBrake');
+      expect(store.tempPreset()?.label).toContain('300');
+      expect(store.tempPreset()?.savedSetup.rideHeightF).toBe(34);
+      expect(store.tempPreset()?.savedSetup.aeroLevel).toBe(55);
+      expect(store.tempPreset()?.savedSetup.brakeBias).toBe(54);
+      expect(store.setup().aeroLevel).toBe(92);
+      expect(store.setup().brakeBias).toBe(61);
+
+      // 4. Restore recovers all originally saved keys and persists cleanly.
+      await store.restoreTempPreset();
+      expect(store.tempPreset()).toBeNull();
+      expect(store.setup().rideHeightF).toBe(34);
+      expect(store.setup().aeroLevel).toBe(55);
+      expect(store.setup().brakeBias).toBe(54);
+      const persistedAfterRestore = JSON.parse(storage.getItem(STORAGE_KEYS.setupV3)!);
+      expect(persistedAfterRestore.setup.rideHeightF).toBe(34);
+      expect(persistedAfterRestore.setup.aeroLevel).toBe(55);
+      expect(persistedAfterRestore.setup.brakeBias).toBe(54);
+    } finally {
+      await store.dispose();
+      await conn.close();
+    }
+  }, 30_000);
+
+  it('R4-F12: bounds User Timing marks/measures, supports resetTelemetryTiming, and stops redundant paused sync', async () => {
+    const storage = new MemoryStorage();
+    const conn = createConnectedClient();
+    const store = createWorkbenchStore({
+      storage,
+      clientFactory: () => conn.client,
+      autoStart: false,
+    });
+
+    try {
+      await store.bootWorker();
+      store.resetTelemetryTiming();
+
+      const core = new Float64Array(144);
+      const ext = new Float64Array(30);
+      core[CORE_FRAME_OFFSETS.solver_flags] = 64;
+      for (let i = 0; i < 650; i += 1) {
+        store.syncTelemetryFromBuffers(core, ext, i + 1, i * 0.016);
+      }
+
+      // Marks must be cleared immediately and measures strictly capped (<= 400).
+      expect(performance.getEntriesByName('fs01-ui-telemetry-start').length).toBe(0);
+      expect(performance.getEntriesByName('fs01-ui-telemetry-end').length).toBe(0);
+      expect(performance.getEntriesByName('fs01-ui-telemetry').length).toBeLessThanOrEqual(400);
+      expect(store.getTelemetryTimingSummary().count).toBe(600);
+
+      // Pause and verify repeated pullLatestFrame(false) with no new frame does NOT resync.
+      await store.pause();
+      store.resetTelemetryTiming();
+      expect(performance.getEntriesByName('fs01-ui-telemetry').length).toBe(0);
+      expect(store.getTelemetryTimingSummary().count).toBe(0);
+
+      // Sync once to pull current frame, then verify subsequent paused polls do not resync.
+      const latestBufsBefore = store.getLatestFrameBuffers();
+      expect(latestBufsBefore).toBeNull(); // no frame pulled from client yet in headless test
+      await store.stepFrame('forward'); // steps +10ms and calls pullLatestFrame(true)
+      const countAfterStep = store.getTelemetryTimingSummary().count;
+      expect(countAfterStep).toBeGreaterThanOrEqual(1);
+      expect(store.getLatestFrameBuffers()?.core).toHaveLength(144);
+      expect(store.getLatestFrameBuffers()?.extension).toHaveLength(30);
+    } finally {
+      await store.dispose();
+      await conn.close();
+    }
+  }, 20_000);
+
+  it('R4-F13, R4-F25, R4-F35, R4-F36, P3: mutex screenshot, WebGPU fallback probe, road-frame CG projection, persistence/backend sync & remount cleanup', async () => {
+    const storage = new MemoryStorage();
+    const conn = createConnectedClient();
+
+    let renderResolve: ((stats: any) => void) | null = null;
+    const events: string[] = [];
+    const roadProjectCalls: Array<[number, number, number]> = [];
+    const worldProjectCalls: Array<[number, number, number]> = [];
+    let disposedCount = 0;
+    const setRenderBackendCalls: string[] = [];
+    const capturedCanvases: Array<{ width: number; height: number }> = [];
+
+    const createMockEngine = (backend: 'webgpu' | 'webgl2'): RendererEngine => {
+      const mockEngine = {
+        renderer: backend === 'webgpu'
+          ? {
+              backend: {
+                adapter: {
+                  isFallbackAdapter: true,
+                  info: { vendor: 'google', architecture: 'swiftshader', description: 'SwiftShader Device' },
+                },
+              },
+            }
+          : {},
+        getActiveBackend: () => backend,
+        getCanvas: () => ({
+          getContext: () => {
+            if (backend === 'webgpu') {
+              throw new Error('Should not probe webgl2 on a WebGPU canvas');
+            }
+            return null;
+          },
+        }),
+        applyConfig: vi.fn(),
+        applyView: vi.fn(),
+        setQualityPreset: vi.fn(),
+        setRenderBackend: vi.fn(async (next: string) => {
+          setRenderBackendCalls.push(next);
+          return next === 'webgl2' ? 'webgl2' : 'webgpu';
+        }),
+        resize: vi.fn(),
+        getFx: () => ({ reset: vi.fn() }),
+        cameraController: {
+          projection: 'perspective',
+          setMode: vi.fn(),
+          setPreset: vi.fn(),
+          setDragging: vi.fn(),
+          panBy: vi.fn(),
+          orbitBy: vi.fn(),
+          zoomAt: vi.fn(),
+        },
+        projectRoadToScreen: vi.fn((pt: readonly [number, number, number], out: ProjectedScreenPoint) => {
+          roadProjectCalls.push([pt[0], pt[1], pt[2]]);
+          out.x = 120;
+          out.y = 80;
+          out.z = 0.5;
+          out.visible = true;
+          return out;
+        }),
+        projectWorldToScreen: vi.fn((pt: readonly [number, number, number], out: ProjectedScreenPoint) => {
+          worldProjectCalls.push([pt[0], pt[1], pt[2]]);
+          out.visible = true;
+          return out;
+        }),
+        renderFrame: vi.fn(() => {
+          events.push('renderFrame:start');
+          return new Promise((resolve) => {
+            renderResolve = (stats) => {
+              events.push('renderFrame:end');
+              resolve(stats);
+            };
+          });
+        }),
+        captureFrameCanvas: vi.fn(async () => {
+          events.push('captureFrameCanvas');
+          const c = { width: 640, height: 360 };
+          capturedCanvases.push(c);
+          return c as unknown as HTMLCanvasElement;
+        }),
+        dispose: vi.fn(() => {
+          disposedCount += 1;
+        }),
+      };
+      return mockEngine as unknown as RendererEngine;
+    };
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    const container = {
+      clientWidth: 1280,
+      clientHeight: 720,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      setPointerCapture: vi.fn(),
+      releasePointerCapture: vi.fn(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    } as unknown as HTMLElement;
+
+    const store = createWorkbenchStore({
+      storage,
+      clientFactory: () => conn.client,
+      rendererFactory: async () => createMockEngine('webgpu'),
+      autoStart: false,
+    });
+
+    try {
+      store.markShellMounted();
+      await store.bootWorker();
+      await store.mountViewport(container);
+
+      // R4-F25: WebGPU software fallback detected via adapter without touching canvas.getContext('webgl2').
+      expect(store.getBootMilestones().backend).toBe('webgpu');
+      expect(store.getBootMilestones().deferredNoHwGpu).toBe(true);
+      expect(store.getBootMilestones().gpuAdapterInfo).toContain('swiftshader');
+
+      // Enable showLabels and trigger one rAF so renderFrame starts, then concurrently call exportScreenshot.
+      store.updateView({ showLabels: true });
+      await store.stepFrame('forward');
+      const nextRaf = rafCallbacks.shift();
+      nextRaf?.(16);
+      expect(events).toEqual(['renderFrame:start']);
+
+      // Make document.createElement throw inside poster.ts so exportScreenshot rejects after captureFrameCanvas.
+      vi.stubGlobal('document', {
+        createElement: () => {
+          throw new Error('Simulated poster canvas failure');
+        },
+      });
+      const exportPromise = store.exportScreenshot(false);
+      // Give microtasks a turn: captureFrameCanvas MUST NOT run while renderFrame is still in flight.
+      await Promise.resolve();
+      expect(events).toEqual(['renderFrame:start']);
+
+      // Finish renderFrame -> updateLabels3D runs (R4-F35: CG uses projectRoadToScreen) and exportScreenshot proceeds.
+      const finishRender = renderResolve as ((stats: unknown) => void) | null;
+      finishRender?.({ drawCalls: 10 });
+      await expect(exportPromise).rejects.toThrow('Simulated poster canvas failure');
+      expect(events).toEqual(['renderFrame:start', 'renderFrame:end', 'captureFrameCanvas']);
+      // R4-F13: captured canvas MUST be released in finally even when poster export throws!
+      expect(capturedCanvases[0]!.width).toBe(0);
+      expect(capturedCanvases[0]!.height).toBe(0);
+      // R4-F35: CG + CoP + 4 corners all project via projectRoadToScreen, zero projectWorldToScreen calls!
+      expect(roadProjectCalls.length).toBe(6);
+      expect(worldProjectCalls.length).toBe(0);
+
+      // R4-F12: while paused (!running()) with unchanged frameSeq, rAF ticks MUST NOT re-sync telemetry signals.
+      expect(store.running()).toBe(false);
+      const countBeforeIdleRafs = store.getTelemetryTimingSummary().count;
+      rafCallbacks.shift()?.(32);
+      rafCallbacks.shift()?.(48);
+      expect(store.getTelemetryTimingSummary().count).toBe(countBeforeIdleRafs);
+
+      // R4-F17: play(), togglePlayPause() (resume), and resetSimulation() invoke oscilloscope.clearCursor().
+      const clearCursorSpy = vi.fn();
+      const oscAny = store.oscilloscope as Record<string, unknown>;
+      const origClearCursor = oscAny.clearCursor;
+      oscAny.clearCursor = clearCursorSpy;
+      try {
+        await store.play();
+        expect(clearCursorSpy).toHaveBeenCalledTimes(1);
+        await store.togglePlayPause(); // running -> paused (should not clear)
+        expect(clearCursorSpy).toHaveBeenCalledTimes(1);
+        await store.togglePlayPause(); // paused -> running (must clear)
+        expect(clearCursorSpy).toHaveBeenCalledTimes(2);
+        await store.resetSimulation(); // reset (must clear)
+        expect(clearCursorSpy).toHaveBeenCalledTimes(3);
+      } finally {
+        oscAny.clearCursor = origClearCursor;
+      }
+
+      // R4-F36: stale selfTestReport cleared on config edit.
+      const report = await store.runSelfTests();
+      expect(report?.allPass).toBe(true);
+      expect(store.selfTestReport()).not.toBeNull();
+      await store.updateSetup({ wheelRateF: 175 });
+      expect(store.selfTestReport()).toBeNull();
+
+      // R4-F36: stale warnings cleared on subsequent clean configure.
+      const exportedWithWarn = JSON.parse(store.exportSetupJson(false));
+      exportedWithWarn.spec.tireWidthF = 0.20; // clamped -> emits warning
+      await store.importSetupJson(JSON.stringify(exportedWithWarn));
+      expect(store.warnings().length).toBeGreaterThan(0);
+      await store.updateSetup({ wheelRateF: 180 });
+      expect(store.warnings()).toEqual([]);
+
+      // P3: selectCameraPreset persists cameraMode='preset'.
+      store.selectCameraMode('chase');
+      expect(JSON.parse(storage.getItem(STORAGE_KEYS.viewV3)!).view.cameraMode).toBe('chase');
+      store.selectCameraPreset('front');
+      expect(JSON.parse(storage.getItem(STORAGE_KEYS.viewV3)!).view.cameraMode).toBe('preset');
+
+      // R4-F36: importSetupJson & resetAllDefaults sync renderBackend on renderer.
+      const exported = JSON.parse(store.exportSetupJson(false));
+      exported.view.renderBackend = 'webgl2';
+      await store.importSetupJson(JSON.stringify(exported));
+      expect(setRenderBackendCalls).toContain('webgl2');
+      await store.resetAllDefaults();
+      expect(setRenderBackendCalls).toContain('auto');
+
+      // R4-F36: persistence write failure surfaces persistenceError & toast instead of silent ignore.
+      storage.failWriteKeys.add(STORAGE_KEYS.viewV3);
+      store.updateView({ xray: true });
+      expect(store.persistenceError()).toContain('view');
+      storage.failWriteKeys.clear();
+
+      // P3: remounting mountViewport disposes previous renderer, and unmountViewport disposes active renderer.
+      expect(disposedCount).toBe(0);
+      await store.mountViewport(container);
+      expect(disposedCount).toBe(1);
+      store.unmountViewport(container);
+      expect(disposedCount).toBe(2);
+    } finally {
+      await store.dispose();
+      await conn.close();
+    }
+  }, 30_000);
+
+  it('R4-F25 race guard: populates deferredNoHwGpu & gpuAdapterInfo before renderer binds to rAF / fires app-ready, and exports pullLatestFrame', async () => {
+    const storage = new MemoryStorage();
+    const conn = createConnectedClient();
+
+    let resolveAdapterInfo!: (info: Record<string, unknown>) => void;
+    const adapterInfoPromise = new Promise<Record<string, unknown>>((resolve) => {
+      resolveAdapterInfo = resolve;
+    });
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    let renderFrameCalls = 0;
+    const mockEngine = {
+      renderer: {
+        backend: {
+          adapter: {
+            isFallbackAdapter: false,
+            requestAdapterInfo: () => adapterInfoPromise,
+          },
+        },
+      },
+      getActiveBackend: () => 'webgpu',
+      getCanvas: () => ({ getContext: () => null }),
+      applyConfig: vi.fn(),
+      applyView: vi.fn(),
+      setQualityPreset: vi.fn(),
+      resize: vi.fn(),
+      cameraController: {
+        projection: 'perspective',
+        setMode: vi.fn(),
+        setPreset: vi.fn(),
+        setDragging: vi.fn(),
+        panBy: vi.fn(),
+        orbitBy: vi.fn(),
+        zoomAt: vi.fn(),
+      },
+      renderFrame: vi.fn(async () => {
+        renderFrameCalls += 1;
+        return { drawCalls: 1 };
+      }),
+      dispose: vi.fn(),
+    } as unknown as RendererEngine;
+
+    const container = {
+      clientWidth: 1280,
+      clientHeight: 720,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    } as unknown as HTMLElement;
+
+    const store = createWorkbenchStore({
+      storage,
+      clientFactory: () => conn.client,
+      rendererFactory: async () => mockEngine,
+      autoStart: false,
+    });
+
+    try {
+      store.markShellMounted();
+      await store.bootWorker();
+      expect(typeof store.pullLatestFrame).toBe('function');
+      await store.stepFrame('forward');
+      expect(store.pullLatestFrame(true)).toBe(true);
+
+      // Start mountViewport; it suspends on async adapter.requestAdapterInfo().
+      const mountPromise = store.mountViewport(container);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Fire rAF while GPU probe is still in flight: renderer MUST NOT run or fire app-ready yet!
+      rafCallbacks.shift()?.(16);
+      await Promise.resolve();
+      expect(renderFrameCalls).toBe(0);
+      expect(store.appReady()).toBe(false);
+      expect(store.getBootMilestones().appReadyMs).toBeNull();
+
+      // Now complete async adapter probe with SwiftShader info.
+      resolveAdapterInfo({ vendor: 'google', architecture: 'swiftshader', description: 'SwiftShader Device' });
+      await mountPromise;
+
+      expect(store.getBootMilestones().deferredNoHwGpu).toBe(true);
+      expect(store.getBootMilestones().gpuAdapterInfo).toContain('swiftshader');
+
+      // Next rAF renders frame 1 and fires app-ready with deferredNoHwGpu ALREADY true!
+      rafCallbacks.shift()?.(32);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(renderFrameCalls).toBe(1);
+      expect(store.appReady()).toBe(true);
+      expect(store.getBootMilestones().appReadyMs).not.toBeNull();
+      expect(store.getBootMilestones().deferredNoHwGpu).toBe(true);
+    } finally {
+      await store.dispose();
+      await conn.close();
+    }
+  }, 20_000);
 });

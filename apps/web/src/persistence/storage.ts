@@ -802,9 +802,23 @@ export function exportSetupSheetJson(
   return JSON.stringify(envelope, null, 2);
 }
 
+const KNOWN_SPEC_KEYS = new Set<string>(['chassisPreset', ...Object.keys(SPEC_NUMERIC_RANGES), 'mass']);
+const KNOWN_SETUP_KEYS = new Set<string>(['tireCompound', ...Object.keys(SETUP_NUMERIC_RANGES), 'mass']);
+const KNOWN_CONDITION_KEYS = new Set<string>([
+  'venue', 'regime', 'speedHold', 'friction', ...Object.keys(CONDITION_NUMERIC_RANGES),
+]);
+const KNOWN_VIEW_KEYS = new Set<string>(Object.keys(RIG_DEFAULTS.view));
+
+function hasAnyRecognizedKey(record: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const key of Object.keys(record)) {
+    if (allowed.has(key)) return true;
+  }
+  return false;
+}
+
 /**
  * Imports and sanitizes a JSON setup sheet (supports v3, v2, and legacy v1 flat shapes).
- * Throws an Error on invalid JSON or prototype-polluting keys.
+ * Throws an Error on invalid JSON, empty/unrecognized payloads, or prototype-polluting keys.
  */
 export function importSetupSheetJson(jsonText: string): ImportSetupSheetResult {
   const parsed = parseJsonSafe(jsonText);
@@ -812,14 +826,42 @@ export function importSetupSheetJson(jsonText: string): ImportSetupSheetResult {
     throw new Error(parsed.ok ? 'Setup JSON root must be an object' : `Invalid setup JSON: ${parsed.error}`);
   }
   const root = parsed.value;
+  const rootKeys = Object.keys(root);
+  if (rootKeys.length === 0) {
+    throw new Error('Invalid setup JSON: empty object');
+  }
+  if (root.spec !== undefined && !isPlainRecord(root.spec)) {
+    throw new Error('Invalid setup JSON: spec must be an object');
+  }
+  if (root.setup !== undefined && !isPlainRecord(root.setup)) {
+    throw new Error('Invalid setup JSON: setup must be an object');
+  }
+  if (root.condition !== undefined && !isPlainRecord(root.condition)) {
+    throw new Error('Invalid setup JSON: condition must be an object');
+  }
+  if (root.view !== undefined && !isPlainRecord(root.view)) {
+    throw new Error('Invalid setup JSON: view must be an object');
+  }
   const warnings: ConfigWarning[] = [];
 
   if (isPlainRecord(root.spec) || isPlainRecord(root.setup)) {
+    const rawSpec = isPlainRecord(root.spec) ? root.spec : {};
+    const rawSetup = isPlainRecord(root.setup) ? root.setup : {};
+    const rawCondition = isPlainRecord(root.condition) ? root.condition : null;
+    const rawView = isPlainRecord(root.view) ? root.view : null;
+    const hasRecognized =
+      hasAnyRecognizedKey(rawSpec, KNOWN_SPEC_KEYS)
+      || hasAnyRecognizedKey(rawSetup, KNOWN_SETUP_KEYS)
+      || (rawCondition !== null && hasAnyRecognizedKey(rawCondition, KNOWN_CONDITION_KEYS))
+      || (rawView !== null && hasAnyRecognizedKey(rawView, KNOWN_VIEW_KEYS));
+    if (!hasRecognized) {
+      throw new Error('Invalid setup JSON: no recognized spec/setup parameters found');
+    }
     const schemaVersion = typeof root.schemaVersion === 'number' ? root.schemaVersion : 3;
     const legacyCoerce = schemaVersion < 3;
     const { spec, setup } = sanitizeSpecAndSetup(
-      isPlainRecord(root.spec) ? root.spec : {},
-      isPlainRecord(root.setup) ? root.setup : {},
+      rawSpec,
+      rawSetup,
       { legacyCoerce, schemaVersion, isFlatV1: false },
       warnings,
     );
@@ -830,16 +872,29 @@ export function importSetupSheetJson(jsonText: string): ImportSetupSheetResult {
       view?: ViewV3;
       warnings: ConfigWarning[];
     } = { spec, setup, warnings };
-    if (isPlainRecord(root.condition)) {
-      result.condition = sanitizeCondition(root.condition, { legacyCoerce, isFlatV1: false }, warnings);
+    if (rawCondition !== null) {
+      result.condition = sanitizeCondition(rawCondition, { legacyCoerce, isFlatV1: false }, warnings);
     }
-    if (isPlainRecord(root.view)) {
-      result.view = sanitizeView(root.view, { legacyCoerce, isFlatV1: false }, warnings);
+    if (rawView !== null) {
+      result.view = sanitizeView(rawView, { legacyCoerce, isFlatV1: false }, warnings);
     }
     return result;
   }
 
-  // Flat legacy v1 setup JSON.
+  if (typeof root.schemaVersion === 'number' && root.schemaVersion >= 2) {
+    throw new Error('Invalid setup JSON: v2/v3 setup sheet must contain spec or setup');
+  }
+
+  // Flat legacy v1 setup JSON: require at least one recognized parameter key so
+  // unrelated or empty JSON objects never silently reset the car to defaults.
+  const hasFlatRecognized =
+    hasAnyRecognizedKey(root, KNOWN_SPEC_KEYS)
+    || hasAnyRecognizedKey(root, KNOWN_SETUP_KEYS)
+    || hasAnyRecognizedKey(root, KNOWN_CONDITION_KEYS);
+  if (!hasFlatRecognized) {
+    throw new Error('Invalid setup JSON: unrecognized setup sheet format');
+  }
+
   const schemaVersion = typeof root.schemaVersion === 'number' ? root.schemaVersion : 1;
   const { spec, setup } = sanitizeSpecAndSetup(root, root, {
     legacyCoerce: true, schemaVersion, isFlatV1: true,

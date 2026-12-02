@@ -101,6 +101,14 @@ export interface BootMilestones {
   transport: TransportMode | null;
   backend: 'webgpu' | 'webgl2' | null;
   deferredNoHwGpu: boolean;
+  gpuAdapterInfo: string | null;
+}
+
+export interface LatestFrameBuffersSnapshot {
+  readonly frameSeq: number;
+  readonly simTime: number;
+  readonly core: number[];
+  readonly extension: number[];
 }
 
 export interface TelemetryTimingSummary {
@@ -119,6 +127,7 @@ export interface WorkbenchStoreOptions {
   readonly basisTranscoderPath?: string;
   readonly autoStart?: boolean;
   readonly sweepOptions?: SweepControllerOptions;
+  readonly maneuverSetupPresets?: Readonly<Partial<Record<ExcitationKind, Readonly<Partial<SetupV3>>>>>;
 }
 
 const EXCLUSIVE_PANEL_MAX_WIDTH = 1360;
@@ -140,7 +149,82 @@ function createCornerSignals(initial = 0): [CornerTuple<Accessor<number>>, Corne
 function percentile(values: readonly number[], p: number): number {
   if (values.length === 0) return 0;
   const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))]!;
+  const rank = Math.ceil(sorted.length * p) - 1;
+  return sorted[Math.min(sorted.length - 1, Math.max(0, rank))]!;
+}
+
+const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
+
+function evaluateWebGpuAdapterInfo(
+  info: Record<string, unknown> | null,
+  adapterFallback: boolean,
+): { deferredNoHwGpu: boolean; gpuAdapterInfo: string | null } {
+  const parts = info
+    ? [info.vendor, info.architecture, info.device, info.description]
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : [];
+  const infoStr = parts.length > 0 ? parts.join(' / ') : null;
+  const vendor = typeof info?.vendor === 'string' ? info.vendor.trim().toLowerCase() : '';
+  const isFallback = adapterFallback || info?.isFallbackAdapter === true || vendor === 'google';
+  return {
+    deferredNoHwGpu: isFallback || (infoStr !== null && SOFTWARE_GPU_PATTERN.test(infoStr)),
+    gpuAdapterInfo: infoStr,
+  };
+}
+
+async function detectSoftwareGpuFallback(
+  engine: RendererEngine,
+  backend: 'webgpu' | 'webgl2',
+): Promise<{ deferredNoHwGpu: boolean; gpuAdapterInfo: string | null }> {
+  try {
+    if (backend === 'webgpu') {
+      const internalBackend = (engine as unknown as {
+        renderer?: { backend?: { adapter?: any; device?: { adapterInfo?: any } } };
+      }).renderer?.backend;
+      const internalAdapter = internalBackend?.adapter;
+      const deviceAdapterInfo = internalBackend?.device?.adapterInfo;
+      if (deviceAdapterInfo && typeof deviceAdapterInfo === 'object') {
+        return evaluateWebGpuAdapterInfo(
+          deviceAdapterInfo as Record<string, unknown>,
+          internalAdapter?.isFallbackAdapter === true,
+        );
+      }
+      const gpuNav = typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { gpu?: { requestAdapter?: () => Promise<any> } }).gpu
+        : undefined;
+      const adapter = internalAdapter ?? (await gpuNav?.requestAdapter?.().catch(() => null));
+      if (adapter) {
+        let info: Record<string, unknown> | null = null;
+        if (adapter.info && typeof adapter.info === 'object') {
+          info = adapter.info as Record<string, unknown>;
+        } else if (typeof adapter.requestAdapterInfo === 'function') {
+          try {
+            info = (await adapter.requestAdapterInfo()) as Record<string, unknown> | null;
+          } catch {
+            info = null;
+          }
+        }
+        return evaluateWebGpuAdapterInfo(info, adapter.isFallbackAdapter === true);
+      }
+      return { deferredNoHwGpu: false, gpuAdapterInfo: null };
+    }
+
+    const canvas = engine.getCanvas();
+    const gl = canvas?.getContext('webgl2');
+    if (gl) {
+      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+      const unmasked = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '') : '';
+      const standard = String(gl.getParameter(gl.RENDERER) ?? '');
+      const rendererStr = unmasked || standard || null;
+      return {
+        deferredNoHwGpu: rendererStr !== null && SOFTWARE_GPU_PATTERN.test(rendererStr),
+        gpuAdapterInfo: rendererStr,
+      };
+    }
+  } catch {
+    // Ignore probe errors.
+  }
+  return { deferredNoHwGpu: false, gpuAdapterInfo: null };
 }
 
 export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
@@ -203,6 +287,9 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   const [toastMessage, setToastMessage] = createSignal<string | null>(null);
   const [warnings, setWarnings] = createSignal<ConfigWarning[]>(persisted.warnings);
   const [migrationIssues] = createSignal<MigrationIssue[]>(persisted.issues);
+  const [persistenceError, setPersistenceError] = createSignal<string | null>(
+    persisted.memoryOnly ? 'localStorage 不可用，配置仅在当前会话内存中保留' : null,
+  );
 
   // Hot 60 Hz zero-allocation flat telemetry signals.
   const [simTime, setSimTime] = createSignal(0);
@@ -287,6 +374,8 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   // Telemetry timing ring for R4-G06 diagnostics (no DOM allocations).
   const telemetrySamplesMs: number[] = [];
   const MAX_TELEMETRY_TIMING_SAMPLES = 600;
+  const MAX_USER_TIMING_MEASURES = 400;
+  let telemetryMeasureCount = 0;
 
   // Boot milestone tracking (R4-G02).
   const bootMilestones: BootMilestones = {
@@ -295,6 +384,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     transport: null,
     backend: null,
     deferredNoHwGpu: false,
+    gpuAdapterInfo: null,
   };
   let shellMounted = false;
   let workerReady = false;
@@ -318,7 +408,11 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   let lastRenderStats: RenderFrameStats | null = null;
   let cleanupPointerListeners: (() => void) | null = null;
   let renderInFlight = false;
+  let renderInFlightPromise: Promise<void> | null = null;
+  let exportInFlight = false;
   let lastInputEventSeq = 0;
+  let labelsWereVisible = false;
+  let mountGeneration = 0;
 
   const isMobileLayout = () => viewportWidth() <= MOBILE_DRAWER_MAX_WIDTH;
   const isExclusivePanelLayout = () =>
@@ -340,6 +434,43 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       condition: condition(),
       input: input(),
       view: view(),
+    };
+  }
+
+  function persistLayersChecked(groups: readonly PersistenceGroup[]): boolean {
+    if (groups.length === 0) return true;
+    const res = persistRigLayers(getFullConfig(), groups, options.storage);
+    if (!res.ok) {
+      const msg = `本地配置持久化失败（${res.failedGroups.join(', ')}），请检查浏览器存储权限或容量`;
+      setPersistenceError(msg);
+      showToast(msg, 4000);
+      return false;
+    }
+    setPersistenceError(null);
+    return true;
+  }
+
+  function resetTelemetryTiming(): void {
+    telemetrySamplesMs.length = 0;
+    telemetryMeasureCount = 0;
+    if (typeof performance !== 'undefined') {
+      try {
+        performance.clearMarks?.('fs01-ui-telemetry-start');
+        performance.clearMarks?.('fs01-ui-telemetry-end');
+        performance.clearMeasures?.('fs01-ui-telemetry');
+      } catch {
+        // Ignore clear errors in non-standard runtimes.
+      }
+    }
+  }
+
+  function getLatestFrameBuffers(): LatestFrameBuffersSnapshot | null {
+    if (!hasFrame) return null;
+    return {
+      frameSeq: latestFrameSeq,
+      simTime: latestSimTime,
+      core: Array.from(latestCore),
+      extension: Array.from(latestExtension),
     };
   }
 
@@ -385,9 +516,14 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     seq: number,
     t: number,
   ): void {
-    const hasPerf = typeof performance !== 'undefined' && typeof performance.mark === 'function';
+    const hasPerf = typeof performance !== 'undefined' && typeof performance.now === 'function';
+    const recordUserTiming =
+      hasPerf
+      && typeof performance.mark === 'function'
+      && typeof performance.measure === 'function'
+      && telemetryMeasureCount < MAX_USER_TIMING_MEASURES;
     const t0 = hasPerf ? performance.now() : 0;
-    if (hasPerf) performance.mark('fs01-ui-telemetry-start');
+    if (recordUserTiming) performance.mark('fs01-ui-telemetry-start');
 
     const flags = (core[CORE_FRAME_OFFSETS.solver_flags]! | 0) >>> 0;
     const solverCode = flags & 3;
@@ -408,8 +544,8 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       setAccelLongG(core[CORE_FRAME_OFFSETS.accel_g]!);
       setAccelLatG(core[CORE_FRAME_OFFSETS.accel_g + 1]!);
       setYawRateDeg(core[CORE_FRAME_OFFSETS.omega_body + 1]! * RAD_TO_DEG);
-      setHeaveMm((core[CORE_FRAME_OFFSETS.body_pos + 1]! - 0.30) * 1000);
-      setPitchDeg(extension[FRAME_EXTENSION_OFFSETS.euler_deg + 2]!);
+      setHeaveMm(core[CORE_FRAME_OFFSETS.body_pos + 1]! * 1000);
+      setPitchDeg(extension[FRAME_EXTENSION_OFFSETS.euler_deg + 1]!);
       setRollDeg(extension[FRAME_EXTENSION_OFFSETS.euler_deg]!);
       setRideHeightFrontMm(core[CORE_FRAME_OFFSETS.ride_height_mm]!);
       setRideHeightRearMm(core[CORE_FRAME_OFFSETS.ride_height_mm + 1]!);
@@ -454,12 +590,18 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     });
 
     if (hasPerf) {
-      performance.mark('fs01-ui-telemetry-end');
       const dtMs = performance.now() - t0;
-      try {
-        performance.measure('fs01-ui-telemetry', 'fs01-ui-telemetry-start', 'fs01-ui-telemetry-end');
-      } catch {
-        // Ignore if marks were cleared externally.
+      if (recordUserTiming) {
+        performance.mark('fs01-ui-telemetry-end');
+        try {
+          performance.measure('fs01-ui-telemetry', 'fs01-ui-telemetry-start', 'fs01-ui-telemetry-end');
+          telemetryMeasureCount += 1;
+        } catch {
+          // Ignore if marks were cleared externally.
+        } finally {
+          performance.clearMarks?.('fs01-ui-telemetry-start');
+          performance.clearMarks?.('fs01-ui-telemetry-end');
+        }
       }
       if (telemetrySamplesMs.length >= MAX_TELEMETRY_TIMING_SAMPLES) {
         telemetrySamplesMs.shift();
@@ -470,20 +612,25 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
 
   function updateLabels3D(): void {
     if (!view().showLabels || !renderer || !viewportEl || !hasFrame) {
-      batch(() => {
-        for (const setter of labelSetters) setter.setVisible(false);
-      });
+      if (labelsWereVisible) {
+        labelsWereVisible = false;
+        batch(() => {
+          for (const setter of labelSetters) setter.setVisible(false);
+        });
+      }
       return;
     }
+    labelsWereVisible = true;
     const cgOff = FRAME_EXTENSION_OFFSETS.cg_world;
     const copOff = FRAME_EXTENSION_OFFSETS.aero_cop_road;
     const contactOff = CORE_FRAME_OFFSETS.contact_road;
 
     batch(() => {
+      // Contract §5: cg_world[0..2] is road-frame CG position, matching aero_cop_road & contact_road.
       vec3Scratch[0] = latestExtension[cgOff]!;
       vec3Scratch[1] = latestExtension[cgOff + 1]!;
       vec3Scratch[2] = latestExtension[cgOff + 2]!;
-      renderer!.projectWorldToScreen(vec3Scratch, projScratch);
+      renderer!.projectRoadToScreen(vec3Scratch, projScratch);
       labelSetters[0]!.setX(projScratch.x);
       labelSetters[0]!.setY(projScratch.y);
       labelSetters[0]!.setVisible(projScratch.visible);
@@ -525,7 +672,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
         frame.release();
       }
     }
-    if (hasFrame && (forceSync || latestFrameSeq !== lastSyncedFrameSeq || !running())) {
+    if (hasFrame && (forceSync || latestFrameSeq !== lastSyncedFrameSeq)) {
       lastSyncedFrameSeq = latestFrameSeq;
       syncTelemetryFromBuffers(latestCore, latestExtension, latestFrameSeq, latestSimTime);
       return true;
@@ -533,16 +680,22 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     return false;
   }
 
-  const oscilloscope: ReplayOscilloscopeController = createReplayOscilloscopeController({
+  const replayHost = {
     getClient: () => client,
     getUnits: () => view().units,
     getSetupLabel: () => `${spec().chassisPreset.toUpperCase()} · ${setup().tireCompound} · RH ${setup().rideHeightF}/${setup().rideHeightR}`,
     getReplaySession: () => replaySession(),
     setReplaySession,
+    getRunning: () => running(),
     setRunning,
     pullLatestFrame,
     showToast,
-  });
+  };
+  const oscilloscope: ReplayOscilloscopeController = createReplayOscilloscopeController(replayHost);
+
+  function clearOscilloscopeCursor(): void {
+    (oscilloscope as ReplayOscilloscopeController & { clearCursor?: () => void }).clearCursor?.();
+  }
 
   const sweep: SweepController = createSweepController(
     {
@@ -554,7 +707,15 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       getRevisions: () => revisions(),
       getPhysicsConfigHash: () => physicsConfigHash(),
       getInputEventSeq: () => lastInputEventSeq,
-      onSweepApplied: (update) => {
+      onSweepApplied: (update: {
+        setupPatch: Partial<SetupV3>;
+        input: InputV3;
+        revisions: RevisionToken;
+        physicsConfigHash: string;
+        experimentConfigHash: string;
+        inputEventSeq: number;
+        staticFeatures?: StaticFeatures;
+      }) => {
         lastInputEventSeq = update.inputEventSeq;
         batch(() => {
           setSetup((prev) => ({ ...prev, ...update.setupPatch }));
@@ -562,9 +723,14 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
           setRevisions({ ...update.revisions });
           setPhysicsConfigHash(update.physicsConfigHash);
           setExperimentConfigHash(update.experimentConfigHash);
+          if (update.staticFeatures) {
+            setStaticFeatures(update.staticFeatures);
+          }
           setTempPreset(null);
+          setSelfTestReport(null);
+          setSelfTestError(null);
         });
-        persistRigLayers(getFullConfig(), ['setup'], options.storage);
+        persistLayersChecked(['setup']);
         renderer?.applyConfig(getFullConfig());
         pullLatestFrame(true);
         oscilloscope.drainFromBackend();
@@ -595,7 +761,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       oscilloscope.renderFrame();
     }
 
-    if (renderer && !renderInFlight && hasFrame) {
+    if (renderer && !renderInFlight && !exportInFlight && hasFrame) {
       renderInFlight = true;
       const cfg = getFullConfig();
       const framePayload = {
@@ -604,17 +770,22 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
         core: latestCore,
         extension: latestExtension,
       };
-      void renderer.renderFrame(framePayload, dtS, cfg).then(
+      const promise = renderer.renderFrame(framePayload, dtS, cfg).then(
         (stats) => {
-          renderInFlight = false;
           lastRenderStats = stats;
           updateLabels3D();
           maybeFireAppReady();
         },
         () => {
-          renderInFlight = false;
+          // Ignore transient per-frame render failure in animation loop.
         },
-      );
+      ).finally(() => {
+        renderInFlight = false;
+        if (renderInFlightPromise === promise) {
+          renderInFlightPromise = null;
+        }
+      });
+      renderInFlightPromise = promise;
     }
   }
 
@@ -641,6 +812,10 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       if (patch.setup) setSetup((prev) => ({ ...prev, ...patch.setup }));
       if (patch.condition) setCondition((prev) => ({ ...prev, ...patch.condition }));
 
+      // Invalidate previous self-test report whenever chassis/setup/condition changes.
+      setSelfTestReport(null);
+      setSelfTestError(null);
+
       if (client && client.isReady) {
         try {
           const ack = await client.configure(patch, revisions());
@@ -652,7 +827,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
             setPhysicsConfigHash(ack.physicsConfigHash);
             setExperimentConfigHash(ack.experimentConfigHash);
             setStaticFeatures(ack.staticFeatures);
-            if (ack.warnings.length > 0) setWarnings(ack.warnings);
+            setWarnings(ack.warnings);
           });
           renderer?.applyConfig(getFullConfig());
           sweep.notifyLiveConfigChanged();
@@ -662,8 +837,12 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
           throw error;
         }
       }
-      if (persistGroups.length > 0) {
-        persistRigLayers(getFullConfig(), persistGroups, options.storage);
+      // Never write live setup/spec into fs01.rig.setup.v3 while a temporary maneuver preset is active.
+      const effectivePersist = tempPreset() !== null
+        ? persistGroups.filter((group) => group !== 'setup')
+        : persistGroups;
+      if (effectivePersist.length > 0) {
+        persistLayersChecked(effectivePersist);
       }
     });
     configQueue = task.catch(() => undefined);
@@ -671,42 +850,50 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   }
 
   async function bootWorker(): Promise<BackendReady> {
-    const activeClient = options.clientFactory
-      ? options.clientFactory()
-      : createPhysicsWorkerClient({ requestTimeoutMs: 20_000, disposeTimeoutMs: 5_000 });
-    client = activeClient;
-    const cfg = getFullConfig();
-    const ready = await activeClient.init({
-      protocolVersion: 5,
-      sessionId: `workbench-${Date.now()}`,
-      epoch: 1,
-      config: cfg,
-      stepHz: 500,
-      seed: 0,
-      transport: 'auto',
-      recordReplay: true,
-    });
-    batch(() => {
-      setSpec({ ...ready.config.spec });
-      setSetup({ ...ready.config.setup });
-      setCondition({ ...ready.config.condition });
-      setInput({ ...ready.config.input });
-      setRevisions({ ...ready.revisions });
-      setPhysicsConfigHash(ready.physicsConfigHash);
-      setExperimentConfigHash(ready.experimentConfigHash);
-      setStaticFeatures(ready.staticFeatures);
-      setTransportMode(ready.transport);
-      if (ready.warnings.length > 0) setWarnings(ready.warnings);
-    });
-    bootMilestones.transport = ready.transport;
-    if (cfg.view.playbackRate !== 1) {
-      await activeClient.setPlaybackRate(cfg.view.playbackRate);
+    try {
+      setBootError(null);
+      const activeClient = options.clientFactory
+        ? options.clientFactory()
+        : createPhysicsWorkerClient({ requestTimeoutMs: 20_000, disposeTimeoutMs: 5_000 });
+      client = activeClient;
+      const cfg = getFullConfig();
+      const ready = await activeClient.init({
+        protocolVersion: 5,
+        sessionId: `workbench-${Date.now()}`,
+        epoch: 1,
+        config: cfg,
+        stepHz: 500,
+        seed: 0,
+        transport: 'auto',
+        recordReplay: true,
+      });
+      batch(() => {
+        setSpec({ ...ready.config.spec });
+        setSetup({ ...ready.config.setup });
+        setCondition({ ...ready.config.condition });
+        setInput({ ...ready.config.input });
+        setRevisions({ ...ready.revisions });
+        setPhysicsConfigHash(ready.physicsConfigHash);
+        setExperimentConfigHash(ready.experimentConfigHash);
+        setStaticFeatures(ready.staticFeatures);
+        setTransportMode(ready.transport);
+        setWarnings(ready.warnings);
+      });
+      bootMilestones.transport = ready.transport;
+      if (cfg.view.playbackRate !== 1) {
+        await activeClient.setPlaybackRate(cfg.view.playbackRate);
+      }
+      workerReady = true;
+      oscilloscope.drainFromBackend();
+      maybeFireShellReady();
+      startLoop();
+      return ready;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setBootError(msg);
+      showToast(`物理内核初始化失败：${msg}`, 5000);
+      throw error;
     }
-    workerReady = true;
-    oscilloscope.drainFromBackend();
-    maybeFireShellReady();
-    startLoop();
-    return ready;
   }
 
   function bindViewportInteractions(container: HTMLElement): () => void {
@@ -780,13 +967,38 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     };
   }
 
-  async function mountViewport(container: HTMLElement): Promise<void> {
-    viewportEl = container;
+  function unmountViewport(container?: HTMLElement): void {
+    if (container && viewportEl && viewportEl !== container) return;
+    mountGeneration += 1;
     cleanupPointerListeners?.();
+    cleanupPointerListeners = null;
+    viewportResizeObserver?.disconnect();
+    viewportResizeObserver = null;
+    if (renderer) {
+      renderer.dispose();
+      renderer = null;
+    }
+    if (!container || viewportEl === container) {
+      viewportEl = null;
+    }
+  }
+
+  async function mountViewport(container: HTMLElement): Promise<void> {
+    const myGen = ++mountGeneration;
+    // Release any previously mounted renderer/listeners before mounting a new viewport host.
+    cleanupPointerListeners?.();
+    cleanupPointerListeners = null;
+    viewportResizeObserver?.disconnect();
+    viewportResizeObserver = null;
+    if (renderer) {
+      renderer.dispose();
+      renderer = null;
+    }
+
+    viewportEl = container;
     cleanupPointerListeners = bindViewportInteractions(container);
 
     if (typeof ResizeObserver !== 'undefined') {
-      viewportResizeObserver?.disconnect();
       viewportResizeObserver = new ResizeObserver((entries) => {
         const entry = entries[0];
         if (!entry) return;
@@ -804,7 +1016,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
         shellReadyPromise,
         new Promise<void>((resolve) => setTimeout(resolve, 200)),
       ]);
-      if (disposed) return;
+      if (disposed || myGen !== mountGeneration) return;
     }
 
     const cfg = getFullConfig();
@@ -821,34 +1033,31 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
         width: container.clientWidth || 1280,
         height: container.clientHeight || 720,
       });
-      if (disposed) {
+      if (disposed || myGen !== mountGeneration) {
         engine.dispose();
         return;
       }
-      renderer = engine;
       const backend = engine.getActiveBackend();
+      // Detect software WebGL/WebGPU fallback BEFORE assigning `renderer` so the rAF loop
+      // cannot render frame 1 and fire fs01-app-ready before deferredNoHwGpu is populated.
+      const gpuProbe = await detectSoftwareGpuFallback(engine, backend);
+      if (disposed || myGen !== mountGeneration) {
+        engine.dispose();
+        return;
+      }
       setActiveBackend(backend);
       bootMilestones.backend = backend;
-
-      // Detect software WebGL/WebGPU fallback (e.g. SwiftShader) for R4-G02 reporting.
-      try {
-        const canvas = engine.getCanvas();
-        const gl = canvas?.getContext('webgl2');
-        const dbg = gl?.getExtension('WEBGL_debug_renderer_info');
-        const rendererStr = dbg ? String(gl?.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '') : '';
-        if (/swiftshader|llvmpipe|software/i.test(rendererStr)) {
-          bootMilestones.deferredNoHwGpu = true;
-        }
-      } catch {
-        // Ignore probe errors.
-      }
+      bootMilestones.deferredNoHwGpu = gpuProbe.deferredNoHwGpu;
+      bootMilestones.gpuAdapterInfo = gpuProbe.gpuAdapterInfo;
       syncBootGlobal();
       engine.applyConfig(getFullConfig());
       engine.cameraController?.setMode(cameraMode(), { immediate: true });
       const preset = cameraPreset();
       if (preset) engine.cameraController?.setPreset(preset, { immediate: true });
+      renderer = engine;
       startLoop();
     } catch (error) {
+      if (disposed || myGen !== mountGeneration) return;
       const msg = error instanceof Error ? error.message : String(error);
       setBootError(msg);
       showToast(`3D 渲染器初始化失败：${msg}`, 5000);
@@ -937,6 +1146,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       await client.control('pause');
       setRunning(false);
     } else {
+      clearOscilloscopeCursor();
       await client.control('play');
       setRunning(true);
     }
@@ -954,6 +1164,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       await closeReplay();
     }
     if (!client || !client.isReady) return;
+    clearOscilloscopeCursor();
     await client.control('play');
     setRunning(true);
   }
@@ -963,6 +1174,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       await closeReplay();
     }
     if (!client || !client.isReady) return;
+    clearOscilloscopeCursor();
     await client.control('reset');
     renderer?.getFx()?.reset();
     pullLatestFrame(true);
@@ -982,7 +1194,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     }
     setPlaybackRateSignal(snapped);
     setView((prev) => ({ ...prev, playbackRate: snapped }));
-    persistRigLayers(getFullConfig(), ['view'], options.storage);
+    persistLayersChecked(['view']);
     if (client && client.isReady) {
       await client.setPlaybackRate(snapped);
     }
@@ -1092,17 +1304,19 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     if (replaySession()) await closeReplay();
 
     // Handle temporary non-destructive setup override (e.g. aeroHighSpeedKerb).
-    const setupOverride = MANEUVER_SETUP_PRESETS[kind];
+    const presetMap = options.maneuverSetupPresets ?? MANEUVER_SETUP_PRESETS;
+    const setupOverride = presetMap[kind];
     let configPatch: { setup?: Partial<SetupV3>; condition?: Partial<ConditionV3> } = {};
     if (setupOverride) {
-      if (!tempPreset()) {
-        const current = setup();
-        const saved: Partial<SetupV3> = {};
-        for (const key of Object.keys(setupOverride) as Array<keyof SetupV3>) {
+      const activeTemp = tempPreset();
+      const current = setup();
+      const saved: Partial<SetupV3> = activeTemp ? { ...activeTemp.savedSetup } : {};
+      for (const key of Object.keys(setupOverride) as Array<keyof SetupV3>) {
+        if (!(key in saved)) {
           (saved as Record<string, unknown>)[key] = current[key];
         }
-        setTempPreset({ kind, label: meta.label, savedSetup: saved });
       }
+      setTempPreset({ kind, label: meta.label, savedSetup: saved });
       configPatch.setup = { ...setupOverride };
     }
 
@@ -1164,20 +1378,58 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   }
 
   async function resetAllDefaults(): Promise<void> {
+    if (replaySession()) {
+      await closeReplay();
+    }
+    clearOscilloscopeCursor();
     const defaults = createDefaultRigConfig();
+    const prevBackend = view().renderBackend;
     setTempPreset(null);
+    setSelfTestReport(null);
+    setSelfTestError(null);
     await enqueueConfigure({
       spec: defaults.spec,
       setup: defaults.setup,
       condition: defaults.condition,
     }, ['setup', 'condition']);
-    setView({ ...defaults.view });
-    setPlaybackRateSignal(defaults.view.playbackRate);
-    persistRigLayers(getFullConfig(), ['view'], options.storage);
-    renderer?.applyView(defaults.view);
+    batch(() => {
+      setView({ ...defaults.view });
+      setPlaybackRateSignal(defaults.view.playbackRate);
+      setCameraModeSignal(defaults.view.cameraMode);
+      setCameraPresetSignal('threeQuarter');
+    });
+    persistLayersChecked(['view']);
+    oscilloscope.syncUnits(defaults.view.units);
+    if (renderer) {
+      renderer.setQualityPreset(defaults.view.qualityPreset);
+      renderer.applyView(defaults.view);
+      renderer.cameraController?.setMode(defaults.view.cameraMode);
+      renderer.cameraController?.setPreset('threeQuarter');
+      if (renderer.cameraController) {
+        setCameraProjectionSignal(renderer.cameraController.projection);
+      }
+      if (prevBackend !== defaults.view.renderBackend) {
+        const resolved = await renderer.setRenderBackend(defaults.view.renderBackend);
+        setActiveBackend(resolved);
+        bootMilestones.backend = resolved;
+        const gpuProbe = await detectSoftwareGpuFallback(renderer, resolved);
+        bootMilestones.deferredNoHwGpu = gpuProbe.deferredNoHwGpu;
+        bootMilestones.gpuAdapterInfo = gpuProbe.gpuAdapterInfo;
+        syncBootGlobal();
+      }
+    }
+    if (!defaults.view.showLabels && labelsWereVisible) {
+      labelsWereVisible = false;
+      batch(() => {
+        for (const setter of labelSetters) setter.setVisible(false);
+      });
+    }
     if (client && client.isReady) {
       await client.setPlaybackRate(defaults.view.playbackRate);
       await client.control('reset');
+      renderer?.getFx()?.reset();
+      pullLatestFrame(true);
+      oscilloscope.drainFromBackend();
     }
     showToast('已恢复全部默认参数');
   }
@@ -1186,7 +1438,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   function updateView(patch: Partial<ViewV3>): void {
     const next: ViewV3 = { ...view(), ...patch };
     setView(next);
-    persistRigLayers(getFullConfig(), ['view'], options.storage);
+    persistLayersChecked(['view']);
     if (patch.qualityPreset && renderer) {
       renderer.setQualityPreset(patch.qualityPreset);
     }
@@ -1201,7 +1453,8 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       oscilloscope.syncUnits(patch.units);
     }
     renderer?.applyView(next);
-    if (patch.showLabels === false) {
+    if (patch.showLabels === false && labelsWereVisible) {
+      labelsWereVisible = false;
       batch(() => {
         for (const setter of labelSetters) setter.setVisible(false);
       });
@@ -1218,6 +1471,9 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       const resolved = await renderer.setRenderBackend(backend);
       setActiveBackend(resolved);
       bootMilestones.backend = resolved;
+      const gpuProbe = await detectSoftwareGpuFallback(renderer, resolved);
+      bootMilestones.deferredNoHwGpu = gpuProbe.deferredNoHwGpu;
+      bootMilestones.gpuAdapterInfo = gpuProbe.gpuAdapterInfo;
       syncBootGlobal();
       showToast(`渲染后端：${resolved.toUpperCase()}`);
     }
@@ -1225,9 +1481,13 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
 
   // Camera controls.
   function selectCameraPreset(preset: CameraPresetName): void {
+    const modeChanged = view().cameraMode !== 'preset';
     setCameraPresetSignal(preset);
     setCameraModeSignal('preset');
     setView((prev) => ({ ...prev, cameraMode: 'preset' }));
+    if (modeChanged) {
+      persistLayersChecked(['view']);
+    }
     renderer?.cameraController?.setMode('preset');
     renderer?.cameraController?.setPreset(preset);
     if (renderer?.cameraController) {
@@ -1296,7 +1556,12 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
 
   async function importSetupJson(jsonText: string): Promise<void> {
     const imported = importSetupSheetJson(jsonText);
+    if (replaySession()) {
+      await closeReplay();
+    }
     setTempPreset(null);
+    setSelfTestReport(null);
+    setSelfTestError(null);
     const patch: { spec?: Partial<SpecV3>; setup?: Partial<SetupV3>; condition?: Partial<ConditionV3> } = {
       spec: imported.spec,
       setup: imported.setup,
@@ -1308,11 +1573,23 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     }
     await enqueueConfigure(patch, persistGroups);
     if (imported.view) {
-      const { playbackRate: importedRate, ...restView } = imported.view;
-      updateView(restView);
+      const prevBackend = view().renderBackend;
+      const { playbackRate: importedRate, renderBackend: importedBackend, ...restView } = imported.view;
+      updateView({ ...restView, renderBackend: importedBackend });
+      if (renderer && importedBackend !== prevBackend) {
+        const resolved = await renderer.setRenderBackend(importedBackend);
+        setActiveBackend(resolved);
+        bootMilestones.backend = resolved;
+        const gpuProbe = await detectSoftwareGpuFallback(renderer, resolved);
+        bootMilestones.deferredNoHwGpu = gpuProbe.deferredNoHwGpu;
+        bootMilestones.gpuAdapterInfo = gpuProbe.gpuAdapterInfo;
+        syncBootGlobal();
+      }
       await setPlaybackRate(importedRate);
     }
-    if (imported.warnings.length > 0) setWarnings(imported.warnings);
+    if (imported.warnings.length > 0) {
+      setWarnings((prev) => [...prev, ...imported.warnings]);
+    }
     showToast('已导入 JSON 调校单');
   }
 
@@ -1321,31 +1598,50 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     if (!renderer) {
       throw new Error('3D 渲染器尚未就绪');
     }
-    const captured = await renderer.captureFrameCanvas();
-    const result = await exportEngineeringPoster({
-      source: captured,
-      sourceWidth: captured.width,
-      sourceHeight: captured.height,
-      config: getFullConfig(),
-      staticFeatures: staticFeatures(),
-      telemetry: {
-        simTime: simTime(),
-        speedKph: speedKph(),
-        rideHeightFrontMm: rideHeightFrontMm(),
-        rideHeightRearMm: rideHeightRearMm(),
-        downforceN: downforceN(),
-        dragN: dragN(),
-        normalLoads: [normalLoad[0](), normalLoad[1](), normalLoad[2](), normalLoad[3]()],
-        accelLongG: accelLongG(),
-        accelLatG: accelLatG(),
-      },
-      triggerDownload,
-    });
-    // Release temporary captured canvas backing store immediately.
-    captured.width = 0;
-    captured.height = 0;
-    showToast(`已导出工程海报：${result.fileName}`);
-    return result;
+    // Mutually exclude main-loop renderFrame() and serialize concurrent exports.
+    while (exportInFlight || renderInFlightPromise) {
+      if (renderInFlightPromise) {
+        await renderInFlightPromise;
+      } else {
+        await new Promise<void>((resolve) => setTimeout(resolve, 4));
+      }
+    }
+    if (!renderer || disposed) {
+      throw new Error('3D 渲染器尚未就绪');
+    }
+    exportInFlight = true;
+    let captured: HTMLCanvasElement | null = null;
+    try {
+      captured = await renderer.captureFrameCanvas();
+      const result = await exportEngineeringPoster({
+        source: captured,
+        sourceWidth: captured.width,
+        sourceHeight: captured.height,
+        config: getFullConfig(),
+        staticFeatures: staticFeatures(),
+        telemetry: {
+          simTime: simTime(),
+          speedKph: speedKph(),
+          rideHeightFrontMm: rideHeightFrontMm(),
+          rideHeightRearMm: rideHeightRearMm(),
+          downforceN: downforceN(),
+          dragN: dragN(),
+          normalLoads: [normalLoad[0](), normalLoad[1](), normalLoad[2](), normalLoad[3]()],
+          accelLongG: accelLongG(),
+          accelLatG: accelLatG(),
+        },
+        triggerDownload,
+      });
+      showToast(`已导出工程海报：${result.fileName}`);
+      return result;
+    } finally {
+      exportInFlight = false;
+      if (captured) {
+        // Release temporary captured canvas backing store even if poster export fails.
+        captured.width = 0;
+        captured.height = 0;
+      }
+    }
   }
 
   function getTelemetryTimingSummary(): TelemetryTimingSummary {
@@ -1423,13 +1719,14 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     mobileDrawerOpen, setMobileDrawerOpen, mobileDrawerSide, setMobileDrawerSide,
     isMobileLayout, isExclusivePanelLayout, updateViewportWidth,
     // Notifications & diagnostics
-    toastMessage, showToast, warnings, migrationIssues,
+    toastMessage, showToast, warnings, migrationIssues, persistenceError,
     // Hot 60 Hz signals & 3D floating labels
     telemetry,
     labels3D,
     // Lifecycle & boot
     bootWorker,
     mountViewport,
+    unmountViewport,
     markShellMounted,
     dispose,
     // Controls & mutators
@@ -1441,7 +1738,10 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     runSelfTests, closeSelfTestModal,
     exportSetupJson, importSetupJson, exportScreenshot,
     // Verification / diagnostics helpers
+    pullLatestFrame,
     syncTelemetryFromBuffers,
+    resetTelemetryTiming,
+    getLatestFrameBuffers,
     captureSnapshot: () => (client && client.isReady ? client.captureSnapshot() : Promise.resolve(null)),
     getFullConfig,
     getBootMilestones: () => ({ ...bootMilestones }),
@@ -1450,8 +1750,8 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   };
 
   if (options.autoStart && typeof window !== 'undefined') {
-    void bootWorker().catch((error) => {
-      setBootError(error instanceof Error ? error.message : String(error));
+    void bootWorker().catch(() => {
+      // Error state is already recorded on bootError inside bootWorker().
     });
   }
 
@@ -1470,6 +1770,8 @@ export function getWorkbenchStore(): WorkbenchStore {
         store: singletonStore,
         getBootMilestones: () => singletonStore!.getBootMilestones(),
         getTelemetryTimingSummary: () => singletonStore!.getTelemetryTimingSummary(),
+        resetTelemetryTiming: () => singletonStore!.resetTelemetryTiming(),
+        getLatestFrameBuffers: () => singletonStore!.getLatestFrameBuffers(),
         getRendererStats: () => singletonStore!.getRendererStats(),
         exportScreenshot: (download = false) => singletonStore!.exportScreenshot(download),
       };

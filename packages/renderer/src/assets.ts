@@ -375,7 +375,11 @@ export function normalizeKtx2WorkerConfig(
 }
 
 const MAX_SHARED_KTX2_LOADERS = 4;
-const sharedKtx2Loaders = new Map<string, any>();
+interface SharedKtx2LoaderEntry {
+  readonly loader: any;
+  inFlight: number;
+}
+const sharedKtx2Loaders = new Map<string, SharedKtx2LoaderEntry>();
 
 async function detectKtx2WorkerConfig(
   renderer: any,
@@ -454,25 +458,31 @@ async function detectKtx2WorkerConfig(
   return normalizeKtx2WorkerConfig(raw, preferPortableDesktopCompression);
 }
 
-function acquireSharedKtx2Loader(basisTranscoderPath: string, workerConfig: Ktx2WorkerConfig): any {
+function acquireSharedKtx2Loader(basisTranscoderPath: string, workerConfig: Ktx2WorkerConfig): SharedKtx2LoaderEntry {
   const key = `${basisTranscoderPath}|${Number(workerConfig.astcSupported)}${Number(workerConfig.astcHDRSupported)}${Number(workerConfig.etc1Supported)}${Number(workerConfig.etc2Supported)}${Number(workerConfig.dxtSupported)}${Number(workerConfig.bptcSupported)}${Number(workerConfig.pvrtcSupported)}`;
   const existing = sharedKtx2Loaders.get(key);
   if (existing) {
+    // Refresh LRU recency order.
+    sharedKtx2Loaders.delete(key);
+    sharedKtx2Loaders.set(key, existing);
     return existing;
   }
   if (sharedKtx2Loaders.size >= MAX_SHARED_KTX2_LOADERS) {
-    const oldestKey = sharedKtx2Loaders.keys().next().value;
-    if (oldestKey !== undefined) {
-      const oldest = sharedKtx2Loaders.get(oldestKey);
-      sharedKtx2Loaders.delete(oldestKey);
-      oldest?.dispose?.();
+    // Only evict idle loaders with zero in-flight transcodes.
+    for (const [candidateKey, candidateEntry] of sharedKtx2Loaders.entries()) {
+      if (candidateEntry.inFlight === 0) {
+        sharedKtx2Loaders.delete(candidateKey);
+        candidateEntry.loader?.dispose?.();
+        break;
+      }
     }
   }
   const loader = new KTX2Loader();
   loader.setTranscoderPath(basisTranscoderPath);
   loader.workerConfig = { ...workerConfig };
-  sharedKtx2Loaders.set(key, loader);
-  return loader;
+  const entry: SharedKtx2LoaderEntry = { loader, inFlight: 0 };
+  sharedKtx2Loaders.set(key, entry);
+  return entry;
 }
 
 const DEFAULT_KTX2_CONCURRENCY = 6;
@@ -612,37 +622,47 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
     // Concurrent pipeline fed by manifest:
     // (a) GLB fetch + MeshoptDecoder ready + GLTFLoader.parseAsync
     const glbPromise = (async (): Promise<void> => {
-      throwIfAborted(signal);
-      const [, glbBuffer] = await Promise.all([
-        MeshoptDecoder.ready,
-        fetchBytes(glbUrl, signal),
-      ]);
-      throwIfAborted(signal);
-      const gltfLoader = new GLTFLoader();
-      gltfLoader.setMeshoptDecoder(MeshoptDecoder);
-      const parsed = await gltfLoader.parseAsync(glbBuffer, assetBaseUrl);
-      carGltf = parsed;
-      if (lifecycle && parsed?.scene) {
-        lifecycle.trackObjectTree(parsed.scene, 'r2:carGltf');
+      try {
+        throwIfAborted(signal);
+        const [, glbBuffer] = await Promise.all([
+          MeshoptDecoder.ready,
+          fetchBytes(glbUrl, signal),
+        ]);
+        throwIfAborted(signal);
+        const gltfLoader = new GLTFLoader();
+        gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+        const parsed = await gltfLoader.parseAsync(glbBuffer, assetBaseUrl);
+        carGltf = parsed;
+        if (lifecycle && parsed?.scene) {
+          lifecycle.trackObjectTree(parsed.scene, 'r2:carGltf');
+        }
+        throwIfAborted(signal);
+      } catch (err) {
+        ktx2StopStarting = true;
+        throw err;
       }
-      throwIfAborted(signal);
     })();
 
     // (b) studio-env.bin fetch + gzip DecompressionStream + FS01ENV1 CubeUV DataTexture + SH9
     const envPromise = (async (): Promise<void> => {
-      throwIfAborted(signal);
-      const envCompressed = await fetchBytes(envUrl, signal);
-      throwIfAborted(signal);
-      const envDecompressed = await decompressGzipBytes(envCompressed);
-      throwIfAborted(signal);
-      const parsed = parseStudioEnvBinary(envDecompressed);
-      const tex = createStudioEnvDataTexture(parsed);
-      parsedEnv = parsed;
-      envTexture = tex;
-      if (lifecycle) {
-        lifecycle.trackTexture(tex, 'r2:studio-env');
+      try {
+        throwIfAborted(signal);
+        const envCompressed = await fetchBytes(envUrl, signal);
+        throwIfAborted(signal);
+        const envDecompressed = await decompressGzipBytes(envCompressed);
+        throwIfAborted(signal);
+        const parsed = parseStudioEnvBinary(envDecompressed);
+        const tex = createStudioEnvDataTexture(parsed);
+        parsedEnv = parsed;
+        envTexture = tex;
+        if (lifecycle) {
+          lifecycle.trackTexture(tex, 'r2:studio-env');
+        }
+        throwIfAborted(signal);
+      } catch (err) {
+        ktx2StopStarting = true;
+        throw err;
       }
-      throwIfAborted(signal);
     })();
 
     // (c) 20 .ktx2 texture fetches + shared KTX2Loader transcodes with bounded concurrency
@@ -687,19 +707,26 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
             if (hasError || ktx2StopStarting) {
               return;
             }
-            const ktx2Loader = await ktx2LoaderPromise;
+            const loaderEntry = await ktx2LoaderPromise;
             throwIfAborted(signal);
             if (hasError || ktx2StopStarting) {
               return;
             }
-            const tex = await new Promise<any>((resolve, reject) => {
-              ktx2Loader.parse(texBytes, resolve, reject);
-            });
+            loaderEntry.inFlight += 1;
+            let tex: any;
+            try {
+              tex = await new Promise<any>((resolve, reject) => {
+                loaderEntry.loader.parse(texBytes, resolve, reject);
+              });
+            } finally {
+              loaderEntry.inFlight = Math.max(0, loaderEntry.inFlight - 1);
+            }
+            // Register immediately after parse so rollback always disposes tex even if metadata/track throws.
+            createdTextures.push(tex);
             applyManifestTextureMetadata(tex, task.artifact);
             if (lifecycle) {
               lifecycle.trackTexture(tex, `r2:${task.artifact.name}`);
             }
-            createdTextures.push(tex);
             loadedTextureMap.set(task.name, tex);
           } catch (err) {
             if (!hasError) {
@@ -721,6 +748,9 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
       throwIfAborted(signal);
       if (hasError) {
         throw firstError;
+      }
+      if (ktx2StopStarting) {
+        return;
       }
       await ktx2LoaderPromise;
     })();

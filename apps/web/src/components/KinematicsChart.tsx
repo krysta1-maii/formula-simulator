@@ -1,4 +1,4 @@
-import { Show, createEffect, createSignal, onMount } from 'solid-js';
+import { Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
 import type { KinematicsSamplePoint, SuspKinematicsSweep } from '@fs01/protocol';
 
 export type KinematicsMetric = 'motionRatio' | 'camberDeltaDeg' | 'bumpSteerDeg';
@@ -23,8 +23,11 @@ export function KinematicsChart(props: KinematicsChartProps) {
   const [metric, setMetric] = createSignal<KinematicsMetric>('motionRatio');
   const [open, setOpen] = createSignal(true);
   let canvasRef: HTMLCanvasElement | undefined;
+  let resizeObserver: ResizeObserver | null = null;
+  let disposed = false;
 
   const draw = () => {
+    if (disposed) return;
     const canvas = canvasRef;
     const curve = props.sweep();
     if (!canvas || !curve || !curve.front?.length || !curve.rear?.length || !open()) return;
@@ -56,11 +59,16 @@ export function KinematicsChart(props: KinematicsChartProps) {
     const padB = 18;
     const plotW = cssW - padL - padR;
     const plotH = cssH - padT - padB;
+    if (plotW <= 0 || plotH <= 0) {
+      ctx.restore();
+      return;
+    }
 
     let vMin = Infinity;
     let vMax = -Infinity;
     for (const list of [curve.front, curve.rear]) {
       for (const pt of list) {
+        if (!Number.isFinite(pt.bumpMm)) continue;
         const v = metricValue(pt, activeMetric);
         if (v !== null) {
           if (v < vMin) vMin = v;
@@ -101,12 +109,16 @@ export function KinematicsChart(props: KinematicsChartProps) {
       let started = false;
       for (const pt of list) {
         const val = metricValue(pt, activeMetric);
-        if (val === null) {
+        if (val === null || !Number.isFinite(pt.bumpMm)) {
           started = false;
           continue;
         }
         const x = xOf(pt.bumpMm);
         const y = yOf(val);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          started = false;
+          continue;
+        }
         if (!started) {
           ctx.moveTo(x, y);
           started = true;
@@ -158,6 +170,22 @@ export function KinematicsChart(props: KinematicsChartProps) {
 
   onMount(() => {
     draw();
+    if (canvasRef && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        draw();
+      });
+      resizeObserver.observe(canvasRef);
+    }
+  });
+
+  onCleanup(() => {
+    disposed = true;
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    if (canvasRef) {
+      canvasRef.width = 0;
+      canvasRef.height = 0;
+    }
   });
 
   const endSummary = () => {
@@ -165,7 +193,15 @@ export function KinematicsChart(props: KinematicsChartProps) {
     if (!curve || !curve.front.length || !curve.rear.length) return null;
     const fTop = curve.front[curve.front.length - 1];
     const rTop = curve.rear[curve.rear.length - 1];
-    if (!fTop || !rTop) return null;
+    if (!fTop || !rTop || !fTop.ok || !rTop.ok) return null;
+    if (
+      !Number.isFinite(fTop.camberDeltaDeg)
+      || !Number.isFinite(rTop.camberDeltaDeg)
+      || !Number.isFinite(fTop.bumpSteerDeg)
+      || !Number.isFinite(rTop.bumpSteerDeg)
+    ) {
+      return null;
+    }
     return {
       fCamber: fTop.camberDeltaDeg,
       rCamber: rTop.camberDeltaDeg,

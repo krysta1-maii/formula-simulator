@@ -5,8 +5,12 @@ import { getWorkbenchStore } from './stores/workbench';
 const store = getWorkbenchStore();
 
 // Boot the dedicated PhysicsWorker immediately in parallel with SolidJS mount & R2 assets.
-void store.bootWorker().catch(() => {
-  // Error state is recorded on store.bootError and surfaced in the UI.
+void store.bootWorker().catch((error) => {
+  // bootWorker() records store.bootError so .viewport-error-banner surfaces it in the UI.
+  if (!store.bootError()) {
+    const msg = error instanceof Error ? error.message : String(error);
+    store.showToast(`物理内核初始化失败：${msg}`, 5000);
+  }
 });
 
 const root = document.getElementById('app');

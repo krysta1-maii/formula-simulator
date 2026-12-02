@@ -36,9 +36,16 @@ export default function App(props: AppProps = {}) {
 
   onMount(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+
       if (event.key === 'Escape') {
         if (store.selfTestOpen()) {
           store.closeSelfTestModal();
+          event.preventDefault();
+          return;
+        }
+        if (store.carpetPlotOpen()) {
+          store.setCarpetPlotOpen(false);
           event.preventDefault();
           return;
         }
@@ -57,11 +64,6 @@ export default function App(props: AppProps = {}) {
           event.preventDefault();
           return;
         }
-        if (store.carpetPlotOpen()) {
-          store.setCarpetPlotOpen(false);
-          event.preventDefault();
-          return;
-        }
         return;
       }
 
@@ -77,7 +79,12 @@ export default function App(props: AppProps = {}) {
       }
       if (store.carpetPlotOpen()) return;
       if (event.key === ' ' || event.code === 'Space') {
-        if (event.target instanceof HTMLButtonElement) return;
+        if (
+          event.target instanceof HTMLElement
+          && event.target.closest('button, summary, a[href], [role="button"], [role="tab"]')
+        ) {
+          return;
+        }
         void store.togglePlayPause();
         event.preventDefault();
       } else if (event.key === '[' || event.key === ',' || (event.key === 'ArrowLeft' && store.isFrozen())) {

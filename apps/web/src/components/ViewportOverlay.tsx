@@ -1,4 +1,4 @@
-import { Show, onMount } from 'solid-js';
+import { Show, onCleanup, onMount } from 'solid-js';
 import type { WorkbenchStore } from '../stores/workbench';
 import { formatLoad } from './format';
 
@@ -15,6 +15,12 @@ export function ViewportOverlay(props: ViewportOverlayProps) {
     }
   });
 
+  onCleanup(() => {
+    if (hostRef) {
+      props.store.unmountViewport(hostRef);
+    }
+  });
+
   const s = props.store;
   const t = s.telemetry;
   const [cgLabel, copLabel, flLabel, frLabel, rlLabel, rrLabel] = s.labels3D;
@@ -27,96 +33,98 @@ export function ViewportOverlay(props: ViewportOverlayProps) {
       <div ref={hostRef} id="viewportCanvasHost" class="viewport-canvas-mount" />
 
       <div id="labelLayer" class="label-layer" aria-hidden="true">
-        <Show when={cgLabel}>
-          {(label) => (
-            <div
-              class={label().visible() ? 'scene-label cg-label' : 'scene-label cg-label is-hidden'}
-              style={{
-                transform: `translate(-50%, -120%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
-              }}
-            >
-              <span class="sl-code">CG</span>
-              <span class="sl-val">{s.setup().cgHeight.toFixed(3)} m</span>
-            </div>
-          )}
-        </Show>
+        <Show when={s.view().showLabels}>
+          <Show when={cgLabel}>
+            {(label) => (
+              <div
+                class={label().visible() ? 'scene-label cg-label' : 'scene-label cg-label is-hidden'}
+                style={{
+                  transform: `translate(-50%, -120%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
+                }}
+              >
+                <span class="sl-code">CG</span>
+                <span class="sl-val">{s.setup().cgHeight.toFixed(3)} m</span>
+              </div>
+            )}
+          </Show>
 
-        <Show when={copLabel}>
-          {(label) => (
-            <div
-              class={label().visible() ? 'scene-label cop-label' : 'scene-label cop-label is-hidden'}
-              style={{
-                transform: `translate(-50%, -150%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
-              }}
-            >
-              <span class="sl-code">CoP</span>
-              <span class="sl-val">
-                {t.downforceN() > 15
-                  ? `${(t.downforceN() / 1000).toFixed(2)} kN`
-                  : `${s.setup().aeroBalance.toFixed(1)}%`}
-              </span>
-            </div>
-          )}
-        </Show>
+          <Show when={copLabel}>
+            {(label) => (
+              <div
+                class={label().visible() ? 'scene-label cop-label' : 'scene-label cop-label is-hidden'}
+                style={{
+                  transform: `translate(-50%, -150%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
+                }}
+              >
+                <span class="sl-code">CoP</span>
+                <span class="sl-val">
+                  {t.downforceN() > 15
+                    ? `${(t.downforceN() / 1000).toFixed(2)} kN`
+                    : `${s.setup().aeroBalance.toFixed(1)}%`}
+                </span>
+              </div>
+            )}
+          </Show>
 
-        <Show when={flLabel}>
-          {(label) => (
-            <div
-              class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
-              style={{
-                transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
-              }}
-            >
-              <span class="sl-code">FL</span>
-              <span class="sl-val">{cornerValue(0)}</span>
-              <span class="sl-unit">{unitText()}</span>
-            </div>
-          )}
-        </Show>
+          <Show when={flLabel}>
+            {(label) => (
+              <div
+                class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
+                style={{
+                  transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
+                }}
+              >
+                <span class="sl-code">FL</span>
+                <span class="sl-val">{cornerValue(0)}</span>
+                <span class="sl-unit">{unitText()}</span>
+              </div>
+            )}
+          </Show>
 
-        <Show when={frLabel}>
-          {(label) => (
-            <div
-              class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
-              style={{
-                transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
-              }}
-            >
-              <span class="sl-code">FR</span>
-              <span class="sl-val">{cornerValue(1)}</span>
-              <span class="sl-unit">{unitText()}</span>
-            </div>
-          )}
-        </Show>
+          <Show when={frLabel}>
+            {(label) => (
+              <div
+                class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
+                style={{
+                  transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
+                }}
+              >
+                <span class="sl-code">FR</span>
+                <span class="sl-val">{cornerValue(1)}</span>
+                <span class="sl-unit">{unitText()}</span>
+              </div>
+            )}
+          </Show>
 
-        <Show when={rlLabel}>
-          {(label) => (
-            <div
-              class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
-              style={{
-                transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
-              }}
-            >
-              <span class="sl-code">RL</span>
-              <span class="sl-val">{cornerValue(2)}</span>
-              <span class="sl-unit">{unitText()}</span>
-            </div>
-          )}
-        </Show>
+          <Show when={rlLabel}>
+            {(label) => (
+              <div
+                class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
+                style={{
+                  transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
+                }}
+              >
+                <span class="sl-code">RL</span>
+                <span class="sl-val">{cornerValue(2)}</span>
+                <span class="sl-unit">{unitText()}</span>
+              </div>
+            )}
+          </Show>
 
-        <Show when={rrLabel}>
-          {(label) => (
-            <div
-              class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
-              style={{
-                transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
-              }}
-            >
-              <span class="sl-code">RR</span>
-              <span class="sl-val">{cornerValue(3)}</span>
-              <span class="sl-unit">{unitText()}</span>
-            </div>
-          )}
+          <Show when={rrLabel}>
+            {(label) => (
+              <div
+                class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
+                style={{
+                  transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
+                }}
+              >
+                <span class="sl-code">RR</span>
+                <span class="sl-val">{cornerValue(3)}</span>
+                <span class="sl-unit">{unitText()}</span>
+              </div>
+            )}
+          </Show>
         </Show>
       </div>
 

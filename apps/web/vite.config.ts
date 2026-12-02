@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile } from 'node:fs/promises';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
@@ -27,6 +27,18 @@ const MIME_BY_EXT: Record<string, string> = {
   '.wasm': 'application/wasm',
 };
 
+function resolveSafeAssetPath(baseDir: string, rawRel: string): string | null {
+  if (!rawRel || rawRel.startsWith('/') || rawRel.includes('\0') || rawRel.includes('\\') || rawRel.includes('..')) {
+    return null;
+  }
+  const resolvedBase = resolve(baseDir);
+  const candidate = resolve(resolvedBase, rawRel);
+  if (!candidate.startsWith(resolvedBase + sep)) {
+    return null;
+  }
+  return candidate;
+}
+
 function createStaticAssetMiddleware(r2Dir: string, basisDir: string) {
   return async (
     req: { url?: string | undefined },
@@ -34,19 +46,22 @@ function createStaticAssetMiddleware(r2Dir: string, basisDir: string) {
     next: () => void,
   ) => {
     const rawUrl = req.url ?? '';
-    const pathname = rawUrl.split('?')[0] ?? '';
+    const rawPathname = rawUrl.split('?')[0] ?? '';
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(rawPathname);
+    } catch {
+      next();
+      return;
+    }
     let filePath: string | null = null;
     if (pathname.startsWith('/assets/basis/')) {
       const rel = pathname.slice('/assets/basis/'.length);
-      if (rel && !rel.includes('..') && !rel.includes('\\')) {
-        filePath = resolve(basisDir, rel);
-      }
+      filePath = resolveSafeAssetPath(basisDir, rel);
     } else if (pathname.startsWith('/assets/')) {
       const rel = pathname.slice('/assets/'.length);
-      if (rel && !rel.includes('..') && !rel.includes('\\')) {
-        const candidate = resolve(r2Dir, rel);
-        if (existsSync(candidate)) filePath = candidate;
-      }
+      const candidate = resolveSafeAssetPath(r2Dir, rel);
+      if (candidate && existsSync(candidate)) filePath = candidate;
     }
     if (!filePath || !existsSync(filePath)) {
       next();
