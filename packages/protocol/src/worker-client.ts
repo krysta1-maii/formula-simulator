@@ -308,10 +308,20 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     await this.request<null>('sweepCancel', { runId });
   }
 
-  async registerSweepResult(request: SweepRequestV1, result: SweepResultV1): Promise<void> {
+  async registerSweepResult(
+    request: SweepRequestV1,
+    result: SweepResultV1,
+    options?: { crossBackend?: boolean },
+  ): Promise<void> {
     validateSweepRequest(request);
     validateSweepResult(result);
-    await this.request<null>('sweepRegisterResult', { request, result });
+    if (options?.crossBackend !== undefined && typeof options.crossBackend !== 'boolean') {
+      throw new ProtocolException('E_BAD_MESSAGE', 'sweepRegisterResult.crossBackend must be a boolean');
+    }
+    const payload = options?.crossBackend === true
+      ? { request, result, crossBackend: true }
+      : { request, result };
+    await this.request<null>('sweepRegisterResult', payload);
   }
 
   applySweepCell(request: SweepCellApplyRequest): Promise<SweepApplyAck> {

@@ -121,7 +121,11 @@ export interface WasmPhysicsAdapter extends PhysicsWorkerAdapter {
   /** Captures the live experiment identity without validating it against a later grid request. */
   getSweepIdentity(): WasmSweepIdentity;
   /** Atomically retains a completed aggregate after the live base preconditions pass. */
-  registerSweepResult(request: SweepRequestV1, result: SweepResultV1): void;
+  registerSweepResult(
+    request: SweepRequestV1,
+    result: SweepResultV1,
+    options?: { crossBackend?: boolean },
+  ): void;
   /** Sets the active cooperative sweep's cancellation token immediately. */
   requestSweepCancellation(runId: string): void;
   dispose(): void;
@@ -362,13 +366,18 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     };
   }
 
-  registerSweepResult(request: SweepRequestV1, result: SweepResultV1): void {
+  registerSweepResult(
+    request: SweepRequestV1,
+    result: SweepResultV1,
+    options?: { crossBackend?: boolean },
+  ): void {
     const context = this.context();
     const sweepRequest = validateSweepRequest(request);
     const { statusCode, words } = packSweepResultWords(result);
+    const packedStatus = options?.crossBackend === true ? (statusCode | 0x100) : statusCode;
     const registered = this.call(context.bindings, 'register_sweep_result', false,
       () => context.bindings.register_sweep_result(
-        context.handle, JSON.stringify(sweepRequest), result.runId, statusCode, result.completedCount, words,
+        context.handle, JSON.stringify(sweepRequest), result.runId, packedStatus, result.completedCount, words,
       ));
     if (!registered) {
       throw new ProtocolException('E_INTERNAL', 'WASM rejected the aggregated sweep result');
@@ -715,9 +724,16 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
 
   private registerSweepResultRequest(request: WorkerRequest): null {
     const payload = record(request.payload, 'sweepRegisterResult');
+    if (payload.crossBackend !== undefined && typeof payload.crossBackend !== 'boolean') {
+      throw new ProtocolException('E_BAD_MESSAGE', 'sweepRegisterResult.crossBackend must be a boolean');
+    }
     const sweepRequest = validateSweepRequest(payload.request);
     const sweepResult = validateSweepResult(payload.result);
-    this.registerSweepResult(sweepRequest, sweepResult);
+    this.registerSweepResult(
+      sweepRequest,
+      sweepResult,
+      payload.crossBackend === true ? { crossBackend: true } : undefined,
+    );
     return null;
   }
 

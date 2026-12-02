@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 契约 ID | `fs01.contracts.v5-nextgen` |
-| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准） |
+| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准） |
 | 物理与迁移基线 | `v0.8.0`，提交 `3ef35ad` |
 | 目标 | `v0.8.0` 架构重构收口（不升 `v1.0.0`）：Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
 | 上位文件 | `rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
@@ -13,7 +13,7 @@
 ## 0. 继承、边界与规范用语
 
 1. `contracts.v1` 至 `contracts.v4` 已冻结的坐标、力矩桶、轮胎、驱动、气动、配平和物理零退化规则继续有效。本契约不重写物理公式，不允许借重构改变运算顺序、接触分支或弹簧参考角语义。
-2. `v0.8.0` 的 `src/js/*` 与 `tools/*` 在 R5 归档前是黄金真值源。实现差异先由 `fs01-parity-cli` 定位，不得以“Rust 更自然”为理由接受数值分叉。
+2. `v0.8.0` 的 `src/js/*` 与 `tools/*` 在 `R5-3` 归档前是黄金真值源；`R5-3` 归档旧单页构建链后，已通过 `SHA256SUMS` 锁定的 `crates/fs01-parity-cli/golden/v0.8.0/` 成为永久跨语言黄金真值基线。实现差异先由 `fs01-parity-cli` 定位，不得以“Rust 更自然”为理由接受数值分叉。
 3. 实时渲染路径禁止 JSON、`serde_wasm_bindgen` 大对象和逐帧结构化克隆。JSON 仅用于非实时的设置导入、诊断和 manifest；回放使用第 9.4 节规定的版本化格式。
 4. 物理、视图和传输分离。`view` 永不反向写物理状态；新增制动盘温度只是回放可复原的展示状态，不进入当前 `v0.8.0` 架构重构版的制动力矩、轮胎摩擦或配平方程。
 5. 所有数组角点顺序固定为 `[FL, FR, RL, RR]`；车轴数组固定为 `[front, rear]`。向量未特别说明时为 `[x,y,z]`，长度单位见各表，禁止依赖宿主语言默认顺序。
@@ -641,6 +641,18 @@ export interface InputAck extends CommandAck {
   experimentConfigHash: Sha256Hex; // 保持实验起点身份，不因本命令改变
 }
 
+export interface SweepApplyAck extends CommandAck {
+  command: 'sweepApply';
+  cellIndex?: number;
+  metrics?: number[];
+  trim?: SweepResultV1['cellTrim'][number];
+  totalSteps?: number;
+  activeSteps?: number;
+  tailSteps?: number;
+  sampleCount?: number;
+  staticFeatures?: StaticFeatures;
+}
+
 export interface FrameView {
   readonly transport: TransportMode;
   readonly frameSeq: number;
@@ -874,17 +886,18 @@ interface Envelope {
 | M→W | `selfTests` | `{ expected: SelfTestExpected \| null }` → `selfTestReport`（30 项自检：14 静力 + 16 动态，不污染实时 `Sim` 状态） |
 | M→W | `sweepStart` | §10 SweepRequestV1 → SweepResultV1，另发sink事件 |
 | M→W | `sweepCancel` | runId → §10 cancelled结果或空响应 |
-| M→W | `sweepApply` | SweepCellApplyRequest → CommandAck；原子校验并按§10.3套用/实跑 |
+| M→W | `sweepRegisterResult` | `{ request: SweepRequestV1, result: SweepResultV1, crossBackend?: boolean }` → `sweepResultRegistered`（将外部 Worker Pool 或 Tauri 原生 `rayon` 完成的聚合结果串行注册至实时实例以供 `sweepApply`，**绕过** `MAX_CACHED_RESPONSES = 128` 缓存） |
+| M→W | `sweepApply` | SweepCellApplyRequest → SweepApplyAck（兼容 CommandAck）；原子校验并按§10.3套用/实跑 |
 | M→W | `recycle` | Transferable成对buffer、frameSeq、epoch，无独立ack |
 | M→W | `dispose` | 空payload → disposed事件 |
 | W→M | `ack/event/disposed/playbackRateSet` | 上述响应、health变化、清洗warning、倍速生效确认 |
 | W→M | `frame` | 仅Transferable；shared通过rAF拉取 |
 | W→M | `telemetrySamples` | `requestId: null`，`{ experimentConfigHash, segment, sampleCount, reset, words: ArrayBuffer }`；在 `shared` 与 `transferable` 两种模式下均以 `Transferable` 移交每个已提交 `100 Hz` 采样边界的定长 72-f64 批量数据，客户端写入定长 6,000 帧无损环并由 `drainTelemetrySamples()` 拉取 |
-| W→M | `snapshot/replayOpened/replayClosed/replayExported/replaySeriesResult/selfTestReport` | 与requestId对应的非实时响应（大载荷二进制强制 `Transferable` 且绕过 128 条缓存） |
+| W→M | `snapshot/replayOpened/replayClosed/replayExported/replaySeriesResult/selfTestReport/sweepResultRegistered` | 与requestId对应的非实时响应（大载荷二进制与扫掠注册强制 `Transferable`/旁路 128 条缓存） |
 | W→M | `sweepProgress/sweepCell/sweepResult` | runId隔离，可丢弃已取消任务迟到事件 |
 | W→M | `error` | ProtocolError；requestId可空表示非特定请求错误 |
 
-Worker 在消息边界串行处理命令，在子步边界应用配置/input。`configure` 的 expected 不符时不得提交任何一层，返回 `E_STALE_REVISION` 和当前 revisions。旧 session/epoch 的事件直接丢弃。**大载荷缓存旁路铁律（v5.3）**：`replayOpen`、`replayExport`、`replaySeries` 与内部高速扫掠 `sweepCellFast` 必须在客户端与 Worker 双端**严格绕过 `MAX_CACHED_RESPONSES = 128` 幂等响应缓存**，并在所有含 `ArrayBuffer` 载荷的跨线程消息中显式传递 `Transferable` 列表，严禁在响应缓存中滞留多 MB 缓冲区或已 detached 的 `ArrayBuffer`。
+Worker 在消息边界串行处理命令，在子步边界应用配置/input。`configure` 的 expected 不符时不得提交任何一层，返回 `E_STALE_REVISION` 和当前 revisions。旧 session/epoch 的事件直接丢弃。**大载荷缓存旁路铁律（v5.3 / v5.4）**：`replayOpen`、`replayExport`、`replaySeries`、`sweepRegisterResult` 与内部高速扫掠 `sweepCellFast` 必须在客户端与 Worker 双端**严格绕过 `MAX_CACHED_RESPONSES = 128` 幂等响应缓存**，并在所有含 `ArrayBuffer` 载荷的跨线程消息中显式传递 `Transferable` 列表，严禁在响应缓存中滞留多 MB 缓冲区或已 detached 的 `ArrayBuffer`。
 
 ### 8.4 配置哈希与确定性编码
 
@@ -942,6 +955,15 @@ export interface InputTimelineEvent {
 | `E_INTERNAL` | 是 | 未分类不变量破坏；必须带Rust panic/JS stack诊断引用 |
 
 错误字符串是稳定 API，message 仅供人读，不作为分支条件。Tauri 把 anyhow/io/cancel 错误映射到同一集合。
+
+### 8.6 Tauri v2 混合宿主、原生文件 I/O、副屏二进制桥与 PWA 离线规则（v5.4 / R5-0 校准）
+
+1. **混合双引擎职责边界（`tauri-hybrid`）**：Tauri 桌面端的实时自由积分、100 Hz 示波采样与回放定格继续运行在前端 `PhysicsWorker` 内的 `fs01-wasm` 实例中（零逐帧跨进程 IPC）；后台重算力双参数扫掠通过 Tauri v2 二进制 `ipc::Channel` 直接调用宿主进程原生链接的 `fs01-physics` + `rayon` 线程池，并在扫掠完成后经 `sweepRegisterResult`（显式标记 `crossBackend: true`）注册回实时 `PhysicsWorker`，由实时 Worker 统一执行原子 `sweepApply`。
+2. **原生文件对话框读写对称性与 `.parquet` 契约范围**：
+   - **打开对话框（Open Dialog）**：严格限定为 **`.fs01replay`**（原始 `FS01RPL5` 或 RFC 1952 `gzip`）回放文件与五层调车单 **`.json`**。由于 `.parquet` 与 `.csv` 仅含统计/显示序列而不含 §9.1 `ReplaySnapshotV1` 完整积分检查点，**严禁**将 `.parquet` 或 `.csv` 作为回放导入源。
+   - **保存对话框（Save Dialog）**：支持将示波/回放时域缓冲（上限为 §9.2 冻结的 `6,000` 帧 / `60.0 s`）导出为 **`.fs01replay`** 或 **`.csv`**，并将已完成的双参数扫掠网格 `SweepResultV1` 原生落盘为 **`.parquet`**（复用 `crates/fs01-physics/src/sweep.rs` `write_parquet` 冻结列：`run_id, cell_index, ix, iy, x_value, y_value, status, achieved_lat_g, max_lat_g, limit_axle` 及按请求顺序排列的 `SweepMetric` `Float64` 列；时域 72 列 `.parquet` 为可选扩展，不作 R5 硬阻断）。
+3. **独立副屏示波坞跨窗二进制桥（严禁大数组 JSON `emit`）**：当底部示波坞弹出为独立 Tauri `WebviewWindow` 时，两窗口运行于隔离 JS 堆，不得假定共享 Dedicated `Worker` 或 `SharedArrayBuffer`。同步 `100 Hz × 72 f64` 增量采样批次、满环 `6,000 × 72 f64`（`3,456,000 B`）初始快照及 `Pin A` 基准波形时，**严禁**经 Tauri `emit()` 将浮点数组序列化为 JSON（违背 §0.3 且触发 `> 50 ms` 长任务），必须通过二进制 `InvokeBody::Raw`（`ArrayBuffer`/`Uint8Array`）经宿主内存环与二进制 `ipc::Channel` 转发；仅游标索引、通道切换、播控与窗口开关等小标量控制信令允许走轻量事件信封。
+4. **PWA Service Worker 延迟注册与宿主互斥**：Web 端 Service Worker **必须在 `fs01-app-ready` 达成后的空闲期（如 `requestIdleCallback` / 延迟宏任务）注册**，严禁抢占 `fs01-shell-ready` 冷启动关键路径带宽与主线程时间；SW 缓存命中及离线回退响应必须保留 `COOP: same-origin`、`COEP: require-corp`、`CORP: same-origin` 头以维持 `SharedArrayBuffer`（不支持安全头的静态托管环境按 §6.3 自动降级 `transferable`）。在 Tauri 宿主协议（`tauri://` 或 `http://tauri.localhost`）下**必须显式跳过** Service Worker 注册。
 
 ## 9. 快照、100 Hz 环形缓冲与回放
 
@@ -1294,7 +1316,7 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 3. 任一条件不符或cellIndex无效（或该格 `cellStatus !== 0`），返回 `E_STALE_REVISION` / `E_SWEEP_INVALID`，且**不得修改当前车配置、输入或运行态**。校验与写入在同一Worker消息边界完成，无check-then-act竞态。
 4. 成功后配置patch只写该格两个轴的值，其他 `spec/setup/condition` 字段保持 `base`；随后在实时实例上原子重置至 `t=0`、将 `request.base.input` 作为新实验 `initialInput`、执行同构 `trim` 并按同一 `totalSteps/activeSteps/tailSteps/sampleStride` 与采样路径完成单次实跑（清空旧实验 live ring 并记录该次实跑的 `100 Hz` 样本）。新实验 `revisions`/`physicsConfigHash`/`experimentConfigHash` 同步刷新。
 
-同一后端、同一构建、同一sweepRequestHash重复扫掠逐位一致。只有在上述前置条件全部满足且sweepApply成功时，该格与随后单次实跑才承诺同后端逐位一致；中途修改必须拒绝而不是继续承诺。跨Web/native每个有限metric绝对差`<1e-6`（各自单位），并满足既有物理parity。不可配平用cellStatus表达，不以0冒充有效成绩。
+同一后端、同一构建、同一sweepRequestHash重复扫掠逐位一致。**`sweepApply` 同后端与跨引擎复核规则（v5.4 校准）**：① 当注册结果来自同后端 WASM Worker Pool（`crossBackend !== true`）时，`sweepApply` 对该格全部指标与 `achievedLatG`/`maxLatG` 强制执行 `to_bits()` 逐位全等（`0 ULP`）复核并承诺套用后单次实跑逐位一致；② 当注册结果来自 `tauri-hybrid` 原生 `rayon` 宿主（`crossBackend === true`，因 Linux `webkit2gtk` / macOS `WKWebView` JavaScriptCore 系统 `libm` 与原生内置 V8 `fdlibm` 在超越函数上存在 `1–2 ULP` 平台差异）时，`sweepApply` 按跨 Web/native 容差核验每个有限 metric 及 `achievedLatG`/`maxLatG` 的绝对差 **`< 1e-6`**（各自单位，`NaN` 同位、`limitAxle` 与 `cellStatus === 0` 严格相等），通过后以实时 Worker 自身单次实跑结果作为新实验权威轨迹；超差或中途修改配置必须拒绝并返回 `E_SWEEP_INVALID` / `E_STALE_REVISION`。不可配平用cellStatus表达，不以0冒充有效成绩。
 
 ## 11. 制动盘展示热模型（R1-3 / R3-4）
 
@@ -1363,22 +1385,22 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 | 纹理与环境总量 | 全部 `.ktx2`（覆盖25项程序化贴图及新增碳纤维PBR通道）+ `studio-env` + `manifest <= 1,400 KiB` | R2-2 | 白名单递归求和精确磁盘字节（`KiB = 1024`），不含 `.glb`/decoder/WASM |
 | LDR显存下降 | LDR `.ktx2` 同尺寸同 mip 相对 `RGBA8` 基线 `>= 65%` | R2-2 | 按标准桌面（`BC7/BC5/BC3/BC1`）与移动（`ASTC_4x4/ETC2`）目标压缩格式逐面逐 mip 独立查表求和；浮点 HDR `studio-env` 独立核算不混入 LDR `RGBA8` 分母；无硬件块压缩的虚拟化软件光栅环境豁免运行时压缩格式断言 |
 | 编码选择 | 法向/高精刻度/字标图集用 `UASTC+Zstd`；漫反射用 `ETC1S` 或 `UASTC+Zstd` | R2-2 | KTX2 header/DFD/`supercompressionScheme`（ETC1S=`1` BasisLZ，UASTC+Zstd=`2` ZSTD）、POT/完整 mip 链、Zstd/BasisLZ 可解压性、DFD Alpha 与 `sampler.wrap` / `texelOrigin` / sRGB 双向断言；允许线性粗糙度/金属度/各向异性合并通道打包 |
-| 可重复构建 | 两次产物 `SHA-256` 完全一致（且与仓库已提交资产目录一致） | R2-1 / R2-2 | 仓库自带字体 + 纯 CPU 确定性烘焙 + 单线程确定性编码参数，在锁定 OS/架构 + Node `22.22.1` + `pnpm-lock.yaml` 环境下双独立进程重建并逐项比对已提交目录 `SHA-256` |
+| 可重复构建 | 两次产物 `SHA-256` 完全一致（且与仓库已提交资产目录一致） | R2-1 / R2-2 / R5-3 | 仓库自带字体 + 纯 CPU 确定性烘焙 + 单线程确定性编码参数，`R5-1/R5-2` 在锁定 OS/架构 + Node `22.22.1` 下双独立进程重建并逐项比对已提交目录 `SHA-256`；`R5-3` 内聚解耦旧源并切换锁版本确定性 WASM `zlib` 时，允许一次性受控重刷 `studio-env.bin` 与 `manifest.v1.json` 哈希，同时强断言 `fs01-2026-car.glb` 原始字节与 20 张 `.ktx2` 共 **21 项二进制产物 `SHA-256` 100% 不变**，并在 Node 22 与新一代 LTS 下验证 `23/23` 重建全等 |
 | 参数矩阵变形与包络 | 合法尺寸下0接缝、0底板/翼柱穿模、0贴花埋入；内部悬架越界 `= 0` | R2-1（离线）/ R3-2（浏览器） | R2-1 离线遍历 81 组尺寸矩阵并同步对烘焙量化读回 GLB 执行变形对拍，断言 `rearBodyGapMm === 0`、`rearWingPylonOverlapMm === 0`、`floorWheelPenetrations === 0`（含 `0°/±18°` 转向）、`floorStayMisses === 0`、`rearWingDecalMaxErrMm <= 0.5`、`rearFloorStaysMaxErrMm <= 0.5`、`quantizedDecalBuriedVertices === 0`、`bargeboardMaxAbsZ <= frontWingMaxAbsZ + 1e-4`；内部悬架 `outside === 0` 浏览器 `scene probe` 于 R3-2 阻断 |
 | 零运行时烘焙 | `packages/renderer` 3D 场景纹理上传 `canvas2dTextureUploads === 0` 且首屏启动期 3D 贴图烘焙 `Canvas2D === 0`；首帧运行时 `PMREM = 0`；`buildCar/updateDims Raycaster = 0` | R3-1 / R3-2 / R4-1 | Playwright `initScript` / 渲染器探针精确统计 3D 贴图/材质上传路径（明确豁免 UI 工程截图海报导出 `exportScreenshot`、非 3D 贴图用途的 2D 图表/文字层如 `#kinematicsCanvas` 或示波器文字图集，以及按需诊断探针 `sceneProbe` / `suspensionPackagingProbe` 与交互拾取射线） |
-| 断网离线运行 | warmed PWA 和 Tauri 断网核心功能可用 | R5-1 / R5-2 | 阻断外网、离线 reload 和桌面断网 smoke |
+| 断网离线运行 | warmed PWA 和 Tauri 断网核心功能可用 | R5-1 / R5-2 | Web 端在 `fs01-app-ready` 后完成 SW 预缓存，阻断外网状态下离线 `reload` 核心功能可用；Tauri 桌面端禁用 SW、阻断外网独立启动冒烟通过（按宿主实际能力自适应 `webgpu/webgl2` 与 `shared/transferable`） |
 
 未通过 R2 阻断校验的资产不得入库。修改建模或贴图烘焙脚本必须重跑完整离线验证；常规 CI 可消费受控产物和纯 Node/WASM 解码器。
 
-## 13. 性能、加载和质量门禁（v5.3 / R4-0 校准）
+## 13. 性能、加载和质量门禁（v5.4 / R5-0 校准）
 
-绝对耗时门禁只在固定版本、固定电源策略的参考runner作为merge gate。报告必须含CPU/物理核、内存、OS、浏览器、GPU/driver、DPR、分辨率、构建hash和节流状态。除冷启动外先预热至少30轮；未明确统计量的耗时按p95，并同时报告中位数和最大值。**软光栅分级验证规则（v5.3）**：在无实体 GPU 的 CI / WSL2 `SwiftShader` 软件光栅环境下，诚实标记 `DEFERRED_NO_HW_GPU` 豁免依赖硬件光栅的墙钟 `rAF` 间隔与 `fs01-app-ready` 绝对冷启耗时，但仍强制拦截纯 CPU 数据准备耗时、主线程 `long task (> 50 ms) === 0`、零泄漏、协议一致与数值逐位对拍。
+绝对耗时门禁只在固定版本、固定电源策略的参考runner作为merge gate。报告必须含CPU/物理核、内存、OS、浏览器、GPU/driver、DPR、分辨率、构建hash和节流状态。除冷启动外先预热至少30轮；未明确统计量的耗时按p95，并同时报告中位数和最大值。**软光栅与无头单屏分级验证规则（v5.3 / v5.4）**：在无实体 GPU 的 CI / WSL2 软件光栅环境（浏览器 `SwiftShader` 或桌面端 `xvfb` / `llvmpipe` / `lavapipe` / `WARP`）下，诚实标记 `DEFERRED_NO_HW_GPU` 豁免依赖硬件光栅的墙钟 `rAF` 间隔与 Web/Tauri `fs01-app-ready`（及无实体显示服务器下的进程冷启）绝对墙钟耗时，无头单屏环境同步豁免独立副屏窗口的并发墙钟 `rAF` 帧率；但仍强制拦截纯 CPU 数据准备耗时、主线程 `long task (> 50 ms) === 0`、零泄漏、协议一致与数值对拍。
 
 | 维度 | 冻结门禁 | 自动验证定义 |
 | --- | --- | --- |
-| WASM体积 | 方案 A（默认单包）：`wasm-opt -Oz/-O3` 后 `gzip <= 144 KiB`（`147,456 B`）；备选方案 B（双包拆包）：核心包 `<= 120 KiB` + 按需冷路径辅助包 `<= 48 KiB` | 固定 gzip 参数计最终 `.wasm` 字节，`crates/fs01-wasm/build.sh` 超限硬阻断（含 30 项自检、`.fs01replay` 编解码与 `staticFeatures` 导出） |
+| WASM体积 | 方案 A（默认单包）：`wasm-opt -Oz/-O3` 后 `gzip <= 148 KiB`（`151,552 B`）；备选方案 B（双包拆包）：核心包 `<= 120 KiB` + 按需冷路径辅助包 `<= 48 KiB` | 确定性 `gzip -9 -cn <` 计最终 `.wasm` 字节，`crates/fs01-wasm/build.sh` 超限硬阻断（含 30 项自检、`.fs01replay` 编解码、`staticFeatures` 与 `tauri-hybrid` 跨引擎套用校验） |
 | Web TTI（两级） | ① `fs01-shell-ready`：本地/高速网冷启动 `p95 <= 220 ms`；② `fs01-app-ready`：实体 GPU 参考机冷启动 `<= 600 ms`、热缓存重载 `<= 250 ms` | ① `navigationStart` 至 SolidJS 工作台可交互 + `PhysicsWorker` `BackendReady`；② 至 20 张 `.ktx2` 转码 + WebGPU 首帧 TSL 编译输出首个有效 3D 帧（无头 `SwiftShader` 标记 `DEFERRED_NO_HW_GPU` 豁免绝对冷启耗时） |
-| Tauri TTI | 冷启动 `<= 300 ms` | 独立进程 spawn 到 `fs01-app-ready` 标记，10 次最差值也须通过 |
+| Tauri TTI（两级） | ① `fs01-shell-ready`：实体参考机独立进程 `spawn` 冷启动 `p95 <= 450 ms`；② `fs01-app-ready`：实体 GPU 参考机独立进程 `spawn` 冷启动 `p95 <= 950 ms`、热驱动缓存进程重启 `p95 <= 650 ms` | 至少 10 轮独立进程 `spawn` 按 nearest-rank `p95` 阻断（另报 `median`/`max`）；无实体 GPU 的 CI / WSL2（`xvfb` / `llvmpipe` / `WARP`）标记 `DEFERRED_NO_HW_GPU` 豁免绝对墙钟耗时，仍强核双里程碑就绪与 0 错误 |
 | 原生单子步 | 500 Hz全链路 `<= 2.5 μs` | 固定golden，预热后>=100,000步，测完整step |
 | WASM Worker单子步 | `<= 5.0 μs`，主线程物理占用 `0 ms` | Worker performance.now；主线程trace无evaluate/integrate |
 | 8核原生扫掠 | 32×32、6 s、1024×3000步 `<= 850 ms`（6C/12T参考机）/ `<= 750 ms`（8P核） | §10.2标量保序工作量；含调度/trim/统计，不含Parquet写盘 |
@@ -1389,9 +1411,9 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 | GPU帧 | 1080p/1440p `<= 3.5 ms` | timestamp query，Balanced参考档 |
 | 主线程UI | 纯遥测 Signal 同步段 `median <= 0.15 ms`、`p95 <= 0.35 ms` | 仅计 `performance.mark('fs01-ui-telemetry-start/end')` 包裹的纯主线程 Signal 脚本段（不含 3D 渲染、示波器绘制与异步 Layout），预热 30 帧后采 300 帧，另报 `p99`/`max` 供诊断 |
 | 示波器 | 6,000 帧满缓冲 + A/B 缩放拖动：单帧 CPU 提交 `p95 <= 2.0 ms`（有硬件 GPU 时间戳时 GPU `p95 <= 1.5 ms`）、`long task === 0`、实体 GPU 维持原生刷新率 | 实体 GPU 参考机：`60 Hz` 屏 `rAF p95 <= 18.5 ms`、`120 Hz` VSync 屏单列 `rAF p95 <= 9.5 ms`；无头 `SwiftShader` 标记 `DEFERRED_NO_HW_GPU` 仅核单帧纯 CPU 数据准备耗时与 `long task === 0`；大文件导入/导出在 Worker 异步处理，主线程单任务阻塞 `< 50 ms` |
-| 生命周期 | 20次destroy/rebuild泄漏 `= 0`，20→60轮斜率 `< 512 B/轮` | 几何、材质、纹理、RenderTarget、Worker、Client、DOM/listener和buffer增量===0；禁ResourceTiming干扰后双次GC堆斜率<512 B/轮且波动<=64 KiB；常规命令缓存 `<= 128` 条（`replayOpen`/`replayExport`/`replaySeries`/`sweepCellFast` 强制 `Transferable` 并旁路缓存） |
-| 桌面安装包 | 各平台 `<= 10 MB` | 最终发布包，MB=1,000,000 |
-| 数值正确性 | 静力/机构 `<= 1e-12`；6 s轨迹 `<= 1e-9`；历史测试 100% PASS | parity-cli逐字段abs/rel报告 |
+| 生命周期 | 20次destroy/rebuild泄漏 `= 0`，20→60轮斜率 `< 512 B/轮` | 几何、材质、纹理、RenderTarget、Worker、Client、DOM/listener和buffer增量===0；禁ResourceTiming干扰后双次GC堆斜率<512 B/轮且波动<=64 KiB；常规命令缓存 `<= 128` 条（`replayOpen`/`replayExport`/`replaySeries`/`sweepRegisterResult`/`sweepCellFast` 旁路缓存，二进制载荷强制 `Transferable`） |
+| 桌面安装包 | 单架构系统 WebView 原生安装包 `<= 15 MB`（`15,000,000 B`） | 考核启用 `strip = "symbols"` 后的 Linux `.deb`/`.rpm`、Windows NSIS `-setup.exe`、macOS 单架构 `.dmg`（`MB = 1,000,000`）；显式排除捆绑完整 WebKitGTK 运行时的 Linux `.AppImage` 与双架构 Universal 包；本地验当前宿主 OS，三端矩阵由 GitHub Actions 专用工作流阻断 |
+| 数值正确性 | 静力/机构 `<= 1e-12`；6 s轨迹 `<= 1e-9`；黄金与阶段门禁 100% PASS | `fs01-parity-cli` 基于静态 `golden/v0.8.0` 逐字段 abs/rel 报告（`R5-3` 归档旧单页前保持 `ci:node/ci:browser` 绿灯，归档后由 `fs01-parity-cli` + `ci:r2/r3/r4/r5` 承接） |
 
 “主线程物理0 ms”不包括视图读取和recycle；“0 ms几何重建”指重建没有发生。
 
@@ -1409,7 +1431,7 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 8. **快照/回放**：逐字段覆盖currentInput/inputEventSeq、solverFailureSteps、rackSlope、previousVisual、scheduler.advanceCarry和制动温度；6000帧回卷、随机seek和close后live逐位一致。文件round-trip验证每个envelope的core+extension、ordinal/segment、时间、stepCount、revisions、激励/脉冲运行态及三个hash路径；从initialInput重放inputEvents，逐快照核对currentInput，并覆盖普通input、stop、trimApply、手动reset和自动reset-loop的新段基线。A/B还须测试相同初始hash但窗口起点currentInput不同、窗口内事件流不同均拒绝叠图。
 9. **扫掠一致性**：遍历全部17个允许path，越界轴和excitation.startTime!=0不得clamp/rebase；验证非法短时长、非整数步、非整数采样和tail越界均E_SWEEP_INVALID。小网格验证索引/取消/失败格，再运行32×32性能档；6 s必须恰好3000步/600样本。套用测试分别验证：① 前台实时推进 `stepCount` 或改变实时 `currentInput` 后（`spec/setup/condition` 未改），`sweepApply` 原子成功且单次实跑与该格逐位一致；② 注入 `configure` 变更 `spec/setup/condition` 或 `revisions`/`physicsConfigHash` 过期时，严格返回 `E_STALE_REVISION` 且当前车逐位不变。
 10. **热模型**：无制动温升为0，实际appliedBrake与轮速决定非负功率，前后冷却速度项正确，暂停/纯评估/seek不推进，reset/trim回20°C，限幅和有限性通过；开关showBrakeGlow前后温度序列逐位一致且物理轨迹不变。
-11. 建议命令归口为`cargo test --workspace`、`pnpm -r typecheck/test`、`node tools/verify-contracts-v5.mjs`和既有`npm run ci:node/ci:browser`。这些由后续批次实现，本文不声称已经通过。
+11. 自动化验证命令归口为 `cargo test --workspace --locked`、`cargo run --release -p fs01-parity-cli`、`pnpm -r typecheck`、`pnpm -r test`（含 `packages/protocol/test/contract-drift.test.ts` 与 `packages/asset-pipeline/test/contract-drift.test.mjs` 双漂移守卫）、`npm run ci:r2`、`npm run ci:r3` 与 `npm run ci:r4`（在 `R5-3` 归档旧单页构建链前同时保持 `npm run build:check`、`npm run ci:node`、`npm run ci:browser` 与 `npm run audit:baseline` 绿灯；`R5-3` 切换归档后退役旧单页脚本链，由 `fs01-parity-cli` 静态 `golden/v0.8.0` 对拍与 `ci:r2/r3/r4/r5` 统一承接）。
 
 ### 14.2 冻结后的修改
 
@@ -1424,3 +1446,4 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 5. **历史文档与v0.8源码有旧值差异**，迁移以3ef35ad源码和本文为准，不能回退旧几何或旧heavyBrake时长。
 6. **离线资产预算、拓扑分类与阶段门禁归属（v5.2 / R2-0 校准；R2.1 消费协议补全）**：`v0.8.0` 无 UV/切线/贴花的 9 分件裸 `deflate` 资产已为 `154.27 KiB`，且 `EXT_meshopt_compression` 不含熵编码，补齐三平面分裂 UV、MikkTSpace 切线、`aZoneId`、18 处贴花与 4 处表面附着件后，车身 `.glb` 校准为原始 `<= 600 KiB` 且 `gzip -9 <= 280 KiB`；全仓 25 项程序化贴图离线化（含 POT 拉花图集与通道合并）加确定性压缩软灯箱环境包与 `manifest.v1.json` 总预算校准为 `<= 1,400 KiB`；几何健康区分 `closedShell` 闭合流形、`decalPatch` 开放贴花片与 `detailMesh` 附着件；R2.1 进一步在 §12.1/§12.2 冻结 `studio-env.bin` 二进制线协议与 WebGPU `PMREMNode` 消费规则、`KHR_mesh_quantization` 前置解量化、三类 `uvQuantization`、`deformTangent`、专用分区 `254`/`255`、碳纤维 PBR/法线约定以及百叶窗 `bodyRearBridge` 连续拉伸边界（`<= 7.0 mm`），不改变任何已冻结的体积、显存或解码耗时门限；浏览器零启动烘焙/内部悬架包络与 PWA/Tauri 断网门禁分别归口 R3 与 R5 阻断，确保 R2 纯离线独立闭环。
 7. **R4 通道扩充、实态扫掠解耦与定量门禁校准（v5.3 / R4-0 校准，依据 `docs/review/r4/r4-gate-review-2026-12-01.md` `R4-G01`–`R4-G08`）**：① 扩充 `PhysicsBackend` 与 Worker 协议增补 `setPlaybackRate`、`drainTelemetrySamples`（固定 72-f64 布局、6,000 帧无损环）、`exportReplay`、`readReplaySeries`、`runSelfTests`（30 项自检）及 `BackendReady`/`ConfigAck` 附带的 `staticFeatures`（含 `levelLoads` 与 `±30 mm` `suspKinematicsSweep`），避免主线程执行任何物理计算并消除 `0.05×–2×` 倍速下 `100 Hz` 丢帧；② 规定 `.fs01replay` 编解码与 `.csv` 导出全程在 Worker 异步完成，支持可选确定性 RFC 1952 `gzip`（`0x1f 0x8b`）与原始 `FS01RPL5` 双格式无歧义互通，大载荷二进制消息强制走 `Transferable` 并绕过 `MAX_CACHED_RESPONSES = 128` 响应缓存；③ 解耦 `SweepRequestV1.base.input` 与前台实时步数/输入锁，使扫掠期间前台实时仿真可自由运行且 `sweepApply` 仅校验 `revisions` + `physicsConfigHash` + `spec/setup/condition` 未变；④ 明确 `Canvas2D === 0` 作用域仅限 3D 场景纹理烘焙/上传路径，按硬件物理下限校准 `.wasm` 体积（`<= 144 KiB` / 备选 `120+48 KiB`）、两级 Web TTI、纯遥测 Signal 段、示波器单帧提交预算、完整工作台并发扫掠及 `SwiftShader` `DEFERRED_NO_HW_GPU` 软光栅分级豁免规则。
+8. **R5 桌面混合宿主、离线边界、旧链切换与定量门禁校准（v5.4 / R5-0 校准，依据 `docs/review/r5/r5-gate-review-2026-12-02.md` `R5-G01`–`R5-G08`）**：① 消除 `Tauri TTI <= 300 ms`（含 10 次 `max`）相对 Web `fs01-app-ready <= 600 ms` 的跨端倒挂，叠加 OS 进程与多进程系统 WebView 冷拉起开销校准为两级 `p95`（`shell-ready <= 450 ms` / 实体 GPU `app-ready` 冷启 `<= 950 ms`、热重启 `<= 650 ms`），并将无实体 GPU 的桌面 `xvfb/llvmpipe/WARP` 与单屏副窗并发帧率纳入 `DEFERRED_NO_HW_GPU` 豁免；② 鉴于 Linux `.AppImage` 捆绑完整 WebKitGTK 运行时（空壳 `75–95 MB`）及 `arrow/parquet` + `4.77 MB` 高熵压缩前端资产的物理下限，桌面体积门禁精确限定为启用 `strip = "symbols"` 后的单架构系统 WebView 原生安装包 `<= 15 MB`（`15,000,000 B`）；③ 针对 Linux `webkit2gtk` / macOS `WKWebView`（JavaScriptCore 系统 `libm`）与原生 `rayon`（内置 V8 `fdlibm`）的 `1–2 ULP` 平台差异，为 `sweepRegisterResult` 增补 `crossBackend` 标记使 `tauri-hybrid` 下 `sweepApply` 复核对齐 §10.3 `< 1e-6` 容差（同后端维持 `0 ULP` `to_bits()`），并将单包 WASM 上限微调至 `gzip <= 148 KiB`（`151,552 B`）消除 `517 B` 临界悬崖；④ 明确原生文件“打开”仅限 `.fs01replay`/`.json`、“保存”覆盖 `6,000` 帧 `.fs01replay`/`.csv` 与扫掠网格 `.parquet`，独立副屏示波坞跨窗波形同步强制走 `InvokeBody::Raw` + 二进制 `ipc::Channel`（禁大数组 JSON `emit`），PWA Service Worker 延迟至 `fs01-app-ready` 后空闲注册且在 Tauri 宿主下禁用；⑤ 解除 `R5-3` 三重自锁：归档 `src/js/*` 前先行内聚 `asset-pipeline` 造型/贴图源并解耦 `browser-runner.mjs`，切换锁版本确定性 WASM `zlib` 时允许一次性受控重刷 `studio-env.bin` 与 `manifest.v1.json` 哈希（强锁 `.glb` 原始字节与 20 张 `.ktx2` 共 21 项二进制 `SHA-256` 100% 不变），并在归档后以 `fs01-parity-cli` 静态 `golden/v0.8.0` 对拍与 `ci:r2/r3/r4/r5` 正式替代旧单页 `ci:node/ci:browser/bench`。

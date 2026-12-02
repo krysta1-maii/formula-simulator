@@ -157,10 +157,26 @@ fn capture_sweep_sample_into(sim: &mut Sim, dt: f64, out: &mut Evaluation) {
     sim.corner_ratio = ratios;
 }
 
+const CROSS_BACKEND_SWEEP_ABS_TOL: f64 = 1e-6;
+
+#[inline]
+fn sweep_scalar_matches(stored: f64, actual: f64, cross_backend: bool) -> bool {
+    if !cross_backend {
+        return stored.to_bits() == actual.to_bits();
+    }
+    if stored.is_nan() && actual.is_nan() {
+        return true;
+    }
+    stored.is_finite()
+        && actual.is_finite()
+        && (stored - actual).abs() < CROSS_BACKEND_SWEEP_ABS_TOL
+}
+
 struct CompletedSweep {
     request: fs01_physics::sweep::SweepRequest,
     result: fs01_physics::sweep::SweepResult,
     grid: fs01_physics::sweep::SweepGrid,
+    cross_backend: bool,
 }
 
 #[inline(never)]
@@ -1129,6 +1145,7 @@ impl SimInstance {
         status: fs01_physics::sweep::SweepRunStatus,
         completed_count: u32,
         packed_words: &[f64],
+        cross_backend: bool,
     ) -> ApiResult<()> {
         self.validate_sweep_request(&request)?;
         let grid = fs01_physics::sweep::SweepGrid::new(&request)
@@ -1197,7 +1214,7 @@ impl SimInstance {
             base_revisions: request.base_revisions,
             base_input_event_seq: request.base_input_event_seq,
         };
-        self.commit_sweep_result(request, grid, result);
+        self.commit_sweep_result_with_origin(request, grid, result, cross_backend);
         Ok(())
     }
 
@@ -1207,6 +1224,16 @@ impl SimInstance {
         grid: fs01_physics::sweep::SweepGrid,
         result: fs01_physics::sweep::SweepResult,
     ) {
+        self.commit_sweep_result_with_origin(request, grid, result, false);
+    }
+
+    pub(crate) fn commit_sweep_result_with_origin(
+        &mut self,
+        request: fs01_physics::sweep::SweepRequest,
+        grid: fs01_physics::sweep::SweepGrid,
+        result: fs01_physics::sweep::SweepResult,
+        cross_backend: bool,
+    ) {
         self.completed_sweep = if result.status == fs01_physics::sweep::SweepRunStatus::Completed
             && result.completed_count == grid.len()
         {
@@ -1214,6 +1241,7 @@ impl SimInstance {
                 request,
                 result,
                 grid,
+                cross_backend,
             })
         } else {
             None
@@ -1226,6 +1254,17 @@ impl SimInstance {
         &mut self,
         request: fs01_physics::sweep::SweepRequest,
         result: fs01_physics::sweep::SweepResult,
+    ) -> ApiResult<()> {
+        self.store_sweep_result_with_origin(request, result, false)
+    }
+
+    #[cfg(test)]
+    #[inline(never)]
+    pub fn store_sweep_result_with_origin(
+        &mut self,
+        request: fs01_physics::sweep::SweepRequest,
+        result: fs01_physics::sweep::SweepResult,
+        cross_backend: bool,
     ) -> ApiResult<()> {
         let grid = fs01_physics::sweep::SweepGrid::new(&request)
             .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.message))?;
@@ -1262,6 +1301,7 @@ impl SimInstance {
                 request,
                 result,
                 grid,
+                cross_backend,
             })
         } else {
             None
@@ -1277,6 +1317,16 @@ impl SimInstance {
     ) -> ApiResult<()> {
         self.validate_sweep_request(&request)?;
         self.store_sweep_result(request, result)
+    }
+
+    #[cfg(test)]
+    pub fn register_cross_backend_sweep_result(
+        &mut self,
+        request: fs01_physics::sweep::SweepRequest,
+        result: fs01_physics::sweep::SweepResult,
+    ) -> ApiResult<()> {
+        self.validate_sweep_request(&request)?;
+        self.store_sweep_result_with_origin(request, result, true)
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1341,6 +1391,7 @@ impl SimInstance {
             &mut cell_scratch,
             &mut cell_metrics[..metric_count],
         );
+        let cross_backend = completed.cross_backend;
         let stored_trim = result.cell_trim[index];
         let metrics_match = result
             .metrics
@@ -1350,10 +1401,13 @@ impl SimInstance {
                 series
                     .values
                     .get(index)
-                    .is_some_and(|stored| stored.to_bits() == value.to_bits())
+                    .is_some_and(|stored| sweep_scalar_matches(*stored, *value, cross_backend))
             });
-        let trim_match = stored_trim.achieved_lat_g.to_bits() == cell_trim.achieved_lat_g.to_bits()
-            && stored_trim.max_lat_g.to_bits() == cell_trim.max_lat_g.to_bits()
+        let trim_match = sweep_scalar_matches(
+            stored_trim.achieved_lat_g,
+            cell_trim.achieved_lat_g,
+            cross_backend,
+        ) && sweep_scalar_matches(stored_trim.max_lat_g, cell_trim.max_lat_g, cross_backend)
             && stored_trim.limit_axle == cell_trim.limit_axle;
         if cell_status != fs01_physics::sweep::CellStatus::Ok || !metrics_match || !trim_match {
             return Err(ApiError::msg(
@@ -2535,6 +2589,59 @@ mod tests {
         let stale = instance.sweep_apply(&pre_apply).unwrap_err();
         assert_eq!(stale.code, "E_STALE_REVISION");
         assert_eq!(instance.capture_snapshot_json().unwrap(), after_cfg);
+    }
+
+    #[test]
+    fn sweep_apply_enforces_zero_ulp_same_backend_and_sub_1e6_cross_backend_v54() {
+        let mut instance = SimInstance::from_json("{}", 500, 0).unwrap();
+        let req = request(&instance, "v54-hybrid-tol", 0.46);
+        let base_res = completed_result(&instance, &req);
+
+        // 1. Same-backend (cross_backend = false) MUST reject even a 1-ULP perturbation.
+        let mut one_ulp = base_res.clone();
+        let orig = one_ulp.metrics[0].values[3];
+        one_ulp.metrics[0].values[3] = f64::from_bits(orig.to_bits() + 1);
+        instance
+            .register_sweep_result(req.clone(), one_ulp)
+            .unwrap();
+        let err_ulp = instance
+            .sweep_apply(&apply_request(&instance, &req.run_id, 3))
+            .unwrap_err();
+        assert_eq!(err_ulp.code, "E_SWEEP_INVALID");
+
+        // 2. Cross-backend (tauri-hybrid native rayon -> JSC/WebView WASM) MUST accept < 1e-6 drift.
+        let mut sub_tol = base_res.clone();
+        sub_tol.metrics[0].values[3] += 5.0e-7;
+        sub_tol.cell_trim[3].achieved_lat_g += 2.0e-7;
+        instance
+            .register_cross_backend_sweep_result(req.clone(), sub_tol)
+            .unwrap();
+        let ack_json = instance
+            .sweep_apply(&apply_request(&instance, &req.run_id, 3))
+            .unwrap();
+        let ack: Value = serde_json::from_str(&ack_json).unwrap();
+        assert_eq!(ack["command"], "sweepApply");
+        assert_eq!(ack["cellIndex"], 3);
+        // Authoritative ack.metrics come from the live instance's own fresh single-cell run.
+        assert_eq!(
+            ack["metrics"][0].as_f64().unwrap().to_bits(),
+            base_res.metrics[0].values[3].to_bits()
+        );
+
+        // 3. Cross-backend MUST still reject drift >= 1e-6 without mutating live setup.
+        let mut fresh = SimInstance::from_json("{}", 500, 0).unwrap();
+        let req_bad = request(&fresh, "v54-hybrid-exceed", 0.46);
+        let mut over_tol = completed_result(&fresh, &req_bad);
+        over_tol.metrics[0].values[3] += 1.5e-6;
+        fresh
+            .register_cross_backend_sweep_result(req_bad.clone(), over_tol)
+            .unwrap();
+        let before_snap = fresh.capture_snapshot_json().unwrap();
+        let err_over = fresh
+            .sweep_apply(&apply_request(&fresh, &req_bad.run_id, 3))
+            .unwrap_err();
+        assert_eq!(err_over.code, "E_SWEEP_INVALID");
+        assert_eq!(fresh.capture_snapshot_json().unwrap(), before_snap);
     }
 
     #[test]

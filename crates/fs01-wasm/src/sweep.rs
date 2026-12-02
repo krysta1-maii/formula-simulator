@@ -791,6 +791,8 @@ pub fn run_sweep_cell_detached(
     sweep_json_dispatch(6, 0, request_json, cell_index, physics_hash, experiment_hash)
 }
 
+pub const SWEEP_STATUS_CROSS_BACKEND_FLAG: u32 = 0x100;
+
 #[inline(never)]
 pub fn register_sweep_result_packed(
     handle: u32,
@@ -804,7 +806,11 @@ pub fn register_sweep_result_packed(
     if run_id != request.run_id {
         return Err(sw_err("sweep result runId differs from request"));
     }
-    let status = match status_code {
+    if (status_code & !(0x3 | SWEEP_STATUS_CROSS_BACKEND_FLAG)) != 0 {
+        return Err(sw_err("unknown sweep run status"));
+    }
+    let cross_backend = (status_code & SWEEP_STATUS_CROSS_BACKEND_FLAG) != 0;
+    let status = match status_code & !SWEEP_STATUS_CROSS_BACKEND_FLAG {
         0 => SweepRunStatus::Completed,
         1 => SweepRunStatus::Cancelled,
         2 => SweepRunStatus::Failed,
@@ -813,7 +819,7 @@ pub fn register_sweep_result_packed(
     let mut req = Some(request);
     registry::with_instance_mut(handle, |instance| {
         if let Some(r) = req.take() {
-            instance.register_packed_sweep(r, status, completed_count, packed_words)?;
+            instance.register_packed_sweep(r, status, completed_count, packed_words, cross_backend)?;
         }
         Ok(())
     })?;

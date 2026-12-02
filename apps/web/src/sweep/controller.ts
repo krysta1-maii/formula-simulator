@@ -65,6 +65,8 @@ export interface SweepApplySummary {
   readonly metricOrder: readonly SweepMetric[];
   readonly maxAbsDiff: number;
   readonly bitExact: boolean;
+  readonly crossBackend: boolean;
+  readonly withinTolerance: boolean;
   readonly totalSteps: number;
   readonly sampleCount: number;
   readonly appliedAtIso: string;
@@ -99,7 +101,13 @@ export interface SweepControllerOptions {
   /** Optional custom WASM bindings loader for WasmSweepWorkerAdapter (used by unit tests). */
   readonly loadBindings?: () => Promise<WasmBindings>;
   /** Optional override for registering pooled SweepResultV1 on the live owner (used by unit tests). */
-  readonly registerSweepResult?: (request: SweepRequestV1, result: SweepResultV1) => Promise<void> | void;
+  readonly registerSweepResult?: (
+    request: SweepRequestV1,
+    result: SweepResultV1,
+    options?: { crossBackend?: boolean },
+  ) => Promise<void> | void;
+  /** Marks sweep results as originating from a cross-engine backend (e.g. tauri-hybrid native rayon, v5.4 §10.3 < 1e-6). */
+  readonly crossBackend?: boolean;
 }
 
 export interface SweepStartOptions {
@@ -758,11 +766,12 @@ export function createSweepController(
       // Register the completed aggregate on the live PhysicsWorker so one-click
       // `applyCell()` executes Rust `sweep_apply` atomically & bit-exact!
       let regStale = false;
+      const regOpts = options.crossBackend === true ? { crossBackend: true } : undefined;
       try {
         if (options.registerSweepResult) {
-          await options.registerSweepResult(request, result);
+          await options.registerSweepResult(request, result, regOpts);
         } else {
-          await registerPooledSweepResult(liveClient, request, result);
+          await registerPooledSweepResult(liveClient, request, result, regOpts);
         }
       } catch (err) {
         if (err instanceof ProtocolException && err.code === 'E_STALE_REVISION') {
@@ -903,6 +912,8 @@ export function createSweepController(
           if (!sameBitwiseMetric(a, b)) bitExact = false;
         }
       }
+      const isCrossBackend = options.crossBackend === true;
+      const withinTolerance = isCrossBackend ? (hasAuthoritativeMetrics && maxAbsDiff < 1e-6) : bitExact;
 
       // Read authoritative hashes & inputEventSeq without mutating the applied live state.
       const snap = await liveClient.captureSnapshot();
@@ -934,6 +945,8 @@ export function createSweepController(
         metricOrder: run.request.metrics,
         maxAbsDiff,
         bitExact,
+        crossBackend: isCrossBackend,
+        withinTolerance,
         totalSteps: ack.totalSteps ?? run.result.totalSteps,
         sampleCount: ack.sampleCount ?? 0,
         appliedAtIso: new Date().toISOString(),

@@ -14,6 +14,7 @@ export async function registerPooledSweepResult(
   client: PhysicsBackend & Partial<Pick<PhysicsWorkerClient, 'registerSweepResult'>>,
   request: SweepRequestV1,
   result: SweepResultV1,
+  options?: { crossBackend?: boolean },
 ): Promise<void> {
   if (typeof client.registerSweepResult !== 'function') {
     throw new ProtocolException(
@@ -21,7 +22,7 @@ export async function registerPooledSweepResult(
       'Live backend does not support registerSweepResult',
     );
   }
-  await client.registerSweepResult(request, result);
+  await client.registerSweepResult(request, result, options);
 }
 
 export function createPhysicsWorkerClient(options: PhysicsWorkerClientOptions = {}): PhysicsWorkerClient {

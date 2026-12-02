@@ -153,6 +153,7 @@ export interface SweepGridDisposePayload {
 export interface SweepRegisterResultPayload {
   request: SweepRequestV1;
   result: SweepResultV1;
+  crossBackend?: boolean;
 }
 
 export interface ReplayClosedPayload {

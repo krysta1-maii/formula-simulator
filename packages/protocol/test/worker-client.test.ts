@@ -444,6 +444,15 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     expect(client.cachedResponseCount).toBe(cachedBefore);
     expect(worker.requests.some((r) => r.type === 'sweepRegisterResult')).toBe(true);
 
+    // v5.4: crossBackend flag forwards cleanly for tauri-hybrid native rayon results
+    await client.registerSweepResult(sweepReq, sweepRes, { crossBackend: true });
+    expect(client.cachedResponseCount).toBe(cachedBefore);
+    const crossRegReq = [...worker.requests].reverse().find((r) => r.type === 'sweepRegisterResult');
+    expect((crossRegReq?.payload as { crossBackend?: boolean } | undefined)?.crossBackend).toBe(true);
+    await expect(
+      client.registerSweepResult(sweepReq, sweepRes, { crossBackend: 'yes' as unknown as boolean }),
+    ).rejects.toMatchObject({ code: 'E_BAD_MESSAGE' });
+
     const applyAck = await client.applySweepCell({
       runId: sweepReq.runId,
       cellIndex: 0,

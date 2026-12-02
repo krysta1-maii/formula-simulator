@@ -3,7 +3,6 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { assertBuildCurrent } from './check-build.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CANDIDATES = [
@@ -111,7 +110,11 @@ export async function launchBrowser({
   verifyBuild = true
 } = {}) {
   if (!chromePath) throw new BrowserEnvError('no Chrome/Chromium path');
-  const artifact = verifyBuild ? await assertBuildCurrent({ root: ROOT, target: pagePath }) : null;
+  let artifact = null;
+  if (verifyBuild) {
+    const { assertBuildCurrent } = await import('./check-build.mjs');
+    artifact = await assertBuildCurrent({ root: ROOT, target: pagePath });
+  }
   const profile = mkdtempSync(join(tmpdir(), 'fs-browser-'));
   const pageUrl = pathToFileURL(pagePath).href;
   const child = spawn(chromePath, [
