@@ -314,6 +314,14 @@ export class FrictionCirclesRenderer {
   private ctx2d: CanvasRenderingContext2D | null = null;
   private _backend: RendererBackend = 'webgl2';
   private _disposed = false;
+  private contextLost = false;
+  private onContextLostHandler: ((e: Event) => void) | null = null;
+  private onContextRestoredHandler: ((e: Event) => void) | null = null;
+  private geometryDirty = true;
+  private cachedTriVerts = 0;
+  private cachedDashVerts = 0;
+  private cachedLineVerts = 0;
+  private cachedDotVerts = 0;
 
   private flatProgram: WebGLProgram | null = null;
   private dotProgram: WebGLProgram | null = null;
@@ -395,10 +403,9 @@ export class FrictionCirclesRenderer {
     this.initContext();
   }
 
-  private initContext(): void {
-    let gl: WebGL2RenderingContext | null = null;
+  private getWebGL2Context(): WebGL2RenderingContext | null {
     try {
-      gl = this.canvas.getContext('webgl2', {
+      return this.canvas.getContext('webgl2', {
         alpha: false,
         antialias: true,
         depth: false,
@@ -407,18 +414,92 @@ export class FrictionCirclesRenderer {
         preserveDrawingBuffer: false,
       }) as WebGL2RenderingContext | null;
     } catch {
-      gl = null;
+      return null;
     }
+  }
 
+  private attachContextLifecycleListeners(): void {
+    if (typeof this.canvas.addEventListener !== 'function' || this.onContextLostHandler) return;
+    this.onContextLostHandler = (e: Event) => {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      this.contextLost = true;
+      this.resetWebGL2RefsAfterLoss();
+    };
+    this.onContextRestoredHandler = () => {
+      if (this._disposed) return;
+      const gl = this.getWebGL2Context();
+      if (!gl) return;
+      try {
+        this.initWebGL2Resources(gl);
+        this.gl = gl;
+        this._backend = 'webgl2';
+        this.contextLost = false;
+        this.geometryDirty = true;
+        this.render();
+      } catch {
+        this.cleanupWebGL2(gl);
+        this.gl = null;
+        this.contextLost = true;
+      }
+    };
+    this.canvas.addEventListener('webglcontextlost', this.onContextLostHandler);
+    this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredHandler);
+  }
+
+  private detachContextLifecycleListeners(): void {
+    if (typeof this.canvas.removeEventListener !== 'function') return;
+    if (this.onContextLostHandler) {
+      this.canvas.removeEventListener('webglcontextlost', this.onContextLostHandler);
+      this.onContextLostHandler = null;
+    }
+    if (this.onContextRestoredHandler) {
+      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredHandler);
+      this.onContextRestoredHandler = null;
+    }
+  }
+
+  private resetWebGL2RefsAfterLoss(): void {
+    if (this.gpuTimer) {
+      try {
+        this.gpuTimer.dispose();
+      } catch {
+        // Ignore query deletion errors on lost context
+      }
+      this.gpuTimer = null;
+    }
+    this.triVbo = null;
+    this.lineVbo = null;
+    this.dotVbo = null;
+    this.triVao = null;
+    this.lineVao = null;
+    this.dotVao = null;
+    this.flatProgram = null;
+    this.dotProgram = null;
+    this.flatCanvasSizeLoc = null;
+    this.flatDashLoc = null;
+    this.dotCanvasSizeLoc = null;
+    this.dotPointSizeLoc = null;
+    this.gl = null;
+    this.geometryDirty = true;
+  }
+
+  private initContext(): void {
+    const gl = this.getWebGL2Context();
     if (gl) {
       try {
         this.initWebGL2Resources(gl);
         this.gl = gl;
         this._backend = 'webgl2';
+        this.attachContextLifecycleListeners();
         return;
       } catch {
         this.cleanupWebGL2(gl);
-        gl = null;
+        // Canvas is already bound to a WebGL2 context; per HTML spec calling
+        // getContext('2d') on the same canvas returns null and trips 2D probes.
+        this.gl = null;
+        this.ctx2d = null;
+        this._backend = 'canvas2d-fallback';
+        return;
       }
     }
 
@@ -497,7 +578,10 @@ export class FrictionCirclesRenderer {
 
   setReferencePeakN(fRefN: number): void {
     if (Number.isFinite(fRefN) && fRefN > 500) {
-      this.fRefN = fRefN;
+      if (Math.abs(this.fRefN - fRefN) > 1e-3) {
+        this.fRefN = fRefN;
+        this.geometryDirty = true;
+      }
     }
   }
 
@@ -506,6 +590,7 @@ export class FrictionCirclesRenderer {
       this.trails[i]!.clear();
     }
     this.lastTrailTime = -1;
+    this.geometryDirty = true;
   }
 
   pushTrailPoint(
@@ -581,6 +666,7 @@ export class FrictionCirclesRenderer {
     if (recordTrail) {
       this.lastTrailTime = safeT;
     }
+    this.geometryDirty = true;
   }
 
   updateFromSample(
@@ -596,20 +682,32 @@ export class FrictionCirclesRenderer {
       this.clearTrails();
     }
     this.simTime = safeT;
+    const safeCarSpd = Number.isFinite(sample.speedKph) ? sample.speedKph : 0;
 
     for (let i = 0; i < 4; i += 1) {
-      const fx = sample.tireFx[i]!;
-      const fy = sample.tireFy[i]!;
-      const fMax = Math.max(0, sample.tireFmax[i]!);
-      const usage = clamp(sample.tireUsage[i]!, 0, 1.5);
+      const rawFx = sample.tireFx[i]!;
+      const rawFy = sample.tireFy[i]!;
+      const rawFmax = sample.tireFmax[i]!;
+      const rawUsage = sample.tireUsage[i]!;
+      const rawLoad = sample.loads[i]!;
+      const rawWSpd = sample.wheelKph[i]!;
+
+      const fx = Number.isFinite(rawFx) ? rawFx : 0;
+      const fy = Number.isFinite(rawFy) ? rawFy : 0;
+      const fMax = Number.isFinite(rawFmax) ? Math.max(0, rawFmax) : 0;
+      const usage = Number.isFinite(rawUsage)
+        ? clamp(rawUsage, 0, 1.5)
+        : (fMax > 1e-6 ? clamp(Math.hypot(fx, fy) / fMax, 0, 1.5) : 0);
+      const loadN = Number.isFinite(rawLoad) ? rawLoad : 0;
+      const wSpd = Number.isFinite(rawWSpd) ? rawWSpd : 0;
       const isLocked = sample.lockWheel === FRICTION_CORNER_KEYS[i];
       const state = inferFrictionTireState({
-        loadN: sample.loads[i],
+        loadN,
         fMax,
         usage,
         isLocked,
-        wheelSpeedKph: sample.wheelKph[i],
-        carSpeedKph: sample.speedKph,
+        wheelSpeedKph: wSpd,
+        carSpeedKph: safeCarSpd,
       });
 
       const target = this.corners[i]!;
@@ -618,7 +716,7 @@ export class FrictionCirclesRenderer {
       target.fMax = fMax;
       target.usage = usage;
       target.state = state;
-      target.wheelSpeedKph = sample.wheelKph[i]!;
+      target.wheelSpeedKph = wSpd;
 
       if (recordTrail) {
         this.pushTrailPoint(i as 0 | 1 | 2 | 3, fx, fy, fMax, state, safeT);
@@ -627,6 +725,7 @@ export class FrictionCirclesRenderer {
     if (recordTrail) {
       this.lastTrailTime = safeT;
     }
+    this.geometryDirty = true;
   }
 
   /**
@@ -659,19 +758,31 @@ export class FrictionCirclesRenderer {
     for (let sIdx = startIdx; sIdx <= idx; sIdx += 1) {
       const slot = head + sIdx;
       const base = (slot >= cap ? slot - cap : slot) * OSCILLOSCOPE_SAMPLE_STRIDE;
-      const t = storage[base + O.t]!;
-      const flags = Math.trunc(storage[base + O.flags]!);
+      const rawT = storage[base + O.t]!;
+      const t = Number.isFinite(rawT) ? rawT : 0;
+      const rawFlags = storage[base + O.flags]!;
+      const flags = Number.isFinite(rawFlags) ? Math.trunc(rawFlags) : 0;
       const lockWheel = decodeTelemetrySampleLockWheel(flags);
-      const carSpd = storage[base + O.speed_kph]!;
+      const rawCarSpd = storage[base + O.speed_kph]!;
+      const carSpd = Number.isFinite(rawCarSpd) ? rawCarSpd : 0;
       const isLast = sIdx === idx;
 
       for (let c = 0; c < 4; c += 1) {
-        const fx = storage[base + O.tire_fx + c]!;
-        const fy = storage[base + O.tire_fy + c]!;
-        const fMax = Math.max(0, storage[base + O.tire_fmax + c]!);
-        const usage = clamp(storage[base + O.tire_usage + c]!, 0, 1.5);
-        const loadN = storage[base + O.loads + c]!;
-        const wSpd = storage[base + O.wheel_kph + c]!;
+        const rawFx = storage[base + O.tire_fx + c]!;
+        const rawFy = storage[base + O.tire_fy + c]!;
+        const rawFmax = storage[base + O.tire_fmax + c]!;
+        const rawUsage = storage[base + O.tire_usage + c]!;
+        const rawLoad = storage[base + O.loads + c]!;
+        const rawWSpd = storage[base + O.wheel_kph + c]!;
+
+        const fx = Number.isFinite(rawFx) ? rawFx : 0;
+        const fy = Number.isFinite(rawFy) ? rawFy : 0;
+        const fMax = Number.isFinite(rawFmax) ? Math.max(0, rawFmax) : 0;
+        const usage = Number.isFinite(rawUsage)
+          ? clamp(rawUsage, 0, 1.5)
+          : (fMax > 1e-6 ? clamp(Math.hypot(fx, fy) / fMax, 0, 1.5) : 0);
+        const loadN = Number.isFinite(rawLoad) ? rawLoad : 0;
+        const wSpd = Number.isFinite(rawWSpd) ? rawWSpd : 0;
         const state = inferFrictionTireState({
           loadN,
           fMax,
@@ -697,6 +808,7 @@ export class FrictionCirclesRenderer {
         this.lastTrailTime = t;
       }
     }
+    this.geometryDirty = true;
   }
 
   resize(width: number, height: number, dpr = 1): void {
@@ -704,6 +816,9 @@ export class FrictionCirclesRenderer {
     const w = Math.max(120, Math.round(width));
     const h = Math.max(100, Math.round(height));
     const safeDpr = clamp(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 1, 3);
+    if (this.cssWidth !== w || this.cssHeight !== h || this.dpr !== safeDpr) {
+      this.geometryDirty = true;
+    }
     this.cssWidth = w;
     this.cssHeight = h;
     this.dpr = safeDpr;
@@ -718,36 +833,43 @@ export class FrictionCirclesRenderer {
   private renderWebGL2(gl: WebGL2RenderingContext): void {
     const cssW = this.cssWidth;
     const cssH = this.cssHeight;
-    const cellW = cssW * 0.5;
-    const cellH = cssH * 0.5;
-    const maxR = Math.max(14, Math.min(cellW * 0.36, cellH * 0.38));
-    const fRef = Math.max(1000, this.fRefN);
-
     const triBuf = this.triScratch;
     const lineBuf = this.lineScratch;
     const dashBuf = this.dashedLineScratch;
     const dotBuf = this.dotScratch;
 
-    let triVerts = 0;
-    let lineVerts = 0;
-    let dashVerts = 0;
-    let dotVerts = 0;
+    const needUpload = this.geometryDirty;
+    let triVerts = this.cachedTriVerts;
+    let lineVerts = this.cachedLineVerts;
+    let dashVerts = this.cachedDashVerts;
+    let dotVerts = this.cachedDotVerts;
 
-    const pushLine = (
-      target: Float32Array,
-      vIdx: number,
-      x0: number, y0: number,
-      x1: number, y1: number,
-      r: number, g: number, b: number, a: number,
-    ): number => {
-      let o = vIdx * 6;
-      target[o++] = x0; target[o++] = y0; target[o++] = r; target[o++] = g; target[o++] = b; target[o++] = a;
-      target[o++] = x1; target[o++] = y1; target[o++] = r; target[o++] = g; target[o++] = b; target[o++] = a;
-      return vIdx + 2;
-    };
+    if (needUpload) {
+      const cellW = cssW * 0.5;
+      const cellH = cssH * 0.5;
+      const maxR = Math.max(14, Math.min(cellW * 0.36, cellH * 0.38));
+      const fRef = Math.max(1000, this.fRefN);
 
-    const pushThickLineTri = (
-      x0: number, y0: number,
+      triVerts = 0;
+      lineVerts = 0;
+      dashVerts = 0;
+      dotVerts = 0;
+
+      const pushLine = (
+        target: Float32Array,
+        vIdx: number,
+        x0: number, y0: number,
+        x1: number, y1: number,
+        r: number, g: number, b: number, a: number,
+      ): number => {
+        let o = vIdx * 6;
+        target[o++] = x0; target[o++] = y0; target[o++] = r; target[o++] = g; target[o++] = b; target[o++] = a;
+        target[o++] = x1; target[o++] = y1; target[o++] = r; target[o++] = g; target[o++] = b; target[o++] = a;
+        return vIdx + 2;
+      };
+
+      const pushThickLineTri = (
+        x0: number, y0: number,
       x1: number, y1: number,
       halfW: number,
       r: number, g: number, b: number, a: number,
@@ -872,59 +994,73 @@ export class FrictionCirclesRenderer {
       }
     }
 
+      this.cachedTriVerts = triVerts;
+      this.cachedLineVerts = lineVerts;
+      this.cachedDashVerts = dashVerts;
+      this.cachedDotVerts = dotVerts;
+      this.geometryDirty = false;
+    }
+
     this.gpuTimer?.beginFrame();
+    try {
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
+      gl.clear(gl.COLOR_BUFFER_BIT);
 
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.disable(gl.SCISSOR_TEST);
-    gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-
-    gl.useProgram(this.flatProgram);
-    gl.uniform2f(this.flatCanvasSizeLoc, cssW, cssH);
-    gl.uniform3f(this.flatDashLoc, 0, 0, 0);
-
-    // 1. Filled discs & thick force arrows
-    if (triVerts > 0) {
-      gl.bindVertexArray(this.triVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.triVbo);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, triBuf.subarray(0, triVerts * 6));
-      gl.drawArrays(gl.TRIANGLES, 0, triVerts);
-    }
-
-    // 2. Dashed outer reference rings
-    if (dashVerts > 0) {
-      gl.bindVertexArray(this.lineVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVbo);
-      gl.uniform3f(this.flatDashLoc, 3.0, 3.0, 1.0);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, dashBuf.subarray(0, dashVerts * 6));
-      gl.drawArrays(gl.LINES, 0, dashVerts);
+      gl.useProgram(this.flatProgram);
+      gl.uniform2f(this.flatCanvasSizeLoc, cssW, cssH);
       gl.uniform3f(this.flatDashLoc, 0, 0, 0);
+
+      // 1. Filled discs & thick force arrows
+      if (triVerts > 0) {
+        gl.bindVertexArray(this.triVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.triVbo);
+        if (needUpload) {
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, triBuf.subarray(0, triVerts * 6));
+        }
+        gl.drawArrays(gl.TRIANGLES, 0, triVerts);
+      }
+
+      // 2. Dashed outer reference rings
+      if (dashVerts > 0) {
+        gl.bindVertexArray(this.lineVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVbo);
+        gl.uniform3f(this.flatDashLoc, 3.0, 3.0, 1.0);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, dashBuf.subarray(0, dashVerts * 6));
+        gl.drawArrays(gl.LINES, 0, dashVerts);
+        gl.uniform3f(this.flatDashLoc, 0, 0, 0);
+      }
+
+      // 3. Solid rings, crosshairs, dividers & fading trails
+      if (lineVerts > 0) {
+        gl.bindVertexArray(this.lineVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVbo);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, lineBuf.subarray(0, lineVerts * 6));
+        gl.drawArrays(gl.LINES, 0, lineVerts);
+      }
+
+      // 4. Tip dots
+      if (dotVerts > 0) {
+        gl.useProgram(this.dotProgram);
+        gl.bindVertexArray(this.dotVao);
+        gl.uniform2f(this.dotCanvasSizeLoc, cssW, cssH);
+        gl.uniform1f(this.dotPointSizeLoc, 7.5 * this.dpr);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.dotVbo);
+        if (needUpload) {
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, dotBuf.subarray(0, dotVerts * 6));
+        }
+        gl.drawArrays(gl.POINTS, 0, dotVerts);
+      }
+
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    } finally {
+      this.gpuTimer?.endFrame();
     }
-
-    // 3. Solid rings, crosshairs, dividers & fading trails
-    if (lineVerts > 0) {
-      gl.bindVertexArray(this.lineVao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVbo);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, lineBuf.subarray(0, lineVerts * 6));
-      gl.drawArrays(gl.LINES, 0, lineVerts);
+    if (needUpload) {
+      this.uploadCount += 1;
     }
-
-    // 4. Tip dots
-    if (dotVerts > 0) {
-      gl.useProgram(this.dotProgram);
-      gl.bindVertexArray(this.dotVao);
-      gl.uniform2f(this.dotCanvasSizeLoc, cssW, cssH);
-      gl.uniform1f(this.dotPointSizeLoc, 7.5 * this.dpr);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.dotVbo);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, dotBuf.subarray(0, dotVerts * 6));
-      gl.drawArrays(gl.POINTS, 0, dotVerts);
-    }
-
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-
-    this.gpuTimer?.endFrame();
-    this.uploadCount += 1;
   }
 
   private renderCanvas2DFallback(): void {
@@ -1002,10 +1138,12 @@ export class FrictionCirclesRenderer {
   }
 
   render(): void {
-    if (this._disposed) return;
+    if (this._disposed || this.contextLost) return;
+    const gl = this.gl;
+    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) return;
     const t0 = nowMs();
-    if (this.gl) {
-      this.renderWebGL2(this.gl);
+    if (gl) {
+      this.renderWebGL2(gl);
     } else {
       this.renderCanvas2DFallback();
     }
@@ -1016,22 +1154,27 @@ export class FrictionCirclesRenderer {
   getStateSnapshot(): FrictionCirclesStateSnapshot {
     const snapCorner = (i: 0 | 1 | 2 | 3): CornerFrictionSnapshot => {
       const c = this.corners[i];
+      const safeFx = Number.isFinite(c.fx) ? c.fx : 0;
+      const safeFy = Number.isFinite(c.fy) ? c.fy : 0;
+      const safeFmax = Number.isFinite(c.fMax) ? Math.max(0, c.fMax) : 0;
+      const safeUsage = Number.isFinite(c.usage) ? clamp(c.usage, 0, 1.5) : 0;
+      const safeWSpd = Number.isFinite(c.wheelSpeedKph) ? c.wheelSpeedKph : 0;
       return {
         key: FRICTION_CORNER_KEYS[i],
-        fx: c.fx,
-        fy: c.fy,
-        fMax: c.fMax,
-        usage: c.usage,
+        fx: safeFx,
+        fy: safeFy,
+        fMax: safeFmax,
+        usage: safeUsage,
         state: c.state,
         color: FRICTION_STATE_COLORS[c.state],
         label: FRICTION_STATE_LABELS[c.state],
-        wheelSpeedKph: c.wheelSpeedKph,
+        wheelSpeedKph: safeWSpd,
       };
     };
     return {
       corners: [snapCorner(0), snapCorner(1), snapCorner(2), snapCorner(3)],
-      fRefN: this.fRefN,
-      simTime: this.simTime,
+      fRefN: Number.isFinite(this.fRefN) ? this.fRefN : DEFAULT_REF_PEAK_N,
+      simTime: Number.isFinite(this.simTime) ? this.simTime : 0,
       trailCounts: [
         this.trails[0].count,
         this.trails[1].count,
@@ -1061,9 +1204,19 @@ export class FrictionCirclesRenderer {
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
+    this.detachContextLifecycleListeners();
     if (this.gl) {
-      this.cleanupWebGL2(this.gl);
+      const gl = this.gl;
       this.gl = null;
+      this.cleanupWebGL2(gl);
+      try {
+        if (!this.contextLost && !(typeof gl.isContextLost === 'function' && gl.isContextLost())) {
+          const loseExt = gl.getExtension('WEBGL_lose_context') as { loseContext?: () => void } | null;
+          loseExt?.loseContext?.();
+        }
+      } catch {
+        // Ignore loseContext errors during teardown
+      }
     }
     this.ctx2d = null;
     this.clearTrails();

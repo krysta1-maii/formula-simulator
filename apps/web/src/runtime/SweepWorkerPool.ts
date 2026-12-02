@@ -72,15 +72,23 @@ export interface SweepWorkerPoolOptions {
   readonly concurrency?: number;
   /** Returns fresh backing stores for each client; called once per active worker. */
   readonly transportForWorker?: (workerIndex: number) => TransportInit;
+  /** Optional factory to recreate a crashed or disposed worker client in-place (R4-F21). */
+  readonly replaceWorkerClient?: (workerIndex: number) => SweepPoolClient;
   readonly sessionIdPrefix?: string;
   /** View has no physical effect; it is needed only to construct RigConfigV3. */
   readonly view?: ViewV3;
 }
 
 interface WorkerSlot {
-  readonly context: SweepWorkerContext;
+  context: SweepWorkerContext;
   initPromise: Promise<BackendReady> | null;
   ready: boolean;
+  broken: boolean;
+}
+
+function isClientDisposed(client: SweepPoolClient): boolean {
+  const c = client as unknown as { isDisposed?: boolean; disposed?: boolean };
+  return Boolean(c.isDisposed || c.disposed);
 }
 
 interface MutableCellTask extends SweepCellTask {
@@ -125,9 +133,12 @@ export class SweepWorkerPool {
   private readonly workers: readonly WorkerSlot[];
   private readonly activeWorkers: readonly WorkerSlot[];
   private readonly transportForWorker: (workerIndex: number) => TransportInit;
+  private readonly replaceWorkerClient: ((workerIndex: number) => SweepPoolClient) | null;
+  private readonly sessionIdPrefix: string;
   private readonly transportBuffers = new Set<object>();
   private readonly view: ViewV3;
   private readonly runs = new Map<string, RunRecord>();
+  private workerGeneration = 0;
   private active: RunRecord | null = null;
   private disposing = false;
   private disposed = false;
@@ -151,6 +162,8 @@ export class SweepWorkerPool {
     }
     this.concurrency = concurrency;
     this.adapter = adapter;
+    this.sessionIdPrefix = prefix;
+    this.replaceWorkerClient = options.replaceWorkerClient ?? null;
     this.transportForWorker = options.transportForWorker ?? (() => ({
       mode: 'transferable', ...createTransferableBufferPairs(),
     }));
@@ -159,12 +172,17 @@ export class SweepWorkerPool {
       context: { client, workerIndex, sessionId: `${prefix}:${workerIndex}` },
       initPromise: null,
       ready: false,
+      broken: false,
     }));
     this.activeWorkers = this.workers.slice(0, concurrency);
   }
 
   get isDisposed(): boolean {
     return this.disposed || this.disposing;
+  }
+
+  get hasBrokenWorker(): boolean {
+    return this.activeWorkers.some((w) => w.broken || isClientDisposed(w.context.client));
   }
 
   get activeRunId(): string | null {
@@ -213,11 +231,25 @@ export class SweepWorkerPool {
     return promise;
   }
 
-  /** Stops new dispatch immediately; already executing cells finish at their boundary. */
-  cancelSweep(runId: string): Promise<void> {
+  /**
+   * Stops new dispatch immediately, waits for already-executing cells to finish at
+   * their boundary, and resolves only after `executeRun()` `finally` clears `this.active` (R4-F20).
+   */
+  async cancelSweep(runId: string): Promise<void> {
     const run = this.active;
-    if (!run || run.request.runId !== runId || run.finalized) return Promise.resolve();
-    return this.requestCancellation(run);
+    if (!run || run.request.runId !== runId) return;
+    let cancelErr: unknown = null;
+    if (!run.finalized) {
+      try {
+        await this.requestCancellation(run);
+      } catch (err) {
+        cancelErr = err;
+      }
+    }
+    if (run.promise) {
+      await run.promise.catch(() => undefined);
+    }
+    if (cancelErr) throw cancelErr;
   }
 
   /** Returns a settled result retained by runId, or null while running/after release. */
@@ -284,12 +316,29 @@ export class SweepWorkerPool {
   }
 
   private async initializeWorkers(request: SweepRequestV1): Promise<void> {
-    const initializations = this.activeWorkers.map((worker) => {
+    const initializations = this.activeWorkers.map(async (worker) => {
+      if (worker.broken || isClientDisposed(worker.context.client)) {
+        worker.ready = false;
+        worker.initPromise = null;
+        if (this.replaceWorkerClient) {
+          const oldCtx = worker.context;
+          await Promise.resolve(this.adapter.dispose?.(oldCtx)).catch(() => undefined);
+          await Promise.resolve(oldCtx.client.dispose()).catch(() => undefined);
+          const nextClient = this.replaceWorkerClient(oldCtx.workerIndex);
+          worker.context = {
+            client: nextClient,
+            workerIndex: oldCtx.workerIndex,
+            sessionId: `${this.sessionIdPrefix}:${oldCtx.workerIndex}:r${++this.workerGeneration}`,
+          };
+          worker.broken = false;
+        }
+      }
       if (!worker.initPromise) {
         const { client, sessionId, workerIndex } = worker.context;
-        worker.initPromise = Promise.resolve().then(() => {
+        let claimed: object[] = [];
+        const initTask = Promise.resolve().then(() => {
           const transport = this.transportForWorker(workerIndex);
-          this.claimTransportBuffers(transport);
+          claimed = this.claimTransportBuffers(transport);
           return client.init({
             protocolVersion: 5,
             sessionId,
@@ -311,8 +360,23 @@ export class SweepWorkerPool {
             throw new ProtocolException('E_BAD_MESSAGE', 'Worker returned a mismatched sessionId');
           }
           worker.ready = true;
+          worker.broken = false;
           return ready;
+        }).catch((err) => {
+          // R4-F21: Never poison worker slot with a cached rejected initPromise.
+          if (worker.initPromise === initTask) {
+            worker.initPromise = null;
+          }
+          worker.ready = false;
+          const protoErr = err instanceof ProtocolException ? err : null;
+          worker.broken = isClientDisposed(client)
+            || Boolean(protoErr && (protoErr.fatal || protoErr.code === 'E_DISPOSED'));
+          for (const buffer of claimed) {
+            this.transportBuffers.delete(buffer);
+          }
+          throw err;
         });
+        worker.initPromise = initTask;
       }
       return worker.initPromise;
     });
@@ -321,7 +385,7 @@ export class SweepWorkerPool {
     if (failed) throw failed.reason;
   }
 
-  private claimTransportBuffers(transport: TransportInit): void {
+  private claimTransportBuffers(transport: TransportInit): object[] {
     const buffers: object[] = transport.mode === 'shared'
       ? [transport.buffer] : [...transport.core, ...transport.extension];
     if (new Set(buffers).size !== buffers.length
@@ -330,6 +394,7 @@ export class SweepWorkerPool {
         'transportForWorker must return fresh backing stores for every client');
     }
     for (const buffer of buffers) this.transportBuffers.add(buffer);
+    return buffers;
   }
 
   private async workerLoop(run: RunRecord, worker: WorkerSlot): Promise<void> {
@@ -372,6 +437,7 @@ export class SweepWorkerPool {
             if (match) this.acceptCell(run, match, cell);
           });
         } catch (error) {
+          this.markWorkerIfBroken(worker, error);
           if (!run.finalized && (!run.cancelRequested || run.failure)) this.fail(run, error);
         }
         if (run.finalized || run.failure) return;
@@ -408,6 +474,7 @@ export class SweepWorkerPool {
       try {
         await this.adapter.executeCell(task, (cell) => this.acceptCell(run, task, cell));
       } catch (error) {
+        this.markWorkerIfBroken(worker, error);
         if (!run.finalized && (!run.cancelRequested || run.failure)) this.fail(run, error);
       }
       if (run.finalized || run.failure) return;
@@ -464,6 +531,18 @@ export class SweepWorkerPool {
       });
     } catch (error) {
       this.fail(run, error);
+    }
+  }
+
+  private markWorkerIfBroken(worker: WorkerSlot, error: unknown): void {
+    const proto = error instanceof ProtocolException ? error : null;
+    if (
+      isClientDisposed(worker.context.client)
+      || (proto !== null && (proto.fatal || proto.code === 'E_DISPOSED' || proto.code === 'E_WASM_INIT'))
+    ) {
+      worker.ready = false;
+      worker.initPromise = null;
+      worker.broken = true;
     }
   }
 

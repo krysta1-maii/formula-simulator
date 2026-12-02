@@ -429,6 +429,195 @@ describe('WaveformRenderer WebGL2 lifecycle, incremental VBO & 6,000-frame A/B b
     renderer.dispose();
     expect(renderer.disposed).toBe(true);
   });
+
+  it('keeps incremental VBO uploads active after 6,000-frame ring wrap-around (R4-F18)', () => {
+    const mock = createMockWebGL2(false);
+    const canvas = createMockCanvas(mock.gl);
+    const renderer = new WaveformRenderer(canvas, { capacity: OSCILLOSCOPE_CAPACITY, channelGroup: 'loads' });
+
+    const series = createFull6000Series(0);
+    renderer.setSeries(series);
+    renderer.resize(900, 220, 1);
+    renderer.render();
+    expect(series.droppedCount).toBe(0);
+
+    // Append 2 frames past 60s -> ring wraps (droppedCount === 2, head === 2)
+    mock.bufferSubDataCalls = 0;
+    mock.bufferSubDataBytes = 0;
+    mock.drawInstancedCalls = 0;
+    const extra2 = new Float64Array(2 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    for (let i = 0; i < 2; i += 1) {
+      const base = i * OSCILLOSCOPE_SAMPLE_STRIDE;
+      extra2[base + O.t] = (OSCILLOSCOPE_CAPACITY + i) * OSCILLOSCOPE_SAMPLE_DT;
+      for (let c = 0; c < 4; c += 1) extra2[base + O.loads + c] = 2400 + c * 20;
+    }
+    series.appendBatch(extra2, 2);
+    expect(series.droppedCount).toBe(2);
+    expect(series.head).toBe(2);
+
+    renderer.render();
+    // Incremental upload: 4 traces * (2 samples * 8B + 2 bridge verts * 8B) = 128 B + small overlay lines (< 2 KiB vs ~192 KiB full upload!)
+    expect(mock.bufferSubDataBytes).toBeLessThan(2048);
+    // 4 loads traces * 3 instanced draws (slice1 + bridge + slice2) = 12
+    expect(mock.drawInstancedCalls).toBe(12);
+
+    // Append 25 more frames -> still incremental (zero full re-upload)
+    mock.bufferSubDataBytes = 0;
+    const extra25 = new Float64Array(25 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    for (let i = 0; i < 25; i += 1) {
+      const base = i * OSCILLOSCOPE_SAMPLE_STRIDE;
+      extra25[base + O.t] = (OSCILLOSCOPE_CAPACITY + 2 + i) * OSCILLOSCOPE_SAMPLE_DT;
+      for (let c = 0; c < 4; c += 1) extra25[base + O.loads + c] = 2350 + i;
+    }
+    series.appendBatch(extra25, 25);
+    expect(series.droppedCount).toBe(27);
+    renderer.render();
+    // 4 traces * (25 * 8 + 16) = 864 B + small overlay (< 4 KiB vs ~192 KiB full upload!)
+    expect(mock.bufferSubDataBytes).toBeLessThan(4096);
+
+    renderer.dispose();
+  });
+
+  it('notifies onViewportChange during render() when auto-follow window, channel group, or units change (R4-F15)', () => {
+    const mock = createMockWebGL2(false);
+    const canvas = createMockCanvas(mock.gl);
+    const snapshots: Array<{ viewWindowSec: number; yMin: number; yMax: number }> = [];
+    const renderer = new WaveformRenderer(canvas, {
+      channelGroup: 'loads',
+      units: 'N',
+      onViewportChange: (vp) => {
+        snapshots.push({ viewWindowSec: vp.viewWindowSec, yMin: vp.yMin, yMax: vp.yMax });
+      },
+    });
+
+    const series = new OscilloscopeSeries(500);
+    const batch1 = new Float64Array(150 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    for (let i = 0; i < 150; i += 1) {
+      batch1[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.t] = i * 0.01;
+      batch1[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.loads] = 2000 + i * 2;
+      batch1[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.rh_f_mm] = 28 + Math.sin(i * 0.1) * 3;
+    }
+    series.appendBatch(batch1, 150);
+    renderer.setSeries(series);
+    renderer.resize(640, 200, 1);
+    renderer.render();
+    expect(snapshots.length).toBeGreaterThanOrEqual(1);
+    const first = snapshots[snapshots.length - 1]!;
+    expect(first.viewWindowSec).toBeCloseTo(1.49, 2);
+    expect(first.yMax).toBeGreaterThan(2000);
+
+    // Switch units N -> kg and render -> yMax scales down by ~9.81x and notifies!
+    const countBeforeUnits = snapshots.length;
+    renderer.setUnits('kg');
+    renderer.render();
+    expect(snapshots.length).toBe(countBeforeUnits + 1);
+    expect(snapshots[snapshots.length - 1]!.yMax).toBeLessThan(400);
+
+    // Switch channel group loads -> ride and render -> yMax drops into mm range and notifies!
+    const countBeforeGroup = snapshots.length;
+    renderer.setChannelGroup('ride');
+    renderer.render();
+    expect(snapshots.length).toBe(countBeforeGroup + 1);
+    expect(snapshots[snapshots.length - 1]!.yMax).toBeLessThan(100);
+
+    renderer.dispose();
+  });
+
+  it('handles keyboard navigation with preventDefault + stopPropagation (R4-F16), larger series capacity (R4-F39), and WebGL context loss/dispose (R4-F28)', () => {
+    const mock = createMockWebGL2(false);
+    let loseContextCalls = 0;
+    const origGetExt = mock.gl.getExtension.bind(mock.gl);
+    (mock.gl as unknown as Record<string, unknown>).getExtension = (name: string) => {
+      if (name === 'WEBGL_lose_context') {
+        return { loseContext: () => { loseContextCalls += 1; } };
+      }
+      return origGetExt(name);
+    };
+
+    const listeners = new Map<string, Set<(e: unknown) => void>>();
+    const canvas = {
+      width: 640,
+      height: 200,
+      getContext: (type: string) => (type === 'webgl2' ? mock.gl : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 200 }),
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: (e: unknown) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    } as unknown as HTMLCanvasElement;
+
+    const cursorEvents: Array<{ idx: number | null; src: string }> = [];
+    // Intentionally construct renderer with smaller capacity (64) than series (200) -> R4-F39 guard!
+    const renderer = new WaveformRenderer(canvas, {
+      capacity: 64,
+      channelGroup: 'loads',
+      onCursorChange: (idx, _t, src) => cursorEvents.push({ idx, src }),
+    });
+    const bigSeries = new OscilloscopeSeries(200);
+    const words = new Float64Array(200 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    for (let i = 0; i < 200; i += 1) {
+      words[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.t] = i * 0.01;
+      words[i * OSCILLOSCOPE_SAMPLE_STRIDE + O.loads] = 1500 + i;
+    }
+    bigSeries.appendBatch(words, 200);
+    renderer.setSeries(bigSeries);
+    renderer.resize(640, 200, 1);
+    expect(() => renderer.render()).not.toThrow();
+
+    renderer.attachInteraction(canvas);
+    let prevented = 0;
+    let stopped = 0;
+    const dispatchKey = (key: string, shiftKey = false) => {
+      for (const fn of listeners.get('keydown') ?? []) {
+        fn({
+          key,
+          shiftKey,
+          preventDefault: () => { prevented += 1; },
+          stopPropagation: () => { stopped += 1; },
+        });
+      }
+    };
+    dispatchKey('ArrowLeft', false);
+    dispatchKey('ArrowRight', true);
+    dispatchKey('Home', false);
+    dispatchKey('End', false);
+    dispatchKey('+', false);
+    dispatchKey('-', false);
+    dispatchKey('0', false);
+    dispatchKey('Escape', false);
+    expect(prevented).toBe(8);
+    expect(stopped).toBe(8);
+    expect(cursorEvents[0]).toEqual({ idx: 198, src: 'keyboard' });
+    expect(cursorEvents[cursorEvents.length - 1]).toEqual({ idx: null, src: 'clear' });
+
+    // R4-F28: Context lost & restored
+    let ctxPrevented = false;
+    for (const fn of listeners.get('webglcontextlost') ?? []) {
+      fn({ preventDefault: () => { ctxPrevented = true; } });
+    }
+    expect(ctxPrevented).toBe(true);
+    const drawsBefore = mock.drawInstancedCalls;
+    renderer.render();
+    expect(mock.drawInstancedCalls).toBe(drawsBefore);
+
+    for (const fn of listeners.get('webglcontextrestored') ?? []) {
+      fn({});
+    }
+    expect(mock.drawInstancedCalls).toBeGreaterThan(drawsBefore);
+
+    renderer.dispose();
+    expect(loseContextCalls).toBe(1);
+    let remainingListeners = 0;
+    for (const set of listeners.values()) remainingListeners += set.size;
+    expect(remainingListeners).toBe(0);
+  });
 });
 
 describe('FrictionCirclesRenderer WebGL2 lifecycle & breathing trail ring', () => {
@@ -483,5 +672,94 @@ describe('FrictionCirclesRenderer WebGL2 lifecycle & breathing trail ring', () =
     expect(mock.livePrograms.size).toBe(0);
     expect(mock.liveShaders.size).toBe(0);
     expect(mock.liveQueries.size).toBe(0);
+  });
+
+  it('sanitizes NaN/Infinity samples in updateFromSample & updateFromSeriesIndex (R4-F39) and skips uploads when paused', () => {
+    const mock = createMockWebGL2(false);
+    let loseContextCalls = 0;
+    const origGetExt = mock.gl.getExtension.bind(mock.gl);
+    (mock.gl as unknown as Record<string, unknown>).getExtension = (name: string) => {
+      if (name === 'WEBGL_lose_context') {
+        return { loseContext: () => { loseContextCalls += 1; } };
+      }
+      return origGetExt(name);
+    };
+    const canvas = createMockCanvas(mock.gl);
+    const renderer = new FrictionCirclesRenderer(canvas);
+    renderer.resize(260, 220, 1);
+
+    const badSeries = new OscilloscopeSeries(10);
+    const words = new Float64Array(1 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    words.fill(Number.NaN);
+    badSeries.appendBatch(words, 1);
+
+    renderer.updateFromSeriesIndex(badSeries, 0, { rebuildTrail: true });
+    renderer.render();
+    const snap1 = renderer.getStateSnapshot();
+    for (const corner of snap1.corners) {
+      expect(Number.isFinite(corner.usage)).toBe(true);
+      expect(Number.isFinite(corner.fx)).toBe(true);
+      expect(Number.isFinite(corner.fy)).toBe(true);
+      expect(Number.isFinite(corner.fMax)).toBe(true);
+    }
+
+    // Repeated render() while unchanged does not increment uploadCount
+    const uploadsBefore = renderer.getPerfStats().uploadCount;
+    renderer.render();
+    renderer.render();
+    expect(renderer.getPerfStats().uploadCount).toBe(uploadsBefore);
+
+    // updateFromSample with NaN fields also yields finite state
+    renderer.updateFromSample({
+      index: 0,
+      tRel: 0,
+      sampleSeq: 1,
+      t: Number.NaN,
+      stepCount: 0,
+      segment: 0,
+      flags: 0,
+      bottomed: false,
+      lifted: false,
+      excitationActive: false,
+      lockWheel: null,
+      heaveMm: 0,
+      pitchDeg: 0,
+      rollDeg: 0,
+      rhF: 25,
+      rhR: 40,
+      posX: 0,
+      posZ: 0,
+      loads: [Number.NaN, Number.POSITIVE_INFINITY, 0, 1000],
+      roadMm: [0, 0, 0, 0],
+      travelMm: [0, 0, 0, 0],
+      remGapMm: [10, 10, 10, 10],
+      springF: [0, 0, 0, 0],
+      damperF: [0, 0, 0, 0],
+      arbF: [0, 0, 0, 0],
+      bumpF: [0, 0, 0, 0],
+      speedKph: Number.NaN,
+      wheelKph: [Number.NaN, 0, 0, 0],
+      accelLongG: 0,
+      accelLatG: 0,
+      yawRateDeg: 0,
+      understeerDeg: 0,
+      steerDeg: 0,
+      downforceN: 0,
+      dragN: 0,
+      tireFx: [Number.NaN, 100, 0, 0],
+      tireFy: [Number.NaN, 200, 0, 0],
+      tireFmax: [Number.NaN, Number.NEGATIVE_INFINITY, 2000, 2000],
+      tireUsage: [Number.NaN, Number.POSITIVE_INFINITY, 0.2, 0.3],
+    });
+    const snap2 = renderer.getStateSnapshot();
+    for (const corner of snap2.corners) {
+      expect(Number.isFinite(corner.usage)).toBe(true);
+      expect(Number.isFinite(corner.fx)).toBe(true);
+      expect(Number.isFinite(corner.fy)).toBe(true);
+      expect(Number.isFinite(corner.fMax)).toBe(true);
+    }
+
+    renderer.dispose();
+    expect(loseContextCalls).toBe(1);
   });
 });

@@ -2,9 +2,12 @@ import { readFileSync } from 'node:fs';
 import { MessageChannel } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import {
+  FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
   PhysicsWorkerClient, TELEMETRY_SAMPLE_OFFSETS, detectReplayContainerFormat,
-  type WorkerEndpoint,
+  type PhysicsWorkerClient as PhysicsWorkerClientType,
+  type ReplaySeriesData, type ReplaySessionInfo, type WorkerEndpoint,
 } from '@fs01/protocol';
+import { createReplayOscilloscopeController, type ReplayControllerHost } from '../src/replay/controller';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/wasm/adapter';
 import { createWorkbenchStore } from '../src/stores/workbench';
@@ -203,4 +206,185 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       await conn.close();
     }
   }, 30_000);
+
+  it('closes orphaned live-ring openReplay on returnToLive, closes on readReplaySeries error, preserves post-epoch pending seeks, syncs running state, and guards bad imports (R4-F03/F14/F17/F38)', async () => {
+    let activeSession: ReplaySessionInfo | null = null;
+    let runningState = true;
+    let backendRunning = true;
+    const closedSessionIds: string[] = [];
+    const soughtIndices: number[] = [];
+    const toasts: string[] = [];
+
+    let resolveOpenLive!: (info: ReplaySessionInfo) => void;
+    let openLiveCallCount = 0;
+    let failReadSeries = false;
+
+    const makeSession = (id: string, source: 'live-ring' | 'fs01replay', sampleIndex: number): ReplaySessionInfo => ({
+      replaySessionId: id,
+      sessionId: 'mock-session',
+      source,
+      active: true,
+      sampleIndex,
+      sampleCount: 20,
+      segment: 0,
+      t: sampleIndex * 0.01,
+      liveTime: 0.2,
+      stepCount: sampleIndex * 5,
+      inputEventSeq: 0,
+      revisions: { geometryRevision: 1, setupRevision: 1 },
+      physicsConfigHash: 'a'.repeat(64),
+      experimentConfigHash: 'b'.repeat(64),
+    });
+
+    const sampleWords = new Float64Array(20 * 72);
+    for (let i = 0; i < 20; i += 1) {
+      sampleWords[i * 72 + TELEMETRY_SAMPLE_OFFSETS.sample_seq] = i + 1;
+      sampleWords[i * 72 + TELEMETRY_SAMPLE_OFFSETS.t] = i * 0.01;
+      sampleWords[i * 72 + TELEMETRY_SAMPLE_OFFSETS.loads] = 2000 + i * 10;
+    }
+    let pendingDrain: { words: Float64Array; sampleCount: number; reset: boolean; droppedCount: number } | null = {
+      words: sampleWords,
+      sampleCount: 20,
+      reset: false,
+      droppedCount: 0,
+    };
+
+    const mockClient = {
+      isReady: true,
+      get isRunning() { return backendRunning; },
+      drainTelemetrySamples() {
+        const out = pendingDrain;
+        pendingDrain = null;
+        return out;
+      },
+      openReplay(req: { source: 'live-ring' | 'fs01replay'; initialSampleIndex?: number | null }) {
+        if (req.source === 'live-ring') {
+          openLiveCallCount += 1;
+          backendRunning = false;
+          if (openLiveCallCount === 1) {
+            return new Promise<ReplaySessionInfo>((resolve) => {
+              resolveOpenLive = resolve;
+            });
+          }
+          return Promise.resolve(makeSession(`live-${openLiveCallCount}`, 'live-ring', req.initialSampleIndex ?? 0));
+        }
+        backendRunning = false;
+        return Promise.resolve(makeSession('file-1', 'fs01replay', 0));
+      },
+      async seekReplay(sessionId: string, idx: number) {
+        soughtIndices.push(idx);
+        return makeSession(sessionId, 'live-ring', idx);
+      },
+      async closeReplay(sessionId: string) {
+        closedSessionIds.push(sessionId);
+        backendRunning = true;
+      },
+      async readReplaySeries(): Promise<ReplaySeriesData> {
+        if (failReadSeries) {
+          throw new Error('injected readReplaySeries failure');
+        }
+        return {
+          replaySessionId: 'file-1',
+          source: 'fs01replay',
+          sampleCount: 20,
+          stepHz: 500,
+          sampleHz: 100,
+          stride: 72,
+          physicsConfigHash: 'a'.repeat(64),
+          experimentConfigHash: 'b'.repeat(64),
+          initialInput: { steerDeg: 0, steerHold: false, throttle: 0, brake: 0, excitationLoop: false, excitation: null },
+          inputEvents: [],
+          words: sampleWords.buffer.slice(0),
+          summary: null,
+        };
+      },
+    } as unknown as PhysicsWorkerClientType;
+
+    const host: ReplayControllerHost = {
+      getClient: () => mockClient,
+      getUnits: () => 'N',
+      getSetupLabel: () => 'Test',
+      getReplaySession: () => activeSession,
+      setReplaySession: (info) => { activeSession = info; },
+      getRunning: () => runningState,
+      setRunning: (r) => { runningState = r; },
+      pullLatestFrame: () => true,
+      showToast: (m) => { toasts.push(m); },
+    };
+
+    const ctrl = createReplayOscilloscopeController(host);
+    ctrl.drainFromBackend();
+    expect(ctrl.sampleCount()).toBe(20);
+
+    // 1. [R4-F03 ① + R4-F14] openReplay in-flight when returnToLive() bumps seekEpoch:
+    //    openReplay must immediately closeReplay(session.replaySessionId) and restore running=true!
+    ctrl.scrubToIndex(5, true);
+    expect(runningState).toBe(false);
+    const returnPromise = ctrl.returnToLive();
+    resolveOpenLive(makeSession('orphan-live-1', 'live-ring', 5));
+    await returnPromise;
+    expect(closedSessionIds).toContain('orphan-live-1');
+    expect(activeSession).toBeNull();
+    expect(runningState).toBe(true);
+
+    // 2. [R4-F03 ③] Queueing a new scrub while previous seek loop is tearing down after epoch bump
+    //    must NOT silently drop pendingSeekIndex!
+    let resolveSlowSeek!: (info: ReplaySessionInfo) => void;
+    const origOpen = mockClient.openReplay.bind(mockClient);
+    (mockClient as unknown as { openReplay: typeof origOpen }).openReplay = (req) => {
+      if (req.source === 'live-ring' && openLiveCallCount === 1) {
+        openLiveCallCount += 1;
+        return new Promise<ReplaySessionInfo>((r) => { resolveSlowSeek = r; });
+      }
+      return origOpen(req);
+    };
+    ctrl.scrubToIndex(3, true);
+    const ret2 = ctrl.returnToLive();
+    // Queue a fresh scrub AFTER seekEpoch bumped while seekInFlight is still true!
+    ctrl.scrubToIndex(11, true);
+    resolveSlowSeek(makeSession('orphan-live-2', 'live-ring', 3));
+    await ret2;
+    const getActiveSession = (): ReplaySessionInfo | null => activeSession;
+    await waitUntil(() => getActiveSession()?.sampleIndex === 11);
+    expect(closedSessionIds).toContain('orphan-live-2');
+    expect(getActiveSession()?.sampleIndex).toBe(11);
+    await ctrl.returnToLive();
+    expect(runningState).toBe(true);
+
+    // 3. [R4-F03 ②] importReplayFile closes newly opened session if readReplaySeries throws!
+    failReadSeries = true;
+    const rawHeader = new Uint8Array(16);
+    rawHeader.set([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35]); // FS01RPL5
+    await expect(ctrl.importReplayFile(rawHeader)).rejects.toThrow('injected readReplaySeries failure');
+    expect(closedSessionIds).toContain('file-1');
+    expect(activeSession).toBeNull();
+    expect(ctrl.sourceMode()).toBe('live');
+
+    // 4. [R4-F38] Oversized (>64 MiB) & unknown-header files are rejected BEFORE closing an active session!
+    failReadSeries = false;
+    ctrl.scrubToIndex(7, true);
+    await waitUntil(() => activeSession !== null);
+    const sessionBeforeBadImport = activeSession;
+    const closedBeforeBadImport = closedSessionIds.length;
+    const fakeHugeFile = { size: FS01_REPLAY_MAX_UNCOMPRESSED_BYTES + 1, arrayBuffer: async () => new ArrayBuffer(0) } as unknown as File;
+    await expect(ctrl.importReplayFile(fakeHugeFile)).rejects.toThrow('E_REPLAY_INCOMPATIBLE');
+    await expect(ctrl.importReplayFile(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]))).rejects.toThrow('E_REPLAY_INCOMPATIBLE');
+    expect(activeSession).toBe(sessionBeforeBadImport);
+    expect(closedSessionIds.length).toBe(closedBeforeBadImport);
+    await ctrl.returnToLive();
+
+    // 5. [R4-F17] clearCursor() and drainFromBackend(reset=true) clear pinned cursorIndex!
+    ctrl.syncCursorFromWorkbench(null);
+    expect(ctrl.cursorIndex()).toBe(19);
+    ctrl.clearCursor();
+    expect(ctrl.cursorIndex()).toBeNull();
+
+    ctrl.syncCursorFromWorkbench(null);
+    expect(ctrl.cursorIndex()).toBe(19);
+    pendingDrain = { words: sampleWords.subarray(0, 72), sampleCount: 1, reset: true, droppedCount: 0 };
+    ctrl.drainFromBackend();
+    expect(ctrl.cursorIndex()).toBeNull();
+
+    ctrl.dispose();
+  });
 });

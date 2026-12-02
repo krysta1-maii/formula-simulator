@@ -1,6 +1,8 @@
 import { batch, createSignal } from 'solid-js';
 import {
+  FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
   TELEMETRY_SAMPLE_OFFSETS,
+  detectReplayContainerFormat,
   type LoadUnit, type PhysicsWorkerClient, type ReplayCompression, type ReplayExportFormat,
   type ReplayExportResult, type ReplaySeriesData, type ReplaySessionInfo,
 } from '@fs01/protocol';
@@ -27,6 +29,7 @@ export interface ReplayControllerHost {
   getSetupLabel(): string;
   getReplaySession(): ReplaySessionInfo | null;
   setReplaySession(info: ReplaySessionInfo | null): void;
+  getRunning?(): boolean;
   setRunning(running: boolean): void;
   pullLatestFrame(forceSync?: boolean): boolean;
   showToast(message: string, durationMs?: number): void;
@@ -39,6 +42,13 @@ export interface ReplayImportResult {
 
 const SUMMARY_REFRESH_INTERVAL_MS = 160;
 const FRICTION_SNAPSHOT_INTERVAL_MS = 80;
+const DEFAULT_FRICTION_REF_PEAK_N = 4500;
+
+function readClientRunning(client: PhysicsWorkerClient | null): boolean | null {
+  if (!client) return null;
+  const maybe = (client as unknown as { isRunning?: unknown }).isRunning;
+  return typeof maybe === 'boolean' ? maybe : null;
+}
 
 export function createReplayOscilloscopeController(host: ReplayControllerHost) {
   const liveSeries = new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY);
@@ -71,8 +81,13 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 
   // Coalesced latest-request-wins seek state for 60+ Hz drag scrubbing.
   let seekInFlight = false;
+  let inFlightSeekPromise: Promise<void> | null = null;
   let pendingSeekIndex: number | null = null;
   let seekEpoch = 0;
+  let scrubSeq = 0;
+  let ioInFlight = false;
+  let runningBeforeReplay: boolean | null = null;
+  let adaptiveFrictionRefPeakN = DEFAULT_FRICTION_REF_PEAK_N;
 
   // Throttle heavy KPI / HUD snapshot recalculation while streaming live.
   let lastSummaryMs = 0;
@@ -123,18 +138,47 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     setCursorReadout(readout);
   }
 
+  function updateAdaptiveFrictionRef(series: OscilloscopeSeries, index: number, reset = false): void {
+    if (reset) {
+      adaptiveFrictionRefPeakN = DEFAULT_FRICTION_REF_PEAK_N;
+    }
+    if (series.count > 0 && index >= 0 && index < series.count) {
+      let maxCornerFmax = 0;
+      const cap = series.capacity;
+      const slot = (series.head + index) % cap;
+      const base = slot * OSCILLOSCOPE_SAMPLE_STRIDE + TELEMETRY_SAMPLE_OFFSETS.tire_fmax;
+      const words = series.words;
+      for (let c = 0; c < 4; c += 1) {
+        const f = words[base + c]!;
+        if (Number.isFinite(f) && f > maxCornerFmax) maxCornerFmax = f;
+      }
+      if (maxCornerFmax > adaptiveFrictionRefPeakN * 0.92) {
+        adaptiveFrictionRefPeakN = Math.max(
+          DEFAULT_FRICTION_REF_PEAK_N,
+          Math.ceil((maxCornerFmax * 1.15) / 500) * 500,
+        );
+      }
+    }
+    frictionRenderer?.setReferencePeakN(adaptiveFrictionRefPeakN);
+  }
+
   function syncFrictionFromSeriesIndex(index: number, rebuildTrail: boolean): void {
     if (!frictionRenderer) return;
     const series = activeSeries();
     if (series.count === 0) return;
     const clamped = Math.max(0, Math.min(series.count - 1, index));
-    frictionRenderer.updateFromSeriesIndex(series, clamped, { rebuildTrail });
+    updateAdaptiveFrictionRef(series, clamped, false);
+    frictionRenderer.updateFromSeriesIndex(series, clamped, {
+      rebuildTrail,
+      referencePeakN: adaptiveFrictionRefPeakN,
+    });
     setFrictionState(frictionRenderer.getStateSnapshot());
   }
 
   function bindSeriesToWaveform(): void {
     if (!waveformRenderer) return;
     waveformRenderer.setSeries(activeSeries(), effectiveBaselineSeries());
+    waveformRenderer.render();
     setViewport(waveformRenderer.getViewportSnapshot());
   }
 
@@ -144,6 +188,26 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setSampleCount(series.count);
       setDurationSec(series.durationSec);
     });
+  }
+
+  /**
+   * Clears the pinned oscilloscope cursor and resumes live friction-circle / readout tracking.
+   * Called when playback resumes or simulation resets (R4-F17).
+   */
+  function clearCursor(): void {
+    batch(() => {
+      setCursorIndexSignal(null);
+      setCursorTimeSec(null);
+    });
+    waveformRenderer?.setCursorIndex(null, false);
+    const series = activeSeries();
+    if (series.count > 0) {
+      syncFrictionFromSeriesIndex(series.count - 1, true);
+      refreshCursorReadout(hoverIndex() ?? series.count - 1);
+    } else {
+      frictionRenderer?.clearTrails();
+      setCursorReadout(null);
+    }
   }
 
   /**
@@ -164,14 +228,25 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     if (sourceMode() === 'live') {
       syncSeriesStats();
       if (batchData.reset) {
+        batch(() => {
+          setCursorIndexSignal(null);
+          setCursorTimeSec(null);
+        });
+        adaptiveFrictionRefPeakN = DEFAULT_FRICTION_REF_PEAK_N;
+        frictionRenderer?.setReferencePeakN(adaptiveFrictionRefPeakN);
         frictionRenderer?.clearTrails();
+        waveformRenderer?.setCursorIndex(null, false);
         waveformRenderer?.resetView();
       }
       if (frictionRenderer && liveSeries.count > 0 && cursorIndex() === null) {
         // Push newly arrived samples into the 2x2 breathing friction circle trail cleanly.
         const startIdx = Math.max(0, liveSeries.count - Math.min(batchData.sampleCount, 60));
         for (let i = startIdx; i < liveSeries.count; i += 1) {
-          frictionRenderer.updateFromSeriesIndex(liveSeries, i, { rebuildTrail: false });
+          updateAdaptiveFrictionRef(liveSeries, i, false);
+          frictionRenderer.updateFromSeriesIndex(liveSeries, i, {
+            rebuildTrail: false,
+            referencePeakN: adaptiveFrictionRefPeakN,
+          });
         }
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
         if (now - lastFrictionSnapshotMs >= FRICTION_SNAPSHOT_INTERVAL_MS) {
@@ -189,13 +264,16 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 
   /**
    * Latest-request-wins coalesced Worker seek for 60+ Hz bidirectional cursor scrubbing.
+   * Guarantees zero orphan replay sessions when superseded by returnToLive / importReplayFile (R4-F03).
    */
   function scheduleWorkerSeek(targetIndex: number): void {
+    scrubSeq += 1;
     pendingSeekIndex = targetIndex;
     if (seekInFlight) return;
     const myEpoch = seekEpoch;
     seekInFlight = true;
-    void (async () => {
+    let task: Promise<void> | null = null;
+    task = (async () => {
       try {
         while (pendingSeekIndex !== null && !disposed && myEpoch === seekEpoch) {
           const nextIdx = pendingSeekIndex;
@@ -205,14 +283,42 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 
           let session = host.getReplaySession();
           if (!session) {
+            if (runningBeforeReplay === null) {
+              runningBeforeReplay = readClientRunning(client) ?? host.getRunning?.() ?? false;
+            }
             // Open isolated live-ring replay directly at the scrubbed sample index.
             host.setRunning(false);
-            session = await client.openReplay({
+            const openedSession = await client.openReplay({
               source: 'live-ring',
               initialSampleIndex: nextIdx,
             });
-            if (disposed || myEpoch !== seekEpoch) break;
-            host.setReplaySession(session);
+            if (disposed || myEpoch !== seekEpoch) {
+              // R4-F03: Never orphan an opened Worker replay session on epoch invalidation.
+              await client.closeReplay(openedSession.replaySessionId).catch(() => undefined);
+              if (!disposed) {
+                const restoredRunning = readClientRunning(client) ?? runningBeforeReplay ?? false;
+                runningBeforeReplay = null;
+                host.setRunning(restoredRunning);
+                host.pullLatestFrame(true);
+              }
+              break;
+            }
+            session = openedSession;
+            host.setReplaySession(openedSession);
+            // R4-F38: Drain any 1-3 frames emitted right before Worker paused into replay.
+            drainFromBackend();
+            const syncedIdx = liveSeries.count > 0
+              ? Math.max(0, Math.min(liveSeries.count - 1, openedSession.sampleIndex))
+              : openedSession.sampleIndex;
+            if (sourceMode() === 'live' && pendingSeekIndex === null) {
+              batch(() => {
+                setCursorIndexSignal(syncedIdx);
+                setCursorTimeSec(openedSession.t);
+              });
+              waveformRenderer?.setCursorIndex(syncedIdx, true);
+              refreshCursorReadout(syncedIdx);
+              syncFrictionFromSeriesIndex(syncedIdx, true);
+            }
             host.pullLatestFrame(true);
             continue;
           }
@@ -230,8 +336,18 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
         }
       } finally {
         seekInFlight = false;
+        if (inFlightSeekPromise === task) {
+          inFlightSeekPromise = null;
+        }
+        // R4-F03: Never silently drop a pending seek queued after an epoch change.
+        if (pendingSeekIndex !== null && !disposed) {
+          const restartIdx = pendingSeekIndex;
+          pendingSeekIndex = null;
+          scheduleWorkerSeek(restartIdx);
+        }
       }
     })();
+    inFlightSeekPromise = task;
   }
 
   /** Moves cursor programmatically or from user drag and triggers coalesced 3D pose scrub. */
@@ -283,14 +399,28 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 
   /** Exits replay/file inspection and returns cleanly to live streaming with zero pollution. */
   async function returnToLive(): Promise<void> {
+    const scrubSeqAtStart = scrubSeq;
     seekEpoch += 1;
     pendingSeekIndex = null;
+    if (inFlightSeekPromise) {
+      await inFlightSeekPromise.catch(() => undefined);
+    }
+    if (disposed || scrubSeq !== scrubSeqAtStart) {
+      return;
+    }
     const client = host.getClient();
     const session = host.getReplaySession();
     if (session && client && client.isReady) {
       await client.closeReplay(session.replaySessionId);
       host.setReplaySession(null);
+      const restoredRunning = readClientRunning(client) ?? runningBeforeReplay ?? false;
+      runningBeforeReplay = null;
+      host.setRunning(restoredRunning);
       host.pullLatestFrame(true);
+    } else if (runningBeforeReplay !== null) {
+      const restoredRunning = readClientRunning(client) ?? runningBeforeReplay;
+      runningBeforeReplay = null;
+      host.setRunning(restoredRunning);
     }
     batch(() => {
       setSourceMode('live');
@@ -299,11 +429,13 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setCursorTimeSec(null);
       setHoverIndex(null);
     });
+    adaptiveFrictionRefPeakN = DEFAULT_FRICTION_REF_PEAK_N;
+    frictionRenderer?.setReferencePeakN(adaptiveFrictionRefPeakN);
     lastSummaryVersion = -1;
     syncSeriesStats();
-    bindSeriesToWaveform();
     waveformRenderer?.setCursorIndex(null, false);
     waveformRenderer?.resetView();
+    bindSeriesToWaveform();
     if (liveSeries.count > 0) {
       syncFrictionFromSeriesIndex(liveSeries.count - 1, true);
       refreshCursorReadout(liveSeries.count - 1);
@@ -362,32 +494,47 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 
   function setChannelGroup(group: OscilloscopeChannelGroupId): void {
     setChannelGroupSignal(group);
-    waveformRenderer?.setChannelGroup(group);
-    if (waveformRenderer) setViewport(waveformRenderer.getViewportSnapshot());
+    if (waveformRenderer) {
+      waveformRenderer.setChannelGroup(group);
+      waveformRenderer.render();
+      setViewport(waveformRenderer.getViewportSnapshot());
+    }
     refreshCursorReadout();
   }
 
   function syncUnits(units: LoadUnit): void {
     if (units === lastSyncedUnits) return;
     lastSyncedUnits = units;
-    waveformRenderer?.setUnits(units);
-    if (waveformRenderer) setViewport(waveformRenderer.getViewportSnapshot());
+    if (waveformRenderer) {
+      waveformRenderer.setUnits(units);
+      waveformRenderer.render();
+      setViewport(waveformRenderer.getViewportSnapshot());
+    }
     refreshCursorReadout();
   }
 
   function zoomIn(): void {
     waveformRenderer?.zoomIn();
-    if (waveformRenderer) setViewport(waveformRenderer.getViewportSnapshot());
+    if (waveformRenderer) {
+      waveformRenderer.render();
+      setViewport(waveformRenderer.getViewportSnapshot());
+    }
   }
 
   function zoomOut(): void {
     waveformRenderer?.zoomOut();
-    if (waveformRenderer) setViewport(waveformRenderer.getViewportSnapshot());
+    if (waveformRenderer) {
+      waveformRenderer.render();
+      setViewport(waveformRenderer.getViewportSnapshot());
+    }
   }
 
   function resetView(): void {
     waveformRenderer?.resetView();
-    if (waveformRenderer) setViewport(waveformRenderer.getViewportSnapshot());
+    if (waveformRenderer) {
+      waveformRenderer.render();
+      setViewport(waveformRenderer.getViewportSnapshot());
+    }
   }
 
   /**
@@ -402,6 +549,10 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     if (!client || !client.isReady) {
       throw new Error('物理引擎尚未就绪');
     }
+    if (ioInFlight) {
+      throw new Error('回放导入/导出正在进行中，请稍候');
+    }
+    ioInFlight = true;
     setBusyIo(true);
     try {
       const session = host.getReplaySession();
@@ -430,12 +581,15 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       host.showToast(`已导出 ${result.suggestedFileName}（${result.sampleCount} 帧 · ${kb} KiB）`);
       return result;
     } finally {
+      ioInFlight = false;
       setBusyIo(false);
     }
   }
 
   /**
    * Worker-async `.fs01replay` (raw or gzip) import with zero live simulation pollution (R4-G07).
+   * Pre-validates size (<= 64 MiB) & magic header before closing any active replay session,
+   * and closes any newly opened session if readReplaySeries fails (R4-F03 / R4-F38).
    */
   async function importReplayFile(
     input: File | ArrayBuffer | Uint8Array,
@@ -445,17 +599,29 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     if (!client || !client.isReady) {
       throw new Error('物理引擎尚未就绪');
     }
-    setBusyIo(true);
-    seekEpoch += 1;
-    pendingSeekIndex = null;
-    try {
-      // Close any existing replay session cleanly before opening the external file.
-      const prevSession = host.getReplaySession();
-      if (prevSession) {
-        await client.closeReplay(prevSession.replaySessionId);
-        host.setReplaySession(null);
-      }
+    if (ioInFlight) {
+      throw new Error('回放导入/导出正在进行中，请稍候');
+    }
 
+    // R4-F38: Pre-check file/buffer size against 64 MiB limit BEFORE reading into memory or touching existing session.
+    const declaredBytes = input instanceof ArrayBuffer
+      ? input.byteLength
+      : input instanceof Uint8Array
+        ? input.byteLength
+        : input.size;
+    if (!Number.isFinite(declaredBytes) || declaredBytes <= 0) {
+      throw new Error('回放文件为空，无法导入');
+    }
+    if (declaredBytes > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+      const limitMiB = Math.round(FS01_REPLAY_MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
+      throw new Error(`E_REPLAY_INCOMPATIBLE: 回放文件超过 ${limitMiB} MiB 上限`);
+    }
+
+    ioInFlight = true;
+    setBusyIo(true);
+    let closedPrevSession = false;
+    try {
+      // Read bytes and verify container magic header BEFORE invalidating any existing session.
       let transferBuffer: ArrayBuffer;
       if (input instanceof ArrayBuffer) {
         transferBuffer = input.slice(0);
@@ -466,17 +632,51 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       } else {
         transferBuffer = await input.arrayBuffer();
       }
+      if (transferBuffer.byteLength === 0 || transferBuffer.byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+        throw new Error('E_REPLAY_INCOMPATIBLE: 回放文件大小不合法');
+      }
+      const containerFormat = detectReplayContainerFormat(new Uint8Array(transferBuffer, 0, Math.min(8, transferBuffer.byteLength)));
+      if (containerFormat === 'unknown') {
+        throw new Error('E_REPLAY_INCOMPATIBLE: 非法 .fs01replay 文件头（需为 FS01RPL5 或 gzip 封装）');
+      }
 
+      // Cancel any in-flight live-ring seek and wait for it to close any orphan session.
+      seekEpoch += 1;
+      pendingSeekIndex = null;
+      if (inFlightSeekPromise) {
+        await inFlightSeekPromise.catch(() => undefined);
+      }
+
+      // Close any existing replay session cleanly before opening the external file.
+      const prevSession = host.getReplaySession();
+      if (prevSession) {
+        await client.closeReplay(prevSession.replaySessionId);
+        host.setReplaySession(null);
+        closedPrevSession = true;
+      }
+
+      if (runningBeforeReplay === null) {
+        runningBeforeReplay = readClientRunning(client) ?? host.getRunning?.() ?? false;
+      }
       host.setRunning(false);
+
       const session = await client.openReplay({
         source: 'fs01replay',
         data: transferBuffer,
         expectedPhysicsConfigHash: expected?.physicsConfigHash ?? null,
         expectedExperimentConfigHash: expected?.experimentConfigHash ?? null,
       });
-      const seriesData = await client.readReplaySeries(session.replaySessionId);
-      const packedWords = new Float64Array(seriesData.words);
-      fileSeries.loadSeries(packedWords, seriesData.sampleCount);
+
+      let seriesData: ReplaySeriesData;
+      try {
+        seriesData = await client.readReplaySeries(session.replaySessionId);
+        const packedWords = new Float64Array(seriesData.words);
+        fileSeries.loadSeries(packedWords, seriesData.sampleCount);
+      } catch (readErr) {
+        // R4-F03: Never leave an opened external replay session orphaned on read/load failure.
+        await client.closeReplay(session.replaySessionId).catch(() => undefined);
+        throw readErr;
+      }
 
       const { words: _discardWords, ...meta } = seriesData;
       host.setReplaySession(session);
@@ -489,18 +689,57 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
         setCursorTimeSec(session.t);
         setHoverIndex(null);
       });
+      adaptiveFrictionRefPeakN = DEFAULT_FRICTION_REF_PEAK_N;
+      frictionRenderer?.setReferencePeakN(adaptiveFrictionRefPeakN);
       lastSummaryVersion = -1;
       syncSeriesStats();
-      bindSeriesToWaveform();
       waveformRenderer?.resetView();
       waveformRenderer?.setCursorIndex(session.sampleIndex, true);
+      bindSeriesToWaveform();
       syncFrictionFromSeriesIndex(session.sampleIndex, true);
       refreshCursorReadout(session.sampleIndex);
       recomputeSummary(true);
 
       host.showToast(`已载入回放文件（${seriesData.sampleCount} 帧 · ${(seriesData.sampleCount / 100).toFixed(2)} s）`);
       return { session, series: seriesData };
+    } catch (err) {
+      // R4-F38: If we already closed a prior session and the new import failed, revert UI cleanly to live (no split-brain).
+      if (closedPrevSession || host.getReplaySession() === null) {
+        const restoredRunning = readClientRunning(client) ?? runningBeforeReplay ?? false;
+        if (closedPrevSession) {
+          runningBeforeReplay = null;
+          host.setRunning(restoredRunning);
+          host.pullLatestFrame(true);
+        } else if (runningBeforeReplay !== null && sourceMode() === 'live') {
+          runningBeforeReplay = null;
+          host.setRunning(restoredRunning);
+        }
+        if (sourceMode() === 'file' && host.getReplaySession() === null) {
+          batch(() => {
+            setSourceMode('live');
+            setFileSeriesMeta(null);
+            setCursorIndexSignal(null);
+            setCursorTimeSec(null);
+            setHoverIndex(null);
+          });
+          lastSummaryVersion = -1;
+          syncSeriesStats();
+          waveformRenderer?.setCursorIndex(null, false);
+          waveformRenderer?.resetView();
+          bindSeriesToWaveform();
+          if (liveSeries.count > 0) {
+            syncFrictionFromSeriesIndex(liveSeries.count - 1, true);
+            refreshCursorReadout(liveSeries.count - 1);
+          } else {
+            frictionRenderer?.clearTrails();
+            setCursorReadout(null);
+          }
+          recomputeSummary(true);
+        }
+      }
+      throw err;
     } finally {
+      ioInFlight = false;
       setBusyIo(false);
     }
   }
@@ -514,9 +753,12 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       units: host.getUnits(),
       onCursorChange: (idx: number | null, _timeSec: number | null, source: CursorChangeSource) => {
         if (idx === null) {
-          setCursorIndexSignal(null);
-          setCursorTimeSec(null);
-          refreshCursorReadout();
+          // R4-F38: Double-click / Escape clear exits active replay session cleanly.
+          if (source === 'clear' && (host.getReplaySession() !== null || sourceMode() === 'file')) {
+            void returnToLive();
+            return;
+          }
+          clearCursor();
           return;
         }
         const syncWorker = source === 'pointer' || source === 'drag' || source === 'keyboard';
@@ -577,9 +819,14 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     renderer.resize(Math.max(120, Math.round(rect.width || 220)), Math.max(120, Math.round(rect.height || 180)), dpr);
     const series = activeSeries();
+    renderer.setReferencePeakN(adaptiveFrictionRefPeakN);
     if (series.count > 0) {
       const idx = cursorIndex() ?? (series.count - 1);
-      renderer.updateFromSeriesIndex(series, idx, { rebuildTrail: true });
+      updateAdaptiveFrictionRef(series, idx, false);
+      renderer.updateFromSeriesIndex(series, idx, {
+        rebuildTrail: true,
+        referencePeakN: adaptiveFrictionRefPeakN,
+      });
     }
     renderer.render();
     setFrictionState(renderer.getStateSnapshot());
@@ -771,6 +1018,7 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     zoomOut,
     resetView,
     scrubToIndex,
+    clearCursor,
     syncCursorFromWorkbench,
     returnToLive,
     pinBaselineA,

@@ -325,11 +325,11 @@ describe('SweepWorkerPool with explicit mock adapters (no browser/WASM performan
     await pool.dispose();
   });
 
-  it('cancels new dispatch, aborts tasks, and commits only running cell boundaries', async () => {
+  it('cancels new dispatch, aborts tasks, waits for executeRun cleanup, and allows immediate rerun without E_BUSY (R4-F20)', async () => {
     const clients = [new MockClient(), new MockClient()];
     const gates = [deferred(), deferred()];
     const adapter = new MockSweepAdapter(async (task, emit) => {
-      if (task.cellIndex < 2) await gates[task.cellIndex]!.promise;
+      if (task.request.runId === 'cancel-run' && task.cellIndex < 2) await gates[task.cellIndex]!.promise;
       emit(defaultCell(task));
     });
     const pool = new SweepWorkerPool(clients, adapter);
@@ -337,15 +337,24 @@ describe('SweepWorkerPool with explicit mock adapters (no browser/WASM performan
     const running = pool.startSweep(request('cancel-run'), sink);
     await waitFor(() => adapter.started.length === 2);
 
-    await pool.cancelSweep('cancel-run');
+    let cancelResolved = false;
+    const cancel1 = pool.cancelSweep('cancel-run').then(() => { cancelResolved = true; });
+    await waitFor(() => clients.flatMap((client) => client.cancellations).length === 2);
     expect(adapter.started).toEqual([0, 1]);
     expect(clients.flatMap((client) => client.cancellations)).toEqual(['cancel-run', 'cancel-run']);
     expect(adapter.tasks.every((task) => task.signal.aborted)).toBe(true);
-    await pool.cancelSweep('cancel-run');
+    // R4-F20: cancelSweep must NOT resolve until executeRun finally clears this.active!
+    expect(cancelResolved).toBe(false);
+
+    const cancel2 = pool.cancelSweep('cancel-run');
     expect(clients[0]!.cancellations).toHaveLength(1);
 
     gates[1]!.resolve();
     gates[0]!.resolve();
+    await Promise.all([cancel1, cancel2]);
+    expect(cancelResolved).toBe(true);
+    expect(pool.activeRunId).toBeNull();
+
     const result = await running;
     expect(result.status).toBe('cancelled');
     expect(result.completedCount).toBe(2);
@@ -353,6 +362,11 @@ describe('SweepWorkerPool with explicit mock adapters (no browser/WASM performan
     expect([...result.cellStatus.slice(0, 4)]).toEqual([0, 0, 3, 3]);
     expect(sink.progress.at(-1)?.completedCount).toBe(2);
     expect(pool.getResult('cancel-run')).toBe(result);
+
+    // Immediate rerun right after cancelSweep resolves must NEVER hit E_BUSY!
+    const rerun = await pool.startSweep(request('rerun-after-cancel'));
+    expect(rerun.status).toBe('completed');
+    expect(rerun.completedCount).toBe(256);
     await pool.dispose();
   });
 
@@ -458,5 +472,51 @@ describe('SweepWorkerPool with explicit mock adapters (no browser/WASM performan
     await pool.dispose();
     expect(client.disposeCount).toBe(1);
     await expect(pool.startSweep(request('after-dispose'))).rejects.toMatchObject({ code: 'E_DISPOSED' });
+  });
+
+  it('clears rejected initPromise on init failure and recovers crashed/disposed workers without permanent poisoning (R4-F21)', async () => {
+    let failFirstInit = true;
+    class FlakyInitClient extends MockClient {
+      disposed = false;
+      override async init(options: PhysicsWorkerInit): Promise<BackendReady> {
+        if (failFirstInit) {
+          failFirstInit = false;
+          throw new ProtocolException('E_WASM_INIT', 'transient init error', { fatal: false });
+        }
+        return super.init(options);
+      }
+      override async dispose(): Promise<void> {
+        this.disposed = true;
+        await super.dispose();
+      }
+    }
+
+    const flaky = new FlakyInitClient();
+    const replacements: MockClient[] = [];
+    const pool = new SweepWorkerPool([flaky], new MockSweepAdapter(), {
+      replaceWorkerClient: () => {
+        const next = new MockClient();
+        replacements.push(next);
+        return next;
+      },
+    });
+
+    // 1. Transient init rejection must NOT permanently poison worker.initPromise.
+    await expect(pool.startSweep(request('init-fail-1'))).rejects.toMatchObject({ code: 'E_WASM_INIT' });
+    await pool.releaseResult('init-fail-1');
+    const recovered = await pool.startSweep(request('init-recover-2'));
+    expect(recovered.status).toBe('completed');
+    expect(recovered.completedCount).toBe(256);
+
+    // 2. Simulate worker crash (disposed = true) -> pool flags hasBrokenWorker and auto-replaces via replaceWorkerClient.
+    flaky.disposed = true;
+    expect(pool.hasBrokenWorker).toBe(true);
+    const rebuilt = await pool.startSweep(request('after-crash-3'));
+    expect(rebuilt.status).toBe('completed');
+    expect(rebuilt.completedCount).toBe(256);
+    expect(replacements).toHaveLength(1);
+    expect(pool.hasBrokenWorker).toBe(false);
+
+    await pool.dispose();
   });
 });

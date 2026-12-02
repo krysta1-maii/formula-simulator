@@ -75,35 +75,6 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
     return s.running() ? 'osc-mode-badge is-live' : 'osc-mode-badge is-paused';
   };
 
-  const handleWaveformKeyDown = (e: KeyboardEvent) => {
-    const total = osc.sampleCount();
-    if (total <= 0) return;
-    const cur = osc.cursorIndex() ?? total - 1;
-    const step = e.shiftKey ? 10 : 1;
-    if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      void osc.scrubToIndex(Math.max(0, cur - step), true);
-    } else if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      void osc.scrubToIndex(Math.min(total - 1, cur + step), true);
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      void osc.scrubToIndex(0, true);
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      void osc.scrubToIndex(total - 1, true);
-    } else if (e.key === '+' || e.key === '=') {
-      e.preventDefault();
-      osc.zoomIn();
-    } else if (e.key === '-' || e.key === '_') {
-      e.preventDefault();
-      osc.zoomOut();
-    } else if (e.key === '0') {
-      e.preventDefault();
-      osc.resetView();
-    }
-  };
-
   const handleTabKeyDown = (idx: number, e: KeyboardEvent) => {
     const ids = OSCILLOSCOPE_CHANNEL_GROUP_IDS;
     let next = -1;
@@ -113,6 +84,7 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
     else if (e.key === 'End') next = ids.length - 1;
     if (next >= 0) {
       e.preventDefault();
+      e.stopPropagation();
       const targetId = ids[next]!;
       osc.setChannelGroup(targetId);
       const btn = document.querySelector(`[data-osc-channel="${targetId}"]`) as HTMLButtonElement | null;
@@ -361,11 +333,10 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
               class="osc-waveform-canvas"
               tabIndex={0}
               role="slider"
-              aria-label="100 Hz 时域示波波形，支持滚轮缩放、拖拽平移与点击游标定格 3D 姿态"
+              aria-label="100 Hz 时域示波波形，支持滚轮缩放、中键或 Shift+左键拖动平移与点击游标定格 3D 姿态"
               aria-valuemin={0}
               aria-valuemax={Math.max(0, osc.sampleCount() - 1)}
               aria-valuenow={osc.cursorIndex() ?? Math.max(0, osc.sampleCount() - 1)}
-              onKeyDown={handleWaveformKeyDown}
             />
 
             {/* Lightweight pointer-events-none axis ticks (updated only on viewport change) */}
@@ -403,12 +374,12 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
             </Show>
           </div>
 
-          <div class="osc-cursor-readout" id="oscCursorReadout" role="status" aria-live="polite">
+          <div class="osc-cursor-readout" id="oscCursorReadout" aria-label="当前游标采样读数">
             <Show
               when={osc.cursorReadout()}
               fallback={
                 <span class="osc-cursor-hint">
-                  滚轮缩放 · 右键/Shift拖动平移 · 点击或拖动波形定格 3D 姿态（方向键逐帧）
+                  滚轮缩放 · 中键/Shift+左键拖动平移 · 点击或拖动波形定格 3D 姿态（方向键逐帧）
                 </span>
               }
             >
@@ -464,7 +435,10 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
                 {(cornerKey, idx) => {
                   const corner = () => osc.frictionState()?.corners[idx()];
                   const stateCode = () => corner()?.state ?? 'NORMAL';
-                  const usagePct = () => Math.round(Math.min(1, Math.max(0, corner()?.usage ?? 0)) * 100);
+                  const usagePct = () => {
+                    const u = corner()?.usage ?? 0;
+                    return Number.isFinite(u) ? Math.round(Math.min(1, Math.max(0, u)) * 100) : 0;
+                  };
                   return (
                     <div class="osc-fric-cell-label" data-friction-corner={cornerKey}>
                       <span class="osc-fric-corner">{cornerKey}</span>

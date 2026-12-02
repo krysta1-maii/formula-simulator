@@ -298,7 +298,7 @@ export interface ContourSegment {
 const DEFAULT_PADDING: CarpetPlotPadding = Object.freeze({
   left: 52,
   right: 16,
-  top: 14,
+  top: 24,
   bottom: 34,
 });
 
@@ -386,7 +386,7 @@ const COLORMAP_LUTS: Readonly<Record<CarpetColormapId, Uint8Array>> = Object.fre
   turbo: buildColormapLut(TURBO_STOPS),
 });
 
-function computeColormapCssGradient(colormap: CarpetColormapId, direction = 'to right'): string {
+function computeColormapCssGradient(colormap: CarpetColormapId, direction = 'to top'): string {
   const lut = COLORMAP_LUTS[colormap];
   const stops: string[] = [];
   for (let i = 0; i <= 10; i += 1) {
@@ -399,16 +399,48 @@ function computeColormapCssGradient(colormap: CarpetColormapId, direction = 'to 
   return `linear-gradient(${direction}, ${stops.join(', ')})`;
 }
 
-const CACHED_CSS_GRADIENTS: Readonly<Record<CarpetColormapId, string>> = Object.freeze({
+const CACHED_CSS_GRADIENTS_VERTICAL: Readonly<Record<CarpetColormapId, string>> = Object.freeze({
+  viridis: computeColormapCssGradient('viridis', 'to top'),
+  turbo: computeColormapCssGradient('turbo', 'to top'),
+});
+
+const CACHED_CSS_GRADIENTS_HORIZONTAL: Readonly<Record<CarpetColormapId, string>> = Object.freeze({
   viridis: computeColormapCssGradient('viridis', 'to right'),
   turbo: computeColormapCssGradient('turbo', 'to right'),
 });
 
-export function buildColormapCssGradient(colormap: CarpetColormapId, direction = 'to right'): string {
+export function buildColormapCssGradient(colormap: CarpetColormapId, direction = 'to top'): string {
+  if (direction === 'to top') {
+    return CACHED_CSS_GRADIENTS_VERTICAL[colormap];
+  }
   if (direction === 'to right') {
-    return CACHED_CSS_GRADIENTS[colormap];
+    return CACHED_CSS_GRADIENTS_HORIZONTAL[colormap];
   }
   return computeColormapCssGradient(colormap, direction);
+}
+
+/**
+ * Computes evenly-spaced axis ticks whose normalized plot positions align
+ * strictly with cell centers `(0.5 + t * (n - 1)) / n` (zero ±0.5/n drift vs
+ * heatmap texels, Marching Squares contours, and live-setup crosshair).
+ */
+export function computeGridCenterAxisTicks(
+  min: number,
+  max: number,
+  cellCount: number,
+  divisions = 4,
+): AxisTick[] {
+  const divs = Math.max(1, Math.trunc(divisions));
+  const n = Math.max(2, Math.trunc(cellCount));
+  const ticks: AxisTick[] = [];
+  const span = max - min;
+  for (let i = 0; i <= divs; i += 1) {
+    const t = i / divs;
+    const value = min + span * t;
+    const normPos = (0.5 + t * (n - 1)) / n;
+    ticks.push({ value, normPos });
+  }
+  return ticks;
 }
 
 /**
@@ -818,6 +850,9 @@ export class CarpetPlotRenderer {
   private ctx2d: CanvasRenderingContext2D | null = null;
   private _backend: RendererBackend = 'webgl2';
   private _disposed = false;
+  private contextLost = false;
+  private onContextLostHandler: ((e: Event) => void) | null = null;
+  private onContextRestoredHandler: ((e: Event) => void) | null = null;
 
   // WebGL2 objects
   private heatmapProgram: WebGLProgram | null = null;
@@ -927,10 +962,9 @@ export class CarpetPlotRenderer {
     this.initContext();
   }
 
-  private initContext(): void {
-    let gl: WebGL2RenderingContext | null = null;
+  private getWebGL2Context(): WebGL2RenderingContext | null {
     try {
-      gl = this.canvas.getContext('webgl2', {
+      return this.canvas.getContext('webgl2', {
         alpha: false,
         antialias: true,
         depth: false,
@@ -939,18 +973,94 @@ export class CarpetPlotRenderer {
         preserveDrawingBuffer: false,
       }) as WebGL2RenderingContext | null;
     } catch {
-      gl = null;
+      return null;
     }
+  }
 
+  private attachContextLifecycleListeners(): void {
+    if (typeof this.canvas.addEventListener !== 'function' || this.onContextLostHandler) return;
+    this.onContextLostHandler = (e: Event) => {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      this.contextLost = true;
+      this.resetWebGL2RefsAfterLoss();
+    };
+    this.onContextRestoredHandler = () => {
+      if (this._disposed) return;
+      const gl = this.getWebGL2Context();
+      if (!gl) return;
+      try {
+        this.initWebGL2Resources(gl);
+        this.gl = gl;
+        this._backend = 'webgl2';
+        this.contextLost = false;
+        this.texAllocatedW = 0;
+        this.texAllocatedH = 0;
+        this.dataDirty = true;
+        this.render();
+      } catch {
+        this.cleanupWebGL2(gl);
+        this.gl = null;
+        this.contextLost = true;
+      }
+    };
+    this.canvas.addEventListener('webglcontextlost', this.onContextLostHandler);
+    this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredHandler);
+  }
+
+  private detachContextLifecycleListeners(): void {
+    if (typeof this.canvas.removeEventListener !== 'function') return;
+    if (this.onContextLostHandler) {
+      this.canvas.removeEventListener('webglcontextlost', this.onContextLostHandler);
+      this.onContextLostHandler = null;
+    }
+    if (this.onContextRestoredHandler) {
+      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredHandler);
+      this.onContextRestoredHandler = null;
+    }
+  }
+
+  private resetWebGL2RefsAfterLoss(): void {
+    if (this.gpuTimer) {
+      try {
+        this.gpuTimer.dispose();
+      } catch {
+        // Ignore query deletion errors on lost context
+      }
+      this.gpuTimer = null;
+    }
+    this.colorTex = null;
+    this.maskTex = null;
+    this.contourVbo = null;
+    this.overlayVbo = null;
+    this.emptyVao = null;
+    this.contourVao = null;
+    this.overlayVao = null;
+    this.heatmapProgram = null;
+    this.contourProgram = null;
+    this.overlayProgram = null;
+    this.texAllocatedW = 0;
+    this.texAllocatedH = 0;
+    this.dataDirty = true;
+    this.gl = null;
+  }
+
+  private initContext(): void {
+    const gl = this.getWebGL2Context();
     if (gl) {
       try {
         this.initWebGL2Resources(gl);
         this.gl = gl;
         this._backend = 'webgl2';
+        this.attachContextLifecycleListeners();
         return;
       } catch {
         this.cleanupWebGL2(gl);
-        gl = null;
+        // Canvas is already bound to a WebGL2 context; per HTML spec calling
+        // getContext('2d') on the same canvas returns null and trips 2D probes.
+        this.gl = null;
+        this.ctx2d = null;
+        this._backend = 'canvas2d-fallback';
+        return;
       }
     }
 
@@ -1329,11 +1439,11 @@ export class CarpetPlotRenderer {
       const hit = this.hitTestPoint(lx, ly);
       const prev = this.hoveredCell;
       if (hit) {
-        this.hoveredCell = { ix: hit.ix, iy: hit.iy };
         if (!prev || prev.ix !== hit.ix || prev.iy !== hit.iy) {
+          this.hoveredCell = { ix: hit.ix, iy: hit.iy };
           this.render();
+          this.onHoverChangeCb?.(hit);
         }
-        this.onHoverChangeCb?.(hit);
       } else if (prev !== null) {
         this.hoveredCell = null;
         this.render();
@@ -1598,56 +1708,57 @@ export class CarpetPlotRenderer {
 
   private renderWebGL2(gl: WebGL2RenderingContext, plot: CarpetPlotRect): void {
     this.gpuTimer?.beginFrame();
+    try {
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.disable(gl.SCISSOR_TEST);
+      gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
+      gl.clear(gl.COLOR_BUFFER_BIT);
 
-    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
-    gl.disable(gl.SCISSOR_TEST);
-    gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+      // 1. Heatmap quad
+      gl.useProgram(this.heatmapProgram);
+      gl.bindVertexArray(this.emptyVao);
+      gl.uniform4f(this.hmPlotRectLoc, plot.x, plot.y, plot.width, plot.height);
+      gl.uniform2f(this.hmCanvasSizeLoc, this.cssWidth, this.cssHeight);
+      gl.uniform2f(this.hmGridSizeLoc, this.nx, this.ny);
 
-    // 1. Heatmap quad
-    gl.useProgram(this.heatmapProgram);
-    gl.bindVertexArray(this.emptyVao);
-    gl.uniform4f(this.hmPlotRectLoc, plot.x, plot.y, plot.width, plot.height);
-    gl.uniform2f(this.hmCanvasSizeLoc, this.cssWidth, this.cssHeight);
-    gl.uniform2f(this.hmGridSizeLoc, this.nx, this.ny);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
+      gl.uniform1i(this.hmColorTexLoc, 0);
 
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
-    gl.uniform1i(this.hmColorTexLoc, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
+      gl.uniform1i(this.hmMaskTexLoc, 1);
 
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
-    gl.uniform1i(this.hmMaskTexLoc, 1);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      // 2. Marching Squares iso-contour lines
+      if (this.showContours && this.contourVertCount > 0) {
+        gl.useProgram(this.contourProgram);
+        gl.bindVertexArray(this.contourVao);
+        gl.uniform4f(this.ctPlotRectLoc, plot.x, plot.y, plot.width, plot.height);
+        gl.uniform2f(this.ctCanvasSizeLoc, this.cssWidth, this.cssHeight);
+        gl.uniform4f(this.ctColorLoc, 0.96, 0.98, 1.0, 0.56);
+        gl.drawArrays(gl.LINES, 0, this.contourVertCount);
+      }
 
-    // 2. Marching Squares iso-contour lines
-    if (this.showContours && this.contourVertCount > 0) {
-      gl.useProgram(this.contourProgram);
-      gl.bindVertexArray(this.contourVao);
-      gl.uniform4f(this.ctPlotRectLoc, plot.x, plot.y, plot.width, plot.height);
-      gl.uniform2f(this.ctCanvasSizeLoc, this.cssWidth, this.cssHeight);
-      gl.uniform4f(this.ctColorLoc, 0.96, 0.98, 1.0, 0.56);
-      gl.drawArrays(gl.LINES, 0, this.contourVertCount);
+      // 3. Plot border, live setup crosshair, selected & hovered cell highlights
+      const overlayVerts = this.buildOverlayVerts(plot);
+      if (overlayVerts > 0) {
+        gl.useProgram(this.overlayProgram);
+        gl.bindVertexArray(this.overlayVao);
+        gl.uniform2f(this.ovCanvasSizeLoc, this.cssWidth, this.cssHeight);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.overlayVbo);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.overlayScratch.subarray(0, overlayVerts * 6));
+        gl.drawArrays(gl.LINES, 0, overlayVerts);
+      }
+
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+    } finally {
+      this.gpuTimer?.endFrame();
     }
-
-    // 3. Plot border, live setup crosshair, selected & hovered cell highlights
-    const overlayVerts = this.buildOverlayVerts(plot);
-    if (overlayVerts > 0) {
-      gl.useProgram(this.overlayProgram);
-      gl.bindVertexArray(this.overlayVao);
-      gl.uniform2f(this.ovCanvasSizeLoc, this.cssWidth, this.cssHeight);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.overlayVbo);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.overlayScratch.subarray(0, overlayVerts * 6));
-      gl.drawArrays(gl.LINES, 0, overlayVerts);
-    }
-
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, null);
-
-    this.gpuTimer?.endFrame();
   }
 
   private renderCanvas2DFallback(plot: CarpetPlotRect): void {
@@ -1722,13 +1833,15 @@ export class CarpetPlotRenderer {
   }
 
   render(): void {
-    if (this._disposed) return;
+    if (this._disposed || this.contextLost) return;
+    const gl = this.gl;
+    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) return;
     const t0 = nowMs();
     const plot = this.getPlotRect();
-    this.rebuildDerivedData(this.gl);
+    this.rebuildDerivedData(gl);
 
-    if (this.gl) {
-      this.renderWebGL2(this.gl, plot);
+    if (gl) {
+      this.renderWebGL2(gl, plot);
     } else {
       this.renderCanvas2DFallback(plot);
     }
@@ -1754,13 +1867,13 @@ export class CarpetPlotRenderer {
       cssWidth: this.cssWidth,
       cssHeight: this.cssHeight,
       dpr: this.dpr,
-      xTicks: computeAxisTicks(x0, x1, 4),
-      yTicks: computeAxisTicks(y0, y1, 4),
+      xTicks: computeGridCenterAxisTicks(x0, x1, this.nx, 4),
+      yTicks: computeGridCenterAxisTicks(y0, y1, this.ny, 4),
       valueMin: this.valueMin,
       valueMax: this.valueMax,
       contourLevels: this.contourLevels,
       colorbarTicks: computeAxisTicks(this.valueMin, this.valueMax, 4),
-      colorbarCssGradient: buildColormapCssGradient(this.colormap),
+      colorbarCssGradient: buildColormapCssGradient(this.colormap, 'to top'),
       completedCount: this.completedCount,
       validCount: this.validCount,
       failedCount: this.failedCount,
@@ -1789,9 +1902,19 @@ export class CarpetPlotRenderer {
     if (this._disposed) return;
     this._disposed = true;
     this.detachInteraction();
+    this.detachContextLifecycleListeners();
     if (this.gl) {
-      this.cleanupWebGL2(this.gl);
+      const gl = this.gl;
       this.gl = null;
+      this.cleanupWebGL2(gl);
+      try {
+        if (!this.contextLost && !(typeof gl.isContextLost === 'function' && gl.isContextLost())) {
+          const loseExt = gl.getExtension('WEBGL_lose_context') as { loseContext?: () => void } | null;
+          loseExt?.loseContext?.();
+        }
+      } catch {
+        // Ignore loseContext errors during teardown
+      }
     }
     this.ctx2d = null;
   }

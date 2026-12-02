@@ -354,11 +354,24 @@ interface SeriesGpuCache {
   epochGeneration: number;
   version: number;
   totalAppended: number;
+  droppedCount: number;
+  evictedSinceBoundsScan: number;
   vboEpochTime: number;
   rawMin: Float64Array;
   rawMax: Float64Array;
   boundsValid: boolean;
   vbos: WebGLBuffer[];
+}
+
+interface ViewportNotifySignature {
+  viewStartSec: number;
+  viewWindowSec: number;
+  totalDurationSec: number;
+  autoFollow: boolean;
+  yMin: number;
+  yMax: number;
+  cssWidth: number;
+  cssHeight: number;
 }
 
 interface TraceProgramLocations {
@@ -390,7 +403,7 @@ interface DotProgramLocations {
  */
 export class WaveformRenderer {
   private readonly canvas: HTMLCanvasElement;
-  private readonly capacity: number;
+  private capacity: number;
   private readonly padding: WaveformPlotPadding;
   private readonly bgColor: readonly [number, number, number, number];
 
@@ -398,6 +411,9 @@ export class WaveformRenderer {
   private ctx2d: CanvasRenderingContext2D | null = null;
   private _backend: RendererBackend = 'webgl2';
   private _disposed = false;
+  private contextLost = false;
+  private onContextLostHandler: ((e: Event) => void) | null = null;
+  private onContextRestoredHandler: ((e: Event) => void) | null = null;
 
   private traceProgram: WebGLProgram | null = null;
   private flatProgram: WebGLProgram | null = null;
@@ -419,7 +435,7 @@ export class WaveformRenderer {
   private readonly cacheA: SeriesGpuCache;
 
   // Pre-allocated zero-GC scratch arrays
-  private readonly uploadScratch: Float32Array;
+  private uploadScratch: Float32Array;
   private readonly overlayScratch: Float32Array;
   private readonly bandScratch: Float32Array;
   private readonly dotScratch: Float32Array;
@@ -441,6 +457,7 @@ export class WaveformRenderer {
   };
   private yMin = -10;
   private yMax = 50;
+  private lastNotifiedVp: ViewportNotifySignature | null = null;
 
   private cssWidth = 640;
   private cssHeight = 200;
@@ -495,6 +512,8 @@ export class WaveformRenderer {
       epochGeneration: -1,
       version: -1,
       totalAppended: -1,
+      droppedCount: 0,
+      evictedSinceBoundsScan: 0,
       vboEpochTime: 0,
       rawMin: new Float64Array(MAX_TRACES),
       rawMax: new Float64Array(MAX_TRACES),
@@ -503,10 +522,9 @@ export class WaveformRenderer {
     };
   }
 
-  private initContext(): void {
-    let gl: WebGL2RenderingContext | null = null;
+  private getWebGL2Context(): WebGL2RenderingContext | null {
     try {
-      gl = this.canvas.getContext('webgl2', {
+      return this.canvas.getContext('webgl2', {
         alpha: false,
         antialias: true,
         depth: false,
@@ -515,18 +533,97 @@ export class WaveformRenderer {
         preserveDrawingBuffer: false,
       }) as WebGL2RenderingContext | null;
     } catch {
-      gl = null;
+      return null;
     }
+  }
 
+  private attachContextLifecycleListeners(): void {
+    if (typeof this.canvas.addEventListener !== 'function' || this.onContextLostHandler) return;
+    this.onContextLostHandler = (e: Event) => {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      this.contextLost = true;
+      this.resetWebGL2RefsAfterLoss();
+    };
+    this.onContextRestoredHandler = () => {
+      if (this._disposed) return;
+      const gl = this.getWebGL2Context();
+      if (!gl) return;
+      try {
+        this.initWebGL2Resources(gl);
+        this.gl = gl;
+        this._backend = 'webgl2';
+        this.contextLost = false;
+        this.cacheB.boundsValid = false;
+        this.cacheA.boundsValid = false;
+        this.render();
+      } catch {
+        this.cleanupWebGL2(gl);
+        this.gl = null;
+        this.contextLost = true;
+      }
+    };
+    this.canvas.addEventListener('webglcontextlost', this.onContextLostHandler);
+    this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredHandler);
+  }
+
+  private detachContextLifecycleListeners(): void {
+    if (typeof this.canvas.removeEventListener !== 'function') return;
+    if (this.onContextLostHandler) {
+      this.canvas.removeEventListener('webglcontextlost', this.onContextLostHandler);
+      this.onContextLostHandler = null;
+    }
+    if (this.onContextRestoredHandler) {
+      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredHandler);
+      this.onContextRestoredHandler = null;
+    }
+  }
+
+  private resetWebGL2RefsAfterLoss(): void {
+    if (this.gpuTimer) {
+      try {
+        this.gpuTimer.dispose();
+      } catch {
+        // Ignore query deletion errors on lost context
+      }
+      this.gpuTimer = null;
+    }
+    this.cacheB.vbos.length = 0;
+    this.cacheA.vbos.length = 0;
+    this.cacheB.boundsValid = false;
+    this.cacheA.boundsValid = false;
+    this.overlayVbo = null;
+    this.bandVbo = null;
+    this.dotVbo = null;
+    this.traceVao = null;
+    this.overlayVao = null;
+    this.bandVao = null;
+    this.dotVao = null;
+    this.traceProgram = null;
+    this.flatProgram = null;
+    this.dotProgram = null;
+    this.traceLocs = null;
+    this.flatLocs = null;
+    this.dotLocs = null;
+    this.gl = null;
+  }
+
+  private initContext(): void {
+    const gl = this.getWebGL2Context();
     if (gl) {
       try {
         this.initWebGL2Resources(gl);
         this.gl = gl;
         this._backend = 'webgl2';
+        this.attachContextLifecycleListeners();
         return;
       } catch {
         this.cleanupWebGL2(gl);
-        gl = null;
+        // Canvas is already bound to a WebGL2 context; per HTML spec calling
+        // getContext('2d') on the same canvas returns null and trips 2D probes.
+        this.gl = null;
+        this.ctx2d = null;
+        this._backend = 'canvas2d-fallback';
+        return;
       }
     }
 
@@ -752,11 +849,56 @@ export class WaveformRenderer {
     }
   }
 
+  private recordViewportSignature(snap: WaveformViewportSnapshot): void {
+    if (!this.lastNotifiedVp) {
+      this.lastNotifiedVp = {
+        viewStartSec: snap.viewStartSec,
+        viewWindowSec: snap.viewWindowSec,
+        totalDurationSec: snap.totalDurationSec,
+        autoFollow: snap.autoFollow,
+        yMin: snap.yMin,
+        yMax: snap.yMax,
+        cssWidth: snap.cssWidth,
+        cssHeight: snap.cssHeight,
+      };
+      return;
+    }
+    this.lastNotifiedVp.viewStartSec = snap.viewStartSec;
+    this.lastNotifiedVp.viewWindowSec = snap.viewWindowSec;
+    this.lastNotifiedVp.totalDurationSec = snap.totalDurationSec;
+    this.lastNotifiedVp.autoFollow = snap.autoFollow;
+    this.lastNotifiedVp.yMin = snap.yMin;
+    this.lastNotifiedVp.yMax = snap.yMax;
+    this.lastNotifiedVp.cssWidth = snap.cssWidth;
+    this.lastNotifiedVp.cssHeight = snap.cssHeight;
+  }
+
+  private notifyViewportIfChanged(force = false): void {
+    if (!this.onViewportChangeCb) return;
+    const totalDur = this.getTotalDurationSec();
+    const prev = this.lastNotifiedVp;
+    const changed = force
+      || !prev
+      || Math.abs(this.viewport.viewStartSec - prev.viewStartSec) > 1e-6
+      || Math.abs(this.viewport.viewWindowSec - prev.viewWindowSec) > 1e-6
+      || Math.abs(totalDur - prev.totalDurationSec) > 1e-6
+      || this.viewport.autoFollow !== prev.autoFollow
+      || Math.abs(this.yMin - prev.yMin) > 1e-6
+      || Math.abs(this.yMax - prev.yMax) > 1e-6
+      || this.cssWidth !== prev.cssWidth
+      || this.cssHeight !== prev.cssHeight;
+    if (!changed) return;
+    const snap = this.getViewportSnapshot();
+    this.recordViewportSignature(snap);
+    this.onViewportChangeCb(snap);
+  }
+
   zoomBy(factor: number, anchorNormX = 0.5): WaveformViewportSnapshot {
     this.syncAutoFollowWindow();
     const totalDur = this.getTotalDurationSec();
     this.viewport = zoomTimeWindow(this.viewport, factor, anchorNormX, totalDur);
     const snap = this.getViewportSnapshot();
+    this.recordViewportSignature(snap);
     this.onViewportChangeCb?.(snap);
     return snap;
   }
@@ -774,6 +916,7 @@ export class WaveformRenderer {
     const totalDur = this.getTotalDurationSec();
     this.viewport = panTimeWindow(this.viewport, deltaNormX, totalDur);
     const snap = this.getViewportSnapshot();
+    this.recordViewportSignature(snap);
     this.onViewportChangeCb?.(snap);
     return snap;
   }
@@ -793,6 +936,7 @@ export class WaveformRenderer {
       autoFollow,
     };
     const snap = this.getViewportSnapshot();
+    this.recordViewportSignature(snap);
     this.onViewportChangeCb?.(snap);
     return snap;
   }
@@ -805,6 +949,7 @@ export class WaveformRenderer {
       autoFollow: true,
     };
     const snap = this.getViewportSnapshot();
+    this.recordViewportSignature(snap);
     this.onViewportChangeCb?.(snap);
     return snap;
   }
@@ -951,11 +1096,33 @@ export class WaveformRenderer {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.zoomIn();
+        this.render();
+        return;
+      }
+      if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.zoomOut();
+        this.render();
+        return;
+      }
+      if (e.key === '0') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.resetView();
+        this.render();
+        return;
+      }
       const series = this.seriesB;
       if (!series || series.count === 0) return;
       if (e.key === 'Escape') {
         if (this.cursorIndex !== null || this.cursorPinned) {
           e.preventDefault();
+          e.stopPropagation();
           this.cursorIndex = null;
           this.cursorPinned = false;
           this.onCursorChangeCb?.(null, null, 'clear');
@@ -964,13 +1131,15 @@ export class WaveformRenderer {
         return;
       }
       const step = e.shiftKey ? 10 : 1;
-      let next = this.cursorIndex ?? -1;
-      if (e.key === 'ArrowRight') next = (next < 0 ? 0 : next) + step;
-      else if (e.key === 'ArrowLeft') next = (next < 0 ? series.count - 1 : next) - step;
+      const cur = this.cursorIndex ?? series.count - 1;
+      let next: number;
+      if (e.key === 'ArrowRight') next = cur + step;
+      else if (e.key === 'ArrowLeft') next = cur - step;
       else if (e.key === 'Home') next = 0;
       else if (e.key === 'End') next = series.count - 1;
       else return;
       e.preventDefault();
+      e.stopPropagation();
       const clamped = clamp(next, 0, series.count - 1);
       this.cursorIndex = clamped;
       this.cursorPinned = true;
@@ -1012,10 +1181,67 @@ export class WaveformRenderer {
     }
   }
 
+  private ensureCapacity(requiredCapacity: number): void {
+    if (requiredCapacity <= this.capacity) return;
+    this.capacity = requiredCapacity;
+    this.uploadScratch = new Float32Array((this.capacity + 2) * 2);
+    const gl = this.gl;
+    if (gl) {
+      const traceBufferBytes = (this.capacity + 2) * 2 * 4;
+      for (let i = 0; i < this.cacheB.vbos.length; i += 1) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.cacheB.vbos[i]!);
+        gl.bufferData(gl.ARRAY_BUFFER, traceBufferBytes, gl.DYNAMIC_DRAW);
+      }
+      for (let i = 0; i < this.cacheA.vbos.length; i += 1) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.cacheA.vbos[i]!);
+        gl.bufferData(gl.ARRAY_BUFFER, traceBufferBytes, gl.DYNAMIC_DRAW);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    }
+    this.cacheB.boundsValid = false;
+    this.cacheA.boundsValid = false;
+  }
+
+  private recomputeRawBoundsCpu(
+    cache: SeriesGpuCache,
+    series: OscilloscopeSeries,
+    group: ChannelGroupDef,
+  ): void {
+    const traces = group.traces;
+    const storage = series.words;
+    const cap = series.capacity;
+    const head = series.head;
+    const count = series.count;
+    const firstChunk = Math.min(count, cap - head);
+    const secondChunk = count - firstChunk;
+
+    for (let tIdx = 0; tIdx < traces.length; tIdx += 1) {
+      const wOff = traces[tIdx]!.wordOffset;
+      let rMin = Number.POSITIVE_INFINITY;
+      let rMax = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < firstChunk; i += 1) {
+        const yVal = storage[(head + i) * OSCILLOSCOPE_SAMPLE_STRIDE + wOff]!;
+        if (Number.isFinite(yVal)) {
+          if (yVal < rMin) rMin = yVal;
+          if (yVal > rMax) rMax = yVal;
+        }
+      }
+      for (let i = 0; i < secondChunk; i += 1) {
+        const yVal = storage[i * OSCILLOSCOPE_SAMPLE_STRIDE + wOff]!;
+        if (Number.isFinite(yVal)) {
+          if (yVal < rMin) rMin = yVal;
+          if (yVal > rMax) rMax = yVal;
+        }
+      }
+      cache.rawMin[tIdx] = rMin;
+      cache.rawMax[tIdx] = rMax;
+    }
+  }
+
   /**
    * Synchronizes GPU VBOs incrementally using `gl.bufferSubData` so steady-state
-   * 60 Hz appends upload only newly added samples (~16 B/trace) and zoom/pan
-   * uploads 0 bytes.
+   * 60 Hz appends upload only newly added samples (~16 B/trace), including after
+   * the 6,000-sample ring wraps around (`droppedCount > 0`), and zoom/pan uploads 0 B.
    */
   private syncSeriesCache(
     gl: WebGL2RenderingContext | null,
@@ -1029,8 +1255,14 @@ export class WaveformRenderer {
       cache.version = series ? series.version : -1;
       cache.epochGeneration = series ? series.epochGeneration : -1;
       cache.totalAppended = 0;
+      cache.droppedCount = 0;
+      cache.evictedSinceBoundsScan = 0;
       cache.boundsValid = false;
       return false;
+    }
+
+    if (series.capacity > this.capacity) {
+      this.ensureCapacity(series.capacity);
     }
 
     const sameSeries = cache.series === series
@@ -1042,11 +1274,13 @@ export class WaveformRenderer {
     }
 
     const delta = sameSeries ? series.totalAppended - cache.totalAppended : series.count;
+    // Re-anchor vboEpochTime once elapsed span reaches 128 s to keep Float32 ULP <= 7.63 us.
+    const needReEpoch = sameSeries && (series.lastTime - cache.vboEpochTime >= 128.0);
     const canIncremental = sameSeries
       && cache.boundsValid
+      && !needReEpoch
       && delta > 0
-      && delta < series.capacity
-      && series.droppedCount === 0;
+      && delta < series.capacity;
 
     const traces = group.traces;
     const storage = series.words;
@@ -1117,12 +1351,23 @@ export class WaveformRenderer {
         cache.rawMax[tIdx] = rMax;
       }
 
+      const newlyDropped = Math.max(0, series.droppedCount - cache.droppedCount);
+      cache.droppedCount = series.droppedCount;
+      if (newlyDropped > 0) {
+        cache.evictedSinceBoundsScan += newlyDropped;
+        // Periodically refresh CPU min/max without full GPU re-upload so evicted spikes shrink Y-range.
+        if (cache.evictedSinceBoundsScan >= 100) {
+          cache.evictedSinceBoundsScan = 0;
+          this.recomputeRawBoundsCpu(cache, series, group);
+        }
+      }
+
       cache.version = series.version;
       cache.totalAppended = series.totalAppended;
       return true;
     }
 
-    // Full sync (on initial load, channel switch, reset, or wrapped eviction)
+    // Full sync (on initial load, channel switch, reset, or periodic 128 s re-epoch)
     const epochT = series.firstTime;
     cache.vboEpochTime = epochT;
     const firstChunk = Math.min(count, cap - head);
@@ -1182,6 +1427,8 @@ export class WaveformRenderer {
     cache.epochGeneration = series.epochGeneration;
     cache.version = series.version;
     cache.totalAppended = series.totalAppended;
+    cache.droppedCount = series.droppedCount;
+    cache.evictedSinceBoundsScan = 0;
     cache.boundsValid = true;
     return true;
   }
@@ -1584,55 +1831,58 @@ export class WaveformRenderer {
 
   /** Renders one frame and records CPU submit time (+ optional GPU time). */
   render(): void {
-    if (this._disposed) return;
+    if (this._disposed || this.contextLost) return;
+    const gl = this.gl;
+    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) return;
     const t0 = nowMs();
 
     const group = OSCILLOSCOPE_CHANNEL_GROUPS[this.channelGroupId];
     this.syncAutoFollowWindow();
     const plot = this.getPlotRect();
 
-    const gl = this.gl;
     const uploadedB = this.syncSeriesCache(gl, this.cacheB, this.seriesB, group);
     const uploadedA = this.syncSeriesCache(gl, this.cacheA, this.seriesA, group);
     if (uploadedB || uploadedA) {
       this.uploadCount += 1;
     }
     this.computeYRange(group);
+    this.notifyViewportIfChanged(false);
 
     if (gl) {
       this.gpuTimer?.beginFrame();
+      try {
+        const pixelW = this.canvas.width;
+        const pixelH = this.canvas.height;
+        gl.viewport(0, 0, pixelW, pixelH);
+        gl.disable(gl.SCISSOR_TEST);
+        gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
+        gl.clear(gl.COLOR_BUFFER_BIT);
 
-      const pixelW = this.canvas.width;
-      const pixelH = this.canvas.height;
-      gl.viewport(0, 0, pixelW, pixelH);
-      gl.disable(gl.SCISSOR_TEST);
-      gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
-      gl.clear(gl.COLOR_BUFFER_BIT);
+        // Scissor plot region for event bands & waveforms
+        const scX = Math.max(0, Math.floor(plot.x * this.dpr));
+        const scY = Math.max(0, Math.floor((this.cssHeight - (plot.y + plot.height)) * this.dpr));
+        const scW = Math.max(1, Math.ceil(plot.width * this.dpr));
+        const scH = Math.max(1, Math.ceil(plot.height * this.dpr));
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(scX, scY, scW, scH);
 
-      // Scissor plot region for event bands & waveforms
-      const scX = Math.max(0, Math.floor(plot.x * this.dpr));
-      const scY = Math.max(0, Math.floor((this.cssHeight - (plot.y + plot.height)) * this.dpr));
-      const scW = Math.max(1, Math.ceil(plot.width * this.dpr));
-      const scH = Math.max(1, Math.ceil(plot.height * this.dpr));
-      gl.enable(gl.SCISSOR_TEST);
-      gl.scissor(scX, scY, scW, scH);
+        if (this.seriesB && this.seriesB.count >= 2) {
+          this.buildAndDrawEventBandsWebGL2(gl, this.seriesB, plot);
+        }
+        if (this.seriesA && this.seriesA.count >= 2) {
+          this.drawSeriesTracesWebGL2(gl, this.cacheA, this.seriesA, group, plot, true);
+        }
+        if (this.seriesB && this.seriesB.count >= 2) {
+          this.drawSeriesTracesWebGL2(gl, this.cacheB, this.seriesB, group, plot, false);
+        }
 
-      if (this.seriesB && this.seriesB.count >= 2) {
-        this.buildAndDrawEventBandsWebGL2(gl, this.seriesB, plot);
+        gl.disable(gl.SCISSOR_TEST);
+        this.drawGridAndCursorsWebGL2(gl, group, plot);
+        gl.bindVertexArray(null);
+        gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      } finally {
+        this.gpuTimer?.endFrame();
       }
-      if (this.seriesA && this.seriesA.count >= 2) {
-        this.drawSeriesTracesWebGL2(gl, this.cacheA, this.seriesA, group, plot, true);
-      }
-      if (this.seriesB && this.seriesB.count >= 2) {
-        this.drawSeriesTracesWebGL2(gl, this.cacheB, this.seriesB, group, plot, false);
-      }
-
-      gl.disable(gl.SCISSOR_TEST);
-      this.drawGridAndCursorsWebGL2(gl, group, plot);
-      gl.bindVertexArray(null);
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
-
-      this.gpuTimer?.endFrame();
     } else {
       this.renderCanvas2DFallback(group, plot);
     }
@@ -1663,9 +1913,19 @@ export class WaveformRenderer {
     if (this._disposed) return;
     this._disposed = true;
     this.detachInteraction();
+    this.detachContextLifecycleListeners();
     if (this.gl) {
-      this.cleanupWebGL2(this.gl);
+      const gl = this.gl;
       this.gl = null;
+      this.cleanupWebGL2(gl);
+      try {
+        if (!this.contextLost && !(typeof gl.isContextLost === 'function' && gl.isContextLost())) {
+          const loseExt = gl.getExtension('WEBGL_lose_context') as { loseContext?: () => void } | null;
+          loseExt?.loseContext?.();
+        }
+      } catch {
+        // Ignore loseContext errors during teardown
+      }
     }
     this.ctx2d = null;
     this.seriesB = null;

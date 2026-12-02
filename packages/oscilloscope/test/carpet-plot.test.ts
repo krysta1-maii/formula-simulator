@@ -232,8 +232,9 @@ describe('CARPET_METRIC_CATALOG & Marching Squares iso-contours', () => {
       expect(def.extract({ [id]: 42.5 })).toBe(42.5);
       expect(Number.isNaN(def.extract({}))).toBe(true);
     }
-    expect(buildColormapCssGradient('viridis')).toContain('linear-gradient(to right');
-    expect(buildColormapCssGradient('turbo')).toContain('linear-gradient(to right');
+    expect(buildColormapCssGradient('viridis')).toContain('linear-gradient(to top');
+    expect(buildColormapCssGradient('turbo')).toContain('linear-gradient(to top');
+    expect(buildColormapCssGradient('viridis', 'to right')).toContain('linear-gradient(to right');
     expect(sweepStatusCodeToCarpetStatus(0)).toBe('ok');
     expect(sweepStatusCodeToCarpetStatus(1)).toBe('trim');
     expect(sweepStatusCodeToCarpetStatus(-1)).toBe('pending');
@@ -348,9 +349,9 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(vp2.metricId).toBe('brakeDistM');
     expect(vp2.valueMax).toBeLessThan(70);
 
-    // Pointer interaction hit-testing
+    // Pointer interaction hit-testing (3 pointer + 2 WebGL context lifecycle listeners)
     renderer.attachInteraction();
-    expect(listenerCount()).toBe(3);
+    expect(listenerCount()).toBe(5);
 
     const plot = renderer.getPlotRect();
     // Click near center of cell (10, 20): clientX = rect.left(10) + plot.x + (10.5/32)*plot.width
@@ -495,5 +496,92 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     renderer.render();
     renderer.dispose();
     expect(renderer.disposed).toBe(true);
+  });
+
+  it('aligns axis ticks to cell centers (R4-F40), emits vertical to-top colorbar (R4-F19), throttles same-cell hover, and handles WebGL context loss/dispose (R4-F28)', () => {
+    const mock = createMockCarpetGL(false);
+    let loseContextCalls = 0;
+    const origGetExt = mock.gl.getExtension.bind(mock.gl);
+    (mock.gl as unknown as Record<string, unknown>).getExtension = (name: string) => {
+      if (name === 'WEBGL_lose_context') {
+        return { loseContext: () => { loseContextCalls += 1; } };
+      }
+      return origGetExt(name);
+    };
+
+    const { canvas, dispatch, listenerCount } = createMockCanvas(mock.gl);
+    const onHover = vi.fn<(h: CarpetCellHover | null) => void>();
+    const renderer = new CarpetPlotRenderer(canvas, { onHoverChange: onHover });
+    const nx = 16;
+    const ny = 16;
+    renderer.resize(520, 360, 1);
+    renderer.setGridConfig({
+      xAxis: { path: 'setup.wheelRateF' },
+      yAxis: { path: 'setup.wheelRateR' },
+      xValues: Array.from({ length: nx }, (_, i) => 100 + i * 5),
+      yValues: Array.from({ length: ny }, (_, i) => 120 + i * 5),
+      metricId: 'cplvN',
+    });
+    renderer.setCell(0, 0, { cplvN: 10 }, 'ok');
+    renderer.setCell(15, 15, { cplvN: 50 }, 'ok');
+    renderer.render();
+
+    const vp = renderer.getViewportSnapshot();
+    // R4-F19: vertical colorbar gradient 'to top'
+    expect(vp.colorbarCssGradient).toContain('linear-gradient(to top');
+    // R4-F40: ticks aligned to cell centers (0.5/n .. (n-0.5)/n)
+    expect(vp.xTicks[0]!.normPos).toBeCloseTo(0.5 / nx, 9);
+    expect(vp.xTicks[vp.xTicks.length - 1]!.normPos).toBeCloseTo((nx - 0.5) / nx, 9);
+    expect(vp.yTicks[0]!.normPos).toBeCloseTo(0.5 / ny, 9);
+    expect(vp.yTicks[vp.yTicks.length - 1]!.normPos).toBeCloseTo((ny - 0.5) / ny, 9);
+
+    // P3: Hover throttling — moving within the same cell only emits once
+    renderer.attachInteraction();
+    const plot = renderer.getPlotRect();
+    const cx = 10 + plot.x + (3.2 / nx) * plot.width;
+    const cy = 20 + plot.y + (1 - 4.2 / ny) * plot.height;
+    dispatch('pointermove', { clientX: cx, clientY: cy });
+    dispatch('pointermove', { clientX: cx + 1, clientY: cy + 1 });
+    expect(onHover).toHaveBeenCalledTimes(1);
+
+    // R4-F28: Context loss prevents GL draws and context restored rebuilds resources
+    let prevented = false;
+    dispatch('webglcontextlost', { preventDefault: () => { prevented = true; } });
+    expect(prevented).toBe(true);
+    const drawsBefore = mock.drawArraysCalls;
+    renderer.render();
+    expect(mock.drawArraysCalls).toBe(drawsBefore);
+
+    dispatch('webglcontextrestored', {});
+    expect(mock.drawArraysCalls).toBeGreaterThan(drawsBefore);
+
+    // R4-F28: Dispose releases context via WEBGL_lose_context and removes all listeners
+    renderer.dispose();
+    expect(loseContextCalls).toBe(1);
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('does not call getContext(2d) when WebGL2 resource initialization fails on a WebGL2-bound canvas (R4-F28)', () => {
+    const mock = createMockCarpetGL(false);
+    (mock.gl as unknown as Record<string, unknown>).createTexture = () => null;
+    let getContext2dCalls = 0;
+    const canvas = {
+      width: 520,
+      height: 360,
+      getContext: (type: string) => {
+        if (type === 'webgl2') return mock.gl;
+        if (type === '2d') {
+          getContext2dCalls += 1;
+          return null;
+        }
+        return null;
+      },
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 520, height: 360 }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as HTMLCanvasElement;
+    const renderer = new CarpetPlotRenderer(canvas);
+    expect(getContext2dCalls).toBe(0);
+    renderer.dispose();
   });
 });

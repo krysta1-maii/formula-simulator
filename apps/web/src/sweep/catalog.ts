@@ -35,6 +35,7 @@ export interface SweepGridPreset {
 
 export type SweepManeuverPresetId =
   | 'kerbStrike'
+  | 'benchmark6s'
   | 'impulseHeave'
   | 'heavyBrake'
   | 'aeroHeavyBrake'
@@ -47,6 +48,7 @@ export interface SweepManeuverPreset {
   readonly label: string;
   readonly description: string;
   readonly durationS: number;
+  readonly requiresForwardSpeed?: boolean;
   readonly buildInput: () => InputV3;
 }
 
@@ -259,6 +261,19 @@ export const SWEEP_MANEUVER_PRESETS: readonly SweepManeuverPreset[] = Object.fre
       }),
   },
   {
+    id: 'benchmark6s',
+    label: '6.0s 契约基准路肩 Benchmark 6s',
+    description: '1.2s 路肩冲击 + 0.6s 尾段 + 4.2s 自由衰减（契约 v5.3 §10.2 3,000 步满载基准）',
+    durationS: 6.0,
+    buildInput: () =>
+      makePresetInput('kerbStrike', 1.2, 'continuous', {
+        amplitudeMm: 25,
+        speedKph: 120,
+        side: 'left',
+        pulseLengthM: 2.2,
+      }),
+  },
+  {
     id: 'impulseHeave',
     label: '垂向脉冲 Heave Impulse',
     description: '0.12s 垂向脉冲 + 1.48s 自由衰减（刚度/阻尼/车高敏感）',
@@ -273,6 +288,7 @@ export const SWEEP_MANEUVER_PRESETS: readonly SweepManeuverPreset[] = Object.fre
     label: '高速重刹 Heavy Brake',
     description: '2.0s 重刹 + 0.4s 尾段（制动距离 / 峰值减速度 / 前触底）',
     durationS: 2.4,
+    requiresForwardSpeed: true,
     buildInput: () =>
       makePresetInput('heavyBrake', 2.0, 'reset', {
         brakePeak: 0.345,
@@ -284,6 +300,7 @@ export const SWEEP_MANEUVER_PRESETS: readonly SweepManeuverPreset[] = Object.fre
     label: '300→80 气动重刹 Aero Brake',
     description: '2.0s 300 km/h 气动重刹 + 0.4s 尾段（车高 / 下压力卸载敏感）',
     durationS: 2.4,
+    requiresForwardSpeed: true,
     buildInput: () =>
       makePresetInput('aeroHeavyBrake', 2.0, 'reset', {
         brakePeak: 0.385,
@@ -295,6 +312,7 @@ export const SWEEP_MANEUVER_PRESETS: readonly SweepManeuverPreset[] = Object.fre
     label: '阶跃转向 Step Steer',
     description: '2.0s 阶跃转向 + 0.4s 尾段（峰值侧向 G / 横摆延迟 / 稳态不足转向）',
     durationS: 2.4,
+    requiresForwardSpeed: true,
     buildInput: () =>
       makePresetInput('stepSteer', 2.0, 'reset', {
         steerDeg: 2.2,

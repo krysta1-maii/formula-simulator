@@ -2,12 +2,16 @@ import { readFileSync } from 'node:fs';
 import { MessageChannel } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import {
+  ProtocolException,
   PhysicsWorkerClient,
   SETUP_NUMERIC_RANGES,
   validateInput,
   type NumericSetupPath,
+  type StaticFeatures,
   type WorkerEndpoint,
 } from '@fs01/protocol';
+import { createSweepController, type SweepControllerHost } from '../src/sweep/controller';
+import type { SweepPoolClient } from '../src/runtime/SweepWorkerPool';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/wasm/adapter';
 import { createWorkbenchStore } from '../src/stores/workbench';
@@ -87,6 +91,9 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
     }
 
     // All maneuver presets must be decoupled (startTime=0, loop=false, excitationLoop=false).
+    const benchmarkPreset = SWEEP_MANEUVER_PRESETS.find((p) => p.id === 'benchmark6s');
+    expect(benchmarkPreset).toBeDefined();
+    expect(benchmarkPreset?.durationS).toBe(6.0);
     for (const preset of SWEEP_MANEUVER_PRESETS) {
       const inp = preset.buildInput();
       expect(() => validateInput(inp)).not.toThrow();
@@ -228,6 +235,138 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
         expect(sweep.xAxisPath()).toBe(path);
         expect(sweep.xAxisPath()).not.toBe(sweep.yAxisPath());
       }
+    } finally {
+      await store.dispose();
+      await live.close();
+      await Promise.all(poolWorkers.map((w) => w.close()));
+    }
+  }, 60_000);
+
+  it('handles rapid cancel+rerun serialization (R4-F20), pool rebuild on crash (R4-F21), strict ack.metrics & staticFeatures forwarding (R4-F22/F26), and applyCell re-entrancy lock (R4-F40)', async () => {
+    const live = createConnectedWorker(true);
+    const poolWorkers: ReturnType<typeof createConnectedWorker>[] = [];
+    let failFirstWorkerInit = true;
+    const appliedUpdates: Array<{ staticFeatures?: StaticFeatures | undefined }> = [];
+    let applyCalls = 0;
+
+    let releaseFirstApply!: () => void;
+    let firstApplyDeferred = false;
+
+    const store = createWorkbenchStore({
+      storage: new MemoryStorage(),
+      clientFactory: () => live.client,
+      autoStart: false,
+    });
+
+    try {
+      store.markShellMounted();
+      await store.bootWorker();
+      await store.pause();
+
+      const origApply = live.client.applySweepCell.bind(live.client);
+      let omitAckMetrics = true;
+      const fakeStaticFeatures = {
+        frontNaturalFreqHz: 3.1,
+        rearNaturalFreqHz: 3.4,
+      } as unknown as StaticFeatures;
+
+      const wrappedClient = new Proxy(live.client, {
+        get(target, prop, receiver) {
+          if (prop === 'applySweepCell') {
+            return async (req: Parameters<typeof origApply>[0]) => {
+              applyCalls += 1;
+              if (firstApplyDeferred) {
+                firstApplyDeferred = false;
+                await new Promise<void>((r) => { releaseFirstApply = r; });
+              }
+              const ack = await origApply(req);
+              if (omitAckMetrics) {
+                const { metrics: _omitted, ...rest } = ack as unknown as Record<string, unknown>;
+                return { ...rest, staticFeatures: fakeStaticFeatures };
+              }
+              return { ...ack, staticFeatures: fakeStaticFeatures };
+            };
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      }) as PhysicsWorkerClient;
+
+      const host: SweepControllerHost = {
+        getClient: () => wrappedClient,
+        getSpec: () => ({ ...store.spec() }),
+        getSetup: () => ({ ...store.setup() }),
+        getCondition: () => ({ ...store.condition() }),
+        getView: () => ({ ...store.view() }),
+        getRevisions: () => store.revisions(),
+        getPhysicsConfigHash: () => store.physicsConfigHash(),
+        getInputEventSeq: () => 0,
+        onSweepApplied: (update) => {
+          appliedUpdates.push({ staticFeatures: update.staticFeatures });
+        },
+        showToast: () => {},
+      };
+
+      const ctrl = createSweepController(host, {
+        workerCount: 2,
+        loadBindings: () => bindingsPromise,
+        sweepClientFactory: () => {
+          if (failFirstWorkerInit) {
+            failFirstWorkerInit = false;
+            const brokenClient: SweepPoolClient = {
+              async init() {
+                throw new ProtocolException('E_WASM_INIT', 'simulated worker crash', { fatal: true });
+              },
+              startSweep() { return Promise.reject(new Error('unused')); },
+              async cancelSweep() {},
+              async dispose() {},
+            };
+            return brokenClient;
+          }
+          const w = createConnectedWorker(false);
+          poolWorkers.push(w);
+          return w.client;
+        },
+        registerSweepResult: (request, result) => {
+          live.adapter.registerSweepResult(request, result);
+        },
+      });
+
+      ctrl.setGridSize('16x16');
+      ctrl.setManeuver('steady');
+
+      // 1. [R4-F21] First sweep fails on broken worker init -> controller tears down pool;
+      //    second sweep rebuilds a fresh healthy pool and succeeds!
+      const failedRun = await ctrl.startSweep();
+      expect(failedRun).toBeNull();
+      expect(ctrl.status()).toBe('error');
+
+      // 2. [R4-F20] Rapid overlapping startSweep() + startSweep() serializes cleanly without E_BUSY!
+      const p1 = ctrl.startSweep();
+      const p2 = ctrl.startSweep();
+      const [, res2] = await Promise.all([p1, p2]);
+      expect(res2).not.toBeNull();
+      expect(res2?.status).toBe('completed');
+      expect(res2?.completedCount).toBe(256);
+      expect(ctrl.status()).toBe('completed');
+
+      // 3. [R4-F26 + R4-F22 + R4-F40] Missing ack.metrics MUST NOT fake bitExact=true;
+      //    concurrent applyCell() calls are guarded by re-entrancy lock; staticFeatures is forwarded!
+      omitAckMetrics = true;
+      firstApplyDeferred = true;
+      const apply1 = ctrl.applyCell(3, 4);
+      const applyDuplicate = ctrl.applyCell(3, 4); // blocked by applyInFlight lock!
+      expect(await applyDuplicate).toBeNull();
+      releaseFirstApply();
+      const summary = await apply1;
+      expect(applyCalls).toBe(1);
+      expect(summary).not.toBeNull();
+      expect(summary?.bitExact).toBe(false);
+      expect(summary?.maxAbsDiff).toBe(Number.POSITIVE_INFINITY);
+      expect(appliedUpdates).toHaveLength(1);
+      expect(appliedUpdates[0]?.staticFeatures).toBe(fakeStaticFeatures);
+
+      await ctrl.dispose();
     } finally {
       await store.dispose();
       await live.close();
