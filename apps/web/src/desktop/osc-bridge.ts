@@ -207,7 +207,7 @@ export async function pushOscBaselineABinary(
   const bytes = series ? packSeriesChronologicalBytes(series) : new Uint8Array(0);
   return tauriInvokeRaw<number>('fs01_osc_push_binary', bytes, {
     'x-fs01-osc-kind': 'baseline-a',
-    'x-fs01-label': label,
+    'x-fs01-label': encodeURIComponent(label),
   });
 }
 

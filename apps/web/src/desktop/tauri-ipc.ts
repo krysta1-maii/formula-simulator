@@ -91,6 +91,8 @@ export function isDetachedOscilloscopeWindow(): boolean {
 
 const KNOWN_ERROR_CODES = new Set<string>([
   'E_PROTOCOL_VERSION',
+  'E_BAD_MESSAGE',
+  'E_BAD_CONFIG',
   'E_INVALID_CONFIG',
   'E_STALE_REVISION',
   'E_BAD_SEQUENCE',

@@ -18,6 +18,10 @@ impl DesktopError {
         }
     }
 
+    pub fn bad_message(message: impl Into<String>) -> Self {
+        Self::new("E_BAD_MESSAGE", message)
+    }
+
     pub fn sweep_invalid(message: impl Into<String>) -> Self {
         Self::new("E_SWEEP_INVALID", message)
     }

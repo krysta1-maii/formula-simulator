@@ -7,6 +7,7 @@ use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 use crate::error::DesktopError;
+use crate::file_io::percent_decode;
 
 /// Frozen 100 Hz oscilloscope ring dimensions (contracts.v5-nextgen.md §8.6.3 / §9.2).
 pub const OSC_RING_CAPACITY: usize = 6_000;
@@ -266,6 +267,10 @@ pub struct OscBridgeState {
     next_sub_id: AtomicU32,
     binary_frames_sent: AtomicU64,
     binary_bytes_sent: AtomicU64,
+    /// Serializes binary frame emission and subscription initial-snapshot handshakes
+    /// so subscribers always receive their initial snapshot before newer live batches.
+    /// Lock hierarchy: always acquire `send_lock` before `inner`.
+    send_lock: Mutex<()>,
     inner: Mutex<OscInner>,
 }
 
@@ -275,27 +280,41 @@ impl Default for OscBridgeState {
             next_sub_id: AtomicU32::new(1),
             binary_frames_sent: AtomicU64::new(0),
             binary_bytes_sent: AtomicU64::new(0),
+            send_lock: Mutex::new(()),
             inner: Mutex::new(OscInner::default()),
         }
     }
 }
 
 impl OscBridgeState {
-    fn broadcast_raw(&self, channels: &[Channel<InvokeResponseBody>], frame: Vec<u8>) {
-        if channels.is_empty() {
+    fn broadcast_raw(&self, targets: Vec<(u32, Channel<InvokeResponseBody>)>, frame: Vec<u8>) {
+        if targets.is_empty() {
             return;
         }
         let byte_len = frame.len() as u64;
-        for (idx, ch) in channels.iter().enumerate() {
-            let payload = if idx + 1 == channels.len() {
-                frame.clone()
+        let last_idx = targets.len() - 1;
+        let mut frame_opt = Some(frame);
+        let mut dead_ids: Vec<u32> = Vec::new();
+
+        for (idx, (sub_id, ch)) in targets.into_iter().enumerate() {
+            let payload = if idx == last_idx {
+                frame_opt.take().unwrap_or_default()
             } else {
-                frame.clone()
+                frame_opt.as_ref().cloned().unwrap_or_default()
             };
             if ch.send(InvokeResponseBody::Raw(payload)).is_ok() {
                 self.binary_frames_sent.fetch_add(1, Ordering::Relaxed);
                 self.binary_bytes_sent
                     .fetch_add(byte_len, Ordering::Relaxed);
+            } else {
+                dead_ids.push(sub_id);
+            }
+        }
+
+        if !dead_ids.is_empty() {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            for id in dead_ids {
+                guard.subscribers.remove(&id);
             }
         }
     }
@@ -306,19 +325,23 @@ impl OscBridgeState {
         reset: bool,
         dropped: u32,
     ) -> Result<usize, DesktopError> {
-        let (written, channels) = {
+        let _send_guard = self.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (written, targets) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let written = guard.ring.append_raw_batch(raw_bytes, reset, dropped)?;
-            let channels: Vec<_> = guard
+            let targets: Vec<_> = guard
                 .subscribers
-                .values()
-                .map(|s| s.channel.clone())
+                .iter()
+                .map(|(&id, s)| (id, s.channel.clone()))
                 .collect();
-            (written, channels)
+            (written, targets)
         };
-        if !channels.is_empty() && (written > 0 || reset) {
-            let frame = encode_live_batch_frame(raw_bytes, reset, dropped);
-            self.broadcast_raw(&channels, frame);
+        if !targets.is_empty() && (written > 0 || reset) {
+            let sample_count = raw_bytes.len() / OSC_SAMPLE_BYTES;
+            let skip = sample_count.saturating_sub(OSC_RING_CAPACITY);
+            let bounded = &raw_bytes[skip * OSC_SAMPLE_BYTES..];
+            let frame = encode_live_batch_frame(bounded, reset, dropped);
+            self.broadcast_raw(targets, frame);
         }
         Ok(written)
     }
@@ -328,7 +351,8 @@ impl OscBridgeState {
         raw_bytes: &[u8],
         source_mode: u8,
     ) -> Result<usize, DesktopError> {
-        let (count, frame, channels) = {
+        let _send_guard = self.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (count, frame, targets) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let count = guard.ring.load_full_snapshot(raw_bytes, source_mode)?;
             guard.control.source_mode = if source_mode == 1 {
@@ -336,20 +360,20 @@ impl OscBridgeState {
             } else {
                 String::from("live")
             };
-            let channels: Vec<_> = guard
+            let targets: Vec<_> = guard
                 .subscribers
-                .values()
-                .map(|s| s.channel.clone())
+                .iter()
+                .map(|(&id, s)| (id, s.channel.clone()))
                 .collect();
-            let frame = if channels.is_empty() {
+            let frame = if targets.is_empty() {
                 None
             } else {
                 Some(guard.ring.encode_snapshot_frame())
             };
-            (count, frame, channels)
+            (count, frame, targets)
         };
         if let Some(bytes) = frame {
-            self.broadcast_raw(&channels, bytes);
+            self.broadcast_raw(targets, bytes);
         }
         Ok(count)
     }
@@ -362,10 +386,13 @@ impl OscBridgeState {
                 OSC_SAMPLE_BYTES
             )));
         }
-        let sample_count = (raw_bytes.len() / OSC_SAMPLE_BYTES).min(OSC_RING_CAPACITY);
-        let bounded = &raw_bytes[..sample_count * OSC_SAMPLE_BYTES];
+        let total = raw_bytes.len() / OSC_SAMPLE_BYTES;
+        let skip = total.saturating_sub(OSC_RING_CAPACITY);
+        let sample_count = total - skip;
+        let bounded = &raw_bytes[skip * OSC_SAMPLE_BYTES..];
 
-        let (channels, frame) = {
+        let _send_guard = self.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (targets, frame) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if sample_count == 0 {
                 guard.baseline_a = None;
@@ -376,20 +403,20 @@ impl OscBridgeState {
                     raw_bytes: bounded.to_vec(),
                 });
             }
-            let channels: Vec<_> = guard
+            let targets: Vec<_> = guard
                 .subscribers
-                .values()
-                .map(|s| s.channel.clone())
+                .iter()
+                .map(|(&id, s)| (id, s.channel.clone()))
                 .collect();
-            let frame = if channels.is_empty() {
+            let frame = if targets.is_empty() {
                 None
             } else {
                 Some(encode_baseline_frame(&label, bounded))
             };
-            (channels, frame)
+            (targets, frame)
         };
         if let Some(bytes) = frame {
-            self.broadcast_raw(&channels, bytes);
+            self.broadcast_raw(targets, bytes);
         }
         Ok(sample_count)
     }
@@ -399,9 +426,14 @@ impl OscBridgeState {
         window_label: String,
         channel: Channel<InvokeResponseBody>,
     ) -> OscSubscribeAck {
+        let _send_guard = self.send_lock.lock().unwrap_or_else(|e| e.into_inner());
         let sub_id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
         let (snapshot_frame, baseline_frame, ack) = {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            // Replace any stale subscription belonging to the same window to prevent leaks on reload.
+            guard
+                .subscribers
+                .retain(|_, entry| entry.window_label != window_label);
             guard.subscribers.insert(
                 sub_id,
                 SubscriberEntry {
@@ -423,19 +455,30 @@ impl OscBridgeState {
             (snapshot_frame, baseline_frame, ack)
         };
 
+        let mut failed = false;
         let snap_len = snapshot_frame.len() as u64;
         if channel.send(InvokeResponseBody::Raw(snapshot_frame)).is_ok() {
             self.binary_frames_sent.fetch_add(1, Ordering::Relaxed);
             self.binary_bytes_sent
                 .fetch_add(snap_len, Ordering::Relaxed);
+        } else {
+            failed = true;
         }
-        if let Some(base_bytes) = baseline_frame {
-            let base_len = base_bytes.len() as u64;
-            if channel.send(InvokeResponseBody::Raw(base_bytes)).is_ok() {
-                self.binary_frames_sent.fetch_add(1, Ordering::Relaxed);
-                self.binary_bytes_sent
-                    .fetch_add(base_len, Ordering::Relaxed);
+        if !failed {
+            if let Some(base_bytes) = baseline_frame {
+                let base_len = base_bytes.len() as u64;
+                if channel.send(InvokeResponseBody::Raw(base_bytes)).is_ok() {
+                    self.binary_frames_sent.fetch_add(1, Ordering::Relaxed);
+                    self.binary_bytes_sent
+                        .fetch_add(base_len, Ordering::Relaxed);
+                } else {
+                    failed = true;
+                }
             }
+        }
+        if failed {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.subscribers.remove(&sub_id);
         }
         ack
     }
@@ -509,6 +552,41 @@ fn header_str(request: &Request<'_>, name: &str) -> Option<String> {
         .map(|s| s.to_owned())
 }
 
+fn decode_osc_label_header(raw: Option<&str>) -> String {
+    raw.map(percent_decode)
+        .unwrap_or_else(|| String::from("Baseline A"))
+}
+
+pub(crate) fn dispatch_osc_push_binary(
+    state: &OscBridgeState,
+    kind: &str,
+    raw_bytes: &[u8],
+    reset: bool,
+    dropped: u32,
+    source_mode: u8,
+    raw_label: Option<&str>,
+) -> Result<usize, DesktopError> {
+    if raw_bytes.len() > OSC_MAX_SNAPSHOT_BYTES {
+        return Err(DesktopError::bad_message(format!(
+            "oscilloscope binary payload {} bytes exceeds maximum {} bytes",
+            raw_bytes.len(),
+            OSC_MAX_SNAPSHOT_BYTES
+        )));
+    }
+
+    match kind {
+        "live-batch" => state.push_live_batch(raw_bytes, reset, dropped),
+        "full-snapshot" => state.push_full_snapshot(raw_bytes, source_mode),
+        "baseline-a" => {
+            let label = decode_osc_label_header(raw_label);
+            state.push_baseline_a(label, raw_bytes)
+        }
+        other => Err(DesktopError::unsupported(format!(
+            "unknown x-fs01-osc-kind `{other}`"
+        ))),
+    }
+}
+
 /// Pure-binary ingestion endpoint (`InvokeBody::Raw`) for live 100 Hz batches,
 /// full 6,000-frame snapshots (`3,456,000 B`), and Pin A baseline waveforms.
 #[tauri::command]
@@ -527,31 +605,26 @@ pub fn fs01_osc_push_binary(
         }
     };
 
-    match kind.as_str() {
-        "live-batch" => {
-            let reset = header_str(&request, "x-fs01-reset").as_deref() == Some("1");
-            let dropped = header_str(&request, "x-fs01-dropped")
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(0);
-            state.push_live_batch(raw_bytes, reset, dropped)
-        }
-        "full-snapshot" => {
-            let source_mode = if header_str(&request, "x-fs01-source").as_deref() == Some("file") {
-                1
-            } else {
-                0
-            };
-            state.push_full_snapshot(raw_bytes, source_mode)
-        }
-        "baseline-a" => {
-            let label = header_str(&request, "x-fs01-label")
-                .unwrap_or_else(|| String::from("Baseline A"));
-            state.push_baseline_a(label, raw_bytes)
-        }
-        other => Err(DesktopError::unsupported(format!(
-            "unknown x-fs01-osc-kind `{other}`"
-        ))),
-    }
+    let reset = header_str(&request, "x-fs01-reset").as_deref() == Some("1");
+    let dropped = header_str(&request, "x-fs01-dropped")
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0);
+    let source_mode = if header_str(&request, "x-fs01-source").as_deref() == Some("file") {
+        1
+    } else {
+        0
+    };
+    let raw_label = header_str(&request, "x-fs01-label");
+
+    dispatch_osc_push_binary(
+        state.inner(),
+        kind.as_str(),
+        raw_bytes,
+        reset,
+        dropped,
+        source_mode,
+        raw_label.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -716,5 +789,242 @@ mod tests {
             0
         );
         assert_eq!(state.stats().baseline_count, 0);
+    }
+
+    #[test]
+    fn percent_decode_label_preserves_middle_dot_and_cjk() {
+        let state = OscBridgeState::default();
+        let base_bytes = make_sample_bytes(4, 0.0);
+
+        // Equivalent to JS encodeURIComponent("基准配置 · 高下压力")
+        let encoded_cjk = "%E5%9F%BA%E5%87%86%E9%85%8D%E7%BD%AE%20%C2%B7%20%E9%AB%98%E4%B8%8B%E5%8E%8B%E5%8A%9B";
+        let count = dispatch_osc_push_binary(
+            &state,
+            "baseline-a",
+            &base_bytes,
+            false,
+            0,
+            0,
+            Some(encoded_cjk),
+        )
+        .unwrap();
+        assert_eq!(count, 4);
+
+        let guard = state.inner.lock().unwrap();
+        let snap = guard.baseline_a.as_ref().expect("baseline_a stored");
+        assert_eq!(snap.label, "基准配置 · 高下压力");
+        drop(guard);
+
+        // Equivalent to JS encodeURIComponent("Monaco · Setup #1")
+        let encoded_dot = "Monaco%20%C2%B7%20Setup%20%231";
+        dispatch_osc_push_binary(
+            &state,
+            "baseline-a",
+            &base_bytes,
+            false,
+            0,
+            0,
+            Some(encoded_dot),
+        )
+        .unwrap();
+        let guard = state.inner.lock().unwrap();
+        assert_eq!(
+            guard.baseline_a.as_ref().unwrap().label,
+            "Monaco · Setup #1"
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_binary_ipc_payload_with_e_bad_message() {
+        let state = OscBridgeState::default();
+        let oversized = vec![0_u8; OSC_MAX_SNAPSHOT_BYTES + OSC_SAMPLE_BYTES];
+
+        for kind in ["live-batch", "full-snapshot", "baseline-a"] {
+            let err = dispatch_osc_push_binary(&state, kind, &oversized, false, 0, 0, None)
+                .expect_err("oversized binary payload must be rejected");
+            assert_eq!(err.code, "E_BAD_MESSAGE", "kind={kind}");
+        }
+
+        // Exact OSC_MAX_SNAPSHOT_BYTES (6,000 frames) must succeed.
+        let exact = vec![0_u8; OSC_MAX_SNAPSHOT_BYTES];
+        assert_eq!(
+            dispatch_osc_push_binary(&state, "full-snapshot", &exact, false, 0, 0, None).unwrap(),
+            OSC_RING_CAPACITY
+        );
+    }
+
+    #[test]
+    fn baseline_a_and_live_batch_truncate_to_newest_tail_frames() {
+        let state = OscBridgeState::default();
+        let oversized = make_sample_bytes(OSC_RING_CAPACITY + 50, 0.0);
+
+        // Baseline A must retain the newest 6,000 frames (samples 51..=6050), not oldest 1..=6000.
+        let written = state
+            .push_baseline_a(String::from("Tail Test"), &oversized)
+            .unwrap();
+        assert_eq!(written, OSC_RING_CAPACITY);
+        {
+            let guard = state.inner.lock().unwrap();
+            let base = guard.baseline_a.as_ref().unwrap();
+            assert_eq!(base.sample_count, OSC_RING_CAPACITY);
+            let first_seq = f64::from_bits(u64::from_le_bytes(
+                base.raw_bytes[0..8].try_into().unwrap(),
+            ));
+            let last_off = (OSC_RING_CAPACITY - 1) * OSC_SAMPLE_BYTES;
+            let last_seq = f64::from_bits(u64::from_le_bytes(
+                base.raw_bytes[last_off..last_off + 8].try_into().unwrap(),
+            ));
+            assert_eq!(first_seq, 51.0);
+            assert_eq!(last_seq, (OSC_RING_CAPACITY + 50) as f64);
+        }
+
+        // Internal oversized push_live_batch must broadcast the bounded newest 6,000-frame slice.
+        let received: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+        let recv_clone = Arc::clone(&received);
+        let ch = Channel::new(move |body| {
+            if let InvokeResponseBody::Raw(bytes) = body {
+                recv_clone.lock().unwrap().push(bytes);
+            }
+            Ok(())
+        });
+        let _ack = state.subscribe(String::from("oscilloscope"), ch);
+
+        let oversized_live = make_sample_bytes(OSC_RING_CAPACITY + 50, 100.0);
+        assert_eq!(
+            state.push_live_batch(&oversized_live, false, 0).unwrap(),
+            OSC_RING_CAPACITY
+        );
+
+        let frames = received.lock().unwrap();
+        let live_frame = frames
+            .iter()
+            .find(|f| f.first().copied() == Some(OSC_FRAME_LIVE_BATCH))
+            .expect("live batch frame broadcast");
+        assert_eq!(live_frame.len(), 16 + OSC_MAX_SNAPSHOT_BYTES);
+        let frame_samples = u32::from_le_bytes(live_frame[4..8].try_into().unwrap()) as usize;
+        assert_eq!(frame_samples, OSC_RING_CAPACITY);
+        let first_seq = f64::from_bits(u64::from_le_bytes(live_frame[16..24].try_into().unwrap()));
+        let last_off = 16 + (OSC_RING_CAPACITY - 1) * OSC_SAMPLE_BYTES;
+        let last_seq = f64::from_bits(u64::from_le_bytes(
+            live_frame[last_off..last_off + 8].try_into().unwrap(),
+        ));
+        assert_eq!(first_seq, 151.0);
+        assert_eq!(last_seq, (OSC_RING_CAPACITY + 150) as f64);
+    }
+
+    #[test]
+    fn prunes_dead_subscribers_and_replaces_same_window_label() {
+        let state = OscBridgeState::default();
+
+        // 1. Failing immediately during initial snapshot send prunes the dead subscriber.
+        let broken_initial = Channel::new(|_| {
+            Err(tauri::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "initial send closed",
+            )))
+        });
+        let _ = state.subscribe(String::from("dead-init"), broken_initial);
+        assert_eq!(state.stats().subscriber_count, 0);
+
+        // 2. Subscriber that succeeds on initial handshake then fails on broadcast gets pruned.
+        let send_count = Arc::new(AtomicU32::new(0));
+        let send_count_clone = Arc::clone(&send_count);
+        let flaky_ch = Channel::new(move |_| {
+            let n = send_count_clone.fetch_add(1, Ordering::Relaxed);
+            if n == 0 {
+                Ok(())
+            } else {
+                Err(tauri::Error::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "channel closed",
+                )))
+            }
+        });
+        let _ = state.subscribe(String::from("flaky-win"), flaky_ch);
+        assert_eq!(state.stats().subscriber_count, 1);
+
+        let batch = make_sample_bytes(2, 0.0);
+        state.push_live_batch(&batch, false, 0).unwrap();
+        assert_eq!(state.stats().subscriber_count, 0);
+
+        // 3. Re-subscribing with the same window_label replaces the old subscription cleanly.
+        let recv1 = Arc::new(AtomicU32::new(0));
+        let recv1_c = Arc::clone(&recv1);
+        let ch1 = Channel::new(move |_| {
+            recv1_c.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        });
+        let recv2 = Arc::new(AtomicU32::new(0));
+        let recv2_c = Arc::clone(&recv2);
+        let ch2 = Channel::new(move |_| {
+            recv2_c.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        });
+
+        let _ = state.subscribe(String::from(OSC_WINDOW_LABEL), ch1);
+        assert_eq!(state.stats().subscriber_count, 1);
+        assert_eq!(recv1.load(Ordering::Relaxed), 1);
+
+        let _ = state.subscribe(String::from(OSC_WINDOW_LABEL), ch2);
+        assert_eq!(state.stats().subscriber_count, 1);
+        assert_eq!(recv2.load(Ordering::Relaxed), 1);
+
+        state.push_live_batch(&batch, false, 0).unwrap();
+        // Old subscription must not receive the new batch; replacement subscription must.
+        assert_eq!(recv1.load(Ordering::Relaxed), 1);
+        assert_eq!(recv2.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn subscribe_delivers_initial_snapshot_before_concurrent_live_batch() {
+        let state = Arc::new(OscBridgeState::default());
+        state
+            .push_live_batch(&make_sample_bytes(3, 0.0), true, 0)
+            .unwrap();
+        state
+            .push_baseline_a(String::from("Base A"), &make_sample_bytes(2, 10.0))
+            .unwrap();
+
+        let received_tags: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let tags_clone = Arc::clone(&received_tags);
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let tx_slot = Arc::new(Mutex::new(Some(tx)));
+        let tx_clone = Arc::clone(&tx_slot);
+
+        let ch = Channel::new(move |body| {
+            if let InvokeResponseBody::Raw(bytes) = body {
+                let tag = bytes[0];
+                tags_clone.lock().unwrap().push(tag);
+                if tag == OSC_FRAME_FULL_SNAPSHOT {
+                    if let Some(sender) = tx_clone.lock().unwrap().take() {
+                        let _ = sender.send(());
+                    }
+                    // Give the concurrent live-batch thread time to contend on send_lock.
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+            }
+            Ok(())
+        });
+
+        let state_bg = Arc::clone(&state);
+        let pusher = std::thread::spawn(move || {
+            rx.recv().unwrap();
+            state_bg
+                .push_live_batch(&make_sample_bytes(2, 50.0), false, 0)
+                .unwrap();
+        });
+
+        let _ack = state.subscribe(String::from(OSC_WINDOW_LABEL), ch);
+        pusher.join().unwrap();
+
+        let tags = received_tags.lock().unwrap().clone();
+        assert_eq!(
+            tags,
+            vec![
+                OSC_FRAME_FULL_SNAPSHOT,
+                OSC_FRAME_BASELINE_A,
+                OSC_FRAME_LIVE_BATCH
+            ]
+        );
     }
 }

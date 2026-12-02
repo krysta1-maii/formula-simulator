@@ -508,27 +508,26 @@ pub async fn fs01_sweep_export_parquet(
     })?;
 
     let default_name = suggested_name.unwrap_or_else(|| format!("fs01-sweep-{run_id}.parquet"));
-    let target = resolve_save_path(&app, SaveFormat::Parquet, &default_name, direct_path)?;
-    let Some(path) = target else {
-        return Ok(FileSaveResponse {
-            saved: false,
-            path: None,
-            byte_length: 0,
-        });
-    };
-
-    let path_clone = path.clone();
-    let byte_length = tauri::async_runtime::spawn_blocking(move || {
-        write_sweep_result_to_parquet_path(&result, &path_clone)
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<FileSaveResponse, DesktopError> {
+        let Some(path) =
+            resolve_save_path(&app_clone, SaveFormat::Parquet, &default_name, direct_path)?
+        else {
+            return Ok(FileSaveResponse {
+                saved: false,
+                path: None,
+                byte_length: 0,
+            });
+        };
+        let byte_length = write_sweep_result_to_parquet_path(&result, &path)?;
+        Ok(FileSaveResponse {
+            saved: true,
+            path: Some(path.to_string_lossy().into_owned()),
+            byte_length,
+        })
     })
     .await
-    .map_err(|e| DesktopError::internal(format!("parquet writer task join failed: {e}")))??;
-
-    Ok(FileSaveResponse {
-        saved: true,
-        path: Some(path.to_string_lossy().into_owned()),
-        byte_length,
-    })
+    .map_err(|e| DesktopError::internal(format!("parquet writer task join failed: {e}")))?
 }
 
 #[cfg(test)]

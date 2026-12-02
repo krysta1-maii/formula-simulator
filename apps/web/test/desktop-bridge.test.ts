@@ -24,11 +24,13 @@ import {
   isTauriDesktop,
   openNativeReplayFile,
   packSeriesChronologicalBytes,
+  pushOscBaselineABinary,
   pushOscLiveBatchBinary,
   saveNativeBinaryFile,
   type NativeSweepRunner,
 } from '../src/desktop';
 import { createDefaultRigConfig } from '../src/persistence/defaults';
+import { createReplayOscilloscopeController } from '../src/replay/controller';
 import { createSweepController } from '../src/sweep/controller';
 
 function installMockTauriInternals() {
@@ -555,5 +557,314 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     expect(got.completedCount).toBe(totalCells);
     expect(got.metrics[0]!.values[totalCells - 1]).toBe(10 + totalCells - 1);
     await runner.dispose();
+  });
+
+  it('TauriNativeSweepRunner cancelSweep awaits settlement so immediate restart never throws E_BUSY', async () => {
+    const mock = installMockTauriInternals();
+    const cfg = createDefaultRigConfig();
+    const runner = new TauriNativeSweepRunner({ cancelSettleTimeoutMs: 500 });
+
+    const makeReq = (runId: string): SweepRequestV1 => ({
+      runId,
+      base: { spec: cfg.spec, setup: cfg.setup, condition: cfg.condition, input: cfg.input },
+      baseRevisions: { geometryRevision: 1, setupRevision: 1 },
+      baseInputEventSeq: 0,
+      axes: [
+        { path: 'setup.wheelRateF', start: 140, end: 180, count: 16 },
+        { path: 'setup.wheelRateR', start: 120, end: 160, count: 16 },
+      ],
+      metrics: ['cplvN'],
+      durationS: 0.2,
+      stepHz: 500,
+      seed: 0,
+      tailPolicy: 'preset',
+    });
+
+    const makeRes = (req: SweepRequestV1, status: SweepResultV1['status'], completedCount: number): SweepResultV1 => {
+      const total = req.axes[0].count * req.axes[1].count;
+      return {
+        runId: req.runId,
+        status,
+        axes: [
+          { ...req.axes[0], values: Array.from({ length: 16 }, (_, i) => 140 + (40 * i) / 15) },
+          { ...req.axes[1], values: Array.from({ length: 16 }, (_, i) => 120 + (40 * i) / 15) },
+        ],
+        metrics: [{ metric: 'cplvN', values: Float64Array.from({ length: total }, (_, i) => i) }],
+        cellStatus: new Uint16Array(total),
+        cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
+        physicsConfigHash: '1'.repeat(64),
+        experimentConfigHash: '2'.repeat(64),
+        sweepRequestHash: '3'.repeat(64),
+        durationS: req.durationS,
+        stepHz: 500,
+        seed: 0,
+        totalSteps: 100,
+        activeSteps: 0,
+        tailSteps: 0,
+        sampleStride: 5,
+        completedCount,
+        error: null,
+        baseRevisions: req.baseRevisions,
+        baseInputEventSeq: 0,
+      };
+    };
+
+    const channels = new Map<string, { ch: TauriBinaryChannel<ArrayBuffer>; req: SweepRequestV1 }>();
+    mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'fs01_sweep_start') {
+        const req = args.request as SweepRequestV1;
+        const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
+        channels.set(req.runId, { ch, req });
+        if (req.runId === 'restart-run-2') {
+          setTimeout(() => {
+            mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrame(makeRes(req, 'completed', 256)) });
+            mock.emitCallback(ch.id, { index: 1, end: true });
+          }, 5);
+        }
+        return { runId: req.runId, totalCells: 256, backend: 'tauri-hybrid-rayon' };
+      }
+      if (cmd === 'fs01_sweep_cancel') {
+        const runId = args.runId as string;
+        const entry = channels.get(runId);
+        if (entry) {
+          // Simulate host Rayon workers taking 20ms after cancel RPC to emit final cancelled frame.
+          setTimeout(() => {
+            mock.emitCallback(entry.ch.id, {
+              index: 0,
+              message: buildFinalSweepFrame(makeRes(entry.req, 'cancelled', 12)),
+            });
+            mock.emitCallback(entry.ch.id, { index: 1, end: true });
+          }, 20);
+        }
+        return true;
+      }
+      return true;
+    });
+
+    const sink = { onCell: () => undefined, onProgress: () => undefined };
+    const req1 = makeReq('restart-run-1');
+    const req2 = makeReq('restart-run-2');
+
+    const run1Promise = runner.startSweep(req1, sink);
+    expect(runner.activeRunId).toBe('restart-run-1');
+
+    await runner.cancelSweep('restart-run-1');
+    expect(runner.activeRunId).toBeNull();
+
+    // Immediate restart after cancelSweep must NEVER throw E_BUSY.
+    const res2 = await runner.startSweep(req2, sink);
+    const res1 = await run1Promise;
+    expect(res1.status).toBe('cancelled');
+    expect(res1.completedCount).toBe(12);
+    expect(res2.runId).toBe('restart-run-2');
+    expect(res2.status).toBe('completed');
+
+    // Also verify safety fallback timeout when host never responds to cancel.
+    const timeoutRunner = new TauriNativeSweepRunner({ cancelSettleTimeoutMs: 25 });
+    mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'fs01_sweep_start') {
+        const req = args.request as SweepRequestV1;
+        const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
+        if (req.runId === 'after-timeout-2') {
+          setTimeout(() => {
+            mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrame(makeRes(req, 'completed', 256)) });
+            mock.emitCallback(ch.id, { index: 1, end: true });
+          }, 5);
+        }
+        return { runId: req.runId, totalCells: 256, backend: 'tauri-hybrid-rayon' };
+      }
+      return true;
+    });
+
+    const hungRun = timeoutRunner.startSweep(makeReq('hung-run-1'), sink);
+    const hungAssertion = expect(hungRun).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_CANCELLED',
+    });
+    await timeoutRunner.cancelSweep('hung-run-1');
+    expect(timeoutRunner.activeRunId).toBeNull();
+    await hungAssertion;
+
+    const recovered = await timeoutRunner.startSweep(makeReq('after-timeout-2'), sink);
+    expect(recovered.status).toBe('completed');
+
+    await runner.dispose();
+    await timeoutRunner.dispose();
+  });
+
+  it('TauriNativeSweepRunner dispose settles pending startSweep with ProtocolException(E_DISPOSED)', async () => {
+    const mock = installMockTauriInternals();
+    const cfg = createDefaultRigConfig();
+    const runner = new TauriNativeSweepRunner();
+
+    mock.invokeSpy.mockImplementation(async (cmd: string) => {
+      if (cmd === 'fs01_sweep_start') {
+        return { runId: 'dispose-run-1', totalCells: 256, backend: 'tauri-hybrid-rayon' };
+      }
+      return true;
+    });
+
+    const req: SweepRequestV1 = {
+      runId: 'dispose-run-1',
+      base: { spec: cfg.spec, setup: cfg.setup, condition: cfg.condition, input: cfg.input },
+      baseRevisions: { geometryRevision: 1, setupRevision: 1 },
+      baseInputEventSeq: 0,
+      axes: [
+        { path: 'setup.wheelRateF', start: 140, end: 180, count: 16 },
+        { path: 'setup.wheelRateR', start: 120, end: 160, count: 16 },
+      ],
+      metrics: ['cplvN'],
+      durationS: 0.2,
+      stepHz: 500,
+      seed: 0,
+      tailPolicy: 'preset',
+    };
+
+    const pending = runner.startSweep(req, {
+      onCell: () => undefined,
+      onProgress: () => undefined,
+    });
+    const rejectionExpectation = expect(pending).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_DISPOSED',
+    });
+
+    await runner.dispose();
+    expect(runner.isDisposed).toBe(true);
+    expect(runner.activeRunId).toBeNull();
+    await rejectionExpectation;
+  });
+
+  it('pushOscBaselineABinary percent-encodes middle-dot (·) and Chinese labels in x-fs01-label', async () => {
+    const mock = installMockTauriInternals();
+    mock.invokeSpy.mockResolvedValue(2);
+
+    const series = new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY);
+    const words = new Float64Array(2 * OSCILLOSCOPE_SAMPLE_STRIDE);
+    words[0] = 1;
+    words[OSCILLOSCOPE_SAMPLE_STRIDE] = 2;
+    series.appendBatch(words, 2, true);
+
+    const label = '基准配置 · 高下压力 (前软/后硬)';
+    await pushOscBaselineABinary(label, series);
+
+    const [cmd, body, opts] = mock.invokeSpy.mock.calls[0]!;
+    expect(cmd).toBe('fs01_osc_push_binary');
+    expect(body).toBeInstanceOf(Uint8Array);
+    expect((body as Uint8Array).byteLength).toBe(2 * 72 * 8);
+    const headers = (opts as { headers: Record<string, string> }).headers;
+    expect(headers['x-fs01-osc-kind']).toBe('baseline-a');
+    expect(headers['x-fs01-label']).toBe(encodeURIComponent(label));
+    expect(headers['x-fs01-label']).toContain('%C2%B7');
+    // Strictly ASCII header value so Fetch/WebView Headers never throws TypeError.
+    expect(/^[\x20-\x7E]*$/.test(headers['x-fs01-label']!)).toBe(true);
+    expect(decodeURIComponent(headers['x-fs01-label']!)).toBe(label);
+  });
+
+  it('replay controller serializes and coalesces detached live-batch binary pushes under backpressure', async () => {
+    const mock = installMockTauriInternals();
+
+    const resolvers: Array<() => void> = [];
+    const observedCalls: Array<{
+      seqs: number[];
+      reset: string;
+      dropped: string;
+    }> = [];
+    let inFlightCount = 0;
+    let maxInFlight = 0;
+
+    mock.invokeSpy.mockImplementation((cmd: string, body: unknown, opts?: { headers?: Record<string, string> }) => {
+      if (cmd !== 'fs01_osc_push_binary') return Promise.resolve(true);
+      inFlightCount += 1;
+      maxInFlight = Math.max(maxInFlight, inFlightCount);
+
+      const u8 = body as Uint8Array;
+      const f64 = new Float64Array(u8.buffer, u8.byteOffset, u8.byteLength / 8);
+      const count = f64.length / OSCILLOSCOPE_SAMPLE_STRIDE;
+      const seqs: number[] = [];
+      for (let i = 0; i < count; i += 1) {
+        seqs.push(f64[i * OSCILLOSCOPE_SAMPLE_STRIDE]!);
+      }
+      observedCalls.push({
+        seqs,
+        reset: opts?.headers?.['x-fs01-reset'] ?? '0',
+        dropped: opts?.headers?.['x-fs01-dropped'] ?? '0',
+      });
+
+      return new Promise<number>((resolve) => {
+        resolvers.push(() => {
+          inFlightCount -= 1;
+          resolve(count);
+        });
+      });
+    });
+
+    const makeBatch = (startSeq: number, count: number, reset: boolean, droppedCount: number) => {
+      const words = new Float64Array(count * OSCILLOSCOPE_SAMPLE_STRIDE);
+      for (let i = 0; i < count; i += 1) {
+        words[i * OSCILLOSCOPE_SAMPLE_STRIDE] = startSeq + i;
+      }
+      return { words, sampleCount: count, reset, droppedCount };
+    };
+
+    const drainedQueue = [
+      makeBatch(1, 2, true, 0),
+      makeBatch(3, 2, false, 1),
+      makeBatch(5, 2, false, 2),
+    ];
+
+    const fakeClient = {
+      isReady: true,
+      drainTelemetrySamples: () => drainedQueue.shift() ?? null,
+    } as unknown as PhysicsWorkerClient;
+
+    const controller = createReplayOscilloscopeController({
+      getClient: () => fakeClient,
+      getUnits: () => 'N',
+      getSetupLabel: () => '基准 · Setup',
+      getReplaySession: () => null,
+      setReplaySession: () => undefined,
+      setRunning: () => undefined,
+      pullLatestFrame: () => false,
+      showToast: () => undefined,
+      isOscDetached: () => true,
+    });
+
+    const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    // Trigger 3 back-to-back rAF drains while IPC call #1 is still pending.
+    controller.drainFromBackend();
+    controller.drainFromBackend();
+    controller.drainFromBackend();
+
+    await flushMicrotasks();
+
+    expect(observedCalls).toHaveLength(1);
+    expect(observedCalls[0]).toEqual({ seqs: [1, 2], reset: '1', dropped: '0' });
+    expect(maxInFlight).toBe(1);
+
+    // Complete first IPC call; queued batches 2 and 3 must coalesce into a single ordered second push.
+    resolvers.shift()!();
+    await flushMicrotasks();
+
+    expect(observedCalls).toHaveLength(2);
+    expect(observedCalls[1]).toEqual({ seqs: [3, 4, 5, 6], reset: '0', dropped: '3' });
+    expect(maxInFlight).toBe(1);
+
+    // While call #2 is still in flight, queue a normal batch followed by a reset batch:
+    // the reset batch must discard the stale pre-reset queued samples.
+    drainedQueue.push(makeBatch(7, 2, false, 0), makeBatch(100, 1, true, 0));
+    controller.drainFromBackend();
+    controller.drainFromBackend();
+    resolvers.shift()!();
+    await flushMicrotasks();
+
+    expect(observedCalls).toHaveLength(3);
+    expect(observedCalls[2]).toEqual({ seqs: [100], reset: '1', dropped: '0' });
+    expect(maxInFlight).toBe(1);
+
+    resolvers.shift()!();
+    await flushMicrotasks();
+    controller.dispose();
   });
 });

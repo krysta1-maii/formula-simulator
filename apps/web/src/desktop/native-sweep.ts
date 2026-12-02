@@ -217,6 +217,13 @@ export interface NativeSweepRunner {
   dispose(): Promise<void>;
 }
 
+export interface TauriNativeSweepRunnerOptions {
+  /** Maximum time `cancelSweep()` waits for the active run Promise to settle before force-cleaning. */
+  readonly cancelSettleTimeoutMs?: number;
+}
+
+const DEFAULT_CANCEL_SETTLE_TIMEOUT_MS = 5_000;
+
 /**
  * Tauri v2 `tauri-hybrid` native Rayon sweep runner streaming cell updates and
  * the final `SweepResultV1` over a pure binary `ipc::Channel`.
@@ -224,7 +231,19 @@ export interface NativeSweepRunner {
 export class TauriNativeSweepRunner implements NativeSweepRunner {
   private currentRunId: string | null = null;
   private activeChannel: TauriBinaryChannel<ArrayBuffer> | null = null;
+  private activePromise: Promise<SweepResultV1> | null = null;
+  private activeSettleReject: ((err: ProtocolException) => void) | null = null;
+  private activeRunToken: symbol | null = null;
   private disposed = false;
+  private readonly cancelSettleTimeoutMs: number;
+
+  constructor(options?: TauriNativeSweepRunnerOptions) {
+    const rawTimeout = options?.cancelSettleTimeoutMs;
+    this.cancelSettleTimeoutMs =
+      typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? rawTimeout
+        : DEFAULT_CANCEL_SETTLE_TIMEOUT_MS;
+  }
 
   get activeRunId(): string | null {
     return this.currentRunId;
@@ -244,71 +263,85 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
     }
 
     const runId = request.runId;
+    const token = Symbol(runId);
     this.currentRunId = runId;
+    this.activeRunToken = token;
 
-    return new Promise<SweepResultV1>((resolve, reject) => {
+    const runPromise = new Promise<SweepResultV1>((resolve, reject) => {
       let settled = false;
+      let channel: TauriBinaryChannel<ArrayBuffer> | null = null;
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
-        if (this.currentRunId === runId) {
+        if (this.activeRunToken === token) {
           this.currentRunId = null;
+          this.activeChannel = null;
+          this.activePromise = null;
+          this.activeSettleReject = null;
+          this.activeRunToken = null;
         }
-        const ch = this.activeChannel;
-        this.activeChannel = null;
-        ch?.close();
+        channel?.close();
         fn();
       };
 
-      const channel = new TauriBinaryChannel<ArrayBuffer>(
-        (raw) => {
-          if (settled) return;
-          const buffer: ArrayBuffer | null = raw instanceof ArrayBuffer
-            ? raw
-            : ArrayBuffer.isView(raw)
-              ? new Uint8Array(
-                (raw as ArrayBufferView).buffer,
-                (raw as ArrayBufferView).byteOffset,
-                (raw as ArrayBufferView).byteLength,
-              ).slice().buffer
-              : null;
-          if (!buffer || buffer.byteLength === 0) return;
+      this.activeSettleReject = (err: ProtocolException) => {
+        finish(() => reject(err));
+      };
 
-          try {
-            const tag = new DataView(buffer).getUint8(0);
-            if (tag === SWEEP_FRAME_CELL_BATCH) {
-              const batch = decodeSweepCellBatchFrame(buffer);
-              let lastCellIndex: number | null = null;
-              for (const cell of batch.cells) {
-                lastCellIndex = cell.cellIndex;
-                sink.onCell({
+      try {
+        channel = new TauriBinaryChannel<ArrayBuffer>(
+          (raw) => {
+            if (settled) return;
+            const buffer: ArrayBuffer | null = raw instanceof ArrayBuffer
+              ? raw
+              : ArrayBuffer.isView(raw)
+                ? new Uint8Array(
+                  (raw as ArrayBufferView).buffer,
+                  (raw as ArrayBufferView).byteOffset,
+                  (raw as ArrayBufferView).byteLength,
+                ).slice().buffer
+                : null;
+            if (!buffer || buffer.byteLength === 0) return;
+
+            try {
+              const tag = new DataView(buffer).getUint8(0);
+              if (tag === SWEEP_FRAME_CELL_BATCH) {
+                const batch = decodeSweepCellBatchFrame(buffer);
+                let lastCellIndex: number | null = null;
+                for (const cell of batch.cells) {
+                  lastCellIndex = cell.cellIndex;
+                  sink.onCell({
+                    runId,
+                    cellIndex: cell.cellIndex,
+                    metrics: cell.metrics,
+                    status: cell.status,
+                  });
+                }
+                sink.onProgress({
                   runId,
-                  cellIndex: cell.cellIndex,
-                  metrics: cell.metrics,
-                  status: cell.status,
+                  completedCount: batch.completedCount,
+                  total: batch.totalCount,
+                  lastCellIndex,
                 });
+              } else if (tag === SWEEP_FRAME_FINAL_RESULT) {
+                const result = decodeSweepFinalResultFrame(buffer);
+                finish(() => resolve(result));
               }
-              sink.onProgress({
-                runId,
-                completedCount: batch.completedCount,
-                total: batch.totalCount,
-                lastCellIndex,
-              });
-            } else if (tag === SWEEP_FRAME_FINAL_RESULT) {
-              const result = decodeSweepFinalResultFrame(buffer);
-              finish(() => resolve(result));
+            } catch (err) {
+              finish(() => reject(mapDesktopError(err)));
             }
-          } catch (err) {
-            finish(() => reject(mapDesktopError(err)));
-          }
-        },
-        () => {
-          if (!settled) {
-            finish(() => reject(new ProtocolException('E_INTERNAL', 'Native sweep binary channel ended before final result')));
-          }
-        },
-      );
-      this.activeChannel = channel;
+          },
+          () => {
+            if (!settled) {
+              finish(() => reject(new ProtocolException('E_INTERNAL', 'Native sweep binary channel ended before final result')));
+            }
+          },
+        );
+        this.activeChannel = channel;
+      } catch (err) {
+        finish(() => reject(mapDesktopError(err)));
+        return;
+      }
 
       void tauriInvoke('fs01_sweep_start', {
         request,
@@ -317,11 +350,46 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
         finish(() => reject(mapDesktopError(err)));
       });
     });
+
+    if (this.activeRunToken === token) {
+      this.activePromise = runPromise;
+    }
+    return runPromise;
   }
 
   async cancelSweep(runId: string): Promise<void> {
     if (!runId) return;
+    const targetToken = this.currentRunId === runId ? this.activeRunToken : null;
+    const pending = targetToken ? this.activePromise : null;
     await tauriInvoke<boolean>('fs01_sweep_cancel', { runId }).catch(() => false);
+    if (!targetToken || !pending || this.activeRunToken !== targetToken) {
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const outcome = await Promise.race([
+        pending.then(
+          () => 'settled' as const,
+          () => 'settled' as const,
+        ),
+        new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), this.cancelSettleTimeoutMs);
+        }),
+      ]);
+      if (outcome === 'timeout' && this.activeRunToken === targetToken) {
+        this.activeSettleReject?.(
+          new ProtocolException(
+            'E_CANCELLED',
+            `Native sweep ${runId} cancel timed out waiting for host settlement`,
+          ),
+        );
+      }
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   async releaseResult(runId: string): Promise<void> {
@@ -341,11 +409,18 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
     if (this.disposed) return;
     this.disposed = true;
     const run = this.currentRunId;
-    this.currentRunId = null;
-    if (run) {
-      await this.cancelSweep(run).catch(() => undefined);
+    const rejectPending = this.activeSettleReject;
+    if (rejectPending) {
+      rejectPending(new ProtocolException('E_DISPOSED', 'TauriNativeSweepRunner disposed while sweep active'));
+    } else {
+      this.currentRunId = null;
+      this.activeChannel?.close();
+      this.activeChannel = null;
+      this.activePromise = null;
+      this.activeRunToken = null;
     }
-    this.activeChannel?.close();
-    this.activeChannel = null;
+    if (run) {
+      await tauriInvoke<boolean>('fs01_sweep_cancel', { runId: run }).catch(() => false);
+    }
   }
 }

@@ -24,6 +24,7 @@ export {
   decodeSweepFinalResultFrame,
   type DecodedSweepCellBatch,
   type NativeSweepRunner,
+  type TauriNativeSweepRunnerOptions,
 } from './native-sweep';
 
 export {

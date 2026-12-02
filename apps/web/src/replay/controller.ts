@@ -106,6 +106,119 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
   let lastSyncedUnits: LoadUnit = host.getUnits();
   let disposed = false;
 
+  // Serialized + coalesced detached oscilloscope binary IPC queue (A-P1-3).
+  interface QueuedOscLiveBatch {
+    chunks: Float64Array[];
+    sampleCount: number;
+    reset: boolean;
+    droppedCount: number;
+  }
+  let oscBinaryTail: Promise<void> = Promise.resolve();
+  let oscLivePushInFlight = false;
+  let oscLivePending: QueuedOscLiveBatch | null = null;
+
+  function enqueueOscBinaryTask<T>(fn: () => Promise<T>): Promise<T> {
+    const run = oscBinaryTail.then(() => fn());
+    oscBinaryTail = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  function clearPendingOscLivePush(): void {
+    oscLivePending = null;
+  }
+
+  async function flushOscLiveBatchQueue(): Promise<void> {
+    try {
+      while (!disposed && oscLivePending !== null) {
+        if (!host.isOscDetached?.() || sourceMode() !== 'live' || !isTauriDesktop()) {
+          oscLivePending = null;
+          break;
+        }
+        const batchToSend = oscLivePending;
+        oscLivePending = null;
+
+        let merged: Float64Array;
+        if (batchToSend.chunks.length === 0) {
+          merged = new Float64Array(0);
+        } else if (batchToSend.chunks.length === 1) {
+          merged = batchToSend.chunks[0]!;
+        } else {
+          merged = new Float64Array(batchToSend.sampleCount * OSCILLOSCOPE_SAMPLE_STRIDE);
+          let off = 0;
+          for (const chunk of batchToSend.chunks) {
+            merged.set(chunk, off);
+            off += chunk.length;
+          }
+        }
+
+        await enqueueOscBinaryTask(() =>
+          pushOscLiveBatchBinary(
+            merged,
+            batchToSend.sampleCount,
+            batchToSend.reset,
+            batchToSend.droppedCount,
+          ),
+        ).catch(() => undefined);
+      }
+    } finally {
+      oscLivePushInFlight = false;
+      if (!disposed && oscLivePending !== null) {
+        oscLivePushInFlight = true;
+        void flushOscLiveBatchQueue();
+      }
+    }
+  }
+
+  function enqueueOscLiveBatchPush(
+    words: Float64Array,
+    sampleCount: number,
+    reset: boolean,
+    droppedCount: number,
+  ): void {
+    if (disposed) return;
+    const wordLen = sampleCount * OSCILLOSCOPE_SAMPLE_STRIDE;
+    const copied = wordLen > 0 ? words.slice(0, wordLen) : new Float64Array(0);
+    const clampedDropped = Math.max(0, Math.trunc(droppedCount));
+
+    if (reset || oscLivePending === null) {
+      oscLivePending = {
+        chunks: wordLen > 0 ? [copied] : [],
+        sampleCount,
+        reset,
+        droppedCount: clampedDropped,
+      };
+    } else {
+      if (wordLen > 0) {
+        oscLivePending.chunks.push(copied);
+      }
+      oscLivePending.sampleCount += sampleCount;
+      oscLivePending.droppedCount += clampedDropped;
+    }
+
+    // Cap coalesced payload to ring capacity (newest 6,000 frames) so backpressure
+    // never exceeds host OSC_MAX_SNAPSHOT_BYTES or leaks memory.
+    if (oscLivePending.sampleCount > OSCILLOSCOPE_CAPACITY) {
+      let excess = oscLivePending.sampleCount - OSCILLOSCOPE_CAPACITY;
+      while (excess > 0 && oscLivePending.chunks.length > 0) {
+        const head = oscLivePending.chunks[0]!;
+        const headSamples = Math.floor(head.length / OSCILLOSCOPE_SAMPLE_STRIDE);
+        if (headSamples <= excess) {
+          oscLivePending.chunks.shift();
+          excess -= headSamples;
+          oscLivePending.sampleCount -= headSamples;
+        } else {
+          oscLivePending.chunks[0] = head.subarray(excess * OSCILLOSCOPE_SAMPLE_STRIDE);
+          oscLivePending.sampleCount -= excess;
+          excess = 0;
+        }
+      }
+    }
+
+    if (oscLivePushInFlight) return;
+    oscLivePushInFlight = true;
+    void flushOscLiveBatchQueue();
+  }
+
   const activeSeries = (): OscilloscopeSeries =>
     sourceMode() === 'file' ? fileSeries : liveSeries;
 
@@ -235,12 +348,12 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
     liveSeries.appendBatch(batchData.words, batchData.sampleCount, batchData.reset);
     if (host.isOscDetached?.() && sourceMode() === 'live' && isTauriDesktop()) {
-      void pushOscLiveBatchBinary(
+      enqueueOscLiveBatchPush(
         batchData.words,
         batchData.sampleCount,
         batchData.reset,
         batchData.droppedCount,
-      ).catch(() => undefined);
+      );
     }
 
     if (sourceMode() === 'live') {
@@ -463,7 +576,8 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
     recomputeSummary(true);
     if (host.isOscDetached?.() && isTauriDesktop()) {
-      void pushOscFullSnapshotBinary(liveSeries, 'live').catch(() => undefined);
+      clearPendingOscLivePush();
+      void enqueueOscBinaryTask(() => pushOscFullSnapshotBinary(liveSeries, 'live')).catch(() => undefined);
       void sendOscControl({
         sourceWindow: 'main',
         action: 'sync-state',
@@ -502,7 +616,7 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     waveformRenderer?.setBaselineSeries(snapshot);
     refreshCursorReadout();
     if (host.isOscDetached?.() && isTauriDesktop()) {
-      void pushOscBaselineABinary(pinned.label, pinned.series).catch(() => undefined);
+      void enqueueOscBinaryTask(() => pushOscBaselineABinary(pinned.label, pinned.series)).catch(() => undefined);
       void sendOscControl({
         sourceWindow: 'main',
         action: 'compare-enabled',
@@ -521,7 +635,7 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     waveformRenderer?.setBaselineSeries(null);
     refreshCursorReadout();
     if (host.isOscDetached?.() && isTauriDesktop()) {
-      void pushOscBaselineABinary('', null).catch(() => undefined);
+      void enqueueOscBinaryTask(() => pushOscBaselineABinary('', null)).catch(() => undefined);
     }
     host.showToast('已清除基线 A');
   }
@@ -762,7 +876,8 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       refreshCursorReadout(session.sampleIndex);
       recomputeSummary(true);
       if (host.isOscDetached?.() && isTauriDesktop()) {
-        void pushOscFullSnapshotBinary(fileSeries, 'file').catch(() => undefined);
+        clearPendingOscLivePush();
+        void enqueueOscBinaryTask(() => pushOscFullSnapshotBinary(fileSeries, 'file')).catch(() => undefined);
         void sendOscControl({
           sourceWindow: 'main',
           action: 'sync-state',
@@ -827,9 +942,10 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
   /** Syncs the full current series + Pin A baseline to the Tauri binary oscilloscope bridge. */
   async function syncDetachedWindowBinary(): Promise<void> {
     if (!isTauriDesktop()) return;
-    await pushOscFullSnapshotBinary(activeSeries(), sourceMode());
+    clearPendingOscLivePush();
+    await enqueueOscBinaryTask(() => pushOscFullSnapshotBinary(activeSeries(), sourceMode()));
     const pin = baselineA();
-    await pushOscBaselineABinary(pin?.label ?? '', pin?.series ?? null);
+    await enqueueOscBinaryTask(() => pushOscBaselineABinary(pin?.label ?? '', pin?.series ?? null));
     await sendOscControl({
       sourceWindow: 'main',
       action: 'sync-state',
@@ -1074,6 +1190,7 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 
   function dispose(): void {
     disposed = true;
+    clearPendingOscLivePush();
     seekEpoch += 1;
     pendingSeekIndex = null;
     unmountWaveformCanvas();
