@@ -413,6 +413,7 @@ export interface PostProcessingHandle {
   render(scene: any, camera: any): Promise<void> | void;
   getTimingStats(): PostProcessingTimingStats;
   getPassCount?(): number;
+  getPatchedMaterialCount?(): number;
   dispose(): void;
 }
 

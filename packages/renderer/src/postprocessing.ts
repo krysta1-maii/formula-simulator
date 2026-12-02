@@ -555,10 +555,41 @@ export function createPostProcessingPipeline(
   let lastBuiltGtaoEnabled: boolean | null = null;
   let currentMrtKey: 'mrt1' | 'mrt0' = QUALITY_PRESETS[currentPreset].gtaoEnabled ? 'mrt1' : 'mrt0';
 
-  // Reversible material patch tracking (R3-F28): WeakMap stores original cacheKey & mrtNode,
-  // Set tracks live materials so dispose() restores every patched material cleanly.
+  // Reversible material patch tracking (R3-F28, V-P1-4): WeakMap stores original cacheKey & mrtNode,
+  // Set tracks live materials, and Map tracks one-shot 'dispose' listeners so destroyed materials
+  // (e.g. FX toggled off) are evicted immediately instead of leaking or being re-dirtied on preset switch.
   const materialPatches = new WeakMap<object, SavedMaterialPatch>();
   const patchedMaterials = new Set<any>();
+  const materialDisposeListeners = new Map<any, () => void>();
+
+  function detachMaterialDisposeListener(mat: any): void {
+    const onDispose = materialDisposeListeners.get(mat);
+    if (!onDispose) return;
+    materialDisposeListeners.delete(mat);
+    if (typeof mat?.removeEventListener === 'function') {
+      try {
+        mat.removeEventListener('dispose', onDispose);
+      } catch {
+        // Best-effort listener cleanup.
+      }
+    }
+  }
+
+  function untrackDisposedMaterial(mat: any): void {
+    const saved = materialPatches.get(mat);
+    detachMaterialDisposeListener(mat);
+    patchedMaterials.delete(mat);
+    materialPatches.delete(mat);
+    if (!saved) return;
+    if (saved.hadOwnCacheKey) {
+      mat.customProgramCacheKey = saved.origCacheKey;
+    } else {
+      delete mat.customProgramCacheKey;
+    }
+    if (saved.patchedMrtNode) {
+      mat.mrtNode = saved.origMrtNode;
+    }
+  }
 
   function isTransparentOrIsolated(mat: any): boolean {
     if (!mat || typeof mat !== 'object') return false;
@@ -580,6 +611,13 @@ export function createPostProcessingPipeline(
       };
       materialPatches.set(mat, saved);
       patchedMaterials.add(mat);
+      if (typeof mat.addEventListener === 'function') {
+        const onDispose = (): void => {
+          untrackDisposedMaterial(mat);
+        };
+        materialDisposeListeners.set(mat, onDispose);
+        mat.addEventListener('dispose', onDispose);
+      }
 
       const origKeyFn = typeof origCacheKey === 'function' ? origCacheKey : null;
       mat.customProgramCacheKey = function patchedMrtCacheKey(this: any): string {
@@ -637,6 +675,7 @@ export function createPostProcessingPipeline(
 
   function restorePatchedMaterials(): void {
     for (const mat of patchedMaterials) {
+      detachMaterialDisposeListener(mat);
       const saved = materialPatches.get(mat);
       if (!saved) continue;
       if (saved.hadOwnCacheKey) {
@@ -653,6 +692,16 @@ export function createPostProcessingPipeline(
       materialPatches.delete(mat);
     }
     patchedMaterials.clear();
+    for (const [mat, onDispose] of materialDisposeListeners) {
+      if (typeof mat?.removeEventListener === 'function') {
+        try {
+          mat.removeEventListener('dispose', onDispose);
+        } catch {
+          // Best-effort listener cleanup.
+        }
+      }
+    }
+    materialDisposeListeners.clear();
   }
 
   function mountContactShadows(scene: any): void {
@@ -1305,6 +1354,10 @@ export function createPostProcessingPipeline(
         }
       }
       return passes;
+    },
+
+    getPatchedMaterialCount(): number {
+      return patchedMaterials.size;
     },
 
     dispose(): void {

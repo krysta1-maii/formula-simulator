@@ -621,6 +621,14 @@ export class RendererEngine {
   private fx: FxControllerHandle | null = null;
 
   private backendSwitchLock: Promise<void> = Promise.resolve();
+  private contextLost = false;
+  private contextRecovering = false;
+  private contextRecoveryCount = 0;
+  private consecutiveWebGpuDeviceLosses = 0;
+  private lastContextLossReason: string | null = null;
+  private recoveringFromRenderer: any = null;
+  private pendingRecovery: Promise<void> | null = null;
+  private rendererRecoveryCleanup: (() => void) | null = null;
   private lastFrameSeq: number | null = null;
   private lastSimTime: number | null = null;
   private lastStats: RenderFrameStats;
@@ -688,6 +696,8 @@ export class RendererEngine {
       fxStats: DEFAULT_FX_STATS,
       lifecycle: this.lifecycle.getStats(),
     };
+
+    this.attachRendererRecoveryHandlers(this.renderer, this.activeBackend);
   }
 
   static async create(options: RendererEngineCreateOptions): Promise<RendererEngine> {
@@ -1169,6 +1179,24 @@ export class RendererEngine {
     return this.activeBackend;
   }
 
+  isContextLost(): boolean {
+    return this.contextLost;
+  }
+
+  getContextRecoveryState(): {
+    readonly contextLost: boolean;
+    readonly recovering: boolean;
+    readonly recoveryCount: number;
+    readonly lastLossReason: string | null;
+  } {
+    return {
+      contextLost: this.contextLost,
+      recovering: this.contextRecovering,
+      recoveryCount: this.contextRecoveryCount,
+      lastLossReason: this.lastContextLossReason,
+    };
+  }
+
   getRenderer(): any {
     return this.renderer;
   }
@@ -1339,7 +1367,7 @@ export class RendererEngine {
     }
   }
 
-  async setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'> {
+  private async runSerialized<T>(fn: () => Promise<T>): Promise<T> {
     const prev = this.backendSwitchLock;
     let release!: () => void;
     this.backendSwitchLock = new Promise<void>((resolve) => {
@@ -1347,13 +1375,215 @@ export class RendererEngine {
     });
     await prev;
     try {
-      return await this.setRenderBackendLocked(backend);
+      return await fn();
     } finally {
       release();
     }
   }
 
-  private async setRenderBackendLocked(backend: RenderBackend): Promise<'webgpu' | 'webgl2'> {
+  private detachRendererRecoveryHandlers(targetRenderer: any = this.renderer): void {
+    const cleanup = this.rendererRecoveryCleanup;
+    this.rendererRecoveryCleanup = null;
+    if (cleanup) {
+      try {
+        cleanup();
+      } catch {
+        // Best-effort DOM/device listener cleanup.
+      }
+    }
+    if (targetRenderer && typeof targetRenderer === 'object' && 'onDeviceLost' in targetRenderer) {
+      try {
+        targetRenderer.onDeviceLost = NOOP_DEVICE_LOST;
+      } catch {
+        // Ignore non-writable mock renderer properties.
+      }
+    }
+  }
+
+  private attachRendererRecoveryHandlers(
+    renderer: any,
+    rendererBackend: 'webgpu' | 'webgl2',
+  ): void {
+    this.detachRendererRecoveryHandlers(null);
+    if (!renderer || typeof renderer !== 'object') return;
+
+    const dom = renderer.domElement;
+    const canListenDom =
+      dom &&
+      typeof dom.addEventListener === 'function' &&
+      typeof dom.removeEventListener === 'function';
+
+    const onWebGLContextLost = (event: any): void => {
+      if (this.disposed || this.renderer !== renderer) return;
+      if (typeof event?.preventDefault === 'function') {
+        event.preventDefault();
+      }
+      this.contextLost = true;
+      this.lastContextLossReason =
+        typeof event?.statusMessage === 'string' && event.statusMessage.length > 0
+          ? event.statusMessage
+          : 'webglcontextlost';
+      if ('_isDeviceLost' in renderer) {
+        try {
+          renderer._isDeviceLost = true;
+        } catch {
+          // Ignore non-writable mock renderer properties.
+        }
+      }
+    };
+
+    const onWebGLContextRestored = (): void => {
+      if (this.disposed || this.renderer !== renderer) return;
+      this.scheduleRendererRecovery(renderer, 'webgl2', 'webglcontextrestored');
+    };
+
+    if (canListenDom) {
+      dom.addEventListener('webglcontextlost', onWebGLContextLost, false);
+      dom.addEventListener('webglcontextrestored', onWebGLContextRestored, false);
+    }
+
+    const onDeviceLost = (info?: {
+      readonly api?: string | null;
+      readonly message?: string | null;
+      readonly reason?: string | null;
+      readonly originalEvent?: unknown;
+    }): void => {
+      if (this.disposed || this.renderer !== renderer) return;
+      const reason = typeof info?.reason === 'string' ? info.reason : null;
+      // Explicitly ignore intentional teardown (e.g. gpuDevice.destroy() during dispose/backend swap).
+      if (reason === 'destroyed') {
+        return;
+      }
+
+      const api = typeof info?.api === 'string' ? info.api.toLowerCase() : null;
+      const message =
+        typeof info?.message === 'string' && info.message.length > 0 ? info.message : null;
+      const lossReason =
+        reason ?? message ?? (api === 'webgl' ? 'webglcontextlost' : 'webgpu-device-lost');
+
+      if ('_isDeviceLost' in renderer) {
+        try {
+          renderer._isDeviceLost = true;
+        } catch {
+          // Ignore non-writable mock renderer properties.
+        }
+      }
+
+      const isWebGlLoss = api === 'webgl' || (api === null && rendererBackend === 'webgl2');
+      if (isWebGlLoss) {
+        this.contextLost = true;
+        this.lastContextLossReason = lossReason;
+        return;
+      }
+
+      // Runtime WebGPU device loss: prevent duplicate callbacks on the dead renderer,
+      // record lost state, and trigger serialized rebuild (with automatic WebGL2 fallback).
+      try {
+        renderer.onDeviceLost = NOOP_DEVICE_LOST;
+      } catch {
+        // Ignore non-writable mock renderer properties.
+      }
+      this.contextLost = true;
+      this.lastContextLossReason = lossReason;
+      this.consecutiveWebGpuDeviceLosses += 1;
+      const recoveryTarget: RenderBackend =
+        this.consecutiveWebGpuDeviceLosses >= 2 ? 'webgl2' : 'auto';
+      this.scheduleRendererRecovery(renderer, recoveryTarget, lossReason);
+    };
+
+    try {
+      renderer.onDeviceLost = onDeviceLost;
+    } catch {
+      // Ignore non-writable mock renderer properties.
+    }
+
+    this.rendererRecoveryCleanup = () => {
+      if (canListenDom) {
+        try {
+          dom.removeEventListener('webglcontextlost', onWebGLContextLost, false);
+          dom.removeEventListener('webglcontextrestored', onWebGLContextRestored, false);
+        } catch {
+          // Best-effort listener cleanup.
+        }
+      }
+      if ('onDeviceLost' in renderer && renderer.onDeviceLost === onDeviceLost) {
+        try {
+          renderer.onDeviceLost = NOOP_DEVICE_LOST;
+        } catch {
+          // Ignore non-writable mock renderer properties.
+        }
+      }
+    };
+  }
+
+  private scheduleRendererRecovery(
+    lostRenderer: any,
+    targetBackend: RenderBackend,
+    _reason: string,
+  ): void {
+    if (this.disposed || this.renderer !== lostRenderer) return;
+    if (this.contextRecovering && this.recoveringFromRenderer === lostRenderer) return;
+
+    this.contextRecovering = true;
+    this.recoveringFromRenderer = lostRenderer;
+
+    const recoveryTask = this.runSerialized(async () => {
+      try {
+        if (this.disposed || this.renderer !== lostRenderer) {
+          return;
+        }
+        await this.rebuildRendererLocked(targetBackend, {
+          forceRebuild: true,
+          preserveRequestedBackend: true,
+          rollbackToPrevOnFailure: false,
+        });
+        if (!this.disposed) {
+          this.contextLost = false;
+          this.contextRecoveryCount += 1;
+          if (this.activeBackend === 'webgl2') {
+            this.consecutiveWebGpuDeviceLosses = 0;
+          }
+        }
+      } catch {
+        // Never emit unhandled promise rejections from background context/device recovery;
+        // keep contextLost=true so renderFrame() continues to skip safely.
+        if (!this.disposed) {
+          this.contextLost = true;
+        }
+      } finally {
+        if (this.recoveringFromRenderer === lostRenderer) {
+          this.contextRecovering = false;
+          this.recoveringFromRenderer = null;
+        }
+      }
+    });
+
+    this.pendingRecovery = recoveryTask;
+    recoveryTask.finally(() => {
+      if (this.pendingRecovery === recoveryTask) {
+        this.pendingRecovery = null;
+      }
+    });
+  }
+
+  async setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'> {
+    return this.runSerialized(() =>
+      this.rebuildRendererLocked(backend, {
+        forceRebuild: false,
+        preserveRequestedBackend: false,
+        rollbackToPrevOnFailure: true,
+      }),
+    );
+  }
+
+  private async rebuildRendererLocked(
+    backend: RenderBackend,
+    options: {
+      readonly forceRebuild: boolean;
+      readonly preserveRequestedBackend: boolean;
+      readonly rollbackToPrevOnFailure: boolean;
+    },
+  ): Promise<'webgpu' | 'webgl2'> {
     if (this.disposed) throw new Error('RendererEngine is disposed');
 
     const resolved = resolveBackendSelection(backend);
@@ -1369,9 +1599,16 @@ export class RendererEngine {
       }
     }
 
-    // Short-circuit whenever the resolved target backend is already active (including 'auto').
-    if (effectiveTarget === this.activeBackend && this.renderer) {
-      this.requestedBackend = backend;
+    // Short-circuit whenever the resolved target backend is already active & healthy (including 'auto').
+    if (
+      !options.forceRebuild &&
+      !this.contextLost &&
+      effectiveTarget === this.activeBackend &&
+      this.renderer
+    ) {
+      if (!options.preserveRequestedBackend) {
+        this.requestedBackend = backend;
+      }
       return this.activeBackend;
     }
 
@@ -1393,6 +1630,7 @@ export class RendererEngine {
     }
 
     const oldRenderer = this.renderer;
+    this.detachRendererRecoveryHandlers(oldRenderer);
     this.renderer = null;
     const oldDom = oldRenderer?.domElement;
     if (oldDom && oldDom.parentNode === this.container) {
@@ -1451,8 +1689,11 @@ export class RendererEngine {
         this.requestedBackend = nextRequested;
         this.sceneLights = nextLights;
         this.postProcessing = nextPost;
+        this.contextLost = false;
+        this.attachRendererRecoveryHandlers(nextRenderer, nextBackend);
         this.syncKeyLightShadow(this.currentConfig.condition.venue, this.lastCarWorld);
       } catch (mountErr) {
+        this.detachRendererRecoveryHandlers(nextRenderer);
         try { nextPost?.dispose(); } catch { /* ignore */ }
         if (nextLights) {
           try { nextLights.unmount(this.scene); } catch { /* ignore */ }
@@ -1479,11 +1720,15 @@ export class RendererEngine {
         RendererEngine.disposeRendererGracefully(next.renderer);
         throw new Error('RendererEngine is disposed');
       }
-      mountRendererAndLights(next.renderer, next.activeBackend, backend);
+      const nextRequested = options.preserveRequestedBackend ? prevRequested : backend;
+      mountRendererAndLights(next.renderer, next.activeBackend, nextRequested);
+      if (!options.preserveRequestedBackend) {
+        this.consecutiveWebGpuDeviceLosses = 0;
+      }
       return this.activeBackend;
     } catch (err) {
-      // Attempt safe rollback to the previous working backend if engine is still alive.
-      if (!this.disposed) {
+      // Attempt safe rollback to the previous working backend when explicitly switching backends.
+      if (!this.disposed && options.rollbackToPrevOnFailure) {
         try {
           const recovered = await RendererEngine.initRendererBackend(
             this.rendererFactory,
@@ -1503,6 +1748,10 @@ export class RendererEngine {
           this.sceneLights = null;
           this.postProcessing = null;
         }
+      } else if (!this.disposed) {
+        this.renderer = null;
+        this.sceneLights = null;
+        this.postProcessing = null;
       }
       throw err;
     }
@@ -1632,7 +1881,37 @@ export class RendererEngine {
       throw new Error('RendererEngine is disposed');
     }
 
+    if (this.pendingRecovery) {
+      await this.pendingRecovery;
+      if (this.disposed) {
+        throw new Error('RendererEngine is disposed');
+      }
+    }
+
     this.currentConfig = config;
+    if (this.contextLost || this.contextRecovering || !this.renderer) {
+      this.lastStats = {
+        ...this.lastStats,
+        backend: this.activeBackend,
+        qualityPreset: this.qualityPreset,
+        drawCalls: 0,
+        mainSceneDrawCalls: 0,
+        shadowDrawCalls: 0,
+        postProcessingPasses: 0,
+        drawCallBreakdown: {
+          mainScene: 0,
+          shadow: 0,
+          postProcessing: 0,
+          total: 0,
+        },
+        triangles: 0,
+        gpuFrameMs: null,
+        cpuFrameMs: 0,
+        lifecycle: this.lifecycle.getStats(),
+      };
+      return this.lastStats;
+    }
+
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
     // Detect spec/view/venue/slope/bank changes by value (or reference) and sync automatically.
@@ -1827,6 +2106,9 @@ export class RendererEngine {
   }
 
   private async renderCurrentScene(): Promise<void> {
+    if (this.disposed || this.contextLost || this.contextRecovering || !this.renderer) {
+      return;
+    }
     if (this.postProcessing) {
       await this.postProcessing.render(this.scene, this.cameraController.camera);
     } else if (typeof this.renderer?.renderAsync === 'function') {
@@ -1948,6 +2230,11 @@ export class RendererEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.detachRendererRecoveryHandlers(this.renderer);
+    this.contextLost = false;
+    this.contextRecovering = false;
+    this.recoveringFromRenderer = null;
+    this.pendingRecovery = null;
 
     this.fx?.dispose();
     this.fx = null;

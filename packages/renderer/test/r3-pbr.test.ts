@@ -1064,6 +1064,104 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     transparentMat.dispose();
   });
 
+  it('evicts disposed FX materials from patchedMaterials via one-shot dispose listener and unbinds remaining listeners on dispose() (V-P1-4)', async () => {
+    const scene = new Scene();
+    const camera = new PerspectiveCamera(36, 16 / 9, 0.1, 100);
+    const renderer = createMockRenderer();
+
+    const geo = new PlaneGeometry(1, 1);
+    const liveMat = new MeshPhysicalNodeMaterial({ color: 0xd8e0ea });
+    const liveRemoveSpy = vi.spyOn(liveMat as any, 'removeEventListener');
+    const liveMesh = new Mesh(geo, liveMat);
+    scene.add(liveMesh);
+
+    const pp = createPostProcessingPipeline({
+      renderer,
+      scene,
+      camera,
+      preset: 'balanced',
+    });
+
+    const baselinePatched = pp.getPatchedMaterialCount?.() ?? -1;
+    expect(baselinePatched).toBeGreaterThanOrEqual(2); // liveMat + contactShadowRig.material
+
+    // Simulate repeated FX toggle on/off cycles creating & disposing MeshBasicNodeMaterial
+    for (let cycle = 0; cycle < 5; cycle += 1) {
+      const transientMat = new MeshBasicNodeMaterial({
+        color: 0xffaa33,
+        transparent: true,
+        depthWrite: false,
+      });
+      isolateTransparentMrtNormal(transientMat);
+      const transientMesh = new Mesh(geo, transientMat);
+      scene.add(transientMesh);
+      await pp.render(scene, camera);
+      expect(pp.getPatchedMaterialCount?.()).toBe(baselinePatched + 1);
+
+      scene.remove(transientMesh);
+      transientMat.dispose();
+      expect(pp.getPatchedMaterialCount?.()).toBe(baselinePatched);
+    }
+
+    // Track a specific FX material in detail: verify listener add/remove & zero needsUpdate after dispose()
+    const fxMat = new MeshBasicNodeMaterial({
+      color: 0xff6600,
+      transparent: true,
+      depthWrite: false,
+    });
+    isolateTransparentMrtNormal(fxMat);
+    const addSpy = vi.spyOn(fxMat as any, 'addEventListener');
+    const removeSpy = vi.spyOn(fxMat as any, 'removeEventListener');
+    const fxMesh = new Mesh(geo, fxMat);
+    scene.add(fxMesh);
+
+    await pp.render(scene, camera);
+    expect(pp.getPatchedMaterialCount?.()).toBe(baselinePatched + 1);
+    expect(fxMat.customProgramCacheKey()).toContain('mrt1');
+    const disposeCalls = addSpy.mock.calls.filter((args: unknown[]) => args[0] === 'dispose');
+    expect(disposeCalls.length).toBe(1);
+    const registeredDisposeListener = disposeCalls[0]![1];
+
+    // Simulate FX toggle off: remove mesh and dispose material
+    scene.remove(fxMesh);
+    fxMat.dispose();
+
+    expect(removeSpy).toHaveBeenCalledWith('dispose', registeredDisposeListener);
+    expect(((fxMat as any)._listeners?.dispose?.length ?? 0)).toBe(0);
+    expect(pp.getPatchedMaterialCount?.()).toBe(baselinePatched);
+    expect(Object.prototype.hasOwnProperty.call(fxMat, 'customProgramCacheKey')).toBe(false);
+
+    // Watch fxMat.needsUpdate & version across MRT-changing quality preset switches
+    const fxVersionAfterDispose = fxMat.version;
+    const fxNeedsUpdateSpy = vi.fn();
+    Object.defineProperty(fxMat, 'needsUpdate', {
+      configurable: true,
+      set(val: boolean) {
+        fxNeedsUpdateSpy(val);
+      },
+      get() {
+        return false;
+      },
+    });
+    const liveVersionBeforeSwitch = liveMat.version;
+
+    pp.setQualityPreset('performance');
+    pp.setQualityPreset('balanced');
+
+    expect(fxNeedsUpdateSpy).not.toHaveBeenCalled();
+    expect(fxMat.version).toBe(fxVersionAfterDispose);
+    expect(liveMat.version).toBeGreaterThan(liveVersionBeforeSwitch);
+
+    // Pipeline dispose() must unbind all remaining live materials' 'dispose' listeners and clear tracking
+    pp.dispose();
+    expect(pp.getPatchedMaterialCount?.()).toBe(0);
+    expect(liveRemoveSpy).toHaveBeenCalledWith('dispose', expect.any(Function));
+    expect(((liveMat as any)._listeners?.dispose?.length ?? 0)).toBe(0);
+
+    geo.dispose();
+    liveMat.dispose();
+  });
+
   it('sets texture.anisotropy in applyManifestTextureMetadata and parses aligned/unaligned studio-env via Uint16Array bulk copy (R3-F30)', () => {
     const asphaltTex = createMockTexture('asphalt', true);
     const asphaltArtifact: ManifestArtifact = {

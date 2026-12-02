@@ -1604,6 +1604,354 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(corruptEnvTracker.getStats().totalActive).toBe(0);
     expect(corruptEnvTracker.getStats().leakCount).toBe(0);
   });
+
+  it('handles webglcontextlost/webglcontextrestored safely, skips renderFrame while lost, recovers on restore, and detaches listeners on switch/dispose (V-P1-5)', async () => {
+    const [gzBytes, manifestRaw] = await Promise.all([
+      readFile(path.join(ASSETS_DIR, 'studio-env.bin')),
+      readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
+    ]);
+    const parsedEnv = parseStudioEnvBinary(await decompressGzipBytes(gzBytes));
+    const envTex = createStudioEnvDataTexture(parsedEnv);
+    const manifest = JSON.parse(manifestRaw) as ManifestV1;
+
+    const fakeAssets: LoadedR2Assets = {
+      manifest,
+      manifestByNodeName: new Map(manifest.nodes.map((n) => [n.name, n])),
+      manifestByArtifactName: new Map(manifest.artifacts.map((a) => [a.name, a])),
+      atlasRegions: new Map(),
+      carGltf: { scene: new THREE.Group(), scenes: [], animations: [], asset: {} },
+      textures: {} as LoadedR2Assets['textures'],
+      studioEnv: { ...parsedEnv, texture: envTex },
+      dispose: vi.fn(),
+    };
+
+    const createEventTargetCanvas = () => {
+      const listeners = new Map<string, Set<(ev: any) => void>>();
+      return {
+        parentNode: null as unknown,
+        listeners,
+        addEventListener: vi.fn((type: string, fn: (ev: any) => void) => {
+          let set = listeners.get(type);
+          if (!set) {
+            set = new Set();
+            listeners.set(type, set);
+          }
+          set.add(fn);
+        }),
+        removeEventListener: vi.fn((type: string, fn: (ev: any) => void) => {
+          listeners.get(type)?.delete(fn);
+        }),
+        dispatch(type: string, event: Record<string, unknown> = {}) {
+          for (const fn of [...(listeners.get(type) ?? [])]) {
+            fn(event);
+          }
+        },
+        listenerCount(type: string) {
+          return listeners.get(type)?.size ?? 0;
+        },
+      };
+    };
+
+    const created: Array<{
+      id: number;
+      domElement: ReturnType<typeof createEventTargetCanvas>;
+      renderSpy: ReturnType<typeof vi.fn>;
+      setSizeSpy: ReturnType<typeof vi.fn>;
+      setPixelRatioSpy: ReturnType<typeof vi.fn>;
+      disposeSpy: ReturnType<typeof vi.fn>;
+      renderer: any;
+    }> = [];
+
+    const rendererFactory = {
+      create(params: Record<string, unknown>) {
+        const id = created.length + 1;
+        const isWebGL = Boolean(params.forceWebGL);
+        const domElement = createEventTargetCanvas();
+        const renderSpy = vi.fn();
+        const setSizeSpy = vi.fn();
+        const setPixelRatioSpy = vi.fn();
+        const disposeSpy = vi.fn();
+        const renderer: any = {
+          id,
+          domElement,
+          _isDeviceLost: false,
+          backend: { isWebGPUBackend: !isWebGL, isWebGLBackend: isWebGL },
+          shadowMap: { enabled: false },
+          info: { autoReset: true, render: { calls: 0, drawCalls: 4, triangles: 120 }, reset() {} },
+          onDeviceLost: vi.fn(),
+          init: async () => {},
+          setPixelRatio: setPixelRatioSpy,
+          setSize: setSizeSpy,
+          render: renderSpy,
+          dispose: disposeSpy,
+        };
+        created.push({ id, domElement, renderSpy, setSizeSpy, setPixelRatioSpy, disposeSpy, renderer });
+        return renderer;
+      },
+    };
+
+    const container = {
+      clientWidth: 1280,
+      clientHeight: 720,
+      appendChild: vi.fn((el: any) => {
+        el.parentNode = container;
+      }),
+      removeChild: vi.fn((el: any) => {
+        el.parentNode = null;
+      }),
+    } as unknown as HTMLElement;
+
+    const engine = await RendererEngine.create({
+      container,
+      renderBackend: 'webgl2',
+      assets: fakeAssets,
+      rendererFactory,
+      autoAssemble: false,
+    });
+
+    try {
+      expect(created.length).toBe(1);
+      const first = created[0]!;
+      expect(first.domElement.listenerCount('webglcontextlost')).toBe(1);
+      expect(first.domElement.listenerCount('webglcontextrestored')).toBe(1);
+      expect(engine.isContextLost()).toBe(false);
+
+      // 1. Trigger webglcontextlost: must call event.preventDefault() and skip renderFrame safely
+      const preventDefault = vi.fn();
+      first.domElement.dispatch('webglcontextlost', {
+        preventDefault,
+        statusMessage: 'Simulated GPU reset',
+      });
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+      expect(engine.isContextLost()).toBe(true);
+      expect(engine.getContextRecoveryState().lastLossReason).toBe('Simulated GPU reset');
+
+      const lostStats = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      expect(first.renderSpy).not.toHaveBeenCalled();
+      expect(lostStats.drawCalls).toBe(0);
+
+      // 2. Trigger webglcontextrestored: must recover cleanly, detach old canvas listeners, sync size, and resume rendering
+      first.domElement.dispatch('webglcontextrestored');
+      const restoredStats = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      expect(created.length).toBe(2);
+      const second = created[1]!;
+
+      expect(engine.isContextLost()).toBe(false);
+      expect(engine.getContextRecoveryState().recoveryCount).toBe(1);
+      expect(engine.getRenderer()).toBe(second.renderer);
+      expect(first.disposeSpy).toHaveBeenCalledTimes(1);
+      expect(first.domElement.listenerCount('webglcontextlost')).toBe(0);
+      expect(first.domElement.listenerCount('webglcontextrestored')).toBe(0);
+      expect(second.domElement.listenerCount('webglcontextlost')).toBe(1);
+      expect(second.domElement.listenerCount('webglcontextrestored')).toBe(1);
+      expect(second.setSizeSpy).toHaveBeenCalledWith(1280, 720, true);
+      expect(second.setPixelRatioSpy).toHaveBeenCalled();
+      expect(second.renderSpy).toHaveBeenCalledTimes(1);
+      expect(restoredStats.drawCalls).toBe(4);
+
+      // 3. dispose() must remove all DOM listeners cleanly
+      engine.dispose();
+      expect(second.domElement.listenerCount('webglcontextlost')).toBe(0);
+      expect(second.domElement.listenerCount('webglcontextrestored')).toBe(0);
+      expect(engine.lifecycle.getStats().leakCount).toBe(0);
+    } finally {
+      engine.dispose();
+      envTex.dispose();
+    }
+  });
+
+  it('handles WebGPU onDeviceLost: silently ignores reason==="destroyed" and recovers/falls back to webgl2 on unexpected loss without uncaught errors (V-P1-5)', async () => {
+    const [gzBytes, manifestRaw] = await Promise.all([
+      readFile(path.join(ASSETS_DIR, 'studio-env.bin')),
+      readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
+    ]);
+    const parsedEnv = parseStudioEnvBinary(await decompressGzipBytes(gzBytes));
+    const envTex = createStudioEnvDataTexture(parsedEnv);
+    const manifest = JSON.parse(manifestRaw) as ManifestV1;
+
+    const fakeAssets: LoadedR2Assets = {
+      manifest,
+      manifestByNodeName: new Map(manifest.nodes.map((n) => [n.name, n])),
+      manifestByArtifactName: new Map(manifest.artifacts.map((a) => [a.name, a])),
+      atlasRegions: new Map(),
+      carGltf: { scene: new THREE.Group(), scenes: [], animations: [], asset: {} },
+      textures: {} as LoadedR2Assets['textures'],
+      studioEnv: { ...parsedEnv, texture: envTex },
+      dispose: vi.fn(),
+    };
+
+    const origNavGpu = (globalThis as { navigator?: { gpu?: unknown } }).navigator?.gpu;
+    const hadNav = typeof globalThis.navigator !== 'undefined';
+    if (hadNav) {
+      Object.defineProperty(globalThis.navigator, 'gpu', { value: {}, configurable: true });
+    }
+
+    let failWebGpuInit = false;
+    let failAllInits = false;
+    const created: Array<{
+      id: number;
+      backend: 'webgpu' | 'webgl2';
+      renderSpy: ReturnType<typeof vi.fn>;
+      disposeSpy: ReturnType<typeof vi.fn>;
+      listeners: Map<string, Set<unknown>>;
+      renderer: any;
+    }> = [];
+
+    const rendererFactory = {
+      create(params: Record<string, unknown>) {
+        const id = created.length + 1;
+        const isWebGL = Boolean(params.forceWebGL);
+        const listeners = new Map<string, Set<unknown>>();
+        const renderSpy = vi.fn();
+        const disposeSpy = vi.fn();
+        const renderer: any = {
+          id,
+          _isDeviceLost: false,
+          domElement: {
+            parentNode: null,
+            addEventListener(type: string, fn: unknown) {
+              let set = listeners.get(type);
+              if (!set) {
+                set = new Set();
+                listeners.set(type, set);
+              }
+              set.add(fn);
+            },
+            removeEventListener(type: string, fn: unknown) {
+              listeners.get(type)?.delete(fn);
+            },
+          },
+          backend: { isWebGPUBackend: !isWebGL, isWebGLBackend: isWebGL },
+          shadowMap: { enabled: false },
+          info: { autoReset: true, render: { calls: 0, drawCalls: 6, triangles: 240 }, reset() {} },
+          onDeviceLost: vi.fn(),
+          init: async () => {
+            if (failAllInits) {
+              throw new Error('All GPU backends unavailable');
+            }
+            if (!isWebGL && failWebGpuInit) {
+              throw new Error('WebGPU adapter lost after TDR');
+            }
+          },
+          setPixelRatio: () => {},
+          setSize: () => {},
+          render: renderSpy,
+          dispose: disposeSpy,
+        };
+        created.push({
+          id,
+          backend: isWebGL ? 'webgl2' : 'webgpu',
+          renderSpy,
+          disposeSpy,
+          listeners,
+          renderer,
+        });
+        return renderer;
+      },
+    };
+
+    const container = { clientWidth: 1280, clientHeight: 720 } as unknown as HTMLElement;
+    const engine = await RendererEngine.create({
+      container,
+      renderBackend: 'auto',
+      assets: fakeAssets,
+      rendererFactory,
+      autoAssemble: false,
+    });
+
+    try {
+      expect(engine.backend).toBe('webgpu');
+      const first = created[0]!;
+      expect(typeof first.renderer.onDeviceLost).toBe('function');
+
+      // 1. Intentional teardown reason === 'destroyed' must be silently ignored
+      expect(() =>
+        first.renderer.onDeviceLost({
+          api: 'WebGPU',
+          reason: 'destroyed',
+          message: 'Device was destroyed intentionally',
+        }),
+      ).not.toThrow();
+      expect(engine.isContextLost()).toBe(false);
+      expect(engine.getContextRecoveryState().recoveryCount).toBe(0);
+      expect(engine.getRenderer()).toBe(first.renderer);
+      await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      expect(first.renderSpy).toHaveBeenCalledTimes(1);
+
+      // 2. Unexpected WebGPU device loss when WebGPU re-init fails -> automatic fallback to webgl2
+      failWebGpuInit = true;
+      expect(() =>
+        first.renderer.onDeviceLost({
+          api: 'WebGPU',
+          reason: 'unknown',
+          message: 'GPU device reset',
+        }),
+      ).not.toThrow();
+
+      const recoveredStats = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      expect(engine.backend).toBe('webgl2');
+      expect(engine.isContextLost()).toBe(false);
+      expect(engine.getContextRecoveryState().recoveryCount).toBe(1);
+      expect(engine.getContextRecoveryState().lastLossReason).toBe('unknown');
+      expect(first.disposeSpy).toHaveBeenCalledTimes(1);
+      expect(first.listeners.get('webglcontextlost')?.size ?? 0).toBe(0);
+      expect(first.listeners.get('webglcontextrestored')?.size ?? 0).toBe(0);
+      expect(recoveredStats.backend).toBe('webgl2');
+      expect(recoveredStats.drawCalls).toBe(6);
+
+      // 3. Switch back to WebGPU and verify setRenderBackend() detaches old canvas listeners cleanly
+      const recoveredWebGlEntry = created.find((entry) => entry.renderer === engine.getRenderer())!;
+      expect(recoveredWebGlEntry.listeners.get('webglcontextlost')?.size ?? 0).toBe(1);
+      failWebGpuInit = false;
+      expect(await engine.setRenderBackend('webgpu')).toBe('webgpu');
+      expect(recoveredWebGlEntry.listeners.get('webglcontextlost')?.size ?? 0).toBe(0);
+      expect(recoveredWebGlEntry.listeners.get('webglcontextrestored')?.size ?? 0).toBe(0);
+      const webgpuAfterSwitch = engine.getRenderer();
+
+      // First unexpected loss recovers on WebGPU
+      webgpuAfterSwitch.onDeviceLost({ api: 'WebGPU', reason: 'unknown', message: 'Transient reset 1' });
+      await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      expect(engine.backend).toBe('webgpu');
+      expect(engine.getRenderer()).not.toBe(webgpuAfterSwitch);
+      expect(engine.getContextRecoveryState().recoveryCount).toBe(2);
+
+      // Second consecutive unexpected WebGPU loss deterministically falls back to webgl2
+      const secondWebgpu = engine.getRenderer();
+      secondWebgpu.onDeviceLost({ api: 'WebGPU', reason: 'unknown', message: 'Transient reset 2' });
+      await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      expect(engine.backend).toBe('webgl2');
+      expect(engine.isContextLost()).toBe(false);
+      expect(engine.getContextRecoveryState().recoveryCount).toBe(3);
+
+      // 4. Total recovery failure (both WebGPU & WebGL2 fail) produces no unhandled rejection and keeps renderFrame safe
+      expect(await engine.setRenderBackend('webgpu')).toBe('webgpu');
+      failAllInits = true;
+      engine.getRenderer().onDeviceLost({ api: 'WebGPU', reason: 'unknown', message: 'Total GPU failure' });
+      const safeStats = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      expect(engine.isContextLost()).toBe(true);
+      expect(safeStats.drawCalls).toBe(0);
+
+      engine.dispose();
+      for (const entry of created) {
+        expect(entry.listeners.get('webglcontextlost')?.size ?? 0).toBe(0);
+        expect(entry.listeners.get('webglcontextrestored')?.size ?? 0).toBe(0);
+      }
+      expect(engine.lifecycle.getStats().leakCount).toBe(0);
+    } finally {
+      engine.dispose();
+      envTex.dispose();
+      if (hadNav) {
+        if (origNavGpu === undefined) {
+          delete (globalThis.navigator as { gpu?: unknown }).gpu;
+        } else {
+          Object.defineProperty(globalThis.navigator, 'gpu', {
+            value: origNavGpu,
+            configurable: true,
+          });
+        }
+      }
+    }
+  });
 });
 
 const CORE_INDEX_BODY_QUAT = 8;
