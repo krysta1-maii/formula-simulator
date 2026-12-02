@@ -1,113 +1,114 @@
 # Formula Simulator · FS-01 动态实验台
 
-`0.8.0` 交付：一个可离线运行、可交互调参的 **2026 FIA F1 车辆动力学交互实验台（7-Post Shaker + Tire/Braking + Aerodynamics & Steady-State Trim + 100 Hz 3D Instant Replay Rig）**。入口是仓库根目录的 [`index.html`](index.html)，Three.js r149 已内嵌，不依赖网络、构建环境或本地服务器，直接用浏览器打开即可。
+`v0.8.0`（次世代全栈架构收口）：面向 **2026 FIA F1** 的离线优先、跨平台车辆动力学交互实验台（**7-Post Shaker + Tire/Braking + Aerodynamics & Steady-State Trim + 60 s / 100 Hz GPU Oscilloscope + 2D Setup Carpet Plot**）。采用 **Rust/WASM 双目标确定性物理核 + Three.js r180 WebGPU/TSL 渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 细粒度信号工作台 + PWA 延迟离线缓存 + Tauri v2 混合桌面宿主**，支持现代浏览器离线运行与 Linux / macOS / Windows 原生桌面端交付。
 
-![FS-01 动态实验台总览](docs/01-overview.png)
+![FS-01 次世代工作台总览](docs/01-overview.png)
 
-P1–P3 阶段契约与基线验收见 [施工契约 v4](docs/plan/contracts.v4.md)（继承 [contracts.v3](docs/plan/contracts.v3.md) / [contracts.v2](docs/plan/contracts.v2.md)）与 [0.7.0 基线验收记录](docs/plan/acceptance.md)，面向 P4（`0.9.0+` 进阶选装）的演进规划见 [实验台分阶段施工计划](docs/plan/f1-test-rig-plan.md)；悬挂布置与包络专题见 [悬挂重构说明](docs/suspension-refactor.md)，全仓文档索引见 [文档索引](docs/README.md)。
+跨语言二进制契约与定量门禁见 [下一代跨语言施工契约 v5（`v5.4`）](docs/plan/contracts.v5-nextgen.md)，总体架构重构主册见 [次世代技术路线重构计划](docs/plan/rust-webgpu-refactor-plan.md)，最新阶段验收与切换总结见 [R5 桌面端、PWA 与 `v0.8.0` 架构切换收口报告](docs/plan/r5-desktop-cutover-stage-report.md)；总体设计与 `0.9.0+`（原 P4）扩展口冻结见 [DESIGN.md](DESIGN.md) 第 20–23 节，全仓文档索引见 [docs/README.md](docs/README.md)。历史单文件实现归档于只读目录 `archive/v0.8.0-legacy/`，永久物理真值基线锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`。
 
-## 本期完成内容（0.8.0 · 2026 FIA F1 重塑、同轴扭杆悬架、三层扭转可视化与 100 Hz 三维瞬态回放）
+---
 
-在 `0.5.0`（P1 五层架构 + 七柱悬架台 + 示波器 A/B 对比）、`0.6.0`（P2 载荷敏感轮胎 + 四轮驱动制动 + 呼吸摩擦圆 + 试验场机动）与 `0.7.0`（P3 空气动力学 + 直道/定弯稳态配平 + 三联平衡尺 + 初版 11 条验收全通过）基础上，`0.8.0` 完成整车 2026 新规重塑、同轴钛合金扭杆悬架与独立液压减震筒、三层扭转受力可视化、多倍速/单步/100 Hz 三维瞬态定格回放及弹性件遥测升级：
+## 核心特性（`v0.8.0` 次世代全栈交付）
 
-- **2026 FIA F1 整车三维重塑与全尺寸参数化包络（`tools/build-car-asset.mjs`、`src/js/18-car-asset.js`、`src/js/20-car.js`）**：
-  - 默认底盘原型切换为 **`2026 新规 F1`**（轴距 `L = 3.40 m`、前/后轮距 `1.60 / 1.51 m`、车轮半径 `R = 0.355 m`、前/后胎宽 `280 / 375 mm`、干重 `798 kg`、默认质心 `(-0.153, 0.30, 0) m`），并保留 `轻量化短轴 F1` 预设；通过 `STORAGE_SCHEMA_VERSION = 2` 自动将 `0.7.0` 存量默认配置平滑迁移至 2026 新规尺寸；
-  - 离线烘焙 2026 平底主动气动 F1 **9 分件**高精曲面（**38,454 顶点 / 65,972 三角面**，100% 朝外法向零翻转、`0` 撕裂 UV 三角与解析 $J^{-T}$ 光滑法向，Deflate 压缩净荷 `157,971 B`，模块体积 `230,508 B` / `350 KiB` 上限，零外部请求）：包含平底阶梯底板与前缘导流板（浅扩散器）、鸭嘴窄鼻锥、FIA Art. C3.10 内收端板+外侧结构主动前翼、**三片式无梁翼主动尾翼**、下洗侧箱、热压罐碳纤维 Halo、2026 气动头盔/HANS 与蝴蝶形 OLED 方向盘，并配内存 3D 软灯箱 PMREM 浮点 HDR 棚拍光影；
-  - 引入 `bodyRearBridge` 后体桥接与平滑底板/后轮切口缩放，在 `L = 3.20..3.90 m`、极限轮距与轮径下实现零接缝、零底板穿模，4 个机构剖视相机（`inspectSteering/Drivetrain/Arb/ArbRear`）动态跟踪实时硬点锚点。
-- **同轴钛合金扭杆弹簧 + 卧式细长液压减震筒（`src/js/03-suspension.js`、`src/js/00-core.js`、`src/js/05-body-dynamics.js`）**：
-  - 前推杆 + 后拉杆双横臂驱动碳纤维摇臂，摇臂沿 Z 枢轴扭转**同轴花键钛合金扭杆弹簧**（`dθ/dy = 9.696 / 9.762 rad/m`）并驱动近水平**细长液压减震筒**（默认减震运动比 `MR_0 = 1.210 / 0.500`，设计长 `385.9 / 388.3 mm`，倾角 `0.74° / 17.08°`，低车高大压缩全程单调无死点锁死）；
-  - 按 `00-core.js` 中心差分计算设计位连杆曲率 $\mathrm{d}^2\theta/\mathrm{d}y^2$ 补偿预载×曲率项，切线轮心刚度全包线误差 `< 0.01%`；默认轮心率 `140 / 160 N/mm` 对应扭杆刚度 **`1453.94 / 1732.25 N·m/rad`**（**`25.38 / 30.23 N·m/deg`**）；
-  - 前后防倾杆基于虚功原理输出带符号扭矩 `T_arb`（虚功放大系数约 `2.62×` 前 / `2.54×` 后，纯升沉与 `0%` 硬度下严格归零）。
-- **扭杆与防倾杆三层扭转受力可视化（`src/js/22-car-dynamics.js`）**：
-  - **第一层（连续螺旋检扭纹）**：轴向分段圆柱杆面（`24×20`）叠加高对比纵向检扭条纹与 `3×` 视觉扭角增益——纯升沉时防倾杆整体刚性旋转、条纹笔直；侧倾或单轮冲击时扭转成连续螺旋；
-  - **第二层（实时剪应力热力着色）**：每根扭杆按载荷比呈单极热力发光着色，防倾杆按带符号扭矩呈暖/冷双极热力着色（零硬度或纯升沉严格保持中性冷钢色 `#8896a8`）；
-  - **第三层（端面 1:1 游标度盘 + 同轴 3D 扭矩弧箭）**：固定隔板零位刻盘配实时朱红指针，并在独立叠加层绘制同轴 3D 弧形恢复扭矩箭头。
-- **精密播控、6 s 100 Hz 三维瞬间回放定格与 `#elasticCard` 弹性件遥测（`src/js/30-ui.js`、`src/js/32-oscilloscope.js`、`src/js/40-app.js`）**：
-  - 顶栏常驻播放条与左栏回放轴支持 **`0.05× / 0.1× / 0.25× / 0.5× / 1× / 2×`** 六档倍速（`- / =`）、**`±10 ms`** 单步步进（`, / [` 与 `. / ]`）与 `回放定格` / `回到实时`（`Esc`）切换；
-  - 示波器 100 Hz 环形缓冲（`600` 帧 / `6.0 s`）每帧同步捕获无副作用 3D 快照；点击/拖动或键盘步进示波波形、拖动回放时间轴可**双向实时定格重建任意历史时刻的 3D 姿态、悬架/扭杆/ARB 受力可视化、摩擦圆与全部遥测**（`simBuildReplayModel` 在 `try/finally` 中严格隔离并还原实时物理状态，漂移 `≤ 1e-12`）；
-  - 右栏新增 **`#elasticCard`（弹性件与阻尼瞬态卡）**，实时/定格展示四角扭杆扭矩 `N·m` 与扭角 `°`、阻尼力、限位力及前后防倾杆带符号扭角、虚功扭矩与横向载荷转移（随 `N / kg` 单位联动）。
-- **继承 P1–P3 完整实验闭环与全自动化门禁**：
-  - 完整保留 P1 七柱台架与触底限位、P2 载荷敏感轮胎（`C1/C3/C5/Inter`）与四轮驱动制动/呼吸摩擦圆、P3 空气动力学（$D = \frac{1}{2}\rho C_L A \|\mathbf{v}_{\mathrm{rel}}\|^2$、纵轴压力中心 CoP 矢量、直道/定弯牛顿配平器与三大高速复合实验）及 `DESIGN.md` 第 17 节全部 11 条初版验收闭环；
-  - 页面内置 **30 项自检**（14 项静力 + 16 项动力学），覆盖 `npm run ci:node` 全部 12 项 Node 套件、`npm run ci:browser` 全部 6 项无头 Chrome 套件（含极限轴距/轮距/轮径/轻量化预设包络与 `0` 倒置面/`0` UV 撕裂断言）、`audit:baseline`（51/51 一致）及 `npm run bench`（含 100 Hz 采样与 `simBuildReplayModel` 基准）；`npm run docs:capture` 自动生成全部 **14 张** 预览图。
+- **Rust 双目标确定性物理核（`crates/fs01-math`、`fs01-physics`、`fs01-wasm`、`fs01-parity-cli`）**：
+  - 完整实现五层配置（`spec / setup / condition / input / view`）、2026 FIA F1 悬架 3×3 解析雅可比硬点反解、连杆曲率补偿同轴钛合金扭杆弹簧与卧式细长液压减震筒、虚功防倾杆扭矩、载荷敏感轮胎配方（`C1/C3/C5/Inter`）与四轮驱动制动、CoP 空气动力学与直道/定弯牛顿配平器、30 项物理自检及制动盘展示热模型；
+  - 相对 `crates/fs01-parity-cli/golden/v0.8.0` 六组黄金真值 **`3,404,178` 项比较 `0` 分歧**；单包 WASM 确定性 `gzip -9 <= 148 KiB`（实测 `147,055 B`），热路径预分配零 `memory.grow`；通过固定布局 `FramePair`（`144 + 30 = 174 × f64`，`1,392 B`）在 `SharedArrayBuffer` 三重缓冲与 `Transferable` 双缓冲之间零感自适应传输，主线程物理计算耗时 `0 ms`。
+- **确定性离线资产管线与 Rust WASM `zlib`（`packages/asset-pipeline`）**：
+  - 彻底废除客户端首屏 Canvas 2D 纹理烘焙、运行时 `PMREMGenerator` 与 `buildCar` 射线投射，将 2026 FIA F1 **9 核心壳体 + 18 贴花 + 4 表面附着件**与 25 项程序化纹理全量前移至离线构建期；
+  - 产出 `fs01-2026-car.glb`（`EXT_meshopt_compression` + `KHR_mesh_quantization` + MikkTSpace 切线 + `aZoneId`，原始 `597,744 B <= 600 KiB` / `gzip 283,331 B <= 280 KiB`）、20 张 `.ktx2`（BasisU `ETC1S`/`UASTC+Zstd`，LDR 显存较 `RGBA8` 降幅 `77.87%`）、确定性软灯箱 HDR 环境包 `studio-env.bin` 与 `manifest.v1.json`；
+  - 内置独立 Rust→WASM `zlib`（`fs01-zlib.wasm`）与冻结 `srgb-lut.mjs`，彻底解耦宿主 `node:zlib` 与 V8 浮点漂移，跨 Node 22 / Node 24 与隔离环境实证 **`23/23` 文件 `SHA-256` 100% 全等**。
+- **Three.js r180 WebGPU / TSL 次世代渲染引擎（`packages/renderer`）**：
+  - `WebGPURenderer` 自动无缝降级 `WebGL2`，关闭 `preserveDrawingBuffer` 与 `alpha`；TSL 节点着色器在 GPU 端实时完成 `3.20..3.90 m` 轴距/轮距/轮径参数化变形（CPU 重建 `0 ms`）与扭杆/防倾杆三层螺旋检扭热力着色；
+  - 机械重复件 `InstancedMesh`/`BatchedMesh` 合批（常态/剖视总 Draw Calls `<= 28`）；支持 Anisotropic Clearcoat 斜纹碳纤维 PBR、GTAO、物理 HDR Mipmap Bloom、轮胎 Contact Shadows、SMAA、三档画质预设（`ultra / balanced / performance`）及四类物理同源特效（制动盘红热、触底底板火花、抱死青烟与胎印、CoP 气动流线）。
+- **SolidJS 细粒度工作台、60 s GPU 示波坞与双参数响应曲面（`apps/web`、`packages/oscilloscope`）**：
+  - SolidJS 细粒度 Signal 直绑 DOM，清除全屏 `backdrop-filter` 合成风暴，纯遥测更新 `median <= 0.15 ms / p95 <= 0.35 ms`；支持 `STORAGE_SCHEMA_VERSION = 3` 无损迁移（兼容 `v0.8.0/v1/v2`）、30 项物理自检弹窗与按需工程海报 PNG 导出；
+  - WebGL2 硬件加速 **`60.0 s / 6,000` 帧** 100 Hz 示波坞支持 6 通道组、2×2 呼吸摩擦圆、Pin A / Compare B 虚实叠图、双向游标定格（联动顶栏 `0.05×–2×` 六档倍速与 `±10 ms` 单步）与 Worker 异步 `.fs01replay`（原始/RFC 1952 `gzip`）/ `.csv` 往返；
+  - **双参数调校响应曲面（Setup Carpet Plot）** 支持 17 个数值调校轴、`16×16 / 24×24 / 32×32` 网格、Viridis/Turbo 双线性着色 + 实时 Marching Squares 等高线、中途取消与点击格点一键原子 `sweepApply`。
+- **PWA 延迟离线与 Tauri v2 混合桌面端（`apps/web/src/pwa`、`apps/desktop`）**：
+  - Web 端在 `fs01-app-ready` 完成后空闲延迟注册 Service Worker（不劣化 `fs01-shell-ready p95 <= 220 ms`），确定性预缓存全部 35 项本地同源产物并透传 `COOP/COEP/CORP` 头，真断网重载仍维持 `SharedArrayBuffer` 与完整核心功能；
+  - Tauri v2 桌面端采用 **`tauri-hybrid` 混合双引擎**：前台实时循环运行于 WebView `PhysicsWorker`（零跨进程逐帧 IPC），后台扫掠走原生 `fs01-physics + rayon` 二进制 `ipc::Channel` 并经 `crossBackend: true` 原子套用；提供原生文件对话框（打开 `.fs01replay`/`.json`，保存 `.fs01replay`/`.csv`/`.json`/扫掠网格 `.parquet`）与纯二进制跨窗同步（`InvokeBody::Raw` + `ipc::Channel`）独立副屏示波坞；启用 `strip = "symbols"` 的单架构系统 WebView 安装包 `<= 15 MB`（Linux `.deb` 实测 `4.20 MB`）。
+
+![次世代 WebGPU/TSL 工作台、CoP 气动流线与五层面板](docs/15-nextgen-workbench.png)
+
+![60 s / 6,000 帧 WebGL2 GPU 示波坞、2×2 呼吸摩擦圆与 A/B 基准对比](docs/16-nextgen-oscilloscope.png)
+
+![双参数调校响应曲面热力图（Setup Carpet Plot）与等高线拾取](docs/17-nextgen-sweep.png)
 
 ![240 km/h 高速定弯稳态配平、CoP 三维下压力矢量与三联平衡尺](docs/14-aero-highspeed-trim.png)
 
 ![开阔试验场带刹入弯、呼吸摩擦圆与轮速抱死示波](docs/13-proving-ground-braking.png)
 
+---
+
 ## 快速开始
 
-最简单的方式是直接双击 `index.html`。页面通过本地文件加载，不需要服务器。
+### 环境要求
 
-从源码构建、验证或预览：
+- **Node.js LTS**：`>=24.0.0 <27`（`.nvmrc` 与 GitHub Actions CI 锁定 **`24.22.1`**）；包管理器 **`pnpm@12.5.1`**。
+- **Rust 工具链**：Rust stable（含 `wasm32-unknown-unknown` target 与 `wasm-bindgen-cli`）。
+- **无头浏览器（可选，供 E2E 与截图）**：Google Chrome / Chromium（经原生 CDP + Node 全局 `WebSocket` 连接）。
+- **桌面端构建（可选，Tauri v2）**：Linux 需 `libwebkit2gtk-4.1-dev`、`libgtk-3-dev`、`libayatana-appindicator3-dev`、`librsvg2-dev` 等 Tauri v2 系统依赖；macOS 需 Xcode Command Line Tools；Windows 需 MSVC + WebView2。
+
+### 构建、运行与桌面端
 
 ```bash
-# 重新烘焙离线高精车身压缩资产 src/js/18-car-asset.js（修改 build-car-asset.mjs 后执行）
-npm run build:assets
-
-# R2：先安装工作区依赖，再生成并验收 packages/asset-pipeline/assets 中的 GLB/KTX2/环境包
+# 1. 安装工作区依赖
 pnpm install --frozen-lockfile
-npm run build:assets:r2
-pnpm --dir packages/asset-pipeline verify
-# 两个新进程、两个独立目录逐文件校验 SHA-256（并核对已提交资产目录）
-pnpm --dir packages/asset-pipeline verify:deterministic
-npm run ci:r2
 
-# 重新生成自包含的 index.html，无第三方构建依赖
-npm run build
+# 2. 编译 Rust → WASM 物理核（含体积 <= 148 KiB 守卫与 Node 冒烟）
+bash crates/fs01-wasm/build.sh
 
-# 静力与动力学核心验证（Node，无第三方依赖）
-npm test
+# 3. 构建全部前端包与 Web 生产包（apps/web/dist，含确定性 PWA 预缓存清单）
+pnpm -r build
+# （或根脚本：npm run build）
 
-# 分别运行
-npm run test:core
-npm run test:dynamics
-
-# 物理不变量、七柱台、轮胎制动、气动配平、初版 11 条与运行时专项
-npm run test:invariants
-npm run test:seven-post
-npm run test:tire
-npm run test:aero
-npm run test:v1
-npm run test:runtime
-
-# 审查回归、文档截图单元、dev-server 与构建门禁负例（Node）
-npm run test:review-physics
-npm run test:review-render
-npm run test:dev-server
-npm run test:capture-docs
-npm run test:build
-
-# 性能预算基准（Node）
-npm run bench
-
-# 构建产物与高精资产一致性（默认严格校验，不写盘）
-npm run build:check
-
-# 完整门禁（需先执行 pnpm install --frozen-lockfile）：严格构建校验、R2 离线资产门禁、Node 套件、严格 Chrome 套件与审计基线
-npm run ci
-
-# 审计基线（核对全部 10 项审计与 0.2.0 只读基线一致）
-npm run audit:baseline
-
-# 无头 Chrome 交互、包络、相机、UI、审查回归与视觉稳定性测试（本地无 Chrome 时自动跳过）
-npm run test:browser
-npm run test:suspension
-npm run test:camera
-npm run test:ui
-npm run test:review-ui
-npm run test:visual-stability
-
-# 重新生成 docs/ 下的 14 张预览截图（需要 Chrome）
-npm run docs:capture
-
-# 可选：本地静态服务器
+# 4. 启动本地 Web 开发服务器（自动配置 COOP/COEP/CORP 跨源隔离头）
 npm run dev
-# 打开 http://127.0.0.1:8731
+
+# 5. 或预览生产构建（含 PWA Service Worker 与离线能力）
+npm run preview
+
+# 6. Tauri v2 桌面端开发与单架构原生打包（deb / nsis / dmg）
+cargo tauri dev --config apps/desktop/src-tauri/tauri.conf.json
+cargo tauri build --config apps/desktop/src-tauri/tauri.conf.json
 ```
 
-构建脚本把 `src/index.template.html`、`src/styles.css`、`src/js/*.js`（含由 `tools/build-car-asset.mjs` 烘焙生成的 2026 FIA F1 九分件资产 `src/js/18-car-asset.js`，模块体积 `230,508 B`，受 `350 KiB` 上限门禁保护）和 `vendor/three.min.js` 合并成单个 `index.html`。这也是入口文件体积约 `1.90 MiB`（`1,989,602 B`，受 `2.4 MiB` 上限门禁保护，并内置严格离线 CSP 策略；精确字节数与 SHA-256 由 `npm run build:check` 严格校验）的原因。
+### 验证、对拍与全量 CI 门禁
 
-仓库在 `package.json` 锁定 `engines.node` 为 `22.22.1`（`packageManager` 为 `pnpm@12.5.1`），`.github/workflows/ci.yml` 亦固定使用 Node `22.22.1` 与稳定版 Chrome。`src/js/18-car-asset.js`、`index.html` 以及 R2 受控产物均以 Node `22.22.1` 内置 `zlib` 为确定性基线；切换其他 Node 主版本会因 `zlib` 压缩字节差异触发 `npm run build:check` 失败。离线资产管线 `packages/asset-pipeline`（`npm run build:assets:r2`、`npm run ci:r2`）需先执行 `pnpm install --frozen-lockfile`，其传递依赖 `sharp` 声明 `Node >= 20.9.0`；`verify:deterministic` 的二进制逐字节确定性门禁针对固定 OS/架构、Node `22.22.1` 与锁定 `pnpm-lock.yaml` 环境。浏览器命令（`npm run test:ui`、`npm run test:review-ui`、`npm run test:visual-stability`、`npm run test:browser`、`npm run test:suspension`、`npm run test:camera`、`npm run docs:capture` 以及 `npm run audit` 的 browser 组）通过 CDP 连接 Chrome，依赖 Node 21+ 提供的全局 `WebSocket`。统一 `npm run ci`（含 `build:check`、`ci:r2`、`ci:node`、`ci:browser` 与 `audit:baseline`）需先完成 `pnpm install --frozen-lockfile`，并将缺少 Chrome 或 WebSocket 视为失败；本地单独运行浏览器套件仍可按提示跳过。
+```bash
+# Rust 工作区与桌面宿主单元测试
+cargo test --workspace --locked
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
+
+# Rust 物理核 ↔ crates/fs01-parity-cli/golden/v0.8.0 六组黄金真值差分对拍（0 分歧门禁 + verify-sweep）
+npm run ci:parity
+
+# WASM 单包构建与 148 KiB 体积守卫 + Node/浏览器冒烟
+npm run ci:wasm
+
+# R2：离线资产管线单测、几何/体积/显存校验与双进程 23/23 SHA-256 确定性复建
+npm run ci:r2
+# （仅当修改资产源码时显式重新烘焙受控资产：npm run build:assets）
+
+# R3：全工作区类型/单测/构建 + WebGPU/WebGL2 渲染器与 60 轮生命周期零泄漏门禁
+npm run ci:r3
+
+# R4：SolidJS 工作台（23/23）+ GPU 示波器（10/10）+ 32×32 双参数热力图（9/9）全量 CDP 门禁
+npm run ci:r4
+
+# R5：PWA 延迟离线与断网重载（10/10）+ 当前宿主 OS Tauri v2 打包与真宿主 E2E 门禁
+npm run ci:r5
+# （可分项执行：npm run ci:r5:pwa / npm run ci:r5:desktop）
+
+# 统一全仓门禁（按序串联 parity / wasm / r2 / r3 / r4 / r5）
+npm run ci
+
+# 基于 apps/web/dist 自动采集并校验全部 17 张次世代高清预览图（docs/*.png）
+npm run docs:capture
+# 或直接运行：node tools/capture-docs-nextgen.mjs
+```
+
+---
 
 ## 页面操作
 
@@ -115,290 +116,132 @@ npm run dev
 | --- | --- |
 | 拖动画面 | 环绕观察；滚轮以光标为中心缩放；右键、中键或 Shift+拖动平移；双击重置 |
 | 画布键盘 | 聚焦三维画布后，方向键环绕旋转，`Shift+方向键` 平移，`+ / −` 或 `PageUp / PageDown` 缩放 |
-| 1 – 5 | 三分之四、侧视、前视、后视、顶视；三视和顶视为正交投影 |
-| O / R / H / Z | 切换透视与正交 / 重置相机 / 路面恢复水平 / 切换 Zen 纯净视口 |
-| X / M / L / T | 车身剖视（显示同轴扭杆/减震筒与三层扭转受力可视化）/ 依次剖视转向、传动、前防倾杆、后防倾杆 / 切换机构标注（`showParts`）/ 切换渲染轮胎（`showTires`） |
-| F / G / ? / Esc | 轮载矢量 / 质心与重力线 / 打开模型说明与 30 项自检弹窗 / 关闭弹窗、退出 3D 回放定格或收起窄屏抽屉 |
-| 空格 / I | 暂停或继续仿真（焦点不在控件上时） / 施加垂向脉冲 |
-| `, / [` 与 `. / ]` | 单步回退 **`−10 ms`** / 单步前进 **`+10 ms`**（支持从历史 100 Hz 缓冲逐帧定格回看或实时前推） |
+| `1 – 5` | 三分之四、侧视、前视、后视、顶视；三视和顶视为正交投影 |
+| `X` / `O` / `C` / `R` | 车身 X-Ray 剖视 / 展开或收起底部 100 Hz GPU 示波坞 / 打开或关闭双参数调校热力图（Carpet Plot）/ 重置相机 |
+| `Space` / `Esc` | 暂停或继续仿真（焦点不在控件上时）/ 关闭弹窗、退出 3D 回放定格或收起窄屏抽屉 |
+| `[` / `]` 或 `,` / `.` | 单步回退 **`−10 ms`** / 单步前进 **`+10 ms`**（从 `6,000` 帧 100 Hz 缓冲逐帧定格回看或实时前推） |
 | `-` / `=` | 降低 / 提高回放倍率（**`0.05× / 0.1× / 0.25× / 0.5× / 1× / 2×`** 六档） |
-| 顶栏播控与回放轴 | 顶栏常驻播控条（`暂停/继续`、`−10ms`、`+10ms`、六档倍速、定格徽标与`回实时`）与左栏 **100 Hz 瞬态回放轴**（最长 `6.0 s` / `600` 帧）同步联动 |
-| 示波器双向定格 | 点击、触摸或拖动底部示波器波形即时定格重建该时刻 3D 姿态、悬架/扭杆/ARB 受力与遥测；聚焦示波画布后支持 `←`/`→`（`±10 ms`）、`Shift+←`/`→`（`±100 ms`）、`Home`/`End` 跳首尾，双击画布退出定格 |
-| 参数精调 | 点击任意参数数值直接键入精调（Enter 提交、Escape 或空串失焦取消）；双击滑块轨道单项恢复默认值 |
-| 左栏三段页签 | **工况激励**（场地与配平工况、六档倍速与 100 Hz 回放时间轴、七柱台架激励/脉冲、试验场极限机动与高速气动实验、踏板与坡度）、**车房调校**（轮胎配方、制动分配、气动、悬架轮心刚度/阻尼/防倾杆/车高/限位、质量/载油与质心）、**规格视图**（`2026 新规 F1` / `轻量化短轴 F1` 原型、尺寸、惯量集中系数、驱动/制动扭矩上限、基准 ClA/CdA、相机模式与三维显示开关）；支持方向键/`Home`/`End` 切换页签及临时预设非破坏还原条 |
-| 右栏遥测面板 | 静态调校特征卡（三联平衡尺：静载/侧倾刚度/气动平衡 + 运动比曲线）、六自由度姿态条、动态车高与气动载荷、**`#elasticCard` 弹性件与阻尼瞬态卡**（四角扭杆扭矩 `N·m`/扭角 `°`、阻尼/限位力与前后防倾杆带符号扭角/虚功扭矩/横向转移）、四角载荷与行程余量、2×2 呼吸摩擦圆（含 3 s 尾迹与推头/甩尾平衡条）、轴荷分配、单行健康状态栏（可展开 10 项校核、详细状态与水平基准） |
-| 底部宽幅示波坞 | 独立可折叠多通道 100 Hz 时域示波器（姿态/轮载/力元/行程/轮速）、四轮完整游标读数、双向 3D 定格回放联动、锁定基准 A 虚实叠图与自动成绩单；窄/矮屏可通过顶栏「示波」按钮随时展开 |
-| 窄屏与移动端 | `981–1180 px` 桌面自动启用左右侧栏互斥；`≤ 980 px` 竖屏/横屏以抽屉面板与遮罩开关 |
+| 顶栏播控条 | 常驻播放控制（`暂停/继续`、`重置`、`−10ms`、`+10ms`、六档倍速、`回放定格` 徽标与 `回实时`）、实时法向总载荷与前轴占比，以及示波坞、热力图、30 项自检与工程海报入口 |
+| 底部工具栏 | `1–5` 标准预设、4 组机构动态锚点剖视（转向 / 传动 / 前 ARB / 后 ARB）、`Follow Orbit` / `Chase` 跟随模式与 `X-Ray` 开关 |
+| 左栏三段页签 | **工况激励**（场地与配平工况、七柱台架激励/脉冲、试验场极限机动与高速气动实验、踏板与坡度）、**车房调校**（轮胎配方、制动分配、气动、悬架刚度/阻尼/防倾杆/车高/限位、质量/载油与质心）、**规格视图**（`2026 新规 F1` / `轻量化短轴 F1` 原型、尺寸、惯量、硬件上限、渲染后端与三档画质预设、特效与显示开关） |
+| 右栏遥测面板 | 静态调校特征卡（三联平衡尺 + 运动比曲线）、六自由度姿态与动态车高/气动载荷、**`#elasticCard` 弹性件与阻尼瞬态卡**（四角扭杆扭矩/扭角、阻尼/限位力与前后 ARB 虚功扭矩）、四角载荷与行程余量、底部单行健康状态栏 |
+| 底部 GPU 示波坞 | WebGL2 **`60.0 s / 6,000` 帧** 100 Hz 多通道示波器（6 通道组）、2×2 呼吸摩擦圆、Pin A / Compare B 虚实叠图与成绩单、双向定格游标、Worker 异步 `.fs01replay`/`.csv` 导入导出；Tauri 桌面版支持点击「独立副屏」弹出纯二进制同步独立窗口 |
+| 双参数热力图 | 选择任意 2 个数值调校轴（共 17 轴）、网格（`16×16 / 24×24 / 32×32`）与独立扫掠工况，后台并行计算并实时绘制 Viridis/Turbo 热力图 + Marching Squares 等高线，点击任意格点一键原子套用 `sweepApply`；桌面版支持导出 `.parquet` |
+| 响应式布局 | `981–1180 px` 桌面自动启用左右侧栏互斥；`≤ 980 px` 竖屏/横屏切换为抽屉面板 |
 
-遥测面板可在 N 和 kg 等效之间切换（含 `#elasticCard` 阻尼/限位/防倾杆横向转移力读数）；kg 值按 g = 9.80665 m/s² 换算，不是 kgf 的精确工程定义。
+遥测面板可在 `N` 和 `kg`（按 `g = 9.80665 m/s²` 换算）之间切换。参数按五层 Schema（`STORAGE_SCHEMA_VERSION = 3`）保存在 `localStorage` 中，自动无损迁移 `v0.8.0 / v1 / v2` 历史存档。
 
-## 动态试验
+---
 
-左栏 **「工况激励」** 页签顶部按场地模式提供以下控制与激励：
+## 动力学模型与物理内核
 
-| 操作 | 作用 |
-| --- | --- |
-| 暂停 / 继续 | 冻结或恢复固定步长积分。暂停时仍可观察当前姿态、弹性件受力与载荷 |
-| 单步 `−10ms` / `+10ms` | 在 100 Hz 回放缓冲中逐帧定格回看或向前单步推进 `10 ms`（5 个物理子步） |
-| 重置姿态 | 把车体放回当前路面和参数下的静力平衡姿态，并清零速度 |
-| 垂向脉冲 | 在质心处施加 0.12 s 的向下 6800 N 力，激励升沉；作用线通过质心，不产生附加绕质心力矩 |
-| 侧倾脉冲 | 在右侧 0.90 m 处施加 0.12 s 的向下 4200 N 力，激励侧倾 |
-| 俯仰脉冲 | 在车身参考点前方 0.95 m 处施加 0.12 s 的向下 6200 N 力；默认 2026 F1（`L = 3.40 m`，`x_CG = −0.153 m`）绕质心力臂 `offset − cgBody = 1.103 m`，零姿态俯仰力矩为 **`−6838.60 N·m`** |
-| 回到平衡 | 重置姿态并运行 2 s，让阻尼把残余振动衰减掉 |
+物理核位于 `crates/fs01-physics`，与归档基线 `golden/v0.8.0` 严格逐位一致：
 
-“低附着滑移”路面预设把纵坡、横坡都设为 10°，附着系数设为 0.20。此时 `μ_req = tan(β) ≈ 0.251 > 0.20`，静摩擦不足以维持驻车，车体会沿坡面滑移；这是阶段二用来验证平面三个自由度和动摩擦分支的工况。滑到试验台边界时平面速度归零，警告区提示边界状态。
+### 坐标、六自由度刚体与积分
 
-![七柱路肩冲击与示波器 A/B 对比](docs/09-dynamics.png)
+路面局部坐标取 `x` 向前、`y` 沿法向、`z` 向右。车体姿态采用单位四元数 `q` 积分（欧拉角按 `R = R_y(yaw) · R_z(pitch) · R_x(roll)` 提取），平动状态以质心 `r_CG` 为积分变量：
 
-## 动力学模型
-
-### 坐标与姿态
-
-路面局部坐标取 x 向前、y 沿法向、z 向右。重力始终沿世界竖直方向；路面倾斜后，重力在路面坐标中的分量随倾角变化。车体参考点取设计状态下的台面中心，质心在车体坐标中为 `(x_CG, h_CG, z_CG)`。
-
-车体姿态用四元数 `q` 表示，从车体坐标旋转到路面坐标；显示用欧拉角按
-
-```
-R = R_y(yaw) · R_z(pitch) · R_x(roll)
+```text
+m · dv/dt = m·g + Σ N_i e_y + Σ f_i + F_aero + F_impulse
+I_CG · dω/dt + ω × (I_CG ω) = Σ (r_i − r_CG) × F_i + M_aero
 ```
 
-提取。正俯仰抬车头，正侧倾压低右侧，正横摆使车头向左。平动状态以质心 `r_CG` 为积分变量，车身参考点由 `p = r_CG − R(q)c` 派生（`c` 为质心在车体系中的位置）；两者之间的偏移自动计入力矩。
+2026 新规 F1 默认参数（`L = 3.40 m, t_f = 1.60 m, t_r = 1.51 m, R = 0.355 m, m_dry = 798 kg, x_CG = −0.153 m, h_CG = 0.30 m`）下精确惯量为 `I_xx = 259.9 / I_yy = 1328.6 / I_zz = 1167.0 kg·m²`。采用固定步长 `2 ms`（`500 Hz`）半隐式欧拉积分；单帧接受上限 `0.5 s`、单帧最多 `128` 子步，确保渲染帧率不影响物理状态。
 
-### 六自由度刚体方程
+### 四角同轴扭杆弹簧、卧式减震筒与虚功防倾杆
 
-记车体质量 `m`、质心转动惯量 `I_CG`、车体角速度 `ω`，每个接地点受到法向力 `N_i`、切向摩擦力 `f_i` 和脉冲力 `F_impulse`：
+前推杆 + 后拉杆双横臂驱动摇臂沿 Z 枢轴扭转**同轴花键钛合金扭杆弹簧**（`dθ/dy = 9.696 / 9.762 rad/m`）与近水平**细长液压减震筒**（`MR_0 = 1.210 / 0.500`）。设计位由中心差分连杆曲率 `θ''_0` 补偿预载×曲率项：
 
-```
-m · dv/dt = m·g + Σ N_i e_y + Σ f_i + F_impulse
-I_CG · dω/dt + ω × (I_CG ω) = Σ (r_i − r_CG) × F_i
-```
-
-四元数按 `q̇ = ½ q ⊗ (0, ω)` 推进，每步归一化。当前惯量由与质量、轴距、轮距和车高相关的等效长方体估算，2026 F1 默认参数（`L = 3.40 m, t_f = 1.60 m, t_r = 1.51 m, m = 798 kg`）下精确为 **`I_xx = 259.9`、`I_yy = 1328.6`、`I_zz = 1167.0 kg·m²`**，并可在「规格视图」页签通过 `inertiaScale`（惯量集中系数 `0.80×–1.20×`）整体缩放。
-
-### 四角同轴扭杆弹簧—液压减震筒
-
-每个角由完整的双横臂—推/拉杆—摇臂—**同轴花键钛合金扭杆弹簧**与独立卧式**细长液压减震筒**构成。前轴推杆从下部轮架斜向上进入单体壳，后轴拉杆从上部轮架斜向下进入变速箱承载结构；摇臂沿其 Z 枢轴扭转同轴扭杆并沿车身纵向推拉近水平减震筒（前设计长 `385.9 mm` / 倾角 `0.74°`，后设计长 `388.3 mm` / 倾角 `17.08°`）。扭杆、减震筒、摇臂和防倾杆均封装在车体内，普通视图隐藏、剖视显示（并叠加三层扭转受力可视化）。硬点固定，车体位姿给定后，以轮架三个转角为未知量反解上下横臂、横拉杆和接地点约束，得到轮架位姿、推/拉杆端点、摇臂角 `θ(y)`、扭转传动比 `s_θ = dθ/dy`、减震筒长度 `L(y)` 与减震运动比 `i(δ) = −dL/dδ`：
-
-```
-F_spring = −K_tb · (θ − θ_ref) · (dθ/dy)
-F_damp   = c_s · L̇ · (−i(δ)),    L̇ = −i(δ) · (−ẏ_rel)
-N_i      = F_spring + F_damp + F_bump + F_arb,i
-```
-
-其中设计位置的轮心刚度 `k_w`、静态预载 `N_0`、扭转传动比 `θ'_0 = (dθ/dy)_0` 与中心差分求得的连杆曲率 `θ''_0 = (d²θ/dy²)_0` 共同确定经过**曲率补偿的扭杆扭转刚度** `K_tb`、零载荷参考角 `θ_ref` 与减震筒轴端阻尼 `c_s`：
-
-```
+```text
 K_tb  = max(0.25 k_w, k_w + N_0 · (θ''_0 / θ'_0)) / (θ'_0)²
 θ_ref = θ_0 + N_0 / (K_tb · θ'_0)
-c_w   = 2 ζ √(k_w · m_i),    c_s = c_w / i_0²
+F_spring = −K_tb · (θ − θ_ref) · (dθ/dy)
+F_damp   = c_s · L̇ · (−i(δ))
+N_i      = F_spring + F_damp + F_bump + F_arb,i
+T_arb    = F_arb,R · L_arm / (s̄_θ · r_arb)
 ```
 
-由于对 $F_{\mathrm{spring}}(y)$ 求导得精确切线轮心率 $k_{\mathrm{eff}} = K_{\mathrm{tb}}(\theta'_0)^2 - N_0(\theta''_0/\theta'_0)$，曲率补偿确保在全范围静态车高、轮心率与载油量下实际切线轮心刚度与 `wheelRateF/R` 的偏差 `< 0.01%`。默认前/后轮心率 `140 / 160 N/mm`、阻尼比 `0.35 / 0.38` 下，机构反解得到默认扭转传动比 **`9.696 / 9.762 rad/m`**、减震运动比 **`1.210 / 0.500`**，对应扭杆刚度 **`K_tb = 1453.94 / 1732.25 N·m/rad`**（**`25.38 / 30.23 N·m/deg`**）、轮心阻尼 **`3.53 / 4.48 kN·s/m`** 与减震轴端阻尼 **`2.41 / 17.96 kN·s/m`**（整车静模态频率：升沉 `4.36 Hz` / 俯仰 `6.12 Hz` / 侧倾 `7.60 Hz`）。这里的减震运动比 `i` 定义为减震筒行程变化量与轮跳之比（与轮跳在分子上的文献定义互为倒数），在低车高大压缩全行程内单调变化无死点锁死。扭杆扭角、减震压缩量与受力由同一次反解产生；力链路回退时通过 `coilSource`（兼容字段）明确标记，力、遥测与画面始终共用同一投影解。
+全包线切线轮心刚度误差 `< 0.01%`；默认轮心率 `140 / 160 N/mm` 对应扭杆刚度 `K_tb = 1453.94 / 1732.25 N·m/rad`（整车静模态：升沉 `4.36 Hz` / 俯仰 `6.12 Hz` / 侧倾 `7.60 Hz`）。机构反解同时驱动物理受力、遥测与 GPU TSL 三层扭转受力可视化（连续螺旋检扭纹 + 实时热力着色 + 端面游标与同轴 3D 弧箭）。
 
-### 防倾杆与虚功扭矩
+### 轮胎、驱动制动、气动配平与制动盘展示热模型
 
-前后防倾杆各是一根横向扭杆。左右摇臂同向等量运动时，扭杆在轴承中自由转动，不产生扭转（3D 检扭条纹保持笔直）；左右行程不同时，扭杆受扭，对左右轮心施加等大反向的附加力。设左右相对轮跳位移之差为 `Δ = δ_L − δ_R`，等效轮心刚度为 `k_a`：
+- **七柱台与试验场双模式**：`rig` 模式支持坡面库仑驻车（斜坡动态与静力载荷差 `< 1 N`）、低附着滑移与四角路面位移激励；`provingGround` 模式由载荷敏感轮胎配方（`C1/C3/C5/Inter`、一阶松弛长度、联合摩擦椭圆）与四轮自转/后轴等扭矩驱动/前后制动分配（过零防倒转）接管。
+- **空气动力学与稳态配平**：下压力 $D = \frac{1}{2}\rho C_L A \|\mathbf{v}_{\mathrm{rel}}\|^2$ 与阻力作用于纵轴压力中心 $\mathbf{r}_{\mathrm{CoP}}$ 并经 `aero` 力矩桶汇入车体；同伦阻尼牛顿配平器求解高速直道巡航（`cruise`）与稳态定弯（`corner`）初值并自动定界超包线 `maxLatG` 与先饱和轴。
+- **制动盘展示热模型（契约 §11）**：仅用于驱动视觉红热辐射特效，严格零物理反馈。
 
-```
-F_arb,L = −k_a · Δ,    F_arb,R = +k_a · Δ
-T_arb   = F_arb,R · L_arm / (s̄_θ · r_arb)
-```
+![七柱路肩冲击与 GPU 示波器 A/B 对比](docs/09-dynamics.png)
 
-两根防倾杆的力都不改变整车法向合力，只改变左右载荷分配和侧倾力矩。0–100% 硬度按叶片绕纵轴转角映射：100% 为叶片立起（强轴受弯，最硬），0% 为叶片放平（弱轴受弯，最软）。用于 `#elasticCard` 与 3D 三层扭矩可视化的带符号扭杆扭矩 `T_arb` 按虚功原理由单侧防倾力转移 `F_arb,R`、防倾臂长 `L_arm`（前 `0.105 m` / 后 `0.135 m`）、摇臂吊耳半径 `r_arb`（`0.0394 / 0.0402 m`）与同轴平均扭转传动比 `s̄_θ` 换算（虚功放大系数约 `2.62×` 前 / `2.54×` 后；纯升沉或 `0%` 硬度时严格为 `0 N·m`）。页面力学使用等效轮心刚度与虚功扭矩，不计算叶片梁局部弯曲应力。
+---
 
-### 接触、驻车与滑移
+## 自检、视觉预览与数据导出
 
-四轮接触点始终位于倾斜平面内，轮心在平面上方一个轮胎半径处。接触法向力取悬挂力在零以下截断：
+- 页面内置 **30 项物理自检**（14 项静力/边界 + 16 项动力学），由 `PhysicsWorker` 内的 Rust/WASM 引擎异步执行并在弹窗展示逐项结果。
+- **数据导出与回放互通**：
+  - **工程海报 PNG**：按需合成 3D 渲染帧与当前底盘参数/实时遥测角标（兼容 `preserveDrawingBuffer: false`，首屏零 Canvas 2D 开销）；
+  - **`.fs01replay` 与 `.csv`**：支持原始 `FS01RPL5` 与确定性 RFC 1952 `gzip` 双向回放导入/导出（全量保存 `ReplaySnapshotV1` 检查点，打开回放与拖动定格绝不污染实时物理态）；
+  - **`.json` 调车单与 `.parquet` 扫掠结果**：五层调校单 JSON 导入导出；Tauri 桌面版额外提供原生系统文件对话框及双参数扫掠网格列式 `.parquet` 落盘。
 
-```
-N_contact,i = max(0, N_i)
-```
+![倾斜路面稳态载荷转移](docs/02-tilt.png)
 
-当车体平面速度近似为零、且维持平衡所需的切向力不超过 `μΣN_contact` 时，按各轮法向力的比例分配静摩擦：
+![车身 X-Ray 剖视与同轴扭杆三层可视化](docs/03-xray.png)
 
-```
-f_i = −F_t · N_contact,i / ΣN_contact
-```
-
-并把平面速度和横摆角速度约束为零。这个分配与静力模型中的重力线投影一致，因此倾斜路面上的动态平衡载荷会收敛到 `computeStatic` 的解。当所需切向力超过容量，或车辆已经在运动时，改用动摩擦 `μN_contact` 沿接地点滑移速度的反方向作用，车体可以在平面内纵移、横移和横摆。
-
-在七柱倾斜台模式（`venue: 'rig'`）下，上述切向模型负责坡面驻车与低附着滑移，车体平面位置被限制在试验台范围内（x = ±4.2 m，z = ±2.6 m），越界时平面速度与横摆归零并给出提示；切换至开阔试验场模式（`venue: 'provingGround'`）后，切向力由 `src/js/04-tire.js`（载荷敏感轮胎配方 `C1/C3/C5/Inter`、松弛长度与联合摩擦椭圆）与 `src/js/06-driveline.js`（四轮独立自转、后轴等扭矩驱动与前后制动分配）接管，支持起步、重刹、带刹入弯、阶跃转向及高速气动复合实验。
-
-### 数值积分
-
-积分采用固定步长 `1/500 s` 的半隐式欧拉格式：先由当前状态计算力和力矩，更新线速度、角速度，再用新速度更新位置和四元数。渲染循环使用时间累加器：单帧接受的实际耗时上限为 0.5 s，每帧最多执行 128 个 2 ms 子步；积压上限为 0.5 s，可跨帧排空，超过上限的输入才丢弃并计入 `droppedTime`；低于 4 Hz 时进入慢动作（2 Hz 实测约 0.512×），固定步长意义下的状态一致性不变。
-
-## 静力参考
-
-阶段一的静力求解器仍保留，作为设计基准、动态自检和“水平路面基准”的数据源。0.4.1 在创建和重置时先安装最终齿条，再以实际接地点、质心力臂和摩擦残差求解初始姿态；在线调整质心时保持车身参考点的位置、姿态和速度连续，设置对象按快照冻结。水平路面上动态解严格回到设计姿态：四角载荷等于由质心位置分配的静态角重量，总法向力等于 `mg`。倾斜路面上，动态解与静力解的法向载荷差小于 1 N（默认参数和 ±10° 包线内实测最大约 0.8 N），总法向力收敛到 `mg cosβ`。
-
-## 自检与验收
-
-页面内置 **30 项自检**：14 项静力/边界检查和 16 项动力学检查。动力学自检在首次打开或参数 revision 变化后按需分片运行，同 revision 复用缓存；参数继续变化会取消旧任务，旧结果不会作为当前设置的结果提交。
-
-静力检查：
-
-1. 水平总法向力 = mg。
-2. 水平前轴荷比 = 质心设定。
-3. 水平横向载荷跟随质心。
-4. 倾斜总法向力 = mg cosβ。
-5. 倾斜力矩平衡。
-6. 上坡时载荷后移。
-7. 右倾时载荷右移。
-8. 质量缩放保持载荷比例。
-9. 水平路面防倾杆无预载。
-10. 防倾杆降低侧倾角。
-11. 防倾杆前后分配侧倾载荷转移。
-12. 低附着工况触发附着警告。
-13. 超包线输入触发负载荷保护。
-14. 常规工况四轮保持接地。
-
-动力学检查（16 项）：
-
-1. 水平路面动态解收敛到设计姿态。
-2. 倾斜路面动态解收敛到静力解。
-3. 四角载荷非负且有限。
-4. 垂向脉冲后按阻尼衰减。
-5. 防倾杆抑制侧倾。
-6. 固定步长结果可重复。
-7. 渲染帧率不改变物理状态。
-8. 低附着工况下六自由度滑移。
-9. 低速驻车。
-10. 滑移不反向。
-11. 触底限位非负耗散。
-12. 七柱台路肩轴距延迟与阻尼单调性。
-13. 制动分配切换前后先抱死。
-14. 轮胎载荷敏感与摩擦椭圆有界。
-15. 气动下压力平方律与平衡隔离。
-16. 高速稳态巡航与定弯配平。
-
-自动化验证覆盖 `npm run ci:node` 全部 12 项 Node 套件（静力核心、动力学与整车闭环、物理不变量、七柱台/触底限位、轮胎与驱动制动、气动与稳态配平、`DESIGN.md` §17 初版 11 条验收、运行时与生命周期、物理/渲染审查回归、dev-server、文档截图单测与构建/门禁负例）以及 `npm run ci:browser` 全部 6 项无头 Chrome 套件（动态交互、悬挂包络与 2026 高精资产、相机、UI/可访问性/三段页签/播控回放/示波坞、UI 审查回归、视觉稳定性零跳动），外加 10 项 `audit:baseline` 审计基线与 `npm run bench` 性能预算（含 100 Hz `onSample` 与 `simBuildReplayModel` 基准）。`npm run test:suspension` 按真实网格检查内部件包络、减震卧式倾角、普通/剖视可见性，以及 18° 转向叠加脉冲、`L = 3.20 / 3.70 / 3.90 m`、极限轮距/轮径与 `lightweight` 预设重建时的杆件闭合、高精 9 分件解码（`0` 倒置面、`0` UV 撕裂、`0` 底板穿模）和画面—力遥测一致性。默认配置下 30 根连杆、68 个端点；悬架杆长偏差 0.000 mm，横拉杆长度偏差 0.000 mm。
-
-核心验收对照：
-
-| 设计文档要求 | 本演示 |
-| --- | --- |
-| 车体六自由度 | 位置、速度、四元数、角速度完整积分；平面运动与横摆可被低附着工况及试验场机动激励 |
-| 四角扭杆—液压减震筒 | 设计位置轮心刚度与阻尼比可调；连杆曲率补偿扭杆刚度 `K_tb`（`<0.01%` 切线误差），减震运动比与扭转传动比由机构实时反解；脉冲响应按阻尼比衰减 |
-| 前后防倾杆动态 | 左右行程差驱动等大反向力，虚功换算带符号扭矩 `T_arb` 驱动 `#elasticCard` 与 3D 三层可视化；硬度改变侧倾峰值和前后载荷转移 |
-| 悬架运动学与视觉 | 同一次机构反解驱动车轮位姿、摇臂、同轴扭杆扭角、减震筒行程、推/拉杆端点与受力；±25 mm 行程闭合误差 < 10⁻⁵ mm；内部件通过全尺寸真实网格包络检查 |
-| 物理时间语义与回放 | 固定 2 ms 步长；单帧接受 ≤0.5 s、每帧 ≤128 子步、积压 ≤0.5 s 跨帧排空；支持 `0.05×–2×` 倍速、`±10 ms` 单步与 6 s `100 Hz` 无副作用 3D 瞬间定格回放 |
-| 倾斜路面与静力一致性 | 静力/动力学联合验证；倾斜载荷差 <1 N，总法向收敛到 mg cosβ |
-| 数值稳定与可复现 | 120+500 组随机参数工况无 NaN/负法向载荷；相同输入 bit-identical |
-
-## 截图与数据
-
-- “保存截图”导出当前 3D 视角的 PNG，画布叠加标题、`v0.8.0` 标识、日期、四角动态载荷、总法向力、车身姿态和仿真状态；不包含网页 UI。
-- “复制参数”输出包含当前 setup、动态摘要和仿真状态的 JSON。
-- 参数按分层 Schema（`STORAGE_SCHEMA_VERSION = 2`）保存在浏览器 `localStorage` 中（老版本默认配置自动平滑升级至 2026 新规 F1）；可在“恢复默认”中重置。
-- 页面自检、动力学测试与 100 Hz 回放控制可直接通过 `window.FSApp.getSnapshot()`、`window.FSApp.runDynamicSelfTests()`、`window.FSApp.stepSimulation()`、`window.FSApp.seekReplay()`、`window.FSApp.seekReplayTime()`、`window.FSApp.exitReplay()`、`window.FSApp.getReplayState()` 读取与驱动，供无头测试使用。
-- `window.FSApp.getSuspensionPackaging()` 返回内部件顶点包络、关键硬点、减震筒轴线倾角、推/拉杆类型和普通/剖视可见性，供装配检查使用。
-
-![倾斜路面](docs/02-tilt.png)
-
-![车身剖视](docs/03-xray.png)
-
-转向机构剖视：转向机、转向柱与左右转向横拉杆。
-
-![转向机构剖视](docs/06-steering.png)
-
-前防倾杆剖视：横向扭杆、叶片式杠杆臂和连接杆。
+![转向机构动态锚点剖视](docs/06-steering.png)
 
 ![前防倾杆剖视](docs/07-arb-front.png)
 
-后防倾杆、差速器与半轴。
+![后防倾杆与传动半轴剖视](docs/08-arb-rear.png)
 
-![后防倾杆与传动](docs/08-arb-rear.png)
+![按需导出的工程遥测海报 PNG](docs/04-export.png)
 
-![导出的截图](docs/04-export.png)
+![移动端竖屏响应式布局](docs/05-mobile.png)
 
-竖屏移动端的默认取景使用更长距离、更靠前的视角，以便完整看到赛车：
+![30 项动力学模型自检弹窗](docs/10-selftests.png)
 
-![移动端竖屏](docs/05-mobile.png)
+---
 
-页面自检列表（14 项静力 + 16 项动力学，共 30 项）：
+## 仓库目录结构
 
-![模型自检](docs/10-selftests.png)
-
-## 文件结构
-
-```
-index.html                 自包含入口（构建产物，可直接打开）
-DESIGN.md                  项目设计文档
-src/
-  index.template.html      HTML 模板、三段页签左栏、右栏遥测与底部宽幅示波坞结构
-  styles.css               界面、呼吸摩擦圆、三联平衡尺、三段页签与宽幅示波坞样式
-  js/
-    00-core.js             五层状态体系、2026 F1 底盘原型、曲率补偿扭杆刚度与静态特征卡求解、自检与 Schema v2 迁移
-    02-excitation.js       七柱台路面激励、参数化脉冲、平面机动与高速复合实验脚本
-    03-suspension.js       共享 2026 悬挂硬点、零分配热路径反解、摇臂闭合（扭角/减震运动比）与运动学扫描
-    04-tire.js             轮胎配方、载荷敏感峰值摩擦、松弛长度与联合摩擦椭圆
-    05-body-dynamics.js    六自由度刚体、同轴扭杆—液压减震筒、防倾杆与虚功扭矩、触底限位、轮胎/气动与 100 Hz 回放快照
-    06-driveline.js        四轮转动惯量、后轴等扭矩驱动、前后制动分配与防倒转钳位
-    07-aero.js             空气动力学下压力、空气阻力与纵轴压力中心（CoP）
-    08-trim.js             高速直道巡航与稳态定弯牛顿配平器及超包线限制轴判别
-    10-scene.js            Three.js 场景、内存 HDR 棚拍光影、倾斜台/试验场、跟随/追尾与动态锚点剖视相机、力与 CoP 矢量
-    18-car-asset.js        离线烘焙量化压缩的 2026 FIA F1 九分件车身网格包（38,454 顶点 / 65,972 三角面，由 build:assets 生成）
-    20-car.js              2026 FIA F1 平底主动气动车身装配、bodyRearBridge 与底板参数化缩放、前后翼襟翼与涂装贴花
-    22-car-dynamics.js     车轮/半轴自转、襟翼联动、同轴扭杆与细长液压减震筒、三层扭杆/ARB 扭转可视化与更新循环
-    30-ui.js               五层控件、三段页签、顶栏播控与回放轴、#elasticCard 弹性件卡、行内直输、遥测与移动端
-    32-oscilloscope.js     原生 Canvas 五通道 100 Hz 宽幅示波器、双向 3D 定格回放、A/B 叠图、3 s 尾迹摩擦圆与成绩单
-    40-app.js              启动、五层 API 与 100 Hz 回放/单步编排、配平预览、生命周期与熔断、渲染循环与截图导出
-vendor/
-  three.min.js             Three.js r149（MIT）
-  three.LICENSE
-tools/
-  build-car-asset.mjs      离线高精 F1 曲面烘焙与量化 Deflate 压缩生成器（导出 renderCarAssetModule）
-  build.mjs                单文件构建（含 </style> 与 </script> 防逃逸及单遍占位替换）
-  check-build.mjs          默认严格校验 18-car-asset.js 与 index.html 一致性
-  bench.mjs                物理与热路径性能预算基准（Node）
-  test-core.mjs            静力核心验证（Node）
-  test-dynamics.mjs        动力学核心与整车闭环验证（Node）
-  test-physics-invariants.mjs 物理不变量验证（Node）
-  test-seven-post.mjs      七柱台、车高、触底限位与 500 组随机包线验证（Node）
-  test-tire-driveline.mjs  轮胎摩擦椭圆、载荷敏感性与驱动制动防倒转验证（Node）
-  test-aero-trim.mjs       空气动力学、直道/定弯配平、高速复合实验与 500 组随机包线验证（Node）
-  test-v1-acceptance.mjs   DESIGN.md 第 17 节初版全部 11 条验收标准自动化核对（Node）
-  test-runtime.mjs         帧时间、几何代际、30 项自检、资源与主循环生命周期验证（Node）
-  test-review-physics.mjs  物理审查专项回归（Node）
-  test-review-render.mjs   渲染材质所有权、高精资产与几何审查专项回归（Node）
-  test-dev-server.mjs      dev-server 路径、安全头与集成测试（Node）
-  test-capture-docs.mjs    截图校验与原子发布单元测试（Node）
-  test-build.mjs           构建、高精资产一致性、门禁与故障注入负例（Node）
-  test-dynamics-browser.mjs 动态交互冒烟测试（headless Chrome，本地自动跳过）
-  test-suspension-packaging.mjs 悬挂包络、高精资产解码与动态网格一致性（headless Chrome）
-  test-camera.mjs          相机交互与示波坞安全区冒烟测试（headless Chrome，本地自动跳过）
-  test-ui-browser.mjs      UI 可访问性、三段页签、示波坞、呼吸摩擦圆、CoP 与气动复合实验测试（headless Chrome）
-  test-review-ui.mjs       UI 审查专项回归（headless Chrome）
-  test-visual-stability.mjs 视觉防闪烁与防跳动专项回归（headless Chrome）
-  browser-runner.mjs       Chrome/CDP 启动、断连清理、信号回收与严格模式
-  capture-docs.mjs         14 张预览截图自动生成（复用 browser-runner，headless Chrome）
-  dev-server.mjs           可选本地静态服务器（回环默认、Host 白名单与安全头）
-  audit/                   Node 侧审计脚本、聚合运行器与只读 0.2.0 基线
-  audit-browser/           浏览器侧合同与 UI 审计脚本
-.github/workflows/ci.yml  Node 22 + Chrome 的统一 CI 与性能基准工作流
-docs/                      文档索引、施工计划、contracts.v2–v4、验收记录、审查报告与 14 张预览图
+```text
+formula-simulator/
+├── Cargo.toml                        # Rust Workspace（含 exclude = ["apps/desktop/src-tauri"]）
+├── pnpm-workspace.yaml               # 前端多包 Workspace 配置
+├── package.json                      # 根脚本与 Node LTS 约束（>=24.0.0 <27，pnpm@12.5.1）
+├── .nvmrc                            # CI / 参考环境锁定 Node 24.22.1
+├── DESIGN.md                         # 总体设计基线、次世代落地架构（§22）与 0.9.0+ 扩展口冻结（§23）
+├── crates/
+│   ├── fs01-math/                    # 确定性 f64 向量/四元数/V8 兼容标量数学与小规模线性求解器
+│   ├── fs01-physics/                 # 2026 F1 悬架/轮胎/驱动/气动/6-DOF/配平/回放/自检/Rayon 扫掠核
+│   ├── fs01-wasm/                    # wasm-bindgen 导出层、144+30 帧缓冲、.fs01replay 编解码与 build.sh
+│   └── fs01-parity-cli/              # Rust ↔ golden/v0.8.0 六组黄金真值对拍 CLI 与永久只读真值包 golden/v0.8.0/
+├── packages/
+│   ├── protocol/                     # 五层 Schema、144+30 偏移契约、SAB/Transferable 协议与漂移单测
+│   ├── asset-pipeline/               # 内聚几何源、fs01-zlib.wasm、.glb/.ktx2/studio-env 离线烘焙与校验
+│   ├── renderer/                     # Three.js r180 WebGPURenderer/TSL GPU 变形、Instancing、后处理与特效
+│   └── oscilloscope/                 # WebGL2 60 s 示波器、2×2 呼吸摩擦圆与 Setup Carpet Plot 热力图
+├── apps/
+│   ├── web/                          # SolidJS 五层实验台工作台、Physics/Sweep Workers、PWA 离线缓存
+│   └── desktop/                      # Tauri v2 混合桌面宿主（独立 Cargo workspace、原生扫掠/文件/副屏桥）
+├── archive/v0.8.0-legacy/            # 已退役旧单文件构建链与源码（只读历史归档）
+├── tools/                            # 原生 CDP 自动化门禁（9 项次世代脚本：browser-runner/test-wasm-browser/verify-r3..r5/capture-docs-nextgen）
+├── .github/workflows/                # Node 24.22.1 Web/Rust CI 与 Linux/macOS/Windows 三端 Tauri 构建矩阵
+└── docs/                             # 文档索引、v5.4 契约、R1–R5 阶段报告、审查记录与 17 张次世代预览图
 ```
 
-修改 `tools/build-car-asset.mjs` 后执行 `npm run build:assets` 重新生成 `src/js/18-car-asset.js`；修改源码后执行 `npm run build` 重新生成 `index.html`。不要直接改 `index.html` 或 `src/js/18-car-asset.js`，它们会被构建覆盖。
+---
 
-## 已知限制与后续
+## 模型边界与 `0.9.0+` 演进路线
 
-当前 `0.8.0` 已打通五层架构、七柱悬架台、载荷敏感轮胎、四轮驱动制动、空气动力学与直道/定弯稳态配平、2026 FIA F1 3D 整车重塑、同轴扭杆—细长液压减震筒、三层扭转受力可视化及 100 Hz 三维瞬间定格回放完整实验闭环，但仍明确声明以下留待 P4 的未建模边界：
+当前 `v0.8.0` 已完整闭环次世代工程架构重构（`R0`–`R5` 全部收口），并显式声明以下留待 **`0.9.0+`（原 P4）** 的未建模物理边界（详见 [DESIGN.md §23](DESIGN.md)）：
 
-- **仅运动学抗俯冲 / 抗后蹲边界**：2026 悬架硬点已包含真实叉臂纵向倾角（前上下叉臂倾角 `+3.27° / −0.85°`，后 `−2.11° / −5.19°`）并参与实时运动学反解，但制动/驱动纵向力经叉臂几何直接向车体分流的**抗俯冲 / 抗后蹲动力学载荷分流**，以及阻尼速度对完整车身广义速度的全导数尚未建模（当前阻尼采用瞬时运动比乘相对轮心速度近似，留待 P4-C 选装）。
-- 空气动力学当前采用固定 $C_L/C_D$ 与纵轴压力中心（不含车高敏感气动图谱与海豚跳 Porpoising 自激振荡，留待 P4-B 选装）。
-- 后轴限滑差速器（LSD）内部左右转速差锁止约束（当前后轴为左右等扭矩分配，留待 P4-A 选装）。
-- 非簧载高频轮跳质量与真实车轮离地动力学、轮胎回正力矩与热衰减、杆件柔性、叶片梁弯曲应力及衬套弹性。
+- **物理模型扩展口**：多体柔度与高阶悬架（叉臂抗俯冲/抗后蹲动力学分流、阻尼全导数、衬套/杆件柔度与非簧载高频轮跳）、后轴限滑差速器（LSD）与轮胎热力学衰退、可变空气动力学与车高敏感地面效应图谱（海豚跳 Porpoising 机理）；
+- **工具链与渲染扩展口**：时域 72 列 `.parquet` 可选导出、外部硬件遥测只读流接入与插件化 TSL 渲染预设；全部扩展严格遵守 `FramePair` 既有 `144 + 30` 偏移不变与 `golden/v0.8.0` 默认模式零回归的向后兼容边界。
 
-按 [DESIGN.md](DESIGN.md) 第 21 节与 [实验台分阶段施工计划](docs/plan/f1-test-rig-plan.md)，演进路线如下：
+---
 
-- **P1（`0.5.0`，已完成）**：五层状态架构重构、悬架求解零分配优化、静态车高与触底限位、七柱悬架台架路面激励（压路肩/正弦扫频）、原生 Canvas 时域示波器与 A/B 基准对比。
-- **P2（`0.6.0`，已完成）**：载荷敏感轮胎配方（`C1/C3/C5/Inter`）、四轮自转、后轴驱动与前后制动比（`Brake Bias`）、开阔平铺试验场与跟随/追尾相机、呼吸式摩擦圆、轮速示波通道及六大标准开环机动脚本。
-- **P3（`0.7.0`，已完成）**：空气动力学（下压力、阻力、压力中心 CoP）、高速直道巡航与稳态定弯牛顿配平器、三联平衡尺、CoP 三维矢量、暂停态配平预览、三大高速复合实验及初版 11 条全量自动化闭环。
-- **`0.8.0`（已完成）**：2026 FIA F1 平底主动气动 3D 整车重塑（9 分件 `65,972` 三角面）、同轴钛合金扭杆弹簧 + 细长液压减震筒（含连杆曲率补偿切线轮心率与虚功 ARB 扭矩）、三层扭转受力可视化、`0.05×–2×` 播控 + `±10 ms` 单步 + 6 s `100 Hz` 三维瞬间定格回放与 `#elasticCard` 弹性件瞬态遥测。
-- **P4（`0.9.0+`，按需独立选装）**：限滑差速器（LSD）、车高敏感气动图谱（海豚跳机理）与叉臂动力学抗俯冲/抗后蹲载荷分流等模块化进阶专项。
+## 第三方与开源许可
 
-## 第三方
-
-Three.js r149，MIT License。版权声明随库保留在 `vendor/three.min.js` 和 `vendor/three.LICENSE` 中。
+- **Three.js r180**（MIT License）
+- **SolidJS**（MIT License）
+- **Tauri v2**（MIT / Apache-2.0 License）
+- **meshoptimizer / Basis Universal / KTX2** 离线编码与解码组件（MIT / Apache-2.0 License）
+- **Rust Crates**（`rayon`、`arrow`/`parquet`、`flate2`/`miniz_oxide`、`serde`、`wasm-bindgen` 等，均遵循各自 MIT / Apache-2.0 许可）

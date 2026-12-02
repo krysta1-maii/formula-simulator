@@ -1,9 +1,9 @@
 # 方程式赛车动力学模拟器：设计基线、动力学实现与实验台演进架构
 
-- 文档版本：v0.8.0（P1/P2/P3 + `0.8.0` 2026 FIA F1 重塑、同轴扭杆悬架与 100 Hz 三维瞬态回放全量交付）
-- 文档日期：2026-11-29
+- 文档版本：v0.8.0（次世代工程架构重构收口：Rust/WASM 双目标物理核 + Three.js r180 WebGPU/TSL + 确定性离线资产 + SolidJS 工作台 + GPU 示波器与双参数热力图 + PWA + Tauri v2 桌面端）
+- 文档日期：2026-12-02
 - 项目性质：个人兴趣向 F1 车辆动力学交互实验台项目
-- 设计状态：**`0.8.0`（2026 FIA F1 平底主动气动 3D 重塑、同轴钛合金扭杆弹簧与细长液压减震筒、三层扭转受力可视化、`0.05×–2×` 播控 / `±10 ms` 单步 / 6 s `100 Hz` 三维瞬间定格回放与 `#elasticCard` 弹性件遥测，以及完整的 P1 七柱台、P2 轮胎制动与 P3 气动配平闭环）已全量交付**。第 1–19 节保留初版设计基线（第 17 节 11 条初版验收标准已 100% 自动化闭环），第 20 节记录核心刚体/机构动力学实现（关键方程与定量基准已同步至 `0.8.0` 实测值），**第 21 节确立 `0.5.0+` 实验台定位、五层参数体系、工作点配平（Trim）、非动画遥测规范与 `P1–P3` 及 `0.8.0` 交付记录**；后续 P4（`0.9.0+` 进阶选装）以 [`docs/plan/f1-test-rig-plan.md`](docs/plan/f1-test-rig-plan.md) 为准。
+- 设计状态：**`v0.8.0` 次世代全栈架构重构（`R0`–`R5`）已全量闭环并完成正式切换**（版本号维持 `v0.8.0`，不升 `v1.0.0`；旧版单文件实现归档于只读目录 `archive/v0.8.0-legacy/`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，**第 22 节同步 `v0.8.0` 次世代最终落地架构（含 Rust WASM `zlib` 离线资产管线、`tauri-hybrid` 混合桌面双引擎与 PWA 延迟离线缓存），第 23 节正式冻结后续 `0.9.0+`（原 P4）扩展口与向后兼容边界**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md)（`v5.4`）为唯一权威来源。
 
 ## 1. 项目定位
 
@@ -776,4 +776,78 @@ npm run docs:capture
 3. **仅运动学抗俯冲 / 抗后蹲边界声明**：
    - 2026 F1 前后上下叉臂硬点包含真实纵向倾角（前 `+3.27° / −0.85°`，后 `−2.11° / −5.19°`），完整参与双横臂—摇臂运动学反解；但制动/加速纵向力沿叉臂几何反力直接分流至车体的**抗俯冲 / 抗后蹲动力学耦合**尚未纳入法向载荷方程（保留至 P4-C 选装）。
 4. **100 Hz 三维瞬间回放定格与隔离语义**：
-   - 示波器 100 Hz 环形缓冲（`600` 帧 / `6.0 s`）每帧保存 `simCaptureReplaySnapshot`；回放重建入口 `simBuildReplayModel` 在 `try/finally` 内严格保护并恢复 `state`、`time`、`tireState`、`cornerSeed`、`cornerRatio`，确保任意往复拖动或单步定格不污染实时积分状态（残差 `≤ 1e-12`），`100 Hz` 采样与回放重建均纳入 `tools/bench.mjs` 性能预算门禁。
+   - 示波器 100 Hz 环形缓冲在次世代重构后已扩容至 **`6,000` 帧 / `60.0 s`**（单帧 72 `f64` 遥测记录 + 完整跨步检查点 `ReplaySnapshotV1`）；回放重建在 Rust/WASM 引擎内严格与实时积分态物理隔离，支持任意往复拖动、单步 `±10 ms` 定格及 `.fs01replay`（原始 `FS01RPL5` / RFC 1952 `gzip`）往返导出回读且实时状态零污染。
+
+---
+
+## 22. `v0.8.0` 次世代落地架构（方案 B：`R0–R5` 全量收口）
+
+为突破早期单文件 `index.html`（`1.99 MiB`）在首屏阻塞、CSS 合成风暴、r149 前向渲染上限与单核批量扫掠上的结构性天花板，项目在不改变版本号（仍为 `v0.8.0`）且保证物理数值相对 `golden/v0.8.0` **零分歧**的前提下，完成了方案 B 全栈重构（`R0`～`R5`）。全部跨语言布局、协议与定量门禁由 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md)（现行 `v5.4`）冻结。
+
+### 22.1 计算核心与零序列化跨语言协议（`crates/*` + `packages/protocol`）
+
+- **Rust 双目标确定性物理核**：`crates/fs01-math`（V8 兼容确定性 `f64` 标量数学与小规模线性求解器）→ `crates/fs01-physics`（五层配置 `RigConfigV3`、2026 硬点 3×3 解析雅可比反解、载荷敏感轮胎、驱动制动、CoP 气动、6-DOF 积分、同伦阻尼牛顿配平、`6,000` 帧回放检查点、30 项物理自检、制动盘展示热模型与 `rayon` 多核双参数扫掠）→ `crates/fs01-wasm`（`wasm32-unknown-unknown`，单包确定性 `gzip -9 <= 148 KiB`，热路径预分配零 `memory.grow`）。
+- **永久真值护栏**：`crates/fs01-parity-cli` 直接读取仓库只读黄金真值包 `crates/fs01-parity-cli/golden/v0.8.0/` 执行六组全量差分对拍（静力、机构、动态、轮胎、气动/配平与 6 s 轨迹，`3,404,178` 项比较 `0` 分歧），取代已归档至 `archive/v0.8.0-legacy/` 的旧单页 JS 脚本链。
+- **零序列化帧传输与双模自适应（`packages/protocol`）**：实时物理以固定布局 `FramePair`（核心 `FrameTransportBuffer` `144 × f64 = 1,152 B` + 扩展 `FrameExtensionBuffer` `30 × f64 = 240 B`，共 `1,392 B`）传输；跨源隔离环境（`crossOriginIsolated === true`）启用 `SharedArrayBuffer` 无锁三重缓冲（带代数复查的 SPSC `claim/release`），非隔离静态宿主或未提供跨源隔离头的桌面 WebView 自动回退预分配双缓冲 `Transferable` 乒乓移交，上层渲染与 UI 无感切换。大载荷二进制消息（`openReplay`/`exportReplay`/`readReplaySeries`/`sweepRegisterResult`）强制走 `Transferable` 并绕过 128 条常规命令幂等缓存。
+
+### 22.2 离线资产管线与确定性 Rust WASM `zlib`（`packages/asset-pipeline`）
+
+- **全量构建期离线烘焙**：彻底废除首屏主线程 Canvas 2D 贴图生成、运行时 `PMREMGenerator` 与 `buildCar` 射线投射。原 2026 FIA F1 曲面放样与贴花/贴图源已内聚沉淀至 `packages/asset-pipeline/src/legacy-geometry/`，彻底解除对归档旧源 `src/js/*` 与 `tools/build-car-asset.mjs` 的依赖。
+- **产物与线协议**：输出 `23` 项受控资产——`fs01-2026-car.glb`（9 命名核心壳体 + 18 贴花 + 4 表面附着件，`EXT_meshopt_compression` + `KHR_mesh_quantization` + MikkTSpace 切线 + `aZoneId`，原始 `597,744 B <= 600 KiB`、`gzip 283,331 B <= 280 KiB`）、20 张 `.ktx2`（BasisU `ETC1S` / `UASTC + Zstd` POT 纹理与图集，LDR 显存较 `RGBA8` 下降 `77.87% >= 65%`）、确定性软灯箱 HDR 环境包 `studio-env.bin`（`418,183 B`，含 `768×1024 RGBA16F` CubeUV + 9 系数 RGB 球谐，消费端按 `forbidPMREMNode: true` 经自定义 TSL `environmentNode` 直接采样世界方向）及 `manifest.v1.json`（`125,678 B`，非 GLB 合计 `1,414,420 B <= 1,400 KiB`）。
+- **跨 Node 主版本确定性压缩（`fs01-zlib.wasm`）**：使用独立 crate `packages/asset-pipeline/src/wasm-zlib/`（`flate2=1.1.9` + `miniz_oxide=0.8.9`，编译为 `86,251 B` `fs01-zlib.wasm`，固定 `level=9` / `mtime=0` / `OS=3`）替换随 Node 大版本漂移的宿主 C++ `node:zlib`，并引入 `srgb-lut.mjs` 256 项冻结查找表消除 V8 12/13 `Math.pow` 1-ULP 差异；`computeSourceHash()` 收窄至 `@fs01/asset-pipeline` 自身源码与依赖闭环。在 Node `22.22.1`、Node `24.22.1` 及脱离旧链的孤立环境下均实证 **`23/23` 文件 `SHA-256` 100% 全等**。
+
+### 22.3 次世代 WebGPU/TSL 渲染、SolidJS 工作台与 GPU 示波/热力图
+
+- **渲染引擎（`packages/renderer`）**：基于 Three.js r180 `WebGPURenderer`（自动无缝降级 `WebGL2`），显式关闭 `preserveDrawingBuffer` 与 `alpha`；通过 TSL 节点着色器在 GPU 端实时执行 `3.20..3.90 m` 轴距/轮距/轮径参数化变形（含解析 $J^{-T}$ 法向，CPU 重建 `0 ms`）与扭杆/防倾杆三层螺旋检扭热力着色；重复机械件全面 `InstancedMesh`/`BatchedMesh` 合批（常态/剖视总 Draw Calls `<= 28`）；提供 Anisotropic Clearcoat 斜纹碳纤维 PBR、GTAO、物理 HDR Mipmap Bloom、轮胎 Contact Shadows、SMAA 及三档画质预设（`ultra`/`balanced`/`performance`），并实现四类零物理副作用动态特效（制动盘黑体红热、触底钛合金滑块火花、轮胎抱死青烟与胎印、CoP 气动流线）。
+- **细粒度信号工作台（`apps/web`）**：SolidJS 细粒度 Signal 直接绑定 DOM 文本与属性节点，彻底清除全屏 `backdrop-filter` / `.scene-wash` / `.grain` 合成层，实现纯遥测 UI 更新 `median <= 0.15 ms / p95 <= 0.35 ms`；保留 `v0.8.0/v1/v2 → v3` `localStorage` 无损迁移、30 项物理自检弹窗与兼容 `preserveDrawingBuffer: false` 的按需工程海报 PNG 导出。
+- **硬件加速示波器与双参数响应曲面（`packages/oscilloscope`）**：基于 WebGL2 实现 `60.0 s / 6,000` 帧 100 Hz 无损多通道示波器（支持回绕增量 `bufferSubData` 上传、6 通道组、A/B 虚实叠图、双向游标定格与 2×2 呼吸式摩擦圆）及 `Setup Carpet Plot` 双参数调校响应曲面（17 个数值调校轴、`16×16/24×24/32×32` 网格、Viridis/Turbo 双线性着色、实时 Marching Squares 等高线、中途取消与一键原子 `sweepApply`）。
+
+### 22.4 `tauri-hybrid` 桌面混合双引擎边界（`apps/desktop`）
+
+Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `Cargo.toml` 设 `exclude` 互不干扰）封装，采用 **混合双引擎（`tauri-hybrid`）** 架构（契约 `v5.4` §8.6）：
+
+1. **前台实时与后台原生分工**：500 Hz 实时积分、100 Hz 示波采样与历史帧定格仍运行于 WebView 内 `PhysicsWorker`（`fs01-wasm`），避免逐帧跨进程 IPC 抖动；双参数扫掠通过 Tauri v2 二进制 `ipc::Channel` 直接调用宿主原生链接的 `fs01-physics` + `rayon` 全核线程池，完成后经 `sweepRegisterResult`（显式标记 `crossBackend: true`）注册回实时 Worker。同后端维持 `0 ULP` `to_bits()` 严校，跨引擎（Linux WebKitGTK / macOS WKWebView JavaScriptCore `libm` vs 原生内置 V8 `fdlibm`）按契约 §10.3 在 `< 1e-6` 容差内完成原子 `sweepApply` 复核（实测 `maxAbsDiff ≈ 1.1e-12`）。
+2. **原生文件对话框读写对称性（§8.6.2）**：**打开**严格限定 `.fs01replay`（含完整 `ReplaySnapshotV1` 检查点）与调车单 `.json`，拒绝打开 `.parquet`/`.csv`（返回 `E_UNSUPPORTED`）；**保存**覆盖 `6,000` 帧时域 `.fs01replay` / `.csv`、调车单 `.json` 以及扫掠网格原生 `.parquet`（`crates/fs01-physics/src/sweep.rs#write_parquet` 冻结 10 固定列 + 请求指标列）。
+3. **独立副屏示波坞二进制桥（§8.6.3）**：底部示波坞可弹出为独立 Tauri `WebviewWindow`；主窗向宿主推送 `100 Hz × 72 f64` 增量帧、满环 `6,000 × 72 f64`（`3.456 MB`）快照与 `Pin A` 基准均强制走 `InvokeBody::Raw`（显式拒绝 `InvokeBody::Json`）+ 二进制 `ipc::Channel` 广播，严禁大数组 JSON `emit`；仅游标索引、通道组与开关等小标量控制信令走轻量事件；副窗关闭时自动退订清理，订阅者计数严格归零。
+4. **单架构精简分发**：`tauri.conf.json` 启用 `strip = "symbols"`，锁定三端单架构系统 WebView 安装包 `["deb", "nsis", "dmg"]`（显式排除捆绑 WebKitGTK 的 `.AppImage` 与双架构 Universal 包），安装包上限 `<= 15 MB`（Linux `.deb` 实测 `4.20 MB`）。
+
+### 22.5 PWA 延迟离线缓存架构（`apps/web/src/pwa/*` + `public/sw.js`）
+
+- **零冷启劣化延迟注册（§8.6.4）**：`apps/web/src/pwa/register.ts` 严格监听 `fs01-app-ready` 完成后，再经延迟宏任务 + `requestIdleCallback` 注册 `sw.js`，避免在首屏关键路径抢占主线程或带宽（20 轮冷启 `fs01-shell-ready p95` 保持远低于 `220 ms` 门禁）。
+- **确定性全量本地预缓存与隔离头透传**：构建插件在 `vite build` 期间确定性注入全部 `35` 项本地同源产物（20 `.ktx2`、2 `.wasm`、`.glb`、`studio-env.bin`、`manifest.v1.json`、`manifest.webmanifest`、本地图标与全部 JS/CSS，0 远程 URL；双次构建 `dist/sw.js` `SHA-256` 逐字节一致）；`sw.js` 对缓存命中及离线回退响应统一补齐 `COOP: same-origin`、`COEP: require-corp`、`CORP: same-origin`，确保真断网重载仍维持 `crossOriginIsolated === true` 与 `SharedArrayBuffer` 零拷贝传输（无隔离静态宿主按 §6.3 自动降级 `transferable`）。
+- **桌面宿主互斥**：在 Tauri 自定义协议（`tauri://`、`http://tauri.localhost`、`https://tauri.localhost`）及 `__TAURI_INTERNALS__` 宿主下显式跳过 Service Worker 注册，杜绝 `SecurityError`。
+
+---
+
+## 23. `0.9.0+`（原 P4）扩展口冻结规范与向后兼容边界
+
+本轮 `v0.8.0` 次世代架构重构正式收口后，后续演进进入 **`0.9.0+`（承接原 P4 高阶物理与专业工具链选装）**。为防止后续迭代破坏已冻结的 `v5.4` 跨语言二进制契约与 `golden/v0.8.0` 回归基线，现正式冻结四大扩展口及其向后兼容边界：
+
+### 23.1 物理模型扩展口（多体柔度 / 轮胎热衰退 / 可变空气动力学 / LSD）
+
+| 扩展域 | 目标能力（原 P4 选装与高阶物理） | 接入锚点（模块与配置层） | 数值与契约兼容红线 |
+| --- | --- | --- | --- |
+| **多体柔度与高阶悬架（原 P4-C + 多体扩展）** | 叉臂抗俯冲 / 抗后蹲动力学载荷分流、阻尼全导数、衬套与杆件柔度、非簧载质量高频轮跳（`1000–2000 Hz`） | `crates/fs01-physics/src/{suspension,dynamics}.rs`；在 `spec`/`setup` 增设可选子结构（默认 `enabled: false`） | 扩展关闭时必须与 `golden/v0.8.0` 保持 `0` 分歧；开启后须补齐对应随机包线稳定性（无 `NaN`/能量异常）与独立回归黄金向量 |
+| **轮胎热力学衰退与后轴 LSD（原 P4-A + 轮胎热扩展）** | 胎面/胎体多节点温度与热衰退摩擦修正 $\mu(N_i, T_{\mathrm{tire}})$；后轴开放/锁止/双向限滑差速器（预紧力矩、驱动/滑行锁止率） | `crates/fs01-physics/src/{tire,driveline}.rs`；新增热状态字段纳入 `ReplaySnapshot` 完整检查点 | 保持既有 `TireForceOutput` 摩擦椭圆上界语义；`0.8.0` 默认配方在热衰退关闭时逐位不变；任何新增跨步状态必须同步纳入回放检查点与 CBOR 编解码 |
+| **可变空气动力学与地面效应图谱（原 P4-B）** | 车高敏感 $C_L(h_F, h_R)$ / $C_D(h_F, h_R)$ 与失速临界高度 $h_{\mathrm{stall}}$（海豚跳 Porpoising 自激振荡）、主动翼片 / DRS 实时开合 | `crates/fs01-physics/src/{aero,trim}.rs`；沿用 `simApplyForceAt(..., 'aero')` 单一力矩桶汇入车体 | 严禁旁路悬架直接加减轮载；配平器须返回超失速/海豚跳临界判据；关闭图谱时精确退化为 `v0.8.0` 固定 $C_L/C_D$ 与纵轴 CoP 模型 |
+
+### 23.2 时域 72 列 `.parquet` 可选导出扩展口
+
+- **列契约冻结**：直接复用 `contracts.v5-nextgen.md` §9.2.1 已冻结的 **72 个 `f64` 100 Hz 遥测采样列**（`sample_index`、`t`、姿态/车高、四角轮载/分力/行程/轮速/胎力/制动盘温等），以 `Float64` 列式 Schema 在 `crates/fs01-physics/src/replay.rs` 新增 `write_telemetry_parquet`，并与 `apps/desktop/src-tauri/src/file_io.rs` 的现有 `SweepResult` `.parquet` 保存链路并行接入。
+- **读写边界不变**：`.parquet` 与 `.csv` 仅作离线数据分析导出，**绝不替代 `.fs01replay` 作为完整状态检查点回放导入源**（延续 §8.6.2 读写边界）。
+
+### 23.3 外部硬件遥测流接入扩展口
+
+- **只读流注入协议**：基于 `packages/protocol` 的 `PhysicsBackend` 接口与 `100 Hz × 72 f64` 环形采样缓冲区契约，冻结外设/实车遥测只读适配器口 `TelemetryStreamSource`（经 WebSocket / WebSerial / Tauri 原生 UDP/CAN 插件接收外部二进制帧并映射为标准 `FramePair` 与 72-`f64` 采样批）。
+- **状态隔离约束**：外部遥测流仅允许以只读回放/监视模式驱动 `packages/renderer`（3D 车身/悬架/特效可视化）与 `packages/oscilloscope`（波形、摩擦圆与副屏同步），严禁反向注入或改写离线物理内核状态机。
+
+### 23.4 插件化渲染预设与后处理管线扩展口
+
+- **声明式渲染预设注册口**：基于 `packages/renderer` 的 Three.js r180 TSL 节点管线与三档画质预设（`ultra` / `balanced` / `performance`），冻结只读 `RendererPresetDescriptor` 扩展口，支持按需注册自定义涂装/材质参数覆写、替换符合 §12.1 线协议的本地 `studio-env.bin` 环境包、以及自定义 TSL 后处理 Pass 与物理特效开关。
+- **红线约束**：一切渲染插件受 `view` 层单向只读边界约束，必须满足：① 零物理/回放状态副作用；② 3D 纹理路径 `canvas2dTextureUploads === 0`（严禁引入运行时 Canvas 2D 纹理烘焙或远程 CDN 资源）；③ 完整实现幂等 `dispose()`，通过 20→60 轮生命周期零泄漏与堆斜率 `< 512 B/轮` 门禁。
+
+### 23.5 `FramePair` 与跨语言契约向后兼容边界
+
+1. **二进制偏移只增不改**：`FrameTransportBuffer`（`144 × f64`，偏移 `0..1151`）与 `FrameExtensionBuffer`（`30 × f64`，偏移 `0..239`）现有字段索引、单位、符号约定与 `solver_flags` 既有位定义**永久冻结**；`0.9.0+` 新增实时物理输出必须通过版本化尾部扩展区（`FrameExtensionV2` 或独立按需附属缓冲）承载，旧消费者可零修改继续读取前 `144 + 30` 项。
+2. **配置与存档迁移只升不毁**：`RigConfigV3`（`STORAGE_SCHEMA_VERSION = 3`）作为 `v0.8.0` 冻结基线；`0.9.0+` 若升级至 `v4`，必须提供无损单向迁移器，缺省扩展字段严格映射为“关闭扩展 = 等价 `v0.8.0`”，损坏高版本存档沿用 §2.7 只读恢复策略且不得覆写原存储键。
+3. **契约先行与永久真值双轨门禁**：任何 `0.9.0+` 扩展合入前，必须先按 `contracts.v5-nextgen.md` §14.2 冻结对应契约升级章节与 `contract-drift` 双向断言；`fs01-parity-cli` 对 `golden/v0.8.0` 的默认模式六组零分歧对拍将作为长期回归护栏永久保留。
