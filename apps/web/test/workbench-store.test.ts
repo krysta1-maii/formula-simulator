@@ -916,4 +916,258 @@ describe('SolidJS workbench store with real WASM Worker', () => {
       await store.dispose();
     }
   });
+
+  it('pointer drag orbits with scene-following direction and supports middle-button pan without autoscroll', async () => {
+    const storage = new MemoryStorage();
+    const conn = createConnectedClient();
+
+    const orbitBy = vi.fn();
+    const panBy = vi.fn();
+    const setDragging = vi.fn();
+
+    const rendererFactory = async () => ({
+      backend: 'webgl2',
+      getActiveBackend: () => 'webgl2',
+      applyConfig: vi.fn(),
+      setRenderBackend: vi.fn(async () => 'webgl2'),
+      resize: vi.fn(),
+      getFx: () => ({ reset: vi.fn() }),
+      cameraController: {
+        projection: 'perspective',
+        setMode: vi.fn(),
+        setPreset: vi.fn(),
+        setDragging,
+        panBy,
+        orbitBy,
+        zoomAt: vi.fn(),
+      },
+      projectRoadToScreen: vi.fn(),
+      projectWorldToScreen: vi.fn(),
+      renderFrame: vi.fn(async () => ({})),
+      captureFrameCanvas: vi.fn(),
+      dispose: vi.fn(),
+    } as unknown as RendererEngine);
+
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    const listeners = new Map<string, Set<(ev: any) => void>>();
+    const canvasClasses = new Set<string>();
+    const fakeCanvas = {
+      classList: {
+        toggle: (name: string, force?: boolean) => {
+          if (force) canvasClasses.add(name);
+          else canvasClasses.delete(name);
+        },
+      },
+    };
+    const container = {
+      clientWidth: 1280,
+      clientHeight: 720,
+      querySelector: () => fakeCanvas,
+      addEventListener: (type: string, cb: (ev: any) => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(cb);
+      },
+      removeEventListener: (type: string, cb: (ev: any) => void) => {
+        listeners.get(type)?.delete(cb);
+      },
+      setPointerCapture: vi.fn(),
+      releasePointerCapture: vi.fn(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    } as unknown as HTMLElement;
+
+    const emit = (type: string, event: Record<string, unknown>) => {
+      for (const cb of listeners.get(type) ?? []) {
+        cb(event);
+      }
+    };
+
+    const store = createWorkbenchStore({
+      storage,
+      clientFactory: () => conn.client,
+      rendererFactory,
+      autoStart: false,
+    });
+
+    try {
+      await store.bootWorker();
+      await store.mountViewport(container);
+
+      // 1. Left-button drag right (+dx) and down (+dy):
+      //    scene follows pointer => +dTheta (> 0) and -dPhi (< 0).
+      const leftPrevent = vi.fn();
+      emit('pointerdown', {
+        button: 0,
+        shiftKey: false,
+        pointerId: 1,
+        clientX: 200,
+        clientY: 200,
+        preventDefault: leftPrevent,
+      });
+      expect(leftPrevent).toHaveBeenCalledTimes(1);
+      expect(canvasClasses.has('is-dragging')).toBe(true);
+      expect(canvasClasses.has('is-panning')).toBe(false);
+
+      emit('pointermove', {
+        pointerId: 1,
+        clientX: 250,
+        clientY: 230,
+        preventDefault: vi.fn(),
+      });
+      expect(orbitBy).toHaveBeenCalledTimes(1);
+      const [dTheta, dPhi] = orbitBy.mock.calls[0] as [number, number];
+      expect(dTheta).toBeGreaterThan(0);
+      expect(dPhi).toBeLessThan(0);
+      expect(panBy).not.toHaveBeenCalled();
+
+      emit('pointerup', { pointerId: 1 });
+      expect(canvasClasses.has('is-dragging')).toBe(false);
+
+      // 2. Middle-button drag (button === 1): pans camera and blocks native autoscroll.
+      const midMouseDownPrevent = vi.fn();
+      emit('mousedown', { button: 1, preventDefault: midMouseDownPrevent });
+      expect(midMouseDownPrevent).toHaveBeenCalledTimes(1);
+
+      const midAuxPrevent = vi.fn();
+      emit('auxclick', { button: 1, preventDefault: midAuxPrevent });
+      expect(midAuxPrevent).toHaveBeenCalledTimes(1);
+
+      const midPointerPrevent = vi.fn();
+      emit('pointerdown', {
+        button: 1,
+        shiftKey: false,
+        pointerId: 2,
+        clientX: 300,
+        clientY: 300,
+        preventDefault: midPointerPrevent,
+      });
+      expect(midPointerPrevent).toHaveBeenCalledTimes(1);
+      expect(canvasClasses.has('is-panning')).toBe(true);
+      expect(canvasClasses.has('is-dragging')).toBe(false);
+
+      emit('pointermove', {
+        pointerId: 2,
+        clientX: 340,
+        clientY: 280,
+        preventDefault: vi.fn(),
+      });
+      expect(panBy).toHaveBeenCalledTimes(1);
+      expect(panBy).toHaveBeenCalledWith(40, -20);
+
+      emit('pointerup', { pointerId: 2 });
+      expect(canvasClasses.has('is-panning')).toBe(false);
+
+      // 3. Right-button drag (button === 2) and Shift+Left drag also pan.
+      emit('pointerdown', {
+        button: 2,
+        shiftKey: false,
+        pointerId: 3,
+        clientX: 100,
+        clientY: 100,
+        preventDefault: vi.fn(),
+      });
+      emit('pointermove', {
+        pointerId: 3,
+        clientX: 115,
+        clientY: 125,
+        preventDefault: vi.fn(),
+      });
+      emit('pointerup', { pointerId: 3 });
+      expect(panBy).toHaveBeenLastCalledWith(15, 25);
+
+      emit('pointerdown', {
+        button: 0,
+        shiftKey: true,
+        pointerId: 4,
+        clientX: 100,
+        clientY: 100,
+        preventDefault: vi.fn(),
+      });
+      emit('pointermove', {
+        pointerId: 4,
+        clientX: 90,
+        clientY: 110,
+        preventDefault: vi.fn(),
+      });
+      emit('pointerup', { pointerId: 4 });
+      expect(panBy).toHaveBeenLastCalledWith(-10, 10);
+    } finally {
+      await store.dispose();
+      await conn.close();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clears cameraPreset highlight when CameraController notifies manual drag/pan', async () => {
+    const storage = new MemoryStorage();
+    const conn = createConnectedClient();
+    let capturedOnCameraChange: ((reason: string) => void) | undefined;
+    const rendererFactory = async (opts: { onCameraChange?: (reason: string) => void }) => {
+      capturedOnCameraChange = opts.onCameraChange;
+      return {
+        backend: 'webgpu',
+        getActiveBackend: () => 'webgpu',
+        applyConfig: vi.fn(),
+        setRenderBackend: vi.fn(async () => 'webgpu'),
+        resize: vi.fn(),
+        getFx: () => ({ reset: vi.fn() }),
+        cameraController: {
+          projection: 'orthographic',
+          setMode: vi.fn(),
+          setPreset: vi.fn(),
+          setSafeArea: vi.fn(),
+          setDragging: vi.fn(),
+          orbitBy: vi.fn(),
+          panBy: vi.fn(),
+          zoomAt: vi.fn(),
+        },
+        projectRoadToScreen: vi.fn(),
+        projectWorldToScreen: vi.fn(),
+        renderFrame: vi.fn(async () => ({})),
+        captureFrameCanvas: vi.fn(),
+        dispose: vi.fn(),
+      } as unknown as RendererEngine;
+    };
+
+    vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    const fakeContainer = {
+      clientWidth: 1280,
+      clientHeight: 720,
+      querySelector: () => null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      setPointerCapture: vi.fn(),
+      releasePointerCapture: vi.fn(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+    } as unknown as HTMLElement;
+
+    const store = createWorkbenchStore({
+      storage,
+      clientFactory: () => conn.client,
+      rendererFactory: rendererFactory as any,
+      autoStart: false,
+    });
+
+    try {
+      await store.bootWorker();
+      await store.mountViewport(fakeContainer);
+      store.selectCameraPreset('front');
+      expect(store.cameraPreset()).toBe('front');
+      expect(typeof capturedOnCameraChange).toBe('function');
+
+      capturedOnCameraChange?.('manual');
+      expect(store.cameraPreset()).toBeNull();
+    } finally {
+      await store.dispose();
+      await conn.close();
+      vi.unstubAllGlobals();
+    }
+  });
 });

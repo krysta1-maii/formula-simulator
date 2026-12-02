@@ -21,6 +21,7 @@ import {
   PROVING_GROUND_FOG_DENSITY,
   createPostProcessingPipeline,
   createSceneBackgroundNode,
+  installOrthoBackgroundHook,
   type SceneBackdropHandle,
 } from './postprocessing';
 import {
@@ -2222,10 +2223,17 @@ export class RendererEngine {
     const submit = async (): Promise<void> => {
       if (this.postProcessing) {
         await this.postProcessing.render(this.scene, this.cameraController.camera);
-      } else if (typeof this.renderer?.renderAsync === 'function') {
-        await this.renderer.renderAsync(this.scene, this.cameraController.camera);
-      } else if (typeof this.renderer?.render === 'function') {
-        this.renderer.render(this.scene, this.cameraController.camera);
+      } else {
+        const releaseHook = installOrthoBackgroundHook(this.renderer);
+        try {
+          if (typeof this.renderer?.renderAsync === 'function') {
+            await this.renderer.renderAsync(this.scene, this.cameraController.camera);
+          } else if (typeof this.renderer?.render === 'function') {
+            this.renderer.render(this.scene, this.cameraController.camera);
+          }
+        } finally {
+          releaseHook();
+        }
       }
     };
     const task = submit();

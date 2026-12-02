@@ -19,6 +19,7 @@ import {
   EXPECTED_TEXTURE_NAMES,
   SOLVER_FLAG_FINITE,
   applyManifestTextureMetadata,
+  computeBackgroundSphereScale,
   createCameraController,
   createLifecycleTracker,
   createPostProcessingPipeline,
@@ -27,6 +28,7 @@ import {
   createStudioEnvironmentHook,
   decompressGzipBytes,
   extractBodyYawRad,
+  installOrthoBackgroundHook,
   isFramePoseFinite,
   loadR2Assets,
   normalizeKtx2WorkerConfig,
@@ -1951,6 +1953,128 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
         }
       }
     }
+  });
+
+  it('re-centers camera onto rig origin when switching back from provingGround after panning or driving far away', () => {
+    const cam = createCameraController({ width: 1280, height: 720, reducedMotion: false });
+
+    // 1. Preset mode (front ortho) -> provingGround -> drive 320m away -> middle-mouse pan -> switch back to rig
+    cam.setVenue('provingGround');
+    cam.setPreset('front', { immediate: true });
+    cam.setCarPose([320, 0.55, 18], 0.35);
+    cam.update(0.1);
+    cam.panBy(120, -40);
+    cam.update(0.2);
+    expect(cam.getSnapshot().target[0]).toBeGreaterThan(300);
+
+    cam.setVenue('rig');
+    const afterRig = cam.getSnapshot();
+    expect(afterRig.headingLocked).toBe(false);
+    expect(Math.abs(afterRig.target[0])).toBeLessThanOrEqual(4.2);
+    expect(Math.abs(afterRig.target[2])).toBeLessThanOrEqual(4.2);
+    expect(afterRig.position[0]).toBeLessThan(20);
+    expect(afterRig.theta).toBeCloseTo(0, 4);
+
+    // Continued updates on rig must stay anchored near the rig (never drift back to x=320)
+    cam.update(0.5);
+    expect(Math.abs(cam.getSnapshot().target[0])).toBeLessThanOrEqual(4.2);
+    expect(Math.abs(cam.getSnapshot().target[2])).toBeLessThanOrEqual(4.2);
+
+    // 2. Switching back mid-transition in provingGround cancels carRelative drift and settles on rig target
+    cam.setVenue('provingGround');
+    cam.setCarPose([450, 0.55, -25], -0.4);
+    cam.update(0.016);
+    cam.setPreset('inspectSteering', { immediate: false });
+    cam.update(0.15);
+    cam.setVenue('rig');
+    cam.update(1.0);
+    expect(cam.getSnapshot().target[0]).toBeCloseTo(1.58, 1);
+    expect(Math.abs(cam.getSnapshot().target[2])).toBeLessThan(0.2);
+
+    // 3. followOrbit mode with pan offset on provingGround rebases cleanly to rig origin
+    cam.setVenue('provingGround');
+    cam.setCarPose([280, 0.55, 12], 0.2);
+    cam.setMode('followOrbit', { immediate: true });
+    cam.panBy(80, -30);
+    cam.update(0.2);
+    cam.setVenue('rig');
+    const followRig = cam.getSnapshot();
+    expect(Math.abs(followRig.target[0])).toBeLessThanOrEqual(6.0);
+    expect(Math.abs(followRig.target[2])).toBeLessThanOrEqual(6.0);
+
+    cam.dispose();
+  });
+
+  it('scales Three.js internal Background.mesh sphere to cover orthographic frustum corners and restores cleanly on release', () => {
+    const cam = createCameraController({ width: 1280, height: 720, reducedMotion: true });
+    // Asymmetric HUD safeArea (left panel open)
+    cam.setSafeArea({ left: 320, top: 48, width: 960, height: 620 });
+
+    // Perspective keeps unit sphere scale === 1
+    cam.setPreset('threeQuarter', { immediate: true });
+    expect(computeBackgroundSphereScale(cam.camera)).toBe(1);
+
+    // Orthographic presets (front, side, top) must scale sphere past farthest NDC corner
+    for (const preset of ['front', 'side', 'top'] as const) {
+      cam.setPreset(preset, { immediate: true });
+      const scale = computeBackgroundSphereScale(cam.camera);
+      expect(scale).toBeGreaterThan(2.0);
+      const e = cam.camera.projectionMatrix.elements;
+      const cornerX = (1 + Math.abs(e[12])) / Math.abs(e[0]);
+      const cornerY = (1 + Math.abs(e[13])) / Math.abs(e[5]);
+      expect(scale).toBeGreaterThan(Math.hypot(cornerX, cornerY));
+    }
+
+    // Hook wraps renderer._background.update lazily on frame 1 and restores on release
+    const bgMesh = {
+      matrixWorld: new THREE.Matrix4(),
+      onBeforeRender(this: any, _r: any, _s: any, camera: any) {
+        this.matrixWorld.copyPosition(camera.matrixWorld);
+      },
+    };
+    const origMeshHook = bgMesh.onBeforeRender;
+    const sceneMap = new Map<any, any>();
+    const fakeScene = { name: 'test-scene' };
+    const origUpdate = vi.fn(function (this: any, scene: any, _renderList?: any, _renderContext?: any) {
+      if (!sceneMap.has(scene)) {
+        sceneMap.set(scene, { backgroundMesh: bgMesh });
+      }
+    });
+    const fakeRenderer = {
+      _background: {
+        get: (s: any) => sceneMap.get(s),
+        update: origUpdate,
+      },
+    };
+
+    const release = installOrthoBackgroundHook(fakeRenderer);
+    fakeRenderer._background.update(fakeScene, null, null);
+    expect(origUpdate).toHaveBeenCalledTimes(1);
+    expect(bgMesh.onBeforeRender).not.toBe(origMeshHook);
+
+    // Orthographic render scales sphere while preserving camera world position
+    cam.setPreset('front', { immediate: true });
+    bgMesh.onBeforeRender.call(bgMesh, fakeRenderer, fakeScene, cam.camera);
+    const orthoScale = computeBackgroundSphereScale(cam.camera);
+    expect(bgMesh.matrixWorld.elements[0]).toBeCloseTo(orthoScale, 6);
+    expect(bgMesh.matrixWorld.elements[5]).toBeCloseTo(orthoScale, 6);
+    expect(bgMesh.matrixWorld.elements[10]).toBeCloseTo(orthoScale, 6);
+    expect(bgMesh.matrixWorld.elements[12]).toBeCloseTo(cam.camera.position.x, 5);
+    expect(bgMesh.matrixWorld.elements[13]).toBeCloseTo(cam.camera.position.y, 5);
+    expect(bgMesh.matrixWorld.elements[14]).toBeCloseTo(cam.camera.position.z, 5);
+
+    // Switching back to perspective resets sphere scale to 1
+    cam.setPreset('threeQuarter', { immediate: true });
+    bgMesh.onBeforeRender.call(bgMesh, fakeRenderer, fakeScene, cam.camera);
+    expect(bgMesh.matrixWorld.elements[0]).toBeCloseTo(1, 6);
+    expect(bgMesh.matrixWorld.elements[12]).toBeCloseTo(cam.camera.position.x, 5);
+
+    // Releasing restores original renderer._background.update and mesh.onBeforeRender
+    release();
+    expect(fakeRenderer._background.update).toBe(origUpdate);
+    expect(bgMesh.onBeforeRender).toBe(origMeshHook);
+
+    cam.dispose();
   });
 });
 

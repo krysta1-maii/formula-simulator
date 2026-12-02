@@ -970,16 +970,66 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   function bindViewportInteractions(container: HTMLElement): () => void {
     let dragging = false;
     let panMode = false;
+    let activePointerId: number | null = null;
     let lastX = 0;
     let lastY = 0;
 
+    const getCanvas = (): HTMLElement | null =>
+      typeof container.querySelector === 'function'
+        ? (container.querySelector('canvas') as HTMLElement | null)
+        : null;
+
+    const setCursorClasses = (isDragging: boolean, isPanning: boolean) => {
+      const canvas = getCanvas();
+      if (!canvas) return;
+      canvas.classList.toggle('is-dragging', isDragging && !isPanning);
+      canvas.classList.toggle('is-panning', isDragging && isPanning);
+    };
+
+    const endDrag = (pointerId?: number) => {
+      if (!dragging) return;
+      dragging = false;
+      panMode = false;
+      const releaseId = pointerId ?? activePointerId;
+      activePointerId = null;
+      renderer?.cameraController?.setDragging(false);
+      setCursorClasses(false, false);
+      if (releaseId !== null) {
+        try {
+          container.releasePointerCapture(releaseId);
+        } catch {
+          // Ignore if not captured.
+        }
+      }
+    };
+
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+      // Release focus from non-text buttons/sliders so dragging the 3D viewport
+      // never traps Space / R / 1-5 hotkeys.
+      if (typeof document !== 'undefined') {
+        const active = document.activeElement as HTMLElement | null;
+        if (active && active !== container && active !== document.body && typeof active.blur === 'function') {
+          const tag = active.tagName ? active.tagName.toLowerCase() : '';
+          const inputType = tag === 'input' ? ((active as HTMLInputElement).type || '').toLowerCase() : '';
+          const isTextInput =
+            tag === 'textarea' ||
+            tag === 'select' ||
+            Boolean(active.isContentEditable) ||
+            (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'range'].includes(inputType));
+          if (!isTextInput) {
+            active.blur();
+          }
+        }
+      }
       dragging = true;
-      panMode = e.button === 2 || e.shiftKey;
+      panMode = e.button === 1 || e.button === 2 || e.shiftKey;
+      activePointerId = e.pointerId;
       lastX = e.clientX;
       lastY = e.clientY;
       renderer?.cameraController?.setDragging(true);
+      setCursorClasses(true, panMode);
+      e.preventDefault();
       try {
         container.setPointerCapture(e.pointerId);
       } catch {
@@ -989,26 +1039,46 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
 
     const onPointerMove = (e: PointerEvent) => {
       if (!dragging || !renderer?.cameraController) return;
+      if (activePointerId !== null && e.pointerId !== activePointerId) return;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
       lastX = e.clientX;
       lastY = e.clientY;
+      if (!dx && !dy) return;
       if (panMode) {
         renderer.cameraController.panBy(dx, dy);
       } else {
-        renderer.cameraController.orbitBy(-dx * 0.0065, -dy * 0.0055);
+        // Scene follows the pointer (matches legacy v0.8.0 & OrbitControls):
+        // drag right (+dx) swings the car right (+dTheta); drag down (+dy) tips top toward viewer (-dPhi).
+        const height = Math.max(320, container.clientHeight || 1);
+        renderer.cameraController.orbitBy(
+          dx * ((Math.PI * 2 * 0.65) / height),
+          -dy * ((Math.PI * 0.9) / height),
+        );
       }
+      e.preventDefault();
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      if (!dragging) return;
-      dragging = false;
-      renderer?.cameraController?.setDragging(false);
-      try {
-        container.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore if not captured.
+      if (activePointerId !== null && e.pointerId !== activePointerId) return;
+      endDrag(e.pointerId);
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      // Prevent Chromium/WebView2 native middle-click autoscroll activation.
+      if (e.button === 1) {
+        e.preventDefault();
       }
+    };
+
+    const onAuxClick = (e: MouseEvent) => {
+      if (e.button === 1) {
+        e.preventDefault();
+      }
+    };
+
+    const onWindowBlur = () => {
+      endDrag();
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -1025,16 +1095,27 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     container.addEventListener('pointermove', onPointerMove);
     container.addEventListener('pointerup', onPointerUp);
     container.addEventListener('pointercancel', onPointerUp);
+    container.addEventListener('mousedown', onMouseDown);
+    container.addEventListener('auxclick', onAuxClick);
     container.addEventListener('wheel', onWheel, { passive: false });
     container.addEventListener('contextmenu', onContextMenu);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', onWindowBlur);
+    }
 
     return () => {
+      endDrag();
       container.removeEventListener('pointerdown', onPointerDown);
       container.removeEventListener('pointermove', onPointerMove);
       container.removeEventListener('pointerup', onPointerUp);
       container.removeEventListener('pointercancel', onPointerUp);
+      container.removeEventListener('mousedown', onMouseDown);
+      container.removeEventListener('auxclick', onAuxClick);
       container.removeEventListener('wheel', onWheel);
       container.removeEventListener('contextmenu', onContextMenu);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('blur', onWindowBlur);
+      }
     };
   }
 
@@ -1103,6 +1184,11 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
         qualityPreset: cfg.view.qualityPreset,
         width: container.clientWidth || 1280,
         height: container.clientHeight || 720,
+        onCameraChange: (reason: string) => {
+          if (reason === 'manual' || reason === 'orbit') {
+            setCameraPresetSignal(null);
+          }
+        },
       });
       if (disposed || myGen !== mountGeneration) {
         engine.dispose();

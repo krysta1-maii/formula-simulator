@@ -225,6 +225,127 @@ export interface SceneBackdropHandle {
 }
 
 /**
+ * Computes the uniform scale needed for Three.js r180's unit-radius internal
+ * `Background.mesh` (`SphereGeometry(1, 32, 32)`) so it always covers all 4 screen
+ * corners in orthographic projection (including asymmetric `setViewOffset` safeArea).
+ * Returns `1` for perspective cameras (matching Three.js's default unit sphere).
+ */
+export function computeBackgroundSphereScale(camera: any): number {
+  if (!camera?.isOrthographicCamera) return 1;
+  const e = camera.projectionMatrix?.elements;
+  if (!e || e.length < 16) return 1;
+  const px = Math.abs(e[0]);
+  const py = Math.abs(e[5]);
+  if (!Number.isFinite(px) || !Number.isFinite(py) || px < 1e-6 || py < 1e-6) {
+    return 1;
+  }
+  const ox = Number.isFinite(e[12]) ? Math.abs(e[12]) : 0;
+  const oy = Number.isFinite(e[13]) ? Math.abs(e[13]) : 0;
+  const maxX = (1 + ox) / px;
+  const maxY = (1 + oy) / py;
+  const radius = Math.hypot(maxX, maxY) * 1.5;
+  return Number.isFinite(radius) && radius > 1 ? radius : 1;
+}
+
+const orthoBgMeshOriginals = new WeakMap<object, unknown>();
+
+/**
+ * Idempotently patches a Three.js r180 internal `Background.mesh` so its `onBeforeRender`
+ * scales the unit sphere to cover the full orthographic frustum instead of projecting as
+ * a 2 m circle in the center of the viewport.
+ */
+export function patchBackgroundMeshForOrthographic(mesh: any): boolean {
+  if (!mesh || typeof mesh !== 'object') return false;
+  if (orthoBgMeshOriginals.has(mesh)) return false;
+  const origOnBeforeRender = mesh.onBeforeRender;
+  orthoBgMeshOriginals.set(mesh, origOnBeforeRender);
+  mesh.onBeforeRender = function fs01OrthoBackgroundOnBeforeRender(
+    this: any,
+    r: any,
+    s: any,
+    camera: any,
+    geometry: any,
+    material: any,
+    group: any,
+  ): void {
+    const scale = computeBackgroundSphereScale(camera);
+    if (this.matrixWorld && typeof this.matrixWorld.makeScale === 'function') {
+      this.matrixWorld.makeScale(scale, scale, scale);
+    }
+    if (typeof origOnBeforeRender === 'function') {
+      origOnBeforeRender.call(this, r, s, camera, geometry, material, group);
+    } else if (camera?.matrixWorld && typeof this.matrixWorld?.copyPosition === 'function') {
+      this.matrixWorld.copyPosition(camera.matrixWorld);
+    }
+  };
+  return true;
+}
+
+function restoreBackgroundMeshForOrthographic(mesh: any): void {
+  if (!mesh || typeof mesh !== 'object' || !orthoBgMeshOriginals.has(mesh)) return;
+  mesh.onBeforeRender = orthoBgMeshOriginals.get(mesh);
+  orthoBgMeshOriginals.delete(mesh);
+}
+
+interface OrthoBgHookState {
+  readonly origUpdate: (...args: any[]) => unknown;
+  readonly patchedMeshes: Set<any>;
+  refCount: number;
+}
+
+const orthoBgRendererHooks = new WeakMap<object, OrthoBgHookState>();
+
+/**
+ * Reversibly wraps `renderer._background.update` so Three.js r180's lazily-created
+ * `Background.mesh` is patched for orthographic projection even on frame 1.
+ */
+export function installOrthoBackgroundHook(renderer: any): () => void {
+  const bg = renderer?._background;
+  if (!bg || typeof bg !== 'object' || typeof bg.update !== 'function') {
+    return () => {};
+  }
+
+  let state = orthoBgRendererHooks.get(bg);
+  if (!state) {
+    const origUpdate = bg.update;
+    const patchedMeshes = new Set<any>();
+    state = { origUpdate, patchedMeshes, refCount: 0 };
+    orthoBgRendererHooks.set(bg, state);
+    bg.update = function fs01OrthoBackgroundUpdate(
+      this: any,
+      scene: any,
+      renderList: any,
+      renderContext: any,
+    ): unknown {
+      const res = origUpdate.call(this, scene, renderList, renderContext);
+      const mesh = this.get?.(scene)?.backgroundMesh;
+      if (mesh && patchBackgroundMeshForOrthographic(mesh)) {
+        patchedMeshes.add(mesh);
+      }
+      return res;
+    };
+  }
+  state.refCount += 1;
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const current = orthoBgRendererHooks.get(bg);
+    if (!current) return;
+    current.refCount -= 1;
+    if (current.refCount <= 0) {
+      bg.update = current.origUpdate;
+      for (const mesh of current.patchedMeshes) {
+        restoreBackgroundMeshForOrthographic(mesh);
+      }
+      current.patchedMeshes.clear();
+      orthoBgRendererHooks.delete(bg);
+    }
+  };
+}
+
+/**
  * Builds the native `scene.backgroundNode` for Three.js r180 (R3-F14).
  *
  * Renders the studio radial dome wash (`rig`) or horizon sky gradient (`provingGround`,
@@ -511,6 +632,7 @@ export function createPostProcessingPipeline(
   // Manage scene.backgroundNode if the caller did not already attach one.
   let ownedBackdrop: SceneBackdropHandle | null = null;
   let backdropScene: any = null;
+  const releaseOrthoBackgroundHook = installOrthoBackgroundHook(renderer);
   const ensureSceneBackdrop = (scene: any): void => {
     if (!scene || typeof scene !== 'object') return;
     if (scene.backgroundNode) return;
@@ -701,9 +823,12 @@ export function createPostProcessingPipeline(
     // Include Three.js r180 internal scene.backgroundNode mesh material (stored in renderer._background,
     // outside scene.children) so MRT preset switches (balanced/ultra <-> performance) never leave
     // Background.material stuck on a stale 2-attachment WebGPU RenderPipeline.
-    const bgMat = renderer?._background?.get?.(scene)?.backgroundMesh?.material;
-    if (bgMat) {
-      visitMat(bgMat);
+    const bgMesh = renderer?._background?.get?.(scene)?.backgroundMesh;
+    if (bgMesh) {
+      patchBackgroundMeshForOrthographic(bgMesh);
+      if (bgMesh.material) {
+        visitMat(bgMesh.material);
+      }
     }
     if (forceInvalidate) {
       for (const mat of patchedMaterials) {
@@ -1349,9 +1474,13 @@ export function createPostProcessingPipeline(
         materialsDirty = false;
       } else {
         // O(1) check for lazily-created Three.js r180 internal background mesh material (zero traversal).
-        const bgMat = renderer?._background?.get?.(scene)?.backgroundMesh?.material;
-        if (bgMat && !materialPatches.has(bgMat)) {
-          syncMaterialMrtState(bgMat, activePasses.gtaoEnabled, false);
+        const bgMesh = renderer?._background?.get?.(scene)?.backgroundMesh;
+        if (bgMesh) {
+          patchBackgroundMeshForOrthographic(bgMesh);
+          const bgMat = bgMesh.material;
+          if (bgMat && !materialPatches.has(bgMat)) {
+            syncMaterialMrtState(bgMat, activePasses.gtaoEnabled, false);
+          }
         }
       }
 
@@ -1431,6 +1560,7 @@ export function createPostProcessingPipeline(
       detachSceneListener();
       disposeBuiltPasses();
       restorePatchedMaterials();
+      releaseOrthoBackgroundHook();
       if (ownedBackdrop) {
         if (backdropScene && backdropScene.backgroundNode === ownedBackdrop.backgroundNode) {
           backdropScene.backgroundNode = null;

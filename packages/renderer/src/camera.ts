@@ -652,6 +652,10 @@ export class CameraController implements CameraControllerHandle {
 
   setVenue(venue: Venue): void {
     if (this._venue === venue) return;
+    const prevVenue = this._venue;
+    if (prevVenue === 'provingGround' && this._mode === 'preset' && !this.headingLocked) {
+      this.syncLocalFromWorld();
+    }
     this._venue = venue;
     if (this._projection === 'orthographic') {
       this.updateOrthoFrustum();
@@ -663,6 +667,45 @@ export class CameraController implements CameraControllerHandle {
       this.headingLocked = true;
     } else if (venue === 'rig') {
       this.headingLocked = false;
+      this.carWorld.set(0, CAMERA_CAR_REF_Y, 0);
+      this.carWorldGoalY = CAMERA_CAR_REF_Y;
+      this.carYaw = 0;
+      if (this._mode === 'preset') {
+        if (this.transition) {
+          const tr = this.transition;
+          this.transition = null;
+          this.theta = this.localTheta;
+          this.goalTheta = tr.to.localTheta;
+          this.goalPhi = tr.to.phi;
+          this.goalZoom = tr.to.zoom;
+          this.goalLocalTheta = tr.to.localTheta;
+          this.goalLocalOffset.copy(tr.to.localOffset);
+        } else {
+          this.theta = this.localTheta;
+          this.goalTheta = this.goalLocalTheta;
+        }
+        this.target.set(
+          this.localOffset.x,
+          CAMERA_CAR_REF_Y + this.localOffset.y,
+          this.localOffset.z,
+        );
+        this.goalTarget.set(
+          this.goalLocalOffset.x,
+          CAMERA_CAR_REF_Y + this.goalLocalOffset.y,
+          this.goalLocalOffset.z,
+        );
+        this.clampTarget(this.target);
+        this.clampTarget(this.goalTarget);
+      } else {
+        this.clampCarLocalOffset(this.followOffset);
+        this.clampCarLocalOffset(this.followGoalOffset);
+        this.target.copy(this.carWorld).add(this.followOffset);
+        this.goalTarget.copy(this.carWorld).add(this.followGoalOffset);
+        if (this._mode === 'chase') {
+          this.goalTheta = Math.PI;
+        }
+      }
+      this.applyCameraPose();
     }
   }
 
@@ -803,7 +846,12 @@ export class CameraController implements CameraControllerHandle {
     if (!Number.isFinite(dTheta) || !Number.isFinite(dPhi)) return;
     this.markManual();
     if (this.isCarHeadingAligned()) {
+      if (!this.headingLocked) {
+        this.syncLocalFromWorld();
+        this.headingLocked = true;
+      }
       this.goalLocalTheta += dTheta;
+      this.goalTheta = this.goalLocalTheta - this.carYaw;
     } else {
       this.goalTheta += dTheta;
     }
@@ -890,6 +938,10 @@ export class CameraController implements CameraControllerHandle {
     this.tmpUp.setFromMatrixColumn(this.activeCamera.matrixWorld, 1);
     const scale = this.goalZoom / Math.max(1, this.safeArea.height);
     if (this.isCarHeadingAligned()) {
+      if (!this.headingLocked) {
+        this.syncLocalFromWorld();
+        this.headingLocked = true;
+      }
       this.tmpWorldDelta
         .set(0, 0, 0)
         .addScaledVector(this.tmpRight, -dx * scale)
@@ -897,6 +949,8 @@ export class CameraController implements CameraControllerHandle {
       this.worldOffsetToCarLocal(this.tmpWorldDelta, this.carYaw, this.tmpLocalDelta);
       this.goalLocalOffset.add(this.tmpLocalDelta);
       this.clampCarLocalOffset(this.goalLocalOffset);
+      this.carLocalToWorldOffset(this.goalLocalOffset, this.carYaw, this.tmpGoalOffsetWorld);
+      this.goalTarget.copy(this.carWorld).add(this.tmpGoalOffsetWorld);
     } else {
       this.goalTarget
         .addScaledVector(this.tmpRight, -dx * scale)
