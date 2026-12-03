@@ -1,6 +1,6 @@
 # Formula Simulator 文档索引
 
-本索引按**权威层级与时效**分类管理全仓文档。
+本索引按**权威层级与时效**分类管理全仓文档（目录布局：`plan/` 现行契约与施工计划/阶段报告、`review/` R2–R5 独立审阅记录、`assets/` 17 张次世代截图、`archive/` 0.2.0–0.7.0 只读归档；旧单文件实现封存于 Git 标签 `archive/v0.8.0-legacy`）。
 
 - **当前已交付主线基线（`v0.8.0` · 次世代全栈架构重构收口：Rust/WASM 双目标物理核 + Three.js r180 WebGPU/TSL + 确定性离线资产 + SolidJS 工作台 + GPU 示波器/双参数热力图 + PWA + Tauri v2 桌面端）**：
   - 入口与总览见根目录 [`README.md`](../README.md) 与 [`DESIGN.md`](../DESIGN.md)（特别是第 20–23 节，含次世代最终落地架构与 `0.9.0+` 扩展口冻结）；
@@ -81,3 +81,12 @@
 | B0–B6 修复主册与契约 | [0.2.0 修复施工计划](archive/施工计划.md) · [施工契约 v1](archive/plan/contracts.v1.md) · [B6 交接快照](archive/plan/handoff.md) |
 | B0–B6 施工分册 | [01 物理状态](archive/plan/parts/01-physics-state.md) · [02 接触与力](archive/plan/parts/02-contact-force.md) · [03 运行时](archive/plan/parts/03-runtime.md) · [04 UI 与工具链](archive/plan/parts/04-ui-tooling.md) · [05 回归](archive/plan/parts/05-regression.md) · [06 计划复核](archive/plan/parts/06-review.md) |
 | B1–B6 勘察与 0.3.0 M6 证据 | [0.3.0 验收归档](archive/plan/acceptance-0.3.0.md) · [b1 勘察](archive/plan/notes/b1-recon.md) · [b2 勘察](archive/plan/notes/b2-recon.md) · [b3 勘察](archive/plan/notes/b3-recon.md) · [b4 勘察](archive/plan/notes/b4-recon.md) · [b5 勘察](archive/plan/notes/b5-recon.md) · [b6 勘察](archive/plan/notes/b6-recon.md) · [浏览器复跑](archive/plan/notes/b6-verification.md) · [UI 稳定性](archive/plan/notes/b6-ui-stability.md) · [独立最终复核](archive/plan/notes/b6-final-review.md) |
+
+---
+
+## 5. 结构重整与 UI 减债（Wave 0 + Wave 1 已收口）
+
+| 文档 | 状态与范围 |
+| --- | --- |
+| [FS-01 全仓分波次结构重整施工计划](plan/repo-structure-reorg-plan.md) | **Wave 0 + Wave 1 已完成验收收口**（`7bf1984` → Wave 0 `8a0203e` [11 commits] → Wave 1 `f115da1` [9 commits]；不改变 `v5.4` 契约与 `golden/v0.8.0` 物理基线）。已落地归档封存至标签 `archive/v0.8.0-legacy`、`tools/lib/` 共享 CDP 底座（净减 1,770 行）、Store/DOM 双契约护栏、`docs/assets/` + `docs/archive/` 归档、`apps/web/src/{runtime,domain,platform,ui}/` 56 文件四域切分及全套 UI 减债，全链路门禁与 17 张视觉回归全绿；**Wave 2 / Wave 3 按需冻结**，留待 `0.9.0+` 渲染或物理扩展前触发 |
+| [Web 工作台 UI 层重构：问题清单与施工建议](plan/ui-refactor-plan.md) | **A 档 + B 档（校准版）+ C-1 / C-3 已由 Wave 1 承接落地（`main @ f115da1`）**，明确否决 **C-2（全量 i18n）** 与 **C-4（全量 DOM `id` → `data-testid` 迁移）**。保留 `7bf1984` 基线 `UI-F01`～`UI-F16` 原始审计证据及 §5 逐项闭环台账 |

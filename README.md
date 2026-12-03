@@ -24,7 +24,7 @@
   - SolidJS 细粒度 Signal 直绑 DOM，清除全屏 `backdrop-filter` 合成风暴，纯遥测更新 `median <= 0.15 ms / p95 <= 0.35 ms`；支持 `STORAGE_SCHEMA_VERSION = 3` 无损迁移（兼容 `v0.8.0/v1/v2`）、30 项物理自检弹窗与按需工程海报 PNG 导出；
   - WebGL2 硬件加速 **`60.0 s / 6,000` 帧** 100 Hz 示波坞支持 6 通道组、2×2 呼吸摩擦圆、Pin A / Compare B 虚实叠图、双向游标定格（联动顶栏 `0.05×–2×` 六档倍速与 `±10 ms` 单步）与 Worker 异步 `.fs01replay`（原始/RFC 1952 `gzip`）/ `.csv` 往返；
   - **双参数调校响应曲面（Setup Carpet Plot）** 支持 17 个数值调校轴、`16×16 / 24×24 / 32×32` 网格、Viridis/Turbo 双线性着色 + 实时 Marching Squares 等高线、中途取消与点击格点一键原子 `sweepApply`。
-- **PWA 延迟离线与 Tauri v2 混合桌面端（`apps/web/src/pwa`、`apps/desktop`）**：
+- **PWA 延迟离线与 Tauri v2 混合桌面端（`apps/web/src/platform/pwa`、`apps/desktop`）**：
   - Web 端在 `fs01-app-ready` 完成后空闲延迟注册 Service Worker（不劣化 `fs01-shell-ready p95 <= 220 ms`），确定性预缓存全部 35 项本地同源产物并透传 `COOP/COEP/CORP` 头，真断网重载仍维持 `SharedArrayBuffer` 与完整核心功能；
   - Tauri v2 桌面端采用 **`tauri-hybrid` 混合双引擎**：前台实时循环运行于 WebView `PhysicsWorker`（零跨进程逐帧 IPC），后台扫掠走原生 `fs01-physics + rayon` 二进制 `ipc::Channel` 并经 `crossBackend: true` 原子套用；提供原生文件对话框（打开 `.fs01replay`/`.json`，保存 `.fs01replay`/`.csv`/`.json`/扫掠网格 `.parquet`）与纯二进制跨窗同步（`InvokeBody::Raw` + `ipc::Channel`）独立副屏示波坞；启用 `strip = "symbols"` 的单架构系统 WebView 安装包 `<= 15 MB`（Linux `.deb` 实测 `4.216 MB`）。
 
@@ -222,9 +222,14 @@ formula-simulator/
 │   ├── renderer/                     # Three.js r180 WebGPURenderer/TSL GPU 变形、Instancing、后处理与特效
 │   └── oscilloscope/                 # WebGL2 60 s 示波器、2×2 呼吸摩擦圆与 Setup Carpet Plot 热力图
 ├── apps/
-│   ├── web/                          # SolidJS 五层实验台工作台、Physics/Sweep Workers、PWA 离线缓存
+│   ├── web/                          # SolidJS 五层实验台工作台（按单向四域组织）
+│   │   └── src/
+│   │       ├── runtime/              # WASM 适配器、PhysicsWorker 客户端/宿主与 SweepWorkerPool
+│   │       ├── domain/               # 五层持久化默认值、纯业务规则（rules/）、回放/扫掠控制器与海报导出
+│   │       ├── platform/             # Tauri 桌面 IPC/副屏桥接与 PWA 延迟离线预缓存（desktop/、pwa/）
+│   │       └── ui/                   # SolidJS 组件（共享 OscilloscopeView/BoundParamSlider）、Stores、Hooks 与模块化 CSS
 │   └── desktop/                      # Tauri v2 混合桌面宿主（独立 Cargo workspace、原生扫掠/文件/副屏桥）
-├── tools/                            # 原生 CDP 自动化门禁（9 项次世代脚本：browser-runner/test-wasm-browser/verify-r3..r5/capture-docs-nextgen）
+├── tools/                            # 原生 CDP 自动化门禁（lib/ 共享底座 + 9 项次世代验证与截图脚本）
 ├── .github/workflows/                # Node 24.22.1 Web/Rust CI 与 Linux/macOS/Windows 三端 Tauri 构建矩阵
 └── docs/                             # 文档索引（README.md）、assets/（17 张次世代预览图）、plan/、review/ 与 archive/（历史归档）
 ```

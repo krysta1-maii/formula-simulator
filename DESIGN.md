@@ -799,7 +799,7 @@ npm run docs:capture
 ### 22.3 次世代 WebGPU/TSL 渲染、SolidJS 工作台与 GPU 示波/热力图
 
 - **渲染引擎（`packages/renderer`）**：基于 Three.js r180 `WebGPURenderer`（自动无缝降级 `WebGL2`），显式关闭 `preserveDrawingBuffer` 与 `alpha`；通过 TSL 节点着色器在 GPU 端实时执行 `3.20..3.90 m` 轴距/轮距/轮径参数化变形（含解析 $J^{-T}$ 法向，CPU 重建 `0 ms`）与扭杆/防倾杆三层螺旋检扭热力着色；重复机械件全面 `InstancedMesh`/`BatchedMesh` 合批（常态/剖视总 Draw Calls `<= 28`）；提供 Anisotropic Clearcoat 斜纹碳纤维 PBR、GTAO、物理 HDR Mipmap Bloom、轮胎 Contact Shadows、SMAA 及三档画质预设（`ultra`/`balanced`/`performance`），并实现四类零物理副作用动态特效（制动盘黑体红热、触底钛合金滑块火花、轮胎抱死青烟与胎印、CoP 气动流线）。
-- **细粒度信号工作台（`apps/web`）**：SolidJS 细粒度 Signal 直接绑定 DOM 文本与属性节点，彻底清除全屏 `backdrop-filter` / `.scene-wash` / `.grain` 合成层，实现纯遥测 UI 更新 `median <= 0.15 ms / p95 <= 0.35 ms`；保留 `v0.8.0/v1/v2 → v3` `localStorage` 无损迁移、30 项物理自检弹窗与兼容 `preserveDrawingBuffer: false` 的按需工程海报 PNG 导出。
+- **细粒度信号工作台（`apps/web`）**：源码按单向四域（`runtime/`、`domain/`、`platform/`、`ui/`）组织；SolidJS 细粒度 Signal 直接绑定 DOM 文本与属性节点，彻底清除全屏 `backdrop-filter` / `.scene-wash` / `.grain` 合成层，实现纯遥测 UI 更新 `median <= 0.15 ms / p95 <= 0.35 ms`；保留 `v0.8.0/v1/v2 → v3` `localStorage` 无损迁移、30 项物理自检弹窗与兼容 `preserveDrawingBuffer: false` 的按需工程海报 PNG 导出。
 - **硬件加速示波器与双参数响应曲面（`packages/oscilloscope`）**：基于 WebGL2 实现 `60.0 s / 6,000` 帧 100 Hz 无损多通道示波器（支持回绕增量 `bufferSubData` 上传、6 通道组、A/B 虚实叠图、双向游标定格与 2×2 呼吸式摩擦圆）及 `Setup Carpet Plot` 双参数调校响应曲面（17 个数值调校轴、`16×16/24×24/32×32` 网格、Viridis/Turbo 双线性着色、实时 Marching Squares 等高线、中途取消与一键原子 `sweepApply`）。
 
 ### 22.4 `tauri-hybrid` 桌面混合双引擎边界（`apps/desktop`）
@@ -811,9 +811,9 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 3. **独立副屏示波坞二进制桥（§8.6.3）**：底部示波坞可弹出为独立 Tauri `WebviewWindow`；主窗向宿主推送 `100 Hz × 72 f64` 增量帧、满环 `6,000 × 72 f64`（`3.456 MB`）快照与 `Pin A` 基准均强制走 `InvokeBody::Raw`（显式拒绝 `InvokeBody::Json`）+ 二进制 `ipc::Channel` 广播，严禁大数组 JSON `emit`；仅游标索引、通道组与开关等小标量控制信令走轻量事件；副窗关闭时自动退订清理，订阅者计数严格归零。
 4. **单架构精简分发**：`tauri.conf.json` 启用 `strip = "symbols"`，锁定三端单架构系统 WebView 安装包 `["deb", "nsis", "dmg"]`（显式排除捆绑 WebKitGTK 的 `.AppImage` 与双架构 Universal 包），安装包上限 `<= 15 MB`（Linux `.deb` 实测 `4.216 MB`）。
 
-### 22.5 PWA 延迟离线缓存架构（`apps/web/src/pwa/*` + `public/sw.js`）
+### 22.5 PWA 延迟离线缓存架构（`apps/web/src/platform/pwa/*` + `public/sw.js`）
 
-- **零冷启劣化延迟注册（§8.6.4）**：`apps/web/src/pwa/register.ts` 严格监听 `fs01-app-ready` 完成后，再经延迟宏任务 + `requestIdleCallback` 注册 `sw.js`，避免在首屏关键路径抢占主线程或带宽（20 轮冷启 `fs01-shell-ready p95` 保持远低于 `220 ms` 门禁）。
+- **零冷启劣化延迟注册（§8.6.4）**：`apps/web/src/platform/pwa/register.ts` 严格监听 `fs01-app-ready` 完成后，再经延迟宏任务 + `requestIdleCallback` 注册 `sw.js`，避免在首屏关键路径抢占主线程或带宽（20 轮冷启 `fs01-shell-ready p95` 保持远低于 `220 ms` 门禁）。
 - **确定性全量本地预缓存与隔离头透传**：构建插件在 `vite build` 期间确定性注入全部 `35` 项本地同源产物（20 `.ktx2`、2 `.wasm`、`.glb`、`studio-env.bin`、`manifest.v1.json`、`manifest.webmanifest`、本地图标与全部 JS/CSS，0 远程 URL；双次构建 `dist/sw.js` `SHA-256` 逐字节一致）；`sw.js` 对缓存命中及离线回退响应统一补齐 `COOP: same-origin`、`COEP: require-corp`、`CORP: same-origin`，确保真断网重载仍维持 `crossOriginIsolated === true` 与 `SharedArrayBuffer` 零拷贝传输（无隔离静态宿主按 §6.3 自动降级 `transferable`）。
 - **桌面宿主互斥**：在 Tauri 自定义协议（`tauri://`、`http://tauri.localhost`、`https://tauri.localhost`）及 `__TAURI_INTERNALS__` 宿主下显式跳过 Service Worker 注册，杜绝 `SecurityError`。
 
