@@ -1,14 +1,15 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createServer } from 'node:http';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, extname, resolve, sep } from 'node:path';
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { build } from 'vite';
 import { browserGate, launchBrowser, sleep } from './browser-runner.mjs';
+import { getChromeCliVersion } from './lib/chrome.mjs';
+import { assert, createGateRecorder, errorInfo, writeJsonReport } from './lib/gate-report.mjs';
+import { startStaticServer } from './lib/static-server.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const TMP_ROOT = resolve(ROOT, 'target/.tmp-review/wasm-browser');
@@ -17,15 +18,6 @@ const REPORT_PATH = resolve(ROOT, 'target/.tmp-review/wasm-browser-report.json')
 const WASM_PATH = resolve(ROOT, 'crates/fs01-wasm/pkg/fs01_wasm_bg.wasm');
 const FIXTURE_PATH = resolve(ROOT, 'apps/web/test/browser/wasm-browser.html');
 const BOOTSTRAP_PATH = resolve(TMP_ROOT, 'cdp-bootstrap.html');
-const MIME = new Map([
-  ['.html', 'text/html; charset=utf-8'],
-  ['.js', 'text/javascript; charset=utf-8'],
-  ['.mjs', 'text/javascript; charset=utf-8'],
-  ['.css', 'text/css; charset=utf-8'],
-  ['.wasm', 'application/wasm'],
-  ['.json', 'application/json; charset=utf-8'],
-  ['.map', 'application/json; charset=utf-8'],
-]);
 
 const report = {
   ok: false,
@@ -41,95 +33,10 @@ const report = {
   errors: [],
   fatal: null,
 };
+const gate = createGateRecorder({ logDetailOnPass: false, checks: report.errors });
+const check = gate.record;
 let browser = null;
-let server = null;
-let serverOrigin = null;
-let serverClosed = false;
-const sockets = new Set();
-const serverRequests = [];
-
-function assert(condition, message) {
-  if (!condition) throw new Error(message);
-}
-
-function errorInfo(error) {
-  return {
-    name: error && error.name ? String(error.name) : 'Error',
-    message: error && error.message ? String(error.message) : String(error),
-    stack: error && error.stack ? String(error.stack).split('\n').slice(0, 8).join('\n') : null,
-  };
-}
-
-function check(name, ok, detail = null) {
-  report.errors.push({ name, ok: Boolean(ok), detail });
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${!ok && detail ? '  ' + JSON.stringify(detail) : ''}`);
-  return Boolean(ok);
-}
-
-async function startServer() {
-  server = createServer(async (request, response) => {
-    try {
-      const url = new URL(request.url || '/', 'http://127.0.0.1');
-      const pathname = decodeURIComponent(url.pathname);
-      const relative = pathname === '/' ? 'test/browser/wasm-browser.html' : pathname.replace(/^\/+/, '');
-      const target = resolve(SITE_ROOT, relative);
-      if (target !== SITE_ROOT && !target.startsWith(SITE_ROOT + sep)) {
-        response.writeHead(403).end('Forbidden');
-        return;
-      }
-      const info = await stat(target);
-      if (!info.isFile()) {
-        response.writeHead(404).end('Not found');
-        return;
-      }
-      const body = request.method === 'HEAD' ? null : await readFile(target);
-      serverRequests.push({ method: request.method, path: url.pathname, status: 200, bytes: info.size });
-      response.writeHead(200, {
-        'Content-Type': MIME.get(extname(target)) || 'application/octet-stream',
-        'Content-Length': info.size,
-        'Cache-Control': 'no-store',
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp',
-        'Cross-Origin-Resource-Policy': 'same-origin',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      response.end(body);
-    } catch (error) {
-      const status = error && error.code === 'ENOENT' ? 404 : 500;
-      serverRequests.push({ method: request.method, path: request.url, status });
-      response.writeHead(status, {
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp',
-        'Cross-Origin-Resource-Policy': 'same-origin',
-      }).end(status === 404 ? 'Not found' : 'Server error');
-    }
-  });
-  server.on('connection', (socket) => {
-    sockets.add(socket);
-    socket.once('close', () => sockets.delete(socket));
-  });
-  await new Promise((resolveListen, rejectListen) => {
-    server.once('error', rejectListen);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', rejectListen);
-      resolveListen();
-    });
-  });
-  const address = server.address();
-  assert(address && typeof address === 'object', 'temporary HTTP server has no address');
-  serverOrigin = `http://127.0.0.1:${address.port}`;
-  report.server = { origin: serverOrigin, coop: 'same-origin', coep: 'require-corp', closed: false };
-}
-
-async function closeServer() {
-  if (!server || serverClosed) return;
-  await new Promise((resolveClose) => {
-    server.close(() => resolveClose());
-    for (const socket of sockets) socket.destroy();
-  });
-  serverClosed = true;
-  if (report.server) report.server.closed = true;
-}
+let httpServer = null;
 
 async function evaluateAsyncJson(expression) {
   const text = await browser.evaluate(`${expression}.then((value) => JSON.stringify(value))`);
@@ -202,7 +109,6 @@ async function memorySnapshot(label) {
   };
 }
 
-
 async function main(chromePath) {
   report.chromeBinary = chromePath;
   assert(existsSync(chromePath), `required Chrome is missing: ${chromePath}`);
@@ -222,11 +128,7 @@ async function main(chromePath) {
     sha256: createHash('sha256').update(wasmBytes).digest('hex'),
     builtBy: 'crates/fs01-wasm/build.sh build (required precondition)',
   };
-  const chromeVersion = spawnSync(chromePath, ['--version'], { encoding: 'utf8' });
-  report.browser = {
-    cliVersion: chromeVersion.status === 0 ? chromeVersion.stdout.trim() : null,
-    cliError: chromeVersion.status === 0 ? null : chromeVersion.stderr.trim(),
-  };
+  report.browser = getChromeCliVersion(chromePath);
 
   await build({
     root: resolve(ROOT, 'apps/web'),
@@ -245,7 +147,13 @@ async function main(chromePath) {
   await copyFile(WASM_PATH, resolve(SITE_ROOT, 'fs01_wasm_bg.wasm'));
   await writeFile(BOOTSTRAP_PATH, '<!doctype html><script>window.FSApp={ready:true}</script>');
 
-  await startServer();
+  httpServer = await startStaticServer(SITE_ROOT, {
+    indexFile: 'test/browser/wasm-browser.html',
+    cacheControl: 'no-store',
+  });
+  const serverOrigin = httpServer.origin;
+  report.server = { origin: serverOrigin, coop: 'same-origin', coep: 'require-corp', closed: false };
+
   browser = await launchBrowser({
     chromePath,
     pagePath: BOOTSTRAP_PATH,
@@ -338,11 +246,17 @@ async function main(chromePath) {
   });
 
   const urls = [...browser.networkRequests];
-  const wasmRequests = serverRequests.filter((entry) => entry.path.includes('.wasm') && entry.status === 200)
+  const wasmRequests = httpServer.serverRequests.filter((entry) => entry.path.includes('.wasm') && entry.status === 200)
     .map((entry) => serverOrigin + entry.path);
   const external = urls.filter((url) => !url.startsWith(serverOrigin) && !url.startsWith('file:')
     && !url.startsWith('blob:' + serverOrigin) && !url.startsWith('data:') && !url.startsWith('devtools:'));
-  report.network = { requestCount: urls.length, wasmRequests, external, pageRequests: urls, serverRequests };
+  report.network = {
+    requestCount: urls.length,
+    wasmRequests,
+    external,
+    pageRequests: urls,
+    serverRequests: httpServer.serverRequests,
+  };
   check('network/shared-wasm-module-no-refetch', wasmRequests.length >= 1 && wasmRequests.length <= 2, wasmRequests);
   check('network/no-external-assets', external.length === 0, external);
   check('browser/no-page-or-worker-errors', browser.pageErrors.length === 0
@@ -378,14 +292,21 @@ try {
   if (browser) {
     try { await browser.close(); } catch (error) { report.errors.push({ name: 'browser/close', ok: false, detail: errorInfo(error) }); }
   }
-  try { await closeServer(); } catch (error) { report.errors.push({ name: 'http/close', ok: false, detail: errorInfo(error) }); }
+  if (httpServer) {
+    try {
+      await httpServer.close();
+      if (report.server) report.server.closed = httpServer.isClosed();
+    } catch (error) {
+      report.errors.push({ name: 'http/close', ok: false, detail: errorInfo(error) });
+    }
+  }
+  const serverClosed = Boolean(httpServer && httpServer.isClosed());
   report.serverClosed = serverClosed;
   report.finishedAt = new Date().toISOString();
-  report.ok = !report.fatal && serverClosed && report.errors.length > 0
-    && report.errors.every((entry) => entry.ok) && report.browserResult?.ok === true
+  report.ok = !report.fatal && serverClosed && gate.allPassed()
+    && report.browserResult?.ok === true
     && report.lifecycle?.warmup?.cycles === 20 && report.lifecycle?.measured?.cycles === 40;
-  await mkdir(dirname(REPORT_PATH), { recursive: true });
-  await writeFile(REPORT_PATH, JSON.stringify(report, null, 2) + '\n');
+  await writeJsonReport(REPORT_PATH, report, { trailingNewline: true });
   console.log(`REPORT ${REPORT_PATH}`);
   console.log(`HTTP_SERVER_CLOSED ${serverClosed}`);
   console.log(`RESULT ${report.ok ? 'PASS' : 'FAIL'}`);
