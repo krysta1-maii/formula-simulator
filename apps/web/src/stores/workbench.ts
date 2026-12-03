@@ -1,7 +1,6 @@
-import { batch, createSignal, type Accessor } from 'solid-js';
+import { batch, createSignal } from 'solid-js';
 import {
-  CORE_FRAME_BYTE_LENGTH, CORE_FRAME_OFFSETS, FRAME_EXTENSION_BYTE_LENGTH,
-  FRAME_EXTENSION_OFFSETS, PhysicsWorkerClient,
+  PhysicsWorkerClient,
   type BackendReady, type CameraMode, type ConditionV3, type ConfigWarning,
   type ExcitationKind, type InputPatch, type InputV3, type PlaybackRate, type QualityPreset,
   type RenderBackend, type ReplaySessionInfo, type RevisionToken, type RigConfigV3,
@@ -9,7 +8,7 @@ import {
   type TransportMode, type ViewV3,
 } from '@fs01/protocol';
 import type {
-  CameraPresetName, CameraProjection, ProjectedScreenPoint, RenderFrameStats,
+  CameraPresetName, CameraProjection, RenderFrameStats,
   RendererEngine, RendererInitOptions,
 } from '@fs01/renderer';
 import { createPhysicsWorkerClient } from '../runtime';
@@ -42,70 +41,25 @@ import {
   startDesktopSmokeDriverIfConfigured,
   type OscControlMessage,
 } from '../desktop';
+import { createLayoutStore } from './layout-store';
+import { createTelemetryStore } from './telemetry-store';
+import { bindViewportInteractions } from './viewport-input';
+import { detectSoftwareGpuFallback } from './webgpu-probe';
 
-export type LeftPanelTab = 'setup' | 'condition' | 'view';
-export type CornerIndex = 0 | 1 | 2 | 3;
-export type CornerTuple<T> = readonly [T, T, T, T];
+export type { LeftPanelTab } from './layout-store';
+export type {
+  CornerIndex,
+  CornerTuple,
+  Label3DSignal,
+  LatestFrameBuffersSnapshot,
+  TelemetryTimingSummary,
+  WorkbenchTelemetrySignals,
+} from './telemetry-store';
 
 export interface TempPresetState {
   readonly kind: ExcitationKind;
   readonly label: string;
   readonly savedSetup: Partial<SetupV3>;
-}
-
-export interface Label3DSignal {
-  readonly id: 'cg' | 'cop' | 'FL' | 'FR' | 'RL' | 'RR';
-  readonly title: string;
-  readonly x: Accessor<number>;
-  readonly y: Accessor<number>;
-  readonly visible: Accessor<boolean>;
-}
-
-export interface WorkbenchTelemetrySignals {
-  readonly simTime: Accessor<number>;
-  readonly frameSeq: Accessor<number>;
-  readonly fps: Accessor<number>;
-  readonly solverFlags: Accessor<number>;
-  readonly speedKph: Accessor<number>;
-  readonly accelLongG: Accessor<number>;
-  readonly accelLatG: Accessor<number>;
-  readonly yawRateDeg: Accessor<number>;
-  readonly heaveMm: Accessor<number>;
-  readonly pitchDeg: Accessor<number>;
-  readonly rollDeg: Accessor<number>;
-  readonly rideHeightFrontMm: Accessor<number>;
-  readonly rideHeightRearMm: Accessor<number>;
-  readonly downforceN: Accessor<number>;
-  readonly dragN: Accessor<number>;
-  readonly arbTwistFrontDeg: Accessor<number>;
-  readonly arbTwistRearDeg: Accessor<number>;
-  readonly arbTorqueFrontNm: Accessor<number>;
-  readonly arbTorqueRearNm: Accessor<number>;
-  readonly normalLoad: CornerTuple<Accessor<number>>;
-  readonly springForce: CornerTuple<Accessor<number>>;
-  readonly damperForce: CornerTuple<Accessor<number>>;
-  readonly arbForce: CornerTuple<Accessor<number>>;
-  readonly bumpForce: CornerTuple<Accessor<number>>;
-  readonly remGapMm: CornerTuple<Accessor<number>>;
-  readonly torsionTwistDeg: CornerTuple<Accessor<number>>;
-  readonly torsionTorqueNm: CornerTuple<Accessor<number>>;
-  readonly damperLenM: CornerTuple<Accessor<number>>;
-  readonly motionRatio: CornerTuple<Accessor<number>>;
-  readonly wheelSpeedKph: CornerTuple<Accessor<number>>;
-  readonly tireFx: CornerTuple<Accessor<number>>;
-  readonly tireFy: CornerTuple<Accessor<number>>;
-  readonly tireFmax: CornerTuple<Accessor<number>>;
-  readonly tireUsage: CornerTuple<Accessor<number>>;
-  readonly tireStatusCode: CornerTuple<Accessor<number>>;
-  readonly brakeDiscTempC: CornerTuple<Accessor<number>>;
-  readonly roadUMm: CornerTuple<Accessor<number>>;
-  readonly solverState: Accessor<'ok' | 'degraded' | 'failed'>;
-  readonly isBottomed: Accessor<boolean>;
-  readonly isLifted: Accessor<boolean>;
-  readonly isLocked: Accessor<boolean>;
-  readonly contactBranch: Accessor<'HOLD' | 'SLIP' | 'TIRE'>;
-  readonly isFinite: Accessor<boolean>;
-  readonly isReplayFrame: Accessor<boolean>;
 }
 
 export interface BootMilestones {
@@ -115,21 +69,6 @@ export interface BootMilestones {
   backend: 'webgpu' | 'webgl2' | null;
   deferredNoHwGpu: boolean;
   gpuAdapterInfo: string | null;
-}
-
-export interface LatestFrameBuffersSnapshot {
-  readonly frameSeq: number;
-  readonly simTime: number;
-  readonly core: number[];
-  readonly extension: number[];
-}
-
-export interface TelemetryTimingSummary {
-  readonly count: number;
-  readonly medianMs: number;
-  readonly p95Ms: number;
-  readonly p99Ms: number;
-  readonly maxMs: number;
 }
 
 export interface WorkbenchStoreOptions {
@@ -143,107 +82,9 @@ export interface WorkbenchStoreOptions {
   readonly maneuverSetupPresets?: Readonly<Partial<Record<ExcitationKind, Readonly<Partial<SetupV3>>>>>;
 }
 
-const EXCLUSIVE_PANEL_MAX_WIDTH = 1360;
-const MOBILE_DRAWER_MAX_WIDTH = 980;
-const RAD_TO_DEG = 180 / Math.PI;
-const MPS_TO_KPH = 3.6;
-
-function createCornerSignals(initial = 0): [CornerTuple<Accessor<number>>, CornerTuple<(v: number) => void>] {
-  const s0 = createSignal(initial);
-  const s1 = createSignal(initial);
-  const s2 = createSignal(initial);
-  const s3 = createSignal(initial);
-  return [
-    [s0[0], s1[0], s2[0], s3[0]],
-    [s0[1], s1[1], s2[1], s3[1]],
-  ];
-}
-
-function percentile(values: readonly number[], p: number): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const rank = Math.ceil(sorted.length * p) - 1;
-  return sorted[Math.min(sorted.length - 1, Math.max(0, rank))]!;
-}
-
-const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
-
-function evaluateWebGpuAdapterInfo(
-  info: Record<string, unknown> | null,
-  adapterFallback: boolean,
-): { deferredNoHwGpu: boolean; gpuAdapterInfo: string | null } {
-  const parts = info
-    ? [info.vendor, info.architecture, info.device, info.description]
-      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    : [];
-  const infoStr = parts.length > 0 ? parts.join(' / ') : null;
-  const vendor = typeof info?.vendor === 'string' ? info.vendor.trim().toLowerCase() : '';
-  const isFallback = adapterFallback || info?.isFallbackAdapter === true || vendor === 'google';
-  return {
-    deferredNoHwGpu: isFallback || (infoStr !== null && SOFTWARE_GPU_PATTERN.test(infoStr)),
-    gpuAdapterInfo: infoStr,
-  };
-}
-
-async function detectSoftwareGpuFallback(
-  engine: RendererEngine,
-  backend: 'webgpu' | 'webgl2',
-): Promise<{ deferredNoHwGpu: boolean; gpuAdapterInfo: string | null }> {
-  try {
-    if (backend === 'webgpu') {
-      const internalBackend = (engine as unknown as {
-        renderer?: { backend?: { adapter?: any; device?: { adapterInfo?: any } } };
-      }).renderer?.backend;
-      const internalAdapter = internalBackend?.adapter;
-      const deviceAdapterInfo = internalBackend?.device?.adapterInfo;
-      if (deviceAdapterInfo && typeof deviceAdapterInfo === 'object') {
-        return evaluateWebGpuAdapterInfo(
-          deviceAdapterInfo as Record<string, unknown>,
-          internalAdapter?.isFallbackAdapter === true,
-        );
-      }
-      const gpuNav = typeof navigator !== 'undefined'
-        ? (navigator as Navigator & { gpu?: { requestAdapter?: () => Promise<any> } }).gpu
-        : undefined;
-      const adapter = internalAdapter ?? (await gpuNav?.requestAdapter?.().catch(() => null));
-      if (adapter) {
-        let info: Record<string, unknown> | null = null;
-        if (adapter.info && typeof adapter.info === 'object') {
-          info = adapter.info as Record<string, unknown>;
-        } else if (typeof adapter.requestAdapterInfo === 'function') {
-          try {
-            info = (await adapter.requestAdapterInfo()) as Record<string, unknown> | null;
-          } catch {
-            info = null;
-          }
-        }
-        return evaluateWebGpuAdapterInfo(info, adapter.isFallbackAdapter === true);
-      }
-      return { deferredNoHwGpu: false, gpuAdapterInfo: null };
-    }
-
-    const canvas = engine.getCanvas();
-    const gl = canvas?.getContext('webgl2');
-    if (gl) {
-      const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-      const unmasked = dbg ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '') : '';
-      const standard = String(gl.getParameter(gl.RENDERER) ?? '');
-      const rendererStr = unmasked || standard || null;
-      return {
-        deferredNoHwGpu: rendererStr !== null && SOFTWARE_GPU_PATTERN.test(rendererStr),
-        gpuAdapterInfo: rendererStr,
-      };
-    }
-  } catch {
-    // Ignore probe errors.
-  }
-  return { deferredNoHwGpu: false, gpuAdapterInfo: null };
-}
-
 export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   const persisted = loadPersistedRigConfig(options.storage);
   const initialConfig = persisted.config;
-  const initialWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1440;
 
   // Five-layer configuration signals (fine-grained per layer).
   const [spec, setSpec] = createSignal<SpecV3>({ ...initialConfig.spec });
@@ -284,18 +125,10 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   const [selfTestReport, setSelfTestReport] = createSignal<SelfTestReport | null>(null);
   const [selfTestError, setSelfTestError] = createSignal<string | null>(null);
 
-  // Future R4-2 / R4-3 workbench slots (clean placeholders for TopBar).
+  // Oscilloscope dock & carpet plot modal visibility signals.
   const [oscilloscopeOpen, setOscilloscopeOpen] = createSignal(false);
   const [oscilloscopeDetached, setOscilloscopeDetached] = createSignal(false);
   const [carpetPlotOpen, setCarpetPlotOpen] = createSignal(false);
-
-  // Responsive layout signals (1280px mutually exclusive panels & <=980px mobile drawer).
-  const [viewportWidth, setViewportWidth] = createSignal(initialWidth);
-  const [activeLeftTab, setActiveLeftTab] = createSignal<LeftPanelTab>('setup');
-  const [leftPanelOpen, setLeftPanelOpenRaw] = createSignal(initialWidth > MOBILE_DRAWER_MAX_WIDTH);
-  const [rightPanelOpen, setRightPanelOpenRaw] = createSignal(initialWidth > EXCLUSIVE_PANEL_MAX_WIDTH);
-  const [mobileDrawerOpen, setMobileDrawerOpen] = createSignal(false);
-  const [mobileDrawerSide, setMobileDrawerSide] = createSignal<'left' | 'right'>('left');
 
   // Notifications & diagnostics.
   const [toastMessage, setToastMessage] = createSignal<string | null>(null);
@@ -305,91 +138,13 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     persisted.memoryOnly ? 'localStorage 不可用，配置仅在当前会话内存中保留' : null,
   );
 
-  // Hot 60 Hz zero-allocation flat telemetry signals.
-  const [simTime, setSimTime] = createSignal(0);
-  const [frameSeq, setFrameSeq] = createSignal(0);
-  const [fps, setFps] = createSignal(60);
-  const [solverFlags, setSolverFlags] = createSignal(64); // bit 6 finite=1
-  const [speedKph, setSpeedKph] = createSignal(0);
-  const [accelLongG, setAccelLongG] = createSignal(0);
-  const [accelLatG, setAccelLatG] = createSignal(0);
-  const [yawRateDeg, setYawRateDeg] = createSignal(0);
-  const [heaveMm, setHeaveMm] = createSignal(0);
-  const [pitchDeg, setPitchDeg] = createSignal(0);
-  const [rollDeg, setRollDeg] = createSignal(0);
-  const [rideHeightFrontMm, setRideHeightFrontMm] = createSignal(initialConfig.setup.rideHeightF);
-  const [rideHeightRearMm, setRideHeightRearMm] = createSignal(initialConfig.setup.rideHeightR);
-  const [downforceN, setDownforceN] = createSignal(0);
-  const [dragN, setDragN] = createSignal(0);
-  const [arbTwistFrontDeg, setArbTwistFrontDeg] = createSignal(0);
-  const [arbTwistRearDeg, setArbTwistRearDeg] = createSignal(0);
-  const [arbTorqueFrontNm, setArbTorqueFrontNm] = createSignal(0);
-  const [arbTorqueRearNm, setArbTorqueRearNm] = createSignal(0);
-
-  const [normalLoad, setNormalLoad] = createCornerSignals(0);
-  const [springForce, setSpringForce] = createCornerSignals(0);
-  const [damperForce, setDamperForce] = createCornerSignals(0);
-  const [arbForce, setArbForce] = createCornerSignals(0);
-  const [bumpForce, setBumpForce] = createCornerSignals(0);
-  const [remGapMm, setRemGapMm] = createCornerSignals(0);
-  const [torsionTwistDeg, setTorsionTwistDeg] = createCornerSignals(0);
-  const [torsionTorqueNm, setTorsionTorqueNm] = createCornerSignals(0);
-  const [damperLenM, setDamperLenM] = createCornerSignals(0);
-  const [motionRatio, setMotionRatio] = createCornerSignals(0);
-  const [wheelSpeedKph, setWheelSpeedKph] = createCornerSignals(0);
-  const [tireFx, setTireFx] = createCornerSignals(0);
-  const [tireFy, setTireFy] = createCornerSignals(0);
-  const [tireFmax, setTireFmax] = createCornerSignals(0);
-  const [tireUsage, setTireUsage] = createCornerSignals(0);
-  const [tireStatusCode, setTireStatusCode] = createCornerSignals(0);
-  const [brakeDiscTempC, setBrakeDiscTempC] = createCornerSignals(20);
-  const [roadUMm, setRoadUMm] = createCornerSignals(0);
-
-  const [solverState, setSolverState] = createSignal<'ok' | 'degraded' | 'failed'>('ok');
-  const [isBottomed, setIsBottomed] = createSignal(false);
-  const [isLifted, setIsLifted] = createSignal(false);
-  const [isLocked, setIsLocked] = createSignal(false);
-  const [contactBranch, setContactBranch] = createSignal<'HOLD' | 'SLIP' | 'TIRE'>('HOLD');
-  const [isFiniteFlag, setIsFiniteFlag] = createSignal(true);
-  const [isReplayFrame, setIsReplayFrame] = createSignal(false);
-
-  // Floating 3D label screen coordinate signals (zero backdrop-filter).
-  const labelDefs: ReadonlyArray<{ id: Label3DSignal['id']; title: string }> = [
-    { id: 'cg', title: 'CG' },
-    { id: 'cop', title: 'Aero CoP' },
-    { id: 'FL', title: 'FL' },
-    { id: 'FR', title: 'FR' },
-    { id: 'RL', title: 'RL' },
-    { id: 'RR', title: 'RR' },
-  ];
-  const labelSetters: Array<{
-    setX: (v: number) => void;
-    setY: (v: number) => void;
-    setVisible: (v: boolean) => void;
-  }> = [];
-  const labels3D: readonly Label3DSignal[] = labelDefs.map((def) => {
-    const [x, setX] = createSignal(0);
-    const [y, setY] = createSignal(0);
-    const [visible, setVisible] = createSignal(false);
-    labelSetters.push({ setX, setY, setVisible });
-    return { id: def.id, title: def.title, x, y, visible };
+  // Extracted sub-stores: responsive layout & zero-allocation 60 Hz telemetry.
+  const layout = createLayoutStore();
+  const telemetryStore = createTelemetryStore({
+    initialRideHeightFrontMm: initialConfig.setup.rideHeightF,
+    initialRideHeightRearMm: initialConfig.setup.rideHeightR,
+    getWheelRadius: () => spec().wheelRadius,
   });
-
-  // Preallocated scratch buffers for zero-alloc rAF pump.
-  const latestCore = new Float64Array(CORE_FRAME_BYTE_LENGTH / 8);
-  const latestExtension = new Float64Array(FRAME_EXTENSION_BYTE_LENGTH / 8);
-  let hasFrame = false;
-  let latestFrameSeq = 0;
-  let latestSimTime = 0;
-  let lastSyncedFrameSeq = -1;
-  const projScratch: ProjectedScreenPoint = { x: 0, y: 0, z: 0, visible: false };
-  const vec3Scratch: [number, number, number] = [0, 0, 0];
-
-  // Telemetry timing ring for R4-G06 diagnostics (no DOM allocations).
-  const telemetrySamplesMs: number[] = [];
-  const MAX_TELEMETRY_TIMING_SAMPLES = 600;
-  const MAX_USER_TIMING_MEASURES = 400;
-  let telemetryMeasureCount = 0;
 
   // Boot milestone tracking (R4-G02).
   const bootMilestones: BootMilestones = {
@@ -425,15 +180,10 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   let renderInFlightPromise: Promise<void> | null = null;
   let exportInFlight = false;
   let lastInputEventSeq = 0;
-  let labelsWereVisible = false;
   let mountGeneration = 0;
   let unlistenOscDetached: (() => Promise<void>) | null = null;
   let unlistenOscControl: (() => Promise<void>) | null = null;
   let ensureOscListenersPromise: Promise<void> | null = null;
-
-  const isMobileLayout = () => viewportWidth() <= MOBILE_DRAWER_MAX_WIDTH;
-  const isExclusivePanelLayout = () =>
-    viewportWidth() <= EXCLUSIVE_PANEL_MAX_WIDTH && viewportWidth() > MOBILE_DRAWER_MAX_WIDTH;
 
   function showToast(message: string, durationMs = 2600): void {
     setToastMessage(message);
@@ -467,33 +217,34 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     return true;
   }
 
-  function resetTelemetryTiming(): void {
-    telemetrySamplesMs.length = 0;
-    telemetryMeasureCount = 0;
-    if (typeof performance !== 'undefined') {
-      try {
-        performance.clearMarks?.('fs01-ui-telemetry-start');
-        performance.clearMarks?.('fs01-ui-telemetry-end');
-        performance.clearMeasures?.('fs01-ui-telemetry');
-      } catch {
-        // Ignore clear errors in non-standard runtimes.
-      }
-    }
-  }
-
-  function getLatestFrameBuffers(): LatestFrameBuffersSnapshot | null {
-    if (!hasFrame) return null;
-    return {
-      frameSeq: latestFrameSeq,
-      simTime: latestSimTime,
-      core: Array.from(latestCore),
-      extension: Array.from(latestExtension),
-    };
-  }
-
   function syncBootGlobal(): void {
     if (typeof window !== 'undefined') {
       (window as unknown as Record<string, unknown>).__FS01_BOOT__ = { ...bootMilestones };
+    }
+  }
+
+  function emitBootMilestone(
+    milestone: 'fs01-shell-ready' | 'fs01-app-ready',
+    now: number,
+    onMarked?: () => void,
+  ): void {
+    if (typeof performance !== 'undefined' && typeof performance.mark === 'function') {
+      performance.mark(milestone);
+    }
+    syncBootGlobal();
+    onMarked?.();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(milestone, { detail: { ...bootMilestones } }));
+    }
+    if (isTauriDesktop() && !isDetachedOscilloscopeWindow()) {
+      void reportDesktopMilestone({
+        milestone,
+        webElapsedMs: now,
+        transport: bootMilestones.transport,
+        backend: bootMilestones.backend,
+        deferredNoHwGpu: bootMilestones.deferredNoHwGpu,
+        gpuAdapterInfo: bootMilestones.gpuAdapterInfo,
+      });
     }
   }
 
@@ -502,24 +253,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     const now = typeof performance !== 'undefined' ? performance.now() : 0;
     bootMilestones.shellReadyMs = now;
     setShellReady(true);
-    if (typeof performance !== 'undefined' && typeof performance.mark === 'function') {
-      performance.mark('fs01-shell-ready');
-    }
-    syncBootGlobal();
-    resolveShellReady();
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('fs01-shell-ready', { detail: { ...bootMilestones } }));
-    }
-    if (isTauriDesktop() && !isDetachedOscilloscopeWindow()) {
-      void reportDesktopMilestone({
-        milestone: 'fs01-shell-ready',
-        webElapsedMs: now,
-        transport: bootMilestones.transport,
-        backend: bootMilestones.backend,
-        deferredNoHwGpu: bootMilestones.deferredNoHwGpu,
-        gpuAdapterInfo: bootMilestones.gpuAdapterInfo,
-      });
-    }
+    emitBootMilestone('fs01-shell-ready', now, resolveShellReady);
   }
 
   function maybeFireAppReady(): void {
@@ -527,194 +261,25 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     const now = typeof performance !== 'undefined' ? performance.now() : 0;
     bootMilestones.appReadyMs = now;
     setAppReady(true);
-    if (typeof performance !== 'undefined' && typeof performance.mark === 'function') {
-      performance.mark('fs01-app-ready');
-    }
+    emitBootMilestone('fs01-app-ready', now);
+  }
+
+  async function switchRendererBackend(
+    targetRenderer: RendererEngine,
+    nextBackend: RenderBackend,
+  ): Promise<'webgpu' | 'webgl2'> {
+    const resolved = await targetRenderer.setRenderBackend(nextBackend);
+    setActiveBackend(resolved);
+    bootMilestones.backend = resolved;
+    const gpuProbe = await detectSoftwareGpuFallback(targetRenderer, resolved);
+    bootMilestones.deferredNoHwGpu = gpuProbe.deferredNoHwGpu;
+    bootMilestones.gpuAdapterInfo = gpuProbe.gpuAdapterInfo;
     syncBootGlobal();
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('fs01-app-ready', { detail: { ...bootMilestones } }));
-    }
-    if (isTauriDesktop() && !isDetachedOscilloscopeWindow()) {
-      void reportDesktopMilestone({
-        milestone: 'fs01-app-ready',
-        webElapsedMs: now,
-        transport: bootMilestones.transport,
-        backend: bootMilestones.backend,
-        deferredNoHwGpu: bootMilestones.deferredNoHwGpu,
-        gpuAdapterInfo: bootMilestones.gpuAdapterInfo,
-      });
-    }
-  }
-
-  // Zero-allocation pure main-thread telemetry signal sync (R4-G06).
-  function syncTelemetryFromBuffers(
-    core: Float64Array,
-    extension: Float64Array,
-    seq: number,
-    t: number,
-  ): void {
-    const hasPerf = typeof performance !== 'undefined' && typeof performance.now === 'function';
-    const recordUserTiming =
-      hasPerf
-      && typeof performance.mark === 'function'
-      && typeof performance.measure === 'function'
-      && telemetryMeasureCount < MAX_USER_TIMING_MEASURES;
-    const t0 = hasPerf ? performance.now() : 0;
-    if (recordUserTiming) performance.mark('fs01-ui-telemetry-start');
-
-    const flags = (core[CORE_FRAME_OFFSETS.solver_flags]! | 0) >>> 0;
-    const solverCode = flags & 3;
-    const branchCode = (flags >>> 7) & 3;
-    const vx = core[CORE_FRAME_OFFSETS.vel_road]!;
-    const vz = core[CORE_FRAME_OFFSETS.vel_road + 2]!;
-    const spdKph = Math.hypot(vx, vz) * MPS_TO_KPH;
-    const wheelR = spec().wheelRadius;
-
-    let anyLocked = false;
-    let anyLifted = (flags & 8) !== 0;
-
-    batch(() => {
-      setFrameSeq(seq);
-      setSimTime(t);
-      setSolverFlags(flags);
-      setSpeedKph(spdKph);
-      setAccelLongG(core[CORE_FRAME_OFFSETS.accel_g]!);
-      setAccelLatG(core[CORE_FRAME_OFFSETS.accel_g + 1]!);
-      setYawRateDeg(core[CORE_FRAME_OFFSETS.omega_body + 1]! * RAD_TO_DEG);
-      setHeaveMm(core[CORE_FRAME_OFFSETS.body_pos + 1]! * 1000);
-      setPitchDeg(extension[FRAME_EXTENSION_OFFSETS.euler_deg + 1]!);
-      setRollDeg(extension[FRAME_EXTENSION_OFFSETS.euler_deg]!);
-      setRideHeightFrontMm(core[CORE_FRAME_OFFSETS.ride_height_mm]!);
-      setRideHeightRearMm(core[CORE_FRAME_OFFSETS.ride_height_mm + 1]!);
-      setDownforceN(core[CORE_FRAME_OFFSETS.aero_downforce_n]!);
-      setDragN(core[CORE_FRAME_OFFSETS.aero_drag_n]!);
-      setArbTwistFrontDeg(core[CORE_FRAME_OFFSETS.arb_twist_deg]!);
-      setArbTwistRearDeg(core[CORE_FRAME_OFFSETS.arb_twist_deg + 1]!);
-      setArbTorqueFrontNm(core[CORE_FRAME_OFFSETS.arb_torque_nm]!);
-      setArbTorqueRearNm(core[CORE_FRAME_OFFSETS.arb_torque_nm + 1]!);
-
-      for (let c = 0; c < 4; c += 1) {
-        const status = core[CORE_FRAME_OFFSETS.tire_status_code + c]!;
-        if (status === 2) anyLocked = true;
-        if (status === 1) anyLifted = true;
-        setNormalLoad[c]!(core[CORE_FRAME_OFFSETS.normal_load + c]!);
-        setSpringForce[c]!(core[CORE_FRAME_OFFSETS.spring_f + c]!);
-        setDamperForce[c]!(core[CORE_FRAME_OFFSETS.damp_f + c]!);
-        setArbForce[c]!(core[CORE_FRAME_OFFSETS.arb_f + c]!);
-        setBumpForce[c]!(core[CORE_FRAME_OFFSETS.bump_f + c]!);
-        setRemGapMm[c]!(core[CORE_FRAME_OFFSETS.rem_gap_mm + c]!);
-        setTorsionTwistDeg[c]!(core[CORE_FRAME_OFFSETS.torsion_twist_deg + c]!);
-        setTorsionTorqueNm[c]!(core[CORE_FRAME_OFFSETS.torsion_torque_nm + c]!);
-        setDamperLenM[c]!(core[CORE_FRAME_OFFSETS.damper_len_m + c]!);
-        setMotionRatio[c]!(core[CORE_FRAME_OFFSETS.motion_ratio + c]!);
-        setWheelSpeedKph[c]!(Math.abs(core[CORE_FRAME_OFFSETS.wheel_omega + c]!) * wheelR * MPS_TO_KPH);
-        setTireFx[c]!(core[CORE_FRAME_OFFSETS.tire_fx + c]!);
-        setTireFy[c]!(core[CORE_FRAME_OFFSETS.tire_fy + c]!);
-        setTireFmax[c]!(core[CORE_FRAME_OFFSETS.tire_fmax + c]!);
-        setTireUsage[c]!(core[CORE_FRAME_OFFSETS.tire_usage + c]!);
-        setTireStatusCode[c]!(status);
-        setBrakeDiscTempC[c]!(core[CORE_FRAME_OFFSETS.brake_disc_temp_c + c]!);
-        setRoadUMm[c]!(extension[FRAME_EXTENSION_OFFSETS.road_u_mm + c]!);
-      }
-
-      setSolverState(solverCode === 2 ? 'failed' : solverCode === 1 ? 'degraded' : 'ok');
-      setIsBottomed((flags & 4) !== 0);
-      setIsLifted(anyLifted);
-      setIsLocked(anyLocked);
-      setContactBranch(branchCode === 2 ? 'TIRE' : branchCode === 1 ? 'SLIP' : 'HOLD');
-      setIsFiniteFlag((flags & 64) !== 0);
-      setIsReplayFrame((flags & 512) !== 0);
-    });
-
-    if (hasPerf) {
-      const dtMs = performance.now() - t0;
-      if (recordUserTiming) {
-        performance.mark('fs01-ui-telemetry-end');
-        try {
-          performance.measure('fs01-ui-telemetry', 'fs01-ui-telemetry-start', 'fs01-ui-telemetry-end');
-          telemetryMeasureCount += 1;
-        } catch {
-          // Ignore if marks were cleared externally.
-        } finally {
-          performance.clearMarks?.('fs01-ui-telemetry-start');
-          performance.clearMarks?.('fs01-ui-telemetry-end');
-        }
-      }
-      if (telemetrySamplesMs.length >= MAX_TELEMETRY_TIMING_SAMPLES) {
-        telemetrySamplesMs.shift();
-      }
-      telemetrySamplesMs.push(dtMs);
-    }
-  }
-
-  function updateLabels3D(): void {
-    if (!view().showLabels || !renderer || !viewportEl || !hasFrame) {
-      if (labelsWereVisible) {
-        labelsWereVisible = false;
-        batch(() => {
-          for (const setter of labelSetters) setter.setVisible(false);
-        });
-      }
-      return;
-    }
-    labelsWereVisible = true;
-    const cgOff = FRAME_EXTENSION_OFFSETS.cg_world;
-    const copOff = FRAME_EXTENSION_OFFSETS.aero_cop_road;
-    const contactOff = CORE_FRAME_OFFSETS.contact_road;
-
-    batch(() => {
-      // Contract §5: cg_world[0..2] is road-frame CG position, matching aero_cop_road & contact_road.
-      vec3Scratch[0] = latestExtension[cgOff]!;
-      vec3Scratch[1] = latestExtension[cgOff + 1]!;
-      vec3Scratch[2] = latestExtension[cgOff + 2]!;
-      renderer!.projectRoadToScreen(vec3Scratch, projScratch);
-      labelSetters[0]!.setX(projScratch.x);
-      labelSetters[0]!.setY(projScratch.y);
-      labelSetters[0]!.setVisible(projScratch.visible);
-
-      vec3Scratch[0] = latestExtension[copOff]!;
-      vec3Scratch[1] = latestExtension[copOff + 1]! + 0.35;
-      vec3Scratch[2] = latestExtension[copOff + 2]!;
-      renderer!.projectRoadToScreen(vec3Scratch, projScratch);
-      labelSetters[1]!.setX(projScratch.x);
-      labelSetters[1]!.setY(projScratch.y);
-      labelSetters[1]!.setVisible(projScratch.visible);
-
-      for (let c = 0; c < 4; c += 1) {
-        const base = contactOff + c * 3;
-        vec3Scratch[0] = latestCore[base]!;
-        vec3Scratch[1] = latestCore[base + 1]! + 0.22;
-        vec3Scratch[2] = latestCore[base + 2]!;
-        renderer!.projectRoadToScreen(vec3Scratch, projScratch);
-        labelSetters[2 + c]!.setX(projScratch.x);
-        labelSetters[2 + c]!.setY(projScratch.y);
-        labelSetters[2 + c]!.setVisible(projScratch.visible);
-      }
-    });
+    return resolved;
   }
 
   function pullLatestFrame(forceSync = false): boolean {
-    if (!client || !client.isReady) return false;
-    const frame = client.readLatestFrame();
-    if (frame) {
-      try {
-        frame.read((core, extension) => {
-          latestCore.set(core);
-          latestExtension.set(extension);
-        });
-        latestFrameSeq = frame.frameSeq;
-        latestSimTime = frame.simTime;
-        hasFrame = true;
-      } finally {
-        frame.release();
-      }
-    }
-    if (hasFrame && (forceSync || latestFrameSeq !== lastSyncedFrameSeq)) {
-      lastSyncedFrameSeq = latestFrameSeq;
-      syncTelemetryFromBuffers(latestCore, latestExtension, latestFrameSeq, latestSimTime);
-      return true;
-    }
-    return false;
+    return telemetryStore.pullLatestFrame(client, forceSync);
   }
 
   const replayHost = {
@@ -795,7 +360,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     fpsAccumMs += dtS * 1000;
     fpsFrameCount += 1;
     if (fpsAccumMs >= 500) {
-      setFps(Math.round((fpsFrameCount * 1000) / fpsAccumMs));
+      telemetryStore.setFps(Math.round((fpsFrameCount * 1000) / fpsAccumMs));
       fpsAccumMs = 0;
       fpsFrameCount = 0;
     }
@@ -806,19 +371,14 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       oscilloscope.renderFrame();
     }
 
-    if (renderer && !renderInFlight && !exportInFlight && hasFrame) {
+    const framePayload = telemetryStore.getRenderFramePayload();
+    if (renderer && !renderInFlight && !exportInFlight && framePayload) {
       renderInFlight = true;
       const cfg = getFullConfig();
-      const framePayload = {
-        frameSeq: latestFrameSeq,
-        simTime: latestSimTime,
-        core: latestCore,
-        extension: latestExtension,
-      };
       const promise = renderer.renderFrame(framePayload, dtS, cfg).then(
         (stats) => {
           lastRenderStats = stats;
-          updateLabels3D();
+          telemetryStore.updateLabels3D(renderer, view().showLabels, viewportEl !== null);
           maybeFireAppReady();
         },
         () => {
@@ -967,161 +527,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     }
   }
 
-  function bindViewportInteractions(container: HTMLElement): () => void {
-    let dragging = false;
-    let panMode = false;
-    let activePointerId: number | null = null;
-    let lastX = 0;
-    let lastY = 0;
-
-    const getCanvas = (): HTMLElement | null =>
-      typeof container.querySelector === 'function'
-        ? (container.querySelector('canvas') as HTMLElement | null)
-        : null;
-
-    const setCursorClasses = (isDragging: boolean, isPanning: boolean) => {
-      const canvas = getCanvas();
-      if (!canvas) return;
-      canvas.classList.toggle('is-dragging', isDragging && !isPanning);
-      canvas.classList.toggle('is-panning', isDragging && isPanning);
-    };
-
-    const endDrag = (pointerId?: number) => {
-      if (!dragging) return;
-      dragging = false;
-      panMode = false;
-      const releaseId = pointerId ?? activePointerId;
-      activePointerId = null;
-      renderer?.cameraController?.setDragging(false);
-      setCursorClasses(false, false);
-      if (releaseId !== null) {
-        try {
-          container.releasePointerCapture(releaseId);
-        } catch {
-          // Ignore if not captured.
-        }
-      }
-    };
-
-    const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
-      // Release focus from non-text buttons/sliders so dragging the 3D viewport
-      // never traps Space / R / 1-5 hotkeys.
-      if (typeof document !== 'undefined') {
-        const active = document.activeElement as HTMLElement | null;
-        if (active && active !== container && active !== document.body && typeof active.blur === 'function') {
-          const tag = active.tagName ? active.tagName.toLowerCase() : '';
-          const inputType = tag === 'input' ? ((active as HTMLInputElement).type || '').toLowerCase() : '';
-          const isTextInput =
-            tag === 'textarea' ||
-            tag === 'select' ||
-            Boolean(active.isContentEditable) ||
-            (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'range'].includes(inputType));
-          if (!isTextInput) {
-            active.blur();
-          }
-        }
-      }
-      dragging = true;
-      panMode = e.button === 1 || e.button === 2 || e.shiftKey;
-      activePointerId = e.pointerId;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      renderer?.cameraController?.setDragging(true);
-      setCursorClasses(true, panMode);
-      e.preventDefault();
-      try {
-        container.setPointerCapture(e.pointerId);
-      } catch {
-        // Synthetic events in tests may not have an active pointerId.
-      }
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      if (!dragging || !renderer?.cameraController) return;
-      if (activePointerId !== null && e.pointerId !== activePointerId) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      if (!dx && !dy) return;
-      if (panMode) {
-        renderer.cameraController.panBy(dx, dy);
-      } else {
-        // Scene follows the pointer (matches legacy v0.8.0 & OrbitControls):
-        // drag right (+dx) swings the car right (+dTheta); drag down (+dy) tips top toward viewer (-dPhi).
-        const height = Math.max(320, container.clientHeight || 1);
-        renderer.cameraController.orbitBy(
-          dx * ((Math.PI * 2 * 0.65) / height),
-          -dy * ((Math.PI * 0.9) / height),
-        );
-      }
-      e.preventDefault();
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      if (activePointerId !== null && e.pointerId !== activePointerId) return;
-      endDrag(e.pointerId);
-    };
-
-    const onMouseDown = (e: MouseEvent) => {
-      // Prevent Chromium/WebView2 native middle-click autoscroll activation.
-      if (e.button === 1) {
-        e.preventDefault();
-      }
-    };
-
-    const onAuxClick = (e: MouseEvent) => {
-      if (e.button === 1) {
-        e.preventDefault();
-      }
-    };
-
-    const onWindowBlur = () => {
-      endDrag();
-    };
-
-    const onWheel = (e: WheelEvent) => {
-      if (!renderer?.cameraController) return;
-      e.preventDefault();
-      const rect = container.getBoundingClientRect();
-      const scale = e.deltaY > 0 ? 1.09 : 1 / 1.09;
-      renderer.cameraController.zoomAt(e.clientX - rect.left, e.clientY - rect.top, scale);
-    };
-
-    const onContextMenu = (e: MouseEvent) => e.preventDefault();
-
-    container.addEventListener('pointerdown', onPointerDown);
-    container.addEventListener('pointermove', onPointerMove);
-    container.addEventListener('pointerup', onPointerUp);
-    container.addEventListener('pointercancel', onPointerUp);
-    container.addEventListener('mousedown', onMouseDown);
-    container.addEventListener('auxclick', onAuxClick);
-    container.addEventListener('wheel', onWheel, { passive: false });
-    container.addEventListener('contextmenu', onContextMenu);
-    if (typeof window !== 'undefined') {
-      window.addEventListener('blur', onWindowBlur);
-    }
-
-    return () => {
-      endDrag();
-      container.removeEventListener('pointerdown', onPointerDown);
-      container.removeEventListener('pointermove', onPointerMove);
-      container.removeEventListener('pointerup', onPointerUp);
-      container.removeEventListener('pointercancel', onPointerUp);
-      container.removeEventListener('mousedown', onMouseDown);
-      container.removeEventListener('auxclick', onAuxClick);
-      container.removeEventListener('wheel', onWheel);
-      container.removeEventListener('contextmenu', onContextMenu);
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('blur', onWindowBlur);
-      }
-    };
-  }
-
-  function unmountViewport(container?: HTMLElement): void {
-    if (container && viewportEl && viewportEl !== container) return;
-    mountGeneration += 1;
+  function releaseViewportResources(): void {
     cleanupPointerListeners?.();
     cleanupPointerListeners = null;
     viewportResizeObserver?.disconnect();
@@ -1130,6 +536,12 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       renderer.dispose();
       renderer = null;
     }
+  }
+
+  function unmountViewport(container?: HTMLElement): void {
+    if (container && viewportEl && viewportEl !== container) return;
+    mountGeneration += 1;
+    releaseViewportResources();
     if (!container || viewportEl === container) {
       viewportEl = null;
     }
@@ -1138,17 +550,10 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   async function mountViewport(container: HTMLElement): Promise<void> {
     const myGen = ++mountGeneration;
     // Release any previously mounted renderer/listeners before mounting a new viewport host.
-    cleanupPointerListeners?.();
-    cleanupPointerListeners = null;
-    viewportResizeObserver?.disconnect();
-    viewportResizeObserver = null;
-    if (renderer) {
-      renderer.dispose();
-      renderer = null;
-    }
+    releaseViewportResources();
 
     viewportEl = container;
-    cleanupPointerListeners = bindViewportInteractions(container);
+    cleanupPointerListeners = bindViewportInteractions(container, () => renderer?.cameraController);
 
     if (typeof ResizeObserver !== 'undefined') {
       viewportResizeObserver = new ResizeObserver((entries) => {
@@ -1224,72 +629,6 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   function markShellMounted(): void {
     shellMounted = true;
     maybeFireShellReady();
-  }
-
-  function updateViewportWidth(width: number): void {
-    setViewportWidth(width);
-    if (width <= MOBILE_DRAWER_MAX_WIDTH) {
-      setLeftPanelOpenRaw(false);
-      setRightPanelOpenRaw(false);
-    } else if (width <= EXCLUSIVE_PANEL_MAX_WIDTH) {
-      setMobileDrawerOpen(false);
-      if (leftPanelOpen() && rightPanelOpen()) {
-        setRightPanelOpenRaw(false);
-      }
-    } else {
-      setMobileDrawerOpen(false);
-    }
-  }
-
-  // Responsive panel toggles obeying 1280px mutual exclusion & <=980px mobile drawer.
-  function setLeftPanelOpen(open: boolean): void {
-    if (isMobileLayout()) {
-      setMobileDrawerSide('left');
-      setMobileDrawerOpen(open);
-      return;
-    }
-    if (open && isExclusivePanelLayout()) {
-      setRightPanelOpenRaw(false);
-    }
-    setLeftPanelOpenRaw(open);
-  }
-
-  function setRightPanelOpen(open: boolean): void {
-    if (isMobileLayout()) {
-      setMobileDrawerSide('right');
-      setMobileDrawerOpen(open);
-      return;
-    }
-    if (open && isExclusivePanelLayout()) {
-      setLeftPanelOpenRaw(false);
-    }
-    setRightPanelOpenRaw(open);
-  }
-
-  function toggleLeftPanel(): void {
-    if (isMobileLayout()) {
-      if (mobileDrawerOpen() && mobileDrawerSide() === 'left') {
-        setMobileDrawerOpen(false);
-      } else {
-        setMobileDrawerSide('left');
-        setMobileDrawerOpen(true);
-      }
-      return;
-    }
-    setLeftPanelOpen(!leftPanelOpen());
-  }
-
-  function toggleRightPanel(): void {
-    if (isMobileLayout()) {
-      if (mobileDrawerOpen() && mobileDrawerSide() === 'right') {
-        setMobileDrawerOpen(false);
-      } else {
-        setMobileDrawerSide('right');
-        setMobileDrawerOpen(true);
-      }
-      return;
-    }
-    setRightPanelOpen(!rightPanelOpen());
   }
 
   // Playback & simulation actions.
@@ -1467,7 +806,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     // Handle temporary non-destructive setup override (e.g. aeroHighSpeedKerb).
     const presetMap = options.maneuverSetupPresets ?? MANEUVER_SETUP_PRESETS;
     const setupOverride = presetMap[kind];
-    let configPatch: { setup?: Partial<SetupV3>; condition?: Partial<ConditionV3> } = {};
+    const configPatch: { setup?: Partial<SetupV3>; condition?: Partial<ConditionV3> } = {};
     if (setupOverride) {
       const activeTemp = tempPreset();
       const current = setup();
@@ -1570,20 +909,11 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
         setCameraProjectionSignal(renderer.cameraController.projection);
       }
       if (prevBackend !== defaults.view.renderBackend) {
-        const resolved = await renderer.setRenderBackend(defaults.view.renderBackend);
-        setActiveBackend(resolved);
-        bootMilestones.backend = resolved;
-        const gpuProbe = await detectSoftwareGpuFallback(renderer, resolved);
-        bootMilestones.deferredNoHwGpu = gpuProbe.deferredNoHwGpu;
-        bootMilestones.gpuAdapterInfo = gpuProbe.gpuAdapterInfo;
-        syncBootGlobal();
+        await switchRendererBackend(renderer, defaults.view.renderBackend);
       }
     }
-    if (!defaults.view.showLabels && labelsWereVisible) {
-      labelsWereVisible = false;
-      batch(() => {
-        for (const setter of labelSetters) setter.setVisible(false);
-      });
+    if (!defaults.view.showLabels) {
+      telemetryStore.hideLabels3D();
     }
     if (client && client.isReady) {
       await client.setPlaybackRate(defaults.view.playbackRate);
@@ -1615,11 +945,8 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       oscilloscope.syncUnits(patch.units);
     }
     renderer?.applyView(next);
-    if (patch.showLabels === false && labelsWereVisible) {
-      labelsWereVisible = false;
-      batch(() => {
-        for (const setter of labelSetters) setter.setVisible(false);
-      });
+    if (patch.showLabels === false) {
+      telemetryStore.hideLabels3D();
     }
   }
 
@@ -1630,13 +957,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
   async function setRenderBackend(backend: RenderBackend): Promise<void> {
     updateView({ renderBackend: backend });
     if (renderer) {
-      const resolved = await renderer.setRenderBackend(backend);
-      setActiveBackend(resolved);
-      bootMilestones.backend = resolved;
-      const gpuProbe = await detectSoftwareGpuFallback(renderer, resolved);
-      bootMilestones.deferredNoHwGpu = gpuProbe.deferredNoHwGpu;
-      bootMilestones.gpuAdapterInfo = gpuProbe.gpuAdapterInfo;
-      syncBootGlobal();
+      const resolved = await switchRendererBackend(renderer, backend);
       showToast(`渲染后端：${resolved.toUpperCase()}`);
     }
   }
@@ -1847,13 +1168,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       const { playbackRate: importedRate, renderBackend: importedBackend, ...restView } = imported.view;
       updateView({ ...restView, renderBackend: importedBackend });
       if (renderer && importedBackend !== prevBackend) {
-        const resolved = await renderer.setRenderBackend(importedBackend);
-        setActiveBackend(resolved);
-        bootMilestones.backend = resolved;
-        const gpuProbe = await detectSoftwareGpuFallback(renderer, resolved);
-        bootMilestones.deferredNoHwGpu = gpuProbe.deferredNoHwGpu;
-        bootMilestones.gpuAdapterInfo = gpuProbe.gpuAdapterInfo;
-        syncBootGlobal();
+        await switchRendererBackend(renderer, importedBackend);
       }
       await setPlaybackRate(importedRate);
     }
@@ -1883,6 +1198,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     let captured: HTMLCanvasElement | null = null;
     try {
       captured = await renderer.captureFrameCanvas();
+      const t = telemetryStore.telemetry;
       const result = await exportEngineeringPoster({
         source: captured,
         sourceWidth: captured.width,
@@ -1890,15 +1206,15 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
         config: getFullConfig(),
         staticFeatures: staticFeatures(),
         telemetry: {
-          simTime: simTime(),
-          speedKph: speedKph(),
-          rideHeightFrontMm: rideHeightFrontMm(),
-          rideHeightRearMm: rideHeightRearMm(),
-          downforceN: downforceN(),
-          dragN: dragN(),
-          normalLoads: [normalLoad[0](), normalLoad[1](), normalLoad[2](), normalLoad[3]()],
-          accelLongG: accelLongG(),
-          accelLatG: accelLatG(),
+          simTime: t.simTime(),
+          speedKph: t.speedKph(),
+          rideHeightFrontMm: t.rideHeightFrontMm(),
+          rideHeightRearMm: t.rideHeightRearMm(),
+          downforceN: t.downforceN(),
+          dragN: t.dragN(),
+          normalLoads: [t.normalLoad[0](), t.normalLoad[1](), t.normalLoad[2](), t.normalLoad[3]()],
+          accelLongG: t.accelLongG(),
+          accelLatG: t.accelLatG(),
         },
         triggerDownload,
       });
@@ -1918,27 +1234,12 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     }
   }
 
-  function getTelemetryTimingSummary(): TelemetryTimingSummary {
-    return {
-      count: telemetrySamplesMs.length,
-      medianMs: percentile(telemetrySamplesMs, 0.5),
-      p95Ms: percentile(telemetrySamplesMs, 0.95),
-      p99Ms: percentile(telemetrySamplesMs, 0.99),
-      maxMs: telemetrySamplesMs.length > 0 ? Math.max(...telemetrySamplesMs) : 0,
-    };
-  }
-
   async function dispose(): Promise<void> {
     if (disposed) return;
     disposed = true;
     stopLoop();
     if (toastTimer) clearTimeout(toastTimer);
-    cleanupPointerListeners?.();
-    cleanupPointerListeners = null;
-    viewportResizeObserver?.disconnect();
-    viewportResizeObserver = null;
-    renderer?.dispose();
-    renderer = null;
+    releaseViewportResources();
     oscilloscope.dispose();
     ensureOscListenersPromise = null;
     if (unlistenOscDetached) {
@@ -1960,17 +1261,6 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       await c.dispose().catch(() => undefined);
     }
   }
-
-  const telemetry: WorkbenchTelemetrySignals = {
-    simTime, frameSeq, fps, solverFlags, speedKph, accelLongG, accelLatG, yawRateDeg,
-    heaveMm, pitchDeg, rollDeg, rideHeightFrontMm, rideHeightRearMm, downforceN, dragN,
-    arbTwistFrontDeg, arbTwistRearDeg, arbTorqueFrontNm, arbTorqueRearNm,
-    normalLoad, springForce, damperForce, arbForce, bumpForce, remGapMm,
-    torsionTwistDeg, torsionTorqueNm, damperLenM, motionRatio, wheelSpeedKph,
-    tireFx, tireFy, tireFmax, tireUsage, tireStatusCode, brakeDiscTempC, roadUMm,
-    solverState, isBottomed, isLifted, isLocked, contactBranch, isFinite: isFiniteFlag,
-    isReplayFrame,
-  };
 
   const store = {
     // Layer state accessors
@@ -2003,16 +1293,12 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     toggleCarpetPlot: () => setCarpetPlotOpen((prev) => !prev),
     sweep,
     // Layout & responsive panels
-    viewportWidth, activeLeftTab, setActiveLeftTab,
-    leftPanelOpen, setLeftPanelOpen, toggleLeftPanel,
-    rightPanelOpen, setRightPanelOpen, toggleRightPanel,
-    mobileDrawerOpen, setMobileDrawerOpen, mobileDrawerSide, setMobileDrawerSide,
-    isMobileLayout, isExclusivePanelLayout, updateViewportWidth,
+    ...layout,
     // Notifications & diagnostics
     toastMessage, showToast, warnings, migrationIssues, persistenceError,
     // Hot 60 Hz signals & 3D floating labels
-    telemetry,
-    labels3D,
+    telemetry: telemetryStore.telemetry,
+    labels3D: telemetryStore.labels3D,
     // Lifecycle & boot
     bootWorker,
     mountViewport,
@@ -2029,13 +1315,13 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     exportSetupJson, importSetupJson, importSetupJsonFromNativeDialog, exportScreenshot,
     // Verification / diagnostics helpers
     pullLatestFrame,
-    syncTelemetryFromBuffers,
-    resetTelemetryTiming,
-    getLatestFrameBuffers,
+    syncTelemetryFromBuffers: telemetryStore.syncTelemetryFromBuffers,
+    resetTelemetryTiming: telemetryStore.resetTelemetryTiming,
+    getLatestFrameBuffers: telemetryStore.getLatestFrameBuffers,
     captureSnapshot: () => (client && client.isReady ? client.captureSnapshot() : Promise.resolve(null)),
     getFullConfig,
     getBootMilestones: () => ({ ...bootMilestones }),
-    getTelemetryTimingSummary,
+    getTelemetryTimingSummary: telemetryStore.getTelemetryTimingSummary,
     getRendererStats: () => lastRenderStats,
   };
 
