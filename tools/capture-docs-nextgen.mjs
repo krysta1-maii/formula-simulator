@@ -9,16 +9,14 @@
  * errors), and atomically publishes all 17 high-resolution preview images into
  * `docs/` (or `--output-dir <path>`).
  */
-import { spawn } from 'node:child_process';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { browserGate, sleep } from './browser-runner.mjs';
+import { launchCdpSession as openCdpSession } from './lib/cdp.mjs';
+import { browserGate } from './lib/chrome.mjs';
+import { startStaticServer as startLocalStaticServer } from './lib/static-server.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST_DIR = resolve(ROOT, 'apps/web/dist');
@@ -45,22 +43,6 @@ export const CAPTURE_TARGETS = Object.freeze([
 ]);
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-
-const MIME = new Map([
-  ['.html', 'text/html; charset=utf-8'],
-  ['.js', 'text/javascript; charset=utf-8'],
-  ['.mjs', 'text/javascript; charset=utf-8'],
-  ['.css', 'text/css; charset=utf-8'],
-  ['.wasm', 'application/wasm'],
-  ['.json', 'application/json; charset=utf-8'],
-  ['.webmanifest', 'application/manifest+json; charset=utf-8'],
-  ['.map', 'application/json; charset=utf-8'],
-  ['.glb', 'model/gltf-binary'],
-  ['.ktx2', 'image/ktx2'],
-  ['.bin', 'application/octet-stream'],
-  ['.svg', 'image/svg+xml'],
-  ['.png', 'image/png'],
-]);
 
 export function assertValidPng(filePath, minBytes = 12000) {
   const bytes = readFileSync(filePath);
@@ -128,293 +110,35 @@ export function publishCaptureRun(run, outputDirectory, expectedTargets = CAPTUR
 }
 
 async function startStaticServer(rootDir) {
-  const sockets = new Set();
-  const serverErrors = [];
-  const server = createServer(async (req, res) => {
-    const method = req.method || 'GET';
-    const rawUrl = req.url || '/';
-    const pathname = decodeURIComponent(rawUrl.split('?')[0] || '/');
-    if (method !== 'GET' && method !== 'HEAD') {
-      res.writeHead(405).end('Method Not Allowed');
-      return;
-    }
-    const relPath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-    const fullPath = resolve(rootDir, relPath);
-    if (fullPath !== rootDir && !fullPath.startsWith(rootDir + sep)) {
-      res.writeHead(403).end('Forbidden');
-      return;
-    }
-    try {
-      const st = await stat(fullPath);
-      if (!st.isFile()) {
-        serverErrors.push({ method, pathname, status: 404 });
-        res.writeHead(404).end('Not Found');
-        return;
-      }
-      const body = await readFile(fullPath);
-      const ext = extname(fullPath).toLowerCase();
-      res.writeHead(200, {
-        'Content-Type': MIME.get(ext) || 'application/octet-stream',
-        'Content-Length': body.length,
-        'Cache-Control': 'no-store',
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp',
-        'Cross-Origin-Resource-Policy': 'same-origin',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      res.end(method === 'HEAD' ? null : body);
-    } catch (error) {
-      const status = error?.code === 'ENOENT' ? 404 : 500;
-      serverErrors.push({ method, pathname, status });
-      res.writeHead(status, {
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp',
-        'Cross-Origin-Resource-Policy': 'same-origin',
-      }).end(status === 404 ? 'Not Found' : 'Server Error');
-    }
+  return startLocalStaticServer(rootDir, {
+    cacheControl: 'no-store',
+    allowMethods: ['GET', 'HEAD'],
   });
-  server.on('connection', (s) => {
-    sockets.add(s);
-    s.once('close', () => sockets.delete(s));
-  });
-  await new Promise((res, rej) => {
-    server.once('error', rej);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', rej);
-      res();
-    });
-  });
-  const addr = server.address();
-  return {
-    origin: `http://127.0.0.1:${addr.port}`,
-    serverErrors,
-    async close() {
-      await new Promise((res) => {
-        server.close(() => res());
-        for (const s of sockets) s.destroy();
-      });
-    },
-  };
-}
-
-async function readDevToolsPort(profile, getStderr) {
-  for (let i = 0; i < 120; i += 1) {
-    try {
-      const lines = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split('\n');
-      const port = Number(lines[0]);
-      if (Number.isInteger(port) && port > 0) return port;
-    } catch {
-      // wait
-    }
-    await sleep(100);
-  }
-  throw new Error(`Timed out waiting for Chrome DevToolsActivePort: ${getStderr().slice(-800)}`);
 }
 
 async function launchCdpSession(chromePath, origin, width, height) {
-  const profile = mkdtempSync(join(tmpdir(), 'fs-capture-nextgen-'));
-  const useHwGpu = process.env.FS_USE_HW_GPU === '1' || process.env.FS_USE_HW_GPU === 'true';
-  const gpuFlags = useHwGpu
-    ? ['--enable-unsafe-webgpu']
-    : [
-        '--enable-unsafe-webgpu',
-        '--use-angle=vulkan',
-        '--enable-features=Vulkan',
-        '--use-vulkan=swiftshader',
-        '--enable-unsafe-swiftshader',
-      ];
-
-  const child = spawn(chromePath, [
-    '--headless=new',
-    '--hide-scrollbars',
-    '--mute-audio',
-    '--remote-debugging-port=0',
-    '--user-data-dir=' + profile,
-    `--window-size=${width},${height}`,
-    '--force-device-scale-factor=1',
-    ...gpuFlags,
-    '--disable-dev-shm-usage',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-timer-throttling',
-    '--disable-renderer-backgrounding',
-    '--disable-backgrounding-occluded-windows',
-    'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
-
-  let stderrTail = '';
-  child.stderr.on('data', (chunk) => {
-    stderrTail = (stderrTail + chunk.toString()).slice(-16000);
+  const session = await openCdpSession({
+    chromePath,
+    profilePrefix: 'fs-capture-nextgen-',
+    width,
+    height,
+    gpuMode: 'webgpu-auto',
+    enablePage: true,
+    enableRuntime: true,
+    enableLog: false,
+    enableNetwork: true,
+    disableCache: false,
+    autoAttachWorkers: true,
+    runIfWaitingForDebugger: true,
+    emulateViewport: true,
+    emulateMobile: width < 600,
+    prefixWorkerConsoleErrors: true,
   });
 
-  let socket = null;
-  let socketClosed = false;
-  let closed = false;
-  const pending = new Map();
-
-  const rejectPending = (reason) => {
-    if (!pending.size) return;
-    const error = new Error(reason);
-    const entries = Array.from(pending.values());
-    pending.clear();
-    for (const req of entries) req.reject(error);
-  };
-
-  const cleanup = async () => {
-    if (closed) return;
-    closed = true;
-    socketClosed = true;
-    process.removeListener('SIGINT', onSigInt);
-    process.removeListener('SIGTERM', onSigTerm);
-    rejectPending('CDP session closed');
-    try {
-      if (socket) {
-        socket.onclose = null;
-        socket.onerror = null;
-        socket.close();
-      }
-    } catch { /* ignore */ }
-    try { child.kill('SIGKILL'); } catch { /* ignore */ }
-    await sleep(150);
-    try { rmSync(profile, { recursive: true, force: true }); } catch { /* ignore */ }
-  };
-  const onSigInt = () => { cleanup().finally(() => process.exit(130)); };
-  const onSigTerm = () => { cleanup().finally(() => process.exit(143)); };
-  process.once('SIGINT', onSigInt);
-  process.once('SIGTERM', onSigTerm);
-
-  child.once('exit', (code, signal) => {
-    if (!closed) {
-      socketClosed = true;
-      rejectPending(`Chrome exited unexpectedly (${signal || code})`);
-    }
-  });
+  const { send, close } = session;
+  const evaluate = (expression, timeoutMs = 60000) => session.evaluate(expression, timeoutMs);
 
   try {
-    const port = await readDevToolsPort(profile, () => stderrTail);
-    let target = null;
-    for (let i = 0; i < 100; i += 1) {
-      try {
-        const list = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
-        target = list.find((t) => t.type === 'page');
-        if (target?.webSocketDebuggerUrl) break;
-      } catch {
-        // retry
-      }
-      await sleep(100);
-    }
-    if (!target?.webSocketDebuggerUrl) throw new Error('Chrome page target unavailable');
-
-    socket = await new Promise((res, rej) => {
-      const ws = new WebSocket(target.webSocketDebuggerUrl);
-      ws.onopen = () => res(ws);
-      ws.onerror = () => rej(new Error('CDP websocket connection failed'));
-    });
-
-    socket.onclose = (event) => {
-      socketClosed = true;
-      const code = event && typeof event.code === 'number' ? event.code : 'unknown';
-      rejectPending(`CDP websocket closed (code ${code})`);
-    };
-    socket.onerror = () => {
-      socketClosed = true;
-      rejectPending('CDP websocket error');
-    };
-
-    let nextId = 0;
-    const errors = {
-      page: [],
-      console: [],
-      worker: [],
-      network: [],
-      http: [],
-    };
-
-    const send = (method, params = {}, sessionId = undefined) => new Promise((res, rej) => {
-      if (closed || socketClosed || !socket || socket.readyState !== WebSocket.OPEN) {
-        rej(new Error('CDP socket closed'));
-        return;
-      }
-      const id = ++nextId;
-      pending.set(id, { resolve: res, reject: rej });
-      const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-      try {
-        socket.send(JSON.stringify(payload));
-      } catch (error) {
-        pending.delete(id);
-        rej(new Error(`CDP websocket send failed: ${error?.message || error}`));
-      }
-    });
-
-    socket.onmessage = (event) => {
-      const msg = JSON.parse(String(event.data));
-      if (msg.id) {
-        const req = pending.get(msg.id);
-        if (req) {
-          pending.delete(msg.id);
-          if (msg.error) req.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-          else req.resolve(msg.result);
-        }
-        return;
-      }
-      if (msg.method === 'Target.attachedToTarget') {
-        const sid = msg.params?.sessionId;
-        if (sid) {
-          void send('Runtime.enable', {}, sid).catch(() => {});
-          void send('Runtime.runIfWaitingForDebugger', {}, sid).catch(() => {});
-        }
-        return;
-      }
-      if (msg.method === 'Runtime.exceptionThrown') {
-        const details = msg.params?.exceptionDetails;
-        const text = details?.exception?.description || details?.text || 'Runtime exception';
-        if (msg.sessionId) errors.worker.push(text);
-        else errors.page.push(text);
-      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
-        const text = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-        if (msg.sessionId) errors.worker.push(`console.error: ${text}`);
-        else errors.console.push(text);
-      } else if (msg.method === 'Network.loadingFailed' && !msg.params?.canceled) {
-        errors.network.push(`${msg.params?.type || 'req'}: ${msg.params?.errorText || 'failed'}`);
-      } else if (msg.method === 'Network.responseReceived' && (msg.params?.response?.status ?? 0) >= 400) {
-        errors.http.push(`${msg.params.response.status} ${msg.params.response.url}`);
-      }
-    };
-
-    const evaluate = async (expression, timeoutMs = 60000) => {
-      let timer = null;
-      const race = Promise.race([
-        send('Runtime.evaluate', {
-          expression,
-          awaitPromise: true,
-          returnByValue: true,
-        }),
-        new Promise((_, rej) => {
-          timer = setTimeout(() => rej(new Error(`Runtime.evaluate timed out (${timeoutMs} ms)`)), timeoutMs);
-        }),
-      ]);
-      try {
-        const res = await race;
-        if (res.exceptionDetails) {
-          throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Eval error');
-        }
-        return res.result?.value;
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-    };
-
-    await send('Page.enable');
-    await send('Runtime.enable');
-    await send('Network.enable');
-    await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
-    await send('Emulation.setDeviceMetricsOverride', {
-      width,
-      height,
-      deviceScaleFactor: 1,
-      mobile: width < 600,
-    });
-
     await send('Page.navigate', { url: `${origin}/` });
 
     // Wait for SolidJS + PhysicsWorker + WebGPU/WebGL2 appReady milestone.
@@ -464,6 +188,13 @@ async function launchCdpSession(chromePath, origin, width, height) {
     };
 
     const assertZeroErrors = (label) => {
+      const errors = {
+        page: session.pageErrors,
+        console: session.consoleErrors,
+        worker: session.workerErrors,
+        network: session.networkErrors,
+        http: session.httpErrors,
+      };
       const total =
         errors.page.length +
         errors.console.length +
@@ -481,10 +212,10 @@ async function launchCdpSession(chromePath, origin, width, height) {
       evaluate,
       captureScreenshot,
       assertZeroErrors,
-      close: cleanup,
+      close,
     };
   } catch (err) {
-    await cleanup();
+    await close();
     throw err;
   }
 }

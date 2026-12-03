@@ -30,6 +30,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { summarizeTimings, writeJsonReport } from './lib/gate-report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..');
@@ -140,28 +141,6 @@ function toRepoDisplayPath(absPath) {
     return rel.split(sep).join('/');
   }
   return absPath;
-}
-
-function nearestRankPercentile(values, p) {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const rank = Math.ceil(sorted.length * p) - 1;
-  return sorted[Math.min(sorted.length - 1, Math.max(0, rank))];
-}
-
-function summarizeTimings(values) {
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  const median = sorted.length % 2 === 1
-    ? sorted[mid]
-    : (sorted[mid - 1] + sorted[mid]) / 2;
-  return {
-    count: sorted.length,
-    minMs: Number(sorted[0].toFixed(2)),
-    medianMs: Number(median.toFixed(2)),
-    p95Ms: Number(nearestRankPercentile(sorted, 0.95).toFixed(2)),
-    maxMs: Number(sorted[sorted.length - 1].toFixed(2)),
-  };
 }
 
 function assertStaticConfig() {
@@ -724,8 +703,7 @@ async function main() {
     },
   };
 
-  mkdirSync(dirname(args.reportPath), { recursive: true });
-  writeFileSync(args.reportPath, JSON.stringify(finalReport, null, 2));
+  await writeJsonReport(args.reportPath, finalReport);
   console.log(
     `[verify-r5-desktop] ALL R5-1 DESKTOP GATES PASSED (${ttiGateStatus})! Report written to ${args.reportPath}`,
   );
