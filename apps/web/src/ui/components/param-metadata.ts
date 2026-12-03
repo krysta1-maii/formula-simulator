@@ -489,14 +489,12 @@ export interface ViewToggleMeta {
 
 export interface ViewToggleSectionMeta {
   readonly title: string;
-  readonly hint: string;
   readonly items: readonly ViewToggleMeta[];
 }
 
 export const VIEW_TOGGLE_SECTIONS: readonly ViewToggleSectionMeta[] = Object.freeze<readonly ViewToggleSectionMeta[]>([
   Object.freeze<ViewToggleSectionMeta>({
     title: '次世代物理同源 3D 特效',
-    hint: '05 · FX (R3-4)',
     items: Object.freeze<readonly ViewToggleMeta[]>([
       { id: 'showBrakeGlow', title: '制动盘热辐射', desc: '热模型驱动暗红→亮橙黑体自发光' },
       { id: 'showSparks', title: '底板擦地火花', desc: 'bumpStopForce > 0 触发钛合金滑块火花' },
@@ -506,7 +504,6 @@ export const VIEW_TOGGLE_SECTIONS: readonly ViewToggleSectionMeta[] = Object.fre
   }),
   Object.freeze<ViewToggleSectionMeta>({
     title: '工程矢量与剖视叠加层',
-    hint: '05 · OVERLAY',
     items: Object.freeze<readonly ViewToggleMeta[]>([
       { id: 'xray', title: '车身 X-Ray 透视剖视', desc: '透明车壳，检查摇臂、扭杆、减震筒与 ARB' },
       { id: 'showLoads', title: '轮载法向矢量', desc: '显示四角法向力箭头' },

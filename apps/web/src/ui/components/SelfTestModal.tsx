@@ -38,7 +38,6 @@ export function SelfTestModal(props: SelfTestModalProps) {
         <div ref={cardRef} class="modal-card">
           <div class="modal-head">
             <div>
-              <div class="modal-kicker">PHYSICS SELF-TEST SUITE · 14 STATIC + 16 DYNAMIC</div>
               <h2 id="selfTestModalTitle">FS-01 动力学模型 30 项自检</h2>
             </div>
             <div style={{ display: 'flex', gap: '6px', 'align-items': 'center' }}>

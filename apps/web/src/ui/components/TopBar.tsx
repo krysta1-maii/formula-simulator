@@ -76,7 +76,6 @@ export function TopBar(props: TopBarProps) {
             </svg>
           </div>
           <div class="brand-text">
-            <div class="brand-kicker">FORMULA SIMULATOR · 5-LAYER RIG</div>
             <h1>
               FS-01 <span>动态实验台</span>
             </h1>

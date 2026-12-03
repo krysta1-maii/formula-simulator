@@ -229,7 +229,6 @@ export function LeftPanel(props: LeftPanelProps) {
     >
       <div class="panel-head">
         <div>
-          <div class="panel-kicker">5-LAYER RIG · SETUP / INPUT / VIEW</div>
           <h2>实验台配置</h2>
         </div>
         <button
@@ -287,7 +286,6 @@ export function LeftPanel(props: LeftPanelProps) {
           <section class="panel-section">
             <div class="section-head">
               <h3>轮胎、制动与气动平衡</h3>
-              <span class="section-hint">02 · AERO &amp; TIRE</span>
             </div>
 
             <div class="compound-row" role="group" aria-label="轮胎配方">
@@ -318,7 +316,6 @@ export function LeftPanel(props: LeftPanelProps) {
           <section class="panel-section">
             <div class="section-head">
               <h3>悬架刚度、阻尼与车高</h3>
-              <span class="section-hint">02 · SUSPENSION</span>
             </div>
 
             <div class="split-2">
@@ -346,7 +343,6 @@ export function LeftPanel(props: LeftPanelProps) {
           <section class="panel-section">
             <div class="section-head">
               <h3>质量、载油与质心分配</h3>
-              <span class="section-hint">02 · MASS &amp; CG</span>
             </div>
 
             <div class="split-2">
@@ -365,7 +361,6 @@ export function LeftPanel(props: LeftPanelProps) {
           <section class="panel-section">
             <div class="section-head">
               <h3>底盘原型与几何规格</h3>
-              <span class="section-hint">01 · SPEC</span>
             </div>
 
             {renderChipRow(
@@ -413,7 +408,6 @@ export function LeftPanel(props: LeftPanelProps) {
           <section class="panel-section">
             <div class="section-head">
               <h3>场地、工况与实时激励</h3>
-              <span class="section-hint">04 · INPUT</span>
             </div>
 
             {renderChipRow(
@@ -463,14 +457,12 @@ export function LeftPanel(props: LeftPanelProps) {
 
             <div class="group-caption">
               <span>七柱台架激励</span>
-              <span class="section-hint">RIG · INPUT</span>
             </div>
             {renderExcitationGrid(RIG_EXCITATIONS, 'exc-grid', 'btn btn-exc', 'excitation', '七柱台路面激励')}
             {renderExcitationGrid(IMPULSES, 'sim-grid sim-grid-3', 'btn btn-ghost', 'impulse')}
 
             <div class="group-caption">
               <span>试验场机动与高速气动实验</span>
-              <span class="section-hint">TRACK · MANEUVER</span>
             </div>
             {renderExcitationGrid(MANEUVERS, 'maneuver-grid', 'btn btn-maneuver', 'maneuver', '开环极限机动')}
             {renderExcitationGrid(AERO_EXPERIMENTS, 'aero-maneuver-grid', 'btn btn-aero', 'maneuver', '高速气动复合实验')}
@@ -505,7 +497,6 @@ export function LeftPanel(props: LeftPanelProps) {
           <section class="panel-section">
             <div class="section-head">
               <h3>车速配平与路面坡度</h3>
-              <span class="section-hint">03 · CONDITION</span>
             </div>
 
             <BoundParamSlider
@@ -569,7 +560,6 @@ export function LeftPanel(props: LeftPanelProps) {
           <section class="panel-section">
             <div class="section-head">
               <h3>画质预设与渲染后端</h3>
-              <span class="section-hint">05 · RENDER</span>
             </div>
 
             {renderChipRow(
@@ -605,7 +595,6 @@ export function LeftPanel(props: LeftPanelProps) {
               <section class="panel-section">
                 <div class="section-head">
                   <h3>{section.title}</h3>
-                  <span class="section-hint">{section.hint}</span>
                 </div>
 
                 <For each={section.items}>

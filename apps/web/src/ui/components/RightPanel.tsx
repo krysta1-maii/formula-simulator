@@ -150,7 +150,6 @@ export function RightPanel(props: RightPanelProps) {
     >
       <div class="panel-head">
         <div>
-          <div class="panel-kicker">TELEMETRY · 60 HZ FINE-GRAINED</div>
           <h2>实验遥测</h2>
         </div>
         <div class="panel-head-right">

@@ -228,18 +228,6 @@
   min-width: 0;
 }
 
-.brand-kicker {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: var(--fs-11);
-  letter-spacing: 0.1em;
-  line-height: 1.1;
-  white-space: nowrap;
-}
-
 .brand h1 {
   margin: 0;
   font-size: var(--fs-15);

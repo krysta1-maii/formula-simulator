@@ -219,7 +219,6 @@ export function KinematicsChart(props: KinematicsChartProps) {
     >
       <summary>
         <span>±30 mm 悬架运动学曲线</span>
-        <span class="section-hint">KINEMATICS</span>
       </summary>
       <div class="preset-row" style={{ 'margin-top': '6px', 'margin-bottom': '4px' }} role="group" aria-label="运动学曲线通道">
         {(['motionRatio', 'camberDeltaDeg', 'bumpSteerDeg'] as const).map((key) => (

@@ -109,7 +109,6 @@ function SweepModalInner(props: SweepModalProps) {
       <div ref={modalCardRef} class="modal-card sweep-modal-card" onKeyDown={handleModalKeyDown}>
         <div class="modal-head sweep-modal-head">
           <div>
-            <div class="modal-kicker">R4-3 · DUAL-PARAMETER SETUP CARPET PLOT · 17 AXES</div>
             <h2 id="sweepModalTitle">双参数调校响应曲面（Setup Carpet Plot）</h2>
           </div>
           <div class="sweep-head-actions">

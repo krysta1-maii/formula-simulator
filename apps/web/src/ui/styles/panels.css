@@ -50,15 +50,8 @@
   background: var(--surface-2);
 }
 
-.panel-kicker {
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: var(--fs-11);
-  letter-spacing: 0.1em;
-}
-
 .panel-head h2 {
-  margin: var(--sp-1) 0 0;
+  margin: 0;
   font-size: var(--fs-15);
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -196,13 +189,6 @@
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--text);
-}
-
-.section-hint {
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: var(--fs-11);
-  letter-spacing: 0.08em;
 }
 
 .group-caption {
