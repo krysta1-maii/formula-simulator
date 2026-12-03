@@ -4,7 +4,7 @@
 
 ![FS-01 次世代工作台总览](docs/01-overview.png)
 
-跨语言二进制契约与定量门禁见 [下一代跨语言施工契约 v5（`v5.4`）](docs/plan/contracts.v5-nextgen.md)，总体架构重构主册见 [次世代技术路线重构计划](docs/plan/rust-webgpu-refactor-plan.md)，最新阶段验收与切换总结见 [R5 桌面端、PWA 与 `v0.8.0` 架构切换收口报告](docs/plan/r5-desktop-cutover-stage-report.md)；总体设计与 `0.9.0+`（原 P4）扩展口冻结见 [DESIGN.md](DESIGN.md) 第 20–23 节，全仓文档索引见 [docs/README.md](docs/README.md)。历史单文件实现归档于只读目录 `archive/v0.8.0-legacy/`，永久物理真值基线锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`。
+跨语言二进制契约与定量门禁见 [下一代跨语言施工契约 v5（`v5.4`）](docs/plan/contracts.v5-nextgen.md)，总体架构重构主册见 [次世代技术路线重构计划](docs/plan/rust-webgpu-refactor-plan.md)，最新阶段验收与切换总结见 [R5 桌面端、PWA 与 `v0.8.0` 架构切换收口报告](docs/plan/r5-desktop-cutover-stage-report.md)；总体设计与 `0.9.0+`（原 P4）扩展口冻结见 [DESIGN.md](DESIGN.md) 第 20–23 节，全仓文档索引见 [docs/README.md](docs/README.md)。历史单文件实现已移出主工作树并封存于只读 Git 标签 `archive/v0.8.0-legacy`（可通过 `git checkout archive/v0.8.0-legacy`、`git show archive/v0.8.0-legacy:archive/v0.8.0-legacy/README.md` 或 `git archive archive/v0.8.0-legacy -- archive/v0.8.0-legacy | tar -x` 检出与查阅），永久物理真值基线锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`。
 
 ---
 
@@ -224,11 +224,12 @@ formula-simulator/
 ├── apps/
 │   ├── web/                          # SolidJS 五层实验台工作台、Physics/Sweep Workers、PWA 离线缓存
 │   └── desktop/                      # Tauri v2 混合桌面宿主（独立 Cargo workspace、原生扫掠/文件/副屏桥）
-├── archive/v0.8.0-legacy/            # 已退役旧单文件构建链与源码（只读历史归档）
 ├── tools/                            # 原生 CDP 自动化门禁（9 项次世代脚本：browser-runner/test-wasm-browser/verify-r3..r5/capture-docs-nextgen）
 ├── .github/workflows/                # Node 24.22.1 Web/Rust CI 与 Linux/macOS/Windows 三端 Tauri 构建矩阵
 └── docs/                             # 文档索引、v5.4 契约、R1–R5 阶段报告、审查记录与 17 张次世代预览图
 ```
+
+> 已退役旧单文件构建链与源码不再常驻主工作树，现以只读 Git 标签 `archive/v0.8.0-legacy` 封存；如需查阅或导出，可执行 `git show archive/v0.8.0-legacy:archive/v0.8.0-legacy/README.md`、`git checkout archive/v0.8.0-legacy` 或 `git archive archive/v0.8.0-legacy -- archive/v0.8.0-legacy | tar -x`。
 
 ---
 

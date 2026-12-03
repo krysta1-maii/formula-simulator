@@ -3,7 +3,7 @@
 - 文档版本：v0.8.0（次世代工程架构重构收口：Rust/WASM 双目标物理核 + Three.js r180 WebGPU/TSL + 确定性离线资产 + SolidJS 工作台 + GPU 示波器与双参数热力图 + PWA + Tauri v2 桌面端）
 - 文档日期：2026-12-02
 - 项目性质：个人兴趣向 F1 车辆动力学交互实验台项目
-- 设计状态：**`v0.8.0` 次世代全栈架构重构（`R0`–`R5`）已全量闭环并完成正式切换**（版本号维持 `v0.8.0`，不升 `v1.0.0`；旧版单文件实现归档于只读目录 `archive/v0.8.0-legacy/`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，**第 22 节同步 `v0.8.0` 次世代最终落地架构（含 Rust WASM `zlib` 离线资产管线、`tauri-hybrid` 混合桌面双引擎与 PWA 延迟离线缓存），第 23 节正式冻结后续 `0.9.0+`（原 P4）扩展口与向后兼容边界**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md)（`v5.4`）为唯一权威来源。
+- 设计状态：**`v0.8.0` 次世代全栈架构重构（`R0`–`R5`）已全量闭环并完成正式切换**（版本号维持 `v0.8.0`，不升 `v1.0.0`；旧版单文件实现已移出主工作树并封存于只读 Git 标签 `archive/v0.8.0-legacy`（可经 `git checkout archive/v0.8.0-legacy` 或 `git show archive/v0.8.0-legacy:archive/v0.8.0-legacy/README.md` 检出与查阅），永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，**第 22 节同步 `v0.8.0` 次世代最终落地架构（含 Rust WASM `zlib` 离线资产管线、`tauri-hybrid` 混合桌面双引擎与 PWA 延迟离线缓存），第 23 节正式冻结后续 `0.9.0+`（原 P4）扩展口与向后兼容边界**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md)（`v5.4`）为唯一权威来源。
 
 ## 1. 项目定位
 
@@ -787,7 +787,7 @@ npm run docs:capture
 ### 22.1 计算核心与零序列化跨语言协议（`crates/*` + `packages/protocol`）
 
 - **Rust 双目标确定性物理核**：`crates/fs01-math`（V8 兼容确定性 `f64` 标量数学与小规模线性求解器）→ `crates/fs01-physics`（五层配置 `RigConfigV3`、2026 硬点 3×3 解析雅可比反解、载荷敏感轮胎、驱动制动、CoP 气动、6-DOF 积分、同伦阻尼牛顿配平、`6,000` 帧回放检查点、30 项物理自检、制动盘展示热模型与 `rayon` 多核双参数扫掠）→ `crates/fs01-wasm`（`wasm32-unknown-unknown`，单包确定性 `gzip -9 <= 148 KiB`，热路径预分配零 `memory.grow`）。
-- **永久真值护栏**：`crates/fs01-parity-cli` 直接读取仓库只读黄金真值包 `crates/fs01-parity-cli/golden/v0.8.0/` 执行六组全量差分对拍（静力、机构、动态、轮胎、气动/配平与 6 s 轨迹，`3,404,178` 项比较 `0` 分歧），取代已归档至 `archive/v0.8.0-legacy/` 的旧单页 JS 脚本链。
+- **永久真值护栏**：`crates/fs01-parity-cli` 直接读取仓库只读黄金真值包 `crates/fs01-parity-cli/golden/v0.8.0/` 执行六组全量差分对拍（静力、机构、动态、轮胎、气动/配平与 6 s 轨迹，`3,404,178` 项比较 `0` 分歧），取代已封存于只读 Git 标签 `archive/v0.8.0-legacy`（原归档路径 `archive/v0.8.0-legacy/`）的旧单页 JS 脚本链。
 - **零序列化帧传输与双模自适应（`packages/protocol`）**：实时物理以固定布局 `FramePair`（核心 `FrameTransportBuffer` `144 × f64 = 1,152 B` + 扩展 `FrameExtensionBuffer` `30 × f64 = 240 B`，共 `1,392 B`）传输；跨源隔离环境（`crossOriginIsolated === true`）启用 `SharedArrayBuffer` 无锁三重缓冲（带代数复查的 SPSC `claim/release`），非隔离静态宿主或未提供跨源隔离头的桌面 WebView 自动回退预分配双缓冲 `Transferable` 乒乓移交，上层渲染与 UI 无感切换。大载荷二进制消息（`openReplay`/`exportReplay`/`readReplaySeries`/`sweepRegisterResult`）强制走 `Transferable` 并绕过 128 条常规命令幂等缓存。
 
 ### 22.2 离线资产管线与确定性 Rust WASM `zlib`（`packages/asset-pipeline`）

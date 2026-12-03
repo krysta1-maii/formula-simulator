@@ -6,7 +6,7 @@
   - 入口与总览见根目录 [`README.md`](../README.md) 与 [`DESIGN.md`](../DESIGN.md)（特别是第 20–23 节，含次世代最终落地架构与 `0.9.0+` 扩展口冻结）；
   - 跨语言二进制布局、协议与定量门禁以 **[`下一代跨语言施工契约 v5`（现行 `v5.4`）](plan/contracts.v5-nextgen.md)** 为唯一权威来源；
   - 全部阶段 `R0`、`R1`（含 `R1.1`）、`R2`（含 `R2.1`）、`R3`（含 `R3.1`）、`R4`（含 `R4.1`）与 **`R5`（`R5-0`～`R5-3`）** 已全量闭环，最终验收与切换收口详见 **[`R5 桌面端、PWA 与 v0.8.0 架构切换阶段报告`](plan/r5-desktop-cutover-stage-report.md)**；
-  - 旧版单文件实现已只读归档于 `archive/v0.8.0-legacy/`，永久物理真值基线锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`（由 `fs01-parity-cli` 长期回归守护）。
+  - 旧版单文件实现已移出主工作树并封存于只读 Git 标签 `archive/v0.8.0-legacy`（可通过 `git checkout archive/v0.8.0-legacy`、`git show archive/v0.8.0-legacy:archive/v0.8.0-legacy/README.md` 或 `git archive archive/v0.8.0-legacy -- archive/v0.8.0-legacy | tar -x` 检出与查阅），永久物理真值基线锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`（由 `fs01-parity-cli` 长期回归守护）。
 - **后续演进主线（`0.9.0+`，承接原 P4 高阶物理选装与专业工具链扩展）**：冻结扩展口与向后兼容边界见 [`DESIGN.md` 第 23 节](../DESIGN.md) 与 [`FS-01 动态实验台演进与分阶段施工计划`](plan/f1-test-rig-plan.md)。
 - **历史归档材料**：保留早期单文件基线（`0.2.0`、`0.3.0`、`0.4.0`、`0.5.0`–`0.7.0`）当时的审查、计划、契约与测试计数，只读归档，不作为 `v0.8.0` 次世代及 `0.9.0+` 施工契约。
 
