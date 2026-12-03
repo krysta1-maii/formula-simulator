@@ -9,6 +9,12 @@ import type {
   Venue,
 } from '@fs01/protocol';
 import type { LeftPanelTab, WorkbenchStore } from '../stores/workbench';
+import {
+  resolveRegimeSwitchPatch,
+  resolveSpeedInputPatch,
+  resolveTargetLatGInputPatch,
+  resolveVenueSwitchPatch,
+} from '../domain/rules';
 import { isTauriDesktop } from '../desktop';
 import { ParamSlider } from './ParamSlider';
 import { PARAM_DEFAULTS, formatSigned } from './format';
@@ -107,24 +113,11 @@ export function LeftPanel(props: LeftPanelProps) {
   };
 
   const handleVenue = (venue: Venue) => {
-    if (venue === 'rig') {
-      void s.updateCondition({ venue: 'rig', regime: 'static', speedKph: 0, speedHold: false });
-    } else {
-      void s.updateCondition({ venue: 'provingGround', slope: 0, bank: 0 });
-    }
+    void s.updateCondition(resolveVenueSwitchPatch(venue));
   };
 
   const handleRegime = (regime: Regime) => {
-    if (regime === 'cruise') {
-      const spd = s.condition().speedKph < 20 ? 240 : s.condition().speedKph;
-      void s.updateCondition({ venue: 'provingGround', regime: 'cruise', speedKph: spd, targetLatG: 0 });
-    } else if (regime === 'corner') {
-      const spd = s.condition().speedKph < 40 ? 180 : s.condition().speedKph;
-      const lat = Math.abs(s.condition().targetLatG) < 0.2 ? 1.6 : s.condition().targetLatG;
-      void s.updateCondition({ venue: 'provingGround', regime: 'corner', speedKph: spd, targetLatG: lat });
-    } else {
-      void s.updateCondition({ regime: 'static', speedKph: 0, targetLatG: 0, speedHold: false });
-    }
+    void s.updateCondition(resolveRegimeSwitchPatch(regime, s.condition()));
   };
 
   const activeExcitationKind = () => s.input().excitation?.kind ?? null;
@@ -917,15 +910,7 @@ export function LeftPanel(props: LeftPanelProps) {
                 </label>
               }
               onInput={(v) => {
-                const nextRegime: Regime =
-                  v > 0 ? (s.condition().regime === 'corner' ? 'corner' : 'cruise') : 'static';
-                const nextVenue: Venue = v > 0 ? 'provingGround' : s.condition().venue;
-                void s.updateCondition({
-                  speedKph: v,
-                  regime: nextRegime,
-                  venue: nextVenue,
-                  ...(v <= 0 ? { speedHold: false } : {}),
-                });
+                void s.updateCondition(resolveSpeedInputPatch(v, s.condition()));
               }}
               onReset={() => handleResetNotice('巡航车速')}
             />
@@ -941,14 +926,7 @@ export function LeftPanel(props: LeftPanelProps) {
               step={0.1}
               format={(v) => `${Math.abs(v) < 0.05 ? '0.0' : formatSigned(v, 1)} G`}
               onInput={(v) => {
-                const active = Math.abs(v) > 0.05;
-                const nextSpeed = active && s.condition().speedKph < 40 ? 180 : s.condition().speedKph;
-                void s.updateCondition({
-                  targetLatG: v,
-                  speedKph: nextSpeed,
-                  regime: active ? 'corner' : nextSpeed > 0 ? 'cruise' : 'static',
-                  venue: active ? 'provingGround' : s.condition().venue,
-                });
+                void s.updateCondition(resolveTargetLatGInputPatch(v, s.condition()));
               }}
               onReset={() => handleResetNotice('目标侧向 G')}
             />

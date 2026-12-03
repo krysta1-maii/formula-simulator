@@ -11,6 +11,7 @@ import {
   type SweepGridPreset,
   type SweepManeuverPresetId,
 } from '../sweep/catalog';
+import { needsSweepForwardSpeedWarning } from '../domain/rules';
 import type { WorkbenchStore } from '../stores/workbench';
 
 export interface SweepModalProps {
@@ -93,11 +94,8 @@ function SweepModalInner(props: SweepModalProps) {
 
   const activeMetricMeta = () => sw.metrics.find((m) => m.id === sw.metricId()) ?? sw.metrics[0]!;
   const activeManeuverMeta = () => SWEEP_MANEUVER_BY_ID[sw.maneuverId()];
-  const needsForwardSpeedWarning = () => {
-    if (!activeManeuverMeta()?.requiresForwardSpeed) return false;
-    const cond = s.condition();
-    return cond.venue === 'rig' || cond.speedKph < 10;
-  };
+  const needsForwardSpeedWarning = () =>
+    needsSweepForwardSpeedWarning(activeManeuverMeta(), s.condition());
   const isRunning = () => sw.status() === 'running';
 
   const progressPct = () => {

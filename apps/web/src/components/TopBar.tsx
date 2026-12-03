@@ -1,6 +1,13 @@
 import { For, Show } from 'solid-js';
 import type { CameraPresetName } from '@fs01/renderer';
 import type { WorkbenchStore } from '../stores/workbench';
+import {
+  computeTotalNormalLoad,
+  cyclePlaybackRate,
+  formatFrontAxleSharePct,
+  isPlaybackRateActive,
+  stepPlaybackRate,
+} from '../domain/rules';
 import { formatLoad } from './format';
 import { isTauriDesktop } from '../desktop';
 
@@ -33,29 +40,17 @@ export function TopBar(props: TopBarProps) {
     s.isMobileLayout() ? s.mobileDrawerOpen() && s.mobileDrawerSide() === 'right' : s.rightPanelOpen();
 
   const totalNormalN = () =>
-    t.normalLoad[0]() + t.normalLoad[1]() + t.normalLoad[2]() + t.normalLoad[3]();
+    computeTotalNormalLoad(t.normalLoad[0](), t.normalLoad[1](), t.normalLoad[2](), t.normalLoad[3]());
 
-  const frontSharePct = () => {
-    const total = totalNormalN();
-    if (total <= 1e-6) return '—';
-    return `${(((t.normalLoad[0]() + t.normalLoad[1]()) / total) * 100).toFixed(1)}%`;
-  };
+  const frontSharePct = () =>
+    formatFrontAxleSharePct(t.normalLoad[0](), t.normalLoad[1](), t.normalLoad[2](), t.normalLoad[3]());
 
   const stepRate = (dir: -1 | 1) => {
-    const rates = s.playbackRates;
-    const cur = s.playbackRate();
-    let idx = rates.findIndex((r) => Math.abs(r - cur) < 1e-3);
-    if (idx < 0) idx = rates.indexOf(1);
-    const nextIdx = Math.max(0, Math.min(rates.length - 1, idx + dir));
-    void s.setPlaybackRate(rates[nextIdx]!);
+    void s.setPlaybackRate(stepPlaybackRate(s.playbackRates, s.playbackRate(), dir));
   };
 
   const cycleRate = () => {
-    const rates = s.playbackRates;
-    const cur = s.playbackRate();
-    const idx = rates.findIndex((r) => Math.abs(r - cur) < 1e-3);
-    const nextIdx = idx < 0 ? 0 : (idx + 1) % rates.length;
-    void s.setPlaybackRate(rates[nextIdx]!);
+    void s.setPlaybackRate(cyclePlaybackRate(s.playbackRates, s.playbackRate()));
   };
 
   const selectCutaway = (preset: CameraPresetName) => {
@@ -143,12 +138,12 @@ export function TopBar(props: TopBarProps) {
                   <button
                     type="button"
                     class={
-                      Math.abs(s.playbackRate() - rate) < 1e-3
+                      isPlaybackRateActive(s.playbackRate(), rate)
                         ? 'tr-rate-btn is-active'
                         : 'tr-rate-btn'
                     }
                     data-playback-rate={rate}
-                    aria-pressed={Math.abs(s.playbackRate() - rate) < 1e-3}
+                    aria-pressed={isPlaybackRateActive(s.playbackRate(), rate)}
                     onClick={() => void s.setPlaybackRate(rate)}
                   >
                     {rate}×

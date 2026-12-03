@@ -1,5 +1,11 @@
 import { Show } from 'solid-js';
 import type { WorkbenchStore } from '../stores/workbench';
+import {
+  computeFrontAxleShareOrFallback,
+  computeLeftSideShareOrFallback,
+  computeTotalNormalLoad,
+  summarizeBalanceVerdict,
+} from '../domain/rules';
 import { KinematicsChart } from './KinematicsChart';
 import { clamp, formatInt, formatLoad, formatSigned, formatSignedLoad, tireStatusText } from './format';
 
@@ -24,35 +30,30 @@ export function RightPanel(props: RightPanelProps) {
   const sf = () => s.staticFeatures();
   const levelLoadAt = (idx: 0 | 1 | 2 | 3) => sf()?.levelLoads?.[idx] ?? 0;
 
-  const balanceSummary = () => {
-    const f = sf();
-    if (!f) return { text: '等待内核…', oversteer: false };
-    const delta = f.frontRollStiffnessPct - f.frontWeightPct;
-    const aeroDelta = f.aeroBalancePct - f.frontWeightPct;
-    const mech = delta > 2.5 ? '机械推头' : delta < -1.5 ? '机械甩尾' : '机械中性';
-    const aero = aeroDelta > 1.5 ? '气动前偏' : aeroDelta < -1.5 ? '气动后稳' : '气动中性';
-    return {
-      text: `${mech} ${formatSigned(delta, 1)}% · ${aero} ${formatSigned(aeroDelta, 1)}%`,
-      oversteer: delta < -1.5,
-    };
-  };
+  const balanceSummary = () => summarizeBalanceVerdict(sf(), formatSigned);
 
   // Hot 60 Hz zero-alloc helpers
   const maxCornerLoad = () =>
     Math.max(t.normalLoad[0](), t.normalLoad[1](), t.normalLoad[2](), t.normalLoad[3](), 1);
 
   const sumLoads = () =>
-    t.normalLoad[0]() + t.normalLoad[1]() + t.normalLoad[2]() + t.normalLoad[3]();
+    computeTotalNormalLoad(t.normalLoad[0](), t.normalLoad[1](), t.normalLoad[2](), t.normalLoad[3]());
 
-  const frontShare = () => {
-    const total = sumLoads();
-    return total > 1e-6 ? clamp((t.normalLoad[0]() + t.normalLoad[1]()) / total, 0, 1) : 0.5;
-  };
+  const frontShare = () =>
+    computeFrontAxleShareOrFallback(
+      t.normalLoad[0](),
+      t.normalLoad[1](),
+      t.normalLoad[2](),
+      t.normalLoad[3](),
+    );
 
-  const leftShare = () => {
-    const total = sumLoads();
-    return total > 1e-6 ? clamp((t.normalLoad[0]() + t.normalLoad[2]()) / total, 0, 1) : 0.5;
-  };
+  const leftShare = () =>
+    computeLeftSideShareOrFallback(
+      t.normalLoad[0](),
+      t.normalLoad[1](),
+      t.normalLoad[2](),
+      t.normalLoad[3](),
+    );
 
   const renderCornerCard = (idx: 0 | 1 | 2 | 3) => {
     const code = CORNER_NAMES[idx];
