@@ -1,36 +1,106 @@
 :root {
-  --bg: #06090d;
-  --bg-deep: #040609;
-  --panel: rgba(10, 15, 22, 0.94);
-  --panel-solid: #0a1018;
-  --panel-elev: #101722;
-  --panel-surface: rgba(15, 22, 32, 0.92);
-  --line: rgba(255, 255, 255, 0.1);
-  --line-strong: rgba(255, 255, 255, 0.2);
+  /* ==================== 表面（底 / 面板 / 浮层） ==================== */
+  --surface-0: #06090d;
+  --surface-1: #0a0f16;
+  --surface-2: #111822;
+  /* 浮动面板与示波坞：半透明以透出 3D 视口（backdrop-filter 恒为 0，不做模糊） */
+  --surface-1-glass: rgba(10, 15, 22, 0.94);
+  --surface-2-glass: rgba(10, 15, 22, 0.96);
+  /* 抽屉 / 模态遮罩 */
+  --scrim: rgba(2, 5, 8, 0.62);
+
+  /* ==================== 线（2 档） ==================== */
+  --line-subtle: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.14);
+
+  /* ==================== 文字（4 档） ==================== */
   --text: #eef2f7;
   --text-soft: #c5cfdc;
-  --muted: #98a8be;
-  --faint: #7d8ea6;
+  --muted: #8b9aae;
+  --faint: #6b7a8e;
+
+  /* ==================== 语义色：橙 = 当前操作 / 主按钮 / 品牌 ==================== */
   --accent: #ff6738;
-  --accent-bright: #ff865d;
-  --accent-soft: rgba(255, 103, 56, 0.16);
-  --teal: #45d9c8;
-  --teal-bright: #6ce8d9;
-  --teal-soft: rgba(69, 217, 200, 0.15);
-  --blue: #70b5ff;
-  --blue-soft: rgba(90, 166, 255, 0.14);
-  --gold: #ddb573;
-  --ok: #5ee2a0;
-  --warn: #ffbe5c;
-  --danger: #ff7474;
+  --accent-soft: rgba(255, 103, 56, 0.14);
+  --accent-line: rgba(255, 103, 56, 0.5);
+  --accent-text: #ffe8de;
+
+  /* ==================== 语义色：青 = 实时读数专用 ==================== */
+  --data: #45d9c8;
+  --data-soft: rgba(69, 217, 200, 0.12);
+  --data-line: rgba(69, 217, 200, 0.45);
+  --data-text: #d8fcf7;
+
+  /* ==================== 状态色：仅异常 / 非实时态出现 ==================== */
+  --state-ok: #5ee2a0;
+  --state-ok-soft: rgba(94, 226, 160, 0.14);
+  --state-ok-line: rgba(94, 226, 160, 0.45);
+  --state-warn: #ffbe5c;
+  --state-warn-soft: rgba(255, 190, 92, 0.14);
+  --state-warn-line: rgba(255, 190, 92, 0.45);
+  --state-warn-text: #ffe0a8;
+  --state-danger: #ff7474;
+  --state-danger-soft: rgba(255, 116, 116, 0.14);
+  --state-danger-line: rgba(255, 116, 116, 0.55);
+  --state-danger-text: #ffc5c5;
+
+  /* ==================== 焦点：独立第三种表现（禁止与 --data 混用） ==================== */
+  --focus: #8ab4ff;
+
+  /* ==================== 图例标识色（化合物身份，非状态色） ==================== */
+  --compound-c1: #e6ebf0;
+  --compound-c3: #f2c94c;
+  --compound-c5: #ef4444;
+  --compound-inter: #22c55e;
+
+  /* ==================== 数据可视化（与 @fs01/oscilloscope 调色板同源） ==================== */
+  --viz-canvas-bg: #070c12;
+  --carpet-0: #440154;
+  --carpet-1: #21918c;
+  --carpet-2: #fde725;
+
+  /* ==================== 尺度：圆角 3 档（+ 50% / 999px 语义例外） ==================== */
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 10px;
+
+  /* ==================== 尺度：阴影 2 档（+ 状态环语义例外） ==================== */
+  --shadow-panel: 0 18px 48px rgba(0, 0, 0, 0.52);
+  --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.48);
+  --ring-ok: 0 0 0 2px rgba(94, 226, 160, 0.18);
+  --ring-warn: 0 0 0 2px rgba(255, 190, 92, 0.2);
+  --ring-data: 0 0 0 2px rgba(69, 217, 200, 0.14);
+
+  /* ==================== 尺度：字号 5 档（最小 11px） ==================== */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-18: 18px;
+
+  /* ==================== 尺度：间距 4px 栅格 ==================== */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* ==================== 尺度：控件高度 2 档 ==================== */
+  --ctl-h: 28px;
+  --ctl-h-compact: 24px;
+
+  /* ==================== 字体 ==================== */
   --font: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --mono: "SFMono-Regular", "Cascadia Mono", "Roboto Mono", ui-monospace, "Liberation Mono", monospace;
-  --radius: 12px;
-  --shadow-panel: 0 18px 48px rgba(0, 0, 0, 0.52), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+
+  /* ==================== 布局尺寸（P1 不改；面板宽与示波坞高留给 P3） ==================== */
   --topbar-h: 52px;
   --healthbar-h: 30px;
   --osc-dock-h: 282px;
-  /* Z-index stacking scale (strict ascending order) */
+
+  /* ==================== Z-index stacking scale (strict ascending order) ==================== */
   --z-viewport: 1;
   --z-control-overlay: 2;
   --z-labels: 6;
@@ -43,4 +113,18 @@
   --z-error-banner: 60;
   --z-modal: 80;
   --z-toast: 90;
+
+  /* ==================== P1-1 过渡别名（P1-2 逐文件替换完成后由 P1-8 删除） ==================== */
+  --bg: var(--surface-0);
+  --line: var(--line-subtle);
+  --panel: var(--surface-1-glass);
+  --teal: var(--data);
+  --teal-bright: var(--data);
+  --blue: var(--data);
+  --gold: var(--data);
+  --accent-bright: var(--accent);
+  --ok: var(--state-ok);
+  --warn: var(--state-warn);
+  --danger: var(--state-danger);
+  --radius: var(--r-lg);
 }

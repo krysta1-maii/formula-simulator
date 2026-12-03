@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BAR_CONTAINER_SELECTORS,
   CHROME_CONTROL_SELECTORS,
   CONTROL_SELECTORS,
   TOKENS_STYLE_NAME,
   alphaTokensOf,
+  createLineLocator,
   collectBorderHits,
   collectControlHeightHits,
   collectFontSizeHits,
@@ -47,6 +49,30 @@ const ALLOWED_FONT_SIZE_REFS = /^var\(--fs-(?:11|12|13|15|18)\)$/;
 
 const ALLOWED_SHADOWS = new Set(['none']);
 const ALLOWED_SHADOW_REFS = /^var\(--shadow-(?:panel|float)\)$/;
+/** 状态环是语义例外（不是第三档阴影）：仅允许引用 --ring-* token。 */
+const ALLOWED_RING_REFS = /^var\(--ring-(?:ok|warn|danger|accent|data|focus)\)$/;
+
+/** P1-1 之前的旧 token 名：P1-2 逐文件替换后不得再被引用，P1-8 删除 tokens.css 过渡别名。 */
+const LEGACY_TOKEN_NAMES = [
+  '--bg',
+  '--bg-deep',
+  '--line',
+  '--panel',
+  '--panel-solid',
+  '--panel-elev',
+  '--panel-surface',
+  '--teal',
+  '--teal-bright',
+  '--teal-soft',
+  '--blue',
+  '--blue-soft',
+  '--gold',
+  '--accent-bright',
+  '--ok',
+  '--warn',
+  '--danger',
+  '--radius',
+] as const;
 
 const ALLOWED_SPACING_REFS = /^var\(--sp-[1-8]\)$/;
 const ALLOWED_CONTROL_HEIGHTS = new Set(['24px', '28px', '100%', 'auto', 'inherit']);
@@ -84,8 +110,30 @@ function fontSizeViolation(hit: ScaleHit): string | null {
 
 function shadowViolation(hit: ScaleHit): string | null {
   const value = hit.value.replace(/\s*!important\s*$/i, '').trim();
-  if (ALLOWED_SHADOWS.has(value) || ALLOWED_SHADOW_REFS.test(value)) return null;
+  if (ALLOWED_SHADOWS.has(value) || ALLOWED_SHADOW_REFS.test(value) || ALLOWED_RING_REFS.test(value)) {
+    return null;
+  }
   return `${describeHit(hit)} → 阴影取值 ${value}`;
+}
+
+function findLegacyRefs(file: TextFile): string[] {
+  const locate = createLineLocator(file.stripped);
+  const out: string[] = [];
+  for (const name of LEGACY_TOKEN_NAMES) {
+    for (const match of file.stripped.matchAll(new RegExp(`var\\(${name}\\)`, 'g'))) {
+      out.push(`${file.rel}:${locate(match.index ?? 0)} var(${name})`);
+    }
+  }
+  return out;
+}
+
+function findLegacyDeclarations(file: TextFile): string[] {
+  const out: string[] = [];
+  for (const match of file.stripped.matchAll(/(?:^|[;{])\s*(--[a-z0-9-]+)\s*:/g)) {
+    const name = match[1] ?? '';
+    if ((LEGACY_TOKEN_NAMES as readonly string[]).includes(name)) out.push(`${file.rel}: ${name}`);
+  }
+  return out;
 }
 
 function spacingTokenAllowed(token: string): boolean {
@@ -130,6 +178,10 @@ function collectViolations(): Record<string, string[]> {
   const toList = (hits: readonly ScaleHit[], check: (hit: ScaleHit) => string | null): string[] =>
     hits.map(check).filter((entry): entry is string => entry !== null);
 
+  const tokensFile = styleFiles.find((file) => file.name === TOKENS_STYLE_NAME);
+  const legacyRefs = [...styleFilesNoTokens, ...componentFiles].flatMap(findLegacyRefs);
+  const legacyDeclarations = tokensFile ? findLegacyDeclarations(tokensFile) : [];
+
   return {
     裸色值: colors,
     圆角: toList(collectRadiusHits(styleFiles), radiusViolation),
@@ -138,6 +190,8 @@ function collectViolations(): Record<string, string[]> {
     间距: toList(collectSpacingHits(styleFilesNoTokens), spacingViolation),
     控件高度: toList(collectControlHeightHits(styleFiles, CONTROL_SELECTORS), controlHeightViolation),
     边框alpha: toList(collectBorderHits(styleFiles), borderAlphaViolation),
+    旧token引用: legacyRefs,
+    旧token声明: legacyDeclarations,
   };
 }
 
@@ -241,11 +295,22 @@ describe('P0-2 扫描器自检（证明门禁非空跑）', () => {
     expect(borderAlphaViolation(collectBorderHits([file])[1]!)).toBeNull();
   });
 
-  it('控件高度口径：chrome 子集与全控件集合均非空且为超集', () => {
-    expect(CHROME_CONTROL_SELECTORS.length).toBeGreaterThan(0);
-    for (const selector of CHROME_CONTROL_SELECTORS) {
-      expect(CONTROL_SELECTORS).toContain(selector);
+  it('控件高度口径：门禁集合与条/容器集合互斥，chrome 实测口径落在两者之内', () => {
+    expect(CONTROL_SELECTORS.length).toBeGreaterThan(0);
+    expect(BAR_CONTAINER_SELECTORS.length).toBeGreaterThan(0);
+    for (const selector of BAR_CONTAINER_SELECTORS) {
+      expect(CONTROL_SELECTORS).not.toContain(selector);
     }
+    for (const selector of CHROME_CONTROL_SELECTORS) {
+      expect([...CONTROL_SELECTORS, ...BAR_CONTAINER_SELECTORS]).toContain(selector);
+    }
+  });
+
+  it('旧 token 引用与声明可被检出（P1-2 / P1-8 收口依据）', () => {
+    const css = cssFixture('legacy.css', '.a { color: var(--teal); border-color: var(--line); }');
+    expect(findLegacyRefs(css)).toHaveLength(2);
+    const tokens = cssFixture('tokens.css', ':root { --teal: #45d9c8; --data: #45d9c8; }');
+    expect(findLegacyDeclarations(tokens)).toEqual(['fixture/tokens.css: --teal']);
   });
 });
 
@@ -257,11 +322,21 @@ describe('P0-2 token 纪律门禁', () => {
     const report = formatReport(violations);
     console.warn(report);
     expect(report).toContain('[P0-2 token 纪律门禁 · warn 模式]');
-    expect(Object.keys(violations)).toEqual(['裸色值', '圆角', '字号', '阴影', '间距', '控件高度', '边框alpha']);
+    expect(Object.keys(violations)).toEqual([
+      '裸色值',
+      '圆角',
+      '字号',
+      '阴影',
+      '间距',
+      '控件高度',
+      '边框alpha',
+      '旧token引用',
+      '旧token声明',
+    ]);
     expect(total).toBeGreaterThanOrEqual(0);
   });
 
-  it.runIf(MODE === 'error')('error 模式：裸 hex/rgba = 0 且各尺度取值 ⊆ 白名单', () => {
+  it.runIf(MODE === 'error')('error 模式：裸 hex/rgba = 0、各尺度取值 ⊆ 白名单、旧 token 清零', () => {
     expect(violations).toEqual({
       裸色值: [],
       圆角: [],
@@ -270,6 +345,8 @@ describe('P0-2 token 纪律门禁', () => {
       间距: [],
       控件高度: [],
       边框alpha: [],
+      旧token引用: [],
+      旧token声明: [],
     });
   });
 });

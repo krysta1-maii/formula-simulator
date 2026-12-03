@@ -228,8 +228,10 @@ export const HEIGHT_PROP = /^(?:min-)?height$/;
 export const BORDER_PROP = /^border(?:-(?:top|right|bottom|left))?(?:-(?:color|width|style))?$/;
 
 /**
- * §1.1「按钮高度 7 档（20/22/24/26/30/32/36px）」口径：chrome 控件子集。
- * 不含模态 / 面板次级按钮（`25/27/28/29px`）与 `.osc-dock-bar`（34px）——见 `CONTROL_SELECTORS`。
+ * §1.1「按钮高度 7 档（20/22/24/26/30/32/36px）」**实测口径**：chrome 控件子集（含
+ * `.brand-mark` / `.osc-dock-toolbar` / `.topbar-transport` / `.bottom-bar` 四个容器高度）。
+ * 不含模态 / 面板次级按钮（`25/27/28/29px`）与 `.osc-dock-bar`（34px）。
+ * 该集合只用于复现计划 §1.1 的基线数字，**不作为门禁口径**——门禁用 `CONTROL_SELECTORS`。
  */
 export const CHROME_CONTROL_SELECTORS: readonly string[] = [
   '.tr-btn',
@@ -255,22 +257,53 @@ export const CHROME_CONTROL_SELECTORS: readonly string[] = [
   '.bottom-bar',
 ];
 
-/** 门禁口径：全部按钮 / 按钮型控件（含模态与面板次级按钮）。 */
+/**
+ * **门禁口径**：全部按钮 / 按钮型控件（含模态与面板次级按钮），收敛到 `--ctl-h` / `--ctl-h-compact` 两档。
+ * 刻意不含 `BAR_CONTAINER_SELECTORS`——那些是布局尺寸，按已评审的 P1-0 视觉稿保持不变。
+ */
 export const CONTROL_SELECTORS: readonly string[] = [
-  ...CHROME_CONTROL_SELECTORS,
+  '.tr-btn',
+  '.tr-speed-pills',
+  '.tr-speed-compact',
+  '.tr-live-btn',
+  '.tr-replay-pill',
   '.tr-rate-btn',
   '.tr-spd-btn',
   '.tr-spd-val',
+  '.icon-btn',
+  '.text-btn',
+  '.tool-btn',
+  '.topbar-transport',
+  '.panel-close',
   '.panel-tab',
   '.btn',
   '.btn-exc',
   '.btn-maneuver',
   '.btn-aero',
   '.chip',
-  '.osc-dock-bar',
+  '.unit-toggle button',
+  '.inline-num-edit',
+  '.loop-bar',
+  '.rh-strip',
+  '.aero-strip',
+  '.osc-btn',
+  '.osc-tab',
+  '.osc-baseline-pill',
   '.sweep-select',
   '.sweep-num-input',
   '.sweep-hover-strip',
+];
+
+/**
+ * 条 / 容器高度（布局尺寸，**不参与控件高度门禁**）：
+ * `.brand-mark` 30px、`.osc-dock-toolbar` 30px、`.osc-dock-bar` 34px、`.bottom-bar` 36px，
+ * 与 P1-0 视觉稿（`dock-top` 34px / `cam` 36px / `brand-mark` 30px）一致。
+ */
+export const BAR_CONTAINER_SELECTORS: readonly string[] = [
+  '.brand-mark',
+  '.osc-dock-toolbar',
+  '.osc-dock-bar',
+  '.bottom-bar',
 ];
 
 export function selectorInScope(selector: string, scope: readonly string[]): boolean {
