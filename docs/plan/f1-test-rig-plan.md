@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 基线版本 | `0.4.1`（提交 `4bbf54a`），验收基线见 [0.4.1 验收记录](acceptance.md) |
+| 基线版本 | `0.4.1`（提交 `4bbf54a`），验收基线见 [0.4.1 验收记录](../archive/plan/acceptance.md) |
 | 设计依据 | [`DESIGN.md`](../../DESIGN.md) 第 21 节（实验台架构裁决）及第 1–20 节物理基线 |
 | 计划日期 | 2026-11-23 |
 | 项目定位 | **F1 车辆动力学交互实验台（7-Post Shaker + Open-Loop Maneuver Test Rig）** |

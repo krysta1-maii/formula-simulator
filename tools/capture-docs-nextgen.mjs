@@ -7,7 +7,7 @@
  * (SwiftShader/HW GPU) + Rust/WASM workbench via native Chrome CDP, validates
  * every PNG (signature, IHDR/IEND, dimensions, non-blank entropy, zero runtime
  * errors), and atomically publishes all 17 high-resolution preview images into
- * `docs/` (or `--output-dir <path>`).
+ * `docs/assets/` (or `--output-dir <path>`).
  */
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
@@ -20,7 +20,7 @@ import { startStaticServer as startLocalStaticServer } from './lib/static-server
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST_DIR = resolve(ROOT, 'apps/web/dist');
-const DEFAULT_DOCS_DIR = resolve(ROOT, 'docs');
+const DEFAULT_DOCS_DIR = resolve(ROOT, 'docs/assets');
 
 export const CAPTURE_TARGETS = Object.freeze([
   '01-overview.png',

@@ -6,7 +6,7 @@
 | 目标版本 | 仍保持 `v0.8.0`（本轮次世代全栈工程架构重构已正式收口切换，版本号维持 `v0.8.0`，不升级至 `v1.0.0`）→ 后续 `0.9.0+`（承接原 P4 高阶物理与工具链扩展口，见 [`DESIGN.md` §23](../../DESIGN.md)） |
 | 计划与修订 | 初版 2026-11-29；`v5.1`（`R1.1-0`）校准标量保序扫掠与生命周期内存门禁；`v5.2`（`R2-0`，2026-12-01）归档主册并校准 R2 离线资产预算、拓扑分类与跨阶段门禁归属；2026-12-01 补充 `R5` 阶段 Node LTS 基线切换与离线压缩确定性解耦计划，并明确本轮重构收口版本号维持 `v0.8.0`（不进 `v1.0.0`）；2026-12-02 依次闭环 `R4`（`R4-0`～`R4-3` + `R4.1` 整改收口 `38387ae`）、`R5-0`（契约 `v5.4` 与跨引擎底座校准 `0c43497`）、`R5-1`（Tauri v2 混合桌面宿主 `f72dca2`）、`R5-2`（PWA 延迟离线缓存 `70bae9f`）、`R5-3a`（资产管线内聚与确定性 Rust WASM `zlib` `1997df9`）及 `R5-3b/3c`（旧链归档至 `archive/v0.8.0-legacy/`、Node `24.22.1` LTS 与三平台 CI 矩阵、次世代文档与 17 张高清预览图收口），并归档终验总报告 [`r5-desktop-cutover-stage-report.md`](r5-desktop-cutover-stage-report.md) |
 | 总体框架 | **方案 B：Rust 确定性物理与配平核心（编译至 WebAssembly SIMD & 原生多线程双目标）+ Vite/TypeScript Monorepo + Three.js WebGPU/TSL 次世代渲染管线 + `.glb`/`.ktx2` 离线烘焙资产 + SolidJS 细粒度信号工作台 & GPU 示波器 + Tauri v2 跨平台桌面客户端** |
-| 设计依据 | [`DESIGN.md`](../../DESIGN.md) 第 20–21 节、[`contracts.v5-nextgen.md`](contracts.v5-nextgen.md)、[`contracts.v4.md`](contracts.v4.md)、[`f1-test-rig-plan.md`](f1-test-rig-plan.md) |
+| 设计依据 | [`DESIGN.md`](../../DESIGN.md) 第 20–21 节、[`contracts.v5-nextgen.md`](contracts.v5-nextgen.md)、[`contracts.v4.md`](../archive/plan/contracts.v4.md)、[`f1-test-rig-plan.md`](f1-test-rig-plan.md) |
 | 核心承诺 | **物理数值零退化**（与 `0.8.0` 黄金参考核逐模块对拍通过）、**高价值几何造型与算法最大化复用**、**Web PWA 与原生桌面双端同源交付**、**重构期并轨推进零停机窗口** |
 
 ---

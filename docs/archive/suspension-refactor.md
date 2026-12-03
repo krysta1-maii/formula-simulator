@@ -79,7 +79,7 @@ npm run test:suspension
 - 默认姿态下前/后弹簧倾角约 9.94°/0.10°，叉臂、推/拉杆和防倾杆的杆长残差均显示为 0.0000 mm；
 - 完整审计 51 项和性能预算检查通过。
 
-普通外观与剖视分别见 [悬挂普通视图](11-suspension-normal.png) 和 [悬挂剖视](12-suspension-xray.png)。
+普通外观与剖视分别见 [悬挂普通视图](../assets/11-suspension-normal.png) 和 [悬挂剖视](../assets/12-suspension-xray.png)。
 
 ## 7. 布置参考
 

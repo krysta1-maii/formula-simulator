@@ -45,9 +45,9 @@
 
 ---
 
-## 3. 次世代预览图片目录（`docs/*.png`）
+## 3. 次世代预览图片目录（`docs/assets/*.png`）
 
-- `01-overview.png` ～ `17-nextgen-sweep.png`（共 **17 张**）：全部由 `node tools/capture-docs-nextgen.mjs`（`npm run docs:capture`，[`tools/capture-docs-nextgen.mjs`](../tools/capture-docs-nextgen.mjs)）基于生产构建 `apps/web/dist` 在本地隔离 HTTP 服务器下通过无头 Chrome 原生 CDP 自动采集并校验（涵盖默认总览、倾斜台、X-Ray 扭杆剖视、工程海报导出、移动端竖屏、三处机构剖视、七柱路肩 A/B 对比、30 项自检弹窗、侧视常态/剖视、试验场带刹入弯、240 km/h 高速定弯配平，以及次世代工作台全景 `15-nextgen-workbench.png`、60 s GPU 示波坞定格 `16-nextgen-oscilloscope.png` 与双参数调校热力图 `17-nextgen-sweep.png`）。
+- `docs/assets/01-overview.png` ～ `docs/assets/17-nextgen-sweep.png`（共 **17 张**）：全部由 `node tools/capture-docs-nextgen.mjs`（`npm run docs:capture`，[`tools/capture-docs-nextgen.mjs`](../tools/capture-docs-nextgen.mjs)）基于生产构建 `apps/web/dist` 在本地隔离 HTTP 服务器下通过无头 Chrome 原生 CDP 自动采集并校验（涵盖默认总览、倾斜台、X-Ray 扭杆剖视、工程海报导出、移动端竖屏、三处机构剖视、七柱路肩 A/B 对比、30 项自检弹窗、侧视常态/剖视、试验场带刹入弯、240 km/h 高速定弯配平，以及次世代工作台全景 `15-nextgen-workbench.png`、60 s GPU 示波坞定格 `16-nextgen-oscilloscope.png` 与双参数调校热力图 `17-nextgen-sweep.png`）。
 
 ---
 
@@ -57,27 +57,27 @@
 
 | 文档 | 说明 |
 | --- | --- |
-| [施工契约 v4（P3 冻结）](plan/contracts.v4.md) | `0.7.0` 空气动力学、力矩桶 `aero`、直道/定弯稳态配平器与三大高速复合实验契约 |
-| [施工契约 v3（P2 冻结）](plan/contracts.v3.md) | `0.6.0` 轮胎配方、松弛长度摩擦椭圆、四轮驱动制动、双场地与呼吸摩擦圆契约 |
-| [施工契约 v2（P1 冻结）](plan/contracts.v2.md) | `0.5.0` 五层参数 Schema、旧 API 兼容映射、七柱路面激励与触底限位契约 |
-| [0.7.0 基线验收记录](plan/acceptance.md) | `0.7.0`（P3 阶段）单文件产物校验、初版 11 条全量核对与加固基线记录 |
-| [0.7.0 代码审查报告（2026-11-24）](review/0.7.0/code-review-2026-11-24.md) | `0.7.0` 专项代码审查发现（`F-01`～`F-19`）及回归验证依据（已于 `13cae18` 闭环） |
-| [悬挂重构说明（0.4.0 专题）](suspension-refactor.md) | 前推后拉内置卧式悬挂布置与单源硬点力链路专题说明（测试计数与螺旋弹簧参数属 `0.4.0` 基线） |
+| [施工契约 v4（P3 冻结）](archive/plan/contracts.v4.md) | `0.7.0` 空气动力学、力矩桶 `aero`、直道/定弯稳态配平器与三大高速复合实验契约 |
+| [施工契约 v3（P2 冻结）](archive/plan/contracts.v3.md) | `0.6.0` 轮胎配方、松弛长度摩擦椭圆、四轮驱动制动、双场地与呼吸摩擦圆契约 |
+| [施工契约 v2（P1 冻结）](archive/plan/contracts.v2.md) | `0.5.0` 五层参数 Schema、旧 API 兼容映射、七柱路面激励与触底限位契约 |
+| [0.7.0 基线验收记录](archive/plan/acceptance.md) | `0.7.0`（P3 阶段）单文件产物校验、初版 11 条全量核对与加固基线记录 |
+| [0.7.0 代码审查报告（2026-11-24）](archive/review/0.7.0/code-review-2026-11-24.md) | `0.7.0` 专项代码审查发现（`F-01`～`F-19`）及回归验证依据（已于 `13cae18` 闭环） |
+| [悬挂重构说明（0.4.0 专题）](archive/suspension-refactor.md) | 前推后拉内置卧式悬挂布置与单源硬点力链路专题说明（测试计数与螺旋弹簧参数属 `0.4.0` 基线） |
 
 ### 4.2 `0.4.0` 早期路线讨论归档
 
-- [下一阶段演进意见与第三阶段详细规划建议](formula_simulator_next_stage_roadmap.md)：基于 `0.4.0` 的早期讨论草案；已被 [实验台施工计划](plan/f1-test-rig-plan.md) 与 [次世代重构计划](plan/rust-webgpu-refactor-plan.md) 正式取代。
+- [下一阶段演进意见与第三阶段详细规划建议](archive/formula_simulator_next_stage_roadmap.md)：基于 `0.4.0` 的早期讨论草案；已被 [实验台施工计划](plan/f1-test-rig-plan.md) 与 [次世代重构计划](plan/rust-webgpu-refactor-plan.md) 正式取代。
 
 ### 4.3 `0.3.0` 对抗评审归档
 
-- [0.3.0 发现到 0.4.x 的状态映射](review/0.3.0/status-mapping.md)：阅读 `0.3.0` 原评审报告前请先核对本表。
-- 原始报告：[总报告](review/0.3.0/00-summary.md) · [01 物理](review/0.3.0/01-physics.md) · [02 视觉](review/0.3.0/02-visual.md) · [03 UI](review/0.3.0/03-ui.md) · [04 运行时](review/0.3.0/04-runtime.md) · [05 功能与文档](review/0.3.0/05-features-docs.md) · [06 机构与车体包络](review/0.3.0/06-body-mechanism-fit.md)（配图位于 `review/0.3.0/evidence/`）。
+- [0.3.0 发现到 0.4.x 的状态映射](archive/review/0.3.0/status-mapping.md)：阅读 `0.3.0` 原评审报告前请先核对本表。
+- 原始报告：[总报告](archive/review/0.3.0/00-summary.md) · [01 物理](archive/review/0.3.0/01-physics.md) · [02 视觉](archive/review/0.3.0/02-visual.md) · [03 UI](archive/review/0.3.0/03-ui.md) · [04 运行时](archive/review/0.3.0/04-runtime.md) · [05 功能与文档](archive/review/0.3.0/05-features-docs.md) · [06 机构与车体包络](archive/review/0.3.0/06-body-mechanism-fit.md)（配图位于 `archive/review/0.3.0/evidence/`）。
 
 ### 4.4 `0.2.0 → 0.3.0` B0–B6 缺陷修复与验收归档
 
 | 类别 | 归档文件 |
 | --- | --- |
-| 0.2.0 审查与失败基线 | [代码审查 A](code-review.md) · [代码审查 B](code-review-k3.1-pro.md) · [B0 审计基线](audit-baseline-0.2.0.md) |
-| B0–B6 修复主册与契约 | [0.2.0 修复施工计划](施工计划.md) · [施工契约 v1](plan/contracts.v1.md) · [B6 交接快照](plan/handoff.md) |
-| B0–B6 施工分册 | [01 物理状态](plan/parts/01-physics-state.md) · [02 接触与力](plan/parts/02-contact-force.md) · [03 运行时](plan/parts/03-runtime.md) · [04 UI 与工具链](plan/parts/04-ui-tooling.md) · [05 回归](plan/parts/05-regression.md) · [06 计划复核](plan/parts/06-review.md) |
-| B1–B6 勘察与 0.3.0 M6 证据 | [0.3.0 验收归档](plan/acceptance-0.3.0.md) · [b1 勘察](plan/notes/b1-recon.md) · [b2 勘察](plan/notes/b2-recon.md) · [b3 勘察](plan/notes/b3-recon.md) · [b4 勘察](plan/notes/b4-recon.md) · [b5 勘察](plan/notes/b5-recon.md) · [b6 勘察](plan/notes/b6-recon.md) · [浏览器复跑](plan/notes/b6-verification.md) · [UI 稳定性](plan/notes/b6-ui-stability.md) · [独立最终复核](plan/notes/b6-final-review.md) |
+| 0.2.0 审查与失败基线 | [代码审查 A](archive/code-review.md) · [代码审查 B](archive/code-review-k3.1-pro.md) · [B0 审计基线](archive/audit-baseline-0.2.0.md) |
+| B0–B6 修复主册与契约 | [0.2.0 修复施工计划](archive/施工计划.md) · [施工契约 v1](archive/plan/contracts.v1.md) · [B6 交接快照](archive/plan/handoff.md) |
+| B0–B6 施工分册 | [01 物理状态](archive/plan/parts/01-physics-state.md) · [02 接触与力](archive/plan/parts/02-contact-force.md) · [03 运行时](archive/plan/parts/03-runtime.md) · [04 UI 与工具链](archive/plan/parts/04-ui-tooling.md) · [05 回归](archive/plan/parts/05-regression.md) · [06 计划复核](archive/plan/parts/06-review.md) |
+| B1–B6 勘察与 0.3.0 M6 证据 | [0.3.0 验收归档](archive/plan/acceptance-0.3.0.md) · [b1 勘察](archive/plan/notes/b1-recon.md) · [b2 勘察](archive/plan/notes/b2-recon.md) · [b3 勘察](archive/plan/notes/b3-recon.md) · [b4 勘察](archive/plan/notes/b4-recon.md) · [b5 勘察](archive/plan/notes/b5-recon.md) · [b6 勘察](archive/plan/notes/b6-recon.md) · [浏览器复跑](archive/plan/notes/b6-verification.md) · [UI 稳定性](archive/plan/notes/b6-ui-stability.md) · [独立最终复核](archive/plan/notes/b6-final-review.md) |

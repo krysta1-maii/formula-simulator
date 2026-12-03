@@ -2,7 +2,7 @@
 
 `v0.8.0`（次世代全栈架构收口）：面向 **2026 FIA F1** 的离线优先、跨平台车辆动力学交互实验台（**7-Post Shaker + Tire/Braking + Aerodynamics & Steady-State Trim + 60 s / 100 Hz GPU Oscilloscope + 2D Setup Carpet Plot**）。采用 **Rust/WASM 双目标确定性物理核 + Three.js r180 WebGPU/TSL 渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 细粒度信号工作台 + PWA 延迟离线缓存 + Tauri v2 混合桌面宿主**，支持现代浏览器离线运行与 Linux / macOS / Windows 原生桌面端交付。
 
-![FS-01 次世代工作台总览](docs/01-overview.png)
+![FS-01 次世代工作台总览](docs/assets/01-overview.png)
 
 跨语言二进制契约与定量门禁见 [下一代跨语言施工契约 v5（`v5.4`）](docs/plan/contracts.v5-nextgen.md)，总体架构重构主册见 [次世代技术路线重构计划](docs/plan/rust-webgpu-refactor-plan.md)，最新阶段验收与切换总结见 [R5 桌面端、PWA 与 `v0.8.0` 架构切换收口报告](docs/plan/r5-desktop-cutover-stage-report.md)；总体设计与 `0.9.0+`（原 P4）扩展口冻结见 [DESIGN.md](DESIGN.md) 第 20–23 节，全仓文档索引见 [docs/README.md](docs/README.md)。历史单文件实现已移出主工作树并封存于只读 Git 标签 `archive/v0.8.0-legacy`（可通过 `git checkout archive/v0.8.0-legacy`、`git show archive/v0.8.0-legacy:archive/v0.8.0-legacy/README.md` 或 `git archive archive/v0.8.0-legacy -- archive/v0.8.0-legacy | tar -x` 检出与查阅），永久物理真值基线锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`。
 
@@ -28,15 +28,15 @@
   - Web 端在 `fs01-app-ready` 完成后空闲延迟注册 Service Worker（不劣化 `fs01-shell-ready p95 <= 220 ms`），确定性预缓存全部 35 项本地同源产物并透传 `COOP/COEP/CORP` 头，真断网重载仍维持 `SharedArrayBuffer` 与完整核心功能；
   - Tauri v2 桌面端采用 **`tauri-hybrid` 混合双引擎**：前台实时循环运行于 WebView `PhysicsWorker`（零跨进程逐帧 IPC），后台扫掠走原生 `fs01-physics + rayon` 二进制 `ipc::Channel` 并经 `crossBackend: true` 原子套用；提供原生文件对话框（打开 `.fs01replay`/`.json`，保存 `.fs01replay`/`.csv`/`.json`/扫掠网格 `.parquet`）与纯二进制跨窗同步（`InvokeBody::Raw` + `ipc::Channel`）独立副屏示波坞；启用 `strip = "symbols"` 的单架构系统 WebView 安装包 `<= 15 MB`（Linux `.deb` 实测 `4.216 MB`）。
 
-![次世代 WebGPU/TSL 工作台、CoP 气动流线与五层面板](docs/15-nextgen-workbench.png)
+![次世代 WebGPU/TSL 工作台、CoP 气动流线与五层面板](docs/assets/15-nextgen-workbench.png)
 
-![60 s / 6,000 帧 WebGL2 GPU 示波坞、2×2 呼吸摩擦圆与 A/B 基准对比](docs/16-nextgen-oscilloscope.png)
+![60 s / 6,000 帧 WebGL2 GPU 示波坞、2×2 呼吸摩擦圆与 A/B 基准对比](docs/assets/16-nextgen-oscilloscope.png)
 
-![双参数调校响应曲面热力图（Setup Carpet Plot）与等高线拾取](docs/17-nextgen-sweep.png)
+![双参数调校响应曲面热力图（Setup Carpet Plot）与等高线拾取](docs/assets/17-nextgen-sweep.png)
 
-![240 km/h 高速定弯稳态配平、CoP 三维下压力矢量与三联平衡尺](docs/14-aero-highspeed-trim.png)
+![240 km/h 高速定弯稳态配平、CoP 三维下压力矢量与三联平衡尺](docs/assets/14-aero-highspeed-trim.png)
 
-![开阔试验场带刹入弯、呼吸摩擦圆与轮速抱死示波](docs/13-proving-ground-braking.png)
+![开阔试验场带刹入弯、呼吸摩擦圆与轮速抱死示波](docs/assets/13-proving-ground-braking.png)
 
 ---
 
@@ -106,7 +106,7 @@ npm run ci:r5
 # 统一全仓门禁（按序串联 parity / wasm / r2 / r3 / r4 / r5）
 npm run ci
 
-# 基于 apps/web/dist 自动采集并校验全部 17 张次世代高清预览图（docs/*.png）
+# 基于 apps/web/dist 自动采集并校验全部 17 张次世代高清预览图（docs/assets/*.png）
 npm run docs:capture
 # 或直接运行：node tools/capture-docs-nextgen.mjs
 ```
@@ -172,7 +172,7 @@ T_arb    = F_arb,R · L_arm / (s̄_θ · r_arb)
 - **空气动力学与稳态配平**：下压力 $D = \frac{1}{2}\rho C_L A \|\mathbf{v}_{\mathrm{rel}}\|^2$ 与阻力作用于纵轴压力中心 $\mathbf{r}_{\mathrm{CoP}}$ 并经 `aero` 力矩桶汇入车体；同伦阻尼牛顿配平器求解高速直道巡航（`cruise`）与稳态定弯（`corner`）初值并自动定界超包线 `maxLatG` 与先饱和轴。
 - **制动盘展示热模型（契约 §11）**：仅用于驱动视觉红热辐射特效，严格零物理反馈。
 
-![七柱路肩冲击与 GPU 示波器 A/B 对比](docs/09-dynamics.png)
+![七柱路肩冲击与 GPU 示波器 A/B 对比](docs/assets/09-dynamics.png)
 
 ---
 
@@ -184,21 +184,21 @@ T_arb    = F_arb,R · L_arm / (s̄_θ · r_arb)
   - **`.fs01replay` 与 `.csv`**：支持原始 `FS01RPL5` 与确定性 RFC 1952 `gzip` 双向回放导入/导出（全量保存 `ReplaySnapshotV1` 检查点，打开回放与拖动定格绝不污染实时物理态）；
   - **`.json` 调车单与 `.parquet` 扫掠结果**：五层调校单 JSON 导入导出；Tauri 桌面版额外提供原生系统文件对话框及双参数扫掠网格列式 `.parquet` 落盘。
 
-![倾斜路面稳态载荷转移](docs/02-tilt.png)
+![倾斜路面稳态载荷转移](docs/assets/02-tilt.png)
 
-![车身 X-Ray 剖视与同轴扭杆三层可视化](docs/03-xray.png)
+![车身 X-Ray 剖视与同轴扭杆三层可视化](docs/assets/03-xray.png)
 
-![转向机构动态锚点剖视](docs/06-steering.png)
+![转向机构动态锚点剖视](docs/assets/06-steering.png)
 
-![前防倾杆剖视](docs/07-arb-front.png)
+![前防倾杆剖视](docs/assets/07-arb-front.png)
 
-![后防倾杆与传动半轴剖视](docs/08-arb-rear.png)
+![后防倾杆与传动半轴剖视](docs/assets/08-arb-rear.png)
 
-![按需导出的工程遥测海报 PNG](docs/04-export.png)
+![按需导出的工程遥测海报 PNG](docs/assets/04-export.png)
 
-![移动端竖屏响应式布局](docs/05-mobile.png)
+![移动端竖屏响应式布局](docs/assets/05-mobile.png)
 
-![30 项动力学模型自检弹窗](docs/10-selftests.png)
+![30 项动力学模型自检弹窗](docs/assets/10-selftests.png)
 
 ---
 
@@ -226,7 +226,7 @@ formula-simulator/
 │   └── desktop/                      # Tauri v2 混合桌面宿主（独立 Cargo workspace、原生扫掠/文件/副屏桥）
 ├── tools/                            # 原生 CDP 自动化门禁（9 项次世代脚本：browser-runner/test-wasm-browser/verify-r3..r5/capture-docs-nextgen）
 ├── .github/workflows/                # Node 24.22.1 Web/Rust CI 与 Linux/macOS/Windows 三端 Tauri 构建矩阵
-└── docs/                             # 文档索引、v5.4 契约、R1–R5 阶段报告、审查记录与 17 张次世代预览图
+└── docs/                             # 文档索引（README.md）、assets/（17 张次世代预览图）、plan/、review/ 与 archive/（历史归档）
 ```
 
 > 已退役旧单文件构建链与源码不再常驻主工作树，现以只读 Git 标签 `archive/v0.8.0-legacy` 封存；如需查阅或导出，可执行 `git show archive/v0.8.0-legacy:archive/v0.8.0-legacy/README.md`、`git checkout archive/v0.8.0-legacy` 或 `git archive archive/v0.8.0-legacy -- archive/v0.8.0-legacy | tar -x`。
