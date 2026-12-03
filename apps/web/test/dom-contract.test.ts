@@ -269,11 +269,13 @@ function extractRenderedIdsFromWebSources(entries: readonly SourceFileEntry[]): 
   readonly paramSliderOutConvention: boolean;
   readonly sliderIdDefs: Set<string>;
   readonly detachedIdDefs: Set<string>;
+  readonly dockOscIdDefs: Set<string>;
 } {
   const directIds = new Set<string>();
   const cornerExpandedIds = new Set<string>();
   const sliderIdDefs = new Set<string>();
   const detachedIdDefs = new Set<string>();
+  const dockOscIdDefs = new Set<string>();
   let paramSliderOutConvention = false;
 
   const corners = ['FL', 'FR', 'RL', 'RR'] as const;
@@ -320,12 +322,17 @@ function extractRenderedIdsFromWebSources(entries: readonly SourceFileEntry[]): 
       sliderIdDefs.add(match[1]!);
     }
 
-    // 5. Detached oscilloscope IDs from JSX `id="..."` (covered by directIds) or explicit
-    //    parameterized ID-map object properties (Wave 1 W1-3 shared OscilloscopeView).
+    // 5. Detached & main dock oscilloscope IDs from JSX `id="..."` (covered by directIds) or
+    //    explicit parameterized ID-map object properties (Wave 1 W1-3 shared OscilloscopeView).
     for (const match of text.matchAll(
       /\b(?:id|root|rootId|waveform|waveformId|waveformCanvas|friction|frictionId|frictionCanvas|stats|statsId|redock|redockId|redockBtn)\s*:\s*["'](detachedOsc[A-Za-z0-9_-]*|btnDetachedRedock)["']/g,
     )) {
       detachedIdDefs.add(match[1]!);
+    }
+    for (const match of text.matchAll(
+      /\b(?:id|root|rootId|waveform|waveformId|waveformCanvas|friction|frictionId|frictionCanvas|returnLiveBtn|pinABtn|clearABtn|compareToggleBtn)\s*:\s*["'](oscDock|oscWaveformCanvas|oscFrictionCanvas|btnOscReturnLive|btnOscPinA|btnOscClearA|btnOscCompareToggle)["']/g,
+    )) {
+      dockOscIdDefs.add(match[1]!);
     }
   }
 
@@ -335,6 +342,7 @@ function extractRenderedIdsFromWebSources(entries: readonly SourceFileEntry[]): 
     paramSliderOutConvention,
     sliderIdDefs,
     detachedIdDefs,
+    dockOscIdDefs,
   };
 }
 
@@ -535,6 +543,7 @@ describe('W0-3 Automated Bi-Directional DOM Contract Guard', () => {
     const resolvedIds = new Set<string>([
       ...webInventory.directIds,
       ...webInventory.cornerExpandedIds,
+      ...webInventory.dockOscIdDefs,
     ]);
 
     const missing: string[] = [];
