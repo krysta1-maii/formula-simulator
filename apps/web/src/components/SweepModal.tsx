@@ -1,4 +1,4 @@
-import { For, Show, createEffect, onCleanup, onMount } from 'solid-js';
+import { For, Show, onCleanup, onMount } from 'solid-js';
 import type { NumericSetupPath } from '@fs01/protocol';
 import {
   buildColormapCssGradient,
@@ -12,14 +12,12 @@ import {
   type SweepManeuverPresetId,
 } from '../sweep/catalog';
 import { needsSweepForwardSpeedWarning } from '../domain/rules';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import type { WorkbenchStore } from '../stores/workbench';
 
 export interface SweepModalProps {
   store: WorkbenchStore;
 }
-
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 function fmtNum(val: number | null | undefined, digits = 2): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
@@ -35,47 +33,21 @@ function SweepModalInner(props: SweepModalProps) {
   let modalCardRef: HTMLDivElement | undefined;
   let closeBtnRef: HTMLButtonElement | undefined;
 
+  const { handleKeyDown: handleModalKeyDown } = useFocusTrap({
+    isOpen: () => s.carpetPlotOpen(),
+    getContainer: () => modalCardRef,
+    getInitialFocus: () => closeBtnRef,
+  });
+
   onMount(() => {
-    const previouslyFocused =
-      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
     const cleanups: Array<() => void> = [];
     if (canvasRef) {
       cleanups.push(sw.mountCanvas(canvasRef));
     }
-    queueMicrotask(() => closeBtnRef?.focus());
     onCleanup(() => {
       for (const fn of cleanups) fn();
-      if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
-        queueMicrotask(() => previouslyFocused.focus());
-      }
     });
   });
-
-  createEffect(() => {
-    if (s.carpetPlotOpen()) {
-      queueMicrotask(() => closeBtnRef?.focus());
-    }
-  });
-
-  const handleModalKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== 'Tab' || !modalCardRef) return;
-    const focusables = Array.from(modalCardRef.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-      .filter((el) => el.offsetParent !== null || el === document.activeElement);
-    if (focusables.length === 0) return;
-    const first = focusables[0]!;
-    const last = focusables[focusables.length - 1]!;
-    if (e.shiftKey) {
-      if (document.activeElement === first || !modalCardRef.contains(document.activeElement)) {
-        e.preventDefault();
-        last.focus();
-      }
-    } else if (document.activeElement === last || !modalCardRef.contains(document.activeElement)) {
-      e.preventDefault();
-      first.focus();
-    }
-  };
 
   // Sidebar draft axis metadata (updates immediately when user picks a new axis in the sidebar).
   const draftXAxisMeta = () => sw.axes.find((a) => a.path === sw.xAxisPath()) ?? sw.axes[0]!;

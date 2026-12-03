@@ -32,7 +32,7 @@ function defaultFormatSigned(value: number, digits = 1): string {
   if (!Number.isFinite(value)) return '—';
   const threshold = Math.pow(10, -digits) * 0.5;
   const clean = Math.abs(value) < threshold ? 0 : value;
-  const sign = clean > 0 ? '+' : clean < 0 ? '−' : '+';
+  const sign = clean > 0 ? '+' : clean < 0 ? '−' : '';
   return `${sign}${Math.abs(clean).toFixed(digits)}`;
 }
 

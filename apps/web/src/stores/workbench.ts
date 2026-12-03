@@ -371,26 +371,28 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
       oscilloscope.renderFrame();
     }
 
-    const framePayload = telemetryStore.getRenderFramePayload();
-    if (renderer && !renderInFlight && !exportInFlight && framePayload) {
-      renderInFlight = true;
-      const cfg = getFullConfig();
-      const promise = renderer.renderFrame(framePayload, dtS, cfg).then(
-        (stats) => {
-          lastRenderStats = stats;
-          telemetryStore.updateLabels3D(renderer, view().showLabels, viewportEl !== null);
-          maybeFireAppReady();
-        },
-        () => {
-          // Ignore transient per-frame render failure in animation loop.
-        },
-      ).finally(() => {
-        renderInFlight = false;
-        if (renderInFlightPromise === promise) {
-          renderInFlightPromise = null;
-        }
-      });
-      renderInFlightPromise = promise;
+    if (renderer && !renderInFlight && !exportInFlight) {
+      const framePayload = telemetryStore.getRenderFramePayload();
+      if (framePayload) {
+        renderInFlight = true;
+        const cfg = getFullConfig();
+        const promise = renderer.renderFrame(framePayload, dtS, cfg).then(
+          (stats) => {
+            lastRenderStats = stats;
+            telemetryStore.updateLabels3D(renderer, view().showLabels, viewportEl !== null);
+            maybeFireAppReady();
+          },
+          () => {
+            // Ignore transient per-frame render failure in animation loop.
+          },
+        ).finally(() => {
+          renderInFlight = false;
+          if (renderInFlightPromise === promise) {
+            renderInFlightPromise = null;
+          }
+        });
+        renderInFlightPromise = promise;
+      }
     }
   }
 

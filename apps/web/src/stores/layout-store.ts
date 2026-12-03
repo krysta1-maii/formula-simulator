@@ -1,10 +1,14 @@
 import { createSignal } from 'solid-js';
+import {
+  EXCLUSIVE_PANEL_MAX_WIDTH,
+  MOBILE_DRAWER_MAX_WIDTH,
+  isExclusivePanelWidth,
+  isMobileDrawerWidth,
+} from '../hooks/breakpoints';
 
 export type LeftPanelTab = 'setup' | 'condition' | 'view';
 
-// W1-1 integration: import from ../hooks/breakpoints
-export const EXCLUSIVE_PANEL_MAX_WIDTH = 1360;
-export const MOBILE_DRAWER_MAX_WIDTH = 980;
+export { EXCLUSIVE_PANEL_MAX_WIDTH, MOBILE_DRAWER_MAX_WIDTH };
 
 export function createLayoutStore(
   initialWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1440,
@@ -17,9 +21,8 @@ export function createLayoutStore(
   const [mobileDrawerOpen, setMobileDrawerOpen] = createSignal(false);
   const [mobileDrawerSide, setMobileDrawerSide] = createSignal<'left' | 'right'>('left');
 
-  const isMobileLayout = () => viewportWidth() <= MOBILE_DRAWER_MAX_WIDTH;
-  const isExclusivePanelLayout = () =>
-    viewportWidth() <= EXCLUSIVE_PANEL_MAX_WIDTH && viewportWidth() > MOBILE_DRAWER_MAX_WIDTH;
+  const isMobileLayout = () => isMobileDrawerWidth(viewportWidth());
+  const isExclusivePanelLayout = () => isExclusivePanelWidth(viewportWidth());
 
   function updateViewportWidth(width: number): void {
     setViewportWidth(width);

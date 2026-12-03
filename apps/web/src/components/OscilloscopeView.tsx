@@ -7,11 +7,10 @@ import {
   OSCILLOSCOPE_CHANNEL_GROUPS,
   OSCILLOSCOPE_CHANNEL_GROUP_IDS,
   getChannelGroupDef,
-  isSummaryDeltaBetter,
   type OscilloscopeChannelGroupId,
-  type SeriesSummaryDelta,
 } from '@fs01/oscilloscope';
 import type { OscilloscopeViewModel } from '../replay/oscilloscope-view-model';
+import { deltaClass, fmtCompact, fmtSigned } from './format';
 
 export interface OscilloscopeViewIds {
   readonly root: string;
@@ -41,32 +40,6 @@ export interface OscilloscopeViewProps {
   readonly onPopout?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
   readonly onRedock?: (() => void) | undefined;
-}
-
-// W1-1 integration: import from ./format
-function fmtCompact(v: number, digits = 1): string {
-  if (!Number.isFinite(v)) return '—';
-  const abs = Math.abs(v);
-  if (abs >= 1000) return String(Math.round(v));
-  if (abs >= 100) return v.toFixed(0);
-  return (abs < Math.pow(10, -digits) * 0.5 ? 0 : v).toFixed(digits);
-}
-
-// W1-1 integration: import from ./format
-function fmtSigned(v: number, digits = 1): string {
-  if (!Number.isFinite(v)) return '—';
-  const clean = Math.abs(v) < Math.pow(10, -digits) * 0.5 ? 0 : v;
-  const sign = clean > 0 ? '+' : clean < 0 ? '−' : '';
-  return `${sign}${fmtCompact(Math.abs(clean), digits)}`;
-}
-
-// W1-1 integration: import from ./format
-function deltaClass(metric: keyof SeriesSummaryDelta, deltaVal: number | undefined | null): string {
-  if (deltaVal === undefined || deltaVal === null || !Number.isFinite(deltaVal)) return 'osc-kpi-delta';
-  const better = isSummaryDeltaBetter(metric, deltaVal);
-  if (better === true) return 'osc-kpi-delta is-better';
-  if (better === false) return 'osc-kpi-delta is-worse';
-  return 'osc-kpi-delta';
 }
 
 /**

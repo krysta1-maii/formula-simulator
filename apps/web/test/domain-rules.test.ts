@@ -311,6 +311,17 @@ describe('W1-2 domain/rules: mechanical & aero balance verdict', () => {
       oversteer: true,
     });
 
+    // Signless zero policy in default fallback formatter
+    const neutralZeroSummary = summarizeBalanceVerdict({
+      frontWeightPct: 45.5,
+      frontRollStiffnessPct: 45.5,
+      aeroBalancePct: 45.5,
+    });
+    expect(neutralZeroSummary).toEqual({
+      text: '机械中性 0.0% · 气动中性 0.0%',
+      oversteer: false,
+    });
+
     // Supports custom formatSigned injection
     const customSummary = summarizeBalanceVerdict(
       { frontWeightPct: 45.5, frontRollStiffnessPct: 49.0, aeroBalancePct: 45.5 },
