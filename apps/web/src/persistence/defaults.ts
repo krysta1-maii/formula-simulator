@@ -1,5 +1,5 @@
 import type {
-  CameraMode, ConditionV3, ExcitationKind, InputV3, LoadUnit, PlaybackRate,
+  CameraMode, ChassisPreset, ConditionV3, ExcitationKind, InputV3, LoadUnit, PlaybackRate,
   QualityPreset, Regime, RenderBackend, RigConfigV3, SetupV3, SpecV3,
   TireCompound, Venue, ViewV3,
 } from '@fs01/protocol';
@@ -313,6 +313,22 @@ export const CONDITION_NUMERIC_RANGES: Readonly<Record<'slope' | 'bank' | 'surfa
   targetLatG: [-4.5, 4.5],
   turnRadiusM: [0, 2000],
 };
+
+export const INPUT_NUMERIC_RANGES: Readonly<Record<'steerDeg' | 'throttle' | 'brake', readonly [number, number]>> = Object.freeze({
+  steerDeg: [-18, 18] as const,
+  throttle: [0, 1] as const,
+  brake: [0, 1] as const,
+});
+
+export type SpecNumericKey = Exclude<keyof SpecV3, 'chassisPreset'>;
+
+export function getSpecDefaultForPreset<K extends SpecNumericKey>(
+  key: K,
+  chassisPreset: ChassisPreset,
+): SpecV3[K] {
+  const preset = chassisPreset === 'lightweight' ? CHASSIS_PRESETS.lightweight : CHASSIS_PRESETS.modern;
+  return preset[key];
+}
 
 export const VALID_CHASSIS_PRESETS = new Set(['modern', 'lightweight', 'custom']);
 export const VALID_TIRE_COMPOUNDS = new Set<TireCompound>(['C1', 'C3', 'C5', 'Inter']);

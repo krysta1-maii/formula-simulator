@@ -31,7 +31,25 @@ import {
   stepPlaybackRate,
   summarizeBalanceVerdict,
 } from '../src/domain/rules';
-import { PLAYBACK_RATES } from '../src/persistence/defaults';
+import {
+  CHASSIS_PRESETS,
+  CONDITION_NUMERIC_RANGES,
+  INPUT_NUMERIC_RANGES,
+  PLAYBACK_RATES,
+  RIG_DEFAULTS,
+  SETUP_NUMERIC_RANGES,
+  SPEC_NUMERIC_RANGES,
+  getSpecDefaultForPreset,
+  type SpecNumericKey,
+} from '../src/persistence/defaults';
+import {
+  PARAM_SLIDER_BY_ID,
+  PARAM_SLIDER_METADATA,
+  VIEW_TOGGLE_SECTIONS,
+  resolveParamSliderDefault,
+  type ParamSliderId,
+} from '../src/components/param-metadata';
+import { formatSigned } from '../src/components/format';
 import { SWEEP_MANEUVER_BY_ID } from '../src/sweep/catalog';
 
 describe('W1-2 domain/rules: condition & trim linkage', () => {
@@ -409,5 +427,207 @@ describe('W1-2 domain/rules: sweep forward-speed warning', () => {
       expect(needsSweepForwardSpeedWarning(forwardManeuver, { venue: 'rig', speedKph: 0 })).toBe(true);
       expect(needsSweepForwardSpeedWarning(forwardManeuver, { venue: 'provingGround', speedKph: 120 })).toBe(false);
     }
+  });
+});
+
+describe('W1-2 defaults & single-source param-metadata', () => {
+  it('defines exact INPUT_NUMERIC_RANGES matching LeftPanel input slider bounds', () => {
+    expect(INPUT_NUMERIC_RANGES).toEqual({
+      steerDeg: [-18, 18],
+      throttle: [0, 1],
+      brake: [0, 1],
+    });
+  });
+
+  it('resolves getSpecDefaultForPreset for modern, lightweight, and custom fallback', () => {
+    const specKeys = Object.keys(SPEC_NUMERIC_RANGES) as SpecNumericKey[];
+    for (const key of specKeys) {
+      expect(getSpecDefaultForPreset(key, 'modern')).toBe(CHASSIS_PRESETS.modern[key]);
+      expect(getSpecDefaultForPreset(key, 'lightweight')).toBe(CHASSIS_PRESETS.lightweight[key]);
+      expect(getSpecDefaultForPreset(key, 'custom')).toBe(CHASSIS_PRESETS.modern[key]);
+    }
+    // Spot-check key differences between modern and lightweight presets
+    expect(getSpecDefaultForPreset('dryMass', 'modern')).toBe(798);
+    expect(getSpecDefaultForPreset('dryMass', 'lightweight')).toBe(660);
+    expect(getSpecDefaultForPreset('dryMass', 'custom')).toBe(798);
+    expect(getSpecDefaultForPreset('wheelbase', 'modern')).toBe(3.4);
+    expect(getSpecDefaultForPreset('wheelbase', 'lightweight')).toBe(3.3);
+    expect(getSpecDefaultForPreset('wheelbase', 'custom')).toBe(3.4);
+  });
+
+  it('covers all 35 unique parameter sliders with ranges strictly synced to defaults.ts', () => {
+    const expectedIds: readonly ParamSliderId[] = [
+      'aeroBalance',
+      'aeroLevel',
+      'aeroRefCdA',
+      'aeroRefClA',
+      'arbFront',
+      'arbRear',
+      'bank',
+      'brake',
+      'brakeBias',
+      'bumpStopGapF',
+      'bumpStopGapR',
+      'cgHeight',
+      'cgLateral',
+      'dampingF',
+      'dampingR',
+      'dryMass',
+      'frontWeightPct',
+      'fuelMass',
+      'inertiaScale',
+      'maxBrakeTorque',
+      'maxDriveTorque',
+      'rideHeightF',
+      'rideHeightR',
+      'slope',
+      'speedKph',
+      'steerDeg',
+      'surfaceGrip',
+      'targetLatG',
+      'throttle',
+      'trackFront',
+      'trackRear',
+      'wheelRadius',
+      'wheelRateF',
+      'wheelRateR',
+      'wheelbase',
+    ];
+
+    expect(PARAM_SLIDER_METADATA).toHaveLength(35);
+    const ids = PARAM_SLIDER_METADATA.map((m) => m.id);
+    expect(new Set(ids).size).toBe(35);
+    expect([...ids].sort()).toEqual([...expectedIds]);
+
+    for (const meta of PARAM_SLIDER_METADATA) {
+      expect(PARAM_SLIDER_BY_ID[meta.id]).toBe(meta);
+      let expectedRange: readonly [number, number];
+      switch (meta.layer) {
+        case 'spec':
+          expectedRange = SPEC_NUMERIC_RANGES[meta.id];
+          break;
+        case 'setup':
+          expectedRange = SETUP_NUMERIC_RANGES[meta.id];
+          break;
+        case 'condition':
+          expectedRange = CONDITION_NUMERIC_RANGES[meta.id];
+          break;
+        case 'input':
+          expectedRange = INPUT_NUMERIC_RANGES[meta.id];
+          break;
+      }
+      expect([meta.min, meta.max], `${meta.id} range`).toEqual(expectedRange);
+      expect(meta.step, `${meta.id} step`).toBeGreaterThan(0);
+
+      // Default values under every chassisPreset stay within [min, max]
+      for (const preset of ['modern', 'lightweight', 'custom'] as const) {
+        const defVal = resolveParamSliderDefault(meta.id, preset);
+        expect(defVal, `${meta.id} default (${preset})`).toBeGreaterThanOrEqual(meta.min);
+        expect(defVal, `${meta.id} default (${preset})`).toBeLessThanOrEqual(meta.max);
+      }
+    }
+  });
+
+  it('preserves exact steps, aliases, flags, resetLabels, and formatting across all 35 sliders', () => {
+    // Exact aliases (`data-param`)
+    expect(PARAM_SLIDER_BY_ID.steerDeg.param).toBe('steer');
+    expect(PARAM_SLIDER_BY_ID.surfaceGrip.param).toBe('friction');
+
+    // Exact percent-edited inputs
+    expect(
+      PARAM_SLIDER_METADATA.filter((m) => m.isPercent).map((m) => m.id).sort(),
+    ).toEqual(['brake', 'throttle']);
+
+    // Exact geometry spec sliders that mark chassisPreset = 'custom' on drag
+    expect(
+      PARAM_SLIDER_METADATA.filter((m) => m.marksCustomChassis).map((m) => m.id).sort(),
+    ).toEqual(['trackFront', 'trackRear', 'wheelRadius', 'wheelbase']);
+
+    // Custom resetLabel override
+    expect(PARAM_SLIDER_BY_ID.targetLatG.label).toBe('定弯目标侧向 G');
+    expect(PARAM_SLIDER_BY_ID.targetLatG.resetLabel).toBe('目标侧向 G');
+
+    // Verify exact step and formatted output at default & non-zero values for every slider
+    const expectedSpecs: Record<ParamSliderId, { step: number; modernFormatted: string }> = {
+      brakeBias: { step: 0.5, modernFormatted: '56.0%' },
+      aeroLevel: { step: 1, modernFormatted: '65%' },
+      aeroBalance: { step: 0.5, modernFormatted: '44.0%' },
+      wheelRateF: { step: 1, modernFormatted: '140 N/mm' },
+      wheelRateR: { step: 1, modernFormatted: '160 N/mm' },
+      dampingF: { step: 0.01, modernFormatted: '0.35 ζ' },
+      dampingR: { step: 0.01, modernFormatted: '0.38 ζ' },
+      arbFront: { step: 1, modernFormatted: '60%' },
+      arbRear: { step: 1, modernFormatted: '60%' },
+      rideHeightF: { step: 1, modernFormatted: '30 mm' },
+      rideHeightR: { step: 1, modernFormatted: '45 mm' },
+      bumpStopGapF: { step: 1, modernFormatted: '50 mm' },
+      bumpStopGapR: { step: 1, modernFormatted: '55 mm' },
+      dryMass: { step: 1, modernFormatted: '798 kg' },
+      fuelMass: { step: 1, modernFormatted: '0 kg' },
+      frontWeightPct: { step: 0.1, modernFormatted: '45.5%' },
+      cgHeight: { step: 0.005, modernFormatted: '0.300 m' },
+      cgLateral: { step: 0.005, modernFormatted: `${formatSigned(0, 3)} m` },
+      wheelbase: { step: 0.01, modernFormatted: '3.400 m' },
+      trackFront: { step: 0.005, modernFormatted: '1.600 m' },
+      trackRear: { step: 0.005, modernFormatted: '1.510 m' },
+      wheelRadius: { step: 0.005, modernFormatted: '0.355 m' },
+      inertiaScale: { step: 0.01, modernFormatted: '1.00×' },
+      maxDriveTorque: { step: 100, modernFormatted: '4200 N·m' },
+      maxBrakeTorque: { step: 500, modernFormatted: '14000 N·m' },
+      aeroRefClA: { step: 0.05, modernFormatted: '3.60 m²' },
+      aeroRefCdA: { step: 0.02, modernFormatted: '1.10 m²' },
+      steerDeg: { step: 0.5, modernFormatted: '0.0°' },
+      throttle: { step: 0.01, modernFormatted: '0%' },
+      brake: { step: 0.01, modernFormatted: '0%' },
+      speedKph: { step: 5, modernFormatted: '0 km/h' },
+      targetLatG: { step: 0.1, modernFormatted: '0.0 G' },
+      slope: { step: 0.1, modernFormatted: '0.0°' },
+      bank: { step: 0.1, modernFormatted: '0.0°' },
+      surfaceGrip: { step: 0.01, modernFormatted: '1.40' },
+    };
+
+    for (const meta of PARAM_SLIDER_METADATA) {
+      const exp = expectedSpecs[meta.id];
+      expect(meta.step, `${meta.id} step`).toBe(exp.step);
+      const modernDefault = resolveParamSliderDefault(meta.id, 'modern');
+      expect(meta.format(modernDefault), `${meta.id} modern format`).toBe(exp.modernFormatted);
+    }
+
+    // Spot-check signed non-zero formatting
+    expect(PARAM_SLIDER_BY_ID.steerDeg.format(3.5)).toBe('+3.5°');
+    expect(PARAM_SLIDER_BY_ID.steerDeg.format(-3.5)).toBe('−3.5°');
+    expect(PARAM_SLIDER_BY_ID.targetLatG.format(-1.6)).toBe('−1.6 G');
+    expect(PARAM_SLIDER_BY_ID.slope.format(8)).toBe('+8.0°');
+    expect(PARAM_SLIDER_BY_ID.bank.format(-7)).toBe('−7.0°');
+    expect(PARAM_SLIDER_BY_ID.cgLateral.format(-0.025)).toBe('−0.025 m');
+    expect(PARAM_SLIDER_BY_ID.throttle.format(0.64)).toBe('64%');
+  });
+
+  it('derives defaults from CHASSIS_PRESETS for spec sliders and RIG_DEFAULTS for all other layers', () => {
+    for (const meta of PARAM_SLIDER_METADATA) {
+      if (meta.layer === 'spec') {
+        expect(resolveParamSliderDefault(meta.id, 'modern')).toBe(CHASSIS_PRESETS.modern[meta.id]);
+        expect(resolveParamSliderDefault(meta.id, 'lightweight')).toBe(CHASSIS_PRESETS.lightweight[meta.id]);
+        expect(resolveParamSliderDefault(meta.id, 'custom')).toBe(CHASSIS_PRESETS.modern[meta.id]);
+      } else if (meta.layer === 'setup') {
+        expect(resolveParamSliderDefault(meta.id, 'lightweight')).toBe(RIG_DEFAULTS.setup[meta.id]);
+        expect(resolveParamSliderDefault(meta.id, 'custom')).toBe(RIG_DEFAULTS.setup[meta.id]);
+      } else if (meta.layer === 'condition') {
+        expect(resolveParamSliderDefault(meta.id, 'lightweight')).toBe(RIG_DEFAULTS.condition[meta.id]);
+      } else {
+        expect(resolveParamSliderDefault(meta.id, 'lightweight')).toBe(RIG_DEFAULTS.input[meta.id]);
+      }
+    }
+  });
+
+  it('covers all 12 boolean ViewV3 toggle parameters without duplicates', () => {
+    const viewToggleIds = VIEW_TOGGLE_SECTIONS.flatMap((sec) => sec.items.map((item) => item.id));
+    const expectedBooleanViewKeys = Object.entries(RIG_DEFAULTS.view)
+      .filter(([, val]) => typeof val === 'boolean')
+      .map(([key]) => key)
+      .sort();
+    expect(viewToggleIds).toHaveLength(12);
+    expect(new Set(viewToggleIds).size).toBe(12);
+    expect([...viewToggleIds].sort()).toEqual(expectedBooleanViewKeys);
   });
 });

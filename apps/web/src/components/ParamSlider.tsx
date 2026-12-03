@@ -2,21 +2,22 @@ import { Show, createSignal, type JSX } from 'solid-js';
 
 export interface ParamSliderProps {
   id: string;
-  param?: string;
+  param?: string | undefined;
   label: string;
-  note?: string;
+  note?: string | undefined;
   value: () => number;
   defaultValue: number;
   min: number;
   max: number;
   step: number;
   format: (value: number) => string;
-  isPercent?: boolean;
-  scaleLabels?: readonly [string, string, string];
-  extraRight?: JSX.Element;
+  isPercent?: boolean | undefined;
+  scaleLabels?: readonly [string, string, string] | undefined;
+  extraRight?: JSX.Element | undefined;
   onInput: (value: number) => void;
-  onReset?: (defaultValue: number) => void;
-  onPointerUp?: () => void;
+  onResetValue?: ((defaultValue: number) => void) | undefined;
+  onReset?: ((defaultValue: number) => void) | undefined;
+  onPointerUp?: (() => void) | undefined;
 }
 
 function clampValue(v: number, lo: number, hi: number): number {
@@ -66,8 +67,13 @@ export function ParamSlider(props: ParamSliderProps) {
   };
 
   const handleDoubleClick = () => {
-    props.onInput(props.defaultValue);
-    props.onReset?.(props.defaultValue);
+    const resetVal = props.defaultValue;
+    if (props.onResetValue) {
+      props.onResetValue(resetVal);
+    } else {
+      props.onInput(resetVal);
+    }
+    props.onReset?.(resetVal);
   };
 
   return (
