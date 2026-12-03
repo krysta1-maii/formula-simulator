@@ -8,12 +8,12 @@ import {
   type WorkerEndpoint, type WorkerRequest, type WorkerRequestType,
 } from '@fs01/protocol';
 import { makeInit, makeSweepRequest } from '../../../packages/protocol/test/fixtures';
-import { SweepWorkerPool, type SweepPoolClient } from '../src/runtime/SweepWorkerPool';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
+import { SweepWorkerPool, type SweepPoolClient } from '../src/runtime/sweep-worker-pool';
+import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 import {
   createWasmPhysicsAdapter, instantiateWasmBindings, type WasmPhysicsAdapter,
-} from '../src/wasm/adapter';
-import { createWasmSweepWorkerAdapter } from '../src/wasm/sweep-pool-adapter';
+} from '../src/runtime/wasm/adapter';
+import { createWasmSweepWorkerAdapter } from '../src/runtime/wasm/sweep-pool-adapter';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,

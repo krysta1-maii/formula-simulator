@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { OSCILLOSCOPE_CHANNEL_GROUP_IDS } from '@fs01/oscilloscope';
-import { PLAYBACK_RATES } from '../src/persistence/defaults';
+import { PLAYBACK_RATES } from '../src/domain/persistence/defaults';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = resolve(HERE, '..');

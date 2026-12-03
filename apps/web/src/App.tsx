@@ -1,15 +1,16 @@
 import { Show, onCleanup, onMount } from 'solid-js';
 import type { CameraPresetName } from '@fs01/renderer';
-import { getWorkbenchStore, type WorkbenchStore } from './stores/workbench';
-import { ViewportOverlay } from './components/ViewportOverlay';
-import { TopBar } from './components/TopBar';
-import { LeftPanel } from './components/LeftPanel';
-import { RightPanel } from './components/RightPanel';
-import { HealthBar } from './components/HealthBar';
-import { SelfTestModal } from './components/SelfTestModal';
-import { OscilloscopeDock } from './components/OscilloscopeDock';
-import { SweepModal } from './components/SweepModal';
-import { DetachedOscilloscopeApp, isDetachedOscilloscopeWindow } from './desktop';
+import { getWorkbenchStore, type WorkbenchStore } from './ui/stores/workbench';
+import { ViewportOverlay } from './ui/components/ViewportOverlay';
+import { TopBar } from './ui/components/TopBar';
+import { LeftPanel } from './ui/components/LeftPanel';
+import { RightPanel } from './ui/components/RightPanel';
+import { HealthBar } from './ui/components/HealthBar';
+import { SelfTestModal } from './ui/components/SelfTestModal';
+import { OscilloscopeDock } from './ui/components/OscilloscopeDock';
+import { SweepModal } from './ui/components/SweepModal';
+import { DetachedOscilloscopeApp } from './ui/components/DetachedOscilloscopeApp';
+import { isDetachedOscilloscopeWindow } from './platform/desktop';
 
 const NUMBER_CAMERA_PRESETS: readonly CameraPresetName[] = [
   'threeQuarter',

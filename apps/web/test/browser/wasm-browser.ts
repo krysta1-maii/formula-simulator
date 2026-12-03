@@ -1,6 +1,6 @@
-import { createPhysicsWorkerClient } from '../../src/runtime';
-import { SweepWorkerPool } from '../../src/runtime/SweepWorkerPool';
-import { WasmSweepWorkerAdapter } from '../../src/wasm/sweep-pool-adapter';
+import { createPhysicsWorkerClient } from '../../src/runtime/worker-client';
+import { SweepWorkerPool } from '../../src/runtime/sweep-worker-pool';
+import { WasmSweepWorkerAdapter } from '../../src/runtime/wasm/sweep-pool-adapter';
 import { makeConfig, makeSweepRequest } from '../../../../packages/protocol/test/fixtures';
 import {
   MAX_CACHED_RESPONSES,

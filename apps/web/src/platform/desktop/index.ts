@@ -71,5 +71,4 @@ export {
   type DetachedOscControllerOptions,
   type DetachedOscilloscopeController,
 } from './detached-osc-controller';
-export { DetachedOscilloscopeApp } from './DetachedOscilloscopeApp';
 export { startDesktopSmokeDriverIfConfigured } from './smoke-driver';

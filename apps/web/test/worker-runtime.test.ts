@@ -4,7 +4,7 @@ import {
   PhysicsWorkerClient, ProtocolException, WORKER_PROTOCOL,
   type PhysicsInit, type WorkerEndpoint, type WorkerRequest, type WorkerRequestType, type WorkerResponse,
 } from '@fs01/protocol';
-import { PhysicsWorkerRuntime, type PhysicsWorkerAdapter, type WorkerHost } from '../src/worker-runtime';
+import { PhysicsWorkerRuntime, type PhysicsWorkerAdapter, type WorkerHost } from '../src/runtime/worker-runtime';
 import { makeAck, makeInit, makeReady, makeReplayInfo } from '../../../packages/protocol/test/fixtures';
 
 function adapter(): PhysicsWorkerAdapter {

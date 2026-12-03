@@ -1,5 +1,5 @@
 /* ==================== RESPONSIVE BREAKPOINTS ==================== */
-/* Breakpoints stay synchronized with apps/web/src/hooks/breakpoints.ts */
+/* Breakpoints stay synchronized with apps/web/src/ui/hooks/breakpoints.ts */
 
 /* <= 1360px (EXCLUSIVE_PANEL_MAX_WIDTH): mutually exclusive left/right panels, compact topbar & dock */
 @media (max-width: 1360px) {

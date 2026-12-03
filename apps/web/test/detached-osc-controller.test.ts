@@ -20,12 +20,12 @@ import {
   type DecodedOscBinaryFrame,
   type OscControlMessage,
   type OscSubscribeAck,
-} from '../src/desktop';
+} from '../src/platform/desktop';
 import {
   createDockOscilloscopeViewModel,
   createReplayOscilloscopeController,
   type ReplayControllerHost,
-} from '../src/replay/controller';
+} from '../src/domain/replay/controller';
 
 function makeSampleWords(
   count: number,

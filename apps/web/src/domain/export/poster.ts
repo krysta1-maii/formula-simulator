@@ -1,7 +1,7 @@
 import type { RigConfigV3, StaticFeatures } from '@fs01/protocol';
 import { APP_VERSION } from '../persistence/defaults';
-import { GRAVITY, formatLoad } from '../components/format';
-import { isTauriDesktop, saveNativeBinaryFile } from '../desktop';
+import { GRAVITY, formatLoad } from '../../ui/components/format';
+import { isTauriDesktop, saveNativeBinaryFile } from '../../platform/desktop';
 
 export interface PosterTelemetrySnapshot {
   readonly simTime: number;

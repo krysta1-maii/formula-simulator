@@ -797,7 +797,7 @@ async function prepareSite(chromePath) {
       alias: {
         '@fs01/renderer': resolve(ROOT, 'packages/renderer/src/index.ts'),
         '@fs01/protocol': resolve(ROOT, 'packages/protocol/src/index.ts'),
-        '@fs01/web-runtime': resolve(ROOT, 'apps/web/src/runtime.ts'),
+        '@fs01/web-runtime': resolve(ROOT, 'apps/web/src/runtime/worker-client.ts'),
       },
     },
     build: {

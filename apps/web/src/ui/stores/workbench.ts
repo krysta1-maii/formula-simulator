@@ -11,23 +11,23 @@ import type {
   CameraPresetName, CameraProjection, RenderFrameStats,
   RendererEngine, RendererInitOptions,
 } from '@fs01/renderer';
-import { createPhysicsWorkerClient } from '../runtime';
+import { createPhysicsWorkerClient } from '../../runtime/worker-client';
 import {
   CHASSIS_PRESETS, EXCITATION_PRESET_BY_KIND, MANEUVER_SETUP_PRESETS,
   PLAYBACK_RATES, RIG_DEFAULTS, createDefaultRigConfig,
-} from '../persistence/defaults';
+} from '../../domain/persistence/defaults';
 import {
   exportSetupSheetJson, importSetupSheetJson, loadPersistedRigConfig,
   persistRigLayers, type MigrationIssue, type PersistenceGroup,
   type StorageLike,
-} from '../persistence/storage';
-import { exportEngineeringPoster, type PosterExportResult } from '../export/poster';
+} from '../../domain/persistence/storage';
+import { exportEngineeringPoster, type PosterExportResult } from '../../domain/export/poster';
 import {
   createReplayOscilloscopeController, type ReplayOscilloscopeController,
-} from '../replay/controller';
+} from '../../domain/replay/controller';
 import {
   createSweepController, type SweepController, type SweepControllerOptions,
-} from '../sweep/controller';
+} from '../../domain/sweep/controller';
 import {
   closeDetachedOscWindow,
   isDetachedOscilloscopeWindow,
@@ -40,7 +40,7 @@ import {
   saveNativeBinaryFile,
   startDesktopSmokeDriverIfConfigured,
   type OscControlMessage,
-} from '../desktop';
+} from '../../platform/desktop';
 import { createLayoutStore } from './layout-store';
 import { createTelemetryStore } from './telemetry-store';
 import { bindViewportInteractions } from './viewport-input';

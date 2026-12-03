@@ -4,7 +4,7 @@ import {
 } from '@fs01/protocol';
 import type {
   SweepCellEmitter, SweepCellTask, SweepWorkerAdapter, SweepWorkerCellResult,
-} from '../runtime/SweepWorkerPool';
+} from '../sweep-worker-pool';
 import {
   createWasmPhysicsAdapter,
   type WasmPhysicsAdapterOptions, type WasmSweepIdentity,

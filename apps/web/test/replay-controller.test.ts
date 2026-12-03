@@ -7,11 +7,11 @@ import {
   type PhysicsWorkerClient as PhysicsWorkerClientType,
   type ReplaySeriesData, type ReplaySessionInfo, type WorkerEndpoint,
 } from '@fs01/protocol';
-import { createReplayOscilloscopeController, type ReplayControllerHost } from '../src/replay/controller';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
-import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/wasm/adapter';
-import { createWorkbenchStore } from '../src/stores/workbench';
-import type { StorageLike } from '../src/persistence/storage';
+import { createReplayOscilloscopeController, type ReplayControllerHost } from '../src/domain/replay/controller';
+import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
+import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
+import { createWorkbenchStore } from '../src/ui/stores/workbench';
+import type { StorageLike } from '../src/domain/persistence/storage';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,

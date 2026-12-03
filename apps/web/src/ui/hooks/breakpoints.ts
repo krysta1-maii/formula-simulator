@@ -1,6 +1,6 @@
 /**
  * Single-source responsive layout breakpoints shared by TypeScript layout logic
- * and `apps/web/src/styles/responsive.css` (`@media (max-width: ...px)`).
+ * and `apps/web/src/ui/styles/responsive.css` (`@media (max-width: ...px)`).
  */
 
 /** <= 1360px: mutually exclusive left/right panels, compact topbar and oscilloscope dock. */

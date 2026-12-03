@@ -4,7 +4,7 @@ import {
   type SweepRequestV1, type SweepResultV1, type WorkerEndpoint,
 } from '@fs01/protocol';
 import { compileProductionWasmModule } from './wasm/adapter';
-import { isTauriDesktop } from './desktop/tauri-ipc';
+import { isTauriDesktop } from '../platform/desktop/tauri-ipc';
 
 export type Fs01RuntimeMode = 'tauri-hybrid' | 'web';
 

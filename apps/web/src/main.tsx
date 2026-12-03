@@ -1,9 +1,10 @@
 import { render } from 'solid-js/web';
-import './styles/index.css';
+import './ui/styles/index.css';
 import App from './App';
-import { DetachedOscilloscopeApp, isDetachedOscilloscopeWindow } from './desktop';
-import { scheduleDeferredServiceWorkerRegistration } from './pwa';
-import { getWorkbenchStore } from './stores/workbench';
+import { DetachedOscilloscopeApp } from './ui/components/DetachedOscilloscopeApp';
+import { isDetachedOscilloscopeWindow } from './platform/desktop';
+import { scheduleDeferredServiceWorkerRegistration } from './platform/pwa';
+import { getWorkbenchStore } from './ui/stores/workbench';
 
 const root = document.getElementById('app');
 
@@ -40,6 +41,6 @@ if (isDetachedOscilloscopeWindow()) {
 }
 
 // Retain entry-point exports for worker/sweep tooling bundles.
-export { createPhysicsWorkerClient } from './runtime';
-export { SweepWorkerPool } from './runtime/SweepWorkerPool';
-export { createWasmSweepWorkerAdapter } from './wasm/sweep-pool-adapter';
+export { createPhysicsWorkerClient } from './runtime/worker-client';
+export { SweepWorkerPool } from './runtime/sweep-worker-pool';
+export { createWasmSweepWorkerAdapter } from './runtime/wasm/sweep-pool-adapter';

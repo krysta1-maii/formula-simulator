@@ -1,6 +1,6 @@
 import { onCleanup, onMount } from 'solid-js';
-import { OscilloscopeView, type OscilloscopeViewIds } from '../components/OscilloscopeView';
-import { createDetachedOscilloscopeController } from './detached-osc-controller';
+import { OscilloscopeView, type OscilloscopeViewIds } from './OscilloscopeView';
+import { createDetachedOscilloscopeController } from '../../platform/desktop/detached-osc-controller';
 
 const DETACHED_OSC_IDS: OscilloscopeViewIds = {
   root: 'detachedOscRoot',

@@ -7,7 +7,7 @@ import {
   type TelemetrySnapshotV1, type TrimResponse, type WorkerRequest, type WorkerRequestType,
 } from '@fs01/protocol';
 import { makeInit, makeSweepRequest } from '../../../packages/protocol/test/fixtures';
-import { createWasmPhysicsAdapter, instantiateWasmBindings, type WasmBindings } from '../src/wasm/adapter';
+import { createWasmPhysicsAdapter, instantiateWasmBindings, type WasmBindings } from '../src/runtime/wasm/adapter';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,

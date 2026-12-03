@@ -1,7 +1,7 @@
 import { Show } from 'solid-js';
 import type { WorkbenchStore } from '../stores/workbench';
-import { isTauriDesktop } from '../desktop';
-import { createDockOscilloscopeViewModel } from '../replay/controller';
+import { isTauriDesktop } from '../../platform/desktop';
+import { createDockOscilloscopeViewModel } from '../../domain/replay/controller';
 import { OscilloscopeView, type OscilloscopeViewIds } from './OscilloscopeView';
 
 export interface OscilloscopeDockProps {

@@ -30,16 +30,16 @@ import {
   type CarpetViewportSnapshot,
   type OscilloscopePerfStats,
 } from '@fs01/oscilloscope';
-import { createPhysicsWorkerClient, registerPooledSweepResult } from '../runtime';
-import { SweepWorkerPool, type SweepPoolClient } from '../runtime/SweepWorkerPool';
-import { WasmSweepWorkerAdapter } from '../wasm/sweep-pool-adapter';
-import type { WasmBindings } from '../wasm/adapter';
+import { createPhysicsWorkerClient, registerPooledSweepResult } from '../../runtime/worker-client';
+import { SweepWorkerPool, type SweepPoolClient } from '../../runtime/sweep-worker-pool';
+import { WasmSweepWorkerAdapter } from '../../runtime/wasm/sweep-pool-adapter';
+import type { WasmBindings } from '../../runtime/wasm/adapter';
 import {
   TauriNativeSweepRunner,
   isTauriDesktop,
   type FileSaveResponse,
   type NativeSweepRunner,
-} from '../desktop';
+} from '../../platform/desktop';
 import {
   ALL_SWEEP_METRICS,
   SWEEP_AXIS_BY_PATH,

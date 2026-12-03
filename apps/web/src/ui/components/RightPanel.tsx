@@ -5,7 +5,7 @@ import {
   computeLeftSideShareOrFallback,
   computeTotalNormalLoad,
   summarizeBalanceVerdict,
-} from '../domain/rules';
+} from '../../domain/rules';
 import { KinematicsChart } from './KinematicsChart';
 import { clamp, formatInt, formatLoad, formatSigned, formatSignedLoad, tireStatusText } from './format';
 

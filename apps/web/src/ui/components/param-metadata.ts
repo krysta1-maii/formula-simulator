@@ -6,7 +6,7 @@ import {
   SETUP_NUMERIC_RANGES,
   SPEC_NUMERIC_RANGES,
   getSpecDefaultForPreset,
-} from '../persistence/defaults';
+} from '../../domain/persistence/defaults';
 import { formatSigned } from './format';
 
 export type SpecSliderId =

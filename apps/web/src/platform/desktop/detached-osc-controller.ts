@@ -20,7 +20,7 @@ import {
 import type {
   OscilloscopeBaselineInfo,
   OscilloscopeViewModel,
-} from '../replay/oscilloscope-view-model';
+} from '../../domain/replay/oscilloscope-view-model';
 import {
   closeDetachedOscWindow,
   listenOscControl,
@@ -30,9 +30,9 @@ import {
   type OscControlMessage,
 } from './osc-bridge';
 
-/** Matches `apps/web/src/replay/controller.ts` live summary throttle interval (160 ms). */
+/** Matches `apps/web/src/domain/replay/controller.ts` live summary throttle interval (160 ms). */
 export const DETACHED_SUMMARY_REFRESH_INTERVAL_MS = 160;
-/** Matches `apps/web/src/replay/controller.ts` live friction snapshot throttle interval (80 ms). */
+/** Matches `apps/web/src/domain/replay/controller.ts` live friction snapshot throttle interval (80 ms). */
 export const DETACHED_FRICTION_SNAPSHOT_INTERVAL_MS = 80;
 const DEFAULT_FRICTION_REF_PEAK_N = 4500;
 

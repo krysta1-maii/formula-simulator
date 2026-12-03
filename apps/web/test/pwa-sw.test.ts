@@ -16,7 +16,7 @@ import {
   scheduleDeferredServiceWorkerRegistration,
   shouldRegisterServiceWorker,
   withIsolationHeaders,
-} from '../src/pwa';
+} from '../src/platform/pwa';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = resolve(HERE, '..');

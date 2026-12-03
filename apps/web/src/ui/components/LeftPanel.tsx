@@ -14,8 +14,8 @@ import {
   resolveSpeedInputPatch,
   resolveTargetLatGInputPatch,
   resolveVenueSwitchPatch,
-} from '../domain/rules';
-import { isTauriDesktop } from '../desktop';
+} from '../../domain/rules';
+import { isTauriDesktop } from '../../platform/desktop';
 import { BoundParamSlider } from './BoundParamSlider';
 import { VIEW_TOGGLE_SECTIONS } from './param-metadata';
 

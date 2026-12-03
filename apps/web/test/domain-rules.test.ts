@@ -41,16 +41,16 @@ import {
   SPEC_NUMERIC_RANGES,
   getSpecDefaultForPreset,
   type SpecNumericKey,
-} from '../src/persistence/defaults';
+} from '../src/domain/persistence/defaults';
 import {
   PARAM_SLIDER_BY_ID,
   PARAM_SLIDER_METADATA,
   VIEW_TOGGLE_SECTIONS,
   resolveParamSliderDefault,
   type ParamSliderId,
-} from '../src/components/param-metadata';
-import { formatSigned } from '../src/components/format';
-import { SWEEP_MANEUVER_BY_ID } from '../src/sweep/catalog';
+} from '../src/ui/components/param-metadata';
+import { formatSigned } from '../src/ui/components/format';
+import { SWEEP_MANEUVER_BY_ID } from '../src/domain/sweep/catalog';
 
 describe('W1-2 domain/rules: condition & trim linkage', () => {
   it('switches venues with exact rig and provingGround patches', () => {

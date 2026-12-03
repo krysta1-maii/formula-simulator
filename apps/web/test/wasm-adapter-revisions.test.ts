@@ -6,8 +6,8 @@ import {
   type WorkerEndpoint, type WorkerRequest, type WorkerRequestType,
 } from '@fs01/protocol';
 import { makeInit, makeSweepRequest } from '../../../packages/protocol/test/fixtures';
-import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/wasm/adapter';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
+import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
+import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,

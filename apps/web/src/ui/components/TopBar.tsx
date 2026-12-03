@@ -7,9 +7,9 @@ import {
   formatFrontAxleSharePct,
   isPlaybackRateActive,
   stepPlaybackRate,
-} from '../domain/rules';
+} from '../../domain/rules';
 import { formatLoad } from './format';
-import { isTauriDesktop } from '../desktop';
+import { isTauriDesktop } from '../../platform/desktop';
 
 export interface TopBarProps {
   store: WorkbenchStore;

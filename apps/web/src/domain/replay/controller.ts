@@ -21,7 +21,7 @@ import {
   pushOscLiveBatchBinary,
   saveNativeBinaryFile,
   sendOscControl,
-} from '../desktop';
+} from '../../platform/desktop';
 import type {
   DockOscilloscopeViewModelAccessors,
   OscilloscopeViewModel,

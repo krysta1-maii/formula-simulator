@@ -1,5 +1,5 @@
 import { ProtocolException } from '@fs01/protocol';
-import type { WorkbenchStore } from '../stores/workbench';
+import type { WorkbenchStore } from '../../ui/stores/workbench';
 import {
   finishDesktopSmoke,
   getDesktopHostInfo,

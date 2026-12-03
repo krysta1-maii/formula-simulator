@@ -6,7 +6,7 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
-import { buildPrecacheManifest, injectPrecacheManifest } from './src/pwa/precache';
+import { buildPrecacheManifest, injectPrecacheManifest } from './src/platform/pwa/precache';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');

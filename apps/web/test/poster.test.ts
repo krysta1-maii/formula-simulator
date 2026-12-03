@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDefaultRigConfig } from '../src/persistence/defaults';
-import { exportEngineeringPoster } from '../src/export/poster';
+import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
+import { exportEngineeringPoster } from '../src/domain/export/poster';
 
 interface MockCanvasState {
   width: number;

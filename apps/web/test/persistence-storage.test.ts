@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { validateSpec } from '@fs01/protocol';
 import {
   CHASSIS_PRESETS, LEGACY_MODERN_V07, RIG_DEFAULTS, SPEC_NUMERIC_RANGES, STORAGE_KEYS, createDefaultRigConfig,
-} from '../src/persistence/defaults';
+} from '../src/domain/persistence/defaults';
 import {
   exportSetupSheetJson, importSetupSheetJson, loadPersistedRigConfig, persistRigLayers,
   type StorageLike,
-} from '../src/persistence/storage';
+} from '../src/domain/persistence/storage';
 
 class MemoryStorage implements StorageLike {
   readonly data = new Map<string, string>();

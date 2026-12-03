@@ -10,8 +10,8 @@ import {
   SWEEP_MANEUVER_BY_ID,
   type SweepGridPreset,
   type SweepManeuverPresetId,
-} from '../sweep/catalog';
-import { needsSweepForwardSpeedWarning } from '../domain/rules';
+} from '../../domain/sweep/catalog';
+import { needsSweepForwardSpeedWarning } from '../../domain/rules';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import type { WorkbenchStore } from '../stores/workbench';
 

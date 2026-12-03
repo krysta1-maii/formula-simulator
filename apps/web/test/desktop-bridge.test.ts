@@ -31,11 +31,11 @@ import {
   saveNativeBinaryFile,
   tauriListen,
   type NativeSweepRunner,
-} from '../src/desktop';
-import { createDefaultRigConfig } from '../src/persistence/defaults';
-import { createReplayOscilloscopeController } from '../src/replay/controller';
-import { createSweepController } from '../src/sweep/controller';
-import { createWorkbenchStore } from '../src/stores/workbench';
+} from '../src/platform/desktop';
+import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
+import { createReplayOscilloscopeController } from '../src/domain/replay/controller';
+import { createSweepController } from '../src/domain/sweep/controller';
+import { createWorkbenchStore } from '../src/ui/stores/workbench';
 
 function installMockTauriInternals() {
   const callbacks = new Map<number, (payload: unknown) => void>();

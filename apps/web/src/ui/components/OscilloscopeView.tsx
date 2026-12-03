@@ -9,7 +9,7 @@ import {
   getChannelGroupDef,
   type OscilloscopeChannelGroupId,
 } from '@fs01/oscilloscope';
-import type { OscilloscopeViewModel } from '../replay/oscilloscope-view-model';
+import type { OscilloscopeViewModel } from '../../domain/replay/oscilloscope-view-model';
 import { deltaClass, fmtCompact, fmtSigned } from './format';
 
 export interface OscilloscopeViewIds {

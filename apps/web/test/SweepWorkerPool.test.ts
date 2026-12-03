@@ -9,7 +9,7 @@ import {
   SweepWorkerPool,
   type SweepCellEmitter, type SweepCellTask, type SweepPoolClient, type SweepWorkerAdapter,
   type SweepWorkerCellResult, type SweepWorkerContext,
-} from '../src/runtime/SweepWorkerPool';
+} from '../src/runtime/sweep-worker-pool';
 
 class MockClient implements SweepPoolClient {
   readonly initCalls: PhysicsInit[] = [];

@@ -10,19 +10,19 @@ import {
   type StaticFeatures,
   type WorkerEndpoint,
 } from '@fs01/protocol';
-import { createSweepController, type SweepControllerHost } from '../src/sweep/controller';
-import type { SweepPoolClient } from '../src/runtime/SweepWorkerPool';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
-import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/wasm/adapter';
-import { createWorkbenchStore } from '../src/stores/workbench';
-import type { StorageLike } from '../src/persistence/storage';
+import { createSweepController, type SweepControllerHost } from '../src/domain/sweep/controller';
+import type { SweepPoolClient } from '../src/runtime/sweep-worker-pool';
+import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
+import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
+import { createWorkbenchStore } from '../src/ui/stores/workbench';
+import type { StorageLike } from '../src/domain/persistence/storage';
 import {
   SWEEP_AXIS_CATALOG,
   SWEEP_GRID_PRESETS,
   SWEEP_MANEUVER_PRESETS,
   clampAxisRange,
   computeDefaultAxisRange,
-} from '../src/sweep/catalog';
+} from '../src/domain/sweep/catalog';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,

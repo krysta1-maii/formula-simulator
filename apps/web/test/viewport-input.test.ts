@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   bindViewportInteractions,
   type ViewportCameraControllerLike,
-} from '../src/stores/viewport-input';
+} from '../src/ui/stores/viewport-input';
 
 interface MockEventHost {
   readonly listeners: Map<string, Set<EventListenerOrEventListenerObject>>;

@@ -3,12 +3,12 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RendererEngine } from '@fs01/renderer';
-import { createWorkbenchStore, type WorkbenchStore } from '../src/stores/workbench';
+import { createWorkbenchStore, type WorkbenchStore } from '../src/ui/stores/workbench';
 import {
   scheduleDeferredServiceWorkerRegistration,
   type DeferredSwRegistrationOptions,
-} from '../src/pwa/register';
-import type { StorageLike } from '../src/persistence/storage';
+} from '../src/platform/pwa/register';
+import type { StorageLike } from '../src/domain/persistence/storage';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = resolve(HERE, '..');
@@ -557,7 +557,7 @@ describe('W0-3 / B-0 Store & Window Global Contract Guard', () => {
     vi.stubGlobal('window', fakeWindow);
     vi.resetModules();
 
-    const mod = await import('../src/stores/workbench');
+    const mod = await import('../src/ui/stores/workbench');
 
     // Non-singleton createWorkbenchStore() must NOT mount the 4 global handles onto window.
     const isolatedStore = mod.createWorkbenchStore({ storage: new MemoryStorage(), autoStart: false });

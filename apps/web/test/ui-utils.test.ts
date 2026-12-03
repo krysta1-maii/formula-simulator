@@ -8,7 +8,7 @@ import {
   fmtSigned,
   formatSigned,
   formatSignedLoad,
-} from '../src/components/format';
+} from '../src/ui/components/format';
 import {
   EXCLUSIVE_PANEL_MAX_WIDTH,
   MOBILE_DRAWER_MAX_WIDTH,
@@ -17,15 +17,15 @@ import {
   TABLET_COMPACT_MAX_WIDTH,
   isExclusivePanelWidth,
   isMobileDrawerWidth,
-} from '../src/hooks/breakpoints';
+} from '../src/ui/hooks/breakpoints';
 import {
   FOCUSABLE_SELECTOR,
   createFocusTrapController,
   useFocusTrap,
-} from '../src/hooks/useFocusTrap';
+} from '../src/ui/hooks/useFocusTrap';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const STYLES_DIR = resolve(HERE, '../src/styles');
+const STYLES_DIR = resolve(HERE, '../src/ui/styles');
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolvePromise) => {

@@ -5,11 +5,11 @@ import {
   CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS, PhysicsWorkerClient, type WorkerEndpoint,
 } from '@fs01/protocol';
 import type { ProjectedScreenPoint, RendererEngine } from '@fs01/renderer';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
-import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/wasm/adapter';
-import { createWorkbenchStore } from '../src/stores/workbench';
-import { PLAYBACK_RATES, STORAGE_KEYS } from '../src/persistence/defaults';
-import type { StorageLike } from '../src/persistence/storage';
+import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
+import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
+import { createWorkbenchStore } from '../src/ui/stores/workbench';
+import { PLAYBACK_RATES, STORAGE_KEYS } from '../src/domain/persistence/defaults';
+import type { StorageLike } from '../src/domain/persistence/storage';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,

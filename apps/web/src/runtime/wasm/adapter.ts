@@ -18,10 +18,10 @@ import {
 } from './replay-codec';
 // wasm-bindgen 0.2.130 exposes the internal setter only from this generated module.
 // @ts-expect-error The generated internal JavaScript module has no declaration file.
-import * as generatedBindings from '../../../../crates/fs01-wasm/pkg/fs01_wasm_bg.js';
+import * as generatedBindings from '../../../../../crates/fs01-wasm/pkg/fs01_wasm_bg.js';
 
 const GENERATED_WASM_URL = new URL(
-  '../../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,
+  '../../../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,
 );
 const GENERATED_IMPORT_MODULE = './fs01_wasm_bg.js';
 

@@ -5,10 +5,10 @@ import {
   type PhysicsInit, type SweepResultV1, type WorkerRequest, type WorkerResponse,
 } from '@fs01/protocol';
 import { makeInit, makeSweepRequest } from '../../../packages/protocol/test/fixtures';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/worker-runtime';
+import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 import {
   createWasmPhysicsAdapter, instantiateWasmBindings, type WasmBindings,
-} from '../src/wasm/adapter';
+} from '../src/runtime/wasm/adapter';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,
