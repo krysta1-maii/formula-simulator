@@ -39,8 +39,8 @@
 /* <= 980px (MOBILE_DRAWER_MAX_WIDTH): mobile drawer mode & stacked modals */
 @media (max-width: 980px) {
   .topbar {
-    gap: 6px;
-    padding: 0 8px;
+    gap: var(--sp-2);
+    padding: 0 var(--sp-2);
   }
   .brand h1 span,
   .tr-clock {
@@ -74,8 +74,8 @@
   }
   .osc-scorecard-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 4px;
-    padding: 4px 8px;
+    gap: var(--sp-1);
+    padding: var(--sp-1) var(--sp-2);
   }
   .sweep-layout {
     grid-template-columns: 1fr;
@@ -83,7 +83,7 @@
   }
   .sweep-sidebar {
     border-right: none;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--line-subtle);
     overflow-y: visible;
   }
   .carpet-stage {
