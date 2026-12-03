@@ -63,5 +63,13 @@ export {
   type OscSubscribeAck,
 } from './osc-bridge';
 
+export {
+  DETACHED_FRICTION_SNAPSHOT_INTERVAL_MS,
+  DETACHED_SUMMARY_REFRESH_INTERVAL_MS,
+  createDetachedOscilloscopeController,
+  type DetachedOscBridgeDeps,
+  type DetachedOscControllerOptions,
+  type DetachedOscilloscopeController,
+} from './detached-osc-controller';
 export { DetachedOscilloscopeApp } from './DetachedOscilloscopeApp';
 export { startDesktopSmokeDriverIfConfigured } from './smoke-driver';

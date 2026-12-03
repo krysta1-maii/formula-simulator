@@ -22,6 +22,16 @@ import {
   saveNativeBinaryFile,
   sendOscControl,
 } from '../desktop';
+import type {
+  DockOscilloscopeViewModelAccessors,
+  OscilloscopeViewModel,
+} from './oscilloscope-view-model';
+
+export type {
+  DockOscilloscopeViewModelAccessors,
+  OscilloscopeBaselineInfo,
+  OscilloscopeViewModel,
+} from './oscilloscope-view-model';
 
 export interface PinnedBaselineA {
   readonly label: string;
@@ -1276,3 +1286,51 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 }
 
 export type ReplayOscilloscopeController = ReturnType<typeof createReplayOscilloscopeController>;
+
+/**
+ * Adapts the main workbench `ReplayOscilloscopeController` into the unified read-only
+ * `OscilloscopeViewModel` protocol consumed by `OscilloscopeView`, without altering any
+ * of the 48 locked keys on `store.oscilloscope`.
+ */
+export function createDockOscilloscopeViewModel(
+  osc: ReplayOscilloscopeController,
+  accessors?: DockOscilloscopeViewModelAccessors,
+): OscilloscopeViewModel {
+  const readUnits = accessors?.units ?? (() => 'N' as LoadUnit);
+  const readRunning = accessors?.running ?? (() => true);
+  const readIsReplaySession = accessors?.isReplaySession ?? (() => false);
+
+  return {
+    channelGroup: osc.channelGroup,
+    units: readUnits,
+    sourceMode: osc.sourceMode,
+    running: readRunning,
+    isReplay: () => readIsReplaySession() || osc.sourceMode() === 'file',
+    sampleCount: osc.sampleCount,
+    durationSec: osc.durationSec,
+    cursorIndex: osc.cursorIndex,
+    hoverIndex: osc.hoverIndex,
+    cursorReadout: osc.cursorReadout,
+    viewport: osc.viewport,
+    activeSummary: osc.activeSummary,
+    summaryDelta: osc.summaryDelta,
+    baseline: () => osc.baselineA(),
+    compareEnabled: osc.compareEnabled,
+    frictionState: osc.frictionState,
+    busyIo: osc.busyIo,
+    framesReceived: () => null,
+    bridgeError: () => null,
+    mountWaveformCanvas: osc.mountWaveformCanvas,
+    mountFrictionCanvas: osc.mountFrictionCanvas,
+    setChannelGroup: osc.setChannelGroup,
+    zoomIn: osc.zoomIn,
+    zoomOut: osc.zoomOut,
+    resetView: osc.resetView,
+    returnToLive: osc.returnToLive,
+    pinBaselineA: () => {
+      osc.pinBaselineA();
+    },
+    clearBaselineA: osc.clearBaselineA,
+    setCompareEnabled: osc.setCompareEnabled,
+  };
+}
