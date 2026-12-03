@@ -1,70 +1,21 @@
-import { For, Show, createEffect, onCleanup } from 'solid-js';
+import { For, Show } from 'solid-js';
 import type { WorkbenchStore } from '../stores/workbench';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 
 export interface SelfTestModalProps {
   store: WorkbenchStore;
 }
 
-const FOCUSABLE_SELECTOR =
-  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
 export function SelfTestModal(props: SelfTestModalProps) {
   const s = props.store;
   let cardRef: HTMLDivElement | undefined;
   let closeBtnRef: HTMLButtonElement | undefined;
-  let previousFocus: HTMLElement | null = null;
-  let wasOpen = false;
 
-  const restorePreviousFocus = () => {
-    const target = previousFocus;
-    previousFocus = null;
-    if (target && target.isConnected && typeof target.focus === 'function') {
-      queueMicrotask(() => target.focus());
-    }
-  };
-
-  createEffect(() => {
-    const open = s.selfTestOpen();
-    if (open && !wasOpen) {
-      wasOpen = true;
-      previousFocus = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-      queueMicrotask(() => closeBtnRef?.focus());
-    } else if (!open && wasOpen) {
-      wasOpen = false;
-      restorePreviousFocus();
-    }
+  const { handleKeyDown: handleModalKeyDown } = useFocusTrap({
+    isOpen: () => s.selfTestOpen(),
+    getContainer: () => cardRef,
+    getInitialFocus: () => closeBtnRef,
   });
-
-  onCleanup(() => {
-    if (wasOpen) {
-      wasOpen = false;
-      restorePreviousFocus();
-    }
-  });
-
-  const handleModalKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== 'Tab' || !cardRef) return;
-    const focusables = Array.from(cardRef.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
-      .filter((el) => el.offsetParent !== null || el === document.activeElement);
-    if (focusables.length === 0) {
-      event.preventDefault();
-      return;
-    }
-    const first = focusables[0]!;
-    const last = focusables[focusables.length - 1]!;
-    const active = document.activeElement as HTMLElement | null;
-    if (event.shiftKey) {
-      if (!active || active === first || !cardRef.contains(active)) {
-        event.preventDefault();
-        last.focus();
-      }
-    } else if (!active || active === last || !cardRef.contains(active)) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
 
   const staticItems = () => s.selfTestReport()?.tests.filter((item) => item.group === 'static') ?? [];
   const dynamicItems = () => s.selfTestReport()?.tests.filter((item) => item.group === 'dynamic') ?? [];
