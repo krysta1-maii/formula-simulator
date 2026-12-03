@@ -1,647 +1,63 @@
 #!/usr/bin/env node
-import { execSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { cpus, tmpdir, totalmem } from 'node:os';
-import { extname, join, resolve, sep } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { browserGate, sleep } from './browser-runner.mjs';
+import {
+  buildCanvas2dUploadProbeScript,
+  launchCdpSession,
+  probeGpuDiagnostics,
+  waitForBootMilestones,
+} from './lib/cdp.mjs';
+import {
+  browserGate,
+  createWatchdog,
+  getChromeCliVersion,
+} from './lib/chrome.mjs';
+import {
+  assert,
+  collectHostMetadata,
+  createGateRecorder,
+  detectEnvironmentThrottling,
+  finalizeGateReport,
+} from './lib/gate-report.mjs';
+import { startStaticServer } from './lib/static-server.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const DIST_DIR = resolve(ROOT, 'apps/web/dist');
 const REPORT_DIR = resolve(ROOT, 'target/.tmp-review');
 const REPORT_PATH = resolve(REPORT_DIR, 'r4-oscilloscope-report.json');
 
-const MIME = new Map([
-  ['.html', 'text/html; charset=utf-8'],
-  ['.js', 'text/javascript; charset=utf-8'],
-  ['.mjs', 'text/javascript; charset=utf-8'],
-  ['.css', 'text/css; charset=utf-8'],
-  ['.wasm', 'application/wasm'],
-  ['.json', 'application/json; charset=utf-8'],
-  ['.map', 'application/json; charset=utf-8'],
-  ['.glb', 'model/gltf-binary'],
-  ['.ktx2', 'image/ktx2'],
-  ['.bin', 'application/octet-stream'],
-  ['.svg', 'image/svg+xml'],
-  ['.png', 'image/png'],
-]);
-
-function assert(cond, msg) {
-  if (!cond) throw new Error(msg);
-}
-
-const checks = [];
-function recordCheck(name, ok, detail = null) {
-  const passed = Boolean(ok);
-  checks.push({ name, ok: passed, detail });
-  console.log(`${passed ? 'ok  ' : 'FAIL'} ${name}${detail ? '  ' + JSON.stringify(detail) : ''}`);
-  return passed;
-}
-
-function detectPhysicalCores(logicalCores) {
-  try {
-    const out = execSync('lscpu -p=CORE,SOCKET', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    const pairs = new Set();
-    for (const line of out.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      pairs.add(trimmed);
-    }
-    if (pairs.size > 0) return pairs.size;
-  } catch { /* fallback */ }
-  try {
-    if (existsSync('/proc/cpuinfo')) {
-      const text = readFileSync('/proc/cpuinfo', 'utf8');
-      const pairs = new Set();
-      let phys = null;
-      let core = null;
-      for (const line of text.split('\n')) {
-        if (!line.trim()) {
-          if (phys !== null && core !== null) pairs.add(`${phys}:${core}`);
-          phys = null;
-          core = null;
-          continue;
-        }
-        const mPhys = /^physical id\s*:\s*(\d+)/.exec(line);
-        if (mPhys) phys = mPhys[1];
-        const mCore = /^core id\s*:\s*(\d+)/.exec(line);
-        if (mCore) core = mCore[1];
-      }
-      if (phys !== null && core !== null) pairs.add(`${phys}:${core}`);
-      if (pairs.size > 0) return pairs.size;
-    }
-  } catch { /* fallback */ }
-  return logicalCores;
-}
-
-function detectEnvironmentThrottling(gpuInfo = null) {
-  const parts = ['CPU/network unthrottled (CDP throttling disabled)'];
-  try {
-    const govPath = '/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor';
-    if (existsSync(govPath)) {
-      const gov = readFileSync(govPath, 'utf8').trim();
-      if (gov) parts.push(`governor=${gov}`);
-    }
-  } catch { /* ignore */ }
-  let runtimeEnv = process.env.GITHUB_ACTIONS ? 'github-actions' : process.platform;
-  try {
-    if (existsSync('/proc/version')) {
-      const pv = readFileSync('/proc/version', 'utf8');
-      if (/microsoft|wsl/i.test(pv)) runtimeEnv = 'WSL2';
-    }
-  } catch { /* ignore */ }
-  if (gpuInfo?.deferredNoHwGpu) {
-    const adapterDesc = typeof gpuInfo.gpuAdapterInfo === 'string'
-      ? gpuInfo.gpuAdapterInfo
-      : gpuInfo.gpuAdapterInfo?.description;
-    const desc = adapterDesc || gpuInfo.webglRenderer || 'software fallback';
-    parts.push(`software GPU (${desc}) in headless ${runtimeEnv}`);
-  } else if (gpuInfo?.backend) {
-    const adapterDesc = typeof gpuInfo.gpuAdapterInfo === 'string'
-      ? gpuInfo.gpuAdapterInfo
-      : gpuInfo.gpuAdapterInfo?.description;
-    parts.push(`hardware GPU (${gpuInfo.backend}${adapterDesc ? ': ' + adapterDesc : ''}) in headless ${runtimeEnv}`);
-  } else {
-    parts.push(`headless ${runtimeEnv}`);
-  }
-  return parts.join('; ');
-}
-
-function collectHostMetadata(width, height) {
-  const cpuList = cpus();
-  const logicalCores = cpuList.length;
-  const physicalCores = detectPhysicalCores(logicalCores);
-  let gitHash = 'unknown';
-  try {
-    gitHash = execSync('git rev-parse HEAD', { cwd: ROOT, encoding: 'utf8' }).trim();
-  } catch { /* ignore */ }
-  let osPretty = `${process.platform} ${process.arch}`;
-  try {
-    osPretty = execSync('uname -srmo', { encoding: 'utf8' }).trim();
-  } catch { /* ignore */ }
-  return {
-    cpuModel: cpuList[0]?.model || 'unknown',
-    physicalCores,
-    logicalCores,
-    memoryBytes: totalmem(),
-    memoryGiB: Number((totalmem() / (1024 ** 3)).toFixed(2)),
-    os: osPretty,
-    nodeVersion: process.version,
-    gitHash,
-    viewportWidth: width,
-    viewportHeight: height,
-    dpr: 1,
-    throttling: detectEnvironmentThrottling(null),
-  };
-}
-
-const R42_INIT_PROBE = `(() => {
-  const probe = {
-    canvas2dContexts: 0,
-    nonExemptCanvas2dContexts: 0,
-    offscreen2dContexts: 0,
-    canvas2dImageBitmaps: 0,
-    canvas2dTextureUploads: 0,
-    sources: [],
-    nonExempt2dStacks: [],
-    longTasks: [],
-    clearLongTasks() { this.longTasks.length = 0; },
-    snapshot() {
-      return {
-        canvas2dContexts: this.canvas2dContexts,
-        nonExemptCanvas2dContexts: this.nonExemptCanvas2dContexts,
-        offscreen2dContexts: this.offscreen2dContexts,
-        canvas2dImageBitmaps: this.canvas2dImageBitmaps,
-        canvas2dTextureUploads: this.canvas2dTextureUploads,
-        sources: this.sources.slice(0, 10),
-        nonExempt2dStacks: this.nonExempt2dStacks.slice(0, 5),
-      };
-    },
-  };
-  const canvas2dSet = new WeakSet();
-  const tag2d = (obj) => {
-    if (obj && (typeof obj === 'object' || typeof obj === 'function')) {
-      try { canvas2dSet.add(obj); } catch {}
-    }
-  };
-  const isCanvasElement = (v) =>
-    (typeof HTMLCanvasElement !== 'undefined' && v instanceof HTMLCanvasElement) ||
-    (typeof OffscreenCanvas !== 'undefined' && v instanceof OffscreenCanvas);
-  const isCanvas2dSource = (v) => {
-    if (!v || typeof v !== 'object') return false;
-    if (canvas2dSet.has(v)) return true;
-    if (isCanvasElement(v)) return true;
-    if (typeof CanvasRenderingContext2D !== 'undefined' && v instanceof CanvasRenderingContext2D) return true;
-    if (typeof OffscreenCanvasRenderingContext2D !== 'undefined' && v instanceof OffscreenCanvasRenderingContext2D) return true;
-    if (v.buffer && canvas2dSet.has(v.buffer)) return true;
-    return false;
-  };
-  const wrap2dCtx = (ctx) => {
-    if (!ctx || ctx.__fs01Wrapped2d) return ctx;
-    ctx.__fs01Wrapped2d = true;
-    tag2d(ctx);
-    if (typeof ctx.getImageData === 'function') {
-      const origGetImageData = ctx.getImageData;
-      ctx.getImageData = function (...args) {
-        const res = origGetImageData.apply(this, args);
-        tag2d(res);
-        if (res && res.data) {
-          tag2d(res.data);
-          if (res.data.buffer) tag2d(res.data.buffer);
-        }
-        return res;
-      };
-    }
-    return ctx;
-  };
-  if (typeof HTMLCanvasElement !== 'undefined' && typeof HTMLCanvasElement.prototype.getContext === 'function') {
-    const origGetContext = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (type, attrs) {
-      const ctx = origGetContext.call(this, type, attrs);
-      if (type === '2d' && ctx) {
-        probe.canvas2dContexts += 1;
-        tag2d(this);
-        if (this.id !== 'kinematicsCanvas' && !this.__fs01TestReadback) {
-          probe.nonExemptCanvas2dContexts += 1;
-          if (probe.nonExempt2dStacks.length < 5) {
-            probe.nonExempt2dStacks.push(new Error('getContext(2d) id=' + (this.id || '')).stack || '2d');
-          }
-        }
-        return wrap2dCtx(ctx);
-      }
-      return ctx;
-    };
-  }
-  if (typeof OffscreenCanvas !== 'undefined' && typeof OffscreenCanvas.prototype.getContext === 'function') {
-    const origOff = OffscreenCanvas.prototype.getContext;
-    OffscreenCanvas.prototype.getContext = function (type, attrs) {
-      const ctx = origOff.call(this, type, attrs);
-      if (type === '2d' && ctx) {
-        probe.offscreen2dContexts += 1;
-        probe.nonExemptCanvas2dContexts += 1;
-        tag2d(this);
-        return wrap2dCtx(ctx);
-      }
-      return ctx;
-    };
-  }
-  if (typeof window.createImageBitmap === 'function') {
-    const origCreateBitmap = window.createImageBitmap.bind(window);
-    window.createImageBitmap = function (source, ...rest) {
-      const from2d = isCanvas2dSource(source);
-      if (from2d) probe.canvas2dImageBitmaps += 1;
-      const promise = origCreateBitmap(source, ...rest);
-      if (from2d && promise && typeof promise.then === 'function') {
-        return promise.then((bmp) => {
-          tag2d(bmp);
-          return bmp;
-        });
-      }
-      return promise;
-    };
-  }
-  const wrapWebGL = (Ctor, fns) => {
-    if (!Ctor || !Ctor.prototype) return;
-    for (const fn of fns) {
-      const orig = Ctor.prototype[fn];
-      if (typeof orig !== 'function') continue;
-      Ctor.prototype[fn] = function (...args) {
-        for (const arg of args) {
-          if (isCanvas2dSource(arg)) {
-            probe.canvas2dTextureUploads += 1;
-            probe.sources.push('webgl:' + fn);
-            break;
-          }
-        }
-        return orig.apply(this, args);
-      };
-    }
-  };
-  if (typeof WebGLRenderingContext !== 'undefined') {
-    wrapWebGL(WebGLRenderingContext, ['texImage2D', 'texSubImage2D']);
-  }
-  if (typeof WebGL2RenderingContext !== 'undefined') {
-    wrapWebGL(WebGL2RenderingContext, ['texImage2D', 'texSubImage2D', 'texImage3D', 'texSubImage3D']);
-  }
-  if (typeof GPUQueue !== 'undefined' && GPUQueue.prototype) {
-    if (typeof GPUQueue.prototype.copyExternalImageToTexture === 'function') {
-      const origCopy = GPUQueue.prototype.copyExternalImageToTexture;
-      GPUQueue.prototype.copyExternalImageToTexture = function (source, ...rest) {
-        if (source && isCanvas2dSource(source.source)) {
-          probe.canvas2dTextureUploads += 1;
-          probe.sources.push('webgpu:copyExternalImageToTexture');
-        }
-        return origCopy.call(this, source, ...rest);
-      };
-    }
-    if (typeof GPUQueue.prototype.writeTexture === 'function') {
-      const origWrite = GPUQueue.prototype.writeTexture;
-      GPUQueue.prototype.writeTexture = function (destination, data, ...rest) {
-        if (isCanvas2dSource(data)) {
-          probe.canvas2dTextureUploads += 1;
-          probe.sources.push('webgpu:writeTexture');
-        }
-        return origWrite.call(this, destination, data, ...rest);
-      };
-    }
-  }
-  try {
-    const obs = new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) {
-        if (entry.duration > 50) {
-          probe.longTasks.push({
-            startTime: Number(entry.startTime.toFixed(2)),
-            duration: Number(entry.duration.toFixed(2)),
-          });
-        }
-      }
-    });
-    obs.observe({ entryTypes: ['longtask'] });
-  } catch {
-    // PerformanceObserver('longtask') unavailable
-  }
-  Object.defineProperty(window, '__FS01_R42_PROBE__', {
-    value: probe,
-    configurable: false,
-    enumerable: true,
-    writable: false,
-  });
-})();`;
-
-async function startStaticServer(rootDir) {
-  const sockets = new Set();
-  const fileCache = new Map();
-  const serverErrors = [];
-  const server = createServer(async (req, res) => {
-    const method = req.method || 'GET';
-    let pathname = '/';
-    try {
-      const url = new URL(req.url || '/', 'http://127.0.0.1');
-      pathname = decodeURIComponent(url.pathname);
-      const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
-      const target = resolve(rootDir, rel);
-      if (target !== rootDir && !target.startsWith(rootDir + sep)) {
-        serverErrors.push({ method, pathname, status: 403 });
-        res.writeHead(403).end('Forbidden');
-        return;
-      }
-      let cached = fileCache.get(target);
-      if (!cached) {
-        const info = await stat(target);
-        if (!info.isFile()) {
-          serverErrors.push({ method, pathname, status: 404 });
-          res.writeHead(404).end('Not found');
-          return;
-        }
-        const body = await readFile(target);
-        cached = {
-          body,
-          size: info.size,
-          contentType: MIME.get(extname(target)) || 'application/octet-stream',
-        };
-        fileCache.set(target, cached);
-      }
-      res.writeHead(200, {
-        'Content-Type': cached.contentType,
-        'Content-Length': cached.size,
-        'Cache-Control': 'no-store',
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp',
-        'Cross-Origin-Resource-Policy': 'same-origin',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      res.end(method === 'HEAD' ? null : cached.body);
-    } catch (error) {
-      const status = error?.code === 'ENOENT' ? 404 : 500;
-      serverErrors.push({ method, pathname, status });
-      res.writeHead(status, {
-        'Cross-Origin-Opener-Policy': 'same-origin',
-        'Cross-Origin-Embedder-Policy': 'require-corp',
-        'Cross-Origin-Resource-Policy': 'same-origin',
-      }).end(status === 404 ? 'Not found' : 'Server error');
-    }
-  });
-  server.on('connection', (s) => {
-    sockets.add(s);
-    s.once('close', () => sockets.delete(s));
-  });
-  await new Promise((res, rej) => {
-    server.once('error', rej);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', rej);
-      res();
-    });
-  });
-  const addr = server.address();
-  return {
-    origin: `http://127.0.0.1:${addr.port}`,
-    serverErrors,
-    async close() {
-      await new Promise((res) => {
-        server.close(() => res());
-        for (const s of sockets) s.destroy();
-      });
-    },
-  };
-}
-
-async function readDevToolsPort(profile, getStderr) {
-  for (let i = 0; i < 120; i += 1) {
-    try {
-      const lines = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split('\n');
-      const port = Number(lines[0]);
-      if (Number.isInteger(port) && port > 0) return port;
-    } catch {
-      // Wait for Chrome startup.
-    }
-    await sleep(100);
-  }
-  throw new Error('Timed out waiting for Chrome DevToolsActivePort: ' + getStderr().slice(-800));
-}
-
-const GLOBAL_TIMEOUT_MS = Number(process.env.FS_VERIFY_TIMEOUT_MS) || 600_000;
-const activeCleanups = new Set();
-
-async function launchCdpChrome(chromePath, width = 1440, height = 900) {
-  const profile = mkdtempSync(join(tmpdir(), 'fs-r4-osc-'));
-  const useHwGpu = process.env.FS_USE_HW_GPU === '1' || process.env.FS_USE_HW_GPU === 'true';
-  const gpuFlags = useHwGpu
-    ? ['--enable-unsafe-webgpu']
-    : [
-        '--enable-unsafe-webgpu',
-        '--use-angle=vulkan',
-        '--enable-features=Vulkan',
-        '--use-vulkan=swiftshader',
-        '--enable-unsafe-swiftshader',
-      ];
-  const child = spawn(chromePath, [
-    '--headless=new',
-    '--hide-scrollbars',
-    '--mute-audio',
-    '--remote-debugging-port=0',
-    '--user-data-dir=' + profile,
-    `--window-size=${width},${height}`,
-    '--force-device-scale-factor=1',
-    ...gpuFlags,
-    '--disable-dev-shm-usage',
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-timer-throttling',
-    '--disable-renderer-backgrounding',
-    '--disable-backgrounding-occluded-windows',
-    'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'] });
-
-  let stderrTail = '';
-  child.stderr.on('data', (chunk) => {
-    stderrTail = (stderrTail + chunk.toString()).slice(-16000);
-  });
-
-  let socket = null;
-  let socketClosed = false;
-  let closed = false;
-  const pending = new Map();
-
-  const rejectPending = (reason) => {
-    if (!pending.size) return;
-    const error = new Error(reason);
-    const entries = Array.from(pending.values());
-    pending.clear();
-    for (const req of entries) req.reject(error);
-  };
-
-  const cleanup = async () => {
-    if (closed) return;
-    closed = true;
-    socketClosed = true;
-    activeCleanups.delete(cleanup);
-    process.removeListener('SIGINT', onSigInt);
-    process.removeListener('SIGTERM', onSigTerm);
-    rejectPending('CDP session closed');
-    try {
-      if (socket) {
-        socket.onclose = null;
-        socket.onerror = null;
-        socket.close();
-      }
-    } catch { /* ignore */ }
-    try { child.kill('SIGKILL'); } catch { /* ignore */ }
-    await sleep(150);
-    try { rmSync(profile, { recursive: true, force: true }); } catch { /* ignore */ }
-  };
-  activeCleanups.add(cleanup);
-  const onSigInt = () => { cleanup().finally(() => process.exit(130)); };
-  const onSigTerm = () => { cleanup().finally(() => process.exit(143)); };
-  process.once('SIGINT', onSigInt);
-  process.once('SIGTERM', onSigTerm);
-
-  child.once('exit', (code, signal) => {
-    if (!closed) {
-      socketClosed = true;
-      rejectPending(`Chrome exited unexpectedly (${signal || code})`);
-    }
-  });
-
-  try {
-    const port = await readDevToolsPort(profile, () => stderrTail);
-    let target = null;
-    for (let i = 0; i < 100; i += 1) {
-      try {
-        const list = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json());
-        target = list.find((t) => t.type === 'page');
-        if (target?.webSocketDebuggerUrl) break;
-      } catch {
-        // retry
-      }
-      await sleep(100);
-    }
-    if (!target?.webSocketDebuggerUrl) throw new Error('Chrome page target unavailable');
-
-    socket = await new Promise((res, rej) => {
-      const ws = new WebSocket(target.webSocketDebuggerUrl);
-      ws.onopen = () => res(ws);
-      ws.onerror = () => rej(new Error('CDP websocket connection failed'));
-    });
-
-    socket.onclose = (event) => {
-      socketClosed = true;
-      const code = event && typeof event.code === 'number' ? event.code : 'unknown';
-      rejectPending(`CDP websocket closed (code ${code})`);
-    };
-    socket.onerror = () => {
-      socketClosed = true;
-      rejectPending('CDP websocket error');
-    };
-
-    let nextId = 0;
-    const pageErrors = [];
-    const consoleErrors = [];
-    const workerErrors = [];
-    const logErrors = [];
-    const networkErrors = [];
-    const httpErrors = [];
-
-    const send = (method, params = {}, sessionId = undefined) => new Promise((resolvePromise, rejectPromise) => {
-      if (closed || socketClosed || !socket || socket.readyState !== WebSocket.OPEN) {
-        rejectPromise(new Error('CDP socket closed'));
-        return;
-      }
-      const id = ++nextId;
-      pending.set(id, { resolve: resolvePromise, reject: rejectPromise });
-      const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
-      try {
-        socket.send(JSON.stringify(payload));
-      } catch (error) {
-        pending.delete(id);
-        rejectPromise(new Error(`CDP websocket send failed: ${error?.message || error}`));
-      }
-    });
-
-    socket.onmessage = (event) => {
-      const msg = JSON.parse(String(event.data));
-      if (msg.id) {
-        const req = pending.get(msg.id);
-        if (req) {
-          pending.delete(msg.id);
-          if (msg.error) req.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-          else req.resolve(msg.result);
-        }
-        return;
-      }
-      if (msg.method === 'Target.attachedToTarget') {
-        const sid = msg.params?.sessionId;
-        if (sid) {
-          void send('Runtime.enable', {}, sid).catch(() => {});
-          void send('Log.enable', {}, sid).catch(() => {});
-        }
-        return;
-      }
-      const isWorker = Boolean(msg.sessionId);
-      if (msg.method === 'Runtime.exceptionThrown') {
-        const d = msg.params?.exceptionDetails;
-        const txt = d?.exception?.description || d?.text || 'Runtime exception';
-        if (isWorker) workerErrors.push(txt);
-        else pageErrors.push(txt);
-      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
-        const txt = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-        if (isWorker) workerErrors.push(txt);
-        else consoleErrors.push(txt);
-      } else if (msg.method === 'Log.entryAdded' && msg.params?.entry?.level === 'error') {
-        const e = msg.params.entry;
-        const txt = `[${e.source || 'log'}] ${e.text || ''}${e.url ? ' (' + e.url + ')' : ''}`;
-        if (isWorker) workerErrors.push(txt);
-        else logErrors.push(txt);
-      } else if (msg.method === 'Network.loadingFailed' && !msg.params?.canceled) {
-        networkErrors.push(`${msg.params?.type || 'net'}: ${msg.params?.errorText || 'failed'}`);
-      } else if (msg.method === 'Network.responseReceived' && (msg.params?.response?.status ?? 0) >= 400) {
-        const r = msg.params.response;
-        httpErrors.push(`${r.status} ${r.url}`);
-      }
-    };
-
-    const evaluate = async (expression, { awaitPromise = true } = {}) => {
-      const res = await send('Runtime.evaluate', {
-        expression,
-        returnByValue: true,
-        awaitPromise,
-      });
-      if (res.exceptionDetails) {
-        const desc = res.exceptionDetails.exception?.description || res.exceptionDetails.text || 'Evaluation failed';
-        throw new Error(desc);
-      }
-      return res.result?.value;
-    };
-
-    await send('Page.enable');
-    await send('Runtime.enable');
-    await send('Log.enable');
-    await send('Network.enable');
-    await send('Network.setCacheDisabled', { cacheDisabled: true });
-    await send('Target.setAutoAttach', {
-      autoAttach: true,
-      waitForDebuggerOnStart: false,
-      flatten: true,
-    });
-    await send('Page.addScriptToEvaluateOnNewDocument', { source: R42_INIT_PROBE });
-
-    return {
-      send,
-      evaluate,
-      pageErrors,
-      consoleErrors,
-      workerErrors,
-      logErrors,
-      networkErrors,
-      httpErrors,
-      close: cleanup,
-    };
-  } catch (err) {
-    await cleanup();
-    throw err;
-  }
-}
+const gate = createGateRecorder({ logDetailOnPass: true });
+const checks = gate.checks;
+const recordCheck = gate.record;
 
 async function main() {
   assert(existsSync(join(DIST_DIR, 'index.html')), `apps/web/dist missing at ${DIST_DIR}; run pnpm --dir apps/web build first`);
 
   const chromePath = browserGate('verify-r4-oscilloscope');
-  const globalWatchdog = setTimeout(() => {
-    Promise.allSettled(Array.from(activeCleanups, (fn) => fn())).finally(() => {
-      console.error(`FATAL verify-r4-oscilloscope timed out after ${GLOBAL_TIMEOUT_MS} ms`);
-      process.exit(2);
-    });
-  }, GLOBAL_TIMEOUT_MS);
-  const metadata = collectHostMetadata(1440, 900);
-  const chromeCliVer = spawnSync(chromePath, ['--version'], { encoding: 'utf8' });
+  const watchdog = createWatchdog({ label: 'verify-r4-oscilloscope' });
+  const metadata = collectHostMetadata({ root: ROOT, width: 1440, height: 900, dpr: 1 });
+  const { cliVersion } = getChromeCliVersion(chromePath);
 
   let server = null;
   let cdp = null;
   let report = null;
   try {
-    server = await startStaticServer(DIST_DIR);
-    cdp = await launchCdpChrome(chromePath, 1440, 900);
+    server = await startStaticServer(DIST_DIR, { cacheFiles: true, cacheControl: 'no-store' });
+    cdp = await launchCdpSession({
+      chromePath,
+      profilePrefix: 'fs-r4-osc-',
+      width: 1440,
+      height: 900,
+      gpuMode: 'webgpu-auto',
+      disableCache: true,
+      autoAttachWorkers: true,
+      initScript: buildCanvas2dUploadProbeScript({
+        globalName: '__FS01_R42_PROBE__',
+        trackLongTasks: true,
+      }),
+      cleanups: watchdog.cleanups,
+    });
 
     report = {
     ok: false,
@@ -649,7 +65,7 @@ async function main() {
     metadata,
     browser: {
       binary: chromePath,
-      cliVersion: chromeCliVer.status === 0 ? chromeCliVer.stdout.trim() : null,
+      cliVersion,
     },
     gpu: null,
     boot: null,
@@ -668,27 +84,10 @@ async function main() {
     Object.assign(report.browser, await cdp.send('Browser.getVersion'));
 
     await cdp.send('Page.navigate', { url: server.origin + '/' });
-    const deadline = Date.now() + 60000;
-    let boot = null;
-    while (Date.now() < deadline) {
-      boot = await cdp.evaluate(`window.__FS01_BOOT__ || null`).catch(() => null);
-      if (boot && typeof boot.appReadyMs === 'number') break;
-      await sleep(50);
-    }
-    assert(boot && typeof boot.appReadyMs === 'number', 'Timed out waiting for fs01-app-ready');
+    const boot = await waitForBootMilestones(cdp, { waitForAppReady: true, timeoutMs: 60000, pollMs: 50 });
     report.boot = boot;
 
-    const gpuDiag = await cdp.evaluate(`(() => {
-      let webglRenderer = null;
-      try {
-        const c = document.createElement('canvas');
-        const gl = c.getContext('webgl2');
-        const dbg = gl?.getExtension('WEBGL_debug_renderer_info');
-        if (dbg && gl) webglRenderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
-        gl?.getExtension('WEBGL_lose_context')?.loseContext();
-      } catch {}
-      return { webglRenderer };
-    })()`);
+    const gpuDiag = await probeGpuDiagnostics(cdp, { includeWebGpu: false });
     report.gpu = {
       backend: boot.backend ?? null,
       deferredNoHwGpu: Boolean(boot.deferredNoHwGpu),
@@ -1289,18 +688,17 @@ async function main() {
     report.serverErrors = server.serverErrors;
     report.ok = checks.every((c) => c.ok);
   } finally {
-    clearTimeout(globalWatchdog);
+    watchdog.cancel();
     if (cdp) await cdp.close();
     if (server) await server.close();
   }
 
-  await mkdir(REPORT_DIR, { recursive: true });
-  await writeFile(REPORT_PATH, JSON.stringify(report, null, 2));
-  const passed = checks.filter((c) => c.ok).length;
-  console.log(`\nR4-2 Oscilloscope Verification: ${passed}/${checks.length} checks PASS -> ${REPORT_PATH}`);
-  if (!report.ok) {
-    process.exitCode = 1;
-  }
+  await finalizeGateReport({
+    reportPath: REPORT_PATH,
+    report,
+    label: 'R4-2 Oscilloscope Verification',
+    checks,
+  });
 }
 
 main().catch((error) => {
