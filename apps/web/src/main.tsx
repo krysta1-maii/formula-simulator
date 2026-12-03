@@ -1,5 +1,5 @@
 import { render } from 'solid-js/web';
-import './styles/workbench.css';
+import './styles/index.css';
 import App from './App';
 import { DetachedOscilloscopeApp, isDetachedOscilloscopeWindow } from './desktop';
 import { scheduleDeferredServiceWorkerRegistration } from './pwa';

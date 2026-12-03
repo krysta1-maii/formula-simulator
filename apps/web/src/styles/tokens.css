@@ -1,0 +1,46 @@
+:root {
+  --bg: #06090d;
+  --bg-deep: #040609;
+  --panel: rgba(10, 15, 22, 0.94);
+  --panel-solid: #0a1018;
+  --panel-elev: #101722;
+  --panel-surface: rgba(15, 22, 32, 0.92);
+  --line: rgba(255, 255, 255, 0.1);
+  --line-strong: rgba(255, 255, 255, 0.2);
+  --text: #eef2f7;
+  --text-soft: #c5cfdc;
+  --muted: #98a8be;
+  --faint: #7d8ea6;
+  --accent: #ff6738;
+  --accent-bright: #ff865d;
+  --accent-soft: rgba(255, 103, 56, 0.16);
+  --teal: #45d9c8;
+  --teal-bright: #6ce8d9;
+  --teal-soft: rgba(69, 217, 200, 0.15);
+  --blue: #70b5ff;
+  --blue-soft: rgba(90, 166, 255, 0.14);
+  --gold: #ddb573;
+  --ok: #5ee2a0;
+  --warn: #ffbe5c;
+  --danger: #ff7474;
+  --font: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --mono: "SFMono-Regular", "Cascadia Mono", "Roboto Mono", ui-monospace, "Liberation Mono", monospace;
+  --radius: 12px;
+  --shadow-panel: 0 18px 48px rgba(0, 0, 0, 0.52), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+  --topbar-h: 52px;
+  --healthbar-h: 30px;
+  --osc-dock-h: 282px;
+  /* Z-index stacking scale (strict ascending order) */
+  --z-viewport: 1;
+  --z-control-overlay: 2;
+  --z-labels: 6;
+  --z-scrim: 25;
+  --z-panel: 30;
+  --z-floating-bar: 35;
+  --z-osc-dock: 36;
+  --z-topbar: 40;
+  --z-healthbar: 42;
+  --z-error-banner: 60;
+  --z-modal: 80;
+  --z-toast: 90;
+}

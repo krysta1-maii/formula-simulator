@@ -1,0 +1,128 @@
+/* ==================== RESPONSIVE BREAKPOINTS ==================== */
+/* Breakpoints stay synchronized with apps/web/src/hooks/breakpoints.ts */
+
+/* <= 1360px (EXCLUSIVE_PANEL_MAX_WIDTH): mutually exclusive left/right panels, compact topbar & dock */
+@media (max-width: 1360px) {
+  .topbar-stat {
+    display: none;
+  }
+  .brand-kicker {
+    display: none;
+  }
+  .panel-left {
+    width: 324px;
+  }
+  .panel-right {
+    width: 336px;
+  }
+  :root {
+    --osc-dock-h: 266px;
+  }
+  .osc-count-badge {
+    display: none;
+  }
+  .osc-dock-main {
+    grid-template-columns: minmax(0, 1fr) 216px;
+  }
+}
+
+/* <= 1080px (TABLET_COMPACT_MAX_WIDTH): compact playback speed selector */
+@media (max-width: 1080px) {
+  .tr-speed-pills {
+    display: none;
+  }
+  .tr-speed-compact {
+    display: inline-flex;
+  }
+}
+
+/* <= 980px (MOBILE_DRAWER_MAX_WIDTH): mobile drawer mode & stacked modals */
+@media (max-width: 980px) {
+  .topbar {
+    gap: 6px;
+    padding: 0 8px;
+  }
+  .brand h1 span,
+  .tr-clock {
+    display: none;
+  }
+  .panel {
+    top: calc(var(--topbar-h) + 6px);
+    bottom: calc(var(--healthbar-h) + 52px);
+    width: min(352px, calc(100vw - 20px));
+  }
+  .panel-left {
+    left: 10px;
+  }
+  .panel-right {
+    right: 10px;
+  }
+  .selftest-columns {
+    grid-template-columns: 1fr;
+  }
+  .health-meta .health-chip-hide-sm {
+    display: none;
+  }
+  :root {
+    --osc-dock-h: 278px;
+  }
+  .osc-dock-main {
+    grid-template-columns: minmax(0, 1fr) 176px;
+  }
+  .osc-legend-inline {
+    display: none;
+  }
+  .osc-scorecard-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px 8px;
+  }
+  .sweep-layout {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+  .sweep-sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    overflow-y: visible;
+  }
+  .carpet-stage {
+    min-height: 260px;
+  }
+  .carpet-canvas-wrap {
+    min-height: 260px;
+  }
+}
+
+/* <= 680px (NARROW_MOBILE_MAX_WIDTH): narrow mobile controls & single-column dock */
+@media (max-width: 680px) {
+  .topbar-center {
+    justify-content: flex-start;
+  }
+  .tr-step {
+    display: none;
+  }
+  .text-btn .btn-label {
+    display: none;
+  }
+  .bottom-bar {
+    left: 8px;
+    right: 8px;
+    transform: none;
+    max-width: none;
+  }
+  .osc-dock-main {
+    grid-template-columns: 1fr;
+  }
+  .osc-friction-col {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

@@ -69,7 +69,7 @@ export function ViewportOverlay(props: ViewportOverlayProps) {
           <Show when={flLabel}>
             {(label) => (
               <div
-                class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
+                class={label().visible() ? 'scene-label' : 'scene-label is-hidden'}
                 style={{
                   transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
                 }}
@@ -84,7 +84,7 @@ export function ViewportOverlay(props: ViewportOverlayProps) {
           <Show when={frLabel}>
             {(label) => (
               <div
-                class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
+                class={label().visible() ? 'scene-label' : 'scene-label is-hidden'}
                 style={{
                   transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
                 }}
@@ -99,7 +99,7 @@ export function ViewportOverlay(props: ViewportOverlayProps) {
           <Show when={rlLabel}>
             {(label) => (
               <div
-                class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
+                class={label().visible() ? 'scene-label' : 'scene-label is-hidden'}
                 style={{
                   transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
                 }}
@@ -114,7 +114,7 @@ export function ViewportOverlay(props: ViewportOverlayProps) {
           <Show when={rrLabel}>
             {(label) => (
               <div
-                class={label().visible() ? 'scene-label load-label' : 'scene-label load-label is-hidden'}
+                class={label().visible() ? 'scene-label' : 'scene-label is-hidden'}
                 style={{
                   transform: `translate(-50%, -50%) translate3d(${label().x().toFixed(1)}px, ${label().y().toFixed(1)}px, 0)`,
                 }}

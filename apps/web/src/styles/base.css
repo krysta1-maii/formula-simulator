@@ -1,0 +1,47 @@
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+}
+
+body {
+  overflow: hidden;
+  color: var(--text);
+  background: var(--bg);
+  font-family: var(--font);
+  font-size: 12.5px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+::selection {
+  background: rgba(255, 103, 56, 0.35);
+  color: #fff;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* ==================== FOCUS VISIBLE ==================== */
+button:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+.param-output:focus-visible {
+  outline: 2px solid rgba(69, 217, 200, 0.85);
+  outline-offset: 2px;
+}

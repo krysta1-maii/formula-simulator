@@ -1,6 +1,5 @@
 import { Show, onCleanup, onMount } from 'solid-js';
 import type { CameraPresetName } from '@fs01/renderer';
-import './styles/workbench.css';
 import { getWorkbenchStore, type WorkbenchStore } from './stores/workbench';
 import { ViewportOverlay } from './components/ViewportOverlay';
 import { TopBar } from './components/TopBar';
