@@ -1,14 +1,11 @@
-import { For, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { CameraPresetName } from '@fs01/renderer';
 import type { WorkbenchStore } from '../stores/workbench-types';
 import {
-  computeTotalNormalLoad,
   cyclePlaybackRate,
-  formatFrontAxleSharePct,
   isPlaybackRateActive,
   stepPlaybackRate,
 } from '../../domain/rules';
-import { formatLoad } from './format';
 
 export interface TopBarProps {
   store: WorkbenchStore;
@@ -33,16 +30,35 @@ export function TopBar(props: TopBarProps) {
   const s = props.store;
   const t = s.telemetry;
 
+  const [moreOpen, setMoreOpen] = createSignal(false);
+  let overflowWrapRef: HTMLDivElement | undefined;
+
+  createEffect(() => {
+    if (!moreOpen()) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (overflowWrapRef && target instanceof Node && overflowWrapRef.contains(target)) {
+        return;
+      }
+      setMoreOpen(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMoreOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    onCleanup(() => {
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    });
+  });
+
   const leftActive = () =>
     s.isMobileLayout() ? s.mobileDrawerOpen() && s.mobileDrawerSide() === 'left' : s.leftPanelOpen();
   const rightActive = () =>
     s.isMobileLayout() ? s.mobileDrawerOpen() && s.mobileDrawerSide() === 'right' : s.rightPanelOpen();
-
-  const totalNormalN = () =>
-    computeTotalNormalLoad(t.normalLoad[0](), t.normalLoad[1](), t.normalLoad[2](), t.normalLoad[3]());
-
-  const frontSharePct = () =>
-    formatFrontAxleSharePct(t.normalLoad[0](), t.normalLoad[1](), t.normalLoad[2](), t.normalLoad[3]());
 
   const stepRate = (dir: -1 | 1) => {
     void s.setPlaybackRate(stepPlaybackRate(s.playbackRates, s.playbackRate(), dir));
@@ -202,16 +218,6 @@ export function TopBar(props: TopBarProps) {
               </button>
             </Show>
           </div>
-
-          <span class="topbar-stat">
-            总法向{' '}
-            <b id="topNormal">
-              {formatLoad(totalNormalN(), s.view().units)} {s.view().units}
-            </b>
-          </span>
-          <span class="topbar-stat">
-            前轴 <b id="topFrontShare">{frontSharePct()}</b>
-          </span>
         </div>
 
         <div class="topbar-actions">
@@ -260,22 +266,6 @@ export function TopBar(props: TopBarProps) {
             </Show>
           </button>
 
-          <Show when={s.capabilities().nativeFileDialog}>
-            <button
-              type="button"
-              id="btnTopOpenSetup"
-              class="text-btn"
-              title="通过系统原生对话框打开五层调车单 .json（§8.6.2）"
-              onClick={() => {
-                void s.importSetupJsonFromNativeDialog().catch((err) => {
-                  s.showToast(`打开调校单失败：${err instanceof Error ? err.message : String(err)}`);
-                });
-              }}
-            >
-              <span class="btn-label">打开调校单</span>
-            </button>
-          </Show>
-
           <button
             type="button"
             id="btnSelfTest"
@@ -290,23 +280,7 @@ export function TopBar(props: TopBarProps) {
             <span class="btn-label">自检</span>
           </button>
 
-          <button
-            type="button"
-            id="btnScreenshot"
-            class="text-btn is-accent"
-            title="导出工程遥测海报 PNG"
-            onClick={() => {
-              void s.exportScreenshot(true).catch((err) => {
-                s.showToast(`截图失败：${err instanceof Error ? err.message : String(err)}`);
-              });
-            }}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-              <circle cx="12" cy="13" r="4" />
-            </svg>
-            <span class="btn-label">海报</span>
-          </button>
+          <span class="topbar-sep" aria-hidden="true" />
 
           <button
             type="button"
@@ -338,6 +312,78 @@ export function TopBar(props: TopBarProps) {
             </svg>
             <span class="btn-label">遥测</span>
           </button>
+
+          <span class="topbar-sep" aria-hidden="true" />
+
+          <div class="topbar-overflow" ref={overflowWrapRef}>
+            <button
+              type="button"
+              id="btnTopMore"
+              class={moreOpen() ? 'text-btn is-active' : 'text-btn'}
+              title="更多操作"
+              aria-label="更多"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen()}
+              aria-controls="topbarOverflowMenu"
+              onClick={() => setMoreOpen((open) => !open)}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none" />
+                <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+                <circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none" />
+              </svg>
+              <span class="btn-label">更多</span>
+            </button>
+
+            <div
+              id="topbarOverflowMenu"
+              class={moreOpen() ? 'topbar-overflow-menu is-open' : 'topbar-overflow-menu'}
+              role="menu"
+              aria-label="更多顶栏操作"
+              aria-hidden={!moreOpen()}
+            >
+              <button
+                type="button"
+                id="btnScreenshot"
+                class="topbar-menu-item is-accent"
+                role="menuitem"
+                title="导出工程遥测海报 PNG"
+                onClick={() => {
+                  setMoreOpen(false);
+                  void s.exportScreenshot(true).catch((err) => {
+                    s.showToast(`截图失败：${err instanceof Error ? err.message : String(err)}`);
+                  });
+                }}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                  <circle cx="12" cy="13" r="4" />
+                </svg>
+                <span>导出海报 PNG</span>
+              </button>
+
+              <Show when={s.capabilities().nativeFileDialog}>
+                <button
+                  type="button"
+                  id="btnTopOpenSetup"
+                  class="topbar-menu-item"
+                  role="menuitem"
+                  title="通过系统原生对话框打开五层调车单 .json（§8.6.2）"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void s.importSetupJsonFromNativeDialog().catch((err) => {
+                      s.showToast(`打开调校单失败：${err instanceof Error ? err.message : String(err)}`);
+                    });
+                  }}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                  </svg>
+                  <span>打开调校单</span>
+                </button>
+              </Show>
+            </div>
+          </div>
         </div>
       </header>
 
