@@ -117,7 +117,7 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
         />
       }
       toolbarRight={
-        <div class="osc-io-group" role="group" aria-label="回放文件导出与导入">
+        <div class="osc-io-grid" role="group" aria-label="回放文件导出与导入">
           <button
             type="button"
             id="btnExportReplayGzip"
@@ -126,7 +126,7 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
             title="后台 Worker 异步导出 gzip 压缩 .fs01replay"
             onClick={() => void handleExport('fs01replay', 'gzip')}
           >
-            .fs01replay (gz)
+            导出 .fs01replay (gz)
           </button>
           <button
             type="button"
@@ -136,7 +136,7 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
             title="后台 Worker 异步导出原始未压缩 .fs01replay"
             onClick={() => void handleExport('fs01replay', 'none')}
           >
-            .fs01replay (raw)
+            导出 .fs01replay (raw)
           </button>
           <button
             type="button"
@@ -146,7 +146,7 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
             title="后台 Worker 异步导出 100 Hz .csv 表格"
             onClick={() => void handleExport('csv', 'none')}
           >
-            .csv
+            导出 .csv
           </button>
           <button
             type="button"
