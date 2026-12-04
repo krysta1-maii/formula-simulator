@@ -1,5 +1,5 @@
 import { Show, onCleanup, onMount } from 'solid-js';
-import type { WorkbenchStore } from '../stores/workbench';
+import type { WorkbenchStore } from '../stores/workbench-types';
 import { formatLoad } from './format';
 
 export interface ViewportOverlayProps {

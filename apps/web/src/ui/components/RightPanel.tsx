@@ -1,5 +1,5 @@
 import { Show } from 'solid-js';
-import type { WorkbenchStore } from '../stores/workbench';
+import type { WorkbenchStore } from '../stores/workbench-types';
 import {
   computeFrontAxleShareOrFallback,
   computeLeftSideShareOrFallback,

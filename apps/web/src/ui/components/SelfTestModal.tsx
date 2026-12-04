@@ -1,5 +1,5 @@
 import { For, Show } from 'solid-js';
-import type { WorkbenchStore } from '../stores/workbench';
+import type { WorkbenchStore } from '../stores/workbench-types';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
 export interface SelfTestModalProps {

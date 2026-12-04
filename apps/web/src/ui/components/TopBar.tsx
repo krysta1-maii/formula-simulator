@@ -1,6 +1,6 @@
 import { For, Show } from 'solid-js';
 import type { CameraPresetName } from '@fs01/renderer';
-import type { WorkbenchStore } from '../stores/workbench';
+import type { WorkbenchStore } from '../stores/workbench-types';
 import {
   computeTotalNormalLoad,
   cyclePlaybackRate,

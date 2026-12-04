@@ -8,7 +8,7 @@ import type {
   TireCompound,
   Venue,
 } from '@fs01/protocol';
-import type { LeftPanelTab, WorkbenchStore } from '../stores/workbench';
+import type { LeftPanelTab, WorkbenchStore } from '../stores/workbench-types';
 import {
   resolveRegimeSwitchPatch,
   resolveSpeedInputPatch,

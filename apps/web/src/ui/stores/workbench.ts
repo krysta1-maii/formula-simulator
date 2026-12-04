@@ -46,6 +46,20 @@ import { createTelemetryStore } from './telemetry-store';
 import { bindViewportInteractions } from './viewport-input';
 import { detectSoftwareGpuFallback } from './webgpu-probe';
 import { OSCILLOSCOPE_PALETTE, type OscilloscopePalette } from '@fs01/oscilloscope';
+import type { BootMilestones, TempPresetState, WorkbenchStore } from './workbench-types';
+
+export type {
+  BootMilestones,
+  CornerIndex,
+  CornerTuple,
+  Label3DSignal,
+  LatestFrameBuffersSnapshot,
+  LeftPanelTab,
+  TelemetryTimingSummary,
+  TempPresetState,
+  WorkbenchStore,
+  WorkbenchTelemetrySignals,
+} from './workbench-types';
 
 export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_PALETTE): PosterPalette {
   return Object.freeze({
@@ -65,31 +79,6 @@ export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_
   });
 }
 
-export type { LeftPanelTab } from './layout-store';
-export type {
-  CornerIndex,
-  CornerTuple,
-  Label3DSignal,
-  LatestFrameBuffersSnapshot,
-  TelemetryTimingSummary,
-  WorkbenchTelemetrySignals,
-} from './telemetry-store';
-
-export interface TempPresetState {
-  readonly kind: ExcitationKind;
-  readonly label: string;
-  readonly savedSetup: Partial<SetupV3>;
-}
-
-export interface BootMilestones {
-  shellReadyMs: number | null;
-  appReadyMs: number | null;
-  transport: TransportMode | null;
-  backend: 'webgpu' | 'webgl2' | null;
-  deferredNoHwGpu: boolean;
-  gpuAdapterInfo: string | null;
-}
-
 export interface WorkbenchStoreOptions {
   readonly storage?: StorageLike | null;
   readonly clientFactory?: () => PhysicsWorkerClient;
@@ -102,7 +91,7 @@ export interface WorkbenchStoreOptions {
   readonly posterPalette?: PosterPalette;
 }
 
-export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
+export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): WorkbenchStore {
   const posterPalette = options.posterPalette ?? createPosterPalette(OSCILLOSCOPE_PALETTE);
   const persisted = loadPersistedRigConfig(options.storage);
   const initialConfig = persisted.config;
@@ -1286,7 +1275,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
     }
   }
 
-  const store = {
+  const store: WorkbenchStore = {
     // Layer state accessors
     spec, setup, condition, input, view,
     // Defaults & catalog references
@@ -1357,8 +1346,6 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
 
   return store;
 }
-
-export type WorkbenchStore = ReturnType<typeof createWorkbenchStore>;
 
 let singletonStore: WorkbenchStore | null = null;
 

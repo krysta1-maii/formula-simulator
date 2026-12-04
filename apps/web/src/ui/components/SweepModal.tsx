@@ -13,7 +13,7 @@ import {
 } from '../../domain/sweep/catalog';
 import { needsSweepForwardSpeedWarning } from '../../domain/rules';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import type { WorkbenchStore } from '../stores/workbench';
+import type { WorkbenchStore } from '../stores/workbench-types';
 
 export interface SweepModalProps {
   store: WorkbenchStore;

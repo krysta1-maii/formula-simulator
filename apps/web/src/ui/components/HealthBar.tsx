@@ -1,4 +1,4 @@
-import type { WorkbenchStore } from '../stores/workbench';
+import type { WorkbenchStore } from '../stores/workbench-types';
 
 export interface HealthBarProps {
   store: WorkbenchStore;

@@ -1,5 +1,5 @@
 import { Show } from 'solid-js';
-import type { WorkbenchStore } from '../stores/workbench';
+import type { WorkbenchStore } from '../stores/workbench-types';
 import { isTauriDesktop } from '../../platform/desktop';
 import { createDockOscilloscopeViewModel } from '../../domain/replay/controller';
 import { OscilloscopeView, type OscilloscopeViewIds } from './OscilloscopeView';
