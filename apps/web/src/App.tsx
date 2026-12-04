@@ -146,6 +146,7 @@ export default function App(props: AppProps = {}) {
       style={{
         '--left-panel-w': `${store.leftPanelWidth()}px`,
         '--right-panel-w': `${store.rightPanelWidth()}px`,
+        '--osc-dock-h': `${store.oscDockHeight()}px`,
       }}
     >
       <ViewportOverlay store={store} />

@@ -39,6 +39,7 @@ export interface OscilloscopeViewProps {
   readonly ids: OscilloscopeViewIds;
   readonly palette: OscilloscopePalette;
   readonly toolbarRight?: JSX.Element | undefined;
+  readonly resizeHandle?: JSX.Element | undefined;
   readonly onPopout?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
   readonly onRedock?: (() => void) | undefined;
@@ -539,6 +540,7 @@ export function OscilloscopeView(props: OscilloscopeViewProps) {
           </Show>
         </div>
       </div>
+      {props.resizeHandle}
     </Dynamic>
   );
 }

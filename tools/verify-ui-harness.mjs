@@ -234,7 +234,7 @@ async function main(chromePath) {
     workbenchProbe.missingShell.length === 0
       && workbenchProbe.badParity.length === 0
       && workbenchProbe.parityCount === 13
-      && workbenchProbe.storeKeyCount === 109,
+      && workbenchProbe.storeKeyCount === 111,
     workbenchProbe,
   );
   check(
@@ -359,6 +359,250 @@ async function main(chromePath) {
       && transitionsProbe.afterCapOscPopout === true,
     transitionsProbe,
   );
+
+  // 3b. P3-1 / P3-2 §7.4 layout skeleton assertions:
+  // (a) --osc-dock-h override synchronously updates all 4 CSS consumers (.panel, .bottom-bar, .toast, .osc-dock)
+  // (b) <=980px viewport (800x900) does NOT consume 420px panel width variables on <aside>
+  // (c) dragging resize handles updates CSS vars, persists to storage, and triggers 0 long tasks.
+  const oscConsumersProbe = await browser.evaluateJson(`(async () => {
+    const h = window.__FS01_UI_HARNESS__;
+    const s = h.store;
+    const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+    localStorage.removeItem('fs01.ui.layout.v1');
+    s.setLeftPanelWidth(300);
+    s.setRightPanelWidth(300);
+    s.setOscDockHeight(220);
+    s.setOscilloscopeOpen(true);
+    s.showToast('P3-2 dock sync check');
+    await waitFrame();
+
+    const rootEl = document.querySelector('.workbench-root');
+    const panelLeft = document.getElementById('panelControls');
+    const panelRight = document.getElementById('panelTelemetry');
+    const bottomBar = document.querySelector('.bottom-bar');
+    const toast = document.getElementById('toast');
+    const dock = document.getElementById('oscDock');
+
+    const snapshot = () => {
+      const healthH = Number.parseFloat(getComputedStyle(rootEl).getPropertyValue('--healthbar-h')) || 30;
+      return {
+        healthH,
+        rootOscVar: rootEl.style.getPropertyValue('--osc-dock-h').trim(),
+        dockInlineHeight: dock.style.height,
+        leftInlineWidth: panelLeft.style.width,
+        rightInlineWidth: panelRight.style.width,
+        panelBottom: Number.parseFloat(getComputedStyle(panelLeft).bottom),
+        bottomBarBottom: Number.parseFloat(getComputedStyle(bottomBar).bottom),
+        toastBottom: Number.parseFloat(getComputedStyle(toast).bottom),
+        dockHeight: Number.parseFloat(getComputedStyle(dock).height),
+      };
+    };
+
+    const at220 = snapshot();
+    s.setOscDockHeight(320);
+    await waitFrame();
+    const at320 = snapshot();
+    s.setOscDockHeight(160);
+    await waitFrame();
+    const at160 = snapshot();
+    s.setOscDockHeight(220);
+    await waitFrame();
+
+    const matchesFormula = (snap, expectedH) =>
+      snap.rootOscVar === expectedH + 'px'
+      && snap.dockInlineHeight === ''
+      && snap.leftInlineWidth === ''
+      && snap.rightInlineWidth === ''
+      && Math.abs(snap.dockHeight - expectedH) < 0.5
+      && Math.abs(snap.panelBottom - (snap.healthH + expectedH + 12)) < 0.5
+      && Math.abs(snap.bottomBarBottom - (snap.healthH + expectedH + 12)) < 0.5
+      && Math.abs(snap.toastBottom - (snap.healthH + expectedH + 56)) < 0.5;
+
+    return {
+      ok: matchesFormula(at220, 220) && matchesFormula(at320, 320) && matchesFormula(at160, 160),
+      at220,
+      at320,
+      at160,
+    };
+  })()`);
+  check('ui/osc-dock-h-4-consumers-sync', oscConsumersProbe.ok === true, oscConsumersProbe);
+
+  // (c) Pointer-drag resize handles on desktop 1440x900: updates CSS vars, persists to storage, long task === 0.
+  const dragProbe = await browser.evaluateJson(`(async () => {
+    const s = window.__FS01_UI_HARNESS__.store;
+    const waitFrame = () => new Promise((r) => requestAnimationFrame(r));
+    s.setLeftPanelOpen(true);
+    s.setRightPanelOpen(true);
+    s.setOscilloscopeOpen(true);
+    s.setLeftPanelWidth(300);
+    s.setRightPanelWidth(300);
+    s.setOscDockHeight(220);
+    await waitFrame();
+    await waitFrame();
+
+    const longTasks = [];
+    let observer = null;
+    if (typeof PerformanceObserver !== 'undefined') {
+      try {
+        observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            longTasks.push({ name: entry.name, duration: entry.duration });
+          }
+        });
+        observer.observe({ type: 'longtask', buffered: false });
+      } catch {
+        observer = null;
+      }
+    }
+
+    async function dragHandle(selector, dx, dy, steps = 10) {
+      const el = document.querySelector(selector);
+      if (!el) throw new Error('Missing resize handle: ' + selector);
+      const rect = el.getBoundingClientRect();
+      const startX = rect.left + rect.width * 0.5;
+      const startY = rect.top + rect.height * 0.5;
+      el.dispatchEvent(new PointerEvent('pointerdown', {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0,
+        clientX: startX, clientY: startY,
+      }));
+      for (let i = 1; i <= steps; i += 1) {
+        const frac = i / steps;
+        window.dispatchEvent(new PointerEvent('pointermove', {
+          bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', buttons: 1,
+          clientX: startX + dx * frac, clientY: startY + dy * frac,
+        }));
+        await waitFrame();
+      }
+      window.dispatchEvent(new PointerEvent('pointerup', {
+        bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0,
+        clientX: startX + dx, clientY: startY + dy,
+      }));
+      await waitFrame();
+    }
+
+    await dragHandle('[data-resize-handle="left-panel"]', 64, 0);
+    await dragHandle('[data-resize-handle="right-panel"]', -52, 0);
+    await dragHandle('[data-resize-handle="osc-dock"]', 0, -70);
+    await waitFrame();
+    if (observer) observer.disconnect();
+
+    const rootEl = document.querySelector('.workbench-root');
+    const persistedRaw = localStorage.getItem('fs01.ui.layout.v1');
+    const persisted = persistedRaw ? JSON.parse(persistedRaw) : null;
+    const cssVars = {
+      left: rootEl.style.getPropertyValue('--left-panel-w').trim(),
+      right: rootEl.style.getPropertyValue('--right-panel-w').trim(),
+      osc: rootEl.style.getPropertyValue('--osc-dock-h').trim(),
+    };
+    const panelLeftWidth = Number.parseFloat(getComputedStyle(document.getElementById('panelControls')).width);
+    const panelRightWidth = Number.parseFloat(getComputedStyle(document.getElementById('panelTelemetry')).width);
+    const oscDockHeight = Number.parseFloat(getComputedStyle(document.getElementById('oscDock')).height);
+
+    s.setOscilloscopeOpen(false);
+    await waitFrame();
+
+    return {
+      ok: cssVars.left === '364px'
+        && cssVars.right === '352px'
+        && cssVars.osc === '290px'
+        && Math.abs(panelLeftWidth - 364) < 0.5
+        && Math.abs(panelRightWidth - 352) < 0.5
+        && Math.abs(oscDockHeight - 290) < 0.5
+        && persisted !== null
+        && persisted.schemaVersion === 1
+        && persisted.leftPanelWidth === 364
+        && persisted.rightPanelWidth === 352
+        && persisted.oscDockHeight === 290
+        && longTasks.length === 0,
+      cssVars,
+      computed: { panelLeftWidth, panelRightWidth, oscDockHeight },
+      persisted,
+      longTaskCount: longTasks.length,
+      longTasks,
+    };
+  })()`);
+  check('ui/resize-drag-css-vars-persist-zero-long-tasks', dragProbe.ok === true, dragProbe);
+
+  // (b) At <=980px viewport (800x900), persisted/set 420px panel width MUST NOT be consumed by <aside>.
+  await browser.evaluateJson(`(async () => {
+    const s = window.__FS01_UI_HARNESS__.store;
+    s.setLeftPanelWidth(420);
+    s.setRightPanelWidth(420);
+    await new Promise((r) => requestAnimationFrame(r));
+    return { left: s.leftPanelWidth(), right: s.rightPanelWidth() };
+  })()`);
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 800,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: true,
+  });
+  const mobileIsolationProbe = await browser.evaluateJson(`(async () => {
+    const s = window.__FS01_UI_HARNESS__.store;
+    const waitFrame = () => new Promise((r) => requestAnimationFrame(r));
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && (window.innerWidth !== 800 || s.viewportWidth() !== 800)) {
+      await waitFrame();
+    }
+    s.setLeftPanelOpen(true);
+    await waitFrame();
+    await waitFrame();
+    const leftEl = document.getElementById('panelControls');
+    const rightEl = document.getElementById('panelTelemetry');
+    const rootEl = document.querySelector('.workbench-root');
+    const leftWidthPx = Number.parseFloat(getComputedStyle(leftEl).width);
+    const leftInlineWidth = leftEl.style.width;
+    const leftHandleDisplay = getComputedStyle(leftEl.querySelector('[data-resize-handle="left-panel"]')).display;
+
+    s.setRightPanelOpen(true);
+    await waitFrame();
+    await waitFrame();
+    const rightWidthPx = Number.parseFloat(getComputedStyle(rightEl).width);
+    const rightInlineWidth = rightEl.style.width;
+    const rightHandleDisplay = getComputedStyle(rightEl.querySelector('[data-resize-handle="right-panel"]')).display;
+    const rootVars = {
+      left: rootEl.style.getPropertyValue('--left-panel-w').trim(),
+      right: rootEl.style.getPropertyValue('--right-panel-w').trim(),
+    };
+
+    s.setMobileDrawerOpen(false);
+    await waitFrame();
+
+    return {
+      ok: window.innerWidth === 800
+        && s.isMobileLayout() === true
+        && rootVars.left === '420px'
+        && rootVars.right === '420px'
+        && leftInlineWidth === ''
+        && rightInlineWidth === ''
+        && leftWidthPx < 420
+        && rightWidthPx < 420
+        && Math.abs(leftWidthPx - 352) < 0.5
+        && Math.abs(rightWidthPx - 352) < 0.5
+        && leftHandleDisplay === 'none'
+        && rightHandleDisplay === 'none',
+      innerWidth: window.innerWidth,
+      rootVars,
+      leftWidthPx,
+      rightWidthPx,
+      leftInlineWidth,
+      rightInlineWidth,
+      leftHandleDisplay,
+      rightHandleDisplay,
+    };
+  })()`);
+  await browser.send('Emulation.clearDeviceMetricsOverride');
+  await browser.evaluateJson(`(async () => {
+    const s = window.__FS01_UI_HARNESS__.store;
+    localStorage.removeItem('fs01.ui.layout.v1');
+    s.setLeftPanelWidth(300);
+    s.setRightPanelWidth(300);
+    s.setOscDockHeight(220);
+    await new Promise((r) => requestAnimationFrame(r));
+    return true;
+  })()`);
+  check('ui/mobile-980px-does-not-consume-panel-width-vars', mobileIsolationProbe.ok === true, mobileIsolationProbe);
 
   const workerCountWorkbench = await objectCount('window.Worker.prototype');
 

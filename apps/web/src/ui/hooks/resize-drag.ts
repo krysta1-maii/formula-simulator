@@ -1,5 +1,5 @@
 import { createSignal, onCleanup, type Accessor } from 'solid-js';
-import { clampPanelWidth } from '../../domain/persistence/storage';
+import { clampOscDockHeight, clampPanelWidth } from '../../domain/persistence/storage';
 
 export type PanelResizeEdge = 'left-panel' | 'right-panel';
 
@@ -18,6 +18,18 @@ export function computeResizedPanelWidth(
     ? currentClientX - startClientX
     : startClientX - currentClientX;
   return clampPanelWidth(startWidth + delta);
+}
+
+/**
+ * Pure height calculation for bottom oscilloscope dock top-edge drags, clamped to [160, 420] px.
+ * Dragging the top edge upward (-dy) increases dock height.
+ */
+export function computeResizedOscDockHeight(
+  startHeight: number,
+  startClientY: number,
+  currentClientY: number,
+): number {
+  return clampOscDockHeight(startHeight + (startClientY - currentClientY));
 }
 
 export interface AxisResizeDragOptions {

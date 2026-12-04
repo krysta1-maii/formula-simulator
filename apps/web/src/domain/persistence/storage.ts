@@ -909,16 +909,20 @@ export const FS01_LAYOUT_STORAGE_KEY = 'fs01.ui.layout.v1' as const;
 export const LAYOUT_SCHEMA_VERSION = 1 as const;
 export const LAYOUT_PANEL_WIDTH_DEFAULT = 300 as const;
 export const LAYOUT_PANEL_WIDTH_RANGE: readonly [number, number] = Object.freeze([260, 420] as const);
+export const LAYOUT_OSC_DOCK_HEIGHT_DEFAULT = 220 as const;
+export const LAYOUT_OSC_DOCK_HEIGHT_RANGE: readonly [number, number] = Object.freeze([160, 420] as const);
 
 export interface LayoutPreferences {
   readonly leftPanelWidth: number;
   readonly rightPanelWidth: number;
+  readonly oscDockHeight: number;
 }
 
 export interface LayoutPreferencesEnvelopeV1 {
   readonly schemaVersion: typeof LAYOUT_SCHEMA_VERSION;
   readonly leftPanelWidth: number;
   readonly rightPanelWidth: number;
+  readonly oscDockHeight: number;
 }
 
 export interface MigrateLayoutPreferencesResult {
@@ -939,6 +943,7 @@ export function createDefaultLayoutPreferences(): LayoutPreferences {
   return {
     leftPanelWidth: LAYOUT_PANEL_WIDTH_DEFAULT,
     rightPanelWidth: LAYOUT_PANEL_WIDTH_DEFAULT,
+    oscDockHeight: LAYOUT_OSC_DOCK_HEIGHT_DEFAULT,
   };
 }
 
@@ -947,10 +952,21 @@ export function clampPanelWidth(value: number): number {
   return Math.round(clamp(value, LAYOUT_PANEL_WIDTH_RANGE[0], LAYOUT_PANEL_WIDTH_RANGE[1]));
 }
 
+export function clampOscDockHeight(value: number): number {
+  if (!Number.isFinite(value)) return LAYOUT_OSC_DOCK_HEIGHT_DEFAULT;
+  return Math.round(clamp(value, LAYOUT_OSC_DOCK_HEIGHT_RANGE[0], LAYOUT_OSC_DOCK_HEIGHT_RANGE[1]));
+}
+
 function sanitizeLayoutWidth(raw: unknown, legacyCoerce: boolean): number {
   const parsed = coerceNumber(raw, legacyCoerce);
   if (parsed === null) return LAYOUT_PANEL_WIDTH_DEFAULT;
   return clampPanelWidth(parsed);
+}
+
+function sanitizeOscDockHeight(raw: unknown, legacyCoerce: boolean): number {
+  const parsed = coerceNumber(raw, legacyCoerce);
+  if (parsed === null) return LAYOUT_OSC_DOCK_HEIGHT_DEFAULT;
+  return clampOscDockHeight(parsed);
 }
 
 /**
@@ -983,6 +999,7 @@ export function migrateLayoutPreferences(raw: unknown): MigrateLayoutPreferences
       preferences: {
         leftPanelWidth: sanitizeLayoutWidth(raw.leftPanelWidth, false),
         rightPanelWidth: sanitizeLayoutWidth(raw.rightPanelWidth, false),
+        oscDockHeight: sanitizeOscDockHeight(raw.oscDockHeight, false),
       },
       valid: true,
       migrated: false,
@@ -993,18 +1010,20 @@ export function migrateLayoutPreferences(raw: unknown): MigrateLayoutPreferences
   if (version === undefined || version === 0) {
     const rawLeft = raw.leftPanelWidth !== undefined ? raw.leftPanelWidth : raw.leftWidth;
     const rawRight = raw.rightPanelWidth !== undefined ? raw.rightPanelWidth : raw.rightWidth;
-    if (rawLeft === undefined && rawRight === undefined) {
+    const rawOsc = raw.oscDockHeight !== undefined ? raw.oscDockHeight : raw.oscHeight;
+    if (rawLeft === undefined && rawRight === undefined && rawOsc === undefined) {
       return {
         preferences: defaults,
         valid: false,
         migrated: false,
-        reason: 'Legacy layout preferences missing recognized panel width fields',
+        reason: 'Legacy layout preferences missing recognized layout dimension fields',
       };
     }
     return {
       preferences: {
         leftPanelWidth: sanitizeLayoutWidth(rawLeft, true),
         rightPanelWidth: sanitizeLayoutWidth(rawRight, true),
+        oscDockHeight: sanitizeOscDockHeight(rawOsc, true),
       },
       valid: true,
       migrated: true,
@@ -1025,6 +1044,7 @@ export function serializeLayoutPreferencesV1(preferences: LayoutPreferences): st
     schemaVersion: LAYOUT_SCHEMA_VERSION,
     leftPanelWidth: clampPanelWidth(preferences.leftPanelWidth),
     rightPanelWidth: clampPanelWidth(preferences.rightPanelWidth),
+    oscDockHeight: clampOscDockHeight(preferences.oscDockHeight),
   };
   return JSON.stringify(envelope);
 }

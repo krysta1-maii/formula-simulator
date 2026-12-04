@@ -1,6 +1,14 @@
 import { Show } from 'solid-js';
 import type { WorkbenchStore } from '../stores/workbench-types';
+import {
+  LAYOUT_OSC_DOCK_HEIGHT_DEFAULT,
+  LAYOUT_OSC_DOCK_HEIGHT_RANGE,
+} from '../../domain/persistence/storage';
 import { createDockOscilloscopeViewModel } from '../../domain/replay/controller';
+import {
+  computeResizedOscDockHeight,
+  createAxisResizeDrag,
+} from '../hooks/resize-drag';
 import { OscilloscopeView, type OscilloscopeViewIds } from './OscilloscopeView';
 import type { OscilloscopePalette } from '@fs01/oscilloscope';
 
@@ -32,6 +40,14 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
   const s = props.store;
   const osc = s.oscilloscope;
   let replayFileInputRef: HTMLInputElement | undefined;
+
+  const resizeDrag = createAxisResizeDrag({
+    axis: 'y',
+    getStartValue: () => s.oscDockHeight(),
+    computeValue: (startHeight, startY, currentY) =>
+      computeResizedOscDockHeight(startHeight, startY, currentY),
+    onUpdate: (nextHeight) => s.setOscDockHeight(nextHeight),
+  });
 
   const model = createDockOscilloscopeViewModel(osc, {
     units: () => s.view().units,
@@ -73,6 +89,33 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
       palette={props.palette}
       onPopout={s.capabilities().oscPopout ? handlePopout : undefined}
       onClose={() => s.setOscilloscopeOpen(false)}
+      resizeHandle={
+        <div
+          class={resizeDrag.dragging() ? 'osc-resize-handle is-dragging' : 'osc-resize-handle'}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="调整示波坞高度"
+          aria-valuemin={LAYOUT_OSC_DOCK_HEIGHT_RANGE[0]}
+          aria-valuemax={LAYOUT_OSC_DOCK_HEIGHT_RANGE[1]}
+          aria-valuenow={s.oscDockHeight()}
+          data-resize-handle="osc-dock"
+          tabIndex={0}
+          onPointerDown={resizeDrag.onPointerDown}
+          onDblClick={() => s.setOscDockHeight(LAYOUT_OSC_DOCK_HEIGHT_DEFAULT)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              s.setOscDockHeight(s.oscDockHeight() + 16);
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              s.setOscDockHeight(s.oscDockHeight() - 16);
+            } else if (e.key === 'Home') {
+              e.preventDefault();
+              s.setOscDockHeight(LAYOUT_OSC_DOCK_HEIGHT_DEFAULT);
+            }
+          }}
+        />
+      }
       toolbarRight={
         <div class="osc-io-group" role="group" aria-label="回放文件导出与导入">
           <button

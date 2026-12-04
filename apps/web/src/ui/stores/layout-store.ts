@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import {
+  clampOscDockHeight,
   clampPanelWidth,
   loadLayoutPreferences,
   saveLayoutPreferences,
@@ -29,17 +30,23 @@ export function createLayoutStore(
   const [rightPanelOpen, setRightPanelOpenRaw] = createSignal(initialWidth > EXCLUSIVE_PANEL_MAX_WIDTH);
   const [leftPanelWidth, setLeftPanelWidthRaw] = createSignal<number>(initialPreferences.leftPanelWidth);
   const [rightPanelWidth, setRightPanelWidthRaw] = createSignal<number>(initialPreferences.rightPanelWidth);
+  const [oscDockHeight, setOscDockHeightRaw] = createSignal<number>(initialPreferences.oscDockHeight);
   const [mobileDrawerOpen, setMobileDrawerOpen] = createSignal(false);
   const [mobileDrawerSide, setMobileDrawerSide] = createSignal<'left' | 'right'>('left');
 
   const isMobileLayout = () => isMobileDrawerWidth(viewportWidth());
   const isExclusivePanelLayout = () => isExclusivePanelWidth(viewportWidth());
 
-  function persistCurrentLayout(nextLeft = leftPanelWidth(), nextRight = rightPanelWidth()): void {
+  function persistCurrentLayout(
+    nextLeft = leftPanelWidth(),
+    nextRight = rightPanelWidth(),
+    nextOscHeight = oscDockHeight(),
+  ): void {
     saveLayoutPreferences(
       {
         leftPanelWidth: nextLeft,
         rightPanelWidth: nextRight,
+        oscDockHeight: nextOscHeight,
       },
       storage,
     );
@@ -49,14 +56,21 @@ export function createLayoutStore(
     const clamped = clampPanelWidth(width);
     if (clamped === leftPanelWidth()) return;
     setLeftPanelWidthRaw(clamped);
-    persistCurrentLayout(clamped, rightPanelWidth());
+    persistCurrentLayout(clamped, rightPanelWidth(), oscDockHeight());
   }
 
   function setRightPanelWidth(width: number): void {
     const clamped = clampPanelWidth(width);
     if (clamped === rightPanelWidth()) return;
     setRightPanelWidthRaw(clamped);
-    persistCurrentLayout(leftPanelWidth(), clamped);
+    persistCurrentLayout(leftPanelWidth(), clamped, oscDockHeight());
+  }
+
+  function setOscDockHeight(height: number): void {
+    const clamped = clampOscDockHeight(height);
+    if (clamped === oscDockHeight()) return;
+    setOscDockHeightRaw(clamped);
+    persistCurrentLayout(leftPanelWidth(), rightPanelWidth(), clamped);
   }
 
   function updateViewportWidth(width: number): void {
@@ -139,6 +153,8 @@ export function createLayoutStore(
     setLeftPanelWidth,
     rightPanelWidth,
     setRightPanelWidth,
+    oscDockHeight,
+    setOscDockHeight,
     mobileDrawerOpen,
     setMobileDrawerOpen,
     mobileDrawerSide,

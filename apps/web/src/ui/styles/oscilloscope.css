@@ -10,15 +10,15 @@
 }
 
 .has-osc-dock .panel {
-  bottom: calc(var(--healthbar-h) + var(--osc-dock-h) + 12px);
+  bottom: calc(var(--healthbar-h) + var(--osc-dock-h, 220px) + 12px);
 }
 
 .has-osc-dock .bottom-bar {
-  bottom: calc(var(--healthbar-h) + var(--osc-dock-h) + 12px);
+  bottom: calc(var(--healthbar-h) + var(--osc-dock-h, 220px) + 12px);
 }
 
 .has-osc-dock .toast {
-  bottom: calc(var(--healthbar-h) + var(--osc-dock-h) + 56px);
+  bottom: calc(var(--healthbar-h) + var(--osc-dock-h, 220px) + 56px);
 }
 
 .osc-dock {
@@ -27,7 +27,7 @@
   right: 10px;
   bottom: calc(var(--healthbar-h) + 6px);
   z-index: var(--z-osc-dock);
-  height: var(--osc-dock-h);
+  height: var(--osc-dock-h, 220px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line-strong);
@@ -36,6 +36,38 @@
   box-shadow: var(--shadow-panel);
   overflow: hidden;
   contain: layout style;
+}
+
+.osc-resize-handle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: row-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.osc-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+.osc-resize-handle:hover::after,
+.osc-resize-handle.is-dragging::after {
+  background: var(--accent-line);
+}
+
+.osc-resize-handle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .osc-dock.is-replay {
@@ -279,10 +311,11 @@
 .osc-dock-main {
   flex: 1 1 auto;
   min-height: 0;
+  overflow: hidden;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 244px;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3) var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
 }
 
 .osc-waveform-col {
@@ -296,7 +329,7 @@
 .osc-waveform-wrap {
   position: relative;
   flex: 1 1 auto;
-  min-height: 112px;
+  min-height: 0;
   border: 1px solid var(--line-subtle);
   border-radius: var(--r-md);
   background: var(--viz-canvas-bg);
@@ -435,7 +468,7 @@
 .osc-friction-wrap {
   position: relative;
   flex: 1 1 auto;
-  min-height: 112px;
+  min-height: 0;
   border: 1px solid var(--line-subtle);
   border-radius: var(--r-md);
   background: var(--viz-canvas-bg);

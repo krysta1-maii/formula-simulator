@@ -95,12 +95,12 @@
   --font: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   --mono: "SFMono-Regular", "Cascadia Mono", "Roboto Mono", ui-monospace, "Liberation Mono", monospace;
 
-  /* ==================== 布局尺寸（P3 起侧面板宽由 CSS 变量驱动） ==================== */
+  /* ==================== 布局尺寸（P3 起面板宽与示波坞高由 CSS 变量驱动） ==================== */
   --topbar-h: 52px;
   --healthbar-h: 30px;
   --left-panel-w: 300px;
   --right-panel-w: 300px;
-  --osc-dock-h: 282px;
+  --osc-dock-h: 220px;
 
   /* ==================== Z-index stacking scale (strict ascending order) ==================== */
   --z-viewport: 1;
