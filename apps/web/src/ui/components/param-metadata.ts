@@ -498,14 +498,14 @@ export const VIEW_TOGGLE_SECTIONS: readonly ViewToggleSectionMeta[] = Object.fre
     items: Object.freeze<readonly ViewToggleMeta[]>([
       { id: 'showBrakeGlow', title: '制动盘热辐射', desc: '热模型驱动暗红→亮橙黑体自发光' },
       { id: 'showSparks', title: '底板擦地火花', desc: 'bumpStopForce > 0 触发钛合金滑块火花' },
-      { id: 'showTireMarks', title: '动态胎印与锁死青烟', desc: '轮胎 LOCK / SPIN / SLIDE 驱动胎印与青烟' },
+      { id: 'showTireMarks', title: '动态胎印与锁死青烟', desc: '轮胎锁死 / 空转 / 滑移驱动胎印与青烟' },
       { id: 'showAeroFlow', title: '三维气动流线', desc: '前后翼 / 扩散器 CoP 动态气流丝带' },
     ]),
   }),
   Object.freeze<ViewToggleSectionMeta>({
     title: '工程矢量与剖视叠加层',
     items: Object.freeze<readonly ViewToggleMeta[]>([
-      { id: 'xray', title: '车身 X-Ray 透视剖视', desc: '透明车壳，检查摇臂、扭杆、减震筒与 ARB' },
+      { id: 'xray', title: '车身透视剖视', desc: '透明车壳，检查摇臂、扭杆、减震筒与 ARB' },
       { id: 'showLoads', title: '轮载法向矢量', desc: '显示四角法向力箭头' },
       { id: 'showTireForces', title: '轮胎切向力矢量', desc: '接地点驱动、制动与侧偏合力' },
       { id: 'showAeroCoP', title: '气动压力中心 CoP', desc: '显示下压力作用点与压力中心标注' },

@@ -100,21 +100,21 @@ const AERO_EXPERIMENTS: readonly ExcitationButtonItem[] = [
 ];
 
 const QUALITY_OPTIONS: ReadonlyArray<{ id: QualityPreset; label: string }> = [
-  { id: 'performance', label: 'Performance' },
-  { id: 'balanced', label: 'Balanced' },
-  { id: 'ultra', label: 'High' },
+  { id: 'performance', label: '性能' },
+  { id: 'balanced', label: '均衡' },
+  { id: 'ultra', label: '高画质' },
 ];
 
 const BACKEND_OPTIONS: ReadonlyArray<{ id: RenderBackend; label: string }> = [
-  { id: 'auto', label: 'Auto' },
+  { id: 'auto', label: '自动' },
   { id: 'webgpu', label: 'WebGPU' },
   { id: 'webgl2', label: 'WebGL2' },
 ];
 
 const CAMERA_MODE_OPTIONS: ReadonlyArray<{ id: CameraMode; label: string }> = [
   { id: 'preset', label: '预设视角' },
-  { id: 'followOrbit', label: 'Follow Orbit' },
-  { id: 'chase', label: 'Chase' },
+  { id: 'followOrbit', label: '环绕跟随' },
+  { id: 'chase', label: '追尾' },
 ];
 
 type ChipDataAttr =
@@ -478,7 +478,7 @@ export function LeftPanel(props: LeftPanelProps) {
                     checked={s.input().steerHold}
                     onChange={(e) => void s.updateInput({ steerHold: e.currentTarget.checked })}
                   />
-                  <span>Hold</span>
+                  <span>定角</span>
                 </label>
               }
               onPointerUp={() => {

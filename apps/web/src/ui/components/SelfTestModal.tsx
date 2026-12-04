@@ -87,14 +87,14 @@ export function SelfTestModal(props: SelfTestModalProps) {
                           : 'modal-summary-badge is-fail'
                       }
                     >
-                      {report().passed} / {report().total} {report().allPass ? 'ALL PASS' : 'FAILED'}
+                      {report().passed} / {report().total} {report().allPass ? '全部通过' : '未通过'}
                     </span>
                     <span>
                       静态 {report().staticCount} · 动态 {report().dynamicCount} · 耗时{' '}
                       {report().durationMs.toFixed(1)} ms
                     </span>
                     <span style={{ color: 'var(--faint)' }}>
-                      rev {report().revisions.geometryRevision}/{report().revisions.setupRevision} ·{' '}
+                      修订 {report().revisions.geometryRevision}/{report().revisions.setupRevision} ·{' '}
                       {report().physicsConfigHash.slice(0, 8)}
                     </span>
                   </>
@@ -124,7 +124,7 @@ export function SelfTestModal(props: SelfTestModalProps) {
                       {(item) => (
                         <li class={item.ok ? 'selftest-item' : 'selftest-item is-fail'}>
                           <span class={item.ok ? 'st-badge is-pass' : 'st-badge is-fail'}>
-                            {item.ok ? 'PASS' : 'FAIL'}
+                            {item.ok ? '通过' : '失败'}
                           </span>
                           <span class="st-name">{item.name}</span>
                           <span class="st-id">{item.id}</span>
@@ -146,7 +146,7 @@ export function SelfTestModal(props: SelfTestModalProps) {
                       {(item) => (
                         <li class={item.ok ? 'selftest-item' : 'selftest-item is-fail'}>
                           <span class={item.ok ? 'st-badge is-pass' : 'st-badge is-fail'}>
-                            {item.ok ? 'PASS' : 'FAIL'}
+                            {item.ok ? '通过' : '失败'}
                           </span>
                           <span class="st-name">{item.name}</span>
                           <span class="st-id">{item.id}</span>
@@ -160,7 +160,7 @@ export function SelfTestModal(props: SelfTestModalProps) {
           </div>
 
           <div class="modal-foot">
-            <span>Formula Simulator FS-01 · Rust/WASM 500 Hz 物理内核后台验证</span>
+            <span>FS-01 动态实验台 · Rust/WASM 500 Hz 物理内核后台验证</span>
             <span>按 Esc 或点击遮罩关闭</span>
           </div>
         </div>

@@ -109,7 +109,7 @@ function SweepModalInner(props: SweepModalProps) {
       <div ref={modalCardRef} class="modal-card sweep-modal-card" onKeyDown={handleModalKeyDown}>
         <div class="modal-head sweep-modal-head">
           <div>
-            <h2 id="sweepModalTitle">双参数调校响应曲面（Setup Carpet Plot）</h2>
+            <h2 id="sweepModalTitle">双参数调校响应曲面</h2>
           </div>
           <div class="sweep-head-actions">
             <Show when={sw.isNativeBackend()}>
@@ -118,7 +118,7 @@ function SweepModalInner(props: SweepModalProps) {
               </span>
             </Show>
             <span class="sweep-rev-pill">
-              rev {s.revisions().geometryRevision}/{s.revisions().setupRevision}
+              修订 {s.revisions().geometryRevision}/{s.revisions().setupRevision}
             </span>
             <button
               ref={closeBtnRef}
@@ -159,7 +159,7 @@ function SweepModalInner(props: SweepModalProps) {
               </select>
               <div class="sweep-range-row">
                 <label class="sweep-range-cell">
-                  <span>Min</span>
+                  <span>最小</span>
                   <input
                     id="sweepXMin"
                     type="number"
@@ -181,7 +181,7 @@ function SweepModalInner(props: SweepModalProps) {
                   />
                 </label>
                 <label class="sweep-range-cell">
-                  <span>Max</span>
+                  <span>最大</span>
                   <input
                     id="sweepXMax"
                     type="number"
@@ -226,7 +226,7 @@ function SweepModalInner(props: SweepModalProps) {
               </select>
               <div class="sweep-range-row">
                 <label class="sweep-range-cell">
-                  <span>Min</span>
+                  <span>最小</span>
                   <input
                     id="sweepYMin"
                     type="number"
@@ -248,7 +248,7 @@ function SweepModalInner(props: SweepModalProps) {
                   />
                 </label>
                 <label class="sweep-range-cell">
-                  <span>Max</span>
+                  <span>最大</span>
                   <input
                     id="sweepYMax"
                     type="number"

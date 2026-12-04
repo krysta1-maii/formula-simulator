@@ -73,12 +73,12 @@ export function OscilloscopeView(props: OscilloscopeViewProps) {
 
   const isReplayMode = () => props.model.isReplay() || props.model.sourceMode() === 'file';
   const modeBadgeText = () => {
-    if (props.model.sourceMode() === 'file') return 'FILE REPLAY';
-    if (props.model.isReplay()) return 'REPLAY';
+    if (props.model.sourceMode() === 'file') return '文件回放';
+    if (props.model.isReplay()) return '回放';
     if (props.model.running()) {
-      return props.variant === 'detached' ? 'LIVE · BINARY' : 'LIVE';
+      return props.variant === 'detached' ? '实时 · 二进制' : '实时';
     }
-    return 'PAUSED';
+    return '已暂停';
   };
   const modeBadgeClass = () => {
     if (isReplayMode()) return 'osc-mode-badge is-replay';
@@ -183,7 +183,7 @@ export function OscilloscopeView(props: OscilloscopeViewProps) {
             aria-label="放大时间窗"
             onClick={() => props.model.zoomIn()}
           >
-            Zoom +
+            放大
           </button>
           <button
             type="button"
@@ -193,7 +193,7 @@ export function OscilloscopeView(props: OscilloscopeViewProps) {
             aria-label="缩小时间窗"
             onClick={() => props.model.zoomOut()}
           >
-            Zoom −
+            缩小
           </button>
           <button
             type="button"
@@ -202,7 +202,7 @@ export function OscilloscopeView(props: OscilloscopeViewProps) {
             title="重置为 60 s 全窗 (0)"
             onClick={() => props.model.resetView()}
           >
-            Reset 60s
+            重置 60s
           </button>
           <span class="osc-window-badge" id={props.ids.stats}>
             {windowSummaryText()}
@@ -271,7 +271,7 @@ export function OscilloscopeView(props: OscilloscopeViewProps) {
             title="锁定当前波形与成绩单为基准 A"
             onClick={() => props.model.pinBaselineA()}
           >
-            Pin A
+            固定 A
           </button>
           <button
             type="button"
@@ -281,7 +281,7 @@ export function OscilloscopeView(props: OscilloscopeViewProps) {
             title="清除基准 A"
             onClick={() => props.model.clearBaselineA()}
           >
-            Clear A
+            清除 A
           </button>
           <Show when={props.model.baseline()}>
             {(pin) => (
@@ -391,13 +391,13 @@ export function OscilloscopeView(props: OscilloscopeViewProps) {
                     )}
                   </For>
                   <Show when={ro().bottomed}>
-                    <span class="osc-event-pill is-alert">BOTTOM</span>
+                    <span class="osc-event-pill is-alert">触底</span>
                   </Show>
                   <Show when={ro().lifted}>
-                    <span class="osc-event-pill is-warn">LIFT</span>
+                    <span class="osc-event-pill is-warn">离地</span>
                   </Show>
                   <Show when={ro().lockWheel !== null}>
-                    <span class="osc-event-pill is-alert">LOCK {ro().lockWheel}</span>
+                    <span class="osc-event-pill is-alert">锁死 {ro().lockWheel}</span>
                   </Show>
                 </>
               )}

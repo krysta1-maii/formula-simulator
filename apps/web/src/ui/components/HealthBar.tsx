@@ -43,6 +43,12 @@ export function HealthBar(props: HealthBarProps) {
     if (tr === 'transferable') return 'Transferable';
     return '…';
   };
+  const contactBranchLabel = () => {
+    const branch = t.contactBranch();
+    if (branch === 'TIRE') return '轮胎滑移';
+    if (branch === 'SLIP') return '滑移';
+    return '保持';
+  };
 
   return (
     <footer id="healthBar" class={barClass()} role="status" aria-label="模型健康与运行时状态栏">
@@ -53,16 +59,16 @@ export function HealthBar(props: HealthBarProps) {
 
       <div class="health-flags" aria-label="物理临界状态指示">
         <span class={t.isBottomed() ? 'health-flag is-alert' : 'health-flag'} data-health-flag="bottom">
-          BOTTOM
+          触底
         </span>
         <span class={t.isLifted() ? 'health-flag is-warn' : 'health-flag'} data-health-flag="lift">
-          LIFT
+          离地
         </span>
         <span class={t.isLocked() ? 'health-flag is-alert' : 'health-flag'} data-health-flag="lock">
-          LOCK
+          锁死
         </span>
         <span class="health-flag" data-health-flag="branch">
-          {t.contactBranch()}
+          {contactBranchLabel()}
         </span>
       </div>
 

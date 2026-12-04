@@ -90,14 +90,14 @@ export function formatInt(value: number): string {
 export function tireStatusText(code: number): { label: string; cls: string } {
   switch (Math.round(code)) {
     case 1:
-      return { label: 'LIFT', cls: 'is-lift' };
+      return { label: '离地', cls: 'is-lift' };
     case 2:
-      return { label: 'LOCK', cls: 'is-lock' };
+      return { label: '锁死', cls: 'is-lock' };
     case 3:
-      return { label: 'SPIN', cls: 'is-spin' };
+      return { label: '空转', cls: 'is-spin' };
     case 4:
-      return { label: 'SLIDE', cls: 'is-slide' };
+      return { label: '滑移', cls: 'is-slide' };
     default:
-      return { label: 'GRIP', cls: '' };
+      return { label: '抓地', cls: '' };
   }
 }

@@ -342,7 +342,7 @@ export function TopBar(props: TopBarProps) {
         </div>
       </header>
 
-      <div class="bottom-bar" role="toolbar" aria-label="相机预设、剖视与 X-Ray 工具栏">
+      <div class="bottom-bar" role="toolbar" aria-label="相机预设、剖视与透视工具栏">
         <div class="tool-group" role="group" aria-label="标准相机预设 1 至 5">
           <For each={CAMERA_PRESETS}>
             {(preset) => (
@@ -392,7 +392,7 @@ export function TopBar(props: TopBarProps) {
             aria-pressed={s.cameraMode() === 'followOrbit'}
             onClick={() => s.selectCameraMode('followOrbit')}
           >
-            Follow Orbit
+            环绕跟随
           </button>
           <button
             type="button"
@@ -401,17 +401,17 @@ export function TopBar(props: TopBarProps) {
             aria-pressed={s.cameraMode() === 'chase'}
             onClick={() => s.selectCameraMode('chase')}
           >
-            Chase
+            追尾
           </button>
           <button
             type="button"
             id="btnXray"
             class={s.view().xray ? 'tool-btn is-active' : 'tool-btn'}
-            title="车身 X-Ray 透视剖视 (X)"
+            title="车身透视剖视 (X)"
             aria-pressed={s.view().xray}
             onClick={() => s.toggleXray()}
           >
-            X-Ray
+            透视
           </button>
         </div>
       </div>

@@ -272,6 +272,11 @@
   color: var(--muted);
 }
 
+.sweep-range-cell > span {
+  flex: none;
+  white-space: nowrap;
+}
+
 .sweep-visual-row {
   display: flex;
   align-items: center;
