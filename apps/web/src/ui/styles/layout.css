@@ -570,17 +570,17 @@
   position: absolute;
   z-index: var(--z-floating-bar);
   left: 50%;
-  bottom: calc(var(--healthbar-h) + 10px);
+  bottom: calc(var(--healthbar-h) + 8px);
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: var(--sp-1);
   max-width: calc(100vw - 24px);
-  height: 36px;
-  padding: 0 var(--sp-2);
+  height: 32px;
+  padding: 0 var(--sp-1);
   overflow-x: auto;
   scrollbar-width: none;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line-subtle);
   border-radius: var(--r-lg);
   background: var(--surface-2-glass);
   box-shadow: var(--shadow-float);
@@ -599,14 +599,14 @@
 
 .tool-sep {
   width: 1px;
-  height: 16px;
+  height: 12px;
   background: var(--line-subtle);
-  margin: 0 var(--sp-1);
+  margin: 0;
   flex: none;
 }
 
 .tool-btn {
-  height: var(--ctl-h);
+  height: var(--ctl-h-compact);
   padding: 0 var(--sp-2);
   border: 1px solid transparent;
   border-radius: var(--r-md);
@@ -638,7 +638,7 @@
   height: var(--healthbar-h);
   display: flex;
   align-items: center;
-  gap: var(--sp-3);
+  gap: var(--sp-2);
   padding: 0 var(--sp-3);
   border-top: 1px solid var(--line-subtle);
   background: var(--surface-1);
@@ -684,12 +684,13 @@
 }
 
 .health-flag {
-  padding: var(--sp-1) var(--sp-2);
+  padding: 0 var(--sp-2);
   border-radius: var(--r-sm);
   border: 1px solid var(--line-subtle);
   background: var(--line-subtle);
   color: var(--faint);
   font-size: var(--fs-11);
+  line-height: 18px;
 }
 
 .health-flag.is-alert {
@@ -719,12 +720,13 @@
 }
 
 .health-chip {
-  padding: var(--sp-1) var(--sp-2);
+  padding: 0 var(--sp-2);
   border-radius: var(--r-sm);
   border: 1px solid var(--data-line);
   background: var(--data-soft);
   color: var(--data-text);
   font-size: var(--fs-11);
+  line-height: 18px;
 }
 
 /* ==================== TOAST & MOBILE SCRIM ==================== */
@@ -732,7 +734,7 @@
   position: fixed;
   z-index: var(--z-toast);
   left: 50%;
-  bottom: calc(var(--healthbar-h) + 56px);
+  bottom: calc(var(--healthbar-h) + 48px);
   transform: translate(-50%, 8px);
   padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--data-line);
