@@ -1,6 +1,5 @@
 import { Show } from 'solid-js';
 import type { WorkbenchStore } from '../stores/workbench-types';
-import { isTauriDesktop } from '../../platform/desktop';
 import { createDockOscilloscopeViewModel } from '../../domain/replay/controller';
 import { OscilloscopeView, type OscilloscopeViewIds } from './OscilloscopeView';
 import type { OscilloscopePalette } from '@fs01/oscilloscope';
@@ -72,7 +71,7 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
       model={model}
       ids={DOCK_OSC_IDS}
       palette={props.palette}
-      onPopout={isTauriDesktop() ? handlePopout : undefined}
+      onPopout={s.capabilities().oscPopout ? handlePopout : undefined}
       onClose={() => s.setOscilloscopeOpen(false)}
       toolbarRight={
         <div class="osc-io-group" role="group" aria-label="回放文件导出与导入">
@@ -113,7 +112,7 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
             disabled={osc.busyIo()}
             title="导入 .fs01replay 文件（独立回放隔离，不污染实时仿真）"
             onClick={() => {
-              if (isTauriDesktop()) {
+              if (s.capabilities().nativeFileDialog) {
                 void osc.openReplayFromNativeDialog().catch((err) => {
                   s.showToast(`导入回放失败：${err instanceof Error ? err.message : String(err)}`);
                 });

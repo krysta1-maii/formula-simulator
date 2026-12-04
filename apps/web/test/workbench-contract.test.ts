@@ -94,6 +94,7 @@ const EXPECTED_STORE_KEY_KINDS: Readonly<Record<string, ValueKind>> = {
   cameraMode: 'function',
   cameraPreset: 'function',
   cameraProjection: 'function',
+  capabilities: 'function',
   captureSnapshot: 'function',
   carpetPlotOpen: 'function',
   closeReplay: 'function',
@@ -456,6 +457,22 @@ describe('W0-3 / B-0 Store & Window Global Contract Guard', () => {
     expect(kindMap(actualRecord)).toEqual(EXPECTED_STORE_KEY_KINDS);
 
     // Verify synchronous state accessors & getter helpers return valid initial shapes.
+    expect(store.capabilities()).toEqual({
+      nativeFileDialog: false,
+      oscPopout: false,
+      nativeSweep: false,
+    });
+    const customCapsStore = createWorkbenchStore({
+      storage: new MemoryStorage(),
+      autoStart: false,
+      capabilities: { nativeFileDialog: true, oscPopout: true },
+    });
+    disposables.push(() => customCapsStore.dispose());
+    expect(customCapsStore.capabilities()).toEqual({
+      nativeFileDialog: true,
+      oscPopout: true,
+      nativeSweep: false,
+    });
     expect(sortedKeys(store.defaults)).toEqual(['condition', 'input', 'setup', 'spec', 'view']);
     expect(store.playbackRates).toEqual([0.05, 0.1, 0.25, 0.5, 1, 2]);
     expect(typeof store.isFrozen()).toBe('boolean');

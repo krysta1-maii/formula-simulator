@@ -1,10 +1,18 @@
 import { onCleanup, onMount } from 'solid-js';
-import { OscilloscopeView, type OscilloscopeViewIds } from './OscilloscopeView';
-import { createDetachedOscilloscopeController } from '../../platform/desktop/detached-osc-controller';
 import type { OscilloscopePalette } from '@fs01/oscilloscope';
+import type { OscilloscopeViewModel } from '../../domain/replay/oscilloscope-view-model';
+import { OscilloscopeView, type OscilloscopeViewIds } from './OscilloscopeView';
+
+export interface DetachedOscilloscopeHost {
+  readonly viewModel: OscilloscopeViewModel;
+  connect(): Promise<unknown> | void;
+  dispose(): void;
+  redock(): Promise<unknown> | void;
+}
 
 export interface DetachedOscilloscopeAppProps {
   readonly palette: OscilloscopePalette;
+  readonly createController: () => DetachedOscilloscopeHost;
 }
 
 const DETACHED_OSC_IDS: OscilloscopeViewIds = {
@@ -32,7 +40,7 @@ const DETACHED_OSC_IDS: OscilloscopeViewIds = {
  * for full D-4 Option A feature parity with the main workbench dock.
  */
 export function DetachedOscilloscopeApp(props: DetachedOscilloscopeAppProps) {
-  const controller = createDetachedOscilloscopeController();
+  const controller = props.createController();
 
   onMount(() => {
     void controller.connect();

@@ -10,8 +10,14 @@ import { HealthBar } from './ui/components/HealthBar';
 import { SelfTestModal } from './ui/components/SelfTestModal';
 import { OscilloscopeDock } from './ui/components/OscilloscopeDock';
 import { SweepModal } from './ui/components/SweepModal';
-import { DetachedOscilloscopeApp } from './ui/components/DetachedOscilloscopeApp';
-import { isDetachedOscilloscopeWindow } from './platform/desktop';
+import {
+  DetachedOscilloscopeApp,
+  type DetachedOscilloscopeHost,
+} from './ui/components/DetachedOscilloscopeApp';
+import {
+  createDetachedOscilloscopeController,
+  isDetachedOscilloscopeWindow,
+} from './platform/desktop';
 
 const NUMBER_CAMERA_PRESETS: readonly CameraPresetName[] = [
   'threeQuarter',
@@ -32,12 +38,18 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export interface AppProps {
   store?: WorkbenchStore;
   palette?: OscilloscopePalette;
+  createDetachedController?: () => DetachedOscilloscopeHost;
 }
 
 export default function App(props: AppProps = {}) {
   const palette = props.palette ?? OSCILLOSCOPE_PALETTE;
   if (!props.store && isDetachedOscilloscopeWindow()) {
-    return <DetachedOscilloscopeApp palette={palette} />;
+    return (
+      <DetachedOscilloscopeApp
+        palette={palette}
+        createController={props.createDetachedController ?? createDetachedOscilloscopeController}
+      />
+    );
   }
   const store = props.store ?? getWorkbenchStore();
 

@@ -50,6 +50,12 @@ export type {
   WorkbenchTelemetrySignals,
 };
 
+export interface WorkbenchCapabilities {
+  readonly nativeFileDialog: boolean;
+  readonly oscPopout: boolean;
+  readonly nativeSweep: boolean;
+}
+
 export interface TempPresetState {
   readonly kind: ExcitationKind;
   readonly label: string;
@@ -76,6 +82,7 @@ export interface WorkbenchStore extends LayoutStore {
   readonly defaults: Readonly<RigConfigV3>;
   readonly playbackRates: readonly PlaybackRate[];
   // Backend metadata
+  readonly capabilities: Accessor<WorkbenchCapabilities>;
   readonly revisions: Accessor<RevisionToken>;
   readonly physicsConfigHash: Accessor<string>;
   readonly experimentConfigHash: Accessor<string>;

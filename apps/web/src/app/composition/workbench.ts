@@ -46,7 +46,12 @@ import { createTelemetryStore } from '../../ui/stores/telemetry-store';
 import { bindViewportInteractions } from '../../ui/stores/viewport-input';
 import { detectSoftwareGpuFallback } from '../../ui/stores/webgpu-probe';
 import { OSCILLOSCOPE_PALETTE, type OscilloscopePalette } from '@fs01/oscilloscope';
-import type { BootMilestones, TempPresetState, WorkbenchStore } from '../../ui/stores/workbench-types';
+import type {
+  BootMilestones,
+  TempPresetState,
+  WorkbenchCapabilities,
+  WorkbenchStore,
+} from '../../ui/stores/workbench-types';
 
 export type {
   BootMilestones,
@@ -57,6 +62,7 @@ export type {
   LeftPanelTab,
   TelemetryTimingSummary,
   TempPresetState,
+  WorkbenchCapabilities,
   WorkbenchStore,
   WorkbenchTelemetrySignals,
 } from '../../ui/stores/workbench-types';
@@ -89,10 +95,17 @@ export interface WorkbenchStoreOptions {
   readonly sweepOptions?: SweepControllerOptions;
   readonly maneuverSetupPresets?: Readonly<Partial<Record<ExcitationKind, Readonly<Partial<SetupV3>>>>>;
   readonly posterPalette?: PosterPalette;
+  readonly capabilities?: Partial<WorkbenchCapabilities>;
 }
 
 export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): WorkbenchStore {
   const posterPalette = options.posterPalette ?? createPosterPalette(OSCILLOSCOPE_PALETTE);
+  const desktop = isTauriDesktop();
+  const [capabilities] = createSignal<WorkbenchCapabilities>({
+    nativeFileDialog: options.capabilities?.nativeFileDialog ?? desktop,
+    oscPopout: options.capabilities?.oscPopout ?? desktop,
+    nativeSweep: options.capabilities?.nativeSweep ?? desktop,
+  });
   const persisted = loadPersistedRigConfig(options.storage);
   const initialConfig = persisted.config;
 
@@ -1282,6 +1295,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
     defaults: RIG_DEFAULTS,
     playbackRates: PLAYBACK_RATES,
     // Backend metadata
+    capabilities,
     revisions, physicsConfigHash, experimentConfigHash, staticFeatures,
     shellReady, appReady, bootError, activeBackend, transportMode,
     // Playback & replay

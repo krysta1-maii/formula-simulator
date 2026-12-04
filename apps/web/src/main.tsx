@@ -3,7 +3,10 @@ import { OSCILLOSCOPE_PALETTE } from '@fs01/oscilloscope';
 import './ui/styles/index.css';
 import App from './App';
 import { DetachedOscilloscopeApp } from './ui/components/DetachedOscilloscopeApp';
-import { isDetachedOscilloscopeWindow } from './platform/desktop';
+import {
+  createDetachedOscilloscopeController,
+  isDetachedOscilloscopeWindow,
+} from './platform/desktop';
 import { scheduleDeferredServiceWorkerRegistration } from './platform/pwa';
 import { getWorkbenchStore } from './app/composition/workbench';
 
@@ -13,7 +16,15 @@ if (isDetachedOscilloscopeWindow()) {
   // Lightweight detached oscilloscope mount: skip getWorkbenchStore() so secondary
   // window never allocates duplicate OscilloscopeSeries(6000) buffers or SweepController.
   if (root) {
-    render(() => <DetachedOscilloscopeApp palette={OSCILLOSCOPE_PALETTE} />, root);
+    render(
+      () => (
+        <DetachedOscilloscopeApp
+          palette={OSCILLOSCOPE_PALETTE}
+          createController={createDetachedOscilloscopeController}
+        />
+      ),
+      root,
+    );
   }
 } else {
   const store = getWorkbenchStore();

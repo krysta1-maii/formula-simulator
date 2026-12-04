@@ -9,7 +9,6 @@ import {
   stepPlaybackRate,
 } from '../../domain/rules';
 import { formatLoad } from './format';
-import { isTauriDesktop } from '../../platform/desktop';
 
 export interface TopBarProps {
   store: WorkbenchStore;
@@ -261,7 +260,7 @@ export function TopBar(props: TopBarProps) {
             </Show>
           </button>
 
-          <Show when={isTauriDesktop()}>
+          <Show when={s.capabilities().nativeFileDialog}>
             <button
               type="button"
               id="btnTopOpenSetup"

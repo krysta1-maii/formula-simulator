@@ -23,13 +23,8 @@ interface IgnoreEntry {
   readonly phase: string;
 }
 
-/** `docs/plan/ui-redesign-plan.md` §1.3 剩余违规（P2-1/P2-5/P2-6/P2-7 清零 6 处后）：值导入 10 处 / 7 文件，含 `import type` 共 11 处 / 7 文件。 */
+/** `docs/plan/ui-redesign-plan.md` §1.3 剩余违规（P2-1/P2-2/P2-5/P2-6/P2-7 清零 10 处后）：值导入 6 处 / 3 文件，含 `import type` 共 7 处 / 3 文件（仅余 P2-3/P2-4）。 */
 const LAYER_BOUNDARY_IGNORE: readonly IgnoreEntry[] = [
-  // P2-2 组件去平台化（isTauriDesktop() → store.capabilities()）
-  { file: 'apps/web/src/ui/components/TopBar.tsx', line: 12, from: 'ui', to: 'platform', kind: 'value', phase: 'P2-2' },
-  { file: 'apps/web/src/ui/components/LeftPanel.tsx', line: 18, from: 'ui', to: 'platform', kind: 'value', phase: 'P2-2' },
-  { file: 'apps/web/src/ui/components/OscilloscopeDock.tsx', line: 3, from: 'ui', to: 'platform', kind: 'value', phase: 'P2-2' },
-  { file: 'apps/web/src/ui/components/DetachedOscilloscopeApp.tsx', line: 3, from: 'ui', to: 'platform', kind: 'value', phase: 'P2-2' },
   // P2-3 domain 去 runtime（默认实现移到组合根注入）
   { file: 'apps/web/src/domain/sweep/controller.ts', line: 33, from: 'domain', to: 'runtime', kind: 'value', phase: 'P2-3' },
   { file: 'apps/web/src/domain/sweep/controller.ts', line: 34, from: 'domain', to: 'runtime', kind: 'value', phase: 'P2-3' },
@@ -128,7 +123,7 @@ describe('P0-1 依赖方向门禁', () => {
 describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
   const scan = scanLayerImports();
 
-  it('11 处剩余违规与白名单逐条一致（值 10 / type 1 / 7 文件，P2-1/P2-5/P2-6/P2-7 已清零 6 处）', () => {
+  it('7 处剩余违规与白名单逐条一致（值 6 / type 1 / 3 文件，仅余 P2-3/P2-4）', () => {
     const discovered = scan.violations
       .map((violation) => ({ ...toEntry(violation), phase: 'P2-?' }))
       .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
@@ -137,9 +132,9 @@ describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
     expect(discovered.map(({ phase: _phase, ...rest }) => rest)).toEqual(
       expected.map(({ phase: _phase, ...rest }) => rest),
     );
-    expect(scan.violations).toHaveLength(11);
-    expect(scan.violations.filter((violation) => violation.kind === 'value')).toHaveLength(10);
+    expect(scan.violations).toHaveLength(7);
+    expect(scan.violations.filter((violation) => violation.kind === 'value')).toHaveLength(6);
     expect(scan.violations.filter((violation) => violation.kind === 'type')).toHaveLength(1);
-    expect(new Set(scan.violations.map((violation) => violation.file)).size).toBe(7);
+    expect(new Set(scan.violations.map((violation) => violation.file)).size).toBe(3);
   });
 });

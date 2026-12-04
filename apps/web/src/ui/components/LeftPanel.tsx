@@ -15,7 +15,6 @@ import {
   resolveTargetLatGInputPatch,
   resolveVenueSwitchPatch,
 } from '../../domain/rules';
-import { isTauriDesktop } from '../../platform/desktop';
 import { BoundParamSlider } from './BoundParamSlider';
 import { VIEW_TOGGLE_SECTIONS } from './param-metadata';
 
@@ -634,7 +633,7 @@ export function LeftPanel(props: LeftPanelProps) {
           id="btnImportJson"
           class="btn btn-accent"
           onClick={() => {
-            if (isTauriDesktop()) {
+            if (s.capabilities().nativeFileDialog) {
               void s.importSetupJsonFromNativeDialog().catch((err) => {
                 s.showToast(`导入失败：${err instanceof Error ? err.message : String(err)}`);
               });
