@@ -6,6 +6,14 @@ import {
   computeTotalNormalLoad,
   summarizeBalanceVerdict,
 } from '../../domain/rules';
+import {
+  LAYOUT_PANEL_WIDTH_DEFAULT,
+  LAYOUT_PANEL_WIDTH_RANGE,
+} from '../../domain/persistence/storage';
+import {
+  computeResizedPanelWidth,
+  createAxisResizeDrag,
+} from '../hooks/resize-drag';
 import { KinematicsChart } from './KinematicsChart';
 import { clamp, formatInt, formatLoad, formatSigned, formatSignedLoad, tireStatusText } from './format';
 
@@ -18,6 +26,14 @@ const CORNER_NAMES = ['FL', 'FR', 'RL', 'RR'] as const;
 export function RightPanel(props: RightPanelProps) {
   const s = props.store;
   const t = s.telemetry;
+
+  const resizeDrag = createAxisResizeDrag({
+    axis: 'x',
+    getStartValue: () => s.rightPanelWidth(),
+    computeValue: (startWidth, startX, currentX) =>
+      computeResizedPanelWidth(startWidth, startX, currentX, 'right-panel'),
+    onUpdate: (nextWidth) => s.setRightPanelWidth(nextWidth),
+  });
 
   const isOpen = () =>
     s.isMobileLayout()
@@ -495,6 +511,35 @@ export function RightPanel(props: RightPanelProps) {
           </div>
         </div>
       </div>
+      <div
+        class={
+          resizeDrag.dragging()
+            ? 'panel-resize-handle panel-resize-handle-left is-dragging'
+            : 'panel-resize-handle panel-resize-handle-left'
+        }
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整右侧遥测面板宽度"
+        aria-valuemin={LAYOUT_PANEL_WIDTH_RANGE[0]}
+        aria-valuemax={LAYOUT_PANEL_WIDTH_RANGE[1]}
+        aria-valuenow={s.rightPanelWidth()}
+        data-resize-handle="right-panel"
+        tabIndex={0}
+        onPointerDown={resizeDrag.onPointerDown}
+        onDblClick={() => s.setRightPanelWidth(LAYOUT_PANEL_WIDTH_DEFAULT)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            s.setRightPanelWidth(s.rightPanelWidth() + 16);
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            s.setRightPanelWidth(s.rightPanelWidth() - 16);
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            s.setRightPanelWidth(LAYOUT_PANEL_WIDTH_DEFAULT);
+          }
+        }}
+      />
     </aside>
   );
 }

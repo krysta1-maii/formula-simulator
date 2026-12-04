@@ -892,6 +892,9 @@ if (root) {
     };
   } else {
     const mock = createMockWorkbenchStore();
+    window.addEventListener('resize', () => {
+      mock.store.updateViewportWidth(window.innerWidth);
+    });
     render(() => <App store={mock.store} palette={OSCILLOSCOPE_PALETTE} />, root);
     window.__FS01_UI_HARNESS__ = {
       ready: true,

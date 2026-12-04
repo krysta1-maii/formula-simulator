@@ -177,7 +177,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
   );
 
   // Extracted sub-stores: responsive layout & zero-allocation 60 Hz telemetry.
-  const layout = createLayoutStore();
+  const layout = createLayoutStore(undefined, options.storage);
   const telemetryStore = createTelemetryStore({
     initialRideHeightFrontMm: initialConfig.setup.rideHeightF,
     initialRideHeightRearMm: initialConfig.setup.rideHeightR,

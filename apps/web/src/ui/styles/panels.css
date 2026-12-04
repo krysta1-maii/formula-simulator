@@ -4,7 +4,7 @@
   top: calc(var(--topbar-h) + 8px);
   bottom: calc(var(--healthbar-h) + 8px);
   z-index: var(--z-panel);
-  width: 332px;
+  width: var(--left-panel-w, 300px);
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line-subtle);
@@ -17,11 +17,58 @@
 
 .panel-left {
   left: 10px;
+  width: var(--left-panel-w, 300px);
 }
 
 .panel-right {
   right: 10px;
-  width: 348px;
+  width: var(--right-panel-w, 300px);
+}
+
+.panel-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+
+.panel-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: transparent;
+  transition: background 0.14s ease;
+}
+
+.panel-resize-handle-right {
+  right: 0;
+}
+
+.panel-resize-handle-right::after {
+  right: 0;
+}
+
+.panel-resize-handle-left {
+  left: 0;
+}
+
+.panel-resize-handle-left::after {
+  left: 0;
+}
+
+.panel-resize-handle:hover::after,
+.panel-resize-handle.is-dragging::after {
+  background: var(--accent-line);
+}
+
+.panel-resize-handle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 .panel:not(.is-open) {
@@ -142,6 +189,7 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  contain: layout paint;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
   padding: var(--sp-1) var(--sp-3) var(--sp-3);

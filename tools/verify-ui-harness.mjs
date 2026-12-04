@@ -234,7 +234,7 @@ async function main(chromePath) {
     workbenchProbe.missingShell.length === 0
       && workbenchProbe.badParity.length === 0
       && workbenchProbe.parityCount === 13
-      && workbenchProbe.storeKeyCount === 105,
+      && workbenchProbe.storeKeyCount === 109,
     workbenchProbe,
   );
   check(

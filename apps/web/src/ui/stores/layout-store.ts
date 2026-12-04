@@ -1,5 +1,11 @@
 import { createSignal } from 'solid-js';
 import {
+  clampPanelWidth,
+  loadLayoutPreferences,
+  saveLayoutPreferences,
+  type StorageLike,
+} from '../../domain/persistence/storage';
+import {
   EXCLUSIVE_PANEL_MAX_WIDTH,
   MOBILE_DRAWER_MAX_WIDTH,
   isExclusivePanelWidth,
@@ -12,17 +18,46 @@ export { EXCLUSIVE_PANEL_MAX_WIDTH, MOBILE_DRAWER_MAX_WIDTH };
 
 export function createLayoutStore(
   initialWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1440,
+  storage?: StorageLike | null,
 ) {
+  const initialPreferences = loadLayoutPreferences(storage).preferences;
+
   // Responsive layout signals (<=1360px mutually exclusive panels & <=980px mobile drawer).
   const [viewportWidth, setViewportWidth] = createSignal(initialWidth);
   const [activeLeftTab, setActiveLeftTab] = createSignal<LeftPanelTab>('setup');
   const [leftPanelOpen, setLeftPanelOpenRaw] = createSignal(initialWidth > MOBILE_DRAWER_MAX_WIDTH);
   const [rightPanelOpen, setRightPanelOpenRaw] = createSignal(initialWidth > EXCLUSIVE_PANEL_MAX_WIDTH);
+  const [leftPanelWidth, setLeftPanelWidthRaw] = createSignal<number>(initialPreferences.leftPanelWidth);
+  const [rightPanelWidth, setRightPanelWidthRaw] = createSignal<number>(initialPreferences.rightPanelWidth);
   const [mobileDrawerOpen, setMobileDrawerOpen] = createSignal(false);
   const [mobileDrawerSide, setMobileDrawerSide] = createSignal<'left' | 'right'>('left');
 
   const isMobileLayout = () => isMobileDrawerWidth(viewportWidth());
   const isExclusivePanelLayout = () => isExclusivePanelWidth(viewportWidth());
+
+  function persistCurrentLayout(nextLeft = leftPanelWidth(), nextRight = rightPanelWidth()): void {
+    saveLayoutPreferences(
+      {
+        leftPanelWidth: nextLeft,
+        rightPanelWidth: nextRight,
+      },
+      storage,
+    );
+  }
+
+  function setLeftPanelWidth(width: number): void {
+    const clamped = clampPanelWidth(width);
+    if (clamped === leftPanelWidth()) return;
+    setLeftPanelWidthRaw(clamped);
+    persistCurrentLayout(clamped, rightPanelWidth());
+  }
+
+  function setRightPanelWidth(width: number): void {
+    const clamped = clampPanelWidth(width);
+    if (clamped === rightPanelWidth()) return;
+    setRightPanelWidthRaw(clamped);
+    persistCurrentLayout(leftPanelWidth(), clamped);
+  }
 
   function updateViewportWidth(width: number): void {
     setViewportWidth(width);
@@ -100,6 +135,10 @@ export function createLayoutStore(
     rightPanelOpen,
     setRightPanelOpen,
     toggleRightPanel,
+    leftPanelWidth,
+    setLeftPanelWidth,
+    rightPanelWidth,
+    setRightPanelWidth,
     mobileDrawerOpen,
     setMobileDrawerOpen,
     mobileDrawerSide,

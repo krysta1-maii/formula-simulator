@@ -15,6 +15,14 @@ import {
   resolveTargetLatGInputPatch,
   resolveVenueSwitchPatch,
 } from '../../domain/rules';
+import {
+  LAYOUT_PANEL_WIDTH_DEFAULT,
+  LAYOUT_PANEL_WIDTH_RANGE,
+} from '../../domain/persistence/storage';
+import {
+  computeResizedPanelWidth,
+  createAxisResizeDrag,
+} from '../hooks/resize-drag';
 import { BoundParamSlider } from './BoundParamSlider';
 import { VIEW_TOGGLE_SECTIONS } from './param-metadata';
 
@@ -127,6 +135,14 @@ type ChipDataAttr =
 export function LeftPanel(props: LeftPanelProps) {
   const s = props.store;
   let fileInputRef: HTMLInputElement | undefined;
+
+  const resizeDrag = createAxisResizeDrag({
+    axis: 'x',
+    getStartValue: () => s.leftPanelWidth(),
+    computeValue: (startWidth, startX, currentX) =>
+      computeResizedPanelWidth(startWidth, startX, currentX, 'left-panel'),
+    onUpdate: (nextWidth) => s.setLeftPanelWidth(nextWidth),
+  });
 
   const isOpen = () =>
     s.isMobileLayout()
@@ -653,6 +669,35 @@ export function LeftPanel(props: LeftPanelProps) {
           onChange={(e) => void handleImportFile(e)}
         />
       </div>
+      <div
+        class={
+          resizeDrag.dragging()
+            ? 'panel-resize-handle panel-resize-handle-right is-dragging'
+            : 'panel-resize-handle panel-resize-handle-right'
+        }
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整左侧配置面板宽度"
+        aria-valuemin={LAYOUT_PANEL_WIDTH_RANGE[0]}
+        aria-valuemax={LAYOUT_PANEL_WIDTH_RANGE[1]}
+        aria-valuenow={s.leftPanelWidth()}
+        data-resize-handle="left-panel"
+        tabIndex={0}
+        onPointerDown={resizeDrag.onPointerDown}
+        onDblClick={() => s.setLeftPanelWidth(LAYOUT_PANEL_WIDTH_DEFAULT)}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            s.setLeftPanelWidth(s.leftPanelWidth() + 16);
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            s.setLeftPanelWidth(s.leftPanelWidth() - 16);
+          } else if (e.key === 'Home') {
+            e.preventDefault();
+            s.setLeftPanelWidth(LAYOUT_PANEL_WIDTH_DEFAULT);
+          }
+        }}
+      />
     </aside>
   );
 }

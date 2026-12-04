@@ -902,3 +902,206 @@ export function importSetupSheetJson(jsonText: string): ImportSetupSheetResult {
   const condition = sanitizeCondition(root, { legacyCoerce: true, isFlatV1: true }, warnings);
   return { spec, setup, condition, warnings };
 }
+
+/* ==================== INDEPENDENT UI LAYOUT PERSISTENCE (P3) ==================== */
+
+export const FS01_LAYOUT_STORAGE_KEY = 'fs01.ui.layout.v1' as const;
+export const LAYOUT_SCHEMA_VERSION = 1 as const;
+export const LAYOUT_PANEL_WIDTH_DEFAULT = 300 as const;
+export const LAYOUT_PANEL_WIDTH_RANGE: readonly [number, number] = Object.freeze([260, 420] as const);
+
+export interface LayoutPreferences {
+  readonly leftPanelWidth: number;
+  readonly rightPanelWidth: number;
+}
+
+export interface LayoutPreferencesEnvelopeV1 {
+  readonly schemaVersion: typeof LAYOUT_SCHEMA_VERSION;
+  readonly leftPanelWidth: number;
+  readonly rightPanelWidth: number;
+}
+
+export interface MigrateLayoutPreferencesResult {
+  readonly preferences: LayoutPreferences;
+  readonly valid: boolean;
+  readonly migrated: boolean;
+  readonly reason: string | null;
+}
+
+export interface LoadLayoutPreferencesResult {
+  readonly preferences: LayoutPreferences;
+  readonly source: 'v1' | 'migrated' | 'default';
+  readonly migrated: boolean;
+  readonly fallbackReason: string | null;
+}
+
+export function createDefaultLayoutPreferences(): LayoutPreferences {
+  return {
+    leftPanelWidth: LAYOUT_PANEL_WIDTH_DEFAULT,
+    rightPanelWidth: LAYOUT_PANEL_WIDTH_DEFAULT,
+  };
+}
+
+export function clampPanelWidth(value: number): number {
+  if (!Number.isFinite(value)) return LAYOUT_PANEL_WIDTH_DEFAULT;
+  return Math.round(clamp(value, LAYOUT_PANEL_WIDTH_RANGE[0], LAYOUT_PANEL_WIDTH_RANGE[1]));
+}
+
+function sanitizeLayoutWidth(raw: unknown, legacyCoerce: boolean): number {
+  const parsed = coerceNumber(raw, legacyCoerce);
+  if (parsed === null) return LAYOUT_PANEL_WIDTH_DEFAULT;
+  return clampPanelWidth(parsed);
+}
+
+/**
+ * Pure migration & validation for the independent UI layout persistence group.
+ * Supports current v1 envelopes and legacy unversioned / v0 flat records;
+ * rejects unknown future schema versions or non-object payloads by falling back to defaults.
+ */
+export function migrateLayoutPreferences(raw: unknown): MigrateLayoutPreferencesResult {
+  const defaults = createDefaultLayoutPreferences();
+  if (!isPlainRecord(raw)) {
+    return {
+      preferences: defaults,
+      valid: false,
+      migrated: false,
+      reason: 'Layout preferences payload must be a plain object',
+    };
+  }
+  if (hasForbiddenKeys(raw)) {
+    return {
+      preferences: defaults,
+      valid: false,
+      migrated: false,
+      reason: 'Rejected prototype-polluting key in layout preferences',
+    };
+  }
+
+  const version = raw.schemaVersion;
+  if (version === LAYOUT_SCHEMA_VERSION) {
+    return {
+      preferences: {
+        leftPanelWidth: sanitizeLayoutWidth(raw.leftPanelWidth, false),
+        rightPanelWidth: sanitizeLayoutWidth(raw.rightPanelWidth, false),
+      },
+      valid: true,
+      migrated: false,
+      reason: null,
+    };
+  }
+
+  if (version === undefined || version === 0) {
+    const rawLeft = raw.leftPanelWidth !== undefined ? raw.leftPanelWidth : raw.leftWidth;
+    const rawRight = raw.rightPanelWidth !== undefined ? raw.rightPanelWidth : raw.rightWidth;
+    if (rawLeft === undefined && rawRight === undefined) {
+      return {
+        preferences: defaults,
+        valid: false,
+        migrated: false,
+        reason: 'Legacy layout preferences missing recognized panel width fields',
+      };
+    }
+    return {
+      preferences: {
+        leftPanelWidth: sanitizeLayoutWidth(rawLeft, true),
+        rightPanelWidth: sanitizeLayoutWidth(rawRight, true),
+      },
+      valid: true,
+      migrated: true,
+      reason: null,
+    };
+  }
+
+  return {
+    preferences: defaults,
+    valid: false,
+    migrated: false,
+    reason: `Unsupported layout schemaVersion: ${String(version)}`,
+  };
+}
+
+export function serializeLayoutPreferencesV1(preferences: LayoutPreferences): string {
+  const envelope: LayoutPreferencesEnvelopeV1 = {
+    schemaVersion: LAYOUT_SCHEMA_VERSION,
+    leftPanelWidth: clampPanelWidth(preferences.leftPanelWidth),
+    rightPanelWidth: clampPanelWidth(preferences.rightPanelWidth),
+  };
+  return JSON.stringify(envelope);
+}
+
+export function saveLayoutPreferences(
+  preferences: LayoutPreferences,
+  storageArg?: StorageLike | null,
+): boolean {
+  const storage = storageArg === undefined ? getDefaultStorage() : storageArg;
+  if (!storage) return false;
+  return writeAndVerify(storage, FS01_LAYOUT_STORAGE_KEY, serializeLayoutPreferencesV1(preferences));
+}
+
+export function loadLayoutPreferences(storageArg?: StorageLike | null): LoadLayoutPreferencesResult {
+  const defaults = createDefaultLayoutPreferences();
+  const storage = storageArg === undefined ? getDefaultStorage() : storageArg;
+  if (!storage) {
+    return {
+      preferences: defaults,
+      source: 'default',
+      migrated: false,
+      fallbackReason: 'Storage unavailable',
+    };
+  }
+
+  const read = safeGetItem(storage, FS01_LAYOUT_STORAGE_KEY);
+  if (!read.ok) {
+    return {
+      preferences: defaults,
+      source: 'default',
+      migrated: false,
+      fallbackReason: read.error,
+    };
+  }
+  if (read.value === null) {
+    return {
+      preferences: defaults,
+      source: 'default',
+      migrated: false,
+      fallbackReason: null,
+    };
+  }
+
+  const parsed = parseJsonSafe(read.value);
+  if (!parsed.ok) {
+    return {
+      preferences: defaults,
+      source: 'default',
+      migrated: false,
+      fallbackReason: parsed.error,
+    };
+  }
+
+  const migrated = migrateLayoutPreferences(parsed.value);
+  if (!migrated.valid) {
+    return {
+      preferences: defaults,
+      source: 'default',
+      migrated: false,
+      fallbackReason: migrated.reason,
+    };
+  }
+
+  if (migrated.migrated) {
+    saveLayoutPreferences(migrated.preferences, storage);
+    return {
+      preferences: migrated.preferences,
+      source: 'migrated',
+      migrated: true,
+      fallbackReason: null,
+    };
+  }
+
+  return {
+    preferences: migrated.preferences,
+    source: 'v1',
+    migrated: false,
+    fallbackReason: null,
+  };
+}

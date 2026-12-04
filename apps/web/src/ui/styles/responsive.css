@@ -7,10 +7,10 @@
     display: none;
   }
   .panel-left {
-    width: 324px;
+    width: min(var(--left-panel-w, 300px), 360px);
   }
   .panel-right {
-    width: 336px;
+    width: min(var(--right-panel-w, 300px), 360px);
   }
   :root {
     --osc-dock-h: 266px;
@@ -43,7 +43,9 @@
   .tr-clock {
     display: none;
   }
-  .panel {
+  .panel,
+  .panel-left,
+  .panel-right {
     top: calc(var(--topbar-h) + 6px);
     bottom: calc(var(--healthbar-h) + 52px);
     width: min(352px, calc(100vw - 20px));
@@ -53,6 +55,9 @@
   }
   .panel-right {
     right: 10px;
+  }
+  .panel-resize-handle {
+    display: none;
   }
   .selftest-columns {
     grid-template-columns: 1fr;

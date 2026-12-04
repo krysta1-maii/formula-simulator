@@ -143,6 +143,10 @@ export default function App(props: AppProps = {}) {
     <div
       class={store.oscilloscopeOpen() ? 'workbench-root has-osc-dock' : 'workbench-root'}
       data-layout={store.isMobileLayout() ? 'mobile' : store.isExclusivePanelLayout() ? 'exclusive' : 'desktop'}
+      style={{
+        '--left-panel-w': `${store.leftPanelWidth()}px`,
+        '--right-panel-w': `${store.rightPanelWidth()}px`,
+      }}
     >
       <ViewportOverlay store={store} />
       <TopBar store={store} />
