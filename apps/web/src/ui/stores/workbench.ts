@@ -21,7 +21,7 @@ import {
   persistRigLayers, type MigrationIssue, type PersistenceGroup,
   type StorageLike,
 } from '../../domain/persistence/storage';
-import { exportEngineeringPoster, type PosterExportResult } from '../../domain/export/poster';
+import { exportEngineeringPoster, type PosterExportResult, type PosterPalette } from '../../domain/export/poster';
 import {
   createReplayOscilloscopeController, type ReplayOscilloscopeController,
 } from '../../domain/replay/controller';
@@ -45,6 +45,25 @@ import { createLayoutStore } from './layout-store';
 import { createTelemetryStore } from './telemetry-store';
 import { bindViewportInteractions } from './viewport-input';
 import { detectSoftwareGpuFallback } from './webgpu-probe';
+import { OSCILLOSCOPE_PALETTE, type OscilloscopePalette } from '@fs01/oscilloscope';
+
+export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_PALETTE): PosterPalette {
+  return Object.freeze({
+    backdropTop: palette.surface.backdropTop,
+    backdropMid: palette.surface.backdropMid,
+    backdropBottom: palette.surface.backdropBottom,
+    vignetteInner: palette.surface.vignetteInner,
+    vignetteOuter: palette.surface.vignetteOuter,
+    titleText: palette.text.primary,
+    accent: palette.semantic.accentStrong,
+    subtitleText: palette.text.muted,
+    cardBg: palette.surface.cardBg,
+    cardBorder: palette.surface.cardBorder,
+    bodyText: palette.text.body,
+    loadsText: palette.text.secondary,
+    footerText: palette.text.subtle,
+  });
+}
 
 export type { LeftPanelTab } from './layout-store';
 export type {
@@ -80,9 +99,11 @@ export interface WorkbenchStoreOptions {
   readonly autoStart?: boolean;
   readonly sweepOptions?: SweepControllerOptions;
   readonly maneuverSetupPresets?: Readonly<Partial<Record<ExcitationKind, Readonly<Partial<SetupV3>>>>>;
+  readonly posterPalette?: PosterPalette;
 }
 
 export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
+  const posterPalette = options.posterPalette ?? createPosterPalette(OSCILLOSCOPE_PALETTE);
   const persisted = loadPersistedRigConfig(options.storage);
   const initialConfig = persisted.config;
 
@@ -1218,6 +1239,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}) {
           accelLongG: t.accelLongG(),
           accelLatG: t.accelLatG(),
         },
+        palette: posterPalette,
         triggerDownload,
       });
       if (triggerDownload && result.saved === false) {

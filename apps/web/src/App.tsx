@@ -1,5 +1,6 @@
 import { Show, onCleanup, onMount } from 'solid-js';
 import type { CameraPresetName } from '@fs01/renderer';
+import { OSCILLOSCOPE_PALETTE, type OscilloscopePalette } from '@fs01/oscilloscope';
 import { getWorkbenchStore, type WorkbenchStore } from './ui/stores/workbench';
 import { ViewportOverlay } from './ui/components/ViewportOverlay';
 import { TopBar } from './ui/components/TopBar';
@@ -30,11 +31,13 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 export interface AppProps {
   store?: WorkbenchStore;
+  palette?: OscilloscopePalette;
 }
 
 export default function App(props: AppProps = {}) {
+  const palette = props.palette ?? OSCILLOSCOPE_PALETTE;
   if (!props.store && isDetachedOscilloscopeWindow()) {
-    return <DetachedOscilloscopeApp />;
+    return <DetachedOscilloscopeApp palette={palette} />;
   }
   const store = props.store ?? getWorkbenchStore();
 
@@ -133,7 +136,7 @@ export default function App(props: AppProps = {}) {
       <TopBar store={store} />
       <LeftPanel store={store} />
       <RightPanel store={store} />
-      <OscilloscopeDock store={store} />
+      <OscilloscopeDock store={store} palette={palette} />
       <HealthBar store={store} />
       <SelfTestModal store={store} />
       <SweepModal store={store} />

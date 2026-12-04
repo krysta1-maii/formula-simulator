@@ -1,12 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { OSCILLOSCOPE_PALETTE } from '@fs01/oscilloscope';
 import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
-import { exportEngineeringPoster } from '../src/domain/export/poster';
+import { exportEngineeringPoster, type PosterPalette } from '../src/domain/export/poster';
+import { createPosterPalette } from '../src/ui/stores/workbench';
 
 interface MockCanvasState {
   width: number;
   height: number;
   fillTextCalls: Array<{ text: string; x: number; y: number; maxWidth?: number }>;
   clipCalls: number;
+  colorStops: Array<{ offset: number; color: string }>;
+  fillStyles: Array<string | object>;
+  strokeStyles: string[];
 }
 
 function installMockCanvas(options: { failToBlob?: boolean; failDrawImage?: boolean } = {}): MockCanvasState[] {
@@ -19,12 +24,29 @@ function installMockCanvas(options: { failToBlob?: boolean; failDrawImage?: bool
         height: 0,
         fillTextCalls: [],
         clipCalls: 0,
+        colorStops: [],
+        fillStyles: [],
+        strokeStyles: [],
       };
       created.push(state);
-      const grad = { addColorStop() {} };
+      const grad = {
+        addColorStop(offset: number, color: string) {
+          state.colorStops.push({ offset, color });
+        },
+      };
+      let currentFillStyle: string | object = '';
+      let currentStrokeStyle = '';
       const ctx = {
-        fillStyle: '',
-        strokeStyle: '',
+        get fillStyle() { return currentFillStyle; },
+        set fillStyle(value: string | object) {
+          currentFillStyle = value;
+          state.fillStyles.push(value);
+        },
+        get strokeStyle() { return currentStrokeStyle; },
+        set strokeStyle(value: string) {
+          currentStrokeStyle = value;
+          state.strokeStyles.push(value);
+        },
         lineWidth: 1,
         font: '',
         textBaseline: 'alphabetic',
@@ -76,6 +98,7 @@ afterEach(() => {
 });
 
 describe('Engineering poster export (R4-F13 & P3)', () => {
+  const defaultPalette: PosterPalette = createPosterPalette(OSCILLOSCOPE_PALETTE);
   const baseTelemetry = {
     simTime: 1.25,
     speedKph: 250,
@@ -100,6 +123,7 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
       config: cfg,
       staticFeatures: null,
       telemetry: baseTelemetry,
+      palette: defaultPalette,
       triggerDownload: false,
     });
 
@@ -111,6 +135,11 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
     expect(canvases).toHaveLength(1);
     expect(canvases[0]!.width).toBe(0);
     expect(canvases[0]!.height).toBe(0);
+
+    // Injected oscilloscope palette colors MUST drive backdrop and callout styling.
+    expect(canvases[0]!.colorStops.map((stop) => stop.color)).toContain(OSCILLOSCOPE_PALETTE.canvasBg);
+    expect(canvases[0]!.fillStyles).toContain(defaultPalette.accent);
+    expect(canvases[0]!.strokeStyles).toContain(defaultPalette.cardBorder);
 
     // Card clipping and maxWidth protection MUST be applied on all text lines.
     expect(canvases[0]!.clipCalls).toBeGreaterThanOrEqual(1);
@@ -136,6 +165,7 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
         config: createDefaultRigConfig(),
         staticFeatures: null,
         telemetry: baseTelemetry,
+        palette: defaultPalette,
         triggerDownload: false,
       }),
     ).rejects.toThrow('Simulated drawImage failure');
@@ -151,6 +181,7 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
         config: createDefaultRigConfig(),
         staticFeatures: null,
         telemetry: baseTelemetry,
+        palette: defaultPalette,
         triggerDownload: false,
       }),
     ).rejects.toThrow('Failed to encode engineering poster PNG');
@@ -181,6 +212,7 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
       config: createDefaultRigConfig(),
       staticFeatures: null,
       telemetry: baseTelemetry,
+      palette: defaultPalette,
       triggerDownload: true,
     });
 
@@ -200,6 +232,7 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
       config: createDefaultRigConfig(),
       staticFeatures: null,
       telemetry: baseTelemetry,
+      palette: defaultPalette,
       triggerDownload: true,
     });
     expect(cancelled.saved).toBe(false);

@@ -3,9 +3,11 @@ import type { WorkbenchStore } from '../stores/workbench';
 import { isTauriDesktop } from '../../platform/desktop';
 import { createDockOscilloscopeViewModel } from '../../domain/replay/controller';
 import { OscilloscopeView, type OscilloscopeViewIds } from './OscilloscopeView';
+import type { OscilloscopePalette } from '@fs01/oscilloscope';
 
 export interface OscilloscopeDockProps {
   store: WorkbenchStore;
+  palette: OscilloscopePalette;
 }
 
 const DOCK_OSC_IDS: OscilloscopeViewIds = {
@@ -69,6 +71,7 @@ function OscilloscopeDockInner(props: OscilloscopeDockProps) {
       variant="dock"
       model={model}
       ids={DOCK_OSC_IDS}
+      palette={props.palette}
       onPopout={isTauriDesktop() ? handlePopout : undefined}
       onClose={() => s.setOscilloscopeOpen(false)}
       toolbarRight={
@@ -157,7 +160,7 @@ export function OscilloscopeDock(props: OscilloscopeDockProps) {
           </section>
         }
       >
-        <OscilloscopeDockInner store={props.store} />
+        <OscilloscopeDockInner store={props.store} palette={props.palette} />
       </Show>
     </Show>
   );

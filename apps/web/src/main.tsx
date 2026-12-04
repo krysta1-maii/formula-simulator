@@ -1,4 +1,5 @@
 import { render } from 'solid-js/web';
+import { OSCILLOSCOPE_PALETTE } from '@fs01/oscilloscope';
 import './ui/styles/index.css';
 import App from './App';
 import { DetachedOscilloscopeApp } from './ui/components/DetachedOscilloscopeApp';
@@ -12,7 +13,7 @@ if (isDetachedOscilloscopeWindow()) {
   // Lightweight detached oscilloscope mount: skip getWorkbenchStore() so secondary
   // window never allocates duplicate OscilloscopeSeries(6000) buffers or SweepController.
   if (root) {
-    render(() => <DetachedOscilloscopeApp />, root);
+    render(() => <DetachedOscilloscopeApp palette={OSCILLOSCOPE_PALETTE} />, root);
   }
 } else {
   const store = getWorkbenchStore();
@@ -27,7 +28,7 @@ if (isDetachedOscilloscopeWindow()) {
   });
 
   if (root) {
-    render(() => <App />, root);
+    render(() => <App palette={OSCILLOSCOPE_PALETTE} />, root);
     store.markShellMounted();
   }
 

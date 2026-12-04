@@ -1,6 +1,11 @@
 import { onCleanup, onMount } from 'solid-js';
 import { OscilloscopeView, type OscilloscopeViewIds } from './OscilloscopeView';
 import { createDetachedOscilloscopeController } from '../../platform/desktop/detached-osc-controller';
+import type { OscilloscopePalette } from '@fs01/oscilloscope';
+
+export interface DetachedOscilloscopeAppProps {
+  readonly palette: OscilloscopePalette;
+}
 
 const DETACHED_OSC_IDS: OscilloscopeViewIds = {
   root: 'detachedOscRoot',
@@ -26,7 +31,7 @@ const DETACHED_OSC_IDS: OscilloscopeViewIds = {
  * renderer lifecycles to `detached-osc-controller.ts`, and shares `OscilloscopeView`
  * for full D-4 Option A feature parity with the main workbench dock.
  */
-export function DetachedOscilloscopeApp() {
+export function DetachedOscilloscopeApp(props: DetachedOscilloscopeAppProps) {
   const controller = createDetachedOscilloscopeController();
 
   onMount(() => {
@@ -41,6 +46,7 @@ export function DetachedOscilloscopeApp() {
       variant="detached"
       model={controller.viewModel}
       ids={DETACHED_OSC_IDS}
+      palette={props.palette}
       onRedock={() => void controller.redock()}
     />
   );

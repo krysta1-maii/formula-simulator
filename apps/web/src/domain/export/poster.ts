@@ -15,6 +15,22 @@ export interface PosterTelemetrySnapshot {
   readonly accelLatG: number;
 }
 
+export interface PosterPalette {
+  readonly backdropTop: string;
+  readonly backdropMid: string;
+  readonly backdropBottom: string;
+  readonly vignetteInner: string;
+  readonly vignetteOuter: string;
+  readonly titleText: string;
+  readonly accent: string;
+  readonly subtitleText: string;
+  readonly cardBg: string;
+  readonly cardBorder: string;
+  readonly bodyText: string;
+  readonly loadsText: string;
+  readonly footerText: string;
+}
+
 export interface PosterExportOptions {
   /** Freshly captured 3D canvas or ImageBitmap from RendererEngine.captureFrame*(). */
   readonly source: CanvasImageSource;
@@ -23,6 +39,8 @@ export interface PosterExportOptions {
   readonly config: RigConfigV3;
   readonly staticFeatures: StaticFeatures | null;
   readonly telemetry: PosterTelemetrySnapshot;
+  /** Injected drawing-surface palette provided by the composition root. */
+  readonly palette: PosterPalette;
   readonly triggerDownload?: boolean;
 }
 
@@ -90,11 +108,13 @@ export async function exportEngineeringPoster(
       throw new Error('2D canvas context is unavailable for poster export');
     }
 
+    const { palette } = options;
+
     // Dark studio backdrop gradient behind the rendered 3D frame.
     const background = ctx.createLinearGradient(0, 0, 0, height);
-    background.addColorStop(0, '#0b111a');
-    background.addColorStop(0.44, '#080d14');
-    background.addColorStop(1, '#04070b');
+    background.addColorStop(0, palette.backdropTop);
+    background.addColorStop(0.44, palette.backdropMid);
+    background.addColorStop(1, palette.backdropBottom);
     ctx.fillStyle = background;
     ctx.fillRect(0, 0, width, height);
 
@@ -109,8 +129,8 @@ export async function exportEngineeringPoster(
       height * 0.45,
       Math.max(width, height) * 0.75,
     );
-    vignette.addColorStop(0, 'rgba(0,0,0,0)');
-    vignette.addColorStop(1, 'rgba(0,0,0,0.34)');
+    vignette.addColorStop(0, palette.vignetteInner);
+    vignette.addColorStop(1, palette.vignetteOuter);
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, width, height);
 
@@ -120,12 +140,12 @@ export async function exportEngineeringPoster(
 
     // Header branding bar.
     ctx.textBaseline = 'alphabetic';
-    ctx.fillStyle = 'rgba(236,241,246,0.95)';
+    ctx.fillStyle = palette.titleText;
     ctx.font = `600 ${Math.round(22 * scale)}px "Helvetica Neue", Arial, sans-serif`;
     ctx.fillText('FS-01  /  DYNAMIC CHASSIS RIG', pad, pad + 26 * scale, maxHeaderW);
-    ctx.fillStyle = 'rgba(255,103,56,0.95)';
+    ctx.fillStyle = palette.accent;
     ctx.fillRect(pad, pad + 37 * scale, 38 * scale, 3 * scale);
-    ctx.fillStyle = 'rgba(151,167,185,0.85)';
+    ctx.fillStyle = palette.subtitleText;
     ctx.font = `500 ${Math.round(11 * scale)}px ui-monospace, monospace`;
     ctx.fillText(
       `FS-01 · v${APP_VERSION}  ·  SIX-DOF · 7-POST & MANEUVER  ·  ${formatLocalDate()}`,
@@ -139,10 +159,10 @@ export async function exportEngineeringPoster(
     const cardH = Math.min(Math.round(216 * scale), Math.max(120, height - pad * 2));
     const cardX = pad;
     const cardY = height - pad - cardH;
-    ctx.fillStyle = 'rgba(6,10,15,0.84)';
+    ctx.fillStyle = palette.cardBg;
     drawRoundRect(ctx, cardX, cardY, cardW, cardH, 12 * scale);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+    ctx.strokeStyle = palette.cardBorder;
     ctx.lineWidth = Math.max(1, 1.2 * scale);
     ctx.stroke();
 
@@ -159,7 +179,7 @@ export async function exportEngineeringPoster(
     drawRoundRect(ctx, cardX, cardY, cardW, cardH, 12 * scale);
     ctx.clip();
 
-    ctx.fillStyle = 'rgba(255,103,56,0.95)';
+    ctx.fillStyle = palette.accent;
     ctx.font = `600 ${Math.round(11 * scale)}px ui-monospace, monospace`;
     ctx.fillText(
       `${spec.chassisPreset.toUpperCase()} · ${condition.venue.toUpperCase()} · ${condition.regime.toUpperCase()} · t=${telemetry.simTime.toFixed(2)}s`,
@@ -169,7 +189,7 @@ export async function exportEngineeringPoster(
     );
 
     ly += lineStep * 1.15;
-    ctx.fillStyle = 'rgba(232,238,245,0.94)';
+    ctx.fillStyle = palette.bodyText;
     ctx.font = `500 ${Math.round(12 * scale)}px ui-monospace, monospace`;
     ctx.fillText(
       `MASS ${totalMass.toFixed(0)} kg (F ${setup.frontWeightPct.toFixed(1)}%) · TYRE ${setup.tireCompound} · BB ${setup.brakeBias.toFixed(1)}%`,
@@ -210,7 +230,7 @@ export async function exportEngineeringPoster(
 
     ly += lineStep;
     const [fl, fr, rl, rr] = telemetry.normalLoads;
-    ctx.fillStyle = 'rgba(156,184,214,0.92)';
+    ctx.fillStyle = palette.loadsText;
     ctx.fillText(
       `LOADS FL ${formatLoad(fl, units)} · FR ${formatLoad(fr, units)} · RL ${formatLoad(rl, units)} · RR ${formatLoad(rr, units)} ${units}`,
       lx,
@@ -222,7 +242,7 @@ export async function exportEngineeringPoster(
     const freqLine = staticFeatures
       ? `FREQ H/R/P ${staticFeatures.frequencies.heave.toFixed(2)}/${staticFeatures.frequencies.roll.toFixed(2)}/${staticFeatures.frequencies.pitch.toFixed(2)} Hz · ROLL F ${staticFeatures.frontRollStiffnessPct.toFixed(1)}%`
       : `ACCEL LONG ${telemetry.accelLongG.toFixed(2)} g · LAT ${telemetry.accelLatG.toFixed(2)} g`;
-    ctx.fillStyle = 'rgba(151,167,185,0.88)';
+    ctx.fillStyle = palette.footerText;
     ctx.fillText(freqLine, lx, ly, maxTextW);
     ctx.restore();
 

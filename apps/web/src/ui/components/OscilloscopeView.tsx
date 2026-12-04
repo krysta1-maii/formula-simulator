@@ -8,6 +8,7 @@ import {
   OSCILLOSCOPE_CHANNEL_GROUP_IDS,
   getChannelGroupDef,
   type OscilloscopeChannelGroupId,
+  type OscilloscopePalette,
 } from '@fs01/oscilloscope';
 import type { OscilloscopeViewModel } from '../../domain/replay/oscilloscope-view-model';
 import { deltaClass, fmtCompact, fmtSigned } from './format';
@@ -36,6 +37,7 @@ export interface OscilloscopeViewProps {
   readonly variant: 'dock' | 'detached';
   readonly model: OscilloscopeViewModel;
   readonly ids: OscilloscopeViewIds;
+  readonly palette: OscilloscopePalette;
   readonly toolbarRight?: JSX.Element | undefined;
   readonly onPopout?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
@@ -434,7 +436,7 @@ export function OscilloscopeView(props: OscilloscopeViewProps) {
                       <span class="osc-fric-corner">{cornerKey}</span>
                       <span
                         class="osc-fric-state"
-                        style={{ color: corner()?.color ?? '#45d9c8' }}
+                        style={{ color: corner()?.color ?? props.palette.frictionStates.NORMAL }}
                       >
                         {FRICTION_STATE_LABELS[stateCode()]} {usagePct()}%
                       </span>
