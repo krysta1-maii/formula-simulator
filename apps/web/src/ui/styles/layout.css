@@ -819,7 +819,7 @@
   font-size: var(--fs-11);
   color: var(--text-soft);
   white-space: nowrap;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .global-health-bar.is-warn {
@@ -847,6 +847,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
+  flex: none;
   min-width: 0;
 }
 
@@ -854,6 +855,12 @@
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.health-flags:empty {
+  display: none;
 }
 
 .health-flag {
@@ -862,6 +869,7 @@
   border: 1px solid var(--line-subtle);
   background: var(--line-subtle);
   color: var(--faint);
+  font-family: var(--font);
   font-size: var(--fs-11);
   line-height: 18px;
 }
@@ -870,25 +878,116 @@
   border-color: var(--state-danger-line);
   background: var(--state-danger-soft);
   color: var(--state-danger-text);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .health-flag.is-warn {
   border-color: var(--state-warn-line);
   background: var(--state-warn-soft);
   color: var(--state-warn-text);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .health-spacer {
   flex: 1 1 auto;
 }
 
-.health-meta {
+.health-diag {
+  position: relative;
   display: inline-flex;
   align-items: center;
+  flex: none;
+}
+
+.health-diag-btn {
+  height: auto;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-subtle);
+  background: var(--surface-2);
+  color: var(--text-soft);
+  font-family: var(--font);
+  font-size: var(--fs-11);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.health-diag-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.health-diag-btn.is-active {
+  border-color: var(--data-line);
+  background: var(--data-soft);
+  color: var(--data-text);
+}
+
+.health-diag-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + var(--sp-1));
+  display: none;
+  flex-direction: column;
   gap: var(--sp-2);
+  min-width: 224px;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-float);
+  color: var(--text-soft);
+}
+
+.health-diag-popover.is-open {
+  display: flex;
+}
+
+.health-diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding-bottom: var(--sp-1);
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.health-diag-title {
+  font-family: var(--font);
+  font-size: var(--fs-11);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.health-diag-rate {
+  font-family: var(--mono);
+  font-size: var(--fs-11);
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.health-diag-grid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.health-diag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  font-size: var(--fs-11);
+}
+
+.health-diag-label {
+  font-family: var(--font);
+  color: var(--muted);
+}
+
+.health-diag-val {
+  font-family: var(--mono);
+  color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 
