@@ -10,7 +10,7 @@ import {
 import { createReplayOscilloscopeController, type ReplayControllerHost } from '../src/domain/replay/controller';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
-import { createWorkbenchStore } from '../src/ui/stores/workbench';
+import { createWorkbenchStore } from '../src/app/composition/workbench';
 import type { StorageLike } from '../src/domain/persistence/storage';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(

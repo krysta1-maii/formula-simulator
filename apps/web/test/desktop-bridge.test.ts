@@ -35,7 +35,7 @@ import {
 import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
 import { createReplayOscilloscopeController } from '../src/domain/replay/controller';
 import { createSweepController } from '../src/domain/sweep/controller';
-import { createWorkbenchStore } from '../src/ui/stores/workbench';
+import { createWorkbenchStore } from '../src/app/composition/workbench';
 
 function installMockTauriInternals() {
   const callbacks = new Map<number, (payload: unknown) => void>();

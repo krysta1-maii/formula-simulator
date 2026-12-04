@@ -23,11 +23,8 @@ interface IgnoreEntry {
   readonly phase: string;
 }
 
-/** `docs/plan/ui-redesign-plan.md` §1.3 全表：值导入 14 处 / 9 文件，含 `import type` 共 17 处 / 11 文件。 */
+/** `docs/plan/ui-redesign-plan.md` §1.3 剩余违规（P2-1 清零 2 处后）：值导入 12 处 / 8 文件，含 `import type` 共 15 处 / 10 文件。 */
 const LAYER_BOUNDARY_IGNORE: readonly IgnoreEntry[] = [
-  // P2-1 组合根外移（ui/stores/workbench.ts → app/composition/workbench.ts）
-  { file: 'apps/web/src/ui/stores/workbench.ts', line: 14, from: 'ui', to: 'runtime', kind: 'value', phase: 'P2-1' },
-  { file: 'apps/web/src/ui/stores/workbench.ts', line: 43, from: 'ui', to: 'platform', kind: 'value', phase: 'P2-1' },
   // P2-2 组件去平台化（isTauriDesktop() → store.capabilities()）
   { file: 'apps/web/src/ui/components/TopBar.tsx', line: 12, from: 'ui', to: 'platform', kind: 'value', phase: 'P2-2' },
   { file: 'apps/web/src/ui/components/LeftPanel.tsx', line: 18, from: 'ui', to: 'platform', kind: 'value', phase: 'P2-2' },
@@ -104,7 +101,7 @@ describe('P0-1 依赖方向门禁', () => {
 
   it('覆盖 export ... from 重导出、import type 与动态 import()', () => {
     const reExports = scan.imports.filter((entry) => entry.syntax === 'export-from');
-    expect(reExports.some((entry) => entry.file === 'apps/web/src/index.ts' && entry.to === 'ui')).toBe(true);
+    expect(reExports.some((entry) => entry.file === 'apps/web/src/index.ts' && entry.to === 'app')).toBe(true);
     expect(reExports.some((entry) => entry.file === 'apps/web/src/index.ts' && entry.to === 'domain')).toBe(true);
     expect(scan.imports.some((entry) => entry.kind === 'type')).toBe(true);
     expect(
@@ -138,7 +135,7 @@ describe('P0-1 依赖方向门禁', () => {
 describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
   const scan = scanLayerImports();
 
-  it('17 处违规与 §1.3 全表逐条一致（值 14 / type 3 / 11 文件）', () => {
+  it('15 处剩余违规与白名单逐条一致（值 12 / type 3 / 10 文件，P2-1 已清零 2 处）', () => {
     const discovered = scan.violations
       .map((violation) => ({ ...toEntry(violation), phase: 'P2-?' }))
       .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
@@ -147,9 +144,9 @@ describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
     expect(discovered.map(({ phase: _phase, ...rest }) => rest)).toEqual(
       expected.map(({ phase: _phase, ...rest }) => rest),
     );
-    expect(scan.violations).toHaveLength(17);
-    expect(scan.violations.filter((violation) => violation.kind === 'value')).toHaveLength(14);
+    expect(scan.violations).toHaveLength(15);
+    expect(scan.violations.filter((violation) => violation.kind === 'value')).toHaveLength(12);
     expect(scan.violations.filter((violation) => violation.kind === 'type')).toHaveLength(3);
-    expect(new Set(scan.violations.map((violation) => violation.file)).size).toBe(11);
+    expect(new Set(scan.violations.map((violation) => violation.file)).size).toBe(10);
   });
 });

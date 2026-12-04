@@ -14,7 +14,7 @@ import { createSweepController, type SweepControllerHost } from '../src/domain/s
 import type { SweepPoolClient } from '../src/runtime/sweep-worker-pool';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
-import { createWorkbenchStore } from '../src/ui/stores/workbench';
+import { createWorkbenchStore } from '../src/app/composition/workbench';
 import type { StorageLike } from '../src/domain/persistence/storage';
 import {
   SWEEP_AXIS_CATALOG,

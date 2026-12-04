@@ -41,12 +41,12 @@ import {
   startDesktopSmokeDriverIfConfigured,
   type OscControlMessage,
 } from '../../platform/desktop';
-import { createLayoutStore } from './layout-store';
-import { createTelemetryStore } from './telemetry-store';
-import { bindViewportInteractions } from './viewport-input';
-import { detectSoftwareGpuFallback } from './webgpu-probe';
+import { createLayoutStore } from '../../ui/stores/layout-store';
+import { createTelemetryStore } from '../../ui/stores/telemetry-store';
+import { bindViewportInteractions } from '../../ui/stores/viewport-input';
+import { detectSoftwareGpuFallback } from '../../ui/stores/webgpu-probe';
 import { OSCILLOSCOPE_PALETTE, type OscilloscopePalette } from '@fs01/oscilloscope';
-import type { BootMilestones, TempPresetState, WorkbenchStore } from './workbench-types';
+import type { BootMilestones, TempPresetState, WorkbenchStore } from '../../ui/stores/workbench-types';
 
 export type {
   BootMilestones,
@@ -59,7 +59,7 @@ export type {
   TempPresetState,
   WorkbenchStore,
   WorkbenchTelemetrySignals,
-} from './workbench-types';
+} from '../../ui/stores/workbench-types';
 
 export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_PALETTE): PosterPalette {
   return Object.freeze({

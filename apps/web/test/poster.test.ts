@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OSCILLOSCOPE_PALETTE } from '@fs01/oscilloscope';
 import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
 import { exportEngineeringPoster, type PosterPalette } from '../src/domain/export/poster';
-import { createPosterPalette } from '../src/ui/stores/workbench';
+import { createPosterPalette } from '../src/app/composition/workbench';
 
 interface MockCanvasState {
   width: number;

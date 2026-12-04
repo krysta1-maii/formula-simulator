@@ -1,7 +1,7 @@
 import { Show, onCleanup, onMount } from 'solid-js';
 import type { CameraPresetName } from '@fs01/renderer';
 import { OSCILLOSCOPE_PALETTE, type OscilloscopePalette } from '@fs01/oscilloscope';
-import { getWorkbenchStore, type WorkbenchStore } from './ui/stores/workbench';
+import { getWorkbenchStore, type WorkbenchStore } from './app/composition/workbench';
 import { ViewportOverlay } from './ui/components/ViewportOverlay';
 import { TopBar } from './ui/components/TopBar';
 import { LeftPanel } from './ui/components/LeftPanel';

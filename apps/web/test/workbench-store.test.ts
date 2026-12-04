@@ -7,7 +7,7 @@ import {
 import type { ProjectedScreenPoint, RendererEngine } from '@fs01/renderer';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
-import { createWorkbenchStore } from '../src/ui/stores/workbench';
+import { createWorkbenchStore } from '../src/app/composition/workbench';
 import { PLAYBACK_RATES, STORAGE_KEYS } from '../src/domain/persistence/defaults';
 import type { StorageLike } from '../src/domain/persistence/storage';
 

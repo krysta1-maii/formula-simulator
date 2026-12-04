@@ -5,7 +5,7 @@ import App from './App';
 import { DetachedOscilloscopeApp } from './ui/components/DetachedOscilloscopeApp';
 import { isDetachedOscilloscopeWindow } from './platform/desktop';
 import { scheduleDeferredServiceWorkerRegistration } from './platform/pwa';
-import { getWorkbenchStore } from './ui/stores/workbench';
+import { getWorkbenchStore } from './app/composition/workbench';
 
 const root = document.getElementById('app');
 

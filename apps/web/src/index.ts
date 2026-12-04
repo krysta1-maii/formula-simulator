@@ -9,7 +9,7 @@ export { createWasmSweepWorkerAdapter, WasmSweepWorkerAdapter } from './runtime/
 export type { WasmSweepWorkerAdapterOptions } from './runtime/wasm/sweep-pool-adapter';
 export * from './domain/persistence/defaults';
 export * from './domain/persistence/storage';
-export * from './ui/stores/workbench';
+export * from './app/composition/workbench';
 export * from './domain/replay/controller';
 export * from './domain/sweep/catalog';
 export * from './domain/sweep/controller';
