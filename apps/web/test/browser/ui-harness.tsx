@@ -54,10 +54,13 @@ import { createLayoutStore } from '../../src/ui/stores/layout-store';
 import { createTelemetryStore } from '../../src/ui/stores/telemetry-store';
 import type {
   BootMilestones,
+  GlobalBaselineLiveScalars,
+  GlobalBaselineSnapshot,
   TempPresetState,
   WorkbenchCapabilities,
   WorkbenchStore,
 } from '../../src/ui/stores/workbench-types';
+import { captureGlobalBaselineSnapshot } from '../../src/domain/rules/global-baseline';
 import {
   PLAYBACK_RATES,
   RIG_DEFAULTS,
@@ -536,6 +539,7 @@ function createMockWorkbenchStore() {
   const [cameraMode, setCameraMode] = createSignal<CameraMode>(initialConfig.view.cameraMode);
   const [cameraProjection] = createSignal<CameraProjection>('perspective');
   const [tempPreset, setTempPreset] = createSignal<TempPresetState | null>(null);
+  const [globalBaseline, setGlobalBaselineSignal] = createSignal<GlobalBaselineSnapshot | null>(null);
 
   const [selfTestOpen, setSelfTestOpen] = createSignal(false);
   const [selfTestLoading] = createSignal(false);
@@ -562,8 +566,64 @@ function createMockWorkbenchStore() {
     getWheelRadius: () => spec().wheelRadius,
   });
   const { core, ext } = createSyntheticTelemetryBuffers();
-  telemetryStore.syncTelemetryFromBuffers(core, ext, 1, 1.25);
+  let syntheticSeq = 1;
+  let syntheticTime = 1.25;
+  telemetryStore.syncTelemetryFromBuffers(core, ext, syntheticSeq, syntheticTime);
   telemetryStore.setFps(60);
+
+  const tweakTelemetry = (patch: Partial<GlobalBaselineLiveScalars>) => {
+    const co = CORE_FRAME_OFFSETS;
+    const eo = FRAME_EXTENSION_OFFSETS;
+    if (patch.heave !== undefined) core[co.body_pos + 1] = patch.heave / 1000;
+    if (patch.roll !== undefined) ext[eo.euler_deg + 0] = patch.roll;
+    if (patch.pitch !== undefined) ext[eo.euler_deg + 1] = patch.pitch;
+    if (patch.yawRate !== undefined) core[co.omega_body + 1] = (patch.yawRate * Math.PI) / 180;
+    if (patch.rhF !== undefined) core[co.ride_height_mm + 0] = patch.rhF;
+    if (patch.rhR !== undefined) core[co.ride_height_mm + 1] = patch.rhR;
+    if (patch.loadFL !== undefined) core[co.normal_load + 0] = patch.loadFL;
+    if (patch.loadFR !== undefined) core[co.normal_load + 1] = patch.loadFR;
+    if (patch.loadRL !== undefined) core[co.normal_load + 2] = patch.loadRL;
+    if (patch.loadRR !== undefined) core[co.normal_load + 3] = patch.loadRR;
+    if (patch.speedKph !== undefined) {
+      core[co.vel_road + 0] = patch.speedKph / 3.6;
+      core[co.vel_road + 2] = 0;
+    }
+    if (patch.aeroDown !== undefined) core[co.aero_downforce_n] = patch.aeroDown;
+    if (patch.aeroDrag !== undefined) core[co.aero_drag_n] = patch.aeroDrag;
+    syntheticSeq += 1;
+    syntheticTime += 0.02;
+    core[co.frame_seq] = syntheticSeq;
+    core[co.sim_time] = syntheticTime;
+    telemetryStore.syncTelemetryFromBuffers(core, ext, syntheticSeq, syntheticTime);
+  };
+
+  const setGlobalBaseline = () => {
+    const t = telemetryStore.telemetry;
+    setGlobalBaselineSignal(
+      captureGlobalBaselineSnapshot({
+        staticFeatures: staticFeatures(),
+        simTimeSec: t.simTime(),
+        scalars: {
+          heave: t.heaveMm(),
+          roll: t.rollDeg(),
+          pitch: t.pitchDeg(),
+          yawRate: t.yawRateDeg(),
+          rhF: t.rideHeightFrontMm(),
+          rhR: t.rideHeightRearMm(),
+          loadFL: t.normalLoad[0](),
+          loadFR: t.normalLoad[1](),
+          loadRL: t.normalLoad[2](),
+          loadRR: t.normalLoad[3](),
+          speedKph: t.speedKph(),
+          aeroDown: t.downforceN(),
+          aeroDrag: t.dragN(),
+        },
+      }),
+    );
+  };
+  const clearGlobalBaseline = () => {
+    setGlobalBaselineSignal(null);
+  };
 
   const oscMock = createMockOscilloscopeController();
   const sweep = createMockSweepController();
@@ -611,6 +671,9 @@ function createMockWorkbenchStore() {
     cameraMode,
     cameraProjection,
     tempPreset,
+    globalBaseline,
+    setGlobalBaseline,
+    clearGlobalBaseline,
     selfTestOpen,
     selfTestLoading,
     selfTestReport,
@@ -779,6 +842,7 @@ function createMockWorkbenchStore() {
     store,
     setCapabilities,
     setReplaySession,
+    tweakTelemetry,
     pinBaselineA: oscMock.pinBaselineA,
     setOscSourceMode: oscMock.setSourceMode,
   };
@@ -858,6 +922,7 @@ interface UiHarnessHandle {
   readonly store: WorkbenchStore | null;
   readonly setCapabilities: (patch: Partial<WorkbenchCapabilities>) => void;
   readonly setReplayActive: (active: boolean) => void;
+  readonly tweakTelemetry: (patch: Partial<GlobalBaselineLiveScalars>) => void;
   readonly pinOscBaseline: () => void;
 }
 
@@ -888,6 +953,7 @@ if (root) {
       store: null,
       setCapabilities: () => undefined,
       setReplayActive: () => undefined,
+      tweakTelemetry: () => undefined,
       pinOscBaseline: () => undefined,
     };
   } else {
@@ -904,6 +970,7 @@ if (root) {
       setReplayActive: (active: boolean) => {
         mock.setReplaySession(active ? createSyntheticReplaySession() : null);
       },
+      tweakTelemetry: mock.tweakTelemetry,
       pinOscBaseline: () => {
         mock.pinBaselineA();
       },

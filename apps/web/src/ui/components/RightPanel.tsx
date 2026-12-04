@@ -1,9 +1,14 @@
 import { Show } from 'solid-js';
 import type { WorkbenchStore } from '../stores/workbench-types';
 import {
+  baselineDeltaTone,
+  computeBaselineTotalNormalLoad,
   computeFrontAxleShareOrFallback,
   computeLeftSideShareOrFallback,
   computeTotalNormalLoad,
+  formatBaselineDelta,
+  formatBaselineLoadDelta,
+  getBaselineCornerLoad,
 } from '../../domain/rules';
 import {
   LAYOUT_PANEL_WIDTH_DEFAULT,
@@ -71,6 +76,13 @@ export function RightPanel(props: RightPanelProps) {
       t.normalLoad[3](),
     );
 
+  const deltaChipClass = (current: number, baseline: number, zeroEps?: number) => {
+    const tone = baselineDeltaTone(current, baseline, zeroEps);
+    if (tone === 'up') return 'delta-chip is-up';
+    if (tone === 'down') return 'delta-chip is-down';
+    return 'delta-chip';
+  };
+
   const renderCornerRow = (idx: 0 | 1 | 2 | 3) => {
     const code = CORNER_NAMES[idx];
     const load = () => t.normalLoad[idx]();
@@ -98,9 +110,21 @@ export function RightPanel(props: RightPanelProps) {
         <span class="loads-corner" role="cell">
           {code}
         </span>
-        <b id={`load${code}`} class="loads-val" role="cell">
-          {formatLoad(load(), unit())}
-        </b>
+        <span class="loads-val-cell" role="cell">
+          <b id={`load${code}`} class="loads-val">
+            {formatLoad(load(), unit())}
+          </b>
+          <Show when={s.globalBaseline()}>
+            {(base) => (
+              <span
+                class={deltaChipClass(load(), getBaselineCornerLoad(base().scalars, idx), 0.5)}
+                data-ab-delta={`load${code}`}
+              >
+                {formatBaselineLoadDelta(load(), getBaselineCornerLoad(base().scalars, idx), unit())}
+              </span>
+            )}
+          </Show>
+        </span>
         <span id={`delta${code}`} class={deltaClass()} role="cell">
           {Math.abs(delta()) < 0.5 ? '0' : formatSignedLoad(delta(), unit())}
         </span>
@@ -204,6 +228,30 @@ export function RightPanel(props: RightPanelProps) {
         <section id="garageFeatureCard" class="verdict-card" aria-label="平衡结论与三项比例条">
           <div class="verdict-head">
             <strong class="verdict-headline">{verdict().headline}</strong>
+            {/* P4-F global A/B actions */}
+            <div class="ab-baseline-actions" role="group" aria-label="全局 A/B 基准对比">
+              <button
+                type="button"
+                id="btnGlobalBaselineLock"
+                class={s.globalBaseline() ? 'ab-btn is-active' : 'ab-btn'}
+                title="锁定当前静态特征与实时遥测为全局基准 A"
+                aria-pressed={s.globalBaseline() !== null}
+                onClick={() => s.setGlobalBaseline()}
+              >
+                {s.globalBaseline() ? '更新基准 A' : '锁定基准 A'}
+              </button>
+              <Show when={s.globalBaseline()}>
+                <button
+                  type="button"
+                  id="btnGlobalBaselineClear"
+                  class="ab-btn ab-btn-clear"
+                  title="清除全局基准 A"
+                  onClick={() => s.clearGlobalBaseline()}
+                >
+                  清除基准
+                </button>
+              </Show>
+            </div>
           </div>
           <p
             id="garageBalanceTag"
@@ -225,6 +273,28 @@ export function RightPanel(props: RightPanelProps) {
                 <em class="ruler-mid" />
               </div>
               <b class="ruler-val">{(sf()?.frontWeightPct ?? s.setup().frontWeightPct).toFixed(1)}%</b>
+              <Show when={s.globalBaseline()}>
+                {(base) => (
+                  <Show when={base().staticFeatures}>
+                    {(bsf) => (
+                      <span
+                        class={deltaChipClass(
+                          sf()?.frontWeightPct ?? s.setup().frontWeightPct,
+                          bsf().frontWeightPct,
+                          0.05,
+                        )}
+                        data-ab-delta="frontWeightPct"
+                      >
+                        {formatBaselineDelta(
+                          sf()?.frontWeightPct ?? s.setup().frontWeightPct,
+                          bsf().frontWeightPct,
+                          1,
+                        )}
+                      </span>
+                    )}
+                  </Show>
+                )}
+              </Show>
             </div>
 
             <div class="ruler-row">
@@ -239,6 +309,28 @@ export function RightPanel(props: RightPanelProps) {
                 <em class="ruler-mid" />
               </div>
               <b class="ruler-val">{(sf()?.frontRollStiffnessPct ?? 0).toFixed(1)}%</b>
+              <Show when={s.globalBaseline()}>
+                {(base) => (
+                  <Show when={base().staticFeatures}>
+                    {(bsf) => (
+                      <span
+                        class={deltaChipClass(
+                          sf()?.frontRollStiffnessPct ?? 0,
+                          bsf().frontRollStiffnessPct,
+                          0.05,
+                        )}
+                        data-ab-delta="frontRollStiffnessPct"
+                      >
+                        {formatBaselineDelta(
+                          sf()?.frontRollStiffnessPct ?? 0,
+                          bsf().frontRollStiffnessPct,
+                          1,
+                        )}
+                      </span>
+                    )}
+                  </Show>
+                )}
+              </Show>
             </div>
 
             <div class="ruler-row">
@@ -253,6 +345,28 @@ export function RightPanel(props: RightPanelProps) {
                 <em class="ruler-mid" />
               </div>
               <b class="ruler-val">{(sf()?.aeroBalancePct ?? s.setup().aeroBalance).toFixed(1)}%</b>
+              <Show when={s.globalBaseline()}>
+                {(base) => (
+                  <Show when={base().staticFeatures}>
+                    {(bsf) => (
+                      <span
+                        class={deltaChipClass(
+                          sf()?.aeroBalancePct ?? s.setup().aeroBalance,
+                          bsf().aeroBalancePct,
+                          0.05,
+                        )}
+                        data-ab-delta="aeroBalancePct"
+                      >
+                        {formatBaselineDelta(
+                          sf()?.aeroBalancePct ?? s.setup().aeroBalance,
+                          bsf().aeroBalancePct,
+                          1,
+                        )}
+                      </span>
+                    )}
+                  </Show>
+                )}
+              </Show>
             </div>
           </div>
 
@@ -260,9 +374,29 @@ export function RightPanel(props: RightPanelProps) {
           <div class="live-summary-strip" aria-label="实时总法向、前轴占比与车速">
             <div>
               <span>动态总法向</span>
-              <b id="totalNormal">
-                {formatLoad(sumLoads(), unit())} {unit()}
-              </b>
+              <div class="live-summary-val">
+                <b id="totalNormal">
+                  {formatLoad(sumLoads(), unit())} {unit()}
+                </b>
+                <Show when={s.globalBaseline()}>
+                  {(base) => (
+                    <span
+                      class={deltaChipClass(
+                        sumLoads(),
+                        computeBaselineTotalNormalLoad(base().scalars),
+                        0.5,
+                      )}
+                      data-ab-delta="totalNormal"
+                    >
+                      {formatBaselineLoadDelta(
+                        sumLoads(),
+                        computeBaselineTotalNormalLoad(base().scalars),
+                        unit(),
+                      )}
+                    </span>
+                  )}
+                </Show>
+              </div>
             </div>
             <div>
               <span>前轴占比</span>
@@ -270,7 +404,19 @@ export function RightPanel(props: RightPanelProps) {
             </div>
             <div>
               <span>车速</span>
-              <b id="dynSpeedKph">{t.speedKph().toFixed(1)} km/h</b>
+              <div class="live-summary-val">
+                <b id="dynSpeedKph">{t.speedKph().toFixed(1)} km/h</b>
+                <Show when={s.globalBaseline()}>
+                  {(base) => (
+                    <span
+                      class={deltaChipClass(t.speedKph(), base().scalars.speedKph, 0.05)}
+                      data-ab-delta="dynSpeedKph"
+                    >
+                      {formatBaselineDelta(t.speedKph(), base().scalars.speedKph, 1)}
+                    </span>
+                  )}
+                </Show>
+              </div>
             </div>
           </div>
         </section>
@@ -318,6 +464,16 @@ export function RightPanel(props: RightPanelProps) {
                 <b id="dynHeave">{formatSigned(t.heaveMm(), 1)}</b>
                 <small>mm</small>
               </div>
+              <Show when={s.globalBaseline()}>
+                {(base) => (
+                  <span
+                    class={deltaChipClass(t.heaveMm(), base().scalars.heave, 0.05)}
+                    data-ab-delta="dynHeave"
+                  >
+                    {formatBaselineDelta(t.heaveMm(), base().scalars.heave, 1)}
+                  </span>
+                )}
+              </Show>
             </div>
             <div>
               <span>俯仰</span>
@@ -325,6 +481,16 @@ export function RightPanel(props: RightPanelProps) {
                 <b id="dynPitch">{formatSigned(t.pitchDeg(), 2)}</b>
                 <small>°</small>
               </div>
+              <Show when={s.globalBaseline()}>
+                {(base) => (
+                  <span
+                    class={deltaChipClass(t.pitchDeg(), base().scalars.pitch, 0.005)}
+                    data-ab-delta="dynPitch"
+                  >
+                    {formatBaselineDelta(t.pitchDeg(), base().scalars.pitch, 2)}
+                  </span>
+                )}
+              </Show>
             </div>
             <div>
               <span>侧倾</span>
@@ -332,6 +498,16 @@ export function RightPanel(props: RightPanelProps) {
                 <b id="dynRoll">{formatSigned(t.rollDeg(), 2)}</b>
                 <small>°</small>
               </div>
+              <Show when={s.globalBaseline()}>
+                {(base) => (
+                  <span
+                    class={deltaChipClass(t.rollDeg(), base().scalars.roll, 0.005)}
+                    data-ab-delta="dynRoll"
+                  >
+                    {formatBaselineDelta(t.rollDeg(), base().scalars.roll, 2)}
+                  </span>
+                )}
+              </Show>
             </div>
             <div>
               <span>横摆率</span>
@@ -339,6 +515,16 @@ export function RightPanel(props: RightPanelProps) {
                 <b id="dynYawRate">{formatSigned(t.yawRateDeg(), 1)}</b>
                 <small>°/s</small>
               </div>
+              <Show when={s.globalBaseline()}>
+                {(base) => (
+                  <span
+                    class={deltaChipClass(t.yawRateDeg(), base().scalars.yawRate, 0.05)}
+                    data-ab-delta="dynYawRate"
+                  >
+                    {formatBaselineDelta(t.yawRateDeg(), base().scalars.yawRate, 1)}
+                  </span>
+                )}
+              </Show>
             </div>
           </div>
 
@@ -349,6 +535,24 @@ export function RightPanel(props: RightPanelProps) {
                 <em id="dynRhF">{t.rideHeightFrontMm().toFixed(1)}</em>/
                 <em id="dynRhR">{t.rideHeightRearMm().toFixed(1)}</em>mm
               </b>
+              <Show when={s.globalBaseline()}>
+                {(base) => (
+                  <span class="ab-pair-deltas">
+                    <span
+                      class={deltaChipClass(t.rideHeightFrontMm(), base().scalars.rhF, 0.05)}
+                      data-ab-delta="dynRhF"
+                    >
+                      {formatBaselineDelta(t.rideHeightFrontMm(), base().scalars.rhF, 1)}
+                    </span>
+                    <span
+                      class={deltaChipClass(t.rideHeightRearMm(), base().scalars.rhR, 0.05)}
+                      data-ab-delta="dynRhR"
+                    >
+                      {formatBaselineDelta(t.rideHeightRearMm(), base().scalars.rhR, 1)}
+                    </span>
+                  </span>
+                )}
+              </Show>
               <Show when={t.isBottomed()}>
                 <span class="rh-badge" id="bumpBadge">
                   触底
@@ -361,6 +565,24 @@ export function RightPanel(props: RightPanelProps) {
                 D <em id="dynAeroDown">{formatInt(t.downforceN())}</em> · F{' '}
                 <em id="dynAeroDrag">{formatInt(t.dragN())}</em>N
               </b>
+              <Show when={s.globalBaseline()}>
+                {(base) => (
+                  <span class="ab-pair-deltas">
+                    <span
+                      class={deltaChipClass(t.downforceN(), base().scalars.aeroDown, 0.5)}
+                      data-ab-delta="dynAeroDown"
+                    >
+                      {formatBaselineDelta(t.downforceN(), base().scalars.aeroDown, 0)}
+                    </span>
+                    <span
+                      class={deltaChipClass(t.dragN(), base().scalars.aeroDrag, 0.5)}
+                      data-ab-delta="dynAeroDrag"
+                    >
+                      {formatBaselineDelta(t.dragN(), base().scalars.aeroDrag, 0)}
+                    </span>
+                  </span>
+                )}
+              </Show>
             </div>
           </div>
 

@@ -37,6 +37,10 @@ import {
   createSweepController, type SweepController, type SweepControllerOptions,
 } from '../../domain/sweep/controller';
 import {
+  captureGlobalBaselineSnapshot,
+  type GlobalBaselineSnapshot,
+} from '../../domain/rules/global-baseline';
+import {
   closeDetachedOscWindow,
   isDetachedOscilloscopeWindow,
   isTauriDesktop,
@@ -65,6 +69,9 @@ export type {
   BootMilestones,
   CornerIndex,
   CornerTuple,
+  GlobalBaselineLiveScalars,
+  GlobalBaselineSnapshot,
+  GlobalBaselineStaticMetrics,
   Label3DSignal,
   LatestFrameBuffersSnapshot,
   LeftPanelTab,
@@ -169,6 +176,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
   const [carpetPlotOpen, setCarpetPlotOpen] = createSignal(false);
 
   // Notifications & diagnostics.
+  const [globalBaseline, setGlobalBaselineSignal] = createSignal<GlobalBaselineSnapshot | null>(null);
   const [toastMessage, setToastMessage] = createSignal<string | null>(null);
   const [warnings, setWarnings] = createSignal<ConfigWarning[]>(persisted.warnings);
   const [migrationIssues] = createSignal<MigrationIssue[]>(persisted.issues);
@@ -230,6 +238,36 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
       setToastMessage(null);
       toastTimer = null;
     }, durationMs);
+  }
+
+  function setGlobalBaseline(): void {
+    const t = telemetryStore.telemetry;
+    setGlobalBaselineSignal(
+      captureGlobalBaselineSnapshot({
+        staticFeatures: staticFeatures(),
+        simTimeSec: t.simTime(),
+        scalars: {
+          heave: t.heaveMm(),
+          roll: t.rollDeg(),
+          pitch: t.pitchDeg(),
+          yawRate: t.yawRateDeg(),
+          rhF: t.rideHeightFrontMm(),
+          rhR: t.rideHeightRearMm(),
+          loadFL: t.normalLoad[0](),
+          loadFR: t.normalLoad[1](),
+          loadRL: t.normalLoad[2](),
+          loadRR: t.normalLoad[3](),
+          speedKph: t.speedKph(),
+          aeroDown: t.downforceN(),
+          aeroDrag: t.dragN(),
+        },
+      }),
+    );
+    showToast('已锁定全局基准 A');
+  }
+
+  function clearGlobalBaseline(): void {
+    setGlobalBaselineSignal(null);
   }
 
   function getFullConfig(): RigConfigV3 {
@@ -1348,6 +1386,10 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
     cameraPreset, cameraMode, cameraProjection,
     // Temp preset restore banner
     tempPreset,
+    // Global A/B baseline snapshot (P4-F)
+    globalBaseline,
+    setGlobalBaseline,
+    clearGlobalBaseline,
     // Self-test modal
     selfTestOpen, selfTestLoading, selfTestReport, selfTestError,
     // R4-2 Oscilloscope & R4-3 Carpet Plot dock/modal state

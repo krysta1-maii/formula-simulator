@@ -37,6 +37,20 @@ export {
 } from './axle-load';
 
 export {
+  baselineDeltaTone,
+  captureGlobalBaselineSnapshot,
+  computeBaselineTotalNormalLoad,
+  formatBaselineDelta,
+  formatBaselineLoadDelta,
+  getBaselineCornerLoad,
+  type BaselineDeltaTone,
+  type CaptureGlobalBaselineInput,
+  type GlobalBaselineLiveScalars,
+  type GlobalBaselineSnapshot,
+  type GlobalBaselineStaticMetrics,
+} from './global-baseline';
+
+export {
   PLAYBACK_RATE_MATCH_EPS,
   cyclePlaybackRate,
   isPlaybackRateActive,

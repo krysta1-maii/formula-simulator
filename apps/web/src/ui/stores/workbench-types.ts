@@ -29,6 +29,11 @@ import type {
 import type { PosterExportResult } from '../../domain/export/poster';
 import type { MigrationIssue } from '../../domain/persistence/storage';
 import type { ReplayOscilloscopeController } from '../../domain/replay/controller';
+import type {
+  GlobalBaselineLiveScalars,
+  GlobalBaselineSnapshot,
+  GlobalBaselineStaticMetrics,
+} from '../../domain/rules/global-baseline';
 import type { SweepController } from '../../domain/sweep/controller';
 import type { LayoutStore, LeftPanelTab } from './layout-store';
 import type {
@@ -41,6 +46,11 @@ import type {
 } from './telemetry-store';
 
 export type { LayoutStore, LeftPanelTab };
+export type {
+  GlobalBaselineLiveScalars,
+  GlobalBaselineSnapshot,
+  GlobalBaselineStaticMetrics,
+};
 export type {
   CornerIndex,
   CornerTuple,
@@ -103,6 +113,10 @@ export interface WorkbenchStore extends LayoutStore {
   readonly cameraProjection: Accessor<CameraProjection>;
   // Temp preset restore banner
   readonly tempPreset: Accessor<TempPresetState | null>;
+  // Global A/B baseline snapshot (P4-F)
+  readonly globalBaseline: Accessor<GlobalBaselineSnapshot | null>;
+  readonly setGlobalBaseline: () => void;
+  readonly clearGlobalBaseline: () => void;
   // Self-test modal
   readonly selfTestOpen: Accessor<boolean>;
   readonly selfTestLoading: Accessor<boolean>;

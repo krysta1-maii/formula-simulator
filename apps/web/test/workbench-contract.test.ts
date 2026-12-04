@@ -97,6 +97,7 @@ const EXPECTED_STORE_KEY_KINDS: Readonly<Record<string, ValueKind>> = {
   capabilities: 'function',
   captureSnapshot: 'function',
   carpetPlotOpen: 'function',
+  clearGlobalBaseline: 'function',
   closeReplay: 'function',
   closeSelfTestModal: 'function',
   condition: 'function',
@@ -110,6 +111,7 @@ const EXPECTED_STORE_KEY_KINDS: Readonly<Record<string, ValueKind>> = {
   getLatestFrameBuffers: 'function',
   getRendererStats: 'function',
   getTelemetryTimingSummary: 'function',
+  globalBaseline: 'function',
   importSetupJson: 'function',
   importSetupJsonFromNativeDialog: 'function',
   input: 'function',
@@ -155,6 +157,7 @@ const EXPECTED_STORE_KEY_KINDS: Readonly<Record<string, ValueKind>> = {
   selfTestReport: 'function',
   setActiveLeftTab: 'function',
   setCarpetPlotOpen: 'function',
+  setGlobalBaseline: 'function',
   setLeftPanelOpen: 'function',
   setLeftPanelWidth: 'function',
   setMobileDrawerOpen: 'function',
@@ -489,6 +492,30 @@ describe('W0-3 / B-0 Store & Window Global Contract Guard', () => {
     expect(sortedKeys(store.getTelemetryTimingSummary())).toEqual([...EXPECTED_TIMING_SUMMARY_KEYS]);
     expect(store.getLatestFrameBuffers()).toBeNull();
     expect(store.getRendererStats()).toBeNull();
+
+    // P4-F Global A/B baseline snapshot lifecycle (initial null -> capture -> clear).
+    expect(store.globalBaseline()).toBeNull();
+    store.setGlobalBaseline();
+    const snapped = store.globalBaseline();
+    expect(snapped).not.toBeNull();
+    expect(snapped?.label).toBe('基准 A');
+    expect(Object.keys(snapped!.scalars).sort()).toEqual([
+      'aeroDown',
+      'aeroDrag',
+      'heave',
+      'loadFL',
+      'loadFR',
+      'loadRL',
+      'loadRR',
+      'pitch',
+      'rhF',
+      'rhR',
+      'roll',
+      'speedKph',
+      'yawRate',
+    ]);
+    store.clearGlobalBaseline();
+    expect(store.globalBaseline()).toBeNull();
 
     // Verify 3D floating label signal array contract.
     expect(store.labels3D.map((label) => label.id)).toEqual(['cg', 'cop', 'FL', 'FR', 'RL', 'RR']);

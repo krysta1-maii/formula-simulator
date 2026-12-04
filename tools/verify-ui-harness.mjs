@@ -234,7 +234,7 @@ async function main(chromePath) {
     workbenchProbe.missingShell.length === 0
       && workbenchProbe.badParity.length === 0
       && workbenchProbe.parityCount === 13
-      && workbenchProbe.storeKeyCount === 111,
+      && workbenchProbe.storeKeyCount === 114,
     workbenchProbe,
   );
   check(
@@ -603,6 +603,148 @@ async function main(chromePath) {
     return true;
   })()`);
   check('ui/mobile-980px-does-not-consume-panel-width-vars', mobileIsolationProbe.ok === true, mobileIsolationProbe);
+
+  // 3c. §8.4 P4-F CDP Assertions:
+  // (a) Numeric vs Delta Separation: lock global baseline -> tweak synthetic telemetry ->
+  //     verify delta sibling nodes mount AND all 13 parity IDs' first number still matches live value.
+  const abDeltaProbe = await browser.evaluateJson(`(async () => {
+    const h = window.__FS01_UI_HARNESS__;
+    const s = h.store;
+    const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const parseFirstNum = (el) => {
+      const raw = String(el?.textContent || '').replace(/\\u2212/g, '-').replace(/,/g, '').trim();
+      const match = /[+-]?\\d+(?:\\.\\d+)?/.exec(raw);
+      return match ? Number(match[0]) : Number.NaN;
+    };
+
+    s.setRightPanelOpen(true);
+    s.clearGlobalBaseline();
+    await waitFrame();
+    const deltasBeforeLock = document.querySelectorAll('[data-ab-delta]').length;
+
+    const lockBtn = document.getElementById('btnGlobalBaselineLock');
+    lockBtn?.click();
+    await waitFrame();
+    const lockedOk = s.globalBaseline() !== null;
+
+    const tweaked = {
+      heave: -8.6,
+      roll: 1.45,
+      pitch: -0.62,
+      yawRate: 11.4,
+      rhF: 23.1,
+      rhR: 38.9,
+      loadFL: 4520,
+      loadFR: 3760,
+      loadRL: 5340,
+      loadRR: 4610,
+      speedKph: 282.5,
+      aeroDown: 13840,
+      aeroDrag: 3420,
+    };
+    h.tweakTelemetry(tweaked);
+    await waitFrame();
+
+    const expectedById = {
+      dynHeave: tweaked.heave,
+      dynRoll: tweaked.roll,
+      dynPitch: tweaked.pitch,
+      dynYawRate: tweaked.yawRate,
+      dynRhF: tweaked.rhF,
+      dynRhR: tweaked.rhR,
+      loadFL: tweaked.loadFL,
+      loadFR: tweaked.loadFR,
+      loadRL: tweaked.loadRL,
+      loadRR: tweaked.loadRR,
+      dynSpeedKph: tweaked.speedKph,
+      dynAeroDown: tweaked.aeroDown,
+      dynAeroDrag: tweaked.aeroDrag,
+    };
+
+    const issues = [];
+    const verified = {};
+    for (const [id, expected] of Object.entries(expectedById)) {
+      const el = document.getElementById(id);
+      const nestedDelta = el ? el.querySelector('[data-ab-delta]') : null;
+      const siblingDelta = document.querySelector('[data-ab-delta="' + id + '"]');
+      const parsed = parseFirstNum(el);
+      const deltaText = siblingDelta ? String(siblingDelta.textContent || '').trim() : '';
+      verified[id] = { parsed, expected, deltaText };
+      if (!el) issues.push(id + ':missing-parity-el');
+      if (nestedDelta) issues.push(id + ':delta-nested-inside-parity-el');
+      if (!siblingDelta || !deltaText || deltaText === '0') issues.push(id + ':missing-or-zero-sibling-delta');
+      if (!Number.isFinite(parsed) || Math.abs(parsed - expected) > 0.15) {
+        issues.push(id + ':parsed=' + parsed + '!=expected=' + expected);
+      }
+    }
+
+    const clearBtn = document.getElementById('btnGlobalBaselineClear');
+    clearBtn?.click();
+    await waitFrame();
+    const clearedOk = s.globalBaseline() === null;
+    const deltasAfterClear = document.querySelectorAll('[data-ab-delta]').length;
+
+    return {
+      ok: deltasBeforeLock === 0
+        && lockedOk
+        && issues.length === 0
+        && clearedOk
+        && deltasAfterClear === 0,
+      deltasBeforeLock,
+      lockedOk,
+      clearedOk,
+      deltasAfterClear,
+      verifiedCount: Object.keys(verified).length,
+      issues,
+    };
+  })()`);
+  check('ui/ab-baseline-numeric-vs-delta-separation', abDeltaProbe.ok === true, abDeltaProbe);
+
+  // (b) Closed Overlays Preserve Contract IDs: verify CSS-toggled popovers keep IDs mounted while closed.
+  const closedOverlaysProbe = await browser.evaluateJson(`(async () => {
+    const h = window.__FS01_UI_HARNESS__;
+    const s = h.store;
+    const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+    h.setCapabilities({ nativeFileDialog: true });
+    s.setOscilloscopeOpen(true);
+    await waitFrame();
+
+    const topMenu = document.getElementById('topbarOverflowMenu');
+    const healthDrawer = document.getElementById('healthDiagDrawer');
+    const oscPopover = document.querySelector('.osc-settings-popover');
+
+    const overlaysClosed = {
+      topMenuClosed: Boolean(topMenu) && !topMenu.classList.contains('is-open') && getComputedStyle(topMenu).display === 'none',
+      healthDrawerClosed: Boolean(healthDrawer) && !healthDrawer.classList.contains('is-open') && getComputedStyle(healthDrawer).display === 'none',
+      oscPopoverClosed: Boolean(oscPopover) && !oscPopover.classList.contains('is-open') && getComputedStyle(oscPopover).display === 'none',
+    };
+
+    const contractIds = [
+      'btnScreenshot',
+      'btnTopOpenSetup',
+      'healthBackend',
+      'healthTransport',
+      'healthFps',
+      'oscWindowBadge',
+    ];
+    const missingIds = contractIds.filter((id) => !document.getElementById(id));
+
+    s.setOscilloscopeOpen(false);
+    h.setCapabilities({ nativeFileDialog: false });
+    await waitFrame();
+
+    return {
+      ok: overlaysClosed.topMenuClosed
+        && overlaysClosed.healthDrawerClosed
+        && overlaysClosed.oscPopoverClosed
+        && missingIds.length === 0,
+      overlaysClosed,
+      presentCount: contractIds.length - missingIds.length,
+      missingIds,
+    };
+  })()`);
+  check('ui/closed-overlays-preserve-contract-ids', closedOverlaysProbe.ok === true, closedOverlaysProbe);
 
   const workerCountWorkbench = await objectCount('window.Worker.prototype');
 
