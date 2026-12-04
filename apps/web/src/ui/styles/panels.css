@@ -1125,7 +1125,7 @@ input[type="range"]::-moz-range-thumb {
   display: block;
   width: 100%;
   height: 100%;
-  border-radius: inherit;
+  border-radius: var(--r-sm);
   background: var(--data);
   transform-origin: left center;
   will-change: transform;
@@ -1321,7 +1321,7 @@ input[type="range"]::-moz-range-thumb {
   display: block;
   width: 100%;
   height: 100%;
-  border-radius: inherit;
+  border-radius: 999px;
   transform-origin: left center;
   will-change: transform;
 }

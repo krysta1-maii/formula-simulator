@@ -34,9 +34,9 @@ import {
  * 白名单即 P1-1 的目标尺度（`docs/plan/ui-redesign-plan.md` §5.2 P1-1）。
  */
 
-/** P1-8 把返回值从 `'warn'` 改为 `'error'`。 */
+/** P1-8 已将返回值从 `'warn'` 切为 `'error'`（阻断裸色值、越界尺度与旧 token）。 */
 function gateMode(): 'warn' | 'error' {
-  return 'warn';
+  return 'error';
 }
 
 const MODE = gateMode();

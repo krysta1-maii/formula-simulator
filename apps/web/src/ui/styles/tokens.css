@@ -113,18 +113,4 @@
   --z-error-banner: 60;
   --z-modal: 80;
   --z-toast: 90;
-
-  /* ==================== P1-1 过渡别名（P1-2 逐文件替换完成后由 P1-8 删除） ==================== */
-  --bg: var(--surface-0);
-  --line: var(--line-subtle);
-  --panel: var(--surface-1-glass);
-  --teal: var(--data);
-  --teal-bright: var(--data);
-  --blue: var(--data);
-  --gold: var(--data);
-  --accent-bright: var(--accent);
-  --ok: var(--state-ok);
-  --warn: var(--state-warn);
-  --danger: var(--state-danger);
-  --radius: var(--r-lg);
 }

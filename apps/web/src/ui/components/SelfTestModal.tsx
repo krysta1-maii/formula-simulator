@@ -73,7 +73,7 @@ export function SelfTestModal(props: SelfTestModalProps) {
               <Show
                 when={s.selfTestReport()}
                 fallback={
-                  <span style={{ color: 'var(--danger)' }}>
+                  <span style={{ color: 'var(--state-danger)' }}>
                     {s.selfTestError() ?? '尚未获取自检报告'}
                   </span>
                 }
@@ -106,7 +106,7 @@ export function SelfTestModal(props: SelfTestModalProps) {
           <div class="modal-body">
             <Show when={s.selfTestError()}>
               {(err) => (
-                <p style={{ color: 'var(--danger)', margin: '0 0 12px' }}>错误：{err()}</p>
+                <p style={{ color: 'var(--state-danger)', margin: '0 0 12px' }}>错误：{err()}</p>
               )}
             </Show>
 
