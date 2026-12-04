@@ -1,4 +1,4 @@
-import { For, Show } from 'solid-js';
+import { For, Show, createSignal } from 'solid-js';
 import type {
   CameraMode,
   ExcitationKind,
@@ -31,9 +31,9 @@ export interface LeftPanelProps {
 }
 
 const TABS: ReadonlyArray<{ id: LeftPanelTab; btnId: string; panelId: string; label: string }> = [
-  { id: 'setup', btnId: 'tabBtnSetup', panelId: 'tabSetup', label: '调校 Setup' },
-  { id: 'condition', btnId: 'tabBtnCondition', panelId: 'tabCondition', label: '工况 Input' },
-  { id: 'view', btnId: 'tabBtnView', panelId: 'tabView', label: '显示 View' },
+  { id: 'setup', btnId: 'tabBtnSetup', panelId: 'tabSetup', label: '调校' },
+  { id: 'condition', btnId: 'tabBtnCondition', panelId: 'tabCondition', label: '工况' },
+  { id: 'view', btnId: 'tabBtnView', panelId: 'tabView', label: '显示' },
 ];
 
 const COMPOUNDS: ReadonlyArray<{ id: TireCompound; label: string; dot: string }> = [
@@ -132,9 +132,52 @@ type ChipDataAttr =
   | 'renderBackend'
   | 'none';
 
+type SetupIntentGroupKey = 'balance' | 'stiffness' | 'tire' | 'geometry';
+
+const VIEW_SECTION_DESCRIPTIONS: readonly string[] = [
+  '基于实时热模型、载荷与气流状态渲染物理同源视觉反馈。',
+  '透明剖视与受力矢量叠加，用于检查悬架连杆与载荷分布。',
+];
+
+const VIEW_CORE_TOGGLE_IDS: ReadonlySet<string> = new Set([
+  'showBrakeGlow',
+  'showAeroFlow',
+  'xray',
+  'showLoads',
+  'showTireForces',
+  'showLabels',
+]);
+
 export function LeftPanel(props: LeftPanelProps) {
   const s = props.store;
   let fileInputRef: HTMLInputElement | undefined;
+
+  const [expandedSetupGroups, setExpandedSetupGroups] = createSignal<Record<SetupIntentGroupKey, boolean>>({
+    balance: false,
+    stiffness: false,
+    tire: false,
+    geometry: false,
+  });
+  const [roadSecondaryOpen, setRoadSecondaryOpen] = createSignal(false);
+  const [viewSecondaryOpen, setViewSecondaryOpen] = createSignal(false);
+
+  const isSetupGroupExpanded = (key: SetupIntentGroupKey) => expandedSetupGroups()[key];
+  const toggleSetupGroup = (key: SetupIntentGroupKey) => {
+    setExpandedSetupGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+  const allSetupExpanded = () => {
+    const g = expandedSetupGroups();
+    return g.balance && g.stiffness && g.tire && g.geometry;
+  };
+  const toggleAllSetupGroups = () => {
+    const next = !allSetupExpanded();
+    setExpandedSetupGroups({
+      balance: next,
+      stiffness: next,
+      tire: next,
+      geometry: next,
+    });
+  };
 
   const resizeDrag = createAxisResizeDrag({
     axis: 'x',
@@ -296,12 +339,88 @@ export function LeftPanel(props: LeftPanelProps) {
       </Show>
 
       <div class="panel-scroll">
-        {/* ==================== TAB 1: SETUP & SPEC ==================== */}
+        {/* ==================== TAB 1: SETUP & SPEC (4 TUNING-INTENT GROUPS) ==================== */}
         <div id="tabSetup" role="tabpanel" aria-labelledby="tabBtnSetup" hidden={s.activeLeftTab() !== 'setup'}>
-          <section class="panel-section">
-            <div class="section-head">
-              <h3>轮胎、制动与气动平衡</h3>
+          <div class="intent-toolbar">
+            <span class="intent-toolbar-hint">按调校意图分组 · 次要项默认折叠</span>
+            <button
+              type="button"
+              class="intent-toggle-btn"
+              aria-pressed={allSetupExpanded()}
+              onClick={toggleAllSetupGroups}
+            >
+              {allSetupExpanded() ? '仅看核心' : '全部展开'}
+            </button>
+          </div>
+
+          <section class="panel-section intent-group" data-intent-group="balance">
+            <div class="section-head intent-group-head">
+              <h3>平衡</h3>
+              <span class="intent-group-cnt">8 项</span>
             </div>
+            <p class="intent-group-desc">决定前后载荷分配、防倾刚度比与气动平衡，主导稳态转向特性。</p>
+
+            <BoundParamSlider id="frontWeightPct" store={s} />
+            <BoundParamSlider id="aeroBalance" store={s} />
+            <BoundParamSlider id="aeroLevel" store={s} />
+            <BoundParamSlider id="arbFront" store={s} />
+            <BoundParamSlider id="arbRear" store={s} />
+
+            <button
+              type="button"
+              class="intent-more-btn"
+              aria-expanded={isSetupGroupExpanded('balance')}
+              onClick={() => toggleSetupGroup('balance')}
+            >
+              <span>{isSetupGroupExpanded('balance') ? '收起次要项' : '展开其余 3 项（制动分配 / 质心位置）'}</span>
+              <span class="intent-more-arrow" aria-hidden="true">
+                {isSetupGroupExpanded('balance') ? '▾' : '▸'}
+              </span>
+            </button>
+            <div class={isSetupGroupExpanded('balance') ? 'intent-secondary' : 'intent-secondary is-collapsed'}>
+              <BoundParamSlider id="brakeBias" store={s} />
+              <BoundParamSlider id="cgHeight" store={s} />
+              <BoundParamSlider id="cgLateral" store={s} />
+            </div>
+          </section>
+
+          <section class="panel-section intent-group" data-intent-group="stiffness">
+            <div class="section-head intent-group-head">
+              <h3>刚度与阻尼</h3>
+              <span class="intent-group-cnt">8 项</span>
+            </div>
+            <p class="intent-group-desc">决定垂向与侧倾固有频率、阻尼衰减与悬架可用行程。</p>
+
+            <BoundParamSlider id="wheelRateF" store={s} />
+            <BoundParamSlider id="wheelRateR" store={s} />
+            <BoundParamSlider id="dampingF" store={s} />
+            <BoundParamSlider id="dampingR" store={s} />
+
+            <button
+              type="button"
+              class="intent-more-btn"
+              aria-expanded={isSetupGroupExpanded('stiffness')}
+              onClick={() => toggleSetupGroup('stiffness')}
+            >
+              <span>{isSetupGroupExpanded('stiffness') ? '收起次要项' : '展开其余 4 项（静态车高 / 限位间隙）'}</span>
+              <span class="intent-more-arrow" aria-hidden="true">
+                {isSetupGroupExpanded('stiffness') ? '▾' : '▸'}
+              </span>
+            </button>
+            <div class={isSetupGroupExpanded('stiffness') ? 'intent-secondary' : 'intent-secondary is-collapsed'}>
+              <BoundParamSlider id="rideHeightF" store={s} />
+              <BoundParamSlider id="rideHeightR" store={s} />
+              <BoundParamSlider id="bumpStopGapF" store={s} />
+              <BoundParamSlider id="bumpStopGapR" store={s} />
+            </div>
+          </section>
+
+          <section class="panel-section intent-group" data-intent-group="tire">
+            <div class="section-head intent-group-head">
+              <h3>轮胎</h3>
+              <span class="intent-group-cnt">2 项</span>
+            </div>
+            <p class="intent-group-desc">选择轮胎配方附着特性与滚动半径，决定抓地力上限。</p>
 
             <div class="compound-row" role="group" aria-label="轮胎配方">
               <For each={COMPOUNDS}>
@@ -320,63 +439,28 @@ export function LeftPanel(props: LeftPanelProps) {
               </For>
             </div>
 
-            <BoundParamSlider id="brakeBias" store={s} />
-
-            <div class="split-2">
-              <BoundParamSlider id="aeroLevel" store={s} />
-              <BoundParamSlider id="aeroBalance" store={s} />
+            <button
+              type="button"
+              class="intent-more-btn"
+              aria-expanded={isSetupGroupExpanded('tire')}
+              onClick={() => toggleSetupGroup('tire')}
+            >
+              <span>{isSetupGroupExpanded('tire') ? '收起次要项' : '展开其余 1 项（轮胎半径）'}</span>
+              <span class="intent-more-arrow" aria-hidden="true">
+                {isSetupGroupExpanded('tire') ? '▾' : '▸'}
+              </span>
+            </button>
+            <div class={isSetupGroupExpanded('tire') ? 'intent-secondary' : 'intent-secondary is-collapsed'}>
+              <BoundParamSlider id="wheelRadius" store={s} />
             </div>
           </section>
 
-          <section class="panel-section">
-            <div class="section-head">
-              <h3>悬架刚度、阻尼与车高</h3>
+          <section class="panel-section intent-group" data-intent-group="geometry">
+            <div class="section-head intent-group-head">
+              <h3>几何</h3>
+              <span class="intent-group-cnt">11 项</span>
             </div>
-
-            <div class="split-2">
-              <BoundParamSlider id="wheelRateF" store={s} />
-              <BoundParamSlider id="wheelRateR" store={s} />
-            </div>
-            <div class="split-2">
-              <BoundParamSlider id="dampingF" store={s} />
-              <BoundParamSlider id="dampingR" store={s} />
-            </div>
-            <div class="split-2">
-              <BoundParamSlider id="arbFront" store={s} />
-              <BoundParamSlider id="arbRear" store={s} />
-            </div>
-            <div class="split-2">
-              <BoundParamSlider id="rideHeightF" store={s} />
-              <BoundParamSlider id="rideHeightR" store={s} />
-            </div>
-            <div class="split-2">
-              <BoundParamSlider id="bumpStopGapF" store={s} />
-              <BoundParamSlider id="bumpStopGapR" store={s} />
-            </div>
-          </section>
-
-          <section class="panel-section">
-            <div class="section-head">
-              <h3>质量、载油与质心分配</h3>
-            </div>
-
-            <div class="split-2">
-              <BoundParamSlider id="dryMass" store={s} />
-              <BoundParamSlider id="fuelMass" store={s} />
-            </div>
-
-            <BoundParamSlider id="frontWeightPct" store={s} />
-
-            <div class="split-2">
-              <BoundParamSlider id="cgHeight" store={s} />
-              <BoundParamSlider id="cgLateral" store={s} />
-            </div>
-          </section>
-
-          <section class="panel-section">
-            <div class="section-head">
-              <h3>底盘原型与几何规格</h3>
-            </div>
+            <p class="intent-group-desc">底盘原型规格、质量载油、轮距轴距与动力/气动基准面。</p>
 
             {renderChipRow(
               CHASSIS_PRESET_OPTIONS,
@@ -387,21 +471,31 @@ export function LeftPanel(props: LeftPanelProps) {
               'chassisPreset',
             )}
 
-            <BoundParamSlider id="wheelbase" store={s} />
+            <BoundParamSlider id="dryMass" store={s} />
+            <BoundParamSlider id="fuelMass" store={s} />
 
-            <div class="split-2">
+            <button
+              type="button"
+              class="intent-more-btn"
+              aria-expanded={isSetupGroupExpanded('geometry')}
+              onClick={() => toggleSetupGroup('geometry')}
+            >
+              <span>
+                {isSetupGroupExpanded('geometry')
+                  ? '收起次要项'
+                  : '展开其余 8 项（轴距 / 轮距 / 惯量 / 动力与气动基准）'}
+              </span>
+              <span class="intent-more-arrow" aria-hidden="true">
+                {isSetupGroupExpanded('geometry') ? '▾' : '▸'}
+              </span>
+            </button>
+            <div class={isSetupGroupExpanded('geometry') ? 'intent-secondary' : 'intent-secondary is-collapsed'}>
+              <BoundParamSlider id="wheelbase" store={s} />
               <BoundParamSlider id="trackFront" store={s} />
               <BoundParamSlider id="trackRear" store={s} />
-            </div>
-            <div class="split-2">
-              <BoundParamSlider id="wheelRadius" store={s} />
               <BoundParamSlider id="inertiaScale" store={s} />
-            </div>
-            <div class="split-2">
               <BoundParamSlider id="maxDriveTorque" store={s} />
               <BoundParamSlider id="maxBrakeTorque" store={s} />
-            </div>
-            <div class="split-2">
               <BoundParamSlider id="aeroRefClA" store={s} />
               <BoundParamSlider id="aeroRefCdA" store={s} />
             </div>
@@ -420,10 +514,12 @@ export function LeftPanel(props: LeftPanelProps) {
           aria-labelledby="tabBtnCondition"
           hidden={s.activeLeftTab() !== 'condition'}
         >
-          <section class="panel-section">
-            <div class="section-head">
-              <h3>场地、工况与实时激励</h3>
+          <section class="panel-section intent-group">
+            <div class="section-head intent-group-head">
+              <h3>场地与标准激励</h3>
+              <span class="intent-group-cnt">核心</span>
             </div>
+            <p class="intent-group-desc">切换台架或开阔试验场，触发标准路面激励与开环极限机动。</p>
 
             {renderChipRow(
               VENUE_OPTIONS,
@@ -481,6 +577,14 @@ export function LeftPanel(props: LeftPanelProps) {
             </div>
             {renderExcitationGrid(MANEUVERS, 'maneuver-grid', 'btn btn-maneuver', 'maneuver', '开环极限机动')}
             {renderExcitationGrid(AERO_EXPERIMENTS, 'aero-maneuver-grid', 'btn btn-aero', 'maneuver', '高速气动复合实验')}
+          </section>
+
+          <section class="panel-section intent-group">
+            <div class="section-head intent-group-head">
+              <h3>实时驾驶与路面条件</h3>
+              <span class="intent-group-cnt">8 项</span>
+            </div>
+            <p class="intent-group-desc">实时调节转向、踏板与稳态巡航配平；展开可微调坡度与附着 μ。</p>
 
             <BoundParamSlider
               id="steerDeg"
@@ -506,12 +610,6 @@ export function LeftPanel(props: LeftPanelProps) {
             <div class="split-2">
               <BoundParamSlider id="throttle" store={s} />
               <BoundParamSlider id="brake" store={s} />
-            </div>
-          </section>
-
-          <section class="panel-section">
-            <div class="section-head">
-              <h3>车速配平与路面坡度</h3>
             </div>
 
             <BoundParamSlider
@@ -561,21 +659,47 @@ export function LeftPanel(props: LeftPanelProps) {
               </For>
             </div>
 
-            <div class="split-2">
-              <BoundParamSlider id="slope" store={s} />
-              <BoundParamSlider id="bank" store={s} />
+            <button
+              type="button"
+              class="intent-more-btn"
+              aria-expanded={roadSecondaryOpen()}
+              onClick={() => setRoadSecondaryOpen((prev) => !prev)}
+            >
+              <span>{roadSecondaryOpen() ? '收起坡度与附着微调' : '展开其余 3 项（纵坡 / 横坡 / 附着 μ）'}</span>
+              <span class="intent-more-arrow" aria-hidden="true">
+                {roadSecondaryOpen() ? '▾' : '▸'}
+              </span>
+            </button>
+            <div class={roadSecondaryOpen() ? 'intent-secondary' : 'intent-secondary is-collapsed'}>
+              <div class="split-2">
+                <BoundParamSlider id="slope" store={s} />
+                <BoundParamSlider id="bank" store={s} />
+              </div>
+              <BoundParamSlider id="surfaceGrip" store={s} />
             </div>
-
-            <BoundParamSlider id="surfaceGrip" store={s} />
           </section>
         </div>
 
         {/* ==================== TAB 3: VIEW & 3D FX ==================== */}
         <div id="tabView" role="tabpanel" aria-labelledby="tabBtnView" hidden={s.activeLeftTab() !== 'view'}>
-          <section class="panel-section">
-            <div class="section-head">
-              <h3>画质预设与渲染后端</h3>
+          <div class="intent-toolbar">
+            <span class="intent-toolbar-hint">渲染画质与工程叠加层</span>
+            <button
+              type="button"
+              class="intent-toggle-btn"
+              aria-pressed={viewSecondaryOpen()}
+              onClick={() => setViewSecondaryOpen((prev) => !prev)}
+            >
+              {viewSecondaryOpen() ? '仅看核心' : '全部展开'}
+            </button>
+          </div>
+
+          <section class="panel-section intent-group">
+            <div class="section-head intent-group-head">
+              <h3>画质与视角</h3>
+              <span class="intent-group-cnt">3 项</span>
             </div>
+            <p class="intent-group-desc">选择渲染画质档位、图形后端与相机跟踪模式。</p>
 
             {renderChipRow(
               QUALITY_OPTIONS,
@@ -606,30 +730,41 @@ export function LeftPanel(props: LeftPanelProps) {
           </section>
 
           <For each={VIEW_TOGGLE_SECTIONS}>
-            {(section) => (
-              <section class="panel-section">
-                <div class="section-head">
+            {(section, idx) => (
+              <section class="panel-section intent-group">
+                <div class="section-head intent-group-head">
                   <h3>{section.title}</h3>
+                  <span class="intent-group-cnt">{section.items.length} 项</span>
                 </div>
+                <p class="intent-group-desc">{VIEW_SECTION_DESCRIPTIONS[idx()] ?? ''}</p>
 
                 <For each={section.items}>
-                  {(item) => (
-                    <label class="switch-row">
-                      <span>
-                        <b>{item.title}</b>
-                        <small>{item.desc}</small>
-                      </span>
-                      <span class="switch">
-                        <input
-                          type="checkbox"
-                          id={item.id}
-                          checked={s.view()[item.id]}
-                          onChange={(e) => s.updateView({ [item.id]: e.currentTarget.checked })}
-                        />
-                        <i />
-                      </span>
-                    </label>
-                  )}
+                  {(item) => {
+                    const isSecondaryItem = () => !VIEW_CORE_TOGGLE_IDS.has(item.id);
+                    return (
+                      <label
+                        class={
+                          isSecondaryItem() && !viewSecondaryOpen()
+                            ? 'switch-row is-collapsed'
+                            : 'switch-row'
+                        }
+                      >
+                        <span>
+                          <b>{item.title}</b>
+                          <small>{item.desc}</small>
+                        </span>
+                        <span class="switch">
+                          <input
+                            type="checkbox"
+                            id={item.id}
+                            checked={s.view()[item.id]}
+                            onChange={(e) => s.updateView({ [item.id]: e.currentTarget.checked })}
+                          />
+                          <i />
+                        </span>
+                      </label>
+                    );
+                  }}
                 </For>
               </section>
             )}

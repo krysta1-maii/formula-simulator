@@ -1,4 +1,5 @@
 import { Show, createSignal, type JSX } from 'solid-js';
+import type { StaticParamReadout } from './panel-readouts';
 
 export interface ParamSliderProps {
   id: string;
@@ -12,6 +13,8 @@ export interface ParamSliderProps {
   step: number;
   format: (value: number) => string;
   isPercent?: boolean | undefined;
+  isModified?: (() => boolean) | undefined;
+  response?: (() => StaticParamReadout | null) | undefined;
   scaleLabels?: readonly [string, string, string] | undefined;
   extraRight?: JSX.Element | undefined;
   onInput: (value: number) => void;
@@ -77,7 +80,7 @@ export function ParamSlider(props: ParamSliderProps) {
   };
 
   return (
-    <div class="control">
+    <div class={props.isModified?.() ? 'control is-modified' : 'control'}>
       <div class="control-head">
         <label for={props.id}>
           {props.label}
@@ -155,6 +158,15 @@ export function ParamSlider(props: ParamSliderProps) {
         onDblClick={handleDoubleClick}
         onPointerUp={() => props.onPointerUp?.()}
       />
+
+      <Show when={props.response?.()}>
+        {(readout) => (
+          <div class="param-resp">
+            <span class="param-resp-label">{readout().label}</span>
+            <span class="param-resp-val">{readout().value}</span>
+          </div>
+        )}
+      </Show>
 
       <Show when={props.scaleLabels}>
         {(labels) => (

@@ -2,6 +2,11 @@ import type { JSX } from 'solid-js';
 import type { WorkbenchStore } from '../stores/workbench-types';
 import { ParamSlider } from './ParamSlider';
 import {
+  hasStaticParamReadout,
+  resolveStaticParamReadout,
+  type StaticParamReadout,
+} from './panel-readouts';
+import {
   PARAM_SLIDER_BY_ID,
   resolveParamSliderDefault,
   type ParamSliderId,
@@ -35,6 +40,16 @@ export function BoundParamSlider(props: BoundParamSliderProps) {
   };
 
   const defaultValue = (): number => resolveParamSliderDefault(props.id, s.spec().chassisPreset);
+
+  const isModified = (): boolean => {
+    const tol = Math.max(meta().step * 0.25, 1e-6);
+    return Math.abs(currentValue() - defaultValue()) > tol;
+  };
+
+  // Subscribe strictly to low-frequency staticFeatures() + view().units (NEVER 60 Hz telemetry.*).
+  const staticResponse: (() => StaticParamReadout | null) | undefined = hasStaticParamReadout(props.id)
+    ? () => resolveStaticParamReadout(props.id, s.staticFeatures(), s.view().units)
+    : undefined;
 
   const commitValue = (value: number, isReset: boolean): void => {
     if (props.onInput) {
@@ -75,6 +90,8 @@ export function BoundParamSlider(props: BoundParamSliderProps) {
       step={meta().step}
       format={meta().format}
       isPercent={meta().isPercent}
+      isModified={isModified}
+      response={staticResponse}
       scaleLabels={props.scaleLabels}
       extraRight={props.extraRight}
       onInput={(v) => commitValue(v, false)}

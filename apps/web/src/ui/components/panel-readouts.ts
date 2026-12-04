@@ -1,0 +1,195 @@
+import type { LoadUnit, StaticFeatures } from '@fs01/protocol';
+import { evaluateBalanceVerdict } from '../../domain/rules';
+import { formatLoad, formatSigned } from './format';
+import type { ParamSliderId } from './param-metadata';
+
+export interface StaticParamReadout {
+  readonly label: string;
+  readonly value: string;
+}
+
+/**
+ * Audited subset of the 35 `ParamSliderId`s whose physical static effect is directly
+ * captured by `StaticFeatures` (updated only on BackendReady / ConfigAck, never at 60 Hz).
+ *
+ * The remaining 13 sliders (`brakeBias`, `cgHeight`, `wheelRadius`, `maxDriveTorque`,
+ * `maxBrakeTorque`, `steerDeg`, `throttle`, `brake`, `speedKph`, `targetLatG`, `slope`,
+ * `bank`, `surfaceGrip`) govern dynamic / inclined / real-time behavior not represented in
+ * flat-reference `StaticFeatures`, so they intentionally omit a static response row.
+ */
+export const STATIC_READOUT_PARAM_IDS: readonly ParamSliderId[] = Object.freeze([
+  'frontWeightPct',
+  'aeroBalance',
+  'aeroLevel',
+  'arbFront',
+  'arbRear',
+  'cgLateral',
+  'wheelRateF',
+  'wheelRateR',
+  'dampingF',
+  'dampingR',
+  'rideHeightF',
+  'rideHeightR',
+  'bumpStopGapF',
+  'bumpStopGapR',
+  'dryMass',
+  'fuelMass',
+  'wheelbase',
+  'trackFront',
+  'trackRear',
+  'inertiaScale',
+  'aeroRefClA',
+  'aeroRefCdA',
+]);
+
+const STATIC_READOUT_PARAM_SET: ReadonlySet<ParamSliderId> = new Set(STATIC_READOUT_PARAM_IDS);
+
+export function hasStaticParamReadout(id: ParamSliderId): boolean {
+  return STATIC_READOUT_PARAM_SET.has(id);
+}
+
+function sumLevelLoads(sf: StaticFeatures): number {
+  const ll = sf.levelLoads;
+  if (!ll || ll.length < 4) return 0;
+  return (ll[0] ?? 0) + (ll[1] ?? 0) + (ll[2] ?? 0) + (ll[3] ?? 0);
+}
+
+/**
+ * Resolves a concise, physically accurate static response readout for a parameter slider
+ * strictly from low-frequency `StaticFeatures` (ZERO 60 Hz `telemetry.*` dependency).
+ */
+export function resolveStaticParamReadout(
+  id: ParamSliderId,
+  sf: StaticFeatures | null,
+  units: LoadUnit,
+): StaticParamReadout | null {
+  if (!sf || !STATIC_READOUT_PARAM_SET.has(id)) return null;
+
+  switch (id) {
+    case 'frontWeightPct': {
+      const ll = sf.levelLoads;
+      if (!ll || ll.length < 4) return null;
+      const frontAxle = (ll[0] ?? 0) + (ll[1] ?? 0);
+      const rearAxle = (ll[2] ?? 0) + (ll[3] ?? 0);
+      return {
+        label: '静态轴荷 F/R',
+        value: `${formatLoad(frontAxle, units)} / ${formatLoad(rearAxle, units)} ${units}`,
+      };
+    }
+
+    case 'aeroBalance': {
+      const verdict = evaluateBalanceVerdict(sf);
+      if (!verdict) return null;
+      return {
+        label: '相对质心气动偏置',
+        value: `${verdict.aeroLabel} ${formatSigned(verdict.aeroDeltaPct, 1)}%`,
+      };
+    }
+
+    case 'aeroLevel':
+      return {
+        label: '300 km/h 下压/阻',
+        value: `${(sf.downforceAt300N / 1000).toFixed(2)} / ${(sf.dragAt300N / 1000).toFixed(2)} kN`,
+      };
+
+    case 'arbFront':
+    case 'arbRear':
+      return {
+        label: '前侧倾刚度 · 侧倾频',
+        value: `${sf.frontRollStiffnessPct.toFixed(1)}% · ${sf.frequencies.roll.toFixed(2)} Hz`,
+      };
+
+    case 'cgLateral': {
+      const total = sumLevelLoads(sf);
+      if (total <= 1e-6) return null;
+      const leftPct = (((sf.levelLoads[0] ?? 0) + (sf.levelLoads[2] ?? 0)) / total) * 100;
+      return {
+        label: '左右静载比',
+        value: `${leftPct.toFixed(1)}% / ${(100 - leftPct).toFixed(1)}%`,
+      };
+    }
+
+    case 'wheelRateF':
+    case 'wheelRateR':
+      return {
+        label: '前侧倾刚度 · 升沉频',
+        value: `${sf.frontRollStiffnessPct.toFixed(1)}% · ${sf.frequencies.heave.toFixed(2)} Hz`,
+      };
+
+    case 'dampingF':
+      return {
+        label: '整车升沉阻尼 ζh',
+        value: `${sf.heaveDampingRatio.toFixed(2)} (前 ${sf.dampingRatio.front.toFixed(2)})`,
+      };
+
+    case 'dampingR':
+      return {
+        label: '整车升沉阻尼 ζh',
+        value: `${sf.heaveDampingRatio.toFixed(2)} (后 ${sf.dampingRatio.rear.toFixed(2)})`,
+      };
+
+    case 'rideHeightF':
+    case 'rideHeightR': {
+      const rakeMm = sf.rideHeightStaticMm.rear - sf.rideHeightStaticMm.front;
+      return {
+        label: '静态前倾差 (后−前)',
+        value: `${formatSigned(rakeMm, 0)} mm`,
+      };
+    }
+
+    case 'bumpStopGapF':
+      return {
+        label: '前限位 / 静车高',
+        value: `${sf.bumpStopGapMm.front.toFixed(0)} / ${sf.rideHeightStaticMm.front.toFixed(0)} mm`,
+      };
+
+    case 'bumpStopGapR':
+      return {
+        label: '后限位 / 静车高',
+        value: `${sf.bumpStopGapMm.rear.toFixed(0)} / ${sf.rideHeightStaticMm.rear.toFixed(0)} mm`,
+      };
+
+    case 'dryMass':
+    case 'fuelMass': {
+      const total = sumLevelLoads(sf);
+      return {
+        label: '静态总重 · 升沉频',
+        value: `${formatLoad(total, units)} ${units} · ${sf.frequencies.heave.toFixed(2)} Hz`,
+      };
+    }
+
+    case 'wheelbase':
+      return {
+        label: '俯仰固有频率 θ',
+        value: `${sf.frequencies.pitch.toFixed(2)} Hz`,
+      };
+
+    case 'trackFront':
+    case 'trackRear':
+      return {
+        label: '前侧倾刚度 · 侧倾频',
+        value: `${sf.frontRollStiffnessPct.toFixed(1)}% · ${sf.frequencies.roll.toFixed(2)} Hz`,
+      };
+
+    case 'inertiaScale':
+      return {
+        label: '侧倾 / 俯仰固有频',
+        value: `${sf.frequencies.roll.toFixed(2)} / ${sf.frequencies.pitch.toFixed(2)} Hz`,
+      };
+
+    case 'aeroRefClA':
+      return {
+        label: '有效 ClA · 300 下压',
+        value: `${sf.aeroClA.toFixed(2)} m² · ${(sf.downforceAt300N / 1000).toFixed(2)} kN`,
+      };
+
+    case 'aeroRefCdA':
+      return {
+        label: '有效 CdA · 300 阻力',
+        value: `${sf.aeroCdA.toFixed(2)} m² · ${(sf.dragAt300N / 1000).toFixed(2)} kN`,
+      };
+
+    default:
+      return null;
+  }
+}

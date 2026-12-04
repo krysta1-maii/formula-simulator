@@ -233,10 +233,104 @@
 
 .section-head h3 {
   margin: 0;
-  font-size: var(--fs-12);
+  font-size: var(--fs-13);
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--text);
+}
+
+.intent-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.intent-toolbar-hint {
+  font-size: var(--fs-11);
+  color: var(--muted);
+}
+
+.intent-toggle-btn {
+  height: var(--ctl-h-compact);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--text-soft);
+  font-size: var(--fs-11);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.intent-toggle-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.intent-toggle-btn[aria-pressed="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.intent-group-head {
+  margin-bottom: var(--sp-1);
+}
+
+.intent-group-cnt {
+  font-family: var(--mono);
+  font-size: var(--fs-11);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.intent-group-desc {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-11);
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.intent-more-btn {
+  width: 100%;
+  height: var(--ctl-h-compact);
+  margin-top: var(--sp-2);
+  padding: 0 var(--sp-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: var(--fs-11);
+  text-align: left;
+}
+
+.intent-more-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--text-soft);
+}
+
+.intent-more-arrow {
+  flex: none;
+  color: var(--faint);
+  font-family: var(--mono);
+}
+
+.intent-secondary {
+  margin-top: var(--sp-2);
+  padding-top: var(--sp-1);
+  border-top: 1px dashed var(--line-subtle);
+}
+
+.intent-secondary.is-collapsed,
+.switch-row.is-collapsed {
+  display: none;
 }
 
 .group-caption {
@@ -527,6 +621,12 @@
 
 .control {
   margin: var(--sp-2) 0 var(--sp-2);
+  padding-left: var(--sp-2);
+  border-left: 2px solid transparent;
+}
+
+.control.is-modified {
+  border-left-color: var(--accent);
 }
 
 .control-head {
@@ -539,7 +639,7 @@
 
 .control-head label {
   color: var(--text-soft);
-  font-size: var(--fs-11);
+  font-size: var(--fs-12);
 }
 
 .label-note {
@@ -554,9 +654,9 @@
 }
 
 .param-output {
-  color: var(--data-text);
+  color: var(--text);
   font-family: var(--mono);
-  font-size: var(--fs-11);
+  font-size: var(--fs-12);
   font-weight: 500;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
@@ -566,7 +666,31 @@
 }
 
 .param-output:hover {
-  background: var(--data-soft);
+  background: var(--line-subtle);
+}
+
+.param-resp {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+  font-size: var(--fs-11);
+  color: var(--muted);
+}
+
+.param-resp-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.param-resp-val {
+  flex: none;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-soft);
+  white-space: nowrap;
 }
 
 .inline-num-edit {
