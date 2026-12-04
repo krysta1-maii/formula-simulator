@@ -13,6 +13,55 @@ const METRIC_META: Record<KinematicsMetric, { label: string; unit: string; digit
   bumpSteerDeg: { label: '跳动转向', unit: '°', digits: 2 },
 };
 
+interface KinematicsPalette {
+  readonly bg: string;
+  readonly grid: string;
+  readonly front: string;
+  readonly rear: string;
+  readonly axis: string;
+  readonly legend: string;
+}
+
+const EMPTY_PALETTE: KinematicsPalette = {
+  bg: '',
+  grid: '',
+  front: '',
+  rear: '',
+  axis: '',
+  legend: '',
+};
+
+let cachedPalette: KinematicsPalette | null = null;
+
+function resolveKinematicsPalette(): KinematicsPalette {
+  if (cachedPalette) return cachedPalette;
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  if (!root || typeof getComputedStyle !== 'function') return EMPTY_PALETTE;
+
+  const style = getComputedStyle(root);
+  const read = (token: string) => style.getPropertyValue(token).trim();
+  const resolved: KinematicsPalette = {
+    bg: read('--viz-canvas-bg'),
+    grid: read('--line-strong'),
+    front: read('--data'),
+    rear: read('--accent'),
+    axis: read('--muted'),
+    legend: read('--text-soft'),
+  };
+
+  if (
+    resolved.bg
+    && resolved.grid
+    && resolved.front
+    && resolved.rear
+    && resolved.axis
+    && resolved.legend
+  ) {
+    cachedPalette = resolved;
+  }
+  return resolved;
+}
+
 function metricValue(pt: KinematicsSamplePoint, metric: KinematicsMetric): number | null {
   if (!pt.ok) return null;
   const v = pt[metric];
@@ -48,9 +97,11 @@ export function KinematicsChart(props: KinematicsChartProps) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const palette = resolveKinematicsPalette();
+
     ctx.save();
     ctx.scale(dpr, dpr);
-    ctx.fillStyle = '#070c12';
+    ctx.fillStyle = palette.bg;
     ctx.fillRect(0, 0, cssW, cssH);
 
     const padL = 36;
@@ -88,7 +139,7 @@ export function KinematicsChart(props: KinematicsChartProps) {
     const yOf = (val: number) => padT + plotH - ((val - vMin) / (vMax - vMin)) * plotH;
 
     // Grid lines (x = 0 mm and mid y)
-    ctx.strokeStyle = 'rgba(130, 144, 163, 0.16)';
+    ctx.strokeStyle = palette.grid;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(xOf(0), padT);
@@ -129,11 +180,11 @@ export function KinematicsChart(props: KinematicsChartProps) {
       ctx.stroke();
     };
 
-    drawSeries(curve.front, '#45d9c8');
-    drawSeries(curve.rear, '#ff865d');
+    drawSeries(curve.front, palette.front);
+    drawSeries(curve.rear, palette.rear);
 
     // Axis ticks
-    ctx.fillStyle = '#9aa8ba';
+    ctx.fillStyle = palette.axis;
     ctx.font = '9px ui-monospace, SFMono-Regular, monospace';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
@@ -149,13 +200,13 @@ export function KinematicsChart(props: KinematicsChartProps) {
     // Legend
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#45d9c8';
+    ctx.fillStyle = palette.front;
     ctx.fillRect(padL, 6, 8, 2.5);
-    ctx.fillStyle = '#c8d2de';
+    ctx.fillStyle = palette.legend;
     ctx.fillText(`前轴 ${meta.label}`, padL + 11, 7.5);
-    ctx.fillStyle = '#ff865d';
+    ctx.fillStyle = palette.rear;
     ctx.fillRect(padL + 108, 6, 8, 2.5);
-    ctx.fillStyle = '#c8d2de';
+    ctx.fillStyle = palette.legend;
     ctx.fillText('后轴', padL + 119, 7.5);
     ctx.restore();
   };
