@@ -3,56 +3,15 @@ import {
   FORBIDDEN_TARGETS,
   SOURCE_LAYERS,
   scanLayerImports,
-  type LayerImport,
 } from './support/layer-imports';
 
 /**
- * P0-1 · 依赖方向门禁（零依赖单测，随 `pnpm -r test` 自动阻断）。
+ * P0-1 / P2-8 · 依赖方向门禁（零依赖单测，随 `pnpm -r test` 自动阻断）。
  *
  * 规则见 `support/layer-imports.ts`：`ui → domain` 合法；`ui/domain/runtime/platform` 不得反向或横向
- * 依赖；`app/**` 为唯一组合根。当前 17 处违规逐条登记为带期号的白名单，**P2-8 完工后整表删除**。
+ * 依赖；`app/**` 为唯一组合根。P0-1 登记的 17 处历史违规已在 P2-1 ~ P2-7 全部清零，
+ * 本门禁自 P2-8 起移除白名单并强制零违规、零内联豁免。
  */
-
-interface IgnoreEntry {
-  readonly file: string;
-  readonly line: number;
-  readonly from: string;
-  readonly to: string;
-  readonly kind: 'value' | 'type';
-  /** 计划期号（P2-1 ~ P2-7）。 */
-  readonly phase: string;
-}
-
-/** `docs/plan/ui-redesign-plan.md` §1.3 全部 17 处违规已清零（P2-1 ~ P2-7 完成），待 P2-8 删除白名单与基线对账块。 */
-const LAYER_BOUNDARY_IGNORE: readonly IgnoreEntry[] = [
-];
-
-const VALID_PHASES = new Set(['P2-1', 'P2-2', 'P2-3', 'P2-4', 'P2-5', 'P2-6', 'P2-7']);
-
-function sortKey(entry: { readonly file: string; readonly line: number }): string {
-  return `${entry.file}:${String(entry.line).padStart(4, '0')}`;
-}
-
-function toEntry(violation: LayerImport): IgnoreEntry {
-  return {
-    file: violation.file,
-    line: violation.line,
-    from: violation.from,
-    to: violation.to,
-    kind: violation.kind,
-    phase: 'P2-?',
-  };
-}
-
-function matches(violation: LayerImport, entry: IgnoreEntry): boolean {
-  return (
-    violation.file === entry.file
-    && violation.line === entry.line
-    && violation.from === entry.from
-    && violation.to === entry.to
-    && violation.kind === entry.kind
-  );
-}
 
 describe('P0-1 依赖方向门禁', () => {
   const scan = scanLayerImports();
@@ -88,44 +47,8 @@ describe('P0-1 依赖方向门禁', () => {
     ).toBe(true);
   });
 
-  it('零未登记违规，且白名单无残留条目', () => {
-    const unregistered = scan.violations.filter(
-      (violation) => violation.inlineIgnore === null
-        && !LAYER_BOUNDARY_IGNORE.some((entry) => matches(violation, entry)),
-    );
-    expect(unregistered).toEqual([]);
-
-    const stale = LAYER_BOUNDARY_IGNORE.filter(
-      (entry) => !scan.violations.some((violation) => matches(violation, entry)),
-    );
-    expect(stale).toEqual([]);
-
-    // P0 不在源码内登记白名单（本期零源码改动）；P2 若改用内联标记，须同步删除本断言。
-    expect(scan.violations.filter((violation) => violation.inlineIgnore !== null)).toEqual([]);
-
-    for (const entry of LAYER_BOUNDARY_IGNORE) {
-      expect(VALID_PHASES.has(entry.phase), `${entry.file}:${entry.line} 期号无效`).toBe(true);
-      expect(entry.from).not.toBe('app');
-    }
-  });
-});
-
-/** §1.3 基线对账：证明门禁有效、不是空跑。**P2-8 删除白名单时整块删除本 describe。** */
-describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
-  const scan = scanLayerImports();
-
-  it('0 处剩余违规与空白名单一致（P2-1 ~ P2-7 全部清零，待 P2-8 删除本块）', () => {
-    const discovered = scan.violations
-      .map((violation) => ({ ...toEntry(violation), phase: 'P2-?' }))
-      .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-    const expected = [...LAYER_BOUNDARY_IGNORE].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
-
-    expect(discovered.map(({ phase: _phase, ...rest }) => rest)).toEqual(
-      expected.map(({ phase: _phase, ...rest }) => rest),
-    );
-    expect(scan.violations).toHaveLength(0);
-    expect(scan.violations.filter((violation) => violation.kind === 'value')).toHaveLength(0);
-    expect(scan.violations.filter((violation) => violation.kind === 'type')).toHaveLength(0);
-    expect(new Set(scan.violations.map((violation) => violation.file)).size).toBe(0);
+  it('零跨层违规，且源码内不含内联白名单标记', () => {
+    expect(scan.violations).toEqual([]);
+    expect(scan.imports.filter((entry) => entry.inlineIgnore !== null)).toEqual([]);
   });
 });
