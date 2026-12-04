@@ -8,6 +8,54 @@ export interface StaticParamReadout {
   readonly value: string;
 }
 
+export interface RightPanelVerdict {
+  readonly headline: string;
+  readonly detail: string;
+  readonly oversteer: boolean;
+}
+
+/**
+ * Builds a concise one-line Chinese balance conclusion + quantitative sub-line
+ * from low-frequency `StaticFeatures` for the top of `RightPanel` (P4-C).
+ */
+export function buildRightPanelVerdict(sf: StaticFeatures | null): RightPanelVerdict {
+  const verdict = evaluateBalanceVerdict(sf);
+  if (!verdict) {
+    return {
+      headline: '等待物理内核就绪…',
+      detail: '加载静态调校特征中',
+      oversteer: false,
+    };
+  }
+
+  let headline: string;
+  if (verdict.mechanicalKind === 'understeer') {
+    headline =
+      verdict.aeroKind === 'frontBias'
+        ? '低速偏转向不足 · 高速前移'
+        : '稳态偏转向不足';
+  } else if (verdict.mechanicalKind === 'oversteer') {
+    headline =
+      verdict.aeroKind === 'rearStable'
+        ? '低速偏转向过度 · 高速后稳'
+        : '稳态偏转向过度';
+  } else if (verdict.aeroKind === 'frontBias') {
+    headline = '机械中性 · 高速气动偏前';
+  } else if (verdict.aeroKind === 'rearStable') {
+    headline = '机械中性 · 高速气动后稳';
+  } else {
+    headline = '稳态机械与气动均衡';
+  }
+
+  const detail = `${verdict.mechanicalLabel} ${formatSigned(verdict.mechanicalDeltaPct, 1)}% · ${verdict.aeroLabel} ${formatSigned(verdict.aeroDeltaPct, 1)}%`;
+
+  return {
+    headline,
+    detail,
+    oversteer: verdict.oversteer,
+  };
+}
+
 /**
  * Audited subset of the 35 `ParamSliderId`s whose physical static effect is directly
  * captured by `StaticFeatures` (updated only on BackendReady / ConfigAck, never at 60 Hz).

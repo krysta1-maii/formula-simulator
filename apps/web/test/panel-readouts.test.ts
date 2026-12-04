@@ -3,6 +3,7 @@ import type { StaticFeatures } from '@fs01/protocol';
 import { PARAM_SLIDER_METADATA, type ParamSliderId } from '../src/ui/components/param-metadata';
 import {
   STATIC_READOUT_PARAM_IDS,
+  buildRightPanelVerdict,
   hasStaticParamReadout,
   resolveStaticParamReadout,
 } from '../src/ui/components/panel-readouts';
@@ -112,5 +113,35 @@ describe('panel-readouts (P4-B static response pairing)', () => {
 
     const aeroLvl = resolveStaticParamReadout('aeroLevel', sf, 'N');
     expect(aeroLvl!.value).toBe('9.95 / 3.94 kN');
+  });
+});
+
+describe('buildRightPanelVerdict (P4-C one-line conclusion)', () => {
+  it('handles null staticFeatures gracefully', () => {
+    const v = buildRightPanelVerdict(null);
+    expect(v.headline).toContain('等待');
+    expect(v.oversteer).toBe(false);
+  });
+
+  it('produces concise Chinese conclusions for understeer, oversteer, and balanced states', () => {
+    const understeer = buildRightPanelVerdict(
+      makeStaticFeatures({ frontWeightPct: 45.5, frontRollStiffnessPct: 50.2, aeroBalancePct: 44.0 }),
+    );
+    expect(understeer.headline).toBe('稳态偏转向不足');
+    expect(understeer.detail).toContain('机械推头');
+    expect(understeer.oversteer).toBe(false);
+
+    const oversteer = buildRightPanelVerdict(
+      makeStaticFeatures({ frontWeightPct: 46.0, frontRollStiffnessPct: 42.0, aeroBalancePct: 45.5 }),
+    );
+    expect(oversteer.headline).toBe('稳态偏转向过度');
+    expect(oversteer.detail).toContain('机械甩尾');
+    expect(oversteer.oversteer).toBe(true);
+
+    const balanced = buildRightPanelVerdict(
+      makeStaticFeatures({ frontWeightPct: 45.5, frontRollStiffnessPct: 46.0, aeroBalancePct: 45.0 }),
+    );
+    expect(balanced.headline).toBe('稳态机械与气动均衡');
+    expect(balanced.oversteer).toBe(false);
   });
 });

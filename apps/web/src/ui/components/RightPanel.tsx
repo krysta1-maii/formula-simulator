@@ -4,7 +4,6 @@ import {
   computeFrontAxleShareOrFallback,
   computeLeftSideShareOrFallback,
   computeTotalNormalLoad,
-  summarizeBalanceVerdict,
 } from '../../domain/rules';
 import {
   LAYOUT_PANEL_WIDTH_DEFAULT,
@@ -15,6 +14,7 @@ import {
   createAxisResizeDrag,
 } from '../hooks/resize-drag';
 import { KinematicsChart } from './KinematicsChart';
+import { buildRightPanelVerdict } from './panel-readouts';
 import { clamp, formatInt, formatLoad, formatSigned, formatSignedLoad, tireStatusText } from './format';
 
 export interface RightPanelProps {
@@ -46,7 +46,7 @@ export function RightPanel(props: RightPanelProps) {
   const sf = () => s.staticFeatures();
   const levelLoadAt = (idx: 0 | 1 | 2 | 3) => sf()?.levelLoads?.[idx] ?? 0;
 
-  const balanceSummary = () => summarizeBalanceVerdict(sf(), formatSigned);
+  const verdict = () => buildRightPanelVerdict(sf());
 
   // Hot 60 Hz zero-alloc helpers
   const maxCornerLoad = () =>
@@ -71,62 +71,59 @@ export function RightPanel(props: RightPanelProps) {
       t.normalLoad[3](),
     );
 
-  const renderCornerCard = (idx: 0 | 1 | 2 | 3) => {
+  const renderCornerRow = (idx: 0 | 1 | 2 | 3) => {
     const code = CORNER_NAMES[idx];
     const load = () => t.normalLoad[idx]();
     const rem = () => t.remGapMm[idx]();
     const bumpF = () => t.bumpForce[idx]();
     const delta = () => load() - levelLoadAt(idx);
-    const scale = () => {
-      const l = load();
-      return l > 0 ? clamp(l / maxCornerLoad(), 0.02, 1) : 0;
-    };
     const status = () => tireStatusText(t.tireStatusCode[idx]());
-    const cardClass = () => {
-      const bottomed = rem() <= 0 || bumpF() > 1;
-      if (bottomed) return 'corner-card is-bottomed';
+    const bottomed = () => rem() <= 0 || bumpF() > 1;
+    const rowClass = () => {
+      if (bottomed()) return 'loads-row is-bottomed';
       const l = load();
       const maxL = maxCornerLoad();
-      if (l >= maxL - 1e-3 && l > 0) return 'corner-card is-max';
-      if (l < sumLoads() * 0.195) return 'corner-card is-low';
-      return 'corner-card';
+      if (l >= maxL - 1e-3 && l > 0) return 'loads-row is-max';
+      if (l < sumLoads() * 0.195) return 'loads-row is-low';
+      return 'loads-row';
     };
     const deltaClass = () => {
       const d = delta();
-      if (Math.abs(d) < 0.5) return 'corner-delta';
-      return d > 0 ? 'corner-delta is-up' : 'corner-delta is-down';
+      if (Math.abs(d) < 0.5) return 'loads-delta';
+      return d > 0 ? 'loads-delta is-up' : 'loads-delta is-down';
     };
 
     return (
-      <article id={`corner${code}`} class={cardClass()}>
-        <div class="corner-head">
-          <span class="corner-code">
-            <i aria-hidden="true" />
-            {code}
-          </span>
-          <span id={`gap${code}`} class="corner-gap">
-            {rem() <= 0 || bumpF() > 1 ? `触底 ${Math.abs(rem()).toFixed(1)}mm` : `余 ${Math.round(rem())}mm`}
-          </span>
-        </div>
-        <div class="corner-value">
-          <b id={`load${code}`}>{formatLoad(load(), unit())}</b>
-          <span class="corner-unit">{unit()}</span>
-          <span id={`delta${code}`} class={deltaClass()}>
-            {Math.abs(delta()) < 0.5 ? '±0' : `Δ${formatSignedLoad(delta(), unit())}`}
-          </span>
-        </div>
-        <div class="corner-sub">
-          <span>
-            {Math.round(t.wheelSpeedKph[idx]())} km/h · {Math.round(t.brakeDiscTempC[idx]())}℃
-          </span>
+      <div id={`corner${code}`} class={rowClass()} role="row">
+        <span class="loads-corner" role="cell">
+          {code}
+        </span>
+        <b id={`load${code}`} class="loads-val" role="cell">
+          {formatLoad(load(), unit())}
+        </b>
+        <span id={`delta${code}`} class={deltaClass()} role="cell">
+          {Math.abs(delta()) < 0.5 ? '0' : formatSignedLoad(delta(), unit())}
+        </span>
+        <span
+          id={`gap${code}`}
+          class={bottomed() ? 'loads-gap is-bottomed' : 'loads-gap'}
+          role="cell"
+          title={bottomed() ? `触底 ${Math.abs(rem()).toFixed(1)} mm` : `余行程 ${Math.round(rem())} mm`}
+        >
+          {bottomed() ? `−${Math.abs(rem()).toFixed(0)}` : String(Math.round(rem()))}
+        </span>
+        <span class="loads-spd" role="cell">
+          {Math.round(t.wheelSpeedKph[idx]())}
+        </span>
+        <span class="loads-temp" role="cell">
+          {Math.round(t.brakeDiscTempC[idx]())}°
+        </span>
+        <span class="loads-status" role="cell">
           <span class={status().cls ? `tire-pill ${status().cls}` : 'tire-pill'}>
             {status().label}
           </span>
-        </div>
-        <div class="corner-bar">
-          <i id={`bar${code}`} style={{ transform: `scaleX(${scale().toFixed(3)})` }} />
-        </div>
-      </article>
+        </span>
+      </div>
     );
   };
 
@@ -203,23 +200,19 @@ export function RightPanel(props: RightPanelProps) {
       </div>
 
       <div class="panel-scroll">
-        {/* ==================== STATIC SETUP FEATURES CARD ==================== */}
-        <section id="garageFeatureCard" class="garage-card" aria-label="静态调校特征卡">
-          <div class="garage-head">
-            <span class="garage-title">静态调校特征</span>
-            <span
-              id="garageBalanceTag"
-              class={
-                balanceSummary().oversteer
-                  ? 'garage-balance-tag is-oversteer'
-                  : 'garage-balance-tag'
-              }
-            >
-              {balanceSummary().text}
-            </span>
+        {/* ==================== 1. ONE-LINE CONCLUSION + 3 BALANCE BARS ==================== */}
+        <section id="garageFeatureCard" class="verdict-card" aria-label="平衡结论与三项比例条">
+          <div class="verdict-head">
+            <strong class="verdict-headline">{verdict().headline}</strong>
           </div>
+          <p
+            id="garageBalanceTag"
+            class={verdict().oversteer ? 'verdict-sub is-oversteer' : 'verdict-sub'}
+          >
+            {verdict().detail}
+          </p>
 
-          <div class="balance-rulers">
+          <div class="balance-rulers" aria-label="平衡比例指标">
             <div class="ruler-row">
               <span class="ruler-label">静载前轴比</span>
               <div class="ruler-track">
@@ -235,7 +228,7 @@ export function RightPanel(props: RightPanelProps) {
             </div>
 
             <div class="ruler-row">
-              <span class="ruler-label">前侧倾刚度</span>
+              <span class="ruler-label">前轴刚度比</span>
               <div class="ruler-track">
                 <i
                   class="ruler-fill is-roll"
@@ -262,6 +255,168 @@ export function RightPanel(props: RightPanelProps) {
               <b class="ruler-val">{(sf()?.aeroBalancePct ?? s.setup().aeroBalance).toFixed(1)}%</b>
             </div>
           </div>
+
+          {/* Takes over .topbar-stat (total normal load + front axle ratio) + live speed */}
+          <div class="live-summary-strip" aria-label="实时总法向、前轴占比与车速">
+            <div>
+              <span>动态总法向</span>
+              <b id="totalNormal">
+                {formatLoad(sumLoads(), unit())} {unit()}
+              </b>
+            </div>
+            <div>
+              <span>前轴占比</span>
+              <b id="liveFrontShare">{(frontShare() * 100).toFixed(1)}%</b>
+            </div>
+            <div>
+              <span>车速</span>
+              <b id="dynSpeedKph">{t.speedKph().toFixed(1)} km/h</b>
+            </div>
+          </div>
+        </section>
+
+        {/* ==================== 2. COMPACT 4-CORNER LOAD TABLE (300px FIT) ==================== */}
+        <section class="loads-section" aria-label="四角动态轮载表">
+          <div class="loads-section-head">
+            <h3>四角动态轮载</h3>
+            <span class="loads-section-meta">载荷 {unit()} · 余行程 mm · 轮速 km/h</span>
+          </div>
+
+          <div class="loads-table" role="table" aria-label="FL FR RL RR 实时轮载与状态">
+            <div class="loads-row loads-row-head" role="row">
+              <span role="columnheader">轮</span>
+              <span role="columnheader">载荷</span>
+              <span role="columnheader">Δ</span>
+              <span role="columnheader">余</span>
+              <span role="columnheader">速</span>
+              <span role="columnheader">温</span>
+              <span role="columnheader">状态</span>
+            </div>
+            {renderCornerRow(0)}
+            {renderCornerRow(1)}
+            {renderCornerRow(2)}
+            {renderCornerRow(3)}
+          </div>
+        </section>
+
+        {/* ==================== 3. KINEMATICS CHART (DEFAULT EXPANDED, > 80px) ==================== */}
+        <section class="kinematics-section" aria-label="悬架运动学曲线">
+          <KinematicsChart sweep={() => sf()?.suspKinematicsSweep ?? null} />
+        </section>
+
+        {/* ==================== 4. COLLAPSIBLE DETAILS (ALL PARITY IDS ALWAYS MOUNTED) ==================== */}
+        <details class="telemetry-details">
+          <summary>
+            <span>姿态、车高、气动与加速度</span>
+            <span class="details-hint">展开</span>
+          </summary>
+
+          <div class="motion-strip" aria-label="车身实时姿态">
+            <div>
+              <span>升沉</span>
+              <div class="motion-val">
+                <b id="dynHeave">{formatSigned(t.heaveMm(), 1)}</b>
+                <small>mm</small>
+              </div>
+            </div>
+            <div>
+              <span>俯仰</span>
+              <div class="motion-val">
+                <b id="dynPitch">{formatSigned(t.pitchDeg(), 2)}</b>
+                <small>°</small>
+              </div>
+            </div>
+            <div>
+              <span>侧倾</span>
+              <div class="motion-val">
+                <b id="dynRoll">{formatSigned(t.rollDeg(), 2)}</b>
+                <small>°</small>
+              </div>
+            </div>
+            <div>
+              <span>横摆率</span>
+              <div class="motion-val">
+                <b id="dynYawRate">{formatSigned(t.yawRateDeg(), 1)}</b>
+                <small>°/s</small>
+              </div>
+            </div>
+          </div>
+
+          <div class="compact-telemetry-row">
+            <div class="rh-strip" aria-label="动态前后车高">
+              <span>车高</span>
+              <b>
+                <em id="dynRhF">{t.rideHeightFrontMm().toFixed(1)}</em>/
+                <em id="dynRhR">{t.rideHeightRearMm().toFixed(1)}</em>mm
+              </b>
+              <Show when={t.isBottomed()}>
+                <span class="rh-badge" id="bumpBadge">
+                  触底
+                </span>
+              </Show>
+            </div>
+            <div class="aero-strip" aria-label="实时气动下压力与阻力">
+              <span>气动</span>
+              <b>
+                D <em id="dynAeroDown">{formatInt(t.downforceN())}</em> · F{' '}
+                <em id="dynAeroDrag">{formatInt(t.dragN())}</em>N
+              </b>
+            </div>
+          </div>
+
+          <div class="dynamics-strip" aria-label="加速度与总质量">
+            <div>
+              <span>纵向 Gx</span>
+              <b id="dynAccelLong">{formatSigned(t.accelLongG(), 2)} G</b>
+            </div>
+            <div>
+              <span>侧向 Gy</span>
+              <b id="dynAccelLat">{formatSigned(t.accelLatG(), 2)} G</b>
+            </div>
+            <div>
+              <span>最高盘温</span>
+              <b>
+                {Math.round(
+                  Math.max(
+                    t.brakeDiscTempC[0](),
+                    t.brakeDiscTempC[1](),
+                    t.brakeDiscTempC[2](),
+                    t.brakeDiscTempC[3](),
+                  ),
+                )}
+                ℃
+              </b>
+            </div>
+          </div>
+
+          <div class="telemetry-block" aria-label="轴荷与左右荷载比例">
+            <div class="dist-head">
+              <span>前轴 / 后轴</span>
+              <b>
+                {(frontShare() * 100).toFixed(1)}% / {((1 - frontShare()) * 100).toFixed(1)}%
+              </b>
+            </div>
+            <div class="dist-track front-rear">
+              <i style={{ transform: `scaleX(${frontShare().toFixed(3)})` }} />
+            </div>
+
+            <div class="dist-head dist-head-secondary">
+              <span>左 / 右 · 总质量 {Math.round(s.spec().dryMass + s.setup().fuelMass)} kg</span>
+              <b>
+                {(leftShare() * 100).toFixed(1)}% / {((1 - leftShare()) * 100).toFixed(1)}%
+              </b>
+            </div>
+            <div class="dist-track left-right">
+              <i style={{ transform: `scaleX(${leftShare().toFixed(3)})` }} />
+            </div>
+          </div>
+        </details>
+
+        <details class="telemetry-details">
+          <summary>
+            <span>静态特征详表（频率 / 阻尼 / 基准载）</span>
+            <span class="details-hint">展开</span>
+          </summary>
 
           <div class="garage-stats">
             <div>
@@ -329,187 +484,64 @@ export function RightPanel(props: RightPanelProps) {
               </div>
             </div>
           </Show>
+        </details>
 
-          <KinematicsChart sweep={() => sf()?.suspKinematicsSweep ?? null} />
-        </section>
+        <details class="telemetry-details">
+          <summary>
+            <span>弹性件与阻尼瞬态</span>
+            <span class="details-hint">展开</span>
+          </summary>
 
-        {/* ==================== LIVE ATTITUDE / RIDE HEIGHT / AERO ==================== */}
-        <div class="motion-strip" aria-label="车身实时姿态">
-          <div>
-            <span>升沉</span>
-            <div class="motion-val">
-              <b id="dynHeave">{formatSigned(t.heaveMm(), 1)}</b>
-              <small>mm</small>
-            </div>
-          </div>
-          <div>
-            <span>俯仰</span>
-            <div class="motion-val">
-              <b id="dynPitch">{formatSigned(t.pitchDeg(), 2)}</b>
-              <small>°</small>
-            </div>
-          </div>
-          <div>
-            <span>侧倾</span>
-            <div class="motion-val">
-              <b id="dynRoll">{formatSigned(t.rollDeg(), 2)}</b>
-              <small>°</small>
-            </div>
-          </div>
-          <div>
-            <span>横摆率</span>
-            <div class="motion-val">
-              <b id="dynYawRate">{formatSigned(t.yawRateDeg(), 1)}</b>
-              <small>°/s</small>
-            </div>
-          </div>
-        </div>
-
-        <div class="compact-telemetry-row">
-          <div class="rh-strip" aria-label="动态前后车高">
-            <span>车高</span>
-            <b>
-              <em id="dynRhF">{t.rideHeightFrontMm().toFixed(1)}</em>/
-              <em id="dynRhR">{t.rideHeightRearMm().toFixed(1)}</em>mm
-            </b>
-            <Show when={t.isBottomed()}>
-              <span class="rh-badge" id="bumpBadge">
-                触底
+          <section
+            id="elasticCard"
+            class={t.isReplayFrame() ? 'elastic-card is-replay' : 'elastic-card'}
+            aria-label="弹性件与阻尼瞬态"
+          >
+            <div class="elastic-head">
+              <span class="garage-title">弹性件与阻尼瞬态</span>
+              <span class="elastic-meta">
+                转向 <b>{formatSigned(s.input().steerDeg, 1)}°</b> ·{' '}
+                <em>
+                  {t.isReplayFrame()
+                    ? `定格 ${t.simTime().toFixed(3)}s`
+                    : s.running()
+                      ? '实时'
+                      : `暂停 ${t.simTime().toFixed(3)}s`}
+                </em>
               </span>
-            </Show>
-          </div>
-          <div class="aero-strip" aria-label="实时气动下压力与阻力">
-            <span>气动</span>
-            <b>
-              D <em id="dynAeroDown">{formatInt(t.downforceN())}</em> · F{' '}
-              <em id="dynAeroDrag">{formatInt(t.dragN())}</em>N
-            </b>
-          </div>
-        </div>
-
-        {/* ==================== 4-CORNER WHEEL LOAD BARS ==================== */}
-        <div class="corner-grid" aria-label="四角动态轮载">
-          {renderCornerCard(0)}
-          {renderCornerCard(1)}
-          {renderCornerCard(2)}
-          {renderCornerCard(3)}
-        </div>
-
-        {/* ==================== ELASTIC TRANSIENT CARD ==================== */}
-        <section
-          id="elasticCard"
-          class={t.isReplayFrame() ? 'elastic-card is-replay' : 'elastic-card'}
-          aria-label="弹性件与阻尼瞬态"
-        >
-          <div class="elastic-head">
-            <span class="garage-title">弹性件与阻尼瞬态</span>
-            <span class="elastic-meta">
-              转向 <b>{formatSigned(s.input().steerDeg, 1)}°</b> ·{' '}
-              <em>
-                {t.isReplayFrame()
-                  ? `定格 ${t.simTime().toFixed(3)}s`
-                  : s.running()
-                    ? '实时'
-                    : `暂停 ${t.simTime().toFixed(3)}s`}
-              </em>
-            </span>
-          </div>
-
-          <div class="elastic-table" role="table" aria-label="四角扭杆、弹性阻尼与限位力">
-            <div class="elastic-row elastic-row-head" role="row">
-              <span role="columnheader">角</span>
-              <span role="columnheader">扭杆 T / φ</span>
-              <span role="columnheader">弹阻合力 / 减震长</span>
-              <span role="columnheader">限位</span>
             </div>
-            {renderElasticRow(0)}
-            {renderElasticRow(1)}
-            {renderElasticRow(2)}
-            {renderElasticRow(3)}
-          </div>
 
-          <div class="elastic-arb-grid" aria-label="前后防倾杆瞬态">
-            <div class={arbClass(t.arbTorqueFrontNm(), t.arbForce[1]())}>
-              <span>前 ARB</span>
-              <b id="elArbFront">
-                {formatSigned(t.arbTwistFrontDeg(), 1)}° · {formatSigned(t.arbTorqueFrontNm(), 0)} N·m ·{' '}
-                {formatSignedLoad(t.arbForce[1](), unit())} {unit()}
-              </b>
+            <div class="elastic-table" role="table" aria-label="四角扭杆、弹性阻尼与限位力">
+              <div class="elastic-row elastic-row-head" role="row">
+                <span role="columnheader">角</span>
+                <span role="columnheader">扭杆 T / φ</span>
+                <span role="columnheader">弹阻合力 / 减震长</span>
+                <span role="columnheader">限位</span>
+              </div>
+              {renderElasticRow(0)}
+              {renderElasticRow(1)}
+              {renderElasticRow(2)}
+              {renderElasticRow(3)}
             </div>
-            <div class={arbClass(t.arbTorqueRearNm(), t.arbForce[3]())}>
-              <span>后 ARB</span>
-              <b id="elArbRear">
-                {formatSigned(t.arbTwistRearDeg(), 1)}° · {formatSigned(t.arbTorqueRearNm(), 0)} N·m ·{' '}
-                {formatSignedLoad(t.arbForce[3](), unit())} {unit()}
-              </b>
+
+            <div class="elastic-arb-grid" aria-label="前后防倾杆瞬态">
+              <div class={arbClass(t.arbTorqueFrontNm(), t.arbForce[1]())}>
+                <span>前 ARB</span>
+                <b id="elArbFront">
+                  {formatSigned(t.arbTwistFrontDeg(), 1)}° · {formatSigned(t.arbTorqueFrontNm(), 0)} N·m ·{' '}
+                  {formatSignedLoad(t.arbForce[1](), unit())} {unit()}
+                </b>
+              </div>
+              <div class={arbClass(t.arbTorqueRearNm(), t.arbForce[3]())}>
+                <span>后 ARB</span>
+                <b id="elArbRear">
+                  {formatSigned(t.arbTwistRearDeg(), 1)}° · {formatSigned(t.arbTorqueRearNm(), 0)} N·m ·{' '}
+                  {formatSignedLoad(t.arbForce[3](), unit())} {unit()}
+                </b>
+              </div>
             </div>
-          </div>
-        </section>
-
-        {/* ==================== DYNAMICS & AXLE DISTRIBUTION ==================== */}
-        <div class="dynamics-strip" aria-label="车速与加速度遥测">
-          <div>
-            <span>车速</span>
-            <b id="dynSpeedKph">{t.speedKph().toFixed(1)} km/h</b>
-          </div>
-          <div>
-            <span>纵向 Gx</span>
-            <b id="dynAccelLong">{formatSigned(t.accelLongG(), 2)} G</b>
-          </div>
-          <div>
-            <span>侧向 Gy</span>
-            <b id="dynAccelLat">{formatSigned(t.accelLatG(), 2)} G</b>
-          </div>
-        </div>
-
-        <div class="telemetry-block" aria-label="轴荷与左右荷载比例">
-          <div class="dist-head">
-            <span>前轴 / 后轴</span>
-            <b>
-              {(frontShare() * 100).toFixed(1)}% / {((1 - frontShare()) * 100).toFixed(1)}%
-            </b>
-          </div>
-          <div class="dist-track front-rear">
-            <i style={{ transform: `scaleX(${frontShare().toFixed(3)})` }} />
-          </div>
-
-          <div class="dist-head dist-head-secondary">
-            <span>左 / 右</span>
-            <b>
-              {(leftShare() * 100).toFixed(1)}% / {((1 - leftShare()) * 100).toFixed(1)}%
-            </b>
-          </div>
-          <div class="dist-track left-right">
-            <i style={{ transform: `scaleX(${leftShare().toFixed(3)})` }} />
-          </div>
-        </div>
-
-        <div class="total-strip">
-          <div>
-            <span>动态总法向</span>
-            <b id="totalNormal">
-              {formatLoad(sumLoads(), unit())} {unit()}
-            </b>
-          </div>
-          <div>
-            <span>总质量</span>
-            <b>{Math.round(s.spec().dryMass + s.setup().fuelMass)} kg</b>
-          </div>
-          <div>
-            <span>最高盘温</span>
-            <b>
-              {Math.round(
-                Math.max(
-                  t.brakeDiscTempC[0](),
-                  t.brakeDiscTempC[1](),
-                  t.brakeDiscTempC[2](),
-                  t.brakeDiscTempC[3](),
-                ),
-              )}
-              ℃
-            </b>
-          </div>
-        </div>
+          </section>
+        </details>
       </div>
       <div
         class={
