@@ -15,6 +15,7 @@ import {
   type SweepControllerHost,
   type SweepPoolRunner,
 } from '../src/domain/sweep/controller';
+import type { NativeSweepRunner } from '../src/domain/ports/native-sweep';
 import { createDefaultSweepPoolFactory } from '../src/app/composition/sweep-runtime';
 import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
 import type { SweepPoolClient } from '../src/runtime/sweep-worker-pool';
@@ -504,5 +505,82 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
 
     await ctrl.dispose();
     expect(disposedPools).toBe(2);
+  });
+
+  it('P2-4: lazily creates native runner via injected nativeSweepRunnerFactory without platform globals', async () => {
+    const cfg = createDefaultRigConfig();
+    let factoryCalls = 0;
+    const makeNative = (): NativeSweepRunner => {
+      factoryCalls += 1;
+      return {
+        activeRunId: null,
+        isDisposed: false,
+        async startSweep(req) {
+          const total = req.axes[0].count * req.axes[1].count;
+          return {
+            runId: req.runId,
+            status: 'completed',
+            axes: [
+              { ...req.axes[0], values: Array.from({ length: req.axes[0].count }, (_, i) => req.axes[0].start + i) },
+              { ...req.axes[1], values: Array.from({ length: req.axes[1].count }, (_, i) => req.axes[1].start + i) },
+            ],
+            metrics: req.metrics.map((metric) => ({ metric, values: new Float64Array(total) })),
+            cellStatus: new Uint16Array(total),
+            cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
+            physicsConfigHash: 'a'.repeat(64),
+            experimentConfigHash: 'b'.repeat(64),
+            sweepRequestHash: 'c'.repeat(64),
+            durationS: req.durationS,
+            stepHz: req.stepHz,
+            seed: req.seed,
+            totalSteps: 100,
+            activeSteps: 0,
+            tailSteps: 0,
+            sampleStride: 5,
+            completedCount: total,
+            error: null,
+            baseRevisions: req.baseRevisions,
+            baseInputEventSeq: req.baseInputEventSeq,
+          };
+        },
+        async cancelSweep() {},
+        async releaseResult() {},
+        async exportParquet() {
+          return { saved: true, path: '/mock/sweep.parquet', byteLength: 512 };
+        },
+        async dispose() {},
+      };
+    };
+
+    const fakeLiveClient = {
+      isReady: true,
+      async registerSweepResult() {},
+    } as unknown as PhysicsWorkerClient;
+
+    const ctrl = createSweepController(
+      {
+        getClient: () => fakeLiveClient,
+        getSpec: () => cfg.spec,
+        getSetup: () => cfg.setup,
+        getCondition: () => cfg.condition,
+        getView: () => cfg.view,
+        getRevisions: () => ({ geometryRevision: 1, setupRevision: 1 }),
+        getPhysicsConfigHash: () => 'a'.repeat(64),
+        getInputEventSeq: () => 0,
+        onSweepApplied: () => undefined,
+        showToast: () => undefined,
+      },
+      { nativeSweepRunnerFactory: makeNative },
+    );
+
+    expect(ctrl.isNativeBackend()).toBe(true);
+    expect(factoryCalls).toBe(0);
+    ctrl.setGridSize('16x16');
+    const res = await ctrl.startSweep({ durationS: 0.2 });
+    expect(res?.status).toBe('completed');
+    expect(factoryCalls).toBe(1);
+    const saved = await ctrl.exportParquet('/mock/sweep.parquet');
+    expect(saved).toEqual({ saved: true, path: '/mock/sweep.parquet', byteLength: 512 });
+    await ctrl.dispose();
   });
 });

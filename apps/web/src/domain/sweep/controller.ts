@@ -31,12 +31,8 @@ import {
   type CarpetViewportSnapshot,
   type OscilloscopePerfStats,
 } from '@fs01/oscilloscope';
-import {
-  TauriNativeSweepRunner,
-  isTauriDesktop,
-  type FileSaveResponse,
-  type NativeSweepRunner,
-} from '../../platform/desktop';
+import type { FileSaveResult } from '../ports/file-sink';
+import type { NativeSweepRunner, NativeSweepRunnerFactory } from '../ports/native-sweep';
 import {
   ALL_SWEEP_METRICS,
   SWEEP_AXIS_BY_PATH,
@@ -128,8 +124,10 @@ export interface SweepControllerOptions {
   ) => Promise<void> | void;
   /** Marks sweep results as originating from a cross-engine backend (e.g. tauri-hybrid native rayon, v5.4 §10.3 < 1e-6). */
   readonly crossBackend?: boolean;
-  /** Optional native Tauri Rayon sweep runner override (auto-selected in Tauri desktop host). */
+  /** Optional native Tauri Rayon sweep runner override (injected from app/composition). */
   readonly nativeSweepRunner?: NativeSweepRunner;
+  /** Optional lazy factory for creating a native sweep runner (injected from app/composition). */
+  readonly nativeSweepRunnerFactory?: NativeSweepRunnerFactory;
 }
 
 export interface SweepStartOptions {
@@ -246,8 +244,7 @@ export function createSweepController(
   let pool: SweepPoolRunner | null = null;
   let nativeRunner: NativeSweepRunner | null = options.nativeSweepRunner ?? null;
   const useNativeBackend = (): boolean =>
-    Boolean(options.nativeSweepRunner)
-    || (!options.poolFactory && isTauriDesktop());
+    Boolean(options.nativeSweepRunner || options.nativeSweepRunnerFactory);
   let renderer: CarpetPlotRenderer | null = null;
   let resizeObserver: ResizeObserver | null = null;
   let completedRun: CompletedSweepRecord | null = null;
@@ -337,8 +334,15 @@ export function createSweepController(
 
   function ensureNativeRunner(): NativeSweepRunner {
     if (nativeRunner && !nativeRunner.isDisposed) return nativeRunner;
-    nativeRunner = options.nativeSweepRunner ?? new TauriNativeSweepRunner();
-    return nativeRunner;
+    if (options.nativeSweepRunner) {
+      nativeRunner = options.nativeSweepRunner;
+      return nativeRunner;
+    }
+    if (options.nativeSweepRunnerFactory) {
+      nativeRunner = options.nativeSweepRunnerFactory();
+      return nativeRunner;
+    }
+    throw new ProtocolException('E_UNSUPPORTED', '原生扫参后端不可用');
   }
 
   function ensurePool(): SweepPoolRunner {
@@ -912,7 +916,7 @@ export function createSweepController(
   }
 
   /** Exports the completed native Rayon sweep grid to Apache Parquet (Contract §8.6.2). */
-  async function exportParquet(directPath?: string): Promise<FileSaveResponse | null> {
+  async function exportParquet(directPath?: string): Promise<FileSaveResult | null> {
     const run = completedRun;
     if (!run || status() !== 'completed') {
       host.showToast('请先完成一次扫参后再导出 .parquet');

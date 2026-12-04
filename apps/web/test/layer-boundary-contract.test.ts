@@ -23,12 +23,8 @@ interface IgnoreEntry {
   readonly phase: string;
 }
 
-/** `docs/plan/ui-redesign-plan.md` §1.3 剩余违规（P2-1/P2-2/P2-3/P2-5/P2-6/P2-7 清零 14 处后）：仅余 P2-4 的 3 处值导入 / 3 文件。 */
+/** `docs/plan/ui-redesign-plan.md` §1.3 全部 17 处违规已清零（P2-1 ~ P2-7 完成），待 P2-8 删除白名单与基线对账块。 */
 const LAYER_BOUNDARY_IGNORE: readonly IgnoreEntry[] = [
-  // P2-4 domain 去 platform（FileSink + OscBridgePort 两个端口）
-  { file: 'apps/web/src/domain/export/poster.ts', line: 4, from: 'domain', to: 'platform', kind: 'value', phase: 'P2-4' },
-  { file: 'apps/web/src/domain/replay/controller.ts', line: 24, from: 'domain', to: 'platform', kind: 'value', phase: 'P2-4' },
-  { file: 'apps/web/src/domain/sweep/controller.ts', line: 39, from: 'domain', to: 'platform', kind: 'value', phase: 'P2-4' },
 ];
 
 const VALID_PHASES = new Set(['P2-1', 'P2-2', 'P2-3', 'P2-4', 'P2-5', 'P2-6', 'P2-7']);
@@ -118,7 +114,7 @@ describe('P0-1 依赖方向门禁', () => {
 describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
   const scan = scanLayerImports();
 
-  it('3 处剩余违规与白名单逐条一致（值 3 / type 0 / 3 文件，仅余 P2-4）', () => {
+  it('0 处剩余违规与空白名单一致（P2-1 ~ P2-7 全部清零，待 P2-8 删除本块）', () => {
     const discovered = scan.violations
       .map((violation) => ({ ...toEntry(violation), phase: 'P2-?' }))
       .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
@@ -127,9 +123,9 @@ describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
     expect(discovered.map(({ phase: _phase, ...rest }) => rest)).toEqual(
       expected.map(({ phase: _phase, ...rest }) => rest),
     );
-    expect(scan.violations).toHaveLength(3);
-    expect(scan.violations.filter((violation) => violation.kind === 'value')).toHaveLength(3);
+    expect(scan.violations).toHaveLength(0);
+    expect(scan.violations.filter((violation) => violation.kind === 'value')).toHaveLength(0);
     expect(scan.violations.filter((violation) => violation.kind === 'type')).toHaveLength(0);
-    expect(new Set(scan.violations.map((violation) => violation.file)).size).toBe(3);
+    expect(new Set(scan.violations.map((violation) => violation.file)).size).toBe(0);
   });
 });

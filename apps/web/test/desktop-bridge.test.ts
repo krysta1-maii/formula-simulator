@@ -35,6 +35,7 @@ import {
 import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
 import { createReplayOscilloscopeController } from '../src/domain/replay/controller';
 import { createSweepController } from '../src/domain/sweep/controller';
+import { createDesktopOscBridge } from '../src/app/composition/platform-ports';
 import { createWorkbenchStore } from '../src/app/composition/workbench';
 
 function installMockTauriInternals() {
@@ -832,6 +833,7 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
       pullLatestFrame: () => false,
       showToast: () => undefined,
       isOscDetached: () => true,
+      oscBridge: createDesktopOscBridge(),
     });
 
     const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));

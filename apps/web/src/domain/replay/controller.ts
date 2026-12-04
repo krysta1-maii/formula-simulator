@@ -1,6 +1,7 @@
 import { batch, createSignal } from 'solid-js';
 import {
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
+  ProtocolException,
   TELEMETRY_SAMPLE_OFFSETS,
   detectReplayContainerFormat,
   type LoadUnit, type PhysicsWorkerClient, type ReplayCompression, type ReplayExportFormat,
@@ -13,15 +14,8 @@ import {
   type OscilloscopeChannelGroupId, type OscilloscopePerfStats, type SeriesSummary,
   type SeriesSummaryDelta, type WaveformViewportSnapshot,
 } from '@fs01/oscilloscope';
-import {
-  isTauriDesktop,
-  openNativeReplayFile,
-  pushOscBaselineABinary,
-  pushOscFullSnapshotBinary,
-  pushOscLiveBatchBinary,
-  saveNativeBinaryFile,
-  sendOscControl,
-} from '../../platform/desktop';
+import type { FileSink } from '../ports/file-sink';
+import type { OscBridgePort } from '../ports/osc-bridge';
 import type {
   DockOscilloscopeViewModelAccessors,
   OscilloscopeViewModel,
@@ -53,6 +47,10 @@ export interface ReplayControllerHost {
   pullLatestFrame(forceSync?: boolean): boolean;
   showToast(message: string, durationMs?: number): void;
   isOscDetached?(): boolean;
+  /** Optional injected binary file sink for native desktop save/open dialogs. */
+  readonly fileSink?: FileSink;
+  /** Optional injected cross-window binary oscilloscope bridge port. */
+  readonly oscBridge?: OscBridgePort;
 }
 
 export interface ReplayImportResult {
@@ -116,6 +114,10 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
   let lastSyncedUnits: LoadUnit = host.getUnits();
   let disposed = false;
 
+  const fileSink = host.fileSink;
+  const oscBridge = host.oscBridge;
+  const isOscBridgeReady = (): boolean => Boolean(oscBridge?.isAvailable());
+
   // Serialized + coalesced detached oscilloscope binary IPC queue (A-P1-3).
   interface QueuedOscLiveBatch {
     chunks: Float64Array[];
@@ -140,7 +142,7 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
   async function flushOscLiveBatchQueue(): Promise<void> {
     try {
       while (!disposed && oscLivePending !== null) {
-        if (!host.isOscDetached?.() || sourceMode() !== 'live' || !isTauriDesktop()) {
+        if (!host.isOscDetached?.() || sourceMode() !== 'live' || !isOscBridgeReady()) {
           oscLivePending = null;
           break;
         }
@@ -162,7 +164,7 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
         }
 
         await enqueueOscBinaryTask(() =>
-          pushOscLiveBatchBinary(
+          oscBridge!.pushLiveBatch(
             merged,
             batchToSend.sampleCount,
             batchToSend.reset,
@@ -357,7 +359,7 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setTotalDropped((prev) => prev + batchData.droppedCount);
     }
     liveSeries.appendBatch(batchData.words, batchData.sampleCount, batchData.reset);
-    if (host.isOscDetached?.() && sourceMode() === 'live' && isTauriDesktop()) {
+    if (host.isOscDetached?.() && sourceMode() === 'live' && isOscBridgeReady()) {
       enqueueOscLiveBatchPush(
         batchData.words,
         batchData.sampleCount,
@@ -511,8 +513,8 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 
   /** Broadcasts lightweight scalar playback & cursor state to the detached oscilloscope window. */
   function syncDetachedPlaybackState(): void {
-    if (!host.isOscDetached?.() || !isTauriDesktop()) return;
-    void sendOscControl({
+    if (!host.isOscDetached?.() || !isOscBridgeReady()) return;
+    void oscBridge!.sendControl({
       sourceWindow: 'main',
       action: 'sync-state',
       units: host.getUnits(),
@@ -601,10 +603,10 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setCursorReadout(null);
     }
     recomputeSummary(true);
-    if (host.isOscDetached?.() && isTauriDesktop()) {
+    if (host.isOscDetached?.() && isOscBridgeReady()) {
       clearPendingOscLivePush();
-      void enqueueOscBinaryTask(() => pushOscFullSnapshotBinary(liveSeries, 'live')).catch(() => undefined);
-      void sendOscControl({
+      void enqueueOscBinaryTask(() => oscBridge!.pushFullSnapshot(liveSeries, 'live')).catch(() => undefined);
+      void oscBridge!.sendControl({
         sourceWindow: 'main',
         action: 'sync-state',
         sourceMode: 'live',
@@ -641,9 +643,9 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     });
     waveformRenderer?.setBaselineSeries(snapshot);
     refreshCursorReadout();
-    if (host.isOscDetached?.() && isTauriDesktop()) {
-      void enqueueOscBinaryTask(() => pushOscBaselineABinary(pinned.label, pinned.series)).catch(() => undefined);
-      void sendOscControl({
+    if (host.isOscDetached?.() && isOscBridgeReady()) {
+      void enqueueOscBinaryTask(() => oscBridge!.pushBaselineA(pinned.label, pinned.series)).catch(() => undefined);
+      void oscBridge!.sendControl({
         sourceWindow: 'main',
         action: 'compare-enabled',
         compareEnabled: true,
@@ -660,8 +662,8 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     });
     waveformRenderer?.setBaselineSeries(null);
     refreshCursorReadout();
-    if (host.isOscDetached?.() && isTauriDesktop()) {
-      void enqueueOscBinaryTask(() => pushOscBaselineABinary('', null)).catch(() => undefined);
+    if (host.isOscDetached?.() && isOscBridgeReady()) {
+      void enqueueOscBinaryTask(() => oscBridge!.pushBaselineA('', null)).catch(() => undefined);
     }
     host.showToast('已清除基线 A');
   }
@@ -670,8 +672,8 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     setCompareEnabledSignal(enabled);
     waveformRenderer?.setBaselineSeries(enabled ? (baselineA()?.series ?? null) : null);
     refreshCursorReadout();
-    if (host.isOscDetached?.() && isTauriDesktop()) {
-      void sendOscControl({
+    if (host.isOscDetached?.() && isOscBridgeReady()) {
+      void oscBridge!.sendControl({
         sourceWindow: 'main',
         action: 'compare-enabled',
         compareEnabled: enabled,
@@ -687,8 +689,8 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setViewport(waveformRenderer.getViewportSnapshot());
     }
     refreshCursorReadout();
-    if (host.isOscDetached?.() && isTauriDesktop()) {
-      void sendOscControl({
+    if (host.isOscDetached?.() && isOscBridgeReady()) {
+      void oscBridge!.sendControl({
         sourceWindow: 'main',
         action: 'channel-group',
         channelGroup: group,
@@ -705,8 +707,8 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setViewport(waveformRenderer.getViewportSnapshot());
     }
     refreshCursorReadout();
-    if (host.isOscDetached?.() && isTauriDesktop()) {
-      void sendOscControl({
+    if (host.isOscDetached?.() && isOscBridgeReady()) {
+      void oscBridge!.sendControl({
         sourceWindow: 'main',
         action: 'units',
         units,
@@ -765,8 +767,8 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
         replaySessionId: useActiveReplay ? session.replaySessionId : null,
       });
       if (triggerDownload) {
-        if (isTauriDesktop()) {
-          const saved = await saveNativeBinaryFile(format, result.data, result.suggestedFileName);
+        if (fileSink?.hasNativeDialog) {
+          const saved = await fileSink.saveBinary(format, result.data, result.suggestedFileName);
           if (!saved.saved) {
             host.showToast('已取消保存');
             return result;
@@ -908,10 +910,10 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       syncFrictionFromSeriesIndex(session.sampleIndex, true);
       refreshCursorReadout(session.sampleIndex);
       recomputeSummary(true);
-      if (host.isOscDetached?.() && isTauriDesktop()) {
+      if (host.isOscDetached?.() && isOscBridgeReady()) {
         clearPendingOscLivePush();
-        void enqueueOscBinaryTask(() => pushOscFullSnapshotBinary(fileSeries, 'file')).catch(() => undefined);
-        void sendOscControl({
+        void enqueueOscBinaryTask(() => oscBridge!.pushFullSnapshot(fileSeries, 'file')).catch(() => undefined);
+        void oscBridge!.sendControl({
           sourceWindow: 'main',
           action: 'sync-state',
           sourceMode: 'file',
@@ -967,19 +969,22 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 
   /** Opens `.fs01replay` via OS native Open Dialog (Contract §8.6.2, forbids .parquet/.csv). */
   async function openReplayFromNativeDialog(directPath?: string): Promise<ReplayImportResult | null> {
-    const opened = await openNativeReplayFile(directPath);
+    if (!fileSink?.openReplayFile) {
+      throw new ProtocolException('E_UNSUPPORTED', '原生回放文件打开对话框不可用');
+    }
+    const opened = await fileSink.openReplayFile(directPath);
     if (opened.cancelled || !opened.data) return null;
     return importReplayFile(opened.data);
   }
 
-  /** Syncs the full current series + Pin A baseline to the Tauri binary oscilloscope bridge. */
+  /** Syncs the full current series + Pin A baseline to the detached oscilloscope bridge. */
   async function syncDetachedWindowBinary(): Promise<void> {
-    if (!isTauriDesktop()) return;
+    if (!isOscBridgeReady()) return;
     clearPendingOscLivePush();
-    await enqueueOscBinaryTask(() => pushOscFullSnapshotBinary(activeSeries(), sourceMode()));
+    await enqueueOscBinaryTask(() => oscBridge!.pushFullSnapshot(activeSeries(), sourceMode()));
     const pin = baselineA();
-    await enqueueOscBinaryTask(() => pushOscBaselineABinary(pin?.label ?? '', pin?.series ?? null));
-    await sendOscControl({
+    await enqueueOscBinaryTask(() => oscBridge!.pushBaselineA(pin?.label ?? '', pin?.series ?? null));
+    await oscBridge!.sendControl({
       sourceWindow: 'main',
       action: 'sync-state',
       channelGroup: channelGroup(),

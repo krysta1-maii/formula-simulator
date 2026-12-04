@@ -8,6 +8,8 @@ import {
   type ReplaySeriesData, type ReplaySessionInfo, type WorkerEndpoint,
 } from '@fs01/protocol';
 import { createReplayOscilloscopeController, type ReplayControllerHost } from '../src/domain/replay/controller';
+import type { FileSink } from '../src/domain/ports/file-sink';
+import type { OscBridgeControlMessage, OscBridgePort } from '../src/domain/ports/osc-bridge';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
 import { createWorkbenchStore } from '../src/app/composition/workbench';
@@ -386,5 +388,193 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
     expect(ctrl.cursorIndex()).toBeNull();
 
     ctrl.dispose();
+  });
+
+  it('P2-4: delegates binary file I/O and detached oscilloscope sync through injected FileSink & OscBridgePort without Tauri globals', async () => {
+    const sampleStride = 72;
+    const words = new Float64Array(2 * sampleStride);
+    words[TELEMETRY_SAMPLE_OFFSETS.t] = 0.01;
+    words[sampleStride + TELEMETRY_SAMPLE_OFFSETS.t] = 0.02;
+
+    const savedCalls: Array<{ format: string; name: string; size: number }> = [];
+    const openedPaths: Array<string | undefined> = [];
+    let saveShouldSucceed = true;
+    let openCancelled = false;
+
+    const rawHeader = new Uint8Array(16);
+    rawHeader.set([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35]); // FS01RPL5
+
+    const mockFileSink: FileSink = {
+      hasNativeDialog: true,
+      async saveBinary(format, data, suggestedFileName) {
+        const size = data instanceof Uint8Array
+          ? data.byteLength
+          : typeof data === 'string'
+            ? data.length
+            : data.byteLength;
+        savedCalls.push({ format, name: suggestedFileName, size });
+        return { saved: saveShouldSucceed, path: saveShouldSucceed ? `/mock/${suggestedFileName}` : null, byteLength: size };
+      },
+      async openReplayFile(directPath) {
+        openedPaths.push(directPath);
+        if (openCancelled) return { cancelled: true, fileName: null, data: null };
+        return { cancelled: false, fileName: 'demo.fs01replay', data: rawHeader.buffer.slice(0) };
+      },
+    };
+
+    const livePushes: Array<{ sampleCount: number; reset: boolean; droppedCount: number }> = [];
+    const fullSnapshots: Array<{ count: number; mode: 'live' | 'file' }> = [];
+    const baselines: Array<{ label: string; count: number }> = [];
+    const controls: OscBridgeControlMessage[] = [];
+
+    const mockOscBridge: OscBridgePort = {
+      isAvailable: () => true,
+      async pushLiveBatch(_words, sampleCount, reset, droppedCount) {
+        livePushes.push({ sampleCount, reset, droppedCount });
+        return sampleCount;
+      },
+      async pushFullSnapshot(series, sourceMode) {
+        fullSnapshots.push({ count: series.count, mode: sourceMode });
+        return series.count;
+      },
+      async pushBaselineA(label, series) {
+        baselines.push({ label, count: series?.count ?? 0 });
+        return series?.count ?? 0;
+      },
+      async sendControl(msg) {
+        controls.push(msg);
+      },
+    };
+
+    let activeSession: ReplaySessionInfo | null = null;
+    const toasts: string[] = [];
+    let pendingDrain: { words: Float64Array; sampleCount: number; reset: boolean; droppedCount: number } | null = {
+      words,
+      sampleCount: 2,
+      reset: true,
+      droppedCount: 0,
+    };
+
+    const fakeClient = {
+      isReady: true,
+      isRunning: true,
+      drainTelemetrySamples: () => {
+        const out = pendingDrain;
+        pendingDrain = null;
+        return out;
+      },
+      async exportReplay() {
+        return {
+          format: 'fs01replay' as const,
+          compression: 'gzip' as const,
+          mimeType: 'application/octet-stream',
+          suggestedFileName: 'demo.fs01replay',
+          byteLength: 16,
+          sampleCount: 2,
+          data: rawHeader.buffer.slice(0),
+        };
+      },
+      async openReplay() {
+        activeSession = {
+          replaySessionId: 'file-mock',
+          sessionId: 'mock-session',
+          source: 'fs01replay',
+          active: true,
+          sampleIndex: 0,
+          sampleCount: 2,
+          segment: 0,
+          t: 0.01,
+          liveTime: 0.02,
+          stepCount: 0,
+          inputEventSeq: 0,
+          revisions: { geometryRevision: 1, setupRevision: 1 },
+          physicsConfigHash: 'h'.repeat(64),
+          experimentConfigHash: 'e'.repeat(64),
+        };
+        return activeSession;
+      },
+      async readReplaySeries(): Promise<ReplaySeriesData> {
+        return {
+          replaySessionId: 'file-mock',
+          source: 'fs01replay',
+          sampleCount: 2,
+          stepHz: 500,
+          sampleHz: 100,
+          stride: sampleStride,
+          physicsConfigHash: 'h'.repeat(64),
+          experimentConfigHash: 'e'.repeat(64),
+          initialInput: { steerDeg: 0, steerHold: false, throttle: 0, brake: 0, excitationLoop: false, excitation: null },
+          inputEvents: [],
+          words: words.buffer.slice(0),
+          summary: null,
+        };
+      },
+      async closeReplay() {
+        activeSession = null;
+      },
+    } as unknown as PhysicsWorkerClientType;
+
+    const ctrl = createReplayOscilloscopeController({
+      getClient: () => fakeClient,
+      getUnits: () => 'N',
+      getSetupLabel: () => 'MOCK',
+      getReplaySession: () => activeSession,
+      setReplaySession: (s) => { activeSession = s; },
+      getRunning: () => true,
+      setRunning: () => undefined,
+      pullLatestFrame: () => false,
+      showToast: (m) => { toasts.push(m); },
+      isOscDetached: () => true,
+      fileSink: mockFileSink,
+      oscBridge: mockOscBridge,
+    });
+
+    // 1. Live drain pushes through injected OscBridgePort.
+    ctrl.drainFromBackend();
+    await new Promise<void>((r) => setTimeout(r, 0));
+    expect(livePushes).toEqual([{ sampleCount: 2, reset: true, droppedCount: 0 }]);
+
+    // 2. Pin A, channel switch, compare toggle, and full sync route through injected OscBridgePort.
+    ctrl.pinBaselineA('Run A');
+    ctrl.setChannelGroup('ride');
+    ctrl.setCompareEnabled(false);
+    await ctrl.syncDetachedWindowBinary();
+    expect(baselines.some((b) => b.label === 'Run A' && b.count === 2)).toBe(true);
+    expect(fullSnapshots.some((s) => s.mode === 'live' && s.count === 2)).toBe(true);
+    expect(controls.some((c) => c.action === 'channel-group' && c.channelGroup === 'ride')).toBe(true);
+    expect(controls.some((c) => c.action === 'compare-enabled' && c.compareEnabled === false)).toBe(true);
+    expect(controls.some((c) => c.action === 'sync-state')).toBe(true);
+
+    // 3. Export & native open route through injected FileSink (saved + cancelled paths).
+    await ctrl.exportReplayFile('fs01replay', 'gzip', true);
+    expect(savedCalls).toHaveLength(1);
+    expect(savedCalls[0]).toEqual({ format: 'fs01replay', name: 'demo.fs01replay', size: 16 });
+
+    saveShouldSucceed = false;
+    await ctrl.exportReplayFile('fs01replay', 'gzip', true);
+    expect(toasts).toContain('已取消保存');
+
+    openCancelled = true;
+    expect(await ctrl.openReplayFromNativeDialog('/mock/in.fs01replay')).toBeNull();
+    openCancelled = false;
+    const imported = await ctrl.openReplayFromNativeDialog('/mock/in.fs01replay');
+    expect(imported?.series.sampleCount).toBe(2);
+    expect(openedPaths).toEqual(['/mock/in.fs01replay', '/mock/in.fs01replay']);
+
+    ctrl.dispose();
+
+    // 4. Omitting fileSink causes openReplayFromNativeDialog to throw E_UNSUPPORTED.
+    const noSinkCtrl = createReplayOscilloscopeController({
+      getClient: () => fakeClient,
+      getUnits: () => 'N',
+      getSetupLabel: () => 'MOCK',
+      getReplaySession: () => null,
+      setReplaySession: () => undefined,
+      setRunning: () => undefined,
+      pullLatestFrame: () => false,
+      showToast: () => undefined,
+    });
+    await expect(noSinkCtrl.openReplayFromNativeDialog()).rejects.toMatchObject({ code: 'E_UNSUPPORTED' });
+    noSinkCtrl.dispose();
   });
 });

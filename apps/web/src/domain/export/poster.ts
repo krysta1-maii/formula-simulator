@@ -1,7 +1,7 @@
 import type { RigConfigV3, StaticFeatures } from '@fs01/protocol';
 import { APP_VERSION } from '../persistence/defaults';
 import { GRAVITY, formatLoad } from '../format';
-import { isTauriDesktop, saveNativeBinaryFile } from '../../platform/desktop';
+import type { FileSink } from '../ports/file-sink';
 
 export interface PosterTelemetrySnapshot {
   readonly simTime: number;
@@ -41,6 +41,8 @@ export interface PosterExportOptions {
   readonly telemetry: PosterTelemetrySnapshot;
   /** Injected drawing-surface palette provided by the composition root. */
   readonly palette: PosterPalette;
+  /** Optional injected binary file sink for native desktop save dialogs. */
+  readonly fileSink?: FileSink;
   readonly triggerDownload?: boolean;
 }
 
@@ -256,9 +258,9 @@ export async function exportEngineeringPoster(
 
   let saved = true;
   if (options.triggerDownload !== false) {
-    if (isTauriDesktop()) {
+    if (options.fileSink?.hasNativeDialog) {
       const bytes = new Uint8Array(await blob.arrayBuffer());
-      const res = await saveNativeBinaryFile('png', bytes, fileName);
+      const res = await options.fileSink.saveBinary('png', bytes, fileName);
       saved = res.saved;
     } else if (typeof URL !== 'undefined' && typeof document !== 'undefined') {
       const url = URL.createObjectURL(blob);

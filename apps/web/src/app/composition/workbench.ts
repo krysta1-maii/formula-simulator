@@ -16,6 +16,11 @@ import type { SweepPoolClient } from '../../runtime/sweep-worker-pool';
 import type { WasmBindings } from '../../runtime/wasm/adapter';
 import { createDefaultSweepPoolFactory } from './sweep-runtime';
 import {
+  createDesktopFileSink,
+  createDesktopNativeSweepRunnerFactory,
+  createDesktopOscBridge,
+} from './platform-ports';
+import {
   CHASSIS_PRESETS, EXCITATION_PRESET_BY_KIND, MANEUVER_SETUP_PRESETS,
   PLAYBACK_RATES, RIG_DEFAULTS, createDefaultRigConfig,
 } from '../../domain/persistence/defaults';
@@ -315,6 +320,9 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
     return telemetryStore.pullLatestFrame(client, forceSync);
   }
 
+  const fileSink = createDesktopFileSink();
+  const oscBridge = createDesktopOscBridge();
+
   const replayHost = {
     getClient: () => client,
     getUnits: () => view().units,
@@ -326,6 +334,8 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
     pullLatestFrame,
     showToast,
     isOscDetached: () => oscilloscopeDetached(),
+    fileSink,
+    oscBridge,
   };
   const oscilloscope: ReplayOscilloscopeController = createReplayOscilloscopeController(replayHost);
 
@@ -343,15 +353,22 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
     const { sweepClientFactory, loadBindings, poolFactory, ...rest } = raw ?? {};
     const hasCustomPoolOverride = Boolean(poolFactory || sweepClientFactory || loadBindings);
     const resolvedPoolFactory = poolFactory
-      ?? (hasCustomPoolOverride || !isTauriDesktop()
-        ? createDefaultSweepPoolFactory({
-          ...(sweepClientFactory ? { sweepClientFactory } : {}),
-          ...(loadBindings ? { loadBindings } : {}),
-        })
-        : undefined);
-    return resolvedPoolFactory
-      ? { ...rest, poolFactory: resolvedPoolFactory }
-      : rest;
+      ?? createDefaultSweepPoolFactory({
+        ...(sweepClientFactory ? { sweepClientFactory } : {}),
+        ...(loadBindings ? { loadBindings } : {}),
+      });
+    const shouldUseDesktopNative =
+      !rest.nativeSweepRunner
+      && !rest.nativeSweepRunnerFactory
+      && !hasCustomPoolOverride
+      && isTauriDesktop();
+    return {
+      ...rest,
+      poolFactory: resolvedPoolFactory,
+      ...(shouldUseDesktopNative
+        ? { nativeSweepRunnerFactory: createDesktopNativeSweepRunnerFactory() }
+        : {}),
+    };
   };
 
   const sweep: SweepController = createSweepController(
@@ -1267,6 +1284,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
           accelLatG: t.accelLatG(),
         },
         palette: posterPalette,
+        fileSink,
         triggerDownload,
       });
       if (triggerDownload && result.saved === false) {
