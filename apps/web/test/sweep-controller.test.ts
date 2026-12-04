@@ -10,7 +10,13 @@ import {
   type StaticFeatures,
   type WorkerEndpoint,
 } from '@fs01/protocol';
-import { createSweepController, type SweepControllerHost } from '../src/domain/sweep/controller';
+import {
+  createSweepController,
+  type SweepControllerHost,
+  type SweepPoolRunner,
+} from '../src/domain/sweep/controller';
+import { createDefaultSweepPoolFactory } from '../src/app/composition/sweep-runtime';
+import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
 import type { SweepPoolClient } from '../src/runtime/sweep-worker-pool';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
@@ -309,24 +315,26 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
 
       const ctrl = createSweepController(host, {
         workerCount: 2,
-        loadBindings: () => bindingsPromise,
-        sweepClientFactory: () => {
-          if (failFirstWorkerInit) {
-            failFirstWorkerInit = false;
-            const brokenClient: SweepPoolClient = {
-              async init() {
-                throw new ProtocolException('E_WASM_INIT', 'simulated worker crash', { fatal: true });
-              },
-              startSweep() { return Promise.reject(new Error('unused')); },
-              async cancelSweep() {},
-              async dispose() {},
-            };
-            return brokenClient;
-          }
-          const w = createConnectedWorker(false);
-          poolWorkers.push(w);
-          return w.client;
-        },
+        poolFactory: createDefaultSweepPoolFactory({
+          loadBindings: () => bindingsPromise,
+          sweepClientFactory: () => {
+            if (failFirstWorkerInit) {
+              failFirstWorkerInit = false;
+              const brokenClient: SweepPoolClient = {
+                async init() {
+                  throw new ProtocolException('E_WASM_INIT', 'simulated worker crash', { fatal: true });
+                },
+                startSweep() { return Promise.reject(new Error('unused')); },
+                async cancelSweep() {},
+                async dispose() {},
+              };
+              return brokenClient;
+            }
+            const w = createConnectedWorker(false);
+            poolWorkers.push(w);
+            return w.client;
+          },
+        }),
         registerSweepResult: (request, result) => {
           live.adapter.registerSweepResult(request, result);
         },
@@ -373,4 +381,128 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
       await Promise.all(poolWorkers.map((w) => w.close()));
     }
   }, 60_000);
+
+  it('P2-3: runs cleanly with an injected SweepPoolRunner (pool rebuild, liveClient.registerSweepResult, and missing-factory guard)', async () => {
+    const cfg = createDefaultRigConfig();
+    let createdPools = 0;
+    let disposedPools = 0;
+    const registered: Array<{ runId: string; crossBackend?: boolean }> = [];
+
+    const makeMockPool = (shouldBreak: boolean): SweepPoolRunner => {
+      createdPools += 1;
+      let broken = false;
+      let disposed = false;
+      return {
+        get activeRunId() { return null; },
+        get isDisposed() { return disposed; },
+        get hasBrokenWorker() { return broken; },
+        async startSweep(req, sink) {
+          if (shouldBreak) {
+            broken = true;
+            throw new ProtocolException('E_WASM_INIT', 'injected pool worker crashed');
+          }
+          const total = req.axes[0].count * req.axes[1].count;
+          const metrics = req.metrics.map((metric, mIdx) => ({
+            metric,
+            values: Float64Array.from({ length: total }, (_, i) => 50 + mIdx + i * 0.25),
+          }));
+          sink?.onCell({ runId: req.runId, cellIndex: 0, metrics: metrics.map((m) => m.values[0]!), status: 0 });
+          sink?.onProgress({ runId: req.runId, completedCount: total, total, lastCellIndex: total - 1 });
+          return {
+            runId: req.runId,
+            status: 'completed',
+            axes: [
+              { ...req.axes[0], values: Array.from({ length: req.axes[0].count }, (_, i) => req.axes[0].start + i) },
+              { ...req.axes[1], values: Array.from({ length: req.axes[1].count }, (_, i) => req.axes[1].start + i) },
+            ],
+            metrics,
+            cellStatus: new Uint16Array(total),
+            cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
+            physicsConfigHash: 'a'.repeat(64),
+            experimentConfigHash: 'b'.repeat(64),
+            sweepRequestHash: 'c'.repeat(64),
+            durationS: req.durationS,
+            stepHz: req.stepHz,
+            seed: req.seed,
+            totalSteps: 100,
+            activeSteps: 0,
+            tailSteps: 0,
+            sampleStride: 5,
+            completedCount: total,
+            error: null,
+            baseRevisions: req.baseRevisions,
+            baseInputEventSeq: req.baseInputEventSeq,
+          };
+        },
+        async cancelSweep() {},
+        async releaseResult() { return true; },
+        async dispose() {
+          disposed = true;
+          disposedPools += 1;
+        },
+      };
+    };
+
+    const fakeLiveClient = {
+      isReady: true,
+      async registerSweepResult(req: { runId: string }, _res: unknown, opts?: { crossBackend?: boolean }) {
+        registered.push({ runId: req.runId, ...(opts ? opts : {}) });
+      },
+    } as unknown as PhysicsWorkerClient;
+
+    const host: SweepControllerHost = {
+      getClient: () => fakeLiveClient,
+      getSpec: () => cfg.spec,
+      getSetup: () => cfg.setup,
+      getCondition: () => cfg.condition,
+      getView: () => cfg.view,
+      getRevisions: () => ({ geometryRevision: 1, setupRevision: 1 }),
+      getPhysicsConfigHash: () => 'a'.repeat(64),
+      getInputEventSeq: () => 0,
+      onSweepApplied: () => undefined,
+      showToast: () => undefined,
+    };
+
+    // 1. Omitting poolFactory in non-native mode throws E_UNSUPPORTED cleanly without touching runtime.
+    const unconfigured = createSweepController(host);
+    unconfigured.setGridSize('16x16');
+    await expect(unconfigured.startSweep({ durationS: 0.2 })).rejects.toMatchObject({
+      code: 'E_UNSUPPORTED',
+    });
+    await unconfigured.dispose();
+
+    // 2. Missing liveClient.registerSweepResult surfaces E_UNSUPPORTED cleanly.
+    const noRegClient = { isReady: true } as unknown as PhysicsWorkerClient;
+    const noRegCtrl = createSweepController(
+      { ...host, getClient: () => noRegClient },
+      { workerCount: 1, poolFactory: () => makeMockPool(false) },
+    );
+    noRegCtrl.setGridSize('16x16');
+    expect(await noRegCtrl.startSweep({ durationS: 0.2 })).toBeNull();
+    expect(noRegCtrl.status()).toBe('error');
+    expect(noRegCtrl.lastError()).toContain('registerSweepResult');
+    await noRegCtrl.dispose();
+
+    // 3. Injected poolFactory: broken first pool tears down & rebuilds cleanly, then registers directly on liveClient.
+    createdPools = 0;
+    disposedPools = 0;
+    let attempt = 0;
+    const ctrl = createSweepController(host, {
+      workerCount: 2,
+      poolFactory: () => makeMockPool(attempt++ === 0),
+    });
+    ctrl.setGridSize('16x16');
+    expect(await ctrl.startSweep({ durationS: 0.2 })).toBeNull();
+    expect(ctrl.status()).toBe('error');
+    expect(disposedPools).toBe(1);
+
+    const res = await ctrl.startSweep({ durationS: 0.2 });
+    expect(res?.status).toBe('completed');
+    expect(createdPools).toBe(2);
+    expect(registered).toHaveLength(1);
+    expect(registered[0]?.runId).toBe(res?.runId);
+
+    await ctrl.dispose();
+    expect(disposedPools).toBe(2);
+  });
 });

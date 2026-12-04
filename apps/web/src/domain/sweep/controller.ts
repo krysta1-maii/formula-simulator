@@ -13,6 +13,7 @@ import {
   type StaticFeatures,
   type SweepCellApplyRequest,
   type SweepCellEvent,
+  type SweepEventSink,
   type SweepMetric,
   type SweepRequestV1,
   type SweepResultV1,
@@ -30,10 +31,6 @@ import {
   type CarpetViewportSnapshot,
   type OscilloscopePerfStats,
 } from '@fs01/oscilloscope';
-import { createPhysicsWorkerClient, registerPooledSweepResult } from '../../runtime/worker-client';
-import { SweepWorkerPool, type SweepPoolClient } from '../../runtime/sweep-worker-pool';
-import { WasmSweepWorkerAdapter } from '../../runtime/wasm/sweep-pool-adapter';
-import type { WasmBindings } from '../../runtime/wasm/adapter';
 import {
   TauriNativeSweepRunner,
   isTauriDesktop,
@@ -101,13 +98,28 @@ export interface SweepControllerHost {
   readonly showToast: (msg: string, durationMs?: number) => void;
 }
 
+export interface SweepPoolRunner {
+  readonly activeRunId: string | null;
+  readonly isDisposed: boolean;
+  readonly hasBrokenWorker: boolean;
+  startSweep(request: SweepRequestV1, sink?: SweepEventSink): Promise<SweepResultV1>;
+  cancelSweep(runId: string): Promise<void>;
+  releaseResult(runId: string): Promise<boolean | void>;
+  dispose(): Promise<void>;
+}
+
+export interface SweepPoolFactoryParams {
+  readonly concurrency: number;
+  readonly view: ViewV3;
+}
+
+export type SweepPoolFactory = (params: SweepPoolFactoryParams) => SweepPoolRunner;
+
 export interface SweepControllerOptions {
   /** Override adaptive worker count (defaults to adaptive count based on hardwareConcurrency). */
   readonly workerCount?: number;
-  /** Optional custom factory for sweep pool Worker clients (used by unit tests). */
-  readonly sweepClientFactory?: () => SweepPoolClient;
-  /** Optional custom WASM bindings loader for WasmSweepWorkerAdapter (used by unit tests). */
-  readonly loadBindings?: () => Promise<WasmBindings>;
+  /** Composition-root factory creating the worker-pool sweep runner (injected from app/composition). */
+  readonly poolFactory?: SweepPoolFactory;
   /** Optional override for registering pooled SweepResultV1 on the live owner (used by unit tests). */
   readonly registerSweepResult?: (
     request: SweepRequestV1,
@@ -231,11 +243,11 @@ export function createSweepController(
   );
 
   // Non-reactive internal handles
-  let pool: SweepWorkerPool | null = null;
+  let pool: SweepPoolRunner | null = null;
   let nativeRunner: NativeSweepRunner | null = options.nativeSweepRunner ?? null;
   const useNativeBackend = (): boolean =>
     Boolean(options.nativeSweepRunner)
-    || (!options.sweepClientFactory && !options.loadBindings && isTauriDesktop());
+    || (!options.poolFactory && isTauriDesktop());
   let renderer: CarpetPlotRenderer | null = null;
   let resizeObserver: ResizeObserver | null = null;
   let completedRun: CompletedSweepRecord | null = null;
@@ -315,12 +327,7 @@ export function createSweepController(
     }
   }
 
-  function createSweepPoolClient(): SweepPoolClient {
-    if (options.sweepClientFactory) return options.sweepClientFactory();
-    return createPhysicsWorkerClient({ requestTimeoutMs: 60_000, disposeTimeoutMs: 5_000 });
-  }
-
-  async function destroyPool(target: SweepWorkerPool | null): Promise<void> {
+  async function destroyPool(target: SweepPoolRunner | null): Promise<void> {
     if (!target) return;
     if (pool === target) {
       pool = null;
@@ -334,22 +341,22 @@ export function createSweepController(
     return nativeRunner;
   }
 
-  function ensurePool(): SweepWorkerPool {
+  function ensurePool(): SweepPoolRunner {
     if (pool && !pool.isDisposed && !pool.hasBrokenWorker) return pool;
     if (pool) {
       const stalePool = pool;
       pool = null;
       void stalePool.dispose().catch(() => undefined);
     }
+    if (!options.poolFactory) {
+      throw new ProtocolException(
+        'E_UNSUPPORTED',
+        'Sweep worker pool factory was not provided to createSweepController',
+      );
+    }
     const count = adaptiveWorkerCount(options.workerCount);
-    const clients = Array.from({ length: count }, () => createSweepPoolClient());
-    const adapter = new WasmSweepWorkerAdapter(
-      options.loadBindings ? { loadBindings: options.loadBindings } : {},
-    );
-    pool = new SweepWorkerPool(clients, adapter, {
+    pool = options.poolFactory({
       concurrency: count,
-      sessionIdPrefix: 'carpet-sweep',
-      replaceWorkerClient: () => createSweepPoolClient(),
       view: host.getView(),
     });
     return pool;
@@ -603,7 +610,7 @@ export function createSweepController(
       releaseStartLock = resolve;
     });
 
-    let activePool: SweepWorkerPool | null = null;
+    let activePool: SweepPoolRunner | null = null;
     let activeNative: NativeSweepRunner | null = null;
     let request: SweepRequestV1;
     let xValues: number[];
@@ -817,7 +824,13 @@ export function createSweepController(
         if (options.registerSweepResult) {
           await options.registerSweepResult(request, result, regOpts);
         } else {
-          await registerPooledSweepResult(liveClient, request, result, regOpts);
+          if (typeof liveClient.registerSweepResult !== 'function') {
+            throw new ProtocolException(
+              'E_UNSUPPORTED',
+              'Live backend does not support registerSweepResult',
+            );
+          }
+          await liveClient.registerSweepResult(request, result, regOpts);
         }
       } catch (err) {
         if (err instanceof ProtocolException && err.code === 'E_STALE_REVISION') {

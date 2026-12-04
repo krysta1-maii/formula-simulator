@@ -23,17 +23,12 @@ interface IgnoreEntry {
   readonly phase: string;
 }
 
-/** `docs/plan/ui-redesign-plan.md` §1.3 剩余违规（P2-1/P2-2/P2-5/P2-6/P2-7 清零 10 处后）：值导入 6 处 / 3 文件，含 `import type` 共 7 处 / 3 文件（仅余 P2-3/P2-4）。 */
+/** `docs/plan/ui-redesign-plan.md` §1.3 剩余违规（P2-1/P2-2/P2-3/P2-5/P2-6/P2-7 清零 14 处后）：仅余 P2-4 的 3 处值导入 / 3 文件。 */
 const LAYER_BOUNDARY_IGNORE: readonly IgnoreEntry[] = [
-  // P2-3 domain 去 runtime（默认实现移到组合根注入）
-  { file: 'apps/web/src/domain/sweep/controller.ts', line: 33, from: 'domain', to: 'runtime', kind: 'value', phase: 'P2-3' },
-  { file: 'apps/web/src/domain/sweep/controller.ts', line: 34, from: 'domain', to: 'runtime', kind: 'value', phase: 'P2-3' },
-  { file: 'apps/web/src/domain/sweep/controller.ts', line: 35, from: 'domain', to: 'runtime', kind: 'value', phase: 'P2-3' },
-  { file: 'apps/web/src/domain/sweep/controller.ts', line: 36, from: 'domain', to: 'runtime', kind: 'type', phase: 'P2-3' },
   // P2-4 domain 去 platform（FileSink + OscBridgePort 两个端口）
   { file: 'apps/web/src/domain/export/poster.ts', line: 4, from: 'domain', to: 'platform', kind: 'value', phase: 'P2-4' },
   { file: 'apps/web/src/domain/replay/controller.ts', line: 24, from: 'domain', to: 'platform', kind: 'value', phase: 'P2-4' },
-  { file: 'apps/web/src/domain/sweep/controller.ts', line: 42, from: 'domain', to: 'platform', kind: 'value', phase: 'P2-4' },
+  { file: 'apps/web/src/domain/sweep/controller.ts', line: 39, from: 'domain', to: 'platform', kind: 'value', phase: 'P2-4' },
 ];
 
 const VALID_PHASES = new Set(['P2-1', 'P2-2', 'P2-3', 'P2-4', 'P2-5', 'P2-6', 'P2-7']);
@@ -123,7 +118,7 @@ describe('P0-1 依赖方向门禁', () => {
 describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
   const scan = scanLayerImports();
 
-  it('7 处剩余违规与白名单逐条一致（值 6 / type 1 / 3 文件，仅余 P2-3/P2-4）', () => {
+  it('3 处剩余违规与白名单逐条一致（值 3 / type 0 / 3 文件，仅余 P2-4）', () => {
     const discovered = scan.violations
       .map((violation) => ({ ...toEntry(violation), phase: 'P2-?' }))
       .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
@@ -132,9 +127,9 @@ describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
     expect(discovered.map(({ phase: _phase, ...rest }) => rest)).toEqual(
       expected.map(({ phase: _phase, ...rest }) => rest),
     );
-    expect(scan.violations).toHaveLength(7);
-    expect(scan.violations.filter((violation) => violation.kind === 'value')).toHaveLength(6);
-    expect(scan.violations.filter((violation) => violation.kind === 'type')).toHaveLength(1);
+    expect(scan.violations).toHaveLength(3);
+    expect(scan.violations.filter((violation) => violation.kind === 'value')).toHaveLength(3);
+    expect(scan.violations.filter((violation) => violation.kind === 'type')).toHaveLength(0);
     expect(new Set(scan.violations.map((violation) => violation.file)).size).toBe(3);
   });
 });

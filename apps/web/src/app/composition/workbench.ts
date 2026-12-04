@@ -12,6 +12,9 @@ import type {
   RendererEngine, RendererInitOptions,
 } from '@fs01/renderer';
 import { createPhysicsWorkerClient } from '../../runtime/worker-client';
+import type { SweepPoolClient } from '../../runtime/sweep-worker-pool';
+import type { WasmBindings } from '../../runtime/wasm/adapter';
+import { createDefaultSweepPoolFactory } from './sweep-runtime';
 import {
   CHASSIS_PRESETS, EXCITATION_PRESET_BY_KIND, MANEUVER_SETUP_PRESETS,
   PLAYBACK_RATES, RIG_DEFAULTS, createDefaultRigConfig,
@@ -85,6 +88,13 @@ export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_
   });
 }
 
+export interface WorkbenchSweepOptions extends SweepControllerOptions {
+  /** Optional custom factory for sweep pool Worker clients (used by unit tests). */
+  readonly sweepClientFactory?: () => SweepPoolClient;
+  /** Optional custom WASM bindings loader for WasmSweepWorkerAdapter (used by unit tests). */
+  readonly loadBindings?: () => Promise<WasmBindings>;
+}
+
 export interface WorkbenchStoreOptions {
   readonly storage?: StorageLike | null;
   readonly clientFactory?: () => PhysicsWorkerClient;
@@ -92,7 +102,7 @@ export interface WorkbenchStoreOptions {
   readonly assetBaseUrl?: string;
   readonly basisTranscoderPath?: string;
   readonly autoStart?: boolean;
-  readonly sweepOptions?: SweepControllerOptions;
+  readonly sweepOptions?: WorkbenchSweepOptions;
   readonly maneuverSetupPresets?: Readonly<Partial<Record<ExcitationKind, Readonly<Partial<SetupV3>>>>>;
   readonly posterPalette?: PosterPalette;
   readonly capabilities?: Partial<WorkbenchCapabilities>;
@@ -329,6 +339,21 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
     return task;
   }
 
+  const resolveSweepOptions = (raw?: WorkbenchSweepOptions): SweepControllerOptions => {
+    const { sweepClientFactory, loadBindings, poolFactory, ...rest } = raw ?? {};
+    const hasCustomPoolOverride = Boolean(poolFactory || sweepClientFactory || loadBindings);
+    const resolvedPoolFactory = poolFactory
+      ?? (hasCustomPoolOverride || !isTauriDesktop()
+        ? createDefaultSweepPoolFactory({
+          ...(sweepClientFactory ? { sweepClientFactory } : {}),
+          ...(loadBindings ? { loadBindings } : {}),
+        })
+        : undefined);
+    return resolvedPoolFactory
+      ? { ...rest, poolFactory: resolvedPoolFactory }
+      : rest;
+  };
+
   const sweep: SweepController = createSweepController(
     {
       getClient: () => client,
@@ -370,7 +395,7 @@ export function createWorkbenchStore(options: WorkbenchStoreOptions = {}): Workb
       },
       showToast,
     },
-    options.sweepOptions,
+    resolveSweepOptions(options.sweepOptions),
   );
 
   function stepRenderLoop(nowMs: number): void {
