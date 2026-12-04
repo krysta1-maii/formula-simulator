@@ -23,7 +23,7 @@ interface IgnoreEntry {
   readonly phase: string;
 }
 
-/** `docs/plan/ui-redesign-plan.md` §1.3 剩余违规（P2-1/P2-5/P2-6 清零 4 处后）：值导入 10 处 / 7 文件，含 `import type` 共 13 处 / 9 文件。 */
+/** `docs/plan/ui-redesign-plan.md` §1.3 剩余违规（P2-1/P2-5/P2-6/P2-7 清零 6 处后）：值导入 10 处 / 7 文件，含 `import type` 共 11 处 / 7 文件。 */
 const LAYER_BOUNDARY_IGNORE: readonly IgnoreEntry[] = [
   // P2-2 组件去平台化（isTauriDesktop() → store.capabilities()）
   { file: 'apps/web/src/ui/components/TopBar.tsx', line: 12, from: 'ui', to: 'platform', kind: 'value', phase: 'P2-2' },
@@ -39,9 +39,6 @@ const LAYER_BOUNDARY_IGNORE: readonly IgnoreEntry[] = [
   { file: 'apps/web/src/domain/export/poster.ts', line: 4, from: 'domain', to: 'platform', kind: 'value', phase: 'P2-4' },
   { file: 'apps/web/src/domain/replay/controller.ts', line: 24, from: 'domain', to: 'platform', kind: 'value', phase: 'P2-4' },
   { file: 'apps/web/src/domain/sweep/controller.ts', line: 42, from: 'domain', to: 'platform', kind: 'value', phase: 'P2-4' },
-  // P2-7 platform 去 ui / domain（提取最小接口由组合根注入）
-  { file: 'apps/web/src/platform/desktop/smoke-driver.ts', line: 2, from: 'platform', to: 'ui', kind: 'type', phase: 'P2-7' },
-  { file: 'apps/web/src/platform/desktop/detached-osc-controller.ts', line: 23, from: 'platform', to: 'domain', kind: 'type', phase: 'P2-7' },
 ];
 
 const VALID_PHASES = new Set(['P2-1', 'P2-2', 'P2-3', 'P2-4', 'P2-5', 'P2-6', 'P2-7']);
@@ -131,7 +128,7 @@ describe('P0-1 依赖方向门禁', () => {
 describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
   const scan = scanLayerImports();
 
-  it('13 处剩余违规与白名单逐条一致（值 10 / type 3 / 9 文件，P2-1/P2-5/P2-6 已清零 4 处）', () => {
+  it('11 处剩余违规与白名单逐条一致（值 10 / type 1 / 7 文件，P2-1/P2-5/P2-6/P2-7 已清零 6 处）', () => {
     const discovered = scan.violations
       .map((violation) => ({ ...toEntry(violation), phase: 'P2-?' }))
       .sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
@@ -140,9 +137,9 @@ describe('P0-1 §1.3 基线对账（白名单清空前有效）', () => {
     expect(discovered.map(({ phase: _phase, ...rest }) => rest)).toEqual(
       expected.map(({ phase: _phase, ...rest }) => rest),
     );
-    expect(scan.violations).toHaveLength(13);
+    expect(scan.violations).toHaveLength(11);
     expect(scan.violations.filter((violation) => violation.kind === 'value')).toHaveLength(10);
-    expect(scan.violations.filter((violation) => violation.kind === 'type')).toHaveLength(3);
-    expect(new Set(scan.violations.map((violation) => violation.file)).size).toBe(9);
+    expect(scan.violations.filter((violation) => violation.kind === 'type')).toHaveLength(1);
+    expect(new Set(scan.violations.map((violation) => violation.file)).size).toBe(7);
   });
 });

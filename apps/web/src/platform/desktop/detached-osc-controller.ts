@@ -17,10 +17,6 @@ import {
   type WaveformRendererOptions,
   type WaveformViewportSnapshot,
 } from '@fs01/oscilloscope';
-import type {
-  OscilloscopeBaselineInfo,
-  OscilloscopeViewModel,
-} from '../../domain/replay/oscilloscope-view-model';
 import {
   closeDetachedOscWindow,
   listenOscControl,
@@ -29,6 +25,48 @@ import {
   type DecodedOscBinaryFrame,
   type OscControlMessage,
 } from './osc-bridge';
+
+export interface DetachedOscBaselineInfo {
+  readonly label: string;
+  readonly sampleCount: number;
+}
+
+/**
+ * Structurally compatible view-model contract exposed by the detached secondary
+ * Tauri oscilloscope window without importing from `domain/`.
+ */
+export interface DetachedOscViewModel {
+  readonly channelGroup: () => OscilloscopeChannelGroupId;
+  readonly units: () => LoadUnit;
+  readonly sourceMode: () => 'live' | 'file';
+  readonly running: () => boolean;
+  readonly isReplay: () => boolean;
+  readonly sampleCount: () => number;
+  readonly durationSec: () => number;
+  readonly cursorIndex: () => number | null;
+  readonly hoverIndex: () => number | null;
+  readonly cursorReadout: () => ChannelCursorReadout | null;
+  readonly viewport: () => WaveformViewportSnapshot | null;
+  readonly activeSummary: () => SeriesSummary | null;
+  readonly summaryDelta: () => SeriesSummaryDelta | null;
+  readonly baseline: () => DetachedOscBaselineInfo | null;
+  readonly compareEnabled: () => boolean;
+  readonly frictionState: () => FrictionCirclesStateSnapshot | null;
+  readonly busyIo: () => boolean;
+  readonly framesReceived: () => number | null;
+  readonly bridgeError: () => string | null;
+
+  readonly mountWaveformCanvas: (canvas: HTMLCanvasElement) => () => void;
+  readonly mountFrictionCanvas: (canvas: HTMLCanvasElement) => () => void;
+  readonly setChannelGroup: (group: OscilloscopeChannelGroupId) => void;
+  readonly zoomIn: () => void;
+  readonly zoomOut: () => void;
+  readonly resetView: () => void;
+  readonly returnToLive: () => void | Promise<void>;
+  readonly pinBaselineA: () => void;
+  readonly clearBaselineA: () => void;
+  readonly setCompareEnabled: (enabled: boolean) => void;
+}
 
 /** Matches `apps/web/src/domain/replay/controller.ts` live summary throttle interval (160 ms). */
 export const DETACHED_SUMMARY_REFRESH_INTERVAL_MS = 160;
@@ -109,7 +147,7 @@ export function createDetachedOscilloscopeController(options: DetachedOscControl
   const [viewport, setViewport] = createSignal<WaveformViewportSnapshot | null>(null);
   const [activeSummary, setActiveSummary] = createSignal<SeriesSummary | null>(null);
   const [summaryDelta, setSummaryDelta] = createSignal<SeriesSummaryDelta | null>(null);
-  const [baseline, setBaseline] = createSignal<OscilloscopeBaselineInfo | null>(null);
+  const [baseline, setBaseline] = createSignal<DetachedOscBaselineInfo | null>(null);
   const [compareEnabled, setCompareEnabledSignal] = createSignal(true);
   const [running, setRunning] = createSignal(true);
   const [isReplaySignal, setIsReplaySignal] = createSignal(false);
@@ -691,7 +729,7 @@ export function createDetachedOscilloscopeController(options: DetachedOscControl
     cleanupSubscriptions();
   }
 
-  const viewModel: OscilloscopeViewModel = {
+  const viewModel: DetachedOscViewModel = {
     channelGroup,
     units,
     sourceMode: sourceMode,

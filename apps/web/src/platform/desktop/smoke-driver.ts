@@ -1,5 +1,12 @@
-import { ProtocolException } from '@fs01/protocol';
-import type { WorkbenchStore } from '../../ui/stores/workbench-types';
+import {
+  ProtocolException,
+  type ReplayCompression,
+  type ReplayExportFormat,
+  type ReplayExportResult,
+  type SweepResultV1,
+  type TransportMode,
+} from '@fs01/protocol';
+import type { OscilloscopeSeries } from '@fs01/oscilloscope';
 import {
   finishDesktopSmoke,
   getDesktopHostInfo,
@@ -20,6 +27,53 @@ import {
   pushOscFullSnapshotBinary,
   sendOscControl,
 } from './osc-bridge';
+
+export interface SmokeBootMilestones {
+  readonly shellReadyMs: number | null;
+  readonly appReadyMs: number | null;
+  readonly transport: TransportMode | null;
+  readonly backend: 'webgpu' | 'webgl2' | null;
+  readonly deferredNoHwGpu: boolean;
+  readonly gpuAdapterInfo: string | null;
+}
+
+export interface SmokeSweepApplySummary {
+  readonly crossBackend: boolean;
+  readonly withinTolerance: boolean;
+  readonly bitExact: boolean;
+  readonly maxAbsDiff: number;
+}
+
+export interface WorkbenchSmokeHost {
+  readonly shellReady: () => boolean;
+  readonly appReady: () => boolean;
+  readonly bootError: () => string | null;
+  readonly activeBackend: () => 'webgpu' | 'webgl2' | 'initializing';
+  readonly getBootMilestones: () => SmokeBootMilestones;
+  readonly exportSetupJson: (triggerDownload?: boolean) => string;
+  readonly importSetupJson: (jsonText: string) => Promise<void>;
+  readonly sweep: {
+    readonly setGridSize: (id: '16x16') => void;
+    readonly setManeuver: (id: 'kerbStrike') => void;
+    readonly startSweep: () => Promise<SweepResultV1 | null>;
+    readonly applyCell: (ix: number, iy: number) => Promise<SmokeSweepApplySummary | null>;
+    readonly isNativeBackend: () => boolean;
+  };
+  readonly oscilloscope: {
+    readonly loadSyntheticSeriesForBenchmark: (count?: number, pinBaseline?: boolean) => number;
+    readonly exportReplayFile: (
+      format?: ReplayExportFormat,
+      compression?: ReplayCompression,
+      triggerDownload?: boolean,
+    ) => Promise<ReplayExportResult>;
+    readonly importReplayFile: (
+      input: File | ArrayBuffer | Uint8Array,
+    ) => Promise<{ readonly series: { readonly sampleCount: number } }>;
+    readonly returnToLive: () => Promise<void>;
+    readonly getLiveSeries: () => OscilloscopeSeries;
+    readonly baselineA: () => { readonly label: string; readonly series: OscilloscopeSeries } | null;
+  };
+}
 
 function waitUntil(
   predicate: () => boolean,
@@ -51,7 +105,7 @@ function joinPath(dir: string, file: string): string {
 const SOFTWARE_GPU_RENDERER_RE = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
 
 function probeDesktopGpuRenderer(
-  milestones: ReturnType<WorkbenchStore['getBootMilestones']>,
+  milestones: SmokeBootMilestones,
 ): {
   renderer: string | null;
   vendor: string | null;
@@ -98,7 +152,7 @@ function probeDesktopGpuRenderer(
  * with `FS01_SMOKE_MODE=tti` or `FS01_SMOKE_MODE=e2e` by `tools/verify-r5-desktop.mjs`.
  * Zero side effects in normal desktop sessions.
  */
-export function startDesktopSmokeDriverIfConfigured(store: WorkbenchStore): void {
+export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): void {
   if (!isTauriDesktop() || isDetachedOscilloscopeWindow()) return;
 
   const consoleErrors: string[] = [];
