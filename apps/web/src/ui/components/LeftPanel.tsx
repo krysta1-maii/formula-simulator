@@ -16,6 +16,11 @@ import {
   resolveVenueSwitchPatch,
 } from '../../domain/rules';
 import {
+  CHASSIS_PRESETS,
+  MANEUVER_SETUP_PRESETS,
+  RIG_DEFAULTS,
+} from '../../domain/persistence/defaults';
+import {
   LAYOUT_PANEL_WIDTH_DEFAULT,
   LAYOUT_PANEL_WIDTH_RANGE,
 } from '../../domain/persistence/storage';
@@ -160,6 +165,29 @@ export function LeftPanel(props: LeftPanelProps) {
   });
   const [roadSecondaryOpen, setRoadSecondaryOpen] = createSignal(false);
   const [viewSecondaryOpen, setViewSecondaryOpen] = createSignal(false);
+  const [presetPickerOpen, setPresetPickerOpen] = createSignal(false);
+
+  const highDownforcePreset = MANEUVER_SETUP_PRESETS.aeroHighSpeedKerb;
+  const isHighDownforceActive = () => {
+    if (!highDownforcePreset) return false;
+    const cur = s.setup();
+    return (
+      cur.rideHeightF === highDownforcePreset.rideHeightF &&
+      cur.rideHeightR === highDownforcePreset.rideHeightR &&
+      cur.aeroLevel === highDownforcePreset.aeroLevel &&
+      cur.aeroBalance === highDownforcePreset.aeroBalance
+    );
+  };
+  const isBaselineSetupActive = () => {
+    const cur = s.setup();
+    const def = RIG_DEFAULTS.setup;
+    return (
+      cur.rideHeightF === def.rideHeightF &&
+      cur.rideHeightR === def.rideHeightR &&
+      cur.aeroLevel === def.aeroLevel &&
+      cur.aeroBalance === def.aeroBalance
+    );
+  };
 
   const isSetupGroupExpanded = (key: SetupIntentGroupKey) => expandedSetupGroups()[key];
   const toggleSetupGroup = (key: SetupIntentGroupKey) => {
@@ -289,16 +317,86 @@ export function LeftPanel(props: LeftPanelProps) {
         <div>
           <h2>实验台配置</h2>
         </div>
-        <button
-          type="button"
-          class="panel-close"
-          aria-label="收起左侧配置面板"
-          onClick={() => s.setLeftPanelOpen(false)}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M6 6l12 12M18 6L6 18" />
-          </svg>
-        </button>
+        <div class="panel-head-right">
+          <button
+            type="button"
+            class={presetPickerOpen() ? 'guide-preset-btn is-active' : 'guide-preset-btn'}
+            aria-expanded={presetPickerOpen()}
+            aria-controls="leftPresetStrip"
+            onClick={() => setPresetPickerOpen((prev) => !prev)}
+          >
+            预设
+          </button>
+          <button
+            type="button"
+            class="panel-close"
+            aria-label="收起左侧配置面板"
+            onClick={() => s.setLeftPanelOpen(false)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div
+        id="leftPresetStrip"
+        class={presetPickerOpen() ? 'preset-strip is-open' : 'preset-strip'}
+        role="region"
+        aria-label="快速底盘与调校预设"
+      >
+        <div class="preset-strip-row">
+          <span class="preset-strip-label">底盘</span>
+          <div class="preset-strip-actions" role="group" aria-label="快捷底盘原型预设">
+            <button
+              type="button"
+              class={s.spec().chassisPreset === 'modern' ? 'chip is-active' : 'chip'}
+              aria-pressed={s.spec().chassisPreset === 'modern'}
+              onClick={() => void s.applyChassisPreset('modern')}
+            >
+              {CHASSIS_PRESETS.modern.label}
+            </button>
+            <button
+              type="button"
+              class={s.spec().chassisPreset === 'lightweight' ? 'chip is-active' : 'chip'}
+              aria-pressed={s.spec().chassisPreset === 'lightweight'}
+              onClick={() => void s.applyChassisPreset('lightweight')}
+            >
+              {CHASSIS_PRESETS.lightweight.label}
+            </button>
+          </div>
+        </div>
+        <div class="preset-strip-row">
+          <span class="preset-strip-label">方案</span>
+          <div class="preset-strip-actions" role="group" aria-label="快捷调校方案预设">
+            <button
+              type="button"
+              class={isBaselineSetupActive() ? 'chip is-active' : 'chip'}
+              aria-pressed={isBaselineSetupActive()}
+              onClick={() => {
+                void s.updateSetup({ ...RIG_DEFAULTS.setup });
+                s.showToast('已套用标准均衡调校');
+              }}
+            >
+              标准均衡
+            </button>
+            <button
+              type="button"
+              class={isHighDownforceActive() ? 'chip is-active' : 'chip'}
+              aria-pressed={isHighDownforceActive()}
+              title="套用高下压力预设（车高 24/38 mm、翼片 80%、气动平衡 46%）"
+              onClick={() => {
+                if (highDownforcePreset) {
+                  void s.updateSetup({ ...highDownforcePreset });
+                  s.showToast('已套用高下压力推荐调校');
+                }
+              }}
+            >
+              高下压力
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="panel-tabs" role="tablist" aria-label="实验台配置分组">

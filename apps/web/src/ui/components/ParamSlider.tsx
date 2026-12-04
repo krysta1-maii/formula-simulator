@@ -6,6 +6,7 @@ export interface ParamSliderProps {
   param?: string | undefined;
   label: string;
   note?: string | undefined;
+  desc?: string | undefined;
   value: () => number;
   defaultValue: number;
   min: number;
@@ -30,8 +31,12 @@ function clampValue(v: number, lo: number, hi: number): number {
 export function ParamSlider(props: ParamSliderProps) {
   const [editing, setEditing] = createSignal(false);
   const [draft, setDraft] = createSignal('');
+  const [tipHovered, setTipHovered] = createSignal(false);
+  const [tipPinned, setTipPinned] = createSignal(false);
   let editInputRef: HTMLInputElement | undefined;
   let outputRef: HTMLOutputElement | undefined;
+
+  const tipVisible = () => Boolean(props.desc) && (tipHovered() || tipPinned());
 
   const fillPercent = () => {
     const span = props.max - props.min;
@@ -82,13 +87,40 @@ export function ParamSlider(props: ParamSliderProps) {
   return (
     <div class={props.isModified?.() ? 'control is-modified' : 'control'}>
       <div class="control-head">
-        <label for={props.id}>
-          {props.label}
-          <Show when={props.note}>
-            {' '}
-            <span class="label-note">{props.note}</span>
+        <div class="control-label-wrap">
+          <label for={props.id}>
+            {props.label}
+            <Show when={props.note}>
+              {' '}
+              <span class="label-note">{props.note}</span>
+            </Show>
+          </label>
+          <Show when={props.desc}>
+            {(desc) => (
+              <button
+                type="button"
+                class={tipPinned() ? 'param-tip-trigger is-active' : 'param-tip-trigger'}
+                aria-label={`${props.label} 物理含义说明`}
+                aria-expanded={tipVisible()}
+                aria-describedby={`${props.id}Tip`}
+                title={desc()}
+                onMouseEnter={() => setTipHovered(true)}
+                onMouseLeave={() => setTipHovered(false)}
+                onFocus={() => setTipHovered(true)}
+                onBlur={() => setTipHovered(false)}
+                onClick={() => setTipPinned((prev) => !prev)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setTipHovered(false);
+                    setTipPinned(false);
+                  }
+                }}
+              >
+                ?
+              </button>
+            )}
           </Show>
-        </label>
+        </div>
         <div class="control-head-right">
           {props.extraRight}
           <Show
@@ -164,6 +196,18 @@ export function ParamSlider(props: ParamSliderProps) {
           <div class="param-resp">
             <span class="param-resp-label">{readout().label}</span>
             <span class="param-resp-val">{readout().value}</span>
+          </div>
+        )}
+      </Show>
+
+      <Show when={props.desc}>
+        {(desc) => (
+          <div
+            id={`${props.id}Tip`}
+            role="tooltip"
+            class={tipVisible() ? 'param-tip is-visible' : 'param-tip'}
+          >
+            {desc()}
           </div>
         )}
       </Show>

@@ -1,4 +1,4 @@
-import { Show } from 'solid-js';
+import { Show, createSignal } from 'solid-js';
 import type { WorkbenchStore } from '../stores/workbench-types';
 import {
   baselineDeltaTone,
@@ -19,7 +19,7 @@ import {
   createAxisResizeDrag,
 } from '../hooks/resize-drag';
 import { KinematicsChart } from './KinematicsChart';
-import { buildRightPanelVerdict } from './panel-readouts';
+import { buildRightPanelExplanation, buildRightPanelVerdict } from './panel-readouts';
 import { clamp, formatInt, formatLoad, formatSigned, formatSignedLoad, tireStatusText } from './format';
 
 export interface RightPanelProps {
@@ -52,6 +52,8 @@ export function RightPanel(props: RightPanelProps) {
   const levelLoadAt = (idx: 0 | 1 | 2 | 3) => sf()?.levelLoads?.[idx] ?? 0;
 
   const verdict = () => buildRightPanelVerdict(sf());
+  const verdictExplanation = () => buildRightPanelExplanation(sf());
+  const [explainOpen, setExplainOpen] = createSignal(false);
 
   // Hot 60 Hz zero-alloc helpers
   const maxCornerLoad = () =>
@@ -259,6 +261,25 @@ export function RightPanel(props: RightPanelProps) {
           >
             {verdict().detail}
           </p>
+
+          <div class="verdict-explain-wrap">
+            <button
+              type="button"
+              class="verdict-explain-toggle"
+              aria-expanded={explainOpen()}
+              aria-controls="verdictExplainBody"
+              onClick={() => setExplainOpen((prev) => !prev)}
+            >
+              <span>{explainOpen() ? '收起白话解读' : '展开白话解读'}</span>
+              <span aria-hidden="true">{explainOpen() ? '▾' : '▸'}</span>
+            </button>
+            <p
+              id="verdictExplainBody"
+              class={explainOpen() ? 'verdict-explain-body' : 'verdict-explain-body is-collapsed'}
+            >
+              {verdictExplanation()}
+            </p>
+          </div>
 
           <div class="balance-rulers" aria-label="平衡比例指标">
             <div class="ruler-row">

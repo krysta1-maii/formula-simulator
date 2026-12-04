@@ -3,6 +3,7 @@ import type { StaticFeatures } from '@fs01/protocol';
 import { PARAM_SLIDER_METADATA, type ParamSliderId } from '../src/ui/components/param-metadata';
 import {
   STATIC_READOUT_PARAM_IDS,
+  buildRightPanelExplanation,
   buildRightPanelVerdict,
   hasStaticParamReadout,
   resolveStaticParamReadout,
@@ -143,5 +144,60 @@ describe('buildRightPanelVerdict (P4-C one-line conclusion)', () => {
     );
     expect(balanced.headline).toBe('稳态机械与气动均衡');
     expect(balanced.oversteer).toBe(false);
+  });
+});
+
+describe('P4-G guidance layer (35 slider descriptions & expandable verdict explanation)', () => {
+  it('provides a non-empty Chinese physical desc for every single one of the 35 sliders', () => {
+    expect(PARAM_SLIDER_METADATA).toHaveLength(35);
+    const missing: string[] = [];
+    for (const meta of PARAM_SLIDER_METADATA) {
+      const desc = meta.desc?.trim() ?? '';
+      if (desc.length < 10 || !/[\u4e00-\u9fff]/.test(desc)) {
+        missing.push(meta.id);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('produces accurate plain-language explanations across understeer, oversteer, neutral & aero regimes', () => {
+    const waiting = buildRightPanelExplanation(null);
+    expect(waiting).toContain('等待');
+
+    const understeerRearStable = buildRightPanelExplanation(
+      makeStaticFeatures({
+        frontWeightPct: 45.5,
+        frontRollStiffnessPct: 50.5,
+        aeroBalancePct: 42.0,
+        downforceAt300N: 10500,
+      }),
+    );
+    expect(understeerRearStable).toContain('机械推头');
+    expect(understeerRearStable).toContain('偏后');
+    expect(understeerRearStable).toContain('10.50 kN');
+
+    const oversteerFrontBias = buildRightPanelExplanation(
+      makeStaticFeatures({
+        frontWeightPct: 46.0,
+        frontRollStiffnessPct: 42.0,
+        aeroBalancePct: 49.0,
+        downforceAt300N: 12000,
+      }),
+    );
+    expect(oversteerFrontBias).toContain('机械甩尾');
+    expect(oversteerFrontBias).toContain('前移');
+    expect(oversteerFrontBias).toContain('12.00 kN');
+
+    const neutral = buildRightPanelExplanation(
+      makeStaticFeatures({
+        frontWeightPct: 45.5,
+        frontRollStiffnessPct: 46.0,
+        aeroBalancePct: 45.0,
+        rideHeightStaticMm: { front: 30, rear: 45 },
+      }),
+    );
+    expect(neutral).toContain('机械平衡中性');
+    expect(neutral).toContain('平衡偏移较小');
+    expect(neutral).toContain('+15 mm');
   });
 });

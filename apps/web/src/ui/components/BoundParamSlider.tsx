@@ -83,6 +83,7 @@ export function BoundParamSlider(props: BoundParamSliderProps) {
       param={meta().param}
       label={meta().label}
       note={meta().note}
+      desc={meta().desc}
       value={currentValue}
       defaultValue={defaultValue()}
       min={meta().min}

@@ -57,6 +57,38 @@ export function buildRightPanelVerdict(sf: StaticFeatures | null): RightPanelVer
 }
 
 /**
+ * Builds a concise, plain-language Chinese guidance explanation of the current static
+ * balance, aero shift, and suspension platform for RightPanel's expandable verdict (P4-G).
+ * Subscribes strictly to low-frequency `StaticFeatures` (zero 60 Hz telemetry overhead).
+ */
+export function buildRightPanelExplanation(sf: StaticFeatures | null): string {
+  const verdict = evaluateBalanceVerdict(sf);
+  if (!sf || !verdict) {
+    return '正在等待物理求解器返回静态调校特征，就绪后将自动生成机械与气动平衡解读。';
+  }
+
+  const mechSentence =
+    verdict.mechanicalKind === 'understeer'
+      ? `前轴刚度比（${sf.frontRollStiffnessPct.toFixed(1)}%）高于静载前轴比（${sf.frontWeightPct.toFixed(1)}%），中低速弯前轮横向载荷转移更大，呈机械推头倾向，可通过软化前防倾杆或调硬后防倾杆提升入弯指向性。`
+      : verdict.mechanicalKind === 'oversteer'
+        ? `前轴刚度比（${sf.frontRollStiffnessPct.toFixed(1)}%）低于静载前轴比（${sf.frontWeightPct.toFixed(1)}%），弯中后轮更早接近附着极限、呈机械甩尾倾向，可通过调硬前防倾杆或软化后防倾杆增强出弯稳定性。`
+        : `前轴刚度比（${sf.frontRollStiffnessPct.toFixed(1)}%）与静载前轴比（${sf.frontWeightPct.toFixed(1)}%）接近匹配，中低速机械平衡中性，前后轴抓地利用率均衡。`;
+
+  const dfKn = (sf.downforceAt300N / 1000).toFixed(2);
+  const aeroSentence =
+    verdict.aeroKind === 'frontBias'
+      ? `300 km/h 基准下压力 ${dfKn} kN，气动平衡（${sf.aeroBalancePct.toFixed(1)}%）前移，高速弯车头更敏锐但需留意车尾稳定性。`
+      : verdict.aeroKind === 'rearStable'
+        ? `300 km/h 基准下压力 ${dfKn} kN，气动平衡（${sf.aeroBalancePct.toFixed(1)}%）偏后，高速弯车尾下压更稳、抗甩尾余量充足。`
+        : `300 km/h 基准下压力 ${dfKn} kN，气动平衡（${sf.aeroBalancePct.toFixed(1)}%）与静载中心接近，随车速升高平衡偏移较小。`;
+
+  const rakeMm = sf.rideHeightStaticMm.rear - sf.rideHeightStaticMm.front;
+  const platformSentence = `当前升沉固有频率 ${sf.frequencies.heave.toFixed(1)} Hz、升沉阻尼比 ${sf.heaveDampingRatio.toFixed(2)}，静态前倾差 ${formatSigned(rakeMm, 0)} mm。`;
+
+  return `${mechSentence}${aeroSentence}${platformSentence}`;
+}
+
+/**
  * Audited subset of the 35 `ParamSliderId`s whose physical static effect is directly
  * captured by `StaticFeatures` (updated only on BackendReady / ConfigAck, never at 60 Hz).
  *
