@@ -6,7 +6,7 @@
 | **代码基线** | `main @ 4d43613`（Wave 0 `8a0203e` + Wave 1 `f115da1` 已收口） |
 | **权威契约基线** | [`contracts.v5-nextgen.md`](contracts.v5-nextgen.md)（现行 `v5.4`）§13 定量门禁；[`DESIGN.md`](../../DESIGN.md) §22–§23（`0.9.0+` 扩展口冻结） |
 | **与既有计划的关系** | 承接 [`ui-refactor-plan.md`](ui-refactor-plan.md)（代码结构减债，**已收口**）与 [`repo-structure-reorg-plan.md`](repo-structure-reorg-plan.md) Wave 0/1（**已收口**）。本计划只做**视觉语言、依赖方向、布局骨架与信息层级**，不重复已闭环的 store 拆分、示波器统一与 CSS 分文件 |
-| **状态** | **已收口**（2026-12-06；基线 `main @ 4d43613`，P0–P4 与 P5-1 截至 `71d9df4` 全部落地，本提交完成 P5-2 回填，后续衔接 P5-3～P5-5 终验、清理与收口报告；不修改 `v5.4` 契约或 `golden/v0.8.0` 物理基线） |
+| **状态** | **已收口**（2026-12-06；基线 `main @ 4d43613` → `8d0be9c` + 收口报告，全量 `npm run ci` 一次通过，详见 [`ui-redesign-closure-report.md`](ui-redesign-closure-report.md)；不修改 `v5.4` 契约或 `golden/v0.8.0` 物理基线） |
 | **总期数** | **6 期（P0～P5）**，其中 **P2 为 UI 层解耦** |
 | **范围外** | **移动端重做不在本计划范围**（详见 §0.3） |
 | **修订记录** | `v2`（本版）：依据独立审阅报告修订——修正 §1 全部基线计数（store key `110→104`、样式行数、token 变量数、颜色字面量口径、组件文件数）、重做 §1.3 依赖审计（补 `domain→ui` / `platform→ui` / `platform→domain` 三处漏报）、修正 P2-2/P2-4/P2-5 与源码不符、补 P2-7（原夹具项，现 P2-9）缺失的测试环境、修正 P4-C 摩擦圆归属与运动学门禁冲突、把 §6.3「唯一契约增量」改为分期增量清单、补 P3 的 CSS 变量方案与浮层裁决、新增 P4-F 全局 A/B、新增 P1-0 视觉稿冻结关卡 |
