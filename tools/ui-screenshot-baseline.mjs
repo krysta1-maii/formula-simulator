@@ -101,7 +101,7 @@ function commandRestore(ref) {
     process.exitCode = 1;
     return;
   }
-  const listing = execFileSync('git', ['ls-tree', '--name-only', ref, '--', 'docs/assets'], {
+  const listing = execFileSync('git', ['ls-tree', '--name-only', ref, '--', 'docs/assets/'], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
   });
