@@ -6,7 +6,7 @@
 | **代码基线** | `main @ 4d43613`（Wave 0 `8a0203e` + Wave 1 `f115da1` 已收口） |
 | **权威契约基线** | [`contracts.v5-nextgen.md`](contracts.v5-nextgen.md)（现行 `v5.4`）§13 定量门禁；[`DESIGN.md`](../../DESIGN.md) §22–§23（`0.9.0+` 扩展口冻结） |
 | **与既有计划的关系** | 承接 [`ui-refactor-plan.md`](ui-refactor-plan.md)（代码结构减债，**已收口**）与 [`repo-structure-reorg-plan.md`](repo-structure-reorg-plan.md) Wave 0/1（**已收口**）。本计划只做**视觉语言、依赖方向、布局骨架与信息层级**，不重复已闭环的 store 拆分、示波器统一与 CSS 分文件 |
-| **状态** | **草案，待施工**。P0 未开工；本文件不构成契约或物理基线变更 |
+| **状态** | **已收口**（2026-12-06；基线 `main @ 4d43613`，P0–P4 与 P5-1 截至 `71d9df4` 全部落地，本提交完成 P5-2 回填，后续衔接 P5-3～P5-5 终验、清理与收口报告；不修改 `v5.4` 契约或 `golden/v0.8.0` 物理基线） |
 | **总期数** | **6 期（P0～P5）**，其中 **P2 为 UI 层解耦** |
 | **范围外** | **移动端重做不在本计划范围**（详见 §0.3） |
 | **修订记录** | `v2`（本版）：依据独立审阅报告修订——修正 §1 全部基线计数（store key `110→104`、样式行数、token 变量数、颜色字面量口径、组件文件数）、重做 §1.3 依赖审计（补 `domain→ui` / `platform→ui` / `platform→domain` 三处漏报）、修正 P2-2/P2-4/P2-5 与源码不符、补 P2-7（原夹具项，现 P2-9）缺失的测试环境、修正 P4-C 摩擦圆归属与运动学门禁冲突、把 §6.3「唯一契约增量」改为分期增量清单、补 P3 的 CSS 变量方案与浮层裁决、新增 P4-F 全局 A/B、新增 P1-0 视觉稿冻结关卡 |
@@ -57,19 +57,24 @@
 
 ### 1.1 样式尺度失控（"视觉 slop"的量化证据）
 
-| 维度 | 实测 | 目标（P1 完工后） |
-| --- | --- | --- |
-| 样式规模 | 8 文件 **3,498 行**（`wc -l` 口径；按行分割为 3,506）、485 个选择器块（`panels` 1,381 / `layout` 772 / `oscilloscope` 574 / `modals` 547 / `responsive` 129 / `base` 48 / `tokens` 47 / `index` 8） | 规模可增，但**取值必须收敛** |
-| token 变量 | `tokens.css` 共 **43 个变量**，其中约 **24 个颜色变量** | 语义化重命名 + 补齐缺口 |
-| 颜色字面量 | 非 `tokens.css`、去注释后：**58 种 hex / 132 种 rgba / 340 处字面量** | 裸 hex/rgba **= 0**（除 `tokens.css`） |
-| 圆角 | **17 种**（2/3/4/5/6/7/8/9/10/12/14/18/99/999/50%/inherit/var） | **3 档** + 语义例外（`50%` / `999px`） |
-| 阴影 | **14 种**（`0 3px 10px` / `0 4px 20px` / `0 8px 24px` / `0 10px 28px`×2 / `0 14px 36px` / `0 18px 48px` / `0 30px 90px` …） | **2 档**（面板 / 浮层） |
-| 字号 | **12 档，8.5px – 17px**，基准 12.5px | **5 档，最小 11px** |
-| 间距 | **77 种** `gap`/`padding`/`margin` 取值（非 tokens、去注释） | **4px 栅格** |
-| 按钮高度 | **7 档**（20/22/24/26/30/32/36px），顶栏一行内混用 22/30/32 | **2 档**（常规 28px / 紧凑工具栏 24px） |
-| 边框 alpha | **18 档**（0.08 → 0.72） | **2 档** |
-| 内联样式 | 29 处 `style={{}}`；`KinematicsChart.tsx` 8 处 + `OscilloscopeView.tsx:437` 1 处硬编码 hex | 数据驱动内联样式保留，颜色一律走 token |
-| **非 CSS 绘制面色板** | `packages/oscilloscope/src/series.ts`（波形/摩擦圆/热力图底色 `#070c12` 与曲线色）、`domain/export/poster.ts:95-225`（产出 `04-export.png`）均为硬编码旧色板 | P1 需给出与新 token 的对齐策略（见 P1-7） |
+| 维度 | 改造前实测（`4d43613`） | 目标（P1 完工后） | P5 收口实测（`ui-baseline-report.mjs`） |
+| --- | --- | --- | --- |
+| 样式规模 | 8 文件 **3,498 行**（`wc -l` 口径；按行分割为 3,506）、485 个选择器块（`panels` 1,381 / `layout` 772 / `oscilloscope` 574 / `modals` 547 / `responsive` 129 / `base` 48 / `tokens` 47 / `index` 8） | 规模可增，但**取值必须收敛** | 8 文件 **4,556 行**（按行分割 4,564）、**629** 个选择器块（`panels` 1,982 / `layout` 1,033 / `oscilloscope` 695 / `modals` 544 / `responsive` 130 / `tokens` 118 / `base` 47 / `index` 7） |
+| token 变量 | `tokens.css` 共 **43 个变量**，其中约 **24 个颜色变量** | 语义化重命名 + 补齐缺口 | `tokens.css` 共 **81 个变量**（颜色 **43** 个，阴影 **2** 个） |
+| 颜色字面量 | 非 `tokens.css`、去注释后：**58 种 hex / 132 种 rgba / 340 处字面量** | 裸 hex/rgba **= 0**（除 `tokens.css`） | **0 处**（样式 hex `0` / rgba `0`，组件 hex `0` / rgba `0`；`ui-token-contract.test.ts` 已切 `error` 模式） |
+| 圆角 | **17 种**（2/3/4/5/6/7/8/9/10/12/14/18/99/999/50%/inherit/var） | **3 档** + 语义例外（`50%` / `999px`） | **4 种**（`0 / 50% / 999px / var(--r-sm|md|lg)`） |
+| 阴影 | **14 种**（`0 3px 10px` / `0 4px 20px` / `0 8px 24px` / `0 10px 28px`×2 / `0 14px 36px` / `0 18px 48px` / `0 30px 90px` …） | **2 档**（面板 / 浮层） | **6 种**（`none` / 2 档 `--shadow-panel·float` + 语义状态环 `--ring-*`） |
+| 字号 | **12 档，8.5px – 17px**，基准 12.5px | **5 档，最小 11px** | **5 档**（`var(--fs-11 / --fs-12 / --fs-13 / --fs-15 / --fs-18)`，最小 11px） |
+| 间距 | **77 种** `gap`/`padding`/`margin` 取值（非 tokens、去注释）\* | **4px 栅格** | **32 种**（全部收敛至 4px 栅格 `var(--sp-1..8)`；基线口径差异见下注\*） |
+| 按钮高度 | **7 档**（20/22/24/26/30/32/36px），顶栏一行内混用 22/30/32 | **2 档**（常规 28px / 紧凑工具栏 24px） | **全控件口径 3 档**（`var(--ctl-h)` / `var(--ctl-h-compact)` / `100%`）；chrome 口径 4 档（含 `30px` / `32px` 容器高度） |
+| 边框 alpha | **18 档**（0.08 → 0.72）\* | **2 档** | **0 档裸 rgba**（全量收敛至 `--line-subtle / --line-strong` 等语义 token；基线口径差异见下注\*） |
+| 内联样式 | 29 处 `style={{}}`；`KinematicsChart.tsx` 8 处 + `OscilloscopeView.tsx:437` 1 处硬编码 hex | 数据驱动内联样式保留，颜色一律走 token | **26 处** `style={{}}`；组件裸色值 **0 处**（`KinematicsChart` 实测 9 处 + `OscilloscopeView` 1 处已清零） |
+| **非 CSS 绘制面色板** | `packages/oscilloscope/src/series.ts`（波形/摩擦圆/热力图底色 `#070c12` 与曲线色）、`domain/export/poster.ts:95-225`（产出 `04-export.png`）均为硬编码旧色板 | P1 需给出与新 token 的对齐策略（见 P1-7） | `@fs01/oscilloscope` 导出 `OSCILLOSCOPE_PALETTE` 常量并经 `app/composition` 注入 `OscilloscopeView` 与 `poster.ts`（绘制库自身 9 文件含 19 hex / 19 rgba 内部定义，应用层 0 硬编码色） |
+
+> **\* §1.1 基线口径复核注记（引自 [`ui-redesign-handover.md`](ui-redesign-handover.md) §7）**：经 P0-5 脚本 `node tools/ui-baseline-report.mjs` 复测，原计划 §1.1 中两项改造前基线数字在基线期即无法复现，特此留痕：
+> 1. **间距取值**：计划原记 `77`，脚本按「去重后的完整声明取值」口径复测基线期为 **`35`**（任何文件子集及是否纳入组件内联样式均无法得到 `77`，组件内联仅 `+1`）；P5 收口实测为 **`32`**。
+> 2. **边框 alpha**：计划原记 `18 档（0.08 → 0.72）`，全量口径脚本实测为 **`0`**；`18` 档仅在「仅 `layout.css` 的 `border` / `border-color`」口径下成立，且下限为 `0.1` 而非 `0.08`；P5 收口全量与 `layout.css` 口径均为 **`0`** 档裸 alpha。
+> 3. 另：`KinematicsChart.tsx` 改造前计划记 `8` 处硬编码色，门禁脚本实测为 **`9`** 处，P1-6 已全量清零；§1.2 装饰性文案 / kicker 命中在 P5 收口实测为 **`0`**（JSX `0` / CSS 选择器 `0`）。
 
 ### 1.2 语义与文案问题
 
@@ -87,23 +92,24 @@
 
 > **方法**：对 `apps/web/src` 全量 `from '...'` 语句（含多行 import 收尾行）做源层→目标层解析。**首版审计曾因正则只匹配 `^import` 且分类函数把含 `/ui/`、`/domain/` 的相对路径一律判为 internal，导致漏报 3 处——本表为修正后结果。**
 
-| 方向 | 处数 | 位置 | 性质 |
-| --- | --- | --- | --- |
-| `ui/` → `runtime/` | **1** | `ui/stores/workbench.ts:14` | 违规 |
-| `ui/` → `platform/` | **5** | `TopBar.tsx:12`、`LeftPanel.tsx:18`、`OscilloscopeDock.tsx:3`、`DetachedOscilloscopeApp.tsx:3`、`workbench.ts:43` | 违规 |
-| `domain/` → `runtime/` | **3 + 1 type** | `domain/sweep/controller.ts:33,34,35`（值）+ `:36`（`import type { WasmBindings }`） | 违规 |
-| `domain/` → `platform/` | **3** | `domain/export/poster.ts:4`、`domain/replay/controller.ts:24`、`domain/sweep/controller.ts:42` | 违规 |
-| `domain/` → `ui/` | **1** | `domain/export/poster.ts:3`（`GRAVITY, formatLoad` 来自 `ui/components/format`） | 违规（**首版漏报**） |
-| `platform/` → `ui/` | **1 type** | `platform/desktop/smoke-driver.ts:2`（`import type { WorkbenchStore }`） | 违规（**首版误记为 0**） |
-| `platform/` → `domain/` | **1 type** | `platform/desktop/detached-osc-controller.ts:23`（`import type { OscilloscopeViewModel }`） | 违规（**首版漏报**） |
-| `runtime/` → `platform/` | **1** | `runtime/worker-client.ts:7` | 违规 |
-| `ui/` → `domain/` | 12 + 1 type | 各组件与 `workbench.ts` | **合法方向**（domain 为内层） |
-| `ui/` → `@fs01/renderer` | 4（全 `import type`） | `TopBar.tsx:2`、`webgpu-probe.ts:1`、`telemetry-store.ts:9`、`workbench.ts:13` | 可接受 |
-| `ui/` → `@fs01/oscilloscope` | 3 | `SweepModal.tsx:7`、`OscilloscopeView.tsx:11`、`format.ts:1` | 可接受（纯渲染库，无框架依赖） |
-| 入口 → 各层 | 34 | `main.tsx`、`App.tsx`（含 `App.tsx:13` → `platform/desktop`）、`index.ts` 重导出 | 入口职责，**P2-1 搬迁面必须覆盖** |
+| 方向 | 基线处数（`4d43613`） | 基线位置 | 性质 | P5 收口实测 |
+| --- | --- | --- | --- | --- |
+| `ui/` → `runtime/` | **1** | `ui/stores/workbench.ts:14` | 违规 | **0**（组合根外移至 `app/composition/workbench.ts`） |
+| `ui/` → `platform/` | **5** | `TopBar.tsx:12`、`LeftPanel.tsx:18`、`OscilloscopeDock.tsx:3`、`DetachedOscilloscopeApp.tsx:3`、`workbench.ts:43` | 违规 | **0**（经 `capabilities` 与组合根注入） |
+| `domain/` → `runtime/` | **3 + 1 type** | `domain/sweep/controller.ts:33,34,35`（值）+ `:36`（`import type { WasmBindings }`） | 违规 | **0**（工厂由组合根注入） |
+| `domain/` → `platform/` | **3** | `domain/export/poster.ts:4`、`domain/replay/controller.ts:24`、`domain/sweep/controller.ts:42` | 违规 | **0**（`FileSink` / `OscBridgePort` / `NativeSweepRunner` 端口注入） |
+| `domain/` → `ui/` | **1** | `domain/export/poster.ts:3`（`GRAVITY, formatLoad` 来自 `ui/components/format`） | 违规（**首版漏报**） | **0**（迁至 `domain/format`） |
+| `platform/` → `ui/` | **1 type** | `platform/desktop/smoke-driver.ts:2`（`import type { WorkbenchStore }`） | 违规（**首版误记为 0**） | **0**（解耦为平台层端口类型） |
+| `platform/` → `domain/` | **1 type** | `platform/desktop/detached-osc-controller.ts:23`（`import type { OscilloscopeViewModel }`） | 违规（**首版漏报**） | **0**（解耦为平台层视图模型契约） |
+| `runtime/` → `platform/` | **1** | `runtime/worker-client.ts:7` | 违规 | **0**（运行时层去平台耦合） |
+| `ui/` → `domain/` | 12 + 1 type | 各组件与 `workbench.ts` | **合法方向**（domain 为内层） | 15 值 + 7 type（合法） |
+| `ui/` → `@fs01/renderer` | 4（全 `import type`） | `TopBar.tsx:2`、`webgpu-probe.ts:1`、`telemetry-store.ts:9`、`workbench.ts:13` | 可接受 | `ui → external`（含 `import type`，合法） |
+| `ui/` → `@fs01/oscilloscope` | 3 | `SweepModal.tsx:7`、`OscilloscopeView.tsx:11`、`format.ts:1` | 可接受（纯渲染库，无框架依赖） | 同上（合法） |
+| `app/` → 各层 | —（P2 新增） | `apps/web/src/app/composition/**` | 唯一组合根 | 22 值 + 10 type（含 `app/domain/platform/runtime/ui/external`，合法） |
+| 入口 → 各层 | 34 | `main.tsx`、`App.tsx`（含 `App.tsx:13` → `platform/desktop`）、`index.ts` 重导出 | 入口职责，**P2-1 搬迁面必须覆盖** | 36 值 + 5 type（合法） |
 
-**合计：值导入违规 14 处 / 9 文件；含 `import type` 共 17 处 / 11 文件。**
-（独立审阅报告记为"值导入 15 处 / 7 文件"；口径差异由 **P0-1 自动化扫描裁定**，本文档以逐条清点为准。）
+**基线合计：值导入违规 14 处 / 9 文件；含 `import type` 共 17 处 / 11 文件 → P5 收口实测：值 `0` / type `0` / 违规文件 `0`**（`node tools/ui-baseline-report.mjs` 扫描 `68` 文件、`246` 条 `import/export`、`0` 未解析 specifier；`apps/web/test/layer-boundary-contract.test.ts` 已于 P2-8 移除白名单并强制零违规、零内联豁免）。
+（注：`createWorkbenchStore()` 顶层 key 随 P2/P3/P4 分期契约增量由基线 **`104`** 扩至 **`114`**，由 `workbench-contract.test.ts` 精确锁定。）
 
 **`workbench.ts`（1,386 行）是唯一同时依赖 runtime + platform + renderer + domain 的文件——它本质是组合根，但被放在 `ui/stores/` 里**，这是 UI 层不干净的根本原因。
 
