@@ -17,14 +17,14 @@
         "title": "FS-01 · F1 动态实验台",
         "width": 1440,
         "height": 900,
-        "minWidth": 960,
-        "minHeight": 640,
+        "minWidth": 1280,
+        "minHeight": 800,
         "resizable": true,
         "visible": true
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost blob: data:; worker-src 'self' blob:; child-src 'self' blob:;"
+      "csp": "default-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost tauri: http://tauri.localhost blob: data:; worker-src 'self' blob:; child-src 'self' blob:;"
     }
   },
   "bundle": {
@@ -42,7 +42,8 @@
     ],
     "linux": {
       "deb": {
-        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"],
+        "recommends": ["gstreamer1.0-plugins-good", "gstreamer1.0-libav"]
       }
     },
     "windows": {
