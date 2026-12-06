@@ -1,27 +1,36 @@
 import * as THREE from 'three/webgpu';
 import {
   CORE_FRAME_OFFSETS,
+  DEFAULT_GRAPHICS_SETTINGS,
+  GRAPHICS_SETTINGS_PRESETS,
+  resolveGraphicsSettings,
+  type FpsCapMode,
   type FrameView,
+  type GraphicsSettingsV1,
   type QualityPreset,
   type RenderBackend,
   type RigConfigV3,
+  type ShadowResolution,
   type SpecV3,
+  type SubsystemId,
   type Venue,
   type ViewV3,
 } from '@fs01/protocol';
 import { loadR2Assets } from './assets';
 import { CAMERA_CAR_REF_Y, createCameraController, CameraController } from './camera';
+import { FrameCanonicalizer, type CanonicalFrameSlot, type CanonicalizedFrameMeta } from './canonicalize';
 import { countVisibleDrawCalls, createCar, type CarAssembly } from './car';
 import { createStudioEnvironmentHook } from './environment';
 import { createFxController } from './fx/index';
 import { createLifecycleTracker, LifecycleTracker } from './lifecycle';
 import { createPbrMaterialLibrary, type ExtendedPbrMaterialLibrary } from './materials';
+import { AnalyticSubsystemPicker, type PickingStats, type SubsystemObb } from './picking';
 import {
-  PROVING_GROUND_FOG_COLOR_HEX,
-  PROVING_GROUND_FOG_DENSITY,
+  computeClampedRenderResolution,
   createPostProcessingPipeline,
   createSceneBackgroundNode,
   installOrthoBackgroundHook,
+  type ClampedRenderResolution,
   type SceneBackdropHandle,
 } from './postprocessing';
 import {
@@ -35,9 +44,11 @@ import type {
   CaptureFrameOptions,
   CarAssemblyHandle,
   DrawCallBreakdown,
+  ForceVisualizationLayers,
   FrameTelemetryInput,
   FxControllerHandle,
   FxStats,
+  GraphicsTelemetryStats,
   LifecycleTrackerLike,
   LoadedR2Assets,
   PbrMaterialLibrary,
@@ -45,6 +56,7 @@ import type {
   ProjectedScreenPoint,
   RenderFrameStats,
   RendererInitOptions,
+  RendererOverlayVisibility,
   SceneProbeResult,
   StudioEnvSampleHook,
   SuspensionPackagingProbeResult,
@@ -137,12 +149,99 @@ export function projectWorldPointToScreen(
   return out;
 }
 
-// Fixed directional key-light offset and orthonormal basis for shadow texel snapping.
-const _keyLightOffset = new THREE.Vector3(6.4, 8.9, 5.6);
-const _keyLightDir = _keyLightOffset.clone().normalize();
-const _keyLightU = new THREE.Vector3(0, 1, 0).cross(_keyLightDir).normalize();
-const _keyLightV = new THREE.Vector3().crossVectors(_keyLightDir, _keyLightU).normalize();
-const _keyLightSnap = new THREE.Vector3();
+/** Tightened 4.5 m rig shadow camera half-extent (-2.25..+2.25 m) for crisp texel density. */
+export const RIG_SHADOW_FRUSTUM_HALF_EXTENT = 2.25;
+
+/** Maps FpsCapMode to a target frame pacing interval in milliseconds (0 = display VSync / uncapped). */
+export function fpsCapToIntervalMs(fpsCap: FpsCapMode): number {
+  switch (fpsCap) {
+    case '60':
+      return 1000 / 60;
+    case '120':
+      return 1000 / 120;
+    case '144':
+      return 1000 / 144;
+    case '240':
+      return 1000 / 240;
+    case 'vsync':
+    case 'uncapped':
+    default:
+      return 0;
+  }
+}
+
+/** Reads hardware `maxTextureDimension2D` from WebGPU device limits or WebGL2 capabilities. */
+export function detectMaxTextureDimension2D(renderer: any): number {
+  const gpuLimit = renderer?.backend?.device?.limits?.maxTextureDimension2D;
+  if (typeof gpuLimit === 'number' && Number.isFinite(gpuLimit) && gpuLimit >= 256) {
+    return Math.floor(gpuLimit);
+  }
+  const glLimit = renderer?.capabilities?.maxTextureSize;
+  if (typeof glLimit === 'number' && Number.isFinite(glLimit) && glLimit >= 256) {
+    return Math.floor(glLimit);
+  }
+  const glParam = renderer?.backend?.gl?.getParameter?.(0x0d33); // GL_MAX_TEXTURE_SIZE
+  if (typeof glParam === 'number' && Number.isFinite(glParam) && glParam >= 256) {
+    return Math.floor(glParam);
+  }
+  return 8192;
+}
+
+function clampShadowResolutionToHardware(
+  requested: ShadowResolution,
+  maxTextureDimension2D: number,
+): ShadowResolution {
+  const limit = Math.max(1024, maxTextureDimension2D);
+  if (requested <= limit) return requested;
+  if (limit >= 4096) return 4096;
+  if (limit >= 2048) return 2048;
+  return 1024;
+}
+
+function readGpuAdapterInfo(
+  renderer: any,
+  backend: 'webgpu' | 'webgl2',
+): { name: string; vendor: string; architecture: string } {
+  const info =
+    renderer?.backend?.device?.adapterInfo ??
+    renderer?.backend?.adapter?.info ??
+    null;
+  if (info && typeof info === 'object') {
+    const desc = typeof info.description === 'string' && info.description.trim() ? info.description.trim() : '';
+    const device = typeof info.device === 'string' && info.device.trim() ? info.device.trim() : '';
+    const vendor = typeof info.vendor === 'string' && info.vendor.trim() ? info.vendor.trim() : 'Unknown';
+    const architecture =
+      typeof info.architecture === 'string' && info.architecture.trim() ? info.architecture.trim() : '';
+    const name = desc || device || (vendor !== 'Unknown' ? `${vendor} ${architecture}`.trim() : 'WebGPU Adapter');
+    return { name, vendor, architecture };
+  }
+  const gl = renderer?.backend?.gl;
+  if (gl && typeof gl.getParameter === 'function') {
+    try {
+      const dbg = gl.getExtension?.('WEBGL_debug_renderer_info');
+      const rendererStr = dbg
+        ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) ?? '')
+        : String(gl.getParameter(gl.RENDERER ?? 0x1f01) ?? '');
+      const vendorStr = dbg
+        ? String(gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) ?? '')
+        : String(gl.getParameter(gl.VENDOR ?? 0x1f00) ?? '');
+      if (rendererStr) {
+        return {
+          name: rendererStr,
+          vendor: vendorStr || 'WebGL2',
+          architecture: 'webgl2',
+        };
+      }
+    } catch {
+      // Best-effort GL adapter info query.
+    }
+  }
+  return {
+    name: backend === 'webgpu' ? 'WebGPU Adapter' : 'WebGL2 Renderer',
+    vendor: 'Unknown',
+    architecture: backend,
+  };
+}
 
 export interface SceneLightsRig {
   readonly hemi: any;
@@ -172,12 +271,12 @@ export function createSceneLights(lifecycle?: LifecycleTrackerLike): SceneLights
   key.target.position.set(0, 0.3, 0);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
-  key.shadow.camera.near = 1;
-  key.shadow.camera.far = 30;
-  key.shadow.camera.left = -7.5;
-  key.shadow.camera.right = 7.5;
-  key.shadow.camera.top = 7.5;
-  key.shadow.camera.bottom = -7.5;
+  key.shadow.camera.near = 2.0;
+  key.shadow.camera.far = 20.0;
+  key.shadow.camera.left = -RIG_SHADOW_FRUSTUM_HALF_EXTENT;
+  key.shadow.camera.right = RIG_SHADOW_FRUSTUM_HALF_EXTENT;
+  key.shadow.camera.top = RIG_SHADOW_FRUSTUM_HALF_EXTENT;
+  key.shadow.camera.bottom = -RIG_SHADOW_FRUSTUM_HALF_EXTENT;
   key.shadow.bias = -0.0002;
   key.shadow.normalBias = 0.018;
 
@@ -609,6 +708,19 @@ export class RendererEngine {
   private baseDpr: number;
   private currentConfig: RigConfigV3;
 
+  private readonly canonicalizer = new FrameCanonicalizer();
+  private readonly subsystemPicker: AnalyticSubsystemPicker;
+  private graphicsSettings: GraphicsSettingsV1;
+  private graphicsOverrideActive = false;
+  private maxTextureDimension2D = 8192;
+  private clampedRenderState: ClampedRenderResolution;
+  private effectiveShadowResolution: ShadowResolution = 2048;
+  private adapterInfo: { name: string; vendor: string; architecture: string };
+  private forceLayers: ForceVisualizationLayers = { elasticLayer: false, linkageLayer: false };
+  private rollingFps = 0;
+  private lastRenderStampMs: number | null = null;
+  private lastCanonicalSlot: CanonicalFrameSlot | null = null;
+
   private appliedSpec: SpecV3 | null = null;
   private appliedView: ViewV3 | null = null;
   private appliedVenue: Venue | null = null;
@@ -697,6 +809,17 @@ export class RendererEngine {
     this.baseDpr = params.baseDpr;
     this.rendererFactory = params.rendererFactory;
     this.currentConfig = params.config;
+    this.subsystemPicker = new AnalyticSubsystemPicker(params.config.spec, params.config.setup);
+    this.graphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
+    this.maxTextureDimension2D = detectMaxTextureDimension2D(params.renderer);
+    this.clampedRenderState = computeClampedRenderResolution(
+      this.width,
+      this.height,
+      Math.min(this.baseDpr, getQualityDprCap(this.qualityPreset)),
+      100,
+      this.maxTextureDimension2D,
+    );
+    this.adapterInfo = readGpuAdapterInfo(params.renderer, params.activeBackend);
 
     this.lastStats = {
       frameSeq: null,
@@ -832,13 +955,10 @@ export class RendererEngine {
         bg[2] ?? 29 / 255,
         THREE.LinearSRGBColorSpace,
       );
-      sceneBackdrop = createSceneBackgroundNode(config.condition.venue);
+      sceneBackdrop = createSceneBackgroundNode('rig');
       scene.backgroundNode = sceneBackdrop.backgroundNode;
-      if (config.condition.venue === 'provingGround') {
-        scene.fog = new THREE.FogExp2(PROVING_GROUND_FOG_COLOR_HEX, PROVING_GROUND_FOG_DENSITY);
-      } else {
-        scene.fog = null;
-      }
+      // v0.9.0 M2: proving-ground exponential fog permanently removed on single rolling-drum rig.
+      scene.fog = null;
 
       const roadGroup = new THREE.Group();
       roadGroup.name = 'roadGroup';
@@ -926,9 +1046,15 @@ export class RendererEngine {
           postProcessing,
         });
         engine.applyConfig(config);
+        if (options.graphicsSettings) {
+          engine.applyGraphicsSettings(options.graphicsSettings);
+        }
       } else {
         engine.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
-        engine.syncKeyLightShadow(config.condition.venue, engine.lastCarWorld);
+        engine.syncKeyLightShadow();
+        if (options.graphicsSettings) {
+          engine.applyGraphicsSettings(options.graphicsSettings);
+        }
       }
 
       return engine;
@@ -1777,9 +1903,14 @@ export class RendererEngine {
         this.requestedBackend = nextRequested;
         this.sceneLights = nextLights;
         this.postProcessing = nextPost;
+        this.maxTextureDimension2D = detectMaxTextureDimension2D(nextRenderer);
+        this.adapterInfo = readGpuAdapterInfo(nextRenderer, nextBackend);
         this.contextLost = false;
         this.attachRendererRecoveryHandlers(nextRenderer, nextBackend);
-        this.syncKeyLightShadow(this.currentConfig.condition.venue, this.lastCarWorld);
+        this.syncKeyLightShadow();
+        if (this.graphicsOverrideActive) {
+          this.applyGraphicsSettings(this.graphicsSettings);
+        }
         this.markSceneStructureDirty(true);
       } catch (mountErr) {
         this.detachRendererRecoveryHandlers(nextRenderer);
@@ -1859,45 +1990,300 @@ export class RendererEngine {
     this.roadGroup.updateMatrixWorld(true);
   }
 
-  private syncKeyLightShadow(venue: Venue, carWorld: { x: number; y: number; z: number }): void {
+  private syncKeyLightShadow(): void {
     const key = this.sceneLights?.key;
     if (!key) return;
-    if (venue === 'provingGround') {
-      // Quantize shadow target onto directional shadow-map texel grid so long-distance
-      // driving never runs out of shadow frustum and avoids shadow-edge swimming.
-      const cx = Number.isFinite(carWorld.x) ? carWorld.x : 0;
-      const cy = Number.isFinite(carWorld.y) ? carWorld.y : CAMERA_CAR_REF_Y;
-      const cz = Number.isFinite(carWorld.z) ? carWorld.z : 0;
-      _keyLightSnap.set(cx, cy - 0.25, cz);
-      const frustumSpan = Math.max(
-        1e-3,
-        (key.shadow?.camera?.right ?? 7.5) - (key.shadow?.camera?.left ?? -7.5),
-      );
-      const mapW = Math.max(1, key.shadow?.mapSize?.x ?? 2048);
-      const texel = frustumSpan / mapW;
-      const pu = Math.round(_keyLightSnap.dot(_keyLightU) / texel) * texel;
-      const pv = Math.round(_keyLightSnap.dot(_keyLightV) / texel) * texel;
-      const pd = _keyLightSnap.dot(_keyLightDir);
-      _keyLightSnap
-        .copy(_keyLightU)
-        .multiplyScalar(pu)
-        .addScaledVector(_keyLightV, pv)
-        .addScaledVector(_keyLightDir, pd);
-      key.target.position.copy(_keyLightSnap);
-      key.position.copy(_keyLightSnap).add(_keyLightOffset);
-    } else {
-      key.position.set(6.4, 9.2, 5.6);
-      key.target.position.set(0, 0.3, 0);
+    // v0.9.0 M2: Car is SE(2)-canonicalized at rig origin; lock shadow frustum tightly to 4.5 m envelope.
+    key.position.set(6.4, 9.2, 5.6);
+    key.target.position.set(0, 0.3, 0);
+    if (key.shadow?.camera) {
+      key.shadow.camera.left = -RIG_SHADOW_FRUSTUM_HALF_EXTENT;
+      key.shadow.camera.right = RIG_SHADOW_FRUSTUM_HALF_EXTENT;
+      key.shadow.camera.top = RIG_SHADOW_FRUSTUM_HALF_EXTENT;
+      key.shadow.camera.bottom = -RIG_SHADOW_FRUSTUM_HALF_EXTENT;
+      key.shadow.camera.near = 2.0;
+      key.shadow.camera.far = 20.0;
+      key.shadow.camera.updateProjectionMatrix?.();
     }
     key.target.updateMatrixWorld?.();
     key.updateMatrixWorld?.();
   }
 
+  private applyShadowResolution(requested: ShadowResolution): ShadowResolution {
+    const clamped = clampShadowResolutionToHardware(requested, this.maxTextureDimension2D);
+    const key = this.sceneLights?.key;
+    if (key?.shadow?.mapSize) {
+      const prevW = key.shadow.mapSize.x ?? 2048;
+      const prevH = key.shadow.mapSize.y ?? 2048;
+      if (prevW !== clamped || prevH !== clamped) {
+        if (key.shadow.map) {
+          if (key.shadow.map.depthTexture) {
+            this.lifecycle.disposeTrackedOrDirect(key.shadow.map.depthTexture);
+          }
+          this.lifecycle.disposeTrackedOrDirect(key.shadow.map);
+          key.shadow.map = null;
+        }
+        if (key.shadow.mapPass) {
+          if (key.shadow.mapPass.depthTexture) {
+            this.lifecycle.disposeTrackedOrDirect(key.shadow.mapPass.depthTexture);
+          }
+          this.lifecycle.disposeTrackedOrDirect(key.shadow.mapPass);
+          key.shadow.mapPass = null;
+        }
+        key.shadow.mapSize.set(clamped, clamped);
+        key.shadow.needsUpdate = true;
+      }
+    }
+    this.effectiveShadowResolution = clamped;
+    return clamped;
+  }
+
+  /**
+   * Applies desktop flagship `GraphicsSettingsV1` (50%-200% Render Scale dynamically clamped
+   * against `device.limits.maxTextureDimension2D`, PassNode MSAA+SMAA, `standard`/`highPoly`
+   * CNC geometry tier, 1024-8192 shadow map switching, full-res 32-sample GTAO, bloom, FPS cap).
+   */
+  applyGraphicsSettings(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1 {
+    if (this.disposed) return { ...this.graphicsSettings };
+
+    const isPresetSwitch =
+      patch.preset !== undefined &&
+      patch.preset !== 'custom' &&
+      patch.preset in GRAPHICS_SETTINGS_PRESETS;
+    const mergedInput: Partial<GraphicsSettingsV1> = isPresetSwitch
+      ? patch
+      : { ...this.graphicsSettings, ...patch };
+    const resolved = resolveGraphicsSettings(mergedInput);
+
+    this.graphicsSettings = resolved;
+    this.graphicsOverrideActive = true;
+    this.maxTextureDimension2D = detectMaxTextureDimension2D(this.renderer);
+
+    if (resolved.preset === 'performance') {
+      this.qualityPreset = 'performance';
+    } else if (resolved.preset === 'balanced') {
+      this.qualityPreset = 'balanced';
+    } else {
+      this.qualityPreset = 'ultra';
+    }
+
+    this.clampedRenderState = computeClampedRenderResolution(
+      this.width,
+      this.height,
+      this.baseDpr,
+      resolved.renderScalePct,
+      this.maxTextureDimension2D,
+    );
+
+    this.renderer?.setPixelRatio?.(this.clampedRenderState.effectivePixelRatio);
+    this.renderer?.setSize?.(this.width, this.height, true);
+
+    this.car?.setGeometryTier?.(resolved.geometryTier);
+    this.applyShadowResolution(resolved.shadowResolution);
+    this.syncKeyLightShadow();
+
+    if (this.postProcessing?.applyGraphicsSettings) {
+      this.postProcessing.applyGraphicsSettings(resolved, this.maxTextureDimension2D);
+      this.postProcessing.setSize(this.width, this.height, this.baseDpr, {
+        skipRendererResize: true,
+      });
+    } else if (this.postProcessing) {
+      this.postProcessing.setQualityPreset(this.qualityPreset);
+      this.postProcessing.setSize(this.width, this.height, this.baseDpr, {
+        skipRendererResize: true,
+      });
+    }
+
+    this.markSceneStructureDirty(true);
+    return { ...this.graphicsSettings };
+  }
+
+  getGraphicsSettings(): GraphicsSettingsV1 {
+    return { ...this.graphicsSettings };
+  }
+
+  getTargetFrameIntervalMs(): number {
+    return fpsCapToIntervalMs(this.graphicsSettings.fpsCap);
+  }
+
+  getGraphicsTelemetry(): GraphicsTelemetryStats {
+    this.maxTextureDimension2D = detectMaxTextureDimension2D(this.renderer);
+    return {
+      backend: this.activeBackend,
+      adapterName: this.adapterInfo.name,
+      adapterVendor: this.adapterInfo.vendor,
+      adapterArchitecture: this.adapterInfo.architecture,
+      maxTextureDimension2D: this.maxTextureDimension2D,
+      effectiveRenderWidth: this.clampedRenderState.width,
+      effectiveRenderHeight: this.clampedRenderState.height,
+      effectiveRenderScalePct: this.clampedRenderState.effectiveRenderScalePct,
+      clampedByHardwareLimit: this.clampedRenderState.clampedByHardwareLimit,
+      shadowResolution: this.effectiveShadowResolution,
+      geometryTier: this.car?.getGeometryTier?.() ?? this.graphicsSettings.geometryTier,
+      antiAliasing: this.graphicsSettings.antiAliasing,
+      gtaoTier: this.graphicsSettings.gtaoTier,
+      bloomIntensity: this.graphicsSettings.bloomIntensity,
+      fpsCap: this.graphicsSettings.fpsCap,
+      targetFrameIntervalMs: this.getTargetFrameIntervalMs(),
+      fps: this.rollingFps,
+      cpuFrameMs: this.lastStats.cpuFrameMs,
+      gpuFrameMs: this.lastStats.gpuFrameMs,
+    };
+  }
+
+  /**
+   * Controls the dual-layer force-visualization X-ray pipeline independently or stacked:
+   * - `elasticLayer` (Layer 1): torsion bars, ARBs, dampers, bump stops
+   * - `linkageLayer` (Layer 2): 6-rod statically determinate Plücker compression/tension load paths
+   */
+  setForceLayers(layers: Partial<ForceVisualizationLayers>): ForceVisualizationLayers {
+    if (this.disposed) return { ...this.forceLayers };
+    this.forceLayers = {
+      elasticLayer: layers.elasticLayer ?? this.forceLayers.elasticLayer,
+      linkageLayer: layers.linkageLayer ?? this.forceLayers.linkageLayer,
+    };
+    this.car?.setForceLayers?.(this.forceLayers);
+    this.markSceneStructureDirty(true);
+    return { ...this.forceLayers };
+  }
+
+  getForceLayers(): ForceVisualizationLayers {
+    return { ...this.forceLayers };
+  }
+
+  getLinkageForces() {
+    return this.car?.getLinkageForces?.() ?? [];
+  }
+
+  /**
+   * Consolidated toggle API for part labels, spatial force vectors, and dual-layer force X-ray.
+   */
+  setOverlayVisibility(patch: Partial<RendererOverlayVisibility>): RendererOverlayVisibility {
+    if (this.disposed) return this.getOverlayVisibility();
+    const nextView: ViewV3 = {
+      ...this.currentConfig.view,
+      showLabels: patch.showLabels ?? this.currentConfig.view.showLabels,
+      showLoads: patch.showLoads ?? this.currentConfig.view.showLoads,
+      showTireForces: patch.showTireForces ?? this.currentConfig.view.showTireForces,
+      showCG: patch.showCG ?? this.currentConfig.view.showCG,
+      showAeroCoP: patch.showAeroCoP ?? this.currentConfig.view.showAeroCoP,
+      showAeroFlow: patch.showAeroFlow ?? this.currentConfig.view.showAeroFlow,
+    };
+    this.currentConfig = {
+      ...this.currentConfig,
+      view: nextView,
+    };
+    this.applyView(nextView);
+
+    if (patch.elasticLayer !== undefined || patch.linkageLayer !== undefined) {
+      this.setForceLayers({
+        ...(patch.elasticLayer !== undefined ? { elasticLayer: patch.elasticLayer } : {}),
+        ...(patch.linkageLayer !== undefined ? { linkageLayer: patch.linkageLayer } : {}),
+      });
+    }
+    return this.getOverlayVisibility();
+  }
+
+  getOverlayVisibility(): RendererOverlayVisibility {
+    const v = this.currentConfig.view;
+    return {
+      showLabels: v.showLabels,
+      showLoads: v.showLoads,
+      showTireForces: v.showTireForces,
+      showCG: v.showCG,
+      showAeroCoP: v.showAeroCoP,
+      showAeroFlow: v.showAeroFlow,
+      elasticLayer: this.forceLayers.elasticLayer,
+      linkageLayer: this.forceLayers.linkageLayer,
+    };
+  }
+
+  private getChassisWorldMatrix(): THREE.Matrix4 {
+    this.roadGroup.updateMatrixWorld?.(true);
+    const mat = this.car?.bodyPivot?.matrixWorld;
+    if (mat && typeof mat.determinant === 'function') {
+      return mat as THREE.Matrix4;
+    }
+    return this.roadGroup.matrixWorld as THREE.Matrix4;
+  }
+
+  private isAnyXrayActive(): boolean {
+    return Boolean(
+      this.currentConfig.view.xray ||
+        this.forceLayers.elasticLayer ||
+        this.forceLayers.linkageLayer,
+    );
+  }
+
+  /**
+   * Zero-Raycaster analytic 17-OBB subsystem hover query (returns logical SubsystemId or null).
+   */
+  hoverSubsystem(x: number, y: number): SubsystemId | null {
+    if (this.disposed) return null;
+    return this.subsystemPicker.hoverSubsystem(
+      x,
+      y,
+      this.width,
+      this.height,
+      this.cameraController.camera,
+      this.getChassisWorldMatrix(),
+      this.isAnyXrayActive(),
+    );
+  }
+
+  /**
+   * Zero-Raycaster analytic 17-OBB subsystem click pick (returns logical SubsystemId or null).
+   */
+  pickSubsystem(x: number, y: number): SubsystemId | null {
+    if (this.disposed) return null;
+    return this.subsystemPicker.pickSubsystem(
+      x,
+      y,
+      this.width,
+      this.height,
+      this.cameraController.camera,
+      this.getChassisWorldMatrix(),
+      this.isAnyXrayActive(),
+    );
+  }
+
+  getHoveredSubsystem(): SubsystemId | null {
+    return this.subsystemPicker.getHoveredSubsystem();
+  }
+
+  getSelectedSubsystem(): SubsystemId | null {
+    return this.subsystemPicker.getSelectedSubsystem();
+  }
+
+  getSubsystemObbs(): readonly SubsystemObb[] {
+    return this.subsystemPicker.getObbs();
+  }
+
+  getPickingStats(): PickingStats {
+    return this.subsystemPicker.getStats();
+  }
+
+  getLastCanonicalFrame(): CanonicalFrameSlot | null {
+    return this.lastCanonicalSlot;
+  }
+
+  getLastCanonicalMeta(): Readonly<CanonicalizedFrameMeta> {
+    return this.canonicalizer.getLastMeta();
+  }
+
   setQualityPreset(preset: QualityPreset): void {
     if (this.disposed) return;
     this.qualityPreset = preset;
+    this.graphicsOverrideActive = false;
     this.markSceneStructureDirty(true);
     const dpr = Math.min(this.baseDpr, getQualityDprCap(preset));
+    this.clampedRenderState = computeClampedRenderResolution(
+      this.width,
+      this.height,
+      dpr,
+      100,
+      this.maxTextureDimension2D,
+    );
     this.renderer?.setPixelRatio?.(dpr);
     if (this.postProcessing) {
       this.postProcessing.setQualityPreset(preset);
@@ -1912,7 +2298,27 @@ export class RendererEngine {
     this.width = Math.max(1, width);
     this.height = Math.max(1, height);
     this.baseDpr = dpr;
-    const effectiveDpr = Math.min(dpr, getQualityDprCap(this.qualityPreset));
+    this.maxTextureDimension2D = detectMaxTextureDimension2D(this.renderer);
+    let effectiveDpr: number;
+    if (this.graphicsOverrideActive) {
+      this.clampedRenderState = computeClampedRenderResolution(
+        this.width,
+        this.height,
+        this.baseDpr,
+        this.graphicsSettings.renderScalePct,
+        this.maxTextureDimension2D,
+      );
+      effectiveDpr = this.clampedRenderState.effectivePixelRatio;
+    } else {
+      effectiveDpr = Math.min(dpr, getQualityDprCap(this.qualityPreset));
+      this.clampedRenderState = computeClampedRenderResolution(
+        this.width,
+        this.height,
+        effectiveDpr,
+        100,
+        this.maxTextureDimension2D,
+      );
+    }
     this.renderer?.setPixelRatio?.(effectiveDpr);
     this.renderer?.setSize?.(this.width, this.height, true);
     this.cameraController.setViewportSize(this.width, this.height);
@@ -1921,16 +2327,11 @@ export class RendererEngine {
     });
   }
 
-  private syncVenueEnvironment(venue: Venue): void {
-    this.sceneBackdrop?.setVenue(venue);
-    this.postProcessing?.setVenue?.(venue);
-    if (venue === 'provingGround') {
-      if (!this.scene.fog || !this.scene.fog.isFogExp2) {
-        this.scene.fog = new THREE.FogExp2(PROVING_GROUND_FOG_COLOR_HEX, PROVING_GROUND_FOG_DENSITY);
-      }
-    } else {
-      this.scene.fog = null;
-    }
+  private syncVenueEnvironment(_venue: Venue): void {
+    // v0.9.0 M2: single rolling-drum / 7-post rig studio environment, zero fog.
+    this.sceneBackdrop?.setVenue('rig');
+    this.postProcessing?.setVenue?.('rig');
+    this.scene.fog = null;
   }
 
   applyConfig(config: RigConfigV3): void {
@@ -1940,6 +2341,7 @@ export class RendererEngine {
     this.appliedVenue = config.condition.venue;
     this.car?.updateDims(config.spec);
     this.postProcessing?.updateDims?.(config.spec);
+    this.subsystemPicker.updateDims(config.spec, config.setup);
     if (this.car) {
       this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
     }
@@ -1947,7 +2349,7 @@ export class RendererEngine {
     this.cameraController.setVenue(config.condition.venue);
     this.venue?.applyVenue(config.condition.venue);
     this.syncVenueEnvironment(config.condition.venue);
-    this.syncKeyLightShadow(config.condition.venue, this.lastCarWorld);
+    this.syncKeyLightShadow();
     this.applyView(config.view);
     this.markSceneStructureDirty(true);
   }
@@ -2012,6 +2414,7 @@ export class RendererEngine {
       this.appliedSpec = { ...config.spec };
       this.car?.updateDims(config.spec);
       this.postProcessing?.updateDims?.(config.spec);
+      this.subsystemPicker.updateDims(config.spec, config.setup);
       if (this.car) {
         this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
       }
@@ -2031,13 +2434,13 @@ export class RendererEngine {
     let simAdvanceS = 0;
 
     const applyPayload = (
-      core: Float64Array,
-      extension: Float64Array,
+      rawCore: Float64Array,
+      rawExtension: Float64Array,
       seq: number,
       simTime: number,
-    ): boolean => {
-      if (!isFramePoseFinite(core)) {
-        return false;
+    ): CanonicalFrameSlot | null => {
+      if (!isFramePoseFinite(rawCore)) {
+        return null;
       }
 
       const prevSimTime = this.lastSimTime;
@@ -2048,6 +2451,13 @@ export class RendererEngine {
       }
       this.lastFrameSeq = Number.isFinite(seq) ? seq : this.lastFrameSeq;
 
+      // v0.9.0 M2: Single uniform SE(2) planar rigid inverse transform at RendererEngine entry
+      // using a preallocated double-buffered (core, extension) pair (zero per-frame heap alloc).
+      const canonical = this.canonicalizer.canonicalize(rawCore, rawExtension);
+      this.lastCanonicalSlot = canonical;
+      const core = canonical.core;
+      const extension = canonical.extension;
+
       this.car?.applyFrame(core, extension, config);
       this.venue?.applyFrame(core, extension, config.spec);
       const steerRad = Number.isFinite(config?.input?.steerDeg)
@@ -2057,34 +2467,10 @@ export class RendererEngine {
       csOpts.extension = extension;
       csOpts.spec = config.spec;
       csOpts.steerRad = steerRad;
-      this.postProcessing?.updateContactShadows(core, config.view, config.condition.venue, csOpts);
+      this.postProcessing?.updateContactShadows(core, config.view, 'rig', csOpts);
 
-      const bpOff = CORE_FRAME_OFFSETS.body_pos;
-      const bqOff = CORE_FRAME_OFFSETS.body_quat;
-      const bx = core[bpOff] ?? 0;
-      const bz = core[bpOff + 2] ?? 0;
-      let qw = core[bqOff] ?? 1;
-      let qx = core[bqOff + 1] ?? 0;
-      let qy = core[bqOff + 2] ?? 0;
-      let qz = core[bqOff + 3] ?? 0;
-      const qNormSq = qw * qw + qx * qx + qy * qy + qz * qz;
-      if (qNormSq <= 1e-12) {
-        qw = 1;
-        qx = 0;
-        qy = 0;
-        qz = 0;
-      } else if (Math.abs(qNormSq - 1) > 1e-6) {
-        const invNorm = 1 / Math.sqrt(qNormSq);
-        qw *= invNorm;
-        qx *= invNorm;
-        qy *= invNorm;
-        qz *= invNorm;
-      }
-      const yaw = extractBodyYawRad(qw, qx, qy, qz);
-
-      // Use road-plane reference height (CAMERA_CAR_REF_Y) transformed through roadGroup so
-      // slope/bank tilt is respected while isolating camera target from suspension vertical chatter.
-      _carWorldTmp.set(bx, CAMERA_CAR_REF_Y, bz);
+      // Canonicalized chassis is anchored at rig origin (0, CAMERA_CAR_REF_Y, 0) with heading yaw = 0.
+      _carWorldTmp.set(0, CAMERA_CAR_REF_Y, 0);
       this.roadGroup.localToWorld(_carWorldTmp);
       this.lastCarWorld.copy(_carWorldTmp);
 
@@ -2098,35 +2484,40 @@ export class RendererEngine {
       this.carPoseRoadQuatScratch[3] = rq.w;
       this.cameraController.setCarPose(
         this.carPosePosScratch,
-        yaw,
+        0,
         this.carPoseRoadQuatScratch,
       );
-      return true;
+      return canonical;
     };
 
     if (frame) {
       if ('read' in frame && typeof frame.read === 'function') {
         frame.read((core, extension) => {
-          const valid = applyPayload(core, extension, frame.frameSeq, frame.simTime);
-          if (valid && this.fx) {
+          const canonical = applyPayload(core, extension, frame.frameSeq, frame.simTime);
+          if (canonical && this.fx) {
             const fxInput = this.fxFrameInputScratch;
             fxInput.frameSeq = frame.frameSeq;
             fxInput.simTime = frame.simTime;
-            fxInput.core = core;
-            fxInput.extension = extension;
+            fxInput.core = canonical.core;
+            fxInput.extension = canonical.extension;
             this.fx.update(fxInput, dtS, config, this.car?.fxAnchors);
           }
         });
       } else {
         const snapshot = frame as FrameTelemetryInput;
-        const valid = applyPayload(
+        const canonical = applyPayload(
           snapshot.core,
           snapshot.extension,
           snapshot.frameSeq,
           snapshot.simTime,
         );
-        if (valid) {
-          this.fx?.update(snapshot, dtS, config, this.car?.fxAnchors);
+        if (canonical && this.fx) {
+          const fxInput = this.fxFrameInputScratch;
+          fxInput.frameSeq = snapshot.frameSeq;
+          fxInput.simTime = snapshot.simTime;
+          fxInput.core = canonical.core;
+          fxInput.extension = canonical.extension;
+          this.fx.update(fxInput, dtS, config, this.car?.fxAnchors);
         }
       }
     }
@@ -2141,7 +2532,7 @@ export class RendererEngine {
       this.drawCallsDirty = true;
     }
 
-    this.syncKeyLightShadow(config.condition.venue, this.lastCarWorld);
+    this.syncKeyLightShadow();
     this.cameraController.update(dtS, simAdvanceS);
 
     // Reset per-frame renderer info baseline before manual renderFrame() submission so
@@ -2160,6 +2551,14 @@ export class RendererEngine {
     await this.renderCurrentScene();
 
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (this.lastRenderStampMs !== null) {
+      const frameDeltaMs = t1 - this.lastRenderStampMs;
+      if (frameDeltaMs > 0.25 && frameDeltaMs < 2000) {
+        const instFps = 1000 / frameDeltaMs;
+        this.rollingFps = this.rollingFps > 0 ? this.rollingFps * 0.85 + instFps * 0.15 : instFps;
+      }
+    }
+    this.lastRenderStampMs = t1;
     const timing = this.postProcessing?.getTimingStats();
     const postInfoRender = this.renderer?.info?.render;
 

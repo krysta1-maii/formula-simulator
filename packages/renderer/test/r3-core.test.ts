@@ -52,14 +52,14 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const rawBytes = await decompressGzipBytes(gzBytes);
     const parsed = parseStudioEnvBinary(rawBytes);
 
-    expect(parsed.width).toBe(768);
-    expect(parsed.height).toBe(1024);
-    expect(parsed.cubeUvHalfFloatData.length).toBe(768 * 1024 * 4);
+    expect(parsed.width).toBe(1536);
+    expect(parsed.height).toBe(2048);
+    expect(parsed.cubeUvHalfFloatData.length).toBe(1536 * 2048 * 4);
     expect(parsed.sh9Coefficients.length).toBe(27);
     expect(parsed.sh9Vectors.length).toBe(9);
-    expect(parsed.cubeUvMaxMip).toBe(8);
-    expect(parsed.cubeUvTexelWidth).toBeCloseTo(1 / 768, 12);
-    expect(parsed.cubeUvTexelHeight).toBeCloseTo(1 / 1024, 12);
+    expect(parsed.cubeUvMaxMip).toBe(9);
+    expect(parsed.cubeUvTexelWidth).toBeCloseTo(1 / 1536, 12);
+    expect(parsed.cubeUvTexelHeight).toBeCloseTo(1 / 2048, 12);
 
     // SH9 band 0 DC must be strictly positive
     expect(parsed.sh9Vectors[0]![0]).toBeGreaterThan(0);
@@ -207,24 +207,22 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     cam.setPreset('inspectArbRear', { immediate: true });
     expect(cam.getSnapshot().target[0]).toBeCloseTo(-1.515, 5);
 
-    // Follow Orbit & Chase modes
+    // v0.9.0 M2: chase/followOrbit and provingGround venue shims map cleanly onto single in-place rig preset mode
     cam.setCarPose([10, 0.55, -4], Math.PI / 4);
     cam.setMode('followOrbit', { immediate: true });
-    expect(cam.mode).toBe('followOrbit');
-    expect(cam.preset).toBeNull();
-    expect(cam.getSnapshot().target).toEqual([10, 0.55, -4]);
+    expect(cam.mode).toBe('preset');
+    expect(cam.getSnapshot().headingLocked).toBe(false);
 
     cam.setMode('chase', { immediate: true });
-    expect(cam.mode).toBe('chase');
-    expect(cam.getSnapshot().theta).toBeCloseTo(Math.PI - Math.PI / 4, 5);
+    expect(cam.mode).toBe('preset');
+    expect(cam.getSnapshot().headingLocked).toBe(false);
 
-    // Proving ground preset heading lock
     cam.setVenue('provingGround');
     cam.setPreset('side', { immediate: true });
-    expect(cam.getSnapshot().headingLocked).toBe(true);
+    expect(cam.getSnapshot().headingLocked).toBe(false);
     cam.setCarPose([20, 0.55, 5], 0.5);
     cam.update(0.016);
-    expect(cam.getSnapshot().theta).toBeCloseTo(Math.PI / 2 - 0.5, 4);
+    expect(Math.abs(cam.getSnapshot().target[0])).toBeLessThanOrEqual(4.2);
 
     // Orbit / zoom / safe area
     cam.orbitBy(0.2, -0.1);
@@ -1193,15 +1191,16 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(updateDimsSpy).toHaveBeenCalledTimes(1);
     expect(applyViewSpy).toHaveBeenCalledTimes(1);
 
-    // Key light shadow target snapped within 1 shadow texel of car's rotated world position
-    const expectedCarWorld = new THREE.Vector3(120, 0.55, -45).applyQuaternion(expectedRoadQ);
+    // v0.9.0 M2: SE(2) canonicalization anchors car at rig origin; key light shadow stays tightened to 4.5 m rig envelope
     const keyLight = engine.getSceneLights()!.key;
-    const expectedTarget = expectedCarWorld.clone().add(new THREE.Vector3(0, -0.25, 0));
-    const texelSize = 15 / 2048;
-    expect(keyLight.target.position.distanceTo(expectedTarget)).toBeLessThan(texelSize * 1.5);
-    expect(keyLight.position.x - keyLight.target.position.x).toBeCloseTo(6.4, 5);
-    expect(keyLight.position.y - keyLight.target.position.y).toBeCloseTo(8.9, 5);
-    expect(keyLight.position.z - keyLight.target.position.z).toBeCloseTo(5.6, 5);
+    expect(keyLight.target.position.x).toBeCloseTo(0, 6);
+    expect(keyLight.target.position.y).toBeCloseTo(0.3, 6);
+    expect(keyLight.target.position.z).toBeCloseTo(0, 6);
+    expect(keyLight.position.x).toBeCloseTo(6.4, 6);
+    expect(keyLight.position.y).toBeCloseTo(9.2, 6);
+    expect(keyLight.position.z).toBeCloseTo(5.6, 6);
+    expect(keyLight.shadow.camera.right - keyLight.shadow.camera.left).toBeCloseTo(4.5, 5);
+    expect(keyLight.shadow.camera.top - keyLight.shadow.camera.bottom).toBeCloseTo(4.5, 5);
 
     // Second frame advances simTime by 0.05s -> simAdvanceS === 0.05 forwarded to cameraController.update()
     await engine.renderFrame(
@@ -1311,7 +1310,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     }
     expect(maxDevY).toBeLessThan(0.01);
 
-    // Pointer-drag pauses chase auto-recentering
+    // Dragging state toggles cleanly without chase drift on single rig
     cam.setCarPose([0, 0.55, 0], 0);
     cam.setMode('chase', { immediate: true });
     const thetaBefore = cam.getSnapshot().theta;
@@ -1322,8 +1321,9 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(cam.getSnapshot().theta).toBeCloseTo(thetaBefore, 5);
 
     cam.setDragging(false);
+    expect(cam.dragging).toBe(false);
     cam.update(0.2, 0.2);
-    expect(Math.abs(cam.getSnapshot().theta - thetaBefore)).toBeGreaterThan(0.2);
+    expect(cam.getSnapshot().theta).toBeCloseTo(thetaBefore, 5);
 
     // zoomAt shifts target toward off-center cursor point & ignores non-finite inputs
     cam.setPreset('threeQuarter', { immediate: true });
@@ -1955,17 +1955,18 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     }
   });
 
-  it('re-centers camera onto rig origin when switching back from provingGround after panning or driving far away', () => {
+  it('keeps camera anchored cleanly within rig envelope even when provingGround shim or far car poses are supplied', () => {
     const cam = createCameraController({ width: 1280, height: 720, reducedMotion: false });
 
-    // 1. Preset mode (front ortho) -> provingGround -> drive 320m away -> middle-mouse pan -> switch back to rig
+    // 1. Preset mode (front ortho) with provingGround shim + far car pose stays inside rig bounds
     cam.setVenue('provingGround');
     cam.setPreset('front', { immediate: true });
     cam.setCarPose([320, 0.55, 18], 0.35);
     cam.update(0.1);
     cam.panBy(120, -40);
     cam.update(0.2);
-    expect(cam.getSnapshot().target[0]).toBeGreaterThan(300);
+    expect(Math.abs(cam.getSnapshot().target[0])).toBeLessThanOrEqual(4.2);
+    expect(Math.abs(cam.getSnapshot().target[2])).toBeLessThanOrEqual(4.2);
 
     cam.setVenue('rig');
     const afterRig = cam.getSnapshot();
@@ -1975,12 +1976,12 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(afterRig.position[0]).toBeLessThan(20);
     expect(afterRig.theta).toBeCloseTo(0, 4);
 
-    // Continued updates on rig must stay anchored near the rig (never drift back to x=320)
+    // Continued updates on rig must stay anchored near the rig
     cam.update(0.5);
     expect(Math.abs(cam.getSnapshot().target[0])).toBeLessThanOrEqual(4.2);
     expect(Math.abs(cam.getSnapshot().target[2])).toBeLessThanOrEqual(4.2);
 
-    // 2. Switching back mid-transition in provingGround cancels carRelative drift and settles on rig target
+    // 2. Inspect steering preset settles accurately on rig anchor
     cam.setVenue('provingGround');
     cam.setCarPose([450, 0.55, -25], -0.4);
     cam.update(0.016);
@@ -1991,7 +1992,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(cam.getSnapshot().target[0]).toBeCloseTo(1.58, 1);
     expect(Math.abs(cam.getSnapshot().target[2])).toBeLessThan(0.2);
 
-    // 3. followOrbit mode with pan offset on provingGround rebases cleanly to rig origin
+    // 3. followOrbit compatibility shim with pan offset remains bounded to rig envelope
     cam.setVenue('provingGround');
     cam.setCarPose([280, 0.55, 12], 0.2);
     cam.setMode('followOrbit', { immediate: true });
@@ -1999,8 +2000,8 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     cam.update(0.2);
     cam.setVenue('rig');
     const followRig = cam.getSnapshot();
-    expect(Math.abs(followRig.target[0])).toBeLessThanOrEqual(6.0);
-    expect(Math.abs(followRig.target[2])).toBeLessThanOrEqual(6.0);
+    expect(Math.abs(followRig.target[0])).toBeLessThanOrEqual(4.2);
+    expect(Math.abs(followRig.target[2])).toBeLessThanOrEqual(4.2);
 
     cam.dispose();
   });

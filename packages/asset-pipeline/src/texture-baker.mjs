@@ -25,12 +25,11 @@ export const RESERVED_MANIFEST_BYTES = 132 * KIB;
 
 const RULES = Object.freeze({
   asphalt: { codec: 'ETC1S', targets: ['baseColor'] },
-  provingGround: { codec: 'ETC1S', targets: ['baseColor'] },
-  carbon: { codec: 'ETC1S', targets: ['baseColor'] },
+  carbon: { codec: 'UASTC', targets: ['baseColor', 'precisionScale'] },
   carbonBump: { codec: 'UASTC', targets: ['bump'] },
-  rubber: { codec: 'ETC1S', targets: ['baseColor'] },
+  rubber: { codec: 'UASTC', targets: ['baseColor'] },
   rubberBump: { codec: 'UASTC', targets: ['bump'] },
-  brakeRotor: { codec: 'ETC1S', targets: ['baseColor'] },
+  brakeRotor: { codec: 'UASTC', targets: ['baseColor', 'precisionScale'] },
   tyreSidewall: { codec: 'UASTC', targets: ['sidewallLettering'] },
   tyreSidewallSub: { codec: 'UASTC', targets: ['sidewallLettering'] },
   floor: { codec: 'ETC1S', targets: ['baseColor', 'alpha'] },
@@ -40,14 +39,14 @@ const RULES = Object.freeze({
   torsionStripe: { codec: 'UASTC', targets: ['precisionScale', 'baseColor'] },
   vernierDial: { codec: 'UASTC', targets: ['precisionScale', 'baseColor'] },
   steeringOled: { codec: 'UASTC', targets: ['emissive', 'lettering'] },
-  radiatorCore: { codec: 'ETC1S', targets: ['baseColor'] },
+  radiatorCore: { codec: 'UASTC', targets: ['baseColor'] },
   decalAtlas: { codec: 'UASTC', targets: ['decalAtlas', 'lettering', 'alpha'] },
   carbonNormal: { codec: 'UASTC', targets: ['normal'], normal: true },
   carbonPbr: { codec: 'UASTC', targets: ['anisotropy', 'roughness', 'metallic'] }
 });
 
 const ORIGINAL_ORDER = Object.freeze([
-  'asphalt', 'provingGround', 'carbon', 'carbonBump', 'rubber', 'rubberBump',
+  'asphalt', 'carbon', 'carbonBump', 'rubber', 'rubberBump',
   'brakeRotor', 'tyreSidewall', 'tyreSidewallSub', 'floor', 'floorGlow', 'shadow',
   'baseGauge', 'torsionStripe', 'vernierDial', 'steeringOled', 'radiatorCore', 'decalAtlas'
 ]);
@@ -221,15 +220,15 @@ export async function bakeTextures({ outputDir }) {
   const mobileReduction = reduction(totals.rgba8Bytes, totals.mobileGpuBytes);
   if (desktopReduction < 0.65 || mobileReduction < 0.65) throw new Error('LDR GPU memory reduction gate failed');
   const sourceCoverage = {
-    sceneSourceCount: 14,
-    carSourceCount: 11,
-    originalCount: 25,
+    sceneSourceCount: SCENE_SOURCES.length,
+    carSourceCount: CAR_SOURCES.length,
+    originalCount: SCENE_SOURCES.length + CAR_SOURCES.length,
     sceneSources: [...SCENE_SOURCES],
     carSources: [...CAR_SOURCES],
     notes: [
-      '10-scene.js has 13 create*Texture functions; the 14th scene source is the separate padPlate Canvas path inside createMaterials.',
+      'v0.9.0 M2: provingGround.ktx2 removed (single rolling-drum + 7-post wind-tunnel rig); 13 scene sources (12 create*Texture + padPlate).',
       '20-car.js has 11 source functions. textMaterialSidepod produces byte-identical left/right decals that share one merged sidepod-26 atlas region.',
-      'The 25 original source items map to 18 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs.'
+      'The 24 active original source items map to 17 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs (19 KTX2 total).'
     ],
     atlas: {
       name: 'decalAtlas',

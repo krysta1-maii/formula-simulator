@@ -123,10 +123,11 @@ test('18 decals mean 17 conforming call sites plus one active rear-flap decal', 
   assert.match(code, /rwFlap2\.add\(rwBackDecal\)/);
 });
 
-test('all 25 logical texture sources match SCENE_SOURCES and CAR_SOURCES', () => {
-  assert.equal(SCENE_SOURCES.length, 14);
+test('all 24 active logical texture sources match SCENE_SOURCES and CAR_SOURCES (provingGround removed)', () => {
+  assert.equal(SCENE_SOURCES.length, 13);
+  assert.equal(SCENE_SOURCES.includes('createProvingGroundTexture'), false);
   assert.equal(CAR_SOURCES.length, 11);
-  assert.equal(SCENE_SOURCES.length + CAR_SOURCES.length, 25);
+  assert.equal(SCENE_SOURCES.length + CAR_SOURCES.length, 24);
   const sceneCode = stripJsComments(scene);
   const carCode = stripJsComments(car);
   for (const id of SCENE_SOURCES) {

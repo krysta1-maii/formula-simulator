@@ -16,11 +16,20 @@ import type {
   StudioEnvSampleHook,
 } from './types';
 
-const CUBE_UV_SIZE_LODS = [256, 128, 64, 32, 16, 16, 16, 16, 16, 16, 16] as const;
-const CUBE_UV_CUBE_SIZE = 256;
 const CUBE_UV_LOD_MIN = 4;
-const CUBE_UV_LOD_MAX = 8;
 const CUBE_UV_MIP_MIN = -2;
+const CUBE_UV_EXTRA_LODS = 6;
+
+function buildCubeUvSizeLods(maxMip: number): number[] {
+  const lodMax = Math.max(CUBE_UV_LOD_MIN, Math.round(maxMip));
+  const totalLods = lodMax - CUBE_UV_LOD_MIN + 1 + CUBE_UV_EXTRA_LODS;
+  const sizes: number[] = [];
+  for (let i = 0; i < totalLods; i += 1) {
+    const lod = Math.max(CUBE_UV_LOD_MIN, lodMax - i);
+    sizes.push(1 << lod);
+  }
+  return sizes;
+}
 
 /**
  * Decodes an IEEE 754 binary16 (half-float) uint16 into a JS number.
@@ -98,10 +107,13 @@ function sampleCubeUvLodCpu(
   lod: number,
   direction: readonly [number, number, number],
 ): [number, number, number] {
-  const clampedLod = Math.max(0, Math.min(CUBE_UV_SIZE_LODS.length - 1, lod));
-  const size = CUBE_UV_SIZE_LODS[clampedLod]!;
-  const rectX = 3 * size * (clampedLod > CUBE_UV_LOD_MAX - CUBE_UV_LOD_MIN ? clampedLod - CUBE_UV_LOD_MAX + CUBE_UV_LOD_MIN : 0);
-  const rectY = 4 * (CUBE_UV_CUBE_SIZE - size);
+  const lodMax = Math.max(CUBE_UV_LOD_MIN, Math.round(parsed.cubeUvMaxMip));
+  const cubeSize = 1 << lodMax;
+  const sizeLods = buildCubeUvSizeLods(lodMax);
+  const clampedLod = Math.max(0, Math.min(sizeLods.length - 1, lod));
+  const size = sizeLods[clampedLod]!;
+  const rectX = 3 * size * (clampedLod > lodMax - CUBE_UV_LOD_MIN ? clampedLod - lodMax + CUBE_UV_LOD_MIN : 0);
+  const rectY = 4 * (cubeSize - size);
 
   const [face, u, v] = getCubeUvFaceAndUv(direction);
   const column = face % 3;
@@ -139,8 +151,9 @@ export function sampleStudioEnvCpu(
   roughness = 0,
 ): [number, number, number] {
   // Match Three.js r180 textureCubeUV: clamp(roughnessToMip(roughness), -2, cubeUvMaxMip)
-  // without spurious +4 offset so roughness maps accurately across all 11 CubeUV LODs (0..10).
-  const maxLod = CUBE_UV_SIZE_LODS.length - 1;
+  // dynamically supporting 256 (11 LODs, maxMip=8) and 512 (12 LODs, maxMip=9).
+  const sizeLods = buildCubeUvSizeLods(parsed.cubeUvMaxMip);
+  const maxLod = sizeLods.length - 1;
   const clampedRoughness = Number.isFinite(roughness) ? Math.max(0, Math.min(1, roughness)) : 0;
   const mip = Math.max(
     CUBE_UV_MIP_MIN,

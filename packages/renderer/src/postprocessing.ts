@@ -42,7 +42,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
-import type { QualityPreset, SpecV3, Venue, ViewV3 } from '@fs01/protocol';
+import type { GraphicsSettingsV1, QualityPreset, SpecV3, Venue, ViewV3 } from '@fs01/protocol';
 import type {
   ContactShadowUpdateOptions,
   LifecycleTrackerLike,
@@ -155,10 +155,63 @@ export const QUALITY_PRESETS: Readonly<Record<QualityPreset, QualityPresetConfig
   }),
 });
 
-/** Studio clear-color hex fallback and proving-ground horizon/fog constants. */
+/** Studio clear-color hex fallback (v0.9.0 M2: single studio rolling-drum / 7-post rig). */
 export const STUDIO_CLEAR_COLOR_HEX = 0x0c131d;
-export const PROVING_GROUND_FOG_COLOR_HEX = 0x0b121c;
-export const PROVING_GROUND_FOG_DENSITY = 0.018;
+
+export interface ClampedRenderResolution {
+  readonly width: number;
+  readonly height: number;
+  readonly effectivePixelRatio: number;
+  readonly effectiveRenderScalePct: number;
+  readonly clampedByHardwareLimit: boolean;
+}
+
+/**
+ * Computes hardware-safe render target dimensions and effective pixel ratio from CSS viewport size,
+ * devicePixelRatio, requested Render Scale (50%..200%), and `device.limits.maxTextureDimension2D`.
+ * Guarantees `width <= maxTextureDimension2D` and `height <= maxTextureDimension2D` to prevent
+ * WebGPU Device Lost on 4K/ultrawide displays at high SSAA render scales.
+ */
+export function computeClampedRenderResolution(
+  cssWidth: number,
+  cssHeight: number,
+  baseDpr: number,
+  renderScalePct: number,
+  maxTextureDimension2D = 8192,
+): ClampedRenderResolution {
+  const safeW = Math.max(1, Math.round(Number.isFinite(cssWidth) && cssWidth > 0 ? cssWidth : 1280));
+  const safeH = Math.max(1, Math.round(Number.isFinite(cssHeight) && cssHeight > 0 ? cssHeight : 720));
+  const safeDpr = Number.isFinite(baseDpr) && baseDpr > 0 ? baseDpr : 1.0;
+  const clampedScalePct = Math.max(50, Math.min(200, Number.isFinite(renderScalePct) ? renderScalePct : 100));
+  const maxDim = Math.max(
+    256,
+    Math.floor(Number.isFinite(maxTextureDimension2D) && maxTextureDimension2D > 0 ? maxTextureDimension2D : 8192),
+  );
+
+  const desiredPixelRatio = safeDpr * (clampedScalePct / 100);
+  const rawPxW = safeW * desiredPixelRatio;
+  const rawPxH = safeH * desiredPixelRatio;
+  const maxRawDim = Math.max(rawPxW, rawPxH);
+
+  let effectivePixelRatio = desiredPixelRatio;
+  let clampedByHardwareLimit = false;
+  if (maxRawDim > maxDim) {
+    effectivePixelRatio = desiredPixelRatio * (maxDim / maxRawDim);
+    clampedByHardwareLimit = true;
+  }
+
+  const width = Math.max(1, Math.min(maxDim, Math.floor(safeW * effectivePixelRatio)));
+  const height = Math.max(1, Math.min(maxDim, Math.floor(safeH * effectivePixelRatio)));
+  const effectiveRenderScalePct = (effectivePixelRatio / safeDpr) * 100;
+
+  return {
+    width,
+    height,
+    effectivePixelRatio,
+    effectiveRenderScalePct,
+    clampedByHardwareLimit,
+  };
+}
 
 /**
  * Exact IEC 61966-2-1 sRGB-to-Linear channel conversion used to prevent gamma
@@ -346,15 +399,14 @@ export function installOrthoBackgroundHook(renderer: any): () => void {
 }
 
 /**
- * Builds the native `scene.backgroundNode` for Three.js r180 (R3-F14).
+ * Builds the native `scene.backgroundNode` for Three.js r180 (R3-F14, v0.9.0 M2).
  *
- * Renders the studio radial dome wash (`rig`) or horizon sky gradient (`provingGround`,
- * horizon color matched to `FogExp2(PROVING_GROUND_FOG_COLOR_HEX, PROVING_GROUND_FOG_DENSITY)`)
- * natively behind all scene geometry so dark transparent studio floor grids, base glows, and
- * translucent shells alpha-blend accurately with zero depth-threshold background replacement.
+ * Always renders the studio radial dome wash natively behind all scene geometry so dark
+ * transparent studio floor grids, base glows, and translucent shells alpha-blend accurately.
+ * `setVenue` is retained as a harmless compatibility shim mapping every venue to the studio rig.
  */
-export function createSceneBackgroundNode(initialVenue: Venue = 'rig'): SceneBackdropHandle {
-  const venueMixUniform = uniform(initialVenue === 'provingGround' ? 1.0 : 0.0);
+export function createSceneBackgroundNode(_initialVenue: Venue = 'rig'): SceneBackdropHandle {
+  const venueMixUniform = uniform(0.0);
   const uvScreen = screenUV;
 
   // Studio radial wash matching src/styles.css #viewport gradients in linear-sRGB.
@@ -378,32 +430,13 @@ export function createSceneBackgroundNode(initialVenue: Venue = 'rig'): SceneBac
   const glowTeal = vec3(0.059, 0.694, 0.584).mul(float(1.0).sub(smoothstep(0.0, 1.0, dTeal)).mul(0.032));
 
   const studioBackdrop = baseGrad.add(glowMain).add(glowAccent).add(glowTeal);
-
-  // Proving-ground dusk sky-to-horizon gradient whose horizon matches PROVING_GROUND_FOG_COLOR_HEX (#0b121c linear).
-  const pgZenith = vec3(0.0014, 0.0027, 0.0064);
-  const pgMidSky = vec3(0.0024, 0.0044, 0.0094);
-  const pgHorizon = vec3(
-    srgbToLinearChannel(0x0b / 255),
-    srgbToLinearChannel(0x12 / 255),
-    srgbToLinearChannel(0x1c / 255),
-  );
-  const pgSkyBand = mix(
-    pgZenith,
-    mix(pgMidSky, pgHorizon, smoothstep(0.28, 0.56, uvScreen.y)),
-    smoothstep(0.0, 0.32, uvScreen.y),
-  );
-  const pgMistBand = vec3(0.0020, 0.0036, 0.0062).mul(
-    exp(uvScreen.y.sub(0.50).mul(7.5).pow(2).negate()),
-  );
-  const pgBackdrop = pgSkyBand.add(pgMistBand);
-
-  const backgroundNode = vec4(mix(studioBackdrop, pgBackdrop, venueMixUniform), float(1.0));
+  const backgroundNode = vec4(studioBackdrop, float(1.0));
 
   return {
     backgroundNode,
     venueMixUniform,
-    setVenue(venue: Venue): void {
-      venueMixUniform.value = venue === 'provingGround' ? 1.0 : 0.0;
+    setVenue(_venue: Venue): void {
+      venueMixUniform.value = 0.0;
     },
     dispose(): void {
       if (typeof backgroundNode?.dispose === 'function') {
@@ -593,7 +626,141 @@ interface SavedMaterialPatch {
 
 const PAD_MIN_ROAD_U_MM = 0.01;
 const RIG_PAD_TOP_Y = 0.004;
-const PG_TILE_TOP_Y = 0.002;
+
+interface EffectivePassConfig {
+  readonly gtaoEnabled: boolean;
+  readonly gtaoResolutionScale: number;
+  readonly gtaoSamples: number;
+  readonly gtaoRadius: number;
+  readonly gtaoThickness: number;
+  readonly gtaoScale: number;
+  readonly denoiseEnabled: boolean;
+  readonly denoiseLumaPhi: number;
+  readonly denoiseDepthPhi: number;
+  readonly denoiseNormalPhi: number;
+  readonly denoiseRadius: number;
+  readonly bloomEnabled: boolean;
+  readonly bloomStrength: number;
+  readonly bloomRadius: number;
+  readonly bloomThreshold: number;
+  readonly bloomSmoothWidth: number;
+  readonly smaaEnabled: boolean;
+  readonly msaaSamples: number;
+  readonly contactShadowsEnabled: boolean;
+  readonly grainIntensity: number;
+}
+
+function passConfigFromQualityPreset(preset: QualityPreset): EffectivePassConfig {
+  const c = QUALITY_PRESETS[preset] ?? QUALITY_PRESETS.balanced;
+  return {
+    gtaoEnabled: c.gtaoEnabled,
+    gtaoResolutionScale: c.gtaoResolutionScale,
+    gtaoSamples: c.gtaoSamples,
+    gtaoRadius: c.gtaoRadius,
+    gtaoThickness: c.gtaoThickness,
+    gtaoScale: c.gtaoScale,
+    denoiseEnabled: c.denoiseEnabled,
+    denoiseLumaPhi: c.denoiseLumaPhi,
+    denoiseDepthPhi: c.denoiseDepthPhi,
+    denoiseNormalPhi: c.denoiseNormalPhi,
+    denoiseRadius: c.denoiseRadius,
+    bloomEnabled: c.bloomEnabled,
+    bloomStrength: c.bloomStrength,
+    bloomRadius: c.bloomRadius,
+    bloomThreshold: c.bloomThreshold,
+    bloomSmoothWidth: c.bloomSmoothWidth,
+    smaaEnabled: c.smaaEnabled,
+    msaaSamples: 0,
+    contactShadowsEnabled: c.contactShadowsEnabled,
+    grainIntensity: c.grainIntensity,
+  };
+}
+
+function passConfigFromGraphicsSettings(settings: GraphicsSettingsV1): EffectivePassConfig {
+  let gtaoEnabled = false;
+  let gtaoResolutionScale = 0;
+  let gtaoSamples = 0;
+  let denoiseEnabled = false;
+  let denoiseRadius = 0;
+
+  switch (settings.gtaoTier) {
+    case 'half_16':
+      gtaoEnabled = true;
+      gtaoResolutionScale = 0.5;
+      gtaoSamples = 16;
+      denoiseEnabled = true;
+      denoiseRadius = 5.0;
+      break;
+    case 'full_16':
+      gtaoEnabled = true;
+      gtaoResolutionScale = 1.0;
+      gtaoSamples = 16;
+      denoiseEnabled = true;
+      denoiseRadius = 4.0;
+      break;
+    case 'full_32':
+      gtaoEnabled = true;
+      gtaoResolutionScale = 1.0;
+      gtaoSamples = 32;
+      denoiseEnabled = true;
+      denoiseRadius = 4.0;
+      break;
+    case 'off':
+    default:
+      gtaoEnabled = false;
+      gtaoResolutionScale = 0;
+      gtaoSamples = 0;
+      denoiseEnabled = false;
+      denoiseRadius = 0;
+      break;
+  }
+
+  const smaaEnabled = settings.antiAliasing === 'smaa' || settings.antiAliasing === 'msaa_smaa';
+  const msaaSamples = settings.antiAliasing === 'msaa_smaa' ? 4 : 0;
+  const safeBloom = Number.isFinite(settings.bloomIntensity)
+    ? Math.max(0, Math.min(2, settings.bloomIntensity))
+    : 1.0;
+  const bloomEnabled = safeBloom > 1e-4;
+
+  return {
+    gtaoEnabled,
+    gtaoResolutionScale,
+    gtaoSamples,
+    gtaoRadius: gtaoEnabled ? 0.35 : 0,
+    gtaoThickness: gtaoEnabled ? 1.0 : 0,
+    gtaoScale: gtaoEnabled ? 1.0 : 0,
+    denoiseEnabled,
+    denoiseLumaPhi: denoiseEnabled ? 5.0 : 0,
+    denoiseDepthPhi: denoiseEnabled ? 5.0 : 0,
+    denoiseNormalPhi: denoiseEnabled ? 5.0 : 0,
+    denoiseRadius,
+    bloomEnabled,
+    bloomStrength: bloomEnabled ? 0.34 * safeBloom : 0,
+    bloomRadius: 0.45,
+    bloomThreshold: 1.35,
+    bloomSmoothWidth: 0.10,
+    smaaEnabled,
+    msaaSamples,
+    contactShadowsEnabled: true,
+    grainIntensity: gtaoEnabled ? 0.018 : 0.012,
+  };
+}
+
+function passConfigsEqual(a: EffectivePassConfig, b: EffectivePassConfig): boolean {
+  return (
+    a.gtaoEnabled === b.gtaoEnabled &&
+    a.gtaoResolutionScale === b.gtaoResolutionScale &&
+    a.gtaoSamples === b.gtaoSamples &&
+    a.denoiseEnabled === b.denoiseEnabled &&
+    a.denoiseRadius === b.denoiseRadius &&
+    a.bloomEnabled === b.bloomEnabled &&
+    Math.abs(a.bloomStrength - b.bloomStrength) < 1e-5 &&
+    a.smaaEnabled === b.smaaEnabled &&
+    a.msaaSamples === b.msaaSamples &&
+    a.contactShadowsEnabled === b.contactShadowsEnabled &&
+    Math.abs(a.grainIntensity - b.grainIntensity) < 1e-5
+  );
+}
 
 /**
  * Builds the Three.js r180 WebGPU/WebGL2 PostProcessing pipeline:
@@ -623,7 +790,9 @@ export function createPostProcessingPipeline(
   let currentScene = options.scene;
   let currentCamera = options.camera;
   let currentPreset: QualityPreset = options.preset ?? 'balanced';
-  let currentVenue: Venue = options.initialVenue ?? 'rig';
+  let currentPassConfig: EffectivePassConfig = passConfigFromQualityPreset(currentPreset);
+  let graphicsRenderScalePct: number | null = null;
+  let graphicsMaxTextureDim = 8192;
   let currentWidth = options.width ?? 1280;
   let currentHeight = options.height ?? 720;
   let currentRawDpr = options.dpr ?? 1.0;
@@ -637,7 +806,7 @@ export function createPostProcessingPipeline(
     if (!scene || typeof scene !== 'object') return;
     if (scene.backgroundNode) return;
     if (!ownedBackdrop) {
-      ownedBackdrop = createSceneBackgroundNode(currentVenue);
+      ownedBackdrop = createSceneBackgroundNode('rig');
     }
     scene.backgroundNode = ownedBackdrop.backgroundNode;
     backdropScene = scene;
@@ -707,6 +876,7 @@ export function createPostProcessingPipeline(
     smaaPass: any;
     smaaInputNode: any;
     gtaoEnabled: boolean;
+    msaaSamples: number;
     trackedTargets: any[];
     trackedMaterials: any[];
     trackedTextures: any[];
@@ -1033,13 +1203,12 @@ export function createPostProcessingPipeline(
     for (const p of built.trackedPasses) lifecycle.trackGpuPass(p, 'pass:post');
   }
 
-  function buildPasses(preset: QualityPreset, scene: any, camera: any): void {
+  function buildPasses(config: EffectivePassConfig, scene: any, camera: any): void {
     disposeBuiltPasses();
     if (!renderer || !scene || !camera) return;
 
     ensureSceneBackdrop(scene);
 
-    const config = QUALITY_PRESETS[preset];
     currentMrtKey = config.gtaoEnabled ? 'mrt1' : 'mrt0';
     const mrtChanged = lastBuiltGtaoEnabled !== null && lastBuiltGtaoEnabled !== config.gtaoEnabled;
     collectAndSyncSceneMaterials(scene, config.gtaoEnabled, mrtChanged);
@@ -1058,7 +1227,11 @@ export function createPostProcessingPipeline(
       trackedMaterials.push(postProcessing._quadMesh.material);
     }
 
-    const scenePass = pass(scene, camera);
+    // PassNode RenderTarget-level MSAA (e.g. 4x) compatible with GTAO MRT normal isolation.
+    const scenePass =
+      config.msaaSamples > 0
+        ? pass(scene, camera, { samples: config.msaaSamples })
+        : pass(scene, camera);
     trackedPasses.push(scenePass);
     if (scenePass.renderTarget) {
       trackedTargets.push(scenePass.renderTarget);
@@ -1202,6 +1375,7 @@ export function createPostProcessingPipeline(
       smaaPass,
       smaaInputNode,
       gtaoEnabled: config.gtaoEnabled,
+      msaaSamples: config.msaaSamples,
       trackedTargets,
       trackedMaterials,
       trackedTextures,
@@ -1218,10 +1392,19 @@ export function createPostProcessingPipeline(
   ): void {
     const safeW = Math.max(1, Math.round(width));
     const safeH = Math.max(1, Math.round(height));
-    const cappedDpr = capDevicePixelRatio(dpr, currentPreset);
+    const effectiveDpr =
+      graphicsRenderScalePct !== null
+        ? computeClampedRenderResolution(
+            safeW,
+            safeH,
+            dpr,
+            graphicsRenderScalePct,
+            graphicsMaxTextureDim,
+          ).effectivePixelRatio
+        : capDevicePixelRatio(dpr, currentPreset);
     if (renderer && !sizeOptions?.skipRendererResize) {
       if (typeof renderer.setPixelRatio === 'function') {
-        renderer.setPixelRatio(cappedDpr);
+        renderer.setPixelRatio(effectiveDpr);
       }
       if (typeof renderer.setSize === 'function') {
         renderer.setSize(safeW, safeH, sizeOptions?.updateStyle ?? false);
@@ -1253,7 +1436,7 @@ export function createPostProcessingPipeline(
 
   mountContactShadows(currentScene);
   if (renderer && currentScene && currentCamera) {
-    buildPasses(currentPreset, currentScene, currentCamera);
+    buildPasses(currentPassConfig, currentScene, currentCamera);
     applyRendererSize(currentWidth, currentHeight, currentRawDpr);
   }
 
@@ -1267,13 +1450,49 @@ export function createPostProcessingPipeline(
       if (!(preset in QUALITY_PRESETS)) {
         throw new Error(`Unknown quality preset: ${String(preset)}`);
       }
-      if (preset === currentPreset && activePasses) return;
+      const nextConfig = passConfigFromQualityPreset(preset);
+      const changed =
+        preset !== currentPreset ||
+        graphicsRenderScalePct !== null ||
+        !passConfigsEqual(currentPassConfig, nextConfig);
       currentPreset = preset;
-      contactShadowRig.mesh.visible = QUALITY_PRESETS[preset].contactShadowsEnabled;
+      graphicsRenderScalePct = null;
+      currentPassConfig = nextConfig;
+      contactShadowRig.mesh.visible = currentPassConfig.contactShadowsEnabled;
+      if (!changed && activePasses) return;
       if (renderer && currentScene && currentCamera) {
-        buildPasses(preset, currentScene, currentCamera);
+        buildPasses(currentPassConfig, currentScene, currentCamera);
         applyRendererSize(currentWidth, currentHeight, currentRawDpr);
       }
+    },
+
+    applyGraphicsSettings(settings: GraphicsSettingsV1, maxTextureDimension2D?: number): void {
+      if (disposed) return;
+      const nextConfig = passConfigFromGraphicsSettings(settings);
+      if (typeof maxTextureDimension2D === 'number' && Number.isFinite(maxTextureDimension2D) && maxTextureDimension2D > 0) {
+        graphicsMaxTextureDim = maxTextureDimension2D;
+      }
+      graphicsRenderScalePct = settings.renderScalePct;
+      if (settings.preset === 'performance') {
+        currentPreset = 'performance';
+      } else if (settings.preset === 'balanced') {
+        currentPreset = 'balanced';
+      } else {
+        currentPreset = 'ultra';
+      }
+      const passChanged = !activePasses || !passConfigsEqual(currentPassConfig, nextConfig);
+      currentPassConfig = nextConfig;
+      contactShadowRig.mesh.visible = currentPassConfig.contactShadowsEnabled;
+      if (renderer && currentScene && currentCamera) {
+        if (passChanged) {
+          buildPasses(currentPassConfig, currentScene, currentCamera);
+        }
+        applyRendererSize(currentWidth, currentHeight, currentRawDpr);
+      }
+    },
+
+    getMsaaSamples(): number {
+      return activePasses?.msaaSamples ?? currentPassConfig.msaaSamples;
     },
 
     setSize(
@@ -1294,10 +1513,9 @@ export function createPostProcessingPipeline(
       materialsDirty = true;
     },
 
-    setVenue(venue: Venue): void {
+    setVenue(_venue: Venue): void {
       if (disposed) return;
-      currentVenue = venue === 'provingGround' ? 'provingGround' : 'rig';
-      ownedBackdrop?.setVenue(currentVenue);
+      ownedBackdrop?.setVenue('rig');
     },
 
     updateDims(spec: SpecV3): void {
@@ -1308,18 +1526,16 @@ export function createPostProcessingPipeline(
     updateContactShadows(
       core: Float64Array,
       view: ViewV3,
-      venue: Venue,
+      _venue: Venue,
       updateOpts?: ContactShadowUpdateOptions,
     ): void {
       if (disposed) return;
-      currentVenue = venue === 'provingGround' ? 'provingGround' : 'rig';
-      ownedBackdrop?.setVenue(currentVenue);
+      ownedBackdrop?.setVenue('rig');
       if (updateOpts?.spec) {
         applySpecDims(updateOpts.spec);
       }
 
-      const presetConfig = QUALITY_PRESETS[currentPreset];
-      const showShadows = presetConfig.contactShadowsEnabled && view.showTires !== false;
+      const showShadows = currentPassConfig.contactShadowsEnabled && view.showTires !== false;
       contactShadowRig.mesh.visible = showShadows;
       if (!showShadows) return;
 
@@ -1350,10 +1566,9 @@ export function createPostProcessingPipeline(
         typeof updateOpts?.steerRad === 'number' && Number.isFinite(updateOpts.steerRad)
           ? updateOpts.steerRad
           : 0;
-      const isRig = currentVenue === 'rig';
-      const baseFloorY = isRig ? RIG_PAD_TOP_Y : PG_TILE_TOP_Y;
+      // v0.9.0 M2: single rolling-drum / 7-post rig deck surface.
+      const baseFloorY = RIG_PAD_TOP_Y;
 
-      let sumRoadY = 0;
       for (let i = 0; i < 4; i += 1) {
         const cx = core[cOff + i * 3] ?? 0;
         const cy = core[cOff + i * 3 + 1] ?? 0;
@@ -1371,13 +1586,12 @@ export function createPostProcessingPipeline(
         // Use roadUM directly as ground elevation (fallback to contact_road.y) to avoid double-counting 2x road_u.
         const effectiveContactY = hasRoadU ? roadUM : safeCy;
 
-        // Non-coplanar positive normal offset above rig padTop (0.004), active shaker pad, or provingGround tile (0.002).
-        const shakerActive = isRig && Math.abs(roadUMm) > PAD_MIN_ROAD_U_MM;
+        // Non-coplanar positive normal offset above rig padTop (0.004) or active shaker pad.
+        const shakerActive = Math.abs(roadUMm) > PAD_MIN_ROAD_U_MM;
         const surfaceY = shakerActive
           ? Math.max(0.006, 0.008 + effectiveContactY)
           : Math.max(effectiveContactY, baseFloorY);
         const shadowY = shakerActive ? surfaceY + 0.003 : surfaceY + 0.006;
-        sumRoadY += effectiveContactY;
 
         const state = computeWheelContactShadow(
           loadN,
@@ -1433,12 +1647,8 @@ export function createPostProcessingPipeline(
       const closeness = Number.isFinite(avgRh)
         ? Math.min(1, Math.max(0, 1 - (avgRh - 18) / 70))
         : 0.5;
-      const avgRoadY = 0.25 * sumRoadY;
       // On rig, underbody shadow rests on the fixed road pad deck (y=0.009, above padTop=0.004 & below wheel shadows>=0.010).
-      // On provingGround, underbody shadow sits cleanly above pgTile (y=0.008, above 0.002 & below wheel shadows>=0.010).
-      const underbodyY = isRig
-        ? RIG_PAD_TOP_Y + 0.005
-        : Math.max(avgRoadY, PG_TILE_TOP_Y) + 0.006;
+      const underbodyY = RIG_PAD_TOP_Y + 0.005;
 
       contactShadowRig.alphaArray[4] = 0.42 + 0.24 * closeness;
       dummyPos.set(core[bOff] ?? 0, underbodyY, core[bOff + 2] ?? 0);
@@ -1461,12 +1671,12 @@ export function createPostProcessingPipeline(
         currentCamera = camera;
         attachSceneListener(scene);
         mountContactShadows(scene);
-        buildPasses(currentPreset, scene, camera);
+        buildPasses(currentPassConfig, scene, camera);
         applyRendererSize(currentWidth, currentHeight, currentRawDpr);
       } else if (!activePasses) {
         attachSceneListener(scene);
         mountContactShadows(scene);
-        buildPasses(currentPreset, scene, camera);
+        buildPasses(currentPassConfig, scene, camera);
         applyRendererSize(currentWidth, currentHeight, currentRawDpr);
       } else if (materialsDirty) {
         // Sync newly added or swapped materials (e.g. X-Ray / FX toggled on) with current MRT mode.

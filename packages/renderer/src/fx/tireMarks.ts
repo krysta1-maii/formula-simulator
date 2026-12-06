@@ -1,13 +1,9 @@
 import {
-  BufferAttribute,
-  BufferGeometry,
-  DoubleSide,
   DynamicDrawUsage,
   IcosahedronGeometry,
   InstancedBufferAttribute,
   InstancedMesh,
   Matrix4,
-  Mesh,
   MeshBasicNodeMaterial,
   NormalBlending,
   Quaternion,
@@ -24,7 +20,6 @@ import {
   dot,
   float,
   linearDepth,
-  mix,
   normalView,
   normalize,
   positionLocal,
@@ -83,10 +78,8 @@ export interface TireMarksUpdateInput {
 }
 
 /**
- * R3-4 Tire Marks Ribbon Buffer + Soft-Particle Lockup Blue-White Tire Smoke.
+ * Soft-Particle Lockup Blue-White Tire Smoke (v0.9.0 M2: ground tire-mark ribbons removed).
  *
- * - Proving-ground dynamic tire mark ribbon buffer (1 draw call when active, 0 when silent/disabled),
- *   fades strictly by `simDt` over `TIRE_MARK_LIFETIME_S`, and clears on reset/seek or venue change.
  * - Soft-particle lockup/spin/slide tire smoke (`InstancedMesh`, 1 draw call when active, 0 when
  *   silent) anchored behind & slightly outboard of the tire contact patch in vehicle/wheel-local
  *   horizontal basis, with multi-octave procedural swirl noise, scene-depth Soft Particle fade,
@@ -97,23 +90,7 @@ export class TireMarksFx {
   private readonly tracker: LifecycleTrackerLike | null;
 
   private enabled = false;
-  private lastVenue: Venue | null = null;
   private lastFrameSeq = -1;
-
-  // Tire mark ribbon GPU resources
-  private markMesh: Mesh | null = null;
-  private markGeo: BufferGeometry | null = null;
-  private markMat: MeshBasicNodeMaterial | null = null;
-  private markPosAttr: BufferAttribute | null = null;
-  private markAlphaAttr: BufferAttribute | null = null;
-  private markPositions: Float32Array | null = null;
-  private markAlphas: Float32Array | null = null;
-  private markAges: Float32Array | null = null;
-  private markBaseAlphas: Float32Array | null = null;
-  private activeMarkCount = 0;
-
-  private readonly hasPrevContact = new Uint8Array(4);
-  private readonly prevContact = new Float64Array(12);
 
   // Tire smoke InstancedMesh GPU resources
   private smokeMesh: InstancedMesh | null = null;
@@ -162,7 +139,8 @@ export class TireMarksFx {
   }
 
   getActiveTireMarks(): number {
-    return this.activeMarkCount;
+    // v0.9.0 M2: ground tire mark ribbons removed (single rolling-drum / 7-post rig).
+    return 0;
   }
 
   getActiveSmokePuffs(): number {
@@ -170,15 +148,12 @@ export class TireMarksFx {
   }
 
   getActivePassCount(): number {
-    return this.enabled && this.markMesh !== null && this.smokeMesh !== null ? 2 : 0;
+    return this.enabled && this.smokeMesh !== null ? 1 : 0;
   }
 
   getActiveDrawCalls(): number {
     if (!this.enabled) return 0;
-    let calls = 0;
-    if (this.markMesh && this.markMesh.visible && this.activeMarkCount > 0) calls += 1;
-    if (this.smokeMesh && this.smokeMesh.visible && this.activeSmokeCount > 0) calls += 1;
-    return calls;
+    return this.smokeMesh && this.smokeMesh.visible && this.activeSmokeCount > 0 ? 1 : 0;
   }
 
   setEnabled(next: boolean): void {
@@ -191,8 +166,7 @@ export class TireMarksFx {
   }
 
   update(input: TireMarksUpdateInput): void {
-    if (!this.enabled || !this.markMesh || !this.markGeo || !this.smokeMesh) {
-      this.activeMarkCount = 0;
+    if (!this.enabled || !this.smokeMesh) {
       this.activeSmokeCount = 0;
       return;
     }
@@ -202,17 +176,10 @@ export class TireMarksFx {
     }
     this.lastFrameSeq = input.frameSeq;
 
-    if (this.lastVenue !== null && this.lastVenue !== input.venue) {
-      this.clearMarks();
-    }
-    this.lastVenue = input.venue;
-
     const dt = Number.isFinite(input.dtS) && input.dtS > 0 ? Math.min(input.dtS, 0.25) : 0;
 
     // Strict simDt === 0 freeze gating (R3-F13): zero emission, zero aging, zero fade.
     if (dt <= 0) {
-      this.markGeo.setDrawRange(0, this.activeMarkCount * 6);
-      this.markMesh.visible = this.activeMarkCount > 0;
       this.smokeMesh.count = this.activeSmokeCount;
       this.smokeMesh.visible = this.activeSmokeCount > 0;
       return;
@@ -221,21 +188,14 @@ export class TireMarksFx {
     const speed = Math.hypot(input.velRoad[0], input.velRoad[2]);
 
     this.extractBodyBasis(input.bodyQuatWxyz);
-    this.updateMarks(input, dt, speed);
     this.updateSmoke(input, dt, speed);
   }
 
   clearMarks(): void {
-    this.activeMarkCount = 0;
-    this.hasPrevContact.fill(0);
-    if (this.markGeo && this.markMesh) {
-      this.markGeo.setDrawRange(0, 0);
-      this.markMesh.visible = false;
-    }
+    // Ground tire marks removed in v0.9.0 M2; no-op compatibility shim.
   }
 
   reset(): void {
-    this.clearMarks();
     this.activeSmokeCount = 0;
     this.smokeOverwriteCursor = 0;
     this.smokeEmitAccum.fill(0);
@@ -248,34 +208,10 @@ export class TireMarksFx {
 
   dispose(): void {
     this.enabled = false;
-    this.activeMarkCount = 0;
     this.activeSmokeCount = 0;
     this.smokeOverwriteCursor = 0;
-    this.lastVenue = null;
     this.lastFrameSeq = -1;
-    this.hasPrevContact.fill(0);
     this.smokeEmitAccum.fill(0);
-
-    if (this.markMesh) {
-      this.parentGroup.remove(this.markMesh);
-      this.markMesh = null;
-    }
-    if (this.markGeo) {
-      if (this.tracker) {
-        this.tracker.disposeResource(this.markGeo);
-      } else {
-        this.markGeo.dispose();
-      }
-      this.markGeo = null;
-    }
-    if (this.markMat) {
-      if (this.tracker) {
-        this.tracker.disposeResource(this.markMat);
-      } else {
-        this.markMat.dispose();
-      }
-      this.markMat = null;
-    }
 
     if (this.smokeMesh) {
       this.parentGroup.remove(this.smokeMesh);
@@ -299,12 +235,6 @@ export class TireMarksFx {
       this.smokeMat = null;
     }
 
-    this.markPosAttr = null;
-    this.markAlphaAttr = null;
-    this.markPositions = null;
-    this.markAlphas = null;
-    this.markAges = null;
-    this.markBaseAlphas = null;
     this.smokeColorAttr = null;
     this.smokeAlphaAttr = null;
     this.smokeSeedAttr = null;
@@ -362,149 +292,6 @@ export class TireMarksFx {
     }
     this.wheelFwd.copy(this.bodyFwd);
     this.wheelRight.copy(this.bodyRight);
-  }
-
-  private updateMarks(input: TireMarksUpdateInput, dt: number, speed: number): void {
-    if (!this.markMesh || !this.markGeo || !this.markPosAttr || !this.markAlphaAttr
-        || !this.markPositions || !this.markAlphas || !this.markAges || !this.markBaseAlphas) {
-      return;
-    }
-
-    // 1. Age and fade active segments; compact expired ones with O(1) swap-with-last.
-    let seg = 0;
-    while (seg < this.activeMarkCount) {
-      const nextAge = this.markAges[seg]! + dt;
-      if (nextAge >= TIRE_MARK_LIFETIME_S) {
-        const last = this.activeMarkCount - 1;
-        if (seg !== last) {
-          this.copyMarkSegment(last, seg);
-        }
-        this.activeMarkCount = last;
-        continue;
-      }
-      this.markAges[seg] = nextAge;
-      const fade = 1 - nextAge / TIRE_MARK_LIFETIME_S;
-      const alpha = this.markBaseAlphas[seg]! * fade * fade;
-      const aOff = seg * 4;
-      this.markAlphas[aOff] = alpha;
-      this.markAlphas[aOff + 1] = alpha;
-      this.markAlphas[aOff + 2] = alpha;
-      this.markAlphas[aOff + 3] = alpha;
-      seg += 1;
-    }
-
-    // 2. Emit new proving-ground ribbon segments on LOCK / SPIN / SLIDE while moving.
-    const isProvingGround = input.venue === 'provingGround';
-    for (let corner = 0; corner < 4; corner += 1) {
-      const status = input.tireStatusCode[corner] ?? 0;
-      const contact = input.contactRoad[corner];
-      if (!isProvingGround || !contact || !isSlipTireStatus(status) || speed <= 0.5) {
-        this.hasPrevContact[corner] = 0;
-        continue;
-      }
-
-      const cx = contact[0];
-      const cy = contact[1];
-      const cz = contact[2];
-      if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) {
-        this.hasPrevContact[corner] = 0;
-        continue;
-      }
-
-      const pBase = corner * 3;
-      if (this.hasPrevContact[corner] === 0) {
-        this.prevContact[pBase] = cx;
-        this.prevContact[pBase + 1] = cy;
-        this.prevContact[pBase + 2] = cz;
-        this.hasPrevContact[corner] = 1;
-        continue;
-      }
-
-      const px = this.prevContact[pBase]!;
-      const py = this.prevContact[pBase + 1]!;
-      const pz = this.prevContact[pBase + 2]!;
-      const dx = cx - px;
-      const dz = cz - pz;
-      const dist = Math.hypot(dx, dz);
-
-      if (dist > 3.0) {
-        // Teleport/reset discontinuity: re-anchor without drawing a streak across the ground.
-        this.prevContact[pBase] = cx;
-        this.prevContact[pBase + 1] = cy;
-        this.prevContact[pBase + 2] = cz;
-        continue;
-      }
-
-      if (dist >= 0.04) {
-        const halfW = (corner < 2 ? input.tireWidthF : input.tireWidthR) * 0.48;
-        const nx = -dz / dist;
-        const nz = dx / dist;
-
-        let targetIdx: number;
-        if (this.activeMarkCount < MAX_TIRE_MARK_SEGMENTS) {
-          targetIdx = this.activeMarkCount;
-          this.activeMarkCount += 1;
-        } else {
-          // Overwrite oldest segment when ring buffer is at capacity.
-          targetIdx = 0;
-          let maxAge = -1;
-          for (let k = 0; k < MAX_TIRE_MARK_SEGMENTS; k += 1) {
-            const ageK = this.markAges[k]!;
-            if (ageK > maxAge) {
-              maxAge = ageK;
-              targetIdx = k;
-            }
-          }
-        }
-
-        const vOff = targetIdx * 12;
-        const y0 = py + 0.008;
-        const y1 = cy + 0.008;
-        // v0: prev left, v1: prev right, v2: curr left, v3: curr right
-        this.markPositions[vOff] = px + nx * halfW;
-        this.markPositions[vOff + 1] = y0;
-        this.markPositions[vOff + 2] = pz + nz * halfW;
-
-        this.markPositions[vOff + 3] = px - nx * halfW;
-        this.markPositions[vOff + 4] = y0;
-        this.markPositions[vOff + 5] = pz - nz * halfW;
-
-        this.markPositions[vOff + 6] = cx + nx * halfW;
-        this.markPositions[vOff + 7] = y1;
-        this.markPositions[vOff + 8] = cz + nz * halfW;
-
-        this.markPositions[vOff + 9] = cx - nx * halfW;
-        this.markPositions[vOff + 10] = y1;
-        this.markPositions[vOff + 11] = cz - nz * halfW;
-
-        const usage = Number.isFinite(input.tireUsage[corner]) ? input.tireUsage[corner]! : 1;
-        const lockBoost = status === TIRE_STATUS_LOCK ? 0.94 : 0.76;
-        const baseAlpha = Math.min(0.95, Math.max(0.45, lockBoost * (0.72 + 0.28 * Math.min(1.2, usage))));
-
-        this.markAges[targetIdx] = 0;
-        this.markBaseAlphas[targetIdx] = baseAlpha;
-        const aOff = targetIdx * 4;
-        this.markAlphas[aOff] = baseAlpha;
-        this.markAlphas[aOff + 1] = baseAlpha;
-        this.markAlphas[aOff + 2] = baseAlpha;
-        this.markAlphas[aOff + 3] = baseAlpha;
-
-        this.prevContact[pBase] = cx;
-        this.prevContact[pBase + 1] = cy;
-        this.prevContact[pBase + 2] = cz;
-      }
-    }
-
-    if (this.activeMarkCount === 0) {
-      this.markGeo.setDrawRange(0, 0);
-      this.markMesh.visible = false;
-      return;
-    }
-
-    this.markGeo.setDrawRange(0, this.activeMarkCount * 6);
-    this.markMesh.visible = true;
-    this.markPosAttr.needsUpdate = true;
-    this.markAlphaAttr.needsUpdate = true;
   }
 
   private updateSmoke(input: TireMarksUpdateInput, dt: number, speed: number): void {
@@ -662,22 +449,6 @@ export class TireMarksFx {
     this.smokeSeedAttr.needsUpdate = true;
   }
 
-  private copyMarkSegment(src: number, dst: number): void {
-    if (!this.markPositions || !this.markAlphas || !this.markAges || !this.markBaseAlphas) return;
-    const sPos = src * 12;
-    const dPos = dst * 12;
-    for (let k = 0; k < 12; k += 1) {
-      this.markPositions[dPos + k] = this.markPositions[sPos + k]!;
-    }
-    const sA = src * 4;
-    const dA = dst * 4;
-    for (let k = 0; k < 4; k += 1) {
-      this.markAlphas[dA + k] = this.markAlphas[sA + k]!;
-    }
-    this.markAges[dst] = this.markAges[src]!;
-    this.markBaseAlphas[dst] = this.markBaseAlphas[src]!;
-  }
-
   private copySmokePuff(src: number, dst: number): void {
     if (!this.smokePosPool || !this.smokeVelPool || !this.smokeAgePool
         || !this.smokeLifePool || !this.smokeScalePool || !this.smokeSeedBasePool) {
@@ -700,84 +471,8 @@ export class TireMarksFx {
   private allocateGpuResources(): void {
     if (this.enabled) return;
 
-    // 1. Allocate proving-ground tire mark ribbon buffer (1 draw call when active).
-    const markPositions = new Float32Array(MAX_TIRE_MARK_SEGMENTS * 4 * 3);
-    const markNormals = new Float32Array(MAX_TIRE_MARK_SEGMENTS * 4 * 3);
-    const markUvs = new Float32Array(MAX_TIRE_MARK_SEGMENTS * 4 * 2);
-    const markAlphas = new Float32Array(MAX_TIRE_MARK_SEGMENTS * 4);
-    const markIndices = new Uint16Array(MAX_TIRE_MARK_SEGMENTS * 6);
-    const markAges = new Float32Array(MAX_TIRE_MARK_SEGMENTS);
-    const markBaseAlphas = new Float32Array(MAX_TIRE_MARK_SEGMENTS);
-
-    for (let v = 0; v < MAX_TIRE_MARK_SEGMENTS * 4; v += 1) {
-      markNormals[v * 3 + 1] = 1;
-    }
-
-    for (let s = 0; s < MAX_TIRE_MARK_SEGMENTS; s += 1) {
-      const uOff = s * 8;
-      markUvs[uOff] = 0; markUvs[uOff + 1] = 0;
-      markUvs[uOff + 2] = 1; markUvs[uOff + 3] = 0;
-      markUvs[uOff + 4] = 0; markUvs[uOff + 5] = 1;
-      markUvs[uOff + 6] = 1; markUvs[uOff + 7] = 1;
-
-      const vBase = s * 4;
-      const iOff = s * 6;
-      markIndices[iOff] = vBase;
-      markIndices[iOff + 1] = vBase + 1;
-      markIndices[iOff + 2] = vBase + 2;
-      markIndices[iOff + 3] = vBase + 2;
-      markIndices[iOff + 4] = vBase + 1;
-      markIndices[iOff + 5] = vBase + 3;
-    }
-
-    const markGeo = new BufferGeometry();
-    const markPosAttr = new BufferAttribute(markPositions, 3);
-    markPosAttr.setUsage(DynamicDrawUsage);
-    const markNormalAttr = new BufferAttribute(markNormals, 3);
-    const markUvAttr = new BufferAttribute(markUvs, 2);
-    const markAlphaAttr = new BufferAttribute(markAlphas, 1);
-    markAlphaAttr.setUsage(DynamicDrawUsage);
-    markGeo.setAttribute('position', markPosAttr);
-    markGeo.setAttribute('normal', markNormalAttr);
-    markGeo.setAttribute('uv', markUvAttr);
-    markGeo.setAttribute('aMarkAlpha', markAlphaAttr);
-    markGeo.setIndex(new BufferAttribute(markIndices, 1));
-    markGeo.setDrawRange(0, 0);
-
-    const markMat = isolateTransparentMrtNormal(
-      new MeshBasicNodeMaterial({
-        transparent: true,
-        depthWrite: false,
-        side: DoubleSide,
-        blending: NormalBlending,
-        premultipliedAlpha: false,
-        toneMapped: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      }),
-    );
-    const markU = attribute('uv', 'vec2').x;
-    const edgeFade = smoothstep(0.0, 0.14, markU).mul(float(1.0).sub(smoothstep(0.86, 1.0, markU)));
-    const leftShoulder = smoothstep(0.08, 0.23, markU).mul(float(1.0).sub(smoothstep(0.26, 0.42, markU)));
-    const rightShoulder = smoothstep(0.58, 0.74, markU).mul(float(1.0).sub(smoothstep(0.77, 0.92, markU)));
-    const shoulderBand = clamp(leftShoulder.add(rightShoulder), 0.0, 1.0);
-    const microStreak = sin(markU.mul(28.0)).mul(0.5).add(0.5);
-    const baseRubber = vec3(0.048, 0.048, 0.056);
-    const scuffedShoulder = vec3(0.118, 0.116, 0.130);
-    const markRgb = mix(baseRubber, scuffedShoulder, clamp(shoulderBand.mul(0.85).add(microStreak.mul(0.18)), 0.0, 1.0));
-    const markAlpha = attribute('aMarkAlpha', 'float').mul(edgeFade);
-    markMat.colorNode = vec4(markRgb, markAlpha);
-
-    const markMesh = new Mesh(markGeo, markMat);
-    markMesh.name = 'fx-tire-marks';
-    markMesh.visible = false;
-    markMesh.frustumCulled = false;
-    markMesh.castShadow = false;
-    markMesh.receiveShadow = false;
-    markMesh.renderOrder = 4;
-
-    // 2. Allocate lockup tire smoke InstancedMesh (1 draw call when active).
+    // v0.9.0 M2: ground tire mark ribbons removed (single rolling-drum / 7-post rig).
+    // Allocate lockup tire smoke InstancedMesh (1 draw call when active).
     const smokePosPool = new Float32Array(MAX_SMOKE_PUFFS * 3);
     const smokeVelPool = new Float32Array(MAX_SMOKE_PUFFS * 3);
     const smokeAgePool = new Float32Array(MAX_SMOKE_PUFFS);
@@ -857,24 +552,11 @@ export class TireMarksFx {
     smokeMesh.renderOrder = 6;
 
     if (this.tracker) {
-      this.tracker.trackGeometry(markGeo, 'fx:tireMarks:geo');
-      this.tracker.trackMaterial(markMat, 'fx:tireMarks:mat');
       this.tracker.trackGeometry(smokeGeo, 'fx:tireSmoke:geo');
       this.tracker.trackMaterial(smokeMat, 'fx:tireSmoke:mat');
     }
 
-    this.parentGroup.add(markMesh);
     this.parentGroup.add(smokeMesh);
-
-    this.markPositions = markPositions;
-    this.markAlphas = markAlphas;
-    this.markAges = markAges;
-    this.markBaseAlphas = markBaseAlphas;
-    this.markPosAttr = markPosAttr;
-    this.markAlphaAttr = markAlphaAttr;
-    this.markGeo = markGeo;
-    this.markMat = markMat;
-    this.markMesh = markMesh;
 
     this.smokePosPool = smokePosPool;
     this.smokeVelPool = smokeVelPool;
@@ -892,7 +574,6 @@ export class TireMarksFx {
     this.smokeMat = smokeMat;
     this.smokeMesh = smokeMesh;
 
-    this.activeMarkCount = 0;
     this.activeSmokeCount = 0;
     this.enabled = true;
   }

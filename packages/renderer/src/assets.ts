@@ -15,16 +15,15 @@ import type {
 } from './types';
 
 export const STUDIO_ENV_MAGIC = 'FS01ENV1';
-export const STUDIO_ENV_WIDTH = 768;
-export const STUDIO_ENV_HEIGHT = 1024;
-export const STUDIO_ENV_CUBEUV_BYTES = STUDIO_ENV_WIDTH * STUDIO_ENV_HEIGHT * 4 * 2; // 6,291,456 B
+export const STUDIO_ENV_WIDTH = 1536;
+export const STUDIO_ENV_HEIGHT = 2048;
+export const STUDIO_ENV_CUBEUV_BYTES = STUDIO_ENV_WIDTH * STUDIO_ENV_HEIGHT * 4 * 2; // 25,165,824 B
 export const STUDIO_ENV_SH9_FLOATS = 27; // 9 x vec3
 export const STUDIO_ENV_SH9_BYTES = STUDIO_ENV_SH9_FLOATS * 4; // 108 B
-export const STUDIO_ENV_MAX_MIP = 8;
+export const STUDIO_ENV_MAX_MIP = 9;
 
 export const EXPECTED_TEXTURE_NAMES: readonly TextureName[] = [
   'asphalt',
-  'provingGround',
   'carbon',
   'carbonBump',
   'rubber',
@@ -154,8 +153,26 @@ export function parseStudioEnvBinary(decompressed: Uint8Array): ParsedStudioEnv 
   );
   const header = JSON.parse(headerJson) as Record<string, unknown>;
 
+  const dims = header.textureDimensions as { width?: number; height?: number } | undefined;
+  const width =
+    typeof dims?.width === 'number' && Number.isInteger(dims.width) && dims.width > 0
+      ? dims.width
+      : STUDIO_ENV_WIDTH;
+  const height =
+    typeof dims?.height === 'number' && Number.isInteger(dims.height) && dims.height > 0
+      ? dims.height
+      : STUDIO_ENV_HEIGHT;
+  const webgpuConsumer = header.webgpuConsumer as { cubeUvMaxMip?: number } | undefined;
+  const cubeSize = Math.max(16, Math.round(height / 4));
+  const inferredMaxMip = Math.round(Math.log2(cubeSize));
+  const cubeUvMaxMip =
+    typeof webgpuConsumer?.cubeUvMaxMip === 'number' && Number.isInteger(webgpuConsumer.cubeUvMaxMip)
+      ? webgpuConsumer.cubeUvMaxMip
+      : inferredMaxMip;
+  const cubeUvBytes = width * height * 4 * 2;
+
   const dataStart = (headerEnd + 3) & ~3;
-  const expectedTailBytes = STUDIO_ENV_CUBEUV_BYTES + STUDIO_ENV_SH9_BYTES;
+  const expectedTailBytes = cubeUvBytes + STUDIO_ENV_SH9_BYTES;
   if (dataStart + expectedTailBytes > decompressed.byteLength) {
     throw new Error(
       `studio-env payload truncated: need ${dataStart + expectedTailBytes} bytes, got ${decompressed.byteLength}`,
@@ -164,7 +181,7 @@ export function parseStudioEnvBinary(decompressed: Uint8Array): ParsedStudioEnv 
 
   // Copy into aligned typed arrays via Uint16Array bulk copy on little-endian hosts (R3-F30)
   // so Float16 DataTexture upload avoids per-texel DataView overhead and alignment faults.
-  const texelCount = STUDIO_ENV_WIDTH * STUDIO_ENV_HEIGHT * 4;
+  const texelCount = width * height * 4;
   const hostLittleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
   const absDataOffset = decompressed.byteOffset + dataStart;
   let cubeUvHalfFloatData: Uint16Array;
@@ -172,7 +189,7 @@ export function parseStudioEnvBinary(decompressed: Uint8Array): ParsedStudioEnv 
     cubeUvHalfFloatData = new Uint16Array(texelCount);
     cubeUvHalfFloatData.set(new Uint16Array(decompressed.buffer, absDataOffset, texelCount));
   } else if (hostLittleEndian) {
-    const alignedCopy = decompressed.slice(dataStart, dataStart + STUDIO_ENV_CUBEUV_BYTES);
+    const alignedCopy = decompressed.slice(dataStart, dataStart + cubeUvBytes);
     cubeUvHalfFloatData = new Uint16Array(
       alignedCopy.buffer,
       alignedCopy.byteOffset,
@@ -185,7 +202,7 @@ export function parseStudioEnvBinary(decompressed: Uint8Array): ParsedStudioEnv 
     }
   }
 
-  const shOffset = dataStart + STUDIO_ENV_CUBEUV_BYTES;
+  const shOffset = dataStart + cubeUvBytes;
   const absShOffset = decompressed.byteOffset + shOffset;
   let sh9Coefficients: Float32Array;
   if (hostLittleEndian && (absShOffset & 3) === 0) {
@@ -209,11 +226,11 @@ export function parseStudioEnvBinary(decompressed: Uint8Array): ParsedStudioEnv 
 
   return {
     header,
-    width: STUDIO_ENV_WIDTH,
-    height: STUDIO_ENV_HEIGHT,
-    cubeUvMaxMip: STUDIO_ENV_MAX_MIP,
-    cubeUvTexelWidth: 1 / STUDIO_ENV_WIDTH,
-    cubeUvTexelHeight: 1 / STUDIO_ENV_HEIGHT,
+    width,
+    height,
+    cubeUvMaxMip,
+    cubeUvTexelWidth: 1 / width,
+    cubeUvTexelHeight: 1 / height,
     cubeUvHalfFloatData,
     sh9Coefficients,
     sh9Vectors,
@@ -276,7 +293,6 @@ export function validateManifestV1(manifest: ManifestV1): void {
 
 const HIGH_DETAIL_ANISOTROPY_TEXTURES = new Set<string>([
   'asphalt',
-  'provingGround',
   'carbon',
   'carbonNormal',
   'carbonPbr',

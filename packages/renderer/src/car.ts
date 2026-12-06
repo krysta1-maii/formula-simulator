@@ -23,12 +23,13 @@ import {
 } from 'three/webgpu';
 import { attribute, float, select, texture, uv, vec3 } from 'three/tsl';
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
-import type { RigConfigV3, SpecV3, ViewV3 } from '@fs01/protocol';
+import type { GeometryTier, RigConfigV3, SpecV3, ViewV3 } from '@fs01/protocol';
 import { isolateTransparentMrtNormal } from './postprocessing';
 import type {
   CarAssemblyHandle,
   CarFxAnchors,
   CarMechanicsPoints,
+  ForceVisualizationLayers,
   LifecycleTrackerLike,
   LoadedR2Assets,
   ManifestNode,
@@ -392,18 +393,25 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   let spec: SpecV3 = options.spec;
   let geometryBuilds = 0;
   let updateDimsCalls = 0;
-  const owned: { dispose?: () => void }[] = [];
+  const owned = new Set<{ dispose?: () => void }>();
   const trackGeo = (g: BufferGeometry, label: string): BufferGeometry => {
     geometryBuilds += 1;
     const t = lifecycle ? lifecycle.trackGeometry(g, label) : g;
-    owned.push(t);
+    owned.add(t);
     return t;
   };
   const trackMat = <T extends { dispose?: () => void }>(m: T, label: string): T => {
     const t = lifecycle ? lifecycle.trackMaterial(m, label) : m;
-    owned.push(t);
+    owned.add(t);
     return t;
   };
+  const releaseOwned = (r: { dispose?: () => void } | null | undefined): void => {
+    if (!r) return;
+    owned.delete(r);
+    if (lifecycle) lifecycle.disposeResource(r);
+    else r.dispose?.();
+  };
+  let geometryTier: GeometryTier = 'standard';
 
   const uniforms = createDeformUniforms(spec);
   const hooks = createDeformHooks(uniforms);
@@ -577,8 +585,9 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     'body-aero-cockpit',
     0,
   );
+  let steeringWheelGeo = trackGeo(buildSteeringWheelGeometry(geometryTier), 'geo:steering-wheel');
   const steeringWheelMesh = mk(
-    trackGeo(buildSteeringWheelGeometry(), 'geo:steering-wheel'),
+    steeringWheelGeo,
     steeringWheelMaterial,
     'steering-wheel',
     0,
@@ -619,8 +628,9 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     uniforms,
     envNode,
     spec,
+    geometryTier,
   });
-  geometryBuilds += 13; // suspension geometries including CV boots (build-time only)
+  geometryBuilds += 15; // suspension geometries including CV boots & dedicated linkage rod cylinders (build-time only)
   bodyPivot.add(suspension.bodyGroup);
   root.add(suspension.roadGroup);
 
@@ -656,25 +666,45 @@ export function createCar(options: CreateCarOptions): CarAssembly {
 
   let lastView: ViewV3 | null = null;
   const defaultView = { xray: false, showTires: true, showParts: true, ...(options.initialView ?? {}) } as ViewV3;
+  let forceLayers: ForceVisualizationLayers = {
+    elasticLayer: Boolean(defaultView.xray),
+    linkageLayer: false,
+  };
 
-  const setXray = (xray: boolean): void => {
-    shellPaint.material = xray ? xrayMaterials.paint : normalMaterials.paint;
-    shellPaintDeep.material = xray ? xrayMaterials.paintDeep : normalMaterials.paintDeep;
-    shellCarbon.material = xray ? xrayMaterials.carbon : normalMaterials.carbon;
+  const setXray = (fadeBody: boolean): void => {
+    shellPaint.material = fadeBody ? xrayMaterials.paint : normalMaterials.paint;
+    shellPaintDeep.material = fadeBody ? xrayMaterials.paintDeep : normalMaterials.paintDeep;
+    shellCarbon.material = fadeBody ? xrayMaterials.carbon : normalMaterials.carbon;
     // R3-F28: deterministic layered renderOrder for the 3 co-origin X-Ray shells (inner carbon -> deep -> outer paint).
-    shellCarbon.renderOrder = xray ? 4 : 0;
-    shellPaintDeep.renderOrder = xray ? 5 : 0;
-    shellPaint.renderOrder = xray ? 6 : 0;
-    textMesh.visible = !xray;
-    accentsMesh.visible = !xray;
-    shadowPartsMesh.visible = !xray;
-    steeringWheelMesh.visible = !xray;
-    radiatorMesh.visible = !xray;
+    shellCarbon.renderOrder = fadeBody ? 4 : 0;
+    shellPaintDeep.renderOrder = fadeBody ? 5 : 0;
+    shellPaint.renderOrder = fadeBody ? 6 : 0;
+    textMesh.visible = !fadeBody;
+    accentsMesh.visible = !fadeBody;
+    shadowPartsMesh.visible = !fadeBody;
+    steeringWheelMesh.visible = !fadeBody;
+    radiatorMesh.visible = !fadeBody;
+  };
+
+  const syncForceLayers = (): void => {
+    const fadeBody = forceLayers.elasticLayer || forceLayers.linkageLayer;
+    setXray(fadeBody);
+    suspension.setForceLayers(forceLayers);
   };
 
   const applyViewInternal = (view: Pick<ViewV3, 'xray' | 'showTires'>): void => {
-    setXray(Boolean(view.xray));
-    suspension.applyView({ xray: Boolean(view.xray), showTires: view.showTires !== false });
+    forceLayers = {
+      elasticLayer: Boolean(view.xray),
+      linkageLayer: forceLayers.linkageLayer,
+    };
+    const fadeBody = forceLayers.elasticLayer || forceLayers.linkageLayer;
+    setXray(fadeBody);
+    suspension.applyView({
+      xray: forceLayers.elasticLayer,
+      elasticLayer: forceLayers.elasticLayer,
+      linkageLayer: forceLayers.linkageLayer,
+      showTires: view.showTires !== false,
+    });
   };
   applyViewInternal(defaultView);
 
@@ -772,10 +802,36 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       lastView = view;
       applyViewInternal(view);
     },
+    setGeometryTier(nextTier: GeometryTier): void {
+      if (nextTier === geometryTier) return;
+      geometryTier = nextTier;
+      const oldSteering = steeringWheelGeo;
+      steeringWheelGeo = trackGeo(buildSteeringWheelGeometry(nextTier), `geo:steering-wheel:${nextTier}`);
+      steeringWheelMesh.geometry = steeringWheelGeo;
+      releaseOwned(oldSteering);
+      suspension.setGeometryTier(nextTier);
+    },
+    getGeometryTier(): GeometryTier {
+      return geometryTier;
+    },
+    setForceLayers(layers: Partial<ForceVisualizationLayers>): void {
+      forceLayers = {
+        elasticLayer: layers.elasticLayer ?? forceLayers.elasticLayer,
+        linkageLayer: layers.linkageLayer ?? forceLayers.linkageLayer,
+      };
+      syncForceLayers();
+    },
+    getForceLayers(): ForceVisualizationLayers {
+      return { ...forceLayers };
+    },
+    getLinkageForces() {
+      return suspension.getLinkageForces();
+    },
     getDrawCallEstimate() {
       const saved = lastView;
-      const wasXray = textMesh.visible === false;
+      const prevLayers = { ...forceLayers };
       const wasTires = suspension.meshes.tyres.visible;
+      forceLayers = { elasticLayer: false, linkageLayer: false };
       applyViewInternal({ xray: false, showTires: true });
       const normal = countVisibleDrawCalls(root);
       applyViewInternal({ xray: true, showTires: true });
@@ -789,7 +845,10 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       root.traverseVisible((o: any) => {
         if (o.isMesh) breakdown[o.name] = 1;
       });
-      applyViewInternal({ xray: wasXray, showTires: wasTires });
+      forceLayers = prevLayers;
+      syncForceLayers();
+      suspension.meshes.tyres.visible = wasTires;
+      suspension.meshes.rims.visible = wasTires;
       void saved;
       return { normal, xray, breakdown };
     },
@@ -809,7 +868,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
         if (lifecycle) lifecycle.disposeResource(r);
         else r.dispose?.();
       }
-      owned.length = 0;
+      owned.clear();
     },
   };
   void ZONE;

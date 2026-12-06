@@ -70,12 +70,11 @@ export function patchGlbJson(glbBytes, mutator) {
 
 const TEXTURE_SPECS = [
   { name: 'asphalt', codec: 'ETC1S', sRGB: true, alpha: false, repeat: [1.35, 1] },
-  { name: 'provingGround', codec: 'ETC1S', sRGB: true, alpha: false, repeat: [12, 12] },
-  { name: 'carbon', codec: 'ETC1S', sRGB: true, alpha: false, repeat: [18, 18] },
+  { name: 'carbon', codec: 'UASTC', sRGB: true, alpha: false, repeat: [18, 18] },
   { name: 'carbonBump', codec: 'UASTC', sRGB: false, alpha: false, repeat: [18, 18] },
-  { name: 'rubber', codec: 'ETC1S', sRGB: true, alpha: false, repeat: [8, 2] },
+  { name: 'rubber', codec: 'UASTC', sRGB: true, alpha: false, repeat: [8, 2] },
   { name: 'rubberBump', codec: 'UASTC', sRGB: false, alpha: false, repeat: [8, 2] },
-  { name: 'brakeRotor', codec: 'ETC1S', sRGB: true, alpha: false, repeat: null },
+  { name: 'brakeRotor', codec: 'UASTC', sRGB: true, alpha: false, repeat: null },
   { name: 'tyreSidewall', codec: 'UASTC', sRGB: true, alpha: true, repeat: null },
   { name: 'tyreSidewallSub', codec: 'UASTC', sRGB: true, alpha: true, repeat: null },
   { name: 'floor', codec: 'ETC1S', sRGB: true, alpha: true, repeat: null },
@@ -85,7 +84,7 @@ const TEXTURE_SPECS = [
   { name: 'torsionStripe', codec: 'UASTC', sRGB: true, alpha: false, repeat: null },
   { name: 'vernierDial', codec: 'UASTC', sRGB: true, alpha: true, repeat: null },
   { name: 'steeringOled', codec: 'UASTC', sRGB: true, alpha: false, repeat: null },
-  { name: 'radiatorCore', codec: 'ETC1S', sRGB: true, alpha: false, repeat: [3, 2] },
+  { name: 'radiatorCore', codec: 'UASTC', sRGB: true, alpha: false, repeat: [3, 2] },
   { name: 'decalAtlas', codec: 'UASTC', sRGB: true, alpha: true, repeat: null },
   { name: 'carbonNormal', codec: 'UASTC', sRGB: false, alpha: false, repeat: [18, 18], isNormalMap: true },
   { name: 'carbonPbr', codec: 'UASTC', sRGB: false, alpha: false, repeat: [18, 18] },
@@ -247,15 +246,15 @@ export function makeSyntheticEnv({
   zeroSh = false,
   badQuantity = false,
 } = {}) {
-  const width = 768;
-  const height = 1024;
+  const width = 1536;
+  const height = 2048;
   const cubeUvBytes = width * height * 4 * 2;
   const sphericalHarmonicsBytes = 108;
-  const sizeLods = [256, 128, 64, 32, 16, 16, 16, 16, 16, 16, 16];
-  const sigmas = [0, 0.0078125, 0.015625, 0.03125, 0.0625, 0.125, 0.215, 0.35, 0.446, 0.526, 0.582];
+  const sizeLods = [512, 256, 128, 64, 32, 16, 16, 16, 16, 16, 16, 16];
+  const sigmas = [0, 0.00390625, 0.0078125, 0.015625, 0.03125, 0.0625, 0.125, 0.215, 0.35, 0.446, 0.526, 0.582];
   const algorithm = {
     name: 'cpu-ray-lightformer-three-r149-cubeuv-spherical-gaussian',
-    cubeSize: 256,
+    cubeSize: 512,
     sigma: 0.032,
     sizeLods,
     sigmas,
@@ -305,7 +304,7 @@ export function makeSyntheticEnv({
     gpuFormat: 'RGBA16F',
     colorSpace: 'linear',
     generateMipmaps: false,
-    mipLevels: 11,
+    mipLevels: 12,
     layout: 'three-r149-cubeuv-full-texture-bottom-up',
     cubeUV: { offset: 0, byteLength: cubeUvBytes, bytesPerTexel: 8 },
     sphericalHarmonics,
@@ -790,12 +789,12 @@ async function getBaseFixtureData() {
       uvQuantizationByRole: { closedShell: { scale: [16, 16], offset: [-8, -8] }, decalPatch: { scale: [1, 1], offset: [0, 0] }, detailMesh: 'per-node' },
     },
     sourceCoverage: {
-      sceneSourceCount: 14,
+      sceneSourceCount: 13,
       carSourceCount: 11,
-      originalCount: 25,
-      sceneSources: Array(14).fill('s'),
+      originalCount: 24,
+      sceneSources: Array(13).fill('s'),
       carSources: Array(11).fill('c'),
-      outputTextureCount: 20,
+      outputTextureCount: 19,
       addedSources: ['carbonNormal', 'carbonPbr'],
       atlas: { width: 1024, height: 2048, gutterPx: 16, maxSafeMipLevel: 4, regions },
     },
@@ -852,8 +851,8 @@ async function getBaseFixtureData() {
         primitiveRole: null,
         vertexCount: 0,
         triangleCount: 0,
-        textureDimensions: { width: 768, height: 1024 },
-        mipLevels: 11,
+        textureDimensions: { width: 1536, height: 2048 },
+        mipLevels: 12,
         gpuFormat: 'RGBA16F',
         sRGB: false,
         format: 'fs01-studio-env.v1',

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Group, InstancedMesh, Matrix4, Mesh, Quaternion, Vector3 } from 'three/webgpu';
+import { Group, InstancedMesh, Matrix4, Quaternion, Vector3 } from 'three/webgpu';
 import {
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
@@ -360,12 +360,13 @@ describe('R3-4 FX modules', () => {
     expect(brakeStats.brakeGlowIntensities[1]).toBeCloseTo((820 - 350) / 850, 5);
     expect(brakeStats.brakeGlowIntensities[2]).toBe(0);
     expect(brakeStats.brakeGlowIntensities[3]).toBe(0);
-    expect(brakeStats.activeTireMarks).toBeGreaterThan(0);
+    // v0.9.0 M2: ground tire-mark ribbons removed on single rig (activeTireMarks === 0); smoke remains active
+    expect(brakeStats.activeTireMarks).toBe(0);
     expect(brakeStats.activeSmokePuffs).toBeGreaterThan(0);
     expect(brakeStats.activeStreamlines).toBe(12);
-    expect(brakeStats.activeDrawCalls).toBeLessThanOrEqual(4);
+    expect(brakeStats.activeDrawCalls).toBeLessThanOrEqual(3);
 
-    // SPIN and SLIDE also trigger marks/smoke when moving
+    // SPIN and SLIDE also trigger smoke when moving
     fx.update(
       makeFrameBuffers({
         frameSeq: 26,
@@ -380,7 +381,8 @@ describe('R3-4 FX modules', () => {
       config,
       anchors,
     );
-    expect(fx.getStats().activeTireMarks).toBeGreaterThan(0);
+    expect(fx.getStats().activeTireMarks).toBe(0);
+    expect(fx.getStats().activeSmokePuffs).toBeGreaterThan(0);
     expect(fx.getStats().brakeGlowIntensities[2]).toBeCloseTo((420 - 350) / 850, 5);
 
     // Venue change clears proving-ground tire marks
@@ -424,7 +426,9 @@ describe('R3-4 FX modules', () => {
       config,
       anchors,
     );
-    expect(fx.getStats().activeTireMarks).toBeGreaterThan(0);
+    // Ground tire marks stay strictly 0 on single rig (v0.9.0 M2), while smoke emits on lockup
+    expect(fx.getStats().activeTireMarks).toBe(0);
+    expect(fx.getStats().activeSmokePuffs).toBeGreaterThan(0);
 
     for (let t = 0; t < Math.ceil(TIRE_MARK_LIFETIME_S / 0.05) + 5; t += 1) {
       fx.update(
@@ -600,9 +604,9 @@ describe('R3-4 FX modules', () => {
 
     for (let cycle = 0; cycle < 20; cycle += 1) {
       cycleFx.applyView(enabledView);
-      expect(cycleFx.getActivePassCount()).toBe(5);
+      expect(cycleFx.getActivePassCount()).toBe(4); // brakeGlow + sparks + smoke + streamlines (ground marks removed in M2)
       expect(cycleFx.getBrakeGlowHook()).not.toBeNull();
-      expect(cycleFx.root.children.length).toBe(4); // sparks + marks + smoke + streamlines
+      expect(cycleFx.root.children.length).toBe(3); // sparks + smoke + streamlines
       expect(tracker.getStats().totalActive).toBeGreaterThan(0);
 
       // Run an active frame inside each cycle
@@ -672,20 +676,18 @@ describe('R3-4 FX modules', () => {
     }
 
     const stats1 = fx.getStats();
-    expect(stats1.activeTireMarks).toBe(512);
+    // v0.9.0 M2: ground tire-mark ribbons removed (0 marks), aero streamlines still active & dynamically reshaped
+    expect(stats1.activeTireMarks).toBe(0);
     expect(stats1.activeStreamlines).toBe(12);
-    expect(stats1.activeDrawCalls).toBeLessThanOrEqual(4);
+    expect(stats1.activeDrawCalls).toBeLessThanOrEqual(3);
 
     // Record streamline vertex positions, then change flap angle & CoP and verify geometry reshapes
     const streamMesh = fx.root.getObjectByName('fx-aero-streamlines') as {
       geometry?: { getAttribute: (name: string) => { array: Float32Array } | undefined };
     } | undefined;
-    const markMesh = fx.root.getObjectByName('fx-tire-marks') as {
-      geometry?: { getAttribute: (name: string) => { array: Float32Array } | undefined };
-    } | undefined;
+    expect(fx.root.getObjectByName('fx-tire-marks')).toBeUndefined();
     expect(streamMesh?.geometry).toBeDefined();
     expect(streamMesh!.geometry!.getAttribute('normal')).toBeDefined();
-    expect(markMesh?.geometry?.getAttribute('normal')).toBeDefined();
     const posBefore = new Float32Array(streamMesh!.geometry!.getAttribute('position')!.array);
 
     fx.update(
@@ -747,11 +749,11 @@ describe('R3-4 FX modules', () => {
       return t - 0.016;
     };
 
-    // Build up active sparks, tire marks, and smoke puffs
+    // Build up active sparks and smoke puffs (ground marks removed in M2)
     const tEnd1 = seedActiveFx(0.10, 14);
     const activeBefore = fx.getStats();
     expect(activeBefore.activeSparks).toBeGreaterThan(0);
-    expect(activeBefore.activeTireMarks).toBeGreaterThan(0);
+    expect(activeBefore.activeTireMarks).toBe(0);
     expect(activeBefore.activeSmokePuffs).toBeGreaterThan(0);
     expect(activeBefore.activeStreamlines).toBe(12);
 
@@ -778,7 +780,7 @@ describe('R3-4 FX modules', () => {
     // 2. Rebuild FX, then reset to simTime === 0 with monotonic frameSeq
     seedActiveFx(0.50, 14);
     expect(fx.getStats().activeSparks).toBeGreaterThan(0);
-    expect(fx.getStats().activeTireMarks).toBeGreaterThan(0);
+    expect(fx.getStats().activeTireMarks).toBe(0);
     expect(fx.getStats().activeSmokePuffs).toBeGreaterThan(0);
 
     fx.update(
@@ -805,7 +807,7 @@ describe('R3-4 FX modules', () => {
     // 3. Rebuild FX, then non-contiguous forward seek jump (> 0.25 s)
     const tEnd3 = seedActiveFx(1.00, 14);
     expect(fx.getStats().activeSparks).toBeGreaterThan(0);
-    expect(fx.getStats().activeTireMarks).toBeGreaterThan(0);
+    expect(fx.getStats().activeTireMarks).toBe(0);
     expect(fx.getStats().activeSmokePuffs).toBeGreaterThan(0);
 
     fx.update(
@@ -855,18 +857,14 @@ describe('R3-4 FX modules', () => {
 
     const beforeStats = fx.getStats();
     expect(beforeStats.activeSparks).toBeGreaterThan(0);
-    expect(beforeStats.activeTireMarks).toBeGreaterThan(0);
+    expect(beforeStats.activeTireMarks).toBe(0);
     expect(beforeStats.activeSmokePuffs).toBeGreaterThan(0);
 
     const sparkMesh = fx.root.getObjectByName('fx-skid-sparks') as InstancedMesh;
     const smokeMesh = fx.root.getObjectByName('fx-tire-smoke') as InstancedMesh;
-    const markMesh = fx.root.getObjectByName('fx-tire-marks') as Mesh;
 
     const sparkMatSnapshot = new Float32Array(sparkMesh.instanceMatrix.array);
     const smokeMatSnapshot = new Float32Array(smokeMesh.instanceMatrix.array);
-    const markAlphaSnapshot = new Float32Array(
-      (markMesh.geometry.getAttribute('aMarkAlpha') as { array: Float32Array }).array,
-    );
 
     // Simulate 120 frames of camera orbiting while paused (wall-clock dtS = 0.016, same frameSeq & simTime)
     for (let k = 0; k < 120; k += 1) {
@@ -891,13 +889,10 @@ describe('R3-4 FX modules', () => {
 
     const afterStats = fx.getStats();
     expect(afterStats.activeSparks).toBe(beforeStats.activeSparks);
-    expect(afterStats.activeTireMarks).toBe(beforeStats.activeTireMarks);
+    expect(afterStats.activeTireMarks).toBe(0);
     expect(afterStats.activeSmokePuffs).toBe(beforeStats.activeSmokePuffs);
     expect(Array.from(sparkMesh.instanceMatrix.array)).toEqual(Array.from(sparkMatSnapshot));
     expect(Array.from(smokeMesh.instanceMatrix.array)).toEqual(Array.from(smokeMatSnapshot));
-    expect(Array.from((markMesh.geometry.getAttribute('aMarkAlpha') as { array: Float32Array }).array)).toEqual(
-      Array.from(markAlphaSnapshot),
-    );
 
     fx.dispose();
   });
@@ -1247,10 +1242,11 @@ describe('R3-4 FX modules', () => {
     expect(luma559).toBeGreaterThan(QUALITY_PRESETS.balanced.bloomThreshold);
     expect(luma559).toBeGreaterThan(QUALITY_PRESETS.performance.bloomThreshold);
 
-    // All 4 transparent FX materials must have MRT normal isolation configured at creation time
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    // All 3 remaining transparent FX materials must have MRT normal isolation configured at creation time
+    const config = makeDefaultConfig({ venue: 'rig' });
     const fx = createFxController(config.view);
-    for (const meshName of ['fx-tire-marks', 'fx-tire-smoke', 'fx-skid-sparks', 'fx-aero-streamlines']) {
+    expect(fx.root.getObjectByName('fx-tire-marks')).toBeUndefined();
+    for (const meshName of ['fx-tire-smoke', 'fx-skid-sparks', 'fx-aero-streamlines']) {
       const obj = fx.root.getObjectByName(meshName) as {
         material?: {
           userData?: Record<string, unknown>;

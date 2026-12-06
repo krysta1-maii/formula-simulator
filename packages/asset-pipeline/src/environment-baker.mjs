@@ -4,15 +4,15 @@ import path from 'node:path';
 import { gunzipWasm, gzip9Wasm } from './wasm-zlib.mjs';
 
 export const ENVIRONMENT_FORMAT = 'fs01-studio-env.v1';
-export const CUBE_UV_WIDTH = 768;
-export const CUBE_UV_HEIGHT = 1024;
-export const CUBE_UV_SIZE_LODS = Object.freeze([256, 128, 64, 32, 16, 16, 16, 16, 16, 16, 16]);
-export const CUBE_UV_SIGMAS = Object.freeze([0, 0.0078125, 0.015625, 0.03125, 0.0625, 0.125, 0.215, 0.35, 0.446, 0.526, 0.582]);
+export const CUBE_UV_WIDTH = 1536;
+export const CUBE_UV_HEIGHT = 2048;
+export const CUBE_UV_SIZE_LODS = Object.freeze([512, 256, 128, 64, 32, 16, 16, 16, 16, 16, 16, 16]);
+export const CUBE_UV_SIGMAS = Object.freeze([0, 0.00390625, 0.0078125, 0.015625, 0.03125, 0.0625, 0.125, 0.215, 0.35, 0.446, 0.526, 0.582]);
 
 const WIDTH = CUBE_UV_WIDTH;
 const HEIGHT = CUBE_UV_HEIGHT;
-const CUBE_SIZE = 256;
-const LOD_MAX = 8;
+const CUBE_SIZE = 512;
+const LOD_MAX = 9;
 const LOD_MIN = 4;
 const MAX_SAMPLES = 20;
 const INITIAL_SIGMA = 0.032;
@@ -393,7 +393,7 @@ export function createEnvironment() {
   const levels = CUBE_UV_SIZE_LODS.map((size, lod) => ({ lod, size, sigma: CUBE_UV_SIGMAS[lod], ...lodRect(lod) }));
   const algorithm = {
     name: 'cpu-ray-lightformer-three-r149-cubeuv-spherical-gaussian',
-    reference: 'THREE.PMREMGenerator.fromScene(studio, 0.032, 0.1, 100, {size:256})',
+    reference: 'THREE.PMREMGenerator.fromScene(studio, 0.032, 0.1, 100, {size:512})',
     near: NEAR,
     far: FAR,
     cubeSize: CUBE_SIZE,
@@ -457,7 +457,7 @@ export function createEnvironment() {
     cubeUvTexelHeight: 1 / HEIGHT,
     cubeUvMaxMip: LOD_MAX,
     samplingMode: 'tsl-textureCubeUV-world-dir',
-    note: 'MUST NOT assign directly to scene.environment or material.envMap in Three.js r180 WebGPURenderer because PMREMNode.setup unconditionally negates uvNode.y; set isPMREMTexture=true (guards against runtime PMREMGenerator) and sample via custom scene.environmentNode calling textureCubeUV(texture(tex), materialEnvRotation.mul(uvNode), levelNode, 1/768, 1/1024, 8) with unflipped worldDir (or pre-negate uvNode.y before pmremTexture).'
+    note: 'MUST NOT assign directly to scene.environment or material.envMap in Three.js r180 WebGPURenderer because PMREMNode.setup unconditionally negates uvNode.y; set isPMREMTexture=true (guards against runtime PMREMGenerator) and sample via custom scene.environmentNode calling textureCubeUV(texture(tex), materialEnvRotation.mul(uvNode), levelNode, 1/1536, 1/2048, 9) with unflipped worldDir (or pre-negate uvNode.y before pmremTexture).'
   };
   const header = {
     format: ENVIRONMENT_FORMAT,
@@ -471,7 +471,7 @@ export function createEnvironment() {
     mipLevels: CUBE_UV_SIZE_LODS.length,
     layout: 'three-r149-cubeuv-full-texture-bottom-up',
     faceOrder: ['+X', '+Y', '+Z', '-X', '-Y', '-Z'],
-    source: { type: 'cubeUV', lod: 0, width: 768, height: 512, offset: 0 },
+    source: { type: 'cubeUV', lod: 0, width: WIDTH, height: CUBE_SIZE * 2, offset: 0 },
     cubeUV: { offset: 0, byteLength: cubeUvBytes.byteLength, bytesPerTexel: 8, levels },
     sphericalHarmonics: sphericalHarmonicsSpec,
     webgpuConsumer,

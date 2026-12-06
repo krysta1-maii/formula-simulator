@@ -1,18 +1,24 @@
 import type {
+  AntiAliasingMode,
   CameraMode,
+  FpsCapMode,
   FrameView,
+  GeometryTier,
+  GraphicsSettingsV1,
+  GtaoTier,
   QualityPreset,
   RenderBackend,
   RigConfigV3,
+  ShadowResolution,
   SpecV3,
+  SubsystemId,
   Venue,
   ViewV3,
 } from '@fs01/protocol';
 
-/** Exact 20 KTX2 texture names frozen in packages/asset-pipeline/assets/manifest.v1.json. */
+/** Exact 19 KTX2 texture names frozen in packages/asset-pipeline/assets/manifest.v1.json (v0.9.0 M2: provingGround removed). */
 export type TextureName =
   | 'asphalt'
-  | 'provingGround'
   | 'carbon'
   | 'carbonBump'
   | 'rubber'
@@ -31,6 +37,46 @@ export type TextureName =
   | 'decalAtlas'
   | 'carbonNormal'
   | 'carbonPbr';
+
+export interface ForceVisualizationLayers {
+  /** Layer 1: Elastic & Damping storage layer (torsion bars, ARBs, dampers, bump stops). */
+  readonly elasticLayer: boolean;
+  /** Layer 2: 6-rod statically determinate suspension linkage load-path layer (compression red / tension blue). */
+  readonly linkageLayer: boolean;
+}
+
+export interface RendererOverlayVisibility extends ForceVisualizationLayers {
+  readonly showLabels: boolean;
+  readonly showLoads: boolean;
+  readonly showTireForces: boolean;
+  readonly showCG: boolean;
+  readonly showAeroCoP: boolean;
+  readonly showAeroFlow: boolean;
+}
+
+export interface GraphicsTelemetryStats {
+  readonly backend: Exclude<RenderBackend, 'auto'>;
+  readonly adapterName: string;
+  readonly adapterVendor: string;
+  readonly adapterArchitecture: string;
+  readonly maxTextureDimension2D: number;
+  readonly effectiveRenderWidth: number;
+  readonly effectiveRenderHeight: number;
+  readonly effectiveRenderScalePct: number;
+  readonly clampedByHardwareLimit: boolean;
+  readonly shadowResolution: ShadowResolution;
+  readonly geometryTier: GeometryTier;
+  readonly antiAliasing: AntiAliasingMode;
+  readonly gtaoTier: GtaoTier;
+  readonly bloomIntensity: number;
+  readonly fpsCap: FpsCapMode;
+  readonly targetFrameIntervalMs: number;
+  readonly fps: number;
+  readonly cpuFrameMs: number;
+  readonly gpuFrameMs: number | null;
+}
+
+export type PickedSubsystem = SubsystemId | null;
 
 export type PrimitiveRole = 'closedShell' | 'decalPatch' | 'detailMesh';
 export type TextureWrapMode = 'repeat' | 'clamp-to-edge' | 'mirrored-repeat';
@@ -355,6 +401,16 @@ export interface CarAssemblyHandle {
   updateDims(spec: SpecV3): void;
   applyFrame(core: Float64Array, extension: Float64Array, config: RigConfigV3): void;
   applyView(view: ViewV3): void;
+  setGeometryTier?(tier: GeometryTier): void;
+  getGeometryTier?(): GeometryTier;
+  setForceLayers?(layers: Partial<ForceVisualizationLayers>): void;
+  getForceLayers?(): ForceVisualizationLayers;
+  getLinkageForces?(): readonly {
+    readonly cornerIndex: 0 | 1 | 2 | 3;
+    readonly axialForcesN: Float64Array;
+    readonly residualNorm: number;
+    readonly regularized: boolean;
+  }[];
   getDrawCallEstimate(): {
     readonly normal: number;
     readonly xray: number;
@@ -406,6 +462,8 @@ export interface PostProcessingSizeOptions {
 export interface PostProcessingHandle {
   readonly preset: QualityPreset;
   setQualityPreset(preset: QualityPreset): void;
+  applyGraphicsSettings?(settings: GraphicsSettingsV1, maxTextureDimension2D?: number): void;
+  getMsaaSamples?(): number;
   setSize(width: number, height: number, dpr: number, options?: PostProcessingSizeOptions): void;
   setVenue?(venue: Venue): void;
   updateDims?(spec: SpecV3): void;
@@ -604,6 +662,7 @@ export interface RendererInitOptions {
   readonly initialConfig?: Partial<RigConfigV3>;
   readonly renderBackend?: RenderBackend;
   readonly qualityPreset?: QualityPreset;
+  readonly graphicsSettings?: Partial<GraphicsSettingsV1>;
   readonly devicePixelRatio?: number;
   readonly width?: number;
   readonly height?: number;

@@ -21,7 +21,7 @@ import {
   uv as tslUv,
 } from 'three/tsl';
 import { CORE_FRAME_OFFSETS } from '@fs01/protocol';
-import type { SetupV3, SpecV3 } from '@fs01/protocol';
+import type { GeometryTier, SetupV3, SpecV3 } from '@fs01/protocol';
 import type { LifecycleTrackerLike } from '../types';
 import { Num, REF_DIMS, jsConst, tslConst, type Const, type N, type V3 } from './bodyDeform';
 
@@ -284,6 +284,7 @@ export interface TorsionBarShaderOptions {
   readonly spec?: Partial<SpecV3> | null;
   /** Initial setup used to compute dynamic corner reference torques & ARB normalization. */
   readonly setup?: Partial<SetupV3> | null;
+  readonly geometryTier?: GeometryTier;
   readonly lifecycle?: LifecycleTrackerLike | null;
 }
 
@@ -299,6 +300,7 @@ export interface TorsionBarShader {
     readonly commonModeRad: { array: number[] };
     readonly senseSign: { array: number[] };
   };
+  setGeometryTier(tier: GeometryTier): BufferGeometry;
   setReferenceTorque(corner: number, nm: number): void;
   updateReferenceParams(spec?: Partial<SpecV3> | null, setup?: Partial<SetupV3> | null): void;
   setArbCommonModeRad(axle: number, rad: number): void;
@@ -309,7 +311,12 @@ export interface TorsionBarShader {
 }
 
 export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): TorsionBarShader {
-  const geometry = createUnitBarGeometry();
+  let currentTier: GeometryTier = opts.geometryTier ?? 'standard';
+  const buildBarGeo = (tier: GeometryTier): BufferGeometry =>
+    createUnitBarGeometry(
+      tier === 'highPoly' ? { axialSegs: 40, radialSegs: 64 } : { axialSegs: 28, radialSegs: 20 },
+    );
+  let activeGeometry = buildBarGeo(currentTier);
   const senseInit = Array.from({ length: BAR_INSTANCE_COUNT }, (_, i) => opts.senseSigns?.[i] ?? 1);
   const dynParams = computeBarReferenceParams(opts.spec, opts.setup);
   const refInit = dynParams.cornerRefTorqueNm.map((v, i) => opts.refTorqueNm?.[i] ?? v);
@@ -366,7 +373,9 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
     senseSign: sense as unknown as { array: number[] },
   };
 
-  const trackedGeometry = opts.lifecycle ? opts.lifecycle.trackGeometry(geometry, 'torsion-bar-unit') : geometry;
+  let trackedGeometry = opts.lifecycle
+    ? opts.lifecycle.trackGeometry(activeGeometry, 'torsion-bar-unit')
+    : activeGeometry;
   const trackedMaterial = opts.lifecycle ? opts.lifecycle.trackMaterial(material, 'torsion-bar-material') : material;
   let disposed = false;
 
@@ -378,8 +387,25 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
 
   return {
     material: trackedMaterial,
-    geometry: trackedGeometry,
+    get geometry(): BufferGeometry {
+      return trackedGeometry;
+    },
     uniforms: arrays,
+    setGeometryTier(tier: GeometryTier): BufferGeometry {
+      if (disposed || tier === currentTier) return trackedGeometry;
+      const oldGeo = trackedGeometry;
+      currentTier = tier;
+      activeGeometry = buildBarGeo(tier);
+      trackedGeometry = opts.lifecycle
+        ? opts.lifecycle.trackGeometry(activeGeometry, `torsion-bar-unit:${tier}`)
+        : activeGeometry;
+      if (opts.lifecycle) {
+        opts.lifecycle.disposeResource(oldGeo);
+      } else {
+        oldGeo.dispose();
+      }
+      return trackedGeometry;
+    },
     setReferenceTorque(corner: number, nm: number): void {
       if (corner >= 0 && corner < TORSION_BAR_COUNT && Number.isFinite(nm) && nm > 0) arrays.refTorqueNm.array[corner] = nm;
     },
@@ -421,7 +447,7 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
         opts.lifecycle.disposeResource(trackedGeometry);
         opts.lifecycle.disposeResource(trackedMaterial);
       } else {
-        geometry.dispose();
+        activeGeometry.dispose();
         material.dispose();
       }
     },

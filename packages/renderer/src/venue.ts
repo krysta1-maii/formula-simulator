@@ -29,14 +29,11 @@ import {
   If,
   abs,
   attribute,
-  cameraPosition,
-  exp,
   float,
   fract,
   length,
   mix,
   positionLocal,
-  positionWorld,
   select,
   smoothstep,
   step,
@@ -47,7 +44,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { PROVING_GROUND_FOG_DENSITY, isolateTransparentMrtNormal } from './postprocessing';
+import { isolateTransparentMrtNormal } from './postprocessing';
 import type { LifecycleTrackerLike, TextureName } from './types';
 
 export interface VenueFrameInput {
@@ -81,7 +78,6 @@ type Venue = 'rig' | 'provingGround';
 /* ------------------------------------------------------------------ constants */
 
 const PAD_MIN_ROAD_U_MM = 0.01;
-const PG_TILE = 20;
 const LOAD_ARROW_REF_HEIGHT = 0.3;
 const LOAD_ARROW_MAX_HEIGHT = 1.35;
 const HALF_PI = Math.PI / 2;
@@ -93,13 +89,8 @@ const TEX_FLOOR = 1;
 const TEX_GLOW = 2;
 const TEX_GAUGE = 3;
 
-// Procedural selector ids stored in aDecal.z (provingGround decals; zero texture samples).
-const PG_DECAL_SOLID = 0;
-const PG_DECAL_KERB = 1;
-
-/** Ground IBL exposure calibrated to prevent distant asphalt washout (R3-F15). */
+/** Ground IBL exposure calibrated to prevent asphalt washout on the rolling-drum / 7-post rig. */
 export const VENUE_RIG_ENV_MAP_INTENSITY = 0.035;
-export const VENUE_PG_ENV_MAP_INTENSITY = 0.03;
 
 function need(table: Readonly<Record<string, number>>, key: string): number {
   const v = table[key];
@@ -360,9 +351,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   root.name = 'venue-root';
   const rigGroup = new THREE.Group();
   rigGroup.name = 'venue-rig';
-  const pgGroup = new THREE.Group();
-  pgGroup.name = 'venue-provingGround';
-  root.add(rigGroup, pgGroup);
+  root.add(rigGroup);
 
   /* ---- shared uniforms ---- */
   const uPad = [0, 1, 2, 3].map(() => uniform(new THREE.Vector4(0, 0, 0, 0)));
@@ -550,22 +539,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     const plateRule = flatQuad(0.016, 1.72);
     addDecal(rigDecals, plateRule, flat(plateRule, -4.94, 0.0145, 0), decalValues(0x9fb0c4, 0.55, false, TEX_NONE));
   }
-  const pgDecals: MergePart[] = [];
-  {
-    for (const radius of [30, 60]) {
-      const g = new THREE.RingGeometry(radius - 0.14, radius + 0.14, 128);
-      addDecal(pgDecals, g, flat(g, 0, 0.012, -radius), decalValues(0x45d9c8, 0.34, false, PG_DECAL_SOLID));
-    }
-    const run = new THREE.PlaneGeometry(500, 0.18);
-    addDecal(pgDecals, run, flat(run, 210, 0.01, 0), decalValues(0xe2dcd0, 0.42, false, PG_DECAL_SOLID));
-    const gate = new THREE.PlaneGeometry(0.32, 12);
-    addDecal(pgDecals, gate, flat(gate, 0, 0.014, 0), decalValues(0xff6738, 0.65, false, PG_DECAL_SOLID));
-    // Crisp visual kerb strips framing the provingGround excitation track (z = +-1.35 m, 0 extra draw calls).
-    for (const zKerb of [-1.35, 1.35]) {
-      const kerbStrip = new THREE.PlaneGeometry(500, 0.58);
-      addDecal(pgDecals, kerbStrip, flat(kerbStrip, 210, 0.011, zKerb), decalValues(0xffffff, 0.92, false, PG_DECAL_KERB));
-    }
-  }
 
   const premultBlend = {
     transparent: true,
@@ -627,47 +600,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     return m;
   };
 
-  const makePgDecalMaterial = (label: string) => {
-    const m = trackM(new THREE.MeshBasicNodeMaterial(), label);
-    Object.assign(m, premultBlend);
-    m.polygonOffset = true;
-    m.polygonOffsetFactor = -2;
-    m.polygonOffsetUnits = -2;
-    isolateTransparentMrtNormal(m);
-
-    // Zero texture samples on provingGround decals: procedural red/white rumble kerbs + FogExp2-matched distance fade.
-    const uvN = uv();
-    const vcol = attribute('color', 'vec3');
-    const dec = attribute('aDecal', 'vec4');
-
-    const kerbPhase = fract(positionWorld.x.mul(1 / 3.0));
-    const isRedBlock = step(0.5, kerbPhase);
-    const kerbRed = vec3(0.694, 0.021, 0.012); // #d9261c linear
-    const kerbWhite = vec3(0.847, 0.806, 0.715); // #ede8dc linear
-    const sawtooth = fract(positionWorld.x.mul(1 / 0.75));
-    const grooveShade = mix(
-      float(0.74),
-      float(1.0),
-      smoothstep(0.0, 0.14, sawtooth).mul(float(1.0).sub(smoothstep(0.88, 1.0, sawtooth))),
-    );
-    const edgeShade = mix(
-      float(0.65),
-      float(1.0),
-      smoothstep(0.0, 0.1, uvN.y).mul(float(1.0).sub(smoothstep(0.9, 1.0, uvN.y))),
-    );
-    const kerbRgb = mix(kerbWhite, kerbRed, isRedBlock).mul(grooveShade).mul(edgeShade);
-
-    const isKerb = dec.z.greaterThan(0.5);
-    const decalRgb = select(isKerb, kerbRgb, vcol);
-
-    // Fade premultiplied decals at the exact FogExp2 rate so horizon lines/kerbs vanish seamlessly into fog.
-    const camDist = length(positionWorld.sub(cameraPosition));
-    const fogFactor = exp(camDist.mul(PROVING_GROUND_FOG_DENSITY).pow(2).negate());
-    const alpha = dec.x.mul(fogFactor);
-    m.colorNode = vec4(decalRgb.mul(alpha), alpha.mul(float(1).sub(dec.y)));
-    return m;
-  };
-
   const rigDecalMesh = new THREE.Mesh(
     trackG(mergeParts(rigDecals, decalSpecs, true), 'decals-rig'),
     makeRigDecalMaterial('decals-rig'),
@@ -676,44 +608,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   rigDecalMesh.renderOrder = -1;
   rigDecalMesh.frustumCulled = false;
   rigGroup.add(rigDecalMesh);
-
-  /* ================= Proving ground tile + decals ================= */
-  const pgTileGeometry = (() => {
-    const g = new THREE.PlaneGeometry(240, 240);
-    g.rotateX(-HALF_PI);
-    // provingGround repeat [12,12] baked into UVs after the §12.1 flip: (12u, 12(1-v)).
-    const uvA = g.getAttribute('uv');
-    for (let i = 0; i < uvA.count; i += 1) uvA.setXY(i, uvA.getX(i) * 12, (1 - uvA.getY(i)) * 12);
-    return trackG(g, 'pg-tile');
-  })();
-  const pgTileMaterial = trackM(new THREE.MeshStandardNodeMaterial(), 'pg-tile');
-  {
-    const base = new THREE.Color(0x707782);
-    const col = vec3(base.r, base.g, base.b);
-    pgTileMaterial.colorNode = textures.provingGround ? vec4(col.mul(texture(textures.provingGround, uv()).rgb), 1) : vec4(col, 1);
-    pgTileMaterial.roughness = 0.96;
-    pgTileMaterial.metalness = 0.02;
-    pgTileMaterial.envMapIntensity = VENUE_PG_ENV_MAP_INTENSITY;
-    pgTileMaterial.polygonOffset = true;
-    pgTileMaterial.polygonOffsetFactor = 1;
-    pgTileMaterial.polygonOffsetUnits = 1;
-  }
-  const pgTile = new THREE.Mesh(pgTileGeometry, pgTileMaterial);
-  pgTile.name = 'venue-pg-tile';
-  pgTile.position.y = 0.002;
-  pgTile.castShadow = false;
-  pgTile.receiveShadow = true;
-  pgGroup.add(pgTile);
-
-  const pgDecalMesh = new THREE.Mesh(
-    trackG(mergeParts(pgDecals, decalSpecs, true), 'decals-pg'),
-    makePgDecalMaterial('decals-pg'),
-  );
-  pgDecalMesh.name = 'venue-decals-pg';
-  pgDecalMesh.renderOrder = -1;
-  pgDecalMesh.frustumCulled = false;
-  pgDecalMesh.userData.hasKerbStrips = true;
-  pgGroup.add(pgDecalMesh);
 
   /* ================= Instanced overlays ================= */
   interface Overlay {
@@ -908,7 +802,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   temp.length = 0;
 
   /* ---- state ---- */
-  let venue: Venue = opts.initialVenue ?? 'rig';
+  // v0.9.0 M2: single rolling-drum + 7-post wind-tunnel rig (provingGround removed).
   let showLoads = true;
   let showTireForces = false;
   let showAeroCoP = false;
@@ -916,8 +810,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   let disposed = false;
 
   const applyVisibility = () => {
-    rigGroup.visible = venue === 'rig';
-    pgGroup.visible = venue === 'provingGround';
+    rigGroup.visible = true;
     loads.mesh.visible = showLoads;
     tires.mesh.visible = showTireForces;
     cg.mesh.visible = showCG;
@@ -929,8 +822,8 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   const handle: VenueHandle = {
     root,
 
-    applyVenue(next) {
-      venue = next === 'provingGround' ? 'provingGround' : 'rig';
+    /** Compatibility shim: maps any requested venue onto the single rolling-drum / 7-post rig. */
+    applyVenue(_next: Venue) {
       applyVisibility();
     },
 
@@ -955,12 +848,9 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       const yaw = Math.atan2(2 * (qw * qy - qx * qz), 1 - 2 * (qy * qy + qz * qz)) || 0;
       const sy = Math.sin(yaw);
       const cy = Math.cos(yaw);
+      void bx;
       void by;
-
-      // Proving-ground tile snaps to the 20 m cell of the body.
-      if (venue === 'provingGround') {
-        pgTile.position.set(Math.floor(bx / PG_TILE) * PG_TILE, 0.002, Math.floor(bz / PG_TILE) * PG_TILE);
-      }
+      void bz;
 
       // Per-corner shared data.
       let sumLoad = 0;
@@ -976,15 +866,14 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         core[O_LOAD + 3]! > 0 ? core[O_LOAD + 3]! : 0,
         1,
       );
-      const rig = venue === 'rig';
 
-      // Shaker pads (inside the merged lit mesh): visible only on the rig with |road_u| > 0.01 mm.
+      // Shaker pads (inside the merged lit mesh): visible on the rig whenever |road_u| > 0.01 mm.
       for (let i = 0; i < 4; i += 1) {
         const rawRoadUMm = extension[E_ROAD_U + i];
         const hasRoadU = typeof rawRoadUMm === 'number' && Number.isFinite(rawRoadUMm);
         const roadU = hasRoadU ? rawRoadUMm : 0;
         const pad = uPad[i]!.value as THREE.Vector4;
-        if (rig && Math.abs(roadU) > PAD_MIN_ROAD_U_MM) {
+        if (Math.abs(roadU) > PAD_MIN_ROAD_U_MM) {
           const cx = core[O_CONTACT + 3 * i]!;
           const cyy = core[O_CONTACT + 3 * i + 1]!;
           const cz = core[O_CONTACT + 3 * i + 2]!;
@@ -1225,16 +1114,15 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       const breakdown: Record<string, number> = {
         'venue-lit': meshDraws(litMesh),
         'venue-decals-rig': meshDraws(rigDecalMesh),
-        'venue-pg-tile': meshDraws(pgTile),
-        'venue-decals-pg': meshDraws(pgDecalMesh),
         'venue-loads': meshDraws(loads.mesh),
         'venue-tireForces': meshDraws(tires.mesh),
         'venue-cg': meshDraws(cg.mesh),
         'venue-aeroCoP': meshDraws(aero.mesh),
       };
+      const rigTotal = countGroup(rigGroup) + overlaysMax;
       return {
-        rig: countGroup(rigGroup) + overlaysMax,
-        provingGround: countGroup(pgGroup) + overlaysMax,
+        rig: rigTotal,
+        provingGround: rigTotal,
         overlaysMax,
         breakdown,
       };

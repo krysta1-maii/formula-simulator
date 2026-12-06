@@ -31,7 +31,80 @@ import {
   Vector2,
   Vector3,
 } from 'three/webgpu';
+import type { GeometryTier } from '@fs01/protocol';
 import { REF_DIMS, ZONE } from './shaders/bodyDeform';
+
+/**
+ * Builds a CNC-chamfered rectangular block centered at origin matching `BoxGeometry(w, h, d)`
+ * outer dimensions, using rounded-corner extrusion with smooth edge bevels.
+ */
+export function buildChamferedBoxGeometry(
+  width: number,
+  height: number,
+  depth: number,
+  bevel = 0.002,
+  bevelSegments = 2,
+): BufferGeometry {
+  const b = Math.min(bevel, width * 0.22, height * 0.22, depth * 0.22);
+  const hw = Math.max(1e-4, width * 0.5 - b);
+  const hh = Math.max(1e-4, height * 0.5 - b);
+  const r = Math.min(b, hw * 0.6, hh * 0.6);
+  const s = new Shape();
+  s.moveTo(-hw + r, -hh);
+  s.lineTo(hw - r, -hh);
+  s.quadraticCurveTo(hw, -hh, hw, -hh + r);
+  s.lineTo(hw, hh - r);
+  s.quadraticCurveTo(hw, hh, hw - r, hh);
+  s.lineTo(-hw + r, hh);
+  s.quadraticCurveTo(-hw, hh, -hw, hh - r);
+  s.lineTo(-hw, -hh + r);
+  s.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+  const innerDepth = Math.max(1e-4, depth - 2 * b);
+  const g = new ExtrudeGeometry(s, {
+    depth: innerDepth,
+    bevelEnabled: true,
+    bevelThickness: b,
+    bevelSize: b,
+    bevelSegments,
+    curveSegments: 4,
+    steps: 1,
+  });
+  g.translate(0, 0, -innerDepth * 0.5);
+  return g;
+}
+
+/**
+ * Builds a CNC-chamfered hexagonal nut aligned along +Z (for center-lock wheel nuts & clamp fasteners).
+ */
+export function buildCncHexNutGeometry(
+  outerRadius: number,
+  height: number,
+  bevel = 0.0018,
+  bevelSegments = 2,
+): BufferGeometry {
+  const b = Math.min(bevel, outerRadius * 0.2, height * 0.25);
+  const r = Math.max(1e-4, outerRadius - b);
+  const hex = new Shape();
+  for (let i = 0; i < 6; i += 1) {
+    const a = (i / 6) * Math.PI * 2;
+    const px = Math.cos(a) * r;
+    const py = Math.sin(a) * r;
+    if (i === 0) hex.moveTo(px, py);
+    else hex.lineTo(px, py);
+  }
+  hex.closePath();
+  const innerH = Math.max(1e-4, height - 2 * b);
+  const g = new ExtrudeGeometry(hex, {
+    depth: innerH,
+    bevelEnabled: true,
+    bevelThickness: b,
+    bevelSize: b,
+    bevelSegments,
+    steps: 1,
+  });
+  g.translate(0, 0, -innerH * 0.5);
+  return g;
+}
 
 export const REF_WHEEL = Object.freeze({
   R: 0.355,
@@ -586,7 +659,8 @@ export function buildProceduralBodyParts(): ProceduralBodyPart[] {
  * Standalone butterfly steering wheel assembly in local coordinates centered on the steering column axis.
  * `aBand = 1` selects the `-X`-facing OLED screen (top-left KTX2 V-flipped UVs); `aBand = 0` uses vertex color.
  */
-export function buildSteeringWheelGeometry(): BufferGeometry {
+export function buildSteeringWheelGeometry(tier: GeometryTier = 'standard'): BufferGeometry {
+  const hi = tier === 'highPoly';
   const parts: PartSpec[] = [];
   const shape = new Shape();
   shape.moveTo(-0.132, 0.048);
@@ -605,25 +679,27 @@ export function buildSteeringWheelGeometry(): BufferGeometry {
     bevelEnabled: true,
     bevelSize: 0.003,
     bevelThickness: 0.003,
-    bevelSegments: 2,
-    curveSegments: 10,
+    bevelSegments: hi ? 4 : 2,
+    curveSegments: hi ? 24 : 10,
   });
   plate.translate(0, 0, -0.009);
   plate.rotateY(Math.PI / 2);
   parts.push({ geometry: plate, color: 0x171c24, attrs: { aBand: 0 } });
 
   for (const sign of [-1, 1]) {
-    const grip = new CylinderGeometry(0.013, 0.013, 0.108, 10);
+    const grip = new CylinderGeometry(0.013, 0.013, 0.108, hi ? 32 : 10);
     grip.translate(-0.004, 0, sign * 0.128);
     parts.push({ geometry: grip, color: 0x12161d, attrs: { aBand: 0 } });
 
-    const paddle = new BoxGeometry(0.01, 0.026, 0.064);
+    const paddle = hi
+      ? buildChamferedBoxGeometry(0.01, 0.026, 0.064, 0.0018, 2)
+      : new BoxGeometry(0.01, 0.026, 0.064);
     paddle.translate(0.018, 0.014, sign * 0.072);
     parts.push({ geometry: paddle, color: 0x222832, attrs: { aBand: 0 } });
   }
 
   const addDial = (y: number, z: number, r: number, color: number): void => {
-    const dial = new CylinderGeometry(r, r * 1.08, 0.009, 10);
+    const dial = new CylinderGeometry(r, r * 1.08, 0.009, hi ? 28 : 10);
     dial.rotateZ(Math.PI / 2);
     dial.translate(-0.015, y, z);
     parts.push({ geometry: dial, color, attrs: { aBand: 0 } });
@@ -672,18 +748,23 @@ export function buildRadiatorCoreGeometry(): BufferGeometry {
 }
 
 /** Ribbed rubber CV boot with steel end collars (length 0.11 m, radius 0.034 m along local Y). */
-export function buildCvBootGeometry(length = 0.11, radius = 0.034): BufferGeometry {
+export function buildCvBootGeometry(
+  length = 0.11,
+  radius = 0.034,
+  tier: GeometryTier = 'standard',
+): BufferGeometry {
+  const hi = tier === 'highPoly';
   const parts: PartSpec[] = [];
-  const tube = new CylinderGeometry(radius * 0.78, radius * 0.78, length, 14, 1, false);
+  const tube = new CylinderGeometry(radius * 0.78, radius * 0.78, length, hi ? 48 : 14, 1, false);
   parts.push({ geometry: tube, color: 0x16191f });
   for (let i = -1; i <= 1; i += 1) {
-    const rib = new TorusGeometry(radius * 0.82, radius * 0.22, 8, 16);
+    const rib = new TorusGeometry(radius * 0.82, radius * 0.22, hi ? 16 : 8, hi ? 48 : 16);
     rib.rotateX(Math.PI / 2);
     rib.translate(0, i * length * 0.28, 0);
     parts.push({ geometry: rib, color: 0x191d24 });
   }
   for (const sign of [-1, 1]) {
-    const collar = new TorusGeometry(radius * 0.78, radius * 0.1, 6, 16);
+    const collar = new TorusGeometry(radius * 0.78, radius * 0.1, hi ? 12 : 6, hi ? 48 : 16);
     collar.rotateX(Math.PI / 2);
     collar.translate(0, sign * length * 0.5, 0);
     parts.push({ geometry: collar, color: 0x8896a8 });
@@ -795,7 +876,8 @@ function mergeBand(parts: readonly PartSpec[]): BufferGeometry {
 }
 
 /** Rim kit (reference R, rear half width). `aTint` = 1 on the center-lock nut (colored per wheel). */
-export function buildRimKitGeometry(): BufferGeometry {
+export function buildRimKitGeometry(tier: GeometryTier = 'standard'): BufferGeometry {
+  const hi = tier === 'highPoly';
   const R = REF_WHEEL.R;
   const halfW = REF_WHEEL.halfWRear;
   const rimR = R * REF_WHEEL.rimRatio;
@@ -816,7 +898,7 @@ export function buildRimKitGeometry(): BufferGeometry {
     [rimR * 0.9, -halfW * 0.76],
     [rimR * 0.9, -halfW * 0.8],
   ].map(([r, z]) => new Vector2(r, z));
-  const barrelLathe = new LatheGeometry(barrel, 56);
+  const barrelLathe = new LatheGeometry(barrel, hi ? 64 : 56);
   barrelLathe.rotateX(Math.PI / 2);
   parts.push({ geometry: barrelLathe, color: 0x8c9199 });
 
@@ -832,17 +914,19 @@ export function buildRimKitGeometry(): BufferGeometry {
     [rimR * 0.215, zHub - 0.01],
     [rimR * 0.16, zHub - 0.01],
   ].map(([r, z]) => new Vector2(r, z));
-  const hubLathe = new LatheGeometry(hub, 32);
+  const hubLathe = new LatheGeometry(hub, hi ? 64 : 32);
   hubLathe.rotateX(Math.PI / 2);
   parts.push({ geometry: hubLathe, color: 0x80858d });
 
-  // 5 stems each splitting into 2 tapered Y-spokes: approximated with boxes along radial lines.
+  // 5 stems each splitting into 2 tapered Y-spokes.
   for (let k = 0; k < 5; k += 1) {
     const a0 = (k / 5) * Math.PI * 2 + 0.14;
     for (const side of [-1, 1]) {
       const a = a0 + side * 0.17;
       const len = rimR * 0.62;
-      const spoke = new BoxGeometry(len, 0.02, 0.022);
+      const spoke = hi
+        ? buildChamferedBoxGeometry(len, 0.02, 0.022, 0.0022, 2)
+        : new BoxGeometry(len, 0.02, 0.022);
       const rMid = rimR * 0.64;
       const zMid = zHub + (zSpokeOuter - zHub) * 0.62;
       spoke.applyMatrix4(
@@ -854,7 +938,9 @@ export function buildRimKitGeometry(): BufferGeometry {
       );
       parts.push({ geometry: spoke, color: 0x80858d });
     }
-    const stem = new BoxGeometry(rimR * 0.42, 0.034, 0.022);
+    const stem = hi
+      ? buildChamferedBoxGeometry(rimR * 0.42, 0.034, 0.022, 0.0024, 2)
+      : new BoxGeometry(rimR * 0.42, 0.034, 0.022);
     const rs = rimR * 0.34;
     stem.applyMatrix4(
       new Matrix4().compose(
@@ -874,7 +960,7 @@ export function buildRimKitGeometry(): BufferGeometry {
       [rimR * 1.006, halfW * 0.834],
       [rimR * 0.96, halfW * 0.838],
     ].map(([r, z]) => new Vector2(r, z)),
-    56,
+    hi ? 64 : 56,
   );
   lip.rotateX(Math.PI / 2);
   parts.push({ geometry: lip, color: 0xc7ccd3 });
@@ -886,16 +972,21 @@ export function buildRimKitGeometry(): BufferGeometry {
       [rimR * 0.855, zSpokeOuter + 0.004],
       [rimR * 0.84, zSpokeOuter - 0.014],
     ].map(([r, z]) => new Vector2(r, z)),
-    48,
+    hi ? 64 : 48,
   );
   aeroLip.rotateX(Math.PI / 2);
   parts.push({ geometry: aeroLip, color: 0x171c24 });
-  // Center-lock nut (tinted per wheel through aTint) + retention pin.
-  const nut = new CylinderGeometry(0.046, 0.054, 0.04, 6);
-  nut.rotateX(Math.PI / 2);
+  // Center-lock nut (CNC chamfered hex in highPoly, tinted per wheel through aTint) + retention pin.
+  const nut = hi
+    ? buildCncHexNutGeometry(0.052, 0.04, 0.0045, 3)
+    : (() => {
+        const g = new CylinderGeometry(0.046, 0.054, 0.04, 6);
+        g.rotateX(Math.PI / 2);
+        return g;
+      })();
   nut.translate(0, 0, zHub + 0.03);
   parts.push({ geometry: nut, color: 0xffffff, attrs: { aTint: 1 } });
-  const pin = new CylinderGeometry(0.014, 0.016, 0.016, 14);
+  const pin = new CylinderGeometry(0.014, 0.016, 0.016, hi ? 48 : 14);
   pin.rotateX(Math.PI / 2);
   pin.translate(0, 0, zHub + 0.06);
   parts.push({ geometry: pin, color: 0x9ca7b3 });
@@ -903,21 +994,22 @@ export function buildRimKitGeometry(): BufferGeometry {
 }
 
 /** Brake rotor + bell hat + 10 drive bobbins (reference radius; z centered at 0; instance sets z). */
-export function buildRotorGeometry(): BufferGeometry {
+export function buildRotorGeometry(tier: GeometryTier = 'standard'): BufferGeometry {
+  const hi = tier === 'highPoly';
   const rotorR = REF_WHEEL.R * 0.465;
   const parts: PartSpec[] = [];
-  const disc = new CylinderGeometry(rotorR, rotorR, 0.03, 48);
+  const disc = new CylinderGeometry(rotorR, rotorR, 0.03, hi ? 64 : 48);
   disc.rotateX(Math.PI / 2);
   // brakeRotor.ktx2 (top-left): flip v on the disc caps (procedural uvs).
   const duv = disc.getAttribute('uv');
   for (let i = 0; i < duv.count; i += 1) duv.setXY(i, duv.getX(i), 1 - duv.getY(i));
   parts.push({ geometry: disc });
-  const hat = new CylinderGeometry(rotorR * 0.44, rotorR * 0.51, 0.068, 28);
+  const hat = new CylinderGeometry(rotorR * 0.44, rotorR * 0.51, 0.068, hi ? 48 : 28);
   hat.rotateX(Math.PI / 2);
   parts.push({ geometry: hat });
   for (let i = 0; i < 10; i += 1) {
     const a = (i / 10) * Math.PI * 2;
-    const bob = new CylinderGeometry(0.006, 0.006, 0.036, 8);
+    const bob = new CylinderGeometry(0.006, 0.006, 0.036, hi ? 24 : 8);
     bob.rotateX(Math.PI / 2);
     bob.translate(Math.cos(a) * rotorR * 0.5, Math.sin(a) * rotorR * 0.5, 0);
     parts.push({ geometry: bob });
@@ -926,21 +1018,28 @@ export function buildRotorGeometry(): BufferGeometry {
 }
 
 /** Left (-1) / right (+1) upright kit: plate, ball-joint bosses, 6-piston caliper, drum shroud, brake scoop. */
-export function buildUprightKitGeometry(sideZ: -1 | 1, wheelLocalHardpoints: { lower: Vector3; upper: Vector3; push: Vector3; track: Vector3 }): BufferGeometry {
+export function buildUprightKitGeometry(
+  sideZ: -1 | 1,
+  wheelLocalHardpoints: { lower: Vector3; upper: Vector3; push: Vector3; track: Vector3 },
+  tier: GeometryTier = 'standard',
+): BufferGeometry {
+  const hi = tier === 'highPoly';
   // sideZ = zSign of the wheel the kit is built for (+1 right: outboard +Z).
   const zSign = sideZ;
   const R = REF_WHEEL.R;
   const rotorR = R * 0.465;
   const width = 0.3;
   const parts: PartSpec[] = [];
-  const plate = new BoxGeometry(0.095, 0.43, 0.052);
+  const plate = hi
+    ? buildChamferedBoxGeometry(0.095, 0.43, 0.052, 0.005, 2)
+    : new BoxGeometry(0.095, 0.43, 0.052);
   plate.translate(-0.005, 0, -zSign * width * 0.1);
   parts.push({ geometry: plate, color: 0x343b44 });
   for (const p of [wheelLocalHardpoints.lower, wheelLocalHardpoints.upper, wheelLocalHardpoints.push, wheelLocalHardpoints.track]) {
     const zTo = p.z;
     const zFrom = -zSign * width * 0.1 - zSign * 0.026;
     const len = Math.abs(zTo - zFrom);
-    const boss = new CylinderGeometry(0.02, 0.026, Math.max(len, 0.01), 14);
+    const boss = new CylinderGeometry(0.02, 0.026, Math.max(len, 0.01), hi ? 48 : 14);
     boss.rotateX(Math.PI / 2);
     boss.translate(p.x, p.y, (zTo + zFrom) / 2);
     parts.push({ geometry: boss, color: 0x9ca7b3 });
@@ -951,7 +1050,9 @@ export function buildUprightKitGeometry(sideZ: -1 | 1, wheelLocalHardpoints: { l
   const discZ = -zSign * width * 0.2;
   for (const off of [-0.66, 0, 0.66]) {
     const a = calAng + off * calSpan;
-    const jaw = new BoxGeometry(0.044, 0.042, 0.075);
+    const jaw = hi
+      ? buildChamferedBoxGeometry(0.044, 0.042, 0.075, 0.004, 2)
+      : new BoxGeometry(0.044, 0.042, 0.075);
     jaw.applyMatrix4(
       new Matrix4().compose(
         new Vector3(Math.cos(a) * rotorR * 0.95, Math.sin(a) * rotorR * 0.95, discZ),
@@ -961,7 +1062,9 @@ export function buildUprightKitGeometry(sideZ: -1 | 1, wheelLocalHardpoints: { l
     );
     parts.push({ geometry: jaw, color: 0xe5361f });
   }
-  const bridge = new BoxGeometry(0.1, 0.03, 0.082);
+  const bridge = hi
+    ? buildChamferedBoxGeometry(0.1, 0.03, 0.082, 0.004, 2)
+    : new BoxGeometry(0.1, 0.03, 0.082);
   bridge.applyMatrix4(
     new Matrix4().compose(
       new Vector3(Math.cos(calAng) * rotorR * 1.04, Math.sin(calAng) * rotorR * 1.04, discZ),
@@ -978,7 +1081,7 @@ export function buildUprightKitGeometry(sideZ: -1 | 1, wheelLocalHardpoints: { l
   const rIn = R * REF_WHEEL.rimRatio * 0.785;
   const aStart = 0.02 * Math.PI;
   const aEnd = 1.48 * Math.PI;
-  const steps = 28;
+  const steps = hi ? 56 : 28;
   for (let i = 0; i <= steps; i += 1) {
     const a = aStart + (i / steps) * (aEnd - aStart);
     if (i === 0) arc.moveTo(Math.cos(a) * rOut, Math.sin(a) * rOut);
@@ -993,7 +1096,7 @@ export function buildUprightKitGeometry(sideZ: -1 | 1, wheelLocalHardpoints: { l
   drum.scale(1, 1, Math.max(0.04, drumIn - drumOut));
   drum.translate(0, 0, -zSign * ((drumIn + drumOut) / 2));
   parts.push({ geometry: drum, color: 0x171c24 });
-  const back = new CylinderGeometry(R * REF_WHEEL.rimRatio * 0.79, R * REF_WHEEL.rimRatio * 0.79, 0.01, 28);
+  const back = new CylinderGeometry(R * REF_WHEEL.rimRatio * 0.79, R * REF_WHEEL.rimRatio * 0.79, 0.01, hi ? 56 : 28);
   back.rotateX(Math.PI / 2);
   back.translate(0, 0, -zSign * drumIn);
   parts.push({ geometry: back, color: 0x171c24 });
@@ -1013,24 +1116,31 @@ export function buildUnitCylinder(radialSegs = 10): BufferGeometry {
 }
 
 /** Unit joint sphere radius 1. */
-export function buildUnitSphere(): BufferGeometry {
-  return new SphereGeometry(1, 12, 8);
+export function buildUnitSphere(tier: GeometryTier = 'standard'): BufferGeometry {
+  return tier === 'highPoly' ? new SphereGeometry(1, 32, 24) : new SphereGeometry(1, 12, 8);
 }
 
 /** Skin bushing kit (washer + sleeve + collar) built for the rear (larger) bore; axis = +Z, origin at the skin hit. */
-export function buildBushingKitGeometry(): BufferGeometry {
+export function buildBushingKitGeometry(tier: GeometryTier = 'standard'): BufferGeometry {
+  const hi = tier === 'highPoly';
   const parts: PartSpec[] = [];
-  const washer = new RingGeometry(0.022, 0.038, 24);
+  const washer = new RingGeometry(0.022, 0.038, hi ? 64 : 24);
   washer.translate(0, 0, 0.001);
   parts.push({ geometry: washer, color: 0x9ca7b3 });
-  const sleeve = new CylinderGeometry(0.0275, 0.0275, 0.024, 20, 1, true);
+  const sleeve = new CylinderGeometry(0.0275, 0.0275, 0.024, hi ? 56 : 20, 1, true);
   sleeve.rotateX(Math.PI / 2);
   sleeve.translate(0, 0, -0.016);
   parts.push({ geometry: sleeve, color: 0x343b44 });
-  const collar = new CylinderGeometry(0.0272, 0.0272, 0.005, 20);
+  const collar = new CylinderGeometry(0.0272, 0.0272, 0.005, hi ? 56 : 20);
   collar.rotateX(Math.PI / 2);
   collar.translate(0, 0, -0.028);
   parts.push({ geometry: collar, color: 0x9ca7b3 });
+  if (hi) {
+    // Machined chamfer ring around the outer bushing lip
+    const bevelRing = new TorusGeometry(0.0372, 0.0014, 12, 56);
+    bevelRing.translate(0, 0, 0.0012);
+    parts.push({ geometry: bevelRing, color: 0xc2ccd8 });
+  }
   return mergeParts(parts, ['color'], true);
 }
 

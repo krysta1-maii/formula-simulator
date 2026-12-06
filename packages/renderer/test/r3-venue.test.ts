@@ -10,17 +10,9 @@ import {
 import type { SpecV3, ViewV3 } from '@fs01/protocol';
 import * as THREE from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
-import {
-  PROVING_GROUND_FOG_COLOR_HEX,
-  PROVING_GROUND_FOG_DENSITY,
-  TRANSPARENT_MRT_NORMAL_NODE,
-} from '../src/postprocessing';
+import { TRANSPARENT_MRT_NORMAL_NODE } from '../src/postprocessing';
 import { DEFAULT_RIG_CONFIG, createRendererEngine } from '../src/engine';
-import {
-  VENUE_PG_ENV_MAP_INTENSITY,
-  VENUE_RIG_ENV_MAP_INTENSITY,
-  createVenue,
-} from '../src/venue';
+import { VENUE_RIG_ENV_MAP_INTENSITY, createVenue } from '../src/venue';
 import type { LifecycleTrackerLike, LoadedR2Assets } from '../src/types';
 
 const OFF = CORE_FRAME_OFFSETS as unknown as Record<string, number> as Record<string, number> & Record<string, any>;
@@ -152,33 +144,28 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     venue.dispose();
   });
 
-  it('enables receiveShadow, calibrates low envMapIntensity (0.025..0.04), and isolates transparent MRT normals (R3-F15, R3-F16)', () => {
+  it('enables receiveShadow, calibrates low envMapIntensity (0.025..0.04), removes provingGround meshes, and isolates transparent MRT normals (R3-F15, R3-F16)', () => {
     const tex = new THREE.Texture();
     const venue = createVenue({
-      textures: { asphalt: tex, provingGround: tex, floor: tex, floorGlow: tex, baseGauge: tex },
+      textures: { asphalt: tex, floor: tex, floorGlow: tex, baseGauge: tex },
       initialVenue: 'provingGround',
     });
 
     const litMesh = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
-    const pgTile = venue.root.getObjectByName('venue-pg-tile') as THREE.Mesh;
     expect(litMesh.receiveShadow).toBe(true);
     expect(litMesh.castShadow).toBe(false);
-    expect(pgTile.receiveShadow).toBe(true);
-    expect(pgTile.castShadow).toBe(false);
+    // v0.9.0 M2: provingGround tile and decals permanently removed
+    expect(venue.root.getObjectByName('venue-pg-tile')).toBeUndefined();
+    expect(venue.root.getObjectByName('venue-decals-pg')).toBeUndefined();
 
     const litMat = litMesh.material as any;
-    const pgMat = pgTile.material as any;
     expect(litMat.envMapIntensity).toBeCloseTo(VENUE_RIG_ENV_MAP_INTENSITY, 5);
-    expect(pgMat.envMapIntensity).toBeCloseTo(VENUE_PG_ENV_MAP_INTENSITY, 5);
     expect(litMat.envMapIntensity).toBeGreaterThanOrEqual(0.025);
     expect(litMat.envMapIntensity).toBeLessThanOrEqual(0.04);
-    expect(pgMat.envMapIntensity).toBeGreaterThanOrEqual(0.025);
-    expect(pgMat.envMapIntensity).toBeLessThanOrEqual(0.04);
 
     // All transparent venue decals and overlays must isolate MRT normal writes
     const transparentNames = [
       'venue-decals-rig',
-      'venue-decals-pg',
       'venue-loads',
       'venue-tireForces',
       'venue-cg',
@@ -196,38 +183,21 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     tex.dispose();
   });
 
-  it('removes duplicate contact shadow blob and adds crisp visual kerb strips to provingGround decals (R3-F15, R3-F18, R3-F30)', () => {
+  it('removes duplicate contact shadow blob and provingGround group (R3-F15, v0.9.0 M2)', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const venueSrc = readFileSync(resolve(here, '../src/venue.ts'), 'utf8');
     expect(venueSrc).not.toContain('TEX_SHADOW');
     expect(venueSrc).not.toContain('uBlobOpacity');
 
     const venue = createVenue({ textures: {}, initialVenue: 'provingGround' });
-    const pgDecals = venue.root.getObjectByName('venue-decals-pg') as THREE.Mesh;
-    expect(pgDecals.userData.hasKerbStrips).toBe(true);
-
-    // Inspect merged geometry to confirm kerb strip vertices (aDecal.z === 1) exist along both z = +-1.35 m
-    const pos = pgDecals.geometry.getAttribute('position');
-    const dec = pgDecals.geometry.getAttribute('aDecal');
-    let leftKerbVerts = 0;
-    let rightKerbVerts = 0;
-    for (let i = 0; i < pos.count; i += 1) {
-      if (Math.abs(dec.getZ(i) - 1) < 1e-4) {
-        const z = pos.getZ(i);
-        if (z < -1.0) leftKerbVerts += 1;
-        if (z > 1.0) rightKerbVerts += 1;
-      }
-    }
-    expect(leftKerbVerts).toBeGreaterThanOrEqual(4);
-    expect(rightKerbVerts).toBeGreaterThanOrEqual(4);
-
-    // Proving-ground decals are 100% procedural (zero texture samples in colorNode)
-    expect(JSON.stringify((pgDecals.material as any).colorNode)).not.toContain('TextureNode');
-
+    expect(venue.root.getObjectByName('venue-pg')).toBeUndefined();
+    expect(venue.root.getObjectByName('venue-pg-tile')).toBeUndefined();
+    expect(venue.root.getObjectByName('venue-decals-pg')).toBeUndefined();
+    expect(venue.root.getObjectByName('venue-rig')?.visible).toBe(true);
     venue.dispose();
   });
 
-  it('toggles overlays via mesh visibility and swaps venues', () => {
+  it('toggles overlays via mesh visibility and maps applyVenue compatibility shim to single rig', () => {
     const venue = createVenue({ textures: {}, initialVenue: 'rig' });
     venue.applyView(view());
     const all = venue.getVisibleDrawCalls();
@@ -238,9 +208,8 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(venue.getVisibleDrawCalls()).toBe(2);
     venue.applyVenue('provingGround');
     expect(venue.getVisibleDrawCalls()).toBe(2);
-    expect(venue.root.getObjectByName('venue-pg-tile').visible).toBe(true);
-    expect(venue.root.getObjectByName('venue-lit').visible).toBe(true); // own flag; parent group hides it
-    expect(venue.root.getObjectByName('venue-rig').visible).toBe(false);
+    expect(venue.root.getObjectByName('venue-rig').visible).toBe(true);
+    expect(venue.root.getObjectByName('venue-lit').visible).toBe(true);
     venue.dispose();
   });
 
@@ -262,14 +231,12 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     venue.dispose();
   });
 
-  it('snaps the proving-ground tile to the 20 m cell and drives instances from the frame', () => {
+  it('drives load and tire force overlay instances from the frame on the single rig', () => {
     const venue = createVenue({ textures: {}, initialVenue: 'provingGround' });
     venue.applyView(view());
-    const { core, ext } = makeFrames({ bodyX: 47, bodyZ: -21 });
+    const { core, ext } = makeFrames({ bodyX: 0, bodyZ: 0 });
     venue.applyFrame(core, ext, SPEC);
-    const tile = venue.root.getObjectByName('venue-pg-tile');
-    expect(tile.position.x).toBe(40);
-    expect(tile.position.z).toBe(-40);
+    expect(venue.root.getObjectByName('venue-pg-tile')).toBeUndefined();
     const loads = venue.root.getObjectByName('venue-loads') as THREE.InstancedMesh;
     const m = loads.instanceMatrix.array as Float32Array;
     expect(m[5]).toBeGreaterThan(0.02);
@@ -280,7 +247,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     venue.dispose();
   });
 
-  it('drives shaker pad uniform positions/visibility strictly on rig when |road_u| > 0.01 mm (R3-F29)', () => {
+  it('drives shaker pad uniform positions/visibility on the single rig when |road_u| > 0.01 mm (R3-F29)', () => {
     const venue = createVenue({ textures: {}, initialVenue: 'rig' });
     const lit = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
     const pads = lit.userData.shakerPadUniforms as Array<{ value: THREE.Vector4 }>;
@@ -310,12 +277,13 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(pads[3]!.value.w).toBe(1);
     expect(pads[3]!.value.y).toBeCloseTo(0.008 + 0.012, 5);
 
-    // Switching to provingGround hides all 4 shaker pads even with non-zero road_u
+    // Compatibility shim: applyVenue('provingGround') still maps to the single rig with active shaker pads
     venue.applyVenue('provingGround');
     venue.applyFrame(active.core, active.ext, SPEC);
-    for (let i = 0; i < 4; i += 1) {
-      expect(pads[i]!.value.w).toBe(0);
-    }
+    expect(pads[0]!.value.w).toBe(1);
+    expect(pads[1]!.value.w).toBe(1);
+    expect(pads[2]!.value.w).toBe(0);
+    expect(pads[3]!.value.w).toBe(1);
 
     venue.dispose();
   });
@@ -451,16 +419,8 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     venue.dispose();
   });
 
-  it('bakes the §12.1 UV flip v\' = 1 - v (with repeat) into ground geometry', () => {
+  it('bakes the §12.1 UV flip v\' = 1 - v (with repeat) into rig deck geometry', () => {
     const venue = createVenue({ textures: {} });
-    const tile = venue.root.getObjectByName('venue-pg-tile') as THREE.Mesh;
-    const uv = tile.geometry.getAttribute('uv');
-    const ref = new THREE.PlaneGeometry(240, 240).getAttribute('uv');
-    expect(uv.count).toBe(ref.count);
-    for (let i = 0; i < uv.count; i += 1) {
-      expect(uv.getX(i)).toBeCloseTo(ref.getX(i) * 12, 6);
-      expect(uv.getY(i)).toBeCloseTo((1 - ref.getY(i)) * 12, 6);
-    }
     const lit = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
     const luv = lit.geometry.getAttribute('uv');
     let maxU = 0;
@@ -496,7 +456,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
         orig();
       };
     }
-    expect(geos.length).toBe(8);
+    expect(geos.length).toBe(6);
     venue.dispose();
     expect(gd).toBe(geos.length);
     expect(md).toBe(mats.length);
@@ -513,7 +473,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     ).not.toThrow();
   });
 
-  it('wires scene.backgroundNode, toggles FogExp2 only in provingGround, and keeps scene.environment === null (R3-F14, R3-F15)', async () => {
+  it('wires scene.backgroundNode, keeps FogExp2 permanently removed, and keeps scene.environment === null (R3-F14, v0.9.0 M2)', async () => {
     const fakeEnvTex = new THREE.DataTexture(
       new Uint16Array(4),
       1,
@@ -591,17 +551,14 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(engine.scene.backgroundNode).toBeTruthy();
     expect(engine.scene.fog).toBeNull();
 
-    // Switch to provingGround: FogExp2 mounted with horizon-matched color & density
+    // Compatibility shim: applyConfig with provingGround keeps fog strictly null (distant fog removed in M2)
     engine.applyConfig({
       ...DEFAULT_RIG_CONFIG,
       condition: { ...DEFAULT_RIG_CONFIG.condition, venue: 'provingGround' },
     });
-    expect(engine.scene.fog).toBeTruthy();
-    expect((engine.scene.fog as THREE.FogExp2).isFogExp2).toBe(true);
-    expect((engine.scene.fog as THREE.FogExp2).color.getHex()).toBe(PROVING_GROUND_FOG_COLOR_HEX);
-    expect((engine.scene.fog as THREE.FogExp2).density).toBeCloseTo(PROVING_GROUND_FOG_DENSITY, 6);
+    expect(engine.scene.fog).toBeNull();
 
-    // Switch back to rig: fog cleared
+    // Switch back to rig: fog remains null
     engine.applyConfig({
       ...DEFAULT_RIG_CONFIG,
       condition: { ...DEFAULT_RIG_CONFIG.condition, venue: 'rig' },

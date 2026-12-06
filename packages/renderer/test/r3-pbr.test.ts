@@ -606,11 +606,11 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(BOTTOM_WARM_LINEAR[2]).toBeCloseTo(srgbToLinearChannel(0.02 * 0.055), 7);
     expect(BOTTOM_WARM_LINEAR[0]).toBeLessThan(0.002);
 
-    // Native scene.backgroundNode toggles cleanly between rig studio & provingGround horizon sky
+    // Native scene.backgroundNode keeps single studio rig backdrop (provingGround shim maps to rig)
     const backdrop = createSceneBackgroundNode('rig');
     expect(backdrop.venueMixUniform.value).toBe(0);
     backdrop.setVenue('provingGround');
-    expect(backdrop.venueMixUniform.value).toBe(1);
+    expect(backdrop.venueMixUniform.value).toBe(0);
     backdrop.setVenue('rig');
     expect(backdrop.venueMixUniform.value).toBe(0);
     backdrop.dispose();

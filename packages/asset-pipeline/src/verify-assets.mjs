@@ -33,6 +33,10 @@ const DEGENERATE_TRIANGLE_AREA2_EPS = 1e-12;
 const LINEAR_TEXTURE_NAMES = new Set(['carbonNormal', 'carbonPbr', 'carbonBump', 'rubberBump']);
 const REQUIRED_UASTC_TEXTURES = new Set([
   'baseGauge',
+  'brakeRotor',
+  'carbon',
+  'radiatorCore',
+  'rubber',
   'torsionStripe',
   'vernierDial',
   'decalAtlas',
@@ -728,15 +732,15 @@ async function verifyEnvironment(path, record) {
   const browserDecoded = new Uint8Array(await new Response(browserStream).arrayBuffer());
   assert.deepEqual(browserDecoded, new Uint8Array(nodeDecoded), 'browser and Node environment decode differ');
   assert.equal(record.uncompressedBytes, nodeDecoded.byteLength);
-  assert.equal(record.mipLevels, 11);
+  assert.equal(record.mipLevels, 12);
   assert.equal(record.gpuFormat, 'RGBA16F');
   assert.equal(record.generateMipmaps, false);
 
   const { header, data, dataStart } = readEnvironment(compressed);
   assert.equal(header.format, record.format);
   assert.deepEqual(header.textureDimensions, record.textureDimensions);
-  assert.deepEqual(header.textureDimensions, { width: 768, height: 1024 });
-  assert.equal(header.mipLevels, 11);
+  assert.deepEqual(header.textureDimensions, { width: 1536, height: 2048 });
+  assert.equal(header.mipLevels, 12);
   assert.equal(header.layout, 'three-r149-cubeuv-full-texture-bottom-up');
   assert.equal(header.cubeUV.byteLength, record.cubeUvBytes);
   assert.equal(header.sphericalHarmonics.byteLength, record.sphericalHarmonicsBytes);
@@ -745,7 +749,7 @@ async function verifyEnvironment(path, record) {
   assert.equal(header.wireProtocol?.dataAlignment, 4, 'environment wireProtocol.dataAlignment must be 4');
   assert.equal(header.webgpuConsumer?.isPMREMTexture, true, 'environment webgpuConsumer must set isPMREMTexture=true');
   assert.equal(header.webgpuConsumer?.forbidPMREMNode, true, 'environment webgpuConsumer must set forbidPMREMNode=true');
-  assert.equal(record.cubeUvBytes, 768 * 1024 * 4 * 2);
+  assert.equal(record.cubeUvBytes, 1536 * 2048 * 4 * 2);
   assert.equal(record.sphericalHarmonicsBytes, 108);
   assert.equal(data.byteLength, record.cubeUvBytes + record.sphericalHarmonicsBytes);
   assert.equal(nodeDecoded.byteLength, dataStart + data.byteLength);
@@ -858,11 +862,12 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
   assert.equal(manifest.sourceHash, computeSourceHash(), 'assets are stale relative to current pipeline sources');
   assertToolVersions(manifest.toolVersions, 'manifest');
 
-  assert.equal(manifest.sourceCoverage?.sceneSourceCount, 14);
+  assert.equal(manifest.sourceCoverage?.sceneSourceCount, 13);
   assert.equal(manifest.sourceCoverage?.carSourceCount, 11);
-  assert.equal(manifest.sourceCoverage?.originalCount, 25);
-  assert.equal(manifest.sourceCoverage?.sceneSources?.length, 14);
+  assert.equal(manifest.sourceCoverage?.originalCount, 24);
+  assert.equal(manifest.sourceCoverage?.sceneSources?.length, 13);
   assert.equal(manifest.sourceCoverage?.carSources?.length, 11);
+  assert.equal(manifest.sourceCoverage?.sceneSources?.includes('createProvingGroundTexture'), false, 'provingGround texture must be removed in v0.9.0 M2');
   // v0.9.0 M0.1: lift hardcoded 20-texture / 21-artifact lock; keep manifest-to-disk count parity below.
   assert.ok(
     Number.isInteger(manifest.sourceCoverage?.outputTextureCount) && manifest.sourceCoverage.outputTextureCount > 0,
@@ -895,10 +900,10 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
   }
 
   assertParameterMatrix(manifest.parameterMatrix);
-  assert.equal(manifest.environment?.cubeSize, 256);
+  assert.equal(manifest.environment?.cubeSize, 512);
   assert.equal(manifest.environment?.sigma, 0.032);
-  assert.deepEqual(manifest.environment?.sizeLods, [256, 128, 64, 32, 16, 16, 16, 16, 16, 16, 16]);
-  assert.deepEqual(manifest.environment?.sigmas, [0, 0.0078125, 0.015625, 0.03125, 0.0625, 0.125, 0.215, 0.35, 0.446, 0.526, 0.582]);
+  assert.deepEqual(manifest.environment?.sizeLods, [512, 256, 128, 64, 32, 16, 16, 16, 16, 16, 16, 16]);
+  assert.deepEqual(manifest.environment?.sigmas, [0, 0.00390625, 0.0078125, 0.015625, 0.03125, 0.0625, 0.125, 0.215, 0.35, 0.446, 0.526, 0.582]);
 
   const files = listFilesRecursive(outputDir);
   for (const file of files) {
@@ -924,6 +929,7 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
   }
 
   const textureRecords = manifest.artifacts.filter((record) => record.kind === 'texture');
+  assert.equal(textureRecords.some((record) => record.name === 'provingGround'), false, 'provingGround.ktx2 must be removed in v0.9.0 M2');
   assert.equal(textureRecords.length, manifest.sourceCoverage.outputTextureCount);
   const textureFiles = files.map((file) => toPosix(relative(outputDir, file))).filter((url) => url.startsWith('textures/')).sort();
   assert.deepEqual(textureFiles, textureRecords.map((record) => record.url).sort(), 'texture records and actual KTX2 files differ');

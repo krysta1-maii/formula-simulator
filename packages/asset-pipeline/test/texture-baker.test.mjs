@@ -17,6 +17,7 @@ import {
 import {
   SCENE_SOURCES,
   CAR_SOURCES,
+  CARBON_TEXTURE_SIZE,
   ATLAS_WIDTH,
   ATLAS_HEIGHT,
   ATLAS_GUTTER_PX,
@@ -53,7 +54,6 @@ const expectedMips = (width, height) => Math.floor(Math.log2(Math.max(width, hei
 
 const TILING_TEXTURES = new Set([
   'asphalt',
-  'provingGround',
   'carbon',
   'carbonBump',
   'rubber',
@@ -181,14 +181,15 @@ test('DejaVu font LICENSE.txt includes complete Bitstream Vera and Arev Fonts co
   assert.match(license, /Copyright \(c\) 2006 by Tavmjong Bah\./);
 });
 
-test('25 source items, repeat/wrapS/wrapT, merged 8-region POT atlas with transparent gutters, and unified carbon PBR', async () => {
+test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged 8-region POT atlas with transparent gutters, and unified 512px carbon PBR', async () => {
   const sceneJs = await readFile(new URL('../src/legacy-geometry/10-scene.js', import.meta.url), 'utf8');
   const createFunctions = sceneJs.match(/^function create[A-Za-z0-9_]*Texture\(/gm) ?? [];
-  assert.equal(createFunctions.length, 13, 'padPlate is not a create*Texture function');
-  assert.equal(SCENE_SOURCES.length, 14);
+  assert.equal(createFunctions.length, 13, 'legacy 10-scene.js retains 13 create*Texture functions (provingGround excluded from active pipeline)');
+  assert.equal(SCENE_SOURCES.length, 13);
+  assert.equal(SCENE_SOURCES.includes('createProvingGroundTexture'), false);
   assert.equal(CAR_SOURCES.length, 11);
   assert.ok(SCENE_SOURCES.includes('createMaterials#padPlate'));
-  assert.equal(SCENE_SOURCES.length + CAR_SOURCES.length, 25);
+  assert.equal(SCENE_SOURCES.length + CAR_SOURCES.length, 24);
 
   const first = rasterizeOriginalSources();
   const second = rasterizeOriginalSources();
@@ -199,7 +200,13 @@ test('25 source items, repeat/wrapS/wrapT, merged 8-region POT atlas with transp
       assert.equal(sha(raster.data), sha(second[group][name].data), name + ' pixel SHA');
     }
   }
-  assert.equal(Object.keys(first.scene).length, 14);
+  assert.equal(Object.keys(first.scene).length, 13);
+  assert.equal(first.scene.provingGround, undefined);
+  assert.equal(first.scene.carbon.width, 512);
+  assert.equal(first.scene.carbonBump.width, 512);
+  assert.equal(first.scene.brakeRotor.width, 1024);
+  assert.equal(first.car.vernierDial.width, 1024);
+  assert.equal(first.car.torsionStripe.width, 1024);
   assert.equal(Object.keys(first.car).length, 4);
   assert.equal(Object.keys(first.decals).length, 8, '7 unique car decal functions plus padPlate (merged sidepod-26)');
   assert.ok(first.decals['sidepod-26']);
@@ -310,18 +317,19 @@ test('25 source items, repeat/wrapS/wrapT, merged 8-region POT atlas with transp
   assert.equal(pbrA.carbonPbr.valueSpace, 'absolute');
   assert.deepEqual(pbrA.carbonPbr.channels, { r: 'anisotropy', g: 'roughness', b: 'metallic', a: 'unused' });
 
-  // Single-frequency 64 px (4 x cell=16) periodicity check matching carbon/carbonBump.
-  const size = 256;
+  // Single-frequency 128 px (4 x cell=32) periodicity check matching 512x512 carbon/carbonBump.
+  const size = CARBON_TEXTURE_SIZE;
+  const period = size / 4;
   for (let y = 0; y < size; y += 1) {
     for (let x = 0; x < size; x += 1) {
       const i0 = (y * size + x) * 4;
-      const ix = (y * size + ((x + 64) % size)) * 4;
-      const iy = (((y + 64) % size) * size + x) * 4;
+      const ix = (y * size + ((x + period) % size)) * 4;
+      const iy = (((y + period) % size) * size + x) * 4;
       for (let c = 0; c < 4; c += 1) {
-        assert.equal(pbrA.carbonNormal.data[i0 + c], pbrA.carbonNormal.data[ix + c], 'carbonNormal 64px X periodic');
-        assert.equal(pbrA.carbonNormal.data[i0 + c], pbrA.carbonNormal.data[iy + c], 'carbonNormal 64px Y periodic');
-        assert.equal(pbrA.carbonPbr.data[i0 + c], pbrA.carbonPbr.data[ix + c], 'carbonPbr 64px X periodic');
-        assert.equal(pbrA.carbonPbr.data[i0 + c], pbrA.carbonPbr.data[iy + c], 'carbonPbr 64px Y periodic');
+        assert.equal(pbrA.carbonNormal.data[i0 + c], pbrA.carbonNormal.data[ix + c], 'carbonNormal X periodic');
+        assert.equal(pbrA.carbonNormal.data[i0 + c], pbrA.carbonNormal.data[iy + c], 'carbonNormal Y periodic');
+        assert.equal(pbrA.carbonPbr.data[i0 + c], pbrA.carbonPbr.data[ix + c], 'carbonPbr X periodic');
+        assert.equal(pbrA.carbonPbr.data[i0 + c], pbrA.carbonPbr.data[iy + c], 'carbonPbr Y periodic');
       }
     }
   }
@@ -450,12 +458,12 @@ test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire
   assert.equal(a.format, 'fs01-studio-env.v1');
   assert.equal(a.compression, 'gzip');
   assert.equal(a.gpuFormat, 'RGBA16F');
-  assert.equal(a.mipLevels, 11);
+  assert.equal(a.mipLevels, 12);
   assert.equal(a.generateMipmaps, false);
-  assert.deepEqual(a.textureDimensions, { width: 768, height: 1024 });
+  assert.deepEqual(a.textureDimensions, { width: 1536, height: 2048 });
   assert.deepEqual(a.sizeLods, [...CUBE_UV_SIZE_LODS]);
   assert.deepEqual(a.sigmas, [...CUBE_UV_SIGMAS]);
-  assert.equal(a.algorithm.cubeSize, 256);
+  assert.equal(a.algorithm.cubeSize, 512);
   assert.equal(a.algorithm.sigma, 0.032);
   assert.equal(a.algorithm.near, 0.1);
   assert.equal(a.algorithm.far, 100);
@@ -485,8 +493,8 @@ test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire
   }
 
   assert.equal(parsed.raw.length, a.uncompressedBytes);
-  assert.equal(parsed.header.cubeUV.levels.length, 11);
-  assert.equal(parsed.header.cubeUV.byteLength, 768 * 1024 * 8);
+  assert.equal(parsed.header.cubeUV.levels.length, 12);
+  assert.equal(parsed.header.cubeUV.byteLength, 1536 * 2048 * 8);
   assert.equal(parsed.data.length, a.cubeUvBytes + a.sphericalHarmonicsBytes);
   const view = new DataView(parsed.data.buffer, parsed.data.byteOffset, parsed.data.byteLength);
   const unique = new Set();
@@ -504,14 +512,16 @@ test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire
   assert.ok(maximum > 1, 'environment retains HDR values above one');
 
   // Verify +Y (face 1, ceiling softboxes) is much brighter than -Y (face 4, floor bounce) at LOD 0.
+  const cubeSize = 512;
+  const envW = 1536;
   function faceMeanLuminance(face) {
     const col = face % 3;
     const row = Math.floor(face / 3);
     let sum = 0;
-    const n = 256 * 256;
-    for (let y = 0; y < 256; y += 1) {
-      for (let x = 0; x < 256; x += 1) {
-        const off = ((row * 256 + y) * 768 + col * 256 + x) * 8;
+    const n = cubeSize * cubeSize;
+    for (let y = 0; y < cubeSize; y += 1) {
+      for (let x = 0; x < cubeSize; x += 1) {
+        const off = ((row * cubeSize + y) * envW + col * cubeSize + x) * 8;
         const r = halfToNumber(view.getUint16(off, true));
         const g = halfToNumber(view.getUint16(off + 2, true));
         const b = halfToNumber(view.getUint16(off + 4, true));
@@ -527,8 +537,9 @@ test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire
   assert.ok(posYMean > negYMean * 5, '+Y radiance must exceed -Y radiance by >5x');
 
   // Verify direct zenith (+Y) texel center hits the overhead lightbox (> 3.0 HDR) vs nadir (-Y) (< 0.2).
-  const zenithOff = (128 * 768 + (256 + 128)) * 8;
-  const nadirOff = ((256 + 128) * 768 + (256 + 128)) * 8;
+  const halfCube = cubeSize / 2;
+  const zenithOff = (halfCube * envW + (cubeSize + halfCube)) * 8;
+  const nadirOff = ((cubeSize + halfCube) * envW + (cubeSize + halfCube)) * 8;
   const zenithR = halfToNumber(view.getUint16(zenithOff, true));
   const nadirR = halfToNumber(view.getUint16(nadirOff, true));
   assert.ok(zenithR > 3.0, 'world +Y zenith must sample overhead ceiling lightbox HDR (got ' + zenithR + ')');
@@ -538,7 +549,7 @@ test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire
     let nonzero = 0;
     for (let y = 0; y < level.height; y += Math.max(1, Math.floor(level.height / 8))) {
       for (let x = 0; x < level.width; x += Math.max(1, Math.floor(level.width / 8))) {
-        const offset = ((level.y + y) * 768 + level.x + x) * 8;
+        const offset = ((level.y + y) * envW + level.x + x) * 8;
         const value = halfToNumber(view.getUint16(offset, true));
         if (value > 0) nonzero += 1;
       }
@@ -563,16 +574,17 @@ test('two complete independent builds satisfy all texture gates, KTX2 pixel deco
   const a = await bakeTextures({ outputDir: path.join(temporary, 'a') });
   const b = await bakeTextures({ outputDir: path.join(temporary, 'b') });
   assert.deepEqual(a, b, 'all metadata and hashes are reproducible');
-  assert.equal(a.textures.length, 20);
-  assert.equal(a.sourceCoverage.sceneSourceCount, 14);
+  assert.equal(a.textures.length, 19);
+  assert.equal(a.textures.some((t) => t.name === 'provingGround'), false);
+  assert.equal(a.sourceCoverage.sceneSourceCount, 13);
   assert.equal(a.sourceCoverage.carSourceCount, 11);
-  assert.equal(a.sourceCoverage.originalCount, 25);
-  assert.equal(a.sourceCoverage.sceneSources.length, 14);
+  assert.equal(a.sourceCoverage.originalCount, 24);
+  assert.equal(a.sourceCoverage.sceneSources.length, 13);
   assert.equal(a.sourceCoverage.carSources.length, 11);
   assert.equal(a.sourceCoverage.atlas.regions.length, 8);
   assert.deepEqual(a.sourceCoverage.addedSources, ['carbonNormal', 'carbonPbr']);
 
-  const requiredUastc = ['carbonNormal', 'carbonPbr', 'baseGauge', 'vernierDial', 'torsionStripe', 'decalAtlas'];
+  const requiredUastc = ['carbon', 'brakeRotor', 'carbonNormal', 'carbonPbr', 'baseGauge', 'vernierDial', 'torsionStripe', 'decalAtlas'];
   for (const texture of a.textures) {
     const { width, height } = texture.textureDimensions;
     assert.ok(pot(width) && pot(height), texture.name + ' POT');
@@ -654,9 +666,10 @@ test('two complete independent builds satisfy all texture gates, KTX2 pixel deco
   // Decode baked carbonPbr.ktx2 and verify metallic B channel stays ~0.08 after UASTC compression.
   const pbrTex = a.textures.find((texture) => texture.name === 'carbonPbr');
   const pbrDecoded = await decodeKtx2Rgba(await readFile(path.join(temporary, 'a', pbrTex.url)), 0);
+  const pbrPixels = CARBON_TEXTURE_SIZE * CARBON_TEXTURE_SIZE;
   let pbrMetalSum = 0;
-  for (let i = 0; i < 256 * 256; i += 1) pbrMetalSum += pbrDecoded.rgba[i * 4 + 2] / 255;
-  const pbrMeanMetal = pbrMetalSum / (256 * 256);
+  for (let i = 0; i < pbrPixels; i += 1) pbrMetalSum += pbrDecoded.rgba[i * 4 + 2] / 255;
+  const pbrMeanMetal = pbrMetalSum / pbrPixels;
   assert.ok(pbrMeanMetal >= 0.06 && pbrMeanMetal <= 0.10, 'decoded carbonPbr.ktx2 metallic mean ~0.08 (got ' + pbrMeanMetal + ')');
 
   assert.ok(!a.textures.some((texture) => ['padPlate', 'fin-number-26', 'marshal-badges-26'].includes(texture.name)));

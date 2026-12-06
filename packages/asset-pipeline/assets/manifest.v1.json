@@ -33,7 +33,7 @@
       ],
       "sRGB": null,
       "sha256": "5b010b10cb81edbf506f5cf72b25d88aa0c4a5b163e22619c8cf291c30430b75",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "textureDimensions": null,
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -89,7 +89,7 @@
       },
       "sha256": "9656718f7f643acd79ded8e44a30eaed61de3c84fdd018580251344c6aac2318",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createAsphaltTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 1,
       "targets": [
         "baseColor"
@@ -117,46 +117,47 @@
     },
     {
       "alpha": false,
-      "bytes": 9493,
-      "codec": "ETC1S",
-      "desktopGpuBytes": 174776,
+      "bytes": 5758,
+      "codec": "UASTC",
+      "desktopGpuBytes": 349552,
       "encoder": {
-        "etc1sCompressionLevel": 2,
-        "etc1sQualityLevel": 160,
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
         "generateMipmap": true,
         "normalMap": false,
         "perceptual": true,
         "singleThreaded": true,
-        "uastcQualityLevel": null,
-        "uastcRdoQualityLevel": null
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
       },
       "flipY": false,
       "gpuFormat": {
-        "desktop": "BC1",
-        "mobile": "ETC2_RGB"
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
       },
       "isNormalMap": false,
       "kind": "texture",
       "mipLevels": 10,
-      "mobileGpuBytes": 174776,
-      "name": "provingGround",
+      "mobileGpuBytes": 349552,
+      "name": "carbon",
       "primitiveRole": null,
       "rgba8Bytes": 1398100,
       "sRGB": true,
       "sampler": {
         "repeat": [
-          12,
-          12
+          18,
+          18
         ],
         "wrapS": "repeat",
         "wrapT": "repeat"
       },
-      "sha256": "b5d2faa68f905dcbe6819e633b359c6c3251cc67ca3cca184d7b2e59299ad2d1",
-      "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createProvingGroundTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
-      "supercompressionScheme": 1,
+      "sha256": "fc1cc0e93c9085e07c1b9e031238ef67b7870020baa60e6cfe886a389ee8020c",
+      "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createCarbonTexture",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
+      "supercompressionScheme": 2,
       "targets": [
-        "baseColor"
+        "baseColor",
+        "precisionScale"
       ],
       "texelOrigin": "top-left",
       "textureDimensions": {
@@ -176,78 +177,14 @@
         "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
       },
       "triangleCount": 0,
-      "url": "textures/provingGround.ktx2",
-      "vertexCount": 0
-    },
-    {
-      "alpha": false,
-      "bytes": 7143,
-      "codec": "ETC1S",
-      "desktopGpuBytes": 43704,
-      "encoder": {
-        "etc1sCompressionLevel": 2,
-        "etc1sQualityLevel": 160,
-        "generateMipmap": true,
-        "normalMap": false,
-        "perceptual": true,
-        "singleThreaded": true,
-        "uastcQualityLevel": null,
-        "uastcRdoQualityLevel": null
-      },
-      "flipY": false,
-      "gpuFormat": {
-        "desktop": "BC1",
-        "mobile": "ETC2_RGB"
-      },
-      "isNormalMap": false,
-      "kind": "texture",
-      "mipLevels": 9,
-      "mobileGpuBytes": 43704,
-      "name": "carbon",
-      "primitiveRole": null,
-      "rgba8Bytes": 349524,
-      "sRGB": true,
-      "sampler": {
-        "repeat": [
-          18,
-          18
-        ],
-        "wrapS": "repeat",
-        "wrapT": "repeat"
-      },
-      "sha256": "65d8a704eb3b11b34ea50d82e2e70a9fd4766b8ca1ea585201523cc9d2b6bd25",
-      "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createCarbonTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
-      "supercompressionScheme": 1,
-      "targets": [
-        "baseColor"
-      ],
-      "texelOrigin": "top-left",
-      "textureDimensions": {
-        "height": 256,
-        "width": 256
-      },
-      "toolVersions": {
-        "@gltf-transform/core": "4.5.1",
-        "@gltf-transform/extensions": "4.5.1",
-        "@gltf-transform/functions": "4.5.1",
-        "@napi-rs/canvas": "1.2.1",
-        "ktx-parse": "1.1.0",
-        "ktx2-encoder": "0.6.0",
-        "meshoptimizer": "1.1.0",
-        "mikktspace": "1.1.1",
-        "three": "0.180.0",
-        "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
-      },
-      "triangleCount": 0,
       "url": "textures/carbon.ktx2",
       "vertexCount": 0
     },
     {
       "alpha": false,
-      "bytes": 1928,
+      "bytes": 5790,
       "codec": "UASTC",
-      "desktopGpuBytes": 87408,
+      "desktopGpuBytes": 349552,
       "encoder": {
         "etc1sCompressionLevel": null,
         "etc1sQualityLevel": null,
@@ -265,11 +202,11 @@
       },
       "isNormalMap": false,
       "kind": "texture",
-      "mipLevels": 9,
-      "mobileGpuBytes": 87408,
+      "mipLevels": 10,
+      "mobileGpuBytes": 349552,
       "name": "carbonBump",
       "primitiveRole": null,
-      "rgba8Bytes": 349524,
+      "rgba8Bytes": 1398100,
       "sRGB": false,
       "sampler": {
         "repeat": [
@@ -279,17 +216,17 @@
         "wrapS": "repeat",
         "wrapT": "repeat"
       },
-      "sha256": "0e0e928c986502d58ea90b9a483262c9f862bdcad46d3627d0cae2f5d23cea18",
+      "sha256": "0d43fcb29be8390de9c12b27704a317d98bf9e3d98302e0fd373c7b3729cb982",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createCarbonBumpTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 2,
       "targets": [
         "bump"
       ],
       "texelOrigin": "top-left",
       "textureDimensions": {
-        "height": 256,
-        "width": 256
+        "height": 512,
+        "width": 512
       },
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -309,28 +246,28 @@
     },
     {
       "alpha": false,
-      "bytes": 15287,
-      "codec": "ETC1S",
-      "desktopGpuBytes": 43704,
+      "bytes": 64963,
+      "codec": "UASTC",
+      "desktopGpuBytes": 87408,
       "encoder": {
-        "etc1sCompressionLevel": 2,
-        "etc1sQualityLevel": 160,
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
         "generateMipmap": true,
         "normalMap": false,
         "perceptual": true,
         "singleThreaded": true,
-        "uastcQualityLevel": null,
-        "uastcRdoQualityLevel": null
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
       },
       "flipY": false,
       "gpuFormat": {
-        "desktop": "BC1",
-        "mobile": "ETC2_RGB"
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
       },
       "isNormalMap": false,
       "kind": "texture",
       "mipLevels": 9,
-      "mobileGpuBytes": 43704,
+      "mobileGpuBytes": 87408,
       "name": "rubber",
       "primitiveRole": null,
       "rgba8Bytes": 349524,
@@ -343,10 +280,10 @@
         "wrapS": "repeat",
         "wrapT": "repeat"
       },
-      "sha256": "4a8f2ffbc51a86500c279f1bac9d0fa0f0026a3090783509f9a3318885442d88",
+      "sha256": "4e994fdf8032fec0fc41bf33a8a929b2d794e7fd288cf73a65a7345c4918de02",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createRubberTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
-      "supercompressionScheme": 1,
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
+      "supercompressionScheme": 2,
       "targets": [
         "baseColor"
       ],
@@ -409,7 +346,7 @@
       },
       "sha256": "60ee1c57f4eab05f0d5eeefd7442fb5bf993307418aff7fd5ed3f0fcc07053fe",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createRubberBumpTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 2,
       "targets": [
         "bump"
@@ -437,48 +374,49 @@
     },
     {
       "alpha": false,
-      "bytes": 39014,
-      "codec": "ETC1S",
-      "desktopGpuBytes": 174776,
+      "bytes": 364219,
+      "codec": "UASTC",
+      "desktopGpuBytes": 1398128,
       "encoder": {
-        "etc1sCompressionLevel": 2,
-        "etc1sQualityLevel": 160,
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
         "generateMipmap": true,
         "normalMap": false,
         "perceptual": true,
         "singleThreaded": true,
-        "uastcQualityLevel": null,
-        "uastcRdoQualityLevel": null
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
       },
       "flipY": false,
       "gpuFormat": {
-        "desktop": "BC1",
-        "mobile": "ETC2_RGB"
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
       },
       "isNormalMap": false,
       "kind": "texture",
-      "mipLevels": 10,
-      "mobileGpuBytes": 174776,
+      "mipLevels": 11,
+      "mobileGpuBytes": 1398128,
       "name": "brakeRotor",
       "primitiveRole": null,
-      "rgba8Bytes": 1398100,
+      "rgba8Bytes": 5592404,
       "sRGB": true,
       "sampler": {
         "repeat": null,
         "wrapS": "clamp-to-edge",
         "wrapT": "clamp-to-edge"
       },
-      "sha256": "1871a12ca9cf9025c3c576548202977183f82105604fdf3bda9a37d27e932b82",
+      "sha256": "5a3e80986521cb51f93b1d6169ac499fcb5a7d71682c4a4bbe1f178d135e4e0b",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createBrakeRotorTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
-      "supercompressionScheme": 1,
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
+      "supercompressionScheme": 2,
       "targets": [
-        "baseColor"
+        "baseColor",
+        "precisionScale"
       ],
       "texelOrigin": "top-left",
       "textureDimensions": {
-        "height": 512,
-        "width": 512
+        "height": 1024,
+        "width": 1024
       },
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -531,7 +469,7 @@
       },
       "sha256": "1ac6b64953954251e9d81df5b146e5fd8eeddab5b2edad2353f1f7ff5daa3874",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createTyreSidewallTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 2,
       "targets": [
         "sidewallLettering"
@@ -592,7 +530,7 @@
       },
       "sha256": "bd3de0527bc18adafff705c10d7e459280f7a38fb37ee36bb6174fc6bf07521f",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createTyreSidewallSubTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 2,
       "targets": [
         "sidewallLettering"
@@ -653,7 +591,7 @@
       },
       "sha256": "3b47c057279c4179939e8b781e8576fd8a03a203268797af1eab478b7c133379",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createFloorTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 1,
       "targets": [
         "baseColor",
@@ -715,7 +653,7 @@
       },
       "sha256": "faedf3493efcdc38658aa91bef9aaed51f4c826693ff3d6c767121d4c80db111",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createFloorGlowTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 1,
       "targets": [
         "emissive",
@@ -777,7 +715,7 @@
       },
       "sha256": "cba0856239292da155825cff162c03fc22919bc73fe8b51d41c1cab0c0d58c95",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createShadowTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 1,
       "targets": [
         "shadow",
@@ -839,7 +777,7 @@
       },
       "sha256": "a1a48732e22d06f9b78acf0144ed00e173e9da0bcd478ad53b9473768e4a744c",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createBaseGaugeTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 2,
       "targets": [
         "precisionScale",
@@ -868,9 +806,9 @@
     },
     {
       "alpha": false,
-      "bytes": 2766,
+      "bytes": 4700,
       "codec": "UASTC",
-      "desktopGpuBytes": 349552,
+      "desktopGpuBytes": 1398128,
       "encoder": {
         "etc1sCompressionLevel": null,
         "etc1sQualityLevel": null,
@@ -888,20 +826,20 @@
       },
       "isNormalMap": false,
       "kind": "texture",
-      "mipLevels": 10,
-      "mobileGpuBytes": 349552,
+      "mipLevels": 11,
+      "mobileGpuBytes": 1398128,
       "name": "torsionStripe",
       "primitiveRole": null,
-      "rgba8Bytes": 1398100,
+      "rgba8Bytes": 5592404,
       "sRGB": true,
       "sampler": {
         "repeat": null,
         "wrapS": "repeat",
         "wrapT": "clamp-to-edge"
       },
-      "sha256": "d7866a7afb251495b27dd62c76a61ed8ac77c18ca9ed3c658552cc456c799a3b",
+      "sha256": "fa9e0f4f88223c127a8a90e260a68f6ca332d3dda3c073ee49d155779fc53ba3",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createTorsionStripeTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 2,
       "targets": [
         "precisionScale",
@@ -909,8 +847,8 @@
       ],
       "texelOrigin": "top-left",
       "textureDimensions": {
-        "height": 512,
-        "width": 512
+        "height": 1024,
+        "width": 1024
       },
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -930,7 +868,131 @@
     },
     {
       "alpha": true,
-      "bytes": 72387,
+      "bytes": 168548,
+      "codec": "UASTC",
+      "desktopGpuBytes": 1398128,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "flipY": false,
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "isNormalMap": false,
+      "kind": "texture",
+      "mipLevels": 11,
+      "mobileGpuBytes": 1398128,
+      "name": "vernierDial",
+      "primitiveRole": null,
+      "rgba8Bytes": 5592404,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "8e469dc82bfeb372f762811a87040a280e6240127b9481232b4d570d778095a0",
+      "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createVernierDialTexture",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
+      "supercompressionScheme": 2,
+      "targets": [
+        "precisionScale",
+        "baseColor"
+      ],
+      "texelOrigin": "top-left",
+      "textureDimensions": {
+        "height": 1024,
+        "width": 1024
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "three": "0.180.0",
+        "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
+      },
+      "triangleCount": 0,
+      "url": "textures/vernierDial.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 19286,
+      "codec": "UASTC",
+      "desktopGpuBytes": 174800,
+      "encoder": {
+        "etc1sCompressionLevel": null,
+        "etc1sQualityLevel": null,
+        "generateMipmap": true,
+        "normalMap": false,
+        "perceptual": true,
+        "singleThreaded": true,
+        "uastcQualityLevel": 2,
+        "uastcRdoQualityLevel": 1.25
+      },
+      "flipY": false,
+      "gpuFormat": {
+        "desktop": "BC7",
+        "mobile": "ASTC_4x4"
+      },
+      "isNormalMap": false,
+      "kind": "texture",
+      "mipLevels": 10,
+      "mobileGpuBytes": 174800,
+      "name": "steeringOled",
+      "primitiveRole": null,
+      "rgba8Bytes": 699052,
+      "sRGB": true,
+      "sampler": {
+        "repeat": null,
+        "wrapS": "clamp-to-edge",
+        "wrapT": "clamp-to-edge"
+      },
+      "sha256": "b7c7cc931c909a7f7bfecaa7e7e0e35d63b0c9738a9e97bc6c04c8c984e83dbb",
+      "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createSteeringOledTexture",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
+      "supercompressionScheme": 2,
+      "targets": [
+        "emissive",
+        "lettering"
+      ],
+      "texelOrigin": "top-left",
+      "textureDimensions": {
+        "height": 256,
+        "width": 512
+      },
+      "toolVersions": {
+        "@gltf-transform/core": "4.5.1",
+        "@gltf-transform/extensions": "4.5.1",
+        "@gltf-transform/functions": "4.5.1",
+        "@napi-rs/canvas": "1.2.1",
+        "ktx-parse": "1.1.0",
+        "ktx2-encoder": "0.6.0",
+        "meshoptimizer": "1.1.0",
+        "mikktspace": "1.1.1",
+        "three": "0.180.0",
+        "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
+      },
+      "triangleCount": 0,
+      "url": "textures/steeringOled.ktx2",
+      "vertexCount": 0
+    },
+    {
+      "alpha": false,
+      "bytes": 1012,
       "codec": "UASTC",
       "desktopGpuBytes": 349552,
       "encoder": {
@@ -952,133 +1014,9 @@
       "kind": "texture",
       "mipLevels": 10,
       "mobileGpuBytes": 349552,
-      "name": "vernierDial",
-      "primitiveRole": null,
-      "rgba8Bytes": 1398100,
-      "sRGB": true,
-      "sampler": {
-        "repeat": null,
-        "wrapS": "clamp-to-edge",
-        "wrapT": "clamp-to-edge"
-      },
-      "sha256": "3414a228c86ec643e4efcf83a95a1457860541ddf5d3bd5ed18e6fa4175a150e",
-      "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createVernierDialTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
-      "supercompressionScheme": 2,
-      "targets": [
-        "precisionScale",
-        "baseColor"
-      ],
-      "texelOrigin": "top-left",
-      "textureDimensions": {
-        "height": 512,
-        "width": 512
-      },
-      "toolVersions": {
-        "@gltf-transform/core": "4.5.1",
-        "@gltf-transform/extensions": "4.5.1",
-        "@gltf-transform/functions": "4.5.1",
-        "@napi-rs/canvas": "1.2.1",
-        "ktx-parse": "1.1.0",
-        "ktx2-encoder": "0.6.0",
-        "meshoptimizer": "1.1.0",
-        "mikktspace": "1.1.1",
-        "three": "0.180.0",
-        "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
-      },
-      "triangleCount": 0,
-      "url": "textures/vernierDial.ktx2",
-      "vertexCount": 0
-    },
-    {
-      "alpha": false,
-      "bytes": 9013,
-      "codec": "UASTC",
-      "desktopGpuBytes": 43728,
-      "encoder": {
-        "etc1sCompressionLevel": null,
-        "etc1sQualityLevel": null,
-        "generateMipmap": true,
-        "normalMap": false,
-        "perceptual": true,
-        "singleThreaded": true,
-        "uastcQualityLevel": 2,
-        "uastcRdoQualityLevel": 1.25
-      },
-      "flipY": false,
-      "gpuFormat": {
-        "desktop": "BC7",
-        "mobile": "ASTC_4x4"
-      },
-      "isNormalMap": false,
-      "kind": "texture",
-      "mipLevels": 9,
-      "mobileGpuBytes": 43728,
-      "name": "steeringOled",
-      "primitiveRole": null,
-      "rgba8Bytes": 174764,
-      "sRGB": true,
-      "sampler": {
-        "repeat": null,
-        "wrapS": "clamp-to-edge",
-        "wrapT": "clamp-to-edge"
-      },
-      "sha256": "f21a15138ecaa5c0a5065d32dde0969753c4b31456a88067b8c1001d4f7cb568",
-      "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createSteeringOledTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
-      "supercompressionScheme": 2,
-      "targets": [
-        "emissive",
-        "lettering"
-      ],
-      "texelOrigin": "top-left",
-      "textureDimensions": {
-        "height": 128,
-        "width": 256
-      },
-      "toolVersions": {
-        "@gltf-transform/core": "4.5.1",
-        "@gltf-transform/extensions": "4.5.1",
-        "@gltf-transform/functions": "4.5.1",
-        "@napi-rs/canvas": "1.2.1",
-        "ktx-parse": "1.1.0",
-        "ktx2-encoder": "0.6.0",
-        "meshoptimizer": "1.1.0",
-        "mikktspace": "1.1.1",
-        "three": "0.180.0",
-        "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
-      },
-      "triangleCount": 0,
-      "url": "textures/steeringOled.ktx2",
-      "vertexCount": 0
-    },
-    {
-      "alpha": false,
-      "bytes": 3128,
-      "codec": "ETC1S",
-      "desktopGpuBytes": 43704,
-      "encoder": {
-        "etc1sCompressionLevel": 2,
-        "etc1sQualityLevel": 160,
-        "generateMipmap": true,
-        "normalMap": false,
-        "perceptual": true,
-        "singleThreaded": true,
-        "uastcQualityLevel": null,
-        "uastcRdoQualityLevel": null
-      },
-      "flipY": false,
-      "gpuFormat": {
-        "desktop": "BC1",
-        "mobile": "ETC2_RGB"
-      },
-      "isNormalMap": false,
-      "kind": "texture",
-      "mipLevels": 9,
-      "mobileGpuBytes": 43704,
       "name": "radiatorCore",
       "primitiveRole": null,
-      "rgba8Bytes": 349524,
+      "rgba8Bytes": 1398100,
       "sRGB": true,
       "sampler": {
         "repeat": [
@@ -1088,17 +1026,17 @@
         "wrapS": "repeat",
         "wrapT": "repeat"
       },
-      "sha256": "780467fd4dbe5256c378fde42b620218073208be19c7f6fd872ea2226432d0b6",
+      "sha256": "025198eccd78121a2bdd7899591934cfe3f486c90610584392bc79115dfa395f",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createRadiatorCoreTexture",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
-      "supercompressionScheme": 1,
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
+      "supercompressionScheme": 2,
       "targets": [
         "baseColor"
       ],
       "texelOrigin": "top-left",
       "textureDimensions": {
-        "height": 256,
-        "width": 256
+        "height": 512,
+        "width": 512
       },
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -1375,7 +1313,7 @@
       },
       "sha256": "f4b2cee19817da30b8a8804021d09fd18ff968b208f2a09ea03ea235991bd37b",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#seven-textMaterial-functions-plus-padPlate",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 2,
       "targets": [
         "decalAtlas",
@@ -1405,7 +1343,7 @@
     },
     {
       "alpha": false,
-      "bytes": 2180,
+      "bytes": 5854,
       "channels": {
         "a": "unused",
         "b": "normalZ",
@@ -1413,7 +1351,7 @@
         "r": "normalX"
       },
       "codec": "UASTC",
-      "desktopGpuBytes": 87408,
+      "desktopGpuBytes": 349552,
       "encoder": {
         "etc1sCompressionLevel": null,
         "etc1sQualityLevel": null,
@@ -1431,12 +1369,12 @@
       },
       "isNormalMap": true,
       "kind": "texture",
-      "mipLevels": 9,
-      "mobileGpuBytes": 87408,
+      "mipLevels": 10,
+      "mobileGpuBytes": 349552,
       "name": "carbonNormal",
       "normalYConvention": "opengl",
       "primitiveRole": null,
-      "rgba8Bytes": 349524,
+      "rgba8Bytes": 1398100,
       "sRGB": false,
       "sampler": {
         "repeat": [
@@ -1446,17 +1384,17 @@
         "wrapS": "repeat",
         "wrapT": "repeat"
       },
-      "sha256": "ed2c17191ad72a50316ccea9053c65a851a80c43faedcca018cf092ce3c439f3",
+      "sha256": "0f80a641b399f3dadf9577077fad52fc7b4c34060a2e69a29c486c8ec59874d9",
       "source": "packages/asset-pipeline/src/raster.mjs#createCarbonPBRMaps.normal",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 2,
       "targets": [
         "normal"
       ],
       "texelOrigin": "top-left",
       "textureDimensions": {
-        "height": 256,
-        "width": 256
+        "height": 512,
+        "width": 512
       },
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -1476,7 +1414,7 @@
     },
     {
       "alpha": false,
-      "bytes": 1949,
+      "bytes": 5994,
       "channels": {
         "a": "unused",
         "b": "metallic",
@@ -1484,7 +1422,7 @@
         "r": "anisotropy"
       },
       "codec": "UASTC",
-      "desktopGpuBytes": 87408,
+      "desktopGpuBytes": 349552,
       "encoder": {
         "etc1sCompressionLevel": null,
         "etc1sQualityLevel": null,
@@ -1502,12 +1440,12 @@
       },
       "isNormalMap": false,
       "kind": "texture",
-      "mipLevels": 9,
-      "mobileGpuBytes": 87408,
+      "mipLevels": 10,
+      "mobileGpuBytes": 349552,
       "name": "carbonPbr",
       "pbrEncoding": "gltf-roughness-g-metallic-b-anisotropy-r",
       "primitiveRole": null,
-      "rgba8Bytes": 349524,
+      "rgba8Bytes": 1398100,
       "sRGB": false,
       "sampler": {
         "repeat": [
@@ -1517,9 +1455,9 @@
         "wrapS": "repeat",
         "wrapT": "repeat"
       },
-      "sha256": "aa76c343f18864acb0309603c922cacce4366d47b00b8afa00e15806e806b63d",
+      "sha256": "60b399938eb170d9526d9871921af64858b59e99e5d8bae3f755796b71301cd7",
       "source": "packages/asset-pipeline/src/raster.mjs#createCarbonPBRMaps.packed",
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "supercompressionScheme": 2,
       "targets": [
         "anisotropy",
@@ -1528,8 +1466,8 @@
       ],
       "texelOrigin": "top-left",
       "textureDimensions": {
-        "height": 256,
-        "width": 256
+        "height": 512,
+        "width": 512
       },
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -1549,21 +1487,22 @@
       "vertexCount": 0
     },
     {
-      "bytes": 418183,
+      "bytes": 971463,
       "compression": "gzip",
-      "cubeUvBytes": 6291456,
+      "cubeUvBytes": 25165824,
       "format": "fs01-studio-env.v1",
       "generateMipmaps": false,
       "gpuFormat": "RGBA16F",
       "kind": "environment",
       "layout": "three-r149-cubeuv-full-texture-bottom-up",
-      "mipLevels": 11,
+      "mipLevels": 12,
       "name": "studio-env",
       "primitiveRole": null,
       "sRGB": false,
-      "sha256": "f89cb28ee1944e25c5ab672ffa501b19becd61102d59cca867974e55ac1b42df",
+      "sha256": "d69c2e2438cce13b81fb064638aea89f8ca96fe1a213fbd901c3645afaa08615",
       "sigmas": [
         0,
+        0.00390625,
         0.0078125,
         0.015625,
         0.03125,
@@ -1576,6 +1515,7 @@
         0.582
       ],
       "sizeLods": [
+        512,
         256,
         128,
         64,
@@ -1588,22 +1528,22 @@
         16,
         16
       ],
-      "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+      "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
       "sphericalHarmonics": {
         "bands": 3,
         "byteLength": 108,
         "coefficients": 9,
         "format": "Float32LE",
         "layout": "coefficient-major-RGB",
-        "offset": 6291456,
+        "offset": 25165824,
         "order": 2,
         "quantity": "radiance",
         "type": "Float32"
       },
       "sphericalHarmonicsBytes": 108,
       "textureDimensions": {
-        "height": 1024,
-        "width": 768
+        "height": 2048,
+        "width": 1536
       },
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -1618,14 +1558,14 @@
         "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
       },
       "triangleCount": 0,
-      "uncompressedBytes": 6295104,
+      "uncompressedBytes": 25169592,
       "url": "studio-env.bin",
       "vertexCount": 0,
       "webgpuConsumer": {
         "colorSpace": "linear-srgb",
-        "cubeUvMaxMip": 8,
-        "cubeUvTexelHeight": 0.0009765625,
-        "cubeUvTexelWidth": 0.0013020833333333333,
+        "cubeUvMaxMip": 9,
+        "cubeUvTexelHeight": 0.00048828125,
+        "cubeUvTexelWidth": 0.0006510416666666666,
         "flipY": false,
         "forbidPMREMNode": true,
         "format": "RGBAFormat",
@@ -1634,7 +1574,7 @@
         "magFilter": "LinearFilter",
         "mapping": "CubeUVReflectionMapping",
         "minFilter": "LinearFilter",
-        "note": "MUST NOT assign directly to scene.environment or material.envMap in Three.js r180 WebGPURenderer because PMREMNode.setup unconditionally negates uvNode.y; set isPMREMTexture=true (guards against runtime PMREMGenerator) and sample via custom scene.environmentNode calling textureCubeUV(texture(tex), materialEnvRotation.mul(uvNode), levelNode, 1/768, 1/1024, 8) with unflipped worldDir (or pre-negate uvNode.y before pmremTexture).",
+        "note": "MUST NOT assign directly to scene.environment or material.envMap in Three.js r180 WebGPURenderer because PMREMNode.setup unconditionally negates uvNode.y; set isPMREMTexture=true (guards against runtime PMREMGenerator) and sample via custom scene.environmentNode calling textureCubeUV(texture(tex), materialEnvRotation.mul(uvNode), levelNode, 1/1536, 1/2048, 9) with unflipped worldDir (or pre-negate uvNode.y before pmremTexture).",
         "orientation": "world-y-up",
         "samplingMode": "tsl-textureCubeUV-world-dir",
         "textureType": "DataTexture",
@@ -1642,7 +1582,7 @@
       },
       "wireProtocol": {
         "container": "gzip",
-        "cubeUvByteLength": 6291456,
+        "cubeUvByteLength": 25165824,
         "cubeUvFormat": "RGBA16F",
         "dataAlignment": 4,
         "headerEncoding": "utf-8-json",
@@ -1651,7 +1591,7 @@
         "magic": "FS01ENV1",
         "magicBytes": 8,
         "sphericalHarmonicsByteLength": 108,
-        "sphericalHarmonicsOffset": 6291456
+        "sphericalHarmonicsOffset": 25165824
       }
     }
   ],
@@ -1673,7 +1613,7 @@
     "circleLightformers": 1,
     "circleSegments": 32,
     "colorManagement": "three-r149-legacy-hex-components-as-linear",
-    "cubeSize": 256,
+    "cubeSize": 512,
     "explicitMantissaBits": 7,
     "far": 100,
     "incrementalSigma": "sqrt(sigma[i]^2-sigma[i-1]^2)",
@@ -1684,10 +1624,11 @@
     "passes": "latitudinal-then-longitudinal",
     "quantizationMaxRelativeError": 0.00390625,
     "rectangleLightformers": 8,
-    "reference": "THREE.PMREMGenerator.fromScene(studio, 0.032, 0.1, 100, {size:256})",
+    "reference": "THREE.PMREMGenerator.fromScene(studio, 0.032, 0.1, 100, {size:512})",
     "sigma": 0.032,
     "sigmas": [
       0,
+      0.00390625,
       0.0078125,
       0.015625,
       0.03125,
@@ -1700,6 +1641,7 @@
       0.582
     ],
     "sizeLods": [
+      512,
       256,
       128,
       64,
@@ -3952,16 +3894,15 @@
       "createRadiatorCoreTexture"
     ],
     "notes": [
-      "10-scene.js has 13 create*Texture functions; the 14th scene source is the separate padPlate Canvas path inside createMaterials.",
+      "v0.9.0 M2: provingGround.ktx2 removed (single rolling-drum + 7-post wind-tunnel rig); 13 scene sources (12 create*Texture + padPlate).",
       "20-car.js has 11 source functions. textMaterialSidepod produces byte-identical left/right decals that share one merged sidepod-26 atlas region.",
-      "The 25 original source items map to 18 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs."
+      "The 24 active original source items map to 17 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs (19 KTX2 total)."
     ],
-    "originalCount": 25,
-    "outputTextureCount": 20,
-    "sceneSourceCount": 14,
+    "originalCount": 24,
+    "outputTextureCount": 19,
+    "sceneSourceCount": 13,
     "sceneSources": [
       "createAsphaltTexture",
-      "createProvingGroundTexture",
       "createCarbonTexture",
       "createCarbonBumpTexture",
       "createRubberTexture",
@@ -3976,7 +3917,7 @@
       "createMaterials#padPlate"
     ]
   },
-  "sourceHash": "c75ad350a1b4ef01e23f64fe01090e2c844d2eb6d2e7e0e30cdb9e7848e4cf93",
+  "sourceHash": "f843bc48200d35fd45b75568c4208843a7a04d53a46e6c34744b6b42a90d8574",
   "sourceStats": {
     "allPositiveVolume": true,
     "allWatertight": true,
