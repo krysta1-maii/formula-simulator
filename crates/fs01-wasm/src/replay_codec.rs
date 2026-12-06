@@ -1261,8 +1261,200 @@ fn decode_exc_spec(r: &mut CborReader<'_>) -> ExcitationSpec {
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_curve(r: &mut CborReader<'_>) -> fs01_physics::curve::PiecewiseCurveV1 {
+    use fs01_physics::curve::{CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, PiecewiseCurveV1};
+    let n = r.read_len(5);
+    if n != 2 && n != 3 {
+        r.fail(ERR_SNAP);
+        return PiecewiseCurveV1::linear(0.0, 0.0, 1.0, 0.0);
+    }
+    let clamp_outside = if n == 3 {
+        Some(r.kv_bool("clampOutside"))
+    } else {
+        None
+    };
+    r.expect_key("keyframes");
+    let kf_len = r.arr_len();
+    let mut keyframes = Vec::with_capacity(kf_len.min(64));
+    for _ in 0..kf_len {
+        r.map_len(2);
+        let x = r.kv_f64("x");
+        let y = r.kv_f64("y");
+        keyframes.push(CurveKeyframeV1 { x, y });
+    }
+    r.expect_key("segments");
+    let seg_len = r.arr_len();
+    let mut segments = Vec::with_capacity(seg_len.min(64));
+    for _ in 0..seg_len {
+        let sn = r.read_len(5);
+        let mut kind = CurveSegmentKind::Linear;
+        let mut amplitude = None;
+        let mut cycles = None;
+        let mut freq_start = None;
+        let mut freq_end = None;
+        for _ in 0..sn {
+            let k = r.text();
+            match k {
+                "amplitude" => amplitude = Some(r.f64()),
+                "cycles" => cycles = Some(r.f64()),
+                "freqEnd" => freq_end = Some(r.f64()),
+                "freqStart" => freq_start = Some(r.f64()),
+                "kind" => {
+                    let ks = r.text();
+                    kind = r.parse_enum(CurveSegmentKind::from_str(ks), CurveSegmentKind::Linear);
+                }
+                _ => r.fail(ERR_SNAP),
+            }
+        }
+        segments.push(CurveSegmentV1 {
+            kind,
+            amplitude,
+            cycles,
+            freq_start,
+            freq_end,
+        });
+    }
+    PiecewiseCurveV1 {
+        keyframes,
+        segments,
+        clamp_outside,
+    }
+}
+
+fn decode_opt_curve(r: &mut CborReader<'_>) -> Option<fs01_physics::curve::PiecewiseCurveV1> {
+    if r.is_null() {
+        None
+    } else {
+        Some(decode_curve(r))
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_program(r: &mut CborReader<'_>) -> fs01_physics::curve::ExcitationProgramV1 {
+    use fs01_physics::curve::{
+        AeroDisturbanceChannelV1, DecoupledGripChannelV1, DriverInputChannelV1, ExcitationDomain,
+        ExcitationProgramV1, RoadHeightChannelV1, WheelDispatchMode,
+    };
+    r.map_len(9);
+    r.expect_key("aero");
+    let aero = if r.is_null() {
+        None
+    } else {
+        r.map_len(2);
+        r.expect_key("clScale");
+        let cl_scale = decode_opt_curve(r);
+        r.expect_key("copDeltaPct");
+        let cop_delta_pct = decode_opt_curve(r);
+        Some(AeroDisturbanceChannelV1 {
+            cl_scale,
+            cop_delta_pct,
+        })
+    };
+    let dom_s = r.kv_text("domain");
+    let domain = r.parse_enum(ExcitationDomain::from_str(dom_s), ExcitationDomain::TimeT);
+    r.expect_key("driver");
+    let driver = if r.is_null() {
+        None
+    } else {
+        r.map_len(3);
+        r.expect_key("brake");
+        let brake = decode_opt_curve(r);
+        r.expect_key("steerDeg");
+        let steer_deg = decode_opt_curve(r);
+        r.expect_key("throttle");
+        let throttle = decode_opt_curve(r);
+        Some(DriverInputChannelV1 {
+            steer_deg,
+            throttle,
+            brake,
+        })
+    };
+    r.expect_key("grip");
+    let grip = if r.is_null() {
+        None
+    } else {
+        let gn = r.read_len(5);
+        if gn != 1 && gn != 2 {
+            r.fail(ERR_SNAP);
+        }
+        r.expect_key("corners");
+        let clen = r.arr_len();
+        if clen != 4 {
+            r.fail(ERR_SNAP);
+        }
+        let corners = [
+            decode_opt_curve(r),
+            decode_opt_curve(r),
+            decode_opt_curve(r),
+            decode_opt_curve(r),
+        ];
+        let dispatch_mode = if gn == 2 {
+            let ds = r.kv_text("dispatchMode");
+            Some(r.parse_enum(WheelDispatchMode::from_str(ds), WheelDispatchMode::All))
+        } else {
+            None
+        };
+        Some(DecoupledGripChannelV1 {
+            dispatch_mode,
+            corners,
+        })
+    };
+    r.expect_key("road");
+    let road = if r.is_null() {
+        None
+    } else {
+        let rn = r.read_len(5);
+        if rn != 1 && rn != 2 {
+            r.fail(ERR_SNAP);
+        }
+        r.expect_key("corners");
+        let clen = r.arr_len();
+        if clen != 4 {
+            r.fail(ERR_SNAP);
+        }
+        let corners = [
+            decode_opt_curve(r),
+            decode_opt_curve(r),
+            decode_opt_curve(r),
+            decode_opt_curve(r),
+        ];
+        let dispatch_mode = if rn == 2 {
+            let ds = r.kv_text("dispatchMode");
+            Some(r.parse_enum(WheelDispatchMode::from_str(ds), WheelDispatchMode::All))
+        } else {
+            None
+        };
+        Some(RoadHeightChannelV1 {
+            dispatch_mode,
+            corners,
+        })
+    };
+    let span = r.kv_f64("span");
+    r.expect_key("startTime");
+    let start_time = if r.is_null() { None } else { Some(r.f64()) };
+    let tail_duration_s = r.kv_f64("tailDurationS");
+    let version_f = r.kv_f64("version");
+    let version = r.checked_u32(version_f);
+    ExcitationProgramV1 {
+        version,
+        domain,
+        start_time,
+        span,
+        tail_duration_s,
+        road,
+        grip,
+        aero,
+        driver,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn decode_input(r: &mut CborReader<'_>) -> InputV3 {
-    r.map_len(6);
+    let n = r.read_len(5);
+    if n != 6 && n != 7 {
+        r.fail(ERR_SNAP);
+        return InputV3::default();
+    }
     let brake = r.kv_f64("brake");
     r.expect_key("excitation");
     let excitation = if r.is_null() {
@@ -1271,6 +1463,16 @@ fn decode_input(r: &mut CborReader<'_>) -> InputV3 {
         Some(decode_exc_spec(r))
     };
     let excitation_loop = r.kv_bool("excitationLoop");
+    let program = if n == 7 {
+        r.expect_key("program");
+        if r.is_null() {
+            None
+        } else {
+            Some(std::sync::Arc::new(decode_program(r)))
+        }
+    } else {
+        None
+    };
     let steer_deg = r.kv_f64("steerDeg");
     let steer_hold = r.kv_bool("steerHold");
     let throttle = r.kv_f64("throttle");
@@ -1281,6 +1483,7 @@ fn decode_input(r: &mut CborReader<'_>) -> InputV3 {
         brake,
         excitation_loop,
         excitation,
+        program,
     };
     if !input_is_valid(&input) {
         r.fail(ERR_SNAP);
@@ -1795,7 +1998,7 @@ fn validate_decoded_timeline(
         sample.snapshot.validate()?;
 
         let (baseline_seq, mut expected_input) = if sample.segment == 0 {
-            (0_u64, *initial_input)
+            (0_u64, initial_input.clone())
         } else {
             let mut found = None;
             for ev in input_events {
@@ -1803,7 +2006,7 @@ fn validate_decoded_timeline(
                     && ev.effective_step == 0
                     && matches!(ev.kind, InputEventKind::Reset | InputEventKind::ResetLoop)
                 {
-                    found = Some((ev.event_seq, ev.resulting_input));
+                    found = Some((ev.event_seq, ev.resulting_input.clone()));
                     break;
                 }
             }
@@ -1819,7 +2022,7 @@ fn validate_decoded_timeline(
                 && ev.event_seq >= baseline_seq
                 && ev.event_seq <= sample.snapshot.input_event_seq
             {
-                expected_input = ev.resulting_input;
+                expected_input = ev.resulting_input.clone();
                 last_seq = ev.event_seq;
             }
         }
@@ -1947,7 +2150,7 @@ pub fn decode_replay_file(
         spec,
         setup,
         condition,
-        input: initial_input,
+        input: initial_input.clone(),
         view: ViewV3::default(),
     };
     let source = config.to_flat_v08();
@@ -1980,7 +2183,7 @@ pub fn decode_replay_file(
             ordinal: idx as u64,
             segment,
             frame_seq,
-            snapshot: template,
+            snapshot: template.clone(),
         });
         let snap = &mut samples[idx].snapshot;
         decode_snapshot_into(&mut r, snap, header_phys_hex, header_exp_hex);
@@ -2364,7 +2567,7 @@ mod tests {
         assert_eq!(decoded.samples.len(), 3);
 
         // Drop the middle sample (step 5) so segment 0 jumps directly 0 -> 10 (stride is 5).
-        let mut gapped = vec![decoded.samples[0], decoded.samples[2]];
+        let mut gapped = vec![decoded.samples[0].clone(), decoded.samples[2].clone()];
         gapped[1].ordinal = 1;
         let err = validate_decoded_timeline(
             decoded.identity,

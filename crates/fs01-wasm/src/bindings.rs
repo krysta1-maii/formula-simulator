@@ -171,7 +171,7 @@ pub fn wasm_read_replay_series(
     let expected_words = sample_count * crate::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT;
     if out_words.length() as usize != expected_words {
         return Err(invalid_frame(
-            "read_replay_series view must contain exactly sampleCount * 72 f64 slots",
+            "read_replay_series view must contain exactly sampleCount * 84 f64 slots",
         ));
     }
     let mut buf = vec![0.0_f64; expected_words];
@@ -438,6 +438,11 @@ pub fn wasm_run_sweep_cell_into(
 #[wasm_bindgen(js_name = dispose_sweep_grid)]
 pub fn wasm_dispose_sweep_grid(grid_handle: u32) -> bool {
     crate::sweep::dispose_sweep_grid(grid_handle)
+}
+
+#[wasm_bindgen(js_name = run_preset_comparison)]
+pub fn wasm_run_preset_comparison(request_json: &str) -> Result<Vec<u8>, JsValue> {
+    registry::run_preset_comparison(request_json).map_err(error_value)
 }
 
 #[wasm_bindgen(js_name = cancel)]

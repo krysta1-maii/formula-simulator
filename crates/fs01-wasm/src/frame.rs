@@ -444,9 +444,20 @@ pub fn write_frame_words_into(
     }
 
     // Match the renderer's selected physical flap elements (front flap 2 and
-    // rear flap 1). These are display-only values derived from live setup.
-    let level = (scalar::clamp(reference.source.aero_level, 0.0, 100.0) - 65.0) / 100.0;
-    let balance = (scalar::clamp(reference.source.aero_balance, 38.0, 52.0) - 44.0) / 100.0;
+    // rear flap 1). Driven by live aero evaluation so dynamic aero disturbances
+    // animate both aero_cop_road and aero_flap_rad without polluting t = 0 trim.
+    let raw_level = if evaluation.aero.enabled && evaluation.aero.aero_level.is_finite() {
+        evaluation.aero.aero_level
+    } else {
+        reference.source.aero_level
+    };
+    let raw_balance = if evaluation.aero.enabled && evaluation.aero.aero_balance_pct.is_finite() {
+        evaluation.aero.aero_balance_pct
+    } else {
+        reference.source.aero_balance
+    };
+    let level = (scalar::clamp(raw_level, 0.0, 160.0) - 65.0) / 100.0;
+    let balance = (scalar::clamp(raw_balance, 20.0, 75.0) - 44.0) / 100.0;
     extension[28] = -0.32 - (level * 0.24 + balance * 0.35);
     extension[29] = -0.25 + 0.70 * (-level * 0.30 + balance * 0.35);
 

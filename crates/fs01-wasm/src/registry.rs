@@ -363,6 +363,17 @@ pub fn step_backward(handle: u32, replay_session_id: &str) -> ApiResult<String> 
     call_mut_str1(handle, replay_session_id, SimInstance::step_backward)
 }
 
+#[inline(never)]
+pub fn run_preset_comparison(request_json: &str) -> ApiResult<Vec<u8>> {
+    let val = fs01_physics::json_lite::parse(request_json)
+        .map_err(|e| ApiError::new("E_BAD_MESSAGE", e.message))?;
+    let req = fs01_physics::preset_compare::parse_preset_comparison_request_lite(&val)
+        .map_err(|e| ApiError::new(e.code, e.message))?;
+    let res = fs01_physics::preset_compare::run_preset_comparison(&req)
+        .map_err(|e| ApiError::new(e.code, e.message))?;
+    Ok(fs01_physics::preset_compare::encode_preset_comparison_binary(&res))
+}
+
 pub fn copy_frame(
     handle: u32,
     core: &mut [f64; CORE_FRAME_SCALAR_COUNT],
@@ -736,5 +747,34 @@ mod tests {
             snapshot["replay"]["brakeDiscTempC"],
             json!([20.0, 20.0, 20.0, 20.0])
         );
+    }
+
+    #[test]
+    fn preset_comparison_registry_returns_aligned_84_f64_binary() {
+        let req = r#"{
+            "presets": [
+                {"id": "soft", "label": "Soft", "config": {"setup": {"wheelRateF": 100}}},
+                {"id": "stiff", "label": "Stiff", "config": {"setup": {"wheelRateF": 240}}}
+            ],
+            "condition": {"venue": "rig", "regime": "cruise", "speedKph": 150, "speedHold": true},
+            "input": {
+                "program": {
+                    "version": 1,
+                    "domain": "time_t",
+                    "startTime": 0.0,
+                    "span": 0.4,
+                    "tailDurationS": 0.1,
+                    "road": null,
+                    "grip": null,
+                    "aero": null,
+                    "driver": null
+                }
+            },
+            "stepHz": 500
+        }"#;
+        let bytes = run_preset_comparison(req).expect("binary preset comparison");
+        assert_eq!(&bytes[0..4], b"FS01");
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 84);
     }
 }

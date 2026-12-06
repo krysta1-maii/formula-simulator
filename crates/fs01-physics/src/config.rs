@@ -1,4 +1,9 @@
+extern crate alloc;
+
+use alloc::sync::Arc;
 use fs01_math::Scalar;
+
+use crate::curve::ExcitationProgramV1;
 
 pub const GRAVITY: Scalar = 9.80665;
 pub const DEG: Scalar = core::f64::consts::PI / 180.0;
@@ -260,7 +265,35 @@ pub struct ExcitationSpec {
     pub cycle_count: u32,
     pub params: ExcitationParams,
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg(feature = "std")]
+mod serde_opt_arc_program {
+    use super::{Arc, ExcitationProgramV1};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S>(
+        value: &Option<Arc<ExcitationProgramV1>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(arc) => arc.as_ref().serialize(serializer),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(
+        deserializer: D,
+    ) -> Result<Option<Arc<ExcitationProgramV1>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Option::<ExcitationProgramV1>::deserialize(deserializer).map(|opt| opt.map(Arc::new))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
 pub struct InputV3 {
@@ -270,6 +303,15 @@ pub struct InputV3 {
     pub brake: Scalar,
     pub excitation_loop: bool,
     pub excitation: Option<ExcitationSpec>,
+    #[cfg_attr(
+        feature = "std",
+        serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_opt_arc_program"
+        )
+    )]
+    pub program: Option<Arc<ExcitationProgramV1>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
@@ -295,7 +337,7 @@ pub struct ViewV3 {
     pub show_tire_marks: bool,
     pub show_aero_flow: bool,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
 pub struct RigConfigV3 {
@@ -395,6 +437,7 @@ impl Default for InputV3 {
             brake: 0.0,
             excitation_loop: false,
             excitation: None,
+            program: None,
         }
     }
 }
@@ -499,7 +542,7 @@ impl Default for FlatStateV08 {
 }
 impl RigConfigV3 {
     #[cfg_attr(target_arch = "wasm32", inline(never))]
-    pub fn to_flat_v08(self) -> FlatStateV08 {
+    pub fn to_flat_v08(&self) -> FlatStateV08 {
         FlatStateV08 {
             chassis_preset: self.spec.chassis_preset,
             dry_mass: self.spec.dry_mass,

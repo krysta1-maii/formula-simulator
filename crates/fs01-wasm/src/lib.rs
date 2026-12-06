@@ -25,8 +25,8 @@ pub use registry::{
     capture_snapshot, close_replay, configure, copy_frame, create_instance, dispose,
     drain_telemetry_samples, export_replay, init, instance_info, live_sample_count, open_replay,
     open_replay_bytes, pending_telemetry_sample_count, plan_step, read_replay_series,
-    replay_sample_count, reset, reset_dynamics, run_self_tests, seek_replay, set_input,
-    static_features, step, step_backward, step_forward, sweep_apply, trim,
+    replay_sample_count, reset, reset_dynamics, run_preset_comparison, run_self_tests, seek_replay,
+    set_input, static_features, step, step_backward, step_forward, sweep_apply, trim,
 };
 pub use sweep::{
     cancel, dispose_sweep_grid, prepare_sweep_cell, prepare_sweep_cell_detached,

@@ -477,7 +477,7 @@ mod tests {
             excitation: Some(excitation::preset(ExcitationKind::ImpulseHeave, 0.0)),
             ..InputV3::default()
         };
-        let copy = input;
+        let copy = input.clone();
         assert_eq!(input, copy);
     }
 }

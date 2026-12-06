@@ -261,7 +261,7 @@ pub struct RevisionToken {
     pub setup_revision: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct SweepBase {
     pub spec: SpecV3,
@@ -663,7 +663,7 @@ fn base_flat(base: &SweepBase) -> crate::config::FlatStateV08 {
         spec: base.spec,
         setup: base.setup,
         condition: base.condition,
-        input: base.input,
+        input: base.input.clone(),
         view: crate::config::ViewV3::default(),
     }
     .to_flat_v08()
@@ -884,7 +884,7 @@ pub fn config_for_cell(
         spec: request.base.spec,
         setup,
         condition: request.base.condition,
-        input: request.base.input,
+        input: request.base.input.clone(),
         view: crate::config::ViewV3::default(),
     })
 }
@@ -969,7 +969,7 @@ pub fn execute_cell_into_slice(
         return (CellStatus::Trim, trim_cell);
     }
     sim.apply_trim(&trim);
-    sim.apply_input(request.base.input);
+    sim.apply_input(request.base.input.clone());
 
     let mut statistics = CellStatistics::new(grid.sample_count);
     scratch.has_cached = false;

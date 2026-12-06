@@ -9,11 +9,11 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder
 use crate::error::DesktopError;
 use crate::file_io::percent_decode;
 
-/// Frozen 100 Hz oscilloscope ring dimensions (contracts.v5-nextgen.md §8.6.3 / §9.2).
+/// Frozen 100 Hz oscilloscope ring dimensions (contracts.v5-nextgen.md §8.6.3 / §9.2.2).
 pub const OSC_RING_CAPACITY: usize = 6_000;
-pub const OSC_SAMPLE_WORDS: usize = 72;
-pub const OSC_SAMPLE_BYTES: usize = OSC_SAMPLE_WORDS * 8;
-pub const OSC_MAX_SNAPSHOT_BYTES: usize = OSC_RING_CAPACITY * OSC_SAMPLE_BYTES; // 3,456,000 B
+pub const OSC_SAMPLE_WORDS: usize = fs01_physics::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT; // 84
+pub const OSC_SAMPLE_BYTES: usize = OSC_SAMPLE_WORDS * 8; // 672 B
+pub const OSC_MAX_SNAPSHOT_BYTES: usize = OSC_RING_CAPACITY * OSC_SAMPLE_BYTES; // 4,032,000 B
 
 pub const OSC_FRAME_LIVE_BATCH: u8 = 0x01;
 pub const OSC_FRAME_FULL_SNAPSHOT: u8 = 0x02;
@@ -74,7 +74,7 @@ pub struct OscSubscribeAck {
 struct BaselineSnapshot {
     label: String,
     sample_count: usize,
-    /// Chronological raw little-endian f64 bytes (`sample_count * 72 * 8`).
+    /// Chronological raw little-endian f64 bytes (`sample_count * 84 * 8`).
     raw_bytes: Vec<u8>,
 }
 
@@ -85,7 +85,7 @@ struct SubscriberEntry {
 
 #[derive(Default)]
 struct OscRingBuffer {
-    /// Fixed circular storage (`6,000 * 72 * 8 = 3,456,000 B`), allocated lazily on first push
+    /// Fixed circular storage (`6,000 * 84 * 8 = 4,032,000 B`), allocated lazily on first push
     /// and kept flat to avoid per-batch heap churn.
     data: Vec<u8>,
     head: usize,

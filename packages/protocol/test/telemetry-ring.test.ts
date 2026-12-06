@@ -19,15 +19,15 @@ import {
 import { HASH_A, HASH_B, makeTelemetrySampleWords } from './fixtures';
 
 describe('100 Hz telemetry sample layout and lossless ring', () => {
-  it('freezes the 72-word (576 B) record geometry without gaps', () => {
-    expect(TELEMETRY_SAMPLE_WORD_COUNT).toBe(72);
-    expect(TELEMETRY_SAMPLE_BYTE_LENGTH).toBe(576);
+  it('freezes the 84-word (672 B) default v6 record geometry without gaps', () => {
+    expect(TELEMETRY_SAMPLE_WORD_COUNT).toBe(84);
+    expect(TELEMETRY_SAMPLE_BYTE_LENGTH).toBe(672);
     expect(TELEMETRY_RING_CAPACITY).toBe(6000);
     expect(TELEMETRY_SAMPLE_OFFSETS.sample_seq).toBe(0);
     expect(TELEMETRY_SAMPLE_OFFSETS.t).toBe(1);
     expect(TELEMETRY_SAMPLE_OFFSETS.tire_usage).toBe(68);
     const last = TELEMETRY_SAMPLE_LAYOUT.entries.at(-1)!;
-    expect(last.byteEnd).toBe(575);
+    expect(last.byteEnd).toBe(671);
   });
 
   it('encodes and decodes telemetry sample flags and lock wheel codes', () => {

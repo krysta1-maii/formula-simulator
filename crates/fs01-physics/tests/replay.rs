@@ -53,7 +53,7 @@ fn identity_uses_real_hashes_and_separates_physics_input_view_and_seed() {
             ExcitationKind::ImpulseHeave,
             0.0,
         )),
-        ..input
+        ..input.clone()
     };
     let input_identity = ExperimentIdentity::new(&source, &changed_input, 500).expect("input hash");
     assert_eq!(
@@ -123,7 +123,8 @@ fn ring_ab_and_seek_reject_other_identities_and_source_bits_are_sensitive() {
     let source = FlatStateV08::default();
     let input = InputV3::default();
     let mut live_a = Sim::new(source);
-    let mut recorder_a = ReplayRecorder::for_source(&source, input, 500).expect("recorder A");
+    let mut recorder_a =
+        ReplayRecorder::for_source(&source, input.clone(), 500).expect("recorder A");
     recorder_a.capture(&mut live_a).expect("capture A");
     let snapshot_a = recorder_a.snapshot(&mut live_a).expect("snapshot A");
 
@@ -131,9 +132,14 @@ fn ring_ab_and_seek_reject_other_identities_and_source_bits_are_sensitive() {
     source_b.mass += 1.0;
     let identity_b = ExperimentIdentity::new(&source_b, &input, 500).expect("identity B");
     let mut live_b = Sim::new(source_b);
-    let snapshot_b =
-        ReplaySnapshot::capture(&mut live_b, input, 0, identity_b, RevisionToken::default())
-            .expect("snapshot B");
+    let snapshot_b = ReplaySnapshot::capture(
+        &mut live_b,
+        input.clone(),
+        0,
+        identity_b,
+        RevisionToken::default(),
+    )
+    .expect("snapshot B");
     assert_eq!(
         snapshot_a.ensure_compatible(&snapshot_b),
         Err(ReplayError::Incompatible)
@@ -143,7 +149,8 @@ fn ring_ab_and_seek_reject_other_identities_and_source_bits_are_sensitive() {
         Err(ReplayError::Incompatible)
     );
 
-    let mut recorder_b = ReplayRecorder::for_source(&source_b, input, 500).expect("recorder B");
+    let mut recorder_b =
+        ReplayRecorder::for_source(&source_b, input.clone(), 500).expect("recorder B");
     recorder_b.capture(&mut live_b).expect("capture B");
     let mut session = ReplaySession::open(&mut recorder_a, &mut live_a).expect("open A");
     assert_eq!(
@@ -155,7 +162,7 @@ fn ring_ab_and_seek_reject_other_identities_and_source_bits_are_sensitive() {
     friction_source.friction = 1.1;
     let mut friction_live = Sim::new(friction_source);
     let mut friction_recorder =
-        ReplayRecorder::for_source(&friction_source, input, 500).expect("friction recorder");
+        ReplayRecorder::for_source(&friction_source, input.clone(), 500).expect("friction recorder");
     friction_recorder
         .capture(&mut friction_live)
         .expect("friction capture");
@@ -181,16 +188,16 @@ fn ring_ab_and_seek_reject_other_identities_and_source_bits_are_sensitive() {
             .bitwise_identical
     );
 
-    let mut changed_mass = snapshot_a;
+    let mut changed_mass = snapshot_a.clone();
     changed_mass.source.mass += 1.0;
     assert!(!snapshot_a.bitwise_eq(&changed_mass));
-    let mut changed_input = snapshot_a;
+    let mut changed_input = snapshot_a.clone();
     changed_input.source.throttle = 0.1;
     assert!(!snapshot_a.bitwise_eq(&changed_input));
-    changed_input = snapshot_a;
+    changed_input = snapshot_a.clone();
     changed_input.current_input.throttle = 0.1;
     assert!(!snapshot_a.bitwise_eq(&changed_input));
-    let mut negative_zero = snapshot_a;
+    let mut negative_zero = snapshot_a.clone();
     assert_eq!(negative_zero.source.slope.to_bits(), 0.0f64.to_bits());
     negative_zero.source.slope = -0.0;
     assert!(!snapshot_a.bitwise_eq(&negative_zero));
@@ -270,6 +277,7 @@ fn first_kerb_reset_loop_exposes_real_new_segment_input_and_next_step() {
         brake: 0.05,
         excitation_loop: true,
         excitation: Some(spec),
+        program: None,
     };
     recorder.input(&mut sim, input).expect("start excitation");
     for _ in 0..1200 {
@@ -277,7 +285,7 @@ fn first_kerb_reset_loop_exposes_real_new_segment_input_and_next_step() {
     }
     assert_eq!(sim.step_count, 0);
     assert_eq!(recorder.input_events.len(), 2);
-    let event = recorder.input_events[1];
+    let event = recorder.input_events[1].clone();
     assert_eq!(event.segment, 1);
     assert_eq!(event.effective_step, 0);
     let new_input = event.resulting_input;
@@ -333,7 +341,8 @@ fn reset_spec_loop_is_independent_of_global_loop_preference() {
     let source = FlatStateV08::default();
     let initial = InputV3::default();
     let mut sim = Sim::new(source);
-    let mut recorder = ReplayRecorder::for_source(&source, initial, 500).expect("recorder");
+    let mut recorder =
+        ReplayRecorder::for_source(&source, initial.clone(), 500).expect("recorder");
     recorder.capture(&mut sim).expect("initial sample");
     let mut spec = fs01_physics::excitation::preset(ExcitationKind::KerbStrike, 0.0);
     spec.r#loop = true;
@@ -355,7 +364,7 @@ fn reset_spec_loop_is_independent_of_global_loop_preference() {
     }
     assert_eq!(sim.step_count, 0);
     assert_eq!(recorder.input_events.len(), 2);
-    let event = recorder.input_events[1];
+    let event = &recorder.input_events[1];
     assert!(!event.resulting_input.excitation_loop);
     let new_spec = event.resulting_input.excitation.expect("new segment spec");
     assert!(new_spec.r#loop);

@@ -149,7 +149,7 @@ describe('contracts.v5-nextgen drift guards', () => {
       parseLayout('#### 9.2.1 `100 Hz` 示波遥测采样记录布局', '#### 9.2.2'),
     );
     expect(comparableEntries(TELEMETRY_SAMPLE_LAYOUT)).toEqual(
-      comparableEntries(TELEMETRY_SAMPLE_V5_LAYOUT),
+      comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT),
     );
     const v6Expected = parseLayout('#### 9.2.2', '### 9.3 隔离seek和恢复');
     expect(comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT)).toEqual(v6Expected);

@@ -363,7 +363,7 @@ fn build_experiment_sim(
         ExperimentIdentity::new_with_seed(&source, &config.input, step_hz, seed)?;
     let mut recorder = if record_replay {
         Some(ReplayRecorder::new(
-            config.input,
+            config.input.clone(),
             recorder_identity,
             revisions,
         )?)
@@ -371,7 +371,7 @@ fn build_experiment_sim(
         None
     };
     let mut sim = new_boxed_sim(source);
-    sim.apply_input(config.input);
+    sim.apply_input(config.input.clone());
     if capture_initial {
         if let Some(recorder) = recorder.as_mut() {
             recorder.capture(&mut sim)?;
@@ -582,12 +582,12 @@ impl SimInstance {
         let mut pending_samples = SampleRing::new();
         pending_samples.push(&initial_rec);
         Ok(Self {
+            initial_input: config.input.clone(),
+            current_input: config.input.clone(),
             config,
             sim,
             recorder,
             replay_identity: recorder_identity,
-            initial_input: config.input,
-            current_input: config.input,
             initial_trim,
             input_event_seq: 0,
             segment: 0,
@@ -636,8 +636,8 @@ impl SimInstance {
 
     fn sync_timeline_from_recorder(&mut self) {
         if let Some(recorder) = self.recorder.as_ref() {
-            self.initial_input = recorder.initial_input;
-            self.current_input = recorder.current_input;
+            self.initial_input = recorder.initial_input.clone();
+            self.current_input = recorder.current_input.clone();
             self.input_event_seq = recorder
                 .input_events
                 .last()
@@ -667,7 +667,7 @@ impl SimInstance {
         } else {
             Ok(ReplaySnapshot::capture(
                 &mut self.sim,
-                self.current_input,
+                self.current_input.clone(),
                 self.input_event_seq,
                 self.replay_identity,
                 self.revisions,
@@ -742,6 +742,7 @@ impl SimInstance {
                     brake: self.sim.driver_input.brake,
                     excitation_loop: source.excitation_loop,
                     excitation: Some(runtime.spec),
+                    program: self.sim.program.as_ref().map(|p| p.program.clone()),
                 };
                 self.next_input_event_seq()?;
             }
@@ -974,7 +975,7 @@ impl SimInstance {
         let normalized = wire::apply_config_patch_lite(&self.config, &patch)
             .map_err(|error| ApiError::bad_config(error.message))?;
         let mut next_config = normalized.config;
-        next_config.input = self.current_input;
+        next_config.input = self.current_input.clone();
         let physical_changed = next_config.spec != self.config.spec
             || next_config.setup != self.config.setup
             || next_config.condition != self.config.condition;
@@ -999,8 +1000,8 @@ impl SimInstance {
             self.sim = next_sim;
             self.recorder = next_recorder;
             self.replay_identity = recorder_identity;
-            self.initial_input = next_config.input;
-            self.current_input = next_config.input;
+            self.initial_input = next_config.input.clone();
+            self.current_input = next_config.input.clone();
             self.input_event_seq = 0;
             self.segment = 0;
             self.initial_excitation_input = self.excitation_input.clone();
@@ -1035,11 +1036,11 @@ impl SimInstance {
             .map_err(|error| ApiError::bad_config(error.message))?;
         let input = normalized.input;
         if let Some(recorder) = self.recorder.as_mut() {
-            recorder.input(&mut self.sim, input)?;
+            recorder.input(&mut self.sim, input.clone())?;
             self.sync_timeline_from_recorder();
         } else {
-            self.sim.apply_input(input);
-            self.current_input = input;
+            self.sim.apply_input(input.clone());
+            self.current_input = input.clone();
             self.next_input_event_seq()?;
         }
         self.excitation_input = if input.excitation.is_some() {
@@ -1051,7 +1052,7 @@ impl SimInstance {
         } else {
             None
         };
-        self.config.input = input;
+        self.config.input = input.clone();
         self.capture_and_publish()?;
         let mut w = JsonWriter::with_capacity(1024);
         w.begin_obj();
@@ -1097,7 +1098,7 @@ impl SimInstance {
             }
             if executed > 0 {
                 self.sync_post_step_evaluation(dt, sampled_last);
-                self.config.input = self.current_input;
+                self.config.input = self.current_input.clone();
                 self.publish_current()?;
             }
         }
@@ -1156,7 +1157,7 @@ impl SimInstance {
         }
         if steps > 0 {
             self.sync_post_step_evaluation(dt, sampled_last);
-            self.config.input = self.current_input;
+            self.config.input = self.current_input.clone();
             self.publish_current()?;
         }
         Ok(steps as u32)
@@ -1182,17 +1183,17 @@ impl SimInstance {
         self.ensure_live()?;
         let source = self.config.to_flat_v08();
         if let Some(recorder) = self.recorder.as_mut() {
-            recorder.reset(&mut self.sim, source, input, false)?;
+            recorder.reset(&mut self.sim, source, input.clone(), false)?;
             recorder.capture(&mut self.sim)?;
             self.sync_timeline_from_recorder();
         } else {
             self.sim.reset(source);
-            self.sim.apply_input(input);
+            self.sim.apply_input(input.clone());
             self.segment = self
                 .segment
                 .checked_add(1)
                 .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "segment overflow"))?;
-            self.current_input = input;
+            self.current_input = input.clone();
             self.next_input_event_seq()?;
         }
         self.config.input = input;
@@ -1209,11 +1210,11 @@ impl SimInstance {
     }
 
     pub fn reset(&mut self) -> ApiResult<String> {
-        self.reset_with_input(self.initial_input, true)
+        self.reset_with_input(self.initial_input.clone(), true)
     }
 
     pub fn reset_dynamics(&mut self) -> ApiResult<String> {
-        self.reset_with_input(self.current_input, false)
+        self.reset_with_input(self.current_input.clone(), false)
     }
 
     #[inline(never)]
@@ -1532,10 +1533,10 @@ impl SimInstance {
         let mut next_segment = 0_u32;
         let mut next_input_event_seq = 0_u64;
         if let Some(recorder) = next_recorder.as_mut() {
-            recorder.reset(&mut next_sim, source, next_config.input, false)?;
+            recorder.reset(&mut next_sim, source, next_config.input.clone(), false)?;
         } else {
             next_sim.reset(source);
-            next_sim.apply_input(next_config.input);
+            next_sim.apply_input(next_config.input.clone());
             next_segment = 1;
             next_input_event_seq = 1;
         }
@@ -1554,7 +1555,7 @@ impl SimInstance {
             next_sim.apply_trim(&trim);
             next_input_event_seq = 2;
         }
-        next_sim.apply_input(request.base.input);
+        next_sim.apply_input(request.base.input.clone());
         if let Some(recorder) = next_recorder.as_mut() {
             recorder.capture(&mut next_sim)?;
         }
@@ -1623,12 +1624,12 @@ impl SimInstance {
             ));
         }
 
+        self.initial_input = next_config.input.clone();
+        self.current_input = next_config.input.clone();
         self.config = next_config;
         self.sim = next_sim;
         self.recorder = next_recorder;
         self.replay_identity = recorder_identity;
-        self.initial_input = next_config.input;
-        self.current_input = next_config.input;
         self.initial_trim = Some(trim);
         self.input_event_seq = next_input_event_seq;
         self.segment = next_segment;
@@ -2068,7 +2069,11 @@ impl SimInstance {
                     return Err(ApiError::msg("E_BAD_SEQUENCE", "replay sample missing"));
                 };
                 if exc_dur.is_none() {
-                    exc_dur = sample.snapshot.excitation.map(|e| e.spec.duration);
+                    exc_dur = sample
+                        .snapshot
+                        .excitation
+                        .map(|e| e.spec.duration)
+                        .or_else(|| sample.snapshot.program.as_ref().map(|p| p.active_duration_s));
                 }
                 sample.snapshot.restore_fields_into(scratch);
                 scratch.capture_committed_with_dt_into(dt, &mut eval_box);
@@ -2118,7 +2123,7 @@ impl SimInstance {
                     count,
                     recorder.identity.physics_config_hash,
                     recorder.identity.experiment_config_hash,
-                    recorder.initial_input,
+                    recorder.initial_input.clone(),
                     recorder.input_events.as_slice(),
                     exc_dur,
                 )
@@ -2149,7 +2154,7 @@ impl SimInstance {
                     count,
                     file.identity.physics_config_hash,
                     file.identity.experiment_config_hash,
-                    file.initial_input,
+                    file.initial_input.clone(),
                     file.input_events.as_slice(),
                     exc_dur,
                 )
@@ -2219,7 +2224,7 @@ impl SimInstance {
                     .samples
                     .get(index)
                     .ok_or_else(|| ApiError::new("E_BAD_SEQUENCE", "replay cursor is out of range"))?;
-                let snap = sample.snapshot;
+                let snap = sample.snapshot.clone();
                 let frame_seq = advance_frame_seq(&mut self.frame_seq)?;
                 snap.restore_fields_into(&mut file.scratch_sim);
                 file.scratch_sim.scheduler.running = false;
@@ -2561,7 +2566,7 @@ mod tests {
         let mut reference = Sim::new(source);
         let trim = compute_trim(&TrimInput::new(&source).with_reference(&reference.reference));
         reference.apply_trim(&trim);
-        reference.apply_input(request.base.input);
+        reference.apply_input(request.base.input.clone());
         let mut tmp_eval = Evaluation::default();
         for step in 1..=grid.total_steps {
             reference.step_into(grid.dt, &mut tmp_eval);
@@ -2824,7 +2829,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(series_meta["sampleCount"], pending);
-        assert_eq!(series_meta["stride"], 72);
+        assert_eq!(series_meta["stride"], 84);
         assert!(series_meta["summary"].is_object());
         assert_eq!(series_meta["inputEvents"].as_array().unwrap().len(), 2);
         // Every single 100 Hz drained sample must match read_replay_series bit-for-bit!

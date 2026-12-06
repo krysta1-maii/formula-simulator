@@ -11,9 +11,10 @@ use crate::{
         ConditionV3, ExcitationParams, ExcitationSpec, FlatStateV08, InputV3, LoopMode,
         RigConfigV3, SetupV3, SpecV3,
     },
+    curve::{program_bits_eq, ExcitationProgramV1, PiecewiseCurveV1},
     dynamics::{
-        BodyState, ContactState, DriverInput, Evaluation, Flags, PreviousVisual, Scheduler, Sim,
-        TireState, TrimRuntime,
+        BodyState, ContactState, DriverInput, Evaluation, Flags, PreviousVisual, ProgramRuntime,
+        Scheduler, Sim, TireState, TrimRuntime,
     },
     excitation::{ExcitationRuntime, ImpulseState},
     suspension::CornerSeed,
@@ -205,12 +206,141 @@ pub fn encode_excitation(out: &mut Vec<u8>, spec: &ExcitationSpec) -> Result<(),
     encode_params(out, &spec.params)?;
     cbor_kv_num(out, "startTime", spec.start_time)
 }
+fn encode_curve(out: &mut Vec<u8>, curve: &PiecewiseCurveV1) -> Result<(), ReplayError> {
+    let entries = if curve.clamp_outside.is_some() { 3 } else { 2 };
+    cbor_len(out, 5, entries);
+    if let Some(clamp) = curve.clamp_outside {
+        cbor_text(out, "clampOutside");
+        cbor_bool(out, clamp);
+    }
+    cbor_text(out, "keyframes");
+    cbor_len(out, 4, curve.keyframes.len());
+    for kf in &curve.keyframes {
+        cbor_len(out, 5, 2);
+        cbor_kv_num(out, "x", kf.x)?;
+        cbor_kv_num(out, "y", kf.y)?;
+    }
+    cbor_text(out, "segments");
+    cbor_len(out, 4, curve.segments.len());
+    for seg in &curve.segments {
+        let mut count = 1_usize;
+        if seg.amplitude.is_some() {
+            count += 1;
+        }
+        if seg.cycles.is_some() {
+            count += 1;
+        }
+        if seg.freq_start.is_some() {
+            count += 1;
+        }
+        if seg.freq_end.is_some() {
+            count += 1;
+        }
+        cbor_len(out, 5, count);
+        if let Some(a) = seg.amplitude {
+            cbor_kv_num(out, "amplitude", a)?;
+        }
+        if let Some(c) = seg.cycles {
+            cbor_kv_num(out, "cycles", c)?;
+        }
+        if let Some(f1) = seg.freq_end {
+            cbor_kv_num(out, "freqEnd", f1)?;
+        }
+        if let Some(f0) = seg.freq_start {
+            cbor_kv_num(out, "freqStart", f0)?;
+        }
+        cbor_kv_text(out, "kind", seg.kind.as_str());
+    }
+    Ok(())
+}
+
+fn encode_opt_curve(
+    out: &mut Vec<u8>,
+    curve: Option<&PiecewiseCurveV1>,
+) -> Result<(), ReplayError> {
+    match curve {
+        Some(c) => encode_curve(out, c),
+        None => {
+            out.push(0xf6);
+            Ok(())
+        }
+    }
+}
+
+fn encode_program(out: &mut Vec<u8>, prog: &ExcitationProgramV1) -> Result<(), ReplayError> {
+    cbor_len(out, 5, 9);
+    cbor_text(out, "aero");
+    match &prog.aero {
+        None => out.push(0xf6),
+        Some(a) => {
+            cbor_len(out, 5, 2);
+            cbor_text(out, "clScale");
+            encode_opt_curve(out, a.cl_scale.as_ref())?;
+            cbor_text(out, "copDeltaPct");
+            encode_opt_curve(out, a.cop_delta_pct.as_ref())?;
+        }
+    }
+    cbor_kv_text(out, "domain", prog.domain.as_str());
+    cbor_text(out, "driver");
+    match &prog.driver {
+        None => out.push(0xf6),
+        Some(d) => {
+            cbor_len(out, 5, 3);
+            cbor_text(out, "brake");
+            encode_opt_curve(out, d.brake.as_ref())?;
+            cbor_text(out, "steerDeg");
+            encode_opt_curve(out, d.steer_deg.as_ref())?;
+            cbor_text(out, "throttle");
+            encode_opt_curve(out, d.throttle.as_ref())?;
+        }
+    }
+    cbor_text(out, "grip");
+    match &prog.grip {
+        None => out.push(0xf6),
+        Some(g) => {
+            cbor_len(out, 5, if g.dispatch_mode.is_some() { 2 } else { 1 });
+            cbor_text(out, "corners");
+            cbor_len(out, 4, 4);
+            for c in &g.corners {
+                encode_opt_curve(out, c.as_ref())?;
+            }
+            if let Some(dm) = g.dispatch_mode {
+                cbor_kv_text(out, "dispatchMode", dm.as_str());
+            }
+        }
+    }
+    cbor_text(out, "road");
+    match &prog.road {
+        None => out.push(0xf6),
+        Some(r) => {
+            cbor_len(out, 5, if r.dispatch_mode.is_some() { 2 } else { 1 });
+            cbor_text(out, "corners");
+            cbor_len(out, 4, 4);
+            for c in &r.corners {
+                encode_opt_curve(out, c.as_ref())?;
+            }
+            if let Some(dm) = r.dispatch_mode {
+                cbor_kv_text(out, "dispatchMode", dm.as_str());
+            }
+        }
+    }
+    cbor_kv_num(out, "span", prog.span)?;
+    cbor_text(out, "startTime");
+    match prog.start_time {
+        Some(t) => cbor_number(out, t)?,
+        None => out.push(0xf6),
+    }
+    cbor_kv_num(out, "tailDurationS", prog.tail_duration_s)?;
+    cbor_kv_num(out, "version", Scalar::from(prog.version))
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), ReplayError> {
     if !input_is_valid(input) {
         return Err(ReplayError::InvalidSnapshot);
     }
-    cbor_len(out, 5, 6);
+    let map_len = if input.program.is_some() { 7 } else { 6 };
+    cbor_len(out, 5, map_len);
     cbor_text(out, "brake");
     cbor_number(out, input.brake)?;
     cbor_text(out, "excitation");
@@ -221,6 +351,10 @@ pub fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), ReplayErro
     }
     cbor_text(out, "excitationLoop");
     cbor_bool(out, input.excitation_loop);
+    if let Some(prog) = input.program.as_deref() {
+        cbor_text(out, "program");
+        encode_program(out, prog)?;
+    }
     cbor_text(out, "steerDeg");
     cbor_number(out, input.steer_deg)?;
     cbor_text(out, "steerHold");
@@ -436,7 +570,7 @@ pub struct RevisionToken {
     pub setup_revision: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ReplaySnapshot {
     pub source: FlatStateV08,
     pub identity: ExperimentIdentity,
@@ -456,6 +590,7 @@ pub struct ReplaySnapshot {
     pub trim: Option<TrimResult>,
     pub trim_runtime: Option<TrimRuntime>,
     pub excitation: Option<ExcitationRuntime>,
+    pub program: Option<ProgramRuntime>,
     pub impulse: Option<ImpulseState>,
     pub road_height: [Scalar; 4],
     pub road_vel: [Scalar; 4],
@@ -492,6 +627,7 @@ impl ReplaySnapshot {
             trim: None,
             trim_runtime: None,
             excitation: None,
+            program: None,
             impulse: None,
             road_height: [0.0; 4],
             road_vel: [0.0; 4],
@@ -537,6 +673,7 @@ impl ReplaySnapshot {
             trim: sim.trim_result,
             trim_runtime: sim.trim,
             excitation: sim.excitation,
+            program: sim.program.clone(),
             impulse: sim.excitation.and_then(|runtime| runtime.impulse),
             road_height: [
                 evaluation.corners[0].road_y,
@@ -676,6 +813,7 @@ impl ReplaySnapshot {
         sim.time = self.t;
         sim.step_count = self.step_count;
         sim.excitation = self.excitation;
+        sim.program = self.program.clone();
         sim.maneuver_altered_speed = self.maneuver_altered_speed;
         sim.contact = self.contact;
         sim.corner_seed = self.corner_seed;
@@ -931,6 +1069,7 @@ pub fn input_is_valid(input: &InputV3) -> bool {
         && input.brake.is_finite()
         && (0.0..=1.0).contains(&input.brake)
         && input.excitation.map_or(true, |spec| spec_is_valid(&spec))
+        && input.program.as_deref().map_or(true, ExcitationProgramV1::is_valid)
 }
 fn option_impulse_valid(impulse: Option<ImpulseState>) -> bool {
     impulse.map_or(true, |impulse| {
@@ -1126,6 +1265,11 @@ pub fn input_bits_eq(a: &InputV3, b: &InputV3) -> bool {
             (Some(a), Some(b)) => spec_bits_eq(a, b),
             _ => false,
         }
+        && match (a.program.as_deref(), b.program.as_deref()) {
+            (None, None) => true,
+            (Some(pa), Some(pb)) => program_bits_eq(pa, pb),
+            _ => false,
+        }
 }
 fn option_impulse_eq(a: Option<ImpulseState>, b: Option<ImpulseState>) -> bool {
     match (a, b) {
@@ -1231,7 +1375,7 @@ fn option_trim_eq(a: Option<TrimResult>, b: Option<TrimResult>) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ReplaySample {
     pub ordinal: u64,
     pub segment: u32,
@@ -1349,7 +1493,7 @@ pub enum InputEventKind {
     TrimApply,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct InputTimelineEvent {
     pub segment: u32,
     pub effective_step: usize,
@@ -1388,8 +1532,8 @@ impl ReplayRecorder {
         Ok(Self {
             identity,
             revisions,
+            current_input: initial_input.clone(),
             initial_input,
-            current_input: initial_input,
             input_events: Vec::with_capacity(64),
             ring: ReplayRing::new(identity)?,
             segment: 0,
@@ -1467,13 +1611,14 @@ impl ReplayRecorder {
                     })?
             };
             let mut input = if sample.segment == 0 {
-                self.initial_input
+                self.initial_input.clone()
             } else {
                 self.input_events
                     .iter()
                     .find(|event| event.event_seq == baseline_seq)
                     .ok_or(ReplayError::InvalidSnapshot)?
                     .resulting_input
+                    .clone()
             };
             let mut last_seq = baseline_seq;
             for event in self.input_events.iter().filter(|event| {
@@ -1482,7 +1627,7 @@ impl ReplayRecorder {
                     && event.event_seq >= baseline_seq
                     && event.event_seq <= snapshot.input_event_seq
             }) {
-                input = event.resulting_input;
+                input = event.resulting_input.clone();
                 last_seq = event.event_seq;
             }
             if last_seq != snapshot.input_event_seq
@@ -1520,7 +1665,7 @@ impl ReplayRecorder {
     pub fn snapshot(&self, sim: &mut Sim) -> Result<ReplaySnapshot, ReplayError> {
         ReplaySnapshot::capture(
             sim,
-            self.current_input,
+            self.current_input.clone(),
             self.input_events.last().map_or(0, |event| event.event_seq),
             self.identity,
             self.revisions,
@@ -1553,6 +1698,7 @@ impl ReplayRecorder {
                 brake: sim.driver_input.brake,
                 excitation_loop: source.excitation_loop,
                 excitation: Some(runtime.spec),
+                program: sim.program.as_ref().map(|p| p.program.clone()),
             };
             let trim = sim.trim_result.or_else(|| {
                 Some(crate::trim::compute_trim(
@@ -1592,7 +1738,7 @@ impl ReplayRecorder {
         {
             return Err(ReplayError::Sequence);
         }
-        self.current_input = resulting_input;
+        self.current_input = resulting_input.clone();
         self.input_events.push(InputTimelineEvent {
             segment: self.segment,
             effective_step: sim.step_count,
@@ -1604,13 +1750,14 @@ impl ReplayRecorder {
         Ok(event_seq)
     }
     pub fn input(&mut self, sim: &mut Sim, input: InputV3) -> Result<u64, ReplayError> {
-        sim.apply_input(input);
+        sim.apply_input(input.clone());
         self.append(sim, InputEventKind::Input, input, None)
     }
     pub fn stop_excitation(&mut self, sim: &mut Sim) -> Result<u64, ReplayError> {
         sim.stop_excitation();
-        let mut input = self.current_input;
+        let mut input = self.current_input.clone();
         input.excitation = None;
+        input.program = None;
         self.append(sim, InputEventKind::StopExcitation, input, None)
     }
     #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1622,7 +1769,7 @@ impl ReplayRecorder {
         automatic_loop: bool,
     ) -> Result<u64, ReplayError> {
         sim.reset(source);
-        sim.apply_input(input);
+        sim.apply_input(input.clone());
         self.segment = self.segment.checked_add(1).ok_or(ReplayError::Sequence)?;
         let trim = sim.trim_result.or_else(|| {
             Some(crate::trim::compute_trim(
@@ -1643,7 +1790,7 @@ impl ReplayRecorder {
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn apply_trim(&mut self, sim: &mut Sim, trim: &TrimResult) -> Result<u64, ReplayError> {
         sim.apply_trim(trim);
-        let input = self.current_input;
+        let input = self.current_input.clone();
         self.append(sim, InputEventKind::TrimApply, input, Some(*trim))
     }
 }
@@ -1674,7 +1821,7 @@ impl ReplaySession {
         let current = recorder.snapshot(live)?;
         let before = match recorder.active_snapshot.as_ref() {
             Some(existing) => existing.clone(),
-            None => Box::new(current),
+            None => Box::new(current.clone()),
         };
         if before.identity != current.identity {
             return Err(ReplayError::Incompatible);
@@ -1699,7 +1846,7 @@ impl ReplaySession {
         if self.closed.is_some() {
             return Err(ReplayError::NotOpen);
         }
-        let sample = *recorder.ring.get(index).ok_or(ReplayError::OutOfRange)?;
+        let sample = recorder.ring.get(index).ok_or(ReplayError::OutOfRange)?.clone();
         if sample.snapshot.identity != self.before.identity {
             return Err(ReplayError::Incompatible);
         }
@@ -1829,6 +1976,7 @@ mod tests {
             brake: sim.driver_input.brake,
             excitation_loop: sim.reference.source.excitation_loop,
             excitation: sim.excitation.map(|runtime| runtime.spec),
+            program: sim.program.as_ref().map(|p| p.program.clone()),
         }
     }
 
@@ -1837,7 +1985,7 @@ mod tests {
         let mut sim = Sim::new(FlatStateV08::default());
         let input = input_for(&sim);
         let mut recorder = ReplayRecorder::new(
-            input,
+            input.clone(),
             ExperimentIdentity::new(&sim.reference.source, &input, 500).expect("frequency"),
             RevisionToken::default(),
         )
@@ -1883,7 +2031,7 @@ mod tests {
         let mut initial = input_for(&live);
         initial.excitation = Some(crate::excitation::preset(ExcitationKind::HeavyBrake, 0.0));
         let mut recorder = ReplayRecorder::new(
-            initial,
+            initial.clone(),
             ExperimentIdentity::new(&live.reference.source, &initial, 500).expect("frequency"),
             RevisionToken::default(),
         )
@@ -1929,7 +2077,7 @@ mod tests {
         let mut sim = Sim::new(FlatStateV08::default());
         let initial = input_for(&sim);
         let mut recorder = ReplayRecorder::new(
-            initial,
+            initial.clone(),
             ExperimentIdentity::new(&sim.reference.source, &initial, 500).expect("frequency"),
             RevisionToken::default(),
         )
@@ -1937,13 +2085,13 @@ mod tests {
         recorder.capture(&mut sim).expect("segment zero baseline");
         let mut changed = initial;
         changed.throttle = 0.25;
-        assert_eq!(recorder.input(&mut sim, changed).expect("input"), 1);
+        assert_eq!(recorder.input(&mut sim, changed.clone()).expect("input"), 1);
         for _ in 0..7 {
             sim.step(SIM_DT);
         }
         recorder.stop_excitation(&mut sim).expect("stop");
         recorder
-            .reset(&mut sim, FlatStateV08::default(), changed, false)
+            .reset(&mut sim, FlatStateV08::default(), changed.clone(), false)
             .expect("reset");
         let reset = recorder.input_events.last().expect("reset event");
         assert_eq!(reset.event_seq, 3);
@@ -1967,7 +2115,7 @@ mod tests {
         let mut sim = Sim::new(FlatStateV08::default());
         let initial = input_for(&sim);
         let mut recorder = ReplayRecorder::new(
-            initial,
+            initial.clone(),
             ExperimentIdentity::new(&sim.reference.source, &initial, 500).expect("frequency"),
             RevisionToken::default(),
         )
@@ -2025,7 +2173,7 @@ mod tests {
         let mut sim = Sim::new(FlatStateV08::default());
         let input = input_for(&sim);
         let mut recorder = ReplayRecorder::new(
-            input,
+            input.clone(),
             ExperimentIdentity::new(&sim.reference.source, &input, 500).expect("frequency"),
             RevisionToken::default(),
         )
@@ -2058,7 +2206,7 @@ mod tests {
         let mut sim = Sim::new(source);
         let initial = input_for(&sim);
         let mut recorder = ReplayRecorder::new(
-            initial,
+            initial.clone(),
             ExperimentIdentity::new(&sim.reference.source, &initial, 500).expect("identity"),
             RevisionToken::default(),
         )
@@ -2089,7 +2237,7 @@ mod tests {
         let mut sim = Sim::new(FlatStateV08::default());
         let input = input_for(&sim);
         let recorder = ReplayRecorder::new(
-            input,
+            input.clone(),
             ExperimentIdentity::new(&sim.reference.source, &input, 500).expect("identity"),
             RevisionToken::default(),
         )
@@ -2098,7 +2246,7 @@ mod tests {
 
         // Out-of-range brake disc temperature (< 20 and > 1400)
         for bad_t in [19.9, 1400.1] {
-            let mut s = base;
+            let mut s = base.clone();
             s.brake_disc_temp_c[0] = bad_t;
             assert_eq!(s.validate(), Err(ReplayError::InvalidSnapshot));
         }
@@ -2110,7 +2258,7 @@ mod tests {
             Box::new(|src: &mut FlatStateV08| src.wheel_rate_f = 10.0),
             Box::new(|src: &mut FlatStateV08| src.speed_kph = 400.0),
         ] {
-            let mut s = base;
+            let mut s = base.clone();
             mutate(&mut s.source);
             s.identity.physics_config_hash =
                 physics_config_hash(&s.source, s.identity.step_hz).unwrap();

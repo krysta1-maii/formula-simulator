@@ -201,10 +201,10 @@ export const TELEMETRY_SAMPLE_V6_LAYOUT = defineFrameLayout([
 
 /**
  * Active runtime default 100 Hz telemetry layout alias.
- * Remains bound to TELEMETRY_SAMPLE_V5_LAYOUT (72 f64) at M0 so existing WASM/Tauri/adapter
- * consumers stay synchronized until M1 migrates telemetry packing to 84 f64 atomically.
+ * Bound to TELEMETRY_SAMPLE_V6_LAYOUT (84 f64 / 672 B) as of M1 across Rust physics,
+ * WASM Worker, Tauri osc_bridge, and web runtime adapters.
  */
-export const TELEMETRY_SAMPLE_LAYOUT = TELEMETRY_SAMPLE_V5_LAYOUT;
+export const TELEMETRY_SAMPLE_LAYOUT = TELEMETRY_SAMPLE_V6_LAYOUT;
 
 export type TelemetrySampleV5FieldName = (typeof TELEMETRY_SAMPLE_V5_LAYOUT.entries)[number]['name'];
 export type TelemetrySampleV6FieldName = (typeof TELEMETRY_SAMPLE_V6_LAYOUT.entries)[number]['name'];

@@ -176,7 +176,7 @@ export async function decodeReplayContainerBytes(buffer: ArrayBuffer): Promise<U
 }
 
 /**
- * Formats packed 72-f64 100 Hz telemetry samples into UTF-8 CSV bytes inside the Worker.
+ * Formats packed 84-f64 100 Hz telemetry samples into UTF-8 CSV bytes inside the Worker.
  */
 export function formatTelemetrySeriesCsv(words: Float64Array, sampleCount: number): ArrayBuffer {
   const stride = TELEMETRY_SAMPLE_LAYOUT.wordCount;

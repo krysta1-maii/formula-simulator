@@ -166,6 +166,27 @@ pub fn config_from_source(source: &FlatStateV08, wheelbase: Scalar) -> AeroConfi
     }
 }
 
+/// Time-varying aerodynamic disturbance applied only for `t >= t_start` (never at `t = 0` trim).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AeroDisturbance {
+    /// Dimensionless downforce scale multiplier (default `1.0`, clamped `[0.0, 2.5]`).
+    pub cl_scale: Scalar,
+    /// Dynamic front aero balance (CoP) offset in percentage points (default `0.0`, clamped `[-25.0, 25.0]`).
+    pub cop_delta_pct: Scalar,
+    /// Vehicle wheelbase in meters for recomputing `x_cop`.
+    pub wheelbase: Scalar,
+}
+
+impl Default for AeroDisturbance {
+    fn default() -> Self {
+        Self {
+            cl_scale: 1.0,
+            cop_delta_pct: 0.0,
+            wheelbase: 3.40,
+        }
+    }
+}
+
 #[must_use]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn evaluate(
@@ -178,6 +199,76 @@ pub fn evaluate(
     let mut result = AeroResult::default();
     evaluate_into(config, body_pos, q, cg, velocity, &mut result);
     result
+}
+
+#[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn evaluate_with_disturbance(
+    config: Option<&AeroConfig>,
+    body_pos: Vec3,
+    q: Quat,
+    cg: Vec3,
+    velocity: Vec3,
+    disturbance: Option<&AeroDisturbance>,
+) -> AeroResult {
+    let mut result = AeroResult::default();
+    evaluate_with_disturbance_into(config, body_pos, q, cg, velocity, disturbance, &mut result);
+    result
+}
+
+pub fn evaluate_with_disturbance_into(
+    config: Option<&AeroConfig>,
+    body_pos: Vec3,
+    q: Quat,
+    cg: Vec3,
+    velocity: Vec3,
+    disturbance: Option<&AeroDisturbance>,
+    out: &mut AeroResult,
+) {
+    let Some(dist) = disturbance else {
+        evaluate_into(config, body_pos, q, cg, velocity, out);
+        return;
+    };
+    let cl_scale = if dist.cl_scale.is_finite() {
+        scalar::clamp(dist.cl_scale, 0.0, 2.5)
+    } else {
+        1.0
+    };
+    let cop_delta_pct = if dist.cop_delta_pct.is_finite() {
+        scalar::clamp(dist.cop_delta_pct, -25.0, 25.0)
+    } else {
+        0.0
+    };
+    if cl_scale == 1.0 && cop_delta_pct == 0.0 {
+        evaluate_into(config, body_pos, q, cg, velocity, out);
+        return;
+    }
+    let Some(base) = config.filter(|c| c.enabled) else {
+        *out = AeroResult {
+            enabled: false,
+            cop_road: cg,
+            ..AeroResult::default()
+        };
+        return;
+    };
+    let wheelbase = if dist.wheelbase.is_finite() && dist.wheelbase > 0.5 {
+        dist.wheelbase
+    } else {
+        3.40
+    };
+    let balance_eff = scalar::clamp(base.aero_balance_pct + cop_delta_pct, 15.0, 85.0);
+    let front_share = balance_eff / 100.0;
+    let x_cop = (front_share - 0.5) * wheelbase;
+    let perturbed = AeroConfig {
+        cl_a: base.cl_a * cl_scale,
+        aero_level: scalar::clamp(base.aero_level * cl_scale, 0.0, 250.0),
+        aero_balance_pct: balance_eff,
+        front_share,
+        x_cop,
+        cop_body: Vec3::new(x_cop, base.y_cop, base.z_cop),
+        ..*base
+    };
+    evaluate_into(Some(&perturbed), body_pos, q, cg, velocity, out);
 }
 
 pub fn evaluate_into(

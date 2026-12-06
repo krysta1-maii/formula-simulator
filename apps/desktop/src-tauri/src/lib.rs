@@ -1,6 +1,7 @@
 pub mod error;
 pub mod file_io;
 pub mod osc_bridge;
+pub mod preset_compare_host;
 pub mod sweep_host;
 
 use std::sync::{Arc, Mutex};
@@ -221,6 +222,7 @@ pub fn run_with_start_time(started_at: Instant) {
             sweep_host::fs01_sweep_cancel,
             sweep_host::fs01_sweep_release,
             sweep_host::fs01_sweep_export_parquet,
+            preset_compare_host::fs01_run_preset_comparison,
             file_io::fs01_open_replay_file,
             file_io::fs01_open_setup_json,
             file_io::fs01_save_binary_file,

@@ -24,10 +24,29 @@ const adapter = createWasmPhysicsAdapter();
 const runtime = new PhysicsWorkerRuntime(host, adapter);
 
 nativeHost.onmessage = (event: MessageEvent) => {
-  const data = event.data as { __fs01WasmModule?: unknown } | null;
+  const data = event.data as {
+    __fs01WasmModule?: unknown;
+    __fs01PresetCompareId?: unknown;
+    requestJson?: unknown;
+  } | null;
   if (data && typeof data === 'object'
       && '__fs01WasmModule' in data && data.__fs01WasmModule instanceof WebAssembly.Module) {
     setPrecompiledWasmModule(data.__fs01WasmModule);
+    return;
+  }
+  if (data && typeof data === 'object'
+      && typeof data.__fs01PresetCompareId === 'string'
+      && typeof data.requestJson === 'string') {
+    const id = data.__fs01PresetCompareId;
+    try {
+      const buffer = adapter.runPresetComparisonBinary(data.requestJson);
+      nativeHost.postMessage({ __fs01PresetCompareId: id, buffer }, [buffer]);
+    } catch (error) {
+      nativeHost.postMessage({
+        __fs01PresetCompareId: id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     return;
   }
   runtimeHandler?.(event);

@@ -11,13 +11,21 @@ use crate::config::{
 };
 #[cfg(feature = "std")]
 use crate::config::STORAGE_SCHEMA_VERSION;
+use crate::curve::{
+    AeroDisturbanceChannelV1, CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1,
+    DecoupledGripChannelV1, DriverInputChannelV1, ExcitationDomain, ExcitationProgramV1,
+    PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode, CL_SCALE_MAX, CL_SCALE_MIN,
+    COP_DELTA_PCT_MAX, COP_DELTA_PCT_MIN, GRIP_SCALE_MAX, GRIP_SCALE_MIN, MAX_CURVE_KEYFRAMES,
+    MAX_PROGRAM_SPAN, MAX_PROGRAM_TAIL_S, MAX_SEGMENT_CYCLES, MAX_SEGMENT_FREQ, MIN_PROGRAM_SPAN,
+    ROAD_MM_MAX, ROAD_MM_MIN, STEER_DEG_MAX, STEER_DEG_MIN,
+};
 use crate::json_lite::{self, obj_contains_key, obj_get, JVal, JsonWriter};
 use crate::Scalar;
 #[cfg(feature = "std")]
 use serde::Serialize;
 #[cfg(feature = "std")]
 use serde_json::{Map, Value};
-use std::{borrow::ToOwned, string::String, vec::Vec};
+use std::{borrow::ToOwned, string::String, sync::Arc, vec::Vec};
 
 pub const STORAGE_KEY_V1: &str = "fs01.dynamic.setup.v1";
 pub const STORAGE_KEY_SETUP_V2: &str = "fs01.rig.setup.v2";
@@ -45,7 +53,7 @@ pub const EXC_TAIL_NUM_CSV: &str = "pulseLengthM,freqHz,cycles,fStartHz,fEndHz,s
 const SPEC_KEYS_CSV: &str = "chassisPreset,wheelbase,trackFront,trackRear,wheelRadius,tireWidthF,tireWidthR,dryMass,inertiaScale,maxDriveTorque,maxBrakeTorque,aeroRefClA,aeroRefCdA";
 const SETUP_KEYS_CSV: &str = "fuelMass,frontWeightPct,cgHeight,cgLateral,wheelRateF,wheelRateR,dampingF,dampingR,arbFront,arbRear,rideHeightF,rideHeightR,bumpStopGapF,bumpStopGapR,tireCompound,brakeBias,aeroLevel,aeroBalance,mass";
 const CONDITION_KEYS_CSV: &str = "venue,regime,slope,bank,surfaceGrip,friction,speedKph,targetLatG,turnRadiusM,speedHold";
-const INPUT_KEYS_CSV: &str = "steer,steerDeg,steerHold,throttle,brake,excitationLoop,excitation";
+const INPUT_KEYS_CSV: &str = "steer,steerDeg,steerHold,throttle,brake,excitationLoop,excitation,program";
 const VIEW_KEYS_CSV: &str = "units,xray,showLoads,showTireForces,showAeroCoP,showCG,showLabels,showParts,showTires,cameraMode,playbackRate,renderBackend,qualityPreset,showBrakeGlow,showSparks,showTireMarks,showAeroFlow";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -325,6 +333,123 @@ pub fn write_condition_json(w: &mut JsonWriter, condition: &ConditionV3) {
 }
 
 #[inline(never)]
+pub fn write_curve_json(w: &mut JsonWriter, curve: &PiecewiseCurveV1) {
+    w.begin_obj();
+    w.key("keyframes");
+    w.begin_arr();
+    for kf in &curve.keyframes {
+        w.begin_obj();
+        w.field_f64("x", kf.x);
+        w.field_f64("y", kf.y);
+        w.end_obj();
+    }
+    w.end_arr();
+    w.key("segments");
+    w.begin_arr();
+    for seg in &curve.segments {
+        w.begin_obj();
+        w.field_str("kind", seg.kind.as_str());
+        if let Some(a) = seg.amplitude {
+            w.field_f64("amplitude", a);
+        }
+        if let Some(c) = seg.cycles {
+            w.field_f64("cycles", c);
+        }
+        if let Some(f0) = seg.freq_start {
+            w.field_f64("freqStart", f0);
+        }
+        if let Some(f1) = seg.freq_end {
+            w.field_f64("freqEnd", f1);
+        }
+        w.end_obj();
+    }
+    w.end_arr();
+    if let Some(clamp) = curve.clamp_outside {
+        w.field_bool("clampOutside", clamp);
+    }
+    w.end_obj();
+}
+
+#[inline(never)]
+fn write_opt_curve_json(w: &mut JsonWriter, curve: Option<&PiecewiseCurveV1>) {
+    match curve {
+        Some(c) => write_curve_json(w, c),
+        None => w.null(),
+    }
+}
+
+#[inline(never)]
+pub fn write_program_json(w: &mut JsonWriter, prog: &ExcitationProgramV1) {
+    w.begin_obj();
+    w.field_u64("version", u64::from(prog.version));
+    w.field_str("domain", prog.domain.as_str());
+    w.field_opt_f64("startTime", prog.start_time);
+    w.field_f64("span", prog.span);
+    w.field_f64("tailDurationS", prog.tail_duration_s);
+    w.key("road");
+    match &prog.road {
+        None => w.null(),
+        Some(road) => {
+            w.begin_obj();
+            if let Some(dm) = road.dispatch_mode {
+                w.field_str("dispatchMode", dm.as_str());
+            }
+            w.key("corners");
+            w.begin_arr();
+            for c in &road.corners {
+                write_opt_curve_json(w, c.as_ref());
+            }
+            w.end_arr();
+            w.end_obj();
+        }
+    }
+    w.key("grip");
+    match &prog.grip {
+        None => w.null(),
+        Some(grip) => {
+            w.begin_obj();
+            if let Some(dm) = grip.dispatch_mode {
+                w.field_str("dispatchMode", dm.as_str());
+            }
+            w.key("corners");
+            w.begin_arr();
+            for c in &grip.corners {
+                write_opt_curve_json(w, c.as_ref());
+            }
+            w.end_arr();
+            w.end_obj();
+        }
+    }
+    w.key("aero");
+    match &prog.aero {
+        None => w.null(),
+        Some(aero) => {
+            w.begin_obj();
+            w.key("clScale");
+            write_opt_curve_json(w, aero.cl_scale.as_ref());
+            w.key("copDeltaPct");
+            write_opt_curve_json(w, aero.cop_delta_pct.as_ref());
+            w.end_obj();
+        }
+    }
+    w.key("driver");
+    match &prog.driver {
+        None => w.null(),
+        Some(driver) => {
+            w.begin_obj();
+            w.key("steerDeg");
+            write_opt_curve_json(w, driver.steer_deg.as_ref());
+            w.key("throttle");
+            write_opt_curve_json(w, driver.throttle.as_ref());
+            w.key("brake");
+            write_opt_curve_json(w, driver.brake.as_ref());
+            w.end_obj();
+        }
+    }
+    w.end_obj();
+}
+
+#[inline(never)]
 pub fn write_input_json(w: &mut JsonWriter, input: &InputV3) {
     w.begin_obj();
     w.field_f64("steerDeg", input.steer_deg);
@@ -336,6 +461,10 @@ pub fn write_input_json(w: &mut JsonWriter, input: &InputV3) {
     match input.excitation.as_ref() {
         Some(spec) => write_excitation_spec_json(w, spec),
         None => w.null(),
+    }
+    if let Some(prog) = input.program.as_deref() {
+        w.key("program");
+        write_program_json(w, prog);
     }
     w.end_obj();
 }
@@ -430,7 +559,7 @@ pub fn apply_input_patch_lite(
     let object = expect_object(patch, "input")?;
     let mut ctx = CleanCtx::new(NumberMode::Strict, false);
     ctx.unknown_csv(object, "input", INPUT_KEYS_CSV);
-    let mut next = *base;
+    let mut next = base.clone();
 
     if obj_contains_key(object, "steerDeg") {
         next.steer_deg = strict_optional_number(
@@ -520,8 +649,22 @@ pub fn apply_input_patch_lite(
             ))
         }
     }
+    match obj_get(object, "program") {
+        None => {}
+        Some(JVal::Null) => next.program = None,
+        Some(value @ JVal::Obj(_)) => {
+            let prog = parse_program_lite(value, "input.program")?;
+            next.program = Some(Arc::new(prog));
+        }
+        Some(_) => {
+            return Err(WireError::bad_config(
+                "input.program",
+                "program must be an object or null",
+            ))
+        }
+    }
     Ok(InputLiteOutcome {
-        input: next,
+        input: next.clone(),
         effective_loop: next.excitation.map(|item| item.r#loop),
         warnings: ctx.warnings,
     })
@@ -639,7 +782,7 @@ pub fn load_experiment_input(
         ExcitationMode::NormalizedReplay,
     )?;
     Ok(InputOutcome {
-        input: serde_json::to_value(normalized).expect("InputV3 is JSON serializable"),
+        input: serde_json::to_value(&normalized).expect("InputV3 is JSON serializable"),
         effective_loop: normalized.excitation.map(|item| item.r#loop),
         warnings: ctx.warnings,
     })
@@ -1070,10 +1213,10 @@ fn clean_config_lite(
     let input = if include_input {
         match layer_object(object, "input", &mut ctx)? {
             Some(value) => clean_input(value, &base.input, &mut ctx, 0.0, exc_mode)?,
-            None => base.input,
+            None => base.input.clone(),
         }
     } else {
-        base.input
+        base.input.clone()
     };
     Ok(ConfigLiteOutcome {
         config: RigConfigV3 {
@@ -1466,7 +1609,7 @@ fn clean_input(
     excitation_mode: ExcitationMode,
 ) -> Result<InputV3, WireError> {
     ctx.unknown_csv(object, "input", INPUT_KEYS_CSV);
-    let mut out = *base;
+    let mut out = base.clone();
     out.steer_deg = if obj_contains_key(object, "steerDeg") {
         ctx.number(object, "input", "steerDeg", out.steer_deg, -18.0, 18.0)
     } else if obj_contains_key(object, "steer") {
@@ -1505,7 +1648,373 @@ fn clean_input(
             ))
         }
     }
+    match obj_get(object, "program") {
+        None => {}
+        Some(JVal::Null) => out.program = None,
+        Some(value @ JVal::Obj(_)) => {
+            let prog = parse_program_lite(value, "input.program")?;
+            out.program = Some(Arc::new(prog));
+        }
+        Some(_) => {
+            return Err(WireError::bad_config(
+                "input.program",
+                "expected excitation program object or null",
+            ))
+        }
+    }
     Ok(out)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn parse_curve_lite(
+    val: &JVal,
+    path: &str,
+    min_y: Scalar,
+    max_y: Scalar,
+) -> Result<PiecewiseCurveV1, WireError> {
+    let obj = expect_object(val, path)?;
+    for (k, _) in obj {
+        if !matches!(k.as_str(), "keyframes" | "segments" | "clampOutside") {
+            return Err(WireError::bad_config(path, "unknown field on PiecewiseCurveV1"));
+        }
+    }
+    let clamp_outside = match obj_get(obj, "clampOutside") {
+        None => None,
+        Some(JVal::Bool(b)) => Some(*b),
+        Some(_) => return Err(WireError::bad_config(path, "clampOutside must be boolean")),
+    };
+    let Some(kfs_arr) = obj_get(obj, "keyframes").and_then(JVal::as_array) else {
+        return Err(WireError::bad_config(path, "keyframes array required"));
+    };
+    if kfs_arr.len() < 2 || kfs_arr.len() > MAX_CURVE_KEYFRAMES {
+        return Err(WireError::bad_config(
+            path,
+            "keyframes must have between 2 and 64 entries",
+        ));
+    }
+    let mut keyframes = Vec::with_capacity(kfs_arr.len());
+    let mut prev_x = Scalar::NEG_INFINITY;
+    for kf_val in kfs_arr {
+        let kf_obj = expect_object(kf_val, path)?;
+        let Some(x) = obj_get(kf_obj, "x").and_then(JVal::as_f64) else {
+            return Err(WireError::bad_config(path, "keyframe.x must be finite number"));
+        };
+        let Some(y) = obj_get(kf_obj, "y").and_then(JVal::as_f64) else {
+            return Err(WireError::bad_config(path, "keyframe.y must be finite number"));
+        };
+        if !(0.0..=MAX_PROGRAM_SPAN).contains(&x) || x <= prev_x {
+            return Err(WireError::bad_config(
+                path,
+                "keyframe.x must be strictly increasing within [0, 10000]",
+            ));
+        }
+        if !(min_y..=max_y).contains(&y) {
+            return Err(WireError::bad_config(path, "keyframe.y out of valid range"));
+        }
+        prev_x = x;
+        keyframes.push(CurveKeyframeV1 { x, y });
+    }
+    let Some(segs_arr) = obj_get(obj, "segments").and_then(JVal::as_array) else {
+        return Err(WireError::bad_config(path, "segments array required"));
+    };
+    if segs_arr.len() != keyframes.len() - 1 {
+        return Err(WireError::bad_config(
+            path,
+            "segments length must equal keyframes.length - 1",
+        ));
+    }
+    let amp_bound = (max_y - min_y).abs();
+    let mut segments = Vec::with_capacity(segs_arr.len());
+    for seg_val in segs_arr {
+        let seg_obj = expect_object(seg_val, path)?;
+        for (k, _) in seg_obj {
+            if !matches!(k.as_str(), "kind" | "amplitude" | "cycles" | "freqStart" | "freqEnd") {
+                return Err(WireError::bad_config(path, "unknown field on CurveSegmentV1"));
+            }
+        }
+        let Some(kind_str) = obj_get(seg_obj, "kind").and_then(JVal::as_str) else {
+            return Err(WireError::bad_config(path, "segment.kind string required"));
+        };
+        let Some(kind) = CurveSegmentKind::from_str(kind_str) else {
+            return Err(WireError::bad_config(path, "invalid segment.kind"));
+        };
+        let amplitude = match obj_get(seg_obj, "amplitude") {
+            None => None,
+            Some(v) => {
+                let Some(a) = v.as_f64() else {
+                    return Err(WireError::bad_config(path, "segment.amplitude must be finite"));
+                };
+                if a < -amp_bound || a > amp_bound {
+                    return Err(WireError::bad_config(path, "segment.amplitude out of range"));
+                }
+                Some(a)
+            }
+        };
+        let cycles = match obj_get(seg_obj, "cycles") {
+            None => None,
+            Some(v) => {
+                let Some(c) = v.as_f64() else {
+                    return Err(WireError::bad_config(path, "segment.cycles must be finite"));
+                };
+                if !(0.0..=MAX_SEGMENT_CYCLES).contains(&c) {
+                    return Err(WireError::bad_config(path, "segment.cycles out of range"));
+                }
+                Some(c)
+            }
+        };
+        let freq_start = match obj_get(seg_obj, "freqStart") {
+            None => None,
+            Some(v) => {
+                let Some(f) = v.as_f64() else {
+                    return Err(WireError::bad_config(path, "segment.freqStart must be finite"));
+                };
+                if !(0.0..=MAX_SEGMENT_FREQ).contains(&f) {
+                    return Err(WireError::bad_config(path, "segment.freqStart out of range"));
+                }
+                Some(f)
+            }
+        };
+        let freq_end = match obj_get(seg_obj, "freqEnd") {
+            None => None,
+            Some(v) => {
+                let Some(f) = v.as_f64() else {
+                    return Err(WireError::bad_config(path, "segment.freqEnd must be finite"));
+                };
+                if !(0.0..=MAX_SEGMENT_FREQ).contains(&f) {
+                    return Err(WireError::bad_config(path, "segment.freqEnd out of range"));
+                }
+                Some(f)
+            }
+        };
+        segments.push(CurveSegmentV1 {
+            kind,
+            amplitude,
+            cycles,
+            freq_start,
+            freq_end,
+        });
+    }
+    Ok(PiecewiseCurveV1 {
+        keyframes,
+        segments,
+        clamp_outside,
+    })
+}
+
+fn parse_opt_curve_lite(
+    obj: &[(String, JVal)],
+    key: &str,
+    path: &str,
+    min_y: Scalar,
+    max_y: Scalar,
+) -> Result<Option<PiecewiseCurveV1>, WireError> {
+    match obj_get(obj, key) {
+        None | Some(JVal::Null) => Ok(None),
+        Some(v) => Ok(Some(parse_curve_lite(v, path, min_y, max_y)?)),
+    }
+}
+
+fn parse_corner_channel_lite(
+    val: &JVal,
+    path: &str,
+    min_y: Scalar,
+    max_y: Scalar,
+) -> Result<(Option<WheelDispatchMode>, [Option<PiecewiseCurveV1>; 4]), WireError> {
+    let obj = expect_object(val, path)?;
+    for (k, _) in obj {
+        if !matches!(k.as_str(), "dispatchMode" | "corners") {
+            return Err(WireError::bad_config(path, "unknown field on corner channel"));
+        }
+    }
+    let dispatch_mode = match obj_get(obj, "dispatchMode") {
+        None => None,
+        Some(v) => {
+            let Some(s) = v.as_str() else {
+                return Err(WireError::bad_config(path, "dispatchMode must be string"));
+            };
+            let Some(mode) = WheelDispatchMode::from_str(s) else {
+                return Err(WireError::bad_config(path, "invalid dispatchMode"));
+            };
+            Some(mode)
+        }
+    };
+    let Some(arr) = obj_get(obj, "corners").and_then(JVal::as_array) else {
+        return Err(WireError::bad_config(path, "corners array of length 4 required"));
+    };
+    if arr.len() != 4 {
+        return Err(WireError::bad_config(path, "corners must have exactly 4 entries"));
+    }
+    let mut corners: [Option<PiecewiseCurveV1>; 4] = [None, None, None, None];
+    for (i, slot) in arr.iter().enumerate() {
+        if !matches!(slot, JVal::Null) {
+            corners[i] = Some(parse_curve_lite(slot, path, min_y, max_y)?);
+        }
+    }
+    Ok((dispatch_mode, corners))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn parse_program_lite(val: &JVal, path: &str) -> Result<ExcitationProgramV1, WireError> {
+    let obj = expect_object(val, path)?;
+    for (k, _) in obj {
+        if !matches!(
+            k.as_str(),
+            "version"
+                | "domain"
+                | "startTime"
+                | "span"
+                | "tailDurationS"
+                | "road"
+                | "grip"
+                | "aero"
+                | "driver"
+        ) {
+            return Err(WireError::bad_config(path, "unknown field on ExcitationProgramV1"));
+        }
+    }
+    let Some(version_f) = obj_get(obj, "version").and_then(JVal::as_f64) else {
+        return Err(WireError::bad_config(path, "program.version = 1 required"));
+    };
+    if version_f != 1.0 {
+        return Err(WireError::bad_config(path, "program.version must be 1"));
+    }
+    let Some(domain_str) = obj_get(obj, "domain").and_then(JVal::as_str) else {
+        return Err(WireError::bad_config(path, "program.domain string required"));
+    };
+    let Some(domain) = ExcitationDomain::from_str(domain_str) else {
+        return Err(WireError::bad_config(path, "invalid program.domain"));
+    };
+    let start_time = match obj_get(obj, "startTime") {
+        None | Some(JVal::Null) => None,
+        Some(v) => {
+            let Some(t) = v.as_f64() else {
+                return Err(WireError::bad_config(path, "program.startTime must be finite"));
+            };
+            if t < 0.0 {
+                return Err(WireError::bad_config(path, "program.startTime must be >= 0"));
+            }
+            Some(t)
+        }
+    };
+    let Some(span) = obj_get(obj, "span").and_then(JVal::as_f64) else {
+        return Err(WireError::bad_config(path, "program.span must be finite"));
+    };
+    if !(MIN_PROGRAM_SPAN..=MAX_PROGRAM_SPAN).contains(&span) {
+        return Err(WireError::bad_config(path, "program.span out of range"));
+    }
+    let Some(tail_duration_s) = obj_get(obj, "tailDurationS").and_then(JVal::as_f64) else {
+        return Err(WireError::bad_config(path, "program.tailDurationS must be finite"));
+    };
+    if !(0.0..=MAX_PROGRAM_TAIL_S).contains(&tail_duration_s) {
+        return Err(WireError::bad_config(path, "program.tailDurationS out of range"));
+    }
+
+    let road = match obj_get(obj, "road") {
+        None | Some(JVal::Null) => None,
+        Some(v) => {
+            let (dispatch_mode, corners) =
+                parse_corner_channel_lite(v, "input.program.road", ROAD_MM_MIN, ROAD_MM_MAX)?;
+            Some(RoadHeightChannelV1 {
+                dispatch_mode,
+                corners,
+            })
+        }
+    };
+    let grip = match obj_get(obj, "grip") {
+        None | Some(JVal::Null) => None,
+        Some(v) => {
+            let (dispatch_mode, corners) =
+                parse_corner_channel_lite(v, "input.program.grip", GRIP_SCALE_MIN, GRIP_SCALE_MAX)?;
+            Some(DecoupledGripChannelV1 {
+                dispatch_mode,
+                corners,
+            })
+        }
+    };
+    let aero = match obj_get(obj, "aero") {
+        None | Some(JVal::Null) => None,
+        Some(v) => {
+            let aobj = expect_object(v, "input.program.aero")?;
+            for (k, _) in aobj {
+                if !matches!(k.as_str(), "clScale" | "copDeltaPct") {
+                    return Err(WireError::bad_config(
+                        "input.program.aero",
+                        "unknown field on aero channel",
+                    ));
+                }
+            }
+            let cl_scale = parse_opt_curve_lite(
+                aobj,
+                "clScale",
+                "input.program.aero.clScale",
+                CL_SCALE_MIN,
+                CL_SCALE_MAX,
+            )?;
+            let cop_delta_pct = parse_opt_curve_lite(
+                aobj,
+                "copDeltaPct",
+                "input.program.aero.copDeltaPct",
+                COP_DELTA_PCT_MIN,
+                COP_DELTA_PCT_MAX,
+            )?;
+            Some(AeroDisturbanceChannelV1 {
+                cl_scale,
+                cop_delta_pct,
+            })
+        }
+    };
+    let driver = match obj_get(obj, "driver") {
+        None | Some(JVal::Null) => None,
+        Some(v) => {
+            let dobj = expect_object(v, "input.program.driver")?;
+            for (k, _) in dobj {
+                if !matches!(k.as_str(), "steerDeg" | "throttle" | "brake") {
+                    return Err(WireError::bad_config(
+                        "input.program.driver",
+                        "unknown field on driver channel",
+                    ));
+                }
+            }
+            let steer_deg = parse_opt_curve_lite(
+                dobj,
+                "steerDeg",
+                "input.program.driver.steerDeg",
+                STEER_DEG_MIN,
+                STEER_DEG_MAX,
+            )?;
+            let throttle = parse_opt_curve_lite(
+                dobj,
+                "throttle",
+                "input.program.driver.throttle",
+                0.0,
+                1.0,
+            )?;
+            let brake = parse_opt_curve_lite(
+                dobj,
+                "brake",
+                "input.program.driver.brake",
+                0.0,
+                1.0,
+            )?;
+            Some(DriverInputChannelV1 {
+                steer_deg,
+                throttle,
+                brake,
+            })
+        }
+    };
+
+    Ok(ExcitationProgramV1 {
+        version: 1,
+        domain,
+        start_time,
+        span,
+        tail_duration_s,
+        road,
+        grip,
+        aero,
+        driver,
+    })
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]

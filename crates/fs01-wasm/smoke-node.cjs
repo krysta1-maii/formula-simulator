@@ -132,7 +132,7 @@ const selfTests = JSON.parse(wasm.run_self_tests(handle, null));
 assert(selfTests.total === 30 && selfTests.passed === 30 && selfTests.allPass === true, '30 self-tests');
 const pendingSamples = wasm.pending_telemetry_sample_count(handle);
 assert(pendingSamples >= 2, 'pending 100Hz telemetry samples');
-const sampleBuf = new Float64Array(pendingSamples * 72);
+const sampleBuf = new Float64Array(pendingSamples * 84);
 assert(wasm.drain_telemetry_samples(handle, sampleBuf) === pendingSamples, 'drain 100Hz telemetry samples');
 const replayBytes = wasm.export_replay(handle, JSON.stringify({ appVersion: '0.8.0', createdAt: '2026-12-01T00:00:00.000Z' }));
 assert(replayBytes.length > 8 && Buffer.from(replayBytes.slice(0, 8)).toString('ascii') === 'FS01RPL5', 'export FS01RPL5');
@@ -140,9 +140,26 @@ const fileOpened = JSON.parse(wasm.open_replay_bytes(handle, JSON.stringify({
   source: 'fs01replay', sessionId: 'node-session', replaySessionId: 'node-file-replay', initialSampleIndex: null,
 }), replayBytes));
 assert(fileOpened.source === 'fs01replay' && fileOpened.sampleCount === wasm.replay_sample_count(handle, 'node-file-replay'), 'open FS01RPL5');
-const seriesBuf = new Float64Array(fileOpened.sampleCount * 72);
+const seriesBuf = new Float64Array(fileOpened.sampleCount * 84);
 const seriesMeta = JSON.parse(wasm.read_replay_series(handle, 'node-file-replay', seriesBuf));
-assert(seriesMeta.stride === 72 && seriesMeta.sampleCount === fileOpened.sampleCount && seriesMeta.summary !== null, 'read replay series');
+assert(seriesMeta.stride === 84 && seriesMeta.sampleCount === fileOpened.sampleCount && seriesMeta.summary !== null, 'read replay series');
+const cmpBytes = wasm.run_preset_comparison(JSON.stringify({
+  presets: [
+    { id: 'soft', label: 'Soft', config: { setup: { wheelRateF: 100 } } },
+    { id: 'stiff', label: 'Stiff', config: { setup: { wheelRateF: 220 } } },
+  ],
+  condition: { venue: 'rig', regime: 'cruise', speedKph: 140, speedHold: true },
+  input: {
+    program: {
+      version: 1, domain: 'time_t', startTime: 0, span: 0.3, tailDurationS: 0.1,
+      road: null, grip: null, aero: null, driver: null,
+    },
+  },
+  stepHz: 500,
+}));
+assert(cmpBytes.length > 32 && Buffer.from(cmpBytes.slice(0, 4)).toString('ascii') === 'FS01', 'run_preset_comparison binary magic');
+const cmpView = new DataView(cmpBytes.buffer, cmpBytes.byteOffset, 32);
+assert(cmpView.getUint32(8, true) === 2 && cmpView.getUint32(12, true) === 84, 'run_preset_comparison 2 presets x 84 stride');
 assert(JSON.parse(wasm.close_replay(handle, 'node-file-replay')).bitwiseIdentical === true, 'close FS01RPL5 isolation');
 // Decoupled sweepApply after stepping live sim
 assert(wasm.step(handle, 5) === 5, 'advance live after sweep');

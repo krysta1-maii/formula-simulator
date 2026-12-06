@@ -53,7 +53,7 @@ fn profile_native_sweep() {
     let started = Instant::now();
     for (sim, trim) in sims.iter_mut().zip(&trims) {
         sim.apply_trim(trim);
-        sim.apply_input(request.base.input);
+        sim.apply_input(request.base.input.clone());
     }
     let apply_ms = milliseconds(started);
     std::hint::black_box(&sims);

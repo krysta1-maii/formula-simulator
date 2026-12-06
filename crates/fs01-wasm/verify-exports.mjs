@@ -16,7 +16,8 @@ const required = [
   'step_backward', 'sweep_apply', 'reset', 'resetDynamics', 'sweep_template_standalone',
   'run_sweep_cell_standalone', 'sweep_template_detached', 'run_sweep_cell_detached',
   'register_sweep_result', 'prepare_sweep_cell', 'prepare_sweep_cell_detached',
-  'prepare_sweep_grid_detached', 'run_sweep_cell_into', 'dispose_sweep_grid', 'cancel', 'dispose',
+  'prepare_sweep_grid_detached', 'run_sweep_cell_into', 'dispose_sweep_grid',
+  'run_preset_comparison', 'cancel', 'dispose',
 ];
 const names = [...present];
 const matches = (name) => present.has(name)

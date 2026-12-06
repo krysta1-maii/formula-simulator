@@ -725,7 +725,7 @@ fn invalid_input_patch_never_partially_mutates_base() {
         excitation: Some(normalized_typed("launch", true)),
         ..InputV3::default()
     };
-    let before = base;
+    let before = base.clone();
     let error = apply_input_patch(
         &base,
         &json!({

@@ -130,7 +130,7 @@ export function makeReplaySeriesData(sampleCount = 4): ReplaySeriesData {
     stepHz: 500,
     sampleHz: 100,
     sampleCount,
-    stride: 72,
+    stride: TELEMETRY_SAMPLE_WORD_COUNT,
     physicsConfigHash: HASH_A,
     experimentConfigHash: HASH_B,
     initialInput: makeConfig().input,

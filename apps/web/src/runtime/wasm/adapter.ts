@@ -71,6 +71,7 @@ export interface WasmBindings {
     statusCode: number, completedCount: number, packedWords: Float64Array,
   ): boolean;
   cancel(runId: string): boolean;
+  run_preset_comparison(requestJson: string): Uint8Array;
   dispose(handle: number): boolean;
 }
 
@@ -128,6 +129,8 @@ export interface WasmPhysicsAdapter extends PhysicsWorkerAdapter {
   ): void;
   /** Sets the active cooperative sweep's cancellation token immediately. */
   requestSweepCancellation(runId: string): void;
+  /** Runs binary batch preset comparison (1..4 presets) via WASM without JSON float arrays. */
+  runPresetComparisonBinary(requestJson: string): ArrayBuffer;
   dispose(): void;
 }
 
@@ -338,6 +341,17 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     if (this.activeSweep?.runId !== runId) return;
     this.activeSweep.controller.abort();
     this.cooperativeCancellations.add(runId);
+  }
+
+  runPresetComparisonBinary(requestJson: string): ArrayBuffer {
+    const { bindings } = this.context();
+    try {
+      const raw = this.call(bindings, 'run_preset_comparison', false,
+        () => bindings.run_preset_comparison(requestJson));
+      return raw.slice().buffer;
+    } catch (error) {
+      throw toProtocolException(error, 'E_INTERNAL', 'run_preset_comparison', this.initData?.sessionId);
+    }
   }
 
   sweepTemplate(request: SweepRequestV1): SweepResultV1 {
