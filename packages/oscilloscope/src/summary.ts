@@ -1,16 +1,28 @@
 import {
   TELEMETRY_SAMPLE_FLAGS,
-  TELEMETRY_SAMPLE_OFFSETS,
+  TELEMETRY_SAMPLE_V6_OFFSETS,
+  decodeTelemetrySampleDepartureKind,
   decodeTelemetrySampleLockWheel,
+  type DepartureKind,
 } from '@fs01/protocol';
 import {
+  OSCILLOSCOPE_CHANNEL_GROUPS,
   OSCILLOSCOPE_SAMPLE_DT,
-  OSCILLOSCOPE_SAMPLE_STRIDE,
+  type ForceUnit,
+  type OscilloscopeChannelGroupId,
   type OscilloscopeSeries,
 } from './series';
 
 export interface FirstLockupInfo {
   readonly wheel: 'FL' | 'FR' | 'RL' | 'RR';
+  readonly speedKph: number;
+  readonly tRel: number;
+  readonly sampleIndex: number;
+}
+
+export interface FirstDepartureInfo {
+  readonly kind: Exclude<DepartureKind, 'none'>;
+  readonly wheel: 'FL' | 'FR' | 'RL' | 'RR' | null;
   readonly speedKph: number;
   readonly tRel: number;
   readonly sampleIndex: number;
@@ -40,6 +52,7 @@ export interface SeriesSummary {
   readonly peakAccelG: number;
   readonly peakLatG: number;
   readonly firstLockup: FirstLockupInfo | null;
+  readonly firstDeparture?: FirstDepartureInfo | null;
   readonly yawDelayMs: number;
   readonly steadyUndersteerDeg: number;
 }
@@ -70,7 +83,42 @@ export interface SeriesSummaryDelta {
   readonly durationSec: number;
 }
 
-const O = TELEMETRY_SAMPLE_OFFSETS;
+export interface CaliperTraceStats {
+  readonly key: string;
+  readonly label: string;
+  readonly color: string;
+  readonly unit: string;
+  readonly min: number;
+  readonly max: number;
+  readonly mean: number;
+  readonly startValue: number;
+  readonly endValue: number;
+  readonly deltaEndStart: number;
+  readonly peakToPeak: number;
+  readonly sampleCount: number;
+}
+
+export interface CaliperIntervalStats {
+  readonly groupId: OscilloscopeChannelGroupId;
+  readonly tStart: number;
+  readonly tEnd: number;
+  readonly durationSec: number;
+  readonly startIndex: number;
+  readonly endIndex: number;
+  readonly sampleCount: number;
+  readonly cplvN: number;
+  readonly minRideHeightMm: number;
+  readonly minGapMm: number;
+  readonly peakLoadN: number;
+  readonly peakLongG: number;
+  readonly peakLatG: number;
+  readonly bottomMs: number;
+  readonly liftMs: number;
+  readonly lockMs: number;
+  readonly traces: readonly CaliperTraceStats[];
+}
+
+const O = TELEMETRY_SAMPLE_V6_OFFSETS;
 
 function finiteOrZero(v: number): number {
   return Number.isFinite(v) ? v : 0;
@@ -79,8 +127,7 @@ function finiteOrZero(v: number): number {
 /**
  * Computes engineering maneuver KPIs directly over the packed `Float64Array`
  * ring without per-sample JS object allocations.
- * Preserves exact formulas from `src/js/32-oscilloscope.js` (`oscComputeSummary`)
- * and `crates/fs01-wasm/src/telemetry.rs` (`compute_maneuver_summary`).
+ * Supports both 72-f64 (v5) and 84-f64 (v6) strides seamlessly.
  */
 export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary | null {
   const n = series.count;
@@ -89,7 +136,8 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
   const storage = series.words;
   const capacity = series.capacity;
   const head = series.head;
-  const firstBase = head * OSCILLOSCOPE_SAMPLE_STRIDE;
+  const stride = series.sampleStride;
+  const firstBase = head * stride;
 
   const t0 = finiteOrZero(storage[firstBase + O.t]!);
   const heave0 = finiteOrZero(storage[firstBase + O.heave_mm]!);
@@ -124,6 +172,7 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
   let maxYawRateDeg = 0;
 
   let firstLockup: FirstLockupInfo | null = null;
+  let firstDeparture: FirstDepartureInfo | null = null;
   let brakeStartIdx = -1;
   let brakingDistM = 0;
   let prevX = storage[firstBase + O.pos_x_m]!;
@@ -135,7 +184,7 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
 
   for (let i = 0; i < n; i += 1) {
     const slot = head + i;
-    const base = (slot >= capacity ? slot - capacity : slot) * OSCILLOSCOPE_SAMPLE_STRIDE;
+    const base = (slot >= capacity ? slot - capacity : slot) * stride;
 
     const l0 = finiteOrZero(storage[base + O.loads + 0]!);
     const l1 = finiteOrZero(storage[base + O.loads + 1]!);
@@ -171,6 +220,8 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
       lockCount += 1;
     }
 
+    const departureKind = decodeTelemetrySampleDepartureKind(flags);
+
     const dh = Math.abs(finiteOrZero(storage[base + O.heave_mm]!) - heave0);
     if (dh > peakHeaveMm) peakHeaveMm = dh;
     const dp = Math.abs(finiteOrZero(storage[base + O.pitch_deg]!) - pitch0);
@@ -199,6 +250,16 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
 
     if (firstLockup === null && lockWheel !== null) {
       firstLockup = {
+        wheel: lockWheel,
+        speedKph: spd,
+        tRel,
+        sampleIndex: i,
+      };
+    }
+
+    if (firstDeparture === null && departureKind !== 'none') {
+      firstDeparture = {
+        kind: departureKind,
         wheel: lockWheel,
         speedKph: spd,
         tRel,
@@ -244,7 +305,7 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
 
   for (let i = 0; i < n; i += 1) {
     const slot = head + i;
-    const base = (slot >= capacity ? slot - capacity : slot) * OSCILLOSCOPE_SAMPLE_STRIDE;
+    const base = (slot >= capacity ? slot - capacity : slot) * stride;
 
     const d0 = finiteOrZero(storage[base + O.loads + 0]!) - meanLoad0;
     const d1 = finiteOrZero(storage[base + O.loads + 1]!) - meanLoad1;
@@ -290,8 +351,174 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
     peakAccelG,
     peakLatG,
     firstLockup,
+    firstDeparture,
     yawDelayMs,
     steadyUndersteerDeg: understeerCount > 0 ? understeerSum / understeerCount : 0,
+  };
+}
+
+/**
+ * Computes dual-cursor `[t1, t2]` caliper interval statistics for any channel group:
+ * per-trace min/max/mean/peak-to-peak + interval CPLV, ride height, gap, load, and event durations.
+ */
+export function computeCaliperIntervalStats(
+  series: OscilloscopeSeries,
+  groupId: OscilloscopeChannelGroupId,
+  t1: number,
+  t2: number,
+  options?: { units?: ForceUnit; aligned?: boolean },
+): CaliperIntervalStats | null {
+  const n = series.count;
+  if (n === 0 || !Number.isFinite(t1) || !Number.isFinite(t2)) return null;
+
+  const tStart = Math.min(t1, t2);
+  const tEnd = Math.max(t1, t2);
+  const aligned = options?.aligned ?? false;
+  const units = options?.units ?? 'N';
+
+  const startIdx = aligned
+    ? series.findNearestIndexByAlignedTime(tStart)
+    : series.findNearestIndexByRelTime(tStart);
+  const endIdx = aligned
+    ? series.findNearestIndexByAlignedTime(tEnd)
+    : series.findNearestIndexByRelTime(tEnd);
+  if (startIdx < 0 || endIdx < 0) return null;
+
+  const lo = Math.min(startIdx, endIdx);
+  const hi = Math.max(startIdx, endIdx);
+  const count = hi - lo + 1;
+
+  const storage = series.words;
+  const capacity = series.capacity;
+  const head = series.head;
+  const stride = series.sampleStride;
+
+  let meanL0 = 0;
+  let meanL1 = 0;
+  let meanL2 = 0;
+  let meanL3 = 0;
+  let minGapMm = Number.POSITIVE_INFINITY;
+  let minRhMm = Number.POSITIVE_INFINITY;
+  let peakLoadN = 0;
+  let peakLongG = 0;
+  let peakLatG = 0;
+  let bottomCount = 0;
+  let liftCount = 0;
+  let lockCount = 0;
+
+  for (let i = lo; i <= hi; i += 1) {
+    const slot = head + i;
+    const base = (slot >= capacity ? slot - capacity : slot) * stride;
+    const l0 = finiteOrZero(storage[base + O.loads + 0]!);
+    const l1 = finiteOrZero(storage[base + O.loads + 1]!);
+    const l2 = finiteOrZero(storage[base + O.loads + 2]!);
+    const l3 = finiteOrZero(storage[base + O.loads + 3]!);
+    meanL0 += l0;
+    meanL1 += l1;
+    meanL2 += l2;
+    meanL3 += l3;
+    if (l0 > peakLoadN) peakLoadN = l0;
+    if (l1 > peakLoadN) peakLoadN = l1;
+    if (l2 > peakLoadN) peakLoadN = l2;
+    if (l3 > peakLoadN) peakLoadN = l3;
+
+    for (let c = 0; c < 4; c += 1) {
+      const gap = storage[base + O.rem_gap_mm + c]!;
+      if (Number.isFinite(gap) && gap < minGapMm) minGapMm = gap;
+    }
+    const rhF = storage[base + O.rh_f_mm]!;
+    const rhR = storage[base + O.rh_r_mm]!;
+    if (Number.isFinite(rhF) && rhF < minRhMm) minRhMm = rhF;
+    if (Number.isFinite(rhR) && rhR < minRhMm) minRhMm = rhR;
+
+    const absAx = Math.abs(finiteOrZero(storage[base + O.accel_long_g]!));
+    const absAy = Math.abs(finiteOrZero(storage[base + O.accel_lat_g]!));
+    if (absAx > peakLongG) peakLongG = absAx;
+    if (absAy > peakLatG) peakLatG = absAy;
+
+    const flags = Math.trunc(finiteOrZero(storage[base + O.flags]!));
+    if ((flags & TELEMETRY_SAMPLE_FLAGS.BOTTOMED) !== 0) bottomCount += 1;
+    if ((flags & TELEMETRY_SAMPLE_FLAGS.LIFTED) !== 0) liftCount += 1;
+    if (decodeTelemetrySampleLockWheel(flags) !== null) lockCount += 1;
+  }
+
+  meanL0 /= count;
+  meanL1 /= count;
+  meanL2 /= count;
+  meanL3 /= count;
+
+  let varSum = 0;
+  for (let i = lo; i <= hi; i += 1) {
+    const slot = head + i;
+    const base = (slot >= capacity ? slot - capacity : slot) * stride;
+    const d0 = finiteOrZero(storage[base + O.loads + 0]!) - meanL0;
+    const d1 = finiteOrZero(storage[base + O.loads + 1]!) - meanL1;
+    const d2 = finiteOrZero(storage[base + O.loads + 2]!) - meanL2;
+    const d3 = finiteOrZero(storage[base + O.loads + 3]!) - meanL3;
+    varSum += d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3;
+  }
+  const cplvN = Math.sqrt(varSum / (4 * count));
+
+  const group = OSCILLOSCOPE_CHANNEL_GROUPS[groupId];
+  const traces: CaliperTraceStats[] = group.traces.map((trace) => {
+    let min = Number.POSITIVE_INFINITY;
+    let max = Number.NEGATIVE_INFINITY;
+    let sum = 0;
+    let valid = 0;
+    let startValue = Number.NaN;
+    let endValue = Number.NaN;
+
+    for (let i = lo; i <= hi; i += 1) {
+      const v = series.getTraceRawValueAt(trace, i, units);
+      if (!Number.isFinite(v)) continue;
+      if (valid === 0) startValue = v;
+      endValue = v;
+      if (v < min) min = v;
+      if (v > max) max = v;
+      sum += v;
+      valid += 1;
+    }
+
+    const safeMin = valid > 0 ? min : Number.NaN;
+    const safeMax = valid > 0 ? max : Number.NaN;
+    const safeMean = valid > 0 ? sum / valid : Number.NaN;
+    return {
+      key: trace.key,
+      label: trace.label,
+      color: trace.color,
+      unit: trace.isForce ? units : trace.unit,
+      min: safeMin,
+      max: safeMax,
+      mean: safeMean,
+      startValue,
+      endValue,
+      deltaEndStart: valid > 0 ? endValue - startValue : Number.NaN,
+      peakToPeak: valid > 0 ? safeMax - safeMin : Number.NaN,
+      sampleCount: valid,
+    };
+  });
+
+  const actualStartT = aligned ? series.getAlignedTimeAt(lo) : series.getRelativeTimeAt(lo);
+  const actualEndT = aligned ? series.getAlignedTimeAt(hi) : series.getRelativeTimeAt(hi);
+
+  return {
+    groupId,
+    tStart: actualStartT,
+    tEnd: actualEndT,
+    durationSec: Math.max(0, actualEndT - actualStartT),
+    startIndex: lo,
+    endIndex: hi,
+    sampleCount: count,
+    cplvN,
+    minRideHeightMm: Number.isFinite(minRhMm) ? minRhMm : 0,
+    minGapMm: Number.isFinite(minGapMm) ? minGapMm : 0,
+    peakLoadN,
+    peakLongG,
+    peakLatG,
+    bottomMs: bottomCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
+    liftMs: liftCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
+    lockMs: lockCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
+    traces,
   };
 }
 

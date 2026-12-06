@@ -1,18 +1,35 @@
 import {
   TELEMETRY_RING_CAPACITY,
   TELEMETRY_SAMPLE_FLAGS,
-  TELEMETRY_SAMPLE_OFFSETS,
+  TELEMETRY_SAMPLE_V5_WORD_COUNT,
+  TELEMETRY_SAMPLE_V6_OFFSETS,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
   TELEMETRY_SAMPLE_WORD_COUNT,
+  decodeTelemetrySampleDepartureKind,
   decodeTelemetrySampleLockWheel,
+  type DepartureKind,
   type TelemetryLockWheel,
+  type TelemetrySampleStride,
 } from '@fs01/protocol';
 
 export const OSCILLOSCOPE_CAPACITY = TELEMETRY_RING_CAPACITY;
-export const OSCILLOSCOPE_SAMPLE_STRIDE = TELEMETRY_SAMPLE_WORD_COUNT;
+export const OSCILLOSCOPE_SAMPLE_V5_STRIDE = TELEMETRY_SAMPLE_V5_WORD_COUNT;
+export const OSCILLOSCOPE_SAMPLE_V6_STRIDE = TELEMETRY_SAMPLE_V6_WORD_COUNT;
+export const OSCILLOSCOPE_SAMPLE_STRIDE: TelemetrySampleStride = TELEMETRY_SAMPLE_WORD_COUNT;
 export const OSCILLOSCOPE_SAMPLE_DT = 0.01;
 export const GRAVITY_MPS2 = 9.80665;
 
 export type ForceUnit = 'N' | 'kg';
+export type CornerKey = 'FL' | 'FR' | 'RL' | 'RR';
+
+export const OSCILLOSCOPE_CORNER_KEYS: readonly [CornerKey, CornerKey, CornerKey, CornerKey] = Object.freeze([
+  'FL',
+  'FR',
+  'RL',
+  'RR',
+] as const);
+
+export type ChannelGroupCategory = 'chassis' | 'suspension' | 'tires' | 'aero' | 'excitation';
 
 export type OscilloscopeChannelGroupId =
   | 'loads'
@@ -20,7 +37,29 @@ export type OscilloscopeChannelGroupId =
   | 'forces'
   | 'speed'
   | 'aero'
-  | 'tires';
+  | 'tires'
+  | 'forces_fl'
+  | 'forces_fr'
+  | 'forces_rl'
+  | 'forces_rr'
+  | 'forces_all'
+  | 'gap'
+  | 'travel'
+  | 'road'
+  | 'torsion'
+  | 'grip'
+  | 'handling'
+  | 'aero_balance'
+  | 'tire_forces';
+
+export const LEGACY_CHANNEL_GROUP_IDS: readonly OscilloscopeChannelGroupId[] = Object.freeze([
+  'loads',
+  'ride',
+  'forces',
+  'speed',
+  'aero',
+  'tires',
+] as const);
 
 export const OSCILLOSCOPE_CHANNEL_GROUP_IDS: readonly OscilloscopeChannelGroupId[] = Object.freeze([
   'loads',
@@ -29,6 +68,26 @@ export const OSCILLOSCOPE_CHANNEL_GROUP_IDS: readonly OscilloscopeChannelGroupId
   'speed',
   'aero',
   'tires',
+  'forces_fl',
+  'forces_fr',
+  'forces_rl',
+  'forces_rr',
+  'forces_all',
+  'gap',
+  'travel',
+  'road',
+  'torsion',
+  'grip',
+  'handling',
+  'aero_balance',
+  'tire_forces',
+] as const);
+
+export const DEFAULT_WORKSTATION_LANE_GROUPS: readonly OscilloscopeChannelGroupId[] = Object.freeze([
+  'speed',
+  'gap',
+  'loads',
+  'torsion',
 ] as const);
 
 export interface DashedStyleConfig {
@@ -48,6 +107,7 @@ export interface ChannelTraceDef {
   readonly unit: string;
   readonly isForce: boolean;
   readonly relativeToFirst: boolean;
+  readonly requiresV6: boolean;
   readonly dashedBaselineStyle: DashedStyleConfig;
 }
 
@@ -55,10 +115,13 @@ export interface ChannelGroupDef {
   readonly id: OscilloscopeChannelGroupId;
   readonly label: string;
   readonly unit: string;
+  readonly category: ChannelGroupCategory;
   readonly forceUnits: boolean;
   readonly zeroLine: number | null;
   readonly minSpan: number;
   readonly minSpanKg: number;
+  readonly requiresV6: boolean;
+  readonly corner?: CornerKey;
   readonly traces: readonly ChannelTraceDef[];
 }
 
@@ -74,6 +137,8 @@ export interface TelemetrySampleView {
   lifted: boolean;
   excitationActive: boolean;
   lockWheel: TelemetryLockWheel;
+  departureKind: DepartureKind;
+  hasV6Extension: boolean;
   heaveMm: number;
   pitchDeg: number;
   rollDeg: number;
@@ -102,6 +167,11 @@ export interface TelemetrySampleView {
   tireFy: [number, number, number, number];
   tireFmax: [number, number, number, number];
   tireUsage: [number, number, number, number];
+  torsionTorqueNm: [number, number, number, number];
+  arbTorqueNm: [number, number];
+  gripScale: [number, number, number, number];
+  sideslipDeg: number;
+  aeroBalanceDynPct: number;
 }
 
 export interface ChannelTraceReadout {
@@ -119,11 +189,24 @@ export interface ChannelCursorReadout {
   readonly sampleIndex: number;
   readonly t: number;
   readonly tRel: number;
+  readonly tAligned?: number;
   readonly stepCount: number;
   readonly bottomed: boolean;
   readonly lifted: boolean;
   readonly lockWheel: TelemetryLockWheel;
+  readonly departureKind?: DepartureKind;
   readonly traces: readonly ChannelTraceReadout[];
+}
+
+export interface DeltaTraceResult {
+  readonly key: string;
+  readonly times: Float64Array;
+  readonly values: Float64Array;
+  readonly validCount: number;
+  readonly min: number;
+  readonly max: number;
+  readonly mean: number;
+  readonly rms: number;
 }
 
 const DEFAULT_DASHED_STYLE: DashedStyleConfig = Object.freeze({
@@ -153,6 +236,7 @@ function makeTrace(spec: {
   scale?: number;
   isForce?: boolean;
   relativeToFirst?: boolean;
+  requiresV6?: boolean;
 }): ChannelTraceDef {
   return Object.freeze({
     key: spec.key,
@@ -164,11 +248,103 @@ function makeTrace(spec: {
     unit: spec.unit,
     isForce: spec.isForce ?? false,
     relativeToFirst: spec.relativeToFirst ?? false,
+    requiresV6: spec.requiresV6 ?? spec.wordOffset >= OSCILLOSCOPE_SAMPLE_V5_STRIDE,
     dashedBaselineStyle: DEFAULT_DASHED_STYLE,
   });
 }
 
-const O = TELEMETRY_SAMPLE_OFFSETS;
+const O = TELEMETRY_SAMPLE_V6_OFFSETS;
+
+function makeCornerForceTraces(cornerIdx: 0 | 1 | 2 | 3, corner: CornerKey): readonly ChannelTraceDef[] {
+  return Object.freeze([
+    makeTrace({
+      key: `spring_${corner.toLowerCase()}`,
+      label: `ΔFs(${corner})`,
+      color: '#45d9c8',
+      wordOffset: O.spring_f + cornerIdx,
+      unit: 'N',
+      isForce: true,
+      relativeToFirst: true,
+    }),
+    makeTrace({
+      key: `damper_${corner.toLowerCase()}`,
+      label: `Fd(${corner})`,
+      color: '#6eb2ff',
+      wordOffset: O.damper_f + cornerIdx,
+      unit: 'N',
+      isForce: true,
+    }),
+    makeTrace({
+      key: `arb_${corner.toLowerCase()}`,
+      label: `Farb(${corner})`,
+      color: '#ddb573',
+      wordOffset: O.arb_f + cornerIdx,
+      unit: 'N',
+      isForce: true,
+    }),
+    makeTrace({
+      key: `bump_${corner.toLowerCase()}`,
+      label: `Fbump(${corner})`,
+      color: '#ff7474',
+      wordOffset: O.bump_f + cornerIdx,
+      unit: 'N',
+      isForce: true,
+    }),
+  ]);
+}
+
+const ALL_CORNER_FORCE_COLORS = Object.freeze([
+  // FL: cyan family
+  '#45d9c8', '#2bb5a5', '#7beee1', '#1f8a7d',
+  // FR: blue family
+  '#6eb2ff', '#4a90e2', '#9ccbff', '#2d6cb5',
+  // RL: coral/orange family
+  '#ff865d', '#e56338', '#ffad91', '#c24822',
+  // RR: amber/gold family
+  '#ddb573', '#c69546', '#f2d39c', '#9e7028',
+] as const);
+
+const ALL_CORNER_FORCE_TRACES: readonly ChannelTraceDef[] = Object.freeze(
+  OSCILLOSCOPE_CORNER_KEYS.flatMap((corner, cIdx) => {
+    const baseColorIdx = cIdx * 4;
+    const lc = corner.toLowerCase();
+    return [
+      makeTrace({
+        key: `spring_${lc}`,
+        label: `ΔFs(${corner})`,
+        color: ALL_CORNER_FORCE_COLORS[baseColorIdx]!,
+        wordOffset: O.spring_f + cIdx,
+        unit: 'N',
+        isForce: true,
+        relativeToFirst: true,
+      }),
+      makeTrace({
+        key: `damper_${lc}`,
+        label: `Fd(${corner})`,
+        color: ALL_CORNER_FORCE_COLORS[baseColorIdx + 1]!,
+        wordOffset: O.damper_f + cIdx,
+        unit: 'N',
+        isForce: true,
+      }),
+      makeTrace({
+        key: `arb_${lc}`,
+        label: `Farb(${corner})`,
+        color: ALL_CORNER_FORCE_COLORS[baseColorIdx + 2]!,
+        wordOffset: O.arb_f + cIdx,
+        unit: 'N',
+        isForce: true,
+      }),
+      makeTrace({
+        key: `bump_${lc}`,
+        label: `Fbump(${corner})`,
+        color: ALL_CORNER_FORCE_COLORS[baseColorIdx + 3]!,
+        wordOffset: O.bump_f + cIdx,
+        unit: 'N',
+        isForce: true,
+      }),
+    ];
+  }),
+);
 
 export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGroupId, ChannelGroupDef>> =
   Object.freeze({
@@ -176,10 +352,12 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
       id: 'loads',
       label: '四角轮载',
       unit: 'N',
+      category: 'tires',
       forceUnits: true,
       zeroLine: 0,
       minSpan: 500,
       minSpanKg: 50,
+      requiresV6: false,
       traces: Object.freeze([
         makeTrace({ key: 'fl', label: 'FL', color: '#45d9c8', wordOffset: O.loads + 0, unit: 'N', isForce: true }),
         makeTrace({ key: 'fr', label: 'FR', color: '#6eb2ff', wordOffset: O.loads + 1, unit: 'N', isForce: true }),
@@ -191,10 +369,12 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
       id: 'ride',
       label: '姿态车高',
       unit: 'mm / °×10',
+      category: 'chassis',
       forceUnits: false,
       zeroLine: 0,
       minSpan: 10,
       minSpanKg: 10,
+      requiresV6: false,
       traces: Object.freeze([
         makeTrace({ key: 'rhF', label: 'RH-F', color: '#45d9c8', wordOffset: O.rh_f_mm, unit: 'mm' }),
         makeTrace({ key: 'rhR', label: 'RH-R', color: '#ddb573', wordOffset: O.rh_r_mm, unit: 'mm' }),
@@ -204,12 +384,15 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
     }),
     forces: Object.freeze({
       id: 'forces',
-      label: '力元分解',
+      label: '力元分解 (FL)',
       unit: 'N',
+      category: 'suspension',
       forceUnits: true,
       zeroLine: 0,
       minSpan: 500,
       minSpanKg: 50,
+      requiresV6: false,
+      corner: 'FL',
       traces: Object.freeze([
         makeTrace({
           key: 'spring',
@@ -229,10 +412,12 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
       id: 'speed',
       label: '车速轮速',
       unit: 'km/h',
+      category: 'chassis',
       forceUnits: false,
       zeroLine: 0,
       minSpan: 20,
       minSpanKg: 20,
+      requiresV6: false,
       traces: Object.freeze([
         makeTrace({ key: 'vCar', label: '车速', color: '#e9edf2', wordOffset: O.speed_kph, unit: 'km/h' }),
         makeTrace({ key: 'wFL', label: 'FL', color: '#45d9c8', wordOffset: O.wheel_kph + 0, unit: 'km/h' }),
@@ -245,10 +430,12 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
       id: 'aero',
       label: '气动载荷',
       unit: 'N / G×1k',
+      category: 'aero',
       forceUnits: true,
       zeroLine: 0,
       minSpan: 500,
       minSpanKg: 50,
+      requiresV6: false,
       traces: Object.freeze([
         makeTrace({ key: 'downforce', label: '下压力', color: '#45d9c8', wordOffset: O.downforce_n, unit: 'N', isForce: true }),
         makeTrace({ key: 'drag', label: '阻力', color: '#ff865d', wordOffset: O.drag_n, unit: 'N', isForce: true }),
@@ -260,10 +447,12 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
       id: 'tires',
       label: '轮胎利用',
       unit: '%',
+      category: 'tires',
       forceUnits: false,
       zeroLine: 0,
       minSpan: 100,
       minSpanKg: 100,
+      requiresV6: false,
       traces: Object.freeze([
         makeTrace({ key: 'uFL', label: 'FL%', color: '#45d9c8', wordOffset: O.tire_usage + 0, unit: '%', scale: 100 }),
         makeTrace({ key: 'uFR', label: 'FR%', color: '#6eb2ff', wordOffset: O.tire_usage + 1, unit: '%', scale: 100 }),
@@ -271,10 +460,235 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
         makeTrace({ key: 'uRR', label: 'RR%', color: '#ddb573', wordOffset: O.tire_usage + 3, unit: '%', scale: 100 }),
       ]),
     }),
+    forces_fl: Object.freeze({
+      id: 'forces_fl',
+      label: '力元分解 · FL',
+      unit: 'N',
+      category: 'suspension',
+      forceUnits: true,
+      zeroLine: 0,
+      minSpan: 500,
+      minSpanKg: 50,
+      requiresV6: false,
+      corner: 'FL',
+      traces: makeCornerForceTraces(0, 'FL'),
+    }),
+    forces_fr: Object.freeze({
+      id: 'forces_fr',
+      label: '力元分解 · FR',
+      unit: 'N',
+      category: 'suspension',
+      forceUnits: true,
+      zeroLine: 0,
+      minSpan: 500,
+      minSpanKg: 50,
+      requiresV6: false,
+      corner: 'FR',
+      traces: makeCornerForceTraces(1, 'FR'),
+    }),
+    forces_rl: Object.freeze({
+      id: 'forces_rl',
+      label: '力元分解 · RL',
+      unit: 'N',
+      category: 'suspension',
+      forceUnits: true,
+      zeroLine: 0,
+      minSpan: 500,
+      minSpanKg: 50,
+      requiresV6: false,
+      corner: 'RL',
+      traces: makeCornerForceTraces(2, 'RL'),
+    }),
+    forces_rr: Object.freeze({
+      id: 'forces_rr',
+      label: '力元分解 · RR',
+      unit: 'N',
+      category: 'suspension',
+      forceUnits: true,
+      zeroLine: 0,
+      minSpan: 500,
+      minSpanKg: 50,
+      requiresV6: false,
+      corner: 'RR',
+      traces: makeCornerForceTraces(3, 'RR'),
+    }),
+    forces_all: Object.freeze({
+      id: 'forces_all',
+      label: '四角全量力元 (16轨)',
+      unit: 'N',
+      category: 'suspension',
+      forceUnits: true,
+      zeroLine: 0,
+      minSpan: 500,
+      minSpanKg: 50,
+      requiresV6: false,
+      traces: ALL_CORNER_FORCE_TRACES,
+    }),
+    gap: Object.freeze({
+      id: 'gap',
+      label: '动态车高与限位余量',
+      unit: 'mm',
+      category: 'suspension',
+      forceUnits: false,
+      zeroLine: 0,
+      minSpan: 15,
+      minSpanKg: 15,
+      requiresV6: false,
+      traces: Object.freeze([
+        makeTrace({ key: 'gapFL', label: 'Gap-FL', color: '#45d9c8', wordOffset: O.rem_gap_mm + 0, unit: 'mm' }),
+        makeTrace({ key: 'gapFR', label: 'Gap-FR', color: '#6eb2ff', wordOffset: O.rem_gap_mm + 1, unit: 'mm' }),
+        makeTrace({ key: 'gapRL', label: 'Gap-RL', color: '#ff865d', wordOffset: O.rem_gap_mm + 2, unit: 'mm' }),
+        makeTrace({ key: 'gapRR', label: 'Gap-RR', color: '#ddb573', wordOffset: O.rem_gap_mm + 3, unit: 'mm' }),
+        makeTrace({ key: 'rhF', label: 'RH-F', color: '#e9edf2', wordOffset: O.rh_f_mm, unit: 'mm' }),
+        makeTrace({ key: 'rhR', label: 'RH-R', color: '#b494ff', wordOffset: O.rh_r_mm, unit: 'mm' }),
+      ]),
+    }),
+    travel: Object.freeze({
+      id: 'travel',
+      label: '悬架行程与升沉',
+      unit: 'mm',
+      category: 'suspension',
+      forceUnits: false,
+      zeroLine: 0,
+      minSpan: 10,
+      minSpanKg: 10,
+      requiresV6: false,
+      traces: Object.freeze([
+        makeTrace({ key: 'trvFL', label: 'Trv-FL', color: '#45d9c8', wordOffset: O.travel_mm + 0, unit: 'mm' }),
+        makeTrace({ key: 'trvFR', label: 'Trv-FR', color: '#6eb2ff', wordOffset: O.travel_mm + 1, unit: 'mm' }),
+        makeTrace({ key: 'trvRL', label: 'Trv-RL', color: '#ff865d', wordOffset: O.travel_mm + 2, unit: 'mm' }),
+        makeTrace({ key: 'trvRR', label: 'Trv-RR', color: '#ddb573', wordOffset: O.travel_mm + 3, unit: 'mm' }),
+        makeTrace({ key: 'heave', label: 'Heave', color: '#e9edf2', wordOffset: O.heave_mm, unit: 'mm' }),
+      ]),
+    }),
+    road: Object.freeze({
+      id: 'road',
+      label: '四轮路面高度输入',
+      unit: 'mm',
+      category: 'excitation',
+      forceUnits: false,
+      zeroLine: 0,
+      minSpan: 10,
+      minSpanKg: 10,
+      requiresV6: false,
+      traces: Object.freeze([
+        makeTrace({ key: 'roadFL', label: 'Road-FL', color: '#45d9c8', wordOffset: O.road_mm + 0, unit: 'mm' }),
+        makeTrace({ key: 'roadFR', label: 'Road-FR', color: '#6eb2ff', wordOffset: O.road_mm + 1, unit: 'mm' }),
+        makeTrace({ key: 'roadRL', label: 'Road-RL', color: '#ff865d', wordOffset: O.road_mm + 2, unit: 'mm' }),
+        makeTrace({ key: 'roadRR', label: 'Road-RR', color: '#ddb573', wordOffset: O.road_mm + 3, unit: 'mm' }),
+      ]),
+    }),
+    torsion: Object.freeze({
+      id: 'torsion',
+      label: '弹性件扭矩 (扭杆/防倾杆)',
+      unit: 'N·m',
+      category: 'suspension',
+      forceUnits: false,
+      zeroLine: 0,
+      minSpan: 100,
+      minSpanKg: 100,
+      requiresV6: true,
+      traces: Object.freeze([
+        makeTrace({ key: 'torFL', label: 'T-FL', color: '#45d9c8', wordOffset: O.torsion_torque_nm + 0, unit: 'N·m', requiresV6: true }),
+        makeTrace({ key: 'torFR', label: 'T-FR', color: '#6eb2ff', wordOffset: O.torsion_torque_nm + 1, unit: 'N·m', requiresV6: true }),
+        makeTrace({ key: 'torRL', label: 'T-RL', color: '#ff865d', wordOffset: O.torsion_torque_nm + 2, unit: 'N·m', requiresV6: true }),
+        makeTrace({ key: 'torRR', label: 'T-RR', color: '#ddb573', wordOffset: O.torsion_torque_nm + 3, unit: 'N·m', requiresV6: true }),
+        makeTrace({ key: 'arbF', label: 'ARB-F', color: '#e86bff', wordOffset: O.arb_torque_nm + 0, unit: 'N·m', requiresV6: true }),
+        makeTrace({ key: 'arbR', label: 'ARB-R', color: '#ffbe5c', wordOffset: O.arb_torque_nm + 1, unit: 'N·m', requiresV6: true }),
+      ]),
+    }),
+    grip: Object.freeze({
+      id: 'grip',
+      label: '四轮抓地倍率 (grip_scale)',
+      unit: '×',
+      category: 'excitation',
+      forceUnits: false,
+      zeroLine: 1,
+      minSpan: 0.5,
+      minSpanKg: 0.5,
+      requiresV6: true,
+      traces: Object.freeze([
+        makeTrace({ key: 'gripFL', label: 'μ-FL', color: '#45d9c8', wordOffset: O.grip_scale + 0, unit: '×', requiresV6: true }),
+        makeTrace({ key: 'gripFR', label: 'μ-FR', color: '#6eb2ff', wordOffset: O.grip_scale + 1, unit: '×', requiresV6: true }),
+        makeTrace({ key: 'gripRL', label: 'μ-RL', color: '#ff865d', wordOffset: O.grip_scale + 2, unit: '×', requiresV6: true }),
+        makeTrace({ key: 'gripRR', label: 'μ-RR', color: '#ddb573', wordOffset: O.grip_scale + 3, unit: '×', requiresV6: true }),
+      ]),
+    }),
+    handling: Object.freeze({
+      id: 'handling',
+      label: '横摆 · 侧偏角 β · 转向不足',
+      unit: '° / °/s',
+      category: 'chassis',
+      forceUnits: false,
+      zeroLine: 0,
+      minSpan: 10,
+      minSpanKg: 10,
+      requiresV6: false,
+      traces: Object.freeze([
+        makeTrace({ key: 'yawRate', label: 'Yaw °/s', color: '#45d9c8', wordOffset: O.yaw_rate_deg, unit: '°/s' }),
+        makeTrace({ key: 'understeer', label: 'US °', color: '#ffb042', wordOffset: O.understeer_deg, unit: '°' }),
+        makeTrace({ key: 'sideslip', label: 'β °', color: '#ff5a52', wordOffset: O.sideslip_deg, unit: '°', requiresV6: true }),
+        makeTrace({ key: 'steer', label: 'δ °', color: '#6eb2ff', wordOffset: O.steer_deg, unit: '°' }),
+      ]),
+    }),
+    aero_balance: Object.freeze({
+      id: 'aero_balance',
+      label: '动态气动平衡与 G 值',
+      unit: '% / G×10',
+      category: 'aero',
+      forceUnits: false,
+      zeroLine: 0,
+      minSpan: 20,
+      minSpanKg: 20,
+      requiresV6: false,
+      traces: Object.freeze([
+        makeTrace({ key: 'aeroBal', label: 'CoP-F%', color: '#e86bff', wordOffset: O.aero_balance_dyn_pct, unit: '%', requiresV6: true }),
+        makeTrace({ key: 'axG10', label: 'Ax×10', color: '#6eb2ff', wordOffset: O.accel_long_g, unit: 'G', scale: 10 }),
+        makeTrace({ key: 'ayG10', label: 'Ay×10', color: '#ddb573', wordOffset: O.accel_lat_g, unit: 'G', scale: 10 }),
+      ]),
+    }),
+    tire_forces: Object.freeze({
+      id: 'tire_forces',
+      label: '四轮轮胎切向力与包络',
+      unit: 'N',
+      category: 'tires',
+      forceUnits: true,
+      zeroLine: 0,
+      minSpan: 1000,
+      minSpanKg: 100,
+      requiresV6: false,
+      traces: Object.freeze([
+        makeTrace({ key: 'fxFL', label: 'Fx-FL', color: '#45d9c8', wordOffset: O.tire_fx + 0, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fxFR', label: 'Fx-FR', color: '#6eb2ff', wordOffset: O.tire_fx + 1, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fxRL', label: 'Fx-RL', color: '#ff865d', wordOffset: O.tire_fx + 2, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fxRR', label: 'Fx-RR', color: '#ddb573', wordOffset: O.tire_fx + 3, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fyFL', label: 'Fy-FL', color: '#2bb5a5', wordOffset: O.tire_fy + 0, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fyFR', label: 'Fy-FR', color: '#4a90e2', wordOffset: O.tire_fy + 1, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fyRL', label: 'Fy-RL', color: '#e56338', wordOffset: O.tire_fy + 2, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fyRR', label: 'Fy-RR', color: '#c69546', wordOffset: O.tire_fy + 3, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fmaxFL', label: 'Fmax-FL', color: '#8ef5e9', wordOffset: O.tire_fmax + 0, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fmaxFR', label: 'Fmax-FR', color: '#a8d1ff', wordOffset: O.tire_fmax + 1, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fmaxRL', label: 'Fmax-RL', color: '#ffb59e', wordOffset: O.tire_fmax + 2, unit: 'N', isForce: true }),
+        makeTrace({ key: 'fmaxRR', label: 'Fmax-RR', color: '#f2d9a8', wordOffset: O.tire_fmax + 3, unit: 'N', isForce: true }),
+      ]),
+    }),
   });
 
 export function getChannelGroupDef(groupId: OscilloscopeChannelGroupId): ChannelGroupDef {
   return OSCILLOSCOPE_CHANNEL_GROUPS[groupId];
+}
+
+export function getCornerForcesGroupId(corner: CornerKey): OscilloscopeChannelGroupId {
+  switch (corner) {
+    case 'FL':
+      return 'forces_fl';
+    case 'FR':
+      return 'forces_fr';
+    case 'RL':
+      return 'forces_rl';
+    case 'RR':
+      return 'forces_rr';
+  }
 }
 
 export function createEmptySampleView(): TelemetrySampleView {
@@ -290,6 +704,8 @@ export function createEmptySampleView(): TelemetrySampleView {
     lifted: false,
     excitationActive: false,
     lockWheel: null,
+    departureKind: 'none',
+    hasV6Extension: false,
     heaveMm: 0,
     pitchDeg: 0,
     rollDeg: 0,
@@ -318,30 +734,99 @@ export function createEmptySampleView(): TelemetrySampleView {
     tireFy: [0, 0, 0, 0],
     tireFmax: [0, 0, 0, 0],
     tireUsage: [0, 0, 0, 0],
+    torsionTorqueNm: [0, 0, 0, 0],
+    arbTorqueNm: [0, 0],
+    gripScale: [1, 1, 1, 1],
+    sideslipDeg: 0,
+    aeroBalanceDynPct: 0,
   };
+}
+
+function resolveIncomingStride(
+  words: Float64Array,
+  sampleCount: number | undefined,
+  currentStride: TelemetrySampleStride,
+  explicitStride?: TelemetrySampleStride,
+): TelemetrySampleStride {
+  if (explicitStride === OSCILLOSCOPE_SAMPLE_V5_STRIDE || explicitStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+    return explicitStride;
+  }
+  if (sampleCount !== undefined && sampleCount > 0) {
+    const sc = Math.trunc(sampleCount);
+    if (words.length === sc * OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+      return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+    }
+    if (words.length === sc * OSCILLOSCOPE_SAMPLE_V5_STRIDE) {
+      return OSCILLOSCOPE_SAMPLE_V5_STRIDE;
+    }
+  }
+  if (words.length > 0 && words.length % currentStride === 0) {
+    return currentStride;
+  }
+  if (
+    words.length > 0
+    && words.length % OSCILLOSCOPE_SAMPLE_V6_STRIDE === 0
+    && words.length % OSCILLOSCOPE_SAMPLE_V5_STRIDE !== 0
+  ) {
+    return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+  }
+  if (
+    words.length > 0
+    && words.length % OSCILLOSCOPE_SAMPLE_V5_STRIDE === 0
+    && words.length % OSCILLOSCOPE_SAMPLE_V6_STRIDE !== 0
+  ) {
+    return OSCILLOSCOPE_SAMPLE_V5_STRIDE;
+  }
+  return currentStride;
 }
 
 /**
  * Fixed-capacity preallocated 100 Hz oscilloscope ring buffer storing packed
- * 72-f64 telemetry records (`6,000` samples = `60.0 s` at `100 Hz`).
- * Zero heap allocations on `appendBatch`, `getFieldAt`, and binary search.
+ * 72-f64 (v5 legacy) or 84-f64 (v6 v0.9.0) telemetry records (`6,000` samples =
+ * `60.0 s` at `100 Hz`).
+ * Zero heap allocations on fast-path `appendBatch`, `getFieldAt`, and binary search.
  */
 export class OscilloscopeSeries {
   readonly capacity: number;
-  private readonly storage: Float64Array;
+  private _sampleStride: TelemetrySampleStride;
+  private storage: Float64Array;
   private _head = 0;
   private _count = 0;
   private _version = 0;
   private _epochGeneration = 0;
   private _totalAppended = 0;
   private _droppedCount = 0;
+  private _hasV6Tail = false;
 
-  constructor(capacity: number = OSCILLOSCOPE_CAPACITY) {
+  // Cached excitation trigger anchor (invalidated on _version change)
+  private _excitationCacheVersion = -1;
+  private _excitationStartIndex = 0;
+  private _excitationStartTime = 0;
+  private _excitationFound = false;
+
+  constructor(
+    capacity: number = OSCILLOSCOPE_CAPACITY,
+    sampleStride: TelemetrySampleStride = OSCILLOSCOPE_SAMPLE_STRIDE,
+  ) {
     if (!Number.isSafeInteger(capacity) || capacity < 1) {
       throw new RangeError(`Invalid oscilloscope capacity: ${capacity}`);
     }
+    if (sampleStride !== OSCILLOSCOPE_SAMPLE_V5_STRIDE && sampleStride !== OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+      throw new RangeError(`Invalid oscilloscope sample stride: ${sampleStride}`);
+    }
     this.capacity = capacity;
-    this.storage = new Float64Array(capacity * OSCILLOSCOPE_SAMPLE_STRIDE);
+    this._sampleStride = sampleStride;
+    this._hasV6Tail = sampleStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+    this.storage = new Float64Array(capacity * sampleStride);
+  }
+
+  get sampleStride(): TelemetrySampleStride {
+    return this._sampleStride;
+  }
+
+  /** True when the buffer contains valid 84-f64 v6 extension tail columns. */
+  get hasV6Extension(): boolean {
+    return this._sampleStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && this._hasV6Tail;
   }
 
   get count(): number {
@@ -378,14 +863,14 @@ export class OscilloscopeSeries {
 
   get firstTime(): number {
     if (this._count === 0) return 0;
-    const t = this.storage[this._head * OSCILLOSCOPE_SAMPLE_STRIDE + O.t]!;
+    const t = this.storage[this._head * this._sampleStride + O.t]!;
     return Number.isFinite(t) ? t : 0;
   }
 
   get lastTime(): number {
     if (this._count === 0) return 0;
     const slot = (this._head + this._count - 1) % this.capacity;
-    const t = this.storage[slot * OSCILLOSCOPE_SAMPLE_STRIDE + O.t]!;
+    const t = this.storage[slot * this._sampleStride + O.t]!;
     return Number.isFinite(t) ? t : 0;
   }
 
@@ -393,6 +878,64 @@ export class OscilloscopeSeries {
     if (this._count <= 1) return 0;
     const span = this.lastTime - this.firstTime;
     return Number.isFinite(span) && span > 0 ? span : (this._count - 1) * OSCILLOSCOPE_SAMPLE_DT;
+  }
+
+  private ensureExcitationCache(): void {
+    if (this._excitationCacheVersion === this._version) return;
+    this._excitationCacheVersion = this._version;
+    this._excitationStartIndex = 0;
+    this._excitationStartTime = this.firstTime;
+    this._excitationFound = false;
+
+    const n = this._count;
+    if (n === 0) return;
+    const stride = this._sampleStride;
+    const cap = this.capacity;
+    const head = this._head;
+    const s = this.storage;
+    for (let i = 0; i < n; i += 1) {
+      const slot = head + i;
+      const base = (slot >= cap ? slot - cap : slot) * stride;
+      const rawFlags = s[base + O.flags]!;
+      const flags = Number.isFinite(rawFlags) ? Math.trunc(rawFlags) : 0;
+      if ((flags & TELEMETRY_SAMPLE_FLAGS.EXCITATION_ACTIVE) !== 0) {
+        this._excitationStartIndex = i;
+        const t = s[base + O.t]!;
+        this._excitationStartTime = Number.isFinite(t) ? t : this.firstTime + i * OSCILLOSCOPE_SAMPLE_DT;
+        this._excitationFound = true;
+        return;
+      }
+    }
+  }
+
+  /** Whether any sample in the series has `EXCITATION_ACTIVE` set in `flags`. */
+  hasExcitationTrigger(): boolean {
+    this.ensureExcitationCache();
+    return this._excitationFound;
+  }
+
+  /** Index of the first sample where `EXCITATION_ACTIVE` becomes true (0 if none). */
+  getExcitationStartIndex(): number {
+    this.ensureExcitationCache();
+    return this._excitationStartIndex;
+  }
+
+  /** Absolute simulation timestamp corresponding to excitation trigger `t = 0`. */
+  getExcitationStartTime(): number {
+    this.ensureExcitationCache();
+    return this._excitationStartTime;
+  }
+
+  /** First aligned timestamp (`<= 0` when pre-trigger samples exist). */
+  get alignedFirstTime(): number {
+    if (this._count === 0) return 0;
+    return this.firstTime - this.getExcitationStartTime();
+  }
+
+  /** Last aligned timestamp relative to excitation trigger `t = 0`. */
+  get alignedLastTime(): number {
+    if (this._count === 0) return 0;
+    return this.lastTime - this.getExcitationStartTime();
   }
 
   clear(): void {
@@ -405,11 +948,18 @@ export class OscilloscopeSeries {
   }
 
   /**
-   * Zero-allocation batch append of packed 72-f64 telemetry samples.
-   * When `reset` is true, clears the ring before appending.
+   * Batch append of packed 72-f64 (v5) or 84-f64 (v6) telemetry samples.
+   * Zero allocations on stride-matched fast path; seamlessly upgrades 72 -> 84 on
+   * reset/empty load or unpacks legacy 72-f64 replays into 84-f64 rings (tail = NaN).
    */
-  appendBatch(words: Float64Array, sampleCount?: number, reset = false): number {
-    const maxSamplesInWords = Math.floor(words.length / OSCILLOSCOPE_SAMPLE_STRIDE);
+  appendBatch(
+    words: Float64Array,
+    sampleCount?: number,
+    reset = false,
+    inputStride?: TelemetrySampleStride,
+  ): number {
+    const incomingStride = resolveIncomingStride(words, sampleCount, this._sampleStride, inputStride);
+    const maxSamplesInWords = Math.floor(words.length / incomingStride);
     const incoming = sampleCount === undefined
       ? maxSamplesInWords
       : Math.max(0, Math.min(Math.trunc(sampleCount), maxSamplesInWords));
@@ -420,13 +970,32 @@ export class OscilloscopeSeries {
       this._totalAppended = 0;
       this._droppedCount = 0;
       this._epochGeneration += 1;
+      if (incomingStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && this._sampleStride !== OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+        this._sampleStride = OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+        this.storage = new Float64Array(this.capacity * OSCILLOSCOPE_SAMPLE_V6_STRIDE);
+      }
+      this._hasV6Tail = incomingStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE
+        && this._sampleStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE;
       if (incoming === 0) {
         this._version += 1;
         return 0;
       }
+    } else if (
+      this._count === 0
+      && incoming > 0
+      && incomingStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE
+      && this._sampleStride !== OSCILLOSCOPE_SAMPLE_V6_STRIDE
+    ) {
+      this._sampleStride = OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+      this.storage = new Float64Array(this.capacity * OSCILLOSCOPE_SAMPLE_V6_STRIDE);
+      this._hasV6Tail = true;
+      this._epochGeneration += 1;
     }
 
     if (incoming === 0) return 0;
+    if (incomingStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && this._sampleStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+      this._hasV6Tail = true;
+    }
 
     let srcStartSample = 0;
     let copySamples = incoming;
@@ -447,20 +1016,41 @@ export class OscilloscopeSeries {
     const tail = (this._head + this._count) % this.capacity;
     const firstChunk = Math.min(copySamples, this.capacity - tail);
     const secondChunk = copySamples - firstChunk;
+    const dstStride = this._sampleStride;
 
-    const srcOffset1 = srcStartSample * OSCILLOSCOPE_SAMPLE_STRIDE;
-    const dstOffset1 = tail * OSCILLOSCOPE_SAMPLE_STRIDE;
-    this.storage.set(
-      words.subarray(srcOffset1, srcOffset1 + firstChunk * OSCILLOSCOPE_SAMPLE_STRIDE),
-      dstOffset1,
-    );
-
-    if (secondChunk > 0) {
-      const srcOffset2 = (srcStartSample + firstChunk) * OSCILLOSCOPE_SAMPLE_STRIDE;
+    if (incomingStride === dstStride) {
+      const srcOffset1 = srcStartSample * dstStride;
+      const dstOffset1 = tail * dstStride;
       this.storage.set(
-        words.subarray(srcOffset2, srcOffset2 + secondChunk * OSCILLOSCOPE_SAMPLE_STRIDE),
-        0,
+        words.subarray(srcOffset1, srcOffset1 + firstChunk * dstStride),
+        dstOffset1,
       );
+
+      if (secondChunk > 0) {
+        const srcOffset2 = (srcStartSample + firstChunk) * dstStride;
+        this.storage.set(
+          words.subarray(srcOffset2, srcOffset2 + secondChunk * dstStride),
+          0,
+        );
+      }
+    } else {
+      const copyWords = Math.min(incomingStride, dstStride);
+      const copyOne = (srcSampleIdx: number, dstSlot: number) => {
+        const srcBase = srcSampleIdx * incomingStride;
+        const dstBase = dstSlot * dstStride;
+        for (let k = 0; k < copyWords; k += 1) {
+          this.storage[dstBase + k] = words[srcBase + k]!;
+        }
+        for (let k = copyWords; k < dstStride; k += 1) {
+          this.storage[dstBase + k] = Number.NaN;
+        }
+      };
+      for (let i = 0; i < firstChunk; i += 1) {
+        copyOne(srcStartSample + i, tail + i);
+      }
+      for (let i = 0; i < secondChunk; i += 1) {
+        copyOne(srcStartSample + firstChunk + i, i);
+      }
     }
 
     this._count += copySamples;
@@ -469,25 +1059,31 @@ export class OscilloscopeSeries {
     return incoming;
   }
 
-  loadSeries(words: Float64Array, sampleCount?: number): number {
-    return this.appendBatch(words, sampleCount, true);
+  loadSeries(
+    words: Float64Array,
+    sampleCount?: number,
+    inputStride?: TelemetrySampleStride,
+  ): number {
+    return this.appendBatch(words, sampleCount, true, inputStride);
   }
 
-  /** Creates a linearized deep copy suitable for Pin A baseline snapshots. */
+  /** Creates a linearized deep copy suitable for Pin A or preset comparison snapshots. */
   cloneSnapshot(): OscilloscopeSeries {
-    const snap = new OscilloscopeSeries(this.capacity);
+    const snap = new OscilloscopeSeries(this.capacity, this._sampleStride);
+    snap._hasV6Tail = this._hasV6Tail;
     if (this._count === 0) return snap;
+    const stride = this._sampleStride;
     const firstChunk = Math.min(this._count, this.capacity - this._head);
     const secondChunk = this._count - firstChunk;
-    const headOffset = this._head * OSCILLOSCOPE_SAMPLE_STRIDE;
+    const headOffset = this._head * stride;
     snap.storage.set(
-      this.storage.subarray(headOffset, headOffset + firstChunk * OSCILLOSCOPE_SAMPLE_STRIDE),
+      this.storage.subarray(headOffset, headOffset + firstChunk * stride),
       0,
     );
     if (secondChunk > 0) {
       snap.storage.set(
-        this.storage.subarray(0, secondChunk * OSCILLOSCOPE_SAMPLE_STRIDE),
-        firstChunk * OSCILLOSCOPE_SAMPLE_STRIDE,
+        this.storage.subarray(0, secondChunk * stride),
+        firstChunk * stride,
       );
     }
     snap._head = 0;
@@ -501,19 +1097,20 @@ export class OscilloscopeSeries {
 
   /** Copies chronological samples into a newly allocated contiguous Float64Array. */
   toLinearWords(): Float64Array {
-    const out = new Float64Array(this._count * OSCILLOSCOPE_SAMPLE_STRIDE);
+    const stride = this._sampleStride;
+    const out = new Float64Array(this._count * stride);
     if (this._count === 0) return out;
     const firstChunk = Math.min(this._count, this.capacity - this._head);
     const secondChunk = this._count - firstChunk;
-    const headOffset = this._head * OSCILLOSCOPE_SAMPLE_STRIDE;
+    const headOffset = this._head * stride;
     out.set(
-      this.storage.subarray(headOffset, headOffset + firstChunk * OSCILLOSCOPE_SAMPLE_STRIDE),
+      this.storage.subarray(headOffset, headOffset + firstChunk * stride),
       0,
     );
     if (secondChunk > 0) {
       out.set(
-        this.storage.subarray(0, secondChunk * OSCILLOSCOPE_SAMPLE_STRIDE),
-        firstChunk * OSCILLOSCOPE_SAMPLE_STRIDE,
+        this.storage.subarray(0, secondChunk * stride),
+        firstChunk * stride,
       );
     }
     return out;
@@ -525,11 +1122,13 @@ export class OscilloscopeSeries {
   }
 
   getWordOffsetForIndex(index: number): number {
-    return this.getSlotForIndex(index) * OSCILLOSCOPE_SAMPLE_STRIDE;
+    return this.getSlotForIndex(index) * this._sampleStride;
   }
 
   getFieldAt(index: number, wordOffset: number): number {
-    if (index < 0 || index >= this._count) return Number.NaN;
+    if (index < 0 || index >= this._count || wordOffset < 0 || wordOffset >= this._sampleStride) {
+      return Number.NaN;
+    }
     return this.storage[this.getWordOffsetForIndex(index) + wordOffset]!;
   }
 
@@ -546,10 +1145,23 @@ export class OscilloscopeSeries {
     return Number.isFinite(dt) && dt >= 0 ? dt : index * OSCILLOSCOPE_SAMPLE_DT;
   }
 
+  /** Returns timestamp relative to excitation trigger `t = 0` (falls back to `tRel` if no trigger). */
+  getAlignedTimeAt(index: number): number {
+    if (index < 0 || index >= this._count) return Number.NaN;
+    const t = this.getTimeAt(index);
+    const origin = this.getExcitationStartTime();
+    const dt = t - origin;
+    return Number.isFinite(dt) ? dt : (index - this.getExcitationStartIndex()) * OSCILLOSCOPE_SAMPLE_DT;
+  }
+
   getFlagsAt(index: number): number {
     if (index < 0 || index >= this._count) return 0;
     const f = this.storage[this.getWordOffsetForIndex(index) + O.flags]!;
     return Number.isFinite(f) ? Math.trunc(f) : 0;
+  }
+
+  getDepartureKindAt(index: number): DepartureKind {
+    return decodeTelemetrySampleDepartureKind(this.getFlagsAt(index));
   }
 
   readSampleAt(index: number, out: TelemetrySampleView): boolean {
@@ -571,6 +1183,7 @@ export class OscilloscopeSeries {
     out.lifted = (flags & TELEMETRY_SAMPLE_FLAGS.LIFTED) !== 0;
     out.excitationActive = (flags & TELEMETRY_SAMPLE_FLAGS.EXCITATION_ACTIVE) !== 0;
     out.lockWheel = decodeTelemetrySampleLockWheel(flags);
+    out.departureKind = decodeTelemetrySampleDepartureKind(flags);
     out.heaveMm = s[base + O.heave_mm]!;
     out.pitchDeg = s[base + O.pitch_deg]!;
     out.rollDeg = s[base + O.roll_deg]!;
@@ -601,6 +1214,56 @@ export class OscilloscopeSeries {
     out.steerDeg = s[base + O.steer_deg]!;
     out.downforceN = s[base + O.downforce_n]!;
     out.dragN = s[base + O.drag_n]!;
+
+    if (this._sampleStride >= OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+      const g0 = s[base + O.grip_scale + 0]!;
+      const tor0 = s[base + O.torsion_torque_nm + 0]!;
+      const beta = s[base + O.sideslip_deg]!;
+      const aeroBal = s[base + O.aero_balance_dyn_pct]!;
+      const tailPresent = Number.isFinite(g0) || Number.isFinite(tor0) || Number.isFinite(beta) || Number.isFinite(aeroBal);
+      out.hasV6Extension = tailPresent;
+      if (tailPresent) {
+        for (let c = 0; c < 4; c += 1) {
+          const tor = s[base + O.torsion_torque_nm + c]!;
+          const grip = s[base + O.grip_scale + c]!;
+          out.torsionTorqueNm[c] = Number.isFinite(tor) ? tor : 0;
+          out.gripScale[c] = Number.isFinite(grip) ? grip : 1;
+        }
+        const arb0 = s[base + O.arb_torque_nm + 0]!;
+        const arb1 = s[base + O.arb_torque_nm + 1]!;
+        out.arbTorqueNm[0] = Number.isFinite(arb0) ? arb0 : 0;
+        out.arbTorqueNm[1] = Number.isFinite(arb1) ? arb1 : 0;
+        out.sideslipDeg = Number.isFinite(beta) ? beta : 0;
+        out.aeroBalanceDynPct = Number.isFinite(aeroBal) ? aeroBal : 0;
+      } else {
+        out.torsionTorqueNm[0] = 0;
+        out.torsionTorqueNm[1] = 0;
+        out.torsionTorqueNm[2] = 0;
+        out.torsionTorqueNm[3] = 0;
+        out.arbTorqueNm[0] = 0;
+        out.arbTorqueNm[1] = 0;
+        out.gripScale[0] = 1;
+        out.gripScale[1] = 1;
+        out.gripScale[2] = 1;
+        out.gripScale[3] = 1;
+        out.sideslipDeg = 0;
+        out.aeroBalanceDynPct = 0;
+      }
+    } else {
+      out.hasV6Extension = false;
+      out.torsionTorqueNm[0] = 0;
+      out.torsionTorqueNm[1] = 0;
+      out.torsionTorqueNm[2] = 0;
+      out.torsionTorqueNm[3] = 0;
+      out.arbTorqueNm[0] = 0;
+      out.arbTorqueNm[1] = 0;
+      out.gripScale[0] = 1;
+      out.gripScale[1] = 1;
+      out.gripScale[2] = 1;
+      out.gripScale[3] = 1;
+      out.sideslipDeg = 0;
+      out.aeroBalanceDynPct = 0;
+    }
     return true;
   }
 
@@ -613,14 +1276,19 @@ export class OscilloscopeSeries {
 
   /**
    * Binary search for the nearest sample index by timestamp `t`.
-   * Pass `{ relative: true }` to search in relative time `tRel = t - firstTime`.
+   * Pass `{ relative: true }` to search in relative time `tRel = t - firstTime`,
+   * or `{ aligned: true }` to search in excitation-aligned time `t - excitationStartTime`.
    */
-  findNearestIndexByTime(t: number, options?: { relative?: boolean }): number {
+  findNearestIndexByTime(t: number, options?: { relative?: boolean; aligned?: boolean }): number {
     const n = this._count;
     if (n === 0) return -1;
     if (n === 1) return 0;
 
-    const target = options?.relative ? this.firstTime + t : t;
+    const target = options?.aligned
+      ? this.getExcitationStartTime() + t
+      : options?.relative
+        ? this.firstTime + t
+        : t;
     const tFirst = this.getTimeAt(0);
     if (target <= tFirst) return 0;
     const tLast = this.getTimeAt(n - 1);
@@ -646,16 +1314,19 @@ export class OscilloscopeSeries {
     return this.findNearestIndexByTime(tRel, { relative: true });
   }
 
+  findNearestIndexByAlignedTime(tAligned: number): number {
+    return this.findNearestIndexByTime(tAligned, { aligned: true });
+  }
+
   /**
-   * Returns inclusive `[startIdx, endIdx]` covering `[minTRel, maxTRel]` padded
-   * by 1 sample on each boundary so clipped lines enter/exit viewport cleanly.
+   * Returns inclusive `[startIdx, endIdx]` covering `[minT, maxT]` relative to `originTime`
+   * padded by 1 sample on each boundary so clipped lines enter/exit viewport cleanly.
    */
-  findIndexRangeByRelTime(minTRel: number, maxTRel: number): [number, number] {
+  private findIndexRangeByOrigin(originTime: number, minT: number, maxT: number): [number, number] {
     const n = this._count;
     if (n === 0) return [0, -1];
-    const t0 = this.firstTime;
-    const loTarget = t0 + minTRel - 1e-9;
-    const hiTarget = t0 + maxTRel + 1e-9;
+    const loTarget = originTime + minT - 1e-9;
+    const hiTarget = originTime + maxT + 1e-9;
 
     // Lower bound for loTarget
     let lo = 0;
@@ -683,6 +1354,14 @@ export class OscilloscopeSeries {
     }
     const endIdx = Math.min(n - 1, lo + 1);
     return [startIdx, endIdx];
+  }
+
+  findIndexRangeByRelTime(minTRel: number, maxTRel: number): [number, number] {
+    return this.findIndexRangeByOrigin(this.firstTime, minTRel, maxTRel);
+  }
+
+  findIndexRangeByAlignedTime(minTAligned: number, maxTAligned: number): [number, number] {
+    return this.findIndexRangeByOrigin(this.getExcitationStartTime(), minTAligned, maxTAligned);
   }
 
   getTraceBaseOffset(trace: ChannelTraceDef): number {
@@ -721,24 +1400,85 @@ export class OscilloscopeSeries {
     return v;
   }
 
+  /**
+   * Evaluates a trace at arbitrary relative/aligned timestamp `tQuery` using linear
+   * interpolation between bracketing samples; returns `NaN` outside `[tFirst, tLast]`.
+   */
+  sampleTraceInterpolatedAtTime(
+    trace: ChannelTraceDef,
+    tQuery: number,
+    options?: { units?: ForceUnit; aligned?: boolean; raw?: boolean },
+  ): number {
+    const n = this._count;
+    if (n === 0 || !Number.isFinite(tQuery)) return Number.NaN;
+    const aligned = options?.aligned ?? false;
+    const units = options?.units ?? 'N';
+    const useRaw = options?.raw ?? false;
+    const origin = aligned ? this.getExcitationStartTime() : this.firstTime;
+    const target = origin + tQuery;
+    const tFirst = this.getTimeAt(0);
+    const tLast = this.getTimeAt(n - 1);
+    const eps = OSCILLOSCOPE_SAMPLE_DT * 0.5;
+    if (target < tFirst - eps || target > tLast + eps) return Number.NaN;
+
+    const evalAt = (idx: number) => (useRaw
+      ? this.getTraceRawValueAt(trace, idx, units)
+      : this.getTracePlotValueAt(trace, idx, units));
+
+    if (n === 1 || target <= tFirst) return evalAt(0);
+    if (target >= tLast) return evalAt(n - 1);
+
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.getTimeAt(mid) < target) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo === 0) return evalAt(0);
+    const t0 = this.getTimeAt(lo - 1);
+    const t1 = this.getTimeAt(lo);
+    const v0 = evalAt(lo - 1);
+    const v1 = evalAt(lo);
+    if (!Number.isFinite(v0) || !Number.isFinite(v1)) return Number.NaN;
+    const dt = t1 - t0;
+    if (dt <= 1e-12) return v1;
+    const alpha = (target - t0) / dt;
+    return v0 + (v1 - v0) * alpha;
+  }
+
   getChannelReadoutAt(
     groupId: OscilloscopeChannelGroupId,
     sampleIndex: number,
     units: ForceUnit = 'N',
     baseline?: OscilloscopeSeries | null,
+    options?: { aligned?: boolean },
   ): ChannelCursorReadout | null {
     if (sampleIndex < 0 || sampleIndex >= this._count) return null;
     const group = OSCILLOSCOPE_CHANNEL_GROUPS[groupId];
     const t = this.getTimeAt(sampleIndex);
     const tRel = this.getRelativeTimeAt(sampleIndex);
+    const tAligned = this.getAlignedTimeAt(sampleIndex);
     const stepCount = this.getFieldAt(sampleIndex, O.step_count);
     const flags = this.getFlagsAt(sampleIndex);
+    const aligned = options?.aligned ?? false;
 
     let baselineIdx = -1;
     if (baseline && baseline.count > 0) {
-      const bDur = baseline.durationSec;
-      if (tRel >= -OSCILLOSCOPE_SAMPLE_DT * 0.5 && tRel <= bDur + OSCILLOSCOPE_SAMPLE_DT * 0.5) {
-        baselineIdx = baseline.findNearestIndexByRelTime(tRel);
+      if (aligned) {
+        const minA = baseline.alignedFirstTime;
+        const maxA = baseline.alignedLastTime;
+        if (tAligned >= minA - OSCILLOSCOPE_SAMPLE_DT * 0.5 && tAligned <= maxA + OSCILLOSCOPE_SAMPLE_DT * 0.5) {
+          baselineIdx = baseline.findNearestIndexByAlignedTime(tAligned);
+        }
+      } else {
+        const bDur = baseline.durationSec;
+        if (tRel >= -OSCILLOSCOPE_SAMPLE_DT * 0.5 && tRel <= bDur + OSCILLOSCOPE_SAMPLE_DT * 0.5) {
+          baselineIdx = baseline.findNearestIndexByRelTime(tRel);
+        }
       }
     }
 
@@ -767,11 +1507,68 @@ export class OscilloscopeSeries {
       sampleIndex,
       t,
       tRel,
+      tAligned,
       stepCount,
       bottomed: (flags & TELEMETRY_SAMPLE_FLAGS.BOTTOMED) !== 0,
       lifted: (flags & TELEMETRY_SAMPLE_FLAGS.LIFTED) !== 0,
       lockWheel: decodeTelemetrySampleLockWheel(flags),
+      departureKind: decodeTelemetrySampleDepartureKind(flags),
       traces,
     };
   }
+}
+
+/**
+ * Computes net difference `Delta y(t) = y_B(t) - y_A(t)` aligned either to excitation
+ * trigger `t = 0` (`aligned = true`, default) or series start `tRel = 0`.
+ */
+export function computeDeltaTraceSamples(
+  seriesA: OscilloscopeSeries,
+  seriesB: OscilloscopeSeries,
+  trace: ChannelTraceDef,
+  options?: { units?: ForceUnit; aligned?: boolean; raw?: boolean },
+): DeltaTraceResult {
+  const n = seriesB.count;
+  const times = new Float64Array(n);
+  const values = new Float64Array(n);
+  const aligned = options?.aligned ?? true;
+  const units = options?.units ?? 'N';
+  const raw = options?.raw ?? false;
+
+  let validCount = 0;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  let sum = 0;
+  let sqSum = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const tQuery = aligned ? seriesB.getAlignedTimeAt(i) : seriesB.getRelativeTimeAt(i);
+    times[i] = tQuery;
+    const vB = raw
+      ? seriesB.getTraceRawValueAt(trace, i, units)
+      : seriesB.getTracePlotValueAt(trace, i, units);
+    const vA = seriesA.sampleTraceInterpolatedAtTime(trace, tQuery, { units, aligned, raw });
+    if (Number.isFinite(vB) && Number.isFinite(vA)) {
+      const d = vB - vA;
+      values[i] = d;
+      validCount += 1;
+      if (d < min) min = d;
+      if (d > max) max = d;
+      sum += d;
+      sqSum += d * d;
+    } else {
+      values[i] = Number.NaN;
+    }
+  }
+
+  return {
+    key: trace.key,
+    times,
+    values,
+    validCount,
+    min: validCount > 0 ? min : 0,
+    max: validCount > 0 ? max : 0,
+    mean: validCount > 0 ? sum / validCount : 0,
+    rms: validCount > 0 ? Math.sqrt(sqSum / validCount) : 0,
+  };
 }

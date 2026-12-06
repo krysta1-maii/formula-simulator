@@ -1,9 +1,8 @@
 import {
-  TELEMETRY_SAMPLE_OFFSETS,
+  TELEMETRY_SAMPLE_V6_OFFSETS,
   decodeTelemetrySampleLockWheel,
 } from '@fs01/protocol';
 import {
-  OSCILLOSCOPE_SAMPLE_STRIDE,
   type OscilloscopeSeries,
   type TelemetrySampleView,
 } from './series';
@@ -785,10 +784,11 @@ export class FrictionCirclesRenderer {
       this.fRefN = Math.max(1000, options.referencePeakN);
     }
 
-    const O = TELEMETRY_SAMPLE_OFFSETS;
+    const O = TELEMETRY_SAMPLE_V6_OFFSETS;
     const storage = series.words;
     const cap = series.capacity;
     const head = series.head;
+    const stride = series.sampleStride;
     const rebuild = options?.rebuildTrail ?? true;
 
     const startIdx = rebuild ? Math.max(0, idx - this.trailCapacity + 1) : idx;
@@ -798,7 +798,7 @@ export class FrictionCirclesRenderer {
 
     for (let sIdx = startIdx; sIdx <= idx; sIdx += 1) {
       const slot = head + sIdx;
-      const base = (slot >= cap ? slot - cap : slot) * OSCILLOSCOPE_SAMPLE_STRIDE;
+      const base = (slot >= cap ? slot - cap : slot) * stride;
       const rawT = storage[base + O.t]!;
       const t = Number.isFinite(rawT) ? rawT : 0;
       const rawFlags = storage[base + O.flags]!;
