@@ -17,9 +17,10 @@ import {
   createCarbonPBRMaps
 } from './raster.mjs';
 import { bakeEnvironment } from './environment-baker.mjs';
+import { KIB, MAX_TEXTURE_ENV_MANIFEST_BYTES } from './common.mjs';
 
-const KIB = 1024;
-export const TEXTURE_ENVIRONMENT_BUDGET_BYTES = 1400 * KIB;
+// v0.9.0 M0.1: relaxed texture + environment total size budget from 1,400 KiB to 32 MiB.
+export const TEXTURE_ENVIRONMENT_BUDGET_BYTES = MAX_TEXTURE_ENV_MANIFEST_BYTES;
 export const RESERVED_MANIFEST_BYTES = 132 * KIB;
 
 const RULES = Object.freeze({

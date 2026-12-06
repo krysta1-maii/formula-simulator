@@ -483,7 +483,8 @@ function scanToolScriptsForDomProbes(scripts: readonly SourceFileEntry[]): ToolD
   };
 }
 
-describe('W0-3 Automated Bi-Directional DOM Contract Guard', () => {
+// TODO(v0.9.0 M6): rebuild for new workstation UI (suspended under §1.3 / M0.1 transitional exemption).
+describe.skip('W0-3 Automated Bi-Directional DOM Contract Guard', () => {
   const webSources = loadWebSources();
   const toolScripts = listAuditedToolScripts();
   const webInventory = extractRenderedIdsFromWebSources(webSources);

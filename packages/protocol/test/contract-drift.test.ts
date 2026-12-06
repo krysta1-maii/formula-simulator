@@ -5,6 +5,8 @@ import {
   CORE_FRAME_LAYOUT,
   FRAME_EXTENSION_LAYOUT,
   TELEMETRY_SAMPLE_LAYOUT,
+  TELEMETRY_SAMPLE_V5_LAYOUT,
+  TELEMETRY_SAMPLE_V6_LAYOUT,
   type FrameLayout,
 } from '../src/frame-layout';
 import {
@@ -15,15 +17,22 @@ import {
   SPEC_V3_FIELDS,
   VIEW_V3_FIELDS,
 } from '../src/schema';
+import { SUBSYSTEM_IDS, SUBSYSTEM_REGISTRY } from '../src/subsystems';
 
 const contractUrl = new URL('../../../docs/plan/contracts.v5-nextgen.md', import.meta.url);
 const contract = readFileSync(contractUrl, 'utf8');
 const localDeclarations = new Map<string, string>();
 
-function section(startMarker: string, endMarker: string): string {
+function section(startMarker: string, endMarker?: string): string {
   const start = contract.indexOf(startMarker);
+  if (start < 0) {
+    throw new Error(`Cannot locate frozen contract section start: ${startMarker}`);
+  }
+  if (endMarker === undefined) {
+    return contract.slice(start);
+  }
   const end = contract.indexOf(endMarker, start + startMarker.length);
-  if (start < 0 || end < 0) {
+  if (end < 0) {
     throw new Error(`Cannot locate frozen contract section: ${startMarker} .. ${endMarker}`);
   }
   return contract.slice(start, end);
@@ -105,13 +114,18 @@ function declarationsIn(sourceText: string, fileName: string): Map<string, strin
 for (const [fileName, url] of [
   ['schema.ts', new URL('../src/schema.ts', import.meta.url)],
   ['backend.ts', new URL('../src/backend.ts', import.meta.url)],
+  ['subsystems.ts', new URL('../src/subsystems.ts', import.meta.url)],
+  ['excitation-program.ts', new URL('../src/excitation-program.ts', import.meta.url)],
+  ['departure.ts', new URL('../src/departure.ts', import.meta.url)],
+  ['graphics.ts', new URL('../src/graphics.ts', import.meta.url)],
+  ['frame-layout.ts', new URL('../src/frame-layout.ts', import.meta.url)],
 ] as const) {
   for (const [name, declaration] of declarationsIn(readFileSync(url, 'utf8'), fileName)) {
     localDeclarations.set(name, declaration);
   }
 }
 
-function expectTypesMatchFrozenBlock(startMarker: string, endMarker: string): void {
+function expectTypesMatchFrozenBlock(startMarker: string, endMarker?: string): void {
   const blocks = [...section(startMarker, endMarker).matchAll(/```ts\n([\s\S]*?)```/g)];
   expect(blocks.length, `${startMarker} must contain TypeScript declarations`).toBeGreaterThan(0);
   for (const [index, block] of blocks.entries()) {
@@ -131,9 +145,16 @@ describe('contracts.v5-nextgen drift guards', () => {
     expect(comparableEntries(FRAME_EXTENSION_LAYOUT)).toEqual(
       parseLayout('## 5. 扩展 FrameExtensionBuffer', '## 6. SharedArrayBuffer'),
     );
-    expect(comparableEntries(TELEMETRY_SAMPLE_LAYOUT)).toEqual(
-      parseLayout('#### 9.2.1 `100 Hz` 示波遥测采样记录布局', '### 9.3 隔离seek和恢复'),
+    expect(comparableEntries(TELEMETRY_SAMPLE_V5_LAYOUT)).toEqual(
+      parseLayout('#### 9.2.1 `100 Hz` 示波遥测采样记录布局', '#### 9.2.2'),
     );
+    expect(comparableEntries(TELEMETRY_SAMPLE_LAYOUT)).toEqual(
+      comparableEntries(TELEMETRY_SAMPLE_V5_LAYOUT),
+    );
+    const v6Expected = parseLayout('#### 9.2.2', '### 9.3 隔离seek和恢复');
+    expect(comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT)).toEqual(v6Expected);
+    expect(comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT).slice(0, TELEMETRY_SAMPLE_V5_LAYOUT.entries.length))
+      .toEqual(comparableEntries(TELEMETRY_SAMPLE_V5_LAYOUT));
   });
 
   it('matches all five schema field tables and the root layer order', () => {
@@ -164,5 +185,28 @@ describe('contracts.v5-nextgen drift guards', () => {
 
   it('matches frozen replay sample envelope and file declarations', () => {
     expectTypesMatchFrozenBlock('### 9.4', '## 10.');
+  });
+
+  it('matches frozen v0.9.0 (v6 backward-compatible extension) declarations and 11-subsystem partition', () => {
+    expectTypesMatchFrozenBlock('## 15. `v0.9.0`');
+
+    const rows = [
+      ...section('### 15.1', '### 15.2').matchAll(
+        /^\| `([^`]+)` \| `([^`]+)` \| ([^|]+?) \| ([^|]+?) \|/gm,
+      ),
+    ];
+    expect(rows.map((m) => m[1])).toEqual([...SUBSYSTEM_IDS]);
+    for (const row of rows) {
+      const id = row[1] as (typeof SUBSYSTEM_IDS)[number];
+      const code = row[2];
+      const rawSpec = row[3]?.trim() ?? '';
+      const rawSetup = row[4]?.trim() ?? '';
+      const parseList = (raw: string) =>
+        raw === '—' ? [] : raw.replace(/`/g, '').split(',').map((s) => s.trim()).filter(Boolean);
+      const meta = SUBSYSTEM_REGISTRY[id];
+      expect(meta.code).toBe(code);
+      expect([...meta.specFields]).toEqual(parseList(rawSpec));
+      expect([...meta.setupFields]).toEqual(parseList(rawSetup));
+    }
   });
 });

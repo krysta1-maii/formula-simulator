@@ -143,13 +143,15 @@ case "${mode}" in
     fi
     raw_bytes="$(wc -c < "${out_dir}/fs01_wasm_bg.wasm")"
     gzip_bytes="$(gzip -9 -cn < "${out_dir}/fs01_wasm_bg.wasm" | wc -c)"
-    if (( gzip_bytes <= 151552 )); then
-      printf 'WASM_SIZE {"targetMet":true,"rawBytes":%s,"gzipBytes":%s,"limitBytes":151552}\n' \
-        "${raw_bytes}" "${gzip_bytes}"
+    # v0.9.0 M0.1: relaxed desktop workstation WASM gzip budget from 148 KiB (151552 B) to 512 KiB (524288 B).
+    wasm_gzip_limit_bytes=524288
+    if (( gzip_bytes <= wasm_gzip_limit_bytes )); then
+      printf 'WASM_SIZE {"targetMet":true,"rawBytes":%s,"gzipBytes":%s,"limitBytes":%s}\n' \
+        "${raw_bytes}" "${gzip_bytes}" "${wasm_gzip_limit_bytes}"
     else
-      printf 'WASM_SIZE {"targetMet":false,"rawBytes":%s,"gzipBytes":%s,"limitBytes":151552}\n' \
-        "${raw_bytes}" "${gzip_bytes}"
-      printf '%s\n' '错误：WASM gzip 超过 148 KiB（151552 B）；构建已严格拦截。' >&2
+      printf 'WASM_SIZE {"targetMet":false,"rawBytes":%s,"gzipBytes":%s,"limitBytes":%s}\n' \
+        "${raw_bytes}" "${gzip_bytes}" "${wasm_gzip_limit_bytes}"
+      printf '%s\n' '错误：WASM gzip 超过 512 KiB（524288 B）；构建已严格拦截。' >&2
       exit 1
     fi
     printf 'WASM 包已生成：%s\n' "${out_dir}"

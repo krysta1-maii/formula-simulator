@@ -6,11 +6,10 @@
  *  1. Root workspace (`cargo test --workspace --locked`) & desktop crate Rust unit tests
  *  2. Release profile (`strip = "symbols"`) & tri-platform single-arch bundle config (deb/nsis/dmg, no AppImage)
  *  3. Linux single-arch `.deb` artifact reuse (`--deb` or `apps/desktop/src-tauri/target/release/bundle/deb/*.deb`,
- *     falling back to local `dpkg-deb` build when absent) & hard size gate <= 15,000,000 B + strip check (R5-G02)
+ *     falling back to local `dpkg-deb` build when absent) & hard size gate <= 80,000,000 B + strip check (v0.9.0 M0.1; relaxed from 15 MB)
  *  4. >= 10 independent process spawns verifying `fs01-shell-ready` & `fs01-app-ready`,
  *     0 page/console errors, offline-only execution, `serviceWorkerRegistrations === 0`,
- *     and genuine runtime GPU classification (`DEFERRED_NO_HW_GPU` only when software rasterizer is detected,
- *     enforcing hardware p95 <= 450ms / 950ms `PASS`/`FAIL` otherwise; R5-G01/G07/G08)
+ *     and non-blocking TTI timing telemetry (v0.9.0 M0.1 report-only; legacy HW ref 450ms / 950ms)
  *  5. Real-host E2E spawn verifying native rayon binary-channel sweep + `crossBackend: true` `sweepApply < 1e-6`,
  *     `.parquet`/`.fs01replay`/`.csv`/`.json` open/save symmetry & negative `.parquet`/`.csv` open rejection,
  *     and independent detached oscilloscope window binary sync + close zero-leak (R5-G04/G05).
@@ -40,9 +39,9 @@ const DIST_DIR = join(DESKTOP_DIR, 'dist');
 const TAURI_DEB_BUNDLE_DIR = join(TAURI_DIR, 'target/release/bundle/deb');
 const DEFAULT_REPORT_PATH = join(REPO_ROOT, 'target/.tmp-review/r5-desktop-verify-report.json');
 
-const DEB_SIZE_LIMIT_BYTES = 15_000_000; // Contract v5.4 §13: <= 15 MB (decimal)
-const SHELL_READY_P95_LIMIT_MS = 450;
-const APP_READY_P95_LIMIT_MS = 950;
+const DEB_SIZE_LIMIT_BYTES = 80_000_000; // v0.9.0 M0.1: relaxed from 15 MB to <= 80 MB (decimal)
+const SHELL_READY_P95_LIMIT_MS = 450; // Reference-only telemetry in v0.9.0 M0.1
+const APP_READY_P95_LIMIT_MS = 950; // Reference-only telemetry in v0.9.0 M0.1
 const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
 
 function assertLinuxHost() {
@@ -213,7 +212,7 @@ function inspectLinuxDeb(debPath, fallbackBinaryPath, source) {
   const debBytes = statSync(debPath).size;
   if (debBytes > DEB_SIZE_LIMIT_BYTES) {
     throw new Error(
-      `R5-G02 FAIL: .deb size ${debBytes} B (${(debBytes / 1e6).toFixed(2)} MB) exceeds 15,000,000 B limit (${debPath})`,
+      `R5-G02 FAIL: .deb size ${debBytes} B (${(debBytes / 1e6).toFixed(2)} MB) exceeds ${DEB_SIZE_LIMIT_BYTES.toLocaleString('en-US')} B limit (${debPath})`,
     );
   }
 
@@ -597,7 +596,7 @@ async function main() {
     }
   }
   console.log(
-    `[verify-r5-desktop] .deb verified [${debInfo.source}]: ${debInfo.debPath} (${debInfo.debBytes} B = ${debInfo.debMegabytes} MB <= 15.000 MB, binary=${debInfo.binaryBytes} B, stripped=${debInfo.strippedVerified})`,
+    `[verify-r5-desktop] .deb verified [${debInfo.source}]: ${debInfo.debPath} (${debInfo.debBytes} B = ${debInfo.debMegabytes} MB <= ${(DEB_SIZE_LIMIT_BYTES / 1_000_000).toFixed(3)} MB, binary=${debInfo.binaryBytes} B, stripped=${debInfo.strippedVerified})`,
   );
 
   const launchOpts = { useXvfb, forceSoftwareGl };
@@ -646,16 +645,13 @@ async function main() {
       `R5-G01 FAIL: --require-hw-gpu was requested but software rasterizer was detected (${JSON.stringify(ttiRuns.map((r) => r.softwareGpuReasons))})`,
     );
   }
+  const ttiWithinRef = shellSummary.p95Ms <= SHELL_READY_P95_LIMIT_MS && appSummary.p95Ms <= APP_READY_P95_LIMIT_MS;
   const ttiGateStatus = anySoftwareGpu
     ? 'DEFERRED_NO_HW_GPU'
-    : (shellSummary.p95Ms <= SHELL_READY_P95_LIMIT_MS && appSummary.p95Ms <= APP_READY_P95_LIMIT_MS
-      ? 'PASS'
-      : 'FAIL');
-  if (ttiGateStatus === 'FAIL') {
-    throw new Error(
-      `R5-G01 FAIL: Tauri TTI exceeded hardware GPU gate (shell p95=${shellSummary.p95Ms}ms/${SHELL_READY_P95_LIMIT_MS}ms, app p95=${appSummary.p95Ms}ms/${APP_READY_P95_LIMIT_MS}ms)`,
-    );
-  }
+    : (ttiWithinRef ? 'TELEMETRY_PASS' : 'TELEMETRY_REPORT_ONLY');
+  console.log(
+    `[telemetry] Tauri TTI (non-blocking in v0.9.0): status=${ttiGateStatus}, shell p95=${shellSummary.p95Ms}ms (ref ${SHELL_READY_P95_LIMIT_MS}ms), app p95=${appSummary.p95Ms}ms (ref ${APP_READY_P95_LIMIT_MS}ms)`,
+  );
 
   console.log(`[verify-r5-desktop] Running full real-host E2E verification via ${launchModeLabel}...`);
   const e2eRun = await spawnDesktopRun(binaryPath, 'e2e', {

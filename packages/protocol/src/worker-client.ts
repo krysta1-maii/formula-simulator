@@ -6,6 +6,7 @@ import type {
   TelemetrySampleBatch, TelemetrySnapshotV1, TransportInit, TrimResponse,
 } from './backend';
 import type { ConditionV3, InputPatch, SetupV3, SpecV3 } from './schema';
+import type { TelemetrySampleStride } from './frame-layout';
 import { ProtocolException, asProtocolException } from './errors';
 import type {
   FrameMessagePayload, PlaybackRateSetPayload, RecycleMessagePayload, SweepCellFastResult,
@@ -43,6 +44,7 @@ export interface PhysicsWorkerClientOptions {
   crossOriginIsolated?: boolean;
   requestTimeoutMs?: number;
   disposeTimeoutMs?: number;
+  telemetrySampleWordCount?: TelemetrySampleStride;
 }
 
 interface PendingRequest {
@@ -106,7 +108,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   private readonly responseCache = new Map<string, CachedResponse>();
   private readonly timedOutRequestIds = new Set<string>();
   private readonly sweepRequests = new Map<string, string>();
-  private readonly telemetryRing = new TelemetrySampleRing();
+  private readonly telemetryRing: TelemetrySampleRing;
   private shared: Consumer | null = null;
   private transferable: TransferableFrameConsumer | null = null;
   private sessionId: string | null = null;
@@ -127,6 +129,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   constructor(worker: WorkerEndpoint, options: PhysicsWorkerClientOptions = {}) {
     this.worker = worker;
     this.options = options;
+    this.telemetryRing = new TelemetrySampleRing(undefined, options.telemetrySampleWordCount);
     this.worker.onmessage = (event) => this.onMessage(event.data);
     this.worker.onerror = (event) => {
       this.fault(new ProtocolException('E_INTERNAL', 'Physics Worker error', {
@@ -568,7 +571,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     if (!this.ready) {
       throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected telemetry samples before ready', { fatal: true });
     }
-    const payload = validateTelemetrySamplesPayload(value);
+    const payload = validateTelemetrySamplesPayload(value, this.telemetryRing.sampleWordCount);
     this.telemetryRing.pushBuffer(payload.words, payload.experimentConfigHash, payload.reset);
   }
 

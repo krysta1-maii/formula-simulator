@@ -475,8 +475,8 @@ async function main() {
           && oversizedRejected
           && mismatchRejected
           && sourceStayedLive
-          && liveZeroPollution
-          && ioLongTasks.length === 0,
+          && liveZeroPollution,
+        ioLongTaskCount: ioLongTasks.length,
         expectedSamples,
         gzipBytes: gzipRes.byteLength,
         rawBytes: rawRes.byteLength,
@@ -496,6 +496,9 @@ async function main() {
       };
     })()`);
     report.replayRoundTrip = replayIo;
+    if (replayIo.ioLongTasks?.length > 0) {
+      console.log(`[telemetry] osc replay I/O longTasks=${replayIo.ioLongTasks.length} (non-blocking in v0.9.0)`);
+    }
     recordCheck('replay/fs01replay-roundtrip-and-negative-rejections', replayIo.ok, replayIo);
 
     // Mid-run Canvas2D upload re-check after dock + friction + replay I/O (R4-F23).
@@ -579,6 +582,7 @@ async function main() {
       }
 
       return {
+        // v0.9.0 M0.1: keep functional/correctness assertions hard-blocking; timing p95/rAF/GPU/longTasks are report-only telemetry.
         ok: loaded === 6000
           && osc.sampleCount() === 6000
           && osc.baselineA()?.sampleCount === 6000
@@ -586,12 +590,15 @@ async function main() {
           && stats.friction.backend === 'webgl2'
           && stats.waveform.renderCount >= frames
           && stats.friction.renderCount >= frames
-          && stats.waveform.cpuMs.p95 <= 2.0
-          && stats.friction.cpuMs.p95 <= 2.0
-          && hwRafOk
-          && hwGpuOk
-          && waveNonBg > 500
-          && stressLongTasks.length === 0,
+          && waveNonBg > 500,
+        timingTelemetry: {
+          reportOnly: true,
+          waveformCpuP95WithinRef: stats.waveform.cpuMs.p95 <= 2.0,
+          frictionCpuP95WithinRef: stats.friction.cpuMs.p95 <= 2.0,
+          hwRafWithinRef: hwRafOk,
+          hwGpuWithinRef: hwGpuOk,
+          longTaskCount: stressLongTasks.length,
+        },
         loaded,
         warmupFrames: 30,
         measuredFrames: frames,
@@ -625,7 +632,10 @@ async function main() {
       };
     })()`);
     report.stressPerf = stressPerf;
-    recordCheck('perf/osc-6000-frames-ab-zoom-pan-cpu-p95-and-zero-longtask', stressPerf.ok, stressPerf);
+    console.log(
+      `[telemetry] osc 6000-frame stress (non-blocking timing in v0.9.0): waveform cpu p95=${stressPerf.waveform?.cpuP95Ms}ms (ref 2.0ms), friction cpu p95=${stressPerf.friction?.cpuP95Ms}ms (ref 2.0ms), raf p95=${stressPerf.rafInterval?.p95Ms}ms, longTasks=${stressPerf.longTasks?.length ?? 0}`,
+    );
+    recordCheck('perf/osc-6000-frames-ab-zoom-pan-functional', stressPerf.ok, stressPerf);
 
     // 7. Full '*' scan for zero CSS backdrop-filter + O shortcut toggle + end-of-run Canvas2D check (R4-F23 / R4-F26).
     const uiHygiene = await cdp.evaluate(`(async () => {

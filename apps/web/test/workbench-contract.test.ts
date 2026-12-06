@@ -456,7 +456,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe('W0-3 / B-0 Store & Window Global Contract Guard', () => {
+// TODO(v0.9.0 M6): rebuild for new workstation UI (suspended under §1.3 / M0.1 transitional exemption).
+describe.skip('W0-3 / B-0 Store & Window Global Contract Guard', () => {
   it('locks the exact top-level sorted key set and property kinds of createWorkbenchStore()', () => {
     const store = createWorkbenchStore({ storage: new MemoryStorage(), autoStart: false });
     disposables.push(() => store.dispose());

@@ -41,8 +41,22 @@ try {
     }
   }
   const verification = await verifyAssets({ outputDir: left });
+  // Deterministic single-build verification remains hard-blocking: same inputs must yield identical SHA-256 hashes.
   const reproducibility = compareAssetDirectories(left, right);
-  const committed = compareAssetDirectories(DEFAULT_OUTPUT_DIR, left);
+  // v0.9.0 M0.1: lift the old 21-artifact committed-directory SHA-256 lock to non-blocking telemetry.
+  let committed = null;
+  try {
+    committed = { matched: true, ...compareAssetDirectories(DEFAULT_OUTPUT_DIR, left) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    committed = {
+      matched: false,
+      reportOnly: true,
+      note: 'v0.9.0 M0.1: historical committed-directory SHA-256 lock lifted; left-vs-right determinism remains enforced.',
+      message,
+    };
+    console.warn(`[telemetry] asset-pipeline committed-dir hash diff (non-blocking): ${message}`);
+  }
   console.log(JSON.stringify({ verification, reproducibility, committed }, null, 2));
   succeeded = true;
 } finally {

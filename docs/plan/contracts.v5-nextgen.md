@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 契约 ID | `fs01.contracts.v5-nextgen` |
-| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准） |
+| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`） |
 | 物理与迁移基线 | `v0.8.0`，提交 `3ef35ad` |
 | 目标 | `v0.8.0` 架构重构收口（不升 `v1.0.0`）：Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
 | 上位文件 | `rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
@@ -150,6 +150,7 @@ export interface RigConfigV3 {
 | `brake` | number / f64 | 无量纲 | 0 | [0,1] |
 | `excitationLoop` | boolean / bool | — | false | 后续创建的循环偏好；也可切换活动激励 |
 | `excitation` | `ExcitationSpec \| null` / `Option<ExcitationSpec>` | — | null | 规范化输出；未知kind拒绝 |
+| `program` | `ExcitationProgramV1 \| null` / `Option<ExcitationProgramV1>` | — | null | 可选 `v0.9.0`（v6 扩展）多通道边界激励程序（§15.2）；省略或 `null` 时 100% 等价 `v0.8.0` |
 
 旧扁平 `steer` 是 `steerDeg` 别名；两者同时出现时以 `steerDeg` 为准。公开 patch 和规范化运行态分别使用以下类型：
 
@@ -205,6 +206,7 @@ export interface InputPatch {
   brake?:number;
   excitationLoop?:boolean;
   excitation?:ExcitationSpecInput|null;
+  program?:ExcitationProgramV1|null;
 }
 ```
 
@@ -722,13 +724,13 @@ export interface ReplaySeriesData {
   stepHz: StepHz;
   sampleHz: 100;
   sampleCount: number;     // [1,6000]
-  stride: 72;              // 固定等于 §9.2.1 TELEMETRY_SAMPLE_WORD_COUNT
+  stride: TelemetrySampleStride; // 72（§9.2.1 v5）或 84（§9.2.2 v6 尾部扩展）
   physicsConfigHash: Sha256Hex;
   experimentConfigHash: Sha256Hex;
   initialInput: InputV3;
   inputEvents: InputTimelineEvent[];
   summary: ManeuverSummaryV1 | null;
-  words: ArrayBuffer;      // Transferable，byteLength === sampleCount * 72 * 8
+  words: ArrayBuffer;      // Transferable，byteLength === sampleCount * stride * 8
 }
 
 export interface SelfTestExpected {
@@ -1082,6 +1084,7 @@ export interface ManeuverSummaryV1 {
   brakeDistM:number;peakDecelG:number;peakLatG:number;
   firstLockup:{ wheel:'FL'|'FR'|'RL'|'RR';speedKph:number;tRel:number }|null;
   yawDelayMs:number;steadyUndersteerDeg:number;
+  departure?:DepartureDiagnosisV1|null;
 }
 export interface TelemetrySnapshotV1 {
   replay:ReplaySnapshotV1;
@@ -1145,6 +1148,53 @@ export interface TelemetrySnapshotV1 {
 | `tire_fy[4]` | 60..63 | 480..511 | 4 | 四角轮胎侧向力 `[FL,FR,RL,RR]`，N |
 | `tire_fmax[4]` | 64..67 | 512..543 | 4 | 四角摩擦圆极限力 `[FL,FR,RL,RR]`，N |
 | `tire_usage[4]` | 68..71 | 544..575 | 4 | 四角摩擦圆利用率 `[FL,FR,RL,RR]` |
+
+#### 9.2.2 `v0.9.0`（v6 尾部扩展）`100 Hz` 示波遥测采样记录布局：84 字段精确偏移（`672 B`）
+
+向后兼容尾部扩展：前 `0..71` 列（`0..575 B`）与 §9.2.1 逐字完全一致；`flags`（列 `4`）保留 `bits 0..5` 并在高位 `bits 6..8` 编码 `departureCode`（`0=none, 1=wheel_lockup, 2=rear_oversteer_spin, 3=front_understeer_plough, 4=bottoming_instability`，未激活失控诊断时恒为 `0`）；尾部 `72..83` 追加 12 列（`96 B`），单条记录总计 **84 个小端 IEEE-754 `f64`（`672 B`）**，满环 6,000 帧占用 `4,032,000 B`。
+
+> **M0 → M1/M3 切换交接点**：`M0.2` 在 `@fs01/protocol` 中同步冻结并导出 `TELEMETRY_SAMPLE_V5_LAYOUT`（`72 f64 / 576 B`）与 `TELEMETRY_SAMPLE_V6_LAYOUT`（`84 f64 / 672 B`），且在 `M0` 阶段保持默认别名 `TELEMETRY_SAMPLE_LAYOUT = TELEMETRY_SAMPLE_V5_LAYOUT` 以使现网 `fs01-wasm`、`osc_bridge.rs` 与 `adapter.ts` 零破坏运行；`M3` 直接按 `TELEMETRY_SAMPLE_V6_LAYOUT` / `TELEMETRY_SAMPLE_V6_OFFSETS` 并行开发；`M1` 将 `telemetry.rs` 下沉至 `crates/fs01-physics` 并同步升级 `osc_bridge.rs` 与 `adapter.ts` 为 `84 f64` 时，将 `TELEMETRY_SAMPLE_LAYOUT` 默认别名原子切换至 `TELEMETRY_SAMPLE_V6_LAYOUT`。
+
+| 字段 | f64 index | byte offset | n | 语义与单位 |
+| --- | --- | --- | --- | --- |
+| `sample_seq` | 0 | 0..7 | 1 | 实验内单调递增 `100 Hz` 样本序号（1-based 安全整数；新实验归 1，reset-loop 不归零） |
+| `t` | 1 | 8..15 | 1 | 仿真时钟，s |
+| `step_count` | 2 | 16..23 | 1 | 当前 segment 内子步号（安全整数 `>= 0`） |
+| `segment` | 3 | 24..31 | 1 | reset-loop / 显式 reset 段号（安全整数 `>= 0`） |
+| `flags` | 4 | 32..39 | 1 | 标志位整数：`bit0=bottomed`、`bit1=lifted`、`bit2=excitationActive`、`bits3..5=lockWheelCode`、`bits6..8=departureCode`（`0=none, 1=wheel_lockup, 2=rear_oversteer_spin, 3=front_understeer_plough, 4=bottoming_instability`） |
+| `heave_mm` | 5 | 40..47 | 1 | 车身垂向位移 `refPos.y × 1000`，mm |
+| `pitch_deg` | 6 | 48..55 | 1 | 俯仰角，deg |
+| `roll_deg` | 7 | 56..63 | 1 | 侧倾角，deg |
+| `rh_f_mm` | 8 | 64..71 | 1 | 前车高，mm |
+| `rh_r_mm` | 9 | 72..79 | 1 | 后车高，mm |
+| `pos_x_m` | 10 | 80..87 | 1 | 路面系纵向位置 `state.x`，m |
+| `pos_z_m` | 11 | 88..95 | 1 | 路面系横向位置 `state.z`，m |
+| `loads[4]` | 12..15 | 96..127 | 4 | 四角法向轮载 `[FL,FR,RL,RR]`，N |
+| `road_mm[4]` | 16..19 | 128..159 | 4 | 四角路面激励高度 `[FL,FR,RL,RR]`，mm |
+| `travel_mm[4]` | 20..23 | 160..191 | 4 | 四角车轮行程 `[FL,FR,RL,RR]`（`-cornerRelY × 1000`），mm |
+| `rem_gap_mm[4]` | 24..27 | 192..223 | 4 | 四角缓冲块剩余间隙 `[FL,FR,RL,RR]`，mm |
+| `spring_f[4]` | 28..31 | 224..255 | 4 | 四角弹簧力 `[FL,FR,RL,RR]`，N |
+| `damper_f[4]` | 32..35 | 256..287 | 4 | 四角减振器力 `[FL,FR,RL,RR]`，N |
+| `arb_f[4]` | 36..39 | 288..319 | 4 | 四角防倾杆力 `[FL,FR,RL,RR]`，N |
+| `bump_f[4]` | 40..43 | 320..351 | 4 | 四角缓冲块力 `[FL,FR,RL,RR]`，N |
+| `speed_kph` | 44 | 352..359 | 1 | 车体平面车速，km/h |
+| `wheel_kph[4]` | 45..48 | 360..391 | 4 | 四角车轮圆周速度 `[FL,FR,RL,RR]`，km/h |
+| `accel_long_g` | 49 | 392..399 | 1 | 纵向加速度，g |
+| `accel_lat_g` | 50 | 400..407 | 1 | 横向加速度，g |
+| `yaw_rate_deg` | 51 | 408..415 | 1 | 横摆角速度 `omegaRoad.y`，deg/s |
+| `understeer_deg` | 52 | 416..423 | 1 | 稳态转向不足角，deg |
+| `steer_deg` | 53 | 424..431 | 1 | 实际施加转角 `steerApplied`，deg |
+| `downforce_n` | 54 | 432..439 | 1 | 气动总下压力，N |
+| `drag_n` | 55 | 440..447 | 1 | 气动总阻力，N |
+| `tire_fx[4]` | 56..59 | 448..479 | 4 | 四角轮胎纵向力 `[FL,FR,RL,RR]`，N |
+| `tire_fy[4]` | 60..63 | 480..511 | 4 | 四角轮胎侧向力 `[FL,FR,RL,RR]`，N |
+| `tire_fmax[4]` | 64..67 | 512..543 | 4 | 四角摩擦圆极限力 `[FL,FR,RL,RR]`，N |
+| `tire_usage[4]` | 68..71 | 544..575 | 4 | 四角摩擦圆利用率 `[FL,FR,RL,RR]` |
+| `torsion_torque_nm[4]` | 72..75 | 576..607 | 4 | 四角同轴扭杆实时扭矩 `[FL,FR,RL,RR]`，N·m（v6 尾部扩展） |
+| `arb_torque_nm[2]` | 76..77 | 608..623 | 2 | 前后防倾杆实时扭矩 `[front,rear]`，N·m（v6 尾部扩展） |
+| `grip_scale[4]` | 78..81 | 624..655 | 4 | 四轮解耦抓地倍率 `[FL,FR,RL,RR]`（默认 `1.0`，v6 尾部扩展） |
+| `sideslip_deg` | 82 | 656..663 | 1 | 车体侧偏角 $\beta$，deg（v6 尾部扩展） |
+| `aero_balance_dyn_pct` | 83 | 664..671 | 1 | 动态气动前轴下压力占比，%（v6 尾部扩展） |
 
 ### 9.3 隔离seek和恢复
 
@@ -1447,3 +1497,166 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 6. **离线资产预算、拓扑分类与阶段门禁归属（v5.2 / R2-0 校准；R2.1 消费协议补全）**：`v0.8.0` 无 UV/切线/贴花的 9 分件裸 `deflate` 资产已为 `154.27 KiB`，且 `EXT_meshopt_compression` 不含熵编码，补齐三平面分裂 UV、MikkTSpace 切线、`aZoneId`、18 处贴花与 4 处表面附着件后，车身 `.glb` 校准为原始 `<= 600 KiB` 且 `gzip -9 <= 280 KiB`；全仓 25 项程序化贴图离线化（含 POT 拉花图集与通道合并）加确定性压缩软灯箱环境包与 `manifest.v1.json` 总预算校准为 `<= 1,400 KiB`；几何健康区分 `closedShell` 闭合流形、`decalPatch` 开放贴花片与 `detailMesh` 附着件；R2.1 进一步在 §12.1/§12.2 冻结 `studio-env.bin` 二进制线协议与 WebGPU `PMREMNode` 消费规则、`KHR_mesh_quantization` 前置解量化、三类 `uvQuantization`、`deformTangent`、专用分区 `254`/`255`、碳纤维 PBR/法线约定以及百叶窗 `bodyRearBridge` 连续拉伸边界（`<= 7.0 mm`），不改变任何已冻结的体积、显存或解码耗时门限；浏览器零启动烘焙/内部悬架包络与 PWA/Tauri 断网门禁分别归口 R3 与 R5 阻断，确保 R2 纯离线独立闭环。
 7. **R4 通道扩充、实态扫掠解耦与定量门禁校准（v5.3 / R4-0 校准，依据 `docs/review/r4/r4-gate-review-2026-12-01.md` `R4-G01`–`R4-G08`）**：① 扩充 `PhysicsBackend` 与 Worker 协议增补 `setPlaybackRate`、`drainTelemetrySamples`（固定 72-f64 布局、6,000 帧无损环）、`exportReplay`、`readReplaySeries`、`runSelfTests`（30 项自检）及 `BackendReady`/`ConfigAck` 附带的 `staticFeatures`（含 `levelLoads` 与 `±30 mm` `suspKinematicsSweep`），避免主线程执行任何物理计算并消除 `0.05×–2×` 倍速下 `100 Hz` 丢帧；② 规定 `.fs01replay` 编解码与 `.csv` 导出全程在 Worker 异步完成，支持可选确定性 RFC 1952 `gzip`（`0x1f 0x8b`）与原始 `FS01RPL5` 双格式无歧义互通，大载荷二进制消息强制走 `Transferable` 并绕过 `MAX_CACHED_RESPONSES = 128` 响应缓存；③ 解耦 `SweepRequestV1.base.input` 与前台实时步数/输入锁，使扫掠期间前台实时仿真可自由运行且 `sweepApply` 仅校验 `revisions` + `physicsConfigHash` + `spec/setup/condition` 未变；④ 明确 `Canvas2D === 0` 作用域仅限 3D 场景纹理烘焙/上传路径，按硬件物理下限校准 `.wasm` 体积（`<= 144 KiB` / 备选 `120+48 KiB`）、两级 Web TTI、纯遥测 Signal 段、示波器单帧提交预算、完整工作台并发扫掠及 `SwiftShader` `DEFERRED_NO_HW_GPU` 软光栅分级豁免规则。
 8. **R5 桌面混合宿主、离线边界、旧链切换与定量门禁校准（v5.4 / R5-0 校准，依据 `docs/review/r5/r5-gate-review-2026-12-02.md` `R5-G01`–`R5-G08`）**：① 消除 `Tauri TTI <= 300 ms`（含 10 次 `max`）相对 Web `fs01-app-ready <= 600 ms` 的跨端倒挂，叠加 OS 进程与多进程系统 WebView 冷拉起开销校准为两级 `p95`（`shell-ready <= 450 ms` / 实体 GPU `app-ready` 冷启 `<= 950 ms`、热重启 `<= 650 ms`），并将无实体 GPU 的桌面 `xvfb/llvmpipe/WARP` 与单屏副窗并发帧率纳入 `DEFERRED_NO_HW_GPU` 豁免；② 鉴于 Linux `.AppImage` 捆绑完整 WebKitGTK 运行时（空壳 `75–95 MB`）及 `arrow/parquet` + `4.77 MB` 高熵压缩前端资产的物理下限，桌面体积门禁精确限定为启用 `strip = "symbols"` 后的单架构系统 WebView 原生安装包 `<= 15 MB`（`15,000,000 B`）；③ 针对 Linux `webkit2gtk` / macOS `WKWebView`（JavaScriptCore 系统 `libm`）与原生 `rayon`（内置 V8 `fdlibm`）的 `1–2 ULP` 平台差异，为 `sweepRegisterResult` 增补 `crossBackend` 标记使 `tauri-hybrid` 下 `sweepApply` 复核对齐 §10.3 `< 1e-6` 容差（同后端维持 `0 ULP` `to_bits()`），并将单包 WASM 上限微调至 `gzip <= 148 KiB`（`151,552 B`）消除 `517 B` 临界悬崖；④ 明确原生文件“打开”仅限 `.fs01replay`/`.json`、“保存”覆盖 `6,000` 帧 `.fs01replay`/`.csv` 与扫掠网格 `.parquet`，独立副屏示波坞跨窗波形同步强制走 `InvokeBody::Raw` + 二进制 `ipc::Channel`（禁大数组 JSON `emit`），PWA Service Worker 延迟至 `fs01-app-ready` 后空闲注册且在 Tauri 宿主下禁用；⑤ 解除 `R5-3` 三重自锁：归档 `src/js/*` 前先行内聚 `asset-pipeline` 造型/贴图源并解耦 `browser-runner.mjs`，切换锁版本确定性 WASM `zlib` 时允许一次性受控重刷 `studio-env.bin` 与 `manifest.v1.json` 哈希（强锁 `.glb` 原始字节与 20 张 `.ktx2` 共 21 项二进制 `SHA-256` 100% 不变），并在归档后以 `fs01-parity-cli` 静态 `golden/v0.8.0` 对拍与 `ci:r2/r3/r4/r5` 正式替代旧单页 `ci:node/ci:browser/bench`。
+
+## 15. `v0.9.0`（v6 向后兼容扩展）冻结协议（M0.2）
+
+本章定义 `v0.9.0` 桌面实验台与多维动力学分析新增的跨语言共享协议类型。所有扩展均严格向后兼容 `v5`：当 `InputV3.program` 缺省或为 `null` 时，物理内核与默认 `golden/v0.8.0` 基线保持 `0` 分歧；`Venue` 枚举继续保留 `rig | provingGround` 供底层物理核、自检与旧存档无损反序列化。
+
+### 15.1 11 个逻辑可调子系统（`SubsystemId` 与 `SpecV3 + SetupV3` 100% 覆盖分区）
+
+`SpecV3`（13 字段）与 `SetupV3`（18 字段）共 31 项整车参数被无重无漏划分为 11 个逻辑子系统，供 3D 实验台 17-OBB 解析拾取、`SetupTabsController` 按需标签页与 `SketchPlateRegistry` 手稿映射共享唯一真值：
+
+| `SubsystemId` | 图号 | `spec` 字段 | `setup` 字段 |
+| --- | --- | --- | --- |
+| `chassisAndDrivetrain` | `S01` | `chassisPreset, wheelbase, trackFront, trackRear, inertiaScale, maxDriveTorque` | — |
+| `frontTorsion` | `S02` | — | `wheelRateF` |
+| `rearTorsion` | `S03` | — | `wheelRateR` |
+| `frontArb` | `S04` | — | `arbFront` |
+| `rearArb` | `S05` | — | `arbRear` |
+| `frontDamper` | `S06` | — | `dampingF` |
+| `rearDamper` | `S07` | — | `dampingR` |
+| `rideAndBumpStop` | `S08` | — | `rideHeightF, rideHeightR, bumpStopGapF, bumpStopGapR` |
+| `aeroWings` | `S09` | `aeroRefClA, aeroRefCdA` | `aeroLevel, aeroBalance` |
+| `massAndCg` | `S10` | `dryMass` | `fuelMass, frontWeightPct, cgHeight, cgLateral` |
+| `brakesAndTires` | `S11` | `wheelRadius, tireWidthF, tireWidthR, maxBrakeTorque` | `tireCompound, brakeBias` |
+
+```ts
+export type SubsystemId =
+  | 'chassisAndDrivetrain'
+  | 'frontTorsion'
+  | 'rearTorsion'
+  | 'frontArb'
+  | 'rearArb'
+  | 'frontDamper'
+  | 'rearDamper'
+  | 'rideAndBumpStop'
+  | 'aeroWings'
+  | 'massAndCg'
+  | 'brakesAndTires';
+
+export type SubsystemCategory = 'chassis' | 'suspension' | 'aero' | 'mass' | 'brakesAndTires';
+export type SpecFieldPath = `spec.${keyof SpecV3}`;
+export type SetupFieldPath = `setup.${keyof SetupV3}`;
+export type SubsystemFieldPath = SpecFieldPath | SetupFieldPath;
+
+export interface SubsystemMetadata {
+  readonly id: SubsystemId;
+  readonly code: string;
+  readonly category: SubsystemCategory;
+  readonly labelZh: string;
+  readonly labelEn: string;
+  readonly shortLabelZh: string;
+  readonly specFields: readonly (keyof SpecV3)[];
+  readonly setupFields: readonly (keyof SetupV3)[];
+  readonly fieldPaths: readonly SubsystemFieldPath[];
+}
+```
+
+### 15.2 分段波形与四通道可叠加边界激励程序（`PiecewiseCurveV1` / `ExcitationProgramV1`）
+
+四大边界通道全部独立可空（`null` 表示保持稳态基线值）；角点数组严格按 `[FL, FR, RL, RR]` 排序；`road` 单位为 `mm`，`grip` 为无量纲倍率（默认 `1.0`，范围 `[0.05, 2.0]`），`aero.clScale` 为下压力倍率（默认 `1.0`，范围 `[0, 2.5]`），`aero.copDeltaPct` 为前轴压力中心动态偏移百分点（默认 `0.0`，范围 `[-25, 25]`），`driver` 对应 `steerDeg`（`[-18, 18]`°）、`throttle`（`[0, 1]`）与 `brake`（`[0, 1]`）。
+
+```ts
+export type CurveSegmentKind = 'smooth' | 'linear' | 'bump' | 'sawtooth' | 'chirp';
+export type ExcitationDomain = 'distance_x' | 'time_t';
+export type WheelDispatchMode = 'all' | 'left' | 'right' | 'antiPhase' | 'independent';
+
+export interface CurveKeyframeV1 {
+  x: number;
+  y: number;
+}
+
+export interface CurveSegmentV1 {
+  kind: CurveSegmentKind;
+  amplitude?: number;
+  cycles?: number;
+  freqStart?: number;
+  freqEnd?: number;
+}
+
+export interface PiecewiseCurveV1 {
+  keyframes: CurveKeyframeV1[];
+  segments: CurveSegmentV1[];
+  clampOutside?: boolean;
+}
+
+export interface RoadHeightChannelV1 {
+  dispatchMode?: WheelDispatchMode;
+  corners: [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null];
+}
+
+export interface DecoupledGripChannelV1 {
+  dispatchMode?: WheelDispatchMode;
+  corners: [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null];
+}
+
+export interface AeroDisturbanceChannelV1 {
+  clScale: PiecewiseCurveV1 | null;
+  copDeltaPct: PiecewiseCurveV1 | null;
+}
+
+export interface DriverInputChannelV1 {
+  steerDeg: PiecewiseCurveV1 | null;
+  throttle: PiecewiseCurveV1 | null;
+  brake: PiecewiseCurveV1 | null;
+}
+
+export interface ExcitationProgramV1 {
+  version: 1;
+  domain: ExcitationDomain;
+  startTime: number | null;
+  span: number;
+  tailDurationS: number;
+  road: RoadHeightChannelV1 | null;
+  grip: DecoupledGripChannelV1 | null;
+  aero: AeroDisturbanceChannelV1 | null;
+  driver: DriverInputChannelV1 | null;
+}
+```
+
+### 15.3 失控包线诊断（`DepartureDiagnosisV1`）与遥测标志位 `bits 6..8`
+
+遥测记录 `flags`（列 `4`）高位 `bits 6..8` 固定编码 `departureCode`：`0 = none`、`1 = wheel_lockup`、`2 = rear_oversteer_spin`、`3 = front_understeer_plough`、`4 = bottoming_instability`。完整诊断摘要可附加于 `ManeuverSummaryV1.departure`：
+
+```ts
+export type DepartureKind =
+  | 'none'
+  | 'wheel_lockup'
+  | 'rear_oversteer_spin'
+  | 'front_understeer_plough'
+  | 'bottoming_instability';
+
+export interface DepartureDiagnosisV1 {
+  kind: DepartureKind;
+  triggerTimeS: number | null;
+  triggerDistanceM: number | null;
+  wheel: 'FL' | 'FR' | 'RL' | 'RR' | null;
+  reason: string;
+  detail: string | null;
+}
+```
+
+### 15.4 桌面工作站图形画质协议（`GraphicsSettingsV1`）
+
+面向桌面 WebGPU 宿主的图形画质设置契约，支持 `50%–200%` 超采样（运行时由渲染器读取 `device.limits.maxTextureDimension2D` 动态钳制）、PassNode 抗锯齿、标准/高精倒角几何、`1K–8K` 台架阴影、GTAO 分级、物理 Bloom 强度与高刷 VSync/帧率上限控制：
+
+```ts
+export type GraphicsPresetTier = 'performance' | 'balanced' | 'high' | 'extreme' | 'custom';
+export type AntiAliasingMode = 'off' | 'smaa' | 'msaa_smaa';
+export type GeometryTier = 'standard' | 'highPoly';
+export type ShadowResolution = 1024 | 2048 | 4096 | 8192;
+export type GtaoTier = 'off' | 'half_16' | 'full_16' | 'full_32';
+export type FpsCapMode = 'vsync' | '60' | '120' | '144' | '240' | 'uncapped';
+
+export interface GraphicsSettingsV1 {
+  preset: GraphicsPresetTier;
+  renderScalePct: number;
+  antiAliasing: AntiAliasingMode;
+  geometryTier: GeometryTier;
+  shadowResolution: ShadowResolution;
+  gtaoTier: GtaoTier;
+  bloomIntensity: number;
+  fpsCap: FpsCapMode;
+}
+```
+

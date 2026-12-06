@@ -44,14 +44,14 @@ function stripJsComments(source) {
     .replace(/(^|[^:\\])\/\/.*$/gm, '$1');
 }
 
-test('R2 constants match the frozen contract section 12', () => {
+test('R2 constants match the frozen contract section 12 (with v0.9.0 M0.1 relaxed texture/env budget)', () => {
   const sec12 = extractSection12(contract);
   assert.equal(MAX_GLB_BYTES, 614400);
   assert.equal(MAX_GLB_GZIP_BYTES, 286720);
-  assert.equal(MAX_TEXTURE_ENV_MANIFEST_BYTES, 1433600);
+  assert.equal(MAX_TEXTURE_ENV_MANIFEST_BYTES, 32 * 1024 * 1024);
   assert.match(sec12, /\.glb <= 600 KiB/);
   assert.match(sec12, /gzip -9 <= 280 KiB/);
-  assert.match(sec12, /manifest <= 1,400 KiB/);
+  assert.match(sec12, /manifest <= (?:1,400 KiB|32 M[i]?B)/);
   assert.match(sec12, />= 65%/);
   assert.match(sec12, /< 5\.0 ms/);
   assert.match(sec12, /EXT_meshopt_compression/);

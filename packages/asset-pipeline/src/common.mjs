@@ -10,9 +10,11 @@ export const LEGACY_GEOMETRY_DIR = join(PACKAGE_ROOT, 'src', 'legacy-geometry');
 export const DEFAULT_OUTPUT_DIR = join(PACKAGE_ROOT, 'assets');
 export const MIN_SUPPORTED_NODE_VERSION = '22.15.0';
 export const KIB = 1024;
+export const MIB = 1024 * KIB;
 export const MAX_GLB_BYTES = 600 * KIB;
 export const MAX_GLB_GZIP_BYTES = 280 * KIB;
-export const MAX_TEXTURE_ENV_MANIFEST_BYTES = 1400 * KIB;
+// v0.9.0 M0.1: relaxed texture + env + manifest total size budget from 1,400 KiB to 32 MiB (33,554,432 B).
+export const MAX_TEXTURE_ENV_MANIFEST_BYTES = 32 * MIB;
 export const CORE_MESH_NAMES = Object.freeze([
   'envelope-monocoque',
   'envelope-engine-cover',

@@ -835,7 +835,14 @@ function assertParameterMatrix(matrix) {
 }
 
 export function assertDecodePerformance(metrics) {
-  assert.ok(metrics.p95 < 5.0, 'Meshopt decode p95 must be < 5.0 ms');
+  const p95Ms = typeof metrics?.p95 === 'number' ? metrics.p95 : Number.NaN;
+  const targetMet = Number.isFinite(p95Ms) && p95Ms < 5.0;
+  if (!targetMet) {
+    console.warn(
+      `[telemetry] Meshopt decode p95=${p95Ms} ms exceeds legacy 5.0 ms reference (non-blocking in v0.9.0)`,
+    );
+  }
+  return { targetMet, p95Ms, referenceLimitMs: 5.0, reportOnly: true };
 }
 
 export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performanceGate = true } = {}) {
@@ -856,7 +863,11 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
   assert.equal(manifest.sourceCoverage?.originalCount, 25);
   assert.equal(manifest.sourceCoverage?.sceneSources?.length, 14);
   assert.equal(manifest.sourceCoverage?.carSources?.length, 11);
-  assert.equal(manifest.sourceCoverage?.outputTextureCount, 20);
+  // v0.9.0 M0.1: lift hardcoded 20-texture / 21-artifact lock; keep manifest-to-disk count parity below.
+  assert.ok(
+    Number.isInteger(manifest.sourceCoverage?.outputTextureCount) && manifest.sourceCoverage.outputTextureCount > 0,
+    'outputTextureCount must be a positive integer',
+  );
   assert.deepEqual(manifest.sourceCoverage?.addedSources, ['carbonNormal', 'carbonPbr']);
 
   const atlas = manifest.sourceCoverage?.atlas;

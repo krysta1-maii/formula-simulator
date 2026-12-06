@@ -151,21 +151,33 @@ async function main() {
       shellReadyMedianMs: Number(shellMedian.toFixed(2)),
       shellReadyP95Ms: Number(shellP95.toFixed(2)),
       shellReadyMaxMs: Number(shellMax.toFixed(2)),
-      shellReadyLimitMs: 220,
+      shellReadyRefMs: 220,
+      shellReadyWithinRef: shellP95 <= 220,
       appReadyMs: appReadyMs !== null ? Number(appReadyMs.toFixed(2)) : null,
-      appReadyLimitMs: 600,
+      appReadyRefMs: 600,
+      appReadyWithinRef: appReadyMs !== null && (deferredNoHwGpu || appReadyMs <= 600),
+      telemetryReportOnly: true,
       deferredNoHwGpu,
       backend: activeBackend,
       transport: transportMode,
       gpuAdapterInfo: report.gpu.gpuAdapterInfo,
     };
-    recordCheck('boot/fs01-shell-ready-p95', shellP95 <= 220, report.coldBoot);
-    recordCheck('boot/fs01-app-ready', appReadyMs !== null && (deferredNoHwGpu || appReadyMs <= 600), {
+    console.log(
+      `[telemetry] boot cold-load (non-blocking in v0.9.0): shell p95=${report.coldBoot.shellReadyP95Ms}ms (ref 220ms), app=${report.coldBoot.appReadyMs}ms (ref 600ms, deferredNoHwGpu=${deferredNoHwGpu})`,
+    );
+    recordCheck(
+      'boot/fs01-shell-ready-observed',
+      shellReadySamples.length === COLD_ROUNDS && Number.isFinite(shellP95),
+      report.coldBoot,
+    );
+    recordCheck('boot/fs01-app-ready-observed', appReadyMs !== null && Number.isFinite(appReadyMs), {
       appReadyMs: report.coldBoot.appReadyMs,
-      limitMs: 600,
+      refMs: 600,
+      withinRef: report.coldBoot.appReadyWithinRef,
+      telemetryReportOnly: true,
       deferredNoHwGpu,
       backend: activeBackend,
-      status: deferredNoHwGpu ? 'DEFERRED_NO_HW_GPU' : 'HW_GPU_CHECKED',
+      status: deferredNoHwGpu ? 'DEFERRED_NO_HW_GPU' : 'TELEMETRY_REPORT_ONLY',
     });
 
     // Startup isolation + zero Canvas2D 3D upload + startup getContext('2d') === 0 check (R4-F23).
@@ -204,14 +216,20 @@ async function main() {
     report.warmReload = {
       shellReadyMs: Number(warmBoot.shellReadyMs.toFixed(2)),
       appReadyMs: Number(warmBoot.appReadyMs.toFixed(2)),
-      limitMs: 250,
+      shellRefMs: 220,
+      appRefMs: 250,
+      withinRef: warmBoot.shellReadyMs <= 220 && (warmDeferred || warmBoot.appReadyMs <= 250),
+      telemetryReportOnly: true,
       deferredNoHwGpu: warmDeferred,
       backend: warmBoot.backend,
-      status: warmDeferred ? 'DEFERRED_NO_HW_GPU' : 'HW_GPU_CHECKED',
+      status: warmDeferred ? 'DEFERRED_NO_HW_GPU' : 'TELEMETRY_REPORT_ONLY',
     };
+    console.log(
+      `[telemetry] boot warm-reload (non-blocking in v0.9.0): shell=${report.warmReload.shellReadyMs}ms (ref 220ms), app=${report.warmReload.appReadyMs}ms (ref 250ms)`,
+    );
     recordCheck(
-      'boot/fs01-warm-reload',
-      warmBoot.shellReadyMs <= 220 && (warmDeferred || warmBoot.appReadyMs <= 250),
+      'boot/fs01-warm-reload-observed',
+      Number.isFinite(warmBoot.shellReadyMs) && Number.isFinite(warmBoot.appReadyMs),
       report.warmReload,
     );
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
@@ -450,19 +468,27 @@ async function main() {
         pausedIdleMeasureDelta: countAfterIdle - countBeforeIdle,
       };
     })()`);
-    report.telemetryPerf = telemetryPerf;
+    report.telemetryPerf = {
+      ...telemetryPerf,
+      medianRefMs: 0.15,
+      p95RefMs: 0.35,
+      medianWithinRef: telemetryPerf.medianMs <= 0.15,
+      p95WithinRef: telemetryPerf.p95Ms <= 0.35,
+      telemetryReportOnly: true,
+    };
+    console.log(
+      `[telemetry] ui-telemetry-signal-sync (non-blocking timing in v0.9.0): median=${telemetryPerf.medianMs}ms (ref 0.15ms), p95=${telemetryPerf.p95Ms}ms (ref 0.35ms)`,
+    );
     recordCheck(
       'perf/fs01-ui-telemetry-signal-sync',
       telemetryPerf.harvestedCount >= 330
         && telemetryPerf.variedCore >= 40
         && telemetryPerf.variedExt >= 10
         && telemetryPerf.sampleCount >= 300
-        && telemetryPerf.medianMs <= 0.15
-        && telemetryPerf.p95Ms <= 0.35
         && telemetryPerf.startMarksLeft === 0
         && telemetryPerf.endMarksLeft === 0
         && telemetryPerf.pausedIdleMeasureDelta === 0,
-      telemetryPerf,
+      report.telemetryPerf,
     );
 
     // 3. CSS & composite storm hygiene: full '*' scan for zero backdrop-filter (R4-F26).

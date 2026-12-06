@@ -1,3 +1,23 @@
+import type { DepartureDiagnosisV1 } from './departure';
+import { DEPARTURE_KINDS } from './departure';
+import type { ExcitationProgramV1, PiecewiseCurveV1 } from './excitation-program';
+import {
+  CURVE_SEGMENT_KINDS,
+  EXCITATION_DOMAINS,
+  EXCITATION_PROGRAM_LIMITS,
+  WHEEL_DISPATCH_MODES,
+} from './excitation-program';
+import type { GraphicsSettingsV1 } from './graphics';
+import {
+  ANTI_ALIASING_MODES,
+  FPS_CAP_MODES,
+  GEOMETRY_TIERS,
+  GRAPHICS_PRESET_TIERS,
+  GRAPHICS_SETTINGS_FIELDS,
+  GRAPHICS_SETTINGS_RANGES,
+  GTAO_TIERS,
+  SHADOW_RESOLUTIONS,
+} from './graphics';
 import type {
   BackendReady, CommandAck, ConfigAck, ConfigWarning, ExportReplayOptions, FramePairSnapshot,
   InputAck, OpenReplayRequest, PhysicsInit, ProtocolError, ProtocolErrorCode, ReplayExportResult,
@@ -9,12 +29,14 @@ import type {
   ConditionV3, ExcitationKind, InputPatch, InputV3, RigConfigV3, SetupV3, SpecV3, ViewV3,
 } from './schema';
 import {
-  CONDITION_V3_FIELDS, INPUT_V3_FIELDS, RIG_CONFIG_V3_FIELDS, SETUP_V3_FIELDS,
-  SPEC_V3_FIELDS, VIEW_V3_FIELDS,
+  CONDITION_V3_FIELDS, INPUT_V3_FIELDS, INPUT_V3_REQUIRED_FIELDS, RIG_CONFIG_V3_FIELDS,
+  SETUP_V3_FIELDS, SPEC_V3_FIELDS, VIEW_V3_FIELDS,
 } from './schema';
 import {
-  CORE_FRAME_BYTE_LENGTH, FRAME_EXTENSION_BYTE_LENGTH,
-  TELEMETRY_SAMPLE_BYTE_LENGTH, TELEMETRY_SAMPLE_WORD_COUNT,
+  CORE_FRAME_BYTE_LENGTH, F64_BYTES, FRAME_EXTENSION_BYTE_LENGTH,
+  TELEMETRY_SAMPLE_V5_BYTE_LENGTH, TELEMETRY_SAMPLE_V5_WORD_COUNT,
+  TELEMETRY_SAMPLE_V6_BYTE_LENGTH, TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  type TelemetrySampleStride,
 } from './frame-layout';
 import { readFrameHeader } from './frame-io';
 import { ProtocolException, PROTOCOL_ERROR_CODES } from './errors';
@@ -183,9 +205,220 @@ function expectedImpulseKind(kind: ExcitationKind): 'heave' | 'roll' | 'pitch' |
   return null;
 }
 
+const CURVE_SEGMENT_KEYS = new Set(['kind', 'amplitude', 'cycles', 'freqStart', 'freqEnd']);
+const PIECEWISE_CURVE_KEYS = new Set(['keyframes', 'segments', 'clampOutside']);
+const EXCITATION_PROGRAM_KEYS = new Set([
+  'version', 'domain', 'startTime', 'span', 'tailDurationS', 'road', 'grip', 'aero', 'driver',
+]);
+const CORNER_CHANNEL_KEYS = new Set(['dispatchMode', 'corners']);
+const AERO_CHANNEL_KEYS = new Set(['clScale', 'copDeltaPct']);
+const DRIVER_CHANNEL_KEYS = new Set(['steerDeg', 'throttle', 'brake']);
+const DEPARTURE_DIAGNOSIS_KEYS = new Set([
+  'kind', 'triggerTimeS', 'triggerDistanceM', 'wheel', 'reason', 'detail',
+]);
+const GRAPHICS_SETTINGS_KEY_SET = new Set<string>(GRAPHICS_SETTINGS_FIELDS);
+
+export function validatePiecewiseCurve(
+  value: unknown,
+  path = 'curve',
+  valueRange?: readonly [number, number],
+  code: ProtocolErrorCode = 'E_BAD_CONFIG',
+): PiecewiseCurveV1 {
+  const record = object(value, path, code);
+  for (const key of Object.keys(record)) {
+    if (!PIECEWISE_CURVE_KEYS.has(key)) fail(code, `${path}.${key}`, 'unknown field');
+  }
+  required(record, ['keyframes', 'segments'], path, code);
+  if (record.clampOutside !== undefined) {
+    boolean(record.clampOutside, `${path}.clampOutside`, code);
+  }
+  if (!Array.isArray(record.keyframes)
+      || record.keyframes.length < 2
+      || record.keyframes.length > EXCITATION_PROGRAM_LIMITS.maxKeyframes) {
+    fail(code, `${path}.keyframes`, `array of 2..${EXCITATION_PROGRAM_LIMITS.maxKeyframes} keyframes required`);
+  }
+  let prevX = Number.NEGATIVE_INFINITY;
+  for (const [index, kfVal] of record.keyframes.entries()) {
+    const kf = object(kfVal, `${path}.keyframes[${index}]`, code);
+    required(kf, ['x', 'y'], `${path}.keyframes[${index}]`, code);
+    const x = finite(kf.x, `${path}.keyframes[${index}].x`, [0, EXCITATION_PROGRAM_LIMITS.maxSpan], code);
+    if (x <= prevX) {
+      fail(code, `${path}.keyframes[${index}].x`, 'strictly increasing coordinates required');
+    }
+    prevX = x;
+    finite(kf.y, `${path}.keyframes[${index}].y`, valueRange, code);
+  }
+  if (!Array.isArray(record.segments) || record.segments.length !== record.keyframes.length - 1) {
+    fail(code, `${path}.segments`, `${record.keyframes.length - 1} segments required`);
+  }
+  for (const [index, segVal] of record.segments.entries()) {
+    const seg = object(segVal, `${path}.segments[${index}]`, code);
+    for (const key of Object.keys(seg)) {
+      if (!CURVE_SEGMENT_KEYS.has(key)) fail(code, `${path}.segments[${index}].${key}`, 'unknown field');
+    }
+    required(seg, ['kind'], `${path}.segments[${index}]`, code);
+    enumeration(seg.kind, CURVE_SEGMENT_KINDS, `${path}.segments[${index}].kind`, code);
+    if (seg.amplitude !== undefined) {
+      const ampBound = valueRange ? Math.abs(valueRange[1] - valueRange[0]) : EXCITATION_PROGRAM_LIMITS.maxSpan;
+      finite(seg.amplitude, `${path}.segments[${index}].amplitude`, [-ampBound, ampBound], code);
+    }
+    if (seg.cycles !== undefined) {
+      finite(seg.cycles, `${path}.segments[${index}].cycles`, [0, EXCITATION_PROGRAM_LIMITS.maxCycles], code);
+    }
+    if (seg.freqStart !== undefined) {
+      finite(seg.freqStart, `${path}.segments[${index}].freqStart`, [0, EXCITATION_PROGRAM_LIMITS.maxFreq], code);
+    }
+    if (seg.freqEnd !== undefined) {
+      finite(seg.freqEnd, `${path}.segments[${index}].freqEnd`, [0, EXCITATION_PROGRAM_LIMITS.maxFreq], code);
+    }
+  }
+  return value as PiecewiseCurveV1;
+}
+
+function validateCornerCurveChannel(
+  value: unknown,
+  path: string,
+  valueRange: readonly [number, number],
+  code: ProtocolErrorCode,
+): void {
+  const channel = object(value, path, code);
+  for (const key of Object.keys(channel)) {
+    if (!CORNER_CHANNEL_KEYS.has(key)) fail(code, `${path}.${key}`, 'unknown field');
+  }
+  required(channel, ['corners'], path, code);
+  if (channel.dispatchMode !== undefined) {
+    enumeration(channel.dispatchMode, WHEEL_DISPATCH_MODES, `${path}.dispatchMode`, code);
+  }
+  if (!Array.isArray(channel.corners) || channel.corners.length !== 4) {
+    fail(code, `${path}.corners`, '4 corner curve slots [FL, FR, RL, RR] required');
+  }
+  for (const [index, corner] of channel.corners.entries()) {
+    if (corner !== null) {
+      validatePiecewiseCurve(corner, `${path}.corners[${index}]`, valueRange, code);
+    }
+  }
+}
+
+export function validateExcitationProgram(
+  value: unknown,
+  path = 'program',
+  code: ProtocolErrorCode = 'E_BAD_CONFIG',
+): ExcitationProgramV1 {
+  const record = object(value, path, code);
+  for (const key of Object.keys(record)) {
+    if (!EXCITATION_PROGRAM_KEYS.has(key)) fail(code, `${path}.${key}`, 'unknown field');
+  }
+  required(
+    record,
+    ['version', 'domain', 'startTime', 'span', 'tailDurationS', 'road', 'grip', 'aero', 'driver'],
+    path,
+    code,
+  );
+  if (record.version !== 1) fail(code, `${path}.version`, '1 required');
+  enumeration(record.domain, EXCITATION_DOMAINS, `${path}.domain`, code);
+  if (record.startTime !== null) {
+    finite(record.startTime, `${path}.startTime`, [0, Number.MAX_SAFE_INTEGER], code);
+  }
+  finite(record.span, `${path}.span`, [EXCITATION_PROGRAM_LIMITS.minSpan, EXCITATION_PROGRAM_LIMITS.maxSpan], code);
+  finite(record.tailDurationS, `${path}.tailDurationS`, [0, EXCITATION_PROGRAM_LIMITS.maxTailDurationS], code);
+
+  if (record.road !== null) {
+    validateCornerCurveChannel(record.road, `${path}.road`, EXCITATION_PROGRAM_LIMITS.roadMm, code);
+  }
+  if (record.grip !== null) {
+    validateCornerCurveChannel(record.grip, `${path}.grip`, EXCITATION_PROGRAM_LIMITS.gripScale, code);
+  }
+  if (record.aero !== null) {
+    const aero = object(record.aero, `${path}.aero`, code);
+    for (const key of Object.keys(aero)) {
+      if (!AERO_CHANNEL_KEYS.has(key)) fail(code, `${path}.aero.${key}`, 'unknown field');
+    }
+    required(aero, ['clScale', 'copDeltaPct'], `${path}.aero`, code);
+    if (aero.clScale !== null) {
+      validatePiecewiseCurve(aero.clScale, `${path}.aero.clScale`, EXCITATION_PROGRAM_LIMITS.clScale, code);
+    }
+    if (aero.copDeltaPct !== null) {
+      validatePiecewiseCurve(aero.copDeltaPct, `${path}.aero.copDeltaPct`, EXCITATION_PROGRAM_LIMITS.copDeltaPct, code);
+    }
+  }
+  if (record.driver !== null) {
+    const driver = object(record.driver, `${path}.driver`, code);
+    for (const key of Object.keys(driver)) {
+      if (!DRIVER_CHANNEL_KEYS.has(key)) fail(code, `${path}.driver.${key}`, 'unknown field');
+    }
+    required(driver, ['steerDeg', 'throttle', 'brake'], `${path}.driver`, code);
+    if (driver.steerDeg !== null) {
+      validatePiecewiseCurve(driver.steerDeg, `${path}.driver.steerDeg`, EXCITATION_PROGRAM_LIMITS.steerDeg, code);
+    }
+    if (driver.throttle !== null) {
+      validatePiecewiseCurve(driver.throttle, `${path}.driver.throttle`, EXCITATION_PROGRAM_LIMITS.throttle, code);
+    }
+    if (driver.brake !== null) {
+      validatePiecewiseCurve(driver.brake, `${path}.driver.brake`, EXCITATION_PROGRAM_LIMITS.brake, code);
+    }
+  }
+  return value as ExcitationProgramV1;
+}
+
+export function validateDepartureDiagnosis(
+  value: unknown,
+  path = 'departure',
+  code: ProtocolErrorCode = 'E_BAD_MESSAGE',
+): DepartureDiagnosisV1 {
+  const record = object(value, path, code);
+  for (const key of Object.keys(record)) {
+    if (!DEPARTURE_DIAGNOSIS_KEYS.has(key)) fail(code, `${path}.${key}`, 'unknown field');
+  }
+  required(record, ['kind', 'triggerTimeS', 'triggerDistanceM', 'wheel', 'reason', 'detail'], path, code);
+  const kind = enumeration(record.kind, DEPARTURE_KINDS, `${path}.kind`, code);
+  if (record.triggerTimeS !== null) {
+    finite(record.triggerTimeS, `${path}.triggerTimeS`, [0, Number.MAX_SAFE_INTEGER], code);
+  }
+  if (record.triggerDistanceM !== null) {
+    finite(record.triggerDistanceM, `${path}.triggerDistanceM`, undefined, code);
+  }
+  if (record.wheel !== null) {
+    enumeration(record.wheel, ['FL', 'FR', 'RL', 'RR'] as const, `${path}.wheel`, code);
+  }
+  if (typeof record.reason !== 'string') {
+    fail(code, `${path}.reason`, 'string required');
+  }
+  if (record.detail !== null && typeof record.detail !== 'string') {
+    fail(code, `${path}.detail`, 'string or null required');
+  }
+  if (kind === 'none' && record.triggerTimeS !== null) {
+    fail(code, `${path}.triggerTimeS`, 'must be null when kind is none');
+  }
+  return value as DepartureDiagnosisV1;
+}
+
+export function validateGraphicsSettings(
+  value: unknown,
+  path = 'graphics',
+  code: ProtocolErrorCode = 'E_BAD_CONFIG',
+): GraphicsSettingsV1 {
+  const record = object(value, path, code);
+  for (const key of Object.keys(record)) {
+    if (!GRAPHICS_SETTINGS_KEY_SET.has(key)) fail(code, `${path}.${key}`, 'unknown field');
+  }
+  required(record, GRAPHICS_SETTINGS_FIELDS, path, code);
+  enumeration(record.preset, GRAPHICS_PRESET_TIERS, `${path}.preset`, code);
+  finite(record.renderScalePct, `${path}.renderScalePct`, GRAPHICS_SETTINGS_RANGES.renderScalePct, code);
+  enumeration(record.antiAliasing, ANTI_ALIASING_MODES, `${path}.antiAliasing`, code);
+  enumeration(record.geometryTier, GEOMETRY_TIERS, `${path}.geometryTier`, code);
+  if (typeof record.shadowResolution !== 'number'
+      || !(SHADOW_RESOLUTIONS as readonly number[]).includes(record.shadowResolution)) {
+    fail(code, `${path}.shadowResolution`, '1024/2048/4096/8192 required');
+  }
+  enumeration(record.gtaoTier, GTAO_TIERS, `${path}.gtaoTier`, code);
+  finite(record.bloomIntensity, `${path}.bloomIntensity`, GRAPHICS_SETTINGS_RANGES.bloomIntensity, code);
+  enumeration(record.fpsCap, FPS_CAP_MODES, `${path}.fpsCap`, code);
+  return value as GraphicsSettingsV1;
+}
+
 export function validateInput(value: unknown): InputV3 {
   const record = object(value, 'input', 'E_BAD_CONFIG');
-  required(record, INPUT_V3_FIELDS, 'input', 'E_BAD_CONFIG');
+  required(record, INPUT_V3_REQUIRED_FIELDS, 'input', 'E_BAD_CONFIG');
   validateNumbers(record, INPUT_RANGES, 'input');
   boolean(record.steerHold, 'input.steerHold');
   boolean(record.excitationLoop, 'input.excitationLoop');
@@ -213,6 +446,9 @@ export function validateInput(value: unknown): InputV3 {
     if (params.impulseKind !== expectedImpulseKind(kind)) {
       fail('E_BAD_CONFIG', 'input.excitation.params.impulseKind', 'derived impulse kind mismatch');
     }
+  }
+  if ('program' in record && record.program !== undefined && record.program !== null) {
+    validateExcitationProgram(record.program, 'input.program', 'E_BAD_CONFIG');
   }
   return value as InputV3;
 }
@@ -698,7 +934,12 @@ export function validateTelemetrySnapshot(value: unknown): TelemetrySnapshotV1 {
     boolean(item, `snapshot.diagnostics.rockerFeasible[${index}]`, 'E_SNAPSHOT_INVALID');
   }
   boolean(diagnostics.solverOk, 'snapshot.diagnostics.solverOk', 'E_SNAPSHOT_INVALID');
-  if (record.summary !== null) object(record.summary, 'snapshot.summary');
+  if (record.summary !== null) {
+    const summary = object(record.summary, 'snapshot.summary');
+    if ('departure' in summary && summary.departure !== undefined && summary.departure !== null) {
+      validateDepartureDiagnosis(summary.departure, 'snapshot.summary.departure', 'E_SNAPSHOT_INVALID');
+    }
+  }
   warnings(record.warnings);
   return value as TelemetrySnapshotV1;
 }
@@ -766,6 +1007,9 @@ export function validateInputPatch(value: unknown): InputPatch {
         fail('E_BAD_CONFIG', 'inputPatch.excitation.params.sweepDuration', `must be <= ${maxSweepDuration}`);
       }
     }
+  }
+  if ('program' in record && record.program !== undefined && record.program !== null) {
+    validateExcitationProgram(record.program, 'inputPatch.program', 'E_BAD_CONFIG');
   }
   return value as InputPatch;
 }
@@ -845,9 +1089,15 @@ export function validateReplaySeriesData(value: unknown): ReplaySeriesData {
   if (record.sampleHz !== 100) fail('E_BAD_MESSAGE', 'replaySeries.sampleHz', '100 required');
   const sampleCount = integer(record.sampleCount, 'replaySeries.sampleCount', 1);
   if (sampleCount > 6000) fail('E_BAD_MESSAGE', 'replaySeries.sampleCount', '<=6000 required');
-  if (record.stride !== TELEMETRY_SAMPLE_WORD_COUNT) {
-    fail('E_BAD_MESSAGE', 'replaySeries.stride', `${TELEMETRY_SAMPLE_WORD_COUNT} required`);
+  const stride = record.stride;
+  if (stride !== TELEMETRY_SAMPLE_V5_WORD_COUNT && stride !== TELEMETRY_SAMPLE_V6_WORD_COUNT) {
+    fail(
+      'E_BAD_MESSAGE',
+      'replaySeries.stride',
+      `${TELEMETRY_SAMPLE_V5_WORD_COUNT} or ${TELEMETRY_SAMPLE_V6_WORD_COUNT} required`,
+    );
   }
+  const sampleByteLength = stride * F64_BYTES;
   hash(record.physicsConfigHash, 'replaySeries.physicsConfigHash');
   hash(record.experimentConfigHash, 'replaySeries.experimentConfigHash');
   validateInput(record.initialInput);
@@ -864,11 +1114,16 @@ export function validateReplaySeriesData(value: unknown): ReplaySeriesData {
     validateInput(ev.resultingInput);
     if (ev.trim !== null) validateTrimResult(ev.trim);
   }
-  if (record.summary !== null) object(record.summary, 'replaySeries.summary');
+  if (record.summary !== null) {
+    const summary = object(record.summary, 'replaySeries.summary');
+    if ('departure' in summary && summary.departure !== undefined && summary.departure !== null) {
+      validateDepartureDiagnosis(summary.departure, 'replaySeries.summary.departure', 'E_BAD_MESSAGE');
+    }
+  }
   if (!(record.words instanceof ArrayBuffer)
-      || record.words.byteLength !== sampleCount * TELEMETRY_SAMPLE_BYTE_LENGTH) {
+      || record.words.byteLength !== sampleCount * sampleByteLength) {
     fail('E_BUFFER_DETACHED', 'replaySeries.words',
-      `ArrayBuffer of ${sampleCount * TELEMETRY_SAMPLE_BYTE_LENGTH} bytes required`);
+      `ArrayBuffer of ${sampleCount * sampleByteLength} bytes required`);
   }
   return value as ReplaySeriesData;
 }
@@ -919,7 +1174,10 @@ export function validateSelfTestReport(value: unknown): SelfTestReport {
   return value as SelfTestReport;
 }
 
-export function validateTelemetrySamplesPayload(value: unknown): TelemetrySamplesPayload {
+export function validateTelemetrySamplesPayload(
+  value: unknown,
+  sampleWordCount?: TelemetrySampleStride,
+): TelemetrySamplesPayload {
   const record = object(value, 'telemetrySamples');
   required(record, ['experimentConfigHash', 'segment', 'sampleCount', 'reset', 'words'], 'telemetrySamples');
   hash(record.experimentConfigHash, 'telemetrySamples.experimentConfigHash');
@@ -930,14 +1188,24 @@ export function validateTelemetrySamplesPayload(value: unknown): TelemetrySample
   if (sampleCount === 0 && !reset) {
     fail('E_BAD_MESSAGE', 'telemetrySamples', 'non-empty batch or reset required');
   }
-  if (!(record.words instanceof ArrayBuffer)
-      || ('detached' in record.words && (record.words as ArrayBuffer & { detached?: boolean }).detached)
-      || record.words.byteLength !== sampleCount * TELEMETRY_SAMPLE_BYTE_LENGTH) {
-    fail('E_BUFFER_DETACHED', 'telemetrySamples.words',
-      `ArrayBuffer of ${sampleCount * TELEMETRY_SAMPLE_BYTE_LENGTH} bytes required`);
+  const detached = !(record.words instanceof ArrayBuffer)
+    || ('detached' in record.words && (record.words as ArrayBuffer & { detached?: boolean }).detached);
+  if (detached) {
+    fail('E_BUFFER_DETACHED', 'telemetrySamples.words', 'non-detached ArrayBuffer required');
+  }
+  const byteLength = (record.words as ArrayBuffer).byteLength;
+  const expectedValid = sampleWordCount !== undefined
+    ? byteLength === sampleCount * sampleWordCount * F64_BYTES
+    : (byteLength === sampleCount * TELEMETRY_SAMPLE_V5_BYTE_LENGTH
+      || byteLength === sampleCount * TELEMETRY_SAMPLE_V6_BYTE_LENGTH);
+  if (!expectedValid) {
+    const expectedDesc = sampleWordCount !== undefined
+      ? `${sampleCount * sampleWordCount * F64_BYTES}`
+      : `${sampleCount * TELEMETRY_SAMPLE_V5_BYTE_LENGTH} or ${sampleCount * TELEMETRY_SAMPLE_V6_BYTE_LENGTH}`;
+    fail('E_BUFFER_DETACHED', 'telemetrySamples.words', `ArrayBuffer of ${expectedDesc} bytes required`);
   }
   try {
-    new Float64Array(record.words);
+    new Float64Array(record.words as ArrayBuffer);
   } catch (error) {
     throw new ProtocolException('E_BUFFER_DETACHED', 'Invalid telemetrySamples.words: buffer is detached', {
       details: { path: 'telemetrySamples.words' },

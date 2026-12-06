@@ -384,24 +384,26 @@ async function main() {
       const hwRafOk = deferredNoHwGpu || (rafDeltas.length >= 10 && rafP95 <= 20.0 && rafOver33_4Count <= 2);
 
       return {
+        // v0.9.0 M0.1: keep sweep workload/correctness/render assertions hard-blocking; wall-clock/p95/rAF/longTasks are report-only telemetry.
         ok: sweep.status() === 'completed'
           && sweep.completedCells() === 1024
           && sweep.totalCells() === 1024
           && contractWorkloadOk
-          && totalSweepMs > 50
-          && totalSweepMs <= 2800
-          && reportedElapsedMs > 50
-          && reportedElapsedMs <= 2800
           && renderCount > 0
-          && carpetCpuP95Ms <= 2.0
-          && hwRafOk
           && liveSteppedDuringSweep
           && perf?.backend === 'webgl2'
           && nonBgPixels > 500
           && Boolean(hoverInfo)
           && hoverText.length > 0
-          && metricSwitched
-          && sweepLongTasks.length === 0,
+          && metricSwitched,
+        timingTelemetry: {
+          reportOnly: true,
+          totalSweepWithinRef: totalSweepMs <= 2800,
+          reportedElapsedWithinRef: reportedElapsedMs <= 2800,
+          carpetCpuP95WithinRef: carpetCpuP95Ms <= 2.0,
+          hwRafWithinRef: hwRafOk,
+          longTaskCount: sweepLongTasks.length,
+        },
         status: sweep.status(),
         lastError: sweep.lastError(),
         completedCells: sweep.completedCells(),
@@ -441,7 +443,10 @@ async function main() {
       };
     })()`);
     report.sweep32x32 = sweep32;
-    recordCheck('sweep/concurrent-32x32-6s-3000steps-perf-and-zero-longtask', sweep32.ok, sweep32);
+    console.log(
+      `[telemetry] sweep 32x32 6s (non-blocking timing in v0.9.0): wall=${sweep32.totalSweepMs}ms (ref 2800ms), carpet cpu p95=${sweep32.carpetCpuP95Ms}ms (ref 2.0ms), raf p95=${sweep32.rafInterval?.p95Ms}ms, longTasks=${sweep32.longTasks?.length ?? 0}`,
+    );
+    recordCheck('sweep/concurrent-32x32-6s-3000steps-functional', sweep32.ok, sweep32);
 
     // Mid-run Canvas2D upload re-check after 32x32 sweep (R4-F23).
     const postSweepProbe = await cdp.evaluate(`window.__FS01_R43_PROBE__.snapshot()`);

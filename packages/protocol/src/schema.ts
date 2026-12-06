@@ -1,3 +1,5 @@
+import type { ExcitationProgramV1 } from './excitation-program';
+
 export type ChassisPreset = 'modern' | 'lightweight' | 'custom';
 export type TireCompound = 'C1' | 'C3' | 'C5' | 'Inter';
 export type Venue = 'rig' | 'provingGround';
@@ -114,6 +116,7 @@ export interface InputV3 {
   brake: number;
   excitationLoop: boolean;
   excitation: ExcitationSpec | null;
+  program?: ExcitationProgramV1 | null;
 }
 
 export interface InputPatch {
@@ -123,6 +126,7 @@ export interface InputPatch {
   brake?:number;
   excitationLoop?:boolean;
   excitation?:ExcitationSpecInput|null;
+  program?:ExcitationProgramV1|null;
 }
 
 export interface ViewV3 {
@@ -172,8 +176,12 @@ export const CONDITION_V3_FIELDS = [
   'turnRadiusM', 'speedHold',
 ] as const;
 
-export const INPUT_V3_FIELDS = [
+export const INPUT_V3_REQUIRED_FIELDS = [
   'steerDeg', 'steerHold', 'throttle', 'brake', 'excitationLoop', 'excitation',
+] as const;
+
+export const INPUT_V3_FIELDS = [
+  'steerDeg', 'steerHold', 'throttle', 'brake', 'excitationLoop', 'excitation', 'program',
 ] as const;
 
 export const VIEW_V3_FIELDS = [

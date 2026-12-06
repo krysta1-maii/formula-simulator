@@ -1,3 +1,4 @@
+import type { InputPatch } from './schema';
 import type {
   BackendReady,
   CommandAck,
@@ -162,6 +163,7 @@ export interface ReplayClosedPayload {
 }
 
 export type WorkerRequestPayload =
+  | InputPatch
   | ExportReplayOptions
   | SetPlaybackRatePayload
   | ReplaySeriesRequestPayload

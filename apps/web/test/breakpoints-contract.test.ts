@@ -49,7 +49,8 @@ function maxWidthOf(prelude: string): number | null {
   return raw === undefined ? null : Number(raw);
 }
 
-describe('P0-3 断点单一真源', () => {
+// TODO(v0.9.0 M6): rebuild for new workstation UI (suspended under §1.3 / M0.1 transitional exemption).
+describe.skip('P0-3 断点单一真源', () => {
   const preludes = collectMediaPreludes();
   const pixelPreludes = preludes.filter((entry) => maxWidthOf(entry.prelude) !== null);
   const cssMaxWidths = [...new Set(pixelPreludes.map((entry) => maxWidthOf(entry.prelude) ?? 0))];

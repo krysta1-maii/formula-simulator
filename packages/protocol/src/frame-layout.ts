@@ -142,8 +142,7 @@ export const FRAME_EXTENSION_BYTE_LENGTH = FRAME_EXTENSION_LAYOUT.byteLength;
 export const FRAME_PAIR_WORD_COUNT = CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_WORD_COUNT;
 export const FRAME_PAIR_BYTE_LENGTH = CORE_FRAME_BYTE_LENGTH + FRAME_EXTENSION_BYTE_LENGTH;
 
-/** §9.2.1: 100 Hz lossless oscilloscope telemetry sample layout (72 f64 = 576 B). */
-export const TELEMETRY_SAMPLE_LAYOUT = defineFrameLayout([
+const TELEMETRY_SAMPLE_V5_SPECS = [
   ['sample_seq', 1],
   ['t', 1],
   ['step_count', 1],
@@ -177,12 +176,55 @@ export const TELEMETRY_SAMPLE_LAYOUT = defineFrameLayout([
   ['tire_fy', 4],
   ['tire_fmax', 4],
   ['tire_usage', 4],
-] as const, 72);
+] as const;
 
+const TELEMETRY_SAMPLE_V6_TAIL_SPECS = [
+  ['torsion_torque_nm', 4],
+  ['arb_torque_nm', 2],
+  ['grip_scale', 4],
+  ['sideslip_deg', 1],
+  ['aero_balance_dyn_pct', 1],
+] as const;
+
+/** §9.2.1: v0.8.0 (v5) 100 Hz lossless oscilloscope telemetry sample layout (72 f64 = 576 B). */
+export const TELEMETRY_SAMPLE_V5_LAYOUT = defineFrameLayout(TELEMETRY_SAMPLE_V5_SPECS, 72);
+
+/**
+ * §9.2.2: v0.9.0 (v6 backward-compatible tail extension) 100 Hz telemetry sample layout (84 f64 = 672 B).
+ * Columns 0..71 are byte-for-byte identical to TELEMETRY_SAMPLE_V5_LAYOUT; columns 72..83 append
+ * torsion/ARB torques, decoupled wheel grip scales, sideslip angle, and dynamic aero balance.
+ */
+export const TELEMETRY_SAMPLE_V6_LAYOUT = defineFrameLayout([
+  ...TELEMETRY_SAMPLE_V5_SPECS,
+  ...TELEMETRY_SAMPLE_V6_TAIL_SPECS,
+] as const, 84);
+
+/**
+ * Active runtime default 100 Hz telemetry layout alias.
+ * Remains bound to TELEMETRY_SAMPLE_V5_LAYOUT (72 f64) at M0 so existing WASM/Tauri/adapter
+ * consumers stay synchronized until M1 migrates telemetry packing to 84 f64 atomically.
+ */
+export const TELEMETRY_SAMPLE_LAYOUT = TELEMETRY_SAMPLE_V5_LAYOUT;
+
+export type TelemetrySampleV5FieldName = (typeof TELEMETRY_SAMPLE_V5_LAYOUT.entries)[number]['name'];
+export type TelemetrySampleV6FieldName = (typeof TELEMETRY_SAMPLE_V6_LAYOUT.entries)[number]['name'];
 export type TelemetrySampleFieldName = (typeof TELEMETRY_SAMPLE_LAYOUT.entries)[number]['name'];
+export type TelemetrySampleStride = 72 | 84;
+
+export const TELEMETRY_SAMPLE_V5_FIELDS = TELEMETRY_SAMPLE_V5_LAYOUT.fields;
+export const TELEMETRY_SAMPLE_V5_OFFSETS = TELEMETRY_SAMPLE_V5_LAYOUT.offsets;
+export const TELEMETRY_SAMPLE_V5_LENGTHS = TELEMETRY_SAMPLE_V5_LAYOUT.lengths;
+export const TELEMETRY_SAMPLE_V5_WORD_COUNT = TELEMETRY_SAMPLE_V5_LAYOUT.wordCount as 72;
+export const TELEMETRY_SAMPLE_V5_BYTE_LENGTH = TELEMETRY_SAMPLE_V5_LAYOUT.byteLength as 576;
+
+export const TELEMETRY_SAMPLE_V6_FIELDS = TELEMETRY_SAMPLE_V6_LAYOUT.fields;
+export const TELEMETRY_SAMPLE_V6_OFFSETS = TELEMETRY_SAMPLE_V6_LAYOUT.offsets;
+export const TELEMETRY_SAMPLE_V6_LENGTHS = TELEMETRY_SAMPLE_V6_LAYOUT.lengths;
+export const TELEMETRY_SAMPLE_V6_WORD_COUNT = TELEMETRY_SAMPLE_V6_LAYOUT.wordCount as 84;
+export const TELEMETRY_SAMPLE_V6_BYTE_LENGTH = TELEMETRY_SAMPLE_V6_LAYOUT.byteLength as 672;
 
 export const TELEMETRY_SAMPLE_FIELDS = TELEMETRY_SAMPLE_LAYOUT.fields;
 export const TELEMETRY_SAMPLE_OFFSETS = TELEMETRY_SAMPLE_LAYOUT.offsets;
 export const TELEMETRY_SAMPLE_LENGTHS = TELEMETRY_SAMPLE_LAYOUT.lengths;
-export const TELEMETRY_SAMPLE_WORD_COUNT = TELEMETRY_SAMPLE_LAYOUT.wordCount;
+export const TELEMETRY_SAMPLE_WORD_COUNT = TELEMETRY_SAMPLE_LAYOUT.wordCount as TelemetrySampleStride;
 export const TELEMETRY_SAMPLE_BYTE_LENGTH = TELEMETRY_SAMPLE_LAYOUT.byteLength;

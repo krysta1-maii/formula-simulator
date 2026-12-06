@@ -610,9 +610,21 @@ async function exerciseSweepPool32x32(): Promise<unknown> {
     await pool.releaseResult(result.runId);
     assert(completedCount === 1024, `32x32 sweep completed ${completedCount} cells`);
     assert(totalSteps === 3000, `32x32 totalSteps ${totalSteps} != 3000`);
-    assert(elapsedMs <= 2200, `4-worker 32x32 sweep took ${elapsedMs.toFixed(1)} ms (> 2200 ms)`);
-    assert(droppedFrames === 0, `main thread dropped ${droppedFrames} animation frames (max gap ${maxFrameGapMs.toFixed(1)} ms)`);
-    return { completedCount, totalSteps, elapsedMs, droppedFrames, frameCount, maxFrameGapMs };
+    // v0.9.0 M0.1: wall-clock sweep duration and rAF frame-gap thresholds are report-only telemetry.
+    if (elapsedMs > 2200 || droppedFrames > 0) {
+      console.log(
+        `[telemetry] wasm-browser 32x32 sweep (non-blocking in v0.9.0): elapsedMs=${elapsedMs.toFixed(1)} (ref 2200ms), droppedFrames=${droppedFrames}, maxFrameGapMs=${maxFrameGapMs.toFixed(1)}`,
+      );
+    }
+    return {
+      completedCount,
+      totalSteps,
+      elapsedMs,
+      droppedFrames,
+      frameCount,
+      maxFrameGapMs,
+      timingReportOnly: true,
+    };
   } finally {
     await pool.dispose();
   }

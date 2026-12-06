@@ -1,3 +1,5 @@
+import type { DepartureDiagnosisV1 } from './departure';
+import type { TelemetrySampleStride } from './frame-layout';
 import type {
   ConditionV3,
   ContactBranch,
@@ -219,7 +221,7 @@ export interface ReplaySeriesData {
   stepHz: StepHz;
   sampleHz: 100;
   sampleCount: number;
-  stride: 72;
+  stride: TelemetrySampleStride;
   physicsConfigHash: Sha256Hex;
   experimentConfigHash: Sha256Hex;
   initialInput: InputV3;
@@ -463,6 +465,7 @@ export interface ManeuverSummaryV1 {
   brakeDistM:number;peakDecelG:number;peakLatG:number;
   firstLockup:{ wheel:'FL'|'FR'|'RL'|'RR';speedKph:number;tRel:number }|null;
   yawDelayMs:number;steadyUndersteerDeg:number;
+  departure?:DepartureDiagnosisV1|null;
 }
 
 export interface TelemetrySnapshotV1 {

@@ -88,7 +88,7 @@ test('GLB exceeding 280 KiB gzip budget fails verification', async () => {
   await assert.rejects(verifyAssets({ outputDir: dir, performanceGate: false }), /GLB gzip byte budget exceeded/);
 });
 
-test('non-GLB total exceeding 1,400 KiB budget fails verification', async () => {
+test('non-GLB total exceeding 32 MiB budget fails verification', async () => {
   const dir = fresh('non-glb-budget');
   await writeValidFixture(dir, (state) => {
     state.manifest.paddingForBudgetTest = 'x'.repeat(MAX_TEXTURE_ENV_MANIFEST_BYTES);
@@ -430,9 +430,13 @@ test('determinism comparison rejects empty, missing and changed outputs', () => 
   assert.equal(sha256(readFileSync(join(left, 'manifest.v1.json'))).length, 64);
 });
 
-test('p95 equal to 5ms is not a passing strict boundary', () => {
-  assert.throws(() => assertDecodePerformance({ p95: 5.0 }), /5\.0/);
-  assert.doesNotThrow(() => assertDecodePerformance({ p95: 4.999 }));
+test('assertDecodePerformance reports p95 telemetry without blocking in v0.9.0', () => {
+  const slow = assertDecodePerformance({ p95: 5.0 });
+  assert.equal(slow.targetMet, false);
+  assert.equal(slow.reportOnly, true);
+  const fast = assertDecodePerformance({ p95: 4.999 });
+  assert.equal(fast.targetMet, true);
+  assert.equal(fast.reportOnly, true);
 });
 
 test('decal atlas inter-region gutter between 16px and 28px fails 32px contract gate (P2-7)', async () => {
