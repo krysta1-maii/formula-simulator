@@ -1,0 +1,4488 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FS-01 v0.9.0 · 桌面动力学实验工作站（M5-0 高保真视觉定妆样板）</title>
+<style>
+  :root {
+    /* Pure Neutral Matte Charcoal Industrial Chassis (Option A) */
+    --bg-void: #0D0E10;
+    --bg-base: #111214;
+    --bg-panel: #17191C;
+    --bg-elevated: #1E2025;
+    --bg-hover: #262930;
+    --bg-active: #2D3139;
+
+    --border: #2A2D33;
+    --border-subtle: #212429;
+    --border-strong: #3C4049;
+
+    --text-primary: #E6E7EA;
+    --text-secondary: #9EA3AC;
+    --text-muted: #6C717B;
+
+    /* Strict Engineering Semantic Accents (No AI-slop cyan/orange glows) */
+    --amber: #D99B16;
+    --amber-dim: rgba(217, 155, 22, 0.16);
+    --amber-border: rgba(217, 155, 22, 0.55);
+    --crimson: #D93829;
+    --crimson-dim: rgba(217, 56, 41, 0.16);
+    --crimson-border: rgba(217, 56, 41, 0.6);
+    --cobalt: #1F6FD6;
+    --cobalt-dim: rgba(31, 111, 214, 0.18);
+    --emerald: #2B9E62;
+    --emerald-dim: rgba(43, 158, 98, 0.16);
+    --violet: #9B74D6;
+    --steel: #6CA6A8;
+
+    /* Warm-White Drafting Plate Card */
+    --plate-bg: #FAF8F2;
+    --plate-grid: #EAE5D8;
+    --plate-border: #CFC8B8;
+    --plate-ink: #1D1F22;
+    --plate-ink-soft: #5A5D62;
+
+    --radius: 2px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "JetBrains Mono", "SFMono-Regular", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    min-width: 1280px;
+    min-height: 800px;
+    background: var(--bg-base);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    line-height: 1.35;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button, select, input {
+    font-family: inherit;
+    font-size: inherit;
+    color: inherit;
+    background: transparent;
+    border: none;
+    outline: none;
+  }
+
+  /* ===================== APP SHELL ===================== */
+  .app-shell {
+    display: grid;
+    grid-template-rows: 44px 1fr;
+    width: 100vw;
+    height: 100vh;
+    background: var(--bg-base);
+  }
+
+  /* ===================== 1. TOP INSTRUMENT BAR ===================== */
+  .top-bar {
+    height: 44px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    gap: 6px;
+    position: relative;
+    z-index: 40;
+    width: 100%;
+    min-width: 0;
+  }
+
+  @media (max-width: 1580px) {
+    .top-bar {
+      padding: 0 6px;
+      gap: 4px;
+    }
+    .brand-block { padding-right: 6px; gap: 4px; }
+    .brand-ver { display: none; }
+    .preset-label { padding: 0 5px; }
+    .preset-select { padding: 0 16px 0 6px; font-size: 10.5px; max-width: 108px; }
+    .t-btn { padding: 0 6px; font-size: 10.5px; gap: 3px; }
+    .status-lamp { padding: 0 6px; font-size: 10.5px; }
+    .act-btn, .gfx-btn { padding: 0 5px; font-size: 10px; }
+    .ws-tab { padding: 0 5px; font-size: 10px; }
+    .export-ext-full { display: none; }
+    .bar-divider { display: none; }
+    .osc-comp-bar { padding: 0 6px; gap: 4px; }
+    .p-check-item { padding: 0 5px; font-size: 10px; gap: 4px; }
+    .osc-mini-btn { padding: 0 5px; font-size: 10px; }
+    .caliper-readout { padding: 0 5px; font-size: 9.5px; }
+  }
+
+  @media (max-width: 1420px) {
+    .top-bar { gap: 3px; padding: 0 5px; }
+    .brand-title { display: none; }
+    .brand-block { padding-right: 5px; }
+    .preset-label { display: none; }
+    .preset-select { max-width: 96px; padding: 0 15px 0 5px; font-size: 10px; }
+    .t-btn { padding: 0 5px; font-size: 10px; }
+    .lamp-detail { display: none; }
+    .act-btn, .gfx-btn { padding: 0 5px; font-size: 10px; }
+    .ws-long { display: none; }
+    .bar-spacer { min-width: 2px; }
+  }
+
+  .brand-block {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-right: 10px;
+    border-right: 1px solid var(--border);
+    height: 26px;
+    flex-shrink: 0;
+  }
+
+  .brand-mark {
+    width: 18px;
+    height: 18px;
+    border: 1px solid var(--amber);
+    display: grid;
+    place-items: center;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    font-weight: 700;
+    color: var(--amber);
+    letter-spacing: -0.02em;
+  }
+
+  .brand-title {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--text-primary);
+  }
+
+  .brand-ver {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    padding: 0 4px;
+    height: 16px;
+    line-height: 14px;
+    border-radius: var(--radius);
+  }
+
+  .preset-field {
+    display: flex;
+    align-items: center;
+    height: 28px;
+    background: var(--bg-base);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .preset-label {
+    padding: 0 7px;
+    font-size: 10px;
+    color: var(--text-muted);
+    border-right: 1px solid var(--border);
+    height: 100%;
+    display: flex;
+    align-items: center;
+    background: var(--bg-panel);
+    letter-spacing: 0.02em;
+  }
+
+  .preset-select {
+    height: 100%;
+    padding: 0 22px 0 8px;
+    font-size: 11.5px;
+    color: var(--text-primary);
+    background-color: var(--bg-base);
+    cursor: pointer;
+    appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, var(--text-secondary) 50%),
+                      linear-gradient(135deg, var(--text-secondary) 50%, transparent 50%);
+    background-position: calc(100% - 11px) 11px, calc(100% - 7px) 11px;
+    background-size: 4px 4px, 4px 4px;
+    background-repeat: no-repeat;
+  }
+
+  .preset-select:hover {
+    background-color: var(--bg-elevated);
+  }
+
+  .preset-select option {
+    background: var(--bg-panel);
+    color: var(--text-primary);
+  }
+
+  .bar-divider {
+    width: 1px;
+    height: 22px;
+    background: var(--border);
+    flex-shrink: 0;
+  }
+
+  /* Transport Instrument Cluster */
+  .btn-group {
+    display: flex;
+    align-items: center;
+    height: 28px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    background: var(--bg-base);
+    flex-shrink: 0;
+  }
+
+  .t-btn {
+    height: 100%;
+    padding: 0 9px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    border-right: 1px solid var(--border);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.1s, color 0.1s;
+  }
+
+  .t-btn:last-child {
+    border-right: none;
+  }
+
+  .t-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .t-btn.primary {
+    color: var(--text-primary);
+    background: var(--bg-elevated);
+  }
+
+  .t-btn.primary .play-tri {
+    color: var(--amber);
+  }
+
+  .t-btn.running {
+    background: var(--amber-dim);
+    color: var(--amber);
+  }
+
+  .t-btn.active {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  /* Departure Status Lamp */
+  .status-lamp {
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--crimson-border);
+    background: var(--crimson-dim);
+    color: #F4A59D;
+    border-radius: var(--radius);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: background 0.12s;
+  }
+
+  .status-lamp:hover {
+    background: rgba(217, 56, 41, 0.28);
+  }
+
+  .lamp-dot {
+    width: 6px;
+    height: 6px;
+    background: var(--crimson);
+    flex-shrink: 0;
+  }
+
+  .status-lamp.nominal {
+    border-color: var(--border);
+    background: var(--bg-base);
+    color: var(--text-secondary);
+  }
+
+  .status-lamp.nominal .lamp-dot {
+    background: var(--emerald);
+  }
+
+  .bar-spacer {
+    flex: 1;
+    min-width: 6px;
+  }
+
+  /* Action buttons */
+  .act-btn {
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-base);
+    color: var(--text-secondary);
+    border-radius: var(--radius);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .act-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .act-btn.pass {
+    color: #96D8B4;
+  }
+
+  .pass-dot {
+    width: 6px;
+    height: 6px;
+    background: var(--emerald);
+  }
+
+  .workspace-switch {
+    display: flex;
+    height: 28px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-base);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .ws-tab {
+    padding: 0 9px;
+    height: 100%;
+    font-size: 11px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    border-right: 1px solid var(--border);
+    white-space: nowrap;
+  }
+
+  .ws-tab:last-child { border-right: none; }
+
+  .ws-tab.active {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: inset 0 -2px 0 var(--amber);
+  }
+
+  .gfx-btn {
+    height: 28px;
+    padding: 0 9px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border-radius: var(--radius);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .gfx-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--amber-border);
+  }
+
+  /* ===================== MAIN WORKSPACE GRID ===================== */
+  .main-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 54fr) minmax(0, 46fr);
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .main-workspace.hidden {
+    display: none;
+  }
+
+  .left-column {
+    display: grid;
+    grid-template-rows: minmax(0, 52fr) minmax(0, 48fr);
+    border-right: 1px solid var(--border);
+    height: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  /* ===================== 2. TOP-LEFT 3D RIG STAGE ===================== */
+  .rig-stage-pane {
+    position: relative;
+    background: radial-gradient(ellipse 75% 70% at 50% 48%, #1A1C20 0%, #121316 62%, #0E0F11 100%);
+    border-bottom: 1px solid var(--border);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .rig-viewport {
+    position: relative;
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  #rigSvg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Top-left paired minimal overlay buttons */
+  .rig-tl-controls {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    display: flex;
+    gap: 6px;
+    z-index: 20;
+  }
+
+  .hud-btn {
+    height: 26px;
+    padding: 0 9px;
+    background: rgba(23, 25, 28, 0.92);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    color: var(--text-secondary);
+    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+  }
+
+  .hud-btn:hover {
+    color: var(--text-primary);
+    background: var(--bg-elevated);
+  }
+
+  .hud-btn.open {
+    color: var(--text-primary);
+    border-color: var(--amber);
+    background: var(--bg-elevated);
+  }
+
+  /* Docked Popovers inside 3D Stage */
+  .rig-popover {
+    position: absolute;
+    top: 42px;
+    left: 10px;
+    width: 312px;
+    background: rgba(23, 25, 28, 0.97);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    z-index: 25;
+    display: none;
+  }
+
+  .rig-popover.visible {
+    display: block;
+  }
+
+  .rig-popover.layers-pop {
+    left: 106px;
+    width: 268px;
+  }
+
+  .pop-head {
+    height: 28px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-primary);
+    background: var(--bg-elevated);
+  }
+
+  .pop-close {
+    cursor: pointer;
+    color: var(--text-muted);
+    padding: 2px 4px;
+  }
+
+  .pop-close:hover { color: var(--text-primary); }
+
+  .pop-body {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .kv-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
+  }
+
+  .kv-cell {
+    background: var(--bg-panel);
+    padding: 5px 7px;
+  }
+
+  .kv-k {
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+
+  .kv-v {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--text-primary);
+    margin-top: 1px;
+  }
+
+  .balance-row {
+    display: grid;
+    grid-template-columns: 62px 1fr 48px;
+    align-items: center;
+    gap: 6px;
+    font-size: 10.5px;
+  }
+
+  .balance-track {
+    height: 5px;
+    background: var(--bg-base);
+    border: 1px solid var(--border);
+    position: relative;
+  }
+
+  .balance-fill {
+    height: 100%;
+    background: var(--amber);
+  }
+
+  .layer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 11px;
+    color: var(--text-secondary);
+    cursor: pointer;
+  }
+
+  .layer-row:last-child { border-bottom: none; }
+
+  .layer-row:hover { color: var(--text-primary); }
+
+  .layer-row-left {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .layer-swatch {
+    width: 8px;
+    height: 8px;
+    border: 1px solid var(--border-strong);
+    flex-shrink: 0;
+  }
+
+  .sq-check {
+    width: 13px;
+    height: 13px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-base);
+    display: grid;
+    place-items: center;
+    font-size: 9px;
+    color: var(--bg-base);
+    flex-shrink: 0;
+  }
+
+  .sq-check.checked {
+    background: var(--amber);
+    border-color: var(--amber);
+    color: #111214;
+    font-weight: 800;
+  }
+
+  /* 3D Hover Pick HUD */
+  .rig-pick-hud {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    padding: 4px 8px;
+    background: rgba(17, 18, 20, 0.9);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .rig-pick-hud.active {
+    border-color: var(--amber);
+    color: var(--text-primary);
+  }
+
+  /* Bottom-left minimal telemetry stamp inside 3D stage */
+  .rig-bl-stamp {
+    position: absolute;
+    bottom: 8px;
+    left: 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    background: rgba(17, 18, 20, 0.84);
+    border: 1px solid var(--border);
+    padding: 3px 8px;
+    border-radius: var(--radius);
+  }
+
+  .rig-bl-stamp b {
+    color: var(--text-primary);
+    font-weight: 500;
+  }
+
+  .rig-bl-stamp .warn-val {
+    color: var(--crimson);
+    font-weight: 600;
+  }
+
+  /* Bottom-right compact camera switcher */
+  .rig-cam-bar {
+    position: absolute;
+    bottom: 8px;
+    right: 10px;
+    display: flex;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: rgba(23, 25, 28, 0.92);
+    overflow: hidden;
+    z-index: 15;
+  }
+
+  .cam-btn {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    border-right: 1px solid var(--border);
+    cursor: pointer;
+  }
+
+  .cam-btn:last-child { border-right: none; }
+  .cam-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
+  .cam-btn.active {
+    color: var(--text-primary);
+    background: var(--bg-active);
+    box-shadow: inset 0 -2px 0 var(--amber);
+  }
+
+  /* Clickable 3D parts */
+  .obb-part {
+    cursor: pointer;
+    transition: opacity 0.12s;
+  }
+  .obb-part .obb-outline {
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+  .obb-part:hover .obb-outline,
+  .obb-part.focused .obb-outline {
+    opacity: 1;
+  }
+
+  @keyframes pulseTorque {
+    0%, 100% { stroke-dashoffset: 0; opacity: 0.92; }
+    50% { stroke-dashoffset: -12; opacity: 1; }
+  }
+  @keyframes swayTwist {
+    0%, 100% { transform: rotate(-4deg); }
+    50% { transform: rotate(5deg); }
+  }
+  @keyframes driftFlow {
+    from { stroke-dashoffset: 28; }
+    to { stroke-dashoffset: 0; }
+  }
+  .anim-flow {
+    stroke-dasharray: 7 4;
+    animation: driftFlow 1.6s linear infinite;
+  }
+  .anim-torque {
+    stroke-dasharray: 10 3;
+    animation: pulseTorque 1.8s ease-in-out infinite;
+  }
+  .anim-rocker {
+    transform-origin: 245px 142px;
+    animation: swayTwist 2.6s ease-in-out infinite;
+  }
+
+  /* ===================== 3. BOTTOM-LEFT ON-DEMAND TAB BENCH ===================== */
+  .bottom-bench {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-panel);
+    overflow: hidden;
+    position: relative;
+  }
+
+  .bench-header {
+    height: 32px;
+    background: var(--bg-base);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    padding: 0 6px;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .mode-switch {
+    display: flex;
+    height: 22px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .mode-btn {
+    padding: 0 9px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: var(--bg-panel);
+    cursor: pointer;
+    border-right: 1px solid var(--border);
+    white-space: nowrap;
+  }
+
+  .mode-btn:last-child { border-right: none; }
+  .mode-btn.active {
+    background: var(--amber);
+    color: #111214;
+    font-weight: 600;
+  }
+
+  .tab-strip {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    flex: 1;
+    overflow-x: auto;
+    height: 100%;
+    scrollbar-width: none;
+  }
+  .tab-strip::-webkit-scrollbar { display: none; }
+
+  .dyn-tab {
+    height: 24px;
+    padding: 0 6px 0 9px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-panel);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .dyn-tab:hover {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+  }
+
+  .dyn-tab.active {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+    box-shadow: inset 0 2px 0 var(--amber);
+  }
+
+  .dyn-tab .tab-dot {
+    width: 5px;
+    height: 5px;
+    background: var(--amber);
+    flex-shrink: 0;
+  }
+
+  .dyn-tab .tab-close {
+    width: 14px;
+    height: 14px;
+    display: grid;
+    place-items: center;
+    color: var(--text-muted);
+    font-size: 11px;
+    border-radius: 1px;
+  }
+
+  .dyn-tab .tab-close:hover {
+    background: var(--bg-active);
+    color: var(--text-primary);
+  }
+
+  .add-tab-wrap {
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .add-tab-btn {
+    height: 24px;
+    width: 26px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--bg-elevated);
+    color: var(--amber);
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+
+  .add-tab-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--amber);
+  }
+
+  .add-menu {
+    position: absolute;
+    top: 28px;
+    left: 0;
+    width: 215px;
+    max-height: 240px;
+    overflow-y: auto;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    z-index: 35;
+    display: none;
+  }
+
+  .add-menu.open { display: block; }
+
+  .add-menu-item {
+    width: 100%;
+    padding: 6px 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--text-secondary);
+    border-bottom: 1px solid var(--border-subtle);
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .add-menu-item:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .add-menu-item.opened {
+    color: var(--text-muted);
+  }
+
+  .add-menu-code {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-muted);
+  }
+
+  .save-preset-btn {
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .save-preset-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--amber-border);
+  }
+
+  /* Bench Body Split (~70% / ~30%) */
+  .bench-body {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 70fr 30fr;
+    overflow: hidden;
+    min-height: 0;
+  }
+
+  .bench-body.hidden { display: none; }
+
+  /* Left 70%: Warm-White Engineering Sketch Plate */
+  .sketch-well {
+    background: var(--bg-base);
+    padding: 8px;
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .sketch-plate-card {
+    flex: 1;
+    background: var(--plate-bg);
+    border: 1px solid var(--plate-border);
+    border-radius: 1px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    color: var(--plate-ink);
+  }
+
+  .plate-topbar {
+    height: 24px;
+    padding: 0 9px;
+    border-bottom: 1px solid #DCD6C8;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--plate-ink-soft);
+    background: #F4F1E8;
+    flex-shrink: 0;
+  }
+
+  .plate-topbar > div {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .plate-topbar > div:last-child {
+    flex-shrink: 0;
+  }
+
+  .plate-topbar strong {
+    color: var(--plate-ink);
+    font-weight: 700;
+    font-family: var(--font-sans);
+    font-size: 11px;
+  }
+
+  .plate-canvas {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+
+  .plate-canvas svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .plate-footer {
+    height: 22px;
+    padding: 0 9px;
+    border-top: 1px solid #DCD6C8;
+    background: #F4F1E8;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10px;
+    color: var(--plate-ink-soft);
+    flex-shrink: 0;
+  }
+
+  .plate-legend {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+  }
+
+  .plate-leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .plate-swatch {
+    width: 10px;
+    height: 3px;
+  }
+
+  /* Right 30%: Square Numeric Scrubbers Column */
+  .scrubber-pane {
+    background: var(--bg-panel);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .scrubber-pane-head {
+    height: 26px;
+    padding: 0 9px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-base);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .reset-sub-btn {
+    font-size: 10px;
+    color: var(--text-muted);
+    cursor: pointer;
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+    border-radius: var(--radius);
+  }
+
+  .reset-sub-btn:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
+  .scrubber-list {
+    padding: 8px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .scrubber-row {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .scrubber-meta {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px;
+  }
+
+  .scrubber-name {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .scrubber-delta {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+
+  .scrubber-delta.changed {
+    color: var(--amber);
+    font-weight: 600;
+  }
+
+  .scrubber-box {
+    height: 26px;
+    background: var(--bg-base);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 7px;
+    cursor: ew-resize;
+    overflow: hidden;
+  }
+
+  .scrubber-box:hover {
+    border-color: #545966;
+    background: #14161A;
+  }
+
+  .scrubber-box.dragging {
+    border-color: var(--amber);
+    background: #181A1F;
+  }
+
+  .scrubber-bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--amber);
+    pointer-events: none;
+  }
+
+  .scrubber-arrows {
+    font-size: 9px;
+    color: var(--text-muted);
+    letter-spacing: 1px;
+    pointer-events: none;
+  }
+
+  .scrubber-val {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    pointer-events: none;
+  }
+
+  .scrubber-unit {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+    margin-left: 3px;
+    font-weight: 400;
+  }
+
+  /* ===================== EXCITATION MODE ===================== */
+  .excitation-wrap {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .excitation-wrap.hidden { display: none; }
+
+  /* Embedded Initial Steady-State Condition Baseline Bar */
+  .cond-baseline-bar {
+    height: 30px;
+    background: #141619;
+    border-bottom: 1px solid var(--border);
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    overflow-x: auto;
+  }
+
+  .cond-tag {
+    font-size: 10px;
+    font-family: var(--font-mono);
+    color: var(--amber);
+    border: 1px solid var(--amber-border);
+    padding: 1px 5px;
+    border-radius: var(--radius);
+    white-space: nowrap;
+  }
+
+  .cond-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+
+  .cond-chip {
+    height: 20px;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    border-radius: var(--radius);
+    display: inline-flex;
+    align-items: center;
+    cursor: pointer;
+  }
+
+  .cond-chip:hover { border-color: var(--border-strong); }
+  .cond-chip.on {
+    border-color: var(--amber);
+    color: var(--amber);
+    background: var(--amber-dim);
+  }
+
+  /* Fan-curve editor left 70% */
+  .curve-pane {
+    background: var(--bg-void);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .curve-toolbar {
+    height: 28px;
+    padding: 0 8px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .seg-selector {
+    display: flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    background: var(--bg-base);
+  }
+
+  .seg-btn {
+    height: 20px;
+    padding: 0 7px;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    border-right: 1px solid var(--border);
+    cursor: pointer;
+  }
+
+  .seg-btn:last-child { border-right: none; }
+  .seg-btn:hover { color: var(--text-primary); background: var(--bg-hover); }
+  .seg-btn.active {
+    background: var(--amber);
+    color: #111214;
+    font-weight: 600;
+  }
+
+  .xt-preview-badge {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-secondary);
+    background: var(--bg-base);
+    border: 1px solid var(--border);
+    padding: 2px 6px;
+    border-radius: var(--radius);
+    white-space: nowrap;
+  }
+
+  .xt-preview-badge b { color: var(--amber); font-weight: 600; }
+
+  .curve-canvas-wrap {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+  }
+
+  #fanCurveSvg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: crosshair;
+  }
+
+  .kp-handle {
+    cursor: grab;
+  }
+  .kp-handle:active { cursor: grabbing; }
+
+  /* ===================== 4. RIGHT FULL-HEIGHT OSCILLOSCOPE COLUMN ===================== */
+  .osc-column {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-base);
+    height: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  /* Top Preset Comparison Bar */
+  .osc-comp-bar {
+    height: 36px;
+    padding: 0 8px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .preset-checks {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .p-check-item {
+    height: 22px;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-base);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .p-check-item.checked {
+    border-color: var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+  }
+
+  .p-check-box {
+    width: 10px;
+    height: 10px;
+    border: 1px solid var(--border-strong);
+    display: grid;
+    place-items: center;
+    font-size: 8px;
+  }
+
+  .p-check-item.checked .p-check-box {
+    background: var(--text-primary);
+    border-color: var(--text-primary);
+    color: #111214;
+    font-weight: 800;
+  }
+
+  .osc-tools {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .osc-mini-btn {
+    height: 22px;
+    padding: 0 7px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--bg-base);
+    color: var(--text-secondary);
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .osc-mini-btn:hover { color: var(--text-primary); border-color: var(--border-strong); }
+  .osc-mini-btn.active {
+    background: var(--amber-dim);
+    border-color: var(--amber);
+    color: var(--amber);
+  }
+
+  .caliper-readout {
+    height: 22px;
+    padding: 0 6px;
+    background: var(--bg-void);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .caliper-readout b { color: var(--text-primary); font-weight: 600; }
+
+  /* 4 Synchronized Waveform Lanes Stack */
+  .osc-lanes-wrap {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    position: relative;
+    background: var(--bg-void);
+  }
+
+  .osc-lane {
+    flex: 1;
+    min-height: 0;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .lane-header {
+    height: 21px;
+    padding: 0 8px;
+    background: rgba(23, 25, 28, 0.9);
+    border-bottom: 1px solid #1C1F24;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10.5px;
+    flex-shrink: 0;
+    z-index: 3;
+  }
+
+  .lane-title {
+    color: var(--text-secondary);
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .lane-idx {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    padding: 0 3px;
+  }
+
+  .lane-readouts {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--font-mono);
+    font-size: 10px;
+  }
+
+  .ch-val {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+
+  .ch-dot {
+    width: 6px;
+    height: 2px;
+  }
+
+  .lane-plot {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    cursor: crosshair;
+  }
+
+  .lane-plot svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* Shared Time Axis Bar */
+  .osc-time-axis {
+    height: 20px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 8px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .osc-flag-group {
+    cursor: pointer;
+  }
+  .osc-flag-group:hover rect.flag-box {
+    stroke-width: 1.5;
+    filter: brightness(1.15);
+  }
+
+  /* Bottom State-Space Panel (2x2 Friction Circles <-> G-G Envelope) */
+  .state-space-panel {
+    height: 158px;
+    background: var(--bg-panel);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+
+  .ss-header {
+    height: 26px;
+    padding: 0 8px;
+    background: var(--bg-base);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .ss-toggle {
+    display: flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  .ss-btn {
+    height: 19px;
+    padding: 0 8px;
+    font-size: 10.5px;
+    color: var(--text-secondary);
+    border-right: 1px solid var(--border);
+    cursor: pointer;
+  }
+  .ss-btn:last-child { border-right: none; }
+  .ss-btn.active {
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    box-shadow: inset 0 -2px 0 var(--amber);
+  }
+
+  .ss-summary {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-secondary);
+    display: flex;
+    gap: 10px;
+  }
+
+  .ss-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 8px;
+    background: var(--bg-void);
+  }
+
+  .ss-body svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* ===================== SECONDARY WORKSPACE: CARPET HEATMAP ROOM ===================== */
+  .heatmap-workspace {
+    display: none;
+    height: 100%;
+    background: var(--bg-base);
+    grid-template-columns: 280px 1fr;
+    overflow: hidden;
+  }
+
+  .heatmap-workspace.visible {
+    display: grid;
+  }
+
+  .hm-sidebar {
+    background: var(--bg-panel);
+    border-right: 1px solid var(--border);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .hm-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .hm-stage {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+  }
+
+  /* ===================== 5. GRAPHICS SETTINGS MODAL ===================== */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(9, 10, 12, 0.72);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 100;
+  }
+
+  .modal-backdrop.open {
+    display: flex;
+  }
+
+  .gfx-modal {
+    width: 630px;
+    background: var(--bg-panel);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .modal-head {
+    height: 36px;
+    padding: 0 12px;
+    background: var(--bg-elevated);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .modal-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  /* Live Hardware Monitor Strip */
+  .hw-strip {
+    background: var(--bg-void);
+    border-bottom: 1px solid var(--border);
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+
+  .hw-gpu {
+    color: var(--text-primary);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .hw-badge {
+    font-size: 9.5px;
+    padding: 1px 5px;
+    border: 1px solid var(--emerald);
+    color: #96D8B4;
+    background: var(--emerald-dim);
+  }
+
+  .hw-metrics {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--text-secondary);
+  }
+
+  .hw-metrics b {
+    color: var(--amber);
+    font-weight: 600;
+  }
+
+  .modal-body {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .gfx-presets {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  .gfx-preset-btn {
+    height: 28px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    background: var(--bg-base);
+    border-right: 1px solid var(--border);
+    cursor: pointer;
+  }
+  .gfx-preset-btn:last-child { border-right: none; }
+  .gfx-preset-btn:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .gfx-preset-btn.active {
+    background: var(--amber);
+    color: #111214;
+    font-weight: 700;
+  }
+
+  .gfx-grid {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+  }
+
+  .gfx-row {
+    display: grid;
+    grid-template-columns: 185px 1fr;
+    align-items: center;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-base);
+  }
+  .gfx-row:last-child { border-bottom: none; }
+
+  .gfx-label {
+    font-size: 11.5px;
+    color: var(--text-primary);
+  }
+  .gfx-sub {
+    font-size: 10px;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+  }
+
+  .gfx-seg {
+    display: flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    background: var(--bg-panel);
+  }
+
+  .gfx-opt {
+    flex: 1;
+    height: 24px;
+    font-size: 11px;
+    color: var(--text-secondary);
+    border-right: 1px solid var(--border);
+    cursor: pointer;
+  }
+  .gfx-opt:last-child { border-right: none; }
+  .gfx-opt:hover { background: var(--bg-hover); color: var(--text-primary); }
+  .gfx-opt.active {
+    background: var(--bg-active);
+    color: var(--text-primary);
+    box-shadow: inset 0 -2px 0 var(--amber);
+  }
+
+  .range-ctrl {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .range-ctrl input[type="range"] {
+    flex: 1;
+    accent-color: var(--amber);
+    height: 4px;
+    cursor: pointer;
+  }
+
+  .range-val {
+    min-width: 132px;
+    text-align: right;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-primary);
+  }
+
+  .modal-foot {
+    height: 42px;
+    padding: 0 12px;
+    background: var(--bg-base);
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .modal-hint {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-muted);
+  }
+
+  .modal-actions {
+    display: flex;
+    gap: 6px;
+  }
+
+  .btn-primary-sq {
+    height: 26px;
+    padding: 0 12px;
+    background: var(--amber);
+    color: #111214;
+    font-weight: 600;
+    font-size: 11px;
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+  .btn-primary-sq:hover { filter: brightness(1.08); }
+
+  /* Subtle Toast Notification */
+  .toast {
+    position: fixed;
+    bottom: 14px;
+    left: 50%;
+    transform: translateX(-50%) translateY(12px);
+    background: var(--bg-elevated);
+    border: 1px solid var(--amber);
+    color: var(--text-primary);
+    padding: 6px 12px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    border-radius: var(--radius);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.16s, transform 0.16s;
+    z-index: 120;
+  }
+  .toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* Export Dropdown */
+  .dropdown-wrap { position: relative; }
+  .export-pop {
+    position: absolute;
+    top: 32px;
+    right: 0;
+    width: 185px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    display: none;
+    z-index: 50;
+  }
+  .export-pop.open { display: block; }
+  .export-item {
+    width: 100%;
+    padding: 6px 9px;
+    text-align: left;
+    font-size: 11px;
+    color: var(--text-secondary);
+    border-bottom: 1px solid var(--border-subtle);
+    cursor: pointer;
+    display: flex;
+    justify-content: space-between;
+  }
+  .export-item:last-child { border-bottom: none; }
+  .export-item:hover { background: var(--bg-hover); color: var(--text-primary); }
+</style>
+</head>
+<body>
+<div class="app-shell">
+
+  <!-- ===================== 1. TOP INSTRUMENT BAR (44px) ===================== -->
+  <header class="top-bar">
+    <div class="brand-block">
+      <div class="brand-mark">F1</div>
+      <span class="brand-title">FS-01</span>
+      <span class="brand-ver">v0.9.0</span>
+    </div>
+
+    <div class="preset-field" title="车辆调校命名预设（SpecV3 + SetupV3）">
+      <span class="preset-label">调校</span>
+      <select id="tuningPresetSelect" class="preset-select">
+        <option value="stiff_front" selected>硬前悬抗俯冲</option>
+        <option value="baseline">2026 标准均衡</option>
+        <option value="high_df">高下压力街道赛</option>
+        <option value="wet_soft">软防倾雨地设定</option>
+        <option value="light_short">轻量化短轴距设定</option>
+      </select>
+    </div>
+
+    <div class="preset-field" title="激励编排预设（含初始稳态工况 ConditionV3）">
+      <span class="preset-label">激励</span>
+      <select id="excitationPresetSelect" class="preset-select">
+        <option value="curb_brake" selected>10m左吃路肩+重刹</option>
+        <option value="mu_split">右侧湿斑μ-Split急刹</option>
+        <option value="dirty_air">高速弯脏空气突袭</option>
+        <option value="heave_sweep">台架1-15Hz升沉扫频</option>
+        <option value="modal_hammer">原地模态锤击脉冲</option>
+      </select>
+    </div>
+
+    <div class="bar-divider"></div>
+
+    <!-- Transport Group -->
+    <div class="btn-group">
+      <button id="btnPlay" class="t-btn primary" title="注入激励并播放回放">
+        <span class="play-tri">▶</span><span>注入激励</span>
+      </button>
+      <button id="btnPause" class="t-btn" title="定格当前帧">⏸</button>
+      <button id="btnStepBack" class="t-btn mono" title="后退 1 采样帧 (-10ms)">-10ms</button>
+      <button id="btnStepFwd" class="t-btn mono" title="前进 1 采样帧 (+10ms)">+10ms</button>
+      <button id="btnSpeed" class="t-btn mono" title="切换回放倍速">0.25x</button>
+    </div>
+
+    <!-- Departure Status Lamp -->
+    <button id="departureLamp" class="status-lamp" title="点击瞬间跳帧定格至失控发生时刻并开启双层透视">
+      <span class="lamp-dot"></span>
+      <span class="mono">⚠ 已失控<span class="lamp-detail">: 后轴甩尾</span> t=2.42s</span>
+    </button>
+
+    <div class="bar-spacer"></div>
+
+    <!-- Actions -->
+    <div class="dropdown-wrap">
+      <button id="btnExport" class="act-btn mono" title=".fs01replay / CSV / Parquet 回放存取">.fs01replay<span class="export-ext-full"> / CSV / Parquet</span> ▾</button>
+      <div id="exportPop" class="export-pop">
+        <button class="export-item" data-fmt=".fs01replay"><span>导出工程回放包</span><span class="mono">.fs01replay</span></button>
+        <button class="export-item" data-fmt=".csv"><span>导出 84 列遥测表</span><span class="mono">.csv</span></button>
+        <button class="export-item" data-fmt=".parquet"><span>导出列式分析归档</span><span class="mono">.parquet</span></button>
+        <button class="export-item" data-fmt="import"><span>载入本地回放文件…</span><span class="mono">打开</span></button>
+      </div>
+    </div>
+
+    <button id="btnPoster" class="act-btn" title="输出高分辨率无UI工程海报截图">海报截图</button>
+    <button id="btnSelftest" class="act-btn pass mono" title="点击查看 30 项物理自检与 golden/v0.8.0 对拍摘要">
+      <span class="pass-dot"></span><span>30项自检 PASS</span>
+    </button>
+
+    <div class="bar-divider"></div>
+
+    <!-- Workspace Switch -->
+    <div class="workspace-switch">
+      <button id="wsMainBtn" class="ws-tab active">台架<span class="ws-long">主工作区</span></button>
+      <button id="wsHeatmapBtn" class="ws-tab"><span class="ws-long">双参</span>热力图<span class="ws-long">室</span></button>
+    </div>
+
+    <!-- Graphics Modal Trigger -->
+    <button id="btnGfxModal" class="gfx-btn">⚙ 图形画质</button>
+  </header>
+
+  <!-- ===================== MAIN WORKSPACE: 3-ZONE DESKTOP LAYOUT ===================== -->
+  <main id="mainWorkspace" class="main-workspace">
+
+    <!-- LEFT COLUMN: TOP-LEFT 3D STAGE + BOTTOM-LEFT TAB BENCH -->
+    <section class="left-column">
+
+      <!-- 2. TOP-LEFT 3D DYNAMIC RIG STAGE -->
+      <div class="rig-stage-pane">
+        <!-- Paired Minimal Top-Left Buttons (Collapsed by Default) -->
+        <div class="rig-tl-controls">
+          <button id="btnSummaryPop" class="hud-btn">ⓘ 车辆摘要</button>
+          <button id="btnLayersPop" class="hud-btn">👁 图层与标注</button>
+        </div>
+
+        <!-- Popover 1: Vehicle Summary -->
+        <div id="summaryPopover" class="rig-popover">
+          <div class="pop-head">
+            <span>整车静态体检与改装摘要 · 硬前悬抗俯冲</span>
+            <button class="pop-close" data-close="summaryPopover">✕</button>
+          </div>
+          <div class="pop-body">
+            <div class="kv-grid">
+              <div class="kv-cell"><div class="kv-k">整备总重 (含油)</div><div class="kv-v">798.0 kg</div></div>
+              <div class="kv-cell"><div class="kv-k">轴距 / 轮距 (F/R)</div><div class="kv-v">3400 / 1620 mm</div></div>
+              <div class="kv-cell"><div class="kv-k">固有频率 (升沉/俯仰)</div><div class="kv-v">4.82 / 5.34 Hz</div></div>
+              <div class="kv-cell"><div class="kv-k">侧倾固有频率</div><div class="kv-v">6.18 Hz</div></div>
+              <div class="kv-cell"><div class="kv-k">静态车高 F / R</div><div class="kv-v">28.0 / 64.0 mm</div></div>
+              <div class="kv-cell"><div class="kv-k">限位余量 F / R</div><div class="kv-v">14.0 / 22.0 mm</div></div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:5px;padding-top:2px;">
+              <div class="balance-row">
+                <span style="color:var(--text-muted)">静载配重</span>
+                <div class="balance-track"><div class="balance-fill" style="width:46.2%"></div></div>
+                <span class="mono" style="text-align:right">46.2% F</span>
+              </div>
+              <div class="balance-row">
+                <span style="color:var(--text-muted)">侧倾刚度</span>
+                <div class="balance-track"><div class="balance-fill" style="width:54.8%"></div></div>
+                <span class="mono" style="text-align:right">54.8% F</span>
+              </div>
+              <div class="balance-row">
+                <span style="color:var(--text-muted)">气动 CoP</span>
+                <div class="balance-track"><div class="balance-fill" style="width:45.5%"></div></div>
+                <span class="mono" style="text-align:right">45.5% F</span>
+              </div>
+            </div>
+            <div style="border-top:1px solid var(--border);padding-top:5px;font-size:10.5px;color:var(--text-secondary);display:flex;justify-content:space-between;">
+              <span>已覆写子系统</span>
+              <span class="mono" style="color:var(--amber)">前扭杆 · 气动翼片 · 制动与轮胎</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Popover 2: Visualization & Layer Switches -->
+        <div id="layersPopover" class="rig-popover layers-pop">
+          <div class="pop-head">
+            <span>双层受力透视与空间标注</span>
+            <button class="pop-close" data-close="layersPopover">✕</button>
+          </div>
+          <div class="pop-body" id="layerCheckList">
+            <div class="layer-row" data-layer="elastic">
+              <span class="layer-row-left"><span class="layer-swatch" style="background:var(--amber)"></span>① 弹性与阻尼储能件层 (扭杆/ARB)</span>
+              <span class="sq-check checked">✓</span>
+            </div>
+            <div class="layer-row" data-layer="linkage">
+              <span class="layer-row-left"><span class="layer-swatch" style="background:linear-gradient(135deg,var(--crimson) 50%,var(--cobalt) 50%)"></span>② 悬挂六杆拉压传力层 (红压/蓝拉)</span>
+              <span class="sq-check checked">✓</span>
+            </div>
+            <div class="layer-row" data-layer="cutaway">
+              <span class="layer-row-left"><span class="layer-swatch" style="background:#525763"></span>车壳半透明剖视轮廓</span>
+              <span class="sq-check checked">✓</span>
+            </div>
+            <div class="layer-row" data-layer="labels">
+              <span class="layer-row-left"><span class="layer-swatch" style="background:#9EA3AC"></span>17-OBB 部件拾取名称标签</span>
+              <span class="sq-check">✓</span>
+            </div>
+            <div class="layer-row" data-layer="fz">
+              <span class="layer-row-left"><span class="layer-swatch" style="background:#E6E7EA"></span>四轮法向载荷 Fz 矢量</span>
+              <span class="sq-check checked">✓</span>
+            </div>
+            <div class="layer-row" data-layer="fxy">
+              <span class="layer-row-left"><span class="layer-swatch" style="background:var(--crimson)"></span>轮胎切向力 Fx / Fy 矢量</span>
+              <span class="sq-check">✓</span>
+            </div>
+            <div class="layer-row" data-layer="aero">
+              <span class="layer-row-left"><span class="layer-swatch" style="background:var(--cobalt)"></span>质心 CG / 气动 CoP 与风洞流线</span>
+              <span class="sq-check checked">✓</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hover Pick HUD -->
+        <div id="rigPickHud" class="rig-pick-hud mono">
+          <span>17-OBB 拾取就绪 · 点击车体部件直开调校标签</span>
+        </div>
+
+        <!-- 3D Dynamic Rolling-Drum & 7-Post Wind-Tunnel Rig SVG Stage -->
+        <div class="rig-viewport">
+          <svg id="rigSvg" viewBox="0 0 820 410" preserveAspectRatio="xMidYMid meet">
+            <defs>
+              <pattern id="rigFloorGrid" width="32" height="18" patternUnits="userSpaceOnUse">
+                <path d="M 32 0 L 0 18 M 0 0 L 32 18" stroke="#1E2127" stroke-width="0.7" fill="none"/>
+              </pattern>
+              <linearGradient id="drumGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#353942"/>
+                <stop offset="45%" stop-color="#1E2025"/>
+                <stop offset="100%" stop-color="#111214"/>
+              </linearGradient>
+              <linearGradient id="bodyShellGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#383C44" stop-opacity="0.75"/>
+                <stop offset="100%" stop-color="#1B1D22" stop-opacity="0.58"/>
+              </linearGradient>
+              <linearGradient id="rotorHeat" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#FF6B2B"/>
+                <stop offset="100%" stop-color="#B82218"/>
+              </linearGradient>
+              <marker id="arrRed" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#D93829"/>
+              </marker>
+              <marker id="arrBlue" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#1F6FD6"/>
+              </marker>
+              <marker id="arrWhite" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#E6E7EA"/>
+              </marker>
+              <marker id="arrAmber" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#D99B16"/>
+              </marker>
+            </defs>
+
+            <!-- Studio 7-Post & Rolling Drum Base Platform -->
+            <g id="rigPlatform">
+              <polygon points="410,96 760,224 410,368 60,224" fill="url(#rigFloorGrid)" stroke="#282B33" stroke-width="1"/>
+              <!-- Centerline & Rig Origin Axes -->
+              <line x1="150" y1="262" x2="670" y2="184" stroke="#2D313B" stroke-width="1" stroke-dasharray="4 4"/>
+              <line x1="280" y1="158" x2="540" y2="302" stroke="#2D313B" stroke-width="1" stroke-dasharray="4 4"/>
+              <!-- 4 Rolling Drum Pads & Hydraulic Actuators -->
+              <!-- RL Drum -->
+              <g transform="translate(495,168)">
+                <ellipse cx="0" cy="24" rx="46" ry="18" fill="#14161A" stroke="#2E323C" stroke-width="1"/>
+                <rect x="-36" y="10" width="72" height="16" rx="2" fill="url(#drumGrad)" stroke="#3D424E"/>
+                <line x1="-22" y1="12" x2="-22" y2="24" stroke="#292D36" stroke-width="1"/>
+                <line x1="0" y1="12" x2="0" y2="24" stroke="#292D36" stroke-width="1"/>
+                <line x1="22" y1="12" x2="22" y2="24" stroke="#292D36" stroke-width="1"/>
+              </g>
+              <!-- RR Drum -->
+              <g transform="translate(612,226)">
+                <ellipse cx="0" cy="28" rx="52" ry="20" fill="#14161A" stroke="#2E323C" stroke-width="1"/>
+                <rect x="-40" y="12" width="80" height="18" rx="2" fill="url(#drumGrad)" stroke="#3D424E"/>
+                <line x1="-18" y1="14" x2="-18" y2="28" stroke="#292D36" stroke-width="1"/>
+                <line x1="18" y1="14" x2="18" y2="28" stroke="#292D36" stroke-width="1"/>
+                <!-- Wet patch indicator under RR -->
+                <ellipse cx="0" cy="14" rx="34" ry="8" fill="#1F6FD6" opacity="0.22" stroke="#1F6FD6" stroke-width="0.8" stroke-dasharray="3 2"/>
+              </g>
+              <!-- FL Drum (elevated on curb bump when t near 0.46s) -->
+              <g id="drumFL" transform="translate(216,220)">
+                <ellipse cx="0" cy="28" rx="48" ry="19" fill="#14161A" stroke="#2E323C" stroke-width="1"/>
+                <rect x="-38" y="12" width="76" height="17" rx="2" fill="url(#drumGrad)" stroke="#3D424E"/>
+                <rect x="-6" y="29" width="12" height="18" fill="#23262E" stroke="#3C404A"/>
+              </g>
+              <!-- FR Drum -->
+              <g transform="translate(338,288)">
+                <ellipse cx="0" cy="30" rx="52" ry="21" fill="#14161A" stroke="#2E323C" stroke-width="1"/>
+                <rect x="-40" y="13" width="80" height="18" rx="2" fill="url(#drumGrad)" stroke="#3D424E"/>
+                <rect x="-6" y="31" width="12" height="18" fill="#23262E" stroke="#3C404A"/>
+              </g>
+            </g>
+
+            <!-- Wind Tunnel Streamlines + CoP / CG Layer -->
+            <g id="layerAero">
+              <path d="M 92,162 C 190,148 275,112 378,108 C 470,105 568,128 692,118" fill="none" stroke="#1F6FD6" stroke-width="1.1" opacity="0.55" class="anim-flow"/>
+              <path d="M 108,195 C 210,178 295,134 398,128 C 495,122 582,146 704,138" fill="none" stroke="#1F6FD6" stroke-width="1.1" opacity="0.45" class="anim-flow"/>
+              <path d="M 130,235 C 228,215 316,178 424,162 C 516,148 610,164 718,162" fill="none" stroke="#6CA6A8" stroke-width="0.9" opacity="0.35" class="anim-flow"/>
+              <!-- CoP Downforce Vector -->
+              <line x1="418" y1="84" x2="418" y2="152" stroke="#1F6FD6" stroke-width="2" marker-end="url(#arrBlue)"/>
+              <text x="424" y="96" fill="#7AB2F7" font-family="monospace" font-size="10">CoP · F_df 14.8kN (45.5%F)</text>
+              <!-- CG Marker -->
+              <g transform="translate(432,188)">
+                <circle cx="0" cy="0" r="6" fill="#111214" stroke="#E6E7EA" stroke-width="1.2"/>
+                <path d="M 0,-6 A 6,6 0 0,1 6,0 L 0,0 Z M 0,6 A 6,6 0 0,1 -6,0 L 0,0 Z" fill="#E6E7EA"/>
+                <text x="9" y="3" fill="#E6E7EA" font-family="monospace" font-size="9.5">CG</text>
+              </g>
+            </g>
+
+            <!-- F1 2026 CAR ASSEMBLY (SE(2) Anchored at Rig Origin) -->
+            <g id="carAssembly">
+              <!-- Rear Left Tire (background) -->
+              <g class="obb-part" data-sub="brakesAndTires" data-label="制动与轮胎 · RL">
+                <ellipse cx="495" cy="152" rx="34" ry="38" fill="#181A1E" stroke="#3E434F" stroke-width="1.4"/>
+                <ellipse cx="490" cy="152" rx="20" ry="24" fill="#121316" stroke="#4D5361" stroke-width="1"/>
+                <ellipse class="obb-outline" cx="495" cy="152" rx="38" ry="42" fill="none" stroke="#D99B16" stroke-width="1.4" stroke-dasharray="4 2"/>
+              </g>
+
+              <!-- Front Left Tire (background-left) -->
+              <g class="obb-part" data-sub="brakesAndTires" data-label="制动与轮胎 · FL (锁死监测)">
+                <ellipse cx="216" cy="202" rx="30" ry="35" fill="#191B20" stroke="#454B58" stroke-width="1.4"/>
+                <ellipse cx="212" cy="202" rx="18" ry="22" fill="#121316" stroke="#535966" stroke-width="1"/>
+                <!-- Glowing Carbon Brake Rotor FL -->
+                <ellipse id="rotorFL" cx="222" cy="202" rx="12" ry="15" fill="url(#rotorHeat)" opacity="0.72"/>
+                <ellipse class="obb-outline" cx="216" cy="202" rx="35" ry="40" fill="none" stroke="#D99B16" stroke-width="1.4" stroke-dasharray="4 2"/>
+              </g>
+
+              <!-- CHASSIS / MONOCOQUE SHELL (Cutaway controlled by layerCutaway) -->
+              <g id="layerCutaway">
+                <!-- Floor Plank & Diffuser -->
+                <polygon points="268,238 495,186 588,214 398,274" fill="#15171B" stroke="#363A44" stroke-width="1"/>
+                <!-- Monocoque Nose & Sidepods -->
+                <path d="M 158,236 L 262,196 L 368,162 L 492,138 L 574,158 L 548,204 L 408,242 L 266,244 Z"
+                      fill="url(#bodyShellGrad)" stroke="#686F7E" stroke-width="1.15"/>
+                <!-- Cockpit Rim & Halo -->
+                <path d="M 358,166 C 388,144 432,136 462,148" fill="none" stroke="#8C93A3" stroke-width="2.2"/>
+                <line x1="398" y1="150" x2="386" y2="174" stroke="#8C93A3" stroke-width="2"/>
+                <!-- Engine Cover Spine -->
+                <path d="M 448,144 L 552,126 L 566,158" fill="#23262D" fill-opacity="0.45" stroke="#626876" stroke-width="1"/>
+              </g>
+
+              <!-- CLICKABLE AERO WINGS (Front Wing + Rear Wing) -->
+              <g class="obb-part" data-sub="aeroWings" data-label="气动翼片 · 前翼与尾翼">
+                <!-- Front Wing Assembly -->
+                <polygon points="108,248 214,224 274,256 178,286" fill="#24272F" stroke="#757C8C" stroke-width="1.2"/>
+                <line x1="124" y1="255" x2="228" y2="231" stroke="#D99B16" stroke-width="1.1" opacity="0.75"/>
+                <line x1="142" y1="264" x2="246" y2="240" stroke="#7D8494" stroke-width="1"/>
+                <!-- Endplates -->
+                <polygon points="106,232 114,230 118,254 108,256" fill="#2E323C" stroke="#8A91A0"/>
+                <polygon points="174,270 184,268 188,292 178,294" fill="#2E323C" stroke="#8A91A0"/>
+                <!-- Rear Wing Assembly -->
+                <polygon points="562,112 652,138 644,162 554,134" fill="#262932" stroke="#858C9C" stroke-width="1.2"/>
+                <polygon points="554,108 564,111 558,162 548,158" fill="#2C303A" stroke="#767D8C"/>
+                <polygon points="646,134 656,138 648,192 638,188" fill="#2C303A" stroke="#767D8C"/>
+                <rect class="obb-outline" x="102" y="224" width="176" height="72" fill="none" stroke="#D99B16" stroke-width="1.4" stroke-dasharray="4 2"/>
+                <rect class="obb-outline" x="544" y="102" width="118" height="94" fill="none" stroke="#D99B16" stroke-width="1.4" stroke-dasharray="4 2"/>
+              </g>
+
+              <!-- LAYER 2: 6-ROD SUSPENSION LINKAGE LOAD-PATH (Crimson=Compression, Cobalt=Tension) -->
+              <g id="layerLinkage">
+                <!-- Front Left 6-Rod Truss -->
+                <line x1="224" y1="196" x2="294" y2="196" stroke="#1F6FD6" stroke-width="2.4"/> <!-- Upper Wishbone (Tension) -->
+                <line x1="224" y1="212" x2="298" y2="220" stroke="#D93829" stroke-width="2.6"/> <!-- Lower Wishbone (Compression) -->
+                <line x1="228" y1="210" x2="290" y2="188" stroke="#D93829" stroke-width="3.2"/> <!-- Pushrod FL (High Comp) -->
+                <!-- Front Right 6-Rod Truss -->
+                <line x1="316" y1="204" x2="340" y2="244" stroke="#1F6FD6" stroke-width="2.3"/> <!-- Upper Wishbone F -->
+                <line x1="334" y1="200" x2="344" y2="244" stroke="#1F6FD6" stroke-width="2.1"/> <!-- Upper Wishbone R -->
+                <line x1="312" y1="228" x2="338" y2="266" stroke="#D93829" stroke-width="2.8"/> <!-- Lower Wishbone F -->
+                <line x1="336" y1="224" x2="344" y2="266" stroke="#D93829" stroke-width="2.4"/> <!-- Lower Wishbone R -->
+                <line x1="338" y1="262" x2="318" y2="198" stroke="#D93829" stroke-width="3.4"/> <!-- Pushrod FR -->
+                <line x1="322" y1="218" x2="336" y2="256" stroke="#6CA6A8" stroke-width="1.6"/> <!-- Tie Rod -->
+                <!-- Rear Right 6-Rod Truss -->
+                <line x1="518" y1="176" x2="594" y2="194" stroke="#1F6FD6" stroke-width="2.4"/>
+                <line x1="524" y1="198" x2="596" y2="216" stroke="#D93829" stroke-width="2.8"/>
+                <line x1="538" y1="168" x2="596" y2="210" stroke="#1F6FD6" stroke-width="3.0"/> <!-- Pullrod -->
+              </g>
+
+              <!-- LAYER 1: ELASTIC & DAMPING X-RAY LAYER (Coaxial Torsion Bars, ARBs, Dampers) -->
+              <g id="layerElastic">
+                <!-- Front Coaxial Torsion Bars + Bellcrank (Clickable OBB) -->
+                <g class="obb-part focused" data-sub="frontTorsion" data-label="前同轴扭杆 · frontTorsion (+28 N/mm)">
+                  <rect x="272" y="182" width="58" height="28" fill="rgba(217,155,22,0.12)" stroke="#D99B16" stroke-width="1.2" stroke-dasharray="3 2"/>
+                  <!-- Left & Right Torsion Bars -->
+                  <line x1="278" y1="192" x2="322" y2="188" stroke="#D99B16" stroke-width="4.2" stroke-linecap="round"/>
+                  <line x1="278" y1="192" x2="322" y2="188" stroke="#111214" stroke-width="1.6" stroke-dasharray="3 4" class="anim-torque"/>
+                  <line x1="282" y1="202" x2="326" y2="198" stroke="#D99B16" stroke-width="4.2" stroke-linecap="round"/>
+                  <line x1="282" y1="202" x2="326" y2="198" stroke="#D93829" stroke-width="1.6" stroke-dasharray="3 4" class="anim-torque"/>
+                  <!-- Front U-ARB -->
+                  <path d="M 284,186 L 316,184 L 324,204" fill="none" stroke="#E5B94E" stroke-width="2.2"/>
+                  <rect class="obb-outline" x="268" y="177" width="66" height="38" fill="none" stroke="#D99B16" stroke-width="1.6"/>
+                </g>
+
+                <!-- Rear Coaxial Torsion Bars & Gearbox Damper (Clickable OBB) -->
+                <g class="obb-part" data-sub="rearTorsion" data-label="后同轴扭杆 · rearTorsion">
+                  <line x1="496" y1="168" x2="544" y2="178" stroke="#D99B16" stroke-width="3.8" stroke-linecap="round"/>
+                  <line x1="496" y1="168" x2="544" y2="178" stroke="#111214" stroke-width="1.4" stroke-dasharray="3 4" class="anim-torque"/>
+                  <line x1="494" y1="178" x2="542" y2="188" stroke="#D99B16" stroke-width="3.8" stroke-linecap="round"/>
+                  <rect class="obb-outline" x="488" y="160" width="64" height="36" fill="none" stroke="#D99B16" stroke-width="1.5" stroke-dasharray="4 2"/>
+                </g>
+
+                <!-- Front & Rear Damper Cylinders -->
+                <g class="obb-part" data-sub="frontDamper" data-label="前液压减振器 · frontDamper">
+                  <line x1="330" y1="186" x2="366" y2="174" stroke="#E6E7EA" stroke-width="3.2"/>
+                  <line x1="338" y1="183" x2="358" y2="177" stroke="#D93829" stroke-width="2"/>
+                  <rect class="obb-outline" x="326" y="168" width="46" height="24" fill="none" stroke="#D99B16" stroke-width="1.3" stroke-dasharray="3 2"/>
+                </g>
+              </g>
+
+              <!-- Foreground Tires (FR & RR) -->
+              <!-- Front Right Tire -->
+              <g class="obb-part" data-sub="brakesAndTires" data-label="制动与轮胎 · FR (前右制动盘 740°C)">
+                <ellipse cx="342" cy="264" rx="34" ry="40" fill="#181A1F" stroke="#4D5361" stroke-width="1.6"/>
+                <ellipse cx="348" cy="264" rx="22" ry="26" fill="#111316" stroke="#5B6170" stroke-width="1.1"/>
+                <!-- Glowing Rotor FR -->
+                <ellipse id="rotorFR" cx="340" cy="264" rx="13" ry="16" fill="url(#rotorHeat)" opacity="0.78"/>
+                <!-- Wheel Spokes -->
+                <line x1="348" y1="242" x2="348" y2="286" stroke="#3F4450" stroke-width="2"/>
+                <line x1="329" y1="264" x2="367" y2="264" stroke="#3F4450" stroke-width="2"/>
+                <circle cx="348" cy="264" r="5" fill="#D99B16"/>
+                <ellipse class="obb-outline" cx="342" cy="264" rx="39" ry="45" fill="none" stroke="#D99B16" stroke-width="1.5" stroke-dasharray="4 2"/>
+              </g>
+
+              <!-- Rear Right Tire -->
+              <g class="obb-part" data-sub="brakesAndTires" data-label="制动与轮胎 · RR (右湿斑 μ=0.45 侧滑)">
+                <ellipse cx="610" cy="206" rx="38" ry="44" fill="#17191D" stroke="#4D5361" stroke-width="1.6"/>
+                <ellipse cx="617" cy="206" rx="24" ry="28" fill="#111316" stroke="#5B6170" stroke-width="1.1"/>
+                <line x1="617" y1="181" x2="617" y2="231" stroke="#3F4450" stroke-width="2.2"/>
+                <line x1="596" y1="206" x2="638" y2="206" stroke="#3F4450" stroke-width="2.2"/>
+                <circle cx="617" cy="206" r="5.5" fill="#D99B16"/>
+                <ellipse class="obb-outline" cx="610" cy="206" rx="43" ry="49" fill="none" stroke="#D99B16" stroke-width="1.5" stroke-dasharray="4 2"/>
+              </g>
+            </g>
+
+            <!-- Normal Load Fz Force Vectors Layer -->
+            <g id="layerFz">
+              <!-- FL Fz -->
+              <line id="vecFzFL" x1="216" y1="242" x2="216" y2="170" stroke="#E6E7EA" stroke-width="1.8" marker-end="url(#arrWhite)"/>
+              <text id="txtFzFL" x="152" y="176" fill="#E6E7EA" font-family="monospace" font-size="10">Fz_FL 4.82kN</text>
+              <!-- FR Fz -->
+              <line id="vecFzFR" x1="342" y1="308" x2="342" y2="230" stroke="#E6E7EA" stroke-width="1.8" marker-end="url(#arrWhite)"/>
+              <text id="txtFzFR" x="352" y="328" fill="#E6E7EA" font-family="monospace" font-size="10">Fz_FR 5.46kN</text>
+              <!-- RL Fz -->
+              <line id="vecFzRL" x1="495" y1="192" x2="495" y2="146" stroke="#9EA3AC" stroke-width="1.5" marker-end="url(#arrWhite)"/>
+              <!-- RR Fz -->
+              <line id="vecFzRR" x1="610" y1="252" x2="610" y2="206" stroke="#E6E7EA" stroke-width="1.6" marker-end="url(#arrWhite)"/>
+              <text id="txtFzRR" x="622" y="266" fill="#9EA3AC" font-family="monospace" font-size="10">Fz_RR 2.18kN</text>
+            </g>
+
+            <!-- Tangential Tire Force Fx/Fy Layer (off by default) -->
+            <g id="layerFxy" style="display:none;">
+              <line x1="216" y1="238" x2="288" y2="218" stroke="#D93829" stroke-width="2.2" marker-end="url(#arrRed)"/>
+              <line x1="342" y1="304" x2="424" y2="280" stroke="#D93829" stroke-width="2.4" marker-end="url(#arrRed)"/>
+              <line x1="610" y1="248" x2="665" y2="278" stroke="#D99B16" stroke-width="2.2" marker-end="url(#arrAmber)"/>
+              <text x="668" y="286" fill="#D99B16" font-family="monospace" font-size="10">Fy 饱和甩尾</text>
+            </g>
+
+            <!-- 3D Part Callout Labels Layer (off by default for clean view) -->
+            <g id="layerLabels" style="display:none;" font-family="monospace" font-size="10">
+              <line x1="302" y1="184" x2="276" y2="122" stroke="#D99B16" stroke-width="0.9"/>
+              <rect x="196" y="106" width="124" height="18" fill="#17191C" stroke="#D99B16" stroke-width="1"/>
+              <text x="202" y="118" fill="#E6E7EA">前同轴扭杆 · 188 N/mm</text>
+
+              <line x1="328" y1="232" x2="404" y2="334" stroke="#D93829" stroke-width="0.9"/>
+              <rect x="404" y="324" width="130" height="18" fill="#17191C" stroke="#D93829" stroke-width="1"/>
+              <text x="410" y="336" fill="#E6E7EA">右前推杆 受压 -9.4kN</text>
+
+              <line x1="598" y1="126" x2="646" y2="82" stroke="#6C717B" stroke-width="0.9"/>
+              <rect x="646" y="72" width="112" height="18" fill="#17191C" stroke="#3C4049" stroke-width="1"/>
+              <text x="652" y="84" fill="#E6E7EA">尾翼翼片 · CL 3.45</text>
+            </g>
+
+            <!-- Compact X-Ray Force Legend (top-right subtle inside SVG) -->
+            <g transform="translate(626,316)" font-family="monospace" font-size="9.5">
+              <rect x="0" y="0" width="184" height="22" fill="#111214" fill-opacity="0.82" stroke="#2A2D33"/>
+              <rect x="7" y="7" width="8" height="8" fill="#D99B16"/>
+              <text x="19" y="14" fill="#9EA3AC">扭杆储能</text>
+              <rect x="68" y="7" width="8" height="8" fill="#D93829"/>
+              <text x="80" y="14" fill="#9EA3AC">六杆受压</text>
+              <rect x="128" y="7" width="8" height="8" fill="#1F6FD6"/>
+              <text x="140" y="14" fill="#9EA3AC">受拉</text>
+            </g>
+          </svg>
+        </div>
+
+        <!-- Bottom-Left Minimal Telemetry Stamp -->
+        <div class="rig-bl-stamp">
+          <span>t = <b id="rigStampT">2.42 s</b></span>
+          <span>v = <b id="rigStampV">138.4 km/h</b></span>
+          <span>β = <b id="rigStampBeta" class="warn-val">-27.4°</b></span>
+          <span style="color:var(--text-muted)">SE(2) 滚动转鼓+七柱台架</span>
+        </div>
+
+        <!-- Bottom-Right Compact Camera View Switcher -->
+        <div class="rig-cam-bar">
+          <button class="cam-btn active" data-cam="iso">整车3/4</button>
+          <button class="cam-btn" data-cam="front">前悬微距</button>
+          <button class="cam-btn" data-cam="rear">后悬微距</button>
+          <button class="cam-btn" data-cam="top">俯视剖面</button>
+        </div>
+      </div>
+
+      <!-- 3. BOTTOM-LEFT ON-DEMAND (+) TAB BENCH -->
+      <div class="bottom-bench">
+        <!-- Top Bench Header: Mode Toggle + Dynamic Tabs + (+) + Save Preset -->
+        <div class="bench-header">
+          <div class="mode-switch">
+            <button id="modeTuningBtn" class="mode-btn active">车辆调校</button>
+            <button id="modeExcitationBtn" class="mode-btn">激励编排</button>
+          </div>
+
+          <div id="dynamicTabStrip" class="tab-strip"></div>
+
+          <div class="add-tab-wrap">
+            <button id="btnAddTab" class="add-tab-btn" title="按需添加调校部件或激励维度标签">＋</button>
+            <div id="addTabMenu" class="add-menu"></div>
+          </div>
+
+          <button id="btnSavePreset" class="save-preset-btn">保存预设</button>
+        </div>
+
+        <!-- MODE A: VEHICLE TUNING BENCH (~70% Warm-White Sketch Plate | ~30% Scrubbers) -->
+        <div id="tuningBody" class="bench-body">
+          <!-- Left ~70%: Warm-White #FAF8F2 Giorgio Piola / Patent Sketch Plate -->
+          <div class="sketch-well">
+            <div class="sketch-plate-card">
+              <div class="plate-topbar">
+                <div><span id="plateCode">FS01-SK-02</span> · <strong id="plateTitle">前同轴扭杆总成</strong></div>
+                <div id="plateMeta">ISO-E 轴测剖视 · 1:2.5 · LOOP</div>
+              </div>
+              <div id="plateCanvas" class="plate-canvas"></div>
+              <div class="plate-footer">
+                <span id="plateCaption">扭杆抗扭刚度决定前轮心率与重刹抗俯冲几何支撑</span>
+                <div class="plate-legend">
+                  <span class="plate-leg-item"><span class="plate-swatch" style="background:#D99B16"></span>目标改装件</span>
+                  <span class="plate-leg-item"><span class="plate-swatch" style="background:#D93829"></span>外载输入</span>
+                  <span class="plate-leg-item"><span class="plate-swatch" style="background:#1F6FD6"></span>反力矩/恢复力</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right ~30%: Compact Square Numeric Scrubbers -->
+          <div class="scrubber-pane">
+            <div class="scrubber-pane-head">
+              <span id="scrubberGroupTitle">前扭杆参数 · 拖拽微调</span>
+              <button id="btnResetSub" class="reset-sub-btn">恢复默认</button>
+            </div>
+            <div id="scrubberList" class="scrubber-list"></div>
+          </div>
+        </div>
+
+        <!-- MODE B: EXCITATION PROGRAM BENCH (Condition Baseline Bar + 70% Fan-Curve | 30% Keypoint Scrubbers) -->
+        <div id="excitationWrap" class="excitation-wrap hidden">
+          <!-- Compact Embedded Initial Steady-State Condition Baseline Bar -->
+          <div class="cond-baseline-bar">
+            <span class="cond-tag">初始稳态工况</span>
+            <span class="cond-item">v0 <button id="condV0" class="cond-chip" title="点击切换初速档">220 km/h</button></span>
+            <span class="cond-item">配平 <button id="condTrim" class="cond-chip">稳态巡航</button></span>
+            <span class="cond-item">μ0 <button id="condMu" class="cond-chip">1.00</button></span>
+            <span class="cond-item">坡度 <button id="condSlope" class="cond-chip">0.0%</button></span>
+            <span class="cond-item">定速保持 <button id="condHold" class="cond-chip">关</button></span>
+          </div>
+
+          <div class="bench-body" style="flex:1;">
+            <!-- Left ~70%: Interactive Fan-Curve Canvas -->
+            <div class="curve-pane">
+              <div class="curve-toolbar">
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <span style="font-size:10px;color:var(--text-muted)">区间波形:</span>
+                  <div id="segWaveformBar" class="seg-selector">
+                    <button class="seg-btn" data-wf="smooth">S平滑</button>
+                    <button class="seg-btn" data-wf="linear">直线</button>
+                    <button class="seg-btn active" data-wf="bump">凸包</button>
+                    <button class="seg-btn" data-wf="sawtooth">锯齿</button>
+                    <button class="seg-btn" data-wf="chirp">Chirp</button>
+                  </div>
+                </div>
+                <div id="xtPreviewBadge" class="xt-preview-badge">x→t 预反解: <b>T = 2.95 s</b> · 末速 108 km/h</div>
+              </div>
+              <div class="curve-canvas-wrap">
+                <svg id="fanCurveSvg" preserveAspectRatio="xMidYMid meet"></svg>
+              </div>
+            </div>
+
+            <!-- Right ~30%: Keypoint & Segment Scrubbers -->
+            <div class="scrubber-pane">
+              <div class="scrubber-pane-head">
+                <span id="kpInspectorTitle">关键点与区间参数</span>
+                <span class="mono" style="font-size:9.5px;color:var(--text-muted)">单击加点/双击删点</span>
+              </div>
+              <div id="excScrubberList" class="scrubber-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </section>
+
+    <!-- 4. RIGHT FULL-HEIGHT MULTI-LANE OSCILLOSCOPE COLUMN -->
+    <aside class="osc-column">
+      <!-- Top Preset Comparison Bar -->
+      <div class="osc-comp-bar">
+        <div id="presetCheckGroup" class="preset-checks">
+          <div class="p-check-item checked" data-pid="A">
+            <span class="p-check-box">✓</span>
+            <svg width="16" height="6"><line x1="0" y1="3" x2="16" y2="3" stroke="#E6E7EA" stroke-width="1.8"/></svg>
+            <span>硬前悬抗俯冲</span>
+          </div>
+          <div class="p-check-item checked" data-pid="B">
+            <span class="p-check-box">✓</span>
+            <svg width="16" height="6"><line x1="0" y1="3" x2="16" y2="3" stroke="#D99B16" stroke-width="1.6" stroke-dasharray="5 3"/></svg>
+            <span>2026 标准均衡</span>
+          </div>
+          <div class="p-check-item" data-pid="C">
+            <span class="p-check-box"></span>
+            <svg width="16" height="6"><line x1="0" y1="3" x2="16" y2="3" stroke="#1F6FD6" stroke-width="1.6" stroke-dasharray="6 2 1.5 2"/></svg>
+            <span>高下压力</span>
+          </div>
+          <div class="p-check-item" data-pid="D">
+            <span class="p-check-box"></span>
+            <svg width="16" height="6"><line x1="0" y1="3" x2="16" y2="3" stroke="#9B74D6" stroke-width="1.6" stroke-dasharray="2 2.5"/></svg>
+            <span>雨地软防倾</span>
+          </div>
+        </div>
+
+        <div class="osc-tools">
+          <button id="btnDeltaMode" class="osc-mini-btn" title="切换显示 方案B - 方案A 净差值曲线">Δ B-A</button>
+          <button id="btnCaliper" class="osc-mini-btn active" title="显示/隐藏双游标区间统计卡尺">卡尺</button>
+          <span id="caliperReadout" class="caliper-readout">Δt <b>0.62s</b> · CPLV <b>14.2%</b></span>
+          <button id="btnDetachOsc" class="osc-mini-btn" title="Tauri 桌面端弹出独立副屏示波器窗口">弹出副屏</button>
+        </div>
+      </div>
+
+      <div class="osc-column-lanes" style="display:contents;"></div>
+      <div id="oscLanesWrap" class="osc-lanes-wrap">
+        <div class="osc-lane" data-lane="0">
+          <div class="lane-header">
+            <span class="lane-title"><span class="lane-idx">L1</span>车速与四轮轮速 (km/h)</span>
+            <div id="laneRead0" class="lane-readouts"></div>
+          </div>
+          <div class="lane-plot"><svg id="laneSvg0" preserveAspectRatio="xMidYMid meet"></svg></div>
+        </div>
+
+        <div class="osc-lane" data-lane="1">
+          <div class="lane-header">
+            <span class="lane-title"><span class="lane-idx">L2</span>动态车高与限位余量 (mm)</span>
+            <div id="laneRead1" class="lane-readouts"></div>
+          </div>
+          <div class="lane-plot"><svg id="laneSvg1" preserveAspectRatio="xMidYMid meet"></svg></div>
+        </div>
+
+        <div class="osc-lane" data-lane="2">
+          <div class="lane-header">
+            <span class="lane-title"><span class="lane-idx">L3</span>四轮法向载荷 Fz (kN)</span>
+            <div id="laneRead2" class="lane-readouts"></div>
+          </div>
+          <div class="lane-plot"><svg id="laneSvg2" preserveAspectRatio="xMidYMid meet"></svg></div>
+        </div>
+
+        <div class="osc-lane" data-lane="3">
+          <div class="lane-header">
+            <span class="lane-title"><span class="lane-idx">L4</span>前扭杆扭矩 (N·m) & 车体侧偏角 β (°)</span>
+            <div id="laneRead3" class="lane-readouts"></div>
+          </div>
+          <div class="lane-plot"><svg id="laneSvg3" preserveAspectRatio="xMidYMid meet"></svg></div>
+        </div>
+      </div>
+
+      <!-- Shared Synchronized Time Axis -->
+      <div class="osc-time-axis">
+        <span>0.00 s</span>
+        <span>0.50 s</span>
+        <span>1.00 s</span>
+        <span>1.50 s</span>
+        <span>2.00 s</span>
+        <span>2.50 s</span>
+        <span>3.00 s · 激励起点 t=0 对齐</span>
+      </div>
+
+      <!-- Bottom Compact State-Space Panel: 2x2 Friction Circles <-> G-G Envelope -->
+      <div class="state-space-panel">
+        <div class="ss-header">
+          <div class="ss-toggle">
+            <button id="btnViewFriction" class="ss-btn active">2×2 呼吸摩擦圆</button>
+            <button id="btnViewGG" class="ss-btn">整车 G-G 包络图</button>
+          </div>
+          <div id="ssSummary" class="ss-summary">
+            <span>FL <b style="color:#E6E7EA">96%</b></span>
+            <span>FR <b style="color:#E6E7EA">88%</b></span>
+            <span>RL <b style="color:#D99B16">92%</b></span>
+            <span>RR <b style="color:#D93829">104% 饱和</b></span>
+          </div>
+        </div>
+        <div class="ss-body">
+          <svg id="stateSpaceSvg" viewBox="0 0 580 124" preserveAspectRatio="xMidYMid meet"></svg>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- ===================== SECONDARY VIEW: DUAL-PARAMETER CARPET HEATMAP ROOM ===================== -->
+  <section id="heatmapWorkspace" class="heatmap-workspace">
+    <div class="hm-sidebar">
+      <div class="hm-title">双参扫掠热力图室 · Carpet Sweep</div>
+      <div class="kv-cell" style="border:1px solid var(--border)"><div class="kv-k">X 轴扫掠参数</div><div class="kv-v">前轮心率 K_wf (140 → 230 N/mm)</div></div>
+      <div class="kv-cell" style="border:1px solid var(--border)"><div class="kv-k">Y 轴扫掠参数</div><div class="kv-v">前防倾杆刚度 K_arbF (20 → 90 N/mm)</div></div>
+      <div class="kv-cell" style="border:1px solid var(--border)"><div class="kv-k">目标指标</div><div class="kv-v" style="color:var(--amber)">重刹最低前车高 / 触底余量 (mm)</div></div>
+      <div class="kv-cell" style="border:1px solid var(--border)"><div class="kv-k">当前网格</div><div class="kv-v">9 × 9 = 81 工况 · Rayon 并行 42 ms</div></div>
+      <button id="btnBackToRig" class="btn-primary-sq" style="margin-top:auto;">← 返回台架主工作区</button>
+    </div>
+    <div class="hm-stage">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-weight:600;">前悬刚度 × 前防倾杆 · 最低动态车高响应面 (激励: 10m左吃路肩+重刹)</span>
+        <span class="mono" style="color:var(--text-secondary)">当前调校点: K_wf = 188 N/mm, K_arbF = 55 N/mm → min RH = 4.2 mm</span>
+      </div>
+      <svg id="heatmapSvg" viewBox="0 0 840 520" style="width:100%;height:100%;background:var(--bg-void);border:1px solid var(--border);"></svg>
+    </div>
+  </section>
+
+</div>
+
+<!-- ===================== 5. INTERACTIVE GRAPHICS & QUALITY SETTINGS MODAL ===================== -->
+<div id="gfxModalBackdrop" class="modal-backdrop">
+  <div class="gfx-modal" role="dialog" aria-label="图形与画质设置">
+    <div class="modal-head">
+      <div class="modal-title"><span>⚙</span><span>图形与画质设置 · Graphics Settings</span></div>
+      <button id="btnCloseGfx" class="pop-close" style="font-size:13px;">✕</button>
+    </div>
+
+    <!-- Live Hardware Monitor Strip -->
+    <div class="hw-strip">
+      <div class="hw-gpu">
+        <span>NVIDIA GeForce RTX 5070 Ti</span>
+        <span class="hw-badge">WebGPU · DX12</span>
+      </div>
+      <div class="hw-metrics">
+        <span><b id="hwFps">144</b> FPS</span>
+        <span><b id="hwMs">3.1</b> ms</span>
+        <span>VRAM <b id="hwVram">642</b> MB</span>
+      </div>
+    </div>
+
+    <div class="modal-body">
+      <!-- Overall Presets -->
+      <div>
+        <div style="font-size:10.5px;color:var(--text-muted);margin-bottom:5px;">总画质档位预设</div>
+        <div id="gfxPresetsBar" class="gfx-presets">
+          <button class="gfx-preset-btn" data-preset="perf">性能</button>
+          <button class="gfx-preset-btn" data-preset="balanced">均衡</button>
+          <button class="gfx-preset-btn" data-preset="high">高画质</button>
+          <button class="gfx-preset-btn active" data-preset="extreme">极致微距</button>
+          <button class="gfx-preset-btn" data-preset="custom">自定义</button>
+        </div>
+      </div>
+
+      <!-- Granular Graphics Options -->
+      <div class="gfx-grid">
+        <div class="gfx-row">
+          <div><div class="gfx-label">渲染分辨率倍率</div><div class="gfx-sub">Render Scale (SSAA)</div></div>
+          <div class="range-ctrl">
+            <input id="gfxScaleRange" type="range" min="50" max="200" step="10" value="150">
+            <span id="gfxScaleVal" class="range-val">150% · 2880×1620</span>
+          </div>
+        </div>
+
+        <div class="gfx-row">
+          <div><div class="gfx-label">抗锯齿模式</div><div class="gfx-sub">Anti-Aliasing Pass</div></div>
+          <div class="gfx-seg" data-setting="aa">
+            <button class="gfx-opt" data-val="off">关</button>
+            <button class="gfx-opt" data-val="smaa">SMAA</button>
+            <button class="gfx-opt active" data-val="msaa_smaa">MSAA 4× + SMAA</button>
+          </div>
+        </div>
+
+        <div class="gfx-row">
+          <div><div class="gfx-label">机械模型几何精度</div><div class="gfx-sub">Suspension Tessellation</div></div>
+          <div class="gfx-seg" data-setting="geo">
+            <button class="gfx-opt" data-val="std">标准 (16段)</button>
+            <button class="gfx-opt active" data-val="high">高精倒角 (64段 CNC)</button>
+          </div>
+        </div>
+
+        <div class="gfx-row">
+          <div><div class="gfx-label">台架聚光阴影贴图</div><div class="gfx-sub">4.5m Rig Shadow Map</div></div>
+          <div class="gfx-seg" data-setting="shadow">
+            <button class="gfx-opt" data-val="1k">1K</button>
+            <button class="gfx-opt" data-val="2k">2K</button>
+            <button class="gfx-opt" data-val="4k">4K</button>
+            <button class="gfx-opt active" data-val="8k">8K</button>
+          </div>
+        </div>
+
+        <div class="gfx-row">
+          <div><div class="gfx-label">环境光遮蔽 (GTAO)</div><div class="gfx-sub">Ambient Occlusion</div></div>
+          <div class="gfx-seg" data-setting="gtao">
+            <button class="gfx-opt" data-val="off">关</button>
+            <button class="gfx-opt" data-val="half">半分辨率 16×</button>
+            <button class="gfx-opt active" data-val="full">全分辨率 32×</button>
+          </div>
+        </div>
+
+        <div class="gfx-row">
+          <div><div class="gfx-label">物理泛光 (Bloom)</div><div class="gfx-sub">红热刹车盘与触底火花</div></div>
+          <div class="range-ctrl">
+            <input id="gfxBloomRange" type="range" min="0" max="100" step="5" value="45">
+            <span id="gfxBloomVal" class="range-val">45%</span>
+          </div>
+        </div>
+
+        <div class="gfx-row">
+          <div><div class="gfx-label">垂直同步与帧率上限</div><div class="gfx-sub">VSync / FPS Cap</div></div>
+          <div class="gfx-seg" data-setting="fps">
+            <button class="gfx-opt active" data-val="vsync">VSync (144Hz)</button>
+            <button class="gfx-opt" data-val="120">120 FPS</button>
+            <button class="gfx-opt" data-val="60">60 FPS</button>
+            <button class="gfx-opt" data-val="uncapped">不限</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-foot">
+      <span class="modal-hint">已启用 maxTextureDimension2D 安全钳制 · 切换几何精度将零泄漏重建</span>
+      <div class="modal-actions">
+        <button id="btnResetGfx" class="act-btn">恢复默认</button>
+        <button id="btnApplyGfx" class="btn-primary-sq">应用并关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Toast Feedback -->
+<div id="toast" class="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* =========================================================================
+   * 1. DOMAIN DATA: 11 SUBSYSTEMS, EXCITATION CHANNELS & SYNTHETIC TELEMETRY
+   * ========================================================================= */
+  const SUBSYSTEMS = {
+    frontTorsion: {
+      id: 'frontTorsion',
+      tabName: '前扭杆',
+      plateCode: 'FS01-SK-02',
+      plateTitle: '前同轴扭杆总成 · FRONT COAXIAL TORSION BAR',
+      caption: '扭杆抗扭刚度决定前轮心率与重刹抗俯冲几何支撑',
+      params: [
+        { key: 'kw_f', name: '前轮心率 K_wf', unit: 'N/mm', val: 188, base: 160, min: 100, max: 260, step: 2, dec: 0 },
+        { key: 'mr_f', name: '推杆杠杆比 MR_f', unit: '—', val: 0.94, base: 0.92, min: 0.75, max: 1.15, step: 0.01, dec: 2 },
+        { key: 'preload_f', name: '扭杆预紧偏置', unit: 'N·m', val: 12, base: 0, min: -40, max: 60, step: 1, dec: 0 },
+        { key: 'anti_dive', name: '抗俯冲几何占比', unit: '%', val: 28, base: 22, min: 0, max: 50, step: 1, dec: 0 }
+      ]
+    },
+    aeroWings: {
+      id: 'aeroWings',
+      tabName: '气动翼片',
+      plateCode: 'FS01-SK-09',
+      plateTitle: '前后翼片与气动压力中心 · AERO WINGS & CoP',
+      caption: '前翼襟翼倾角前移 CoP 增强入弯指向，尾翼决定总下压力与极速阻力',
+      params: [
+        { key: 'cl_tot', name: '总下压力系数 C_L', unit: '—', val: 3.45, base: 3.30, min: 2.20, max: 4.40, step: 0.05, dec: 2 },
+        { key: 'cop_f', name: '气动前轴占比 CoP', unit: '%', val: 45.5, base: 46.0, min: 38.0, max: 54.0, step: 0.5, dec: 1 },
+        { key: 'cd_tot', name: '风阻系数 C_D', unit: '—', val: 0.88, base: 0.85, min: 0.68, max: 1.15, step: 0.01, dec: 2 },
+        { key: 'rh_sens', name: '车高敏感度增益', unit: '%', val: 105, base: 100, min: 60, max: 140, step: 5, dec: 0 }
+      ]
+    },
+    brakesAndTires: {
+      id: 'brakesAndTires',
+      tabName: '制动与轮胎',
+      plateCode: 'FS01-SK-11',
+      plateTitle: '碳陶制动与轮胎接地区 · BRAKES & TIRES',
+      caption: '前后制动力分配决定重刹抱死顺序，胎压与配方设定摩擦圆包络半径',
+      params: [
+        { key: 'bbal', name: '前轴制动分配 BBAL', unit: '%', val: 58.5, base: 56.0, min: 48.0, max: 66.0, step: 0.5, dec: 1 },
+        { key: 't_max', name: '峰值制动力矩', unit: 'N·m', val: 4850, base: 4600, min: 3000, max: 6200, step: 50, dec: 0 },
+        { key: 'mu_peak', name: '胎面峰值附着 μ', unit: '—', val: 1.62, base: 1.62, min: 1.10, max: 1.95, step: 0.02, dec: 2 },
+        { key: 'tire_kv', name: '轮胎垂向刚度', unit: 'N/mm', val: 315, base: 315, min: 220, max: 420, step: 5, dec: 0 }
+      ]
+    },
+    rearTorsion: {
+      id: 'rearTorsion',
+      tabName: '后扭杆',
+      plateCode: 'FS01-SK-03',
+      plateTitle: '后同轴扭杆总成 · REAR COAXIAL TORSION BAR',
+      caption: '控制后轴升沉支撑与出弯牵引附着，平衡高速气动载荷压低幅度',
+      params: [
+        { key: 'kw_r', name: '后轮心率 K_wr', unit: 'N/mm', val: 148, base: 148, min: 90, max: 240, step: 2, dec: 0 },
+        { key: 'mr_r', name: '拉杆杠杆比 MR_r', unit: '—', val: 0.90, base: 0.90, min: 0.72, max: 1.12, step: 0.01, dec: 2 },
+        { key: 'anti_squat', name: '抗下蹲几何占比', unit: '%', val: 18, base: 18, min: 0, max: 40, step: 1, dec: 0 }
+      ]
+    },
+    frontArb: {
+      id: 'frontArb',
+      tabName: '前防倾杆',
+      plateCode: 'FS01-SK-04',
+      plateTitle: '前 U 型防倾杆与刀片连杆 · FRONT ARB',
+      caption: '独立调节前轴抗侧倾刚度而不影响双轮同步升沉舒适性',
+      params: [
+        { key: 'arb_f', name: '前防倾杆刚度', unit: 'N/mm', val: 55, base: 48, min: 10, max: 110, step: 1, dec: 0 },
+        { key: 'blade_f', name: '刀片角度档位', unit: '°', val: 45, base: 45, min: 0, max: 90, step: 5, dec: 0 }
+      ]
+    },
+    rearArb: {
+      id: 'rearArb',
+      tabName: '后防倾杆',
+      plateCode: 'FS01-SK-05',
+      plateTitle: '后 U 型防倾杆总成 · REAR ARB',
+      caption: '降低后防倾刚度可延缓后轮过载饱和，提升出弯与湿滑稳定性',
+      params: [
+        { key: 'arb_r', name: '后防倾杆刚度', unit: 'N/mm', val: 38, base: 42, min: 8, max: 95, step: 1, dec: 0 },
+        { key: 'blade_r', name: '刀片角度档位', unit: '°', val: 35, base: 40, min: 0, max: 90, step: 5, dec: 0 }
+      ]
+    },
+    frontDamper: {
+      id: 'frontDamper',
+      tabName: '前液压减振',
+      plateCode: 'FS01-SK-06',
+      plateTitle: '前内藏液压减振筒 · FRONT HYDRAULIC DAMPER',
+      caption: '低速阻尼控制俯仰与侧倾收敛，高速阀口吸收路肩冲击能量',
+      params: [
+        { key: 'c_bf', name: '前低速压缩阻尼', unit: 'kN·s/m', val: 8.6, base: 8.0, min: 3.0, max: 16.0, step: 0.2, dec: 1 },
+        { key: 'c_rf', name: '前低速复原阻尼', unit: 'kN·s/m', val: 11.2, base: 11.0, min: 4.0, max: 20.0, step: 0.2, dec: 1 },
+        { key: 'c_hsf', name: '前高速泄压比例', unit: '%', val: 42, base: 42, min: 15, max: 80, step: 1, dec: 0 }
+      ]
+    },
+    rearDamper: {
+      id: 'rearDamper',
+      tabName: '后液压减振',
+      plateCode: 'FS01-SK-07',
+      plateTitle: '后内藏液压减振筒 · REAR HYDRAULIC DAMPER',
+      caption: '抑制后轴垂向反弹与重刹卸载速率，守护后轮抓地连续性',
+      params: [
+        { key: 'c_br', name: '后低速压缩阻尼', unit: 'kN·s/m', val: 7.4, base: 7.4, min: 3.0, max: 15.0, step: 0.2, dec: 1 },
+        { key: 'c_rr', name: '后低速复原阻尼', unit: 'kN·s/m', val: 10.4, base: 10.4, min: 4.0, max: 19.0, step: 0.2, dec: 1 }
+      ]
+    },
+    rideAndBumpStop: {
+      id: 'rideAndBumpStop',
+      tabName: '车高与限位',
+      plateCode: 'FS01-SK-08',
+      plateTitle: '静态车高与弹性限位块 · RIDE HEIGHT & BUMP STOP',
+      caption: '静态前倾角（Rake）与限位块间隙共同界定触底平台与底板保护',
+      params: [
+        { key: 'rh_f', name: '前静态车高', unit: 'mm', val: 28.0, base: 28.0, min: 16.0, max: 45.0, step: 0.5, dec: 1 },
+        { key: 'rh_r', name: '后静态车高', unit: 'mm', val: 64.0, base: 64.0, min: 45.0, max: 85.0, step: 0.5, dec: 1 },
+        { key: 'gap_f', name: '前限位块自由间隙', unit: 'mm', val: 14.0, base: 14.0, min: 4.0, max: 26.0, step: 0.5, dec: 1 }
+      ]
+    },
+    massAndCg: {
+      id: 'massAndCg',
+      tabName: '质量与质心',
+      plateCode: 'FS01-SK-10',
+      plateTitle: '燃油载荷与质心包络 · MASS & CG ENVELOPE',
+      caption: '配重块位置与质心高度直接决定纵横向动态载荷转移幅度',
+      params: [
+        { key: 'fuel', name: '车上油量', unit: 'kg', val: 38.0, base: 38.0, min: 0.0, max: 100.0, step: 2.0, dec: 1 },
+        { key: 'wb_f', name: '静态前轴配重', unit: '%', val: 46.2, base: 46.2, min: 43.0, max: 50.0, step: 0.2, dec: 1 },
+        { key: 'h_cg', name: '质心离地高 h_CG', unit: 'mm', val: 295, base: 295, min: 265, max: 340, step: 1, dec: 0 }
+      ]
+    },
+    chassisAndDrivetrain: {
+      id: 'chassisAndDrivetrain',
+      tabName: '底盘与传动',
+      plateCode: 'FS01-SK-01',
+      plateTitle: '单体壳几何与驱动系 · CHASSIS & DRIVETRAIN',
+      caption: '轴距、轮距与横摆转动惯量界定整车固有敏捷性与高速直线安定性',
+      params: [
+        { key: 'wheelbase', name: '整车轴距 L', unit: 'mm', val: 3400, base: 3400, min: 3200, max: 3600, step: 10, dec: 0 },
+        { key: 'track_f', name: '前轮距', unit: 'mm', val: 1620, base: 1620, min: 1520, max: 1700, step: 5, dec: 0 },
+        { key: 't_drv', name: '峰值驱动扭矩', unit: 'N·m', val: 1180, base: 1180, min: 700, max: 1600, step: 20, dec: 0 }
+      ]
+    }
+  };
+
+  const EXCITATION_CHANNELS = {
+    road_curb: {
+      id: 'road_curb',
+      tabName: '路面:左路肩',
+      unit: 'mm',
+      yMin: -10,
+      yMax: 50,
+      xMax: 120,
+      axleMode: '仅左侧两轮 (FL+RL)',
+      points: [
+        { x: 0, y: 0, wf: 'linear' },
+        { x: 10, y: 0, wf: 'bump' },
+        { x: 26, y: 34, wf: 'smooth' },
+        { x: 42, y: 0, wf: 'linear' },
+        { x: 120, y: 0, wf: 'linear' }
+      ],
+      selectedSeg: 1,
+      selectedPt: 2
+    },
+    brake_curve: {
+      id: 'brake_curve',
+      tabName: '制动曲线',
+      unit: '%',
+      yMin: 0,
+      yMax: 100,
+      xMax: 120,
+      axleMode: '主缸制动踏板开度',
+      points: [
+        { x: 0, y: 0, wf: 'linear' },
+        { x: 34, y: 0, wf: 'smooth' },
+        { x: 46, y: 92, wf: 'linear' },
+        { x: 96, y: 78, wf: 'smooth' },
+        { x: 120, y: 15, wf: 'linear' }
+      ],
+      selectedSeg: 1,
+      selectedPt: 2
+    },
+    grip_wet: {
+      id: 'grip_wet',
+      tabName: '抓地:右湿斑',
+      unit: 'μ倍率',
+      yMin: 0.2,
+      yMax: 1.2,
+      xMax: 120,
+      axleMode: '仅右侧两轮 (FR+RR)',
+      points: [
+        { x: 0, y: 1.0, wf: 'linear' },
+        { x: 68, y: 1.0, wf: 'smooth' },
+        { x: 78, y: 0.45, wf: 'linear' },
+        { x: 104, y: 0.45, wf: 'smooth' },
+        { x: 120, y: 1.0, wf: 'linear' }
+      ],
+      selectedSeg: 1,
+      selectedPt: 2
+    },
+    aero_gust: {
+      id: 'aero_gust',
+      tabName: '气动:脏空气',
+      unit: 'CL%',
+      yMin: 50,
+      yMax: 115,
+      xMax: 120,
+      axleMode: '总下压力 & CoP 扰动',
+      points: [
+        { x: 0, y: 100, wf: 'linear' },
+        { x: 45, y: 100, wf: 'smooth' },
+        { x: 58, y: 74, wf: 'sawtooth' },
+        { x: 88, y: 80, wf: 'smooth' },
+        { x: 120, y: 100, wf: 'linear' }
+      ],
+      selectedSeg: 2,
+      selectedPt: 2
+    },
+    steer_input: {
+      id: 'steer_input',
+      tabName: '转向角 δ',
+      unit: '°',
+      yMin: -25,
+      yMax: 25,
+      xMax: 120,
+      axleMode: '方向盘转角输入',
+      points: [
+        { x: 0, y: 0, wf: 'linear' },
+        { x: 52, y: 0, wf: 'smooth' },
+        { x: 72, y: 14, wf: 'linear' },
+        { x: 105, y: 14, wf: 'smooth' },
+        { x: 120, y: 0, wf: 'linear' }
+      ],
+      selectedSeg: 1,
+      selectedPt: 2
+    }
+  };
+
+  /* =========================================================================
+   * 2. APPLICATION STATE
+   * ========================================================================= */
+  const state = {
+    benchMode: 'tuning', // 'tuning' | 'excitation'
+    openTuningTabs: ['frontTorsion', 'aeroWings', 'brakesAndTires'],
+    activeTuningTab: 'frontTorsion',
+    openExcTabs: ['road_curb', 'brake_curve', 'grip_wet'],
+    activeExcTab: 'road_curb',
+
+    cursorT: 2.42,
+    tMax: 3.00,
+    isPlaying: false,
+    playSpeed: 0.25,
+    caliperOn: true,
+    caliperT1: 1.80,
+    caliperT2: 2.42,
+    deltaMode: false,
+    checkedPresets: { A: true, B: true, C: false, D: false },
+    stateSpaceView: 'friction', // 'friction' | 'gg'
+    workspace: 'main', // 'main' | 'heatmap'
+
+    layers: {
+      elastic: true,
+      linkage: true,
+      cutaway: true,
+      labels: false,
+      fz: true,
+      fxy: false,
+      aero: true
+    },
+
+    cond: {
+      v0Idx: 1,
+      v0Opts: ['180 km/h', '220 km/h', '260 km/h', '300 km/h'],
+      trimIdx: 0,
+      trimOpts: ['稳态巡航', '零速台架', '定弯侧倾'],
+      muIdx: 0,
+      muOpts: ['1.00', '0.85', '0.65'],
+      slopeIdx: 0,
+      slopeOpts: ['0.0%', '-3.5%', '+2.0%'],
+      speedHold: false
+    },
+
+    gfx: {
+      preset: 'extreme',
+      scale: 150,
+      aa: 'msaa_smaa',
+      geo: 'high',
+      shadow: '8k',
+      gtao: 'full',
+      bloom: 45,
+      fps: 'vsync'
+    }
+  };
+
+  /* =========================================================================
+   * 3. SYNTHETIC PHYSICALLY COHERENT TELEMETRY (301 samples: 0.00s -> 3.00s)
+   *    Scenario: 10m left curb hit (~0.46s) + heavy braking (0.80s) +
+   *              bottoming (1.24s) + FL lockup (1.68s) + RR wet spin (2.42s)
+   * ========================================================================= */
+  const N_SAMPLES = 301;
+  const DT = 0.01;
+  const TIME = Array.from({ length: N_SAMPLES }, (_, i) => +(i * DT).toFixed(2));
+
+  function gauss(t, mu, sigma) {
+    const z = (t - mu) / sigma;
+    return Math.exp(-0.5 * z * z);
+  }
+  function smoothstep(edge0, edge1, x) {
+    const u = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+    return u * u * (3 - 2 * u);
+  }
+
+  function buildTelemetry(presetId) {
+    // Preset modifiers (A=stiff_front, B=baseline softer front, C=high_df, D=wet_soft)
+    const stiffBias = presetId === 'A' ? 1.0 : presetId === 'B' ? 0.84 : presetId === 'C' ? 0.96 : 0.72;
+    const dfMul = presetId === 'C' ? 1.14 : presetId === 'A' ? 1.02 : presetId === 'D' ? 0.94 : 1.0;
+    const spinMul = presetId === 'A' ? 1.0 : presetId === 'B' ? 0.88 : presetId === 'C' ? 0.76 : 0.62;
+
+    const vCar = [], wFL = [], wRR = [];
+    const rhF = [], rhR = [], remGapF = [];
+    const fzFL = [], fzFR = [], fzRL = [], fzRR = [];
+    const torFL = [], beta = [];
+    const axG = [], ayG = [];
+
+    for (let i = 0; i < N_SAMPLES; i++) {
+      const t = TIME[i];
+      const brakeOn = smoothstep(0.76, 0.94, t) * (1 - 0.35 * smoothstep(2.45, 2.95, t));
+      const curbFL = gauss(t, 0.46, 0.048);
+      const curbRL = gauss(t, 0.52, 0.052);
+      const wetRR = smoothstep(2.05, 2.22, t) * (1 - smoothstep(2.75, 2.95, t));
+
+      // Vehicle speed (220 -> 108 km/h)
+      const v = 220 - 112 * smoothstep(0.78, 2.95, t) - (presetId === 'C' ? 5 * smoothstep(0.8, 2.8, t) : 0);
+      vCar.push(v);
+
+      // FL wheel lockup event around t=1.68s
+      const lockDip = (presetId === 'A' ? 68 : presetId === 'B' ? 42 : presetId === 'C' ? 28 : 18) *
+                      gauss(t, 1.68, 0.095) + 12 * brakeOn;
+      wFL.push(Math.max(22, v - lockDip - 6 * curbFL));
+      wRR.push(Math.max(30, v - 8 * brakeOn - 26 * wetRR * spinMul));
+
+      // Dynamic ride height F / R (mm)
+      const aeroSquatF = 9.5 * dfMul * (v / 220) * (v / 220);
+      const brakeDive = (14.2 / stiffBias) * brakeOn * (1 - 0.12 * smoothstep(1.5, 2.6, t));
+      const curbBump = -7.8 * curbFL + 4.4 * gauss(t, 0.56, 0.045);
+      const rf = Math.max(0.4, 28.0 - aeroSquatF - brakeDive + curbBump);
+      const rr = Math.min(78, 64.0 - 12.0 * dfMul * (v / 220) * (v / 220) + 9.2 * brakeOn - 5.5 * curbRL);
+      rhF.push(rf);
+      rhR.push(rr);
+      remGapF.push(Math.max(0, rf - 4.0)); // bottoming when <= 0
+
+      // 4-wheel normal loads Fz (kN)
+      const fAero = 7.4 * dfMul * (v / 220) * (v / 220);
+      const wtLong = 2.45 * brakeOn;
+      const wtLat = 0.85 * smoothstep(1.9, 2.45, t) * spinMul;
+      const zFL = Math.max(0.2, 1.82 + 0.455 * fAero + 0.5 * wtLong + 2.85 * curbFL - 1.45 * gauss(t, 0.56, 0.036) - 0.4 * wtLat);
+      const zFR = Math.max(0.4, 1.82 + 0.455 * fAero + 0.5 * wtLong - 0.35 * curbFL + 0.9 * wtLat);
+      const zRL = Math.max(0.4, 2.10 + 0.545 * fAero - 0.5 * wtLong + 1.55 * curbRL + 0.45 * wtLat);
+      const zRR = Math.max(0.3, 2.10 + 0.545 * fAero - 0.5 * wtLong - 0.75 * wtLat);
+      fzFL.push(zFL);
+      fzFR.push(zFR);
+      fzRL.push(zRL);
+      fzRR.push(zRR);
+
+      // Front-left torsion bar torque (N·m) & vehicle sideslip beta (deg)
+      const torque = (180 + 210 * brakeOn + 310 * curbFL) * stiffBias + 35 * Math.sin(t * 9.5) * brakeOn;
+      torFL.push(torque);
+
+      const slip = -1.2 * curbFL - 3.5 * smoothstep(1.5, 2.1, t) - (25.5 * spinMul) * smoothstep(2.12, 2.46, t) * (1 - 0.25 * smoothstep(2.65, 3.0, t));
+      beta.push(slip);
+
+      // G-G accelerations (g) — rich trail-braking + curb + chicane envelope
+      const ax = -4.25 * brakeOn * dfMul * (1 - 0.16 * wetRR) + 1.15 * smoothstep(2.65, 3.0, t) - 0.18 * (v / 220);
+      const ay = 2.65 * Math.sin((t - 0.35) * 1.95) * smoothstep(0.32, 0.95, t) * (1 - 0.22 * wetRR) * dfMul + 0.55 * curbFL;
+      axG.push(ax);
+      ayG.push(ay);
+    }
+
+    return { vCar, wFL, wRR, rhF, rhR, remGapF, fzFL, fzFR, fzRL, fzRR, torFL, beta, axG, ayG };
+  }
+
+  const TELEMETRY = {
+    A: buildTelemetry('A'),
+    B: buildTelemetry('B'),
+    C: buildTelemetry('C'),
+    D: buildTelemetry('D')
+  };
+
+  const PRESET_STYLE = {
+    A: { name: '硬前悬抗俯冲', color: '#E6E7EA', dash: '' },
+    B: { name: '2026 标准均衡', color: '#D99B16', dash: '6 3' },
+    C: { name: '高下压力街道赛', color: '#1F6FD6', dash: '7 2.5 1.5 2.5' },
+    D: { name: '软防倾雨地设定', color: '#9B74D6', dash: '2 3' }
+  };
+
+  const CALLOUT_FLAGS = [
+    { id: 'spike', lane: 2, t: 0.46, label: '▲ 载荷尖峰 6.84kN', color: '#D99B16', focusSub: 'frontTorsion', note: '左前轮 10m 路肩冲击峰值' },
+    { id: 'minrh', lane: 1, t: 1.24, label: '▼ 最低车高 4.2mm', color: '#D99B16', focusSub: 'rideAndBumpStop', note: '重刹前悬触底限位块介入' },
+    { id: 'lockup', lane: 0, t: 1.68, label: '★ 首次抱死 FL', color: '#1F6FD6', focusSub: 'brakesAndTires', note: '左前轮滑移率超限瞬间抱死' },
+    { id: 'depart', lane: 3, t: 2.42, label: '⚠ 已失控: 后轴甩尾', color: '#D93829', focusSub: 'rearTorsion', note: '右湿斑 μ-Split 诱发 |β|>25° 甩尾' }
+  ];
+
+  /* =========================================================================
+   * 4. UTILITY: TOAST
+   * ========================================================================= */
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  /* =========================================================================
+   * 5. ENGINEERING SKETCH PLATES (Giorgio Piola / Patent Cutaway SVG)
+   * ========================================================================= */
+  function renderSketchPlateSVG(subId) {
+    const commonDefs = `
+      <defs>
+        <pattern id="hatchDark" width="6" height="6" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+          <line x1="0" y1="0" x2="0" y2="6" stroke="#36393F" stroke-width="0.75" opacity="0.42"/>
+        </pattern>
+        <pattern id="hatchGold" width="5" height="5" patternTransform="rotate(-40)" patternUnits="userSpaceOnUse">
+          <line x1="0" y1="0" x2="0" y2="5" stroke="#B87E09" stroke-width="0.85" opacity="0.55"/>
+        </pattern>
+        <pattern id="draftGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+          <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#EAE5D8" stroke-width="0.6"/>
+        </pattern>
+        <marker id="skRed" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#D93829"/>
+        </marker>
+        <marker id="skBlue" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+          <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#1F6FD6"/>
+        </marker>
+      </defs>
+      <rect width="540" height="245" fill="url(#draftGrid)"/>
+      <!-- Corner drafting registration marks -->
+      <path d="M 10,20 L 10,10 L 20,10 M 530,20 L 530,10 L 520,10 M 10,225 L 10,235 L 20,235 M 530,225 L 530,235 L 520,235" fill="none" stroke="#B8B1A0" stroke-width="0.9"/>
+    `;
+
+    if (subId === 'frontTorsion') {
+      return `<svg viewBox="0 0 540 245" preserveAspectRatio="xMidYMid meet">${commonDefs}
+        <!-- Surrounding Monocoque Bulkhead & Steering Housing (Fine Charcoal Pen + Parallel Hatching) -->
+        <g stroke="#26282C" stroke-width="1.05" fill="none">
+          <!-- Bulkhead Cutaway Section -->
+          <polygon points="48,54 118,34 156,52 156,192 118,214 48,188" fill="#EFECE2" stroke="#30333A"/>
+          <polygon points="48,54 118,34 118,214 48,188" fill="url(#hatchDark)" stroke="#30333A"/>
+          <line x1="118" y1="34" x2="452" y2="68" stroke="#6E7075" stroke-width="0.7" stroke-dasharray="5 3"/>
+          <line x1="118" y1="214" x2="452" y2="188" stroke="#6E7075" stroke-width="0.7" stroke-dasharray="5 3"/>
+          <!-- Neighboring Pushrod Tube (Reference, thin charcoal) -->
+          <polygon points="366,188 476,128 486,140 376,200" fill="#F4F1E8" stroke="#2D3036"/>
+          <polygon points="370,193 480,133 486,140 376,200" fill="url(#hatchDark)" stroke="none"/>
+          <!-- Neighboring Inboard Damper Cylinder (Reference) -->
+          <rect x="294" y="42" width="118" height="22" transform="rotate(8 294 42)" fill="#F3F0E6" stroke="#363940"/>
+          <rect x="294" y="53" width="118" height="11" transform="rotate(8 294 42)" fill="url(#hatchDark)" stroke="none"/>
+          <!-- Steering Rack Outline -->
+          <path d="M 156,162 L 240,174 L 240,194 L 156,182 Z" fill="url(#hatchDark)" stroke="#40444D" stroke-width="0.9"/>
+        </g>
+
+        <!-- PRIMARY TARGET MECHANISM: COAXIAL TORSION BAR + SPLINE ANCHOR + ROCKER BELLCRANK (Amber Heavy Stroke) -->
+        <g>
+          <!-- Center Spline Anchor Clamp -->
+          <path d="M 118,100 L 166,96 L 178,108 L 178,154 L 166,164 L 118,160 Z" fill="#F8E7B9" stroke="#B87E09" stroke-width="2.1"/>
+          <path d="M 118,132 L 178,132 L 178,154 L 166,164 L 118,160 Z" fill="url(#hatchGold)"/>
+          <circle cx="144" cy="114" r="4" fill="#FAF8F2" stroke="#B87E09" stroke-width="1.4"/>
+          <circle cx="144" cy="146" r="4" fill="#FAF8F2" stroke="#B87E09" stroke-width="1.4"/>
+
+          <!-- Coaxial Torsion Bar Shaft (Cylindrical Shading with Gold Hatching) -->
+          <path d="M 178,116 L 344,106 L 344,142 L 178,150 Z" fill="#FBF0D0" stroke="#D99B16" stroke-width="2.6"/>
+          <path d="M 178,134 L 344,126 L 344,142 L 178,150 Z" fill="url(#hatchGold)"/>
+          <!-- Vernier Index Collar & Precision Spline Teeth -->
+          <ellipse cx="222" cy="131" rx="8" ry="20" fill="#F6DF9D" stroke="#B87E09" stroke-width="1.8"/>
+          <line x1="218" y1="115" x2="226" y2="115" stroke="#1D1F22" stroke-width="0.9"/>
+          <line x1="217" y1="123" x2="227" y2="123" stroke="#1D1F22" stroke-width="0.9"/>
+          <line x1="217" y1="131" x2="227" y2="131" stroke="#1D1F22" stroke-width="1.2"/>
+          <line x1="218" y1="139" x2="226" y2="139" stroke="#1D1F22" stroke-width="0.9"/>
+          <!-- Helical Shear Strain Line on Bar -->
+          <path d="M 184,124 Q 230,118 264,132 T 338,120" fill="none" stroke="#B87E09" stroke-width="1.5" stroke-dasharray="6 3" class="anim-torque"/>
+
+          <!-- Rocker Bellcrank (Subtle Harmonic Oscillating Pivot) -->
+          <g class="anim-rocker">
+            <path d="M 334,94 L 386,74 L 404,90 L 382,162 L 352,172 L 330,148 Z" fill="#F8E6B3" stroke="#D99B16" stroke-width="2.5"/>
+            <path d="M 352,132 L 392,120 L 382,162 L 352,172 Z" fill="url(#hatchGold)"/>
+            <circle cx="352" cy="124" r="10" fill="#FAF8F2" stroke="#B87E09" stroke-width="2"/>
+            <circle cx="352" cy="124" r="3.5" fill="#B87E09"/>
+            <circle cx="386" cy="86" r="5" fill="#FAF8F2" stroke="#222" stroke-width="1.3"/>
+            <circle cx="370" cy="158" r="5.5" fill="#FAF8F2" stroke="#222" stroke-width="1.3"/>
+          </g>
+        </g>
+
+        <!-- 3D PERSPECTIVE FORCE & TORQUE ARROWS (Crimson Input / Cobalt Counter-Torque) -->
+        <g>
+          <!-- Pushrod Compression Input Force (Crimson) -->
+          <line x1="478" y1="176" x2="402" y2="206" stroke="#D93829" stroke-width="2.6" marker-end="url(#skRed)"/>
+          <path d="M 412,188 L 384,168" stroke="#D93829" stroke-width="2.4" marker-end="url(#skRed)"/>
+          <text x="372" y="220" fill="#D93829" font-family="monospace" font-size="10" font-weight="700">F_push (路肩/制动力输入)</text>
+
+          <!-- Crimson Twist Arc around Torsion Bar -->
+          <path d="M 278,86 C 304,84 316,112 312,146 C 308,166 292,174 276,166" fill="none" stroke="#D93829" stroke-width="2.5" marker-end="url(#skRed)" class="anim-torque"/>
+          <text x="272" y="186" fill="#D93829" font-family="monospace" font-size="10" font-weight="700">M_in 外载扭转</text>
+
+          <!-- Cobalt Counter-Torque Restoration Arc -->
+          <path d="M 248,168 C 224,174 206,154 208,122 C 210,98 228,84 250,90" fill="none" stroke="#1F6FD6" stroke-width="2.5" marker-end="url(#skBlue)" class="anim-torque"/>
+          <text x="158" y="74" fill="#1F6FD6" font-family="monospace" font-size="10" font-weight="700">T_bar = K_t·θ (抗扭反力矩)</text>
+        </g>
+
+        <!-- Clean Patent Dimension Callouts -->
+        <g font-family="monospace" font-size="9.5" fill="#464950">
+          <line x1="144" y1="96" x2="144" y2="30" stroke="#6E7075" stroke-width="0.7"/>
+          <text x="150" y="38">单体壳花键固定座</text>
+          <line x1="222" y1="152" x2="222" y2="216" stroke="#6E7075" stroke-width="0.7"/>
+          <text x="228" y="214">游标度盘 Vernier Collar</text>
+          <text x="408" y="54">内藏液压减振器(参照)</text>
+        </g>
+      </svg>`;
+    }
+
+    if (subId === 'aeroWings') {
+      return `<svg viewBox="0 0 540 245" preserveAspectRatio="xMidYMid meet">${commonDefs}
+        <!-- Reference Chassis Silhouette -->
+        <path d="M 52,162 L 178,136 L 348,118 L 468,128 L 468,168 L 52,168 Z" fill="url(#hatchDark)" stroke="#2F3238" stroke-width="1"/>
+        <!-- Ground Plane -->
+        <line x1="34" y1="196" x2="506" y2="196" stroke="#222" stroke-width="1.2"/>
+        <!-- Target Front Wing Multi-Element Airfoil (Amber Heavy Stroke) -->
+        <path d="M 64,174 Q 108,164 146,178 L 138,186 Q 104,176 64,182 Z" fill="#F8E7B9" stroke="#D99B16" stroke-width="2.3"/>
+        <path d="M 102,158 Q 134,148 164,158 L 158,166 Q 130,158 102,165 Z" fill="#F8E7B9" stroke="#D99B16" stroke-width="2.2"/>
+        <!-- Target Rear Wing + DRS Flap (Amber Heavy Stroke) -->
+        <path d="M 416,80 Q 454,78 492,62 L 494,74 Q 456,92 416,90 Z" fill="#F8E7B9" stroke="#D99B16" stroke-width="2.4"/>
+        <path d="M 434,54 Q 464,48 494,38 L 496,48 Q 466,60 434,62 Z" fill="url(#hatchGold)" stroke="#B87E09" stroke-width="2"/>
+        <!-- Airflow & Downforce Vectors -->
+        <path d="M 38,144 C 130,138 220,104 388,78 C 440,70 472,56 512,42" fill="none" stroke="#1F6FD6" stroke-width="1.6" class="anim-flow"/>
+        <path d="M 38,184 C 132,188 260,188 496,178" fill="none" stroke="#1F6FD6" stroke-width="1.4" class="anim-flow"/>
+        <!-- Crimson Downforce Vectors -->
+        <line x1="124" y1="88" x2="124" y2="152" stroke="#D93829" stroke-width="2.6" marker-end="url(#skRed)"/>
+        <text x="86" y="78" fill="#D93829" font-family="monospace" font-size="10" font-weight="700">F_df_F (45.5%)</text>
+        <line x1="454" y1="100" x2="454" y2="162" stroke="#D93829" stroke-width="2.8" marker-end="url(#skRed)"/>
+        <text x="394" y="114" fill="#D93829" font-family="monospace" font-size="10" font-weight="700">F_df_R</text>
+        <!-- Cobalt CoP Balance Shift -->
+        <line x1="230" y1="100" x2="296" y2="100" stroke="#1F6FD6" stroke-width="2.3" marker-start="url(#skBlue)" marker-end="url(#skBlue)"/>
+        <text x="218" y="92" fill="#1F6FD6" font-family="monospace" font-size="10" font-weight="700">CoP 气动压力中心移动</text>
+        <text x="64" y="218" fill="#464950" font-family="monospace" font-size="9.5">前翼端板与双层襟翼</text>
+        <text x="404" y="218" fill="#464950" font-family="monospace" font-size="9.5">主翼与主动气动襟翼</text>
+      </svg>`;
+    }
+
+    if (subId === 'brakesAndTires') {
+      return `<svg viewBox="0 0 540 245" preserveAspectRatio="xMidYMid meet">${commonDefs}
+        <!-- Tire Cross-Section Cutaway (Charcoal + Hatching) -->
+        <circle cx="240" cy="124" r="88" fill="#EFECE2" stroke="#26282C" stroke-width="1.4"/>
+        <circle cx="240" cy="124" r="64" fill="#FAF8F2" stroke="#26282C" stroke-width="1.1"/>
+        <path d="M 152,124 A 88,88 0 0,0 328,124 L 304,124 A 64,64 0 0,1 176,124 Z" fill="url(#hatchDark)"/>
+        <!-- Target Carbon Brake Rotor & 6-Piston Caliper (Amber Heavy Stroke) -->
+        <circle cx="240" cy="124" r="46" fill="#FBF0D0" stroke="#D99B16" stroke-width="2.5"/>
+        <circle cx="240" cy="124" r="22" fill="#FAF8F2" stroke="#B87E09" stroke-width="1.6"/>
+        <circle cx="240" cy="124" r="34" fill="none" stroke="#B87E09" stroke-width="1.2" stroke-dasharray="4 4"/>
+        <!-- Caliper Block at 3 o'clock -->
+        <path d="M 274,88 L 304,96 L 304,152 L 274,160 L 266,144 L 266,104 Z" fill="#F8E6B3" stroke="#D99B16" stroke-width="2.4"/>
+        <path d="M 274,124 L 304,124 L 304,152 L 274,160 Z" fill="url(#hatchGold)"/>
+        <!-- Contact Patch & Ground -->
+        <line x1="68" y1="212" x2="472" y2="212" stroke="#1D1F22" stroke-width="1.4"/>
+        <rect x="206" y="206" width="68" height="7" fill="#D99B16"/>
+        <!-- Crimson Braking Torque & Longitudinal Tire Force -->
+        <path d="M 200,88 A 56,56 0 0,1 286,92" fill="none" stroke="#D93829" stroke-width="2.5" marker-end="url(#skRed)" class="anim-torque"/>
+        <text x="166" y="30" fill="#D93829" font-family="monospace" font-size="10" font-weight="700">T_brk (卡钳制动力矩)</text>
+        <line x1="256" y1="224" x2="368" y2="224" stroke="#D93829" stroke-width="2.6" marker-end="url(#skRed)"/>
+        <text x="374" y="227" fill="#D93829" font-family="monospace" font-size="10" font-weight="700">Fx 纵向制动力</text>
+        <!-- Cobalt Normal Load & Friction Limit -->
+        <line x1="398" y1="68" x2="398" y2="152" stroke="#1F6FD6" stroke-width="2.4" marker-end="url(#skBlue)"/>
+        <text x="348" y="58" fill="#1F6FD6" font-family="monospace" font-size="10" font-weight="700">Fz 法向载荷 → 摩擦圆半径 μ·Fz</text>
+        <text x="320" y="130" fill="#464950" font-family="monospace" font-size="9.5">六活塞外置卡钳 · BBAL 58.5%</text>
+      </svg>`;
+    }
+
+    // Parametric Patent Technical Plate for all remaining 8 Subsystems
+    const sub = SUBSYSTEMS[subId] || SUBSYSTEMS.frontTorsion;
+    return `<svg viewBox="0 0 540 245" preserveAspectRatio="xMidYMid meet">${commonDefs}
+      <g stroke="#2C2F36" stroke-width="1.05" fill="none">
+        <rect x="78" y="54" width="384" height="136" fill="#F4F1E8" stroke="#CFC8B8"/>
+        <polygon points="96,80 210,64 210,176 96,162" fill="url(#hatchDark)" stroke="#353840"/>
+        <polygon points="330,64 444,80 444,162 330,176" fill="url(#hatchDark)" stroke="#353840"/>
+      </g>
+      <!-- Highlighted Target Assembly -->
+      <rect x="206" y="88" width="128" height="68" fill="#F8E7B9" stroke="#D99B16" stroke-width="2.5"/>
+      <rect x="206" y="122" width="128" height="34" fill="url(#hatchGold)"/>
+      <circle cx="232" cy="122" r="14" fill="#FAF8F2" stroke="#B87E09" stroke-width="2"/>
+      <circle cx="308" cy="122" r="14" fill="#FAF8F2" stroke="#B87E09" stroke-width="2"/>
+      <line x1="246" y1="122" x2="294" y2="122" stroke="#B87E09" stroke-width="3" stroke-dasharray="6 3" class="anim-torque"/>
+      <!-- Force Arrows -->
+      <line x1="128" y1="122" x2="198" y2="122" stroke="#D93829" stroke-width="2.6" marker-end="url(#skRed)"/>
+      <line x1="412" y1="122" x2="342" y2="122" stroke="#1F6FD6" stroke-width="2.6" marker-end="url(#skBlue)"/>
+      <text x="116" y="106" fill="#D93829" font-family="monospace" font-size="10" font-weight="700">外载激励</text>
+      <text x="356" y="106" fill="#1F6FD6" font-family="monospace" font-size="10" font-weight="700">机构反力</text>
+      <text x="270" y="214" text-anchor="middle" fill="#464950" font-family="monospace" font-size="10">${sub.plateCode} · ${sub.tabName} 工程矢量动态占位卡 (支持 .webm 热替换)</text>
+    </svg>`;
+  }
+
+  /* =========================================================================
+   * 6. RENDER BOTTOM-LEFT BENCH (TABS, SKETCH PLATE, SCRUBBERS, FAN CURVE)
+   * ========================================================================= */
+  function renderTabStrip() {
+    const strip = document.getElementById('dynamicTabStrip');
+    const isTuning = state.benchMode === 'tuning';
+    const list = isTuning ? state.openTuningTabs : state.openExcTabs;
+    const active = isTuning ? state.activeTuningTab : state.activeExcTab;
+
+    strip.innerHTML = '';
+    list.forEach(id => {
+      const meta = isTuning ? SUBSYSTEMS[id] : EXCITATION_CHANNELS[id];
+      const tab = document.createElement('div');
+      tab.className = 'dyn-tab' + (id === active ? ' active' : '');
+      tab.innerHTML = `<span class="tab-dot"></span><span>${meta.tabName}</span><span class="tab-close" title="关闭并重置默认值">×</span>`;
+      tab.addEventListener('click', (e) => {
+        if (e.target.classList.contains('tab-close')) {
+          closeDynamicTab(id);
+        } else {
+          if (isTuning) state.activeTuningTab = id;
+          else state.activeExcTab = id;
+          renderBench();
+        }
+      });
+      strip.appendChild(tab);
+    });
+  }
+
+  function closeDynamicTab(id) {
+    if (state.benchMode === 'tuning') {
+      if (state.openTuningTabs.length <= 1) {
+        showToast('已保留最后 1 个调校标签');
+        return;
+      }
+      // Reset subsystem to baseline on close
+      SUBSYSTEMS[id].params.forEach(p => { p.val = p.base; });
+      state.openTuningTabs = state.openTuningTabs.filter(x => x !== id);
+      if (state.activeTuningTab === id) state.activeTuningTab = state.openTuningTabs[0];
+      showToast(`已关闭 [${SUBSYSTEMS[id].tabName}] 并恢复原厂基线值`);
+    } else {
+      if (state.openExcTabs.length <= 1) {
+        showToast('至少保留 1 个激励通道标签');
+        return;
+      }
+      state.openExcTabs = state.openExcTabs.filter(x => x !== id);
+      if (state.activeExcTab === id) state.activeExcTab = state.openExcTabs[0];
+      showToast(`已移除激励轨道 [${EXCITATION_CHANNELS[id].tabName}]`);
+    }
+    renderBench();
+  }
+
+  function renderAddMenu() {
+    const menu = document.getElementById('addTabMenu');
+    const isTuning = state.benchMode === 'tuning';
+    const catalog = isTuning ? Object.values(SUBSYSTEMS) : Object.values(EXCITATION_CHANNELS);
+    const openSet = new Set(isTuning ? state.openTuningTabs : state.openExcTabs);
+
+    menu.innerHTML = '';
+    catalog.forEach(item => {
+      const opened = openSet.has(item.id);
+      const btn = document.createElement('button');
+      btn.className = 'add-menu-item' + (opened ? ' opened' : '');
+      btn.innerHTML = `<span>${opened ? '✓ ' : '+ '}${item.tabName}</span><span class="add-menu-code">${item.plateCode || item.unit}</span>`;
+      btn.addEventListener('click', () => {
+        if (!opened) {
+          if (isTuning) state.openTuningTabs.push(item.id);
+          else state.openExcTabs.push(item.id);
+        }
+        if (isTuning) state.activeTuningTab = item.id;
+        else state.activeExcTab = item.id;
+        menu.classList.remove('open');
+        renderBench();
+      });
+      menu.appendChild(btn);
+    });
+  }
+
+  function attachScrubberDrag(boxEl, param, onUpdate) {
+    boxEl.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startVal = param.val;
+      boxEl.classList.add('dragging');
+      const range = param.max - param.min;
+
+      function onMove(ev) {
+        const dx = ev.clientX - startX;
+        const raw = startVal + (dx / 150) * range;
+        const stepped = Math.round(raw / param.step) * param.step;
+        param.val = Math.max(param.min, Math.min(param.max, +stepped.toFixed(param.dec + 2)));
+        onUpdate();
+      }
+      function onUp() {
+        boxEl.classList.remove('dragging');
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      }
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    boxEl.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const dir = e.deltaY < 0 ? 1 : -1;
+      param.val = Math.max(param.min, Math.min(param.max, +(param.val + dir * param.step).toFixed(param.dec + 2)));
+      onUpdate();
+    }, { passive: false });
+  }
+
+  function renderTuningPane() {
+    const sub = SUBSYSTEMS[state.activeTuningTab];
+    document.getElementById('plateCode').textContent = sub.plateCode;
+    document.getElementById('plateTitle').textContent = sub.plateTitle;
+    document.getElementById('plateCaption').textContent = sub.caption;
+    document.getElementById('plateCanvas').innerHTML = renderSketchPlateSVG(sub.id);
+    document.getElementById('scrubberGroupTitle').textContent = `${sub.tabName} · 左右拖拽微调`;
+
+    const list = document.getElementById('scrubberList');
+    list.innerHTML = '';
+
+    sub.params.forEach(p => {
+      const diff = +(p.val - p.base).toFixed(p.dec);
+      const changed = Math.abs(diff) > 1e-6;
+      const diffStr = changed ? `${diff > 0 ? '+' : ''}${diff.toFixed(p.dec)} ${p.unit === '—' ? '' : p.unit}` : '基线 ±0';
+      const pct = Math.max(0, Math.min(100, ((p.val - p.min) / (p.max - p.min)) * 100));
+
+      const row = document.createElement('div');
+      row.className = 'scrubber-row';
+      row.innerHTML = `
+        <div class="scrubber-meta">
+          <span class="scrubber-name">${p.name}</span>
+          <span class="scrubber-delta ${changed ? 'changed' : ''}">${diffStr}</span>
+        </div>
+        <div class="scrubber-box" title="按住左右拖拽或滚轮微调">
+          <span class="scrubber-arrows">◂ ▸</span>
+          <span class="scrubber-val">${p.val.toFixed(p.dec)}<span class="scrubber-unit">${p.unit === '—' ? '' : p.unit}</span></span>
+          <div class="scrubber-bar" style="width:${pct.toFixed(1)}%"></div>
+        </div>
+      `;
+      const box = row.querySelector('.scrubber-box');
+      attachScrubberDrag(box, p, () => renderTuningPane());
+      list.appendChild(row);
+    });
+  }
+
+  /* ===================== FAN-CURVE EDITOR (5 WAVEFORMS + DRAG KEYPOINTS) ===================== */
+  function evalSegment(p0, p1, u, wf) {
+    if (wf === 'linear') return p0.y + (p1.y - p0.y) * u;
+    if (wf === 'smooth') {
+      const s = u * u * (3 - 2 * u);
+      return p0.y + (p1.y - p0.y) * s;
+    }
+    if (wf === 'bump') {
+      const base = p0.y + (p1.y - p0.y) * u;
+      const amp = Math.max(Math.abs(p1.y - p0.y), 12) * 0.48;
+      return base + amp * Math.sin(Math.PI * u) * Math.sin(Math.PI * u);
+    }
+    if (wf === 'sawtooth') {
+      const base = p0.y + (p1.y - p0.y) * u;
+      const env = Math.sin(Math.PI * u);
+      const tri = 2 * Math.abs(2 * ((u * 4) % 1) - 1) - 1;
+      return base + env * 8 * tri;
+    }
+    // chirp
+    const base = p0.y + (p1.y - p0.y) * u;
+    const env = Math.sin(Math.PI * u);
+    return base + env * 9 * Math.sin(2 * Math.PI * (1.5 * u + 4.5 * u * u));
+  }
+
+  function renderExcitationPane() {
+    const ch = EXCITATION_CHANNELS[state.activeExcTab];
+    const svg = document.getElementById('fanCurveSvg');
+    const wrapRect = svg.parentElement.getBoundingClientRect();
+    const W = Math.max(360, Math.round(wrapRect.width) || 540);
+    const H = Math.max(150, Math.round(wrapRect.height) || 228);
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const padL = 42, padR = 14, padT = 24, padB = 24;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const xToPx = x => padL + (x / ch.xMax) * plotW;
+    const yToPx = y => padT + (1 - (y - ch.yMin) / (ch.yMax - ch.yMin)) * plotH;
+    const pxToX = px => Math.max(0, Math.min(ch.xMax, ((px - padL) / plotW) * ch.xMax));
+    const pxToY = py => Math.max(ch.yMin, Math.min(ch.yMax, ch.yMin + (1 - (py - padT) / plotH) * (ch.yMax - ch.yMin)));
+
+    // Sync active waveform toolbar button
+    const segIdx = Math.min(ch.selectedSeg, ch.points.length - 2);
+    const segWf = ch.points[segIdx].wf;
+    document.querySelectorAll('#segWaveformBar .seg-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.wf === segWf);
+    });
+
+    // Build grid SVG
+    let html = '';
+    // Vertical grid (distance x & mapped time t)
+    for (let i = 0; i <= 6; i++) {
+      const xVal = (ch.xMax / 6) * i;
+      const px = xToPx(xVal);
+      const tVal = (xVal / 40.6).toFixed(2);
+      html += `<line x1="${px}" y1="${padT}" x2="${px}" y2="${padT + plotH}" stroke="#1E2127" stroke-width="1"/>`;
+      html += `<text x="${px}" y="${H - 8}" text-anchor="middle" fill="#6C717B" font-family="monospace" font-size="9.5">${xVal.toFixed(0)}m</text>`;
+      html += `<text x="${px}" y="14" text-anchor="middle" fill="#9EA3AC" font-family="monospace" font-size="9">${tVal}s</text>`;
+    }
+    // Horizontal grid
+    for (let j = 0; j <= 4; j++) {
+      const yVal = ch.yMin + ((ch.yMax - ch.yMin) / 4) * j;
+      const py = yToPx(yVal);
+      html += `<line x1="${padL}" y1="${py}" x2="${W - padR}" y2="${py}" stroke="#1E2127" stroke-width="1"/>`;
+      html += `<text x="${padL - 6}" y="${py + 3}" text-anchor="end" fill="#6C717B" font-family="monospace" font-size="9.5">${yVal.toFixed(ch.yMax <= 2 ? 1 : 0)}</text>`;
+    }
+    html += `<rect x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="none" stroke="#2D313A" stroke-width="1"/>`;
+
+    // Highlight selected segment region
+    const sp0 = ch.points[segIdx], sp1 = ch.points[segIdx + 1];
+    html += `<rect x="${xToPx(sp0.x)}" y="${padT}" width="${Math.max(1, xToPx(sp1.x) - xToPx(sp0.x))}" height="${plotH}" fill="rgba(217,155,22,0.08)"/>`;
+
+    // Draw piecewise segments
+    let rearPath = '';
+    for (let s = 0; s < ch.points.length - 1; s++) {
+      const p0 = ch.points[s], p1 = ch.points[s + 1];
+      let d = '';
+      const steps = 36;
+      for (let k = 0; k <= steps; k++) {
+        const u = k / steps;
+        const xv = p0.x + (p1.x - p0.x) * u;
+        const yv = Math.max(ch.yMin, Math.min(ch.yMax, evalSegment(p0, p1, u, p0.wf)));
+        const px = xToPx(xv), py = yToPx(yv);
+        d += (k === 0 ? `M ${px.toFixed(1)},${py.toFixed(1)}` : ` L ${px.toFixed(1)},${py.toFixed(1)}`);
+        // Rear axle spatial delay preview (x + 3.4m wheelbase) for road channel
+        if (ch.id === 'road_curb' && xv + 3.4 <= ch.xMax) {
+          const rx = xToPx(xv + 3.4);
+          rearPath += (s === 0 && k === 0 ? `M ${rx.toFixed(1)},${py.toFixed(1)}` : ` L ${rx.toFixed(1)},${py.toFixed(1)}`);
+        }
+      }
+      const isSel = s === segIdx;
+      html += `<path data-seg="${s}" d="${d}" fill="none" stroke="${isSel ? '#D99B16' : '#E6E7EA'}" stroke-width="${isSel ? 2.4 : 1.7}" style="cursor:pointer"/>`;
+    }
+    if (rearPath) {
+      html += `<path d="${rearPath}" fill="none" stroke="#6C717B" stroke-width="1.1" stroke-dasharray="4 3"/>`;
+      html += `<text x="${W - 18}" y="${padT + 13}" text-anchor="end" fill="#6C717B" font-family="monospace" font-size="9">虚线: 后轮 x-L 滞后触发</text>`;
+    }
+
+    // Draw Keypoint Handles
+    ch.points.forEach((pt, idx) => {
+      const px = xToPx(pt.x), py = yToPx(pt.y);
+      const isSel = idx === ch.selectedPt;
+      html += `
+        <g class="kp-handle" data-kp="${idx}">
+          <rect x="${px - 4.5}" y="${py - 4.5}" width="9" height="9" fill="${isSel ? '#D99B16' : '#17191C'}" stroke="${isSel ? '#FAF8F2' : '#D99B16'}" stroke-width="1.5"/>
+          <text x="${px}" y="${py - 8}" text-anchor="middle" fill="${isSel ? '#D99B16' : '#9EA3AC'}" font-family="monospace" font-size="9">P${idx}</text>
+        </g>
+      `;
+    });
+
+    svg.innerHTML = html;
+
+    // Bind segment click selection
+    svg.querySelectorAll('path[data-seg]').forEach(pathEl => {
+      pathEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        ch.selectedSeg = Number(pathEl.dataset.seg);
+        renderExcitationPane();
+      });
+    });
+
+    // Bind keypoint drag & double-click delete
+    svg.querySelectorAll('.kp-handle').forEach(g => {
+      const idx = Number(g.dataset.kp);
+      g.addEventListener('mousedown', (e) => {
+        e.stopPropagation();
+        ch.selectedPt = idx;
+        if (idx < ch.points.length - 1) ch.selectedSeg = idx;
+        renderExcitationPane();
+
+        const rect = svg.getBoundingClientRect();
+        function onMove(ev) {
+          const sx = ((ev.clientX - rect.left) / rect.width) * W;
+          const sy = ((ev.clientY - rect.top) / rect.height) * H;
+          const pt = ch.points[idx];
+          if (idx > 0 && idx < ch.points.length - 1) {
+            const minX = ch.points[idx - 1].x + 2;
+            const maxX = ch.points[idx + 1].x - 2;
+            pt.x = Math.max(minX, Math.min(maxX, Math.round(pxToX(sx))));
+          }
+          pt.y = +pxToY(sy).toFixed(ch.yMax <= 2 ? 2 : 1);
+          renderExcitationPane();
+        }
+        function onUp() {
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+        }
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+
+      g.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        if (idx > 0 && idx < ch.points.length - 1 && ch.points.length > 3) {
+          ch.points.splice(idx, 1);
+          ch.selectedPt = Math.min(idx, ch.points.length - 1);
+          ch.selectedSeg = Math.min(ch.selectedSeg, ch.points.length - 2);
+          renderExcitationPane();
+          showToast('已删除中间关键点');
+        }
+      });
+    });
+
+    // Click empty plot area to insert keypoint
+    svg.onclick = (e) => {
+      if (e.target !== svg) return;
+      const rect = svg.getBoundingClientRect();
+      const sx = ((e.clientX - rect.left) / rect.width) * W;
+      const sy = ((e.clientY - rect.top) / rect.height) * H;
+      if (sx < padL || sx > W - padR || sy < padT || sy > padT + plotH) return;
+      const nx = Math.round(pxToX(sx));
+      const ny = +pxToY(sy).toFixed(ch.yMax <= 2 ? 2 : 1);
+      let insertAt = ch.points.findIndex(p => p.x > nx);
+      if (insertAt <= 0) return;
+      ch.points.splice(insertAt, 0, { x: nx, y: ny, wf: 'smooth' });
+      ch.selectedPt = insertAt;
+      ch.selectedSeg = insertAt - 1;
+      renderExcitationPane();
+    };
+
+    // Render Right 30% Keypoint & Segment Scrubbers
+    const list = document.getElementById('excScrubberList');
+    const pt = ch.points[ch.selectedPt] || ch.points[1];
+    const wfNames = { smooth: 'S平滑斜坡', linear: '直线保持', bump: '单次凸包脉冲', sawtooth: '周期锯齿波群', chirp: '扫频 Chirp' };
+    list.innerHTML = `
+      <div class="kv-cell" style="border:1px solid var(--border);margin-bottom:2px;">
+        <div class="kv-k">作用通道 / 派发</div>
+        <div class="kv-v" style="font-size:11px;color:var(--amber)">${ch.axleMode}</div>
+      </div>
+      <div class="kv-grid">
+        <div class="kv-cell"><div class="kv-k">选中点 P${ch.selectedPt} 里程 x</div><div class="kv-v">${pt.x.toFixed(1)} m</div></div>
+        <div class="kv-cell"><div class="kv-k">幅值 (${ch.unit})</div><div class="kv-v">${pt.y}</div></div>
+        <div class="kv-cell"><div class="kv-k">区间 [P${segIdx}→P${segIdx + 1}]</div><div class="kv-v" style="font-size:10.5px;">${wfNames[segWf]}</div></div>
+        <div class="kv-cell"><div class="kv-k">反解时间 t</div><div class="kv-v">${(pt.x / 40.6).toFixed(2)} s</div></div>
+      </div>
+      <div class="kv-cell" style="border:1px solid var(--border);margin-top:2px;">
+        <div class="kv-k">后轮空间滞后 Δt_wb (L=3.40m)</div>
+        <div class="kv-v">0.056 s · 解析导数 dz/dt 连续</div>
+      </div>
+    `;
+  }
+
+  function renderBench() {
+    const isTuning = state.benchMode === 'tuning';
+    document.getElementById('modeTuningBtn').classList.toggle('active', isTuning);
+    document.getElementById('modeExcitationBtn').classList.toggle('active', !isTuning);
+    document.getElementById('tuningBody').classList.toggle('hidden', !isTuning);
+    document.getElementById('excitationWrap').classList.toggle('hidden', isTuning);
+
+    renderTabStrip();
+    renderAddMenu();
+    if (isTuning) renderTuningPane();
+    else renderExcitationPane();
+  }
+
+  /* =========================================================================
+   * 7. RENDER 4-LANE SYNCHRONIZED OSCILLOSCOPE + CALLOUT FLAGS + STATE SPACE
+   * ========================================================================= */
+  const LANE_SPECS = [
+    {
+      yMin: 0, yMax: 240,
+      channels: [
+        { key: 'vCar', label: 'v_car', color: '#E6E7EA', unit: '' },
+        { key: 'wFL', label: 'ω_FL', color: '#1F6FD6', unit: '' },
+        { key: 'wRR', label: 'ω_RR', color: '#D93829', unit: '' }
+      ],
+      bands: []
+    },
+    {
+      yMin: 0, yMax: 78,
+      channels: [
+        { key: 'rhF', label: 'RH_F', color: '#E6E7EA', unit: '' },
+        { key: 'rhR', label: 'RH_R', color: '#9EA3AC', unit: '' },
+        { key: 'remGapF', label: '余量F', color: '#D99B16', unit: '' }
+      ],
+      bands: [
+        { t0: 0.52, t1: 0.60, type: 'lifted', label: '卸载' },
+        { t0: 1.16, t1: 1.36, type: 'bottom', label: '触底' }
+      ]
+    },
+    {
+      yMin: 0, yMax: 7.5,
+      channels: [
+        { key: 'fzFL', label: 'Fz_FL', color: '#E6E7EA', unit: '' },
+        { key: 'fzFR', label: 'Fz_FR', color: '#D99B16', unit: '' },
+        { key: 'fzRR', label: 'Fz_RR', color: '#1F6FD6', unit: '' }
+      ],
+      bands: []
+    },
+    {
+      yMin: -32, yMax: 32,
+      channels: [
+        { key: 'beta', label: '侧偏β°', color: '#D93829', unit: '°' },
+        { key: 'torFL', label: 'T_扭杆/25', color: '#D99B16', scale: 1 / 25, unit: '' }
+      ],
+      bands: [
+        { t0: 2.38, t1: 3.00, type: 'depart', label: '失控区' }
+      ]
+    }
+  ];
+
+  function buildPolyline(arr, yMin, yMax, W, H, scale) {
+    const sc = scale || 1;
+    let d = '';
+    for (let i = 0; i < N_SAMPLES; i += 2) {
+      const x = (i / (N_SAMPLES - 1)) * W;
+      const v = arr[i] * sc;
+      const y = H - ((v - yMin) / (yMax - yMin)) * (H - 12) - 6;
+      d += (i === 0 ? `M ${x.toFixed(1)},${y.toFixed(1)}` : ` L ${x.toFixed(1)},${y.toFixed(1)}`);
+    }
+    return d;
+  }
+
+  function renderOscilloscope() {
+    const idx = Math.max(0, Math.min(N_SAMPLES - 1, Math.round(state.cursorT / DT)));
+
+    LANE_SPECS.forEach((spec, laneIdx) => {
+      const svg = document.getElementById(`laneSvg${laneIdx}`);
+      const plotRect = svg.parentElement.getBoundingClientRect();
+      const W = Math.max(360, Math.round(plotRect.width) || 600);
+      const H = Math.max(76, Math.round(plotRect.height) || 120);
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      const cx = (state.cursorT / state.tMax) * W;
+      const yMin = state.deltaMode ? -(spec.yMax - spec.yMin) * 0.28 : spec.yMin;
+      const yMax = state.deltaMode ? (spec.yMax - spec.yMin) * 0.28 : spec.yMax;
+
+      let html = `<defs>
+        <pattern id="patBottom${laneIdx}" width="6" height="6" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+          <line x1="0" y1="0" x2="0" y2="6" stroke="#D93829" stroke-width="1.2" opacity="0.35"/>
+        </pattern>
+      </defs>`;
+
+      // Background grid
+      for (let t = 0.5; t < 3.0; t += 0.5) {
+        const gx = (t / state.tMax) * W;
+        html += `<line x1="${gx}" y1="0" x2="${gx}" y2="${H}" stroke="#191C21" stroke-width="1"/>`;
+      }
+      for (let g = 1; g <= 3; g++) {
+        const gy = (H / 4) * g;
+        html += `<line x1="0" y1="${gy}" x2="${W}" y2="${gy}" stroke="#191C21" stroke-width="1"/>`;
+      }
+
+      // Shaded state bands (bottoming / lifted / departure)
+      spec.bands.forEach(b => {
+        const bx = (b.t0 / state.tMax) * W;
+        const bw = ((b.t1 - b.t0) / state.tMax) * W;
+        if (b.type === 'bottom') {
+          html += `<rect x="${bx}" y="0" width="${bw}" height="${H}" fill="url(#patBottom${laneIdx})" stroke="#D93829" stroke-opacity="0.35" stroke-width="0.8"/>`;
+          html += `<text x="${bx + 3}" y="${H - 5}" fill="#E27B72" font-family="monospace" font-size="8.5">${b.label}</text>`;
+        } else if (b.type === 'lifted') {
+          html += `<rect x="${bx}" y="0" width="${bw}" height="${H}" fill="rgba(158,163,172,0.12)" stroke="#6C717B" stroke-dasharray="3 2" stroke-width="0.8"/>`;
+        } else if (b.type === 'depart') {
+          html += `<rect x="${bx}" y="0" width="${bw}" height="${H}" fill="rgba(217,56,41,0.10)"/>`;
+        }
+      });
+
+      // Caliper Window Band
+      if (state.caliperOn) {
+        const x1 = (state.caliperT1 / state.tMax) * W;
+        const x2 = (state.caliperT2 / state.tMax) * W;
+        html += `<rect x="${Math.min(x1, x2)}" y="0" width="${Math.abs(x2 - x1)}" height="${H}" fill="rgba(217,155,22,0.06)"/>`;
+        html += `<line x1="${x1}" y1="0" x2="${x1}" y2="${H}" stroke="#D99B16" stroke-width="1" stroke-dasharray="3 3" opacity="0.7"/>`;
+      }
+
+      // Zero line in Delta mode
+      if (state.deltaMode) {
+        html += `<line x1="0" y1="${H / 2}" x2="${W}" y2="${H / 2}" stroke="#3C4049" stroke-width="1"/>`;
+        const primaryCh = spec.channels[0];
+        const deltaArr = TIME.map((_, i) => (TELEMETRY.B[primaryCh.key][i] - TELEMETRY.A[primaryCh.key][i]) * (primaryCh.scale || 1));
+        html += `<path d="${buildPolyline(deltaArr, yMin, yMax, W, H, 1)}" fill="none" stroke="#D99B16" stroke-width="1.8"/>`;
+      } else {
+        // Draw Primary Preset A multi-channels + Comparison Presets B/C/D (primary channel of each lane)
+        if (state.checkedPresets.A) {
+          spec.channels.forEach(ch => {
+            html += `<path d="${buildPolyline(TELEMETRY.A[ch.key], yMin, yMax, W, H, ch.scale)}" fill="none" stroke="${ch.color}" stroke-width="1.55"/>`;
+          });
+        }
+        ['B', 'C', 'D'].forEach(pid => {
+          if (!state.checkedPresets[pid]) return;
+          const mainCh = spec.channels[0];
+          const st = PRESET_STYLE[pid];
+          html += `<path d="${buildPolyline(TELEMETRY[pid][mainCh.key], yMin, yMax, W, H, mainCh.scale)}" fill="none" stroke="${st.color}" stroke-width="1.35" stroke-dasharray="${st.dash}" opacity="0.9"/>`;
+        });
+      }
+
+      // Clickable SVG Callout Flags anchored to this lane
+      CALLOUT_FLAGS.filter(f => f.lane === laneIdx).forEach(f => {
+        const fx = (f.t / state.tMax) * W;
+        const alignRight = fx > W - 150;
+        const boxW = Math.min(138, f.label.length * 8.2 + 14);
+        const bx = alignRight ? fx - boxW - 8 : fx + 8;
+        const isAt = Math.abs(state.cursorT - f.t) < 0.03;
+        html += `
+          <g class="osc-flag-group" data-flag="${f.id}">
+            <line x1="${fx}" y1="16" x2="${fx}" y2="${H}" stroke="${f.color}" stroke-width="1" stroke-dasharray="2 2" opacity="0.7"/>
+            <circle cx="${fx}" cy="${H * 0.42}" r="3.2" fill="${f.color}" stroke="#0D0E10" stroke-width="1"/>
+            <line x1="${fx}" y1="17" x2="${alignRight ? bx + boxW : bx}" y2="17" stroke="${f.color}" stroke-width="1"/>
+            <rect class="flag-box" x="${bx}" y="7" width="${boxW}" height="18" rx="1" fill="${isAt ? f.color : '#17191C'}" stroke="${f.color}" stroke-width="1"/>
+            <text x="${bx + 6}" y="19" fill="${isAt ? '#111214' : '#E6E7EA'}" font-family="monospace" font-size="9.5" font-weight="${isAt ? '700' : '500'}">${f.label}</text>
+          </g>
+        `;
+      });
+
+      // Continuous Synchronized Vertical Cursor
+      html += `<line x1="${cx}" y1="0" x2="${cx}" y2="${H}" stroke="#E6E7EA" stroke-width="1.15"/>`;
+      if (laneIdx === 0) {
+        const pillX = Math.min(W - 46, Math.max(2, cx - 22));
+        html += `<rect x="${pillX}" y="1" width="44" height="14" fill="#E6E7EA"/><text x="${pillX + 22}" y="11" text-anchor="middle" fill="#111214" font-family="monospace" font-size="9.5" font-weight="700">${state.cursorT.toFixed(2)}s</text>`;
+      }
+
+      svg.innerHTML = html;
+
+      // Bind flag clicks -> jump cursor & trigger 3D X-ray inspection
+      svg.querySelectorAll('.osc-flag-group').forEach(g => {
+        g.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const f = CALLOUT_FLAGS.find(x => x.id === g.dataset.flag);
+          if (f) jumpToKeypointFlag(f);
+        });
+      });
+
+      // Update Lane Live Tabular Readouts
+      const readEl = document.getElementById(`laneRead${laneIdx}`);
+      if (state.deltaMode) {
+        const ch = spec.channels[0];
+        const dv = TELEMETRY.B[ch.key][idx] - TELEMETRY.A[ch.key][idx];
+        readEl.innerHTML = `<span class="ch-val" style="color:var(--amber)">Δ(B-A) ${ch.label}: ${dv >= 0 ? '+' : ''}${dv.toFixed(2)}</span>`;
+      } else {
+        readEl.innerHTML = spec.channels.map(ch => {
+          const v = TELEMETRY.A[ch.key][idx];
+          return `<span class="ch-val"><span class="ch-dot" style="background:${ch.color}"></span><span style="color:var(--text-muted)">${ch.label}</span> <span>${v.toFixed(laneIdx === 2 ? 2 : 1)}${ch.unit}</span></span>`;
+        }).join('');
+      }
+    });
+
+    // Update 3D Rig Stamp & dynamic highlights
+    updateRigLiveState(idx);
+    renderStateSpace(idx);
+  }
+
+  function jumpToKeypointFlag(flag) {
+    state.isPlaying = false;
+    updateTransportUI();
+    state.cursorT = flag.t;
+    state.layers.elastic = true;
+    state.layers.linkage = true;
+    applyRigLayers();
+    renderOscilloscope();
+    // Highlight related subsystem in 3D rig
+    document.querySelectorAll('.obb-part').forEach(el => {
+      el.classList.toggle('focused', el.dataset.sub === flag.focusSub);
+    });
+    showToast(`定格 t=${flag.t.toFixed(2)}s · ${flag.note}（已联动 3D 双层受力透视）`);
+  }
+
+  function updateRigLiveState(idx) {
+    const t = TIME[idx];
+    const v = TELEMETRY.A.vCar[idx];
+    const b = TELEMETRY.A.beta[idx];
+    const fzFL = TELEMETRY.A.fzFL[idx];
+    const fzFR = TELEMETRY.A.fzFR[idx];
+    const fzRR = TELEMETRY.A.fzRR[idx];
+
+    document.getElementById('rigStampT').textContent = `${t.toFixed(2)} s`;
+    document.getElementById('rigStampV').textContent = `${v.toFixed(1)} km/h`;
+    const betaEl = document.getElementById('rigStampBeta');
+    betaEl.textContent = `${b.toFixed(1)}°`;
+    betaEl.className = Math.abs(b) > 15 ? 'warn-val' : '';
+
+    // Update 3D Fz vector lengths & readouts
+    const txtFL = document.getElementById('txtFzFL');
+    const txtFR = document.getElementById('txtFzFR');
+    const txtRR = document.getElementById('txtFzRR');
+    if (txtFL) txtFL.textContent = `Fz_FL ${fzFL.toFixed(2)}kN`;
+    if (txtFR) txtFR.textContent = `Fz_FR ${fzFR.toFixed(2)}kN`;
+    if (txtRR) txtRR.textContent = `Fz_RR ${fzRR.toFixed(2)}kN`;
+
+    const vecFL = document.getElementById('vecFzFL');
+    const vecFR = document.getElementById('vecFzFR');
+    if (vecFL) vecFL.setAttribute('y2', (242 - Math.min(92, fzFL * 14)).toFixed(1));
+    if (vecFR) vecFR.setAttribute('y2', (308 - Math.min(96, fzFR * 14)).toFixed(1));
+
+    // Brake disc glow intensity during braking
+    const brakeGlow = smoothstep(0.76, 1.3, t) * (1 - 0.3 * smoothstep(2.5, 3.0, t));
+    const rFL = document.getElementById('rotorFL');
+    const rFR = document.getElementById('rotorFR');
+    if (rFL) rFL.setAttribute('opacity', (0.15 + 0.75 * brakeGlow).toFixed(2));
+    if (rFR) rFR.setAttribute('opacity', (0.15 + 0.78 * brakeGlow).toFixed(2));
+
+    // Curb lift visual on FL drum around t=0.46s
+    const lift = 8 * gauss(t, 0.46, 0.05);
+    const drumFL = document.getElementById('drumFL');
+    if (drumFL) drumFL.setAttribute('transform', `translate(216,${(220 - lift).toFixed(1)})`);
+  }
+
+  /* ===================== BOTTOM STATE SPACE: 2x2 FRICTION CIRCLES <-> G-G ENVELOPE ===================== */
+  function renderStateSpace(idx) {
+    const svg = document.getElementById('stateSpaceSvg');
+    const A = TELEMETRY.A;
+
+    if (state.stateSpaceView === 'friction') {
+      const wheels = [
+        { name: 'FL', fz: A.fzFL[idx], util: Math.min(1.06, 0.42 + 0.56 * smoothstep(0.8, 1.7, TIME[idx])), fx: -0.78, fy: 0.36, x: 76 },
+        { name: 'FR', fz: A.fzFR[idx], util: Math.min(0.95, 0.38 + 0.50 * smoothstep(0.8, 1.9, TIME[idx])), fx: -0.72, fy: 0.44, x: 218 },
+        { name: 'RL', fz: A.fzRL[idx], util: Math.min(0.94, 0.32 + 0.58 * smoothstep(1.2, 2.4, TIME[idx])), fx: -0.45, fy: 0.68, x: 360 },
+        { name: 'RR', fz: A.fzRR[idx], util: Math.min(1.08, 0.30 + 0.76 * smoothstep(1.8, 2.42, TIME[idx])), fx: -0.35, fy: 0.94, x: 502 }
+      ];
+
+      document.getElementById('ssSummary').innerHTML = wheels.map(w => {
+        const pct = Math.round(w.util * 100);
+        const col = pct >= 100 ? '#D93829' : pct >= 90 ? '#D99B16' : '#E6E7EA';
+        return `<span>${w.name} <b style="color:${col}">${pct}%${pct >= 100 ? ' 饱和' : ''}</b></span>`;
+      }).join('');
+
+      let html = '';
+      wheels.forEach(w => {
+        const cy = 64;
+        const r = Math.max(18, Math.min(44, 14 + w.fz * 4.8));
+        const sat = w.util >= 0.99;
+        const vx = w.fy * r * w.util * 0.92;
+        const vy = -w.fx * r * w.util * 0.92;
+        html += `
+          <g transform="translate(${w.x},${cy})">
+            <circle cx="0" cy="0" r="46" fill="none" stroke="#1F2229" stroke-width="1"/>
+            <line x1="-46" y1="0" x2="46" y2="0" stroke="#22252C" stroke-width="0.9"/>
+            <line x1="0" y1="-46" x2="0" y2="46" stroke="#22252C" stroke-width="0.9"/>
+            <!-- Breathing friction limit ring proportional to Fz -->
+            <circle cx="0" cy="0" r="${r.toFixed(1)}" fill="${sat ? 'rgba(217,56,41,0.12)' : 'rgba(230,231,234,0.04)'}" stroke="${sat ? '#D93829' : '#6C717B'}" stroke-width="${sat ? 1.6 : 1.1}" stroke-dasharray="${sat ? '' : '3 2'}"/>
+            <!-- Resultant Force Vector -->
+            <line x1="0" y1="0" x2="${vx.toFixed(1)}" y2="${vy.toFixed(1)}" stroke="${sat ? '#D93829' : '#D99B16'}" stroke-width="1.9"/>
+            <circle cx="${vx.toFixed(1)}" cy="${vy.toFixed(1)}" r="3.2" fill="${sat ? '#D93829' : '#E6E7EA'}"/>
+            <text x="-44" y="-44" fill="#9EA3AC" font-family="monospace" font-size="10" font-weight="600">${w.name}</text>
+            <text x="44" y="-44" text-anchor="end" fill="#6C717B" font-family="monospace" font-size="9">${w.fz.toFixed(1)}kN</text>
+          </g>
+        `;
+      });
+      svg.innerHTML = html;
+    } else {
+      // Whole-Vehicle G-G Grip Envelope Comparison Diagram
+      const cx = 290, cy = 62, scale = 11.2; // 1g = 11.2px
+      document.getElementById('ssSummary').innerHTML = `
+        <span>a_x <b style="color:#E6E7EA">${A.axG[idx].toFixed(2)} g</b></span>
+        <span>a_y <b style="color:#D99B16">${A.ayG[idx].toFixed(2)} g</b></span>
+        <span>合成 <b style="color:#E6E7EA">${Math.hypot(A.axG[idx], A.ayG[idx]).toFixed(2)} g</b></span>
+      `;
+      let html = `
+        <line x1="120" y1="${cy}" x2="460" y2="${cy}" stroke="#252830" stroke-width="1"/>
+        <line x1="${cx}" y1="6" x2="${cx}" y2="118" stroke="#252830" stroke-width="1"/>
+        <circle cx="${cx}" cy="${cy}" r="${2 * scale}" fill="none" stroke="#1E2128" stroke-width="1"/>
+        <circle cx="${cx}" cy="${cy}" r="${4 * scale}" fill="none" stroke="#282C35" stroke-width="1" stroke-dasharray="3 3"/>
+        <text x="${cx + 4 * scale + 5}" y="${cy - 3}" fill="#6C717B" font-family="monospace" font-size="9">+4g ay</text>
+        <text x="${cx + 4}" y="14" fill="#6C717B" font-family="monospace" font-size="9">+ax 加速</text>
+        <text x="${cx + 4}" y="116" fill="#6C717B" font-family="monospace" font-size="9">-ax 制动 (-4.5g)</text>
+      `;
+
+      // Plot trajectories & convex-hull grip envelopes for checked presets
+      ['D', 'C', 'B', 'A'].forEach(pid => {
+        if (!state.checkedPresets[pid]) return;
+        const T = TELEMETRY[pid];
+        const st = PRESET_STYLE[pid];
+        const envMul = pid === 'C' ? 1.12 : pid === 'A' ? 1.0 : pid === 'B' ? 0.93 : 0.86;
+        // Reference grip envelope diamond-ellipse per preset
+        const rx = 3.4 * scale * 1.45 * envMul;
+        const ryTop = 1.4 * scale * envMul;
+        const ryBot = 4.5 * scale * envMul;
+        const hull = `M ${cx},${(cy - ryTop).toFixed(1)} C ${(cx + rx * 0.85).toFixed(1)},${(cy - ryTop * 0.8).toFixed(1)} ${(cx + rx).toFixed(1)},${(cy + ryBot * 0.2).toFixed(1)} ${cx},${(cy + ryBot).toFixed(1)} C ${(cx - rx).toFixed(1)},${(cy + ryBot * 0.2).toFixed(1)} ${(cx - rx * 0.85).toFixed(1)},${(cy - ryTop * 0.8).toFixed(1)} ${cx},${(cy - ryTop).toFixed(1)} Z`;
+        html += `<path d="${hull}" fill="${pid === 'A' ? 'rgba(230,231,234,0.04)' : 'none'}" stroke="${st.color}" stroke-width="1" stroke-dasharray="${st.dash || '2 2'}" opacity="0.45"/>`;
+        let d = '';
+        for (let i = 0; i < N_SAMPLES; i += 3) {
+          const px = cx + T.ayG[i] * scale * 1.45;
+          const py = cy - T.axG[i] * scale;
+          d += (i === 0 ? `M ${px.toFixed(1)},${py.toFixed(1)}` : ` L ${px.toFixed(1)},${py.toFixed(1)}`);
+        }
+        html += `<path d="${d}" fill="none" stroke="${st.color}" stroke-width="${pid === 'A' ? 1.7 : 1.3}" stroke-dasharray="${st.dash}" opacity="0.92"/>`;
+      });
+
+      // Current cursor G-G dot
+      const gx = cx + A.ayG[idx] * scale * 1.45;
+      const gy = cy - A.axG[idx] * scale;
+      html += `<circle cx="${gx.toFixed(1)}" cy="${gy.toFixed(1)}" r="4" fill="#D93829" stroke="#FAF8F2" stroke-width="1.2"/>`;
+      svg.innerHTML = html;
+    }
+  }
+
+  /* =========================================================================
+   * 8. RENDER CARPET HEATMAP WORKSPACE (Secondary Workspace Preview)
+   * ========================================================================= */
+  function renderHeatmapRoom() {
+    const svg = document.getElementById('heatmapSvg');
+    const cols = 9, rows = 9;
+    const padL = 70, padT = 34, cellW = 74, cellH = 46;
+    let html = '';
+
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        // Synthetic min ride height (mm): stiffer front spring increases min RH
+        const val = 1.2 + c * 0.72 + (rows - 1 - r) * 0.28 + Math.sin(c * 0.6 + r * 0.4) * 0.35;
+        const t = Math.max(0, Math.min(1, (val - 1.5) / 7.5));
+        // Muted engineering thermal ramp (crimson -> amber -> muted emerald)
+        const bg = t < 0.35 ? `rgba(217,56,41,${0.25 + (0.35 - t) * 1.2})` :
+                   t < 0.70 ? `rgba(217,155,22,${0.18 + (t - 0.35) * 0.85})` :
+                              `rgba(43,158,98,${0.20 + (t - 0.70) * 1.1})`;
+        const x = padL + c * cellW;
+        const y = padT + r * cellH;
+        const isCurrent = (c === 5 && r === 4);
+        html += `<rect x="${x}" y="${y}" width="${cellW - 2}" height="${cellH - 2}" fill="${bg}" stroke="${isCurrent ? '#FAF8F2' : '#262930'}" stroke-width="${isCurrent ? 2 : 1}"/>`;
+        html += `<text x="${x + cellW / 2 - 1}" y="${y + cellH / 2 + 4}" text-anchor="middle" fill="#E6E7EA" font-family="monospace" font-size="11">${val.toFixed(1)}</text>`;
+      }
+      const yLabel = 90 - r * 8.75;
+      html += `<text x="${padL - 10}" y="${padT + r * cellH + 26}" text-anchor="end" fill="#9EA3AC" font-family="monospace" font-size="10">${yLabel.toFixed(0)}</text>`;
+    }
+    for (let c = 0; c < cols; c++) {
+      const xLabel = 140 + c * 11.25;
+      html += `<text x="${padL + c * cellW + cellW / 2}" y="${padT + rows * cellH + 20}" text-anchor="middle" fill="#9EA3AC" font-family="monospace" font-size="10">${xLabel.toFixed(0)}</text>`;
+    }
+    html += `<text x="${padL + (cols * cellW) / 2}" y="${padT + rows * cellH + 42}" text-anchor="middle" fill="#E6E7EA" font-size="11">前轮心率 K_wf (N/mm)</text>`;
+    html += `<text x="20" y="${padT + (rows * cellH) / 2}" transform="rotate(-90 20 ${padT + (rows * cellH) / 2})" text-anchor="middle" fill="#E6E7EA" font-size="11">前防倾杆刚度 K_arbF (N/mm)</text>`;
+    svg.innerHTML = html;
+  }
+
+  /* =========================================================================
+   * 9. INTERACTIVE CONTROLS WIRING
+   * ========================================================================= */
+  function applyRigLayers() {
+    document.getElementById('layerElastic').style.display = state.layers.elastic ? '' : 'none';
+    document.getElementById('layerLinkage').style.display = state.layers.linkage ? '' : 'none';
+    document.getElementById('layerCutaway').style.opacity = state.layers.cutaway ? '0.62' : '1.0';
+    document.getElementById('layerLabels').style.display = state.layers.labels ? '' : 'none';
+    document.getElementById('layerFz').style.display = state.layers.fz ? '' : 'none';
+    document.getElementById('layerFxy').style.display = state.layers.fxy ? '' : 'none';
+    document.getElementById('layerAero').style.display = state.layers.aero ? '' : 'none';
+
+    document.querySelectorAll('#layerCheckList .layer-row').forEach(row => {
+      const on = state.layers[row.dataset.layer];
+      row.querySelector('.sq-check').classList.toggle('checked', on);
+    });
+  }
+
+  function updateTransportUI() {
+    const playBtn = document.getElementById('btnPlay');
+    playBtn.classList.toggle('running', state.isPlaying);
+    playBtn.innerHTML = state.isPlaying
+      ? '<span class="play-tri">●</span><span>运行中</span>'
+      : '<span class="play-tri">▶</span><span>注入激励</span>';
+    document.getElementById('btnSpeed').textContent = `${state.playSpeed.toFixed(2).replace(/0$/, '')}x`;
+  }
+
+  // Transport playback loop
+  let lastTs = 0;
+  function tick(ts) {
+    if (state.isPlaying) {
+      if (!lastTs) lastTs = ts;
+      const dtSec = Math.min(0.05, (ts - lastTs) / 1000);
+      lastTs = ts;
+      state.cursorT += dtSec * state.playSpeed;
+      if (state.cursorT > state.tMax) state.cursorT = 0;
+      renderOscilloscope();
+    } else {
+      lastTs = 0;
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  // Top Bar Controls
+  document.getElementById('btnPlay').addEventListener('click', () => {
+    state.isPlaying = !state.isPlaying;
+    updateTransportUI();
+  });
+  document.getElementById('btnPause').addEventListener('click', () => {
+    state.isPlaying = false;
+    updateTransportUI();
+  });
+  document.getElementById('btnStepBack').addEventListener('click', () => {
+    state.isPlaying = false;
+    updateTransportUI();
+    state.cursorT = Math.max(0, +(state.cursorT - 0.01).toFixed(2));
+    renderOscilloscope();
+  });
+  document.getElementById('btnStepFwd').addEventListener('click', () => {
+    state.isPlaying = false;
+    updateTransportUI();
+    state.cursorT = Math.min(state.tMax, +(state.cursorT + 0.01).toFixed(2));
+    renderOscilloscope();
+  });
+  document.getElementById('btnSpeed').addEventListener('click', () => {
+    state.playSpeed = state.playSpeed === 0.25 ? 1.0 : 0.25;
+    updateTransportUI();
+  });
+  document.getElementById('departureLamp').addEventListener('click', () => {
+    jumpToKeypointFlag(CALLOUT_FLAGS[3]);
+  });
+
+  // Tuning / Excitation Top Preset Selectors
+  document.getElementById('tuningPresetSelect').addEventListener('change', (e) => {
+    const label = e.target.options[e.target.selectedIndex].text;
+    showToast(`已载入调校预设: ${label}`);
+  });
+  document.getElementById('excitationPresetSelect').addEventListener('change', (e) => {
+    const label = e.target.options[e.target.selectedIndex].text;
+    showToast(`已载入激励预设: ${label}（含初始稳态工况）`);
+  });
+
+  // Export Popover
+  const exportPop = document.getElementById('exportPop');
+  document.getElementById('btnExport').addEventListener('click', (e) => {
+    e.stopPropagation();
+    exportPop.classList.toggle('open');
+  });
+  exportPop.querySelectorAll('.export-item').forEach(btn => {
+    btn.addEventListener('click', () => {
+      exportPop.classList.remove('open');
+      showToast(`已触发本地原生文件流: ${btn.dataset.fmt}`);
+    });
+  });
+
+  document.getElementById('btnPoster').addEventListener('click', () => {
+    showToast('已捕获 3840×2160 无 UI 工程海报截图');
+  });
+  document.getElementById('btnSelftest').addEventListener('click', () => {
+    showToast('30/30 内置物理自检 PASS · golden/v0.8.0 3,404,178 项 0 分歧');
+  });
+
+  // Workspace Switcher
+  function setWorkspace(ws) {
+    state.workspace = ws;
+    document.getElementById('wsMainBtn').classList.toggle('active', ws === 'main');
+    document.getElementById('wsHeatmapBtn').classList.toggle('active', ws === 'heatmap');
+    document.getElementById('mainWorkspace').classList.toggle('hidden', ws !== 'main');
+    document.getElementById('heatmapWorkspace').classList.toggle('visible', ws === 'heatmap');
+    if (ws === 'heatmap') renderHeatmapRoom();
+  }
+  document.getElementById('wsMainBtn').addEventListener('click', () => setWorkspace('main'));
+  document.getElementById('wsHeatmapBtn').addEventListener('click', () => setWorkspace('heatmap'));
+  document.getElementById('btnBackToRig').addEventListener('click', () => setWorkspace('main'));
+
+  // 3D Stage Top-Left Paired Popovers (Collapsed by Default)
+  const summaryPop = document.getElementById('summaryPopover');
+  const layersPop = document.getElementById('layersPopover');
+  const btnSum = document.getElementById('btnSummaryPop');
+  const btnLay = document.getElementById('btnLayersPop');
+
+  btnSum.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = !summaryPop.classList.contains('visible');
+    summaryPop.classList.toggle('visible', open);
+    btnSum.classList.toggle('open', open);
+    if (open) { layersPop.classList.remove('visible'); btnLay.classList.remove('open'); }
+  });
+
+  btnLay.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = !layersPop.classList.contains('visible');
+    layersPop.classList.toggle('visible', open);
+    btnLay.classList.toggle('open', open);
+    if (open) { summaryPop.classList.remove('visible'); btnSum.classList.remove('open'); }
+  });
+
+  document.querySelectorAll('.pop-close[data-close]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.getElementById(btn.dataset.close).classList.remove('visible');
+      btnSum.classList.toggle('open', summaryPop.classList.contains('visible'));
+      btnLay.classList.toggle('open', layersPop.classList.contains('visible'));
+    });
+  });
+
+  // Layer Switch Toggles
+  document.querySelectorAll('#layerCheckList .layer-row').forEach(row => {
+    row.addEventListener('click', () => {
+      const k = row.dataset.layer;
+      state.layers[k] = !state.layers[k];
+      applyRigLayers();
+    });
+  });
+
+  // 3D Stage Camera Presets
+  const CAM_VIEWBOX = {
+    iso: '0 0 820 410',
+    front: '130 140 310 190',
+    rear: '425 90 310 195',
+    top: '85 85 650 265'
+  };
+  document.querySelectorAll('.cam-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.cam-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById('rigSvg').setAttribute('viewBox', CAM_VIEWBOX[btn.dataset.cam]);
+    });
+  });
+
+  // 3D 17-OBB Clickable Part Hover & Pick -> Opens Corresponding Bottom-Left Tab
+  const pickHud = document.getElementById('rigPickHud');
+  document.querySelectorAll('.obb-part').forEach(part => {
+    part.addEventListener('mouseenter', () => {
+      pickHud.textContent = `拾取命中: ${part.dataset.label} — 点击打开调校标签`;
+      pickHud.classList.add('active');
+    });
+    part.addEventListener('mouseleave', () => {
+      pickHud.textContent = '17-OBB 拾取就绪 · 点击车体部件直开调校标签';
+      pickHud.classList.remove('active');
+    });
+    part.addEventListener('click', () => {
+      const subId = part.dataset.sub;
+      state.benchMode = 'tuning';
+      if (!state.openTuningTabs.includes(subId)) state.openTuningTabs.push(subId);
+      state.activeTuningTab = subId;
+      document.querySelectorAll('.obb-part').forEach(p => p.classList.toggle('focused', p.dataset.sub === subId));
+      renderBench();
+      showToast(`已从 3D 台架打开 [${SUBSYSTEMS[subId].tabName}] 调校标签`);
+    });
+  });
+
+  // Bottom-Left Bench Mode & Add Menu
+  document.getElementById('modeTuningBtn').addEventListener('click', () => {
+    state.benchMode = 'tuning';
+    renderBench();
+  });
+  document.getElementById('modeExcitationBtn').addEventListener('click', () => {
+    state.benchMode = 'excitation';
+    renderBench();
+  });
+
+  const addMenu = document.getElementById('addTabMenu');
+  document.getElementById('btnAddTab').addEventListener('click', (e) => {
+    e.stopPropagation();
+    addMenu.classList.toggle('open');
+  });
+
+  document.getElementById('btnSavePreset').addEventListener('click', () => {
+    const kind = state.benchMode === 'tuning' ? '车辆调校预设' : '激励编排预设';
+    showToast(`已保存当前${kind}至本地双预设仓库`);
+  });
+
+  document.getElementById('btnResetSub').addEventListener('click', () => {
+    const sub = SUBSYSTEMS[state.activeTuningTab];
+    sub.params.forEach(p => { p.val = p.base; });
+    renderTuningPane();
+    showToast(`已将 [${sub.tabName}] 参数重置为原厂基线`);
+  });
+
+  // Excitation Condition Baseline Bar Interactive Cycles
+  document.getElementById('condV0').addEventListener('click', (e) => {
+    state.cond.v0Idx = (state.cond.v0Idx + 1) % state.cond.v0Opts.length;
+    e.target.textContent = state.cond.v0Opts[state.cond.v0Idx];
+    const tEst = [3.48, 2.95, 2.46, 2.12][state.cond.v0Idx];
+    document.getElementById('xtPreviewBadge').innerHTML = `x→t 预反解: <b>T = ${tEst.toFixed(2)} s</b> · 末速 108 km/h`;
+  });
+  document.getElementById('condTrim').addEventListener('click', (e) => {
+    state.cond.trimIdx = (state.cond.trimIdx + 1) % state.cond.trimOpts.length;
+    e.target.textContent = state.cond.trimOpts[state.cond.trimIdx];
+  });
+  document.getElementById('condMu').addEventListener('click', (e) => {
+    state.cond.muIdx = (state.cond.muIdx + 1) % state.cond.muOpts.length;
+    e.target.textContent = state.cond.muOpts[state.cond.muIdx];
+  });
+  document.getElementById('condSlope').addEventListener('click', (e) => {
+    state.cond.slopeIdx = (state.cond.slopeIdx + 1) % state.cond.slopeOpts.length;
+    e.target.textContent = state.cond.slopeOpts[state.cond.slopeIdx];
+  });
+  document.getElementById('condHold').addEventListener('click', (e) => {
+    state.cond.speedHold = !state.cond.speedHold;
+    e.target.textContent = state.cond.speedHold ? '开' : '关';
+    e.target.classList.toggle('on', state.cond.speedHold);
+  });
+
+  // Excitation 5-Waveform Segment Selector
+  document.querySelectorAll('#segWaveformBar .seg-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const ch = EXCITATION_CHANNELS[state.activeExcTab];
+      const segIdx = Math.min(ch.selectedSeg, ch.points.length - 2);
+      ch.points[segIdx].wf = btn.dataset.wf;
+      renderExcitationPane();
+    });
+  });
+
+  // Oscilloscope Comparison Checkboxes, Delta Mode, Caliper, Cursor Scrubbing
+  document.querySelectorAll('#presetCheckGroup .p-check-item').forEach(item => {
+    item.addEventListener('click', () => {
+      const pid = item.dataset.pid;
+      const checkedCount = Object.values(state.checkedPresets).filter(Boolean).length;
+      if (state.checkedPresets[pid] && checkedCount <= 1) return;
+      state.checkedPresets[pid] = !state.checkedPresets[pid];
+      item.classList.toggle('checked', state.checkedPresets[pid]);
+      item.querySelector('.p-check-box').textContent = state.checkedPresets[pid] ? '✓' : '';
+      renderOscilloscope();
+    });
+  });
+
+  document.getElementById('btnDeltaMode').addEventListener('click', (e) => {
+    state.deltaMode = !state.deltaMode;
+    e.target.classList.toggle('active', state.deltaMode);
+    renderOscilloscope();
+  });
+
+  document.getElementById('btnCaliper').addEventListener('click', (e) => {
+    state.caliperOn = !state.caliperOn;
+    e.target.classList.toggle('active', state.caliperOn);
+    document.getElementById('caliperReadout').style.opacity = state.caliperOn ? '1' : '0.4';
+    renderOscilloscope();
+  });
+
+  document.getElementById('btnDetachOsc').addEventListener('click', () => {
+    showToast('Tauri 桌面宿主：已向独立副屏示波窗口同步 4 栏多预设状态');
+  });
+
+  // Scrubbing cursor across any of the 4 waveform lanes
+  const lanesWrap = document.getElementById('oscLanesWrap');
+  let scrubbingOsc = false;
+  function updateCursorFromEvent(ev) {
+    const plot = lanesWrap.querySelector('.lane-plot');
+    const rect = plot.getBoundingClientRect();
+    const u = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    state.cursorT = +(u * state.tMax).toFixed(2);
+    state.caliperT2 = state.cursorT;
+    const dt = Math.abs(state.caliperT2 - state.caliperT1);
+    document.getElementById('caliperReadout').innerHTML = `Δt <b>${dt.toFixed(2)}s</b> · CPLV <b>${(11.4 + dt * 4.5).toFixed(1)}%</b>`;
+    renderOscilloscope();
+  }
+  lanesWrap.addEventListener('mousedown', (e) => {
+    if (e.target.closest('.osc-flag-group') || e.target.closest('.lane-header')) return;
+    scrubbingOsc = true;
+    state.isPlaying = false;
+    updateTransportUI();
+    updateCursorFromEvent(e);
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (scrubbingOsc) updateCursorFromEvent(e);
+  });
+  window.addEventListener('mouseup', () => { scrubbingOsc = false; });
+
+  // Bottom State Space Toggle
+  document.getElementById('btnViewFriction').addEventListener('click', () => {
+    state.stateSpaceView = 'friction';
+    document.getElementById('btnViewFriction').classList.add('active');
+    document.getElementById('btnViewGG').classList.remove('active');
+    renderOscilloscope();
+  });
+  document.getElementById('btnViewGG').addEventListener('click', () => {
+    state.stateSpaceView = 'gg';
+    document.getElementById('btnViewGG').classList.add('active');
+    document.getElementById('btnViewFriction').classList.remove('active');
+    renderOscilloscope();
+  });
+
+  // =========================================================================
+  // 10. GRAPHICS & QUALITY SETTINGS MODAL INTERACTIVITY
+  // =========================================================================
+  const GFX_PRESETS = {
+    perf:     { scale: 80,  aa: 'off',       geo: 'std',  shadow: '1k', gtao: 'off',  bloom: 15, fps: 'vsync', fpsNum: 144, ms: 1.4, vram: 268 },
+    balanced: { scale: 100, aa: 'smaa',      geo: 'std',  shadow: '2k', gtao: 'half', bloom: 35, fps: 'vsync', fpsNum: 144, ms: 2.0, vram: 384 },
+    high:     { scale: 120, aa: 'msaa_smaa', geo: 'high', shadow: '4k', gtao: 'half', bloom: 45, fps: 'vsync', fpsNum: 144, ms: 2.6, vram: 512 },
+    extreme:  { scale: 150, aa: 'msaa_smaa', geo: 'high', shadow: '8k', gtao: 'full', bloom: 45, fps: 'vsync', fpsNum: 144, ms: 3.1, vram: 642 }
+  };
+
+  const gfxBackdrop = document.getElementById('gfxModalBackdrop');
+
+  function syncGfxUI() {
+    document.querySelectorAll('#gfxPresetsBar .gfx-preset-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.preset === state.gfx.preset);
+    });
+    const scaleRange = document.getElementById('gfxScaleRange');
+    scaleRange.value = state.gfx.scale;
+    const rw = Math.round(1920 * (state.gfx.scale / 100));
+    const rh = Math.round(1080 * (state.gfx.scale / 100));
+    document.getElementById('gfxScaleVal').textContent = `${state.gfx.scale}% · ${rw}×${rh}`;
+
+    const bloomRange = document.getElementById('gfxBloomRange');
+    bloomRange.value = state.gfx.bloom;
+    document.getElementById('gfxBloomVal').textContent = `${state.gfx.bloom}%`;
+
+    document.querySelectorAll('.gfx-seg').forEach(seg => {
+      const k = seg.dataset.setting;
+      seg.querySelectorAll('.gfx-opt').forEach(opt => {
+        opt.classList.toggle('active', opt.dataset.val === state.gfx[k]);
+      });
+    });
+
+    // Estimate realistic RTX 5070 Ti frame time & VRAM from current settings
+    const scaleFactor = (state.gfx.scale / 100) * (state.gfx.scale / 100);
+    const shCost = { '1k': 0.12, '2k': 0.24, '4k': 0.45, '8k': 0.72 }[state.gfx.shadow];
+    const gtaoCost = { off: 0, half: 0.28, full: 0.52 }[state.gfx.gtao];
+    const msEst = +(0.64 + 0.54 * scaleFactor + shCost + gtaoCost).toFixed(1);
+    const vramEst = Math.round(202 + 132 * scaleFactor + (state.gfx.shadow === '8k' ? 143 : state.gfx.shadow === '4k' ? 68 : 25));
+    const fpsCap = state.gfx.fps === 'vsync' ? 144 : state.gfx.fps === '120' ? 120 : state.gfx.fps === '60' ? 60 : Math.min(360, Math.round(1000 / msEst));
+    document.getElementById('hwFps').textContent = fpsCap;
+    document.getElementById('hwMs').textContent = msEst.toFixed(1);
+    document.getElementById('hwVram').textContent = vramEst;
+  }
+
+  document.getElementById('btnGfxModal').addEventListener('click', () => {
+    syncGfxUI();
+    gfxBackdrop.classList.add('open');
+  });
+  document.getElementById('btnCloseGfx').addEventListener('click', () => gfxBackdrop.classList.remove('open'));
+  document.getElementById('btnApplyGfx').addEventListener('click', () => {
+    gfxBackdrop.classList.remove('open');
+    showToast(`图形管线已应用: ${state.gfx.scale}% SSAA · ${state.gfx.shadow.toUpperCase()} 阴影 · ${state.gfx.geo === 'high' ? '64段CNC高模' : '标准几何'}`);
+  });
+  document.getElementById('btnResetGfx').addEventListener('click', () => {
+    Object.assign(state.gfx, { preset: 'extreme', ...GFX_PRESETS.extreme });
+    syncGfxUI();
+  });
+  gfxBackdrop.addEventListener('click', (e) => {
+    if (e.target === gfxBackdrop) gfxBackdrop.classList.remove('open');
+  });
+
+  document.querySelectorAll('#gfxPresetsBar .gfx-preset-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const p = btn.dataset.preset;
+      state.gfx.preset = p;
+      if (GFX_PRESETS[p]) Object.assign(state.gfx, GFX_PRESETS[p]);
+      syncGfxUI();
+    });
+  });
+
+  document.getElementById('gfxScaleRange').addEventListener('input', (e) => {
+    state.gfx.scale = Number(e.target.value);
+    state.gfx.preset = 'custom';
+    syncGfxUI();
+  });
+  document.getElementById('gfxBloomRange').addEventListener('input', (e) => {
+    state.gfx.bloom = Number(e.target.value);
+    state.gfx.preset = 'custom';
+    syncGfxUI();
+  });
+  document.querySelectorAll('.gfx-seg .gfx-opt').forEach(opt => {
+    opt.addEventListener('click', () => {
+      const k = opt.parentElement.dataset.setting;
+      state.gfx[k] = opt.dataset.val;
+      state.gfx.preset = 'custom';
+      syncGfxUI();
+    });
+  });
+
+  // Dismiss popovers on outside click or Escape
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.add-tab-wrap')) addMenu.classList.remove('open');
+    if (!e.target.closest('.dropdown-wrap')) exportPop.classList.remove('open');
+    if (!e.target.closest('.rig-tl-controls') && !e.target.closest('.rig-popover')) {
+      summaryPop.classList.remove('visible');
+      layersPop.classList.remove('visible');
+      btnSum.classList.remove('open');
+      btnLay.classList.remove('open');
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      gfxBackdrop.classList.remove('open');
+      addMenu.classList.remove('open');
+      exportPop.classList.remove('open');
+      summaryPop.classList.remove('visible');
+      layersPop.classList.remove('visible');
+      btnSum.classList.remove('open');
+      btnLay.classList.remove('open');
+    }
+  });
+
+  /* =========================================================================
+   * 11. INITIAL HYDRATION & RESIZE SYNC
+   * ========================================================================= */
+  applyRigLayers();
+  updateTransportUI();
+  renderBench();
+  renderOscilloscope();
+  syncGfxUI();
+
+  window.addEventListener('resize', () => {
+    renderOscilloscope();
+    if (state.benchMode === 'excitation') renderExcitationPane();
+  });
+})();
+</script>
+</body>
+</html>
