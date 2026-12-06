@@ -428,22 +428,23 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     series.appendBatch(batch1, 4_500, true);
     series.appendBatch(batch2, 2_500, false);
 
+    const stride = OSCILLOSCOPE_SAMPLE_STRIDE;
     const packed = packSeriesChronologicalBytes(series);
-    expect(packed.byteLength).toBe(6_000 * 72 * 8); // exact 3,456,000 B
+    expect(packed.byteLength).toBe(6_000 * stride * 8); // exact 6000 * 84 * 8 = 4,032,000 B
     const unpackedF64 = new Float64Array(packed.buffer);
     expect(unpackedF64[0]).toBe(1001);
-    expect(unpackedF64[(6_000 - 1) * 72]).toBe(7000);
+    expect(unpackedF64[(6_000 - 1) * stride]).toBe(7000);
 
     // Live batch push uses raw Uint8Array (zero JSON)
-    await pushOscLiveBatchBinary(batch2.subarray(0, 4 * 72), 4, false, 0);
+    await pushOscLiveBatchBinary(batch2.subarray(0, 4 * stride), 4, false, 0);
     const [cmd, rawBody, opts] = mock.invokeSpy.mock.calls[0]!;
     expect(cmd).toBe('fs01_osc_push_binary');
     expect(rawBody).toBeInstanceOf(Uint8Array);
-    expect((rawBody as Uint8Array).byteLength).toBe(4 * 72 * 8);
+    expect((rawBody as Uint8Array).byteLength).toBe(4 * stride * 8);
     expect((opts as { headers: Record<string, string> }).headers['x-fs01-osc-kind']).toBe('live-batch');
 
     // Decode live batch frame (0x01)
-    const liveBuf = new ArrayBuffer(16 + 2 * 72 * 8);
+    const liveBuf = new ArrayBuffer(16 + 2 * stride * 8);
     const lv = new DataView(liveBuf);
     lv.setUint8(0, OSC_FRAME_LIVE_BATCH);
     lv.setUint8(1, 1);
@@ -472,13 +473,13 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     if (decodedSnap.kind === 'full-snapshot') {
       expect(decodedSnap.sampleCount).toBe(6_000);
       expect(decodedSnap.words[0]).toBe(1001);
-      expect(decodedSnap.words[(6_000 - 1) * 72]).toBe(7000);
+      expect(decodedSnap.words[(6_000 - 1) * stride]).toBe(7000);
     }
 
     // Decode Pin A baseline frame (0x03)
     const label = new TextEncoder().encode('Pin A Test');
     const headerPadded = (8 + label.byteLength + 7) & ~7;
-    const baseBuf = new ArrayBuffer(headerPadded + 72 * 8);
+    const baseBuf = new ArrayBuffer(headerPadded + stride * 8);
     const baseView = new DataView(baseBuf);
     baseView.setUint8(0, OSC_FRAME_BASELINE_A);
     baseView.setUint16(2, label.byteLength, true);
@@ -756,7 +757,7 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     const [cmd, body, opts] = mock.invokeSpy.mock.calls[0]!;
     expect(cmd).toBe('fs01_osc_push_binary');
     expect(body).toBeInstanceOf(Uint8Array);
-    expect((body as Uint8Array).byteLength).toBe(2 * 72 * 8);
+    expect((body as Uint8Array).byteLength).toBe(2 * OSCILLOSCOPE_SAMPLE_STRIDE * 8);
     const headers = (opts as { headers: Record<string, string> }).headers;
     expect(headers['x-fs01-osc-kind']).toBe('baseline-a');
     expect(headers['x-fs01-label']).toBe(encodeURIComponent(label));

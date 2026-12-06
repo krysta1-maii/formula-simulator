@@ -3,7 +3,7 @@ import { MessageChannel } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import {
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
-  PhysicsWorkerClient, TELEMETRY_SAMPLE_OFFSETS, detectReplayContainerFormat,
+  PhysicsWorkerClient, TELEMETRY_SAMPLE_OFFSETS, TELEMETRY_SAMPLE_WORD_COUNT, detectReplayContainerFormat,
   type PhysicsWorkerClient as PhysicsWorkerClientType,
   type ReplaySeriesData, type ReplaySessionInfo, type WorkerEndpoint,
 } from '@fs01/protocol';
@@ -177,7 +177,7 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       const fileWords = osc.getActiveSeries().toLinearWords();
       expect(fileWords.length).toBe(liveWords.length);
       for (let i = 0; i < 21; i += 1) {
-        const off = i * 72;
+        const off = i * TELEMETRY_SAMPLE_WORD_COUNT;
         expect(fileWords[off + TELEMETRY_SAMPLE_OFFSETS.t]).toBeCloseTo(
           liveWords[off + TELEMETRY_SAMPLE_OFFSETS.t]!, 12,
         );
@@ -238,11 +238,11 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       experimentConfigHash: 'b'.repeat(64),
     });
 
-    const sampleWords = new Float64Array(20 * 72);
+    const sampleWords = new Float64Array(20 * TELEMETRY_SAMPLE_WORD_COUNT);
     for (let i = 0; i < 20; i += 1) {
-      sampleWords[i * 72 + TELEMETRY_SAMPLE_OFFSETS.sample_seq] = i + 1;
-      sampleWords[i * 72 + TELEMETRY_SAMPLE_OFFSETS.t] = i * 0.01;
-      sampleWords[i * 72 + TELEMETRY_SAMPLE_OFFSETS.loads] = 2000 + i * 10;
+      sampleWords[i * TELEMETRY_SAMPLE_WORD_COUNT + TELEMETRY_SAMPLE_OFFSETS.sample_seq] = i + 1;
+      sampleWords[i * TELEMETRY_SAMPLE_WORD_COUNT + TELEMETRY_SAMPLE_OFFSETS.t] = i * 0.01;
+      sampleWords[i * TELEMETRY_SAMPLE_WORD_COUNT + TELEMETRY_SAMPLE_OFFSETS.loads] = 2000 + i * 10;
     }
     let pendingDrain: { words: Float64Array; sampleCount: number; reset: boolean; droppedCount: number } | null = {
       words: sampleWords,
@@ -291,7 +291,7 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
           sampleCount: 20,
           stepHz: 500,
           sampleHz: 100,
-          stride: 72,
+          stride: TELEMETRY_SAMPLE_WORD_COUNT,
           physicsConfigHash: 'a'.repeat(64),
           experimentConfigHash: 'b'.repeat(64),
           initialInput: { steerDeg: 0, steerHold: false, throttle: 0, brake: 0, excitationLoop: false, excitation: null },
@@ -383,7 +383,7 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
 
     ctrl.syncCursorFromWorkbench(null);
     expect(ctrl.cursorIndex()).toBe(19);
-    pendingDrain = { words: sampleWords.subarray(0, 72), sampleCount: 1, reset: true, droppedCount: 0 };
+    pendingDrain = { words: sampleWords.subarray(0, TELEMETRY_SAMPLE_WORD_COUNT), sampleCount: 1, reset: true, droppedCount: 0 };
     ctrl.drainFromBackend();
     expect(ctrl.cursorIndex()).toBeNull();
 
@@ -391,7 +391,7 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
   });
 
   it('P2-4: delegates binary file I/O and detached oscilloscope sync through injected FileSink & OscBridgePort without Tauri globals', async () => {
-    const sampleStride = 72;
+    const sampleStride = TELEMETRY_SAMPLE_WORD_COUNT;
     const words = new Float64Array(2 * sampleStride);
     words[TELEMETRY_SAMPLE_OFFSETS.t] = 0.01;
     words[sampleStride + TELEMETRY_SAMPLE_OFFSETS.t] = 0.02;

@@ -367,7 +367,7 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       const liveSeries = await h.client.readReplaySeries(liveReplay.replaySessionId);
       validateReplaySeriesData(liveSeries);
       expect(liveSeries.sampleCount).toBe(9);
-      expect(liveSeries.stride).toBe(72);
+      expect(liveSeries.stride).toBe(TELEMETRY_SAMPLE_WORD_COUNT);
       expect(liveSeries.inputEvents).toHaveLength(1);
       const liveWords = new Float64Array(liveSeries.words);
       await h.client.closeReplay(liveReplay.replaySessionId);
