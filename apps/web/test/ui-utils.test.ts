@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -137,79 +137,22 @@ describe('W1-1 responsive breakpoints & CSS architecture invariants', () => {
     expect(isExclusivePanelWidth(1361)).toBe(false);
   });
 
-  it('keeps breakpoints.ts synchronized with every @media (max-width: ...px) rule in styles/', () => {
-    const responsiveCss = stripCssComments(readFileSync(join(STYLES_DIR, 'responsive.css'), 'utf8'));
-    const responsiveBreakpoints = Array.from(
-      responsiveCss.matchAll(/@media\s*\(\s*max-width\s*:\s*(\d+)px\s*\)/g),
-      (m) => Number(m[1]),
-    );
-    expect(responsiveBreakpoints).toEqual([...RESPONSIVE_MAX_WIDTH_BREAKPOINTS]);
-
-    // Ensure no untracked @media (max-width: ...) drifted into any other CSS file.
-    const cssFiles = readdirSync(STYLES_DIR).filter((name) => name.endsWith('.css')).sort();
-    for (const file of cssFiles) {
-      if (file === 'responsive.css') continue;
-      const body = stripCssComments(readFileSync(join(STYLES_DIR, file), 'utf8'));
-      const stray = Array.from(body.matchAll(/@media\s*\(\s*max-width\s*:\s*(\d+)px\s*\)/g), (m) => Number(m[1]));
-      expect(stray, `Unexpected max-width media query in ${file}`).toEqual([]);
-    }
-  });
-
-  it('imports the 7 native CSS modules in exact cascade order, uses --z-* tokens, and excludes dead rules', () => {
+  it('loads the v0.9.0 Option A matte charcoal workstation stylesheet and enforces desktop min-size + drafting plate tokens', () => {
     expect(existsSync(join(STYLES_DIR, 'workbench.css'))).toBe(false);
+    expect(existsSync(join(STYLES_DIR, 'workstation.css'))).toBe(true);
 
     const indexCss = stripCssComments(readFileSync(join(STYLES_DIR, 'index.css'), 'utf8'));
     const imports = Array.from(indexCss.matchAll(/@import\s+['"]([^'"]+)['"]\s*;/g), (m) => m[1]);
-    expect(imports).toEqual([
-      './tokens.css',
-      './base.css',
-      './layout.css',
-      './panels.css',
-      './oscilloscope.css',
-      './modals.css',
-      './responsive.css',
-    ]);
+    expect(imports).toEqual(['./workstation.css']);
 
-    const tokensCss = stripCssComments(readFileSync(join(STYLES_DIR, 'tokens.css'), 'utf8'));
-    const zTokens = new Map<string, number>();
-    for (const m of tokensCss.matchAll(/(--z-[a-z-]+)\s*:\s*(\d+)\s*;/g)) {
-      zTokens.set(m[1]!, Number(m[2]));
-    }
-    const zValues = [...zTokens.values()];
-    expect(zValues.length).toBeGreaterThanOrEqual(12);
-    for (let i = 1; i < zValues.length; i += 1) {
-      expect(zValues[i]!).toBeGreaterThan(zValues[i - 1]!);
-    }
-
-    const deadClasses = [
-      'is-placeholder',
-      'placeholder-tag',
-      'proj-label',
-      'part-label',
-      'tool-btn-accent',
-      'panel-foot-4',
-      'trim-status',
-    ];
-    let totalZVarUsages = 0;
-    let hasDetachedPlaceholder = false;
-
-    for (const file of readdirSync(STYLES_DIR).filter((n) => n.endsWith('.css'))) {
-      const css = stripCssComments(readFileSync(join(STYLES_DIR, file), 'utf8'));
-      expect(css.match(/z-index\s*:\s*\d+/g) ?? [], `Bare numeric z-index in ${file}`).toEqual([]);
-      for (const m of css.matchAll(/z-index\s*:\s*var\((--z-[a-z-]+)\)/g)) {
-        expect(zTokens.has(m[1]!), `Undefined z-index token ${m[1]} in ${file}`).toBe(true);
-        totalZVarUsages += 1;
-      }
-      for (const dead of deadClasses) {
-        expect(css, `Dead CSS class .${dead} found in ${file}`).not.toMatch(new RegExp(`\\.${dead}\\b`));
-      }
-      if (/\.osc-dock\.is-detached-placeholder\b/.test(css)) {
-        hasDetachedPlaceholder = true;
-      }
-    }
-
-    expect(totalZVarUsages).toBe(13);
-    expect(hasDetachedPlaceholder).toBe(true);
+    const wsCss = stripCssComments(readFileSync(join(STYLES_DIR, 'workstation.css'), 'utf8'));
+    expect(wsCss).toContain('--bg-base: #111214');
+    expect(wsCss).toContain('--bg-panel: #17191C');
+    expect(wsCss).toContain('--plate-bg: #FAF8F2');
+    expect(wsCss).toContain('min-width: 1280px');
+    expect(wsCss).toContain('min-height: 800px');
+    expect(wsCss).not.toContain('mobile-scrim');
+    expect(wsCss).not.toContain('mobile-drawer');
   });
 });
 

@@ -658,7 +658,7 @@ describe('Local PWA manifest & index.html zero-CDN hygiene', () => {
   it('verifies index.html links local manifest & icons with zero external CDN URLs', () => {
     const html = readFileSync(join(WEB_DIR, 'index.html'), 'utf8');
     expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
-    expect(html).toContain('<meta name="theme-color" content="#070b11" />');
+    expect(html).toContain('<meta name="theme-color" content="#111214" />');
     expect(html).toContain('<meta name="apple-mobile-web-app-capable" content="yes" />');
     expect(html).not.toMatch(/https?:\/\//i);
   });

@@ -285,7 +285,7 @@ describe('R5-opt-1 renderer regressions', () => {
         lifecycle: engine.lifecycle,
       });
       const venue = createVenue({ textures: {}, lifecycle: engine.lifecycle, initialVenue: 'rig' });
-      const applyVenueSpy = vi.spyOn(venue, 'applyVenue');
+      const applyViewSpy = vi.spyOn(venue, 'applyView');
 
       engine.attachModules({ postProcessing: pp, venue });
       engine.applyConfig({
@@ -315,13 +315,13 @@ describe('R5-opt-1 renderer regressions', () => {
       };
       await engine.renderFrame({ frameSeq: 1, simTime: 0.01, core, extension: ext }, 1 / 60, cfg);
 
-      // Steady-state frames: zero scene.traverse() calls and zero redundant venue.applyVenue() calls
+      // Steady-state frames: zero scene.traverse() calls and zero redundant venue.applyView() calls
       const traverseSpy = vi.spyOn(engine.scene, 'traverse');
-      applyVenueSpy.mockClear();
+      applyViewSpy.mockClear();
       const s1 = await engine.renderFrame({ frameSeq: 2, simTime: 0.02, core, extension: ext }, 1 / 60, cfg);
       const s2 = await engine.renderFrame({ frameSeq: 3, simTime: 0.03, core, extension: ext }, 1 / 60, cfg);
       expect(traverseSpy).not.toHaveBeenCalled();
-      expect(applyVenueSpy).not.toHaveBeenCalled();
+      expect(applyViewSpy).not.toHaveBeenCalled();
       expect(s1.mainSceneDrawCalls).toBe(engine.getVisibleDrawCallCount());
       expect(s2.mainSceneDrawCalls).toBe(engine.getVisibleDrawCallCount());
 

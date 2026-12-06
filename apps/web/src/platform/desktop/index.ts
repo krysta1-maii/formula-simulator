@@ -57,9 +57,12 @@ export {
   sendOscControl,
   subscribeOscBinaryChannel,
   type DecodedOscBinaryFrame,
+  type OscBottomPanelSyncMode,
   type OscBridgeStats,
+  type OscCaliperSyncRange,
   type OscControlMessage,
   type OscControlState,
+  type OscLaneSyncDescriptor,
   type OscSubscribeAck,
 } from './osc-bridge';
 
@@ -71,4 +74,7 @@ export {
   type DetachedOscControllerOptions,
   type DetachedOscilloscopeController,
 } from './detached-osc-controller';
-export { startDesktopSmokeDriverIfConfigured } from './smoke-driver';
+export {
+  startDesktopSmokeDriverIfConfigured,
+  type WorkbenchSmokeHost,
+} from './smoke-driver';

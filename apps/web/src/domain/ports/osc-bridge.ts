@@ -1,5 +1,17 @@
 import type { OscilloscopeChannelGroupId, OscilloscopeSeries } from '@fs01/oscilloscope';
 
+export interface OscLaneSyncDescriptor {
+  readonly id: string;
+  readonly groupId: OscilloscopeChannelGroupId;
+}
+
+export interface OscCaliperSyncRange {
+  readonly t1: number;
+  readonly t2: number;
+}
+
+export type OscBottomPanelSyncMode = 'friction' | 'gg';
+
 export interface OscBridgeControlMessage {
   readonly sourceWindow: 'main' | 'oscilloscope';
   readonly action:
@@ -11,7 +23,15 @@ export interface OscBridgeControlMessage {
     | 'pin-baseline-a'
     | 'clear-baseline-a'
     | 'compare-enabled'
-    | 'units';
+    | 'units'
+    | 'lanes'
+    | 'compare-presets'
+    | 'delta-mode'
+    | 'caliper-range'
+    | 'clear-caliper'
+    | 'bottom-panel-mode'
+    | 'jump-to-flag'
+    | 'clear-flag';
   readonly channelGroup?: OscilloscopeChannelGroupId;
   readonly units?: 'N' | 'kg';
   readonly cursorIndex?: number | null;
@@ -19,6 +39,12 @@ export interface OscBridgeControlMessage {
   readonly running?: boolean;
   readonly isReplay?: boolean;
   readonly sourceMode?: 'live' | 'file';
+  readonly lanes?: readonly OscLaneSyncDescriptor[];
+  readonly comparePresetIds?: readonly string[];
+  readonly deltaMode?: boolean;
+  readonly caliperRange?: OscCaliperSyncRange | null;
+  readonly bottomPanelMode?: OscBottomPanelSyncMode;
+  readonly activeFlagTimeSec?: number | null;
 }
 
 /**

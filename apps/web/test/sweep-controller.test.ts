@@ -17,11 +17,11 @@ import {
 } from '../src/domain/sweep/controller';
 import type { NativeSweepRunner } from '../src/domain/ports/native-sweep';
 import { createDefaultSweepPoolFactory } from '../src/app/composition/sweep-runtime';
-import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
+import { RIG_DEFAULTS, createDefaultRigConfig } from '../src/domain/persistence/defaults';
 import type { SweepPoolClient } from '../src/runtime/sweep-worker-pool';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
-import { createWorkbenchStore } from '../src/app/composition/workbench';
+import { createWorkstationStore } from '../src/app/composition/workstation';
 import type { StorageLike } from '../src/domain/persistence/storage';
 import {
   SWEEP_AXIS_CATALOG,
@@ -125,7 +125,7 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
     const live = createConnectedWorker(true);
     const poolWorkers: ReturnType<typeof createConnectedWorker>[] = [];
 
-    const store = createWorkbenchStore({
+    const store = createWorkstationStore({
       storage: new MemoryStorage(),
       clientFactory: () => live.client,
       autoStart: false,
@@ -154,7 +154,7 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
       sweep.setXAxis(initY);
       expect(sweep.xAxisPath()).toBe(initY);
       expect(sweep.yAxisPath()).not.toBe(initY);
-      const [defLo, defHi] = computeDefaultAxisRange('setup.wheelRateF', store.setup());
+      const [defLo, defHi] = computeDefaultAxisRange('setup.wheelRateF', store.setupTabs.setup());
       expect(defHi).toBeGreaterThan(defLo);
 
       // 1. Mid-sweep cancellation check.
@@ -177,15 +177,15 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
       sweep.setGridSize('16x16');
       sweep.setManeuver('kerbStrike');
 
-      const snapBefore = await store.captureSnapshot();
+      const snapBefore = await live.client.captureSnapshot();
       const runPromise = sweep.startSweep();
 
       // Advance live simulation steps AND change live input while sweep is running!
-      await store.updateInput({ throttle: 0.35, steerDeg: 1.5 });
+      await live.client.setInput({ throttle: 0.35, steerDeg: 1.5 });
       for (let i = 0; i < 6; i += 1) {
         await store.stepFrame('forward');
       }
-      const snapMid = await store.captureSnapshot();
+      const snapMid = await live.client.captureSnapshot();
       expect(snapMid!.replay.stepCount).toBeGreaterThan(snapBefore!.replay.stepCount);
 
       const completed = await runPromise;
@@ -208,8 +208,8 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
       expect(applied).not.toBeNull();
       expect(applied?.bitExact).toBe(true);
       expect(applied?.maxAbsDiff).toBe(0);
-      expect(store.setup().wheelRateF).toBeCloseTo(applied!.xValue, 9);
-      expect(store.setup().wheelRateR).toBeCloseTo(applied!.yValue, 9);
+      expect(store.setupTabs.setup().wheelRateF).toBeCloseTo(applied!.xValue, 9);
+      expect(store.setupTabs.setup().wheelRateR).toBeCloseTo(applied!.yValue, 9);
       expect(sweep.lastApplyResult()?.bitExact).toBe(true);
       // Applying incremented setupRevision, so the previous sweep is now naturally stale.
       expect(sweep.stale()).toBe(true);
@@ -222,19 +222,19 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
       expect(sweep.stale()).toBe(false);
 
       // Mutate an unrelated setup parameter -> invalidates sweep revisions & physicsConfigHash.
-      await store.updateSetup({ aeroLevel: 74 });
-      expect(store.setup().aeroLevel).toBe(74);
+      await store.setupTabs.updateSetupField('aeroLevel', 74);
+      expect(store.setupTabs.setup().aeroLevel).toBe(74);
       expect(sweep.stale()).toBe(true);
 
-      const beforeRejectedF = store.setup().wheelRateF;
-      const beforeRejectedR = store.setup().wheelRateR;
+      const beforeRejectedF = store.setupTabs.setup().wheelRateF;
+      const beforeRejectedR = store.setupTabs.setup().wheelRateR;
       const rejected = await sweep.applyCell(2, 10);
       expect(rejected).toBeNull();
       expect(sweep.staleError()).toContain('E_STALE_REVISION');
       // Live setup must NOT be corrupted!
-      expect(store.setup().aeroLevel).toBe(74);
-      expect(store.setup().wheelRateF).toBe(beforeRejectedF);
-      expect(store.setup().wheelRateR).toBe(beforeRejectedR);
+      expect(store.setupTabs.setup().aeroLevel).toBe(74);
+      expect(store.setupTabs.setup().wheelRateF).toBe(beforeRejectedF);
+      expect(store.setupTabs.setup().wheelRateR).toBe(beforeRejectedR);
 
       // Ensure all 17 paths can be selected without error.
       for (const path of Object.keys(SETUP_NUMERIC_RANGES) as NumericSetupPath[]) {
@@ -259,7 +259,7 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
     let releaseFirstApply!: () => void;
     let firstApplyDeferred = false;
 
-    const store = createWorkbenchStore({
+    const store = createWorkstationStore({
       storage: new MemoryStorage(),
       clientFactory: () => live.client,
       autoStart: false,
@@ -301,10 +301,10 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
 
       const host: SweepControllerHost = {
         getClient: () => wrappedClient,
-        getSpec: () => ({ ...store.spec() }),
-        getSetup: () => ({ ...store.setup() }),
-        getCondition: () => ({ ...store.condition() }),
-        getView: () => ({ ...store.view() }),
+        getSpec: () => ({ ...store.setupTabs.spec() }),
+        getSetup: () => ({ ...store.setupTabs.setup() }),
+        getCondition: () => ({ ...store.excitationTabs.condition() }),
+        getView: () => ({ ...RIG_DEFAULTS.view }),
         getRevisions: () => store.revisions(),
         getPhysicsConfigHash: () => store.physicsConfigHash(),
         getInputEventSeq: () => 0,

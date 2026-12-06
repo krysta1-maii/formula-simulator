@@ -22,6 +22,18 @@ export const OSC_DETACHED_EVENT = 'fs01:osc-detached';
 const SAMPLE_BYTES = OSCILLOSCOPE_SAMPLE_STRIDE * 8;
 const textDecoder = new TextDecoder();
 
+export interface OscLaneSyncDescriptor {
+  readonly id: string;
+  readonly groupId: OscilloscopeChannelGroupId;
+}
+
+export interface OscCaliperSyncRange {
+  readonly t1: number;
+  readonly t2: number;
+}
+
+export type OscBottomPanelSyncMode = 'friction' | 'gg';
+
 export interface OscControlState {
   readonly channelGroup: OscilloscopeChannelGroupId;
   readonly units: 'N' | 'kg';
@@ -30,6 +42,12 @@ export interface OscControlState {
   readonly running: boolean;
   readonly isReplay: boolean;
   readonly sourceMode: 'live' | 'file';
+  readonly lanes?: readonly OscLaneSyncDescriptor[];
+  readonly comparePresetIds?: readonly string[];
+  readonly deltaMode?: boolean;
+  readonly caliperRange?: OscCaliperSyncRange | null;
+  readonly bottomPanelMode?: OscBottomPanelSyncMode;
+  readonly activeFlagTimeSec?: number | null;
 }
 
 export interface OscControlMessage {
@@ -43,7 +61,15 @@ export interface OscControlMessage {
     | 'pin-baseline-a'
     | 'clear-baseline-a'
     | 'compare-enabled'
-    | 'units';
+    | 'units'
+    | 'lanes'
+    | 'compare-presets'
+    | 'delta-mode'
+    | 'caliper-range'
+    | 'clear-caliper'
+    | 'bottom-panel-mode'
+    | 'jump-to-flag'
+    | 'clear-flag';
   readonly channelGroup?: OscilloscopeChannelGroupId;
   readonly units?: 'N' | 'kg';
   readonly cursorIndex?: number | null;
@@ -51,6 +77,12 @@ export interface OscControlMessage {
   readonly running?: boolean;
   readonly isReplay?: boolean;
   readonly sourceMode?: 'live' | 'file';
+  readonly lanes?: readonly OscLaneSyncDescriptor[];
+  readonly comparePresetIds?: readonly string[];
+  readonly deltaMode?: boolean;
+  readonly caliperRange?: OscCaliperSyncRange | null;
+  readonly bottomPanelMode?: OscBottomPanelSyncMode;
+  readonly activeFlagTimeSec?: number | null;
 }
 
 export interface OscSubscribeAck {

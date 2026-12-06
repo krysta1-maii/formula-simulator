@@ -2347,7 +2347,6 @@ export class RendererEngine {
     }
     this.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
     this.cameraController.setVenue(config.condition.venue);
-    this.venue?.applyVenue(config.condition.venue);
     this.syncVenueEnvironment(config.condition.venue);
     this.syncKeyLightShadow();
     this.applyView(config.view);
@@ -2424,7 +2423,6 @@ export class RendererEngine {
     }
     if (this.appliedVenue !== config.condition.venue) {
       this.appliedVenue = config.condition.venue;
-      this.venue?.applyVenue(config.condition.venue);
       this.syncVenueEnvironment(config.condition.venue);
       this.markSceneStructureDirty(true);
     }

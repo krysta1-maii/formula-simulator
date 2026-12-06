@@ -3,82 +3,35 @@ import { render } from 'solid-js/web';
 import {
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
-  FRAME_EXTENSION_OFFSETS,
   FRAME_EXTENSION_WORD_COUNT,
+  TELEMETRY_SAMPLE_FLAGS,
+  TELEMETRY_SAMPLE_V6_OFFSETS,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
   type BackendReady,
-  type CameraMode,
-  type ConditionV3,
-  type ConfigWarning,
-  type ExcitationKind,
-  type InputPatch,
-  type InputV3,
-  type LoadUnit,
-  type NumericSetupPath,
-  type PlaybackRate,
-  type QualityPreset,
-  type RenderBackend,
-  type ReplaySessionInfo,
-  type RevisionToken,
-  type RigConfigV3,
+  type PhysicsWorkerClient,
   type SelfTestItem,
   type SelfTestReport,
-  type SetupV3,
-  type SpecV3,
   type StaticFeatures,
-  type TransportMode,
-  type ViewV3,
+  type SubsystemId,
 } from '@fs01/protocol';
 import {
-  CARPET_METRIC_CATALOG,
-  CARPET_METRIC_IDS,
   OSCILLOSCOPE_PALETTE,
-  OscilloscopeSeries,
-  type CarpetColormapId,
-  type CarpetMetricId,
-  type CarpetViewportSnapshot,
-  type ChannelCursorReadout,
   type FrictionCirclesStateSnapshot,
   type OscilloscopeChannelGroupId,
   type SeriesSummary,
-  type SeriesSummaryDelta,
   type WaveformViewportSnapshot,
 } from '@fs01/oscilloscope';
-import type { CameraPresetName, CameraProjection, RenderFrameStats } from '@fs01/renderer';
+import type { RendererEngine, RendererInitOptions } from '@fs01/renderer';
 import '../../src/ui/styles/index.css';
 import App from '../../src/App';
 import {
   DetachedOscilloscopeApp,
   type DetachedOscilloscopeHost,
 } from '../../src/ui/components/DetachedOscilloscopeApp';
-import { createLayoutStore } from '../../src/ui/stores/layout-store';
-import { createTelemetryStore } from '../../src/ui/stores/telemetry-store';
-import type {
-  BootMilestones,
-  GlobalBaselineLiveScalars,
-  GlobalBaselineSnapshot,
-  TempPresetState,
-  WorkbenchCapabilities,
-  WorkbenchStore,
-} from '../../src/ui/stores/workbench-types';
-import { captureGlobalBaselineSnapshot } from '../../src/domain/rules/global-baseline';
-import {
-  PLAYBACK_RATES,
-  RIG_DEFAULTS,
-  createDefaultRigConfig,
-} from '../../src/domain/persistence/defaults';
-import type { MigrationIssue } from '../../src/domain/persistence/storage';
-import type { PosterExportResult } from '../../src/domain/export/poster';
-import type { ReplayOscilloscopeController } from '../../src/domain/replay/controller';
+import { createWorkstationStore } from '../../src/app/composition/workstation';
+import { createDefaultRigConfig } from '../../src/domain/persistence/defaults';
 import type { OscilloscopeViewModel } from '../../src/domain/replay/oscilloscope-view-model';
-import {
-  SWEEP_AXIS_BY_PATH,
-  SWEEP_AXIS_CATALOG,
-  SWEEP_GRID_PRESETS,
-  SWEEP_MANEUVER_PRESETS,
-  type SweepGridPreset,
-  type SweepManeuverPresetId,
-} from '../../src/domain/sweep/catalog';
-import type { SweepController } from '../../src/domain/sweep/controller';
+import type { PresetCompareRequest, PresetCompareResult } from '../../src/runtime/preset-compare';
 
 const MOCK_HASH = '0'.repeat(64);
 
@@ -96,7 +49,6 @@ function createSyntheticStaticFeatures(): StaticFeatures {
     }
     return pts;
   };
-
   return {
     frontWeightPct: 46.2,
     frontRollStiffnessPct: 54.8,
@@ -140,840 +92,438 @@ function createSyntheticSelfTestReport(): SelfTestReport {
   };
 }
 
-function createSyntheticFrictionState(): FrictionCirclesStateSnapshot {
-  const color = OSCILLOSCOPE_PALETTE.frictionStates.NORMAL;
+function createSyntheticTelemetrySamples(count = 240, offsetScale = 1.0): Float64Array {
+  const words = new Float64Array(count * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+  const O = TELEMETRY_SAMPLE_V6_OFFSETS;
+  for (let i = 0; i < count; i += 1) {
+    const base = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
+    const t = i * 0.01;
+    words[base + O.sample_seq] = i + 1;
+    words[base + O.t] = t;
+    words[base + O.step_count] = i * 5;
+    words[base + O.segment] = 0;
+
+    let flags = 0;
+    if (i >= 40 && i <= 180) flags |= TELEMETRY_SAMPLE_FLAGS.EXCITATION_ACTIVE;
+    if (i === 112) flags |= TELEMETRY_SAMPLE_FLAGS.BOTTOMED;
+    if (i === 155) {
+      // Encode rear_oversteer_spin (departure code 2 in bits 8..10)
+      flags |= 2 << 8;
+    }
+    words[base + O.flags] = flags;
+
+    const speed = Math.max(85, 220 - Math.max(0, t - 0.4) * 58 * offsetScale);
+    words[base + O.speed_kph] = speed;
+    words[base + O.pos_x_m] = t * 48;
+    words[base + O.heave_mm] = -4.2 * Math.sin(t * 4.5) * offsetScale;
+    words[base + O.pitch_deg] = -0.8 * Math.sin(t * 3.0);
+    words[base + O.roll_deg] = 1.2 * Math.sin(t * 2.6) * offsetScale;
+    words[base + O.rh_f_mm] = Math.max(2.5, 24 - 16 * Math.exp(-((t - 1.12) ** 2) / 0.06) * offsetScale);
+    words[base + O.rh_r_mm] = 44 + 8 * Math.sin(t * 2.2);
+    words[base + O.accel_long_g] = t > 0.4 && t < 2.0 ? -2.4 * offsetScale : 0.15;
+    words[base + O.accel_lat_g] = 1.55 * Math.sin(t * 1.8) * offsetScale;
+    words[base + O.yaw_rate_deg] = 18 * Math.sin(t * 1.9);
+    words[base + O.sideslip_deg] = i >= 150 ? -18.5 : -2.1 * Math.sin(t * 2);
+    words[base + O.downforce_n] = 8800 * (speed / 220) ** 2;
+    words[base + O.drag_n] = 2400 * (speed / 220) ** 2;
+    words[base + O.aero_balance_dyn_pct] = 45.2 + 1.8 * Math.sin(t * 2);
+
+    for (let c = 0; c < 4; c += 1) {
+      const fz = (3400 + (c < 2 ? 900 : -400) * Math.sin(t * 3.1 + c * 0.5)) * offsetScale;
+      words[base + O.loads + c] = fz;
+      words[base + O.rem_gap_mm + c] = Math.max(1.2, 18 - 14 * Math.exp(-((t - 1.12) ** 2) / 0.08));
+      words[base + O.wheel_kph + c] = speed - (c === 0 && i > 100 && i < 120 ? 18 : 0);
+      words[base + O.tire_fx + c] = -1400 * offsetScale;
+      words[base + O.tire_fy + c] = 1850 * Math.sin(t * 1.8);
+      words[base + O.tire_fmax + c] = 4200;
+      words[base + O.tire_usage + c] = Math.min(1.05, 0.55 + 0.48 * Math.exp(-((t - 1.55) ** 2) / 0.12));
+      words[base + O.torsion_torque_nm + c] = 420 + 260 * Math.sin(t * 3.5 + c);
+      words[base + O.grip_scale + c] = c % 2 === 1 && t > 0.8 && t < 1.6 ? 0.45 : 1.0;
+    }
+    words[base + O.arb_torque_nm + 0] = 210 * Math.sin(t * 2.6);
+    words[base + O.arb_torque_nm + 1] = 175 * Math.sin(t * 2.6);
+  }
+  return words;
+}
+
+function createHarnessWorkerClient(): PhysicsWorkerClient {
+  let config = createDefaultRigConfig();
+  let revisions = { geometryRevision: 1, setupRevision: 1 };
+  let drainedOnce = false;
+  const syntheticSamples = createSyntheticTelemetrySamples(240, 1.0);
+  const core = new Float64Array(CORE_FRAME_WORD_COUNT);
+  core[CORE_FRAME_OFFSETS.body_quat] = 1;
+  core[CORE_FRAME_OFFSETS.vel_road + 0] = 220 / 3.6;
+  const extension = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
+
+  const client = {
+    isReady: true,
+    isRunning: false,
+    async init(): Promise<BackendReady> {
+      return {
+        protocolVersion: 5,
+        sessionId: 'ui-harness',
+        epoch: 1,
+        backend: 'wasm-worker',
+        transport: 'transferable',
+        capabilities: {
+          sharedArrayBuffer: false,
+          replay: true,
+          sweep: false,
+          selfTests: true,
+        },
+        config,
+        revisions,
+        physicsConfigHash: MOCK_HASH,
+        experimentConfigHash: MOCK_HASH,
+        effectiveStep: 0,
+        inputEventSeq: 0,
+        staticFeatures: createSyntheticStaticFeatures(),
+        warnings: [],
+      } as unknown as BackendReady;
+    },
+    async configure(patch: Partial<typeof config>) {
+      config = {
+        spec: patch.spec ? { ...config.spec, ...patch.spec } : config.spec,
+        setup: patch.setup ? { ...config.setup, ...patch.setup } : config.setup,
+        condition: patch.condition ? { ...config.condition, ...patch.condition } : config.condition,
+        input: patch.input ? { ...config.input, ...patch.input } : config.input,
+        view: patch.view ? { ...config.view, ...patch.view } : config.view,
+      };
+      revisions = { geometryRevision: revisions.geometryRevision, setupRevision: revisions.setupRevision + 1 };
+      return {
+        config,
+        revisions,
+        physicsConfigHash: MOCK_HASH,
+        experimentConfigHash: MOCK_HASH,
+        staticFeatures: createSyntheticStaticFeatures(),
+        warnings: [],
+      };
+    },
+    async setInput(patch: Record<string, unknown>) {
+      config = { ...config, input: { ...config.input, ...patch } as typeof config.input };
+      return { revisions, inputEventSeq: 1 };
+    },
+    async setPlaybackRate() {
+      return { revisions };
+    },
+    async control() {
+      return { revisions, inputEventSeq: 1 };
+    },
+    readLatestFrame() {
+      return {
+        frameSeq: 1,
+        simTime: 1.55,
+        read(cb: (c: Float64Array, e: Float64Array) => void) {
+          cb(core, extension);
+        },
+        release() {},
+      };
+    },
+    drainTelemetrySamples() {
+      if (drainedOnce) return null;
+      drainedOnce = true;
+      return {
+        reset: true,
+        sampleCount: 240,
+        droppedCount: 0,
+        sampleStride: TELEMETRY_SAMPLE_V6_WORD_COUNT,
+        words: syntheticSamples,
+      };
+    },
+    async runSelfTests() {
+      return createSyntheticSelfTestReport();
+    },
+    async openReplay() {
+      return {
+        replaySessionId: 'harness-replay',
+        sessionId: 'ui-harness',
+        source: 'live-ring' as const,
+        active: true,
+        sampleIndex: 155,
+        sampleCount: 240,
+        segment: 0,
+        t: 1.55,
+        liveTime: 2.39,
+        stepCount: 775,
+        inputEventSeq: 1,
+        revisions,
+        physicsConfigHash: MOCK_HASH,
+        experimentConfigHash: MOCK_HASH,
+      };
+    },
+    async seekReplay(_id: string, sampleIndex: number) {
+      return {
+        replaySessionId: 'harness-replay',
+        sessionId: 'ui-harness',
+        source: 'live-ring' as const,
+        active: true,
+        sampleIndex,
+        sampleCount: 240,
+        segment: 0,
+        t: sampleIndex * 0.01,
+        liveTime: 2.39,
+        stepCount: sampleIndex * 5,
+        inputEventSeq: 1,
+        revisions,
+        physicsConfigHash: MOCK_HASH,
+        experimentConfigHash: MOCK_HASH,
+      };
+    },
+    async closeReplay() {
+      return { closed: true };
+    },
+    async dispose() {},
+  };
+
+  return client as unknown as PhysicsWorkerClient;
+}
+
+async function createMockRenderer(opts: RendererInitOptions): Promise<RendererEngine> {
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 360;
+  canvas.style.width = '100%';
+  canvas.style.height = '100%';
+  opts.container.appendChild(canvas);
+
+  let forceLayers = { elasticLayer: true, linkageLayer: false };
+  let hovered: SubsystemId | null = null;
+  let gfxTelemetry = {
+    backend: 'webgpu' as const,
+    adapterName: 'Harness Virtual RTX WebGPU',
+    adapterVendor: 'FS01',
+    adapterArchitecture: 'virtual',
+    maxTextureDimension2D: 8192,
+    effectiveRenderWidth: 1920,
+    effectiveRenderHeight: 1080,
+    effectiveRenderScalePct: 100,
+    clampedByHardwareLimit: false,
+    shadowResolution: 2048 as const,
+    geometryTier: 'standard' as const,
+    antiAliasing: 'smaa' as const,
+    gtaoTier: 'half_16' as const,
+    bloomIntensity: 0.6,
+    fpsCap: 'vsync' as const,
+    targetFrameIntervalMs: 0,
+    fps: 120,
+    cpuFrameMs: 2.4,
+    gpuFrameMs: 1.9,
+  };
+
+  const mock = {
+    activeBackend: 'webgpu' as const,
+    getActiveBackend: () => 'webgpu' as const,
+    getCamera: () => ({
+      setPreset() {},
+      setProjection() {},
+    }),
+    applyConfig() {},
+    applyView() {},
+    setCameraPreset() {},
+    setCameraProjection() {},
+    setOverlayVisibility(patch: Record<string, unknown>) {
+      if (typeof patch.elasticLayer === 'boolean' || typeof patch.linkageLayer === 'boolean') {
+        forceLayers = {
+          elasticLayer: typeof patch.elasticLayer === 'boolean' ? patch.elasticLayer : forceLayers.elasticLayer,
+          linkageLayer: typeof patch.linkageLayer === 'boolean' ? patch.linkageLayer : forceLayers.linkageLayer,
+        };
+      }
+    },
+    setForceLayers(patch: Partial<typeof forceLayers>) {
+      forceLayers = { ...forceLayers, ...patch };
+    },
+    getForceLayers: () => forceLayers,
+    applyGraphicsSettings(next: Record<string, unknown>) {
+      gfxTelemetry = { ...gfxTelemetry, ...(next as Partial<typeof gfxTelemetry>) };
+    },
+    getGraphicsTelemetry: () => gfxTelemetry,
+    hoverSubsystem() {
+      hovered = 'frontTorsion';
+      return hovered;
+    },
+    pickSubsystem() {
+      return 'frontTorsion' as SubsystemId;
+    },
+    clearSubsystemHover() {
+      hovered = null;
+    },
+    getPickingStats() {
+      return {
+        boxCount: 17,
+        lastPickMs: 0.04,
+        lastHitSubsystem: hovered,
+        raycasterCalls: 0,
+      };
+    },
+    async renderFrame() {
+      return {
+        backend: 'webgpu' as const,
+        qualityPreset: 'balanced' as const,
+        drawCalls: 18,
+        mainSceneDrawCalls: 16,
+        shadowDrawCalls: 2,
+        postProcessingPasses: 1,
+        drawCallBreakdown: { mainScene: 16, shadow: 2, postProcessing: 1, total: 18 },
+        triangles: 42000,
+        gpuFrameMs: 1.9,
+        cpuFrameMs: 2.4,
+        lifecycle: { liveGeometries: 10, liveMaterials: 8, liveTextures: 4, liveRenderTargets: 1 },
+      };
+    },
+    resize() {},
+    async captureFrameCanvas() {
+      return canvas;
+    },
+    dispose() {
+      canvas.remove();
+    },
+  };
+
+  return mock as unknown as RendererEngine;
+}
+
+async function runMockPresetCompare(request: PresetCompareRequest): Promise<PresetCompareResult> {
+  const items = request.presets.map((p, idx) => {
+    const words = createSyntheticTelemetrySamples(240, 1.0 + idx * 0.08);
+    return {
+      id: p.id,
+      label: p.label,
+      sampleCount: 240,
+      durationS: 2.39,
+      truncatedByStop: false,
+      totalDistanceM: 112.4,
+      summary: null,
+      words,
+    };
+  });
   return {
+    version: 1,
+    stride: TELEMETRY_SAMPLE_V6_WORD_COUNT,
+    sampleHz: 100,
+    stepHz: 500,
+    buffer: new ArrayBuffer(0),
+    items,
+  };
+}
+
+function createDetachedHarnessHost(): DetachedOscilloscopeHost {
+  const [channelGroup, setChannelGroup] = createSignal<OscilloscopeChannelGroupId>('loads');
+  const [compareEnabled, setCompareEnabled] = createSignal(true);
+  const [baseline, setBaseline] = createSignal<{ label: string; sampleCount: number } | null>({
+    label: 'Harness Pin A',
+    sampleCount: 240,
+  });
+  const [viewport, setViewport] = createSignal<WaveformViewportSnapshot | null>({
+    viewStartSec: 0,
+    viewWindowSec: 6.0,
+    viewEndSec: 6.0,
+    totalDurationSec: 6.0,
+    autoFollow: true,
+    yMin: 0,
+    yMax: 5500,
+    cssWidth: 720,
+    cssHeight: 220,
+    dpr: 1,
+    plotRect: { x: 44, y: 10, width: 660, height: 184 },
+    xTicks: [{ value: 0, normPos: 0 }, { value: 6, normPos: 1 }],
+    yTicks: [{ value: 0, normPos: 0 }, { value: 5500, normPos: 1 }],
+  });
+
+  const frictionState: FrictionCirclesStateSnapshot = {
     fRefN: 4500,
-    simTime: 1.25,
+    simTime: 1.55,
     trailCounts: [24, 24, 24, 24],
     corners: [
-      { key: 'FL', fx: -420, fy: 1120, fMax: 4200, usage: 0.28, state: 'NORMAL', color, label: 'GRIP', wheelSpeedKph: 250 },
-      { key: 'FR', fx: -410, fy: 1180, fMax: 4260, usage: 0.29, state: 'NORMAL', color, label: 'GRIP', wheelSpeedKph: 250 },
-      { key: 'RL', fx: 360, fy: 1320, fMax: 4860, usage: 0.28, state: 'NORMAL', color, label: 'GRIP', wheelSpeedKph: 250 },
-      { key: 'RR', fx: 350, fy: 1360, fMax: 4920, usage: 0.29, state: 'NORMAL', color, label: 'GRIP', wheelSpeedKph: 250 },
+      { key: 'FL', fx: -420, fy: 1120, fMax: 4200, usage: 0.28, state: 'NORMAL', color: OSCILLOSCOPE_PALETTE.frictionStates.NORMAL, label: 'GRIP', wheelSpeedKph: 190 },
+      { key: 'FR', fx: -410, fy: 1180, fMax: 4260, usage: 0.29, state: 'NORMAL', color: OSCILLOSCOPE_PALETTE.frictionStates.NORMAL, label: 'GRIP', wheelSpeedKph: 190 },
+      { key: 'RL', fx: 360, fy: 1320, fMax: 4860, usage: 0.72, state: 'NORMAL', color: OSCILLOSCOPE_PALETTE.frictionStates.NORMAL, label: 'GRIP', wheelSpeedKph: 190 },
+      { key: 'RR', fx: 350, fy: 1360, fMax: 4920, usage: 0.96, state: 'SLIDE', color: OSCILLOSCOPE_PALETTE.frictionStates.SLIDE, label: 'SLIDE', wheelSpeedKph: 190 },
     ],
   };
-}
-
-function createSyntheticSummary(): SeriesSummary {
-  return {
-    sampleCount: 600,
-    durationSec: 6.0,
-    cplvN: 184.5,
-    bottomMs: 0,
-    liftMs: 0,
-    lockMs: 0,
-    minGapMm: 16.2,
-    minRhFrontMm: 26.8,
-    minRhRearMm: 40.4,
-    minRideHeightMm: 26.8,
-    peakHeaveMm: 4.2,
-    peakPitchDeg: 0.42,
-    peakRollDeg: 0.68,
-    peakLoadN: 5120,
-    maxBumpN: 0,
-    brakingDistM: 0,
-    maxSpeedKph: 250,
-    minSpeedKph: 248,
-    peakLongG: 0.15,
-    peakDecelG: 0.15,
-    peakAccelG: 0.12,
-    peakLatG: 1.42,
-    firstLockup: null,
-    yawDelayMs: 18.5,
-    steadyUndersteerDeg: 0.35,
-  };
-}
-
-function createSyntheticReplaySession(): ReplaySessionInfo {
-  return {
-    replaySessionId: 'ui-harness-replay',
-    sessionId: 'ui-harness',
-    source: 'live-ring',
-    active: true,
-    sampleIndex: 120,
-    sampleCount: 600,
-    segment: 0,
-    t: 1.2,
-    liveTime: 6.0,
-    stepCount: 600,
-    inputEventSeq: 1,
-    revisions: { geometryRevision: 1, setupRevision: 1 },
-    physicsConfigHash: MOCK_HASH,
-    experimentConfigHash: MOCK_HASH,
-  };
-}
-
-function createSyntheticTelemetryBuffers(): { core: Float64Array; ext: Float64Array } {
-  const core = new Float64Array(CORE_FRAME_WORD_COUNT);
-  const ext = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
-  const co = CORE_FRAME_OFFSETS;
-  const eo = FRAME_EXTENSION_OFFSETS;
-
-  core[co.frame_seq] = 1;
-  core[co.sim_time] = 1.25;
-  core[co.geometry_revision] = 1;
-  core[co.setup_revision] = 1;
-  core[co.solver_flags] = 0;
-
-  // Body pose & velocity (~250 km/h => ~69.444 m/s)
-  core[co.body_pos + 1] = -0.0042;
-  core[co.body_quat + 3] = 1;
-  core[co.vel_road + 0] = 69.4444;
-  core[co.omega_body + 1] = 0.084;
-  core[co.accel_g + 0] = -0.18;
-  core[co.accel_g + 1] = 1.35;
-  core[co.ride_height_mm + 0] = 27.4;
-  core[co.ride_height_mm + 1] = 41.2;
-
-  const loads = [4120, 4080, 4890, 4910];
-  const gaps = [16.5, 16.2, 20.8, 21.1];
-  const springs = [3980, 3940, 4720, 4750];
-  for (let i = 0; i < 4; i += 1) {
-    core[co.normal_load + i] = loads[i]!;
-    core[co.rem_gap_mm + i] = gaps[i]!;
-    core[co.spring_f + i] = springs[i]!;
-    core[co.damp_f + i] = 45;
-    core[co.arb_f + i] = i % 2 === 0 ? 180 : -180;
-    core[co.bump_f + i] = 0;
-    core[co.wheel_omega + i] = 69.4444 / 0.355;
-    core[co.motion_ratio + i] = i < 2 ? 0.84 : 0.88;
-    core[co.damper_len_m + i] = 0.31;
-    core[co.torsion_twist_deg + i] = 1.2;
-    core[co.torsion_torque_nm + i] = 420;
-    core[co.tire_fx + i] = i < 2 ? -420 : 360;
-    core[co.tire_fy + i] = 1200;
-    core[co.tire_fmax + i] = 4500;
-    core[co.tire_usage + i] = 0.28;
-    core[co.tire_status_code + i] = 0;
-    core[co.brake_disc_temp_c + i] = 340;
-  }
-
-  core[co.arb_twist_deg + 0] = 0.65;
-  core[co.arb_twist_deg + 1] = 0.42;
-  core[co.arb_torque_nm + 0] = 310;
-  core[co.arb_torque_nm + 1] = 220;
-  core[co.aero_downforce_n] = 11240;
-  core[co.aero_drag_n] = 2860;
-
-  ext[eo.euler_deg + 0] = -0.35;
-  ext[eo.euler_deg + 1] = 0.0;
-  ext[eo.euler_deg + 2] = 0.62;
-  ext[eo.cg_world + 1] = 0.31;
-  ext[eo.aero_cop_road + 1] = 0.25;
-
-  return { core, ext };
-}
-
-function createMockOscilloscopeController() {
-  const liveSeries = new OscilloscopeSeries(64);
-  const [channelGroup, setChannelGroup] = createSignal<OscilloscopeChannelGroupId>('loads');
-  const [sampleCount] = createSignal(600);
-  const [durationSec] = createSignal(6.0);
-  const [totalDropped] = createSignal(0);
-  const [sourceMode, setSourceMode] = createSignal<'live' | 'file'>('live');
-  const [cursorIndex, setCursorIndex] = createSignal<number | null>(null);
-  const [cursorTimeSec, setCursorTimeSec] = createSignal<number | null>(null);
-  const [hoverIndex] = createSignal<number | null>(null);
-  const [cursorReadout] = createSignal<ChannelCursorReadout | null>(null);
-  const [viewport] = createSignal<WaveformViewportSnapshot | null>(null);
-  const [activeSummary] = createSignal<SeriesSummary | null>(createSyntheticSummary());
-  const [baselineA, setBaselineA] = createSignal<{
-    readonly label: string;
-    readonly pinnedAtMs: number;
-    readonly sampleCount: number;
-    readonly durationSec: number;
-    readonly summary: SeriesSummary;
-    readonly series: OscilloscopeSeries;
-  } | null>(null);
-  const [compareEnabled, setCompareEnabled] = createSignal(true);
-  const [summaryDelta] = createSignal<SeriesSummaryDelta | null>(null);
-  const [frictionState] = createSignal<FrictionCirclesStateSnapshot | null>(createSyntheticFrictionState());
-  const [fileSeriesMeta] = createSignal<{
-    readonly fileName: string;
-    readonly sampleCount: number;
-    readonly durationSec: number;
-    readonly physicsConfigHash: string;
-    readonly experimentConfigHash: string;
-    readonly revisions: RevisionToken;
-  } | null>(null);
-  const [busyIo] = createSignal(false);
-
-  const pinBaselineA = () => {
-    const snap = {
-      label: 'Mock A',
-      pinnedAtMs: Date.now(),
-      sampleCount: sampleCount(),
-      durationSec: durationSec(),
-      summary: createSyntheticSummary(),
-      series: liveSeries,
-    };
-    setBaselineA(snap);
-    setCompareEnabled(true);
-    return snap;
-  };
-
-  const controller = {
-    channelGroup,
-    sampleCount,
-    durationSec,
-    totalDropped,
-    sourceMode,
-    cursorIndex,
-    cursorTimeSec,
-    hoverIndex,
-    cursorReadout,
-    viewport,
-    activeSummary,
-    baselineA,
-    compareEnabled,
-    summaryDelta,
-    frictionState,
-    fileSeriesMeta,
-    busyIo,
-    getLiveSeries: () => liveSeries,
-    getActiveSeries: () => liveSeries,
-    getWaveformRenderer: () => null,
-    getFrictionRenderer: () => null,
-    drainFromBackend: () => 0,
-    renderFrame: () => undefined,
-    mountWaveformCanvas: () => () => undefined,
-    unmountWaveformCanvas: () => undefined,
-    mountFrictionCanvas: () => () => undefined,
-    unmountFrictionCanvas: () => undefined,
-    setChannelGroup,
-    syncUnits: () => undefined,
-    zoomIn: () => undefined,
-    zoomOut: () => undefined,
-    resetView: () => undefined,
-    scrubToIndex: (index: number) => {
-      setCursorIndex(index);
-      setCursorTimeSec(index * 0.01);
-    },
-    clearCursor: () => {
-      setCursorIndex(null);
-      setCursorTimeSec(null);
-    },
-    syncCursorFromWorkbench: () => undefined,
-    returnToLive: async () => {
-      setSourceMode('live');
-      setCursorIndex(null);
-    },
-    pinBaselineA,
-    clearBaselineA: () => {
-      setBaselineA(null);
-    },
-    setCompareEnabled,
-    exportReplayFile: async () => ({
-      blob: new Blob([]),
-      bytes: new Uint8Array(),
-      fileName: 'mock.fs01replay',
-      format: 'fs01replay' as const,
-      compression: 'none' as const,
-      sampleCount: 0,
-      saved: false,
-    }),
-    importReplayFile: async () => ({
-      fileName: 'mock.fs01replay',
-      sampleCount: 0,
-      durationSec: 0,
-      physicsConfigHash: MOCK_HASH,
-      experimentConfigHash: MOCK_HASH,
-      revisions: { geometryRevision: 1, setupRevision: 1 },
-    }),
-    openReplayFromNativeDialog: async () => null,
-    syncDetachedWindowBinary: async () => undefined,
-    syncDetachedPlaybackState: async () => undefined,
-    loadSyntheticSeriesForBenchmark: () => 0,
-    getPerfStats: () => ({ waveform: null, friction: null }),
-    resetPerfStats: () => undefined,
-    dispose: () => undefined,
-  } as unknown as ReplayOscilloscopeController;
-
-  return { controller, pinBaselineA, setSourceMode };
-}
-
-function createMockSweepController(): SweepController {
-  const defaultX = SWEEP_AXIS_CATALOG[0]!;
-  const defaultY = SWEEP_AXIS_CATALOG[1]!;
-  const [xAxisPath, setXAxisPath] = createSignal<NumericSetupPath>(defaultX.path);
-  const [yAxisPath, setYAxisPath] = createSignal<NumericSetupPath>(defaultY.path);
-  const [xMin, setXMin] = createSignal(defaultX.min);
-  const [xMax, setXMax] = createSignal(defaultX.max);
-  const [yMin, setYMin] = createSignal(defaultY.min);
-  const [yMax, setYMax] = createSignal(defaultY.max);
-  const [gridSize, setGridSize] = createSignal<SweepGridPreset['id']>(SWEEP_GRID_PRESETS[0]!.id);
-  const [maneuverId, setManeuverId] = createSignal<SweepManeuverPresetId>(SWEEP_MANEUVER_PRESETS[0]!.id);
-  const [metricId, setMetricId] = createSignal<CarpetMetricId>(CARPET_METRIC_IDS[0]!);
-  const [colormap, setColormap] = createSignal<CarpetColormapId>('viridis');
-  const [showContours, setShowContours] = createSignal(true);
-  const [status] = createSignal<'idle' | 'running' | 'completed' | 'cancelled' | 'error'>('idle');
-  const [completedCells] = createSignal(0);
-  const [totalCells] = createSignal(256);
-  const [elapsedMs] = createSignal(0);
-  const [runId] = createSignal<string | null>(null);
-  const [baseRevisions] = createSignal<RevisionToken | null>({ geometryRevision: 1, setupRevision: 1 });
-  const [basePhysicsConfigHash] = createSignal<string | null>(MOCK_HASH);
-  const [baseExperimentConfigHash] = createSignal<string | null>(MOCK_HASH);
-  const [stale] = createSignal(false);
-  const [lastError] = createSignal<string | null>(null);
-  const [staleError] = createSignal<string | null>(null);
-  const [applying] = createSignal(false);
-  const [lastApplyResult] = createSignal<null>(null);
-  const [hoveredCell] = createSignal<null>(null);
-  const [selectedCell] = createSignal<null>(null);
-  const [viewport] = createSignal<CarpetViewportSnapshot | null>(null);
-
-  const metrics = CARPET_METRIC_IDS.map((id) => CARPET_METRIC_CATALOG[id]);
-
-  return {
-    axes: SWEEP_AXIS_CATALOG,
-    gridPresets: SWEEP_GRID_PRESETS,
-    maneuverPresets: SWEEP_MANEUVER_PRESETS,
-    metrics,
-    isNativeBackend: () => false,
-    xAxisPath,
-    yAxisPath,
-    xMin,
-    xMax,
-    yMin,
-    yMax,
-    gridSize,
-    maneuverId,
-    metricId,
-    colormap,
-    showContours,
-    status,
-    completedCells,
-    totalCells,
-    elapsedMs,
-    runId,
-    baseRevisions,
-    basePhysicsConfigHash,
-    baseExperimentConfigHash,
-    stale,
-    lastError,
-    staleError,
-    applying,
-    lastApplyResult,
-    hoveredCell,
-    selectedCell,
-    viewport,
-    setXAxis: (path: NumericSetupPath) => {
-      setXAxisPath(path);
-      const meta = SWEEP_AXIS_BY_PATH[path];
-      if (meta) {
-        setXMin(meta.min);
-        setXMax(meta.max);
-      }
-    },
-    setYAxis: (path: NumericSetupPath) => {
-      setYAxisPath(path);
-      const meta = SWEEP_AXIS_BY_PATH[path];
-      if (meta) {
-        setYMin(meta.min);
-        setYMax(meta.max);
-      }
-    },
-    setXRange: (min: number, max: number) => {
-      setXMin(min);
-      setXMax(max);
-    },
-    setYRange: (min: number, max: number) => {
-      setYMin(min);
-      setYMax(max);
-    },
-    setGridSize,
-    setManeuver: setManeuverId,
-    setMetric: setMetricId,
-    setColormap,
-    setShowContours,
-    startSweep: async () => null,
-    cancelSweep: async () => undefined,
-    applyCell: async () => null,
-    exportParquet: async () => null,
-    mountCanvas: () => () => undefined,
-    unmountCanvas: () => undefined,
-    notifyLiveConfigChanged: () => undefined,
-    getRenderer: () => null,
-    getCellInfo: () => null,
-    getPerfStats: () => null,
-    getCompletedResult: () => null,
-    getCompletedRequest: () => null,
-    dispose: async () => undefined,
-  } as unknown as SweepController;
-}
-
-function createMockWorkbenchStore() {
-  const initialConfig = createDefaultRigConfig();
-  const [spec, setSpec] = createSignal<SpecV3>({ ...initialConfig.spec });
-  const [setup, setSetup] = createSignal<SetupV3>({ ...initialConfig.setup });
-  const [condition, setCondition] = createSignal<ConditionV3>({ ...initialConfig.condition });
-  const [input, setInput] = createSignal<InputV3>({ ...initialConfig.input });
-  const [view, setView] = createSignal<ViewV3>({ ...initialConfig.view });
-
-  const [capabilities, setCapabilitiesRaw] = createSignal<WorkbenchCapabilities>({
-    nativeFileDialog: false,
-    oscPopout: false,
-    nativeSweep: false,
-  });
-  const setCapabilities = (patch: Partial<WorkbenchCapabilities>) => {
-    setCapabilitiesRaw((prev) => ({ ...prev, ...patch }));
-  };
-
-  const [revisions] = createSignal<RevisionToken>({ geometryRevision: 1, setupRevision: 1 });
-  const [physicsConfigHash] = createSignal(MOCK_HASH);
-  const [experimentConfigHash] = createSignal(MOCK_HASH);
-  const [staticFeatures] = createSignal<StaticFeatures | null>(createSyntheticStaticFeatures());
-  const [shellReady, setShellReady] = createSignal(true);
-  const [appReady] = createSignal(true);
-  const [bootError] = createSignal<string | null>(null);
-  const [activeBackend] = createSignal<'webgpu' | 'webgl2' | 'initializing'>('webgl2');
-  const [transportMode] = createSignal<TransportMode | null>('shared');
-
-  const [running, setRunning] = createSignal(true);
-  const [playbackRate, setPlaybackRateSignal] = createSignal<PlaybackRate>(1);
-  const [replaySession, setReplaySession] = createSignal<ReplaySessionInfo | null>(null);
-
-  const [cameraPreset, setCameraPreset] = createSignal<CameraPresetName | null>('threeQuarter');
-  const [cameraMode, setCameraMode] = createSignal<CameraMode>(initialConfig.view.cameraMode);
-  const [cameraProjection] = createSignal<CameraProjection>('perspective');
-  const [tempPreset, setTempPreset] = createSignal<TempPresetState | null>(null);
-  const [globalBaseline, setGlobalBaselineSignal] = createSignal<GlobalBaselineSnapshot | null>(null);
-
-  const [selfTestOpen, setSelfTestOpen] = createSignal(false);
-  const [selfTestLoading] = createSignal(false);
-  const [selfTestReport, setSelfTestReport] = createSignal<SelfTestReport | null>(
-    createSyntheticSelfTestReport(),
-  );
-  const [selfTestError] = createSignal<string | null>(null);
-
-  const [oscilloscopeOpen, setOscilloscopeOpen] = createSignal(false);
-  const [oscilloscopeDetached, setOscilloscopeDetached] = createSignal(false);
-  const [carpetPlotOpen, setCarpetPlotOpen] = createSignal(false);
-
-  const [toastMessage, setToastMessage] = createSignal<string | null>(null);
-  const [warnings] = createSignal<ConfigWarning[]>([]);
-  const [migrationIssues] = createSignal<MigrationIssue[]>([]);
-  const [persistenceError] = createSignal<string | null>(null);
-
-  const layout = createLayoutStore(
-    typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1440,
-  );
-  const telemetryStore = createTelemetryStore({
-    initialRideHeightFrontMm: initialConfig.setup.rideHeightF,
-    initialRideHeightRearMm: initialConfig.setup.rideHeightR,
-    getWheelRadius: () => spec().wheelRadius,
-  });
-  const { core, ext } = createSyntheticTelemetryBuffers();
-  let syntheticSeq = 1;
-  let syntheticTime = 1.25;
-  telemetryStore.syncTelemetryFromBuffers(core, ext, syntheticSeq, syntheticTime);
-  telemetryStore.setFps(60);
-
-  const tweakTelemetry = (patch: Partial<GlobalBaselineLiveScalars>) => {
-    const co = CORE_FRAME_OFFSETS;
-    const eo = FRAME_EXTENSION_OFFSETS;
-    if (patch.heave !== undefined) core[co.body_pos + 1] = patch.heave / 1000;
-    if (patch.roll !== undefined) ext[eo.euler_deg + 0] = patch.roll;
-    if (patch.pitch !== undefined) ext[eo.euler_deg + 1] = patch.pitch;
-    if (patch.yawRate !== undefined) core[co.omega_body + 1] = (patch.yawRate * Math.PI) / 180;
-    if (patch.rhF !== undefined) core[co.ride_height_mm + 0] = patch.rhF;
-    if (patch.rhR !== undefined) core[co.ride_height_mm + 1] = patch.rhR;
-    if (patch.loadFL !== undefined) core[co.normal_load + 0] = patch.loadFL;
-    if (patch.loadFR !== undefined) core[co.normal_load + 1] = patch.loadFR;
-    if (patch.loadRL !== undefined) core[co.normal_load + 2] = patch.loadRL;
-    if (patch.loadRR !== undefined) core[co.normal_load + 3] = patch.loadRR;
-    if (patch.speedKph !== undefined) {
-      core[co.vel_road + 0] = patch.speedKph / 3.6;
-      core[co.vel_road + 2] = 0;
-    }
-    if (patch.aeroDown !== undefined) core[co.aero_downforce_n] = patch.aeroDown;
-    if (patch.aeroDrag !== undefined) core[co.aero_drag_n] = patch.aeroDrag;
-    syntheticSeq += 1;
-    syntheticTime += 0.02;
-    core[co.frame_seq] = syntheticSeq;
-    core[co.sim_time] = syntheticTime;
-    telemetryStore.syncTelemetryFromBuffers(core, ext, syntheticSeq, syntheticTime);
-  };
-
-  const setGlobalBaseline = () => {
-    const t = telemetryStore.telemetry;
-    setGlobalBaselineSignal(
-      captureGlobalBaselineSnapshot({
-        staticFeatures: staticFeatures(),
-        simTimeSec: t.simTime(),
-        scalars: {
-          heave: t.heaveMm(),
-          roll: t.rollDeg(),
-          pitch: t.pitchDeg(),
-          yawRate: t.yawRateDeg(),
-          rhF: t.rideHeightFrontMm(),
-          rhR: t.rideHeightRearMm(),
-          loadFL: t.normalLoad[0](),
-          loadFR: t.normalLoad[1](),
-          loadRL: t.normalLoad[2](),
-          loadRR: t.normalLoad[3](),
-          speedKph: t.speedKph(),
-          aeroDown: t.downforceN(),
-          aeroDrag: t.dragN(),
-        },
-      }),
-    );
-  };
-  const clearGlobalBaseline = () => {
-    setGlobalBaselineSignal(null);
-  };
-
-  const oscMock = createMockOscilloscopeController();
-  const sweep = createMockSweepController();
-
-  const getFullConfig = (): RigConfigV3 => ({
-    spec: spec(),
-    setup: setup(),
-    condition: condition(),
-    input: input(),
-    view: view(),
-  });
-
-  const bootMilestones: BootMilestones = {
-    shellReadyMs: 12,
-    appReadyMs: 18,
-    transport: 'shared',
-    backend: 'webgl2',
-    deferredNoHwGpu: false,
-    gpuAdapterInfo: 'ui-harness-mock',
-  };
-
-  const store: WorkbenchStore = {
-    spec,
-    setup,
-    condition,
-    input,
-    view,
-    defaults: RIG_DEFAULTS,
-    playbackRates: PLAYBACK_RATES,
-    capabilities,
-    revisions,
-    physicsConfigHash,
-    experimentConfigHash,
-    staticFeatures,
-    shellReady,
-    appReady,
-    bootError,
-    activeBackend,
-    transportMode,
-    running,
-    playbackRate,
-    replaySession,
-    isFrozen: () => !running() || replaySession() !== null,
-    cameraPreset,
-    cameraMode,
-    cameraProjection,
-    tempPreset,
-    globalBaseline,
-    setGlobalBaseline,
-    clearGlobalBaseline,
-    selfTestOpen,
-    selfTestLoading,
-    selfTestReport,
-    selfTestError,
-    oscilloscopeOpen,
-    setOscilloscopeOpen,
-    toggleOscilloscope: () => setOscilloscopeOpen((prev) => !prev),
-    oscilloscopeDetached,
-    popoutOscilloscope: async () => {
-      setOscilloscopeDetached(true);
-    },
-    redockOscilloscope: async () => {
-      setOscilloscopeDetached(false);
-    },
-    oscilloscope: oscMock.controller,
-    carpetPlotOpen,
-    setCarpetPlotOpen,
-    toggleCarpetPlot: () => setCarpetPlotOpen((prev) => !prev),
-    sweep,
-    ...layout,
-    toastMessage,
-    showToast: (message: string) => setToastMessage(message),
-    warnings,
-    migrationIssues,
-    persistenceError,
-    telemetry: telemetryStore.telemetry,
-    labels3D: telemetryStore.labels3D,
-    bootWorker: async (): Promise<BackendReady> => ({
-      protocolVersion: 5,
-      sessionId: 'ui-harness',
-      epoch: 1,
-      backend: 'wasm-worker',
-      transport: 'shared',
-      capabilities: {
-        sharedTransport: false,
-        transferableTransport: false,
-        nativeSweep: false,
-        workerPoolSweep: false,
-        maxSweepWorkers: 0,
-      },
-      config: getFullConfig(),
-      revisions: revisions(),
-      physicsConfigHash: MOCK_HASH,
-      experimentConfigHash: MOCK_HASH,
-      effectiveStep: 0,
-      inputEventSeq: 0,
-      staticFeatures: staticFeatures()!,
-      warnings: [],
-    }),
-    mountViewport: async () => undefined,
-    unmountViewport: () => undefined,
-    markShellMounted: () => setShellReady(true),
-    dispose: async () => undefined,
-    togglePlayPause: async () => {
-      setRunning((prev) => !prev);
-    },
-    play: async () => {
-      setRunning(true);
-    },
-    pause: async () => {
-      setRunning(false);
-    },
-    resetSimulation: async () => {
-      setReplaySession(null);
-    },
-    setPlaybackRate: async (rate: number) => {
-      setPlaybackRateSignal(rate as PlaybackRate);
-    },
-    stepFrame: async () => {
-      setRunning(false);
-      setReplaySession(createSyntheticReplaySession());
-    },
-    closeReplay: async () => {
-      setReplaySession(null);
-    },
-    updateSpec: async (patch: Partial<SpecV3>) => {
-      setSpec((prev) => ({ ...prev, ...patch }));
-    },
-    applyChassisPreset: async (presetId: 'modern' | 'lightweight') => {
-      setSpec((prev) => ({ ...prev, chassisPreset: presetId }));
-    },
-    updateSetup: async (patch: Partial<SetupV3>) => {
-      setSetup((prev) => ({ ...prev, ...patch }));
-    },
-    updateCondition: async (patch: Partial<ConditionV3>) => {
-      setCondition((prev) => ({ ...prev, ...patch }));
-    },
-    updateInput: async (patch: InputPatch) => {
-      setInput((prev) => ({
-        ...prev,
-        ...(patch.steerDeg !== undefined ? { steerDeg: patch.steerDeg } : {}),
-        ...(patch.steerHold !== undefined ? { steerHold: patch.steerHold } : {}),
-        ...(patch.throttle !== undefined ? { throttle: patch.throttle } : {}),
-        ...(patch.brake !== undefined ? { brake: patch.brake } : {}),
-        ...(patch.excitationLoop !== undefined ? { excitationLoop: patch.excitationLoop } : {}),
-        ...(patch.excitation === null ? { excitation: null } : {}),
-      }));
-    },
-    triggerExcitationPreset: async (kind: ExcitationKind) => {
-      setTempPreset({ kind, label: kind, savedSetup: {} });
-    },
-    stopExcitation: async () => {
-      setTempPreset(null);
-    },
-    restoreTempPreset: async () => {
-      setTempPreset(null);
-    },
-    resetAllDefaults: async () => {
-      const fresh = createDefaultRigConfig();
-      setSpec(fresh.spec);
-      setSetup(fresh.setup);
-      setCondition(fresh.condition);
-      setInput(fresh.input);
-      setView(fresh.view);
-    },
-    updateView: (patch: Partial<ViewV3>) => {
-      setView((prev) => ({ ...prev, ...patch }));
-    },
-    setQualityPreset: (preset: QualityPreset) => {
-      setView((prev) => ({ ...prev, qualityPreset: preset }));
-    },
-    setRenderBackend: async (backend: RenderBackend) => {
-      setView((prev) => ({ ...prev, renderBackend: backend }));
-    },
-    selectCameraPreset: (preset: CameraPresetName) => {
-      setCameraPreset(preset);
-    },
-    selectCameraMode: (mode: CameraMode) => {
-      setCameraMode(mode);
-      setView((prev) => ({ ...prev, cameraMode: mode }));
-    },
-    toggleXray: () => {
-      setView((prev) => ({ ...prev, xray: !prev.xray }));
-    },
-    runSelfTests: async () => {
-      const report = createSyntheticSelfTestReport();
-      setSelfTestReport(report);
-      setSelfTestOpen(true);
-      return report;
-    },
-    closeSelfTestModal: () => {
-      setSelfTestOpen(false);
-    },
-    exportSetupJson: () => JSON.stringify(getFullConfig()),
-    importSetupJson: async () => undefined,
-    importSetupJsonFromNativeDialog: async () => false,
-    exportScreenshot: async (): Promise<PosterExportResult> => ({
-      blob: new Blob([]),
-      width: 1440,
-      height: 900,
-      fileName: 'mock-poster.png',
-      saved: false,
-    }),
-    pullLatestFrame: () => false,
-    syncTelemetryFromBuffers: telemetryStore.syncTelemetryFromBuffers,
-    resetTelemetryTiming: telemetryStore.resetTelemetryTiming,
-    getLatestFrameBuffers: telemetryStore.getLatestFrameBuffers,
-    captureSnapshot: async () => null,
-    getFullConfig,
-    getBootMilestones: () => ({ ...bootMilestones }),
-    getTelemetryTimingSummary: telemetryStore.getTelemetryTimingSummary,
-    getRendererStats: (): RenderFrameStats | null => null,
-  };
-
-  return {
-    store,
-    setCapabilities,
-    setReplaySession,
-    tweakTelemetry,
-    pinBaselineA: oscMock.pinBaselineA,
-    setOscSourceMode: oscMock.setSourceMode,
-  };
-}
-
-function createMockDetachedHost(): DetachedOscilloscopeHost {
-  const [channelGroup, setChannelGroup] = createSignal<OscilloscopeChannelGroupId>('loads');
-  const [units] = createSignal<LoadUnit>('N');
-  const [sourceMode, setSourceMode] = createSignal<'live' | 'file'>('live');
-  const [running] = createSignal(true);
-  const [isReplay, setIsReplay] = createSignal(false);
-  const [sampleCount] = createSignal(600);
-  const [durationSec] = createSignal(6.0);
-  const [cursorIndex] = createSignal<number | null>(null);
-  const [hoverIndex] = createSignal<number | null>(null);
-  const [cursorReadout] = createSignal<ChannelCursorReadout | null>(null);
-  const [viewport] = createSignal<WaveformViewportSnapshot | null>(null);
-  const [activeSummary] = createSignal<SeriesSummary | null>(createSyntheticSummary());
-  const [summaryDelta] = createSignal<SeriesSummaryDelta | null>(null);
-  const [baseline, setBaseline] = createSignal<{ readonly label: string; readonly sampleCount: number } | null>(null);
-  const [compareEnabled, setCompareEnabled] = createSignal(true);
-  const [frictionState] = createSignal<FrictionCirclesStateSnapshot | null>(createSyntheticFrictionState());
-  const [busyIo] = createSignal(false);
-  const [framesReceived] = createSignal<number | null>(12);
-  const [bridgeError] = createSignal<string | null>(null);
 
   const viewModel: OscilloscopeViewModel = {
     channelGroup,
-    units,
-    sourceMode,
-    running,
-    isReplay,
-    sampleCount,
-    durationSec,
-    cursorIndex,
-    hoverIndex,
-    cursorReadout,
+    units: () => 'N',
+    sourceMode: () => 'live',
+    running: () => true,
+    isReplay: () => false,
+    sampleCount: () => 240,
+    durationSec: () => 2.4,
+    cursorIndex: () => 155,
+    hoverIndex: () => null,
+    cursorReadout: () => null,
     viewport,
-    activeSummary,
-    summaryDelta,
+    activeSummary: (): SeriesSummary | null => null,
+    summaryDelta: () => null,
     baseline,
     compareEnabled,
-    frictionState,
-    busyIo,
-    framesReceived,
-    bridgeError,
-    mountWaveformCanvas: () => () => undefined,
-    mountFrictionCanvas: () => () => undefined,
+    frictionState: () => frictionState,
+    busyIo: () => false,
+    framesReceived: () => 12,
+    bridgeError: () => null,
+    mountWaveformCanvas: () => () => {},
+    mountFrictionCanvas: () => () => {},
     setChannelGroup,
-    zoomIn: () => undefined,
-    zoomOut: () => undefined,
-    resetView: () => undefined,
-    returnToLive: () => {
-      setSourceMode('live');
-      setIsReplay(false);
-    },
-    pinBaselineA: () => {
-      setBaseline({ label: 'Detached A', sampleCount: 600 });
-    },
-    clearBaselineA: () => {
-      setBaseline(null);
-    },
+    zoomIn: () => setViewport((v) => (v ? { ...v, viewWindowSec: Math.max(0.5, v.viewWindowSec * 0.5) } : v)),
+    zoomOut: () => setViewport((v) => (v ? { ...v, viewWindowSec: Math.min(60, v.viewWindowSec * 2) } : v)),
+    resetView: () => setViewport((v) => (v ? { ...v, viewWindowSec: 6.0 } : v)),
+    returnToLive: () => {},
+    pinBaselineA: () => setBaseline({ label: 'Pin A', sampleCount: 240 }),
+    clearBaselineA: () => setBaseline(null),
     setCompareEnabled,
   };
 
   return {
     viewModel,
-    connect: () => undefined,
-    dispose: () => undefined,
-    redock: () => undefined,
+    connect() {},
+    dispose() {},
+    redock() {
+      (window as unknown as { __FS01_DETACHED_REDOCKED__?: boolean }).__FS01_DETACHED_REDOCKED__ = true;
+    },
   };
-}
-
-interface UiHarnessHandle {
-  readonly ready: boolean;
-  readonly mode: 'workbench' | 'detached';
-  readonly store: WorkbenchStore | null;
-  readonly setCapabilities: (patch: Partial<WorkbenchCapabilities>) => void;
-  readonly setReplayActive: (active: boolean) => void;
-  readonly tweakTelemetry: (patch: Partial<GlobalBaselineLiveScalars>) => void;
-  readonly pinOscBaseline: () => void;
-}
-
-declare global {
-  interface Window {
-    __FS01_UI_HARNESS__?: UiHarnessHandle;
-  }
 }
 
 const root = document.getElementById('app');
 const params = new URLSearchParams(window.location.search);
-const mode = params.get('mode') === 'detached' ? 'detached' : 'workbench';
+const mode = params.get('mode') === 'detached-osc' ? 'detached-osc' : 'workstation';
 
 if (root) {
-  if (mode === 'detached') {
+  if (mode === 'detached-osc') {
+    const host = createDetachedHarnessHost();
     render(
-      () => (
-        <DetachedOscilloscopeApp
-          palette={OSCILLOSCOPE_PALETTE}
-          createController={createMockDetachedHost}
-        />
-      ),
+      () => <DetachedOscilloscopeApp palette={OSCILLOSCOPE_PALETTE} createController={() => host} />,
       root,
     );
-    window.__FS01_UI_HARNESS__ = {
+    (window as unknown as { __FS01_UI_HARNESS__?: unknown }).__FS01_UI_HARNESS__ = {
       ready: true,
-      mode: 'detached',
-      store: null,
-      setCapabilities: () => undefined,
-      setReplayActive: () => undefined,
-      tweakTelemetry: () => undefined,
-      pinOscBaseline: () => undefined,
+      mode: 'detached-osc',
     };
   } else {
-    const mock = createMockWorkbenchStore();
-    window.addEventListener('resize', () => {
-      mock.store.updateViewportWidth(window.innerWidth);
+    const store = createWorkstationStore({
+      storage: null,
+      clientFactory: createHarnessWorkerClient,
+      rendererFactory: createMockRenderer,
+      presetCompareRunner: runMockPresetCompare,
+      autoStart: false,
+      capabilities: { nativeFileDialog: false, oscPopout: true, nativeSweep: false },
     });
-    render(() => <App store={mock.store} palette={OSCILLOSCOPE_PALETTE} />, root);
-    window.__FS01_UI_HARNESS__ = {
-      ready: true,
-      mode: 'workbench',
-      store: mock.store,
-      setCapabilities: mock.setCapabilities,
-      setReplayActive: (active: boolean) => {
-        mock.setReplaySession(active ? createSyntheticReplaySession() : null);
-      },
-      tweakTelemetry: mock.tweakTelemetry,
-      pinOscBaseline: () => {
-        mock.pinBaselineA();
-      },
-    };
+
+    // Open a default tuning tab and drain initial synthetic samples so every zone is populated immediately.
+    store.setupTabs.openTab('frontTorsion');
+    store.setupTabs.openTab('aeroWings');
+
+    render(() => <App store={store} palette={OSCILLOSCOPE_PALETTE} />, root);
+    store.markShellMounted();
+
+    void store.bootWorker().then(() => {
+      store.oscilloscopeStack.drainFromBackend();
+      store.oscilloscopeStack.renderFrame();
+      (window as unknown as { __FS01_UI_HARNESS__?: unknown }).__FS01_UI_HARNESS__ = {
+        ready: true,
+        mode: 'workstation',
+        store,
+      };
+    });
   }
 }

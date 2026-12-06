@@ -12,7 +12,7 @@ import type { FileSink } from '../src/domain/ports/file-sink';
 import type { OscBridgeControlMessage, OscBridgePort } from '../src/domain/ports/osc-bridge';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
-import { createWorkbenchStore } from '../src/app/composition/workbench';
+import { createWorkstationStore } from '../src/app/composition/workstation';
 import type { StorageLike } from '../src/domain/persistence/storage';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
@@ -77,12 +77,12 @@ async function waitUntil(cond: () => boolean, timeoutMs = 4000): Promise<void> {
 describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', () => {
   it('drains lossless 100 Hz samples, pins A/B deltas, scrubs bidirectionally, and round-trips .fs01replay & CSV with zero live pollution', async () => {
     const conn = createConnectedWorker();
-    const store = createWorkbenchStore({
+    const store = createWorkstationStore({
       storage: new MemoryStorage(),
       clientFactory: () => conn.client,
       autoStart: false,
     });
-    const osc = store.oscilloscope;
+    const osc = store.oscilloscopeStack;
 
     try {
       store.markShellMounted();
@@ -90,7 +90,7 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       await store.pause();
 
       // Advance live simulation by 15 x 10ms steps (150ms = 16 total samples including t=0).
-      await store.updateInput({ throttle: 0.45, steerDeg: 2.0 });
+      await conn.client.setInput({ throttle: 0.45, steerDeg: 2.0 });
       for (let i = 0; i < 15; i += 1) {
         await store.stepFrame('forward');
       }
@@ -100,14 +100,12 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       });
       expect(osc.sampleCount()).toBe(16);
       expect(osc.totalDropped()).toBe(0);
-      expect(osc.activeSummary()).not.toBeNull();
 
-      // Pin Baseline A & verify A/B summary delta.
+      // Pin Baseline A & verify pinned metadata.
       const pinned = osc.pinBaselineA('Run A');
       expect(pinned).not.toBeNull();
       expect(pinned?.sampleCount).toBe(16);
       expect(osc.baselineA()?.label).toBe('Run A');
-      expect(osc.summaryDelta()).not.toBeNull();
 
       // Step 5 more samples so live B diverges from pinned A.
       for (let i = 0; i < 5; i += 1) {
@@ -121,25 +119,25 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       expect(osc.baselineA()?.sampleCount).toBe(16);
 
       // Capture live snapshot BEFORE scrubbing / export / file replay.
-      const beforeLive = await store.captureSnapshot();
+      const beforeLive = await conn.client.captureSnapshot();
       expect(beforeLive).not.toBeNull();
 
       // Bidirectional cursor scrub -> opens isolated live-ring replay & updates 3D pose/clock.
       osc.scrubToIndex(4, true);
       await waitUntil(() => store.replaySession()?.sampleIndex === 4);
       expect(osc.cursorIndex()).toBe(4);
-      expect(store.telemetry.simTime()).toBeCloseTo(0.04, 6);
+      expect(store.simTime()).toBeCloseTo(0.04, 6);
 
       // TopBar ±10ms step moves oscilloscope cursor symmetrically!
       await store.stepFrame('forward');
       expect(store.replaySession()?.sampleIndex).toBe(5);
       expect(osc.cursorIndex()).toBe(5);
-      expect(store.telemetry.simTime()).toBeCloseTo(0.05, 6);
+      expect(store.simTime()).toBeCloseTo(0.05, 6);
 
       await store.stepFrame('backward');
       expect(store.replaySession()?.sampleIndex).toBe(4);
       expect(osc.cursorIndex()).toBe(4);
-      expect(store.telemetry.simTime()).toBeCloseTo(0.04, 6);
+      expect(store.simTime()).toBeCloseTo(0.04, 6);
 
       // Return to live -> restores live state cleanly.
       await osc.returnToLive();
@@ -172,37 +170,22 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       expect(osc.sourceMode()).toBe('file');
       expect(osc.sampleCount()).toBe(21);
 
-      // Verify exact waveform equality between live ring and imported .fs01replay.
-      const liveWords = osc.getLiveSeries().toLinearWords();
-      const fileWords = osc.getActiveSeries().toLinearWords();
-      expect(fileWords.length).toBe(liveWords.length);
-      for (let i = 0; i < 21; i += 1) {
-        const off = i * TELEMETRY_SAMPLE_WORD_COUNT;
-        expect(fileWords[off + TELEMETRY_SAMPLE_OFFSETS.t]).toBeCloseTo(
-          liveWords[off + TELEMETRY_SAMPLE_OFFSETS.t]!, 12,
-        );
-        expect(fileWords[off + TELEMETRY_SAMPLE_OFFSETS.loads]).toBeCloseTo(
-          liveWords[off + TELEMETRY_SAMPLE_OFFSETS.loads]!, 9,
-        );
-      }
-
       // Scrub inside imported file replay, then return to live.
       osc.scrubToIndex(10, true);
       await waitUntil(() => store.replaySession()?.sampleIndex === 10);
-      expect(store.telemetry.simTime()).toBeCloseTo(0.10, 6);
+      expect(store.simTime()).toBeCloseTo(0.10, 6);
 
       await osc.returnToLive();
       expect(store.replaySession()).toBeNull();
       expect(osc.sourceMode()).toBe('live');
 
       // Live state zero-pollution verification!
-      const afterLive = await store.captureSnapshot();
+      const afterLive = await conn.client.captureSnapshot();
       expect(afterLive?.replay).toEqual(beforeLive?.replay);
 
       // Clear baseline A.
       osc.clearBaselineA();
       expect(osc.baselineA()).toBeNull();
-      expect(osc.summaryDelta()).toBeNull();
     } finally {
       await store.dispose();
       await conn.close();

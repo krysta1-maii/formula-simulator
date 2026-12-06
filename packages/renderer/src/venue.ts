@@ -54,7 +54,6 @@ export interface VenueFrameInput {
 
 export interface VenueHandle {
   readonly root: any;
-  applyVenue(venue: 'rig' | 'provingGround'): void;
   applyView(view: ViewV3): void;
   applyFrame(core: Float64Array, extension: Float64Array, spec: SpecV3): void;
   getDrawCallEstimate(): {
@@ -72,8 +71,6 @@ export interface CreateVenueOptions {
   lifecycle?: LifecycleTrackerLike;
   initialVenue?: 'rig' | 'provingGround';
 }
-
-type Venue = 'rig' | 'provingGround';
 
 /* ------------------------------------------------------------------ constants */
 
@@ -821,11 +818,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   /* ================= handle ================= */
   const handle: VenueHandle = {
     root,
-
-    /** Compatibility shim: maps any requested venue onto the single rolling-drum / 7-post rig. */
-    applyVenue(_next: Venue) {
-      applyVisibility();
-    },
 
     applyView(view) {
       showLoads = Boolean(view.showLoads);

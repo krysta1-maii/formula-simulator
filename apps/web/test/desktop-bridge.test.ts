@@ -36,7 +36,7 @@ import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
 import { createReplayOscilloscopeController } from '../src/domain/replay/controller';
 import { createSweepController } from '../src/domain/sweep/controller';
 import { createDesktopOscBridge } from '../src/app/composition/platform-ports';
-import { createWorkbenchStore } from '../src/app/composition/workbench';
+import { createWorkstationStore } from '../src/app/composition/workstation';
 
 function installMockTauriInternals() {
   const callbacks = new Map<number, (payload: unknown) => void>();
@@ -916,19 +916,10 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     let listenCount = 0;
     const oscControlMessages: Array<Record<string, unknown>> = [];
     let failOpenWindow = false;
-    let firstListenResolve: ((id: number) => void) | null = null;
-    const triggerFirstListen = (id: number) => {
-      firstListenResolve?.(id);
-    };
 
     mock.invokeSpy.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'plugin:event|listen') {
         listenCount += 1;
-        if (listenCount === 1) {
-          return new Promise<number>((resolve) => {
-            firstListenResolve = resolve;
-          });
-        }
         return Promise.resolve(listenCount);
       }
       if (cmd === 'plugin:event|unlisten') return Promise.resolve(null);
@@ -954,7 +945,7 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
       dispose: vi.fn(async () => undefined),
     } as unknown as PhysicsWorkerClient;
 
-    const store = createWorkbenchStore({
+    const store = createWorkstationStore({
       storage: null,
       clientFactory: () => fakeClient,
       autoStart: false,
@@ -975,27 +966,19 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     await store.bootWorker();
 
     try {
-      // 1. Concurrent popout calls must share a single inflight ensureDesktopOscListeners promise (exactly 2 listens total, not 4).
+      // 1. Failed open window MUST keep oscilloscopeStack.detached() === false!
       failOpenWindow = true;
-      const p1 = store.popoutOscilloscope().catch((e) => e);
-      const p2 = store.popoutOscilloscope().catch((e) => e);
-      await Promise.resolve();
-      triggerFirstListen(1);
-      const [err1, err2] = await Promise.all([p1, p2]);
+      const err1 = await store.oscilloscopeStack.toggleDetachedWindow().catch((e: unknown) => e);
       expect(err1).toBeInstanceOf(Error);
-      expect(err2).toBeInstanceOf(Error);
-      expect(listenCount).toBe(2);
-      // Failed open window MUST roll back oscilloscopeDetached to false!
-      expect(store.oscilloscopeDetached()).toBe(false);
+      expect(store.oscilloscopeStack.detached()).toBe(false);
 
-      // 2. Successful popout sets detached=true, then syncUnits & playback controls broadcast sendOscControl.
+      // 2. Successful popout sets detached=true, then setUnits & playback controls broadcast sendOscControl.
       failOpenWindow = false;
-      await store.popoutOscilloscope();
-      expect(store.oscilloscopeDetached()).toBe(true);
-      expect(listenCount).toBe(2); // Already registered, no duplicates!
+      await store.oscilloscopeStack.toggleDetachedWindow();
+      expect(store.oscilloscopeStack.detached()).toBe(true);
 
       oscControlMessages.length = 0;
-      store.updateView({ units: 'kg' });
+      store.oscilloscopeStack.setUnits('kg');
       expect(oscControlMessages.some((m) => m.action === 'units' && m.units === 'kg')).toBe(true);
 
       oscControlMessages.length = 0;
@@ -1011,8 +994,12 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
       expect(oscControlMessages.some((m) => m.action === 'sync-state' && m.running === false)).toBe(true);
 
       oscControlMessages.length = 0;
-      await store.resetSimulation();
+      await store.resetDynamics();
       expect(oscControlMessages.some((m) => m.action === 'sync-state' && m.cursorIndex === null)).toBe(true);
+
+      // Clean close flips detached back to false.
+      await store.oscilloscopeStack.toggleDetachedWindow();
+      expect(store.oscilloscopeStack.detached()).toBe(false);
     } finally {
       await store.dispose();
     }

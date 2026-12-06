@@ -20,7 +20,6 @@ import {
   computeResizedOscDockHeight,
   computeResizedPanelWidth,
 } from '../src/ui/hooks/resize-drag';
-import { createLayoutStore } from '../src/ui/stores/layout-store';
 
 class MemoryStorage implements StorageLike {
   readonly data = new Map<string, string>();
@@ -238,31 +237,26 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
     expect(futureStorage.getItem(FS01_LAYOUT_STORAGE_KEY)).toBe(futureRaw);
   });
 
-  it('与五层配置持久化严格隔离，且 createLayoutStore 自动读写与钳制三项尺寸', () => {
+  it('与五层配置持久化严格隔离，且读写三项尺寸时保持独立键位与边界钳制', () => {
     const storage = new MemoryStorage();
     const rig = createDefaultRigConfig();
     persistRigLayers(rig, ['setup', 'condition', 'view'], storage);
 
-    const storeA = createLayoutStore(1440, storage);
-    expect(storeA.leftPanelWidth()).toBe(300);
-    expect(storeA.rightPanelWidth()).toBe(300);
-    expect(storeA.oscDockHeight()).toBe(220);
+    expect(loadLayoutPreferences(storage).preferences).toEqual({
+      leftPanelWidth: 300,
+      rightPanelWidth: 300,
+      oscDockHeight: 220,
+    });
 
-    storeA.setLeftPanelWidth(385);
-    storeA.setRightPanelWidth(240); // clamped to 260
-    storeA.setOscDockHeight(335);
-    expect(storeA.leftPanelWidth()).toBe(385);
-    expect(storeA.rightPanelWidth()).toBe(260);
-    expect(storeA.oscDockHeight()).toBe(335);
+    saveLayoutPreferences({ leftPanelWidth: 385, rightPanelWidth: 240, oscDockHeight: 335 }, storage);
+    expect(loadLayoutPreferences(storage).preferences).toEqual({
+      leftPanelWidth: 385,
+      rightPanelWidth: 260,
+      oscDockHeight: 335,
+    });
 
-    storeA.setOscDockHeight(999); // clamped to 420
-    expect(storeA.oscDockHeight()).toBe(420);
-
-    // Reloading layout store reads persisted panel widths & dock height.
-    const storeB = createLayoutStore(1440, storage);
-    expect(storeB.leftPanelWidth()).toBe(385);
-    expect(storeB.rightPanelWidth()).toBe(260);
-    expect(storeB.oscDockHeight()).toBe(420);
+    saveLayoutPreferences({ leftPanelWidth: 385, rightPanelWidth: 260, oscDockHeight: 999 }, storage);
+    expect(loadLayoutPreferences(storage).preferences.oscDockHeight).toBe(420);
 
     // Five-layer rig config keys remain completely untouched & warning-free.
     expect(storage.getItem(STORAGE_KEYS.setupV3)).not.toBeNull();

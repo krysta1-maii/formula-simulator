@@ -4,7 +4,7 @@ import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
 import { exportEngineeringPoster, type PosterPalette } from '../src/domain/export/poster';
 import type { FileSink } from '../src/domain/ports/file-sink';
 import { createDesktopFileSink } from '../src/app/composition/platform-ports';
-import { createPosterPalette } from '../src/app/composition/workbench';
+import { createPosterPalette } from '../src/app/composition/workstation';
 
 interface MockCanvasState {
   width: number;

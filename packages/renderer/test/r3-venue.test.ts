@@ -126,16 +126,13 @@ function makeLifecycleSpy() {
 }
 
 describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & instanced overlays)', () => {
-  it('builds with empty textures and respects the <=6 draw-call budget for both venues', () => {
+  it('builds with empty textures and respects the <=6 draw-call budget on the single rig', () => {
     const venue = createVenue({ textures: {} });
     venue.applyView(view());
     const { core, ext } = makeFrames({ roadU: 0.5 });
-    for (const v of ['rig', 'provingGround'] as const) {
-      venue.applyVenue(v);
-      venue.applyFrame(core, ext, SPEC);
-      expect(venue.getVisibleDrawCalls()).toBeGreaterThan(0);
-      expect(venue.getVisibleDrawCalls()).toBeLessThanOrEqual(6);
-    }
+    venue.applyFrame(core, ext, SPEC);
+    expect(venue.getVisibleDrawCalls()).toBeGreaterThan(0);
+    expect(venue.getVisibleDrawCalls()).toBeLessThanOrEqual(6);
     const est = venue.getDrawCallEstimate();
     expect(est.rig).toBeLessThanOrEqual(6);
     expect(est.provingGround).toBeLessThanOrEqual(6);
@@ -197,7 +194,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     venue.dispose();
   });
 
-  it('toggles overlays via mesh visibility and maps applyVenue compatibility shim to single rig', () => {
+  it('toggles overlays via mesh visibility on the single rig without applyVenue shim', () => {
     const venue = createVenue({ textures: {}, initialVenue: 'rig' });
     venue.applyView(view());
     const all = venue.getVisibleDrawCalls();
@@ -205,8 +202,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     venue.applyView(view({ showLoads: false }));
     expect(venue.getVisibleDrawCalls()).toBe(all - 1);
     venue.applyView(view({ showLoads: false, showTireForces: false, showAeroCoP: false, showCG: false }));
-    expect(venue.getVisibleDrawCalls()).toBe(2);
-    venue.applyVenue('provingGround');
     expect(venue.getVisibleDrawCalls()).toBe(2);
     expect(venue.root.getObjectByName('venue-rig').visible).toBe(true);
     expect(venue.root.getObjectByName('venue-lit').visible).toBe(true);
@@ -223,7 +218,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(() => venue.applyFrame(zero.core, zero.ext, SPEC)).not.toThrow();
     const real = makeFrames({ roadU: 1.2, bodyX: 43, bodyZ: -17 });
     for (let k = 0; k < 100; k += 1) {
-      venue.applyVenue(k % 2 ? 'rig' : 'provingGround');
       venue.applyFrame(k % 5 === 0 ? zero.core : real.core, k % 5 === 0 ? zero.ext : real.ext, SPEC);
     }
     expect(spy.counts.geometries).toBe(geoBefore);
@@ -276,14 +270,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
 
     expect(pads[3]!.value.w).toBe(1);
     expect(pads[3]!.value.y).toBeCloseTo(0.008 + 0.012, 5);
-
-    // Compatibility shim: applyVenue('provingGround') still maps to the single rig with active shaker pads
-    venue.applyVenue('provingGround');
-    venue.applyFrame(active.core, active.ext, SPEC);
-    expect(pads[0]!.value.w).toBe(1);
-    expect(pads[1]!.value.w).toBe(1);
-    expect(pads[2]!.value.w).toBe(0);
-    expect(pads[3]!.value.w).toBe(1);
 
     venue.dispose();
   });

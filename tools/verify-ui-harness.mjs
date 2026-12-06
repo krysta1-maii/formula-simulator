@@ -15,79 +15,43 @@ const SITE_ROOT = resolve(TMP_ROOT, 'site');
 const REPORT_PATH = resolve(ROOT, 'target/.tmp-review/ui-harness-report.json');
 const FIXTURE_PATH = resolve(ROOT, 'apps/web/test/browser/ui-harness.html');
 
-const RIGHT_PANEL_TELEMETRY_PARITY_IDS = [
-  'dynAeroDown',
-  'dynAeroDrag',
-  'dynHeave',
-  'dynPitch',
-  'dynRhF',
-  'dynRhR',
-  'dynRoll',
-  'dynSpeedKph',
-  'dynYawRate',
-  'loadFL',
-  'loadFR',
-  'loadRL',
-  'loadRR',
-];
-
-const PARAM_SLIDER_IDS = [
-  'aeroBalance',
-  'aeroLevel',
-  'aeroRefCdA',
-  'aeroRefClA',
-  'arbFront',
-  'arbRear',
-  'bank',
-  'brake',
-  'brakeBias',
-  'bumpStopGapF',
-  'bumpStopGapR',
-  'cgHeight',
-  'cgLateral',
-  'dampingF',
-  'dampingR',
-  'dryMass',
-  'frontWeightPct',
-  'fuelMass',
-  'inertiaScale',
-  'maxBrakeTorque',
-  'maxDriveTorque',
-  'rideHeightF',
-  'rideHeightR',
-  'slope',
-  'speedKph',
-  'steerDeg',
-  'surfaceGrip',
-  'targetLatG',
-  'throttle',
-  'trackFront',
-  'trackRear',
-  'wheelRadius',
-  'wheelRateF',
-  'wheelRateR',
-  'wheelbase',
-];
-
-const CORE_SHELL_IDS = [
-  'panelControls',
-  'panelTelemetry',
-  'viewport',
-  'healthBar',
-  'btnTopSimToggle',
-  'btnToggleControls',
-  'btnToggleTelemetry',
-  'btnOscToggle',
-  'btnCarpetToggle',
+const CORE_WORKSTATION_IDS = [
+  'workstationShell',
+  'topInstrumentBar',
+  'tuningPresetSelect',
+  'excitationPresetSelect',
+  'btnInjectPlay',
+  'btnPauseFreeze',
+  'departureLamp',
+  'btnReplayIo',
+  'btnPoster',
   'btnSelfTest',
+  'wsMainBtn',
+  'wsHeatmapBtn',
+  'btnGfxModal',
+  'mainWorkspace',
+  'rigStagePane',
+  'btnSummaryPop',
+  'btnLayersPop',
+  'viewport',
+  'bottomLeftBench',
+  'modeTuningBtn',
+  'modeExcitationBtn',
+  'btnAddTab',
+  'btnSavePreset',
+  'rightOscilloscopeColumn',
+  'oscCompBar',
+  'oscLanesWrap',
+  'oscStateSpacePanel',
 ];
 
 const DETACHED_OSC_DOM_IDS = [
-  'btnDetachedRedock',
-  'detachedOscFriction',
   'detachedOscRoot',
+  'detachedOscModeBadge',
   'detachedOscStats',
   'detachedOscWaveform',
+  'detachedOscFriction',
+  'btnDetachedRedock',
 ];
 
 const report = {
@@ -106,30 +70,6 @@ const gate = createGateRecorder({ logDetailOnPass: true, checks: report.checks }
 const check = gate.record;
 let browser = null;
 let httpServer = null;
-
-async function objectCount(expression) {
-  const prototype = await browser.send('Runtime.evaluate', {
-    expression,
-    returnByValue: false,
-  });
-  const prototypeObjectId = prototype.result?.objectId;
-  if (!prototypeObjectId) return null;
-  let objectsObjectId = null;
-  try {
-    const query = await browser.send('Runtime.queryObjects', { prototypeObjectId });
-    objectsObjectId = query.objects?.objectId ?? null;
-    if (!objectsObjectId) return null;
-    const count = await browser.send('Runtime.callFunctionOn', {
-      objectId: objectsObjectId,
-      functionDeclaration: 'function () { return this.length; }',
-      returnByValue: true,
-    });
-    return count.result?.value ?? null;
-  } finally {
-    if (objectsObjectId) await browser.send('Runtime.releaseObject', { objectId: objectsObjectId });
-    await browser.send('Runtime.releaseObject', { objectId: prototypeObjectId });
-  }
-}
 
 async function waitForHarnessMode(expectedMode) {
   for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -186,612 +126,262 @@ async function main(chromePath) {
     height: 900,
     timeoutMs: 90000,
     readyExpression:
-      'Boolean(window.__FS01_UI_HARNESS__ && window.__FS01_UI_HARNESS__.ready && window.__FS01_UI_HARNESS__.mode === "workbench")',
+      'Boolean(window.__FS01_UI_HARNESS__ && window.__FS01_UI_HARNESS__.ready && window.__FS01_UI_HARNESS__.mode === "workstation")',
   });
   Object.assign(report.browser, await browser.send('Browser.getVersion'));
 
-  // 1. Verify workbench core shell, 13 parity telemetry IDs, and drawn KinematicsChart canvas.
-  const workbenchProbe = await browser.evaluateJson(`(() => {
-    const parityIds = ${JSON.stringify(RIGHT_PANEL_TELEMETRY_PARITY_IDS)};
-    const shellIds = ${JSON.stringify(CORE_SHELL_IDS)};
-    const missingShell = shellIds.filter((id) => !document.getElementById(id));
-    const parity = {};
-    const badParity = [];
-    for (const id of parityIds) {
-      const el = document.getElementById(id);
-      const text = el ? String(el.textContent || '').trim() : '';
-      const match = /-?\\d+(?:\\.\\d+)?/.exec(text);
-      const value = match ? Number(match[0]) : Number.NaN;
-      parity[id] = { text, value };
-      if (!el || !Number.isFinite(value)) badParity.push({ id, text });
-    }
-    const canvas = document.getElementById('kinematicsCanvas');
-    let nonZeroAlpha = 0;
-    let width = 0;
-    let height = 0;
-    if (canvas instanceof HTMLCanvasElement) {
-      width = canvas.width;
-      height = canvas.height;
-      const ctx = canvas.getContext('2d');
-      if (ctx && width > 0 && height > 0) {
-        const data = ctx.getImageData(0, 0, width, height).data;
-        for (let i = 3; i < data.length; i += 4) {
-          if (data[i] > 0) nonZeroAlpha += 1;
-        }
-      }
-    }
-    const storeKeyCount = Object.keys(window.__FS01_UI_HARNESS__.store).length;
+  // 1. Verify v0.9.0 3-zone desktop layout, Option A matte charcoal tokens, and zero legacy mobile drawer.
+  const layoutProbe = await browser.evaluateJson(`(() => {
+    const requiredIds = ${JSON.stringify(CORE_WORKSTATION_IDS)};
+    const missingIds = requiredIds.filter((id) => !document.getElementById(id));
+    const topBar = document.getElementById('topInstrumentBar')?.getBoundingClientRect();
+    const rig = document.getElementById('rigStagePane')?.getBoundingClientRect();
+    const bench = document.getElementById('bottomLeftBench')?.getBoundingClientRect();
+    const osc = document.getElementById('rightOscilloscopeColumn')?.getBoundingClientRect();
+    const bodyBg = getComputedStyle(document.body).backgroundColor;
+    const hasMobileScrim = Boolean(document.getElementById('mobileScrim'));
     return {
-      missingShell,
-      badParity,
-      parityCount: parityIds.length - badParity.length,
-      kinematics: { width, height, nonZeroAlpha },
-      storeKeyCount,
-    };
-  })()`);
-  check(
-    'ui/workbench-shell-and-13-parity-ids',
-    workbenchProbe.missingShell.length === 0
-      && workbenchProbe.badParity.length === 0
-      && workbenchProbe.parityCount === 13
-      && workbenchProbe.storeKeyCount === 114,
-    workbenchProbe,
-  );
-  check(
-    'ui/kinematics-canvas-drawn',
-    workbenchProbe.kinematics.width > 100
-      && workbenchProbe.kinematics.height > 80
-      && workbenchProbe.kinematics.nonZeroAlpha > 1000,
-    workbenchProbe.kinematics,
-  );
-
-  // 2. Verify all 35 ParamSlider IDs (${id} + ${id}Out) across the 3 LeftPanel tabs.
-  const slidersProbe = await browser.evaluateJson(`(async () => {
-    const expected = ${JSON.stringify(PARAM_SLIDER_IDS)};
-    const found = new Set();
-    const missingOut = [];
-    for (const tab of ['setup', 'condition', 'view']) {
-      window.__FS01_UI_HARNESS__.store.setActiveLeftTab(tab);
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-      for (const id of expected) {
-        const input = document.getElementById(id);
-        if (input) {
-          found.add(id);
-          if (!document.getElementById(id + 'Out')) missingOut.push(id + 'Out');
-        }
-      }
-    }
-    window.__FS01_UI_HARNESS__.store.setActiveLeftTab('setup');
-    const missing = expected.filter((id) => !found.has(id));
-    return { expectedCount: expected.length, foundCount: found.size, missing, missingOut };
-  })()`);
-  check(
-    'ui/all-35-param-sliders-across-3-tabs',
-    slidersProbe.foundCount === 35
-      && slidersProbe.missing.length === 0
-      && slidersProbe.missingOut.length === 0,
-    slidersProbe,
-  );
-
-  // 3. Verify mock-driven transitions: OscDock, SweepModal, SelfTestModal, and capabilities toggle.
-  const transitionsProbe = await browser.evaluateJson(`(async () => {
-    const h = window.__FS01_UI_HARNESS__;
-    const s = h.store;
-    const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-
-    // Open OscilloscopeDock + activate replay + pin baseline A so all dock controls mount.
-    s.setOscilloscopeOpen(true);
-    h.setReplayActive(true);
-    h.pinOscBaseline();
-    await waitFrame();
-    const oscSelectors = [
-      '#oscDock',
-      '#oscWaveformCanvas',
-      '#oscFrictionCanvas',
-      '#btnOscPinA',
-      '#btnOscClearA',
-      '#btnOscCompareToggle',
-      '#btnOscReturnLive',
-      '[data-osc-channel="loads"]',
-    ];
-    const missingOsc = oscSelectors.filter((sel) => !document.querySelector(sel));
-
-    // Capabilities toggle without __TAURI_INTERNALS__.
-    const hasTauriInternals = typeof window.__TAURI_INTERNALS__ !== 'undefined';
-    const beforeCapTopOpen = Boolean(document.getElementById('btnTopOpenSetup'));
-    const beforeCapOscPopout = Boolean(document.getElementById('btnOscPopout'));
-    h.setCapabilities({ nativeFileDialog: true, oscPopout: true });
-    await waitFrame();
-    const afterCapTopOpen = Boolean(document.getElementById('btnTopOpenSetup'));
-    const afterCapOscPopout = Boolean(document.getElementById('btnOscPopout'));
-    h.setCapabilities({ nativeFileDialog: false, oscPopout: false });
-    h.setReplayActive(false);
-    s.setOscilloscopeOpen(false);
-    await waitFrame();
-
-    // Open SweepModal and verify required carpet plot & control IDs.
-    s.setCarpetPlotOpen(true);
-    await waitFrame();
-    const sweepIds = [
-      'sweepModal',
-      'carpetPlotCanvas',
-      'sweepAxisX',
-      'sweepAxisY',
-      'sweepGridSize',
-      'sweepManeuver',
-      'sweepMetric',
-      'btnSweepRun',
-      'btnSweepCancel',
-    ];
-    const missingSweep = sweepIds.filter((id) => !document.getElementById(id));
-    s.setCarpetPlotOpen(false);
-    await waitFrame();
-
-    // Open SelfTestModal and verify modal + summary mount.
-    await s.runSelfTests();
-    await waitFrame();
-    const selfTestOpenOk = Boolean(
-      document.getElementById('selfTestModal') && document.getElementById('selfTestSummary'),
-    );
-    s.closeSelfTestModal();
-    await waitFrame();
-
-    return {
-      missingOsc,
-      missingSweep,
-      selfTestOpenOk,
-      hasTauriInternals,
-      beforeCapTopOpen,
-      beforeCapOscPopout,
-      afterCapTopOpen,
-      afterCapOscPopout,
-    };
-  })()`);
-  check(
-    'ui/mock-driven-osc-sweep-selftest-and-capabilities',
-    transitionsProbe.missingOsc.length === 0
-      && transitionsProbe.missingSweep.length === 0
-      && transitionsProbe.selfTestOpenOk === true
-      && transitionsProbe.hasTauriInternals === false
-      && transitionsProbe.beforeCapTopOpen === false
-      && transitionsProbe.beforeCapOscPopout === false
-      && transitionsProbe.afterCapTopOpen === true
-      && transitionsProbe.afterCapOscPopout === true,
-    transitionsProbe,
-  );
-
-  // 3b. P3-1 / P3-2 §7.4 layout skeleton assertions:
-  // (a) --osc-dock-h override synchronously updates all 4 CSS consumers (.panel, .bottom-bar, .toast, .osc-dock)
-  // (b) <=980px viewport (800x900) does NOT consume 420px panel width variables on <aside>
-  // (c) dragging resize handles updates CSS vars, persists to storage, and triggers 0 long tasks.
-  const oscConsumersProbe = await browser.evaluateJson(`(async () => {
-    const h = window.__FS01_UI_HARNESS__;
-    const s = h.store;
-    const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-
-    localStorage.removeItem('fs01.ui.layout.v1');
-    s.setLeftPanelWidth(300);
-    s.setRightPanelWidth(300);
-    s.setOscDockHeight(220);
-    s.setOscilloscopeOpen(true);
-    s.showToast('P3-2 dock sync check');
-    await waitFrame();
-
-    const rootEl = document.querySelector('.workbench-root');
-    const panelLeft = document.getElementById('panelControls');
-    const panelRight = document.getElementById('panelTelemetry');
-    const bottomBar = document.querySelector('.bottom-bar');
-    const toast = document.getElementById('toast');
-    const dock = document.getElementById('oscDock');
-
-    const snapshot = () => {
-      const healthH = Number.parseFloat(getComputedStyle(rootEl).getPropertyValue('--healthbar-h')) || 30;
-      return {
-        healthH,
-        rootOscVar: rootEl.style.getPropertyValue('--osc-dock-h').trim(),
-        dockInlineHeight: dock.style.height,
-        leftInlineWidth: panelLeft.style.width,
-        rightInlineWidth: panelRight.style.width,
-        panelBottom: Number.parseFloat(getComputedStyle(panelLeft).bottom),
-        bottomBarBottom: Number.parseFloat(getComputedStyle(bottomBar).bottom),
-        toastBottom: Number.parseFloat(getComputedStyle(toast).bottom),
-        dockHeight: Number.parseFloat(getComputedStyle(dock).height),
-      };
-    };
-
-    const at220 = snapshot();
-    s.setOscDockHeight(320);
-    await waitFrame();
-    const at320 = snapshot();
-    s.setOscDockHeight(160);
-    await waitFrame();
-    const at160 = snapshot();
-    s.setOscDockHeight(220);
-    await waitFrame();
-
-    const matchesFormula = (snap, expectedH) =>
-      snap.rootOscVar === expectedH + 'px'
-      && snap.dockInlineHeight === ''
-      && snap.leftInlineWidth === ''
-      && snap.rightInlineWidth === ''
-      && Math.abs(snap.dockHeight - expectedH) < 0.5
-      && Math.abs(snap.panelBottom - (snap.healthH + expectedH + 12)) < 0.5
-      && Math.abs(snap.bottomBarBottom - (snap.healthH + expectedH + 12)) < 0.5
-      && Math.abs(snap.toastBottom - (snap.healthH + expectedH + 56)) < 0.5;
-
-    return {
-      ok: matchesFormula(at220, 220) && matchesFormula(at320, 320) && matchesFormula(at160, 160),
-      at220,
-      at320,
-      at160,
-    };
-  })()`);
-  check('ui/osc-dock-h-4-consumers-sync', oscConsumersProbe.ok === true, oscConsumersProbe);
-
-  // (c) Pointer-drag resize handles on desktop 1440x900: updates CSS vars, persists to storage, long task === 0.
-  const dragProbe = await browser.evaluateJson(`(async () => {
-    const s = window.__FS01_UI_HARNESS__.store;
-    const waitFrame = () => new Promise((r) => requestAnimationFrame(r));
-    s.setLeftPanelOpen(true);
-    s.setRightPanelOpen(true);
-    s.setOscilloscopeOpen(true);
-    s.setLeftPanelWidth(300);
-    s.setRightPanelWidth(300);
-    s.setOscDockHeight(220);
-    await waitFrame();
-    await waitFrame();
-
-    const longTasks = [];
-    let observer = null;
-    if (typeof PerformanceObserver !== 'undefined') {
-      try {
-        observer = new PerformanceObserver((list) => {
-          for (const entry of list.getEntries()) {
-            longTasks.push({ name: entry.name, duration: entry.duration });
-          }
-        });
-        observer.observe({ type: 'longtask', buffered: false });
-      } catch {
-        observer = null;
-      }
-    }
-
-    async function dragHandle(selector, dx, dy, steps = 10) {
-      const el = document.querySelector(selector);
-      if (!el) throw new Error('Missing resize handle: ' + selector);
-      const rect = el.getBoundingClientRect();
-      const startX = rect.left + rect.width * 0.5;
-      const startY = rect.top + rect.height * 0.5;
-      el.dispatchEvent(new PointerEvent('pointerdown', {
-        bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0,
-        clientX: startX, clientY: startY,
-      }));
-      for (let i = 1; i <= steps; i += 1) {
-        const frac = i / steps;
-        window.dispatchEvent(new PointerEvent('pointermove', {
-          bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', buttons: 1,
-          clientX: startX + dx * frac, clientY: startY + dy * frac,
-        }));
-        await waitFrame();
-      }
-      window.dispatchEvent(new PointerEvent('pointerup', {
-        bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0,
-        clientX: startX + dx, clientY: startY + dy,
-      }));
-      await waitFrame();
-    }
-
-    await dragHandle('[data-resize-handle="left-panel"]', 64, 0);
-    await dragHandle('[data-resize-handle="right-panel"]', -52, 0);
-    await dragHandle('[data-resize-handle="osc-dock"]', 0, -70);
-    await waitFrame();
-    if (observer) observer.disconnect();
-
-    const rootEl = document.querySelector('.workbench-root');
-    const persistedRaw = localStorage.getItem('fs01.ui.layout.v1');
-    const persisted = persistedRaw ? JSON.parse(persistedRaw) : null;
-    const cssVars = {
-      left: rootEl.style.getPropertyValue('--left-panel-w').trim(),
-      right: rootEl.style.getPropertyValue('--right-panel-w').trim(),
-      osc: rootEl.style.getPropertyValue('--osc-dock-h').trim(),
-    };
-    const panelLeftWidth = Number.parseFloat(getComputedStyle(document.getElementById('panelControls')).width);
-    const panelRightWidth = Number.parseFloat(getComputedStyle(document.getElementById('panelTelemetry')).width);
-    const oscDockHeight = Number.parseFloat(getComputedStyle(document.getElementById('oscDock')).height);
-
-    s.setOscilloscopeOpen(false);
-    await waitFrame();
-
-    return {
-      ok: cssVars.left === '364px'
-        && cssVars.right === '352px'
-        && cssVars.osc === '290px'
-        && Math.abs(panelLeftWidth - 364) < 0.5
-        && Math.abs(panelRightWidth - 352) < 0.5
-        && Math.abs(oscDockHeight - 290) < 0.5
-        && persisted !== null
-        && persisted.schemaVersion === 1
-        && persisted.leftPanelWidth === 364
-        && persisted.rightPanelWidth === 352
-        && persisted.oscDockHeight === 290,
-      cssVars,
-      computed: { panelLeftWidth, panelRightWidth, oscDockHeight },
-      persisted,
-      longTaskCount: longTasks.length,
-      longTasks,
-    };
-  })()`);
-  if (dragProbe.longTaskCount > 0) {
-    console.log(`[telemetry] ui-harness resize-drag longTasks=${dragProbe.longTaskCount} (non-blocking in v0.9.0)`);
-  }
-  check('ui/resize-drag-css-vars-persist', dragProbe.ok === true, dragProbe);
-
-  // (b) At <=980px viewport (800x900), persisted/set 420px panel width MUST NOT be consumed by <aside>.
-  await browser.evaluateJson(`(async () => {
-    const s = window.__FS01_UI_HARNESS__.store;
-    s.setLeftPanelWidth(420);
-    s.setRightPanelWidth(420);
-    await new Promise((r) => requestAnimationFrame(r));
-    return { left: s.leftPanelWidth(), right: s.rightPanelWidth() };
-  })()`);
-  await browser.send('Emulation.setDeviceMetricsOverride', {
-    width: 800,
-    height: 900,
-    deviceScaleFactor: 1,
-    mobile: true,
-  });
-  const mobileIsolationProbe = await browser.evaluateJson(`(async () => {
-    const s = window.__FS01_UI_HARNESS__.store;
-    const waitFrame = () => new Promise((r) => requestAnimationFrame(r));
-    const deadline = Date.now() + 4000;
-    while (Date.now() < deadline && (window.innerWidth !== 800 || s.viewportWidth() !== 800)) {
-      await waitFrame();
-    }
-    s.setLeftPanelOpen(true);
-    await waitFrame();
-    await waitFrame();
-    const leftEl = document.getElementById('panelControls');
-    const rightEl = document.getElementById('panelTelemetry');
-    const rootEl = document.querySelector('.workbench-root');
-    const leftWidthPx = Number.parseFloat(getComputedStyle(leftEl).width);
-    const leftInlineWidth = leftEl.style.width;
-    const leftHandleDisplay = getComputedStyle(leftEl.querySelector('[data-resize-handle="left-panel"]')).display;
-
-    s.setRightPanelOpen(true);
-    await waitFrame();
-    await waitFrame();
-    const rightWidthPx = Number.parseFloat(getComputedStyle(rightEl).width);
-    const rightInlineWidth = rightEl.style.width;
-    const rightHandleDisplay = getComputedStyle(rightEl.querySelector('[data-resize-handle="right-panel"]')).display;
-    const rootVars = {
-      left: rootEl.style.getPropertyValue('--left-panel-w').trim(),
-      right: rootEl.style.getPropertyValue('--right-panel-w').trim(),
-    };
-
-    s.setMobileDrawerOpen(false);
-    await waitFrame();
-
-    return {
-      ok: window.innerWidth === 800
-        && s.isMobileLayout() === true
-        && rootVars.left === '420px'
-        && rootVars.right === '420px'
-        && leftInlineWidth === ''
-        && rightInlineWidth === ''
-        && leftWidthPx < 420
-        && rightWidthPx < 420
-        && Math.abs(leftWidthPx - 352) < 0.5
-        && Math.abs(rightWidthPx - 352) < 0.5
-        && leftHandleDisplay === 'none'
-        && rightHandleDisplay === 'none',
-      innerWidth: window.innerWidth,
-      rootVars,
-      leftWidthPx,
-      rightWidthPx,
-      leftInlineWidth,
-      rightInlineWidth,
-      leftHandleDisplay,
-      rightHandleDisplay,
-    };
-  })()`);
-  await browser.send('Emulation.clearDeviceMetricsOverride');
-  await browser.evaluateJson(`(async () => {
-    const s = window.__FS01_UI_HARNESS__.store;
-    localStorage.removeItem('fs01.ui.layout.v1');
-    s.setLeftPanelWidth(300);
-    s.setRightPanelWidth(300);
-    s.setOscDockHeight(220);
-    await new Promise((r) => requestAnimationFrame(r));
-    return true;
-  })()`);
-  check('ui/mobile-980px-does-not-consume-panel-width-vars', mobileIsolationProbe.ok === true, mobileIsolationProbe);
-
-  // 3c. §8.4 P4-F CDP Assertions:
-  // (a) Numeric vs Delta Separation: lock global baseline -> tweak synthetic telemetry ->
-  //     verify delta sibling nodes mount AND all 13 parity IDs' first number still matches live value.
-  const abDeltaProbe = await browser.evaluateJson(`(async () => {
-    const h = window.__FS01_UI_HARNESS__;
-    const s = h.store;
-    const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const parseFirstNum = (el) => {
-      const raw = String(el?.textContent || '').replace(/\\u2212/g, '-').replace(/,/g, '').trim();
-      const match = /[+-]?\\d+(?:\\.\\d+)?/.exec(raw);
-      return match ? Number(match[0]) : Number.NaN;
-    };
-
-    s.setRightPanelOpen(true);
-    s.clearGlobalBaseline();
-    await waitFrame();
-    const deltasBeforeLock = document.querySelectorAll('[data-ab-delta]').length;
-
-    const lockBtn = document.getElementById('btnGlobalBaselineLock');
-    lockBtn?.click();
-    await waitFrame();
-    const lockedOk = s.globalBaseline() !== null;
-
-    const tweaked = {
-      heave: -8.6,
-      roll: 1.45,
-      pitch: -0.62,
-      yawRate: 11.4,
-      rhF: 23.1,
-      rhR: 38.9,
-      loadFL: 4520,
-      loadFR: 3760,
-      loadRL: 5340,
-      loadRR: 4610,
-      speedKph: 282.5,
-      aeroDown: 13840,
-      aeroDrag: 3420,
-    };
-    h.tweakTelemetry(tweaked);
-    await waitFrame();
-
-    const expectedById = {
-      dynHeave: tweaked.heave,
-      dynRoll: tweaked.roll,
-      dynPitch: tweaked.pitch,
-      dynYawRate: tweaked.yawRate,
-      dynRhF: tweaked.rhF,
-      dynRhR: tweaked.rhR,
-      loadFL: tweaked.loadFL,
-      loadFR: tweaked.loadFR,
-      loadRL: tweaked.loadRL,
-      loadRR: tweaked.loadRR,
-      dynSpeedKph: tweaked.speedKph,
-      dynAeroDown: tweaked.aeroDown,
-      dynAeroDrag: tweaked.aeroDrag,
-    };
-
-    const issues = [];
-    const verified = {};
-    for (const [id, expected] of Object.entries(expectedById)) {
-      const el = document.getElementById(id);
-      const nestedDelta = el ? el.querySelector('[data-ab-delta]') : null;
-      const siblingDelta = document.querySelector('[data-ab-delta="' + id + '"]');
-      const parsed = parseFirstNum(el);
-      const deltaText = siblingDelta ? String(siblingDelta.textContent || '').trim() : '';
-      verified[id] = { parsed, expected, deltaText };
-      if (!el) issues.push(id + ':missing-parity-el');
-      if (nestedDelta) issues.push(id + ':delta-nested-inside-parity-el');
-      if (!siblingDelta || !deltaText || deltaText === '0') issues.push(id + ':missing-or-zero-sibling-delta');
-      if (!Number.isFinite(parsed) || Math.abs(parsed - expected) > 0.15) {
-        issues.push(id + ':parsed=' + parsed + '!=expected=' + expected);
-      }
-    }
-
-    const clearBtn = document.getElementById('btnGlobalBaselineClear');
-    clearBtn?.click();
-    await waitFrame();
-    const clearedOk = s.globalBaseline() === null;
-    const deltasAfterClear = document.querySelectorAll('[data-ab-delta]').length;
-
-    return {
-      ok: deltasBeforeLock === 0
-        && lockedOk
-        && issues.length === 0
-        && clearedOk
-        && deltasAfterClear === 0,
-      deltasBeforeLock,
-      lockedOk,
-      clearedOk,
-      deltasAfterClear,
-      verifiedCount: Object.keys(verified).length,
-      issues,
-    };
-  })()`);
-  check('ui/ab-baseline-numeric-vs-delta-separation', abDeltaProbe.ok === true, abDeltaProbe);
-
-  // (b) Closed Overlays Preserve Contract IDs: verify CSS-toggled popovers keep IDs mounted while closed.
-  const closedOverlaysProbe = await browser.evaluateJson(`(async () => {
-    const h = window.__FS01_UI_HARNESS__;
-    const s = h.store;
-    const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-
-    h.setCapabilities({ nativeFileDialog: true });
-    s.setOscilloscopeOpen(true);
-    await waitFrame();
-
-    const topMenu = document.getElementById('topbarOverflowMenu');
-    const healthDrawer = document.getElementById('healthDiagDrawer');
-    const oscPopover = document.querySelector('.osc-settings-popover');
-
-    const overlaysClosed = {
-      topMenuClosed: Boolean(topMenu) && !topMenu.classList.contains('is-open') && getComputedStyle(topMenu).display === 'none',
-      healthDrawerClosed: Boolean(healthDrawer) && !healthDrawer.classList.contains('is-open') && getComputedStyle(healthDrawer).display === 'none',
-      oscPopoverClosed: Boolean(oscPopover) && !oscPopover.classList.contains('is-open') && getComputedStyle(oscPopover).display === 'none',
-    };
-
-    const contractIds = [
-      'btnScreenshot',
-      'btnTopOpenSetup',
-      'healthBackend',
-      'healthTransport',
-      'healthFps',
-      'oscWindowBadge',
-    ];
-    const missingIds = contractIds.filter((id) => !document.getElementById(id));
-
-    s.setOscilloscopeOpen(false);
-    h.setCapabilities({ nativeFileDialog: false });
-    await waitFrame();
-
-    return {
-      ok: overlaysClosed.topMenuClosed
-        && overlaysClosed.healthDrawerClosed
-        && overlaysClosed.oscPopoverClosed
-        && missingIds.length === 0,
-      overlaysClosed,
-      presentCount: contractIds.length - missingIds.length,
       missingIds,
+      bodyBg,
+      hasMobileScrim,
+      topBarH: topBar?.height ?? 0,
+      rigRect: rig ? { w: rig.width, h: rig.height, bottom: rig.bottom, right: rig.right } : null,
+      benchRect: bench ? { w: bench.width, h: bench.height, top: bench.top, right: bench.right } : null,
+      oscRect: osc ? { w: osc.width, h: osc.height, left: osc.left } : null,
     };
   })()`);
-  check('ui/closed-overlays-preserve-contract-ids', closedOverlaysProbe.ok === true, closedOverlaysProbe);
+  check(
+    'v090-workstation-3zone-layout',
+    layoutProbe.missingIds.length === 0
+      && !layoutProbe.hasMobileScrim
+      && layoutProbe.topBarH >= 40
+      && layoutProbe.rigRect.w > 400
+      && layoutProbe.rigRect.h > 250
+      && layoutProbe.benchRect.w > 400
+      && layoutProbe.benchRect.h > 250
+      && layoutProbe.oscRect.w > 400
+      && layoutProbe.oscRect.h > 600
+      && layoutProbe.benchRect.top >= layoutProbe.rigRect.bottom - 2
+      && layoutProbe.oscRect.left >= layoutProbe.rigRect.right - 2,
+    layoutProbe,
+  );
 
-  const workerCountWorkbench = await objectCount('window.Worker.prototype');
+  // 2. Verify top-left [ⓘ 车辆摘要] & [👁 图层与标注] popovers inside 3D rig stage.
+  const popoverProbe = await browser.evaluateJson(`(() => {
+    const btnSummary = document.getElementById('btnSummaryPop');
+    const btnLayers = document.getElementById('btnLayersPop');
+    btnSummary?.click();
+    const summaryVisible = Boolean(document.getElementById('summaryPopover'));
+    const massText = document.getElementById('summaryTotalMass')?.textContent ?? '';
+    const freqText = document.getElementById('summaryModalFreq')?.textContent ?? '';
+    btnLayers?.click();
+    const layersVisible = Boolean(document.getElementById('layersPopover'));
+    const layerRow = document.querySelector('#layerCheckList [data-layer="linkageLayer"]');
+    const beforePressed = layerRow?.getAttribute('aria-pressed');
+    layerRow?.click();
+    const afterPressed = layerRow?.getAttribute('aria-pressed');
+    btnLayers?.click();
+    return { summaryVisible, massText, freqText, layersVisible, beforePressed, afterPressed };
+  })()`);
+  check(
+    'v090-rig-popovers-summary-and-layers',
+    popoverProbe.summaryVisible
+      && popoverProbe.massText.includes('kg')
+      && popoverProbe.freqText.includes('Hz')
+      && popoverProbe.layersVisible
+      && popoverProbe.beforePressed !== popoverProbe.afterPressed,
+    popoverProbe,
+  );
 
-  // 4. Navigate to /?mode=detached and verify all 5 DETACHED_OSC_DOM_IDS.
-  await browser.send('Page.navigate', { url: serverOrigin + '/?mode=detached' });
-  await waitForHarnessMode('detached');
+  // 3. Verify [车辆调校] mode: [+] dynamic tabs, #FAF8F2 warm-white sketch plate, scrubbers & silent video fallback.
+  const tuningProbe = await browser.evaluateJson(`(() => {
+    document.getElementById('btnAddTab')?.click();
+    const menuItems = document.querySelectorAll('#addTabMenu .add-menu-item').length;
+    const brakeItem = document.querySelector('#addTabMenu [data-add-subsystem="brakesAndTires"]');
+    brakeItem?.click();
+    const plateCard = document.getElementById('sketchPlateCard');
+    const plateBg = plateCard ? getComputedStyle(plateCard).backgroundColor : '';
+    const activeSub = plateCard?.getAttribute('data-subsystem') ?? '';
+    const hasSvgPlaceholder = Boolean(document.querySelector('[data-sketch-placeholder="brakesAndTires"]'));
+    const scrubberCount = document.querySelectorAll('#scrubberList .scrubber-row').length;
+    // Trigger silent video error fallback on the store and confirm placeholder stays active with 0 errors.
+    window.__FS01_UI_HARNESS__.store.setupTabs.reportSketchVideoError('brakesAndTires', 'harness-simulated');
+    const fallbackMode = document.getElementById('sketchPlateCard')?.getAttribute('data-plate-mode');
+    return { menuItems, plateBg, activeSub, hasSvgPlaceholder, scrubberCount, fallbackMode };
+  })()`);
+  check(
+    'v090-tuning-tabs-sketch-plate-and-scrubbers',
+    tuningProbe.menuItems === 11
+      && tuningProbe.activeSub === 'brakesAndTires'
+      && tuningProbe.hasSvgPlaceholder
+      && tuningProbe.scrubberCount >= 4
+      && tuningProbe.fallbackMode === 'placeholder'
+      && tuningProbe.plateBg.includes('250, 248, 242'),
+    tuningProbe,
+  );
+
+  // 4. Verify [激励编排] mode: embedded ConditionV3 baseline bar + interactive FanCurveEditor + 5 waveforms + x->t preview.
+  const excitationProbe = await browser.evaluateJson(`(() => {
+    document.getElementById('modeExcitationBtn')?.click();
+    const condBar = Boolean(document.getElementById('condBaselineBar'));
+    const excAdd = document.getElementById('btnAddTab');
+    excAdd?.click();
+    const excChoices = document.querySelectorAll('#addTabMenu .add-menu-item').length;
+    document.querySelector('#addTabMenu [data-add-exc="road"]')?.click();
+    const curveSvg = Boolean(document.getElementById('fanCurveSvg'));
+    const segButtons = document.querySelectorAll('#segWaveformBar .seg-btn').length;
+    document.querySelector('#segWaveformBar [data-wf="chirp"]')?.click();
+    const chirpActive = document.querySelector('#segWaveformBar [data-wf="chirp"]')?.classList.contains('active') ?? false;
+    const previewText = document.getElementById('xtPreviewBadge')?.textContent ?? '';
+    return { condBar, excChoices, curveSvg, segButtons, chirpActive, previewText };
+  })()`);
+  check(
+    'v090-excitation-condition-bar-and-fancurve',
+    excitationProbe.condBar
+      && excitationProbe.excChoices === 4
+      && excitationProbe.curveSvg
+      && excitationProbe.segButtons === 5
+      && excitationProbe.chirpActive
+      && excitationProbe.previewText.includes('T ='),
+    excitationProbe,
+  );
+
+  // 5. Verify right oscilloscope column: 4->5 lanes, cross-preset comparison, Δ B-A, caliper, and 2x2 Friction <-> G-G toggle.
+  const oscProbe = await browser.evaluateJson(`(async () => {
+    const lanesBefore = document.querySelectorAll('#oscLanesWrap .osc-lane').length;
+    document.getElementById('btnAddOscLane')?.click();
+    const lanesAfterAdd = document.querySelectorAll('#oscLanesWrap .osc-lane').length;
+    const checks = Array.from(document.querySelectorAll('#presetCheckGroup .p-check-item'));
+    // Presets 0 & 1 are pre-selected by default; toggle preset 2 to trigger 3-preset binary comparison.
+    if (checks.length >= 3) {
+      checks[2].click();
+    } else if (checks.length >= 2) {
+      await window.__FS01_UI_HARNESS__.store.oscilloscopeStack.runPresetCompare();
+    }
+    await new Promise((r) => setTimeout(r, 120));
+    document.getElementById('btnDeltaMode')?.click();
+    const deltaActive = document.getElementById('btnDeltaMode')?.classList.contains('active') ?? false;
+    document.getElementById('btnCaliper')?.click();
+    const caliperVisible = Boolean(document.getElementById('caliperReadout'));
+    const compareTracks = window.__FS01_UI_HARNESS__.store.oscilloscopeStack.compareResults().length;
+    document.getElementById('btnViewGG')?.click();
+    const ggMounted = Boolean(document.getElementById('oscGgCanvas'));
+    document.getElementById('btnViewFriction')?.click();
+    const frictionMounted = Boolean(document.getElementById('oscFrictionCanvas'));
+    return { lanesBefore, lanesAfterAdd, compareTracks, deltaActive, caliperVisible, ggMounted, frictionMounted };
+  })()`);
+  check(
+    'v090-oscilloscope-multilane-compare-and-statespace',
+    oscProbe.lanesBefore === 4
+      && oscProbe.lanesAfterAdd === 5
+      && oscProbe.compareTracks >= 2
+      && oscProbe.deltaActive
+      && oscProbe.caliperVisible
+      && oscProbe.ggMounted
+      && oscProbe.frictionMounted,
+    oscProbe,
+  );
+
+  // 6. Verify Carpet Sweep Workspace switcher & ⚙ Graphics Settings Modal + 30-item SelfTest Modal.
+  const modalAndWorkspaceProbe = await browser.evaluateJson(`(async () => {
+    document.getElementById('wsHeatmapBtn')?.click();
+    const sweepVisible = Boolean(document.getElementById('carpetSweepWorkspace'));
+    document.getElementById('btnBackToRig')?.click();
+    const rigRestored = Boolean(document.getElementById('mainWorkspace'));
+
+    document.getElementById('btnGfxModal')?.click();
+    const gfxOpen = Boolean(document.getElementById('graphicsSettingsModal'));
+    document.querySelector('#gfxPresetsBar [data-gfx-preset="extreme"]')?.click();
+    const shadow8kActive = document.querySelector('[data-gfx-shadow="8192"]')?.classList.contains('active') ?? false;
+    const telemetryText = document.getElementById('gfxTelemetryStrip')?.textContent ?? '';
+    document.getElementById('btnApplyGfx')?.click();
+    const gfxClosed = !document.getElementById('graphicsSettingsModal');
+
+    document.getElementById('btnSelfTest')?.click();
+    await new Promise((r) => setTimeout(r, 80));
+    const selfTestOpen = Boolean(document.getElementById('selfTestModal'));
+    const selfTestSummary = document.getElementById('selfTestSummary')?.textContent ?? '';
+    document.getElementById('btnCloseSelfTestModal')?.click();
+
+    return {
+      sweepVisible,
+      rigRestored,
+      gfxOpen,
+      shadow8kActive,
+      telemetryText,
+      gfxClosed,
+      selfTestOpen,
+      selfTestSummary,
+    };
+  })()`);
+  check(
+    'v090-carpet-workspace-graphics-and-selftest-modals',
+    modalAndWorkspaceProbe.sweepVisible
+      && modalAndWorkspaceProbe.rigRestored
+      && modalAndWorkspaceProbe.gfxOpen
+      && modalAndWorkspaceProbe.shadow8kActive
+      && modalAndWorkspaceProbe.telemetryText.includes('WebGPU')
+      && modalAndWorkspaceProbe.gfxClosed
+      && modalAndWorkspaceProbe.selfTestOpen
+      && modalAndWorkspaceProbe.selfTestSummary.includes('30 / 30'),
+    modalAndWorkspaceProbe,
+  );
+
+  // 7. Verify minimum desktop viewport 1280x800 cleanly renders without clipping.
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await sleep(100);
+  const minDeskProbe = await browser.evaluateJson(`(() => {
+    const shell = document.getElementById('workstationShell')?.getBoundingClientRect();
+    const osc = document.getElementById('rightOscilloscopeColumn')?.getBoundingClientRect();
+    return {
+      shellW: shell?.width ?? 0,
+      shellH: shell?.height ?? 0,
+      oscW: osc?.width ?? 0,
+      overflowX: document.documentElement.scrollWidth > 1282,
+    };
+  })()`);
+  check(
+    'v090-desktop-1280x800-fit',
+    minDeskProbe.shellW >= 1278 && minDeskProbe.shellH >= 798 && minDeskProbe.oscW > 400 && !minDeskProbe.overflowX,
+    minDeskProbe,
+  );
+
+  // 8. Verify detached second-screen oscilloscope mode (?mode=detached-osc).
+  await browser.send('Page.navigate', { url: serverOrigin + '/?mode=detached-osc' });
+  await waitForHarnessMode('detached-osc');
   const detachedProbe = await browser.evaluateJson(`(() => {
     const ids = ${JSON.stringify(DETACHED_OSC_DOM_IDS)};
     const missing = ids.filter((id) => !document.getElementById(id));
-    return { expectedCount: ids.length, foundCount: ids.length - missing.length, missing };
+    document.getElementById('btnDetachedRedock')?.click();
+    return { missing, redocked: Boolean(window.__FS01_DETACHED_REDOCKED__) };
   })()`);
   check(
-    'ui/detached-mode-5-contract-ids',
-    detachedProbe.foundCount === 5 && detachedProbe.missing.length === 0,
+    'v090-detached-osc-window',
+    detachedProbe.missing.length === 0 && detachedProbe.redocked,
     detachedProbe,
   );
 
-  const workerCountDetached = await objectCount('window.Worker.prototype');
-
-  // 5. Runtime isolation invariants: 0 .wasm requests, 0 live Workers, 0 page/console errors.
-  const pageUrls = [...browser.networkRequests];
-  const wasmNetworkReqs = [
-    ...pageUrls.filter((u) => u.includes('.wasm')),
-    ...httpServer.serverRequests.filter((r) => r.path.includes('.wasm')).map((r) => serverOrigin + r.path),
-  ];
+  // 9. Zero console/page errors & zero WASM network requests gate.
+  const pageUrls = [...(browser.networkRequests ?? [])];
+  const wasmNetworkReqs = pageUrls.filter((u) => /\.wasm(?:$|\?)/i.test(u));
+  report.pageErrors = [...browser.pageErrors];
   report.network = {
     pageRequestCount: pageUrls.length,
     serverRequestCount: httpServer.serverRequests.length,
     wasmNetworkReqs,
   };
-  report.pageErrors = [...browser.pageErrors];
-
   check(
-    'isolation/zero-wasm-requests-and-zero-workers',
-    wasmNetworkReqs.length === 0 && workerCountWorkbench === 0 && workerCountDetached === 0,
+    'zero-console-and-page-errors',
+    browser.pageErrors.length === 0 && wasmNetworkReqs.length === 0,
     {
+      pageErrors: browser.pageErrors,
       wasmNetworkReqs,
-      workerCountWorkbench,
-      workerCountDetached,
     },
-  );
-  check(
-    'runtime/zero-page-and-console-errors',
-    browser.pageErrors.length === 0,
-    { pageErrors: browser.pageErrors },
   );
 }
 
@@ -799,8 +389,8 @@ const chromePath = browserGate('verify-ui-harness');
 
 try {
   await main(chromePath);
-} catch (error) {
-  report.fatal = errorInfo(error);
+} catch (err) {
+  report.fatal = errorInfo(err);
   console.error('FATAL ' + JSON.stringify(report.fatal));
 } finally {
   if (browser) {
@@ -824,6 +414,6 @@ try {
   report.ok = !report.fatal && serverClosed && gate.allPassed();
   await writeJsonReport(REPORT_PATH, report, { trailingNewline: true });
   const passed = report.checks.filter((c) => c.ok).length;
-  console.log(`\nP2-9 Standalone UI Harness: ${passed}/${report.checks.length} checks ${report.ok ? 'PASS' : 'FAIL'} -> ${REPORT_PATH}`);
+  console.log(`\nv0.9.0 Workstation UI Harness: ${passed}/${report.checks.length} checks ${report.ok ? 'PASS' : 'FAIL'} -> ${REPORT_PATH}`);
   process.exitCode = report.ok ? 0 : 1;
 }

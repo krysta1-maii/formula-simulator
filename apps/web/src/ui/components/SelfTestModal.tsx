@@ -1,80 +1,75 @@
 import { For, Show } from 'solid-js';
-import type { WorkbenchStore } from '../stores/workbench-types';
+import { useWorkstation } from '../../domain/workstation';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
-export interface SelfTestModalProps {
-  store: WorkbenchStore;
-}
-
-export function SelfTestModal(props: SelfTestModalProps) {
-  const s = props.store;
+/**
+ * 30-item Physics Kernel Self-Test Dialog styled in Option A matte charcoal.
+ */
+export function SelfTestModal() {
+  const store = useWorkstation();
   let cardRef: HTMLDivElement | undefined;
   let closeBtnRef: HTMLButtonElement | undefined;
 
   const { handleKeyDown: handleModalKeyDown } = useFocusTrap({
-    isOpen: () => s.selfTestOpen(),
+    isOpen: () => store.selfTestOpen(),
     getContainer: () => cardRef,
     getInitialFocus: () => closeBtnRef,
   });
 
-  const staticItems = () => s.selfTestReport()?.tests.filter((item) => item.group === 'static') ?? [];
-  const dynamicItems = () => s.selfTestReport()?.tests.filter((item) => item.group === 'dynamic') ?? [];
+  const staticItems = () => store.selfTestReport()?.tests.filter((item) => item.group === 'static') ?? [];
+  const dynamicItems = () => store.selfTestReport()?.tests.filter((item) => item.group === 'dynamic') ?? [];
 
   return (
-    <Show when={s.selfTestOpen()}>
+    <Show when={store.selfTestOpen()}>
       <div
         id="selfTestModal"
-        class="modal"
+        class="modal-backdrop"
         role="dialog"
         aria-modal="true"
         aria-labelledby="selfTestModalTitle"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) store.setSelfTestOpen(false);
+        }}
         onKeyDown={handleModalKeyDown}
       >
-        <div
-          class="modal-backdrop"
-          data-close-modal
-          onClick={() => s.closeSelfTestModal()}
-        />
-        <div ref={cardRef} class="modal-card">
+        <div ref={cardRef} class="selftest-modal-card">
           <div class="modal-head">
-            <div>
-              <h2 id="selfTestModalTitle">FS-01 动力学模型 30 项自检</h2>
+            <div id="selfTestModalTitle" class="modal-title">
+              <span>FS-01 动力学模型 30 项物理自检</span>
             </div>
             <div style={{ display: 'flex', gap: '6px', 'align-items': 'center' }}>
               <button
                 type="button"
-                class="btn btn-ghost"
+                class="act-btn"
                 id="btnRerunSelfTests"
-                disabled={s.selfTestLoading()}
-                onClick={() => void s.runSelfTests()}
+                disabled={store.selfTestLoading()}
+                onClick={() => void store.runSelfTests()}
               >
-                {s.selfTestLoading() ? '运行中…' : '重新运行'}
+                {store.selfTestLoading() ? '运行中…' : '重新运行'}
               </button>
               <button
                 ref={closeBtnRef}
                 type="button"
-                class="icon-btn"
+                class="pop-close"
                 id="btnCloseSelfTestModal"
                 aria-label="关闭自检弹窗"
-                onClick={() => s.closeSelfTestModal()}
+                onClick={() => store.setSelfTestOpen(false)}
               >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M6 6l12 12M18 6L6 18" />
-                </svg>
+                ✕
               </button>
             </div>
           </div>
 
-          <div class="modal-summary-bar" id="selfTestSummary">
+          <div class="selftest-summary-bar" id="selfTestSummary">
             <Show
-              when={!s.selfTestLoading()}
+              when={!store.selfTestLoading()}
               fallback={<span>正在 PhysicsWorker 后台执行 30 项静态与动态物理校验…</span>}
             >
               <Show
-                when={s.selfTestReport()}
+                when={store.selfTestReport()}
                 fallback={
-                  <span style={{ color: 'var(--state-danger)' }}>
-                    {s.selfTestError() ?? '尚未获取自检报告'}
+                  <span style={{ color: 'var(--crimson)' }}>
+                    {store.selfTestError() ?? '尚未获取自检报告'}
                   </span>
                 }
               >
@@ -83,8 +78,8 @@ export function SelfTestModal(props: SelfTestModalProps) {
                     <span
                       class={
                         report().allPass
-                          ? 'modal-summary-badge is-pass'
-                          : 'modal-summary-badge is-fail'
+                          ? 'selftest-badge is-pass'
+                          : 'selftest-badge is-fail'
                       }
                     >
                       {report().passed} / {report().total} {report().allPass ? '全部通过' : '未通过'}
@@ -93,7 +88,7 @@ export function SelfTestModal(props: SelfTestModalProps) {
                       静态 {report().staticCount} · 动态 {report().dynamicCount} · 耗时{' '}
                       {report().durationMs.toFixed(1)} ms
                     </span>
-                    <span style={{ color: 'var(--faint)' }}>
+                    <span style={{ color: 'var(--text-muted)' }}>
                       修订 {report().revisions.geometryRevision}/{report().revisions.setupRevision} ·{' '}
                       {report().physicsConfigHash.slice(0, 8)}
                     </span>
@@ -104,18 +99,18 @@ export function SelfTestModal(props: SelfTestModalProps) {
           </div>
 
           <div class="modal-body">
-            <Show when={s.selfTestError()}>
+            <Show when={store.selfTestError()}>
               {(err) => (
-                <p style={{ color: 'var(--state-danger)', margin: '0 0 12px' }}>错误：{err()}</p>
+                <p style={{ color: 'var(--crimson)', 'font-size': '11px' }}>错误：{err()}</p>
               )}
             </Show>
 
-            <Show when={s.selfTestReport()}>
+            <Show when={store.selfTestReport()}>
               <div class="selftest-columns">
                 <section aria-label="14 项静力自检">
                   <h3 class="selftest-group-title">
-                    静力与机构自检
-                    <span>
+                    <span>静力与机构自检</span>
+                    <span class="mono">
                       {staticItems().filter((i) => i.ok).length} / {staticItems().length}
                     </span>
                   </h3>
@@ -124,9 +119,9 @@ export function SelfTestModal(props: SelfTestModalProps) {
                       {(item) => (
                         <li class={item.ok ? 'selftest-item' : 'selftest-item is-fail'}>
                           <span class={item.ok ? 'st-badge is-pass' : 'st-badge is-fail'}>
-                            {item.ok ? '通过' : '失败'}
+                            {item.ok ? 'PASS' : 'FAIL'}
                           </span>
-                          <span class="st-name">{item.name}</span>
+                          <span>{item.name}</span>
                           <span class="st-id">{item.id}</span>
                         </li>
                       )}
@@ -136,8 +131,8 @@ export function SelfTestModal(props: SelfTestModalProps) {
 
                 <section aria-label="16 项动态自检">
                   <h3 class="selftest-group-title">
-                    动态积分与轮胎/气动自检
-                    <span>
+                    <span>动态积分与轮胎/气动自检</span>
+                    <span class="mono">
                       {dynamicItems().filter((i) => i.ok).length} / {dynamicItems().length}
                     </span>
                   </h3>
@@ -146,9 +141,9 @@ export function SelfTestModal(props: SelfTestModalProps) {
                       {(item) => (
                         <li class={item.ok ? 'selftest-item' : 'selftest-item is-fail'}>
                           <span class={item.ok ? 'st-badge is-pass' : 'st-badge is-fail'}>
-                            {item.ok ? '通过' : '失败'}
+                            {item.ok ? 'PASS' : 'FAIL'}
                           </span>
-                          <span class="st-name">{item.name}</span>
+                          <span>{item.name}</span>
                           <span class="st-id">{item.id}</span>
                         </li>
                       )}
@@ -160,8 +155,8 @@ export function SelfTestModal(props: SelfTestModalProps) {
           </div>
 
           <div class="modal-foot">
-            <span>FS-01 动态实验台 · Rust/WASM 500 Hz 物理内核后台验证</span>
-            <span>按 Esc 或点击遮罩关闭</span>
+            <span class="modal-hint">FS-01 v0.9.0 · Rust/WASM 500 Hz 物理内核后台验证</span>
+            <span class="modal-hint">按 Esc 或点击遮罩关闭</span>
           </div>
         </div>
       </div>
