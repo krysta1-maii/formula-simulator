@@ -26,7 +26,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ASSETS_DIR = join(REPO_ROOT, 'docs/assets');
 const BASELINE_DIR = join(REPO_ROOT, '.tmp-review/ui-baseline');
 const MANIFEST_PATH = join(BASELINE_DIR, 'manifest.json');
-const EXPECTED_COUNT = 17;
+const EXPECTED_COUNT = 13;
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function listAssetNames() {

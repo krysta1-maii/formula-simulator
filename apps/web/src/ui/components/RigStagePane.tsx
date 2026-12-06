@@ -372,7 +372,7 @@ export function RigStagePane() {
         )}
       </Show>
 
-      {/* 3D Viewport Mount Point */}
+      {/* 3D Viewport Mount Point (kept empty of Solid children so Solid never clears renderer.domElement) */}
       <div
         id="viewport"
         ref={viewportEl}
@@ -381,16 +381,15 @@ export function RigStagePane() {
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
         onPointerLeave={() => rig.clearHover()}
-      >
-        <Show when={!rig.mounted()}>
-          <div class="rig-stage-fallback">
-            <span class="rig-stage-fallback-code">FS-01 · 3D ROLLING-DRUM & 7-POST RIG STAGE</span>
-            <span class="rig-stage-fallback-sub">
-              {gfx.activeBackend().toUpperCase()} · 17-OBB PICKING READY
-            </span>
-          </div>
-        </Show>
-      </div>
+      />
+      <Show when={!rig.mounted()}>
+        <div class="rig-stage-fallback">
+          <span class="rig-stage-fallback-code">FS-01 · 3D ROLLING-DRUM & 7-POST RIG STAGE</span>
+          <span class="rig-stage-fallback-sub">
+            {gfx.activeBackend().toUpperCase()} · 17-OBB PICKING READY
+          </span>
+        </div>
+      </Show>
 
       {/* Bottom-Left Minimal Telemetry Stamp */}
       <div class="rig-bl-stamp">

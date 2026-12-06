@@ -195,6 +195,7 @@ import {
   isDetachedOscilloscopeWindow,
   isTauriDesktop,
   openDetachedOscWindow,
+  reportDesktopMilestone,
   startDesktopSmokeDriverIfConfigured,
   type WorkbenchSmokeHost,
 } from '../../platform/desktop';
@@ -485,6 +486,73 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   let mountGeneration = 0;
   let shellMounted = false;
   let workerReady = false;
+  let resolveShellReady: (() => void) | null = null;
+  const shellReadyPromise = new Promise<void>((resolve) => {
+    resolveShellReady = resolve;
+  });
+  const SOFTWARE_GPU_RE = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
+  const bootMilestones: {
+    shellReadyMs: number | null;
+    appReadyMs: number | null;
+    transport: TransportMode | null;
+    backend: 'webgpu' | 'webgl2' | null;
+    deferredNoHwGpu: boolean;
+    gpuAdapterInfo: string | null;
+  } = {
+    shellReadyMs: null,
+    appReadyMs: null,
+    transport: null,
+    backend: null,
+    deferredNoHwGpu: false,
+    gpuAdapterInfo: null,
+  };
+
+  function syncBootGlobal(): void {
+    if (typeof window !== 'undefined') {
+      (window as unknown as Record<string, unknown>).__FS01_BOOT__ = { ...bootMilestones };
+    }
+  }
+
+  function emitBootMilestone(
+    milestone: 'fs01-shell-ready' | 'fs01-app-ready',
+    now: number,
+  ): void {
+    if (typeof performance !== 'undefined' && typeof performance.mark === 'function') {
+      performance.mark(milestone);
+    }
+    syncBootGlobal();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(milestone, { detail: { ...bootMilestones } }));
+    }
+    if (isTauriDesktop() && !isDetachedOscilloscopeWindow()) {
+      void reportDesktopMilestone({
+        milestone,
+        webElapsedMs: now,
+        transport: bootMilestones.transport,
+        backend: bootMilestones.backend,
+        deferredNoHwGpu: bootMilestones.deferredNoHwGpu,
+        gpuAdapterInfo: bootMilestones.gpuAdapterInfo,
+      });
+    }
+  }
+
+  function maybeFireShellReady(): void {
+    if (bootMilestones.shellReadyMs !== null || !shellMounted || !workerReady) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    bootMilestones.shellReadyMs = now;
+    setShellReady(true);
+    resolveShellReady?.();
+    resolveShellReady = null;
+    emitBootMilestone('fs01-shell-ready', now);
+  }
+
+  function maybeFireAppReady(): void {
+    if (bootMilestones.appReadyMs !== null || !workerReady) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : 0;
+    bootMilestones.appReadyMs = now;
+    setAppReady(true);
+    emitBootMilestone('fs01-app-ready', now);
+  }
 
   const fileSink = createDesktopFileSink();
   const oscBridge = createDesktopOscBridge();
@@ -1547,6 +1615,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     async mountViewport(container: HTMLElement): Promise<void> {
       const gen = ++mountGeneration;
+      // Yield 3D chunk evaluation until fs01-shell-ready fires so Three.js never blocks shell TTI.
+      if (!shellReady() && !options.rendererFactory) {
+        await Promise.race([
+          shellReadyPromise,
+          new Promise<void>((resolve) => setTimeout(resolve, 200)),
+        ]);
+        if (disposed || gen !== mountGeneration) return;
+      }
       const factory = options.rendererFactory ?? (async (initOpts: RendererInitOptions) => {
         const mod = await import('@fs01/renderer');
         return mod.createRendererEngine(initOpts);
@@ -1568,14 +1644,24 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         return;
       }
       renderer = created;
+      const backend = created.getActiveBackend();
+      const tel = created.getGraphicsTelemetry();
+      const adapterName = tel.adapterName || null;
+      bootMilestones.backend = backend;
+      bootMilestones.gpuAdapterInfo = adapterName;
+      bootMilestones.deferredNoHwGpu = Boolean(
+        adapterName && SOFTWARE_GPU_RE.test(adapterName),
+      );
+      syncBootGlobal();
       setViewportMounted(true);
-      setActiveBackend(created.getActiveBackend());
+      setActiveBackend(backend);
       created.applyConfig(getFullConfig());
       created.applyView(view());
       created.setOverlayVisibility(overlayVisibility());
       created.applyGraphicsSettings(graphicsSettingsSig());
-      created.getCamera()?.setPreset(cameraPreset());
-      setGraphicsTelemetry(created.getGraphicsTelemetry());
+      const camCtrl = created.cameraController ?? (created.getCamera?.() as { setPreset?: (p: CameraPresetName, opts?: { immediate?: boolean }) => void } | undefined);
+      camCtrl?.setPreset?.(cameraPreset(), { immediate: true });
+      setGraphicsTelemetry(tel);
       setPickingStats(created.getPickingStats());
 
       if (typeof ResizeObserver !== 'undefined') {
@@ -1675,12 +1761,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     setCameraPreset(preset: CameraPresetName): void {
       setCameraPresetSignal(preset);
-      renderer?.getCamera()?.setPreset(preset);
+      const camCtrl = renderer?.cameraController ?? (renderer?.getCamera?.() as { setPreset?: (p: CameraPresetName) => void } | undefined);
+      camCtrl?.setPreset?.(preset);
     },
 
     setCameraProjection(projection: CameraProjection): void {
       setCameraProjectionSignal(projection);
-      renderer?.getCamera()?.setProjection(projection);
+      const camCtrl = renderer?.cameraController ?? (renderer?.getCamera?.() as { setProjection?: (p: CameraProjection) => void } | undefined);
+      camCtrl?.setProjection?.(projection);
     },
 
     freezeAtFlag(flag: KeypointAnchor | null): void {
@@ -2338,7 +2426,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
             setGraphicsTelemetry(renderer.getGraphicsTelemetry());
           }
           if (workerReady && !appReady()) {
-            setAppReady(true);
+            maybeFireAppReady();
           }
         },
         () => {
@@ -2394,6 +2482,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       recordReplay: true,
     });
     workerReady = true;
+    bootMilestones.transport = ready.transport;
+    syncBootGlobal();
     batch(() => {
       setSpec({ ...ready.config.spec });
       setSetup({ ...ready.config.setup });
@@ -2405,8 +2495,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setStaticFeatures(ready.staticFeatures);
       setTransportMode(ready.transport);
       setWarnings(ready.warnings);
-      if (shellMounted) setShellReady(true);
     });
+    maybeFireShellReady();
     pullLatestFrame(true);
     oscilloscopeStack.drainFromBackend();
     if (options.autoStart !== false) {
@@ -2449,21 +2539,42 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   async function stepFrame(direction: 'forward' | 'backward'): Promise<void> {
     if (!client || !client.isReady) return;
-    if (running()) await pause();
-    const session = replaySession();
-    if (session) {
-      const nextIdx = direction === 'forward'
-        ? Math.min(session.sampleCount - 1, session.sampleIndex + 1)
-        : Math.max(0, session.sampleIndex - 1);
-      const sought = await client.seekReplay(session.replaySessionId, nextIdx);
+    if (direction === 'forward') {
+      const session = replaySession();
+      if (session) {
+        if (session.sampleIndex < session.sampleCount - 1) {
+          const sought = await client.seekReplay(session.replaySessionId, session.sampleIndex + 1);
+          setReplaySession(sought);
+          pullLatestFrame(true);
+          oscilloscopeStack.scrubToIndex(sought.sampleIndex, true);
+        }
+        return;
+      }
+      if (running()) await pause();
+      await client.control('stepForward');
+      pullLatestFrame(true);
+      oscilloscopeStack.drainFromBackend();
+      replayCtrl.syncDetachedPlaybackState();
+      return;
+    }
+
+    // Backward step (-10 ms) uses isolated live-ring replay session per Contract §9.3.
+    let activeReplay = replaySession();
+    if (!activeReplay) {
+      if (running()) await pause();
+      oscilloscopeStack.drainFromBackend();
+      activeReplay = await client.openReplay({ source: 'live-ring', initialSampleIndex: null });
+      setReplaySession(activeReplay);
+    }
+    if (activeReplay.sampleIndex > 0) {
+      const sought = await client.seekReplay(activeReplay.replaySessionId, activeReplay.sampleIndex - 1);
       setReplaySession(sought);
       pullLatestFrame(true);
       oscilloscopeStack.scrubToIndex(sought.sampleIndex, true);
-      return;
+    } else {
+      pullLatestFrame(true);
+      oscilloscopeStack.scrubToIndex(activeReplay.sampleIndex, true);
     }
-    await client.control(direction === 'forward' ? 'stepForward' : 'stepBackward');
-    pullLatestFrame(true);
-    oscilloscopeStack.drainFromBackend();
     replayCtrl.syncDetachedPlaybackState();
   }
 
@@ -2578,7 +2689,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   void SKETCH_PLATE_REGISTRY;
 
-  return {
+  const store: WorkstationStore = {
     setupTabs,
     excitationTabs,
     oscilloscopeStack,
@@ -2613,7 +2724,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     setLeftBenchMode,
     markShellMounted(): void {
       shellMounted = true;
-      if (workerReady) setShellReady(true);
+      maybeFireShellReady();
     },
     bootWorker,
     play,
@@ -2629,24 +2740,103 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     dismissToast,
     dispose,
   };
+
+  workstationDiagnostics.set(store, {
+    getBootMilestones: () => ({ ...bootMilestones }),
+    getLatestFrameBuffers: () => (
+      hasLatestFrame
+        ? {
+            core: latestCore,
+            extension: latestExtension,
+            frameSeq: latestFrameSeq,
+            simTime: simTime(),
+          }
+        : null
+    ),
+    getRendererStats: () => (renderer ? renderer.getStats() : null),
+    getGraphicsTelemetry: () => (renderer ? renderer.getGraphicsTelemetry() : graphicsTelemetry()),
+    getPickingStats: () => (renderer ? renderer.getPickingStats() : pickingStats()),
+    getOscPerfStats: () => ({
+      multiLane: multiLane.getPerfStats(),
+      friction: (replayCtrl.getFrictionRenderer() ?? frictionRenderer)?.getPerfStats() ?? null,
+      gg: ggRenderer ? ggRenderer.getPerfStats() : null,
+    }),
+    resetOscPerfStats: () => {
+      for (const lane of multiLane.getLaneConfigs()) {
+        multiLane.getLaneRenderer(lane.id)?.resetPerfStats();
+      }
+      (replayCtrl.getFrictionRenderer() ?? frictionRenderer)?.resetPerfStats();
+    },
+    getLiveSeries: () => replayCtrl.getLiveSeries(),
+    getActiveSeries: () => getPrimaryDisplaySeries() ?? replayCtrl.getActiveSeries(),
+    loadSyntheticSeries: (count = 6_000, pinBaseline = false) => {
+      const n = replayCtrl.loadSyntheticSeriesForBenchmark(count, pinBaseline);
+      syncMultiLaneWithActiveSource();
+      oscilloscopeStack.renderFrame();
+      return n;
+    },
+    captureSnapshot: async () => (client && client.isReady ? client.captureSnapshot() : null),
+    pullLatestFrame: (forceSync = true) => pullLatestFrame(forceSync),
+    getMultiLane: () => multiLane,
+    getFrictionRenderer: () => frictionRenderer,
+    getGgRenderer: () => ggRenderer,
+  });
+
+  return store;
 }
+
+interface WorkstationDiagnostics {
+  readonly getBootMilestones: () => {
+    readonly shellReadyMs: number | null;
+    readonly appReadyMs: number | null;
+    readonly transport: TransportMode | null;
+    readonly backend: 'webgpu' | 'webgl2' | null;
+    readonly deferredNoHwGpu: boolean;
+    readonly gpuAdapterInfo: string | null;
+  };
+  readonly getLatestFrameBuffers: () => {
+    readonly core: Float64Array;
+    readonly extension: Float64Array;
+    readonly frameSeq: number;
+    readonly simTime: number;
+  } | null;
+  readonly getRendererStats: () => ReturnType<RendererEngine['getStats']> | null;
+  readonly getGraphicsTelemetry: () => GraphicsTelemetryStats;
+  readonly getPickingStats: () => PickingStats;
+  readonly getOscPerfStats: () => {
+    readonly multiLane: ReturnType<MultiLaneOscilloscope['getPerfStats']>;
+    readonly friction: ReturnType<FrictionCirclesRenderer['getPerfStats']> | null;
+    readonly gg: ReturnType<GgDiagramRenderer['getPerfStats']> | null;
+  };
+  readonly resetOscPerfStats: () => void;
+  readonly getLiveSeries: () => OscilloscopeSeries;
+  readonly getActiveSeries: () => OscilloscopeSeries;
+  readonly loadSyntheticSeries: (count?: number, pinBaseline?: boolean) => number;
+  readonly captureSnapshot: () => Promise<unknown>;
+  readonly pullLatestFrame: (forceSync?: boolean) => boolean;
+  readonly getMultiLane: () => MultiLaneOscilloscope;
+  readonly getFrictionRenderer: () => FrictionCirclesRenderer | null;
+  readonly getGgRenderer: () => GgDiagramRenderer | null;
+}
+
+const workstationDiagnostics = new WeakMap<WorkstationStore, WorkstationDiagnostics>();
 
 let singletonWorkstationStore: WorkstationStore | null = null;
 
 function createWorkstationSmokeAdapter(store: WorkstationStore): WorkbenchSmokeHost {
-  let syntheticSeries: OscilloscopeSeries | null = null;
-  let syntheticBaseline: { readonly label: string; readonly series: OscilloscopeSeries } | null = null;
+  const diag = workstationDiagnostics.get(store);
   return {
     shellReady: () => store.shellReady(),
     appReady: () => store.appReady(),
     bootError: () => store.bootError(),
     activeBackend: () => store.graphicsSettings.activeBackend(),
     getBootMilestones: () => {
+      if (diag) return diag.getBootMilestones();
       const tel = store.graphicsSettings.telemetry();
       const backend = store.graphicsSettings.activeBackend();
       return {
-        shellReadyMs: store.shellReady() ? 1 : null,
-        appReadyMs: store.appReady() ? 1 : null,
+        shellReadyMs: store.shellReady() ? performance.now() : null,
+        appReadyMs: store.appReady() ? performance.now() : null,
         transport: store.transportMode(),
         backend: backend === 'initializing' ? null : backend,
         deferredNoHwGpu: false,
@@ -2657,6 +2847,15 @@ function createWorkstationSmokeAdapter(store: WorkstationStore): WorkbenchSmokeH
     importSetupJson: async (jsonText: string) => {
       await store.setupTabs.importPresetJson(jsonText);
     },
+    runPresetCompare: async () => {
+      const ids = store.setupTabs.presets().slice(0, 2).map((p) => p.id);
+      const tracks = await store.oscilloscopeStack.runPresetCompare(ids);
+      return tracks.map((t) => ({ presetId: t.presetId, sampleCount: t.sampleCount }));
+    },
+    applyGraphicsPreset: (tier) => {
+      const applied = store.graphicsSettings.setPreset(tier);
+      return { preset: applied.preset, shadowResolution: applied.shadowResolution };
+    },
     sweep: {
       setGridSize: (id) => store.sweep.setGridSize(id),
       setManeuver: (id) => store.sweep.setManeuver(id),
@@ -2665,24 +2864,8 @@ function createWorkstationSmokeAdapter(store: WorkstationStore): WorkbenchSmokeH
       isNativeBackend: () => store.sweep.isNativeBackend(),
     },
     oscilloscope: {
-      loadSyntheticSeriesForBenchmark: (count = 6_000, pinBaseline = false) => {
-        const s = new OscilloscopeSeries(Math.max(OSCILLOSCOPE_CAPACITY, count));
-        const words = new Float64Array(count * s.sampleStride);
-        for (let i = 0; i < count; i += 1) {
-          const base = i * s.sampleStride;
-          words[base + TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = i + 1;
-          words[base + TELEMETRY_SAMPLE_V6_OFFSETS.t] = i * 0.01;
-          words[base + TELEMETRY_SAMPLE_V6_OFFSETS.step_count] = i * 5;
-          words[base + TELEMETRY_SAMPLE_V6_OFFSETS.speed_kph] = 200;
-        }
-        s.appendBatch(words, count, true);
-        syntheticSeries = s;
-        if (pinBaseline) {
-          syntheticBaseline = { label: 'Smoke Pin A', series: s };
-          store.oscilloscopeStack.pinBaselineA('Smoke Pin A');
-        }
-        return count;
-      },
+      loadSyntheticSeriesForBenchmark: (count = 6_000, pinBaseline = false) =>
+        diag ? diag.loadSyntheticSeries(count, pinBaseline) : count,
       exportReplayFile: (
         format: ReplayExportFormat = 'fs01replay',
         compression: ReplayCompression = 'none',
@@ -2692,8 +2875,8 @@ function createWorkstationSmokeAdapter(store: WorkstationStore): WorkbenchSmokeH
       importReplayFile: (input: File | ArrayBuffer | Uint8Array) =>
         store.oscilloscopeStack.importReplayFile(input),
       returnToLive: () => store.oscilloscopeStack.returnToLive(),
-      getLiveSeries: () => syntheticSeries ?? new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY),
-      baselineA: () => syntheticBaseline,
+      getLiveSeries: () => (diag ? diag.getLiveSeries() : new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY)),
+      baselineA: () => store.oscilloscopeStack.baselineA(),
     },
   };
 }
@@ -2701,6 +2884,46 @@ function createWorkstationSmokeAdapter(store: WorkstationStore): WorkbenchSmokeH
 export function getWorkstationStore(): WorkstationStore {
   if (!singletonWorkstationStore) {
     singletonWorkstationStore = createWorkstationStore();
+    const diag = workstationDiagnostics.get(singletonWorkstationStore);
+    if (typeof window !== 'undefined' && diag) {
+      const win = window as unknown as Record<string, unknown>;
+      win.__FS01_WORKSTATION__ = {
+        store: singletonWorkstationStore,
+        getBootMilestones: diag.getBootMilestones,
+        getLatestFrameBuffers: diag.getLatestFrameBuffers,
+        getRendererStats: diag.getRendererStats,
+        getGraphicsTelemetry: diag.getGraphicsTelemetry,
+        getPickingStats: diag.getPickingStats,
+        captureSnapshot: diag.captureSnapshot,
+        pullLatestFrame: diag.pullLatestFrame,
+        exportPoster: (download = false) => singletonWorkstationStore!.exportPoster({ download }),
+      };
+      win.__FS01_OSC__ = {
+        controller: singletonWorkstationStore.oscilloscopeStack,
+        getMultiLane: diag.getMultiLane,
+        getFrictionRenderer: diag.getFrictionRenderer,
+        getGgRenderer: diag.getGgRenderer,
+        getPerfStats: diag.getOscPerfStats,
+        resetPerfStats: diag.resetOscPerfStats,
+        getLiveSeries: diag.getLiveSeries,
+        getActiveSeries: diag.getActiveSeries,
+        loadSyntheticSeries: diag.loadSyntheticSeries,
+        exportReplayFile: (
+          format: ReplayExportFormat = 'fs01replay',
+          compression: ReplayCompression = 'none',
+          download = false,
+        ) => singletonWorkstationStore!.oscilloscopeStack.exportReplayFile(format, compression, download),
+        importReplayFile: (data: File | ArrayBuffer | Uint8Array) =>
+          singletonWorkstationStore!.oscilloscopeStack.importReplayFile(data),
+        captureSnapshot: diag.captureSnapshot,
+      };
+      win.__FS01_SWEEP__ = {
+        controller: singletonWorkstationStore.sweep,
+        getPerfStats: () => singletonWorkstationStore!.sweep.getPerfStats(),
+        getCompletedResult: () => singletonWorkstationStore!.sweep.getCompletedResult(),
+        getCompletedRequest: () => singletonWorkstationStore!.sweep.getCompletedRequest(),
+      };
+    }
     if (isTauriDesktop() && !isDetachedOscilloscopeWindow()) {
       startDesktopSmokeDriverIfConfigured(createWorkstationSmokeAdapter(singletonWorkstationStore));
     }

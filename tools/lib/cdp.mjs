@@ -607,14 +607,20 @@ export async function waitForBootMilestones(cdp, {
     }
     await sleep(pollMs);
   }
-  const diag = await cdp.evaluate(`({
-    boot: window.__FS01_BOOT__ || null,
-    bootError: window.__FS01_WORKBENCH__?.store?.bootError?.() || null,
-    shellReady: window.__FS01_WORKBENCH__?.store?.shellReady?.() || false,
-    appReady: window.__FS01_WORKBENCH__?.store?.appReady?.() || false,${includePwaDiag ? '\n    pwa: window.__FS01_PWA__ || null,' : ''}
-  })`).catch(() => null);
+  const diag = await cdp.evaluate(`(() => {
+    const host = window.__FS01_WORKSTATION__ || window.__FS01_WORKBENCH__ || null;
+    const store = host?.store || null;
+    return {
+      boot: window.__FS01_BOOT__ || null,
+      bootError: store?.bootError?.() || null,
+      shellReady: store?.shellReady?.() || false,
+      appReady: store?.appReady?.() || false,
+      hasLatestFrame: Boolean(host?.getLatestFrameBuffers?.()),
+      rendererStats: host?.getRendererStats?.() || null,${includePwaDiag ? '\n      pwa: window.__FS01_PWA__ || null,' : ''}
+    };
+  })()`).catch(() => null);
   throw new Error(
-    `Timed out waiting for boot milestones (${waitForAppReady ? 'app-ready' : 'shell-ready'}): ${JSON.stringify(diag)}`,
+    `Timed out waiting for boot milestones (${waitForAppReady ? 'app-ready' : 'shell-ready'}): ${JSON.stringify(diag)} pageErrors=${JSON.stringify(cdp.pageErrors)} consoleErrors=${JSON.stringify(cdp.consoleErrors)}`,
   );
 }
 

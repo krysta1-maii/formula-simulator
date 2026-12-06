@@ -36,7 +36,10 @@ const REPO_ROOT = resolve(HERE, '..');
 const DESKTOP_DIR = join(REPO_ROOT, 'apps/desktop');
 const TAURI_DIR = join(DESKTOP_DIR, 'src-tauri');
 const DIST_DIR = join(DESKTOP_DIR, 'dist');
-const TAURI_DEB_BUNDLE_DIR = join(TAURI_DIR, 'target/release/bundle/deb');
+const CARGO_TARGET_ROOT = process.env.CARGO_TARGET_DIR
+  ? resolve(process.env.CARGO_TARGET_DIR)
+  : join(TAURI_DIR, 'target');
+const TAURI_DEB_BUNDLE_DIR = join(CARGO_TARGET_ROOT, 'release/bundle/deb');
 const DEFAULT_REPORT_PATH = join(REPO_ROOT, 'target/.tmp-review/r5-desktop-verify-report.json');
 
 const DEB_SIZE_LIMIT_BYTES = 80_000_000; // v0.9.0 M0.1: relaxed from 15 MB to <= 80 MB (decimal)
@@ -557,7 +560,7 @@ async function main() {
     runSyncChecked('cargo', ['test', '--manifest-path', join(TAURI_DIR, 'Cargo.toml'), '--locked']);
   }
 
-  const binaryPath = join(TAURI_DIR, 'target/release/fs01-desktop');
+  const binaryPath = join(CARGO_TARGET_ROOT, 'release/fs01-desktop');
   const existingOfficialDeb = args.debPath || findOfficialTauriDeb();
   const canReuseExistingBinary = Boolean(
     existingOfficialDeb

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * Next-generation v0.8.0 documentation screenshot capture script.
+ * v0.9.0 Desktop Workstation official high-resolution preview screenshot capture script.
  *
  * Serves the production Vite build (`apps/web/dist`) over a local HTTP server
- * with COOP/COEP/CORP isolation headers, drives the SolidJS + Three.js WebGPU
- * (SwiftShader/HW GPU) + Rust/WASM workbench via native Chrome CDP, validates
- * every PNG (signature, IHDR/IEND, dimensions, non-blank entropy, zero runtime
- * errors), and atomically publishes all 17 high-resolution preview images into
- * `docs/assets/` (or `--output-dir <path>`).
+ * with COOP/COEP/CORP isolation headers, drives the v0.9.0 SolidJS + Three.js WebGPU
+ * + Rust/WASM desktop workstation at 1440x900 via native Chrome CDP, validates
+ * every PNG (signature, IHDR/IEND, dimensions, non-blank size, zero runtime errors),
+ * and atomically publishes all 13 official v0.9.0 preview images into `docs/assets/`
+ * (or `--output-dir <path>`).
  */
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
@@ -27,15 +27,11 @@ export const CAPTURE_TARGETS = Object.freeze([
   '02-tilt.png',
   '03-xray.png',
   '04-export.png',
-  '05-mobile.png',
   '06-steering.png',
   '07-arb-front.png',
   '08-arb-rear.png',
   '09-dynamics.png',
   '10-selftests.png',
-  '11-suspension-normal.png',
-  '12-suspension-xray.png',
-  '13-proving-ground-braking.png',
   '14-aero-highspeed-trim.png',
   '15-nextgen-workbench.png',
   '16-nextgen-oscilloscope.png',
@@ -119,7 +115,7 @@ async function startStaticServer(rootDir) {
 async function launchCdpSession(chromePath, origin, width, height) {
   const session = await openCdpSession({
     chromePath,
-    profilePrefix: 'fs-capture-nextgen-',
+    profilePrefix: 'fs-capture-v090-',
     width,
     height,
     gpuMode: 'webgpu-auto',
@@ -131,7 +127,7 @@ async function launchCdpSession(chromePath, origin, width, height) {
     autoAttachWorkers: true,
     runIfWaitingForDebugger: true,
     emulateViewport: true,
-    emulateMobile: width < 600,
+    emulateMobile: false,
     prefixWorkerConsoleErrors: true,
   });
 
@@ -141,27 +137,25 @@ async function launchCdpSession(chromePath, origin, width, height) {
   try {
     await send('Page.navigate', { url: `${origin}/` });
 
-    // Wait for SolidJS + PhysicsWorker + WebGPU/WebGL2 appReady milestone.
     const bootState = await evaluate(`(async () => {
-      const deadline = performance.now() + 45000;
+      const deadline = performance.now() + 50000;
       while (performance.now() < deadline) {
-        const wb = window.__FS01_WORKBENCH__;
-        if (wb?.store?.bootError?.()) {
-          throw new Error('Workbench bootError: ' + wb.store.bootError());
+        const ws = window.__FS01_WORKSTATION__;
+        if (ws?.store?.bootError?.()) {
+          throw new Error('Workstation bootError: ' + ws.store.bootError());
         }
-        if (wb?.store?.appReady?.() === true) {
+        if (ws?.store?.appReady?.() === true) {
           return {
-            backend: wb.store.activeBackend(),
-            transport: wb.store.transportMode(),
-            milestones: wb.getBootMilestones(),
+            backend: ws.store.graphicsSettings.activeBackend(),
+            transport: ws.store.transportMode(),
+            milestones: ws.getBootMilestones(),
           };
         }
         await new Promise((r) => setTimeout(r, 100));
       }
       throw new Error('Timed out waiting for fs01-app-ready');
-    })()`, 50000);
+    })()`, 55000);
 
-    // Wait extra frames for first shaded PBR + postprocessing frames to settle.
     await evaluate(`(async () => {
       for (let i = 0; i < 4; i += 1) {
         await new Promise((r) => requestAnimationFrame(r));
@@ -196,11 +190,11 @@ async function launchCdpSession(chromePath, origin, width, height) {
         http: session.httpErrors,
       };
       const total =
-        errors.page.length +
-        errors.console.length +
-        errors.worker.length +
-        errors.network.length +
-        errors.http.length;
+        errors.page.length
+        + errors.console.length
+        + errors.worker.length
+        + errors.network.length
+        + errors.http.length;
       if (total > 0) {
         throw new Error(`Runtime errors during ${label}: ${JSON.stringify(errors)}`);
       }
@@ -223,19 +217,21 @@ async function launchCdpSession(chromePath, origin, width, height) {
 async function runSimForSeconds(evaluate, deltaSec) {
   const steps = Math.max(1, Math.round(deltaSec * 100));
   return evaluate(`(async () => {
-    const s = window.__FS01_WORKBENCH__.store;
+    const ws = window.__FS01_WORKSTATION__;
+    const s = ws.store;
     await s.pause();
     for (let i = 0; i < ${steps}; i += 1) {
       await s.stepFrame('forward');
     }
-    s.pullLatestFrame(true);
-    s.oscilloscope.drainFromBackend();
+    ws.pullLatestFrame(true);
+    s.oscilloscopeStack.drainFromBackend();
+    s.oscilloscopeStack.renderFrame();
     for (let i = 0; i < 2; i += 1) {
       await new Promise((r) => requestAnimationFrame(r));
     }
     return {
-      simTime: s.telemetry.simTime(),
-      sampleCount: s.oscilloscope.sampleCount(),
+      simTime: s.simTime(),
+      sampleCount: s.oscilloscopeStack.sampleCount(),
     };
   })()`, 60000);
 }
@@ -271,396 +267,297 @@ async function main() {
   const chromePath = browserGate('capture-nextgen', { required: true });
   const server = await startStaticServer(DIST_DIR);
   const run = createCaptureRun(outputDir);
+  const capturedMeta = [];
 
   let desktop = null;
-  let mobile = null;
   try {
     console.log(`Serving apps/web/dist at ${server.origin}`);
-    const needDesktop = targets.some((t) => t !== '05-mobile.png');
-    if (needDesktop) {
-      desktop = await launchCdpSession(chromePath, server.origin, 1440, 900);
-      const { evaluate, captureScreenshot, bootState } = desktop;
-      console.log(`Desktop session ready: backend=${bootState.backend}, transport=${bootState.transport}`);
+    desktop = await launchCdpSession(chromePath, server.origin, 1440, 900);
+    const { evaluate, captureScreenshot, bootState } = desktop;
+    console.log(`Desktop session ready: backend=${bootState.backend}, transport=${bootState.transport}`);
 
-      // Helper: clean reset to default settled state, paused with clean UI.
-      const resetDefaultView = async (viewPatch = {}) => {
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.setCarpetPlotOpen(false);
-          s.closeSelfTestModal();
-          s.setOscilloscopeOpen(false);
-          s.oscilloscope.clearBaselineA();
-          s.setLeftPanelOpen(true);
-          s.setRightPanelOpen(true);
-          await s.resetAllDefaults();
-          await s.pause();
-          s.updateView(${JSON.stringify({
-            xray: false,
-            showLoads: true,
-            showTireForces: false,
-            showAeroCoP: false,
-            showAeroFlow: false,
-            showCG: false,
-            showLabels: false,
-            showParts: false,
-            showTires: true,
-            ...viewPatch,
-          })});
-          s.selectCameraPreset('threeQuarter');
-          const rightScroll = document.querySelector('#panelTelemetry .panel-scroll');
-          if (rightScroll) rightScroll.scrollTop = 0;
-          const leftScroll = document.querySelector('#panelControls .panel-scroll');
-          if (leftScroll) leftScroll.scrollTop = 0;
-        })()`);
-      };
-
-      // 01-overview.png
-      if (want('01-overview.png')) {
-        await resetDefaultView({ showLoads: true });
-        await captureScreenshot(run, '01-overview.png', targets);
-      }
-
-      // 02-tilt.png
-      if (want('02-tilt.png')) {
-        await resetDefaultView({ showLoads: true, showCG: true });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          await s.updateCondition({ venue: 'rig', regime: 'static', slope: 8, bank: 7, surfaceGrip: 1.4 });
-          s.selectCameraPreset('threeQuarter');
-        })()`);
-        await runSimForSeconds(evaluate, 1.2, 1);
-        await captureScreenshot(run, '02-tilt.png', targets);
-      }
-
-      // 03-xray.png (coaxial titanium torsion bars + 3-layer spiral twist + thermal glow under roll deflection)
-      if (want('03-xray.png')) {
-        await resetDefaultView({ xray: true, showLoads: true });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          await s.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 6, surfaceGrip: 1.4 });
-          s.selectCameraPreset('threeQuarter');
-        })()`);
-        await runSimForSeconds(evaluate, 0.9, 1);
-        await captureScreenshot(run, '03-xray.png', targets);
-      }
-
-      // 06-steering.png
-      if (want('06-steering.png')) {
-        await resetDefaultView({ xray: true, showLoads: false });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          await s.updateInput({ steerDeg: 14, steerHold: true });
-          s.selectCameraPreset('inspectSteering');
-        })()`);
-        await runSimForSeconds(evaluate, 0.25, 1);
-        await captureScreenshot(run, '06-steering.png', targets);
-      }
-
-      // 07-arb-front.png
-      if (want('07-arb-front.png')) {
-        await resetDefaultView({ xray: true, showLoads: false });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          await s.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 7, surfaceGrip: 1.4 });
-          s.selectCameraPreset('inspectArb');
-        })()`);
-        await runSimForSeconds(evaluate, 0.8, 1);
-        await captureScreenshot(run, '07-arb-front.png', targets);
-      }
-
-      // 08-arb-rear.png
-      if (want('08-arb-rear.png')) {
-        await resetDefaultView({ xray: true, showLoads: false });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          await s.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 7, surfaceGrip: 1.4 });
-          s.selectCameraPreset('inspectArbRear');
-        })()`);
-        await runSimForSeconds(evaluate, 0.8, 1);
-        await captureScreenshot(run, '08-arb-rear.png', targets);
-      }
-
-      // 09-dynamics.png (7-Post kerbStrike + GPU Oscilloscope A/B overlay)
-      if (want('09-dynamics.png')) {
-        await resetDefaultView({ showLoads: true });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.setOscilloscopeOpen(true);
-          s.oscilloscope.setChannelGroup('loads');
-          await s.triggerExcitationPreset('kerbStrike');
-        })()`);
-        await runSimForSeconds(evaluate, 1.8, 2);
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.oscilloscope.pinBaselineA();
-          await s.updateSetup({ dampingF: 0.85, dampingR: 0.85 });
-          await s.resetSimulation();
-          await s.triggerExcitationPreset('kerbStrike');
-        })()`);
-        await runSimForSeconds(evaluate, 1.8, 2);
-        await evaluate(`(() => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.oscilloscope.setCompareEnabled(true);
-          s.oscilloscope.setChannelGroup('loads');
-          s.oscilloscope.renderFrame();
-        })()`);
-        await captureScreenshot(run, '09-dynamics.png', targets);
-      }
-
-      // 10-selftests.png (30-check physics self-test modal)
-      if (want('10-selftests.png')) {
-        await resetDefaultView({ showLoads: true });
-        const report = await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          const res = await s.runSelfTests();
-          if (!res || res.passed !== res.total || res.total < 30) {
-            throw new Error('Self-test modal report unexpected: ' + JSON.stringify(res));
-          }
-          return { passed: res.passed, total: res.total };
-        })()`);
-        console.log(`  self-tests verified: ${report.passed}/${report.total}`);
-        await captureScreenshot(run, '10-selftests.png', targets);
-        await evaluate('window.__FS01_WORKBENCH__.store.closeSelfTestModal()');
-      }
-
-      // 11-suspension-normal.png & 12-suspension-xray.png
-      if (want('11-suspension-normal.png') || want('12-suspension-xray.png')) {
-        await resetDefaultView({ xray: false, showLoads: false });
-        await evaluate(`(() => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.setLeftPanelOpen(false);
-          s.setRightPanelOpen(false);
-          s.selectCameraPreset('side');
-        })()`);
-        if (want('11-suspension-normal.png')) {
-          await captureScreenshot(run, '11-suspension-normal.png', targets);
-        }
-        if (want('12-suspension-xray.png')) {
-          await evaluate('window.__FS01_WORKBENCH__.store.updateView({ xray: true })');
-          await captureScreenshot(run, '12-suspension-xray.png', targets);
-        }
-      }
-
-      // 13-proving-ground-braking.png
-      if (want('13-proving-ground-braking.png')) {
-        await resetDefaultView({
-          showLoads: false,
-          showTireForces: true,
-          showBrakeGlow: true,
-          showTireMarks: true,
-        });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          await s.updateSetup({ brakeBias: 64, tireCompound: 'C5' });
-          s.setOscilloscopeOpen(true);
-          s.oscilloscope.setChannelGroup('speed');
-          s.selectCameraMode('followOrbit');
-          await s.triggerExcitationPreset('trailBrake');
-        })()`);
-        await runSimForSeconds(evaluate, 1.35, 1);
-        await evaluate(`(() => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.oscilloscope.setChannelGroup('speed');
-          s.oscilloscope.renderFrame();
-        })()`);
-        await captureScreenshot(run, '13-proving-ground-braking.png', targets);
-      }
-
-      // 14-aero-highspeed-trim.png
-      if (want('14-aero-highspeed-trim.png')) {
-        await resetDefaultView({
-          showLoads: true,
-          showAeroCoP: true,
-          showAeroFlow: true,
-          showTireForces: true,
-        });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          await s.updateSetup({ aeroLevel: 85, aeroBalance: 45, tireCompound: 'C5' });
-          await s.updateCondition({
-            venue: 'provingGround',
-            regime: 'corner',
-            speedKph: 240,
-            targetLatG: 2.2,
-            slope: 0,
-            bank: 0,
-          });
-          s.selectCameraMode('followOrbit');
-        })()`);
-        await runSimForSeconds(evaluate, 0.45, 1);
-        await captureScreenshot(run, '14-aero-highspeed-trim.png', targets);
-      }
-
-      // 15-nextgen-workbench.png (280 km/h high-speed cruise showcase with TSL aero flow + CoP + full 5-layer SolidJS workbench)
-      if (want('15-nextgen-workbench.png')) {
-        await resetDefaultView({
-          showLoads: true,
-          showAeroCoP: true,
-          showAeroFlow: true,
-          showBrakeGlow: true,
-        });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.setActiveLeftTab('setup');
-          await s.updateSetup({ aeroLevel: 80, aeroBalance: 44, tireCompound: 'C3' });
-          await s.updateCondition({
-            venue: 'provingGround',
-            regime: 'cruise',
-            speedKph: 280,
-            slope: 0,
-            bank: 0,
-          });
-          s.selectCameraPreset('threeQuarter');
-        })()`);
-        await runSimForSeconds(evaluate, 0.35, 1);
-        await captureScreenshot(run, '15-nextgen-workbench.png', targets);
-      }
-
-      // 16-nextgen-oscilloscope.png (100 Hz WebGL2 oscilloscope + A/B overlay + 2x2 breathing friction circles + replay freeze)
-      if (want('16-nextgen-oscilloscope.png')) {
-        await resetDefaultView({
-          showLoads: false,
-          showTireForces: true,
-          showBrakeGlow: true,
-          showTireMarks: true,
-        });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.setOscilloscopeOpen(true);
-          s.oscilloscope.setChannelGroup('speed');
-          s.selectCameraMode('followOrbit');
-          await s.triggerExcitationPreset('aeroHeavyBrake');
-        })()`);
-        await runSimForSeconds(evaluate, 2.0, 2);
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.oscilloscope.pinBaselineA();
-          await s.updateSetup({ brakeBias: 64 });
-          await s.resetSimulation();
-          await s.triggerExcitationPreset('aeroHeavyBrake');
-        })()`);
-        await runSimForSeconds(evaluate, 2.0, 2);
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.oscilloscope.setCompareEnabled(true);
-          s.oscilloscope.setChannelGroup('speed');
-          const count = s.oscilloscope.sampleCount();
-          if (count > 20) {
-            await s.oscilloscope.scrubToIndex(Math.floor(count * 0.65), true);
-          }
-          s.oscilloscope.renderFrame();
-        })()`);
-        await captureScreenshot(run, '16-nextgen-oscilloscope.png', targets);
-      }
-
-      // 17-nextgen-sweep.png (Setup Carpet Plot 2D response surface modal with contours & selected cell)
-      if (want('17-nextgen-sweep.png')) {
-        await resetDefaultView({ showLoads: true });
-        const sweepSummary = await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          s.setCarpetPlotOpen(true);
-          s.sweep.setGridSize('16x16');
-          s.sweep.setManeuver('kerbStrike');
-          s.sweep.setMetric('cplvN');
-          s.sweep.setShowContours(true);
-          for (let i = 0; i < 4; i += 1) {
-            await new Promise((r) => requestAnimationFrame(r));
-          }
-          await s.sweep.startSweep();
-          const deadline = performance.now() + 30000;
-          while (performance.now() < deadline) {
-            const st = s.sweep.status();
-            if (st === 'completed') break;
-            if (st === 'error' || st === 'cancelled') {
-              throw new Error('Sweep ended unexpectedly: ' + st + ' ' + (s.sweep.lastError() || ''));
-            }
-            await new Promise((r) => setTimeout(r, 40));
-          }
-          if (s.sweep.status() !== 'completed') {
-            throw new Error('Sweep did not complete within timeout');
-          }
-          // Click an interior cell to highlight crosshair & populate selected-cell telemetry strip.
-          const canvas = document.getElementById('carpetPlotCanvas');
-          if (!canvas) throw new Error('carpetPlotCanvas missing');
-          const rect = canvas.getBoundingClientRect();
-          const cx = rect.left + rect.width * 0.62;
-          const cy = rect.top + rect.height * 0.42;
-          canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: cx, clientY: cy }));
-          canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: cx, clientY: cy, button: 0 }));
-          canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: cx, clientY: cy, button: 0 }));
-          canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: cx, clientY: cy, button: 0 }));
-          for (let i = 0; i < 3; i += 1) {
-            await new Promise((r) => requestAnimationFrame(r));
-          }
-          return {
-            completedCells: s.sweep.completedCells(),
-            totalCells: s.sweep.totalCells(),
-            elapsedMs: s.sweep.elapsedMs(),
-            selected: s.sweep.selectedCell(),
-          };
-        })()`, 40000);
-        console.log(
-          `  sweep carpet plot ready: ${sweepSummary.completedCells}/${sweepSummary.totalCells} cells in ${sweepSummary.elapsedMs.toFixed(1)} ms`,
-        );
-        await captureScreenshot(run, '17-nextgen-sweep.png', targets);
-        await evaluate('window.__FS01_WORKBENCH__.store.setCarpetPlotOpen(false)');
-      }
-
-      // 04-export.png (On-demand engineering poster PNG generated by exportScreenshot)
-      if (want('04-export.png')) {
-        await resetDefaultView({ showLoads: true, showAeroCoP: true });
-        await evaluate(`(async () => {
-          const s = window.__FS01_WORKBENCH__.store;
-          await s.updateCondition({ venue: 'provingGround', regime: 'cruise', speedKph: 260, slope: 0, bank: 0 });
-          s.selectCameraPreset('threeQuarter');
-          for (let i = 0; i < 3; i += 1) {
-            await new Promise((r) => requestAnimationFrame(r));
-          }
-        })()`);
-        const posterBase64 = await evaluate(`(async () => {
-          const res = await window.__FS01_WORKBENCH__.exportScreenshot(false);
-          const buf = await res.blob.arrayBuffer();
-          const bytes = new Uint8Array(buf);
-          let binary = '';
-          const chunk = 0x8000;
-          for (let i = 0; i < bytes.length; i += chunk) {
-            binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-          }
-          return btoa(binary);
-        })()`, 30000);
-        const info = saveCapture(run, '04-export.png', Buffer.from(posterBase64, 'base64'), targets);
-        console.log(`  captured 04-export.png (poster ${info.width}x${info.height}, ${(info.bytes / 1024).toFixed(1)} KiB)`);
-      }
-
-      desktop.assertZeroErrors('desktop capture');
-      await desktop.close();
-      desktop = null;
-    }
-
-    // 05-mobile.png (390x844 mobile portrait responsive layout)
-    if (want('05-mobile.png')) {
-      mobile = await launchCdpSession(chromePath, server.origin, 390, 844);
-      await mobile.evaluate(`(async () => {
-        const s = window.__FS01_WORKBENCH__.store;
-        await s.resetAllDefaults();
+    const resetDefaultView = async (overlayPatch = {}) => {
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        s.setWorkspaceMode('rig');
+        s.setLeftBenchMode('setup');
+        s.setSelfTestOpen(false);
+        s.graphicsSettings.setPanelOpen(false);
+        s.rigViewport.setVehicleSummaryOpen(false);
+        s.rigViewport.setLayersPopoverOpen(false);
+        s.oscilloscopeStack.clearPresetCompare();
+        s.oscilloscopeStack.clearCaliper();
+        s.oscilloscopeStack.setDeltaMode(false);
+        s.oscilloscopeStack.setBottomWidgetMode('frictionCircles');
+        await s.oscilloscopeStack.returnToLive();
+        await s.setupTabs.resetAllToBaseline();
+        await s.excitationTabs.clearProgram();
+        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', speedKph: 0, slope: 0, bank: 0, surfaceGrip: 1.4 });
+        await s.resetDynamics();
         await s.pause();
-        s.selectCameraPreset('threeQuarter');
+        s.rigViewport.setOverlayVisibility(${JSON.stringify({
+          elasticLayer: false,
+          linkageLayer: false,
+          showLoads: true,
+          showTireForces: false,
+          showAeroCoP: false,
+          showAeroFlow: false,
+          showCG: false,
+          showLabels: false,
+          ...overlayPatch,
+        })});
+        s.rigViewport.setCameraPreset('threeQuarter');
+        s.setupTabs.openTab('frontTorsion');
+        s.setupTabs.activateTab('frontTorsion');
+        s.dismissToast();
       })()`);
-      await runSimForSeconds(mobile.evaluate, 0.3, 1);
-      await mobile.captureScreenshot(run, '05-mobile.png', targets);
-      mobile.assertZeroErrors('mobile capture');
-      await mobile.close();
-      mobile = null;
+    };
+
+    const record = async (name) => {
+      const info = await captureScreenshot(run, name, targets);
+      capturedMeta.push({ name, ...info });
+    };
+
+    // 01-overview.png: Main v0.9.0 desktop workstation overview with warm-white sketch plate & live multi-lane osc
+    if (want('01-overview.png')) {
+      await resetDefaultView({ showLoads: true });
+      await runSimForSeconds(evaluate, 0.4);
+      await record('01-overview.png');
     }
+
+    // 02-tilt.png: 7-Post tilted rig + [ⓘ 车辆摘要] popover open
+    if (want('02-tilt.png')) {
+      await resetDefaultView({ showLoads: true, showCG: true });
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', slope: 8, bank: 7, surfaceGrip: 1.4 });
+        s.rigViewport.setVehicleSummaryOpen(true);
+      })()`);
+      await runSimForSeconds(evaluate, 0.8);
+      await record('02-tilt.png');
+    }
+
+    // 03-xray.png: Dual-layer force X-Ray (Elastic + 6-rod Linkage) + [👁 图层与标注] popover open
+    if (want('03-xray.png')) {
+      await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: true });
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 6, surfaceGrip: 1.4 });
+        s.rigViewport.setLayersPopoverOpen(true);
+      })()`);
+      await runSimForSeconds(evaluate, 0.6);
+      await record('03-xray.png');
+    }
+
+    // 06-steering.png: Front suspension CNC macro (`inspectSteering`) + dual-layer force X-Ray
+    if (want('06-steering.png')) {
+      await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: false });
+      await evaluate(`(() => {
+        const s = window.__FS01_WORKSTATION__.store;
+        s.rigViewport.setCameraPreset('inspectSteering');
+        s.setupTabs.openTab('frontDamper');
+        s.setupTabs.activateTab('frontDamper');
+      })()`);
+      await runSimForSeconds(evaluate, 0.3);
+      await record('06-steering.png');
+    }
+
+    // 07-arb-front.png: Front ARB macro (`inspectArb`) + frontArb sketch plate
+    if (want('07-arb-front.png')) {
+      await resetDefaultView({ elasticLayer: true, linkageLayer: false, showLoads: false });
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 7, surfaceGrip: 1.4 });
+        s.rigViewport.setCameraPreset('inspectArb');
+        s.setupTabs.openTab('frontArb');
+        s.setupTabs.activateTab('frontArb');
+      })()`);
+      await runSimForSeconds(evaluate, 0.5);
+      await record('07-arb-front.png');
+    }
+
+    // 08-arb-rear.png: Rear ARB macro (`inspectArbRear`) + rearArb sketch plate
+    if (want('08-arb-rear.png')) {
+      await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: false });
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 7, surfaceGrip: 1.4 });
+        s.rigViewport.setCameraPreset('inspectArbRear');
+        s.setupTabs.openTab('rearArb');
+        s.setupTabs.activateTab('rearArb');
+      })()`);
+      await runSimForSeconds(evaluate, 0.5);
+      await record('08-arb-rear.png');
+    }
+
+    // 09-dynamics.png: [激励编排] bench with ConditionV3 bar + FanCurveEditor + kerb excitation response
+    if (want('09-dynamics.png')) {
+      await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: true });
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        s.setLeftBenchMode('excitation');
+        const excPreset = s.excitationTabs.presets()[0];
+        if (excPreset) {
+          await s.excitationTabs.applyPreset(excPreset.id, { autoInject: true });
+        }
+        s.excitationTabs.openDimension('road');
+        s.excitationTabs.activateDimension('road');
+      })()`);
+      await runSimForSeconds(evaluate, 1.0);
+      await record('09-dynamics.png');
+    }
+
+    // 10-selftests.png: 30/30 physics self-test modal
+    if (want('10-selftests.png')) {
+      await resetDefaultView({ showLoads: true });
+      const rep = await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        const res = await s.runSelfTests();
+        if (!res || res.passed !== 30 || res.total !== 30) {
+          throw new Error('Unexpected self-test result: ' + JSON.stringify(res));
+        }
+        return { passed: res.passed, total: res.total };
+      })()`);
+      console.log(`  self-tests verified: ${rep.passed}/${rep.total}`);
+      await record('10-selftests.png');
+      await evaluate('window.__FS01_WORKSTATION__.store.setSelfTestOpen(false)');
+    }
+
+    // 14-aero-highspeed-trim.png: High-speed 260 km/h rolling-drum aero trim with CoP & streamlines
+    if (want('14-aero-highspeed-trim.png')) {
+      await resetDefaultView({ showLoads: true, showAeroCoP: true, showAeroFlow: true, showTireForces: true });
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        await s.setupTabs.updateSetupField('aeroLevel', 85);
+        await s.setupTabs.updateSetupField('aeroBalance', 45);
+        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'cruise', speedKph: 260, slope: 0, bank: 0, surfaceGrip: 1.4 });
+        s.setupTabs.openTab('aeroWings');
+        s.setupTabs.activateTab('aeroWings');
+      })()`);
+      await runSimForSeconds(evaluate, 0.5);
+      await record('14-aero-highspeed-trim.png');
+    }
+
+    // 15-nextgen-workbench.png: Game-style Graphics Settings Modal (`GraphicsSettingsModal`)
+    if (want('15-nextgen-workbench.png')) {
+      await resetDefaultView({ showLoads: true, showAeroFlow: true });
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'cruise', speedKph: 240, slope: 0, bank: 0, surfaceGrip: 1.4 });
+        s.graphicsSettings.setPanelOpen(true);
+      })()`);
+      await runSimForSeconds(evaluate, 0.3);
+      await record('15-nextgen-workbench.png');
+      await evaluate('window.__FS01_WORKSTATION__.store.graphicsSettings.setPanelOpen(false)');
+    }
+
+    // 16-nextgen-oscilloscope.png: Multi-lane binary preset comparison (3 presets) + G-G envelope
+    if (want('16-nextgen-oscilloscope.png')) {
+      await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: true });
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        const excPreset = s.excitationTabs.presets()[0];
+        if (excPreset) {
+          await s.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
+        }
+        const ids = s.setupTabs.presets().slice(0, 3).map((p) => p.id);
+        await s.oscilloscopeStack.runPresetCompare(ids);
+        s.oscilloscopeStack.setBottomWidgetMode('ggDiagram');
+        s.oscilloscopeStack.renderFrame();
+      })()`);
+      await record('16-nextgen-oscilloscope.png');
+    }
+
+    // 17-nextgen-sweep.png: Peer Carpet Sweep Workspace (`CarpetSweepWorkspace`)
+    if (want('17-nextgen-sweep.png')) {
+      await resetDefaultView({ showLoads: true });
+      const sweepSummary = await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        s.setWorkspaceMode('sweep');
+        s.sweep.setGridSize('16x16');
+        s.sweep.setManeuver('kerbStrike');
+        s.sweep.setMetric('cplvN');
+        s.sweep.setShowContours(true);
+        for (let i = 0; i < 4; i += 1) {
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+        await s.sweep.startSweep();
+        const deadline = performance.now() + 30000;
+        while (performance.now() < deadline) {
+          const st = s.sweep.status();
+          if (st === 'completed') break;
+          if (st === 'error' || st === 'cancelled') {
+            throw new Error('Sweep failed: ' + st + ' ' + (s.sweep.lastError() || ''));
+          }
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        const canvas = document.getElementById('carpetHeatmapCanvas');
+        if (canvas) {
+          const rect = canvas.getBoundingClientRect();
+          const cx = rect.left + rect.width * 0.58;
+          const cy = rect.top + rect.height * 0.44;
+          canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: cx, clientY: cy }));
+        }
+        for (let i = 0; i < 3; i += 1) {
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+        return {
+          completedCells: s.sweep.completedCells(),
+          totalCells: s.sweep.totalCells(),
+          elapsedMs: s.sweep.elapsedMs(),
+        };
+      })()`, 45000);
+      console.log(
+        `  carpet sweep ready: ${sweepSummary.completedCells}/${sweepSummary.totalCells} cells in ${sweepSummary.elapsedMs.toFixed(1)} ms`,
+      );
+      await record('17-nextgen-sweep.png');
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        s.setWorkspaceMode('rig');
+        const deadline = performance.now() + 20000;
+        while (!s.rigViewport.mounted() && performance.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      })()`);
+    }
+
+    // 04-export.png: On-demand engineering poster PNG generated via exportPoster
+    if (want('04-export.png')) {
+      await resetDefaultView({ showLoads: true, showAeroCoP: true });
+      await evaluate(`(async () => {
+        const s = window.__FS01_WORKSTATION__.store;
+        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'cruise', speedKph: 260, slope: 0, bank: 0, surfaceGrip: 1.4 });
+        for (let i = 0; i < 3; i += 1) {
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+      })()`);
+      const posterBase64 = await evaluate(`(async () => {
+        const res = await window.__FS01_WORKSTATION__.exportPoster(false);
+        const buf = await res.blob.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = '';
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        return btoa(binary);
+      })()`, 30000);
+      const info = saveCapture(run, '04-export.png', Buffer.from(posterBase64, 'base64'), targets);
+      capturedMeta.push({ name: '04-export.png', ...info });
+      console.log(`  captured 04-export.png (poster ${info.width}x${info.height}, ${(info.bytes / 1024).toFixed(1)} KiB)`);
+    }
+
+    desktop.assertZeroErrors('desktop v0.9.0 capture');
+    await desktop.close();
+    desktop = null;
 
     if (server.serverErrors.length > 0) {
       throw new Error(`Static server returned errors: ${JSON.stringify(server.serverErrors)}`);
     }
 
     publishCaptureRun(run, outputDir, targets);
-    console.log(`ALL ${targets.length} NEXTGEN SCREENSHOTS CAPTURED AND VERIFIED -> ${outputDir}`);
+    console.log(`ALL ${targets.length} v0.9.0 DESKTOP WORKSTATION SCREENSHOTS CAPTURED AND VERIFIED -> ${outputDir}`);
   } finally {
-    if (mobile) await mobile.close();
     if (desktop) await desktop.close();
     await server.close();
     rmSync(run.directory, { recursive: true, force: true });

@@ -221,7 +221,7 @@ async function loadProductionBindings(): Promise<WasmBindings> {
   }
 }
 
-function getProductionBindings(): Promise<WasmBindings> {
+export function getProductionBindings(): Promise<WasmBindings> {
   if (!productionBindings) {
     productionBindings = loadProductionBindings();
     void productionBindings.catch(() => {
@@ -950,7 +950,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       ? this.activeReplayId(options.replaySessionId)
       : null;
     const optionsJson = JSON.stringify({
-      appVersion: '0.8.0',
+      appVersion: '0.9.0',
       createdAt: new Date().toISOString(),
       source,
       ...(replaySessionId ? { replaySessionId } : {}),

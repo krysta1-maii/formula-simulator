@@ -819,18 +819,23 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(keyLight.shadow.camera.right).toBeCloseTo(RIG_SHADOW_FRUSTUM_HALF_EXTENT, 6);
     expect(keyLight.shadow.camera.left).toBeCloseTo(-RIG_SHADOW_FRUSTUM_HALF_EXTENT, 6);
 
-    // Verify shadow map switching disposes old shadow.map & depthTexture cleanly
+    // Verify shadow map switching updates mapSize + needsUpdate without tearing down ShadowNode's
+    // live render target mid-frame (Three.js r180 ShadowNode resizes shadowMap natively in renderShadow,
+    // and engine.dispose() releases shadow.map + depthTexture on teardown).
     const mockShadowMapDispose = vi.fn();
     const mockDepthDispose = vi.fn();
     keyLight.shadow.map = {
       dispose: mockShadowMapDispose,
       depthTexture: { dispose: mockDepthDispose },
     };
+    keyLight.shadow.needsUpdate = false;
     engine.applyGraphicsSettings({ shadowResolution: 2048 });
-    expect(mockShadowMapDispose).toHaveBeenCalledTimes(1);
-    expect(mockDepthDispose).toHaveBeenCalledTimes(1);
-    expect(keyLight.shadow.map).toBeNull();
+    expect(mockShadowMapDispose).not.toHaveBeenCalled();
+    expect(mockDepthDispose).not.toHaveBeenCalled();
+    expect(keyLight.shadow.map).not.toBeNull();
+    expect(keyLight.shadow.needsUpdate).toBe(true);
     expect(keyLight.shadow.mapSize.x).toBe(2048);
+    expect(keyLight.shadow.mapSize.y).toBe(2048);
 
     // Render high-speed yawed frame -> SE(2) canonicalized at entry
     const rawFrame = makeHighSpeedYawedFrame({ bx: 180, bz: -30, yawRad: 1.2 });

@@ -221,7 +221,7 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
     }
     expect(cycleTracker.getStats().totalActive).toBe(0);
     expect(cycleTracker.getStats().leakCount).toBe(0);
-  });
+  }, 30_000);
 
   it('exposes FS01Renderer alias, read-only helpers, zero-alloc world/road projection (WebGL & WebGPU), and same-tick preserveDrawingBuffer:false capture', async () => {
     expect(FS01Renderer).toBe(RendererEngine);

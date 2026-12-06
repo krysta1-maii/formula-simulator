@@ -52,6 +52,8 @@ export interface WorkbenchSmokeHost {
   readonly getBootMilestones: () => SmokeBootMilestones;
   readonly exportSetupJson: (triggerDownload?: boolean) => string;
   readonly importSetupJson: (jsonText: string) => Promise<void>;
+  readonly runPresetCompare?: () => Promise<readonly { readonly presetId: string; readonly sampleCount: number }[]>;
+  readonly applyGraphicsPreset?: (tier: 'high' | 'balanced') => { readonly preset: string; readonly shadowResolution: number };
   readonly sweep: {
     readonly setGridSize: (id: '16x16') => void;
     readonly setManeuver: (id: 'kerbStrike') => void;
@@ -288,7 +290,38 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           csvOpenRejectedCode = err instanceof ProtocolException ? err.code : String(err);
         }
 
-        // 6. Detached secondary oscilloscope window open/binary sync/Pin A/close/zero-leak (§8.6.3)
+        // 6. v0.9.0 multi-preset binary comparison & graphics settings check
+        let presetCompareCheck: { ok: boolean; trackCount: number; minSamples: number } = {
+          ok: true,
+          trackCount: 0,
+          minSamples: 0,
+        };
+        if (store.runPresetCompare) {
+          const tracks = await store.runPresetCompare();
+          const minSamples = tracks.length > 0 ? Math.min(...tracks.map((t) => t.sampleCount)) : 0;
+          presetCompareCheck = {
+            ok: tracks.length >= 2 && minSamples > 0,
+            trackCount: tracks.length,
+            minSamples,
+          };
+        }
+
+        let graphicsCheck: { ok: boolean; highPreset: string | null; restoredPreset: string | null } = {
+          ok: true,
+          highPreset: null,
+          restoredPreset: null,
+        };
+        if (store.applyGraphicsPreset) {
+          const hi = store.applyGraphicsPreset('high');
+          const bal = store.applyGraphicsPreset('balanced');
+          graphicsCheck = {
+            ok: hi.preset === 'high' && hi.shadowResolution >= 4096 && bal.preset === 'balanced',
+            highPreset: hi.preset,
+            restoredPreset: bal.preset,
+          };
+        }
+
+        // 7. Detached secondary oscilloscope window open/binary sync/Pin A/close/zero-leak (§8.6.3)
         store.oscilloscope.loadSyntheticSeriesForBenchmark(6_000, true);
         await pushOscFullSnapshotBinary(store.oscilloscope.getLiveSeries(), 'live');
         const pinA = store.oscilloscope.baselineA();
@@ -310,7 +343,17 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           throw new Error(`Detached oscilloscope window did not subscribe via binary channel: ${JSON.stringify(activeStats)}`);
         }
 
-        // Push an incremental live batch & scalar control event while detached
+        // Push multi-lane control sync + scalar channel switch + full 84-f64 binary snapshot while detached
+        await sendOscControl({
+          sourceWindow: 'main',
+          action: 'lanes',
+          lanes: [
+            { id: 'lane-1', groupId: 'loads' },
+            { id: 'lane-2', groupId: 'ride' },
+          ],
+          deltaMode: true,
+          bottomPanelMode: 'gg',
+        });
         await sendOscControl({
           sourceWindow: 'main',
           action: 'channel-group',
@@ -343,6 +386,8 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
             && setupSave.saved
             && parquetOpenRejectedCode === 'E_UNSUPPORTED'
             && csvOpenRejectedCode === 'E_UNSUPPORTED'
+            && presetCompareCheck.ok
+            && graphicsCheck.ok
             && statsWhileOpen.subscriberCount >= 1
             && statsWhileOpen.binaryFramesSent >= 2
             && statsWhileOpen.binaryBytesSent >= 3_456_000
@@ -353,6 +398,8 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           gpuProbe,
           serviceWorkerRegistrations: swRegistrations,
           offlineChecks,
+          presetCompareCheck,
+          graphicsCheck,
           nativeSweep: {
             backend: store.sweep.isNativeBackend() ? 'tauri-hybrid-rayon' : 'web-pool',
             runId: sweepRes.runId,

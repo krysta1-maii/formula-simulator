@@ -965,6 +965,10 @@ export function createPostProcessingPipeline(
         saved.patchedMrtNode = true;
         mrtNodeChanged = true;
       }
+    } else if (saved.patchedMrtNode && mat.mrtNode !== saved.origMrtNode) {
+      mat.mrtNode = saved.origMrtNode;
+      saved.patchedMrtNode = false;
+      mrtNodeChanged = true;
     }
 
     if ((forceInvalidate || mrtNodeChanged) && 'needsUpdate' in mat) {

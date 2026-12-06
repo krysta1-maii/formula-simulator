@@ -2016,20 +2016,9 @@ export class RendererEngine {
       const prevW = key.shadow.mapSize.x ?? 2048;
       const prevH = key.shadow.mapSize.y ?? 2048;
       if (prevW !== clamped || prevH !== clamped) {
-        if (key.shadow.map) {
-          if (key.shadow.map.depthTexture) {
-            this.lifecycle.disposeTrackedOrDirect(key.shadow.map.depthTexture);
-          }
-          this.lifecycle.disposeTrackedOrDirect(key.shadow.map);
-          key.shadow.map = null;
-        }
-        if (key.shadow.mapPass) {
-          if (key.shadow.mapPass.depthTexture) {
-            this.lifecycle.disposeTrackedOrDirect(key.shadow.mapPass.depthTexture);
-          }
-          this.lifecycle.disposeTrackedOrDirect(key.shadow.mapPass);
-          key.shadow.mapPass = null;
-        }
+        // Three.js r180 WebGPU ShadowNode.renderShadow() resizes its own internal shadowMap
+        // render target in-place via `shadowMap.setSize(shadow.mapSize.width, shadow.mapSize.height)`.
+        // Manually disposing `key.shadow.map` here would leave ShadowNode holding a destroyed depthTexture.
         key.shadow.mapSize.set(clamped, clamped);
         key.shadow.needsUpdate = true;
       }

@@ -1945,7 +1945,7 @@ impl SimInstance {
             Some(s) if !s.is_empty() && s != "null" => Some(json_lite::parse(s)?),
             _ => None,
         };
-        let mut app_version = "0.8.0";
+        let mut app_version = "0.9.0";
         let mut created_at = "1970-01-01T00:00:00.000Z";
         let mut source_kind = "live-ring";
         let mut replay_session_id: Option<&str> = None;

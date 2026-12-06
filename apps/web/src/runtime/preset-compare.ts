@@ -11,18 +11,12 @@ import {
   type TelemetrySampleStride,
 } from '@fs01/protocol';
 import {
-  compileProductionWasmModule,
-  instantiateWasmModule,
+  getProductionBindings,
   type WasmBindings,
 } from './wasm/adapter';
 
-let cachedPresetWasmBindings: Promise<WasmBindings> | null = null;
-
 async function getPresetWasmBindings(): Promise<WasmBindings> {
-  if (!cachedPresetWasmBindings) {
-    cachedPresetWasmBindings = compileProductionWasmModule().then((mod) => instantiateWasmModule(mod));
-  }
-  return cachedPresetWasmBindings;
+  return getProductionBindings();
 }
 
 /** Little-endian ASCII `"FS01"` header magic for pure binary preset comparison payloads. */

@@ -851,3 +851,38 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 1. **二进制偏移只增不改**：`FrameTransportBuffer`（`144 × f64`，偏移 `0..1151`）与 `FrameExtensionBuffer`（`30 × f64`，偏移 `0..239`）现有字段索引、单位、符号约定与 `solver_flags` 既有位定义**永久冻结**；`0.9.0+` 新增实时物理输出必须通过版本化尾部扩展区（`FrameExtensionV2` 或独立按需附属缓冲）承载，旧消费者可零修改继续读取前 `144 + 30` 项。
 2. **配置与存档迁移只升不毁**：`RigConfigV3`（`STORAGE_SCHEMA_VERSION = 3`）作为 `v0.8.0` 冻结基线；`0.9.0+` 若升级至 `v4`，必须提供无损单向迁移器，缺省扩展字段严格映射为“关闭扩展 = 等价 `v0.8.0`”，损坏高版本存档沿用 §2.7 只读恢复策略且不得覆写原存储键。
 3. **契约先行与永久真值双轨门禁**：任何 `0.9.0+` 扩展合入前，必须先按 `contracts.v5-nextgen.md` §14.2 冻结对应契约升级章节与 `contract-drift` 双向断言；`fs01-parity-cli` 对 `golden/v0.8.0` 的默认模式六组零分歧对拍将作为长期回归护栏永久保留。
+
+---
+
+## 24. `v0.9.0` 桌面工作站重塑与多维动力学分析交付记录（`M0–M6` 全量收口）
+
+在延续 `v0.8.0` 物理真值（默认模式对 `golden/v0.8.0` 维持 **`3,404,178` 项比较 `0` 分歧** 与 **30/30 自检全通**）与 `FramePair` 前段 `144 + 30` 永久冻结偏移的前提下，`v0.9.0` 按 [`docs/plan/v0.9.0-execution-plan.md`](docs/plan/v0.9.0-execution-plan.md) 完成了 **`M0`～`M6`** 全部七大主线里程碑，将应用全面重塑为桌面工作站优先（`>= 1280×800`）的工业动力学分析软件。详细实测产物体积与全链路运行时帧耗时基线已归档至 **[`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)**。
+
+### 24.1 `M0` · 跨语言 `v6` 扩展与门禁分级治理
+
+- **向后兼容 `v6` 协议扩展（`packages/protocol`）**：冻结 `TELEMETRY_SAMPLE_V6_WORD_COUNT = 84`（原 `72` 列尾部只增不改，新增 `loss_of_control_flags` 失控位掩码、四轮有效抓地余量及四大边界实时激励采样）；冻结 `SUBSYSTEM_IDS`（11 个可调子系统注册表）、`ExcitationProgramV1`（四大边界 × 5 种区间波形段）、`GraphicsSettingsV1` 与 `PRESET_COMPARE` 纯二进制线协议（`FS01` 32 B 协议头 + 8 字节对齐 `Float64Array`）。
+- **门禁分层（§1.3）**：严守四条正确性硬阻断（`ci:parity` 零分歧、`contract-drift` 跨语言一致性、`layer-boundary-contract` 五层单向依赖零违规、全仓 `typecheck`/单测/生命周期零泄漏）；将 WASM/资产/安装包体积上限放宽至桌面工作站防呆线（`512 KiB` / `32 MB` / `80 MB`），耗时与 Draw Calls 转为 `[telemetry]` 观测输出。
+
+### 24.2 `M1` · Rust 单源物理、四边界激励与二进制批量瞬算
+
+- **单源下沉（`crates/fs01-physics`）**：将 100 Hz 84-`f64` 遥测样本打包器、`ManeuverSummary` 统计器、四大边界分段波形求值器（含链式解析导数 $\dot z_i$ 与后轮 $x - L$ 空间滞后）、1D 直线 `x → t` 距离预反解器（含坡度、配平推力与轮胎附着包络钳制）、失控包线诊断器以及多调校预设批量瞬算器全部内聚于 `crates/fs01-physics`，由 `crates/fs01-wasm`（单包）与 `apps/desktop/src-tauri`（原生 `rayon` 多核 + `InvokeResponseBody::Raw`）零重复共享。
+
+### 24.3 `M2` · 单台架旗舰 WebGPU 渲染、17-OBB 拾取与双层受力透视
+
+- **单一动态实验台与 SE(2) 原地归一化（`packages/renderer`、`packages/asset-pipeline`）**：清理室外试验场铺砖地板、远景雾与地面胎印（离线纹理精简至 19 张 BasisU `.ktx2`，跨进程 `22/22` 文件 `SHA-256` 确定性全等）；渲染入口对实时 `FramePair` 执行 SE(2) 平面刚体逆变换将车体锚定于滚动转鼓与七柱风洞原点。
+- **17-OBB 零 `Raycaster` 拾取与双层受力可视化**：基于 17 个随姿态实时变换的解析 OBB 映射全部 11 个 `SubsystemId`；内置 ① 弹性储能件层（同轴扭杆螺旋检扭热力着色 + 减震筒 + ARB）与 ② 六杆 6×6 Plücker 静定拉压传力层（`InstancedMesh` 合批）；支持 `highPoly` 高精 CNC 几何、`50%–200%` 硬件上限钳制 Render Scale、`1K–8K` 台架阴影、全分辨率 GTAO 与游戏级画质切换（修复了 X-Ray 往返切换时的 MRT `mrtNode` 恢复及 Three.js r180 `ShadowNode` 阴影尺寸切换兼容性）。
+
+### 24.4 `M3` · 纵向多栏示波栈、G-G 包络与二进制跨预设对比
+
+- **多栏同步示波栈（`packages/oscilloscope`）**：升级至 84-`f64` 采样环与 1～6 栏纵向同步多栏引擎（`MAX_TRACES = 16`），支持跨调校预设零拷贝叠放、`Δ` 差值模式、双游标卡尺、自动 `★ 极值 / ⚠ 已失控` 旗标检测（点击直达左上 3D 案发毫秒定格）以及底部紧凑 `2×2 呼吸摩擦圆 ↔ 整车 G-G 包络图` 切换。
+
+### 24.5 `M4` & `M5` · 五大领域控制器与桌面工作站原子换壳
+
+- **五层单向分层重构（`apps/web`）**：拆解旧 114-key 单体 Store 为五大正交控制器（`SetupTabs` / `ExcitationTabs` / `OscilloscopeStack` / `RigViewport` / `GraphicsSettings`），纯接口与 Context 驻留 `domain/workstation/`、组合根集中于 `app/composition/workstation.ts`（`layer-boundary-contract.test.ts` 零违规）。
+- **工业三区界面与手稿占位协议**：采用 Option A 中性哑光炭黑分栏与 `#FAF8F2` 暖白底工程矢量手稿占位卡（`<SketchPlatePlaceholder />`，预留 `M-Art` `.webm` 热替换与 `<video onError>` 静默兜底）；支持独立「调校预设库」与「激励预设库」、风扇式分段曲线编辑器、平级 `CarpetSweepWorkspace`、`GraphicsSettingsModal` 以及 Tauri v2 独立副屏多栏示波同步；清理旧移动抽屉并统一 `min-width: 1280px; min-height: 800px`。
+
+### 24.6 `M6` · 轻量新契约、全链路 E2E、13 张官方预览图与 `0.9.0` 发版收口
+
+- **轻量桌面工作站契约**：在 `apps/web/test/` 重建 4 套无跳过、去脆弱性的 `v0.9.0` 契约测试（`workbench-contract`、`dom-contract`、`breakpoints-contract`、`ui-token-contract`，合计 21/21 与 `layer-boundary-contract` 全绿），同步升级 `tools/verify-r4-{workbench,oscilloscope,sweep}.mjs`、`verify-r5-{pwa,desktop}.mjs` 与 `capture-docs-nextgen.mjs`。
+- **端到端验证与基线建档**：全仓版本号统一升级至 **`0.9.0`**，自动采集并校验 13 张 `1440×900` 官方桌面工作站预览图（`docs/assets/*.png`），完成包含原生 Rust/Tauri `.deb` 与真宿主 E2E 在内的全量串行 `npm run ci` 一次通过，并沉淀 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md) 供后续专项性能优化作为定量基准输入。
+
