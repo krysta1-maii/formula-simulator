@@ -118,23 +118,32 @@ async function main() {
       initEnv,
     );
 
-    // 1. Live 100 Hz 84-f64 multi-lane WebGL2 streaming + zero drops.
+    // 1. v0.10.0 Dynamic Episode 100 Hz 84-f64 multi-lane WebGL2 rendering + zero drops.
     const liveStream = await cdp.evaluate(`(async () => {
+      const store = window.__FS01_WORKSTATION__.store;
       const osc = window.__FS01_OSC__.controller;
-      await new Promise((r) => setTimeout(r, 450));
-      osc.drainFromBackend();
+      const excPresets = store.excitationTabs.presets();
+      if (excPresets[0]) {
+        await store.excitationTabs.applyPreset(excPresets[0].id, { autoInject: false });
+      }
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline && store.physicsEpisode.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       osc.renderFrame();
       const series = window.__FS01_OSC__.getLiveSeries();
       const laneCanvases = document.querySelectorAll('#oscLanesWrap [data-lane-canvas]').length;
       const perf = window.__FS01_OSC__.getPerfStats();
       return {
         ok: laneCanvases >= 2
+          && store.physicsEpisode.mode() === 'dynamic'
           && series.sampleStride === 84
           && osc.sampleCount() >= 20
           && osc.totalDropped() === 0
           && perf.multiLane.laneCount === laneCanvases
           && perf.friction?.backend === 'webgl2',
         laneCanvases,
+        episodeMode: store.physicsEpisode.mode(),
         sampleStride: series.sampleStride,
         sampleCount: osc.sampleCount(),
         totalDropped: osc.totalDropped(),
@@ -223,7 +232,17 @@ async function main() {
         jumpedToFlag = store.rigViewport.frozenAtFlag() !== null;
       }
 
+      // Switch 3D focused preset via TimelineTransportBar / transport.setFocusTrack
+      const secondPresetId = presets[1];
+      store.transport.setFocusTrack(secondPresetId);
+      const focusSwitched = store.transport.focusTrackId() === secondPresetId
+        && store.oscilloscopeStack.focusTrackId() === secondPresetId;
+
       osc.clearPresetCompare();
+      const exitDeadline = Date.now() + 15000;
+      while (Date.now() < exitDeadline && store.physicsEpisode.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       await osc.returnToLive();
 
       return {
@@ -231,7 +250,8 @@ async function main() {
           && tracks.every((t) => t.sampleCount > 0 && t.series.sampleStride === 84)
           && deltaEnabled
           && caliperActive
-          && keypoints.length > 0 && jumpedToFlag,
+          && keypoints.length > 0 && jumpedToFlag
+          && focusSwitched,
         presetCount: tracks.length,
         sampleCounts: tracks.map((t) => t.sampleCount),
         compareMs: Number(compareMs.toFixed(1)),
@@ -239,6 +259,7 @@ async function main() {
         caliperActive,
         keypointCount: keypoints.length,
         jumpedToFlag,
+        focusSwitched,
       };
     })()`);
     report.presetCompare = compareCheck;
@@ -268,9 +289,10 @@ async function main() {
       const csvLines = new TextDecoder().decode(csvRes.data).trim().split('\\n');
 
       const importedGzip = await window.__FS01_OSC__.importReplayFile(gzipRes.data);
-      await osc.returnToLive();
+      const importedSourceKind = store.physicsEpisode.sourceKind();
+      await store.physicsEpisode.exitImportedFile();
       const importedRaw = await window.__FS01_OSC__.importReplayFile(rawRes.data);
-      await osc.returnToLive();
+      await store.physicsEpisode.exitImportedFile();
 
       let corruptRejected = false;
       try {
@@ -296,14 +318,17 @@ async function main() {
           && rawMagic === 'FS01RPL5'
           && gzipRes.byteLength < rawRes.byteLength
           && csvLines.length === expectedSamples + 1
+          && importedSourceKind === 'imported-file'
           && importedGzip.series.sampleCount === expectedSamples
           && importedRaw.series.sampleCount === expectedSamples
           && corruptRejected
           && oversizedRejected
           && osc.sourceMode() === 'live'
+          && store.physicsEpisode.sourceKind() === 'live-experiment'
           && store.replaySession() === null
           && liveZeroPollution,
         expectedSamples,
+        importedSourceKind,
         gzipBytes: gzipRes.byteLength,
         rawBytes: rawRes.byteLength,
         csvBytes: csvRes.byteLength,

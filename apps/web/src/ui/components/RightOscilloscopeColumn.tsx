@@ -13,6 +13,7 @@ import {
 import {
   useOscilloscopeStack,
   useSetupTabs,
+  useTimelineTransport,
 } from '../../domain/workstation';
 
 // Matches WaveformRenderer DEFAULT_PADDING in packages/oscilloscope/src/waveform.ts
@@ -406,6 +407,7 @@ export interface RightOscilloscopeColumnProps {
 export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}) {
   const setupTabs = useSetupTabs();
   const osc = useOscilloscopeStack();
+  const transport = useTimelineTransport();
 
   const stateSpaceCollapsed = () => props.stateSpaceCollapsed === true;
   const toggleStateSpace = () => props.onStateSpaceCollapsedChange?.(!stateSpaceCollapsed());
@@ -517,38 +519,57 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
                 const def = styleDef();
                 return def ? dashArrayForStyle(def.lineStyle) : undefined;
               };
+              const isFocused3d = () => isCompareActive() && checked() && transport.focusTrackId() === preset.id;
               const itemClass = () => {
                 if (!checked()) return 'p-check-item';
-                return isCompareActive() ? 'p-check-item checked' : 'p-check-item checked standby';
+                if (isCompareActive()) {
+                  return isFocused3d() ? 'p-check-item checked is-focused' : 'p-check-item checked';
+                }
+                return 'p-check-item checked standby';
               };
               return (
-                <button
-                  type="button"
-                  data-compare-preset={preset.id}
-                  aria-pressed={checked()}
-                  class={itemClass()}
-                  title={
-                    isCompareActive()
-                      ? `勾选对比：${preset.name}`
-                      : `点击切换同工况预设对比：${preset.name}（当前为实时模式）`
-                  }
-                  onClick={() => handleTogglePreset(preset.id)}
-                >
-                  <span class="p-check-box">✓</span>
-                  <svg width="18" height="6" aria-hidden="true">
-                    <line
-                      x1="0"
-                      y1="3"
-                      x2="18"
-                      y2="3"
-                      stroke={strokeColor()}
-                      stroke-opacity={checked() ? (isCompareActive() ? 1 : 0.65) : 0.45}
-                      stroke-width="1.8"
-                      stroke-dasharray={strokeDash()}
-                    />
-                  </svg>
-                  <span>{preset.name}</span>
-                </button>
+                <div class="p-check-wrap">
+                  <button
+                    type="button"
+                    data-compare-preset={preset.id}
+                    data-focused-3d={isFocused3d() ? 'true' : 'false'}
+                    aria-pressed={checked()}
+                    class={itemClass()}
+                    title={
+                      isCompareActive()
+                        ? `勾选对比：${preset.name}${isFocused3d() ? '（当前 3D 聚焦方案）' : ''}`
+                        : `点击切换同工况预设对比：${preset.name}（当前为单方案模式）`
+                    }
+                    onClick={() => handleTogglePreset(preset.id)}
+                  >
+                    <span class="p-check-box">✓</span>
+                    <svg width="18" height="6" aria-hidden="true">
+                      <line
+                        x1="0"
+                        y1="3"
+                        x2="18"
+                        y2="3"
+                        stroke={strokeColor()}
+                        stroke-opacity={checked() ? (isCompareActive() ? 1 : 0.65) : 0.45}
+                        stroke-width="1.8"
+                        stroke-dasharray={strokeDash()}
+                      />
+                    </svg>
+                    <span>{preset.name}</span>
+                  </button>
+                  <Show when={isCompareActive() && checked()}>
+                    <button
+                      type="button"
+                      data-osc-focus-track={preset.id}
+                      aria-pressed={isFocused3d()}
+                      class={isFocused3d() ? 'p-focus-btn active' : 'p-focus-btn'}
+                      title={`将左上 3D 台架聚焦至 ${preset.name}`}
+                      onClick={() => transport.setFocusTrack(preset.id)}
+                    >
+                      3D
+                    </button>
+                  </Show>
+                </div>
               );
             }}
           </For>

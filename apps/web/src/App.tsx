@@ -86,7 +86,19 @@ export default function App(props: AppProps = {}) {
 
       if (store.selfTestOpen() || store.graphicsSettings.panelOpen()) return;
       if (isEditableTarget(event.target)) return;
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.ctrlKey || event.metaKey) return;
+
+      // Alt+ArrowLeft / Alt+ArrowRight -> ±10ms step (handle before ignoring altKey).
+      if (event.altKey) {
+        if (store.workspaceMode() === 'rig' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+          if (event.target instanceof HTMLElement && event.target.closest('[role="separator"], [role="slider"]')) {
+            return;
+          }
+          store.transport.step(event.key === 'ArrowLeft' ? -1 : 1);
+          event.preventDefault();
+        }
+        return;
+      }
 
       const lower = event.key.toLowerCase();
       if (lower === 'c') {
@@ -108,31 +120,58 @@ export default function App(props: AppProps = {}) {
         ) {
           return;
         }
-        void store.toggleRunning();
+        store.transport.togglePlay();
         event.preventDefault();
-      } else if (event.key === '[' || event.key === ',' || (event.key === 'ArrowLeft' && !store.running())) {
-        void store.stepFrame('backward');
+      } else if (
+        event.key === '['
+        || event.key === ','
+        || (event.key === 'ArrowLeft' && (event.shiftKey || store.transport.playState() === 'paused'))
+      ) {
+        if (
+          event.key === 'ArrowLeft'
+          && event.target instanceof HTMLElement
+          && event.target.closest('[role="separator"], [role="slider"]')
+        ) {
+          return;
+        }
+        store.transport.step(-1);
         event.preventDefault();
-      } else if (event.key === ']' || event.key === '.' || (event.key === 'ArrowRight' && !store.running())) {
-        void store.stepFrame('forward');
+      } else if (
+        event.key === ']'
+        || event.key === '.'
+        || (event.key === 'ArrowRight' && (event.shiftKey || store.transport.playState() === 'paused'))
+      ) {
+        if (
+          event.key === 'ArrowRight'
+          && event.target instanceof HTMLElement
+          && event.target.closest('[role="separator"], [role="slider"]')
+        ) {
+          return;
+        }
+        store.transport.step(1);
+        event.preventDefault();
+      } else if (lower === 'l') {
+        const nextLoop = !store.transport.loop();
+        store.transport.setLoop(nextLoop);
+        store.showToast(nextLoop ? '已开启循环播放' : '已切换为单次播放');
         event.preventDefault();
       } else if (lower === 'x') {
-        const nextOpaque = !store.rigViewport.overlayVisibility().opaqueBody;
-        store.rigViewport.setOverlayVisibility({ opaqueBody: nextOpaque });
+        const nextOpaque = !store.viewportObserver.opaqueBody();
+        store.viewportObserver.setOpaqueBody(nextOpaque);
         store.showToast(nextOpaque ? '已恢复不透明车身轮廓' : '已开启 X 光车身透视');
         event.preventDefault();
       } else if (lower === 'r') {
         if (event.shiftKey) {
-          void store.resetDynamics();
+          store.transport.resetToStart();
         } else {
-          store.rigViewport.setCameraPreset('threeQuarter');
+          store.viewportObserver.setCameraPreset('threeQuarter');
           store.showToast('相机视角已重置');
         }
         event.preventDefault();
       } else if (event.key >= '1' && event.key <= '6') {
         const preset = NUMBER_CAMERA_PRESETS[Number(event.key) - 1];
         if (preset) {
-          store.rigViewport.setCameraPreset(preset);
+          store.viewportObserver.setCameraPreset(preset);
           event.preventDefault();
         }
       }

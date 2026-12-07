@@ -20,8 +20,6 @@ const CORE_WORKSTATION_IDS = [
   'topInstrumentBar',
   'tuningPresetSelect',
   'excitationPresetSelect',
-  'btnInjectPlay',
-  'btnPauseFreeze',
   'departureLamp',
   'btnReplayIo',
   'btnPoster',
@@ -31,6 +29,18 @@ const CORE_WORKSTATION_IDS = [
   'btnGfxModal',
   'mainWorkspace',
   'rigStagePane',
+  'timelineTransportBar',
+  'transportStatusBadge',
+  'btnSolveEpisode',
+  'btnAutoSolve',
+  'btnResetStart',
+  'btnStepBack',
+  'btnPlayPause',
+  'btnStepFwd',
+  'btnToggleLoop',
+  'btnPlaybackRate',
+  'timelineScrubber',
+  'transportTimeReadout',
   'btnSummaryPop',
   'btnLayersPop',
   'viewport',
@@ -121,33 +131,46 @@ async function main(chromePath) {
   });
   Object.assign(report.browser, await browser.send('Browser.getVersion'));
 
-  // 1. Verify v0.9.0 3-zone desktop layout, Option A matte charcoal tokens, and zero legacy mobile drawer.
+  // 1. Verify v0.10.0 3-zone desktop layout, decluttered top bar, docked TimelineTransportBar & zero legacy mobile drawer.
   const layoutProbe = await browser.evaluateJson(`(() => {
     const requiredIds = ${JSON.stringify(CORE_WORKSTATION_IDS)};
     const missingIds = requiredIds.filter((id) => !document.getElementById(id));
-    const topBar = document.getElementById('topInstrumentBar')?.getBoundingClientRect();
+    const hasLegacyInjectBtn = Boolean(document.getElementById('btnInjectPlay'));
+    const topBarEl = document.getElementById('topInstrumentBar');
+    const topBar = topBarEl?.getBoundingClientRect();
+    const topBarOverflow = Boolean(topBarEl && topBarEl.scrollWidth > topBarEl.clientWidth + 2);
     const rig = document.getElementById('rigStagePane')?.getBoundingClientRect();
+    const ttb = document.getElementById('timelineTransportBar')?.getBoundingClientRect();
+    const camBar = document.querySelector('.rig-cam-bar')?.getBoundingClientRect();
     const bench = document.getElementById('bottomLeftBench')?.getBoundingClientRect();
     const osc = document.getElementById('rightOscilloscopeColumn')?.getBoundingClientRect();
     const bodyBg = getComputedStyle(document.body).backgroundColor;
     const hasMobileScrim = Boolean(document.getElementById('mobileScrim'));
     return {
       missingIds,
+      hasLegacyInjectBtn,
+      topBarOverflow,
       bodyBg,
       hasMobileScrim,
       topBarH: topBar?.height ?? 0,
       rigRect: rig ? { w: rig.width, h: rig.height, bottom: rig.bottom, right: rig.right } : null,
+      ttbRect: ttb ? { w: ttb.width, h: ttb.height, top: ttb.top, bottom: ttb.bottom } : null,
+      camAboveTtb: Boolean(camBar && ttb && camBar.bottom <= ttb.top + 1),
       benchRect: bench ? { w: bench.width, h: bench.height, top: bench.top, right: bench.right } : null,
       oscRect: osc ? { w: osc.width, h: osc.height, left: osc.left } : null,
     };
   })()`);
   check(
-    'v090-workstation-3zone-layout',
+    'v0100-workstation-3zone-layout-and-docked-transport-bar',
     layoutProbe.missingIds.length === 0
+      && !layoutProbe.hasLegacyInjectBtn
+      && !layoutProbe.topBarOverflow
       && !layoutProbe.hasMobileScrim
       && layoutProbe.topBarH >= 40
       && layoutProbe.rigRect.w > 400
       && layoutProbe.rigRect.h > 250
+      && layoutProbe.ttbRect.h >= 40
+      && layoutProbe.camAboveTtb
       && layoutProbe.benchRect.w > 400
       && layoutProbe.benchRect.h > 250
       && layoutProbe.oscRect.w > 400
@@ -312,7 +335,8 @@ async function main(chromePath) {
     camProjProbe,
   );
 
-  // Verify 1280x800 viewport fit for .rig-cam-bar (6 presets + projection) vs .rig-bl-stamp & #layersPopover.
+  // Verify 1280x800 viewport fit for .rig-cam-bar, #layersPopover, #topInstrumentBar single-row,
+  // and ALWAYS-VISIBLE #transportTimeReadout (never display:none at 1280px).
   await browser.send('Emulation.setDeviceMetricsOverride', {
     width: 1280,
     height: 800,
@@ -321,7 +345,14 @@ async function main(chromePath) {
   });
   const narrowFitProbe = await browser.evaluateJson(`(async () => {
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const topBarEl = document.getElementById('topInstrumentBar');
+    const topBarOverflow1280 = Boolean(topBarEl && topBarEl.scrollWidth > topBarEl.clientWidth + 2);
     const rigRect = document.getElementById('rigStagePane')?.getBoundingClientRect();
+    const canvasAreaRect = document.querySelector('.rig-stage-canvas-area')?.getBoundingClientRect();
+    const ttbRect = document.getElementById('timelineTransportBar')?.getBoundingClientRect();
+    const readoutEl = document.getElementById('transportTimeReadout');
+    const readoutCs = readoutEl ? getComputedStyle(readoutEl) : null;
+    const readoutRect = readoutEl?.getBoundingClientRect();
     const stampRect = document.querySelector('.rig-bl-stamp')?.getBoundingClientRect();
     const camBarRect = document.querySelector('.rig-cam-bar')?.getBoundingClientRect();
     document.getElementById('btnLayersPop')?.click();
@@ -333,20 +364,38 @@ async function main(chromePath) {
       stampRect && camBarRect && (stampRect.right + 4 <= camBarRect.left || camBarRect.bottom <= stampRect.top),
     );
     const camBarInsideRig = Boolean(
-      rigRect && camBarRect && camBarRect.left >= rigRect.left && camBarRect.right <= rigRect.right + 1,
+      canvasAreaRect && camBarRect && camBarRect.left >= canvasAreaRect.left && camBarRect.right <= canvasAreaRect.right + 1,
+    );
+    const camAboveTtb1280 = Boolean(
+      camBarRect && ttbRect && camBarRect.bottom <= ttbRect.top + 1,
     );
     const popoverFits1280 = Boolean(
-      rigRect && popRect && lastRow && popRect.bottom <= rigRect.bottom + 1 && lastRow.bottom <= popRect.bottom + 1,
+      canvasAreaRect && popRect && lastRow && popRect.bottom <= canvasAreaRect.bottom + 1 && lastRow.bottom <= popRect.bottom + 1,
+    );
+    const readoutVisible1280 = Boolean(
+      readoutEl
+      && readoutCs
+      && readoutCs.display !== 'none'
+      && readoutCs.visibility !== 'hidden'
+      && readoutRect
+      && readoutRect.width > 80
+      && readoutRect.height > 10,
     );
     return {
       rigW: rigRect?.width ?? 0,
       rigH: rigRect?.height ?? 0,
+      canvasH: canvasAreaRect?.height ?? 0,
+      ttbH: ttbRect?.height ?? 0,
+      topBarOverflow1280,
       stampRight: stampRect?.right ?? 0,
       camLeft: camBarRect?.left ?? 0,
       camRight: camBarRect?.right ?? 0,
       noOverlap1280,
       camBarInsideRig,
+      camAboveTtb1280,
       popoverFits1280,
+      readoutVisible1280,
+      readoutText: readoutEl?.textContent?.trim() ?? '',
     };
   })()`);
   await browser.send('Emulation.setDeviceMetricsOverride', {
@@ -360,8 +409,14 @@ async function main(chromePath) {
     return true;
   })()`);
   check(
-    'v092-rig-cam-bar-and-layers-fit-1280x800',
-    narrowFitProbe.noOverlap1280 && narrowFitProbe.camBarInsideRig && narrowFitProbe.popoverFits1280,
+    'v0100-rig-cam-bar-transport-readout-and-layers-fit-1280x800',
+    !narrowFitProbe.topBarOverflow1280
+      && narrowFitProbe.noOverlap1280
+      && narrowFitProbe.camBarInsideRig
+      && narrowFitProbe.camAboveTtb1280
+      && narrowFitProbe.popoverFits1280
+      && narrowFitProbe.readoutVisible1280
+      && narrowFitProbe.canvasH >= 240,
     narrowFitProbe,
   );
 
@@ -452,6 +507,179 @@ async function main(chromePath) {
       && oscProbe.ggMounted
       && oscProbe.frictionMounted,
     oscProbe,
+  );
+
+  // 5b. Verify v0.10.0 TimelineTransportBar 5 control groups, SteadyTrim play disable,
+  // manual autoSolve=false amber-only-when-dirty, keyboard shortcuts, compare 3D focus pills,
+  // imported-file clone/exit pills, and clear-excitation return to SteadyTrim.
+  const transportUiProbe = await browser.evaluateJson(`(async () => {
+    const harness = window.__FS01_UI_HARNESS__;
+    const store = harness.store;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    // Exit compare & clear excitation first to verify clean SteadyTrim baseline.
+    document.getElementById('btnExitCompare')?.click();
+    await sleep(40);
+    await store.excitationTabs.clearProgram();
+    await sleep(40);
+
+    const steadyBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
+    const steadyPlayDisabled = Boolean(document.getElementById('btnPlayPause')?.disabled);
+    const steadyPlayTitle = document.getElementById('btnPlayPause')?.getAttribute('title') ?? '';
+    const steadySolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
+    const steadyReadout = document.getElementById('transportTimeReadout')?.textContent?.trim() ?? '';
+
+    // Manual mode (autoSolve=false): adding an excitation preset marks dirty -> [↻ 重算] turns amber!
+    document.getElementById('btnAutoSolve')?.click();
+    await sleep(20);
+    const autoSolveOff = store.physicsEpisode.autoSolve() === false;
+    const excPreset = store.excitationTabs.presets()[0];
+    await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
+    await sleep(40);
+    const dirtyBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
+    const dirtySolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
+    const dirtyBannerVisible = Boolean(document.getElementById('benchDirtyBanner'));
+
+    // Click [↻ 重算] -> solves dynamic episode -> clears amber, enables Play, shows dynamic readout!
+    document.getElementById('btnSolveEpisode')?.click();
+    await sleep(60);
+    const dynamicBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
+    const dynamicSolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
+    const dynamicPlayEnabled = document.getElementById('btnPlayPause')?.disabled === false;
+    const dynamicReadout = document.getElementById('transportTimeReadout')?.textContent?.trim() ?? '';
+
+    // Keyboard shortcuts: ] / Alt+ArrowRight / [ / L / Space / Shift+R
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true, cancelable: true }));
+    const idxAfterBracket = store.transport.cursorSampleIndex();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true, cancelable: true }));
+    const idxAfterAltRight = store.transport.cursorSampleIndex();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true, cancelable: true }));
+    const idxAfterBracketLeft = store.transport.cursorSampleIndex();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true }));
+    const loopAfterL = store.transport.loop();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+    const playingAfterSpace = store.transport.playState() === 'playing';
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+    const pausedAfterSpace2 = store.transport.playState() === 'paused';
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'R', shiftKey: true, bubbles: true, cancelable: true }));
+    const idxAfterShiftR = store.transport.cursorSampleIndex();
+
+    // Re-enable autoSolve
+    document.getElementById('btnAutoSolve')?.click();
+    await sleep(20);
+
+    // Multi-preset compare: verify 3D focus pills & exit compare button in Group 5
+    const compareIds = store.setupTabs.presets().slice(0, 3).map((p) => p.id);
+    await store.oscilloscopeStack.runPresetCompare(compareIds);
+    await sleep(50);
+    const compareBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
+    const focusPills = Array.from(document.querySelectorAll('#transportContextBar [data-focus-track]'));
+    focusPills[1]?.click();
+    await sleep(30);
+    const focusedTrackAfterPill = store.transport.focusTrackId();
+    const oscFocusBtnActive = document.querySelector(
+      '#presetCheckGroup [data-osc-focus-track="' + compareIds[1] + '"]',
+    )?.getAttribute('aria-pressed');
+    document.getElementById('btnExitCompare')?.click();
+    await sleep(50);
+    const compareExited = store.physicsEpisode.tracks().length === 1;
+
+    // Imported file read-only mode: verify badge, clone/exit pills, and readonly bench banner
+    await harness.importSampleReplay('harness-demo.fs01replay');
+    await sleep(40);
+    const importedBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
+    const hasCloneBtn = Boolean(document.getElementById('btnCloneImported'));
+    const hasExitBtn = Boolean(document.getElementById('btnExitImported'));
+    const hasReadonlyBanner = Boolean(document.getElementById('importedReadonlyBanner'));
+    document.getElementById('btnCloneImported')?.click();
+    await sleep(50);
+    const clonedSourceKind = store.physicsEpisode.sourceKind();
+    const clonedWheelRateF = store.setupTabs.setup().wheelRateF;
+
+    // Clear excitation button in BottomLeftBench -> back to SteadyTrim
+    document.getElementById('modeExcitationBtn')?.click();
+    await sleep(30);
+    await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
+    await sleep(40);
+    document.getElementById('btnClearExcitation')?.click();
+    await sleep(50);
+    const clearedMode = store.physicsEpisode.mode();
+    const clearedPlayDisabled = Boolean(document.getElementById('btnPlayPause')?.disabled);
+    document.getElementById('modeTuningBtn')?.click();
+
+    return {
+      steadyBadge,
+      steadyPlayDisabled,
+      steadyPlayTitle,
+      steadySolveAmber,
+      steadyReadout,
+      autoSolveOff,
+      dirtyBadge,
+      dirtySolveAmber,
+      dirtyBannerVisible,
+      dynamicBadge,
+      dynamicSolveAmber,
+      dynamicPlayEnabled,
+      dynamicReadout,
+      idxAfterBracket,
+      idxAfterAltRight,
+      idxAfterBracketLeft,
+      loopAfterL,
+      playingAfterSpace,
+      pausedAfterSpace2,
+      idxAfterShiftR,
+      compareBadge,
+      focusPillCount: focusPills.length,
+      focusedTrackAfterPill,
+      expectedSecondPreset: compareIds[1],
+      oscFocusBtnActive,
+      compareExited,
+      importedBadge,
+      hasCloneBtn,
+      hasExitBtn,
+      hasReadonlyBanner,
+      clonedSourceKind,
+      clonedWheelRateF,
+      clearedMode,
+      clearedPlayDisabled,
+    };
+  })()`);
+  check(
+    'v0100-timeline-transport-bar-states-shortcuts-and-context-pills',
+    transportUiProbe.steadyBadge === '稳态配平'
+      && transportUiProbe.steadyPlayDisabled
+      && transportUiProbe.steadyPlayTitle.includes('激励')
+      && transportUiProbe.steadySolveAmber === 'false'
+      && transportUiProbe.steadyReadout === 't = 0.000 s (稳态)'
+      && transportUiProbe.autoSolveOff
+      && transportUiProbe.dirtyBadge === '待重算'
+      && transportUiProbe.dirtySolveAmber === 'true'
+      && transportUiProbe.dirtyBannerVisible
+      && transportUiProbe.dynamicBadge === '动态就绪'
+      && transportUiProbe.dynamicSolveAmber === 'false'
+      && transportUiProbe.dynamicPlayEnabled
+      && transportUiProbe.dynamicReadout.includes('/ 2.390 s (#0)')
+      && transportUiProbe.idxAfterBracket === 1
+      && transportUiProbe.idxAfterAltRight === 2
+      && transportUiProbe.idxAfterBracketLeft === 1
+      && transportUiProbe.loopAfterL === true
+      && transportUiProbe.playingAfterSpace === true
+      && transportUiProbe.pausedAfterSpace2 === true
+      && transportUiProbe.idxAfterShiftR === 0
+      && transportUiProbe.compareBadge === '预设对比 (3)'
+      && transportUiProbe.focusPillCount === 3
+      && transportUiProbe.focusedTrackAfterPill === transportUiProbe.expectedSecondPreset
+      && transportUiProbe.oscFocusBtnActive === 'true'
+      && transportUiProbe.compareExited
+      && transportUiProbe.importedBadge === '文件回放 (只读)'
+      && transportUiProbe.hasCloneBtn
+      && transportUiProbe.hasExitBtn
+      && transportUiProbe.hasReadonlyBanner
+      && transportUiProbe.clonedSourceKind === 'live-experiment'
+      && transportUiProbe.clonedWheelRateF === 196
+      && transportUiProbe.clearedMode === 'steady_trim'
+      && transportUiProbe.clearedPlayDisabled,
+    transportUiProbe,
   );
 
   // 6. Verify Carpet Sweep Workspace switcher & ⚙ Graphics Settings Modal + 30-item SelfTest Modal.

@@ -1,6 +1,5 @@
 import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
-import type { PlaybackRate, ReplayExportFormat } from '@fs01/protocol';
-import { PLAYBACK_RATES } from '../../domain/persistence/defaults';
+import type { ReplayExportFormat } from '@fs01/protocol';
 import {
   useExcitationTabs,
   useGraphicsSettings,
@@ -10,13 +9,14 @@ import {
 } from '../../domain/workstation';
 
 /**
- * 44px Top Instrument Bar (Option A matte charcoal) housing:
+ * 44px Decluttered Top Instrument Bar (v0.10.0 Option A matte charcoal) housing:
+ * - Brand + version (`FS-01 v0.10.0`)
  * - Vehicle tuning preset & excitation preset quick-selects
- * - Transport cluster (`▶ 注入激励 / ⏸ / ±10ms / playback rate`)
- * - Departure diagnosis status lamp
+ * - Departure diagnosis status lamp (click jumps directly to fault frame via `jumpToFlag`)
  * - `数据存取` dropdown: `.fs01replay / CSV / Parquet` export, replay import & engineering poster PNG
- * - 30-item physics self-test trigger (stays on the bar as a pass/fail status indicator)
+ * - 30-item physics self-test trigger
  * - Workspace switcher (`[台架主工作区 | 双参热力图室]`) & `⚙ 图形画质` button
+ * (Transport controls moved out to standalone `TimelineTransportBar` docked under the 3D stage!)
  */
 export function TopInstrumentBar() {
   const store = useWorkstation();
@@ -46,25 +46,6 @@ export function TopInstrumentBar() {
       document.removeEventListener('keydown', onKey);
     });
   });
-
-  const cyclePlaybackRate = () => {
-    const cur = store.playbackRate();
-    const idx = PLAYBACK_RATES.indexOf(cur);
-    const next: PlaybackRate = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length] ?? 1;
-    void store.setPlaybackRate(next);
-  };
-
-  const handleInjectAndPlay = async () => {
-    try {
-      await excTabs.injectProgram({ loop: false });
-      if (!store.running()) {
-        await store.play();
-      }
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      store.showToast(`激励注入失败：${msg}`);
-    }
-  };
 
   const handleExport = async (format: ReplayExportFormat) => {
     setExportOpen(false);
@@ -126,7 +107,7 @@ export function TopInstrumentBar() {
       <div class="brand-block">
         <div class="brand-mark">F1</div>
         <span class="brand-title">FS-01</span>
-        <span class="brand-ver">v0.9.2</span>
+        <span class="brand-ver">v0.10.0</span>
       </div>
 
       {/* Vehicle Tuning Preset Quick-Select */}
@@ -161,7 +142,7 @@ export function TopInstrumentBar() {
           value={excTabs.activePresetId() ?? ''}
           onChange={(e) => {
             const id = e.currentTarget.value;
-            if (id) void excTabs.applyPreset(id, { autoInject: true });
+            if (id) void excTabs.applyPreset(id, { autoInject: false });
           }}
         >
           <Show when={!excTabs.activePresetId()}>
@@ -175,58 +156,7 @@ export function TopInstrumentBar() {
 
       <div class="bar-divider" />
 
-      {/* Transport Instrument Cluster */}
-      <div class="btn-group" role="group" aria-label="仿真传输控制">
-        <button
-          id="btnInjectPlay"
-          type="button"
-          class={store.running() ? 't-btn primary running' : 't-btn primary'}
-          title="注入激励曲线并运行仿真"
-          onClick={() => void handleInjectAndPlay()}
-        >
-          <span class="play-tri">▶</span>
-          <span>注入激励</span>
-        </button>
-        <button
-          id="btnPauseFreeze"
-          type="button"
-          class={!store.running() ? 't-btn active' : 't-btn'}
-          title="定格当前帧（Space）"
-          aria-label="定格或继续"
-          onClick={() => void store.toggleRunning()}
-        >
-          {store.running() ? '⏸' : '▶'}
-        </button>
-        <button
-          id="btnStepBack"
-          type="button"
-          class="t-btn mono"
-          title="后退 1 采样帧 (-10ms)"
-          onClick={() => void store.stepFrame('backward')}
-        >
-          -10ms
-        </button>
-        <button
-          id="btnStepFwd"
-          type="button"
-          class="t-btn mono"
-          title="前进 1 采样帧 (+10ms)"
-          onClick={() => void store.stepFrame('forward')}
-        >
-          +10ms
-        </button>
-        <button
-          id="btnPlaybackRate"
-          type="button"
-          class="t-btn mono"
-          title="循环切换回放倍速"
-          onClick={cyclePlaybackRate}
-        >
-          {store.playbackRate()}x
-        </button>
-      </div>
-
-      {/* Departure Status Lamp */}
+      {/* Departure Status Lamp (click jumps directly to fault frame via jumpToFlag) */}
       <button
         id="departureLamp"
         type="button"
@@ -240,14 +170,7 @@ export function TopInstrumentBar() {
       >
         <span class="lamp-dot" />
         <span class="mono">
-          <Show
-            when={isDeparted()}
-            fallback={
-              <>
-                抓地正常<span class="lamp-detail"> · t={store.simTime().toFixed(2)}s</span>
-              </>
-            }
-          >
+          <Show when={isDeparted()} fallback="抓地正常">
             ⚠ 已失控
             <span class="lamp-detail">: {departure().reason}</span>
             <Show when={departure().triggerTimeS !== null}>

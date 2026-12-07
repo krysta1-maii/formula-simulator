@@ -229,10 +229,17 @@ async function main() {
       runtimeInit,
     );
 
-    // 3. v0.9.0 3-zone desktop workstation geometry + Option A matte charcoal + zero backdrop-filter.
+    // 3. v0.10.0 3-zone desktop workstation geometry + docked TimelineTransportBar + zero backdrop-filter.
     const layoutAndHygiene = await cdp.evaluate(`(() => {
-      const topBar = document.getElementById('topInstrumentBar')?.getBoundingClientRect();
+      const topBarEl = document.getElementById('topInstrumentBar');
+      const topBar = topBarEl?.getBoundingClientRect();
+      const topBarOverflow = Boolean(topBarEl && topBarEl.scrollWidth > topBarEl.clientWidth + 2);
+      const hasLegacyInject = Boolean(document.getElementById('btnInjectPlay'));
       const rig = document.getElementById('rigStagePane')?.getBoundingClientRect();
+      const ttb = document.getElementById('timelineTransportBar')?.getBoundingClientRect();
+      const readoutEl = document.getElementById('transportTimeReadout');
+      const readoutCs = readoutEl ? getComputedStyle(readoutEl) : null;
+      const readoutRect = readoutEl?.getBoundingClientRect();
       const bench = document.getElementById('bottomLeftBench')?.getBoundingClientRect();
       const osc = document.getElementById('rightOscilloscopeColumn')?.getBoundingClientRect();
       const bodyBg = getComputedStyle(document.body).backgroundColor;
@@ -250,7 +257,13 @@ async function main() {
       return {
         bodyBg,
         topBarH: topBar?.height ?? 0,
+        topBarOverflow,
+        hasLegacyInject,
         rigRect: rig ? { w: rig.width, h: rig.height, bottom: rig.bottom, right: rig.right } : null,
+        ttbRect: ttb ? { w: ttb.width, h: ttb.height, top: ttb.top, bottom: ttb.bottom } : null,
+        readoutVisible: Boolean(
+          readoutEl && readoutCs && readoutCs.display !== 'none' && readoutRect && readoutRect.width > 80,
+        ),
         benchRect: bench ? { w: bench.width, h: bench.height, top: bench.top } : null,
         oscRect: osc ? { w: osc.width, h: osc.height, left: osc.left } : null,
         banned,
@@ -258,10 +271,14 @@ async function main() {
       };
     })()`);
     recordCheck(
-      'ui/v090-3zone-desktop-layout-and-zero-backdrop-blur',
+      'ui/v0100-3zone-desktop-layout-transport-bar-and-zero-backdrop-blur',
       layoutAndHygiene.bodyBg === 'rgb(17, 18, 20)'
         && layoutAndHygiene.topBarH >= 40
+        && !layoutAndHygiene.topBarOverflow
+        && !layoutAndHygiene.hasLegacyInject
         && layoutAndHygiene.rigRect.w > 400
+        && layoutAndHygiene.ttbRect.h >= 40
+        && layoutAndHygiene.readoutVisible
         && layoutAndHygiene.benchRect.w > 400
         && layoutAndHygiene.oscRect.w > 400
         && layoutAndHygiene.oscRect.h > 600
@@ -415,54 +432,115 @@ async function main() {
     })()`);
     recordCheck('e2e/bottom-bench-tuning-sketch-and-excitation-curve', benchCheck.ok, benchCheck);
 
-    // 6. Transport controls: pause, ±10 ms step & replay session, playback rate cycle.
+    // 6. v0.10.0 TimelineTransportBar: SteadyTrim -> manual dirty amber -> solve -> ±10ms step + zero E_BUSY edit + cursor preservation + loop/rate/reset.
     const transportCheck = await cdp.evaluate(`(async () => {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
-      await store.pause();
-      const settleDeadline = Date.now() + 3000;
-      let stable = 0;
-      let prevT = store.simTime();
-      while (Date.now() < settleDeadline && stable < 3) {
-        await new Promise((r) => setTimeout(r, 40));
-        ws.pullLatestFrame(true);
-        const curT = store.simTime();
-        if (!store.running() && Math.abs(curT - prevT) < 1e-9) stable += 1;
-        else stable = 0;
-        prevT = curT;
-      }
-      const t0 = store.simTime();
+      const waitSolved = async () => {
+        const deadline = Date.now() + 15000;
+        while (Date.now() < deadline) {
+          const st = store.physicsEpisode.status();
+          if (st !== 'solving') break;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      };
+
+      // First verify SteadyTrim after clearing excitation
+      await store.excitationTabs.clearProgram();
+      await waitSolved();
+      const steadyMode = store.physicsEpisode.mode();
+      const steadyPlayDisabled = Boolean(document.getElementById('btnPlayPause')?.disabled);
+      const steadySolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
+
+      // Manual mode: autoSolve = false -> apply excitation -> amber dirty -> click [↻ 重算]
+      document.getElementById('btnAutoSolve')?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      const excPreset = store.excitationTabs.presets()[0];
+      await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
+      await new Promise((r) => setTimeout(r, 40));
+      const dirtyAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
+      document.getElementById('btnSolveEpisode')?.click();
+      await waitSolved();
+      const postSolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
+      const dynMode = store.physicsEpisode.mode();
+      const dynDuration = store.transport.durationS();
+
+      // Re-enable autoSolve
+      document.getElementById('btnAutoSolve')?.click();
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Step +10ms, +10ms, -10ms -> cursor at 0.010s (#1), replaySession stays strictly null!
+      document.getElementById('btnResetStart')?.click();
+      const t0 = store.transport.cursorTimeS();
       document.getElementById('btnStepFwd')?.click();
-      await new Promise((r) => setTimeout(r, 120));
-      ws.pullLatestFrame(true);
-      const tFwd = store.simTime();
-
+      const tFwd1 = store.transport.cursorTimeS();
+      document.getElementById('btnStepFwd')?.click();
+      const tFwd2 = store.transport.cursorTimeS();
       document.getElementById('btnStepBack')?.click();
-      await new Promise((r) => setTimeout(r, 120));
-      ws.pullLatestFrame(true);
-      const tBack = store.simTime();
-      const enteredReplay = store.replaySession() !== null;
-      await store.oscilloscopeStack.returnToLive();
-      const exitedReplay = store.replaySession() === null;
+      const tBack = store.transport.cursorTimeS();
+      const zeroReplayLock = store.replaySession() === null;
 
-      const rateBefore = store.playbackRate();
+      // Mutate setup parameter immediately after -10ms: zero E_BUSY & cursor preserved at tBack!
+      const prevRateF = store.setupTabs.setup().wheelRateF;
+      await store.setupTabs.updateSetupField('wheelRateF', prevRateF + 8);
+      await new Promise((r) => setTimeout(r, 240));
+      await waitSolved();
+      const cursorPreservedAfterEdit = Math.abs(store.transport.cursorTimeS() - tBack) < 1e-6;
+      const noErrorAfterEdit = store.physicsEpisode.status() === 'ready' && store.physicsEpisode.failureReason() === null;
+      await store.setupTabs.updateSetupField('wheelRateF', prevRateF);
+      await new Promise((r) => setTimeout(r, 240));
+      await waitSolved();
+
+      // Loop toggle, playback rate cycle, and reset to t = 0
+      document.getElementById('btnToggleLoop')?.click();
+      const loopOn = store.transport.loop();
+      document.getElementById('btnToggleLoop')?.click();
+
+      const rateBefore = store.transport.playbackRate();
       document.getElementById('btnPlaybackRate')?.click();
-      await new Promise((r) => setTimeout(r, 60));
-      const rateAfter = store.playbackRate();
-      await store.setPlaybackRate(1);
+      const rateAfter = store.transport.playbackRate();
+      store.transport.setPlaybackRate(1);
 
-      const dtFwdMs = Number(((tFwd - t0) * 1000).toFixed(2));
-      const dtBackMs = Number(((tBack - tFwd) * 1000).toFixed(2));
+      document.getElementById('btnResetStart')?.click();
+      const tAfterReset = store.transport.cursorTimeS();
+
+      const dtFwdMs = Number(((tFwd1 - t0) * 1000).toFixed(2));
+      const dtBackMs = Number(((tBack - tFwd2) * 1000).toFixed(2));
       return {
-        ok: Math.abs(dtFwdMs - 10) <= 0.5
-          && enteredReplay
-          && dtBackMs <= -2.0 && dtBackMs >= -20.5
-          && exitedReplay
-          && rateAfter !== rateBefore,
-        t0, tFwd, tBack, dtFwdMs, dtBackMs, enteredReplay, exitedReplay, rateBefore, rateAfter,
+        ok: steadyMode === 'steady_trim'
+          && steadyPlayDisabled
+          && steadySolveAmber === 'false'
+          && dirtyAmber === 'true'
+          && postSolveAmber === 'false'
+          && dynMode === 'dynamic'
+          && dynDuration > 0.5
+          && Math.abs(dtFwdMs - 10) <= 0.5
+          && Math.abs(dtBackMs + 10) <= 0.5
+          && zeroReplayLock
+          && cursorPreservedAfterEdit
+          && noErrorAfterEdit
+          && loopOn === true
+          && rateAfter !== rateBefore
+          && tAfterReset === 0,
+        steadyMode,
+        steadyPlayDisabled,
+        steadySolveAmber,
+        dirtyAmber,
+        postSolveAmber,
+        dynMode,
+        dynDuration,
+        dtFwdMs,
+        dtBackMs,
+        zeroReplayLock,
+        cursorPreservedAfterEdit,
+        noErrorAfterEdit,
+        loopOn,
+        rateBefore,
+        rateAfter,
+        tAfterReset,
       };
     })()`);
-    recordCheck('e2e/transport-step-10ms-replay-and-playback-rate', transportCheck.ok, transportCheck);
+    recordCheck('e2e/v0100-transport-bar-steady-dirty-step-zero-ebusy-and-rate', transportCheck.ok, transportCheck);
 
     // 7. GraphicsSettingsModal: open, switch preset to high & back to balanced, verify telemetry & Escape close.
     const gfxCheck = await cdp.evaluate(`(async () => {

@@ -17,6 +17,7 @@ import {
 import {
   EXCITATION_DIMENSION_IDS,
   useExcitationTabs,
+  usePhysicsEpisode,
   useSetupTabs,
   useWorkstation,
   type ExcitationDimensionId,
@@ -94,6 +95,7 @@ const CHASSIS_LABELS: Readonly<Record<ChassisPreset, string>> = {
  */
 export function BottomLeftBench() {
   const store = useWorkstation();
+  const episode = usePhysicsEpisode();
   const setupTabs = useSetupTabs();
   const excTabs = useExcitationTabs();
 
@@ -257,6 +259,10 @@ export function BottomLeftBench() {
   };
 
   const cond = () => excTabs.condition();
+  const isImportedReadonly = () => episode.sourceKind() === 'imported-file';
+  const showManualDirtyHint = () =>
+    !isImportedReadonly() && !episode.autoSolve() && (episode.isDirty() || episode.status() === 'dirty');
+  const hasAnyExcitation = () => excTabs.openTabs().length > 0 || excTabs.isProgramActive();
 
   return (
     <section id="bottomLeftBench" class="bottom-bench" aria-label="左下按需标签调校与激励编排工作台">
@@ -470,6 +476,48 @@ export function BottomLeftBench() {
             取消
           </button>
         </form>
+      </Show>
+
+      {/* Read-only Imported File Notice Banner */}
+      <Show when={isImportedReadonly()}>
+        <div id="importedReadonlyBanner" class="bench-status-banner readonly" role="status">
+          <span class="mono">
+            文件回放 (只读)：{episode.importedFileName() ?? '.fs01replay'} · 调整下方参数不会覆盖当前回放
+          </span>
+          <div class="bench-status-actions">
+            <button
+              type="button"
+              class="ttb-ctx-action primary"
+              onClick={() => void episode.cloneImportedToEditable()}
+            >
+              克隆为当前调校
+            </button>
+            <button
+              type="button"
+              class="ttb-ctx-action"
+              onClick={() => void episode.exitImportedFile()}
+            >
+              退出回放
+            </button>
+          </div>
+        </div>
+      </Show>
+
+      {/* Manual-Mode Pending Re-solve Sync Hint */}
+      <Show when={showManualDirtyHint()}>
+        <div id="benchDirtyBanner" class="bench-status-banner dirty" role="status">
+          <span class="mono">待重算：手动模式下参数/激励改动尚未提交至轨迹</span>
+          <div class="bench-status-actions">
+            <button
+              id="btnBenchSolveNow"
+              type="button"
+              class="ttb-ctx-action primary"
+              onClick={() => void episode.solveNow({ resetCursor: false, autoPlay: false })}
+            >
+              ↻ 立即重算
+            </button>
+          </div>
+        </div>
       </Show>
 
       {/* ==================== MODE A: VEHICLE TUNING BENCH ==================== */}
@@ -710,6 +758,17 @@ export function BottomLeftBench() {
                 时间域(s)
               </button>
             </div>
+
+            <button
+              id="btnClearExcitation"
+              type="button"
+              class="cond-chip clear-exc-btn"
+              disabled={!hasAnyExcitation()}
+              title="清空全部激励维度并退回稳态配平 (T=0)"
+              onClick={() => void excTabs.clearProgram()}
+            >
+              清空激励 (回稳态)
+            </button>
           </div>
 
           <Show

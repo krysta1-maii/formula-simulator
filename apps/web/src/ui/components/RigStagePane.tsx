@@ -4,10 +4,14 @@ import type { CameraPresetName } from '@fs01/renderer';
 import {
   useExcitationTabs,
   useGraphicsSettings,
+  usePhysicsEpisode,
   useRigViewport,
   useSetupTabs,
+  useTimelineTransport,
+  useViewportObserver,
   useWorkstation,
 } from '../../domain/workstation';
+import { TimelineTransportBar } from './TimelineTransportBar';
 
 interface CameraOption {
   readonly id: CameraPresetName;
@@ -37,6 +41,9 @@ function clampPct(v: number): number {
 export function RigStagePane() {
   const store = useWorkstation();
   const rig = useRigViewport();
+  const observer = useViewportObserver();
+  const episode = usePhysicsEpisode();
+  const transport = useTimelineTransport();
   const setupTabs = useSetupTabs();
   const excTabs = useExcitationTabs();
   const gfx = useGraphicsSettings();
@@ -104,8 +111,16 @@ export function RigStagePane() {
     return mods.map((id) => SUBSYSTEM_REGISTRY[id].shortLabelZh).join(' · ');
   };
 
+  const focusedTrackLabel = () => {
+    const tracks = episode.tracks();
+    if (tracks.length < 2) return null;
+    const focusId = transport.focusTrackId();
+    return tracks.find((t) => t.id === focusId)?.label ?? tracks[0]?.label ?? null;
+  };
+
   return (
     <div id="rigStagePane" class="rig-stage-pane">
+      <div class="rig-stage-canvas-area">
       {/* Top-Left Paired Floating Controls */}
       <div class="rig-tl-controls">
         <button
@@ -235,7 +250,7 @@ export function RigStagePane() {
               data-layer="opaqueBody"
               aria-pressed={layers().opaqueBody}
               title="取消勾选即切换为 X 光半透明车身透视（快捷键 X），可独立观察车内悬挂机构"
-              onClick={() => rig.setOverlayVisibility({ opaqueBody: !layers().opaqueBody })}
+              onClick={() => observer.setOpaqueBody(!layers().opaqueBody)}
             >
               <span class="layer-row-left">
                 <span
@@ -438,12 +453,17 @@ export function RigStagePane() {
       {/* Bottom-Left Minimal Telemetry Stamp */}
       <div class="rig-bl-stamp">
         <span>
-          t = <b id="rigStampT">{store.simTime().toFixed(2)} s</b>
+          t = <b id="rigStampT">{transport.cursorTimeS().toFixed(2)} s</b>
         </span>
         <span>
           v0 = <b id="rigStampV">{excTabs.condition().speedKph.toFixed(0)} km/h</b>
         </span>
-        <span class="rig-bl-subtitle">SE(2) 滚动转鼓 + 七柱台架</span>
+        <Show
+          when={focusedTrackLabel()}
+          fallback={<span class="rig-bl-subtitle">SE(2) 滚动转鼓 + 七柱台架</span>}
+        >
+          {(label) => <span class="rig-bl-subtitle">3D 聚焦 · {label()}</span>}
+        </Show>
       </div>
 
       {/* Bottom-Right Compact Camera Switcher */}
@@ -455,7 +475,7 @@ export function RigStagePane() {
               data-cam={cam.id}
               class={rig.cameraPreset() === cam.id ? 'cam-btn active' : 'cam-btn'}
               title={`${cam.label}视角（快捷键 ${idx() + 1}）`}
-              onClick={() => rig.setCameraPreset(cam.id)}
+              onClick={() => observer.setCameraPreset(cam.id)}
             >
               {cam.label}
             </button>
@@ -468,13 +488,17 @@ export function RigStagePane() {
           title="切换相机投影方式：透视投影 / 正交投影"
           aria-label="切换相机投影方式：透视投影 / 正交投影"
           onClick={() =>
-            rig.setCameraProjection(
+            observer.setCameraProjection(
               rig.cameraProjection() === 'perspective' ? 'orthographic' : 'perspective',
             )}
         >
           {rig.cameraProjection() === 'orthographic' ? '正交' : '透视'}
         </button>
       </div>
+      </div>
+
+      {/* Docked Standalone v0.10.0 Timeline Transport Bar */}
+      <TimelineTransportBar />
     </div>
   );
 }

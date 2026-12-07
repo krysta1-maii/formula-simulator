@@ -31,8 +31,8 @@ function expectAnchorsInFile(relPath: string, anchors: readonly string[]): void 
   }
 }
 
-describe('v0.9.0 lightweight structural DOM & component anchor contract', () => {
-  it('App shell renders the desktop workstation root, 3-zone workspace, and modals', () => {
+describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contract', () => {
+  it('App shell renders the desktop workstation root, 3-zone workspace, modals, and aligned v0.10.0 shortcuts', () => {
     expectAnchorsInFile('App.tsx', [
       'id="workstationShell"',
       'id="mainWorkspace"',
@@ -45,21 +45,24 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
       '<CarpetSweepWorkspace',
       '<GraphicsSettingsModal',
       '<SelfTestModal',
+      'store.transport.togglePlay()',
+      'store.transport.resetToStart()',
+      'store.transport.step(',
+      'store.transport.setLoop(',
+      'store.viewportObserver.setOpaqueBody(',
+      'store.viewportObserver.setCameraPreset(',
       "'front'",
       "event.key <= '6'",
+      "lower === 'l'",
+      "lower === 'x'",
     ]);
   });
 
-  it('TopInstrumentBar exposes preset selectors, transport controls, departure lamp, workspace switch & graphics button', () => {
+  it('TopInstrumentBar is decluttered (no legacy #btnInjectPlay or crowded transport buttons) and keeps global controls', () => {
     expectAnchorsInFile('ui/components/TopInstrumentBar.tsx', [
       'id="topInstrumentBar"',
       'id="tuningPresetSelect"',
       'id="excitationPresetSelect"',
-      'id="btnInjectPlay"',
-      'id="btnPauseFreeze"',
-      'id="btnStepBack"',
-      'id="btnStepFwd"',
-      'id="btnPlaybackRate"',
       'id="departureLamp"',
       'id="btnReplayIo"',
       'id="exportPop"',
@@ -68,12 +71,77 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
       'id="wsMainBtn"',
       'id="wsHeatmapBtn"',
       'id="btnGfxModal"',
+      'jumpToFlag',
+    ]);
+    const topBarSrc = readUiSource('ui/components/TopInstrumentBar.tsx');
+    expect(topBarSrc).not.toContain('id="btnInjectPlay"');
+    expect(topBarSrc).not.toContain('id="btnPauseFreeze"');
+    expect(topBarSrc).not.toContain('id="btnStepBack"');
+    expect(topBarSrc).not.toContain('id="btnStepFwd"');
+    expect(topBarSrc).not.toContain('id="btnPlaybackRate"');
+  });
+
+  it('TimelineTransportBar exposes all 5 control groups, status badges, amber-only-when-dirty/solving rule, scrubber & context pills', () => {
+    expectAnchorsInFile('ui/components/TimelineTransportBar.tsx', [
+      'id="timelineTransportBar"',
+      // Group 1: Explicit status badges + truncated-by-stop
+      'id="transportStatusBadge"',
+      'id="transportTruncatedBadge"',
+      '稳态配平',
+      '求解中 ',
+      '动态就绪',
+      '预设对比 (',
+      '文件回放 (只读)',
+      '待重算',
+      '发散截断',
+      '刹停截断',
+      // Group 2: Solve controls
+      'id="btnSolveEpisode"',
+      'id="btnAutoSolve"',
+      '↻ 重算',
+      '⚡ 自动',
+      'is-amber',
+      // Group 3: Standard transport controls
+      'id="btnResetStart"',
+      'id="btnStepBack"',
+      'id="btnPlayPause"',
+      'id="btnStepFwd"',
+      'id="btnToggleLoop"',
+      'id="btnPlaybackRate"',
+      'disabled={isSteadyTrim()}',
+      // Group 4: Scrubber + active/tail zones + buffer + ticks + always-visible readout
+      'id="timelineScrubber"',
+      'ttb-active-zone',
+      'ttb-tail-zone',
+      'id="transportBufferFill"',
+      'id="transportTimeReadout"',
+      't = 0.000 s (稳态)',
+      // Group 5: Mode context pills (compare focus switcher & imported-file clone/exit)
+      'id="transportContextBar"',
+      '3D 聚焦:',
+      'data-focus-track=',
+      'id="btnExitCompare"',
+      'id="btnCloneImported"',
+      'id="btnExitImported"',
+      'cloneImportedToEditable()',
+      'exitImportedFile()',
     ]);
   });
 
-  it('RigStagePane exposes the 3D viewport and dual top-left summary/layers popovers', () => {
+  it('workstation.css NEVER hides .ttb-time-readout or #transportTimeReadout at narrow viewports', () => {
+    const css = readUiSource('ui/styles/workstation.css');
+    expect(css).toContain('.timeline-transport-bar');
+    expect(css).toContain('.ttb-time-readout');
+    expect(css).not.toMatch(/\.(?:ttb-time-readout)\s*\{[^}]*display\s*:\s*none/i);
+    expect(css).not.toMatch(/#transportTimeReadout\s*\{[^}]*display\s*:\s*none/i);
+    expect(css).not.toMatch(/\.lamp-detail\s*\{[^}]*display\s*:\s*none/i);
+  });
+
+  it('RigStagePane docks TimelineTransportBar cleanly below the 3D canvas area and exposes dual popovers & front camera', () => {
     expectAnchorsInFile('ui/components/RigStagePane.tsx', [
       'id="rigStagePane"',
+      'class="rig-stage-canvas-area"',
+      '<TimelineTransportBar',
       'id="btnSummaryPop"',
       'id="btnLayersPop"',
       'id="summaryPopover"',
@@ -89,7 +157,7 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
     ]);
   });
 
-  it('BottomLeftBench integrates setup/excitation mode switch, dynamic tabs, SketchPlateViewer, and FanCurveEditor', () => {
+  it('BottomLeftBench and FanCurveEditor expose clear-excitation action, manual dirty banner, imported readonly banner, and pointerup solve flush', () => {
     expectAnchorsInFile('ui/components/BottomLeftBench.tsx', [
       'id="bottomLeftBench"',
       'id="modeTuningBtn"',
@@ -98,8 +166,16 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
       'id="btnAddTab"',
       'id="btnSavePreset"',
       'id="btnOnlyChanged"',
+      'id="btnClearExcitation"',
+      'id="benchDirtyBanner"',
+      'id="importedReadonlyBanner"',
+      'clearProgram()',
       '<SketchPlateViewer',
       '<FanCurveEditor',
+    ]);
+    expectAnchorsInFile('ui/components/FanCurveEditor.tsx', [
+      'id="excCurveDirtyBadge"',
+      'episode.solveNow(',
     ]);
     expectAnchorsInFile('ui/components/SketchPlateViewer.tsx', [
       'data-sketch-placeholder',
@@ -108,11 +184,14 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
     ]);
   });
 
-  it('RightOscilloscopeColumn exposes cross-preset comparison bar, multi-lane stack, SVG flags, and state-space switcher', () => {
+  it('RightOscilloscopeColumn exposes cross-preset comparison bar, 3D focus sync buttons, multi-lane stack, SVG flags, and state-space switcher', () => {
     expectAnchorsInFile('ui/components/RightOscilloscopeColumn.tsx', [
       'id="rightOscilloscopeColumn"',
       'id="oscCompBar"',
       'id="presetCheckGroup"',
+      'data-focused-3d=',
+      'data-osc-focus-track=',
+      'transport.setFocusTrack(',
       'id="btnDeltaMode"',
       'id="btnCaliper"',
       'id="btnAddOscLane"',

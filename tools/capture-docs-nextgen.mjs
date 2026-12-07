@@ -215,22 +215,24 @@ async function launchCdpSession(chromePath, origin, width, height) {
 }
 
 async function runSimForSeconds(evaluate, deltaSec) {
-  const steps = Math.max(1, Math.round(deltaSec * 100));
   return evaluate(`(async () => {
     const ws = window.__FS01_WORKSTATION__;
     const s = ws.store;
-    await s.pause();
-    for (let i = 0; i < ${steps}; i += 1) {
-      await s.stepFrame('forward');
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline && s.physicsEpisode.status() === 'solving') {
+      await new Promise((r) => setTimeout(r, 25));
     }
-    ws.pullLatestFrame(true);
-    s.oscilloscopeStack.drainFromBackend();
+    if (s.physicsEpisode.mode() === 'dynamic' && s.transport.durationS() > 0) {
+      s.transport.pause();
+      s.transport.seekTime(Math.min(${deltaSec}, s.transport.durationS()), true);
+    }
     s.oscilloscopeStack.renderFrame();
-    for (let i = 0; i < 2; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       await new Promise((r) => requestAnimationFrame(r));
     }
     return {
-      simTime: s.simTime(),
+      mode: s.physicsEpisode.mode(),
+      simTime: s.transport.cursorTimeS(),
       sampleCount: s.oscilloscopeStack.sampleCount(),
     };
   })()`, 60000);
@@ -289,13 +291,20 @@ async function main() {
         s.oscilloscopeStack.clearCaliper();
         s.oscilloscopeStack.setDeltaMode(false);
         s.oscilloscopeStack.setBottomWidgetMode('frictionCircles');
-        await s.oscilloscopeStack.returnToLive();
+        if (s.physicsEpisode.sourceKind() === 'imported-file') {
+          await s.physicsEpisode.exitImportedFile();
+        }
+        s.physicsEpisode.setAutoSolve(true);
         await s.setupTabs.resetAllToBaseline();
         await s.excitationTabs.clearProgram();
         await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', speedKph: 0, slope: 0, bank: 0, surfaceGrip: 1.4 });
-        await s.resetDynamics();
-        await s.pause();
-        s.rigViewport.setOverlayVisibility(${JSON.stringify({
+        const settleDl = Date.now() + 10000;
+        while (Date.now() < settleDl && s.physicsEpisode.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        s.transport.resetToStart();
+        s.viewportObserver.setOverlayVisibility(${JSON.stringify({
+          opaqueBody: true,
           elasticLayer: false,
           linkageLayer: false,
           showLoads: true,
@@ -337,9 +346,9 @@ async function main() {
       await record('02-tilt.png');
     }
 
-    // 03-xray.png: Dual-layer force X-Ray (Elastic + 6-rod Linkage) + [👁 图层与标注] popover open
+    // 03-xray.png: Dual-layer force X-Ray (Elastic + 6-rod Linkage + semi-transparent body) + [👁 图层与标注] popover open
     if (want('03-xray.png')) {
-      await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: true });
+      await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: true, showLoads: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
         await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 6, surfaceGrip: 1.4 });
@@ -392,13 +401,13 @@ async function main() {
 
     // 09-dynamics.png: [激励编排] bench with ConditionV3 bar + FanCurveEditor + kerb excitation response
     if (want('09-dynamics.png')) {
-      await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: true });
+      await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: true, showLoads: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
         s.setLeftBenchMode('excitation');
         const excPreset = s.excitationTabs.presets()[0];
         if (excPreset) {
-          await s.excitationTabs.applyPreset(excPreset.id, { autoInject: true });
+          await s.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
         }
         s.excitationTabs.openDimension('road');
         s.excitationTabs.activateDimension('road');

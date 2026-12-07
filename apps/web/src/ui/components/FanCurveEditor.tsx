@@ -11,6 +11,7 @@ import {
 import {
   evaluatePiecewiseCurve,
   useExcitationTabs,
+  usePhysicsEpisode,
   type CurveTargetRef,
   type ExcitationDimensionId,
 } from '../../domain/workstation';
@@ -141,6 +142,7 @@ export interface FanCurveEditorProps {
  */
 export function FanCurveEditor(props: FanCurveEditorProps) {
   const exc = useExcitationTabs();
+  const episode = usePhysicsEpisode();
 
   const [selectedCorner, setSelectedCorner] = createSignal<0 | 1 | 2 | 3>(0);
   const [aeroChannel, setAeroChannel] = createSignal<'clScale' | 'copDeltaPct'>('clScale');
@@ -315,8 +317,12 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
 
   const handleSvgPointerUp = () => {
     if (draggingIdx() !== null) {
+      const hadDrag = didDrag;
       setDraggingIdx(null);
-      if (didDrag) {
+      if (hadDrag) {
+        if (episode.autoSolve() && episode.sourceKind() === 'live-experiment') {
+          void episode.solveNow({ resetCursor: false, autoPlay: false });
+        }
         setTimeout(() => {
           didDrag = false;
         }, 0);
@@ -469,15 +475,28 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             </div>
           </div>
 
-          <div
-            id="xtPreviewBadge"
-            class={preview().truncatedByStop ? 'xt-preview-badge truncated' : 'xt-preview-badge'}
-          >
-            {program().domain === 'distance_x' ? 'x→t 预反解: ' : '时域总长: '}
-            <b>T = {preview().totalDurationS.toFixed(2)} s</b>
-            {' · 末速 '}
-            <b>{preview().endSpeedKph.toFixed(0)} km/h</b>
-            <Show when={preview().truncatedByStop}> · 刹停截断</Show>
+          <div class="curve-toolbar-group">
+            <Show
+              when={
+                episode.sourceKind() === 'live-experiment'
+                && !episode.autoSolve()
+                && (episode.isDirty() || episode.status() === 'dirty')
+              }
+            >
+              <span id="excCurveDirtyBadge" class="exc-dirty-pill" title="曲线已修改，点击上方「↻ 重算」更新轨迹">
+                待重算
+              </span>
+            </Show>
+            <div
+              id="xtPreviewBadge"
+              class={preview().truncatedByStop ? 'xt-preview-badge truncated' : 'xt-preview-badge'}
+            >
+              {program().domain === 'distance_x' ? 'x→t 预反解: ' : '时域总长: '}
+              <b>T = {preview().totalDurationS.toFixed(2)} s</b>
+              {' · 末速 '}
+              <b>{preview().endSpeedKph.toFixed(0)} km/h</b>
+              <Show when={preview().truncatedByStop}> · 刹停截断</Show>
+            </div>
           </div>
         </div>
 

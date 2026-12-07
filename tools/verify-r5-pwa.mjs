@@ -404,99 +404,94 @@ async function runIsolatedOfflineSuite(chromePath) {
       restoredView: offlineDiag.restoredView,
     });
 
-    // Phase 4: Verify core simulation stepping, replay seek, oscilloscope 100 Hz sampling & .fs01replay round-trip OFFLINE
+    // Phase 4: Verify v0.10.0 dynamic episode solve, O(1) playback & ±10ms step (zero replay lock),
+    // oscilloscope 100 Hz sampling & .fs01replay round-trip OFFLINE
     const offlineFunctional = await cdp.evaluate(`(async () => {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
       const osc = window.__FS01_OSC__;
+      const waitSolved = async () => {
+        const dl = Date.now() + 15000;
+        while (Date.now() < dl && store.physicsEpisode.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      };
 
-      // 1. Live stepping
-      await store.setPlaybackRate(1);
-      if (!store.running()) await store.play();
-      const fbStart = ws.getLatestFrameBuffers();
-      const seqStart = fbStart?.frameSeq ?? 0;
-      const tStart = store.simTime();
-      const deadline = Date.now() + 6000;
-      while (Date.now() < deadline && ((ws.getLatestFrameBuffers()?.frameSeq ?? 0) <= seqStart + 3 || osc.controller.sampleCount() < 15)) {
+      // 1. Solve a dynamic episode offline & play cleanly via main-thread transport
+      store.transport.setPlaybackRate(1);
+      const excPreset = store.excitationTabs.presets()[0];
+      if (excPreset) {
+        await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
+      }
+      await waitSolved();
+      const liveSamples = osc.controller.sampleCount();
+      const tStart = store.transport.cursorTimeS();
+      store.transport.play();
+      const playDeadline = Date.now() + 6000;
+      while (Date.now() < playDeadline && store.transport.cursorTimeS() <= tStart + 0.03) {
         await new Promise((r) => setTimeout(r, 40));
       }
+      const tAfterRun = store.transport.cursorTimeS();
+      store.transport.pause();
       const fbAfter = ws.getLatestFrameBuffers();
-      const seqAfterRun = fbAfter?.frameSeq ?? 0;
-      const tAfterRun = store.simTime();
-      const liveSamples = osc.controller.sampleCount();
       const isFiniteOk = Boolean(fbAfter && fbAfter.core.every((v) => Number.isFinite(v)));
 
-      // 2. Pause + ±10 ms step + replay session enter/exit
-      await store.pause();
-      const settleDeadline = Date.now() + 3000;
-      let stableReads = 0;
-      let prevT = store.simTime();
-      while (Date.now() < settleDeadline && stableReads < 3) {
-        await new Promise((r) => setTimeout(r, 40));
-        ws.pullLatestFrame(true);
-        const curT = store.simTime();
-        if (!store.running() && Math.abs(curT - prevT) < 1e-9) stableReads += 1;
-        else stableReads = 0;
-        prevT = curT;
-      }
-      const tPaused = store.simTime();
-      await store.stepFrame('forward');
-      await new Promise((r) => setTimeout(r, 60));
-      ws.pullLatestFrame(true);
-      const tStepFwd = store.simTime();
-      await store.stepFrame('backward');
-      await new Promise((r) => setTimeout(r, 60));
-      ws.pullLatestFrame(true);
-      const replayEntered = store.replaySession() !== null;
-      const tStepBack1 = store.simTime();
-      await store.stepFrame('backward');
-      await new Promise((r) => setTimeout(r, 60));
-      ws.pullLatestFrame(true);
-      const tStepBack2 = store.simTime();
+      // 2. O(1) ±10 ms step with zero Worker replay lock (replaySession === null)
+      const tPaused = store.transport.cursorTimeS();
+      store.transport.step(1);
+      const tStepFwd = store.transport.cursorTimeS();
+      store.transport.step(-1);
+      const tStepBack1 = store.transport.cursorTimeS();
+      store.transport.step(-1);
+      const tStepBack2 = store.transport.cursorTimeS();
+      const zeroReplayLock = store.replaySession() === null;
 
-      // 3. Offline .fs01replay export + re-import round-trip
+      // 3. Offline .fs01replay export + re-import round-trip + exitImportedFile()
       const exported = await osc.exportReplayFile('fs01replay', 'gzip', false);
       const exportBytes = exported && exported.data ? exported.data.byteLength : 0;
       let importSamples = 0;
       let seriesSamples = 0;
+      let importedSourceKind = null;
       if (exported && exported.data) {
         const imported = await osc.importReplayFile(exported.data);
         importSamples = imported?.session?.sampleCount ?? 0;
         seriesSamples = imported?.series?.sampleCount ?? 0;
+        importedSourceKind = store.physicsEpisode.sourceKind();
       }
-      await store.oscilloscopeStack.returnToLive();
-      const exitedReplay = store.replaySession() === null;
+      await store.physicsEpisode.exitImportedFile();
+      const exitedImported = store.physicsEpisode.sourceKind() === 'live-experiment' && store.replaySession() === null;
 
       return {
-        seqDelta: seqAfterRun - seqStart,
+        episodeMode: store.physicsEpisode.mode(),
         timeDeltaSec: Number((tAfterRun - tStart).toFixed(4)),
         liveSamples,
         isFiniteOk,
         dtFwdMs: Number(((tStepFwd - tPaused) * 1000).toFixed(3)),
-        dtBackEnterMs: Number(((tStepBack1 - tStepFwd) * 1000).toFixed(3)),
-        dtBackReplayMs: Number(((tStepBack2 - tStepBack1) * 1000).toFixed(3)),
-        replayEntered,
+        dtBack1Ms: Number(((tStepBack1 - tStepFwd) * 1000).toFixed(3)),
+        dtBack2Ms: Number(((tStepBack2 - tStepBack1) * 1000).toFixed(3)),
+        zeroReplayLock,
         exportBytes,
         importSamples,
         seriesSamples,
-        exitedReplay,
+        importedSourceKind,
+        exitedImported,
       };
     })()`);
 
     const functionalOk =
-      offlineFunctional.seqDelta > 0
+      offlineFunctional.episodeMode === 'dynamic'
       && offlineFunctional.timeDeltaSec > 0
-      && offlineFunctional.liveSamples >= 15
+      && offlineFunctional.liveSamples >= 20
       && offlineFunctional.isFiniteOk
       && Math.abs(offlineFunctional.dtFwdMs - 10.0) <= 0.5
-      && offlineFunctional.dtBackEnterMs <= -2.0
-      && offlineFunctional.dtBackEnterMs >= -20.5
-      && Math.abs(offlineFunctional.dtBackReplayMs + 10.0) <= 0.5
-      && offlineFunctional.replayEntered
+      && Math.abs(offlineFunctional.dtBack1Ms + 10.0) <= 0.5
+      && Math.abs(offlineFunctional.dtBack2Ms + 10.0) <= 0.5
+      && offlineFunctional.zeroReplayLock
       && offlineFunctional.exportBytes > 128
       && offlineFunctional.importSamples > 0
       && offlineFunctional.seriesSamples === offlineFunctional.importSamples
-      && offlineFunctional.exitedReplay;
+      && offlineFunctional.importedSourceKind === 'imported-file'
+      && offlineFunctional.exitedImported;
     recordCheck('pwa/offline-sim-replay-oscilloscope-functional', functionalOk, offlineFunctional);
 
     // Filter out browser-spec background SW soft-update check for /sw.js while offline
@@ -546,17 +541,23 @@ async function runNonIsolatedTransferableFallbackSuite(chromePath) {
     const diag = await cdp.evaluate(`(async () => {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
-      const seq0 = ws.getLatestFrameBuffers()?.frameSeq ?? 0;
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline && (ws.getLatestFrameBuffers()?.frameSeq ?? 0) <= seq0 + 2) {
-        await new Promise((r) => setTimeout(r, 40));
+      const excPreset = store.excitationTabs.presets()[0];
+      if (excPreset) {
+        await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
       }
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline && store.physicsEpisode.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      store.transport.step(5);
       const fb = ws.getLatestFrameBuffers();
       return {
         crossOriginIsolated: window.crossOriginIsolated === true,
         transport: store.transportMode(),
         backend: store.graphicsSettings.activeBackend(),
-        seqDelta: (fb?.frameSeq ?? 0) - seq0,
+        episodeMode: store.physicsEpisode.mode(),
+        sampleCount: store.oscilloscopeStack.sampleCount(),
+        cursorSampleIndex: store.transport.cursorSampleIndex(),
         isFinite: Boolean(fb && fb.core.every((v) => Number.isFinite(v))),
       };
     })()`);
@@ -566,7 +567,9 @@ async function runNonIsolatedTransferableFallbackSuite(chromePath) {
       && typeof boot.appReadyMs === 'number'
       && diag.crossOriginIsolated === false
       && diag.transport === 'transferable'
-      && diag.seqDelta > 0
+      && diag.episodeMode === 'dynamic'
+      && diag.sampleCount >= 20
+      && diag.cursorSampleIndex === 5
       && diag.isFinite
       && cdp.pageErrors.length === 0
       && cdp.consoleErrors.length === 0

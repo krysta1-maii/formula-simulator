@@ -3,13 +3,16 @@ import type {
   ExcitationTabsController,
   GraphicsSettingsController,
   OscilloscopeStackController,
+  PhysicsEpisodeController,
   RigViewportController,
   SetupTabsController,
+  TimelineTransportController,
+  ViewportObserverController,
   WorkstationStore,
 } from './types';
 
 /**
- * Pure domain SolidJS context for the v0.9.0 five-controller WorkstationStore.
+ * Pure domain SolidJS context for the v0.10.0 dual state-machine WorkstationStore.
  * Provided once at the application root (`App.tsx`) using `createWorkstationStore()`
  * from `apps/web/src/app/composition/workstation.ts`, keeping `ui/**` strictly
  * decoupled from `app`, `runtime`, and `platform`.
@@ -22,6 +25,18 @@ export function useWorkstation(): WorkstationStore {
     throw new Error('useWorkstation() must be called inside <WorkstationContext.Provider>');
   }
   return store;
+}
+
+export function usePhysicsEpisode(): PhysicsEpisodeController {
+  return useWorkstation().physicsEpisode;
+}
+
+export function useTimelineTransport(): TimelineTransportController {
+  return useWorkstation().transport;
+}
+
+export function useViewportObserver(): ViewportObserverController {
+  return useWorkstation().viewportObserver;
 }
 
 export function useSetupTabs(): SetupTabsController {

@@ -1,10 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CORE_FRAME_OFFSETS,
+  FRAME_PAIR_WORD_COUNT,
   SUBSYSTEM_IDS,
   SUBSYSTEM_REGISTRY,
+  TELEMETRY_SAMPLE_V6_OFFSETS,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  createTrackGeometrySnapshot,
+  hasActiveExcitation,
+  type EpisodeBundleV1,
+  type EpisodeSolveRequest,
   type SubsystemId,
 } from '@fs01/protocol';
 import { createWorkstationStore } from '../src/app/composition/workstation';
+import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
+import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 import {
   BUILTIN_EXCITATION_PRESETS,
   BUILTIN_VEHICLE_PRESETS,
@@ -17,6 +27,111 @@ import {
   scheduleDeferredServiceWorkerRegistration,
   type DeferredSwRegistrationOptions,
 } from '../src/platform/pwa/register';
+
+function createSyntheticEpisodeHost(): EpisodeSolverHost {
+  const buildTrack = (
+    id: string,
+    label: string,
+    spec: ReturnType<typeof createDefaultRigConfig>['spec'],
+    setup: ReturnType<typeof createDefaultRigConfig>['setup'],
+    condition: ReturnType<typeof createDefaultRigConfig>['condition'],
+    sampleCount: number,
+  ) => {
+    const framesF64 = new Float64Array(sampleCount * FRAME_PAIR_WORD_COUNT);
+    const telemetryF64 = new Float64Array(sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    for (let i = 0; i < sampleCount; i += 1) {
+      const fBase = i * FRAME_PAIR_WORD_COUNT;
+      framesF64[fBase + CORE_FRAME_OFFSETS.frame_seq] = i + 1;
+      framesF64[fBase + CORE_FRAME_OFFSETS.sim_time] = i * 0.01;
+      framesF64[fBase + CORE_FRAME_OFFSETS.body_quat] = 1;
+      const tBase = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
+      telemetryF64[tBase + TELEMETRY_SAMPLE_V6_OFFSETS.t] = i * 0.01;
+      telemetryF64[tBase + TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = i + 1;
+    }
+    return {
+      id,
+      label,
+      sampleCount,
+      activeDurationS: sampleCount > 1 ? 0.6 : 0,
+      totalDurationS: sampleCount > 1 ? (sampleCount - 1) * 0.01 : 0,
+      truncatedByStop: false,
+      truncatedDistanceM: null,
+      divergedAtSample: null,
+      failureReason: null,
+      geometrySnapshot: {
+        ...createTrackGeometrySnapshot({
+          spec,
+          setup,
+          condition,
+        }),
+        configSnapshot: { ...createDefaultRigConfig(), spec, setup, condition },
+      },
+      staticFeatures: null,
+      summary: null,
+      framesF64,
+      telemetryF64,
+    };
+  };
+
+  return {
+    backendKind: 'custom',
+    async solve(request: EpisodeSolveRequest) {
+      const dynamic = hasActiveExcitation(request.program);
+      const count = dynamic ? 101 : 1;
+      const bundle: EpisodeBundleV1 = {
+        version: 1,
+        episodeEpoch: request.episodeEpoch,
+        sourceKind: 'live-experiment',
+        mode: dynamic ? 'dynamic' : 'steady_trim',
+        stepHz: request.stepHz,
+        sampleHz: 100,
+        frameStride: 174,
+        telemetryStride: 84,
+        buffer: new ArrayBuffer(0),
+        byteOffset: 0,
+        byteLength: 0,
+        tracks: request.tracks.map((tr) =>
+          buildTrack(tr.id, tr.label, tr.spec, tr.setup, request.condition, count),
+        ),
+      };
+      return {
+        episodeEpoch: request.episodeEpoch,
+        cancelled: false,
+        status: 'ready',
+        bundle,
+      };
+    },
+    async cancel(episodeEpoch) {
+      return { episodeEpoch, cancelled: true };
+    },
+    async decodeReplay(request) {
+      const def = createDefaultRigConfig();
+      const importedSetup = { ...def.setup, wheelRateF: 192 };
+      const bundle: EpisodeBundleV1 = {
+        version: 1,
+        episodeEpoch: request.episodeEpoch,
+        sourceKind: 'imported-file',
+        mode: 'dynamic',
+        stepHz: 500,
+        sampleHz: 100,
+        frameStride: 174,
+        telemetryStride: 84,
+        buffer: new ArrayBuffer(0),
+        byteOffset: 0,
+        byteLength: 0,
+        tracks: [
+          buildTrack('imported', request.fileName ?? 'Imported', def.spec, importedSetup, def.condition, 81),
+        ],
+      };
+      return {
+        episodeEpoch: request.episodeEpoch,
+        status: 'ready',
+        bundle,
+      };
+    },
+    async dispose() {},
+  };
+}
 
 class MemoryStorage implements StorageLike {
   readonly data = new Map<string, string>();
@@ -206,5 +321,87 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     await Promise.resolve();
     expect(registerMock).toHaveBeenCalledTimes(1);
     handle.dispose();
+  });
+
+  it('enforces v0.10.0 SteadyTrim play disable, manual autoSolve=false dirty state, multi-preset focus, imported clone/exit, and clearProgram', async () => {
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: createSyntheticEpisodeHost(),
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    await store.bootWorker();
+    expect(store.physicsEpisode.mode()).toBe('steady_trim');
+    expect(store.physicsEpisode.status()).toBe('ready');
+    expect(store.physicsEpisode.isDirty()).toBe(false);
+    expect(store.transport.durationS()).toBe(0);
+
+    // SteadyTrim: play() must remain strictly paused.
+    store.transport.play();
+    expect(store.transport.playState()).toBe('paused');
+
+    // Manual mode (`autoSolve = false`): editing inputs marks dirty without auto-solving until solveNow().
+    store.physicsEpisode.setAutoSolve(false);
+    expect(store.physicsEpisode.autoSolve()).toBe(false);
+    await store.excitationTabs.applyPreset(BUILTIN_EXCITATION_PRESETS[0]!.id, { autoInject: false });
+    expect(store.physicsEpisode.isDirty()).toBe(true);
+    expect(store.physicsEpisode.status()).toBe('dirty');
+
+    await store.physicsEpisode.solveNow({ resetCursor: true, autoPlay: false });
+    expect(store.physicsEpisode.isDirty()).toBe(false);
+    expect(store.physicsEpisode.status()).toBe('ready');
+    expect(store.physicsEpisode.mode()).toBe('dynamic');
+    expect(store.transport.durationS()).toBeCloseTo(1.0, 5);
+
+    // Transport controls: step, loop, playbackRate, resetToStart.
+    store.transport.step(5);
+    expect(store.transport.cursorSampleIndex()).toBe(5);
+    expect(store.transport.cursorTimeS()).toBeCloseTo(0.05, 5);
+    store.transport.setLoop(true);
+    expect(store.transport.loop()).toBe(true);
+    const nextRate = store.transport.cyclePlaybackRate();
+    expect(nextRate).not.toBe(1);
+    store.transport.resetToStart();
+    expect(store.transport.cursorSampleIndex()).toBe(0);
+
+    // Multi-preset compare: tracks.length >= 2 & focus track switcher + exit compare.
+    const compareIds = BUILTIN_VEHICLE_PRESETS.slice(0, 3).map((p) => p.id);
+    await store.oscilloscopeStack.runPresetCompare(compareIds);
+    expect(store.physicsEpisode.tracks().length).toBe(3);
+    expect(store.transport.focusTrackId()).toBe(compareIds[0]);
+    store.transport.setFocusTrack(compareIds[2]!);
+    expect(store.transport.focusTrackId()).toBe(compareIds[2]);
+    store.oscilloscopeStack.clearPresetCompare();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(store.physicsEpisode.tracks().length).toBe(1);
+
+    // Imported file mode -> exitImportedFile() and cloneImportedToEditable().
+    const fakeReplay = new TextEncoder().encode('FS01RPL5-CONTRACT-TEST');
+    await store.oscilloscopeStack.importReplayFile(fakeReplay, 'test-lap.fs01replay');
+    expect(store.physicsEpisode.sourceKind()).toBe('imported-file');
+    expect(store.physicsEpisode.importedFileName()).toBe('test-lap.fs01replay');
+    await store.physicsEpisode.exitImportedFile();
+    expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
+
+    await store.oscilloscopeStack.importReplayFile(fakeReplay, 'clone-lap.fs01replay');
+    expect(store.physicsEpisode.sourceKind()).toBe('imported-file');
+    await store.physicsEpisode.cloneImportedToEditable();
+    expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
+    expect(store.setupTabs.setup().wheelRateF).toBe(192);
+
+    // clearProgram() returns to SteadyTrim (T=0, paused).
+    store.physicsEpisode.setAutoSolve(true);
+    await store.excitationTabs.clearProgram();
+    expect(store.physicsEpisode.mode()).toBe('steady_trim');
+    expect(store.transport.durationS()).toBe(0);
+    expect(store.transport.playState()).toBe('paused');
+
+    // ViewportObserver X-ray toggle & front camera preset.
+    expect(store.viewportObserver.opaqueBody()).toBe(true);
+    store.viewportObserver.setOpaqueBody(false);
+    expect(store.viewportObserver.opaqueBody()).toBe(false);
+    store.viewportObserver.setCameraPreset('front');
+    expect(store.viewportObserver.cameraPreset()).toBe('front');
   });
 });
