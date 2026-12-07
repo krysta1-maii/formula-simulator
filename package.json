@@ -33,7 +33,8 @@
     "ci:r5": "npm run ci:r5:pwa && npm run ci:r5:desktop",
     "ci:browser": "npm run ci:wasm:browser && npm run ci:r3:browser && npm run ci:r4:browser && npm run ci:r5:pwa",
     "ci": "npm run ci:docs && npm run ci:rust && npm run ci:parity && npm run ci:wasm && npm run ci:r2 && npm run ci:r3:unit && npm run ci:browser && npm run ci:r5:desktop",
-    "docs:capture": "node tools/capture-docs-nextgen.mjs"
+    "docs:capture": "node tools/capture-docs-nextgen.mjs",
+    "sketches:bake": "node tools/bake-sketch-plates/bake.mjs"
   },
   "engines": {
     "node": ">=24.0.0 <27"

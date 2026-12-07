@@ -148,6 +148,9 @@ npm run ci
 
 # 基于 apps/web/dist 自动采集并校验全部 13 张官方桌面工作站高清预览图（docs/assets/*.png）
 npm run docs:capture
+
+# 按需离线超采样烘焙 11 子系统三维工程手稿说明图至 target/sketch-plates（详见 docs/design/sketch-plate-workflow.md）
+npm run sketches:bake -- --list
 ```
 
 ### 跨平台桌面验证矩阵（Linux / Windows / macOS）

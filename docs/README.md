@@ -47,6 +47,7 @@
 
 - **13 张官方桌面工作站预览图（`docs/assets/*.png`）**：`01-overview.png` ～ `17-nextgen-sweep.png`（已移除退役的移动端竖屏 `05-mobile.png`、旧侧视 `11/12` 与室外试验场 `13-proving-ground-braking.png`），全部由 `npm run docs:capture`（[`tools/capture-docs-nextgen.mjs`](../tools/capture-docs-nextgen.mjs)）基于 `apps/web/dist` 在无头 Chrome `1440×900` 下自动采集并校验 PNG 完整性。
 - **[桌面工作站截图基线与人工审阅清单](design/ui-screenshot-baseline.md)**：说明 13 张官方截图的重录流程、`tools/ui-screenshot-baseline.mjs`（`save` / `compare` / `restore` / `list`）用法及逐张人工视觉验收清单。
+- **[三维工程手稿说明图离线烘焙工作流](design/sketch-plate-workflow.md)**：说明 `npm run sketches:bake`（[`tools/bake-sketch-plates/`](../tools/bake-sketch-plates/bake.mjs)）如何复用物理核闭合帧与 `highPoly` CNC 几何，通过双通道 TSL G-Buffer 超采样产出 11 子系统手稿底图与极简白话矢量标注。
 - **[`v0.9.0` 工作站高保真交互原型](design/v0.9.0-workstation-mockup.html)**：三区工业桌面工作站视觉与布局参考原型。
 
 ---
