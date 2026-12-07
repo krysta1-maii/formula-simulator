@@ -1,11 +1,13 @@
 import {
   CACHE_BYPASS_REQUEST_TYPES, ProtocolException, WORKER_PROTOCOL, asProtocolException,
   SharedFrameProducer, TransferableFrameProducer, validateBackendReady, validateCommandAck,
+  validateEpisodeProgressChunk, validateEpisodeSolveComplete,
   validatePhysicsInit, validatePlaybackRate, validateReplayClosedPayload, validateReplayExportResult,
   validateReplaySeriesData, validateReplaySessionInfo, validateSelfTestReport, validateSweepCell,
   validateSweepProgress, validateSweepResult, validateTelemetrySamplesPayload, validateTelemetrySnapshot,
   validateTrimResponse, validateWorkerEnvelope,
-  type BackendReady, type PhysicsInit, type ReplayExportResult, type ReplaySeriesData,
+  type BackendReady, type EpisodeCancelAck, type EpisodeProgressChunk, type EpisodeSolveComplete,
+  type PhysicsInit, type ReplayExportResult, type ReplaySeriesData,
   type RevisionToken, type SweepCellEvent, type SweepProgressEvent, type TelemetrySamplesPayload,
   type TransportInit, type WorkerRequest, type WorkerRequestType, type WorkerResponse,
   type WorkerResponseType,
@@ -24,6 +26,12 @@ export interface PhysicsWorkerAdapter {
   getRevisions(): RevisionToken;
   /** Called at message arrival, before the ordered command queue. */
   requestSweepCancellation?(runId: string): void;
+  /** Called at message arrival when an explicit episodeCancel arrives. */
+  requestEpisodeCancellation?(episodeEpoch: number): void;
+  /** Called at message arrival when a newer episodeSolve arrives to preempt older epochs. */
+  requestEpisodePreemption?(nextEpisodeEpoch: number): void;
+  /** Registers a progress callback used to stream EpisodeProgressChunk events. */
+  setEpisodeProgressSink?(sink: ((requestId: string, chunk: EpisodeProgressChunk) => void) | null): void;
   dispose?(): void | Promise<void>;
 }
 
@@ -36,7 +44,7 @@ const REQUEST_TYPES = new Set<WorkerRequestType>([
   'init', 'configure', 'input', 'control', 'setPlaybackRate', 'trim', 'snapshot',
   'replayOpen', 'replaySeek', 'replayClose', 'replayExport', 'replaySeries', 'selfTests',
   'sweepStart', 'sweepCancel', 'sweepRegisterResult', 'sweepApply', 'sweepGridPrepare', 'sweepCellFast',
-  'sweepGridDispose', 'recycle', 'dispose',
+  'sweepGridDispose', 'episodeSolve', 'episodeCancel', 'episodeDecodeReplay', 'recycle', 'dispose',
 ]);
 
 function commandFor(request: WorkerRequest): string | undefined {
@@ -74,8 +82,12 @@ export class PhysicsWorkerRuntime {
   constructor(host: WorkerHost, adapter: PhysicsWorkerAdapter) {
     this.host = host;
     this.adapter = adapter;
+    this.adapter.setEpisodeProgressSink?.((requestId, chunk) => {
+      this.emitEpisodeProgress(requestId, chunk);
+    });
     this.host.onmessage = (event) => {
       this.setSweepCancellationToken(event.data);
+      this.setEpisodePreemptionToken(event.data);
       // Every response crosses one global boundary in arrival order. In particular,
       // asynchronous commands must not overlap configure/input/trim/replay/sweepApply.
       const task = this.messageQueue.then(() => this.receive(event.data));
@@ -172,14 +184,46 @@ export class PhysicsWorkerRuntime {
     this.post('sweepCell', requestId, event);
   }
 
+  emitEpisodeProgress(requestId: string, chunk: EpisodeProgressChunk): void {
+    if (!this.sessionId || this.stopped) return;
+    validateEpisodeProgressChunk(chunk);
+    const transfer: Transferable[] = [];
+    if (chunk.framesBuffer instanceof ArrayBuffer) transfer.push(chunk.framesBuffer);
+    if (chunk.telemetryBuffer instanceof ArrayBuffer) transfer.push(chunk.telemetryBuffer);
+    this.post('episodeProgress', requestId, chunk, transfer);
+  }
+
   async dispose(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
     this.ready = false;
+    this.adapter.setEpisodeProgressSink?.(null);
     await this.adapter.dispose?.();
     this.responses.clear();
     this.shared?.dispose();
     this.transferable?.dispose();
+  }
+
+  private setEpisodePreemptionToken(value: unknown): void {
+    if (!this.adapter.requestEpisodeCancellation && !this.adapter.requestEpisodePreemption) return;
+    try {
+      const envelope = validateWorkerEnvelope(value);
+      const candidate = value as WorkerRequest;
+      if (envelope.sessionId !== this.sessionId || envelope.epoch !== this.epoch || envelope.seq <= this.inputSeq) {
+        return;
+      }
+      if (candidate.type !== 'episodeCancel' && candidate.type !== 'episodeSolve') return;
+      const episodeEpoch = typeof candidate.payload === 'object' && candidate.payload !== null
+        ? (candidate.payload as { episodeEpoch?: unknown }).episodeEpoch : undefined;
+      if (typeof episodeEpoch !== 'number' || !Number.isSafeInteger(episodeEpoch) || episodeEpoch < 0) return;
+      if (candidate.type === 'episodeCancel') {
+        this.adapter.requestEpisodeCancellation?.(episodeEpoch);
+      } else {
+        this.adapter.requestEpisodePreemption?.(episodeEpoch);
+      }
+    } catch {
+      // Ordered receiver reports malformed messages through the standard error path.
+    }
   }
 
   private setSweepCancellationToken(value: unknown): void {
@@ -406,6 +450,19 @@ export class PhysicsWorkerRuntime {
         return 'sweepCellFastResult';
       case 'sweepGridDispose':
         return 'sweepGridDisposed';
+      case 'episodeSolve':
+        if (isEpisodeCancelAck(payload)) {
+          validateEpisodeCancelAck(payload);
+          return 'episodeCancelled';
+        }
+        validateEpisodeSolveComplete(payload);
+        return 'episodeComplete';
+      case 'episodeCancel':
+        validateEpisodeCancelAck(payload);
+        return 'episodeCancelled';
+      case 'episodeDecodeReplay':
+        validateEpisodeSolveComplete(payload);
+        return 'episodeComplete';
       default: throw new ProtocolException('E_BAD_MESSAGE', `No response mapping for ${request.type}`);
     }
   }
@@ -475,6 +532,24 @@ function duplicateResponse(payload: unknown): unknown {
   return payload;
 }
 
+function isEpisodeCancelAck(value: unknown): value is EpisodeCancelAck {
+  return typeof value === 'object' && value !== null && 'cancelled' in value && !('bundleBuffer' in value);
+}
+
+function validateEpisodeCancelAck(value: unknown): EpisodeCancelAck {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new ProtocolException('E_BAD_MESSAGE', 'episodeCancelled must be an object');
+  }
+  const rec = value as { episodeEpoch?: unknown; cancelled?: unknown };
+  if (typeof rec.episodeEpoch !== 'number' || !Number.isSafeInteger(rec.episodeEpoch) || rec.episodeEpoch < 0) {
+    throw new ProtocolException('E_BAD_MESSAGE', 'episodeCancelled.episodeEpoch must be a non-negative integer');
+  }
+  if (typeof rec.cancelled !== 'boolean') {
+    throw new ProtocolException('E_BAD_MESSAGE', 'episodeCancelled.cancelled must be a boolean');
+  }
+  return rec as EpisodeCancelAck;
+}
+
 function extractResponseTransferables(type: WorkerResponseType, payload: unknown): Transferable[] {
   if (typeof payload !== 'object' || payload === null) return [];
   switch (type) {
@@ -489,6 +564,17 @@ function extractResponseTransferables(type: WorkerResponseType, payload: unknown
     case 'replaySeriesResult': {
       const words = (payload as Partial<ReplaySeriesData>).words;
       return words instanceof ArrayBuffer ? [words] : [];
+    }
+    case 'episodeComplete': {
+      const bundle = (payload as Partial<EpisodeSolveComplete>).bundleBuffer;
+      return bundle instanceof ArrayBuffer ? [bundle] : [];
+    }
+    case 'episodeProgress': {
+      const chunk = payload as Partial<EpisodeProgressChunk>;
+      const transfer: Transferable[] = [];
+      if (chunk.framesBuffer instanceof ArrayBuffer) transfer.push(chunk.framesBuffer);
+      if (chunk.telemetryBuffer instanceof ArrayBuffer) transfer.push(chunk.telemetryBuffer);
+      return transfer;
     }
     default:
       return [];

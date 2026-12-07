@@ -1,11 +1,17 @@
 import {
-  CORE_FRAME_BYTE_LENGTH, FRAME_EXTENSION_BYTE_LENGTH, FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
-  PROTOCOL_ERROR_CODES, ProtocolException, TELEMETRY_SAMPLE_OFFSETS, TELEMETRY_SAMPLE_WORD_COUNT,
-  detectReplayContainerFormat, validateExportReplayOptions, validateInputPatch,
+  CORE_FRAME_BYTE_LENGTH, FRAME_EXTENSION_BYTE_LENGTH, FRAME_PAIR_WORD_COUNT,
+  FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
+  PROTOCOL_ERROR_CODES, ProtocolException, TELEMETRY_SAMPLE_OFFSETS,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT, TELEMETRY_SAMPLE_WORD_COUNT,
+  detectReplayContainerFormat, hasActiveExcitation,
+  validateEpisodeCancelRequest, validateEpisodeSolveRequest,
+  validateExportReplayOptions, validateInputPatch,
   validateOpenReplayRequest, validatePlaybackRate, validateRevisionToken, validateSelfTestExpected,
   validateSelfTestReport, validateStaticFeatures, validateSweepCellApplyRequest,
   validateSweepRequest, validateSweepResult,
   type BackendCommand, type BackendReady, type CommandAck, type ConfigAck, type ConfigWarning,
+  type EpisodeCancelAck, type EpisodeProgressChunk, type EpisodeSolveComplete,
+  type EpisodeSolveRequest,
   type InputAck, type OpenReplayRequest, type PhysicsInit, type ProtocolErrorCode,
   type ReplayClosedPayload, type ReplayExportResult, type ReplaySeriesData, type ReplaySessionInfo,
   type RevisionToken, type RigConfigV3, type SelfTestReport, type StaticFeatures,
@@ -72,6 +78,21 @@ export interface WasmBindings {
   ): boolean;
   cancel(runId: string): boolean;
   run_preset_comparison(requestJson: string): Uint8Array;
+  create_episode_job(requestJson: string): number;
+  step_episode_job(
+    jobId: number,
+    chunkSamples: number,
+    outFrames?: Float64Array | null,
+    outTelemetry?: Float64Array | null,
+  ): string;
+  finish_episode_job(jobId: number): Uint8Array;
+  cancel_episode_job(jobId: number): boolean;
+  decode_replay_to_episode_bundle(
+    bytes: Uint8Array | number[],
+    episodeEpoch: number,
+    fileName?: string | null,
+  ): Uint8Array;
+  run_self_tests_for_config(configJson: string, expectedJson?: string | null): string;
   dispose(handle: number): boolean;
 }
 
@@ -129,6 +150,14 @@ export interface WasmPhysicsAdapter extends PhysicsWorkerAdapter {
   ): void;
   /** Sets the active cooperative sweep's cancellation token immediately. */
   requestSweepCancellation(runId: string): void;
+  /** Returns true while a chunked dynamic episode job is actively stepping. */
+  isEpisodeSolving(): boolean;
+  /** Requests cancellation of an in-flight or queued episode solve matching episodeEpoch. */
+  requestEpisodeCancellation(episodeEpoch: number): void;
+  /** Preempts any in-flight episode solve whose epoch is older than nextEpisodeEpoch. */
+  requestEpisodePreemption(nextEpisodeEpoch: number): void;
+  /** Registers a streaming progress sink invoked after each chunked episode step. */
+  setEpisodeProgressSink(sink: ((requestId: string, chunk: EpisodeProgressChunk) => void) | null): void;
   /** Runs binary batch preset comparison (1..4 presets) via WASM without JSON float arrays. */
   runPresetComparisonBinary(requestJson: string): ArrayBuffer;
   dispose(): void;
@@ -260,6 +289,16 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   private readonly preparedGridHandles = new Map<string, number>();
   private gridSequence = 0;
   private cellScratch: Float64Array | null = null;
+  private episodeProgressSink: ((requestId: string, chunk: EpisodeProgressChunk) => void) | null = null;
+  private activeEpisode: {
+    episodeEpoch: number;
+    jobId: number;
+    controller: AbortController;
+    consumed: boolean;
+  } | null = null;
+  private latestRequestedEpisodeEpoch = -1;
+  private readonly cancelledEpisodeEpochs = new Set<number>();
+  private readonly preemptedEpisodeEpochs = new Set<number>();
 
   constructor(loadBindings: () => Promise<WasmBindings>) {
     this.loadBindings = loadBindings;
@@ -341,6 +380,41 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     if (this.activeSweep?.runId !== runId) return;
     this.activeSweep.controller.abort();
     this.cooperativeCancellations.add(runId);
+  }
+
+  isEpisodeSolving(): boolean {
+    return this.activeEpisode !== null;
+  }
+
+  setEpisodeProgressSink(
+    sink: ((requestId: string, chunk: EpisodeProgressChunk) => void) | null,
+  ): void {
+    this.episodeProgressSink = sink;
+  }
+
+  requestEpisodeCancellation(episodeEpoch: number): void {
+    this.rememberEpoch(this.cancelledEpisodeEpochs, episodeEpoch);
+    if (this.activeEpisode && this.activeEpisode.episodeEpoch === episodeEpoch) {
+      this.activeEpisode.controller.abort();
+    }
+  }
+
+  requestEpisodePreemption(nextEpisodeEpoch: number): void {
+    if (nextEpisodeEpoch > this.latestRequestedEpisodeEpoch) {
+      this.latestRequestedEpisodeEpoch = nextEpisodeEpoch;
+    }
+    if (this.activeEpisode && this.activeEpisode.episodeEpoch < nextEpisodeEpoch) {
+      this.rememberEpoch(this.preemptedEpisodeEpochs, this.activeEpisode.episodeEpoch);
+      this.activeEpisode.controller.abort();
+    }
+  }
+
+  private rememberEpoch(target: Set<number>, epoch: number): void {
+    target.add(epoch);
+    if (target.size > 128) {
+      const oldest = target.values().next().value;
+      if (typeof oldest === 'number') target.delete(oldest);
+    }
   }
 
   runPresetComparisonBinary(requestJson: string): ArrayBuffer {
@@ -504,6 +578,23 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     this.pendingTelemetryReset = false;
     this.activeSweep?.controller.abort();
     this.activeSweep = null;
+    if (this.activeEpisode) {
+      const activeEp = this.activeEpisode;
+      this.activeEpisode = null;
+      activeEp.controller.abort();
+      if (bindings && !activeEp.consumed) {
+        activeEp.consumed = true;
+        try {
+          bindings.cancel_episode_job(activeEp.jobId);
+        } catch {
+          // Ignore episode job cleanup errors during disposal.
+        }
+      }
+    }
+    this.latestRequestedEpisodeEpoch = -1;
+    this.cancelledEpisodeEpochs.clear();
+    this.preemptedEpisodeEpochs.clear();
+    this.episodeProgressSink = null;
     this.cooperativeCancellations.clear();
     this.pendingSweepCancellations.clear();
     this.preparedSweepRequests.clear();
@@ -584,6 +675,12 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
         return this.executeSweepCellFast(request, context);
       case 'sweepGridDispose':
         return this.disposeSweepGridFast(request, context);
+      case 'episodeSolve':
+        return this.solveEpisode(request, context);
+      case 'episodeCancel':
+        return this.cancelEpisode(request);
+      case 'episodeDecodeReplay':
+        return this.decodeReplayEpisode(request, context);
       default:
         throw new ProtocolException('E_BAD_MESSAGE',
           `${request.type} is handled by the Worker runtime, not the WASM adapter`);
@@ -628,10 +725,215 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       : validateSelfTestExpected(payload.expected);
     const expectedJson = expected ? JSON.stringify(expected) : null;
     const started = performance.now();
-    const raw = parseJson<SelfTestReport>(this.call(context.bindings, 'run_self_tests', false,
-      () => context.bindings.run_self_tests(context.handle, expectedJson)));
+    const rawJson = payload.config !== undefined && payload.config !== null
+      ? (() => {
+          const config = record(payload.config, 'selfTests.config');
+          return this.call(context.bindings, 'run_self_tests_for_config', false,
+            () => context.bindings.run_self_tests_for_config(JSON.stringify(config), expectedJson));
+        })()
+      : this.call(context.bindings, 'run_self_tests', false,
+          () => context.bindings.run_self_tests(context.handle, expectedJson));
+    const raw = parseJson<SelfTestReport>(rawJson);
     const durationMs = Math.max(0, performance.now() - started);
     return validateSelfTestReport({ ...raw, durationMs });
+  }
+
+  private solveEpisode(
+    request: WorkerRequest, context: AdapterContext,
+  ): Promise<EpisodeSolveComplete | EpisodeCancelAck> {
+    const solveReq = validateEpisodeSolveRequest(request.payload);
+    const requestId = requiredRequestId(request);
+    if (
+      solveReq.episodeEpoch < this.latestRequestedEpisodeEpoch
+      || this.cancelledEpisodeEpochs.delete(solveReq.episodeEpoch)
+    ) {
+      return Promise.resolve({ episodeEpoch: solveReq.episodeEpoch, cancelled: true });
+    }
+    if (solveReq.episodeEpoch > this.latestRequestedEpisodeEpoch) {
+      this.latestRequestedEpisodeEpoch = solveReq.episodeEpoch;
+    }
+    const isDynamic = hasActiveExcitation(solveReq.program) || Boolean(solveReq.input?.excitation);
+    const chunkSamples = solveReq.chunkSamples ?? 64;
+    const jobId = this.call(context.bindings, 'create_episode_job', false,
+      () => context.bindings.create_episode_job(JSON.stringify(solveReq)));
+    const active = {
+      episodeEpoch: solveReq.episodeEpoch,
+      jobId,
+      controller: new AbortController(),
+      consumed: false,
+    };
+    this.activeEpisode = active;
+    return this.performEpisodeSolve(requestId, solveReq, isDynamic, chunkSamples, context, active);
+  }
+
+  private async performEpisodeSolve(
+    requestId: string,
+    solveReq: EpisodeSolveRequest,
+    isDynamic: boolean,
+    chunkSamples: number,
+    context: AdapterContext,
+    active: { episodeEpoch: number; jobId: number; controller: AbortController; consumed: boolean },
+  ): Promise<EpisodeSolveComplete | EpisodeCancelAck> {
+    const started = performance.now();
+    let done = false;
+    let anyDiverged = false;
+    try {
+      while (!done) {
+        if (active.controller.signal.aborted) {
+          this.cancelActiveEpisodeJob(context.bindings, active);
+          return { episodeEpoch: solveReq.episodeEpoch, cancelled: true };
+        }
+        if (!isDynamic) {
+          const stepJson = this.call(context.bindings, 'step_episode_job', false,
+            () => context.bindings.step_episode_job(active.jobId, 1, null, null));
+          const step = parseJson<EpisodeStepJson>(stepJson);
+          if (step.diverged) anyDiverged = true;
+          done = step.done;
+        } else {
+          const sink = this.episodeProgressSink;
+          const framesOut = sink ? new Float64Array(chunkSamples * FRAME_PAIR_WORD_COUNT) : null;
+          const telemetryOut = sink ? new Float64Array(chunkSamples * TELEMETRY_SAMPLE_V6_WORD_COUNT) : null;
+          const stepJson = this.call(context.bindings, 'step_episode_job', false,
+            () => context.bindings.step_episode_job(active.jobId, chunkSamples, framesOut, telemetryOut));
+          const step = parseJson<EpisodeStepJson>(stepJson);
+          if (step.diverged) anyDiverged = true;
+          done = step.done;
+          if (sink && step.chunkSampleCount > 0 && framesOut && telemetryOut) {
+            const fullChunk = step.chunkSampleCount === chunkSamples;
+            const framesBuffer = fullChunk
+              ? framesOut.buffer
+              : framesOut.slice(0, step.chunkSampleCount * FRAME_PAIR_WORD_COUNT).buffer;
+            const telemetryBuffer = fullChunk
+              ? telemetryOut.buffer
+              : telemetryOut.slice(0, step.chunkSampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT).buffer;
+            sink(requestId, {
+              episodeEpoch: step.episodeEpoch,
+              trackIndex: step.trackIndex,
+              trackId: step.trackId,
+              startSampleIndex: step.startSampleIndex,
+              chunkSampleCount: step.chunkSampleCount,
+              solvedSampleCount: step.solvedSampleCount,
+              totalSampleCount: step.totalSampleCount,
+              progress: step.progress,
+              framesBuffer,
+              telemetryBuffer,
+            });
+          }
+          if (!done) {
+            await yieldToMessageLoop();
+          }
+        }
+      }
+
+      if (active.controller.signal.aborted) {
+        this.cancelActiveEpisodeJob(context.bindings, active);
+        return { episodeEpoch: solveReq.episodeEpoch, cancelled: true };
+      }
+
+      active.consumed = true;
+      const raw = this.call(context.bindings, 'finish_episode_job', false,
+        () => context.bindings.finish_episode_job(active.jobId));
+      const bundleBuffer = raw.slice().buffer;
+      return {
+        episodeEpoch: solveReq.episodeEpoch,
+        status: anyDiverged ? 'partial_diverged' : 'ready',
+        bundleBuffer,
+        solveDurationMs: Math.max(0, performance.now() - started),
+      };
+    } finally {
+      if (!active.consumed) {
+        this.cancelActiveEpisodeJob(context.bindings, active);
+      }
+      if (this.activeEpisode === active) {
+        this.activeEpisode = null;
+      }
+      this.preemptedEpisodeEpochs.delete(solveReq.episodeEpoch);
+    }
+  }
+
+  private cancelActiveEpisodeJob(
+    bindings: WasmBindings,
+    active: { jobId: number; consumed: boolean },
+  ): void {
+    if (active.consumed) return;
+    active.consumed = true;
+    try {
+      this.call(bindings, 'cancel_episode_job', false, () => bindings.cancel_episode_job(active.jobId));
+    } catch {
+      // Best-effort cleanup during cancellation/fault unwind.
+    }
+  }
+
+  private cancelEpisode(request: WorkerRequest): EpisodeCancelAck {
+    const cancelReq = validateEpisodeCancelRequest(request.payload);
+    if (this.activeEpisode && this.activeEpisode.episodeEpoch === cancelReq.episodeEpoch) {
+      this.activeEpisode.controller.abort();
+      this.cancelledEpisodeEpochs.delete(cancelReq.episodeEpoch);
+      return { episodeEpoch: cancelReq.episodeEpoch, cancelled: true };
+    }
+    const hadPending = this.cancelledEpisodeEpochs.delete(cancelReq.episodeEpoch)
+      || this.preemptedEpisodeEpochs.delete(cancelReq.episodeEpoch);
+    if (hadPending) {
+      return { episodeEpoch: cancelReq.episodeEpoch, cancelled: true };
+    }
+    if (cancelReq.episodeEpoch > this.latestRequestedEpisodeEpoch) {
+      this.rememberEpoch(this.cancelledEpisodeEpochs, cancelReq.episodeEpoch);
+    }
+    return { episodeEpoch: cancelReq.episodeEpoch, cancelled: false };
+  }
+
+  private async decodeReplayEpisode(
+    request: WorkerRequest, context: AdapterContext,
+  ): Promise<EpisodeSolveComplete> {
+    const payload = record(request.payload, 'episodeDecodeReplay');
+    const episodeEpoch = payload.episodeEpoch;
+    if (typeof episodeEpoch !== 'number' || !Number.isSafeInteger(episodeEpoch) || episodeEpoch < 0) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        'episodeDecodeReplay.episodeEpoch must be a safe non-negative integer',
+      );
+    }
+    const buffer = payload.data;
+    if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0
+        || ('detached' in buffer && Boolean((buffer as ArrayBuffer & { detached?: boolean }).detached))) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay data buffer is empty or detached');
+    }
+    const fileName = payload.fileName === undefined || payload.fileName === null
+      ? null
+      : (typeof payload.fileName === 'string'
+        ? payload.fileName
+        : (() => {
+            throw new ProtocolException('E_BAD_MESSAGE', 'episodeDecodeReplay.fileName must be a string or null');
+          })());
+    const started = performance.now();
+    const bytes = new Uint8Array(buffer);
+    const format = detectReplayContainerFormat(bytes);
+    if (format === 'unknown') {
+      throw new ProtocolException(
+        'E_REPLAY_INCOMPATIBLE',
+        'Unrecognized replay container magic (expected FS01RPL5 or RFC 1952 gzip)',
+      );
+    }
+    let rawBytes: Uint8Array;
+    if (format === 'raw') {
+      if (bytes.byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+        throw new ProtocolException(
+          'E_REPLAY_INCOMPATIBLE',
+          `Raw replay payload exceeds maximum limit of ${FS01_REPLAY_MAX_UNCOMPRESSED_BYTES} bytes`,
+        );
+      }
+      rawBytes = bytes;
+    } else {
+      rawBytes = await decodeReplayContainerBytes(buffer);
+    }
+    const fs02 = this.call(context.bindings, 'decode_replay_to_episode_bundle', false,
+      () => context.bindings.decode_replay_to_episode_bundle(rawBytes, episodeEpoch, fileName));
+    return {
+      episodeEpoch,
+      status: 'ready',
+      bundleBuffer: fs02.slice().buffer,
+      solveDurationMs: Math.max(0, performance.now() - started),
+    };
   }
 
   private input(request: WorkerRequest, context: AdapterContext): InputAck {
@@ -1345,6 +1647,19 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
 interface AdapterContext {
   bindings: WasmBindings;
   handle: number;
+}
+
+interface EpisodeStepJson {
+  episodeEpoch: number;
+  trackIndex: number;
+  trackId: string;
+  startSampleIndex: number;
+  chunkSampleCount: number;
+  solvedSampleCount: number;
+  totalSampleCount: number;
+  progress: number;
+  done: boolean;
+  diverged: boolean;
 }
 
 function sweepRequestCacheKey(request: SweepRequestV1): string {

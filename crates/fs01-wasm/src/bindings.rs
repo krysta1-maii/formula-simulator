@@ -445,6 +445,87 @@ pub fn wasm_run_preset_comparison(request_json: &str) -> Result<Vec<u8>, JsValue
     registry::run_preset_comparison(request_json).map_err(error_value)
 }
 
+#[wasm_bindgen(js_name = create_episode_job)]
+pub fn wasm_create_episode_job(request_json: &str) -> Result<u32, JsValue> {
+    u32_js(crate::episode::create_episode_job(request_json))
+}
+
+#[wasm_bindgen(js_name = step_episode_job)]
+pub fn wasm_step_episode_job(
+    job_id: u32,
+    chunk_samples: u32,
+    out_frames: Option<Float64Array>,
+    out_telemetry: Option<Float64Array>,
+) -> Result<String, JsValue> {
+    let frame_stride = crate::frame::FRAME_PAIR_SCALAR_COUNT;
+    let tel_stride = crate::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT;
+    let frames_cap = out_frames
+        .as_ref()
+        .map_or(usize::MAX, |a| (a.length() as usize) / frame_stride);
+    let tel_cap = out_telemetry
+        .as_ref()
+        .map_or(usize::MAX, |a| (a.length() as usize) / tel_stride);
+    if out_frames.is_some() && frames_cap == 0 && chunk_samples > 0 {
+        return Err(invalid_frame(
+            "step_episode_job out_frames must hold at least 174 f64 slots",
+        ));
+    }
+    if out_telemetry.is_some() && tel_cap == 0 && chunk_samples > 0 {
+        return Err(invalid_frame(
+            "step_episode_job out_telemetry must hold at least 84 f64 slots",
+        ));
+    }
+    let effective = (chunk_samples as usize).min(frames_cap).min(tel_cap);
+    str_js(crate::episode::step_episode_job_with(
+        job_id,
+        effective,
+        |frames, telemetry| {
+            if let Some(dst) = out_frames.as_ref() {
+                if !frames.is_empty() {
+                    copy_f64_to_js(dst, frames);
+                }
+            }
+            if let Some(dst) = out_telemetry.as_ref() {
+                if !telemetry.is_empty() {
+                    copy_f64_to_js(dst, telemetry);
+                }
+            }
+        },
+    ))
+}
+
+#[wasm_bindgen(js_name = finish_episode_job)]
+pub fn wasm_finish_episode_job(job_id: u32) -> Result<Vec<u8>, JsValue> {
+    crate::episode::finish_episode_job(job_id).map_err(error_value)
+}
+
+#[wasm_bindgen(js_name = cancel_episode_job)]
+pub fn wasm_cancel_episode_job(job_id: u32) -> bool {
+    crate::episode::cancel_episode_job(job_id)
+}
+
+#[wasm_bindgen(js_name = decode_replay_to_episode_bundle)]
+pub fn wasm_decode_replay_to_episode_bundle(
+    bytes: &[u8],
+    episode_epoch: f64,
+    file_name: Option<String>,
+) -> Result<Vec<u8>, JsValue> {
+    let epoch = crate::instance::checked_seed(episode_epoch).map_err(error_value)?;
+    crate::episode::decode_replay_to_episode_bundle(bytes, epoch, file_name.as_deref())
+        .map_err(error_value)
+}
+
+#[wasm_bindgen(js_name = run_self_tests_for_config)]
+pub fn wasm_run_self_tests_for_config(
+    config_json: &str,
+    expected_json: Option<String>,
+) -> Result<String, JsValue> {
+    str_js(crate::episode::run_self_tests_for_config(
+        config_json,
+        expected_json.as_deref(),
+    ))
+}
+
 #[wasm_bindgen(js_name = cancel)]
 pub fn wasm_cancel(run_id: &str) -> Result<bool, JsValue> {
     crate::sweep::cancel(run_id).map_err(error_value)

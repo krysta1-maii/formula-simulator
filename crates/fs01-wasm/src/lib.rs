@@ -7,6 +7,7 @@
 //! trim, and explicit snapshot/sweep boundaries; it is never used per frame.
 
 mod bindings;
+mod episode;
 mod frame;
 mod instance;
 mod registry;
@@ -15,10 +16,15 @@ mod snapshot;
 mod sweep;
 mod telemetry;
 
+pub use episode::{
+    cancel_episode_job, create_episode_job, decode_replay_to_episode_bundle, finish_episode_job,
+    run_self_tests_for_config, step_episode_job_into, step_episode_job_with,
+};
+
 pub use frame::{
-    write_frame, write_frame_into, FrameExtensionBuffer, FramePair, FrameTransportBuffer,
-    CORE_FRAME_BYTES, CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_BYTES, EXTENSION_FRAME_SCALAR_COUNT,
-    FRAME_PAIR_BYTES,
+    write_frame, write_frame_into, write_frame_pair_words_into, FrameExtensionBuffer, FramePair,
+    FrameTransportBuffer, CORE_FRAME_BYTES, CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_BYTES,
+    EXTENSION_FRAME_SCALAR_COUNT, FRAME_PAIR_BYTES, FRAME_PAIR_SCALAR_COUNT,
 };
 pub use instance::{ApiError, ApiResult};
 pub use registry::{

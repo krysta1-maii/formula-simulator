@@ -160,6 +160,32 @@ const cmpBytes = wasm.run_preset_comparison(JSON.stringify({
 assert(cmpBytes.length > 32 && Buffer.from(cmpBytes.slice(0, 4)).toString('ascii') === 'FS01', 'run_preset_comparison binary magic');
 const cmpView = new DataView(cmpBytes.buffer, cmpBytes.byteOffset, 32);
 assert(cmpView.getUint32(8, true) === 2 && cmpView.getUint32(12, true) === 84, 'run_preset_comparison 2 presets x 84 stride');
+// v0.10.0 M1 episode chunked job + replay->FS02 + lock-free self-tests smoke checks
+const trimJobId = wasm.create_episode_job(JSON.stringify({
+  episodeEpoch: 1,
+  tracks: [{ id: 'base', label: 'Base', spec: {}, setup: {} }],
+  condition: { venue: 'provingGround', regime: 'cruise', speedKph: 160, speedHold: true },
+  program: null,
+  stepHz: 500,
+  seed: 0,
+}));
+const trimStep = JSON.parse(wasm.step_episode_job(trimJobId, 1, null, null));
+assert(trimStep.done === true && trimStep.solvedSampleCount === 1 && trimStep.progress === 1, 'steady trim episode step');
+const trimFs02 = wasm.finish_episode_job(trimJobId);
+assert(Buffer.from(trimFs02.slice(0, 4)).toString('ascii') === 'FS02', 'steady trim FS02 magic');
+const cancelJobId = wasm.create_episode_job(JSON.stringify({
+  episodeEpoch: 2,
+  tracks: [{ id: 'base', label: 'Base', spec: {}, setup: {} }],
+  condition: { venue: 'rig', regime: 'static' },
+  program: null,
+  stepHz: 500,
+  seed: 0,
+}));
+assert(wasm.cancel_episode_job(cancelJobId) === true && wasm.cancel_episode_job(cancelJobId) === false, 'cancel episode job');
+const replayFs02 = wasm.decode_replay_to_episode_bundle(replayBytes, 7, 'smoke.fs01replay');
+assert(Buffer.from(replayFs02.slice(0, 4)).toString('ascii') === 'FS02', 'decode_replay_to_episode_bundle FS02 magic');
+const lockFreeSelfTests = JSON.parse(wasm.run_self_tests_for_config(JSON.stringify({ spec: { wheelbase: 3.5 }, setup: {} }), null));
+assert(lockFreeSelfTests.total === 30 && lockFreeSelfTests.passed === 30 && lockFreeSelfTests.allPass === true, 'lock-free self tests');
 assert(JSON.parse(wasm.close_replay(handle, 'node-file-replay')).bitwiseIdentical === true, 'close FS01RPL5 isolation');
 // Decoupled sweepApply after stepping live sim
 assert(wasm.step(handle, 5) === 5, 'advance live after sweep');

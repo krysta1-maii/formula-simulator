@@ -1,3 +1,4 @@
+pub mod episode_host;
 pub mod error;
 pub mod file_io;
 pub mod preset_compare_host;
@@ -197,6 +198,7 @@ pub fn run_with_start_time(started_at: Instant) {
             sweep_host::fs01_sweep_release,
             sweep_host::fs01_sweep_export_parquet,
             preset_compare_host::fs01_run_preset_comparison,
+            episode_host::fs01_solve_episode_bundle,
             file_io::fs01_open_replay_file,
             file_io::fs01_open_setup_json,
             file_io::fs01_save_binary_file,

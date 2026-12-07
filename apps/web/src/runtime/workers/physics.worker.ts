@@ -45,7 +45,7 @@ function ensureLiveTimer(): void {
       }
       return;
     }
-    if (!runtime.isReady) return;
+    if (!runtime.isReady || adapter.isEpisodeSolving()) return;
     try {
       if (adapter.advance(frameDtSeconds) > 0) {
         runtime.publishLatest();

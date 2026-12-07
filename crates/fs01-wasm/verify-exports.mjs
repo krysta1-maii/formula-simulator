@@ -17,7 +17,10 @@ const required = [
   'run_sweep_cell_standalone', 'sweep_template_detached', 'run_sweep_cell_detached',
   'register_sweep_result', 'prepare_sweep_cell', 'prepare_sweep_cell_detached',
   'prepare_sweep_grid_detached', 'run_sweep_cell_into', 'dispose_sweep_grid',
-  'run_preset_comparison', 'cancel', 'dispose',
+  'run_preset_comparison',
+  'create_episode_job', 'step_episode_job', 'finish_episode_job', 'cancel_episode_job',
+  'decode_replay_to_episode_bundle', 'run_self_tests_for_config',
+  'cancel', 'dispose',
 ];
 const names = [...present];
 const matches = (name) => present.has(name)

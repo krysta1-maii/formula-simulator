@@ -10,7 +10,9 @@ pub mod config;
 pub mod curve;
 pub mod driveline;
 pub mod dynamics;
+pub mod episode;
 pub mod excitation;
+pub mod frame_pack;
 #[cfg(feature = "wire")]
 pub mod json_lite;
 pub mod premapper;

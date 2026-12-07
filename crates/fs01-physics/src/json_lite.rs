@@ -651,6 +651,12 @@ impl JsonWriter {
         self.buf.extend_from_slice(b"null");
     }
 
+    /// Appends an already serialized JSON value fragment verbatim.
+    pub fn raw_json(&mut self, raw: &str) {
+        self.comma_if_needed();
+        self.buf.extend_from_slice(raw.as_bytes());
+    }
+
     pub fn bool(&mut self, v: bool) {
         self.comma_if_needed();
         self.buf
