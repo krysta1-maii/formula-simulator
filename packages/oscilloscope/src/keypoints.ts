@@ -331,11 +331,17 @@ export function detectKeypointsAndBands(
   const plotRect = options.viewport?.plotRect ?? DEFAULT_PLOT_RECT;
   const defaultMinT = aligned ? series.alignedFirstTime : 0;
   const defaultSpan = Math.max(0.5, series.durationSec);
-  const viewStartSec = options.viewport?.viewStartSec ?? defaultMinT;
-  const viewWindowSec = Math.max(1e-6, options.viewport?.viewWindowSec ?? defaultSpan);
+  const rawViewStart = options.viewport?.viewStartSec;
+  const rawViewWin = options.viewport?.viewWindowSec;
+  const viewStartSec = rawViewStart !== undefined && Number.isFinite(rawViewStart) ? rawViewStart : defaultMinT;
+  const viewWindowSec = rawViewWin !== undefined && Number.isFinite(rawViewWin) && rawViewWin > 1e-6
+    ? rawViewWin
+    : defaultSpan;
   const viewEndSec = viewStartSec + viewWindowSec;
-  const yMin = options.viewport?.yMin ?? 0;
-  const yMax = options.viewport?.yMax ?? 100;
+  const rawYMin = options.viewport?.yMin;
+  const rawYMax = options.viewport?.yMax;
+  const yMin = rawYMin !== undefined && Number.isFinite(rawYMin) ? rawYMin : 0;
+  const yMax = rawYMax !== undefined && Number.isFinite(rawYMax) && rawYMax > yMin ? rawYMax : yMin + 100;
 
   const n = series.count;
   const storage = series.words;
@@ -789,4 +795,89 @@ export function detectKeypointsAndBands(
     departureDetected: firstDepartureKind !== 'none',
     primaryDepartureKind: firstDepartureKind,
   };
+}
+
+export interface NormalizeKeypointAnchorOptions {
+  readonly viewport?: KeypointAnnotationOptions['viewport'];
+  readonly aligned?: boolean;
+  /** When `true`, returns `null` if `anchor.sampleIndex` falls outside `[0, series.count - 1]` instead of clamping. */
+  readonly dropOutOfBounds?: boolean;
+}
+
+/**
+ * Defensively normalizes a (possibly stale) `KeypointAnchor` against `series`
+ * after a duration change (`T_new < T_old` or truncation), clamping `sampleIndex`
+ * into `[0, series.count - 1]`, recomputing finite timestamps and screen coordinates,
+ * or returning `null` if `series` is empty (or out-of-bounds when `dropOutOfBounds` is true).
+ */
+export function normalizeKeypointAnchor(
+  anchor: KeypointAnchor,
+  series: OscilloscopeSeries | null,
+  options: NormalizeKeypointAnchorOptions = {},
+): KeypointAnchor | null {
+  if (!series || series.count === 0) return null;
+  const rawIdx = anchor.sampleIndex;
+  if (
+    options.dropOutOfBounds
+    && (!Number.isFinite(rawIdx) || rawIdx < 0 || Math.round(rawIdx) >= series.count)
+  ) {
+    return null;
+  }
+  const safeIndex = Number.isFinite(rawIdx)
+    ? clamp(Math.round(rawIdx), 0, series.count - 1)
+    : 0;
+  const aligned = options.aligned ?? options.viewport?.alignToExcitationTrigger ?? false;
+  const timeSec = getSeriesTime(series, safeIndex, aligned);
+  const simTimeSec = series.getTimeAt(safeIndex);
+
+  const plotRect = options.viewport?.plotRect ?? DEFAULT_PLOT_RECT;
+  const defaultMinT = aligned ? series.alignedFirstTime : 0;
+  const defaultSpan = Math.max(0.5, series.durationSec);
+  const rawStart = options.viewport?.viewStartSec;
+  const rawWin = options.viewport?.viewWindowSec;
+  const viewStartSec = rawStart !== undefined && Number.isFinite(rawStart) ? rawStart : defaultMinT;
+  const viewWindowSec = rawWin !== undefined && Number.isFinite(rawWin) && rawWin > 1e-6
+    ? rawWin
+    : defaultSpan;
+
+  const normX = clamp(timeToNormX(timeSec, viewStartSec, viewWindowSec), 0, 1);
+  const normY = Number.isFinite(anchor.normY) ? clamp(anchor.normY, 0, 1) : 0.5;
+  const screenX = plotRect.x + normX * plotRect.width;
+  const screenY = plotRect.y + (1 - normY) * plotRect.height;
+  const calloutX = clamp(screenX, plotRect.x + 8, plotRect.x + plotRect.width - 8);
+  const calloutRow = Number.isFinite(anchor.calloutRow) ? Math.max(0, Math.trunc(anchor.calloutRow)) : 0;
+  const calloutY = plotRect.y + 8 + (calloutRow % 2) * 18;
+
+  return {
+    ...anchor,
+    sampleIndex: safeIndex,
+    timeSec: Number.isFinite(timeSec) ? timeSec : 0,
+    simTimeSec: Number.isFinite(simTimeSec) ? simTimeSec : 0,
+    value: Number.isFinite(anchor.value) ? anchor.value : 0,
+    normX,
+    normY,
+    screenX,
+    screenY,
+    calloutX,
+    calloutY,
+    calloutRow,
+  };
+}
+
+/**
+ * Defensively normalizes an array of keypoint anchors against `series`, clamping
+ * (or optionally dropping) any stale out-of-bounds indices with zero `NaN`s.
+ */
+export function clampKeypointAnchors(
+  anchors: readonly KeypointAnchor[],
+  series: OscilloscopeSeries | null,
+  options: NormalizeKeypointAnchorOptions = {},
+): KeypointAnchor[] {
+  if (!series || series.count === 0 || anchors.length === 0) return [];
+  const out: KeypointAnchor[] = [];
+  for (const anchor of anchors) {
+    const normalized = normalizeKeypointAnchor(anchor, series, options);
+    if (normalized) out.push(normalized);
+  }
+  return out;
 }

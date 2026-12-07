@@ -209,6 +209,19 @@ export interface DeltaTraceResult {
   readonly rms: number;
 }
 
+export interface FlatWordsSeriesOptions {
+  /** Word stride per sample (defaults to `84`, or auto-detected if matching `72`). */
+  readonly stride?: TelemetrySampleStride;
+  /** Expected total sample count during progressive solve (`>= sampleCount`). */
+  readonly totalSampleCount?: number;
+  /** Sampling rate in Hz for O(1) uniform timestamp lookup & progressive duration (default `100`). */
+  readonly sampleHz?: number;
+  /** Explicit expected total episode duration in seconds (optional). */
+  readonly totalDurationS?: number | null;
+  /** Explicit active excitation window duration in seconds (optional metadata). */
+  readonly activeDurationS?: number | null;
+}
+
 const DEFAULT_DASHED_STYLE: DashedStyleConfig = Object.freeze({
   alpha: 0.48,
   widthPx: 1.25,
@@ -780,14 +793,52 @@ function resolveIncomingStride(
   return currentStride;
 }
 
+function resolveFlatStride(
+  words: Float64Array,
+  solvedSampleCount: number,
+  totalSampleCount: number,
+  explicitStride?: TelemetrySampleStride,
+): TelemetrySampleStride {
+  if (explicitStride === OSCILLOSCOPE_SAMPLE_V5_STRIDE || explicitStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+    return explicitStride;
+  }
+  if (solvedSampleCount > 0) {
+    if (words.length === solvedSampleCount * OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+      return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+    }
+    if (words.length === solvedSampleCount * OSCILLOSCOPE_SAMPLE_V5_STRIDE) {
+      return OSCILLOSCOPE_SAMPLE_V5_STRIDE;
+    }
+  }
+  if (totalSampleCount > 0) {
+    if (words.length === totalSampleCount * OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+      return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+    }
+    if (words.length === totalSampleCount * OSCILLOSCOPE_SAMPLE_V5_STRIDE) {
+      return OSCILLOSCOPE_SAMPLE_V5_STRIDE;
+    }
+  }
+  if (
+    words.length > 0
+    && words.length % OSCILLOSCOPE_SAMPLE_V5_STRIDE === 0
+    && words.length % OSCILLOSCOPE_SAMPLE_V6_STRIDE !== 0
+  ) {
+    return OSCILLOSCOPE_SAMPLE_V5_STRIDE;
+  }
+  return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+}
+
 /**
- * Fixed-capacity preallocated 100 Hz oscilloscope ring buffer storing packed
- * 72-f64 (v5 legacy) or 84-f64 (v6 v0.9.0) telemetry records (`6,000` samples =
- * `60.0 s` at `100 Hz`).
- * Zero heap allocations on fast-path `appendBatch`, `getFieldAt`, and binary search.
+ * Fixed-capacity preallocated 100 Hz oscilloscope ring buffer OR zero-copy flat
+ * `EpisodeBundle` random-access series storing packed 72-f64 (v5 legacy) or
+ * 84-f64 (v6 / v0.10.0) telemetry records (`6,000+` samples at `100 Hz`).
+ * Zero heap allocations on fast-path `fromFlatWords`, `appendBatch`, `getFieldAt`,
+ * and `O(1)` uniform-grid timestamp lookup.
  */
 export class OscilloscopeSeries {
-  readonly capacity: number;
+  private static _pendingFlatBacking: Float64Array | null = null;
+
+  private _capacity: number;
   private _sampleStride: TelemetrySampleStride;
   private storage: Float64Array;
   private _head = 0;
@@ -797,6 +848,11 @@ export class OscilloscopeSeries {
   private _totalAppended = 0;
   private _droppedCount = 0;
   private _hasV6Tail = false;
+  private _isFlatBacked = false;
+  private _totalSampleCount = 0;
+  private _sampleHz = 100;
+  private _explicitTotalDurationS: number | null = null;
+  private _activeDurationS: number | null = null;
 
   // Cached excitation trigger anchor (invalidated on _version change)
   private _excitationCacheVersion = -1;
@@ -814,10 +870,105 @@ export class OscilloscopeSeries {
     if (sampleStride !== OSCILLOSCOPE_SAMPLE_V5_STRIDE && sampleStride !== OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
       throw new RangeError(`Invalid oscilloscope sample stride: ${sampleStride}`);
     }
-    this.capacity = capacity;
+    this._capacity = capacity;
     this._sampleStride = sampleStride;
     this._hasV6Tail = false;
-    this.storage = new Float64Array(capacity * sampleStride);
+    if (OscilloscopeSeries._pendingFlatBacking !== null) {
+      this.storage = OscilloscopeSeries._pendingFlatBacking;
+      this._isFlatBacked = true;
+    } else {
+      this.storage = new Float64Array(capacity * sampleStride);
+      this._isFlatBacked = false;
+    }
+  }
+
+  /**
+   * Zero-copy factory wrapping a flat packed `Float64Array` (typically `84-f64`
+   * per sample from `EpisodeTrackDataV1.telemetryF64` or a streaming chunk buffer)
+   * without reallocating or copying sample data. Supports `sampleCount === 0`
+   * (initial streaming), `sampleCount === 1` (steady trim), and full dynamic
+   * trajectories up to `6,001+` samples.
+   */
+  static fromFlatWords(
+    words: Float64Array,
+    sampleCount: number,
+    options: FlatWordsSeriesOptions = {},
+  ): OscilloscopeSeries {
+    const rawSolved = Number.isFinite(sampleCount) ? Math.max(0, Math.trunc(sampleCount)) : 0;
+    const rawTotal = options.totalSampleCount !== undefined && Number.isFinite(options.totalSampleCount)
+      ? Math.max(rawSolved, Math.trunc(options.totalSampleCount))
+      : rawSolved;
+    const stride = resolveFlatStride(words, rawSolved, rawTotal, options.stride);
+    const maxWordsSamples = Math.floor(words.length / stride);
+    const clampedSolved = Math.min(rawSolved, maxWordsSamples);
+    const resolvedTotal = Math.max(clampedSolved, rawTotal);
+    const cap = Math.max(1, maxWordsSamples, resolvedTotal);
+    const sampleHz = options.sampleHz !== undefined && Number.isFinite(options.sampleHz) && options.sampleHz > 0
+      ? options.sampleHz
+      : 100;
+
+    OscilloscopeSeries._pendingFlatBacking = words;
+    let series: OscilloscopeSeries;
+    try {
+      series = new OscilloscopeSeries(cap, stride);
+    } finally {
+      OscilloscopeSeries._pendingFlatBacking = null;
+    }
+    series._isFlatBacked = true;
+    series._head = 0;
+    series._count = clampedSolved;
+    series._totalSampleCount = resolvedTotal;
+    series._sampleHz = sampleHz;
+    series._explicitTotalDurationS = options.totalDurationS !== undefined
+      && options.totalDurationS !== null
+      && Number.isFinite(options.totalDurationS)
+      && options.totalDurationS >= 0
+      ? options.totalDurationS
+      : null;
+    series._activeDurationS = options.activeDurationS !== undefined
+      && options.activeDurationS !== null
+      && Number.isFinite(options.activeDurationS)
+      && options.activeDurationS >= 0
+      ? options.activeDurationS
+      : null;
+    series._totalAppended = clampedSolved;
+    series._droppedCount = 0;
+    series._hasV6Tail = stride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && clampedSolved > 0;
+    series._epochGeneration = 1;
+    series._version = 1;
+    return series;
+  }
+
+  get capacity(): number {
+    return this._capacity;
+  }
+
+  get isFlatBacked(): boolean {
+    return this._isFlatBacked;
+  }
+
+  /** Number of currently solved/readable samples (alias of `count`). */
+  get solvedSampleCount(): number {
+    return this._count;
+  }
+
+  /** Expected total sample count (`> count` while progressive chunk solving is in flight). */
+  get totalSampleCount(): number {
+    return this._isFlatBacked ? Math.max(this._count, this._totalSampleCount) : this._count;
+  }
+
+  /** True while progressive episode chunks are still arriving (`totalSampleCount > solvedSampleCount`). */
+  get isProgressive(): boolean {
+    return this._isFlatBacked && this._totalSampleCount > this._count;
+  }
+
+  get sampleHz(): number {
+    return this._sampleHz;
+  }
+
+  /** Optional active excitation window duration in seconds, if attached. */
+  get activeDurationSec(): number | null {
+    return this._activeDurationS;
   }
 
   get sampleStride(): TelemetrySampleStride {
@@ -877,7 +1028,25 @@ export class OscilloscopeSeries {
   get durationSec(): number {
     if (this._count <= 1) return 0;
     const span = this.lastTime - this.firstTime;
-    return Number.isFinite(span) && span > 0 ? span : (this._count - 1) * OSCILLOSCOPE_SAMPLE_DT;
+    return Number.isFinite(span) && span > 0 ? span : (this._count - 1) / this._sampleHz;
+  }
+
+  /**
+   * Expected total episode duration in seconds, accounting for progressive
+   * unsolved tail (`totalSampleCount > solvedSampleCount`) when flat-backed.
+   */
+  get expectedDurationSec(): number {
+    const solvedDur = this.durationSec;
+    if (!this._isFlatBacked) return solvedDur;
+    let planned = solvedDur;
+    if (this._totalSampleCount > 1) {
+      const byCount = (this._totalSampleCount - 1) / this._sampleHz;
+      if (byCount > planned) planned = byCount;
+    }
+    if (this._explicitTotalDurationS !== null && this._explicitTotalDurationS > planned) {
+      planned = this._explicitTotalDurationS;
+    }
+    return planned;
   }
 
   private ensureExcitationCache(): void {
@@ -941,11 +1110,130 @@ export class OscilloscopeSeries {
   clear(): void {
     this._head = 0;
     this._count = 0;
+    this._totalSampleCount = 0;
     this._totalAppended = 0;
     this._droppedCount = 0;
     this._hasV6Tail = false;
+    this._explicitTotalDurationS = null;
+    this._activeDurationS = null;
     this._epochGeneration += 1;
     this._version += 1;
+  }
+
+  /**
+   * Advances or adjusts the readable solved sample count on a flat-backed series
+   * in-place without reallocating the backing buffer. Growing `solvedSampleCount`
+   * preserves `epochGeneration` so `WaveformRenderer` uploads only newly solved
+   * samples incrementally via `gl.bufferSubData`.
+   */
+  setSolvedSampleCount(solvedSampleCount: number, totalSampleCount?: number): number {
+    const rawSolved = Number.isFinite(solvedSampleCount) ? Math.max(0, Math.trunc(solvedSampleCount)) : 0;
+    const maxWordsSamples = Math.floor(this.storage.length / this._sampleStride);
+    const clampedSolved = Math.min(rawSolved, maxWordsSamples);
+    const prevCount = this._count;
+    const prevTotal = this._totalSampleCount;
+
+    if (totalSampleCount !== undefined && Number.isFinite(totalSampleCount)) {
+      this._totalSampleCount = Math.max(clampedSolved, Math.max(0, Math.trunc(totalSampleCount)));
+    } else {
+      this._totalSampleCount = Math.max(this._totalSampleCount, clampedSolved);
+    }
+    if (this._isFlatBacked) {
+      this._capacity = Math.max(1, maxWordsSamples, this._totalSampleCount);
+    }
+    this._count = clampedSolved;
+    this._hasV6Tail = this._sampleStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && clampedSolved > 0;
+
+    if (clampedSolved > prevCount) {
+      this._totalAppended += clampedSolved - prevCount;
+      this._version += 1;
+    } else if (clampedSolved < prevCount) {
+      this._totalAppended = clampedSolved;
+      this._epochGeneration += 1;
+      this._version += 1;
+    } else if (this._totalSampleCount !== prevTotal) {
+      this._version += 1;
+    }
+    return this._count;
+  }
+
+  /**
+   * Updates or replaces the zero-copy flat backing `Float64Array` along with
+   * progressive `solvedSampleCount` / `totalSampleCount` without reallocating
+   * the `OscilloscopeSeries` instance.
+   */
+  updateFlatWords(
+    words: Float64Array,
+    solvedSampleCount: number,
+    totalSampleCount?: number,
+    options?: Omit<FlatWordsSeriesOptions, 'totalSampleCount'>,
+  ): number {
+    const rawSolved = Number.isFinite(solvedSampleCount) ? Math.max(0, Math.trunc(solvedSampleCount)) : 0;
+    const rawTotal = totalSampleCount !== undefined && Number.isFinite(totalSampleCount)
+      ? Math.max(rawSolved, Math.trunc(totalSampleCount))
+      : rawSolved;
+    const stride = resolveFlatStride(words, rawSolved, rawTotal, options?.stride ?? this._sampleStride);
+    const maxWordsSamples = Math.floor(words.length / stride);
+    const clampedSolved = Math.min(rawSolved, maxWordsSamples);
+    const resolvedTotal = Math.max(clampedSolved, rawTotal);
+
+    const sameBuffer = this._isFlatBacked && words === this.storage && stride === this._sampleStride;
+    const prevCount = this._count;
+    const prevTotal = this._totalSampleCount;
+
+    this.storage = words;
+    this._sampleStride = stride;
+    this._isFlatBacked = true;
+    this._head = 0;
+    this._droppedCount = 0;
+    this._capacity = Math.max(1, maxWordsSamples, resolvedTotal);
+    this._count = clampedSolved;
+    this._totalSampleCount = resolvedTotal;
+    if (options?.sampleHz !== undefined && Number.isFinite(options.sampleHz) && options.sampleHz > 0) {
+      this._sampleHz = options.sampleHz;
+    }
+    if (options?.totalDurationS !== undefined) {
+      this._explicitTotalDurationS = options.totalDurationS !== null
+        && Number.isFinite(options.totalDurationS)
+        && options.totalDurationS >= 0
+        ? options.totalDurationS
+        : null;
+    }
+    if (options?.activeDurationS !== undefined) {
+      this._activeDurationS = options.activeDurationS !== null
+        && Number.isFinite(options.activeDurationS)
+        && options.activeDurationS >= 0
+        ? options.activeDurationS
+        : null;
+    }
+    this._hasV6Tail = stride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && clampedSolved > 0;
+
+    if (sameBuffer && clampedSolved >= prevCount) {
+      if (clampedSolved > prevCount) {
+        this._totalAppended += clampedSolved - prevCount;
+        this._version += 1;
+      } else if (resolvedTotal !== prevTotal) {
+        this._version += 1;
+      }
+    } else {
+      this._totalAppended = clampedSolved;
+      this._epochGeneration += 1;
+      this._version += 1;
+    }
+    return this._count;
+  }
+
+  private detachFlatBackingForMutation(): void {
+    if (!this._isFlatBacked) return;
+    const stride = this._sampleStride;
+    const owned = new Float64Array(this._capacity * stride);
+    if (this._count > 0) {
+      const copyWords = Math.min(this._count * stride, this.storage.length);
+      owned.set(this.storage.subarray(0, copyWords), 0);
+    }
+    this.storage = owned;
+    this._isFlatBacked = false;
+    this._head = 0;
   }
 
   /**
@@ -959,6 +1247,9 @@ export class OscilloscopeSeries {
     reset = false,
     inputStride?: TelemetrySampleStride,
   ): number {
+    if (this._isFlatBacked) {
+      this.detachFlatBackingForMutation();
+    }
     const incomingStride = resolveIncomingStride(words, sampleCount, this._sampleStride, inputStride);
     const maxSamplesInWords = Math.floor(words.length / incomingStride);
     const incoming = sampleCount === undefined
@@ -1056,6 +1347,7 @@ export class OscilloscopeSeries {
     }
 
     this._count += copySamples;
+    this._totalSampleCount = this._count;
     this._totalAppended += incoming;
     this._version += 1;
     return incoming;
@@ -1090,6 +1382,10 @@ export class OscilloscopeSeries {
     }
     snap._head = 0;
     snap._count = this._count;
+    snap._totalSampleCount = this._count;
+    snap._sampleHz = this._sampleHz;
+    snap._explicitTotalDurationS = this._explicitTotalDurationS;
+    snap._activeDurationS = this._activeDurationS;
     snap._totalAppended = this._count;
     snap._droppedCount = 0;
     snap._epochGeneration = 1;
@@ -1119,12 +1415,13 @@ export class OscilloscopeSeries {
   }
 
   getSlotForIndex(index: number): number {
+    if (this._isFlatBacked) return index;
     const slot = this._head + index;
-    return slot >= this.capacity ? slot - this.capacity : slot;
+    return slot >= this._capacity ? slot - this._capacity : slot;
   }
 
   getWordOffsetForIndex(index: number): number {
-    return this.getSlotForIndex(index) * this._sampleStride;
+    return (this._isFlatBacked ? index : this.getSlotForIndex(index)) * this._sampleStride;
   }
 
   getFieldAt(index: number, wordOffset: number): number {
@@ -1137,14 +1434,14 @@ export class OscilloscopeSeries {
   getTimeAt(index: number): number {
     if (index < 0 || index >= this._count) return Number.NaN;
     const t = this.storage[this.getWordOffsetForIndex(index) + O.t]!;
-    return Number.isFinite(t) ? t : index * OSCILLOSCOPE_SAMPLE_DT;
+    return Number.isFinite(t) ? t : index / this._sampleHz;
   }
 
   getRelativeTimeAt(index: number): number {
     if (index < 0 || index >= this._count) return Number.NaN;
     const t = this.getTimeAt(index);
     const dt = t - this.firstTime;
-    return Number.isFinite(dt) && dt >= 0 ? dt : index * OSCILLOSCOPE_SAMPLE_DT;
+    return Number.isFinite(dt) && dt >= 0 ? dt : index / this._sampleHz;
   }
 
   /** Returns timestamp relative to excitation trigger `t = 0` (falls back to `tRel` if no trigger). */
@@ -1153,7 +1450,7 @@ export class OscilloscopeSeries {
     const t = this.getTimeAt(index);
     const origin = this.getExcitationStartTime();
     const dt = t - origin;
-    return Number.isFinite(dt) ? dt : (index - this.getExcitationStartIndex()) * OSCILLOSCOPE_SAMPLE_DT;
+    return Number.isFinite(dt) ? dt : (index - this.getExcitationStartIndex()) / this._sampleHz;
   }
 
   getFlagsAt(index: number): number {
@@ -1277,13 +1574,40 @@ export class OscilloscopeSeries {
   }
 
   /**
-   * Binary search for the nearest sample index by timestamp `t`.
+   * Zero-allocation `O(1)` (uniform flat grid) / `O(log N)` (irregular grid) lookup
+   * reading the nearest sample at `tSec` into `out`. Returns the resolved sample index
+   * or `-1` if the series is empty or `tSec` is `NaN`.
+   */
+  readSampleAtTime(
+    tSec: number,
+    out: TelemetrySampleView,
+    options?: { relative?: boolean; aligned?: boolean },
+  ): number {
+    const idx = this.findNearestIndexByTime(tSec, options);
+    if (idx < 0) return -1;
+    return this.readSampleAt(idx, out) ? idx : -1;
+  }
+
+  /** Returns the nearest sample view at `tSec` (`null` if empty or `tSec` is `NaN`). */
+  getSampleAtTime(
+    tSec: number,
+    options?: { relative?: boolean; aligned?: boolean },
+  ): TelemetrySampleView | null {
+    const idx = this.findNearestIndexByTime(tSec, options);
+    return idx >= 0 ? this.getSampleAt(idx) : null;
+  }
+
+  /**
+   * Finds the nearest sample index by timestamp `t`.
+   * Uses `O(1)` direct uniform-grid indexing with exact bracketing verification on
+   * flat-backed `EpisodeBundle` series, falling back seamlessly to `O(log N)` binary
+   * search on irregular timestamps.
    * Pass `{ relative: true }` to search in relative time `tRel = t - firstTime`,
    * or `{ aligned: true }` to search in excitation-aligned time `t - excitationStartTime`.
    */
   findNearestIndexByTime(t: number, options?: { relative?: boolean; aligned?: boolean }): number {
     const n = this._count;
-    if (n === 0) return -1;
+    if (n === 0 || Number.isNaN(t)) return -1;
     if (n === 1) return 0;
 
     const target = options?.aligned
@@ -1295,6 +1619,26 @@ export class OscilloscopeSeries {
     if (target <= tFirst) return 0;
     const tLast = this.getTimeAt(n - 1);
     if (target >= tLast) return n - 1;
+
+    // O(1) direct probe for uniform sampleHz trajectories (verified against exact neighbors)
+    if (this._isFlatBacked && this._sampleHz > 0) {
+      const est = Math.round((target - tFirst) * this._sampleHz);
+      if (est >= 0 && est < n) {
+        const tEst = this.getTimeAt(est);
+        if (tEst === target) return est;
+        if (tEst > target && est > 0) {
+          const tPrev = this.getTimeAt(est - 1);
+          if (tPrev <= target) {
+            return Math.abs(target - tPrev) <= Math.abs(tEst - target) ? est - 1 : est;
+          }
+        } else if (tEst < target && est < n - 1) {
+          const tNext = this.getTimeAt(est + 1);
+          if (tNext >= target) {
+            return Math.abs(target - tEst) <= Math.abs(tNext - target) ? est : est + 1;
+          }
+        }
+      }
+    }
 
     let lo = 0;
     let hi = n - 1;

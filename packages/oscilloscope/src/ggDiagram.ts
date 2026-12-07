@@ -44,6 +44,7 @@ export interface GgPresetOverlay {
   readonly color?: string;
   readonly lineStyle?: PresetLineStyle;
   readonly visible?: boolean;
+  readonly isFocused?: boolean;
   readonly showScatter?: boolean;
   readonly showTrajectory?: boolean;
   readonly showHull?: boolean;
@@ -54,6 +55,7 @@ export interface GgPresetSnapshot {
   readonly label: string;
   readonly color: string;
   readonly lineStyle: PresetLineStyle;
+  readonly isFocused?: boolean;
   readonly sampleCount: number;
   readonly hullVertexCount: number;
   readonly hullAreaG2: number;
@@ -69,6 +71,7 @@ export interface GgDiagramSnapshot {
   readonly centerX: number;
   readonly centerY: number;
   readonly radiusPx: number;
+  readonly focusTrackId?: string | null;
   readonly cursorPoint: GgPoint | null;
   readonly presets: readonly GgPresetSnapshot[];
 }
@@ -249,6 +252,34 @@ export function computePolygonArea(hull: readonly GgPoint[]): number {
 }
 
 /**
+ * Extracts a single G-G operating point `(ayG, axG)` directly from `series` at
+ * `sampleIndex` (clamped defensively into `[0, series.count - 1]`).
+ */
+export function extractGgPointAtIndex(
+  series: OscilloscopeSeries | null,
+  sampleIndex: number,
+): GgPoint | null {
+  if (!series || series.count === 0 || !Number.isFinite(sampleIndex)) return null;
+  const idx = clamp(Math.round(sampleIndex), 0, series.count - 1);
+  const storage = series.words;
+  const base = series.getWordOffsetForIndex(idx);
+  const axG = storage[base + O.accel_long_g]!;
+  const ayG = storage[base + O.accel_lat_g]!;
+  if (!Number.isFinite(axG) || !Number.isFinite(ayG)) return null;
+  const rawSpd = storage[base + O.speed_kph]!;
+  const rawT = storage[base + O.t]!;
+  const t0 = series.firstTime;
+  const tRel = Number.isFinite(rawT) && rawT >= t0 ? rawT - t0 : idx / series.sampleHz;
+  return {
+    ayG,
+    axG,
+    speedKph: Number.isFinite(rawSpd) ? rawSpd : 0,
+    tRel,
+    sampleIndex: idx,
+  };
+}
+
+/**
  * Extracts full-vehicle `(ayG, axG)` scatter trajectory and outer convex hull grip
  * envelope directly from a packed `OscilloscopeSeries` (supports 72 and 84 strides).
  */
@@ -398,6 +429,7 @@ export class GgDiagramRenderer {
   private readonly dotScratch = new Float32Array(MAX_DOT_VERTS * 6);
 
   private overlays: CachedGgOverlay[] = [];
+  private focusTrackId: string | null = null;
   private cursorIndex: number | null = null;
 
   private cssWidth = 240;
@@ -690,10 +722,92 @@ export class GgDiagramRenderer {
         envelope: extractGgEnvelope(null),
       };
     });
+    const explicitFocused = visible.find((o) => o.isFocused);
+    if (explicitFocused) {
+      this.focusTrackId = explicitFocused.id;
+    } else if (!this.focusTrackId || !visible.some((o) => o.id === this.focusTrackId)) {
+      this.focusTrackId = visible[0]?.id ?? null;
+    }
+  }
+
+  /** Selects which preset/track overlay drives visual emphasis and the current-time highlight dot. */
+  setFocusTrackId(trackId: string | null): void {
+    if (trackId !== null && this.overlays.some((o) => o.entry.id === trackId)) {
+      this.focusTrackId = trackId;
+    } else if (trackId === null) {
+      this.focusTrackId = this.overlays[0]?.entry.id ?? null;
+    } else {
+      this.focusTrackId = trackId;
+    }
+  }
+
+  getFocusTrackId(): string | null {
+    return this.focusTrackId;
+  }
+
+  private getFocusedOverlayIndex(): number {
+    if (this.overlays.length === 0) return -1;
+    if (this.focusTrackId !== null) {
+      const idx = this.overlays.findIndex((o) => o.entry.id === this.focusTrackId);
+      if (idx >= 0) return idx;
+    }
+    return 0;
+  }
+
+  private getOverlayDrawOrder(): number[] {
+    const n = this.overlays.length;
+    if (n === 0) return [];
+    const focusedIdx = this.getFocusedOverlayIndex();
+    const order: number[] = [];
+    for (let i = n - 1; i >= 0; i -= 1) {
+      if (i !== focusedIdx) order.push(i);
+    }
+    if (focusedIdx >= 0) order.push(focusedIdx);
+    return order;
   }
 
   setCursorIndex(sampleIndex: number | null): void {
-    this.cursorIndex = sampleIndex;
+    if (sampleIndex === null || !Number.isFinite(sampleIndex)) {
+      this.cursorIndex = null;
+      return;
+    }
+    const focusedIdx = this.getFocusedOverlayIndex();
+    const focusedSeries = focusedIdx >= 0 ? this.overlays[focusedIdx]!.entry.series : null;
+    if (focusedSeries && focusedSeries.count > 0) {
+      this.cursorIndex = clamp(Math.round(sampleIndex), 0, focusedSeries.count - 1);
+    } else {
+      this.cursorIndex = Math.max(0, Math.round(sampleIndex));
+    }
+  }
+
+  /**
+   * Synchronizes the current-time highlight dot on the focused overlay using timestamp `tSec`
+   * (defaults to relative episode time `t ∈ [0, T]`). Returns the resolved sample index or `null`.
+   */
+  setCursorTime(
+    tSec: number | null,
+    options?: { relative?: boolean; aligned?: boolean },
+  ): number | null {
+    if (tSec === null || !Number.isFinite(tSec)) {
+      this.cursorIndex = null;
+      return null;
+    }
+    const focusedIdx = this.getFocusedOverlayIndex();
+    const focusedSeries = focusedIdx >= 0 ? this.overlays[focusedIdx]!.entry.series : null;
+    if (!focusedSeries || focusedSeries.count === 0) {
+      this.cursorIndex = null;
+      return null;
+    }
+    const idx = focusedSeries.findNearestIndexByTime(tSec, {
+      relative: options?.aligned ? false : (options?.relative ?? true),
+      aligned: options?.aligned ?? false,
+    });
+    if (idx < 0) {
+      this.cursorIndex = null;
+      return null;
+    }
+    this.cursorIndex = idx;
+    return idx;
   }
 
   setMaxG(maxG: number | 'auto'): void {
@@ -760,31 +874,42 @@ export class GgDiagramRenderer {
   }
 
   private getCursorPoint(): GgPoint | null {
-    const primary = this.overlays[0];
+    const focusedIdx = this.getFocusedOverlayIndex();
+    const primary = focusedIdx >= 0 ? this.overlays[focusedIdx] : undefined;
     if (!primary || this.cursorIndex === null) return null;
+    const series = primary.entry.series;
+    if (series.count === 0) return null;
+    const clampedIdx = clamp(Math.round(this.cursorIndex), 0, series.count - 1);
     const pts = primary.envelope.points;
-    if (pts.length === 0) return null;
-    if (this.cursorIndex >= 0 && this.cursorIndex < pts.length && pts[this.cursorIndex]?.sampleIndex === this.cursorIndex) {
-      return pts[this.cursorIndex]!;
+    if (pts.length > 0) {
+      if (clampedIdx >= 0 && clampedIdx < pts.length && pts[clampedIdx]?.sampleIndex === clampedIdx) {
+        return pts[clampedIdx]!;
+      }
+      const exact = pts.find((p) => p.sampleIndex === clampedIdx);
+      if (exact) return exact;
     }
-    return pts.find((p) => p.sampleIndex === this.cursorIndex) ?? null;
+    return extractGgPointAtIndex(series, clampedIdx);
   }
 
   getSnapshot(): GgDiagramSnapshot {
     this.syncEnvelopes();
     const geom = this.getGeometry();
+    const focusedIdx = this.getFocusedOverlayIndex();
+    const resolvedFocusId = focusedIdx >= 0 ? this.overlays[focusedIdx]!.entry.id : null;
     return {
       maxG: this.resolvedMaxG,
       ringValuesG: geom.ringValuesG,
       centerX: geom.cx,
       centerY: geom.cy,
       radiusPx: geom.radius,
+      focusTrackId: resolvedFocusId,
       cursorPoint: this.getCursorPoint(),
-      presets: this.overlays.map((ov) => ({
+      presets: this.overlays.map((ov, idx) => ({
         id: ov.entry.id,
         label: ov.entry.label,
         color: ov.color,
         lineStyle: ov.lineStyle,
+        isFocused: idx === focusedIdx,
         sampleCount: ov.envelope.sampleCount,
         hullVertexCount: ov.envelope.hull.length,
         hullAreaG2: ov.envelope.hullAreaG2,
@@ -821,12 +946,15 @@ export class GgDiagramRenderer {
       triCount += 3;
     };
 
-    for (let i = this.overlays.length - 1; i >= 0; i -= 1) {
+    const focusedIdx = this.getFocusedOverlayIndex();
+    const drawOrder = this.getOverlayDrawOrder();
+
+    for (const i of drawOrder) {
       const ov = this.overlays[i]!;
       if (ov.entry.showHull === false || ov.envelope.hull.length < 3) continue;
       const hull = ov.envelope.hull;
       const [x0, y0] = this.gToScreen(hull[0]!.ayG, hull[0]!.axG, cx, cy, radius);
-      const fillAlpha = i === 0 ? 0.14 : 0.08;
+      const fillAlpha = i === focusedIdx ? 0.16 : 0.07;
       for (let k = 1; k < hull.length - 1; k += 1) {
         const [x1, y1] = this.gToScreen(hull[k]!.ayG, hull[k]!.axG, cx, cy, radius);
         const [x2, y2] = this.gToScreen(hull[k + 1]!.ayG, hull[k + 1]!.axG, cx, cy, radius);
@@ -876,11 +1004,11 @@ export class GgDiagramRenderer {
     }
 
     // Per-preset trajectories
-    for (let i = this.overlays.length - 1; i >= 0; i -= 1) {
+    for (const i of drawOrder) {
       const ov = this.overlays[i]!;
       if (ov.entry.showTrajectory === false || ov.envelope.points.length < 2) continue;
       const pts = ov.envelope.points;
-      const alpha = i === 0 ? 0.36 : 0.22;
+      const alpha = i === focusedIdx ? 0.42 : 0.2;
       for (let k = 1; k < pts.length; k += 1) {
         const p0 = pts[k - 1]!;
         const p1 = pts[k]!;
@@ -901,10 +1029,12 @@ export class GgDiagramRenderer {
     }
 
     // 3. Per-preset convex hull outer envelope perimeters (with preset dash pattern)
-    for (let i = this.overlays.length - 1; i >= 0; i -= 1) {
+    for (const i of drawOrder) {
       const ov = this.overlays[i]!;
       if (ov.entry.showHull === false || ov.envelope.hull.length < 2) continue;
       const hull = ov.envelope.hull;
+      const isFocused = i === focusedIdx;
+      const borderAlpha = isFocused ? 0.98 : 0.65;
       let hVerts = 0;
       for (let k = 0; k < hull.length; k += 1) {
         if (hVerts + 2 > MAX_LINE_VERTS) break;
@@ -913,12 +1043,12 @@ export class GgDiagramRenderer {
         const [x0, y0] = this.gToScreen(p0.ayG, p0.axG, cx, cy, radius);
         const [x1, y1] = this.gToScreen(p1.ayG, p1.axG, cx, cy, radius);
         let o = hVerts * 6;
-        lBuf[o++] = x0; lBuf[o++] = y0; lBuf[o++] = ov.rgba[0]; lBuf[o++] = ov.rgba[1]; lBuf[o++] = ov.rgba[2]; lBuf[o++] = 0.95;
-        lBuf[o++] = x1; lBuf[o++] = y1; lBuf[o++] = ov.rgba[0]; lBuf[o++] = ov.rgba[1]; lBuf[o++] = ov.rgba[2]; lBuf[o++] = 0.95;
+        lBuf[o++] = x0; lBuf[o++] = y0; lBuf[o++] = ov.rgba[0]; lBuf[o++] = ov.rgba[1]; lBuf[o++] = ov.rgba[2]; lBuf[o++] = borderAlpha;
+        lBuf[o++] = x1; lBuf[o++] = y1; lBuf[o++] = ov.rgba[0]; lBuf[o++] = ov.rgba[1]; lBuf[o++] = ov.rgba[2]; lBuf[o++] = borderAlpha;
         hVerts += 2;
       }
       if (hVerts > 0) {
-        const dash = lineStyleToDashUniform(ov.lineStyle);
+        const dash = lineStyleToDashUniform(isFocused ? 'solid' : ov.lineStyle);
         gl.uniform3f(this.flatLocDash, dash[0], dash[1], dash[2]);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, lBuf.subarray(0, hVerts * 6));
         gl.drawArrays(gl.LINES, 0, hVerts);
@@ -928,11 +1058,11 @@ export class GgDiagramRenderer {
     // 4. Scatter points
     let dotCount = 0;
     const dBuf = this.dotScratch;
-    for (let i = this.overlays.length - 1; i >= 0; i -= 1) {
+    for (const i of drawOrder) {
       const ov = this.overlays[i]!;
       if (ov.entry.showScatter === false || ov.envelope.points.length === 0) continue;
       const pts = ov.envelope.points;
-      const alpha = i === 0 ? 0.65 : 0.4;
+      const alpha = i === focusedIdx ? 0.72 : 0.36;
       for (let k = 0; k < pts.length && dotCount < MAX_DOT_VERTS; k += 1) {
         const p = pts[k]!;
         const [sx, sy] = this.gToScreen(p.ayG, p.axG, cx, cy, radius);
@@ -1001,16 +1131,19 @@ export class GgDiagramRenderer {
     ctx.moveTo(cx, cy - radius); ctx.lineTo(cx, cy + radius);
     ctx.stroke();
 
-    for (let i = this.overlays.length - 1; i >= 0; i -= 1) {
+    const focusedIdx = this.getFocusedOverlayIndex();
+    const drawOrder = this.getOverlayDrawOrder();
+    for (const i of drawOrder) {
       const ov = this.overlays[i]!;
       const pts = ov.envelope.points;
       const hull = ov.envelope.hull;
+      const isFocused = i === focusedIdx;
 
       if (ov.entry.showTrajectory !== false && pts.length >= 2) {
         ctx.save();
         ctx.strokeStyle = ov.color;
-        ctx.globalAlpha = i === 0 ? 0.35 : 0.2;
-        ctx.lineWidth = 1;
+        ctx.globalAlpha = isFocused ? 0.42 : 0.2;
+        ctx.lineWidth = isFocused ? 1.3 : 1;
         ctx.beginPath();
         const [x0, y0] = this.gToScreen(pts[0]!.ayG, pts[0]!.axG, cx, cy, radius);
         ctx.moveTo(x0, y0);
@@ -1034,13 +1167,13 @@ export class GgDiagramRenderer {
         if (hull.length >= 3) {
           ctx.closePath();
           ctx.fillStyle = ov.color;
-          ctx.globalAlpha = i === 0 ? 0.14 : 0.08;
+          ctx.globalAlpha = isFocused ? 0.16 : 0.07;
           ctx.fill();
         }
-        ctx.globalAlpha = 0.95;
+        ctx.globalAlpha = isFocused ? 0.98 : 0.65;
         ctx.strokeStyle = ov.color;
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash(lineStyleToCanvas2D(ov.lineStyle));
+        ctx.lineWidth = isFocused ? 2.0 : 1.3;
+        ctx.setLineDash(lineStyleToCanvas2D(isFocused ? 'solid' : ov.lineStyle));
         ctx.stroke();
         ctx.restore();
       }
@@ -1048,7 +1181,7 @@ export class GgDiagramRenderer {
       if (ov.entry.showScatter !== false && pts.length > 0) {
         ctx.save();
         ctx.fillStyle = ov.color;
-        ctx.globalAlpha = i === 0 ? 0.65 : 0.4;
+        ctx.globalAlpha = isFocused ? 0.72 : 0.36;
         for (let k = 0; k < pts.length; k += 1) {
           const p = pts[k]!;
           const [sx, sy] = this.gToScreen(p.ayG, p.axG, cx, cy, radius);

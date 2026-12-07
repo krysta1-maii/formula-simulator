@@ -57,6 +57,52 @@ export interface PresetSeriesEntry {
   readonly alpha?: number;
   readonly widthPx?: number;
   readonly visible?: boolean;
+  readonly isFocused?: boolean;
+}
+
+export interface EpisodeTimelineMarkers {
+  /** End of active excitation window (`[0, activeDurationS]` vs free tail decay `(activeDurationS, totalDurationS]`). */
+  readonly activeDurationS: number | null;
+  /** Expected total episode duration in seconds (`>= solvedEndTimeSec`). */
+  readonly totalDurationS: number | null;
+  /** Currently solved sample count of the focused track. */
+  readonly solvedSampleCount: number;
+  /** Expected total sample count of the focused track (`> solvedSampleCount` while streaming). */
+  readonly totalSampleCount: number;
+  /** Solved waveform end time in view coordinates (`null` when empty or complete). */
+  readonly solvedEndTimeSec: number | null;
+  /** True when the episode ended early due to vehicle velocity reaching zero. */
+  readonly truncatedByStop: boolean;
+  /** Optional distance in meters when stopped early. */
+  readonly truncatedDistanceM: number | null;
+  /** Sample index where numerical divergence occurred, if any. */
+  readonly divergedAtSample: number | null;
+  /** View-coordinate time of divergence sample, if any. */
+  readonly divergedTimeSec: number | null;
+  /** Optional human-readable divergence failure reason. */
+  readonly failureReason: string | null;
+}
+
+export interface EpisodeMarkerSnapshot {
+  readonly activeDurationS: number | null;
+  readonly activeDividerNormX: number | null;
+  readonly activeDividerScreenX: number | null;
+  readonly hasFreeTail: boolean;
+  readonly solvedSampleCount: number;
+  readonly totalSampleCount: number;
+  readonly isProgressive: boolean;
+  readonly solvedEndTimeSec: number | null;
+  readonly solvedEndNormX: number | null;
+  readonly solvedEndScreenX: number | null;
+  readonly pendingTailStartX: number | null;
+  readonly pendingTailEndX: number | null;
+  readonly truncatedByStop: boolean;
+  readonly truncatedDistanceM: number | null;
+  readonly divergedAtSample: number | null;
+  readonly divergedTimeSec: number | null;
+  readonly divergedNormX: number | null;
+  readonly divergedScreenX: number | null;
+  readonly failureReason: string | null;
 }
 
 export interface CaliperRange {
@@ -105,6 +151,8 @@ export interface WaveformViewportSnapshot {
   readonly autoFollow: boolean;
   readonly alignToExcitationTrigger?: boolean;
   readonly deltaMode?: boolean;
+  readonly focusTrackId?: string | null;
+  readonly episodeMarkers?: EpisodeMarkerSnapshot | null;
   readonly yMin: number;
   readonly yMax: number;
   readonly cssWidth: number;
@@ -567,6 +615,10 @@ export class WaveformRenderer {
   private seriesA: OscilloscopeSeries | null = null;
   private presetEntries: readonly PresetSeriesEntry[] = [];
   private presetMode = false;
+  private episodeMode = false;
+  private focusPresetIndex = 0;
+  private episodeFocusTrackId: string | null = null;
+  private episodeMarkers: EpisodeTimelineMarkers | null = null;
   private alignToExcitationTrigger: boolean;
   private explicitAlignPreference: boolean | null = null;
   private deltaConfig: DeltaModeConfig = { enabled: false, presetAIndex: 0, presetBIndex: 1 };
@@ -1042,6 +1094,10 @@ export class WaveformRenderer {
   }
 
   setSeries(seriesB: OscilloscopeSeries | null, seriesA?: OscilloscopeSeries | null): void {
+    this.episodeMode = false;
+    this.episodeMarkers = null;
+    this.episodeFocusTrackId = null;
+    this.focusPresetIndex = 0;
     this.presetMode = false;
     this.presetEntries = [];
     this.seriesB = seriesB;
@@ -1067,15 +1123,22 @@ export class WaveformRenderer {
     const visibleEntries = entries
       .filter((e) => e.visible !== false)
       .slice(0, WAVEFORM_MAX_PRESETS);
+    this.episodeMode = false;
+    this.episodeMarkers = null;
     this.presetEntries = visibleEntries;
     this.presetMode = visibleEntries.length > 0;
     if (this.presetMode) {
-      this.seriesB = visibleEntries[0]?.series ?? null;
-      this.seriesA = visibleEntries[1]?.series ?? null;
+      const explicitFocusIdx = visibleEntries.findIndex((e) => e.isFocused);
+      this.focusPresetIndex = explicitFocusIdx >= 0 ? explicitFocusIdx : 0;
+      this.episodeFocusTrackId = visibleEntries[this.focusPresetIndex]?.id ?? null;
+      this.seriesB = visibleEntries[this.focusPresetIndex]?.series ?? null;
+      this.seriesA = visibleEntries.find((_, idx) => idx !== this.focusPresetIndex)?.series ?? null;
       if (this.explicitAlignPreference === null) {
         this.applyAlignToExcitationTrigger(true);
       }
     } else {
+      this.focusPresetIndex = 0;
+      this.episodeFocusTrackId = null;
       this.seriesB = null;
       this.seriesA = null;
       if (this.explicitAlignPreference === null) {
@@ -1083,6 +1146,76 @@ export class WaveformRenderer {
       }
     }
     this.deltaCache.valid = false;
+  }
+
+  /**
+   * Configures unified v0.10.0 `EpisodeBundle` display mode supporting:
+   * - Single-vehicle (`mode: 'single'` + optional fixed `Baseline A` overlay)
+   * - Multi-preset compare (`mode: 'multi'`, 2..4 tracks with bold `focusPresetIndex`)
+   * - Progressive chunk streaming markers (`solvedSampleCount / totalSampleCount`)
+   * - Active excitation window `activeDurationS` divider and stop/divergence indicators.
+   */
+  setEpisodeTrackDisplay(config: {
+    readonly mode: 'single' | 'multi';
+    readonly primarySeries: OscilloscopeSeries | null;
+    readonly baselineSeries?: OscilloscopeSeries | null;
+    readonly presetEntries?: readonly PresetSeriesEntry[];
+    readonly focusPresetIndex?: number;
+    readonly focusTrackId?: string | null;
+    readonly markers: EpisodeTimelineMarkers | null;
+    readonly alignToExcitationTrigger?: boolean;
+  }): void {
+    this.episodeMode = true;
+    this.episodeMarkers = config.markers;
+    if (config.mode === 'multi') {
+      const visible = (config.presetEntries ?? [])
+        .filter((e) => e.visible !== false)
+        .slice(0, WAVEFORM_MAX_PRESETS);
+      this.presetEntries = visible;
+      this.presetMode = visible.length > 0;
+      const defaultFocus = visible.findIndex((e) => e.isFocused);
+      const rawFocus = config.focusPresetIndex ?? (defaultFocus >= 0 ? defaultFocus : 0);
+      this.focusPresetIndex = visible.length > 0 ? clamp(Math.trunc(rawFocus), 0, visible.length - 1) : 0;
+      this.episodeFocusTrackId = config.focusTrackId ?? visible[this.focusPresetIndex]?.id ?? null;
+      this.seriesB = visible[this.focusPresetIndex]?.series ?? config.primarySeries ?? null;
+      this.seriesA = visible.find((_, idx) => idx !== this.focusPresetIndex)?.series ?? null;
+    } else {
+      this.presetMode = false;
+      this.presetEntries = [];
+      this.focusPresetIndex = 0;
+      this.episodeFocusTrackId = config.focusTrackId ?? null;
+      this.seriesB = config.primarySeries;
+      this.seriesA = config.baselineSeries ?? null;
+    }
+    if (config.alignToExcitationTrigger !== undefined) {
+      this.applyAlignToExcitationTrigger(config.alignToExcitationTrigger);
+    }
+    this.deltaCache.valid = false;
+    this.cachedEventVersion = -1;
+
+    // Keep cursor bound & clamped to the new primary series in episode mode
+    if (this.cursorIndex !== null) {
+      if (!this.seriesB || this.seriesB.count === 0) {
+        this.clearCursorInternal(false);
+      } else {
+        this.assignCursor(
+          clamp(this.cursorIndex, 0, this.seriesB.count - 1),
+          this.cursorPinned,
+          this.seriesB,
+        );
+      }
+    }
+  }
+
+  setEpisodeMarkers(markers: EpisodeTimelineMarkers | null): void {
+    this.episodeMarkers = markers;
+    if (markers !== null) {
+      this.episodeMode = true;
+    }
+  }
+
+  getEpisodeMarkers(): EpisodeTimelineMarkers | null {
+    return this.episodeMarkers;
   }
 
   getPresetSeries(): readonly PresetSeriesEntry[] {
@@ -1264,10 +1397,23 @@ export class WaveformRenderer {
 
   private reconcileCursorWithSeriesB(series: OscilloscopeSeries | null): void {
     if (this.cursorIndex === null && !this.cursorPinned) return;
+    if (!series || series.count === 0) {
+      this.clearCursorInternal(true, 'programmatic');
+      return;
+    }
+    if (this.episodeMode) {
+      if (this.cursorIndex !== null) {
+        const clamped = clamp(this.cursorIndex, 0, series.count - 1);
+        const changed = clamped !== this.cursorIndex;
+        this.assignCursor(clamped, this.cursorPinned, series);
+        if (changed) {
+          this.onCursorChangeCb?.(clamped, series.getTimeAt(clamped), 'programmatic');
+        }
+      }
+      return;
+    }
     if (
-      !series
-      || series.count === 0
-      || series !== this.cursorSeries
+      series !== this.cursorSeries
       || series.epochGeneration !== this.cursorEpochGeneration
     ) {
       this.clearCursorInternal(true, 'programmatic');
@@ -1350,13 +1496,49 @@ export class WaveformRenderer {
 
   getTimeDomain(): { minTimeSec: number; maxTimeSec: number; totalDurationSec: number } {
     const active = this.getActiveSeriesList();
+    if (this.episodeMode) {
+      let plannedDur = this.episodeMarkers?.totalDurationS !== null && this.episodeMarkers?.totalDurationS !== undefined
+        && Number.isFinite(this.episodeMarkers.totalDurationS)
+        ? Math.max(0, this.episodeMarkers.totalDurationS)
+        : 0;
+      if (!this.alignToExcitationTrigger) {
+        for (const s of active) {
+          const d = Math.max(s.durationSec, s.expectedDurationSec);
+          if (d > plannedDur) plannedDur = d;
+        }
+        const span = Math.max(WAVEFORM_MIN_WINDOW_SEC, plannedDur);
+        return { minTimeSec: 0, maxTimeSec: span, totalDurationSec: span };
+      }
+      let minT = Number.POSITIVE_INFINITY;
+      let maxT = Number.NEGATIVE_INFINITY;
+      for (const s of active) {
+        const a0 = s.alignedFirstTime;
+        const a1 = Math.max(s.alignedLastTime, a0 + s.expectedDurationSec);
+        if (a0 < minT) minT = a0;
+        if (a1 > maxT) maxT = a1;
+      }
+      if (!Number.isFinite(minT) || !Number.isFinite(maxT)) {
+        const span = Math.max(WAVEFORM_MIN_WINDOW_SEC, plannedDur);
+        return { minTimeSec: 0, maxTimeSec: span, totalDurationSec: span };
+      }
+      if (minT + plannedDur > maxT) {
+        maxT = minT + plannedDur;
+      }
+      const span = Math.max(WAVEFORM_MIN_WINDOW_SEC, maxT - minT);
+      return {
+        minTimeSec: minT,
+        maxTimeSec: minT + span,
+        totalDurationSec: span,
+      };
+    }
     if (active.length === 0) {
       return { minTimeSec: 0, maxTimeSec: 1.0, totalDurationSec: 1.0 };
     }
     if (!this.alignToExcitationTrigger) {
       let maxDur = 1.0;
       for (const s of active) {
-        if (s.durationSec > maxDur) maxDur = s.durationSec;
+        const d = Math.max(s.durationSec, s.expectedDurationSec);
+        if (d > maxDur) maxDur = d;
       }
       return { minTimeSec: 0, maxTimeSec: maxDur, totalDurationSec: maxDur };
     }
@@ -1364,7 +1546,7 @@ export class WaveformRenderer {
     let maxT = Number.NEGATIVE_INFINITY;
     for (const s of active) {
       const a0 = s.alignedFirstTime;
-      const a1 = s.alignedLastTime;
+      const a1 = Math.max(s.alignedLastTime, a0 + s.expectedDurationSec);
       if (a0 < minT) minT = a0;
       if (a1 > maxT) maxT = a1;
     }
@@ -1393,14 +1575,20 @@ export class WaveformRenderer {
 
   private syncAutoFollowWindow(): void {
     const domain = this.getTimeDomain();
+    const maxWin = Math.max(
+      WAVEFORM_MIN_WINDOW_SEC,
+      Math.min(WAVEFORM_MAX_WINDOW_SEC, domain.totalDurationSec),
+    );
     if (this.viewport.autoFollow) {
       this.viewport.viewStartSec = domain.minTimeSec;
-      this.viewport.viewWindowSec = clamp(domain.totalDurationSec, WAVEFORM_MIN_WINDOW_SEC, WAVEFORM_MAX_WINDOW_SEC);
+      this.viewport.viewWindowSec = maxWin;
     } else {
-      const win = clamp(this.viewport.viewWindowSec, WAVEFORM_MIN_WINDOW_SEC, WAVEFORM_MAX_WINDOW_SEC);
-      const maxStart = domain.minTimeSec + Math.max(0, Math.max(domain.totalDurationSec, win) - win);
+      const safeWin = Number.isFinite(this.viewport.viewWindowSec) ? this.viewport.viewWindowSec : maxWin;
+      const win = clamp(safeWin, WAVEFORM_MIN_WINDOW_SEC, maxWin);
+      const maxStart = domain.minTimeSec + Math.max(0, domain.totalDurationSec - win);
+      const safeStart = Number.isFinite(this.viewport.viewStartSec) ? this.viewport.viewStartSec : domain.minTimeSec;
       this.viewport.viewWindowSec = win;
-      this.viewport.viewStartSec = clamp(this.viewport.viewStartSec, domain.minTimeSec, maxStart);
+      this.viewport.viewStartSec = clamp(safeStart, domain.minTimeSec, maxStart);
     }
   }
 
@@ -1483,10 +1671,16 @@ export class WaveformRenderer {
 
   setTimeWindow(startSec: number, windowSec: number, autoFollow = false): WaveformViewportSnapshot {
     const domain = this.getTimeDomain();
-    const win = clamp(windowSec, WAVEFORM_MIN_WINDOW_SEC, WAVEFORM_MAX_WINDOW_SEC);
-    const maxStart = domain.minTimeSec + Math.max(0, Math.max(domain.totalDurationSec, win) - win);
+    const maxWin = Math.max(
+      WAVEFORM_MIN_WINDOW_SEC,
+      Math.min(WAVEFORM_MAX_WINDOW_SEC, domain.totalDurationSec),
+    );
+    const safeWin = Number.isFinite(windowSec) ? windowSec : maxWin;
+    const win = clamp(safeWin, WAVEFORM_MIN_WINDOW_SEC, maxWin);
+    const maxStart = domain.minTimeSec + Math.max(0, domain.totalDurationSec - win);
+    const safeStart = Number.isFinite(startSec) ? startSec : domain.minTimeSec;
     this.viewport = {
-      viewStartSec: clamp(startSec, domain.minTimeSec, maxStart),
+      viewStartSec: clamp(safeStart, domain.minTimeSec, maxStart),
       viewWindowSec: win,
       autoFollow,
     };
@@ -1527,12 +1721,108 @@ export class WaveformRenderer {
     return snap;
   }
 
+  private computeEpisodeMarkerSnapshot(plot: WaveformPlotRect): EpisodeMarkerSnapshot | null {
+    const m = this.episodeMarkers;
+    if (!m) return null;
+
+    const viewStart = this.viewport.viewStartSec;
+    const viewWindow = Math.max(1e-6, this.viewport.viewWindowSec);
+    const viewEnd = viewStart + viewWindow;
+
+    const rawTotalDur = m.totalDurationS !== null && Number.isFinite(m.totalDurationS) && m.totalDurationS >= 0
+      ? m.totalDurationS
+      : null;
+    const rawActiveDur = m.activeDurationS !== null && Number.isFinite(m.activeDurationS) && m.activeDurationS > 0
+      ? m.activeDurationS
+      : null;
+    const effectiveActiveDur = rawActiveDur !== null && rawTotalDur !== null && rawTotalDur > 0
+      ? Math.min(rawActiveDur, rawTotalDur)
+      : rawActiveDur;
+    const hasFreeTail = effectiveActiveDur !== null
+      && rawTotalDur !== null
+      && rawTotalDur > effectiveActiveDur + 1e-6;
+
+    let activeDividerNormX: number | null = null;
+    let activeDividerScreenX: number | null = null;
+    if (effectiveActiveDur !== null) {
+      const nx = timeToNormX(effectiveActiveDur, viewStart, viewWindow);
+      if (nx >= 0 && nx <= 1) {
+        activeDividerNormX = nx;
+        activeDividerScreenX = plot.x + nx * plot.width;
+      }
+    }
+
+    const solvedSampleCount = Math.max(0, Math.trunc(m.solvedSampleCount));
+    const totalSampleCount = Math.max(solvedSampleCount, Math.trunc(m.totalSampleCount));
+    const isProgressive = totalSampleCount > solvedSampleCount;
+    const solvedEndTimeSec = m.solvedEndTimeSec !== null && Number.isFinite(m.solvedEndTimeSec)
+      ? m.solvedEndTimeSec
+      : null;
+
+    let solvedEndNormX: number | null = null;
+    let solvedEndScreenX: number | null = null;
+    let pendingTailStartX: number | null = null;
+    let pendingTailEndX: number | null = null;
+    if (isProgressive) {
+      const tailStartT = solvedEndTimeSec ?? 0;
+      const tailEndT = rawTotalDur ?? Math.max(tailStartT, (totalSampleCount - 1) * OSCILLOSCOPE_SAMPLE_DT);
+      if (solvedEndTimeSec !== null) {
+        const nx = timeToNormX(solvedEndTimeSec, viewStart, viewWindow);
+        if (nx >= 0 && nx <= 1) {
+          solvedEndNormX = nx;
+          solvedEndScreenX = plot.x + nx * plot.width;
+        }
+      }
+      if (tailEndT > tailStartT + 1e-6 && tailEndT >= viewStart && tailStartT <= viewEnd) {
+        pendingTailStartX = clamp(plot.x + timeToNormX(tailStartT, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+        pendingTailEndX = clamp(plot.x + timeToNormX(tailEndT, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+      }
+    }
+
+    const divergedTimeSec = m.divergedTimeSec !== null && Number.isFinite(m.divergedTimeSec)
+      ? m.divergedTimeSec
+      : null;
+    let divergedNormX: number | null = null;
+    let divergedScreenX: number | null = null;
+    if (divergedTimeSec !== null) {
+      const nx = timeToNormX(divergedTimeSec, viewStart, viewWindow);
+      if (nx >= 0 && nx <= 1) {
+        divergedNormX = nx;
+        divergedScreenX = plot.x + nx * plot.width;
+      }
+    }
+
+    return {
+      activeDurationS: effectiveActiveDur,
+      activeDividerNormX,
+      activeDividerScreenX,
+      hasFreeTail,
+      solvedSampleCount,
+      totalSampleCount,
+      isProgressive,
+      solvedEndTimeSec,
+      solvedEndNormX,
+      solvedEndScreenX,
+      pendingTailStartX,
+      pendingTailEndX,
+      truncatedByStop: m.truncatedByStop,
+      truncatedDistanceM: m.truncatedDistanceM,
+      divergedAtSample: m.divergedAtSample,
+      divergedTimeSec,
+      divergedNormX,
+      divergedScreenX,
+      failureReason: m.failureReason,
+    };
+  }
+
   getViewportSnapshot(): WaveformViewportSnapshot {
     this.syncAutoFollowWindow();
     const domain = this.getTimeDomain();
     const viewStartSec = this.viewport.viewStartSec;
     const viewWindowSec = this.viewport.viewWindowSec;
     const viewEndSec = viewStartSec + viewWindowSec;
+    const plotRect = this.getPlotRect();
+    const episodeMarkers = this.computeEpisodeMarkerSnapshot(plotRect);
     return {
       viewStartSec,
       viewWindowSec,
@@ -1543,12 +1833,14 @@ export class WaveformRenderer {
       autoFollow: this.viewport.autoFollow,
       alignToExcitationTrigger: this.alignToExcitationTrigger,
       deltaMode: this.deltaConfig.enabled,
+      ...(this.episodeFocusTrackId !== null ? { focusTrackId: this.episodeFocusTrackId } : {}),
+      ...(episodeMarkers !== null ? { episodeMarkers } : {}),
       yMin: this.yMin,
       yMax: this.yMax,
       cssWidth: this.cssWidth,
       cssHeight: this.cssHeight,
       dpr: this.dpr,
-      plotRect: this.getPlotRect(),
+      plotRect,
       xTicks: computeAxisTicks(viewStartSec, viewEndSec, 4),
       yTicks: computeAxisTicks(this.yMin, this.yMax, 4),
     };
@@ -1828,7 +2120,7 @@ export class WaveformRenderer {
     series: OscilloscopeSeries | null,
     group: ChannelGroupDef,
   ): boolean {
-    if (cache === this.cacheB) {
+    if (!this.presetMode && cache === this.cacheB) {
       this.reconcileCursorWithSeriesB(series);
     }
 
@@ -2345,18 +2637,73 @@ export class WaveformRenderer {
     this.cachedEventRunCount = count;
   }
 
+  private getPresetDrawOrder(): number[] {
+    const n = this.presetEntries.length;
+    if (n === 0) return [];
+    const focusedIdx = clamp(this.focusPresetIndex, 0, n - 1);
+    const order: number[] = [];
+    for (let p = n - 1; p >= 0; p -= 1) {
+      if (p !== focusedIdx) order.push(p);
+    }
+    order.push(focusedIdx);
+    return order;
+  }
+
+  private resolvePresetDrawStyle(
+    p: number,
+    group: ChannelGroupDef,
+  ): {
+    lineStyle: TraceLineStyle;
+    alpha: number;
+    widthPx: number;
+    colorHex: string | null;
+    colorRgba: readonly [number, number, number, number] | null;
+  } {
+    const entry = this.presetEntries[p]!;
+    const spec = PRESET_OVERLAY_PALETTE[p % PRESET_OVERLAY_PALETTE.length]!;
+    const isFocused = p === this.focusPresetIndex || entry.isFocused === true;
+    const singleTraceOverride = group.traces.length === 1 || Boolean(entry.color);
+    const colorHex = singleTraceOverride ? (entry.color ?? spec.color) : null;
+    const colorRgba = colorHex !== null ? parseHexColor(colorHex, 1) : null;
+
+    if (this.episodeMode && this.presetEntries.length > 1) {
+      const peerStyles: readonly TraceLineStyle[] = ['long-dash', 'dash-dot', 'short-dash'];
+      const peerStyle = peerStyles[p % peerStyles.length]!;
+      return {
+        lineStyle: entry.lineStyle ?? (isFocused ? 'solid' : peerStyle),
+        alpha: entry.alpha ?? (isFocused ? 1.0 : 0.58),
+        widthPx: entry.widthPx ?? (isFocused ? 2.2 : 1.3),
+        colorHex,
+        colorRgba,
+      };
+    }
+
+    return {
+      lineStyle: entry.lineStyle ?? spec.lineStyle,
+      alpha: entry.alpha ?? spec.alpha,
+      widthPx: entry.widthPx ?? spec.widthPx,
+      colorHex,
+      colorRgba,
+    };
+  }
+
   private buildAndDrawEventBandsWebGL2(
     gl: WebGL2RenderingContext,
-    series: OscilloscopeSeries,
+    series: OscilloscopeSeries | null,
     plot: WaveformPlotRect,
   ): void {
     const locs = this.flatLocs;
-    if (!locs || series.count < 2) return;
+    if (!locs) return;
 
-    this.syncEventBandCache(series);
-    const runCount = this.cachedEventRunCount;
+    let runCount = 0;
+    if (series && series.count >= 2) {
+      this.syncEventBandCache(series);
+      runCount = this.cachedEventRunCount;
+    }
+    const markerSnap = this.computeEpisodeMarkerSnapshot(plot);
     const hasCaliper = this.caliperRange !== null;
-    if (runCount === 0 && !hasCaliper) return;
+    const hasEpisodeShade = markerSnap !== null && (markerSnap.hasFreeTail || markerSnap.isProgressive);
+    if (runCount === 0 && !hasCaliper && !hasEpisodeShade) return;
 
     const viewStart = this.viewport.viewStartSec;
     const viewWindow = Math.max(1e-6, this.viewport.viewWindowSec);
@@ -2366,6 +2713,7 @@ export class WaveformRenderer {
     let bandVertCount = 0;
 
     const pushBandQuad = (t0: number, t1: number, r: number, g: number, b: number, a: number) => {
+      if (!Number.isFinite(t0) || !Number.isFinite(t1) || t1 <= t0) return;
       if (t1 < viewStart || t0 > viewEnd) return;
       if (bandVertCount + 6 > MAX_EVENT_BANDS * 6) return;
       const x0 = plot.x + ((t0 - viewStart) / viewWindow) * plot.width;
@@ -2384,6 +2732,20 @@ export class WaveformRenderer {
       buf[o++] = cx0; buf[o++] = y1; buf[o++] = r; buf[o++] = g; buf[o++] = b; buf[o++] = a;
       bandVertCount += 6;
     };
+
+    // Free tail decay shading: (activeDurationS, totalDurationS]
+    if (markerSnap && markerSnap.hasFreeTail && markerSnap.activeDurationS !== null) {
+      const totalDur = this.episodeMarkers?.totalDurationS ?? viewEnd;
+      pushBandQuad(markerSnap.activeDurationS, totalDur, 0.61, 0.72, 0.84, 0.055);
+    }
+
+    // Pending/unsolved progressive buffer tail: [solvedEndTimeSec, totalDurationS]
+    if (markerSnap && markerSnap.isProgressive) {
+      const tailStart = markerSnap.solvedEndTimeSec ?? 0;
+      const tailEnd = this.episodeMarkers?.totalDurationS
+        ?? Math.max(tailStart, (markerSnap.totalSampleCount - 1) * OSCILLOSCOPE_SAMPLE_DT);
+      pushBandQuad(tailStart, tailEnd, 0.39, 0.45, 0.55, 0.14);
+    }
 
     for (let i = 0; i < runCount; i += 1) {
       const ro = i * 3;
@@ -2550,37 +2912,99 @@ export class WaveformRenderer {
     gl.drawArrays(gl.LINES, 0, vCount);
 
     // Dashed zero reference line (always drawn at 0 in Delta mode)
+    const drawDashedOverlayLine = (
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      r: number,
+      g: number,
+      b: number,
+      a: number,
+      dashLen: number,
+      gapLen: number,
+    ) => {
+      buf[0] = x0; buf[1] = y0; buf[2] = r; buf[3] = g; buf[4] = b; buf[5] = a;
+      buf[6] = x1; buf[7] = y1; buf[8] = r; buf[9] = g; buf[10] = b; buf[11] = a;
+      gl.uniform3f(locs.uDashParams, dashLen, gapLen, 1.0);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, 12));
+      gl.drawArrays(gl.LINES, 0, 2);
+    };
+
     const zeroRef = this.deltaConfig.enabled ? 0 : group.zeroLine;
     if (zeroRef !== null && zeroRef >= this.yMin && zeroRef <= this.yMax) {
       const ny = valueToNormY(zeroRef, this.yMin, this.yMax);
       const zy = plot.y + (1 - ny) * plot.height;
-      buf[0] = plot.x; buf[1] = zy; buf[2] = 1.0; buf[3] = 0.45; buf[4] = 0.45; buf[5] = 0.45;
-      buf[6] = plot.x + plot.width; buf[7] = zy; buf[8] = 1.0; buf[9] = 0.45; buf[10] = 0.45; buf[11] = 0.45;
-      gl.uniform3f(locs.uDashParams, 4.0, 3.0, 1.0);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, 12));
-      gl.drawArrays(gl.LINES, 0, 2);
+      drawDashedOverlayLine(plot.x, zy, plot.x + plot.width, zy, 1.0, 0.45, 0.45, 0.45, 4.0, 3.0);
     }
 
-    // Active cursor intersection dots
-    if (cursorScreenX !== null && cursorTimeSec !== null && this.cursorIndex !== null && this.seriesB && this.dotLocs) {
+    // Episode timeline markers: activeDurationS divider, progressive front, divergence, stop truncation
+    const markerSnap = this.computeEpisodeMarkerSnapshot(plot);
+    if (markerSnap) {
+      if (markerSnap.activeDividerScreenX !== null) {
+        drawDashedOverlayLine(
+          markerSnap.activeDividerScreenX, plot.y,
+          markerSnap.activeDividerScreenX, plot.y + plot.height,
+          0.87, 0.71, 0.45, 0.78, 5.0, 3.0,
+        );
+      }
+      if (markerSnap.isProgressive && markerSnap.solvedEndScreenX !== null) {
+        drawDashedOverlayLine(
+          markerSnap.solvedEndScreenX, plot.y,
+          markerSnap.solvedEndScreenX, plot.y + plot.height,
+          0.27, 0.85, 0.78, 0.65, 4.0, 3.0,
+        );
+      }
+      if (markerSnap.divergedScreenX !== null) {
+        drawDashedOverlayLine(
+          markerSnap.divergedScreenX, plot.y,
+          markerSnap.divergedScreenX, plot.y + plot.height,
+          1.0, 0.23, 0.19, 0.9, 3.0, 2.0,
+        );
+      }
+      if (markerSnap.truncatedByStop && this.seriesB && this.seriesB.count > 0) {
+        const tStop = this.getSeriesSampleTime(this.seriesB, this.seriesB.count - 1);
+        const nxStop = timeToNormX(tStop, this.viewport.viewStartSec, this.viewport.viewWindowSec);
+        if (nxStop >= 0 && nxStop <= 1) {
+          const sxStop = plot.x + nxStop * plot.width;
+          drawDashedOverlayLine(sxStop, plot.y, sxStop, plot.y + plot.height, 0.61, 0.72, 0.84, 0.75, 2.5, 2.5);
+        }
+      }
+    }
+
+    // Active cursor intersection dots (or steady-trim single-sample markers when count === 1)
+    const dotSampleIndex = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
+      ? this.cursorIndex
+      : (this.seriesB && this.seriesB.count === 1 ? 0 : null);
+    let dotScreenX = cursorScreenX;
+    let dotTimeSec = cursorTimeSec;
+    if (dotScreenX === null && dotSampleIndex !== null && this.seriesB) {
+      const t0 = this.getSeriesSampleTime(this.seriesB, dotSampleIndex);
+      const nx0 = timeToNormX(t0, this.viewport.viewStartSec, this.viewport.viewWindowSec);
+      if (nx0 >= 0 && nx0 <= 1) {
+        dotScreenX = plot.x + nx0 * plot.width;
+        dotTimeSec = t0;
+      }
+    }
+    if (dotScreenX !== null && dotTimeSec !== null && dotSampleIndex !== null && this.seriesB && this.dotLocs) {
       let dotCount = 0;
       const dBuf = this.dotScratch;
       const traceLimit = Math.min(group.traces.length, MAX_TRACES);
       const deltaLookup = this.deltaConfig.enabled
-        ? this.resolveDeltaCursorLookup(cursorTimeSec)
+        ? this.resolveDeltaCursorLookup(dotTimeSec)
         : null;
       for (let i = 0; i < traceLimit && dotCount < MAX_DOT_VERTS; i += 1) {
         const trace = group.traces[i]!;
         if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
         const val = this.deltaConfig.enabled
           ? this.sampleDeltaValueAt(i, deltaLookup)
-          : this.seriesB.getTracePlotValueAt(trace, this.cursorIndex, this.units);
+          : this.seriesB.getTracePlotValueAt(trace, dotSampleIndex, this.units);
         if (!Number.isFinite(val)) continue;
         const ny = valueToNormY(val, this.yMin, this.yMax);
         const sy = plot.y + (1 - ny) * plot.height;
         if (sy < plot.y - 2 || sy > plot.y + plot.height + 2) continue;
         let o = dotCount * 6;
-        dBuf[o++] = cursorScreenX;
+        dBuf[o++] = dotScreenX;
         dBuf[o++] = sy;
         dBuf[o++] = trace.rgba[0];
         dBuf[o++] = trace.rgba[1];
@@ -2611,6 +3035,24 @@ export class WaveformRenderer {
     const viewStart = this.viewport.viewStartSec;
     const viewWindow = Math.max(1e-6, this.viewport.viewWindowSec);
     const viewEnd = viewStart + viewWindow;
+    const markerSnap = this.computeEpisodeMarkerSnapshot(plot);
+
+    // Free tail decay shading & pending/unsolved progressive buffer tail — WebGL2 parity
+    if (markerSnap && markerSnap.hasFreeTail && markerSnap.activeDurationS !== null) {
+      const totalDur = this.episodeMarkers?.totalDurationS ?? viewEnd;
+      const x0 = clamp(plot.x + timeToNormX(markerSnap.activeDurationS, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+      const x1 = clamp(plot.x + timeToNormX(totalDur, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+      if (x1 > x0) {
+        ctx.fillStyle = 'rgba(156, 184, 214, 0.055)';
+        ctx.fillRect(x0, plot.y, x1 - x0, plot.height);
+      }
+    }
+    if (markerSnap && markerSnap.isProgressive && markerSnap.pendingTailStartX !== null && markerSnap.pendingTailEndX !== null) {
+      if (markerSnap.pendingTailEndX > markerSnap.pendingTailStartX) {
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.14)';
+        ctx.fillRect(markerSnap.pendingTailStartX, plot.y, markerSnap.pendingTailEndX - markerSnap.pendingTailStartX, plot.height);
+      }
+    }
 
     // Event bands (bottoming, lockup, lifted, departure) — WebGL2 parity
     if (this.seriesB && this.seriesB.count >= 2) {
@@ -2728,15 +3170,14 @@ export class WaveformRenderer {
       }
       ctx.restore();
     } else if (this.presetMode) {
-      for (let p = this.presetEntries.length - 1; p >= 0; p -= 1) {
+      for (const p of this.getPresetDrawOrder()) {
         const entry = this.presetEntries[p]!;
-        const spec = PRESET_OVERLAY_PALETTE[p % PRESET_OVERLAY_PALETTE.length]!;
-        const singleTraceOverride = group.traces.length === 1 || Boolean(entry.color);
+        const style = this.resolvePresetDrawStyle(p, group);
         drawSeries2D(entry.series, {
-          lineStyle: entry.lineStyle ?? spec.lineStyle,
-          alpha: entry.alpha ?? spec.alpha,
-          widthPx: entry.widthPx ?? spec.widthPx,
-          colorOverride: singleTraceOverride ? (entry.color ?? spec.color) : null,
+          lineStyle: style.lineStyle,
+          alpha: style.alpha,
+          widthPx: style.widthPx,
+          colorOverride: style.colorHex,
         });
       }
     } else {
@@ -2804,6 +3245,37 @@ export class WaveformRenderer {
       ctx.restore();
     }
 
+    // Episode timeline markers: activeDurationS divider, progressive front, divergence, stop truncation
+    if (markerSnap) {
+      const drawDashedVLine2D = (sx: number, strokeStyle: string, dash: number[]) => {
+        ctx.save();
+        ctx.strokeStyle = strokeStyle;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash(dash);
+        ctx.beginPath();
+        ctx.moveTo(sx, plot.y);
+        ctx.lineTo(sx, plot.y + plot.height);
+        ctx.stroke();
+        ctx.restore();
+      };
+      if (markerSnap.activeDividerScreenX !== null) {
+        drawDashedVLine2D(markerSnap.activeDividerScreenX, 'rgba(221, 181, 115, 0.78)', [5, 3]);
+      }
+      if (markerSnap.isProgressive && markerSnap.solvedEndScreenX !== null) {
+        drawDashedVLine2D(markerSnap.solvedEndScreenX, 'rgba(69, 217, 199, 0.65)', [4, 3]);
+      }
+      if (markerSnap.divergedScreenX !== null) {
+        drawDashedVLine2D(markerSnap.divergedScreenX, 'rgba(255, 59, 48, 0.9)', [3, 2]);
+      }
+      if (markerSnap.truncatedByStop && this.seriesB && this.seriesB.count > 0) {
+        const tStop = this.getSeriesSampleTime(this.seriesB, this.seriesB.count - 1);
+        const nxStop = timeToNormX(tStop, viewStart, viewWindow);
+        if (nxStop >= 0 && nxStop <= 1) {
+          drawDashedVLine2D(plot.x + nxStop * plot.width, 'rgba(156, 184, 214, 0.75)', [2.5, 2.5]);
+        }
+      }
+    }
+
     // Hover crosshair
     if (this.hoverNormX !== null) {
       const hx = plot.x + this.hoverNormX * plot.width;
@@ -2815,18 +3287,24 @@ export class WaveformRenderer {
       ctx.stroke();
     }
 
-    // Pinned / active replay cursor line & intersection dots
-    if (this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count) {
-      const tCur = this.getSeriesSampleTime(this.seriesB, this.cursorIndex);
+    // Pinned / active replay cursor line & intersection dots (or steady-trim single-sample markers)
+    const hasCursor = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count;
+    const dotSampleIndex = hasCursor
+      ? this.cursorIndex!
+      : (this.seriesB && this.seriesB.count === 1 ? 0 : null);
+    if (dotSampleIndex !== null && this.seriesB) {
+      const tCur = this.getSeriesSampleTime(this.seriesB, dotSampleIndex);
       const nx = timeToNormX(tCur, viewStart, viewWindow);
       if (nx >= 0 && nx <= 1) {
         const cx = plot.x + nx * plot.width;
-        ctx.strokeStyle = 'rgba(255,176,66,0.92)';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(cx, plot.y);
-        ctx.lineTo(cx, plot.y + plot.height);
-        ctx.stroke();
+        if (hasCursor) {
+          ctx.strokeStyle = 'rgba(255,176,66,0.92)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(cx, plot.y);
+          ctx.lineTo(cx, plot.y + plot.height);
+          ctx.stroke();
+        }
 
         const traceLimit = Math.min(group.traces.length, MAX_TRACES);
         const deltaLookup = this.deltaConfig.enabled
@@ -2837,7 +3315,7 @@ export class WaveformRenderer {
           if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
           const val = this.deltaConfig.enabled
             ? this.sampleDeltaValueAt(i, deltaLookup)
-            : this.seriesB.getTracePlotValueAt(trace, this.cursorIndex, this.units);
+            : this.seriesB.getTracePlotValueAt(trace, dotSampleIndex, this.units);
           if (!Number.isFinite(val)) continue;
           const ny = valueToNormY(val, this.yMin, this.yMax);
           const sy = plot.y + (1 - ny) * plot.height;
@@ -2892,6 +3370,7 @@ export class WaveformRenderer {
       this.reconcileCursorWithSeriesB(this.seriesB);
       anyUploaded = this.syncDeltaCache(gl, group);
     } else if (this.presetMode) {
+      this.reconcileCursorWithSeriesB(this.seriesB);
       for (let p = 0; p < this.presetEntries.length; p += 1) {
         const uploaded = this.syncSeriesCache(gl, this.getPresetCache(p), this.presetEntries[p]!.series, group);
         if (uploaded) anyUploaded = true;
@@ -2925,24 +3404,22 @@ export class WaveformRenderer {
         gl.enable(gl.SCISSOR_TEST);
         gl.scissor(scX, scY, scW, scH);
 
-        if (this.seriesB && this.seriesB.count >= 2) {
+        if ((this.seriesB && this.seriesB.count >= 2) || this.caliperRange !== null || this.episodeMarkers !== null) {
           this.buildAndDrawEventBandsWebGL2(gl, this.seriesB, plot);
         }
 
         if (this.deltaConfig.enabled) {
           this.drawDeltaTracesWebGL2(gl, group, plot);
         } else if (this.presetMode) {
-          for (let p = this.presetEntries.length - 1; p >= 0; p -= 1) {
+          for (const p of this.getPresetDrawOrder()) {
             const entry = this.presetEntries[p]!;
             if (entry.series.count < 2) continue;
-            const spec = PRESET_OVERLAY_PALETTE[p % PRESET_OVERLAY_PALETTE.length]!;
-            const singleTraceOverride = group.traces.length === 1 || Boolean(entry.color);
-            const colorOverrideRgba = singleTraceOverride ? parseHexColor(entry.color ?? spec.color, 1) : null;
+            const style = this.resolvePresetDrawStyle(p, group);
             this.drawSeriesTracesWebGL2(gl, this.getPresetCache(p), entry.series, group, plot, {
-              lineStyle: entry.lineStyle ?? spec.lineStyle,
-              alpha: entry.alpha ?? spec.alpha,
-              widthPx: entry.widthPx ?? spec.widthPx,
-              colorOverrideRgba,
+              lineStyle: style.lineStyle,
+              alpha: style.alpha,
+              widthPx: style.widthPx,
+              colorOverrideRgba: style.colorRgba,
             });
           }
         } else {
@@ -3017,6 +3494,9 @@ export class WaveformRenderer {
     this.seriesB = null;
     this.seriesA = null;
     this.presetEntries = [];
+    this.episodeMode = false;
+    this.episodeMarkers = null;
+    this.episodeFocusTrackId = null;
     this.deltaCache.seriesA = null;
     this.deltaCache.seriesB = null;
   }

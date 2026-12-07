@@ -198,6 +198,74 @@ export function inferFrictionTireState(params: {
   );
 }
 
+/**
+ * Extracts a synchronized 2×2 corner friction snapshot directly from `series`
+ * at `sampleIndex` (clamped defensively into `[0, series.count - 1]`).
+ * Returns `null` if `series` is null/empty or `sampleIndex` is non-finite.
+ */
+export function extractFrictionCornersAtIndex(
+  series: OscilloscopeSeries | null,
+  sampleIndex: number,
+): readonly [
+  CornerFrictionSnapshot,
+  CornerFrictionSnapshot,
+  CornerFrictionSnapshot,
+  CornerFrictionSnapshot,
+] | null {
+  if (!series || series.count === 0 || !Number.isFinite(sampleIndex)) return null;
+  const idx = clamp(Math.round(sampleIndex), 0, series.count - 1);
+  const O = TELEMETRY_SAMPLE_V6_OFFSETS;
+  const storage = series.words;
+  const base = series.getWordOffsetForIndex(idx);
+  const rawFlags = storage[base + O.flags]!;
+  const flags = Number.isFinite(rawFlags) ? Math.trunc(rawFlags) : 0;
+  const lockWheel = decodeTelemetrySampleLockWheel(flags);
+  const rawCarSpd = storage[base + O.speed_kph]!;
+  const carSpd = Number.isFinite(rawCarSpd) ? rawCarSpd : 0;
+
+  const corners: CornerFrictionSnapshot[] = [];
+  for (let c = 0; c < 4; c += 1) {
+    const key = FRICTION_CORNER_KEYS[c]!;
+    const rawFx = storage[base + O.tire_fx + c]!;
+    const rawFy = storage[base + O.tire_fy + c]!;
+    const rawFmax = storage[base + O.tire_fmax + c]!;
+    const rawUsage = storage[base + O.tire_usage + c]!;
+    const rawLoad = storage[base + O.loads + c]!;
+    const rawWSpd = storage[base + O.wheel_kph + c]!;
+
+    const fx = Number.isFinite(rawFx) ? rawFx : 0;
+    const fy = Number.isFinite(rawFy) ? rawFy : 0;
+    const fMax = Number.isFinite(rawFmax) ? Math.max(0, rawFmax) : 0;
+    const usage = Number.isFinite(rawUsage)
+      ? clamp(rawUsage, 0, 1.5)
+      : (fMax > 1e-6 ? clamp(Math.hypot(fx, fy) / fMax, 0, 1.5) : 0);
+    const loadN = Number.isFinite(rawLoad) ? rawLoad : 0;
+    const wheelSpeedKph = Number.isFinite(rawWSpd) ? rawWSpd : 0;
+    const state = inferFrictionTireStateScalar(
+      undefined,
+      undefined,
+      loadN,
+      fMax,
+      usage,
+      lockWheel === key,
+      wheelSpeedKph,
+      carSpd,
+    );
+    corners.push({
+      key,
+      fx,
+      fy,
+      fMax,
+      usage,
+      state,
+      color: FRICTION_STATE_COLORS[state],
+      label: FRICTION_STATE_LABELS[state],
+      wheelSpeedKph,
+    });
+  }
+  return [corners[0]!, corners[1]!, corners[2]!, corners[3]!] as const;
+}
+
 const FLAT_VERT_SRC = `#version 300 es
 precision highp float;
 
@@ -778,7 +846,7 @@ export class FrictionCirclesRenderer {
     sampleIndex: number,
     options?: { referencePeakN?: number; rebuildTrail?: boolean },
   ): void {
-    if (series.count === 0) return;
+    if (series.count === 0 || !Number.isFinite(sampleIndex)) return;
     const idx = clamp(Math.round(sampleIndex), 0, series.count - 1);
     if (options?.referencePeakN !== undefined && Number.isFinite(options.referencePeakN)) {
       this.fRefN = Math.max(1000, options.referencePeakN);
@@ -786,9 +854,6 @@ export class FrictionCirclesRenderer {
 
     const O = TELEMETRY_SAMPLE_V6_OFFSETS;
     const storage = series.words;
-    const cap = series.capacity;
-    const head = series.head;
-    const stride = series.sampleStride;
     const rebuild = options?.rebuildTrail ?? true;
 
     const startIdx = rebuild ? Math.max(0, idx - this.trailCapacity + 1) : idx;
@@ -797,8 +862,7 @@ export class FrictionCirclesRenderer {
     }
 
     for (let sIdx = startIdx; sIdx <= idx; sIdx += 1) {
-      const slot = head + sIdx;
-      const base = (slot >= cap ? slot - cap : slot) * stride;
+      const base = series.getWordOffsetForIndex(sIdx);
       const rawT = storage[base + O.t]!;
       const t = Number.isFinite(rawT) ? rawT : 0;
       const rawFlags = storage[base + O.flags]!;
@@ -852,6 +916,31 @@ export class FrictionCirclesRenderer {
       }
     }
     this.geometryDirty = true;
+  }
+
+  /**
+   * Synchronizes the 2×2 friction circles and fading trail directly from `series`
+   * at timestamp `tSec` (defaults to relative episode time `t ∈ [0, T]`).
+   * Returns the resolved clamped sample index or `-1` if `series` is empty / `tSec` invalid.
+   */
+  updateFromSeriesTime(
+    series: OscilloscopeSeries | null,
+    tSec: number,
+    options?: {
+      relative?: boolean;
+      aligned?: boolean;
+      referencePeakN?: number;
+      rebuildTrail?: boolean;
+    },
+  ): number {
+    if (!series || series.count === 0 || !Number.isFinite(tSec)) return -1;
+    const idx = series.findNearestIndexByTime(tSec, {
+      relative: options?.aligned ? false : (options?.relative ?? true),
+      aligned: options?.aligned ?? false,
+    });
+    if (idx < 0) return -1;
+    this.updateFromSeriesIndex(series, idx, options);
+    return idx;
   }
 
   resize(width: number, height: number, dpr = 1): void {
