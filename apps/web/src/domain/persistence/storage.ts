@@ -1125,3 +1125,174 @@ export function loadLayoutPreferences(storageArg?: StorageLike | null): LoadLayo
     fallbackReason: null,
   };
 }
+
+/* ==================== THREE-ZONE PANE SPLIT PERSISTENCE ==================== */
+
+export const FS01_PANE_SPLIT_STORAGE_KEY = 'fs01.ui.pane-split.v1' as const;
+export const PANE_SPLIT_SCHEMA_VERSION = 1 as const;
+
+/** 左侧列（3D 台架 + 调校/激励工作台）占主工作区宽度的默认百分比与可拖动范围。 */
+export const PANE_SPLIT_LEFT_COLUMN_DEFAULT = 54 as const;
+/** 下限 44% 保证最小 1280px 窗口下左侧调校工作台仍有约 560px 可用宽度。 */
+export const PANE_SPLIT_LEFT_COLUMN_RANGE: readonly [number, number] = Object.freeze([44, 66] as const);
+
+/** 3D 台架区占左侧列高度的默认百分比与可拖动范围。 */
+export const PANE_SPLIT_STAGE_ROW_DEFAULT = 52 as const;
+/** 下限 32% 保证最小 800px 窗口高度下 3D 台架仍有约 240px 高度。 */
+export const PANE_SPLIT_STAGE_ROW_RANGE: readonly [number, number] = Object.freeze([32, 72] as const);
+
+export interface PaneSplitPreferences {
+  /** 左侧列宽度占主工作区宽度的百分比。 */
+  readonly leftColumnPct: number;
+  /** 3D 台架区高度占左侧列高度的百分比。 */
+  readonly stageRowPct: number;
+  /** 示波器底部状态空间面板是否收纳为标题条。 */
+  readonly stateSpaceCollapsed: boolean;
+}
+
+export interface PaneSplitEnvelopeV1 {
+  readonly schemaVersion: typeof PANE_SPLIT_SCHEMA_VERSION;
+  readonly leftColumnPct: number;
+  readonly stageRowPct: number;
+  readonly stateSpaceCollapsed: boolean;
+}
+
+export interface MigratePaneSplitResult {
+  readonly preferences: PaneSplitPreferences;
+  readonly valid: boolean;
+  readonly reason: string | null;
+}
+
+export interface LoadPaneSplitResult {
+  readonly preferences: PaneSplitPreferences;
+  readonly source: 'v1' | 'default';
+  readonly fallbackReason: string | null;
+}
+
+export function createDefaultPaneSplitPreferences(): PaneSplitPreferences {
+  return {
+    leftColumnPct: PANE_SPLIT_LEFT_COLUMN_DEFAULT,
+    stageRowPct: PANE_SPLIT_STAGE_ROW_DEFAULT,
+    stateSpaceCollapsed: false,
+  };
+}
+
+/** 将分区百分比钳制到 [min, max] 并保留一位小数；非有限值回退到默认值。 */
+export function clampPaneSplitPct(
+  value: number,
+  range: readonly [number, number],
+  fallback: number,
+): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.round(clamp(value, range[0], range[1]) * 10) / 10;
+}
+
+function sanitizePaneSplitPct(
+  raw: unknown,
+  range: readonly [number, number],
+  fallback: number,
+): number {
+  const parsed = coerceNumber(raw, false);
+  if (parsed === null) return fallback;
+  return clampPaneSplitPct(parsed, range, fallback);
+}
+
+/**
+ * 纯校验：仅接受 v1 信封；字段缺失或类型非法时逐字段回退默认值，
+ * 非对象 / 原型污染键 / 未知版本整体回退默认值。
+ */
+export function migratePaneSplitPreferences(raw: unknown): MigratePaneSplitResult {
+  const defaults = createDefaultPaneSplitPreferences();
+  if (!isPlainRecord(raw)) {
+    return {
+      preferences: defaults,
+      valid: false,
+      reason: 'Pane split preferences payload must be a plain object',
+    };
+  }
+  if (hasForbiddenKeys(raw)) {
+    return {
+      preferences: defaults,
+      valid: false,
+      reason: 'Rejected prototype-polluting key in pane split preferences',
+    };
+  }
+  if (raw.schemaVersion !== PANE_SPLIT_SCHEMA_VERSION) {
+    return {
+      preferences: defaults,
+      valid: false,
+      reason: `Unsupported pane split schemaVersion: ${String(raw.schemaVersion)}`,
+    };
+  }
+  return {
+    preferences: {
+      leftColumnPct: sanitizePaneSplitPct(
+        raw.leftColumnPct,
+        PANE_SPLIT_LEFT_COLUMN_RANGE,
+        PANE_SPLIT_LEFT_COLUMN_DEFAULT,
+      ),
+      stageRowPct: sanitizePaneSplitPct(
+        raw.stageRowPct,
+        PANE_SPLIT_STAGE_ROW_RANGE,
+        PANE_SPLIT_STAGE_ROW_DEFAULT,
+      ),
+      stateSpaceCollapsed: raw.stateSpaceCollapsed === true,
+    },
+    valid: true,
+    reason: null,
+  };
+}
+
+export function serializePaneSplitV1(preferences: PaneSplitPreferences): string {
+  const envelope: PaneSplitEnvelopeV1 = {
+    schemaVersion: PANE_SPLIT_SCHEMA_VERSION,
+    leftColumnPct: clampPaneSplitPct(
+      preferences.leftColumnPct,
+      PANE_SPLIT_LEFT_COLUMN_RANGE,
+      PANE_SPLIT_LEFT_COLUMN_DEFAULT,
+    ),
+    stageRowPct: clampPaneSplitPct(
+      preferences.stageRowPct,
+      PANE_SPLIT_STAGE_ROW_RANGE,
+      PANE_SPLIT_STAGE_ROW_DEFAULT,
+    ),
+    stateSpaceCollapsed: preferences.stateSpaceCollapsed,
+  };
+  return JSON.stringify(envelope);
+}
+
+export function savePaneSplitPreferences(
+  preferences: PaneSplitPreferences,
+  storageArg?: StorageLike | null,
+): boolean {
+  const storage = storageArg === undefined ? getDefaultStorage() : storageArg;
+  if (!storage) return false;
+  return writeAndVerify(storage, FS01_PANE_SPLIT_STORAGE_KEY, serializePaneSplitV1(preferences));
+}
+
+export function loadPaneSplitPreferences(storageArg?: StorageLike | null): LoadPaneSplitResult {
+  const defaults = createDefaultPaneSplitPreferences();
+  const storage = storageArg === undefined ? getDefaultStorage() : storageArg;
+  if (!storage) {
+    return { preferences: defaults, source: 'default', fallbackReason: 'Storage unavailable' };
+  }
+
+  const read = safeGetItem(storage, FS01_PANE_SPLIT_STORAGE_KEY);
+  if (!read.ok) {
+    return { preferences: defaults, source: 'default', fallbackReason: read.error };
+  }
+  if (read.value === null) {
+    return { preferences: defaults, source: 'default', fallbackReason: null };
+  }
+
+  const parsed = parseJsonSafe(read.value);
+  if (!parsed.ok) {
+    return { preferences: defaults, source: 'default', fallbackReason: parsed.error };
+  }
+
+  const migrated = migratePaneSplitPreferences(parsed.value);
+  if (!migrated.valid) {
+    return { preferences: defaults, source: 'default', fallbackReason: migrated.reason };
+  }
+  return { preferences: migrated.preferences, source: 'v1', fallbackReason: null };
+}

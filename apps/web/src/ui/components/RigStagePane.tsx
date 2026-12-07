@@ -347,10 +347,14 @@ export function RigStagePane() {
       </Show>
 
       {/* Top-Right Hover Pick HUD */}
-      <div id="rigPickHud" class={hoveredMeta() ? 'rig-pick-hud mono active' : 'rig-pick-hud mono'}>
+      <div
+        id="rigPickHud"
+        class={hoveredMeta() ? 'rig-pick-hud mono active' : 'rig-pick-hud mono'}
+        title="17-OBB 解析拾取：单击车体部件可直接开启左下对应子系统调校标签"
+      >
         <Show
           when={hoveredMeta()}
-          fallback={<span>17-OBB 拾取就绪 · 点击车体部件直开调校标签</span>}
+          fallback={<span class="rig-pick-idle">拾取就绪</span>}
         >
           {(meta) => (
             <span>

@@ -6,13 +6,21 @@ import {
   type WorkstationStore,
 } from './domain/workstation';
 import { getWorkstationStore } from './app/composition/workstation';
+import {
+  PANE_SPLIT_LEFT_COLUMN_DEFAULT,
+  PANE_SPLIT_LEFT_COLUMN_RANGE,
+  PANE_SPLIT_STAGE_ROW_DEFAULT,
+  PANE_SPLIT_STAGE_ROW_RANGE,
+} from './domain/persistence/storage';
 import { TopInstrumentBar } from './ui/components/TopInstrumentBar';
 import { RigStagePane } from './ui/components/RigStagePane';
 import { BottomLeftBench } from './ui/components/BottomLeftBench';
 import { RightOscilloscopeColumn } from './ui/components/RightOscilloscopeColumn';
+import { PaneSplitter } from './ui/components/PaneSplitter';
 import { CarpetSweepWorkspace } from './ui/components/CarpetSweepWorkspace';
 import { GraphicsSettingsModal } from './ui/components/GraphicsSettingsModal';
 import { SelfTestModal } from './ui/components/SelfTestModal';
+import { createPaneSplitController } from './ui/hooks/pane-split';
 
 const NUMBER_CAMERA_PRESETS: readonly CameraPresetName[] = [
   'threeQuarter',
@@ -37,6 +45,10 @@ export interface AppProps {
 
 export default function App(props: AppProps = {}) {
   const store = props.store ?? getWorkstationStore();
+  const split = createPaneSplitController();
+
+  let mainWorkspaceEl: HTMLElement | undefined;
+  let leftColumnEl: HTMLElement | undefined;
 
   onMount(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -136,6 +148,12 @@ export default function App(props: AppProps = {}) {
         class="app-shell"
         data-workspace={store.workspaceMode()}
         data-bench-mode={store.leftBenchMode()}
+        style={{
+          '--pane-left-col': `${split.leftColumnPct().toFixed(1)}fr`,
+          '--pane-osc-col': `${(100 - split.leftColumnPct()).toFixed(1)}fr`,
+          '--pane-stage-row': `${split.stageRowPct().toFixed(1)}fr`,
+          '--pane-bench-row': `${(100 - split.stageRowPct()).toFixed(1)}fr`,
+        }}
       >
         <TopInstrumentBar />
 
@@ -143,12 +161,41 @@ export default function App(props: AppProps = {}) {
           when={store.workspaceMode() === 'rig'}
           fallback={<CarpetSweepWorkspace />}
         >
-          <main id="mainWorkspace" class="main-workspace">
-            <section class="left-column">
+          <main id="mainWorkspace" class="main-workspace" ref={mainWorkspaceEl}>
+            <section class="left-column" ref={leftColumnEl}>
               <RigStagePane />
+              <PaneSplitter
+                id="splitterStageBench"
+                direction="row"
+                label="3D 台架与调校工作台高度分割线"
+                hint="拖动调整 3D 台架 / 调校与激励工作台 的高度比例 · 方向键微调 · 双击恢复默认"
+                value={split.stageRowPct()}
+                min={PANE_SPLIT_STAGE_ROW_RANGE[0]}
+                max={PANE_SPLIT_STAGE_ROW_RANGE[1]}
+                defaultValue={PANE_SPLIT_STAGE_ROW_DEFAULT}
+                controls="rigStagePane bottomLeftBench"
+                containerRef={() => leftColumnEl}
+                onChange={split.setStageRowPct}
+              />
               <BottomLeftBench />
             </section>
-            <RightOscilloscopeColumn />
+            <PaneSplitter
+              id="splitterLeftOsc"
+              direction="column"
+              label="3D 与调校工作台列、示波器列宽度分割线"
+              hint="拖动调整 3D + 调校工作台 / 示波器 的宽度比例 · 方向键微调 · 双击恢复默认"
+              value={split.leftColumnPct()}
+              min={PANE_SPLIT_LEFT_COLUMN_RANGE[0]}
+              max={PANE_SPLIT_LEFT_COLUMN_RANGE[1]}
+              defaultValue={PANE_SPLIT_LEFT_COLUMN_DEFAULT}
+              controls="rigStagePane bottomLeftBench rightOscilloscopeColumn"
+              containerRef={() => mainWorkspaceEl}
+              onChange={split.setLeftColumnPct}
+            />
+            <RightOscilloscopeColumn
+              stateSpaceCollapsed={split.stateSpaceCollapsed()}
+              onStateSpaceCollapsedChange={split.setStateSpaceCollapsed}
+            />
           </main>
         </Show>
 

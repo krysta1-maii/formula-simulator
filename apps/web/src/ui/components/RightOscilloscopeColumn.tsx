@@ -394,11 +394,21 @@ function GgCanvasHost() {
  * Right Full-Height Multi-Lane Oscilloscope Column:
  * - Top Cross-Preset Comparison Bar (2-4 tuning presets, Δ B-A toggle, dual-cursor caliper, +lane)
  * - 1..6 vertically stacked synchronized channel lanes with clickable SVG keypoint/departure flags
- * - Shared time axis bar + compact 2x2 Friction Circles <-> G-G Envelope bottom switcher
+ * - Shared time axis bar + compact 2x2 Friction Circles <-> G-G Envelope bottom switcher,
+ *   which can be stowed to its header strip so the waveform lanes get the extra height
  */
-export function RightOscilloscopeColumn() {
+export interface RightOscilloscopeColumnProps {
+  /** 底部状态空间面板是否收纳为标题条（由 App 的布局控制器持久化）。 */
+  readonly stateSpaceCollapsed?: boolean;
+  readonly onStateSpaceCollapsedChange?: (collapsed: boolean) => void;
+}
+
+export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}) {
   const setupTabs = useSetupTabs();
   const osc = useOscilloscopeStack();
+
+  const stateSpaceCollapsed = () => props.stateSpaceCollapsed === true;
+  const toggleStateSpace = () => props.onStateSpaceCollapsedChange?.(!stateSpaceCollapsed());
 
   const compareChoices = createMemo(() => setupTabs.presets());
   const isCompareActive = () => osc.sourceMode() === 'compare';
@@ -482,6 +492,7 @@ export function RightOscilloscopeColumn() {
     <aside id="rightOscilloscopeColumn" class="osc-column" aria-label="右侧全高多通道示波器">
       {/* Top Cross-Preset Comparison Bar */}
       <div id="oscCompBar" class="osc-comp-bar">
+        <span class="grp-cap">预设对比</span>
         <div
           id="presetCheckGroup"
           class="preset-checks"
@@ -685,7 +696,10 @@ export function RightOscilloscopeColumn() {
       </div>
 
       {/* Bottom Compact State-Space Panel: 2x2 Friction Circles <-> G-G Envelope */}
-      <div id="oscStateSpacePanel" class="state-space-panel">
+      <div
+        id="oscStateSpacePanel"
+        class={stateSpaceCollapsed() ? 'state-space-panel is-collapsed' : 'state-space-panel'}
+      >
         <div class="ss-header">
           <div class="ss-toggle" role="tablist" aria-label="状态空间图切换">
             <button
@@ -710,56 +724,71 @@ export function RightOscilloscopeColumn() {
             </button>
           </div>
 
-          <div id="ssSummary" class="ss-summary">
-            <Show
-              when={isFriction()}
-              fallback={
-                <Show when={osc.ggSnapshot()?.presets[0]} fallback={<span>等待 G-G 采样</span>}>
-                  {(primary) => (
-                    <>
-                      <span>
-                        max|ay| <b>{primary().peakLatG.toFixed(2)}g</b>
-                      </span>
-                      <span>
-                        max|ax| <b>{Math.max(primary().peakAccelG, primary().peakDecelG).toFixed(2)}g</b>
-                      </span>
-                    </>
+          <div class="ss-header-right">
+            <div id="ssSummary" class="ss-summary">
+              <Show
+                when={isFriction()}
+                fallback={
+                  <Show when={osc.ggSnapshot()?.presets[0]} fallback={<span>等待 G-G 采样</span>}>
+                    {(primary) => (
+                      <>
+                        <span>
+                          max|ay| <b>{primary().peakLatG.toFixed(2)}g</b>
+                        </span>
+                        <span>
+                          max|ax| <b>{Math.max(primary().peakAccelG, primary().peakDecelG).toFixed(2)}g</b>
+                        </span>
+                      </>
+                    )}
+                  </Show>
+                }
+              >
+                <Show when={osc.frictionState()} fallback={<span>四轮抓地监控就绪</span>}>
+                  {(fs) => (
+                    <For each={fs().corners}>
+                      {(c) => (
+                        <span>
+                          {c.key}{' '}
+                          <b
+                            style={{
+                              color:
+                                c.state === 'LOCK' || c.state === 'SLIDE'
+                                  ? 'var(--crimson)'
+                                  : c.usage >= 0.85
+                                    ? 'var(--amber)'
+                                    : 'var(--text-primary)',
+                            }}
+                          >
+                            {Math.round(c.usage * 100)}%
+                          </b>
+                        </span>
+                      )}
+                    </For>
                   )}
                 </Show>
-              }
-            >
-              <Show when={osc.frictionState()} fallback={<span>四轮抓地监控就绪</span>}>
-                {(fs) => (
-                  <For each={fs().corners}>
-                    {(c) => (
-                      <span>
-                        {c.key}{' '}
-                        <b
-                          style={{
-                            color:
-                              c.state === 'LOCK' || c.state === 'SLIDE'
-                                ? 'var(--crimson)'
-                                : c.usage >= 0.85
-                                  ? 'var(--amber)'
-                                  : 'var(--text-primary)',
-                          }}
-                        >
-                          {Math.round(c.usage * 100)}%
-                        </b>
-                      </span>
-                    )}
-                  </For>
-                )}
               </Show>
-            </Show>
+            </div>
+            <button
+              id="btnToggleStateSpace"
+              type="button"
+              class="ss-collapse-btn"
+              aria-expanded={!stateSpaceCollapsed()}
+              aria-controls="oscStateSpaceBody"
+              title={stateSpaceCollapsed() ? '展开状态空间图' : '收纳状态空间图（仅保留读数条）'}
+              onClick={toggleStateSpace}
+            >
+              {stateSpaceCollapsed() ? '▴' : '▾'}
+            </button>
           </div>
         </div>
 
-        <div class="ss-body">
-          <Show when={isFriction()} fallback={<GgCanvasHost />}>
-            <FrictionCanvasHost />
-          </Show>
-        </div>
+        <Show when={!stateSpaceCollapsed()}>
+          <div id="oscStateSpaceBody" class="ss-body">
+            <Show when={isFriction()} fallback={<GgCanvasHost />}>
+              <FrictionCanvasHost />
+            </Show>
+          </div>
+        </Show>
       </div>
     </aside>
   );

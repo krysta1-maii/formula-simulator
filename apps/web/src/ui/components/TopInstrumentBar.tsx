@@ -14,8 +14,8 @@ import {
  * - Vehicle tuning preset & excitation preset quick-selects
  * - Transport cluster (`▶ 注入激励 / ⏸ / ±10ms / playback rate`)
  * - Departure diagnosis status lamp
- * - `.fs01replay / CSV / Parquet` import/export dropdown
- * - Engineering poster screenshot & 30-item physics self-test trigger
+ * - `数据存取` dropdown: `.fs01replay / CSV / Parquet` export, replay import & engineering poster PNG
+ * - 30-item physics self-test trigger (stays on the bar as a pass/fail status indicator)
  * - Workspace switcher (`[台架主工作区 | 双参热力图室]`) & `⚙ 图形画质` button
  */
 export function TopInstrumentBar() {
@@ -36,8 +36,15 @@ export function TopInstrumentBar() {
         setExportOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportOpen(false);
+    };
     document.addEventListener('pointerdown', onDown);
-    onCleanup(() => document.removeEventListener('pointerdown', onDown));
+    document.addEventListener('keydown', onKey);
+    onCleanup(() => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    });
   });
 
   const cyclePlaybackRate = () => {
@@ -109,8 +116,8 @@ export function TopInstrumentBar() {
 
   const selfTestStatusClass = () => {
     const r = store.selfTestReport();
-    if (!r) return 'act-btn mono';
-    return r.allPass ? 'act-btn pass mono' : 'act-btn fail mono';
+    if (!r) return 'act-btn ghost mono';
+    return r.allPass ? 'act-btn ghost pass mono' : 'act-btn ghost fail mono';
   };
 
   return (
@@ -119,7 +126,7 @@ export function TopInstrumentBar() {
       <div class="brand-block">
         <div class="brand-mark">F1</div>
         <span class="brand-title">FS-01</span>
-        <span class="brand-ver">v0.9.0</span>
+        <span class="brand-ver">v0.9.1</span>
       </div>
 
       {/* Vehicle Tuning Preset Quick-Select */}
@@ -252,66 +259,85 @@ export function TopInstrumentBar() {
 
       <div class="bar-spacer" />
 
-      {/* Replay Import/Export Dropdown */}
+      {/* Data Export / Replay I/O Dropdown (CSS show/hide so menu ids stay in the DOM) */}
       <div ref={exportWrapRef} class="dropdown-wrap">
         <button
           id="btnReplayIo"
           type="button"
-          class="act-btn mono"
+          class="act-btn ghost"
+          aria-haspopup="menu"
           aria-expanded={exportOpen()}
           disabled={osc.busyIo()}
-          title=".fs01replay / CSV / Parquet 回放存取"
+          title="回放与遥测数据导出、载入，以及工程海报截图"
           onClick={() => setExportOpen((v) => !v)}
         >
-          .fs01replay<span class="export-ext-full"> / CSV / Parquet</span> ▾
+          数据存取 ▾
         </button>
-        <Show when={exportOpen()}>
-          <div id="exportPop" class="export-pop" role="menu">
-            <button
-              type="button"
-              role="menuitem"
-              class="export-item"
-              onClick={() => void handleExport('fs01replay')}
-            >
-              <span>导出工程回放包</span>
-              <span class="mono">.fs01replay</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              class="export-item"
-              onClick={() => void handleExport('csv')}
-            >
-              <span>导出 84 列遥测表</span>
-              <span class="mono">.csv</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              class="export-item"
-              onClick={() => {
-                setExportOpen(false);
-                if (store.sweep.getCompletedResult()) {
-                  void store.sweep.exportParquet();
-                } else {
-                  store.showToast('请先在双参热力图室运行一次扫掠后再导出 Parquet');
-                }
-              }}
-            >
-              <span>导出扫掠列式归档</span>
-              <span class="mono">.parquet</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              class="export-item"
-              onClick={() => void handleImportClick()}
-            >
-              <span>载入本地回放文件…</span>
-              <span class="mono">打开</span>
-            </button>
-          </div>
-        </Show>
+        <div id="exportPop" class={exportOpen() ? 'export-pop open' : 'export-pop'} role="menu">
+          <div class="menu-cap">导出</div>
+          <button
+            id="btnExportReplay"
+            type="button"
+            role="menuitem"
+            class="export-item"
+            onClick={() => void handleExport('fs01replay')}
+          >
+            <span>导出工程回放包</span>
+            <span class="mono">.fs01replay</span>
+          </button>
+          <button
+            id="btnExportCsv"
+            type="button"
+            role="menuitem"
+            class="export-item"
+            onClick={() => void handleExport('csv')}
+          >
+            <span>导出 84 列遥测表</span>
+            <span class="mono">.csv</span>
+          </button>
+          <button
+            id="btnExportParquet"
+            type="button"
+            role="menuitem"
+            class="export-item"
+            onClick={() => {
+              setExportOpen(false);
+              if (store.sweep.getCompletedResult()) {
+                void store.sweep.exportParquet();
+              } else {
+                store.showToast('请先在双参热力图室运行一次扫掠后再导出 Parquet');
+              }
+            }}
+          >
+            <span>导出扫掠列式归档</span>
+            <span class="mono">.parquet</span>
+          </button>
+          <button
+            id="btnPoster"
+            type="button"
+            role="menuitem"
+            class="export-item"
+            title="输出高分辨率无UI工程海报截图"
+            onClick={() => {
+              setExportOpen(false);
+              void store.exportPoster({ download: true });
+            }}
+          >
+            <span>工程海报截图</span>
+            <span class="mono">.png</span>
+          </button>
+          <div class="menu-cap">载入</div>
+          <button
+            id="btnImportReplay"
+            type="button"
+            role="menuitem"
+            class="export-item"
+            onClick={() => void handleImportClick()}
+          >
+            <span>载入本地回放文件…</span>
+            <span class="mono">打开</span>
+          </button>
+        </div>
         <input
           ref={replayFileInputRef}
           type="file"
@@ -320,17 +346,6 @@ export function TopInstrumentBar() {
           onChange={(e) => void handleFileChange(e)}
         />
       </div>
-
-      {/* Engineering Poster Screenshot */}
-      <button
-        id="btnPoster"
-        type="button"
-        class="act-btn"
-        title="输出高分辨率无UI工程海报截图"
-        onClick={() => void store.exportPoster({ download: true })}
-      >
-        海报截图
-      </button>
 
       {/* 30-item Physics Self-Test */}
       <button

@@ -36,6 +36,8 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
     expectAnchorsInFile('App.tsx', [
       'id="workstationShell"',
       'id="mainWorkspace"',
+      'id="splitterStageBench"',
+      'id="splitterLeftOsc"',
       '<TopInstrumentBar',
       '<RigStagePane',
       '<BottomLeftBench',
@@ -58,6 +60,7 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
       'id="btnPlaybackRate"',
       'id="departureLamp"',
       'id="btnReplayIo"',
+      'id="exportPop"',
       'id="btnPoster"',
       'id="btnSelfTest"',
       'id="wsMainBtn"',
@@ -88,6 +91,7 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
       'id="dynamicTabStrip"',
       'id="btnAddTab"',
       'id="btnSavePreset"',
+      'id="btnOnlyChanged"',
       '<SketchPlateViewer',
       '<FanCurveEditor',
     ]);
@@ -110,6 +114,7 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
       'data-lane-canvas',
       'osc-flag-group',
       'id="oscStateSpacePanel"',
+      'id="btnToggleStateSpace"',
       'id="btnViewFriction"',
       'id="btnViewGG"',
       'id="oscFrictionCanvas"',
@@ -136,6 +141,23 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
     ]);
     expectAnchorsInFile('ui/components/SelfTestModal.tsx', [
       'id="selfTestModal"',
+    ]);
+  });
+
+  it('PaneSplitter is an accessible, keyboard-operable separator', () => {
+    expectAnchorsInFile('ui/components/PaneSplitter.tsx', [
+      'role="separator"',
+      'aria-orientation',
+      'aria-valuenow',
+      'aria-valuemin',
+      'aria-valuemax',
+      'onPointerDown',
+      'onDblClick',
+      'onKeyDown',
+      "'ArrowLeft'",
+      "'ArrowUp'",
+      "'Home'",
+      "'End'",
     ]);
   });
 

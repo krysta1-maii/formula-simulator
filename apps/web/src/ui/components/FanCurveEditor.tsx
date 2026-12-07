@@ -367,6 +367,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   {(m) => <option value={m}>{DISPATCH_LABELS[m]}</option>}
                 </For>
               </select>
+              <span class="grp-cap">车轮</span>
               <div class="seg-selector" role="group" aria-label="编辑车轮角位">
                 <For each={CORNER_LABELS}>
                   {(cLabel, idx) => (
@@ -383,6 +384,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             </Show>
 
             <Show when={props.dimension === 'aero'}>
+              <span class="grp-cap">通道</span>
               <div class="seg-selector" role="group" aria-label="气动扰动通道">
                 <button
                   type="button"
@@ -402,6 +404,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             </Show>
 
             <Show when={props.dimension === 'driver'}>
+              <span class="grp-cap">通道</span>
               <div class="seg-selector" role="group" aria-label="车手操作通道">
                 <button
                   type="button"
@@ -428,6 +431,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             </Show>
 
             {/* 5-waveform segment selector */}
+            <span class="grp-cap">波形</span>
             <div id="segWaveformBar" class="seg-selector" role="group" aria-label="区间波形选择">
               <For each={CURVE_SEGMENT_KINDS}>
                 {(kind) => (
@@ -642,7 +646,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
       <div class="scrubber-pane">
         <div class="scrubber-pane-head">
           <span id="kpInspectorTitle">关键点与区间参数</span>
-          <span class="mono" style={{ 'font-size': '9.5px', color: 'var(--text-muted)' }}>
+          <span class="mono scrubber-pane-sub" style={{ 'font-size': '9.5px', color: 'var(--text-muted)' }}>
             单击加点 / 双击删点
           </span>
         </div>

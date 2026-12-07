@@ -37,6 +37,7 @@
   --plate-ink-soft: #5A5D62;
 
   --radius: 2px;
+  --splitter-size: 6px;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "JetBrains Mono", "SFMono-Regular", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
 }
@@ -67,6 +68,15 @@ body,
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+/* 分组小标题：把同一条工具栏里的控件按职责分段，降低平铺感 */
+.grp-cap {
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 button,
@@ -352,12 +362,27 @@ input:disabled {
   border-color: var(--border-strong);
 }
 
+/* 次级动作：默认无边框，悬停才显形，避免与主传输控件争夺注意力 */
+.act-btn.ghost {
+  border-color: transparent;
+  background: transparent;
+}
+
+.act-btn.ghost:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
 .act-btn.pass {
   color: #96D8B4;
 }
 
 .act-btn.fail {
   color: #F4A59D;
+  border-color: var(--crimson-border);
+}
+
+.act-btn.ghost.fail {
   border-color: var(--crimson-border);
 }
 
@@ -440,11 +465,26 @@ input:disabled {
   position: absolute;
   top: 32px;
   right: 0;
-  width: 210px;
+  width: 232px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   z-index: 60;
+  /* 用 CSS 显隐而非条件挂载：菜单项 id 在关闭态下仍留在 DOM 中 */
+  display: none;
+}
+
+.export-pop.open {
+  display: block;
+}
+
+.menu-cap {
+  padding: 6px 10px 3px;
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
 }
 
 .export-item {
@@ -559,7 +599,11 @@ input:disabled {
 /* ===================== MAIN WORKSPACE GRID ===================== */
 .main-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 54fr) minmax(0, 46fr);
+  /* 三分区宽度比例由 App 写入的 CSS 变量驱动（默认 54 : 46），中间一列是可拖动分割线。 */
+  grid-template-columns:
+    minmax(0, var(--pane-left-col, 54fr))
+    var(--splitter-size)
+    minmax(0, var(--pane-osc-col, 46fr));
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -568,19 +612,134 @@ input:disabled {
 
 .left-column {
   display: grid;
-  grid-template-rows: minmax(0, 52fr) minmax(0, 48fr);
-  border-right: 1px solid var(--border);
+  /* 3D 台架与调校/激励工作台的高度比例（默认 52 : 48），中间一行是可拖动分割线。 */
+  grid-template-rows:
+    minmax(0, var(--pane-stage-row, 52fr))
+    var(--splitter-size)
+    minmax(0, var(--pane-bench-row, 48fr));
   height: 100%;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
 
+/* ===================== DRAGGABLE PANE SPLITTERS ===================== */
+.pane-splitter {
+  position: relative;
+  z-index: 6;
+  background: var(--bg-base);
+  touch-action: none;
+  outline: none;
+}
+
+.pane-splitter.is-column {
+  cursor: col-resize;
+}
+
+.pane-splitter.is-row {
+  cursor: row-resize;
+}
+
+/* 1px 分区线 */
+.pane-splitter::before {
+  content: '';
+  position: absolute;
+  background: var(--border);
+  pointer-events: none;
+  transition: background 0.12s;
+}
+
+.pane-splitter.is-column::before {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-0.5px);
+}
+
+.pane-splitter.is-row::before {
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  transform: translateY(-0.5px);
+}
+
+/* 向两侧各扩展 4px 的命中区，便于指针与触控抓取 */
+.pane-splitter::after {
+  content: '';
+  position: absolute;
+}
+
+.pane-splitter.is-column::after {
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  right: -4px;
+}
+
+.pane-splitter.is-row::after {
+  left: 0;
+  right: 0;
+  top: -4px;
+  bottom: -4px;
+}
+
+.pane-splitter-grip {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--border-strong);
+  border-radius: 1px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s, background 0.12s;
+}
+
+.pane-splitter.is-column .pane-splitter-grip {
+  width: 2px;
+  height: 28px;
+}
+
+.pane-splitter.is-row .pane-splitter-grip {
+  width: 28px;
+  height: 2px;
+}
+
+.pane-splitter:hover::before,
+.pane-splitter:focus-visible::before,
+.pane-splitter.is-dragging::before {
+  background: var(--amber-border);
+}
+
+.pane-splitter:hover .pane-splitter-grip,
+.pane-splitter:focus-visible .pane-splitter-grip,
+.pane-splitter.is-dragging .pane-splitter-grip {
+  opacity: 1;
+  background: var(--amber);
+}
+
+/* 拖动期间锁定光标与文本选择，避免指针划过画布时触发悬停拾取或选中 */
+body.is-pane-resizing,
+body.is-pane-resizing * {
+  user-select: none !important;
+}
+
+body.is-pane-resizing-col,
+body.is-pane-resizing-col * {
+  cursor: col-resize !important;
+}
+
+body.is-pane-resizing-row,
+body.is-pane-resizing-row * {
+  cursor: row-resize !important;
+}
+
 /* ===================== 2. TOP-LEFT 3D RIG STAGE ===================== */
 .rig-stage-pane {
   position: relative;
   background: radial-gradient(ellipse 75% 70% at 50% 48%, #1A1C20 0%, #121316 62%, #0E0F11 100%);
-  border-bottom: 1px solid var(--border);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -901,6 +1060,10 @@ input:disabled {
 .rig-pick-hud.active {
   border-color: var(--amber);
   color: var(--text-primary);
+}
+
+.rig-pick-idle {
+  color: var(--text-muted);
 }
 
 .rig-frozen-pill {
@@ -1409,6 +1572,8 @@ input:disabled {
   flex-direction: column;
   overflow-y: auto;
   min-height: 0;
+  /* 容器查询：窄面板下隐藏标题里的操作提示 */
+  container-type: inline-size;
 }
 
 .scrubber-pane-head {
@@ -1423,6 +1588,50 @@ input:disabled {
   color: var(--text-secondary);
   flex-shrink: 0;
   gap: 6px;
+}
+
+.scrubber-pane-head > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container (max-width: 236px) {
+  .scrubber-pane-sub {
+    display: none;
+  }
+}
+
+.scrubber-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+/* 过滤开关：默认收起，点击后只保留已修改参数 */
+.filter-chip {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10px;
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.filter-chip:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.filter-chip.on {
+  color: var(--amber);
+  border-color: var(--amber-border);
+  background: var(--amber-dim);
 }
 
 .reset-sub-btn {
@@ -1445,6 +1654,46 @@ input:disabled {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* 参数分组：整车规格 / 调校参数 */
+.scrubber-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scrubber-section + .scrubber-section {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.scrubber-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  height: 16px;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+}
+
+.scrubber-section-title {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.scrubber-section-count {
+  color: var(--text-muted);
+  font-size: 9.5px;
+  letter-spacing: 0;
+}
+
+.scrubber-empty {
+  padding: 10px 4px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 
 .scrubber-row {
@@ -1613,6 +1862,14 @@ input:disabled {
   font-size: 11px;
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+/* 工况栏分段：主项（v0 / 配平 / μ0）与路面项（坡度 / 倾角 / 定速）之间 */
+.cond-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+  flex-shrink: 0;
 }
 
 .cond-chip {
@@ -1815,6 +2072,7 @@ input:disabled {
   display: flex;
   align-items: center;
   gap: 5px;
+  flex: 1;
   overflow-x: auto;
   scrollbar-width: none;
   min-width: 0;
@@ -2154,6 +2412,11 @@ input:disabled {
   flex-shrink: 0;
 }
 
+/* 收纳态：只保留标题条（模式切换 + 读数 + 展开钮），把高度让给波形栏 */
+.state-space-panel.is-collapsed {
+  height: 26px;
+}
+
 .ss-header {
   height: 26px;
   padding: 0 8px;
@@ -2199,6 +2462,36 @@ input:disabled {
   display: flex;
   gap: 8px;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ss-header-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ss-collapse-btn {
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 9px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ss-collapse-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
 }
 
 .ss-body {

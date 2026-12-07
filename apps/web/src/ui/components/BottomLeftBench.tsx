@@ -100,6 +100,7 @@ export function BottomLeftBench() {
   const [addMenuOpen, setAddMenuOpen] = createSignal(false);
   const [saveOpen, setSaveOpen] = createSignal(false);
   const [presetNameDraft, setPresetNameDraft] = createSignal('');
+  const [onlyChanged, setOnlyChanged] = createSignal(false);
   let addWrapRef: HTMLDivElement | undefined;
 
   createEffect(() => {
@@ -120,6 +121,125 @@ export function BottomLeftBench() {
   });
 
   const modifiedSet = createMemo(() => new Set(setupTabs.modifiedSubsystems()));
+
+  /* ---- 调校参数分组与「仅已改」过滤 ---- */
+  const specFieldList = createMemo<readonly (keyof SpecV3)[]>(() => {
+    const meta = activeSubMeta();
+    if (!meta) return [];
+    return meta.specFields.filter((field) => field === 'chassisPreset' || Boolean(SPEC_FIELD_META[field]));
+  });
+  const setupFieldList = createMemo<readonly (keyof SetupV3)[]>(() => {
+    const meta = activeSubMeta();
+    if (!meta) return [];
+    return meta.setupFields.filter((field) => field === 'tireCompound' || Boolean(SETUP_FIELD_META[field]));
+  });
+
+  const isSpecFieldChanged = (field: keyof SpecV3): boolean =>
+    setupTabs.spec()[field] !== setupTabs.baselineSpec()[field];
+  const isSetupFieldChanged = (field: keyof SetupV3): boolean =>
+    setupTabs.setup()[field] !== setupTabs.baselineSetup()[field];
+
+  const visibleSpecFields = createMemo(() =>
+    onlyChanged() ? specFieldList().filter(isSpecFieldChanged) : specFieldList(),
+  );
+  const visibleSetupFields = createMemo(() =>
+    onlyChanged() ? setupFieldList().filter(isSetupFieldChanged) : setupFieldList(),
+  );
+  const changedSpecCount = createMemo(() => specFieldList().filter(isSpecFieldChanged).length);
+  const changedSetupCount = createMemo(() => setupFieldList().filter(isSetupFieldChanged).length);
+  const changedTotal = createMemo(() => changedSpecCount() + changedSetupCount());
+
+  const renderSpecField = (field: keyof SpecV3) => {
+    if (field === 'chassisPreset') {
+      return (
+        <div class="scrubber-row">
+          <div class="scrubber-meta">
+            <span class="scrubber-name">底盘规格模板</span>
+            <span class="scrubber-delta">
+              {setupTabs.spec().chassisPreset !== setupTabs.baselineSpec().chassisPreset ? '已改' : '—'}
+            </span>
+          </div>
+          <select
+            id="scrubber-chassisPreset"
+            class="scrubber-select"
+            value={setupTabs.spec().chassisPreset}
+            onChange={(e) =>
+              void setupTabs.updateSpecField('chassisPreset', e.currentTarget.value as ChassisPreset)}
+          >
+            <For each={['modern', 'lightweight', 'custom'] as ChassisPreset[]}>
+              {(preset) => <option value={preset}>{CHASSIS_LABELS[preset]}</option>}
+            </For>
+          </select>
+        </div>
+      );
+    }
+    const fm = SPEC_FIELD_META[field];
+    if (!fm) return null;
+    return (
+      <NumericScrubber
+        id={`scrubber-${field}`}
+        label={fm.label}
+        value={setupTabs.spec()[field] as number}
+        baseline={setupTabs.baselineSpec()[field] as number}
+        min={fm.range[0]}
+        max={fm.range[1]}
+        step={fm.step}
+        decimals={fm.decimals}
+        unit={fm.unit}
+        onChange={(v) => void setupTabs.updateSpecField(field, v as never)}
+      />
+    );
+  };
+
+  const renderSetupField = (field: keyof SetupV3) => {
+    if (field === 'tireCompound') {
+      return (
+        <div class="scrubber-row">
+          <div class="scrubber-meta">
+            <span class="scrubber-name">轮胎配方 Compound</span>
+            <span
+              class={
+                setupTabs.setup().tireCompound !== setupTabs.baselineSetup().tireCompound
+                  ? 'scrubber-delta changed'
+                  : 'scrubber-delta'
+              }
+            >
+              {setupTabs.setup().tireCompound !== setupTabs.baselineSetup().tireCompound
+                ? `← ${setupTabs.baselineSetup().tireCompound}`
+                : '—'}
+            </span>
+          </div>
+          <select
+            id="scrubber-tireCompound"
+            class="scrubber-select"
+            value={setupTabs.setup().tireCompound}
+            onChange={(e) =>
+              void setupTabs.updateSetupField('tireCompound', e.currentTarget.value as TireCompound)}
+          >
+            <For each={Array.from(VALID_TIRE_COMPOUNDS)}>
+              {(compound) => <option value={compound}>{compound}</option>}
+            </For>
+          </select>
+        </div>
+      );
+    }
+    const fm = SETUP_FIELD_META[field];
+    if (!fm) return null;
+    return (
+      <NumericScrubber
+        id={`scrubber-${field}`}
+        label={fm.label}
+        value={setupTabs.setup()[field] as number}
+        baseline={setupTabs.baselineSetup()[field] as number}
+        min={fm.range[0]}
+        max={fm.range[1]}
+        step={fm.step}
+        decimals={fm.decimals}
+        unit={fm.unit}
+        onChange={(v) => void setupTabs.updateSetupField(field, v as never)}
+      />
+    );
+  };
 
   const handleSavePresetSubmit = (e: Event) => {
     e.preventDefault();
@@ -391,115 +511,70 @@ export function BottomLeftBench() {
 
                 <div class="scrubber-pane">
                   <div class="scrubber-pane-head">
-                    <span id="scrubberGroupTitle">{meta().shortLabelZh} · 拖拽微调</span>
-                    <button
-                      id="btnResetSub"
-                      type="button"
-                      class="reset-sub-btn"
-                      onClick={() => void setupTabs.resetSubsystem(meta().id)}
-                    >
-                      恢复默认
-                    </button>
+                    <span id="scrubberGroupTitle">
+                      {meta().shortLabelZh}
+                      <span class="scrubber-pane-sub"> · 拖拽微调</span>
+                    </span>
+                    <div class="scrubber-pane-actions">
+                      <button
+                        id="btnOnlyChanged"
+                        type="button"
+                        class={onlyChanged() ? 'filter-chip on' : 'filter-chip'}
+                        aria-pressed={onlyChanged()}
+                        title="只显示相对原厂基线已修改的参数"
+                        onClick={() => setOnlyChanged((v) => !v)}
+                      >
+                        仅已改{changedTotal() > 0 ? ` ${changedTotal()}` : ''}
+                      </button>
+                      <button
+                        id="btnResetSub"
+                        type="button"
+                        class="reset-sub-btn"
+                        onClick={() => void setupTabs.resetSubsystem(meta().id)}
+                      >
+                        恢复默认
+                      </button>
+                    </div>
                   </div>
 
                   <div id="scrubberList" class="scrubber-list">
-                    {/* Spec fields for active subsystem */}
-                    <For each={meta().specFields}>
-                      {(field) => {
-                        if (field === 'chassisPreset') {
-                          return (
-                            <div class="scrubber-row">
-                              <div class="scrubber-meta">
-                                <span class="scrubber-name">底盘规格模板</span>
-                                <span class="scrubber-delta">
-                                  {setupTabs.spec().chassisPreset !== setupTabs.baselineSpec().chassisPreset ? '已改' : '—'}
-                                </span>
-                              </div>
-                              <select
-                                id="scrubber-chassisPreset"
-                                class="scrubber-select"
-                                value={setupTabs.spec().chassisPreset}
-                                onChange={(e) =>
-                                  void setupTabs.updateSpecField('chassisPreset', e.currentTarget.value as ChassisPreset)}
-                              >
-                                <For each={['modern', 'lightweight', 'custom'] as ChassisPreset[]}>
-                                  {(preset) => <option value={preset}>{CHASSIS_LABELS[preset]}</option>}
-                                </For>
-                              </select>
-                            </div>
-                          );
-                        }
-                        const fm = SPEC_FIELD_META[field];
-                        if (!fm) return null;
-                        return (
-                          <NumericScrubber
-                            id={`scrubber-${field}`}
-                            label={fm.label}
-                            value={setupTabs.spec()[field] as number}
-                            baseline={setupTabs.baselineSpec()[field] as number}
-                            min={fm.range[0]}
-                            max={fm.range[1]}
-                            step={fm.step}
-                            decimals={fm.decimals}
-                            unit={fm.unit}
-                            onChange={(v) => void setupTabs.updateSpecField(field, v as never)}
-                          />
-                        );
-                      }}
-                    </For>
+                    <Show when={visibleSpecFields().length > 0}>
+                      <section class="scrubber-section">
+                        <header class="scrubber-section-head">
+                          <span class="scrubber-section-title">整车规格</span>
+                          <span class="scrubber-section-count mono">
+                            {changedSpecCount() > 0 ? `已改 ${changedSpecCount()} / ` : ''}
+                            {specFieldList().length} 项
+                          </span>
+                        </header>
+                        <For each={visibleSpecFields()}>{(field) => renderSpecField(field)}</For>
+                      </section>
+                    </Show>
 
-                    {/* Setup fields for active subsystem */}
-                    <For each={meta().setupFields}>
-                      {(field) => {
-                        if (field === 'tireCompound') {
-                          return (
-                            <div class="scrubber-row">
-                              <div class="scrubber-meta">
-                                <span class="scrubber-name">轮胎配方 Compound</span>
-                                <span
-                                  class={
-                                    setupTabs.setup().tireCompound !== setupTabs.baselineSetup().tireCompound
-                                      ? 'scrubber-delta changed'
-                                      : 'scrubber-delta'
-                                  }
-                                >
-                                  {setupTabs.setup().tireCompound !== setupTabs.baselineSetup().tireCompound
-                                    ? `← ${setupTabs.baselineSetup().tireCompound}`
-                                    : '—'}
-                                </span>
-                              </div>
-                              <select
-                                id="scrubber-tireCompound"
-                                class="scrubber-select"
-                                value={setupTabs.setup().tireCompound}
-                                onChange={(e) =>
-                                  void setupTabs.updateSetupField('tireCompound', e.currentTarget.value as TireCompound)}
-                              >
-                                <For each={Array.from(VALID_TIRE_COMPOUNDS)}>
-                                  {(compound) => <option value={compound}>{compound}</option>}
-                                </For>
-                              </select>
-                            </div>
-                          );
-                        }
-                        const fm = SETUP_FIELD_META[field];
-                        if (!fm) return null;
-                        return (
-                          <NumericScrubber
-                            id={`scrubber-${field}`}
-                            label={fm.label}
-                            value={setupTabs.setup()[field] as number}
-                            baseline={setupTabs.baselineSetup()[field] as number}
-                            min={fm.range[0]}
-                            max={fm.range[1]}
-                            step={fm.step}
-                            decimals={fm.decimals}
-                            unit={fm.unit}
-                            onChange={(v) => void setupTabs.updateSetupField(field, v as never)}
-                          />
-                        );
-                      }}
-                    </For>
+                    <Show when={visibleSetupFields().length > 0}>
+                      <section class="scrubber-section">
+                        <header class="scrubber-section-head">
+                          <span class="scrubber-section-title">调校参数</span>
+                          <span class="scrubber-section-count mono">
+                            {changedSetupCount() > 0 ? `已改 ${changedSetupCount()} / ` : ''}
+                            {setupFieldList().length} 项
+                          </span>
+                        </header>
+                        <For each={visibleSetupFields()}>{(field) => renderSetupField(field)}</For>
+                      </section>
+                    </Show>
+
+                    <Show
+                      when={
+                        onlyChanged()
+                        && visibleSpecFields().length === 0
+                        && visibleSetupFields().length === 0
+                      }
+                    >
+                      <div class="scrubber-empty">
+                        该子系统全部参数处于原厂基线 · 关闭「仅已改」可查看全部
+                      </div>
+                    </Show>
                   </div>
                 </div>
               </div>
@@ -569,6 +644,8 @@ export function BottomLeftBench() {
                 }}
               />
             </label>
+
+            <span class="cond-sep" aria-hidden="true" />
 
             <label class="cond-item">
               <span>坡度</span>

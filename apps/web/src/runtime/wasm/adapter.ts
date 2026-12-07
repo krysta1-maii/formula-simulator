@@ -950,7 +950,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       ? this.activeReplayId(options.replaySessionId)
       : null;
     const optionsJson = JSON.stringify({
-      appVersion: '0.9.0',
+      appVersion: '0.9.1',
       createdAt: new Date().toISOString(),
       source,
       ...(replaySessionId ? { replaySessionId } : {}),

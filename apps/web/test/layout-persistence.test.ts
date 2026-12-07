@@ -1,18 +1,28 @@
 import { describe, expect, it } from 'vitest';
 import {
   FS01_LAYOUT_STORAGE_KEY,
+  FS01_PANE_SPLIT_STORAGE_KEY,
   LAYOUT_OSC_DOCK_HEIGHT_DEFAULT,
   LAYOUT_OSC_DOCK_HEIGHT_RANGE,
   LAYOUT_PANEL_WIDTH_DEFAULT,
   LAYOUT_PANEL_WIDTH_RANGE,
   LAYOUT_SCHEMA_VERSION,
+  PANE_SPLIT_LEFT_COLUMN_DEFAULT,
+  PANE_SPLIT_LEFT_COLUMN_RANGE,
+  PANE_SPLIT_SCHEMA_VERSION,
+  PANE_SPLIT_STAGE_ROW_DEFAULT,
+  PANE_SPLIT_STAGE_ROW_RANGE,
+  clampPaneSplitPct,
   clampOscDockHeight,
   clampPanelWidth,
   loadLayoutPreferences,
   loadPersistedRigConfig,
+  loadPaneSplitPreferences,
   migrateLayoutPreferences,
+  migratePaneSplitPreferences,
   persistRigLayers,
   saveLayoutPreferences,
+  savePaneSplitPreferences,
   type StorageLike,
 } from '../src/domain/persistence/storage';
 import { createDefaultRigConfig, STORAGE_KEYS } from '../src/domain/persistence/defaults';
@@ -266,5 +276,110 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
     expect(loadedRig.warnings).toEqual([]);
     expect(loadedRig.issues).toEqual([]);
     expect(loadedRig.sources).toEqual({ setup: 'v3', condition: 'v3', view: 'v3' });
+  });
+});
+
+describe('三分区（3D 台架 / 调校与激励 / 示波器）拖拽比例与收纳状态持久化', () => {
+  it('clampPaneSplitPct 守住范围、保留一位小数并回退非有限值', () => {
+    expect(PANE_SPLIT_LEFT_COLUMN_DEFAULT).toBe(54);
+    expect(PANE_SPLIT_LEFT_COLUMN_RANGE).toEqual([44, 66]);
+    expect(PANE_SPLIT_STAGE_ROW_DEFAULT).toBe(52);
+    expect(PANE_SPLIT_STAGE_ROW_RANGE).toEqual([32, 72]);
+
+    const clampCol = (v: number) => clampPaneSplitPct(v, PANE_SPLIT_LEFT_COLUMN_RANGE, 54);
+    expect(clampCol(10)).toBe(44);
+    expect(clampCol(44)).toBe(44);
+    expect(clampCol(47.26)).toBe(47.3);
+    expect(clampCol(66)).toBe(66);
+    expect(clampCol(96)).toBe(66);
+    expect(clampCol(Number.NaN)).toBe(54);
+    expect(clampCol(Number.POSITIVE_INFINITY)).toBe(54);
+
+    const clampRow = (v: number) => clampPaneSplitPct(v, PANE_SPLIT_STAGE_ROW_RANGE, 52);
+    expect(clampRow(0)).toBe(32);
+    expect(clampRow(41.44)).toBe(41.4);
+    expect(clampRow(99)).toBe(72);
+    expect(clampRow(Number.NEGATIVE_INFINITY)).toBe(52);
+  });
+
+  it('save / load 使用独立键位，字段缺失或类型非法时逐字段回退默认值', () => {
+    const storage = new MemoryStorage();
+
+    const empty = loadPaneSplitPreferences(storage);
+    expect(empty.source).toBe('default');
+    expect(empty.fallbackReason).toBeNull();
+    expect(empty.preferences).toEqual({
+      leftColumnPct: 54,
+      stageRowPct: 52,
+      stateSpaceCollapsed: false,
+    });
+
+    expect(
+      savePaneSplitPreferences({ leftColumnPct: 99, stageRowPct: 5, stateSpaceCollapsed: true }, storage),
+    ).toBe(true);
+    expect(JSON.parse(storage.getItem(FS01_PANE_SPLIT_STORAGE_KEY)!)).toEqual({
+      schemaVersion: PANE_SPLIT_SCHEMA_VERSION,
+      leftColumnPct: 66,
+      stageRowPct: 32,
+      stateSpaceCollapsed: true,
+    });
+    const loaded = loadPaneSplitPreferences(storage);
+    expect(loaded.source).toBe('v1');
+    expect(loaded.preferences).toEqual({ leftColumnPct: 66, stageRowPct: 32, stateSpaceCollapsed: true });
+
+    // Partial v1 payload: missing / wrong-typed fields fall back per field.
+    storage.setItem(
+      FS01_PANE_SPLIT_STORAGE_KEY,
+      JSON.stringify({ schemaVersion: 1, leftColumnPct: '48', stageRowPct: 61.25, stateSpaceCollapsed: 'yes' }),
+    );
+    expect(loadPaneSplitPreferences(storage).preferences).toEqual({
+      leftColumnPct: 54,
+      stageRowPct: 61.3,
+      stateSpaceCollapsed: false,
+    });
+
+    // The legacy layout key stays untouched by pane split writes.
+    expect(storage.getItem(FS01_LAYOUT_STORAGE_KEY)).toBeNull();
+  });
+
+  it('损坏 JSON、原型污染键、未知版本与存储异常均安全回退默认且不覆盖损坏键', () => {
+    const corruptStorage = new MemoryStorage();
+    corruptStorage.setItem(FS01_PANE_SPLIT_STORAGE_KEY, '{broken-json');
+    const corrupt = loadPaneSplitPreferences(corruptStorage);
+    expect(corrupt.source).toBe('default');
+    expect(corrupt.fallbackReason).toBeTruthy();
+    expect(corruptStorage.getItem(FS01_PANE_SPLIT_STORAGE_KEY)).toBe('{broken-json');
+
+    const pollutedStorage = new MemoryStorage();
+    pollutedStorage.setItem(
+      FS01_PANE_SPLIT_STORAGE_KEY,
+      '{"schemaVersion":1,"leftColumnPct":60,"__proto__":{"polluted":true}}',
+    );
+    const polluted = loadPaneSplitPreferences(pollutedStorage);
+    expect(polluted.source).toBe('default');
+    expect(polluted.fallbackReason).toContain('prototype-polluting');
+
+    expect(migratePaneSplitPreferences([48, 60]).valid).toBe(false);
+    expect(migratePaneSplitPreferences({ schemaVersion: 99 }).reason).toContain('Unsupported pane split schemaVersion: 99');
+    expect(migratePaneSplitPreferences({ schemaVersion: 1, leftColumnPct: 48.04 }).preferences).toEqual({
+      leftColumnPct: 48,
+      stageRowPct: 52,
+      stateSpaceCollapsed: false,
+    });
+
+    const nullStorage = loadPaneSplitPreferences(null);
+    expect(nullStorage.source).toBe('default');
+    expect(nullStorage.fallbackReason).toBe('Storage unavailable');
+    expect(savePaneSplitPreferences({ leftColumnPct: 50, stageRowPct: 50, stateSpaceCollapsed: false }, null)).toBe(false);
+
+    const throwing = loadPaneSplitPreferences(new ThrowingStorage());
+    expect(throwing.source).toBe('default');
+    expect(throwing.fallbackReason).toContain('storage read blocked');
+    expect(
+      savePaneSplitPreferences(
+        { leftColumnPct: 50, stageRowPct: 50, stateSpaceCollapsed: true },
+        new ThrowingStorage(),
+      ),
+    ).toBe(false);
   });
 });

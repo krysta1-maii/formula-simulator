@@ -1,13 +1,13 @@
 {
   "productName": "FS-01 Formula Simulator",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "identifier": "com.fs01.simulator",
   "mainBinaryName": "fs01-desktop",
   "build": {
     "frontendDist": "../../web/dist",
     "devUrl": "http://127.0.0.1:4173",
-    "beforeDevCommand": "pnpm --dir ../../web dev --host 127.0.0.1 --port 4173",
-    "beforeBuildCommand": "pnpm --dir ../../web build"
+    "beforeDevCommand": "pnpm --filter @fs01/web dev --host 127.0.0.1 --port 4173",
+    "beforeBuildCommand": "pnpm --filter @fs01/web build"
   },
   "app": {
     "withGlobalTauri": false,

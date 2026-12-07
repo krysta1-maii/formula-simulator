@@ -1034,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "fs01-desktop"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "fs01-physics",
  "parquet",
@@ -1048,7 +1048,7 @@ dependencies = [
 
 [[package]]
 name = "fs01-math"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "js-sys",
  "libm",
@@ -1057,7 +1057,7 @@ dependencies = [
 
 [[package]]
 name = "fs01-physics"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "arrow-array",
  "arrow-schema",

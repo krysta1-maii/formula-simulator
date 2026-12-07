@@ -342,7 +342,110 @@ async function main(chromePath) {
     minDeskProbe,
   );
 
-  // 8. Zero console/page errors & zero WASM network requests gate.
+  // 8. Verify draggable three-zone pane splitters: live pointer drag, keyboard nudge, double-click reset, persistence.
+  const splitterProbe = await browser.evaluateJson(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const col = document.getElementById('splitterLeftOsc');
+    const row = document.getElementById('splitterStageBench');
+    const rectOf = (id) => document.getElementById(id).getBoundingClientRect();
+    const geometry = () => ({
+      rigW: rectOf('rigStagePane').width,
+      rigH: rectOf('rigStagePane').height,
+      oscW: rectOf('rightOscilloscopeColumn').width,
+      benchH: rectOf('bottomLeftBench').height,
+    });
+    const valueOf = (el) => Number(el.getAttribute('aria-valuenow'));
+    const drag = async (el, dx, dy) => {
+      const r = el.getBoundingClientRect();
+      const x0 = r.left + r.width / 2;
+      const y0 = r.top + r.height / 2;
+      const init = { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'mouse', button: 0, buttons: 1 };
+      el.dispatchEvent(new PointerEvent('pointerdown', { ...init, clientX: x0, clientY: y0 }));
+      window.dispatchEvent(new PointerEvent('pointermove', { ...init, clientX: x0 + dx / 2, clientY: y0 + dy / 2 }));
+      await sleep(40);
+      window.dispatchEvent(new PointerEvent('pointermove', { ...init, clientX: x0 + dx, clientY: y0 + dy }));
+      window.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0, clientX: x0 + dx, clientY: y0 + dy }));
+      await sleep(40);
+    };
+
+    const before = geometry();
+    const defaults = { col: valueOf(col), row: valueOf(row) };
+    await drag(col, -60, 0);
+    await drag(row, 0, 80);
+    const afterDrag = geometry();
+    const dragged = { col: valueOf(col), row: valueOf(row) };
+
+    col.focus();
+    col.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    const afterKey = valueOf(col);
+    col.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true, cancelable: true }));
+    const afterShiftKey = valueOf(col);
+
+    // Far beyond the limit: the ratio must stop at the minimum (44%) instead of collapsing the zone.
+    await drag(col, -600, 0);
+    const clampedMin = valueOf(col);
+    col.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    const homeValue = valueOf(col);
+    col.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    const endValue = valueOf(col);
+
+    col.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    row.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    await sleep(40);
+    const afterReset = { col: valueOf(col), row: valueOf(row) };
+
+    // Leave a non-default ratio behind and wait for the debounced persistence write.
+    await drag(col, -90, 0);
+    await drag(row, 0, 60);
+    await sleep(450);
+    const persisted = JSON.parse(localStorage.getItem('fs01.ui.pane-split.v1') ?? 'null');
+
+    const containerW = before.rigW + before.oscW + 6;
+    const containerH = before.rigH + before.benchH + 6;
+    return { before, afterDrag, dragged, defaults, afterKey, afterShiftKey, clampedMin, homeValue, endValue, afterReset, persisted, containerW, containerH };
+  })()`);
+  const near = (a, b, eps) => Math.abs(a - b) <= eps;
+  check(
+    'v090-pane-splitter-drag-keyboard-and-reset',
+    near(splitterProbe.before.rigW - splitterProbe.afterDrag.rigW, 60, 1.5)
+      && near(splitterProbe.afterDrag.oscW - splitterProbe.before.oscW, 60, 1.5)
+      && near(splitterProbe.before.rigH - splitterProbe.afterDrag.rigH, 80, 1.5)
+      && near(splitterProbe.afterDrag.benchH - splitterProbe.before.benchH, 80, 1.5)
+      && splitterProbe.dragged.col < splitterProbe.defaults.col
+      && splitterProbe.dragged.row < splitterProbe.defaults.row
+      && near(splitterProbe.afterKey, splitterProbe.dragged.col + 1, 0.05)
+      && near(splitterProbe.afterShiftKey, splitterProbe.afterKey - 5, 0.05)
+      && splitterProbe.clampedMin === 44
+      && splitterProbe.homeValue === 44
+      && splitterProbe.endValue === 66
+      && splitterProbe.afterReset.col === splitterProbe.defaults.col
+      && splitterProbe.afterReset.row === splitterProbe.defaults.row
+      && splitterProbe.persisted !== null
+      && splitterProbe.persisted.schemaVersion === 1
+      && near(splitterProbe.persisted.leftColumnPct, splitterProbe.defaults.col - (90 / splitterProbe.containerW) * 100, 0.6)
+      && near(splitterProbe.persisted.stageRowPct, splitterProbe.defaults.row - (60 / splitterProbe.containerH) * 100, 0.6)
+      && splitterProbe.persisted.stateSpaceCollapsed === false,
+    splitterProbe,
+  );
+
+  await browser.send('Page.reload', { ignoreCache: true });
+  await waitForHarnessMode('workstation');
+  const splitterRestoreProbe = await browser.evaluateJson(`(() => ({
+    col: Number(document.getElementById('splitterLeftOsc').getAttribute('aria-valuenow')),
+    row: Number(document.getElementById('splitterStageBench').getAttribute('aria-valuenow')),
+    rigW: document.getElementById('rigStagePane').getBoundingClientRect().width,
+    rigH: document.getElementById('rigStagePane').getBoundingClientRect().height,
+  }))()`);
+  check(
+    'v090-pane-splitter-ratio-restored-after-reload',
+    splitterRestoreProbe.col === splitterProbe.persisted.leftColumnPct
+      && splitterRestoreProbe.row === splitterProbe.persisted.stageRowPct
+      && splitterRestoreProbe.rigW < splitterProbe.before.rigW
+      && splitterRestoreProbe.rigH < splitterProbe.before.rigH,
+    splitterRestoreProbe,
+  );
+
+  // 9. Zero console/page errors & zero WASM network requests gate.
   const pageUrls = [...(browser.networkRequests ?? [])];
   const wasmNetworkReqs = pageUrls.filter((u) => /\.wasm(?:$|\?)/i.test(u));
   report.pageErrors = [...browser.pageErrors];
