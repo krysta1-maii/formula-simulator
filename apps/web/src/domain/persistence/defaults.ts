@@ -4,7 +4,7 @@ import type {
   TireCompound, Venue, ViewV3,
 } from '@fs01/protocol';
 
-export const APP_VERSION = '0.10.1' as const;
+export const APP_VERSION = '0.10.2' as const;
 export const STORAGE_SCHEMA_VERSION = 3 as const;
 
 export const STORAGE_KEYS = Object.freeze({

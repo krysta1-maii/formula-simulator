@@ -47,7 +47,7 @@
   - **`v0.9.2` 前视视角恢复与独立车身 X 光透视开关**：3D 台架相机栏补回「前视（`front`）」视角按钮并对齐数字快捷键 `1–6`（`1280×800` 下自适应收纳底栏副标避免遮挡）；`[👁 图层与标注]` 新增独立「渲染不透明车身轮廓（关=X光透视）」开关（与 ①弹性储能层、②六杆拉压层解耦，支持纯几何车内悬挂透视观察及不透明车身下的六杆受力着色），并明确相机投影按钮提示为「透视投影 / 正交投影」；
   - **`v0.9.1` 三分区可拖动布局与信息层级收纳**：3D 台架 ↔ 调校/激励工作台、左侧列 ↔ 示波器列之间新增可拖动分割线（方向键微调、双击复位、比例持久化于 `fs01.ui.pane-split.v1`）；顶栏「数据存取」菜单收纳回放导出/载入与工程海报截图；示波器底部状态空间图可收纳为读数条；调校参数按「整车规格 / 调校参数」分组并支持「仅已改」过滤；
   - 拆解单体 Store 为五大正交领域控制器（`SetupTabs` / `ExcitationTabs` / `OscilloscopeStack` / `RigViewport` / `GraphicsSettings`），采用 Option A 中性哑光炭黑工业分栏（`min-width: 1280px; min-height: 800px`）与 `tabular-nums` 等宽读数，彻底移除旧移动端抽屉与 AI 装饰性渐变；
-  - **顶栏（`TopInstrumentBar`，`v0.10.1`）**：保留品牌版本（`v0.10.1`）、车辆调校预设快选、激励预设快选、失控诊断告警灯（点击直跳失控帧）、数据存取下拉（`.fs01replay`/`.csv`/桌面端 `.parquet`/海报 PNG）、30 项物理自检、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
+  - **顶栏（`TopInstrumentBar`，`v0.10.2`）**：保留品牌版本（`v0.10.2`）、车辆调校预设快选、激励预设快选、失控诊断告警灯（点击直跳失控帧）、数据存取下拉（`.fs01replay`/`.csv`/桌面端 `.parquet`/海报 PNG）、30 项物理自检、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
   - **左上 3D 台架区（`RigStagePane` + `TimelineTransportBar`）**：上方承载单一 3D 实验台、17-OBB 部件点选、左上角双浮层钮（`[ⓘ 车辆摘要]` + `[👁 图层与标注]`）与右下角 6 预设相机栏；底沿无缝停靠独立过程播控栏 `TimelineTransportBar`；
   - **左下 `➕` 按需标签工作台（`BottomLeftBench`）**：
     - `[车辆调校]`：按需开启 11 个子系统标签（开=覆写、关 `×`=恢复基线），大画框渲染 `#FAF8F2` 暖白底 **工程图纸矢量手稿占位卡（`<SketchPlatePlaceholder />`）**（预留 `.webm` 循环视频热替换与 `<video onError>` 静默兜底）与右侧方形拖拽微调器；
@@ -200,7 +200,7 @@ npm run docs:capture
 
 ```text
 formula-simulator/
-├── Cargo.toml                        # Rust Workspace（v0.10.1，含 exclude = ["apps/desktop/src-tauri"]）
+├── Cargo.toml                        # Rust Workspace（v0.10.2，含 exclude = ["apps/desktop/src-tauri"]）
 ├── pnpm-workspace.yaml               # 前端多包 Workspace 配置
 ├── package.json                      # 根脚本与 Node LTS 约束（>=24.0.0 <27，pnpm@12.5.1）
 ├── .nvmrc                            # CI / 参考环境锁定 Node 24.22.1

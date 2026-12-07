@@ -1,6 +1,6 @@
 {
   "name": "@fs01/web",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "private": true,
   "type": "module",
   "scripts": {

@@ -1163,16 +1163,41 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(wishForceAttr.getW(0)).toBeGreaterThan(0.5);
     expect(engine.pickSubsystem(640, 360)).toBe('rideAndBumpStop');
 
-    // 3. setForceLayers() must NOT overwrite opaqueBody or view.xray, and elasticLayer alone
-    //    still dims outer rods (dimOuter = elasticLayer && !linkageLayer) while preserving opaqueBody.
+    // 3. setForceLayers() must NOT overwrite opaqueBody or view.xray, and enabling elasticLayer
+    //    must NOT alter transparency/opacity/depthWrite of outer wishbones or rods; it only toggles
+    //    thermal/stress visualization on elastic & damping components (torsion bars, ARBs, dampers, bump stops).
+    const dampOff = CORE_FRAME_OFFSETS['damp_f'] ?? 94;
+    const bumpOff = CORE_FRAME_OFFSETS['bump_f'] ?? 98;
+    core[dampOff] = 1200; // FL bump damping force
+    core[bumpOff] = 500; // FL bump stop engagement
+    car.applyFrame(core, extension, DEFAULT_RIG_CONFIG);
+    const cylColorAttr = car.suspension.meshes.cylinders.instanceColor as THREE.InstancedBufferAttribute;
+    const neutralDamper = new THREE.Color(0x343b44);
+    const bumpDamper = new THREE.Color(0xffa428);
+    const neutralBump = new THREE.Color(0xff7a2a);
+    const engagedBump = new THREE.Color(0xff2e1a);
+    expect(car.suspension.bars.uniforms.thermalMix.value).toBe(0);
+    expect(cylColorAttr.getX(0)).toBeCloseTo(neutralDamper.r, 4);
+    expect(cylColorAttr.getX(5)).toBeCloseTo(neutralBump.r, 4);
+
     engine.setForceLayers({ elasticLayer: true, linkageLayer: false });
     expect(engine.getOverlayVisibility().opaqueBody).toBe(true);
     expect(car.getBodyOpaque()).toBe(true);
     expect(shellPaint.material).not.toBe(shellPaint.userData.xrayMaterial);
     expect(internalGroup.visible).toBe(true);
     expect(internalRoad.visible).toBe(true);
-    expect(wishbonesMat.transparent).toBe(true);
-    expect(rodsMat.transparent).toBe(true);
+    expect(wishbonesMat.transparent).toBe(false);
+    expect(wishbonesMat.depthWrite).toBe(true);
+    expect(wishbonesMat.opacity).toBe(1);
+    expect(wishbonesMat.opacityNode ?? null).toBeNull();
+    expect(rodsMat.transparent).toBe(false);
+    expect(rodsMat.depthWrite).toBe(true);
+    expect(rodsMat.opacity).toBe(1);
+    expect(rodsMat.opacityNode ?? null).toBeNull();
+    expect(car.suspension.bars.uniforms.thermalMix.value).toBe(1);
+    // Damper & bump-stop stress colors update immediately on toggle even while paused (no extra applyFrame)
+    expect(cylColorAttr.getX(0)).toBeCloseTo(bumpDamper.r, 4);
+    expect(cylColorAttr.getX(5)).toBeCloseTo(engagedBump.r, 4);
 
     // 4. Independent toggling via setOverlayVisibility preserves the other two flags across applyView()
     engine.setOverlayVisibility({ opaqueBody: false });

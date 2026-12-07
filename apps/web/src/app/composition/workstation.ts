@@ -4529,7 +4529,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
               seed: EPISODE_SEED,
               sampleCount: Math.max(1, track.sampleCount),
               compression,
-              appVersion: '0.10.1',
+              appVersion: '0.10.2',
               createdAt: new Date().toISOString(),
             },
             {

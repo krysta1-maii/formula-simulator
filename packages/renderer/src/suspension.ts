@@ -653,7 +653,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   let opaqueBody = true;
   const linkageSolver = new LinkageForceSolver();
   const linkageMixUniform = uniform(0.0);
-  const outerFadeUniform = uniform(1.0);
 
   const corners = buildRefCorners();
   const arbs = buildArbRefs(corners);
@@ -686,7 +685,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const matRotor = lib?.brakeRotor ?? simple(0x4c4640, 0.7, 0.45, 'rotor');
 
   // Dedicated NodeMaterials for wishbones & rods reusing their InstancedMeshes for Layer 2
-  // 6-rod compression-red / tension-blue coloring and Layer 1 subtle translucent outer fading.
+  // 6-rod compression-red / tension-blue coloring (strictly opaque; never faded by Layer 1).
   const makeLinkageMaterial = (baseMat: any, fallbackHex: number, label: string): any => {
     const m = cloneNodeMaterialWithPbr(baseMat);
     const baseCol = new Color(fallbackHex);
@@ -696,7 +695,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     const forceIntensity = forceRgba.w;
     m.colorNode = mix(baseNode, forceRgb, linkageMixUniform);
     m.emissiveNode = forceRgb.mul(forceIntensity.mul(0.55).add(0.06)).mul(linkageMixUniform);
-    m.opacityNode = outerFadeUniform;
     return own(m, `mat:${label}`);
   };
   const wishboneMaterial = makeLinkageMaterial(matCarbon, 0x171c24, 'wishbone-linkage');
@@ -1085,6 +1083,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const damperPartY = new Float64Array(7);
   const damperPartR = new Float64Array(7);
   const damperPartL = new Float64Array(7);
+  const lastDampForceN = new Float64Array(4);
+  const lastBumpForceN = new Float64Array(4);
   const staticCore = new Float64Array(144);
   const staticExt = new Float64Array(30);
   const identityM = new Matrix4();
@@ -1111,24 +1111,40 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   };
   void FRAME_EXTENSION_OFFSETS;
 
+  const syncDamperStressColors = (): void => {
+    for (let i = 0; i < 4; i += 1) {
+      const base = i * 7;
+      if (elasticLayer) {
+        const dampForceN = lastDampForceN[i]!;
+        const bumpForceN = lastBumpForceN[i]!;
+        const dampStress = Math.min(1, Math.abs(dampForceN) / 2200);
+        const bumpStress = Math.min(1, Math.max(0, bumpForceN) / 2500);
+        // Damper cylinder body (base+0): cool cyan in rebound (<0), warm amber in bump (>0)
+        const dHex = dampStress < 0.05 ? 0x343b44 : dampForceN >= 0 ? 0xffa428 : 0x24d8f0;
+        cylColor(base + 0, dHex);
+        // Bump stop elastomer (base+5): glows crimson-orange when engaged
+        cylColor(base + 5, bumpStress > 0.04 ? 0xff2e1a : 0xff7a2a);
+      } else {
+        cylColor(base + 0, 0x343b44);
+        cylColor(base + 5, 0xff7a2a);
+      }
+    }
+    (cylinders.instanceColor as InstancedBufferAttribute).needsUpdate = true;
+  };
+
   const syncLayerMaterialState = (): void => {
     const showInternal = elasticLayer || !opaqueBody;
     internalGroup.visible = showInternal;
     internalRoad.visible = showInternal;
 
+    // Layer 1 (elastic & damping storage layer) toggles thermal stress coloring on internal
+    // torsion bars, ARBs, hydraulic dampers, and bump stops without affecting the opacity or
+    // visibility of outer suspension wishbones, push/pull rods, tie rods, or halfshafts.
+    bars.setThermalEnabled(elasticLayer);
+    syncDamperStressColors();
+
     // Layer 2 (6-rod linkage forces) colors outer wishbones & rods red (compression) / blue (tension).
-    // Layer 1 alone fades outer wishbones/rods subtly so internal torsion bars/ARBs/dampers stand out.
     linkageMixUniform.value = linkageLayer ? 1.0 : 0.0;
-    const dimOuter = elasticLayer && !linkageLayer;
-    outerFadeUniform.value = dimOuter ? 0.34 : 1.0;
-    for (const m of [wishboneMaterial, rodMaterial]) {
-      const nextTransparent = dimOuter;
-      if (m.transparent !== nextTransparent) {
-        m.transparent = nextTransparent;
-        m.depthWrite = !nextTransparent;
-        m.needsUpdate = true;
-      }
-    }
   };
 
   const rotorR = REF_WHEEL.R * 0.465;
@@ -1371,21 +1387,9 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         for (let k = 0; k < 7; k += 1) cylinders.setMatrixAt(base + k, _zero);
       }
 
-      // Layer 1 (Elastic & Damping storage layer): highlight hydraulic dampers & bump stops by live stress
-      const dampForceN = at(core, frameOffsets.dampF + i);
-      const bumpForceN = at(core, frameOffsets.bumpF + i);
-      const dampStress = Math.min(1, Math.abs(dampForceN) / 2200);
-      const bumpStress = Math.min(1, Math.max(0, bumpForceN) / 2500);
-      if (elasticLayer) {
-        // Damper cylinder body (base+0): cool cyan in rebound (<0), warm amber in bump (>0)
-        const dHex = dampStress < 0.05 ? 0x343b44 : dampForceN >= 0 ? 0xffa428 : 0x24d8f0;
-        cylColor(base + 0, dHex);
-        // Bump stop elastomer (base+5): glows crimson-orange when engaged
-        cylColor(base + 5, bumpStress > 0.04 ? 0xff2e1a : 0xff7a2a);
-      } else {
-        cylColor(base + 0, 0x343b44);
-        cylColor(base + 5, 0xff7a2a);
-      }
+      // Layer 1 (Elastic & Damping storage layer): cache live damper & bump-stop forces for immediate layer toggle
+      lastDampForceN[i] = at(core, frameOffsets.dampF + i);
+      lastBumpForceN[i] = at(core, frameOffsets.bumpF + i);
     }
 
     // Halfshafts (rods indices 8, 9) stay neutral slate in linkage force mode (transmit pure drive torque)
@@ -1393,7 +1397,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     encodeLinkageForceColor(0, rodForceData, 9 * 4);
     wishboneForceAttr.needsUpdate = true;
     rodForceAttr.needsUpdate = true;
-    (cylinders.instanceColor as InstancedBufferAttribute).needsUpdate = true;
+    syncDamperStressColors();
 
     // rack rod (instance 28)
     if (rackN === 2) {
@@ -1486,6 +1490,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   recomputeDesign();
   writeBodyStatic();
   applyStaticPose();
+  syncLayerMaterialState();
 
   const getInternalSamplePoints = (s: SpecV3, angles: readonly number[] = [0, 0, 0, 0]): Float32Array => {
     const pos = internalKitGeo.getAttribute('position');

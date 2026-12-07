@@ -14,7 +14,9 @@ import { Color, MeshStandardNodeMaterial, BufferGeometry, BufferAttribute } from
 import {
   float,
   instanceIndex,
+  mix,
   texture,
+  uniform,
   uniformArray,
   vec2,
   vec3,
@@ -299,8 +301,10 @@ export interface TorsionBarShader {
     readonly refForceN: { array: number[] };
     readonly commonModeRad: { array: number[] };
     readonly senseSign: { array: number[] };
+    readonly thermalMix: { value: number };
   };
   setGeometryTier(tier: GeometryTier): BufferGeometry;
+  setThermalEnabled(enabled: boolean): void;
   setReferenceTorque(corner: number, nm: number): void;
   updateReferenceParams(
     spec?: Partial<SpecV3> | null,
@@ -330,6 +334,7 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
   const refForce = uniformArray([1, 1, 1, 1, dynParams.arbForceFullN[0], dynParams.arbForceFullN[1]], 'float');
   const commonMode = uniformArray(new Array(BAR_INSTANCE_COUNT).fill(0), 'float');
   const sense = uniformArray(senseInit, 'float');
+  const thermalMix = uniform(1.0);
 
   const material = new MeshStandardNodeMaterial();
   material.metalness = 0.56;
@@ -345,12 +350,14 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
 
   const tors = torsionThermalG(tslConst, torque.element(id).max(0).div(refTorque.element(id).max(1e-3)));
   const arb = arbThermalG(tslConst, torque.element(id), arbForce.element(id), refTorque.element(id), refForce.element(id));
-  const color = vec3(
+  const neutralColor = vec3(TORSION_PALETTE.steel[0], TORSION_PALETTE.steel[1], TORSION_PALETTE.steel[2]);
+  const thermalColor = vec3(
     isArb.select(arb.color[0], tors.color[0]),
     isArb.select(arb.color[1], tors.color[1]),
     isArb.select(arb.color[2], tors.color[2]),
-  ).toVarying('vBarThermalColor');
-  const emissive = isArb.select(arb.emissive, tors.emissive).toVarying('vBarThermalEmissive');
+  );
+  const color = mix(neutralColor, thermalColor, thermalMix).toVarying('vBarThermalColor');
+  const emissive = isArb.select(arb.emissive, tors.emissive).mul(thermalMix).toVarying('vBarThermalEmissive');
 
   // Fixed vertex uv: x = j/radialSegs (u0), y = axial s. Helix: u = u0 - theta(s)/2pi. Texture rows: v' = 1 - v (top-left KTX2).
   const baseUv = tslUv();
@@ -374,6 +381,7 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
     refForceN: refForce as unknown as { array: number[] },
     commonModeRad: commonMode as unknown as { array: number[] },
     senseSign: sense as unknown as { array: number[] },
+    thermalMix: thermalMix as unknown as { value: number },
   };
 
   let trackedGeometry = opts.lifecycle
@@ -408,6 +416,9 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
         oldGeo.dispose();
       }
       return trackedGeometry;
+    },
+    setThermalEnabled(enabled: boolean): void {
+      thermalMix.value = enabled ? 1.0 : 0.0;
     },
     setReferenceTorque(corner: number, nm: number): void {
       if (corner >= 0 && corner < TORSION_BAR_COUNT && Number.isFinite(nm) && nm > 0) arrays.refTorqueNm.array[corner] = nm;

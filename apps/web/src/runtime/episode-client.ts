@@ -764,7 +764,7 @@ export async function exportEpisodeReplayWasm(
       handle,
       JSON.stringify({
         source: 'episode',
-        appVersion: validated.appVersion ?? '0.10.1',
+        appVersion: validated.appVersion ?? '0.10.2',
         createdAt: validated.createdAt ?? new Date().toISOString(),
         config: validated.config,
         stepHz: validated.stepHz,
