@@ -29,7 +29,6 @@ export type {
   ViewportObserverState,
 };
 
-/** Exact 19 KTX2 texture names frozen in packages/asset-pipeline/assets/manifest.v1.json (v0.9.0 M2: provingGround removed). */
 export type TextureName =
   | 'asphalt'
   | 'carbon'
@@ -52,14 +51,11 @@ export type TextureName =
   | 'carbonPbr';
 
 export interface ForceVisualizationLayers {
-  /** Layer 1: Elastic & Damping storage layer (torsion bars, ARBs, dampers, bump stops). */
   readonly elasticLayer: boolean;
-  /** Layer 2: 6-rod statically determinate suspension linkage load-path layer (compression red / tension blue). */
   readonly linkageLayer: boolean;
 }
 
 export interface RendererOverlayVisibility extends ForceVisualizationLayers {
-  /** Whether the outer body shell renders opaque (`true`) or translucent X-ray cutaway (`false`). */
   readonly opaqueBody: boolean;
   readonly showLabels: boolean;
   readonly showLoads: boolean;
@@ -533,36 +529,17 @@ export type FxToggleView = Pick<
 >;
 
 export interface FxUpdateOptions {
-  /**
-   * Explicit physical simulation time advance (seconds) produced by the external
-   * timeline cursor for this render frame:
-   * - `0` when paused/frozen;
-   * - `> 0` during continuous forward playback;
-   * - `< 0` or `> FX_MAX_CONTIGUOUS_STEP_S` on backward scrub or jump/seek.
-   */
   readonly simAdvanceS?: number | undefined;
-  /** Explicitly signals a seek/jump/loop/track discontinuity for transient history FX. */
   readonly seekDiscontinuity?: boolean | undefined;
-  /** Wall-clock delta (seconds), used ONLY when `steadyTrimFlowPreview` is enabled. */
   readonly wallDtS?: number | undefined;
-  /** Optional smooth visual streamline flow phase during steady-trim high-speed preview. */
   readonly steadyTrimFlowPreview?: boolean | undefined;
-  /** Optional FX toggle view (e.g. `ViewportObserverState` or `ViewV3`). */
   readonly view?: FxToggleView | undefined;
 }
 
 export interface RenderFrameOptions {
-  /**
-   * Explicit physical simulation time advance (seconds) from the external timeline cursor.
-   * Strictly `0` when paused/frozen; negative or discontinuous on seek/jump.
-   * When omitted, derived conservatively from `frame.simTime - lastSimTime`.
-   */
   readonly simAdvanceS?: number | undefined;
-  /** Explicitly signals a timeline seek/jump/loop/track-switch discontinuity. */
   readonly seekDiscontinuity?: boolean | undefined;
-  /** Enables optional smooth wind-tunnel streamline preview using `wallDtS` in SteadyTrim. */
   readonly steadyTrimFlowPreview?: boolean | undefined;
-  /** Optional locked `TrackGeometrySnapshot` override for this render call. */
   readonly trackGeometry?: TrackGeometrySnapshot | undefined;
 }
 

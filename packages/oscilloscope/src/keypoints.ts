@@ -62,9 +62,7 @@ export interface KeypointAnchor {
   readonly kind: KeypointAnchorKind;
   readonly priority: number;
   readonly sampleIndex: number;
-  /** View-axis time (`tAligned` if excitation-aligned, else `tRel`). */
   readonly timeSec: number;
-  /** Absolute simulation timestamp for 3D rig jump-to-frame freeze. */
   readonly simTimeSec: number;
   readonly value: number;
   readonly unit: string;
@@ -158,10 +156,6 @@ function getSeriesTime(series: OscilloscopeSeries, index: number, aligned: boole
   return aligned ? series.getAlignedTimeAt(index) : series.getRelativeTimeAt(index);
 }
 
-/**
- * Analyzes step-response delay, overshoot, and settling point on steering yaw-rate
- * or heave step excitations.
- */
 export function analyzeStepResponse(
   series: OscilloscopeSeries,
   options?: { aligned?: boolean },
@@ -170,7 +164,6 @@ export function analyzeStepResponse(
   if (n < 12) return null;
   const aligned = options?.aligned ?? false;
 
-  // 1. Check for a steering step (|steer_deg| crosses 1.5 deg)
   let steerStepIdx = -1;
   let initialQuietSteer = false;
   for (let i = 0; i < n; i += 1) {
@@ -198,7 +191,6 @@ export function analyzeStepResponse(
     const pre = series.getFieldAt(Math.max(0, steerStepIdx - 1), wordOffset);
     baselineVal = Number.isFinite(pre) ? pre : 0;
   } else {
-    // 2. Check for a road/excitation step driving heave response across all 4 corners
     let roadStepIdx = -1;
     for (let i = 1; i < n; i += 1) {
       const flags = series.getFlagsAt(i);
@@ -300,13 +292,6 @@ export function analyzeStepResponse(
   };
 }
 
-/**
- * Scans visible channels and telemetry `flags` (including `departureCode` bits `6..8`
- * via `decodeTelemetrySampleDepartureKind`), producing:
- * 1. Shaded state bands (bottoming `remGapMm = 0`, wheel `lifted`, `lockup`, `departure`).
- * 2. At most 5 highest-priority non-overlapping screen anchors ready for SVG callout flags
- *    and click-to-jump-frame freeze.
- */
 export function detectKeypointsAndBands(
   series: OscilloscopeSeries | null,
   options: KeypointAnnotationOptions = {},
@@ -350,7 +335,6 @@ export function detectKeypointsAndBands(
   const stride = series.sampleStride;
   const group = OSCILLOSCOPE_CHANNEL_GROUPS[channelGroupId];
 
-  // 1. Scan state bands & key physics events in a single pass
   const stateBands: StateBandAnnotation[] = [];
   let bottomStart = -1;
   let liftStart = -1;
@@ -532,7 +516,6 @@ export function detectKeypointsAndBands(
   if (lockStart >= 0) pushBand('lockup', lockStart, n - 1, lockBandWheel);
   if (departStart >= 0) pushBand('departure', departStart, n - 1, formatDepartureReason(departBandKind, departBandWheel));
 
-  // 2. Build candidate anchors with engineering priority
   type RawCandidate = Omit<KeypointAnchor, 'normX' | 'normY' | 'screenX' | 'screenY' | 'calloutX' | 'calloutY' | 'calloutRow'> & {
     plotYValue?: number;
   };
@@ -569,7 +552,6 @@ export function detectKeypointsAndBands(
   }
 
   if (firstLockIdx >= 0 && firstLockWheel !== null) {
-    // Avoid duplicating exact same frame if departure was already wheel_lockup at same index
     const sameAsDeparture = firstDepartureKind === 'wheel_lockup' && firstDepartureIdx === firstLockIdx;
     if (!sameAsDeparture) {
       candidates.push({
@@ -630,7 +612,6 @@ export function detectKeypointsAndBands(
     });
   }
 
-  // 3. Step response anchors (delay / overshoot / settling)
   const stepResponse = analyzeStepResponse(series, { aligned });
   if (stepResponse) {
     candidates.push({
@@ -691,7 +672,6 @@ export function detectKeypointsAndBands(
     }
   }
 
-  // 4. Visible channel-group extremum fallback (priority 50)
   let chanBestAbs = Number.NEGATIVE_INFINITY;
   let chanBestVal = 0;
   let chanBestIdx = -1;
@@ -734,7 +714,6 @@ export function detectKeypointsAndBands(
     });
   }
 
-  // 5. Project to screen coordinates, filter to visible window, and greedily pick <= 5 non-overlapping anchors
   const visibleCandidates = candidates
     .filter((c) => includeOutOfView || (c.timeSec >= viewStartSec - 1e-6 && c.timeSec <= viewEndSec + 1e-6))
     .map((c) => {
@@ -755,7 +734,6 @@ export function detectKeypointsAndBands(
     picked.push(cand);
   }
 
-  // Sort final callouts left-to-right FIRST, then assign alternating 2-row stagger
   picked.sort((a, b) => a.screenX - b.screenX);
 
   const selected: KeypointAnchor[] = picked.map((cand, idx) => {
@@ -800,16 +778,9 @@ export function detectKeypointsAndBands(
 export interface NormalizeKeypointAnchorOptions {
   readonly viewport?: KeypointAnnotationOptions['viewport'];
   readonly aligned?: boolean;
-  /** When `true`, returns `null` if `anchor.sampleIndex` falls outside `[0, series.count - 1]` instead of clamping. */
   readonly dropOutOfBounds?: boolean;
 }
 
-/**
- * Defensively normalizes a (possibly stale) `KeypointAnchor` against `series`
- * after a duration change (`T_new < T_old` or truncation), clamping `sampleIndex`
- * into `[0, series.count - 1]`, recomputing finite timestamps and screen coordinates,
- * or returning `null` if `series` is empty (or out-of-bounds when `dropOutOfBounds` is true).
- */
 export function normalizeKeypointAnchor(
   anchor: KeypointAnchor,
   series: OscilloscopeSeries | null,
@@ -864,10 +835,6 @@ export function normalizeKeypointAnchor(
   };
 }
 
-/**
- * Defensively normalizes an array of keypoint anchors against `series`, clamping
- * (or optionally dropping) any stale out-of-bounds indices with zero `NaN`s.
- */
 export function clampKeypointAnchors(
   anchors: readonly KeypointAnchor[],
   series: OscilloscopeSeries | null,

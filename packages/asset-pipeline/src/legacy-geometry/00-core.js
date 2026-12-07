@@ -1,8 +1,3 @@
-/* =========================================================================
-   FS-01 · F1 Dynamic Test Rig
-   00-core.js — constants, five-layer state schema, road frame and static solver
-   ========================================================================= */
-
 const GRAVITY = 9.80665;
 const DEG = Math.PI / 180;
 const RAD = 180 / Math.PI;
@@ -22,7 +17,6 @@ const LEGACY_MODERN_V07 = Object.freeze({
   tireWidthR: 0.405
 });
 
-// Internal module registry to converge cross-file exports without external bundlers.
 const FS = {
   version: APP_VERSION,
   core: {},
@@ -132,10 +126,6 @@ const NUM_LIMITS = {
   brake: [0, 1]
 };
 
-// Maximum equivalent wheel-rate contribution of each anti-roll bar at 100 %
-// blade stiffness. The blade is treated as an ideal rectangular section whose
-// bending stiffness follows cos^2(theta), so the UI percentage maps directly to
-// the effective wheel rate while the visible blade rotates by acos(sqrt(p)).
 const ARB_MAX_RATE = { front: 70000, rear: 90000 };
 
 const RIG_DEFAULTS = Object.freeze({
@@ -289,9 +279,6 @@ const CONDITION_KEYS = new Set(['venue', 'regime', 'slope', 'bank', 'surfaceGrip
 const INPUT_KEYS = new Set(['steer', 'steerDeg', 'steerHold', 'throttle', 'brake', 'excitationLoop', 'excitation']);
 const VIEW_KEYS = new Set(['units', 'xray', 'showLoads', 'showTireForces', 'showAeroCoP', 'showCG', 'showLabels', 'showParts', 'showTires', 'cameraMode', 'playbackRate']);
 
-// B3-2: geometry generations. Six dimension keys define one immutable
-// hard-point set; the revision is allocated monotonically and the active
-// revision (the one the running sim owns) is never evicted.
 const GEOMETRY_KEYS = ['wheelbase', 'trackFront', 'trackRear', 'wheelRadius', 'tireWidthF', 'tireWidthR'];
 let GEOMETRY_SERIAL = 0;
 let ACTIVE_GEOMETRY_KEY = '';
@@ -562,7 +549,6 @@ function sanitizeState(input, base = DEFAULTS) {
     if (Number.isFinite(value)) out[key] = clamp(value, 0.24, 0.5);
   }
 
-  // Resolve mass <-> dryMass + fuelMass consistently.
   const explicitMass = has('mass') && Number.isFinite(Number(input.mass));
   const explicitDry = has('dryMass') && Number.isFinite(Number(input.dryMass));
   const explicitFuel = has('fuelMass') && Number.isFinite(Number(input.fuelMass));
@@ -585,7 +571,6 @@ function sanitizeState(input, base = DEFAULTS) {
     out.mass = out.dryMass + out.fuelMass;
   }
 
-  // Resolve aliases friction <-> surfaceGrip and steer <-> steerDeg.
   if (has('surfaceGrip') && !has('friction')) out.friction = out.surfaceGrip;
   else if (has('friction') && !has('surfaceGrip')) out.surfaceGrip = out.friction;
   else if (has('surfaceGrip') && has('friction')) out.friction = out.surfaceGrip;
@@ -724,7 +709,6 @@ function loadPersistedState() {
         const parsed = JSON.parse(rawView);
         if (parsed && typeof parsed === 'object') Object.assign(merged, parsed);
       }
-      // Never restore runtime inputs from storage.
       delete merged.steer;
       delete merged.steerDeg;
       delete merged.throttle;
@@ -738,7 +722,6 @@ function loadPersistedState() {
     const legacy = JSON.parse(rawLegacy);
     if (legacy && typeof legacy === 'object') {
       const migratedLegacy = migrateLegacyModernSpec(legacy, Number(legacy.schemaVersion) || 0, false);
-      // Runtime controls and experiments never survive a storage upgrade.
       delete migratedLegacy.steer;
       delete migratedLegacy.steerDeg;
       delete migratedLegacy.throttle;
@@ -770,7 +753,6 @@ function persistRigLayers(layers = ['setup', 'condition', 'view']) {
       localStorage.setItem(STORAGE_KEY_VIEW, JSON.stringify(RIG_CONFIG.view));
     }
   } catch (_error) {
-    /* file:// origins may deny storage; the tool remains fully usable */
   }
 }
 
@@ -798,12 +780,6 @@ function computeDims(source = state) {
   };
 }
 
-/**
- * Bodywork stations shared by the fallback loft renderer when the baked 2026
- * asset pack is unavailable. X stations are relative to the front axle so
- * dimension changes preserve the sleek 2026 Formula-car silhouette.
- * No suspension hardpoint is stored here.
- */
 function buildBodyworkProfiles(dims) {
   const at = (section) => Object.assign({}, section, { x: dims.xF + section.x });
   return {
@@ -834,11 +810,6 @@ function buildBodyworkProfiles(dims) {
   };
 }
 
-/**
- * Equivalent body inertia about the centre of mass. The car is treated as a
- * filled box whose length, width and height follow the current dimensions,
- * scaled by spec.inertiaScale (default 1.00).
- */
 function computeBodyInertia(source, dims) {
   const mass = Number.isFinite(source.mass) ? source.mass : ((source.dryMass || DEFAULTS.dryMass) + (source.fuelMass || 0));
   const scale = clamp(Number.isFinite(source.inertiaScale) ? source.inertiaScale : 1, 0.8, 1.2);
@@ -852,14 +823,6 @@ function computeBodyInertia(source, dims) {
   };
 }
 
-/**
- * Road-frame convention (identical to the Three.js scene):
- *   +X forward (uphill for positive slope)
- *   +Y normal to the road plane (up)
- *   +Z right (right side lower for positive bank)
- * The road group is rotated by slope about world Z, then bank about the
- * rotated forward axis. Gravity remains world-vertical.
- */
 function roadQuaternion(slopeDeg, bankDeg) {
   const slope = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), slopeDeg * DEG);
   const bank = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), bankDeg * DEG);
@@ -889,7 +852,6 @@ function computeRoadFrame(source = state) {
   };
 }
 
-/** Gaussian elimination with partial pivoting for a 3x3 system. */
 function solve3(A, b) {
   const M = [
     [A[0][0], A[0][1], A[0][2], b[0]],
@@ -924,13 +886,6 @@ function solve3(A, b) {
   return x;
 }
 
-/**
- * Static load and dynamic setup reference model.
- *
- * Calibrates corner coil rates, damper shaft coefficients, static ride-height
- * design pose (pushrod/perch preload refLength), bump-stop gaps and modal
- * properties from the shared suspension hardpoints.
- */
 function computeStatic(source = state) {
   const dims = computeDims(source);
   const frame = computeRoadFrame(source);
@@ -939,12 +894,11 @@ function computeStatic(source = state) {
     ? source.friction
     : (Number.isFinite(source.surfaceGrip) ? source.surfaceGrip : DEFAULTS.friction);
   const totalWeight = mass * GRAVITY;
-  const totalNormal = -mass * frame.gravityLocal.y; // mg cos(beta)
+  const totalNormal = -mass * frame.gravityLocal.y;
   const xCG = dims.xCG;
   const zCG = source.cgLateral;
   const hCG = source.cgHeight;
 
-  // Static ride height targets relative to the neutral CAD datum (30 / 45 mm).
   const rideHeightF = Number.isFinite(source.rideHeightF)
     ? clamp(source.rideHeightF, NUM_LIMITS.rideHeightF[0], NUM_LIMITS.rideHeightF[1])
     : DESIGN_RIDE_HEIGHT_F;
@@ -964,10 +918,8 @@ function computeStatic(source = state) {
     ? clamp(source.bumpStopGapR, NUM_LIMITS.bumpStopGapR[0], NUM_LIMITS.bumpStopGapR[1])
     : DEFAULTS.bumpStopGapR;
 
-  // Effective CG height above road at the static ride-height design pose.
   const cgDesignY = hCG + designHeave + xCG * Math.sin(designPitch);
 
-  // Vertical gravity line through the CG intersected with the road plane.
   const t = -cgDesignY / frame.gravityLocal.y;
   const px = xCG + t * frame.gravityLocal.x;
   const pz = zCG + t * frame.gravityLocal.z;
@@ -979,7 +931,6 @@ function computeStatic(source = state) {
     { key: 'RR', zh: '右后', x: dims.xR, z: dims.zR, axle: 'rear', side: 'right', zSign: 1 }
   ];
 
-  // Design corner loads at the level design attitude.
   const frontPct = source.frontWeightPct / 100;
   const frontAxle = totalWeight * frontPct;
   const rearAxle = totalWeight - frontAxle;
@@ -1067,11 +1018,6 @@ function computeStatic(source = state) {
     front: (Math.abs(cornerDThetaDy[0]) + Math.abs(cornerDThetaDy[1])) / 2,
     rear: (Math.abs(cornerDThetaDy[2]) + Math.abs(cornerDThetaDy[3])) / 2
   };
-  // P2-3: Central-difference linkage curvature d²θ/dy² at the design ride-height
-  // pose. Because F_spring(y) = -K_tb·(θ(y) - θ_ref)·θ'(y), differentiating at y0
-  // gives k_eff = K_tb·(θ')² - N_0·(θ''/θ'). Compensating the preload × curvature
-  // term keeps the actual tangent wheel rate aligned with wheelRateF/R across
-  // all legal ride heights, spring rates and fuel loads.
   const cornerD2ThetaDy2 = designLevel.map((solution, i) => {
     if (!solution || !solution.ok || !Number.isFinite(solution.dThetaDy)) return 0;
     const eps = 1e-4;
@@ -1120,7 +1066,6 @@ function computeStatic(source = state) {
     };
   });
 
-  // Geometric static equilibrium refined against the same torsion-bar mechanism forces.
   const staticSeeds = [null, null, null, null];
   const evaluateStatic = (h, p, r) => {
     const quat = new THREE.Quaternion()
@@ -1379,7 +1324,6 @@ function computeStatic(source = state) {
   };
 }
 
-/** Level-road reference with the current setup, independent of current tilt. */
 function computeLevelReference(source = state) {
   return computeStatic(Object.assign({}, source, { slope: 0, bank: 0 }));
 }

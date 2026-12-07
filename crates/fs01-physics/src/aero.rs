@@ -1,9 +1,3 @@
-//! Road-frame aerodynamic downforce, drag, and centre of pressure.
-//!
-//! Direct 07-aero.js port. Equivalent axle loads are telemetry only. The
-//! force-input values preserve the two later simApplyForceAt(..., "aero")
-//! calls without implementing the R1-4 rigid-body accumulator.
-
 use fs01_math::{scalar, Quat, Scalar, Vec3};
 
 use crate::config::FlatStateV08;
@@ -70,14 +64,12 @@ impl Default for AeroResult {
     }
 }
 
-/// One road-frame force and its application point for the future aero bucket.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ForceAtPoint {
     pub point: Vec3,
     pub force: Vec3,
 }
 
-/// Inputs, not an implementation of the R1-4 force/moment accumulator.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AeroForceInputs {
     pub downforce: Option<ForceAtPoint>,
@@ -166,14 +158,10 @@ pub fn config_from_source(source: &FlatStateV08, wheelbase: Scalar) -> AeroConfi
     }
 }
 
-/// Time-varying aerodynamic disturbance applied only for `t >= t_start` (never at `t = 0` trim).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AeroDisturbance {
-    /// Dimensionless downforce scale multiplier (default `1.0`, clamped `[0.0, 2.5]`).
     pub cl_scale: Scalar,
-    /// Dynamic front aero balance (CoP) offset in percentage points (default `0.0`, clamped `[-25.0, 25.0]`).
     pub cop_delta_pct: Scalar,
-    /// Vehicle wheelbase in meters for recomputing `x_cop`.
     pub wheelbase: Scalar,
 }
 

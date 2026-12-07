@@ -78,7 +78,6 @@ function ownPair(payload: FrameMessagePayload): OwnedPair {
 
 export type RecyclePairSender = (payload: RecycleMessagePayload) => void;
 
-/** Main-thread owner of at most the current pair and one pair awaiting a leased pair. */
 export class TransferableFrameConsumer {
   readonly gate = new LeaseGate();
   private readonly recycle: RecyclePairSender;
@@ -109,12 +108,6 @@ export class TransferableFrameConsumer {
     this.current = incoming;
   }
 
-  /**
-   * Claims the latest transferred buffer pair as an active FrameView lease.
-   * Unlike `SharedFrameConsumer.claimLatest()`, releasing the lease recycles the
-   * owned buffers back to the Worker, so repeated calls without a newly transferred
-   * frame return `null`.
-   */
   readLatestFrame(): FrameView | null {
     this.gate.assertCanAcquire();
     if (this.disposed) throw new ProtocolException('E_DISPOSED', 'Transferable consumer is disposed');
@@ -172,7 +165,6 @@ export type FramePairSender = (
   transfer: [ArrayBuffer, ArrayBuffer],
 ) => void;
 
-/** Worker-side pool. A posted pair is immediately forgotten, never read after detach. */
 export class TransferableFrameProducer {
   private available: OwnedPair[] = [];
   private readonly send: FramePairSender;

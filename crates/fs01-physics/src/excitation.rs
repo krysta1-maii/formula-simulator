@@ -1,5 +1,3 @@
-//! Deterministic road, impulse and maneuver excitation generators.
-
 use crate::config::{
     ExcitationKind, ExcitationParams, ExcitationSide, ExcitationSpec, ImpulseKind, LoopMode,
 };
@@ -436,7 +434,7 @@ pub fn evaluate(
     out
 }
 
-#[allow(clippy::too_many_arguments)] // Keep waveform inputs explicit and allocation-free.
+#[allow(clippy::too_many_arguments)]
 fn evaluate_maneuver(
     kind: ExcitationKind,
     elapsed: Scalar,
@@ -648,7 +646,6 @@ impl ExcitationRuntime {
         !self.spec.r#loop && time >= self.spec.start_time + self.spec.duration
     }
 
-    /// Apply the post-step active/tail cleanup without advancing vehicle dynamics.
     pub fn on_time_advanced(&mut self, time: Scalar) {
         if let Some(impulse) = self.impulse {
             if time >= impulse.until {
@@ -660,7 +657,6 @@ impl ExcitationRuntime {
         }
     }
 
-    /// Advance a seamless loop, or request the owning simulator to perform a reset loop.
     pub fn advance_loop(&mut self, time: Scalar, cg_body: [Scalar; 3]) -> Option<LoopAction> {
         if !self.spec.r#loop {
             return None;
@@ -701,7 +697,6 @@ fn trunc_toward_zero(value: Scalar) -> Scalar {
     Scalar::from_bits(bits & !mask)
 }
 
-/// Planar 20 m tile translation for continuous proving-ground loops.
 pub fn continuous_tile_shift(x: Scalar, z: Scalar, proving_ground: bool) -> [Scalar; 2] {
     if !proving_ground || scalar::js_hypot2(x, z) <= 2000.0 {
         return [0.0, 0.0];

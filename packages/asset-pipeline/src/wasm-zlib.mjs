@@ -53,11 +53,6 @@ function callWasm(fn, data, opName) {
   }
 }
 
-/**
- * Deterministic RFC 1952 gzip compression (level=9, mtime=0, OS=3) executed
- * inside a version-locked Rust/miniz_oxide WASM module, completely decoupled
- * from host Node.js C++ zlib versions.
- */
 export function gzip9Wasm(data) {
   const out = callWasm(gzip9Compress, data, 'gzip9');
   if (out.byteLength < 18 || out[0] !== 0x1f || out[1] !== 0x8b || out.readUInt32LE(4) !== 0 || out[9] !== 3) {
@@ -66,9 +61,6 @@ export function gzip9Wasm(data) {
   return out;
 }
 
-/**
- * Deterministic RFC 1952 gunzip decompression via the same version-locked WASM module.
- */
 export function gunzipWasm(data) {
   return callWasm(gunzipDecompress, data, 'gunzip');
 }

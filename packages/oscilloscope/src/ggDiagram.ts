@@ -192,10 +192,6 @@ function cross2D(o: GgPoint, a: GgPoint, b: GgPoint): number {
   return (a.ayG - o.ayG) * (b.axG - o.axG) - (a.axG - o.axG) * (b.ayG - o.ayG);
 }
 
-/**
- * Computes the exact 2D counter-clockwise convex hull of G-G `(ayG, axG)` points
- * using Andrew's monotone chain algorithm (`O(N log N)`).
- */
 export function computeConvexHull2D(points: readonly GgPoint[]): GgPoint[] {
   if (points.length === 0) return [];
   const sorted = points
@@ -205,7 +201,6 @@ export function computeConvexHull2D(points: readonly GgPoint[]): GgPoint[] {
 
   if (sorted.length <= 1) return sorted;
 
-  // Deduplicate exact coordinate coincidences
   const unique: GgPoint[] = [sorted[0]!];
   for (let i = 1; i < sorted.length; i += 1) {
     const prev = unique[unique.length - 1]!;
@@ -238,7 +233,6 @@ export function computeConvexHull2D(points: readonly GgPoint[]): GgPoint[] {
   return lower.concat(upper);
 }
 
-/** Computes enclosed area of a 2D polygon in `G^2` using the shoelace formula. */
 export function computePolygonArea(hull: readonly GgPoint[]): number {
   const n = hull.length;
   if (n < 3) return 0;
@@ -251,10 +245,6 @@ export function computePolygonArea(hull: readonly GgPoint[]): number {
   return Math.abs(sum) * 0.5;
 }
 
-/**
- * Extracts a single G-G operating point `(ayG, axG)` directly from `series` at
- * `sampleIndex` (clamped defensively into `[0, series.count - 1]`).
- */
 export function extractGgPointAtIndex(
   series: OscilloscopeSeries | null,
   sampleIndex: number,
@@ -279,10 +269,6 @@ export function extractGgPointAtIndex(
   };
 }
 
-/**
- * Extracts full-vehicle `(ayG, axG)` scatter trajectory and outer convex hull grip
- * envelope directly from a packed `OscilloscopeSeries` (supports 72 and 84 strides).
- */
 export function extractGgEnvelope(
   series: OscilloscopeSeries | null,
   options?: { startIndex?: number; endIndex?: number },
@@ -390,11 +376,6 @@ function lineStyleToCanvas2D(style: PresetLineStyle): number[] {
   }
 }
 
-/**
- * Full-vehicle G-G grip envelope renderer (`ax` longitudinal vs `ay` lateral)
- * drawing scatter/trajectory + convex hull outer envelopes with multi-preset
- * overlay comparison, hardware WebGL2 acceleration, and Canvas2D fallback.
- */
 export class GgDiagramRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly minScaleG: number;
@@ -576,7 +557,6 @@ export class GgDiagramRenderer {
       try {
         this.gpuTimer.dispose();
       } catch {
-        // ignore
       }
       this.gpuTimer = null;
     }
@@ -730,7 +710,6 @@ export class GgDiagramRenderer {
     }
   }
 
-  /** Selects which preset/track overlay drives visual emphasis and the current-time highlight dot. */
   setFocusTrackId(trackId: string | null): void {
     if (trackId !== null && this.overlays.some((o) => o.entry.id === trackId)) {
       this.focusTrackId = trackId;
@@ -780,10 +759,6 @@ export class GgDiagramRenderer {
     }
   }
 
-  /**
-   * Synchronizes the current-time highlight dot on the focused overlay using timestamp `tSec`
-   * (defaults to relative episode time `t ∈ [0, T]`). Returns the resolved sample index or `null`.
-   */
   setCursorTime(
     tSec: number | null,
     options?: { relative?: boolean; aligned?: boolean },
@@ -929,7 +904,6 @@ export class GgDiagramRenderer {
     gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    // 1. Translucent convex hull fills (triangle fan per preset)
     let triCount = 0;
     const tBuf = this.triScratch;
     const pushTri = (
@@ -972,7 +946,6 @@ export class GgDiagramRenderer {
       gl.drawArrays(gl.TRIANGLES, 0, triCount);
     }
 
-    // 2. Reference rings, crosshair axes, and trajectories (solid lines)
     let lineCount = 0;
     const lBuf = this.lineScratch;
     const pushLine = (x0: number, y0: number, x1: number, y1: number, r: number, g: number, b: number, a: number) => {
@@ -983,11 +956,9 @@ export class GgDiagramRenderer {
       lineCount += 2;
     };
 
-    // Crosshairs
     pushLine(cx - radius, cy, cx + radius, cy, 1, 1, 1, 0.14);
     pushLine(cx, cy - radius, cx, cy + radius, 1, 1, 1, 0.14);
 
-    // Concentric G rings
     for (const gVal of ringValuesG) {
       const rPx = (gVal / this.resolvedMaxG) * radius;
       for (let s = 0; s < CIRCLE_SEGMENTS; s += 1) {
@@ -1003,7 +974,6 @@ export class GgDiagramRenderer {
       }
     }
 
-    // Per-preset trajectories
     for (const i of drawOrder) {
       const ov = this.overlays[i]!;
       if (ov.entry.showTrajectory === false || ov.envelope.points.length < 2) continue;
@@ -1028,7 +998,6 @@ export class GgDiagramRenderer {
       gl.drawArrays(gl.LINES, 0, lineCount);
     }
 
-    // 3. Per-preset convex hull outer envelope perimeters (with preset dash pattern)
     for (const i of drawOrder) {
       const ov = this.overlays[i]!;
       if (ov.entry.showHull === false || ov.envelope.hull.length < 2) continue;
@@ -1055,7 +1024,6 @@ export class GgDiagramRenderer {
       }
     }
 
-    // 4. Scatter points
     let dotCount = 0;
     const dBuf = this.dotScratch;
     for (const i of drawOrder) {
@@ -1083,7 +1051,6 @@ export class GgDiagramRenderer {
       gl.drawArrays(gl.POINTS, 0, dotCount);
     }
 
-    // 5. Active cursor operating point
     const curPt = this.getCursorPoint();
     if (curPt) {
       const [sx, sy] = this.gToScreen(curPt.ayG, curPt.axG, cx, cy, radius);
@@ -1258,7 +1225,6 @@ export class GgDiagramRenderer {
           loseExt?.loseContext?.();
         }
       } catch {
-        // ignore
       }
     }
     this.teardownCanvas2DFallback();

@@ -1,5 +1,4 @@
 :root {
-  /* Pure Neutral Matte Charcoal Industrial Chassis (Option A) */
   --bg-void: #0D0E10;
   --bg-base: #111214;
   --bg-panel: #17191C;
@@ -15,7 +14,6 @@
   --text-secondary: #9EA3AC;
   --text-muted: #6C717B;
 
-  /* Strict Engineering Semantic Accents (Zero cyan/orange glows) */
   --amber: #D99B16;
   --amber-dim: rgba(217, 155, 22, 0.16);
   --amber-border: rgba(217, 155, 22, 0.55);
@@ -29,7 +27,6 @@
   --violet: #9B74D6;
   --steel: #6CA6A8;
 
-  /* Warm-White Drafting Plate Card */
   --plate-bg: #FAF8F2;
   --plate-grid: #EAE5D8;
   --plate-border: #CFC8B8;
@@ -70,7 +67,6 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-/* 分组小标题：把同一条工具栏里的控件按职责分段，降低平铺感 */
 .grp-cap {
   font-size: 9.5px;
   letter-spacing: 0.06em;
@@ -104,7 +100,6 @@ input:disabled {
   cursor: not-allowed;
 }
 
-/* ===================== APP SHELL ===================== */
 .app-shell {
   display: grid;
   grid-template-rows: 44px minmax(0, 1fr);
@@ -115,7 +110,6 @@ input:disabled {
   background: var(--bg-base);
 }
 
-/* ===================== 1. TOP INSTRUMENT BAR ===================== */
 .top-bar {
   height: 44px;
   background: var(--bg-panel);
@@ -362,7 +356,6 @@ input:disabled {
   border-color: var(--border-strong);
 }
 
-/* 次级动作：默认无边框，悬停才显形，避免与主传输控件争夺注意力 */
 .act-btn.ghost {
   border-color: transparent;
   background: transparent;
@@ -470,7 +463,6 @@ input:disabled {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   z-index: 60;
-  /* 用 CSS 显隐而非条件挂载：菜单项 id 在关闭态下仍留在 DOM 中 */
   display: none;
 }
 
@@ -549,10 +541,8 @@ input:disabled {
   }
 }
 
-/* ===================== MAIN WORKSPACE GRID ===================== */
 .main-workspace {
   display: grid;
-  /* 三分区宽度比例由 App 写入的 CSS 变量驱动（默认 54 : 46），中间一列是可拖动分割线。 */
   grid-template-columns:
     minmax(0, var(--pane-left-col, 54fr))
     var(--splitter-size)
@@ -565,7 +555,6 @@ input:disabled {
 
 .left-column {
   display: grid;
-  /* 3D 台架与调校/激励工作台的高度比例（默认 52 : 48），中间一行是可拖动分割线。 */
   grid-template-rows:
     minmax(0, var(--pane-stage-row, 52fr))
     var(--splitter-size)
@@ -576,7 +565,6 @@ input:disabled {
   overflow: hidden;
 }
 
-/* ===================== DRAGGABLE PANE SPLITTERS ===================== */
 .pane-splitter {
   position: relative;
   z-index: 6;
@@ -593,7 +581,6 @@ input:disabled {
   cursor: row-resize;
 }
 
-/* 1px 分区线 */
 .pane-splitter::before {
   content: '';
   position: absolute;
@@ -618,7 +605,6 @@ input:disabled {
   transform: translateY(-0.5px);
 }
 
-/* 向两侧各扩展 4px 的命中区，便于指针与触控抓取 */
 .pane-splitter::after {
   content: '';
   position: absolute;
@@ -673,7 +659,6 @@ input:disabled {
   background: var(--amber);
 }
 
-/* 拖动期间锁定光标与文本选择，避免指针划过画布时触发悬停拾取或选中 */
 body.is-pane-resizing,
 body.is-pane-resizing * {
   user-select: none !important;
@@ -689,7 +674,6 @@ body.is-pane-resizing-row * {
   cursor: row-resize !important;
 }
 
-/* ===================== 2. TOP-LEFT 3D RIG STAGE ===================== */
 .rig-stage-pane {
   position: relative;
   background: var(--bg-base);
@@ -1149,7 +1133,6 @@ body.is-pane-resizing-row * {
   }
 }
 
-/* ===================== 2b. STANDALONE TIMELINE TRANSPORT BAR (v0.10.0) ===================== */
 .timeline-transport-bar {
   flex-shrink: 0;
   background: var(--bg-panel);
@@ -1334,7 +1317,6 @@ body.is-pane-resizing-row * {
   color: #96D8B4;
 }
 
-/* [↻ 重算] MUST ONLY highlight amber when isDirty or solving (NEVER stuck amber at rest!) */
 .ttb-solve-btn.is-amber {
   border-color: var(--amber);
   background: var(--amber-dim);
@@ -1365,7 +1347,6 @@ body.is-pane-resizing-row * {
   margin-left: auto;
 }
 
-/* Group 4: Precision Timeline Scrubber + Always-Visible Readout */
 .ttb-scrubber {
   position: relative;
   flex: 1;
@@ -1486,7 +1467,6 @@ body.is-pane-resizing-row * {
   background: var(--amber);
 }
 
-/* CRITICAL: Always visible at ALL viewport widths (including 1280x800) */
 .ttb-time-readout {
   font-size: 10.5px;
   color: var(--text-primary);
@@ -1497,7 +1477,6 @@ body.is-pane-resizing-row * {
   text-align: right;
 }
 
-/* Group 5: Context Pills (Multi-Preset 3D Focus / Imported Replay Clone & Exit) */
 .ttb-ctx-label {
   font-size: 10px;
   color: var(--text-secondary);
@@ -1592,7 +1571,6 @@ body.is-pane-resizing-row * {
   color: #F4C44E;
 }
 
-/* Bottom-left Bench Sync & Read-only Status Banners */
 .bench-status-banner {
   min-height: 24px;
   padding: 3px 8px;
@@ -1663,7 +1641,6 @@ body.is-pane-resizing-row * {
   white-space: nowrap;
 }
 
-/* ===================== 3. BOTTOM-LEFT ON-DEMAND TAB BENCH ===================== */
 .bottom-bench {
   display: flex;
   flex-direction: column;
@@ -1933,7 +1910,6 @@ body.is-pane-resizing-row * {
   gap: 6px;
 }
 
-/* Left 70%: Warm-White Engineering Sketch Plate */
 .sketch-well {
   background: var(--bg-base);
   padding: 8px;
@@ -2081,14 +2057,12 @@ body.is-pane-resizing-row * {
   animation: sketchFlow 2.2s ease-in-out infinite alternate;
 }
 
-/* Right 30%: Square Numeric Scrubbers Column */
 .scrubber-pane {
   background: var(--bg-panel);
   display: flex;
   flex-direction: column;
   overflow-y: auto;
   min-height: 0;
-  /* 容器查询：窄面板下隐藏标题里的操作提示 */
   container-type: inline-size;
 }
 
@@ -2126,7 +2100,6 @@ body.is-pane-resizing-row * {
   flex-shrink: 0;
 }
 
-/* 过滤开关：默认收起，点击后只保留已修改参数 */
 .filter-chip {
   height: 18px;
   padding: 0 6px;
@@ -2172,7 +2145,6 @@ body.is-pane-resizing-row * {
   gap: 8px;
 }
 
-/* 参数分组：整车规格 / 调校参数 */
 .scrubber-section {
   display: flex;
   flex-direction: column;
@@ -2335,7 +2307,6 @@ body.is-pane-resizing-row * {
   color: var(--text-primary);
 }
 
-/* ===================== EXCITATION MODE ===================== */
 .excitation-wrap {
   flex: 1;
   display: flex;
@@ -2377,7 +2348,6 @@ body.is-pane-resizing-row * {
   flex-shrink: 0;
 }
 
-/* 工况栏分段：主项（v0 / 配平 / μ0）与路面项（坡度 / 倾角 / 定速）之间 */
 .cond-sep {
   width: 1px;
   height: 14px;
@@ -2573,7 +2543,6 @@ body.is-pane-resizing-row * {
   cursor: grabbing;
 }
 
-/* ===================== 4. RIGHT FULL-HEIGHT OSCILLOSCOPE COLUMN ===================== */
 .osc-column {
   display: flex;
   flex-direction: column;
@@ -2977,7 +2946,6 @@ body.is-pane-resizing-row * {
   flex-shrink: 0;
 }
 
-/* 收纳态：只保留标题条（模式切换 + 读数 + 展开钮），把高度让给波形栏 */
 .state-space-panel.is-collapsed {
   height: 26px;
 }
@@ -3073,7 +3041,6 @@ body.is-pane-resizing-row * {
   display: block;
 }
 
-/* ===================== SECONDARY WORKSPACE: CARPET HEATMAP ROOM ===================== */
 .heatmap-workspace {
   display: grid;
   height: 100%;
@@ -3210,7 +3177,6 @@ body.is-pane-resizing-row * {
   border: 1px solid var(--border-strong);
 }
 
-/* ===================== 5. MODALS (GRAPHICS & SELFTEST) ===================== */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -3479,7 +3445,6 @@ body.is-pane-resizing-row * {
   filter: brightness(1.08);
 }
 
-/* Self-test modal internals */
 .selftest-summary-bar {
   padding: 8px 12px;
   background: var(--bg-void);
@@ -3574,7 +3539,6 @@ body.is-pane-resizing-row * {
   color: var(--text-muted);
 }
 
-/* Toast Notification */
 .toast {
   position: fixed;
   bottom: 14px;

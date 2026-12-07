@@ -358,7 +358,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
   });
 
   it('SIM-02: enforces 5 dispatch modes x 4 corners x 2 dimensions (road & grip) with involutive right-corner inversion in antiPhase', async () => {
-    // 1. Pure helper matrix verification
     expect(isCornerEditableForDispatch(0, 'left')).toBe(true);
     expect(isCornerEditableForDispatch(1, 'left')).toBe(false);
     expect(isCornerEditableForDispatch(2, 'left')).toBe(true);
@@ -380,7 +379,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       }
     }
 
-    // Involutive check: invert(invert(c, b), b) === c
     const roadSample: PiecewiseCurveV1 = {
       keyframes: [{ x: 0, y: 0 }, { x: 1, y: -12 }, { x: 2, y: 0 }],
       segments: [{ kind: 'bump', amplitude: -15 }, { kind: 'linear' }],
@@ -398,7 +396,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
     const gripDoubleInv = invertPiecewiseCurve(invertPiecewiseCurve(gripSample, 1.0), 1.0);
     expect(gripDoubleInv.keyframes[1]!.y).toBeCloseTo(0.6, 9);
 
-    // 2. Store-level verification across all 5 modes, 4 corners, road & grip + solved request check
     const capturedRequests: EpisodeSolveRequest[] = [];
     const mockHost: EpisodeSolverHost = {
       backendKind: 'custom',
@@ -449,7 +446,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       await store.bootWorker();
       store.physicsEpisode.setAutoSolve(false);
 
-      // 2a. Road antiPhase: editing FR (corner=1) to -12mm MUST produce FR/RR = -12mm and FL/RL = +12mm!
       store.excitationTabs.openDimension('road');
       store.excitationTabs.setRoadDispatchMode('antiPhase');
       store.excitationTabs.setCurve({ dimension: 'road', corner: 1 }, roadSample);
@@ -462,25 +458,21 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(roadAnti[1]!.segments[0]!.amplitude).toBeCloseTo(-15, 6);
       expect(roadAnti[0]!.segments[0]!.amplitude).toBeCloseTo(+15, 6);
 
-      // Verify exact signs reach EpisodeSolveRequest!
       await store.physicsEpisode.solveNow();
       const solvedRoad = capturedRequests[capturedRequests.length - 1]!.program!.road!.corners;
       expect(solvedRoad[1]!.keyframes[1]!.y).toBeCloseTo(-12, 6);
       expect(solvedRoad[0]!.keyframes[1]!.y).toBeCloseTo(+12, 6);
 
-      // Editing RR (corner=3) via moveKeyframe in antiPhase keeps RR sign and inverts FL/RL
       store.excitationTabs.moveKeyframe({ dimension: 'road', corner: 3 }, 1, 1.0, -18);
       expect(store.excitationTabs.getCurve({ dimension: 'road', corner: 3 })!.keyframes[1]!.y).toBeCloseTo(-18, 6);
       expect(store.excitationTabs.getCurve({ dimension: 'road', corner: 1 })!.keyframes[1]!.y).toBeCloseTo(-18, 6);
       expect(store.excitationTabs.getCurve({ dimension: 'road', corner: 0 })!.keyframes[1]!.y).toBeCloseTo(+18, 6);
       expect(store.excitationTabs.getCurve({ dimension: 'road', corner: 2 })!.keyframes[1]!.y).toBeCloseTo(+18, 6);
 
-      // Editing FL (corner=0) in antiPhase writes FL/RL = -8 and FR/RR = +8
       store.excitationTabs.moveKeyframe({ dimension: 'road', corner: 0 }, 1, 1.0, -8);
       expect(store.excitationTabs.getCurve({ dimension: 'road', corner: 0 })!.keyframes[1]!.y).toBeCloseTo(-8, 6);
       expect(store.excitationTabs.getCurve({ dimension: 'road', corner: 1 })!.keyframes[1]!.y).toBeCloseTo(+8, 6);
 
-      // 2b. Road 'left': FR/RR edits are rejected (no-op); FL/RL edits update [c, null, c, null]
       store.excitationTabs.setRoadDispatchMode('left');
       const leftFlBefore = store.excitationTabs.getCurve({ dimension: 'road', corner: 0 })!.keyframes.length;
       store.excitationTabs.addKeyframe({ dimension: 'road', corner: 1 }, 1.5, 33);
@@ -494,7 +486,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(store.excitationTabs.getCurve({ dimension: 'road', corner: 2 })!.keyframes[1]!.y).toBeCloseTo(-12, 6);
       expect(store.excitationTabs.getCurve({ dimension: 'road', corner: 1 })).toBeNull();
 
-      // 2c. Grip default 'right': FL/RL edits are NO-OPs (never silently add points to FR!); FR/RR edits update [null, c, null, c]
       store.excitationTabs.openDimension('grip');
       expect(store.excitationTabs.program().grip!.dispatchMode).toBe('right');
       const gripFrCountBefore = store.excitationTabs.getCurve({ dimension: 'grip', corner: 1 })!.keyframes.length;
@@ -507,7 +498,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(store.excitationTabs.getCurve({ dimension: 'grip', corner: 1 })!.keyframes[1]!.y).toBeCloseTo(0.6, 6);
       expect(store.excitationTabs.getCurve({ dimension: 'grip', corner: 3 })!.keyframes[1]!.y).toBeCloseTo(0.6, 6);
 
-      // 2d. Grip antiPhase around baseline 1.0: editing FR to 0.6 gives FR/RR = 0.6 and FL/RL = 1.4
       store.excitationTabs.setGripDispatchMode('antiPhase');
       store.excitationTabs.setCurve({ dimension: 'grip', corner: 1 }, gripSample);
       expect(store.excitationTabs.getCurve({ dimension: 'grip', corner: 1 })!.keyframes[1]!.y).toBeCloseTo(0.6, 6);
@@ -515,7 +505,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(store.excitationTabs.getCurve({ dimension: 'grip', corner: 0 })!.keyframes[1]!.y).toBeCloseTo(1.4, 6);
       expect(store.excitationTabs.getCurve({ dimension: 'grip', corner: 2 })!.keyframes[1]!.y).toBeCloseTo(1.4, 6);
 
-      // Extreme grip FR=2.0 clamps inverted FL/RL safely to GRIP_SCALE_MIN (0.05) so Rust validation always passes.
       const extremeGrip: PiecewiseCurveV1 = {
         keyframes: [{ x: 0, y: 1.0 }, { x: 1, y: 2.0 }, { x: 2, y: 1.0 }],
         segments: [{ kind: 'linear' }, { kind: 'linear' }],
@@ -530,7 +519,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(gripCornersExtreme[0]!.keyframes[1]!.y).toBeGreaterThanOrEqual(EXCITATION_PROGRAM_LIMITS.gripScale[0]);
       expect(gripCornersExtreme[1]!.keyframes[1]!.y).toBeLessThanOrEqual(EXCITATION_PROGRAM_LIMITS.gripScale[1]);
 
-      // 2e. 'all' and 'independent' modes
       store.excitationTabs.setRoadDispatchMode('all');
       store.excitationTabs.setCurve({ dimension: 'road', corner: 3 }, roadSample);
       for (const c of [0, 1, 2, 3] as const) {
@@ -550,7 +538,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       await store.dispose();
     }
 
-    // 3. Structural check that FanCurveEditor binds disabled corners & auto-selects active side
     const fanSrc = readFileSync(resolve(WEB_SRC_DIR, 'ui/components/FanCurveEditor.tsx'), 'utf8');
     expect(fanSrc).toContain('resolveEditableCornerForDispatch');
     expect(fanSrc).toContain('isCornerEditableForDispatch');
@@ -562,7 +549,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
     const capturedSolveRequests: EpisodeSolveRequest[] = [];
     const kerbInput = SWEEP_MANEUVER_BY_ID.kerbStrike.buildInput();
 
-    // 1. Lossless conversion tests: heaveSweep & rollWarp convert cleanly; kerbStrike stays parametric
     const heaveInput: InputV3 = {
       ...RIG_DEFAULTS.input,
       excitation: {
@@ -605,7 +591,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
     expect(convertedRoll!.road!.dispatchMode).toBe('antiPhase');
     expect(tryConvertLegacyExcitationToProgram(kerbInput)).toBeNull();
 
-    // Fingerprint includes legacy input.excitation and distinguishes different excitations
     const fpSteady = computeExperimentFingerprint({
       tracks: [{ id: 'primary', label: 'p', spec: RIG_DEFAULTS.spec, setup: RIG_DEFAULTS.setup }],
       condition: { ...RIG_DEFAULTS.condition, venue: 'rig' },
@@ -625,7 +610,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
     });
     expect(fpKerb).not.toBe(fpSteady);
 
-    // 2. Real WASM episode solver host + real WASM PhysicsWorkerClient for sweep applyCell AND cloneImportedToEditable!
     const channel = new MessageChannel();
     const workerHost: WorkerHost = {
       onmessage: null,
@@ -733,7 +717,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       await store.bootWorker();
       await waitUntil(() => store.physicsEpisode.status() === 'ready');
 
-      // Open an unrelated stale curve draft BEFORE running/applying sweep and let its episode settle!
       const beforeAeroCount = capturedSolveRequests.length;
       store.excitationTabs.openDimension('aero');
       expect(store.excitationTabs.openTabs()).toContain('aero');
@@ -741,7 +724,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
         () => capturedSolveRequests.length > beforeAeroCount && store.physicsEpisode.status() === 'ready',
       );
 
-      // Run a real 16x16 kerbStrike sweep and apply cell (0, 0)
       store.sweep.setManeuver('kerbStrike');
       store.sweep.setGridSize('16x16');
       const runResult = await store.sweep.startSweep({ durationS: 1.8 });
@@ -764,7 +746,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
         );
       }
 
-      // Stale 'aero' curve draft MUST be cleared, and EpisodeSolveRequest MUST carry kerbStrike input!
       expect(store.excitationTabs.openTabs()).toEqual([]);
       expect(store.excitationTabs.activeParametricExcitation()?.kind).toBe('kerbStrike');
       expect(store.excitationTabs.isProgramActive()).toBe(true);
@@ -775,7 +756,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(appliedReq.input!.excitation?.kind).toBe('kerbStrike');
       expect(appliedReq.durationS).toBeCloseTo(1.8, 6);
 
-      // Solved episode MUST be dynamic (181 samples for 1.80s), NOT 1-frame steady_trim, with non-zero road kerb!
       const appliedBundle = store.physicsEpisode.bundle()!;
       expect(appliedBundle.mode).toBe('dynamic');
       expect(appliedBundle.tracks[0]!.sampleCount).toBe(181);
@@ -785,13 +765,11 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
         const roadFl = tel[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.road_mm + 0]!;
         if (roadFl > maxRoadFlMm) maxRoadFlMm = roadFl;
       }
-      expect(maxRoadFlMm).toBeGreaterThan(20); // 25mm kerb strike actually applied!
+      expect(maxRoadFlMm).toBeGreaterThan(20);
 
-      // Editing a new curve dimension exits parametric mode cleanly
       store.excitationTabs.openDimension('road');
       expect(store.excitationTabs.activeParametricExcitation()).toBeNull();
 
-      // 3. cloneImportedToEditable with legacy input.excitation (while stale 'road' curve exists in draft!)
       const legacyTrack = makeSyntheticTrackPayload({
         id: 'imported-0',
         label: 'Legacy Kerb Replay',
@@ -823,7 +801,7 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       const clonedBundle = await store.physicsEpisode.cloneImportedToEditable();
       expect(clonedBundle).not.toBeNull();
       expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
-      expect(store.excitationTabs.openTabs()).toEqual([]); // stale road curve cleared!
+      expect(store.excitationTabs.openTabs()).toEqual([]);
       expect(store.excitationTabs.activeParametricExcitation()?.kind).toBe('kerbStrike');
       expect(clonedBundle!.mode).toBe('dynamic');
       expect(clonedBundle!.tracks[0]!.sampleCount).toBe(181);
@@ -869,7 +847,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
         let flagsAt: (i: number) => number;
         let summary: ManeuverSummaryV1;
         if (solveMode === 'mild12' || solveMode === 'streamPreview') {
-          // 12 frames mild bottoming (< 15-frame Rust threshold) => authoritative departure is NONE!
           flagsAt = (i) =>
             i < 12
               ? encodeTelemetrySampleFlags({ bottomed: true, departureKind: 'bottoming_instability' })
@@ -883,7 +860,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
             detail: null,
           });
         } else if (solveMode === 'mild15') {
-          // 15 frames mild bottoming (>= 15-frame Rust threshold) => confirmed bottoming_instability @ t=0.05s!
           flagsAt = (i) =>
             i >= 5 && i < 20
               ? encodeTelemetrySampleFlags({ bottomed: true, departureKind: 'bottoming_instability' })
@@ -897,7 +873,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
             detail: 'remGapMm <= 0 at speed',
           });
         } else {
-          // Brief 4-frame wheel lockup @ t=0.05s followed by sustained rear_oversteer_spin @ t=0.40s!
           flagsAt = (i) => {
             if (i >= 5 && i < 9) {
               return encodeTelemetrySampleFlags({ departureKind: 'wheel_lockup', lockWheel: 'FL' });
@@ -961,13 +936,11 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       autoStart: false,
     });
     try {
-      // 1. 12 frames mild bottoming -> authoritative NONE (no false alarm, no departure keypoint!)
       solveMode = 'mild12';
       await store.bootWorker();
       expect(store.oscilloscopeStack.departureDiagnosis().kind).toBe('none');
       expect(store.oscilloscopeStack.keypoints().find((k) => k.kind === 'departure')).toBeUndefined();
 
-      // 2. 15 frames mild bottoming -> confirmed bottoming_instability @ 0.05s, lamp jumps to sample #5
       solveMode = 'mild15';
       await store.physicsEpisode.solveNow({ resetCursor: true });
       const dep15 = store.oscilloscopeStack.departureDiagnosis();
@@ -980,7 +953,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       await store.oscilloscopeStack.jumpToFlag(flag15);
       expect(store.transport.cursorSampleIndex()).toBe(5);
 
-      // 3. Brief lockup @ 0.05s followed by sustained spin @ 0.40s -> authoritative rear_oversteer_spin @ 0.40s!
       solveMode = 'lockThenSpin';
       await store.physicsEpisode.solveNow({ resetCursor: true });
       const depSpin = store.oscilloscopeStack.departureDiagnosis();
@@ -991,7 +963,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       await store.oscilloscopeStack.jumpToFlag(flagSpin);
       expect(store.transport.cursorSampleIndex()).toBe(40);
 
-      // 4. Streaming progressive preview distinguishes transient mark, then atomically commits authoritative NONE
       solveMode = 'streamPreview';
       const streamPromise = store.physicsEpisode.solveNow({ resetCursor: true });
       await waitUntil(() => store.physicsEpisode.status() === 'solving' && store.physicsEpisode.solvedSampleCount() === 5);
@@ -1048,7 +1019,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
           };
         }
 
-        // Stream 4 progressive frames (distinct loadBase=9000) into oscilloscope before stalling!
         const partial = makeSyntheticTrackPayload({
           id: req.tracks[0]!.id,
           label: req.tracks[0]!.label,
@@ -1103,7 +1073,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
 
       const loadsLaneId = store.oscilloscopeStack.lanes().find((l) => l.channelGroup === 'loads')!.id;
 
-      // Move cursor to sample #7 (t=0.07s) on committed 11-frame bundle & pin Baseline A!
       store.transport.seekTime(0.07, true);
       expect(store.transport.cursorSampleIndex()).toBe(7);
       expect(store.oscilloscopeStack.cursorIndex()).toBe(7);
@@ -1111,11 +1080,10 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       const loadAt7Before = store.oscilloscopeStack.multiTrackReadout()!.primary!.laneReadouts[loadsLaneId]!.traces[0]!.valueB;
       expect(loadAt7Before).toBeCloseTo(2070, 5);
 
-      // 1. Explicit cancelSolve() after 4 progressive frames -> atomic rollback to 11 frames @ #7!
       mode = 'stream4Cancel';
       const pCancel = store.physicsEpisode.solveNow({ resetCursor: false });
       await waitUntil(() => store.physicsEpisode.solvedSampleCount() === 4);
-      expect(store.oscilloscopeStack.cursorIndex()).toBe(3); // clamped during progressive preview
+      expect(store.oscilloscopeStack.cursorIndex()).toBe(3);
 
       await store.physicsEpisode.cancelSolve();
       releasePending();
@@ -1132,7 +1100,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(store.oscilloscopeStack.multiTrackReadout()!.primary!.laneReadouts[loadsLaneId]!.traces[0]!.valueB).toBeCloseTo(2070, 5);
       expect(store.oscilloscopeStack.baselineA()?.label).toBe('Base-11');
 
-      // 2. Solver resolves { cancelled: true } after 4 progressive frames -> atomic rollback to 11 frames @ #7!
       mode = 'stream4ResultCancelled';
       const pResCancelled = store.physicsEpisode.solveNow({ resetCursor: false });
       await waitUntil(() => store.physicsEpisode.solvedSampleCount() === 4);
@@ -1143,7 +1110,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(store.oscilloscopeStack.cursorIndex()).toBe(7);
       expect(store.oscilloscopeStack.multiTrackReadout()!.primary!.laneReadouts[loadsLaneId]!.traces[0]!.valueB).toBeCloseTo(2070, 5);
 
-      // 3. Solver rejects with error after 4 progressive frames -> status='error', oscilloscope rolled back to 11 frames @ #7!
       mode = 'stream4Error';
       const pErr = store.physicsEpisode.solveNow({ resetCursor: false });
       await waitUntil(() => store.physicsEpisode.solvedSampleCount() === 4);
@@ -1156,7 +1122,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(store.oscilloscopeStack.cursorIndex()).toBe(7);
       expect(store.oscilloscopeStack.multiTrackReadout()!.primary!.laneReadouts[loadsLaneId]!.traces[0]!.valueB).toBeCloseTo(2070, 5);
 
-      // 4. Preempted by a 3rd solve that succeeds -> cleanly commits 21-frame batch!
       mode = 'stream4Cancel';
       const pPreempted = store.physicsEpisode.solveNow({ resetCursor: false });
       await waitUntil(() => store.physicsEpisode.solvedSampleCount() === 4);
@@ -1174,7 +1139,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       await store.dispose();
     }
 
-    // 5. No prior committed bundle -> streaming 4 frames then failing clears preview cleanly!
     mode = 'stream4Error';
     const freshStore = createWorkstationStore({
       storage: new ControllableStorage(),
@@ -1286,7 +1250,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       await store.bootWorker();
       expect(store.physicsEpisode.episodeEpoch()).toBe(1);
 
-      // Case A: Slow import (epoch 2) starts -> newer solve (epoch 3) finishes FIRST -> slow import MUST NOT overwrite!
       const pImportA = store.oscilloscopeStack.importReplayFile(fakeReplay, 'stale-a.fs01replay');
       await waitUntil(() => typeof releaseDecode === 'function');
 
@@ -1303,7 +1266,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(store.physicsEpisode.episodeEpoch()).toBe(3);
       expect(store.physicsEpisode.bundle()!.episodeEpoch).toBe(3);
 
-      // Case B: Slow import (epoch 4) starts -> epoch 5 starts & holds -> epoch 4 resolves BEFORE epoch 5 finishes!
       releaseDecode = undefined as unknown as (fail?: boolean) => void;
       const pImportB = store.oscilloscopeStack.importReplayFile(fakeReplay, 'stale-b.fs01replay');
       await waitUntil(() => typeof releaseDecode === 'function');
@@ -1312,19 +1274,16 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       const pSolve5 = store.physicsEpisode.solveNow({ resetCursor: false });
       await waitUntil(() => typeof releaseSolve === 'function');
 
-      // Epoch 4 finishes while epoch 5 is still in flight -> epoch 4 MUST still be rejected!
       releaseDecode(false);
       await expect(pImportB).rejects.toMatchObject({ code: 'E_CANCELLED' });
       expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
 
-      // Epoch 5 now finishes and commits cleanly!
       releaseSolve();
       const bundle5 = await pSolve5;
       expect(bundle5!.episodeEpoch).toBe(5);
       expect(store.physicsEpisode.episodeEpoch()).toBe(5);
       expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
 
-      // Case C: Decode failure with no superseding solve preserves live state cleanly
       holdNextSolve = false;
       releaseDecode = undefined as unknown as (fail?: boolean) => void;
       const pImportFail = store.oscilloscopeStack.importReplayFile(fakeReplay, 'broken.fs01replay');
@@ -1412,7 +1371,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
     });
     try {
       await store.bootWorker();
-      // Keep an active local draft before importing
       store.excitationTabs.openDimension('road');
       const liveWheelRateBefore = store.setupTabs.setup().wheelRateF;
 
@@ -1423,14 +1381,12 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       store.transport.seekTime(0.25, true);
       expect(store.transport.cursorSampleIndex()).toBe(25);
 
-      // 1. clearProgram MUST be blocked!
       await store.excitationTabs.clearProgram();
       expect(store.physicsEpisode.sourceKind()).toBe('imported-file');
       expect(store.physicsEpisode.importedFileName()).toBe('readonly-lap.fs01replay');
       expect(store.transport.cursorSampleIndex()).toBe(25);
-      expect(store.excitationTabs.openTabs()).toContain('road'); // local draft untouched
+      expect(store.excitationTabs.openTabs()).toContain('road');
 
-      // 2. runPresetCompare & toggleComparePreset MUST be blocked!
       const compareOut = await store.oscilloscopeStack.runPresetCompare(
         BUILTIN_VEHICLE_PRESETS.slice(0, 2).map((p) => p.id),
       );
@@ -1439,7 +1395,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(store.oscilloscopeStack.sourceMode()).toBe('file');
       expect(store.transport.cursorSampleIndex()).toBe(25);
 
-      // 3. Direct left-panel edits MUST be blocked!
       await store.setupTabs.updateSetupField('wheelRateF', 299);
       await store.setupTabs.updateSpecField('dryMass', 910);
       await store.excitationTabs.updateCondition({ speedKph: 260 });
@@ -1450,11 +1405,9 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(store.excitationTabs.openTabs()).not.toContain('grip');
       expect(store.physicsEpisode.sourceKind()).toBe('imported-file');
 
-      // 4. Cached raw re-export bytes MUST still be intact!
       const reExported = await store.oscilloscopeStack.exportReplayFile('fs01replay', 'none', false);
       expect(new Uint8Array(reExported.data)).toEqual(rawBytes);
 
-      // 5. Explicit exitImportedFile & cloneImportedToEditable transitions still work!
       await store.physicsEpisode.exitImportedFile();
       expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
       expect(store.setupTabs.setup().wheelRateF).toBe(liveWheelRateBefore);
@@ -1469,7 +1422,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       await store.dispose();
     }
 
-    // Structural UI check: BottomLeftBench disables #btnClearExcitation when imported-file readonly
     const benchSrc = readFileSync(resolve(WEB_SRC_DIR, 'ui/components/BottomLeftBench.tsx'), 'utf8');
     expect(benchSrc).toContain('disabled={isImportedReadonly() || !hasAnyExcitation()}');
   });
@@ -1516,7 +1468,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       },
     };
 
-    // Fake RAF to deterministically test SteadyTrim RAF cancellation
     const origRaf = globalThis.requestAnimationFrame;
     const origCancelRaf = globalThis.cancelAnimationFrame;
     let nextRafId = 1;
@@ -1541,38 +1492,31 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       await store.bootWorker();
       expect(solveCalls).toBe(1);
 
-      // 1. SteadyTrim RAF window: edit setup while autoSolve=true, then switch autoSolve=false BEFORE RAF fires!
       await store.setupTabs.updateSetupField('wheelRateF', 175);
       expect(pendingRaf.size).toBeGreaterThan(0);
       store.physicsEpisode.setAutoSolve(false);
-      expect(pendingRaf.size).toBe(0); // immediately cancelled!
+      expect(pendingRaf.size).toBe(0);
 
-      // Even if a stale callback were invoked manually, callback re-checks autoSolveSig() === true.
       for (const cb of [...pendingRaf.values()]) cb(16);
       await new Promise((r) => setTimeout(r, 20));
       expect(solveCalls).toBe(1);
       expect(store.physicsEpisode.isDirty()).toBe(true);
       expect(store.physicsEpisode.status()).toBe('dirty');
 
-      // Manual solveNow() runs exactly ONCE
       await store.physicsEpisode.solveNow();
       expect(solveCalls).toBe(2);
       expect(store.physicsEpisode.isDirty()).toBe(false);
 
-      // 2. Dynamic debounce window: re-enable autoSolve, edit curve, then disable autoSolve BEFORE 40ms fires!
       store.physicsEpisode.setAutoSolve(true);
       store.excitationTabs.openDimension('road');
       store.excitationTabs.addKeyframe({ dimension: 'road', corner: 0 }, 1.0, 15);
-      // Immediately disable autoSolve within debounce window!
       store.physicsEpisode.setAutoSolve(false);
 
-      // Wait well past 40ms debounce window -> solve count MUST stay 2!
       await new Promise((r) => setTimeout(r, 90));
       expect(solveCalls).toBe(2);
       expect(store.physicsEpisode.isDirty()).toBe(true);
       expect(store.physicsEpisode.status()).toBe('dirty');
 
-      // Manual solveNow() runs exactly ONCE
       await store.physicsEpisode.solveNow();
       expect(solveCalls).toBe(3);
       expect(store.physicsEpisode.isDirty()).toBe(false);
@@ -1590,8 +1534,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
     const mockHost: EpisodeSolverHost = {
       backendKind: 'custom',
       async solve(req) {
-        // Deliberately omit configSnapshot from raw solver track (just like Rust EpisodeStepper::new)
-        // to prove commitSolvedBundle attaches complete { spec, setup, condition }!
         const tracks = req.tracks.map((ts, idx) =>
           makeSyntheticTrackPayload({
             id: ts.id,
@@ -1669,7 +1611,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       await store.bootWorker();
       await store.rigViewport.mountViewport({ clientWidth: 800, clientHeight: 600 } as HTMLElement);
 
-      // 1. Solve with C3, wheelRateF=160, wheelRateR=180
       await store.setupTabs.updateSetupField('tireCompound', 'C3');
       await store.setupTabs.updateSetupField('wheelRateF', 160);
       await store.setupTabs.updateSetupField('wheelRateR', 180);
@@ -1680,7 +1621,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(committedSnap!.setup.tireCompound).toBe('C3');
       expect(committedSnap!.setup.wheelRateF).toBe(160);
 
-      // 2. Switch to manual mode, mutate draft to C5 & 240/260 WITHOUT solving, and switch UI unit to 'kg'
       store.physicsEpisode.setAutoSolve(false);
       await store.setupTabs.updateSetupField('tireCompound', 'C5');
       await store.setupTabs.updateSetupField('wheelRateF', 240);
@@ -1695,11 +1635,10 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
       expect(joinedManual).toContain('SPR F/R 160/180 N/mm');
       expect(joinedManual).not.toContain('TYRE C5');
       expect(joinedManual).not.toContain('240/260');
-      expect(joinedManual).toContain(' kg'); // UI unit preference respected!
+      expect(joinedManual).toContain(' kg');
 
-      // 3. Multi-preset compare: switching focusTrackId updates poster config strictly to focused preset!
       const p0 = BUILTIN_VEHICLE_PRESETS[0]!;
-      const p2 = BUILTIN_VEHICLE_PRESETS[2]!; // high-df street: C5, distinct spring rates
+      const p2 = BUILTIN_VEHICLE_PRESETS[2]!;
       await store.oscilloscopeStack.runPresetCompare([p0.id, p2.id]);
       expect(store.transport.focusTrackId()).toBe(p0.id);
 
@@ -1718,7 +1657,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
         `SPR F/R ${p2.setup.wheelRateF.toFixed(0)}/${p2.setup.wheelRateR.toFixed(0)} N/mm`,
       );
 
-      // 4. Readonly imported replay: poster prints imported C1 / 142/162, NOT draft C5 / 240/260!
       await store.oscilloscopeStack.importReplayFile(
         new TextEncoder().encode('FS01RPL5-POSTER-IMPORT'),
         'c1-lap.fs01replay',
@@ -1739,7 +1677,6 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
     const quotaErr = new Error('QuotaExceededError');
     quotaErr.name = 'QuotaExceededError';
 
-    // 1. Direct preset-library persistence propagation
     storage.throwOnSet = quotaErr;
     const vehLoad = loadVehiclePresetLibrary(storage);
     const vehFail = saveVehiclePreset(
@@ -1772,32 +1709,27 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
     expect(excDelFail.deleted).toBe(true);
     expect(excDelFail.persisted).toBe(false);
 
-    // 2. WorkstationStore controller behavior on QuotaExceededError -> warning toast -> recovery & retry!
     const store = createWorkstationStore({
       storage,
       autoStart: false,
     });
     try {
-      // Vehicle preset save under quota failure
       const vResFail = store.setupTabs.savePreset('低阻力测试');
       expect(vResFail.persisted).toBe(false);
       expect(store.setupTabs.presets().some((p) => p.id === vResFail.preset.id)).toBe(true);
       expect(store.toastMessage()).toContain('本地存储写入失败');
       expect(store.toastMessage()).not.toContain('已保存调校预设');
 
-      // Excitation preset save under quota failure
       const eResFail = store.excitationTabs.savePreset('高速路肩测试');
       expect(eResFail.persisted).toBe(false);
       expect(store.excitationTabs.presets().some((p) => p.id === eResFail.preset.id)).toBe(true);
       expect(store.toastMessage()).toContain('本地存储写入失败');
       expect(store.toastMessage()).not.toContain('已保存激励预设');
 
-      // Delete under quota failure warns explicitly
       const vDel = store.setupTabs.deletePreset(vResFail.preset.id);
       expect(vDel).toEqual({ deleted: true, persisted: false });
       expect(store.toastMessage()).toContain('本地存储同步失败');
 
-      // Recover storage & retry saving -> succeeds, persists across reload, and emits real success toast!
       storage.throwOnSet = null;
       const vResOk = store.setupTabs.savePreset('低阻力测试');
       expect(vResOk.persisted).toBe(true);
@@ -1806,14 +1738,13 @@ describe('WP-2 Remediation Regression Suite (SIM-01 UI, SIM-02/03/05, STATE-01..
 
       const eResOk = store.excitationTabs.savePreset('高速路肩测试');
       expect(eResOk.persisted).toBe(true);
-      expect(eResOk.preset.id).toBe(eResFail.preset.id); // updated same preset on retry (no duplicate!)
+      expect(eResOk.preset.id).toBe(eResFail.preset.id);
       expect(store.toastMessage()).toContain('已保存激励预设：高速路肩测试');
       expect(loadExcitationPresetLibrary(storage).presets.some((p) => p.name === '高速路肩测试')).toBe(true);
     } finally {
       await store.dispose();
     }
 
-    // 3. Structural UI check: BottomLeftBench does not emit fake success toast and retains draft/retry on failure
     const benchSrc = readFileSync(resolve(WEB_SRC_DIR, 'ui/components/BottomLeftBench.tsx'), 'utf8');
     expect(benchSrc).toContain('if (res.persisted)');
     expect(benchSrc).toContain('重试保存');

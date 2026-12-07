@@ -24,13 +24,9 @@ export interface PhysicsWorkerAdapter {
   exportFrame(core: Float64Array, extension: Float64Array, frameSeq: number): number | void;
   drainTelemetrySamples?(): TelemetrySamplesPayload | null;
   getRevisions(): RevisionToken;
-  /** Called at message arrival, before the ordered command queue. */
   requestSweepCancellation?(runId: string): void;
-  /** Called at message arrival when an explicit episodeCancel arrives. */
   requestEpisodeCancellation?(episodeEpoch: number): void;
-  /** Called at message arrival when a newer episodeSolve arrives to preempt older epochs. */
   requestEpisodePreemption?(nextEpisodeEpoch: number): void;
-  /** Registers a progress callback used to stream EpisodeProgressChunk events. */
   setEpisodeProgressSink?(sink: ((requestId: string, chunk: EpisodeProgressChunk) => void) | null): void;
   dispose?(): void | Promise<void>;
 }
@@ -58,7 +54,6 @@ function commandFor(request: WorkerRequest): string | undefined {
   return undefined;
 }
 
-/** Protocol adapter for the real WASM module; it does not implement physics itself. */
 export const MAX_CACHED_RESPONSES = 128;
 
 export class PhysicsWorkerRuntime {
@@ -90,14 +85,11 @@ export class PhysicsWorkerRuntime {
     this.host.onmessage = (event) => {
       this.setSweepCancellationToken(event.data);
       this.setEpisodePreemptionToken(event.data);
-      // Every response crosses one global boundary in arrival order. In particular,
-      // asynchronous commands must not overlap configure/input/trim/replay/sweepApply.
       const task = this.messageQueue.then(() => this.receive(event.data));
       this.messageQueue = task.catch((error) => {
         try {
           this.reportBackgroundError(error);
         } catch {
-          // A failed host postMessage cannot produce another protocol message.
         }
       });
     };
@@ -147,7 +139,6 @@ export class PhysicsWorkerRuntime {
     return published;
   }
 
-  /** Drains any newly committed 100 Hz telemetry samples and transfers them to the client. */
   publishTelemetrySamples(): number {
     if (!this.ready || this.stopped || !this.adapter.drainTelemetrySamples) return 0;
     const batch = this.adapter.drainTelemetrySamples();
@@ -157,7 +148,6 @@ export class PhysicsWorkerRuntime {
     return batch.sampleCount;
   }
 
-  /** Reports a fatal asynchronous stepping/export failure through the Worker protocol. */
   reportBackgroundError(error: unknown): void {
     if (this.stopped) return;
     const original = asProtocolException(error, 'E_INTERNAL', { sessionId: this.sessionId });
@@ -228,7 +218,6 @@ export class PhysicsWorkerRuntime {
         this.adapter.requestEpisodePreemption?.(episodeEpoch);
       }
     } catch {
-      // Ordered receiver reports malformed messages through the standard error path.
     }
   }
 
@@ -244,7 +233,6 @@ export class PhysicsWorkerRuntime {
         ? (candidate.payload as { runId?: unknown }).runId : undefined;
       if (runId === this.activeSweepRunId) this.adapter.requestSweepCancellation(runId);
     } catch {
-      // The ordered receiver reports malformed cancellation messages normally.
     }
   }
 
@@ -329,10 +317,6 @@ export class PhysicsWorkerRuntime {
         this.ready = true;
         this.lastPublishedFrameSeq = 0;
         this.respond('init', 'event', requestId, ready);
-        // Transferable frames and initial 100 Hz telemetry samples must follow ready
-        // because the client rejects early frames/events before BackendReady.
-        // Batch-only workers (`autoStartClock === false`) do not subscribe to live
-        // frame/telemetry pushes and must stay completely silent on init & idle.
         if (this.autoStartClock) {
           this.publishLatest();
           this.publishTelemetrySamples();
@@ -366,7 +350,6 @@ export class PhysicsWorkerRuntime {
       }
       const responseType = this.validateResponse(request, payload);
       if (hasUnpublishedCommandFrame(request, payload, this.lastPublishedFrameSeq)) {
-        // Publish before the ack so awaiting a mutating command also observes its frame.
         this.publishLatest();
       }
       if (mayProduceTelemetrySamples(request)) {
@@ -382,8 +365,6 @@ export class PhysicsWorkerRuntime {
         this.rememberResponse(requestId, response);
       }
       if (request.type === 'init' && !this.sessionId) {
-        // A failed init has no committed session, but its error still belongs to the
-        // requested session and must not be replaced by E_NOT_READY from post().
         const message: WorkerResponse = {
           protocol: WORKER_PROTOCOL, sessionId: request.sessionId, seq: ++this.eventSeq,
           requestId, epoch: request.epoch, type: 'error', payload: response.payload,
@@ -606,7 +587,6 @@ function hasUnpublishedCommandFrame(
   request: WorkerRequest, payload: unknown, lastPublishedFrameSeq: number,
 ): boolean {
   if (request.type === 'replayOpen' || request.type === 'replaySeek' || request.type === 'replayClose') {
-    // Rust replay open/seek/close always publish the newly selected/restored frame.
     return true;
   }
   if (request.type !== 'configure' && request.type !== 'input'

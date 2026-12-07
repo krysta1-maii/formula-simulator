@@ -33,18 +33,6 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/**
- * Standalone v0.10.0 Timeline Transport Bar docked cleanly along the bottom edge of
- * the top-left 3D rig stage pane, bridging bottom-left inputs, 3D rig viewport,
- * and right oscilloscope timeline with 5 explicit control groups:
- * 1) Explicit status badge (`稳态配平` / `求解中 XX%` / `动态就绪` / `预设对比 (N)` /
- *    `文件回放 (只读)` / `待重算` / `发散截断` + `刹停截断`)
- * 2) Solve controls (`[↻ 重算]` amber ONLY when `isDirty` or `solving` + `[⚡ 自动]`)
- * 3) Standard transport (`[⏮ t=0]` / `[-10ms]` / `[▶ 播放 | ⏸ 暂停]` / `[+10ms]` / `[🔁 循环]` / `[1x]`)
- * 4) Draggable scrubber with active vs tail zone, keypoint/departure ticks, progressive buffer,
- *    and always-visible right-side monospace readout (never hidden at 1280px)
- * 5) Mode context pills (`3D 聚焦:` track switcher + `[退出对比]` or `[克隆为当前调校]` + `[退出回放]`)
- */
 export function TimelineTransportBar() {
   const episode = usePhysicsEpisode();
   const transport = useTimelineTransport();
@@ -227,7 +215,6 @@ export function TimelineTransportBar() {
     try {
       e.currentTarget.releasePointerCapture?.(e.pointerId);
     } catch {
-      // Ignore if pointer capture already released.
     }
   };
 
@@ -275,9 +262,7 @@ export function TimelineTransportBar() {
       data-source-kind={episode.sourceKind()}
       data-play-state={transport.playState()}
     >
-      {/* Row 1: Group 1 (Status Badge) + Group 2 (Solve Controls) + Group 3 (Standard Transport) */}
       <div class="ttb-row ttb-row-controls">
-        {/* Group 1: Explicit Status Badge + Optional Truncated-by-Stop Indicator */}
         <div class="ttb-group ttb-status-group">
           <span
             id="transportStatusBadge"
@@ -305,7 +290,6 @@ export function TimelineTransportBar() {
 
         <span class="ttb-sep" aria-hidden="true" />
 
-        {/* Group 2: Solve Controls ([↻ 重算] + [⚡ 自动]) */}
         <div class="ttb-group ttb-solve-group" role="group" aria-label="物理求解控制">
           <button
             id="btnSolveEpisode"
@@ -337,7 +321,6 @@ export function TimelineTransportBar() {
 
         <span class="ttb-sep" aria-hidden="true" />
 
-        {/* Group 3: Standard Transport Controls */}
         <div class="ttb-group ttb-transport-group" role="group" aria-label="过程播放控制">
           <button
             id="btnResetStart"
@@ -402,7 +385,6 @@ export function TimelineTransportBar() {
         </div>
       </div>
 
-      {/* Row 2: Group 4 (Draggable Timeline Scrubber + Always-Visible Monospace Readout) */}
       <div class="ttb-row ttb-row-scrubber">
         <div
           id="timelineScrubber"
@@ -435,12 +417,10 @@ export function TimelineTransportBar() {
           onKeyDown={handleScrubKeyDown}
         >
           <div class="ttb-scrubber-track">
-            {/* Active excitation zone [0, activeDurationS] */}
             <div
               class="ttb-active-zone"
               style={{ width: `${activeZonePct().toFixed(2)}%` }}
             />
-            {/* Tail decay zone (activeDurationS, durationS] */}
             <Show when={!isSteadyTrim() && activeZonePct() < 99.5}>
               <div
                 class="ttb-tail-zone"
@@ -455,18 +435,15 @@ export function TimelineTransportBar() {
                 title={`激励作用段终点 t = ${activeDurationS().toFixed(2)} s（右侧为尾段自由衰减区）`}
               />
             </Show>
-            {/* Progressive solve chunk buffer fill */}
             <div
               id="transportBufferFill"
               class="ttb-buffer-fill"
               style={{ width: `${bufferFillPct().toFixed(2)}%` }}
             />
-            {/* Played progress fill */}
             <div
               class="ttb-played-fill"
               style={{ width: `${cursorPct().toFixed(2)}%` }}
             />
-            {/* Departure & keypoint ticks */}
             <For each={keypointTicks()}>
               {(tick) => (
                 <span
@@ -478,20 +455,17 @@ export function TimelineTransportBar() {
               )}
             </For>
           </div>
-          {/* Playhead thumb */}
           <div
             class="ttb-thumb"
             style={{ left: `${cursorPct().toFixed(2)}%` }}
           />
         </div>
 
-        {/* Always-Visible Monospace Time Readout (NEVER display:none at any viewport width) */}
         <span id="transportTimeReadout" class="ttb-time-readout mono">
           {timeReadoutText()}
         </span>
       </div>
 
-      {/* Optional Row 3: Group 5 (Mode Context Pills for Multi-Preset Compare or Imported Replay File) */}
       <Show when={hasContextRow()}>
         <div id="transportContextBar" class="ttb-row ttb-row-context">
           <Show when={isCompareMode()}>

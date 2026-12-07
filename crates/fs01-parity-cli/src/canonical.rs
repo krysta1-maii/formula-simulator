@@ -1,15 +1,8 @@
-//! Canonical JSON used by golden packages.
-//!
-//! Object keys use ECMAScript's UTF-16 lexicographic order and finite numbers
-//! use ECMAScript formatting. Non-finite numbers and negative zero are carried
-//! by the reserved `{"$f64":"..."}` representation.
-
 use serde_json::Value;
 use std::cmp::Ordering;
 
 const SPECIAL_VALUES: [&str; 4] = ["-0", "NaN", "+Infinity", "-Infinity"];
 
-/// Parses and validates one canonical JSON value without a trailing newline.
 pub fn parse(text: &str) -> Result<Value, String> {
     let value: Value =
         serde_json::from_str(text).map_err(|error| format!("invalid canonical JSON: {error}"))?;
@@ -33,7 +26,6 @@ pub fn parse(text: &str) -> Result<Value, String> {
     Ok(value)
 }
 
-/// Parses a canonical JSON file, which has exactly one trailing LF.
 pub fn parse_document(bytes: &[u8]) -> Result<Value, String> {
     let text = std::str::from_utf8(bytes)
         .map_err(|error| format!("canonical JSON is not UTF-8: {error}"))?;
@@ -43,7 +35,6 @@ pub fn parse_document(bytes: &[u8]) -> Result<Value, String> {
     parse(body)
 }
 
-/// Serializes a JSON value using the golden package's canonical form.
 pub fn stringify(value: &Value) -> Result<String, String> {
     let mut output = String::new();
     write_value(value, &mut output)?;

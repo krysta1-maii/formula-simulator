@@ -1,11 +1,3 @@
-//! Binary batch preset comparison runner (`run_preset_comparison`).
-//!
-//! Evaluates 1 shared excitation (`ExcitationProgramV1` or legacy `ExcitationSpec`) across
-//! 1..=4 `RigConfigV3` tuning presets using the exact single-source 84-f64 telemetry packer
-//! and `ManeuverSummary` builder. Native hosts with `feature = "rayon"` execute presets in
-//! parallel via `rayon::par_iter`; both WASM and Tauri hosts serialize results into a
-//! single 8-byte-aligned binary buffer (zero JSON float arrays).
-
 extern crate alloc;
 
 use alloc::{string::String, vec, vec::Vec};
@@ -127,7 +119,6 @@ fn run_single_preset(
         cfg.condition = cond;
     }
     let flat = cfg.to_flat_v08();
-    // Steady-state trim at t = 0 runs cleanly BEFORE excitation/program installation.
     let mut sim = Sim::new(flat);
     sim.apply_input(input.clone());
 
@@ -174,7 +165,6 @@ fn run_single_preset(
     let mut eval = Evaluation::default();
     let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
 
-    // Capture initial sample (t = 0)
     sim.capture_committed_with_dt_into(dt, &mut eval);
     write_telemetry_sample_into(&sim, &eval, 1, 0, &mut rec);
     words[..TELEMETRY_SAMPLE_SCALAR_COUNT].copy_from_slice(&rec);
@@ -219,7 +209,6 @@ fn run_single_preset(
     }
 }
 
-/// Sequential batch preset comparison (available on both `wasm32` and native targets).
 pub fn run_preset_comparison(
     request: &PresetCompareRequest,
 ) -> Result<PresetCompareResult, PresetCompareError> {
@@ -245,7 +234,6 @@ pub fn run_preset_comparison(
     })
 }
 
-/// Parallel batch preset comparison via `rayon::par_iter` (Tauri desktop native host).
 #[cfg(feature = "rayon")]
 pub fn run_preset_comparison_parallel(
     request: &PresetCompareRequest,
@@ -272,7 +260,6 @@ pub fn run_preset_comparison_parallel(
     })
 }
 
-/// Parses a `PresetCompareRequest` from JSON using the zero-serde wire parser.
 #[cfg(feature = "wire")]
 pub fn parse_preset_comparison_request_lite(
     root: &JVal,
@@ -376,22 +363,6 @@ pub fn parse_preset_comparison_request_lite(
     })
 }
 
-/// Encodes a `PresetCompareResult` into a pure 8-byte-aligned little-endian binary payload.
-///
-/// Header (32 B, little-endian):
-/// - `[0..4]`   magic = `b"FS01"`
-/// - `[4..8]`   u32 `version = 1`
-/// - `[8..12]`  u32 `preset_count`
-/// - `[12..16]` u32 `stride = 84`
-/// - `[16..20]` u32 `sample_hz = 100`
-/// - `[20..24]` u32 `step_hz`
-/// - `[24..28]` u32 `meta_json_len`
-/// - `[28..32]` u32 `total_f64_words`
-///
-/// Followed by:
-/// - `[32 .. 32 + meta_json_len]`: UTF-8 metadata JSON (summaries + offsets, ZERO float arrays)
-/// - `0..7` zero padding bytes to 8-byte alignment
-/// - `[aligned_offset ..]`: contiguous little-endian IEEE-754 `f64` words across all presets.
 #[cfg(feature = "wire")]
 #[must_use]
 pub fn encode_preset_comparison_binary(result: &PresetCompareResult) -> Vec<u8> {

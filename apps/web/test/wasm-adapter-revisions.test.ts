@@ -93,7 +93,6 @@ describe('WASM adapter E_STALE_REVISION details.revisions propagation', () => {
       const liveRevisions = configured.revisions;
       expect(liveRevisions).toEqual({ geometryRevision: 1, setupRevision: 1 });
 
-      // 1) configure with stale expected revisions
       expectStaleWithRevisions(
         () => adapter.execute(makeRequest('configure', {
           patch: { setup: { fuelMass: 35 } },
@@ -103,7 +102,6 @@ describe('WASM adapter E_STALE_REVISION details.revisions propagation', () => {
         { operation: 'configure', wasmCode: 'E_STALE_REVISION' },
       );
 
-      // 2) trim with stale expected revisions (preserves expected/current + adds revisions)
       expectStaleWithRevisions(
         () => adapter.execute(makeRequest('trim', {
           expected: { geometryRevision: 0, setupRevision: 0 },
@@ -115,7 +113,6 @@ describe('WASM adapter E_STALE_REVISION details.revisions propagation', () => {
         },
       );
 
-      // 3) selfTests with stale expected revisions
       expectStaleWithRevisions(
         () => adapter.execute(makeRequest('selfTests', {
           expected: {
@@ -127,7 +124,6 @@ describe('WASM adapter E_STALE_REVISION details.revisions propagation', () => {
         { operation: 'selfTests', wasmCode: 'E_STALE_REVISION' },
       );
 
-      // 4) sweepApply with stale expected revisions after a sweep + mutation
       const baseSweep: SweepRequestV1 = {
         ...makeSweepRequest(),
         base: {
@@ -182,15 +178,12 @@ describe('WASM adapter E_STALE_REVISION details.revisions propagation', () => {
       });
       expect(client.revisions).toEqual({ geometryRevision: 0, setupRevision: 0 });
 
-      // Advance live adapter revisions directly (simulating out-of-sync client revision token)
       const ack = await client.configure(
         { spec: { wheelbase: 3.52 }, setup: { fuelMass: 18 } },
         ready.revisions,
       );
       expect(ack.revisions).toEqual({ geometryRevision: 1, setupRevision: 1 });
 
-      // Force client's cached revision back to stale by re-attaching a second client or calling with stale token:
-      // First verify configure E_STALE_REVISION carries details.revisions across the Worker boundary
       await expect(
         client.configure({ setup: { fuelMass: 40 } }, { geometryRevision: 0, setupRevision: 0 }),
       ).rejects.toMatchObject({
@@ -201,7 +194,6 @@ describe('WASM adapter E_STALE_REVISION details.revisions propagation', () => {
       });
       expect(client.revisions).toEqual({ geometryRevision: 1, setupRevision: 1 });
 
-      // Now mutate adapter once more behind the client's back (so client still thinks rev is 1,1 while WASM is 1,2)
       adapter.execute(makeRequest('configure', {
         patch: { setup: { fuelMass: 28 } },
         expected: { geometryRevision: 1, setupRevision: 1 },
@@ -209,7 +201,6 @@ describe('WASM adapter E_STALE_REVISION details.revisions propagation', () => {
       expect(adapter.getRevisions()).toEqual({ geometryRevision: 1, setupRevision: 2 });
       expect(client.revisions).toEqual({ geometryRevision: 1, setupRevision: 1 });
 
-      // Calling trim with stale expected revisions rejects with E_STALE_REVISION AND auto-syncs client.revisions!
       await expect(
         client.computeTrim({ geometryRevision: 1, setupRevision: 1 }),
       ).rejects.toMatchObject({
@@ -220,7 +211,6 @@ describe('WASM adapter E_STALE_REVISION details.revisions propagation', () => {
       });
       expect(client.revisions).toEqual({ geometryRevision: 1, setupRevision: 2 });
 
-      // Subsequent configure using refreshed client.revisions succeeds immediately
       const recovered = await client.configure({ setup: { fuelMass: 33 } }, client.revisions);
       expect(recovered.revisions).toEqual({ geometryRevision: 1, setupRevision: 3 });
       expect(client.revisions).toEqual({ geometryRevision: 1, setupRevision: 3 });

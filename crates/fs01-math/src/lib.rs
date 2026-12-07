@@ -1,5 +1,4 @@
 #![no_std]
-//! Deterministic binary64 primitives shared by the simulation crates.
 
 #[cfg(feature = "std")]
 extern crate std;

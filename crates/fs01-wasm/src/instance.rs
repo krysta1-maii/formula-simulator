@@ -436,8 +436,6 @@ impl SampleRing {
         }
     }
 
-    /// Returns up to `max_samples` oldest samples as two contiguous f64 slices
-    /// (pre-wrap and post-wrap) along with the drained sample count, without allocation.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn peek_drain_slices(&self, max_samples: usize) -> (&[f64], &[f64], usize) {
         const S: usize = TELEMETRY_SAMPLE_SCALAR_COUNT;
@@ -1105,8 +1103,6 @@ impl SimInstance {
         Ok(executed)
     }
 
-    /// Converts wall-clock time to bounded fixed steps, executes them, and
-    /// updates the same scheduler counters as Sim::advance.
     #[inline(never)]
     pub fn plan_step(&mut self, frame_dt_seconds: f64) -> ApiResult<u32> {
         self.ensure_live()?;
@@ -1455,8 +1451,6 @@ impl SimInstance {
                 "sweep cell is not a successful applicable cell",
             ));
         }
-        // Re-execute the authoritative cell, including CellStatistics and its
-        // 100 Hz sampling path, before trusting any retained aggregate values.
         let metric_count = request.metrics.len();
         if metric_count > 12 {
             return Err(ApiError::msg("E_SWEEP_INVALID", "too many sweep metrics"));
@@ -1504,17 +1498,12 @@ impl SimInstance {
             completed.grid.sample_stride,
         );
 
-        // This constructor starts from request.base and writes exactly the two
-        // selected axes. View stays session state; input comes from request.base.input.
         let mut next_config = fs01_physics::sweep::config_for_cell(request, &completed.grid, index)
             .map_err(|error| ApiError::new("E_SWEEP_INVALID", error.message))?;
         next_config.view = self.config.view;
         let mut next_revisions = self.revisions;
         next_revisions.setup_revision = increment_revision(next_revisions.setup_revision)?;
 
-        // Build and execute every fallible candidate before committing any live
-        // field. A stale cell, failed trim, recorder error or non-finite run thus
-        // leaves the current car and its timeline untouched.
         let source = next_config.to_flat_v08();
         let (next_identity, recorder_identity, mut next_recorder, mut next_sim) =
             build_experiment_sim(
@@ -1526,10 +1515,6 @@ impl SimInstance {
                 false,
             )?;
 
-        // sweepApply creates a new experiment, then performs an explicit t=0
-        // reset and trimApply. Both events belong to the new timeline; capture
-        // the sole initial t=0 ring sample only after trim and input are applied
-        // so live_sample_count matches pending_telemetry_sample_count (§10.3 #4).
         let mut next_segment = 0_u32;
         let mut next_input_event_seq = 0_u64;
         if let Some(recorder) = next_recorder.as_mut() {
@@ -1583,8 +1568,6 @@ impl SimInstance {
                 ));
             }
             if step % sample_stride == 0 {
-                // Match execute_cell's sample-boundary evaluation exactly. The
-                // shared CellStatistics pass above remains the sole metric math.
                 next_sim.capture_committed_with_dt_into(grid_dt, &mut eval_box);
                 let cur_seg = next_recorder.as_ref().map_or(next_segment, |r| r.segment);
                 telemetry::write_telemetry_sample_into(
@@ -2569,9 +2552,6 @@ mod tests {
             assert!(event.trim.is_some());
         }
 
-        // Independent final-state oracle: the same public cell constructor,
-        // trim, input, fixed steps and sample-boundary evaluations. Only the
-        // intentional reset counter differs from execute_cell's fresh Sim.
         let config = sweep::config_for_cell(&request, &grid, index).unwrap();
         let source = config.to_flat_v08();
         let mut reference = Sim::new(source);
@@ -2606,12 +2586,9 @@ mod tests {
 
     #[test]
     fn sweep_apply_decouples_live_steps_and_input_but_rejects_stale_physics_config() {
-        // R4-G04: live stepping and live input changes do NOT invalidate sweepApply
-        // when spec/setup/condition (revisions + physicsConfigHash) remain unchanged.
         let mut instance = SimInstance::from_json("{}", 500, 0).unwrap();
         instance.step(10).unwrap();
         let info: Value = serde_json::from_str(&instance.info_json(0)).unwrap();
-        // Independent sweep preset input (startTime=0, loop=false) different from live input!
         let mut sweep_input = info["config"]["input"].clone();
         sweep_input["throttle"] = json!(0.35);
         sweep_input["excitation"] = json!({
@@ -2654,7 +2631,6 @@ mod tests {
             .register_sweep_result(request.clone(), result.clone())
             .unwrap();
 
-        // Invalid cellIndex must be rejected without mutating live state.
         let before = instance.capture_snapshot_json().unwrap();
         let invalid = instance
             .sweep_apply(&apply_request(&instance, &request.run_id, 256))
@@ -2662,7 +2638,6 @@ mod tests {
         assert_eq!(invalid.code, "E_SWEEP_INVALID");
         assert_eq!(instance.capture_snapshot_json().unwrap(), before);
 
-        // Advance live sim by 15 steps AND change live input: sweepApply MUST STILL SUCCEED!
         instance.step(15).unwrap();
         instance.set_input(r#"{"throttle":0.6,"steerDeg":1.5}"#).unwrap();
         let grid = sweep::SweepGrid::new(&request).unwrap();
@@ -2684,7 +2659,6 @@ mod tests {
         );
         assert_eq!(instance.current_input, request.base.input);
 
-        // Now register another sweep, mutate setup via configure, and confirm E_STALE_REVISION.
         let req2 = self::request(&instance, "apply-mutated", 0.46);
         let res2 = completed_result(&instance, &req2);
         instance
@@ -2711,7 +2685,6 @@ mod tests {
         let req = request(&instance, "v54-hybrid-tol", 0.46);
         let base_res = completed_result(&instance, &req);
 
-        // 1. Same-backend (cross_backend = false) MUST reject even a 1-ULP perturbation.
         let mut one_ulp = base_res.clone();
         let orig = one_ulp.metrics[0].values[3];
         one_ulp.metrics[0].values[3] = f64::from_bits(orig.to_bits() + 1);
@@ -2723,7 +2696,6 @@ mod tests {
             .unwrap_err();
         assert_eq!(err_ulp.code, "E_SWEEP_INVALID");
 
-        // 2. Cross-backend (tauri-hybrid native rayon -> JSC/WebView WASM) MUST accept < 1e-6 drift.
         let mut sub_tol = base_res.clone();
         sub_tol.metrics[0].values[3] += 5.0e-7;
         sub_tol.cell_trim[3].achieved_lat_g += 2.0e-7;
@@ -2736,13 +2708,11 @@ mod tests {
         let ack: Value = serde_json::from_str(&ack_json).unwrap();
         assert_eq!(ack["command"], "sweepApply");
         assert_eq!(ack["cellIndex"], 3);
-        // Authoritative ack.metrics come from the live instance's own fresh single-cell run.
         assert_eq!(
             ack["metrics"][0].as_f64().unwrap().to_bits(),
             base_res.metrics[0].values[3].to_bits()
         );
 
-        // 3. Cross-backend MUST still reject drift >= 1e-6 without mutating live setup.
         let mut fresh = SimInstance::from_json("{}", 500, 0).unwrap();
         let req_bad = request(&fresh, "v54-hybrid-exceed", 0.46);
         let mut over_tol = completed_result(&fresh, &req_bad);
@@ -2794,7 +2764,6 @@ mod tests {
     #[test]
     fn lossless_100hz_drain_and_fs01replay_round_trip_preserve_isolation() {
         let mut live = SimInstance::from_json("{}", 500, 42).unwrap();
-        // Step at 0.05x, 1x, 2x equivalent dt chunks (total 25 steps = 5 x 100 Hz boundaries + t=0 = 6 samples)
         live.step(5).unwrap();
         live.set_input(r#"{"throttle":0.3,"steerDeg":1.5}"#).unwrap();
         live.step(10).unwrap();
@@ -2802,7 +2771,6 @@ mod tests {
         live.step(10).unwrap();
 
         let pending = live.pending_telemetry_sample_count() as usize;
-        // t=0 (seg0), +1 (step5), +2 (step10,15), reset t=0 (seg1), +2 (step5,10) = 7 samples
         assert_eq!(pending, 7);
         let mut drained_words = vec![0.0_f64; pending * TELEMETRY_SAMPLE_SCALAR_COUNT];
         assert_eq!(live.drain_telemetry_samples(&mut drained_words).unwrap() as usize, pending);
@@ -2811,13 +2779,11 @@ mod tests {
             assert_eq!(drained_words[i * TELEMETRY_SAMPLE_SCALAR_COUNT], (i + 1) as f64);
         }
 
-        // Export FS01RPL5 CBOR bytes
         let cbor = live
             .export_replay(Some(r#"{"appVersion":"0.8.0","createdAt":"2026-12-01T00:00:00.000Z"}"#))
             .unwrap();
         assert_eq!(&cbor[..8], b"FS01RPL5");
 
-        // Open on a DIFFERENT live instance with a different setup to verify full isolation!
         let mut host = SimInstance::from_json(r#"{"setup":{"fuelMass":45.0}}"#, 500, 7).unwrap();
         host.step(5).unwrap();
         let host_before = host.replay_snapshot().unwrap();
@@ -2843,7 +2809,6 @@ mod tests {
         assert_eq!(series_meta["stride"], 84);
         assert!(series_meta["summary"].is_object());
         assert_eq!(series_meta["inputEvents"].as_array().unwrap().len(), 2);
-        // Every single 100 Hz drained sample must match read_replay_series bit-for-bit!
         for i in 0..drained_words.len() {
             assert_eq!(
                 series_words[i].to_bits(),
@@ -2852,7 +2817,6 @@ mod tests {
             );
         }
 
-        // Seek & step backward/forward
         let sought: Value = serde_json::from_str(&host.seek_replay("file-1", 0).unwrap()).unwrap();
         assert_eq!(sought["sampleIndex"], 0);
         let fwd: Value = serde_json::from_str(&host.step_forward("file-1").unwrap()).unwrap();
@@ -2860,13 +2824,11 @@ mod tests {
         let back: Value = serde_json::from_str(&host.step_backward("file-1").unwrap()).unwrap();
         assert_eq!(back["sampleIndex"], 0);
 
-        // Close replay and confirm host live instance is 100% bit-exact untouched!
         let closed: Value = serde_json::from_str(&host.close_replay("file-1").unwrap()).unwrap();
         assert_eq!(closed["bitwiseIdentical"], true);
         let host_after = host.replay_snapshot().unwrap();
         assert!(host_before.bitwise_eq(&host_after));
 
-        // Corrupt magic -> E_REPLAY_INCOMPATIBLE
         let mut bad = cbor.clone();
         bad[0] = b'X';
         let err = host
@@ -2882,11 +2844,9 @@ mod tests {
     fn failed_replay_seek_and_step_never_leak_frame_seq() {
         let mut inst = SimInstance::from_json_with_replay("{}", 500, 0, true).unwrap();
         inst.step(20).unwrap();
-        // Force a reset so segment 0 -> segment 1 boundary exists inside the live ring.
         inst.reset().unwrap();
         inst.step(10).unwrap();
 
-        // Failing seek without an active replay session must not increment frame_seq.
         let seq_before_open = inst.frame_seq;
         assert_eq!(inst.seek_replay("missing", 0).unwrap_err().code, "E_NOT_READY");
         assert_eq!(inst.frame_seq, seq_before_open);
@@ -2903,19 +2863,15 @@ mod tests {
         let seq_after_open = inst.frame_seq;
         assert_eq!(seq_after_open, seq_before_open + 1);
 
-        // Wrong replaySessionId -> E_NOT_READY, frame_seq untouched.
         assert_eq!(inst.seek_replay("wrong-id", 0).unwrap_err().code, "E_NOT_READY");
         assert_eq!(inst.frame_seq, seq_after_open);
 
-        // Out-of-bounds seek -> E_BAD_SEQUENCE, frame_seq untouched.
         assert_eq!(inst.seek_replay("r1", 99_999).unwrap_err().code, "E_BAD_SEQUENCE");
         assert_eq!(inst.frame_seq, seq_after_open);
 
-        // step_forward past the end of LiveRing -> E_BAD_SEQUENCE, frame_seq untouched.
         assert_eq!(inst.step_forward("r1").unwrap_err().code, "E_BAD_SEQUENCE");
         assert_eq!(inst.frame_seq, seq_after_open);
 
-        // Seek to start of segment 1 and attempt step_backward across segment boundary -> E_BAD_SEQUENCE, frame_seq untouched.
         let seg1_start = last_idx - 2;
         inst.seek_replay("r1", seg1_start).unwrap();
         let seq_at_seg1 = inst.frame_seq;
@@ -2923,14 +2879,12 @@ mod tests {
         assert_eq!(inst.step_backward("r1").unwrap_err().code, "E_BAD_SEQUENCE");
         assert_eq!(inst.frame_seq, seq_at_seg1);
 
-        // Seek to 0 and attempt step_backward -> E_BAD_SEQUENCE, frame_seq untouched.
         inst.seek_replay("r1", 0).unwrap();
         let seq_at_zero = inst.frame_seq;
         assert_eq!(seq_at_zero, seq_at_seg1 + 1);
         assert_eq!(inst.step_backward("r1").unwrap_err().code, "E_BAD_SEQUENCE");
         assert_eq!(inst.frame_seq, seq_at_zero);
 
-        // Closing replay must publish exact contiguous next frame_seq (+1).
         let closed: Value = serde_json::from_str(&inst.close_replay("r1").unwrap()).unwrap();
         assert_eq!(closed["bitwiseIdentical"], true);
         assert_eq!(inst.frame_seq, seq_at_zero + 1);
@@ -2953,8 +2907,6 @@ mod tests {
         assert_eq!(ring.dropped(), 0);
         assert_eq!(ring.capacity_samples(), REPLAY_CAPACITY);
 
-        // Verify direct live-ring read works even while an external replay is open,
-        // and unknown export_replay source is rejected.
         let mut src = SimInstance::from_json_with_replay("{}", 500, 0, true).unwrap();
         src.step(15).unwrap();
         let cbor = src.export_replay(None).unwrap();
@@ -2980,7 +2932,6 @@ mod tests {
         let meta: Value = serde_json::from_str(&host.read_replay_series("", &mut words).unwrap()).unwrap();
         assert_eq!(meta["source"], "live-ring");
         assert_eq!(meta["sampleCount"], live_count);
-        // Direct read must NOT mutate frame_seq or close active external replay.
         assert_eq!(host.frame_seq, seq_before + 1);
         host.close_replay("ext-1").unwrap();
     }
@@ -3087,7 +3038,6 @@ mod tests {
             }
         };
 
-        // Non-boundary step (step_count = 1, 4) and boundary step (step_count = 5, 10)
         for (count, label) in [
             (1_u32, "step(1) non-boundary"),
             (3_u32, "step(3) non-boundary"),
@@ -3099,7 +3049,6 @@ mod tests {
             verify_post_step(&inst, prev, label);
         }
 
-        // plan_step() non-boundary (3 substeps -> step 13) and boundary (2 substeps -> step 15)
         for (wall_dt, expected_steps, label) in [
             (0.006, 3_u32, "plan_step(3) non-boundary"),
             (0.004, 2_u32, "plan_step(2) landing on sample boundary"),
@@ -3112,10 +3061,9 @@ mod tests {
 
     #[test]
     fn step_and_plan_step_break_immediately_on_solver_failure_or_non_finite() {
-        // 1) solver_failed mid-batch in step(): fails on substep 2 of 10
         let mut s_fail = SimInstance::from_json("{}", 500, 0).unwrap();
-        s_fail.sim.state.position.y = 5.0; // unreachable suspension kinematics -> degraded
-        s_fail.sim.solver_failure_steps = 8; // 9 on step 1, 10 -> solver_failed on step 2
+        s_fail.sim.state.position.y = 5.0;
+        s_fail.sim.solver_failure_steps = 8;
         let executed = s_fail.step(10).unwrap();
         assert_eq!(executed, 2, "step() must break immediately on solver_failed");
         assert_eq!(s_fail.sim.step_count, 2);
@@ -3125,7 +3073,6 @@ mod tests {
         assert_eq!(s_fail.step(1).unwrap_err().code, "E_NUMERICS");
         assert_eq!(s_fail.sim.step_count, 2);
 
-        // 2) solver_failed mid-batch in plan_step(): fails on substep 2 of 10
         let mut p_fail = SimInstance::from_json("{}", 500, 0).unwrap();
         p_fail.sim.state.position.y = 5.0;
         p_fail.sim.solver_failure_steps = 8;
@@ -3139,9 +3086,8 @@ mod tests {
         assert_eq!(p_fail.plan_step(0.002).unwrap_err().code, "E_NUMERICS");
         assert_eq!(p_fail.sim.step_count, 2);
 
-        // 3) non-finite state mid-batch in step(): fails on substep 1 of 10
         let mut s_nan = SimInstance::from_json("{}", 500, 0).unwrap();
-        s_nan.sim.state.velocity.y = f64::NAN; // triggers !finite recovery on step 1 -> !flags.finite
+        s_nan.sim.state.velocity.y = f64::NAN;
         let executed = s_nan.step(10).unwrap();
         assert_eq!(executed, 1, "step() must break immediately on non-finite frame");
         assert_eq!(s_nan.sim.step_count, 1);
@@ -3152,7 +3098,6 @@ mod tests {
         assert_eq!(s_nan.step(1).unwrap_err().code, "E_NUMERICS");
         assert_eq!(s_nan.sim.step_count, 1);
 
-        // 4) non-finite state mid-batch in plan_step(): fails on substep 1 of 10
         let mut p_nan = SimInstance::from_json("{}", 500, 0).unwrap();
         p_nan.sim.state.velocity.y = f64::NAN;
         let executed = p_nan.plan_step(0.02).unwrap();
@@ -3170,7 +3115,6 @@ mod tests {
     #[test]
     fn high_step_hz_drain_export_replay_series_and_sweep_apply_match_bitwise() {
         for step_hz in [1000_u32, 2000_u32] {
-            // Cruise + stepSteer exercises dt-dependent tire relaxation across 1000 Hz and 2000 Hz.
             let cfg = r#"{
                 "condition": {
                     "venue": "provingGround",
@@ -3256,8 +3200,6 @@ mod tests {
                 sample_count
             );
 
-            // Live ring captures the sole post-trim t=0 sample + grid.sample_count stepped samples,
-            // strictly matching pending_telemetry_sample_count (§10.3 #4).
             let ring_count = sweep_inst.live_sample_count() as usize;
             assert_eq!(ring_count, sample_count);
             sweep_inst
@@ -3273,7 +3215,6 @@ mod tests {
             .unwrap();
             assert_eq!(live_meta["stepHz"], step_hz);
 
-            // Export FS01RPL5 CBOR and re-open on an isolated host instance
             let cbor = sweep_inst.export_replay(None).unwrap();
             let mut host = SimInstance::from_json("{}", 500, 0).unwrap();
             host.open_replay_bytes(
@@ -3287,7 +3228,6 @@ mod tests {
             )
             .unwrap();
             assert_eq!(ext_meta["stepHz"], step_hz);
-            // Live-ring read_replay_series and exported FS01RPL5 read_replay_series must match bit-for-bit.
             for i in 0..live_series.len() {
                 assert_eq!(
                     ext_series[i].to_bits(),
@@ -3295,8 +3235,6 @@ mod tests {
                     "stepHz={step_hz}: word {i} mismatch between live-ring and exported FS01RPL5 series"
                 );
             }
-            // Every sample (0..sample_count, including post-trim t=0) must match bit-for-bit
-            // between sweep_drained and live_series across all 72 telemetry words.
             for s in 0..sample_count {
                 let base = s * TELEMETRY_SAMPLE_SCALAR_COUNT;
                 for f in 0..TELEMETRY_SAMPLE_SCALAR_COUNT {
@@ -3308,7 +3246,6 @@ mod tests {
                 }
             }
 
-            // Compare live-ring seek_replay frames against external FS01RPL5 seek_replay frames
             sweep_inst
                 .open_replay(
                     r#"{"source":"live-ring","sessionId":"s","replaySessionId":"live","initialSampleIndex":0}"#,
@@ -3319,7 +3256,6 @@ mod tests {
                 host.seek_replay("ext", idx).unwrap();
                 let lc = sweep_inst.frame_core();
                 let ec = host.frame_core();
-                // Skip word 0 (frame_seq differs between instances)
                 for w in 1..CORE_FRAME_SCALAR_COUNT {
                     assert_eq!(
                         lc[w].to_bits(),
@@ -3340,7 +3276,6 @@ mod tests {
             sweep_inst.close_replay("live").unwrap();
             host.close_replay("ext").unwrap();
 
-            // Compare against a live SimInstance stepped in mixed non-boundary chunks at the same step_hz
             let cell_cfg = sweep::config_for_cell(&sweep_req, &grid, 0).unwrap();
             let cell_json = serde_json::to_string(&cell_cfg).unwrap();
             let mut live_step = SimInstance::from_json(&cell_json, step_hz, 42).unwrap();
@@ -3361,7 +3296,6 @@ mod tests {
                 live_step.drain_telemetry_samples(&mut live_drained).unwrap() as usize,
                 live_count
             );
-            // Live drain must match live read_replay_series and exported FS01RPL5 bit-for-bit.
             let mut live_step_series = vec![0.0_f64; live_count * TELEMETRY_SAMPLE_SCALAR_COUNT];
             live_step.read_replay_series("", &mut live_step_series).unwrap();
             let live_cbor = live_step.export_replay(None).unwrap();
@@ -3385,8 +3319,6 @@ mod tests {
                     "stepHz={step_hz}: word {i} mismatch between live drain and exported FS01RPL5"
                 );
             }
-            // And live stepped samples must match sweep_apply drained samples bit-for-bit
-            // (skipping word 3 = segment, since sweep_apply resets into segment 1).
             for s in 0..sample_count {
                 let base = s * TELEMETRY_SAMPLE_SCALAR_COUNT;
                 for f in 0..TELEMETRY_SAMPLE_SCALAR_COUNT {
@@ -3440,12 +3372,10 @@ mod tests {
             );
         }
 
-        // Sequence/revision overflows map to frozen E_BAD_SEQUENCE.
         assert_eq!(increment_revision(MAX_SAFE_SEED).unwrap_err().code, "E_BAD_SEQUENCE");
         let mut seq = MAX_SAFE_SEED;
         assert_eq!(advance_frame_seq(&mut seq).unwrap_err().code, "E_BAD_SEQUENCE");
 
-        // Mismatched read_replay_series buffer maps to frozen E_BAD_MESSAGE.
         let mut inst = SimInstance::from_json("{}", 500, 0).unwrap();
         let mut wrong_len = vec![0.0_f64; 10];
         let err = inst.read_replay_series("", &mut wrong_len).unwrap_err();
@@ -3534,9 +3464,6 @@ mod tests {
         assert_eq!(ring.len(), REPLAY_CAPACITY);
         assert_eq!(ring.dropped(), 13);
 
-        // Drain first 20 samples: crosses the wrap boundary (head == 13, tail wraps at 6000)
-        // Wait: head == 13, so remaining before end is REPLAY_CAPACITY - 13 = 5987.
-        // Drain 5980 first so head advances to 5993, leaving 20 samples that span the wrap (7 before + 13 after)!
         let mut collected = Vec::with_capacity(REPLAY_CAPACITY * S);
         let (f1, s1, n1) = ring.peek_drain_slices(REPLAY_CAPACITY - 20);
         assert_eq!(n1, REPLAY_CAPACITY - 20);
@@ -3562,9 +3489,8 @@ mod tests {
             assert_eq!(collected[i * S + S - 1], expected_seq * 0.5);
         }
 
-        // Also exercise SimInstance::drain_telemetry_slices directly.
         let mut inst = SimInstance::from_json("{}", 500, 0).unwrap();
-        inst.step(15).unwrap(); // t=0 + 3 stepped samples = 4 samples
+        inst.step(15).unwrap();
         let mut out = Vec::new();
         let drained = inst.drain_telemetry_slices(2, |a, b| {
             out.extend_from_slice(a);

@@ -38,7 +38,6 @@ describe('production WASM adapter with real generated fs01-wasm', () => {
 
     const core = new Float64Array(144);
     const extension = new Float64Array(30);
-    // The suggested transport sequence is deliberately wrong: WASM is authoritative.
     expect(adapter.exportFrame(core, extension, 999)).toBe(1);
     expect(core[0]).toBe(1);
     expect(core[1]).toBe(0);

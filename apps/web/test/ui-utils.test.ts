@@ -104,19 +104,16 @@ describe('W1-1 unified number formatting (format.ts)', () => {
     expect(deltaClass('cplvN', 0)).toBe('osc-kpi-delta');
     expect(deltaClass('cplvN', 1e-5)).toBe('osc-kpi-delta');
 
-    // Lower is better: cplvN, bottomMs, brakingDistM
     expect(deltaClass('cplvN', -12)).toBe('osc-kpi-delta is-better');
     expect(deltaClass('cplvN', 12)).toBe('osc-kpi-delta is-worse');
     expect(deltaClass('brakingDistM', -0.8)).toBe('osc-kpi-delta is-better');
     expect(deltaClass('brakingDistM', 0.8)).toBe('osc-kpi-delta is-worse');
 
-    // Higher is better: minRhFrontMm, peakDecelG
     expect(deltaClass('minRhFrontMm', 2.5)).toBe('osc-kpi-delta is-better');
     expect(deltaClass('minRhFrontMm', -2.5)).toBe('osc-kpi-delta is-worse');
     expect(deltaClass('peakDecelG', 0.3)).toBe('osc-kpi-delta is-better');
     expect(deltaClass('peakDecelG', -0.3)).toBe('osc-kpi-delta is-worse');
 
-    // Neutral metric
     expect(deltaClass('durationSec', 5)).toBe('osc-kpi-delta');
   });
 });
@@ -267,7 +264,6 @@ describe('W1-1 useFocusTrap & createFocusTrapController', () => {
       getInitialFocus: () => closeBtn as unknown as HTMLElement,
     });
 
-    // Repeated open calls must only focus once.
     trap.syncOpen(true);
     trap.syncOpen(true);
     await flushMicrotasks();
@@ -275,7 +271,6 @@ describe('W1-1 useFocusTrap & createFocusTrapController', () => {
     expect(closeBtn.focusCount).toBe(1);
     expect(state.activeElement).toBe(closeBtn);
 
-    // Closing restores focus to the trigger element once.
     trap.syncOpen(false);
     trap.syncOpen(false);
     await flushMicrotasks();
@@ -294,14 +289,12 @@ describe('W1-1 useFocusTrap & createFocusTrapController', () => {
       getInitialFocus: () => closeBtn as unknown as HTMLElement,
     });
 
-    // Open and immediately close before microtask flush -> initial focus must not fire.
     trap.syncOpen(true);
     trap.syncOpen(false);
     await flushMicrotasks();
     expect(closeBtn.focusCount).toBe(0);
     expect(state.activeElement).toBe(trigger);
 
-    // Re-open, let it settle, then unmount via dispose() -> restores previous focus.
     trap.syncOpen(true);
     await flushMicrotasks();
     expect(closeBtn.focusCount).toBe(1);
@@ -345,7 +338,6 @@ describe('W1-1 useFocusTrap & createFocusTrapController', () => {
       getContainer: () => container,
     });
 
-    // Forward Tab from outside container -> wraps to first visible element.
     state.activeElement = trigger;
     const fromOutsideFwd = makeTabEvent();
     trap.handleKeyDown(fromOutsideFwd.event);
@@ -353,33 +345,28 @@ describe('W1-1 useFocusTrap & createFocusTrapController', () => {
     expect(state.activeElement).toBe(first);
     expect(container.lastSelector).toBe(FOCUSABLE_SELECTOR);
 
-    // Shift+Tab from first -> wraps to last visible element.
     const shiftFromFirst = makeTabEvent({ shiftKey: true });
     trap.handleKeyDown(shiftFromFirst.event);
     expect(shiftFromFirst.prevented).toBe(true);
     expect(state.activeElement).toBe(last);
 
-    // Forward Tab from last -> wraps back to first visible element.
     const fwdFromLast = makeTabEvent();
     trap.handleKeyDown(fwdFromLast.event);
     expect(fwdFromLast.prevented).toBe(true);
     expect(state.activeElement).toBe(first);
 
-    // Middle element -> allows native Tab traversal without preventing default.
     state.activeElement = middle;
     const fwdFromMiddle = makeTabEvent();
     trap.handleKeyDown(fwdFromMiddle.event);
     expect(fwdFromMiddle.prevented).toBe(false);
     expect(state.activeElement).toBe(middle);
 
-    // Shift+Tab from outside container -> wraps to last visible element.
     state.activeElement = trigger;
     const fromOutsideBack = makeTabEvent({ shiftKey: true });
     trap.handleKeyDown(fromOutsideBack.event);
     expect(fromOutsideBack.prevented).toBe(true);
     expect(state.activeElement).toBe(last);
 
-    // Non-Tab or modifier+Tab is ignored.
     const enterEv = makeTabEvent({ key: 'Enter' });
     trap.handleKeyDown(enterEv.event);
     expect(enterEv.prevented).toBe(false);
@@ -398,7 +385,6 @@ describe('W1-1 useFocusTrap & createFocusTrapController', () => {
     emptyTrap.handleKeyDown(evEmpty.event);
     expect(evEmpty.prevented).toBe(true);
 
-    // useFocusTrap honors isOpen() accessor before intercepting Tab.
     let open = false;
     const a = makeEl('a');
     const b = makeEl('b');

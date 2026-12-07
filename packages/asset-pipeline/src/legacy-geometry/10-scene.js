@@ -1,7 +1,3 @@
-/* =========================================================================
-   10-scene.js — renderer, environment, tilt rig, camera and force overlays
-   ========================================================================= */
-
 const S = {
   initialized: false,
   host: null,
@@ -35,16 +31,6 @@ const S = {
 const MAT = {};
 const TEX = {};
 
-/**
- * Camera presets.
- *
- * theta  azimuth around +Y (0 = in front of the car, PI/2 = right side)
- * phi    polar angle from +Y (PI/2 = exactly level, 0.002 = plan view)
- * zoom   visible world height in metres at the target plane; the projection
- *        derives the perspective distance or the orthographic frustum from it.
- * fitWidth  on narrow viewports the visible width (zoom * aspect) must stay
- *           above this value, otherwise the long car overflows the screen.
- */
 const CAMERA_PRESETS = {
   threeQuarter: { theta: 0.62, phi: 1.22, zoom: 5.79, fitWidth: 6.2, target: [0, 0.55, 0], projection: 'perspective' },
   side: { theta: Math.PI / 2, phi: Math.PI / 2, zoom: 6.0, fitWidth: 6.3, target: [0, 0.55, 0], projection: 'orthographic' },
@@ -61,20 +47,17 @@ const CAMERA_PRESETS = {
 const PORTRAIT_QUERY = window.matchMedia('(max-width: 980px) and (orientation: portrait)');
 
 const CAMERA = {
-  // Current, rendered orbit state. The camera never rolls: up is always +Y.
   theta: 0.62,
   phi: 1.22,
   zoom: 5.79,
   target: new THREE.Vector3(0, 0.55, 0),
-  // Damped targets used by direct manipulation and auto-rotate.
   goalTheta: 0.62,
   goalPhi: 1.22,
   goalZoom: 5.79,
   goalTarget: new THREE.Vector3(0, 0.55, 0),
-  // 'perspective' or 'orthographic'; the axis presets use orthographic.
   projection: 'perspective',
   preset: 'threeQuarter',
-  mode: 'preset', // 'preset' | 'followOrbit' | 'chase'
+  mode: 'preset',
   carWorld: new THREE.Vector3(0, 0.55, 0),
   carYaw: 0,
   followOffset: new THREE.Vector3(),
@@ -95,8 +78,6 @@ const CAMERA = {
 
 const REDUCED_MOTION_QUERY = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
 let REDUCED_MOTION = Boolean(REDUCED_MOTION_QUERY && REDUCED_MOTION_QUERY.matches);
-
-/* ------------------------------ utilities ------------------------------ */
 
 function makeCanvas(width, height) {
   const canvas = document.createElement('canvas');
@@ -137,8 +118,6 @@ function roundRect(ctx, x, y, w, h, r) {
   ctx.closePath();
 }
 
-/* ------------------------------ textures ------------------------------ */
-
 function createAsphaltTexture() {
   const size = 1024;
   const canvas = makeCanvas(size, size);
@@ -155,7 +134,6 @@ function createAsphaltTexture() {
   ctx.fillStyle = wash;
   ctx.fillRect(0, 0, size, size);
 
-  // Coarse aggregate.
   for (let i = 0; i < 9000; i += 1) {
     const x = random() * size;
     const y = random() * size;
@@ -166,7 +144,6 @@ function createAsphaltTexture() {
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
-  // Fine speckle.
   for (let i = 0; i < 18000; i += 1) {
     const x = random() * size;
     const y = random() * size;
@@ -175,7 +152,6 @@ function createAsphaltTexture() {
     ctx.fillRect(x, y, 1, 1);
   }
 
-  // Slightly darker wheel-polished lanes.
   ctx.save();
   ctx.globalAlpha = 0.16;
   const lane = ctx.createLinearGradient(0, 300, 0, 740);
@@ -186,7 +162,6 @@ function createAsphaltTexture() {
   ctx.fillRect(0, 300, size, 440);
   ctx.restore();
 
-  // Faint expansion joints.
   ctx.strokeStyle = 'rgba(8,10,12,0.35)';
   ctx.lineWidth = 3;
   [0.34, 0.68].forEach((u) => {
@@ -196,7 +171,6 @@ function createAsphaltTexture() {
     ctx.stroke();
   });
 
-  // A few hairline cracks.
   ctx.strokeStyle = 'rgba(9,11,13,0.42)';
   ctx.lineWidth = 1.1;
   const cracks = [
@@ -214,7 +188,6 @@ function createAsphaltTexture() {
     ctx.stroke();
   });
 
-  // Sparse rubber pickup.
   for (let i = 0; i < 80; i += 1) {
     ctx.fillStyle = `rgba(5,6,7,${0.04 + random() * 0.08})`;
     ctx.beginPath();
@@ -234,7 +207,6 @@ function createProvingGroundTexture() {
   ctx.fillStyle = '#20242a';
   ctx.fillRect(0, 0, size, size);
 
-  // Fast asphalt speckle for speed perception at 50–330 km/h.
   for (let i = 0; i < 2200; i += 1) {
     const x = random() * size;
     const y = random() * size;
@@ -244,7 +216,6 @@ function createProvingGroundTexture() {
     ctx.fillRect(x, y, s, s);
   }
 
-  // Metric 20 m tile with 5 m sub-grid and bold 20 m perimeter lines.
   const sub = size / 4;
   ctx.strokeStyle = 'rgba(130, 152, 178, 0.15)';
   ctx.lineWidth = 1.5;
@@ -259,7 +230,6 @@ function createProvingGroundTexture() {
   ctx.lineWidth = 2.5;
   ctx.strokeRect(1.5, 1.5, size - 3, size - 3);
 
-  // Subtle corner cross ticks at 10 m intersections.
   ctx.strokeStyle = 'rgba(69, 217, 200, 0.28)';
   ctx.lineWidth = 2;
   const c = size / 2;
@@ -273,14 +243,12 @@ function createProvingGroundTexture() {
 
 function createCarbonTexture() {
   const size = 256;
-  const cell = 16; // 4 complete 4x4 diagonal twill motifs per tile
+  const cell = 16;
   const canvas = makeCanvas(size, size);
   const ctx = canvas.getContext('2d');
   const img = ctx.createImageData(size, size);
   const data = img.data;
 
-  // Tight stealth 2x2 diagonal twill modulation map; combined with MAT.carbon (#161b23)
-  // yields dark #0a0d12 crevices and refined #181d26 warp-tow highlights without silver glare.
   for (let y = 0; y < size; y += 1) {
     const iy = (y / cell) | 0;
     const ly = (y % cell) / cell;
@@ -298,7 +266,6 @@ function createCarbonTexture() {
       const crownSpan = 0.34 + 0.66 * Math.pow(arch, 0.52);
       const filaments = 0.95 + 0.05 * Math.sin(vAcross * Math.PI * 8.0);
 
-      // Controlled anisotropic shimmer between warp and weft carbon bundles.
       const orient = isHoriz ? 0.68 : 0.98;
       const sheen = 0.88 + 0.12 * Math.cos((uSpan - 0.36) * Math.PI);
       const shade = Math.min(1, Math.max(0.0, crownAcross * crownSpan * filaments * orient * sheen));
@@ -363,9 +330,7 @@ function createRubberTexture() {
   const img = ctx.createImageData(size, size);
   const data = img.data;
 
-  // High-key fine grain modulation map (multiplied by deep satin-black MAT.rubber color).
   for (let y = 0; y < size; y += 1) {
-    // Subtle circumferential scrubbed-slick band variation along tread width.
     const band = Math.sin((y / size) * Math.PI * 14) * 5 + Math.sin((y / size) * Math.PI * 38) * 3;
     for (let x = 0; x < size; x += 1) {
       const grain = (random() - 0.5) * 26;
@@ -420,7 +385,6 @@ function createBrakeRotorTexture() {
   ctx.fillStyle = '#242220';
   ctx.fillRect(0, 0, size, size);
 
-  // Swept carbon-carbon friction face with thermal pad glazing rings.
   const grad = ctx.createRadialGradient(c, c, maxR * 0.44, c, c, maxR);
   grad.addColorStop(0.0, '#1e2024');
   grad.addColorStop(0.12, '#3a3734');
@@ -433,7 +397,6 @@ function createBrakeRotorTexture() {
   ctx.arc(c, c, maxR, 0, Math.PI * 2);
   ctx.fill();
 
-  // Concentric thermal wear micro-grooves.
   for (let i = 0; i < 36; i += 1) {
     const r = maxR * (0.53 + (i / 36) * 0.43);
     ctx.strokeStyle = i % 2 === 0 ? 'rgba(215, 205, 195, 0.09)' : 'rgba(18, 16, 14, 0.14)';
@@ -443,13 +406,11 @@ function createBrakeRotorTexture() {
     ctx.stroke();
   }
 
-  // 12 swept radial cooling slots & staggered cross-drilled carbon-carbon holes.
   for (let s = 0; s < 12; s += 1) {
     const baseAngle = (s / 12) * Math.PI * 2;
     ctx.save();
     ctx.translate(c, c);
     ctx.rotate(baseAngle);
-    // Curved radial gas-extraction slot.
     ctx.strokeStyle = 'rgba(14, 13, 12, 0.88)';
     ctx.lineWidth = 4.2;
     ctx.lineCap = 'round';
@@ -458,7 +419,6 @@ function createBrakeRotorTexture() {
     ctx.quadraticCurveTo(maxR * 0.74, maxR * 0.08, maxR * 0.94, maxR * 0.14);
     ctx.stroke();
 
-    // Staggered cross-drilled vent holes between slots.
     const holeAng = Math.PI / 12;
     for (let h = 0; h < 4; h += 1) {
       const r = maxR * (0.58 + h * 0.105);
@@ -474,7 +434,6 @@ function createBrakeRotorTexture() {
     ctx.restore();
   }
 
-  // Dark inner mounting hub region.
   ctx.fillStyle = '#1a1d22';
   ctx.beginPath();
   ctx.arc(c, c, maxR * 0.50, 0, Math.PI * 2);
@@ -506,11 +465,9 @@ function createTyreSidewallTexture() {
   const c = size / 2;
   ctx.clearRect(0, 0, size, size);
 
-  // Drawn in pure crisp white so MAT.tyreBand.color cleanly tints to C1/C3/C5/Inter.
   ctx.fillStyle = '#ffffff';
   ctx.strokeStyle = '#ffffff';
 
-  // Two opposing bold Pirelli-style outer compound arcs with slanted racing tips.
   const drawSlantedArc = (rIn, rOut, a0, a1, slant) => {
     ctx.beginPath();
     ctx.arc(c, c, rOut, a0 + slant, a1 - slant, false);
@@ -519,15 +476,12 @@ function createTyreSidewallTexture() {
     ctx.fill();
   };
 
-  // Primary bold compound arcs (span ~96 deg each, leaving clean gaps for lettering).
   drawSlantedArc(224, 238, -0.84, 0.84, 0.035);
   drawSlantedArc(224, 238, Math.PI - 0.84, Math.PI + 0.84, 0.035);
 
-  // Sleek companion inner compound accent arcs.
   drawSlantedArc(207, 211.5, -0.76, 0.76, 0.025);
   drawSlantedArc(207, 211.5, Math.PI - 0.76, Math.PI + 0.76, 0.025);
 
-  // Tiny motorsport double-chevron accent ticks flanking the lettering gaps.
   for (const base of [-Math.PI / 2, Math.PI / 2]) {
     for (const dir of [-1, 1]) {
       const a = base + dir * 0.62;
@@ -535,7 +489,6 @@ function createTyreSidewallTexture() {
     }
   }
 
-  // Curved high-DPI compound typography: FORMULA 26 (top) & P-SLICK (bottom).
   ctx.font = '800 20px "Arial Narrow", "Helvetica Neue", ui-sans-serif, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -560,11 +513,9 @@ function createTyreSidewallSubTexture() {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Subtle neutral inner technical sidewall stencils (remain crisp silver across all compounds).
   drawCurvedRingText(ctx, '18" FIA 2026 SPEC', c, c, 198, -Math.PI / 2, 0.048, false);
   drawCurvedRingText(ctx, 'RADIAL · SLICK', c, c, 198, Math.PI / 2, 0.052, true);
 
-  // Subtle alignment tick pips at 0 and 180 deg near rim bead.
   for (const ang of [0, Math.PI]) {
     ctx.save();
     ctx.translate(c + Math.cos(ang) * 198, c + Math.sin(ang) * 198);
@@ -585,7 +536,6 @@ function createFloorTexture() {
   const center = size / 2;
   const maxR = size * 0.5;
 
-  // Transparent outside the grid to let the page gradient show.
   const base = ctx.createRadialGradient(center, center, 0, center, center, maxR);
   base.addColorStop(0, 'rgba(11,16,23,0.75)');
   base.addColorStop(0.52, 'rgba(8,12,18,0.55)');
@@ -594,7 +544,7 @@ function createFloorTexture() {
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, size, size);
 
-  const step = size / 40; // 40 m across the texture
+  const step = size / 40;
   ctx.lineWidth = 1;
   for (let i = 0; i <= 40; i += 1) {
     const pos = i * step;
@@ -611,7 +561,6 @@ function createFloorTexture() {
     ctx.stroke();
   }
 
-  // Concentric reference rings around the rig.
   for (const meters of [4, 8, 12, 16]) {
     const r = (meters / 40) * size;
     ctx.strokeStyle = meters === 8 ? 'rgba(69,217,200,0.13)' : 'rgba(120,148,178,0.10)';
@@ -621,7 +570,6 @@ function createFloorTexture() {
     ctx.stroke();
   }
 
-  // Crosshair axes.
   ctx.strokeStyle = 'rgba(69,217,200,0.16)';
   ctx.beginPath();
   ctx.moveTo(center, size * 0.12);
@@ -630,7 +578,6 @@ function createFloorTexture() {
   ctx.lineTo(size * 0.88, center);
   ctx.stroke();
 
-  // Edge vignette alpha mask.
   const mask = ctx.createRadialGradient(center, center, maxR * 0.35, center, center, maxR * 0.96);
   mask.addColorStop(0, 'rgba(0,0,0,1)');
   mask.addColorStop(0.72, 'rgba(0,0,0,0.8)');
@@ -721,8 +668,6 @@ function createBaseGaugeTexture() {
   return canvasTexture(canvas);
 }
 
-/* ------------------------------ materials ------------------------------ */
-
 function createMaterials() {
   TEX.asphalt = createAsphaltTexture();
   TEX.provingGround = createProvingGroundTexture();
@@ -749,7 +694,6 @@ function createMaterials() {
   plateCtx.fillText('TILT TABLE  ·  STAGE 02  ·  DYNAMIC CALIBRATION', 16, 70);
   TEX.padPlate = canvasTexture(plateCanvas);
 
-  // Works 2026 F1 Livery Paint Palette
   MAT.paint = new THREE.MeshPhysicalMaterial({
     color: 0xd8e0ea,
     metalness: 0.20,
@@ -783,7 +727,6 @@ function createMaterials() {
     envMapIntensity: 0.78
   });
 
-  // Rich Stealth 2x2 Diagonal Twill Clearcoated & Raw Structural Carbon
   MAT.carbon = new THREE.MeshPhysicalMaterial({
     color: 0x161b23,
     map: TEX.carbon,
@@ -813,7 +756,6 @@ function createMaterials() {
     envMapIntensity: 0.35
   });
 
-  // Motorsport Metals & Heat-Tinted Exhaust
   MAT.titanium = new THREE.MeshStandardMaterial({
     color: 0xb4beca,
     metalness: 0.96,
@@ -839,7 +781,6 @@ function createMaterials() {
     envMapIntensity: 0.98
   });
 
-  // Deep Satin-Black Slick Tread & Velvety Matte Sidewall Rubber
   MAT.rubber = new THREE.MeshStandardMaterial({
     color: 0x090b0f,
     map: TEX.rubber,
@@ -858,7 +799,6 @@ function createMaterials() {
     envMapIntensity: 0.14
   });
 
-  // Lit Pirelli-Style Sidewall Compound Band (color synced dynamically by updateCar)
   MAT.tyreBand = new THREE.MeshStandardMaterial({
     color: 0xf2c94c,
     map: TEX.tyreSidewall,
@@ -888,7 +828,6 @@ function createMaterials() {
     depthWrite: false
   });
 
-  // 2026 Forged Satin Titanium-Anthracite Rims, Machined Lip & Anodized Center-Lock Nuts
   MAT.rim = new THREE.MeshStandardMaterial({
     color: 0x2f3644,
     metalness: 0.92,
@@ -914,7 +853,6 @@ function createMaterials() {
     envMapIntensity: 0.95
   });
 
-  // Carbon-Carbon Brake Rotor & Anodized Vermilion 6-Piston Caliper
   MAT.brakeDisc = new THREE.MeshStandardMaterial({
     color: 0x625d58,
     map: TEX.brakeRotor,
@@ -1081,17 +1019,11 @@ function createMaterials() {
   });
 }
 
-/* ------------------------------ lighting & environment ------------------------------ */
-
 function setupEnvironment() {
   if (S.envRT && typeof S.envRT.dispose === 'function') {
     S.envRT.dispose();
     S.envRT = null;
   }
-  // Build a procedural floating-point HDR 3D studio lightformer rig and bake it
-  // via PMREMGenerator.fromScene — zero external .hdr files, sculpted specular
-  // ribbons so glacier pearl paint never clips while dark twill carbon, floor
-  // boards, and midnight-blue sidepod gullies separate crisply from the studio.
   const studio = new THREE.Scene();
   studio.background = new THREE.Color(0x0c131d);
   const disposables = [];
@@ -1108,21 +1040,14 @@ function setupEnvironment() {
     disposables.push(geo, mat);
   };
 
-  // Overhead primary longitudinal softbox ribbon (softened HDR highlight so nose top, wings & slicks never wash out).
   addLightformer(new THREE.PlaneGeometry(15.0, 1.35), 4.8, 4.9, 5.0, [0, 7.6, 0.15], [Math.PI / 2, 0, 0]);
-  // Twin angled overhead flank banks for rich midnight-navy sidepod gullies & downwash shoulders.
   addLightformer(new THREE.PlaneGeometry(13.0, 1.25), 3.4, 4.0, 4.9, [0, 5.8, -5.0], [Math.PI / 2 + 0.42, 0, 0]);
   addLightformer(new THREE.PlaneGeometry(13.0, 1.25), 3.8, 3.6, 3.4, [0, 5.8, 5.0], [Math.PI / 2 - 0.42, 0, 0]);
-  // Front-right hero key studio softbox (models nose taper, FW airfoils & forged wheel faces).
   addLightformer(new THREE.PlaneGeometry(6.2, 2.8), 4.6, 4.4, 4.1, [7.6, 3.4, 6.0], [0, -Math.PI * 0.72, 0]);
-  // Front-left cool counter-rim panel (carves nose chine, left front wheel & floor boards).
   addLightformer(new THREE.PlaneGeometry(6.5, 2.8), 2.2, 3.1, 4.4, [7.5, 2.6, -6.2], [0, Math.PI * 0.72, 0]);
-  // Cool steel-blue rear rim wall behind rear wing & carbon diffuser to separate dark silhouettes.
   addLightformer(new THREE.PlaneGeometry(9.6, 4.0), 2.8, 4.2, 6.2, [-8.4, 2.8, -4.8], [0, Math.PI * 0.32, 0]);
-  // Low-horizon cyclorama strips for carbon undercut, 2026 floor boards & satin tire shoulder separation.
   addLightformer(new THREE.PlaneGeometry(15.0, 0.95), 2.2, 1.65, 1.25, [-0.5, 0.95, 8.8], [0, Math.PI, 0]);
   addLightformer(new THREE.PlaneGeometry(15.0, 0.95), 2.0, 2.8, 4.0, [0.5, 0.95, -8.8], [0, 0, 0]);
-  // Satin studio ground bounce.
   addLightformer(new THREE.CircleGeometry(14, 32), 0.09, 0.12, 0.17, [0, -2.5, 0], [-Math.PI / 2, 0, 0]);
 
   const pmrem = new THREE.PMREMGenerator(S.renderer);
@@ -1173,8 +1098,6 @@ function setupLights() {
   S.overheadLight = overhead;
 }
 
-/* ------------------------------ scenery ------------------------------ */
-
 function buildFloor() {
   const floorGroup = new THREE.Group();
   floorGroup.name = 'rigFloorGroup';
@@ -1217,7 +1140,6 @@ function buildFloor() {
   glow.renderOrder = -1;
   floorGroup.add(glow);
 
-  // A faint horizon ring gives the eye a world-horizontal reference.
   const ring = new THREE.Mesh(
     new THREE.RingGeometry(17.8, 17.87, 160),
     new THREE.MeshBasicMaterial({ color: 0x7894ad, transparent: true, opacity: 0.055, side: THREE.DoubleSide, depthWrite: false })
@@ -1256,7 +1178,6 @@ function buildTiltRig() {
   gauge.position.set(0, baseY + 0.021, 0);
   rigGroup.add(gauge);
 
-  // Hydraulic column.
   const profile = [];
   [
     [0.5, 0.0],
@@ -1273,7 +1194,6 @@ function buildTiltRig() {
   column.receiveShadow = true;
   rigGroup.add(column);
 
-  // Collar details.
   [0.4, 0.88].forEach((h, index) => {
     const collar = new THREE.Mesh(new THREE.TorusGeometry(index === 0 ? 0.36 : 0.245, 0.016, 8, 48), MAT.darkMetal);
     collar.rotation.x = Math.PI / 2;
@@ -1295,7 +1215,6 @@ function buildTiltRig() {
   jointCap.position.set(0, -0.14, 0);
   rigGroup.add(jointCap);
 
-  // Base feet and indicator lamps.
   for (let i = 0; i < 4; i += 1) {
     const angle = i * Math.PI / 2 + Math.PI / 4;
     const foot = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.08, 24), MAT.rigMetal);
@@ -1315,7 +1234,6 @@ function buildTiltRig() {
   ledRing.position.y = baseY + 0.022;
   rigGroup.add(ledRing);
 
-  // Soft pool of light on the studio floor.
   const pool = new THREE.Mesh(
     new THREE.CircleGeometry(4.6, 64),
     new THREE.MeshBasicMaterial({ map: TEX.floorGlow, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false })
@@ -1332,7 +1250,6 @@ function buildProvingGround() {
   S.roadGroup.add(pg);
   S.provingGroundGroup = pg;
 
-  // 240 m x 240 m seamless 20 m-tiled asphalt plane that snaps to the car's 20 m cell.
   const tile = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), MAT.provingGround);
   tile.rotation.x = -Math.PI / 2;
   tile.position.y = 0.002;
@@ -1340,7 +1257,6 @@ function buildProvingGround() {
   pg.add(tile);
   S.pgTilePlane = tile;
 
-  // Fixed world-origin skidpad reference rings (R = 30 m, 60 m) & launch/brake runway centerline.
   const ringMat = new THREE.MeshBasicMaterial({
     color: 0x45d9c8,
     transparent: true,
@@ -1355,7 +1271,7 @@ function buildProvingGround() {
   for (const radius of [30, 60]) {
     const skidRing = new THREE.Mesh(new THREE.RingGeometry(radius - 0.14, radius + 0.14, 128), ringMat);
     skidRing.rotation.x = -Math.PI / 2;
-    skidRing.position.set(0, 0.012, -radius); // tangent to x-axis at origin for left turns!
+    skidRing.position.set(0, 0.012, -radius);
     skidRing.renderOrder = 2;
     pg.add(skidRing);
   }
@@ -1377,7 +1293,6 @@ function buildProvingGround() {
   runwayLine.renderOrder = 1;
   pg.add(runwayLine);
 
-  // Start gate marker at x = 0.
   const startGate = new THREE.Mesh(
     new THREE.PlaneGeometry(0.32, 12),
     new THREE.MeshBasicMaterial({
@@ -1423,7 +1338,6 @@ function buildRoadPad() {
   trim.receiveShadow = true;
   pad.add(trim);
 
-  // White perimeter test-pad markings.
   const lineMat = MAT.whiteLine;
   const long = 10.92;
   const short = 7.12;
@@ -1441,7 +1355,6 @@ function buildRoadPad() {
     pad.add(line);
   }
 
-  // Centre reference dashes along the car axis.
   for (let i = -5; i <= 5; i += 1) {
     const dash = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.004, 0.028), MAT.dimLine);
     dash.position.set(i * 0.95, 0.014, 0);
@@ -1449,7 +1362,6 @@ function buildRoadPad() {
     pad.add(dash);
   }
 
-  // Corner brackets (non-overlapping L-segments so arms never coplanar Z-fight).
   const bracketMat = new THREE.MeshBasicMaterial({
     color: 0xd9d3c8,
     transparent: true,
@@ -1475,7 +1387,6 @@ function buildRoadPad() {
     }
   }
 
-  // Under-slab structural rails visible at low camera angles.
   for (const z of [-2.1, 2.1]) {
     const rail = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.13, 0.16), MAT.darkMetal);
     rail.position.set(0, -0.22, z);
@@ -1493,8 +1404,6 @@ function buildRoadPad() {
   mount.castShadow = true;
   pad.add(mount);
 
-  // Dynamic contact shadow mounted on roadGroup so it remains visible on both
-  // the seven-post pad and the open proving ground (y=0.011 > proving ground y=0.002).
   const blob = new THREE.Mesh(
     new THREE.PlaneGeometry(5.8, 2.35),
     new THREE.MeshBasicMaterial({
@@ -1515,7 +1424,6 @@ function buildRoadPad() {
   S.roadGroup.add(blob);
   S.contactBlob = blob;
 
-  // A logo plate lying flat on the pad's rear deck.
   const plate = new THREE.Mesh(
     new THREE.PlaneGeometry(1.85, 0.34),
     new THREE.MeshBasicMaterial({
@@ -1533,8 +1441,6 @@ function buildRoadPad() {
   plate.renderOrder = 2;
   pad.add(plate);
 }
-
-/* ------------------------------ overlay ------------------------------ */
 
 function makeArrow(colorMaterial, { head = 0.16, radius = 0.028 } = {}) {
   const group = new THREE.Group();
@@ -1605,7 +1511,6 @@ function buildOverlay() {
     S.loadArrows.push({ arrow, contactRing, leader });
   }
 
-  // World-space CG plumb line and marker.
   const cg = new THREE.Group();
   S.scene.add(cg);
   S.cgOverlay = cg;
@@ -1648,7 +1553,6 @@ function buildOverlay() {
   S.scene.add(projCross);
   S.cgProjectionCross = projCross;
 
-  // P3-2: Aerodynamic Centre of Pressure (CoP) marker and downward force vector.
   const aeroGroup = new THREE.Group();
   aeroGroup.name = 'aeroCopOverlay';
   S.roadGroup.add(aeroGroup);
@@ -1670,7 +1574,7 @@ function buildOverlay() {
   const aeroArrow = makeArrow(MAT.aeroCopArrow, { head: 0.145, radius: 0.020 });
   aeroArrow.shaft.renderOrder = 12;
   aeroArrow.tip.renderOrder = 12;
-  aeroArrow.group.rotation.x = Math.PI; // points strictly along -roadNormal (downward into road)
+  aeroArrow.group.rotation.x = Math.PI;
   aeroArrow.group.visible = false;
   aeroGroup.add(aeroArrow.group);
   S.aeroDownforceArrow = aeroArrow;
@@ -1693,7 +1597,6 @@ const _roadNormalOffset = new THREE.Vector3();
 const _ringFlatQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
 const _blobYawQuat = new THREE.Quaternion();
 const _axisYScene = new THREE.Vector3(0, 1, 0);
-// Fixed directional key-light offset and orthonormal basis for shadow texel snapping.
 const _keyLightOffset = new THREE.Vector3(6.4, 8.9, 5.6);
 const _keyLightDir = _keyLightOffset.clone().normalize();
 const _keyLightU = new THREE.Vector3(0, 1, 0).cross(_keyLightDir).normalize();
@@ -1731,16 +1634,12 @@ function syncVenueScene(model) {
     S.pgTilePlane.position.set(Math.floor(bodyPos.x / 20) * 20, 0.002, Math.floor(bodyPos.z / 20) * 20);
   }
   if (S.roadGroup) {
-    // Follow the road-plane reference height (0.55 m) rather than raw bodyPos.y
-    // so kerb strikes and suspension bounce do not shake the entire camera.
     _carWorldTmp.set(bodyPos.x, 0.55, bodyPos.z);
     S.roadGroup.localToWorld(_carWorldTmp);
     CAMERA.carWorld.copy(_carWorldTmp);
     CAMERA.carYaw = (model && Number.isFinite(model.bodyYaw)) ? model.bodyYaw : 0;
     if (S.keyLight) {
       if (isPG) {
-        // Quantize light target onto the directional shadow texel grid to prevent
-        // shadow edge swimming / shimmering while driving across the proving ground.
         _keyLightSnap.set(_carWorldTmp.x, _carWorldTmp.y - 0.25, _carWorldTmp.z);
         const frustumSpan = S.keyLight.shadow.camera.right - S.keyLight.shadow.camera.left;
         const mapW = Math.max(1, S.keyLight.shadow.mapSize.x || 2048);
@@ -1790,8 +1689,6 @@ function updateOverlays(model) {
     if (S.shakerPads && S.shakerPads[i]) {
       const activePad = state.venue !== 'provingGround' && (Boolean(model.excitation && model.excitation.category === 'road') || Math.abs(roadY) > 1e-5);
       S.shakerPads[i].visible = activePad;
-      // Keep shaker pad top slightly proud of the asphalt (0.004 m) at roadY=0
-      // to avoid 1 mm coplanar Z-fighting while tracking live vertical excitation.
       S.shakerPads[i].position.set(contact.x, Math.max(0.006, 0.008 + roadY), contact.z);
     }
     if (S.tireForceArrows && S.tireForceArrows[i]) {
@@ -1841,7 +1738,6 @@ function updateOverlays(model) {
     arrow.contactRing.position.set(contact.x, 0.018 + roadY, contact.z);
     arrow.contactRing.material.opacity = 0.12 + 0.24 * hueScale;
 
-    // Thin leader on the pad from the contact patch to the annotation.
     const positions = arrow.leader.geometry.attributes.position;
     positions.setXYZ(0, contact.x, 0.017 + roadY, contact.z);
     positions.setXYZ(1, baseX, 0.017 + roadY, baseZ);
@@ -1850,7 +1746,6 @@ function updateOverlays(model) {
     arrow.leader.material.opacity = 0.18 + 0.18 * hueScale;
   }
 
-  // CG marker / plumb line.
   if (S.bodyPivot) {
     S.bodyPivot.updateWorldMatrix(true, false);
     _cgLocalTmp.set(model.cgBody.x, model.cgBody.y, model.cgBody.z);
@@ -1882,13 +1777,11 @@ function updateOverlays(model) {
       _roadNormalOffset.set(0, 0.006, 0).applyQuaternion(S.roadGroup.quaternion);
       S.cgProjection.position.copy(S.projWorld).add(_roadNormalOffset);
       S.cgProjection.quaternion.copy(S.roadGroup.quaternion).multiply(_ringFlatQuat);
-      // crossGeom is already authored in the X-Z road plane; keep it coplanar with the pad.
       S.cgProjectionCross.position.copy(S.projWorld).add(_roadNormalOffset);
       S.cgProjectionCross.quaternion.copy(S.roadGroup.quaternion);
     }
   }
 
-  // P3-2: Aerodynamic Centre of Pressure (CoP) marker & downward downforce vector.
   if (S.aeroCopGroup) {
     const showAero = Boolean(state.showAeroCoP);
     const aero = model.aero || null;
@@ -1906,7 +1799,6 @@ function updateOverlays(model) {
       if (showAero && downforceN > 15) {
         const len = clamp((downforceN / Math.max(model.totalWeight, 1)) * 0.72, 0.22, 1.55);
         const shaftLen = Math.max(0.04, len - S.aeroDownforceArrow.head);
-        // Place the downward arrow above the bodywork/roll-hoop so the cone tip is unobstructed.
         S.aeroDownforceArrow.group.position.set(0, len + 0.62, 0);
         S.aeroDownforceArrow.shaft.scale.y = shaftLen;
         S.aeroDownforceArrow.shaft.position.y = 0;
@@ -1922,7 +1814,6 @@ function updateOverlays(model) {
     S.roadGroup.localToWorld(S.aeroCopWorld);
   }
 
-  // Gather anchors for DOM labels in place to avoid per-frame array/Vector3 churn.
   const labelAnchorY = (model.dims && Number.isFinite(model.dims.R) ? model.dims.R * 2 : 0.72) + 0.16;
   if (!Array.isArray(S.labelAnchors) || S.labelAnchors.length !== model.wheels.length) {
     S.labelAnchors = model.wheels.map((wheel) => ({
@@ -1951,7 +1842,6 @@ function updateOverlays(model) {
     S.contactBlob.position.set(body.x, 0.011, body.z);
     _blobYawQuat.setFromAxisAngle(_axisYScene, yaw);
     S.contactBlob.quaternion.copy(_blobYawQuat).multiply(_ringFlatQuat);
-    // Breathe ground contact shadow intensity and spread subtly with live ride height.
     const rh = model.rideHeightDynamicMm;
     const avgRh = rh && Number.isFinite(rh.front) && Number.isFinite(rh.rear) ? 0.5 * (rh.front + rh.rear) : 37.5;
     const closeness = clamp(1 - (avgRh - 18) / 70, 0, 1);
@@ -1963,16 +1853,11 @@ function updateOverlays(model) {
   }
 }
 
-/* ------------------------------ camera ------------------------------ */
-
 const CAMERA_FOV = 36;
 const CAMERA_MIN_ZOOM = 0.9;
 const CAMERA_MAX_ZOOM = 14;
 const CAMERA_PHI_MIN = 0.002;
 const CAMERA_PHI_MAX = Math.PI / 2;
-// An orthographic camera does not change scale with distance, so it is parked
-// at least 12 m outside the car. This keeps close-ups free of near-plane
-// clipping while the frustum itself provides the zoom.
 const CAMERA_ORTHO_DISTANCE = 12;
 const CAMERA_CAR_REF_Y = 0.55;
 const CAMERA_TARGET_MIN = new THREE.Vector3(-4.2, -0.6, -3.6);
@@ -2104,10 +1989,6 @@ function cameraSafeArea() {
     }
   }
 
-  // Compact panels are modal drawers. Desktop panels define the unobscured
-  // camera viewport. Read their layout box (offsetLeft / offsetWidth) rather
-  // than getBoundingClientRect() so an in-flight CSS transform slide-in never
-  // reports an off-screen right edge (-18 px) as the open safe area.
   if (window.innerWidth > 980) {
     const controls = document.getElementById('panelControls');
     const telemetry = document.getElementById('panelTelemetry');
@@ -2160,8 +2041,6 @@ function applyCameraSafeAreaRect(area) {
   if (!area) return;
   for (const camera of [S.cameraPersp, S.cameraOrtho]) {
     if (!camera) continue;
-    // The virtual camera covers only the safe rectangle. Negative view offsets
-    // expand its projection onto the full canvas without changing pixel scale.
     camera.setViewOffset(
       area.width,
       area.height,
@@ -2227,7 +2106,6 @@ function syncPanelSafeArea({ immediate = false } = {}) {
   }
 }
 
-/** Perspective distance that shows exactly CAMERA.zoom metres at the target. */
 function cameraPerspectiveDistance(zoom = CAMERA.zoom) {
   return zoom / (2 * Math.tan((CAMERA_FOV * Math.PI / 180) / 2));
 }
@@ -2331,11 +2209,6 @@ function applyCameraView(view) {
   applyCameraPose();
 }
 
-/**
- * Jump or glide to a named preset. Axis presets cancel any active orbit and
- * land exactly on the requested yaw/pitch; a short dolly-out arc keeps close
- * inspection transitions from cutting through the bodywork.
- */
 function setCameraMode(mode, { immediate = false } = {}) {
   if (mode !== 'preset' && mode !== 'followOrbit' && mode !== 'chase') return;
   CAMERA.mode = mode;
@@ -2532,15 +2405,12 @@ function handleReducedMotionChange(event) {
     applyCameraSafeAreaRect(S.safeAreaCurrent);
   }
   if (!autoRotate) return;
-  // Do not leave a damped orbit goal ahead of the rendered camera: switching
-  // the preference stops the visual motion now, without touching simulation.
   autoRotate = false;
   CAMERA.goalTheta = CAMERA.theta;
   CAMERA.goalLocalTheta = CAMERA.localTheta;
   if (typeof setAutoRotate === 'function') setAutoRotate(false);
 }
 
-/** Any deliberate camera gesture leaves the preset and stops auto-rotate. */
 function markCameraManual() {
   cancelCameraTransition();
   let changed = false;
@@ -2556,7 +2426,6 @@ function markCameraManual() {
   if (changed) notifyCameraChange('manual');
 }
 
-/** Auto-rotate is a free orbit: it leaves the fixed preset framing. */
 function clearCameraPreset() {
   if (!CAMERA.preset) return;
   CAMERA.preset = null;
@@ -2564,11 +2433,6 @@ function clearCameraPreset() {
   notifyCameraChange('orbit');
 }
 
-/**
- * Zoom around a screen point. The pivot is the point under the cursor on the
- * plane through the target, so wheel and pinch zoom move the interesting part
- * of the car toward the viewer instead of always zooming the orbit centre.
- */
 function zoomCameraAt(clientX, clientY, factor) {
   if (!S.renderer || !S.camera) return;
   const rect = S.renderer.domElement.getBoundingClientRect();
@@ -2655,8 +2519,6 @@ function initCameraControls() {
   const onPointerDown = (event) => {
     if (!CAMERA.enabled) return;
     if (event.pointerType === 'mouse' && event.button > 2) return;
-    // Release focus from buttons/sliders/controls before event.preventDefault()
-    // so dragging the 3D viewport never traps Space / X / F / , / . hotkeys.
     const active = document.activeElement;
     if (active && active !== el && active !== document.body && typeof active.blur === 'function') {
       const tag = active.tagName ? active.tagName.toLowerCase() : '';
@@ -2683,7 +2545,7 @@ function initCameraControls() {
       el.classList.remove('is-panning');
       el.classList.add('is-dragging');
     }
-    try { el.setPointerCapture(event.pointerId); } catch (_) { /* noop */ }
+    try { el.setPointerCapture(event.pointerId); } catch (_) {}
     event.preventDefault();
   };
 
@@ -2724,8 +2586,6 @@ function initCameraControls() {
     if (CAMERA.dragging.mode === 'pan') {
       panCameraBy(dx, dy);
     } else {
-      // The scene follows the pointer: drag right swings the object right,
-      // drag down tips the top of the car toward the viewer.
       const dTheta = dx * (Math.PI * 2 * 0.65 / height);
       if (isCarHeadingAligned()) {
         if (!CAMERA.headingLocked) {
@@ -2748,7 +2608,7 @@ function initCameraControls() {
 
   const onPointerUp = (event) => {
     CAMERA.pointers.delete(event.pointerId);
-    try { el.releasePointerCapture(event.pointerId); } catch (_) { /* noop */ }
+    try { el.releasePointerCapture(event.pointerId); } catch (_) {}
     if (CAMERA.pointers.size === 0) {
       CAMERA.dragging = null;
       CAMERA.pinch = null;
@@ -2768,8 +2628,6 @@ function initCameraControls() {
   listenScene(el, 'pointerup', onPointerUp);
   listenScene(el, 'pointercancel', onPointerUp);
   listenScene(window, 'blur', () => {
-    // A window switch can swallow pointerup; drop stale pointers so the next
-    // gesture starts in a single-pointer state.
     CAMERA.pointers.clear();
     CAMERA.dragging = null;
     CAMERA.pinch = null;
@@ -2842,7 +2700,6 @@ function updateCamera(dt) {
   if (S.safeAreaTransition) {
     const tr = S.safeAreaTransition;
     tr.t = Math.min(1, tr.t + Math.max(0, dt) / tr.duration);
-    // Cubic ease-out matches the CSS panel transition curve (0.3s).
     const inv = 1 - tr.t;
     const ease = 1 - inv * inv * inv;
     const cur = S.safeAreaCurrent || cloneSafeArea(tr.to);
@@ -2945,8 +2802,6 @@ function updateCamera(dt) {
     CAMERA.phi = lerp(CAMERA.phi, CAMERA.goalPhi, k);
     CAMERA.zoom = Math.exp(lerp(Math.log(CAMERA.zoom), Math.log(CAMERA.goalZoom), k));
     if (CAMERA.mode !== 'preset') {
-      // Zero-lag velocity lock: attach directly to the current interpolated
-      // carWorld and only damp the relative offset (transition/pan/zoom pivot).
       CAMERA.followOffset.lerp(CAMERA.followGoalOffset, k);
       if (CAMERA.followOffset.distanceToSquared(CAMERA.followGoalOffset) < 1e-10) {
         CAMERA.followOffset.copy(CAMERA.followGoalOffset);
@@ -2981,7 +2836,6 @@ function resizeScene() {
   if (typeof UI !== 'undefined' && UI && typeof UI.invalidateLabelSizes === 'function') {
     UI.invalidateLabelSizes();
   }
-  // Keep an untouched axis view fitted when the viewport changes shape.
   if (S.initialized && CAMERA.preset && !CAMERA.userMoved && !CAMERA.transition) {
     const preset = CAMERA_PRESETS[CAMERA.preset];
     if (preset) {
@@ -3040,8 +2894,6 @@ function projectWorld(world, out = { x: 0, y: 0, visible: false }) {
   out.visible = _projVec.z > -1 && _projVec.z < 1 && out.x > -80 && out.x < width + 80 && out.y > -60 && out.y < height + 60;
   return out;
 }
-
-/* ------------------------------ scene bootstrap ------------------------------ */
 
 function initScene() {
   if (S.initialized) return;
@@ -3102,13 +2954,9 @@ function initScene() {
 
   resizeScene();
 
-  // Portrait screens need a wider, front-elevated framing to keep the full car
-  // visible; desktop starts at the standard three-quarter view.
   if (PORTRAIT_QUERY.matches) setCameraPreset('portrait', true);
   else setCameraPreset('threeQuarter', true);
   S.portraitChange = (event) => {
-    // A deliberate axis view is re-fitted to the new viewport; the default
-    // view swaps between the desktop and portrait framing.
     if (CAMERA.preset && CAMERA.preset !== 'portrait' && CAMERA.preset !== 'threeQuarter') {
       setCameraPreset(CAMERA.preset);
     } else {
@@ -3126,8 +2974,6 @@ function initScene() {
   updateCamera(0.016);
   S.initialized = true;
 }
-
-/* ------------------------------ teardown ------------------------------ */
 
 function teardownScene() {
   if (S.teardownDone) return CAR.assets.lastTeardown;
@@ -3273,4 +3119,3 @@ function teardownScene() {
   S.initialized = false;
   return CAR.assets.lastTeardown;
 }
-

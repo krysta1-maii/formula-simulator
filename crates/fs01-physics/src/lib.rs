@@ -1,5 +1,4 @@
 #![no_std]
-//! Deterministic FS-01 configuration, road, suspension, and static physics.
 
 #[cfg(any(feature = "wire", feature = "std", test))]
 extern crate std;

@@ -1,5 +1,3 @@
-//! Rear-axle drive, brake bias, wheel-speed integration and display-only brake heat.
-
 use fs01_math::{scalar, Scalar};
 
 pub const WHEEL_INERTIA: [Scalar; 4] = [1.15, 1.15, 1.45, 1.45];
@@ -66,7 +64,6 @@ fn sign(value: Scalar) -> Scalar {
     }
 }
 
-/// Compute equal rear drive, viscous LSD transfer and brake capacities.
 pub fn compute_torques(params: &TorqueParams) -> TorqueResult {
     let max_drive = if params.max_drive_torque.is_finite() {
         scalar::js_max(0.0, params.max_drive_torque)
@@ -206,7 +203,6 @@ pub struct WheelStepResult {
     pub applied_brake: Scalar,
 }
 
-/// Semi-implicit one-wheel step with a strict no-reversal brake arrest.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn step_wheel(input: &WheelStepInput) -> WheelStepResult {
     let inertia = if input.wheel_inertia.is_finite() && input.wheel_inertia > 0.05 {
@@ -343,9 +339,7 @@ impl BrakeDiscThermal {
         self.temperature_c = [BRAKE_DISC_AMBIENT_C; 4];
     }
 
-    /// Advance display temperature after physics. Heat is strictly one-way: the
-    /// applied brake and wheel speeds are borrowed, never fed back into torque.
-    #[allow(clippy::too_many_arguments)] // Explicit per-substep boundary avoids dynamics coupling.
+    #[allow(clippy::too_many_arguments)]
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn step(
         &mut self,

@@ -145,12 +145,10 @@ describe('R5-opt-1 renderer regressions', () => {
     expect(resA.dispose).toHaveBeenCalledTimes(1);
     expect(tracker.getStats().totalDisposed).toBe(1);
 
-    // Subsequent disposeTrackedOrDirect on an already-disposed tracked resource must be a no-op
     expect(tracker.disposeTrackedOrDirect(resA)).toBe(false);
     expect(resA.dispose).toHaveBeenCalledTimes(1);
     expect(tracker.getStats().totalDisposed).toBe(1);
 
-    // Full tracker.dispose() must also record resB as disposed so later disposeTrackedOrDirect is a no-op
     tracker.dispose();
     expect(resB.dispose).toHaveBeenCalledTimes(1);
     expect(tracker.getStats().totalDisposed).toBe(2);
@@ -158,7 +156,6 @@ describe('R5-opt-1 renderer regressions', () => {
     expect(resB.dispose).toHaveBeenCalledTimes(1);
     expect(tracker.getStats().totalDisposed).toBe(2);
 
-    // Untracked direct disposal remains idempotent
     expect(tracker.disposeTrackedOrDirect(directRes)).toBe(true);
     expect(tracker.disposeTrackedOrDirect(directRes)).toBe(false);
     expect(directRes.dispose).toHaveBeenCalledTimes(1);
@@ -223,7 +220,6 @@ describe('R5-opt-1 renderer regressions', () => {
     expect(dynNormal).toBeDefined();
     expect(dynTangent).toBeDefined();
 
-    // Standard zone nodeMatrix fallback from registered nodeMatrices
     const staticNode: ManifestNode = {
       ...dynamicNode,
       name: 'floor-venturi',
@@ -236,8 +232,6 @@ describe('R5-opt-1 renderer regressions', () => {
     expect(() => hooks.normalNodeForNode('floor-venturi', staticNode, null)).not.toThrow();
     expect(() => hooks.tangentNodeForNode('floor-venturi', staticNode, null)).not.toThrow();
 
-    // Degenerate tangent (collinear with normal or zero vector) in standard, flap, and stay zones:
-    // must produce finite unit-length orthogonal tangents with zero NaNs.
     for (const zone of [ZONE.front, ZONE.bridge, ZONE.frontFlap1, ZONE.rearWingFlap2Local, ZONE.dualAnchorStay]) {
       for (const degenerateT of [
         [0, 1, 0] as const,
@@ -293,19 +287,16 @@ describe('R5-opt-1 renderer regressions', () => {
         view: { ...DEFAULT_RIG_CONFIG.view, qualityPreset: 'performance' },
       });
 
-      // P2-2: resize() calls renderer.setSize() exactly once and does NOT pollute postProcessing raw DPR
       mock.setSize.mockClear();
       mock.setPixelRatio.mockClear();
       engine.resize(1600, 900, 2);
       expect(mock.setSize).toHaveBeenCalledTimes(1);
       expect(mock.setSize).toHaveBeenCalledWith(1600, 900, true);
-      expect(mock.renderer.getPixelRatio()).toBe(1); // capped to 1.0 under performance
+      expect(mock.renderer.getPixelRatio()).toBe(1);
 
-      // Switching from performance -> ultra must restore full DPR 2.0 (proving baseDpr was not polluted to 1.0)
       engine.setQualityPreset('ultra');
       expect(mock.renderer.getPixelRatio()).toBe(2);
 
-      // Warmup frame syncs materials & cached draw calls
       const core = new Float64Array(144);
       const ext = new Float64Array(30);
       core[CORE_FRAME_OFFSETS.body_quat] = 1;
@@ -315,7 +306,6 @@ describe('R5-opt-1 renderer regressions', () => {
       };
       await engine.renderFrame({ frameSeq: 1, simTime: 0.01, core, extension: ext }, 1 / 60, cfg);
 
-      // Steady-state frames: zero scene.traverse() calls and zero redundant venue.applyView() calls
       const traverseSpy = vi.spyOn(engine.scene, 'traverse');
       applyViewSpy.mockClear();
       const s1 = await engine.renderFrame({ frameSeq: 2, simTime: 0.02, core, extension: ext }, 1 / 60, cfg);
@@ -325,7 +315,6 @@ describe('R5-opt-1 renderer regressions', () => {
       expect(s1.mainSceneDrawCalls).toBe(engine.getVisibleDrawCallCount());
       expect(s2.mainSceneDrawCalls).toBe(engine.getVisibleDrawCallCount());
 
-      // Switching view marks dirty and updates stats accurately
       const nextCfg = {
         ...cfg,
         view: { ...cfg.view, showLoads: false, showTireForces: false, showAeroCoP: false, showCG: false },
@@ -334,7 +323,6 @@ describe('R5-opt-1 renderer regressions', () => {
       expect(s3.mainSceneDrawCalls).toBe(engine.getVisibleDrawCallCount());
       expect(s3.mainSceneDrawCalls).toBeLessThan(s2.mainSceneDrawCalls);
 
-      // Zero-alloc computeWheelContactShadow scratch reuse
       const scratch = { opacity: -1, scaleX: 0, scaleZ: 0, liftM: 0 };
       const out = computeWheelContactShadow(2000, 0.36, 0, 0.36, 0.35, scratch);
       expect(out).toBe(scratch);
@@ -394,7 +382,6 @@ describe('R5-opt-1 renderer regressions', () => {
 
     try {
       const switchPromise = engine.setRenderBackend('webgl2');
-      // Immediately invoke captureFrameCanvas and renderFrame during the async swap window
       const capturePromise = engine.captureFrameCanvas({ width: 320, height: 180 });
       const framePromise = engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
 
@@ -431,7 +418,6 @@ describe('R5-opt-1 renderer regressions', () => {
     const expectedFlLoad = 0.5 * (798 * 9.80665 * 0.455);
     expect(params.cornerRefTorqueNm[0]).toBeCloseTo(expectedFlLoad / TORSION_REF_RATIO_FRONT, 6);
 
-    // Venue tire force saturation must recognize status === 4 (SLIDE) even when usage < 0.85
     const venue = createVenue({ textures: {}, initialVenue: 'rig' });
     venue.applyView({
       ...DEFAULT_RIG_CONFIG.view,
@@ -443,7 +429,6 @@ describe('R5-opt-1 renderer regressions', () => {
     const core = new Float64Array(144);
     const ext = new Float64Array(30);
     core[CORE_FRAME_OFFSETS.body_quat] = 1;
-    // Wheel 0: status=0 (GRIP), usage=0.5; Wheel 1: status=4 (SLIDE), usage=0.5
     core[CORE_FRAME_OFFSETS.normal_load + 0] = 2000;
     core[CORE_FRAME_OFFSETS.normal_load + 1] = 2000;
     core[CORE_FRAME_OFFSETS.tire_fx + 0] = 500;
@@ -460,7 +445,6 @@ describe('R5-opt-1 renderer regressions', () => {
     });
     expect(tiresMesh).not.toBeNull();
     const dataAttr = tiresMesh.geometry.getAttribute('iData') as THREE.InstancedBufferAttribute;
-    // Normal opacity is 0.88, saturated opacity is 0.94
     expect(dataAttr.array[0 * 4 + 1]).toBeCloseTo(0.88, 5);
     expect(dataAttr.array[1 * 4 + 1]).toBeCloseTo(0.94, 5);
     venue.dispose();

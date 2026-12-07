@@ -101,7 +101,6 @@ function nonEmpty(value: string, path: string): string {
 export const MAX_CACHED_RESPONSES = 128;
 export const MAX_TIMED_OUT_REQUEST_IDS = 256;
 
-/** Worker-backed PhysicsBackend. Frame traffic never uses JSON or structured cloning of payloads. */
 export class PhysicsWorkerClient implements PhysicsBackend {
   private readonly worker: WorkerEndpoint;
   private readonly options: PhysicsWorkerClientOptions;
@@ -840,7 +839,6 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     try {
       this.currentRevisions = validateRevisionToken(details.revisions);
     } catch {
-      // Error details are diagnostic; malformed details were already rejected if required.
     }
   }
 

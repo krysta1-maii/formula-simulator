@@ -71,7 +71,6 @@ function makeFrames(
     const roadUMm = roadUs[i] ?? 0;
     const roadYM = roadUMm * 0.001;
     const contactY = roadYM + (lifts[i] ?? 0);
-    // Match real Rust physics contract: contact_road.y == road_y when grounded, and road_y + lift when lifted.
     core.set([cx[i]!, contactY, cz[i]!], OFF.contact_road + 3 * i);
     core.set(opts.wheelQuats ? opts.wheelQuats[i]! : bodyQuat, OFF.wheel_quat + 4 * i);
     core[OFF.normal_load + i] = 1800 + 100 * i;
@@ -151,7 +150,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     const litMesh = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
     expect(litMesh.receiveShadow).toBe(true);
     expect(litMesh.castShadow).toBe(false);
-    // v0.9.0 M2: provingGround tile and decals permanently removed
     expect(venue.root.getObjectByName('venue-pg-tile')).toBeUndefined();
     expect(venue.root.getObjectByName('venue-decals-pg')).toBeUndefined();
 
@@ -160,7 +158,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(litMat.envMapIntensity).toBeGreaterThanOrEqual(0.025);
     expect(litMat.envMapIntensity).toBeLessThanOrEqual(0.04);
 
-    // All transparent venue decals and overlays must isolate MRT normal writes
     const transparentNames = [
       'venue-decals-rig',
       'venue-loads',
@@ -248,14 +245,12 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(Array.isArray(pads)).toBe(true);
     expect(pads.length).toBe(4);
 
-    // Quiet rig frame: all 4 shaker pads hidden (w === 0)
     const quiet = makeFrames({ roadU: 0 });
     venue.applyFrame(quiet.core, quiet.ext, SPEC);
     for (let i = 0; i < 4; i += 1) {
       expect(pads[i]!.value.w).toBe(0);
     }
 
-    // Active asymmetric 7-post shaker frame on rig
     const active = makeFrames({ roadU: [25, -18, 0, 12] });
     venue.applyFrame(active.core, active.ext, SPEC);
     expect(pads[0]!.value.w).toBe(1);
@@ -264,9 +259,9 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(pads[0]!.value.z).toBeCloseTo(-0.8, 4);
 
     expect(pads[1]!.value.w).toBe(1);
-    expect(pads[1]!.value.y).toBeCloseTo(0.008 - 0.018, 5); // signed negative travel inside recessed well (VIEW-04)
+    expect(pads[1]!.value.y).toBeCloseTo(0.008 - 0.018, 5);
 
-    expect(pads[2]!.value.w).toBe(0); // RL road_u === 0 stays hidden
+    expect(pads[2]!.value.w).toBe(0);
 
     expect(pads[3]!.value.w).toBe(1);
     expect(pads[3]!.value.y).toBeCloseTo(0.008 + 0.012, 5);
@@ -282,23 +277,17 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     const loads = venue.root.getObjectByName('venue-loads') as THREE.InstancedMesh;
     const tires = venue.root.getObjectByName('venue-tireForces') as THREE.InstancedMesh;
 
-    // Corner 0: +25 mm grounded (contact_road.y = +0.025, road_u_mm = +25)
-    // Corner 1: -25 mm grounded (contact_road.y = -0.025, road_u_mm = -25)
-    // Corner 2: +25 mm pad with 30 mm real wheel lift (contact_road.y = +0.055, road_u_mm = +25)
-    // Corner 3: 0 mm flat grounded (contact_road.y = 0, road_u_mm = 0)
     const { core, ext } = makeFrames({
       roadU: [25, -25, 25, 0],
       liftM: [0, 0, 0.03, 0],
     });
     venue.applyFrame(core, ext, SPEC);
 
-    // Shaker pads sit at 1x signed road_u (0.008 + roadY) inside recessed wells, never 2x and never clamped at +6 mm (VIEW-04)
     expect(pads[0]!.value.y).toBeCloseTo(0.008 + 0.025, 5);
     expect(pads[1]!.value.y).toBeCloseTo(0.008 - 0.025, 5);
     expect(pads[2]!.value.y).toBeCloseTo(0.008 + 0.025, 5);
     expect(pads[3]!.value.w).toBe(0);
 
-    // Loads overlay arrow base (0.035 + roadY) and contact ring (0.018 + roadY) use 1x road_u
     const lm = loads.instanceMatrix.array as Float32Array;
     expect(lm[0 * 16 + 13]).toBeCloseTo(0.035 + 0.025, 5);
     expect(lm[(8 + 0) * 16 + 13]).toBeCloseTo(0.018 + 0.025, 5);
@@ -307,7 +296,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(lm[2 * 16 + 13]).toBeCloseTo(0.035 + 0.025, 5);
     expect(lm[(8 + 2) * 16 + 13]).toBeCloseTo(0.018 + 0.025, 5);
 
-    // Tire forces overlay base (0.032 + roadY) uses 1x road_u
     const tm = tires.instanceMatrix.array as Float32Array;
     expect(tm[0 * 16 + 13]).toBeCloseTo(0.032 + 0.025, 5);
     expect(tm[1 * 16 + 13]).toBeCloseTo(0.032 - 0.025, 5);
@@ -332,7 +320,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     const loads = venue.root.getObjectByName('venue-loads') as THREE.InstancedMesh;
     const tires = venue.root.getObjectByName('venue-tireForces') as THREE.InstancedMesh;
 
-    // Recessed well cutout & liner metadata + alpha-cutout deck material stay within <=6 draw calls.
     expect(wellCfg).toBeTruthy();
     expect(wellCfg.floorY).toBeLessThanOrEqual(-0.055);
     expect(wellCfg.halfX).toBeGreaterThan(0.28);
@@ -341,7 +328,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect((lit.material as any).opacityNode).toBeTruthy();
     expect(venue.getVisibleDrawCalls()).toBeLessThanOrEqual(6);
 
-    // Merged lit geometry includes well liner vertices (aMisc.y in 5..8) reaching down to well floor.
     const miscAttr = lit.geometry.getAttribute('aMisc');
     const posAttr = lit.geometry.getAttribute('position');
     let wellVertexCount = 0;
@@ -355,7 +341,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(wellVertexCount).toBeGreaterThan(0);
     expect(wellMinY).toBeLessThanOrEqual(wellCfg.floorY);
 
-    // Strictly monotonic mapping across [-35, -25, -15, -5, +5, +15, +25, +50] mm
     const sweepMm = [-35, -25, -15, -5, 5, 15, 25, 50];
     let prevPadY = -Infinity;
     let prevRingY = -Infinity;
@@ -378,9 +363,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
       expect(ringY).toBeCloseTo(0.018 + roadY, 5);
       expect(loadY).toBeCloseTo(0.035 + roadY, 5);
       expect(tireY).toBeCloseTo(0.032 + roadY, 5);
-      // Pad bottom edge (padY - 0.018) stays strictly above recessed well floor even at -35 mm.
       expect(padY - 0.018).toBeGreaterThan(wellCfg.floorY);
-      // Contact ring & load origin always sit cleanly above the shaker pad surface.
       expect(ringY).toBeGreaterThan(padY);
       expect(loadY).toBeGreaterThan(ringY);
 
@@ -394,7 +377,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
       prevTireY = tireY;
     }
 
-    // Simultaneous negative stroke corner comparison (-25, -15, -5, +15 mm): all 4 distinct!
     const { core, ext } = makeFrames({ roadU: [-25, -15, -5, 15] });
     venue.applyFrame(core, ext, SPEC);
     const lm = loads.instanceMatrix.array as Float32Array;
@@ -434,13 +416,11 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
 
     for (const steerDeg of [15, -15]) {
       const steerRad = steerDeg * deg;
-      // Include non-zero camber (-3 deg) and arbitrary wheel spin (1.7 rad) to verify spin-invariance
       const qFL = makeWheelQuatWxyz(bodyYaw + steerRad, -3 * deg, 1.7);
       const qFR = makeWheelQuatWxyz(bodyYaw + steerRad, 3 * deg, -2.3);
       const qRL = makeWheelQuatWxyz(bodyYaw, -2 * deg, 0.9);
       const qRR = makeWheelQuatWxyz(bodyYaw, 2 * deg, 4.1);
 
-      // Pure longitudinal force (fx = 1000, fy = 0): arrow must align with wheel forward (cos(yaw), -sin(yaw))
       const fxOnly = makeFrames({
         bodyQuat: bodyQuatWxyz,
         wheelQuats: [qFL, qFR, qRL, qRR],
@@ -459,7 +439,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
         expect(actualYaw).toBeCloseTo(expectedYaws[i]!, 5);
       }
 
-      // Combined force (fx = 800, fy = -600): rotated by wheel basis vs body basis
       const combined = makeFrames({
         bodyQuat: bodyQuatWxyz,
         wheelQuats: [qFL, qFR, qRL, qRR],
@@ -467,7 +446,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
         tireFy: -600,
       });
       venue.applyFrame(combined.core, combined.ext, SPEC);
-      const localAngle = Math.atan2(600, 800); // atan2(-fy, fx) since right=+Z maps to -yaw
+      const localAngle = Math.atan2(600, 800);
       for (let i = 0; i < 4; i += 1) {
         const dirX = tm[i * 16 + 4]!;
         const dirZ = tm[i * 16 + 6]!;
@@ -477,7 +456,6 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
       }
     }
 
-    // Degenerate zero wheel_quat must fall back cleanly to chassis body_quat yaw
     const fallback = makeFrames({
       bodyQuat: bodyQuatWxyz,
       wheelQuats: [
@@ -627,20 +605,17 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
       },
     });
 
-    // Rig mode: native backgroundNode attached, scene.environment strictly null, no fog
     expect(engine.scene.environment).toBeNull();
     expect(engine.scene.environmentNode).toBeTruthy();
     expect(engine.scene.backgroundNode).toBeTruthy();
     expect(engine.scene.fog).toBeNull();
 
-    // Compatibility shim: applyConfig with provingGround keeps fog strictly null (distant fog removed in M2)
     engine.applyConfig({
       ...DEFAULT_RIG_CONFIG,
       condition: { ...DEFAULT_RIG_CONFIG.condition, venue: 'provingGround' },
     });
     expect(engine.scene.fog).toBeNull();
 
-    // Switch back to rig: fog remains null
     engine.applyConfig({
       ...DEFAULT_RIG_CONFIG,
       condition: { ...DEFAULT_RIG_CONFIG.condition, venue: 'rig' },

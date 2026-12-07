@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-/**
- * Automated Headless Chrome CDP Verification Harness for R3 (`packages/renderer`).
- * Covers all R3-1 .. R3-4 exit gates, WebGPU + WebGL2 fallback, real GPU/WebGL2 pass & draw hooks,
- * balanced-preset prototype leak + 20->60 dual-GC heap slope, Node zlib PNG IDAT pixel verification,
- * end-of-run CDP instrumentation, real WASM physics integration, and §13 metadata.
- */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -77,11 +71,6 @@ function parseArgs(argv) {
   return { screenshotDir, fallbackOnly };
 }
 
-/**
- * Pure Node.js PNG IDAT decoder using node:zlib.inflateSync (R3-F29).
- * Computes real RGB mean, luminance mean/stddev, regional center-vs-border contrast,
- * colorfulness, and pixel content digest without trusting any in-page boolean flag.
- */
 function paethPredictor(a, b, c) {
   const p = a + b - c;
   const pa = Math.abs(p - a);
@@ -428,7 +417,6 @@ const CDP_INIT_SCRIPT = `(() => {
     }
   }
 
-  // === Real GPU Render-Pass & Draw-Call Probe (R3-F03, R3-F04) ===
   function createEmptyProbe() {
     return {
       webgpuPasses: [],
@@ -719,9 +707,6 @@ async function launchChromeSession({ chromePath, flags, width = 1280, height = 7
     width,
     height,
     flags,
-    // Cap V8 at Sparkplug baseline native JIT (--max-opt=1) so asynchronous background
-    // Maglev/TurboFan tiering (400 / 3000 call thresholds) does not dribble InstructionStream
-    // CODE_SPACE allocations into Performance.getMetrics JSHeapUsedSize across cycles 20->60.
     extraFlags: ['--js-flags=--max-opt=1'],
     stderrLimit: 8000,
     devToolsPortAttempts: 100,
@@ -869,7 +854,6 @@ async function main() {
     report.telemetry.push(entry);
     console.log(`[telemetry] ${name} withinRef=${entry.withinRef} ${JSON.stringify(detail)}`);
   };
-  // v0.9.0 M0.1: Draw Call <= 28, CPU geometry rebuild === 0, and GPU p95 timing are report-only telemetry.
   const TELEMETRY_ONLY_PRIMARY_CHECKS = new Set([
     'r3-2/dynamic-dimension-sweep-zero-cpu-rebuild',
     'r3-2/draw-calls-normal-and-xray-le-28',
@@ -895,7 +879,6 @@ async function main() {
     };
 
     if (!fallbackOnly) {
-      // === RUN 1: Primary WebGPU + WebGL2 capable session ===
       chrome = await launchChromeSession({
         chromePath,
         flags: [...WEBGPU_SWIFTSHADER_FLAGS],
@@ -911,7 +894,6 @@ async function main() {
       report.metadata.gpuInfo = primary.gpuInfo || null;
       report.metadata.throttling = detectEnvironmentThrottling(primary.gpuInfo || null);
 
-      // Record all granular checks from primaryRun (demoting draw-call / CPU-rebuild / GPU-p95 checks to telemetry).
       for (const c of primary.checks || []) {
         const ms = typeof c.ms === 'number' ? c.ms : null;
         if (TELEMETRY_ONLY_PRIMARY_CHECKS.has(c.name) || (!c.ok && c.name === 'r3-3/quality-presets-and-timing' && isTimingOrDrawCallError(c.detail))) {
@@ -921,7 +903,6 @@ async function main() {
         }
       }
 
-      // Capture the 4 mandatory 1280x720 screenshots and run Node zlib PNG IDAT pixel verification
       const shotSpecs = [
         { key: 'defaultOverview', file: 'r3-default-overview.png', fn: 'showDefaultOverview' },
         { key: 'xrayCutaway', file: 'r3-xray-cutaway.png', fn: 'showXrayCutaway' },
@@ -952,9 +933,6 @@ async function main() {
         uniqueDigests: Array.from(shotDigests),
       });
 
-      // Balanced-preset prototype leak audit + 20->60 dual-GC heap slope (< 512 B/cycle).
-      // Prime CDP dual-GC baseline before warmup (matching tools/test-wasm-browser.mjs) and run
-      // before backendSwitch so WebGLBackend polymorphic feedback does not perturb WebGPU measurement.
       console.log('[R3] start r3-1/lifecycle-balanced-60x-dual-gc');
       await chrome.evaluateJson('window.__r3BrowserTest.prepareLifecycleAudit()');
       await readJsHeapAfterDualGc(chrome);
@@ -991,11 +969,9 @@ async function main() {
         { heapAt20Bytes: heapAt20, heapAt60Bytes: heapAt60, heapDeltaBytes, heapSlopeBytesPerCycle },
       );
 
-      // Backend switch parity check (webgpu -> webgl2 -> webgpu with shadows active)
       const backendSwitch = await chrome.evaluateJson('window.__r3BrowserTest.runBackendSwitchCheck()');
       check('r3-1/backend-switch-webgpu-webgl2-webgpu', backendSwitch?.ok === true, backendSwitch);
 
-      // Snapshot CDP instrumentation at END of Primary Run (after screenshots, backendSwitch, lifecycle!)
       const cdpInst = await chrome.evaluateJson('window.__r3CdpInstrumentation');
       report.primaryRun = {
         result: primary,
@@ -1037,7 +1013,6 @@ async function main() {
       chrome = null;
     }
 
-    // === RUN 2: WebGL2-only automatic fallback session (no --enable-unsafe-webgpu) ===
     chrome = await launchChromeSession({
       chromePath,
       flags: [...SWIFTSHADER_WEBGL_FLAGS],

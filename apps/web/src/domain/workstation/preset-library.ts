@@ -257,7 +257,6 @@ function makeVehiclePreset(input: {
   });
 }
 
-/** Five canonical built-in Vehicle Tuning Presets (v0.9.0 M4). */
 export const BUILTIN_VEHICLE_PRESETS: readonly VehicleTuningPreset[] = Object.freeze([
   makeVehiclePreset({
     id: 'builtin-standard-2026',
@@ -430,7 +429,6 @@ const modalHammerCurve = makeCurve(
   ],
 );
 
-/** Five canonical built-in Excitation Program Presets (v0.9.0 M4). */
 export const BUILTIN_EXCITATION_PRESETS: readonly ExcitationProgramPreset[] = Object.freeze([
   makeExcitationPreset({
     id: 'builtin-kerb-10m-heavy-brake',
@@ -684,9 +682,6 @@ function valuesDiffer(a: number | string, b: number | string, eps = 1e-6): boole
   return a !== b;
 }
 
-/**
- * Computes field-level diffs for one logical `SubsystemId` relative to `baseline`.
- */
 export function diffSubsystemFields(
   subsystemId: SubsystemId,
   config: VehicleConfigSlice,
@@ -728,10 +723,6 @@ export function diffSubsystemFields(
   return diffs;
 }
 
-/**
- * Returns the ordered list of `SubsystemId`s whose `SpecV3` or `SetupV3` fields differ
- * from the factory baseline, driving automatic `+` tuning tab generation.
- */
 export function diffModifiedSubsystems(
   config: VehicleConfigSlice,
   baseline: VehicleConfigSlice = { spec: RIG_DEFAULTS.spec, setup: RIG_DEFAULTS.setup },
@@ -745,12 +736,6 @@ export function diffModifiedSubsystems(
   return modified;
 }
 
-/**
- * Resets every `SpecV3` and `SetupV3` field owned by `subsystemId` back to `baseline`.
- * Only emits fields that actually differ from `baseline`, and omits `chassisPreset` from
- * partial `specPatch` payloads so Rust (`wire.rs`) does not reset unrelated `SpecV3` fields
- * before applying the patch and instead re-detects `chassisPreset` safely.
- */
 export function resetSubsystemToBaseline(
   subsystemId: SubsystemId,
   config: VehicleConfigSlice,
@@ -787,11 +772,6 @@ export function resetSubsystemToBaseline(
   return { spec: nextSpec, setup: nextSetup, specPatch, setupPatch };
 }
 
-/**
- * Computes the compact vehicle key summary shown in the top-left `[ⓘ 车辆摘要]` popover.
- * Uses exact Rust `StaticFeatures` when available and falls back to analytical estimates
- * before worker boot completes.
- */
 export function computeVehicleKeySummary(
   spec: SpecV3,
   setup: SetupV3,
@@ -801,8 +781,7 @@ export function computeVehicleKeySummary(
   const totalMassKg = spec.dryMass + setup.fuelMass;
   const modifiedSubsystems = diffModifiedSubsystems({ spec, setup }, baseline);
 
-  // Analytical fallbacks when StaticFeatures has not yet arrived from WASM.
-  const kWheelF = setup.wheelRateF * 1000; // N/m per corner
+  const kWheelF = setup.wheelRateF * 1000;
   const kWheelR = setup.wheelRateR * 1000;
   const kArbF = setup.arbFront * 1000;
   const kArbR = setup.arbRear * 1000;
@@ -852,10 +831,6 @@ export function computeVehicleKeySummary(
     activeModCount: modifiedSubsystems.length,
   };
 }
-
-// ---------------------------------------------------------------------------
-// Sanitization helpers for JSON & localStorage persistence
-// ---------------------------------------------------------------------------
 
 function sanitizeNumberField(
   raw: unknown,
@@ -974,7 +949,6 @@ function sanitizePiecewiseCurve(
   }
   if (keyframes.length < 2) return null;
   keyframes.sort((a, b) => a.x - b.x);
-  // Ensure strict monotonic x within [0, safeSpan]: nudge forward, then pull backward from safeSpan if overflowing.
   const minStep = Math.min(1e-4, safeSpan / Math.max(1, (keyframes.length - 1) * 4));
   for (let i = 1; i < keyframes.length; i += 1) {
     if (keyframes[i]!.x <= keyframes[i - 1]!.x) {
@@ -1090,10 +1064,6 @@ export function sanitizeExcitationProgramV1(raw: unknown, warnings: ConfigWarnin
   };
 }
 
-// ---------------------------------------------------------------------------
-// Vehicle Tuning Preset Library persistence, CRUD & JSON round-trip
-// ---------------------------------------------------------------------------
-
 interface StoredVehicleLibraryEnvelope {
   readonly schemaVersion: typeof PRESET_LIBRARY_SCHEMA_VERSION;
   readonly presets: readonly VehicleTuningPreset[];
@@ -1180,7 +1150,6 @@ export function loadVehiclePresetLibrary(
     }
   }
 
-  // Legacy migration: inspect legacy fs01.rig.setup.v3 / v2 / v1; if custom values differ from baseline, migrate as user preset.
   const legacy = loadPersistedRigConfig(store);
   const migratedSubsystems = diffModifiedSubsystems(
     { spec: legacy.config.spec, setup: legacy.config.setup },
@@ -1326,10 +1295,6 @@ export function importVehiclePresetJson(rawJson: string): PresetJsonImportResult
   return { preset, warnings, migratedProvingGround: false };
 }
 
-// ---------------------------------------------------------------------------
-// Excitation Program Preset Library persistence, CRUD & JSON round-trip
-// ---------------------------------------------------------------------------
-
 interface StoredExcitationLibraryEnvelope {
   readonly schemaVersion: typeof PRESET_LIBRARY_SCHEMA_VERSION;
   readonly presets: readonly ExcitationProgramPreset[];
@@ -1409,7 +1374,6 @@ export function loadExcitationPresetLibrary(
     }
   }
 
-  // Legacy migration: detect legacy condition (especially legacy provingGround conditions).
   const legacy = loadPersistedRigConfig(store);
   const condDiffers = legacy.sources.condition !== 'default' && (
     legacy.config.condition.venue === 'provingGround'
@@ -1566,10 +1530,6 @@ export function importExcitationPresetJson(rawJson: string): PresetJsonImportRes
     migratedProvingGround: condRes.migratedProvingGround,
   };
 }
-
-// ---------------------------------------------------------------------------
-// GraphicsSettingsV1 local persistence
-// ---------------------------------------------------------------------------
 
 export function loadPersistedGraphicsSettings(storage?: StorageLike | null): GraphicsSettingsV1 {
   const store = resolveBrowserStorage(storage);

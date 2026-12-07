@@ -42,14 +42,11 @@ export interface SketchArrowPrimitive {
   readonly id: string;
   readonly kind: 'linear' | 'arc';
   readonly role: 'input' | 'reaction';
-  /** SVG path string describing the arrow shaft/arc in the 640x360 blueprint frame. */
   readonly d: string;
-  /** Tip coordinate and tangent angle (degrees) for crisp arrowhead rendering. */
   readonly tip: readonly [number, number];
   readonly tipAngleDeg: number;
   readonly label: string;
   readonly labelPos: readonly [number, number];
-  /** Animation hint for M5 placeholder motion (`pulse`, `oscillate`, `flow`). */
   readonly motion: 'pulse' | 'oscillate' | 'flow';
 }
 
@@ -467,10 +464,6 @@ export function createSketchPlateFallbackState(
   });
 }
 
-/**
- * Transitions a sketch plate silently from `'video-loop'` to `'placeholder'` when
- * `<video onError>` fires (e.g. missing codec on minimal Linux WebKitGTK).
- */
 export function markSketchPlateVideoError(
   state: SketchPlatePlaybackState,
   reason = 'video_decode_error',

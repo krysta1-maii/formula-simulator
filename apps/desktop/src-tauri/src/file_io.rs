@@ -96,9 +96,6 @@ fn lowercase_ext(path: &Path) -> Option<String> {
         .map(|s| s.to_ascii_lowercase())
 }
 
-/// Strictly enforces contracts.v5-nextgen.md §8.6.2 Open Dialog boundary:
-/// - Replay open accepts ONLY `.fs01replay` (never `.parquet` or `.csv`).
-/// - Setup open accepts ONLY `.json` (never `.parquet`, `.csv`, or `.fs01replay`).
 pub fn validate_open_path(path: &Path, kind: OpenKind) -> Result<(), DesktopError> {
     let ext = lowercase_ext(path).unwrap_or_default();
     match kind {
@@ -171,12 +168,6 @@ fn append_extension(path: PathBuf, expected: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Ensures the save path carries the required extension for `format`.
-/// - When `strict == true` (automated `direct_path` override): rejects mismatched non-empty
-///   extensions with `E_UNSUPPORTED` while appending `.expected` when no extension is present.
-/// - When `strict == false` (interactive OS Save Dialog): allows filenames containing dots
-///   such as `car.v1` by appending `.expected` (`car.v1.json`) whenever the trailing extension
-///   does not already match.
 pub fn ensure_save_extension(
     path: PathBuf,
     format: SaveFormat,
@@ -193,8 +184,6 @@ pub fn ensure_save_extension(
     }
 }
 
-/// Reads a file from disk with a strict byte ceiling, avoiding `metadata -> read` TOCTOU
-/// races and 32-bit `u64 as usize` truncation.
 pub fn read_file_bounded(
     path: &Path,
     max_bytes: usize,
@@ -301,8 +290,6 @@ fn encode_open_replay_binary(file_name: Option<&str>, bytes: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Opens a `.fs01replay` file via OS native Open Dialog and returns raw binary payload
-/// (`[cancelled: u8][nameLen: u32 LE][nameUtf8][fileBytes]`), avoiding any JSON encoding.
 #[tauri::command]
 pub async fn fs01_open_replay_file(
     app: AppHandle,
@@ -329,7 +316,6 @@ pub async fn fs01_open_replay_file(
     Ok(Response::new(bytes))
 }
 
-/// Opens a `.json` 5-layer setup sheet via OS native Open Dialog.
 #[tauri::command]
 pub async fn fs01_open_setup_json(
     app: AppHandle,
@@ -391,7 +377,6 @@ pub(crate) fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// RAII guard removing the temporary sibling file if atomic replacement does not complete.
 struct TempFileGuard {
     path: PathBuf,
     armed: bool,
@@ -490,9 +475,6 @@ fn replace_file_atomic(temp_path: &Path, target: &Path) -> Result<(), DesktopErr
         .map_err(|e| DesktopError::io(format!("cannot replace target file atomically: {e}")))
 }
 
-/// Atomically writes a file by streaming into a unique sibling temporary file in the target's
-/// directory, flushing and calling `sync_all()`, closing the handle, and atomically replacing
-/// `path`. On error, the temporary file is removed and any existing target bytes remain untouched.
 pub fn write_file_atomic_with<F>(path: &Path, write_fn: F) -> Result<usize, DesktopError>
 where
     F: FnOnce(&mut std::fs::File) -> Result<(), DesktopError>,
@@ -523,8 +505,6 @@ where
     Ok(byte_length)
 }
 
-/// Atomically writes `bytes` to `path` via a unique same-directory temp file + `sync_all()` +
-/// atomic replace. Existing target bytes are preserved intact on any write failure.
 pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<usize, DesktopError> {
     write_file_atomic_with(path, |file| {
         file.write_all(bytes)
@@ -532,8 +512,6 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<usize, DesktopErro
     })
 }
 
-/// Saves raw binary payloads (`.fs01replay`, `.csv`, `.json`, `.png`) via `InvokeBody::Raw`
-/// and OS native Save Dialog without JSON array serialization.
 #[tauri::command]
 pub async fn fs01_save_binary_file(
     app: AppHandle,
@@ -645,7 +623,6 @@ mod tests {
 
     #[test]
     fn enforces_save_extension_symmetry() {
-        // Strict direct_path mode: appends when absent, preserves when matching, rejects mismatch.
         assert_eq!(
             ensure_save_extension(PathBuf::from("/tmp/out"), SaveFormat::Parquet, true).unwrap(),
             PathBuf::from("/tmp/out.parquet")
@@ -667,7 +644,6 @@ mod tests {
             "E_UNSUPPORTED"
         );
 
-        // Interactive dialog mode: appends `.expected` for dotted filenames whose suffix differs.
         assert_eq!(
             ensure_save_extension(PathBuf::from("/tmp/car.v1"), SaveFormat::Json, false).unwrap(),
             PathBuf::from("/tmp/car.v1.json")
@@ -800,7 +776,6 @@ mod tests {
         assert_eq!(initial_len, original.len());
         let original_sha = sha256_bytes(&std::fs::read(&target).expect("read original"));
 
-        // Simulate mid-write disk full / encoding failure after partial bytes written to temp file.
         let err = write_file_atomic_with(&target, |file| {
             file.write_all(b"FS01RPL5-partial-corrupt-")
                 .map_err(|e| DesktopError::io(e.to_string()))?;
@@ -810,12 +785,10 @@ mod tests {
         .expect_err("mid-write error must propagate");
         assert_eq!(err.code, "E_IO");
 
-        // Original target bytes and SHA-256 MUST be 100% untouched.
         let after_fail = std::fs::read(&target).expect("read target after failure");
         assert_eq!(sha256_bytes(&after_fail), original_sha);
         assert_eq!(after_fail.as_slice(), original);
 
-        // Zero stray temporary files may remain in target directory.
         let entries: Vec<String> = std::fs::read_dir(dir.path())
             .expect("read_dir")
             .filter_map(Result::ok)
@@ -823,7 +796,6 @@ mod tests {
             .collect();
         assert_eq!(entries, vec![String::from("archive.fs01replay")]);
 
-        // Subsequent valid atomic overwrite replaces contents cleanly and returns exact byte count.
         let replacement = b"FS01RPL5-new-replacement-payload-abcdef";
         let new_len = write_file_atomic(&target, replacement).expect("atomic overwrite");
         assert_eq!(new_len, replacement.len());

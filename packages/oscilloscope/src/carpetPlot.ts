@@ -334,7 +334,6 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-// Perceptually uniform Viridis control stops (sRGB 0..1)
 const VIRIDIS_STOPS: readonly (readonly [number, number, number])[] = Object.freeze([
   [0.2670, 0.0049, 0.3294],
   [0.2826, 0.1409, 0.4575],
@@ -349,7 +348,6 @@ const VIRIDIS_STOPS: readonly (readonly [number, number, number])[] = Object.fre
   [0.9932, 0.9062, 0.1439],
 ]);
 
-// High-contrast Turbo control stops (sRGB 0..1)
 const TURBO_STOPS: readonly (readonly [number, number, number])[] = Object.freeze([
   [0.1899, 0.0718, 0.2322],
   [0.2763, 0.2414, 0.6250],
@@ -420,11 +418,6 @@ export function buildColormapCssGradient(colormap: CarpetColormapId, direction =
   return computeColormapCssGradient(colormap, direction);
 }
 
-/**
- * Computes evenly-spaced axis ticks whose normalized plot positions align
- * strictly with cell centers `(0.5 + t * (n - 1)) / n` (zero ±0.5/n drift vs
- * heatmap texels, Marching Squares contours, and live-setup crosshair).
- */
 export function computeGridCenterAxisTicks(
   min: number,
   max: number,
@@ -444,9 +437,6 @@ export function computeGridCenterAxisTicks(
   return ticks;
 }
 
-/**
- * Computes 6..10 clean evenly-spaced interior contour levels for `[minVal, maxVal]`.
- */
 export function computeContourLevels(minVal: number, maxVal: number, targetCount = 8): number[] {
   if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) return [];
   const span = maxVal - minVal;
@@ -459,25 +449,23 @@ export function computeContourLevels(minVal: number, maxVal: number, targetCount
   return levels;
 }
 
-// Marching Squares edge lookup table (edges: 0=bottom, 1=right, 2=top, 3=left)
-// Cases 5 and 10 are saddle points resolved dynamically via quad center average.
 const MS_EDGE_TABLE: readonly (readonly number[])[] = Object.freeze([
-  [],           // 0: 0000
-  [3, 0],       // 1: 0001 (BL)
-  [0, 1],       // 2: 0010 (BR)
-  [3, 1],       // 3: 0011 (BL+BR)
-  [1, 2],       // 4: 0100 (TR)
-  [3, 0, 1, 2], // 5: 0101 (BL+TR saddle)
-  [0, 2],       // 6: 0110 (BR+TR)
-  [3, 2],       // 7: 0111 (all except TL)
-  [2, 3],       // 8: 1000 (TL)
-  [0, 2],       // 9: 1001 (BL+TL)
-  [0, 1, 2, 3], // 10: 1010 (BR+TL saddle)
-  [1, 2],       // 11: 1011 (all except TR)
-  [3, 1],       // 12: 1100 (TR+TL)
-  [0, 1],       // 13: 1101 (all except BR)
-  [3, 0],       // 14: 1110 (all except BL)
-  [],           // 15: 1111
+  [],
+  [3, 0],
+  [0, 1],
+  [3, 1],
+  [1, 2],
+  [3, 0, 1, 2],
+  [0, 2],
+  [3, 2],
+  [2, 3],
+  [0, 2],
+  [0, 1, 2, 3],
+  [1, 2],
+  [3, 1],
+  [0, 1],
+  [3, 0],
+  [],
 ]);
 
 function edgeInterp(a: number, b: number, level: number): number {
@@ -487,11 +475,6 @@ function edgeInterp(a: number, b: number, level: number): number {
   return clamp((level - a) / denom, 0, 1);
 }
 
-/**
- * Pure Marching Squares iso-contour extractor over an `nx × ny` scalar grid
- * (Contract §10.1 flat index `ix * ny + iy`). Outputs segments in normalized
- * plot UV coordinates `[0..1] × [0..1]` aligned with cell centers `(i + 0.5) / n`.
- */
 export function extractMarchingSquaresContours(
   values: ArrayLike<number>,
   validMask: ArrayLike<number>,
@@ -592,11 +575,6 @@ const SADDLE_5_LO: readonly number[] = Object.freeze([3, 0, 1, 2]);
 const SADDLE_10_HI: readonly number[] = Object.freeze([3, 0, 1, 2]);
 const SADDLE_10_LO: readonly number[] = Object.freeze([0, 1, 2, 3]);
 
-/**
- * Zero-allocation Marching Squares extraction directly into a caller-owned
- * `Float32Array` of `[u0, v0, u1, v1]` quads for WebGL2 upload.
- * Returns the number of segments written.
- */
 function extractMarchingSquaresIntoBuffer(
   values: Float64Array,
   validMask: Uint8Array,
@@ -766,23 +744,20 @@ in vec2 vUv;
 out vec4 fragColor;
 
 void main() {
-  // Status mask sampled with NEAREST so pending/invalid cells never bleed fake color
   vec4 mask = texture(uMaskTex, vUv);
-  float cellState = mask.r; // 1.0 = ok, 0.5 = failed/infeasible, 0.0 = pending
+  float cellState = mask.r;
 
   vec2 cellPos = vUv * uGridSize;
   vec2 cellFrac = fract(cellPos);
   float border = (cellFrac.x < 0.04 || cellFrac.y < 0.04) ? 1.0 : 0.0;
 
   if (cellState < 0.25) {
-    // Pending cell: calm neutral slate with subtle grid hairlines
     vec3 pendingCol = vec3(0.075, 0.102, 0.141) + vec3(0.03) * border;
     fragColor = vec4(pendingCol, 1.0);
     return;
   }
 
   if (cellState < 0.75) {
-    // Infeasible/failed cell: distinct neutral-crimson diagonal hatch
     vec2 px = vUv * uPlotRect.zw;
     float stripe = step(0.5, fract((px.x + px.y) / 9.0));
     vec3 badCol = mix(vec3(0.16, 0.10, 0.13), vec3(0.26, 0.13, 0.16), stripe);
@@ -790,10 +765,8 @@ void main() {
     return;
   }
 
-  // Valid cell: smooth bilinear color lookup normalized by valid-neighbor weight
   vec4 sampleCol = texture(uColorTex, vUv);
   vec3 rgb = sampleCol.a > 0.001 ? (sampleCol.rgb / sampleCol.a) : vec3(0.075, 0.102, 0.141);
-  // Subtle cell delineation
   rgb = mix(rgb, rgb * 0.90, border * 0.28);
   fragColor = vec4(rgb, 1.0);
 }
@@ -859,12 +832,6 @@ void main() {
 }
 `;
 
-/**
- * Hardware-accelerated WebGL2 Setup Carpet Plot renderer supporting arbitrary
- * `nx × ny` grids (`4×4`..`64×64`), perceptually-uniform Viridis/Turbo
- * colormaps, real-time Marching Squares iso-contours, dirty-flag coalesced
- * streaming cell updates, interactive hover/click hit-testing, and 0-leak disposal.
- */
 export class CarpetPlotRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly padding: CarpetPlotPadding;
@@ -881,7 +848,6 @@ export class CarpetPlotRenderer {
   private onContextLostHandler: ((e: Event) => void) | null = null;
   private onContextRestoredHandler: ((e: Event) => void) | null = null;
 
-  // WebGL2 objects
   private heatmapProgram: WebGLProgram | null = null;
   private contourProgram: WebGLProgram | null = null;
   private overlayProgram: WebGLProgram | null = null;
@@ -908,7 +874,6 @@ export class CarpetPlotRenderer {
   private texAllocatedW = 0;
   private texAllocatedH = 0;
 
-  // Grid & data storage (pre-allocated for up to 64x64 = 4,096 cells)
   private nx = 16;
   private ny = 16;
   private xAxis: CarpetAxisDescriptor = { path: 'setup.wheelRateF', label: '前轮刚度', unit: 'N/mm' };
@@ -923,7 +888,6 @@ export class CarpetPlotRenderer {
   private readonly statusCodes: Int8Array;
   private readonly validMask: Uint8Array;
 
-  // Pre-allocated zero-GC scratch arrays
   private readonly colorTexScratch: Uint8Array;
   private readonly maskTexScratch: Uint8Array;
   private contourSegScratch: Float32Array;
@@ -1054,7 +1018,6 @@ export class CarpetPlotRenderer {
       try {
         this.gpuTimer.dispose();
       } catch {
-        // Ignore query deletion errors on lost context
       }
       this.gpuTimer = null;
     }
@@ -1086,8 +1049,6 @@ export class CarpetPlotRenderer {
         return;
       } catch {
         this.cleanupWebGL2(gl);
-        // Canvas is already bound to a WebGL2 context; per HTML spec calling
-        // getContext('2d') on the same canvas returns null and trips 2D probes.
         this.gl = null;
         this.ctx2d = null;
         this._backend = 'canvas2d-fallback';
@@ -1153,14 +1114,12 @@ export class CarpetPlotRenderer {
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
 
-    // Configure heatmap color texture (LINEAR bilinear interpolation)
     gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
 
-    // Configure cell status mask texture (NEAREST crisp cell mask)
     gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
@@ -1338,10 +1297,6 @@ export class CarpetPlotRenderer {
     this.onViewportChangeCb?.(this.getViewportSnapshot());
   }
 
-  /**
-   * Streaming O(1) cell update. Accepts either a partial metric record or a
-   * positional `number[]` aligned to `gridConfig.metricOrder`.
-   */
   setCell(
     ix: number,
     iy: number,
@@ -1353,7 +1308,6 @@ export class CarpetPlotRenderer {
     this.writeCellInternal(cellIndex, metrics, status);
   }
 
-  /** Streaming O(1) cell update using Contract §10.1 flat index `ix * ny + iy`. */
   setCellByIndex(
     cellIndex: number,
     metrics: CarpetCellMetrics | readonly number[],
@@ -1372,8 +1326,6 @@ export class CarpetPlotRenderer {
     const code = carpetStatusToCode(status);
     this.statusCodes[cellIndex] = code;
     const base = cellIndex * NUM_METRICS;
-    // Clear stale metric slots before writing so overwriting an existing cell with
-    // a failed or partial metric payload never leaves residual values behind.
     this.metricStore.fill(Number.NaN, base, base + NUM_METRICS);
 
     if (Array.isArray(metrics)) {
@@ -1403,7 +1355,6 @@ export class CarpetPlotRenderer {
     }
   }
 
-  /** Bulk-loads a complete or partial `SweepResultV1` directly from `@fs01/protocol`. */
   applySweepResult(result: SweepResultV1, metricId?: CarpetMetricId): void {
     const [axX, axY] = result.axes;
     const nextMetric = metricId ?? result.metrics[0]?.metric ?? this.metricId;
@@ -1496,7 +1447,6 @@ export class CarpetPlotRenderer {
     };
   }
 
-  /** Builds a `CarpetCellHover` descriptor for cell `(ix, iy)` or `null` if out of bounds. */
   getCellInfo(ix: number, iy: number, screenX?: number, screenY?: number): CarpetCellHover | null {
     if (ix < 0 || ix >= this.nx || iy < 0 || iy >= this.ny) return null;
     const cellIndex = ix * this.ny + iy;
@@ -1529,7 +1479,6 @@ export class CarpetPlotRenderer {
     };
   }
 
-  /** Hit-tests a canvas-local CSS pixel coordinate `(localX, localY)` to the underlying cell. */
   hitTestPoint(localX: number, localY: number): CarpetCellHover | null {
     const plot = this.getPlotRect();
     if (
@@ -1617,7 +1566,6 @@ export class CarpetPlotRenderer {
     const ny = this.ny;
     this.syncDerivedCountsAndRange();
 
-    // Fill RGBA8 heatmap & status mask textures (OpenGL row-major: y is row, x is col)
     const lut = COLORMAP_LUTS[this.colormap];
     const span = Math.max(1e-9, this.valueMax - this.valueMin);
     const colorTexBuf = this.colorTexScratch;
@@ -1642,7 +1590,6 @@ export class CarpetPlotRenderer {
           maskTexBuf[texIdx + 2] = 0;
           maskTexBuf[texIdx + 3] = 255;
         } else {
-          // Zero alpha in colorTex so bilinear filter skips uncomputed neighbors via premultiply divide
           colorTexBuf[texIdx] = 0;
           colorTexBuf[texIdx + 1] = 0;
           colorTexBuf[texIdx + 2] = 0;
@@ -1656,7 +1603,6 @@ export class CarpetPlotRenderer {
       }
     }
 
-    // Marching Squares iso-contours directly into growable scratch (capped at 131,072 segments)
     const segCount = this.showContours && this.contourLevels.length > 0
       ? extractMarchingSquaresIntoBuffer(
           this.activeValues,
@@ -1737,13 +1683,11 @@ export class CarpetPlotRenderer {
       pushLine(x0, y1, x0, y0, r, g, b, a);
     };
 
-    // Plot frame border
     pushRect(plot.x, plot.y, plot.x + plot.width, plot.y + plot.height, 0.55, 0.62, 0.72, 0.35);
 
     const cellW = plot.width / this.nx;
     const cellH = plot.height / this.ny;
 
-    // Current live setup point crosshair + diamond
     if (this.currentSetupPoint) {
       const u = this.mapValueToNormGrid(this.currentSetupPoint.x, this.xValues);
       const v = this.mapValueToNormGrid(this.currentSetupPoint.y, this.yValues);
@@ -1751,10 +1695,8 @@ export class CarpetPlotRenderer {
         const cx = plot.x + u * plot.width;
         const cy = plot.y + (1 - v) * plot.height;
         const r = 6.5;
-        // Crosshair
         pushLine(cx - 10, cy, cx + 10, cy, 0.27, 0.85, 0.78, 0.92);
         pushLine(cx, cy - 10, cx, cy + 10, 0.27, 0.85, 0.78, 0.92);
-        // Target diamond
         pushLine(cx, cy - r, cx + r, cy, 1, 1, 1, 0.95);
         pushLine(cx + r, cy, cx, cy + r, 1, 1, 1, 0.95);
         pushLine(cx, cy + r, cx - r, cy, 1, 1, 1, 0.95);
@@ -1762,7 +1704,6 @@ export class CarpetPlotRenderer {
       }
     }
 
-    // Selected cell amber highlight box (double outline for high visibility)
     if (this.selectedCell) {
       const x0 = plot.x + this.selectedCell.ix * cellW;
       const y1 = plot.y + plot.height - this.selectedCell.iy * cellH;
@@ -1772,7 +1713,6 @@ export class CarpetPlotRenderer {
       pushRect(x0 + 1, y0 + 1, x1 - 1, y1 - 1, 1.0, 0.69, 0.26, 0.85);
     }
 
-    // Hovered cell crisp white highlight box
     if (this.hoveredCell) {
       const x0 = plot.x + this.hoveredCell.ix * cellW;
       const y1 = plot.y + plot.height - this.hoveredCell.iy * cellH;
@@ -1792,7 +1732,6 @@ export class CarpetPlotRenderer {
       gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
       gl.clear(gl.COLOR_BUFFER_BIT);
 
-      // 1. Heatmap quad
       gl.useProgram(this.heatmapProgram);
       gl.bindVertexArray(this.emptyVao);
       gl.uniform4f(this.hmPlotRectLoc, plot.x, plot.y, plot.width, plot.height);
@@ -1809,7 +1748,6 @@ export class CarpetPlotRenderer {
 
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
-      // 2. Marching Squares iso-contour lines
       if (this.showContours && this.contourVertCount > 0) {
         gl.useProgram(this.contourProgram);
         gl.bindVertexArray(this.contourVao);
@@ -1819,7 +1757,6 @@ export class CarpetPlotRenderer {
         gl.drawArrays(gl.LINES, 0, this.contourVertCount);
       }
 
-      // 3. Plot border, live setup crosshair, selected & hovered cell highlights
       const overlayVerts = this.buildOverlayVerts(plot);
       if (overlayVerts > 0) {
         gl.useProgram(this.overlayProgram);
@@ -1991,7 +1928,6 @@ export class CarpetPlotRenderer {
           loseExt?.loseContext?.();
         }
       } catch {
-        // Ignore loseContext errors during teardown
       }
     }
     this.ctx2d = null;

@@ -28,10 +28,6 @@ export interface CanonicalizedFrameMeta {
   yawRad: number;
 }
 
-/**
- * Extracts planar heading yaw (rad) around +Y from a unit quaternion [w, x, y, z]
- * in FS-01's right-handed +X forward / +Y up / +Z right frame.
- */
 export function extractHeadingYawRad(qw: number, qx: number, qy: number, qz: number): number {
   const sinyCosp = 2 * (qw * qy - qz * qx);
   const cosyCosp = 1 - 2 * (qy * qy + qz * qz);
@@ -39,12 +35,6 @@ export function extractHeadingYawRad(qw: number, qx: number, qy: number, qz: num
   return Number.isFinite(yaw) ? yaw : 0;
 }
 
-/**
- * Extracts steering angle (rad, +Y right-handed = left turn) of a single wheel relative to the
- * vehicle chassis body directly from `core.body_quat` and `core.wheel_quat[wheelIndex]`.
- * Matches `crates/fs01-physics/src/suspension.rs::wheel_steer` and is invariant under SE(2)
- * canonicalization. Returns `null` when `wheel_quat` is unpopulated/zero or non-finite.
- */
 export function extractWheelSteerRadFromFrame(
   core: Float64Array,
   wheelIndex: 0 | 1 | 2 | 3,
@@ -84,7 +74,6 @@ export function extractWheelSteerRadFromFrame(
     bz *= invB;
   }
 
-  // q_rel = conj(body_quat) * wheel_quat
   const rw = bw * ww + bx * wx + by * wy + bz * wz;
   const rx = bw * wx - bx * ww - by * wz + bz * wy;
   const ry = bw * wy + bx * wz - by * ww - bz * wx;
@@ -96,10 +85,6 @@ export function extractWheelSteerRadFromFrame(
   return Number.isFinite(yaw) ? yaw : null;
 }
 
-/**
- * Derives front-axle steering angle (rad) directly from front wheel quaternions (`FL` & `FR`)
- * relative to `body_quat`, completely independent of uncommitted draft `input.steerDeg`.
- */
 export function extractFrontSteerRadFromFrame(core: Float64Array): number {
   const fl = extractWheelSteerRadFromFrame(core, 0);
   const fr = extractWheelSteerRadFromFrame(core, 1);
@@ -120,7 +105,6 @@ function rotatePointSE2Into(
   const dx = (dst[offset] ?? 0) - bx;
   const dy = dst[offset + 1] ?? 0;
   const dz = (dst[offset + 2] ?? 0) - bz;
-  // R_y(-psi) * [dx, dy, dz]^T = [dx*cos(psi) - dz*sin(psi), dy, dx*sin(psi) + dz*cos(psi)]
   dst[offset] = dx * cosYaw - dz * sinYaw;
   dst[offset + 1] = dy;
   dst[offset + 2] = dx * sinYaw + dz * cosYaw;
@@ -167,24 +151,12 @@ function leftMultiplyInvYawQuatInto(
     by *= inv;
     bz *= inv;
   }
-  // q_y(-psi) = [cw, 0, syHalf, 0] with cw = cos(psi/2), syHalf = -sin(psi/2)
-  // Hamilton product [cw, 0, syHalf, 0] * [bw, bx, by, bz]
   dst[offset] = cw * bw - syHalf * by;
   dst[offset + 1] = cw * bx + syHalf * bz;
   dst[offset + 2] = cw * by + syHalf * bw;
   dst[offset + 3] = cw * bz - syHalf * bx;
 }
 
-/**
- * Applies a uniform planar SE(2) rigid inverse transform to a (core, extension) frame pair:
- *   p' = R_y(-psi) * (p - (x_b, 0, z_b))
- *   v' = R_y(-psi) * v
- *   q' = q_y(-psi) * q
- *
- * Writes into caller-provided preallocated buffers with zero heap allocation so the car,
- * 4 wheels, brake discs, contact shadows, force vectors, CG/CoP, sparks, aero streamlines,
- * and 17-OBB picking boxes remain 100% geometrically coherent in-place on the rig origin.
- */
 export function canonicalizeFramePair(
   srcCore: Float64Array,
   srcExtension: Float64Array,
@@ -236,7 +208,6 @@ export function canonicalizeFramePair(
   const cw = Math.cos(-yaw * 0.5);
   const syHalf = Math.sin(-yaw * 0.5);
 
-  // Core positions
   if (coreLen >= O_BODY_POS + 3) {
     rotatePointSE2Into(dstCore, O_BODY_POS, bx, bz, cosYaw, sinYaw);
   }
@@ -251,12 +222,10 @@ export function canonicalizeFramePair(
     }
   }
 
-  // Core velocity vector (rotation only, preserves longitudinal/lateral speed in rig frame)
   if (coreLen >= O_VEL_ROAD + 3) {
     rotateVectorYInto(dstCore, O_VEL_ROAD, cosYaw, sinYaw);
   }
 
-  // Core quaternions (leave unpopulated all-zero wheel_quat untouched so downstream fallback checks stay intact)
   if (coreLen >= O_BODY_QUAT + 4) {
     leftMultiplyInvYawQuatInto(dstCore, O_BODY_QUAT, cw, syHalf, false);
   }
@@ -267,7 +236,6 @@ export function canonicalizeFramePair(
     }
   }
 
-  // Extension positions & yaw (only transform fields present in srcExtension)
   if (extLen >= E_CG_WORLD + 3) {
     rotatePointSE2Into(dstExtension, E_CG_WORLD, bx, bz, cosYaw, sinYaw);
   }
@@ -288,9 +256,6 @@ export function canonicalizeFramePair(
   }
 }
 
-/**
- * Preallocated double-buffered (core, extension) pair for zero-allocation per-frame SE(2) canonicalization.
- */
 export class FrameCanonicalizer {
   private readonly slots: readonly [CanonicalFrameSlot, CanonicalFrameSlot];
   private activeSlot: 0 | 1 = 0;

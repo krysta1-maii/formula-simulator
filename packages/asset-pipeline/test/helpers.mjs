@@ -325,7 +325,7 @@ export function makeSyntheticEnv({
     cubeBuf.writeUInt16LE(0x3800, i + 4);
     cubeBuf.writeUInt16LE(0x3c00, i + 6);
   }
-  if (!noHdr) cubeBuf.writeUInt16LE(0x4000, 0); // 2.0 HDR
+  if (!noHdr) cubeBuf.writeUInt16LE(0x4000, 0);
   if (nanPixel) cubeBuf.writeUInt16LE(0x7e00, 8);
   if (badAlpha) cubeBuf.writeUInt16LE(0x3800, 14);
   const shBuf = Buffer.alloc(sphericalHarmonicsBytes);

@@ -194,7 +194,6 @@ describe('viewport-input bindViewportInteractions', () => {
     expect(viewport.canvasClasses.has('is-dragging')).toBe(true);
     expect(viewport.canvasClasses.has('is-panning')).toBe(false);
 
-    // Zero-delta pointermove should not trigger camera orbit or preventDefault.
     const zeroMovePrevent = vi.fn();
     viewport.host.emit('pointermove', {
       pointerId: 7,
@@ -205,7 +204,6 @@ describe('viewport-input bindViewportInteractions', () => {
     expect(cam.orbitBy).not.toHaveBeenCalled();
     expect(zeroMovePrevent).not.toHaveBeenCalled();
 
-    // Events from a different pointerId must be ignored while pointer 7 is active.
     const otherMovePrevent = vi.fn();
     viewport.host.emit('pointermove', {
       pointerId: 99,
@@ -218,7 +216,6 @@ describe('viewport-input bindViewportInteractions', () => {
     expect(otherMovePrevent).not.toHaveBeenCalled();
     expect(viewport.releasePointerCapture).not.toHaveBeenCalled();
 
-    // Valid drag right (+64) and down (+32) follows pointer: +dTheta, -dPhi.
     const movePrevent = vi.fn();
     viewport.host.emit('pointermove', {
       pointerId: 7,
@@ -233,14 +230,12 @@ describe('viewport-input bindViewportInteractions', () => {
     expect(dPhi).toBeCloseTo(-32 * ((Math.PI * 0.9) / 640), 10);
     expect(cam.panBy).not.toHaveBeenCalled();
 
-    // Release active pointer ends drag, clears cursor classes, and releases pointer capture.
     viewport.host.emit('pointerup', { pointerId: 7 });
     expect(cam.setDragging).toHaveBeenLastCalledWith(false);
     expect(viewport.releasePointerCapture).toHaveBeenCalledWith(7);
     expect(viewport.canvasClasses.has('is-dragging')).toBe(false);
     expect(viewport.canvasClasses.has('is-panning')).toBe(false);
 
-    // Subsequent moves after pointerup are ignored.
     viewport.host.emit('pointermove', {
       pointerId: 7,
       clientX: 250,
@@ -257,7 +252,6 @@ describe('viewport-input bindViewportInteractions', () => {
     const cam = createMockCameraController();
     const dispose = bindViewportInteractions(viewport.container, () => cam.controller);
 
-    // Side mouse buttons (3, 4) are ignored.
     const sidePrevent = vi.fn();
     viewport.host.emit('pointerdown', {
       button: 3,
@@ -269,7 +263,6 @@ describe('viewport-input bindViewportInteractions', () => {
     expect(sidePrevent).not.toHaveBeenCalled();
     expect(cam.setDragging).not.toHaveBeenCalled();
 
-    // Left drag on a 120px tall viewport clamps divisor to 320.
     viewport.host.emit('pointerdown', {
       button: 0,
       shiftKey: false,
@@ -288,7 +281,6 @@ describe('viewport-input bindViewportInteractions', () => {
     expect(dTheta).toBeCloseTo(32 * ((Math.PI * 2 * 0.65) / 320), 10);
     expect(dPhi).toBeCloseTo(-32 * ((Math.PI * 0.9) / 320), 10);
 
-    // pointercancel cleanly terminates drag and releases capture.
     viewport.host.emit('pointercancel', { pointerId: 2 });
     expect(cam.setDragging).toHaveBeenLastCalledWith(false);
     expect(viewport.releasePointerCapture).toHaveBeenCalledWith(2);
@@ -301,7 +293,6 @@ describe('viewport-input bindViewportInteractions', () => {
     const cam = createMockCameraController();
     const dispose = bindViewportInteractions(viewport.container, () => cam.controller);
 
-    // Middle-button mousedown & auxclick preventDefault (left button does not).
     const leftMousePrevent = vi.fn();
     viewport.host.emit('mousedown', { button: 0, preventDefault: leftMousePrevent });
     expect(leftMousePrevent).not.toHaveBeenCalled();
@@ -322,7 +313,6 @@ describe('viewport-input bindViewportInteractions', () => {
     viewport.host.emit('contextmenu', { preventDefault: ctxPrevent });
     expect(ctxPrevent).toHaveBeenCalledTimes(1);
 
-    // 1. Middle-button pan
     viewport.host.emit('pointerdown', {
       button: 1,
       shiftKey: false,
@@ -343,7 +333,6 @@ describe('viewport-input bindViewportInteractions', () => {
     viewport.host.emit('pointerup', { pointerId: 10 });
     expect(viewport.canvasClasses.has('is-panning')).toBe(false);
 
-    // 2. Right-button pan
     viewport.host.emit('pointerdown', {
       button: 2,
       shiftKey: false,
@@ -362,7 +351,6 @@ describe('viewport-input bindViewportInteractions', () => {
     expect(cam.panBy).toHaveBeenLastCalledWith(20, 30);
     viewport.host.emit('pointerup', { pointerId: 11 });
 
-    // 3. Shift + Left pan
     viewport.host.emit('pointerdown', {
       button: 0,
       shiftKey: true,
@@ -394,7 +382,6 @@ describe('viewport-input bindViewportInteractions', () => {
 
     expect(viewport.host.listenerOptions.get('wheel')).toEqual({ passive: false });
 
-    // Before cameraController mounts, wheel is a safe no-op.
     const idlePrevent = vi.fn();
     viewport.host.emit('wheel', {
       deltaY: 100,
@@ -405,7 +392,6 @@ describe('viewport-input bindViewportInteractions', () => {
     expect(idlePrevent).not.toHaveBeenCalled();
     expect(cam.zoomAt).not.toHaveBeenCalled();
 
-    // Once cameraController is available, wheel zooms in/out around cursor offset.
     activeController = cam.controller;
 
     const zoomOutPrevent = vi.fn();
@@ -455,7 +441,6 @@ describe('viewport-input bindViewportInteractions', () => {
       viewport.host.emit('pointerup', { pointerId });
     };
 
-    // Non-text controls MUST be blurred so hotkeys (Space/R/1-5) are never trapped.
     const shouldBlur = [
       { tagName: 'BUTTON', blur: vi.fn() },
       { tagName: 'INPUT', type: 'range', blur: vi.fn() },
@@ -472,7 +457,6 @@ describe('viewport-input bindViewportInteractions', () => {
       expect(el.blur, `expected ${el.tagName}[type=${(el as { type?: string }).type ?? ''}] to blur`).toHaveBeenCalledTimes(1);
     }
 
-    // Text/editable controls, container, and document.body MUST NOT be blurred.
     const shouldKeepFocus = [
       { tagName: 'INPUT', type: 'text', blur: vi.fn() },
       { tagName: 'INPUT', type: 'number', blur: vi.fn() },
@@ -488,7 +472,6 @@ describe('viewport-input bindViewportInteractions', () => {
       expect(el.blur, `expected ${el.tagName} to keep focus`).not.toHaveBeenCalled();
     }
 
-    // Container itself should not be blurred even if it has a blur method.
     const containerBlur = vi.fn();
     (viewport.container as unknown as { blur: () => void }).blur = containerBlur;
     fakeDocument.activeElement = viewport.container;
@@ -520,13 +503,11 @@ describe('viewport-input bindViewportInteractions', () => {
     expect(viewport.setPointerCapture).toHaveBeenCalledWith(42);
     expect(viewport.canvasClasses.has('is-dragging')).toBe(true);
 
-    // Window blur ends the active drag cleanly even if releasePointerCapture throws.
     winHost.emit('blur');
     expect(cam.setDragging).toHaveBeenLastCalledWith(false);
     expect(viewport.releasePointerCapture).toHaveBeenCalledWith(42);
     expect(viewport.canvasClasses.has('is-dragging')).toBe(false);
 
-    // Further pointermove after window blur must be ignored.
     viewport.host.emit('pointermove', {
       pointerId: 42,
       clientX: 180,
@@ -549,11 +530,9 @@ describe('viewport-input bindViewportInteractions', () => {
     const cam = createMockCameraController();
     const dispose = bindViewportInteractions(viewport.container, () => cam.controller);
 
-    // Verify all 8 container listeners + 1 window blur listener are bound.
     expect(viewport.host.listenerCount()).toBe(8);
     expect(winHost.listenerCount()).toBe(1);
 
-    // Start a drag without releasing, then dispose mid-drag.
     viewport.host.emit('pointerdown', {
       button: 1,
       shiftKey: false,
@@ -566,7 +545,6 @@ describe('viewport-input bindViewportInteractions', () => {
 
     dispose();
 
-    // Active drag was ended and zero listeners remain anywhere.
     expect(cam.setDragging).toHaveBeenLastCalledWith(false);
     expect(viewport.releasePointerCapture).toHaveBeenCalledWith(55);
     expect(viewport.canvasClasses.has('is-panning')).toBe(false);
@@ -576,10 +554,8 @@ describe('viewport-input bindViewportInteractions', () => {
     expect(viewport.host.removeEventListener).toHaveBeenCalledTimes(8);
     expect(winHost.removeEventListener).toHaveBeenCalledTimes(1);
 
-    // Idempotent second dispose() does not throw or trigger extra drag callbacks.
     expect(() => dispose()).not.toThrow();
 
-    // Events emitted after dispose() do nothing.
     cam.orbitBy.mockClear();
     cam.panBy.mockClear();
     cam.zoomAt.mockClear();

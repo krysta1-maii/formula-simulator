@@ -79,14 +79,6 @@ function hasAppReadyAlreadyFired(
   return false;
 }
 
-/**
- * Contract v5.4 §8.6.4 / R5-G07:
- * 1. Never call `navigator.serviceWorker.register()` before `fs01-app-ready`.
- * 2. Once `fs01-app-ready` is achieved, defer registration to a subsequent
- *    macrotask + idle slice (`requestIdleCallback` with bounded timeout fallback)
- *    so `fs01-shell-ready` and initial 3D frame delivery remain completely untouched.
- * 3. Explicitly skip under Tauri hosts (`tauri:`, `tauri.localhost`, `__TAURI_INTERNALS__`).
- */
 export function scheduleDeferredServiceWorkerRegistration(
   options: DeferredSwRegistrationOptions = {},
 ): DeferredSwRegistrationHandle {

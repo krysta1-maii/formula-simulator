@@ -1,5 +1,3 @@
-//! Reader and validator for the FS01GV01 binary table format.
-
 use crate::canonical;
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -169,7 +167,6 @@ fn special_json(value: &str) -> Value {
     Value::Object(object)
 }
 
-/// Decodes and fully validates one FS01GV01 table.
 pub fn decode(package_path: &str, data: &[u8]) -> Result<Table, String> {
     if data.len() < 32 {
         return Err(format!("{package_path}: FS01GV01 header is truncated"));

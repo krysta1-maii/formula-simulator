@@ -27,7 +27,6 @@ function invalid(path: string, expected: string): never {
   });
 }
 
-/** Matches sweep.rs: intermediate formula first, then exact endpoint assignment. */
 export function resolveSweepAxisValues(axis: SweepAxis): number[] {
   if (typeof axis !== 'object' || axis === null) invalid('sweep.axis', 'object required');
   const range = Object.prototype.hasOwnProperty.call(SETUP_NUMERIC_RANGES, axis.path)

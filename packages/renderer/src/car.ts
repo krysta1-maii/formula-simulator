@@ -1,15 +1,3 @@
-/**
- * car.ts — R3-2 car assembly (CarAssemblyHandle).
- *
- * Assembles, with GPU (TSL) deformation and heavy draw-call consolidation:
- *   - the 9 core GLB closed shells               -> 3 merged meshes (paint / paintDeep / carbon) = 3 draws
- *   - 7 text decals (straight-alpha BLEND)       -> 1 merged mesh (decalAtlas.ktx2)              = 1 draw
- *   - 11 livery decals + 4 detailMesh attachments + procedural cockpit/halo/flaps -> 1 merged     = 1 draw
- *   - suspension, wheels, internal mechanics     -> InstancedMesh sets (see suspension.ts)
- *
- * `updateDims(spec)` only writes <16 float uniforms (+ instance matrices); it never rebuilds geometry and never
- * touches a Raycaster. `sceneProbe` / `suspensionPackagingProbe` (probes.ts) are on-demand only.
- */
 import {
   BufferAttribute,
   BufferGeometry,
@@ -76,17 +64,11 @@ import { compoundColorHex, createSuspensionAssembly, type SuspensionAssembly } f
 const DEG = Math.PI / 180;
 const MAX_STEERING_RAD = 18 * DEG;
 
-/** Neutral active-aero absolute angles emitted by WASM `frame.rs:450-451`. */
 export const AERO_FRONT_BASE_RAD = -0.32;
 export const AERO_REAR_BASE_RAD = -0.25;
 export const AERO_REAR_SCALE = 0.7;
 export const STEERING_WHEEL_RATIO = 2.1;
 
-/**
- * Decode WASM `extension[28..29]` absolute flap angles back to contract §12.1 delta angles
- * (`bodyDeform.ts` applies `Rz(baseAngle + aeroAngle * aeroScale)`).
- * Returns `[0, 0]` before the first valid frame (`frame_seq <= 0`) or on non-finite input.
- */
 export function decodeAeroFlapDeltaRad(
   core: Float64Array,
   extension: Float64Array,
@@ -106,21 +88,14 @@ export function decodeAeroFlapDeltaRad(
   return out;
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* GLB source extraction (one-time, CPU)                                                       */
-/* ------------------------------------------------------------------------------------------ */
-
 export interface SourcePart {
   readonly name: string;
   readonly role: PrimitiveRole;
   readonly zoneId: number;
   readonly node: ManifestNode;
-  /** Metric reference-space positions (KHR_mesh_quantization dequantized by the node matrix). */
   readonly position: Float32Array;
   readonly normal: Float32Array;
-  /** vec4 (xyz + handedness w). */
   readonly tangent: Float32Array;
-  /** uv with role quantization / atlas transform already baked. */
   readonly uv: Float32Array;
   readonly index: Uint32Array;
   readonly weight: Float32Array | null;
@@ -244,7 +219,6 @@ export function extractSourceParts(assets: CarAssetInput): SourcePart[] {
   return out;
 }
 
-/** CPU-deformed vertex positions of one source part (parity-tested mirror of the shader). */
 export function deformSourcePartCPU(
   part: SourcePart,
   spec: SpecV3,
@@ -269,10 +243,6 @@ export function deformSourcePartCPU(
   return out;
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Draw call accounting                                                                        */
-/* ------------------------------------------------------------------------------------------ */
-
 export function countVisibleDrawCalls(root: any): number {
   let count = 0;
   const walk = (o: any, parentVisible: boolean): void => {
@@ -292,10 +262,6 @@ export function countVisibleDrawCalls(root: any): number {
   return count;
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Car                                                                                         */
-/* ------------------------------------------------------------------------------------------ */
-
 export interface CreateCarOptions {
   readonly assets: CarAssetInput;
   readonly spec: SpecV3;
@@ -306,10 +272,8 @@ export interface CreateCarOptions {
 }
 
 export interface CarBuildStats {
-  /** Geometry/mesh builders executed since creation (constant after `createCar`). */
   readonly geometryBuilds: number;
   readonly updateDimsCalls: number;
-  /** THREE.Raycaster is never constructed by buildCar/updateDims (always 0). */
   readonly raycasterCalls: 0;
   readonly uniformWrites: number;
 }
@@ -431,7 +395,6 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   const hooks = createDeformHooks(uniforms);
   const sourceParts = extractSourceParts(assets);
 
-  // ---- group the GLB parts ---------------------------------------------------------------------------------
   const shellGroups: Record<'paint' | 'paintDeep' | 'carbon', SourcePart[]> = { paint: [], paintDeep: [], carbon: [] };
   const textDecals: SourcePart[] = [];
   const accentsParts: SourcePart[] = [];
@@ -448,7 +411,6 @@ export function createCar(options: CreateCarOptions): CarAssembly {
 
   const envNode = lib?.getMaterial?.('titanium')?.envNode ?? null;
 
-  // ---- materials ---------------------------------------------------------------------------------------------
   const dynamicPosition = (): any => hooks.positionNodeDynamic({});
   const fallbackStd = (color: number, metalness: number, roughness: number, label: string, opts: Record<string, unknown> = {}): any => {
     const m = new MeshStandardNodeMaterial({ color, metalness, roughness, ...opts });
@@ -499,7 +461,6 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     return trackMat(m, 'mat:decals-text');
   });
   isolateTransparentMrtNormal(textMaterial);
-  // Enforce per-region fragment UV clamping across all 7 merged text decals via per-vertex `aUvClamp`.
   if (assets.textures['decalAtlas']) {
     textMaterial.colorNode = texture(assets.textures['decalAtlas'], clampedAtlasUvNode());
   }
@@ -567,7 +528,6 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     return trackMat(m, 'mat:radiators');
   })();
 
-  // ---- geometries / meshes ------------------------------------------------------------------------------------
   const mk = (geometry: BufferGeometry, material: any, name: string, renderOrder = 0): Mesh => {
     const mesh = new Mesh(geometry, material);
     mesh.name = name;
@@ -644,11 +604,10 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     spec,
     geometryTier,
   });
-  geometryBuilds += 15; // suspension geometries including CV boots & dedicated linkage rod cylinders (build-time only)
+  geometryBuilds += 15;
   bodyPivot.add(suspension.bodyGroup);
   root.add(suspension.roadGroup);
 
-  // ---- FX anchors ---------------------------------------------------------------------------------------------
   const rotorR = suspension.getRotorGeometryRadius();
   const rotors: RotorAnchor[] = [0, 1, 2, 3].map(
     (i) =>
@@ -696,7 +655,6 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     shellPaint.material = fadeBody ? xrayMaterials.paint : normalMaterials.paint;
     shellPaintDeep.material = fadeBody ? xrayMaterials.paintDeep : normalMaterials.paintDeep;
     shellCarbon.material = fadeBody ? xrayMaterials.carbon : normalMaterials.carbon;
-    // R3-F28: deterministic layered renderOrder for the 3 co-origin X-Ray shells (inner carbon -> deep -> outer paint).
     shellCarbon.renderOrder = fadeBody ? 4 : 0;
     shellPaintDeep.renderOrder = fadeBody ? 5 : 0;
     shellPaint.renderOrder = fadeBody ? 6 : 0;
@@ -805,7 +763,6 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       source?: CarFrameSetupSource | RigConfigV3,
     ): void {
       bodyPivot.position.set(core[off.bodyPos] ?? 0, core[off.bodyPos + 1] ?? 0, core[off.bodyPos + 2] ?? 0);
-      // frame quaternion order [w,x,y,z] -> three (x,y,z,w)
       bodyQ.set(core[off.bodyQuat + 1] ?? 0, core[off.bodyQuat + 2] ?? 0, core[off.bodyQuat + 3] ?? 0, core[off.bodyQuat] ?? 1);
       if (bodyQ.lengthSq() < 1e-12) bodyQ.identity();
       bodyPivot.quaternion.copy(bodyQ.normalize());
@@ -813,8 +770,6 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       decodeAeroFlapDeltaRad(core, extension, aeroDeltaScratch);
       uniforms.update(spec, aeroDeltaScratch);
 
-      // Derive steering wheel angle purely from solved front wheel quaternions relative to body_quat
-      // (zero dependency on uncommitted draft config.input.steerDeg).
       const rawSteerRad = extractFrontSteerRadFromFrame(core);
       const clampedSteerRad = Math.max(-MAX_STEERING_RAD, Math.min(MAX_STEERING_RAD, rawSteerRad));
       steeringWheelMesh.rotation.x = -clampedSteerRad * STEERING_WHEEL_RATIO;

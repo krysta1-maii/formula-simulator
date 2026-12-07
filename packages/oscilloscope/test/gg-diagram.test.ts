@@ -117,7 +117,6 @@ function createEllipseGgSeries(
   for (let i = 0; i < count; i += 1) {
     const base = i * stride;
     const angle = (i / count) * Math.PI * 2;
-    // Mix outer boundary points and interior trail-braking points
     const rScale = i % 3 === 0 ? 1.0 : 0.55;
     words[base + O.sample_seq] = i + 1;
     words[base + O.t] = i * OSCILLOSCOPE_SAMPLE_DT;
@@ -139,7 +138,6 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
       ayG, axG, speedKph: 150, tRel: idx * 0.01, sampleIndex: idx,
     });
 
-    // Diamond with vertices (+-2, 0) and (0, +-3) plus interior & duplicate & collinear points -> area = 0.5 * 4 * 6 = 12 G^2
     const diamondWithInterior: GgPoint[] = [
       pt(2, 0, 0),
       pt(0, 3, 1),
@@ -148,16 +146,15 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
       pt(0, 0, 4),
       pt(0.5, 0.5, 5),
       pt(-0.8, -1.0, 6),
-      pt(1, 1.5, 7), // collinear on edge (2,0)-(0,3)
-      pt(2, 0, 8), // duplicate
-      pt(Number.NaN, 1, 9), // NaN filtered
+      pt(1, 1.5, 7),
+      pt(2, 0, 8),
+      pt(Number.NaN, 1, 9),
     ];
 
     const hull = computeConvexHull2D(diamondWithInterior);
     expect(hull).toHaveLength(4);
     expect(computePolygonArea(hull)).toBeCloseTo(12.0, 6);
 
-    // 1 and 2 points
     expect(computeConvexHull2D([pt(1, 1)])).toHaveLength(1);
     expect(computeConvexHull2D([pt(1, 1), pt(-1, -1)])).toHaveLength(2);
     expect(computePolygonArea(computeConvexHull2D([pt(1, 1), pt(-1, -1)]))).toBe(0);
@@ -175,7 +172,6 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
     expect(env84.peakLatG).toBeCloseTo(2.5, 2);
     expect(env84.peakAccelG).toBeCloseTo(3.2, 2);
     expect(env84.peakDecelG).toBeCloseTo(3.2, 2);
-    // Analytical ellipse area = pi * a * b = pi * 2.5 * 3.2 = 25.13 G^2
     expect(env84.hullAreaG2).toBeGreaterThan(24.5);
     expect(env84.hullAreaG2).toBeLessThan(25.3);
     expect(env72.hullAreaG2).toBeCloseTo(env84.hullAreaG2, 6);
@@ -187,7 +183,7 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
     const renderer = new GgDiagramRenderer(createMockCanvas(mock.gl));
 
     expect(renderer.backend).toBe('webgl2');
-    expect(mock.liveBuffers.size).toBe(3); // tri + line + dot
+    expect(mock.liveBuffers.size).toBe(3);
     expect(mock.liveVaos.size).toBe(3);
     expect(mock.livePrograms.size).toBe(2);
 
@@ -205,7 +201,7 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
 
     mock.resetDrawCalls();
     renderer.render();
-    expect(mock.getDrawCalls()).toBeGreaterThanOrEqual(6); // hull fills + rings/trajectories + 3 hull borders + scatter + cursor
+    expect(mock.getDrawCalls()).toBeGreaterThanOrEqual(6);
 
     const snap = renderer.getSnapshot();
     expect(snap.presets).toHaveLength(3);
@@ -216,14 +212,13 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
     expect(snap.cursorPoint!.sampleIndex).toBe(15);
 
     renderer.dispose();
-    renderer.dispose(); // idempotent
+    renderer.dispose();
     expect(renderer.disposed).toBe(true);
     expect(mock.liveBuffers.size).toBe(0);
     expect(mock.liveVaos.size).toBe(0);
     expect(mock.livePrograms.size).toBe(0);
     expect(mock.liveShaders.size).toBe(0);
 
-    // Canvas2D fallback smoke test
     const fallback = new GgDiagramRenderer(createMockCanvas(null));
     expect(fallback.backend).toBe('canvas2d-fallback');
     fallback.setSeries(highDf, lowDf);
@@ -278,7 +273,6 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
     const renderer = new GgDiagramRenderer(canvas);
     expect(renderer.backend).toBe('webgl2');
 
-    // Collinear 2-point hull series (straight-line braking/accel along ax axis -> hull.length === 2)
     const words = new Float64Array(4 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
     const axVals = [-2.0, -0.5, 0.5, 1.5];
     for (let i = 0; i < 4; i += 1) {
@@ -306,7 +300,6 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
     renderer.render();
     expect(renderer.getSnapshot().presets[0]!.hullVertexCount).toBe(2);
 
-    // Lose WebGL2 context -> must seamlessly fall back to Canvas2D and paint scatter + 2-point hull!
     mock.resetDrawCalls();
     let prevented = false;
     for (const fn of listeners.get('webglcontextlost') ?? []) {
@@ -315,18 +308,15 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
     expect(prevented).toBe(true);
     expect(renderer.backend).toBe('canvas2d-fallback');
     expect(mock.getDrawCalls()).toBe(0);
-    // 4 scatter dots drawn via arc(r=1.5), and 2-point hull stroked (not filled!)
     expect(scatterArcCalls).toBe(4);
-    expect(strokeCalls).toBeGreaterThanOrEqual(3); // rings + axes + 2-point hull segment
-    expect(fillCalls).toBe(4); // only scatter dots filled, no closed polygon fill for 2-pt hull
+    expect(strokeCalls).toBeGreaterThanOrEqual(3);
+    expect(fillCalls).toBe(4);
 
-    // Subsequent render() while contextLost keeps rendering via Canvas2D
     const scatterBefore = scatterArcCalls;
     renderer.render();
     expect(scatterArcCalls).toBe(scatterBefore + 4);
     expect(mock.getDrawCalls()).toBe(0);
 
-    // Context restored -> resumes WebGL2 rendering
     for (const fn of listeners.get('webglcontextrestored') ?? []) {
       fn({});
     }

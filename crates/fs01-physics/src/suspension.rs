@@ -148,7 +148,7 @@ fn make_design(corner: &CornerGeometry) -> CornerDesign {
     }
 }
 
-#[allow(clippy::approx_constant)] // 0.318 m is a hardpoint, not FRAC_1_PI.
+#[allow(clippy::approx_constant)]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry {
     let corners = core::array::from_fn(|i| {
@@ -456,7 +456,7 @@ fn eval_into_state(
     out.down_projection = down_projection;
 }
 
-#[allow(clippy::too_many_arguments)] // Keep the JS call signature.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn eval_into(
     corner: &CornerGeometry,
     body_pos: Vec3,
@@ -544,7 +544,7 @@ struct JacobianKinematics {
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), inline(always))]
-#[allow(clippy::neg_cmp_op_on_partial_ord)] // !(x > eps) intentionally includes NaN.
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 fn jacobian_analytic_into(
     corner: &CornerGeometry,
     e: &EvalState,
@@ -1349,7 +1349,6 @@ pub fn solve_corner(
     out
 }
 
-/// Wheel steer angle from the wheel-frame +X direction.
 pub fn wheel_steer(quat: Quat) -> Scalar {
     let dir_x = 1.0 - 2.0 * (quat.y * quat.y + quat.z * quat.z);
     let dir_z = 2.0 * (quat.x * quat.z - quat.w * quat.y);
@@ -1410,7 +1409,6 @@ struct RackBracket {
     agrees: bool,
 }
 
-/// Calibrate rack displacement to the requested mean front wheel angle.
 pub fn rack_for_steer(
     corners: &[CornerGeometry; 4],
     body_pos: Vec3,
@@ -1429,7 +1427,6 @@ pub fn rack_for_steer(
         0.0
     };
 
-    // Warm local secant path. Cold callers omit the hint and always scan.
     if let Some(hint) =
         hint_shift.filter(|value| value.is_finite() && value.abs() <= SUSP_RACK_SCAN_RANGE)
     {
@@ -1640,7 +1637,6 @@ fn clean_torque(value: Scalar) -> Scalar {
     }
 }
 
-/// Total and incremental torsion-bar torque, including the non-mechanism fallback.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn torsion_virtual_work_torque(
     torsion_rate: Option<Scalar>,
@@ -1692,9 +1688,8 @@ impl TorsionSlopeInput {
     }
 }
 
-/// Anti-roll-bar virtual-work torque for one axle, using the right-corner force.
-#[allow(clippy::too_many_arguments)] // Preserve the JS axle parameter boundary.
-#[allow(clippy::neg_cmp_op_on_partial_ord)] // !(rate > 0) intentionally rejects NaN.
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::neg_cmp_op_on_partial_ord)]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn arb_virtual_work_torque(
     rate: Scalar,
@@ -1782,7 +1777,6 @@ impl Iterator for KinematicsSweep<'_> {
     }
 }
 
-/// Cold FL/RL garage sweep. Positive bump is roadY = +mm/1000, not body heave.
 pub fn kinematics_sweep(
     corners: &[CornerGeometry; 4],
     range_mm: Scalar,
@@ -1805,7 +1799,6 @@ pub fn rocker_residual_for_test(
     rocker_residual(&corner.design, push_point, angle)
 }
 
-/// Legacy Newton reference used only by numerical-reference tests.
 pub fn rocker_angle_newton(corner: &CornerGeometry, push_point: Vec3, seed: Scalar) -> Scalar {
     let d = &corner.design;
     let target = d.push_len0;
@@ -1855,7 +1848,6 @@ pub struct RatioDecision {
     pub ratio: Scalar,
 }
 
-/// Per-corner continuity guard used before accepting an instantaneous ratio.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct InstantRatioFilter {
     previous: [Option<Scalar>; 4],
@@ -1900,7 +1892,6 @@ impl InstantRatioFilter {
     }
 }
 
-/// Closed-form inverse of damper-coil length, clamped to the geometric range.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn rocker_angle_for_coil(
     corner: &CornerGeometry,

@@ -74,12 +74,6 @@ const RIDE_TRACES = OSCILLOSCOPE_CHANNEL_GROUPS.ride.traces;
 const FORCE_TRACES = OSCILLOSCOPE_CHANNEL_GROUPS.forces.traces;
 const SPEED_TRACES = OSCILLOSCOPE_CHANNEL_GROUPS.speed.traces;
 
-/**
- * Single source of truth for non-CSS oscilloscope, friction-circle, carpet-plot,
- * and engineering-poster canvas drawing surfaces.
- * Injected from the web app composition root so UI components and domain exporters
- * never scatter internal drawing-surface color literals.
- */
 export const OSCILLOSCOPE_PALETTE: OscilloscopePalette = Object.freeze({
   canvasBg: CANVAS_BG,
   canvasBgRgba: parseHexColor(CANVAS_BG, 1),
@@ -150,10 +144,6 @@ export interface PresetOverlayStyleSpec {
   readonly widthPx: number;
 }
 
-/**
- * High-contrast 4-preset overlay style table for multi-preset comparison lanes
- * and G-G grip envelope overlays (distinguished by hue + dash cadence).
- */
 export const PRESET_OVERLAY_PALETTE: readonly [
   PresetOverlayStyleSpec,
   PresetOverlayStyleSpec,

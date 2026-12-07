@@ -1,5 +1,4 @@
 #![recursion_limit = "256"]
-//! Golden-vector package inspection and deterministic parity comparison.
 
 pub mod actual;
 pub mod canonical;
@@ -19,7 +18,6 @@ use compare::CompareOptions;
 use fs01_physics::{Axle, Corner};
 use package::GoldenPackage;
 
-/// Frozen contract implemented by this workspace scaffold.
 pub const CONTRACT_ID: &str = "fs01.contracts.v5-nextgen";
 
 const HELP: &str = r#"fs01-parity-cli
@@ -65,7 +63,6 @@ pub struct CommandOutput {
     pub exit_code: i32,
 }
 
-/// Runs the CLI and returns deterministic output plus the intended exit code.
 pub fn run_with_status<I, S>(args: I) -> Result<CommandOutput, String>
 where
     I: IntoIterator<Item = S>,
@@ -215,7 +212,6 @@ where
     }
 }
 
-/// Compatibility wrapper for callers that only need the output text.
 pub fn run<I, S>(args: I) -> Result<String, String>
 where
     I: IntoIterator<Item = S>,

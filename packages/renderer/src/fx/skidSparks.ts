@@ -33,10 +33,6 @@ export const FRONT_FLOOR_SKID_HALF_Z = 0.42;
 export const REAR_DIFFUSER_SKID_HALF_Z = 0.36;
 export const FRONT_KEEL_AXLE_THRESHOLD_N = 3000;
 
-/**
- * Deterministic SplitMix32/Mulberry32 step returning a float in `[0, 1)`.
- * Mutates `state[0]` in place to avoid allocations.
- */
 function nextDeterministic01(state: Uint32Array): number {
   let z = (state[0]! + 0x6d2b79f5) >>> 0;
   state[0] = z;
@@ -63,14 +59,6 @@ export interface SkidSparksUpdateInput {
   anchors?: CarFxAnchors | undefined;
 }
 
-/**
- * R3-4 Bottoming Titanium Skid Sparks (`InstancedMesh`, 1 draw call when active, 0 when silent).
- *
- * Driven strictly read-only by `bump_f[4] > 0`, `ride_height_mm[2]`, and `vel_road[3]`.
- * Uses vehicle-local horizontal basis vectors from `body_quat`, asymmetric 4-corner floor/diffuser
- * skid block mapping (plus front-axle keel block), high-speed velocity-aligned streaked geometry
- * (`8:1 ~ 18:1`), tightened `instancedMesh.count`, and MRT normal isolation.
- */
 export class SkidSparksFx {
   private readonly parentGroup: Group;
   private readonly tracker: LifecycleTrackerLike | null;
@@ -92,7 +80,6 @@ export class SkidSparksFx {
   private activeCount = 0;
   private overwriteCursor = 0;
   private lastFrameSeq = -1;
-  // Per-emitter rate accumulators: 0=FL floor, 1=FR floor, 2=RL diffuser, 3=RR diffuser, 4=front keel
   private readonly emitAccum = new Float32Array(5);
 
   private readonly rngState = new Uint32Array(1);
@@ -168,14 +155,12 @@ export class SkidSparksFx {
 
     const dt = Number.isFinite(input.dtS) && input.dtS > 0 ? Math.min(input.dtS, 0.25) : 0;
 
-    // Strict simDt === 0 freeze gating (R3-F13): zero aging, zero emission, zero decay.
     if (dt <= 0) {
       this.mesh.count = this.activeCount;
       this.mesh.visible = this.activeCount > 0;
       return;
     }
 
-    // 1. Advance existing ballistic particles and compact dead ones via O(1) swap-with-last.
     let i = 0;
     while (i < this.activeCount) {
       const nextAge = this.agePool[i]! + dt;
@@ -202,7 +187,6 @@ export class SkidSparksFx {
       if (py < 0.004) {
         py = 0.004;
         if (vy < 0) {
-          // Micro-gravity elastic asphalt bounce with slight tangential grazing drag.
           vy = -vy * 0.42;
           vx *= 0.90;
           vz *= 0.90;
@@ -218,11 +202,9 @@ export class SkidSparksFx {
       i += 1;
     }
 
-    // 2. Spawn new titanium sparks only when moving and bottoming out (bump_f > 0).
     const speed = Math.hypot(input.velRoad[0], input.velRoad[2]);
     if (speed > SPARK_MIN_SPEED_MPS) {
       this.bodyPosVec.set(input.bodyPos[0], input.bodyPos[1], input.bodyPos[2]);
-      // Contract §4.1: bodyQuat is [w, x, y, z]; Three.js Quaternion is (x, y, z, w).
       this.bodyQuat.set(
         input.bodyQuatWxyz[1],
         input.bodyQuatWxyz[2],
@@ -235,7 +217,6 @@ export class SkidSparksFx {
         this.bodyQuat.identity();
       }
 
-      // Extract horizontal vehicle-local unit basis (fwd = +X, right = +Z in local frame).
       this.bodyFwd.set(1, 0, 0).applyQuaternion(this.bodyQuat);
       this.bodyFwd.y = 0;
       if (this.bodyFwd.lengthSq() > 1e-8) {
@@ -259,8 +240,6 @@ export class SkidSparksFx {
 
       const speedRatio = Math.min(1.5, Math.max(0.25, speed / 60));
 
-      // 4 corners: FL/FR map to front-left/front-right floor leading-edge skid blocks;
-      // RL/RR map to rear-left/rear-right diffuser skid blocks for asymmetric single-side kerbs.
       for (let corner = 0; corner < 4; corner += 1) {
         const bumpN = input.bumpF[corner] ?? 0;
         if (!(Number.isFinite(bumpN) && bumpN > 0)) {
@@ -291,8 +270,6 @@ export class SkidSparksFx {
         );
       }
 
-      // 5th emitter: center-front keel block uses front-axle symmetric threshold so single-side
-      // kerb impacts remain strictly asymmetric while full-front compression sparks the keel.
       const bumpFL = input.bumpF[0] ?? 0;
       const bumpFR = input.bumpF[1] ?? 0;
       const frontAxleSum = (Number.isFinite(bumpFL) ? bumpFL : 0) + (Number.isFinite(bumpFR) ? bumpFR : 0);
@@ -318,7 +295,6 @@ export class SkidSparksFx {
       this.emitAccum.fill(0);
     }
 
-    // 3. Tighten InstancedMesh.count to activeCount and hide mesh when empty.
     if (this.activeCount === 0) {
       this.mesh.count = 0;
       this.mesh.visible = false;
@@ -352,7 +328,6 @@ export class SkidSparksFx {
       this.sparkMatrix.compose(this.sparkPos, this.sparkQuat, this.sparkScale);
       this.mesh.setMatrixAt(idx, this.sparkMatrix);
 
-      // Titanium white-hot golden core (>2.5 HDR) -> amber -> ember orange-red cooling tail.
       this.colorPool[base] = 5.4 * invU + 1.2;
       this.colorPool[base + 1] = (3.8 * invU * invU + 0.36) * invU;
       this.colorPool[base + 2] = 2.1 * Math.pow(invU, 2.4);
@@ -469,7 +444,6 @@ export class SkidSparksFx {
       this.posPool[base + 2] =
         this.spawnOrigin.z + this.bodyFwd.z * jitterFwd + this.bodyRight.z * jitterLat;
 
-      // High-speed rearward velocity strictly aligned along vehicle-local -bodyFwd with subtle lateral fan.
       const backSpeed = Math.max(8.5, speed * (0.24 + 0.22 * r2));
       const sideBias = sideSign * (0.35 + 1.05 * r1);
       const latVel = sideBias + (r0 - 0.5) * 3.0 - latSpeed * 0.10;
@@ -524,8 +498,6 @@ export class SkidSparksFx {
       }),
     );
 
-    // Along-streak thermal gradient: bright golden-white core at leading velocity tip (x=+0.5)
-    // tapering to ember orange-red at the trailing tail (x=-0.5).
     const along = clamp(positionLocal.x.add(0.5), 0.0, 1.0);
     const headCore = smoothstep(0.45, 0.95, along);
     const tailTint = mix(vec3(1.0, 0.24, 0.03), vec3(1.0, 0.96, 0.85), smoothstep(0.05, 0.78, along));

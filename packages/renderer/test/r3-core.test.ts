@@ -61,12 +61,10 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(parsed.cubeUvTexelWidth).toBeCloseTo(1 / 1536, 12);
     expect(parsed.cubeUvTexelHeight).toBeCloseTo(1 / 2048, 12);
 
-    // SH9 band 0 DC must be strictly positive
     expect(parsed.sh9Vectors[0]![0]).toBeGreaterThan(0);
     expect(parsed.sh9Vectors[0]![1]).toBeGreaterThan(0);
     expect(parsed.sh9Vectors[0]![2]).toBeGreaterThan(0);
 
-    // §12.1 assertion: +Y ceiling lightbox luminance > -Y floor luminance
     const lumCheck = verifyStudioEnvLuminance(parsed);
     expect(lumCheck.passed).toBe(true);
     expect(lumCheck.plusY).toBeGreaterThan(lumCheck.minusY * 5);
@@ -121,7 +119,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       dummyTex.dispose();
     }
 
-    // Check decalAtlas regions & uvQuantization on GLB nodes
     const atlas = byName.get('decalAtlas');
     expect(atlas?.atlas?.regions.length).toBe(8);
     expect(atlas?.atlas?.width).toBe(1024);
@@ -135,12 +132,10 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(stays?.zoneId).toBe(254);
     expect(stays?.dualZone?.mode).toBe('dual-anchor-sweep');
 
-    // Local-only URL guard rejects external CDNs and path traversal
     expect(() => resolveLocalAssetUrl('/assets', 'https://unpkg.com/three')).toThrow();
     expect(() => resolveLocalAssetUrl('/assets', '../secret.json')).toThrow();
     expect(resolveLocalAssetUrl('/assets', 'textures/carbon.ktx2')).toBe('/assets/textures/carbon.ktx2');
 
-    // Portable BC compression preference when bptc+dxt are available (WebGPU <-> WebGL2 compatibility)
     expect(
       normalizeKtx2WorkerConfig({
         astcSupported: true,
@@ -187,7 +182,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(cam.projection).toBe('orthographic');
     expect(cam.getSnapshot().phi).toBeCloseTo(0.002, 5);
 
-    // Mechanics anchors drive cutaway follow presets
     cam.setMechanicsAnchors({
       steeringPoint: [1.72, 0.34, 0],
       diffPoint: [-1.8, 0.28, 0],
@@ -207,7 +201,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     cam.setPreset('inspectArbRear', { immediate: true });
     expect(cam.getSnapshot().target[0]).toBeCloseTo(-1.515, 5);
 
-    // v0.9.0 M2: chase/followOrbit and provingGround venue shims map cleanly onto single in-place rig preset mode
     cam.setCarPose([10, 0.55, -4], Math.PI / 4);
     cam.setMode('followOrbit', { immediate: true });
     expect(cam.mode).toBe('preset');
@@ -224,7 +217,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     cam.update(0.016);
     expect(Math.abs(cam.getSnapshot().target[0])).toBeLessThanOrEqual(4.2);
 
-    // Orbit / zoom / safe area
     cam.orbitBy(0.2, -0.1);
     expect(cam.preset).toBeNull();
     cam.setSafeArea({ left: 100, top: 40, width: 1000, height: 600 });
@@ -244,7 +236,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       const passDispose = vi.fn();
       tracker.trackGpuPass({ dispose: passDispose }, `pass-${iter}`);
 
-      // Double-tracking same object must not inflate counts
       tracker.trackGeometry(geo);
       tracker.trackMaterial(mat);
       tracker.trackTexture(tex);
@@ -252,7 +243,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
 
       expect(tracker.getStats().totalActive).toBe(5);
       tracker.dispose();
-      tracker.dispose(); // idempotent second call
+      tracker.dispose();
       expect(passDispose).toHaveBeenCalledTimes(1);
       expect(tracker.getStats().leakCount).toBe(0);
       expect(tracker.getStats().totalActive).toBe(0);
@@ -275,7 +266,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(resolveBackendSelection('webgl2', true).forceWebGL).toBe(true);
     expect(resolveBackendSelection('webgpu', false).selected).toBe('webgl2');
 
-    // Test RendererEngine fallback when WebGPURenderer.init() throws on first attempt
     const gzBytes = await readFile(path.join(ASSETS_DIR, 'studio-env.bin'));
     const parsedEnv = parseStudioEnvBinary(await decompressGzipBytes(gzBytes));
     const envTex = createStudioEnvDataTexture(parsedEnv);
@@ -326,7 +316,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       autoAssemble: false,
     });
 
-    // Should have fallen back to WebGL2 cleanly with preserveDrawingBuffer:false & alpha:false
     expect(engine.backend).toBe('webgl2');
     expect(capturedParams.length).toBeGreaterThanOrEqual(1);
     for (const p of capturedParams) {
@@ -334,7 +323,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(p.alpha).toBe(false);
       expect(p.trackTimestamp).toBe(true);
     }
-    // Must NEVER attach studio-env via scene.environment (forbidPMREMNode)
     expect(engine.scene.environment).toBeNull();
     expect(engine.scene.environmentNode).toBeDefined();
 
@@ -436,8 +424,8 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
 
     const core = new Float64Array(144);
     const ext = new Float64Array(30);
-    core[CORE_INDEX_BODY_QUAT] = 1; // body_quat.w = 1
-    core[138] = 850; // brake_disc_temp_c FL = 850C -> active brake glow
+    core[CORE_INDEX_BODY_QUAT] = 1;
+    core[138] = 850;
 
     const statsNormal = await engine.renderFrame(
       { frameSeq: 1, simTime: 0.01, core, extension: ext },
@@ -556,7 +544,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
 
       expect(engine.backend).toBe('webgpu');
       expect(await engine.setRenderBackend('webgl2')).toBe('webgl2');
-      // Simulates leftover RenderObject.onMaterialDispose firing on dead renderer after backend swap
       expect(() =>
         createdRenderers[0]!.r._nodes.delete(createdRenderers[0]!.fakeRenderObj),
       ).not.toThrow();
@@ -723,10 +710,8 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       autoAssemble: false,
     });
 
-    // autoReset must be disabled for manual renderFrame() management
     expect(mockInfo.autoReset).toBe(false);
 
-    // Add 3 visible meshes, 2 of which cast shadows
     const geo = engine.lifecycle.trackGeometry(new THREE.BoxGeometry(1, 1, 1), 'test-box');
     const mat = engine.lifecycle.trackMaterial(new THREE.MeshBasicMaterial(), 'test-mat');
     for (let i = 0; i < 3; i += 1) {
@@ -739,7 +724,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const s2 = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
 
     expect(resetCount).toBe(2);
-    // Must read single-frame drawCalls (25), NEVER cumulative calls (4125 / 4150)
     expect(s1.drawCalls).toBe(25);
     expect(s2.drawCalls).toBe(25);
     expect(s2.triangles).toBe(180000);
@@ -754,7 +738,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     });
 
     engine.dispose();
-    // External options.assets must NEVER be disposed by engine.dispose()
     expect(fakeAssets.dispose).not.toHaveBeenCalled();
     envTex.dispose();
   });
@@ -834,12 +817,10 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(engine.backend).toBe('webgpu');
       expect(createCount).toBe(1);
 
-      // Short-circuit: 'auto' already resolved to 'webgpu', so requesting 'webgpu' or 'auto' must be a no-op
       expect(await engine.setRenderBackend('webgpu')).toBe('webgpu');
       expect(await engine.setRenderBackend('auto')).toBe('webgpu');
       expect(createCount).toBe(1);
 
-      // Attach a simulated runtime shadow.map + depthTexture on old key light
       const oldLights = engine.getSceneLights()!;
       const oldKey = oldLights.key;
       const oldHemi = oldLights.hemi;
@@ -851,7 +832,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
         dispose: mapDispose,
       };
 
-      // Concurrent calls must serialize through the Promise mutex
       const [r1, r2] = await Promise.all([
         engine.setRenderBackend('webgl2'),
         engine.setRenderBackend('webgpu'),
@@ -860,21 +840,18 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(r2).toBe('webgpu');
       expect(maxConcurrentInits).toBe(1);
 
-      // Old key light & runtime shadow map + depthTexture were disposed and removed from scene
       expect(depthDispose).toHaveBeenCalledTimes(1);
       expect(mapDispose).toHaveBeenCalledTimes(1);
       expect(keyDisposeSpy).toHaveBeenCalledTimes(1);
       expect(oldKey.parent).toBeNull();
       expect(oldHemi.parent).toBeNull();
 
-      // New lights are brand-new instances mounted on scene
       const newLights = engine.getSceneLights()!;
       expect(newLights.key).not.toBe(oldKey);
       expect(newLights.hemi).not.toBe(oldHemi);
       expect(newLights.key.parent).toBe(engine.scene);
       expect(newLights.hemi.parent).toBe(engine.scene);
 
-      // Failed switch rolls back cleanly to previous backend with fresh lights and no leaked partial renderer
       failNextWebGL = true;
       const failedCountBefore = disposedRenderers.length;
       await expect(engine.setRenderBackend('webgl2')).rejects.toThrow(
@@ -921,7 +898,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     tracker.trackOther(
       {
         dispose: () => {
-          // Must NOT have pre-cleared active upfront
           activeDuringFirstDispose = tracker.getStats().totalActive;
           order.push('r3');
         },
@@ -937,19 +913,16 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(r0).toBeDefined();
     expect(r1).toBeDefined();
 
-    // disposeTrackedOrDirect() on lazily-created UNTRACKED objects (like BloomNode 7 NodeMaterials)
     const lazyDisposes = Array.from({ length: 7 }, () => vi.fn());
     const lazyMats = lazyDisposes.map((fn) => ({ dispose: fn }));
     for (const m of lazyMats) {
       expect(tracker.disposeTrackedOrDirect(m)).toBe(true);
-      // Idempotent second call must not double-dispose
       expect(tracker.disposeTrackedOrDirect(m)).toBe(false);
     }
     for (const fn of lazyDisposes) {
       expect(fn).toHaveBeenCalledTimes(1);
     }
 
-    // Verify postprocessing.dispose() disposes lazily attached BloomNode/GTAO materials via disposeTrackedOrDirect
     const ppTracker = createLifecycleTracker();
     const scene = new THREE.Scene();
     const cam = new THREE.PerspectiveCamera(36, 16 / 9, 0.1, 120);
@@ -969,7 +942,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       dpr: 1,
       lifecycle: ppTracker,
     });
-    // Force pass count check
     expect(pp.getPassCount?.()).toBeGreaterThan(0);
     pp.dispose();
     expect(ppTracker.getStats().leakCount).toBe(0);
@@ -986,7 +958,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const envTexDisposeSpy = vi.spyOn(envTex, 'dispose');
     const manifest = JSON.parse(manifestRaw) as ManifestV1;
 
-    // 1. loadR2Assets partial failure after GLB loads (corrupt studio-env.bin) must roll back GLB with 0 leaks
     const loadTracker = createLifecycleTracker();
     await expect(
       loadR2Assets({
@@ -1012,14 +983,12 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(loadTracker.getStats().totalCreated).toBeGreaterThan(0);
     expect(loadTracker.getStats().leakCount).toBe(0);
 
-    // 2. RendererEngine.create() failing mid-way must roll back renderer & never dispose external options.assets
     const externalDispose = vi.fn();
     const externalAssets: LoadedR2Assets = {
       manifest,
       manifestByNodeName: new Map(manifest.nodes.map((n) => [n.name, n])),
       manifestByArtifactName: new Map(manifest.artifacts.map((a) => [a.name, a])),
       atlasRegions: new Map(),
-      // Intentionally invalid carGltf triggers failure during autoAssemble createCar()
       carGltf: null as unknown as LoadedR2Assets['carGltf'],
       textures: {} as LoadedR2Assets['textures'],
       studioEnv: { ...parsedEnv, texture: envTex },
@@ -1061,21 +1030,19 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
   });
 
   it('extracts body yaw with correct sign, rotates roadGroup for slope/bank, follows provingGround shadow, auto-syncs config & guards non-finite frames', async () => {
-    // 1. Verify quaternion yaw extraction sign under combined yaw + pitch + roll
     const euler = new THREE.Euler(0.18, 0.65, -0.14, 'YXZ');
     const q = new THREE.Quaternion().setFromEuler(euler);
     const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
     const expectedYaw = Math.atan2(-fwd.z, fwd.x);
     expect(extractBodyYawRad(q.w, q.x, q.y, q.z)).toBeCloseTo(expectedYaw, 12);
 
-    // Also verify solver_flags finite bit + NaN guards
     const goodCore = new Float64Array(144);
     goodCore[4] = SOLVER_FLAG_FINITE;
     goodCore[8] = 1;
     expect(isFramePoseFinite(goodCore)).toBe(true);
 
     const badFlagCore = new Float64Array(goodCore);
-    badFlagCore[4] = 2; // solver failed, finite bit 6 === 0
+    badFlagCore[4] = 2;
     expect(isFramePoseFinite(badFlagCore)).toBe(false);
 
     const nanPosCore = new Float64Array(goodCore);
@@ -1086,8 +1053,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     infWheelCore[25] = Number.POSITIVE_INFINITY;
     expect(isFramePoseFinite(infWheelCore)).toBe(false);
 
-    // 2. Test engine.renderFrame(): slope/bank roadGroup rotation, provingGround follow shadow,
-    // config.view/spec auto-sync, simAdvanceS forwarding, and NaN rejection
     const [gzBytes, manifestRaw] = await Promise.all([
       readFile(path.join(ASSETS_DIR, 'studio-env.bin')),
       readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
@@ -1156,7 +1121,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     });
     const camUpdateSpy = vi.spyOn(engine.cameraController, 'update');
 
-    // Slope + bank rotates roadGroup: q = Rz(slope) * Rx(bank)
     const slopedConfig = {
       ...DEFAULT_RIG_CONFIG,
       spec: { ...DEFAULT_RIG_CONFIG.spec, wheelbase: 3.65 },
@@ -1171,7 +1135,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
 
     const frame1Core = new Float64Array(144);
     frame1Core[4] = SOLVER_FLAG_FINITE;
-    frame1Core[5] = 120; // x = 120 m (far outside fixed [-7.5, 7.5] frustum!)
+    frame1Core[5] = 120;
     frame1Core[6] = 0.55;
     frame1Core[7] = -45;
     frame1Core[8] = 1;
@@ -1187,11 +1151,9 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), (-5 * Math.PI) / 180));
     expect(engine.roadGroup.quaternion.angleTo(expectedRoadQ)).toBeLessThan(1e-6);
 
-    // Auto-synced config.spec and config.view
     expect(updateDimsSpy).toHaveBeenCalledTimes(1);
     expect(applyViewSpy).toHaveBeenCalledTimes(1);
 
-    // v0.9.0 M2: SE(2) canonicalization anchors car at rig origin; key light shadow stays tightened to 4.5 m rig envelope
     const keyLight = engine.getSceneLights()!.key;
     expect(keyLight.target.position.x).toBeCloseTo(0, 6);
     expect(keyLight.target.position.y).toBeCloseTo(0.3, 6);
@@ -1202,7 +1164,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(keyLight.shadow.camera.right - keyLight.shadow.camera.left).toBeCloseTo(4.5, 5);
     expect(keyLight.shadow.camera.top - keyLight.shadow.camera.bottom).toBeCloseTo(4.5, 5);
 
-    // Second frame advances simTime by 0.05s -> simAdvanceS === 0.05 forwarded to cameraController.update()
     await engine.renderFrame(
       { frameSeq: 2, simTime: 1.05, core: frame1Core, extension: new Float64Array(30) },
       0.016,
@@ -1211,7 +1172,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(camUpdateSpy).toHaveBeenLastCalledWith(0.016, expect.closeTo(0.05, 6));
     expect(applyFrameSpy).toHaveBeenCalledTimes(2);
 
-    // Non-finite frame must be rejected cleanly without calling applyFrame or poisoning camera
     await engine.renderFrame(
       { frameSeq: 3, simTime: 1.1, core: badFlagCore, extension: new Float64Array(30) },
       0.016,
@@ -1222,7 +1182,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(snap.position.every(Number.isFinite)).toBe(true);
     expect(snap.target.every(Number.isFinite)).toBe(true);
 
-    // Switching back to rig resets key light back to studio origin
     await engine.renderFrame(null, 0.016, DEFAULT_RIG_CONFIG);
     expect(keyLight.target.position.x).toBeCloseTo(0, 6);
     expect(keyLight.target.position.y).toBeCloseTo(0.3, 6);
@@ -1239,7 +1198,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const cam = createCameraController({ width: 1280, height: 720, reducedMotion: false });
     const initialCameraRef = cam.camera;
 
-    // Stable camera reference across perspective <-> orthographic preset switches
     cam.setPreset('side', { immediate: true });
     expect(cam.camera).toBe(initialCameraRef);
     expect(cam.camera.isOrthographicCamera).toBe(true);
@@ -1250,8 +1208,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(cam.camera.isPerspectiveCamera).toBe(true);
     expect(cam.camera.isOrthographicCamera).toBe(false);
 
-    // WebGPU coordinateSystem ([0, 1] NDC) must survive updateProjectionMatrix(), setViewportSize(),
-    // setSafeArea(), setVenue(), and update() in BOTH perspective and orthographic modes.
     cam.camera.coordinateSystem = THREE.WebGPUCoordinateSystem;
     cam.camera.updateProjectionMatrix();
     const assertWebGpuPerspNdc = () => {
@@ -1280,7 +1236,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     cam.setPreset('side', { immediate: true });
     expect(cam.camera).toBe(initialCameraRef);
     assertWebGpuOrthoNdc();
-    // Simulate WebGPURenderer calling activeCamera.updateProjectionMatrix() directly in ortho mode
     cam.camera.updateProjectionMatrix();
     assertWebGpuOrthoNdc();
     cam.setViewportSize(1280, 720);
@@ -1293,12 +1248,10 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     cam.setPreset('threeQuarter', { immediate: true });
     assertWebGpuPerspNdc();
 
-    // setViewportSize preserves HUD safeArea insets
     cam.setSafeArea({ left: 100, top: 40, width: 1000, height: 600 });
     cam.setViewportSize(1480, 820);
     expect(cam.getSafeArea()).toEqual({ left: 100, top: 40, width: 1200, height: 700 });
 
-    // Elevation chatter isolation in followOrbit
     cam.setCarPose([5, 0.55, 0], 0);
     cam.setMode('followOrbit', { immediate: true });
     let maxDevY = 0;
@@ -1310,7 +1263,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     }
     expect(maxDevY).toBeLessThan(0.01);
 
-    // Dragging state toggles cleanly without chase drift on single rig
     cam.setCarPose([0, 0.55, 0], 0);
     cam.setMode('chase', { immediate: true });
     const thetaBefore = cam.getSnapshot().theta;
@@ -1325,7 +1277,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     cam.update(0.2, 0.2);
     expect(cam.getSnapshot().theta).toBeCloseTo(thetaBefore, 5);
 
-    // zoomAt shifts target toward off-center cursor point & ignores non-finite inputs
     cam.setPreset('threeQuarter', { immediate: true });
     const [bx, by, bz] = cam.getSnapshot().target;
     cam.zoomAt(1100, 360, 0.65);
@@ -1333,7 +1284,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const [ax, ay, az] = cam.getSnapshot().target;
     expect(Math.hypot(ax - bx, ay - by, az - bz)).toBeGreaterThan(0.05);
 
-    // Non-finite guards never poison camera state
     cam.setCarPose([Number.NaN, Number.POSITIVE_INFINITY, 0], Number.NaN);
     cam.orbitBy(Number.NaN, Number.NaN);
     cam.zoomBy(Number.NaN);
@@ -1364,14 +1314,10 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const roughPlus = rec709Luminance(sampleStudioEnvCpu(parsed, [0, 1, 0], 1.0));
     const roughMinus = rec709Luminance(sampleStudioEnvCpu(parsed, [0, -1, 0], 1.0));
 
-    // Roughness = 0 matches peak sharpness (+Y/-Y ~= 41.7x)
     expect(sharpPlus / Math.max(1e-6, sharpMinus)).toBeCloseTo(lumCheck.ratio, 3);
-    // Without the spurious +4 offset, roughness=0.21 samples mip 4 (blurred), strictly distinct from roughness=0 (mip 8)
     expect(midPlus).not.toBeCloseTo(sharpPlus, 2);
-    // Roughness = 1.0 samples maximally blurred diffuse LOD 10 with much lower contrast than mirror roughness = 0
     expect(roughPlus / Math.max(1e-6, roughMinus)).toBeLessThan(lumCheck.ratio * 0.5);
 
-    // Ensure createSceneLights helper builds & disposes cleanly standalone
     const tracker = createLifecycleTracker();
     const lights = createSceneLights(tracker);
     const scene = new THREE.Scene();
@@ -1497,7 +1443,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       autoAssemble: true,
     });
 
-    // Real shadow map & real postprocessing pipeline must be active
     expect(mockRenderer.shadowMap.enabled).toBe(true);
     expect(engine.getPostProcessing()).not.toBeNull();
     expect(engine.getShadowDrawCallCount()).toBeGreaterThan(0);
@@ -1505,7 +1450,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const balPasses = engine.getPostProcessing()!.getPassCount!();
     expect(balPasses).toBeGreaterThan(10);
 
-    // Switch quality presets through engine and verify real pass-count changes
     engine.setQualityPreset('performance');
     const perfPasses = engine.getPostProcessing()!.getPassCount!();
     expect(perfPasses).toBeLessThan(balPasses);
@@ -1522,13 +1466,11 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(stats.postProcessingPasses).toBeGreaterThan(10);
     expect(stats.mainSceneDrawCalls).toBeLessThanOrEqual(28);
 
-    // Idempotent dispose() must only dispose underlying renderer once and leave 0 leaks
     engine.dispose();
     engine.dispose();
     expect(disposeSpy).toHaveBeenCalledTimes(1);
     expect(engine.lifecycle.getStats().leakCount).toBe(0);
 
-    // Post-dispose call guards: renderFrame & setRenderBackend reject; mutators safely no-op
     await expect(engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG)).rejects.toThrow(
       'RendererEngine is disposed',
     );
@@ -1547,7 +1489,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
     ]);
 
-    // 1. Direct parseStudioEnvBinary negative tests (bad magic, too short, truncated payload)
     expect(() => parseStudioEnvBinary(new Uint8Array(4))).toThrow(/Invalid studio-env payload length/);
     const badMagic = new Uint8Array(64);
     badMagic.set(new TextEncoder().encode('BADMAGIC'), 0);
@@ -1558,7 +1499,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     new DataView(truncatedHeader.buffer).setUint32(8, 9999, true);
     expect(() => parseStudioEnvBinary(truncatedHeader)).toThrow(/header length out of bounds/);
 
-    // 2. loadR2Assets with corrupted GLB bytes must throw and leave 0 leaks
     const corruptGlbTracker = createLifecycleTracker();
     await expect(
       loadR2Assets({
@@ -1577,8 +1517,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     ).rejects.toThrow();
     expect(corruptGlbTracker.getStats().leakCount).toBe(0);
 
-    // 3. loadR2Assets with valid GLB followed by gzipped studio-env.bin with corrupted magic
-    // must throw on magic validation AND roll back all already-parsed GLB geometries/materials with 0 leaks
     const corruptEnvGz = gzipSync(Buffer.from(badMagic));
     const corruptEnvTracker = createLifecycleTracker();
     await expect(
@@ -1718,7 +1656,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(first.domElement.listenerCount('webglcontextrestored')).toBe(1);
       expect(engine.isContextLost()).toBe(false);
 
-      // 1. Trigger webglcontextlost: must call event.preventDefault() and skip renderFrame safely
       const preventDefault = vi.fn();
       first.domElement.dispatch('webglcontextlost', {
         preventDefault,
@@ -1732,7 +1669,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(first.renderSpy).not.toHaveBeenCalled();
       expect(lostStats.drawCalls).toBe(0);
 
-      // 2. Trigger webglcontextrestored: must recover cleanly, detach old canvas listeners, sync size, and resume rendering
       first.domElement.dispatch('webglcontextrestored');
       const restoredStats = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
       expect(created.length).toBe(2);
@@ -1751,7 +1687,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(second.renderSpy).toHaveBeenCalledTimes(1);
       expect(restoredStats.drawCalls).toBe(4);
 
-      // 3. dispose() must remove all DOM listeners cleanly
       engine.dispose();
       expect(second.domElement.listenerCount('webglcontextlost')).toBe(0);
       expect(second.domElement.listenerCount('webglcontextrestored')).toBe(0);
@@ -1866,7 +1801,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       const first = created[0]!;
       expect(typeof first.renderer.onDeviceLost).toBe('function');
 
-      // 1. Intentional teardown reason === 'destroyed' must be silently ignored
       expect(() =>
         first.renderer.onDeviceLost({
           api: 'WebGPU',
@@ -1880,7 +1814,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
       expect(first.renderSpy).toHaveBeenCalledTimes(1);
 
-      // 2. Unexpected WebGPU device loss when WebGPU re-init fails -> automatic fallback to webgl2
       failWebGpuInit = true;
       expect(() =>
         first.renderer.onDeviceLost({
@@ -1901,7 +1834,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(recoveredStats.backend).toBe('webgl2');
       expect(recoveredStats.drawCalls).toBe(6);
 
-      // 3. Switch back to WebGPU and verify setRenderBackend() detaches old canvas listeners cleanly
       const recoveredWebGlEntry = created.find((entry) => entry.renderer === engine.getRenderer())!;
       expect(recoveredWebGlEntry.listeners.get('webglcontextlost')?.size ?? 0).toBe(1);
       failWebGpuInit = false;
@@ -1910,14 +1842,12 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(recoveredWebGlEntry.listeners.get('webglcontextrestored')?.size ?? 0).toBe(0);
       const webgpuAfterSwitch = engine.getRenderer();
 
-      // First unexpected loss recovers on WebGPU
       webgpuAfterSwitch.onDeviceLost({ api: 'WebGPU', reason: 'unknown', message: 'Transient reset 1' });
       await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
       expect(engine.backend).toBe('webgpu');
       expect(engine.getRenderer()).not.toBe(webgpuAfterSwitch);
       expect(engine.getContextRecoveryState().recoveryCount).toBe(2);
 
-      // Second consecutive unexpected WebGPU loss deterministically falls back to webgl2
       const secondWebgpu = engine.getRenderer();
       secondWebgpu.onDeviceLost({ api: 'WebGPU', reason: 'unknown', message: 'Transient reset 2' });
       await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
@@ -1925,7 +1855,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(engine.isContextLost()).toBe(false);
       expect(engine.getContextRecoveryState().recoveryCount).toBe(3);
 
-      // 4. Total recovery failure (both WebGPU & WebGL2 fail) produces no unhandled rejection and keeps renderFrame safe
       expect(await engine.setRenderBackend('webgpu')).toBe('webgpu');
       failAllInits = true;
       engine.getRenderer().onDeviceLost({ api: 'WebGPU', reason: 'unknown', message: 'Total GPU failure' });
@@ -1958,7 +1887,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
   it('keeps camera anchored cleanly within rig envelope even when provingGround shim or far car poses are supplied', () => {
     const cam = createCameraController({ width: 1280, height: 720, reducedMotion: false });
 
-    // 1. Preset mode (front ortho) with provingGround shim + far car pose stays inside rig bounds
     cam.setVenue('provingGround');
     cam.setPreset('front', { immediate: true });
     cam.setCarPose([320, 0.55, 18], 0.35);
@@ -1976,12 +1904,10 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(afterRig.position[0]).toBeLessThan(20);
     expect(afterRig.theta).toBeCloseTo(0, 4);
 
-    // Continued updates on rig must stay anchored near the rig
     cam.update(0.5);
     expect(Math.abs(cam.getSnapshot().target[0])).toBeLessThanOrEqual(4.2);
     expect(Math.abs(cam.getSnapshot().target[2])).toBeLessThanOrEqual(4.2);
 
-    // 2. Inspect steering preset settles accurately on rig anchor
     cam.setVenue('provingGround');
     cam.setCarPose([450, 0.55, -25], -0.4);
     cam.update(0.016);
@@ -1992,7 +1918,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(cam.getSnapshot().target[0]).toBeCloseTo(1.58, 1);
     expect(Math.abs(cam.getSnapshot().target[2])).toBeLessThan(0.2);
 
-    // 3. followOrbit compatibility shim with pan offset remains bounded to rig envelope
     cam.setVenue('provingGround');
     cam.setCarPose([280, 0.55, 12], 0.2);
     cam.setMode('followOrbit', { immediate: true });
@@ -2008,14 +1933,11 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
 
   it('scales Three.js internal Background.mesh sphere to cover orthographic frustum corners and restores cleanly on release', () => {
     const cam = createCameraController({ width: 1280, height: 720, reducedMotion: true });
-    // Asymmetric HUD safeArea (left panel open)
     cam.setSafeArea({ left: 320, top: 48, width: 960, height: 620 });
 
-    // Perspective keeps unit sphere scale === 1
     cam.setPreset('threeQuarter', { immediate: true });
     expect(computeBackgroundSphereScale(cam.camera)).toBe(1);
 
-    // Orthographic presets (front, side, top) must scale sphere past farthest NDC corner
     for (const preset of ['front', 'side', 'top'] as const) {
       cam.setPreset(preset, { immediate: true });
       const scale = computeBackgroundSphereScale(cam.camera);
@@ -2026,7 +1948,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(scale).toBeGreaterThan(Math.hypot(cornerX, cornerY));
     }
 
-    // Hook wraps renderer._background.update lazily on frame 1 and restores on release
     const bgMesh = {
       matrixWorld: new THREE.Matrix4(),
       onBeforeRender(this: any, _r: any, _s: any, camera: any) {
@@ -2053,7 +1974,6 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(origUpdate).toHaveBeenCalledTimes(1);
     expect(bgMesh.onBeforeRender).not.toBe(origMeshHook);
 
-    // Orthographic render scales sphere while preserving camera world position
     cam.setPreset('front', { immediate: true });
     bgMesh.onBeforeRender.call(bgMesh, fakeRenderer, fakeScene, cam.camera);
     const orthoScale = computeBackgroundSphereScale(cam.camera);
@@ -2064,13 +1984,11 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(bgMesh.matrixWorld.elements[13]).toBeCloseTo(cam.camera.position.y, 5);
     expect(bgMesh.matrixWorld.elements[14]).toBeCloseTo(cam.camera.position.z, 5);
 
-    // Switching back to perspective resets sphere scale to 1
     cam.setPreset('threeQuarter', { immediate: true });
     bgMesh.onBeforeRender.call(bgMesh, fakeRenderer, fakeScene, cam.camera);
     expect(bgMesh.matrixWorld.elements[0]).toBeCloseTo(1, 6);
     expect(bgMesh.matrixWorld.elements[12]).toBeCloseTo(cam.camera.position.x, 5);
 
-    // Releasing restores original renderer._background.update and mesh.onBeforeRender
     release();
     expect(fakeRenderer._background.update).toBe(origUpdate);
     expect(bgMesh.onBeforeRender).toBe(origMeshHook);

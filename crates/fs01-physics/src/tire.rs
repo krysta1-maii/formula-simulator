@@ -1,8 +1,3 @@
-//! Load-sensitive combined-slip tire model with relaxation-length filtering.
-//!
-//! This is a direct 04-tire.js port. Constants, branch order, and binary64
-//! expression order intentionally follow the JavaScript reference.
-
 use fs01_math::{scalar, Quat, Scalar};
 
 use crate::config::{TireCompound, RAD};
@@ -470,8 +465,6 @@ mod v8_tanh_tests {
 
     #[test]
     fn node22_boundaries_match_math_tanh_by_bits() {
-        // Node 22 / V8 12.4 Math.tanh oracle. Inputs are written as bits so
-        // the tiny-value, |x|=1, saturation, and signed-zero edges are exact.
         let vectors = [
             (0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
             (0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
@@ -504,8 +497,6 @@ mod v8_tanh_tests {
 
     #[test]
     fn node22_two_thousand_random_outputs_match_digest() {
-        // FNV-1a over the little-endian result bits. The expected digest is
-        // from the same Node 22 Math.tanh oracle, not from this Rust module.
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut random = || {
             state ^= state >> 12;

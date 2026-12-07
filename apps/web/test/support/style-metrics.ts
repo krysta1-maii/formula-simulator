@@ -1,14 +1,3 @@
-/**
- * P0-2 / P0-5 · 零依赖样式与绘制色度量（不新增任何依赖；TS/TSX 侧复用仓内 `typescript@5.9.3` AST）。
- *
- * 统计口径（与 `docs/plan/ui-redesign-plan.md` §1.1 对齐，全部由脚本产出）：
- * - 样式文件：`apps/web/src/ui/styles/*.css`（8 个）；「去注释」= 剔除 CSS 块注释且**保留行数**（便于报行号）；
- * - 行数同时给 `wc -l` 口径（换行符数）与「按行分割」口径；
- * - 选择器块 = 去注释后 `{` 出现次数（含 `@media` / `@keyframes` 块）；
- * - 颜色字面量：样式侧统计**除 `tokens.css` 外**的 hex / rgb()/rgba()；组件侧用 AST 只扫字符串与模板字面量；
- * - 圆角 / 字号 / 阴影 / 间距 / 控件高度 / 边框 alpha 均为去注释后的**去重取值集合**。
- */
-
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,15 +5,10 @@ import ts from 'typescript';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-/** `apps/web` 包根目录。 */
 export const WEB_ROOT = resolve(HERE, '../..');
-/** 仓库根目录。 */
 export const REPO_ROOT = resolve(WEB_ROOT, '../..');
-/** `apps/web/src/ui/styles` 目录。 */
 export const STYLES_DIR = resolve(WEB_ROOT, 'src/ui/styles');
-/** `apps/web/src/ui/components` 目录。 */
 export const COMPONENTS_DIR = resolve(WEB_ROOT, 'src/ui/components');
-/** token 唯一真源文件名。 */
 export const TOKENS_STYLE_NAME = 'tokens.css';
 
 export interface TextFile {
@@ -32,7 +16,6 @@ export interface TextFile {
   readonly abs: string;
   readonly rel: string;
   readonly raw: string;
-  /** 去注释但保留行数与行号。 */
   readonly stripped: string;
 }
 
@@ -40,12 +23,10 @@ export function toRepoPath(absPath: string): string {
   return relative(REPO_ROOT, absPath).split(sep).join('/');
 }
 
-/** 剔除 CSS 块注释，保留行数（换行符原样保留）。 */
 export function stripCssComments(source: string): string {
   return source.replace(/\/\*[\s\S]*?\*\//g, (comment) => '\n'.repeat(comment.split('\n').length - 1));
 }
 
-/** 剔除 TS/TSX 块注释与整行 `//` 注释，保留行数。 */
 export function stripCodeComments(source: string): string {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, (comment) => '\n'.repeat(comment.split('\n').length - 1))
@@ -79,7 +60,6 @@ export function listComponentFiles(): TextFile[] {
     .map((name) => readTextFile(join(COMPONENTS_DIR, name), stripCodeComments));
 }
 
-/** 由字符下标求 1-based 行号。 */
 export function createLineLocator(text: string): (index: number) => number {
   const newlines: number[] = [];
   for (let i = 0; i < text.length; i += 1) {
@@ -106,7 +86,6 @@ export interface CssDeclaration {
   readonly value: string;
 }
 
-/** 提取叶子规则块内匹配 `propPattern` 的声明（`@media` 内层规则同样覆盖）。 */
 export function extractDeclarations(files: readonly TextFile[], propPattern: RegExp): CssDeclaration[] {
   const out: CssDeclaration[] = [];
   for (const file of files) {
@@ -142,7 +121,6 @@ export interface ColorHit {
   readonly value: string;
 }
 
-/** CSS 侧裸色值命中（已去注释，行号可用）。 */
 export function findColorHitsInCss(file: TextFile): ColorHit[] {
   const locate = createLineLocator(file.stripped);
   const hits: ColorHit[] = [];
@@ -155,7 +133,6 @@ export function findColorHitsInCss(file: TextFile): ColorHit[] {
   return hits.sort((a, b) => a.line - b.line);
 }
 
-/** TS/TSX 侧裸色值命中：只扫字符串与模板字面量（注释、标识符、选择器不误报）。 */
 export function findColorHitsInCode(file: TextFile): ColorHit[] {
   const source = ts.createSourceFile(
     file.abs,
@@ -227,12 +204,6 @@ export const SPACING_PROP = /^(?:gap|row-gap|column-gap|padding(?:-(?:top|right|
 export const HEIGHT_PROP = /^(?:min-)?height$/;
 export const BORDER_PROP = /^border(?:-(?:top|right|bottom|left))?(?:-(?:color|width|style))?$/;
 
-/**
- * §1.1「按钮高度 7 档（20/22/24/26/30/32/36px）」**实测口径**：chrome 控件子集（含
- * `.brand-mark` / `.osc-dock-toolbar` / `.topbar-transport` / `.bottom-bar` 四个容器高度）。
- * 不含模态 / 面板次级按钮（`25/27/28/29px`）与 `.osc-dock-bar`（34px）。
- * 该集合只用于复现计划 §1.1 的基线数字，**不作为门禁口径**——门禁用 `CONTROL_SELECTORS`。
- */
 export const CHROME_CONTROL_SELECTORS: readonly string[] = [
   '.tr-btn',
   '.tr-speed-pills',
@@ -257,10 +228,6 @@ export const CHROME_CONTROL_SELECTORS: readonly string[] = [
   '.bottom-bar',
 ];
 
-/**
- * **门禁口径**：全部按钮 / 按钮型控件（含模态与面板次级按钮），收敛到 `--ctl-h` / `--ctl-h-compact` 两档。
- * 刻意不含 `BAR_CONTAINER_SELECTORS`——那些是布局尺寸，按已评审的 P1-0 视觉稿保持不变。
- */
 export const CONTROL_SELECTORS: readonly string[] = [
   '.tr-btn',
   '.tr-speed-pills',
@@ -294,11 +261,6 @@ export const CONTROL_SELECTORS: readonly string[] = [
   '.sweep-hover-strip',
 ];
 
-/**
- * 条 / 容器高度（布局尺寸，**不参与控件高度门禁**）：
- * `.brand-mark` 30px、`.osc-dock-toolbar` 30px、`.osc-dock-bar` 34px、`.bottom-bar` 36px，
- * 与 P1-0 视觉稿（`dock-top` 34px / `cam` 36px / `brand-mark` 30px）一致。
- */
 export const BAR_CONTAINER_SELECTORS: readonly string[] = [
   '.brand-mark',
   '.osc-dock-toolbar',
@@ -317,7 +279,6 @@ export function radiusTokensOf(value: string): string[] {
     .filter((token) => token.length > 0);
 }
 
-/** 计数口径：`var(...)` 归一为 `var`，`12px` 归一为 `12`，`50%` / `inherit` 原样。 */
 export function normalizeRadiusTokenForCount(token: string): string {
   if (token.startsWith('var(')) return 'var';
   if (/^-?\d*\.?\d+px$/.test(token)) return token.slice(0, -2);
@@ -397,7 +358,6 @@ export interface MediaQueryHit {
   readonly value: number;
 }
 
-/** 提取 `ui/styles` 全部像素型 `@media` 宽度条件（防断点漂移）。 */
 export function collectPixelMediaQueries(files: readonly TextFile[]): MediaQueryHit[] {
   const out: MediaQueryHit[] = [];
   for (const file of files) {

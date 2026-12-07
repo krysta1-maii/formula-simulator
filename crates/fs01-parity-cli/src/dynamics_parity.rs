@@ -1,5 +1,3 @@
-//! Real 500 Hz dynamics and 100 Hz detail golden verification.
-
 use crate::{
     actual, canonical,
     physics_parity::{compare_suite, FieldError, StaticVerifyOptions, SuiteReport},

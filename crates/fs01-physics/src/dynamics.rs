@@ -1,5 +1,3 @@
-//! Fixed-step six-degree-of-freedom vehicle dynamics.
-
 extern crate alloc;
 
 use alloc::sync::Arc;
@@ -288,7 +286,6 @@ impl Default for ProgramSample {
     }
 }
 
-/// Active runtime state for a four-channel stackable `ExcitationProgramV1`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProgramRuntime {
     pub program: Arc<ExcitationProgramV1>,
@@ -347,7 +344,6 @@ impl ProgramRuntime {
         }
     }
 
-    /// Evaluates all 4 boundary channels strictly for `t >= start_time` (never polluting `t = 0` trim).
     #[must_use]
     pub fn evaluate(&self, time: Scalar, wheelbase: Scalar) -> ProgramSample {
         let elapsed = time - self.start_time;
@@ -515,7 +511,6 @@ pub struct Sim {
     pub previous_visual: PreviousVisual,
     pub thermal: BrakeDiscThermal,
     pub trim: Option<TrimRuntime>,
-    /// Full applied trim payload for replay; trim is the hot-path runtime view.
     pub trim_result: Option<crate::trim::TrimResult>,
     pub initial_residual: [Scalar; 4],
 }
@@ -999,12 +994,9 @@ impl Sim {
         let trim = crate::trim::compute_trim(
             &crate::trim::TrimInput::new(&source).with_reference(&self.reference),
         );
-        // JS applies the best boundary work point even when the requested
-        // target is outside the feasible steady-state envelope.
         self.apply_trim(&trim);
     }
 
-    /// Install a computed work point without consuming a dynamics time step.
     pub fn apply_trim(&mut self, trim: &crate::trim::TrimResult) {
         let x0 = trim.x0;
         let u0 = trim.u0;
@@ -1103,7 +1095,6 @@ impl Sim {
             .is_some_and(|runtime| runtime.is_active(self.time))
     }
 
-    /// Apply a normalized input snapshot at the current substep boundary.
     pub fn apply_input(&mut self, input: crate::config::InputV3) {
         self.reference.source.steer = input.steer_deg;
         self.reference.source.steer_deg = input.steer_deg;
@@ -1153,8 +1144,6 @@ impl Sim {
         out
     }
 
-    /// Capture one sample-boundary evaluation in-place while preserving seed/ratio
-    /// for deterministic step reuse when the next step's pre-pass keeps inputs unchanged.
     pub fn capture_fast_boundary_into(&mut self, dt: Scalar, scratch: &mut SweepStepScratch) {
         let seeds = self.corner_seed;
         let ratios = self.corner_ratio;
@@ -1168,7 +1157,6 @@ impl Sim {
     }
 }
 
-/// Reusable in-place scratch storage avoiding per-step stack copies during sweeps.
 #[derive(Clone, Copy, Debug)]
 pub struct SweepStepScratch {
     pub step_eval: Evaluation,
@@ -1255,7 +1243,6 @@ fn ratio_state(
     }
 }
 
-// Keep the JS call signature and output ordering intact.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn record_friction(
@@ -1319,8 +1306,6 @@ fn corner_fallback_step(
     corner.coil_length = fallback.length;
     solved.rocker_angle = fallback.angle;
     solved.seed.rocker_angle = fallback.angle;
-    // JS stores this seed object by reference, so the fallback update is
-    // visible to the next substep. Copy the updated value explicitly.
     *seed_slot = Some(solved.seed);
     solved.rocker = suspension::RockerSolution {
         angle: fallback.angle,
@@ -1403,7 +1388,6 @@ fn fill_parking_telemetry(
     }
 }
 
-// Fixed FL/FR/RL/RR loops are part of the deterministic JS evaluation order.
 #[allow(clippy::needless_range_loop)]
 fn evaluate_sim_into(
     sim: &mut Sim,
@@ -2153,7 +2137,6 @@ struct JointArrest {
     scale: Scalar,
 }
 
-// Preserve the JS signature, k accumulation order, and !(x > 0) NaN rejection.
 #[inline(never)]
 #[allow(
     clippy::too_many_arguments,
@@ -2290,7 +2273,6 @@ fn joint_arrest_impulses(
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-// Corner output and floating-point accumulation deliberately retain JS order.
 #[allow(clippy::needless_range_loop)]
 fn apply_sliding_parking_friction(
     reference: &StaticReference,
@@ -2569,7 +2551,6 @@ impl Sim {
         }
     }
 
-    // Wheel updates must remain in FL/FR/RL/RR order for state and event parity.
     #[allow(clippy::needless_range_loop)]
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn apply_eval_step(&mut self, evaluation: &Evaluation, dt: Scalar) -> ContactState {
@@ -2923,7 +2904,6 @@ impl Sim {
                     == excitation::ExcitationCategory::Maneuver
                 && self.time >= runtime.spec.start_time + runtime.spec.duration
             {
-                // calibrate once on tail entry; subsequent calls are idempotent at fixed pose.
                 self.rack_slope = None;
                 self.calibrate_rack();
             }
@@ -2941,7 +2921,6 @@ impl Sim {
                     self.calibrate_rack();
                 }
             } else if had_steer && runtime.in_tail(self.time) && !runtime.in_tail(prev_time) {
-                // Recalibrate once upon active -> tail transition so steering returns smoothly during tail.
                 self.rack_slope = None;
                 self.calibrate_rack();
             }
@@ -2963,8 +2942,6 @@ impl Sim {
         evaluation
     }
 
-    /// Fast scalar step for headless sweep execution: reuses boundary evaluations
-    /// and skips visual-frame bookkeeping unless looping excitations need it.
     pub fn step_fast(&mut self, dt: Scalar, scratch: &mut SweepStepScratch) {
         if self.excitation.is_some_and(|runtime| runtime.spec.r#loop) {
             self.sync_previous_visual();
@@ -3183,7 +3160,6 @@ impl Sim {
         self.sync_previous_visual();
     }
 
-    /// Evaluation used by golden capture; corner history is restored exactly.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn evaluate_into(&mut self, dt: Scalar, out: &mut Evaluation) {
         evaluate_sim_into(self, dt, true, out);
@@ -3313,7 +3289,6 @@ mod dynamics_tests {
         source.steer = 4.0;
         source.steer_deg = 4.0;
         let mut sim = Sim::new(source);
-        // Cruise with steer activates tire relaxation, which depends directly on dt.
         sim.step_into(1.0 / 1000.0, &mut Evaluation::default());
 
         let seeds_before = sim.corner_seed;

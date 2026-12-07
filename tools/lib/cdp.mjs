@@ -19,7 +19,6 @@ export async function findPageTarget(port, {
       });
       if (target) return target;
     } catch {
-      // Chrome is still initializing DevTools targets.
     }
     await sleep(delayMs);
   }
@@ -108,7 +107,7 @@ export async function launchCdpSession({
         socket.onerror = null;
         socket.close();
       }
-    } catch { /* ignore */ }
+    } catch {}
     if (proc) {
       await proc.cleanup();
     }
@@ -163,7 +162,7 @@ export async function launchCdpSession({
           socket.onerror = null;
           socket.close();
         }
-      } catch { /* ignore */ }
+      } catch {}
     });
 
     const target = await findPageTarget(proc.port, {
@@ -236,7 +235,7 @@ export async function launchCdpSession({
       }
 
       if (onEvent) {
-        try { onEvent(msg); } catch { /* ignore */ }
+        try { onEvent(msg); } catch {}
       }
 
       const isWorker = Boolean(msg.sessionId);
@@ -396,12 +395,6 @@ export async function launchCdpSession({
   }
 }
 
-/**
- * Full-lifecycle CDP Canvas2D-to-3D upload & startup 2D context probe (R4-F23).
- * Covers WebGL/WebGL2 texImage2D/texSubImage2D/texImage3D/texSubImage3D,
- * WebGPU copyExternalImageToTexture/writeTexture, createImageBitmap, getImageData,
- * startup HTMLCanvasElement/OffscreenCanvas getContext('2d'), and optional >50ms longtask tracking.
- */
 export function buildCanvas2dUploadProbeScript({
   globalName = '__FS01_R4_PROBE__',
   trackLongTasks = false,
@@ -427,7 +420,6 @@ export function buildCanvas2dUploadProbeScript({
     });
     obs.observe({ entryTypes: ['longtask'] });
   } catch {
-    // PerformanceObserver('longtask') unavailable
   }`
     : '';
 

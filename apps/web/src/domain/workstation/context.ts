@@ -11,12 +11,6 @@ import type {
   WorkstationStore,
 } from './types';
 
-/**
- * Pure domain SolidJS context for the v0.10.0 dual state-machine WorkstationStore.
- * Provided once at the application root (`App.tsx`) using `createWorkstationStore()`
- * from `apps/web/src/app/composition/workstation.ts`, keeping `ui/**` strictly
- * decoupled from `app`, `runtime`, and `platform`.
- */
 export const WorkstationContext = createContext<WorkstationStore | null>(null);
 
 export function useWorkstation(): WorkstationStore {

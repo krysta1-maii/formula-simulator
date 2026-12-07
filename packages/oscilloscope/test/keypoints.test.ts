@@ -55,20 +55,16 @@ function createEventSeries(
 describe('keypoints.ts — state bands, step response, departure flags & <= 5 non-overlapping anchors', () => {
   it('outputs shaded state bands for bottoming (remGapMm=0), wheel lifted, lockup, and departure', () => {
     const series = createEventSeries(120, (i, base, w) => {
-      // Bottoming via remGapMm = 0 even without BOTTOMED flag bit
       if (i >= 15 && i <= 25) {
         w[base + O.rem_gap_mm + 0] = 0;
       }
-      // Wheel lifted via zero normal load + LIFTED flag
       if (i >= 40 && i <= 48) {
         w[base + O.loads + 3] = 0;
         return { lifted: true };
       }
-      // Lockup band
       if (i >= 65 && i <= 72) {
         return { lockWheel: 'FL' };
       }
-      // Departure band (bits 6..8)
       if (i >= 90 && i <= 105) {
         return { departureKind: 'rear_oversteer_spin' };
       }
@@ -137,8 +133,6 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
   });
 
   it('computes accurate step-response delay, overshoot %, and settling time on steering yaw step', () => {
-    // Underdamped step response starting at idx = 20 (t = 0.20s):
-    // steady = 20 deg/s, zeta = 0.4, wn = 20 rad/s -> peak overshoot ~25%, settles well before t = 1.8s
     const steady = 20;
     const zeta = 0.4;
     const wn = 20;
@@ -172,28 +166,22 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
   });
 
   it('strictly caps output to <= 5 non-overlapping highest-priority screen anchors', () => {
-    // Place 8+ distinct events across a 3.0s window, with some deliberately close horizontally
     const series = createEventSeries(300, (i, base, w) => {
-      // Steering step starting at i = 30
       if (i >= 30) {
         const tau = (i - 30) * OSCILLOSCOPE_SAMPLE_DT;
         w[base + O.steer_deg] = 6.0;
         w[base + O.yaw_rate_deg] = 18 * (1 - Math.exp(-6 * tau) * Math.cos(14 * tau));
       }
-      // Min ride height at i = 100
       if (i === 100) {
         w[base + O.rh_f_mm] = 8.5;
       }
-      // Peak load at i = 105 (intentionally very close to i = 100 to test overlap pruning!)
       if (i === 105) {
         w[base + O.loads + 1] = 4850;
       }
-      // First lockup at i = 170
       if (i === 170) {
         w[base + O.speed_kph] = 142;
         return { lockWheel: 'FR', excitationActive: true };
       }
-      // Departure at i = 240
       if (i >= 240) {
         return { departureKind: 'rear_oversteer_spin', excitationActive: true };
       }
@@ -216,21 +204,17 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
     expect(res.anchors.length).toBeGreaterThanOrEqual(3);
     expect(res.anchors.length).toBeLessThanOrEqual(MAX_KEYPOINT_ANCHORS);
 
-    // Highest-priority departure & first_lockup must survive
     expect(res.anchors.some((a) => a.kind === 'departure')).toBe(true);
     expect(res.anchors.some((a) => a.kind === 'first_lockup')).toBe(true);
 
-    // Min ride height (priority 82) beats colliding peak_load (priority 78) only 5 samples away (~9 px)
     expect(res.anchors.some((a) => a.kind === 'min_ride_height')).toBe(true);
     expect(res.anchors.some((a) => a.kind === 'peak_load')).toBe(false);
 
-    // Strictly non-overlapping in screen X
     for (let i = 1; i < res.anchors.length; i += 1) {
       const gap = res.anchors[i]!.screenX - res.anchors[i - 1]!.screenX;
       expect(gap).toBeGreaterThanOrEqual(minGapPx - 1e-6);
     }
 
-    // All anchors have valid jump-to-frame sample indices & finite coordinates
     for (const a of res.anchors) {
       expect(a.sampleIndex).toBeGreaterThanOrEqual(0);
       expect(a.sampleIndex).toBeLessThan(300);
@@ -241,7 +225,6 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
   });
 
   it('P2-13..P2-16: tracks per-band departure wheel, attaches channel_peak to peaking trace, staggers rows after X sort, scans all 4 road corners, and omits unsettled settling', () => {
-    // P2-13: Two separate wheel_lockup departure bands (RL then FR) -> each band retains its own in-band wheel
     const departSeries = createEventSeries(90, (i) => {
       if (i >= 15 && i <= 25) {
         return { departureKind: 'wheel_lockup', lockWheel: 'RL' };
@@ -257,13 +240,12 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
     expect(depBands[0]!.detail).toContain('RL');
     expect(depBands[1]!.detail).toContain('FR');
 
-    // P2-14: channel_peak attaches to peaking trace (RL = index 2), not trace 0 (FL)
     const peakSeries = createEventSeries(60, (i, base, w) => {
       for (let c = 0; c < 4; c += 1) {
         w[base + O.loads + c] = 1500;
       }
       if (i === 30) {
-        w[base + O.loads + 2] = 4500; // RL peaks far above FL (1500)
+        w[base + O.loads + 2] = 4500;
       }
       return {};
     });
@@ -278,13 +260,12 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
         plotRect: { x: 40, y: 10, width: 600, height: 200 },
       },
     });
-    // Check channel_peak directly on a group without higher-priority collision (e.g. torsion where trace 2 peaks)
     const torsionSeries = createEventSeries(60, (i, base, w) => {
       for (let c = 0; c < 4; c += 1) {
         w[base + O.torsion_torque_nm + c] = 100;
       }
       if (i === 35) {
-        w[base + O.torsion_torque_nm + 2] = 600; // RL torsion bar peaks
+        w[base + O.torsion_torque_nm + 2] = 600;
       }
       return {};
     });
@@ -302,15 +283,11 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
     expect(chanPeak).toBeDefined();
     expect(chanPeak!.sampleIndex).toBe(35);
     expect(chanPeak!.value).toBeCloseTo(600, 6);
-    // yMin=0, yMax=800, value=600 -> normY=0.75 -> screenY = 10 + (1 - 0.75) * 200 = 60 (trace 0 at 100 would be 185!)
     expect(chanPeak!.screenY).toBeCloseTo(60, 2);
     expect(chanPeak!.color).toBe(OSCILLOSCOPE_CHANNEL_GROUPS.torsion.traces[2]!.color);
     expect(chanPeak!.color).not.toBe(OSCILLOSCOPE_CHANNEL_GROUPS.torsion.traces[0]!.color);
     expect(peakRes.anchors.some((a) => a.kind === 'peak_load')).toBe(true);
 
-    // P2-15: 2-row calloutRow stagger assigned AFTER left-to-right screenX sort
-    // Priority order (departure@250=100, first_lockup@40=90, min_ride_height@140=82, peak_load@200=78)
-    // is NOT monotonic in X, so sorted X order must strictly alternate row 0, 1, 0, 1!
     const staggerSeries = createEventSeries(300, (i, base, w) => {
       if (i === 40) return { lockWheel: 'FL' };
       if (i === 140) w[base + O.rh_f_mm] = 5.0;
@@ -339,9 +316,7 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
       }
     }
 
-    // P2-16a: Road step on RR corner (O.road_mm + 3) detected even when EXCITATION_ACTIVE is already high
     const rrStepSeries = createEventSeries(120, (i, base, w) => {
-      // FL/FR/RL road stays flat; only RR steps at i = 20
       w[base + O.road_mm + 3] = i >= 20 ? 15.0 : 0;
       if (i < 20) {
         w[base + O.heave_mm] = 0;
@@ -358,7 +333,6 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
     expect(rrStep!.settled).toBe(true);
     expect(rrStep!.settlingIndex).not.toBeNull();
 
-    // P2-16b: Unsettled oscillating signal omits step_settling anchor and marks settled=false
     const unsettledSeries = createEventSeries(100, (i, base, w) => {
       if (i < 15) {
         w[base + O.steer_deg] = 0;
@@ -366,7 +340,6 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
         return {};
       }
       w[base + O.steer_deg] = 6.0;
-      // Persistent +-30% oscillation never enters +-5% band by the last sample
       w[base + O.yaw_rate_deg] = 20 + 6 * Math.sin((i - 15) * 0.65);
       return { excitationActive: true };
     });

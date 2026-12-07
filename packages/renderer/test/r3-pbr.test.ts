@@ -281,7 +281,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
   it('verifies all 3 quality presets, calibrated Bloom thresholds, DenoiseNode flags, and DPR capping', () => {
     expect(Object.keys(QUALITY_PRESETS).sort()).toEqual(['balanced', 'performance', 'ultra']);
 
-    // Ultra: full-res GTAO + DenoiseNode, calibrated Bloom, SMAA, DPR capped at 2
     expect(QUALITY_PRESETS.ultra.gtaoEnabled).toBe(true);
     expect(QUALITY_PRESETS.ultra.gtaoResolutionScale).toBe(1.0);
     expect(QUALITY_PRESETS.ultra.gtaoSamples).toBeGreaterThanOrEqual(12);
@@ -293,7 +292,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(capDevicePixelRatio(3.0, 'ultra')).toBe(2.0);
     expect(capDevicePixelRatio(1.25, 'ultra')).toBe(1.25);
 
-    // Balanced: half-res GTAO + DenoiseNode, calibrated Bloom, SMAA, DPR capped at 1.5
     expect(QUALITY_PRESETS.balanced.gtaoEnabled).toBe(true);
     expect(QUALITY_PRESETS.balanced.gtaoResolutionScale).toBe(0.5);
     expect(QUALITY_PRESETS.balanced.denoiseEnabled).toBe(true);
@@ -304,7 +302,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(capDevicePixelRatio(2.5, 'balanced')).toBe(1.5);
     expect(capDevicePixelRatio(1.0, 'balanced')).toBe(1.0);
 
-    // Performance: GTAO & Denoise disabled, lightweight Bloom, SMAA disabled, DPR locked at 1.0
     expect(QUALITY_PRESETS.performance.gtaoEnabled).toBe(false);
     expect(QUALITY_PRESETS.performance.denoiseEnabled).toBe(false);
     expect(QUALITY_PRESETS.performance.bloomThreshold).toBeCloseTo(1.48, 4);
@@ -385,7 +382,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(cloned.envMap).toBeNull();
     expect(cloned.mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
 
-    // Deep-clone isolation: mutating cloned colors/vectors never mutates source
     cloned.color.setHex(0xff00ff);
     cloned.emissive.setHex(0x00ff00);
     cloned.sheenColor.setHex(0xffffff);
@@ -499,7 +495,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(carbon.anisotropy).toBe(1.0);
     expect(carbon.roughness).toBe(1.0);
     expect(carbon.metalness).toBe(1.0);
-    // Floor carbon clearcoat lowered and roughness/envMapIntensity restrained against silver washout
     expect(carbon.clearcoat).toBeLessThanOrEqual(0.10);
     expect(carbon.clearcoat).toBeGreaterThan(0.0);
     expect(carbon.clearcoatRoughness).toBeGreaterThanOrEqual(0.35);
@@ -507,7 +502,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(carbon.specularIntensity).toBeLessThanOrEqual(0.70);
     expect(carbon.normalMapType).toBe(TangentSpaceNormalMap);
 
-    // Inspect TSL node graph references for carbonNormal negative Y scale and carbonPbr R/G/B swizzles
     expect(carbon.normalNode?.node?.value).toBe(textures.carbonNormal);
     expect(carbon.normalNode?.scaleNode?.value?.x).toBeCloseTo(0.85, 5);
     expect(carbon.normalNode?.scaleNode?.value?.y).toBeCloseTo(-0.85, 5);
@@ -519,7 +513,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(carbon.metalnessNode?.components).toBe('z');
     expect(carbon.metalnessNode?.node?.value).toBe(textures.carbonPbr);
 
-    // Verify §12.1 decalTextBlend material & MRT isolation
     expect(lib.decalTextBlend.transparent).toBe(true);
     expect(lib.decalTextBlend.premultipliedAlpha).toBe(false);
     expect(lib.decalTextBlend.blending).toBe(NormalBlending);
@@ -529,7 +522,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(lib.decalTextBlend.polygonOffsetUnits).toBe(-1);
     expect(lib.decalTextBlend.mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
 
-    // Verify brake glow hook toggling
     const glowNode = vec3(1.5, 0.3, 0.05);
     lib.setBrakeGlowHook({
       emissiveNode: glowNode,
@@ -569,7 +561,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
       expect(mat.envNode).toBe(studioEnv.environmentNode);
     }
 
-    // Passing a TextureNode directly must be rejected by forbidPMREMNode guard
     expect(() =>
       createPbrMaterialLibrary({
         textures,
@@ -577,7 +568,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
       }),
     ).toThrow(/forbidPMREMNode/);
 
-    // Deformed variant shares cache for identical node & keeps envNode without envMap
     const hooks = createMockDeformHooks();
     const v1 = lib.createDeformedVariant('carbonAnisotropic', hooks, 'front-wing-static', SAMPLE_MANIFEST_NODE);
     const v2 = lib.createDeformedVariant('carbonAnisotropic', hooks, 'front-wing-static', SAMPLE_MANIFEST_NODE);
@@ -597,7 +587,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(postSrc).not.toContain('buildStudioBackdropAndVignettePass');
     expect(postSrc).not.toContain('nodeBuilderCache');
 
-    // IEC 61966-2-1 sRGB -> linear accuracy and bottomWarm hotspot elimination
     expect(srgbToLinearChannel(0)).toBe(0);
     expect(srgbToLinearChannel(0.04045)).toBeCloseTo(0.04045 / 12.92, 6);
     expect(srgbToLinearChannel(0.5)).toBeCloseTo(0.214041, 5);
@@ -606,7 +595,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(BOTTOM_WARM_LINEAR[2]).toBeCloseTo(srgbToLinearChannel(0.02 * 0.055), 7);
     expect(BOTTOM_WARM_LINEAR[0]).toBeLessThan(0.002);
 
-    // Native scene.backgroundNode keeps single studio rig backdrop (provingGround shim maps to rig)
     const backdrop = createSceneBackgroundNode('rig');
     expect(backdrop.venueMixUniform.value).toBe(0);
     backdrop.setVenue('provingGround');
@@ -615,7 +603,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(backdrop.venueMixUniform.value).toBe(0);
     backdrop.dispose();
 
-    // Pipeline auto-mounts scene.backgroundNode when absent and restores null on dispose()
     const scene = new Scene();
     const camera = new PerspectiveCamera(36, 16 / 9, 0.1, 100);
     const renderer = createMockRenderer();
@@ -660,14 +647,12 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
         lifecycle,
       });
 
-      // DenoiseNode allocates a 64x64 DataTexture noise map and is tracked for disposal
       const denoiseNoise = trackedTextures.find(
         (t) => t?.isDataTexture && t.image?.width === 64 && t.image?.height === 64,
       );
       expect(denoiseNoise).toBeTruthy();
       const denoiseNoiseDisposeSpy = vi.spyOn(denoiseNoise, 'dispose');
 
-      // SMAA intermediate render targets must use LDR UnsignedByteType (RGBA8) instead of HalfFloat
       const smaaTargets = trackedTargets.filter((rt) =>
         typeof rt?.texture?.name === 'string' && rt.texture.name.startsWith('SMAANode.'),
       );
@@ -676,7 +661,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
         expect(rt.texture.type).toBe(UnsignedByteType);
       }
 
-      // Verify SMAA wraps a post-tonemap/sRGB RTTNode (ToneMappingNode appears inside SMAA's input node)
       const smaaRttTarget = trackedTargets.find(
         (rt) => rt && !smaaTargets.includes(rt) && rt.texture?.type === UnsignedByteType,
       );
@@ -723,7 +707,7 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
 
     const core = new Float64Array(CORE_FRAME_WORD_COUNT);
     const ext = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
-    core[CORE_FRAME_OFFSETS.body_quat] = 1; // w=1 identity
+    core[CORE_FRAME_OFFSETS.body_quat] = 1;
     core[CORE_FRAME_OFFSETS.ride_height_mm] = 30;
     core[CORE_FRAME_OFFSETS.ride_height_mm + 1] = 45;
 
@@ -736,11 +720,9 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
       core[CORE_FRAME_OFFSETS.wheel_pos + i * 3 + 1] = i === 1 ? 0.45 : 0.36;
     }
 
-    // 1. Non-coplanar positive offset above rig padTop (0.004) + steer angle + road_u_mm[0] shaker height
-    // Match real Rust physics: contact_road.y == road_y (+0.035 m) when grounded on +35 mm shaker pad.
-    ext[FRAME_EXTENSION_OFFSETS.road_u_mm] = 35; // FL shaker pad raised +35 mm
+    ext[FRAME_EXTENSION_OFFSETS.road_u_mm] = 35;
     core[CORE_FRAME_OFFSETS.contact_road + 1] = 0.035;
-    core[CORE_FRAME_OFFSETS.wheel_pos + 1] = 0.36 + 0.035; // FL wheel rides on raised pad
+    core[CORE_FRAME_OFFSETS.wheel_pos + 1] = 0.36 + 0.035;
     pp.updateContactShadows(core, BASE_TEST_VIEW, 'rig', {
       extension: ext,
       steerRad: 0.25,
@@ -753,9 +735,9 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
 
     const alphas = shadowMesh.geometry.getAttribute('aShadowAlpha').array as Float32Array;
     expect(alphas[0]).toBeGreaterThan(0.5);
-    expect(alphas[1]).toBe(0); // Wheel 1 lifted -> 0
+    expect(alphas[1]).toBe(0);
     expect(alphas[2]).toBeGreaterThan(0.5);
-    expect(alphas[4]).toBeGreaterThan(0.4); // Unified underbody shadow
+    expect(alphas[4]).toBeGreaterThan(0.4);
 
     const m0 = new Matrix4();
     const m2 = new Matrix4();
@@ -776,12 +758,9 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     m2.decompose(p2, q2, s2);
     m4.decompose(p4, q4, s4);
 
-    // Zero burial / zero coplanar Z-fighting: padTop is at y = 0.004
-    expect(p4.y).toBeGreaterThan(0.006); // underbody sits cleanly above padTop (0.009)
-    expect(p2.y).toBeGreaterThan(p4.y); // wheel sits cleanly above underbody (0.010 > 0.009)
-    // FL shaker pad raised +35 mm lifts FL shadow by 1x road_u (0.008 + 0.035 + 0.003 = 0.046 m, never 2x 0.081 m)
+    expect(p4.y).toBeGreaterThan(0.006);
+    expect(p2.y).toBeGreaterThan(p4.y);
     expect(p0.y).toBeCloseTo(0.008 + 0.035 + 0.003, 5);
-    // Front wheel shadow rotated by steerRad (0.25 rad) while rear wheel stays unsteered
     const flForward = new Vector3(1, 0, 0).applyQuaternion(q0);
     const flYaw = Math.atan2(-flForward.z, flForward.x);
     expect(flYaw).toBeCloseTo(0.25, 3);
@@ -789,7 +768,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     const rlYaw = Math.atan2(-rlForward.z, rlForward.x);
     expect(rlYaw).toBeCloseTo(0, 3);
 
-    // 2. Dynamic spec dimension update enlarges both wheel and underbody footprints
     const largerSpec = {
       wheelbase: 3.9,
       trackFront: 1.72,
@@ -812,7 +790,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(s4After.x).toBeGreaterThan(s4.x);
     expect(s4After.z).toBeGreaterThan(s4.z);
 
-    // Hiding tires hides contact shadows cleanly
     pp.updateContactShadows(core, { ...BASE_TEST_VIEW, showTires: false }, 'rig');
     expect(shadowMesh.visible).toBe(false);
 
@@ -824,7 +801,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     const wheelR = 0.36;
     const loadN = 1800;
 
-    // Pure formula checks for +25 mm, -25 mm, and 30 mm real lift
     const up25 = computeWheelContactShadow(loadN, wheelR + 0.025, 0.025, wheelR, 0.305);
     expect(up25.liftM).toBe(0);
     expect(up25.opacity).toBeCloseTo(0.68, 5);
@@ -838,8 +814,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(lifted30.opacity).toBeCloseTo(0.68 * Math.exp(-0.03 * 22), 5);
     expect(lifted30.opacity).toBeLessThan(up25.opacity);
 
-    // End-to-end PostProcessing updateContactShadows with realistic Rust physics frame:
-    // contact_road.y == road_y when grounded, contact_road.y == road_y + lift when airborne.
     const scene = new Scene();
     const camera = new PerspectiveCamera(36, 16 / 9, 0.1, 100);
     const renderer = createMockRenderer();
@@ -857,7 +831,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     core[CORE_FRAME_OFFSETS.ride_height_mm] = 30;
     core[CORE_FRAME_OFFSETS.ride_height_mm + 1] = 45;
 
-    // 0: +25 mm grounded, 1: -25 mm grounded, 2: +25 mm pad + 30 mm real lift, 3: 0 mm flat grounded
     const roadUMms = [25, -25, 25, 0];
     const liftMs = [0, 0, 0.03, 0];
     for (let i = 0; i < 4; i += 1) {
@@ -879,26 +852,22 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     const q = new Quaternion();
     const s = new Vector3();
 
-    // Corner 0 (+25 mm grounded): shadow at 0.008 + 0.025 + 0.003 = 0.036 m (not 0.061 m), zero lift fade
     shadowMesh.getMatrixAt(0, m);
     m.decompose(p, q, s);
     expect(p.y).toBeCloseTo(0.008 + 0.025 + 0.003, 5);
     expect(alphas[0]).toBeCloseTo(0.68, 4);
 
-    // Corner 1 (-25 mm grounded): shadow tracks signed recessed shaker pad at 0.008 - 0.025 + 0.003 = -0.014 m, rawLift === 0 (VIEW-04)
     shadowMesh.getMatrixAt(1, m);
     m.decompose(p, q, s);
     expect(p.y).toBeCloseTo(0.008 - 0.025 + 0.003, 5);
     expect(alphas[1]).toBeCloseTo(0.68, 4);
 
-    // Corner 2 (+25 mm pad + 30 mm real wheel lift): shadow stays on pad (0.036 m), properly faded by exp(-0.03*22)
     shadowMesh.getMatrixAt(2, m);
     m.decompose(p, q, s);
     expect(p.y).toBeCloseTo(0.008 + 0.025 + 0.003, 5);
     expect(alphas[2]).toBeCloseTo(0.68 * Math.exp(-0.03 * 22), 4);
     expect(alphas[2]).toBeLessThan(alphas[0]!);
 
-    // Corner 3 (0 mm flat grounded): baseline full grounded opacity
     expect(alphas[3]).toBeCloseTo(0.68, 4);
 
     pp.dispose();
@@ -946,7 +915,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     const scene = new Scene();
     const camera = new PerspectiveCamera(36, 16 / 9, 0.1, 100);
 
-    // Software / unsupported timer query context
     const swRenderer = createMockRenderer({ trackTimestamp: false, timerQuerySupported: false });
     const ppSw = createPostProcessingPipeline({
       renderer: swRenderer,
@@ -962,7 +930,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(swStats.cpuSubmitMs).toBeGreaterThanOrEqual(0);
     ppSw.dispose();
 
-    // Hardware timer query supported context resolves GPU timestamp cleanly
     const hwRenderer = createMockRenderer({ trackTimestamp: true, timerQuerySupported: true });
     const ppHw = createPostProcessingPipeline({
       renderer: hwRenderer,
@@ -1022,13 +989,11 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(bgMat.customProgramCacheKey()).toContain('mrt1');
     expect(transparentMat.mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
 
-    // balanced -> ultra keeps gtaoEnabled=true (no unnecessary rebuild)
     pp.setQualityPreset('ultra');
     expect(protoMat.version).toBe(v0);
     expect(bgMat.version).toBe(bgV0);
     expect(protoMat.customProgramCacheKey()).toContain('mrt1');
 
-    // ultra -> performance flips gtaoEnabled true->false (2 MRT -> 1 color target) and clears transparent mrtNode safely
     pp.setQualityPreset('performance');
     expect(protoMat.version).toBeGreaterThan(v0);
     expect(ownKeyMat.version).toBeGreaterThan(ownV0);
@@ -1039,7 +1004,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(transparentMat.mrtNode).toBeNull();
     expect(renderer._nodes.nodeBuilderCache.clear).not.toHaveBeenCalled();
 
-    // performance -> balanced restores 2 MRT & TRANSPARENT_MRT_NORMAL_NODE
     const v1 = protoMat.version;
     pp.setQualityPreset('balanced');
     expect(protoMat.version).toBeGreaterThan(v1);
@@ -1048,7 +1012,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(transparentMat.mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
     expect(renderer._nodes.nodeBuilderCache.clear).not.toHaveBeenCalled();
 
-    // dispose() restores original customProgramCacheKey & mrtNode reversibly
     pp.dispose();
     expect(Object.prototype.hasOwnProperty.call(protoMat, 'customProgramCacheKey')).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(bgMat, 'customProgramCacheKey')).toBe(false);
@@ -1083,9 +1046,8 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     });
 
     const baselinePatched = pp.getPatchedMaterialCount?.() ?? -1;
-    expect(baselinePatched).toBeGreaterThanOrEqual(2); // liveMat + contactShadowRig.material
+    expect(baselinePatched).toBeGreaterThanOrEqual(2);
 
-    // Simulate repeated FX toggle on/off cycles creating & disposing MeshBasicNodeMaterial
     for (let cycle = 0; cycle < 5; cycle += 1) {
       const transientMat = new MeshBasicNodeMaterial({
         color: 0xffaa33,
@@ -1103,7 +1065,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
       expect(pp.getPatchedMaterialCount?.()).toBe(baselinePatched);
     }
 
-    // Track a specific FX material in detail: verify listener add/remove & zero needsUpdate after dispose()
     const fxMat = new MeshBasicNodeMaterial({
       color: 0xff6600,
       transparent: true,
@@ -1122,7 +1083,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(disposeCalls.length).toBe(1);
     const registeredDisposeListener = disposeCalls[0]![1];
 
-    // Simulate FX toggle off: remove mesh and dispose material
     scene.remove(fxMesh);
     fxMat.dispose();
 
@@ -1131,7 +1091,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(pp.getPatchedMaterialCount?.()).toBe(baselinePatched);
     expect(Object.prototype.hasOwnProperty.call(fxMat, 'customProgramCacheKey')).toBe(false);
 
-    // Watch fxMat.needsUpdate & version across MRT-changing quality preset switches
     const fxVersionAfterDispose = fxMat.version;
     const fxNeedsUpdateSpy = vi.fn();
     Object.defineProperty(fxMat, 'needsUpdate', {
@@ -1152,7 +1111,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(fxMat.version).toBe(fxVersionAfterDispose);
     expect(liveMat.version).toBeGreaterThan(liveVersionBeforeSwitch);
 
-    // Pipeline dispose() must unbind all remaining live materials' 'dispose' listeners and clear tracking
     pp.dispose();
     expect(pp.getPatchedMaterialCount?.()).toBe(0);
     expect(liveRemoveSpy).toHaveBeenCalledWith('dispose', expect.any(Function));
@@ -1196,7 +1154,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     asphaltTex.dispose();
     glowTex.dispose();
 
-    // Build synthetic FS01ENV1 binary and verify aligned & unaligned (byteOffset=1) views parse identically
     const headerBytes = new TextEncoder().encode(JSON.stringify({ version: 1, format: 'cubeuv-f16' }));
     const dataStart = (12 + headerBytes.byteLength + 3) & ~3;
     const totalBytes = dataStart + STUDIO_ENV_CUBEUV_BYTES + STUDIO_ENV_SH9_BYTES;
@@ -1208,9 +1165,8 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     const dv = new DataView(aligned.buffer, aligned.byteOffset, aligned.byteLength);
     dv.setUint32(8, headerBytes.byteLength, true);
     aligned.set(headerBytes, 12);
-    // Write recognizable Float16 & SH9 sentinels
-    dv.setUint16(dataStart, 0x3c00, true); // 1.0 in f16
-    dv.setUint16(dataStart + STUDIO_ENV_CUBEUV_BYTES - 2, 0x4200, true); // 3.0 in f16
+    dv.setUint16(dataStart, 0x3c00, true);
+    dv.setUint16(dataStart + STUDIO_ENV_CUBEUV_BYTES - 2, 0x4200, true);
     const shOff = dataStart + STUDIO_ENV_CUBEUV_BYTES;
     dv.setFloat32(shOff, 1.25, true);
     dv.setFloat32(shOff + STUDIO_ENV_SH9_BYTES - 4, -0.75, true);
@@ -1221,7 +1177,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(parsedAligned.sh9Coefficients[0]).toBeCloseTo(1.25, 6);
     expect(parsedAligned.sh9Coefficients[26]).toBeCloseTo(-0.75, 6);
 
-    // Copy to byteOffset = 1 (unaligned) and verify bit-identical parse
     const unaligned = new Uint8Array(totalBytes + 1);
     unaligned.set(aligned, 1);
     const parsedUnaligned = parseStudioEnvBinary(unaligned.subarray(1));
@@ -1266,7 +1221,6 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
       pp.setQualityPreset(presets[(i + 1) % presets.length]!);
       pp.setSize(1920, 1080, 2);
 
-      // Idempotent dispose()
       pp.dispose();
       pp.dispose();
       lib.dispose();

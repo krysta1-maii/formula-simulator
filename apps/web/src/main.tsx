@@ -24,7 +24,6 @@ if (typeof window !== 'undefined') {
   scheduleDeferredServiceWorkerRegistration();
 }
 
-// Retain entry-point exports for worker/sweep tooling bundles.
 export { createPhysicsWorkerClient } from './runtime/worker-client';
 export { SweepWorkerPool } from './runtime/sweep-worker-pool';
 export { createWasmSweepWorkerAdapter } from './runtime/wasm/sweep-pool-adapter';

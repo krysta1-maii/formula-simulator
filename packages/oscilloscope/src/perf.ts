@@ -23,10 +23,6 @@ interface DisjointTimerQueryExt {
 
 const DEFAULT_SAMPLE_CAPACITY = 300;
 
-/**
- * Fixed-size ring buffer for per-frame timing statistics with zero allocation
- * on `record()` and exact percentile readout on `snapshot()`.
- */
 export class TimingWindow {
   private readonly ring: Float64Array;
   private readonly scratch: Float64Array;
@@ -84,10 +80,6 @@ export class TimingWindow {
   }
 }
 
-/**
- * Optional non-blocking WebGL2 GPU timer query tracker using
- * `EXT_disjoint_timer_query_webgl2` when supported by the host GPU.
- */
 export class GpuTimerTracker {
   private readonly gl: WebGL2RenderingContext;
   private readonly ext: DisjointTimerQueryExt | null;
@@ -173,7 +165,6 @@ export class GpuTimerTracker {
       try {
         this.gl.endQuery(this.ext.TIME_ELAPSED_EXT);
       } catch {
-        // Ignore GL error if context already lost
       }
       this.gl.deleteQuery(this.activeQuery);
       this.activeQuery = null;

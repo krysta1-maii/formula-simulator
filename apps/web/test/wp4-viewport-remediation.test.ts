@@ -361,7 +361,6 @@ describe('VIEW-01 local canvas picking coordinate subtraction', () => {
     const flObb = picker.getObbs().find((o) => o.id === 'brakes-tires-fl')!;
     const expectedLocal = projectWorldPointToScreen(flObb.center, camCtrl.camera, width, height);
 
-    // Simulated browser PointerEvent in window coordinates (including left splitter offset & 44 px top bar).
     const clientX = rect.left + expectedLocal.x;
     const clientY = rect.top + expectedLocal.y;
 
@@ -370,17 +369,14 @@ describe('VIEW-01 local canvas picking coordinate subtraction', () => {
     expect(local!.x).toBeCloseTo(expectedLocal.x, 5);
     expect(local!.y).toBeCloseTo(expectedLocal.y, 5);
 
-    // Converted local coordinates hit FL wheel (`brakesAndTires`) cleanly.
     expect(
       picker.pickSubsystem(local!.x, local!.y, width, height, camCtrl.camera, chassisMatrix, false),
     ).toBe('brakesAndTires');
 
-    // Unconverted window coordinates (pre-fix bug) miss FL wheel due to 44 px top bar shift.
     expect(
       picker.pickSubsystem(clientX, clientY, width, height, camCtrl.camera, chassisMatrix, false),
     ).not.toBe('brakesAndTires');
 
-    // Guard invalid/collapsed rects.
     expect(clientToViewportLocalCoords(clientX, clientY, null)).toBeNull();
     expect(clientToViewportLocalCoords(clientX, clientY, { left: 0, top: 44, width: 0, height: 400 })).toBeNull();
     expect(clientToViewportLocalCoords(Number.NaN, clientY, rect)).toBeNull();
@@ -436,7 +432,6 @@ describe('VIEW-02 mountViewport post-await resync to latest committed geometry &
       expect(store.setupTabs.spec().wheelbase).toBeCloseTo(RIG_DEFAULTS.spec.wheelbase, 5);
       expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
 
-      // Start mounting viewport (captures initial wheelbase=3.40 and opaqueBody=true pre-await).
       const mountPromise = store.rigViewport.mountViewport({
         clientWidth: 800,
         clientHeight: 450,
@@ -446,7 +441,6 @@ describe('VIEW-02 mountViewport post-await resync to latest committed geometry &
       expect(seenInitialOpaqueBody).toBe(true);
       expect(store.rigViewport.mounted()).toBe(false);
 
-      // While async factory is still in flight, commit a new wheelbase (3.20 m) and toggle X-ray / labels / fpsCap!
       await store.setupTabs.updateSpecField('wheelbase', 3.2);
       await store.physicsEpisode.solveNow({ resetCursor: true });
       store.viewportObserver.setOpaqueBody(false);
@@ -457,12 +451,9 @@ describe('VIEW-02 mountViewport post-await resync to latest committed geometry &
       expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(false);
       expect(store.rigViewport.overlayVisibility().showLabels).toBe(true);
 
-      // Now resolve the delayed renderer factory.
       factoryDeferred.resolve(createdRenderer.engine);
       await mountPromise;
 
-      // Renderer MUST have received the LATEST post-await committed geometry (3.20 m) and observer state,
-      // never overwritten by the stale pre-await snapshot (3.40 m / opaqueBody=true).
       expect(store.rigViewport.mounted()).toBe(true);
       expect(createdRenderer.getTrackGeometry()?.spec.wheelbase).toBeCloseTo(3.2, 5);
       expect(createdRenderer.getViewportState()?.opaqueBody).toBe(false);
@@ -555,13 +546,11 @@ describe('VIEW-03 stepRenderLoop fpsCap playback throttling vs immediate interac
         await store.rigViewport.mountViewport({ clientWidth: 1280, clientHeight: 720 } as HTMLElement);
         store.graphicsSettings.updateSettings({ fpsCap: fpsCap as FpsCapMode });
 
-        // Drain initial mount frame at t = 1000 ms while paused (positive performance.now() timestamp), then start playback.
         const t0Ms = 1000;
         await flushRaf(t0Ms);
         const baselineCalls = mockRenderer.renderCalls.length;
         expect(baselineCalls).toBe(1);
 
-        // Start playback and pump 120 ticks at exact 120 Hz (dt = 1000 / 120 ms) across 1.0 s.
         store.transport.play();
         const dtMs = 1000 / 120;
         const startCursorS = store.transport.cursorTimeS();
@@ -576,22 +565,18 @@ describe('VIEW-03 stepRenderLoop fpsCap playback throttling vs immediate interac
         );
         const endCursorS = store.transport.cursorTimeS();
 
-        // Pause and verify discrete interaction (seek / layer toggle) triggers immediate single render even within cap window.
         store.transport.pause();
         const beforePauseTickCalls = mockRenderer.renderCalls.length;
         await flushRaf(t0Ms + 120 * dtMs + 2);
         expect(mockRenderer.renderCalls.length).toBe(beforePauseTickCalls + 1);
 
-        // Next tick 2 ms later while paused & idle does NOT render.
         await flushRaf(t0Ms + 120 * dtMs + 4);
         expect(mockRenderer.renderCalls.length).toBe(beforePauseTickCalls + 1);
 
-        // Discrete seek 2 ms later renders IMMEDIATELY despite 30/60 FPS cap window!
         store.transport.seekTime(0.42);
         await flushRaf(t0Ms + 120 * dtMs + 6);
         expect(mockRenderer.renderCalls.length).toBe(beforePauseTickCalls + 2);
 
-        // Discrete layer toggle 2 ms later also renders IMMEDIATELY!
         store.rigViewport.setOverlayVisibility({ showLoads: false });
         await flushRaf(t0Ms + 120 * dtMs + 8);
         expect(mockRenderer.renderCalls.length).toBe(beforePauseTickCalls + 3);
@@ -610,10 +595,8 @@ describe('VIEW-03 stepRenderLoop fpsCap playback throttling vs immediate interac
     };
 
     const res30 = await runScenario('30');
-    // 1 initial force frame from play() + 29 throttled 33.33 ms intervals across 1.0 s = 30 submissions.
     expect(res30.playbackSubmissions).toBe(30);
     expect(res30.cursorDeltaS).toBeCloseTo(1.0, 5);
-    // Accumulated simAdvanceS across skipped 120 Hz frames matches total elapsed playback time (up to last rendered frame).
     expect(res30.totalSimAdvanceS).toBeCloseTo(117 / 120, 4);
     expect(res30.maxPerCallSimAdvanceS).toBeCloseTo(4 / 120, 5);
 
@@ -657,7 +640,7 @@ describe('VIEW-03 stepRenderLoop fpsCap playback throttling vs immediate interac
         episodeEpoch: req.episodeEpoch,
         cancelled: false as const,
         status: 'ready' as const,
-        bundle: makeDynamicEpisodeBundle(req, 0.05), // 50 ms single-shot episode
+        bundle: makeDynamicEpisodeBundle(req, 0.05),
       })),
       decodeReplay: vi.fn(),
       cancel: vi.fn(),
@@ -680,24 +663,19 @@ describe('VIEW-03 stepRenderLoop fpsCap playback throttling vs immediate interac
 
       await flushRaf(1000);
       store.transport.play();
-      // First playback frame at t=1008.33 ms renders immediately (play() discrete start), cursor = 8.33 ms.
       await flushRaf(1008.33);
       const afterStart = mockRenderer.renderCalls.length;
-      // Advance at 120 Hz: at t=1041.67 ms (dt=33.34 ms -> renders at cursor=41.67 ms).
       await flushRaf(1016.67);
       await flushRaf(1025.0);
       await flushRaf(1033.33);
       await flushRaf(1041.67);
       expect(mockRenderer.renderCalls.length).toBe(afterStart + 1);
 
-      // Next tick at t=1050.00 ms hits end of 50 ms episode (`hitEndPause=true`) while inside 30 FPS window (only 8.33 ms elapsed).
       await flushRaf(1050.0);
       expect(store.transport.playState()).toBe('paused');
       expect(store.transport.cursorTimeS()).toBeCloseTo(0.05, 5);
-      // Skipped during cap window, so not rendered yet:
       expect(mockRenderer.renderCalls.length).toBe(afterStart + 1);
 
-      // Once the 33.33 ms fpsCap interval elapses (at t=1076 ms), `playbackRenderDirty` flushes the final resting frame!
       await flushRaf(1076.0);
       expect(mockRenderer.renderCalls.length).toBe(afterStart + 2);
       const lastCall = mockRenderer.renderCalls[mockRenderer.renderCalls.length - 1]!;
@@ -730,13 +708,11 @@ describe('VIEW-06 showLabels controls #rigPickHud visibility without disabling s
       await store.bootWorker();
       await store.rigViewport.mountViewport({ clientWidth: 800, clientHeight: 400 } as HTMLElement);
 
-      // Start with showLabels OFF -> hovering still updates hoveredSubsystem state and click still opens tab.
       store.rigViewport.setOverlayVisibility({ showLabels: false });
       expect(store.rigViewport.overlayVisibility().showLabels).toBe(false);
       expect(store.rigViewport.hoverAt(524, 238)).toBe('brakesAndTires');
       expect(store.rigViewport.hoveredSubsystem()).toBe('brakesAndTires');
 
-      // Toggling showLabels ON/OFF preserves hoveredSubsystem so HUD reacts immediately without moving the pointer.
       store.rigViewport.setOverlayVisibility({ showLabels: true });
       expect(store.rigViewport.overlayVisibility().showLabels).toBe(true);
       expect(store.rigViewport.hoveredSubsystem()).toBe('brakesAndTires');
@@ -745,7 +721,6 @@ describe('VIEW-06 showLabels controls #rigPickHud visibility without disabling s
       expect(store.rigViewport.overlayVisibility().showLabels).toBe(false);
       expect(store.rigViewport.hoveredSubsystem()).toBe('brakesAndTires');
 
-      // Clicking while showLabels is OFF still opens the picked subsystem tab.
       expect(store.rigViewport.pickAt(524, 238)).toBe('brakesAndTires');
       expect(store.setupTabs.activeTab()).toBe('brakesAndTires');
       expect(store.setupTabs.openTabs()).toContain('brakesAndTires');

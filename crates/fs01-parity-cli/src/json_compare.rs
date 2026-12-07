@@ -1,5 +1,3 @@
-//! Structural comparison of every canonical JSON document in a package.
-
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};

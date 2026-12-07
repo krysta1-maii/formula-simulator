@@ -69,7 +69,6 @@ test('TOOL_VERSIONS, MANIFEST_TOOL_VERSIONS, and Node engine spec are decoupled 
   const parsedRoot = validateNodeEngineSpec(rootPkg.engines?.node);
   assert.ok(parsedRoot.minimum[0] >= 22);
 
-  // Supports both legacy single-point Node pins and R5-3 LTS semver ranges.
   assert.deepEqual(validateNodeEngineSpec('22.22.1'), { spec: '22.22.1', isRange: false, minimum: [22, 22, 1] });
   assert.deepEqual(validateNodeEngineSpec('24.22.1'), { spec: '24.22.1', isRange: false, minimum: [24, 22, 1] });
   assert.deepEqual(validateNodeEngineSpec('>=24.0.0 <27'), { spec: '>=24.0.0 <27', isRange: true, minimum: [24, 0, 0] });

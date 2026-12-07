@@ -359,7 +359,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
       expectedExperimentConfigHash: null,
     });
     expect(opened.replaySessionId).toBe('replay-1');
-    // Verify openReplay transferred the binary ArrayBuffer via Transferable list
     const openIdx = worker.requests.findIndex((r) => r.type === 'replayOpen');
     expect(worker.transfers[openIdx]).toEqual([replayBuf]);
 
@@ -368,7 +367,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     expect(series.stride).toBe(TELEMETRY_SAMPLE_WORD_COUNT);
     expect(series.words.byteLength).toBe(5 * TELEMETRY_SAMPLE_WORD_COUNT * 8);
 
-    // replayExport, replayOpen, and replaySeries MUST bypass the 128-entry response cache
     expect(client.cachedResponseCount).toBe(beforeBinaryCached);
 
     await client.dispose();
@@ -428,7 +426,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     }));
     expect(client.isRunning).toBe(true);
 
-    // Pause -> openReplay -> closeReplay restores paused state and live revisions
     await client.control('pause');
     expect(client.isRunning).toBe(false);
     worker.replayClosePayload = {
@@ -441,7 +438,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     expect(client.revisions).toEqual({ geometryRevision: 7, setupRevision: 11 });
     expect(client.isRunning).toBe(false);
 
-    // Play -> openReplay -> closeReplay restores running=true
     await client.control('play');
     expect(client.isRunning).toBe(true);
     worker.replayClosePayload = {
@@ -454,7 +450,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     expect(client.revisions).toEqual({ geometryRevision: 7, setupRevision: 12 });
     expect(client.isRunning).toBe(true);
 
-    // Formal sweepRegisterResult bypasses response cache and sweepApply returns staticFeatures
     const cachedBefore = client.cachedResponseCount;
     const sweepReq = makeSweepRequest();
     const sweepRes = makeSweepResult('completed');
@@ -462,7 +457,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     expect(client.cachedResponseCount).toBe(cachedBefore);
     expect(worker.requests.some((r) => r.type === 'sweepRegisterResult')).toBe(true);
 
-    // v5.4: crossBackend flag forwards cleanly for tauri-hybrid native rayon results
     await client.registerSweepResult(sweepReq, sweepRes, { crossBackend: true });
     expect(client.cachedResponseCount).toBe(cachedBefore);
     const crossRegReq = [...worker.requests].reverse().find((r) => r.type === 'sweepRegisterResult');
@@ -510,7 +504,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     const disposeReq = worker.requests.find((r) => r.type === 'dispose')!;
     expect(worker.terminated).toBe(false);
 
-    // Worker finishes in-flight configure, replaySeries, and a late non-fatal error before disposed
     worker.emit('ack', configReq.requestId, {
       ...makeAck(configReq.requestId!, 'configure', { geometryRevision: 0, setupRevision: 1 }),
       config: makeReady('transferable').config,
@@ -523,7 +516,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
       revisions: { geometryRevision: 0, setupRevision: 1 },
     });
 
-    // Must not have faulted/terminated before the actual disposed message arrives
     expect(worker.terminated).toBe(false);
 
     worker.emit('disposed', disposeReq.requestId, null);
@@ -570,18 +562,14 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
       worker.holdTypes.add('replayExport');
       worker.holdTypes.add('sweepCellFast');
 
-      // 1) Normal request timeout -> late success response
       const timedOutControl = client.control('pause');
       const controlReq = worker.requests.find((r) => r.type === 'control')!;
-      // 2) Normal request timeout -> late non-fatal E_STALE_REVISION error
       const timedOutConfigure = client.configure({ setup: { fuelMass: 25 } }, {
         geometryRevision: 0, setupRevision: 0,
       });
       const configureReq = worker.requests.find((r) => r.type === 'configure')!;
-      // 3) Cache-bypass replayExport timeout -> late success response
       const timedOutExport = client.exportReplay({ format: 'fs01replay', compression: 'gzip' });
       const exportReq = worker.requests.find((r) => r.type === 'replayExport')!;
-      // 4) Cache-bypass sweepCellFast timeout -> late success + late non-fatal error
       const timedOutSweepFastOk = client.runSweepCellFast('grid:1', 0);
       const timedOutSweepFastErr = client.runSweepCellFast('grid:1', 1);
       const sweepFastReqs = worker.requests.filter((r) => r.type === 'sweepCellFast');
@@ -600,13 +588,11 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
         }
       }
 
-      // Cache-bypass requests (replayExport, sweepCellFast) MUST NOT enter responseCache
       expect(client.cachedResponseCount).toBe(cachedBeforeTimeout + 2);
       expect(client.timedOutRequestCount).toBe(5);
       expect(client.isReady).toBe(true);
       expect(worker.terminated).toBe(false);
 
-      // Deliver all late responses and late non-fatal errors
       worker.emit('ack', controlReq.requestId, makeAck(controlReq.requestId!, 'pause', worker.revisions));
       worker.emitError(configureReq.requestId!, 'E_STALE_REVISION', false, {
         revisions: { geometryRevision: 3, setupRevision: 4 },
@@ -624,7 +610,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
       expect(client.isReady).toBe(true);
       expect(worker.terminated).toBe(false);
 
-      // Subsequent live requests continue working cleanly
       worker.holdTypes.clear();
       await expect(client.control('play')).resolves.toMatchObject({ applied: true, command: 'play' });
       const fastWords = await client.runSweepCellFast('grid:1', 2);
@@ -653,7 +638,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
       expect(client.timedOutRequestCount).toBe(MAX_TIMED_OUT_REQUEST_IDS);
       expect(client.isReady).toBe(true);
 
-      // A late FATAL error for a timed-out request MUST still fault the session
       const lastTimedOut = worker.requests[worker.requests.length - 1]!;
       worker.emitError(lastTimedOut.requestId!, 'E_INTERNAL', true);
       expect(client.isReady).toBe(false);
@@ -680,7 +664,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     expect(worker.terminated).toBe(false);
     expect(client.isReady).toBe(false);
 
-    // Subsequent valid init MUST NOT fail with E_BUSY
     const ready = await client.init({ ...baseInit, transport: 'auto' });
     expect(ready.sessionId).toBe('session-1');
     expect(client.isReady).toBe(true);
@@ -688,7 +671,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
   });
 
   it('cleans up transferable consumer and faults on fatal error during auto shared->transferable fallback (P2-4)', async () => {
-    // 1) Auto fallback succeeds when Worker rejects shared with non-fatal E_SAB_UNAVAILABLE
     const okWorker = new ProtocolMockWorker();
     let okInitCalls = 0;
     const origOkPost = okWorker.postMessage.bind(okWorker);
@@ -712,7 +694,6 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     expect(okClient.isReady).toBe(true);
     await okClient.dispose();
 
-    // 2) Auto fallback fails with non-fatal error -> cleans up transferable and resets initializing (retry succeeds)
     const retryWorker = new ProtocolMockWorker();
     let retryInitCalls = 0;
     const origRetryPost = retryWorker.postMessage.bind(retryWorker);
@@ -747,12 +728,10 @@ describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => 
     await expect(retryClient.init(baseOpts)).rejects.toMatchObject({ code: 'E_WASM_INIT', fatal: false });
     expect(retryWorker.terminated).toBe(false);
     expect(retryClient.isReady).toBe(false);
-    // Retry works cleanly without E_BUSY or stale transferable consumer
     const retried = await retryClient.init({ ...baseOpts, transport: 'transferable' });
     expect(retried.transport).toBe('transferable');
     await retryClient.dispose();
 
-    // 3) Auto fallback fails with fatal error (e.g. postMessage throws fatal ProtocolException) -> faults & terminates worker
     const fatalWorker = new ProtocolMockWorker();
     let fatalInitCalls = 0;
     fatalWorker.postMessage = (message: unknown, transfer?: Transferable[]) => {

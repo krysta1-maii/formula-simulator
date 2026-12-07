@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-/**
- * P0-4 · 截图基线流程（零依赖，无新增 devDependency）。
- *
- * 用法：
- *   node tools/ui-screenshot-baseline.mjs save             # docs/assets/*.png → .tmp-review/ui-baseline/ + manifest.json
- *   node tools/ui-screenshot-baseline.mjs compare          # docs/assets 与基线清单比对（sha256 / 字节 / 尺寸）
- *   node tools/ui-screenshot-baseline.mjs compare --allow-diff   # 同上但有差异时仍返回 0
- *   node tools/ui-screenshot-baseline.mjs restore <ref>    # 从 git ref 重建基线（例如 4d43613）
- *   node tools/ui-screenshot-baseline.mjs list             # 打印基线清单
- *
- * 基线目录 `.tmp-review/` 已被 .gitignore 忽略，不污染 Git 历史；随时可用
- * `git show <ref>:docs/assets/<name>` 重建。
- *
- * 仓内**没有像素 diff 工具**（无 pixelmatch / pngjs / sharp）：`compare` 只做 sha256 + 字节 + 尺寸比对，
- * 视觉差异必须人工审阅，清单见 `docs/design/ui-screenshot-baseline.md`。
- */
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

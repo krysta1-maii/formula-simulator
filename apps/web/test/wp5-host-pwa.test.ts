@@ -136,14 +136,12 @@ describe('HOST-01: Batch Episode Worker zero-clock idle', () => {
     const client = createEpisodeWorkerClient({ endpoint: clientEndpoint, initConfig: baseConfig });
 
     try {
-      // 1. Steady-trim solve
       const steady = await client.solve(makeEpisodeRequest({ episodeEpoch: 1, program: null }));
       expect(steady.cancelled).toBe(false);
       expect(adapter.isClockRunning()).toBe(false);
       expect(runtime.isClockAutoStarted).toBe(false);
       expect(runningChanges).toEqual([false]);
 
-      // Simulate 1.0 s of 60 Hz wall-clock worker ticks while idle
       for (let i = 0; i < 60; i += 1) {
         if (runtime.isReady && !adapter.isEpisodeSolving()) {
           if (adapter.advance(1 / 60) > 0) {
@@ -154,14 +152,12 @@ describe('HOST-01: Batch Episode Worker zero-clock idle', () => {
       }
       expect(planStepCalls).toBe(0);
 
-      // 2. Dynamic episode solve
       const dyn = await client.solve(
         makeEpisodeRequest({ episodeEpoch: 2, program: makeDynamicProgram(0.4, 0.1) }),
       );
       expect(dyn.cancelled).toBe(false);
       expect(adapter.isClockRunning()).toBe(false);
 
-      // Simulate another 1.0 s of 60 Hz wall-clock worker ticks while idle
       for (let i = 0; i < 60; i += 1) {
         if (runtime.isReady && !adapter.isEpisodeSolving()) {
           if (adapter.advance(1 / 60) > 0) {
@@ -172,7 +168,6 @@ describe('HOST-01: Batch Episode Worker zero-clock idle', () => {
       }
       expect(planStepCalls).toBe(0);
 
-      // Verify zero unsubscribed live `frame` or `telemetrySamples` messages were ever sent
       const unsubscribed = emittedResponses.filter(
         (m) => m.type === 'frame' || m.type === 'telemetrySamples',
       );
@@ -314,12 +309,10 @@ describe('HOST-02: Tauri episode cancellation IPC wiring', () => {
     expect(host.backendKind).toBe('tauri');
 
     const solvePromise = host.solve(makeEpisodeRequest({ episodeEpoch: 9 }));
-    // Cancel in-flight epoch 9 via host.cancel()
     const cancelAck = await host.cancel(9);
     expect(cancelAck).toEqual({ episodeEpoch: 9, cancelled: true });
     expect(invoked.some((i) => i.cmd === 'fs01_cancel_episode_bundle' && (i.payload as { episodeEpoch: number }).episodeEpoch === 9)).toBe(true);
 
-    // Rust native handler rejects with DesktopError { code: 'E_CANCELLED', ... }
     rejectPendingSolve({ code: 'E_CANCELLED', message: 'episode bundle solve cancelled', fatal: false });
     const solveOutcome = await solvePromise;
     expect(solveOutcome).toEqual({ episodeEpoch: 9, cancelled: true });
@@ -350,7 +343,6 @@ describe('HOST-03: Cross-version 404 lazy Worker load recovery prompts', () => {
     );
     expect(detectedPrompts).toEqual([STALE_APP_VERSION_PROMPT]);
 
-    // Also test async rejection during startSweep (e.g., WASM chunk 404 inside worker init)
     const detectedAsync: string[] = [];
     const asyncFactory = createDefaultSweepPoolFactory({
       onStaleVersionDetected: (prompt) => detectedAsync.push(prompt),
@@ -464,7 +456,6 @@ describe('ENG-04: CDP Canvas2D oscilloscope fallback separation & gate-report PA
 
     const probe = (sandbox.window as { __FS01_TEST_PROBE__: { snapshot: () => Record<string, unknown> } }).__FS01_TEST_PROBE__;
 
-    // 1. Legitimate oscilloscope 2D fallback canvas -> counted in oscilloscope2dFallbackContexts, NOT nonExempt
     const oscCanvas = new FakeCanvas();
     oscCanvas.setAttribute(OSCILLOSCOPE_2D_FALLBACK_ATTR, 'true');
     Object.defineProperty(oscCanvas, OSCILLOSCOPE_2D_FALLBACK_SYMBOL, {
@@ -481,7 +472,6 @@ describe('ENG-04: CDP Canvas2D oscilloscope fallback separation & gate-report PA
       canvas2dTextureUploads: 0,
     });
 
-    // 2. Untagged rogue 2D canvas -> counted in nonExemptCanvas2dContexts
     const rogueCanvas = new FakeCanvas();
     rogueCanvas.id = 'rogue3dBaker';
     expect(rogueCanvas.getContext('2d')).toBeTruthy();
@@ -492,7 +482,6 @@ describe('ENG-04: CDP Canvas2D oscilloscope fallback separation & gate-report PA
       canvas2dTextureUploads: 0,
     });
 
-    // 3. Uploading EVEN a tagged oscilloscope 2D canvas to 3D WebGL2 or WebGPU IMMEDIATELY trips canvas2dTextureUploads
     const gl2 = new FakeWebGL2();
     gl2.texImage2D(0, 0, 0, 0, 0, oscCanvas);
     const gpuQ = new FakeGPUQueue();

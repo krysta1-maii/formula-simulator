@@ -1,9 +1,3 @@
-//! Complete replay checkpoints, a 100 Hz live ring, and isolated replay scratch.
-//!
-//! The display frame is deliberately not used as a checkpoint. Every mutable
-//! dynamics field is copied, and seeking constructs a fresh Sim from the
-//! snapshot's immutable source before restoring that state.
-
 extern crate alloc;
 
 use crate::{
@@ -25,7 +19,6 @@ use fs01_math::{Quat, Scalar, Vec3};
 
 pub const REPLAY_SAMPLE_HZ: u32 = 100;
 pub const REPLAY_CAPACITY: usize = 6000;
-/// Full-episode archive replay capacity inclusive of both endpoints (`t = 0.00 s .. 60.00 s`).
 pub const EPISODE_REPLAY_MAX_SAMPLES: usize = 6001;
 pub const MAX_SAFE_SEED: u64 = (1_u64 << 53) - 1;
 
@@ -471,9 +464,6 @@ pub(crate) fn domain_hash(domain: &[u8], encoded: &[u8]) -> [u8; 32] {
 pub fn physics_config_hash(source: &FlatStateV08, step_hz: u32) -> Result<[u8; 32], ReplayError> {
     validate_step_hz(step_hz)?;
     let mut config = RigConfigV3::from_flat_v08(*source);
-    // FlatStateV08's effective overrides take precedence in static/dynamics.
-    // Collapse a valid mass override into the frozen dryMass/fuelMass schema;
-    // this changes only the identity input, never the live source.
     if source.mass.is_finite() {
         config.spec.dry_mass = source.mass;
         config.setup.fuel_mass = 0.0;
@@ -818,7 +808,6 @@ impl ReplaySnapshot {
         }
     }
 
-    /// Copy all mutable snapshot fields onto an existing scratch Sim built from the same source.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn restore_fields_into(&self, sim: &mut Sim) {
         sim.state = self.state;
@@ -848,7 +837,6 @@ impl ReplaySnapshot {
         sim.initial_residual = self.initial_residual;
     }
 
-    /// Build an independent continuation. No field of the live Sim is borrowed.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn restore_scratch(&self) -> Result<Sim, ReplayError> {
         self.validate()?;
@@ -857,7 +845,6 @@ impl ReplaySnapshot {
         Ok(sim)
     }
 
-    /// Bit-sensitive comparison, including signed zero and every mutable field.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn bitwise_eq(&self, other: &Self) -> bool {
         source_bits_eq(&self.source, &other.source)
@@ -1608,7 +1595,6 @@ impl ReplayRecorder {
         Self::new(initial_input, identity, RevisionToken::default())
     }
 
-    /// Validate the retained timeline and every retained sample against it.
     pub fn validate(&self) -> Result<(), ReplayError> {
         let mut segment = 0;
         let mut step = 0;
@@ -1695,7 +1681,6 @@ impl ReplayRecorder {
                     snapshot.excitation.map(|runtime| runtime.spec),
                     snapshot.current_input.excitation,
                 ) {
-                    // The explicit spec loop and the global preference are independent.
                     (Some(runtime), Some(input)) => spec_bits_eq(&runtime, &input),
                     (None, None) => true,
                     (None, Some(input)) => {
@@ -1727,7 +1712,6 @@ impl ReplayRecorder {
         self.ring.capture(snapshot, self.segment)
     }
 
-    /// Record one substep and stop cleanly without failing snapshot validation if integration diverges.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn step_into_checked(
         &mut self,
@@ -1764,7 +1748,6 @@ impl ReplayRecorder {
         Ok(true)
     }
 
-    /// Record every live substep so an automatic reset-loop cannot fall between samples.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn step_into(
         &mut self,
@@ -2331,14 +2314,12 @@ mod tests {
         .expect("recorder");
         let base = recorder.snapshot(&mut sim).expect("valid baseline");
 
-        // Out-of-range brake disc temperature (< 20 and > 1400)
         for bad_t in [19.9, 1400.1] {
             let mut s = base.clone();
             s.brake_disc_temp_c[0] = bad_t;
             assert_eq!(s.validate(), Err(ReplayError::InvalidSnapshot));
         }
 
-        // Out-of-range dry_mass & wheelbase (with matching physics_config_hash)
         for mutate in [
             Box::new(|src: &mut FlatStateV08| src.dry_mass = 500.0) as Box<dyn Fn(&mut FlatStateV08)>,
             Box::new(|src: &mut FlatStateV08| src.wheelbase = 4.5),
@@ -2352,7 +2333,6 @@ mod tests {
             assert_eq!(s.validate(), Err(ReplayError::InvalidSnapshot));
         }
 
-        // ExcitationSpec parameter range checks
         let valid_spec = crate::excitation::preset(ExcitationKind::HeaveSweep, 0.0);
         assert!(spec_is_valid(&valid_spec));
 
@@ -2400,7 +2380,6 @@ mod tests {
         .expect("episode recorder");
         assert_eq!(recorder.ring.capacity(), EPISODE_REPLAY_MAX_SAMPLES);
 
-        // Capture t = 0.00 s initial frame + 30,000 substeps (60.00 s at 500 Hz) = 6,001 samples.
         recorder.capture(&mut sim).expect("capture t=0");
         let mut eval = Evaluation::default();
         for _ in 0..30_000 {

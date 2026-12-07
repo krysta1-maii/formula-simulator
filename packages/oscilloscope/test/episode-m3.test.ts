@@ -357,7 +357,6 @@ function makeTestGeometrySnapshot(): TrackGeometrySnapshot {
 
 describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progressive updates', () => {
   it('wraps flat 84-f64 words zero-copy, supports sampleCount=1 steady trim and 6001-sample O(1) access', () => {
-    // 1. SteadyTrim (sampleCount = 1)
     const trimWords = buildFlatWords(1, { loadBias: 250, speedBase: 140, axBias: 0.2, ayBias: 0.3 });
     const trimSeries = OscilloscopeSeries.fromFlatWords(trimWords, 1, {
       totalSampleCount: 1,
@@ -365,7 +364,7 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
       activeDurationS: 0,
     });
 
-    expect(trimSeries.words).toBe(trimWords); // strict zero-copy
+    expect(trimSeries.words).toBe(trimWords);
     expect(trimSeries.isFlatBacked).toBe(true);
     expect(trimSeries.count).toBe(1);
     expect(trimSeries.solvedSampleCount).toBe(1);
@@ -385,7 +384,6 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
     expect(trimView!.loads[0]).toBeCloseTo(2350, 6);
     expect(trimView!.speedKph).toBeCloseTo(140, 6);
 
-    // 2. Full 60.00s dynamic episode (6,001 inclusive samples)
     const words6001 = buildFlatWords(6001, { loadBias: 100 });
     const fullSeries = OscilloscopeSeries.fromFlatWords(words6001, 6001);
     expect(fullSeries.words).toBe(words6001);
@@ -393,7 +391,6 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
     expect(fullSeries.count).toBe(6001);
     expect(fullSeries.durationSec).toBeCloseTo(60.0, 6);
 
-    // O(1) lookup by index and tSec (exact midpoint, near-sample rounding, endpoints)
     expect(fullSeries.findNearestIndexByTime(0)).toBe(0);
     expect(fullSeries.findNearestIndexByTime(30.004)).toBe(3000);
     expect(fullSeries.findNearestIndexByTime(30.006)).toBe(3001);
@@ -401,7 +398,6 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
     expect(fullSeries.findNearestIndexByTime(999)).toBe(6000);
     expect(fullSeries.getFieldAt(3000, O6.t)).toBeCloseTo(30.0, 9);
 
-    // Non-uniform timestamp fallback still produces exact nearest index
     const irregular = new Float64Array(5 * STRIDE);
     const customTimes = [0, 0.05, 0.2, 0.9, 2.5];
     for (let i = 0; i < customTimes.length; i += 1) {
@@ -412,7 +408,6 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
     expect(irrSeries.findNearestIndexByTime(0.85)).toBe(3);
     expect(irrSeries.findNearestIndexByTime(2.0)).toBe(4);
 
-    // Copy-on-write safety: mutating via appendBatch must NOT mutate caller's flat Float64Array
     const originalFirstLoad = trimWords[O6.loads]!;
     const extra = buildFlatWords(1, { loadBias: 999 });
     trimSeries.appendBatch(extra, 1, true, STRIDE);
@@ -436,23 +431,20 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
     expect(series.expectedDurationSec).toBeCloseTo(1.99, 6);
     const initialEpoch = series.epochGeneration;
 
-    // Stream 0 -> 50 -> 100 -> 200 in-place
     for (const nextSolved of [50, 100, 200]) {
       for (let i = series.count; i < nextSolved; i += 1) {
         writeEpisodeSample(backing, i, { loadBias: 150 });
       }
       const updated = series.setSolvedSampleCount(nextSolved);
       expect(updated).toBe(nextSolved);
-      expect(series.words).toBe(backing); // never reallocated
-      expect(series.epochGeneration).toBe(initialEpoch); // preserved for incremental GPU upload
+      expect(series.words).toBe(backing);
+      expect(series.epochGeneration).toBe(initialEpoch);
       expect(series.count).toBe(nextSolved);
       expect(series.isProgressive).toBe(nextSolved < total);
     }
 
-    // Defensive clamp when solvedSampleCount exceeds buffer capacity
     expect(series.setSolvedSampleCount(9999)).toBe(total);
 
-    // updateFlatWords adopts a fresh buffer zero-copy without allocating a new OscilloscopeSeries
     const freshWords = buildFlatWords(120, { loadBias: 400 });
     const prevEpoch = series.epochGeneration;
     series.updateFlatWords(freshWords, 120, 120, { totalDurationS: 1.19 });
@@ -517,7 +509,7 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
 
     const loaded = stack.getEpisodeTracks();
     expect(loaded).toHaveLength(2);
-    expect(loaded[0]!.series.words.buffer).toBe(decoded.buffer); // strict zero-copy into FS02 ArrayBuffer!
+    expect(loaded[0]!.series.words.buffer).toBe(decoded.buffer);
     expect(loaded[1]!.series.words.buffer).toBe(decoded.buffer);
     expect(stack.getFocusTrackId()).toBe('track-stiff');
 
@@ -576,13 +568,12 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
     expect(ro!.frictionCorners).not.toBeNull();
     expect(ro!.ggPoint).not.toBeNull();
 
-    // Attached FrictionCirclesRenderer & GgDiagramRenderer synchronized at sample 75
     const fSnap = friction.getStateSnapshot();
     expect(fSnap.corners[0].fx).toBeCloseTo(ro!.frictionCorners![0].fx, 6);
     expect(fSnap.simTime).toBeCloseTo(0.75, 6);
 
     const gSnap = gg.getSnapshot();
-    expect(gSnap.presets).toHaveLength(2); // Active + Baseline A
+    expect(gSnap.presets).toHaveLength(2);
     expect(gSnap.focusTrackId).toBe('single-car');
     expect(gSnap.cursorPoint).not.toBeNull();
     expect(gSnap.cursorPoint!.sampleIndex).toBe(75);
@@ -636,14 +627,12 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
     expect(stack.getFocusTrackId()).toBe('p-stiff');
     expect(focusEvents[focusEvents.length - 1]).toBe('p-stiff');
 
-    // Render and verify focused track uses bold line width (2.2 px) drawn LAST on top
     laneGl.lineWidths.length = 0;
     stack.renderAll();
     expect(laneGl.lineWidths.length).toBeGreaterThan(0);
     expect(laneGl.lineWidths[laneGl.lineWidths.length - 1]).toBeCloseTo(2.2, 5);
-    expect(laneGl.lineWidths).toContain(1.3); // peer tracks recessed thinner
+    expect(laneGl.lineWidths).toContain(1.3);
 
-    // Move cursor to t = 1.00s (sample 100)
     const roStiff = stack.setCursorTime(1.0);
     expect(roStiff).not.toBeNull();
     expect(roStiff!.timeSec).toBeCloseTo(1.0, 6);
@@ -653,7 +642,6 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
     expect(roStiff!.tracks).toHaveLength(4);
     expect(roStiff!.tracks.filter((t) => t.isFocused).map((t) => t.trackId)).toEqual(['p-stiff']);
 
-    // All 4 peer readouts evaluated at exact same timestamp t = 1.00s with distinct values
     const baseFL = roStiff!.tracks[0]!.laneReadouts.loads!.traces[0]!.valueB;
     const stiffFL = roStiff!.tracks[1]!.laneReadouts.loads!.traces[0]!.valueB;
     const softFL = roStiff!.tracks[2]!.laneReadouts.loads!.traces[0]!.valueB;
@@ -665,14 +653,12 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
       expect(tr.tRel).toBeCloseTo(1.0, 6);
     }
 
-    // Companion friction circles & G-G dot match 'p-stiff' at t = 1.00s
     expect(friction.getStateSnapshot().corners[0].fx).toBeCloseTo(roStiff!.tracks[1]!.frictionCorners![0].fx, 6);
     const ggStiff = gg.getSnapshot();
     expect(ggStiff.focusTrackId).toBe('p-stiff');
     expect(ggStiff.presets[1]!.isFocused).toBe(true);
     expect(ggStiff.cursorPoint!.ayG).toBeCloseTo(roStiff!.tracks[1]!.ggPoint!.ayG, 6);
 
-    // Dynamically switch focusTrackId -> 'p-wet'
     const roWet = stack.setFocusTrack('p-wet');
     expect(roWet).not.toBeNull();
     expect(stack.getFocusTrackId()).toBe('p-wet');
@@ -682,7 +668,6 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
     expect(roWet!.timeSec).toBeCloseTo(1.0, 6);
     expect(roWet!.primary!.laneReadouts.loads!.traces[0]!.valueB).toBeCloseTo(wetFL, 6);
 
-    // Friction circles & G-G diagram IMMEDIATELY synchronized to 'p-wet' at t = 1.00s
     expect(friction.getStateSnapshot().corners[0].fx).toBeCloseTo(roWet!.tracks[3]!.frictionCorners![0].fx, 6);
     expect(friction.getStateSnapshot().corners[0].fx).not.toBeCloseTo(roStiff!.tracks[1]!.frictionCorners![0].fx, 1);
 
@@ -693,14 +678,12 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
     expect(ggWet.cursorPoint!.ayG).toBeCloseTo(roWet!.tracks[3]!.ggPoint!.ayG, 6);
     expect(ggWet.cursorPoint!.ayG).not.toBeCloseTo(ggStiff.cursorPoint!.ayG, 1);
 
-    // Lane snapshots also reflect updated focusTrackId & per-track readouts
     const laneSnaps = stack.getLaneSnapshots();
     expect(laneSnaps[0]!.focusTrackId).toBe('p-wet');
     expect(laneSnaps[0]!.viewport!.focusTrackId).toBe('p-wet');
     expect(Object.keys(laneSnaps[0]!.trackReadouts ?? {})).toEqual(['p-base', 'p-stiff', 'p-soft', 'p-wet']);
     expect(readoutEvents[readoutEvents.length - 1]!.focusTrackId).toBe('p-wet');
 
-    // Switching focus via setCursorSample also stays synced
     const roSample40 = stack.setCursorSample(40);
     expect(roSample40!.sampleIndex).toBe(40);
     expect(roSample40!.timeSec).toBeCloseTo(0.4, 6);
@@ -744,7 +727,6 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
     const roLong = stack.setCursorTime(2.5);
     expect(roLong!.sampleIndex).toBe(250);
     expect(roLong!.tracks[0]!.outOfRange).toBe(false);
-    // STATE-05: ended peer track reports outOfRange=true instead of clamping stale tail values.
     expect(roLong!.tracks[1]!.outOfRange).toBe(true);
     expect(roLong!.tracks[1]!.sampleIndex).toBe(-1);
     expect(roLong!.tracks[1]!.laneReadouts.loads).toBeNull();
@@ -793,7 +775,6 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
       { focusTrackId: 'primary-1s' },
     );
 
-    // At exact end of secondary track (t = 0.20s): secondary track is still valid & cross-track delta is finite.
     const roAtEnd = stack.setCursorTime(0.2)!;
     expect(roAtEnd.sampleIndex).toBe(20);
     const peerAtEnd = roAtEnd.tracks.find((t) => t.trackId === 'peer-02s')!;
@@ -806,8 +787,6 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
     expect(snapsAtEnd[0]!.cursorReadout!.traces[0]!.delta).toBeCloseTo(-350, 6);
     expect(snapsAtEnd[0]!.trackReadouts!['peer-02s']).not.toBeNull();
 
-    // Immediately past secondary end (t = 0.21s > 0.20 + 0.005) and well past (t = 0.80s):
-    // secondary track MUST be outOfRange with cleared channel readouts & null cross-track delta.
     for (const targetT of [0.21, 0.8]) {
       const roPast = stack.setCursorTime(targetT)!;
       const primaryPast = roPast.primary!;
@@ -831,7 +810,6 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
       expect(snapsPast[0]!.cursorReadout!.traces[0]!.delta).toBeNull();
     }
 
-    // Focused single-track navigation clamping still works when switching focus to the shorter track.
     const roFocusShort = stack.setFocusTrack('peer-02s')!;
     expect(roFocusShort.sampleIndex).toBe(20);
     expect(roFocusShort.timeSec).toBeCloseTo(0.2, 6);
@@ -856,10 +834,9 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
     stack.mountLaneCanvas('webgl-lane', createMockWebGLCanvas(glTracker.gl), { attachInteraction: false });
     stack.mountLaneCanvas('c2d-lane', c2dTracker.canvas, { attachInteraction: false });
 
-    const totalSamples = 201; // 2.00s at 100 Hz
+    const totalSamples = 201;
     const backing = new Float64Array(totalSamples * STRIDE);
 
-    // Step 0: 0 / 201 solved
     stack.setEpisodeTracks([
       {
         id: 'live-ep',
@@ -886,7 +863,6 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
     const seriesRef = stack.getEpisodeTracks()[0]!.series;
     const prevSolvedXs: number[] = [];
 
-    // Step chunks: 50 -> 100 -> 201
     let filled = 0;
     for (const targetSolved of [50, 100, 201]) {
       for (let i = filled; i < targetSolved; i += 1) {
@@ -898,7 +874,7 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
         totalSampleCount: totalSamples,
       });
       expect(ok).toBe(true);
-      expect(stack.getEpisodeTracks()[0]!.series).toBe(seriesRef); // no reallocation
+      expect(stack.getEpisodeTracks()[0]!.series).toBe(seriesRef);
       expect(seriesRef.words).toBe(backing);
 
       stack.renderAll();
@@ -921,7 +897,6 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
       }
     }
 
-    // Solved frontier monotonically marched rightward: 0.49/2.0 < 0.99/2.0
     expect(prevSolvedXs).toHaveLength(2);
     expect(prevSolvedXs[0]).toBeCloseTo(0.49 / 2.0, 3);
     expect(prevSolvedXs[1]).toBeCloseTo(0.99 / 2.0, 3);
@@ -940,7 +915,6 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
     stack.mountLaneCanvas('lane-1', createMockWebGLCanvas(glTracker.gl), { attachInteraction: false });
     const lane = stack.getLaneRenderer('lane-1')!;
 
-    // 1. Mid-span activeDurationS = 1.5s inside totalDurationS = 3.0s
     stack.setEpisodeTracks([
       {
         id: 't1',
@@ -958,7 +932,6 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
     expect(em.activeDividerNormX).toBeCloseTo(0.5, 5);
     expect(em.activeDividerScreenX).toBeCloseTo(lane.getViewportSnapshot().plotRect.x + lane.getViewportSnapshot().plotRect.width * 0.5, 3);
 
-    // Zoom into free tail [2.0, 3.0]: divider is outside viewport -> null (not NaN or negative)
     stack.setTimeWindow(2.0, 1.0, false);
     stack.renderAll();
     em = lane.getViewportSnapshot().episodeMarkers!;
@@ -966,7 +939,6 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
     expect(em.activeDividerNormX).toBeNull();
     expect(em.activeDividerScreenX).toBeNull();
 
-    // 2. Boundary activeDurationS = 0 (SteadyTrim): no divider, no free tail
     stack.resetView();
     stack.setEpisodeTracks([
       {
@@ -984,7 +956,6 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
     expect(em.activeDividerNormX).toBeNull();
     expect(em.hasFreeTail).toBe(false);
 
-    // 3. Boundary activeDurationS === totalDurationS (no free tail)
     stack.setEpisodeTracks([
       {
         id: 't-exact',
@@ -1001,7 +972,6 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
     expect(em.activeDurationS).toBeCloseTo(2.0, 6);
     expect(em.activeDividerNormX).toBeCloseTo(1.0, 5);
 
-    // 4. Boundary activeDurationS > totalDurationS due to truncatedByStop + divergedAtSample
     stack.setEpisodeTracks([
       {
         id: 't-div',
@@ -1019,7 +989,7 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
     stack.renderAll();
     em = lane.getViewportSnapshot().episodeMarkers!;
     expect(em.hasFreeTail).toBe(false);
-    expect(em.activeDurationS).toBeCloseTo(1.2, 6); // clamped to totalDurationS
+    expect(em.activeDurationS).toBeCloseTo(1.2, 6);
     expect(em.activeDividerNormX).toBeCloseTo(1.0, 5);
     expect(em.truncatedByStop).toBe(true);
     expect(em.truncatedDistanceM).toBeCloseTo(38.4, 6);
@@ -1050,7 +1020,6 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
     stack.mountLaneCanvas('loads', createMockWebGLCanvas(createMockWebGL2().gl), { attachInteraction: false });
     stack.mountLaneCanvas('gap', createMockCanvas2D().canvas, { attachInteraction: false });
 
-    // Start with T_old = 5.0s (501 samples) with a bottoming event at sample 460 (t = 4.60s)
     const longWords = buildFlatWords(501, { bottomIdx: 460 });
     stack.setEpisodeTracks([
       {
@@ -1063,13 +1032,11 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
       },
     ]);
 
-    // Zoom/pan near the end [3.2, 4.8], set calipers [2.5, 4.5], pin cursor at t = 4.10s (sample 410)
     stack.setTimeWindow(3.2, 1.6, false);
     stack.setCaliperRange(2.5, 4.5);
     stack.setCursorTime(4.1);
     stack.renderAll();
 
-    // Capture a stale keypoint anchor from the 5.0s episode (sampleIndex = 460)
     const oldSeries = stack.getEpisodeTracks()[0]!.series;
     const oldAnnotations = detectKeypointsAndBands(oldSeries, {
       channelGroupId: 'loads',
@@ -1099,7 +1066,6 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
           calloutRow: 0,
         };
 
-    // Shrink episode dramatically to T_new = 1.20s (121 samples, truncatedByStop = true)
     const shortWords = buildFlatWords(121, { loadBias: 150 });
     stack.setEpisodeTracks([
       {
@@ -1114,7 +1080,6 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
     ]);
     stack.renderAll();
 
-    // 1. viewWindow defensively clamped within [0, 1.20s] (both start and window!)
     const vp = stack.getSharedViewport();
     expect(Number.isFinite(vp.viewStartSec)).toBe(true);
     expect(Number.isFinite(vp.viewWindowSec)).toBe(true);
@@ -1122,7 +1087,6 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
     expect(vp.viewWindowSec).toBeLessThanOrEqual(1.2 + 1e-6);
     expect(vp.viewStartSec + vp.viewWindowSec).toBeLessThanOrEqual(1.2 + 1e-6);
 
-    // 2. Dual calipers [2.5, 4.5] clamped to [1.2, 1.2] with zero NaN stats
     const cal1 = stack.getCaliperRange()!;
     expect(cal1.t1).toBeCloseTo(1.2, 6);
     expect(cal1.t2).toBeCloseTo(1.2, 6);
@@ -1136,13 +1100,11 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
       expect(Number.isFinite(tr.peakToPeak)).toBe(true);
     }
 
-    // Also verify partial overlap caliper [0.5, 4.5] clamps cleanly to [0.5, 1.2]
     stack.setCaliperRange(0.5, 4.5);
     const calPartial = stack.getCaliperRange()!;
     expect(calPartial.t1).toBeCloseTo(0.5, 6);
     expect(calPartial.t2).toBeCloseTo(1.2, 6);
 
-    // 3. Cursor preserved & clamped to sample 120 (t = 1.20s) with synchronized companions
     expect(stack.getCursorIndex()).toBe(120);
     expect(stack.getCursorTimeSec()).toBeCloseTo(1.2, 6);
     const ro = stack.getMultiTrackCursorReadout()!;
@@ -1152,7 +1114,6 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
     expect(gg.getSnapshot().cursorPoint!.sampleIndex).toBe(120);
     expect(friction.getStateSnapshot().simTime).toBeCloseTo(1.2, 6);
 
-    // 4. Stale keypoint anchor (sampleIndex = 460) normalized & jumped safely with zero OOB/NaN
     const shortSeries = stack.getEpisodeTracks()[0]!.series;
     const clampedAnchor = normalizeKeypointAnchor(staleAnchor, shortSeries)!;
     expect(clampedAnchor).not.toBeNull();
@@ -1170,7 +1131,6 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
     expect(jumpedCalls[0]!.simT).toBeCloseTo(1.2, 6);
     expect(jumpedCalls[0]!.anchor.sampleIndex).toBe(120);
 
-    // 5. Shrink all the way to SteadyTrim (sampleCount = 1, T_new = 0)
     stack.setEpisodeTracks([
       {
         id: 'ep',
@@ -1195,7 +1155,6 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
     expect(trimStats.sampleCount).toBe(1);
     expect(Number.isFinite(trimStats.cplvN)).toBe(true);
 
-    // 6. Extreme / NaN cursor inputs never throw or produce NaN
     expect(stack.setCursorTime(-10)!.sampleIndex).toBe(0);
     expect(stack.setCursorTime(9999)!.sampleIndex).toBe(0);
     expect(stack.setCursorSample(-99)!.sampleIndex).toBe(0);

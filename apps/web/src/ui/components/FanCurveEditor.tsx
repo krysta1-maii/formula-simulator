@@ -137,11 +137,6 @@ export interface FanCurveEditorProps {
   readonly dimension: ExcitationDimensionId;
 }
 
-/**
- * Interactive fan-curve editor (left ~70% curve canvas + right ~30% keypoint & segment
- * scrubbers). Supports click-to-add, drag-to-move, double-click-to-delete keypoints,
- * all 5 waveform segment types, wheel dispatch modes, and live `x -> t` preview.
- */
 export function FanCurveEditor(props: FanCurveEditorProps) {
   const exc = useExcitationTabs();
   const episode = usePhysicsEpisode();
@@ -191,8 +186,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     return 'all';
   };
 
-  // SIM-02: Bind selected corner to the active dispatch mode so `'right'` defaults to FR
-  // and switching to `'left'`/`'right'` moves to the same-axle active wheel automatically.
   createEffect(() => {
     if (props.dimension !== 'road' && props.dimension !== 'grip') return;
     const mode = currentDispatch();
@@ -225,7 +218,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
 
   const curve = createMemo<PiecewiseCurveV1 | null>(() => exc.getCurve(target()));
 
-  // Clamp selected indices when curve length changes.
   createEffect(() => {
     const c = curve();
     if (!c || c.keyframes.length === 0) return;
@@ -387,11 +379,9 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
 
   return (
     <div class="bench-body" id="excitationBenchBody">
-      {/* Left ~70%: Interactive Fan-Curve Canvas */}
       <div class="curve-pane">
         <div class="curve-toolbar">
           <div class="curve-toolbar-group">
-            {/* Sub-channel / wheel selector */}
             <Show when={props.dimension === 'road' || props.dimension === 'grip'}>
               <select
                 id="curveDispatchSelect"
@@ -482,7 +472,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               </div>
             </Show>
 
-            {/* 5-waveform segment selector */}
             <span class="grp-cap">波形</span>
             <div id="segWaveformBar" class="seg-selector" role="group" aria-label="区间波形选择">
               <For each={CURVE_SEGMENT_KINDS}>
@@ -560,7 +549,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             onPointerCancel={handleSvgPointerUp}
             onLostPointerCapture={handleSvgPointerUp}
           >
-            {/* Plot grid */}
             <rect x={PAD_L} y={PAD_T} width={plotW()} height={plotH()} fill="#0D0E10" stroke="#24272E" stroke-width="1" />
             <For each={yTicks()}>
               {(val) => (
@@ -612,7 +600,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               )}
             </For>
 
-            {/* Baseline reference line */}
             <line
               x1={PAD_L}
               y1={yToPx(meta().baseline)}
@@ -623,7 +610,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               stroke-dasharray="4 3"
             />
 
-            {/* Selected segment subtle band highlight */}
             <Show when={selectedSegmentBounds()}>
               {(b) => (
                 <rect
@@ -638,7 +624,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               )}
             </Show>
 
-            {/* Curve fill & waveform polyline */}
             <Show when={sampledPolyline().line}>
               <polygon points={sampledPolyline().fill} fill={meta().color} fill-opacity="0.14" />
               <polyline
@@ -650,7 +635,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               />
             </Show>
 
-            {/* Draggable keypoint handles (double-click to delete) */}
             <Show when={curve()}>
               {(c) => (
                 <For each={c().keyframes}>
@@ -696,7 +680,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               )}
             </Show>
 
-            {/* Top-left channel label */}
             <text
               x={PAD_L + 6}
               y={PAD_T + 12}
@@ -710,7 +693,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
         </div>
       </div>
 
-      {/* Right ~30%: Keypoint & Segment Scrubbers */}
       <div class="scrubber-pane">
         <div class="scrubber-pane-head">
           <span id="kpInspectorTitle">关键点与区间参数</span>

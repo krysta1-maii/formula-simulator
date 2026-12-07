@@ -125,7 +125,6 @@ function probeDesktopGpuRenderer(
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     }
   } catch {
-    // Fall back to boot milestones GPU info when WebGL probing is unavailable.
   }
 
   const softwareGpu = Boolean(
@@ -137,11 +136,6 @@ function probeDesktopGpuRenderer(
   return { renderer, vendor, softwareGpu, source };
 }
 
-/**
- * Automated real-host smoke driver activated ONLY when the Tauri host is launched
- * with `FS01_SMOKE_MODE=tti` or `FS01_SMOKE_MODE=e2e` by `tools/verify-r5-desktop.mjs`.
- * Zero side effects in normal desktop sessions.
- */
 export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): void {
   if (!isTauriDesktop()) return;
 
@@ -206,7 +200,6 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           throw new Error('FS01_SMOKE_TEMP_DIR and FS01_TEST_ALLOW_DIRECT_IO=1 are required for e2e mode');
         }
 
-        // 1. Offline & SW-free desktop verification
         const offlineChecks = {
           protocol: window.location.protocol,
           serviceWorkerRegistrations: swRegistrations,
@@ -215,7 +208,6 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           deferredNoHwGpu: milestones.deferredNoHwGpu,
         };
 
-        // 2. Native Rayon sweep over binary ipc::Channel + crossBackend: true registration + atomic sweepApply (<1e-6)
         store.sweep.setGridSize('16x16');
         store.sweep.setManeuver('kerbStrike');
         const sweepStartMs = performance.now();
@@ -229,14 +221,12 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           throw new Error(`Native sweepApply failed: ${JSON.stringify(applySummary)}`);
         }
 
-        // 3. Export completed sweep to native Parquet (reusing fs01-physics write_parquet)
         const parquetPath = joinPath(tempDir, 'smoke-sweep.parquet');
         const parquetSave = await saveNativeSweepParquet(sweepRes.runId, 'smoke-sweep.parquet', parquetPath);
         if (!parquetSave.saved || parquetSave.byteLength <= 100) {
           throw new Error(`Parquet export failed: ${JSON.stringify(parquetSave)}`);
         }
 
-        // 4. Export 100 Hz replay (.fs01replay gz + .csv) & setup (.json) via InvokeBody::Raw
         store.oscilloscope.loadSyntheticSeriesForBenchmark(6_000, true);
         const replayExport = await store.oscilloscope.exportReplayFile('fs01replay', 'gzip', false);
         const replayPath = joinPath(tempDir, 'smoke-replay.fs01replay');
@@ -250,7 +240,6 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
         const setupPath = joinPath(tempDir, 'smoke-setup.json');
         const setupSave = await saveNativeBinaryFile('json', setupText, 'smoke-setup.json', setupPath);
 
-        // 5. Open symmetry checks (§8.6.2): allow .fs01replay & .json, FORBID .parquet & .csv
         const openedReplay = await openNativeReplayFile(replayPath);
         if (openedReplay.cancelled || !openedReplay.data || openedReplay.data.byteLength !== replayExport.byteLength) {
           throw new Error('Native open .fs01replay roundtrip mismatch');
@@ -278,7 +267,6 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           csvOpenRejectedCode = err instanceof ProtocolException ? err.code : String(err);
         }
 
-        // 6. v0.9.0 multi-preset binary comparison & graphics settings check
         let presetCompareCheck: { ok: boolean; trackCount: number; minSamples: number } = {
           ok: true,
           trackCount: 0,

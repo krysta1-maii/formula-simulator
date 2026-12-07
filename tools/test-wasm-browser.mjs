@@ -179,13 +179,9 @@ async function main(chromePath) {
     check(entry.name, entry.ok, entry.ok ? summarize(entry.detail) : entry.error);
   }
 
-  // Use a fresh, equally isolated document so functional-test snapshots and caches
-  // cannot contaminate the lifecycle baseline.
   await browser.send('Page.navigate', { url: serverOrigin + '/?lifecycle' });
   await waitForFixture();
 
-  // Warm CDP memory instrumentation first, then run 20 lifecycles for M20 and 40 more for M60
-  // so both M20 and M60 use an identical post-run 2-GC protocol without idle 4-GC bytecode flushing.
   const instrumentationWarmup = await memorySnapshot('memory-instrumentation-warmup');
   const warmup = await evaluateAsyncJson('window.__wasmBrowserTest.lifecycle(20)');
   await sleep(500);

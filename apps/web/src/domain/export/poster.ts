@@ -32,18 +32,14 @@ export interface PosterPalette {
 }
 
 export interface PosterExportOptions {
-  /** Freshly captured 3D canvas or ImageBitmap from RendererEngine.captureFrame*(). */
   readonly source: CanvasImageSource;
   readonly sourceWidth: number;
   readonly sourceHeight: number;
   readonly config: RigConfigV3;
-  /** Optional UI display unit override (`'N'` or `'kg'`); defaults to `config.view.units`. */
   readonly units?: LoadUnit;
   readonly staticFeatures: StaticFeatures | null;
   readonly telemetry: PosterTelemetrySnapshot;
-  /** Injected drawing-surface palette provided by the composition root. */
   readonly palette: PosterPalette;
-  /** Optional injected binary file sink for native desktop save dialogs. */
   readonly fileSink?: FileSink;
   readonly triggerDownload?: boolean;
 }
@@ -93,10 +89,6 @@ function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
-/**
- * Composes an on-demand engineering poster PNG combining the live 3D frame with
- * chassis setup & telemetry callouts. Strictly on-demand (zero startup Canvas2D).
- */
 export async function exportEngineeringPoster(
   options: PosterExportOptions,
 ): Promise<PosterExportResult> {
@@ -114,7 +106,6 @@ export async function exportEngineeringPoster(
 
     const { palette } = options;
 
-    // Dark studio backdrop gradient behind the rendered 3D frame.
     const background = ctx.createLinearGradient(0, 0, 0, height);
     background.addColorStop(0, palette.backdropTop);
     background.addColorStop(0.44, palette.backdropMid);
@@ -124,7 +115,6 @@ export async function exportEngineeringPoster(
 
     ctx.drawImage(options.source, 0, 0, width, height);
 
-    // Subtle edge vignette for technical callout legibility.
     const vignette = ctx.createRadialGradient(
       width / 2,
       height * 0.45,
@@ -142,7 +132,6 @@ export async function exportEngineeringPoster(
     const pad = Math.round(34 * scale);
     const maxHeaderW = Math.max(80, width - pad * 2);
 
-    // Header branding bar.
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = palette.titleText;
     ctx.font = `600 ${Math.round(22 * scale)}px "Helvetica Neue", Arial, sans-serif`;
@@ -158,7 +147,6 @@ export async function exportEngineeringPoster(
       maxHeaderW,
     );
 
-    // Bottom-left engineering telemetry & setup summary card.
     const cardW = Math.min(Math.round(416 * scale), Math.max(200, width - pad * 2));
     const cardH = Math.min(Math.round(216 * scale), Math.max(120, height - pad * 2));
     const cardX = pad;
@@ -252,7 +240,6 @@ export async function exportEngineeringPoster(
 
     blob = await canvasToPngBlob(canvas);
   } finally {
-    // Release full-resolution composite canvas backing store even if drawing/encoding fails.
     canvas.width = 0;
     canvas.height = 0;
   }

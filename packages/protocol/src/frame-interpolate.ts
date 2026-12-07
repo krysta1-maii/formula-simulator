@@ -21,11 +21,6 @@ const OFF_WHEEL_QUAT_3 = CORE_FRAME_OFFSETS.wheel_quat + 12;
 
 const OFF_EULER_DEG = FRAME_EXTENSION_OFFSETS.euler_deg;
 
-/**
- * Exact Core frame (`144 × f64`) scalar indices that hold discrete integers,
- * revisions, bitmasks, or enum codes and MUST NEVER be linearly interpolated.
- * Always preserved from the left endpoint sample `idx0` during inter-frame evaluation.
- */
 export const CORE_FRAME_DISCRETE_OFFSETS: readonly number[] = Object.freeze([
   OFF_FRAME_SEQ,
   OFF_GEOMETRY_REVISION,
@@ -37,11 +32,6 @@ export const CORE_FRAME_DISCRETE_OFFSETS: readonly number[] = Object.freeze([
   OFF_TIRE_STATUS + 3,
 ] as const);
 
-/**
- * Exact Core frame (`144 × f64`) base indices of all 5 unit quaternions (`[w, x, y, z]`)
- * interpolated via shortest-arc normalized linear interpolation (`nlerp`):
- * `body_quat` (`8..11`) and `wheel_quat[0..3]` (`34..37`, `38..41`, `42..45`, `46..49`).
- */
 export const CORE_FRAME_QUAT_OFFSETS: readonly number[] = Object.freeze([
   OFF_BODY_QUAT,
   OFF_WHEEL_QUAT_0,
@@ -50,17 +40,12 @@ export const CORE_FRAME_QUAT_OFFSETS: readonly number[] = Object.freeze([
   OFF_WHEEL_QUAT_3,
 ] as const);
 
-/**
- * Exact Extension frame (`30 × f64`) scalar indices holding wrapped Euler angles in degrees
- * (`euler_deg[3] = [roll, pitch, yaw]`) interpolated along the shortest angular arc across `±180°`.
- */
 export const FRAME_EXTENSION_ANGLE_DEG_OFFSETS: readonly number[] = Object.freeze([
   OFF_EULER_DEG,
   OFF_EULER_DEG + 1,
   OFF_EULER_DEG + 2,
 ] as const);
 
-/** Sample-index snap epsilon guarding exact `k / sampleHz * sampleHz` IEEE-754 round-trips. */
 const EXACT_SAMPLE_EPS = 1e-11;
 
 function copySampleInto(
@@ -161,23 +146,6 @@ function lerpAngleDeg(a: number, b: number, alpha: number): number {
   return out;
 }
 
-/**
- * Zero-allocation frame evaluator over a contiguous episode `framesF64` buffer
- * (`sampleCount × 174` words: `144` core + `30` extension per sample).
- *
- * - `snapToSample === true`: copies the nearest clamped sample `k ∈ [0, sampleCount - 1]` verbatim.
- * - `snapToSample === false`: performs linear `lerp` on continuous scalars/vectors, shortest-arc
- *   normalized `nlerp` (sign-flipping on `dot < 0`) on `body_quat` and all 4 `wheel_quat`,
- *   shortest-angle `lerp` across `±180°` on `euler_deg[3]`, finite-safe handling on NaN-allowing
- *   diagnostic channels (`motion_ratio`, `rocker_residual_mm`), and exact left-endpoint copy on all
- *   discrete fields (`frame_seq`, `geometry_revision`, `setup_revision`, `solver_flags`,
- *   `tire_status_code[4]`).
- * - Safely clamps `sampleCount === 1`, `tSec <= 0`, `tSec >= (sampleCount - 1) / sampleHz`,
- *   and non-finite `tSec` (`NaN` / `-Infinity` → sample `0`, `+Infinity` → sample `sampleCount - 1`).
- *
- * Returns the resolved sample index (snapped index when exact/snapped, or left index `idx0` when
- * interpolated) without allocating any heap objects.
- */
 export function evaluateEpisodeFrameAtTime(
   framesF64: Float64Array,
   sampleCount: number,
@@ -257,14 +225,12 @@ export function evaluateEpisodeFrameAtTime(
   const base0 = idx0 * FRAME_PAIR_WORD_COUNT;
   const base1 = idx1 * FRAME_PAIR_WORD_COUNT;
 
-  // 1. Linear interpolation over all 144 core words (finite-safe for NaN-capable diagnostic fields).
   for (let i = 0; i < CORE_FRAME_WORD_COUNT; i += 1) {
     const va = framesF64[base0 + i]!;
     const vb = framesF64[base1 + i]!;
     outCore[i] = Number.isFinite(va) && Number.isFinite(vb) ? va + (vb - va) * alpha : va;
   }
 
-  // 2. Preserve left-endpoint discrete integers / revisions / bitmasks / enum codes without interpolation.
   outCore[OFF_FRAME_SEQ] = framesF64[base0 + OFF_FRAME_SEQ]!;
   outCore[OFF_GEOMETRY_REVISION] = framesF64[base0 + OFF_GEOMETRY_REVISION]!;
   outCore[OFF_SETUP_REVISION] = framesF64[base0 + OFF_SETUP_REVISION]!;
@@ -274,14 +240,12 @@ export function evaluateEpisodeFrameAtTime(
   outCore[OFF_TIRE_STATUS + 2] = framesF64[base0 + OFF_TIRE_STATUS + 2]!;
   outCore[OFF_TIRE_STATUS + 3] = framesF64[base0 + OFF_TIRE_STATUS + 3]!;
 
-  // 3. Shortest-arc normalized quaternion interpolation (nlerp) for body_quat and all 4 wheel_quat.
   nlerpQuatInto(framesF64, base0, base1, OFF_BODY_QUAT, alpha, outCore);
   nlerpQuatInto(framesF64, base0, base1, OFF_WHEEL_QUAT_0, alpha, outCore);
   nlerpQuatInto(framesF64, base0, base1, OFF_WHEEL_QUAT_1, alpha, outCore);
   nlerpQuatInto(framesF64, base0, base1, OFF_WHEEL_QUAT_2, alpha, outCore);
   nlerpQuatInto(framesF64, base0, base1, OFF_WHEEL_QUAT_3, alpha, outCore);
 
-  // 4. Linear interpolation over all 30 extension words (finite-safe for rocker_residual_mm).
   const extBase0 = base0 + CORE_FRAME_WORD_COUNT;
   const extBase1 = base1 + CORE_FRAME_WORD_COUNT;
   for (let i = 0; i < FRAME_EXTENSION_WORD_COUNT; i += 1) {
@@ -290,7 +254,6 @@ export function evaluateEpisodeFrameAtTime(
     outExt[i] = Number.isFinite(va) && Number.isFinite(vb) ? va + (vb - va) * alpha : va;
   }
 
-  // 5. Shortest-angle wrap-safe interpolation for euler_deg[3] ([roll, pitch, yaw] in degrees).
   outExt[OFF_EULER_DEG] = lerpAngleDeg(
     framesF64[extBase0 + OFF_EULER_DEG]!,
     framesF64[extBase1 + OFF_EULER_DEG]!,

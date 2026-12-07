@@ -1,9 +1,3 @@
-//! Deterministic steady-state trim for static, straight cruise, and cornering.
-//!
-//! Candidate evaluation uses the same road-frame force buckets as the dynamics
-//! core, but owns a separate scratch state. Static spring reference lengths are
-//! immutable inputs. No golden result is embedded in this module.
-
 use crate::{
     aero,
     config::{FlatStateV08, Regime, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, GRAVITY, RAD},
@@ -35,8 +29,6 @@ const SIM_BUMP_STIFFNESS: Scalar = 420000.0;
 const SIM_BUMP_REF: Scalar = 0.012;
 const SIM_BUMP_DAMPING: Scalar = 4500.0;
 
-
-/// Independent input boundary used by dynamics and the parity executable.
 #[derive(Clone, Copy, Debug)]
 pub struct TrimInput<'a> {
     pub source: &'a FlatStateV08,
@@ -125,7 +117,6 @@ pub struct TrimAero {
     pub x_co_p: Scalar,
 }
 
-/// Fixed-capacity UTF-8 label storage that keeps TrimResult Copy and no_std.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TrimLabel {
     bytes: [u8; 256],
@@ -283,8 +274,6 @@ fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> bool {
     }
 }
 
-// Number.prototype.toFixed chooses the larger integer on an exact tie. Work
-// directly from the binary64 rational value instead of rounding value * 10^f.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
 fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> bool {
@@ -369,7 +358,6 @@ fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> bool {
     }
 }
 
-/// Frozen v5 TrimResult payload; arrays use FL, FR, RL, RR order.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrimResult {
     pub regime: Regime,
@@ -423,7 +411,6 @@ fn quaternion_from_euler(pitch: Scalar, roll: Scalar) -> Quat {
     let sp = scalar::sin(pitch * 0.5);
     let cr = scalar::cos(roll * 0.5);
     let sr = scalar::sin(roll * 0.5);
-    // Preserve the two JS quaternion multiplications, including signed zeros.
     let q = Quat::identity()
         .multiply(Quat::new(cp, 0.0, 0.0, sp))
         .multiply(Quat::new(cr, sr, 0.0, 0.0));
@@ -435,9 +422,6 @@ fn quaternion_from_euler(pitch: Scalar, roll: Scalar) -> Quat {
     }
 }
 
-/// Gaussian elimination with partial pivoting and the golden 1e-12 pivot gate.
-// Indexed writes preserve the golden elimination order; negated `>` also
-// rejects NaN, which is required by the singular-system guard.
 #[allow(clippy::needless_range_loop, clippy::neg_cmp_op_on_partial_ord)]
 #[inline(never)]
 fn solve_linear_n(n: usize, augmented: &mut [[Scalar; 6]; 6], right: &mut [Scalar; 6]) -> bool {
@@ -506,8 +490,6 @@ pub fn solve_linear<const N: usize>(
     Some(core::array::from_fn(|i| right[i]))
 }
 
-// Math.atanh is not available in core. Preserve V8's fdlibm log1p path and
-// expression order so the low-slip inverse remains bit-compatible with Node.
 fn atanh(value: Scalar) -> Scalar {
     if value.is_nan() {
         return value;
@@ -541,8 +523,6 @@ fn atanh(value: Scalar) -> Scalar {
     }
 }
 
-/// Invert combined-slip Fx at fixed lateral slip.
-// Negated `>` deliberately treats NaN as a failed inverse, like the JS guard.
 #[allow(clippy::neg_cmp_op_on_partial_ord)]
 #[must_use]
 pub fn invert_tire_kappa(
@@ -609,7 +589,6 @@ pub fn invert_tire_kappa(
     }
 }
 
-/// Invert kappaSS over all max(abs(vLong), abs(vWheel), vEps) branches.
 #[must_use]
 pub fn omega_from_kappa(v_long: Scalar, kappa: Scalar, wheel_radius: Scalar) -> Scalar {
     let radius = if wheel_radius > 0.05 {
@@ -699,8 +678,6 @@ impl EvalCorner {
 struct Evaluation {
     force: Vec3,
     moment: Vec3,
-    // Retain diagnostic buckets and candidate aero without changing packing,
-    // which intentionally reads the shared latest-aero scratch.
     #[allow(dead_code)]
     moment_normal: Vec3,
     #[allow(dead_code)]
@@ -788,8 +765,6 @@ struct Scratch<'a> {
     seeds: [Option<CornerSeed>; 4],
     ratios: InstantRatioFilter,
     aero: aero::AeroConfig,
-    // JS simEvaluate shares this result object across candidates. The final
-    // packed telemetry observes the latest call, including a rejected trial.
     latest_aero: aero::AeroResult,
     ev: Evaluation,
 }
@@ -853,8 +828,6 @@ fn evaluate_dynamic_into(
     let reference = scratch.reference;
     let source = &reference.source;
     let mass = reference.mass;
-    // The reference point is reconstructed from the CG state by simEvaluate;
-    // the accumulated moment arm still uses the original CG state.
     let omega_road = rotate(q, omega_body);
     let gravity = reference.frame.gravity_local;
     let mut force = Vec3::new(mass * gravity.x, mass * gravity.y, mass * gravity.z);
@@ -978,8 +951,6 @@ fn evaluate_dynamic_into(
             let viscous = SIM_BUMP_DAMPING * penetration_ratio * compression_velocity;
             bump_force = scalar::js_max(0.0, elastic + viscous);
         }
-        // Match 03-suspension.js road-point expression order exactly. The
-        // general Vec3 apply+add helper adds bodyPos last; golden adds it first.
         let local = slot.solved.contact_body;
         let tx = 2.0 * (q.y * local.z - q.z * local.y);
         let ty = 2.0 * (q.z * local.x - q.x * local.z);
@@ -990,8 +961,6 @@ fn evaluate_dynamic_into(
             body_point.z + local.z + q.w * tz + (q.x * ty - q.y * tx),
         );
         if !slot.solved.ok && slot.solved.contact_road.is_finite() {
-            // The degraded solver has already projected and re-closed this exact
-            // road point. Re-rotating its corrected body point changes ULPs.
             contact = slot.solved.contact_road;
         }
         let contact_arm = contact.sub(cg);
@@ -1047,7 +1016,6 @@ fn evaluate_dynamic_into(
     }
 
     let mut body_fwd_x = 1.0 - 2.0 * (q.z * q.z + q.y * q.y);
-    // JS uses q[1]*q[3]-q[0]*q[2], where q=[w,x,y,z].
     let mut body_fwd_z = 2.0 * (q.x * q.z - q.w * q.y);
     let body_fwd_len = scalar::js_hypot2(body_fwd_x, body_fwd_z);
     if body_fwd_len > 1e-9 {
@@ -1578,7 +1546,6 @@ struct CornerSolution {
     residual: Scalar,
     iterations: u32,
     steer_deg: Scalar,
-    // Retain the complete corner diagnosis for the failure/safe-state path.
     #[allow(dead_code)]
     max_usage: Scalar,
     #[allow(dead_code)]
@@ -1887,8 +1854,6 @@ fn static_result(reference: &StaticReference) -> TrimResult {
     }
 }
 
-/// Evaluate the six road-frame residuals at an explicit candidate vector.
-/// This diagnostic creates fresh scratch state and never modifies the reference.
 #[must_use]
 pub fn evaluate_residual(
     input: &TrimInput<'_>,
@@ -1908,7 +1873,6 @@ pub fn evaluate_residual(
     evaluate_candidate(&mut scratch, v0, r0, z, is_corner).res6
 }
 
-/// Compute static, cruise, or circular-corner trim without global state.
 #[must_use]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {

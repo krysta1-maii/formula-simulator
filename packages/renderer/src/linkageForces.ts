@@ -1,30 +1,3 @@
-/**
- * linkageForces.ts — 6-rod statically determinate suspension linkage load-path solver (v0.9.0 M2).
- *
- * Each corner's double-wishbone + push/pullrod + tie-rod forms a 6-member spatial truss
- * connecting the upright (wheel carrier) to the chassis / steering rack.
- *
- * Per-frame formulation (zero heap allocation):
- * 1. Transform all 6 rod endpoints, wheel hub center `r_hub`, and tire contact patch `r_cp`
- *    into the chassis (body) coordinate frame.
- * 2. Transform external tire forces (road normal load `Fz` along road +Y, wheel-local `tire_fx`
- *    along wheel-local forward, `tire_fy` along wheel-local right) into the chassis frame.
- * 3. Compute the external moment about `r_hub` using contact-patch lever arm `r_cp - r_hub`:
- *    - Outboard brake caliper (`tire_fx < 0`): caliper is mounted on the upright, so braking
- *      torque is internal to the wheel+upright assembly and the FULL contact-patch pitching
- *      moment `(r_cp - r_hub) x F_long` is reacted by the suspension linkages (anti-dive/anti-lift).
- *    - Inboard differential halfshaft (`!front && tire_fx > 0`): halfshaft supplies pure drive
- *      torque along the wheel spin axis `u_spin` directly from the chassis-mounted differential,
- *      cancelling the spin-axis component `((r_cp - r_hub) x F_long) . u_spin` on the upright.
- * 4. Assemble the 6x6 spatial screw (Plücker wrench) equilibrium matrix `A` with normalized
- *    moment rows (`1 / L_ref`) and solve `(A^T A + lambda I) f = A^T b` using preallocated
- *    Gaussian elimination with partial pivoting (tiny Tikhonov regularization prevents any
- *    singularity / NaN on degenerate kinematics).
- *
- * Sign convention:
- *   f > 0 : TENSION  (rod pulls upright toward chassis)  -> Blue
- *   f < 0 : COMPRESSION (rod pushes upright away)        -> Red
- */
 import { Matrix4, Quaternion, Vector3 } from 'three/webgpu';
 import { CORE_FRAME_OFFSETS } from '@fs01/protocol';
 
@@ -41,44 +14,29 @@ export type LinkageRodName = (typeof LINKAGE_ROD_NAMES)[number];
 
 export interface CornerLinkageEndpoints {
   readonly front: boolean;
-  /** Chassis-frame endpoints [x, y, z] for each of the 6 rods (body side). */
   readonly bodyPoints: readonly [Vector3, Vector3, Vector3, Vector3, Vector3, Vector3];
-  /** Chassis-frame endpoints [x, y, z] for each of the 6 rods (upright side). */
   readonly uprightPoints: readonly [Vector3, Vector3, Vector3, Vector3, Vector3, Vector3];
-  /** Wheel hub center in chassis frame. */
   readonly hubChassis: Vector3;
-  /** Contact patch center in chassis frame. */
   readonly contactChassis: Vector3;
-  /** Wheel spin axis unit vector (+Z wheel-local) in chassis frame. */
   readonly spinAxisChassis: Vector3;
-  /** External tire force [Fx, Fy, Fz] in chassis frame (N). */
   readonly forceChassis: Vector3;
-  /** Longitudinal tire force vector in chassis frame (N) for brake vs halfshaft torque split. */
   readonly longForceChassis: Vector3;
-  /** Raw wheel-local longitudinal tire force (N): < 0 braking, > 0 driving. */
   readonly rawTireFxN: number;
 }
 
 export interface CornerLinkageForces {
   readonly cornerIndex: 0 | 1 | 2 | 3;
-  /** Axial rod forces in Newtons [lowerFront, lowerRear, upperFront, upperRear, pushRod, tieRod]. >0 tension, <0 compression. */
   readonly axialForcesN: Float64Array;
-  /** Euclidean norm of the 6D static equilibrium wrench residual (N for force, N*m/L_ref for scaled moment). */
   residualNorm: number;
-  /** Condition-proxy flag indicating Tikhonov regularization stabilized a near-singular configuration. */
   regularized: boolean;
 }
 
-/** Reference length (m) scaling moment rows to match dimensionless force rows. */
 export const PLUCKER_MOMENT_REF_LEN_M = 0.25;
 
-/** Tiny Tikhonov regularization lambda preventing singular matrix blowup. */
 export const LINKAGE_TIKHONOV_LAMBDA = 1e-6;
 
-/** Reference axial force (N) mapping full red/blue saturation on linkage bars. */
 export const LINKAGE_COLOR_FULL_SCALE_N = 6500;
 
-// Linear RGB anchors for compression (red), neutral (slate), and tension (blue).
 const COMPRESSION_RED_RGB: readonly [number, number, number] = [0.95, 0.045, 0.03];
 const NEUTRAL_SLATE_RGB: readonly [number, number, number] = [0.16, 0.19, 0.24];
 const TENSION_BLUE_RGB: readonly [number, number, number] = [0.03, 0.26, 0.96];
@@ -91,13 +49,6 @@ const O_LOAD = CORE_FRAME_OFFSETS.normal_load;
 const O_FX = CORE_FRAME_OFFSETS.tire_fx;
 const O_FY = CORE_FRAME_OFFSETS.tire_fy;
 
-/**
- * Encodes an axial linkage force (N) into linear RGB:
- * - Compression (`forceN < 0`) -> Red
- * - Tension (`forceN > 0`) -> Blue
- * - Near-zero -> Neutral slate
- * Writes `[r, g, b, intensity]` into `out` at `offset` (zero allocation).
- */
 export function encodeLinkageForceColor(
   forceN: number,
   out: Float32Array,
@@ -107,7 +58,6 @@ export function encodeLinkageForceColor(
   const safeF = Number.isFinite(forceN) ? forceN : 0;
   const scale = Math.max(100, fullScaleN);
   const mag = Math.min(1, Math.abs(safeF) / scale);
-  // Perceptual curve so moderate 1G loads (500-2000 N) are clearly legible while peak loads saturate cleanly.
   const t = Math.pow(mag, 0.62);
   const target = safeF < 0 ? COMPRESSION_RED_RGB : TENSION_BLUE_RGB;
   out[offset] = NEUTRAL_SLATE_RGB[0] + (target[0] - NEUTRAL_SLATE_RGB[0]) * t;
@@ -116,18 +66,14 @@ export function encodeLinkageForceColor(
   out[offset + 3] = t;
 }
 
-/**
- * Preallocated 6x6 Plücker-wrench solver for all 4 corners (zero per-frame allocations).
- */
 export class LinkageForceSolver {
   private readonly A = new Float64Array(36);
   private readonly ATA = new Float64Array(36);
   private readonly b = new Float64Array(6);
   private readonly ATb = new Float64Array(6);
-  private readonly aug = new Float64Array(42); // 6x7 augmented matrix
+  private readonly aug = new Float64Array(42);
   private readonly res = new Float64Array(6);
 
-  // Scratch vectors for road->chassis transformation
   private readonly bodyQuat = new Quaternion();
   private readonly invBodyQuat = new Quaternion();
   private readonly wheelQuat = new Quaternion();
@@ -184,10 +130,6 @@ export class LinkageForceSolver {
     };
   }
 
-  /**
-   * Solves the 6x6 Plücker static force + moment equilibrium system for a single corner.
-   * Zero allocations; writes directly into `out`.
-   */
   solveCorner(
     input: CornerLinkageEndpoints,
     out: CornerLinkageForces,
@@ -197,7 +139,6 @@ export class LinkageForceSolver {
     const b = this.b;
     const invL = 1 / PLUCKER_MOMENT_REF_LEN_M;
 
-    // Assemble 6x6 Plücker matrix A (row-major: row r, col k -> A[r * 6 + k])
     for (let k = 0; k < 6; k += 1) {
       const pBody = input.bodyPoints[k]!;
       const pUp = input.uprightPoints[k]!;
@@ -209,7 +150,6 @@ export class LinkageForceSolver {
         this.rodDir.set(0, 0, 0);
       }
       this.rUpright.subVectors(pUp, input.hubChassis);
-      // Plücker moment m_k = (p_upright - r_hub) x u_k
       const mx = (this.rUpright.y * this.rodDir.z - this.rUpright.z * this.rodDir.y) * invL;
       const my = (this.rUpright.z * this.rodDir.x - this.rUpright.x * this.rodDir.z) * invL;
       const mz = (this.rUpright.x * this.rodDir.y - this.rUpright.y * this.rodDir.x) * invL;
@@ -222,14 +162,9 @@ export class LinkageForceSolver {
       A[5 * 6 + k] = mz;
     }
 
-    // External moment about hub from contact-patch forces: M_ext = (r_cp - r_hub) x F_ext
     this.rArm.subVectors(input.contactChassis, input.hubChassis);
     this.mExt.crossVectors(this.rArm, input.forceChassis);
 
-    // Physical torque reaction split:
-    // - Outboard brake caliper (tire_fx < 0): caliper is fixed to upright -> full M_ext reacted by linkage.
-    // - Inboard differential halfshaft (!front && tire_fx > 0): halfshaft supplies pure axial drive
-    //   torque along spinAxisChassis, cancelling the spin-axis drive moment on the upright.
     if (!input.front && input.rawTireFxN > 0) {
       this.mLong.crossVectors(this.rArm, input.longForceChassis);
       const spinLenSq = input.spinAxisChassis.lengthSq();
@@ -239,7 +174,6 @@ export class LinkageForceSolver {
       }
     }
 
-    // Equilibrium: A * f = -W_ext
     b[0] = -input.forceChassis.x;
     b[1] = -input.forceChassis.y;
     b[2] = -input.forceChassis.z;
@@ -247,8 +181,6 @@ export class LinkageForceSolver {
     b[4] = -this.mExt.y * invL;
     b[5] = -this.mExt.z * invL;
 
-    // 1. Fast direct Gaussian elimination on A * f = b with partial pivoting (exact to machine precision).
-    //    Falls back to Tikhonov-regularized normal equations (A^T A + lambda * I) f = A^T b if near-singular.
     const aug = this.aug;
     const f = out.axialForcesN;
     let directOk = true;
@@ -306,7 +238,6 @@ export class LinkageForceSolver {
     }
 
     if (!directOk) {
-      // 2. Singularity-safe Tikhonov-regularized normal equations: (A^T A + lambda * I) f = A^T b
       regularized = true;
       const ATA = this.ATA;
       const ATb = this.ATb;
@@ -384,7 +315,6 @@ export class LinkageForceSolver {
       }
     }
 
-    // Compute residual ||A * f - b||_2
     let resSq = 0;
     for (let r = 0; r < 6; r += 1) {
       let af = 0;
@@ -400,10 +330,6 @@ export class LinkageForceSolver {
     return out;
   }
 
-  /**
-   * Transforms road-frame endpoints & telemetry for corner `cornerIndex` into chassis frame
-   * using `invBodyMatrix` and solves the 6x6 Plücker equilibrium system in-place.
-   */
   solveCornerFromRoadFrame(
     cornerIndex: 0 | 1 | 2 | 3,
     front: boolean,
@@ -433,7 +359,6 @@ export class LinkageForceSolver {
     };
     ep.front = front;
 
-    // Transform 6 rod endpoint pairs from road frame -> chassis frame
     ep.bodyPoints[0].copy(roadBodyLowerF).applyMatrix4(invBodyMatrix);
     ep.bodyPoints[1].copy(roadBodyLowerR).applyMatrix4(invBodyMatrix);
     ep.bodyPoints[2].copy(roadBodyUpperF).applyMatrix4(invBodyMatrix);
@@ -448,7 +373,6 @@ export class LinkageForceSolver {
     ep.uprightPoints[4].copy(roadUpPush).applyMatrix4(invBodyMatrix);
     ep.uprightPoints[5].copy(roadUpTrack).applyMatrix4(invBodyMatrix);
 
-    // Hub and contact patch positions in chassis frame
     const wOff = O_WHEEL_POS + cornerIndex * 3;
     this.hubRoad.set(core[wOff] ?? 0, core[wOff + 1] ?? 0, core[wOff + 2] ?? 0);
     ep.hubChassis.copy(this.hubRoad).applyMatrix4(invBodyMatrix);
@@ -465,12 +389,10 @@ export class LinkageForceSolver {
     ) {
       this.contactRoad.set(rawCx!, rawCy!, rawCz!);
     } else {
-      // Static fallback when contact_road hasn't been populated
       this.contactRoad.set(this.hubRoad.x, 0, this.hubRoad.z);
     }
     ep.contactChassis.copy(this.contactRoad).applyMatrix4(invBodyMatrix);
 
-    // Body quaternion [w, x, y, z] -> Three (x, y, z, w)
     this.bodyQuat.set(
       core[O_BODY_QUAT + 1] ?? 0,
       core[O_BODY_QUAT + 2] ?? 0,
@@ -481,7 +403,6 @@ export class LinkageForceSolver {
     else this.bodyQuat.normalize();
     this.invBodyQuat.copy(this.bodyQuat).invert();
 
-    // Extract spin-invariant wheel horizontal basis (wFwd, wRight) in road frame (contract §4.1.9)
     const qw = this.bodyQuat.w;
     const qx = this.bodyQuat.x;
     const qy = this.bodyQuat.y;

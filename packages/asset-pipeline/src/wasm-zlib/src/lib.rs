@@ -16,7 +16,6 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
         Ok(l) => l,
         Err(_) => return std::ptr::null_mut(),
     };
-    // SAFETY: layout has non-zero size and alignment 1.
     unsafe { rust_alloc(layout) }
 }
 
@@ -26,7 +25,6 @@ pub extern "C" fn dealloc(ptr: *mut u8, len: usize) {
         return;
     }
     if let Ok(layout) = Layout::from_size_align(len, 1) {
-        // SAFETY: ptr was allocated by `alloc` with identical (len, 1) layout.
         unsafe { rust_dealloc(ptr, layout) };
     }
 }
@@ -46,7 +44,6 @@ fn copy_to_wasm_buf(bytes: &[u8]) -> *mut u8 {
         LAST_LEN.store(0, Ordering::Relaxed);
         return std::ptr::null_mut();
     }
-    // SAFETY: out_ptr was just allocated with bytes.len() bytes and does not overlap `bytes`.
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_ptr, bytes.len());
     }
@@ -61,11 +58,9 @@ pub extern "C" fn gzip9_compress(in_ptr: *const u8, in_len: usize) -> *mut u8 {
         LAST_LEN.store(0, Ordering::Relaxed);
         return std::ptr::null_mut();
     } else {
-        // SAFETY: caller allocated in_ptr with at least in_len valid bytes.
         unsafe { std::slice::from_raw_parts(in_ptr, in_len) }
     };
 
-    // Fixed RFC 1952 gzip: level = 9 (best), mtime = 0, OS = 3 (Unix).
     let mut encoder = GzBuilder::new()
         .mtime(0)
         .operating_system(3)
@@ -92,7 +87,6 @@ pub extern "C" fn gunzip_decompress(in_ptr: *const u8, in_len: usize) -> *mut u8
         LAST_LEN.store(0, Ordering::Relaxed);
         return std::ptr::null_mut();
     }
-    // SAFETY: caller allocated in_ptr with at least in_len valid bytes.
     let input = unsafe { std::slice::from_raw_parts(in_ptr, in_len) };
     let decoder = GzDecoder::new(input);
     let mut limited = decoder.take((MAX_DECOMPRESSED_BYTES as u64) + 1);

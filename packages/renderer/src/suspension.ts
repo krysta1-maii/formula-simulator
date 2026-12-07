@@ -1,16 +1,3 @@
-/**
- * suspension.ts — R3-2 suspension / wheel / mechanical assembly.
- *
- * Hardpoints are ported from src/js/03-suspension.js `buildCornerData` at the REFERENCE wheelbase and shifted by
- * dFront / dRear at update time (pure translation of body-frame hardpoints), so a wheelbase change never rebuilds
- * a mesh. All symmetric / repeated mechanical parts are consolidated into InstancedMesh draws:
- *
- *   exposed (always visible)           : wishbones(carbon rods) · metal rods + halfshafts · joints · skin bushings   = 4
- *   wheels (per-wheel instance matrix)  : tyres(+sidewall labels) · rims(+lips+nuts) · rotors(brake-glow hook) · kit = 4
- *   internal / x-ray only (body frame)  : internalKit(rockers+clamps+...) · dials · torsion+ARB bars · cylinders  = 4
- *
- * Instance matrices are written on the CPU every frame (cheap, no vertex data); vertex buffers are never touched.
- */
 import {
   Color,
   DynamicDrawUsage,
@@ -89,10 +76,6 @@ const AXIS_Y = new Vector3(0, 1, 0);
 
 const at = (arr: ArrayLike<number>, i: number): number => arr[i] ?? 0;
 
-/* ------------------------------------------------------------------------------------------ */
-/* Hardpoints                                                                                  */
-/* ------------------------------------------------------------------------------------------ */
-
 export interface CornerHardpoints {
   readonly key: 'FL' | 'FR' | 'RL' | 'RR';
   readonly index: number;
@@ -128,7 +111,6 @@ export interface CornerHardpoints {
 
 const V = (x: number, y: number, z: number): Vector3 => new Vector3(x, y, z);
 
-/** Port of `buildCornerData(model)` for the reference wheelbase (wheel.x = ±1.70 m). */
 export function buildRefCorners(): CornerHardpoints[] {
   const wheels = [
     { key: 'FL', x: REF_DIMS.xF, front: true, zSign: -1 },
@@ -240,7 +222,6 @@ export function buildArbRefs(corners: readonly CornerHardpoints[]): ArbRef[] {
 
 const shortestDelta = (a: number, b: number): number => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
-/** Planar 4-bar closure for the ARB arm (port of `solveArbAngle`). */
 export function solveArbAngle(arb: ArbRef, anchorX: number, anchorY: number, prevAngle: number): number {
   const dx = anchorX - arb.barX;
   const dy = anchorY - arb.barY;
@@ -258,10 +239,6 @@ export function solveArbAngle(arb: ArbRef, anchorX: number, anchorY: number, pre
   }
   return Math.atan2(dy, dx);
 }
-
-/* ------------------------------------------------------------------------------------------ */
-/* Internal kit (xray-only, body frame, REF coordinates)                                       */
-/* ------------------------------------------------------------------------------------------ */
 
 const KIT_SCHEMA = ['color', 'aZone', 'aCorner', 'aRot', 'aPivot'] as const;
 
@@ -327,7 +304,6 @@ function rockerPlateGeometry(corner: CornerHardpoints, tier: GeometryTier = 'sta
   return g;
 }
 
-/** Build the single merged internal kit (rockers rotate in the shader via aCorner/aRot/aPivot). */
 export function buildInternalKitGeometry(
   corners: readonly CornerHardpoints[],
   arbs: readonly ArbRef[],
@@ -367,7 +343,6 @@ export function buildInternalKitGeometry(
     const p = c.rocker.pivot;
     const zs = c.zSign;
     const thick = 0.011;
-    // Rocker plate + eye rings + hub collars (rotate with the rocker angle).
     addPart(rockerPlateGeometry(c, tier), M(p.x, p.y, p.z), 0x171c24, zone, c.index, 1, p);
     for (const arm of [c.rocker.pushArm, c.rocker.damperArm, c.rocker.arbArm]) {
       const eye = new TorusGeometry(0.0086, 0.0032, hi ? 14 : 6, hi ? 48 : 14);
@@ -384,7 +359,6 @@ export function buildInternalKitGeometry(
     addPart(key, M(p.x, p.y + 0.013, p.z + inboardZ), 0x24e0f0, zone, c.index, 1, p);
     const bearing = new TorusGeometry(0.012, 0.0035, hi ? 14 : 6, hi ? 48 : 16);
     addPart(bearing, M(p.x, p.y, p.z + zs * (thick * 0.5 + 0.003)), ti, zone, c.index, 1, p);
-    // Static axle / collar / damper mount.
     const axle = new CylinderGeometry(0.0075, 0.0075, 0.025, hi ? 48 : 12);
     axle.rotateX(Math.PI / 2);
     addPart(axle, M(p.x, p.y, p.z + zs * 0.0065), ti, zone, c.index, 0, null);
@@ -392,12 +366,10 @@ export function buildInternalKitGeometry(
     const dBoss = new CylinderGeometry(0.013, 0.013, 0.036, cylSegs);
     dBoss.rotateX(Math.PI / 2);
     addPart(dBoss, M(dm.x, dm.y, dm.z), dark, zone, c.index, 0, null);
-    // Vernier zero pin (static) and live needle (rotates by torsion twist).
     const dialZ = c.rocker.pivot.z + zs * 0.019;
     addPart(new BoxGeometry(0.0018, 0.0046, 0.0014), M(p.x, p.y + 0.0108, dialZ + zs * 0.0008), 0x24e0f0, zone, c.index, 0, null);
     addPart(new BoxGeometry(0.0018, 0.011, 0.0016), M(p.x, p.y + 0.0062, dialZ + zs * 0.0012), 0xff4824, zone, c.index, 2, new Vector3(p.x, p.y, p.z));
   }
-  // Torsion clamps (per axle, centered on the car axis) — CNC beveled block & hex nuts in highPoly.
   for (const axle of ['front', 'rear'] as const) {
     const c = corners.find((k) => (axle === 'front' ? k.front : !k.front));
     if (!c) continue;
@@ -419,7 +391,6 @@ export function buildInternalKitGeometry(
       }
     }
   }
-  // ARB bearings.
   for (const arb of arbs) {
     const zone: 0 | 1 = arb.axle === 'front' ? 0 : 1;
     for (const s of [-1, 1]) {
@@ -428,7 +399,6 @@ export function buildInternalKitGeometry(
       addPart(b, M(arb.barX, arb.barY, s * arb.armZ * 0.58), dark, zone);
     }
   }
-  // Steering: CNC beveled pinion housing, 48-seg column, beveled rack saddles (front); differential casing + cover + ribs (rear).
   const front = corners.find((k) => k.front);
   if (front) {
     const rackX = front.body.track.x;
@@ -466,10 +436,6 @@ export function buildInternalKitGeometry(
   }
   return mergeParts(parts, KIT_SCHEMA, true);
 }
-
-/* ------------------------------------------------------------------------------------------ */
-/* Instanced mesh helper                                                                       */
-/* ------------------------------------------------------------------------------------------ */
 
 function makeInstanced(
   geometry: BufferGeometry,
@@ -542,10 +508,6 @@ export interface ArbLinkKinematics {
   readonly linkLengthErrorMm: number;
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Assembly                                                                                    */
-/* ------------------------------------------------------------------------------------------ */
-
 export interface SuspensionOptions {
   readonly textures: Partial<Record<string, any>>;
   readonly materials?: any | null;
@@ -565,9 +527,7 @@ export interface SuspensionView {
 }
 
 export interface SuspensionAssembly {
-  /** Road-frame group (children placed with road-frame instance matrices). */
   readonly roadGroup: Group;
-  /** Body-frame group (parent must be the `bodyPivot`). */
   readonly bodyGroup: Group;
   readonly meshes: {
     readonly tyres: InstancedMesh;
@@ -667,7 +627,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   bodyGroup.add(internalGroup);
   roadGroup.add(internalRoad);
 
-  // ---- materials (pbr library when present, fallback otherwise) ------------------------------------------
   const lib = materials ?? null;
   const envNode = opts.envNode ?? lib?.getMaterial?.('titanium')?.envNode ?? null;
   const simple = (color: number, metalness: number, roughness: number, label: string): any => {
@@ -684,8 +643,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const matCarbon = lib?.carbonMatte ?? simple(0x171c24, 0.12, 0.62, 'carbon-matte');
   const matRotor = lib?.brakeRotor ?? simple(0x4c4640, 0.7, 0.45, 'rotor');
 
-  // Dedicated NodeMaterials for wishbones & rods reusing their InstancedMeshes for Layer 2
-  // 6-rod compression-red / tension-blue coloring (strictly opaque; never faded by Layer 1).
   const makeLinkageMaterial = (baseMat: any, fallbackHex: number, label: string): any => {
     const m = cloneNodeMaterialWithPbr(baseMat);
     const baseCol = new Color(fallbackHex);
@@ -749,7 +706,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     return own(m, 'mat:rim');
   })();
 
-  // Independent upright geometry per corner (FL=0, FR=1, RL=2, RR=3) selected per instance in 1 draw call.
   const cornerIdxArr = uniformArray([0, 1, 2, 3], 'float');
   const kitMaterial = (() => {
     const m = new MeshStandardNodeMaterial({ metalness: 0.45, roughness: 0.42, vertexColors: true });
@@ -759,7 +715,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     return own(m, 'mat:kit');
   })();
 
-  // ---- geometries (tier-aware: standard vs highPoly 48-64 seg + CNC chamfers) ---------------------------
   const buildUprightMergedGeo = (tier: GeometryTier): BufferGeometry => {
     const cornerKitGeos = corners.map((c) => buildUprightKitGeometry(c.zSign, c.wheelLocal, tier));
     const merged = mergeParts(
@@ -777,12 +732,10 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const buildDialGeo = (tier: GeometryTier): BufferGeometry => {
     const g = new CircleGeometry(1, tier === 'highPoly' ? 64 : 28);
     const t = g.getAttribute('uv');
-    // vernierDial.ktx2 top-left: procedural bottom-up circle uvs -> v' = 1 - v (contract §12.1).
     for (let i = 0; i < t.count; i += 1) t.setXY(i, t.getX(i), 1 - t.getY(i));
     return g;
   };
 
-  // Preallocated per-instance RGBA buffers for Layer 2 linkage compression/tension coloring (0 extra meshes)
   const wishboneForceData = new Float32Array(16 * 4);
   const wishboneForceAttr = new InstancedBufferAttribute(wishboneForceData, 4);
   wishboneForceAttr.setUsage(DynamicDrawUsage);
@@ -807,7 +760,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   let internalKitGeo = own(buildInternalKitGeometry(corners, arbs, geometryTier), 'geo:internal-kit');
   let dialGeo = own(buildDialGeo(geometryTier), 'geo:dial');
 
-  // ---- internal-kit shader (rockers rotate about their pivot; needles by torsion twist) -----------------
   const rockerAngles = uniformArray([0, 0, 0, 0], 'float');
   const twistRad = uniformArray([0, 0, 0, 0], 'float');
   const internalKitMaterial = (() => {
@@ -833,7 +785,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     return own(m, 'mat:internal-kit');
   })();
 
-  // ---- bars (torsion + ARB shader) ----------------------------------------------------------------------
   const bars = createTorsionBarShader({
     stripeTexture: textures.torsionStripe,
     senseSigns: [-1, 1, -1, 1, 1, 1],
@@ -843,7 +794,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   });
   if (envNode) (bars.material as any).envNode = envNode;
 
-  // ---- meshes -------------------------------------------------------------------------------------------
   const dialMaterial = (() => {
     const base = textures.vernierDial ? texture(textures.vernierDial, uv()) : null;
     const m = new MeshStandardNodeMaterial({ metalness: 0.2, roughness: 0.5, side: 2 });
@@ -877,7 +827,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const barsMesh = makeInstanced(bars.geometry, bars.material, BAR_INSTANCE_COUNT, 'internal-bars');
   const cylinders = makeInstanced(cylGeo, simple(0xffffff, 0.8, 0.3, 'internal-cylinders'), 40, 'internal-cylinders', true);
 
-  // color tweaks for instanced cylinders (instanceColor multiplies the material color)
   const cylColor = (i: number, hex: number): void => setColor(cylinders, i, hex);
   for (let i = 0; i < 4; i += 1) {
     const base = i * 7;
@@ -901,7 +850,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   internalGroup.visible = false;
   internalRoad.visible = false;
 
-  // ---- dynamic state & preallocated scratch (zero per-frame heap allocations) ----------------------------
   let spec: SpecV3 = opts.spec;
   let lastSetup: Partial<TrackSetupRenderSnapshot> | null = null;
   let lastDryMass = Number.NaN;
@@ -967,7 +915,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const writeBodyStatic = (): void => {
     const dFront = uniforms.values.dFront;
     const dRear = uniforms.values.dRear;
-    // torsion bars (instances 0..3): from clamp end z0 = zSign*0.014 to rocker z1; local z in [0,1].
     for (const c of corners) {
       const sh = c.front ? dFront : dRear;
       const z0 = c.zSign * 0.014;
@@ -987,7 +934,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       barsMesh.setMatrixAt(TORSION_BAR_COUNT + k, staticMat);
     });
     barsMesh.instanceMatrix.needsUpdate = true;
-    // dials: 4 hub dials (outboard of rocker) + 4 clamp end-face dials.
     let di = 0;
     for (const c of corners) {
       const sh = c.front ? dFront : dRear;
@@ -1033,7 +979,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     }
   };
 
-  // ---- per-frame scratch (zero heap allocations in applyFrame) -------------------------------------------
   const wheelM = new Matrix4();
   const wheelQ = new Quaternion();
   const wheelP = new Vector3();
@@ -1119,10 +1064,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         const bumpForceN = lastBumpForceN[i]!;
         const dampStress = Math.min(1, Math.abs(dampForceN) / 2200);
         const bumpStress = Math.min(1, Math.max(0, bumpForceN) / 2500);
-        // Damper cylinder body (base+0): cool cyan in rebound (<0), warm amber in bump (>0)
         const dHex = dampStress < 0.05 ? 0x343b44 : dampForceN >= 0 ? 0xffa428 : 0x24d8f0;
         cylColor(base + 0, dHex);
-        // Bump stop elastomer (base+5): glows crimson-orange when engaged
         cylColor(base + 5, bumpStress > 0.04 ? 0xff2e1a : 0xff7a2a);
       } else {
         cylColor(base + 0, 0x343b44);
@@ -1137,13 +1080,9 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     internalGroup.visible = showInternal;
     internalRoad.visible = showInternal;
 
-    // Layer 1 (elastic & damping storage layer) toggles thermal stress coloring on internal
-    // torsion bars, ARBs, hydraulic dampers, and bump stops without affecting the opacity or
-    // visibility of outer suspension wishbones, push/pull rods, tie rods, or halfshafts.
     bars.setThermalEnabled(elasticLayer);
     syncDamperStressColors();
 
-    // Layer 2 (6-rod linkage forces) colors outer wishbones & rods red (compression) / blue (tension).
     linkageMixUniform.value = linkageLayer ? 1.0 : 0.0;
   };
 
@@ -1176,7 +1115,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     for (const c of corners) {
       const i = c.index;
       wheelP.set(at(core, frameOffsets.wheelPos + i * 3), at(core, frameOffsets.wheelPos + i * 3 + 1), at(core, frameOffsets.wheelPos + i * 3 + 2));
-      // frame order [w,x,y,z] -> three (x,y,z,w)
       wheelQ.set(
         at(core, frameOffsets.wheelQuat + i * 4 + 1),
         at(core, frameOffsets.wheelQuat + i * 4 + 2),
@@ -1192,24 +1130,19 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       spinQ.setFromAxisAngle(zAxis, spin);
       wheelSpinQ.copy(wheelQ).multiply(spinQ);
 
-      // tyres: unit geometry scaled (R, R, halfW).
       mat.compose(wheelP, wheelSpinQ, scaleV.set(R, R, halfW));
       tyres.setMatrixAt(i, mat);
-      // rims: uniform xy scale, fixed axial profile scaled by width ratio; left wheels rotate pi about Y.
       if (c.zSign < 0) rimQ.copy(wheelSpinQ).multiply(flipQ);
       else rimQ.copy(wheelSpinQ);
       mat.compose(wheelP, rimQ, scaleV.set(sR, sR, halfW / REF_WHEEL.halfWRear));
       rims.setMatrixAt(i, mat);
-      // rotors (+ bell hat): z offset -zSign * width * 0.20.
       nutShift.set(0, 0, -c.zSign * width * 0.2).applyQuaternion(wheelSpinQ);
       mat.compose(posV.copy(wheelP).add(nutShift), wheelSpinQ, scaleV.set(sR, sR, 1));
       rotors.setMatrixAt(i, mat);
-      // upright kit (non-spinning).
       nutShift.set(0, 0, -c.zSign * (width - 0.3) * 0.3).applyQuaternion(wheelQ);
       mat.compose(posV.copy(wheelP).add(nutShift), wheelQ, scaleV.set(sR, sR, 1));
       kit.setMatrixAt(i, mat);
 
-      // ---- links --------------------------------------------------------------------------------------
       const rAngle = at(core, frameOffsets.rocker + i);
       const sh = c.front ? bodyShiftF : bodyShiftR;
       const wishR = c.front ? 0.016 : 0.018;
@@ -1234,7 +1167,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       setSphere(joints, jointIdx++, upperRr, 0.014);
       setSphere(joints, jointIdx++, upperW, 0.014);
 
-      // rocker tips (body frame -> road)
       const pushTipBody = rockerPoint(c, c.rocker.pushArm, rAngle, tipPush[i]!);
       const damperTipBody = rockerPoint(c, c.rocker.damperArm, rAngle, tipDamp[i]!);
       const arbTipBody = rockerPoint(c, c.rocker.arbArm, rAngle, tipArb[i]!);
@@ -1244,7 +1176,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       pushTipRoad.copy(pushTipBody).applyMatrix4(bodyM);
       damperTipRoad.copy(damperTipBody).applyMatrix4(bodyM);
 
-      // tie rod: inner point slides along the rack axis; solve rack shift from the wheel-side joint.
       bodyPoint(c, c.body.track, trackInnerBase);
       wBody.copy(trackW).applyMatrix4(invBody);
       if (c.front) {
@@ -1269,7 +1200,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       setSphere(joints, jointIdx++, pushW, 0.014);
       setSphere(joints, jointIdx++, pushTipRoad, 0.014);
 
-      // Layer 2: 6x6 Plücker spatial screw static equilibrium for this corner's 6-rod linkage
       const cornerLinkage = linkageSolver.solveCornerFromRoadFrame(
         c.index as 0 | 1 | 2 | 3,
         c.front,
@@ -1286,18 +1216,15 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         pushW,
         trackW,
       );
-      // Reuse wishbones (4 per corner: lowerFront, lowerRear, upperFront, upperRear)
-      // and rods (2 per corner: tieRod, pushRod) InstancedMesh attributes directly.
       const wBase = c.index * 4;
       encodeLinkageForceColor(cornerLinkage.axialForcesN[0]!, wishboneForceData, (wBase + 0) * 4);
       encodeLinkageForceColor(cornerLinkage.axialForcesN[1]!, wishboneForceData, (wBase + 1) * 4);
       encodeLinkageForceColor(cornerLinkage.axialForcesN[2]!, wishboneForceData, (wBase + 2) * 4);
       encodeLinkageForceColor(cornerLinkage.axialForcesN[3]!, wishboneForceData, (wBase + 3) * 4);
       const rBase = c.index * 2;
-      encodeLinkageForceColor(cornerLinkage.axialForcesN[5]!, rodForceData, (rBase + 0) * 4); // tieRod
-      encodeLinkageForceColor(cornerLinkage.axialForcesN[4]!, rodForceData, (rBase + 1) * 4); // pushRod
+      encodeLinkageForceColor(cornerLinkage.axialForcesN[5]!, rodForceData, (rBase + 0) * 4);
+      encodeLinkageForceColor(cornerLinkage.axialForcesN[4]!, rodForceData, (rBase + 1) * 4);
 
-      // skin bushing along the push/pull rod (analytic placement; no ray probing).
       rodAxis.subVectors(pushTipRoad, pushW);
       const rodLen = rodAxis.length();
       if (rodLen > 1e-6) {
@@ -1310,7 +1237,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         bushings.setMatrixAt(bushIdx++, mat);
       }
 
-      // rear halfshaft + inner/outer rubber CV boots: diff (body) -> wheel drive point.
       if (!c.front) {
         bodyPointRoad(c, c.body.diff, bodyM, diffRoad);
         wheelPointRoad(c.wheelLocal.drive, driveW);
@@ -1322,7 +1248,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
           shaftStart.copy(diffRoad).addScaledVector(_dir, 0.11);
           shaftEnd.copy(driveW).addScaledVector(_dir, -0.11);
           setRod(rods, 8 + k, shaftStart, shaftEnd, 0.016);
-          // Restore inner & outer rubber CV boots bridging CV joints and shortened halfshaft.
           dMid.addVectors(diffRoad, driveW).multiplyScalar(0.5);
           const bootOffset = Math.max(0.035, len * 0.5 - 0.085);
           qTmp.setFromUnitVectors(AXIS_Y, _dir);
@@ -1341,7 +1266,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         setSphere(joints, 49 + k * 2, driveW, 0.026);
       }
 
-      // ---- damper (telescoping hydraulic): body.damper -> damper tip --------------------------------------
       bodyPoint(c, c.body.damper, dA).applyMatrix4(bodyM);
       _dir.subVectors(damperTipRoad, dA);
       const dLen = _dir.length();
@@ -1387,19 +1311,16 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         for (let k = 0; k < 7; k += 1) cylinders.setMatrixAt(base + k, _zero);
       }
 
-      // Layer 1 (Elastic & Damping storage layer): cache live damper & bump-stop forces for immediate layer toggle
       lastDampForceN[i] = at(core, frameOffsets.dampF + i);
       lastBumpForceN[i] = at(core, frameOffsets.bumpF + i);
     }
 
-    // Halfshafts (rods indices 8, 9) stay neutral slate in linkage force mode (transmit pure drive torque)
     encodeLinkageForceColor(0, rodForceData, 8 * 4);
     encodeLinkageForceColor(0, rodForceData, 9 * 4);
     wishboneForceAttr.needsUpdate = true;
     rodForceAttr.needsUpdate = true;
     syncDamperStressColors();
 
-    // rack rod (instance 28)
     if (rackN === 2) {
       const z0 = rackInner[0]!.z;
       const z1 = rackInner[1]!.z;
@@ -1409,7 +1330,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       setRodBody(cylinders, 28, aL, aR, 0.014, bodyM);
     }
 
-    // ARB arms + droplinks (instances 29..36): anchor.x - sh converts body-shifted x back to REF coordinates.
     let cyl = 29;
     for (let k = 0; k < arbs.length; k += 1) {
       const arb = arbs[k]!;
@@ -1430,13 +1350,11 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         setRodBody(cylinders, cyl++, arbCentre, arbTip, 0.009, bodyM);
         setRodBody(cylinders, cyl++, arbTip, anchor, 0.0065, bodyM);
       }
-      // Common-mode heave angle for rigid rotation of ARB stripes during symmetric bump/rebound.
       const dL = shortestDelta(angleL, ARB_REST_ANGLE);
       const dR = shortestDelta(angleR, ARB_REST_ANGLE);
       bars.setArbCommonModeRad(k, 0.5 * (dL + dR));
     }
 
-    // torque / twist uniforms (bars shader reads the same frame arrays)
     bars.applyFrame(core);
     for (const c of corners) {
       rockerAngles.array[c.index] = at(core, frameOffsets.rocker + c.index);
@@ -1467,7 +1385,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       staticCore[frameOffsets.wheelPos + i * 3] = c.front ? xF : xR;
       staticCore[frameOffsets.wheelPos + i * 3 + 1] = R;
       staticCore[frameOffsets.wheelPos + i * 3 + 2] = c.zSign * (c.front ? zF : zR);
-      // Rest camber quaternion [w, x, y, z] around X axis
       staticCore[frameOffsets.wheelQuat + i * 4] = Math.cos(c.camber * 0.5);
       staticCore[frameOffsets.wheelQuat + i * 4 + 1] = Math.sin(c.camber * 0.5);
       staticCore[frameOffsets.wheelQuat + i * 4 + 2] = 0;
@@ -1559,7 +1476,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     const dR = -s.wheelbase / 2 - REF_DIMS.xR;
     const out: InternalSamplePoint[] = [];
 
-    // 1) internalKit (rocker plates, eyes, collars, vernier needles, clamps, bearings, pinion/column, diff)
     const kitPts = getInternalSamplePoints(s, angles);
     for (let i = 0; i < kitPts.length / 3; i += stride) {
       out.push({ part: 'internal-kit', corner: -1, p: [kitPts[i * 3]!, kitPts[i * 3 + 1]!, kitPts[i * 3 + 2]!] });
@@ -1593,7 +1509,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       sampleGeoMatrix(cylGeo, mTmp, part, corner);
     };
 
-    // 2) dials (4 corner hub dials + 4 clamp end-face dials)
     for (const c of corners) {
       const sh = c.front ? dF : dR;
       const p = c.rocker.pivot;
@@ -1614,7 +1529,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       }
     }
 
-    // 3) barsMesh (4 torsion bars + 2 ARBs)
     for (const c of corners) {
       const sh = c.front ? dF : dR;
       const z0 = c.zSign * 0.014;
@@ -1634,7 +1548,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       sampleGeoMatrix(bars.geometry, mTmp, `internal-arb-bar:${arb.axle}`, -1);
     }
 
-    // 4) cylinders: 28 damper parts, steering rack (instance 28), and 8 ARB arms + droplinks (29..36)
     const pDampA = new Vector3();
     const pDampB = new Vector3();
     const pArbAnchors: Vector3[] = [];
@@ -1679,7 +1592,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       }
     }
 
-    // Steering rack cylinder at steerDeg
     const frontCorners = corners.filter((c) => c.front);
     if (frontCorners.length === 2) {
       const rackZs: number[] = [];
@@ -1724,7 +1636,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       );
     }
 
-    // ARB arms & droplinks
     const pC = new Vector3();
     const pT = new Vector3();
     for (const arb of arbs) {

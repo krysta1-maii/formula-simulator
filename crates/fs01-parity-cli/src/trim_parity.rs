@@ -1,9 +1,3 @@
-//! Real Rust ↔ JS golden parity for steady-state trim.
-//!
-//! Expected values are decoded from FS01GV01. Every actual value below is
-//! produced by the Rust trim solver or integrator; no expected result is used
-//! as a solver input.
-
 use crate::{
     actual,
     physics_parity::{compare_suite, StaticVerifyOptions, SuiteReport},
@@ -82,8 +76,6 @@ fn binary_u64(data: &[u8], offset: usize) -> Result<u64, String> {
     ))
 }
 
-// Add the case-JSON label as a real enum column in memory. This uses the same
-// cell comparator and SuiteReport aggregation as every existing table field.
 fn table_with_case_labels(
     root: &str,
     table_path: &str,
@@ -93,7 +85,6 @@ fn table_with_case_labels(
 ) -> Result<Table, String> {
     let data = fs::read(Path::new(root).join(table_path))
         .map_err(|error| format!("{table_path}: {error}"))?;
-    // Validate all source offsets and cells before rearranging the bytes.
     crate::table::decode(table_path, &data)?;
     let version = u16::from_le_bytes([data[8], data[9]]);
     let flags = u16::from_le_bytes([data[10], data[11]]);
@@ -272,7 +263,6 @@ fn random_rows(root: &str) -> Result<Vec<Value>, String> {
             case.get("source")
                 .ok_or_else(|| format!("random case {index} missing source"))?,
         )?;
-        // Random golden uses sim.reference after ordinary reference initialization.
         let sim = Sim::new(source);
         let result = compute_trim(&TrimInput::new(&source).with_reference(&sim.reference));
         output.push(json!({
@@ -284,7 +274,6 @@ fn random_rows(root: &str) -> Result<Vec<Value>, String> {
     Ok(output)
 }
 
-/// Apply the independent trim payload through the public dynamics state boundary.
 fn apply_trim(sim: &mut Sim, trim: &TrimResult) {
     let x0 = trim.x0;
     let u0 = trim.u0;
@@ -544,7 +533,6 @@ fn free_run(root: &str) -> Result<(Vec<Value>, Vec<DriftCaseReport>), String> {
     Ok((rows, reports))
 }
 
-/// Run actual Rust trim calculations through the common absolute-error gate.
 pub fn verify_trim(options: &StaticVerifyOptions) -> Result<TrimVerifyReport, String> {
     let root = &options.golden;
     let all = options.suite == "all";

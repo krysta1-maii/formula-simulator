@@ -74,7 +74,6 @@ import type {
   Vec3Like,
 } from './types';
 
-/** Bit 6 in core[4] (solver_flags): matches crates/fs01-wasm/src/frame.rs `sim.flags.finite << 6`. */
 export const SOLVER_FLAG_FINITE = 1 << 6;
 
 const DEG_TO_RAD = Math.PI / 180;
@@ -110,10 +109,6 @@ function readVec3Into(src: Vec3Like, target: THREE.Vector3): boolean {
   return true;
 }
 
-/**
- * Projects a 3D world-space coordinate into CSS viewport pixels without allocating when `out` is supplied.
- * Handles both WebGL (`[-1, 1]`) and WebGPU (`[0, 1]`) clip-space Z conventions.
- */
 export function projectWorldPointToScreen(
   worldPos: Vec3Like,
   camera: any,
@@ -160,17 +155,14 @@ export function projectWorldPointToScreen(
   return out;
 }
 
-/** Tightened 4.5 m rig shadow camera half-extent (-2.25..+2.25 m) for crisp texel density. */
 export const RIG_SHADOW_FRUSTUM_HALF_EXTENT = 2.25;
 
-/** Maps FpsCapMode to a target frame pacing interval in milliseconds (0 = display VSync / uncapped). */
 export function fpsCapToIntervalMs(fpsCap: FpsCapMode): number {
   if (fpsCap === 'vsync' || fpsCap === 'uncapped') return 0;
   const hz = Number(fpsCap);
   return Number.isFinite(hz) && hz > 0 ? 1000 / hz : 0;
 }
 
-/** Reads hardware `maxTextureDimension2D` from WebGPU device limits or WebGL2 capabilities. */
 export function detectMaxTextureDimension2D(renderer: any): number {
   const gpuLimit = renderer?.backend?.device?.limits?.maxTextureDimension2D;
   if (typeof gpuLimit === 'number' && Number.isFinite(gpuLimit) && gpuLimit >= 256) {
@@ -180,7 +172,7 @@ export function detectMaxTextureDimension2D(renderer: any): number {
   if (typeof glLimit === 'number' && Number.isFinite(glLimit) && glLimit >= 256) {
     return Math.floor(glLimit);
   }
-  const glParam = renderer?.backend?.gl?.getParameter?.(0x0d33); // GL_MAX_TEXTURE_SIZE
+  const glParam = renderer?.backend?.gl?.getParameter?.(0x0d33);
   if (typeof glParam === 'number' && Number.isFinite(glParam) && glParam >= 256) {
     return Math.floor(glParam);
   }
@@ -233,7 +225,6 @@ function readGpuAdapterInfo(
         };
       }
     } catch {
-      // Best-effort GL adapter info query.
     }
   }
   return {
@@ -256,11 +247,6 @@ export interface SceneLightsRig {
   dispose(lifecycle?: LifecycleTrackerLike): void;
 }
 
-/**
- * Factory creating brand-new studio/proving-ground light instances.
- * Rebuilding fresh instances on backend hot-switch eliminates Three.js r180
- * `ShadowNode._cameraFrameId` cache collisions across WebGPU/WebGL2 renderers.
- */
 export function createSceneLights(lifecycle?: LifecycleTrackerLike): SceneLightsRig {
   const hemi = new THREE.HemisphereLight(0xa4bee0, 0x0c1119, 0.22);
   hemi.name = 'light:hemi';
@@ -316,7 +302,6 @@ export function createSceneLights(lifecycle?: LifecycleTrackerLike): SceneLights
       try {
         item.dispose();
       } catch {
-        // Best-effort light/shadow cleanup.
       }
     }
   };
@@ -384,20 +369,12 @@ export function createSceneLights(lifecycle?: LifecycleTrackerLike): SceneLights
   };
 }
 
-/**
- * Extracts vehicle heading yaw (rad) around +Y from body quaternion [w, x, y, z]
- * matching FS-01's right-handed +X forward / +Y up / +Z right coordinate system.
- */
 export function extractBodyYawRad(qw: number, qx: number, qy: number, qz: number): number {
   const sinyCosp = 2 * (qw * qy - qz * qx);
   const cosyCosp = 1 - 2 * (qy * qy + qz * qz);
   return Math.atan2(sinyCosp, cosyCosp);
 }
 
-/**
- * Validates frame header `solver_flags` `finite` bit (bit 6) and checks `body_pos`,
- * `body_quat`, and `wheel_pos` with `Number.isFinite`.
- */
 export function isFramePoseFinite(core: Float64Array): boolean {
   const solverFlags = core[CORE_FRAME_OFFSETS.solver_flags] ?? 0;
   if (!Number.isFinite(solverFlags)) return false;
@@ -682,9 +659,6 @@ const DEFAULT_FX_STATS: FxStats = {
   activeStreamlines: 0,
 };
 
-/**
- * Resolves WebGPU vs WebGL2 backend selection without touching any DOM or GPU device.
- */
 export function resolveBackendSelection(
   requested: RenderBackend = 'auto',
   hasWebGpuSupport: boolean = typeof navigator !== 'undefined' &&
@@ -1015,7 +989,6 @@ export class RendererEngine {
     let engine: RendererEngine | null = null;
 
     try {
-      // Overlap WebGPU/WebGL2 backend initialization with the parallel R2 asset pipeline.
       const initPromise = RendererEngine.initRendererBackend(
         rendererFactory,
         requestedBackend,
@@ -1071,15 +1044,12 @@ export class RendererEngine {
         options.container.appendChild(renderer.domElement);
       }
 
-      // Only track studioEnv.texture in engine.lifecycle when this engine owns the loaded assets;
-      // external options.assets must NEVER be disposed on rollback or engine.dispose().
       studioEnv = createStudioEnvironmentHook(
         loadedAssets.studioEnv,
         ownsAssets ? lifecycle : undefined,
       );
       const scene = new THREE.Scene();
 
-      // §12.1: NEVER set scene.environment (triggers r180 PMREMNode Y-flip); use custom environmentNode.
       scene.environment = null;
       scene.environmentNode = studioEnv.environmentNode;
 
@@ -1096,7 +1066,6 @@ export class RendererEngine {
       );
       sceneBackdrop = createSceneBackgroundNode('rig');
       scene.backgroundNode = sceneBackdrop.backgroundNode;
-      // v0.9.0 M2: proving-ground exponential fog permanently removed on single rolling-drum rig.
       scene.fog = null;
 
       const roadGroup = new THREE.Group();
@@ -1217,28 +1186,26 @@ export class RendererEngine {
 
       return engine;
     } catch (err) {
-      // Roll back and dispose all local modules (including any constructed before attachModules)
-      // in reverse order, while NEVER disposing externally injected options.assets.
       const pendingTimestamp = postProcessing?.getPendingTimestampPromise?.() ?? null;
-      try { postProcessing?.dispose(); } catch { /* ignore rollback error */ }
-      try { fx?.dispose(); } catch { /* ignore rollback error */ }
-      try { venue?.dispose(); } catch { /* ignore rollback error */ }
-      try { car?.dispose(); } catch { /* ignore rollback error */ }
-      try { materials?.dispose(); } catch { /* ignore rollback error */ }
+      try { postProcessing?.dispose(); } catch {}
+      try { fx?.dispose(); } catch {}
+      try { venue?.dispose(); } catch {}
+      try { car?.dispose(); } catch {}
+      try { materials?.dispose(); } catch {}
       if (engine) {
         engine.dispose();
       } else {
-        try { sceneBackdrop?.dispose(); } catch { /* ignore rollback error */ }
-        try { cameraController?.dispose(); } catch { /* ignore rollback error */ }
-        try { sceneLights?.dispose(lifecycle); } catch { /* ignore rollback error */ }
-        try { studioEnv?.dispose(); } catch { /* ignore rollback error */ }
+        try { sceneBackdrop?.dispose(); } catch {}
+        try { cameraController?.dispose(); } catch {}
+        try { sceneLights?.dispose(lifecycle); } catch {}
+        try { studioEnv?.dispose(); } catch {}
         if (ownsAssets && assets) {
-          try { assets.dispose(); } catch { /* ignore rollback error */ }
+          try { assets.dispose(); } catch {}
         }
-        try { lifecycle.dispose(); } catch { /* ignore rollback error */ }
+        try { lifecycle.dispose(); } catch {}
         const dom = renderer?.domElement;
         if (dom && dom.parentNode === options.container) {
-          try { options.container.removeChild(dom); } catch { /* ignore rollback error */ }
+          try { options.container.removeChild(dom); } catch {}
         }
         void RendererEngine.disposeRendererGracefully(renderer, pendingTimestamp);
       }
@@ -1315,7 +1282,7 @@ export class RendererEngine {
         for (const entry of quadListeners) {
           try {
             entry.geo?.removeEventListener?.('dispose', entry.fn);
-          } catch { /* ignore */ }
+          } catch {}
         }
         quadListeners.length = 0;
       }
@@ -1328,7 +1295,7 @@ export class RendererEngine {
           if ('mrtNode' in quadMat) quadMat.mrtNode = null;
           quadMat.dispose?.();
         }
-      } catch { /* ignore */ }
+      } catch {}
       try {
         const texUtils = renderer.backend?.textureUtils;
         if (texUtils) {
@@ -1344,11 +1311,8 @@ export class RendererEngine {
             }
           }
         }
-      } catch { /* ignore */ }
+      } catch {}
       renderer.dispose?.();
-      // Three.js r180 RenderObjects.dispose() clears chainMaps & Nodes without detaching
-      // RenderObject.onMaterialDispose listeners; guard dead _nodes.delete so later material
-      // disposal on the live scene never crashes reading nodeBuilderState.usedTimes.
       if (renderer._nodes && typeof renderer._nodes.delete === 'function') {
         renderer._nodes.delete = NOOP_DELETE;
       }
@@ -1359,8 +1323,6 @@ export class RendererEngine {
         renderer._bindings.delete = NOOP_DELETE;
       }
       gl?.getExtension?.('WEBGL_lose_context')?.loseContext?.();
-      // Three.js r180 WebGPUBackend inherits empty Backend.dispose(), leaving GPUCanvasContext
-      // configured and GPUDevice (plus its pending device.lost.then closure over renderer) alive.
       const gpuContext = renderer.backend?.context;
       if (gpuContext && typeof gpuContext.unconfigure === 'function') {
         gpuContext.unconfigure();
@@ -1370,7 +1332,6 @@ export class RendererEngine {
         gpuDevice.destroy();
       }
     } catch {
-      // Best-effort cleanup on backend teardown
     }
   }
 
@@ -1388,7 +1349,6 @@ export class RendererEngine {
         renderer.backend.trackTimestamp = false;
       }
     } catch {
-      // Best-effort pre-teardown guard
     }
 
     const pending = RendererEngine.collectPendingTeardownPromises(renderer, pendingAsyncOps);
@@ -1397,9 +1357,6 @@ export class RendererEngine {
       return Promise.resolve();
     }
 
-    // VIEW-07: Drain in-flight render submissions and WebGPU timestamp queries
-    // (`renderAsync` / `resolveTimestampsAsync` / `mapAsync`) before tearing down
-    // `renderer` / `GPUDevice` so `GPUBuffer.mapAsync` never aborts with AbortError.
     const safeTimeout =
       typeof drainTimeoutMs === 'number' && Number.isFinite(drainTimeoutMs) && drainTimeoutMs > 0
         ? drainTimeoutMs
@@ -1501,7 +1458,6 @@ export class RendererEngine {
         RendererEngine.disposeRendererGracefully(renderer);
         throw err;
       }
-      // Seamless WebGL2 fallback if WebGPU device creation / adapter request fails.
       RendererEngine.disposeRendererGracefully(renderer);
       renderer = factory.create(await makeParams(true));
       try {
@@ -1522,17 +1478,10 @@ export class RendererEngine {
     if ('shadowMap' in renderer && renderer.shadowMap) {
       renderer.shadowMap.enabled = true;
     }
-    // Disable autoReset because RendererEngine drives manual renderFrame() calls
-    // and explicitly resets renderer.info once per frame.
     if (renderer.info && 'autoReset' in renderer.info) {
       renderer.info.autoReset = false;
     }
 
-    // Work around Three.js r180 Geometries.initGeometry() attaching a permanent 'dispose'
-    // listener onto QuadMesh's module-level singleton QuadGeometry without removing it on
-    // renderer.dispose(). That listener closes over the RenderObject -> PassNode -> Scene
-    // (~15 MB/cycle). Track per-renderer QuadMesh listeners so disposeRendererGracefully()
-    // detaches only this dead renderer's listeners without affecting other live engines.
     const geoms = renderer._geometries;
     if (geoms && typeof geoms.initGeometry === 'function' && !renderer.__fs01QuadGeoListeners) {
       const recorded: Array<{ geo: any; fn: unknown }> = [];
@@ -1601,9 +1550,6 @@ export class RendererEngine {
     return { width: this.width, height: this.height };
   }
 
-  /**
-   * Projects a world-space 3D point into viewport CSS coordinates (zero-alloc when `out` is reused).
-   */
   projectWorldToScreen(
     worldPos: Vec3Like,
     out?: ProjectedScreenPoint,
@@ -1628,10 +1574,6 @@ export class RendererEngine {
     );
   }
 
-  /**
-   * Projects a road-frame 3D point (e.g. physics body/wheel coordinates) through `roadGroup`
-   * into viewport CSS coordinates (respecting slope/bank tilt, zero-alloc when `out` is reused).
-   */
   projectRoadToScreen(
     roadPos: Vec3Like,
     out?: ProjectedScreenPoint,
@@ -1759,26 +1701,14 @@ export class RendererEngine {
     this.markVisualDirty();
   }
 
-  /**
-   * Marks visual state dirty so demand-driven idle hibernation wakes on the next frame.
-   */
   markVisualDirty(): void {
     this.visualRevision += 1;
   }
 
-  /**
-   * Returns `true` when the camera controller has converged with no active interaction or damping.
-   */
   isCameraSettled(): boolean {
     return this.cameraController.isSettled();
   }
 
-  /**
-   * Returns `true` when the viewport is completely settled (camera converged, no pending visual
-   * state/geometry/layer/camera mutations since the last completed render submit, no active
-   * backend/recovery work, and no continuous steady-trim wind-tunnel preview animation).
-   * Upper layers can safely hibernate GPU submits while `Paused && isVisualSettled()`.
-   */
   isVisualSettled(): boolean {
     if (this.disposed) return true;
     if (this.contextRecovering || this.pendingBackendOps > 0) return false;
@@ -1823,7 +1753,6 @@ export class RendererEngine {
           node.removeEventListener('childadded', onChildAdded);
           node.removeEventListener('childremoved', onChildRemoved);
         } catch {
-          // Best-effort cleanup.
         }
       }
     };
@@ -1874,14 +1803,12 @@ export class RendererEngine {
       try {
         cleanup();
       } catch {
-        // Best-effort DOM/device listener cleanup.
       }
     }
     if (targetRenderer && typeof targetRenderer === 'object' && 'onDeviceLost' in targetRenderer) {
       try {
         targetRenderer.onDeviceLost = NOOP_DEVICE_LOST;
       } catch {
-        // Ignore non-writable mock renderer properties.
       }
     }
   }
@@ -1913,7 +1840,6 @@ export class RendererEngine {
         try {
           renderer._isDeviceLost = true;
         } catch {
-          // Ignore non-writable mock renderer properties.
         }
       }
     };
@@ -1936,7 +1862,6 @@ export class RendererEngine {
     }): void => {
       if (this.disposed || this.renderer !== renderer) return;
       const reason = typeof info?.reason === 'string' ? info.reason : null;
-      // Explicitly ignore intentional teardown (e.g. gpuDevice.destroy() during dispose/backend swap).
       if (reason === 'destroyed') {
         return;
       }
@@ -1951,7 +1876,6 @@ export class RendererEngine {
         try {
           renderer._isDeviceLost = true;
         } catch {
-          // Ignore non-writable mock renderer properties.
         }
       }
 
@@ -1962,12 +1886,9 @@ export class RendererEngine {
         return;
       }
 
-      // Runtime WebGPU device loss: prevent duplicate callbacks on the dead renderer,
-      // record lost state, and trigger serialized rebuild (with automatic WebGL2 fallback).
       try {
         renderer.onDeviceLost = NOOP_DEVICE_LOST;
       } catch {
-        // Ignore non-writable mock renderer properties.
       }
       this.contextLost = true;
       this.lastContextLossReason = lossReason;
@@ -1980,7 +1901,6 @@ export class RendererEngine {
     try {
       renderer.onDeviceLost = onDeviceLost;
     } catch {
-      // Ignore non-writable mock renderer properties.
     }
 
     this.rendererRecoveryCleanup = () => {
@@ -1989,14 +1909,12 @@ export class RendererEngine {
           dom.removeEventListener('webglcontextlost', onWebGLContextLost, false);
           dom.removeEventListener('webglcontextrestored', onWebGLContextRestored, false);
         } catch {
-          // Best-effort listener cleanup.
         }
       }
       if ('onDeviceLost' in renderer && renderer.onDeviceLost === onDeviceLost) {
         try {
           renderer.onDeviceLost = NOOP_DEVICE_LOST;
         } catch {
-          // Ignore non-writable mock renderer properties.
         }
       }
     };
@@ -2031,8 +1949,6 @@ export class RendererEngine {
           }
         }
       } catch {
-        // Never emit unhandled promise rejections from background context/device recovery;
-        // keep contextLost=true so renderFrame() continues to skip safely.
         if (!this.disposed) {
           this.contextLost = true;
         }
@@ -2085,7 +2001,6 @@ export class RendererEngine {
       }
     }
 
-    // Short-circuit whenever the resolved target backend is already active & healthy (including 'auto').
     if (
       !options.forceRebuild &&
       !this.contextLost &&
@@ -2115,8 +2030,6 @@ export class RendererEngine {
       this.postProcessing = null;
     }
 
-    // Remove & dispose old lights + key.shadow.map before tearing down renderer so
-    // the next backend mounts fresh light instances free of ShadowNode._cameraFrameId collisions.
     if (this.sceneLights) {
       this.sceneLights.unmount(this.scene);
       this.sceneLights.dispose(this.lifecycle);
@@ -2132,7 +2045,6 @@ export class RendererEngine {
     }
     await RendererEngine.disposeRendererGracefully(oldRenderer, pendingTimestamp);
 
-    // Yield briefly in browser environments so Dawn/ANGLE surface teardown completes before creating the next context.
     if (typeof document !== 'undefined') {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -2195,14 +2107,14 @@ export class RendererEngine {
         this.markVisualDirty();
       } catch (mountErr) {
         this.detachRendererRecoveryHandlers(nextRenderer);
-        try { nextPost?.dispose(); } catch { /* ignore */ }
+        try { nextPost?.dispose(); } catch {}
         if (nextLights) {
-          try { nextLights.unmount(this.scene); } catch { /* ignore */ }
-          try { nextLights.dispose(this.lifecycle); } catch { /* ignore */ }
+          try { nextLights.unmount(this.scene); } catch {}
+          try { nextLights.dispose(this.lifecycle); } catch {}
         }
         const dom = nextRenderer?.domElement;
         if (dom && dom.parentNode === this.container) {
-          try { this.container.removeChild(dom); } catch { /* ignore */ }
+          try { this.container.removeChild(dom); } catch {}
         }
         RendererEngine.disposeRendererGracefully(nextRenderer);
         throw mountErr;
@@ -2228,7 +2140,6 @@ export class RendererEngine {
       }
       return this.activeBackend;
     } catch (err) {
-      // Attempt safe rollback to the previous working backend when explicitly switching backends.
       if (!this.disposed && options.rollbackToPrevOnFailure) {
         try {
           const recovered = await RendererEngine.initRendererBackend(
@@ -2244,7 +2155,6 @@ export class RendererEngine {
             mountRendererAndLights(recovered.renderer, recovered.activeBackend, prevRequested);
           }
         } catch {
-          // Leave clean null state with zero partial resources leaked.
           this.renderer = null;
           this.sceneLights = null;
           this.postProcessing = null;
@@ -2264,7 +2174,6 @@ export class RendererEngine {
     if (safeSlope === this.appliedSlope && safeBank === this.appliedBank) return;
     this.appliedSlope = safeSlope;
     this.appliedBank = safeBank;
-    // Match crates/fs01-physics/src/road.rs compute_road_frame(): q = Rz(slope) * Rx(bank).
     _slopeQuat.setFromAxisAngle(_axisZ, safeSlope * DEG_TO_RAD);
     _bankQuat.setFromAxisAngle(_axisX, safeBank * DEG_TO_RAD);
     this.roadGroup.quaternion.copy(_slopeQuat).multiply(_bankQuat);
@@ -2274,7 +2183,6 @@ export class RendererEngine {
   private syncKeyLightShadow(): void {
     const key = this.sceneLights?.key;
     if (!key) return;
-    // v0.9.0 M2: Car is SE(2)-canonicalized at rig origin; lock shadow frustum tightly to 4.5 m envelope.
     key.position.set(6.4, 9.2, 5.6);
     key.target.position.set(0, 0.3, 0);
     if (key.shadow?.camera) {
@@ -2297,9 +2205,6 @@ export class RendererEngine {
       const prevW = key.shadow.mapSize.x ?? 2048;
       const prevH = key.shadow.mapSize.y ?? 2048;
       if (prevW !== clamped || prevH !== clamped) {
-        // Three.js r180 WebGPU ShadowNode.renderShadow() resizes its own internal shadowMap
-        // render target in-place via `shadowMap.setSize(shadow.mapSize.width, shadow.mapSize.height)`.
-        // Manually disposing `key.shadow.map` here would leave ShadowNode holding a destroyed depthTexture.
         key.shadow.mapSize.set(clamped, clamped);
         key.shadow.needsUpdate = true;
       }
@@ -2308,11 +2213,6 @@ export class RendererEngine {
     return clamped;
   }
 
-  /**
-   * Applies desktop flagship `GraphicsSettingsV1` (50%-200% Render Scale dynamically clamped
-   * against `device.limits.maxTextureDimension2D`, PassNode MSAA+SMAA, `standard`/`highPoly`
-   * CNC geometry tier, 1024-8192 shadow map switching, full-res 32-sample GTAO, bloom, FPS cap).
-   */
   applyGraphicsSettings(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1 {
     if (this.disposed) return { ...this.graphicsSettings };
 
@@ -2410,11 +2310,6 @@ export class RendererEngine {
     };
   }
 
-  /**
-   * Controls the dual-layer force-visualization X-ray pipeline independently or stacked:
-   * - `elasticLayer` (Layer 1): torsion bars, ARBs, dampers, bump stops
-   * - `linkageLayer` (Layer 2): 6-rod statically determinate Plücker compression/tension load paths
-   */
   setForceLayers(layers: Partial<ForceVisualizationLayers>): ForceVisualizationLayers {
     if (this.disposed) return { ...this.forceLayers };
     this.forceLayersOverrideActive = true;
@@ -2441,10 +2336,6 @@ export class RendererEngine {
     return this.car?.getLinkageForces?.() ?? [];
   }
 
-  /**
-   * Consolidated toggle API for opaque body shell cutaway, part labels, spatial force vectors,
-   * and dual-layer force visualization.
-   */
   setOverlayVisibility(patch: Partial<RendererOverlayVisibility>): RendererOverlayVisibility {
     if (this.disposed) return this.getOverlayVisibility();
     const hasForceLayerPatch =
@@ -2501,11 +2392,6 @@ export class RendererEngine {
     };
   }
 
-  /**
-   * Locks State Machine B to the immutable solved `TrackGeometrySnapshot` of the active episode
-   * track (`spec`, 7 render `setup` fields, `slope`, `bank`, `venue`). Once locked, uncommitted
-   * draft `RigConfigV3` mutations passed to legacy hooks cannot desynchronize rendered geometry.
-   */
   setTrackGeometry(snapshot: TrackGeometrySnapshot): TrackGeometrySnapshot {
     if (this.disposed) return this.getTrackGeometry();
     const cloned = cloneTrackGeometrySnapshot(snapshot);
@@ -2514,26 +2400,14 @@ export class RendererEngine {
     return this.getTrackGeometry();
   }
 
-  /**
-   * Returns a defensive copy of the active `TrackGeometrySnapshot`.
-   */
   getTrackGeometry(): TrackGeometrySnapshot {
     return cloneTrackGeometrySnapshot(this.trackGeometry);
   }
 
-  /**
-   * Returns `true` if solved geometry has been explicitly locked via `setTrackGeometry()` or
-   * `initialTrackGeometry`.
-   */
   isTrackGeometryLocked(): boolean {
     return this.trackGeometryLocked;
   }
 
-  /**
-   * Pure read-only State Machine B visual observer setter (`ViewportObserverState`).
-   * Controls layers, body opacity, camera preset/projection, FX toggles, units, and graphics
-   * with zero physics or timeline side effects.
-   */
   setViewportState(
     patch: Partial<ViewportObserverState>,
     options?: { readonly immediateCamera?: boolean },
@@ -2605,9 +2479,6 @@ export class RendererEngine {
     return this.getViewportState();
   }
 
-  /**
-   * Returns a defensive snapshot of the current pure visual `ViewportObserverState`.
-   */
   getViewportState(): ViewportObserverState {
     return {
       opaqueBody: this.opaqueBody,
@@ -2643,9 +2514,6 @@ export class RendererEngine {
     return !this.opaqueBody;
   }
 
-  /**
-   * Zero-Raycaster analytic 17-OBB subsystem hover query (returns logical SubsystemId or null).
-   */
   hoverSubsystem(x: number, y: number): SubsystemId | null {
     if (this.disposed) return null;
     const prev = this.subsystemPicker.getHoveredSubsystem();
@@ -2664,9 +2532,6 @@ export class RendererEngine {
     return next;
   }
 
-  /**
-   * Zero-Raycaster analytic 17-OBB subsystem click pick (returns logical SubsystemId or null).
-   */
   pickSubsystem(x: number, y: number): SubsystemId | null {
     if (this.disposed) return null;
     const prev = this.subsystemPicker.getSelectedSubsystem();
@@ -2767,7 +2632,6 @@ export class RendererEngine {
   }
 
   private syncVenueEnvironment(_venue: Venue): void {
-    // v0.9.0 M2: single rolling-drum / 7-post rig studio environment, zero fog.
     this.sceneBackdrop?.setVenue('rig');
     this.postProcessing?.setVenue?.('rig');
     this.scene.fog = null;
@@ -2975,8 +2839,6 @@ export class RendererEngine {
     if (renderOpts?.trackGeometry) {
       this.setTrackGeometry(renderOpts.trackGeometry);
     } else if (legacyConfig) {
-      // Legacy compatibility path ONLY when TrackGeometrySnapshot is NOT locked.
-      // Once locked via setTrackGeometry(), uncommitted draft RigConfigV3 changes are strictly ignored.
       if (!this.trackGeometryLocked) {
         const nextSnapshot = createTrackGeometrySnapshot(legacyConfig);
         this.applyTrackGeometryInternal(nextSnapshot);
@@ -3015,8 +2877,6 @@ export class RendererEngine {
       }
       this.lastFrameSeq = Number.isFinite(seq) ? seq : this.lastFrameSeq;
 
-      // v0.9.0 M2: Single uniform SE(2) planar rigid inverse transform at RendererEngine entry
-      // using a preallocated double-buffered (core, extension) pair (zero per-frame heap alloc).
       const canonical = this.canonicalizer.canonicalize(rawCore, rawExtension);
       this.lastCanonicalSlot = canonical;
       const core = canonical.core;
@@ -3025,7 +2885,6 @@ export class RendererEngine {
       this.car?.applyFrame(core, extension, activeGeometry);
       this.venue?.applyFrame(core, extension, activeGeometry.spec);
 
-      // Derive steering angle strictly from solved front wheel quaternions in core (never config.input.steerDeg).
       const steerRad = extractFrontSteerRadFromFrame(core);
       const csOpts = this.contactShadowOptsScratch;
       csOpts.extension = extension;
@@ -3039,7 +2898,6 @@ export class RendererEngine {
         csOpts,
       );
 
-      // Canonicalized chassis is anchored at rig origin (0, CAMERA_CAR_REF_Y, 0) with heading yaw = 0.
       _carWorldTmp.set(0, CAMERA_CAR_REF_Y, 0);
       this.roadGroup.localToWorld(_carWorldTmp);
       this.lastCarWorld.copy(_carWorldTmp);
@@ -3114,8 +2972,6 @@ export class RendererEngine {
     const renderedCameraRevision = this.cameraController.getPoseRevision();
     const renderedVisualRevision = this.visualRevision;
 
-    // Reset per-frame renderer info baseline before manual renderFrame() submission so
-    // renderer.info.render.drawCalls and triangles strictly report this single frame.
     const info = this.renderer?.info;
     const preInfoRender = info?.render;
     const hasInfoReset = typeof info?.reset === 'function';
@@ -3259,10 +3115,6 @@ export class RendererEngine {
     });
   }
 
-  /**
-   * On-demand frame capture compatible with `preserveDrawingBuffer: false` on both WebGPU and WebGL2.
-   * Renders the current scene and snapshots pixels synchronously in the same turn before swap.
-   */
   async captureFrameCanvas(options?: CaptureFrameOptions): Promise<HTMLCanvasElement> {
     if (this.disposed) {
       throw new Error('RendererEngine is disposed');
@@ -3299,9 +3151,6 @@ export class RendererEngine {
     return target;
   }
 
-  /**
-   * On-demand encoded Blob capture compatible with `preserveDrawingBuffer: false` on WebGPU and WebGL2.
-   */
   async captureFrameBlob(
     mimeType = 'image/png',
     quality?: number,

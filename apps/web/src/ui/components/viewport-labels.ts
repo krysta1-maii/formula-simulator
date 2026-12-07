@@ -1,8 +1,3 @@
-/**
- * Pure 2D screen-space nearest-neighbor anchor picking for floating 3D viewport labels (P3-4).
- * Operates strictly on already-projected viewport coordinates without Three.js Raycaster.
- */
-
 export const DEFAULT_LABEL_HOVER_RADIUS_PX = 84;
 
 export interface LabelAnchorPoint<Id extends string = string> {
@@ -19,10 +14,6 @@ export interface LabelAnchorSignal<Id extends string = string> {
   readonly visible: () => boolean;
 }
 
-/**
- * Picks the closest visible anchor to `(pointerX, pointerY)` within `maxRadiusPx`
- * using squared Euclidean distance. On exact distance ties, the earlier anchor wins.
- */
 export function pickNearestLabelAnchor<Id extends string>(
   anchors: readonly LabelAnchorPoint<Id>[],
   pointerX: number,
@@ -60,9 +51,6 @@ export function pickNearestLabelAnchor<Id extends string>(
   return bestId;
 }
 
-/**
- * Zero-allocation overload reading reactive label signal accessors directly.
- */
 export function pickNearestLabelSignal<Id extends string>(
   signals: readonly LabelAnchorSignal<Id>[],
   pointerX: number,

@@ -17,8 +17,6 @@ impl Vec3 {
     pub const fn zero() -> Self {
         Self::new(0.0, 0.0, 0.0)
     }
-    // Inherent Three.js-style operation; changing to trait dispatch is not
-    // necessary for this value type and would obscure the port.
     #[allow(clippy::should_implement_trait)]
     #[inline]
     pub fn add(self, other: Self) -> Self {
@@ -67,7 +65,6 @@ impl Vec3 {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
 
-    /// Three.js Vector3.applyQuaternion for a unit quaternion.
     #[inline]
     pub fn apply_quat(self, q: Quat) -> Self {
         let ix = q.w * self.x + q.y * self.z - q.z * self.y;

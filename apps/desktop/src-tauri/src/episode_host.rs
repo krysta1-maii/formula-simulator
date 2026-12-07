@@ -1,7 +1,3 @@
-//! Native `rayon` parallel episode bundle solver command returning pure binary `FS02`
-//! via `tauri::ipc::Response` (`InvokeResponseBody::Raw`), with per-epoch cooperative
-//! Rayon cancellation and automatic preemption of superseded epochs (HOST-02).
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,19 +23,12 @@ struct EpisodeRegistry {
     pre_cancelled: VecDeque<u64>,
 }
 
-/// Thread-safe registry of active desktop episode solves keyed by `episode_epoch`.
-/// Mirrors `SweepHostState` so superseded or explicitly cancelled solves abort Rayon
-/// worker threads within a single chunk and skip `FS02` binary encoding.
 #[derive(Default)]
 pub struct EpisodeHostState {
     inner: Mutex<EpisodeRegistry>,
 }
 
 impl EpisodeHostState {
-    /// Registers an incoming episode solve epoch.
-    ///
-    /// - Rejects epochs already superseded by a higher epoch or pre-cancelled before arrival.
-    /// - Automatically cancels all active older epochs (`epoch < episode_epoch`).
     pub fn begin_epoch(&self, episode_epoch: u64) -> Option<Arc<AtomicBool>> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if episode_epoch < guard.latest_epoch {
@@ -62,8 +51,6 @@ impl EpisodeHostState {
         Some(token)
     }
 
-    /// Cancels an active episode solve matching `episode_epoch` (or remembers it if it has not
-    /// entered `begin_epoch` yet). Returns `true` if an in-flight solve token was flagged.
     pub fn cancel_epoch(&self, episode_epoch: u64) -> bool {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(flag) = guard.active.get(&episode_epoch) {
@@ -79,7 +66,6 @@ impl EpisodeHostState {
         false
     }
 
-    /// Cancels all in-flight episode solves (invoked on main window close/destroy).
     pub fn cancel_all(&self) -> usize {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut count = 0;
@@ -90,7 +76,6 @@ impl EpisodeHostState {
         count
     }
 
-    /// Unregisters a finished epoch token if it is still the active entry for that epoch.
     pub fn finish_epoch(&self, episode_epoch: u64, token: &Arc<AtomicBool>) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard
@@ -120,7 +105,6 @@ impl Drop for ActiveEpochGuard<'_> {
     }
 }
 
-/// Runs 1..=4 vehicle tracks in parallel via `rayon` and encodes the 8-byte-aligned `FS02` container.
 pub fn solve_episode_bundle_raw_bytes(request_json: &str) -> Result<Vec<u8>, DesktopError> {
     let val = json_lite::parse(request_json)
         .map_err(|e| DesktopError::new("E_BAD_MESSAGE", e.message))?;
@@ -131,8 +115,6 @@ pub fn solve_episode_bundle_raw_bytes(request_json: &str) -> Result<Vec<u8>, Des
     Ok(encode_episode_bundle_binary(&bundle))
 }
 
-/// Runs 1..=4 vehicle tracks in parallel via `rayon` under `EpisodeHostState` epoch cancellation.
-/// Returns `Ok(None)` when cancelled/preempted without allocating or encoding the `FS02` container.
 pub fn solve_episode_bundle_raw_bytes_with_state(
     request_json: &str,
     state: &EpisodeHostState,
@@ -430,7 +412,6 @@ mod tests {
             )
         });
 
-        // Wait until epoch 100 completes its very first chunk on a Rayon thread, then submit epoch 101.
         first_chunk_reached.wait();
         let new_req = long_four_track_request_json(101, 0.8);
         let new_bytes = solve_episode_bundle_raw_bytes_with_state(&new_req, &state)
@@ -451,8 +432,6 @@ mod tests {
             .iter()
             .map(|c| c.load(Ordering::Relaxed))
             .collect();
-        // Allow up to 2 chunks per track in case a concurrent thread entered chunk 2 during the barrier handoff,
-        // while still proving it stopped vastly short of the full 30.5s (~48 chunks/track) solve.
         for (idx, &n) in old_counts.iter().enumerate() {
             assert!(
                 n <= 2,

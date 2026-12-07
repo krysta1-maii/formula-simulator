@@ -96,7 +96,6 @@ function registerFixedFonts() {
       if (!key) throw new Error('Unable to register fixed font ' + file + ' as ' + alias);
     }
   }
-  // No source family is allowed to resolve through the host font table.
   for (const [, aliases] of FONT_SOURCES) {
     for (const alias of aliases) {
       if (!GlobalFonts.families.some((entry) => entry.family === alias)) {
@@ -116,11 +115,6 @@ const IDENT_START = /[A-Za-z_$]/;
 const IDENT_PART = /[A-Za-z0-9_$]/;
 const DIGIT = /[0-9]/;
 
-/**
- * Extract a top-level function declaration by name while respecting strings,
- * comments, regex literals (including character classes), and template literals
- * with arbitrary nested `${...}` expressions.
- */
 export function extractFunction(source, name) {
   const match = new RegExp('(?:^|\\n)function\\s+' + name + '\\s*\\(').exec(source);
   if (!match) throw new Error('Source function not found: ' + name);
@@ -129,11 +123,10 @@ export function extractFunction(source, name) {
   if (bodyStart < 0) throw new Error('Source function has no body: ' + name);
 
   let depth = 0;
-  let state = 'code'; // 'code' | 'lineComment' | 'blockComment' | 'single' | 'double' | 'template' | 'regex'
+  let state = 'code';
   let escaped = false;
   let regexCharClass = false;
   let canStartRegex = true;
-  // Stack of brace depths for nested template literal `${...}` interpolations.
   const templateBraceStack = [];
 
   for (let i = bodyStart; i < source.length; i += 1) {
@@ -189,7 +182,6 @@ export function extractFunction(source, name) {
       continue;
     }
 
-    // state === 'code'
     if (c === ' ' || c === '\t' || c === '\r' || c === '\n') continue;
     if (c === '/' && next === '/') { state = 'lineComment'; i += 1; continue; }
     if (c === '/' && next === '*') { state = 'blockComment'; i += 1; continue; }
@@ -293,9 +285,6 @@ function cpuCanvasTexture(canvas, { srgb = true, repeat = null } = {}) {
   };
 }
 
-// Vertical inset (px) applied to sidepod-26 so the trailing 176px '26' glyph
-// rendered with portable DejaVuSans.ttf has symmetric >=16 px top/bottom margin
-// and never clips against minY = 0.
 const SIDEPOD_VERTICAL_INSET_PX = 22;
 
 function makeTextMaterialForBake(key, width, height, draw) {
@@ -432,7 +421,6 @@ export function rasterizeOriginalSources() {
   for (const functionName of Object.keys(TEXT_NAMES)) {
     const base = TEXT_NAMES[functionName];
     if (functionName === 'textMaterialSidepod') {
-      // Left and right sidepod decals are byte-identical in 20-car.js and share one atlas region.
       const left = rasterizeCarTexture(functionName, 'left', carContext);
       decals[base] = { ...left, source: 'packages/asset-pipeline/src/legacy-geometry/20-car.js#textMaterialSidepod' };
     } else {
@@ -447,9 +435,6 @@ export const ATLAS_HEIGHT = 2048;
 export const ATLAS_GUTTER_PX = 16;
 export const ATLAS_MAX_SAFE_MIP_LEVEL = 4;
 
-// Canonical 4x4-aligned decal atlas layout (8 unique regions, merged sidepod-26).
-// Every region has >= 16 px transparent outer border gutter and >= 32 px inter-region
-// transparent gap, preserving exact source aspect ratios.
 export const ATLAS_LAYOUT = Object.freeze([
   Object.freeze(['number-nose-26', 16, 16, 480, 480]),
   Object.freeze(['rw-ep-26', 528, 16, 480, 480]),
@@ -562,8 +547,6 @@ export function makeDecalAtlas(decals) {
   };
 }
 
-// Unified single-frequency 2x2 diagonal twill weave (4 complete 4x4 motifs per tile; cell = size / 16)
-// matching createCarbonTexture / createCarbonBumpTexture in src/js/10-scene.js at native high resolution.
 function carbonWeaveSample(x, y, size) {
   const xx = ((x % size) + size) % size;
   const yy = ((y % size) + size) % size;
@@ -654,13 +637,10 @@ export function createCarbonPBRMaps(size = CARBON_TEXTURE_SIZE) {
       const dx = (carbonWeaveSample(x + 1, y, size).height - carbonWeaveSample(x - 1, y, size).height) * slopeGain;
       const dy = (carbonWeaveSample(x, y + 1, size).height - carbonWeaveSample(x, y - 1, size).height) * slopeGain;
       const invLength = 1 / Math.hypot(dx, dy, 1);
-      // glTF 2.0 §3.9.3.1 OpenGL tangent-space normal convention (+Y = up in top-down canvas coords).
       const nx = -dx * invLength;
       const ny = dy * invLength;
       const nz = invLength;
 
-      // Three.js / glTF-compatible PBR channel packing:
-      // R = scalar anisotropy strength, G = roughness (native roughnessMap), B = metallic (native metalnessMap ~0.08).
       const anisotropy = Math.max(0.55, Math.min(0.95, (sample.isHoriz ? 0.62 : 0.76) + sample.height * 0.18));
       const roughness = Math.max(0.20, Math.min(0.58, 0.48 - sample.height * 0.24 + (sample.isHoriz ? 0.03 : 0)));
       const metallic = Math.max(0.06, Math.min(0.10, 0.06 + sample.height * 0.04));

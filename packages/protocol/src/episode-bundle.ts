@@ -20,25 +20,18 @@ import type {
   Venue,
 } from './schema';
 
-/** ASCII `"FS02"` magic identifying a v0.10.0 EpisodeBundleV1 binary container. */
 export const EPISODE_BUNDLE_MAGIC = 'FS02' as const;
 export const EPISODE_BUNDLE_MAGIC_BYTES = Object.freeze([0x46, 0x53, 0x30, 0x32] as const);
-/** Little-endian u32 representation of ASCII `"FS02"` (`0x32305346`). */
 export const EPISODE_BUNDLE_MAGIC_U32 = 0x32305346 as const;
 export const EPISODE_BUNDLE_VERSION = 1 as const;
-/** Fixed little-endian binary header size in bytes (6 × 8 B = 48 B, 8-byte aligned). */
 export const EPISODE_BUNDLE_HEADER_BYTES = 48 as const;
 export const EPISODE_BUNDLE_ALIGNMENT_BYTES = F64_BYTES;
 export const EPISODE_BUNDLE_MAX_TRACKS = 4 as const;
-/** Maximum 100 Hz samples for a 60.00 s episode inclusive of both endpoints (`[0, 60.00]`). */
 export const EPISODE_BUNDLE_MAX_SAMPLES = 6001 as const;
 export const EPISODE_BUNDLE_SAMPLE_HZ = 100 as const;
 
-/** Binary header `flags` bit 0: `0` = `'steady_trim'`, `1` = `'dynamic'`. */
 export const EPISODE_BUNDLE_FLAG_DYNAMIC = 1 as const;
-/** Binary header `flags` bit 1: `0` = `'live-experiment'`, `1` = `'imported-file'`. */
 export const EPISODE_BUNDLE_FLAG_IMPORTED_FILE = 2 as const;
-/** Valid bitmask for `FS02` v1 header `flags` (bits 2..31 MUST be 0). */
 export const EPISODE_BUNDLE_FLAGS_MASK = 0x3 as const;
 
 export type EpisodeMode = 'steady_trim' | 'dynamic';
@@ -101,10 +94,6 @@ export const VIEWPORT_CAMERA_PROJECTIONS = Object.freeze([
   'orthographic',
 ] as const satisfies readonly ViewportCameraProjection[]);
 
-/**
- * Exact subset of `SetupV3` fields read by `@fs01/renderer` (CG OBB placement,
- * torsion/ARB visual reference normalization, and tire compound sidewall striping).
- */
 export interface TrackSetupRenderSnapshot {
   fuelMass: number;
   frontWeightPct: number;
@@ -115,7 +104,6 @@ export interface TrackSetupRenderSnapshot {
   tireCompound: TireCompound;
 }
 
-/** Optional immutable full config snapshot attached for imported-file clone-to-editable flows. */
 export interface EpisodeTrackConfigSnapshot {
   spec: SpecV3;
   setup: SetupV3;
@@ -123,11 +111,6 @@ export interface EpisodeTrackConfigSnapshot {
   input?: InputV3 | null;
 }
 
-/**
- * Immutable solved-track geometry and environment snapshot bound to an episode track.
- * State Machine B (`@fs01/renderer`) reads ONLY this snapshot + evaluated frame words,
- * never uncommitted left-pane draft `RigConfigV3` or `input.steerDeg`.
- */
 export interface TrackGeometrySnapshot {
   spec: SpecV3;
   setup: TrackSetupRenderSnapshot;
@@ -137,7 +120,6 @@ export interface TrackGeometrySnapshot {
   configSnapshot?: EpisodeTrackConfigSnapshot | null;
 }
 
-/** Per-track input vehicle specification submitted to `EpisodeSolveRequest`. */
 export interface EpisodeTrackSpec {
   id: string;
   label: string;
@@ -145,7 +127,6 @@ export interface EpisodeTrackSpec {
   setup: SetupV3;
 }
 
-/** Pure read-only 3D overlay visibility flags for State Machine B. */
 export interface ViewportOverlayVisibility {
   opaqueBody: boolean;
   elasticLayer: boolean;
@@ -158,10 +139,6 @@ export interface ViewportOverlayVisibility {
   showAeroFlow: boolean;
 }
 
-/**
- * Pure read-only visual observer state for State Machine B (`ViewportObserverMachine`).
- * Contains zero physics/draft configuration and zero timeline playback cursor fields.
- */
 export interface ViewportObserverState extends ViewportOverlayVisibility {
   cameraMode: CameraMode;
   cameraPreset: ViewportCameraPreset | null;
@@ -173,7 +150,6 @@ export interface ViewportObserverState extends ViewportOverlayVisibility {
   graphics: GraphicsSettingsV1;
 }
 
-/** Shared state snapshot for the unified main-thread timeline cursor (`TimelineTransportController`). */
 export interface TimelineTransportState {
   playState: EpisodePlayState;
   cursorTimeS: number;
@@ -185,7 +161,6 @@ export interface TimelineTransportState {
   focusTrackId: string | null;
 }
 
-/** Per-track metadata serialized inside the UTF-8 JSON metadata section of an `FS02` container. */
 export interface EpisodeTrackMetaV1 {
   id: string;
   label: string;
@@ -203,7 +178,6 @@ export interface EpisodeTrackMetaV1 {
   summary: ManeuverSummaryV1 | null;
 }
 
-/** Root metadata object serialized inside the UTF-8 JSON metadata section of an `FS02` container. */
 export interface EpisodeBundleMetaV1 {
   episodeEpoch: number;
   mode: EpisodeMode;
@@ -213,7 +187,6 @@ export interface EpisodeBundleMetaV1 {
   tracks: EpisodeTrackMetaV1[];
 }
 
-/** Decoded episode track exposing zero-copy `Float64Array` subarray views into the `FS02` payload. */
 export interface EpisodeTrackDataV1 {
   id: string;
   label: string;
@@ -231,7 +204,6 @@ export interface EpisodeTrackDataV1 {
   telemetryF64: Float64Array;
 }
 
-/** Decoded `FS02` v1 episode bundle holding 1..4 solved tracks over an 8-byte-aligned backing store. */
 export interface EpisodeBundleV1 {
   version: 1;
   episodeEpoch: number;
@@ -247,7 +219,6 @@ export interface EpisodeBundleV1 {
   tracks: EpisodeTrackDataV1[];
 }
 
-/** Track payload passed to `encodeEpisodeBundle`. */
 export interface EpisodeTrackEncodeInput {
   id: string;
   label: string;
@@ -265,7 +236,6 @@ export interface EpisodeTrackEncodeInput {
   telemetryF64: Float64Array;
 }
 
-/** Container payload passed to `encodeEpisodeBundle`. */
 export interface EpisodeBundleEncodeInput {
   episodeEpoch: number;
   mode: EpisodeMode;
@@ -275,7 +245,6 @@ export interface EpisodeBundleEncodeInput {
   tracks: readonly EpisodeTrackEncodeInput[];
 }
 
-/** Request dispatched to the Worker / native solver to compute a deterministic episode bundle. */
 export interface EpisodeSolveRequest {
   episodeEpoch: number;
   tracks: EpisodeTrackSpec[];
@@ -288,7 +257,6 @@ export interface EpisodeSolveRequest {
   chunkSamples?: number;
 }
 
-/** Streaming incremental progress chunk emitted while a dynamic episode solve is running. */
 export interface EpisodeProgressChunk {
   episodeEpoch: number;
   trackIndex: number;
@@ -302,7 +270,6 @@ export interface EpisodeProgressChunk {
   telemetryBuffer?: ArrayBuffer | null;
 }
 
-/** Final completion payload carrying a Transferable `FS02` binary `EpisodeBundleV1` container. */
 export interface EpisodeSolveComplete {
   episodeEpoch: number;
   status: 'ready' | 'partial_diverged';
@@ -310,25 +277,21 @@ export interface EpisodeSolveComplete {
   solveDurationMs?: number;
 }
 
-/** Request cancelling an in-flight episode solve matching `episodeEpoch`. */
 export interface EpisodeCancelRequest {
   episodeEpoch: number;
 }
 
-/** Acknowledgement emitted when an episode cancel request settles. */
 export interface EpisodeCancelAck {
   episodeEpoch: number;
   cancelled: boolean;
 }
 
-/** Request converting an external `.fs01replay` file into a read-only `FS02` `EpisodeBundleV1`. */
 export interface EpisodeDecodeReplayRequest {
   episodeEpoch: number;
   data: ArrayBuffer;
   fileName?: string | null;
 }
 
-/** Request exporting a solved episode track as `FS01RPL5` v1.1 (raw or deterministic gzip) off the UI thread. */
 export interface EpisodeExportReplayRequest {
   config: RigConfigV3;
   stepHz: StepHz;
@@ -551,17 +514,6 @@ function writeF64SliceLittleEndian(
   }
 }
 
-/**
- * Encodes an `EpisodeBundleV1` payload into the canonical 8-byte-aligned little-endian
- * `FS02` binary container format.
- *
- * Binary layout:
- * - `[0..48)` Fixed 48-byte LE header (12 × u32, 8-byte aligned)
- * - `[48..48 + metaJsonByteLength)` UTF-8 JSON `EpisodeBundleMetaV1`
- * - `[48 + metaJsonByteLength..payloadByteOffset)` `0..7` zero padding bytes (`payloadByteOffset % 8 === 0`)
- * - `[payloadByteOffset..totalBytes)` Contiguous LE IEEE-754 `f64` payload ordered by track:
- *   for each track `i`: `framesF64` (`sampleCount_i × 174`) followed immediately by `telemetryF64` (`sampleCount_i × 84`).
- */
 export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffer {
   if (typeof input !== 'object' || input === null) {
     throw new ProtocolException('E_BAD_MESSAGE', 'EpisodeBundleEncodeInput object required');
@@ -748,7 +700,6 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
   header.setUint32(44, totalTelemetryWords, true);
 
   new Uint8Array(buffer, EPISODE_BUNDLE_HEADER_BYTES, metaBytes.byteLength).set(metaBytes);
-  // Padding bytes [headerAndMeta .. payloadByteOffset) are already 0x00 in newly allocated ArrayBuffer.
 
   for (let i = 0; i < input.tracks.length; i += 1) {
     const track = input.tracks[i]!;
@@ -768,15 +719,6 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
   return buffer;
 }
 
-/**
- * Decodes an 8-byte-aligned little-endian `FS02` binary container into an `EpisodeBundleV1`
- * whose per-track `framesF64` and `telemetryF64` are zero-copy `Float64Array` views directly
- * over the input backing buffer.
- *
- * Rejects detached buffers, unaligned `Uint8Array` views (`byteOffset % 8 !== 0`), invalid
- * magic/version/strides/flags, non-zero padding bytes, truncated or trailing-garbage payloads,
- * invalid UTF-8/JSON metadata, and out-of-bounds or non-canonical word offsets.
- */
 export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBundleV1 {
   let buffer: ArrayBufferLike;
   let baseOffset: number;
@@ -1055,7 +997,6 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
       framesF64 = new Float64Array(buffer, frameByteOffset, frameWordLen);
       telemetryF64 = new Float64Array(buffer, telemetryByteOffset, telemetryWordLen);
     } else {
-      // Big-endian host fallback (preserves wire-format LE IEEE-754 decoding).
       framesF64 = new Float64Array(frameWordLen);
       const fdv = new DataView(buffer, frameByteOffset, frameWordLen * F64_BYTES);
       for (let w = 0; w < frameWordLen; w += 1) framesF64[w] = fdv.getFloat64(w * F64_BYTES, true);

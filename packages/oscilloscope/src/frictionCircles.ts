@@ -112,11 +112,6 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/**
- * Maps Contract §4.3 tire status integer codes (`0..4`) to `FrictionTireState`.
- * Returns `null` for unrecognized, non-finite, or non-integer codes instead of
- * silently masking them as `'NORMAL'`.
- */
 export function tireStatusCodeToFrictionState(code: number): FrictionTireState | null {
   if (!Number.isFinite(code)) return null;
   const intCode = Math.trunc(code);
@@ -198,11 +193,6 @@ export function inferFrictionTireState(params: {
   );
 }
 
-/**
- * Extracts a synchronized 2×2 corner friction snapshot directly from `series`
- * at `sampleIndex` (clamped defensively into `[0, series.count - 1]`).
- * Returns `null` if `series` is null/empty or `sampleIndex` is non-finite.
- */
 export function extractFrictionCornersAtIndex(
   series: OscilloscopeSeries | null,
   sampleIndex: number,
@@ -354,10 +344,6 @@ interface MutableCornerState {
   wheelSpeedKph: number;
 }
 
-/**
- * Fixed-capacity zero-allocation trail ring per corner.
- * Each point stores 6 floats: `[xNorm, yNorm, r, g, b, simTime]`.
- */
 class CornerTrailRing {
   readonly capacity: number;
   readonly data: Float32Array;
@@ -398,12 +384,6 @@ class CornerTrailRing {
   }
 }
 
-/**
- * Hardware-accelerated WebGL2 2×2 Breathing Friction Circles renderer
- * (`FL`, `FR`, `RL`, `RR`) with dynamic `F_max` outer rings, 50%/100% guides,
- * crosshairs, tire-state colored `(F_y, F_x)` force vectors, and zero-alloc
- * fading trail rings.
- */
 export class FrictionCirclesRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly trailCapacity: number;
@@ -437,7 +417,6 @@ export class FrictionCirclesRenderer {
   private lineVbo: WebGLBuffer | null = null;
   private dotVbo: WebGLBuffer | null = null;
 
-  // Pre-allocated zero-GC scratch vertex arrays (6 floats/vert: x, y, r, g, b, a)
   private readonly triScratch: Float32Array;
   private readonly lineScratch: Float32Array;
   private readonly dashedLineScratch: Float32Array;
@@ -567,7 +546,6 @@ export class FrictionCirclesRenderer {
       try {
         this.gpuTimer.dispose();
       } catch {
-        // Ignore query deletion errors on lost context
       }
       this.gpuTimer = null;
     }
@@ -598,8 +576,6 @@ export class FrictionCirclesRenderer {
         return;
       } catch {
         this.cleanupWebGL2(gl);
-        // Canvas is already bound to a WebGL2 context; per HTML spec calling
-        // getContext('2d') on the same canvas returns null and trips 2D probes.
         this.gl = null;
         this.ctx2d = null;
         this._backend = 'canvas2d-fallback';
@@ -836,11 +812,6 @@ export class FrictionCirclesRenderer {
     this.geometryDirty = true;
   }
 
-  /**
-   * Populates the 2×2 friction circles and recent fading trail directly from
-   * `series` ending at `sampleIndex` with zero JS object allocations (ideal for
-   * replay cursor scrubbing).
-   */
   updateFromSeriesIndex(
     series: OscilloscopeSeries,
     sampleIndex: number,
@@ -918,11 +889,6 @@ export class FrictionCirclesRenderer {
     this.geometryDirty = true;
   }
 
-  /**
-   * Synchronizes the 2×2 friction circles and fading trail directly from `series`
-   * at timestamp `tSec` (defaults to relative episode time `t ∈ [0, T]`).
-   * Returns the resolved clamped sample index or `-1` if `series` is empty / `tSec` invalid.
-   */
   updateFromSeriesTime(
     series: OscilloscopeSeries | null,
     tSec: number,
@@ -1013,18 +979,15 @@ export class FrictionCirclesRenderer {
       const nx = (-dy / len) * halfW;
       const ny = (dx / len) * halfW;
       let o = triVerts * 6;
-      // Tri 1
       triBuf[o++] = x0 - nx; triBuf[o++] = y0 - ny; triBuf[o++] = r; triBuf[o++] = g; triBuf[o++] = b; triBuf[o++] = a;
       triBuf[o++] = x0 + nx; triBuf[o++] = y0 + ny; triBuf[o++] = r; triBuf[o++] = g; triBuf[o++] = b; triBuf[o++] = a;
       triBuf[o++] = x1 + nx; triBuf[o++] = y1 + ny; triBuf[o++] = r; triBuf[o++] = g; triBuf[o++] = b; triBuf[o++] = a;
-      // Tri 2
       triBuf[o++] = x0 - nx; triBuf[o++] = y0 - ny; triBuf[o++] = r; triBuf[o++] = g; triBuf[o++] = b; triBuf[o++] = a;
       triBuf[o++] = x1 + nx; triBuf[o++] = y1 + ny; triBuf[o++] = r; triBuf[o++] = g; triBuf[o++] = b; triBuf[o++] = a;
       triBuf[o++] = x1 - nx; triBuf[o++] = y1 - ny; triBuf[o++] = r; triBuf[o++] = g; triBuf[o++] = b; triBuf[o++] = a;
       triVerts += 6;
     };
 
-    // 2x2 subtle cell dividers
     lineVerts = pushLine(lineBuf, lineVerts, cellW, 4, cellW, cssH - 4, 1, 1, 1, 0.08);
     lineVerts = pushLine(lineBuf, lineVerts, 4, cellH, cssW - 4, cellH, 1, 1, 1, 0.08);
 
@@ -1042,7 +1005,6 @@ export class FrictionCirclesRenderer {
       const tone = STATE_RGBA[c.state];
       const fill = STATE_FILL_RGBA[c.state];
 
-      // Filled breathing F_max disc (triangle fan)
       for (let s = 0; s < CIRCLE_SEGMENTS; s += 1) {
         const x1 = cx + cosT[s]! * breatheR;
         const y1 = cy + sinT[s]! * breatheR;
@@ -1055,7 +1017,6 @@ export class FrictionCirclesRenderer {
         triVerts += 3;
       }
 
-      // Outer dashed reference capacity ring (maxR)
       for (let s = 0; s < CIRCLE_SEGMENTS; s += 1) {
         dashVerts = pushLine(
           dashBuf, dashVerts,
@@ -1065,7 +1026,6 @@ export class FrictionCirclesRenderer {
         );
       }
 
-      // 50% inner ring + 100% breathing F_max outline
       for (let s = 0; s < CIRCLE_SEGMENTS; s += 1) {
         lineVerts = pushLine(
           lineBuf, lineVerts,
@@ -1081,11 +1041,9 @@ export class FrictionCirclesRenderer {
         );
       }
 
-      // Crosshairs inside breathing circle
       lineVerts = pushLine(lineBuf, lineVerts, cx - breatheR, cy, cx + breatheR, cy, 1, 1, 1, 0.14);
       lineVerts = pushLine(lineBuf, lineVerts, cx, cy - breatheR, cx, cy + breatheR, 1, 1, 1, 0.14);
 
-      // Fading recent trail ring (zero alloc)
       const trail = this.trails[i]!;
       const tCount = trail.count;
       if (tCount > 1) {
@@ -1094,7 +1052,7 @@ export class FrictionCirclesRenderer {
         for (let k = 1; k < tCount; k += 1) {
           const oPrev = trail.getSlot(k - 1) * 6;
           const oCurr = trail.getSlot(k) * 6;
-          const ageFrac = k / denom; // 0 (oldest) -> 1 (newest)
+          const ageFrac = k / denom;
           const alpha = 0.06 + ageFrac * 0.56;
           lineVerts = pushLine(
             lineBuf, lineVerts,
@@ -1105,7 +1063,6 @@ export class FrictionCirclesRenderer {
         }
       }
 
-      // Instantaneous (Fy right, +Fx up) force vector + glowing tip dot
       const vx = (c.fy / fRef) * maxR;
       const vy = -(c.fx / fRef) * maxR;
       const vLen = Math.hypot(vx, vy);
@@ -1144,7 +1101,6 @@ export class FrictionCirclesRenderer {
       gl.uniform2f(this.flatCanvasSizeLoc, cssW, cssH);
       gl.uniform3f(this.flatDashLoc, 0, 0, 0);
 
-      // 1. Filled discs & thick force arrows
       if (triVerts > 0) {
         gl.bindVertexArray(this.triVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.triVbo);
@@ -1154,9 +1110,6 @@ export class FrictionCirclesRenderer {
         gl.drawArrays(gl.TRIANGLES, 0, triVerts);
       }
 
-      // 2. Dashed outer reference rings & 3. Solid rings, crosshairs, dividers & fading trails
-      // Partitioned in lineVbo: solid at [0 .. lineVerts), dashed at [dashVertOffset .. dashVertOffset + dashVerts)
-      // so static frames execute 0 bufferSubData calls.
       if (dashVerts > 0 || lineVerts > 0) {
         gl.bindVertexArray(this.lineVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineVbo);
@@ -1178,7 +1131,6 @@ export class FrictionCirclesRenderer {
         }
       }
 
-      // 4. Tip dots
       if (dotVerts > 0) {
         gl.useProgram(this.dotProgram);
         gl.bindVertexArray(this.dotVao);
@@ -1353,7 +1305,6 @@ export class FrictionCirclesRenderer {
           loseExt?.loseContext?.();
         }
       } catch {
-        // Ignore loseContext errors during teardown
       }
     }
     this.ctx2d = null;

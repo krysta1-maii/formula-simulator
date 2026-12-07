@@ -140,7 +140,6 @@ describe('protocol runtime validation', () => {
       },
     })).toThrowError(expect.objectContaining({ code: 'E_BAD_CONFIG' }));
 
-    // Impulse presets have duration 0.12s (< 0.2s) and normalized sweepDuration 0.2s.
     const validImpulse = {
       ...validInput,
       excitation: {
@@ -173,7 +172,6 @@ describe('protocol runtime validation', () => {
   });
 
   it('validates v5.3 decoupled sweepApply precondition, playbackRate, staticFeatures, selfTests, replay export/series and 100 Hz samples', () => {
-    // Decoupled sweepApply precondition requires only revisions + physicsConfigHash
     const minimalApply = {
       runId: 'sweep-1',
       cellIndex: 0,
@@ -311,39 +309,32 @@ describe('protocol runtime validation', () => {
     expect(validateSweepResult(makeSweepResult('completed'))).toBeTruthy();
     expect(validateSweepResult(makeSweepResult('failed'))).toBeTruthy();
 
-    // Unknown axis path (not in SETUP_NUMERIC_RANGES)
     const badAxisPath = makeSweepResult('completed');
     (badAxisPath.axes[0] as { path: string }).path = 'setup.tireCompound';
     expect(() => validateSweepResult(badAxisPath)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
 
-    // Duplicate axis paths
     const dupAxes = makeSweepResult('completed');
     dupAxes.axes[1] = { ...dupAxes.axes[0] };
     expect(() => validateSweepResult(dupAxes)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
 
-    // Empty metrics
     const emptyMetrics = makeSweepResult('completed');
     emptyMetrics.metrics = [];
     expect(() => validateSweepResult(emptyMetrics)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
 
-    // Duplicate metrics
     const dupMetrics = makeSweepResult('completed');
     dupMetrics.metrics.push({ metric: 'cplvN', values: new Float64Array(256).fill(1) });
     expect(() => validateSweepResult(dupMetrics)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
 
-    // completedCount > cells
     const overCompleted = makeSweepResult('completed');
     overCompleted.completedCount = 257;
     expect(() => validateSweepResult(overCompleted)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
 
-    // completed with non-null error
     const completedWithErr = makeSweepResult('completed');
     completedWithErr.error = {
       code: 'E_INTERNAL', sessionId: 'session-1', requestId: null, fatal: false, message: 'err', details: null,
     };
     expect(() => validateSweepResult(completedWithErr)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
 
-    // failed with null error
     const failedWithoutErr = makeSweepResult('failed');
     failedWithoutErr.error = null;
     expect(() => validateSweepResult(failedWithoutErr)).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
@@ -378,7 +369,6 @@ describe('protocol runtime validation', () => {
 
     expect(validateTelemetrySnapshot(makeSnapshot())).toBeTruthy();
 
-    // Invalid solver_flags inside snapshot frame core
     expect(() => validateTelemetrySnapshot(makeSnapshot({ solverFlags: 3 }))).toThrowError(
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );

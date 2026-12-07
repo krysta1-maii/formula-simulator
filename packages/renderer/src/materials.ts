@@ -34,12 +34,10 @@ export interface CreatePbrMaterialLibraryOptions {
   readonly lifecycle?: LifecycleTrackerLike | null;
 }
 
-/** Backwards-compatible alias for the pruned PbrMaterialLibrary contract. */
 export type ExtendedPbrMaterialLibrary = PbrMaterialLibrary;
 
 const DIAGONAL_TWILL_DIR = vec2(Math.SQRT1_2, Math.SQRT1_2);
 
-/** Carbon normal map scale matching §12.1 flipY=false top-left texel origin + mikktspace tangents (R3-F17). */
 export const CARBON_NORMAL_SCALE: readonly [number, number] = Object.freeze([0.85, -0.85]);
 
 const CLONE_COLOR_FIELDS = [
@@ -156,13 +154,6 @@ const CLONE_NODE_FIELDS = [
   'outputNode',
 ] as const;
 
-/**
- * Explicitly clones a Three.js r180 NodeMaterial while preserving ALL non-Node PBR scalars,
- * deep-cloned Colors/Vector2s, texture maps, render-state flags, and TSL nodes (R3-F01).
- *
- * Workaround for Three.js r180 `MeshPhysicalNodeMaterial.copy()` / `MeshStandardNodeMaterial.copy()`
- * / `MeshBasicNodeMaterial.copy()` dropping standard non-Node PBR parameters on `.clone()`.
- */
 export function cloneNodeMaterialWithPbr<T extends Record<string, any>>(source: T): T {
   if (!source || typeof source !== 'object') {
     throw new Error('cloneNodeMaterialWithPbr requires a valid source material object.');
@@ -215,7 +206,6 @@ export function cloneNodeMaterialWithPbr<T extends Record<string, any>>(source: 
     cloned.userData = { ...source.userData };
   }
 
-  // Strictly enforce §12.1 forbidPMREMNode: never copy or attach envMap.
   if ('envMap' in cloned) {
     cloned.envMap = null;
   }
@@ -268,7 +258,6 @@ function applyCarbonPbrNodes(
   const tintUniform = uniform(new Color(tintHex));
   if (carbonTex) {
     const albedo = texture(carbonTex, carbonUv);
-    // Boost diagonal carbon twill contrast in linear space so horizontal floor weave reads crisp & deep.
     const contrastedAlbedo = albedo.rgb.max(0.0001).pow(1.35);
     mat.colorNode = vec4(tintUniform.mul(contrastedAlbedo), 1.0);
   } else {
@@ -276,7 +265,6 @@ function applyCarbonPbrNodes(
   }
 
   if (carbonNormalTex) {
-    // R3-F17: flipY=false top-left OpenGL normal map + mikktspace bitangent requires negative Y scale.
     mat.normalMapType = TangentSpaceNormalMap;
     mat.normalNode = normalMap(
       texture(carbonNormalTex, carbonUv),
@@ -288,9 +276,6 @@ function applyCarbonPbrNodes(
   }
 
   if (carbonPbrTex) {
-    // R = anisotropy [0.55..0.95], G = roughness [0.24..0.51], B = metallic [0.06..0.10] (absolute space).
-    // R3-F17: restrain anisotropy stretch and raise base satin roughness so horizontal floor/diffuser
-    // carbon reads as deep dark diagonal weave rather than washed-out cool silver-grey sheen.
     const pbr = texture(carbonPbrTex, carbonUv);
     mat.anisotropy = 1.0;
     mat.anisotropyNode = DIAGONAL_TWILL_DIR.mul(pbr.r.mul(0.52));
@@ -311,11 +296,6 @@ function applyCarbonPbrNodes(
   mat.envMapIntensity = envMapIntensity;
 }
 
-/**
- * Creates the pruned R3.1 PBR material library (8 actively consumed NodeMaterials; 29 unused
- * legacy prebuilts removed per R3-F22) using Three.js r180 NodeMaterials and the custom TSL
- * studio-env node (strictly avoiding PMREMNode / envMap).
- */
 export function createPbrMaterialLibrary(
   options: CreatePbrMaterialLibraryOptions,
 ): PbrMaterialLibrary {
@@ -337,7 +317,6 @@ export function createPbrMaterialLibrary(
     return mat;
   };
 
-  // --- Bodywork & Livery Clearcoat Paints (consumed by car.ts) ---
   const bodyPaint = track(
     new MeshPhysicalNodeMaterial({
       color: 0xd8e0ea,
@@ -364,12 +343,10 @@ export function createPbrMaterialLibrary(
   );
   paintDeep.envNode = envNode;
 
-  // --- Diagonal-Weave Satin Clearcoat Carbon Fiber (consumed by car.ts) ---
   const carbonAnisotropic = track(new MeshPhysicalNodeMaterial(), 'mat:carbonAnisotropic');
   applyCarbonPbrNodes(carbonAnisotropic, textures, uv(), 0x161b23, 0.06, 0.42, 0.22);
   carbonAnisotropic.envNode = envNode;
 
-  // --- Matte Carbon & Suspension Metals (consumed by suspension.ts) ---
   const carbonMatte = track(
     new MeshStandardNodeMaterial({
       color: 0x11151c,
@@ -393,7 +370,6 @@ export function createPbrMaterialLibrary(
   );
   titanium.envNode = envNode;
 
-  // --- Brake Rotor (consumed by suspension.ts & brakeGlow hook) ---
   const brakeRotor = track(
     new MeshStandardNodeMaterial({
       color: 0x625d58,
@@ -406,7 +382,6 @@ export function createPbrMaterialLibrary(
   );
   brakeRotor.envNode = envNode;
 
-  // --- Cutaway X-Ray Shell (blueprint cyan 0x86b5ff, MRT normal-isolated, consumed by car.ts) ---
   const xrayShell = track(
     new MeshBasicNodeMaterial({
       color: 0x86b5ff,
@@ -420,7 +395,6 @@ export function createPbrMaterialLibrary(
   );
   isolateTransparentMrtNormal(xrayShell);
 
-  // --- §12.1 Text Decals (MRT normal-isolated, consumed by car.ts) ---
   const decalTextBlend = track(
     new MeshStandardNodeMaterial({
       color: 0xffffff,
@@ -475,11 +449,9 @@ export function createPbrMaterialLibrary(
     const positionNode = hooks.positionNodeForNode(nodeName, manifestNode, nodeMatrix);
     const uvNode = hooks.uvNodeForNode(nodeName, manifestNode, atlasRegion ?? null);
 
-    // R3-F01: explicitly clone all non-Node PBR fields instead of bare base.clone().
     const variant = cloneNodeMaterialWithPbr(base);
     variant.positionNode = positionNode ?? null;
 
-    // Attach envNode unless the material is unlit (xrayShell)
     if (baseMaterialKey !== 'xrayShell') {
       variant.envNode = envNode;
     }

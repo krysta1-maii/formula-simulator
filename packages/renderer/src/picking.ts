@@ -1,29 +1,3 @@
-/**
- * picking.ts — Zero-Raycaster analytic 17-OBB subsystem picking (v0.9.0 M2).
- *
- * Builds 17 chassis-frame analytic Oriented Bounding Boxes (OBBs) mapping many-to-one
- * cleanly onto all 11 logical `SubsystemId`s from `@fs01/protocol`:
- *   1. chassis-monocoque-drivetrain -> chassisAndDrivetrain
- *   2. front-torsion-assembly       -> frontTorsion
- *   3. rear-torsion-assembly        -> rearTorsion
- *   4. front-arb-assembly           -> frontArb
- *   5. rear-arb-assembly            -> rearArb
- *   6. front-damper-fl              -> frontDamper
- *   7. front-damper-fr              -> frontDamper
- *   8. rear-damper-rl               -> rearDamper
- *   9. rear-damper-rr               -> rearDamper
- *  10. ride-floor-plank             -> rideAndBumpStop
- *  11. aero-front-wing              -> aeroWings
- *  12. aero-rear-wing               -> aeroWings
- *  13. mass-cg-fuel-cell            -> massAndCg
- *  14. brakes-tires-fl              -> brakesAndTires
- *  15. brakes-tires-fr              -> brakesAndTires
- *  16. brakes-tires-rl              -> brakesAndTires
- *  17. brakes-tires-rr              -> brakesAndTires
- *
- * Strictly zero `THREE.Raycaster` usage (`raycasterCalls === 0`).
- * Uses Kay-Kajiya analytic ray-slab intersection directly in chassis-local space.
- */
 import { Matrix4, Vector3 } from 'three/webgpu';
 import type {
   SpecV3,
@@ -38,13 +12,9 @@ export const SUBSYSTEM_OBB_COUNT = 17;
 export interface SubsystemObb {
   readonly id: string;
   readonly subsystemId: SubsystemId;
-  /** Center [x, y, z] in chassis-local coordinates (m). */
   readonly center: [number, number, number];
-  /** Half-extents [hx, hy, hz] along chassis local axes (m). */
   readonly halfExtents: [number, number, number];
-  /** Higher priority breaks ties when a specific internal/component OBB nests inside the chassis envelope. */
   readonly priority: number;
-  /** True for internal mechanical components that sit inside the monocoque/engine-cover shell. */
   readonly internal: boolean;
 }
 
@@ -60,10 +30,6 @@ export interface PickingStats {
   readonly raycasterCalls: number;
 }
 
-/**
- * Computes the exact 17 chassis-frame analytic OBBs parametrically from `spec` and optional `setup`.
- * If `target` (length 17) is passed, mutates in-place with zero allocations.
- */
 export function buildSubsystemObbs(
   spec: SpecV3,
   setup?: Partial<TrackSetupRenderSnapshot> | null,
@@ -88,7 +54,6 @@ export function buildSubsystemObbs(
   const cgY = Math.max(0.18, Math.min(0.65, setup?.cgHeight ?? 0.30));
   const cgZ = Math.max(-0.25, Math.min(0.25, setup?.cgLateral ?? 0));
 
-  // Front/rear rocker & damper coordinates matching suspension.ts buildRefCorners()
   const fRockerX = REF_DIMS.xF - 0.275 + dF;
   const fRockerY = 0.425;
   const rRockerX = REF_DIMS.xR + 0.24 + dR;
@@ -112,40 +77,29 @@ export function buildSubsystemObbs(
     number,
     boolean,
   ][] = [
-    // 1. Central monocoque + gearbox + drivetrain spine (fallback shell priority = 1)
     ['chassis-monocoque-drivetrain', 'chassisAndDrivetrain', [0.0, 0.46, 0.0], [wb * 0.46, 0.34, 0.38], 1, false],
 
-    // 2. Front coaxial torsion bar + central clamp + rockers (disjoint in X from front ARB)
     ['front-torsion-assembly', 'frontTorsion', [fRockerX, fRockerY, 0.0], [0.044, 0.085, 0.17], 4, true],
 
-    // 3. Rear coaxial torsion bar + central clamp + rockers
     ['rear-torsion-assembly', 'rearTorsion', [rRockerX, rRockerY, 0.0], [0.075, 0.085, 0.13], 4, true],
 
-    // 4. Front U-shaped anti-roll bar (disjoint in X from front torsion bar)
     ['front-arb-assembly', 'frontArb', [fArbX, fArbY, 0.0], [0.042, 0.075, 0.14], 4, true],
 
-    // 5. Rear U-shaped anti-roll bar
     ['rear-arb-assembly', 'rearArb', [rArbX, rArbY, 0.0], [0.075, 0.075, 0.11], 4, true],
 
-    // 6-7. Front hydraulic dampers (FL, FR)
     ['front-damper-fl', 'frontDamper', [fDamperMidX, fDamperMidY, -0.10], [0.20, 0.06, 0.05], 4, true],
     ['front-damper-fr', 'frontDamper', [fDamperMidX, fDamperMidY, 0.10], [0.20, 0.06, 0.05], 4, true],
 
-    // 8-9. Rear hydraulic dampers (RL, RR)
     ['rear-damper-rl', 'rearDamper', [rDamperMidX, rDamperMidY, -0.065], [0.16, 0.06, 0.045], 4, true],
     ['rear-damper-rr', 'rearDamper', [rDamperMidX, rDamperMidY, 0.065], [0.16, 0.06, 0.045], 4, true],
 
-    // 10. Underbody floor / plank / bump-stop reference envelope
     ['ride-floor-plank', 'rideAndBumpStop', [-0.05, 0.08, 0.0], [wb * 0.44, 0.075, Math.max(tf, tr) * 0.44], 2, false],
 
-    // 11-12. Front & Rear aerodynamic wings
     ['aero-front-wing', 'aeroWings', [xF + 0.68, 0.19, 0.0], [0.34, 0.16, Math.max(0.86, zF + 0.12)], 3, false],
     ['aero-rear-wing', 'aeroWings', [xR - 0.56, 0.78, 0.0], [0.30, 0.24, 0.56], 3, false],
 
-    // 13. Fuel cell & CG core region
     ['mass-cg-fuel-cell', 'massAndCg', [cgX, cgY + 0.08, cgZ], [0.26, 0.16, 0.22], 3, true],
 
-    // 14-17. Four wheels + brake discs + calipers (FL, FR, RL, RR)
     ['brakes-tires-fl', 'brakesAndTires', [xF, R, -zF], [R * 1.04, R * 1.04, twF * 0.55], 3, false],
     ['brakes-tires-fr', 'brakesAndTires', [xF, R, zF], [R * 1.04, R * 1.04, twF * 0.55], 3, false],
     ['brakes-tires-rl', 'brakesAndTires', [xR, R, -zR], [R * 1.04, R * 1.04, twR * 0.55], 3, false],
@@ -176,10 +130,6 @@ export function buildSubsystemObbs(
   }));
 }
 
-/**
- * Analytic Kay-Kajiya ray-AABB intersection in local OBB frame.
- * Returns the nearest non-negative hit distance `t >= 0`, or `null` if no intersection.
- */
 export function intersectRayAabb(
   ox: number,
   oy: number,
@@ -197,7 +147,6 @@ export function intersectRayAabb(
   let tMin = -Infinity;
   let tMax = Infinity;
 
-  // X slab
   const minX = cx - hx;
   const maxX = cx + hx;
   if (Math.abs(dx) < 1e-10) {
@@ -216,7 +165,6 @@ export function intersectRayAabb(
     if (tMin > tMax) return null;
   }
 
-  // Y slab
   const minY = cy - hy;
   const maxY = cy + hy;
   if (Math.abs(dy) < 1e-10) {
@@ -235,7 +183,6 @@ export function intersectRayAabb(
     if (tMin > tMax) return null;
   }
 
-  // Z slab
   const minZ = cz - hz;
   const maxZ = cz + hz;
   if (Math.abs(dz) < 1e-10) {
@@ -258,9 +205,6 @@ export function intersectRayAabb(
   return tMin >= 0 ? tMin : tMax;
 }
 
-/**
- * Analytic 17-OBB subsystem picker (zero THREE.Raycaster instances, zero per-query allocations).
- */
 export class AnalyticSubsystemPicker {
   private readonly obbs: SubsystemObb[];
   private readonly invChassisMatrix = new Matrix4();
@@ -308,11 +252,6 @@ export class AnalyticSubsystemPicker {
     };
   }
 
-  /**
-   * Computes a world-space ray from canvas-local CSS pixel coordinates `(x, y)` in
-   * `[0, viewportWidth] x [0, viewportHeight]` using the active camera.
-   * Supports both perspective and orthographic cameras without allocating or touching Raycaster.
-   */
   private buildWorldRay(
     viewportX: number,
     viewportY: number,
@@ -356,10 +295,6 @@ export class AnalyticSubsystemPicker {
     return true;
   }
 
-  /**
-   * Tests a viewport ray against all 17 chassis-frame OBBs and returns the winning hit.
-   * When `xrayActive` is true, internal mechanical OBBs take priority over the outer chassis shell.
-   */
   raycastDetailed(
     viewportX: number,
     viewportY: number,
@@ -391,10 +326,6 @@ export class AnalyticSubsystemPicker {
     }
     this.localDir.multiplyScalar(1 / localDirLen);
 
-    // Partition fallback chassis shell (priority === 1) from component OBBs (internal & exterior)
-    // and rank all component hits by a single transitive, order-independent effective-distance score:
-    // in X-ray mode, internal mechanical OBBs receive a 0.8 m preference over nearby exterior shells,
-    // while a significantly closer exterior OBB (e.g. front wing/wheel) symmetrically beats distant internals.
     let bestPrimary: SubsystemObb | null = null;
     let bestPrimaryDist = Infinity;
     let bestPrimaryScore = Infinity;
@@ -445,9 +376,6 @@ export class AnalyticSubsystemPicker {
     let bestDist = Infinity;
 
     if (bestPrimary && bestFallback) {
-      // Internal mechanical OBBs nested inside the outer chassis shell win over the
-      // fallback chassis envelope (unconditionally in X-ray mode, or within 1.5 m otherwise),
-      // while exterior component OBBs (floor plank, wings, wheels) compete by hit distance.
       if (bestPrimary.internal) {
         if (xrayActive || bestPrimaryDist < bestFallbackDist + 1.5) {
           bestObb = bestPrimary;

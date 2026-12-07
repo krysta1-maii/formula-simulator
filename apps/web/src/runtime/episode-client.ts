@@ -231,11 +231,6 @@ function createBrowserWorkerEndpoint(): WorkerEndpoint {
 
 let episodeSessionCounter = 0;
 
-/**
- * Creates a reusable Worker client speaking formal `fs01.worker.v5` episode messages
- * (`episodeSolve`, `episodeCancel`, `episodeDecodeReplay`, lock-free `selfTests`) with
- * `episodeEpoch` preemption and streaming `EpisodeProgressChunk` delivery.
- */
 export function createEpisodeWorkerClient(
   options: EpisodeWorkerClientOptions = {},
 ): EpisodeWorkerClient {
@@ -284,7 +279,6 @@ export function createEpisodeWorkerClient(
       try {
         entry.onProgress(validateEpisodeProgressChunk(message.payload));
       } catch {
-        // Ignore malformed progress chunk rather than crashing active request.
       }
       return;
     }
@@ -576,7 +570,6 @@ export function createEpisodeWorkerClient(
         try {
           await postRequest('dispose', null, { timeoutMs: 2000 });
         } catch {
-          // Ignore dispose timeout/errors during teardown.
         }
       }
       disposed = true;
@@ -598,7 +591,6 @@ export function createEpisodeWorkerClient(
 
 let sharedEpisodeWorkerClient: EpisodeWorkerClient | null = null;
 
-/** Disposes the module-level shared browser episode worker client if active. */
 export async function disposeEpisodeWorkerClient(): Promise<void> {
   if (sharedEpisodeWorkerClient) {
     const client = sharedEpisodeWorkerClient;
@@ -607,7 +599,6 @@ export async function disposeEpisodeWorkerClient(): Promise<void> {
   }
 }
 
-/** Runs parallel native `rayon` episode solving via Tauri `fs01_solve_episode_bundle` (`InvokeResponseBody::Raw`). */
 export async function solveEpisodeBundleDesktop(
   request: EpisodeSolveRequest,
 ): Promise<EpisodeBundleV1> {
@@ -639,7 +630,6 @@ export async function solveEpisodeBundleDesktop(
   throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected Tauri episode bundle response type');
 }
 
-/** Runs chunked episode solving directly against WASM bindings (Node/test fallback). */
 export async function solveEpisodeBundleWasm(
   request: EpisodeSolveRequest,
   bindings?: WasmBindings,
@@ -695,17 +685,11 @@ export async function solveEpisodeBundleWasm(
       try {
         wasm.cancel_episode_job(jobId);
       } catch {
-        // Ignore cleanup failure on error unwind.
       }
     }
   }
 }
 
-/**
- * Unified dual-host episode solver entrypoint.
- * Routes to Tauri native `rayon` (`fs01_solve_episode_bundle`) on desktop, the off-thread
- * Worker protocol (`episodeSolve`) in browsers, and direct WASM bindings in Node/tests.
- */
 export async function solveEpisodeBundle(
   request: EpisodeSolveRequest,
   options: SolveEpisodeBundleOptions = {},
@@ -748,10 +732,6 @@ export async function solveEpisodeBundle(
   };
 }
 
-/**
- * Exports a deterministic full-episode `FS01RPL5` v1.1 archive (up to 6,001 samples)
- * directly against WASM bindings (Node/test fallback when no Worker is used).
- */
 export async function exportEpisodeReplayWasm(
   request: EpisodeExportReplayRequest,
   bindings?: WasmBindings,
@@ -792,17 +772,10 @@ export async function exportEpisodeReplayWasm(
     try {
       wasm.dispose(handle);
     } catch {
-      // Ignore scratch handle disposal failure.
     }
   }
 }
 
-/**
- * Unified off-thread episode replay exporter (IO-01 / IO-02 / IO-06).
- * Runs re-integration, `FS01RPL5` v1.1 CBOR encoding, and optional deterministic `gzip`
- * inside the background Episode Worker (returning final bytes via `Transferable`),
- * falling back to direct WASM bindings only when explicitly injected or in Node tests.
- */
 export async function exportEpisodeReplay(
   request: EpisodeExportReplayRequest,
   options: ExportEpisodeReplayOptions = {},

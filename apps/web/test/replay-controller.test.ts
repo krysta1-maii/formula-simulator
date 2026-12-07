@@ -49,7 +49,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       expect(store.replaySession()).toBeNull();
       expect(store.physicsEpisode.mode()).toBe('steady_trim');
 
-      // Load a short dynamic excitation episode (0.5s + 0.1s tail = 61 lossless 100 Hz samples).
       await store.excitationTabs.applyPreset('builtin-kerb-10m-heavy-brake', { autoInject: true });
       store.transport.pause();
       expect(store.physicsEpisode.mode()).toBe('dynamic');
@@ -57,20 +56,17 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       expect(osc.totalDropped()).toBe(0);
       const initialSamples = osc.sampleCount();
 
-      // Pin Baseline A & verify pinned metadata.
       const pinned = osc.pinBaselineA('Run A');
       expect(pinned).not.toBeNull();
       expect(pinned?.sampleCount).toBe(initialSamples);
       expect(osc.baselineA()?.label).toBe('Run A');
 
-      // Bidirectional cursor scrub -> zero Worker replay lock (`replaySession() === null`), instant O(1) seek!
       osc.scrubToIndex(4, true);
       expect(store.replaySession()).toBeNull();
       expect(osc.cursorIndex()).toBe(4);
       expect(store.transport.cursorSampleIndex()).toBe(4);
       expect(store.simTime()).toBeCloseTo(0.04, 6);
 
-      // TopBar ±10ms step moves oscilloscope cursor symmetrically with zero Worker IPC!
       await store.stepFrame('forward');
       expect(store.replaySession()).toBeNull();
       expect(osc.cursorIndex()).toBe(5);
@@ -81,7 +77,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       expect(osc.cursorIndex()).toBe(4);
       expect(store.simTime()).toBeCloseTo(0.04, 6);
 
-      // Export .fs01replay (gzip), .fs01replay (raw), and .csv directly from the active episode track.
       const gzipExp = await osc.exportReplayFile('fs01replay', 'gzip', false);
       expect(gzipExp.compression).toBe('gzip');
       expect(gzipExp.sampleCount).toBe(initialSamples);
@@ -99,7 +94,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       const csvText = new TextDecoder().decode(csvExp.data);
       expect(csvText.trim().split('\n')).toHaveLength(initialSamples + 1);
 
-      // Re-import gzip .fs01replay -> decodes to read-only EpisodeBundleV1 (`sourceKind: 'imported-file'`).
       const imported = await osc.importReplayFile(gzipExp.data, 'roundtrip.fs01replay');
       expect(imported.session.source).toBe('fs01replay');
       expect(imported.series.sampleCount).toBe(initialSamples);
@@ -108,7 +102,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       expect(osc.sampleCount()).toBe(initialSamples);
       expect(store.replaySession()).toBeNull();
 
-      // Scrub inside imported file replay with zero Worker IPC, then exit back to live-experiment.
       osc.scrubToIndex(10, true);
       expect(store.replaySession()).toBeNull();
       expect(store.simTime()).toBeCloseTo(0.10, 6);
@@ -118,7 +111,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
       expect(osc.sourceMode()).toBe('live');
 
-      // Clear baseline A.
       osc.clearBaselineA();
       expect(osc.baselineA()).toBeNull();
     } finally {
@@ -235,8 +227,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
     ctrl.drainFromBackend();
     expect(ctrl.sampleCount()).toBe(20);
 
-    // 1. [R4-F03 ① + R4-F14] openReplay in-flight when returnToLive() bumps seekEpoch:
-    //    openReplay must immediately closeReplay(session.replaySessionId) and restore running=true!
     ctrl.scrubToIndex(5, true);
     expect(runningState).toBe(false);
     const returnPromise = ctrl.returnToLive();
@@ -246,8 +236,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
     expect(activeSession).toBeNull();
     expect(runningState).toBe(true);
 
-    // 2. [R4-F03 ③] Queueing a new scrub while previous seek loop is tearing down after epoch bump
-    //    must NOT silently drop pendingSeekIndex!
     let resolveSlowSeek!: (info: ReplaySessionInfo) => void;
     const origOpen = mockClient.openReplay.bind(mockClient);
     (mockClient as unknown as { openReplay: typeof origOpen }).openReplay = (req) => {
@@ -259,7 +247,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
     };
     ctrl.scrubToIndex(3, true);
     const ret2 = ctrl.returnToLive();
-    // Queue a fresh scrub AFTER seekEpoch bumped while seekInFlight is still true!
     ctrl.scrubToIndex(11, true);
     resolveSlowSeek(makeSession('orphan-live-2', 'live-ring', 3));
     await ret2;
@@ -270,16 +257,14 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
     await ctrl.returnToLive();
     expect(runningState).toBe(true);
 
-    // 3. [R4-F03 ②] importReplayFile closes newly opened session if readReplaySeries throws!
     failReadSeries = true;
     const rawHeader = new Uint8Array(16);
-    rawHeader.set([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35]); // FS01RPL5
+    rawHeader.set([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35]);
     await expect(ctrl.importReplayFile(rawHeader)).rejects.toThrow('injected readReplaySeries failure');
     expect(closedSessionIds).toContain('file-1');
     expect(activeSession).toBeNull();
     expect(ctrl.sourceMode()).toBe('live');
 
-    // 4. [R4-F38] Oversized (>64 MiB) & unknown-header files are rejected BEFORE closing an active session!
     failReadSeries = false;
     ctrl.scrubToIndex(7, true);
     await waitUntil(() => activeSession !== null);
@@ -292,7 +277,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
     expect(closedSessionIds.length).toBe(closedBeforeBadImport);
     await ctrl.returnToLive();
 
-    // 5. [R4-F17] clearCursor() and drainFromBackend(reset=true) clear pinned cursorIndex!
     ctrl.syncCursorFromWorkbench(null);
     expect(ctrl.cursorIndex()).toBe(19);
     ctrl.clearCursor();
@@ -319,7 +303,7 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
     let openCancelled = false;
 
     const rawHeader = new Uint8Array(16);
-    rawHeader.set([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35]); // FS01RPL5
+    rawHeader.set([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35]);
 
     const mockFileSink: FileSink = {
       hasNativeDialog: true,
@@ -420,7 +404,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       fileSink: mockFileSink,
     });
 
-    // 1. Live drain updates live series & Pin A / channel / compare state cleanly.
     ctrl.drainFromBackend();
     expect(ctrl.sampleCount()).toBe(2);
 
@@ -431,7 +414,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
     expect(ctrl.channelGroup()).toBe('ride');
     expect(ctrl.compareEnabled()).toBe(false);
 
-    // 2. Export & native open route through injected FileSink (saved + cancelled paths).
     await ctrl.exportReplayFile('fs01replay', 'gzip', true);
     expect(savedCalls).toHaveLength(1);
     expect(savedCalls[0]).toEqual({ format: 'fs01replay', name: 'demo.fs01replay', size: 16 });
@@ -449,7 +431,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
 
     ctrl.dispose();
 
-    // 4. Omitting fileSink causes openReplayFromNativeDialog to throw E_UNSUPPORTED.
     const noSinkCtrl = createReplayOscilloscopeController({
       getClient: () => fakeClient,
       getUnits: () => 'N',

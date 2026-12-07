@@ -15,10 +15,6 @@ export interface ReplayHeaderMeta {
   readonly sampleCount: number;
 }
 
-/**
- * Enforces the 64 MiB uncompressed FS01RPL5 safety budget before returning or writing
- * an exported replay so no exported artifact can exceed the reader's import ceiling.
- */
 export function assertReplayWithinUncompressedLimit(
   rawBytes: Uint8Array,
   maxBytes: number = FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
@@ -33,11 +29,6 @@ export function assertReplayWithinUncompressedLimit(
   }
 }
 
-/**
- * Scans the deterministic CBOR top-level header of raw `FS01RPL5` bytes in O(header)
- * time (without decoding per-frame snapshots) to extract format version, config hashes,
- * and exact sample count.
- */
 export function readReplayHeaderMeta(rawBytes: Uint8Array): ReplayHeaderMeta {
   if (detectReplayContainerFormat(rawBytes) !== 'raw') {
     throw new ProtocolException(
@@ -215,10 +206,6 @@ function toOwnedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-/**
- * Compresses raw bytes with standard RFC 1952 gzip via Web CompressionStream
- * and normalizes header MTIME=0 and OS=3 (Unix) for deterministic output.
- */
 export async function compressDeterministicGzip(raw: Uint8Array): Promise<ArrayBuffer> {
   if (typeof CompressionStream === 'undefined') {
     throw new ProtocolException('E_UNSUPPORTED', 'CompressionStream("gzip") is unavailable in this runtime');
@@ -257,8 +244,6 @@ export async function compressDeterministicGzip(raw: Uint8Array): Promise<ArrayB
   if (out.byteLength < 18 || out[0] !== 0x1f || out[1] !== 0x8b || out[2] !== 0x08) {
     throw new ProtocolException('E_INTERNAL', 'CompressionStream("gzip") produced an invalid RFC 1952 header');
   }
-  // Normalize RFC 1952 MTIME (bytes 4..7) to 0 and OS (byte 9) to Unix (3).
-  // When FLG == 0 (no FHCRC), header bytes are outside the RFC 1952 payload CRC32.
   if (out[3] === 0) {
     out[4] = 0;
     out[5] = 0;
@@ -269,9 +254,6 @@ export async function compressDeterministicGzip(raw: Uint8Array): Promise<ArrayB
   return toOwnedArrayBuffer(out);
 }
 
-/**
- * Decompresses RFC 1952 gzip bytes with a strict upper bound to prevent OOM bombs.
- */
 export async function decompressGzipBounded(
   compressed: Uint8Array,
   maxBytes: number = FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
@@ -288,7 +270,6 @@ export async function decompressGzipBounded(
       await writer.write(compressed as Uint8Array<ArrayBuffer>);
       await writer.close();
     } catch {
-      // Errors are surfaced through reader.read() or cancellation.
     }
   })();
 
@@ -321,10 +302,6 @@ export async function decompressGzipBounded(
   return concatUint8Arrays(chunks, totalLength);
 }
 
-/**
- * Detects raw FS01RPL5 vs gzip-wrapped FS01RPL5 container and returns the raw
- * FS01RPL5 CBOR bytes, enforcing the 64 MiB uncompressed limit.
- */
 export async function decodeReplayContainerBytes(buffer: ArrayBuffer): Promise<Uint8Array> {
   if (!(buffer instanceof ArrayBuffer) || buffer.byteLength === 0) {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay buffer is empty or detached');
@@ -356,9 +333,6 @@ export async function decodeReplayContainerBytes(buffer: ArrayBuffer): Promise<U
   );
 }
 
-/**
- * Formats packed 84-f64 100 Hz telemetry samples into UTF-8 CSV bytes inside the Worker.
- */
 export function formatTelemetrySeriesCsv(words: Float64Array, sampleCount: number): ArrayBuffer {
   const stride = TELEMETRY_SAMPLE_LAYOUT.wordCount;
   if (words.length < sampleCount * stride) {

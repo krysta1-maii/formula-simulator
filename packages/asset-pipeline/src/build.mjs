@@ -100,13 +100,6 @@ function findUntrackedEntries(targetDir, allowedFiles, allowedDirs) {
   return offending.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/**
- * Validates that `outputDir` is safe for the asset pipeline to own and atomically replace (ENG-01):
- *  (a) Never the repository root, any ancestor of the repository root, filesystem root, or any
- *      directory containing `package.json`, `Cargo.toml`, or `.git`.
- *  (b) If `targetDir` already exists and is non-empty, it must contain a valid `manifest.v1.json`
- *      (`schema === "fs01.assets.v1"`) and ZERO untracked/non-manifest files or stray folders.
- */
 export function validateOutputDirectoryOwnership(outputDir, { repoRoot = REPO_ROOT } = {}) {
   const targetDir = resolve(outputDir);
   const resolvedRepoRoot = resolve(repoRoot);
@@ -195,7 +188,6 @@ export function swapDirectoryAtomic(stageDir, targetDir, { rename = renameSync }
     try {
       rename(backupDir, targetDir);
     } catch {
-      // Best-effort restore of previous outputDir.
     }
     throw error;
   }

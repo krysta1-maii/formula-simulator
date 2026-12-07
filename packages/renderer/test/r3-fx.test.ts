@@ -205,14 +205,12 @@ function makeDefaultAnchors(): CarFxAnchors {
 
 describe('R3-4 FX modules', () => {
   it('enforces §11.7 brake glow intensity and blackbody temperature formula', () => {
-    // T <= 350°C strictly produces 0 intensity and zero emission
     for (const coldT of [-10, 20, 250, 349.99, 350, Number.NaN]) {
       const sample = computeBrakeGlowSample(coldT);
       expect(sample.intensity).toBe(0);
       expect(sample.emissive).toEqual([0, 0, 0]);
     }
 
-    // Kelvin clamping bounds
     expect(computeBrakeGlowKelvin(20)).toBe(BRAKE_GLOW_MIN_KELVIN);
     expect(computeBrakeGlowKelvin(400)).toBeCloseTo(673.15, 6);
     expect(computeBrakeGlowKelvin(800)).toBeCloseTo(1073.15, 6);
@@ -220,21 +218,18 @@ describe('R3-4 FX modules', () => {
     expect(computeBrakeGlowKelvin(1400)).toBeCloseTo(BRAKE_GLOW_MAX_KELVIN, 6);
     expect(computeBrakeGlowKelvin(2000)).toBe(BRAKE_GLOW_MAX_KELVIN);
 
-    // 400°C: dark red
     const s400 = computeBrakeGlowSample(400);
     expect(s400.intensity).toBeCloseTo((400 - 350) / 850, 8);
     expect(s400.rgb[0]).toBeCloseTo(1.0, 6);
     expect(s400.rgb[1]).toBeLessThan(0.05);
     expect(s400.rgb[2]).toBe(0);
 
-    // 800°C: warm red-orange
     const s800 = computeBrakeGlowSample(800);
     expect(s800.intensity).toBeCloseTo((800 - 350) / 850, 8);
     expect(s800.rgb[0]).toBeGreaterThan(0.95);
     expect(s800.rgb[1]).toBeGreaterThan(s400.rgb[1]);
     expect(s800.rgb[1]).toBeLessThan(0.30);
 
-    // 1200°C: bright orange, u === 1
     const s1200 = computeBrakeGlowSample(1200);
     expect(s1200.intensity).toBe(1);
     expect(s1200.rgb[0]).toBeCloseTo(1.0, 6);
@@ -243,7 +238,6 @@ describe('R3-4 FX modules', () => {
     expect(s1200.rgb[2]).toBeGreaterThan(s800.rgb[2]);
     expect(s1200.emissive[0]).toBeGreaterThan(s800.emissive[0]);
 
-    // Smooth monotonic green/red progression across 673.15..1673.15 K
     let prevG = -1;
     for (let k = BRAKE_GLOW_MIN_KELVIN; k <= BRAKE_GLOW_MAX_KELVIN; k += 50) {
       const rgb = blackbodyColorFromKelvin(k);
@@ -261,7 +255,6 @@ describe('R3-4 FX modules', () => {
     const fx = createFxController(config.view, { tracker });
     const anchors = makeDefaultAnchors();
 
-    // At rest: 0 glow, 0 sparks, 0 tire marks, 0 smoke, 0 streamlines, 0 draw calls
     for (let step = 1; step <= 10; step += 1) {
       const frame = makeFrameBuffers({
         frameSeq: step,
@@ -283,8 +276,6 @@ describe('R3-4 FX modules', () => {
     expect(restStats.activeStreamlines).toBe(0);
     expect(restStats.activeDrawCalls).toBe(0);
 
-    // Stationary bump_f > 0 on a static rig must emit 0 sparks; GRIP/LIFT at speed emits 0 marks/smoke;
-    // aero_downforce_n <= 1e-3 emits 0 streamlines.
     fx.update(
       makeFrameBuffers({
         frameSeq: 11,
@@ -330,9 +321,8 @@ describe('R3-4 FX modules', () => {
     const fx = createFxController(config.view, { tracker });
     const anchors = makeDefaultAnchors();
 
-    // Simulate 300->80 heavy braking maneuver with front brake disc heating + front lockup
     for (let step = 1; step <= 25; step += 1) {
-      const x = step * 1.1; // ~66 m/s * 0.016s
+      const x = step * 1.1;
       const frame = makeFrameBuffers({
         frameSeq: step,
         simTime: step * 0.016,
@@ -361,13 +351,11 @@ describe('R3-4 FX modules', () => {
     expect(brakeStats.brakeGlowIntensities[1]).toBeCloseTo((820 - 350) / 850, 5);
     expect(brakeStats.brakeGlowIntensities[2]).toBe(0);
     expect(brakeStats.brakeGlowIntensities[3]).toBe(0);
-    // v0.9.0 M2: ground tire-mark ribbons removed on single rig (activeTireMarks === 0); smoke remains active
     expect(brakeStats.activeTireMarks).toBe(0);
     expect(brakeStats.activeSmokePuffs).toBeGreaterThan(0);
     expect(brakeStats.activeStreamlines).toBe(12);
     expect(brakeStats.activeDrawCalls).toBeLessThanOrEqual(3);
 
-    // SPIN and SLIDE also trigger smoke when moving
     fx.update(
       makeFrameBuffers({
         frameSeq: 26,
@@ -386,7 +374,6 @@ describe('R3-4 FX modules', () => {
     expect(fx.getStats().activeSmokePuffs).toBeGreaterThan(0);
     expect(fx.getStats().brakeGlowIntensities[2]).toBeCloseTo((420 - 350) / 850, 5);
 
-    // Venue change clears proving-ground tire marks
     const rigConfig = makeDefaultConfig({ venue: 'rig' });
     fx.update(
       makeFrameBuffers({
@@ -402,7 +389,6 @@ describe('R3-4 FX modules', () => {
     );
     expect(fx.getStats().activeTireMarks).toBe(0);
 
-    // Tire marks fade cleanly to 0 after TIRE_MARK_LIFETIME_S without new slip
     fx.update(
       makeFrameBuffers({
         frameSeq: 28,
@@ -427,7 +413,6 @@ describe('R3-4 FX modules', () => {
       config,
       anchors,
     );
-    // Ground tire marks stay strictly 0 on single rig (v0.9.0 M2), while smoke emits on lockup
     expect(fx.getStats().activeTireMarks).toBe(0);
     expect(fx.getStats().activeSmokePuffs).toBeGreaterThan(0);
 
@@ -457,7 +442,6 @@ describe('R3-4 FX modules', () => {
     const fxB = createFxController(config.view);
     const anchors = makeDefaultAnchors();
 
-    // 290 km/h ≈ 80.56 m/s kerb impact with bump_f > 0 on left corners
     for (let step = 1; step <= 8; step += 1) {
       const x = step * 1.28;
       const frame = makeFrameBuffers({
@@ -480,7 +464,6 @@ describe('R3-4 FX modules', () => {
     expect(statsA.activeSparks).toBe(statsB.activeSparks);
     expect(statsA.activeDrawCalls).toBeLessThanOrEqual(4);
 
-    // Deterministic PRNG: instance matrices must be bit-exact identical across runs
     const meshA = fxA.root.getObjectByName('fx-skid-sparks') as { instanceMatrix?: { array: Float32Array } } | undefined;
     const meshB = fxB.root.getObjectByName('fx-skid-sparks') as { instanceMatrix?: { array: Float32Array } } | undefined;
     expect(meshA?.instanceMatrix).toBeDefined();
@@ -489,7 +472,6 @@ describe('R3-4 FX modules', () => {
     expect(Array.from(meshA!.instanceMatrix!.array.subarray(0, sliceLen)))
       .toEqual(Array.from(meshB!.instanceMatrix!.array.subarray(0, sliceLen)));
 
-    // After bump_f returns to 0, sparks decay naturally to 0
     for (let step = 9; step <= 45; step += 1) {
       const frame = makeFrameBuffers({
         frameSeq: step,
@@ -546,7 +528,6 @@ describe('R3-4 FX modules', () => {
     lease.release();
     gate.dispose();
 
-    // Bit-exact verification of core & extension buffers
     expect(Array.from(raw.core)).toEqual(Array.from(coreSnapshot));
     expect(Array.from(raw.extension)).toEqual(Array.from(extSnapshot));
     expect(fx.getStats().activeDrawCalls).toBeLessThanOrEqual(4);
@@ -565,7 +546,6 @@ describe('R3-4 FX modules', () => {
       },
     });
 
-    // Disabled at init: 0 GPU passes, 0 geometries, 0 materials, 0 hook
     const fx = new FxController(disabledConfig.view, { tracker });
     expect(fx.getActivePassCount()).toBe(0);
     expect(fx.getActiveDrawCalls()).toBe(0);
@@ -574,7 +554,6 @@ describe('R3-4 FX modules', () => {
     expect(tracker.getStats().totalCreated).toBe(0);
     expect(tracker.getStats().totalActive).toBe(0);
 
-    // Updating while disabled must allocate nothing
     fx.update(
       makeFrameBuffers({
         frameSeq: 1,
@@ -591,7 +570,6 @@ describe('R3-4 FX modules', () => {
     expect(fx.getActivePassCount()).toBe(0);
     fx.dispose();
 
-    // 20x toggle/rebuild lifecycle leak test
     const enabledView: ViewV3 = makeDefaultConfig().view;
     const disabledView: ViewV3 = disabledConfig.view;
 
@@ -605,12 +583,11 @@ describe('R3-4 FX modules', () => {
 
     for (let cycle = 0; cycle < 20; cycle += 1) {
       cycleFx.applyView(enabledView);
-      expect(cycleFx.getActivePassCount()).toBe(4); // brakeGlow + sparks + smoke + streamlines (ground marks removed in M2)
+      expect(cycleFx.getActivePassCount()).toBe(4);
       expect(cycleFx.getBrakeGlowHook()).not.toBeNull();
-      expect(cycleFx.root.children.length).toBe(3); // sparks + smoke + streamlines
+      expect(cycleFx.root.children.length).toBe(3);
       expect(tracker.getStats().totalActive).toBeGreaterThan(0);
 
-      // Run an active frame inside each cycle
       cycleFx.update(
         makeFrameBuffers({
           frameSeq: cycle + 1,
@@ -626,7 +603,6 @@ describe('R3-4 FX modules', () => {
         makeDefaultConfig(),
       );
 
-      // Toggle all off -> immediate GPU disposal
       cycleFx.applyView(disabledView);
       expect(cycleFx.getActivePassCount()).toBe(0);
       expect(cycleFx.getActiveDrawCalls()).toBe(0);
@@ -650,7 +626,6 @@ describe('R3-4 FX modules', () => {
     const fx = createFxController(config.view);
     const anchors = makeDefaultAnchors();
 
-    // Generate > 512 segments (4 wheels * 150 steps = 600 segments) to exercise ring overwrite
     for (let step = 1; step <= 155; step += 1) {
       const x = step * 0.25;
       fx.update(
@@ -677,12 +652,10 @@ describe('R3-4 FX modules', () => {
     }
 
     const stats1 = fx.getStats();
-    // v0.9.0 M2: ground tire-mark ribbons removed (0 marks), aero streamlines still active & dynamically reshaped
     expect(stats1.activeTireMarks).toBe(0);
     expect(stats1.activeStreamlines).toBe(12);
     expect(stats1.activeDrawCalls).toBeLessThanOrEqual(3);
 
-    // Record streamline vertex positions, then change flap angle & CoP and verify geometry reshapes
     const streamMesh = fx.root.getObjectByName('fx-aero-streamlines') as {
       geometry?: { getAttribute: (name: string) => { array: Float32Array } | undefined };
     } | undefined;
@@ -750,7 +723,6 @@ describe('R3-4 FX modules', () => {
       return t - 0.016;
     };
 
-    // Build up active sparks and smoke puffs (ground marks removed in M2)
     const tEnd1 = seedActiveFx(0.10, 14);
     const activeBefore = fx.getStats();
     expect(activeBefore.activeSparks).toBeGreaterThan(0);
@@ -758,7 +730,6 @@ describe('R3-4 FX modules', () => {
     expect(activeBefore.activeSmokePuffs).toBeGreaterThan(0);
     expect(activeBefore.activeStreamlines).toBe(12);
 
-    // 1. Backward replay seek (simTime < lastSimTime - 1e-6) with monotonically increasing frameSeq
     fx.update(
       makeFrameBuffers({
         frameSeq: seq++,
@@ -778,7 +749,6 @@ describe('R3-4 FX modules', () => {
     expect(afterBackward.activeTireMarks).toBe(0);
     expect(afterBackward.activeSmokePuffs).toBe(0);
 
-    // 2. Rebuild FX, then reset to simTime === 0 with monotonic frameSeq
     seedActiveFx(0.50, 14);
     expect(fx.getStats().activeSparks).toBeGreaterThan(0);
     expect(fx.getStats().activeTireMarks).toBe(0);
@@ -805,7 +775,6 @@ describe('R3-4 FX modules', () => {
     expect(afterZeroReset.activeSmokePuffs).toBe(0);
     expect(afterZeroReset.activeStreamlines).toBe(0);
 
-    // 3. Rebuild FX, then non-contiguous forward seek jump (> 0.25 s)
     const tEnd3 = seedActiveFx(1.00, 14);
     expect(fx.getStats().activeSparks).toBeGreaterThan(0);
     expect(fx.getStats().activeTireMarks).toBe(0);
@@ -838,7 +807,6 @@ describe('R3-4 FX modules', () => {
     const fx = createFxController(config.view);
     const anchors = makeDefaultAnchors();
 
-    // Advance 12 active frames to populate sparks, tire marks, smoke, and streamlines
     let lastFrame!: FrameTelemetryInput;
     for (let step = 1; step <= 12; step += 1) {
       const x = step * 1.0;
@@ -867,12 +835,10 @@ describe('R3-4 FX modules', () => {
     const sparkMatSnapshot = new Float32Array(sparkMesh.instanceMatrix.array);
     const smokeMatSnapshot = new Float32Array(smokeMesh.instanceMatrix.array);
 
-    // Simulate 120 frames of camera orbiting while paused (wall-clock dtS = 0.016, same frameSeq & simTime)
     for (let k = 0; k < 120; k += 1) {
       fx.update(lastFrame, 0.016, config, anchors);
     }
 
-    // Also simulate 60 frames with advancing frameSeq but constant simTime (paused replay stream)
     for (let k = 1; k <= 60; k += 1) {
       const pausedFrame = makeFrameBuffers({
         frameSeq: 12 + k,
@@ -920,7 +886,6 @@ describe('R3-4 FX modules', () => {
             tireUsage: [1.0, 0, 0, 0],
             aeroDownforceN: 7000,
           }),
-          // Intentionally pass misleading constant wall-clock dtS = 1/60 to verify wall-clock is ignored
           1 / 60,
           config,
           anchors,
@@ -931,15 +896,12 @@ describe('R3-4 FX modules', () => {
       return stats;
     };
 
-    // Over 10 wall-clock frames:
-    // 0.05x advances 0.0075 s simTime -> emits far fewer smoke/sparks than 2x (0.30 s simTime).
     const slowStats = runAtRate(0.05, 10);
     const fastStats = runAtRate(2.0, 10);
     expect(slowStats.activeSmokePuffs).toBeLessThan(2);
     expect(fastStats.activeSmokePuffs).toBeGreaterThan(10);
     expect(slowStats.activeSparks).toBeLessThan(fastStats.activeSparks);
 
-    // Matching total simulated time (0.20 s) at 0.05x (241 frames) vs 2x (7 frames) yields comparable smoke evolution
     const rootSlow = new Group();
     const rootFast = new Group();
     const streamSlow = new AeroStreamlinesFx(rootSlow, true);
@@ -979,7 +941,6 @@ describe('R3-4 FX modules', () => {
     let prevPhase = 0;
     let unwrapped = 0;
     const dtS = 0.02;
-    // Heavy deceleration from 85 m/s down to 15 m/s
     for (let step = 1; step <= 35; step += 1) {
       const speed = 85 - step * 2.0;
       streamlines.update({
@@ -1002,7 +963,7 @@ describe('R3-4 FX modules', () => {
       expect(phase).toBeLessThan(1);
 
       let delta = phase - prevPhase;
-      if (delta < 0) delta += 1; // forward wrap across 1.0 -> 0.0
+      if (delta < 0) delta += 1;
       const expectedDelta = dtS * AERO_STREAMLINE_PHASE_FREQ_HZ;
       expect(delta).toBeCloseTo(expectedDelta, 6);
       expect(delta).toBeGreaterThan(0);
@@ -1012,7 +973,6 @@ describe('R3-4 FX modules', () => {
 
     expect(unwrapped).toBeGreaterThan(3.0);
 
-    // Paused (dtS === 0) freezes streamline phase exactly
     const frozenPhase = streamlines.getPhase();
     streamlines.update({
       simTime: 0.70,
@@ -1057,7 +1017,6 @@ describe('R3-4 FX modules', () => {
       const speed = 55;
       const velRoad: [number, number, number] = [fwd.x * speed, 0, fwd.z * speed];
 
-      // Step 0 anchors simTime; step 1 emits sparks & smoke; step 2 advances them along their velocity
       for (let step = 0; step < 4; step += 1) {
         const bx = fwd.x * step * 0.9;
         const bz = fwd.z * step * 0.9;
@@ -1106,7 +1065,6 @@ describe('R3-4 FX modules', () => {
       expect(sparkMesh.count).toBeGreaterThan(0);
       expect(smokeMesh.count).toBeGreaterThan(0);
 
-      // Every spark streak +X axis (its velocity direction) must point strongly along -fwd
       for (let i = 0; i < sparkMesh.count; i += 1) {
         sparkMesh.getMatrixAt(i, mat);
         mat.decompose(pos, rot, scl);
@@ -1115,7 +1073,6 @@ describe('R3-4 FX modules', () => {
         expect(backAlignment).toBeGreaterThan(0.7);
       }
 
-      // FL smoke puffs must lie behind (dot with -fwd > 0) and outboard (dot with -right > 0) of FL contact patch
       const bxLast = fwd.x * 3 * 0.9;
       const bzLast = fwd.z * 3 * 0.9;
       const flLastX = bxLast + fwd.x * 1.7 - right.x * 0.8;
@@ -1178,14 +1135,12 @@ describe('R3-4 FX modules', () => {
         xs.push(pos.x);
         zs.push(pos.z);
 
-        // Verify high-speed needle streak aspect ratio strictly within [8:1, 18:1]
         const worldWidth = SPARK_BASE_THICKNESS_M * scl.y;
         const aspect = scl.x / worldWidth;
         expect(aspect).toBeGreaterThanOrEqual(SPARK_MIN_ASPECT_RATIO - 1e-4);
         expect(aspect).toBeLessThanOrEqual(SPARK_MAX_ASPECT_RATIO + 1e-4);
       }
 
-      // Verify bright golden-white HDR core > 2.5 on fresh sparks
       const colorAttr = sparkMesh.geometry.getAttribute('aSparkColor') as { array: Float32Array };
       let maxRed = 0;
       for (let i = 0; i < active; i += 1) {
@@ -1202,25 +1157,20 @@ describe('R3-4 FX modules', () => {
       };
     };
 
-    // Single-side left kerb strike (FL + RL): strictly left-side (-Z)
     const leftSide = sampleSideSparks([6400, 0, 4800, 0]);
     expect(leftSide.meanZ).toBeLessThan(-0.20);
 
-    // Single-side right kerb strike (FR + RR): strictly right-side (+Z)
     const rightSide = sampleSideSparks([0, 6400, 0, 4800]);
     expect(rightSide.meanZ).toBeGreaterThan(0.20);
 
-    // Front-only vs rear-only longitudinal separation (front floor leading edge vs rear diffuser)
     const frontLeft = sampleSideSparks([6400, 0, 0, 0]);
     const rearLeft = sampleSideSparks([0, 0, 6400, 0]);
     expect(frontLeft.meanX).toBeGreaterThan(rearLeft.meanX + 1.0);
 
-    // Symmetric front-axle bottoming activates center-front keel block (near skidBlocks[0].x = 1.14)
     const symmetricFront = sampleSideSparks([5000, 5000, 0, 0]);
     expect(Math.abs(symmetricFront.meanZ)).toBeLessThan(0.25);
     expect(symmetricFront.maxX).toBeGreaterThan(frontLeft.maxX + 0.35);
 
-    // Tightened count === 0 & visible === false when empty for both sparks and smoke meshes
     const emptyFx = createFxController(config.view);
     const emptySparks = emptyFx.root.getObjectByName('fx-skid-sparks') as InstancedMesh;
     const emptySmoke = emptyFx.root.getObjectByName('fx-tire-smoke') as InstancedMesh;
@@ -1232,7 +1182,6 @@ describe('R3-4 FX modules', () => {
   });
 
   it('produces >1.0 HDR luminance at 559°C brake glow and isolates MRT normals on all transparent FX materials (R3-F16)', () => {
-    // 559 °C heavy braking rotor must exceed raised bloomThreshold (1.35 / 1.40 / 1.48)
     const s559 = computeBrakeGlowSample(559);
     const luma559 = 0.2126 * s559.emissive[0] + 0.7152 * s559.emissive[1] + 0.0722 * s559.emissive[2];
     expect(s559.intensity).toBeCloseTo((559 - 350) / 850, 6);
@@ -1243,7 +1192,6 @@ describe('R3-4 FX modules', () => {
     expect(luma559).toBeGreaterThan(QUALITY_PRESETS.balanced.bloomThreshold);
     expect(luma559).toBeGreaterThan(QUALITY_PRESETS.performance.bloomThreshold);
 
-    // All 3 remaining transparent FX materials must have MRT normal isolation configured at creation time
     const config = makeDefaultConfig({ venue: 'rig' });
     const fx = createFxController(config.view);
     expect(fx.root.getObjectByName('fx-tire-marks')).toBeUndefined();

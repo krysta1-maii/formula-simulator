@@ -1,5 +1,3 @@
-//! Real Rust excitation and driveline golden-vector verification.
-
 use crate::{
     actual, canonical,
     physics_parity::{compare_suite, FieldError, StaticVerifyOptions, SuiteReport},
@@ -186,7 +184,6 @@ pub struct ExcitationDrivelineVerifyReport {
     complete: bool,
 }
 
-/// Verify all selected suites. Suite names: all, road, torques, step.
 pub fn verify_excitation_driveline(
     options: &StaticVerifyOptions,
 ) -> Result<ExcitationDrivelineVerifyReport, String> {

@@ -161,7 +161,6 @@ describe('Deferred idle Service Worker registration (R5-G07)', () => {
     expect(register).not.toHaveBeenCalled();
     expect(timers).toHaveLength(0);
 
-    // Emit fs01-app-ready at t = 420 ms
     clock = 420;
     win.__FS01_BOOT__.appReadyMs = 420;
     for (const cb of listeners.get('fs01-app-ready') ?? []) cb();
@@ -172,14 +171,12 @@ describe('Deferred idle Service Worker registration (R5-G07)', () => {
     expect(timers).toHaveLength(1);
     expect(timers[0]!.ms).toBe(60);
 
-    // Fire macrotask delay -> schedules idle callback
     clock = 480;
     timers.shift()!.fn();
     expect(register).not.toHaveBeenCalled();
     expect(idleQueue).toHaveLength(1);
     expect(idleQueue[0]!.timeout).toBe(500);
 
-    // Fire idle callback -> invokes navigator.serviceWorker.register strictly after app-ready
     clock = 515;
     idleQueue.shift()!.fn();
     expect(register).toHaveBeenCalledTimes(1);
@@ -289,7 +286,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     expect(injected).not.toContain('__FS01_PRECACHE_VERSION__');
     expect(injected).not.toContain('__FS01_PRECACHE_MANIFEST__');
 
-    // Minimal ServiceWorkerGlobalScope sandbox to verify install, activate, offline fetch & status message.
     const cacheStorageMap = new Map<string, Map<string, Response>>();
     cacheStorageMap.set('fs01-pwa-precache-stale-oldest', new Map());
     cacheStorageMap.set('fs01-pwa-precache-prev-release', new Map([
@@ -374,7 +370,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
 
     vm.runInNewContext(injected, sandbox);
 
-    // 1. Install -> precaches all 3 assets with cache: 'reload' and COOP/COEP/CORP
     const installPromises: Promise<unknown>[] = [];
     for (const fn of listeners.get('install') ?? []) {
       fn({ waitUntil: (p: Promise<unknown>) => installPromises.push(p) });
@@ -386,7 +381,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
       expect(entry.init).toEqual({ credentials: 'same-origin', cache: 'reload' });
     }
 
-    // 2. Activate -> retains at most 1 preceding cache (two-gen buffer), prunes older caches, and claims clients
     const activatePromises: Promise<unknown>[] = [];
     for (const fn of listeners.get('activate') ?? []) {
       fn({ waitUntil: (p: Promise<unknown>) => activatePromises.push(p) });
@@ -397,7 +391,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     expect(cacheStorageMap.has('fs01-pwa-precache-prev-release')).toBe(true);
     expect(cacheStorageMap.get('fs01-pwa-precache-v0.8.0-0123456789abcdef')?.size).toBe(3);
 
-    // 3. Go offline and test root navigation & subresource fetch
     online = false;
     let navResponsePromise: Promise<Response> | null = null;
     for (const fn of listeners.get('fetch') ?? []) {
@@ -411,7 +404,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     expect(hasIsolationHeaders(navRes.headers)).toBe(true);
     expect(await navRes.text()).toContain('FS-01');
 
-    // 4. Offline SPA navigation fallback for unknown route -> cached /index.html with isolation headers
     let fallbackPromise: Promise<Response> | null = null;
     for (const fn of listeners.get('fetch') ?? []) {
       fn({
@@ -428,7 +420,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     expect(fallbackRes.status).toBe(200);
     expect(hasIsolationHeaders(fallbackRes.headers)).toBe(true);
 
-    // 5. Status message probe
     const reply = await new Promise<any>((resolveReply) => {
       for (const fn of listeners.get('message') ?? []) {
         fn({
@@ -540,13 +531,11 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
       return { triggerLifecycle, handleFetch };
     };
 
-    // Deploy A & activate
     const swA = bootSw('v0.10.0-aaaa1111', Array.from(originFiles.keys()));
     await swA.triggerLifecycle('install');
     await swA.triggerLifecycle('activate');
     expect(Array.from(cacheStorageMap.keys())).toEqual(['fs01-pwa-precache-v0.10.0-aaaa1111']);
 
-    // Deploy B: origin removes A's hashed chunks and publishes B's files
     originFiles.clear();
     originFiles.set('/index.html', { body: '<!doctype html><title>FS-01 vB</title>', contentType: 'text/html; charset=utf-8' });
     originFiles.set('/assets/index-bbbb2222.js', { body: 'export const ver = "B";', contentType: 'text/javascript; charset=utf-8' });
@@ -558,13 +547,11 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     await swB.triggerLifecycle('install');
     await swB.triggerLifecycle('activate');
 
-    // Two-generation buffer: both A (previous) and B (active) exist
     expect(Array.from(cacheStorageMap.keys())).toEqual([
       'fs01-pwa-precache-v0.10.0-aaaa1111',
       'fs01-pwa-precache-v0.10.1-bbbb2222',
     ]);
 
-    // Already-open vA tab lazily requests vA worker & wasm chunks -> read-only fallback hits A cache with isolation headers!
     const oldWorkerRes = await swB.handleFetch(
       new Request('http://127.0.0.1:4173/assets/physics.worker-aaaa1111.js', { method: 'GET' }),
     );
@@ -579,10 +566,8 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     expect(hasIsolationHeaders(oldWasmRes.headers)).toBe(true);
     expect(await oldWasmRes.text()).toBe('WASM-A');
 
-    // Strictly read-only: vB cache must NOT be polluted by vA hashed chunks
     expect(cacheStorageMap.get('fs01-pwa-precache-v0.10.1-bbbb2222')?.has('http://127.0.0.1:4173/assets/physics.worker-aaaa1111.js')).toBe(false);
 
-    // Document navigation MUST ALWAYS use active vB cache, never vA
     const navRes = await swB.handleFetch({
       url: 'http://127.0.0.1:4173/',
       method: 'GET',
@@ -592,13 +577,11 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     expect(navRes.status).toBe(200);
     expect(await navRes.text()).toContain('FS-01 vB');
 
-    // Mutable /assets/manifest.v1.json MUST ALWAYS serve active vB
     const manifestRes = await swB.handleFetch(
       new Request('http://127.0.0.1:4173/assets/manifest.v1.json', { method: 'GET' }),
     );
     expect(await manifestRes.text()).toBe('{"ver":"B"}');
 
-    // Deploy C -> A is pruned, only B (previous) + C (active) remain; missing A chunk returns 404 (never cached)
     originFiles.clear();
     originFiles.set('/index.html', { body: '<!doctype html><title>FS-01 vC</title>', contentType: 'text/html; charset=utf-8' });
     originFiles.set('/assets/physics.worker-cccc3333.js', { body: 'self.postMessage("worker-C");', contentType: 'text/javascript; charset=utf-8' });
@@ -741,7 +724,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
       return responsePromise!;
     };
 
-    // 1. Install verifies precacheAll uses cache: 'reload'
     const installPromises: Promise<unknown>[] = [];
     for (const fn of listeners.get('install') ?? []) {
       fn({ waitUntil: (p: Promise<unknown>) => installPromises.push(p) });
@@ -753,7 +735,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     }
     putKeys.length = 0;
 
-    // 2. 206 Partial Content -> returns isolated response, never written to cache
     const partialRes = await runFetch(new Request('http://127.0.0.1:4173/assets/partial.bin', { method: 'GET' }));
     expect(partialRes.status).toBe(206);
     expect(hasIsolationHeaders(partialRes.headers)).toBe(true);
@@ -761,7 +742,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     expect(putKeys).toHaveLength(0);
     expect(cacheStorageMap.get(cacheName)?.has('http://127.0.0.1:4173/assets/partial.bin')).toBe(false);
 
-    // 3. Request with Range header -> bypasses cache lookup and never writes to cache
     const rangeRes = await runFetch(
       new Request('http://127.0.0.1:4173/assets/range-ok.bin', {
         method: 'GET',
@@ -772,14 +752,12 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     expect(hasIsolationHeaders(rangeRes.headers)).toBe(true);
     expect(putKeys).toHaveLength(0);
 
-    // 4. Vary: * response -> returns isolated response, never written to cache
     const varyRes = await runFetch(new Request('http://127.0.0.1:4173/assets/vary-star.js', { method: 'GET' }));
     expect(varyRes.status).toBe(200);
     expect(hasIsolationHeaders(varyRes.headers)).toBe(true);
     expect(await varyRes.text()).toBe('export const v = 1;');
     expect(putKeys).toHaveLength(0);
 
-    // 5. Query-parameterized & non-static paths -> never cached (prevents unbounded growth)
     const queryRes = await runFetch(new Request('http://127.0.0.1:4173/assets/cacheable-chunk.js?v=123', { method: 'GET' }));
     expect(queryRes.status).toBe(200);
     expect(hasIsolationHeaders(queryRes.headers)).toBe(true);
@@ -788,7 +766,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     expect(hasIsolationHeaders(dynamicRes.headers)).toBe(true);
     expect(putKeys).toHaveLength(0);
 
-    // 6. Clean static same-origin 200 asset -> cached cleanly
     const cleanRes = await runFetch(new Request('http://127.0.0.1:4173/assets/cacheable-chunk.js', { method: 'GET' }));
     expect(cleanRes.status).toBe(200);
     expect(hasIsolationHeaders(cleanRes.headers)).toBe(true);
@@ -796,7 +773,6 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     expect(putKeys).toEqual(['http://127.0.0.1:4173/assets/cacheable-chunk.js']);
     expect(cacheStorageMap.get(cacheName)?.has('http://127.0.0.1:4173/assets/cacheable-chunk.js')).toBe(true);
 
-    // 7. cache.put throwing QuotaExceededError -> swallowed, isolated 200 response still succeeds
     const quotaErr = new Error('Storage quota exceeded');
     quotaErr.name = 'QuotaExceededError';
     failPutWith = quotaErr;

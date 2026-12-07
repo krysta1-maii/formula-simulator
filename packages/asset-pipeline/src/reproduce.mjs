@@ -14,7 +14,6 @@ const cleanup = () => {
   try {
     rmSync(target, { recursive: true, force: true });
   } catch {
-    // Ignore cleanup errors during signal shutdown.
   }
 };
 const onSigint = () => {
@@ -41,9 +40,7 @@ try {
     }
   }
   const verification = await verifyAssets({ outputDir: left });
-  // Deterministic single-build verification remains hard-blocking: same inputs must yield identical SHA-256 hashes.
   const reproducibility = compareAssetDirectories(left, right);
-  // v0.9.0 M0.1: lift the old 21-artifact committed-directory SHA-256 lock to non-blocking telemetry.
   let committed = null;
   try {
     committed = { matched: true, ...compareAssetDirectories(DEFAULT_OUTPUT_DIR, left) };

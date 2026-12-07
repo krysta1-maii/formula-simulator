@@ -217,9 +217,6 @@ pub fn wasm_plan_step(handle: u32, frame_dt_seconds: f64) -> Result<u32, JsValue
     u32_js(registry::plan_step(handle, frame_dt_seconds))
 }
 
-/// Copies one already committed pair into caller-owned, preallocated views.
-/// No JSON, JS object conversion, structured clone, or Rust heap allocation is
-/// performed on this path.
 #[wasm_bindgen(js_name = export_frame)]
 pub fn wasm_export_frame(
     handle: u32,

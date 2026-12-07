@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-/**
- * R5-1 Tauri v2 Desktop Host & Hybrid Bridge Automated Verification Gate (Linux).
- *
- * Verifies:
- *  1. Root workspace (`cargo test --workspace --locked`) & desktop crate Rust unit tests
- *  2. Release profile (`strip = "symbols"`) & tri-platform single-arch bundle config (deb/nsis/dmg, no AppImage)
- *  3. Linux single-arch `.deb` artifact reuse (`--deb` or `apps/desktop/src-tauri/target/release/bundle/deb/*.deb`,
- *     falling back to local `dpkg-deb` build when absent) & hard size gate <= 80,000,000 B + strip check (v0.9.0 M0.1; relaxed from 15 MB)
- *  4. >= 10 independent process spawns verifying `fs01-shell-ready` & `fs01-app-ready`,
- *     0 page/console errors, offline-only execution, `serviceWorkerRegistrations === 0`,
- *     and non-blocking TTI timing telemetry (v0.9.0 M0.1 report-only; legacy HW ref 450ms / 950ms)
- *  5. Real-host E2E spawn verifying native rayon binary-channel sweep + `crossBackend: true` `sweepApply < 1e-6`,
- *     `.parquet`/`.fs01replay`/`.csv`/`.json` open/save symmetry & negative `.parquet`/`.csv` open rejection,
- *     and native multi-preset comparison + graphics settings presets (R5-G04/G05).
- */
 
 import { spawn, spawnSync } from 'node:child_process';
 import {
@@ -42,9 +27,9 @@ const CARGO_TARGET_ROOT = process.env.CARGO_TARGET_DIR
 const TAURI_DEB_BUNDLE_DIR = join(CARGO_TARGET_ROOT, 'release/bundle/deb');
 const DEFAULT_REPORT_PATH = join(REPO_ROOT, 'target/.tmp-review/r5-desktop-verify-report.json');
 
-const DEB_SIZE_LIMIT_BYTES = 80_000_000; // v0.9.0 M0.1: relaxed from 15 MB to <= 80 MB (decimal)
-const SHELL_READY_P95_LIMIT_MS = 450; // Reference-only telemetry in v0.9.0 M0.1
-const APP_READY_P95_LIMIT_MS = 950; // Reference-only telemetry in v0.9.0 M0.1
+const DEB_SIZE_LIMIT_BYTES = 80_000_000;
+const SHELL_READY_P95_LIMIT_MS = 450;
+const APP_READY_P95_LIMIT_MS = 950;
 const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
 
 function formatNonLinuxPlatformNotice(platform) {
@@ -411,8 +396,6 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
       FS01_SMOKE_MODE: mode,
       FS01_SMOKE_REPORT_PATH: reportPath,
       FS01_SMOKE_TEMP_DIR: tempDir,
-      // Strict offline enforcement: point external HTTP/HTTPS proxies at closed port
-      // while allowing local Tauri custom protocols / localhost IPC.
       HTTP_PROXY: 'http://127.0.0.1:9',
       HTTPS_PROXY: 'http://127.0.0.1:9',
       ALL_PROXY: 'http://127.0.0.1:9',
@@ -422,7 +405,6 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
 
     const stripEnvKeys = [];
     if (useXvfb || forceSoftwareGl) {
-      // Headless WebKitGTK software GL stability flags under Xvfb
       if (useXvfb) {
         baseEnv.FS01_HEADLESS_XVFB = '1';
         baseEnv.GDK_BACKEND = 'x11';
@@ -456,24 +438,22 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
           process.kill(-child.pid, signal);
           return;
         } catch {
-          // Process group may already have exited; fall back to direct child kill.
         }
       }
       try {
         child.kill(signal);
       } catch {
-        // Already exited.
       }
     };
 
     const onSigInt = () => {
       killProcessGroup('SIGKILL');
-      try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
       process.exit(130);
     };
     const onSigTerm = () => {
       killProcessGroup('SIGKILL');
-      try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
       process.exit(143);
     };
     const removeSignalHandlers = () => {
@@ -488,7 +468,7 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
       settled = true;
       removeSignalHandlers();
       killProcessGroup('SIGKILL');
-      try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
       rejectPromise(
         new Error(
           `Timed out (${timeoutMs} ms) waiting for fs01-desktop (${mode}).\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`,
@@ -502,17 +482,16 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
       clearTimeout(timer);
       removeSignalHandlers();
       killProcessGroup('SIGKILL');
-      try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
       rejectPromise(err);
     });
 
     child.on('exit', (code, signal) => {
       clearTimeout(timer);
       removeSignalHandlers();
-      // Ensure no stray Xvfb or child processes remain in the detached process group.
       killProcessGroup('SIGKILL');
       if (settled) {
-        try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+        try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
         return;
       }
       settled = true;
@@ -525,7 +504,6 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
           report = null;
         }
       }
-      // Verify Parquet magic bytes on disk in e2e mode before cleaning tempDir
       let parquetDiskCheck = null;
       if (mode === 'e2e') {
         const pqPath = join(tempDir, 'smoke-sweep.parquet');

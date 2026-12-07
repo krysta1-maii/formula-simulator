@@ -32,11 +32,6 @@ function snapValue(raw: number, min: number, max: number, step: number, decimals
   return Math.round(clamped * factor) / factor;
 }
 
-/**
- * Industrial square numeric drag-scrubber with baseline delta readout,
- * pointer-capture horizontal scrub (`Shift` fine 0.1×, `Alt` coarse 5×),
- * keyboard arrow stepping, and double-click direct numeric entry.
- */
 export function NumericScrubber(props: NumericScrubberProps) {
   const [dragging, setDragging] = createSignal(false);
   const [editing, setEditing] = createSignal(false);
@@ -115,7 +110,6 @@ export function NumericScrubber(props: NumericScrubberProps) {
     try {
       e.currentTarget.releasePointerCapture?.(e.pointerId);
     } catch {
-      // Ignore if pointer capture already released.
     }
   };
 

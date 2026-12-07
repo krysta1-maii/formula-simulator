@@ -46,7 +46,6 @@ async function getPresetWasmBindings(): Promise<WasmBindings> {
   return getProductionBindings();
 }
 
-/** Minimal Worker-compatible endpoint for `__fs01PresetCompareId` Transferable RPC. */
 export interface PresetCompareWorkerLike {
   postMessage(message: unknown, transfer?: Transferable[]): void;
   addEventListener?(
@@ -74,7 +73,6 @@ export interface PresetCompareWorkerClient {
   dispose(): void;
 }
 
-/** Little-endian ASCII `"FS01"` header magic for pure binary preset comparison payloads. */
 export const PRESET_COMPARE_MAGIC = 0x31305346 as const;
 export const PRESET_COMPARE_VERSION = 1 as const;
 export const PRESET_COMPARE_HEADER_BYTES = 32 as const;
@@ -114,7 +112,6 @@ export interface PresetCompareItemResult {
   truncatedByStop: boolean;
   totalDistanceM: number;
   summary: ManeuverSummaryV1 | null;
-  /** Zero-copy view into the 8-byte-aligned binary buffer (`sampleCount * stride` f64 words). */
   words: Float64Array;
 }
 
@@ -123,7 +120,6 @@ export interface PresetCompareResult {
   stride: TelemetrySampleStride;
   sampleHz: 100;
   stepHz: StepHz;
-  /** Backing Transferable ArrayBuffer holding header, compact metadata, and aligned f64 arrays. */
   buffer: ArrayBuffer;
   items: PresetCompareItemResult[];
 }
@@ -131,11 +127,8 @@ export interface PresetCompareResult {
 export interface PresetCompareOptions {
   preferBackend?: 'auto' | 'tauri' | 'worker' | 'wasm';
   bindings?: WasmBindings;
-  /** Optional explicit Worker endpoint for Transferable `__fs01PresetCompareId` RPC. */
   worker?: PresetCompareWorkerLike;
-  /** Optional Worker factory (defaults to spawning `workers/physics.worker.ts` in browser mode). */
   workerFactory?: () => PresetCompareWorkerLike;
-  /** Worker RPC timeout in ms (defaults to 30_000). */
   timeoutMs?: number;
 }
 
@@ -145,12 +138,6 @@ export function isTauriDesktopRuntime(): boolean {
     && (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ !== null;
 }
 
-/**
- * Decodes the pure binary `FS01` preset comparison response emitted by both the WASM
- * `run_preset_comparison` export and the Tauri `fs01_run_preset_comparison` command
- * (`InvokeResponseBody::Raw`). Zero float arrays cross JSON; each preset's `words` is a
- * zero-copy `Float64Array` view directly over the 8-byte-aligned `ArrayBuffer`.
- */
 export function decodePresetComparisonBinary(input: ArrayBuffer | Uint8Array): PresetCompareResult {
   const bytes = input instanceof Uint8Array
     ? (input.byteOffset === 0 && input.byteLength === input.buffer.byteLength && input.buffer instanceof ArrayBuffer
@@ -263,11 +250,6 @@ interface PendingCompareEntry {
   readonly timer: ReturnType<typeof setTimeout> | null;
 }
 
-/**
- * Creates a reusable client over the `physics.worker.ts` `__fs01PresetCompareId`
- * Transferable `ArrayBuffer` channel so browser batch comparisons stay completely
- * off the UI main thread (0 ms main-thread physics).
- */
 export function createPresetCompareWorkerClient(
   options: PresetCompareWorkerClientOptions = {},
 ): PresetCompareWorkerClient {
@@ -382,7 +364,6 @@ export function createPresetCompareWorkerClient(
       try {
         current.terminate?.();
       } catch {
-        // Ignore terminate failures during teardown.
       }
     }
     ownsWorker = false;
@@ -509,7 +490,6 @@ export function createPresetCompareWorkerClient(
 
 let sharedWorkerClient: PresetCompareWorkerClient | null = null;
 
-/** Disposes the module-level browser preset comparison worker (if instantiated). */
 export function disposePresetCompareWorker(): void {
   if (sharedWorkerClient) {
     sharedWorkerClient.dispose();
@@ -517,10 +497,6 @@ export function disposePresetCompareWorker(): void {
   }
 }
 
-/**
- * Runs batch preset comparison off the UI main thread via the physics Worker's
- * `__fs01PresetCompareId` Transferable `ArrayBuffer` channel.
- */
 export async function runPresetComparisonWorker(
   request: PresetCompareRequest,
   options: PresetCompareWorkerClientOptions = {},
@@ -541,10 +517,6 @@ export async function runPresetComparisonWorker(
   return sharedWorkerClient.run(request, options.timeoutMs);
 }
 
-/**
- * Runs batch preset comparison directly via WASM bindings (intended for Node/unit-test
- * environments when no Web Worker is available or explicit `bindings` are provided).
- */
 export async function runPresetComparisonWasm(
   request: PresetCompareRequest,
   bindings?: WasmBindings,
@@ -559,7 +531,6 @@ export async function runPresetComparisonWasm(
   }
 }
 
-/** Runs batch preset comparison on the Tauri native `rayon` host via `InvokeResponseBody::Raw`. */
 export async function runPresetComparisonDesktop(
   request: PresetCompareRequest,
 ): Promise<PresetCompareResult> {
@@ -586,12 +557,6 @@ export async function runPresetComparisonDesktop(
   throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected Tauri preset comparison response type');
 }
 
-/**
- * Unified dual-host binary batch preset comparison entrypoint.
- * Uses Tauri native `rayon` (`InvokeResponseBody::Raw`) on desktop, the physics Worker
- * Transferable `ArrayBuffer` channel in browsers (0 ms main-thread physics), and direct
- * WASM bindings only as an explicit Node/unit-test fallback.
- */
 export async function runPresetComparison(
   request: PresetCompareRequest,
   options: PresetCompareOptions = {},

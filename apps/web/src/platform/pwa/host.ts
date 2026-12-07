@@ -45,12 +45,6 @@ export function readCurrentHostEnvironment(): HostEnvironmentLike {
   };
 }
 
-/**
- * Contract v5.4 §8.6.4:
- * Service Worker MUST be explicitly skipped under Tauri host protocols
- * (`tauri://`, `http://tauri.localhost`, `https://tauri.localhost`) or when
- * `window.__TAURI_INTERNALS__` / `window.__TAURI__` is present.
- */
 export function isTauriHost(env: HostEnvironmentLike | null = null): boolean {
   const resolved = env ?? readCurrentHostEnvironment();
   if (resolved.hasTauriInternals || resolved.hasTauriGlobal) {

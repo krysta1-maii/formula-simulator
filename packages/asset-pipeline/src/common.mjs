@@ -13,7 +13,6 @@ export const KIB = 1024;
 export const MIB = 1024 * KIB;
 export const MAX_GLB_BYTES = 600 * KIB;
 export const MAX_GLB_GZIP_BYTES = 280 * KIB;
-// v0.9.0 M0.1: relaxed texture + env + manifest total size budget from 1,400 KiB to 32 MiB (33,554,432 B).
 export const MAX_TEXTURE_ENV_MANIFEST_BYTES = 32 * MIB;
 export const CORE_MESH_NAMES = Object.freeze([
   'envelope-monocoque',
@@ -40,11 +39,6 @@ function parseVersionTuple(raw) {
   return [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)];
 }
 
-/**
- * Validate a Node engine specification (either a single pinned version like
- * "22.22.1" or a semver range like ">=24.0.0 <27") and verify its lower bound
- * meets MIN_SUPPORTED_NODE_VERSION (22.15.0, required for zstdDecompressSync).
- */
 export function validateNodeEngineSpec(spec, minRequired = MIN_SUPPORTED_NODE_VERSION) {
   const trimmed = String(spec ?? '').trim();
   if (!trimmed) {
@@ -148,12 +142,6 @@ export function listFilesRecursive(root) {
   return out.sort((a, b) => compareCodePoint(toPosix(relative(root, a)), toPosix(relative(root, b))));
 }
 
-/**
- * Walk @fs01/asset-pipeline's own non-optional dependency closure from local
- * node_modules, returning a sorted, OS-independent list of "name@version" keys.
- * Optional dependencies are excluded so platform-specific native prebuilds do
- * not introduce cross-OS hash drift.
- */
 export function resolveDependencyClosure() {
   const visited = new Set();
   const findPackageDir = (fromDir, depName) => {

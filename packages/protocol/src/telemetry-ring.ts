@@ -63,12 +63,6 @@ export function decodeTelemetrySampleDepartureKind(flags: number): DepartureKind
   return DEPARTURE_CODE_TO_KIND[code] ?? 'none';
 }
 
-/**
- * Fixed-capacity preallocated 100 Hz telemetry ring buffer.
- * Stores packed 72-f64 (v5) or 84-f64 (v6) records with zero per-sample object
- * allocation and zero drops across 0.05x-2x playback rates as long as the
- * consumer drains at least once every 60.0 s (capacity = 6,000 samples).
- */
 export class TelemetrySampleRing {
   readonly capacity: number;
   readonly sampleWordCount: TelemetrySampleStride;

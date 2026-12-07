@@ -11,8 +11,6 @@ impl Mat3 {
         Self { rows }
     }
 
-    /// The suspension Cramer path. Its arithmetic and 1e-14 determinant guard
-    /// intentionally remain separate from static Gaussian elimination.
     pub fn solve_cramer(self, b: [Scalar; 3]) -> Option<[Scalar; 3]> {
         let j = self.rows;
         let (j00, j01, j02) = (j[0][0], j[0][1], j[0][2]);
@@ -53,8 +51,6 @@ impl Mat3 {
         Some(Self::new(rows))
     }
 
-    /// Static solver's partial-pivot Gaussian elimination with a 1e-10 guard.
-    /// Indexed writes deliberately preserve the JS elimination order.
     #[allow(clippy::needless_range_loop)]
     pub fn solve_gaussian(self, b: [Scalar; 3]) -> Option<[Scalar; 3]> {
         let mut m = [

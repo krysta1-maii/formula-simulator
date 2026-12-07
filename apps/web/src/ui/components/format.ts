@@ -11,9 +11,6 @@ export {
   formatSignedLoad,
 } from '../../domain/format';
 
-/**
- * Maps an oscilloscope summary delta to its semantic KPI CSS class.
- */
 export function deltaClass(
   metric: keyof SeriesSummaryDelta,
   deltaVal: number | undefined | null,

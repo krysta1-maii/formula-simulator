@@ -1,16 +1,3 @@
-/**
- * carGeometry.ts — R3-2 one-time (build-time) geometry kit for the car assembly.
- *
- * Everything here runs ONCE at `createCar` time (never on dimension / frame updates):
- *  - `mergeParts` merges many small primitives into a single BufferGeometry with per-vertex attributes
- *    (`aZone`, `aWeight`, colors, side/corner/rotation tags) so whole sub-assemblies draw in ONE draw call.
- *  - procedural (non-GLB) body parts expressed in REFERENCE (L = 3.40 m) metric coordinates + the deformation
- *    zone they follow (the shader deforms them with the same zone math as the GLB shells).
- *  - wheel-local geometry (tyre/rim/rotor/upright kit) built at reference radius/width; per-wheel R / width are
- *    applied through InstancedMesh matrices (no geometry rebuild on dimension change).
- *
- * No Raycaster is used anywhere in this file.
- */
 import {
   BoxGeometry,
   BufferAttribute,
@@ -34,10 +21,6 @@ import {
 import type { GeometryTier } from '@fs01/protocol';
 import { REF_DIMS, ZONE } from './shaders/bodyDeform';
 
-/**
- * Builds a CNC-chamfered rectangular block centered at origin matching `BoxGeometry(w, h, d)`
- * outer dimensions, using rounded-corner extrusion with smooth edge bevels.
- */
 export function buildChamferedBoxGeometry(
   width: number,
   height: number,
@@ -73,9 +56,6 @@ export function buildChamferedBoxGeometry(
   return g;
 }
 
-/**
- * Builds a CNC-chamfered hexagonal nut aligned along +Z (for center-lock wheel nuts & clamp fasteners).
- */
 export function buildCncHexNutGeometry(
   outerRadius: number,
   height: number,
@@ -113,7 +93,6 @@ export const REF_WHEEL = Object.freeze({
   rimRatio: 0.652,
 });
 
-/** Per-vertex attribute sizes understood by `mergeParts`. */
 export const ATTR_SIZE: Readonly<Record<string, number>> = Object.freeze({
   aZone: 1,
   aWeight: 1,
@@ -132,10 +111,8 @@ export type AttrValue = number | readonly number[];
 export interface PartSpec {
   readonly geometry: BufferGeometry;
   readonly matrix?: Matrix4;
-  /** sRGB hex or linear rgb triple (written to the `color` attribute when schema has it). */
   readonly color?: number | readonly [number, number, number];
   readonly attrs?: Readonly<Record<string, AttrValue>>;
-  /** Per-vertex callbacks (rare): set attribute from position (after matrix) */
   readonly perVertex?: (name: string, x: number, y: number, z: number, i: number) => AttrValue | undefined;
 }
 
@@ -155,11 +132,9 @@ export function linearColor(color: number | readonly [number, number, number]): 
   return typeof color === 'number' ? hexToLinear(color) : [color[0], color[1], color[2]];
 }
 
-/** Pick any vector orthogonal to `n` (tangent surrogate for parts that never use a normal map). */
 export function orthoTangent(nx: number, ny: number, nz: number): [number, number, number] {
   const ax = Math.abs(ny) < 0.9 ? 0 : 1;
   const ay = Math.abs(ny) < 0.9 ? 1 : 0;
-  // t = normalize(a x n)
   const tx = ay * nz;
   const ty = -ax * nz;
   const tz = ax * ny - ay * nx;
@@ -167,10 +142,6 @@ export function orthoTangent(nx: number, ny: number, nz: number): [number, numbe
   return [tx / len, ty / len, tz / len];
 }
 
-/**
- * Merge parts into ONE indexed geometry with attributes: position(f32 metric), normal, tangent(vec4), uv, and the
- * schema attributes (default 0 when a part omits them). Returns a freshly allocated geometry.
- */
 export function mergeParts(
   parts: readonly PartSpec[],
   schema: readonly string[] = [],
@@ -281,10 +252,6 @@ export const M = (x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = sx, 
   return new Matrix4().compose(new Vector3(x, y, z), q, new Vector3(sx, sy, sz));
 };
 
-/* ---------------------------------------------------------------------------------------- */
-/* Airfoil / flap geometry                                                                  */
-/* ---------------------------------------------------------------------------------------- */
-
 const airfoilYt = (u: number, thickness: number): number =>
   Math.max(
     0.0007,
@@ -304,15 +271,10 @@ export interface FlapSpec {
   readonly pitch?: number;
   readonly capStart?: boolean;
   readonly capEnd?: boolean;
-  /** x offset (LE) as a function of span fraction t in [0,1] (flap-local). */
   readonly xOffset: (t: number) => number;
   readonly yOffset: (t: number) => number;
 }
 
-/**
- * Watertight cambered swept airfoil in flap-local space (LE at x = 0, chord toward -x),
- * outward normals and closed end-caps (matches legacy `makeSweptAirfoilGeometry`).
- */
 export function makeFlapGeometry(spec: FlapSpec): BufferGeometry {
   const spanSegs = spec.spanSegs ?? 10;
   const halfSegs = Math.max(4, Math.floor((spec.profileSegs ?? 22) / 2));
@@ -408,7 +370,6 @@ export function makeFlapGeometry(spec: FlapSpec): BufferGeometry {
   return g;
 }
 
-/** Exact watertight active rear-wing upper flap geometry (`rear-wing-flap2` local space). */
 export function buildRearWingFlap2Geometry(): BufferGeometry {
   return makeFlapGeometry({
     zFrom: -0.511,
@@ -430,10 +391,6 @@ export function buildRearWingFlap2Geometry(): BufferGeometry {
   });
 }
 
-/* ---------------------------------------------------------------------------------------- */
-/* Procedural body parts (reference coordinates; zone = deformation zone that moves them)    */
-/* ---------------------------------------------------------------------------------------- */
-
 export interface ProceduralBodyPart {
   readonly geometry: BufferGeometry;
   readonly zone: number;
@@ -446,24 +403,17 @@ const box = (w: number, h: number, d: number, x: number, y: number, z: number, s
   return g;
 };
 
-/** Front-axle relative cockpit coordinate (xCockpit = xF - 1.700). */
 const X_COCKPIT = 0;
 const X_AIRBOX = REF_DIMS.xF - 2.06;
 
-/** Reference-space pivot for the rotating butterfly steering wheel assembly (shifts with dFront). */
 export const STEERING_WHEEL_PIVOT: readonly [number, number, number] = Object.freeze([X_COCKPIT + 0.3, 0.562, 0]);
 
-/**
- * Shadow-casting structural procedural body parts: Halo, helmet & visor, mirrors, T-cam,
- * exhaust, active aero pod, and all 4 active aero flaps (with rear span camber, Gurney & teal accent).
- */
 export function buildProceduralShadowBodyParts(): ProceduralBodyPart[] {
   const parts: ProceduralBodyPart[] = [];
   const add = (geometry: BufferGeometry, zone: number, color: number): void => {
     parts.push({ geometry, zone, color });
   };
 
-  // Halo hoop + pillar.
   const hoop: Vector3[] = [];
   const nCtrl = 24;
   for (let i = 0; i <= nCtrl; i += 1) {
@@ -496,7 +446,6 @@ export function buildProceduralShadowBodyParts(): ProceduralBodyPart[] {
     0x12161e,
   );
 
-  // Bell-style helmet + visor, mirrors, T-cam.
   const helmet = new SphereGeometry(1, 24, 16);
   helmet.applyMatrix4(M(X_COCKPIT - 0.055, 0.728, 0, 0, 0, 0, 0.123, 0.117, 0.103));
   add(helmet, ZONE.front, 0xe8edf0);
@@ -510,7 +459,6 @@ export function buildProceduralShadowBodyParts(): ProceduralBodyPart[] {
   }
   add(box(0.07, 0.074, 0.236, X_AIRBOX - 0.06, 1.0, 0), ZONE.front, 0x171c24);
 
-  // Rear: exhaust, active aero pod.
   const pipe = new CylinderGeometry(0.051, 0.051, 0.16, 28, 1, true);
   pipe.rotateZ(Math.PI / 2);
   pipe.translate(REF_DIMS.xR - 0.4, 0.485, 0);
@@ -519,7 +467,6 @@ export function buildProceduralShadowBodyParts(): ProceduralBodyPart[] {
   pod.applyMatrix4(M(REF_DIMS.xR - 0.42, 0.838, 0, 0, 0, -0.1, 0.105, 0.029, 0.022));
   add(pod, ZONE.rear, 0x171c24);
 
-  // Active flaps (flap-local geometry; the deformer applies pivot, aero rotation and span scale).
   const frontFlapZ: [number, number] = [0.13, 0.654];
   for (const sign of [1, -1]) {
     add(
@@ -551,7 +498,6 @@ export function buildProceduralShadowBodyParts(): ProceduralBodyPart[] {
       0x161c26,
     );
   }
-  // 2026 Active Rear Wing Flap 1 (middle element, matches src/js/20-car.js:3509-3524).
   add(
     makeFlapGeometry({
       zFrom: -0.514,
@@ -574,9 +520,7 @@ export function buildProceduralShadowBodyParts(): ProceduralBodyPart[] {
     ZONE.rearFlap1,
     0x161c26,
   );
-  // 2026 Active Rear Wing Flap 2 (upper element, matches src/js/20-car.js:3533-3548).
   add(buildRearWingFlap2Geometry(), ZONE.rearWingFlap2Local, 0x161c26);
-  // Signal Vermilion trailing-edge Gurney strip on flap2 (matches src/js/20-car.js:3552-3567).
   add(
     makeFlapGeometry({
       zFrom: -(0.511 - 0.008),
@@ -600,7 +544,6 @@ export function buildProceduralShadowBodyParts(): ProceduralBodyPart[] {
     ZONE.rearWingFlap2Local,
     0xe53325,
   );
-  // Electric Ice Teal active-aero pinstripe ahead of the Gurney lip (matches src/js/20-car.js:3571-3586).
   add(
     makeFlapGeometry({
       zFrom: -(0.511 - 0.014),
@@ -627,7 +570,6 @@ export function buildProceduralShadowBodyParts(): ProceduralBodyPart[] {
   return parts;
 }
 
-/** Non-shadow accent procedural parts (plank, titanium skid blocks, rain light, endplate LEDs). */
 export function buildProceduralAccentBodyParts(): ProceduralBodyPart[] {
   const parts: ProceduralBodyPart[] = [];
   const add = (geometry: BufferGeometry, zone: number, color: number): void => {
@@ -636,13 +578,11 @@ export function buildProceduralAccentBodyParts(): ProceduralBodyPart[] {
 
   add(box(0.06, 0.05, 0.1, X_AIRBOX - 0.02, 0.9, 0), ZONE.front, 0x06080c);
 
-  // Floor plank + 4 titanium skid plates (all in ZONE.bridge).
   add(box(2.55, 0.008, 0.29, (REF_DIMS.xF - 0.45 + (REF_DIMS.xR + 0.4)) * 0.5, 0.036, 0, 40), ZONE.bridge, 0x5c4a35);
   for (const sx of [REF_DIMS.xF - 0.56, REF_DIMS.xF - 1.38, REF_DIMS.xR + 1.12, REF_DIMS.xR + 0.5]) {
     add(box(0.11, 0.004, 0.14, sx, 0.031, 0, 2), ZONE.bridge, 0x9ca7b3);
   }
 
-  // Rear rain light + endplate LEDs (rearSpan zone).
   add(box(0.014, 0.088, 0.062, REF_DIMS.xR - 0.57, 0.38, 0), ZONE.rear, 0x0d0f14);
   add(box(0.007, 0.074, 0.048, REF_DIMS.xR - 0.575, 0.38, 0), ZONE.rear, 0xff2a1a);
   for (const sign of [-1, 1]) {
@@ -655,10 +595,6 @@ export function buildProceduralBodyParts(): ProceduralBodyPart[] {
   return [...buildProceduralShadowBodyParts(), ...buildProceduralAccentBodyParts()];
 }
 
-/**
- * Standalone butterfly steering wheel assembly in local coordinates centered on the steering column axis.
- * `aBand = 1` selects the `-X`-facing OLED screen (top-left KTX2 V-flipped UVs); `aBand = 0` uses vertex color.
- */
 export function buildSteeringWheelGeometry(tier: GeometryTier = 'standard'): BufferGeometry {
   const hi = tier === 'highPoly';
   const parts: PartSpec[] = [];
@@ -712,7 +648,6 @@ export function buildSteeringWheelGeometry(tier: GeometryTier = 'standard'): Buf
   addDial(0.036, 0.074, 0.0065, 0x0ec4b2);
   addDial(0.012, -0.074, 0.0065, 0x0ec4b2);
 
-  // Telemetry OLED screen facing -X toward the driver (top-left KTX2: v' = 1 - v).
   const oled = new PlaneGeometry(0.092, 0.046);
   const ouv = oled.getAttribute('uv');
   for (let i = 0; i < ouv.count; i += 1) ouv.setXY(i, ouv.getX(i), 1 - ouv.getY(i));
@@ -725,7 +660,6 @@ export function buildSteeringWheelGeometry(tier: GeometryTier = 'standard'): Buf
   return merged;
 }
 
-/** Left & right slanted sidepod radiator cores (`ZONE.front`, top-left KTX2 V-flipped UVs). */
 export function buildRadiatorCoreGeometry(): BufferGeometry {
   const parts: PartSpec[] = [];
   for (const sign of [-1, 1]) {
@@ -747,7 +681,6 @@ export function buildRadiatorCoreGeometry(): BufferGeometry {
   return merged;
 }
 
-/** Ribbed rubber CV boot with steel end collars (length 0.11 m, radius 0.034 m along local Y). */
 export function buildCvBootGeometry(
   length = 0.11,
   radius = 0.034,
@@ -774,10 +707,6 @@ export function buildCvBootGeometry(
   return merged;
 }
 
-/* ---------------------------------------------------------------------------------------- */
-/* Wheel-local geometry (reference radius / width)                                          */
-/* ---------------------------------------------------------------------------------------- */
-
 const TYRE_PROFILE: readonly (readonly [number, number])[] = [
   [REF_WHEEL.rimRatio * 0.992, 0.78],
   [REF_WHEEL.rimRatio * 1.008, 0.855],
@@ -793,11 +722,6 @@ const TYRE_PROFILE: readonly (readonly [number, number])[] = [
 
 export const TYRE_BAND = Object.freeze({ tread: 0, sidewall: 1, label: 2, labelSub: 3 });
 
-/**
- * UNIT tyre: radius R = 1, half-width = 1 (instance scale = (R, R, halfW) reproduces the exact reference profile).
- * Attributes: aBand (tread/sidewall/label/labelSub). Sidewall label rings are merged in; their uvs are
- * V-FLIPPED (v' = 1 - v) because tyreSidewall(.Sub).ktx2 are top-left texel-origin textures (contract §12.1).
- */
 export function buildUnitTyreGeometry(): BufferGeometry {
   const pts: Vector2[] = [];
   for (let i = 0; i < TYRE_PROFILE.length; i += 1) {
@@ -820,7 +744,6 @@ export function buildUnitTyreGeometry(): BufferGeometry {
     }
   }
   lathe.setAttribute('aBand', new BufferAttribute(band, 1));
-  // rubber tiling uvs: u around (x8), v across (x2), v flipped for top-left KTX2.
   const uv = lathe.getAttribute('uv');
   for (let i = 0; i < uv.count; i += 1) uv.setXY(i, uv.getX(i) * 8, (1 - uv.getY(i)) * 2);
 
@@ -855,14 +778,12 @@ export function buildUnitTyreGeometry(): BufferGeometry {
       parts.push({ geometry: ring, attrs: { aBand: bandId } });
     }
   }
-  // lathe carries its own aBand; give the rings their own through attrs.
   const merged = mergeBand(parts);
   lathe.dispose();
   return merged;
 }
 
 function mergeBand(parts: readonly PartSpec[]): BufferGeometry {
-  // mergeParts supports attrs/perVertex; the lathe supplies aBand per vertex through perVertex.
   const first = parts[0] as PartSpec;
   const bandAttr = first.geometry.getAttribute('aBand');
   const withVertex: PartSpec[] = parts.map((p, idx) =>
@@ -871,11 +792,9 @@ function mergeBand(parts: readonly PartSpec[]): BufferGeometry {
       : p,
   );
   const g = mergeParts(withVertex, ['aBand'], true);
-  // keep the lathe's tiling uv scale, rings keep planar uv.
   return g;
 }
 
-/** Rim kit (reference R, rear half width). `aTint` = 1 on the center-lock nut (colored per wheel). */
 export function buildRimKitGeometry(tier: GeometryTier = 'standard'): BufferGeometry {
   const hi = tier === 'highPoly';
   const R = REF_WHEEL.R;
@@ -918,7 +837,6 @@ export function buildRimKitGeometry(tier: GeometryTier = 'standard'): BufferGeom
   hubLathe.rotateX(Math.PI / 2);
   parts.push({ geometry: hubLathe, color: 0x80858d });
 
-  // 5 stems each splitting into 2 tapered Y-spokes.
   for (let k = 0; k < 5; k += 1) {
     const a0 = (k / 5) * Math.PI * 2 + 0.14;
     for (const side of [-1, 1]) {
@@ -951,7 +869,6 @@ export function buildRimKitGeometry(tier: GeometryTier = 'standard'): BufferGeom
     );
     parts.push({ geometry: stem, color: 0x80858d });
   }
-  // rim lip, aero inner lip.
   const lip = new LatheGeometry(
     [
       [rimR * 0.96, halfW * 0.844],
@@ -976,7 +893,6 @@ export function buildRimKitGeometry(tier: GeometryTier = 'standard'): BufferGeom
   );
   aeroLip.rotateX(Math.PI / 2);
   parts.push({ geometry: aeroLip, color: 0x171c24 });
-  // Center-lock nut (CNC chamfered hex in highPoly, tinted per wheel through aTint) + retention pin.
   const nut = hi
     ? buildCncHexNutGeometry(0.052, 0.04, 0.0045, 3)
     : (() => {
@@ -993,14 +909,12 @@ export function buildRimKitGeometry(tier: GeometryTier = 'standard'): BufferGeom
   return mergeParts(parts, ['color', 'aTint'], true);
 }
 
-/** Brake rotor + bell hat + 10 drive bobbins (reference radius; z centered at 0; instance sets z). */
 export function buildRotorGeometry(tier: GeometryTier = 'standard'): BufferGeometry {
   const hi = tier === 'highPoly';
   const rotorR = REF_WHEEL.R * 0.465;
   const parts: PartSpec[] = [];
   const disc = new CylinderGeometry(rotorR, rotorR, 0.03, hi ? 64 : 48);
   disc.rotateX(Math.PI / 2);
-  // brakeRotor.ktx2 (top-left): flip v on the disc caps (procedural uvs).
   const duv = disc.getAttribute('uv');
   for (let i = 0; i < duv.count; i += 1) duv.setXY(i, duv.getX(i), 1 - duv.getY(i));
   parts.push({ geometry: disc });
@@ -1017,14 +931,12 @@ export function buildRotorGeometry(tier: GeometryTier = 'standard'): BufferGeome
   return mergeParts(parts, [], true);
 }
 
-/** Left (-1) / right (+1) upright kit: plate, ball-joint bosses, 6-piston caliper, drum shroud, brake scoop. */
 export function buildUprightKitGeometry(
   sideZ: -1 | 1,
   wheelLocalHardpoints: { lower: Vector3; upper: Vector3; push: Vector3; track: Vector3 },
   tier: GeometryTier = 'standard',
 ): BufferGeometry {
   const hi = tier === 'highPoly';
-  // sideZ = zSign of the wheel the kit is built for (+1 right: outboard +Z).
   const zSign = sideZ;
   const R = REF_WHEEL.R;
   const rotorR = R * 0.465;
@@ -1044,7 +956,6 @@ export function buildUprightKitGeometry(
     boss.translate(p.x, p.y, (zTo + zFrom) / 2);
     parts.push({ geometry: boss, color: 0x9ca7b3 });
   }
-  // Caliper: lower-forward quadrant.
   const calAng = -0.26 * Math.PI;
   const calSpan = 0.145 * Math.PI;
   const discZ = -zSign * width * 0.2;
@@ -1073,7 +984,6 @@ export function buildUprightKitGeometry(
     ),
   );
   parts.push({ geometry: bridge, color: 0xe5361f });
-  // Brake drum shroud (open lower-forward window): 3/4 ring + back plate.
   const drumIn = width * 0.43;
   const drumOut = Math.max(width * 0.28, 0.092);
   const arc = new Shape();
@@ -1100,7 +1010,6 @@ export function buildUprightKitGeometry(
   back.rotateX(Math.PI / 2);
   back.translate(0, 0, -zSign * drumIn);
   parts.push({ geometry: back, color: 0x171c24 });
-  // Cooling scoop cowl (forward, inboard) + lower upright winglets.
   const scoop = new BoxGeometry(0.15, 0.11, 0.046);
   scoop.translate(0.08, 0.09, -zSign * (width * 0.5 + 0.026));
   parts.push({ geometry: scoop, color: 0x171c24 });
@@ -1110,17 +1019,14 @@ export function buildUprightKitGeometry(
   return mergeParts(parts, ['color'], true);
 }
 
-/** Shared unit cylinder (Y axis, radius 1, length 1) for rods, dampers, bars, tubes. */
 export function buildUnitCylinder(radialSegs = 10): BufferGeometry {
   return new CylinderGeometry(1, 1, 1, radialSegs, 1, false);
 }
 
-/** Unit joint sphere radius 1. */
 export function buildUnitSphere(tier: GeometryTier = 'standard'): BufferGeometry {
   return tier === 'highPoly' ? new SphereGeometry(1, 32, 24) : new SphereGeometry(1, 12, 8);
 }
 
-/** Skin bushing kit (washer + sleeve + collar) built for the rear (larger) bore; axis = +Z, origin at the skin hit. */
 export function buildBushingKitGeometry(tier: GeometryTier = 'standard'): BufferGeometry {
   const hi = tier === 'highPoly';
   const parts: PartSpec[] = [];
@@ -1136,7 +1042,6 @@ export function buildBushingKitGeometry(tier: GeometryTier = 'standard'): Buffer
   collar.translate(0, 0, -0.028);
   parts.push({ geometry: collar, color: 0x9ca7b3 });
   if (hi) {
-    // Machined chamfer ring around the outer bushing lip
     const bevelRing = new TorusGeometry(0.0372, 0.0014, 12, 56);
     bevelRing.translate(0, 0, 0.0012);
     parts.push({ geometry: bevelRing, color: 0xc2ccd8 });

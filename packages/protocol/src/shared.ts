@@ -210,17 +210,6 @@ export class SharedFrameConsumer {
     return this.skipped;
   }
 
-  /**
-   * Claims the latest published SAB slot as an active FrameView lease.
-   *
-   * Consumption semantics differ intentionally from `TransferableFrameConsumer.readLatestFrame()`:
-   * - `shared` (triple-buffer SAB): non-destructive snapshot of `PUBLISHED_SLOT`. Calling
-   *   `claimLatest()` again after releasing a lease, before a newer frame is published, returns
-   *   a fresh lease pointing to the same `frameSeq`.
-   * - `transferable` (double-buffer ownership transfer): releasing a lease recycles the owned
-   *   buffer pair back to the Worker, so repeated `readLatestFrame()` calls return `null` until
-   *   the Worker transfers a newer pair.
-   */
   claimLatest(): FrameView | null {
     this.gate.assertCanAcquire();
     if (this.disposed) throw new ProtocolException('E_DISPOSED', 'Shared consumer is disposed');

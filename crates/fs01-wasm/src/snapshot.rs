@@ -399,8 +399,6 @@ pub(crate) fn telemetry_to_json(
     w.f64_slice(core_words);
     w.key("extension");
     w.f64_slice(extension_words);
-    // Exact little-endian binary64 representation; unlike JSON numbers,
-    // these bytes also preserve quiet NaN motion-ratio/residual slots.
     w.key("coreBytes");
     w.f64_words_as_bytes_array(core_words);
     w.key("extensionBytes");

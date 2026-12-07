@@ -88,7 +88,6 @@ describe('v0.9.0 WorkstationStore integration with real fs01-wasm Worker', () =>
       expect(store.staticFeatures()?.levelLoads).toHaveLength(4);
       expect(store.transportMode()).toBe(ready.transport);
 
-      // 30-item self-test via Worker
       const report = await store.runSelfTests();
       expect(report).not.toBeNull();
       expect(report?.passed).toBe(30);
@@ -97,14 +96,12 @@ describe('v0.9.0 WorkstationStore integration with real fs01-wasm Worker', () =>
       store.setSelfTestOpen(false);
       expect(store.selfTestOpen()).toBe(false);
 
-      // All 6 playback rates
       for (const rate of PLAYBACK_RATES) {
         await store.setPlaybackRate(rate);
         expect(store.playbackRate()).toBe(rate);
         expect(conn.adapter.getPlaybackRate()).toBe(rate);
       }
 
-      // Setup tab open, edit, close -> resets to baseline
       store.setupTabs.openTab('frontTorsion');
       expect(store.setupTabs.openTabs()).toContain('frontTorsion');
       const baselineKf = store.setupTabs.baselineSetup().wheelRateF;
@@ -115,14 +112,12 @@ describe('v0.9.0 WorkstationStore integration with real fs01-wasm Worker', () =>
       await store.setupTabs.closeTab('frontTorsion');
       expect(store.setupTabs.setup().wheelRateF).toBe(baselineKf);
 
-      // Excitation preset & program injection
       const excPresets = store.excitationTabs.presets();
       expect(excPresets.length).toBeGreaterThanOrEqual(5);
       await store.excitationTabs.applyPreset(excPresets[0]!.id, { autoInject: true });
       expect(store.excitationTabs.activePresetId()).toBe(excPresets[0]!.id);
       expect(store.excitationTabs.preview().totalDurationS).toBeGreaterThan(0);
 
-      // Workspace & Graphics Settings controls
       store.setWorkspaceMode('sweep');
       expect(store.workspaceMode()).toBe('sweep');
       store.setWorkspaceMode('rig');

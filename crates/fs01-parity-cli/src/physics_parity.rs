@@ -143,7 +143,7 @@ fn compare_cell(
     (pass, abs, rel, error)
 }
 
-#[allow(clippy::needless_range_loop)] // Numeric row order is part of golden parity.
+#[allow(clippy::needless_range_loop)]
 pub(crate) fn compare_suite(
     name: &str,
     table: &Table,

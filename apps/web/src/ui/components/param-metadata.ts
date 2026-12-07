@@ -107,7 +107,6 @@ function fmtAeroArea(value: number): string {
 }
 
 export const PARAM_SLIDER_METADATA: readonly ParamSliderMeta[] = Object.freeze([
-  // ==================== SETUP: AERO & TIRE ====================
   {
     id: 'brakeBias',
     layer: 'setup',
@@ -140,7 +139,6 @@ export const PARAM_SLIDER_METADATA: readonly ParamSliderMeta[] = Object.freeze([
     format: fmtPct1,
   },
 
-  // ==================== SETUP: SUSPENSION ====================
   {
     id: 'wheelRateF',
     layer: 'setup',
@@ -242,7 +240,6 @@ export const PARAM_SLIDER_METADATA: readonly ParamSliderMeta[] = Object.freeze([
     format: fmtMmInt,
   },
 
-  // ==================== MASS & CG ====================
   {
     id: 'dryMass',
     layer: 'spec',
@@ -295,7 +292,6 @@ export const PARAM_SLIDER_METADATA: readonly ParamSliderMeta[] = Object.freeze([
     format: (v) => `${formatSigned(v, 3)} m`,
   },
 
-  // ==================== SPEC: CHASSIS GEOMETRY & POWERTRAIN ====================
   {
     id: 'wheelbase',
     layer: 'spec',
@@ -391,7 +387,6 @@ export const PARAM_SLIDER_METADATA: readonly ParamSliderMeta[] = Object.freeze([
     format: fmtAeroArea,
   },
 
-  // ==================== INPUT: REALTIME CONTROLS ====================
   {
     id: 'steerDeg',
     layer: 'input',
@@ -427,7 +422,6 @@ export const PARAM_SLIDER_METADATA: readonly ParamSliderMeta[] = Object.freeze([
     format: fmtUnitPct,
   },
 
-  // ==================== CONDITION: TRIM & ROAD ====================
   {
     id: 'speedKph',
     layer: 'condition',
@@ -491,11 +485,6 @@ export const PARAM_SLIDER_BY_ID: Readonly<Record<ParamSliderId, ParamSliderMeta>
   >,
 );
 
-/**
- * Resolves the single-source default value for a parameter slider.
- * For `spec` parameters, restores the active chassis preset's value
- * (falling back to `modern` when `chassisPreset === 'custom'`).
- */
 export function resolveParamSliderDefault(
   id: ParamSliderId,
   chassisPreset: ChassisPreset = 'modern',

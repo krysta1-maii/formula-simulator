@@ -66,10 +66,6 @@ function severMaterialNodeSlots(resource: unknown): void {
   }
 }
 
-/**
- * Deterministic resource accounting for geometries, materials, textures,
- * render targets, and GPU passes. Guarantees idempotent disposal with 0 leaks.
- */
 export class LifecycleTracker implements LifecycleTrackerLike {
   private readonly active = new Map<unknown, TrackedEntry>();
   private readonly inFlight = new Set<unknown>();
@@ -206,11 +202,6 @@ export class LifecycleTracker implements LifecycleTrackerLike {
     return true;
   }
 
-  /**
-   * Disposes a tracked resource through the ledger, OR directly invokes `.dispose()`
-   * on lazily-created untracked Three.js objects (e.g. BloomNode internal NodeMaterials,
-   * runtime shadow.map RenderTargets/DepthTextures) so GPU disposal is never skipped.
-   */
   disposeTrackedOrDirect(resource: unknown): boolean {
     if (resource == null || typeof resource !== 'object') return false;
     if (this.active.has(resource)) {
@@ -287,8 +278,6 @@ export class LifecycleTracker implements LifecycleTrackerLike {
 
   dispose(): void {
     if (this.active.size === 0) return;
-    // Snapshot without clearing this.active upfront; iterate in reverse (LIFO) with per-item
-    // error isolation and delete each entry after attempting disposal.
     const snapshot = Array.from(this.active.entries());
     for (let i = snapshot.length - 1; i >= 0; i -= 1) {
       const [resource, entry] = snapshot[i]!;

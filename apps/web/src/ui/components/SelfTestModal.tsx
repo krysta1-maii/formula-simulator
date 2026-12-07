@@ -2,9 +2,6 @@ import { For, Show } from 'solid-js';
 import { useWorkstation } from '../../domain/workstation';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
-/**
- * 30-item Physics Kernel Self-Test Dialog styled in Option A matte charcoal.
- */
 export function SelfTestModal() {
   const store = useWorkstation();
   let cardRef: HTMLDivElement | undefined;

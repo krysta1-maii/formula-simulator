@@ -1,6 +1,3 @@
-//! Compact FS01RPL5 deterministic CBOR encoder/decoder and §9.4 validation.
-//! Uses zero-drop-glue error flags (`u8`) internally to keep wasm32 binary tiny.
-
 use std::sync::Arc;
 
 use fs01_math::{Quat, Vec3};
@@ -109,10 +106,6 @@ const fn event_kind_str(kind: InputEventKind) -> &'static str {
         InputEventKind::TrimApply => "trimApply",
     }
 }
-
-// ============================================================================
-// Zero-Drop-Glue CBOR Encoder
-// ============================================================================
 
 struct CborEnc {
     out: Vec<u8>,
@@ -257,7 +250,6 @@ impl CborEnc {
         self.kv_num("maxLatG", trim.max_lat_g);
         self.kv_opt_text("reason", trim.reason.map(TrimReason::as_str));
         self.kv_text("regime", trim.regime.as_str());
-        // §9.4 permits TrimResult.residual == +Infinity.
         self.text("residual");
         if trim.residual.is_nan() || trim.residual == f64::NEG_INFINITY {
             self.fail();
@@ -557,8 +549,6 @@ impl CborEnc {
     }
 }
 
-/// Encodes any validated sample sequence (live ring, opened replay, or 6,001-frame episode archive)
-/// into deterministic `FS01RPL5` v1.1 (`formatMajor = 1, formatMinor = 1`) CBOR bytes.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 #[allow(clippy::too_many_arguments)]
 pub fn encode_replay_samples<'a>(
@@ -730,10 +720,6 @@ fn encode_replay_samples_with_minor<'a>(
         Ok(e.out)
     }
 }
-
-// ============================================================================
-// Zero-Drop-Glue Deterministic CBOR Reader & §9.4 Validator
-// ============================================================================
 
 struct CborReader<'a> {
     data: &'a [u8],
@@ -2401,7 +2387,6 @@ fn validate_decoded_timeline(
     Ok(())
 }
 
-/// Decodes and validates a complete FS01RPL5 CBOR binary according to §9.4.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn decode_replay_file(
     bytes: &[u8],
@@ -2612,7 +2597,6 @@ pub fn decode_replay_file(
     })
 }
 
-/// Writes `InputTimelineEvent[]` as JSON for `readReplaySeries`.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn write_input_events_json(w: &mut JsonWriter, events: &[InputTimelineEvent]) {
     w.begin_arr();
@@ -2652,7 +2636,6 @@ mod tests {
             r#"{"steerDeg":0,"throttle":0,"brake":0,"excitationLoop":false,"excitation":{"kind":"heavyBrake","startTime":null,"duration":4.5,"loop":false,"loopMode":"reset","cycleCount":1,"params":{"brakePeak":0.345}}}"#,
         )
         .expect("set heavyBrake input");
-        // Advance past duration (4.5s) + maneuver tail (0.4s) so sim.excitation clears naturally.
         inst.step(2600).expect("step past maneuver completion");
         let bytes = inst.export_replay(None).expect("export replay");
         let opened = inst
@@ -2668,8 +2651,6 @@ mod tests {
 
     #[test]
     fn skip_val_rejects_deep_nesting_and_non_v84_types() {
-        // 30,000 nested 1-element CBOR arrays (0x81 * 30000 + 0xf6 null) must fail
-        // cleanly with E_SNAPSHOT_INVALID instead of overflowing the call stack.
         let mut deep = vec![0x81_u8; 30_000];
         deep.push(0xf6);
         let mut r = CborReader::new(&deep);
@@ -2677,33 +2658,27 @@ mod tests {
         let err = r.finish().expect_err("deep nesting must fail");
         assert_eq!(err.code, "E_SNAPSHOT_INVALID");
 
-        // 33 nested arrays (> MAX_SKIP_DEPTH = 32) also rejected.
         let mut depth33 = vec![0x81_u8; 33];
         depth33.push(0xf6);
         let mut r33 = CborReader::new(&depth33);
         r33.skip_val();
         assert_eq!(r33.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
 
-        // CBOR integer (major 0) violates §8.4 (numbers must be 0xfb float64).
         let mut r_int = CborReader::new(&[0x01]);
         r_int.skip_val();
         assert_eq!(r_int.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
 
-        // Non-finite float64 (NaN) violates §8.4.
         let mut nan_bytes = vec![0xfb_u8];
         nan_bytes.extend_from_slice(&f64::NAN.to_be_bytes());
         let mut r_nan = CborReader::new(&nan_bytes);
         r_nan.skip_val();
         assert_eq!(r_nan.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
 
-        // Unsorted map keys violate §8.4.
-        // map(2): "b": null, "a": null
         let unsorted_map = [0xa2_u8, 0x61, b'b', 0xf6, 0x61, b'a', 0xf6];
         let mut r_map = CborReader::new(&unsorted_map);
         r_map.skip_val();
         assert_eq!(r_map.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
 
-        // Valid sorted map with finite f64 passes.
         let mut valid_map = vec![0xa2_u8, 0x61, b'a', 0xfb];
         valid_map.extend_from_slice(&1.5_f64.to_be_bytes());
         valid_map.extend_from_slice(&[0x61, b'b', 0xf5]);
@@ -2773,7 +2748,7 @@ mod tests {
         let snap = ReplaySnapshot::blank(source, id);
         let mut core_words = [0.0_f64; CORE_FRAME_SCALAR_COUNT];
         let ext_words = [0.0_f64; EXTENSION_FRAME_SCALAR_COUNT];
-        core_words[0] = 1.0; // frame_seq
+        core_words[0] = 1.0;
         core_words[1] = snap.t;
 
         let to_bytes = |words: &[f64]| -> Vec<u8> {
@@ -2790,7 +2765,6 @@ mod tests {
         assert_eq!(ext_ok.len(), EXTENSION_FRAME_BYTES);
         assert!(validate_frame_bytes(&core_ok, &ext_ok, 1, &snap));
 
-        // Quiet NaN allowed in motion_ratio (core[86..90]) and rocker_residual_mm (ext[13..17]).
         for idx in 86..90 {
             let mut cw = core_words;
             cw[idx] = f64::NAN;
@@ -2802,7 +2776,6 @@ mod tests {
             assert!(validate_frame_bytes(&core_ok, &to_bytes(&ew), 1, &snap));
         }
 
-        // ±Infinity and signaling NaN rejected even in motion_ratio / rocker_residual_mm.
         let snan = f64::from_bits(0x7ff0_0000_0000_0001);
         for bad in [f64::INFINITY, f64::NEG_INFINITY, snan] {
             let mut cw = core_words;
@@ -2813,7 +2786,6 @@ mod tests {
             assert!(!validate_frame_bytes(&core_ok, &to_bytes(&ew), 1, &snap));
         }
 
-        // Non-whitelisted core and ext slots strictly reject NaN and ±Infinity.
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut cw = core_words;
             cw[5] = bad;
@@ -2837,7 +2809,6 @@ mod tests {
         let baseline = inst.export_replay(None).unwrap();
         decode_replay_file(&baseline, None, None).expect("baseline decodes");
 
-        // Out-of-range dryMass (< 580)
         let mut bad_dry = baseline.clone();
         patch_cbor_kv_f64(&mut bad_dry, "dryMass", 100.0);
         assert_eq!(
@@ -2845,7 +2816,6 @@ mod tests {
             "E_SNAPSHOT_INVALID"
         );
 
-        // Out-of-range wheelbase (> 3.90)
         let mut bad_wb = baseline.clone();
         patch_cbor_kv_f64(&mut bad_wb, "wheelbase", 9.5);
         assert_eq!(
@@ -2853,11 +2823,10 @@ mod tests {
             "E_SNAPSHOT_INVALID"
         );
 
-        // Out-of-range brakeDiscTempC (< 20 and > 1400)
         let mut pat = Vec::new();
         fs01_physics::replay::cbor_text(&mut pat, "brakeDiscTempC");
-        pat.push(0x84); // array(4)
-        pat.push(0xfb); // float64
+        pat.push(0x84);
+        pat.push(0xfb);
         for bad_temp in [5.0_f64, 1500.0_f64] {
             let mut bad_brake = baseline.clone();
             let pos = find_subslice(&bad_brake, &pat) + pat.len();
@@ -2883,7 +2852,6 @@ mod tests {
         let baseline = inst.export_replay(None).unwrap();
         decode_replay_file(&baseline, None, None).expect("baseline with excitation decodes");
 
-        // Out-of-range defaultSpeedKph (> 340)
         let mut bad_speed = baseline.clone();
         patch_cbor_kv_f64(&mut bad_speed, "defaultSpeedKph", 999.0);
         assert_eq!(
@@ -2894,7 +2862,6 @@ mod tests {
             "E_SNAPSHOT_INVALID"
         );
 
-        // Invalid defaultRegime enum value (replace null 0xf6 with "bogus")
         let mut pat = Vec::new();
         fs01_physics::replay::cbor_text(&mut pat, "defaultRegime");
         let pos = find_subslice(&baseline, &pat) + pat.len();
@@ -2917,12 +2884,11 @@ mod tests {
         use super::validate_decoded_timeline;
 
         let mut inst = SimInstance::from_json_with_replay("{}", 500, 0, true).unwrap();
-        inst.step(10).unwrap(); // produces samples at steps 0, 5, 10
+        inst.step(10).unwrap();
         let baseline = inst.export_replay(None).unwrap();
         let mut decoded = decode_replay_file(&baseline, None, None).unwrap();
         assert_eq!(decoded.samples.len(), 3);
 
-        // Drop the middle sample (step 5) so segment 0 jumps directly 0 -> 10 (stride is 5).
         let mut gapped = vec![decoded.samples[0].clone(), decoded.samples[2].clone()];
         gapped[1].ordinal = 1;
         let err = validate_decoded_timeline(
@@ -2934,7 +2900,6 @@ mod tests {
         .expect_err("step gap within segment must be rejected");
         assert_eq!(err.code, "E_SNAPSHOT_INVALID");
 
-        // Unmodified contiguous timeline still passes.
         validate_decoded_timeline(
             decoded.identity,
             &decoded.initial_input,
@@ -2946,18 +2911,12 @@ mod tests {
 
     #[test]
     fn read_len_rejects_non_minimal_cbor_lengths_per_rfc8949() {
-        // Non-minimal lengths for major type 4 (array):
-        // ai=24 with len=0 or len=23 (must be >= 24)
         for bad in [
             vec![0x98, 0x00],
             vec![0x98, 23],
-            // ai=25 with len=255 (must be >= 256)
             vec![0x99, 0x00, 0xff],
-            // ai=26 with len=65535 (must be >= 65536)
             vec![0x9a, 0x00, 0x00, 0xff, 0xff],
-            // ai=27 with len=u32::MAX (must be >= 2^32)
             vec![0x9b, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff],
-            // ai=31 indefinite length
             vec![0x9f],
         ] {
             let mut r = CborReader::new(&bad);
@@ -2968,8 +2927,6 @@ mod tests {
             assert_eq!(err.code, "E_SNAPSHOT_INVALID");
         }
 
-        // Exact minimal boundary lengths pass:
-        // ai=23 -> 23, ai=24 -> 24, ai=25 -> 256, ai=26 -> 65536
         for (bytes, expected) in [
             (vec![0x97], 23_usize),
             (vec![0x98, 24], 24_usize),
@@ -2997,8 +2954,6 @@ mod tests {
             }
         }"#;
         let mut inst = SimInstance::from_json_with_replay(init_cfg, 500, 1, true).unwrap();
-        // Advance 5 steps (t = 0.01s) before applying program with startTime=null
-        // so ProgramRuntime resolves start_time dynamically from sim.time.
         inst.step(5).unwrap();
         inst.set_input(
             r#"{
@@ -3047,7 +3002,6 @@ mod tests {
             }"#,
         )
         .unwrap();
-        // Step 100 steps (20 samples at 100 Hz) while program is active.
         inst.step(100).unwrap();
 
         let count = inst.replay_sample_count("").unwrap() as usize;
@@ -3058,7 +3012,6 @@ mod tests {
         let exported = inst.export_replay(None).unwrap();
         let decoded = decode_replay_file(&exported, None, None).expect("program replay decodes");
         assert_eq!(decoded.samples.len(), count);
-        // Active sample (index 10, t = 0.10 s) must carry ProgramRuntime + DistanceTimeMap + full_speed_rig.
         let active_snap = &decoded.samples[10].snapshot;
         let rt = active_snap
             .program
@@ -3071,7 +3024,6 @@ mod tests {
         );
         assert!(active_snap.full_speed_rig);
 
-        // Open exported file in a fresh SimInstance and compare every 84-f64 telemetry word bit-for-bit.
         let mut viewer = SimInstance::from_json_with_replay(init_cfg, 500, 1, true).unwrap();
         let session_id = "r-program";
         let _open_info = viewer
@@ -3085,7 +3037,6 @@ mod tests {
             .read_replay_series(session_id, &mut file_words)
             .unwrap();
 
-        // Confirm active sample actually carries non-trivial program road/grip/aero/flags values.
         let active_off = 10 * TELEMETRY_SAMPLE_SCALAR_COUNT;
         let active_flags = file_words[active_off + 4] as u32;
         assert_ne!(active_flags & (1 << 2), 0, "EXCITATION_ACTIVE flag bit 2 must be set");
@@ -3121,10 +3072,8 @@ mod tests {
             .cloned();
         assert_eq!(live_summary, file_summary);
 
-        // Seek to active sample and confirm seek_replay succeeds with program active.
         viewer.seek_replay(session_id, 10).unwrap();
 
-        // v0.8.0 backward compatibility: replay without program must omit program & fullSpeedRig keys.
         let mut legacy = SimInstance::from_json_with_replay("{}", 500, 0, true).unwrap();
         legacy.step(5).unwrap();
         let legacy_bytes = legacy.export_replay(None).unwrap();
@@ -3151,7 +3100,6 @@ mod tests {
         use super::decode_curve;
         use fs01_physics::replay::{cbor_kv_num, cbor_len, cbor_text};
 
-        // 1. Huge kf_len = 1_000_000_000 (major 4, ai=26) -> immediate ERR_SNAP without OOM/spin.
         let mut bad_kf_huge = Vec::new();
         cbor_len(&mut bad_kf_huge, 5, 2);
         cbor_text(&mut bad_kf_huge, "keyframes");
@@ -3161,7 +3109,6 @@ mod tests {
         let _ = decode_curve(&mut r);
         assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
 
-        // 2. kf_len < 2 (1) and kf_len > MAX_CURVE_KEYFRAMES (65) -> ERR_SNAP.
         for bad_len in [0_usize, 1, 65] {
             let mut buf = Vec::new();
             cbor_len(&mut buf, 5, 2);
@@ -3172,7 +3119,6 @@ mod tests {
             assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
         }
 
-        // Helper to emit a valid 2-keyframe prefix up to "segments".
         let make_prefix = || {
             let mut buf = Vec::new();
             cbor_len(&mut buf, 5, 2);
@@ -3187,7 +3133,6 @@ mod tests {
             buf
         };
 
-        // 3. seg_len != kf_len - 1 (both huge 1e9 and mismatch 2).
         let mut bad_seg_huge = make_prefix();
         bad_seg_huge.push((4 << 5) | 26);
         bad_seg_huge.extend_from_slice(&1_000_000_000_u32.to_be_bytes());
@@ -3201,7 +3146,6 @@ mod tests {
         let _ = decode_curve(&mut r);
         assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
 
-        // 4. Huge segment map length sn = 1e9, sn = 6 (> 5), and sn = 0 -> ERR_SNAP.
         let mut bad_sn_huge = make_prefix();
         cbor_len(&mut bad_sn_huge, 4, 1);
         bad_sn_huge.push((5 << 5) | 26);
@@ -3219,12 +3163,10 @@ mod tests {
             assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
         }
 
-        // 5. Truncated segment payload breaks immediately without panic/hang.
         let mut truncated = make_prefix();
         cbor_len(&mut truncated, 4, 1);
         cbor_len(&mut truncated, 5, 2);
         cbor_text(&mut truncated, "amplitude");
-        // Missing f64 payload and second key.
         let mut r = CborReader::new(&truncated);
         let _ = decode_curve(&mut r);
         assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
@@ -3286,7 +3228,6 @@ mod tests {
         );
         assert!(bytes.len() < FS01RPL5_MAX_UNCOMPRESSED_BYTES);
 
-        // Verify v1.1 header carries formatMajor=1, formatMinor=1.
         let mut minor_pat = Vec::new();
         fs01_physics::replay::cbor_kv_num(&mut minor_pat, "formatMinor", 1.0).unwrap();
         assert!(
@@ -3372,7 +3313,6 @@ mod tests {
         let decoded_v11 = decode_replay_file(&v11_bytes, None, None).expect("v1.1 decodes");
         let count = decoded_v11.samples.len();
 
-        // Synthesize a genuine legacy formatMajor=1, formatMinor=0 fixture from the exact same samples.
         let v10_bytes = encode_replay_samples_with_minor(
             &decoded_v11.config,
             decoded_v11.identity,
@@ -3398,7 +3338,6 @@ mod tests {
             .expect("legacy formatMinor=0 fixture must remain 100% decodable");
         assert_eq!(decoded_v10.samples.len(), count);
 
-        // Open both v1.0 and v1.1 in isolated viewers and verify bit-identical 84-f64 telemetry.
         let mut viewer_v10 = SimInstance::from_json_with_replay(init_cfg, 500, 7, true).unwrap();
         let mut viewer_v11 = SimInstance::from_json_with_replay(init_cfg, 500, 7, true).unwrap();
         viewer_v10
@@ -3425,7 +3364,6 @@ mod tests {
             );
         }
 
-        // Unsupported formatMinor = 2 must be rejected with E_REPLAY_INCOMPATIBLE.
         let mut bad_minor = v11_bytes.clone();
         patch_cbor_kv_f64(&mut bad_minor, "formatMinor", 2.0);
         assert_eq!(

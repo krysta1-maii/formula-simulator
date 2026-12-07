@@ -75,14 +75,6 @@ export interface QualityPresetConfig {
   readonly grainIntensity: number;
 }
 
-/**
- * Calibrated post-processing presets.
- *
- * Bloom thresholds (`ultra: 1.35`, `balanced: 1.40`, `performance: 1.48`, `smoothWidth: 0.10`)
- * sit cleanly above clearcoat bodywork reflections of the 5.0 HDR overhead softbox (~0.85–1.25)
- * so white/blue sidepod shoulders stay razor-sharp with zero white halos while 559 °C brake discs
- * (`BRAKE_GLOW_HDR_GAIN = 38.0`, Rec.709 luma ~2.24) and titanium sparks bloom warmly.
- */
 export const QUALITY_PRESETS: Readonly<Record<QualityPreset, QualityPresetConfig>> = Object.freeze({
   ultra: Object.freeze({
     preset: 'ultra',
@@ -155,7 +147,6 @@ export const QUALITY_PRESETS: Readonly<Record<QualityPreset, QualityPresetConfig
   }),
 });
 
-/** Studio clear-color hex fallback (v0.9.0 M2: single studio rolling-drum / 7-post rig). */
 export const STUDIO_CLEAR_COLOR_HEX = 0x0c131d;
 
 export interface ClampedRenderResolution {
@@ -166,12 +157,6 @@ export interface ClampedRenderResolution {
   readonly clampedByHardwareLimit: boolean;
 }
 
-/**
- * Computes hardware-safe render target dimensions and effective pixel ratio from CSS viewport size,
- * devicePixelRatio, requested Render Scale (50%..200%), and `device.limits.maxTextureDimension2D`.
- * Guarantees `width <= maxTextureDimension2D` and `height <= maxTextureDimension2D` to prevent
- * WebGPU Device Lost on 4K/ultrawide displays at high SSAA render scales.
- */
 export function computeClampedRenderResolution(
   cssWidth: number,
   cssHeight: number,
@@ -213,44 +198,21 @@ export function computeClampedRenderResolution(
   };
 }
 
-/**
- * Exact IEC 61966-2-1 sRGB-to-Linear channel conversion used to prevent gamma
- * over-amplification of subtle linear-space post-processing tints (R3-F21).
- */
 export function srgbToLinearChannel(srgb: number): number {
   const c = Math.max(0, Math.min(1, srgb));
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
-/**
- * Linear-space peak RGB of the subtle bottom-center warm floor framing accent.
- * Converted from the intended sRGB wash (`[0.32, 0.06, 0.02] * 0.055`) into linear space
- * so `workingToColorSpace(SRGBColorSpace)` does not boost it ~3-8x into a red-orange hotspot.
- */
 export const BOTTOM_WARM_LINEAR: readonly [number, number, number] = Object.freeze([
   srgbToLinearChannel(0.32 * 0.055),
   srgbToLinearChannel(0.06 * 0.055),
   srgbToLinearChannel(0.02 * 0.055),
 ]);
 
-/**
- * Shared Three.js r180 MRT normal-isolation node for transparent/semi-transparent materials.
- *
- * Writing `vec4(0, 0, 0, 0)` (zero alpha) to the MRT `normal` attachment makes transparent draws
- * under NormalBlending, premultiplied CustomBlending, and AdditiveBlending a mathematical no-op
- * on opaque normals behind them, and leaves background normals at `(0,0,0)` where GTAO/Denoise skip.
- */
 export const TRANSPARENT_MRT_NORMAL_NODE: any = mrt({
   normal: vec4(0.0, 0.0, 0.0, 0.0),
 });
 
-/**
- * Marks a transparent or semi-transparent NodeMaterial so it never pollutes the GTAO MRT
- * `normal` attachment (R3-F16). Safe across `ultra`/`balanced` (MRT active) and `performance`
- * (single color target, where `postprocessing.ts` temporarily clears `mrtNode` and restores it).
- *
- * R3.1-5 FX materials (`smokeMat`, `markMat`, sparks, streamlines) should call this at creation time.
- */
 export function isolateTransparentMrtNormal<
   T extends { mrtNode?: any; userData?: Record<string, unknown>; needsUpdate?: boolean },
 >(material: T): T {
@@ -277,12 +239,6 @@ export interface SceneBackdropHandle {
   dispose(): void;
 }
 
-/**
- * Computes the uniform scale needed for Three.js r180's unit-radius internal
- * `Background.mesh` (`SphereGeometry(1, 32, 32)`) so it always covers all 4 screen
- * corners in orthographic projection (including asymmetric `setViewOffset` safeArea).
- * Returns `1` for perspective cameras (matching Three.js's default unit sphere).
- */
 export function computeBackgroundSphereScale(camera: any): number {
   if (!camera?.isOrthographicCamera) return 1;
   const e = camera.projectionMatrix?.elements;
@@ -302,11 +258,6 @@ export function computeBackgroundSphereScale(camera: any): number {
 
 const orthoBgMeshOriginals = new WeakMap<object, unknown>();
 
-/**
- * Idempotently patches a Three.js r180 internal `Background.mesh` so its `onBeforeRender`
- * scales the unit sphere to cover the full orthographic frustum instead of projecting as
- * a 2 m circle in the center of the viewport.
- */
 export function patchBackgroundMeshForOrthographic(mesh: any): boolean {
   if (!mesh || typeof mesh !== 'object') return false;
   if (orthoBgMeshOriginals.has(mesh)) return false;
@@ -348,10 +299,6 @@ interface OrthoBgHookState {
 
 const orthoBgRendererHooks = new WeakMap<object, OrthoBgHookState>();
 
-/**
- * Reversibly wraps `renderer._background.update` so Three.js r180's lazily-created
- * `Background.mesh` is patched for orthographic projection even on frame 1.
- */
 export function installOrthoBackgroundHook(renderer: any): () => void {
   const bg = renderer?._background;
   if (!bg || typeof bg !== 'object' || typeof bg.update !== 'function') {
@@ -398,22 +345,14 @@ export function installOrthoBackgroundHook(renderer: any): () => void {
   };
 }
 
-/**
- * Builds the native `scene.backgroundNode` for Three.js r180 (R3-F14, v0.9.0 M2).
- *
- * Always renders the studio radial dome wash natively behind all scene geometry so dark
- * transparent studio floor grids, base glows, and translucent shells alpha-blend accurately.
- * `setVenue` is retained as a harmless compatibility shim mapping every venue to the studio rig.
- */
 export function createSceneBackgroundNode(_initialVenue: Venue = 'rig'): SceneBackdropHandle {
   const venueMixUniform = uniform(0.0);
   const uvScreen = screenUV;
 
-  // Studio radial wash matching src/styles.css #viewport gradients in linear-sRGB.
   const gradT = smoothstep(0.0, 1.0, uvScreen.y);
-  const topCol = vec3(0.0033, 0.0056, 0.0116); // #0b111a linear
-  const midCol = vec3(0.0021, 0.0037, 0.0070); // #080d14 linear
-  const botCol = vec3(0.0010, 0.0018, 0.0030); // #04070b linear
+  const topCol = vec3(0.0033, 0.0056, 0.0116);
+  const midCol = vec3(0.0021, 0.0037, 0.0070);
+  const botCol = vec3(0.0010, 0.0018, 0.0030);
   const baseGrad = mix(
     topCol,
     mix(midCol, botCol, smoothstep(0.44, 1.0, gradT)),
@@ -479,7 +418,6 @@ export interface CreatePostProcessingOptions {
   readonly initialVenue?: Venue;
 }
 
-/** Caps device pixel ratio per quality preset (ultra<=2, balanced<=1.5, performance=1.0). */
 export function capDevicePixelRatio(dpr: number, preset: QualityPreset): number {
   const config = QUALITY_PRESETS[preset] ?? QUALITY_PRESETS.balanced;
   if (preset === 'performance') {
@@ -489,10 +427,6 @@ export function capDevicePixelRatio(dpr: number, preset: QualityPreset): number 
   return Math.min(safeDpr, config.dprCap);
 }
 
-/**
- * Computes wheel contact shadow opacity and footprint spread from live normal load,
- * wheel vertical lift above the effective road/shaker contact plane, and tire dimensions.
- */
 export function computeWheelContactShadow(
   normalLoadN: number,
   wheelY: number,
@@ -524,10 +458,6 @@ export function computeWheelContactShadow(
   return out;
 }
 
-/**
- * Applies ACES Filmic tonemapping, subtle viewport framing & linear-space warm floor accent
- * (R3-F21), and linear-to-sRGB conversion BEFORE LDR SMAA (R3-F16).
- */
 function buildTonemapAndSrgbNode(hdrNode: any, exposureValue: number): any {
   const uvScreen = screenUV;
   const exposureUniform = uniform(exposureValue);
@@ -568,7 +498,6 @@ function createContactShadowRig(lifecycle: LifecycleTrackerLike | null) {
   const geometry = new PlaneGeometry(1, 1);
   geometry.rotateX(-Math.PI / 2);
 
-  // Single unified contact shadow layer: 4 wheel patches (0..3) + 1 underbody ground-effect shadow (4) in 1 draw call.
   const instanceCount = 5;
   const alphaArray = new Float32Array(instanceCount);
   const alphaAttr = new InstancedBufferAttribute(alphaArray, 1);
@@ -762,16 +691,6 @@ function passConfigsEqual(a: EffectivePassConfig, b: EffectivePassConfig): boole
   );
 }
 
-/**
- * Builds the Three.js r180 WebGPU/WebGL2 PostProcessing pipeline:
- * - Native `scene.backgroundNode` studio/proving-ground backdrop (no depth-threshold hack)
- * - Half/full-res GTAO + `DenoiseNode` bilateral depth/normal denoiser + transparent MRT normal isolation
- * - Calibrated HDR Mipmap Bloom
- * - ACES Filmic Tonemapping + linear-space `bottomWarm` + linear-to-sRGB
- * - LDR `smaa()` after Tonemapping/sRGB with `UnsignedByteType` RTs + micro-grain
- * - Single non-coplanar dynamic Contact Shadow layer (steer + `road_u_mm` + lift + `spec` dims)
- * - Reversible `WeakMap` `customProgramCacheKey` & `mrtNode` management (zero private cache nuke)
- */
 export function createPostProcessingPipeline(
   options: CreatePostProcessingOptions,
 ): PostProcessingHandle {
@@ -820,7 +739,6 @@ export function createPostProcessingPipeline(
   let currentRawDpr = options.dpr ?? 1.0;
   let disposed = false;
 
-  // Manage scene.backgroundNode if the caller did not already attach one.
   let ownedBackdrop: SceneBackdropHandle | null = null;
   let backdropScene: any = null;
   const releaseOrthoBackgroundHook = installOrthoBackgroundHook(renderer);
@@ -835,14 +753,12 @@ export function createPostProcessingPipeline(
   };
   ensureSceneBackdrop(currentScene);
 
-  // GPU timing state
   let timerQuerySupported = detectTimerQuerySupport(renderer);
   let lastGpuFrameMs: number | null = null;
   let lastCpuSubmitMs = 0;
   let resolvingTimestamp = false;
   let inFlightTimestampPromise: Promise<void> | null = null;
 
-  // Single unified Contact Shadow rig
   const contactShadowRig = createContactShadowRig(lifecycle);
   let mountedParent: any = null;
   const dummyMat = new Matrix4();
@@ -863,7 +779,6 @@ export function createPostProcessingPipeline(
     liftM: 0,
   };
 
-  // Dirty-flag driven material MRT sync: steady-state frames avoid full scene.traverse().
   let materialsDirty = true;
   let listenedScene: any = null;
   const onSceneChildAdded = (): void => {
@@ -874,7 +789,6 @@ export function createPostProcessingPipeline(
       try {
         listenedScene.removeEventListener('childadded', onSceneChildAdded);
       } catch {
-        // Best-effort listener cleanup.
       }
     }
     listenedScene = null;
@@ -889,7 +803,6 @@ export function createPostProcessingPipeline(
   };
   attachSceneListener(currentScene);
 
-  // Active post-processing pass objects
   interface BuiltPasses {
     postProcessing: any;
     scenePass: any;
@@ -909,9 +822,6 @@ export function createPostProcessingPipeline(
   let lastBuiltGtaoEnabled: boolean | null = null;
   let currentMrtKey: 'mrt1' | 'mrt0' = QUALITY_PRESETS[currentPreset].gtaoEnabled ? 'mrt1' : 'mrt0';
 
-  // Reversible material patch tracking (R3-F28, V-P1-4): WeakMap stores original cacheKey & mrtNode,
-  // Set tracks live materials, and Map tracks one-shot 'dispose' listeners so destroyed materials
-  // (e.g. FX toggled off) are evicted immediately instead of leaking or being re-dirtied on preset switch.
   const materialPatches = new WeakMap<object, SavedMaterialPatch>();
   const patchedMaterials = new Set<any>();
   const materialDisposeListeners = new Map<any, () => void>();
@@ -924,7 +834,6 @@ export function createPostProcessingPipeline(
       try {
         mat.removeEventListener('dispose', onDispose);
       } catch {
-        // Best-effort listener cleanup.
       }
     }
   }
@@ -1017,9 +926,6 @@ export function createPostProcessingPipeline(
       });
     }
     visitMat(contactShadowRig.material);
-    // Include Three.js r180 internal scene.backgroundNode mesh material (stored in renderer._background,
-    // outside scene.children) so MRT preset switches (balanced/ultra <-> performance) never leave
-    // Background.material stuck on a stale 2-attachment WebGPU RenderPipeline.
     const bgMesh = renderer?._background?.get?.(scene)?.backgroundMesh;
     if (bgMesh) {
       patchBackgroundMeshForOrthographic(bgMesh);
@@ -1058,7 +964,6 @@ export function createPostProcessingPipeline(
         try {
           mat.removeEventListener('dispose', onDispose);
         } catch {
-          // Best-effort listener cleanup.
         }
       }
     }
@@ -1087,7 +992,6 @@ export function createPostProcessingPipeline(
       try {
         item.dispose();
       } catch {
-        // Best-effort cleanup when no lifecycle tracker is attached.
       }
     }
   }
@@ -1122,7 +1026,6 @@ export function createPostProcessingPipeline(
       disposeUnique(rt);
     };
 
-    // Dispose SMAA RTTNode render target + quad material and internal targets/textures/materials
     if (built.smaaPass) {
       if (built.smaaPass._areaTexture?.image) {
         built.smaaPass._areaTexture.image.onload = null;
@@ -1153,7 +1056,6 @@ export function createPostProcessingPipeline(
       disposeUnique(built.smaaInputNode._quadMesh?.material);
     }
 
-    // Dispose ALL 7 lazy BloomNode internal NodeMaterials + render targets via disposeTrackedOrDirect
     if (built.bloomPass) {
       const bloomMats = [
         built.bloomPass._compositeMaterial,
@@ -1178,7 +1080,6 @@ export function createPostProcessingPipeline(
       }
     }
 
-    // Dispose DenoiseNode noise texture and any internal RTTNode render target/material
     if (built.denoisePass) {
       if (built.denoisePass.textureNode?.isRTTNode) {
         disposeUniqueRt(built.denoisePass.textureNode.renderTarget);
@@ -1188,14 +1089,12 @@ export function createPostProcessingPipeline(
       disposeUnique(built.denoisePass);
     }
 
-    // Dispose GTAONode noise texture, render target, and material
     if (built.aoPass) {
       disposeUnique(built.aoPass._noiseNode?.value);
       disposeUniqueRt(built.aoPass._aoRenderTarget);
       disposeUnique(built.aoPass._material);
     }
 
-    // Dispose scenePass render target (+ depthTexture) and PostProcessing quad material
     if (built.scenePass?.renderTarget) {
       disposeUniqueRt(built.scenePass.renderTarget);
     }
@@ -1254,7 +1153,6 @@ export function createPostProcessingPipeline(
       trackedMaterials.push(postProcessing._quadMesh.material);
     }
 
-    // PassNode RenderTarget-level MSAA (e.g. 4x) compatible with GTAO MRT normal isolation.
     const scenePass =
       config.msaaSamples > 0
         ? pass(scene, camera, { samples: config.msaaSamples })
@@ -1320,12 +1218,6 @@ export function createPostProcessingPipeline(
 
     let bloomPass: any = null;
     if (config.bloomEnabled) {
-      // Firefly clamp + achromatic clearcoat specular suppression before BloomNode:
-      // Narrow GGX clearcoat lobes reflecting the directional key light / 5.0 HDR overhead softbox
-      // produce neutral/cool spikes (b >= 0.72 * r) that otherwise explode the 5-mip bloom pyramid,
-      // whereas physical thermal emitters (559°C–1200°C brake rotors and titanium sparks) carry
-      // strong warm chroma (r > b). Gating near-achromatic specular spikes keeps bodywork clearcoat
-      // razor-sharp with zero white halos while preserving full warm bloom on brake discs & sparks.
       const clampedHdr = hdrColor.min(vec3(10.0, 10.0, 10.0));
       const warmExcess = clamp(
         clampedHdr.r.sub(clampedHdr.b.mul(1.15)).div(clampedHdr.r.max(0.001)),
@@ -1351,14 +1243,12 @@ export function createPostProcessingPipeline(
       hdrColor = hdrColor.add(bloomPass.rgb);
     }
 
-    // ACES Tonemapping + framing/vignette/linear-bottomWarm + linear-to-sRGB BEFORE SMAA (R3-F16, R3-F21).
     const ldrSrgbNode = buildTonemapAndSrgbNode(hdrColor, exposure);
 
     let smaaPass: any = null;
     let smaaInputNode: any = null;
     let postAaSrgbNode: any = ldrSrgbNode;
     if (config.smaaEnabled && typeof Image !== 'undefined') {
-      // Render LDR sRGB input & SMAA intermediate targets as RGBA8 (UnsignedByteType) without depth buffer.
       smaaInputNode = convertToTexture(ldrSrgbNode, null, null, {
         type: UnsignedByteType,
         depthBuffer: false,
@@ -1587,7 +1477,6 @@ export function createPostProcessingPipeline(
       contactShadowRig.mesh.visible = showShadows;
       if (!showShadows) return;
 
-      // Body yaw from body_quat [w, x, y, z] -> Three Quaternion(x, y, z, w)
       const bqOff = CORE_FRAME_OFFSETS.body_quat;
       bodyQuat.set(
         core[bqOff + 1] ?? 0,
@@ -1614,7 +1503,6 @@ export function createPostProcessingPipeline(
         typeof updateOpts?.steerRad === 'number' && Number.isFinite(updateOpts.steerRad)
           ? updateOpts.steerRad
           : 0;
-      // v0.9.0 M2: single rolling-drum / 7-post rig deck surface.
       const baseFloorY = RIG_PAD_TOP_Y;
 
       for (let i = 0; i < 4; i += 1) {
@@ -1630,11 +1518,8 @@ export function createPostProcessingPipeline(
         const roadUMm = hasRoadU ? rawRoadUMm : 0;
         const roadUM = roadUMm * 0.001;
         const safeCy = Number.isFinite(cy) ? cy : 0;
-        // Rust physics writes contact_road.y == road_y when grounded and extension.road_u_mm == road_y * 1000.
-        // Use roadUM directly as ground elevation (fallback to contact_road.y) to avoid double-counting 2x road_u.
         const effectiveContactY = hasRoadU ? roadUM : safeCy;
 
-        // Non-coplanar positive normal offset above rig padTop (0.004) or active recessed shaker pad (VIEW-04).
         const shakerActive = Math.abs(roadUMm) > PAD_MIN_ROAD_U_MM;
         const clampedContactY = Math.max(-0.045, Math.min(0.08, effectiveContactY));
         const surfaceY = shakerActive
@@ -1652,7 +1537,6 @@ export function createPostProcessingPipeline(
         );
         contactShadowRig.alphaArray[i] = state.opacity;
 
-        // Wheel yaw: project spin-invariant local Z axle (0,0,1) via wheel_quat; fall back to bodyYaw + front steerRad.
         let wheelYawRad = bodyYawRad;
         if (i < 2) {
           wheelQuat.set(
@@ -1689,14 +1573,12 @@ export function createPostProcessingPipeline(
         contactShadowRig.mesh.setMatrixAt(i, dummyMat);
       }
 
-      // 5th instance: single unified underbody chassis shadow breathing with ride height & spec dimensions.
       const bOff = CORE_FRAME_OFFSETS.body_pos;
       const rhOff = CORE_FRAME_OFFSETS.ride_height_mm;
       const avgRh = 0.5 * ((core[rhOff] ?? 30) + (core[rhOff + 1] ?? 45));
       const closeness = Number.isFinite(avgRh)
         ? Math.min(1, Math.max(0, 1 - (avgRh - 18) / 70))
         : 0.5;
-      // On rig, underbody shadow rests on the fixed road pad deck (y=0.009, above padTop=0.004 & below wheel shadows>=0.010).
       const underbodyY = RIG_PAD_TOP_Y + 0.005;
 
       contactShadowRig.alphaArray[4] = 0.42 + 0.24 * closeness;
@@ -1728,11 +1610,9 @@ export function createPostProcessingPipeline(
         buildPasses(currentPassConfig, scene, camera);
         applyRendererSize(currentWidth, currentHeight, currentRawDpr);
       } else if (materialsDirty) {
-        // Sync newly added or swapped materials (e.g. X-Ray / FX toggled on) with current MRT mode.
         collectAndSyncSceneMaterials(scene, activePasses.gtaoEnabled, false);
         materialsDirty = false;
       } else {
-        // O(1) check for lazily-created Three.js r180 internal background mesh material (zero traversal).
         const bgMesh = renderer?._background?.get?.(scene)?.backgroundMesh;
         if (bgMesh) {
           patchBackgroundMeshForOrthographic(bgMesh);
@@ -1771,7 +1651,6 @@ export function createPostProcessingPipeline(
             }
           })
           .catch(() => {
-            // Software/unsupported contexts may reject timestamp readback; keep CPU fallback.
           })
           .finally(() => {
             resolvingTimestamp = false;
@@ -1797,7 +1676,7 @@ export function createPostProcessingPipeline(
 
     getPassCount(): number {
       if (!activePasses) return 0;
-      let passes = 1; // final fullscreen composite output pass
+      let passes = 1;
       if (activePasses.aoPass) {
         passes += 1;
       }
@@ -1809,10 +1688,10 @@ export function createPostProcessingPipeline(
           typeof activePasses.bloomPass._nMips === 'number'
             ? activePasses.bloomPass._nMips
             : 5;
-        passes += 2 + 2 * nMips; // high-pass + H/V separable blurs + composite
+        passes += 2 + 2 * nMips;
       }
       if (activePasses.smaaPass) {
-        passes += 3; // edges + weights + blend
+        passes += 3;
         const smaaRtt = activePasses.smaaPass.textureNode ?? activePasses.smaaInputNode;
         if (smaaRtt?.isRTTNode) {
           passes += 1;

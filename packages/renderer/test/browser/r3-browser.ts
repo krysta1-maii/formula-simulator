@@ -19,7 +19,7 @@ import {
   type RenderFrameStats,
 } from '../../src/index';
 import { makeConfig } from '../../../protocol/test/fixtures';
-// @ts-expect-error Resolved by Vite alias in tools/verify-r3-renderer.mjs
+// @ts-expect-error
 import { createPhysicsWorkerClient as rawCreatePhysicsWorkerClient } from '@fs01/web-runtime';
 
 const createPhysicsWorkerClient = rawCreatePhysicsWorkerClient as (options?: {
@@ -37,7 +37,6 @@ window.addEventListener('unhandledrejection', (event) => {
   windowErrors.push({ unhandledRejection: String(event.reason) });
 });
 
-// === Runtime Three.js Instrumentation (PMREMGenerator + Raycaster) ===
 const runtimeInst = {
   pmremCalls: 0,
   pmremFirstFrameCalls: 0,
@@ -391,8 +390,6 @@ function checkDomOverlays(): {
   selfTestDetectedViolation: boolean;
   violations: unknown[];
 } {
-  // Negative self-test: temporarily mount a real DOM overlay with backdrop-filter to prove
-  // the detector is non-vacuous and catches forbidden CSS compositing layers.
   const probeEl = document.createElement('div');
   probeEl.id = '__r3-dom-overlay-selftest';
   probeEl.style.position = 'fixed';
@@ -427,7 +424,6 @@ function checkDomOverlays(): {
   };
 }
 
-// Persistent engine & pose frames for screenshot capture after runAll()
 let liveEngine: RendererEngine | null = null;
 let savedRestFrame: FrameTelemetryInput | null = null;
 let savedBrakeFrames: FrameTelemetryInput[] = [];
@@ -461,13 +457,11 @@ async function runAll() {
     }
   }
 
-  // Dispose any prior live engine
   if (liveEngine) {
     liveEngine.dispose();
     liveEngine = null;
   }
 
-  // === R3-1: Core Engine, StudioEnv, Backend Switching, Camera, Lifecycle ===
   const initialConfig = makeTestConfig({
     view: {
       renderBackend: 'auto',
@@ -590,7 +584,6 @@ async function runAll() {
     return { presetCount: presets.length, orbitPos: orbitSnap.position, chasePos: chaseSnap.position, snapshots };
   });
 
-  // === R3-2: GPU Deformation, 0ms CPU Rebuild, Probes, <= 28 Draw Calls ===
   await section('r3-2/dynamic-dimension-sweep-zero-cpu-rebuild', async () => {
     const car = engine.getCar() as ReturnType<typeof engine.getCar> & {
       getBuildStats?: () => { geometryBuilds: number; updateDimsCalls: number; raycasterCalls: number; uniformWrites: number };
@@ -697,7 +690,6 @@ async function runAll() {
     );
     assert(normalGpu.webgpu.shadowDraws > 0, `normal shadow pass draws must be > 0, got ${normalGpu.webgpu.shadowDraws}`);
 
-    // Repeat frame to prove engine.renderFrame().drawCalls is single-frame (NOT cumulative info.render.calls)
     await waitAnimationFrames(1);
     const repeatNormalStats = await engine.renderFrame(null, 1 / 60, normalCfg);
     await waitAnimationFrames(1);
@@ -751,7 +743,6 @@ async function runAll() {
     };
   });
 
-  // === R3-3: Quality Presets (3-Preset Structural Diff, 1080p, Honest HW GPU Gate, DOM Overlay Check) ===
   await section('r3-3/quality-presets-and-timing', async () => {
     const gpuProbe = getGpuProbe();
     const isFallbackAdapter = Boolean(
@@ -781,7 +772,6 @@ async function runAll() {
       const presetT0 = performance.now();
       const cfg = makeTestConfig({ view: { qualityPreset: preset } });
       engine.applyConfig(cfg);
-      // Probe structural backing resolution difference under baseDpr = 2 (ultra 2.0 vs balanced 1.5 vs performance 1.0)
       engine.resize(1280, 720, 2);
       const canvas = engine.getRenderer()?.domElement as HTMLCanvasElement | undefined;
       const backingSizeAtDpr2: [number, number] = [canvas?.width ?? 0, canvas?.height ?? 0];
@@ -838,7 +828,6 @@ async function runAll() {
       );
     }
 
-    // Hard-assert real structural pass & RT differences across ultra / balanced / performance
     const pUltra = presetResults.ultra!;
     const pBalanced = presetResults.balanced!;
     const pPerf = presetResults.performance!;
@@ -868,7 +857,6 @@ async function runAll() {
       })}`,
     );
 
-    // 1920x1080 balanced measurement + honest hardware GPU gate status
     const balCfg = makeTestConfig({ view: { qualityPreset: 'balanced' } });
     engine.applyConfig(balCfg);
     engine.resize(1920, 1080, 1);
@@ -911,7 +899,6 @@ async function runAll() {
       hardwareGpuGateStatus = 'DEFERRED_NO_HW_GPU';
     }
 
-    // Restore 1280x720 viewport & default config
     engine.resize(1280, 720, 1);
     engine.applyConfig(initialConfig);
     await waitAnimationFrames(1);
@@ -940,7 +927,6 @@ async function runAll() {
     };
   });
 
-  // === R3-4: Real WASM Physics Integration & Zero Side-Effect Proof ===
   await section('r3-4/wasm-physics-fx-rest-brake-kerb-and-isolation', async () => {
     const client = createPhysicsWorkerClient({ requestTimeoutMs: 20000, disposeTimeoutMs: 8000 });
     try {
@@ -967,7 +953,6 @@ async function runAll() {
       assert(ready.backend === 'wasm-worker', `expected wasm-worker, got ${ready.backend}`);
       await client.control('pause');
 
-      // 1. Stationary / rest -> all 4 FX silent
       console.log('[R3] r3-4 step 1: rest');
       const restFrame = await stepWasm(client, 5);
       savedRestFrame = cloneFrame(restFrame);
@@ -982,7 +967,6 @@ async function runAll() {
       assert(restFx.activeSmokePuffs === 0, `smoke active at rest: ${restFx.activeSmokePuffs}`);
       assert(restFx.activeStreamlines === 0, `streamlines active at rest: ${restFx.activeStreamlines}`);
 
-      // 2. Heavy brake 300->80 (aeroHeavyBrake) -> front brake disc temp > 350C + glow + lockup smoke/marks
       const brakeConfig = makeTestConfig({
         condition: { venue: 'provingGround', regime: 'cruise', speedKph: 300, speedHold: false },
         view: {
@@ -1058,7 +1042,6 @@ async function runAll() {
       savedBrakeFrames = bestBrakeWindow;
       savedBrakeConfig = brakeConfig;
 
-      // 3. 290 kph high-speed kerb (aeroHighSpeedKerb) -> bumpStopForce > 0 & bottoming sparks
       const kerbConfig = makeTestConfig({
         setup: { rideHeightF: 24, rideHeightR: 34, bumpStopGapF: 10, bumpStopGapR: 14, aeroLevel: 95 },
         condition: { venue: 'provingGround', regime: 'cruise', speedKph: 290, speedHold: true },
@@ -1118,7 +1101,6 @@ async function runAll() {
       savedKerbFrames = bestKerbWindow;
       savedKerbConfig = kerbConfig;
 
-      // 4. FX toggle OFF -> 0 GPU passes AND bit-exact identical WASM/replay frames
       const runDeterministicSequence = async (fxEnabled: boolean) => {
         const c2 = createPhysicsWorkerClient({ requestTimeoutMs: 20000, disposeTimeoutMs: 8000 });
         try {
@@ -1186,7 +1168,6 @@ async function runAll() {
         'FX toggle changed replay snapshot buffers',
       );
 
-      // Restore default overview for cleanly ending runAll
       engine.applyConfig(initialConfig);
       engine.getFx()?.reset();
       await engine.renderFrame(savedRestFrame, 0.01, initialConfig);
@@ -1218,7 +1199,6 @@ async function runAll() {
     }
   });
 
-  // Reference FRAME_EXTENSION_OFFSETS so unused import lint doesn't trigger
   void FRAME_EXTENSION_OFFSETS.aero_cop_road;
 
   return {
@@ -1229,7 +1209,6 @@ async function runAll() {
   };
 }
 
-// === Screenshot Pose Helpers ===
 async function showDefaultOverview() {
   assert(liveEngine, 'liveEngine missing');
   const cfg = makeTestConfig({
@@ -1360,7 +1339,6 @@ async function showKerbSparksFx() {
   };
 }
 
-// === Fallback Smoke Run (WebGL2 auto fallback + balanced <-> performance round-trip) ===
 async function runFallbackSmoke() {
   const checks: CheckEntry[] = [];
   const gpuInfo = await collectGpuInfo();
@@ -1412,7 +1390,6 @@ async function runFallbackSmoke() {
     assert(glBal !== null && glBal.webgl2.totalDraws > 0, `fallback WebGL2 recorded 0 draws: ${JSON.stringify(glBal)}`);
     assert(runtimeInst.pmremCalls === 0, `fallback runtime PMREM calls ${runtimeInst.pmremCalls} !== 0`);
 
-    // WebGL2 balanced <-> performance round-trip (R3-F19)
     engine.applyConfig(perfCfg);
     await waitAnimationFrames(1);
     gpuProbe?.reset();
@@ -1496,7 +1473,6 @@ async function runBackendSwitchCheck() {
   try {
     assert(swEngine.backend === 'webgpu', `expected initial backend webgpu, got ${swEngine.backend}`);
 
-    // Pre-switch WebGPU frame (shadows active)
     await waitAnimationFrames(1);
     gpuProbe?.reset();
     const s0 = await swEngine.renderFrame(null, 1 / 60, initialConfig);
@@ -1509,7 +1485,6 @@ async function runBackendSwitchCheck() {
       `pre-switch WebGPU shadow pass missing: ${JSON.stringify(gpuPre?.webgpu)}`,
     );
 
-    // Mid-switch WebGL2 frame (shadows active)
     const b1 = await swEngine.setRenderBackend('webgl2');
     assert(b1 === 'webgl2', `expected webgl2, got ${b1}`);
     await waitAnimationFrames(1);
@@ -1531,7 +1506,6 @@ async function runBackendSwitchCheck() {
       `mid-switch WebGL2 recorded 0 draws: ${JSON.stringify(gpuMid?.webgl2)}`,
     );
 
-    // Post-switch back to WebGPU frame (shadows active; R3-F04 regression guard against -65,972 drop)
     const b2 = await swEngine.setRenderBackend('webgpu');
     assert(b2 === 'webgpu', `expected webgpu after switch back, got ${b2}`);
     await waitAnimationFrames(1);
@@ -1577,7 +1551,6 @@ async function runBackendSwitchCheck() {
   }
 }
 
-// === R3-F05 Balanced-Preset Prototype-Level GPU Resource + DOM/Listener + 20->60 Heap Slope Audit ===
 type LifecycleProtoKind = 'geometries' | 'materials' | 'textures' | 'renderTargets';
 
 interface LifecycleAuditState {
@@ -1614,9 +1587,6 @@ function flushCycleShadowMaterials(audit: LifecycleAuditState): void {
   audit.cycleCreatedMaterials.length = 0;
 }
 
-// Install prototype & EventTarget instrumentation ONCE at module load time before any Three.js
-// instance is constructed or JIT-compiled, so prepareLifecycleAudit() / finishLifecycleAudit()
-// never mutate prototypes, invalidate V8 prototype validity cells, or trigger TurboFan deopt churn.
 function installPermanentLifecycleProtoHooks(): void {
   function hookProtoOnce(
     Ctor: { prototype: Record<string, any> },
@@ -1673,9 +1643,6 @@ function installPermanentLifecycleProtoHooks(): void {
     'isMaterial',
     'materials',
     (audit, inst) => {
-      // Three.js ShadowNode stores internal 'ShadowMaterial' in a module-private WeakMap keyed by Light
-      // (released via GC when Light is collected, never manually disposed by Three.js).
-      // Queue for end-of-cycle name inspection without hooking Material.prototype.name.
       audit.cycleCreatedMaterials.push(inst);
     },
   );
@@ -1689,8 +1656,6 @@ function installPermanentLifecycleProtoHooks(): void {
     'isRenderTarget',
     'renderTargets',
     (audit) => {
-      // THREE.RenderTarget constructor allocates 1 transient template Texture solely to .clone()
-      // into rt.textures[i] and never uploads it to GPU.
       audit.threeInternalCounts.renderTargetTemplateTextures += 1;
     },
     (audit, rt) => {
@@ -1793,11 +1758,10 @@ async function prepareLifecycleAudit() {
     lifecycleAudit = null;
   }
 
-  // Disable & clear ResourceTiming buffer so network entry accumulation cannot pollute heap slope (§13)
   try {
     performance.setResourceTimingBufferSize?.(0);
     performance.clearResourceTimings?.();
-  } catch { /* ignore */ }
+  } catch {}
 
   const domNodesBefore = document.querySelectorAll('*').length;
   const scratch = document.createElement('div');
@@ -1808,8 +1772,6 @@ async function prepareLifecycleAudit() {
   scratch.style.left = '-2000px';
   document.body.appendChild(scratch);
 
-  // Use WeakSets + integer counters (NEVER strong object Sets!) so the audit itself
-  // holds zero references across cycles and never interferes with V8 dual-GC heap slope.
   const activeSets: Record<LifecycleProtoKind, WeakSet<object>> = {
     geometries: new WeakSet<object>(),
     materials: new WeakSet<object>(),
@@ -1904,7 +1866,7 @@ async function runLifecycleCycles(count: number) {
     try {
       performance.clearResourceTimings?.();
       getGpuProbe()?.reset();
-    } catch { /* ignore */ }
+    } catch {}
     await delay(15);
   }
   return {

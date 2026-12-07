@@ -84,7 +84,6 @@ export class FrameViewLease implements FrameView {
   }
 }
 
-/** One outstanding lease and one synchronous reader per backend. */
 export class LeaseGate {
   private active: FrameViewLease | null = null;
   private reading = false;

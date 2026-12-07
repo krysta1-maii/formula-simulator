@@ -131,7 +131,6 @@ async function main(chromePath) {
   });
   Object.assign(report.browser, await browser.send('Browser.getVersion'));
 
-  // 1. Verify v0.10.0 3-zone desktop layout, decluttered top bar, docked TimelineTransportBar & zero legacy mobile drawer.
   const layoutProbe = await browser.evaluateJson(`(() => {
     const requiredIds = ${JSON.stringify(CORE_WORKSTATION_IDS)};
     const missingIds = requiredIds.filter((id) => !document.getElementById(id));
@@ -180,7 +179,6 @@ async function main(chromePath) {
     layoutProbe,
   );
 
-  // 2. Verify top-left [ⓘ 车辆摘要] & [👁 图层与标注] popovers, independent opaqueBody toggle, front camera & layout fit.
   const popoverProbe = await browser.evaluateJson(`(() => {
     const store = window.__FS01_UI_HARNESS__.store;
     const btnSummary = document.getElementById('btnSummaryPop');
@@ -201,12 +199,10 @@ async function main(chromePath) {
     opaqueRow?.click();
     const opaqueAfterClick = opaqueRow?.getAttribute('aria-pressed');
     const linkageAfterOpaque = layerRow?.getAttribute('aria-pressed');
-    // Restore opaqueBody via 'x' hotkey and verify toast + state.
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
     const opaqueAfterKeyX = opaqueRow?.getAttribute('aria-pressed');
     btnLayers?.click();
 
-    // ISSUE-01: verify 'front' camera button, digit shortcuts '1'..'6', projection tooltip & zero overlap at 1440x900.
     const frontBtn = document.querySelector('.rig-cam-bar [data-cam="front"]');
     frontBtn?.click();
     const presetAfterFrontClick = store.rigViewport.cameraPreset();
@@ -268,7 +264,6 @@ async function main(chromePath) {
     popoverProbe,
   );
 
-  // 2b. Verify camera preset <-> #btnCamProjection ('透视' / '正交' + .active) synchronization and manual override.
   const camProjProbe = await browser.evaluateJson(`(() => {
     const store = window.__FS01_UI_HARNESS__.store;
     const projBtn = document.getElementById('btnCamProjection');
@@ -335,8 +330,6 @@ async function main(chromePath) {
     camProjProbe,
   );
 
-  // Verify 1280x800 viewport fit for .rig-cam-bar, #layersPopover, #topInstrumentBar single-row,
-  // and ALWAYS-VISIBLE #transportTimeReadout (never display:none at 1280px).
   await browser.send('Emulation.setDeviceMetricsOverride', {
     width: 1280,
     height: 800,
@@ -420,7 +413,6 @@ async function main(chromePath) {
     narrowFitProbe,
   );
 
-  // 3. Verify [车辆调校] mode: [+] dynamic tabs, #FAF8F2 warm-white sketch plate, scrubbers & silent video fallback.
   const tuningProbe = await browser.evaluateJson(`(() => {
     document.getElementById('btnAddTab')?.click();
     const menuItems = document.querySelectorAll('#addTabMenu .add-menu-item').length;
@@ -431,7 +423,6 @@ async function main(chromePath) {
     const activeSub = plateCard?.getAttribute('data-subsystem') ?? '';
     const hasSvgPlaceholder = Boolean(document.querySelector('[data-sketch-placeholder="brakesAndTires"]'));
     const scrubberCount = document.querySelectorAll('#scrubberList .scrubber-row').length;
-    // Trigger silent video error fallback on the store and confirm placeholder stays active with 0 errors.
     window.__FS01_UI_HARNESS__.store.setupTabs.reportSketchVideoError('brakesAndTires', 'harness-simulated');
     const fallbackMode = document.getElementById('sketchPlateCard')?.getAttribute('data-plate-mode');
     return { menuItems, plateBg, activeSub, hasSvgPlaceholder, scrubberCount, fallbackMode };
@@ -447,7 +438,6 @@ async function main(chromePath) {
     tuningProbe,
   );
 
-  // 4. Verify [激励编排] mode: embedded ConditionV3 baseline bar + interactive FanCurveEditor + 5 waveforms + x->t preview.
   const excitationProbe = await browser.evaluateJson(`(() => {
     document.getElementById('modeExcitationBtn')?.click();
     const condBar = Boolean(document.getElementById('condBaselineBar'));
@@ -473,13 +463,11 @@ async function main(chromePath) {
     excitationProbe,
   );
 
-  // 5. Verify right oscilloscope column: 4->5 lanes, cross-preset comparison, Δ B-A, caliper, and 2x2 Friction <-> G-G toggle.
   const oscProbe = await browser.evaluateJson(`(async () => {
     const lanesBefore = document.querySelectorAll('#oscLanesWrap .osc-lane').length;
     document.getElementById('btnAddOscLane')?.click();
     const lanesAfterAdd = document.querySelectorAll('#oscLanesWrap .osc-lane').length;
     const checks = Array.from(document.querySelectorAll('#presetCheckGroup .p-check-item'));
-    // Presets 0 & 1 are pre-selected by default; toggle preset 2 to trigger 3-preset binary comparison.
     if (checks.length >= 3) {
       checks[2].click();
     } else if (checks.length >= 2) {
@@ -509,15 +497,11 @@ async function main(chromePath) {
     oscProbe,
   );
 
-  // 5b. Verify v0.10.0 TimelineTransportBar 5 control groups, SteadyTrim play disable,
-  // manual autoSolve=false amber-only-when-dirty, keyboard shortcuts, compare 3D focus pills,
-  // imported-file clone/exit pills, and clear-excitation return to SteadyTrim.
   const transportUiProbe = await browser.evaluateJson(`(async () => {
     const harness = window.__FS01_UI_HARNESS__;
     const store = harness.store;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-    // Exit compare & clear excitation first to verify clean SteadyTrim baseline.
     document.getElementById('btnExitCompare')?.click();
     await sleep(40);
     await store.excitationTabs.clearProgram();
@@ -529,7 +513,6 @@ async function main(chromePath) {
     const steadySolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
     const steadyReadout = document.getElementById('transportTimeReadout')?.textContent?.trim() ?? '';
 
-    // Manual mode (autoSolve=false): adding an excitation preset marks dirty -> [↻ 重算] turns amber!
     document.getElementById('btnAutoSolve')?.click();
     await sleep(20);
     const autoSolveOff = store.physicsEpisode.autoSolve() === false;
@@ -540,7 +523,6 @@ async function main(chromePath) {
     const dirtySolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
     const dirtyBannerVisible = Boolean(document.getElementById('benchDirtyBanner'));
 
-    // Click [↻ 重算] -> solves dynamic episode -> clears amber, enables Play, shows dynamic readout!
     document.getElementById('btnSolveEpisode')?.click();
     await sleep(60);
     const dynamicBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
@@ -548,7 +530,6 @@ async function main(chromePath) {
     const dynamicPlayEnabled = document.getElementById('btnPlayPause')?.disabled === false;
     const dynamicReadout = document.getElementById('transportTimeReadout')?.textContent?.trim() ?? '';
 
-    // Keyboard shortcuts: ] / Alt+ArrowRight / [ / L / Space / Shift+R
     window.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true, cancelable: true }));
     const idxAfterBracket = store.transport.cursorSampleIndex();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true, cancelable: true }));
@@ -564,11 +545,9 @@ async function main(chromePath) {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'R', shiftKey: true, bubbles: true, cancelable: true }));
     const idxAfterShiftR = store.transport.cursorSampleIndex();
 
-    // Re-enable autoSolve
     document.getElementById('btnAutoSolve')?.click();
     await sleep(20);
 
-    // Multi-preset compare: verify 3D focus pills & exit compare button in Group 5
     const compareIds = store.setupTabs.presets().slice(0, 3).map((p) => p.id);
     await store.oscilloscopeStack.runPresetCompare(compareIds);
     await sleep(50);
@@ -584,7 +563,6 @@ async function main(chromePath) {
     await sleep(50);
     const compareExited = store.physicsEpisode.tracks().length === 1;
 
-    // Imported file read-only mode: verify badge, clone/exit pills, and readonly bench banner
     await harness.importSampleReplay('harness-demo.fs01replay');
     await sleep(40);
     const importedBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
@@ -596,7 +574,6 @@ async function main(chromePath) {
     const clonedSourceKind = store.physicsEpisode.sourceKind();
     const clonedWheelRateF = store.setupTabs.setup().wheelRateF;
 
-    // Clear excitation button in BottomLeftBench -> back to SteadyTrim
     document.getElementById('modeExcitationBtn')?.click();
     await sleep(30);
     await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
@@ -682,7 +659,6 @@ async function main(chromePath) {
     transportUiProbe,
   );
 
-  // 6. Verify Carpet Sweep Workspace switcher & ⚙ Graphics Settings Modal + 30-item SelfTest Modal.
   const modalAndWorkspaceProbe = await browser.evaluateJson(`(async () => {
     document.getElementById('wsHeatmapBtn')?.click();
     const sweepVisible = Boolean(document.getElementById('carpetSweepWorkspace'));
@@ -727,7 +703,6 @@ async function main(chromePath) {
     modalAndWorkspaceProbe,
   );
 
-  // 7. Verify minimum desktop viewport 1280x800 cleanly renders without clipping.
   await browser.send('Emulation.setDeviceMetricsOverride', {
     width: 1280,
     height: 800,
@@ -751,7 +726,6 @@ async function main(chromePath) {
     minDeskProbe,
   );
 
-  // 8. Verify draggable three-zone pane splitters: live pointer drag, keyboard nudge, double-click reset, persistence.
   const splitterProbe = await browser.evaluateJson(`(async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const col = document.getElementById('splitterLeftOsc');
@@ -786,7 +760,6 @@ async function main(chromePath) {
     const afterPos = { colLeft: col.getBoundingClientRect().left, rowTop: row.getBoundingClientRect().top };
     const dragged = { col: valueOf(col), row: valueOf(row) };
 
-    // Keyboard moves each splitter in the same direction as the arrow key.
     col.focus();
     col.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
     const afterKey = valueOf(col);
@@ -800,7 +773,6 @@ async function main(chromePath) {
     row.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', shiftKey: true, bubbles: true, cancelable: true }));
     const rowAfterShiftUp = valueOf(row);
 
-    // Far beyond the limit: the ratio must stop at the minimum (44%) instead of collapsing the zone.
     await drag(col, -600, 0);
     const clampedMin = valueOf(col);
     col.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
@@ -813,7 +785,6 @@ async function main(chromePath) {
     await sleep(40);
     const afterReset = { col: valueOf(col), row: valueOf(row) };
 
-    // Leave a non-default ratio behind and wait for the debounced persistence write.
     await drag(col, -90, 0);
     await drag(row, 0, 60);
     await sleep(450);
@@ -830,10 +801,8 @@ async function main(chromePath) {
   const near = (a, b, eps) => Math.abs(a - b) <= eps;
   check(
     'v090-pane-splitter-drag-keyboard-and-reset',
-    // The splitter itself must travel with the pointer: left 60px / down 80px.
     near(splitterProbe.beforePos.colLeft - splitterProbe.afterPos.colLeft, 60, 1.5)
       && near(splitterProbe.afterPos.rowTop - splitterProbe.beforePos.rowTop, 80, 1.5)
-      // ... which grows the pane before it (left column / 3D stage) and shrinks the pane after it.
       && near(splitterProbe.before.rigW - splitterProbe.afterDrag.rigW, 60, 1.5)
       && near(splitterProbe.afterDrag.oscW - splitterProbe.before.oscW, 60, 1.5)
       && near(splitterProbe.afterDrag.rigH - splitterProbe.before.rigH, 80, 1.5)
@@ -876,7 +845,6 @@ async function main(chromePath) {
     splitterRestoreProbe,
   );
 
-  // 9. Zero console/page errors & zero WASM network requests gate.
   const pageUrls = [...(browser.networkRequests ?? [])];
   const wasmNetworkReqs = pageUrls.filter((u) => /\.wasm(?:$|\?)/i.test(u));
   report.pageErrors = [...browser.pageErrors];

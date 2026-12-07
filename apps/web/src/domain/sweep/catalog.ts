@@ -98,10 +98,6 @@ function makeAxis(
   });
 }
 
-/**
- * Complete 17-axis numeric SetupV3 catalog matching Contract v5.3 §10.1
- * (`SETUP_NUMERIC_RANGES` in `@fs01/protocol`).
- */
 export const SWEEP_AXIS_CATALOG: readonly SweepAxisCatalogEntry[] = Object.freeze([
   makeAxis('fuelMass', '燃油质量 Fuel Mass', '燃油', 'kg', 1, 0, 60),
   makeAxis('frontWeightPct', '前轴荷比 Front Weight', '前轴荷', '%', 0.5, 1, 8),
@@ -135,10 +131,6 @@ function roundToStep(value: number, step: number, precision: number): number {
   return Number(snapped.toFixed(precision));
 }
 
-/**
- * Computes a legal, non-degenerate `[start, end]` sweep range centered around
- * the current setup value and strictly clamped to `SETUP_NUMERIC_RANGES[path]`.
- */
 export function computeDefaultAxisRange(
   path: NumericSetupPath,
   setup: SetupV3,
@@ -242,10 +234,6 @@ function makePresetInput(
   };
 }
 
-/**
- * Independent sweep maneuver presets (`startTime = 0, loop = false, excitationLoop = false`),
- * fully decoupled from the live car's active input per Contract v5.3 §10.1–§10.3.
- */
 export const SWEEP_MANEUVER_PRESETS: readonly SweepManeuverPreset[] = Object.freeze([
   {
     id: 'kerbStrike',

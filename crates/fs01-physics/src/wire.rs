@@ -1,8 +1,3 @@
-//! Pure JSON wire cleaning, input normalization, and storage migration.
-//!
-//! No function in this module accesses localStorage. Migration returns data
-//! and a write plan; callers own writes and read-back verification.
-
 use crate::config::{
     detect_chassis_preset, CameraMode, ChassisPreset, ConditionV3, ExcitationKind,
     ExcitationParams, ExcitationSide, ExcitationSpec, InputV3, LoadUnit, LoopMode, PlaybackRate,
@@ -518,7 +513,6 @@ pub fn write_rig_config_json(w: &mut JsonWriter, config: &RigConfigV3) {
     w.end_obj();
 }
 
-/// Full v3 load preserving explicit experiment input without serde.
 pub fn load_config_v3_lite(input: &JVal) -> Result<ConfigLiteOutcome, WireError> {
     clean_config_lite(
         input,
@@ -532,7 +526,6 @@ pub fn load_config_v3_lite(input: &JVal) -> Result<ConfigLiteOutcome, WireError>
     )
 }
 
-/// Partial spec/setup/condition/view patch without serde.
 pub fn apply_config_patch_lite(
     base: &RigConfigV3,
     patch: &JVal,
@@ -549,7 +542,6 @@ pub fn apply_config_patch_lite(
     )
 }
 
-/// Input patch without serde (strict public input rules: derived `impulseKind` forbidden).
 pub fn apply_input_patch_lite(
     base: &InputV3,
     patch: &JVal,
@@ -558,10 +550,6 @@ pub fn apply_input_patch_lite(
     apply_input_patch_lite_with_mode(base, patch, current_time, ExcitationMode::PublicInput)
 }
 
-/// Parses a full or patched `InputV3` carried on `EpisodeSolveRequest.input`.
-/// Uses `ExcitationMode::SweepBase` so both normalized `InputV3` objects (which include
-/// derived `impulseKind`, matching TS `validateInput`) and compact inputs omitting
-/// `impulseKind` are accepted while still validating any supplied `impulseKind`.
 pub fn parse_episode_input_lite(input: &JVal) -> Result<InputLiteOutcome, WireError> {
     apply_input_patch_lite_with_mode(&InputV3::default(), input, 0.0, ExcitationMode::SweepBase)
 }
@@ -640,7 +628,6 @@ fn apply_input_patch_lite_with_mode(
                     !value && current_time >= excitation.start_time + excitation.duration
                 });
                 if expired {
-                    // The runtime owner clears its impulse at this same boundary.
                     next.excitation = None;
                 } else if let Some(excitation) = next.excitation.as_mut() {
                     excitation.r#loop = value;
@@ -687,12 +674,10 @@ fn apply_input_patch_lite_with_mode(
     })
 }
 
-/// Parses a `RigConfigV3` directly from an already-normalized or wire JSON object via cleaner rules.
 pub fn parse_rig_config_v3_lite(input: &JVal) -> Result<RigConfigV3, WireError> {
     Ok(load_config_v3_lite(input)?.config)
 }
 
-/// Strictly parses a normalized sweep base `{ spec, setup, condition, input }` without fallbacks.
 #[inline(never)]
 pub fn parse_sweep_base_lite(
     base: &JVal,
@@ -761,7 +746,6 @@ pub fn flat_v08_to_value(config: &RigConfigV3) -> Value {
     value
 }
 
-/// Full v3 load preserves explicit experiment input and checks impulseKind.
 #[cfg(feature = "std")]
 pub fn load_config_v3(input: &Value) -> Result<ConfigOutcome, WireError> {
     let lite = load_config_v3_lite(&json_lite::from_serde_value(input))?;
@@ -771,7 +755,6 @@ pub fn load_config_v3(input: &Value) -> Result<ConfigOutcome, WireError> {
     })
 }
 
-/// Partial spec/setup/condition/view patch. Input uses apply_input_patch.
 #[cfg(feature = "std")]
 pub fn apply_config_patch(base: &RigConfigV3, patch: &Value) -> Result<ConfigOutcome, WireError> {
     let lite = apply_config_patch_lite(base, &json_lite::from_serde_value(patch))?;
@@ -781,7 +764,6 @@ pub fn apply_config_patch(base: &RigConfigV3, patch: &Value) -> Result<ConfigOut
     })
 }
 
-/// Explicit replay/sweep input restore; no automatic-storage clearing occurs.
 #[cfg(feature = "std")]
 pub fn load_experiment_input(
     input: &Value,
@@ -850,7 +832,6 @@ pub fn import_replay_excitation(
     })
 }
 
-/// Construct first and return a new value, so errors cannot leave half a patch.
 #[cfg(feature = "std")]
 pub fn apply_input_patch(
     base: &InputV3,
@@ -894,7 +875,6 @@ pub fn storage_write_plan(config: &RigConfigV3, app_version: &str) -> Vec<Storag
     .collect()
 }
 
-/// Storage is a JSON object of raw JSON strings; null means an absent key.
 #[cfg(feature = "std")]
 pub fn migrate_storage(storage: &Value, app_version: &str) -> Result<MigrationOutcome, WireError> {
     let object = storage
@@ -2377,7 +2357,6 @@ fn normalize_excitation_inner(
         Some(value) => required_strict_number(value, &params_prefix, "sweepDuration")?,
         None => out.params.sweep_duration,
     };
-    // Legacy clamp gives the lower bound precedence if duration is below 0.2.
     let clamped_sweep = 0.2_f64.max(duration.min(sweep));
     if sweep != clamped_sweep {
         warn_at(
@@ -2518,9 +2497,6 @@ fn legacy_number_value(value: &Value) -> Option<Scalar> {
         Value::Bool(value) => Scalar::from(u8::from(*value)),
         Value::Null => 0.0,
         Value::Array(array) => {
-            // Array.prototype.toString is Array.prototype.join for JSON values.
-            // In particular, [null] and [[]] become the empty string, while
-            // multi-element arrays acquire commas and must not use element zero.
             return legacy_string_number(&legacy_array_string(array));
         }
         Value::Object(_) => return None,
@@ -2550,8 +2526,6 @@ fn legacy_string_number(text: &str) -> Option<Scalar> {
     {
         legacy_radix_number(digits, 8)
     } else {
-        // Non-finite spellings and malformed decimal input both become None;
-        // the legacy cleaner then retains its base, as Number.isFinite does.
         trimmed.parse::<Scalar>().ok()
     };
     number.filter(|number| number.is_finite())
@@ -2582,7 +2556,6 @@ fn legacy_array_string(array: &[Value]) -> String {
             Value::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
             Value::Number(number) => {
                 if number.as_f64() == Some(0.0) {
-                    // JavaScript Number::toString maps negative zero to "0".
                     output.push('0');
                 } else {
                     output.push_str(&std::format!("{number}"));

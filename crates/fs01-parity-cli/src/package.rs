@@ -1,5 +1,3 @@
-//! Whole-package discovery, SHA-256 verification, and manifest validation.
-
 use crate::{canonical, table, table::Table};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -86,8 +84,6 @@ pub struct InspectReport {
 }
 
 impl GoldenPackage {
-    /// Loads a package by its manifest and checksum file. No table names are
-    /// built into the reader; newly exported tables are discovered here.
     pub fn load(root: impl AsRef<Path>) -> Result<Self, String> {
         let root = root.as_ref();
         let metadata =

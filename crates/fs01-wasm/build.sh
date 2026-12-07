@@ -143,7 +143,6 @@ case "${mode}" in
     fi
     raw_bytes="$(wc -c < "${out_dir}/fs01_wasm_bg.wasm")"
     gzip_bytes="$(gzip -9 -cn < "${out_dir}/fs01_wasm_bg.wasm" | wc -c)"
-    # v0.9.0 M0.1: relaxed desktop workstation WASM gzip budget from 148 KiB (151552 B) to 512 KiB (524288 B).
     wasm_gzip_limit_bytes=524288
     if (( gzip_bytes <= wasm_gzip_limit_bytes )); then
       printf 'WASM_SIZE {"targetMet":true,"rawBytes":%s,"gzipBytes":%s,"limitBytes":%s}\n' \

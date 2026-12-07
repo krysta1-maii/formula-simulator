@@ -289,11 +289,9 @@ export function deformTangent(zone, tangentValue, normalValue, pointValue, dimsI
   const nx = ntx / nLen;
   const ny = nty / nLen;
   const nz = ntz / nLen;
-  // Jacobian J * t = [sx * tx, ty, szx * tx + sz * tz]
   const jx = mapped.sx * tangent.x;
   const jy = tangent.y;
   const jz = mapped.szx * tangent.x + mapped.sz * tangent.z;
-  // Gram-Schmidt orthogonalization against deformed unit normal n'
   const dot = nx * jx + ny * jy + nz * jz;
   let ox = jx - dot * nx;
   let oy = jy - dot * ny;
@@ -485,7 +483,6 @@ export function computePositionsBbox(positions) {
   return { minX, minY, minZ, maxX, maxY, maxZ };
 }
 
-/** Exact Möller–Trumbore 3-ray parity inside-closed-mesh test (majority vote >= 2/3). */
 export function checkPointInsideTriangles3Ray(px, py, pz, positions, indices, bbox = null) {
   if (bbox) {
     if (px < bbox.minX || px > bbox.maxX || py < bbox.minY || py > bbox.maxY || pz < bbox.minZ || pz > bbox.maxZ) {
@@ -550,7 +547,6 @@ export function deformPart(part, dimsInput = REF_DIMS) {
   return { positions, normals, indices: indices.slice(), zone: part.zone, name: part.name };
 }
 
-/** Original face-consistent triplanar split, kept separate from deformation for GLB baking. */
 export function splitTriplanarUV(part, uvScale = 1.6) {
   const { positions: pos, normals: nrm, indices: srcIdx } = part;
   const baseV = pos.length / 3;
@@ -636,8 +632,6 @@ function instrumentBodyworkSource(source) {
   const clearanceUserData = '  geo.userData.rayTotal = cols * rows;';
   if (!result.includes(clearanceUserData)) throw new Error('Unable to instrument patch clearance metadata');
   result = result.replace(clearanceUserData, clearanceUserData + '\n  geo.userData.clearances = clearances;');
-  // Offline R2 asset note (R2-F17): keep src/js/20-car.js untouched for 0.8.0 baseline parity;
-  // offline GLB narrows fw-endplate-decal top rim from 0.360 -> 0.358 m to prevent an unhit upper-rear corner.
   const fwCoverage = 'const y = lerp(0.288, 0.360, v);';
   if (!result.includes(fwCoverage)) throw new Error('Unable to instrument front-endplate coverage anchor');
   result = result.replace(fwCoverage, 'const y = lerp(0.288, 0.358, v);');
@@ -761,7 +755,6 @@ export function rearWingAnalyticSurface(dimsInput = REF_DIMS) {
   };
 }
 
-/** Validate the exact active-flap underside used by 20-car.js, including its graph normal. */
 export function analyzeRearWingDecalPositions(positions, surface, { residualToleranceM = 1e-6 } = {}) {
   if (!positions || positions.length % 3 !== 0) throw new TypeError('rear-wing positions must be a flat xyz array');
   const { chord, thickness, camber, spanCamber, halfSpan, verticalOffset } = surface;
@@ -810,7 +803,6 @@ export function analyzeRearWingDecalPositions(positions, surface, { residualTole
   };
 }
 
-/** Execute the actual buildBodywork implementation against the exported source shells. */
 export async function createBodyworkRuntime(sourceParts, geometryOverride = null, runtimeOptions = {}) {
   if (!sourceParts) {
     const { buildCarAssetSourceParts } = await import('./legacy-geometry/car-asset-source.mjs');
@@ -1274,7 +1266,6 @@ export async function runParameterMatrix(options = {}) {
     let bakedGlbResult = null;
     if (bakedGlb) {
       const floorParams = floorTransformParams(spec);
-      // 1. rear-wing-decal local deformation + world transform vs buildBodywork(spec)
       const actualRwMesh = built.bodywork.getObjectByName('rear-wing-decal');
       const actualRwPos = actualRwMesh.geometry.attributes.position.array;
       const rwWorldMat = actualRwMesh.matrixWorld;
@@ -1298,7 +1289,6 @@ export async function runParameterMatrix(options = {}) {
       const rwAnalytic = analyzeRearWingDecalPositions(rwLocalDeformed, rearWingAnalyticSurface(spec), {
         residualToleranceM: 0.001
       });
-      // 2. rear-floor-stays dual-anchor deformation vs buildBodywork(spec)
       const actualStayPos = built.bodywork.getObjectByName('rear-floor-stays').geometry.attributes.position.array;
       const stayDeformed = deformRearFloorStaysGeometry(bakedRearStays.positions, bakedRearStays.weights, spec, bakedRearStays.dualZone);
       const stayCount = bakedRearStays.positions.length / 3;
@@ -1312,7 +1302,6 @@ export async function runParameterMatrix(options = {}) {
         ) * 1000;
         if (errMm > rearFloorStaysMaxErrMm) rearFloorStaysMaxErrMm = errMm;
       }
-      // 3. All 17 conforming quantized decals vs deformed quantized host shells (3-ray parity) + rear-wing analytic
       const deformedShellAccels = new Map();
       for (const shell of bakedShells) {
         const defPos = deformPositionsByZoneIds(shell.positions, shell.zones, spec, floorParams);

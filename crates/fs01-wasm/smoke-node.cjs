@@ -125,7 +125,6 @@ assert(swept.physicsConfigHash === info.ack.physicsConfigHash, 'sweep physics id
 assert(swept.metricBytes[0].length === 256 * 8, 'metric binary64 bytes');
 assert(swept.cellTrimBytes[0].length === 16, 'trim binary64 bytes');
 
-// v5.3 new exports smoke check: staticFeatures, runSelfTests, 100Hz drain, FS01RPL5 export/open/series, decoupled sweepApply
 assert(Array.isArray(info.staticFeatures.levelLoads) && info.staticFeatures.levelLoads.length === 4, 'staticFeatures levelLoads');
 assert(info.staticFeatures.suspKinematicsSweep.front.length === 13, 'staticFeatures kinematics front');
 const selfTests = JSON.parse(wasm.run_self_tests(handle, null));
@@ -160,7 +159,6 @@ const cmpBytes = wasm.run_preset_comparison(JSON.stringify({
 assert(cmpBytes.length > 32 && Buffer.from(cmpBytes.slice(0, 4)).toString('ascii') === 'FS01', 'run_preset_comparison binary magic');
 const cmpView = new DataView(cmpBytes.buffer, cmpBytes.byteOffset, 32);
 assert(cmpView.getUint32(8, true) === 2 && cmpView.getUint32(12, true) === 84, 'run_preset_comparison 2 presets x 84 stride');
-// v0.10.0 M1 episode chunked job + replay->FS02 + lock-free self-tests smoke checks
 const trimJobId = wasm.create_episode_job(JSON.stringify({
   episodeEpoch: 1,
   tracks: [{ id: 'base', label: 'Base', spec: {}, setup: {} }],
@@ -187,7 +185,6 @@ assert(Buffer.from(replayFs02.slice(0, 4)).toString('ascii') === 'FS02', 'decode
 const lockFreeSelfTests = JSON.parse(wasm.run_self_tests_for_config(JSON.stringify({ spec: { wheelbase: 3.5 }, setup: {} }), null));
 assert(lockFreeSelfTests.total === 30 && lockFreeSelfTests.passed === 30 && lockFreeSelfTests.allPass === true, 'lock-free self tests');
 assert(JSON.parse(wasm.close_replay(handle, 'node-file-replay')).bitwiseIdentical === true, 'close FS01RPL5 isolation');
-// Decoupled sweepApply after stepping live sim
 assert(wasm.step(handle, 5) === 5, 'advance live after sweep');
 const applied = JSON.parse(wasm.sweep_apply(handle, JSON.stringify({
   runId: 'node-real',

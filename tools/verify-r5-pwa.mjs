@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-/**
- * R5-2 Incremental PWA Offline & Persistence Gate (v5.4 / R5-G06 / R5-G07)
- *
- * Verifies without duplicating full R3/R4 suites or adding external dependencies:
- * 1. Static dist/sw.js precache manifest completeness, determinism, and zero remote URLs.
- * 2. Strict deferred SW registration (R5-G07): navigator.serviceWorker.register() is NEVER
- *    called before fs01-shell-ready / fs01-app-ready, and occurs strictly after fs01-app-ready.
- * 3. True offline reload (CDP Network.emulateNetworkConditions({ offline: true }) + upstream
- *    HTTP server shut down) preserves COOP/COEP/CORP -> crossOriginIsolated === true &
- *    SharedArrayBuffer usable & transportMode === 'shared', restores persisted setup/condition/view
- *    100%, and runs live physics stepping, replay seek, oscilloscope 100 Hz sampling, and
- *    .fs01replay round-trip offline with 0 page/console/worker errors and 0 external requests.
- * 4. Non-isolated static host (no COOP/COEP headers) automatically falls back to §6.3
- *    transportMode === 'transferable' with full simulation functionality.
- * 5. Local production preview entry (`vite preview`) smoke test + zero external network requests.
- */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
@@ -35,10 +19,6 @@ const gate = createGateRecorder({ logDetailOnPass: true });
 const checks = gate.checks;
 const recordCheck = gate.record;
 
-/**
- * Injected via Page.addScriptToEvaluateOnNewDocument before any page script executes.
- * Captures exact timing & boot-milestone state whenever navigator.serviceWorker.register() runs.
- */
 const SW_TIMING_PROBE = `(() => {
   const probe = {
     calls: [],
@@ -248,7 +228,6 @@ async function runIsolatedOfflineSuite(chromePath) {
   const cdp = await launchCdpChrome(chromePath, server.origin, 1280, 800);
 
   try {
-    // Phase 1: Initial online load + strict deferred SW registration timing check (R5-G07)
     await cdp.send('Page.navigate', { url: server.origin + '/' });
     const firstBoot = await waitForAppReady(cdp);
     const swState = await waitForActivatedServiceWorker(cdp);
@@ -284,7 +263,6 @@ async function runIsolatedOfflineSuite(chromePath) {
       retainedPreviousCaches: retainedPrevCaches,
     });
 
-    // Phase 2: Mutate setup / condition / graphics settings and verify persistence before going offline
     const persistedBefore = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       await store.setupTabs.updateSetupField('wheelRateF', 188);
@@ -332,7 +310,6 @@ async function runIsolatedOfflineSuite(chromePath) {
       persistedBefore,
     );
 
-    // Phase 3: Go 100% OFFLINE — enable CDP offline emulation AND shut down the upstream HTTP server!
     const requestsBeforeOffline = server.getRequestCount();
     await cdp.send('Network.emulateNetworkConditions', {
       offline: true,
@@ -342,7 +319,6 @@ async function runIsolatedOfflineSuite(chromePath) {
     });
     await server.close();
 
-    // Reload completely offline from SW CacheStorage (ignoreCache: false so SW intercepts).
     await cdp.send('Page.reload', { ignoreCache: false });
     const offlineBoot = await waitForAppReady(cdp);
 
@@ -417,8 +393,6 @@ async function runIsolatedOfflineSuite(chromePath) {
       restoredView: offlineDiag.restoredView,
     });
 
-    // Phase 4: Verify v0.10.0 dynamic episode solve, O(1) playback & ±10ms step (zero replay lock),
-    // oscilloscope 100 Hz sampling & .fs01replay round-trip OFFLINE
     const offlineFunctional = await cdp.evaluate(`(async () => {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
@@ -430,7 +404,6 @@ async function runIsolatedOfflineSuite(chromePath) {
         }
       };
 
-      // 1. Solve a dynamic episode offline & play cleanly via main-thread transport
       store.transport.setPlaybackRate(1);
       const excPreset = store.excitationTabs.presets()[0];
       if (excPreset) {
@@ -449,7 +422,6 @@ async function runIsolatedOfflineSuite(chromePath) {
       const fbAfter = ws.getLatestFrameBuffers();
       const isFiniteOk = Boolean(fbAfter && fbAfter.core.every((v) => Number.isFinite(v)));
 
-      // 2. O(1) ±10 ms step with zero Worker replay lock (replaySession === null)
       const tPaused = store.transport.cursorTimeS();
       store.transport.step(1);
       const tStepFwd = store.transport.cursorTimeS();
@@ -459,7 +431,6 @@ async function runIsolatedOfflineSuite(chromePath) {
       const tStepBack2 = store.transport.cursorTimeS();
       const zeroReplayLock = store.replaySession() === null;
 
-      // 3. Offline .fs01replay export + re-import round-trip + exitImportedFile()
       const exported = await osc.exportReplayFile('fs01replay', 'gzip', false);
       const exportBytes = exported && exported.data ? exported.data.byteLength : 0;
       let importSamples = 0;
@@ -507,7 +478,6 @@ async function runIsolatedOfflineSuite(chromePath) {
       && offlineFunctional.exitedImported;
     recordCheck('pwa/offline-sim-replay-oscilloscope-functional', functionalOk, offlineFunctional);
 
-    // Filter out browser-spec background SW soft-update check for /sw.js while offline
     const unexpectedNetFailures = cdp.networkFailures.filter((f) => !f.url.endsWith('/sw.js'));
     const errorsOk =
       cdp.pageErrors.length === 0
@@ -642,25 +612,24 @@ async function runVitePreviewSmokeSuite(chromePath) {
 
   const killPreviewTree = (signal) => {
     if (detached && preview.pid) {
-      try { process.kill(-preview.pid, signal); return; } catch { /* fallback below */ }
+      try { process.kill(-preview.pid, signal); return; } catch {}
     }
-    try { preview.kill(signal); } catch { /* ignore */ }
+    try { preview.kill(signal); } catch {}
   };
 
   const stopPreview = async () => {
     killPreviewTree('SIGTERM');
     await sleep(150);
     killPreviewTree('SIGKILL');
-    try { preview.stdout.destroy(); } catch { /* ignore */ }
-    try { preview.stderr.destroy(); } catch { /* ignore */ }
-    try { preview.unref(); } catch { /* ignore */ }
+    try { preview.stdout.destroy(); } catch {}
+    try { preview.stderr.destroy(); } catch {}
+    try { preview.unref(); } catch {}
     activeCleanups.delete(stopPreview);
   };
   activeCleanups.add(stopPreview);
 
   let cdp = null;
   try {
-    // Wait for vite preview HTTP readiness
     let ready = false;
     for (let i = 0; i < 80; i += 1) {
       if (previewSpawnError) {
@@ -678,13 +647,11 @@ async function runVitePreviewSmokeSuite(chromePath) {
           break;
         }
       } catch {
-        // retry
       }
       await sleep(100);
     }
     assert(ready, `vite preview failed to start on ${origin}: ${previewLog}`);
 
-    // Verify key production preview endpoints & headers
     const endpoints = [
       '/',
       '/manifest.webmanifest',
@@ -723,7 +690,6 @@ async function runVitePreviewSmokeSuite(chromePath) {
 
     recordCheck('preview/vite-preview-endpoints-and-headers', headersOk, headerChecks);
 
-    // Browser smoke against vite preview
     cdp = await launchCdpChrome(chromePath, origin, 1280, 800);
     await cdp.send('Page.navigate', { url: origin + '/' });
     const boot = await waitForAppReady(cdp);

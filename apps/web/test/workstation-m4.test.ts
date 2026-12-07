@@ -325,19 +325,16 @@ describe('v0.9.0 M4: Fan-curve editor & pure-TS x -> t premapper preview estimat
     expect(curve.keyframes.map((k) => k.x)).toEqual([0, 20, 60, 100]);
     expect(curve.segments).toHaveLength(3);
 
-    // Moving keyframe 1 cannot cross keyframe 2 (x = 60).
     const moved = moveCurveKeyframe(curve, 1, 90, 25, { minX: 0, maxX: 100, minY: -100, maxY: 100 });
     expect(moved.keyframes[1]!.x).toBeLessThan(moved.keyframes[2]!.x);
     expect(moved.keyframes[1]!.y).toBe(25);
 
-    // Deleting endpoints is ignored; deleting interior keyframe shrinks segments cleanly.
     const keepStart = deleteCurveKeyframe(moved, 0);
     expect(keepStart.keyframes).toHaveLength(4);
     const deletedMid = deleteCurveKeyframe(moved, 1);
     expect(deletedMid.keyframes).toHaveLength(3);
     expect(deletedMid.segments).toHaveLength(2);
 
-    // Evaluate all 5 waveform segment kinds deterministically.
     for (const kind of CURVE_SEGMENT_KINDS) {
       const switched = updateCurveSegment(deletedMid, 0, {
         kind,
@@ -351,7 +348,6 @@ describe('v0.9.0 M4: Fan-curve editor & pure-TS x -> t premapper preview estimat
       expect(Number.isFinite(midEv.dy)).toBe(true);
     }
 
-    // Wheel dispatch modes.
     const leftCorners = applyWheelDispatch(deletedMid, 'left');
     expect(leftCorners[0]).not.toBeNull();
     expect(leftCorners[1]).toBeNull();
@@ -380,7 +376,6 @@ describe('v0.9.0 M4: Fan-curve editor & pure-TS x -> t premapper preview estimat
     expect(t30).not.toBeNull();
     expect(t30!).toBeGreaterThan(t10!);
 
-    // Full brake from low speed (72 kph = 20 m/s) over 120 m span must truncate by stop!
     const lowSpeedStop = estimateExcitationPreview(
       { ...kerbBrakePreset.program, span: 120 },
       { ...kerbBrakePreset.condition, speedKph: 72 },
@@ -393,7 +388,6 @@ describe('v0.9.0 M4: Fan-curve editor & pure-TS x -> t premapper preview estimat
     expect(lowSpeedStop.endSpeedKph).toBeCloseTo(0, 4);
     expect(lowSpeedStop.timeAtDistance(119)).toBeNull();
 
-    // Time-domain zero-speed rig sweep returns exact span + tailDurationS.
     const sweepPreset = BUILTIN_EXCITATION_PRESETS.find((p) => p.id === 'builtin-rig-heave-sweep-1-15hz')!;
     const estSweep = estimateExcitationPreview(
       sweepPreset.program,
@@ -425,7 +419,6 @@ describe('v0.9.0 M4: Dual independent preset libraries (persistence, migration, 
     ]);
     expect(BUILTIN_EXCITATION_PRESETS.every((p) => p.condition.venue === 'rig')).toBe(true);
 
-    // Baseline preset has 0 modified subsystems; stiff-front modifies frontTorsion, frontDamper, frontArb, rideAndBumpStop, brakesAndTires.
     const std = BUILTIN_VEHICLE_PRESETS[0]!;
     expect(diffModifiedSubsystems({ spec: std.spec, setup: std.setup })).toEqual([]);
 
@@ -442,7 +435,6 @@ describe('v0.9.0 M4: Dual independent preset libraries (persistence, migration, 
   it('persists user presets, blocks deleting built-ins, migrates legacy setup & provingGround storage, and round-trips JSON', () => {
     const storage = new MemoryStorage();
 
-    // Seed legacy v3 setup + provingGround condition BEFORE workstation library keys exist.
     storage.setItem(
       STORAGE_KEYS.setupV3,
       JSON.stringify({
@@ -470,7 +462,6 @@ describe('v0.9.0 M4: Dual independent preset libraries (persistence, migration, 
     expect(migratedExc.condition.venue).toBe('rig');
     expect(migratedExc.condition.speedKph).toBe(220);
 
-    // Save, overwrite, reload, delete guard on built-in, and delete user preset.
     const savedVeh = saveVehiclePreset(
       vehLoad.presets,
       { name: '赛道测试 A', spec: RIG_DEFAULTS.spec, setup: { ...RIG_DEFAULTS.setup, wheelRateF: 175 } },
@@ -481,7 +472,6 @@ describe('v0.9.0 M4: Dual independent preset libraries (persistence, migration, 
     expect(deleteVehiclePreset(reloadedVeh.presets, BUILTIN_VEHICLE_PRESETS[0]!.id, storage).deleted).toBe(false);
     expect(deleteVehiclePreset(reloadedVeh.presets, savedVeh.saved.id, storage).deleted).toBe(true);
 
-    // JSON export/import round-trip (vehicle + excitation with legacy provingGround normalization).
     const vehJson = exportVehiclePresetJson(BUILTIN_VEHICLE_PRESETS[2]!);
     const vehImported = importVehiclePresetJson(vehJson);
     expect(vehImported.preset.setup.aeroLevel).toBe(95);
@@ -494,7 +484,6 @@ describe('v0.9.0 M4: Dual independent preset libraries (persistence, migration, 
     expect(excImported.preset.condition.venue).toBe('rig');
     expect(excImported.migratedProvingGround).toBe(false);
 
-    // Importing legacy JSON containing provingGround maps cleanly to single rig.
     const legacyPgJson = JSON.stringify({
       name: '旧场地重刹',
       condition: { ...RIG_DEFAULTS.condition, venue: 'provingGround', speedKph: 260 },
@@ -504,7 +493,6 @@ describe('v0.9.0 M4: Dual independent preset libraries (persistence, migration, 
     expect(pgImported.preset.condition.venue).toBe('rig');
     expect(pgImported.migratedProvingGround).toBe(true);
 
-    // Delete built-in excitation preset is rejected.
     expect(deleteExcitationPreset(excLoad.presets, BUILTIN_EXCITATION_PRESETS[0]!.id, storage).deleted).toBe(false);
     const savedExc = saveExcitationPreset(
       excLoad.presets,
@@ -527,7 +515,6 @@ describe('v0.9.0 M4: Dual independent preset libraries (persistence, migration, 
       aeroRefClA: 4.35,
     };
 
-    // Unmodified chassisAndDrivetrain (even with chassisPreset === 'custom' due to other subsystems) is a no-op.
     const unmodifiedRes = resetSubsystemToBaseline('chassisAndDrivetrain', {
       spec: editedSpec,
       setup: RIG_DEFAULTS.setup,
@@ -537,7 +524,6 @@ describe('v0.9.0 M4: Dual independent preset libraries (persistence, migration, 
     expect(unmodifiedRes.spec.dryMass).toBe(740);
     expect(unmodifiedRes.spec.aeroRefClA).toBe(4.35);
 
-    // Modified chassisAndDrivetrain emits ONLY differing numeric fields (no chassisPreset) and preserves other SpecV3 fields.
     const modifiedRes = resetSubsystemToBaseline('chassisAndDrivetrain', {
       spec: { ...editedSpec, wheelbase: 3.55, maxDriveTorque: 4700 },
       setup: RIG_DEFAULTS.setup,
@@ -552,7 +538,6 @@ describe('v0.9.0 M4: Dual independent preset libraries (persistence, migration, 
     expect(modifiedRes.spec.aeroRefClA).toBe(4.35);
     expect(modifiedRes.spec.chassisPreset).toBe('custom');
 
-    // When only wheelbase was modified, nextSpec re-detects 'modern' while specPatch still omits chassisPreset.
     const chassisOnlyRes = resetSubsystemToBaseline('chassisAndDrivetrain', {
       spec: { ...RIG_DEFAULTS.spec, chassisPreset: 'custom', wheelbase: 3.55 },
       setup: RIG_DEFAULTS.setup,
@@ -580,14 +565,12 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
     });
 
     try {
-      // Mount 3D rig viewport
       const fakeContainer = {} as HTMLElement;
       await store.rigViewport.mountViewport(fakeContainer);
       expect(store.rigViewport.mounted()).toBe(true);
       expect(store.rigViewport.pickingStats().obbCount).toBe(17);
       expect(store.rigViewport.pickingStats().raycasterCalls).toBe(0);
 
-      // 3D OBB hover & click -> opens & activates frontTorsion tab in SetupTabsController!
       expect(store.rigViewport.hoverAt(120, 80)).toBe('frontTorsion');
       expect(store.rigViewport.hoveredSubsystem()).toBe('frontTorsion');
       expect(store.rigViewport.pickAt(120, 80)).toBe('frontTorsion');
@@ -595,12 +578,10 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.setupTabs.activeTab()).toBe('frontTorsion');
       expect(store.leftBenchMode()).toBe('setup');
 
-      // Sketch plate starts in video-loop and silently falls back to placeholder on error.
       expect(store.setupTabs.activeSketchState()?.effectiveMode).toBe('video-loop');
       store.setupTabs.reportSketchVideoError('frontTorsion', 'MEDIA_ERR_SRC_NOT_SUPPORTED');
       expect(store.setupTabs.activeSketchState()?.effectiveMode).toBe('placeholder');
 
-      // Edit frontTorsion -> shows in modifiedSubsystems & vehicleSummary; close tab × -> resets to baseline!
       await store.setupTabs.updateSetupField('wheelRateF', 215);
       expect(store.setupTabs.setup().wheelRateF).toBe(215);
       expect(store.setupTabs.modifiedSubsystems()).toContain('frontTorsion');
@@ -611,7 +592,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.setupTabs.setup().wheelRateF).toBe(RIG_DEFAULTS.setup.wheelRateF);
       expect(store.setupTabs.modifiedSubsystems()).toEqual([]);
 
-      // Apply Vehicle Tuning Preset -> auto-opens exact diffed `+` tabs!
       await store.setupTabs.applyPreset('builtin-stiff-front-antidive');
       expect(store.setupTabs.openTabs()).toEqual([
         'frontTorsion',
@@ -622,7 +602,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       ]);
       expect(store.setupTabs.setup().wheelRateF).toBe(210);
 
-      // Top-left dual popovers are mutually exclusive; Layer 1/2 toggles push to renderer.
       store.rigViewport.toggleVehicleSummary();
       expect(store.rigViewport.vehicleSummaryOpen()).toBe(true);
       expect(store.rigViewport.layersPopoverOpen()).toBe(false);
@@ -636,7 +615,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       store.rigViewport.setCameraPreset('inspectArb');
       expect(mockRenderer.setPresetSpy).toHaveBeenCalledWith('inspectArb');
 
-      // GraphicsSettingsController pushes to RendererEngine and persists locally.
       const extreme = store.graphicsSettings.setPreset('extreme');
       expect(extreme.shadowResolution).toBe(GRAPHICS_SETTINGS_PRESETS.extreme.shadowResolution);
       expect(mockRenderer.appliedGraphics.at(-1)?.shadowResolution).toBe(8192);
@@ -646,7 +624,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(loadPersistedGraphicsSettings(storage).renderScalePct).toBe(125);
       expect(storage.getItem(WORKSTATION_STORAGE_KEYS.graphicsSettings)).not.toBeNull();
 
-      // Verify Solid WorkstationContext accessors throw outside Provider and resolve inside Provider.
       createRoot((disposeRoot) => {
         expect(() => useWorkstation()).toThrow();
         const resolved = WorkstationContext.defaultValue;
@@ -679,14 +656,12 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.shellReady()).toBe(true);
       expect(store.staticFeatures()).not.toBeNull();
 
-      // Load built-in excitation scenario (10m左吃路肩+重刹) & verify preview + open tabs.
       await store.excitationTabs.applyPreset('builtin-kerb-10m-heavy-brake', { autoInject: true });
       expect(store.excitationTabs.openTabs()).toEqual(['road', 'driver']);
       expect(store.excitationTabs.condition().venue).toBe('rig');
       expect(store.excitationTabs.condition().speedKph).toBe(180);
       expect(store.excitationTabs.preview().activeDurationS).toBeGreaterThan(0.5);
 
-      // OscilloscopeStack lane management (1..6 lanes, including 4-corner independent force channels).
       expect(store.oscilloscopeStack.lanes().length).toBe(4);
       const addedLaneId = store.oscilloscopeStack.addLane('forces_fr');
       expect(addedLaneId).not.toBeNull();
@@ -694,7 +669,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.oscilloscopeStack.setLaneChannelGroup(addedLaneId!, 'forces_rl')).toBe(true);
       expect(store.oscilloscopeStack.removeLane(addedLaneId!)).toBe(true);
 
-      // Run real WASM binary batch comparison across 2 vehicle tuning presets under the same excitation!
       const tracks = await store.oscilloscopeStack.runPresetCompare([
         'builtin-standard-2026',
         'builtin-stiff-front-antidive',
@@ -706,7 +680,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.oscilloscopeStack.sourceMode()).toBe('compare');
       expect(store.oscilloscopeStack.alignToTrigger()).toBe(true);
 
-      // Toggle Delta y(t) (B - A) & set dual-cursor caliper [0.1, 1.0] -> verifies CPLV interval stats!
       store.oscilloscopeStack.setDeltaMode(true, { presetAIndex: 0, presetBIndex: 1 });
       expect(store.oscilloscopeStack.deltaMode().enabled).toBe(true);
 
@@ -717,12 +690,10 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(caliperStats!.sampleCount).toBeGreaterThan(10);
       expect(Number.isFinite(caliperStats!.cplvN)).toBe(true);
 
-      // Bottom widget toggles cleanly between frictionCircles and ggDiagram.
       expect(store.oscilloscopeStack.bottomWidgetMode()).toBe('frictionCircles');
       store.oscilloscopeStack.toggleBottomWidgetMode();
       expect(store.oscilloscopeStack.bottomWidgetMode()).toBe('ggDiagram');
 
-      // Keypoint anchors are bounded to <= 5; jumpToFlag freezes rig & enables dual-layer force X-ray!
       const anchors = store.oscilloscopeStack.keypoints();
       expect(anchors.length).toBeLessThanOrEqual(5);
       const targetFlag: KeypointAnchor = anchors[0] ?? {
@@ -756,7 +727,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(mockRenderer.getOverlay().linkageLayer).toBe(true);
       expect(mockRenderer.getOverlay().opaqueBody).toBe(false);
 
-      // Zero-speed modal hammer pulse helper switches to static rig and injects pulse cleanly.
       await store.excitationTabs.applyModalHammerPulse('roll', 20);
       expect(store.excitationTabs.condition().speedKph).toBe(0);
       expect(store.excitationTabs.condition().regime).toBe('static');
@@ -785,7 +755,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       await store.bootWorker();
       await store.rigViewport.mountViewport({} as HTMLElement);
 
-      // 1. Closing unmodified subsystem tabs does NOT call configure and preserves activeVehiclePresetId.
       await store.setupTabs.applyPreset('builtin-stiff-front-antidive');
       expect(store.setupTabs.activePresetId()).toBe('builtin-stiff-front-antidive');
       configureSpy.mockClear();
@@ -800,8 +769,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.setupTabs.openTabs()).not.toContain('chassisAndDrivetrain');
       expect(store.setupTabs.openTabs()).not.toContain('aeroWings');
 
-      // 2. Edit dryMass (massAndCg) and aeroRefClA (aeroWings), then open & close chassisAndDrivetrain
-      //    (both unmodified and modified) against real Rust WASM — dryMass & aeroRefClA must survive!
       await store.setupTabs.resetAllToBaseline();
       await store.setupTabs.updateSpecField('dryMass', 740);
       await store.setupTabs.updateSpecField('aeroRefClA', 4.35);
@@ -809,7 +776,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.setupTabs.spec().aeroRefClA).toBe(4.35);
       expect(store.setupTabs.spec().chassisPreset).toBe('custom');
 
-      // 2a. Unmodified chassisAndDrivetrain open + close -> no configure call, SpecV3 edits intact.
       configureSpy.mockClear();
       store.setupTabs.openTab('chassisAndDrivetrain');
       await store.setupTabs.closeTab('chassisAndDrivetrain');
@@ -817,8 +783,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.setupTabs.spec().dryMass).toBe(740);
       expect(store.setupTabs.spec().aeroRefClA).toBe(4.35);
 
-      // 2b. Modified chassisAndDrivetrain open + close -> sends minimal specPatch without chassisPreset,
-      //     resets only modified chassis fields, and preserves dryMass & aeroRefClA through Rust wire.rs!
       store.setupTabs.openTab('chassisAndDrivetrain');
       await store.setupTabs.updateSpecField('wheelbase', 3.55);
       await store.setupTabs.updateSpecField('maxDriveTorque', 4700);
@@ -842,7 +806,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.setupTabs.spec().aeroRefClA).toBe(4.35);
       expect(store.setupTabs.spec().chassisPreset).toBe('custom');
 
-      // 3. Tab state, activePresetId, and setup values roll back cleanly if configure rejects during closeSetupTab.
       await store.setupTabs.applyPreset('builtin-stiff-front-antidive');
       store.setupTabs.activateTab('frontTorsion');
       const tabsBefore = [...store.setupTabs.openTabs()];
@@ -963,7 +926,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       seed: 1,
     };
 
-    // Direct runPresetComparison via Worker Transferable channel
     const workerRes = await runPresetComparison(req, {
       preferBackend: 'worker',
       workerFactory: () => createMockCompareWorker('ok'),
@@ -973,7 +935,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
     expect(workerRes.items).toHaveLength(2);
     expect(workerRes.stride).toBe(TELEMETRY_SAMPLE_WORD_COUNT);
 
-    // Worker error is wrapped into ProtocolException preserving valid errorCode
     await expect(
       runPresetComparison(req, {
         preferBackend: 'worker',
@@ -981,7 +942,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       }),
     ).rejects.toMatchObject({ name: 'ProtocolError', code: 'E_BAD_CONFIG', message: 'invalid preset payload' });
 
-    // Direct WASM fallback wraps thrown errors into ProtocolException
     const failingBindings = {
       run_preset_comparison: () => {
         throw new Error('simulated wasm trap');
@@ -993,7 +953,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       message: 'simulated wasm trap',
     });
 
-    // Workstation store uses managed workerFactory channel and terminates worker on dispose()
     const storage = new MemoryStorage();
     const terminateBefore = terminateCount;
     const store = createWorkstationStore({
@@ -1055,7 +1014,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
     });
 
     try {
-      // 1. Out-of-order race: slow req1 vs fast req2 -> req2 wins and stale req1 is discarded.
       const p1 = store.oscilloscopeStack.runPresetCompare(['builtin-standard-2026', 'builtin-stiff-front-antidive']);
       const p2 = store.oscilloscopeStack.runPresetCompare(['builtin-standard-2026', 'builtin-high-df-street']);
       expect(store.oscilloscopeStack.compareBusy()).toBe(true);
@@ -1064,10 +1022,8 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       const res2 = await p2;
       expect(res2.map((t) => t.presetId)).toEqual(['builtin-standard-2026', 'builtin-high-df-street']);
       expect(store.oscilloscopeStack.compareBusy()).toBe(false);
-      // Verify sharedViewportSignal synced automatically inside refreshLaneDerivedSignals()!
       expect(store.oscilloscopeStack.sharedViewport().viewWindowSec).toBeCloseTo(2.39, 1);
 
-      // Now stale req1 resolves -> must be discarded without overwriting req2's results!
       deferreds[0]!.resolve(makeResult(['builtin-standard-2026', 'builtin-stiff-front-antidive'], 1.2));
       const res1 = await p1;
       expect(res1).toEqual([]);
@@ -1077,7 +1033,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       ]);
       expect(store.oscilloscopeStack.compareBusy()).toBe(false);
 
-      // 2. clearPresetCompare invalidates in-flight req3.
       const p3 = store.oscilloscopeStack.runPresetCompare(['builtin-standard-2026', 'builtin-stiff-front-antidive']);
       expect(store.oscilloscopeStack.compareBusy()).toBe(true);
       store.oscilloscopeStack.clearPresetCompare();
@@ -1089,14 +1044,12 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.oscilloscopeStack.sourceMode()).toBe('live');
       expect(store.oscilloscopeStack.compareResults()).toEqual([]);
 
-      // 3. returnToLive invalidates in-flight req4.
       const p4 = store.oscilloscopeStack.runPresetCompare(['builtin-standard-2026', 'builtin-stiff-front-antidive']);
       await store.oscilloscopeStack.returnToLive();
       deferreds[3]!.resolve(makeResult(['builtin-standard-2026', 'builtin-stiff-front-antidive'], 1.8));
       expect(await p4).toEqual([]);
       expect(store.oscilloscopeStack.sourceMode()).toBe('live');
 
-      // 4. dispose() invalidates in-flight req5 and prevents post-dispose state writes.
       const p5 = store.oscilloscopeStack.runPresetCompare(['builtin-standard-2026', 'builtin-stiff-front-antidive']);
       await store.dispose();
       deferreds[4]!.resolve(makeResult(['builtin-standard-2026', 'builtin-stiff-front-antidive'], 1.9));
@@ -1158,7 +1111,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(observers).toHaveLength(1);
       expect(observers[0]!.observed).toContain(laneCanvas);
 
-      // Simulate ResizeObserver resize event -> updates canvas pixels and refreshes lane snapshot viewport.
       observers[0]!.cb(
         [{ target: laneCanvas, contentRect: { width: 680, height: 190 } } as unknown as ResizeObserverEntry],
         {} as ResizeObserver,
@@ -1169,11 +1121,9 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(laneSnap?.viewport?.cssWidth).toBe(680);
       expect(laneSnap?.viewport?.cssHeight).toBe(190);
 
-      // Unmount disconnects observer cleanly.
       unmountLane();
       expect(observers[0]!.disconnected).toBe(true);
 
-      // Mount G-G canvas -> initial resize + ResizeObserver update.
       const ggCanvas = makeMockCanvas(260, 260);
       const unmountGg = store.oscilloscopeStack.mountGgCanvas(ggCanvas);
       expect(ggCanvas.width).toBe(520);
@@ -1189,7 +1139,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       unmountGg();
       expect(observers[1]!.disconnected).toBe(true);
 
-      // Re-mount both and verify dispose() disconnects all active ResizeObservers.
       store.oscilloscopeStack.mountLaneCanvas(laneId, makeMockCanvas(400, 120), { attachInteraction: false });
       store.oscilloscopeStack.mountGgCanvas(makeMockCanvas(200, 200));
       expect(observers).toHaveLength(4);
@@ -1213,7 +1162,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
   it('proportionally rescales keyframes on setDomain/setSpan, memoizes derived reads, and keeps sanitizePiecewiseCurve within maxSpan', async () => {
     const store = createWorkstationStore({ storage: new MemoryStorage(), autoStart: false });
     try {
-      // Memoization: repeated reads return exact same references until inputs change.
       const previewA = store.excitationTabs.preview();
       const previewB = store.excitationTabs.preview();
       expect(previewB).toBe(previewA);
@@ -1226,7 +1174,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       const summaryB = store.setupTabs.vehicleSummary();
       expect(summaryB).toBe(summaryA);
 
-      // Set up distance_x program with span=100 and active road + driver curves.
       store.excitationTabs.setDomain('distance_x');
       store.excitationTabs.openDimension('road');
       store.excitationTabs.openDimension('driver');
@@ -1234,7 +1181,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       const roadBefore = store.excitationTabs.program().road!.corners[0]!;
       expect(roadBefore.keyframes.map((k) => k.x)).toEqual([0, 20, 40, 100]);
 
-      // Switch distance_x (100m) -> time_t (4s): keyframes proportionally rescale to [0, 0.8, 1.6, 4].
       store.excitationTabs.setDomain('time_t');
       expect(store.excitationTabs.program().span).toBe(4);
       const roadAfterDomain = store.excitationTabs.program().road!.corners[0]!;
@@ -1242,7 +1188,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       const previewAfterDomain = store.excitationTabs.preview();
       expect(previewAfterDomain).not.toBe(previewA);
 
-      // Shrink span aggressively -> keyframes stay strictly monotonic in [0, 0.5].
       store.excitationTabs.setSpan(0.5);
       const roadShrunk = store.excitationTabs.program().road!.corners[0]!;
       expect(roadShrunk.keyframes[0]!.x).toBe(0);
@@ -1251,7 +1196,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
         expect(roadShrunk.keyframes[i]!.x).toBeGreaterThan(roadShrunk.keyframes[i - 1]!.x);
       }
 
-      // Updating a setup field invalidates modifiedSubsystems & vehicleSummary caches.
       await store.setupTabs.updateSetupField('wheelRateF', 205);
       expect(store.setupTabs.modifiedSubsystems()).not.toBe(modsA);
       expect(store.setupTabs.vehicleSummary()).not.toBe(summaryA);
@@ -1259,7 +1203,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       await store.dispose();
     }
 
-    // P2-27: sanitizePiecewiseCurve nudges colliding keyframes backward from maxSpan (never > maxSpan).
     const maxSpan = EXCITATION_PROGRAM_LIMITS.maxSpan;
     const collidingJson = JSON.stringify({
       name: 'MaxSpan Collision Test',
@@ -1304,7 +1247,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
   });
 
   it('serializes injectProgram/clearProgram via enqueueConfigTask and handles bootWorker failures & post-dispose cleanup', async () => {
-    // 1. Serialize injectProgram() and clearProgram() in strict FIFO order.
     const events: string[] = [];
     let resolveConfigure!: () => void;
     const mockClient = {
@@ -1376,7 +1318,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       const pInject = store.excitationTabs.injectProgram();
       const pClear = store.excitationTabs.clearProgram();
 
-      // Wait a tick for injectProgram to reach configure; clearProgram must NOT run yet.
       await Promise.resolve();
       await Promise.resolve();
       expect(events).toContain('configure:start');
@@ -1390,7 +1331,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       await store.dispose();
     }
 
-    // 2. bootWorker sets bootError and disposes client on init failure.
     const failingDispose = vi.fn(async () => {});
     const failStore = createWorkstationStore({
       storage: new MemoryStorage(),
@@ -1411,7 +1351,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       await failStore.dispose();
     }
 
-    // 3. bootWorker cleans up cleanly if store is disposed while init() is awaiting.
     let resolveDelayedInit!: (val: unknown) => void;
     const delayedDispose = vi.fn(async () => {});
     const raceStore = createWorkstationStore({
@@ -1545,7 +1484,7 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       const fBase = i * (CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_WORD_COUNT);
       framesF64[fBase + 0] = i + 1;
       framesF64[fBase + 1] = i * 0.01;
-      framesF64[fBase + 8] = 1; // unit body_quat w
+      framesF64[fBase + 8] = 1;
       const tBase = i * TELEMETRY_SAMPLE_WORD_COUNT;
       telemetryF64[tBase + TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = i + 1;
       telemetryF64[tBase + TELEMETRY_SAMPLE_V6_OFFSETS.t] = i * 0.01;
@@ -1636,13 +1575,11 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(depInitial.kind).toBe('wheel_lockup');
       expect(depInitial.wheel).toBe('FL');
 
-      // First playing rAF tick at t=0 refreshes derived signals once; unchanged departure reference is deduped.
       flushRaf(0);
       const snapAt0 = store.oscilloscopeStack.laneSnapshots();
       expect(snapAt0).not.toBe(snapInitial);
       expect(store.oscilloscopeStack.departureDiagnosis()).toBe(depInitial);
 
-      // High-rate playback ticks within LIVE_DERIVED_REFRESH_INTERVAL_MS (100ms) are throttled.
       flushRaf(16);
       flushRaf(32);
       flushRaf(64);
@@ -1650,19 +1587,16 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.oscilloscopeStack.laneSnapshots()).toBe(snapAt0);
       expect(store.oscilloscopeStack.departureDiagnosis()).toBe(depInitial);
 
-      // Crossing the 100ms threshold emits a fresh laneSnapshots while still deduping unchanged departure!
       flushRaf(LIVE_DERIVED_REFRESH_INTERVAL_MS);
       const snapAt100 = store.oscilloscopeStack.laneSnapshots();
       expect(snapAt100).not.toBe(snapAt0);
       expect(store.oscilloscopeStack.departureDiagnosis()).toBe(depInitial);
 
-      // Next interval at t=200ms refreshes again and keeps departure deduped.
       flushRaf(LIVE_DERIVED_REFRESH_INTERVAL_MS * 2);
       const snapAt200 = store.oscilloscopeStack.laneSnapshots();
       expect(snapAt200).not.toBe(snapAt100);
       expect(store.oscilloscopeStack.departureDiagnosis()).toBe(depInitial);
 
-      // Explicit non-streaming actions refresh immediately even within the 100ms window.
       flushRaf(LIVE_DERIVED_REFRESH_INTERVAL_MS * 2 + 16);
       expect(store.oscilloscopeStack.laneSnapshots()).toBe(snapAt200);
       store.oscilloscopeStack.addLane('aero');
@@ -1682,7 +1616,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
   });
 
   it('enforces fpsCap frame pacing in stepRenderLoop while keeping initial and view-dirty renders unthrottled', async () => {
-    // 1. Pure helper unit checks.
     expect(computeFpsCapIntervalMs('uncapped')).toBe(0);
     expect(computeFpsCapIntervalMs('vsync')).toBe(0);
     expect(computeFpsCapIntervalMs('60')).toBeCloseTo(1000 / 60, 6);
@@ -1696,7 +1629,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
     expect(shouldRenderRigFrame(16.2, 0, 16.667, false)).toBe(true);
     expect(shouldRenderRigFrame(8, 0, 16.667, true)).toBe(true);
 
-    // 2. rAF loop pacing integration check.
     const origRaf = globalThis.requestAnimationFrame;
     const origCancelRaf = globalThis.cancelAnimationFrame;
     let nextRafId = 1;
@@ -1716,7 +1648,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       for (const [, cb] of entries) {
         cb(nowMs);
       }
-      // Allow renderFrame promise .then/.finally microtasks to clear renderInFlight.
       await Promise.resolve();
       await Promise.resolve();
     };
@@ -1769,28 +1700,22 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       store.graphicsSettings.updateSettings({ fpsCap: '60' });
       expect(mockRenderer.mock.getTargetFrameIntervalMs()).toBeCloseTo(1000 / 60, 4);
 
-      // Initial render is unthrottled.
       await flushRaf(0);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(1);
 
-      // Next tick at 8ms (< 16.67 - 0.5) is skipped by fpsCap pacing.
       await flushRaf(8);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(1);
 
-      // Tick at 17ms (>= 16.67 - 0.5) renders normally.
       await flushRaf(17);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(2);
 
-      // Tick at 25ms (8ms delta) is skipped.
       await flushRaf(25);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(2);
 
-      // View-dirty user action (overlay/camera change) bypasses throttle immediately on next tick!
       store.rigViewport.setOverlayVisibility({ showLabels: true });
       await flushRaf(26);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(3);
 
-      // Switching back to uncapped removes pacing immediately.
       store.graphicsSettings.updateSettings({ fpsCap: 'uncapped' });
       await flushRaf(30);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(4);
@@ -1959,19 +1884,15 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       await store.rigViewport.mountViewport(viewport.container);
       store.graphicsSettings.updateSettings({ fpsCap: '60' });
 
-      // All 8 viewport listeners + 1 window blur listener are bound.
       expect(viewport.host.listenerCount()).toBe(8);
       expect(winHost.listenerCount()).toBe(1);
 
-      // Initial render when paused.
       await flushRaf(0);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(1);
 
-      // Idle frame within fpsCap window (6ms < 16.67ms) is throttled.
       await flushRaf(6);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(1);
 
-      // 1. Left-drag orbit: setDragging(true) -> orbitBy -> setDragging(false), renders immediately while paused!
       viewport.host.emit('pointerdown', {
         button: 0,
         shiftKey: false,
@@ -1995,7 +1916,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(dTheta).toBeCloseTo(64 * ((Math.PI * 2 * 0.65) / 640), 10);
       expect(dPhi).toBeCloseTo(-32 * ((Math.PI * 0.9) / 640), 10);
 
-      // Even 2ms later (well inside 16.67ms fpsCap and while paused), dirty camera triggers immediate render!
       await flushRaf(8);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(2);
 
@@ -2006,8 +1926,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       await flushRaf(10);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(3);
 
-      // 2. Right-drag, middle-drag, and Shift+left-drag all invoke panBy(...) and toggle .is-panning.
-      // 2a. Right-drag
       viewport.host.emit('pointerdown', {
         button: 2,
         shiftKey: false,
@@ -2027,7 +1945,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       viewport.host.emit('pointerup', { pointerId: 2 });
       expect(viewport.canvasClasses.has('is-panning')).toBe(false);
 
-      // 2b. Middle-drag
       viewport.host.emit('pointerdown', {
         button: 1,
         shiftKey: false,
@@ -2045,7 +1962,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(mockRenderer.panBySpy).toHaveBeenNthCalledWith(2, -15, 20);
       viewport.host.emit('pointerup', { pointerId: 3 });
 
-      // 2c. Shift + Left-drag
       viewport.host.emit('pointerdown', {
         button: 0,
         shiftKey: true,
@@ -2066,7 +1982,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       await flushRaf(12);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(4);
 
-      // 3. Mouse wheel calls zoomAt(localX, localY, scale) and triggers immediate render while paused.
       viewport.host.emit('wheel', {
         deltaY: 120,
         clientX: 240,
@@ -2077,7 +1992,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       await flushRaf(14);
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(5);
 
-      // Backend switch preserves active viewport bindings cleanly.
       await store.graphicsSettings.setRenderBackend('webgl2');
       viewport.host.emit('wheel', {
         deltaY: -120,
@@ -2087,7 +2001,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       });
       expect(mockRenderer.zoomAtSpy).toHaveBeenNthCalledWith(2, 100, 50, 1 / 1.09);
 
-      // 4. unmountViewport() removes all pointer/wheel/window listeners cleanly.
       store.rigViewport.unmountViewport();
       expect(viewport.host.listenerCount()).toBe(0);
       expect(winHost.listenerCount()).toBe(0);
@@ -2117,7 +2030,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(mockRenderer.orbitBySpy).not.toHaveBeenCalled();
       expect(mockRenderer.zoomAtSpy).not.toHaveBeenCalled();
 
-      // 5. Re-mount then dispose() also cleans up all listeners cleanly.
       await store.rigViewport.mountViewport(viewport.container);
       expect(viewport.host.listenerCount()).toBe(8);
       expect(winHost.listenerCount()).toBe(1);
@@ -2144,16 +2056,13 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
     try {
       await store.rigViewport.mountViewport({} as HTMLElement);
 
-      // ISSUE-01: switching to 'front' camera preset updates signal and forwards to cameraController.
       store.rigViewport.setCameraPreset('front');
       expect(store.rigViewport.cameraPreset()).toBe('front');
       expect(mockRenderer.setPresetSpy).toHaveBeenCalledWith('front');
 
-      // ISSUE-02: opaqueBody defaults to true (view.xray === false).
       expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
       expect(mockRenderer.getOverlay().opaqueBody).toBe(true);
 
-      // Enabling force layers preserves opaqueBody: true and view.xray: false.
       store.rigViewport.setForceLayers({ elasticLayer: true, linkageLayer: true });
       expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
       expect(store.rigViewport.forceLayers()).toEqual({ elasticLayer: true, linkageLayer: true });
@@ -2162,11 +2071,9 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
         expect.objectContaining({ xray: false }),
       );
 
-      // Turning off force layers preserves opaqueBody: true.
       store.rigViewport.setForceLayers({ elasticLayer: false, linkageLayer: false });
       expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
 
-      // Toggling opaqueBody to false activates X-ray independently of force layers & persists view.xray = true.
       store.rigViewport.setOverlayVisibility({ opaqueBody: false });
       expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(false);
       expect(store.rigViewport.forceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
@@ -2175,7 +2082,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
         expect.objectContaining({ xray: true }),
       );
 
-      // Reloading a new store from the same storage hydrates opaqueBody: false from persisted view.xray = true.
       const reloadedStore = createWorkstationStore({
         storage,
         rendererFactory: async () => createMockRenderer('frontTorsion').engine,
@@ -2187,7 +2093,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
         await reloadedStore.dispose();
       }
 
-      // Restore opaqueBody: true, then verify highlightDualForceXray(true) opens X-ray + both force layers.
       store.rigViewport.setOverlayVisibility({ opaqueBody: true });
       expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
       expect(mockRenderer.mock.applyView).toHaveBeenLastCalledWith(
@@ -2217,14 +2122,12 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
   });
 
   it('synchronizes cameraProjection with camera preset switches, manual overrides, and pre-mount state', async () => {
-    // 1. Default projection lookup matches CAMERA_PRESETS in @fs01/renderer for every CameraPresetName.
     for (const [presetName, def] of Object.entries(CAMERA_PRESETS) as Array<
       [CameraPresetName, (typeof CAMERA_PRESETS)[CameraPresetName]]
     >) {
       expect(CAMERA_PRESET_DEFAULT_PROJECTION[presetName]).toBe(def.projection ?? 'perspective');
     }
 
-    // 2. Mounted store syncs projection on orthographic and perspective presets & supports manual override.
     const storage = new MemoryStorage();
     const mockRenderer = createMockRenderer('frontTorsion');
     const store = createWorkstationStore({
@@ -2253,7 +2156,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
         expect(mockRenderer.engine.cameraController.projection).toBe('perspective');
       }
 
-      // Manual setCameraProjection('perspective') while on 'front' overrides cleanly.
       store.rigViewport.setCameraPreset('front');
       expect(store.rigViewport.cameraProjection()).toBe('orthographic');
       store.rigViewport.setCameraProjection('perspective');
@@ -2262,7 +2164,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(mockRenderer.setProjectionSpy).toHaveBeenLastCalledWith('perspective');
       expect(mockRenderer.engine.cameraController.projection).toBe('perspective');
 
-      // Re-selecting 'front' resets back to orthographic in both controller and signal.
       store.rigViewport.setCameraPreset('front');
       expect(store.rigViewport.cameraProjection()).toBe('orthographic');
       expect(mockRenderer.engine.cameraController.projection).toBe('orthographic');
@@ -2270,7 +2171,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       await store.dispose();
     }
 
-    // 3. Pre-mount preset selection syncs immediately and stays orthographic after mountViewport().
     const preMountPresetRenderer = createMockRenderer('frontTorsion');
     const preMountPresetStore = createWorkstationStore({
       storage: new MemoryStorage(),
@@ -2291,7 +2191,6 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       await preMountPresetStore.dispose();
     }
 
-    // 4. Pre-mount manual setCameraProjection override is preserved across mountViewport().
     const preMountOverrideRenderer = createMockRenderer('frontTorsion');
     const preMountOverrideStore = createWorkstationStore({
       storage: new MemoryStorage(),

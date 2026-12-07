@@ -69,7 +69,6 @@ describe('R2 asset loader failure short-circuit and immediate texture tracking (
       }),
     ).rejects.toThrow('Early GLB fetch failure');
 
-    // Only the initial concurrency batch should have started before GLB failure stopped the KTX2 workers.
     expect(ktx2FetchCount).toBeLessThanOrEqual(4);
     expect(ktx2ParseCount).toBeLessThanOrEqual(4);
     expect(tracker.getStats().totalActive).toBe(0);
@@ -116,7 +115,6 @@ describe('R2 asset loader failure short-circuit and immediate texture tracking (
       }),
     ).rejects.toThrow('Simulated trackTexture failure');
 
-    // The texture that threw during trackTexture MUST still have been disposed during rollback.
     expect(disposedTextures.length).toBeGreaterThanOrEqual(1);
     expect(tracker.getStats().totalActive).toBe(0);
     expect(tracker.getStats().leakCount).toBe(0);
@@ -128,7 +126,6 @@ describe('R2 asset loader failure short-circuit and immediate texture tracking (
     let lateResolve: ((tex: any) => void) | null = null;
 
     vi.spyOn(KTX2Loader.prototype, 'parse').mockImplementation((_buffer, onLoad) => {
-      // Simulate basis_transcoder.js Embind failing inside a blob worker without invoking onError.
       if (!lateResolve && onLoad) {
         lateResolve = onLoad;
       }
@@ -152,7 +149,6 @@ describe('R2 asset loader failure short-circuit and immediate texture tracking (
       }),
     ).rejects.toThrow(/KTX2 texture transcode timed out after 40 ms/);
 
-    // A late-arriving texture after timeout must be immediately disposed rather than leaked.
     const lateTex = new THREE.Texture();
     const origDispose = lateTex.dispose.bind(lateTex);
     lateTex.dispose = () => {
@@ -224,7 +220,6 @@ describe('VIEW-05 WebGL2 S3TC/BPTC independent detection vs native WebGPU BC', (
           get: () => null,
         },
       },
-      // Mirrors Three.js r180 WebGLBackend mapping WEBGL_compressed_texture_s3tc -> 'texture-compression-bc'
       hasFeatureAsync: vi.fn(async (feature: string) => feature === 'texture-compression-bc'),
       hasFeature: vi.fn((feature: string) => feature === 'texture-compression-bc'),
     };
@@ -253,7 +248,6 @@ describe('VIEW-05 WebGL2 S3TC/BPTC independent detection vs native WebGPU BC', (
     expect(cfg.dxtSupported).toBe(true);
     expect(cfg.bptcSupported).toBe(false);
 
-    // When both S3TC and BPTC exist on WebGL2, both are enabled.
     const glBothRenderer = {
       isWebGPURenderer: true,
       backend: {

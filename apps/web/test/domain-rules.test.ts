@@ -68,7 +68,6 @@ describe('W1-2 domain/rules: condition & trim linkage', () => {
   });
 
   it('switches regimes with speed and lateral-G floor defaults', () => {
-    // cruise below threshold defaults to 240 km/h
     expect(resolveRegimeSwitchPatch('cruise', { speedKph: 0, targetLatG: 1.8 })).toEqual({
       venue: 'provingGround',
       regime: 'cruise',
@@ -81,7 +80,6 @@ describe('W1-2 domain/rules: condition & trim linkage', () => {
       speedKph: 240,
       targetLatG: 0,
     });
-    // cruise at or above threshold preserves current speed
     expect(resolveRegimeSwitchPatch('cruise', { speedKph: CRUISE_MIN_SPEED_KPH, targetLatG: 2 })).toEqual({
       venue: 'provingGround',
       regime: 'cruise',
@@ -95,7 +93,6 @@ describe('W1-2 domain/rules: condition & trim linkage', () => {
       targetLatG: 0,
     });
 
-    // corner below thresholds defaults to 180 km/h and +1.6 G
     expect(resolveRegimeSwitchPatch('corner', { speedKph: 10, targetLatG: 0 })).toEqual({
       venue: 'provingGround',
       regime: 'corner',
@@ -113,7 +110,6 @@ describe('W1-2 domain/rules: condition & trim linkage', () => {
       speedKph: 180,
       targetLatG: 1.6,
     });
-    // corner at or above thresholds preserves speed & signed targetLatG (including left turn)
     expect(
       resolveRegimeSwitchPatch('corner', {
         speedKph: CORNER_MIN_SPEED_KPH,
@@ -132,7 +128,6 @@ describe('W1-2 domain/rules: condition & trim linkage', () => {
       targetLatG: -2.4,
     });
 
-    // static resets speed, targetLatG, and speedHold without overriding venue
     expect(resolveRegimeSwitchPatch('static', { speedKph: 200, targetLatG: 1.5 })).toEqual({
       regime: 'static',
       speedKph: 0,
@@ -142,19 +137,16 @@ describe('W1-2 domain/rules: condition & trim linkage', () => {
   });
 
   it('links speedKph slider input with venue, regime, and speedHold', () => {
-    // Non-zero speed on rig switches to provingGround + cruise
     expect(resolveSpeedInputPatch(120, { venue: 'rig', regime: 'static' })).toEqual({
       speedKph: 120,
       regime: 'cruise',
       venue: 'provingGround',
     });
-    // Non-zero speed while already in corner keeps corner regime
     expect(resolveSpeedInputPatch(160, { venue: 'provingGround', regime: 'corner' })).toEqual({
       speedKph: 160,
       regime: 'corner',
       venue: 'provingGround',
     });
-    // Zero speed returns to static, disables speedHold, and preserves current venue
     expect(resolveSpeedInputPatch(0, { venue: 'provingGround', regime: 'cruise' })).toEqual({
       speedKph: 0,
       regime: 'static',
@@ -170,7 +162,6 @@ describe('W1-2 domain/rules: condition & trim linkage', () => {
   });
 
   it('links targetLatG slider input with speed floor, corner/cruise/static regime, and venue', () => {
-    // Active positive or negative lat G (<40 kph) promotes to provingGround, 180 kph, corner
     expect(resolveTargetLatGInputPatch(1.4, { venue: 'rig', speedKph: 0 })).toEqual({
       targetLatG: 1.4,
       speedKph: 180,
@@ -183,14 +174,12 @@ describe('W1-2 domain/rules: condition & trim linkage', () => {
       regime: 'corner',
       venue: 'provingGround',
     });
-    // Active lat G with speed >= 40 keeps current speed
     expect(resolveTargetLatGInputPatch(0.8, { venue: 'provingGround', speedKph: 220 })).toEqual({
       targetLatG: 0.8,
       speedKph: 220,
       regime: 'corner',
       venue: 'provingGround',
     });
-    // Boundary: |targetLatG| === 0.05 is NOT active
     expect(resolveTargetLatGInputPatch(TARGET_LAT_G_ACTIVE_EPS, { venue: 'provingGround', speedKph: 200 })).toEqual({
       targetLatG: 0.05,
       speedKph: 200,
@@ -203,7 +192,6 @@ describe('W1-2 domain/rules: condition & trim linkage', () => {
       regime: 'static',
       venue: 'rig',
     });
-    // Inactive lat G with speed > 0 settles to cruise; speed === 0 settles to static
     expect(resolveTargetLatGInputPatch(0, { venue: 'provingGround', speedKph: 150 })).toEqual({
       targetLatG: 0,
       speedKph: 150,
@@ -229,7 +217,6 @@ describe('W1-2 domain/rules: mechanical & aero balance verdict', () => {
   it('classifies mechanical understeer, neutral, and oversteer with exact boundary thresholds', () => {
     const baseWeight = 45.5;
 
-    // Strictly above +2.5 -> understeer
     const under = evaluateBalanceVerdict({
       frontWeightPct: baseWeight,
       frontRollStiffnessPct: baseWeight + MECHANICAL_UNDERSTEER_THRESHOLD_PCT + 0.1,
@@ -239,7 +226,6 @@ describe('W1-2 domain/rules: mechanical & aero balance verdict', () => {
     expect(under?.mechanicalLabel).toBe('机械推头');
     expect(under?.oversteer).toBe(false);
 
-    // Exactly +2.5 -> neutral
     const boundaryPos = evaluateBalanceVerdict({
       frontWeightPct: baseWeight,
       frontRollStiffnessPct: baseWeight + MECHANICAL_UNDERSTEER_THRESHOLD_PCT,
@@ -248,7 +234,6 @@ describe('W1-2 domain/rules: mechanical & aero balance verdict', () => {
     expect(boundaryPos?.mechanicalKind).toBe('neutral');
     expect(boundaryPos?.mechanicalLabel).toBe('机械中性');
 
-    // Exactly -1.5 -> neutral, not oversteer
     const boundaryNeg = evaluateBalanceVerdict({
       frontWeightPct: baseWeight,
       frontRollStiffnessPct: baseWeight + MECHANICAL_OVERSTEER_THRESHOLD_PCT,
@@ -257,7 +242,6 @@ describe('W1-2 domain/rules: mechanical & aero balance verdict', () => {
     expect(boundaryNeg?.mechanicalKind).toBe('neutral');
     expect(boundaryNeg?.oversteer).toBe(false);
 
-    // Strictly below -1.5 -> oversteer
     const over = evaluateBalanceVerdict({
       frontWeightPct: baseWeight,
       frontRollStiffnessPct: baseWeight + MECHANICAL_OVERSTEER_THRESHOLD_PCT - 0.1,
@@ -311,7 +295,6 @@ describe('W1-2 domain/rules: mechanical & aero balance verdict', () => {
       oversteer: true,
     });
 
-    // Signless zero policy in default fallback formatter
     const neutralZeroSummary = summarizeBalanceVerdict({
       frontWeightPct: 45.5,
       frontRollStiffnessPct: 45.5,
@@ -322,7 +305,6 @@ describe('W1-2 domain/rules: mechanical & aero balance verdict', () => {
       oversteer: false,
     });
 
-    // Supports custom formatSigned injection
     const customSummary = summarizeBalanceVerdict(
       { frontWeightPct: 45.5, frontRollStiffnessPct: 49.0, aeroBalancePct: 45.5 },
       (v, d = 1) => `fmt(${v.toFixed(d)})`,
@@ -341,7 +323,6 @@ describe('W1-2 domain/rules: front axle & left/right load shares', () => {
     expect(formatFrontAxleSharePct(1800, 1800, 2200, 2200)).toBe('45.0%');
     expect(computeFrontAxleShareOrFallback(1800, 1800, 2200, 2200)).toBeCloseTo(0.45, 8);
 
-    // Asymmetric corner loads: FL=2500, FR=1500, RL=3000, RR=1000 -> total=8000, front=4000 (50%), left=5500 (68.75%)
     expect(computeFrontAxleShare(2500, 1500, 3000, 1000)).toBeCloseTo(0.5, 8);
     expect(computeLeftSideShare(2500, 1500, 3000, 1000)).toBeCloseTo(0.6875, 8);
     expect(computeLeftSideShareOrFallback(2500, 1500, 3000, 1000)).toBeCloseTo(0.6875, 8);
@@ -358,7 +339,6 @@ describe('W1-2 domain/rules: front axle & left/right load shares', () => {
     expect(computeFrontAxleShare(Number.NaN, 1000, 1000, 1000)).toBeNull();
     expect(formatFrontAxleSharePct(Number.POSITIVE_INFINITY, 1000, 1000, 1000)).toBe('—');
 
-    // Clamp to [0, 1] when a numeric glitch produces negative corner load
     expect(computeFrontAxleShare(-100, 0, 1000, 1000)).toBe(0);
     expect(computeFrontAxleShare(1500, 1500, -500, 0)).toBe(1);
     expect(computeLeftSideShare(-200, 1000, 0, 1000)).toBe(0);
@@ -378,7 +358,6 @@ describe('W1-2 domain/rules: playback rate stepping & cycling', () => {
   it('falls back to 1x index when stepping from an unknown playback rate', () => {
     expect(stepPlaybackRate(PLAYBACK_RATES, 0.75, 1)).toBe(2);
     expect(stepPlaybackRate(PLAYBACK_RATES, 0.75, -1)).toBe(0.5);
-    // Custom list without 1x falls back to index 0
     expect(stepPlaybackRate([0.25, 0.5, 4] as const, 99, 1)).toBe(0.5);
     expect(stepPlaybackRate([0.25, 0.5, 4] as const, 99, -1)).toBe(0.25);
   });
@@ -412,10 +391,8 @@ describe('W1-2 domain/rules: sweep forward-speed warning', () => {
 
   it('warns on rig venue or provingGround speed below 10 km/h when maneuver requires forward speed', () => {
     const req = { requiresForwardSpeed: true };
-    // Rig always warns even if speedKph were >= 10
     expect(needsSweepForwardSpeedWarning(req, { venue: 'rig', speedKph: 0 })).toBe(true);
     expect(needsSweepForwardSpeedWarning(req, { venue: 'rig', speedKph: 150 })).toBe(true);
-    // Proving ground warns strictly below 10 km/h
     expect(needsSweepForwardSpeedWarning(req, { venue: 'provingGround', speedKph: 0 })).toBe(true);
     expect(
       needsSweepForwardSpeedWarning(req, {
@@ -423,7 +400,6 @@ describe('W1-2 domain/rules: sweep forward-speed warning', () => {
         speedKph: SWEEP_FORWARD_SPEED_MIN_KPH - 0.1,
       }),
     ).toBe(true);
-    // Proving ground at or above 10 km/h does not warn
     expect(
       needsSweepForwardSpeedWarning(req, {
         venue: 'provingGround',
@@ -432,7 +408,6 @@ describe('W1-2 domain/rules: sweep forward-speed warning', () => {
     ).toBe(false);
     expect(needsSweepForwardSpeedWarning(req, { venue: 'provingGround', speedKph: 200 })).toBe(false);
 
-    // Check against real catalog maneuver requiring forward speed (if present)
     const forwardManeuver = Object.values(SWEEP_MANEUVER_BY_ID).find((m) => m.requiresForwardSpeed);
     if (forwardManeuver) {
       expect(needsSweepForwardSpeedWarning(forwardManeuver, { venue: 'rig', speedKph: 0 })).toBe(true);
@@ -457,7 +432,6 @@ describe('W1-2 defaults & single-source param-metadata', () => {
       expect(getSpecDefaultForPreset(key, 'lightweight')).toBe(CHASSIS_PRESETS.lightweight[key]);
       expect(getSpecDefaultForPreset(key, 'custom')).toBe(CHASSIS_PRESETS.modern[key]);
     }
-    // Spot-check key differences between modern and lightweight presets
     expect(getSpecDefaultForPreset('dryMass', 'modern')).toBe(798);
     expect(getSpecDefaultForPreset('dryMass', 'lightweight')).toBe(660);
     expect(getSpecDefaultForPreset('dryMass', 'custom')).toBe(798);
@@ -530,7 +504,6 @@ describe('W1-2 defaults & single-source param-metadata', () => {
       expect([meta.min, meta.max], `${meta.id} range`).toEqual(expectedRange);
       expect(meta.step, `${meta.id} step`).toBeGreaterThan(0);
 
-      // Default values under every chassisPreset stay within [min, max]
       for (const preset of ['modern', 'lightweight', 'custom'] as const) {
         const defVal = resolveParamSliderDefault(meta.id, preset);
         expect(defVal, `${meta.id} default (${preset})`).toBeGreaterThanOrEqual(meta.min);
@@ -540,25 +513,20 @@ describe('W1-2 defaults & single-source param-metadata', () => {
   });
 
   it('preserves exact steps, aliases, flags, resetLabels, and formatting across all 35 sliders', () => {
-    // Exact aliases (`data-param`)
     expect(PARAM_SLIDER_BY_ID.steerDeg.param).toBe('steer');
     expect(PARAM_SLIDER_BY_ID.surfaceGrip.param).toBe('friction');
 
-    // Exact percent-edited inputs
     expect(
       PARAM_SLIDER_METADATA.filter((m) => m.isPercent).map((m) => m.id).sort(),
     ).toEqual(['brake', 'throttle']);
 
-    // Exact geometry spec sliders that mark chassisPreset = 'custom' on drag
     expect(
       PARAM_SLIDER_METADATA.filter((m) => m.marksCustomChassis).map((m) => m.id).sort(),
     ).toEqual(['trackFront', 'trackRear', 'wheelRadius', 'wheelbase']);
 
-    // Custom resetLabel override
     expect(PARAM_SLIDER_BY_ID.targetLatG.label).toBe('定弯目标侧向 G');
     expect(PARAM_SLIDER_BY_ID.targetLatG.resetLabel).toBe('目标侧向 G');
 
-    // Verify exact step and formatted output at default & non-zero values for every slider
     const expectedSpecs: Record<ParamSliderId, { step: number; modernFormatted: string }> = {
       brakeBias: { step: 0.5, modernFormatted: '56.0%' },
       aeroLevel: { step: 1, modernFormatted: '65%' },
@@ -604,7 +572,6 @@ describe('W1-2 defaults & single-source param-metadata', () => {
       expect(meta.format(modernDefault), `${meta.id} modern format`).toBe(exp.modernFormatted);
     }
 
-    // Spot-check signed non-zero formatting
     expect(PARAM_SLIDER_BY_ID.steerDeg.format(3.5)).toBe('+3.5°');
     expect(PARAM_SLIDER_BY_ID.steerDeg.format(-3.5)).toBe('−3.5°');
     expect(PARAM_SLIDER_BY_ID.targetLatG.format(-1.6)).toBe('−1.6 G');

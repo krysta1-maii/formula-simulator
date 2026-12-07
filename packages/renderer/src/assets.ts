@@ -17,9 +17,9 @@ import type {
 export const STUDIO_ENV_MAGIC = 'FS01ENV1';
 export const STUDIO_ENV_WIDTH = 1536;
 export const STUDIO_ENV_HEIGHT = 2048;
-export const STUDIO_ENV_CUBEUV_BYTES = STUDIO_ENV_WIDTH * STUDIO_ENV_HEIGHT * 4 * 2; // 25,165,824 B
-export const STUDIO_ENV_SH9_FLOATS = 27; // 9 x vec3
-export const STUDIO_ENV_SH9_BYTES = STUDIO_ENV_SH9_FLOATS * 4; // 108 B
+export const STUDIO_ENV_CUBEUV_BYTES = STUDIO_ENV_WIDTH * STUDIO_ENV_HEIGHT * 4 * 2;
+export const STUDIO_ENV_SH9_FLOATS = 27;
+export const STUDIO_ENV_SH9_BYTES = STUDIO_ENV_SH9_FLOATS * 4;
 export const STUDIO_ENV_MAX_MIP = 9;
 
 export const EXPECTED_TEXTURE_NAMES: readonly TextureName[] = [
@@ -53,9 +53,6 @@ const FORBIDDEN_CDN_HOSTS = new Set([
   'fonts.gstatic.com',
 ]);
 
-/**
- * Ensures all R2 asset URLs remain strictly local/same-origin with no CDN or traversal.
- */
 export function resolveLocalAssetUrl(baseUrl: string, relativePath: string): string {
   if (!relativePath || relativePath.includes('..') || relativePath.startsWith('//')) {
     throw new Error(`Unsafe asset path rejected: ${relativePath}`);
@@ -94,9 +91,6 @@ function mapWrapMode(mode: TextureWrapMode | undefined): number {
   }
 }
 
-/**
- * Decompresses gzip-compressed bytes using browser/Node 22 native DecompressionStream('gzip').
- */
 export async function decompressGzipBytes(
   compressed: ArrayBuffer | Uint8Array,
 ): Promise<Uint8Array> {
@@ -114,9 +108,6 @@ export async function decompressGzipBytes(
   throw new Error('DecompressionStream("gzip") is unavailable in this runtime');
 }
 
-/**
- * Parses decompressed FS01ENV1 binary payload into CubeUV RGBA16F texels and Float32LE SH9.
- */
 export function parseStudioEnvBinary(decompressed: Uint8Array): ParsedStudioEnv {
   if (decompressed.byteLength < 12) {
     throw new Error(`Invalid studio-env payload length: ${decompressed.byteLength}`);
@@ -179,8 +170,6 @@ export function parseStudioEnvBinary(decompressed: Uint8Array): ParsedStudioEnv 
     );
   }
 
-  // Copy into aligned typed arrays via Uint16Array bulk copy on little-endian hosts (R3-F30)
-  // so Float16 DataTexture upload avoids per-texel DataView overhead and alignment faults.
   const texelCount = width * height * 4;
   const hostLittleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
   const absDataOffset = decompressed.byteOffset + dataStart;
@@ -237,10 +226,6 @@ export function parseStudioEnvBinary(decompressed: Uint8Array): ParsedStudioEnv 
   };
 }
 
-/**
- * Builds the Three.js r180 DataTexture for studio-env.bin obeying §12.1 webgpuConsumer rules.
- * MUST NOT be assigned directly to scene.environment or material.envMap (PMREMNode flips Y).
- */
 export function createStudioEnvDataTexture(parsed: ParsedStudioEnv): any {
   const texture = new THREE.DataTexture(
     parsed.cubeUvHalfFloatData,
@@ -368,11 +353,6 @@ export interface Ktx2WorkerConfig {
   pvrtcSupported: boolean;
 }
 
-/**
- * On desktop GPUs supporting BC7/DXT (bptc + dxt), prefer BC formats over mobile-only
- * ASTC/ETC2 so textures transcoded during WebGPU init remain 100% valid after
- * `setRenderBackend('webgl2')` on ANGLE/Vulkan.
- */
 export function normalizeKtx2WorkerConfig(
   config: Ktx2WorkerConfig,
   preferPortableDesktopCompression = true,
@@ -415,13 +395,11 @@ function failSharedKtx2LoaderEntry(entry: SharedKtx2LoaderEntry, error: Error): 
     try {
       notify(entry.fatalError);
     } catch {
-      // Ignore secondary waiter callback failures.
     }
   }
   try {
     entry.loader?.dispose?.();
   } catch {
-    // Best-effort worker pool teardown.
   }
 }
 
@@ -499,14 +477,6 @@ function readWebGlCompressedTextureConfig(
   return null;
 }
 
-/**
- * Detects KTX2 transcoder compression support for the ACTUAL underlying GPU backend (`VIEW-05`):
- * - On WebGL2 (including `THREE.WebGPURenderer` running on `WebGLBackend`), independently probes
- *   `WEBGL_compressed_texture_s3tc` (`dxtSupported`) and `EXT_texture_compression_bptc`
- *   (`bptcSupported`), preventing S3TC-only devices from advertising BC7/BPTC.
- * - Only on a true native WebGPU backend sets both `dxtSupported` and `bptcSupported` from
- *   `texture-compression-bc`.
- */
 export async function detectKtx2WorkerConfig(
   renderer: any,
   preferPortableDesktopCompression = true,
@@ -566,8 +536,6 @@ export async function detectKtx2WorkerConfig(
     if (fromGl) {
       raw = fromGl;
     } else if (typeof renderer.hasFeatureAsync === 'function') {
-      // Three.js r180 WebGLBackend maps S3TC -> 'texture-compression-bc' and
-      // BPTC -> 'texture-compression-bptc' independently; never derive BPTC from BC on WebGL2.
       const [astc, etc1, etc2, s3tc, bptc, pvrtc] = await Promise.all([
         renderer.hasFeatureAsync('texture-compression-astc'),
         renderer.hasFeatureAsync('texture-compression-etc1'),
@@ -668,13 +636,11 @@ function acquireSharedKtx2Loader(basisTranscoderPath: string, workerConfig: Ktx2
   const key = `${basisTranscoderPath}|${Number(workerConfig.astcSupported)}${Number(workerConfig.astcHDRSupported)}${Number(workerConfig.etc1Supported)}${Number(workerConfig.etc2Supported)}${Number(workerConfig.dxtSupported)}${Number(workerConfig.bptcSupported)}${Number(workerConfig.pvrtcSupported)}`;
   const existing = sharedKtx2Loaders.get(key);
   if (existing) {
-    // Refresh LRU recency order.
     sharedKtx2Loaders.delete(key);
     sharedKtx2Loaders.set(key, existing);
     return existing;
   }
   if (sharedKtx2Loaders.size >= MAX_SHARED_KTX2_LOADERS) {
-    // Only evict idle loaders with zero in-flight transcodes.
     for (const [candidateKey, candidateEntry] of sharedKtx2Loaders.entries()) {
       if (candidateEntry.inFlight === 0) {
         sharedKtx2Loaders.delete(candidateKey);
@@ -698,15 +664,11 @@ function acquireSharedKtx2Loader(basisTranscoderPath: string, workerConfig: Ktx2
   return entry;
 }
 
-/**
- * Explicitly disposes all cached shared KTX2Loader worker pools and clears the cache.
- */
 export function disposeSharedKtx2Loaders(): void {
   for (const entry of sharedKtx2Loaders.values()) {
     try {
       entry.loader?.dispose?.();
     } catch {
-      // Best-effort worker pool teardown.
     }
   }
   sharedKtx2Loaders.clear();
@@ -746,10 +708,6 @@ async function defaultFetchArrayBuffer(
   return response.arrayBuffer();
 }
 
-/**
- * Controlled local-only R2 asset loader with concurrent GLB / studio-env / KTX2 pipeline.
- * Zero CDN calls, zero Canvas2D texture baking, zero runtime PMREMGenerator.
- */
 export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<LoadedR2Assets> {
   const assetBaseUrl = options.assetBaseUrl ?? '/assets';
   const basisTranscoderPath = options.basisTranscoderPath ?? `${assetBaseUrl.replace(/\/$/, '')}/basis/`;
@@ -808,7 +766,6 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
       try {
         item.dispose();
       } catch {
-        // Best-effort cleanup during rollback/teardown.
       }
     }
   };
@@ -846,8 +803,6 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
   let ktx2StopStarting = false;
 
   try {
-    // Concurrent pipeline fed by manifest:
-    // (a) GLB fetch + MeshoptDecoder ready + GLTFLoader.parseAsync
     const glbPromise = (async (): Promise<void> => {
       try {
         throwIfAborted(signal);
@@ -870,7 +825,6 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
       }
     })();
 
-    // (b) studio-env.bin fetch + gzip DecompressionStream + FS01ENV1 CubeUV DataTexture + SH9
     const envPromise = (async (): Promise<void> => {
       try {
         throwIfAborted(signal);
@@ -892,7 +846,6 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
       }
     })();
 
-    // (c) 20 .ktx2 texture fetches + shared KTX2Loader transcodes with bounded concurrency
     const ktx2Promise = (async (): Promise<void> => {
       throwIfAborted(signal);
       const ktx2LoaderPromise = (async () => {
@@ -905,7 +858,6 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
         throwIfAborted(signal);
         return acquireSharedKtx2Loader(basisTranscoderPath, workerConfig);
       })();
-      // Attach no-op rejection handler so failures in parallel fetches never produce unhandledRejection.
       ktx2LoaderPromise.catch(() => {});
 
       const requestedConcurrency =
@@ -1011,7 +963,6 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
             } finally {
               loaderEntry.inFlight = Math.max(0, loaderEntry.inFlight - 1);
             }
-            // Register immediately after parse so rollback always disposes tex even if metadata/track throws.
             createdTextures.push(tex);
             applyManifestTextureMetadata(tex, task.artifact);
             if (lifecycle) {
@@ -1045,7 +996,6 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
       await ktx2LoaderPromise;
     })();
 
-    // Await all 3 branches via allSettled before rollback so no late-settling branch can leak.
     const settled = await Promise.allSettled([glbPromise, envPromise, ktx2Promise]);
 
     if (signal?.aborted) {
@@ -1059,7 +1009,6 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
       throw firstRejection.reason;
     }
 
-    // Bind textures in deterministic canonical order regardless of concurrent completion order.
     for (const name of EXPECTED_TEXTURE_NAMES) {
       const tex = loadedTextureMap.get(name);
       if (!tex) {
@@ -1069,7 +1018,6 @@ export async function loadR2Assets(options: LoadR2AssetsOptions = {}): Promise<L
     }
   } catch (err) {
     ktx2StopStarting = true;
-    // Roll back everything created during this load attempt in reverse order.
     for (let i = createdTextures.length - 1; i >= 0; i -= 1) {
       disposeAssetItem(createdTextures[i]);
     }

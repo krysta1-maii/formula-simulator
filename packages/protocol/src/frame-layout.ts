@@ -12,7 +12,6 @@ export interface FrameField<Name extends string = string> {
 }
 
 export interface FrameLayout<Name extends string = string> {
-  /** Ordered fields are the only source for field indices and byte offsets. */
   readonly entries: readonly FrameField<Name>[];
   readonly fields: Readonly<Record<Name, FrameField<Name>>>;
   readonly offsets: Readonly<Record<Name, number>>;
@@ -70,7 +69,6 @@ function defineFrameLayout<const Specs extends readonly FrameFieldSpec[]>(
   }) as FrameLayout<Name>;
 }
 
-/** §4: each tuple is [frozen field name, f64 count]; all offsets are derived. */
 export const CORE_FRAME_LAYOUT = defineFrameLayout([
   ['frame_seq', 1],
   ['sim_time', 1],
@@ -111,7 +109,6 @@ export const CORE_FRAME_LAYOUT = defineFrameLayout([
   ['aero_drag_n', 1],
 ] as const, 144);
 
-/** §5: the extension has no private frame-sequence word. */
 export const FRAME_EXTENSION_LAYOUT = defineFrameLayout([
   ['cg_world', 3],
   ['proj_world', 3],
@@ -186,24 +183,13 @@ const TELEMETRY_SAMPLE_V6_TAIL_SPECS = [
   ['aero_balance_dyn_pct', 1],
 ] as const;
 
-/** §9.2.1: v0.8.0 (v5) 100 Hz lossless oscilloscope telemetry sample layout (72 f64 = 576 B). */
 export const TELEMETRY_SAMPLE_V5_LAYOUT = defineFrameLayout(TELEMETRY_SAMPLE_V5_SPECS, 72);
 
-/**
- * §9.2.2: v0.9.0 (v6 backward-compatible tail extension) 100 Hz telemetry sample layout (84 f64 = 672 B).
- * Columns 0..71 are byte-for-byte identical to TELEMETRY_SAMPLE_V5_LAYOUT; columns 72..83 append
- * torsion/ARB torques, decoupled wheel grip scales, sideslip angle, and dynamic aero balance.
- */
 export const TELEMETRY_SAMPLE_V6_LAYOUT = defineFrameLayout([
   ...TELEMETRY_SAMPLE_V5_SPECS,
   ...TELEMETRY_SAMPLE_V6_TAIL_SPECS,
 ] as const, 84);
 
-/**
- * Active runtime default 100 Hz telemetry layout alias.
- * Bound to TELEMETRY_SAMPLE_V6_LAYOUT (84 f64 / 672 B) as of M1 across Rust physics,
- * WASM Worker, Tauri osc_bridge, and web runtime adapters.
- */
 export const TELEMETRY_SAMPLE_LAYOUT = TELEMETRY_SAMPLE_V6_LAYOUT;
 
 export type TelemetrySampleV5FieldName = (typeof TELEMETRY_SAMPLE_V5_LAYOUT.entries)[number]['name'];

@@ -80,7 +80,6 @@ export interface SweepControllerHost {
   readonly getRevisions: () => RevisionToken;
   readonly getPhysicsConfigHash: () => string;
   readonly getInputEventSeq: () => number;
-  /** Optional shared config serialization queue (workbench `configQueue`) to prevent revision races. */
   readonly enqueueConfigTask?: <T>(task: () => Promise<T>) => Promise<T>;
   readonly onSweepApplied: (update: {
     setupPatch: Partial<SetupV3>;
@@ -112,26 +111,19 @@ export interface SweepPoolFactoryParams {
 export type SweepPoolFactory = (params: SweepPoolFactoryParams) => SweepPoolRunner;
 
 export interface SweepControllerOptions {
-  /** Override adaptive worker count (defaults to adaptive count based on hardwareConcurrency). */
   readonly workerCount?: number;
-  /** Composition-root factory creating the worker-pool sweep runner (injected from app/composition). */
   readonly poolFactory?: SweepPoolFactory;
-  /** Optional override for registering pooled SweepResultV1 on the live owner (used by unit tests). */
   readonly registerSweepResult?: (
     request: SweepRequestV1,
     result: SweepResultV1,
     options?: { crossBackend?: boolean },
   ) => Promise<void> | void;
-  /** Marks sweep results as originating from a cross-engine backend (e.g. tauri-hybrid native rayon, v5.4 §10.3 < 1e-6). */
   readonly crossBackend?: boolean;
-  /** Optional native Tauri Rayon sweep runner override (injected from app/composition). */
   readonly nativeSweepRunner?: NativeSweepRunner;
-  /** Optional lazy factory for creating a native sweep runner (injected from app/composition). */
   readonly nativeSweepRunnerFactory?: NativeSweepRunnerFactory;
 }
 
 export interface SweepStartOptions {
-  /** Optional integration duration override in seconds (e.g. 6.0 for §10.2 contract benchmark). */
   readonly durationS?: number;
 }
 
@@ -203,7 +195,6 @@ export function createSweepController(
   const [initXMin, initXMax] = computeDefaultAxisRange(defaultXPath, initialSetup);
   const [initYMin, initYMax] = computeDefaultAxisRange(defaultYPath, initialSetup);
 
-  // Configuration signals
   const [xAxisPath, setXAxisPathSignal] = createSignal<NumericSetupPath>(defaultXPath);
   const [yAxisPath, setYAxisPathSignal] = createSignal<NumericSetupPath>(defaultYPath);
   const [xMin, setXMinSignal] = createSignal<number>(initXMin);
@@ -216,7 +207,6 @@ export function createSweepController(
   const [colormap, setColormapSignal] = createSignal<CarpetColormapId>('viridis');
   const [showContours, setShowContoursSignal] = createSignal<boolean>(true);
 
-  // Execution & result signals
   const [status, setStatus] = createSignal<SweepStatus>('idle');
   const [completedCells, setCompletedCells] = createSignal<number>(0);
   const [totalCells, setTotalCells] = createSignal<number>(0);
@@ -231,7 +221,6 @@ export function createSweepController(
   const [applying, setApplying] = createSignal<boolean>(false);
   const [lastApplyResult, setLastApplyResult] = createSignal<SweepApplySummary | null>(null);
 
-  // Interaction & viewport signals
   const [hoveredCell, setHoveredCell] = createSignal<CarpetCellHover | null>(null);
   const [selectedCell, setSelectedCell] = createSignal<CarpetCellHover | null>(null);
   const [viewport, setViewport] = createSignal<CarpetViewportSnapshot | null>(null);
@@ -240,7 +229,6 @@ export function createSweepController(
     CARPET_METRIC_IDS.map((id) => CARPET_METRIC_CATALOG[id]),
   );
 
-  // Non-reactive internal handles
   let pool: SweepPoolRunner | null = null;
   let nativeRunner: NativeSweepRunner | null = options.nativeSweepRunner ?? null;
   const useNativeBackend = (): boolean =>
@@ -257,7 +245,6 @@ export function createSweepController(
   let runStartedAtMs = 0;
   let disposed = false;
 
-  // rAF-coalesced streaming batch (zero per-cell SolidJS writes or WebGL draws).
   let pendingCells: QueuedCellUpdate[] = [];
   let latestCompletedCount = 0;
   let flushRafId = 0;
@@ -517,7 +504,6 @@ export function createSweepController(
     if (completedRun) {
       syncRendererWithCompletedRun();
     } else if (partialGridBuffer) {
-      // R4-F40: Retain streamed partial cells when reopening modal during or after a cancelled sweep.
       const { request, xValues, yValues, cells } = partialGridBuffer;
       const xMeta = SWEEP_AXIS_BY_PATH[request.axes[0].path];
       const yMeta = SWEEP_AXIS_BY_PATH[request.axes[1].path];
@@ -592,11 +578,6 @@ export function createSweepController(
     }
   }
 
-  /**
-   * Starts a pooled dual-parameter sweep on background Workers while the live
-   * 3D viewport and live PhysicsWorker continue stepping uninterrupted.
-   * Serialized against concurrent start/cancel/release transitions (R4-F20).
-   */
   async function startSweep(runOptions?: SweepStartOptions): Promise<SweepResultV1 | null> {
     if (disposed) return null;
     const liveClient = host.getClient();
@@ -818,9 +799,6 @@ export function createSweepController(
         return result;
       }
 
-      // Register the completed aggregate on the live PhysicsWorker so one-click
-      // `applyCell()` executes Rust `sweep_apply` atomically.
-      // In tauri-hybrid native rayon mode, mark `crossBackend: true` per Contract §10.3 (< 1e-6).
       let regStale = false;
       const isCross = options.crossBackend === true || runUsesNative;
       const regOpts = isCross ? { crossBackend: true } : undefined;
@@ -881,7 +859,6 @@ export function createSweepController(
       return result;
     } catch (error) {
       await releaseActiveRun(sweepRunId);
-      // R4-F21: Tear down poisoned/broken pool so subsequent sweeps rebuild cleanly.
       if (activePool && (activePool.hasBrokenWorker || activePool.isDisposed)) {
         await destroyPool(activePool);
       }
@@ -901,7 +878,6 @@ export function createSweepController(
     }
   }
 
-  /** Immediately cancels any active background sweep and waits for pool cleanup. */
   async function cancelSweep(): Promise<void> {
     if (nativeRunner) {
       const nativeId = nativeRunner.activeRunId ?? activeRunId;
@@ -915,7 +891,6 @@ export function createSweepController(
     await targetPool.cancelSweep(idToCancel).catch(() => undefined);
   }
 
-  /** Exports the completed native Rayon sweep grid to Apache Parquet (Contract §8.6.2). */
   async function exportParquet(directPath?: string): Promise<FileSaveResult | null> {
     if (!useNativeBackend()) {
       const msg = 'Parquet 导出仅在原生桌面端（Tauri）宿主可用';
@@ -947,11 +922,6 @@ export function createSweepController(
     }
   }
 
-  /**
-   * One-click atomic cell application via live `PhysicsWorkerClient.applySweepCell`.
-   * Rejects cleanly with `E_STALE_REVISION` if `spec`/`setup`/`condition` diverged
-   * after the sweep was captured, without mutating the current setup.
-   */
   async function applyCell(ix: number, iy: number): Promise<SweepApplySummary | null> {
     if (applyInFlight) return null;
     const liveClient = host.getClient();
@@ -1008,7 +978,6 @@ export function createSweepController(
         const yValue = currentRun.yValues[iy]!;
 
         const cellMetrics = currentRun.result.metrics.map((series) => series.values[cellIndex]!);
-        // R4-F26: Never fall back to cellMetrics when ack.metrics is absent (prevents tautological bitExact=true).
         const hasAuthoritativeMetrics = Array.isArray(ack.metrics) && ack.metrics.length === cellMetrics.length;
         const appliedMetrics = hasAuthoritativeMetrics ? [...ack.metrics!] : [];
         let maxAbsDiff = hasAuthoritativeMetrics ? 0 : Number.POSITIVE_INFINITY;
@@ -1025,7 +994,6 @@ export function createSweepController(
         const isCrossBackend = options.crossBackend === true || useNativeBackend();
         const withinTolerance = isCrossBackend ? (hasAuthoritativeMetrics && maxAbsDiff < 1e-6) : bitExact;
 
-        // Read authoritative hashes & inputEventSeq without mutating the applied live state.
         const snap = await currentClient.captureSnapshot();
         const setupPatch: Partial<SetupV3> = {
           [xMeta.key]: xValue,
@@ -1102,7 +1070,6 @@ export function createSweepController(
     }
   }
 
-  /** Refreshes the live-setup crosshair on the carpet plot whenever user setup changes. */
   function notifyLiveConfigChanged(): void {
     syncCurrentSetupMarker();
     if (renderer) {
@@ -1171,14 +1138,12 @@ export function createSweepController(
   }
 
   return {
-    // Catalogs (static)
     axes: SWEEP_AXIS_CATALOG as readonly SweepAxisCatalogEntry[],
     gridPresets: SWEEP_GRID_PRESETS as readonly SweepGridPreset[],
     maneuverPresets: SWEEP_MANEUVER_PRESETS as readonly SweepManeuverPreset[],
     metrics: metricList,
     isNativeBackend: useNativeBackend,
     canExportParquet: useNativeBackend,
-    // Config accessors
     xAxisPath,
     yAxisPath,
     xMin,
@@ -1190,7 +1155,6 @@ export function createSweepController(
     metricId,
     colormap,
     showContours,
-    // Execution & state accessors
     status,
     completedCells,
     totalCells,
@@ -1204,11 +1168,9 @@ export function createSweepController(
     staleError,
     applying,
     lastApplyResult,
-    // Interaction & viewport accessors
     hoveredCell,
     selectedCell,
     viewport,
-    // Config mutators
     setXAxis,
     setYAxis,
     setXRange,
@@ -1218,7 +1180,6 @@ export function createSweepController(
     setMetric,
     setColormap,
     setShowContours,
-    // Actions
     startSweep,
     cancelSweep,
     applyCell,
@@ -1226,7 +1187,6 @@ export function createSweepController(
     mountCanvas,
     unmountCanvas,
     notifyLiveConfigChanged,
-    // Diagnostics & verification helpers
     getRenderer: () => renderer,
     getCellInfo,
     getPerfStats,

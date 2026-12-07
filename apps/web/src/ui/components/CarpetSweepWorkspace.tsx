@@ -21,10 +21,6 @@ function fmtNum(val: number | null | undefined, digits = 2): string {
   return val.toFixed(digits);
 }
 
-/**
- * Peer Dual-Parameter 2D Carpet Heatmap Sweep Workspace (Option A matte charcoal)
- * reusing the existing `SweepController` & `CarpetPlotRenderer`.
- */
 export function CarpetSweepWorkspace() {
   const store = useWorkstation();
   const exc = useExcitationTabs();
@@ -78,7 +74,6 @@ export function CarpetSweepWorkspace() {
 
   return (
     <section id="carpetSweepWorkspace" class="heatmap-workspace" aria-label="双参扫掠热力图室">
-      {/* Left Config Sidebar */}
       <div class="hm-sidebar">
         <div class="hm-title">
           <span>双参扫掠热力图室 · Carpet Sweep</span>
@@ -89,7 +84,6 @@ export function CarpetSweepWorkspace() {
           </Show>
         </div>
 
-        {/* X Axis */}
         <div class="hm-field">
           <div class="hm-label">
             <span>X 调校轴</span>
@@ -144,7 +138,6 @@ export function CarpetSweepWorkspace() {
           </div>
         </div>
 
-        {/* Y Axis */}
         <div class="hm-field">
           <div class="hm-label">
             <span>Y 调校轴</span>
@@ -199,7 +192,6 @@ export function CarpetSweepWorkspace() {
           </div>
         </div>
 
-        {/* Maneuver & Grid */}
         <div class="hm-field">
           <div class="hm-label">
             <span>扫掠实验工况</span>
@@ -245,7 +237,6 @@ export function CarpetSweepWorkspace() {
           </div>
         </div>
 
-        {/* Metric & Colormap */}
         <div class="hm-field">
           <div class="hm-label">
             <span>目标响应指标</span>
@@ -283,7 +274,6 @@ export function CarpetSweepWorkspace() {
           </div>
         </div>
 
-        {/* Status & Progress */}
         <div class="kv-cell" style={{ border: '1px solid var(--border)' }}>
           <div class="kv-k">状态 · 修订 {store.revisions().geometryRevision}/{store.revisions().setupRevision}</div>
           <div class="kv-v" id="sweepStatusText">{statusText()}</div>
@@ -292,7 +282,6 @@ export function CarpetSweepWorkspace() {
           </div>
         </div>
 
-        {/* Action buttons */}
         <div style={{ display: 'flex', gap: '6px' }}>
           <Show
             when={!isRunning()}
@@ -340,7 +329,6 @@ export function CarpetSweepWorkspace() {
         </button>
       </div>
 
-      {/* Right Stage: Carpet Heatmap Canvas */}
       <div class="hm-stage">
         <div class="hm-stage-head">
           <span style={{ 'font-weight': 600 }}>

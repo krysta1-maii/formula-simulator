@@ -221,7 +221,6 @@ function applyLocalMatrix(geometry, object) {
   return clone;
 }
 
-/** Assign planar UVs to degenerate constant-UV end-cap triangles so MikkTSpace produces orthogonal tangents (R2-F19). */
 function fixDegenerateCapUVs(geometry) {
   const clone = geometry.clone();
   const pos = clone.attributes.position;
@@ -280,7 +279,6 @@ function fixDegenerateCapUVs(geometry) {
   return clone;
 }
 
-/** Orthogonalize all primitive tangents against vertex normals via Gram-Schmidt before quantization (R2-F19). */
 function orthogonalizeDocumentTangents(doc) {
   for (const mesh of doc.getRoot().listMeshes()) {
     for (const primitive of mesh.listPrimitives()) {
@@ -316,7 +314,6 @@ function orthogonalizeDocumentTangents(doc) {
   }
 }
 
-/** Simulate 13-bit mesh-volume quantization matching @gltf-transform/functions quantizePosition=13. */
 function quantizeMeshPositions13(positions) {
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
@@ -330,7 +327,6 @@ function quantizeMeshPositions13(positions) {
   const cy = (minY + maxY) * 0.5;
   const cz = (minZ + maxZ) * 0.5;
   const halfSpan = Math.max(maxX - minX, maxY - minY, maxZ - minZ) * 0.5 || 1;
-  // 13-bit signed range: [-4095, 4095] (2^(13-1) - 1 = 4095)
   const qMax = (1 << 12) - 1;
   const out = new Float32Array(positions.length);
   for (let i = 0; i < positions.length; i += 3) {
@@ -344,11 +340,6 @@ function quantizeMeshPositions13(positions) {
   return out;
 }
 
-/**
- * Ensure conforming decal vertices stay strictly clear of 13-bit quantized host shells (R2-F11).
- * Steep ridges such as shark-fin-trim (offset only along +Y) can be swallowed by quantized side walls;
- * lifting affected vertices outward along the quantized host surface normal + decal normal removes all burial.
- */
 function ensureDecalClearsQuantizedHosts(name, geometry, hostShellNames, quantizedHostMeshes, offsetM = 0.0032) {
   if (!hostShellNames || hostShellNames.length === 0) return geometry;
   const hostEntries = hostShellNames.map((hostName) => quantizedHostMeshes.get(hostName)).filter(Boolean);
@@ -366,13 +357,11 @@ function ensureDecalClearsQuantizedHosts(name, geometry, hostShellNames, quantiz
     let px = pos[i * 3], py = pos[i * 3 + 1], pz = pos[i * 3 + 2];
     const isBuried = () => hostEntries.some((entry) => checkPointInsideAcceleratedShell(px, py, pz, entry.accel));
     if (!isBuried()) continue;
-    // Try re-projecting onto the quantized host shell along the vertex's outward normal or +Y (for shark-fin-trim)
     const nx = nrmAttr ? nrmAttr.getX(i) : 0;
     const ny = nrmAttr ? nrmAttr.getY(i) : 1;
     const nz = nrmAttr ? nrmAttr.getZ(i) : 0;
     const nLen = Math.hypot(nx, ny, nz) || 1;
     let outX = nx / nLen, outY = ny / nLen, outZ = nz / nLen;
-    // For shark-fin-trim ridge edges, include explicit lateral sign(z) outward push along the fin flank
     if (name === 'shark-fin-trim' && Math.abs(pz) > 1e-4) {
       const sideSign = pz > 0 ? 1 : -1;
       const bx = outX * 0.15;
@@ -381,7 +370,6 @@ function ensureDecalClearsQuantizedHosts(name, geometry, hostShellNames, quantiz
       const bLen = Math.hypot(bx, by, bz) || 1;
       outX = bx / bLen; outY = by / bLen; outZ = bz / bLen;
     }
-    // Cast inward from a point well outside along outDir to find exact quantized host surface
     origin.set(px + outX * 0.08, py + outY * 0.08, pz + outZ * 0.08);
     dir.set(-outX, -outY, -outZ);
     ray.set(origin, dir);
@@ -410,7 +398,6 @@ function ensureDecalClearsQuantizedHosts(name, geometry, hostShellNames, quantiz
         pz = bestHit.point.z + outZ * targetOffset;
       }
     }
-    // Safety nudge if still inside after quantization margin
     for (let step = 0; step < 8 && isBuried(); step += 1) {
       px += outX * 0.001;
       py += outY * 0.001;
@@ -536,7 +523,6 @@ function addPrimitive(doc, parent, materialCache, input) {
   const uvArray = new Float32Array(uv.array);
   let uvQuantization = input.uvQuantization || { offset: [0, 0], scale: [1, 1] };
   if (primitiveRole === 'decalPatch') {
-    // R2-F03: Convert bottom-up Three.js CanvasTexture UVs to glTF top-down V = 1 - v.
     for (let i = 0; i < uvArray.length; i += 2) {
       const u = uvArray[i];
       const v = uvArray[i + 1];
@@ -562,7 +548,6 @@ function addPrimitive(doc, parent, materialCache, input) {
       uvQuantization = { offset: [minU, minV], scale: [scaleU, scaleV] };
     }
   }
-  // R2-F21: Assert [0, 1] bounds on all normalized UV inputs before quantization
   for (let i = 0; i < uvArray.length; i += 1) {
     const val = uvArray[i];
     if (!Number.isFinite(val) || val < -1e-6 || val > 1 + 1e-6) {
@@ -950,7 +935,6 @@ async function verifyReadback(document, sourcePrimitives, glb) {
     primitives.push(metadata);
   }
 
-  // R2-F11: Real quantized-decal vs quantized-host-shell 3-ray parity penetration verification for all 17 conforming decals
   const quantizedShellAccels = new Map();
   for (const dec of decodedPrimitives.values()) {
     if (dec.primitiveRole === 'closedShell') {

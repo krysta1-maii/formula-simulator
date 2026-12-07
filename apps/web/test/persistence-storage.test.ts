@@ -35,14 +35,13 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
       spec: { chassisPreset: 'lightweight', dryMass: '675' },
       setup: { fuelMass: '22', wheelRateF: 185, tireCompound: 'C5' },
     }));
-    // v2 condition & view are flat objects (no schemaVersion envelope)
     store.setItem(STORAGE_KEYS.conditionV2, JSON.stringify({
       venue: 'provingGround',
       regime: 'cruise',
       friction: '1.15',
       speedKph: '210',
       speedHold: true,
-      steerDeg: 7.5, // transient input MUST be stripped
+      steerDeg: 7.5,
     }));
     store.setItem(STORAGE_KEYS.viewV2, JSON.stringify({
       units: 'kg',
@@ -56,7 +55,6 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
     expect(res.sources).toEqual({ setup: 'v2', condition: 'v2', view: 'v2' });
     expect(res.migratedGroups.sort()).toEqual(['condition', 'setup', 'view']);
 
-    // Verify migrated values + new v5 view defaults + input stripped.
     expect(res.config.spec.wheelbase).toBe(CHASSIS_PRESETS.lightweight.wheelbase);
     expect(res.config.spec.dryMass).toBe(675);
     expect(res.config.spec.chassisPreset).toBe('custom');
@@ -73,7 +71,6 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
     expect(res.config.view.showBrakeGlow).toBe(true);
     expect(res.config.input).toEqual(RIG_DEFAULTS.input);
 
-    // Old v2 keys MUST remain untouched, and new v3 keys MUST exist without transient input.
     expect(store.getItem(STORAGE_KEYS.setupV2)).not.toBeNull();
     expect(store.getItem(STORAGE_KEYS.conditionV2)).not.toBeNull();
     expect(store.getItem(STORAGE_KEYS.viewV2)).not.toBeNull();
@@ -81,7 +78,6 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
     expect(writtenCondV3.schemaVersion).toBe(3);
     expect('steerDeg' in writtenCondV3.condition).toBe(false);
 
-    // Idempotence: second load reads directly from v3 without re-migrating.
     const second = loadPersistedRigConfig(store);
     expect(second.sources).toEqual({ setup: 'v3', condition: 'v3', view: 'v3' });
     expect(second.migratedGroups).toEqual([]);
@@ -105,7 +101,6 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
 
     for (const combo of combinations) {
       const store = new MemoryStorage();
-      // Always seed v2 when v3 is also present to prove v3 takes precedence per group.
       if (combo.setup !== 'none') {
         store.setItem(STORAGE_KEYS.setupV2, JSON.stringify({
           schemaVersion: 2, spec: {}, setup: { wheelRateF: 120 },
@@ -168,7 +163,6 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
     expect(res.config.setup.wheelRateR).toBe(195);
     expect(res.config.condition.slope).toBe(3.5);
     expect(res.config.view.xray).toBe(true);
-    // Corrupt v3 keys MUST NOT be silently overwritten.
     expect(store.getItem(STORAGE_KEYS.setupV3)).toBe(corruptSetupV3);
     expect(store.getItem(STORAGE_KEYS.conditionV3)).toBe(corruptCondV3);
     expect(store.getItem(STORAGE_KEYS.viewV3)).toBe(corruptViewV3);
@@ -187,7 +181,6 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
     expect(first.issues[0]?.group).toBe('view');
     expect(store.getItem(STORAGE_KEYS.viewV3)).toBeNull();
 
-    // Next boot with write restored completes only the remaining view group.
     store.failWriteKeys.clear();
     const second = loadPersistedRigConfig(store);
     expect(second.issues).toEqual([]);
@@ -202,7 +195,7 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
     const store = new MemoryStorage();
     store.setItem(STORAGE_KEYS.legacyV1, JSON.stringify({
       ...LEGACY_MODERN_V07,
-      mass: 1050, // > 1000 dry cap -> dryMass=1000, fuelMass=50
+      mass: 1050,
       friction: 1.25,
       wheelRateF: 165,
       steer: 9,
@@ -212,22 +205,18 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
     const res = loadPersistedRigConfig(store);
     expect(res.issues).toEqual([]);
     expect(res.sources).toEqual({ setup: 'v1', condition: 'v1', view: 'v1' });
-    // Upgraded 6-dim modern geometry
     expect(res.config.spec.wheelbase).toBe(CHASSIS_PRESETS.modern.wheelbase);
     expect(res.config.spec.trackFront).toBe(CHASSIS_PRESETS.modern.trackFront);
     expect(res.config.spec.trackRear).toBe(CHASSIS_PRESETS.modern.trackRear);
     expect(res.config.spec.wheelRadius).toBe(CHASSIS_PRESETS.modern.wheelRadius);
     expect(res.config.spec.tireWidthF).toBe(CHASSIS_PRESETS.modern.tireWidthF);
     expect(res.config.spec.tireWidthR).toBe(CHASSIS_PRESETS.modern.tireWidthR);
-    // Mass split: target 1050 -> dry clamped to 1000, fuel back-solved to 50
     expect(res.config.spec.dryMass).toBe(1000);
     expect(res.config.setup.fuelMass).toBe(50);
     expect(res.config.condition.surfaceGrip).toBe(1.25);
     expect(res.config.setup.wheelRateF).toBe(165);
-    // Transient inputs stripped
     expect(res.config.input).toEqual(RIG_DEFAULTS.input);
 
-    // If any layered key exists, v1 MUST NOT bleed into missing groups.
     const storeMixed = new MemoryStorage();
     storeMixed.setItem(STORAGE_KEYS.legacyV1, JSON.stringify({ wheelRateF: 250, speedKph: 290 }));
     storeMixed.setItem(STORAGE_KEYS.viewV2, JSON.stringify({ xray: true }));
@@ -278,7 +267,6 @@ describe('Contract §2.7 localStorage v0.8.0/v1/v2 -> v3 lossless migration & JS
     expect(imported.condition?.speedKph).toBe(240);
     expect(imported.view?.units).toBe('kg');
 
-    // Rejects prototype pollution and corrupt JSON.
     expect(() => importSetupSheetJson('{"__proto__":{"polluted":true}}')).toThrow();
     expect(() => importSetupSheetJson('{broken')).toThrow();
   });

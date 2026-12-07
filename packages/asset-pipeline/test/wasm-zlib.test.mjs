@@ -24,7 +24,6 @@ test('deterministic WASM zlib emits canonical RFC 1952 gzip (level 9, mtime=0, O
   assert.equal(gzA.readUInt32LE(4), 0, 'mtime must be 0');
   assert.equal(gzA[9], 3, 'OS byte must be Unix (3)');
 
-  // Triple roundtrip: WASM gunzip, Node C++ gunzipSync, Web DecompressionStream
   assert.equal(gunzipWasm(gzA).equals(payload), true);
   assert.equal(gunzipSync(gzA).equals(payload), true);
   const stream = new Blob([gzA]).stream().pipeThrough(new DecompressionStream('gzip'));

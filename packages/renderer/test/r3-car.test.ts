@@ -7,7 +7,6 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import type { RigConfigV3, SpecV3 } from '@fs01/protocol';
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
-// eslint-disable-next-line import/no-unresolved
 import * as ref from '../../asset-pipeline/src/deformation.mjs';
 import {
   AERO_FRONT_BASE_RAD,
@@ -61,7 +60,6 @@ const refDims = (d: (typeof DIMS_CASES)[number]) => ({
   tireWidthR: d.tireWidthR,
 });
 
-/** Deterministic sample points spanning each zone's interesting breakpoints. */
 function samplePoints(): [number, number, number][] {
   const xs = [-2.4, -1.9, -1.7, -1.6, -1.4, -1.3, -1.2, -0.9, -0.58, -0.3, 0.0, 0.18, 0.3, 0.7, 1.2, 2.1, 2.6];
   const zs = [-0.9, -0.6, -0.3, -0.1, 0, 0.1, 0.22, 0.4, 0.668, 0.9];
@@ -123,7 +121,6 @@ describe('R3-2 bodyDeform: CPU-vs-reference parity (all deformation zones)', () 
       const stay = stayConstsFromManifest(meta);
       for (const sign of [-1, 1]) {
         for (const w of [0, 0.25, 0.6, 1]) {
-          // a point along the reference stay axis, offset sideways
           const x = -1.15 + 0.04 * w;
           const y = 0.115 + (0.34 - 0.115) * w + 0.004;
           const z = sign * (0.664 + (0.3674762547016144 - 0.664) * w) + 0.003;
@@ -157,7 +154,6 @@ describe('R3-2 bodyDeform: uniform-only dimension updates', () => {
     const v = uniforms.values;
     expect(v.wheelbase).toBe(lastCase.wheelbase);
     expect(v.aeroFlapRearRad).toBe(-0.2);
-    // idempotent: re-applying identical dims performs zero uniform writes
     const w = uniforms.writeCount;
     uniforms.update(refDims(lastCase) as never, [0.1, -0.2]);
     expect(uniforms.writeCount).toBe(w);
@@ -173,11 +169,6 @@ describe('R3-2 bodyDeform: uniform-only dimension updates', () => {
     }
   });
 });
-
-
-/* ------------------------------------------------------------------------------------------ */
-/* Real GLB fixture                                                                            */
-/* ------------------------------------------------------------------------------------------ */
 
 let fixture: CarAssetInput | null = null;
 async function loadFixture(): Promise<CarAssetInput> {
@@ -237,7 +228,6 @@ function syntheticFrame(
   core[o['arb_twist_deg']! + 1] = -2;
   core[o['arb_torque_nm']!] = 120;
   core[o['arb_torque_nm']! + 1] = -80;
-  // Exact WASM frame.rs:448-451 absolute aero flap angles
   const level = (Math.max(0, Math.min(100, opts.aeroLevel ?? 65)) - 65) / 100;
   const balance = (Math.max(38, Math.min(52, opts.aeroBalance ?? 44)) - 44) / 100;
   ext[FRAME_EXTENSION_OFFSETS['aero_flap_rad']!] = AERO_FRONT_BASE_RAD - (level * 0.24 + balance * 0.35);
@@ -255,7 +245,7 @@ describe('R3-2 real GLB: dequantized source parts vs deformation.mjs (all 9 zone
     expect(parts.filter((p) => p.isTextDecal).length).toBe(7);
     const zones = new Set(parts.map((p) => p.zoneId));
     for (const z of [0, 1, 2, 3, 4, 5, 6, 254, 255]) {
-      if (z === 0 || z === 1) continue; // front/rear not used by GLB nodes themselves (used by procedural parts)
+      if (z === 0 || z === 1) continue;
       expect(zones.has(z)).toBe(true);
     }
   });
@@ -276,7 +266,6 @@ describe('R3-2 real GLB: dequantized source parts vs deformation.mjs (all 9 zone
           if (part.zoneId === 254) e = ref.deformRearFloorStayPoint(p, part.weight![i]!, rd, meta);
           else if (part.zoneId === 255) e = ref.deformRearWingFlapLocalToWorld(p, rd, 0.2);
           else e = ref.deformPoint(Object.keys(ref.ZONE_IDS).find((n) => ref.ZONE_IDS[n] === part.zoneId)!, p, rd);
-          // deformSourcePartCPU stores float32 output (GPU precision): tolerance ~ 1 ulp at metre scale.
           expect(Math.abs(mine[k * 3]! - e.x)).toBeLessThan(5e-7);
           expect(Math.abs(mine[k * 3 + 1]! - e.y)).toBeLessThan(5e-7);
           expect(Math.abs(mine[k * 3 + 2]! - e.z)).toBeLessThan(5e-7);
@@ -347,7 +336,6 @@ describe('R3-2 createCar: draw calls, zero rebuilds, zero Raycaster on dim updat
       const { core, ext } = syntheticFrame(specOf(DIMS_CASES[2]!), { frameSeq: 5, aeroLevel: 100, aeroBalance: 38 });
       car.updateDims(specOf(DIMS_CASES[2]!));
       car.applyFrame(core, ext, { setup: { tireCompound: 'C5' }, input: { steerDeg: 0 } } as unknown as RigConfigV3);
-      // Max downforce delta: rear = -(0.35*0.30) + (-0.06*0.35) = -0.126 rad
       expect(car.uniforms.values.aeroFlapRearRad).toBeCloseTo(-0.126, 12);
       expect(counts.calls).toBe(0);
       car.dispose();
@@ -371,7 +359,6 @@ describe('R3.1-3 active aero decoding, rear wing camber & endplate clearance (R3
   it('decodes WASM absolute flap angles to delta: [0,0] before frame_seq>0, 0 deg at neutral, <=0.954 m at max downforce', async () => {
     const car = createCar({ assets: await loadFixture(), spec: SPEC0 });
 
-    // 1) Before first valid frame (frame_seq === 0): zero delta even if ext is zeroed.
     const preFrame = syntheticFrame(SPEC0, { frameSeq: 0 });
     preFrame.ext[FRAME_EXTENSION_OFFSETS['aero_flap_rad']!] = 0;
     preFrame.ext[FRAME_EXTENSION_OFFSETS['aero_flap_rad']! + 1] = 0;
@@ -380,13 +367,11 @@ describe('R3.1-3 active aero decoding, rear wing camber & endplate clearance (R3
     expect(car.uniforms.values.aeroFlapFrontRad).toBe(0);
     expect(car.uniforms.values.aeroFlapRearRad).toBe(0);
 
-    // 2) Neutral config (aeroLevel=65, aeroBalance=44 -> ext=[-0.32, -0.25]): 0 deg extra deflection.
     const neutral = syntheticFrame(SPEC0, { frameSeq: 1, aeroLevel: 65, aeroBalance: 44 });
     car.applyFrame(neutral.core, neutral.ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: 0 } } as unknown as RigConfigV3);
     expect(car.uniforms.values.aeroFlapFrontRad).toBeCloseTo(0, 12);
     expect(car.uniforms.values.aeroFlapRearRad).toBeCloseTo(0, 12);
 
-    // 3) Max downforce (aeroLevel=100, aeroBalance=38): exact delta and rearFlap2 max Y <= 0.954 m (no endplate penetration).
     const maxDf = syntheticFrame(SPEC0, { frameSeq: 2, aeroLevel: 100, aeroBalance: 38 });
     car.applyFrame(maxDf.core, maxDf.ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: 0 } } as unknown as RigConfigV3);
     expect(car.uniforms.values.aeroFlapFrontRad).toBeCloseTo(-0.063, 12);
@@ -394,7 +379,7 @@ describe('R3.1-3 active aero decoding, rear wing camber & endplate clearance (R3
 
     const shadowParts = buildProceduralShadowBodyParts();
     const rearFlap2Parts = shadowParts.filter((p) => p.zone === ZONE.rearWingFlap2Local);
-    expect(rearFlap2Parts.length).toBe(3); // flap2 + Gurney + electric-cyan accent stripe
+    expect(rearFlap2Parts.length).toBe(3);
     let maxFlap2Y = -Infinity;
     for (const part of rearFlap2Parts) {
       const pos = part.geometry.getAttribute('position');
@@ -429,13 +414,11 @@ describe('R3.1-3 ARB 4-bar kinematics, rear suspension/CV boots & dynamic torsio
         expect(kin.length).toBe(4);
         for (const row of kin) {
           expect(row.linkLengthErrorMm).toBeLessThan(0.5);
-          // Verify no branch flip (stays smoothly near ARB_REST_ANGLE ~ pi + 0.15)
           const diffFromRest = Math.abs(Math.atan2(Math.sin(row.armAngleRad - (Math.PI + 0.15)), Math.cos(row.armAngleRad - (Math.PI + 0.15))));
           expect(diffFromRest).toBeLessThan(0.9);
           if (pose === DEFAULT_PACKAGING_ROCKER_POSES[0]) {
             const key = `${row.axle}:${row.side}`;
             if (prevAngles[key] !== undefined) {
-              // Arm angle in body space is invariant to wheelbase L (zero jump across L=3.20..3.90)
               expect(Math.abs(row.armAngleRad - prevAngles[key]!)).toBeLessThan(1e-6);
             }
             prevAngles[key] = row.armAngleRad;
@@ -449,7 +432,6 @@ describe('R3.1-3 ARB 4-bar kinematics, rear suspension/CV boots & dynamic torsio
   it('initializes non-zero static wheel/suspension/CV-boot matrices at creation time and independent rear upright bosses', async () => {
     const car = createCar({ assets: await loadFixture(), spec: SPEC0 });
     const m = new Matrix4();
-    // Before ANY applyFrame() call, wheels, wishbones, rods, and all 4 rear CV boots must have non-zero scale.
     for (let i = 0; i < 4; i += 1) {
       car.suspension.meshes.tyres.getMatrixAt(i, m);
       expect(Math.abs(m.determinant())).toBeGreaterThan(1e-4);
@@ -460,7 +442,6 @@ describe('R3.1-3 ARB 4-bar kinematics, rear suspension/CV boots & dynamic torsio
       car.suspension.meshes.cvBoots.getMatrixAt(i, m);
       expect(Math.abs(m.determinant())).toBeGreaterThan(0.5);
     }
-    // Independent rear upright hardpoints: aCorner attribute covers all 4 corners with distinct rear pushrod boss Y.
     const kitGeo = car.suspension.meshes.kit.geometry;
     const cornerAttr = kitGeo.getAttribute('aCorner');
     const posAttr = kitGeo.getAttribute('position');
@@ -481,7 +462,6 @@ describe('R3.1-3 ARB 4-bar kinematics, rear suspension/CV boots & dynamic torsio
     expect(seen.size).toBe(4);
     expect(rearMaxY).toBeGreaterThan(0.22);
     expect(rearMinY).toBeLessThan(-0.22);
-    // Skid blocks follow ZONE.bridge across wheelbase changes.
     const longSpec = { ...SPEC0, wheelbase: 3.9 } as SpecV3;
     car.updateDims(longSpec);
     const skidRef = [REF_DIMS.xF - 0.56, REF_DIMS.xF - 1.38, REF_DIMS.xR + 1.12, REF_DIMS.xR + 0.5];
@@ -504,12 +484,10 @@ describe('R3.1-3 ARB 4-bar kinematics, rear suspension/CV boots & dynamic torsio
     expect(heavyParams.arbForceFullN[0]).toBeGreaterThan(baseParams.arbForceFullN[0] * 1.5);
     expect(heavyParams.arbTorqueFullNm[1]).toBeLessThan(heavyParams.arbTorqueFullNm[0]);
 
-    // ARB force normalization drives thermal response even when torque is 0.
     const byForce = arbThermalCPU(0, 1400);
     expect(byForce.emissive).toBeGreaterThan(0.5);
     expect(byForce.color[0]).toBeGreaterThan(byForce.color[2]);
 
-    // Pure symmetric heave rotates both ARB helix endpoints rigidly (theta0 === theta1 !== 0).
     const [th0, th1] = helixEndpointsRad(true, 0, 0.25);
     expect(th0).toBeCloseTo(0.25, 12);
     expect(th1).toBeCloseTo(0.25, 12);
@@ -546,17 +524,13 @@ describe('R3.1-3 steering wheel rotation, texture wiring, shadows & merged text 
       spec: SPEC0,
     });
 
-    // Shadows enabled on Halo/helmet/active flaps and steering wheel; disabled on decals.
     expect(car.bodyMeshes.shadowParts.castShadow).toBe(true);
     expect(car.bodyMeshes.steeringWheel.castShadow).toBe(true);
     expect(car.bodyMeshes.textDecals.castShadow).toBe(false);
 
-    // Rubber bump wired to tyres and CV boots.
     expect((car.suspension.meshes.tyres.material as any).bumpMap).toBe(mockBump);
     expect((car.suspension.meshes.cvBoots.material as any).bumpMap).toBe(mockBump);
 
-    // Steering wheel rotates around column X axis strictly from solved front wheel quaternions
-    // (never uncommitted draft config.input.steerDeg) and shifts with dFront.
     const { core, ext } = syntheticFrame(SPEC0, { frameSeq: 1 });
     const qOff = CORE_FRAME_OFFSETS['wheel_quat']!;
     const setFrontWheelQuats = (q: Quaternion): void => {
@@ -567,29 +541,23 @@ describe('R3.1-3 steering wheel rotation, texture wiring, shadows & merged text 
         core[qOff + wi * 4 + 3] = q.z;
       }
     };
-    // Straight wheels with draft input.steerDeg=15 -> steering wheel MUST remain at 0.
     car.applyFrame(core, ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: 15 } } as unknown as RigConfigV3);
     expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(0, 9);
 
-    // +15 deg front wheels with conflicting draft steerDeg=-18 -> exact +15 deg wheel rotation.
     setFrontWheelQuats(new Quaternion().setFromEuler(new Euler(0, 15 * (Math.PI / 180), 0, 'YZX')));
     car.applyFrame(core, ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: -18 } } as unknown as RigConfigV3);
     expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(-15 * (Math.PI / 180) * STEERING_WHEEL_RATIO, 9);
 
-    // -12 deg front wheels -> exact -12 deg wheel rotation.
     setFrontWheelQuats(new Quaternion().setFromEuler(new Euler(0, -12 * (Math.PI / 180), 0, 'YZX')));
     car.applyFrame(core, ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: 0 } } as unknown as RigConfigV3);
     expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(12 * (Math.PI / 180) * STEERING_WHEEL_RATIO, 9);
 
-    // Front wheel quaternions carrying yaw + pitch/roll: verify right-handed atan2(-R20, R00)
-    // extracts exact +10 deg steer (with non-zero x*z).
     setFrontWheelQuats(new Quaternion().setFromEuler(new Euler(0.2, 10 * (Math.PI / 180), 0.15, 'YZX')));
     car.applyFrame(core, ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: 0 } } as unknown as RigConfigV3);
     expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(-10 * (Math.PI / 180) * STEERING_WHEEL_RATIO, 9);
     car.updateDims({ ...SPEC0, wheelbase: 3.8 } as SpecV3);
     expect(car.bodyMeshes.steeringWheel.position.x).toBeCloseTo(STEERING_WHEEL_PIVOT[0] + 0.2, 9);
 
-    // Merged text decals carry valid per-vertex aUvClamp vec4 across all 7 atlas regions.
     const uvClampAttr = car.bodyMeshes.textDecals.geometry.getAttribute('aUvClamp');
     expect(uvClampAttr).toBeDefined();
     expect(uvClampAttr.itemSize).toBe(4);
@@ -653,7 +621,6 @@ describe('R3.1-3 real-mesh on-demand probes & negative tests (R3-F02, R3-F10)', 
   it('negative tests: probes catch uncambered rear-wing-flap2, buried decal vertex, shifted stay & out-of-envelope ARB', async () => {
     const car = createCar({ assets: await loadFixture(), spec: SPEC0 });
 
-    // Negative 1: Flat (uncambered) rear-wing-flap2 MUST trigger buried decal vertices & > 0.5 mm error.
     const flatFlap2 = makeFlapGeometry({
       zFrom: -0.511,
       zTo: 0.511,
@@ -672,10 +639,9 @@ describe('R3.1-3 real-mesh on-demand probes & negative tests (R3-F02, R3-F10)', 
     expect(flatRes.rearWingDecalMaxErrMm).toBeGreaterThan(0.5);
     expect(flatRes.passed).toBe(false);
 
-    // Negative 2: Inject a buried vertex into `rear-wing-decal` -> MUST be caught.
     const rwDecalOrig = car.sourceParts.find((p) => p.name === 'rear-wing-decal')!;
     const buriedPos = new Float32Array(rwDecalOrig.position);
-    buriedPos[1] = buriedPos[1]! + 0.008; // push 8 mm upward into flap2 core
+    buriedPos[1] = buriedPos[1]! + 0.008;
     const carWithBuriedDecal = {
       ...car,
       sourceParts: car.sourceParts.map((p) => (p.name === 'rear-wing-decal' ? { ...p, position: buriedPos } : p)),
@@ -684,7 +650,6 @@ describe('R3.1-3 real-mesh on-demand probes & negative tests (R3-F02, R3-F10)', 
     expect(buriedRes.quantizedDecalBuriedVertices).toBeGreaterThanOrEqual(1);
     expect(buriedRes.passed).toBe(false);
 
-    // Negative 3: Shift `rear-floor-stays` sideways by 3 mm -> real 3D anchor probe MUST catch it.
     const staysOrig = car.sourceParts.find((p) => p.name === 'rear-floor-stays')!;
     const shiftedStayPos = new Float32Array(staysOrig.position);
     for (let i = 0; i < shiftedStayPos.length; i += 3) {
@@ -698,7 +663,6 @@ describe('R3.1-3 real-mesh on-demand probes & negative tests (R3-F02, R3-F10)', 
     expect(stayRes.rearFloorStaysMaxErrMm).toBeGreaterThan(1.5);
     expect(stayRes.passed).toBe(false);
 
-    // Negative 4: Out-of-envelope ARB geometry (real unmocked `arbs[0]` displaced upward) -> MUST be caught.
     const arb0 = car.suspension.arbs[0] as { barY: number };
     const origBarY = arb0.barY;
     try {
@@ -711,7 +675,6 @@ describe('R3.1-3 real-mesh on-demand probes & negative tests (R3-F02, R3-F10)', 
       arb0.barY = origBarY;
     }
 
-    // Sanity: buildRearWingFlap2Geometry itself has positive spanwise camber at span tips.
     const goodFlap2 = buildRearWingFlap2Geometry();
     const gPos = goodFlap2.getAttribute('position');
     let centerMinY = Infinity;

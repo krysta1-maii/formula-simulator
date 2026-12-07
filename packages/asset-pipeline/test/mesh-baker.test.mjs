@@ -106,9 +106,7 @@ test('floor REF mapping is deliberately non-identity and deformPoint handles all
   assert.ok(Math.abs(mapped.x - (REF_DIMS.xR + 0.397)) < 1e-12);
   const bodyPoint = deformPoint('bodyRearBridge', [0.25, 0.5, 0.1], REF_DIMS);
   assert.deepEqual(bodyPoint, { x: 0.25, y: 0.5, z: 0.1 });
-  // 4-arg numeric overload must use REF_DIMS without passing numeric z into normalizeDims
   assert.deepEqual(deformPoint('front', 0.25, 0.5, 0.1), { x: 0.25, y: 0.5, z: 0.1 });
-  // 5-arg numeric overload with custom dims
   const customDims = { wheelbase: 3.9, trackFront: 1.75, trackRear: 1.72, wheelRadius: 0.39, tireWidthF: 0.5, tireWidthR: 0.5 };
   assert.deepEqual(
     deformPoint('front', 0.25, 0.5, 0.1, customDims),
@@ -348,7 +346,6 @@ test('full GLB bake integration (FS01_BAKE_TEST=1)', { skip: process.env.FS01_BA
       assert.ok(!JSON.stringify(binding).includes('padPlate'));
     }
 
-    // Verify top-down UV polarity on decoded GLB for upright vertical decals (R2-F03)
     await MeshoptDecoder.ready;
     const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.decoder': MeshoptDecoder });
     const doc = await io.read(join(outputDir, 'fs01-2026-car.glb'));

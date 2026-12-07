@@ -247,7 +247,6 @@ describe('CARPET_METRIC_CATALOG & Marching Squares iso-contours', () => {
     const valid = new Uint8Array(nx * ny);
     valid.fill(1);
 
-    // Analytic surface: f(ix, iy) = ix + 2 * iy
     for (let ix = 0; ix < nx; ix += 1) {
       for (let iy = 0; iy < ny; iy += 1) {
         values[ix * ny + iy] = ix + 2 * iy;
@@ -259,7 +258,6 @@ describe('CARPET_METRIC_CATALOG & Marching Squares iso-contours', () => {
     const segs = extractMarchingSquaresContours(values, valid, nx, ny, levels);
     expect(segs.length).toBeGreaterThan(20);
 
-    // For every emitted endpoint (u, v), evaluate analytic f(u*nx - 0.5, v*ny - 0.5) === level
     for (const seg of segs) {
       const x0 = seg.u0 * nx - 0.5;
       const y0 = seg.v0 * ny - 0.5;
@@ -269,13 +267,11 @@ describe('CARPET_METRIC_CATALOG & Marching Squares iso-contours', () => {
       expect(x1 + 2 * y1).toBeCloseTo(seg.level, 5);
     }
 
-    // Saddle case (case 5): BL=10, BR=0, TR=10, TL=0 -> 2 segments at level 5
-    const saddleVals = new Float64Array([10, 0, 0, 10]); // ix=0:[10,0], ix=1:[0,10]
+    const saddleVals = new Float64Array([10, 0, 0, 10]);
     const saddleMask = new Uint8Array([1, 1, 1, 1]);
     const saddleSegs = extractMarchingSquaresContours(saddleVals, saddleMask, 2, 2, [5]);
     expect(saddleSegs).toHaveLength(2);
 
-    // Mask out one corner -> 0 segments emitted for masked quad
     saddleMask[0] = 0;
     expect(extractMarchingSquaresContours(saddleVals, saddleMask, 2, 2, [5])).toHaveLength(0);
   });
@@ -313,7 +309,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
       metricOrder: ['cplvN', 'brakeDistM', 'bottomMs'],
     });
 
-    // Stream all 1,024 cells (1 infeasible trim cell at (0, 0), rest valid)
     for (let ix = 0; ix < nx; ix += 1) {
       for (let iy = 0; iy < ny; iy += 1) {
         const idx = ix * ny + iy;
@@ -327,10 +322,9 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
       }
     }
 
-    // Dirty-flag coalescing: single render uploads textures once!
     renderer.setCurrentSetupPoint(170, 44);
     renderer.render();
-    expect(mock.texImage2DCalls).toBe(2); // colorTex + maskTex allocated once
+    expect(mock.texImage2DCalls).toBe(2);
     expect(mock.texSubImage2DCalls).toBe(0);
 
     const vp1 = renderer.getViewportSnapshot();
@@ -340,7 +334,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(vp1.contourLevels.length).toBe(8);
     expect(vp1.valueMin).toBeCloseTo(120, 6);
 
-    // Metric switch recomputes range & re-uploads via texSubImage2D (no texture reallocation)
     renderer.setMetric('brakeDistM');
     renderer.render();
     expect(mock.texImage2DCalls).toBe(2);
@@ -349,12 +342,10 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(vp2.metricId).toBe('brakeDistM');
     expect(vp2.valueMax).toBeLessThan(70);
 
-    // Pointer interaction hit-testing (3 pointer + 2 WebGL context lifecycle listeners)
     renderer.attachInteraction();
     expect(listenerCount()).toBe(5);
 
     const plot = renderer.getPlotRect();
-    // Click near center of cell (10, 20): clientX = rect.left(10) + plot.x + (10.5/32)*plot.width
     const targetLocalX = plot.x + (10.5 / nx) * plot.width;
     const targetLocalY = plot.y + (1 - 20.5 / ny) * plot.height;
     dispatch('pointermove', { clientX: 10 + targetLocalX, clientY: 20 + targetLocalY });
@@ -372,11 +363,9 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(onClick).toHaveBeenCalledTimes(1);
     expect(onClick.mock.calls[0]![0]!.cellIndex).toBe(10 * ny + 20);
 
-    // Outside plot clears hover
     dispatch('pointerleave', {});
     expect(onHover).toHaveBeenLastCalledWith(null);
 
-    // Bulk load SweepResultV1
     const mockResult: SweepResultV1 = {
       runId: 'run-1',
       status: 'completed',
@@ -409,7 +398,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(renderer.getViewportSnapshot().nx).toBe(16);
     expect(renderer.getViewportSnapshot().validCount).toBe(256);
 
-    // Idempotent 0-leak disposal
     renderer.dispose();
     renderer.dispose();
     expect(renderer.disposed).toBe(true);
@@ -438,8 +426,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
       metricId: 'cplvN',
     });
 
-    // Warmup with full 1,024-cell smooth physical surface + 30 dirty streaming renders
-    // so V8 optimizes rebuildDerivedData() + extractMarchingSquaresIntoBuffer() prior to timing.
     const smoothMetric = (ix: number, iy: number, phase: number): number =>
       150 + Math.sin(ix * 0.25 + phase) * 40 + Math.cos(iy * 0.25) * 35 + ix * 1.2;
 
@@ -457,8 +443,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     }
     renderer.resetPerfStats();
 
-    // Benchmark 120 streaming frames (16 cells arriving per frame on a smooth physical
-    // response surface, rebuilding Marching Squares contours + uploading textures each frame)
     for (let f = 0; f < 120; f += 1) {
       const phase = (f + 1) * 0.005;
       for (let k = 0; k < 16; k += 1) {
@@ -477,7 +461,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(streamStats.cpuMs.p95).toBeGreaterThanOrEqual(0);
     expect(Number.isFinite(streamStats.cpuMs.max)).toBe(true);
 
-    // Benchmark 120 pure hover/overlay frames -> 0 texture/contour re-uploads!
     renderer.resetPerfStats();
     for (let f = 0; f < 120; f += 1) {
       renderer.setHoveredCell(f % 32, (f * 5) % 32);
@@ -487,7 +470,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(hoverStats.uploadCount).toBe(0);
     expect(Number.isFinite(hoverStats.cpuMs.p95)).toBe(true);
     expect(hoverStats.cpuMs.p95).toBeGreaterThanOrEqual(0);
-    // v0.9.0 §1.3: report-only timing telemetry (no fragile sub-2ms CPU jitter hard-block)
     console.log(
       `[telemetry] carpet-plot 32x32 benchmark: streamP95=${streamStats.cpuMs.p95.toFixed(3)}ms streamMax=${streamStats.cpuMs.max.toFixed(3)}ms hoverP95=${hoverStats.cpuMs.p95.toFixed(3)}ms`,
     );
@@ -533,15 +515,12 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     renderer.render();
 
     const vp = renderer.getViewportSnapshot();
-    // R4-F19: vertical colorbar gradient 'to top'
     expect(vp.colorbarCssGradient).toContain('linear-gradient(to top');
-    // R4-F40: ticks aligned to cell centers (0.5/n .. (n-0.5)/n)
     expect(vp.xTicks[0]!.normPos).toBeCloseTo(0.5 / nx, 9);
     expect(vp.xTicks[vp.xTicks.length - 1]!.normPos).toBeCloseTo((nx - 0.5) / nx, 9);
     expect(vp.yTicks[0]!.normPos).toBeCloseTo(0.5 / ny, 9);
     expect(vp.yTicks[vp.yTicks.length - 1]!.normPos).toBeCloseTo((ny - 0.5) / ny, 9);
 
-    // P3: Hover throttling — moving within the same cell only emits once
     renderer.attachInteraction();
     const plot = renderer.getPlotRect();
     const cx = 10 + plot.x + (3.2 / nx) * plot.width;
@@ -550,7 +529,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     dispatch('pointermove', { clientX: cx + 1, clientY: cy + 1 });
     expect(onHover).toHaveBeenCalledTimes(1);
 
-    // R4-F28: Context loss prevents GL draws and context restored rebuilds resources
     let prevented = false;
     dispatch('webglcontextlost', { preventDefault: () => { prevented = true; } });
     expect(prevented).toBe(true);
@@ -561,7 +539,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     dispatch('webglcontextrestored', {});
     expect(mock.drawArraysCalls).toBeGreaterThan(drawsBefore);
 
-    // R4-F28: Dispose releases context via WEBGL_lose_context and removes all listeners
     renderer.dispose();
     expect(loseContextCalls).toBe(1);
     expect(listenerCount()).toBe(0);
@@ -592,7 +569,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
   });
 
   it('P2-5, P3-1 & P3-2: guards NaN contours, preserves cancelled(3), emits single populated applySweepResult viewport event, clears stale cell metrics, grows contour VBO dynamically, and normalizes CSS-scaled pointer hit', () => {
-    // 1. P2-5(a): NaN / Infinity guard in extractMarchingSquaresContours even if validMask is 1
     const nanVals = new Float64Array([10, Number.NaN, 20, 30]);
     const allValid = new Uint8Array([1, 1, 1, 1]);
     const nanSegs = extractMarchingSquaresContours(nanVals, allValid, 2, 2, [15, 25]);
@@ -607,7 +583,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     };
 
     const listeners = new Map<string, Set<(e: unknown) => void>>();
-    // CSS-scaled canvas: rect is 260x180 (0.5x of cssWidth 520 x cssHeight 360)
     const canvas = {
       width: 520,
       height: 360,
@@ -640,7 +615,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     });
     renderer.resize(520, 360, 1);
 
-    // 2. P2-5(b) & P3-2: applySweepResult preserves cancelled(3) and notifies once with populated counts
     const sweepResult: SweepResultV1 = {
       runId: 'run-cancel',
       status: 'cancelled',
@@ -652,7 +626,7 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
         { metric: 'cplvN', values: new Float64Array([100, 200, Number.NaN, Number.NaN]) },
         { metric: 'brakeDistM', values: new Float64Array([50, 52, Number.NaN, Number.NaN]) },
       ],
-      cellStatus: new Uint16Array([0, 0, 3, 1]), // 2 ok, 1 cancelled(3), 1 trim(1)
+      cellStatus: new Uint16Array([0, 0, 3, 1]),
       cellTrim: [],
       physicsConfigHash: '0'.repeat(64),
       experimentConfigHash: '0'.repeat(64),
@@ -678,7 +652,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(cancelledCell?.status).toBe('cancelled');
     expect(cancelledCell?.statusCode).toBe(3);
 
-    // 3. P3-2: overwriting an existing cell with failed/partial metrics clears stale metricStore values
     renderer.setCell(0, 0, { cplvN: 111, brakeDistM: 55 }, 'ok');
     expect(renderer.getCellInfo(0, 0)?.metrics.brakeDistM).toBe(55);
     renderer.setCell(0, 0, { cplvN: 120 }, 'ok');
@@ -688,10 +661,8 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(renderer.getCellInfo(0, 0)?.metrics.cplvN).toBeUndefined();
     expect(Number.isNaN(renderer.getCellInfo(0, 0)!.metricValue)).toBe(true);
 
-    // 4. P3-1: CSS-scaled pointer hit test (rect 260x180 vs css 520x360)
     renderer.attachInteraction();
     const plot = renderer.getPlotRect();
-    // Center of cell (1, 1) in CSS space
     const cssX = plot.x + (1.5 / 2) * plot.width;
     const cssY = plot.y + (1 - 1.5 / 2) * plot.height;
     const scaledClientX = 10 + cssX * (260 / 520);
@@ -703,7 +674,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(onHover.mock.calls[0]![0]!.ix).toBe(1);
     expect(onHover.mock.calls[0]![0]!.iy).toBe(1);
 
-    // 5. P2-5(c): Dynamic contour buffer & GPU VBO growth beyond 16,384 segments on dense 64x64 saddle grid
     const nDense = 64;
     const denseVals = Array.from({ length: nDense }, (_, i) => i);
     renderer.setGridConfig({
@@ -713,7 +683,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
       yValues: denseVals,
       metricId: 'cplvN',
     });
-    // Checkerboard 0 / 100 across 64x64 produces 63*63*16*2 = 127,008 segments (> 16,384)
     for (let ix = 0; ix < nDense; ix += 1) {
       for (let iy = 0; iy < nDense; iy += 1) {
         renderer.setCell(ix, iy, { cplvN: (ix + iy) % 2 === 0 ? 0 : 100 }, 'ok');
@@ -721,7 +690,6 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     }
     const bufferDataBefore = bufferDataCalls;
     renderer.render();
-    // GPU contour VBO must have grown via gl.bufferData (exceeding initial 16,384-segment capacity)
     expect(bufferDataCalls).toBeGreaterThan(bufferDataBefore);
 
     renderer.dispose();

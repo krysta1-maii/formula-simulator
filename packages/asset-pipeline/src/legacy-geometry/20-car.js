@@ -1,7 +1,3 @@
-/* =========================================================================
-   20-car.js — 2026 FIA F1 bodywork, active aero, cockpit, livery & shared helpers
-   ========================================================================= */
-
 const CAR = {
   dynamicGroup: null,
   bodyworkGroup: null,
@@ -87,19 +83,14 @@ const CAR = {
 
 const TAU = Math.PI * 2;
 
-/* ------------------------------ shared assets ------------------------------ */
-
 function createTorsionStripeTexture() {
   if (typeof document === 'undefined' || typeof makeCanvas !== 'function' || typeof canvasTexture !== 'function') return null;
   const size = 512;
   const canvas = makeCanvas(size, size);
   const ctx = canvas.getContext('2d');
-  // Neutral bright metallic titanium base so thermal material.color modulation
-  // tints the bar cleanly while keeping longitudinal inspection stripes ultra-crisp.
   ctx.fillStyle = '#c4ccd6';
   ctx.fillRect(0, 0, size, size);
 
-  // Subtle brushed circumferential lathe sheen + axial graduation rings.
   ctx.fillStyle = 'rgba(255,255,255,0.06)';
   for (let y = 0; y < size; y += 8) ctx.fillRect(0, y, size, 2);
   ctx.fillStyle = 'rgba(18,24,32,0.32)';
@@ -108,8 +99,6 @@ function createTorsionStripeTexture() {
     ctx.fillRect(0, y - 2, size, 4);
   }
 
-  // Four high-contrast white longitudinal torsion-check paint stripes at u = 0, 0.25, 0.5, 0.75
-  // flanked by razor-sharp dark borders so barber-pole helical twist pops at every distance.
   const drawStripe = (uCenter, coreW, borderW, accent) => {
     const cx = uCenter * size;
     for (const shift of [-size, 0, size]) {
@@ -119,7 +108,6 @@ function createTorsionStripeTexture() {
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(x - coreW * 0.5, 0, coreW, size);
       if (accent) {
-        // Subtle twin hairline inner groove on the primary 0-deg reference stripe.
         ctx.fillStyle = '#1e2836';
         ctx.fillRect(x - 2, 0, 4, size);
         ctx.fillStyle = '#ffffff';
@@ -147,7 +135,6 @@ function createVernierDialTexture() {
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, size, size);
 
-  // Dark anodized circular vernier bezel with crisp metallic outer ring.
   ctx.beginPath();
   ctx.arc(half, half, half - 6, 0, TAU);
   ctx.fillStyle = '#151b24';
@@ -156,14 +143,12 @@ function createVernierDialTexture() {
   ctx.strokeStyle = '#9aa8b8';
   ctx.stroke();
 
-  // Inner concentric machined bore ring.
   ctx.beginPath();
   ctx.arc(half, half, half * 0.54, 0, TAU);
   ctx.lineWidth = 4;
   ctx.strokeStyle = 'rgba(180,196,214,0.42)';
   ctx.stroke();
 
-  // Degree tick marks every 5 deg, bold major ticks every 15 deg, 0 deg at top (+Y).
   for (let deg = 0; deg < 360; deg += 5) {
     const rad = (deg - 90) * (Math.PI / 180);
     const isMajor = deg % 15 === 0;
@@ -178,7 +163,6 @@ function createVernierDialTexture() {
     ctx.stroke();
   }
 
-  // Cyan 0-deg reference triangle wedge at 12 o'clock.
   ctx.beginPath();
   ctx.moveTo(half, 18);
   ctx.lineTo(half - 22, 66);
@@ -211,12 +195,10 @@ function initCarAssets() {
   cone.userData.shared = true;
   CAR.shared.cone = cone;
 
-  // Unit torus used for ribbed CV boots and rack bellows.
   const torus = new THREE.TorusGeometry(1, 0.12, 6, 22);
   torus.userData.shared = true;
   CAR.shared.torus = torus;
 
-  // Shared unit primitives for torsion bars, slim hydraulic dampers & compact rockers.
   const box = new THREE.BoxGeometry(1, 1, 1);
   box.userData.shared = true;
   CAR.shared.box = box;
@@ -425,8 +407,6 @@ function markShared(mesh) {
   return mesh;
 }
 
-/* ------------------------------ scene-graph helpers ------------------------------ */
-
 function instanceMaterial(material) {
   if (!material) return material;
   CAR.assets.instanceMaterials.add(material);
@@ -528,8 +508,6 @@ function disposeGroupChildren(group, options = {}) {
   const materialSet = new Set();
   group.traverse((object) => {
     if (object.geometry) geometries.add(object.geometry);
-    // X-ray replaces the live material, so the displaced original is also an
-    // owned resource. Flatten both forms into one set to preserve de-duplication.
     const candidates = [object.material, object.userData && object.userData.originalMaterial];
     for (const candidate of candidates) {
       if (Array.isArray(candidate)) candidate.forEach((item) => { if (item) materialSet.add(item); });
@@ -618,8 +596,6 @@ function applyWheelVisibility(force = false) {
   }
 }
 
-/* ------------------------------ core geometry helpers ------------------------------ */
-
 function roundedRectShape(width, height, radius) {
   const w = width;
   const h = height;
@@ -657,7 +633,6 @@ function makeRoundedBox(width, height, depth, radius, material) {
   return new THREE.Mesh(makeRoundedBoxGeometry(width, height, depth, radius), material);
 }
 
-/** Merge an array of BufferGeometries into one compact geometry to keep draw/geometry counts lean. */
 function mergeBufferGeometries(geos, { disposeInputs = true } = {}) {
   const valid = geos.filter(Boolean);
   let totalVerts = 0;
@@ -717,7 +692,6 @@ function mergeBufferGeometries(geos, { disposeInputs = true } = {}) {
   return merged;
 }
 
-/** Mirror a BufferGeometry across Z = 0, flipping Z normals and triangle winding to stay outward-facing. */
 function mirrorGeometryZ(src) {
   const geo = src.clone();
   const pos = geo.attributes.position;
@@ -774,9 +748,6 @@ function mirrorGeometryZ(src) {
   return geo;
 }
 
-/**
- * Closed loft through superellipse cross-sections (used for fallback chassis).
- */
 function makeLoftGeometry(sections, { segments = 32, exponent = 0.7, capStart = true, capEnd = true } = {}) {
   const sorted = [...sections].sort((a, b) => a.x - b.x);
   const count = sorted.length;
@@ -840,11 +811,6 @@ function makeLoftMesh(sections, material, options) {
   return new THREE.Mesh(makeLoftGeometry(sections, options), material);
 }
 
-/**
- * Sculpted swept cambered inverted-NACA wing airfoil along Z (chord runs in -X).
- * Pitch < 0 raises the -X trailing edge upward for authentic F1 downforce pitch.
- * Dedicated crease-split end-caps ensure crisp reflections and outward normals.
- */
 function makeSweptAirfoilGeometry({
   spanSteps = 18,
   profileSegs = 22,
@@ -853,7 +819,7 @@ function makeSweptAirfoilGeometry({
   capEnd = true
 }) {
   const halfSegs = Math.max(4, Math.floor(profileSegs / 2));
-  const ringVerts = halfSegs * 2 + 1; // split seam at TE (j=0 upper TE, j=halfSegs LE, j=2*halfSegs lower TE)
+  const ringVerts = halfSegs * 2 + 1;
   const positions = [];
   const uvs = [];
   const indices = [];
@@ -871,12 +837,9 @@ function makeSweptAirfoilGeometry({
     const pitch = sec.pitch ?? 0;
     const isUpper = j <= halfSegs;
     const phase = isUpper ? (1 - j / halfSegs) : ((j - halfSegs) / halfSegs);
-    // Cosine clustering packs resolution at LE and TE for crisp silhouette.
     const u = 0.5 * (1 - Math.cos(phase * Math.PI));
     const su = Math.sqrt(Math.max(0, u));
-    // NACA 4-digit thickness distribution with finite 1.4 mm TE for clean lighting.
     const yt = Math.max(0.0007, 0.5 * th * (2.969 * su - 1.260 * u - 3.516 * u * u + 2.843 * u * u * u - 1.015 * u * u * u * u));
-    // Inverted F1 downforce camber: concave scooped upper deck, convex suction underside.
     const yc = -camber * c * 4 * u * (1 - u) * (1 - 0.15 * u);
     const lx = -u * c;
     const ly = yc + (isUpper ? yt : -yt);
@@ -908,7 +871,6 @@ function makeSweptAirfoilGeometry({
         indices.push(a, b, bn, a, bn, an);
       }
     }
-    // Close crisp finite trailing edge strip between lower TE (ringVerts-1) and upper TE (0).
     const aTE = s * ringVerts + (ringVerts - 1);
     const anTE = s * ringVerts;
     const bTE = (s + 1) * ringVerts + (ringVerts - 1);
@@ -954,10 +916,6 @@ function makeSweptAirfoilGeometry({
   return geo;
 }
 
-/**
- * Swept flattened-teardrop airfoil loft along an arbitrary 3D curve (used for
- * 2026 Halo hoop/pillar, mirror stays, T-cam stalk/bar, and floor stay rods).
- */
 function makeAirfoilSweepGeometry(curvePoints, {
   segments = 48,
   profileSegs = 18,
@@ -976,13 +934,11 @@ function makeAirfoilSweepGeometry(curvePoints, {
   const evalChord = typeof chordFn === 'function' ? chordFn : () => (chordFn || 0.048);
   const evalThick = typeof thickFn === 'function' ? thickFn : () => (thickFn || 0.026);
 
-  // Build symmetrical streamlined teardrop profile in (U=chord, V=thickness).
   const profile = [];
   for (let j = 0; j < profileSegs; j += 1) {
     const a = (j / profileSegs) * TAU;
     const ca = Math.cos(a);
     const sa = Math.sin(a);
-    // Streamlined airfoil teardrop: rounded leading nose (+U), gently tapered tail (-U).
     const uNorm = ca;
     const taper = 0.72 + 0.28 * ((ca + 1) * 0.5);
     const vNorm = sa * Math.pow(Math.max(0.08, (ca + 1.04) * 0.5), 0.34) * taper;
@@ -1019,7 +975,6 @@ function makeAirfoilSweepGeometry(curvePoints, {
       prevU = tmpU.clone();
     }
 
-    // Ensure right-handed basis (U x V = T) for provably outward normals.
     if (new THREE.Vector3().crossVectors(tmpU, tmpV).dot(tmpT) < 0) {
       tmpV.negate();
     }
@@ -1077,7 +1032,6 @@ function makeAirfoilSweepGeometry(curvePoints, {
   return geo;
 }
 
-/** Streamlined aerodynamic teardrop pod along X (+X nose, -X tail). */
 function makeTeardropPodGeometry(length, height, width, {
   segsX = 18,
   segsR = 16,
@@ -1089,12 +1043,11 @@ function makeTeardropPodGeometry(length, height, width, {
   const uvs = [];
   const indices = [];
 
-  // Peak radius normalization for u^a * (1-u)^b.
   const uPeak = nosePower / (nosePower + tailPower);
   const peakVal = Math.pow(uPeak, nosePower) * Math.pow(1 - uPeak, tailPower);
 
   for (let ix = 0; ix <= segsX; ix += 1) {
-    const u = ix / segsX; // 0 = nose (+L/2), 1 = tail (-L/2)
+    const u = ix / segsX;
     const x = (0.5 - u) * length;
     const rawR = u <= 0 || u >= 1 ? 0 : Math.pow(u, nosePower) * Math.pow(1 - u, tailPower) / peakVal;
     const r = Math.max(0.0004, rawR);
@@ -1117,8 +1070,6 @@ function makeTeardropPodGeometry(length, height, width, {
       const an = ix * segsR + next;
       const b = (ix + 1) * segsR + ir;
       const bn = (ix + 1) * segsR + next;
-      // +ix goes -X, +ir goes (+Z -> +Y) -> (+ix) x (+ir) = (-X) x (-X_rot) -> outward verified below:
-      // At ang=0 (+Z): (+ir)=(0,+1,0), (+ix)=(-1,0,0) -> (+ir) x (+ix) = (0,1,0)x(-1,0,0)=(0,0,+1) = OUTWARD!
       indices.push(a, an, bn, a, bn, b);
     }
   }
@@ -1131,7 +1082,6 @@ function makeTeardropPodGeometry(length, height, width, {
   return geo;
 }
 
-/** Legacy extruded airfoil helper kept for clean compatibility. */
 function makeWingElement({ chord, span, thickness = 0.022, material, x, y, angle = 0, direction = 1 }) {
   const shape = new THREE.Shape();
   shape.moveTo(0, 0);
@@ -1196,17 +1146,9 @@ function makeFlatShape(points, material, { rotateFlat = true, y = 0 } = {}) {
   return mesh;
 }
 
-/* ------------------------------ spatial raycast accelerator ------------------------------ */
-
 const _spInvMat = new THREE.Matrix4();
 const _spLocalOrigin = new THREE.Vector3();
 
-/**
- * Lightweight zero-dependency local-space 3D uniform spatial grid for exact
- * double-sided ray-triangle intersection (3D DDA traversal). Cached on
- * geometry.userData.__spatialGrid so each target mesh is indexed once per build
- * and GC'd cleanly when the geometry is disposed.
- */
 function getMeshSpatialGrid(mesh) {
   const geo = mesh && mesh.geometry;
   if (!geo || !geo.attributes || !geo.attributes.position) return null;
@@ -1600,8 +1542,6 @@ function raycastSpatialTargets(raycaster, targets) {
   return raycastSpatialMeshes(raycaster, meshes);
 }
 
-/* ------------------------------ surface projection helpers ------------------------------ */
-
 function withDoubleSideTargets(targets, fn) {
   const saved = [];
   const visit = (obj) => {
@@ -1625,11 +1565,6 @@ function withDoubleSideTargets(targets, fn) {
   }
 }
 
-/**
- * Project a subdivided UV patch cleanly onto curved target bodywork meshes so
- * decals and painted livery stripes wrap seamlessly with ZERO buried vertices
- * and ZERO floating gaps.
- */
 function makeConformingPatchGeometry(raycaster, targets, {
   uSteps = 14,
   vSteps = 6,
@@ -1710,7 +1645,6 @@ function makeConformingPatchGeometry(raycaster, targets, {
   return geo;
 }
 
-/** Measure exact world-space AABB of an object (works for baked & fallback meshes). */
 function measureObjectBox(obj) {
   const box = new THREE.Box3();
   if (!obj) return box;
@@ -1718,8 +1652,6 @@ function measureObjectBox(obj) {
   box.setFromObject(obj);
   return box;
 }
-
-/* ------------------------------ high-DPI 2026 livery & UI textures ------------------------------ */
 
 function makeTextMaterial(key, width, height, draw, { side = THREE.FrontSide } = {}) {
   if (CAR.decalCache.has(key)) return CAR.decalCache.get(key);
@@ -1753,12 +1685,10 @@ function makeDecal(material, width, height, { position, rotation = [0, 0, 0], re
   return mesh;
 }
 
-/** Bold forward-slanted 2026 racing number #26 on Glacier Pearl White nose upper deck. */
 function textMaterialNumberNose() {
   return makeTextMaterial('number-nose-26', 512, 512, (ctx, w, h) => {
     ctx.save();
     ctx.translate(w * 0.5, h * 0.5);
-    // Crisp technical micro-stripe framing above and below.
     ctx.fillStyle = 'rgba(18, 206, 188, 0.96)';
     ctx.fillRect(-165, -188, 330, 10);
     ctx.fillStyle = 'rgba(220, 32, 22, 0.98)';
@@ -1768,10 +1698,8 @@ function textMaterialNumberNose() {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = '900 295px "Arial Narrow", "Helvetica Neue", Arial, sans-serif';
-    // Deep saturated racing crimson-vermilion offset speed shadow.
     ctx.fillStyle = 'rgba(220, 32, 22, 0.96)';
     ctx.fillText('26', 11, -2);
-    // Deep Midnight Blue crisp primary number (high contrast against pearl white nose).
     ctx.fillStyle = 'rgba(10, 22, 42, 0.98)';
     ctx.fillText('26', 0, -10);
 
@@ -1783,11 +1711,9 @@ function textMaterialNumberNose() {
   });
 }
 
-/** High-DPI sidepod wordmark conformed smoothly along Deep Midnight Blue flanks. */
 function textMaterialSidepod(side) {
   return makeTextMaterial('sidepod-26-' + side, 1024, 256, (ctx, w, h) => {
     ctx.save();
-    // Slanted aero Vermilion + Electric Teal dynamic speed slashes.
     ctx.beginPath();
     ctx.moveTo(28, 198);
     ctx.lineTo(132, 34);
@@ -1806,7 +1732,6 @@ function textMaterialSidepod(side) {
     ctx.fillStyle = 'rgba(18, 208, 190, 0.96)';
     ctx.fill();
 
-    // Primary Glacier Pearl White italic wordmark.
     ctx.save();
     if (ctx.transform) ctx.transform(1, 0, -0.16, 1, 0, 0);
     ctx.textBaseline = 'middle';
@@ -1815,7 +1740,6 @@ function textMaterialSidepod(side) {
     ctx.fillText('FS-26', 252, 108);
     ctx.restore();
 
-    // Sharp underline & 2026 technical spec caption.
     ctx.fillStyle = 'rgba(18, 208, 190, 0.95)';
     ctx.fillRect(222, 174, 340, 6);
     ctx.fillStyle = 'rgba(220, 32, 22, 0.97)';
@@ -1824,7 +1748,6 @@ function textMaterialSidepod(side) {
     ctx.font = '700 30px ui-monospace, "SF Mono", monospace';
     ctx.fillText('ACTIVE AERO  ·  50/50 HYBRID', 224, 214);
 
-    // Bold trailing #26 accent badge.
     ctx.save();
     if (ctx.transform) ctx.transform(1, 0, -0.16, 1, 0, 0);
     ctx.fillStyle = 'rgba(220, 32, 22, 0.97)';
@@ -1835,7 +1758,6 @@ function textMaterialSidepod(side) {
   });
 }
 
-/** Rear wing upper active-flap rear face wordmark (moves with 2026 active aero!). */
 function textMaterialRearWingFlap() {
   return makeTextMaterial('rear-wing-flap-26', 1024, 256, (ctx, w, h) => {
     ctx.save();
@@ -1857,7 +1779,6 @@ function textMaterialRearWingFlap() {
   });
 }
 
-/** Front wing endplate outer-wall technical ACTIVE AERO micro-stencil. */
 function textMaterialFrontEndplate() {
   return makeTextMaterial('fw-ep-26', 512, 256, (ctx, w, h) => {
     ctx.save();
@@ -1876,7 +1797,6 @@ function textMaterialFrontEndplate() {
   });
 }
 
-/** Rear wing flared endplate outer-wall graphic. */
 function textMaterialRearEndplate() {
   return makeTextMaterial('rw-ep-26', 512, 512, (ctx, w, h) => {
     ctx.save();
@@ -1899,7 +1819,6 @@ function textMaterialRearEndplate() {
   });
 }
 
-/** Shark fin bold #26 graphic. */
 function textMaterialFinNumber() {
   return makeTextMaterial('fin-number-26', 512, 384, (ctx, w, h) => {
     ctx.save();
@@ -1918,11 +1837,9 @@ function textMaterialFinNumber() {
   });
 }
 
-/** Authentic FIA cockpit shoulder safety badges: Yellow ERS HV lightning triangle + Red N/E circles. */
 function textMaterialMarshalBadges() {
   return makeTextMaterial('marshal-badges-26', 512, 192, (ctx, w, h) => {
     ctx.save();
-    // 1. Yellow ERS High-Voltage Warning Triangle.
     ctx.beginPath();
     ctx.moveTo(96, 26);
     ctx.lineTo(164, 150);
@@ -1933,7 +1850,6 @@ function textMaterialMarshalBadges() {
     ctx.lineWidth = 8;
     ctx.strokeStyle = '#111418';
     ctx.stroke();
-    // Lightning bolt inside triangle.
     ctx.beginPath();
     ctx.moveTo(104, 56);
     ctx.lineTo(82, 100);
@@ -1945,7 +1861,6 @@ function textMaterialMarshalBadges() {
     ctx.fillStyle = '#111418';
     ctx.fill();
 
-    // 2. Red 'N' (Neutral) marshal circle.
     ctx.beginPath();
     ctx.arc(258, 96, 54, 0, TAU);
     ctx.fillStyle = '#e5251a';
@@ -1959,7 +1874,6 @@ function textMaterialMarshalBadges() {
     ctx.font = '900 66px "Helvetica Neue", Arial, sans-serif';
     ctx.fillText('N', 258, 98);
 
-    // 3. Red 'E' (Fire Extinguisher) marshal circle.
     ctx.beginPath();
     ctx.arc(406, 96, 54, 0, TAU);
     ctx.fillStyle = '#e5251a';
@@ -1979,37 +1893,31 @@ function createSteeringOledTexture() {
   if (ctx.clearRect) ctx.clearRect(0, 0, 256, 128);
   ctx.fillStyle = '#070b12';
   ctx.fillRect(0, 0, 256, 128);
-  // Top RGB RPM shift LED bar.
   for (let i = 0; i < 15; i += 1) {
     ctx.fillStyle = i < 5 ? '#18e06c' : i < 10 ? '#ff321e' : '#2ea8ff';
     ctx.fillRect(10 + i * 16, 6, 11, 10);
   }
-  // Divider grid lines.
   ctx.fillStyle = 'rgba(20, 216, 196, 0.35)';
   ctx.fillRect(8, 24, 240, 2);
   ctx.fillRect(88, 28, 2, 72);
   ctx.fillRect(168, 28, 2, 72);
-  // Center gear display.
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#eef6ff';
   ctx.font = '900 56px ui-monospace, monospace';
   ctx.fillText('6', 128, 66);
-  // Left speed / delta.
   ctx.fillStyle = '#14d8c4';
   ctx.font = '700 22px ui-monospace, monospace';
   ctx.fillText('318', 46, 52);
   ctx.fillStyle = '#40e87a';
   ctx.font = '700 15px ui-monospace, monospace';
   ctx.fillText('-0.14', 46, 82);
-  // Right ERS / X-MODE active aero status.
   ctx.fillStyle = '#f5d21a';
   ctx.font = '700 18px ui-monospace, monospace';
   ctx.fillText('92%', 212, 52);
   ctx.fillStyle = '#ff5436';
   ctx.font = '700 14px ui-monospace, monospace';
   ctx.fillText('X-AERO', 212, 82);
-  // Bottom ERS deploy bar.
   ctx.fillStyle = '#162230';
   ctx.fillRect(12, 106, 232, 14);
   ctx.fillStyle = '#14d8c4';
@@ -2023,7 +1931,6 @@ function createSteeringOledTexture() {
   return tex;
 }
 
-/** High-DPI per-build instanceMaterial for F1 butterfly steering wheel telemetry OLED screen (reuses cached TEX.steeringOled). */
 function makeSteeringOledMaterial() {
   let tex = null;
   if (typeof TEX !== 'undefined' && TEX) {
@@ -2043,7 +1950,6 @@ function createRadiatorCoreTexture() {
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#090c10';
   ctx.fillRect(0, 0, 256, 256);
-  // Fine horizontal aluminum cooling tubes + vertical corrugated louver fins.
   ctx.fillStyle = 'rgba(72, 82, 96, 0.55)';
   for (let y = 0; y < 256; y += 8) {
     ctx.fillRect(0, y, 256, 2);
@@ -2064,7 +1970,6 @@ function createRadiatorCoreTexture() {
   return tex;
 }
 
-/** Per-build instanceMaterial for slanted dark metallic radiator honeycomb core inside sidepod ducts (reuses cached TEX.radiatorCore). */
 function makeRadiatorCoreMaterial() {
   let tex = null;
   if (typeof TEX !== 'undefined' && TEX) {
@@ -2083,9 +1988,6 @@ function makeRadiatorCoreMaterial() {
   }));
 }
 
-/* ------------------------------ bespoke 2026 sub-component builders ------------------------------ */
-
-/** Sculpted modern 2026 F1 Bell HP77 / W17 aero helmet + balaclava + flush carbon HANS yoke + flat 3-inch harness. */
 function buildAeroHelmetAssembly(cx, cy) {
   const group = new THREE.Group();
   group.name = 'driver-helmet-assembly';
@@ -2095,8 +1997,7 @@ function buildAeroHelmetAssembly(cx, cy) {
     return t * t * (3 - 2 * t);
   };
 
-  // Eyeport parametric envelope (Bell HP77 curved brow + subtle nose-bridge dip + swept temple corners).
-  const EYE_THETA_MAX = 1.04; // +/- 59.6 deg panoramic wrap-around past temples
+  const EYE_THETA_MAX = 1.04;
   const eyePhiTop = (th) => {
     const u = th / EYE_THETA_MAX;
     return 0.338 - 0.026 * u * u;
@@ -2115,7 +2016,6 @@ function buildAeroHelmetAssembly(cx, cy) {
     return Math.pow(Math.pow(Math.abs(nu), 3.4) + Math.pow(Math.abs(nv), 3.4), 1 / 3.4);
   };
 
-  // Single authoritative Bell HP77 parametric shell evaluator (theta=0 -> +X front, +theta -> +Z right, phi -> -Y..+Y).
   const evalHelmetRaw = (theta, phi, withEyeRecess = true) => {
     const cPhi = Math.cos(phi);
     const sPhi = Math.sin(phi);
@@ -2126,12 +2026,10 @@ function buildAeroHelmetAssembly(cx, cy) {
     let ry = 0.117 * sPhi;
     let rz = 0.103 * cPhi * sTh;
 
-    // Sleek aero forehead rake above eyeport brow into domed crown.
     if (cTh > 0 && sPhi > 0.30) {
       rx -= 0.008 * cTh * (sPhi - 0.30);
     }
 
-    // Tapered angular F1 jawline, forward duckbill chin-bar & crisp lower chin aero spoiler lip.
     if (sPhi < 0.08) {
       const jawT = clamp((0.08 - sPhi) / 0.68, 0, 1);
       const fwdT = clamp((cTh + 0.10) / 1.10, 0, 1);
@@ -2141,30 +2039,25 @@ function buildAeroHelmetAssembly(cx, cy) {
         const chinFwd = Math.pow(cf, 1.32) * Math.sin(clamp((0.08 - sPhi) / 0.78, 0, 1) * Math.PI * 0.86);
         rx += 0.025 * chinFwd;
         ry -= 0.005 * chinFwd;
-        // Crisp lower chin aero lip ridge.
         const lipW = Math.pow(cf, 1.55) * Math.exp(-Math.pow((sPhi + 0.44) / 0.11, 2));
         rx += 0.0075 * lipW;
       }
     }
 
-    // Subtle FIA 8860 flat cheek planes & temple contour.
     if (Math.abs(sTh) > 0.56 && sPhi < 0.30) {
       const cheekW = Math.pow((Math.abs(sTh) - 0.56) / 0.44, 1.25) * clamp((0.30 - sPhi) / 0.58, 0, 1);
       rz *= (1 - 0.052 * cheekW);
     }
 
-    // Integrated swept rear Bell HP77 aerodynamic diffuser spoiler (-X, upper-mid back).
     if (cTh < -0.22 && sPhi > 0.04 && sPhi < 0.62) {
       const rearFwd = Math.pow(clamp((-cTh - 0.22) / 0.78, 0, 1), 1.42);
       const rearVert = Math.sin(clamp((sPhi - 0.04) / 0.58, 0, 1) * Math.PI);
       const spW = rearFwd * rearVert;
-      // Twin subtle aero flow channels on the upper rear diffuser winglet.
       const ridge = 1 + 0.14 * Math.exp(-Math.pow((Math.abs(sTh) - 0.34) / 0.14, 2));
       rx -= 0.026 * spW * ridge;
       ry += 0.0095 * spW * ridge;
     }
 
-    // Recessed panoramic eyeport pocket so mirror visor seats cleanly inside the shell (never pasted on top).
     if (withEyeRecess && Math.abs(theta) < EYE_THETA_MAX * 1.12 && phi > -0.10 && phi < 0.42) {
       const rEye = evalEyeRadius(theta, phi);
       if (rEye < 1.04) {
@@ -2187,7 +2080,6 @@ function buildAeroHelmetAssembly(cx, cy) {
     const pp0 = evalHelmetRaw(theta, Math.max(-Math.PI * 0.48, phi - eps), withEyeRecess);
     const dtx = pt1[0] - pt0[0], dty = pt1[1] - pt0[1], dtz = pt1[2] - pt0[2];
     const dpx = pp1[0] - pp0[0], dpy = pp1[1] - pp0[1], dpz = pp1[2] - pp0[2];
-    // dP/dphi x dP/dtheta = (+Y) x (+Z) = +X outward at front center.
     let nx = dpy * dtz - dpz * dty;
     let ny = dpz * dtx - dpx * dtz;
     let nz = dpx * dty - dpy * dtx;
@@ -2196,7 +2088,6 @@ function buildAeroHelmetAssembly(cx, cy) {
     return [p[0] + nx * offset, p[1] + ny * offset, p[2] + nz * offset, nx, ny, nz];
   };
 
-  // Build outward-wound curved surface patch directly on the parametric helmet surface.
   const makeHelmetPatch = ({ uSteps, vSteps, evalThetaPhi, offset = 0.0014, withEyeRecess = true }) => {
     const pos = [];
     const uvs = [];
@@ -2229,7 +2120,6 @@ function buildAeroHelmetAssembly(cx, cy) {
     return geo;
   };
 
-  // 1. High-res main Glacier Pearl Bell HP77 carbon helmet shell (segU=48, segV=32).
   {
     const segU = 48;
     const segV = 32;
@@ -2267,7 +2157,6 @@ function buildAeroHelmetAssembly(cx, cy) {
     group.add(shellMesh);
   }
 
-  // Helper mapping normalized unit-square (su, sv in [-1, 1]) cleanly onto rounded superellipse (p=3.4) with zero sharp corners.
   const mapEyeSuperellipse = (su, sv, scale = 1.0) => {
     const rMax = Math.max(Math.abs(su), Math.abs(sv));
     if (rMax < 1e-6) {
@@ -2283,7 +2172,6 @@ function buildAeroHelmetAssembly(cx, cy) {
     return [th, ph];
   };
 
-  // 2. Wrap-around curved panoramic iridescent mirror visor (MAT.visir) seamlessly bridging recessed eyeport.
   const visorGeo = makeHelmetPatch({
     uSteps: 32,
     vSteps: 12,
@@ -2295,7 +2183,6 @@ function buildAeroHelmetAssembly(cx, cy) {
   visorMesh.position.set(cx, cy, 0);
   group.add(visorMesh);
 
-  // 3. Dark rubber eyeport gasket ring + recessed chin air-intake vent (merged MAT.alcantara).
   const rubberParts = [];
   {
     const ringSegs = 64;
@@ -2325,7 +2212,6 @@ function buildAeroHelmetAssembly(cx, cy) {
       const b = i + 1;
       const d = stride + i;
       const e = d + 1;
-      // ang goes +su -> +sv (CCW in (theta,phi)), so outward band is (a, b, e), (a, e, d).
       rIdx.push(a, b, e, a, e, d);
     }
     const gasketGeo = new THREE.BufferGeometry();
@@ -2334,7 +2220,6 @@ function buildAeroHelmetAssembly(cx, cy) {
     gasketGeo.computeVertexNormals();
     rubberParts.push(gasketGeo);
 
-    // Recessed trapezoidal chin-bar air intake vent.
     const chinVentGeo = makeHelmetPatch({
       uSteps: 10,
       vSteps: 4,
@@ -2353,7 +2238,6 @@ function buildAeroHelmetAssembly(cx, cy) {
   helmetTrimDark.position.set(cx, cy, 0);
   group.add(helmetTrimDark);
 
-  // 4. Lower matte-carbon chin aero spoiler lip strip conformed flush along bottom front jaw.
   const chinLipGeo = makeHelmetPatch({
     uSteps: 18,
     vSteps: 3,
@@ -2370,9 +2254,7 @@ function buildAeroHelmetAssembly(cx, cy) {
   chinLipMesh.position.set(cx, cy, 0);
   group.add(chinLipMesh);
 
-  // 5. Surface-conformed works helmet livery: Deep Midnight Navy Zylon brow + crown sweep + cheek swooshes (ZERO protruding fins!).
   const navyParts = [];
-  // FIA 8860 Zylon ballistic top visor brow strip.
   navyParts.push(makeHelmetPatch({
     uSteps: 26,
     vSteps: 4,
@@ -2385,14 +2267,12 @@ function buildAeroHelmetAssembly(cx, cy) {
       return [th, ph];
     }
   }));
-  // Sleek Midnight Navy crown-to-rear-diffuser racing band flush on helmet dome.
   navyParts.push(makeHelmetPatch({
     uSteps: 10,
     vSteps: 24,
     offset: 0.0013,
     withEyeRecess: true,
     evalThetaPhi: (u, v) => {
-      // Sweeps from forehead (phi=0.45, theta=0) over top crown (phi=PI/2) down rear spoiler (phi=0.14, theta=PI).
       const arc = lerp(0.42, Math.PI - 0.16, v);
       const halfZ = lerp(0.030, 0.048, Math.sin(v * Math.PI * 0.85)) * (v > 0.78 ? lerp(1.0, 0.72, (v - 0.78) / 0.22) : 1.0);
       const zOff = (u - 0.5) * 2 * halfZ;
@@ -2403,7 +2283,6 @@ function buildAeroHelmetAssembly(cx, cy) {
       return [th, ph];
     }
   }));
-  // Swept Midnight Navy side-cheek & rear diffuser livery swooshes (L & R, flush 1.3 mm).
   for (const sign of [-1, 1]) {
     navyParts.push(makeHelmetPatch({
       uSteps: 18,
@@ -2424,7 +2303,6 @@ function buildAeroHelmetAssembly(cx, cy) {
   helmetNavy.position.set(cx, cy, 0);
   group.add(helmetNavy);
 
-  // 6. Signal Vermilion razor-thin Zylon brow accent + twin crown pinstripes + rear spoiler edge (flush 1.7 mm).
   const redParts = [];
   redParts.push(makeHelmetPatch({
     uSteps: 24,
@@ -2457,7 +2335,6 @@ function buildAeroHelmetAssembly(cx, cy) {
   helmetRed.position.set(cx, cy, 0);
   group.add(helmetRed);
 
-  // 7. Electric Ice Teal subtle temple speed pinstripe (L & R, flush 1.6 mm).
   const tealParts = [];
   for (const sign of [-1, 1]) {
     tealParts.push(makeHelmetPatch({
@@ -2478,7 +2355,6 @@ function buildAeroHelmetAssembly(cx, cy) {
   helmetTeal.position.set(cx, cy, 0);
   group.add(helmetTeal);
 
-  // 8. Machined brushed-titanium circular visor pivot discs flush at left/right temple hinges (+ harness chest buckles merged below).
   const tiHardware = [];
   for (const sign of [-1, 1]) {
     const pt = evalHelmetOffset(sign * 1.08, 0.145, 0.0018, false);
@@ -2490,7 +2366,6 @@ function buildAeroHelmetAssembly(cx, cy) {
     tiHardware.push(disc);
   }
 
-  // 9. Fireproof dark Nomex balaclava neck bridging cleanly from inside helmet skirt down into race-suit collar.
   const neckGeo = makeLoftGeometry([
     { x: cx - 0.056, w: 0.052, y0: cy - 0.168, y1: cy - 0.072, e: 0.72 },
     { x: cx - 0.008, w: 0.058, y0: cy - 0.172, y1: cy - 0.074, e: 0.74 },
@@ -2498,7 +2373,6 @@ function buildAeroHelmetAssembly(cx, cy) {
   ], { segments: 12 });
   group.add(new THREE.Mesh(neckGeo, MAT.alcantara));
 
-  // 10. Matte fireproof Nomex dark-navy race-suit shoulders & reclined upper chest seated snugly INSIDE cockpit tub (max |z| = 0.150).
   const suitMat = instanceMaterial(new THREE.MeshStandardMaterial({
     color: 0x0e1a2e,
     metalness: 0.02,
@@ -2512,7 +2386,6 @@ function buildAeroHelmetAssembly(cx, cy) {
     { dx:  0.175, w: 0.130, y0: cy - 0.375, y1: cy - 0.226, e: 0.64 },
     { dx:  0.255, w: 0.114, y0: cy - 0.405, y1: cy - 0.278, e: 0.68 }
   ];
-  // Exact analytical superellipse top surface of suitGeo so HANS yoke & Vermilion harness sit 100% PROUD on top (ZERO burying!).
   const evalSuitSection = (dx) => {
     if (dx <= suitSections[0].dx) return suitSections[0];
     for (let i = 0; i < suitSections.length - 1; i += 1) {
@@ -2548,13 +2421,10 @@ function buildAeroHelmetAssembly(cx, cy) {
   );
   group.add(new THREE.Mesh(suitGeo, suitMat));
 
-  // Helper to loft a flat anatomical ribbon/blade (HANS yoke blades & flat 3-inch harness straps) cleanly over the shoulders.
   const makeFlatRibbonLoft = (samples, { segs = 22 } = {}) => {
-    // Each sample: { x, y, z, halfW, thick, roll } where ribbon lies in XZ/sloped-shoulder plane.
     const pos = [];
     const idx = [];
-    const ring = 8; // flat beveled rectangular belt section
-    // Flat beveled rectangular belt section (CCW in (U, V) so (a, an, bn) yields provably outward normals).
+    const ring = 8;
     const prof = [
       [ 1.0, -0.35], [ 1.0,  0.35], [ 0.88,  0.50], [-0.88,  0.50],
       [-1.0,  0.35], [-1.0, -0.35], [-0.88, -0.50], [ 0.88, -0.50]
@@ -2617,7 +2487,6 @@ function buildAeroHelmetAssembly(cx, cy) {
         idx.push(a, an, bn, a, bn, b);
       }
     }
-    // End caps
     const addCap = (ringIdx, fwd) => {
       const c = pts[ringIdx];
       const base = pos.length / 3;
@@ -2641,9 +2510,7 @@ function buildAeroHelmetAssembly(cx, cy) {
     return geo;
   };
 
-  // 11. Flush sculpted matte-carbon HANS yoke (rear neck collar + twin flat tapered shoulder blades resting flush on race suit).
   const hansParts = [];
-  // Solid curved ergonomic matte-carbon rear collar cradling behind the Nomex neck (never floating pipes!).
   {
     const colPts = [];
     for (let i = 0; i <= 14; i += 1) {
@@ -2677,7 +2544,6 @@ function buildAeroHelmetAssembly(cx, cy) {
   }
   group.add(new THREE.Mesh(mergeBufferGeometries(hansParts), MAT.carbonMatte));
 
-  // 12. Flat taut 3-inch (52 mm x 5 mm) Signal Vermilion harness straps proud ON TOP of HANS yokes & chest + brushed-titanium adjusters.
   const strapGeos = [];
   for (const sign of [-1, 1]) {
     const strap = makeFlatRibbonLoft([
@@ -2690,7 +2556,6 @@ function buildAeroHelmetAssembly(cx, cy) {
     ], { segs: 20 });
     strapGeos.push(strap);
 
-    // Brushed-titanium harness quick-adjuster buckle seated visibly ON TOP of the Vermilion chest strap.
     const bx = 0.095;
     const bz = 0.075;
     const buckle = new THREE.BoxGeometry(0.024, 0.007, 0.058);
@@ -2705,13 +2570,11 @@ function buildAeroHelmetAssembly(cx, cy) {
   return group;
 }
 
-/** Realistic rectangular 2026 F1 butterfly steering wheel with OLED screen, grips & rotary dials. */
 function buildButterflySteeringWheel(wx, wy) {
   const steering = new THREE.Group();
   steering.name = 'steering-wheel';
   steering.position.set(wx, wy, 0);
 
-  // Scalloped butterfly carbon chassis plate (YZ plane, extruded along X).
   const shape = new THREE.Shape();
   shape.moveTo(-0.132, 0.048);
   shape.quadraticCurveTo(-0.105, 0.074, -0.055, 0.072);
@@ -2733,9 +2596,8 @@ function buildButterflySteeringWheel(wx, wy) {
     curveSegments: 10
   });
   plateGeo.translate(0, 0, -0.009);
-  plateGeo.rotateY(Math.PI / 2); // face points -X toward driver, width along Z, height along Y
+  plateGeo.rotateY(Math.PI / 2);
 
-  // Ergonomic side grips & rear shift paddles merged with carbon wheel chassis.
   const gripParts = [plateGeo];
   for (const sign of [-1, 1]) {
     const grip = makeAirfoilSweepGeometry(
@@ -2754,14 +2616,12 @@ function buildButterflySteeringWheel(wx, wy) {
   const wheelBody = new THREE.Mesh(mergeBufferGeometries(gripParts), MAT.carbonMatte);
   steering.add(wheelBody);
 
-  // High-DPI Telemetry OLED screen facing -X toward the driver (per-build instanceMaterial).
   const oledGeo = new THREE.PlaneGeometry(0.092, 0.046);
   oledGeo.rotateY(-Math.PI / 2);
   const oled = new THREE.Mesh(oledGeo, makeSteeringOledMaterial());
   oled.position.set(-0.0135, 0.022, 0);
   steering.add(oled);
 
-  // Colorful F1 rotary switches (vermilion & teal groups = 2 lean merged geometries).
   const dialR = [];
   const dialT = [];
   const addDial = (list, y, z, r = 0.0085) => {
@@ -2784,7 +2644,6 @@ function buildButterflySteeringWheel(wx, wy) {
   return steering;
 }
 
-/** Build thin-walled 15-deg slash-cut heat-tinted Inconel central exhaust tailpipe. */
 function buildExhaustAssembly(exX, exY) {
   const group = new THREE.Group();
   group.name = 'exhaust-assembly';
@@ -2792,12 +2651,11 @@ function buildExhaustAssembly(exX, exY) {
   const rOut = 0.051;
   const rIn = 0.0455;
   const segs = 28;
-  const slash = 0.022; // 15-deg slash cut at rear (-X) tip
+  const slash = 0.022;
 
   const positions = [];
   const uvs = [];
   const indices = [];
-  // 4 rings: 0=outer-front, 1=outer-rear(slash), 2=inner-rear(slash), 3=inner-front
   for (let ring = 0; ring < 4; ring += 1) {
     const isOuter = ring === 0 || ring === 1;
     const isRear = ring === 1 || ring === 2;
@@ -2812,15 +2670,12 @@ function buildExhaustAssembly(exX, exY) {
     }
   }
   const stride = segs + 1;
-  // Connect ring 0->1 (outer wall), 1->2 (lip rim), 2->3 (inner wall).
   for (let r = 0; r < 3; r += 1) {
     for (let j = 0; j < segs; j += 1) {
       const a = r * stride + j;
       const b = a + 1;
       const c = (r + 1) * stride + j + 1;
       const d = (r + 1) * stride + j;
-      // Verified outward: ring 0 (+X) -> ring 1 (-X), +j goes (+Z -> +Y):
-      // (+j)=(0,1,0), (+r)=(-1,0,0) -> (+j)x(+r) = (0,0,+1) OUTWARD!
       indices.push(a, b, c, a, c, d);
     }
   }
@@ -2831,7 +2686,6 @@ function buildExhaustAssembly(exX, exY) {
   pipeGeo.computeVertexNormals();
   group.add(new THREE.Mesh(pipeGeo, MAT.exhaust));
 
-  // Recessed dark soot inner bore cap (per-build instanceMaterial).
   const sootMat = instanceMaterial(new THREE.MeshStandardMaterial({
     color: 0x050507,
     roughness: 0.98,
@@ -2848,20 +2702,16 @@ function buildExhaustAssembly(exX, exY) {
   return group;
 }
 
-/* ------------------------------ 2026 F1 bodywork assembly ------------------------------ */
-
 function buildBodywork(model) {
   const dims = model.dims;
   const { xF, xR, L, tf, tr, wF } = dims;
   const zF = tf * 0.5;
   const zR = tr * 0.5;
 
-  // 2026 FIA F1 parametric coordinate anchors aligned exactly with locked L=3.40 FS01 asset pack (#31).
   const xCockpit = xF - 1.700;
   const cockpitY = 0.648;
   const xAirbox = xF - 2.060;
 
-  // Front & rear wing parametric half-spans matching baked 2026 Art. C3.10 asset zone deformation.
   const frontSpanScale = (tf + 0.20) / 1.80;
   const fwEpZ = 0.672 * frontSpanScale;
   const fwOuterHalf = 0.900 * frontSpanScale;
@@ -2926,9 +2776,6 @@ function buildBodywork(model) {
   const ray = new THREE.Raycaster();
   const downDir = new THREE.Vector3(0, -1, 0);
 
-  /* ============================= 1. BAKED 2026 CORE SHELLS ============================= */
-
-  // 1a. Stepped flat floor + 2026 bargeboard floor boards + shallower diffuser.
   const floor = makeAssetMesh('floor-venturi', MAT.carbon, () => {
     const group = new THREE.Group();
     const floorPlan = [
@@ -2974,7 +2821,6 @@ function buildBodywork(model) {
   floor.name = 'floor-venturi';
   addBodyMesh(floor);
 
-  // 1b. Slender duckbill 2026 nosecone & recessed-cockpit survival cell.
   const bodyProfiles = buildBodyworkProfiles(dims);
   const monocoque = makeAssetMesh('envelope-monocoque', MAT.paint, () =>
     makeLoftMesh(bodyProfiles.monocoque, MAT.paint, { segments: 36, exponent: 0.66 })
@@ -2982,14 +2828,12 @@ function buildBodywork(model) {
   monocoque.name = 'envelope-monocoque';
   addBodyMesh(monocoque);
 
-  // 1c. Reinforced 2026 roll hoop, hollow airbox, engine cover & tall shark fin.
   const engineCover = makeAssetMesh('envelope-engine-cover', MAT.paintDeep, () =>
     makeLoftMesh(bodyProfiles.engineCover, MAT.paintDeep, { segments: 28, exponent: 0.70 })
   );
   engineCover.name = 'envelope-engine-cover';
   addBodyMesh(engineCover);
 
-  // 1d. Sculpted 2026 overbite shark-mouth & downwash sidepods.
   const sidepods = {};
   {
     const fallbackPodSections = [
@@ -3013,7 +2857,6 @@ function buildBodywork(model) {
     }
   }
 
-  // 1e. Slim 2026 gearbox & tapered rear crash/impact structure.
   const rearPackageExtension = Math.max(0, (L - 3.40) * 1.10);
   const gearbox = makeAssetMesh('envelope-gearbox', MAT.darkMetal, () => {
     const secs = [
@@ -3037,16 +2880,13 @@ function buildBodywork(model) {
   rearCarrier.name = 'envelope-rear-carrier';
   addBodyMesh(rearCarrier);
 
-  // Measure actual world bounds of baked core parts so every detail aligns cleanly.
   const monoBox = measureObjectBox(monocoque);
   const coverBox = measureObjectBox(engineCover);
   const rearCarrierBox = measureObjectBox(rearCarrier);
   const spRBox = measureObjectBox(sidepods[1]);
   const floorBox = measureObjectBox(floor);
 
-  /* ============================= 2. FLOOR, DIFFUSER, EXHAUST & FIA LIGHTING ============================= */
   {
-    // Tapered wood-composite central Jabroc floor plank aligned with 30mm F -> 45mm R rake (instanceMaterial).
     const plankMat = instanceMaterial(new THREE.MeshStandardMaterial({
       color: 0x5c4a35,
       roughness: 0.86,
@@ -3067,7 +2907,6 @@ function buildBodywork(model) {
     plank.rotation.z = plankRake;
     addBodyMesh(plank, { cast: false });
 
-    // 4 flush brushed-titanium skid/spark wear plates sharing 1 beveled geometry along plank rake.
     const skidGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.11, 0.14, 0.016), { depth: 0.004, bevelEnabled: false });
     skidGeo.rotateX(-Math.PI / 2);
     const skidXs = [xF - 0.56, xF - 1.38, xR + 1.12, xR + 0.50];
@@ -3078,7 +2917,6 @@ function buildBodywork(model) {
       addBodyMesh(plate, { cast: false });
     }
 
-    // 4 curved vertical raw-carbon diffuser strakes (shaped along 2026 shallower diffuser ramp, shared geometry!).
     const strakeShape = new THREE.Shape();
     strakeShape.moveTo(0.0, 0.0);
     strakeShape.quadraticCurveTo(-0.28, 0.025, -0.58, 0.175);
@@ -3101,7 +2939,6 @@ function buildBodywork(model) {
       addBodyMesh(strake);
     }
 
-    // Split top diffuser trailing Gurney lip framing the central starter-motor notch (|z| = 0.105..0.460).
     const diffGurneyR = makeSweptAirfoilGeometry({
       spanSteps: 6,
       profileSegs: 10,
@@ -3117,7 +2954,6 @@ function buildBodywork(model) {
     });
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries([diffGurneyR, mirrorGeometryZ(diffGurneyR)]), MAT.carbon), { cast: false });
 
-    // Machined floor-edge wing U-brackets (4 per side, shared geometry) + ultra-thin gunmetal rear floor stay rod.
     const bracketCurve = [
       new THREE.Vector3(0, 0.0, -0.014),
       new THREE.Vector3(0, 0.014, -0.007),
@@ -3138,7 +2974,6 @@ function buildBodywork(model) {
         br.position.set(bp.x, 0.092, bp.z);
         addBodyMesh(br, { cast: false });
       }
-      // Ultra-slim gunmetal dark-titanium rear floor stay rod anchored cleanly to deformed floor & sidepod flank.
       const fPt = mapFloorPt(-1.150, sign * 0.668);
       const podX = mapBodyX(-1.110);
       let podZ = sign * 0.375;
@@ -3162,7 +2997,6 @@ function buildBodywork(model) {
     stayMesh.name = 'rear-floor-stays';
     addBodyMesh(stayMesh, { cast: false });
 
-    // Recessed rectangular FIA LED Rain Light seated flush inside rear-carrier bezel (xR-0.564, y=0.380).
     const rainX = xR - 0.564;
     const rainY = 0.380;
     const bezelGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.062, 0.088, 0.010), { depth: 0.014, bevelEnabled: true, bevelSize: 0.0018, bevelThickness: 0.0018, bevelSegments: 1 });
@@ -3178,11 +3012,9 @@ function buildBodywork(model) {
     rainLight.position.set(rainX - 0.010, rainY, 0);
     addBodyMesh(rainLight, { cast: false });
 
-    // Thin-walled slash-cut heat-tinted Inconel central exhaust exiting cleanly at (xR-0.47, 0.485, 0).
     addBodyMesh(buildExhaustAssembly(xR - 0.40, 0.485));
   }
 
-  /* ============================= 3. 2026 ACTIVE FRONT WING (FIA ART. C3.10 — INBOARD EP + OUTBOARD STRUCTURES) ============================= */
   {
     const fwLead = xF + 1.022;
     const fwStatic = makeAssetMesh('front-wing-static', MAT.carbonWing, () => {
@@ -3208,7 +3040,6 @@ function buildBodywork(model) {
       const epProfile = [[0.0, 0.105], [0.34, 0.105], [0.36, 0.24], [0.16, 0.38], [0.02, 0.37], [-0.02, 0.20]];
       for (const sign of [-1, 1]) {
         group.add(makeEndplate(epProfile, 0.014, MAT.carbonWing, xF + 0.44, 0.0, sign * fwEpZ));
-        // Wide cantilevered outboard footplate (|z|=fwEpZ -> fwOuterHalf) with upturned outer scroll rim.
         const fpGeo = makeSweptAirfoilGeometry({
           spanSteps: 8,
           profileSegs: 10,
@@ -3223,7 +3054,6 @@ function buildBodywork(model) {
           })
         });
         group.add(new THREE.Mesh(fpGeo, MAT.carbonWing));
-        // Cantilevered outboard diveplane winglet spanning above footplate.
         const dpGeo = makeSweptAirfoilGeometry({
           spanSteps: 8,
           profileSegs: 10,
@@ -3252,7 +3082,6 @@ function buildBodywork(model) {
     fwStatic.name = 'front-wing-static';
     addBodyMesh(fwStatic);
 
-    // Probe actual razor-slim W17 nose half-width across the active front flap zone (#41: halfW <= 0.114 at xF+0.35..0.74)!
     let noseHalfZInFlapZone = 0.114;
     if (monocoque.isMesh && monocoque.geometry && monocoque.geometry.attributes.position) {
       const mPos = monocoque.geometry.attributes.position;
@@ -3264,11 +3093,9 @@ function buildBodywork(model) {
         }
       }
     }
-    // 2026 FIA Art. C3.10 + W17 slim nose: tuck active flaps cleanly to ~0.132..0.654 * frontSpanScale!
     const flapInnerZ = Math.max(0.132 * frontSpanScale, noseHalfZInFlapZone + 0.016);
     const flapOuterZ = Math.max(flapInnerZ + 0.24, 0.654 * frontSpanScale);
 
-    // Shared miniature teardrop flap-adjuster pod + slot-gap separator bracket geometries.
     const fwAdjusterPodGeo = makeTeardropPodGeometry(0.064, 0.016, 0.014, { segsX: 12, segsR: 10, flatBottom: 0.35 });
     const fwSeparatorGeo = makeAirfoilSweepGeometry(
       [new THREE.Vector3(0, -0.010, 0), new THREE.Vector3(-0.004, 0.011, 0)],
@@ -3311,7 +3138,6 @@ function buildBodywork(model) {
       pivot.add(new THREE.Mesh(mergeBufferGeometries([rightGeo, leftGeo]), MAT.carbonWing));
 
       if (addGurney) {
-        // Sculpted Vermilion Gurney lip & razor-thin Electric Ice Teal pinstripe conformed along 23-deg swept TE.
         const gRight = makeSweptAirfoilGeometry({
           spanSteps: 14,
           profileSegs: 8,
@@ -3365,7 +3191,6 @@ function buildBodywork(model) {
       return pivot;
     };
 
-    // Exact #31 active flap anchors: flap1 LE xF+0.725 -> xF+0.585, chord 0.135 -> 0.106, y 0.140 -> 0.172.
     const fwFlap1 = buildSweptSplitFrontFlap({
       name: 'front-wing-flap1',
       pivotX: xF + 0.725,
@@ -3383,7 +3208,6 @@ function buildBodywork(model) {
     });
     addBodyMesh(fwFlap1);
 
-    // Exact #31 active flap anchors: flap2 LE xF+0.610 -> xF+0.505, chord 0.118 -> 0.088 (outer TE >= xF+0.42), y 0.184 -> 0.222.
     const fwFlap2 = buildSweptSplitFrontFlap({
       name: 'front-wing-flap2',
       pivotX: xF + 0.610,
@@ -3406,8 +3230,6 @@ function buildBodywork(model) {
       { mesh: fwFlap2, baseAngle: -0.32, scale: 1.0 }
     );
 
-    // Crisp razor-thin 2026 outboard-structure accents: Vermilion outer scroll rim on outboard footplate (|z|=0.900, y=0.194)
-    // + Electric Ice Teal outer tip pinstripe on cantilevered outboard diveplane (|z|=0.876, y=0.284)!
     const ofpTrimR = makeAirfoilSweepGeometry(
       [
         new THREE.Vector3(xF + 0.668, 0.193, fwOuterHalf + 0.001),
@@ -3429,8 +3251,6 @@ function buildBodywork(model) {
     );
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries([dpTrimR, mirrorGeometryZ(dpTrimR)]), MAT.paintTeal), { cast: false });
 
-    // Front wing vertical endplate outer-wall technical ACTIVE AERO stencil: cast from just outside the vertical wall
-    // (fwEpZ + 0.035) strictly ABOVE the cantilevered outboard diveplane (#31 safe zone: y=0.288..0.362, x=xF+0.480..0.630)!
     const fwEpDecals = [];
     for (const sign of [-1, 1]) {
       const inwardDir = new THREE.Vector3(0, 0, -sign);
@@ -3457,12 +3277,10 @@ function buildBodywork(model) {
     addBodyMesh(fwEpDecalMesh, { cast: false, receive: false });
   }
 
-  /* ============================= 4. 2026 3-ELEMENT ACTIVE REAR WING (ZERO BEAM WING!) ============================= */
   {
     const rwLead = xR - 0.20;
     const rwStatic = makeAssetMesh('rear-wing-static', MAT.carbonWing, () => {
       const group = new THREE.Group();
-      // Fixed 2026 mainplane with gentle central spoon dip (NO beam wing!).
       const mainGeo = makeSweptAirfoilGeometry({
         spanSteps: 18,
         profileSegs: 18,
@@ -3501,7 +3319,6 @@ function buildBodywork(model) {
     const rwFlapHalfSpan = 0.514 * rearSpanScale;
     const rwFlap2HalfSpan = 0.511 * rearSpanScale;
 
-    // 2026 Active Rear Wing Flap 1 (middle element, exact #13 anchor LE xR-0.425, y=0.818, chord=0.145).
     const rwFlap1 = new THREE.Group();
     rwFlap1.name = 'rear-wing-flap1';
     rwFlap1.position.set(xR - 0.425, 0.818, 0);
@@ -3525,7 +3342,6 @@ function buildBodywork(model) {
     rwFlap1.add(new THREE.Mesh(rwFlap1Geo, MAT.carbonWing));
     addBodyMesh(rwFlap1);
 
-    // 2026 Active Rear Wing Flap 2 (upper element, packaged cleanly inside endplate top rim <= 0.954 m even at aeroLevel=100, aeroBalance=38).
     const rwFlap2 = new THREE.Group();
     rwFlap2.name = 'rear-wing-flap2';
     rwFlap2.position.set(xR - 0.548, 0.872, 0);
@@ -3548,7 +3364,6 @@ function buildBodywork(model) {
     });
     rwFlap2.add(new THREE.Mesh(rwFlap2Geo, MAT.carbonWing));
 
-    // Crisp Signal Vermilion trailing Gurney strip on upper active flap.
     const rwGurneyGeo = makeSweptAirfoilGeometry({
       spanSteps: 14,
       profileSegs: 8,
@@ -3567,7 +3382,6 @@ function buildBodywork(model) {
     });
     rwFlap2.add(new THREE.Mesh(rwGurneyGeo, MAT.accentWing));
 
-    // Razor-thin Electric Ice Teal active-aero pinstripe running parallel ahead of the rear flap Gurney lip.
     const rwTealLine = makeSweptAirfoilGeometry({
       spanSteps: 14,
       profileSegs: 8,
@@ -3586,8 +3400,6 @@ function buildBodywork(model) {
     });
     rwFlap2.add(new THREE.Mesh(rwTealLine, MAT.tealWing));
 
-    // FS-26 rear-facing decal conformed flush to the cambered underside of active upper flap
-    // (u: -Z -> +Z, v: LE -> TE so (+u)x(+v) = -Y local -> faces rearward/downward to viewer behind car!).
     {
       const cols = 12;
       const rows = 4;
@@ -3648,7 +3460,6 @@ function buildBodywork(model) {
       { mesh: rwFlap2, baseAngle: -0.34, scale: 0.88 }
     );
 
-    // Streamlined teardrop Central Active-Aero Actuator Pod at exact #13 anchor (xR-0.42, 0.838, 0) + twin titanium push-links.
     const actPodGeo = makeTeardropPodGeometry(0.21, 0.058, 0.044, { segsX: 18, segsR: 16, flatBottom: 0.25 });
     const actPod = new THREE.Mesh(actPodGeo, MAT.carbon);
     actPod.name = 'rear-active-aero-pod';
@@ -3668,7 +3479,6 @@ function buildBodywork(model) {
     }
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries(linkGeos), MAT.titanium), { cast: false });
 
-    // Dual vertical FIA red LED safety strips inlaid flush on both rear wing endplate trailing edges (xR-0.721, y=0.60..0.78).
     const stripGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.010, 0.175, 0.003), { depth: 0.010, bevelEnabled: false });
     stripGeo.translate(0, 0, -0.005);
     const rwEpDecals = [];
@@ -3678,7 +3488,6 @@ function buildBodywork(model) {
       strip.position.set(xR - 0.721, 0.690, sign * (0.522 * rearSpanScale));
       addBodyMesh(strip, { cast: false });
 
-      // Conformed rear wing flared endplate outer-wall decal hugging the curved upper panel!
       const inwardDir = new THREE.Vector3(0, 0, -sign);
       rwEpDecals.push(makeConformingPatchGeometry(ray, [rwStatic], {
         uSteps: 6,
@@ -3703,13 +3512,11 @@ function buildBodywork(model) {
     addBodyMesh(rwEpDecalMesh, { cast: false, receive: false });
   }
 
-  /* ============================= 5. AUTOCLAVE-CARBON 2026 HALO ============================= */
   {
     const sstep = (a, b, x) => {
       const t = clamp((x - a) / (b - a), 0, 1);
       return t * t * (3 - 2 * t);
     };
-    // Dedicated smooth stealth autoclave-carbon clearcoat (NO bumpy/pebbled weave noise in close-up!).
     const haloCarbonMat = instanceMaterial(new THREE.MeshPhysicalMaterial({
       color: 0x12161e,
       metalness: 0.12,
@@ -3720,12 +3527,10 @@ function buildBodywork(model) {
     }));
     const haloParts = [];
 
-    // Smooth continuous 25-point C-infinity horseshoe spline sweeping organically into #48 rear coaming shoulders
-    // (xCockpit-0.360, y=0.665 buried cleanly inside y=0.692 shoulder crest, |z|=0.214) — ZERO polygonal corners, ZERO black balls!
     const hoopPts = [];
     const nHoopCtrl = 24;
     for (let i = 0; i <= nHoopCtrl; i += 1) {
-      const s = (i / nHoopCtrl) * 2 - 1; // -1 (left shoulder) -> 0 (front apex) -> +1 (right shoulder)
+      const s = (i / nHoopCtrl) * 2 - 1;
       const u = Math.abs(s);
       const sgn = s < 0 ? -1 : 1;
       const ang = u * Math.PI * 0.805;
@@ -3757,7 +3562,6 @@ function buildBodywork(model) {
     });
     haloParts.push(haloHoop);
 
-    // Front central vertical airfoil pillar anchored flush into #48 front brow (x=+0.466, y=0.628) with sculpted aero base fillet.
     const pillarPts = [
       new THREE.Vector3(xCockpit + 0.468, 0.612, 0),
       new THREE.Vector3(xCockpit + 0.456, 0.660, 0),
@@ -3783,13 +3587,11 @@ function buildBodywork(model) {
     addBodyMesh(haloMesh);
   }
 
-  /* ============================= 6. RECESSED COCKPIT, TAILORED U-HEADREST, WINDSCREEN, STEERING & BELL HP77 HELMET ============================= */
   {
     const sstep = (a, b, x) => {
       const t = clamp((x - a) / (b - a), 0, 1);
       return t * t * (3 - 2 * t);
     };
-    // Exact #48 rounded-U cockpit opening contour evaluators (REF L=3.40, X_COCKPIT=0).
     const cockpitInnerHalfW = (dx) => {
       const uR = clamp((dx + 0.385) / 0.150, 0, 1);
       const uF = clamp((0.435 - dx) / 0.190, 0, 1);
@@ -3815,7 +3617,6 @@ function buildBodywork(model) {
       return rimTable[rimTable.length - 1][1];
     };
 
-    // Dark matte-carbon structural tub floor & recessed inner wall liner strictly INSIDE cavity (ZERO floating coaming wire!).
     const tubLinerMat = instanceMaterial(new THREE.MeshStandardMaterial({
       color: 0x0a0d12,
       roughness: 0.88,
@@ -3831,7 +3632,6 @@ function buildBodywork(model) {
     ], { segments: 20 });
     tubParts.push(floorTray);
 
-    // Flush inner dark side-wall carbon tub liner strictly below rolled white rim (rimY - 0.042).
     {
       const wallSegs = 40;
       const wPos = [];
@@ -3857,7 +3657,6 @@ function buildBodywork(model) {
           const b = a + 1;
           const d = (iy + 1) * stride + ic;
           const e = d + 1;
-          // Inward-facing liner surface toward cockpit center.
           wIdx.push(a, b, e, a, e, d);
         }
       }
@@ -3869,19 +3668,15 @@ function buildBodywork(model) {
     }
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries(tubParts), tubLinerMat), { cast: false });
 
-    // Tailored flat-topped sculpted U-shaped FIA safety headrest pad fitted 100% FLUSH inside #48 cockpit cavity walls
-    // (ZERO protruding blunt macaroni pipes — tapers smoothly to knife-edge flush into side coaming at dx=+0.15!).
     {
       const nSt = 48;
-      // Compute smooth centerline from left front taper (s=-1, dx=+0.15) around rear U-arc (s=0, dx=-0.375) to right front (s=+1).
       const outerPts = [];
       for (let i = 0; i <= nSt; i += 1) {
-        const s = (i / nSt) * 2 - 1; // -1..1
+        const s = (i / nSt) * 2 - 1;
         const u = Math.abs(s);
         const sgn = s < 0 ? -1 : 1;
         let dx, dz;
         if (u <= 0.36) {
-          // Smooth elliptical rear U-arc (-0.374 .. -0.235).
           const a = (u / 0.36) * (Math.PI * 0.5);
           dx = -0.235 - 0.139 * Math.cos(a);
           dz = sgn * Math.max(0, cockpitInnerHalfW(dx) - 0.001);
@@ -3892,22 +3687,17 @@ function buildBodywork(model) {
         }
         outerPts.push({ s, u, dx, dz, rimY: cockpitRimY(dx) });
       }
-      // Compute smooth inward normals in XZ plane along the U-contour.
       const stations = outerPts.map((pt, idx) => {
         const pPrev = outerPts[Math.max(0, idx - 1)];
         const pNext = outerPts[Math.min(nSt, idx + 1)];
         const tx = pNext.dx - pPrev.dx;
         const tz = pNext.dz - pPrev.dz;
         const len = Math.hypot(tx, tz) || 1;
-        // Contour runs from left (+dx=-0.15? No: s=-1 is left front (+0.15, -z) -> rear (-0.374, 0) -> right front (+0.15, +z)).
-        // Tangent at rear (s=0) is (0, +1). Inward normal toward +X is (+tz, -tx).
         const inX = tz / len;
         const inZ = -tx / len;
-        // Pad thickness: thick FIA bolster at rear (144 mm behind helmet), 44 mm beside helmet, tapering smoothly to 4 mm at tips!
         const rearBell = Math.exp(-Math.pow(pt.u / 0.28, 2));
         const tipTaper = sstep(1.0, 0.72, pt.u);
         const padW = 0.004 + (0.040 + 0.102 * rearBell) * tipTaper;
-        // Keep inner rear face <= -0.228 so helmet rear spoiler (-0.195) always has >= 30 mm clean clearance.
         const maxInX = pt.dx + inX * padW;
         const clampedW = (pt.u < 0.25 && maxInX > -0.228) ? Math.max(0.015, (-0.228 - pt.dx) / Math.max(0.15, inX)) : padW;
         const yTop = pt.rimY - lerp(0.006, 0.018, sstep(0.70, 1.0, pt.u));
@@ -3922,7 +3712,6 @@ function buildBodywork(model) {
         };
       });
 
-      // Flat-topped FIA bolster cross-section (10 points CCW in (wFrac: 0=outer..1=inner, hFrac: 0=bot..1=top)):
       const secProf = [
         [0.00, 0.00], [0.00, 0.92], [0.08, 1.00], [0.84, 1.00], [0.96, 0.92],
         [1.00, 0.76], [0.98, 0.22], [0.88, 0.04], [0.50, 0.00], [0.12, 0.00]
@@ -3948,12 +3737,9 @@ function buildBodywork(model) {
           const an = i * nP + jn;
           const b = (i + 1) * nP + j;
           const bn = (i + 1) * nP + jn;
-          // At rear (s=0), +i goes +Z, secProf goes outer(-X)->top(+Y)->inner(+X)->bot(-Y) = CW around +Z,
-          // so (+j) x (+i) = outward! Thus (a, b, bn), (a, bn, an) gives provably outward normals.
           hIdx.push(a, b, bn, a, bn, an);
         }
       }
-      // Clean end caps at both tapered forward tips.
       const capHeadrest = (stIdx, flip) => {
         const st = stations[stIdx];
         const base = hPos.length / 3;
@@ -3980,7 +3766,6 @@ function buildBodywork(model) {
       addBodyMesh(headrest);
     }
 
-    // Smooth matte-carbon recessed dash cowl + steering column shaft strictly inside front U-aperture (MAT.carbonMatte, ZERO bumpy weave!).
     const dashGeo = makeLoftGeometry([
       { x: xCockpit + 0.320, w: Math.max(0.06, cockpitInnerHalfW(0.320) - 0.014), y0: 0.515, y1: 0.606, e: 0.64 },
       { x: xCockpit + 0.375, w: Math.max(0.05, cockpitInnerHalfW(0.375) - 0.014), y0: 0.505, y1: 0.604, e: 0.66 },
@@ -3991,7 +3776,6 @@ function buildBodywork(model) {
     colGeo.translate(xCockpit + 0.40, 0.562, 0);
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries([dashGeo, colGeo]), MAT.carbonMatte), { cast: false });
 
-    // Sleek translucent smoked-polycarbonate F1 aero windscreen strip hugging #48 front U-rim behind Halo central pillar base.
     {
       const windscreenMat = instanceMaterial(new THREE.MeshPhysicalMaterial({
         color: 0x0d1826,
@@ -4008,7 +3792,7 @@ function buildBodywork(model) {
       const wsPos = [];
       const wsIdx = [];
       for (let i = 0; i <= wsSegs; i += 1) {
-        const s = (i / wsSegs) * 2 - 1; // -1 (left) -> 0 (front apex) -> +1 (right)
+        const s = (i / wsSegs) * 2 - 1;
         const u = Math.abs(s);
         const sgn = s < 0 ? -1 : 1;
         const dx = lerp(0.432, 0.265, Math.pow(u, 1.35));
@@ -4037,18 +3821,14 @@ function buildBodywork(model) {
       addBodyMesh(wsMesh, { cast: false, receive: false });
     }
 
-    // Rectangular F1 butterfly steering wheel seated cleanly inside #48 rounded-U opening (23 mm side clearance!).
     const steering = buildButterflySteeringWheel(xCockpit + 0.30, 0.562);
     CAR.steeringWheel = steering;
     addBodyMesh(steering);
 
-    // Sculpted modern 2026 Bell HP77 aero helmet + balaclava + flush matte-carbon HANS yoke + flat harness.
     addBodyMesh(buildAeroHelmetAssembly(xCockpit - 0.055, 0.728));
   }
 
-  /* ============================= 7. UNIFIED W17 AIRBOX, SIDEPOD CORES, T-CAM, MIRRORS, LOUVERS & PITOT ============================= */
   {
-    // Recessed internal matte-carbon vertical structural splitter & horizontal turbo divider inside #48 unified W17 airbox throat.
     const splitterV = makeAirfoilSweepGeometry(
       [
         new THREE.Vector3(xAirbox - 0.088, 0.746, 0),
@@ -4077,7 +3857,6 @@ function buildBodywork(model) {
     });
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries([splitterV, splitterH]), MAT.carbonMatte), { cast: false });
 
-    // Dark matte-carbon throat floor & recessed plenum backing inside #48 hollow W17 airbox (eliminates pale blue sky reflection).
     {
       const ductFloorPos = new Float32Array([
         xAirbox - 0.018, 0.749, -0.114,
@@ -4112,7 +3891,6 @@ function buildBodywork(model) {
       addBodyMesh(new THREE.Mesh(mergeBufferGeometries([ductFloorGeo, backGeo]), airboxDarkMat), { cast: false });
     }
 
-    // Razor-thin flush 5.5 mm Electric Teal lip accent conformed strictly along #48 forward-raked unified W17 airbox mouth!
     const abHalfProfile = [
       { y: 0.746, z: 0.123, dx: -0.015 },
       { y: 0.770, z: 0.119, dx: -0.014 },
@@ -4141,7 +3919,6 @@ function buildBodywork(model) {
     });
     addBodyMesh(new THREE.Mesh(airboxRim, MAT.paintTeal), { cast: false });
 
-    // Slanted dark metallic honeycomb radiator core mesh tucked cleanly inside both #31 swept sidepod throats!
     const radMat = makeRadiatorCoreMaterial();
     const radGeo = new THREE.PlaneGeometry(0.295, 0.168);
     radGeo.rotateY(Math.PI / 2);
@@ -4150,12 +3927,11 @@ function buildBodywork(model) {
       core.name = 'sidepod-radiator-' + (sign > 0 ? 'right' : 'left');
       core.position.set(xF - 1.34, 0.445, sign * 0.426);
       core.rotation.order = 'YXZ';
-      core.rotation.y = -sign * 0.31; // yaw ~18 deg inward matching swept sidepod visor planform
+      core.rotation.y = -sign * 0.31;
       core.rotation.z = -0.26;
       addBodyMesh(core, { cast: false });
     }
 
-    // Crisp sculpted Signal Vermilion leading-edge trim following exact #31 L=3.40 swept-back overbite visor rim curve!
     const visorTrimR = makeAirfoilSweepGeometry(
       [
         new THREE.Vector3(xF - 1.046, 0.545, 0.278),
@@ -4168,7 +3944,6 @@ function buildBodywork(model) {
     );
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries([visorTrimR, mirrorGeometryZ(visorTrimR)]), MAT.paintAccent), { cast: false });
 
-    // Wide sculpted FIA T-Cam mounted at exact #13 anchor (xAirbox-0.06, 0.958, 0), top <= 1.038!
     const tcamX = xAirbox - 0.06;
     const tcamBaseY = 0.954;
     const tcamTopY = 1.028;
@@ -4205,12 +3980,10 @@ function buildBodywork(model) {
     leftCamPod.translate(tcamX + 0.005, tcamTopY - 0.004, -0.112);
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries([tcamStalk, tcamBar, leftCamPod]), MAT.carbonMatte));
 
-    // Hi-viz FIA fluorescent yellow right camera pod.
     const rightCamPod = makeTeardropPodGeometry(0.088, 0.025, 0.025, { segsX: 14, segsR: 12 });
     rightCamPod.translate(tcamX + 0.005, tcamTopY - 0.004, 0.112);
     addBodyMesh(new THREE.Mesh(rightCamPod, MAT.tcamYellow));
 
-    // Sculpted faceted 2026 aerodynamic side mirrors (Midnight Blue upper aero cowl + carbon chin + recessed glass + twin carbon airfoil stays).
     const mirrorUpperCowl = [];
     const mirrorLowerChin = [];
     const mirrorGlasses = [];
@@ -4219,14 +3992,13 @@ function buildBodywork(model) {
     const mY = 0.688;
     const mZ = 0.480;
     for (const sign of [-1, 1]) {
-      // Sleek faceted trapezoidal F1 aero mirror cowl swept gently back & tapered outboard (NOT an egg!).
       const cowlGeo = makeSweptAirfoilGeometry({
         spanSteps: 8,
         profileSegs: 14,
         sampleSection: (t) => {
           const z = sign * (mZ + (t - 0.5) * 0.148);
-          const u = Math.abs(t - 0.5) * 2; // 0 center, 1 tips
-          const outer = t; // t=0 inboard, t=1 outboard on both sides
+          const u = Math.abs(t - 0.5) * 2;
+          const outer = t;
           return {
             x: mX + 0.044 - outer * 0.020 - u * u * 0.008,
             y: mY + 0.004 + (1 - u * u) * 0.006 - outer * 0.004,
@@ -4240,7 +4012,6 @@ function buildBodywork(model) {
       });
       mirrorUpperCowl.push(cowlGeo);
 
-      // Sharp dark carbon aerodynamic chin/brow frame wrapping lower mirror rim.
       const chinGeo = makeSweptAirfoilGeometry({
         spanSteps: 6,
         profileSegs: 10,
@@ -4260,14 +4031,11 @@ function buildBodywork(model) {
       });
       mirrorLowerChin.push(chinGeo);
 
-      // Recessed reflective mirror glass tucked cleanly into rear face (-X).
       const glass = new THREE.PlaneGeometry(0.116, 0.024);
       glass.rotateY(-Math.PI / 2 + sign * -0.14);
       glass.translate(mX - 0.032, mY + 0.001, sign * mZ);
       mirrorGlasses.push(glass);
 
-      // Horizontal inner airfoil stay anchored solidly INSIDE monocoque cockpit flank (|z|=0.215 < outer 0.250, > inner 0.162 — ZERO floating gap!)
-      // + crisp vertical outer stay -> sidepod visor.
       const stayInner = makeAirfoilSweepGeometry(
         [
           new THREE.Vector3(xCockpit + 0.31, 0.602, sign * 0.215),
@@ -4297,7 +4065,6 @@ function buildBodywork(model) {
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries(mirrorGlasses), MAT.glass), { cast: false });
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries(mirrorStays), MAT.carbon));
 
-    // Tiny forward machined pitot tube / static aerial array at exact #41 W17 nose anchor (xF-0.25, y≈0.49).
     const pitotX = xF - 0.25;
     let pitotBaseY = 0.490;
     {
@@ -4322,9 +4089,6 @@ function buildBodywork(model) {
     );
     addBodyMesh(new THREE.Mesh(mergeBufferGeometries([pitotStem, pitotCross]), MAT.titanium), { cast: false });
 
-    // High-contrast 2026 F1 recessed cooling louver cassettes (#37 + #41):
-    // Narrow jet-black recessed vent throats populated with closely-spaced, glossy painted Midnight Navy
-    // arched louver slats oriented cleanly to the 3D surface normal on both sidepod shoulders & smoothed engine-cover flanks!
     const sidepodSlatGeo = makeSweptAirfoilGeometry({
       spanSteps: 6,
       profileSegs: 10,
@@ -4377,7 +4141,6 @@ function buildBodywork(model) {
     for (const sign of [-1, 1]) {
       const podMesh = sidepods[sign];
 
-      // 1) Sleek narrow jet-black recessed vent throat along sidepod top shoulder (width 64 mm).
       ventBackGeos.push(makeConformingPatchGeometry(ray, [podMesh], {
         uSteps: 4,
         vSteps: 14,
@@ -4395,8 +4158,6 @@ function buildBodywork(model) {
         }
       }));
 
-      // 2) Sleek narrow jet-black recessed vent throat along #41 smoothed monotonic engine-cover shoulder flank!
-      // Cast diagonally perpendicular to the ~55-deg sloped engine-cover flank so slot width stays a crisp ~44 mm (no stretched tape!).
       const ecDir = new THREE.Vector3(0, -0.52, -sign * 0.854).normalize();
       const ecTanV = new THREE.Vector3(0, 0.854, -sign * 0.52).normalize();
       const ecCenterY = (t) => lerp(0.625, 0.478, t);
@@ -4411,7 +4172,6 @@ function buildBodywork(model) {
         offset: 0.0014,
         offsetAlongNegDir: true,
         sampleRay: (u, v) => {
-          // Right (+Z): u=0 rear -> u=1 front (+X); Left (-Z): u=0 front -> u=1 rear (-X) => (+u)x(+v) = -ecDir OUTWARD!
           const tFwd = sign > 0 ? u : (1 - u);
           const tRear = 1 - tFwd;
           const gx = mapBodyX(lerp(-0.56, -1.24, tRear));
@@ -4443,9 +4203,6 @@ function buildBodywork(model) {
           return { y: yC, quat: bladeQuat.clone() };
         };
 
-        // 11 closely-spaced high-contrast painted Midnight Navy sidepod shoulder louver slats:
-        // even indices 0,2,4,6,8,10 -> named `sidepod-louvre-right/left-0..5` (strictly proud +3.8 mm!);
-        // odd indices 1,3,5,7,9 -> merged into extraSlatGeos so zero geometry-budget overhead!
         for (let k = 0; k < 11; k += 1) {
           const frac = k / 10;
           const lx = mapBodyX(lerp(0.04, -0.60, frac));
@@ -4470,7 +4227,6 @@ function buildBodywork(model) {
           }
         }
 
-        // 10 closely-spaced crisp painted Midnight Navy louver slats bridging cleanly across the #41 smoothed engine-cover shoulder slot!
         const slatBasisX = new THREE.Vector3();
         const slatBasisY = new THREE.Vector3();
         const slatBasisZ = new THREE.Vector3();
@@ -4487,10 +4243,8 @@ function buildBodywork(model) {
           ray.set(ecOriginAt(gx, frac, 0.018), ecDir);
           const hUp = raycastSpatialMeshes(ray, coverMeshes);
 
-          // Construct exact orthonormal tangent basis (X=forward along flank, Z=transverse across slot, Y=outward normal).
           slatBasisX.copy(hFwd.length ? hFwd[0].point.clone().sub(pC) : new THREE.Vector3(1, 0, 0)).normalize();
           const upSpan = hUp.length ? hUp[0].point.clone().sub(pC).normalize() : ecTanV.clone();
-          // Outward normal opposes ecDir.
           slatBasisY.crossVectors(slatBasisX, upSpan).normalize();
           if (slatBasisY.dot(ecDir) > 0) slatBasisY.negate();
           slatBasisZ.crossVectors(slatBasisX, slatBasisY).normalize();
@@ -4519,11 +4273,7 @@ function buildBodywork(model) {
     }
   }
 
-  /* ============================= 8. COHESIVE 2026 SURFACE-CONFORMING LIVERY & DECALS ============================= */
   {
-    // 8a. Razor-slim W17 two-tone nose & forward chassis livery (#40 + #41):
-    // Bright Glacier Pearl White forms a taut dorsal spear across upper nose/cockpit, while lower flanks & elevated keel
-    // below the flowing Vermilion/Teal flank speed-lance drop into Deep Midnight Navy seamlessly uniting nose & sidepods!
     const noseStations = [
       { dx: -1.48, yBot: 0.056, ySplit: 0.506, yTop: 0.642 },
       { dx: -1.25, yBot: 0.072, ySplit: 0.496, yTop: 0.629 },
@@ -4555,7 +4305,6 @@ function buildBodywork(model) {
       return last;
     };
 
-    // Dark Midnight Navy lower forward chassis & elevated-keel nose flank panels (raycast-conformed, 0 buried / 0 misses!).
     const noseLowerFlankGeos = [];
     const noseFlankRedGeos = [];
     const noseFlankTealGeos = [];
@@ -4579,7 +4328,6 @@ function buildBodywork(model) {
           };
         }
       }));
-      // Continuous Signal Vermilion + Electric Ice Teal flank speed-lance crowning the two-tone dark/white split!
       noseFlankRedGeos.push(makeConformingPatchGeometry(ray, [monocoque], {
         uSteps: 24,
         vSteps: 2,
@@ -4619,7 +4367,6 @@ function buildBodywork(model) {
     noseLowerFlanks.renderOrder = 2;
     addBodyMesh(noseLowerFlanks, { cast: false, receive: true });
 
-    // Sleek upper-deck nose tip Vermilion chevron + slender twin shoulder pinstripes tucked cleanly inside #41 slim nose width!
     const noseSpearGeos = [...noseFlankRedGeos];
     const noseTealGeos = [...noseFlankTealGeos];
     noseSpearGeos.push(makeConformingPatchGeometry(ray, [monocoque], {
@@ -4683,7 +4430,6 @@ function buildBodywork(model) {
     noseTeal.renderOrder = 2;
     addBodyMesh(noseTeal, { cast: false, receive: true });
 
-    // 8b. Bold tilted racing number #26 conformed cleanly onto the razor-slim #41 pearl-white nose deck (xF+0.20..+0.55, |z|<=0.082)!
     const noseDecalGeo = makeConformingPatchGeometry(ray, [monocoque], {
       uSteps: 8,
       vSteps: 10,
@@ -4705,7 +4451,6 @@ function buildBodywork(model) {
     noseNumber.renderOrder = 3;
     addBodyMesh(noseNumber, { cast: false, receive: false });
 
-    // 8c. Sidepod flow-following Vermilion & Electric Teal flank spears + conformed FS-26 sidepod wordmark (#31 L=3.40)!
     const spVermilionGeos = [];
     const spTealGeos = [];
 
@@ -4713,7 +4458,6 @@ function buildBodywork(model) {
       const podMesh = sidepods[sign];
       const inwardDir = new THREE.Vector3(0, 0, -sign);
 
-      // Signal Vermilion sweep flowing cleanly along upper sidepod shoulder crease into swept visor corner.
       spVermilionGeos.push(makeConformingPatchGeometry(ray, [podMesh], {
         uSteps: 16,
         vSteps: 2,
@@ -4732,7 +4476,6 @@ function buildBodywork(model) {
         }
       }));
 
-      // Razor-thin Electric Ice Teal hybrid pinstripe hugging right beneath the Vermilion shoulder crease.
       spTealGeos.push(makeConformingPatchGeometry(ray, [podMesh], {
         uSteps: 16,
         vSteps: 2,
@@ -4751,7 +4494,6 @@ function buildBodywork(model) {
         }
       }));
 
-      // Conformed FS-26 sidepod wordmark (`sidepod-decal-right/left`, seated cleanly above #31 cobra-belly undercut!).
       const spDecalGeo = makeConformingPatchGeometry(ray, [podMesh], {
         uSteps: 16,
         vSteps: 6,
@@ -4787,7 +4529,6 @@ function buildBodywork(model) {
     spTeal.renderOrder = 2;
     addBodyMesh(spTeal, { cast: false, receive: true });
 
-    // 8d. Engine-cover shark-fin top Vermilion trim + #26 shark-fin decals mapped identically onto deformed bodyRearBridge!
     const finTrimGeo = makeConformingPatchGeometry(ray, [engineCover], {
       uSteps: 2,
       vSteps: 14,
@@ -4838,7 +4579,6 @@ function buildBodywork(model) {
     finNumber.renderOrder = 3;
     addBodyMesh(finNumber, { cast: false, receive: false });
 
-    // 8e. Authentic FIA Yellow ERS HV Triangle + Red N/E Marshal Badges beside cockpit shoulders!
     const badgeGeos = [];
     for (const sign of [-1, 1]) {
       const inwardDir = new THREE.Vector3(0, 0, -sign);
@@ -4865,7 +4605,6 @@ function buildBodywork(model) {
     addBodyMesh(marshalBadges, { cast: false, receive: false });
   }
 
-  // Record exact bodywork scaling & clearance diagnostics for packaging tests.
   {
     const fwObj = bodywork.getObjectByName('front-wing-static');
     const rwObj = bodywork.getObjectByName('rear-wing-static');
@@ -4899,7 +4638,6 @@ function buildBodywork(model) {
           const pz = p.getZ(i);
           const az = Math.abs(pz);
           if (px > xF - 1.35 && az > bargeboardMaxAbsZ) bargeboardMaxAbsZ = az;
-          // Rear wheel cylinders (RL/RR)
           if (Math.abs(px - xR) < wheelR && az > zR - halfWR + 1e-4 && az < zR + halfWR - 1e-4) {
             const dx = px - xR;
             const dy = py - wheelR;
@@ -4908,7 +4646,6 @@ function buildBodywork(model) {
               continue;
             }
           }
-          // Front wheel cylinders (FL/FR, checked straight and at ±18° full lock)
           if (Math.abs(px - xF) < wheelR + halfWF + 0.05) {
             const dy = py - wheelR;
             const rLimSq = (wheelR - 1e-4) * (wheelR - 1e-4);

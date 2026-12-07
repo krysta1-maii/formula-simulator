@@ -410,7 +410,6 @@ fn sim04_sweep_brake_dist_excludes_coasting_tail_and_matches_telemetry_summary()
         "sweep BrakeDistM must be invariant to post-release coasting tail: tail0={sweep_tail0} tail1={sweep_tail1}"
     );
 
-    // Cross-check against EpisodeBundle ManeuverSummary computed from 84-f64 telemetry.
     let mut prog_ep = prog;
     prog_ep.tail_duration_s = 1.0;
     let base_cfg = RigConfigV3::default();

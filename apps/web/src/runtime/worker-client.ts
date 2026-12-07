@@ -5,11 +5,6 @@ import {
 } from '@fs01/protocol';
 import { compileProductionWasmModule } from './wasm/adapter';
 
-/**
- * Registers a completed pooled SweepResultV1 on a live PhysicsBackend via the
- * formal serialized `sweepRegisterResult` protocol channel, enabling atomic
- * `client.applySweepCell(...)`.
- */
 export async function registerPooledSweepResult(
   client: PhysicsBackend & Partial<Pick<PhysicsWorkerClient, 'registerSweepResult'>>,
   request: SweepRequestV1,

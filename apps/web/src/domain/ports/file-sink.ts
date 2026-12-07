@@ -12,12 +12,7 @@ export interface OpenedBinaryFile {
   readonly data: ArrayBuffer | null;
 }
 
-/**
- * Pure domain port for binary file save/open dialogs (implemented by the
- * composition root on top of platform/desktop in desktop hosts).
- */
 export interface FileSink {
-  /** True when a native OS file dialog is available (e.g. Tauri desktop host). */
   readonly hasNativeDialog: boolean;
   saveBinary(
     format: BinaryFileFormat,

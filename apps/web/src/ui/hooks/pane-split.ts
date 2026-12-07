@@ -10,28 +10,18 @@ import {
   type PaneSplitPreferences,
 } from '../../domain/persistence/storage';
 
-/** 拖拽停止后延迟多久写入本地存储（合并连续拖动产生的大量中间值）。 */
 const PERSIST_DEBOUNCE_MS = 280;
 
 export interface PaneSplitController {
-  /** 左侧列（3D 台架 + 调校/激励工作台）占主工作区宽度的百分比。 */
   readonly leftColumnPct: Accessor<number>;
-  /** 3D 台架区占左侧列高度的百分比。 */
   readonly stageRowPct: Accessor<number>;
-  /** 示波器底部状态空间面板是否收纳为标题条。 */
   readonly stateSpaceCollapsed: Accessor<boolean>;
   readonly setLeftColumnPct: (value: number) => void;
   readonly setStageRowPct: (value: number) => void;
   readonly setStateSpaceCollapsed: (collapsed: boolean) => void;
-  /** 将两条分割线恢复默认比例（不影响状态空间面板的收纳状态）。 */
   readonly resetSplits: () => void;
 }
 
-/**
- * 三分区（3D 台架 / 调校与激励工作台 / 示波器）布局控制器：
- * - 启动时从独立的 `fs01.ui.pane-split.v1` 键读取已保存比例；
- * - 任意比例或收纳状态变化后做防抖持久化，存储不可用时静默降级为仅内存。
- */
 export function createPaneSplitController(): PaneSplitController {
   const loaded = loadPaneSplitPreferences();
   const [leftColumnPct, setLeftColumnPctRaw] = createSignal(loaded.preferences.leftColumnPct);
@@ -72,7 +62,6 @@ export function createPaneSplitController(): PaneSplitController {
       stageRowPct: stageRowPct(),
       stateSpaceCollapsed: stateSpaceCollapsed(),
     };
-    // 首次执行只订阅依赖，不把默认值写回存储。
     if (!hydrated) {
       hydrated = true;
       return;

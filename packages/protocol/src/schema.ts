@@ -157,7 +157,6 @@ export interface RigConfigV3 {
   view: ViewV3;
 }
 
-/** Runtime key lists mirror the frozen schema tables and are checked against them. */
 export const SPEC_V3_FIELDS = [
   'chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'wheelRadius',
   'tireWidthF', 'tireWidthR', 'dryMass', 'inertiaScale', 'maxDriveTorque',

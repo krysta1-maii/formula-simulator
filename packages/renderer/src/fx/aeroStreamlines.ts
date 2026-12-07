@@ -18,18 +18,8 @@ export const STREAMLINE_COUNT = 12;
 export const POINTS_PER_STREAMLINE = 16;
 export const AERO_MIN_DOWNFORCE_N = 1e-3;
 export const AERO_MIN_SPEED_MPS = 0.5;
-/** Deterministic analytic phase frequency (cycles per simulated second). */
 export const AERO_STREAMLINE_PHASE_FREQ_HZ = 4.5;
 
-/**
- * Evaluates streamline ribbon phase in `[0, 1)` analytically and deterministically from `simTime`
- * (plus an optional `previewOffset` for steady-trim high-speed wind-tunnel preview).
- *
- * Guarantees:
- * - Identical phase for any given `simTime` regardless of forward/backward/random seek history;
- * - Strictly monotonic forward motion during forward playback (never reverses under heavy braking);
- * - Smooth, flicker-free evaluation across `±10ms` single steps, reverse scrubbing, and pause freeze.
- */
 export function computeAnalyticStreamlinePhase(simTime: number, previewOffset = 0): number {
   const safeTime = Number.isFinite(simTime) ? simTime : 0;
   const safeOffset = Number.isFinite(previewOffset) ? previewOffset : 0;
@@ -63,13 +53,6 @@ export interface AeroStreamlinesUpdateInput {
   anchors?: CarFxAnchors | undefined;
 }
 
-/**
- * R3-4 3D Aero Flow Streamlines (1 draw call when active, 0 when silent/disabled).
- *
- * Merges front wing (4), rear wing (4), and diffuser/CoP (4) airflow ribbons into a single
- * pre-allocated `BufferGeometry`. Strictly hidden (`visible = false`, `activeStreamlines = 0`)
- * when speed <= 0.5 m/s or `aero_downforce_n <= 1e-3`.
- */
 export class AeroStreamlinesFx {
   private readonly parentGroup: Group;
   private readonly tracker: LifecycleTrackerLike | null;
@@ -89,7 +72,6 @@ export class AeroStreamlinesFx {
   private lastSimTime: number | null = null;
   private activeStreamlines = 0;
 
-  // Scratch vectors/quaternions (0 per-frame allocations)
   private readonly bodyPosVec = new Vector3();
   private readonly bodyQuat = new Quaternion();
   private readonly invBodyQuat = new Quaternion();
@@ -158,7 +140,6 @@ export class AeroStreamlinesFx {
     );
     this.invBodyQuat.copy(this.bodyQuat).invert();
 
-    // Transform road-frame aero CoP back to car body coordinates to modulate diffuser/wing balance.
     this.copLocal.set(
       input.aeroCopRoad[0] - this.bodyPosVec.x,
       input.aeroCopRoad[1] - this.bodyPosVec.y,
@@ -183,10 +164,6 @@ export class AeroStreamlinesFx {
     const rearFlap = Number.isFinite(input.aeroFlapRad[1]) ? input.aeroFlapRad[1] : -0.22;
     const copFrontBalance = Math.min(0.65, Math.max(0.35, this.copLocal.x / Math.max(1, L) + 0.5));
 
-    // Analytic, deterministic phase strictly driven by simTime so heavy braking never reverses
-    // airflow, pause freezes bit-identically, and ±10ms / bidirectional seeks never flicker or vanish.
-    // Optional wind-tunnel visual flow preview advances only when explicitly requested while paused
-    // in SteadyTrim (simDt === 0 && steadyTrimFlowPreview === true).
     const simTime = Number.isFinite(input.simTime) ? input.simTime : 0;
     const simDt = Number.isFinite(input.dtS) && input.dtS > 0 ? input.dtS : 0;
     const wallDt =
@@ -212,7 +189,6 @@ export class AeroStreamlinesFx {
     this.phaseUniform.value = this.phase;
     this.opacityUniform.value = Math.min(0.88, 0.34 + dfRatio * 0.45 + dragRatio * 0.12);
 
-    // 1. Front wing streamlines (0..3)
     const fwUpwash = (0.14 + Math.max(0, -frontFlap) * 0.32) * (0.55 + 0.45 * dfRatio);
     const fwLen = 1.35 + 0.35 * speedRatio;
     const fwIntensity = 0.72 + 0.48 * copFrontBalance;
@@ -231,7 +207,6 @@ export class AeroStreamlinesFx {
       );
     }
 
-    // 2. Rear wing streamlines (4..7)
     const rwUpwash = (0.20 + Math.max(0, -rearFlap) * 0.42) * (0.5 + 0.5 * dfRatio);
     const rwLen = 1.45 + 0.4 * speedRatio;
     const rwIntensity = 0.72 + 0.48 * (1 - copFrontBalance);
@@ -250,7 +225,6 @@ export class AeroStreamlinesFx {
       );
     }
 
-    // 3. Diffuser / CoP streamlines (8..11)
     const diffKick = (0.24 + 0.20 * dfRatio) * (0.65 + 0.35 * speedRatio);
     const diffLen = 1.65 + 0.35 * speedRatio;
     const diffIntensity = 0.78 + 0.35 * dfRatio;
@@ -500,7 +474,6 @@ export class AeroStreamlinesFx {
     );
     const uvNode = attribute('uv', 'vec2');
     const flowPhase = fract(uvNode.x.mul(2.2).sub(phaseUniform));
-    // WGSL requires low < high in smoothstep; compute falling edge via (1 - smoothstep(0.55, 1.0, x)).
     const pulse = smoothstep(0.12, 0.45, flowPhase).mul(float(1.0).sub(smoothstep(0.55, 1.0, flowPhase)));
     const endFade = sin(uvNode.x.mul(Math.PI));
     const edgeFade = sin(uvNode.y.mul(Math.PI));

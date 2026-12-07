@@ -1,9 +1,3 @@
-//! Stateless deterministic two-axis parameter sweeps.
-//!
-//! The sequential kernel is available on wasm32 and native targets. Native
-//! rayon execution and Parquet output are opt-in features; neither JSON nor
-//! structured cloning is used by the integration or sampling loop.
-
 extern crate alloc;
 
 #[cfg(feature = "std")]
@@ -24,7 +18,6 @@ use crate::{
     Axle, Scalar,
 };
 
-/// Every numeric setup field frozen by contracts.v5 §10.1.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum NumericSetupPath {
@@ -270,8 +263,6 @@ pub struct SweepBase {
     pub input: InputV3,
 }
 
-/// Captured experiment identity. Unlike base.input, this is not recomputed
-/// from currentInput after input timeline events.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SweepIdentity {
     pub physics_config_hash: [u8; 32],
@@ -470,7 +461,6 @@ pub struct SweepResult {
     pub base_input_event_seq: u64,
 }
 
-/// Validated work description shared unchanged by every cell.
 #[derive(Clone, Debug)]
 pub struct SweepGrid {
     pub axes: [ResolvedSweepAxis; 2],
@@ -867,7 +857,6 @@ fn request_hash(
     Ok(domain_hash(b"FS01-SWEEP-REQUEST-V1", &encoded))
 }
 
-/// Return the independent configuration for one row-major cell.
 pub fn config_for_cell(
     request: &SweepRequest,
     grid: &SweepGrid,
@@ -930,16 +919,12 @@ fn sim_is_finite(sim: &Sim) -> bool {
         && !sim.solver_failed
 }
 
-/// Execute one complete cell. Cancellation is deliberately handled only by the
-/// outer scheduler, so an already running cell always finishes at its boundary.
 #[must_use]
 pub fn execute_cell(request: &SweepRequest, grid: &SweepGrid, index: usize) -> SweepCell {
     let mut scratch = Box::new(SweepStepScratch::new());
     execute_cell_with_scratch(request, grid, index, &mut scratch)
 }
 
-/// Executes one sweep cell directly into a caller-supplied metric slice,
-/// returning `(status, trim)` without allocating per-cell result vectors.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 #[must_use]
 pub fn execute_cell_into_slice(
@@ -1294,7 +1279,6 @@ fn publish_cell(
     });
 }
 
-/// Sequential core used directly by each WASM WorkerPool member.
 pub fn run_sequential(
     request: &SweepRequest,
     cancellation: &CancellationToken,
@@ -1354,7 +1338,6 @@ fn run_sequential_impl(
     Ok(result)
 }
 
-/// Select native rayon execution when enabled, otherwise use the same sequential core.
 pub fn run(
     request: &SweepRequest,
     cancellation: &CancellationToken,
@@ -1369,7 +1352,6 @@ pub fn run(
     }
 }
 
-/// Run with the captured experiment identity after zero or more input events.
 pub fn run_with_identity(
     request: &SweepRequest,
     cancellation: &CancellationToken,
@@ -1457,8 +1439,6 @@ fn run_native_impl(
     Ok(result)
 }
 
-/// Build one row-major Arrow record batch. Each row is one cell and each
-/// requested metric is a separate Float64 column in request order.
 #[cfg(feature = "parquet")]
 pub fn parquet_batch(result: &SweepResult) -> Result<arrow_array::RecordBatch, SweepError> {
     use arrow_array::{ArrayRef, Float64Array, StringArray, UInt16Array, UInt32Array};
@@ -1545,7 +1525,6 @@ pub fn parquet_batch(result: &SweepResult) -> Result<arrow_array::RecordBatch, S
         .map_err(|error| ProtocolError::io(format!("cannot build Parquet record batch: {error}")))
 }
 
-/// Write a completed or partial sweep after the run; never called per frame.
 #[cfg(feature = "parquet")]
 pub fn write_parquet<W>(writer: W, result: &SweepResult) -> Result<(), SweepError>
 where

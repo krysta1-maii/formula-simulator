@@ -46,7 +46,6 @@ describe('144/30 frame readers and writers', () => {
     const core = new Float64Array(144);
     const extension = new Float64Array(30);
 
-    // Quiet NaN allowed for motion_ratio & rocker_residual_mm, Infinity still rejected
     writeCoreFrameField(core, 'motion_ratio', [1.1, Number.NaN, 0.9, Number.NaN]);
     expect(Number.isNaN(readFrameArray(CORE_FRAME_LAYOUT, core, 'motion_ratio')[1]!)).toBe(true);
     writeExtensionFrameField(extension, 'rocker_residual_mm', [0.01, Number.NaN, 0.02, 0.03]);
@@ -63,8 +62,7 @@ describe('144/30 frame readers and writers', () => {
     expect(() => writeExtensionFrameField(extension, 'cg_world', [0, Number.NaN, 0])).toThrowError(
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
 
-    // Strict solver_flags validation: bits 0..1 != 3, bits 7..8 != 3, <= 0x7ff
-    const maxValidFlags = 0x77e; // solver=2(failed), bits 2..6=1, contact=2(TIRE_DYNAMIC), replay=1, configPending=1
+    const maxValidFlags = 0x77e;
     expect(isValidSolverFlags(0)).toBe(true);
     expect(isValidSolverFlags(64)).toBe(true);
     expect(isValidSolverFlags(maxValidFlags)).toBe(true);
@@ -82,7 +80,6 @@ describe('144/30 frame readers and writers', () => {
       })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
     }
 
-    // Tire status codes: 0..4 valid, others invalid
     for (const code of [0, 1, 2, 3, 4]) expect(isValidTireStatusCode(code)).toBe(true);
     for (const bad of [-1, 5, 6, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(isValidTireStatusCode(bad)).toBe(false);

@@ -119,7 +119,6 @@ describe('OscilloscopeSeries', () => {
     const batchSize = 200;
     const scratch = new Float64Array(batchSize * OSCILLOSCOPE_SAMPLE_STRIDE);
 
-    // Fill exact 6,000 samples across 30 batches
     for (let b = 0; b < 30; b += 1) {
       for (let i = 0; i < batchSize; i += 1) {
         const idx = b * batchSize + i;
@@ -138,7 +137,6 @@ describe('OscilloscopeSeries', () => {
     expect(series.lastTime).toBeCloseTo(59.99, 6);
     expect(series.durationSec).toBeCloseTo(59.99, 6);
 
-    // Append 250 more samples -> ring wraps, oldest 250 evicted
     const extra = new Float64Array(250 * OSCILLOSCOPE_SAMPLE_STRIDE);
     for (let i = 0; i < 250; i += 1) {
       const idx = 6000 + i;
@@ -157,7 +155,6 @@ describe('OscilloscopeSeries', () => {
     expect(series.getFieldAt(0, O.sample_seq)).toBe(251);
     expect(series.getFieldAt(5999, O.sample_seq)).toBe(6250);
 
-    // Verify cloneSnapshot linearizes cleanly and stays isolated from live mutations
     const pinA = series.cloneSnapshot();
     expect(pinA.count).toBe(6000);
     expect(pinA.head).toBe(0);
@@ -169,7 +166,6 @@ describe('OscilloscopeSeries', () => {
     expect(linear[O.sample_seq]).toBe(251);
     expect(linear[5999 * OSCILLOSCOPE_SAMPLE_STRIDE + O.sample_seq]).toBe(6250);
 
-    // Mutate live series; Pin A remains untouched
     series.clear();
     expect(series.count).toBe(0);
     expect(pinA.count).toBe(6000);
@@ -178,7 +174,6 @@ describe('OscilloscopeSeries', () => {
 
   it('performs exact O(log N) binary search across wrapped ring timestamps', () => {
     const series = new OscilloscopeSeries(100);
-    // Append 100 samples then 40 more so ring wraps with head = 40, t spans [0.40 .. 1.39]
     const batch1: SyntheticSampleOptions[] = [];
     for (let i = 0; i < 100; i += 1) {
       batch1.push({ seq: i + 1, t: i * 0.01 });
@@ -200,10 +195,9 @@ describe('OscilloscopeSeries', () => {
     expect(series.findNearestIndexByRelTime(0.5)).toBe(50);
 
     const [sIdx, eIdx] = series.findIndexRangeByRelTime(0.2, 0.4);
-    expect(sIdx).toBe(19); // padded by 1 sample left
-    expect(eIdx).toBe(41); // padded by 1 sample right
+    expect(sIdx).toBe(19);
+    expect(eIdx).toBe(41);
 
-    // Single oversized batch (> capacity) keeps latest 100 linearized at head = 0
     const oversized = new OscilloscopeSeries(100);
     oversized.appendBatch(packSamples([...batch1, ...batch2]));
     expect(oversized.count).toBe(100);
@@ -240,14 +234,12 @@ describe('OscilloscopeSeries', () => {
     expect(view.tRel).toBeCloseTo(0.01, 6);
     expect(view.loads[0]).toBe(2400);
 
-    // Forces ΔFs(FL) subtracts first sample's springF[0]
     const readoutForces = seriesB.getChannelReadoutAt('forces', 1, 'N', seriesA);
     expect(readoutForces).not.toBeNull();
-    expect(readoutForces!.traces[0]!.valueB).toBeCloseTo(400, 6); // 2200 - 1800
-    expect(readoutForces!.traces[0]!.valueA).toBeCloseTo(250, 6); // 2050 - 1800
+    expect(readoutForces!.traces[0]!.valueB).toBeCloseTo(400, 6);
+    expect(readoutForces!.traces[0]!.valueA).toBeCloseTo(250, 6);
     expect(readoutForces!.traces[0]!.delta).toBeCloseTo(150, 6);
 
-    // Loads in kg divides by GRAVITY_MPS2
     const readoutKg = seriesB.getChannelReadoutAt('loads', 1, 'kg', seriesA);
     expect(readoutKg!.traces[0]!.unit).toBe('kg');
     expect(readoutKg!.traces[0]!.valueB).toBeCloseTo(2400 / GRAVITY_MPS2, 4);
@@ -260,7 +252,6 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     const empty = new OscilloscopeSeries();
     expect(computeSeriesSummary(empty)).toBeNull();
 
-    // 4 samples with analytical CPLV: loads alternate +200 / -200 around 2000 -> RMS = 200 N
     const specs: SyntheticSampleOptions[] = [
       {
         t: 0.0,
@@ -318,7 +309,6 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     expect(sumA.peakRollDeg).toBeCloseTo(1.4, 6);
     expect(sumA.peakLoadN).toBeCloseTo(2200, 6);
     expect(sumA.maxBumpN).toBeCloseTo(800, 6);
-    // Braking starts at idx=1 (axG=-2.0 < -0.25); integrates idx 2 (0.50m) and stops at idx 3 (axG=+0.5, accelerating).
     expect(sumA.brakingDistM).toBeCloseTo(0.5, 6);
     expect(sumA.maxSpeedKph).toBeCloseTo(200, 6);
     expect(sumA.minSpeedKph).toBeCloseTo(140, 6);
@@ -327,11 +317,9 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     expect(sumA.peakAccelG).toBeCloseTo(0.5, 6);
     expect(sumA.peakLatG).toBeCloseTo(2.4, 6);
     expect(sumA.firstLockup).toEqual({ wheel: 'FL', speedKph: 160, tRel: 0.02, sampleIndex: 2 });
-    // Steer starts at t=0.01, peak yaw=20 -> 50%=10 reached at t=0.02 -> 10 ms
     expect(sumA.yawDelayMs).toBeCloseTo(10, 6);
     expect(sumA.steadyUndersteerDeg).toBeCloseTo(1.0, 6);
 
-    // Compare against improved B series (lower CPLV, no bottoming)
     const specsB = specs.map((s) => ({
       ...s,
       loads: [2050, 2050, 2050, 2050] as [number, number, number, number],
@@ -354,11 +342,9 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
   });
 
   it('SIM-04: stops accumulating brakingDistM after brake release during free coasting and handles re-braking', () => {
-    // 1. Physics telemetry profile (with loads, tireFx, dragN): 50 braking samples then 0 vs 100 free-coasting samples.
     const buildBrakingPlusCoast = (coastSamples: number): SyntheticSampleOptions[] => {
       const out: SyntheticSampleOptions[] = [];
       let x = 0;
-      // Sample 0: cruise before brake
       out.push({
         t: 0,
         loads: [2500, 2500, 2500, 2500],
@@ -369,7 +355,6 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
         accelLongG: 0.0,
         posX: x,
       });
-      // Samples 1..=50: active braking (large negative tireFx)
       for (let i = 1; i <= 50; i += 1) {
         const v = 50 - i * 0.2;
         x += v * 0.01;
@@ -384,7 +369,6 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
           posX: x,
         });
       }
-      // Post-release free coasting tail: only tiny rolling resistance on tireFx, despite aero drag decel.
       for (let j = 1; j <= coastSamples; j += 1) {
         const v = 40 - j * 0.015;
         x += v * 0.01;
@@ -412,7 +396,6 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     expect(sum0.brakingDistM).toBeGreaterThan(20);
     expect(sum1.brakingDistM).toBeCloseTo(sum0.brakingDistM, 6);
 
-    // 2. Pure high-aero 300 km/h coasting (axG = -0.60 g from drag alone, tireFx = rolling resistance only) -> 0 m.
     const highAeroCoast: SyntheticSampleOptions[] = [];
     for (let i = 0; i < 40; i += 1) {
       highAeroCoast.push({
@@ -430,7 +413,6 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     sCoast.loadSeries(packSamples(highAeroCoast));
     expect(computeSeriesSummary(sCoast)!.brakingDistM).toBe(0);
 
-    // 3. Second braking event after coasting gap: accumulates both braking windows, excludes coasting gap.
     const doubleBrake = buildBrakingPlusCoast(40);
     let x2 = doubleBrake[doubleBrake.length - 1]!.posX!;
     const tBase = doubleBrake.length * 0.01;
@@ -447,7 +429,6 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
         posX: x2,
       });
     }
-    // Trailing coast after second brake
     for (let k = 0; k < 30; k += 1) {
       x2 += 0.30;
       doubleBrake.push({
@@ -464,7 +445,6 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     const sDouble = new OscilloscopeSeries();
     sDouble.loadSeries(packSamples(doubleBrake));
     const sumDouble = computeSeriesSummary(sDouble)!;
-    // Second braking window adds 19 intervals * 0.35 m = 6.65 m (first sample re-triggers braking).
     expect(sumDouble.brakingDistM).toBeCloseTo(sum0.brakingDistM + 19 * 0.35, 6);
   });
 });

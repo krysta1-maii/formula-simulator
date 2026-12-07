@@ -33,14 +33,10 @@ describe('P3-4 viewport 3D labels 2D screen-space nearest-neighbor picking', () 
 
   it('enforces the radius cutoff inclusively at boundary and rejects outside points', () => {
     const anchors: readonly LabelAnchorPoint<'cg'>[] = [{ id: 'cg', x: 100, y: 100, visible: true }];
-    // Exact boundary distance (3-4-5 triangle with hypotenuse 50)
     expect(pickNearestLabelAnchor(anchors, 130, 140, 50)).toBe('cg');
-    // Just outside radius
     expect(pickNearestLabelAnchor(anchors, 130, 140.1, 50)).toBeNull();
-    // Default radius cutoff
     expect(pickNearestLabelAnchor(anchors, 100 + DEFAULT_LABEL_HOVER_RADIUS_PX, 100)).toBe('cg');
     expect(pickNearestLabelAnchor(anchors, 100 + DEFAULT_LABEL_HOVER_RADIUS_PX + 0.5, 100)).toBeNull();
-    // Zero radius matches exact hit only
     expect(pickNearestLabelAnchor(anchors, 100, 100, 0)).toBe('cg');
     expect(pickNearestLabelAnchor(anchors, 100.1, 100, 0)).toBeNull();
   });
@@ -50,9 +46,7 @@ describe('P3-4 viewport 3D labels 2D screen-space nearest-neighbor picking', () 
       { id: 'cg', x: 500, y: 360, visible: false },
       { id: 'cop', x: 540, y: 360, visible: true },
     ];
-    // Pointer directly on hidden `cg`, within radius of visible `cop`
     expect(pickNearestLabelAnchor(anchors, 500, 360, 60)).toBe('cop');
-    // Pointer on hidden `cg`, outside radius of visible `cop`
     expect(pickNearestLabelAnchor(anchors, 500, 360, 20)).toBeNull();
   });
 

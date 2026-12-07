@@ -1,5 +1,3 @@
-//! Deterministic field-by-field golden package comparison.
-
 use crate::json_compare::JsonReport;
 use crate::package::{suite_of, GoldenPackage};
 use crate::table::{Column, ColumnKind, Table, ValueClass};
@@ -149,8 +147,6 @@ struct Builder {
     stopped_early: bool,
 }
 
-/// Compares every selected table cell. Only absolute error is a numeric gate;
-/// relative error is always diagnostic and never relaxes the absolute bound.
 pub fn compare(
     expected: &GoldenPackage,
     actual: &GoldenPackage,

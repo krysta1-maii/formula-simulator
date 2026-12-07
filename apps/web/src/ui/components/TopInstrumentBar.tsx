@@ -8,16 +8,6 @@ import {
   useWorkstation,
 } from '../../domain/workstation';
 
-/**
- * 44px Decluttered Top Instrument Bar (v0.10.0 Option A matte charcoal) housing:
- * - Brand + version (`FS-01 v0.10.2`)
- * - Vehicle tuning preset & excitation preset quick-selects
- * - Departure diagnosis status lamp (click jumps directly to fault frame via `jumpToFlag`)
- * - `数据存取` dropdown: `.fs01replay / CSV / Parquet` export, replay import & engineering poster PNG
- * - 30-item physics self-test trigger
- * - Workspace switcher (`[台架主工作区 | 双参热力图室]`) & `⚙ 图形画质` button
- * (Transport controls moved out to standalone `TimelineTransportBar` docked under the 3D stage!)
- */
 export function TopInstrumentBar() {
   const store = useWorkstation();
   const setupTabs = useSetupTabs();
@@ -124,14 +114,12 @@ export function TopInstrumentBar() {
 
   return (
     <header id="topInstrumentBar" class="top-bar">
-      {/* Brand Block */}
       <div class="brand-block">
         <div class="brand-mark">F1</div>
         <span class="brand-title">FS-01</span>
         <span class="brand-ver">v0.10.2</span>
       </div>
 
-      {/* Vehicle Tuning Preset Quick-Select */}
       <div class="preset-field" title="车辆调校命名预设（SpecV3 + SetupV3）">
         <span class="preset-label">调校</span>
         <select
@@ -153,7 +141,6 @@ export function TopInstrumentBar() {
         </select>
       </div>
 
-      {/* Excitation Program Preset Quick-Select */}
       <div class="preset-field" title="激励编排预设（含初始稳态工况 ConditionV3）">
         <span class="preset-label">激励</span>
         <select
@@ -177,7 +164,6 @@ export function TopInstrumentBar() {
 
       <div class="bar-divider" />
 
-      {/* Departure Status Lamp (click jumps directly to fault frame via jumpToFlag) */}
       <button
         id="departureLamp"
         type="button"
@@ -203,7 +189,6 @@ export function TopInstrumentBar() {
 
       <div class="bar-spacer" />
 
-      {/* Data Export / Replay I/O Dropdown (CSS show/hide so menu ids stay in the DOM) */}
       <div ref={exportWrapRef} class="dropdown-wrap">
         <button
           id="btnReplayIo"
@@ -291,7 +276,6 @@ export function TopInstrumentBar() {
         />
       </div>
 
-      {/* 30-item Physics Self-Test */}
       <button
         id="btnSelfTest"
         type="button"
@@ -319,7 +303,6 @@ export function TopInstrumentBar() {
 
       <div class="bar-divider" />
 
-      {/* Workspace Switcher */}
       <div class="workspace-switch" role="tablist" aria-label="工作区切换">
         <button
           id="wsMainBtn"
@@ -343,7 +326,6 @@ export function TopInstrumentBar() {
         </button>
       </div>
 
-      {/* Graphics Settings Modal Trigger */}
       <button
         id="btnGfxModal"
         type="button"

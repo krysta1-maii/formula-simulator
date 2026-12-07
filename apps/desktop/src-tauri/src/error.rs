@@ -1,6 +1,5 @@
 use serde::Serialize;
 
-/// Stable desktop IPC error payload matching contracts.v5-nextgen.md §8.5.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopError {

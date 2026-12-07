@@ -1,5 +1,3 @@
-//! Zero-reflection RFC 8259 JSON DOM, JS-native wasm parser/formatter, and ryu writer for non-serde builds.
-
 use std::{string::String, vec::Vec};
 #[cfg(not(target_arch = "wasm32"))]
 use std::borrow::ToOwned;
@@ -161,7 +159,6 @@ pub fn obj_remove(obj: &mut Vec<(String, JVal)>, key: &str) -> Option<JVal> {
         .map(|idx| obj.remove(idx).1)
 }
 
-/// Parses a single RFC 8259 JSON value with strict finite number validation.
 #[cfg(target_arch = "wasm32")]
 #[inline(never)]
 pub fn parse(input: &str) -> Result<JVal, JsonError> {
@@ -218,7 +215,6 @@ fn js_to_jval(v: &wasm_bindgen::JsValue, depth: usize) -> Result<JVal, JsonError
     Err(JsonError::new("unsupported JSON value"))
 }
 
-/// Parses a single RFC 8259 JSON value with strict finite number validation.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse(input: &str) -> Result<JVal, JsonError> {
     let mut parser = Parser {
@@ -651,7 +647,6 @@ impl JsonWriter {
         self.buf.extend_from_slice(b"null");
     }
 
-    /// Appends an already serialized JSON value fragment verbatim.
     pub fn raw_json(&mut self, raw: &str) {
         self.comma_if_needed();
         self.buf.extend_from_slice(raw.as_bytes());
@@ -899,13 +894,11 @@ impl JsonWriter {
     }
 }
 
-/// Formats `hash` as 64 lowercase hex characters without `core::fmt` overhead.
 #[must_use]
 pub fn hash_hex(hash: &[u8; 32]) -> String {
     crate::replay::hash_hex(*hash)
 }
 
-/// Converts a boxed `serde_json::Value` only when the heavy `std` feature is enabled.
 #[cfg(feature = "std")]
 #[must_use]
 pub fn from_serde_value(value: &serde_json::Value) -> JVal {
@@ -923,7 +916,6 @@ pub fn from_serde_value(value: &serde_json::Value) -> JVal {
     }
 }
 
-/// Converts back to `serde_json::Value` only when the heavy `std` feature is enabled.
 #[cfg(feature = "std")]
 #[must_use]
 pub fn to_serde_value(value: &JVal) -> serde_json::Value {

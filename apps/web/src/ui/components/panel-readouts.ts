@@ -14,10 +14,6 @@ export interface RightPanelVerdict {
   readonly oversteer: boolean;
 }
 
-/**
- * Builds a concise one-line Chinese balance conclusion + quantitative sub-line
- * from low-frequency `StaticFeatures` for the top of `RightPanel` (P4-C).
- */
 export function buildRightPanelVerdict(sf: StaticFeatures | null): RightPanelVerdict {
   const verdict = evaluateBalanceVerdict(sf);
   if (!verdict) {
@@ -56,11 +52,6 @@ export function buildRightPanelVerdict(sf: StaticFeatures | null): RightPanelVer
   };
 }
 
-/**
- * Builds a concise, plain-language Chinese guidance explanation of the current static
- * balance, aero shift, and suspension platform for RightPanel's expandable verdict (P4-G).
- * Subscribes strictly to low-frequency `StaticFeatures` (zero 60 Hz telemetry overhead).
- */
 export function buildRightPanelExplanation(sf: StaticFeatures | null): string {
   const verdict = evaluateBalanceVerdict(sf);
   if (!sf || !verdict) {
@@ -88,15 +79,6 @@ export function buildRightPanelExplanation(sf: StaticFeatures | null): string {
   return `${mechSentence}${aeroSentence}${platformSentence}`;
 }
 
-/**
- * Audited subset of the 35 `ParamSliderId`s whose physical static effect is directly
- * captured by `StaticFeatures` (updated only on BackendReady / ConfigAck, never at 60 Hz).
- *
- * The remaining 13 sliders (`brakeBias`, `cgHeight`, `wheelRadius`, `maxDriveTorque`,
- * `maxBrakeTorque`, `steerDeg`, `throttle`, `brake`, `speedKph`, `targetLatG`, `slope`,
- * `bank`, `surfaceGrip`) govern dynamic / inclined / real-time behavior not represented in
- * flat-reference `StaticFeatures`, so they intentionally omit a static response row.
- */
 export const STATIC_READOUT_PARAM_IDS: readonly ParamSliderId[] = Object.freeze([
   'frontWeightPct',
   'aeroBalance',
@@ -134,10 +116,6 @@ function sumLevelLoads(sf: StaticFeatures): number {
   return (ll[0] ?? 0) + (ll[1] ?? 0) + (ll[2] ?? 0) + (ll[3] ?? 0);
 }
 
-/**
- * Resolves a concise, physically accurate static response readout for a parameter slider
- * strictly from low-frequency `StaticFeatures` (ZERO 60 Hz `telemetry.*` dependency).
- */
 export function resolveStaticParamReadout(
   id: ParamSliderId,
   sf: StaticFeatures | null,

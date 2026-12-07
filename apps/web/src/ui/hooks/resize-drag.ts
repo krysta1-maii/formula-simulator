@@ -3,11 +3,6 @@ import { clampOscDockHeight, clampPanelWidth } from '../../domain/persistence/st
 
 export type PanelResizeEdge = 'left-panel' | 'right-panel';
 
-/**
- * Pure width calculation for side-panel edge drags, clamped to [260, 420] px.
- * - `left-panel`: dragging the right edge rightward (+dx) widens the panel.
- * - `right-panel`: dragging the left edge leftward (-dx) widens the panel.
- */
 export function computeResizedPanelWidth(
   startWidth: number,
   startClientX: number,
@@ -20,10 +15,6 @@ export function computeResizedPanelWidth(
   return clampPanelWidth(startWidth + delta);
 }
 
-/**
- * Pure height calculation for bottom oscilloscope dock top-edge drags, clamped to [160, 420] px.
- * Dragging the top edge upward (-dy) increases dock height.
- */
 export function computeResizedOscDockHeight(
   startHeight: number,
   startClientY: number,
@@ -44,11 +35,6 @@ export interface AxisResizeDragHandle {
   readonly onPointerDown: (event: PointerEvent) => void;
 }
 
-/**
- * Pointer-event + requestAnimationFrame-throttled drag controller for resize handles.
- * Keeps pointer tracking lightweight (at most one store update per animation frame)
- * and flushes the final pointer coordinate on pointerup/pointercancel.
- */
 export function createAxisResizeDrag(options: AxisResizeDragOptions): AxisResizeDragHandle {
   const [dragging, setDragging] = createSignal(false);
 
@@ -96,7 +82,6 @@ export function createAxisResizeDrag(options: AxisResizeDragOptions): AxisResize
           capturedEl.releasePointerCapture(activePointerId);
         }
       } catch {
-        // Synthetic PointerEvents may not have native capture state.
       }
     }
     capturedEl = null;
@@ -128,7 +113,6 @@ export function createAxisResizeDrag(options: AxisResizeDragOptions): AxisResize
       try {
         target.setPointerCapture?.(event.pointerId);
       } catch {
-        // Synthetic PointerEvents in automated tests cannot be natively captured.
       }
     }
 

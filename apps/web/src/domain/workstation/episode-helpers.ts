@@ -48,11 +48,6 @@ export function hasActiveLegacyExcitation(input: InputV3 | null | undefined): bo
   return Boolean(input && input.excitation !== null);
 }
 
-/**
- * Formats a concise human-readable summary for a legacy parametric `ExcitationSpec`
- * active on `input.excitation` (e.g. applied from a 2D heatmap sweep cell or cloned
- * from a legacy `.fs01replay` file).
- */
 export function formatParametricExcitationSummary(
   excitation: ExcitationSpec | null | undefined,
   durationOverrideS?: number | null,
@@ -100,14 +95,6 @@ export function formatParametricExcitationSummary(
   };
 }
 
-/**
- * Losslessly converts a legacy `InputV3.excitation` to an exact `ExcitationProgramV1`
- * ONLY when the Rust `curve.rs` evaluation is mathematically identical to `excitation.rs`
- * (`heaveSweep` and `rollWarp` with neutral manual controls, `startTime === 0`, non-looping,
- * and standard `0.6 s` tail). All other kinds (`kerbStrike`, `impulse*`, maneuvers, custom
- * durations) return `null` so the caller passes `input: { ...curInput, program: null }`
- * directly to `episodeSolverHost.solve` with zero physics drift.
- */
 export function tryConvertLegacyExcitationToProgram(
   input: InputV3 | null | undefined,
   options?: { readonly durationOverrideS?: number | null },
@@ -187,11 +174,6 @@ export function tryConvertLegacyExcitationToProgram(
   };
 }
 
-/**
- * Produces a deterministic canonical string fingerprint of all physical inputs
- * to State Machine A (`tracks[1..4](SpecV3 + SetupV3) + ConditionV3 + ExcitationProgramV1/InputV3 + stepHz + seed`).
- * Pure State Machine B observer settings (`view`, `graphics`, camera, overlays) are strictly excluded.
- */
 export function computeExperimentFingerprint(params: {
   readonly tracks: readonly EpisodeTrackSpec[];
   readonly condition: ConditionV3;
@@ -227,15 +209,6 @@ export interface PostSolveCursorResolution {
   readonly playState: EpisodePlayState;
 }
 
-/**
- * Pure v0.10.0 cursor preservation & reset resolver applied when a solved
- * `EpisodeBundleV1` commits:
- * - `SteadyTrim` (`N = 1, T = 0`) always resolves to `t = 0`, `idx = 0`, `paused`.
- * - Explicit `resetCursor = true` resets to `t = 0`, `idx = 0` (`playing` iff `autoPlay`).
- * - When previously `paused`, preserves `t_next = min(t_prev, T_new)` snapped to the
- *   nearest `sampleHz` sample in place so causal parameter comparisons stay aligned.
- * - When previously `playing`, clamps to `[0, T_new]` and auto-pauses at `T_new` unless `loop`.
- */
 export function resolvePostSolveCursor(params: {
   readonly mode: EpisodeMode;
   readonly sampleCount: number;
@@ -298,11 +271,6 @@ export function resolvePostSolveCursor(params: {
   };
 }
 
-/**
- * Builds a `FrictionCirclesStateSnapshot` from `MultiTrackCursorReadout.frictionCorners`
- * so headless stores (without a mounted WebGL2 friction canvas) still expose exact
- * synchronized 2×2 corner friction telemetry.
- */
 export function buildFrictionSnapshotFromCorners(
   corners: readonly [
     CornerFrictionSnapshot,
@@ -330,10 +298,6 @@ export function buildFrictionSnapshotFromCorners(
   };
 }
 
-/**
- * Scans an `OscilloscopeSeries` (flat-backed or ring-backed) for the earliest
- * departure event and returns a normalized `DepartureDiagnosisV1`.
- */
 export function extractDepartureFromSeries(
   series: OscilloscopeSeries | null,
 ): DepartureDiagnosisV1 {
@@ -366,15 +330,6 @@ export function extractDepartureFromSeries(
   return createNoDepartureDiagnosis();
 }
 
-/**
- * Authoritative SIM-05 departure diagnosis resolver:
- * - While `status === 'solving'` (progressive streaming preview): returns a clearly marked
- *   transient preview scan from partial samples.
- * - Whenever `status !== 'solving'` and the focused solved/imported track carries a
- *   `ManeuverSummaryV1` (`track.summary !== null`): uses `track.summary.departure` verbatim
- *   so duration thresholds and priority (`spin > bottom > plough > lockup`) match Rust 1:1.
- * - Falls back to raw series scan ONLY when `track.summary` is absent (legacy mock solvers).
- */
 export function resolveTrackDepartureDiagnosis(params: {
   readonly status: EpisodeStatus;
   readonly focusedTrack: Pick<EpisodeTrackDataV1, 'summary'> | null;
@@ -421,11 +376,6 @@ export function resolveTrackDepartureDiagnosis(params: {
   return extractDepartureFromSeries(params.primarySeries);
 }
 
-/**
- * Reconciles top-level keypoint anchors against an authoritative `track.summary.departure`
- * so clicking the top-bar departure lamp (`#departureLamp`) jumps to the exact confirmed
- * `triggerTimeS` sample (and never jumps to a sub-threshold transient flag).
- */
 export function reconcileDepartureKeypoints(
   anchors: readonly KeypointAnchor[],
   departure: DepartureDiagnosisV1,

@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-/**
- * P0-5 · UI 重做基线计数复现（零依赖；TS 支持模块由 Node 类型剥离直接加载）。
- *
- * 用法：
- *   node tools/ui-baseline-report.mjs            # 人类可读报告 + §1 对账表
- *   node tools/ui-baseline-report.mjs --verbose  # 额外打印各尺度完整取值清单
- *   node tools/ui-baseline-report.mjs --json     # 机器可读 JSON
- *
- * 口径与 `apps/web/test/support/style-metrics.ts`、`layer-imports.ts` 一致；
- * 报告最后一节把 `docs/plan/ui-redesign-plan.md` §1 的每个数字与实测逐条对账。
- */
 
 import { readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -81,10 +70,6 @@ const paletteFiles = [
 const paletteHits = paletteFiles.flatMap((file) => findColorHitsInCode(readTextFile(file, stripCodeComments)));
 const paletteColors = colorStats(paletteHits);
 
-/**
- * §1.2 装饰性文案：按 class 扫描（比硬编码字符串更稳，新增 kicker 会自动入表）。
- * 覆盖 `brand-kicker` / `panel-kicker` / `modal-kicker` / `section-hint` 四个装饰类。
- */
 const DECORATIVE_CLASSES = ['brand-kicker', 'panel-kicker', 'modal-kicker', 'section-hint'];
 const DECORATIVE_JSX_RE = new RegExp(
   `class="[^"]*\\b(?:${DECORATIVE_CLASSES.join('|')})\\b[^"]*"\\s*>\\s*([^<]{0,120}?)<`,

@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-/**
- * v0.9.0 Peer Carpet Sweep Workspace Verification Gate (`verify-r4-sweep`).
- *
- * Verifies:
- * - Switching to peer `#carpetSweepWorkspace` via `#wsHeatmapBtn`, 17 setup axes,
- *   distinct-axis auto-swap guard, 11 metrics, `benchmark6s`, and colormap gradient.
- * - Mid-flight cancel (`0 < completedCells < totalCells`, clean status).
- * - Full 32x32 6.0 s / 3,000-step concurrent sweep (functional hard-blocking; timing `[telemetry]`).
- * - Exact cell selection & atomic bit-exact `sweepApply` + `staticFeatures` refresh.
- * - `E_STALE_REVISION` rejection with zero setup corruption.
- * - `C` / `Escape` workspace switching + zero backdrop-filter + zero Canvas2D 3D uploads + zero errors.
- */
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -113,7 +101,6 @@ async function main() {
     };
     report.metadata.throttling = detectEnvironmentThrottling(report.gpu);
 
-    // 1. Runtime isolation & zero 3D Canvas2D upload.
     const runtimeInfo = await cdp.evaluate(`(() => ({
       crossOriginIsolated: Boolean(window.crossOriginIsolated),
       transport: window.__FS01_BOOT__?.transport ?? null,
@@ -133,7 +120,6 @@ async function main() {
       runtimeInfo,
     );
 
-    // 2. Open peer CarpetSweepWorkspace via #wsHeatmapBtn and verify controls & distinct-axis guard.
     const workspaceCheck = await cdp.evaluate(`(async () => {
       const btn = document.getElementById('wsHeatmapBtn');
       if (!btn) return { ok: false, reason: 'missing #wsHeatmapBtn' };
@@ -184,7 +170,6 @@ async function main() {
     })()`);
     recordCheck('sweep/workspace-17-axes-distinct-guard-and-benchmark6s', workspaceCheck.ok, workspaceCheck);
 
-    // 3. Mid-flight cancel check (also warms up SweepWorkerPool).
     const cancelCheck = await cdp.evaluate(`(async () => {
       const sweep = window.__FS01_SWEEP__.controller;
       sweep.setGridSize('32x32');
@@ -228,7 +213,6 @@ async function main() {
     })()`);
     recordCheck('sweep/mid-flight-cancel-clean', cancelCheck.ok, cancelCheck);
 
-    // 4. Full 32x32 6.0s / 3,000-step concurrent sweep (functional hard-blocking; timing report-only).
     const sweep32 = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       const sweep = window.__FS01_SWEEP__.controller;
@@ -263,7 +247,6 @@ async function main() {
       const completedRes = window.__FS01_SWEEP__.getCompletedResult();
       const perf = window.__FS01_SWEEP__.getPerfStats();
 
-      // Verify WebGL2 carpet canvas is non-blank.
       const canvas = document.getElementById('carpetHeatmapCanvas');
       const gl = canvas?.getContext('webgl2');
       let nonBgPixels = 0;
@@ -309,7 +292,6 @@ async function main() {
     );
     recordCheck('sweep/concurrent-32x32-6s-3000steps-functional', sweep32.ok, sweep32);
 
-    // 5. Atomic bit-exact sweepApply + staticFeatures refresh.
     const applyCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       const sweep = window.__FS01_SWEEP__.controller;
@@ -359,7 +341,6 @@ async function main() {
     report.applyVerification = applyCheck;
     recordCheck('sweep/atomic-apply-bit-exact-and-static-refresh', applyCheck.ok, applyCheck);
 
-    // 6. E_STALE_REVISION rejection check (mutate setup after sweep -> applyCell rejected, setup untouched).
     const staleCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       const sweep = window.__FS01_SWEEP__.controller;
@@ -396,7 +377,6 @@ async function main() {
     report.staleRejection = staleCheck;
     recordCheck('sweep/stale-revision-rejection-zero-corruption', staleCheck.ok, staleCheck);
 
-    // 7. Workspace shortcut switching (`Esc` & `c`) + zero backdrop-filter + zero Canvas2D 3D uploads.
     const uiHygiene = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       const badBlur = [];
@@ -435,7 +415,6 @@ async function main() {
     })()`);
     recordCheck('ui/workspace-shortcuts-zero-backdrop-blur-and-zero-canvas2d', uiHygiene.ok, uiHygiene);
 
-    // 8. Zero runtime errors.
     recordCheck(
       'runtime/zero-page-worker-log-network-errors',
       cdp.pageErrors.length === 0

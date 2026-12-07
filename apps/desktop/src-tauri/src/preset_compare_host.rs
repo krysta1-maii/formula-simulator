@@ -1,6 +1,3 @@
-//! Native `rayon` parallel batch preset comparison command returning pure binary
-//! `InvokeResponseBody::Raw` (zero JSON serialization of float telemetry arrays).
-
 use fs01_physics::json_lite;
 use fs01_physics::preset_compare::{
     encode_preset_comparison_binary, parse_preset_comparison_request_lite,
@@ -10,7 +7,6 @@ use tauri::ipc::{InvokeResponseBody, Response};
 
 use crate::error::DesktopError;
 
-/// Runs 1..=4 presets in parallel on `rayon` and returns the 8-byte-aligned `FS01` binary payload.
 pub fn run_preset_comparison_raw_bytes(request_json: &str) -> Result<Vec<u8>, DesktopError> {
     let val = json_lite::parse(request_json)
         .map_err(|e| DesktopError::new("E_BAD_MESSAGE", e.message))?;

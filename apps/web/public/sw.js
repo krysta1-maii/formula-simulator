@@ -1,6 +1,3 @@
-/* Formula Simulator FS-01 · Offline-First Service Worker (R5-2 / v5.4) */
-/* eslint-disable no-restricted-globals */
-
 const PRECACHE_VERSION = '__FS01_PRECACHE_VERSION__';
 const CACHE_PREFIX = 'fs01-pwa-precache-';
 const CACHE_NAME = `${CACHE_PREFIX}${PRECACHE_VERSION}`;
@@ -53,7 +50,6 @@ function hasWildcardVary(response) {
 
 function isCacheableStaticPath(url) {
   if (!url || url.origin !== self.location.origin) return false;
-  // Reject query-parameterized requests so arbitrary query strings cannot bloat CacheStorage.
   if (url.search && url.search.length > 0) return false;
   const canonicalPath = canonicalizePathname(url.pathname);
   if (canonicalPath.includes('..') || canonicalPath.includes('\\')) return false;
@@ -84,7 +80,6 @@ async function listPreviousPrecacheNames() {
 function isCacheableRuntimeResponse(request, url, response) {
   if (!response) return false;
   if (response.type === 'opaque') return false;
-  // Only cache complete 200 OK responses (excludes 206 Partial Content, 204, 304, errors).
   if (response.status !== 200) return false;
   if (hasRangeHeader(request)) return false;
   if (hasWildcardVary(response)) return false;
@@ -119,8 +114,6 @@ async function precacheAll(cache, assets) {
     await Promise.all(
       batch.map(async (assetPath) => {
         const reqUrl = new URL(assetPath, self.location.origin).href;
-        // Bypass browser HTTP disk cache on install/upgrade so mutable entry files
-        // (/index.html, /manifest.webmanifest, /assets/manifest.v1.json) are never pinned stale.
         const response = await fetch(reqUrl, { credentials: 'same-origin', cache: 'reload' });
         if (!response.ok || response.status !== 200) {
           throw new Error(`FS-01 SW precache failed for ${assetPath}: HTTP ${response.status}`);
@@ -137,21 +130,12 @@ self.addEventListener('install', (event) => {
       const cache = await caches.open(CACHE_NAME);
       await precacheAll(cache, PRECACHE_ASSETS);
     }
-    // Atomic full-bundle precache: every hashed chunk & static asset is installed up front
-    // before skipWaiting(), matching the immediate-activation contract verified by
-    // pwa-sw.test.ts and verify-r5-pwa.mjs.
     await self.skipWaiting();
   })());
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    // Two-generation hashed static asset buffer (HOST-03):
-    // Retain at most MAX_RETAINED_PREVIOUS_CACHES (1) immediately preceding
-    // `fs01-pwa-precache-*` cache strictly for read-only fallback on immutable
-    // hashed `/assets/*` subresources (Worker/WASM chunks) requested by already-open
-    // older tabs, while deleting all older generations. Document navigations ALWAYS
-    // resolve exclusively from the active `CACHE_NAME`.
     const previousCaches = await listPreviousPrecacheNames();
     const deleteCount = Math.max(0, previousCaches.length - MAX_RETAINED_PREVIOUS_CACHES);
     const toDelete = previousCaches.slice(0, deleteCount);
@@ -173,7 +157,6 @@ async function matchFromPreviousCaches(url) {
   if (previousCaches.length === 0) return null;
   const canonicalUrl = new URL(canonicalizePathname(url.pathname), self.location.origin).href;
   const floor = Math.max(0, previousCaches.length - MAX_RETAINED_PREVIOUS_CACHES);
-  // Strictly read-only lookup on retained preceding generation; never copies into CACHE_NAME.
   for (let i = previousCaches.length - 1; i >= floor; i -= 1) {
     const cache = await caches.open(previousCaches[i]);
     const hit = await cache.match(canonicalUrl);
@@ -197,7 +180,6 @@ self.addEventListener('fetch', (event) => {
   const isNavigation = request.mode === 'navigate' || request.destination === 'document';
 
   event.respondWith((async () => {
-    // Do not satisfy explicit Range requests from full-entity CacheStorage entries.
     if (!hasRangeHeader(request)) {
       const cached = await matchFromCache(request, url.pathname);
       if (cached) {
@@ -220,8 +202,6 @@ self.addEventListener('fetch', (event) => {
           const canonicalUrl = new URL(canonicalizePathname(url.pathname), self.location.origin).href;
           await cache.put(canonicalUrl, isolated.clone());
         } catch {
-          // Swallow QuotaExceededError / TypeError so best-effort runtime caching
-          // never rejects a valid network response.
         }
       }
       return isolated;

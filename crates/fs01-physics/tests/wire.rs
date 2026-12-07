@@ -794,8 +794,6 @@ fn automatic_storage_clears_all_input_but_explicit_replay_preserves_it() {
 
 #[test]
 fn legacy_number_matches_node22_core_oracle() {
-    // Oracle: /usr/bin/node v22.22.1, Number(value) followed by the current
-    // 00-core.js sanitizeState clamps and invalid-value fallback.
     let cases: [(Value, Option<f64>); 33] = [
         (json!("0x10"), Some(16.0)),
         (json!("0X10"), Some(16.0)),

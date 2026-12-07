@@ -74,10 +74,6 @@ function taperWindow(tau: number, total: number, ramp: number): CurveEvaluation 
   return { y: 1, dy: 0 };
 }
 
-/**
- * Pure TypeScript replica of `crates/fs01-physics/src/curve.rs::evaluate_segment`
- * for instant UI curve rendering and `x -> t` preview estimation.
- */
 export function evaluateCurveSegment(
   x: number,
   x0: number,
@@ -334,7 +330,6 @@ export interface CurveEditLimits {
   readonly minGapX?: number;
 }
 
-/** Inserts a new keyframe into a fan-curve while keeping `keyframes` strictly increasing. */
 export function addCurveKeyframe(
   curve: PiecewiseCurveV1,
   x: number,
@@ -355,7 +350,6 @@ export function addCurveKeyframe(
   let insertIdx = kfs.findIndex((k) => k.x > clampedX);
   if (insertIdx === -1) insertIdx = kfs.length;
 
-  // Reject if colliding with an existing keyframe within minGap.
   const prev = insertIdx > 0 ? kfs[insertIdx - 1] : undefined;
   const after = insertIdx < kfs.length ? kfs[insertIdx] : undefined;
   if ((prev && clampedX - prev.x < minGap) || (after && after.x - clampedX < minGap)) {
@@ -376,7 +370,6 @@ export function addCurveKeyframe(
   return next;
 }
 
-/** Moves keyframe `index` without crossing adjacent keyframes; clamps within `limits`. */
 export function moveCurveKeyframe(
   curve: PiecewiseCurveV1,
   index: number,
@@ -395,7 +388,6 @@ export function moveCurveKeyframe(
   return next;
 }
 
-/** Deletes an interior keyframe (endpoints 0 and n-1 are preserved so n >= 2). */
 export function deleteCurveKeyframe(curve: PiecewiseCurveV1, index: number): PiecewiseCurveV1 {
   const next = clonePiecewiseCurve(curve);
   if (next.keyframes.length <= 2 || index <= 0 || index >= next.keyframes.length - 1) {
@@ -406,7 +398,6 @@ export function deleteCurveKeyframe(curve: PiecewiseCurveV1, index: number): Pie
   return next;
 }
 
-/** Switches waveform kind (`smooth`/`linear`/`bump`/`sawtooth`/`chirp`) or parameters on segment `segmentIndex`. */
 export function updateCurveSegment(
   curve: PiecewiseCurveV1,
   segmentIndex: number,
@@ -492,11 +483,6 @@ export type DistanceMapTermination =
   | 'truncated_by_stop'
   | 'truncated_by_time_limit';
 
-/**
- * Shared effective initial longitudinal speed rule in km/h matching Rust
- * `premapper::effective_initial_speed_kph` (SIM-01).
- * Returns `0` whenever `condition.regime === 'static'` or `!Number.isFinite(speedKph) || speedKph <= 0.1`.
- */
 export function effectiveInitialSpeedKph(
   condition: Pick<ConditionV3, 'regime' | 'speedKph'>,
 ): number {
@@ -510,9 +496,6 @@ export function effectiveInitialSpeedKph(
   return condition.speedKph;
 }
 
-/**
- * Shared cruise `speedHold` enablement rule matching Rust `premapper::effective_speed_hold` (SIM-01).
- */
 export function effectiveSpeedHold(
   condition: Pick<ConditionV3, 'regime' | 'speedKph' | 'speedHold'>,
 ): boolean {
@@ -549,10 +532,6 @@ export interface ExcitationPreviewEstimate {
   timeAtDistance(x: number): number | null;
 }
 
-/**
- * Pure TypeScript `x -> t` premapper preview matching `crates/fs01-physics/src/premapper.rs`.
- * Provides instant UI duration, stop/time-limit truncation, and coordinate-ruler estimation without round-tripping WASM.
- */
 export function estimateExcitationPreview(
   program: ExcitationProgramV1,
   condition: ConditionV3,
@@ -624,7 +603,6 @@ export function estimateExcitationPreview(
     };
   }
 
-  // Distance-domain 1D grip-clamped forward integration matching premapper.rs
   const dryMass = clamp(Number.isFinite(spec.dryMass) ? spec.dryMass : 798, 450, 1200);
   const fuelMass = clamp(Number.isFinite(setup.fuelMass) ? setup.fuelMass : 0, 0, 110);
   const mass = dryMass + fuelMass;

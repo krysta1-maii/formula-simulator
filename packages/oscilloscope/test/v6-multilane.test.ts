@@ -241,7 +241,6 @@ describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => 
     expect(WAVEFORM_MAX_PRESETS).toBe(4);
     expect(DEFAULT_WORKSTATION_LANE_GROUPS).toEqual(['speed', 'gap', 'loads', 'torsion']);
 
-    // Verify independent 4-corner force breakdown fixes FL-only limitation
     const fl = OSCILLOSCOPE_CHANNEL_GROUPS[getCornerForcesGroupId('FL')];
     const fr = OSCILLOSCOPE_CHANNEL_GROUPS[getCornerForcesGroupId('FR')];
     const rl = OSCILLOSCOPE_CHANNEL_GROUPS[getCornerForcesGroupId('RL')];
@@ -251,21 +250,17 @@ describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => 
     expect(rl.traces.map((t) => t.wordOffset)).toEqual([O6.spring_f + 2, O6.damper_f + 2, O6.arb_f + 2, O6.bump_f + 2]);
     expect(rr.traces.map((t) => t.wordOffset)).toEqual([O6.spring_f + 3, O6.damper_f + 3, O6.arb_f + 3, O6.bump_f + 3]);
 
-    // 4-corner combined force breakdown exercises full MAX_TRACES = 16
     expect(OSCILLOSCOPE_CHANNEL_GROUPS.forces_all.traces).toHaveLength(16);
 
-    // Collect every wordOffset referenced across all channel groups
     const coveredOffsets = new Set<number>();
     for (const id of OSCILLOSCOPE_CHANNEL_GROUP_IDS) {
       for (const trace of OSCILLOSCOPE_CHANNEL_GROUPS[id].traces) {
         coveredOffsets.add(trace.wordOffset);
       }
     }
-    // Verify all v6 tail columns 72..83 are covered
     for (let col = 72; col <= 83; col += 1) {
       expect(coveredOffsets.has(col)).toBe(true);
     }
-    // Verify all 4-wheel road inputs, gaps, travel, forces, tire forces, yaw/understeer/steer are covered
     for (let c = 0; c < 4; c += 1) {
       expect(coveredOffsets.has(O6.road_mm + c)).toBe(true);
       expect(coveredOffsets.has(O6.travel_mm + c)).toBe(true);
@@ -300,7 +295,6 @@ describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => 
     expect(view.gripScale[1]).toBeCloseTo(0.65, 6);
     expect(view.aeroBalanceDynPct).toBeGreaterThan(40);
 
-    // Loading 84-word buffer into a default OscilloscopeSeries (even when default stride is 72) auto-upgrades cleanly
     const autoUpgraded = new OscilloscopeSeries(100);
     const linear84 = s84.toLinearWords();
     autoUpgraded.loadSeries(linear84, 80);
@@ -308,7 +302,6 @@ describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => 
     expect(autoUpgraded.hasV6Extension).toBe(true);
     expect(autoUpgraded.getFieldAt(45, O6.sideslip_deg)).toBeCloseTo(view.sideslipDeg, 6);
 
-    // Loading legacy 72-word replay into an 84-stride series preserves 0..71 and marks 72..83 as NaN (no bogus zeros)
     const s72 = buildV6Series(60, { stride: TELEMETRY_SAMPLE_V5_WORD_COUNT, excitationStartIdx: 5 });
     expect(s72.sampleStride).toBe(72);
     expect(s72.hasV6Extension).toBe(false);
@@ -326,7 +319,6 @@ describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => 
     expect(legacyView.hasV6Extension).toBe(false);
     expect(legacyView.gripScale).toEqual([1, 1, 1, 1]);
 
-    // Summary works identically on both 72 and 84 stride
     const sum84 = computeSeriesSummary(s84)!;
     const sum72 = computeSeriesSummary(s72)!;
     expect(sum84.firstDeparture?.kind).toBe('rear_oversteer_spin');
@@ -346,9 +338,8 @@ describe('MAX_TRACES=16, 4-preset overlay alignment, Delta y(t), and dual-cursor
     renderer.resize(800, 220, 1);
     mock.drawInstancedCalls = 0;
     renderer.render();
-    expect(mock.drawInstancedCalls).toBe(16); // all 16 traces rendered in one lane!
+    expect(mock.drawInstancedCalls).toBe(16);
 
-    // Switch to loads (4 traces) with 4 tuning presets -> 4 x 4 = 16 traces with solid, long-dash, dash-dot, short-dash
     const presets = [
       { id: 'p0', label: 'Base', series: buildV6Series(120, { stride: 84, excitationStartIdx: 10, loadOffset: 0 }) },
       { id: 'p1', label: 'Stiff F', series: buildV6Series(120, { stride: 84, excitationStartIdx: 30, loadOffset: 150 }) },
@@ -362,26 +353,23 @@ describe('MAX_TRACES=16, 4-preset overlay alignment, Delta y(t), and dual-cursor
     mock.drawInstancedCalls = 0;
     mock.dashUniforms.length = 0;
     renderer.render();
-    expect(mock.drawInstancedCalls).toBe(16); // 4 presets x 4 corners
+    expect(mock.drawInstancedCalls).toBe(16);
 
-    // Check that all 4 preset dash patterns were sent (solid=0, long-dash=[10,5,1], dash-dot=[10,4,2], short-dash=[5,3.5,1])
     expect(mock.dashUniforms.some((u) => u[2] === 0)).toBe(true);
     expect(mock.dashUniforms.some((u) => u[0] === 10 && u[2] === 1)).toBe(true);
     expect(mock.dashUniforms.some((u) => u[2] === 2)).toBe(true);
     expect(mock.dashUniforms.some((u) => u[0] === 5 && u[2] === 1)).toBe(true);
 
-    // Enable Delta y(t) = Preset B - Preset A mode
     renderer.setDeltaMode(true, { presetAIndex: 0, presetBIndex: 1 });
     expect(renderer.isDeltaMode).toBe(true);
     mock.drawInstancedCalls = 0;
     renderer.render();
-    expect(mock.drawInstancedCalls).toBe(4); // 4 delta traces (FL/FR/RL/RR)
+    expect(mock.drawInstancedCalls).toBe(4);
     const vpDelta = renderer.getViewportSnapshot();
     expect(vpDelta.deltaMode).toBe(true);
     expect(vpDelta.yMin).toBeLessThanOrEqual(0);
     expect(vpDelta.yMax).toBeGreaterThanOrEqual(150);
 
-    // Dual-cursor caliper [t1, t2] rendering & stats
     renderer.setDeltaMode(false);
     renderer.setCaliperRange(0.1, 0.6);
     renderer.render();
@@ -399,7 +387,6 @@ describe('MAX_TRACES=16, 4-preset overlay alignment, Delta y(t), and dual-cursor
   });
 
   it('auto-aligns excitation trigger t = 0 across presets with different pre-rolls and computes exact Delta y(t) & caliper CPLV', () => {
-    // Preset A triggers at index 20 (t = 0.20 s); Preset B triggers at index 50 (t = 0.50 s) with exact +250 N load shift
     const presetA = buildV6Series(140, { stride: 84, excitationStartIdx: 20, loadOffset: 0 });
     const presetB = buildV6Series(170, { stride: 84, excitationStartIdx: 50, loadOffset: 250 });
 
@@ -410,13 +397,11 @@ describe('MAX_TRACES=16, 4-preset overlay alignment, Delta y(t), and dual-cursor
 
     const flTrace = OSCILLOSCOPE_CHANNEL_GROUPS.loads.traces[0]!;
     const deltaRes = computeDeltaTraceSamples(presetA, presetB, flTrace, { aligned: true, units: 'N' });
-    // Inside aligned overlap [-0.20 .. 1.19], wave(t_aligned) cancels out -> exact constant +250 N!
     expect(deltaRes.validCount).toBeGreaterThan(100);
     expect(deltaRes.min).toBeCloseTo(250, 3);
     expect(deltaRes.max).toBeCloseTo(250, 3);
     expect(deltaRes.mean).toBeCloseTo(250, 3);
 
-    // Analytical caliper interval test: alternating +200 / -200 N around 2000 N inside [0.10, 0.29]
     const n = 40;
     const words = new Float64Array(n * 84);
     for (let i = 0; i < n; i += 1) {
@@ -465,7 +450,6 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     expect(stack.addLane('handling', { id: 'l5' })).toBe('l5');
     expect(stack.addLane('forces_all', { id: 'l6' })).toBe('l6');
     expect(stack.laneCount).toBe(MULTI_LANE_MAX_LANES);
-    // 7th lane rejected cleanly
     expect(stack.addLane('aero')).toBeNull();
 
     const mocks = stack.getLaneIds().map(() => createMockWebGL2());
@@ -486,7 +470,6 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     stack.resizeAll(800, 960, 1);
     stack.renderAll();
 
-    // Zoom & pan synchronize exact [tStart, tEnd] across all 6 mounted lanes
     stack.setTimeWindow(0.25, 0.85, false);
     stack.renderAll();
     for (const id of ids) {
@@ -495,7 +478,6 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
       expect(vp.viewEndSec).toBeCloseTo(1.10, 6);
     }
 
-    // Triggering zoom directly on lane 1 broadcasts to lanes 2..6
     stack.getLaneRenderer('l1')!.zoomIn(0.5);
     const vp1 = stack.getLaneRenderer('l1')!.getViewportSnapshot();
     for (const id of ids.slice(1)) {
@@ -504,13 +486,11 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
       expect(vpi.viewWindowSec).toBeCloseTo(vp1.viewWindowSec, 5);
     }
 
-    // Single continuous cursor sync across all 6 lanes
     stack.setCursorIndex(75, true);
     for (const id of ids) {
       expect(stack.getLaneRenderer(id)!.getCursorIndex()).toBe(75);
     }
 
-    // Jump to departure anchor -> snaps cursor across all lanes and triggers onJumpToFrame
     stack.resetView();
     stack.renderAll();
     const ann = stack.getLaneAnnotations('l3');
@@ -522,16 +502,14 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     expect(jumped[0]!.sampleIndex).toBe(95);
     expect(jumped[0]!.kind).toBe('departure');
 
-    // Log 6-lane full-load perf as non-blocking telemetry
     const perf = stack.getPerfStats();
     expect(perf.mountedCount).toBe(6);
     console.info(
       `[telemetry] MultiLaneOscilloscope 6-lane (incl. 16-trace forces_all): maxLaneP95=${perf.maxLaneCpuP95Ms.toFixed(3)}ms sumLast=${perf.sumLaneCpuLastMs.toFixed(3)}ms`,
     );
 
-    // Dynamic remove down to 1 lane, cannot remove last lane
     expect(stack.removeLane('l6')).toBe(true);
-    expect(mocks[5]!.liveBuffers.size).toBe(0); // removed lane cleaned up immediately
+    expect(mocks[5]!.liveBuffers.size).toBe(0);
     expect(stack.removeLane('l5')).toBe(true);
     expect(stack.removeLane('l4')).toBe(true);
     expect(stack.removeLane('l3')).toBe(true);
@@ -564,7 +542,6 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     expect(r1.isAlignedToExcitation).toBe(false);
     expect(r2.isAlignedToExcitation).toBe(false);
 
-    // Mount in default mode, then switch to preset mode -> mounted lanes MUST auto-align to t = 0
     const p0 = buildV6Series(120, { stride: 84, excitationStartIdx: 25, loadOffset: 0 });
     const p1 = buildV6Series(140, { stride: 84, excitationStartIdx: 45, loadOffset: 200 });
     stack.setPresetSeries([
@@ -576,19 +553,17 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     expect(r1.isAlignedToExcitation).toBe(true);
     expect(r2.isAlignedToExcitation).toBe(true);
     const sharedVp = stack.getSharedViewport();
-    expect(sharedVp.viewStartSec).toBeLessThan(0); // negative pre-roll (-0.45s)
+    expect(sharedVp.viewStartSec).toBeLessThan(0);
     expect(r1.getViewportSnapshot().alignToExcitationTrigger).toBe(true);
     expect(r1.getViewportSnapshot().viewStartSec).toBeCloseTo(sharedVp.viewStartSec, 6);
     expect(r2.getViewportSnapshot().viewStartSec).toBeCloseTo(sharedVp.viewStartSec, 6);
 
-    // Switch back to single-series mode -> mounted lanes MUST flip back to unaligned tRel
     stack.setSeries(p0);
     stack.renderAll();
     expect(r1.isAlignedToExcitation).toBe(false);
     expect(r2.isAlignedToExcitation).toBe(false);
     expect(r1.getViewportSnapshot().viewStartSec).toBeCloseTo(0, 6);
 
-    // Explicit preference is still respected across mode switches
     stack.setAlignToExcitationTrigger(false);
     stack.setPresetSeries([
       { id: 'p0', label: 'Base', series: p0 },
@@ -597,7 +572,6 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     expect(r1.isAlignedToExcitation).toBe(false);
     expect(r2.isAlignedToExcitation).toBe(false);
 
-    // P1-10: Hiding/clearing all presets clears stale seriesB/seriesA so hidden presets are not redrawn
     m1.drawInstancedCalls = 0;
     m2.drawInstancedCalls = 0;
     stack.setPresetSeries([{ id: 'p0', label: 'Base', series: p0, visible: false }]);
@@ -650,7 +624,7 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
       },
     } as unknown as HTMLCanvasElement;
 
-    const renderer = new WaveformRenderer(canvas, { channelGroup: 'handling' }); // handling has zeroLine = 0
+    const renderer = new WaveformRenderer(canvas, { channelGroup: 'handling' });
     const s = buildV6Series(120, { stride: 84, excitationStartIdx: 20, lockIdx: 40, departureIdx: 80 });
     renderer.setPresetSeries([{ id: 'p0', label: 'Base', series: s }]);
     renderer.resize(640, 180, 1);
@@ -666,23 +640,18 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     expect(prevented).toBe(true);
     expect(renderer.backend).toBe('canvas2d-fallback');
     expect(mock.drawInstancedCalls).toBe(0);
-    // Event bands drawn (bottoming/lockup/departure rgba fills)
-    expect(fillColors.some((c) => c.includes('255, 89, 82'))).toBe(true); // bottoming band
-    expect(fillColors.some((c) => c.includes('255, 191, 92'))).toBe(true); // lockup band
-    expect(fillColors.some((c) => c.includes('255, 59, 48'))).toBe(true); // departure band
-    // t = 0 excitation vertical line drawn
+    expect(fillColors.some((c) => c.includes('255, 89, 82'))).toBe(true);
+    expect(fillColors.some((c) => c.includes('255, 191, 92'))).toBe(true);
+    expect(fillColors.some((c) => c.includes('255, 59, 48'))).toBe(true);
     expect(strokeColors.some((c) => c.includes('69, 217, 199'))).toBe(true);
-    // Dashed zero reference line drawn
     expect(strokeColors.some((c) => c.includes('255, 115, 115'))).toBe(true);
     expect(dashCalls.some((d) => d.length === 2 && d[0] === 4 && d[1] === 3)).toBe(true);
 
-    // Subsequent render() while lost still paints Canvas2D without touching lost WebGL2
     const strokesBefore = strokeColors.length;
     renderer.render();
     expect(strokeColors.length).toBeGreaterThan(strokesBefore);
     expect(mock.drawInstancedCalls).toBe(0);
 
-    // Restore WebGL2 -> resumes WebGL2 rendering
     for (const fn of listeners.get('webglcontextrestored') ?? []) {
       fn({});
     }
@@ -693,7 +662,6 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
   });
 
   it('P1-11, P2-11, P2-12: plots accurate Delta cursor dots by timestamp, avoids mid-frame VBO wipe on capacity growth, and filters Delta Y-range by visibleTraceKeys', () => {
-    // Custom mock capturing bufferData/bufferSubData sequence and dot uploads
     const ops: Array<{ op: 'bufferData' | 'bufferSubData'; buf: object; data?: Float32Array }> = [];
     let boundBuffer: object | null = null;
     let pointDraws = 0;
@@ -706,10 +674,9 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     };
     glRec.drawArrays = (mode: number) => {
       mock.drawArraysCalls += 1;
-      if (mode === 0x0000) pointDraws += 1; // gl.POINTS
+      if (mode === 0x0000) pointDraws += 1;
     };
 
-    // P2-11: Preset 0 has capacity 50 (loads ~500 N), Preset 1 has capacity 160 (loads ~2500 N)
     const renderer = new WaveformRenderer(createMockCanvas(mock.gl), { capacity: 50, channelGroup: 'loads' });
     const makeConstantSeries = (cap: number, count: number, excIdx: number, flFn: (tAligned: number) => number, frVal: number) => {
       const words = new Float64Array(count * 84);
@@ -739,19 +706,14 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     ops.length = 0;
     renderer.render();
 
-    // Every bufferData resize must occur BEFORE the first bufferSubData upload (no mid-frame wipe!)
     const firstSubIdx = ops.findIndex((o) => o.op === 'bufferSubData');
     const lastDataIdx = ops.map((o) => o.op).lastIndexOf('bufferData');
     expect(firstSubIdx).toBeGreaterThan(-1);
     expect(lastDataIdx).toBeLessThan(firstSubIdx);
-    // And Preset 0's 500 N bound must NOT have been wiped from computeYRange
     const vpGrowth = renderer.getViewportSnapshot();
     expect(vpGrowth.yMin).toBeLessThan(500);
     expect(vpGrowth.yMax).toBeGreaterThan(2500);
 
-    // P1-11 & P2-12: Delta mode with mismatched pre-rolls (Preset A excIdx=20, Preset B excIdx=50)
-    // FL delta(t) = 1000 + 200*t (large!), FR delta(t) = +20 (small!)
-    // Preset A tAligned in [-0.20, +1.19] (count 140); Preset B tAligned in [-0.50, +0.79] (count 130)
     const presetA = makeConstantSeries(160, 140, 20, () => 2000, 2000);
     const presetB = makeConstantSeries(160, 130, 50, (tAl) => 2000 + 1000 + 200 * tAl, 2020);
     renderer.setPresetSeries([
@@ -760,8 +722,6 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     ]);
     renderer.setDeltaMode(true, { presetAIndex: 0, presetBIndex: 1 });
 
-    // Cursor at Preset A index 40 -> tAligned = +0.20s -> FL delta = 1000 + 200*0.20 = 1040 N
-    // (Buggy index-40 lookup into Preset B would read tAligned = -0.10s -> 980 N!)
     const flKey = OSCILLOSCOPE_CHANNEL_GROUPS.loads.traces[0]!.key;
     const frKey = OSCILLOSCOPE_CHANNEL_GROUPS.loads.traces[1]!.key;
     renderer.setVisibleTraceKeys([flKey]);
@@ -778,14 +738,11 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     const expectedSy = vpFl.plotRect.y + (1 - expectedNormY) * vpFl.plotRect.height;
     expect(dotY).toBeCloseTo(expectedSy, 2);
 
-    // Cursor at Preset A index 125 -> tAligned = +1.05s (OUTSIDE Preset B's max +0.79s overlap!)
-    // Must skip dot cleanly (0 POINTS draws) rather than falling back to raw ~2000 N!
     renderer.setCursorIndex(125, true);
     pointDraws = 0;
     renderer.render();
     expect(pointDraws).toBe(0);
 
-    // P2-12: Filtering visibleTraceKeys to [frKey] autoscales Delta Y-axis to ~20 N, ignoring hidden 1000+ N FL trace
     renderer.setVisibleTraceKeys([frKey]);
     renderer.render();
     const vpFr = renderer.getViewportSnapshot();
@@ -796,7 +753,6 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
   });
 
   it('P2-17 & P2-18: resets _hasV6Tail on empty/clear/v5 append and prevents redundant nested renders during renderAll()', () => {
-    // P2-17: _hasV6Tail lifecycle
     const s84 = new OscilloscopeSeries(50, 84);
     expect(s84.hasV6Extension).toBe(false);
 
@@ -804,12 +760,10 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     for (let i = 0; i < 10; i += 1) {
       v5Words[i * TELEMETRY_SAMPLE_V5_WORD_COUNT + O6.t] = i * 0.01;
     }
-    // Non-reset v5 append into empty 84-stride ring must keep hasV6Extension = false
     s84.appendBatch(v5Words, 10, false, TELEMETRY_SAMPLE_V5_WORD_COUNT);
     expect(s84.count).toBe(10);
     expect(s84.hasV6Extension).toBe(false);
 
-    // Loading v6 words sets hasV6Extension = true; clear() resets it to false
     const v6Words = new Float64Array(10 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
     for (let i = 0; i < 10; i += 1) {
       v6Words[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + O6.t] = i * 0.01;
@@ -819,11 +773,9 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     s84.clear();
     expect(s84.hasV6Extension).toBe(false);
 
-    // Non-reset v5 append after clear() must also keep hasV6Extension = false
     s84.appendBatch(v5Words, 10, false, TELEMETRY_SAMPLE_V5_WORD_COUNT);
     expect(s84.hasV6Extension).toBe(false);
 
-    // P2-18: MultiLaneOscilloscope.renderAll() re-entrancy guard prevents double-rendering sibling lanes on cursor eviction
     const stack = new MultiLaneOscilloscope({
       capacity: 40,
       initialLanes: [
@@ -845,7 +797,6 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     stack.setSeries(ring);
     stack.renderAll();
 
-    // Pin cursor at sample 3, then append 10 samples -> sample 3 evicted on next renderAll()
     stack.setCursorIndex(3, true);
     const extra10 = new Float64Array(10 * 84);
     for (let i = 0; i < 10; i += 1) {
@@ -859,7 +810,6 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     const afterCounts = stack.getLaneIds().map((id) => stack.getLaneRenderer(id)!.getPerfStats().renderCount);
 
     expect(stack.getCursorIndex()).toBeNull();
-    // Every lane must render EXACTLY once during renderAll() (no redundant nested re-render of lanes 2 & 3)
     for (let i = 0; i < beforeCounts.length; i += 1) {
       expect(afterCounts[i]! - beforeCounts[i]!).toBe(1);
     }

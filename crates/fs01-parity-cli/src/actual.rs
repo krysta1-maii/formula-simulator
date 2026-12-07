@@ -188,7 +188,6 @@ fn optional_number(value: Option<Scalar>) -> Value {
     value.map_or(Value::Null, number)
 }
 
-/// Exact public shape of JS suspSolveCorner's cloned result.
 pub fn corner_solution_json(solution: &fs01_physics::suspension::CornerSolution) -> Value {
     let rocker = solution.rocker;
     json!({

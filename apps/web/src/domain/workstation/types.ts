@@ -128,12 +128,6 @@ export interface WorkstationCapabilities {
   readonly nativeSweep: boolean;
 }
 
-/**
- * 1. SetupTabsController: manages all 11 logical `SubsystemId`s covering 100% of `SpecV3 + SetupV3`,
- * on-demand `+` tuning tabs (opening = active/editable, closing `×` = reset back to baseline),
- * modified-subsystem diffing, sketch plate lookup + video fallback state, vehicle key summary,
- * and the independent Vehicle Tuning Preset Library.
- */
 export interface SetupTabsController {
   readonly spec: Accessor<SpecV3>;
   readonly setup: Accessor<SetupV3>;
@@ -176,12 +170,6 @@ export interface SetupTabsController {
   importPresetJson(rawJson: string): Promise<PresetJsonImportResult<VehicleTuningPreset>>;
 }
 
-/**
- * 2. ExcitationTabsController: manages the initial steady-state `ConditionV3` baseline bar
- * (`v0`, trim mode, baseline `mu0`, slope/bank, `speedHold`), on-demand `+` excitation dimension tabs,
- * fan-curve keypoint editing & 5-waveform segment switching, pure-TS `x -> t` preview estimator,
- * zero-speed modal hammer pulse helper, and the independent Excitation Program Preset Library.
- */
 export interface ExcitationTabsController {
   readonly condition: Accessor<ConditionV3>;
   readonly program: Accessor<ExcitationProgramV1>;
@@ -226,14 +214,6 @@ export interface ExcitationTabsController {
   importPresetJson(rawJson: string): Promise<PresetJsonImportResult<ExcitationProgramPreset>>;
 }
 
-/**
- * 3. OscilloscopeStackController: manages `1..6` vertically stacked synchronized lanes,
- * multi-tuning-preset one-click same-condition comparison (2..4 presets via binary pipeline),
- * `t = 0` excitation alignment, `Delta y(t)` (`B - A`) toggle & dual-cursor `[t1, t2]` caliper stats,
- * automatic keypoint & departure flags (`<= 5` anchors) + `jumpToFlag(flag)` freezing 3D rig and
- * highlighting dual-layer force X-ray, compact `2x2 friction circles <-> G-G envelope` toggle,
- * and `.fs01replay`/`.csv`/`.parquet` import/export.
- */
 export interface OscilloscopeStackController {
   readonly lanes: Accessor<readonly OscilloscopeLaneSpec[]>;
   readonly laneSnapshots: Accessor<readonly OscilloscopeLaneSnapshot[]>;
@@ -313,12 +293,6 @@ export interface OscilloscopeStackController {
   resetView(): void;
 }
 
-/**
- * 4. RigViewportController: manages top-left 3D rig mounting (`RendererEngine`),
- * zero-Raycaster 17-OBB `hoverSubsystem` / `pickSubsystem` (clicking opens matching `SubsystemId` tab),
- * dual top-left overlay popovers (`vehicleSummaryOpen`, `layersPopoverOpen`), independent Layer 1/2 &
- * force/label/aero visibility toggles, and compact rig camera preset selector.
- */
 export interface RigViewportController {
   readonly mounted: Accessor<boolean>;
   readonly hoveredSubsystem: Accessor<SubsystemId | null>;
@@ -351,10 +325,6 @@ export interface RigViewportController {
   freezeAtFlag(flag: KeypointAnchor | null): void;
 }
 
-/**
- * 5. GraphicsSettingsController: manages `GraphicsSettingsV1`, live GPU adapter/backend/FPS/frame-ms
- * telemetry, `applyGraphicsSettings` push to `RendererEngine`, and local persistence.
- */
 export interface GraphicsSettingsController {
   readonly settings: Accessor<GraphicsSettingsV1>;
   readonly telemetry: Accessor<GraphicsTelemetryStats>;
@@ -370,13 +340,6 @@ export interface GraphicsSettingsController {
   refreshTelemetry(): GraphicsTelemetryStats;
 }
 
-/**
- * State Machine A (`PhysicsEpisodeController`): deterministic experiment-to-episode
- * solver mapping `(tracks[1..4](SpecV3 + SetupV3), ConditionV3, ExcitationProgramV1 | null)`
- * to an immutable `EpisodeBundleV1` (either `SteadyTrim` `N=1, T=0` or chunked `DynamicEpisode`
- * `N=2..6001`) with monotonic `episodeEpoch` preemption, `autoSolve` / dirty tracking,
- * `PartialDiverged` preservation, and read-only `.fs01replay` file import transitions.
- */
 export interface PhysicsEpisodeController {
   readonly mode: Accessor<EpisodeMode>;
   readonly status: Accessor<EpisodeStatus>;
@@ -401,11 +364,6 @@ export interface PhysicsEpisodeController {
   exitImportedFile(): Promise<EpisodeBundleV1 | null>;
 }
 
-/**
- * Unified main-thread `O(1)` timeline transport controller bridging State Machine A
- * (`EpisodeBundleV1`) to State Machine B (3D rig) and the multi-lane oscilloscope stack
- * with zero Worker IPC and zero `openReplay / seekReplay / closeReplay` locks.
- */
 export interface TimelineTransportController {
   readonly playState: Accessor<EpisodePlayState>;
   readonly cursorTimeS: Accessor<number>;
@@ -428,12 +386,6 @@ export interface TimelineTransportController {
   setFocusTrack(trackId: string): void;
 }
 
-/**
- * State Machine B (`ViewportObserverController`): pure read-only 3D visual observer
- * governing body opacity (`opaqueBody`), dual force layers (`elasticLayer`, `linkageLayer`),
- * 6 spatial overlay toggles, camera presets/projection, and graphics settings.
- * Strictly zero physics side effects — never restarts, mutates, or blocks State Machine A.
- */
 export interface ViewportObserverController {
   readonly state: Accessor<ViewportObserverState>;
   readonly overlayVisibility: Accessor<RendererOverlayVisibility>;
@@ -464,12 +416,6 @@ export interface ViewportObserverController {
   setUnits(units: LoadUnit): void;
 }
 
-/**
- * Root v0.10.0 WorkstationStore exposing the orthogonal dual state machines
- * (`physicsEpisode`, `viewportObserver`), unified main-thread cursor bridge (`transport`),
- * the 5 domain controllers (`setupTabs`, `excitationTabs`, `oscilloscopeStack`, `rigViewport`,
- * `graphicsSettings`), sweep workspace, and backward-compatible transport facades.
- */
 export interface WorkstationStore {
   readonly physicsEpisode: PhysicsEpisodeController;
   readonly transport: TimelineTransportController;

@@ -39,10 +39,6 @@ export interface ViewportRectLike {
   readonly height: number;
 }
 
-/**
- * Converts viewport-window pointer coordinates `(clientX, clientY)` into canvas-local CSS pixel
- * coordinates `(x, y)` relative to the rendered viewport rectangle (`VIEW-01`).
- */
 export function clientToViewportLocalCoords(
   clientX: number,
   clientY: number,
@@ -67,12 +63,6 @@ export function clientToViewportLocalCoords(
   };
 }
 
-/**
- * Top-Left 3D Dynamic Rolling-Drum & 7-Post Rig Stage Pane:
- * - Mounts single 3D rig renderer canvas with 17-OBB hover highlight & click-to-open-tab
- * - Top-left paired floating buttons: `[ⓘ 车辆摘要]` & `[👁 图层与标注]`
- * - Compact camera view switcher + minimal telemetry stamp
- */
 export function RigStagePane() {
   const store = useWorkstation();
   const rig = useRigViewport();
@@ -132,7 +122,6 @@ export function RigStagePane() {
     if (e.button !== 0 || !pointerDownPos) return;
     const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
     pointerDownPos = null;
-    // Treat short stationary click (not orbit drag) as a 17-OBB subsystem pick.
     if (dist < 5) {
       const local = resolveViewportLocalCoords(e);
       if (!local) return;
@@ -176,7 +165,6 @@ export function RigStagePane() {
   return (
     <div id="rigStagePane" class="rig-stage-pane">
       <div class="rig-stage-canvas-area">
-      {/* Top-Left Paired Floating Controls */}
       <div class="rig-tl-controls">
         <button
           id="btnSummaryPop"
@@ -198,7 +186,6 @@ export function RigStagePane() {
         </button>
       </div>
 
-      {/* Popover 1: Vehicle Summary */}
       <Show when={rig.vehicleSummaryOpen()}>
         <div id="summaryPopover" class="rig-popover" role="region" aria-label="整车静态体检与改装摘要">
           <div class="pop-head">
@@ -284,7 +271,6 @@ export function RigStagePane() {
         </div>
       </Show>
 
-      {/* Popover 2: Visualization Layers & Annotations */}
       <Show when={rig.layersPopoverOpen()}>
         <div id="layersPopover" class="rig-popover layers-pop" role="region" aria-label="图层与空间标注控制">
           <div class="pop-head">
@@ -438,7 +424,6 @@ export function RigStagePane() {
         </div>
       </Show>
 
-      {/* Top-Right Hover Pick HUD */}
       <div
         id="rigPickHud"
         class={visibleHoveredMeta() ? 'rig-pick-hud mono active' : 'rig-pick-hud mono'}
@@ -456,7 +441,6 @@ export function RigStagePane() {
         </Show>
       </div>
 
-      {/* Frozen-at-flag badge */}
       <Show when={rig.frozenAtFlag()}>
         {(flag) => (
           <button
@@ -476,7 +460,6 @@ export function RigStagePane() {
         )}
       </Show>
 
-      {/* Boot Error Banner (if any) */}
       <Show when={store.bootError()}>
         {(err) => (
           <div class="rig-boot-error" role="alert">
@@ -485,7 +468,6 @@ export function RigStagePane() {
         )}
       </Show>
 
-      {/* 3D Viewport Mount Point (kept empty of Solid children so Solid never clears renderer.domElement) */}
       <div
         id="viewport"
         ref={viewportEl}
@@ -505,7 +487,6 @@ export function RigStagePane() {
         </div>
       </Show>
 
-      {/* Bottom-Left Minimal Telemetry Stamp */}
       <div class="rig-bl-stamp">
         <span>
           t = <b id="rigStampT">{transport.cursorTimeS().toFixed(2)} s</b>
@@ -521,7 +502,6 @@ export function RigStagePane() {
         </Show>
       </div>
 
-      {/* Bottom-Right Compact Camera Switcher */}
       <div class="rig-cam-bar" role="group" aria-label="台架相机视角切换">
         <For each={COMPACT_CAMERA_PRESETS}>
           {(cam, idx) => (
@@ -552,7 +532,6 @@ export function RigStagePane() {
       </div>
       </div>
 
-      {/* Docked Standalone v0.10.0 Timeline Transport Bar */}
       <TimelineTransportBar />
     </div>
   );

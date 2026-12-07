@@ -39,12 +39,6 @@ export const WAVEFORM_MAX_WINDOW_SEC = 60.0;
 export const WAVEFORM_MAX_TRACES = 16 as const;
 export const WAVEFORM_MAX_PRESETS = 4 as const;
 
-/**
- * Readonly DOM attribute & Symbol markers tagging legitimate oscilloscope
- * `Canvas2D` context-loss/software fallback canvases so CDP verification gates
- * (ENG-04) count them separately from 3D Canvas2D violations while still
- * enforcing zero `canvas2dTextureUploads` to WebGL/WebGPU 3D textures.
- */
 export const OSCILLOSCOPE_2D_FALLBACK_ATTR = 'data-fs01-osc-2d-fallback' as const;
 export const OSCILLOSCOPE_2D_FALLBACK_SYMBOL = Symbol.for('fs01.oscilloscope.canvas2dFallback');
 
@@ -55,7 +49,6 @@ function markOscilloscope2DFallbackCanvas(canvas: HTMLCanvasElement): void {
       canvas.setAttribute('data-fallback-2d', 'true');
     }
   } catch {
-    // Ignore minimal synthetic canvas mocks without setAttribute.
   }
   try {
     if (!(OSCILLOSCOPE_2D_FALLBACK_SYMBOL in canvas)) {
@@ -67,7 +60,6 @@ function markOscilloscope2DFallbackCanvas(canvas: HTMLCanvasElement): void {
       });
     }
   } catch {
-    // Ignore sealed/frozen synthetic canvas mocks.
   }
 }
 
@@ -93,25 +85,15 @@ export interface PresetSeriesEntry {
 }
 
 export interface EpisodeTimelineMarkers {
-  /** End of active excitation window (`[0, activeDurationS]` vs free tail decay `(activeDurationS, totalDurationS]`). */
   readonly activeDurationS: number | null;
-  /** Expected total episode duration in seconds (`>= solvedEndTimeSec`). */
   readonly totalDurationS: number | null;
-  /** Currently solved sample count of the focused track. */
   readonly solvedSampleCount: number;
-  /** Expected total sample count of the focused track (`> solvedSampleCount` while streaming). */
   readonly totalSampleCount: number;
-  /** Solved waveform end time in view coordinates (`null` when empty or complete). */
   readonly solvedEndTimeSec: number | null;
-  /** True when the episode ended early due to vehicle velocity reaching zero. */
   readonly truncatedByStop: boolean;
-  /** Optional distance in meters when stopped early. */
   readonly truncatedDistanceM: number | null;
-  /** Sample index where numerical divergence occurred, if any. */
   readonly divergedAtSample: number | null;
-  /** View-coordinate time of divergence sample, if any. */
   readonly divergedTimeSec: number | null;
-  /** Optional human-readable divergence failure reason. */
   readonly failureReason: string | null;
 }
 
@@ -271,10 +253,6 @@ export function normYToValue(normY: number, yMin: number, yMax: number): number 
   return yMin + normY * (yMax - yMin);
 }
 
-/**
- * Pure stepless time-window zoom around `anchorNormX` (`0..1`), clamped to
- * `[WAVEFORM_MIN_WINDOW_SEC, WAVEFORM_MAX_WINDOW_SEC]` and series domain.
- */
 export function zoomTimeWindow(
   state: Readonly<TimeViewportState>,
   factor: number,
@@ -301,10 +279,6 @@ export function zoomTimeWindow(
   };
 }
 
-/**
- * Pure time-window pan by a normalized viewport fraction (`deltaNormX`).
- * Positive `deltaNormX` shifts the window later in time.
- */
 export function panTimeWindow(
   state: Readonly<TimeViewportState>,
   deltaNormX: number,
@@ -417,7 +391,6 @@ out vec4 fragColor;
 void main() {
   if (vValid < 0.5) discard;
   if (uDashParams.z > 1.5) {
-    // Dash-dot cadence: dash, gap, dot, gap
     float dash = max(2.0, uDashParams.x);
     float gap = max(1.5, uDashParams.y);
     float dotLen = max(2.0, dash * 0.25);
@@ -584,16 +557,6 @@ interface DotProgramLocations {
   readonly uPointSizePx: WebGLUniformLocation | null;
 }
 
-/**
- * Hardware-accelerated WebGL2 time-domain oscilloscope renderer supporting:
- * - Up to `WAVEFORM_MAX_TRACES = 16` simultaneous traces per lane (4-corner force breakdown or 4-preset overlay)
- * - 72-f64 (v5) and 84-f64 (v6) telemetry ring buffers with incremental VBO uploads
- * - Multi-preset overlay (1..4 presets with solid / long-dash / dash-dot / short-dash styles)
- * - Auto-alignment to excitation trigger `t = 0`
- * - One-click `Preset B - Preset A` net difference `Delta y(t)` mode
- * - Dual-cursor `[t1, t2]` caliper selection & interval statistics (`CPLV`, min/max/mean)
- * - Event bands (bottoming, lifted, lockup, departure) and Canvas2D fallback.
- */
 export class WaveformRenderer {
   private readonly canvas: HTMLCanvasElement;
   private capacity: number;
@@ -627,16 +590,13 @@ export class WaveformRenderer {
 
   private readonly cacheB: SeriesGpuCache;
   private readonly cacheA: SeriesGpuCache;
-  // Lazily allocated caches for presets 2 & 3 (slots 0 & 1 reuse cacheB & cacheA)
   private readonly extraPresetCaches: SeriesGpuCache[] = [];
   private readonly deltaCache: DeltaGpuCache;
 
-  // Pre-allocated zero-GC scratch arrays
   private uploadScratch: Float32Array;
   private readonly overlayScratch: Float32Array;
   private readonly bandScratch: Float32Array;
   private readonly dotScratch: Float32Array;
-  // Pre-computed event band runs [tStart, tEnd, kind(0=bottom,1=lock,2=lifted,3=departure)]
   private readonly cachedEventRuns = new Float32Array(MAX_EVENT_BANDS * 3);
   private cachedEventRunCount = 0;
   private cachedEventSeries: OscilloscopeSeries | null = null;
@@ -828,8 +788,6 @@ export class WaveformRenderer {
     }
     if (this.ctx2d) return;
 
-    // A canvas that previously acquired a WebGL2 context cannot switch to 2D in browsers;
-    // mount a sibling overlay canvas inside the same parent so context-lost lanes still render.
     const parent = this.canvas.parentElement;
     if (
       !this.fallbackCanvas
@@ -939,7 +897,6 @@ export class WaveformRenderer {
       try {
         this.gpuTimer.dispose();
       } catch {
-        // Ignore query deletion errors on lost context
       }
       this.gpuTimer = null;
     }
@@ -1149,10 +1106,6 @@ export class WaveformRenderer {
     this.deltaCache.valid = false;
   }
 
-  /**
-   * Attaches 1..4 tuning-preset series to render simultaneously in this lane,
-   * auto-aligned to excitation trigger `t = 0` by default.
-   */
   setPresetSeries(entries: readonly PresetSeriesEntry[]): void {
     const visibleEntries = entries
       .filter((e) => e.visible !== false)
@@ -1182,13 +1135,6 @@ export class WaveformRenderer {
     this.deltaCache.valid = false;
   }
 
-  /**
-   * Configures unified v0.10.0 `EpisodeBundle` display mode supporting:
-   * - Single-vehicle (`mode: 'single'` + optional fixed `Baseline A` overlay)
-   * - Multi-preset compare (`mode: 'multi'`, 2..4 tracks with bold `focusPresetIndex`)
-   * - Progressive chunk streaming markers (`solvedSampleCount / totalSampleCount`)
-   * - Active excitation window `activeDurationS` divider and stop/divergence indicators.
-   */
   setEpisodeTrackDisplay(config: {
     readonly mode: 'single' | 'multi';
     readonly primarySeries: OscilloscopeSeries | null;
@@ -1227,7 +1173,6 @@ export class WaveformRenderer {
     this.deltaCache.valid = false;
     this.cachedEventVersion = -1;
 
-    // Keep cursor bound & clamped to the new primary series in episode mode
     if (this.cursorIndex !== null) {
       if (!this.seriesB || this.seriesB.count === 0) {
         this.clearCursorInternal(false);
@@ -1268,17 +1213,10 @@ export class WaveformRenderer {
     this.applyAlignToExcitationTrigger(enabled);
   }
 
-  /**
-   * Synchronizes excitation-trigger alignment state without locking
-   * `explicitAlignPreference` (used by `MultiLaneOscilloscope` auto-switching).
-   */
   syncAlignToExcitationTrigger(enabled: boolean): void {
     this.applyAlignToExcitationTrigger(enabled);
   }
 
-  /**
-   * Enables or disables one-click `Preset B - Preset A` net difference `Delta y(t)` mode.
-   */
   setDeltaMode(
     enabled: boolean,
     options?: { presetAIndex?: number; presetBIndex?: number },
@@ -1295,12 +1233,10 @@ export class WaveformRenderer {
     return this.deltaConfig;
   }
 
-  /** Sets optional visible trace key filter (`null` displays all traces in channel group). */
   setVisibleTraceKeys(keys: readonly string[] | null): void {
     this.visibleTraceKeys = keys && keys.length > 0 ? new Set(keys) : null;
   }
 
-  /** Sets dual-cursor `[t1, t2]` caliper time range (pass `null, null` to clear). */
   setCaliperRange(t1: number | null, t2: number | null): void {
     if (t1 === null || t2 === null || !Number.isFinite(t1) || !Number.isFinite(t2)) {
       this.caliperRange = null;
@@ -1724,10 +1660,6 @@ export class WaveformRenderer {
     return snap;
   }
 
-  /**
-   * Applies an externally synchronized time viewport (used by `MultiLaneOscilloscope`)
-   * without firing recursive `onViewportChange` callbacks unless `notify` is true.
-   */
   applySynchronizedViewport(state: Readonly<TimeViewportState>, notify = false): void {
     this.viewport = {
       viewStartSec: state.viewStartSec,
@@ -1880,10 +1812,6 @@ export class WaveformRenderer {
     };
   }
 
-  /**
-   * Attaches pointer wheel zoom, drag pan (Shift/middle button), and click/drag
-   * cursor scrub handlers onto `element` (defaults to the waveform canvas).
-   */
   attachInteraction(element: HTMLElement = this.canvas): () => void {
     this.detachInteraction();
     let mode: 'none' | 'scrub' | 'pan' = 'none';
@@ -1940,7 +1868,6 @@ export class WaveformRenderer {
         try {
           element.setPointerCapture(e.pointerId);
         } catch {
-          // Ignore if capture is unsupported in synthetic environments
         }
       }
     };
@@ -2143,11 +2070,6 @@ export class WaveformRenderer {
     }
   }
 
-  /**
-   * Synchronizes GPU VBOs incrementally using `gl.bufferSubData` so steady-state
-   * 60 Hz appends upload only newly added samples (~16 B/trace), including after
-   * ring wrap-around (`droppedCount > 0`), and zoom/pan uploads 0 B.
-   */
   private syncSeriesCache(
     gl: WebGL2RenderingContext | null,
     cache: SeriesGpuCache,
@@ -2276,7 +2198,6 @@ export class WaveformRenderer {
       return true;
     }
 
-    // Full sync
     const epochT = series.firstTime;
     cache.vboEpochTime = epochT;
     const firstChunk = Math.min(count, cap - head);
@@ -2767,13 +2688,11 @@ export class WaveformRenderer {
       bandVertCount += 6;
     };
 
-    // Free tail decay shading: (activeDurationS, totalDurationS]
     if (markerSnap && markerSnap.hasFreeTail && markerSnap.activeDurationS !== null) {
       const totalDur = this.episodeMarkers?.totalDurationS ?? viewEnd;
       pushBandQuad(markerSnap.activeDurationS, totalDur, 0.61, 0.72, 0.84, 0.055);
     }
 
-    // Pending/unsolved progressive buffer tail: [solvedEndTimeSec, totalDurationS]
     if (markerSnap && markerSnap.isProgressive) {
       const tailStart = markerSnap.solvedEndTimeSec ?? 0;
       const tailEnd = this.episodeMarkers?.totalDurationS
@@ -2787,16 +2706,12 @@ export class WaveformRenderer {
       const t1 = runs[ro + 1]!;
       const kind = runs[ro + 2]!;
       if (kind < 0.5) {
-        // bottoming
         pushBandQuad(t0, t1, 1.0, 0.35, 0.32, 0.14);
       } else if (kind < 1.5) {
-        // lockup
         pushBandQuad(t0, t1, 1.0, 0.75, 0.36, 0.16);
       } else if (kind < 2.5) {
-        // lifted
         pushBandQuad(t0, t1, 0.62, 0.68, 0.76, 0.15);
       } else {
-        // departure / loss of control
         pushBandQuad(t0, t1, 1.0, 0.23, 0.19, 0.22);
       }
     }
@@ -2886,7 +2801,6 @@ export class WaveformRenderer {
       vCount += 2;
     };
 
-    // 5 horizontal + 5 vertical grid lines
     const gr = 130 / 255;
     const gg = 144 / 255;
     const gb = 163 / 255;
@@ -2898,7 +2812,6 @@ export class WaveformRenderer {
       pushLine(gx, plot.y, gx, plot.y + plot.height, gr, gg, gb, ga);
     }
 
-    // Excitation trigger t = 0 vertical marker when aligned
     if (this.alignToExcitationTrigger) {
       const nx0 = timeToNormX(0, this.viewport.viewStartSec, this.viewport.viewWindowSec);
       if (nx0 >= 0 && nx0 <= 1) {
@@ -2907,7 +2820,6 @@ export class WaveformRenderer {
       }
     }
 
-    // Dual-cursor caliper boundaries
     if (this.caliperRange) {
       for (const ct of [this.caliperRange.t1, this.caliperRange.t2]) {
         const nx = timeToNormX(ct, this.viewport.viewStartSec, this.viewport.viewWindowSec);
@@ -2918,13 +2830,11 @@ export class WaveformRenderer {
       }
     }
 
-    // Hover crosshair
     if (this.hoverNormX !== null) {
       const hx = plot.x + this.hoverNormX * plot.width;
       pushLine(hx, plot.y, hx, plot.y + plot.height, 0.91, 0.93, 0.95, 0.42);
     }
 
-    // Pinned / active replay cursor line (amber highlight)
     let cursorScreenX: number | null = null;
     let cursorTimeSec: number | null = null;
     if (this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count) {
@@ -2945,7 +2855,6 @@ export class WaveformRenderer {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, vCount * 6));
     gl.drawArrays(gl.LINES, 0, vCount);
 
-    // Dashed zero reference line (always drawn at 0 in Delta mode)
     const drawDashedOverlayLine = (
       x0: number,
       y0: number,
@@ -2972,7 +2881,6 @@ export class WaveformRenderer {
       drawDashedOverlayLine(plot.x, zy, plot.x + plot.width, zy, 1.0, 0.45, 0.45, 0.45, 4.0, 3.0);
     }
 
-    // Episode timeline markers: activeDurationS divider, progressive front, divergence, stop truncation
     const markerSnap = this.computeEpisodeMarkerSnapshot(plot);
     if (markerSnap) {
       if (markerSnap.activeDividerScreenX !== null) {
@@ -3006,7 +2914,6 @@ export class WaveformRenderer {
       }
     }
 
-    // Active cursor intersection dots (or steady-trim single-sample markers when count === 1)
     const dotSampleIndex = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
       ? this.cursorIndex
       : (this.seriesB && this.seriesB.count === 1 ? 0 : null);
@@ -3071,7 +2978,6 @@ export class WaveformRenderer {
     const viewEnd = viewStart + viewWindow;
     const markerSnap = this.computeEpisodeMarkerSnapshot(plot);
 
-    // Free tail decay shading & pending/unsolved progressive buffer tail — WebGL2 parity
     if (markerSnap && markerSnap.hasFreeTail && markerSnap.activeDurationS !== null) {
       const totalDur = this.episodeMarkers?.totalDurationS ?? viewEnd;
       const x0 = clamp(plot.x + timeToNormX(markerSnap.activeDurationS, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
@@ -3088,7 +2994,6 @@ export class WaveformRenderer {
       }
     }
 
-    // Event bands (bottoming, lockup, lifted, departure) — WebGL2 parity
     if (this.seriesB && this.seriesB.count >= 2) {
       this.syncEventBandCache(this.seriesB);
       const runs = this.cachedEventRuns;
@@ -3219,7 +3124,6 @@ export class WaveformRenderer {
       drawSeries2D(this.seriesB, { lineStyle: 'solid', alpha: 1.0, widthPx: 1.6 });
     }
 
-    // 5 horizontal + 5 vertical grid lines
     ctx.strokeStyle = 'rgba(130,144,163,0.15)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -3233,7 +3137,6 @@ export class WaveformRenderer {
     }
     ctx.stroke();
 
-    // Excitation trigger t = 0 vertical marker when aligned
     if (this.alignToExcitationTrigger) {
       const nx0 = timeToNormX(0, viewStart, viewWindow);
       if (nx0 >= 0 && nx0 <= 1) {
@@ -3247,7 +3150,6 @@ export class WaveformRenderer {
       }
     }
 
-    // Dual-cursor caliper boundary lines
     if (this.caliperRange) {
       ctx.strokeStyle = 'rgba(110, 178, 255, 0.85)';
       ctx.lineWidth = 1;
@@ -3263,7 +3165,6 @@ export class WaveformRenderer {
       }
     }
 
-    // Dashed zero reference line (always drawn at 0 in Delta mode)
     const zeroRef = this.deltaConfig.enabled ? 0 : group.zeroLine;
     if (zeroRef !== null && zeroRef >= this.yMin && zeroRef <= this.yMax) {
       const ny = valueToNormY(zeroRef, this.yMin, this.yMax);
@@ -3279,7 +3180,6 @@ export class WaveformRenderer {
       ctx.restore();
     }
 
-    // Episode timeline markers: activeDurationS divider, progressive front, divergence, stop truncation
     if (markerSnap) {
       const drawDashedVLine2D = (sx: number, strokeStyle: string, dash: number[]) => {
         ctx.save();
@@ -3310,7 +3210,6 @@ export class WaveformRenderer {
       }
     }
 
-    // Hover crosshair
     if (this.hoverNormX !== null) {
       const hx = plot.x + this.hoverNormX * plot.width;
       ctx.strokeStyle = 'rgba(232, 237, 242, 0.42)';
@@ -3321,7 +3220,6 @@ export class WaveformRenderer {
       ctx.stroke();
     }
 
-    // Pinned / active replay cursor line & intersection dots (or steady-trim single-sample markers)
     const hasCursor = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count;
     const dotSampleIndex = hasCursor
       ? this.cursorIndex!
@@ -3364,7 +3262,6 @@ export class WaveformRenderer {
     ctx.restore();
   }
 
-  /** Renders one frame and records CPU submit time (+ optional GPU time). */
   render(): void {
     if (this._disposed) return;
     let gl = this.gl;
@@ -3380,8 +3277,6 @@ export class WaveformRenderer {
     this.syncAutoFollowWindow();
     const plot = this.getPlotRect();
 
-    // Ensure shared VBO/scratch capacity covers all active series before uploading any cache
-    // so a later series never triggers ensureCapacity() and wipes earlier VBOs mid-frame.
     let maxCap = this.capacity;
     if (this.deltaConfig.enabled) {
       const pair = this.resolveDeltaPair();
@@ -3521,7 +3416,6 @@ export class WaveformRenderer {
           loseExt?.loseContext?.();
         }
       } catch {
-        // Ignore loseContext errors during teardown
       }
     }
     this.teardownCanvas2DFallback();

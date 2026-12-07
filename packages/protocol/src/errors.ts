@@ -20,7 +20,6 @@ export interface ProtocolExceptionOptions {
   cause?: unknown;
 }
 
-/** Error subclass used at API boundaries; the frozen ProtocolError remains a data interface. */
 export class ProtocolException extends Error implements ProtocolError {
   readonly code: ProtocolErrorCode;
   readonly sessionId: string | null;

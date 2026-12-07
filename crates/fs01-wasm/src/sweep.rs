@@ -1,5 +1,3 @@
-//! WASM/native sweep adapter. All numerical work is delegated to fs01-physics.
-
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, OnceLock};
 #[cfg(target_arch = "wasm32")]
@@ -405,8 +403,6 @@ fn serialize_result(result: &SweepResult) -> ApiResult<String> {
     Ok(w.finish())
 }
 
-/// Executes the real sequential WASM or rayon native kernel. JSON is decoded
-/// before the first cell and encoded only after the final cell.
 #[inline(never)]
 pub fn run_sweep(handle: u32, request_json: &str) -> ApiResult<String> {
     let request = validated_request(handle, request_json)?;
@@ -437,8 +433,6 @@ fn sweep_template_core(request: &SweepRequest) -> ApiResult<String> {
     serialize_result(&empty_result(request)?)
 }
 
-/// Returns genuine grid/hash/pending-cell metadata without executing a cell or
-/// registering runId in the active cancellation map.
 pub fn sweep_template(handle: u32, request_json: &str) -> ApiResult<String> {
     sweep_json_dispatch(0, handle, request_json, 0, "", "")
 }
@@ -474,9 +468,6 @@ fn run_sweep_cell_core(request: &SweepRequest, cell_index: u32) -> ApiResult<Str
     serialize_result(&result)
 }
 
-/// Executes exactly one independent t=0 cell for a WorkerPool task. The empty
-/// result metadata comes from the real kernel with a pre-cancelled token; no
-/// other cell enters Sim::step. The returned shape remains SweepResultV1.
 pub fn run_sweep_cell(handle: u32, request_json: &str, cell_index: u32) -> ApiResult<String> {
     sweep_json_dispatch(4, handle, request_json, cell_index, "", "")
 }
@@ -855,8 +846,6 @@ fn build_warmed_grid(
     })
 }
 
-/// Cold-path allocator warm-up for hot-path cell execution. It warms cell
-/// execution and JSON serialization once without changing live Sim.
 pub fn prepare_sweep_cell(handle: u32, request_json: &str) -> ApiResult<bool> {
     let _ = sweep_json_dispatch(4, handle, request_json, 0, "", "")?;
     Ok(true)
@@ -897,8 +886,6 @@ pub fn dispose_sweep_grid(grid_handle: u32) -> bool {
     on_state!(s => Ok::<bool, ApiError>(s.dispose_grid(grid_handle))).unwrap_or(false)
 }
 
-/// Cancels new-cell dispatch for every active session using this runId.
-/// Unknown or already-finished ids return false and allocate no tombstone.
 #[inline(never)]
 pub fn cancel(run_id: &str) -> ApiResult<bool> {
     on_state!(s => s.cancel_run(run_id))
@@ -965,8 +952,6 @@ mod tests {
             result["physicsConfigHash"],
             captured["ack"]["physicsConfigHash"]
         );
-        // Under v5.3, sweep experimentConfigHash is computed from request.base.input
-        // (throttle=0.4), distinct from the live initial_input (throttle=0.0).
         assert_ne!(
             result["experimentConfigHash"],
             captured["ack"]["experimentConfigHash"]

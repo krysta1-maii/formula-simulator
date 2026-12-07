@@ -1,13 +1,3 @@
-//! Grip-clamped 1D straight-line `x -> t` premapper for distance-domain excitation programs.
-//!
-//! Integrates longitudinal motion forward using `ConditionV3` (`v0`, `slope`, `surface_grip`,
-//! `speed_hold`), vehicle mass/aero/driveline parameters, driver throttle/brake curves, and
-//! `tire::peak_force` (including dynamic downforce & decoupled `grip_scale` clamping).
-//! Produces a strictly monotonic `x <-> t` lookup table, cleanly truncating when `v -> 0`
-//! to prevent deadlock. Rear-wheel distance-domain sampling applies the exact spatial delay
-//! `x_rear(t) = x_front(t) - L_wheelbase` and analytic chain-rule damper velocity
-//! `dz_i/dt = z'_i(x_i(t)) * v_1d(t)`.
-
 extern crate alloc;
 
 use alloc::vec::Vec;
@@ -25,17 +15,10 @@ use crate::{
     tire,
 };
 
-/// Internal 1D premapper integration step (500 Hz, matching `SIM_DT`).
 pub const PREMAPPER_DT: Scalar = 1.0 / 500.0;
-/// Downsampled lookup-table stride (every 5 substeps = 100 Hz = 10 ms).
 const TABLE_STRIDE: usize = 5;
-/// Hard safety cap on integrated duration to prevent runaway on tiny speeds.
 pub const PREMAPPER_MAX_DURATION_S: Scalar = 60.0;
 
-/// Shared effective initial longitudinal speed rule in km/h (SIM-01).
-///
-/// Whenever `regime == Regime::Static` or `!speed_kph.is_finite() || speed_kph <= 0.1`,
-/// the effective initial speed is `0.0`.
 #[inline]
 #[must_use]
 pub fn effective_initial_speed_kph_parts(regime: Regime, speed_kph: Scalar) -> Scalar {
@@ -46,36 +29,28 @@ pub fn effective_initial_speed_kph_parts(regime: Regime, speed_kph: Scalar) -> S
     }
 }
 
-/// Shared effective initial longitudinal speed rule in km/h for a `ConditionV3` (SIM-01).
 #[inline]
 #[must_use]
 pub fn effective_initial_speed_kph(condition: &ConditionV3) -> Scalar {
     effective_initial_speed_kph_parts(condition.regime, condition.speed_kph)
 }
 
-/// Shared cruise `speed_hold` enablement rule (SIM-01): disabled under `Regime::Static`
-/// or whenever effective initial speed is zero (`<= 0.1 km/h`).
 #[inline]
 #[must_use]
 pub fn effective_speed_hold_parts(regime: Regime, speed_kph: Scalar, speed_hold: bool) -> bool {
     speed_hold && effective_initial_speed_kph_parts(regime, speed_kph) > 0.1
 }
 
-/// Shared cruise `speed_hold` enablement rule for a `ConditionV3` (SIM-01).
 #[inline]
 #[must_use]
 pub fn effective_speed_hold(condition: &ConditionV3) -> bool {
     effective_speed_hold_parts(condition.regime, condition.speed_kph, condition.speed_hold)
 }
 
-/// Termination outcome of a 1D `x -> t` distance-domain premapper integration (SIM-07).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DistanceMapTermination {
-    /// Integration covered the full target distance before hitting the time limit or stopping.
     ReachedTarget,
-    /// Longitudinal velocity dropped to zero (or could not launch) before covering target distance.
     TruncatedByStop,
-    /// Integration reached `max_duration_s` (`60.0 s` cap) before covering target distance.
     TruncatedByTimeLimit,
 }
 
@@ -163,7 +138,6 @@ impl PremapperVehicleParams {
     }
 }
 
-/// Monotonic 1D straight-line `x <-> t` lookup table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DistanceTimeMap {
     pub times: Vec<Scalar>,
@@ -179,14 +153,11 @@ pub struct DistanceTimeMap {
 }
 
 impl DistanceTimeMap {
-    /// Returns `true` when the distance map terminated before covering `target_distance_m`
-    /// (either stopped early or hit the integration time limit).
     #[must_use]
     pub const fn is_truncated(&self) -> bool {
         !matches!(self.termination, DistanceMapTermination::ReachedTarget)
     }
 
-    /// Returns `(x_front(t), v_1d(t))` at elapsed time `t >= 0` relative to program start.
     #[must_use]
     pub fn sample_at_time(&self, t: Scalar) -> (Scalar, Scalar) {
         if self.times.is_empty() || !t.is_finite() || t <= 0.0 {
@@ -197,7 +168,6 @@ impl DistanceTimeMap {
         if t >= self.times[last] {
             return (self.positions[last], 0.0);
         }
-        // Binary search for largest `lo` with `times[lo] <= t`.
         let mut lo = 0_usize;
         let mut hi = last;
         while lo + 1 < hi {
@@ -220,7 +190,6 @@ impl DistanceTimeMap {
         (x, v)
     }
 
-    /// Inverse lookup `x -> t`. Returns `None` whenever `x > positions[last]` (unreachable).
     #[must_use]
     pub fn time_at_distance(&self, x: Scalar) -> Option<Scalar> {
         if self.positions.is_empty() || !x.is_finite() {
@@ -253,9 +222,6 @@ impl DistanceTimeMap {
         Some(self.times[lo] + (self.times[lo + 1] - self.times[lo]) * alpha)
     }
 
-    /// Samples distance-domain road height `(road_y_m[4], road_vel_y_ms[4])` at elapsed time `t`.
-    /// Rear wheels sample at `x_rear(t) = x_front(t) - wheelbase` and vertical velocity is
-    /// evaluated analytically via the chain rule `dz_i/dt = z'_i(x_i(t)) * v_1d(t)`.
     #[must_use]
     pub fn sample_road_corners(
         &self,
@@ -272,7 +238,6 @@ impl DistanceTimeMap {
                 continue;
             };
             let coord = if i < 2 { x_front } else { x_rear };
-            // Rear wheel has not yet reached the start line x = 0.
             if coord < 0.0 {
                 continue;
             }
@@ -283,8 +248,6 @@ impl DistanceTimeMap {
         (road_y, road_vel_y)
     }
 
-    /// Samples distance-domain decoupled wheel grip multipliers `[FL, FR, RL, RR]` at elapsed time `t`.
-    /// Rear wheels sample at `x_rear(t) = x_front(t) - wheelbase` (default `1.0` before `x = 0`).
     #[must_use]
     pub fn sample_grip_corners(
         &self,
@@ -311,7 +274,6 @@ impl DistanceTimeMap {
     }
 }
 
-/// Evaluates longitudinal 4-corner grip scale at spatial coordinate `x_front` (rear delayed by `wheelbase`).
 fn eval_grip_at_x(
     grip: Option<&DecoupledGripChannelV1>,
     x_front: Scalar,
@@ -337,7 +299,6 @@ fn eval_grip_at_x(
     scales
 }
 
-/// Builds a grip-clamped 1D straight-line `x -> t` lookup table for a distance-domain program.
 #[must_use]
 pub fn build_distance_time_map(
     condition: &ConditionV3,
@@ -512,7 +473,6 @@ fn build_distance_time_map_inner(
         let f_net = f_drive + f_grav_x - drag - f_brake - f_roll;
         let accel = f_net / vehicle.mass;
 
-        // If already stationary and cannot move forward, cleanly truncate to avoid deadlock.
         if v <= 1e-4 && accel <= 1e-4 {
             truncated_by_stop = true;
             break;
@@ -539,7 +499,6 @@ fn build_distance_time_map_inner(
 
         let dx = 0.5 * (v + v_next) * PREMAPPER_DT;
         if x + dx >= target_distance {
-            // Interpolate exact crossing time of `target_distance`.
             let rem = scalar::js_max(0.0, target_distance - x);
             let v_avg = 0.5 * (v + v_next);
             let dt_rem = if v_avg > 1e-9 {
@@ -598,7 +557,6 @@ fn build_distance_time_map_inner(
     }
 }
 
-/// Convenience helper building a `DistanceTimeMap` directly from an `ExcitationProgramV1`.
 #[must_use]
 pub fn build_program_distance_map(
     source: &FlatStateV08,
@@ -673,7 +631,7 @@ mod tests {
     fn grip_clamp_limits_braking_deceleration_and_truncates_on_stop() {
         let cond = ConditionV3 {
             regime: Regime::Cruise,
-            speed_kph: 144.0, // 40 m/s
+            speed_kph: 144.0,
             surface_grip: 1.4,
             ..ConditionV3::default()
         };
@@ -690,7 +648,6 @@ mod tests {
         assert_eq!(high_grip_map.sample_at_time(high_grip_map.total_time_s + 1.0).1, 0.0);
         assert!(high_grip_map.time_at_distance(250.0).is_none());
 
-        // Now clamp all 4 wheels to icy grip_scale = 0.25 -> much longer stopping distance!
         let icy_curve = PiecewiseCurveV1::linear(0.0, 0.25, 300.0, 0.25);
         let low_grip = DecoupledGripChannelV1 {
             dispatch_mode: Some(WheelDispatchMode::All),
@@ -723,11 +680,11 @@ mod tests {
     fn rear_wheels_sample_at_wheelbase_delay_with_exact_chain_rule_velocity() {
         let cond = ConditionV3 {
             regime: Regime::Cruise,
-            speed_kph: 108.0, // 30 m/s
+            speed_kph: 108.0,
             speed_hold: true,
             ..ConditionV3::default()
         };
-        let vehicle = default_vehicle(); // wheelbase = 3.40 m
+        let vehicle = default_vehicle();
         let map = build_distance_time_map(&cond, &vehicle, None, None, None, 60.0, 20.0);
 
         let bump = PiecewiseCurveV1 {
@@ -749,20 +706,17 @@ mod tests {
             corners: [Some(bump.clone()), None, Some(bump.clone()), None],
         };
 
-        // At front bump peak (x_front = 12.0 m), rear wheel is at 12.0 - 3.4 = 8.6 m (not on bump yet).
         let t_front_peak = map.time_at_distance(12.0).unwrap();
         let (ry_f, rvy_f) = map.sample_road_corners(t_front_peak, vehicle.wheelbase, &road);
         assert!((ry_f[0] - 0.030).abs() < 1e-5);
         assert!(ry_f[2].abs() < 1e-9, "rear must not hit bump yet: {}", ry_f[2]);
         assert!(rvy_f[0].abs() < 1e-4, "peak derivative should be ~0");
 
-        // At x_front = 12.0 + 3.4 = 15.4 m, front has passed bump and rear is at peak (12.0 m).
         let t_rear_peak = map.time_at_distance(12.0 + vehicle.wheelbase).unwrap();
         let (ry_r, _) = map.sample_road_corners(t_rear_peak, vehicle.wheelbase, &road);
         assert!(ry_r[0].abs() < 1e-9);
         assert!((ry_r[2] - 0.030).abs() < 1e-5);
 
-        // Check chain rule dz/dt = z'(x) * v_1d(t) on rising flank x_front = 11.0 m.
         let t_flank = map.time_at_distance(11.0).unwrap();
         let (x_f, v_f) = map.sample_at_time(t_flank);
         let (_, rvy) = map.sample_road_corners(t_flank, vehicle.wheelbase, &road);
@@ -773,7 +727,7 @@ mod tests {
 
     #[test]
     fn stationary_start_without_throttle_truncates_immediately_without_deadlock() {
-        let cond = ConditionV3::default(); // v0 = 0
+        let cond = ConditionV3::default();
         let map = build_distance_time_map(&cond, &default_vehicle(), None, None, None, 50.0, 20.0);
         assert!(map.truncated_by_stop);
         assert_eq!(map.total_time_s, 0.0);
@@ -784,12 +738,11 @@ mod tests {
     fn road_or_grip_program_extends_map_by_wheelbase_and_zeroes_clamped_velocity() {
         let mut cfg = RigConfigV3::default();
         cfg.condition.regime = Regime::Cruise;
-        cfg.condition.speed_kph = 108.0; // 30 m/s
+        cfg.condition.speed_kph = 108.0;
         cfg.condition.speed_hold = true;
         let flat = cfg.to_flat_v08();
         let wheelbase = cfg.spec.wheelbase;
 
-        // Bump placed at the very end of the 40 m span: [37.0, 40.0], peak at 38.5 m.
         let end_bump = PiecewiseCurveV1 {
             keyframes: vec![
                 CurveKeyframeV1 { x: 37.0, y: 0.0 },
@@ -829,7 +782,6 @@ mod tests {
         assert!((map.span_m - 40.0).abs() < 1e-9);
         assert!((map.total_distance_m - (40.0 + wheelbase)).abs() < 1e-6);
 
-        // Rear wheel must reach the bump peak at x_rear = 38.5 m (x_front = 38.5 + wheelbase) before total_time_s.
         let t_rear_peak = map
             .time_at_distance(38.5 + wheelbase)
             .expect("rear axle must traverse [0, span]");
@@ -837,7 +789,6 @@ mod tests {
         let (ry, _) = map.sample_road_corners(t_rear_peak, wheelbase, &road);
         assert!((ry[2] - 0.024).abs() < 1e-4, "rear road_y={}", ry[2]);
 
-        // Clamped sampling at t >= total_time_s must return v_1d == 0.0 (no phantom road velocity).
         let (x_end, v_end) = map.sample_at_time(map.total_time_s);
         assert!((x_end - (40.0 + wheelbase)).abs() < 1e-6);
         assert_eq!(v_end, 0.0);
@@ -849,16 +800,11 @@ mod tests {
     fn mu_split_braking_clamps_per_wheel_not_per_axle() {
         let cond = ConditionV3 {
             regime: Regime::Cruise,
-            speed_kph: 144.0, // 40 m/s
+            speed_kph: 144.0,
             surface_grip: 1.4,
             ..ConditionV3::default()
         };
         let vehicle = default_vehicle();
-        // Light-to-moderate brake command (~1650 N/wheel front) where:
-        // - uniform 0.6 grip (peak ~1850 N/wheel) does not lock either wheel;
-        // - mu-split (1.0 / 0.2, peaks ~3080 N and ~616 N) locks the ice wheel at ~616 N while
-        //   per-wheel clamping keeps the dry wheel at its ~1650 N hydraulic share (instead of letting
-        //   per-axle clamping borrow unused dry-side grip).
         let driver = DriverInputChannelV1 {
             steer_deg: None,
             throttle: None,
@@ -928,7 +874,6 @@ mod tests {
 
         let vehicle = default_vehicle();
 
-        // Without throttle, static regime with stale 108 kph stays at rest and never advances.
         let no_throttle =
             build_distance_time_map(&stale_static, &vehicle, None, None, None, 30.0, 60.0);
         assert_eq!(no_throttle.termination, DistanceMapTermination::TruncatedByStop);
@@ -939,7 +884,6 @@ mod tests {
         assert_eq!(no_throttle.total_distance_m, 0.0);
         assert!(no_throttle.time_at_distance(4.0).is_none());
 
-        // With throttle, static regime launches from v0 = 0 (not stale 30 m/s).
         let launch_driver = DriverInputChannelV1 {
             steer_deg: None,
             throttle: Some(PiecewiseCurveV1::linear(0.0, 0.6, 30.0, 0.6)),
@@ -969,7 +913,7 @@ mod tests {
     fn sim07_sixty_second_time_limit_distinguishes_truncation_and_returns_none_past_reached() {
         let slow_cond = ConditionV3 {
             regime: Regime::Cruise,
-            speed_kph: 10.0, // 2.77778 m/s -> 166.67 m in 60 s
+            speed_kph: 10.0,
             speed_hold: true,
             ..ConditionV3::default()
         };
@@ -991,7 +935,6 @@ mod tests {
             slow_map.total_distance_m
         );
         assert!(slow_map.velocities.last().copied().unwrap_or(0.0) > 2.5);
-        // Reachable distance succeeds; unreachable distances past total_distance_m return None (never 60 s).
         let t100 = slow_map.time_at_distance(100.0).expect("100 m is reachable");
         assert!(t100 > 30.0 && t100 < 40.0, "100 m at 10 km/h: t={t100}");
         assert!(
@@ -1001,7 +944,6 @@ mod tests {
         );
         assert!(slow_map.time_at_distance(300.0).is_none());
 
-        // 30 km/h covers 300 m in ~36 s -> ReachedTarget.
         let fast_cond = ConditionV3 {
             speed_kph: 30.0,
             ..slow_cond

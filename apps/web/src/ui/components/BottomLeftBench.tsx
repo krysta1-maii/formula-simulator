@@ -89,11 +89,6 @@ const CHASSIS_LABELS: Readonly<Record<ChassisPreset, string>> = {
   custom: '自定义几何',
 };
 
-/**
- * Bottom-Left On-Demand `+` Tab Bench supporting `[车辆调校]` (70% `#FAF8F2` engineering
- * sketch plate + 30% square numeric scrubbers) and `[激励编排]` (embedded ConditionV3
- * baseline bar + 70% interactive fan-curve editor + 30% keypoint scrubbers).
- */
 export function BottomLeftBench() {
   const store = useWorkstation();
   const episode = usePhysicsEpisode();
@@ -126,7 +121,6 @@ export function BottomLeftBench() {
 
   const modifiedSet = createMemo(() => new Set(setupTabs.modifiedSubsystems()));
 
-  /* ---- 调校参数分组与「仅已改」过滤 ---- */
   const specFieldList = createMemo<readonly (keyof SpecV3)[]>(() => {
     const meta = activeSubMeta();
     if (!meta) return [];
@@ -259,7 +253,6 @@ export function BottomLeftBench() {
       setPresetNameDraft('');
       setSaveOpen(false);
     } else {
-      // IO-04: Retain draft name & form so user can retry after freeing storage quota.
       setSaveStorageError('本地存储写入失败（配额不足或不可用），预设仅在本会话有效，请清理后重试');
     }
   };
@@ -275,7 +268,6 @@ export function BottomLeftBench() {
 
   return (
     <section id="bottomLeftBench" class="bottom-bench" aria-label="左下按需标签调校与激励编排工作台">
-      {/* Top Bench Header: Mode Switch + Dynamic Tabs + [+] + Save Preset */}
       <div class="bench-header">
         <div class="mode-switch" role="tablist" aria-label="工作台模式切换">
           <button
@@ -306,7 +298,6 @@ export function BottomLeftBench() {
           </button>
         </div>
 
-        {/* Dynamic tab strip */}
         <div id="dynamicTabStrip" class="tab-strip" role="tablist">
           <Show
             when={isSetup()}
@@ -397,7 +388,6 @@ export function BottomLeftBench() {
           </Show>
         </div>
 
-        {/* [+] Add Tab Dropdown */}
         <div ref={addWrapRef} class="add-tab-wrap">
           <button
             id="btnAddTab"
@@ -501,7 +491,6 @@ export function BottomLeftBench() {
         </button>
       </div>
 
-      {/* Inline non-blocking Save Preset bar */}
       <Show when={saveOpen()}>
         <form class="save-preset-inline" onSubmit={handleSavePresetSubmit}>
           <span class="mono" style={{ 'font-size': '10px', color: 'var(--amber)' }}>
@@ -541,7 +530,6 @@ export function BottomLeftBench() {
         </Show>
       </Show>
 
-      {/* Read-only Imported File Notice Banner */}
       <Show when={isImportedReadonly()}>
         <div id="importedReadonlyBanner" class="bench-status-banner readonly" role="status">
           <span class="mono">
@@ -566,7 +554,6 @@ export function BottomLeftBench() {
         </div>
       </Show>
 
-      {/* Manual-Mode Pending Re-solve Sync Hint */}
       <Show when={showManualDirtyHint()}>
         <div id="benchDirtyBanner" class="bench-status-banner dirty" role="status">
           <span class="mono">待重算：手动模式下参数/激励改动尚未提交至轨迹</span>
@@ -583,7 +570,6 @@ export function BottomLeftBench() {
         </div>
       </Show>
 
-      {/* ==================== MODE A: VEHICLE TUNING BENCH ==================== */}
       <Show when={isSetup()}>
         <Show
           when={activeSubMeta()}
@@ -695,10 +681,8 @@ export function BottomLeftBench() {
         </Show>
       </Show>
 
-      {/* ==================== MODE B: EXCITATION PROGRAM BENCH ==================== */}
       <Show when={!isSetup()}>
         <div id="excitationWrap" class="excitation-wrap">
-          {/* Compact Embedded Initial Steady-State Condition Baseline Bar */}
           <div id="condBaselineBar" class="cond-baseline-bar">
             <span class="cond-tag">初始稳态工况</span>
 

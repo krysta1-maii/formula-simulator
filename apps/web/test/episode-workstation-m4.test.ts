@@ -405,7 +405,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.transport.playState()).toBe('paused');
       expect(store.replaySession()).toBeNull();
 
-      // Configure a 1.0s dynamic episode (0.8s span + 0.2s tail = 101 samples).
       const prog = makeShortRoadProgram(0.8, 0.2);
       await store.excitationTabs.updateCondition({ regime: 'cruise', speedKph: 160, speedHold: true });
       store.excitationTabs.openDimension('road');
@@ -419,7 +418,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.transport.durationS()).toBeCloseTo(1.0, 6);
       expect(store.transport.playState()).toBe('paused');
 
-      // Seek to t = 0.500s, then step backward -10ms to t = 0.490s (zero Worker IPC, zero replaySession!).
       store.transport.seekTime(0.50, true);
       expect(store.transport.cursorSampleIndex()).toBe(50);
       conn.resetPostMessageCount();
@@ -434,7 +432,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
         49 * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.loads
       ]!;
 
-      // Mutate front spring stiffness while paused at t = 0.490s -> debounced auto-solve completes with ZERO E_BUSY!
       await store.setupTabs.updateSetupField('wheelRateF', 240);
       await waitUntil(
         () => store.physicsEpisode.episodeEpoch() > epochBefore && store.physicsEpisode.status() === 'ready',
@@ -444,7 +441,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.physicsEpisode.failureReason()).toBeNull();
       expect(store.replaySession()).toBeNull();
       expect(store.transport.playState()).toBe('paused');
-      // Exact millisecond cursor preservation!
       expect(store.transport.cursorSampleIndex()).toBe(49);
       expect(store.transport.cursorTimeS()).toBeCloseTo(0.49, 6);
       expect(store.simTime()).toBeCloseTo(0.49, 6);
@@ -456,7 +452,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(Number.isFinite(loadAfter)).toBe(true);
       expect(loadAfter).not.toBeCloseTo(loadBefore, 6);
 
-      // Now shrink duration from 1.0s to 0.30s -> cursor clamps to min(0.49, 0.30) = 0.30s!
       const epochBeforeShrink = store.physicsEpisode.episodeEpoch();
       store.excitationTabs.setSpan(0.2);
       store.excitationTabs.setTailDuration(0.1);
@@ -529,7 +524,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       await store.bootWorker();
       await store.rigViewport.mountViewport({ clientWidth: 1280, clientHeight: 720 } as HTMLElement);
 
-      // Start with a 1.0s dynamic road bump episode.
       const prog = makeShortRoadProgram(0.8, 0.2);
       await store.excitationTabs.updateCondition({ regime: 'cruise', speedKph: 150, speedHold: true });
       store.excitationTabs.openDimension('road');
@@ -541,19 +535,16 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(progressChunksSeen.length).toBeGreaterThanOrEqual(2);
       expect(store.physicsEpisode.progress()).toBe(1);
 
-      // Scrub oscilloscope cursor to sample 35 (0.350s).
       store.oscilloscopeStack.scrubToIndex(35, true);
       expect(store.transport.cursorSampleIndex()).toBe(35);
       expect(store.transport.cursorTimeS()).toBeCloseTo(0.35, 6);
       expect(store.replaySession()).toBeNull();
 
-      // Part A (autoSolve = true): preempt an in-flight solve when a newer keypoint edit arrives!
       holdFirstSolve = true;
       store.excitationTabs.moveKeyframe({ dimension: 'road', corner: 0 }, 1, 0.18, 5);
       await waitUntil(() => store.physicsEpisode.status() === 'solving');
       const preemptedEpoch = store.physicsEpisode.episodeEpoch();
 
-      // Rapid newer edit preempts the held solve!
       store.excitationTabs.moveKeyframe({ dimension: 'road', corner: 0 }, 2, 0.42, -4);
       const newerBundle = await store.physicsEpisode.solveNow();
       expect(newerBundle).not.toBeNull();
@@ -561,7 +552,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       const winningEpoch = store.physicsEpisode.episodeEpoch();
       expect(winningEpoch).toBeGreaterThan(preemptedEpoch);
 
-      // Release the old preempted solve -> must NOT overwrite the newer winning bundle!
       releaseFirstSolve();
       await Promise.resolve();
       await Promise.resolve();
@@ -570,7 +560,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.transport.cursorSampleIndex()).toBe(35);
       expect(store.transport.cursorTimeS()).toBeCloseTo(0.35, 6);
 
-      // Part B (autoSolve = false): edits mark isDirty & status='dirty', NEVER leak uncommitted wheelbase to 3D!
       store.physicsEpisode.setAutoSolve(false);
       expect(store.physicsEpisode.autoSolve()).toBe(false);
       const solvesBeforeManual = solveRequests.length;
@@ -583,10 +572,8 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(solveRequests.length).toBe(solvesBeforeManual);
       expect(store.physicsEpisode.isDirty()).toBe(true);
       expect(store.physicsEpisode.status()).toBe('dirty');
-      // 3D renderer MUST still hold old locked wheelbase until solveNow() commits!
       expect(mockRenderer.getTrackGeometry()!.spec.wheelbase).toBeCloseTo(lockedWheelbaseBefore, 6);
 
-      // Explicit solveNow() commits new bundle, clears dirty, locks new 3D geometry, and preserves cursor at 0.35s!
       const manualSolved = await store.physicsEpisode.solveNow();
       expect(manualSolved).not.toBeNull();
       expect(store.physicsEpisode.isDirty()).toBe(false);
@@ -613,7 +600,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       await store.bootWorker();
       await store.rigViewport.mountViewport({ clientWidth: 1280, clientHeight: 720 } as HTMLElement);
 
-      // Load heavy braking + kerb excitation scenario so compare tracks have rich dynamics & keypoints.
       await store.excitationTabs.applyPreset('builtin-kerb-10m-heavy-brake', { autoInject: false });
 
       const presetIds = [
@@ -627,7 +613,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.physicsEpisode.tracks()).toHaveLength(3);
       expect(store.transport.focusTrackId()).toBe(presetIds[0]);
 
-      // Click a loss-of-control / keypoint flag -> freezes at exact sample & opens dual-layer force X-ray!
       const anchors = store.oscilloscopeStack.keypoints();
       const targetFlag: KeypointAnchor = anchors[0] ?? {
         id: 'compare-departure-flag',
@@ -651,7 +636,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
         calloutRow: 0,
       };
 
-      // Reset IPC counter BEFORE flag click & focusTrackId switches -> MUST be strictly 0 Worker IPC!
       conn.resetPostMessageCount();
       await store.oscilloscopeStack.jumpToFlag(targetFlag);
 
@@ -672,7 +656,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
         store.setupTabs.presets().find((p) => p.id === presetIds[0])!.setup.arbFront,
       );
 
-      // Switch focusTrackId -> preset #2 (stiff-front-antidive) -> ZERO Worker IPC!
       store.transport.setFocusTrack(presetIds[1]);
       expect(conn.getPostMessageCount()).toBe(0);
       expect(store.transport.focusTrackId()).toBe(presetIds[1]);
@@ -686,7 +669,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(readoutTrack1.primary?.trackId).toBe(presetIds[1]);
       expect(store.oscilloscopeStack.frictionState()?.corners).toEqual(readoutTrack1.frictionCorners);
 
-      // Switch focusTrackId -> preset #3 (high-df-street, C5 soft compound!) -> ZERO Worker IPC!
       store.oscilloscopeStack.setFocusTrack(presetIds[2]);
       expect(conn.getPostMessageCount()).toBe(0);
       expect(store.transport.focusTrackId()).toBe(presetIds[2]);
@@ -696,7 +678,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       );
       expect(geom2.setup.tireCompound).not.toBe(geom0.setup.tireCompound);
 
-      // Step ±10ms & seek inside compare mode -> ZERO Worker IPC!
       store.transport.step(1);
       store.transport.step(-1);
       expect(conn.getPostMessageCount()).toBe(0);
@@ -721,7 +702,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       await store.bootWorker();
       await store.rigViewport.mountViewport({ clientWidth: 1280, clientHeight: 720 } as HTMLElement);
 
-      // Build a distinctive experiment (wheelRateF = 248, tireCompound = 'C5', 0.6s road bump) & export .fs01replay.
       const prog = makeShortRoadProgram(0.4, 0.2);
       await store.setupTabs.updateSetupField('wheelRateF', 248);
       await store.setupTabs.updateSetupField('tireCompound', 'C5');
@@ -735,13 +715,11 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       const exported = await store.oscilloscopeStack.exportReplayFile('fs01replay', 'gzip', false);
       expect(exported.sampleCount).toBe(61);
 
-      // Reset editable vehicle back to baseline (wheelRateF = 160, C3, SteadyTrim).
       await store.setupTabs.resetAllToBaseline();
       await store.excitationTabs.clearProgram();
       expect(store.setupTabs.setup().wheelRateF).toBe(RIG_DEFAULTS.setup.wheelRateF);
       expect(store.physicsEpisode.mode()).toBe('steady_trim');
 
-      // Import exported .fs01replay -> enters read-only imported-file mode without polluting editable draft!
       await store.oscilloscopeStack.importReplayFile(exported.data, 'session-a.fs01replay');
       expect(store.physicsEpisode.sourceKind()).toBe('imported-file');
       expect(store.physicsEpisode.importedFileName()).toBe('session-a.fs01replay');
@@ -751,13 +729,11 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.setupTabs.setup().wheelRateF).toBe(RIG_DEFAULTS.setup.wheelRateF);
       expect(mockRenderer.getTrackGeometry()!.setup.tireCompound).toBe('C5');
 
-      // Scrub & step inside imported-file mode.
       store.transport.seekTime(0.20, true);
       expect(store.transport.cursorSampleIndex()).toBe(20);
       store.transport.step(5);
       expect(store.transport.cursorSampleIndex()).toBe(25);
 
-      // exitImportedFile() restores user's untouched editable SteadyTrim experiment!
       await store.physicsEpisode.exitImportedFile();
       expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
       expect(store.physicsEpisode.importedFileName()).toBeNull();
@@ -765,7 +741,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.setupTabs.setup().wheelRateF).toBe(RIG_DEFAULTS.setup.wheelRateF);
       expect(store.physicsEpisode.mode()).toBe('steady_trim');
 
-      // Re-import & scrub to t=0.20s, then cloneImportedToEditable() -> copies configSnapshot & solves editable!
       await store.oscilloscopeStack.importReplayFile(exported.data, 'session-b.fs01replay');
       store.transport.seekTime(0.20, true);
       expect(store.transport.cursorSampleIndex()).toBe(20);
@@ -784,7 +759,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
   }, 30_000);
 
   it('Matrix 5: SteadyTrim guard, single-shot auto-pause at T, loop wrap, partial_diverged preservation, truncatedByStop caliper/flag clamping, State Machine B isolation, demand-driven hibernation, Tauri routing, and lock-free self-tests', async () => {
-    // Fake rAF harness for deterministic playback & demand-driven hibernation assertions.
     const origRaf = globalThis.requestAnimationFrame;
     const origCancelRaf = globalThis.cancelAnimationFrame;
     let nextRafId = 1;
@@ -900,27 +874,23 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       await store.bootWorker();
       await store.rigViewport.mountViewport({ clientWidth: 1280, clientHeight: 720 } as HTMLElement);
 
-      // 5a. SteadyTrim (N=1, T=0): transport.play() strictly keeps playState='paused'.
       expect(store.physicsEpisode.mode()).toBe('steady_trim');
       expect(store.transport.durationS()).toBe(0);
       expect(store.transport.playState()).toBe('paused');
       store.transport.play();
       expect(store.transport.playState()).toBe('paused');
 
-      // 5b. Demand-driven idle hibernation (`isVisualSettled() === true` while paused at 0 kph).
       mockRenderer.setVisualSettled(true);
       await flushRaf(0);
       expect(mockRenderer.renderCalls.length).toBe(1);
       expect(mockRenderer.renderCalls[0]!.options?.simAdvanceS).toBe(0);
       expect(mockRenderer.renderCalls[0]!.options?.steadyTrimFlowPreview).toBe(false);
 
-      // Subsequent idle rAF ticks while paused & settled MUST hibernate (0 new renderFrame submits)!
       await flushRaf(50);
       await flushRaf(100);
       await flushRaf(150);
       expect(mockRenderer.renderCalls.length).toBe(1);
 
-      // 5c. State Machine B purity: toggling visual observer wakes GPU submit IMMEDIATELY with ZERO physics re-solve!
       const solvesBeforeVisual = solveCallCount;
       const epochBeforeVisual = store.physicsEpisode.episodeEpoch();
       store.viewportObserver.toggleOpaqueBody();
@@ -932,7 +902,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       await flushRaf(166);
       expect(mockRenderer.renderCalls.length).toBe(2);
 
-      // 5d. Dynamic long episode (2.5s): set caliper [0.5, 2.4] & freeze at flag t=2.20s, then truncate by stop to 0.80s!
       nextScenario = 'dynamic_long';
       await store.physicsEpisode.solveNow({ resetCursor: true });
       expect(store.transport.durationS()).toBeCloseTo(2.5, 6);
@@ -963,7 +932,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.rigViewport.frozenAtFlag()?.id).toBe('late-departure');
       expect(store.transport.cursorTimeS()).toBeCloseTo(2.2, 6);
 
-      // Re-solve yields truncatedByStop=true at T_new=0.80s -> cursor, caliper, and stale flag all clamped/reconciled!
       nextScenario = 'truncated_short';
       await store.physicsEpisode.solveNow({ resetCursor: false });
       expect(store.physicsEpisode.truncatedByStop()).toBe(true);
@@ -974,7 +942,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.oscilloscopeStack.caliperRange()!.t2).toBeLessThanOrEqual(0.8 + 1e-6);
       expect(store.rigViewport.frozenAtFlag()).toBeNull();
 
-      // 5e. Single-shot playback reaching T auto-pauses at t=T; calling play() restarts from t=0; loop=true wraps!
       store.transport.resetToStart();
       expect(store.transport.cursorTimeS()).toBe(0);
       store.transport.setPlaybackRate(2);
@@ -984,7 +951,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       store.transport.play();
       expect(store.transport.playState()).toBe('playing');
 
-      // Advance rAF in 100ms wall-clock steps at 2x (= 0.2s sim/tick) past 0.8s.
       await flushRaf(200);
       await flushRaf(300);
       await flushRaf(400);
@@ -994,12 +960,10 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.transport.cursorTimeS()).toBeCloseTo(0.8, 6);
       expect(store.transport.playState()).toBe('paused');
 
-      // Clicking play() after single-shot finished at T restarts cleanly from t = 0!
       store.transport.play();
       expect(store.transport.playState()).toBe('playing');
       expect(store.transport.cursorTimeS()).toBe(0);
 
-      // Enable loop=true and advance past T -> wraps smoothly into [0, T) and stays playing!
       store.transport.setLoop(true);
       await flushRaf(800);
       await flushRaf(900);
@@ -1011,7 +975,6 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.transport.cursorTimeS()).toBeLessThan(0.8);
       store.transport.pause();
 
-      // 5f. partial_diverged preservation: preserves [0..30], sets status='partial_diverged' & failureReason!
       nextScenario = 'partial_diverged';
       await store.physicsEpisode.solveNow({ resetCursor: false });
       expect(store.physicsEpisode.status()).toBe('partial_diverged');
@@ -1019,13 +982,11 @@ describe('v0.10.0 M4 Dual State-Machine & Unified Transport State-Transition Mat
       expect(store.physicsEpisode.tracks()[0]!.sampleCount).toBe(31);
       expect(store.transport.cursorTimeS()).toBeLessThanOrEqual(0.3 + 1e-6);
 
-      // 5g. Lock-free 30 self-tests run cleanly even after scrubbing/partial_diverged!
       const report = await store.runSelfTests();
       expect(report).not.toBeNull();
       expect(report!.passed).toBe(30);
       expect(report!.allPass).toBe(true);
 
-      // 5h. Desktop Tauri routing via platform port invokes `fs01_solve_episode_bundle` and decodes FS02 binary!
       const rawFs02 = encodeEpisodeBundle({
         episodeEpoch: 99,
         mode: 'steady_trim',

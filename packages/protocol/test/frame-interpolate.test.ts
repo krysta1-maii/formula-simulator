@@ -26,12 +26,11 @@ function writeSample(
   extValues: Partial<Record<number, number>> = {},
 ): void {
   const base = sampleIndex * FRAME_PAIR_WORD_COUNT;
-  // Valid identity defaults
   frames[base + CORE_FRAME_OFFSETS.frame_seq] = sampleIndex + 1;
   frames[base + CORE_FRAME_OFFSETS.sim_time] = sampleIndex * 0.01;
   frames[base + CORE_FRAME_OFFSETS.geometry_revision] = 1;
   frames[base + CORE_FRAME_OFFSETS.setup_revision] = 1;
-  frames[base + CORE_FRAME_OFFSETS.solver_flags] = 0x40; // finite=1
+  frames[base + CORE_FRAME_OFFSETS.solver_flags] = 0x40;
   frames[base + CORE_FRAME_OFFSETS.body_quat] = 1;
   for (let corner = 0; corner < 4; corner += 1) {
     frames[base + CORE_FRAME_OFFSETS.wheel_quat + corner * 4] = 1;
@@ -100,17 +99,17 @@ describe('evaluateEpisodeFrameAtTime zero-allocation frame interpolator', () => 
         [CORE_FRAME_OFFSETS.sim_time]: 0.0,
         [CORE_FRAME_OFFSETS.geometry_revision]: 3,
         [CORE_FRAME_OFFSETS.setup_revision]: 7,
-        [CORE_FRAME_OFFSETS.solver_flags]: 0x44, // finite + bottomed
+        [CORE_FRAME_OFFSETS.solver_flags]: 0x44,
         [CORE_FRAME_OFFSETS.body_pos]: 1.0,
         [CORE_FRAME_OFFSETS.body_pos + 1]: 0.3,
         [CORE_FRAME_OFFSETS.body_pos + 2]: -0.2,
         [CORE_FRAME_OFFSETS.vel_road]: 40.0,
         [CORE_FRAME_OFFSETS.wheel_angle]: 10.0,
         [CORE_FRAME_OFFSETS.normal_load]: 1800.0,
-        [CORE_FRAME_OFFSETS.tire_status_code]: 0, // GRIP
-        [CORE_FRAME_OFFSETS.tire_status_code + 1]: 1, // LIFT
-        [CORE_FRAME_OFFSETS.tire_status_code + 2]: 2, // LOCK
-        [CORE_FRAME_OFFSETS.tire_status_code + 3]: 3, // SPIN
+        [CORE_FRAME_OFFSETS.tire_status_code]: 0,
+        [CORE_FRAME_OFFSETS.tire_status_code + 1]: 1,
+        [CORE_FRAME_OFFSETS.tire_status_code + 2]: 2,
+        [CORE_FRAME_OFFSETS.tire_status_code + 3]: 3,
         [CORE_FRAME_OFFSETS.aero_downforce_n]: 4000.0,
         [CORE_FRAME_OFFSETS.aero_drag_n]: 1200.0,
       },
@@ -128,14 +127,14 @@ describe('evaluateEpisodeFrameAtTime zero-allocation frame interpolator', () => 
         [CORE_FRAME_OFFSETS.sim_time]: 0.01,
         [CORE_FRAME_OFFSETS.geometry_revision]: 4,
         [CORE_FRAME_OFFSETS.setup_revision]: 9,
-        [CORE_FRAME_OFFSETS.solver_flags]: 0x148, // finite + lifted + TIRE_DYNAMIC
+        [CORE_FRAME_OFFSETS.solver_flags]: 0x148,
         [CORE_FRAME_OFFSETS.body_pos]: 3.0,
         [CORE_FRAME_OFFSETS.body_pos + 1]: 0.5,
         [CORE_FRAME_OFFSETS.body_pos + 2]: 0.2,
         [CORE_FRAME_OFFSETS.vel_road]: 44.0,
         [CORE_FRAME_OFFSETS.wheel_angle]: 14.0,
         [CORE_FRAME_OFFSETS.normal_load]: 2200.0,
-        [CORE_FRAME_OFFSETS.tire_status_code]: 4, // SLIDE
+        [CORE_FRAME_OFFSETS.tire_status_code]: 4,
         [CORE_FRAME_OFFSETS.tire_status_code + 1]: 0,
         [CORE_FRAME_OFFSETS.tire_status_code + 2]: 4,
         [CORE_FRAME_OFFSETS.tire_status_code + 3]: 4,
@@ -155,7 +154,6 @@ describe('evaluateEpisodeFrameAtTime zero-allocation frame interpolator', () => 
     const idx = evaluateEpisodeFrameAtTime(frames, 2, 100, 0.005, false, outCore, outExt);
     expect(idx).toBe(0);
 
-    // Continuous scalars linearly interpolated at alpha = 0.5
     expect(outCore[CORE_FRAME_OFFSETS.sim_time]).toBeCloseTo(0.005, 12);
     expect(outCore[CORE_FRAME_OFFSETS.body_pos]).toBeCloseTo(2.0, 12);
     expect(outCore[CORE_FRAME_OFFSETS.body_pos + 1]).toBeCloseTo(0.4, 12);
@@ -169,7 +167,6 @@ describe('evaluateEpisodeFrameAtTime zero-allocation frame interpolator', () => 
     expect(outExt[FRAME_EXTENSION_OFFSETS.road_u_mm]).toBeCloseTo(10.0, 12);
     expect(outExt[FRAME_EXTENSION_OFFSETS.aero_flap_rad]).toBeCloseTo(-0.2, 12);
 
-    // Every single discrete field strictly preserved from left endpoint (sample 0)
     expect(outCore[CORE_FRAME_OFFSETS.frame_seq]).toBe(10);
     expect(outCore[CORE_FRAME_OFFSETS.geometry_revision]).toBe(3);
     expect(outCore[CORE_FRAME_OFFSETS.setup_revision]).toBe(7);
@@ -179,7 +176,6 @@ describe('evaluateEpisodeFrameAtTime zero-allocation frame interpolator', () => 
     expect(outCore[CORE_FRAME_OFFSETS.tire_status_code + 2]).toBe(2);
     expect(outCore[CORE_FRAME_OFFSETS.tire_status_code + 3]).toBe(3);
 
-    // Validated header read succeeds without throwing on fractional seq/flags
     expect(readFrameHeader(outCore)).toEqual({
       frameSeq: 10,
       simTime: 0.005,
@@ -207,7 +203,6 @@ describe('evaluateEpisodeFrameAtTime zero-allocation frame interpolator', () => 
       const [ax, ay, az] = axes[qi]!;
       const q0 = axisAngleQuat(ax, ay, az, angles0[qi]!);
       const q1 = axisAngleQuat(ax, ay, az, angles1[qi]!);
-      // Negate q1 so dot(q0, -q1) < 0, forcing cross-hemisphere sign flip!
       const q1Neg: [number, number, number, number] = [-q1[0], -q1[1], -q1[2], -q1[3]];
       const dot = q0[0] * q1Neg[0] + q0[1] * q1Neg[1] + q0[2] * q1Neg[2] + q0[3] * q1Neg[3];
       expect(dot).toBeLessThan(0);
@@ -234,7 +229,6 @@ describe('evaluateEpisodeFrameAtTime zero-allocation frame interpolator', () => 
       const z = outCore[off + 3]!;
       expect(Math.hypot(w, x, y, z)).toBeCloseTo(1.0, 12);
 
-      // Exact midpoint of same-axis rotations equals axisAngle at average angle
       const expected = axisAngleQuat(ax, ay, az, 0.5 * (angles0[qi]! + angles1[qi]!));
       const alignment = Math.abs(
         w * expected[0] + x * expected[1] + y * expected[2] + z * expected[3],
@@ -242,7 +236,6 @@ describe('evaluateEpisodeFrameAtTime zero-allocation frame interpolator', () => 
       expect(alignment).toBeCloseTo(1.0, 12);
     }
 
-    // Exact antipodal identical rotation (q1 = -q0, dot = -1) stays equivalent to q0
     const qSame = axisAngleQuat(0, 1, 0, 0.6);
     writeSample(frames, 0, {
       [CORE_FRAME_OFFSETS.body_quat]: qSame[0],
@@ -287,17 +280,14 @@ describe('evaluateEpisodeFrameAtTime zero-allocation frame interpolator', () => 
     const outCore = new Float64Array(CORE_FRAME_WORD_COUNT);
     const outExt = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
 
-    // Midpoint across yaw wrap 178° -> -178° must cross ±180°, not 0°
     evaluateEpisodeFrameAtTime(frames, sampleCount, 100, 0.005, false, outCore, outExt);
     expect(Math.abs(outExt[FRAME_EXTENSION_OFFSETS.euler_deg + 2]!)).toBeCloseTo(180.0, 12);
     expect(outExt[FRAME_EXTENSION_OFFSETS.euler_deg]).toBeCloseTo(0.0, 12);
     expect(outExt[FRAME_EXTENSION_OFFSETS.euler_deg + 1]).toBeCloseTo(0.0, 12);
 
-    // Finite-to-NaN preserves left finite value; NaN-to-finite stays NaN
     expect(outCore[CORE_FRAME_OFFSETS.motion_ratio]).toBe(1.05);
     expect(outExt[FRAME_EXTENSION_OFFSETS.rocker_residual_mm]).toBeNaN();
 
-    // IEEE-754 edge case: 0.29 * 100 === 28.999999999999996 must still resolve cleanly to sample 29
     const resolved = evaluateEpisodeFrameAtTime(frames, sampleCount, 100, 0.29, false, outCore, outExt);
     expect(resolved).toBe(29);
     expect(outCore[CORE_FRAME_OFFSETS.frame_seq]).toBe(30);
@@ -331,7 +321,6 @@ describe('evaluateEpisodeFrameAtTime zero-allocation frame interpolator', () => 
       expect(outCore[CORE_FRAME_OFFSETS.frame_seq]).toBe(3);
     }
 
-    // Invalid output buffer sizes / sampleCount / sampleHz
     expect(() => evaluateEpisodeFrameAtTime(multi, 3, 100, 0, false, new Float64Array(10), outExt))
       .toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
     expect(() => evaluateEpisodeFrameAtTime(multi, 3, 100, 0, false, outCore, new Float64Array(10)))

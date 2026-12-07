@@ -1,8 +1,4 @@
 #!/usr/bin/env node
-/**
- * v0.9.0 Multi-Lane Oscilloscope, 84-f64 Telemetry, Binary Preset Comparison,
- * G-G Envelope & Replay Round-Trip Verification Gate (`verify-r4-oscilloscope`).
- */
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -118,7 +114,6 @@ async function main() {
       initEnv,
     );
 
-    // 1. v0.10.0 Dynamic Episode 100 Hz 84-f64 multi-lane WebGL2 rendering + zero drops.
     const liveStream = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       const osc = window.__FS01_OSC__.controller;
@@ -153,7 +148,6 @@ async function main() {
     })()`);
     recordCheck('osc/live-100hz-84f64-multilane-webgl2', liveStream.ok, liveStream);
 
-    // 2. Add/remove lanes up to 6 lanes + switch channel groups + 2x2 Friction Circles <-> G-G Envelope toggle.
     const lanesAndStateSpace = await cdp.evaluate(`(async () => {
       const osc = window.__FS01_OSC__.controller;
       const initialCount = osc.lanes().length;
@@ -164,7 +158,6 @@ async function main() {
       const maxCount = osc.lanes().length;
       const addDisabledAt6 = Boolean(document.getElementById('btnAddOscLane')?.disabled);
 
-      // Verify G-G diagram switch & back to 2x2 friction circles
       document.getElementById('btnViewGG')?.click();
       await new Promise((r) => setTimeout(r, 80));
       osc.renderFrame();
@@ -177,7 +170,6 @@ async function main() {
       const fricCanvas = Boolean(document.getElementById('oscFrictionCanvas'));
       const fricState = osc.frictionState();
 
-      // Trim back to 3 lanes for interactive checks
       while (osc.lanes().length > 3) {
         const last = osc.lanes()[osc.lanes().length - 1];
         osc.removeLane(last.id);
@@ -200,12 +192,10 @@ async function main() {
     })()`);
     recordCheck('osc/6-lane-stack-and-friction-gg-statespace', lanesAndStateSpace.ok, lanesAndStateSpace);
 
-    // 3. Cross-preset binary comparison (2+ tuning presets) + Δ B-A mode + dual-cursor caliper + keypoint flag jump.
     const compareCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       const osc = window.__FS01_OSC__.controller;
       const presets = store.setupTabs.presets().slice(0, 3).map((p) => p.id);
-      // Apply an exciting built-in program so waveforms and keypoints are rich.
       const excPresets = store.excitationTabs.presets();
       if (excPresets[0]) {
         await store.excitationTabs.applyPreset(excPresets[0].id, { autoInject: false });
@@ -214,7 +204,6 @@ async function main() {
       const tracks = await osc.runPresetCompare(presets);
       const compareMs = performance.now() - t0;
 
-      // Toggle Δ B-A and dual-cursor caliper via UI buttons
       document.getElementById('btnDeltaMode')?.click();
       await new Promise((r) => setTimeout(r, 40));
       const deltaEnabled = osc.deltaMode().enabled;
@@ -232,7 +221,6 @@ async function main() {
         jumpedToFlag = store.rigViewport.frozenAtFlag() !== null;
       }
 
-      // Switch 3D focused preset via TimelineTransportBar / transport.setFocusTrack
       const secondPresetId = presets[1];
       store.transport.setFocusTrack(secondPresetId);
       const focusSwitched = store.transport.focusTrackId() === secondPresetId
@@ -268,7 +256,6 @@ async function main() {
     );
     recordCheck('osc/binary-preset-compare-delta-caliper-and-flags', compareCheck.ok, compareCheck);
 
-    // 4. .fs01replay (gzip & raw) & 84-column .csv export/import round-trip + negative rejections.
     const replayIo = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       const osc = window.__FS01_OSC__.controller;
@@ -340,7 +327,6 @@ async function main() {
     report.replayRoundTrip = replayIo;
     recordCheck('replay/fs01replay-roundtrip-and-negative-rejections', replayIo.ok, replayIo);
 
-    // 5. 6-lane 6,000-frame A/B continuous zoom/pan stress telemetry (functional hard-blocking, timing report-only).
     const stressPerf = await cdp.evaluate(`(async () => {
       const osc = window.__FS01_OSC__.controller;
       const multiLane = window.__FS01_OSC__.getMultiLane();
@@ -404,7 +390,6 @@ async function main() {
     );
     recordCheck('perf/osc-6lane-6000-frames-ab-functional', stressPerf.ok, stressPerf);
 
-    // 6. Zero errors across page/console/worker/log/network/http/server.
     recordCheck(
       'runtime/zero-page-worker-log-network-errors',
       cdp.pageErrors.length === 0

@@ -58,11 +58,6 @@ const FPS_LABELS: Readonly<Record<FpsCapMode, string>> = {
   uncapped: '不限',
 };
 
-/**
- * Game-style Graphics & Quality Settings Modal (`GraphicsSettingsV1`):
- * Live GPU adapter / backend / FPS / frame-ms telemetry strip + 5 presets +
- * Render Scale, AA, Geometry Tier, Shadow Map 1K-8K, GTAO, Bloom, VSync/FPS Cap.
- */
 export function GraphicsSettingsModal() {
   const gfx = useGraphicsSettings();
   let cardRef: HTMLDivElement | undefined;
@@ -121,7 +116,6 @@ export function GraphicsSettingsModal() {
             </button>
           </div>
 
-          {/* Live Hardware Telemetry Strip */}
           <div id="gfxTelemetryStrip" class="hw-strip">
             <div class="hw-gpu">
               <span class="hw-gpu-name" title={tel().adapterName}>
@@ -143,7 +137,6 @@ export function GraphicsSettingsModal() {
           </div>
 
           <div class="modal-body">
-            {/* Overall Quality Presets */}
             <div>
               <div style={{ 'font-size': '10.5px', color: 'var(--text-muted)', 'margin-bottom': '5px' }}>
                 总画质档位预设
@@ -169,9 +162,7 @@ export function GraphicsSettingsModal() {
               </div>
             </div>
 
-            {/* Granular Graphics Controls */}
             <div class="gfx-grid">
-              {/* Render Scale */}
               <div class="gfx-row">
                 <div>
                   <div class="gfx-label">渲染分辨率倍率</div>
@@ -198,7 +189,6 @@ export function GraphicsSettingsModal() {
                 </div>
               </div>
 
-              {/* Anti-Aliasing */}
               <div class="gfx-row">
                 <div>
                   <div class="gfx-label">抗锯齿模式</div>
@@ -220,7 +210,6 @@ export function GraphicsSettingsModal() {
                 </div>
               </div>
 
-              {/* Geometry Tier */}
               <div class="gfx-row">
                 <div>
                   <div class="gfx-label">机械模型几何精度</div>
@@ -242,7 +231,6 @@ export function GraphicsSettingsModal() {
                 </div>
               </div>
 
-              {/* Shadow Resolution */}
               <div class="gfx-row">
                 <div>
                   <div class="gfx-label">台架聚光阴影贴图</div>
@@ -264,7 +252,6 @@ export function GraphicsSettingsModal() {
                 </div>
               </div>
 
-              {/* GTAO Tier */}
               <div class="gfx-row">
                 <div>
                   <div class="gfx-label">环境光遮蔽 (GTAO)</div>
@@ -286,7 +273,6 @@ export function GraphicsSettingsModal() {
                 </div>
               </div>
 
-              {/* Bloom Intensity */}
               <div class="gfx-row">
                 <div>
                   <div class="gfx-label">物理泛光 (Bloom)</div>
@@ -309,7 +295,6 @@ export function GraphicsSettingsModal() {
                 </div>
               </div>
 
-              {/* VSync / FPS Cap */}
               <div class="gfx-row">
                 <div>
                   <div class="gfx-label">垂直同步与帧率上限</div>

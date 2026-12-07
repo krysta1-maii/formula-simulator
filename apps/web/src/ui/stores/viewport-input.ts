@@ -50,15 +50,12 @@ export function bindViewportInteractions(
       try {
         container.releasePointerCapture(releaseId);
       } catch {
-        // Ignore if not captured.
       }
     }
   };
 
   const onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
-    // Release focus from non-text buttons/sliders so dragging the 3D viewport
-    // never traps Space / R / 1-5 hotkeys.
     if (typeof document !== 'undefined') {
       const active = document.activeElement as HTMLElement | null;
       if (active && active !== container && active !== document.body && typeof active.blur === 'function') {
@@ -89,7 +86,6 @@ export function bindViewportInteractions(
     try {
       container.setPointerCapture(e.pointerId);
     } catch {
-      // Synthetic events in tests may not have an active pointerId.
     }
   };
 
@@ -105,8 +101,6 @@ export function bindViewportInteractions(
     if (panMode) {
       cameraController.panBy(dx, dy);
     } else {
-      // Scene follows the pointer (matches legacy v0.8.0 & OrbitControls):
-      // drag right (+dx) swings the car right (+dTheta); drag down (+dy) tips top toward viewer (-dPhi).
       const height = Math.max(320, container.clientHeight || 1);
       cameraController.orbitBy(
         dx * ((Math.PI * 2 * 0.65) / height),
@@ -123,7 +117,6 @@ export function bindViewportInteractions(
   };
 
   const onMouseDown = (e: MouseEvent) => {
-    // Prevent Chromium/WebView2 native middle-click autoscroll activation.
     if (e.button === 1) {
       e.preventDefault();
     }

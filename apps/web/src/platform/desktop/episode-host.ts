@@ -7,11 +7,6 @@ import {
 } from '@fs01/protocol';
 import { tauriInvoke } from './tauri-ipc';
 
-/**
- * Invokes the native Tauri v2 `rayon` parallel episode bundle solver
- * (`fs01_solve_episode_bundle`) returning pure 8-byte-aligned `FS02` binary bytes
- * via `InvokeResponseBody::Raw` and decodes them zero-copy into `EpisodeBundleV1`.
- */
 export async function solveEpisodeBundleTauri(
   request: EpisodeSolveRequest,
 ): Promise<EpisodeBundleV1> {

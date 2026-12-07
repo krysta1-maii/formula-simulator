@@ -17,11 +17,8 @@ export const CAMERA_PHI_MAX = Math.PI / 2;
 export const CAMERA_ORTHO_DISTANCE = 12;
 export const CAMERA_CAR_REF_Y = 0.55;
 
-/** Angular convergence tolerance (rad) for demand-driven camera idle settling (~0.0057°). */
 export const CAMERA_SETTLE_ANGLE_EPS = 1e-4;
-/** Relative logarithmic zoom tolerance for demand-driven camera idle settling (~0.01%). */
 export const CAMERA_SETTLE_ZOOM_REL_EPS = 1e-4;
-/** Squared world-space target tolerance (m²) for demand-driven camera idle settling (0.1 mm). */
 export const CAMERA_SETTLE_TARGET_SQ_EPS = 1e-8;
 
 interface CameraPresetDef {
@@ -169,11 +166,7 @@ export class CameraController implements CameraControllerHandle {
     const aspect = this.viewportWidth / this.viewportHeight;
     this.cameraPersp = new THREE.PerspectiveCamera(CAMERA_FOV, aspect, 0.1, 120);
     this.cameraOrtho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 120);
-    // Keep a single stable camera object reference across perspective/ortho switches so
-    // PostProcessing/PassNode/GTAONode never tear down and rebuild render targets.
     this.activeCamera = new THREE.PerspectiveCamera(CAMERA_FOV, aspect, 0.1, 120);
-    // Delegate updateProjectionMatrix() (invoked by WebGPURenderer when syncing
-    // camera.coordinateSystem / reversedDepth) to the active projection frustum builder.
     this.activeCamera.updateProjectionMatrix = () => {
       if (this._projection === 'orthographic') {
         this.updateOrthoFrustum();
@@ -358,11 +351,6 @@ export class CameraController implements CameraControllerHandle {
     return this.poseRevision;
   }
 
-  /**
-   * Returns `true` when the camera has no active pointer drag, preset transition, auto-rotate,
-   * or residual damping error beyond sub-pixel tolerances — allowing upper layers to hibernate
-   * GPU submissions while paused and wake with zero latency on interaction.
-   */
   isSettled(): boolean {
     if (this._dragging) return false;
     if (this.transition !== null) return false;
@@ -402,7 +390,6 @@ export class CameraController implements CameraControllerHandle {
   }
 
   setMode(_mode: CameraMode, _opts: { immediate?: boolean } = {}): void {
-    // v0.9.0 M2: chase / orbit-follow camera modes removed; single in-place rig uses preset/manual orbit.
     this._mode = 'preset';
     this.headingLocked = false;
     this.followOffset.set(0, 0, 0);
@@ -538,7 +525,6 @@ export class CameraController implements CameraControllerHandle {
   }
 
   setVenue(_venue: Venue): void {
-    // v0.9.0 M2 compatibility shim: always remain on the single rolling-drum / 7-post rig.
     this.headingLocked = false;
     this.carWorld.set(0, CAMERA_CAR_REF_Y, 0);
   }
@@ -641,10 +627,6 @@ export class CameraController implements CameraControllerHandle {
     this.bumpPoseRevision();
   }
 
-  /**
-   * Marks an active pointer drag gesture. While dragging, chase auto-recentering
-   * and auto-rotate are paused so user orbit/pan gestures are never fought.
-   */
   setDragging(dragging: boolean): void {
     const next = Boolean(dragging);
     if (next !== this._dragging) {
@@ -692,10 +674,6 @@ export class CameraController implements CameraControllerHandle {
     this.bumpPoseRevision();
   }
 
-  /**
-   * Cursor-anchored zoom: keeps the world point under (viewportX, viewportY)
-   * pinned on screen as zoom changes, matching legacy zoomCameraAt() behavior.
-   */
   zoomAt(viewportX: number, viewportY: number, scale: number): void {
     if (
       !Number.isFinite(viewportX) ||

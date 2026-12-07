@@ -35,8 +35,6 @@ function stopLiveTimer(): void {
 
 function ensureLiveTimer(): void {
   if (liveTimer !== null) return;
-  // A dedicated Worker owns the live clock. Every displayed frame comes from the
-  // committed WASM instance; no JavaScript-side physics or frameSeq is synthesized.
   let previousTime = performance.now();
   liveTimer = setInterval(() => {
     const now = performance.now();

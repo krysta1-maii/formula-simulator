@@ -17,7 +17,6 @@ export function errorInfo(error) {
   };
 }
 
-/** Nearest-rank percentile (R4-F25): never drops the worst sample when n is small. */
 export function nearestRankPercentile(values, fraction) {
   if (!values.length) return 0;
   const sorted = [...values].sort((a, b) => a - b);
@@ -104,7 +103,7 @@ export function detectPhysicalCores(logicalCores) {
       pairs.add(trimmed);
     }
     if (pairs.size > 0) return pairs.size;
-  } catch { /* fallback to /proc/cpuinfo */ }
+  } catch {}
   try {
     if (existsSync('/proc/cpuinfo')) {
       const text = readFileSync('/proc/cpuinfo', 'utf8');
@@ -126,7 +125,7 @@ export function detectPhysicalCores(logicalCores) {
       if (phys !== null && core !== null) pairs.add(`${phys}:${core}`);
       if (pairs.size > 0) return pairs.size;
     }
-  } catch { /* fallback */ }
+  } catch {}
   return logicalCores;
 }
 
@@ -138,14 +137,14 @@ export function detectEnvironmentThrottling(gpuInfo = null) {
       const gov = readFileSync(govPath, 'utf8').trim();
       if (gov) parts.push(`governor=${gov}`);
     }
-  } catch { /* ignore */ }
+  } catch {}
   let runtimeEnv = process.env.GITHUB_ACTIONS ? 'github-actions' : process.platform;
   try {
     if (existsSync('/proc/version')) {
       const pv = readFileSync('/proc/version', 'utf8');
       if (/microsoft|wsl/i.test(pv)) runtimeEnv = 'WSL2';
     }
-  } catch { /* ignore */ }
+  } catch {}
 
   const adapterInfo = gpuInfo?.adapter?.info;
   if (adapterInfo) {
@@ -183,11 +182,11 @@ export function collectHostMetadata({
   let gitHash = 'unknown';
   try {
     gitHash = execSync('git rev-parse HEAD', { cwd: root, encoding: 'utf8' }).trim();
-  } catch { /* ignore */ }
+  } catch {}
   let osPretty = `${process.platform} ${process.arch}`;
   try {
     osPretty = execSync('uname -srmo', { encoding: 'utf8' }).trim();
-  } catch { /* ignore */ }
+  } catch {}
   return {
     cpuModel: cpuList[0]?.model || 'unknown',
     physicalCores,

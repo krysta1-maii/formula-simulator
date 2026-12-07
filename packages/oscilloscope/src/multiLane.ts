@@ -56,15 +56,10 @@ export const MULTI_LANE_MAX_LANES = 6 as const;
 export interface EpisodeOscilloscopeTrackInput {
   readonly id: string;
   readonly label: string;
-  /** Optional pre-built `OscilloscopeSeries` (if omitted, `telemetryF64` is wrapped zero-copy via `OscilloscopeSeries.fromFlatWords`). */
   readonly series?: OscilloscopeSeries | null;
-  /** Flat packed `84-f64` (or `72-f64`) telemetry array (e.g. `EpisodeTrackDataV1.telemetryF64`). */
   readonly telemetryF64?: Float64Array | null;
-  /** Currently solved sample count (`<= totalSampleCount`). Defaults to `sampleCount` or `series.count`. */
   readonly solvedSampleCount?: number;
-  /** Expected total sample count (`> solvedSampleCount` while streaming chunks). */
   readonly totalSampleCount?: number;
-  /** Structural alias for `EpisodeTrackDataV1.sampleCount` so `bundle.tracks` can be passed directly. */
   readonly sampleCount?: number;
   readonly sampleHz?: number;
   readonly activeDurationS?: number | null;
@@ -97,17 +92,11 @@ export interface EpisodeTrackState {
 }
 
 export interface SetEpisodeTracksOptions {
-  /** Primary emphasized track ID driving friction circles & G-G highlight dot. */
   readonly focusTrackId?: string | null;
-  /** Optional fixed Baseline A overlay (used in single-vehicle 1-track mode). */
   readonly baselineA?: OscilloscopeSeries | null;
-  /** Default sample rate in Hz (default `100`). */
   readonly sampleHz?: number;
-  /** Preserve previous cursor timestamp clamped to `[0, T_new]` (default `true`). */
   readonly preserveCursor?: boolean;
-  /** Reset viewport to full new duration (default `false`; autoFollow & defensive clamping apply automatically). */
   readonly resetViewport?: boolean;
-  /** Optional explicit excitation-trigger alignment override. */
   readonly alignToExcitationTrigger?: boolean;
 }
 
@@ -128,14 +117,11 @@ export interface EpisodeTrackCursorReadout {
   readonly label: string;
   readonly color: string;
   readonly isFocused: boolean;
-  /** `true` when the unified cursor timestamp falls outside this secondary track's valid sample span. */
   readonly outOfRange: boolean;
-  /** Resolved sample index (`-1` when `outOfRange === true`). */
   readonly sampleIndex: number;
   readonly t: number;
   readonly tRel: number;
   readonly tAligned: number;
-  /** Last valid view-axis timestamp (`tRel` or `tAligned`) covered by this track. */
   readonly endViewTimeSec?: number;
   readonly solvedSampleCount: number;
   readonly totalSampleCount: number;
@@ -150,26 +136,18 @@ export interface EpisodeTrackCursorReadout {
 }
 
 export interface MultiTrackCursorReadout {
-  /** Unified view-axis cursor timestamp `t` (relative episode time `tRel` or `tAligned`). */
   readonly timeSec: number;
-  /** Focused track absolute simulation timestamp at cursor. */
   readonly simTimeSec: number;
-  /** Focused track resolved sample index (`0 .. focused.count - 1`). */
   readonly sampleIndex: number;
-  /** Currently focused track ID (`null` if no tracks loaded). */
   readonly focusTrackId: string | null;
-  /** Focused primary track readout. */
   readonly primary: EpisodeTrackCursorReadout | null;
-  /** Synchronized per-track comparison readouts evaluated at the same timestamp `t`. */
   readonly tracks: readonly EpisodeTrackCursorReadout[];
-  /** Focused track 2×2 corner friction snapshot at `t`. */
   readonly frictionCorners: readonly [
     CornerFrictionSnapshot,
     CornerFrictionSnapshot,
     CornerFrictionSnapshot,
     CornerFrictionSnapshot,
   ] | null;
-  /** Focused track G-G operating point `(ayG, axG)` at `t`. */
   readonly ggPoint: GgPoint | null;
 }
 
@@ -251,12 +229,6 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/**
- * Full-height synchronized multi-lane oscilloscope stack managing `1..6` vertically
- * stacked lanes sharing the exact same synchronized time window `[tStart, tEnd]`,
- * single continuous vertical cursor, dual-cursor caliper `[t1, t2]`, multi-preset
- * overlays, `Delta y(t)` difference mode, and keypoint/departure auto-annotations.
- */
 export class MultiLaneOscilloscope {
   private readonly capacity: number;
   private readonly padding: Partial<WaveformPlotPadding> | undefined;
@@ -367,7 +339,6 @@ export class MultiLaneOscilloscope {
     return this.lanes.find((l) => l.id === laneId)?.renderer ?? null;
   }
 
-  /** Dynamically adds a lane (up to `MULTI_LANE_MAX_LANES = 6`). Returns the new lane id or null if full. */
   addLane(
     channelGroup: OscilloscopeChannelGroupId,
     options?: { id?: string; visibleTraceKeys?: readonly string[] | null; heightWeight?: number },
@@ -389,7 +360,6 @@ export class MultiLaneOscilloscope {
     return id;
   }
 
-  /** Dynamically removes a lane (maintains at least `MULTI_LANE_MIN_LANES = 1`). */
   removeLane(laneId: string): boolean {
     if (this.lanes.length <= MULTI_LANE_MIN_LANES) return false;
     const idx = this.lanes.findIndex((l) => l.id === laneId);
@@ -481,10 +451,6 @@ export class MultiLaneOscilloscope {
     renderer.setHoverNormX(this.hoverNormX);
   }
 
-  /**
-   * Mounts a `WaveformRenderer` onto `canvas` for `laneId`, wiring shared time-window
-   * and continuous vertical cursor synchronization across all mounted lanes.
-   */
   mountLaneCanvas(
     laneId: string,
     canvas: HTMLCanvasElement,
@@ -949,13 +915,11 @@ export class MultiLaneOscilloscope {
     }
   }
 
-  /** Binds or detaches a `FrictionCirclesRenderer` to synchronize with cursor movement & `focusTrackId`. */
   attachFrictionCirclesRenderer(renderer: FrictionCirclesRenderer | null): void {
     this.frictionCirclesRenderer = renderer;
     this.syncCompanionRenderersToCursor();
   }
 
-  /** Binds or detaches a `GgDiagramRenderer` to synchronize overlays, `focusTrackId`, and cursor highlight dot. */
   attachGgDiagramRenderer(renderer: GgDiagramRenderer | null): void {
     this.ggDiagramRenderer = renderer;
     this.syncGgOverlays();
@@ -999,14 +963,6 @@ export class MultiLaneOscilloscope {
     }));
   }
 
-  /**
-   * Unified v0.10.0 `EpisodeBundle` data source API supporting:
-   * - Single-vehicle (`1` track + optional fixed `Baseline A` overlay)
-   * - Multi-preset comparison (`2..4` tracks with `focusTrackId` primary bold emphasis)
-   * - Progressive streaming buffers (`solvedSampleCount / totalSampleCount`)
-   * - `activeDurationS` divider and `truncatedByStop` / `divergedAtSample` markers
-   * - Defensive clamping of `viewWindow`, dual calipers `[t1, t2]`, and cursor bounds.
-   */
   setEpisodeTracks(
     tracks: readonly EpisodeOscilloscopeTrackInput[],
     options: SetEpisodeTracksOptions = {},
@@ -1111,7 +1067,6 @@ export class MultiLaneOscilloscope {
       this.alignToExcitationTrigger = false;
     }
 
-    // Resolve focusTrackId
     let resolvedFocusId: string | null = null;
     if (options.focusTrackId && nextTracks.some((t) => t.id === options.focusTrackId)) {
       resolvedFocusId = options.focusTrackId;
@@ -1141,7 +1096,6 @@ export class MultiLaneOscilloscope {
       this.applyEpisodeDisplayToLaneRenderer(lane.renderer);
     }
 
-    // Defensive duration normalization: viewport, calipers, and cursor
     if (options.resetViewport) {
       const domain = this.getTimeDomain();
       this.sharedViewport = {
@@ -1156,14 +1110,12 @@ export class MultiLaneOscilloscope {
     this.clampCaliperRangeToCurrentData();
     this.syncGgOverlays();
 
-    // Preserve & clamp cursor into new focused track bounds [0, T_new] / [0, count - 1]
     const preserve = options.preserveCursor !== false;
     if (preserve && hadCursor && prevCursorTime !== null && Number.isFinite(prevCursorTime)) {
       if (this.seriesB && this.seriesB.count > 0) {
         const clampedIdx = this.resolveSeriesIndexForViewTime(this.seriesB, prevCursorTime);
         this.applyCursorInternal(clampedIdx, this.cursorPinned, 'programmatic', true);
       } else {
-        // Track currently at 0 solved samples (progressive start): clear index safely, retain desired timestamp
         this.cursorIndex = null;
         this.lastCursorViewTimeSec = Math.max(0, prevCursorTime);
         for (const lane of this.lanes) {
@@ -1190,7 +1142,6 @@ export class MultiLaneOscilloscope {
     }
   }
 
-  /** Convenience wrapper loading an `EpisodeBundleV1` directly into the oscilloscope stack. */
   setEpisodeBundle(bundle: EpisodeBundleV1, options: SetEpisodeTracksOptions = {}): void {
     this.setEpisodeTracks(bundle.tracks, {
       sampleHz: bundle.sampleHz,
@@ -1198,10 +1149,6 @@ export class MultiLaneOscilloscope {
     });
   }
 
-  /**
-   * Streams progressive solve progress (`0 -> 50 -> 100 -> N`) for an existing
-   * episode track in-place without reallocating the series or lane renderers.
-   */
   updateEpisodeTrackProgress(trackId: string, update: EpisodeTrackProgressUpdate): boolean {
     const track = this.episodeTracks.find((t) => t.id === trackId);
     if (!track) return false;
@@ -1265,7 +1212,6 @@ export class MultiLaneOscilloscope {
     this.broadcastViewportToAllLanes();
     this.clampCaliperRangeToCurrentData();
 
-    // Clamp or resolve cursor if focused track grew from 0 or shrank
     if (focused && focused.id === track.id) {
       if (this.seriesB && this.seriesB.count > 0) {
         if (this.cursorIndex !== null) {
@@ -1293,11 +1239,6 @@ export class MultiLaneOscilloscope {
     return true;
   }
 
-  /**
-   * Dynamically switches `focusTrackId` across loaded episode tracks with immediate
-   * visual emphasis (bold solid focused track on top, recessed dashed peers),
-   * synchronized cursor readout, friction circles, and G-G highlight dot update.
-   */
   setFocusTrack(trackId: string): MultiTrackCursorReadout | null {
     const target = this.episodeTracks.find((t) => t.id === trackId);
     if (!target) {
@@ -1669,11 +1610,6 @@ export class MultiLaneOscilloscope {
     };
   }
 
-  /**
-   * Computes the synchronized multi-track cursor readout at the current cursor
-   * timestamp `t`, including the focused primary track readout, peer preset
-   * comparison readouts at the same `t`, 2×2 friction corners, and G-G operating point.
-   */
   getMultiTrackCursorReadout(): MultiTrackCursorReadout | null {
     if (this.cursorIndex === null || !this.seriesB || this.seriesB.count === 0) {
       return null;
@@ -1850,11 +1786,6 @@ export class MultiLaneOscilloscope {
     this.applyCursorInternal(sampleIndex, pinned, source, true);
   }
 
-  /**
-   * Moves the unified cursor to `sampleIndex` (clamped defensively to `[0, focused.count - 1]`),
-   * synchronizes all lanes, friction circles, and G-G diagram highlight dot, and synchronously
-   * returns the full multi-track comparison readout.
-   */
   setCursorSample(
     sampleIndex: number | null,
     options?: { pinned?: boolean; source?: CursorChangeSource },
@@ -1878,11 +1809,6 @@ export class MultiLaneOscilloscope {
     }
   }
 
-  /**
-   * Moves the unified cursor to timestamp `tSec` (clamped defensively to `[0, T_new]`),
-   * synchronizes all lanes, friction circles, and G-G diagram highlight dot, and synchronously
-   * returns the focused primary track readout AND per-track comparison readouts at `t`.
-   */
   setCursorTime(
     tSec: number | null,
     options?: { pinned?: boolean; source?: CursorChangeSource },
@@ -1899,7 +1825,6 @@ export class MultiLaneOscilloscope {
     return this.applyCursorInternal(idx, pinned, source, true);
   }
 
-  /** Defensively normalizes a (possibly stale) `KeypointAnchor` against the focused series. */
   normalizeAnchor(
     anchor: KeypointAnchor,
     options?: { dropOutOfBounds?: boolean },
@@ -1926,12 +1851,6 @@ export class MultiLaneOscilloscope {
     }
   }
 
-  /**
-   * Click-to-jump-frame freeze: defensively normalizes `anchor` into current series
-   * bounds (preventing stale out-of-bounds indices after duration shrink), snaps the
-   * shared vertical cursor across all lanes, pans the synchronized time window if
-   * outside view, re-renders all lanes, and notifies `onJumpToFrame` for the 3D rig.
-   */
   jumpToAnchor(anchor: KeypointAnchor): void {
     const normalized = this.normalizeAnchor(anchor);
     if (!normalized) return;
@@ -1951,7 +1870,6 @@ export class MultiLaneOscilloscope {
     lane?.renderer?.resize(width, height, dpr);
   }
 
-  /** Distributes total vertical height across all lanes proportionally to `heightWeight`. */
   resizeAll(width: number, totalHeight: number, dpr = 1): void {
     if (this.lanes.length === 0) return;
     let totalWeight = 0;

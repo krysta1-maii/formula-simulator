@@ -19,7 +19,6 @@ import {
 import { bakeEnvironment } from './environment-baker.mjs';
 import { KIB, MAX_TEXTURE_ENV_MANIFEST_BYTES } from './common.mjs';
 
-// v0.9.0 M0.1: relaxed texture + environment total size budget from 1,400 KiB to 32 MiB.
 export const TEXTURE_ENVIRONMENT_BUDGET_BYTES = MAX_TEXTURE_ENV_MANIFEST_BYTES;
 export const RESERVED_MANIFEST_BYTES = 132 * KIB;
 
@@ -94,7 +93,6 @@ export async function encodeRawKTX2(raster, { codec = 'UASTC', normal = false } 
   }
   const isUASTC = codec === 'UASTC';
   return encodeToKTX2(new Uint8Array(), {
-    // The source is deliberately empty: this decoder is the only pixel input.
     imageDecoder: async (source) => {
       if (source.byteLength !== 0) throw new Error('Raw encoder received a non-empty source placeholder');
       return { data: raster.data, width: raster.width, height: raster.height };

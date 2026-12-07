@@ -1,10 +1,3 @@
-//! Universal deterministic episode solver, chunked `EpisodeStepper`, and `FS02` binary encoder.
-//!
-//! Shared by both Web WASM Worker (chunked stepping with `episodeEpoch` preemption) and
-//! Tauri native `rayon` multi-preset host (`solve_episode_bundle_parallel`), emitting
-//! contiguous `174-f64` 3D render frames + `84-f64` 100 Hz telemetry rows packed into
-//! the frozen 8-byte-aligned little-endian `FS02` v1 container format.
-
 extern crate alloc;
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
@@ -35,25 +28,15 @@ use crate::{
     wire,
 };
 
-/// ASCII `"FS02"` magic identifying a v0.10.0 `EpisodeBundleV1` binary container.
 pub const EPISODE_BUNDLE_MAGIC: [u8; 4] = *b"FS02";
-/// Frozen `FS02` binary container version.
 pub const EPISODE_BUNDLE_VERSION: u32 = 1;
-/// Fixed little-endian binary header size in bytes (12 × u32 = 48 B, 8-byte aligned).
 pub const EPISODE_BUNDLE_HEADER_BYTES: usize = 48;
-/// Required alignment of numeric `f64` payload section in bytes.
 pub const EPISODE_BUNDLE_ALIGNMENT_BYTES: usize = 8;
-/// Maximum number of vehicle tracks in one `EpisodeBundleV1`.
 pub const EPISODE_BUNDLE_MAX_TRACKS: usize = 4;
-/// Maximum 100 Hz samples for a 60.00 s episode inclusive of both endpoints (`[0, 60.00]`).
 pub const EPISODE_BUNDLE_MAX_SAMPLES: usize = 6_001;
-/// Fixed 100 Hz sampling rate.
 pub const EPISODE_BUNDLE_SAMPLE_HZ: u32 = 100;
-/// Binary header `flags` bit 0: `0` = `steady_trim`, `1` = `dynamic`.
 pub const EPISODE_BUNDLE_FLAG_DYNAMIC: u32 = 1;
-/// Binary header `flags` bit 1: `0` = `live-experiment`, `1` = `imported-file`.
 pub const EPISODE_BUNDLE_FLAG_IMPORTED_FILE: u32 = 2;
-/// Default chunk size (100 Hz samples per cooperative yield step).
 pub const DEFAULT_EPISODE_CHUNK_SAMPLES: usize = 64;
 
 const MAX_SAFE_INTEGER: u64 = 1_u64 << 53;
@@ -90,9 +73,6 @@ impl EpisodeSourceKind {
     }
 }
 
-/// Returns `true` iff `program` defines at least one active (non-`None`) leaf curve
-/// across any of the four boundary excitation dimensions (`road`, `grip`, `aero`, `driver`).
-/// Matches `hasActiveExcitation` in `packages/protocol/src/excitation-program.ts`.
 #[must_use]
 pub fn has_active_excitation(program: Option<&ExcitationProgramV1>) -> bool {
     let Some(program) = program else {
@@ -124,7 +104,6 @@ pub fn has_active_excitation(program: Option<&ExcitationProgramV1>) -> bool {
     false
 }
 
-/// Exact 7-field subset of `SetupV3` read by State Machine B (`@fs01/renderer`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackSetupRenderSnapshot {
     pub fuel_mass: Scalar,
@@ -151,7 +130,6 @@ impl TrackSetupRenderSnapshot {
     }
 }
 
-/// Optional immutable full config snapshot attached for imported-file clone-to-editable flows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EpisodeTrackConfigSnapshot {
     pub spec: SpecV3,
@@ -160,7 +138,6 @@ pub struct EpisodeTrackConfigSnapshot {
     pub input: Option<InputV3>,
 }
 
-/// Immutable solved-track geometry and environment snapshot bound to an episode track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackGeometrySnapshot {
     pub spec: SpecV3,
@@ -200,7 +177,6 @@ impl TrackGeometrySnapshot {
     }
 }
 
-/// Per-track vehicle specification submitted in an `EpisodeSolveRequest`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EpisodeTrackSpec {
     pub id: String,
@@ -209,7 +185,6 @@ pub struct EpisodeTrackSpec {
     pub setup: SetupV3,
 }
 
-/// Deterministic episode solve request (1..=4 vehicle tracks sharing condition and excitation).
 #[derive(Clone, Debug)]
 pub struct EpisodeSolveRequest {
     pub episode_epoch: u64,
@@ -223,7 +198,6 @@ pub struct EpisodeSolveRequest {
     pub chunk_samples: usize,
 }
 
-/// Solved output for a single vehicle track inside an `EpisodeBundle`.
 #[derive(Clone, Debug)]
 pub struct EpisodeTrackResult {
     pub id: String,
@@ -236,16 +210,12 @@ pub struct EpisodeTrackResult {
     pub diverged_at_sample: Option<usize>,
     pub failure_reason: Option<String>,
     pub geometry_snapshot: TrackGeometrySnapshot,
-    /// Pre-serialized `StaticFeatures` JSON object matching `telemetry::write_static_features_json`.
     pub static_features_json: Option<String>,
     pub summary: Option<ManeuverSummary>,
-    /// Contiguous `sample_count * 174` render frame scalars (`Core 144 + Extension 30`).
     pub frames_f64: Vec<f64>,
-    /// Contiguous `sample_count * 84` 100 Hz telemetry scalars (`TELEMETRY_SAMPLE_V6_LAYOUT`).
     pub telemetry_f64: Vec<f64>,
 }
 
-/// Complete solved multi-track `FS02` episode bundle.
 #[derive(Clone, Debug)]
 pub struct EpisodeBundle {
     pub episode_epoch: u64,
@@ -257,14 +227,12 @@ pub struct EpisodeBundle {
 }
 
 impl EpisodeBundle {
-    /// Returns `true` if any track experienced numerical divergence truncation.
     #[must_use]
     pub fn any_diverged(&self) -> bool {
         self.tracks.iter().any(|t| t.diverged_at_sample.is_some())
     }
 }
 
-/// Incremental progress returned by one `EpisodeStepper::step_samples` call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EpisodeStepChunk {
     pub start_sample_index: usize,
@@ -275,7 +243,6 @@ pub struct EpisodeStepChunk {
     pub diverged: bool,
 }
 
-/// Multi-track incremental progress returned by one `EpisodeJob::step_chunk` call.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EpisodeJobStep {
     pub episode_epoch: u64,
@@ -325,7 +292,6 @@ fn build_effective_input_and_mode(req: &EpisodeSolveRequest) -> (InputV3, Episod
             effective_input.program = None;
         }
     } else {
-        // Authoritative top-level `program: null` clears any stale program carried on `input`.
         effective_input.program = None;
     }
 
@@ -411,12 +377,6 @@ fn serialize_static_features_json(sim: &Sim) -> String {
     w.finish()
 }
 
-/// Chunked deterministic solver state machine for a single vehicle track.
-///
-/// Advances 100 Hz samples incrementally via `step_samples(chunk_samples)` while
-/// simultaneously packing `174-f64` 3D render frames and `84-f64` telemetry rows.
-/// Executing `step_samples` in arbitrary chunk sizes is bit-for-bit identical to
-/// single-shot batch solving.
 pub struct EpisodeStepper {
     id: String,
     label: String,
@@ -441,8 +401,6 @@ pub struct EpisodeStepper {
 }
 
 impl EpisodeStepper {
-    /// Initializes steady-state trim (`Sim::new`) and installs excitation/input cleanly
-    /// at `t = 0` without advancing any dynamic step yet.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     #[must_use]
     pub fn new(
@@ -461,7 +419,6 @@ impl EpisodeStepper {
             view: ViewV3::default(),
         };
         let flat = cfg.to_flat_v08();
-        // Steady-state trim at t = 0 runs cleanly BEFORE excitation/program installation.
         let mut sim = Box::new(Sim::new(flat));
 
         #[cfg(feature = "wire")]
@@ -590,9 +547,6 @@ impl EpisodeStepper {
         &mut self.sim
     }
 
-    /// Advances up to `chunk_samples` 100 Hz samples, writing both `174-f64` render frames
-    /// and `84-f64` telemetry rows. On `!flags.finite || solver_failed`, immediately
-    /// truncates cleanly and preserves valid samples `[0..k]`.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn step_samples(&mut self, chunk_samples: usize) -> EpisodeStepChunk {
         let start_sample_index = self.solved_samples;
@@ -688,8 +642,6 @@ impl EpisodeStepper {
         self.done = true;
     }
 
-    /// Consumes the stepper, computes `ManeuverSummary` over the valid `[0..sample_count]`
-    /// prefix, and yields the finalized `EpisodeTrackResult`.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     #[must_use]
     pub fn finish(mut self) -> EpisodeTrackResult {
@@ -743,8 +695,6 @@ impl EpisodeStepper {
     }
 }
 
-/// Multi-track chunked episode job coordinating `1..=4` `EpisodeStepper`s sequentially
-/// with low peak memory (only one `Box<Sim>` live at a time).
 pub struct EpisodeJob {
     episode_epoch: u64,
     mode: EpisodeMode,
@@ -802,8 +752,6 @@ impl EpisodeJob {
         self.any_diverged
     }
 
-    /// Advances the active track by up to `max_samples` 100 Hz samples, invoking `on_slices`
-    /// with the newly solved `(frames, telemetry)` slices before releasing a completed track.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn step_chunk_with<F>(&mut self, max_samples: usize, mut on_slices: F) -> EpisodeJobStep
     where
@@ -899,9 +847,6 @@ impl EpisodeJob {
         }
     }
 
-    /// Advances the active track by up to `max_samples` 100 Hz samples.
-    /// When `out_frames` and/or `out_telemetry` are supplied, copies the newly solved
-    /// chunk words directly into the caller's slices.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn step_chunk(
         &mut self,
@@ -926,7 +871,6 @@ impl EpisodeJob {
         })
     }
 
-    /// Completes any remaining work and returns the finalized `EpisodeBundle`.
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     #[must_use]
     pub fn finish(mut self) -> EpisodeBundle {
@@ -1001,7 +945,6 @@ fn solve_single_track_cancellable(
     Some(stepper.finish())
 }
 
-/// Sequential batch episode solver (1..=4 tracks, available on both `wasm32` and native).
 pub fn solve_episode_bundle(request: &EpisodeSolveRequest) -> Result<EpisodeBundle, EpisodeError> {
     validate_episode_request(request)?;
     let (effective_input, mode) = build_effective_input_and_mode(request);
@@ -1029,9 +972,6 @@ pub fn solve_episode_bundle(request: &EpisodeSolveRequest) -> Result<EpisodeBund
     })
 }
 
-/// Cooperative cancellation-aware sequential batch episode solver.
-/// Polls `cancel` before and between every chunk iteration (`request.chunk_samples` or
-/// `DEFAULT_EPISODE_CHUNK_SAMPLES`), returning `Ok(None)` immediately on cancellation.
 pub fn solve_episode_bundle_cancellable(
     request: &EpisodeSolveRequest,
     cancel: &AtomicBool,
@@ -1063,7 +1003,6 @@ pub fn solve_episode_bundle_cancellable(
     }))
 }
 
-/// Multi-core `rayon` parallel episode solver (1..=4 tracks, Tauri desktop native host).
 #[cfg(feature = "rayon")]
 pub fn solve_episode_bundle_parallel(
     request: &EpisodeSolveRequest,
@@ -1094,8 +1033,6 @@ pub fn solve_episode_bundle_parallel(
     })
 }
 
-/// Multi-core `rayon` parallel episode solver with cooperative cancellation polled between chunks.
-/// Returns `Ok(None)` immediately once `cancel` is triggered without completing remaining chunks.
 #[cfg(feature = "rayon")]
 pub fn solve_episode_bundle_parallel_cancellable(
     request: &EpisodeSolveRequest,
@@ -1104,8 +1041,6 @@ pub fn solve_episode_bundle_parallel_cancellable(
     solve_episode_bundle_parallel_cancellable_with_hook(request, cancel, |_, _| {})
 }
 
-/// Multi-core `rayon` parallel cancellable episode solver with a per-chunk progress callback
-/// invoked after each chunk (`on_chunk(track_index, stepped_samples)`).
 #[cfg(feature = "rayon")]
 pub fn solve_episode_bundle_parallel_cancellable_with_hook<F>(
     request: &EpisodeSolveRequest,
@@ -1151,7 +1086,6 @@ where
     }))
 }
 
-/// Parses an `EpisodeSolveRequest` from a `json_lite::JVal` DOM without `serde`.
 #[cfg(feature = "wire")]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn parse_episode_solve_request_lite(root: &JVal) -> Result<EpisodeSolveRequest, EpisodeError> {
@@ -1369,7 +1303,6 @@ fn write_geometry_snapshot_json(w: &mut JsonWriter, snap: &TrackGeometrySnapshot
     w.end_obj();
 }
 
-/// Serializes an `EpisodeJobStep` to compact camelCase JSON for WASM boundary transport.
 #[cfg(feature = "wire")]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn write_episode_job_step_json(w: &mut JsonWriter, step: &EpisodeJobStep) {
@@ -1387,10 +1320,6 @@ pub fn write_episode_job_step_json(w: &mut JsonWriter, step: &EpisodeJobStep) {
     w.end_obj();
 }
 
-/// Encodes an `EpisodeBundle` into the canonical 8-byte-aligned little-endian `FS02` v1 container.
-///
-/// Matches `encodeEpisodeBundle` / `decodeEpisodeBundle` in `packages/protocol/src/episode-bundle.ts`
-/// and `docs/plan/contracts.v5-nextgen.md` §16.1 byte-for-byte.
 #[cfg(feature = "wire")]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 #[must_use]
@@ -1630,8 +1559,8 @@ mod tests {
         assert_eq!(tr.failure_reason, None);
         assert_eq!(tr.frames_f64.len(), FRAME_PAIR_SCALAR_COUNT);
         assert_eq!(tr.telemetry_f64.len(), TELEMETRY_SAMPLE_SCALAR_COUNT);
-        assert_eq!(tr.frames_f64[0], 1.0); // frame_seq >= 1
-        assert_eq!(tr.frames_f64[1], 0.0); // sim_time == 0
+        assert_eq!(tr.frames_f64[0], 1.0);
+        assert_eq!(tr.frames_f64[1], 0.0);
         assert!(tr.summary.is_some());
         assert_eq!(tr.summary.as_ref().unwrap().samples, 1);
 
@@ -1812,7 +1741,6 @@ mod tests {
         assert!(!c1.done);
         assert!(!c1.diverged);
 
-        // Inject non-finite vertical position right before sample 35 so step_into trips !flags.finite.
         stepper.sim_mut().state.position.y = f64::NAN;
         let c2 = stepper.step_samples(50);
         assert!(c2.done);
@@ -1829,13 +1757,11 @@ mod tests {
         assert!((result.total_duration_s - 0.34).abs() < 1e-12);
         assert!(result.summary.is_some());
         assert_eq!(result.summary.as_ref().unwrap().samples, 35);
-        // Every preserved sample has finite sim_time and frame_seq.
         for k in 0..35 {
             assert_eq!(result.frames_f64[k * FRAME_PAIR_SCALAR_COUNT], (k + 1) as f64);
             assert!(result.frames_f64[k * FRAME_PAIR_SCALAR_COUNT + 1].is_finite());
         }
 
-        // Also verify solver_failed truncation preserves [0..k].
         let mut stepper2 = EpisodeStepper::new(
             &track,
             cond,
@@ -1898,8 +1824,6 @@ mod tests {
 
     #[test]
     fn sim01_static_regime_with_residual_speed_handles_no_throttle_and_throttle_launch() {
-        // Exact SIM-01 regression: 108 km/h switched to Static with stale speed_kph=108 & speed_hold=true.
-        // 4/6/8 m kerb (0 -> 10 mm -> 0) on all 4 wheels.
         let kerb = PiecewiseCurveV1 {
             keyframes: vec![
                 CurveKeyframeV1 { x: 4.0, y: 0.0 },
@@ -1967,7 +1891,6 @@ mod tests {
             }
         }
 
-        // Now launch from Static (still with stale speed_kph=108 & speed_hold=true) using throttle = 0.6.
         let launch_kerb = make_bump_curve(8.0, 12.0, 12.0);
         let mut launch_prog = ExcitationProgramV1::empty(ExcitationDomain::DistanceX, 20.0);
         launch_prog.tail_duration_s = 0.2;
@@ -1999,7 +1922,6 @@ mod tests {
         let bundle_launch = solve_episode_bundle(&req_launch).expect("static throttle launch solve");
         let tr_l = &bundle_launch.tracks[0];
         assert!(!tr_l.truncated_by_stop);
-        // Must start from rest (v0 == 0 km/h), not stale 108 km/h.
         assert!(tr_l.telemetry_f64[44] < 0.1, "initial speed must be 0 km/h");
         let mut front_peak_t = None;
         let mut front_peak_mm = 0.0_f64;
@@ -2035,8 +1957,6 @@ mod tests {
 
     #[test]
     fn sim04_braking_distance_excludes_post_release_coasting_and_handles_rebraking() {
-        // Exact SIM-04 scenario: 180 km/h cruise, brake ramps 0 -> 0.60 at 0.06 s, holds to 0.35 s,
-        // releases linearly to 0.0 at 0.50 s. Comparing tail = 0.0 s vs tail = 1.0 s must give identical brake_dist_m.
         let brake_curve = PiecewiseCurveV1 {
             keyframes: vec![
                 CurveKeyframeV1 { x: 0.0, y: 0.0 },
@@ -2097,7 +2017,6 @@ mod tests {
             "post-release coasting tail must not change brake_dist_m: tail0={d0}m tail1={d1}m"
         );
 
-        // Two braking pulses separated by a 0.50 s free-coasting gap: both braking windows counted, gap excluded.
         let double_brake_curve = PiecewiseCurveV1 {
             keyframes: vec![
                 CurveKeyframeV1 { x: 0.0, y: 0.0 },
@@ -2146,8 +2065,6 @@ mod tests {
             "second braking event must accumulate while coasting gaps stay excluded: d0={d0} d2={d2} total_x2={total_x2}"
         );
 
-        // Pure 300 km/h high-aero lift-and-coast (throttle = 0, brake = 0, aero drag > 0.35 g)
-        // must report brake_dist_m == 0.0 in BOTH EpisodeStepper and pure-telemetry compute_maneuver_summary.
         let mut coast_prog = ExcitationProgramV1::empty(ExcitationDomain::TimeT, 0.8);
         coast_prog.tail_duration_s = 0.2;
         coast_prog.driver = Some(DriverInputChannelV1 {
@@ -2223,7 +2140,6 @@ mod tests {
             seed: 0,
             chunk_samples: 500,
         };
-        // Only check EpisodeStepper metadata and verify unreachable kerb is never sampled at t = 60 s.
         let (effective_input, mode) = build_effective_input_and_mode(&req);
         let stepper = EpisodeStepper::new(
             &req.tracks[0],
@@ -2243,7 +2159,6 @@ mod tests {
         let map = rt.distance_map.as_ref().expect("distance map");
         assert!(map.truncated_by_time_limit);
         assert!(map.time_at_distance(250.0).is_none());
-        // Sample near end of 60 s window: unreachable 240..260 m kerb must remain 0.
         let ps = rt.evaluate(59.99, req.tracks[0].spec.wheelbase);
         assert!(ps.active);
         for ry in ps.road_y {
@@ -2261,7 +2176,6 @@ mod tests {
         wire::write_rig_config_json(&mut cfg_w, &base_cfg);
         let cfg_json = cfg_w.finish();
 
-        // 1. Full normalized InputV3 with kerbStrike + derived impulseKind: null (matches TS validateInput)
         let req_kerb_json = alloc::format!(
             r#"{{"episodeEpoch":7,"tracks":[{{"id":"live","label":"Live","config":{cfg_json}}}],"condition":{{"venue":"rig","regime":"cruise","speedKph":120,"targetLatG":0,"speedHold":false,"surface":"dry"}},"program":null,"input":{{"steerDeg":0,"steerHold":true,"throttle":0,"brake":0,"excitationLoop":false,"excitation":{{"kind":"kerbStrike","startTime":0,"duration":1.2,"loop":false,"loopMode":"continuous","cycleCount":1,"params":{{"amplitudeMm":25,"speedKph":120,"side":"left","pulseLengthM":2.2,"freqHz":6,"cycles":4,"fStartHz":1,"fEndHz":8,"sweepDuration":1.2,"scale":1,"steerDeg":0,"throttlePeak":0,"brakePeak":0,"speedHold":false,"impulseKind":null}}}},"program":null}},"durationS":1.8,"stepHz":500,"seed":0,"chunkSamples":64}}"#
         );
@@ -2280,7 +2194,6 @@ mod tests {
             .fold(0.0_f64, f64::max);
         assert!(max_road_fl > 20.0, "25mm kerb strike must appear on FL road channel, got {max_road_fl}");
 
-        // 2. Derived non-null impulseKind ("heave") on impulseHeave is accepted
         let req_imp_json = alloc::format!(
             r#"{{"episodeEpoch":8,"tracks":[{{"id":"live","label":"Live","config":{cfg_json}}}],"program":null,"input":{{"steerDeg":0,"steerHold":true,"throttle":0,"brake":0,"excitationLoop":false,"excitation":{{"kind":"impulseHeave","startTime":0,"duration":0.8,"loop":false,"loopMode":"continuous","cycleCount":1,"params":{{"scale":1.0,"impulseKind":"heave"}}}},"program":null}},"stepHz":500,"seed":0}}"#
         );
@@ -2291,14 +2204,12 @@ mod tests {
             Some(ExcitationKind::ImpulseHeave)
         );
 
-        // 3. Omitting impulseKind is also accepted on EpisodeSolveRequest.input
         let req_omit_json = alloc::format!(
             r#"{{"episodeEpoch":9,"tracks":[{{"id":"live","label":"Live","config":{cfg_json}}}],"program":null,"input":{{"steerDeg":0,"steerHold":true,"throttle":0,"brake":0,"excitationLoop":false,"excitation":{{"kind":"kerbStrike","startTime":0,"duration":1.2,"loop":false,"loopMode":"continuous","cycleCount":1,"params":{{"amplitudeMm":20,"side":"left"}}}},"program":null}},"stepHz":500,"seed":0}}"#
         );
         let omit_val = crate::json_lite::parse(&req_omit_json).expect("valid omit JSON");
         assert!(parse_episode_solve_request_lite(&omit_val).is_ok());
 
-        // 4. Mismatched derived impulseKind MUST still be rejected with E_BAD_CONFIG
         let req_bad_json = alloc::format!(
             r#"{{"episodeEpoch":10,"tracks":[{{"id":"live","label":"Live","config":{cfg_json}}}],"program":null,"input":{{"steerDeg":0,"steerHold":true,"throttle":0,"brake":0,"excitationLoop":false,"excitation":{{"kind":"kerbStrike","startTime":0,"duration":1.2,"loop":false,"loopMode":"continuous","cycleCount":1,"params":{{"impulseKind":"heave"}}}},"program":null}},"stepHz":500,"seed":0}}"#
         );
@@ -2306,7 +2217,6 @@ mod tests {
         let bad_err = parse_episode_solve_request_lite(&bad_val).expect_err("mismatched impulseKind must fail");
         assert_eq!(bad_err.code, "E_BAD_CONFIG");
 
-        // 5. Public set_input patch contract (`apply_input_patch_lite`) remains unchanged and forbids impulseKind
         let patch_val = crate::json_lite::parse(
             r#"{"excitation":{"kind":"kerbStrike","duration":1.2,"params":{"impulseKind":null}}}"#,
         )
@@ -2371,7 +2281,6 @@ mod tests {
             |track_idx, stepped| {
                 track_chunks[track_idx].fetch_add(1, Ordering::Relaxed);
                 total_samples.fetch_add(stepped, Ordering::Relaxed);
-                // Cancel as soon as ANY track finishes its very first chunk.
                 cancel.store(true, Ordering::Release);
             },
         )
@@ -2395,7 +2304,6 @@ mod tests {
             "cancelled 4-track solve must step at most 1 chunk (64 samples) per track"
         );
 
-        // Verify uncancelled cancellable solve matches solve_episode_bundle_parallel bit-for-bit.
         let short_req = EpisodeSolveRequest {
             duration_s: Some(1.0),
             ..req

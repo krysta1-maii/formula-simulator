@@ -1,7 +1,3 @@
-//! Chunked `EpisodeJob` registry, `.fs01replay -> FS02` converter, and lock-free self-test entrypoints.
-//!
-//! All state here is completely decoupled from `SimInstance` and its legacy `ReplayState` lock.
-
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -57,7 +53,6 @@ fn missing_job_err() -> ApiError {
     ApiError::msg("E_NOT_READY", "episode job handle is not active")
 }
 
-/// Creates a chunked multi-track episode solve job from `EpisodeSolveRequest` JSON.
 #[inline(never)]
 pub fn create_episode_job(request_json: &str) -> ApiResult<u32> {
     let val = json_lite::parse(request_json)
@@ -79,8 +74,6 @@ pub fn create_episode_job(request_json: &str) -> ApiResult<u32> {
     })
 }
 
-/// Steps an active episode job by up to `chunk_samples` 100 Hz samples, invoking `on_slices`
-/// with the newly solved `(frames, telemetry)` slices and returning compact `EpisodeJobStep` JSON.
 #[inline(never)]
 pub fn step_episode_job_with<F>(
     job_id: u32,
@@ -102,7 +95,6 @@ where
     Ok(w.finish())
 }
 
-/// Steps an active episode job into optional caller-owned frame and telemetry slices.
 #[inline(never)]
 pub fn step_episode_job_into(
     job_id: u32,
@@ -139,7 +131,6 @@ pub fn step_episode_job_into(
     })
 }
 
-/// Consumes an episode job, finalizes any remaining samples, and returns raw `FS02` binary bytes.
 #[inline(never)]
 pub fn finish_episode_job(job_id: u32) -> ApiResult<Vec<u8>> {
     let job = EPISODE_JOBS.with(|cell| {
@@ -153,7 +144,6 @@ pub fn finish_episode_job(job_id: u32) -> ApiResult<Vec<u8>> {
     Ok(encode_episode_bundle_binary(&bundle))
 }
 
-/// Immediately drops an in-flight episode job and frees all backing buffers.
 #[inline(never)]
 pub fn cancel_episode_job(job_id: u32) -> bool {
     EPISODE_JOBS
@@ -170,9 +160,6 @@ pub fn cancel_episode_job(job_id: u32) -> bool {
         })
 }
 
-/// Decodes a validated `.fs01replay` (`FS01RPL5` CBOR) payload directly into a read-only
-/// `FS02` `EpisodeBundleV1` binary container with `sourceKind = "imported-file"` and
-/// `geometrySnapshot.configSnapshot` populated for clone-to-editable workflows.
 #[inline(never)]
 pub fn decode_replay_to_episode_bundle(
     bytes: &[u8],
@@ -375,9 +362,6 @@ fn export_episode_replay_config(
     )
 }
 
-/// Deterministically integrates and encodes a full-episode `FS01RPL5` v1.1 archive
-/// supporting up to `EPISODE_REPLAY_MAX_SAMPLES = 6,001` frames (`t = 0.00 s .. 60.00 s`
-/// inclusive of both endpoints) without touching any live `SimInstance` state.
 #[inline(never)]
 pub fn export_episode_replay(
     config_json: &str,
@@ -417,8 +401,6 @@ fn parse_req_u64(obj: &[(String, JVal)], key: &str, default: Option<u64>) -> Api
     }
 }
 
-/// Parses `source = "episode"` options from `SimInstance::export_replay` and produces a
-/// full-episode `FS01RPL5` v1.1 archive (up to 6,001 samples) without mutating the instance.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub(crate) fn export_episode_replay_from_options(
     obj: &[(String, JVal)],
@@ -447,8 +429,6 @@ pub(crate) fn export_episode_replay_from_options(
     )
 }
 
-/// Runs all 30 built-in physics self-tests lock-free on an explicit configuration JSON snapshot
-/// without touching any `SimInstance`, episode job, or legacy replay session lock.
 #[inline(never)]
 pub fn run_self_tests_for_config(
     config_json: &str,
@@ -572,7 +552,6 @@ mod tests {
         })
         .to_string();
 
-        // Cancel path frees job cleanly.
         let job_to_cancel = create_episode_job(&req).expect("create cancelable job");
         assert!(cancel_episode_job(job_to_cancel));
         assert!(!cancel_episode_job(job_to_cancel));
@@ -581,7 +560,6 @@ mod tests {
             "E_NOT_READY"
         );
 
-        // Chunked solve -> FS02 binary output.
         let job_id = create_episode_job(&req).expect("create episode job");
         let mut frames = vec![0.0_f64; 20 * FRAME_PAIR_SCALAR_COUNT];
         let mut tel = vec![0.0_f64; 20 * TELEMETRY_SAMPLE_SCALAR_COUNT];
@@ -599,7 +577,7 @@ mod tests {
         let bytes = finish_episode_job(job_id).expect("finish episode job");
         assert_eq!(&bytes[0..4], b"FS02");
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
-        assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()), 1); // dynamic | live
+        assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()), 1);
     }
 
     #[test]
@@ -612,7 +590,7 @@ mod tests {
             7,
         )
         .unwrap();
-        assert_eq!(registry::step(handle, 25).unwrap(), 25); // 5 samples at 100 Hz (+ initial = 6)
+        assert_eq!(registry::step(handle, 25).unwrap(), 25);
         let replay_bytes = registry::export_replay(
             handle,
             Some(r#"{"appVersion":"0.10.0","createdAt":"2026-12-07T00:00:00.000Z"}"#),
@@ -629,7 +607,7 @@ mod tests {
         let payload_off = u32::from_le_bytes(fs02[36..40].try_into().unwrap()) as usize;
         assert_eq!(version, 1);
         assert_eq!(tracks, 1);
-        assert_eq!(flags, 3); // bit 0 dynamic | bit 1 imported-file
+        assert_eq!(flags, 3);
         assert_eq!(payload_off % 8, 0);
 
         let meta: Value = serde_json::from_slice(&fs02[48..48 + meta_len]).unwrap();
@@ -766,7 +744,6 @@ mod tests {
             )
             .expect("export full episode replay");
 
-            // Also confirm SimInstance::export_replay(source="episode") works on record_replay=false.
             let inst = crate::instance::SimInstance::from_json_with_replay("{}", 500, 0, false).unwrap();
             let opts_json = format!(
                 r#"{{"source":"episode","appVersion":"0.10.1","createdAt":"2026-12-07T00:00:00.000Z","config":{cfg_json},"stepHz":500,"seed":0,"sampleCount":{expected_samples}}}"#
@@ -783,7 +760,6 @@ mod tests {
                 (imported_meta["tracks"][0]["totalDurationS"].as_f64().unwrap() - duration_s).abs()
                     < 1e-9
             );
-            // First frame MUST be t = 0.00 s (word offset 1 in 84-f64 telemetry row) and last frame t == duration_s.
             assert_eq!(imported_tel[1], 0.0, "first frame must retain t = 0.00 s");
             let last_t = imported_tel[(expected_samples - 1) * TELEMETRY_SAMPLE_SCALAR_COUNT + 1];
             assert!(

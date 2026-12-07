@@ -5,14 +5,6 @@ import {
   scanLayerImports,
 } from './support/layer-imports';
 
-/**
- * P0-1 / P2-8 · 依赖方向门禁（零依赖单测，随 `pnpm -r test` 自动阻断）。
- *
- * 规则见 `support/layer-imports.ts`：`ui → domain` 合法；`ui/domain/runtime/platform` 不得反向或横向
- * 依赖；`app/**` 为唯一组合根。P0-1 登记的 17 处历史违规已在 P2-1 ~ P2-7 全部清零，
- * 本门禁自 P2-8 起移除白名单并强制零违规、零内联豁免。
- */
-
 describe('P0-1 依赖方向门禁', () => {
   const scan = scanLayerImports();
 

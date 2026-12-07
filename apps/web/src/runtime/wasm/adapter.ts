@@ -23,8 +23,7 @@ import {
   assertReplayWithinUncompressedLimit, compressDeterministicGzip, decodeReplayContainerBytes,
   formatTelemetrySeriesCsv, readReplayHeaderMeta,
 } from './replay-codec';
-// wasm-bindgen 0.2.130 exposes the internal setter only from this generated module.
-// @ts-expect-error The generated internal JavaScript module has no declaration file.
+// @ts-expect-error
 import * as generatedBindings from '../../../../../crates/fs01-wasm/pkg/fs01_wasm_bg.js';
 
 const GENERATED_WASM_URL = new URL(
@@ -122,9 +121,7 @@ interface InstanceInfo {
 }
 
 export interface WasmPhysicsAdapterOptions {
-  /** Test and non-browser hosts may supply bytes or an already initialized binding module. */
   loadBindings?: () => Promise<WasmBindings>;
-  /** Optional listener invoked whenever the realtime clock running state changes. */
   onRunningChange?: (running: boolean) => void;
 }
 
@@ -134,36 +131,23 @@ export interface WasmSweepIdentity {
 }
 
 export interface WasmPhysicsAdapter extends PhysicsWorkerAdapter {
-  /** Runs bounded wall-clock scheduling without JSON or frame allocation. */
   advance(frameDtSeconds: number): number;
-  /** Returns true when the live realtime stepping clock is active. */
   isClockRunning(): boolean;
-  /** Returns the current playback rate scaling factor in [0.05, 2.0]. */
   getPlaybackRate(): number;
-  /** Drains any newly committed 100 Hz telemetry samples without drops. */
   drainTelemetrySamples(): TelemetrySamplesPayload | null;
-  /** Returns genuine grid/hash/pending-cell metadata without executing a cell. */
   sweepTemplate(request: SweepRequestV1): SweepResultV1;
   sweepTemplateDetached(request: SweepRequestV1, physicsHash: string, experimentHash: string): SweepResultV1;
-  /** Captures the live experiment identity without validating it against a later grid request. */
   getSweepIdentity(): WasmSweepIdentity;
-  /** Atomically retains a completed aggregate after the live base preconditions pass. */
   registerSweepResult(
     request: SweepRequestV1,
     result: SweepResultV1,
     options?: { crossBackend?: boolean },
   ): void;
-  /** Sets the active cooperative sweep's cancellation token immediately. */
   requestSweepCancellation(runId: string): void;
-  /** Returns true while a chunked dynamic episode job is actively stepping. */
   isEpisodeSolving(): boolean;
-  /** Requests cancellation of an in-flight or queued episode solve matching episodeEpoch. */
   requestEpisodeCancellation(episodeEpoch: number): void;
-  /** Preempts any in-flight episode solve whose epoch is older than nextEpisodeEpoch. */
   requestEpisodePreemption(nextEpisodeEpoch: number): void;
-  /** Registers a streaming progress sink invoked after each chunked episode step. */
   setEpisodeProgressSink(sink: ((requestId: string, chunk: EpisodeProgressChunk) => void) | null): void;
-  /** Runs binary batch preset comparison (1..4 presets) via WASM without JSON float arrays. */
   runPresetComparisonBinary(requestJson: string): ArrayBuffer;
   dispose(): void;
 }
@@ -173,7 +157,6 @@ let productionBindings: Promise<WasmBindings> | null = null;
 let precompiledWasmModule: WebAssembly.Module | null = null;
 let compiledModulePromise: Promise<WebAssembly.Module> | null = null;
 
-/** Supplies a precompiled WebAssembly.Module received from the main thread. */
 export function setPrecompiledWasmModule(module: WebAssembly.Module): void {
   precompiledWasmModule = module;
 }
@@ -191,7 +174,6 @@ async function finishInstantiate(instance: WebAssembly.Instance): Promise<WasmBi
   return bindings;
 }
 
-/** Instantiates generated bundler bindings from a shared precompiled WebAssembly.Module. */
 export async function instantiateWasmModule(module: WebAssembly.Module): Promise<WasmBindings> {
   try {
     const imports = {
@@ -204,7 +186,6 @@ export async function instantiateWasmModule(module: WebAssembly.Module): Promise
   }
 }
 
-/** Initializes the generated bundler bindings without native Wasm ESM imports. */
 export async function instantiateWasmBindings(bytes: BufferSource): Promise<WasmBindings> {
   try {
     const imports = {
@@ -226,13 +207,11 @@ async function loadCompiledProductionModule(): Promise<WebAssembly.Module> {
     try {
       return await WebAssembly.compileStreaming(response.clone());
     } catch {
-      // Fallback when local static servers serve .wasm without application/wasm MIME.
     }
   }
   return await WebAssembly.compile(await response.arrayBuffer());
 }
 
-/** Compiles the production WASM module once per document so Workers avoid re-downloading it. */
 export function compileProductionWasmModule(): Promise<WebAssembly.Module> {
   if (!compiledModulePromise) {
     compiledModulePromise = loadCompiledProductionModule().catch((error) => {
@@ -610,7 +589,6 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
         try {
           bindings.cancel_episode_job(activeEp.jobId);
         } catch {
-          // Ignore episode job cleanup errors during disposal.
         }
       }
     }
@@ -629,7 +607,6 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
         try {
           bindings.dispose_sweep_grid(gridHandle);
         } catch {
-          // Ignore grid cleanup errors during disposal.
         }
       }
     }
@@ -885,7 +862,6 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     try {
       this.call(bindings, 'cancel_episode_job', false, () => bindings.cancel_episode_job(active.jobId));
     } catch {
-      // Best-effort cleanup during cancellation/fault unwind.
     }
   }
 
@@ -1353,8 +1329,6 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       const replaySessionId = this.activeReplayId(requestedReplaySessionId);
       series = this.readReplaySeriesForId(replaySessionId, context);
     } else {
-      // Read directly from the live ring without CBOR round-trip or scratch SimInstance,
-      // preserving linear memory and supporting live-ring CSV export even during file replay.
       const sampleCount = this.call(context.bindings, 'live_sample_count', false,
         () => context.bindings.live_sample_count(context.handle));
       const words = new Float64Array(sampleCount * TELEMETRY_SAMPLE_WORD_COUNT);
@@ -1657,8 +1631,6 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     }
     if (buffer === this.memoryBuffer && this.memoryView.buffer === buffer) return;
     const grew = buffer !== this.memoryBuffer;
-    // Rebuild every adapter-owned linear-memory view before any later publish.
-    // Frame transport views are caller-owned and are not views into this buffer.
     this.memoryBuffer = buffer;
     this.memoryView = new Uint8Array(buffer);
     if (grew && hotPath) {
@@ -1849,8 +1821,6 @@ function metricValues(value: unknown, path: string): number[] {
 
 function losslessF64(value: unknown, path: string): number {
   if (typeof value === 'number') return value;
-  // Compatibility with pre-tag fs01-wasm JSON: serde_json used null for every
-  // non-finite value. New tagged output removes that ambiguity, including -0/Inf.
   if (value === null) return Number.NaN;
   throw new ProtocolException('E_BAD_MESSAGE', `${path} must be a number, null, or $f64 tag`);
 }

@@ -1,26 +1,3 @@
-/**
- * R3 venue scenery + overlays (port of src/js/10-scene.js buildFloor / buildTiltRig /
- * buildProvingGround / buildRoadPad / buildOverlay / syncVenueScene / updateOverlays).
- *
- * HARD draw-call discipline (<= 6 visible draws per venue, every overlay toggle on):
- *
- *   rig            : venue-lit (merged opaque pedestal + pad + 4 shaker pads) + venue-decals-rig
- *                    + loads + tireForces + cg + aeroCoP                                  = 6
- *   provingGround  : venue-pg-tile + venue-decals-pg + loads + tireForces + cg + aeroCoP = 6
- *
- * Tricks used to get there:
- *  - static geometry is merged per material class with per-vertex attributes
- *    (`color`, `aPbr`, `aMisc`, `aDecal`) instead of per-part materials;
- *  - every unlit transparent decal (floor, glows, gauge, rings, lines, brackets, lamps, contact
- *    blob) lives in ONE premultiplied-alpha material (additive == alpha 0) that selects between the
- *    floor / floorGlow / baseGauge / shadow textures per vertex;
- *  - the contact blob and the 4 shaker pads are moved by TSL uniforms (no per-frame geometry work);
- *  - overlays are InstancedMeshes whose union geometry is masked per instance by a `kind` attribute,
- *    positions/lengths come only from the instance matrix (written in place, zero allocation).
- *
- * Texture contract (§12.1): KTX2 textures are top-left origin (flipY=false), so every procedural UV
- * is baked as v' = repeat * (1 - v). Shared texture objects are never mutated.
- */
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
 import type { SpecV3, ViewV3 } from '@fs01/protocol';
 import * as THREE from 'three/webgpu';
@@ -77,33 +54,23 @@ export interface CreateVenueOptions {
   initialVenue?: 'rig' | 'provingGround';
 }
 
-/* ------------------------------------------------------------------ constants */
-
 const PAD_MIN_ROAD_U_MM = 0.01;
-/** Nominal top-surface Y (m) of a 7-post shaker pad at road_u = 0 mm. */
 export const RIG_SHAKER_PAD_NOMINAL_Y = 0.008;
-/** Minimum signed road elevation (m) supported monotonically inside the 4 recessed actuator wells. */
 export const RIG_SHAKER_MIN_ROAD_Y = -0.045;
-/** Maximum signed road elevation (m) supported monotonically by the 4 actuator pads. */
 export const RIG_SHAKER_MAX_ROAD_Y = 0.080;
-/** Floor elevation (m) of each recessed 7-post actuator well below the y = 0.004 m fixed deck. */
 export const RIG_SHAKER_WELL_FLOOR_Y = -0.060;
-/** Longitudinal half-opening (m) of each recessed actuator well (clears 0.56 m pad assembly). */
 export const RIG_SHAKER_WELL_HALF_X = 0.31;
-/** Lateral half-opening (m) of each recessed actuator well (clears 0.52 m pad assembly). */
 export const RIG_SHAKER_WELL_HALF_Z = 0.29;
 const LOAD_ARROW_REF_HEIGHT = 0.3;
 const LOAD_ARROW_MAX_HEIGHT = 1.35;
 const HALF_PI = Math.PI / 2;
 const SQRT_HALF = Math.SQRT1_2;
 
-// Texture selector ids stored in aDecal.z (rig decals).
 const TEX_NONE = 0;
 const TEX_FLOOR = 1;
 const TEX_GLOW = 2;
 const TEX_GAUGE = 3;
 
-/** Ground IBL exposure calibrated to prevent asphalt washout on the rolling-drum / 7-post rig. */
 export const VENUE_RIG_ENV_MAP_INTENSITY = 0.035;
 
 function need(table: Readonly<Record<string, number>>, key: string): number {
@@ -127,8 +94,6 @@ const E_CG = EXT('cg_world');
 const E_PROJ = EXT('proj_world');
 const E_ROAD_U = EXT('road_u_mm');
 const E_COP = EXT('aero_cop_road');
-
-/* ------------------------------------------------------------------ small math helpers (no allocation) */
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -185,8 +150,6 @@ function writeHidden(a: { [i: number]: number }, index: number): void {
   a[o + 15] = 1;
 }
 
-/* ------------------------------------------------------------------ geometry merge kit */
-
 interface AttrSpec {
   name: string;
   size: number;
@@ -195,16 +158,13 @@ interface AttrSpec {
 interface MergePart {
   geo: THREE.BufferGeometry;
   matrix?: THREE.Matrix4 | undefined;
-  /** Constant per-vertex values keyed by attribute name (length === spec.size). */
   values: Record<string, number[]>;
-  /** UV scale applied after the §12.1 flip: u' = u*su, v' = sv*(1-v). */
   uvScale?: [number, number] | undefined;
 }
 
 const _m4 = new THREE.Matrix4();
 const _nm = new THREE.Matrix3();
 
-/** Merge parts into one indexed geometry with position (+normal) (+uv) and per-vertex constants. */
 function mergeParts(parts: MergePart[], specs: AttrSpec[], withNormal: boolean): THREE.BufferGeometry {
   let vertexTotal = 0;
   let indexTotal = 0;
@@ -261,7 +221,6 @@ function mergeParts(parts: MergePart[], specs: AttrSpec[], withNormal: boolean):
         normal[o + 2] = 0;
       }
       if (uvA) {
-        // §12.1: KTX2 textures are top-left origin => v' = 1 - v (baked into the geometry).
         uvs[(v0 + i) * 2] = uvA.getX(i) * su;
         uvs[(v0 + i) * 2 + 1] = (1 - uvA.getY(i)) * sv;
       }
@@ -312,8 +271,6 @@ function mat(px = 0, py = 0, pz = 0, rotX = 0, rotY = 0): THREE.Matrix4 {
   return m.compose(new THREE.Vector3(px, py, pz), q, new THREE.Vector3(1, 1, 1));
 }
 
-/* ------------------------------------------------------------------ materials */
-
 interface LitMetal {
   color: number;
   metal: number;
@@ -337,13 +294,10 @@ function decalValues(hex: number, opacity: number, additive: boolean, tex: numbe
   return { color: rgb(hex), aDecal: [opacity, additive ? 1 : 0, tex, dyn] };
 }
 
-/** Flat (XZ-plane) helpers for decal parts. */
 function flat(geo: THREE.BufferGeometry, x: number, y: number, z: number): MergePart['matrix'] {
   geo.rotateX(-HALF_PI);
   return mat(x, y, z);
 }
-
-/* ------------------------------------------------------------------ main factory */
 
 export function createVenue(opts: CreateVenueOptions): VenueHandle {
   const textures = opts.textures ?? {};
@@ -368,10 +322,8 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   rigGroup.name = 'venue-rig';
   root.add(rigGroup);
 
-  /* ---- shared uniforms ---- */
   const uPad = [0, 1, 2, 3].map(() => uniform(new THREE.Vector4(0, 0, 0, 0)));
 
-  /* ================= LIT static (rig pedestal + pad + shaker pads) ================= */
   const litSpecs: AttrSpec[] = [
     { name: 'color', size: 3 },
     { name: 'aPbr', size: 2 },
@@ -387,7 +339,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     litParts.push({ geo: mk(g), matrix: m, values: v, uvScale });
 
   const baseY = -1.42;
-  // Pedestal.
   addLit(new THREE.CylinderGeometry(2.22, 2.34, 0.2, 72), mat(0, baseY - 0.1, 0), litValues(M_RIG_METAL));
   addLit(new THREE.CylinderGeometry(2.19, 2.19, 0.025, 72), mat(0, baseY + 0.006, 0), litValues(M_RIG_TOP));
   const profile = [
@@ -413,12 +364,10 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       litValues(M_RIG_METAL),
     );
   }
-  // Road pad.
   addLit(new THREE.BoxGeometry(11.4, 0.18, 7.6), mat(0, -0.09, 0), litValues(M_PAD_SIDE));
   addLit(new THREE.BoxGeometry(11.52, 0.03, 7.72), mat(0, -0.018, 0), litValues(M_PAD_EDGE));
   const padTop = new THREE.PlaneGeometry(11.4, 7.6);
   padTop.rotateX(-HALF_PI);
-  // asphalt repeat [1.35, 1] baked into UVs (texture.repeat is never touched).
   addLit(padTop, mat(0, 0.004, 0), litValues(M_ASPHALT, 1), [1.35, 1]);
   for (const z of [-2.1, 2.1]) {
     addLit(new THREE.BoxGeometry(9.4, 0.13, 0.16), mat(0, -0.22, z), litValues(M_DARK_METAL));
@@ -427,15 +376,11 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     addLit(new THREE.BoxGeometry(0.16, 0.12, 5.8), mat(x, -0.23, 0), litValues(M_DARK_METAL));
   }
   addLit(new THREE.CylinderGeometry(0.52, 0.58, 0.16, 32), mat(0, -0.25, 0), litValues(M_STEEL));
-  // Shaker pads (plate + edge + piston) x4, moved in XYZ by uPad[i] uniforms (aMisc.y = 1..4).
   for (let i = 0; i < 4; i += 1) {
     addLit(new THREE.BoxGeometry(0.54, 0.016, 0.5), mat(0, -0.008, 0), litValues(M_RIG_TOP, 0, i + 1));
     addLit(new THREE.BoxGeometry(0.56, 0.006, 0.52), mat(0, -0.015, 0), litValues(M_PAD_EDGE, 0, i + 1));
     addLit(new THREE.CylinderGeometry(0.065, 0.075, 0.16, 18), mat(0, -0.095, 0), litValues(M_STEEL, 0, i + 1));
   }
-  // Recessed 7-post actuator wells (floor + 4 pit walls + flush machined collar) x4,
-  // positioned horizontally at each active wheel (uPad[i].x, 0, uPad[i].z) so negative travel
-  // down to -35 mm (-45 mm travel floor) drops cleanly inside the deck without clipping (VIEW-04).
   {
     const wellW = RIG_SHAKER_WELL_HALF_X * 2;
     const wellD = RIG_SHAKER_WELL_HALF_Z * 2;
@@ -491,7 +436,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     const uvN = uv();
     const asph = asphaltTex ? texture(asphaltTex, uvN).rgb : vec3(1, 1, 1);
 
-    // Procedural machined grip crosshatch & perimeter bevel detail on 7-post shaker pad plates (no padPlate.ktx2 in R2).
     const padGrid = fract(uvN.mul(vec2(14.0, 12.0)));
     const grooveX = step(0.12, padGrid.x).mul(step(padGrid.x, 0.88));
     const grooveY = step(0.12, padGrid.y).mul(step(padGrid.y, 0.88));
@@ -527,8 +471,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       select(isPadPlate, movedPad, positionLocal),
     );
 
-    // Cut clean recessed openings through the static deck (y > well floor) over active actuator wells
-    // so negative shaker strokes drop visibly below the y = 4 mm fixed deck with zero clipping.
     const isStaticDeckAboveWell = idx
       .lessThan(0.5)
       .and(positionLocal.y.greaterThan(float(RIG_SHAKER_WELL_FLOOR_Y + 0.002)));
@@ -572,7 +514,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   };
   rigGroup.add(litMesh);
 
-  /* ================= DECALS (unlit, premultiplied, one material for floor/glow/gauge/lines/blob) ================= */
   const decalSpecs: AttrSpec[] = [
     { name: 'color', size: 3 },
     { name: 'aDecal', size: 4 },
@@ -586,7 +527,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   const flatQuad = (w: number, d: number) => new THREE.PlaneGeometry(w, d);
 
   const rigDecals: MergePart[] = [];
-  // Floor disc (R=27, y=-2.22, op .55), glow plane, horizon ring, pool.
   {
     const g1 = new THREE.CircleGeometry(27, 96);
     addDecal(rigDecals, g1, flat(g1, 0, -2.22, 0), decalValues(0x34414f, 0.55, false, TEX_FLOOR));
@@ -609,7 +549,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         decalValues(0xff8a5c, 1, false, TEX_NONE),
       );
     }
-    // Pad perimeter lines (y .012), centre dashes (y .014), corner brackets (y .015).
     const longL = 10.92;
     const shortL = 7.12;
     const lines: Array<[number, number, number, number]> = [
@@ -636,7 +575,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         addDecal(rigDecals, b, flat(b, bx, 0.015, bz - sz * 0.25), decalValues(0xd9d3c8, 0.38, false, TEX_NONE));
       }
     }
-    // Rear-deck calibration plate frame (procedural detail replacing absent padPlate.ktx2).
     const plateOuter = flatQuad(0.34, 1.85);
     addDecal(rigDecals, plateOuter, flat(plateOuter, -4.8, 0.014, 0), decalValues(0x28323e, 0.72, false, TEX_NONE));
     const plateAccent = flatQuad(0.032, 1.72);
@@ -671,8 +609,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     const vcol = attribute('color', 'vec3');
     const dec = attribute('aDecal', 'vec4');
 
-    // Conditional branch with explicit LOD 0 avoids unconditional 4x texture sampling (R3-F30)
-    // while remaining 100% compliant with WGSL uniform control-flow rules.
     const sampleRigDecal = Fn(() => {
       const idx = dec.z;
       const outSample = vec4(1, 1, 1, 1).toVar();
@@ -714,11 +650,10 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   rigDecalMesh.frustumCulled = false;
   rigGroup.add(rigDecalMesh);
 
-  /* ================= Instanced overlays ================= */
   interface Overlay {
     mesh: THREE.InstancedMesh;
     matrices: Float32Array;
-    data: Float32Array; // per-instance (kind, opacity, additive, unused)
+    data: Float32Array;
     colors: Float32Array;
     dataAttr: THREE.InstancedBufferAttribute;
     colorAttr: THREE.InstancedBufferAttribute;
@@ -748,7 +683,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     const icol = attribute('iColor', 'vec3');
     const a = data.y;
     material.colorNode = vec4(icol.mul(a), a.mul(float(1).sub(data.z)));
-    // Instance matrix is applied first by NodeMaterial; kind-masking afterwards collapses foreign parts.
     material.positionNode = select(abs(kindA.sub(data.x)).lessThan(0.5), positionLocal, vec3(0, 0, 0));
     const mesh = new THREE.InstancedMesh(geometry, material, instances.length);
     mesh.name = name;
@@ -795,7 +729,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     return g;
   };
   const twinTorus = (radius: number, tube: number) => {
-    // Billboards need the camera; two orthogonal rings read as a halo from every angle.
     const a = new THREE.TorusGeometry(radius, tube, 6, 32);
     const b = new THREE.TorusGeometry(radius, tube, 6, 32);
     b.rotateY(HALF_PI);
@@ -812,7 +745,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     return merged;
   };
 
-  // LOADS: 4 shafts, 4 heads, 4 contact rings, 4 leader quads.
   const LOAD_HEAD = 0.115;
   const loadInstances: Array<{ kind: number; color: number; opacity: number; additive?: boolean }> = [];
   for (let i = 0; i < 4; i += 1) loadInstances.push({ kind: 0, color: 0x4be5d5, opacity: 0.82 });
@@ -835,7 +767,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     10,
   );
 
-  // TIRE FORCES: 4 shafts + 4 heads.
   const TIRE_HEAD = 0.105;
   const tireInstances: Array<{ kind: number; color: number; opacity: number }> = [];
   for (let i = 0; i < 8; i += 1) tireInstances.push({ kind: i < 4 ? 0 : 1, color: 0xffc873, opacity: 0.88 });
@@ -847,7 +778,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     11,
   );
 
-  // CG: diamond, halo, plumb line, projection ring, projection cross.
   const crossA = new THREE.PlaneGeometry(0.44, 0.012);
   crossA.rotateX(-HALF_PI);
   const crossB = new THREE.PlaneGeometry(0.012, 0.44);
@@ -880,9 +810,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     false,
     20,
   );
-  // twinTorus / crossGeo are temp geometries owned by the parts list (mk), dispose with the rest.
 
-  // AERO CoP: diamond, ring, downforce shaft, downforce head.
   const AERO_HEAD = 0.145;
   const aero = makeOverlay(
     'venue-aeroCoP',
@@ -902,12 +830,9 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     21,
   );
 
-  // Temp source geometries are no longer needed once merged.
   for (const g of temp) g.dispose();
   temp.length = 0;
 
-  /* ---- state ---- */
-  // v0.9.0 M2: single rolling-drum + 7-post wind-tunnel rig (provingGround removed).
   let showLoads = true;
   let showTireForces = false;
   let showAeroCoP = false;
@@ -923,7 +848,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   };
   applyVisibility();
 
-  /* ================= handle ================= */
   const handle: VenueHandle = {
     root,
 
@@ -944,7 +868,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       const qx = core[O_BODY_QUAT + 1]!;
       const qy = core[O_BODY_QUAT + 2]!;
       const qz = core[O_BODY_QUAT + 3]!;
-      // Yaw about road-Y (source convention: forward=(cos,-sin), lateral=(sin,cos)).
       const yaw = Math.atan2(2 * (qw * qy - qx * qz), 1 - 2 * (qy * qy + qz * qz)) || 0;
       const sy = Math.sin(yaw);
       const cy = Math.cos(yaw);
@@ -952,7 +875,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       void by;
       void bz;
 
-      // Per-corner shared data.
       let sumLoad = 0;
       for (let i = 0; i < 4; i += 1) {
         const l = core[O_LOAD + i]!;
@@ -967,7 +889,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         1,
       );
 
-      // Shaker pads (inside the merged lit mesh): visible on the rig whenever |road_u| > 0.01 mm.
       for (let i = 0; i < 4; i += 1) {
         const rawRoadUMm = extension[E_ROAD_U + i];
         const hasRoadU = typeof rawRoadUMm === 'number' && Number.isFinite(rawRoadUMm);
@@ -977,9 +898,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
           const cx = core[O_CONTACT + 3 * i]!;
           const cyy = core[O_CONTACT + 3 * i + 1]!;
           const cz = core[O_CONTACT + 3 * i + 2]!;
-          // Rust physics sets contact_road.y == road_y when grounded and extension.road_u_mm == road_y * 1000.
-          // Use road_u directly (fallback to contact_road.y) so pad travel is 1x signed road_y inside the
-          // recessed actuator wells (monotonic across [-35 mm, +50 mm] with zero +6 mm floor clamp; VIEW-04).
           const roadY = hasRoadU ? roadU * 0.001 : Number.isFinite(cyy) ? cyy : 0;
           const clampedRoadY = clamp(roadY, RIG_SHAKER_MIN_ROAD_Y, RIG_SHAKER_MAX_ROAD_Y);
           pad.set(cx, RIG_SHAKER_PAD_NOMINAL_Y + clampedRoadY, cz, 1);
@@ -988,7 +906,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         }
       }
 
-      /* ---- loads overlay ---- */
       if (showLoads) {
         const m = loads.matrices;
         const d = loads.data;
@@ -1013,7 +930,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
           const ax = cx + cy * fore + sy * outward;
           const az = cz - sy * fore + cy * outward;
           const hueScale = clamp(load / maxLoad, 0, 1);
-          // Arrow (shaft i, head 4+i).
           if (load > 0.5) {
             const h = clamp((load / avgCorner) * LOAD_ARROW_REF_HEIGHT, 0, LOAD_ARROW_MAX_HEIGHT);
             const shaftLen = Math.max(0.02, h - LOAD_HEAD);
@@ -1023,10 +939,8 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
             writeHidden(m, i);
             writeHidden(m, 4 + i);
           }
-          // Contact ring + opacity.
           writeTRS(m, 8 + i, cx, 0.018 + roadY, cz, 0, 0, 0, 1, 1, 1, 1);
           d[(8 + i) * 4 + 1] = 0.12 + 0.24 * hueScale;
-          // Leader quad contact -> annotation base.
           const dx = ax - cx;
           const dz = az - cz;
           const len = Math.hypot(dx, dz);
@@ -1042,7 +956,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         loads.dataAttr.needsUpdate = true;
       }
 
-      /* ---- tire forces overlay ---- */
       if (showTireForces) {
         const m = tires.matrices;
         const d = tires.data;
@@ -1050,8 +963,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         for (let i = 0; i < 4; i += 1) {
           const fx = core[O_FX + i]!;
           const fy = core[O_FY + i]!;
-          // Contract §4.1.9: tire_fx along wheel-local forward, tire_fy along wheel-local right.
-          // Extract per-wheel horizontal basis from spin-invariant local +Z axle in wheel_quat (fallback: body yaw).
           let wFwdX = cy;
           let wFwdZ = -sy;
           let wRightX = sy;
@@ -1068,7 +979,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
             const nx = wqx * invLen;
             const ny = wqy * invLen;
             const nz = wqz * invLen;
-            // Rotate local +Z (0, 0, 1) by unit wheel_quat and project onto horizontal XZ plane.
             let rx = 2 * (nx * nz + nw * ny);
             let rz = 1 - 2 * (nx * nx + ny * ny);
             const rLenSq = rx * rx + rz * rz;
@@ -1080,7 +990,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
                 rx = -rx;
                 rz = -rz;
               }
-              // Right-handed Y-up: fwd = right x up = (rz, 0, -rx).
               wRightX = rx;
               wRightZ = rz;
               wFwdX = rz;
@@ -1106,7 +1015,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
                   ? cyy
                   : 0;
             const cz = core[O_CONTACT + 3 * i + 2]!;
-            // setFromUnitVectors(+Y, horizontal dir): 90deg about (dz, 0, -dx).
             const qxx = dz * SQRT_HALF;
             const qzz = -dx * SQRT_HALF;
             writeTRS(m, i, cx, 0.032 + roadY, cz, qxx, 0, qzz, SQRT_HALF, 1, shaftLen, 1);
@@ -1137,7 +1045,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         tires.colorAttr.needsUpdate = true;
       }
 
-      /* ---- CG overlay ---- */
       if (showCG) {
         const m = cg.matrices;
         const gx = extension[E_CG]!;
@@ -1156,7 +1063,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
           const ux = lx / ll;
           const uy = ly / ll;
           const uz = lz / ll;
-          // setFromUnitVectors(+Y, u): axis (uz, 0, -ux), w = 1 + uy (normalised).
           let qx2 = uz;
           let qz2 = -ux;
           let qw2 = 1 + uy;
@@ -1179,7 +1085,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         cg.mesh.instanceMatrix.needsUpdate = true;
       }
 
-      /* ---- aero CoP overlay ---- */
       if (showAeroCoP) {
         const m = aero.matrices;
         const ax = extension[E_COP]!;
@@ -1192,7 +1097,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
           const len = clamp((downforce / Math.max(sumLoad, 1)) * 0.72, 0.22, 1.55);
           const shaftLen = Math.max(0.04, len - AERO_HEAD);
           const topY = ay + len + 0.62;
-          // Rotated pi about X so +Y points down into the road.
           writeTRS(m, 2, ax, topY, az, 1, 0, 0, 0, 1, shaftLen, 1);
           writeTRS(m, 3, ax, topY - shaftLen, az, 1, 0, 0, 0, 1, 1, 1);
         } else {

@@ -124,11 +124,6 @@ function finiteOrZero(v: number): number {
   return Number.isFinite(v) ? v : 0;
 }
 
-/**
- * Classifies whether a packed telemetry sample is inside an active braking window
- * beyond natural aerodynamic drag and rolling resistance (SIM-04).
- * Matches `crates/fs01-physics/src/telemetry.rs::sample_braking_state`.
- */
 function sampleBrakingState(
   storage: Float64Array,
   base: number,
@@ -176,11 +171,6 @@ function sampleBrakingState(
   ];
 }
 
-/**
- * Computes engineering maneuver KPIs directly over the packed `Float64Array`
- * ring without per-sample JS object allocations.
- * Supports both 72-f64 (v5) and 84-f64 (v6) strides seamlessly.
- */
 export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary | null {
   const n = series.count;
   if (n === 0) return null;
@@ -419,10 +409,6 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
   };
 }
 
-/**
- * Computes dual-cursor `[t1, t2]` caliper interval statistics for any channel group:
- * per-trace min/max/mean/peak-to-peak + interval CPLV, ride height, gap, load, and event durations.
- */
 export function computeCaliperIntervalStats(
   series: OscilloscopeSeries,
   groupId: OscilloscopeChannelGroupId,
@@ -584,7 +570,6 @@ export function computeCaliperIntervalStats(
   };
 }
 
-/** Computes signed delta `B - A` across all KPI metrics for A/B comparison. */
 export function computeSummaryDelta(a: SeriesSummary, b: SeriesSummary): SeriesSummaryDelta {
   return {
     cplvN: b.cplvN - a.cplvN,
@@ -637,10 +622,6 @@ const HIGHER_IS_BETTER_METRICS: ReadonlySet<keyof SeriesSummaryDelta> = new Set(
   'maxSpeedKph',
 ]);
 
-/**
- * Returns `true` if `delta` (`B - A`) represents an engineering improvement,
- * `false` if worse, or `null` if neutral/below threshold.
- */
 export function isSummaryDeltaBetter(
   metric: keyof SeriesSummaryDelta,
   delta: number,

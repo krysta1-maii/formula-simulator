@@ -80,7 +80,6 @@ async function createRealHarness(transport: TransportPreference = 'transferable'
       try {
         await client.dispose();
       } catch {
-        // Ignore already-disposed cleanup errors.
       }
       await runtime.dispose();
       channel.port1.close();
@@ -193,11 +192,9 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
         });
         expect(ready.transport).toBe(transport);
 
-        // Reject out-of-range playback rates.
         await expect(h.client.setPlaybackRate(0.01)).rejects.toMatchObject({ code: 'E_BAD_CONFIG' });
         await expect(h.client.setPlaybackRate(2.5)).rejects.toMatchObject({ code: 'E_BAD_CONFIG' });
 
-        // Drain initial t=0 sample delivered right after init.
         await waitUntil(() => {
           const initial = h.client.drainTelemetrySamples();
           if (!initial) return false;
@@ -250,11 +247,6 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
           return received;
         };
 
-        // 120 ticks at 60 Hz = 2.0 s wall time:
-        // 0.05x -> ~0.10 s sim (~10 samples)
-        // 0.25x -> ~0.50 s sim (~50 samples)
-        // 1.0x  -> ~2.00 s sim (~200 samples)
-        // 2.0x  -> ~4.00 s sim (~400 samples)
         collectedCounts['0.05x'] = await runPhase(0.05, 120);
         collectedCounts['0.25x'] = await runPhase(0.25, 120);
         collectedCounts['1x'] = await runPhase(1.0, 120);
@@ -269,12 +261,10 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
         expect(collectedCounts['2x']).toBeGreaterThanOrEqual(399);
         expect(collectedCounts['2x']).toBeLessThanOrEqual(401);
 
-        // Verify telemetrySamples events used explicit Transferable lists.
         const telemetryMessages = h.workerTransfers.filter((m) => m.type === 'telemetrySamples');
         expect(telemetryMessages.length).toBeGreaterThan(0);
         expect(telemetryMessages.every((m) => m.transferCount === 1)).toBe(true);
 
-        // Verify configure physics change resets the telemetry stream cleanly.
         const ack = await h.client.configure({ setup: { fuelMass: 35 } }, ready.revisions);
         await waitUntil(() => {
           const batch = h.client.drainTelemetrySamples();
@@ -314,12 +304,11 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       const runtimeCacheBefore = h.runtime.cachedResponseCount;
       const clientCacheBefore = h.client.cachedResponseCount;
 
-      // 1. Export raw FS01RPL5, deterministic gzip FS01RPL5, and CSV.
       const rawExport = await h.client.exportReplay({ format: 'fs01replay', compression: 'none' });
       validateReplayExportResult(rawExport);
       expect(rawExport.format).toBe('fs01replay');
       expect(rawExport.compression).toBe('none');
-      expect(rawExport.sampleCount).toBe(9); // t=0 + 8 stepForward
+      expect(rawExport.sampleCount).toBe(9);
       expect(rawExport.physicsConfigHash).toBe(ready.physicsConfigHash);
       expect(rawExport.experimentConfigHash).toBe(ready.experimentConfigHash);
       const rawBytes = new Uint8Array(rawExport.data);
@@ -338,19 +327,16 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       expect(gzipBytes[1]).toBe(GZIP_MAGIC_BYTES[1]);
       expect(gzipBytes[2]).toBe(0x08);
       expect(gzipBytes[3]).toBe(0x00);
-      // Deterministic RFC 1952 header: MTIME === 0, OS === 3 (Unix)
       expect(gzipBytes[4]).toBe(0);
       expect(gzipBytes[5]).toBe(0);
       expect(gzipBytes[6]).toBe(0);
       expect(gzipBytes[7]).toBe(0);
       expect(gzipBytes[9]).toBe(3);
 
-      // Deterministic gzip check on identical raw bytes.
       const gzipRepeat = new Uint8Array(await compressDeterministicGzip(rawBytes));
       const gzipRepeat2 = new Uint8Array(await compressDeterministicGzip(rawBytes));
       expect(gzipRepeat).toEqual(gzipRepeat2);
 
-      // CSV export check.
       const csvExport = await h.client.exportReplay({ format: 'csv', compression: 'none' });
       validateReplayExportResult(csvExport);
       expect(csvExport.format).toBe('csv');
@@ -359,10 +345,9 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       expect(csvExport.sampleCount).toBe(9);
       const csvText = new TextDecoder().decode(csvExport.data);
       const csvLines = csvText.trim().split('\n');
-      expect(csvLines).toHaveLength(10); // header + 9 samples
+      expect(csvLines).toHaveLength(10);
       expect(csvLines[0]?.startsWith('sample_seq,t,step_count,segment,flags,')).toBe(true);
 
-      // 2. Open live-ring and read its 100 Hz series as ground truth.
       const liveReplay = await h.client.openReplay({ source: 'live-ring', initialSampleIndex: null });
       const liveSeries = await h.client.readReplaySeries(liveReplay.replaySessionId);
       validateReplaySeriesData(liveSeries);
@@ -372,7 +357,6 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       const liveWords = new Float64Array(liveSeries.words);
       await h.client.closeReplay(liveReplay.replaySessionId);
 
-      // 3. Open raw FS01RPL5 via Transferable, verify buffer detached on caller, read series, seek, close.
       const rawTransferCopy = rawExport.data.slice(0);
       const rawOpened = await h.client.openReplay({
         source: 'fs01replay',
@@ -380,7 +364,7 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
         expectedPhysicsConfigHash: ready.physicsConfigHash,
         expectedExperimentConfigHash: ready.experimentConfigHash,
       });
-      expect(rawTransferCopy.byteLength).toBe(0); // Detachment proves Transferable handoff!
+      expect(rawTransferCopy.byteLength).toBe(0);
       expect(rawOpened.source).toBe('fs01replay');
       expect(rawOpened.sampleCount).toBe(9);
       const rawSeries = await h.client.readReplaySeries(rawOpened.replaySessionId);
@@ -391,7 +375,6 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       expect(soughtRaw.t).toBe(0);
       await h.client.closeReplay(rawOpened.replaySessionId);
 
-      // 4. Open gzip FS01RPL5 via Transferable, read series, verify bit-exact match, close.
       const gzipTransferCopy = gzipExport.data.slice(0);
       const gzipOpened = await h.client.openReplay({
         source: 'fs01replay',
@@ -407,14 +390,10 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       expect(Array.from(new Float64Array(gzipSeries.words))).toEqual(Array.from(liveWords));
       await h.client.closeReplay(gzipOpened.replaySessionId);
 
-      // 5. Verify cache bypass on BOTH Worker runtime and client!
-      // Only non-bypass calls (3x closeReplay + 1x seekReplay) may enter caches;
-      // NONE of replayExport (3x), replayOpen (3x), replaySeries (3x) may be cached!
-      const expectedCachedAdds = 4; // 3x replayClose + 1x replaySeek
+      const expectedCachedAdds = 4;
       expect(h.runtime.cachedResponseCount).toBe(runtimeCacheBefore + expectedCachedAdds);
       expect(h.client.cachedResponseCount).toBe(clientCacheBefore + expectedCachedAdds);
 
-      // Verify Worker postMessage used explicit Transferable lists for replayExported and replaySeriesResult.
       const exportTransfers = h.workerTransfers.filter((m) => m.type === 'replayExported');
       expect(exportTransfers).toHaveLength(3);
       expect(exportTransfers.every((m) => m.transferCount === 1)).toBe(true);
@@ -422,7 +401,6 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       expect(seriesTransfers).toHaveLength(3);
       expect(seriesTransfers.every((m) => m.transferCount === 1)).toBe(true);
 
-      // 6. Verify error handling (corrupt magic, corrupt gzip, gzip with wrong inner magic, bomb cap).
       await expect(h.client.openReplay({
         source: 'fs01replay',
         data: new Uint8Array([0x01, 0x02, 0x03, 0x04]).buffer,
@@ -445,12 +423,10 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
         expectedExperimentConfigHash: null,
       })).rejects.toMatchObject({ code: 'E_REPLAY_INCOMPATIBLE' });
 
-      // Bounded decompression cap check (prevents gzip bomb OOM).
       await expect(decompressGzipBounded(gzipBytes, 64)).rejects.toMatchObject({
         code: 'E_REPLAY_INCOMPATIBLE',
       });
 
-      // 7. Verify zero live state pollution after all exports, opens, seeks, reads, and rejected files.
       const afterLive = await h.client.captureSnapshot();
       expect(afterLive.replay).toEqual(beforeLive.replay);
       expect(Array.from(new Float64Array(afterLive.frame.core).slice(1)))
@@ -483,13 +459,11 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
 
       const opened = await h.client.openReplay({ source: 'live-ring', initialSampleIndex: null });
       expect(opened.sampleCount).toBeGreaterThanOrEqual(4);
-      // Out-of-bounds seek and stepForward past the end must fail WITHOUT advancing frameSeq
       await expect(h.client.seekReplay(opened.replaySessionId, 99_999))
         .rejects.toMatchObject({ code: 'E_BAD_SEQUENCE' });
       await expect(h.client.control('stepForward'))
         .rejects.toMatchObject({ code: 'E_BAD_SEQUENCE' });
 
-      // Subsequent valid seek and closeReplay MUST stay strictly locked with SAB serial!
       const sought = await h.client.seekReplay(opened.replaySessionId, 0);
       expect(sought.sampleIndex).toBe(0);
       await expect(h.client.control('stepBackward'))
@@ -533,7 +507,6 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       await h.client.control('stepForward');
       const exported = await h.client.exportReplay({ format: 'fs01replay', compression: 'none' });
       const raw = new Uint8Array(exported.data);
-      // Locate "defaultRegime" key followed by its 1-byte value (null 0xf6) and inject 30,000 nested 0x81 arrays
       const needle = new TextEncoder().encode('defaultRegime');
       let pos = -1;
       for (let i = 0; i <= raw.length - needle.length; i += 1) {
@@ -545,7 +518,7 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       }
       expect(pos).toBeGreaterThan(0);
       const prefix = raw.slice(0, pos);
-      const suffix = raw.slice(pos + 1); // replace 1-byte null with 30,000 * 0x81 + 0xf6
+      const suffix = raw.slice(pos + 1);
       const malicious = new Uint8Array(prefix.length + 30_001 + suffix.length);
       malicious.set(prefix, 0);
       malicious.fill(0x81, prefix.length, prefix.length + 30_000);
@@ -577,8 +550,6 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
         transport: 'shared',
         recordReplay: true,
       });
-      // Advance 65+ seconds in 1/60s hot-path ticks (> 6,500 telemetry samples, past full 6,000 wraparound)
-      // WITHOUT draining telemetry samples. Any memory.grow inside plan_step throws E_INTERNAL!
       let totalSubsteps = 0;
       for (let tick = 0; tick < 3950; tick += 1) {
         totalSubsteps += h.adapter.advance(1 / 60);
@@ -612,7 +583,6 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       await h.client.control('stepForward');
       await h.client.control('stepForward');
 
-      // Export a file at revisions {0,0}, then configure to bump setupRevision to 1
       const fileExp = await h.client.exportReplay({ format: 'fs01replay', compression: 'none' });
       const cfgAck = await h.client.configure(
         { setup: { fuelMass: 65 } },
@@ -622,7 +592,6 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       await h.client.control('play');
       expect(h.client.isRunning).toBe(true);
 
-      // Open external replay (revisions {0,0}) while running=true
       const openedExt = await h.client.openReplay({
         source: 'fs01replay',
         data: fileExp.data.slice(0),
@@ -632,18 +601,15 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       expect(h.client.revisions.setupRevision).toBe(0);
       expect(h.client.isRunning).toBe(false);
 
-      // R4-F32: live-ring CSV export MUST succeed directly even while external file replay is open!
       const liveCsv = await h.client.exportReplay({ format: 'csv', source: 'live-ring' });
       expect(liveCsv.format).toBe('csv');
       expect(liveCsv.physicsConfigHash).toBe(cfgAck.physicsConfigHash);
       expect(liveCsv.sampleCount).toBeGreaterThanOrEqual(1);
 
-      // R4-F14 & R4-F30: closeReplay restores BOTH live revisions {0,1} AND running=true!
       await h.client.closeReplay(openedExt.replaySessionId);
       expect(h.client.revisions).toEqual(cfgAck.revisions);
       expect(h.client.isRunning).toBe(true);
 
-      // R4-F07 & R4-F22: registerPooledSweepResult via serialized protocol + sweepApply returns refreshed staticFeatures
       const sweepReq = {
         runId: 'r4-f07-f22-run',
         base: {
@@ -668,7 +634,6 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
         tailPolicy: 'preset' as const,
       };
       const template = h.adapter.sweepTemplate(sweepReq);
-      // Populate cell 0 using the real detached WASM kernel so applySweepCell matches bit-exact
       const gridId = await h.client.prepareSweepGrid(
         sweepReq, cfgAck.physicsConfigHash, cfgAck.experimentConfigHash,
       );
@@ -684,7 +649,7 @@ describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
       };
       template.metrics[0]!.values[0] = words[4]!;
       for (let i = 1; i < 256; i += 1) {
-        template.cellStatus[i] = 4; // skipped
+        template.cellStatus[i] = 4;
         template.cellTrim[i] = { achievedLatG: Number.NaN, maxLatG: Number.NaN, limitAxle: null };
         template.metrics[0]!.values[i] = Number.NaN;
       }

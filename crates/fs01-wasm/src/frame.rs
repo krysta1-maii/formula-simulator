@@ -1,5 +1,3 @@
-//! Re-export of the single-source `174-f64` frame packer owned by `fs01-physics`.
-
 pub use fs01_physics::frame_pack::{
     write_frame, write_frame_into, write_frame_pair_words_into, write_frame_words_into,
     FrameExtensionBuffer, FramePair, FrameTransportBuffer, CORE_FRAME_BYTES,

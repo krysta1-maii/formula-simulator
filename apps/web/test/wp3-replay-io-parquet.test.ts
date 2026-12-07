@@ -123,7 +123,6 @@ describe('WP-3: IO-01 FS01RPL5 v1.1 dedup, IO-02 6001-frame archive, IO-06 Worke
     expect(CACHE_BYPASS_REQUEST_TYPES.has('episodeExportReplay')).toBe(true);
     expect(EPISODE_REPLAY_MAX_SAMPLES).toBe(6001);
 
-    // Export budget guard rejects buffers exceeding 64 MiB before delivery.
     const fakeOversized = { byteLength: FS01_REPLAY_MAX_UNCOMPRESSED_BYTES + 1 } as Uint8Array;
     expect(() => assertReplayWithinUncompressedLimit(fakeOversized)).toThrowError(ProtocolException);
 
@@ -165,7 +164,6 @@ describe('WP-3: IO-01 FS01RPL5 v1.1 dedup, IO-02 6001-frame archive, IO-06 Worke
       expect(rawResult.byteLength).toBeLessThan(10 * 1024 * 1024);
       expect(rawResult.byteLength).toBeLessThan(FS01_REPLAY_MAX_UNCOMPRESSED_BYTES);
 
-      // Verify response bypassed response cache (only lazy `init` may be cached) and transferred ArrayBuffer.
       const cacheAfterFirstExport = runtime.cachedResponseCount;
       expect(cacheAfterFirstExport).toBeLessThanOrEqual(1);
       const exportTransfers = transfers.slice(transferIdxBefore);
@@ -180,7 +178,6 @@ describe('WP-3: IO-01 FS01RPL5 v1.1 dedup, IO-02 6001-frame archive, IO-06 Worke
       expect(header.physicsConfigHash).toBe(rawResult.physicsConfigHash);
       expect(header.experimentConfigHash).toBe(rawResult.experimentConfigHash);
 
-      // Gzip export off-thread via Worker + deterministic round-trip verification + cache bypass check.
       const gzipResult = await client.exportReplay({ ...req, compression: 'gzip' });
       expect(runtime.cachedResponseCount).toBe(cacheAfterFirstExport);
       expect(gzipResult.sampleCount).toBe(2001);
@@ -190,7 +187,6 @@ describe('WP-3: IO-01 FS01RPL5 v1.1 dedup, IO-02 6001-frame archive, IO-06 Worke
       const decompressed = await decodeReplayContainerBytes(gzipResult.data.slice(0));
       expect(decompressed.byteLength).toBe(rawBytes.byteLength);
 
-      // Re-import BOTH raw and gzip containers via EpisodeWorkerClient.decodeReplay.
       const decodedRaw = await client.decodeReplay({
         episodeEpoch: 101,
         data: rawResult.data.slice(0),
@@ -272,7 +268,7 @@ describe('WP-3: IO-01 FS01RPL5 v1.1 dedup, IO-02 6001-frame archive, IO-06 Worke
 
         const csvBuf = formatTelemetrySeriesCsv(solvedTrack.telemetryF64, solvedTrack.sampleCount);
         const csvLines = new TextDecoder().decode(csvBuf).trim().split('\n');
-        expect(csvLines.length).toBe(expectedSamples + 1); // header + exact sampleCount rows
+        expect(csvLines.length).toBe(expectedSamples + 1);
 
         const imported = await client.decodeReplay({
           episodeEpoch: expectedSamples + 100,
@@ -285,7 +281,6 @@ describe('WP-3: IO-01 FS01RPL5 v1.1 dedup, IO-02 6001-frame archive, IO-06 Worke
         expect(impTrack.telemetryF64[1]).toBe(0);
         expect(impTrack.telemetryF64[(expectedSamples - 1) * TELEMETRY_SAMPLE_V6_WORD_COUNT + 1]).toBeCloseTo(durationS, 6);
 
-        // Bit-exact match across every 84-f64 telemetry word between CSV source & decoded FS01RPL5.
         expect(impTrack.telemetryF64.length).toBe(solvedTrack.telemetryF64.length);
         const aView = new BigUint64Array(
           solvedTrack.telemetryF64.buffer,
@@ -347,7 +342,6 @@ describe('WP-3: IO-01 FS01RPL5 v1.1 dedup, IO-02 6001-frame archive, IO-06 Worke
   }, 30_000);
 
   it('HOST-04: disables Parquet export on Web with clear desktop-required notice and handles desktop success/cancel/write-error without unhandled rejections', async () => {
-    // 1. Structural verification of TopInstrumentBar.tsx Parquet capability gating & async error catch
     const topBarSrc = readFileSync(
       resolve(HERE, '../src/ui/components/TopInstrumentBar.tsx'),
       'utf8',
@@ -363,7 +357,6 @@ describe('WP-3: IO-01 FS01RPL5 v1.1 dedup, IO-02 6001-frame archive, IO-06 Worke
       async registerSweepResult() {},
     } as unknown as PhysicsWorkerClient;
 
-    // 2. Web host (no native runner): canExportParquet=false, exportParquet resolves null + toast, zero unhandled rejection.
     const webToasts: string[] = [];
     const webCtrl = createSweepController({
       getClient: () => fakeLiveClient,
@@ -385,7 +378,6 @@ describe('WP-3: IO-01 FS01RPL5 v1.1 dedup, IO-02 6001-frame archive, IO-06 Worke
     expect(webCtrl.lastError()).toContain('桌面端');
     await webCtrl.dispose();
 
-    // 3. Desktop host: cover success, cancel, and write-error paths cleanly.
     const desktopToasts: string[] = [];
     let nextExportBehavior: 'success' | 'cancel' | 'error' = 'success';
     const mockNativeRunner: NativeSweepRunner = {
@@ -455,21 +447,18 @@ describe('WP-3: IO-01 FS01RPL5 v1.1 dedup, IO-02 6001-frame archive, IO-06 Worke
     const res = await desktopCtrl.startSweep({ durationS: 0.2 });
     expect(res?.status).toBe('completed');
 
-    // (a) Success
     nextExportBehavior = 'success';
     const okRes = await desktopCtrl.exportParquet();
     expect(okRes).toEqual({ saved: true, path: '/tmp/ok.parquet', byteLength: 2048 });
     expect(desktopToasts.at(-1)).toContain('已导出 Parquet');
     expect(desktopCtrl.lastError()).toBeNull();
 
-    // (b) User cancelled save dialog
     nextExportBehavior = 'cancel';
     const cancelRes = await desktopCtrl.exportParquet();
     expect(cancelRes).toEqual({ saved: false, path: null, byteLength: 0 });
     expect(desktopToasts.at(-1)).toContain('已取消 Parquet');
     expect(desktopCtrl.lastError()).toBeNull();
 
-    // (c) Native write error -> caught, toasted, recorded in lastError, resolves null (no unhandled rejection!)
     nextExportBehavior = 'error';
     const errRes = await desktopCtrl.exportParquet();
     expect(errRes).toBeNull();

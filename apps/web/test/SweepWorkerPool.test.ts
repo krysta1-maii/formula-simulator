@@ -47,7 +47,6 @@ class MockClient implements SweepPoolClient {
 
 type ExecuteHook = (task: SweepCellTask, emit: SweepCellEmitter) => void | Promise<void>;
 
-/** Explicit in-memory adapter: these tests contain no browser Worker or WASM execution. */
 class MockSweepAdapter implements SweepWorkerAdapter {
   readonly started: number[] = [];
   readonly tasks: SweepCellTask[] = [];
@@ -343,7 +342,6 @@ describe('SweepWorkerPool with explicit mock adapters (no browser/WASM performan
     expect(adapter.started).toEqual([0, 1]);
     expect(clients.flatMap((client) => client.cancellations)).toEqual(['cancel-run', 'cancel-run']);
     expect(adapter.tasks.every((task) => task.signal.aborted)).toBe(true);
-    // R4-F20: cancelSweep must NOT resolve until executeRun finally clears this.active!
     expect(cancelResolved).toBe(false);
 
     const cancel2 = pool.cancelSweep('cancel-run');
@@ -363,7 +361,6 @@ describe('SweepWorkerPool with explicit mock adapters (no browser/WASM performan
     expect(sink.progress.at(-1)?.completedCount).toBe(2);
     expect(pool.getResult('cancel-run')).toBe(result);
 
-    // Immediate rerun right after cancelSweep resolves must NEVER hit E_BUSY!
     const rerun = await pool.startSweep(request('rerun-after-cancel'));
     expect(rerun.status).toBe('completed');
     expect(rerun.completedCount).toBe(256);
@@ -501,14 +498,12 @@ describe('SweepWorkerPool with explicit mock adapters (no browser/WASM performan
       },
     });
 
-    // 1. Transient init rejection must NOT permanently poison worker.initPromise.
     await expect(pool.startSweep(request('init-fail-1'))).rejects.toMatchObject({ code: 'E_WASM_INIT' });
     await pool.releaseResult('init-fail-1');
     const recovered = await pool.startSweep(request('init-recover-2'));
     expect(recovered.status).toBe('completed');
     expect(recovered.completedCount).toBe(256);
 
-    // 2. Simulate worker crash (disposed = true) -> pool flags hasBrokenWorker and auto-replaces via replaceWorkerClient.
     flaky.disposed = true;
     expect(pool.hasBrokenWorker).toBe(true);
     const rebuilt = await pool.startSweep(request('after-crash-3'));

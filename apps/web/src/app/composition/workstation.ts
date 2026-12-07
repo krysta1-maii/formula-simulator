@@ -227,10 +227,6 @@ import {
 
 export const LIVE_DERIVED_REFRESH_INTERVAL_MS = 100;
 
-/**
- * Default camera projection per preset, mirroring `CAMERA_PRESETS` in `@fs01/renderer`
- * without statically importing `@fs01/renderer` into the initial shell chunk.
- */
 export const CAMERA_PRESET_DEFAULT_PROJECTION: Readonly<Record<CameraPresetName, CameraProjection>> = Object.freeze({
   threeQuarter: 'perspective',
   side: 'orthographic',
@@ -586,17 +582,6 @@ interface ProgressiveTrackBuffer {
   totalSampleCount: number;
 }
 
-/**
- * Composition root for the v0.10.0 dual-state-machine workstation architecture.
- *
- * Orthogonal state machines bridged by a unified O(1) main-thread cursor:
- * - **State Machine A (`physicsEpisode`)**: deterministic `(SpecV3 + SetupV3, ConditionV3, ExcitationProgramV1 | null) -> EpisodeBundleV1`
- *   via Tauri native `rayon` (`fs01_solve_episode_bundle`) or Web Worker chunked `episodeSolve` (`episodeEpoch` preemption).
- * - **Unified Cursor Bridge (`transport`)**: main-thread zero-IPC `Float64Array(144 + 30)` frame evaluation,
- *   play/pause/±10ms/seek/loop/rate/focusTrackId, completely retiring Worker `openReplay / seekReplay / closeReplay` locks (`E_BUSY` eradicated).
- * - **State Machine B (`viewportObserver` / `rigViewport` / `graphicsSettings`)**: pure read-only 3D visual observer
- *   binding `TrackGeometrySnapshot` + `ViewportObserverState` with demand-driven idle hibernation (`renderer.isVisualSettled()`).
- */
 export function createWorkstationStore(options: WorkstationStoreOptions = {}): WorkstationStore {
   const posterPalette = options.posterPalette ?? createPosterPalette(OSCILLOSCOPE_PALETTE);
   const desktop = isTauriDesktop();
@@ -609,7 +594,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     nativeSweep: options.capabilities?.nativeSweep ?? desktop,
   });
 
-  // Load persisted config and normalize legacy provingGround -> single rig view.
   const persisted = loadPersistedRigConfig(options.storage);
   const legacyHadProvingGround = persisted.config.condition.venue === 'provingGround';
   const baselineSpecVal: SpecV3 = { ...RIG_DEFAULTS.spec };
@@ -630,7 +614,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     cameraMode: 'preset',
   });
 
-  // Preset libraries (dual independent libraries)
   const vehicleLibInit = loadVehiclePresetLibrary(options.storage);
   const excitationLibInit = loadExcitationPresetLibrary(options.storage);
   const [vehiclePresets, setVehiclePresets] = createSignal<readonly VehicleTuningPreset[]>(vehicleLibInit.presets);
@@ -647,7 +630,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     legacyHadProvingGround || excitationLibInit.migratedFromLegacy,
   );
 
-  // Top-level workstation mode & session signals
   const [workspaceMode, setWorkspaceMode] = createSignal<WorkstationWorkspaceMode>('rig');
   const [leftBenchMode, setLeftBenchMode] = createSignal<BenchLeftMode>('setup');
   const [staticFeatures, setStaticFeatures] = createSignal<StaticFeatures | null>(null);
@@ -669,10 +651,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [selfTestError, setSelfTestError] = createSignal<string | null>(null);
   const [toastMessage, setToastMessage] = createSignal<string | null>(null);
 
-  // =========================================================================
-  // Episode Solver Host (Dual-host: Tauri Rayon / Web Worker / WASM fallback)
-  // =========================================================================
-
   const resolvedBindings = options.episodeBindings ?? options.presetCompareOptions?.bindings;
   const resolvedLoadBindings = options.loadEpisodeBindings ?? options.sweepOptions?.loadBindings;
   const hasExplicitEpisodeBackend = Boolean(
@@ -693,7 +671,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       initConfig: persisted.config,
     });
 
-  // Runtime handles & pre-allocated reusable frame evaluation buffers (zero per-frame alloc)
   let client: PhysicsWorkerClient | null = null;
   let renderer: RendererEngine | null = null;
   let viewportResizeObserver: ResizeObserver | null = null;
@@ -855,10 +832,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     return task;
   }
 
-  /**
-   * Fallback frame reader ONLY for legacy mock-client tests that supply
-   * `clientFactory` without an episode solver/bindings.
-   */
   function pullFallbackFrameFromClient(forceSync = false): boolean {
     if (episodeBundle() !== null) {
       return evaluateCurrentEpisodeFrame();
@@ -890,10 +863,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     return false;
   }
 
-  // =========================================================================
-  // Core Signals: Excitation Program, State Machine A, Transport, State Machine B
-  // =========================================================================
-
   const [program, setProgram] = createSignal<ExcitationProgramV1>(
     persisted.config.input.program
       ? cloneExcitationProgram(persisted.config.input.program)
@@ -906,7 +875,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     openExcTabs()[0] ?? null,
   );
 
-  // State Machine A (`PhysicsEpisodeController`) signals
   const [episodeMode, setEpisodeMode] = createSignal<EpisodeMode>(
     hasActiveExcitation(program()) || hasActiveLegacyExcitation(persisted.config.input) ? 'dynamic' : 'steady_trim',
   );
@@ -924,7 +892,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [sourceKind, setSourceKind] = createSignal<EpisodeSourceKind>('live-experiment');
   const [importedFileName, setImportedFileName] = createSignal<string | null>(null);
 
-  // Compare mode signals (tracks solved as part of State Machine A when active)
   const [comparePresetIdsSig, setComparePresetIdsSignal] = createSignal<readonly string[]>(
     vehiclePresets().slice(0, 2).map((p) => p.id),
   );
@@ -933,7 +900,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [compareBusy, setCompareBusy] = createSignal<boolean>(false);
   const [compareError, setCompareError] = createSignal<string | null>(null);
 
-  // Unified Cursor Bridge (`TimelineTransportController`) signals
   const [playState, setPlayState] = createSignal<EpisodePlayState>('paused');
   const [cursorTimeS, setCursorTimeS] = createSignal<number>(0);
   const [cursorSampleIndex, setCursorSampleIndex] = createSignal<number>(0);
@@ -943,7 +909,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [playbackRateSig, setPlaybackRateSig] = createSignal<PlaybackRate>(persisted.config.view.playbackRate);
   const [focusTrackIdSig, setFocusTrackIdSig] = createSignal<string | null>(null);
 
-  // Episode scheduler & streaming state
   const EPISODE_STEP_HZ: StepHz = 500;
   const EPISODE_SEED = 0;
   let activeEpisodeStepHz: StepHz = EPISODE_STEP_HZ;
@@ -1021,14 +986,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     }
   }
 
-  // Synthetic/legacy fallback series for benchmark & legacy mock tests
   let syntheticFallbackSeries: OscilloscopeSeries | null = null;
   const [baselineASig, setBaselineASig] = createSignal<PinnedBaselineA | null>(null);
   const [busyIoSig, setBusyIoSig] = createSignal<boolean>(false);
   const [multiTrackReadoutSig, setMultiTrackReadoutSig] = createSignal<MultiTrackCursorReadout | null>(null);
   const [frictionStateSig, setFrictionStateSig] = createSignal<FrictionCirclesStateSnapshot | null>(null);
 
-  // Helper: active track in solved EpisodeBundleV1
   function getFocusedTrack(bundleOverride?: EpisodeBundleV1 | null): EpisodeTrackDataV1 | null {
     const b = bundleOverride !== undefined ? bundleOverride : episodeBundle();
     if (!b || b.tracks.length === 0) return null;
@@ -1104,10 +1067,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     pendingResetCursor = false;
   }
 
-  /**
-   * Zero-allocation O(1) main-thread frame evaluation into pre-allocated
-   * `latestCore (144)` + `latestExtension (30)`.
-   */
   function evaluateCurrentEpisodeFrame(snapOverride?: boolean): boolean {
     const b = episodeBundle();
     const track = getFocusedTrack(b);
@@ -1139,10 +1098,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     }
     rigRenderDirty = true;
   }
-
-  // =========================================================================
-  // Apply Draft Config Helper (syncs Spec/Setup/Condition & optional Sweep client)
-  // =========================================================================
 
   async function applyConfigureNow(
     patch: { spec?: Partial<SpecV3>; setup?: Partial<SetupV3>; condition?: Partial<ConditionV3> },
@@ -1209,8 +1164,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       persistRigLayers(getFullConfig(), persistGroups, options.storage);
     }
 
-    // Notice: NEVER push draft RigConfigV3 into renderer! State Machine B stays strictly locked
-    // to the active solved track's TrackGeometrySnapshot until State Machine A commits a new bundle.
     if (!scheduleOpts?.skipAutoSolve) {
       notifyExperimentInputsChanged({
         immediate: Boolean(scheduleOpts?.immediate),
@@ -1226,10 +1179,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   ): Promise<void> {
     return enqueueConfigTask(() => applyConfigureNow(patch, persistGroups, scheduleOpts));
   }
-
-  // =========================================================================
-  // 1. SetupTabsController (11 Subsystems + Sketch Plates + Vehicle Presets)
-  // =========================================================================
 
   const resolvedPlates: Record<SubsystemId, SketchPlateDescriptor> = Object.fromEntries(
     SUBSYSTEM_IDS.map((id) => {
@@ -1598,10 +1547,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       };
     },
   };
-
-  // =========================================================================
-  // 2. ExcitationTabsController (ConditionV3 Baseline + Fan-Curve + Presets)
-  // =========================================================================
 
   const isProgramActive = (): boolean =>
     episodeMode() === 'dynamic' || hasActiveExcitation(program()) || hasActiveLegacyExcitation(input());
@@ -2140,7 +2085,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         setActiveExcTab(dims[0] ?? null);
         setActiveExcitationPresetId(preset.id);
       });
-      // Selecting a new excitation preset resets cursor to t = 0 per v0.10.0 §2.3.
       await enqueueConfigure(
         { condition: { ...preset.condition, venue: 'rig' } },
         ['condition'],
@@ -2247,10 +2191,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       };
     },
   };
-
-  // =========================================================================
-  // 4 & 5. State Machine B: ViewportObserverController, RigViewport, Graphics
-  // =========================================================================
 
   const [viewportMounted, setViewportMounted] = createSignal(false);
   const [hoveredSubsystem, setHoveredSubsystem] = createSignal<SubsystemId | null>(null);
@@ -2562,15 +2502,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       unbindViewportInteractions = null;
       renderer = created;
 
-      // VIEW-02: Re-read the LATEST committed focused track geometry and viewport observer state
-      // after `await factory(...)` resolves so geometry/layer/focus updates committed during async
-      // renderer initialization are never overwritten by stale pre-await snapshots.
       const latestCfg = getFullConfig();
       const latestFocusedTrack = getFocusedTrack();
       const latestGeometry = latestFocusedTrack?.geometrySnapshot ?? createTrackGeometrySnapshot(latestCfg);
       const latestViewportState = buildViewportObserverState();
 
-      // Lock State Machine B to the latest active solved TrackGeometrySnapshot + pure ViewportObserverState.
       if (typeof created.setTrackGeometry === 'function') {
         created.setTrackGeometry(latestGeometry);
       } else {
@@ -2750,7 +2686,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
   };
 
-  // Pure State Machine B facade (`ViewportObserverController`) — zero physics side effects!
   const viewportObserver: ViewportObserverController = {
     state: buildViewportObserverState,
     overlayVisibility,
@@ -2837,10 +2772,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       oscilloscopeStack.setUnits(units);
     },
   };
-
-  // =========================================================================
-  // 3. OscilloscopeStackController (M3 EpisodeBundle + Multi-Track + G-G + Friction)
-  // =========================================================================
 
   let frictionRenderer: FrictionCirclesRenderer | null = null;
   let ggRenderer: GgDiagramRenderer | null = null;
@@ -3096,15 +3027,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     });
   }
 
-  // =========================================================================
-  // State Machine A: Commit, Streaming Progress, Scheduler, Cancel, File Modes
-  // =========================================================================
-
-  /**
-   * STATE-01: Atomically restores `multiLane` tracks, focus, solved/total counts,
-   * baseline A, 3D geometry, and cursor back to the committed `episodeBundle()`
-   * (or clears progressive preview buffers when no bundle has been committed yet).
-   */
   function restoreCommittedEpisodeToOscilloscope(): void {
     const committed = episodeBundle();
     progressivePreviewActive = false;
@@ -3224,9 +3146,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       lastSolvedFingerprint = commitOpts.fingerprint;
     }
 
-    // IO-03: Attach complete immutable `{ spec, setup, condition, input }` onto each track's
-    // `TrackGeometrySnapshot.configSnapshot` on normal solve commit so poster export and
-    // downstream snapshots read strictly from the solved focused track, never uncommitted drafts.
     if (bundle.sourceKind === 'live-experiment') {
       const committedCondition: ConditionV3 = commitOpts.solvedCondition
         ? { ...commitOpts.solvedCondition, venue: 'rig' }
@@ -3319,10 +3238,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       }
     });
 
-    // Clear synthetic fallback when a real EpisodeBundle commits.
     syntheticFallbackSeries = null;
 
-    // Load zero-copy bundle into M3 MultiLaneOscilloscope (handles viewport & caliper clamping).
     const singleBaselineA = bundle.tracks.length <= 1 ? (baselineASig()?.series ?? null) : null;
     syncingCursorFromTransport = true;
     try {
@@ -3342,7 +3259,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       syncingCursorFromTransport = false;
     }
 
-    // Reconcile or clear stale frozenAtFlag after duration shrink / truncation / mode change.
     const existingFlag = frozenAtFlag();
     if (existingFlag) {
       const maxDur = focusedTrack?.totalDurationS ?? 0;
@@ -3354,14 +3270,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       }
     }
 
-    // Update compareResults if in multi-track compare mode.
     if (compareActive() && bundle.tracks.length >= 2 && bundle.sourceKind === 'live-experiment') {
       setCompareResults(buildPresetComparisonTracksFromBundle(bundle));
     } else if (!compareActive()) {
       setCompareResults([]);
     }
 
-    // Lock State Machine B 3D geometry to the solved focused track snapshot & evaluate frame!
     applyTrackGeometryToRenderer(focusedTrack?.geometrySnapshot ?? null);
     pendingSeekDiscontinuity = true;
     accumulatedSimAdvanceS = 0;
@@ -3408,7 +3322,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       void episodeSolverHost.cancel(prevEpoch).catch(() => undefined);
     }
     if (progressivePreviewActive) {
-      // Clear superseded progressive preview before launching the new epoch.
       restoreCommittedEpisodeToOscilloscope();
     }
 
@@ -3434,7 +3347,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       chunkSamples: 64,
     };
 
-    // Progressive streaming buffers for dynamic multi-chunk Web Worker solves
     const progressiveBuffers = new Map<string, ProgressiveTrackBuffer>();
     let progressiveInitialized = false;
 
@@ -3613,8 +3525,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     readonly force?: boolean;
   } = {}): void {
     if (disposed) return;
-    // In read-only imported-file mode, left-pane draft edits do NOT silently overwrite
-    // the imported replay bundle; user explicitly chooses cloneImportedToEditable() or exitImportedFile().
     if (sourceKind() === 'imported-file') {
       return;
     }
@@ -3642,7 +3552,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       return;
     }
 
-    // Manual mode (`autoSolve === false`): mark dirty without launching a solve until solveNow().
     if (!autoSolveSig() && !opts.immediate) {
       cancelPendingSolveTimers();
       batch(() => {
@@ -3666,7 +3575,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     setIsDirtySig(true);
 
     if (!isDynamic) {
-      // SteadyTrim (`N = 1, T = 0`): RAF-throttled immediate re-solve (< 1ms).
       if (dynamicDebounceTimer !== null) {
         clearTimeout(dynamicDebounceTimer);
         dynamicDebounceTimer = null;
@@ -3693,7 +3601,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       return;
     }
 
-    // DynamicEpisode (`autoSolve = true`): 150ms trailing debounce with monotonic epoch preemption.
     steadyTrimRafGen += 1;
     if (steadyTrimRafId !== 0 && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(steadyTrimRafId);
@@ -3771,7 +3678,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           bank: track.geometrySnapshot.bank,
         };
 
-    // SIM-03: Preserve either ExcitationProgramV1 or legacy InputV3.excitation cleanly.
     let nextProgram: ExcitationProgramV1;
     let nextInput: InputV3;
     let nextDurationOverride: number | null = null;
@@ -3925,10 +3831,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     exitImportedFile,
   };
 
-  // =========================================================================
-  // Unified Main-Thread O(1) Transport Controller (`TimelineTransportController`)
-  // =========================================================================
-
   const transport: TimelineTransportController = {
     playState,
     cursorTimeS,
@@ -3943,7 +3845,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const b = episodeBundle();
       const track = getFocusedTrack(b);
       if (!b || !track || b.mode === 'steady_trim' || track.sampleCount <= 1 || track.totalDurationS <= 0) {
-        // SteadyTrim (N=1, T=0) cannot play — strictly remains paused!
         setPlayState('paused');
         return;
       }
@@ -3951,7 +3852,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       let nextTime = cursorTimeS();
       let nextIdx = cursorSampleIndex();
       if (!loopSig() && nextTime >= maxDur - 1e-9) {
-        // Single-shot finished at end -> restart cleanly from t = 0.
         nextTime = 0;
         nextIdx = 0;
         pendingSeekDiscontinuity = true;
@@ -4062,7 +3962,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const b = episodeBundle();
       const track = getFocusedTrack(b);
       if (!b || !track || track.sampleCount <= 0) {
-        // Fallback when legacy compare series exists without EpisodeBundle.
         const primary = getPrimaryDisplaySeries();
         if (primary && primary.count > 0) {
           const safeT = Number.isFinite(tSec) ? Math.max(0, tSec) : 0;
@@ -4151,11 +4050,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         }
       });
 
-      // Zero Worker IPC: immediately lock 3D rig geometry to the focused track snapshot & evaluate frame!
       applyTrackGeometryToRenderer(target.geometrySnapshot);
       evaluateCurrentEpisodeFrame(playState() === 'paused');
 
-      // Synchronously switch M3 oscilloscope focus track (bold primary trace + friction circles + G-G highlight dot).
       syncingCursorFromTransport = true;
       try {
         const readout = multiLane.setFocusTrack(target.id);
@@ -4174,10 +4071,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       refreshLaneDerivedSignals();
     },
   };
-
-  // =========================================================================
-  // Flag Jump, Multi-Preset Compare (via EpisodeBundle), and Replay I/O
-  // =========================================================================
 
   async function jumpToFlag(flag: KeypointAnchor): Promise<void> {
     const normalized = multiLane.normalizeAnchor(flag) ?? flag;
@@ -4199,7 +4092,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setOscCursorTimeSec(normalized.simTimeSec);
       setFrozenAtFlag(normalized);
     });
-    // Enable dual-layer force X-ray on the 3D rig via State Machine B (zero physics side effects!).
     viewportObserver.highlightDualForceXray(true);
     rigRenderDirty = true;
     refreshLaneDerivedSignals();
@@ -4232,7 +4124,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     setCompareError(null);
 
     try {
-      // Legacy custom runner / explicit presetCompareOptions.worker compatibility path
       if (customCompareRunner || hasExplicitLegacyCompareWorker) {
         const cond: ConditionV3 = { ...condition(), venue: 'rig' };
         const prog = cloneExcitationProgram(program());
@@ -4309,7 +4200,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         return tracks;
       }
 
-      // Unified v0.10.0 EpisodeBundle multi-track compare path (full 174-f64 3D frames + 84-f64 telemetry!)
       const trackSpecs: EpisodeTrackSpec[] = selectedPresets.map((p) => ({
         id: p.id,
         label: p.name,
@@ -4459,8 +4349,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         return result;
       }
 
-      // `.fs01replay` export:
-      // 1) Imported file re-export directly from cached validated raw FS01RPL5 bytes.
       if (sourceKind() === 'imported-file' && importedReplayRawBytes) {
         const data = compression === 'gzip'
           ? await compressDeterministicGzip(importedReplayRawBytes)
@@ -4485,8 +4373,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         return result;
       }
 
-      // 2) Live-experiment active track deterministic FS01RPL5 v1.1 encode off the UI main thread
-      //    via background Episode Worker (or injected WASM bindings in Node/test fallback).
       if (b && track) {
         const trackMeta = lastSolvedTracksMeta.get(track.id);
         const cfgSnap = track.geometrySnapshot.configSnapshot ?? null;
@@ -4547,7 +4433,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         }
       }
 
-      // 3) Fallback to lock-free live-ring export on legacy client when WASM bindings are not directly available.
       if (client && client.isReady && typeof client.exportReplay === 'function') {
         const result = await client.exportReplay({
           format,
@@ -4619,7 +4504,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         );
       }
 
-      // Cancel any pending live solve cleanly and claim monotonic epoch BEFORE async decode steps (STATE-02).
       cancelPendingSolveTimers();
       const prevInFlight = inFlightSolveEpoch;
       myEpoch = ++episodeEpochCounter;
@@ -4629,7 +4513,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         void episodeSolverHost.cancel(prevInFlight).catch(() => undefined);
       }
 
-      // Preserve uncompressed raw FS01RPL5 copy for re-export before transferring buffer to Worker.
       const cachedRawBytes = await decodeReplayContainerBytes(transferBuffer.slice(0));
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during replay import');
@@ -4652,7 +4535,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during replay import');
       }
-      // STATE-02: Re-verify epoch fence after async decodeReplay before mutating any state.
       if (myEpoch !== activeSolveEpoch) {
         showToast('回放导入已过期，保留当前最新求解结果');
         throw new ProtocolException('E_CANCELLED', '回放导入已被更新的求解操作取代');
@@ -5236,10 +5118,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
   };
 
-  // =========================================================================
-  // SweepController integration (lock-free dual-parameter heatmap room)
-  // =========================================================================
-
   const resolveSweepOptions = (raw?: WorkstationSweepOptions): SweepControllerOptions => {
     const { sweepClientFactory, loadBindings, poolFactory, ...rest } = raw ?? {};
     const hasCustomPoolOverride = Boolean(poolFactory || sweepClientFactory || loadBindings);
@@ -5352,10 +5230,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     resolveSweepOptions(options.sweepOptions),
   );
 
-  // =========================================================================
-  // Main-thread Render Loop (O(1) Transport + Demand-Driven Idle Hibernation)
-  // =========================================================================
-
   function getRendererTargetFrameIntervalMs(activeRenderer: RendererEngine): number {
     if (typeof activeRenderer.getTargetFrameIntervalMs === 'function') {
       const interval = activeRenderer.getTargetFrameIntervalMs();
@@ -5422,8 +5296,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       } else {
         syncMultiLaneDerivedThrottled(nowMs);
       }
-      // VIEW-03: Continuous playback marks throttled `playbackRenderDirty` instead of
-      // forcing an unthrottled render on every rAF tick, keeping `fpsCap` strictly enforced.
       playbackRenderDirty = true;
       playbackAdvanced = true;
     } else if (
@@ -5437,7 +5309,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       refreshLaneDerivedSignals(nowMs);
     }
 
-    // Fallback frame read for legacy mock-client tests that do not supply an EpisodeBundle.
     if (!b && !hasLatestFrame) {
       pullFallbackFrameFromClient(false);
     }
@@ -5460,7 +5331,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
       if (needsRender) {
         const targetIntervalMs = getRendererTargetFrameIntervalMs(renderer);
-        // Only discrete interactive changes (`rigRenderDirty`, `cameraDirty`) bypass `fpsCap`.
         const forceRender = rigRenderDirty || cameraDirty;
         if (shouldRenderRigFrame(nowMs, lastRigRenderMs, targetIntervalMs, forceRender)) {
           const rigDtS = Number.isFinite(lastRigRenderMs)
@@ -5502,7 +5372,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
               }
             },
             () => {
-              // Ignore transient per-frame render failure.
             },
           ).finally(() => {
             renderInFlight = false;
@@ -5528,10 +5397,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       rafId = 0;
     }
   }
-
-  // =========================================================================
-  // Worker Boot, Backward-Compatible Transport Facades, Self-Tests, Poster, Dispose
-  // =========================================================================
 
   async function bootWorker(): Promise<BackendReady> {
     if (disposed) {
@@ -5565,11 +5430,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           try {
             await activeClient.dispose();
           } catch {
-            // Ignore disposal errors after store teardown.
           }
           throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during worker boot');
         }
-        // Always keep legacy Sweep client paused — v0.10.0 never runs an infinite 60Hz live clock!
         if (typeof activeClient.control === 'function') {
           await activeClient.control('pause');
           if (disposed) {
@@ -5577,7 +5440,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
             try {
               await activeClient.dispose();
             } catch {
-              // Ignore disposal errors after store teardown.
             }
             throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during worker pause');
           }
@@ -5608,7 +5470,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
               resetViewport: true,
             });
           } catch {
-            // Pure mock-client tests without WASM bindings fall back cleanly to client frame reads.
             pullFallbackFrameFromClient(true);
           }
         } else {
@@ -5622,7 +5483,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         try {
           await activeClient.dispose();
         } catch {
-          // Ignore cleanup errors on failed boot.
         }
         if (!disposed) {
           const msg = error instanceof Error ? error.message : String(error);
@@ -5632,7 +5492,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       }
     }
 
-    // Standalone Episode-only boot (e.g. Node/Tauri/test store with episodeSolver/episodeWorkerClient/episodeBindings)
     try {
       const solved = await triggerEpisodeSolve({
         resetCursor: true,
@@ -5810,8 +5669,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     const capturedSimTime = cursorTimeS();
     const units = view().units;
 
-    // IO-03: Capture solved focused-track config & exact same-frame core snapshot synchronously
-    // so uncommitted left-pane drafts or playback ticks cannot mix mismatched parameters.
     let frameCore: Float64Array | null = null;
     if (b && focusedTrack && focusedTrack.sampleCount > 0) {
       const evalCore = new Float64Array(CORE_FRAME_WORD_COUNT);
@@ -6013,7 +5870,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       try {
         await c.dispose();
       } catch {
-        // Ignore already-disposed client.
       }
     }
   }
@@ -6031,11 +5887,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     workspaceMode,
     leftBenchMode,
-    // Backward-compatible facades delegating strictly to TimelineTransportController
     running: () => playState() === 'playing',
     playbackRate: playbackRateSig,
     simTime: cursorTimeS,
-    // Worker replay lock permanently retired in v0.10.0 (`E_BUSY` eradicated)
     replaySession: () => null,
     staticFeatures,
     revisions,

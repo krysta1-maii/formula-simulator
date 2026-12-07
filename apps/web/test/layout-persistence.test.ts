@@ -57,12 +57,10 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
     expect(clampPanelWidth(Number.NaN)).toBe(300);
     expect(clampPanelWidth(Number.POSITIVE_INFINITY)).toBe(300);
 
-    // Left panel: rightward drag (+dx) widens, leftward drag (-dx) narrows.
     expect(computeResizedPanelWidth(300, 310, 370, 'left-panel')).toBe(360);
     expect(computeResizedPanelWidth(300, 310, 600, 'left-panel')).toBe(420);
     expect(computeResizedPanelWidth(300, 310, 100, 'left-panel')).toBe(260);
 
-    // Right panel: leftward drag (-dx) widens, rightward drag (+dx) narrows.
     expect(computeResizedPanelWidth(300, 1130, 1070, 'right-panel')).toBe(360);
     expect(computeResizedPanelWidth(300, 1130, 800, 'right-panel')).toBe(420);
     expect(computeResizedPanelWidth(300, 1130, 1300, 'right-panel')).toBe(260);
@@ -80,7 +78,6 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
     expect(clampOscDockHeight(Number.NaN)).toBe(220);
     expect(clampOscDockHeight(Number.NEGATIVE_INFINITY)).toBe(220);
 
-    // Dragging top edge upward (-dy) grows dock height; dragging downward (+dy) shrinks it.
     expect(computeResizedOscDockHeight(220, 650, 570)).toBe(300);
     expect(computeResizedOscDockHeight(220, 650, 200)).toBe(420);
     expect(computeResizedOscDockHeight(220, 650, 820)).toBe(160);
@@ -89,7 +86,6 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
   it('saveLayoutPreferences / loadLayoutPreferences 独立读写并钳制越界值', () => {
     const storage = new MemoryStorage();
 
-    // Empty storage -> default 300/300/220.
     const empty = loadLayoutPreferences(storage);
     expect(empty.source).toBe('default');
     expect(empty.migrated).toBe(false);
@@ -100,7 +96,6 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
       oscDockHeight: 220,
     });
 
-    // Save clamped values under dedicated key with schemaVersion = 1.
     const saved = saveLayoutPreferences(
       { leftPanelWidth: 500, rightPanelWidth: 180, oscDockHeight: 90 },
       storage,
@@ -124,7 +119,6 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
       oscDockHeight: 160,
     });
 
-    // Partial v1 payload written before P3-2 (without oscDockHeight) defaults oscDockHeight cleanly.
     storage.setItem(
       FS01_LAYOUT_STORAGE_KEY,
       JSON.stringify({ schemaVersion: 1, leftPanelWidth: 340, rightPanelWidth: 360 }),
@@ -192,7 +186,6 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
   });
 
   it('schema 版本迁移：支持 v0 / 无版本旧记录迁移到 v1 并拒绝未知未来版本', () => {
-    // Legacy v0 with string-coerced widths/height & alias fields.
     const legacyStorage = new MemoryStorage();
     legacyStorage.setItem(
       FS01_LAYOUT_STORAGE_KEY,
@@ -213,7 +206,6 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
       oscDockHeight: 312,
     });
 
-    // Unversioned flat object with current field names.
     const unversioned = migrateLayoutPreferences({
       leftPanelWidth: 280,
       rightPanelWidth: 390,
@@ -227,7 +219,6 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
       oscDockHeight: 420,
     });
 
-    // Unknown future schema version -> fallback to defaults without overwriting.
     const futureStorage = new MemoryStorage();
     const futureRaw = JSON.stringify({
       schemaVersion: 99,
@@ -268,7 +259,6 @@ describe('P3-1 / P3-2 面板与示波坞拖拽边界及独立布局持久化', (
     saveLayoutPreferences({ leftPanelWidth: 385, rightPanelWidth: 260, oscDockHeight: 999 }, storage);
     expect(loadLayoutPreferences(storage).preferences.oscDockHeight).toBe(420);
 
-    // Five-layer rig config keys remain completely untouched & warning-free.
     expect(storage.getItem(STORAGE_KEYS.setupV3)).not.toBeNull();
     expect(storage.getItem(STORAGE_KEYS.conditionV3)).not.toBeNull();
     expect(storage.getItem(STORAGE_KEYS.viewV3)).not.toBeNull();
@@ -327,7 +317,6 @@ describe('三分区（3D 台架 / 调校与激励 / 示波器）拖拽比例与�
     expect(loaded.source).toBe('v1');
     expect(loaded.preferences).toEqual({ leftColumnPct: 66, stageRowPct: 32, stateSpaceCollapsed: true });
 
-    // Partial v1 payload: missing / wrong-typed fields fall back per field.
     storage.setItem(
       FS01_PANE_SPLIT_STORAGE_KEY,
       JSON.stringify({ schemaVersion: 1, leftColumnPct: '48', stageRowPct: 61.25, stateSpaceCollapsed: 'yes' }),
@@ -338,7 +327,6 @@ describe('三分区（3D 台架 / 调校与激励 / 示波器）拖拽比例与�
       stateSpaceCollapsed: false,
     });
 
-    // The legacy layout key stays untouched by pane split writes.
     expect(storage.getItem(FS01_LAYOUT_STORAGE_KEY)).toBeNull();
   });
 

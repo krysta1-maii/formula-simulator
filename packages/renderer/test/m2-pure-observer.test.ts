@@ -329,7 +329,6 @@ describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserv
 
     expect(engine.isTrackGeometryLocked()).toBe(true);
 
-    // Mutate caller's snapshot object in place -> defensive copy inside engine must stay unchanged.
     lockedSnapshot.spec.wheelbase = 3.89;
     lockedSnapshot.setup.frontWeightPct = 62.0;
     lockedSnapshot.slope = 15.0;
@@ -347,7 +346,6 @@ describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserv
     const lockedBarRef0 = car.suspension.bars.uniforms.refTorqueNm.array[0]!;
     const lockedBarArbRefF = car.suspension.bars.uniforms.refTorqueNm.array[4]!;
 
-    // Pass a radically mutated uncommitted draft RigConfigV3 through BOTH applyConfig() and renderFrame().
     const uncommittedDraft: RigConfigV3 = {
       spec: {
         ...DEFAULT_RIG_CONFIG.spec,
@@ -382,7 +380,6 @@ describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserv
     engine.applyConfig(uncommittedDraft);
     await engine.renderFrame(frame, 1 / 60, uncommittedDraft);
 
-    // Zero geometry, road tilt, CG OBB, or torsion-bar reference desync!
     expect(car.spec.wheelbase).toBeCloseTo(3.42, 9);
     expect(car.deformHooks.uniforms.values.wheelbase).toBeCloseTo(3.42, 9);
     expect(engine.roadGroup.quaternion.x).toBeCloseTo(lockedRoadQuat.x, 9);
@@ -398,7 +395,6 @@ describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserv
     expect(car.suspension.bars.uniforms.refTorqueNm.array[0]).toBeCloseTo(lockedBarRef0, 9);
     expect(car.suspension.bars.uniforms.refTorqueNm.array[4]).toBeCloseTo(lockedBarArbRefF, 9);
 
-    // Explicitly switching solved episode track via setTrackGeometry() updates everything cleanly.
     const nextSolvedTrack: TrackGeometrySnapshot = createTrackGeometrySnapshot({
       spec: { ...DEFAULT_RIG_CONFIG.spec, wheelbase: 3.76, trackFront: 1.70 },
       setup: {
@@ -472,7 +468,6 @@ describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserv
     expect(engine.cameraController.preset).toBe('side');
     expect(engine.cameraController.projection).toBe('orthographic');
 
-    // Legacy draft RigConfigV3.view in renderFrame() must NOT clobber locked ViewportObserverState.
     await engine.renderFrame(buildFrame(), 1 / 60, {
       ...DEFAULT_RIG_CONFIG,
       view: { ...DEFAULT_RIG_CONFIG.view, xray: false, showLoads: true, showAeroFlow: true },
@@ -481,7 +476,6 @@ describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserv
     expect(engine.getViewportState().showLoads).toBe(false);
     expect(engine.getViewportState().showAeroFlow).toBe(false);
 
-    // Partial ViewportObserverState update preserves untouched fields & updates graphics cleanly.
     const state2 = engine.setViewportState(
       {
         opaqueBody: true,
@@ -509,7 +503,7 @@ describe('M2 Steering Angle & Contact Shadow Source (Zero config.input.steerDeg 
     const flRad = 14 * DEG;
     const frRad = 12 * DEG;
     const frame = buildFrame({
-      frameSeq: 0, // SteadyTrim t=0 (frame_seq === 0) must still extract steer accurately
+      frameSeq: 0,
       bodyPos: [42.5, 0.04, -18.2],
       bodyEulerYzx: [4 * DEG, 67 * DEG, -3 * DEG],
       flSteerRad: flRad,
@@ -520,13 +514,11 @@ describe('M2 Steering Angle & Contact Shadow Source (Zero config.input.steerDeg 
     expect(extractWheelSteerRadFromFrame(frame.core, 1)).toBeCloseTo(frRad, 6);
     expect(extractFrontSteerRadFromFrame(frame.core)).toBeCloseTo(0.5 * (flRad + frRad), 6);
 
-    // Invariant under SE(2) canonicalization
     const dstCore = new Float64Array(CORE_FRAME_WORD_COUNT);
     const dstExt = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
     canonicalizeFramePair(frame.core, frame.extension, dstCore, dstExt);
     expect(extractFrontSteerRadFromFrame(dstCore)).toBeCloseTo(0.5 * (flRad + frRad), 6);
 
-    // Unpopulated all-zero wheel_quat gracefully returns 0
     const zeroFrame = buildFrame({ zeroWheelQuats: true });
     expect(extractWheelSteerRadFromFrame(zeroFrame.core, 0)).toBeNull();
     expect(extractFrontSteerRadFromFrame(zeroFrame.core)).toBe(0);
@@ -552,7 +544,6 @@ describe('M2 Steering Angle & Contact Shadow Source (Zero config.input.steerDeg 
 
     const car = engine.getCar() as CarAssembly;
 
-    // 1. Straight wheels in frame (0 deg), conflicting draft input.steerDeg = +18 deg
     const straightFrame = buildFrame({ frameSeq: 0, simTime: 0, flSteerRad: 0, frSteerRad: 0 });
     await engine.renderFrame(straightFrame, 1 / 60, {
       ...DEFAULT_RIG_CONFIG,
@@ -574,7 +565,6 @@ describe('M2 Steering Angle & Contact Shadow Source (Zero config.input.steerDeg 
     const flFwdStraight = new Vector3(1, 0, 0).applyQuaternion(q0);
     expect(Math.atan2(-flFwdStraight.z, flFwdStraight.x)).toBeCloseTo(0, 4);
 
-    // 2. Steered front wheels (FL=+14 deg, FR=+12 deg), conflicting draft input.steerDeg = -18 deg
     const steeredFrame = buildFrame({
       frameSeq: 1,
       simTime: 0.01,
@@ -631,8 +621,6 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
     expect(baselineCreated).toBeGreaterThan(0);
     expect(baselineActive).toBe(baselineCreated);
 
-    // Build a deterministic 12.00s episode (1,201 samples at 100 Hz) with varying speed,
-    // brake temperatures, bottoming bumps, and tire slip.
     const sampleCount = 1201;
     const sampleAt = (idx: number): FrameTelemetryInput => {
       const clamped = Math.max(0, Math.min(sampleCount - 1, idx));
@@ -658,7 +646,6 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
     const streamMesh = fx.root.getObjectByName('fx-aero-streamlines') as any;
     expect(streamMesh).toBeTruthy();
 
-    // Deterministic PRNG for 1,000 mixed forward/backward/random seeks
     let rng = 0x12345678;
     const nextInt = (max: number): number => {
       rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
@@ -678,21 +665,17 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
       let seekDiscontinuity = false;
 
       if (mode === 0 || mode === 1) {
-        // Continuous forward playback (+10ms)
         nextIdx = Math.min(sampleCount - 1, currentIdx + 1);
         simAdvanceS = (nextIdx - currentIdx) * 0.01;
         if (simAdvanceS > 0) forwardContinuousCount += 1;
       } else if (mode === 2) {
-        // Single-step backward scrub (-10ms)
         nextIdx = Math.max(0, currentIdx - 1);
         simAdvanceS = (nextIdx - currentIdx) * 0.01;
         if (simAdvanceS < 0) backwardSeekCount += 1;
       } else if (mode === 3) {
-        // Pause / frozen re-render (simAdvanceS === 0)
         nextIdx = currentIdx;
         simAdvanceS = 0;
       } else {
-        // Random long jump across [0, 12s]
         nextIdx = nextInt(sampleCount);
         simAdvanceS = (nextIdx - currentIdx) * 0.01;
         seekDiscontinuity = true;
@@ -708,11 +691,9 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
 
       const stats = fx.getStats();
 
-      // 1. Streamlines NEVER vanish or flicker on forward/backward/pause/jump when moving with downforce!
       expect(stats.activeStreamlines).toBe(12);
       expect(streamMesh.visible).toBe(true);
 
-      // 2. Brake glow is STRICTLY instantaneously driven by current frame brake_disc_temp_c (never disturbed by seek!)
       const expectedFrontGlow = computeBrakeGlowIntensity(
         frame.core[CORE_FRAME_OFFSETS.brake_disc_temp_c]!,
       );
@@ -722,7 +703,6 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
       expect(stats.brakeGlowIntensities[0]).toBeCloseTo(expectedFrontGlow, 6);
       expect(stats.brakeGlowIntensities[2]).toBeCloseTo(expectedRearGlow, 6);
 
-      // 3. Backward seek or jump cleanly resets transient sparks & smoke without leaking GPU resources
       const isJumpOrReverse =
         seekDiscontinuity
         || simAdvanceS < -1e-6
@@ -742,7 +722,6 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
     expect(backwardSeekCount).toBeGreaterThan(100);
     expect(jumpSeekCount).toBe(200);
 
-    // Zero GPU resource growth across all 1,000 bidirectional seeks!
     const afterStats = tracker.getStats();
     expect(afterStats.totalCreated).toBe(baselineCreated);
     expect(afterStats.totalActive).toBe(baselineActive);
@@ -774,7 +753,6 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
       aeroFlapRad: [-0.32, -0.25] as const,
     };
 
-    // Jump to t = 1.42s, step -10ms to 1.41s, step +10ms back to 1.42s, jump to 8.90s, jump back to 1.42s:
     streamlines.update({ ...common, simTime: 1.42, dtS: 0 });
     const phaseAt142 = streamlines.getPhase();
     expect(phaseAt142).toBeCloseTo(computeAnalyticStreamlinePhase(1.42), 12);
@@ -794,20 +772,17 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
     expect(streamlines.getPhase()).toBeCloseTo(phaseAt142, 12);
     expect(streamlines.getActiveStreamlines()).toBe(12);
 
-    // Pause freeze at t = 0.0s (default steadyTrimFlowPreview = false): wallDtS does NOT advance phase
     streamlines.update({ ...common, simTime: 0, dtS: 0, wallDtS: 0.05, steadyTrimFlowPreview: false });
     expect(streamlines.getPhase()).toBe(0);
     streamlines.update({ ...common, simTime: 0, dtS: 0, wallDtS: 0.05, steadyTrimFlowPreview: false });
     expect(streamlines.getPhase()).toBe(0);
 
-    // Optional steady-trim wind-tunnel visual preview advances phase smoothly from wallDtS
     streamlines.update({ ...common, simTime: 0, dtS: 0, wallDtS: 0.05, steadyTrimFlowPreview: true });
     const previewPhase1 = streamlines.getPhase();
     expect(previewPhase1).toBeGreaterThan(0);
     streamlines.update({ ...common, simTime: 0, dtS: 0, wallDtS: 0.05, steadyTrimFlowPreview: true });
     expect(streamlines.getPhase()).not.toBeCloseTo(previewPhase1, 4);
 
-    // Leaving steadyTrimFlowPreview immediately restores exact deterministic simTime phase
     streamlines.update({ ...common, simTime: 1.42, dtS: 0, wallDtS: 0.05, steadyTrimFlowPreview: false });
     expect(streamlines.getPhase()).toBeCloseTo(phaseAt142, 12);
 
@@ -829,7 +804,6 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
     const pp = engine.getPostProcessing();
     vi.spyOn(pp!, 'render').mockResolvedValue(undefined);
 
-    // 1. Continuous forward playback emits sparks
     for (let i = 1; i <= 6; i += 1) {
       const f = buildFrame({
         frameSeq: i,
@@ -847,7 +821,6 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
     expect(playingStats.activeStreamlines).toBe(12);
     expect(playingStats.brakeGlowIntensities[0]).toBeGreaterThan(0.5);
 
-    // 2. Orbit camera while paused (wallDtS = 0.05 drives camera, simAdvanceS = 0 freezes FX)
     const thetaBefore = engine.cameraController.getSnapshot().theta;
     engine.cameraController.orbitBy(0.35, 0);
     const pausedFrame = buildFrame({
@@ -863,7 +836,6 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
     expect(engine.cameraController.getSnapshot().theta).toBeGreaterThan(thetaBefore + 0.05);
     expect(engine.getStats().fxStats.activeSparks).toBe(playingStats.activeSparks);
 
-    // 3. Backward seek clears sparks while keeping streamlines & instantaneous brakeGlow intact
     const rewoundFrame = buildFrame({
       frameSeq: 5,
       simTime: 0.10,
@@ -890,10 +862,8 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
 describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.isVisualSettled)', () => {
   it('converges CameraController.isSettled() across orbit, zoom, pan, drag, animated presets, and auto-rotate', () => {
     const cam = createCameraController({ width: 1280, height: 720 });
-    // Constructor applies immediate threeQuarter preset -> settled right away
     expect(cam.isSettled()).toBe(true);
 
-    // 1. Orbit wakes immediately and converges within finite damping steps
     cam.orbitBy(0.35, -0.15);
     expect(cam.isSettled()).toBe(false);
     let steps = 0;
@@ -908,7 +878,6 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
     cam.update(1 / 60);
     expect(cam.getPoseRevision()).toBe(settledRev);
 
-    // 2. Zoom & Pan wake and converge
     cam.zoomBy(1.4);
     expect(cam.isSettled()).toBe(false);
     for (let i = 0; i < 120 && !cam.isSettled(); i += 1) cam.update(1 / 60);
@@ -919,7 +888,6 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
     for (let i = 0; i < 120 && !cam.isSettled(); i += 1) cam.update(1 / 60);
     expect(cam.isSettled()).toBe(true);
 
-    // 3. Active drag keeps camera unsettled even with zero movement until drag ends
     cam.setDragging(true);
     expect(cam.isSettled()).toBe(false);
     cam.update(0.5);
@@ -928,7 +896,6 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
     cam.update(1 / 60);
     expect(cam.isSettled()).toBe(true);
 
-    // 4. Animated preset transition stays unsettled until t >= 1
     cam.setPreset('side');
     expect(cam.isSettled()).toBe(false);
     cam.update(0.4);
@@ -937,7 +904,6 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
     expect(cam.isSettled()).toBe(true);
     expect(Math.abs(cam.getSnapshot().theta - Math.PI / 2)).toBeLessThan(CAMERA_SETTLE_ANGLE_EPS);
 
-    // 5. Auto-rotate stays unsettled until turned off & damped
     cam.setAutoRotate(true);
     expect(cam.isSettled()).toBe(false);
     cam.update(0.2);
@@ -972,7 +938,6 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
       }
     });
 
-    // Before first render, viewport has unrendered initial visual state
     expect(engine.isCameraSettled()).toBe(true);
     expect(engine.isVisualSettled()).toBe(false);
 
@@ -981,7 +946,6 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
     expect(engine.isCameraSettled()).toBe(true);
     expect(engine.isVisualSettled()).toBe(true);
 
-    // Wakeup 1: Orbit camera -> unsettled during damping -> settles again
     engine.cameraController.orbitBy(0.25, 0);
     expect(engine.isCameraSettled()).toBe(false);
     expect(engine.isVisualSettled()).toBe(false);
@@ -993,20 +957,17 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
     expect(engine.isCameraSettled()).toBe(true);
     expect(engine.isVisualSettled()).toBe(true);
 
-    // Wakeup 2: Instant camera projection change wakes for 1 frame, then hibernates
     engine.cameraController.setProjection('orthographic');
     expect(engine.isCameraSettled()).toBe(true);
     expect(engine.isVisualSettled()).toBe(false);
     await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
     expect(engine.isVisualSettled()).toBe(true);
 
-    // Wakeup 3: Layer visibility toggle wakes for 1 frame, then hibernates
     engine.setViewportState({ showLoads: false });
     expect(engine.isVisualSettled()).toBe(false);
     await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
     expect(engine.isVisualSettled()).toBe(true);
 
-    // Wakeup 4: TrackGeometrySnapshot switch wakes for 1 frame, then hibernates
     engine.setTrackGeometry(
       createTrackGeometrySnapshot({
         ...DEFAULT_RIG_CONFIG,
@@ -1017,7 +978,6 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
     await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
     expect(engine.isVisualSettled()).toBe(true);
 
-    // Wakeup 5: Concurrent mutation during in-flight render keeps visual unsettled (no dropped wakeup)
     engine.markVisualDirty();
     inFlightHook = () => {
       engine.setViewportState({ opaqueBody: false });
@@ -1027,7 +987,6 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
     await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
     expect(engine.isVisualSettled()).toBe(true);
 
-    // Wakeup 6: Active steady-trim wind-tunnel preview keeps visual unsettled while enabled
     await engine.renderFrame(frame, 1 / 60, {
       simAdvanceS: 0,
       steadyTrimFlowPreview: true,

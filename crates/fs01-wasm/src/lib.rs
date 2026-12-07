@@ -1,11 +1,5 @@
 #![recursion_limit = "256"]
 
-//! Deterministic FS-01 simulation instances and fixed-layout frame transport.
-//!
-//! Frame stepping writes 144 core and 30 extension binary64 scalars directly
-//! into caller-owned storage. JSON is confined to initialization, configuration,
-//! trim, and explicit snapshot/sweep boundaries; it is never used per frame.
-
 mod bindings;
 mod episode;
 mod frame;

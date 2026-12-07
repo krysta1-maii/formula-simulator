@@ -1,15 +1,3 @@
-/**
- * torsionBar.ts — R3-2 coaxial torsion bar + anti-roll bar GPU shader.
- *
- * ZERO per-frame CPU vertex updates: the six bars (4 corner torsion bars + 2 ARBs) are drawn as ONE
- * InstancedMesh of a static unit cylinder. A continuous helical inspection stripe (`torsionStripe.ktx2`)
- * and bipolar/unipolar thermal emissive glow are evaluated entirely in the vertex/fragment stages from
- * `torsion_twist_deg[4]`, `torsion_torque_nm[4]`, `arb_twist_deg[2]`, `arb_torque_nm[2]` uniform arrays.
- *
- * Equivalent to the legacy CPU `updateTwistedBarGeometry` (positions rotate by theta(s) while the vertex
- * texture coordinate stays fixed): on a circular cylinder this is identical to shifting the stripe
- * texture coordinate by -theta(s)/2pi, which is what the shader does (radius is invariant by construction).
- */
 import { Color, MeshStandardNodeMaterial, BufferGeometry, BufferAttribute } from 'three/webgpu';
 import {
   float,
@@ -30,7 +18,6 @@ import { Num, REF_DIMS, jsConst, tslConst, type Const, type N, type V3 } from '.
 export const TORSION_BAR_COUNT = 4;
 export const ARB_COUNT = 2;
 export const BAR_INSTANCE_COUNT = TORSION_BAR_COUNT + ARB_COUNT;
-/** Number of float uniforms updated per frame (twist[6] + torque[6] + arbForce[2] + arbHeave[2]). */
 export const BAR_PER_FRAME_UNIFORM_FLOATS = BAR_INSTANCE_COUNT * 2 + ARB_COUNT * 2;
 
 export const TORSION_VIS_GAIN = 3.0;
@@ -45,20 +32,13 @@ const DEFAULT_DRY_MASS_KG = 798;
 const DEFAULT_ARB_STIFFNESS = 60;
 
 export interface BarReferenceParams {
-  /** Per-corner static 1G reference torsion torque [FL, FR, RL, RR] (N·m). */
   readonly cornerRefTorqueNm: [number, number, number, number];
-  /** Full-scale ARB torque normalization [front, rear] (N·m). */
   readonly arbTorqueFullNm: [number, number];
-  /** Full-scale ARB force normalization [front, rear] (N). */
   readonly arbForceFullN: [number, number];
 }
 
 const clampScalar = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
-/**
- * Dynamically compute per-corner torsion bar reference torques and ARB force/torque
- * normalization from current `spec` and `setup` (zero hardcoded static constants).
- */
 export function computeBarReferenceParams(
   spec?: Partial<SpecV3> | null,
   setup?: Partial<TrackSetupRenderSnapshot> | null,
@@ -136,7 +116,6 @@ export interface Thermal {
   emissive: N;
 }
 
-/** Unipolar torsion-bar elastic-energy ramp (`applyTorsionThermalMaterial`). `ratio` = max(0,T)/T_ref. */
 export function torsionThermalG(k: Const, ratio: N): Thermal {
   const P = TORSION_PALETTE;
   const r = ratio.clamp(0, 3.2);
@@ -162,7 +141,6 @@ export function torsionThermalG(k: Const, ratio: N): Thermal {
   return { color, emissive };
 }
 
-/** Bipolar ARB roll-resistance ramp (`applyArbThermalMaterial`): +warm amber->orange-red, -cool cyan->cobalt. */
 export function arbThermalG(
   k: Const,
   signedTorqueNm: N,
@@ -196,7 +174,6 @@ export function arbThermalG(
   };
 }
 
-/** CPU mirrors for tests/diagnostics (same generic source as the shader). */
 export function torsionThermalCPU(ratio: number): { color: [number, number, number]; emissive: number } {
   const o = torsionThermalG(jsConst, new Num(ratio));
   return { color: [o.color[0].v, o.color[1].v, o.color[2].v], emissive: o.emissive.v };
@@ -211,7 +188,6 @@ export function arbThermalCPU(
   return { color: [o.color[0].v, o.color[1].v, o.color[2].v], emissive: o.emissive.v };
 }
 
-/** Helix angle endpoints (rad) for a bar: torsion (0 -> gain*twist) or ARB (mid -/+ half of gain*twist). */
 export function helixEndpointsRad(isArb: boolean, twistDeg: number, commonModeRad = 0): [number, number] {
   const rad = (twistDeg * Math.PI) / 180;
   return isArb
@@ -224,7 +200,6 @@ export interface UnitBarGeometryOptions {
   readonly radialSegs?: number;
 }
 
-/** Static unit bar: radius 1, z in [0, 1] (clamp end -> rocker end), uv = (j/radialSegs, s). */
 export function createUnitBarGeometry(opts: UnitBarGeometryOptions = {}): BufferGeometry {
   const axialSegs = opts.axialSegs ?? 28;
   const radialSegs = opts.radialSegs ?? 20;
@@ -273,18 +248,10 @@ export function createUnitBarGeometry(opts: UnitBarGeometryOptions = {}): Buffer
 }
 
 export interface TorsionBarShaderOptions {
-  /** `torsionStripe.ktx2` (top-left texel origin, wrapS = repeat, wrapT = clamp). */
   readonly stripeTexture?: unknown;
-  /**
-   * Helix sense per instance (+1 / -1). Instances oriented with a Y-rotation of pi (left side, local +Z -> world -Z)
-   * need -1 so the helix winds the same way in world space.
-   */
   readonly senseSigns?: readonly number[];
-  /** Static reference torque (N·m) per corner used for the unipolar load ratio. */
   readonly refTorqueNm?: readonly number[];
-  /** Initial vehicle spec used to compute dynamic corner reference torques & ARB normalization. */
   readonly spec?: Partial<SpecV3> | null;
-  /** Initial setup snapshot used to compute dynamic corner reference torques & ARB normalization. */
   readonly setup?: Partial<TrackSetupRenderSnapshot> | null;
   readonly geometryTier?: GeometryTier;
   readonly lifecycle?: LifecycleTrackerLike | null;
@@ -311,7 +278,6 @@ export interface TorsionBarShader {
     setup?: Partial<TrackSetupRenderSnapshot> | null,
   ): void;
   setArbCommonModeRad(axle: number, rad: number): void;
-  /** Read-only consumer of the telemetry frame: writes only per-frame uniform floats. */
   applyFrame(core: Float64Array): void;
   getPerFrameUniformFloatCount(): number;
   dispose(): void;
@@ -359,7 +325,6 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
   const color = mix(neutralColor, thermalColor, thermalMix).toVarying('vBarThermalColor');
   const emissive = isArb.select(arb.emissive, tors.emissive).mul(thermalMix).toVarying('vBarThermalEmissive');
 
-  // Fixed vertex uv: x = j/radialSegs (u0), y = axial s. Helix: u = u0 - theta(s)/2pi. Texture rows: v' = 1 - v (top-left KTX2).
   const baseUv = tslUv();
   const sAxial = baseUv.y;
   const theta = theta0.add(theta1.sub(theta0).mul(sAxial)).mul(senseId);
@@ -452,7 +417,6 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
       for (let i = 0; i < ARB_COUNT; i += 1) {
         tw[TORSION_BAR_COUNT + i] = core[arbTwistBase + i] ?? 0;
         tq[TORSION_BAR_COUNT + i] = core[arbTorqueBase + i] ?? 0;
-        // Right corner ARB force on each axle (FL=0, FR=1; RL=2, RR=3) matching frame.rs:436.
         af[TORSION_BAR_COUNT + i] = core[arbForceBase + i * 2 + 1] ?? 0;
       }
     },

@@ -25,7 +25,6 @@ macro_rules! string_enum {
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$variant => $text),+ }
             }
-            // Inherent enum-string parser used by the no_std wire boundary.
             #[allow(clippy::should_implement_trait)]
             pub fn from_str(value: &str) -> Option<Self> {
                 match value { $($text => Some(Self::$variant),)+ _ => None }
@@ -465,7 +464,6 @@ impl Default for ViewV3 {
     }
 }
 
-/// Legacy flat DEFAULTS shape used by v0.8 computeStatic and compatibility goldens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]

@@ -21,9 +21,9 @@ const FAR = 100;
 const MAGIC_TEXT = 'FS01ENV1';
 const MAGIC = Buffer.from(MAGIC_TEXT, 'ascii');
 const EXPLICIT_MANTISSA_BITS = 7;
-const QUANTIZATION_MAX_RELATIVE_ERROR = 2 ** -(EXPLICIT_MANTISSA_BITS + 1); // 0.00390625
-const HALF_FLOAT_MAX_FINITE = 0x7bff; // 65504
-const BACKGROUND = Object.freeze([12 / 255, 19 / 255, 29 / 255]); // r149 legacy Color(hex), no sRGB conversion.
+const QUANTIZATION_MAX_RELATIVE_ERROR = 2 ** -(EXPLICIT_MANTISSA_BITS + 1);
+const HALF_FLOAT_MAX_FINITE = 0x7bff;
+const BACKGROUND = Object.freeze([12 / 255, 19 / 255, 29 / 255]);
 
 const RECTANGLES = Object.freeze([
   { width: 15.0, height: 1.35, color: [4.8, 4.9, 5.0], position: [0, 7.6, 0.15], rotation: [Math.PI / 2, 0, 0] },
@@ -98,7 +98,6 @@ const LIGHTS = Object.freeze([
 ]);
 
 function insideRegularPolygon(x, y, radius, segments) {
-  // CircleGeometry is a 32-sided fan, not an analytic circle.
   for (let i = 0; i < segments; i += 1) {
     const a0 = (i / segments) * Math.PI * 2;
     const a1 = ((i + 1) / segments) * Math.PI * 2;
@@ -323,12 +322,9 @@ export function float16(value) {
 export function packFloat16(buffer) {
   const bytes = new Uint8Array(buffer.length * 2);
   const view = new DataView(bytes.buffer);
-  // Seven explicit mantissa bits bound relative quantization error below 2^-8 (0.390625%)
-  // while keeping studio-env.bin gzip9 within the 1,400 KiB non-GLB asset budget.
-  // Saturation at 0x7bff (65504) prevents rounding carry overflow to +Infinity.
   const dropBits = 10 - EXPLICIT_MANTISSA_BITS;
-  const roundBias = 1 << (dropBits - 1); // 4
-  const keepMask = (~((1 << dropBits) - 1)) & 0x7fff; // 0x7ff8
+  const roundBias = 1 << (dropBits - 1);
+  const keepMask = (~((1 << dropBits) - 1)) & 0x7fff;
   for (let i = 0; i < buffer.length; i += 1) {
     const half = float16(buffer[i]);
     const sign = half & 0x8000;

@@ -6,12 +6,6 @@ export const ISOLATION_HEADERS = Object.freeze({
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
-/**
- * Contract v5.4 §8.6.4 / R5-G07:
- * Ensure cached and offline fallback same-origin responses preserve or restore
- * COOP/COEP/CORP isolation headers so `window.crossOriginIsolated` and
- * `SharedArrayBuffer` remain available after offline reload.
- */
 export function withIsolationHeaders(response: Response): Response {
   if (!response || response.type === 'opaque' || response.status === 0) {
     return response;

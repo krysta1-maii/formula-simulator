@@ -1,4 +1,3 @@
-// Ambient declaration for asset-pipeline reference deformation module imported by renderer unit tests.
 declare module '*asset-pipeline/src/deformation.mjs' {
   export interface RefDims {
     readonly wb: number;

@@ -133,21 +133,17 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
     expect(result.height).toBe(720);
     expect(result.blob.size).toBeGreaterThan(0);
 
-    // Composite canvas MUST be released to 0x0 after export.
     expect(canvases).toHaveLength(1);
     expect(canvases[0]!.width).toBe(0);
     expect(canvases[0]!.height).toBe(0);
 
-    // Injected oscilloscope palette colors MUST drive backdrop and callout styling.
     expect(canvases[0]!.colorStops.map((stop) => stop.color)).toContain(OSCILLOSCOPE_PALETTE.canvasBg);
     expect(canvases[0]!.fillStyles).toContain(defaultPalette.accent);
     expect(canvases[0]!.strokeStyles).toContain(defaultPalette.cardBorder);
 
-    // Card clipping and maxWidth protection MUST be applied on all text lines.
     expect(canvases[0]!.clipCalls).toBeGreaterThanOrEqual(1);
     expect(canvases[0]!.fillTextCalls.every((c) => typeof c.maxWidth === 'number' && c.maxWidth > 0)).toBe(true);
 
-    // kg unit MUST be respected for loads & aero forces.
     const loadsLine = canvases[0]!.fillTextCalls.find((c) => c.text.startsWith('LOADS '));
     expect(loadsLine?.text).toContain('400.0');
     expect(loadsLine?.text).toContain('500.0');
@@ -227,7 +223,6 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
     expect(body).toBeInstanceOf(Uint8Array);
     expect((opts as { headers: Record<string, string> }).headers['x-fs01-format']).toBe('png');
 
-    // Cancelled save dialog propagates saved=false.
     invokeSpy.mockResolvedValueOnce({ saved: false, path: null, byteLength: 0 });
     const cancelled = await exportEngineeringPoster({
       source: {} as CanvasImageSource,

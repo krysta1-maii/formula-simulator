@@ -2,17 +2,10 @@ import { Vector3 } from 'three/webgpu';
 import { instanceIndex, uniformArray } from 'three/tsl';
 import type { BrakeGlowHook, LifecycleTrackerLike } from '../types';
 
-/** Contract §11.7 brake disc thermal glow constants. */
 export const BRAKE_GLOW_THRESHOLD_C = 350;
 export const BRAKE_GLOW_TEMP_SPAN_C = 850;
 export const BRAKE_GLOW_MIN_KELVIN = 673.15;
 export const BRAKE_GLOW_MAX_KELVIN = 1673.15;
-/**
- * Calibrated HDR radiation gain against raised bloom thresholds (`1.35 / 1.40 / 1.48`).
- * At 559 °C (`u ≈ 0.246`), produces `emissive.r ≈ 9.34` and linear Rec.709 luminance `≈ 2.24`
- * so heavy-braking rotors trigger warm red-orange bloom cleanly while clearcoat sidepod reflections
- * stay crisp with zero white bloom blowout.
- */
 export const BRAKE_GLOW_HDR_GAIN = 38.0;
 
 export interface BrakeGlowSample {
@@ -28,10 +21,6 @@ function clamp01(value: number): number {
   return value;
 }
 
-/**
- * Contract §11.7 intensity mapping:
- * `u = clamp((T_C - 350) / 850, 0, 1)`, strictly `0` for `T_C <= 350`.
- */
 export function computeBrakeGlowIntensity(tempC: number): number {
   if (!Number.isFinite(tempC) || tempC <= BRAKE_GLOW_THRESHOLD_C) {
     return 0;
@@ -39,10 +28,6 @@ export function computeBrakeGlowIntensity(tempC: number): number {
   return clamp01((tempC - BRAKE_GLOW_THRESHOLD_C) / BRAKE_GLOW_TEMP_SPAN_C);
 }
 
-/**
- * Contract §11.7 color temperature mapping:
- * `K = clamp(T_C + 273.15, 673.15, 1673.15)`.
- */
 export function computeBrakeGlowKelvin(tempC: number): number {
   const safeTempC = Number.isFinite(tempC) ? tempC : 20;
   const kelvin = safeTempC + 273.15;
@@ -51,10 +36,6 @@ export function computeBrakeGlowKelvin(tempC: number): number {
   return kelvin;
 }
 
-/**
- * Smooth linear-RGB blackbody ramp for `[673.15 K, 1673.15 K]`,
- * transitioning monotonically from deep dark red -> warm red-orange -> bright orange.
- */
 export function blackbodyColorFromKelvin(
   kelvin: number,
   out: [number, number, number] = [0, 0, 0],
@@ -71,9 +52,6 @@ export function blackbodyColorFromKelvin(
   return out;
 }
 
-/**
- * Evaluates full contract §11.7 brake disc thermal glow state into `out` without allocation.
- */
 export function computeBrakeGlowSample(
   tempC: number,
   out: BrakeGlowSample = {
@@ -106,13 +84,6 @@ export function computeBrakeGlowSample(
   return out;
 }
 
-/**
- * R3-4 Brake Disc Thermal Glow pass.
- *
- * Lazily allocates its TSL `uniformArray` emissive hook only when `showBrakeGlow === true`
- * and disposes it immediately when toggled off (0 GPU passes when disabled, 0 extra draw calls
- * because emission is evaluated directly on the 4-instance brake rotor `InstancedMesh`).
- */
 export class BrakeGlowFx {
   private readonly tracker: LifecycleTrackerLike | null;
   private enabled = false;
@@ -142,7 +113,6 @@ export class BrakeGlowFx {
   }
 
   getActiveDrawCalls(): number {
-    // Emissive hook rides directly on the rotor InstancedMesh shader (0 extra draw calls).
     return 0;
   }
 

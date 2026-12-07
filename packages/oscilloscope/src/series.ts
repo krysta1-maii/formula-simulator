@@ -210,15 +210,10 @@ export interface DeltaTraceResult {
 }
 
 export interface FlatWordsSeriesOptions {
-  /** Word stride per sample (defaults to `84`, or auto-detected if matching `72`). */
   readonly stride?: TelemetrySampleStride;
-  /** Expected total sample count during progressive solve (`>= sampleCount`). */
   readonly totalSampleCount?: number;
-  /** Sampling rate in Hz for O(1) uniform timestamp lookup & progressive duration (default `100`). */
   readonly sampleHz?: number;
-  /** Explicit expected total episode duration in seconds (optional). */
   readonly totalDurationS?: number | null;
-  /** Explicit active excitation window duration in seconds (optional metadata). */
   readonly activeDurationS?: number | null;
 }
 
@@ -307,13 +302,9 @@ function makeCornerForceTraces(cornerIdx: 0 | 1 | 2 | 3, corner: CornerKey): rea
 }
 
 const ALL_CORNER_FORCE_COLORS = Object.freeze([
-  // FL: cyan family
   '#45d9c8', '#2bb5a5', '#7beee1', '#1f8a7d',
-  // FR: blue family
   '#6eb2ff', '#4a90e2', '#9ccbff', '#2d6cb5',
-  // RL: coral/orange family
   '#ff865d', '#e56338', '#ffad91', '#c24822',
-  // RR: amber/gold family
   '#ddb573', '#c69546', '#f2d39c', '#9e7028',
 ] as const);
 
@@ -828,13 +819,6 @@ function resolveFlatStride(
   return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
 }
 
-/**
- * Fixed-capacity preallocated 100 Hz oscilloscope ring buffer OR zero-copy flat
- * `EpisodeBundle` random-access series storing packed 72-f64 (v5 legacy) or
- * 84-f64 (v6 / v0.10.0) telemetry records (`6,000+` samples at `100 Hz`).
- * Zero heap allocations on fast-path `fromFlatWords`, `appendBatch`, `getFieldAt`,
- * and `O(1)` uniform-grid timestamp lookup.
- */
 export class OscilloscopeSeries {
   private static _pendingFlatBacking: Float64Array | null = null;
 
@@ -854,7 +838,6 @@ export class OscilloscopeSeries {
   private _explicitTotalDurationS: number | null = null;
   private _activeDurationS: number | null = null;
 
-  // Cached excitation trigger anchor (invalidated on _version change)
   private _excitationCacheVersion = -1;
   private _excitationStartIndex = 0;
   private _excitationStartTime = 0;
@@ -882,13 +865,6 @@ export class OscilloscopeSeries {
     }
   }
 
-  /**
-   * Zero-copy factory wrapping a flat packed `Float64Array` (typically `84-f64`
-   * per sample from `EpisodeTrackDataV1.telemetryF64` or a streaming chunk buffer)
-   * without reallocating or copying sample data. Supports `sampleCount === 0`
-   * (initial streaming), `sampleCount === 1` (steady trim), and full dynamic
-   * trajectories up to `6,001+` samples.
-   */
   static fromFlatWords(
     words: Float64Array,
     sampleCount: number,
@@ -947,17 +923,14 @@ export class OscilloscopeSeries {
     return this._isFlatBacked;
   }
 
-  /** Number of currently solved/readable samples (alias of `count`). */
   get solvedSampleCount(): number {
     return this._count;
   }
 
-  /** Expected total sample count (`> count` while progressive chunk solving is in flight). */
   get totalSampleCount(): number {
     return this._isFlatBacked ? Math.max(this._count, this._totalSampleCount) : this._count;
   }
 
-  /** True while progressive episode chunks are still arriving (`totalSampleCount > solvedSampleCount`). */
   get isProgressive(): boolean {
     return this._isFlatBacked && this._totalSampleCount > this._count;
   }
@@ -966,7 +939,6 @@ export class OscilloscopeSeries {
     return this._sampleHz;
   }
 
-  /** Optional active excitation window duration in seconds, if attached. */
   get activeDurationSec(): number | null {
     return this._activeDurationS;
   }
@@ -975,7 +947,6 @@ export class OscilloscopeSeries {
     return this._sampleStride;
   }
 
-  /** True when the buffer contains valid 84-f64 v6 extension tail columns. */
   get hasV6Extension(): boolean {
     return this._sampleStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && this._hasV6Tail;
   }
@@ -988,22 +959,18 @@ export class OscilloscopeSeries {
     return this._head;
   }
 
-  /** Monotonic version incremented on every write/clear/load. */
   get version(): number {
     return this._version;
   }
 
-  /** Monotonic generation incremented on full clear/reset/loadSeries. */
   get epochGeneration(): number {
     return this._epochGeneration;
   }
 
-  /** Total samples appended since the last reset/load. */
   get totalAppended(): number {
     return this._totalAppended;
   }
 
-  /** Count of oldest samples evicted after exceeding ring capacity. */
   get droppedCount(): number {
     return this._droppedCount;
   }
@@ -1031,10 +998,6 @@ export class OscilloscopeSeries {
     return Number.isFinite(span) && span > 0 ? span : (this._count - 1) / this._sampleHz;
   }
 
-  /**
-   * Expected total episode duration in seconds, accounting for progressive
-   * unsolved tail (`totalSampleCount > solvedSampleCount`) when flat-backed.
-   */
   get expectedDurationSec(): number {
     const solvedDur = this.durationSec;
     if (!this._isFlatBacked) return solvedDur;
@@ -1077,31 +1040,26 @@ export class OscilloscopeSeries {
     }
   }
 
-  /** Whether any sample in the series has `EXCITATION_ACTIVE` set in `flags`. */
   hasExcitationTrigger(): boolean {
     this.ensureExcitationCache();
     return this._excitationFound;
   }
 
-  /** Index of the first sample where `EXCITATION_ACTIVE` becomes true (0 if none). */
   getExcitationStartIndex(): number {
     this.ensureExcitationCache();
     return this._excitationStartIndex;
   }
 
-  /** Absolute simulation timestamp corresponding to excitation trigger `t = 0`. */
   getExcitationStartTime(): number {
     this.ensureExcitationCache();
     return this._excitationStartTime;
   }
 
-  /** First aligned timestamp (`<= 0` when pre-trigger samples exist). */
   get alignedFirstTime(): number {
     if (this._count === 0) return 0;
     return this.firstTime - this.getExcitationStartTime();
   }
 
-  /** Last aligned timestamp relative to excitation trigger `t = 0`. */
   get alignedLastTime(): number {
     if (this._count === 0) return 0;
     return this.lastTime - this.getExcitationStartTime();
@@ -1120,12 +1078,6 @@ export class OscilloscopeSeries {
     this._version += 1;
   }
 
-  /**
-   * Advances or adjusts the readable solved sample count on a flat-backed series
-   * in-place without reallocating the backing buffer. Growing `solvedSampleCount`
-   * preserves `epochGeneration` so `WaveformRenderer` uploads only newly solved
-   * samples incrementally via `gl.bufferSubData`.
-   */
   setSolvedSampleCount(solvedSampleCount: number, totalSampleCount?: number): number {
     const rawSolved = Number.isFinite(solvedSampleCount) ? Math.max(0, Math.trunc(solvedSampleCount)) : 0;
     const maxWordsSamples = Math.floor(this.storage.length / this._sampleStride);
@@ -1157,11 +1109,6 @@ export class OscilloscopeSeries {
     return this._count;
   }
 
-  /**
-   * Updates or replaces the zero-copy flat backing `Float64Array` along with
-   * progressive `solvedSampleCount` / `totalSampleCount` without reallocating
-   * the `OscilloscopeSeries` instance.
-   */
   updateFlatWords(
     words: Float64Array,
     solvedSampleCount: number,
@@ -1236,11 +1183,6 @@ export class OscilloscopeSeries {
     this._head = 0;
   }
 
-  /**
-   * Batch append of packed 72-f64 (v5) or 84-f64 (v6) telemetry samples.
-   * Zero allocations on stride-matched fast path; seamlessly upgrades 72 -> 84 on
-   * reset/empty load or unpacks legacy 72-f64 replays into 84-f64 rings (tail = NaN).
-   */
   appendBatch(
     words: Float64Array,
     sampleCount?: number,
@@ -1361,7 +1303,6 @@ export class OscilloscopeSeries {
     return this.appendBatch(words, sampleCount, true, inputStride);
   }
 
-  /** Creates a linearized deep copy suitable for Pin A or preset comparison snapshots. */
   cloneSnapshot(): OscilloscopeSeries {
     const snap = new OscilloscopeSeries(this.capacity, this._sampleStride);
     snap._hasV6Tail = this._hasV6Tail;
@@ -1393,7 +1334,6 @@ export class OscilloscopeSeries {
     return snap;
   }
 
-  /** Copies chronological samples into a newly allocated contiguous Float64Array. */
   toLinearWords(): Float64Array {
     const stride = this._sampleStride;
     const out = new Float64Array(this._count * stride);
@@ -1444,7 +1384,6 @@ export class OscilloscopeSeries {
     return Number.isFinite(dt) && dt >= 0 ? dt : index / this._sampleHz;
   }
 
-  /** Returns timestamp relative to excitation trigger `t = 0` (falls back to `tRel` if no trigger). */
   getAlignedTimeAt(index: number): number {
     if (index < 0 || index >= this._count) return Number.NaN;
     const t = this.getTimeAt(index);
@@ -1573,11 +1512,6 @@ export class OscilloscopeSeries {
     return out;
   }
 
-  /**
-   * Zero-allocation `O(1)` (uniform flat grid) / `O(log N)` (irregular grid) lookup
-   * reading the nearest sample at `tSec` into `out`. Returns the resolved sample index
-   * or `-1` if the series is empty or `tSec` is `NaN`.
-   */
   readSampleAtTime(
     tSec: number,
     out: TelemetrySampleView,
@@ -1588,7 +1522,6 @@ export class OscilloscopeSeries {
     return this.readSampleAt(idx, out) ? idx : -1;
   }
 
-  /** Returns the nearest sample view at `tSec` (`null` if empty or `tSec` is `NaN`). */
   getSampleAtTime(
     tSec: number,
     options?: { relative?: boolean; aligned?: boolean },
@@ -1597,14 +1530,6 @@ export class OscilloscopeSeries {
     return idx >= 0 ? this.getSampleAt(idx) : null;
   }
 
-  /**
-   * Finds the nearest sample index by timestamp `t`.
-   * Uses `O(1)` direct uniform-grid indexing with exact bracketing verification on
-   * flat-backed `EpisodeBundle` series, falling back seamlessly to `O(log N)` binary
-   * search on irregular timestamps.
-   * Pass `{ relative: true }` to search in relative time `tRel = t - firstTime`,
-   * or `{ aligned: true }` to search in excitation-aligned time `t - excitationStartTime`.
-   */
   findNearestIndexByTime(t: number, options?: { relative?: boolean; aligned?: boolean }): number {
     const n = this._count;
     if (n === 0 || Number.isNaN(t)) return -1;
@@ -1620,7 +1545,6 @@ export class OscilloscopeSeries {
     const tLast = this.getTimeAt(n - 1);
     if (target >= tLast) return n - 1;
 
-    // O(1) direct probe for uniform sampleHz trajectories (verified against exact neighbors)
     if (this._isFlatBacked && this._sampleHz > 0) {
       const est = Math.round((target - tFirst) * this._sampleHz);
       if (est >= 0 && est < n) {
@@ -1664,17 +1588,12 @@ export class OscilloscopeSeries {
     return this.findNearestIndexByTime(tAligned, { aligned: true });
   }
 
-  /**
-   * Returns inclusive `[startIdx, endIdx]` covering `[minT, maxT]` relative to `originTime`
-   * padded by 1 sample on each boundary so clipped lines enter/exit viewport cleanly.
-   */
   private findIndexRangeByOrigin(originTime: number, minT: number, maxT: number): [number, number] {
     const n = this._count;
     if (n === 0) return [0, -1];
     const loTarget = originTime + minT - 1e-9;
     const hiTarget = originTime + maxT + 1e-9;
 
-    // Lower bound for loTarget
     let lo = 0;
     let hi = n - 1;
     while (lo < hi) {
@@ -1687,7 +1606,6 @@ export class OscilloscopeSeries {
     }
     const startIdx = Math.max(0, lo - 1);
 
-    // Upper bound for hiTarget
     lo = startIdx;
     hi = n - 1;
     while (lo < hi) {
@@ -1746,10 +1664,6 @@ export class OscilloscopeSeries {
     return v;
   }
 
-  /**
-   * Evaluates a trace at arbitrary relative/aligned timestamp `tQuery` using linear
-   * interpolation between bracketing samples; returns `NaN` outside `[tFirst, tLast]`.
-   */
   sampleTraceInterpolatedAtTime(
     trace: ChannelTraceDef,
     tQuery: number,
@@ -1864,10 +1778,6 @@ export class OscilloscopeSeries {
   }
 }
 
-/**
- * Computes net difference `Delta y(t) = y_B(t) - y_A(t)` aligned either to excitation
- * trigger `t = 0` (`aligned = true`, default) or series start `tRel = 0`.
- */
 export function computeDeltaTraceSamples(
   seriesA: OscilloscopeSeries,
   seriesB: OscilloscopeSeries,

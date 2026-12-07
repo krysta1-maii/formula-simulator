@@ -31,9 +31,6 @@ function buildCubeUvSizeLods(maxMip: number): number[] {
   return sizes;
 }
 
-/**
- * Decodes an IEEE 754 binary16 (half-float) uint16 into a JS number.
- */
 export function decodeFloat16(bits: number): number {
   const sign = (bits & 0x8000) !== 0 ? -1 : 1;
   const exp = (bits >>> 10) & 0x1f;
@@ -142,16 +139,11 @@ function sampleCubeUvLodCpu(
   return out;
 }
 
-/**
- * CPU mirror of the custom world-y-up CubeUV sampler (no Y negation) for diagnostics and unit tests.
- */
 export function sampleStudioEnvCpu(
   parsed: ParsedStudioEnv,
   worldDir: readonly [number, number, number],
   roughness = 0,
 ): [number, number, number] {
-  // Match Three.js r180 textureCubeUV: clamp(roughnessToMip(roughness), -2, cubeUvMaxMip)
-  // dynamically supporting 256 (11 LODs, maxMip=8) and 512 (12 LODs, maxMip=9).
   const sizeLods = buildCubeUvSizeLods(parsed.cubeUvMaxMip);
   const maxLod = sizeLods.length - 1;
   const clampedRoughness = Number.isFinite(roughness) ? Math.max(0, Math.min(1, roughness)) : 0;
@@ -177,16 +169,12 @@ export function rec709Luminance(rgb: readonly [number, number, number]): number 
   return 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
 }
 
-/**
- * §12.1 orientation guard: verifies +Y hits bright ceiling lightbox while -Y hits dark floor.
- */
 export function verifyStudioEnvLuminance(parsed: ParsedStudioEnv): {
   readonly plusY: number;
   readonly minusY: number;
   readonly ratio: number;
   readonly passed: boolean;
 } {
-  // Sample LOD 0 directly (mip 8 in PMREM layout) for peak sharpness of ceiling vs floor.
   const plusRgb = sampleCubeUvLodCpu(parsed, 0, [0, 1, 0]);
   const minusRgb = sampleCubeUvLodCpu(parsed, 0, [0, -1, 0]);
   const plusY = rec709Luminance(plusRgb);
@@ -200,10 +188,6 @@ export function verifyStudioEnvLuminance(parsed: ParsedStudioEnv): {
   };
 }
 
-/**
- * Custom TSL Node bypassing r180 PMREMNode (which unconditionally negates uvNode.y).
- * Consumed by Three.js EnvironmentNode via builder.context.{getUV, getTextureLevel}.
- */
 class StudioCubeUVEnvironmentNode extends THREE.TempNode {
   static override get type(): string {
     return 'StudioCubeUVEnvironmentNode';
@@ -224,7 +208,6 @@ class StudioCubeUVEnvironmentNode extends THREE.TempNode {
 
   override setup(builder: any): any {
     let uvNode = builder.context?.getUV ? builder.context.getUV(this) : normalWorld;
-    // World-y-up: strictly NO uvNode.y.negate(), while honoring material/scene environment rotation.
     uvNode = materialEnvRotation.mul(vec3(uvNode));
 
     const levelNode = builder.context?.getTextureLevel
@@ -242,10 +225,6 @@ class StudioCubeUVEnvironmentNode extends THREE.TempNode {
   }
 }
 
-/**
- * Creates the custom TSL studio-env sampling hooks + scene.environmentNode.
- * Strictly obeys §12.1 forbidPMREMNode: true (no PMREMNode, no PMREMGenerator).
- */
 export function createStudioEnvironmentHook(
   studioEnv: ParsedStudioEnv & { readonly texture: any },
   lifecycle?: LifecycleTrackerLike,

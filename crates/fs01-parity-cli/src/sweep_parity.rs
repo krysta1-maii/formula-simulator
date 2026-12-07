@@ -1,5 +1,3 @@
-//! Real sweep consistency checks and the frozen 1024 x 3000 workload.
-
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -91,7 +89,6 @@ fn request(run_id: &str, duration_s: f64) -> SweepRequest {
     }
 }
 
-/// Public request used by the real performance command.
 #[must_use]
 pub fn benchmark_request() -> SweepRequest {
     let mut request = request("sweep-benchmark-1024x3000", 6.0);
@@ -163,7 +160,6 @@ impl SweepEventSink for CancelAfterFirst {
     }
 }
 
-/// Exercise every allowed axis and a real 16 x 16 dynamics grid.
 pub fn verify() -> Result<SweepVerifyReport, String> {
     for path in NumericSetupPath::ALL {
         let (minimum, maximum) = path.range();
@@ -277,8 +273,6 @@ pub fn verify() -> Result<SweepVerifyReport, String> {
     })
 }
 
-/// Run the frozen workload on an explicit eight-thread native pool.
-/// No Parquet writing or report serialization is included in the timed region.
 pub fn benchmark() -> Result<SweepBenchmarkReport, String> {
     benchmark_with_threads(8)
 }

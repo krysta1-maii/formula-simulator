@@ -176,20 +176,6 @@ fn pad_to_8(buf: &mut Vec<u8>) {
     }
 }
 
-/// Encodes a batch of completed sweep cells into a compact binary frame (`tag = 0x01`).
-///
-/// Layout (little-endian):
-/// - `[0]`      u8  tag = 1
-/// - `[1]`      u8  reserved = 0
-/// - `[2..4]`   u16 cell_count
-/// - `[4..8]`   u32 completed_count
-/// - `[8..12]`  u32 total_count
-/// - `[12..16]` u32 metric_count
-/// - Followed by `cell_count` records, each:
-///   - u32 cell_index
-///   - u16 status
-///   - u16 pad (0)
-///   - [f64; metric_count]
 pub fn encode_cell_batch_frame(
     cells: &[SweepCellEvent],
     completed_count: usize,
@@ -217,35 +203,6 @@ pub fn encode_cell_batch_frame(
     out
 }
 
-/// Encodes the complete `SweepResult` into a single aligned binary frame (`tag = 0x02`)
-/// preserving exact IEEE-754 bit patterns (including NaN) with zero float JSON serialization.
-///
-/// Header (56 bytes, 8-byte aligned):
-/// - `[0]`      u8  tag = 2
-/// - `[1]`      u8  status (0=completed, 1=cancelled, 2=failed)
-/// - `[2..4]`   u16 reserved = 0
-/// - `[4..8]`   u32 nx
-/// - `[8..12]`  u32 ny
-/// - `[12..16]` u32 metric_count
-/// - `[16..20]` u32 completed_count
-/// - `[20..24]` u32 total_steps
-/// - `[24..28]` u32 active_steps
-/// - `[28..32]` u32 tail_steps
-/// - `[32..36]` u32 sample_stride
-/// - `[36..40]` u32 step_hz
-/// - `[40..48]` f64 duration_s
-/// - `[48..52]` u32 meta_json_len
-/// - `[52..56]` u32 reserved = 0
-///
-/// Followed by:
-/// - `meta_json_bytes` (padded to 8-byte alignment)
-/// - `axis_x_values`: `[f64; nx]`
-/// - `axis_y_values`: `[f64; ny]`
-/// - `cell_status`: `[u16; nx * ny]` (padded to 8-byte alignment)
-/// - `cell_trim_achieved`: `[f64; nx * ny]`
-/// - `cell_trim_max`: `[f64; nx * ny]`
-/// - `cell_trim_limit_axle`: `[u8; nx * ny]` (0=none, 1=front, 2=rear; padded to 8-byte alignment)
-/// - `metric_values`: `[f64; metric_count * nx * ny]` (metric-major)
 pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, DesktopError> {
     let nx = result.axes[0].count;
     let ny = result.axes[1].count;
@@ -691,24 +648,20 @@ mod tests {
 
         assert!(state.register_active("run-1", token1.clone()).is_ok());
 
-        // Same run_id rejected with E_BUSY
         let dup_err = state
             .register_active("run-1", CancellationToken::new())
             .expect_err("duplicate run_id must be rejected");
         assert_eq!(dup_err.code, "E_BUSY");
 
-        // Second distinct run_id rejected with E_BUSY while run-1 is active
         let concurrent_err = state
             .register_active("run-2", token2.clone())
             .expect_err("second concurrent sweep must be rejected");
         assert_eq!(concurrent_err.code, "E_BUSY");
 
-        // cancel_all cancels active tokens
         assert!(!token1.is_cancelled());
         assert_eq!(state.cancel_all(), 1);
         assert!(token1.is_cancelled());
 
-        // After finishing run-1, run-2 can be registered cleanly
         state.finish_active("run-1");
         assert!(state.register_active("run-2", token2).is_ok());
         assert_eq!(state.cancel_all(), 1);
@@ -777,7 +730,6 @@ mod tests {
         let original_bytes = std::fs::read(&parquet_path).expect("read original parquet");
         assert_eq!(original_bytes.len(), len1);
 
-        // Simulated mid-write failure while overwriting existing Parquet file leaves original intact.
         let err = write_file_atomic_with(parquet_path.as_path(), |file| {
             file.write_all(b"PAR1-corrupt-partial")
                 .map_err(|e| DesktopError::io(e.to_string()))?;
@@ -789,7 +741,6 @@ mod tests {
             std::fs::read(&parquet_path).expect("read after failure"),
             original_bytes
         );
-        // Existing Parquet file remains 100% readable after failed overwrite.
         let file = File::open(&parquet_path).expect("reopen original parquet");
         let mut reader = ParquetRecordBatchReaderBuilder::try_new(file)
             .expect("original parquet remains valid")
@@ -798,7 +749,6 @@ mod tests {
         let batch = reader.next().expect("batch").expect("ok");
         assert_eq!(batch.num_rows(), 256);
 
-        // Valid overwrite succeeds cleanly with updated run_id and exact byte count.
         let mut res2 = res1.clone();
         res2.run_id = String::from("tauri-native-test-v2");
         let len2 = write_sweep_result_to_parquet_path(&res2, &parquet_path)

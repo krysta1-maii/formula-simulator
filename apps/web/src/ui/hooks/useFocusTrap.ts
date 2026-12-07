@@ -1,32 +1,21 @@
 import { createEffect, onCleanup, type Accessor } from 'solid-js';
 
-/**
- * Unified focusable selector for accessible modal focus trapping.
- * Uses `a[href]` rather than bare `[href]` so non-anchor elements are excluded.
- */
 export const FOCUSABLE_SELECTOR =
   'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export interface FocusTrapOptions {
-  /** Reactive open state accessor. Defaults to `() => true` for mount-scoped modal content. */
   readonly isOpen?: Accessor<boolean>;
-  /** Returns the modal container whose focusable descendants should be trapped. */
   readonly getContainer: () => HTMLElement | undefined;
-  /** Optional element to focus first when opened (falls back to first focusable in container). */
   readonly getInitialFocus?: () => HTMLElement | undefined;
 }
 
 export interface FocusTrapController {
-  /** Synchronizes open/closed transition: captures previous focus once and restores on close. */
   readonly syncOpen: (open: boolean) => void;
-  /** Keyboard handler to attach to the modal root/card (`onKeyDown`). */
   readonly handleKeyDown: (event: KeyboardEvent) => void;
-  /** Restores focus if still active and cancels any pending initial-focus microtask. */
   readonly dispose: () => void;
 }
 
 export interface FocusTrapHandle {
-  /** Keyboard handler to attach to the modal root/card (`onKeyDown`). */
   readonly handleKeyDown: (event: KeyboardEvent) => void;
 }
 
@@ -49,12 +38,6 @@ export function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isElementVisible);
 }
 
-/**
- * Stateful, framework-agnostic modal focus-trap controller.
- * Guarantees single initial focus per open transition (never double-focusing),
- * full Tab / Shift+Tab wrap inside the container, and safe focus restoration
- * on close or unmount.
- */
 export function createFocusTrapController(options: FocusTrapOptions): FocusTrapController {
   let active = false;
   let previousFocus: HTMLElement | null = null;
@@ -145,10 +128,6 @@ export function createFocusTrapController(options: FocusTrapOptions): FocusTrapC
   return { syncOpen, handleKeyDown, dispose };
 }
 
-/**
- * SolidJS hook for modal focus trapping with single initial focus,
- * Tab/Shift+Tab wrap, and previous-focus restoration on close or cleanup.
- */
 export function useFocusTrap(options: FocusTrapOptions): FocusTrapHandle {
   const controller = createFocusTrapController(options);
   const isOpen = options.isOpen ?? (() => true);

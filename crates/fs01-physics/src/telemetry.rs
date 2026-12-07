@@ -1,6 +1,3 @@
-//! Compact 100 Hz telemetry packing (`84 × f64 = 672 B`), departure envelope diagnosis,
-//! `ManeuverSummary`, and wire JSON writers shared across WASM Worker and Tauri native hosts.
-
 extern crate alloc;
 
 use alloc::string::String;
@@ -20,14 +17,9 @@ use crate::{
     suspension::kinematics_sweep,
 };
 
-/// Number of binary64 scalars in one v0.9.0 (v6) 100 Hz telemetry sample record (`672 B`).
-/// Columns `0..71` are byte-for-byte identical to v0.8.0 (v5); columns `72..83` append
-/// torsion/ARB torques, decoupled wheel grip scales, sideslip angle, and dynamic aero balance.
 pub const TELEMETRY_SAMPLE_SCALAR_COUNT: usize = 84;
-/// Byte length of one 84-f64 telemetry sample record (`84 * 8 = 672 B`).
 pub const TELEMETRY_SAMPLE_BYTE_LENGTH: usize = TELEMETRY_SAMPLE_SCALAR_COUNT * 8;
 
-/// Departure envelope classification (`contracts.v5-nextgen.md` §15.3).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
@@ -74,7 +66,6 @@ impl DepartureKind {
     }
 }
 
-/// Complete departure envelope diagnosis summary (`DepartureDiagnosisV1`).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize))]
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
@@ -148,7 +139,6 @@ fn slope_input(corner: &CornerEvaluation, design: &SpringDesign) -> TorsionSlope
     }
 }
 
-/// Computes chassis sideslip angle `beta` (deg) from road-frame velocity and heading.
 #[inline]
 #[must_use]
 pub fn compute_sideslip_deg(evaluation: &Evaluation) -> f64 {
@@ -229,9 +219,6 @@ fn is_wheel_lockup(lock_code: u32, speed_kph: f64) -> bool {
     (1..=4).contains(&lock_code) && speed_kph > LOCK_MIN_SPEED_KPH
 }
 
-/// Resolves the loaded outside front wheel during understeer plough.
-/// FS-01 convention: `+Z` is `body_right`, so `ay_g > 0` (turning right) loads `FL`
-/// and `ay_g < 0` (turning left) loads `FR`; `steer_deg > 0` steers left (`FR` outside).
 #[inline]
 fn outside_front_wheel(ay_g: f64, steer_deg: f64) -> Option<&'static str> {
     if ay_g.abs() > 0.05 {
@@ -254,8 +241,6 @@ struct InstantDepartureInput {
     rear_usage: f64,
 }
 
-/// Instantaneous per-sample departure classification encoded into sample `flags` bits `6..8`.
-/// Uses the exact same per-sample predicate thresholds as `diagnose_departure`.
 #[inline]
 fn classify_instant_departure(input: InstantDepartureInput) -> DepartureKind {
     if is_rear_oversteer_spin(input.speed_kph, input.sideslip_deg.abs()) {
@@ -279,7 +264,6 @@ fn classify_instant_departure(input: InstantDepartureInput) -> DepartureKind {
     DepartureKind::None
 }
 
-/// Packs one 100 Hz telemetry sample into the frozen 84-f64 (`672 B`) layout without heap allocation.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn write_telemetry_sample_into(
     sim: &Sim,
@@ -354,7 +338,6 @@ pub fn write_telemetry_sample_into(
         out[64 + i] = fmax;
         out[68 + i] = usage;
 
-        // v6 tail cols 72..75: torsion_torque_nm[4]
         let torsion_ratio = if i < 2 {
             reference.torsion_ratio.front
         } else {
@@ -378,11 +361,9 @@ pub fn write_telemetry_sample_into(
         )
         .total;
 
-        // v6 tail cols 78..81: grip_scale[4]
         out[78 + i] = evaluation.grip_scale[i];
     }
 
-    // v6 tail cols 76..77: arb_torque_nm[2]
     for (axle, (left, right)) in [(0_usize, 1_usize), (2_usize, 3_usize)]
         .into_iter()
         .enumerate()
@@ -444,7 +425,6 @@ pub fn write_telemetry_sample_into(
     out[53] = sim.steer_applied;
     out[54] = scalar::js_max(0.0, evaluation.aero.downforce_n);
     out[55] = scalar::js_max(0.0, evaluation.aero.drag_n);
-    // v6 tail cols 82..83
     out[82] = sideslip_deg;
     out[83] = evaluation.aero.aero_balance_pct;
 }
@@ -454,7 +434,6 @@ fn fin0(v: f64) -> f64 {
     if v.is_finite() { v } else { 0.0 }
 }
 
-/// Scans a packed 84-f64 100 Hz telemetry series for sustained envelope departure.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
     const WHEEL_NAMES: [&str; 4] = ["FL", "FR", "RL", "RR"];
@@ -533,7 +512,6 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
         let front_usage = 0.5 * (fin0(s[68]) + fin0(s[69]));
         let rear_usage = 0.5 * (fin0(s[70]) + fin0(s[71]));
 
-        // 1. Rear oversteer spin: |beta| > 25 deg at speed
         if is_rear_oversteer_spin(spd, beta_abs) {
             if spin_streak == 0 {
                 spin_start_t = t_s;
@@ -549,7 +527,6 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
             spin_streak = 0;
         }
 
-        // 2. Bottoming instability: severe >= 100 ms (10 samples) or mild >= 150 ms (15 samples)
         if is_severe_bottoming(bottomed, spd, roll_abs, pitch_abs, max_bump) {
             if severe_bottom_streak == 0 {
                 severe_bottom_start_t = t_s;
@@ -576,7 +553,6 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
             mild_bottom_streak = 0;
         }
 
-        // 3. Front understeer plough
         if is_front_understeer_plough(spd, steer_abs, understeer, front_usage, rear_usage) {
             if plough_streak == 0 {
                 plough_start_t = t_s;
@@ -594,7 +570,6 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
             plough_wheel = None;
         }
 
-        // 4. Sustained wheel lockup (>= 100 ms = 10 samples at 100 Hz on the SAME wheel, SIM-06)
         let active_lock_idx = if is_wheel_lockup(lock_code, spd) {
             Some((lock_code - 1) as usize)
         } else {
@@ -619,7 +594,6 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
         }
     }
 
-    // Priority: rear_oversteer_spin > bottoming_instability > front_understeer_plough > wheel_lockup
     if let Some((t, d)) = first_spin {
         return DepartureDiagnosis {
             kind: DepartureKind::RearOversteerSpin,
@@ -663,8 +637,6 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
     DepartureDiagnosis::none()
 }
 
-/// Evaluates active braking `(trigger, active)` directly from live `Sim` + `Evaluation`
-/// brake command/effective channels (SIM-04). Shared across `episode.rs` and `sweep.rs`.
 #[inline]
 #[must_use]
 pub fn active_brake_state(sim: &Sim, evaluation: &Evaluation) -> (bool, bool) {
@@ -700,12 +672,6 @@ pub fn active_brake_state(sim: &Sim, evaluation: &Evaluation) -> (bool, bool) {
     (trigger, active)
 }
 
-/// Classifies whether a packed 84-f64 telemetry sample is inside an active braking window
-/// beyond natural aerodynamic drag and rolling resistance (SIM-04).
-///
-/// Returns `(trigger, active)`:
-/// - `trigger`: meets braking-window entry threshold (`spd > 5.0 km/h` + active braking).
-/// - `active`: remains inside active braking window (`spd > 0.5 km/h` + active braking).
 #[inline]
 fn sample_braking_state(
     s: &[f64; TELEMETRY_SAMPLE_SCALAR_COUNT],
@@ -731,8 +697,6 @@ fn sample_braking_state(
     let drag_n = scalar::js_max(0.0, fin0(s[55]));
 
     if sum_loads > 1.0 && abs_fx_sum > 1e-6 {
-        // Real physics telemetry: tire longitudinal braking force excludes aero drag and slope gravity,
-        // and exceeds natural rolling resistance (~0.012 * Fz) plus spin damping.
         let trigger_force = lock_active
             || (-sum_fx > 0.04 * sum_loads + 160.0)
             || (-front_fx > 0.04 * front_loads + 100.0);
@@ -749,7 +713,6 @@ fn sample_braking_state(
             spd > 0.5 && (lock_active || net_brake_g > 0.08),
         )
     } else {
-        // Pure synthetic sample arrays without tire_fx or drag_n channels.
         (
             spd > 5.0 && (lock_active || ax_g < -0.25),
             spd > 0.5 && (lock_active || ax_g < -0.20),
@@ -765,8 +728,6 @@ pub fn compute_maneuver_summary(
     compute_maneuver_summary_with_brake_states(packed, excitation_duration, None)
 }
 
-/// Computes `ManeuverSummary` from packed 84-f64 telemetry rows, optionally using exact per-sample
-/// `(trigger, active)` brake-channel flags captured directly from `Sim` + `Evaluation` (SIM-04).
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn compute_maneuver_summary_with_brake_states(
     packed: &[f64],
@@ -1216,7 +1177,6 @@ mod tests {
 
     #[test]
     fn bottoming_distinguishes_mild_15_vs_severe_10_and_matches_flags() {
-        // 12 samples of mild bottoming (< 15) must NOT trigger BottomingInstability.
         let mut mild_12 = vec![];
         for i in 0..12 {
             mild_12.extend_from_slice(&make_sample(TestSample {
@@ -1235,7 +1195,6 @@ mod tests {
         }
         assert_eq!(diagnose_departure(&mild_12).kind, DepartureKind::None);
 
-        // 15 samples of mild bottoming MUST trigger BottomingInstability and carry matching flags bits 6..8.
         let mut mild_15 = mild_12;
         for i in 12..15 {
             mild_15.extend_from_slice(&make_sample(TestSample {
@@ -1260,7 +1219,6 @@ mod tests {
             .count();
         assert_eq!(flagged_mild, 15);
 
-        // 10 samples of severe bottoming (bump > 8000 N) triggers immediately at 100 ms.
         let mut severe_10 = vec![];
         for i in 0..10 {
             severe_10.extend_from_slice(&make_sample(TestSample {
@@ -1285,7 +1243,6 @@ mod tests {
 
     #[test]
     fn front_understeer_plough_matches_flags_and_picks_loaded_outside_front_wheel() {
-        // Right turn (ay_g > 0, steer < 0) -> outside front wheel is FL; thresholds unified at (6, 0.90, 0.88).
         let mut right_turn = vec![];
         for i in 0..10 {
             right_turn.extend_from_slice(&make_sample(TestSample {
@@ -1311,7 +1268,6 @@ mod tests {
             .count();
         assert_eq!(flagged_right, 10);
 
-        // Left turn (ay_g < 0, steer > 0) -> outside front wheel is FR.
         let mut left_turn = vec![];
         for i in 0..10 {
             left_turn.extend_from_slice(&make_sample(TestSample {
@@ -1357,14 +1313,12 @@ mod tests {
 
     #[test]
     fn sim06_wheel_lockup_tracks_each_wheel_independently() {
-        // 1. Single wheel (FL = 1) locked for 9 frames (< LOCK_MIN_STREAK = 10) -> None.
         let mut fl_9 = vec![];
         for i in 0..9 {
             fl_9.extend_from_slice(&make_lock_sample(i as f64 * 0.01, i as f64 * 0.3, 120.0, 1));
         }
         assert_eq!(diagnose_departure(&fl_9).kind, DepartureKind::None);
 
-        // 2. Single wheel (FL = 1) locked for 10 consecutive frames -> WheelLockup on FL at t = 0.0.
         let mut fl_10 = fl_9;
         fl_10.extend_from_slice(&make_lock_sample(0.09, 2.7, 120.0, 1));
         let diag_fl = diagnose_departure(&fl_10);
@@ -1372,7 +1326,6 @@ mod tests {
         assert_eq!(diag_fl.wheel, Some("FL"));
         assert_eq!(diag_fl.trigger_time_s, Some(0.0));
 
-        // 3. Alternating FL (1) and FR (2) across 10 (and 20) consecutive frames -> each wheel only hits streak=1 -> None!
         let mut alternating = vec![];
         for i in 0..20 {
             let code = if i % 2 == 0 { 1 } else { 2 };
@@ -1384,8 +1337,6 @@ mod tests {
             "alternating FL/FR lockup must not misreport sustained single-wheel lockup"
         );
 
-        // 4. Mid-event wheel switch: FL locked 5 frames [0.00..0.04], then FR locked 10 frames [0.05..0.14].
-        // Must report FR (not FL) with trigger_time_s = 0.05 and trigger_distance_m = 1.5 m.
         let mut switched = vec![];
         for i in 0..5 {
             switched.extend_from_slice(&make_lock_sample(i as f64 * 0.01, i as f64 * 0.3, 120.0, 1));

@@ -51,7 +51,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
   it('runs GLB, studio-env.bin, and 20 KTX2 textures concurrently with bounded KTX2 concurrency and deterministic key order', async () => {
     const { manifestBuf, glbBytes, envGzBytes, toArrayBuffer } = await loadFixtures();
 
-    // 3-way barrier: GLB, studio-env.bin, and the first .ktx2 fetch MUST overlap in-flight simultaneously.
     const startedBranches = new Set<'glb' | 'env' | 'ktx2'>();
     let releaseBarrier!: () => void;
     const barrier = new Promise<void>((resolve) => {
@@ -71,7 +70,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
 
     vi.spyOn(KTX2Loader.prototype, 'parse').mockImplementation(async (buffer, onLoad) => {
       const idx = new DataView(buffer).getUint32(0, true);
-      // Reverse completion delay so later textures finish before earlier ones.
       const delayMs = Math.max(1, 20 - idx);
       setTimeout(() => {
         const tex = new THREE.Texture();
@@ -120,14 +118,12 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
     expect(maxActiveKtx2).toBeLessThanOrEqual(3);
     expect(maxActiveKtx2).toBeGreaterThanOrEqual(2);
 
-    // Deterministic canonical binding order despite out-of-order KTX2 completion
     expect(Object.keys(assets.textures)).toEqual([...EXPECTED_TEXTURE_NAMES]);
     expect(assets.carGltf.scene).toBeDefined();
     expect(assets.studioEnv.texture).toBeDefined();
     expect(assets.studioEnv.texture.userData.forbidPMREMNode).toBe(true);
 
     assets.dispose();
-    // Idempotent second dispose
     assets.dispose();
     expect(tracker.getStats().totalCreated).toBeGreaterThan(20);
     expect(tracker.getStats().totalActive).toBe(0);
@@ -148,7 +144,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
       }, 1);
     });
 
-    // 1. Mid-flight KTX2 error after GLB, studio-env, and early KTX2 textures complete
     const failTracker = createLifecycleTracker();
     let ktx2Seen = 0;
     await expect(
@@ -174,7 +169,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
     expect(failTracker.getStats().totalActive).toBe(0);
     expect(failTracker.getStats().leakCount).toBe(0);
 
-    // 2. AbortSignal cancellation mid-flight leaves 0 leaks
     const ac = new AbortController();
     const abortTracker = createLifecycleTracker();
     let abortKtx2Count = 0;
@@ -202,7 +196,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
     expect(abortTracker.getStats().totalActive).toBe(0);
     expect(abortTracker.getStats().leakCount).toBe(0);
 
-    // 3. 20x parallel load/dispose cycles leak 0 resources
     const cycleTracker = createLifecycleTracker();
     for (let i = 0; i < 20; i += 1) {
       const loaded = await loadR2Assets({
@@ -284,17 +277,14 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
       autoAssemble: false,
     });
 
-    // preserveDrawingBuffer must remain false
     expect(createdParams[0]?.preserveDrawingBuffer).toBe(false);
 
-    // Read-only helpers
     expect(engine.getActiveBackend()).toBe('webgl2');
     expect(engine.getCanvas()).toBe(fakeDomCanvas);
     expect(engine.getCamera()).toBe(engine.cameraController.camera);
     expect(engine.getViewportSize()).toEqual({ width: 1280, height: 720 });
     expect(engine.getLastFrameStats().backend).toBe('webgl2');
 
-    // Zero-alloc projection: target center maps to viewport center
     engine.cameraController.setPreset('threeQuarter', { immediate: true });
     engine.cameraController.update(0);
     const snap = engine.cameraController.getSnapshot();
@@ -305,7 +295,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
     expect(projected.x).toBeCloseTo(640, 0);
     expect(projected.y).toBeCloseTo(360, 0);
 
-    // Point behind camera is marked invisible
     const camPos = snap.position;
     const camTarget = snap.target;
     const behindPoint: readonly [number, number, number] = [
@@ -315,7 +304,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
     ];
     expect(engine.projectWorldToScreen(behindPoint, out).visible).toBe(false);
 
-    // Non-finite guard
     expect(engine.projectWorldToScreen([Number.NaN, 0, 0], out)).toEqual({
       x: 0,
       y: 0,
@@ -323,7 +311,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
       visible: false,
     });
 
-    // WebGPU [0, 1] clip-space Z convention works identically
     const cam = engine.getCamera();
     cam.coordinateSystem = THREE.WebGPUCoordinateSystem;
     cam.updateProjectionMatrix();
@@ -333,7 +320,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
     expect(gpuProjected.z).toBeLessThanOrEqual(1);
     expect(projectWorldPointToScreen(behindPoint, cam, 1280, 720, out).visible).toBe(false);
 
-    // Road-frame projection respects roadGroup slope/bank tilt
     await engine.renderFrame(null, 0, DEFAULT_RIG_CONFIG);
     const flatFront = engine.projectRoadToScreen([1.7, 0.355, 0]);
     await engine.renderFrame(null, 0, {
@@ -344,13 +330,11 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
     expect(slopedFront.visible).toBe(true);
     expect(slopedFront.y).toBeLessThan(flatFront.y - 5);
 
-    // Frame capture fallback when document is undefined (Node): renders before source.toBlob
     callOrder.length = 0;
     const directBlob = await engine.captureFrameBlob('image/png');
     expect(directBlob.type).toBe('image/png');
     expect(callOrder).toEqual(['render', 'source.toBlob:image/png']);
 
-    // Frame capture with DOM 2D canvas snapshot (browser path): renders -> drawImage -> toBlob -> releases temp canvas
     const drawImageSpy = vi.fn((_src: unknown, _x: number, _y: number, _w: number, _h: number) => {
       callOrder.push('drawImage');
     });
@@ -393,7 +377,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
       const blob = await engine.captureFrameBlob('image/webp', 0.9);
       expect(blob.type).toBe('image/webp');
       expect(callOrder).toEqual(['render', 'drawImage', 'snapshot.toBlob:image/webp:0.9']);
-      // Temporary snapshot canvas released after toBlob encoding
       const tempCanvas = createdCanvases[createdCanvases.length - 1]!;
       expect(tempCanvas.width).toBe(0);
       expect(tempCanvas.height).toBe(0);
@@ -405,7 +388,6 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
       }
     }
 
-    // Post-dispose guards
     engine.dispose();
     await expect(engine.captureFrameCanvas()).rejects.toThrow('RendererEngine is disposed');
     await expect(engine.captureFrameBlob()).rejects.toThrow('RendererEngine is disposed');

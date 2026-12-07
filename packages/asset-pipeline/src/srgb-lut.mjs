@@ -1,8 +1,3 @@
-/**
- * Frozen 256-entry 8-bit sRGB -> Linear-sRGB IEEE-754 lookup table.
- * Eliminates 1-ULP V8 Math.pow drift across Node.js major versions (e.g. Node 22 vs Node 24)
- * while preserving exact R2 baseline GLB material baseColorFactor values bit-for-bit.
- */
 export const SRGB8_TO_LINEAR = Object.freeze([
   0,
   0.00030352698352941176,

@@ -1,16 +1,3 @@
-/**
- * bodyDeform.ts — R3-2 GPU parametric body/decal/detail deformation (TSL).
- *
- * The deformation mathematics is written ONCE, generically, over a tiny "number algebra"
- * (`N`) that is either
- *   - a TSL node (`float`/uniform nodes) -> vertex/normal/tangent shader graph, or
- *   - `Num` (plain JS doubles)          -> CPU mirror used by tests and on-demand probes.
- * Because both instantiations execute the very same source, the CPU-vs-shader parity test
- * (against packages/asset-pipeline/src/deformation.mjs) validates the shader graph itself.
- *
- * Dimension changes (wheelbase / tracks / wheel radius / tire widths / aero flaps) only write
- * 12 float uniforms (< 16). No geometry is rebuilt and no Raycaster is ever used here.
- */
 import {
   Fn,
   If,
@@ -38,10 +25,6 @@ import type {
   ManifestNode,
 } from '../types';
 
-/* ------------------------------------------------------------------------------------------ */
-/* Reference dimensions & constants (mirror packages/asset-pipeline/src/deformation.mjs)       */
-/* ------------------------------------------------------------------------------------------ */
-
 export const REF_DIMS = Object.freeze({
   L: 3.4,
   xF: 1.7,
@@ -63,15 +46,10 @@ export const ZONE = Object.freeze({
   frontSpan: 4,
   rearSpan: 5,
   bridge: 6,
-  /** Procedural active front flap 1 (flap-local space). */
   frontFlap1: 250,
-  /** Procedural active front flap 2 (flap-local space). */
   frontFlap2: 251,
-  /** Procedural active rear flap 1 (flap-local space). */
   rearFlap1: 252,
-  /** `rear-floor-stays` dual-anchor-sweep (bridge + bodyRearBridge). */
   dualAnchorStay: 254,
-  /** `rear-wing-decal` and rear flap 2 in rear-wing-flap2-local space. */
   rearWingFlap2Local: 255,
 });
 
@@ -104,13 +82,6 @@ export const FLAP_CONFIGS: Readonly<Record<number, FlapConfig>> = Object.freeze(
 
 const DEFAULT_STAY_B_REF_ABS_Z = 0.3674762547016144;
 
-/* ------------------------------------------------------------------------------------------ */
-/* Algebra                                                                                     */
-/* ------------------------------------------------------------------------------------------ */
-
-// Numbers are either TSL nodes or `Num` instances. Typed loosely on purpose (three's TSL types
-// are `any` in this workspace: tsconfig noImplicitAny=false).
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type N = any;
 export type V3 = [N, N, N];
 export type Const = (v: number) => N;
@@ -131,7 +102,6 @@ export class Bool {
   }
 }
 
-/** Plain-double mirror of the TSL node chaining API used by the deformation math. */
 export class Num {
   constructor(readonly v: number) {}
   add(o: NumArg): Num {
@@ -193,7 +163,6 @@ export class Num {
 export const jsConst: Const = (v) => new Num(v);
 export const tslConst: Const = (v) => float(v);
 
-/** Memoize a TSL intermediate as a shader local variable (prevents exponential DAG expansion). */
 const memo = (x: N, k: Const): N => (k === tslConst && typeof x?.toVar === 'function' ? x.toVar() : x);
 const memo3 = (v: V3, k: Const): V3 =>
   k === tslConst && typeof v[0]?.toVar === 'function'
@@ -213,15 +182,10 @@ const scale3 = (a: V3, s: N): V3 => [a[0].mul(s), a[1].mul(s), a[2].mul(s)];
 const add3 = (a: V3, b: V3): V3 => [a[0].add(b[0]), a[1].add(b[1]), a[2].add(b[2])];
 const sub3 = (a: V3, b: V3): V3 => [a[0].sub(b[0]), a[1].sub(b[1]), a[2].sub(b[2])];
 const guardLen = (len: N): N => len.greaterThan(0).select(len, 1);
-/** normalize with the reference `hypot(...) || 1` guard. */
 const normalize3 = (a: V3, k?: Const): V3 => {
   const len = memo(guardLen(dot3(a, a).sqrt()), k ?? jsConst);
   return [a[0].div(len), a[1].div(len), a[2].div(len)];
 };
-
-/* ------------------------------------------------------------------------------------------ */
-/* Dimensions                                                                                  */
-/* ------------------------------------------------------------------------------------------ */
 
 export interface DeformDimsN {
   L: N;
@@ -248,7 +212,6 @@ export interface DeformDimsLike {
 
 const clampNum = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
-/** Write the 12 float uniform values into `out` without heap allocation. */
 export function computeDeformUniformValuesInto(
   dims: DeformDimsLike,
   aeroFront: number,
@@ -271,7 +234,6 @@ export function computeDeformUniformValuesInto(
   return out;
 }
 
-/** The 12 float uniform values derived from spec dimensions (exactly what is uploaded to the GPU). */
 export function computeDeformUniformValues(
   dims: DeformDimsLike,
   aeroFlapRad: readonly [number, number] = [0, 0],
@@ -307,10 +269,6 @@ export function dimsFromUniformValues(v: DeformUniformValues, k: Const): DeformD
     aeroRear: k(v.aeroFlapRearRad),
   };
 }
-
-/* ------------------------------------------------------------------------------------------ */
-/* Zone mapping (position + analytic Jacobian terms)                                           */
-/* ------------------------------------------------------------------------------------------ */
 
 interface FloorParams {
   xDiffOut: N;
@@ -453,16 +411,11 @@ export interface Deformed {
   t: V3;
 }
 
-/**
- * Gram–Schmidt orthogonalization of deformed tangent `jt` against unit normal `nn`,
- * guarding `oLen` against 0 before division and falling back to an orthogonal cross vector.
- */
 function orthogonalizeTangentG(nn: V3, jt: V3, k: Const): V3 {
   const proj = dot3(nn, jt);
   const o: V3 = memo3(sub3(jt, scale3(nn, proj)), k);
   const oLen = memo(dot3(o, o).sqrt(), k);
   const safeOLen = memo(guardLen(oLen), k);
-  // Fallback when degenerate: cross(u, n') with u = (|ny|<0.9 ? (0,1,0) : (1,0,0)).
   const useY = nn[1].abs().lessThan(0.9);
   const ux = memo(useY.select(0, 1), k);
   const uy = memo(useY.select(1, 0), k);
@@ -476,22 +429,18 @@ function orthogonalizeTangentG(nn: V3, jt: V3, k: Const): V3 {
   ];
 }
 
-/** Standard zones 0..6: position map + analytic J^-T normal + deformTangent (Gram–Schmidt). */
 function standardZoneG(d: DeformDimsN, zone: number, p: V3, n: V3, t: V3, k: Const): Deformed {
   const m = mapZoneG(d, zone, p[0], p[1], p[2], k);
   const safeSx = memo(guardLen(m.sx), k);
   const safeSz = memo(guardLen(m.sz), k);
-  // Normal: (n.x - szx/sz*n.z)/sx, n.y, n.z/sz  (J^-T), then normalize.
   const ntx = n[0].sub(m.szx.div(safeSz).mul(n[2])).div(safeSx);
   const ntz = n[2].div(safeSz);
   const nn = memo3(normalize3([ntx, n[1], ntz], k), k);
-  // J * t = [sx*tx, ty, szx*tx + sz*tz]
   const jt: V3 = memo3([m.sx.mul(t[0]), t[1], m.szx.mul(t[0]).add(m.sz.mul(t[2]))], k);
   const tt = orthogonalizeTangentG(nn, jt, k);
   return { p: [m.x, m.y, m.z], n: nn, t: tt };
 }
 
-/** Active-flap local space: p_world = T(pivot + d) * Rz(base + aero*scale) * diag(1,1,spanScale) * p_local. */
 function flapZoneG(d: DeformDimsN, cfg: FlapConfig, p: V3, n: V3, t: V3, k: Const): Deformed {
   const front = cfg.axle === 'front';
   const shift = front ? d.dFront : d.dRear;
@@ -559,7 +508,6 @@ function stayFrameG(a: V3, b: V3, k: Const): StayFrame {
   return { T, U, V, len };
 }
 
-/** Zone 254 dual-anchor-sweep (weight 0 = stayA/bridge, 1 = stayB/bodyRearBridge). */
 function stayZoneG(d: DeformDimsN, sc: StayConsts, p: V3, n: V3, t: V3, weight: N, k: Const): Deformed {
   const sign = memo(p[2].lessThan(0).select(-1, 1), k);
   const fp = floorParamsG(d, k);
@@ -588,7 +536,6 @@ export interface DeformOptions {
   readonly stay?: StayConsts;
 }
 
-/** Deform one vertex for a compile-time-known zone id. */
 export function deformZoneG(
   d: DeformDimsN,
   zone: number,
@@ -608,7 +555,6 @@ export function deformZoneG(
 
 const DYNAMIC_ZONE_IDS = [0, 1, 2, 3, 4, 5, 6, 250, 251, 252, 254, 255] as const;
 
-/** Deform one vertex for a runtime zone id (per-vertex `aZone` attribute): TSL branches via If/ElseIf + Var. */
 export function deformDynamicZoneG(
   d: DeformDimsN,
   zone: N,
@@ -651,10 +597,6 @@ export function deformDynamicZoneG(
   };
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* CPU mirror (tests, probes, SceneProbe)                                                      */
-/* ------------------------------------------------------------------------------------------ */
-
 export interface CpuDeformResult {
   position: [number, number, number];
   normal: [number, number, number];
@@ -664,10 +606,6 @@ export interface CpuDeformResult {
 const toNum3 = (v: ArrayLike<number>): V3 => [new Num(v[0] ?? 0), new Num(v[1] ?? 0), new Num(v[2] ?? 0)];
 const fromNum3 = (v: V3): [number, number, number] => [v[0].v, v[1].v, v[2].v];
 
-/**
- * CPU evaluation of the *same* generic deformation graph the shader is built from.
- * `p`/`n`/`t` are metric reference-space inputs (dequantized). `weight` is `_ZONE_WEIGHT`.
- */
 export function deformVertexCPU(
   zone: number,
   p: ArrayLike<number>,
@@ -694,7 +632,6 @@ export function deformVertexCPU(
   return { position: fromNum3(out.p), normal: fromNum3(out.n), tangent: fromNum3(out.t) };
 }
 
-/** Same as `deformVertexCPU` but with the runtime zone-select path (exercises `aZone` merged meshes). */
 export function deformVertexDynamicCPU(
   zone: number,
   p: ArrayLike<number>,
@@ -714,10 +651,6 @@ export function deformVertexDynamicCPU(
   );
   return { position: fromNum3(out.p), normal: fromNum3(out.n), tangent: fromNum3(out.t) };
 }
-
-/* ------------------------------------------------------------------------------------------ */
-/* Uvs                                                                                         */
-/* ------------------------------------------------------------------------------------------ */
 
 export type UvRoleSpec =
   | { role: 'closedShell'; scale: readonly [number, number]; offset: readonly [number, number] }
@@ -744,7 +677,6 @@ export function uvSpecFromManifest(node: ManifestNode, atlasRegion?: ManifestAtl
   return { role: node.primitiveRole, scale: node.uvQuantization.scale, offset: node.uvQuantization.offset };
 }
 
-/** CPU uv bake (used when merging GLB nodes into batched geometry — one-time at build). */
 export function bakeUv(spec: UvRoleSpec, u: number, v: number): [number, number] {
   if (spec.role === 'decalPatch') {
     const a = spec.atlas;
@@ -756,7 +688,6 @@ export function bakeUv(spec: UvRoleSpec, u: number, v: number): [number, number]
   return [u * spec.scale[0] + spec.offset[0], v * spec.scale[1] + spec.offset[1]];
 }
 
-/** Procedural (non-GLB) bottom-up uvs sampling top-left `.ktx2` must use v' = 1 - v (contract §12.1). */
 export const flipV = <T extends { y: unknown }>(uvNode: T): any => vec2((uvNode as any).x, (uvNode as any).y.oneMinus());
 
 export function uvNodeFromSpec(spec: UvRoleSpec): any {
@@ -770,15 +701,10 @@ export function uvNodeFromSpec(spec: UvRoleSpec): any {
   return base.mul(vec2(spec.scale[0], spec.scale[1])).add(vec2(spec.offset[0], spec.offset[1]));
 }
 
-/** Per-vertex atlas region UV clamp node for merged multi-region text decal meshes (`aUvClamp` vec4). */
 export function clampedAtlasUvNode(): any {
   const bounds = attribute('aUvClamp', 'vec4');
   return tslUv().max(vec2(bounds.x, bounds.y)).min(vec2(bounds.z, bounds.w));
 }
-
-/* ------------------------------------------------------------------------------------------ */
-/* Uniforms                                                                                    */
-/* ------------------------------------------------------------------------------------------ */
 
 export const DEFORM_UNIFORM_FLOAT_COUNT = 12;
 
@@ -797,7 +723,6 @@ export interface BodyDeformUniforms extends DeformUniforms {
     readonly aeroFlapFrontRad: N;
     readonly aeroFlapRearRad: N;
   };
-  /** Number of uniform writes performed so far (tests assert no per-dim rebuild, only uniform writes). */
   readonly writeCount: number;
 }
 
@@ -880,16 +805,11 @@ export function createDeformUniforms(initial?: SpecV3 | DeformDimsLike): BodyDef
   return self;
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* TSL shader hooks                                                                            */
-/* ------------------------------------------------------------------------------------------ */
-
 interface DequantParams {
   scale: number;
   translation: [number, number, number];
 }
 
-/** Per-node `KHR_mesh_quantization` dequantization: p_metric = node.matrix * p_stored (uniform scale + translation). */
 export function dequantFromMatrix(matrix: { elements: ArrayLike<number> } | null | undefined): DequantParams {
   if (!matrix) return { scale: 1, translation: [0, 0, 0] };
   const e = matrix.elements;
@@ -905,24 +825,18 @@ export function dequantFromMatrix(matrix: { elements: ArrayLike<number> } | null
 }
 
 export interface NodeHookOptions {
-  /** Assign deformed normal/tangent into `normalLocal`/`tangentLocal` inside the position node (default true). */
   readonly assignNormals?: boolean;
-  /** Geometry carries a vec4 `tangent` attribute. */
   readonly hasTangent?: boolean;
-  /** Geometry coordinates are already metric (merged, pre-dequantized float32): skip node-matrix dequant. */
   readonly preDequantized?: boolean;
 }
 
-/** Synthetic `ManifestNode.zoneId` value selecting the runtime per-vertex zone path (merged `aZone` geometry). */
 export const DYNAMIC_ZONE_ID = -1;
 
 export interface BodyDeformHooks extends DeformShaderHooks {
   readonly uniforms: BodyDeformUniforms;
   registerNodeMatrix(nodeName: string, matrix: { elements: ArrayLike<number> } | null): void;
   getNodeMatrix(nodeName: string): { elements: ArrayLike<number> } | null;
-  /** Runtime per-vertex zone path for merged geometry (`aZone` / `aWeight` float attributes). */
   positionNodeDynamic(opts?: NodeHookOptions & { stay?: ManifestDualZone | null }): any;
-  /** Plain deformed normal/tangent expression builders (local space) for custom materials. */
   deformGraphForZone(zone: number, opts?: NodeHookOptions & { stay?: ManifestDualZone | null; dequant?: DequantParams }): Deformed;
 }
 
@@ -984,7 +898,6 @@ export function createDeformHooks(uniforms: BodyDeformUniforms = createDeformUni
   };
 
   const nodeMatrices = new Map<string, { elements: ArrayLike<number> } | null>();
-  // eslint-disable-next-line prefer-const
   let hooksRef: BodyDeformHooks;
 
   hooksRef = {

@@ -1,15 +1,4 @@
 #!/usr/bin/env node
-/**
- * v0.9.0 Desktop Workstation E2E Verification Gate (`verify-r4-workbench`).
- *
- * Strictly enforces §1.3 discipline:
- * - Hard-blocking: correctness, 3-zone desktop layout (>= 1280x800), dual popovers,
- *   17-OBB picking & dual-layer force visibility, `+` dynamic tabs & `#FAF8F2` sketch plate,
- *   excitation ConditionV3 bar & fan-curve editor, graphics settings modal, transport ±10 ms,
- *   30/30 physics self-tests, poster PNG, localStorage migration, zero Canvas2D 3D uploads,
- *   zero backdrop-filter composite storms, and zero page/console/worker/network errors.
- * - Non-blocking `[telemetry]`: cold/warm boot TTI and renderer frame timings.
- */
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,7 +105,6 @@ async function main() {
 
     Object.assign(report.browser, await cdp.send('Browser.getVersion'));
 
-    // 1. Cold boot milestones (1 untimed primer + 5 clean cold loads, non-blocking timing telemetry).
     await navigateAndWait(cdp, server.origin + '/', false, { clearCache: true });
 
     const COLD_ROUNDS = 5;
@@ -172,7 +160,6 @@ async function main() {
       report.coldBoot,
     );
 
-    // 1b. Warm reload telemetry
     server.state.cacheEnabled = true;
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: false });
     await navigateAndWait(cdp, server.origin + '/', true, { clearCache: false });
@@ -195,7 +182,6 @@ async function main() {
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
     server.state.cacheEnabled = false;
 
-    // 2. Runtime isolation & zero 3D Canvas2D texture uploads.
     const runtimeInit = await cdp.evaluate(`(() => {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
@@ -229,7 +215,6 @@ async function main() {
       runtimeInit,
     );
 
-    // 3. v0.10.0 3-zone desktop workstation geometry + docked TimelineTransportBar + zero backdrop-filter.
     const layoutAndHygiene = await cdp.evaluate(`(() => {
       const topBarEl = document.getElementById('topInstrumentBar');
       const topBar = topBarEl?.getBoundingClientRect();
@@ -287,12 +272,10 @@ async function main() {
       layoutAndHygiene,
     );
 
-    // 4. RigStagePane dual popovers ([ⓘ 车辆摘要] & [👁 图层与标注]) + dual-layer force visibility + 17-OBB local-canvas picking (VIEW-01/VIEW-06).
     const rigCheck = await cdp.evaluate(`(async () => {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
 
-      // Ensure initial settled threeQuarter frame & bodyPivot matrix are synced before inverse-projection picking.
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const vp = document.getElementById('viewport');
       const canvas = vp?.querySelector('canvas');
@@ -300,9 +283,6 @@ async function main() {
       const rect = vp?.getBoundingClientRect();
       const fb = ws.getLatestFrameBuffers();
 
-      // VIEW-01: Inverse-project FL wheel center (brakes-tires-fl -> brakesAndTires) in settled threeQuarter camera
-      // and dispatch real DOM PointerEvents at window coordinates (canvasRect.left + localX, canvasRect.top + localY)
-      // accounting for the 44 px top instrument bar offset.
       let pickOffsetVerified = false;
       let pickUnOffsetMissedWheel = false;
       let showLabelsHudVerified = false;
@@ -313,8 +293,6 @@ async function main() {
         const tf = Number.isFinite(spec.trackFront) ? spec.trackFront : 1.6;
         const wheelR = Number.isFinite(spec.wheelRadius) ? spec.wheelRadius : 0.355;
 
-        // Canonical SE(2) chassis pose matching canonicalize.ts (body x=0, z=0, yaw stripped).
-        // Frozen CORE_FRAME_OFFSETS (packages/protocol/src/frame-layout.ts): body_pos = 5, body_quat = 8.
         const CORE_BODY_POS_OFFSET = 5;
         const CORE_BODY_QUAT_OFFSET = 8;
         const bodyY = Number.isFinite(fb.core[CORE_BODY_POS_OFFSET + 1]) ? fb.core[CORE_BODY_POS_OFFSET + 1] : 0;
@@ -331,13 +309,11 @@ async function main() {
         const yaw = Math.atan2(2 * (qw * qy - qz * qx), 1 - 2 * (qy * qy + qz * qz));
         const cyh = Math.cos(-yaw * 0.5);
         const syh = Math.sin(-yaw * 0.5);
-        // q_canon = q_invYaw * q_body
         const cw = cyh * qw - syh * qy;
         const cxq = cyh * qx + syh * qz;
         const cyq = cyh * qy + syh * qw;
         const czq = cyh * qz - syh * qx;
 
-        // Rotate local FL wheel OBB center [wb * 0.5, wheelR, -tf * 0.5] by q_canon and translate by [0, bodyY, 0].
         const lx = wb * 0.5;
         const ly = wheelR;
         const lz = -tf * 0.5;
@@ -348,7 +324,6 @@ async function main() {
         const wy = bodyY + ly + cw * ty + (czq * tx - cxq * tz);
         const wz = lz + cw * tz + (cxq * ty - cyq * tx);
 
-        // Exact CAMERA_PRESETS.threeQuarter projection (theta=0.62, phi=1.22, zoom=5.79, fitWidth=6.2, fov=36).
         const w = canvasRect.width;
         const h = canvasRect.height;
         const aspect = Math.max(0.2, w / Math.max(1, h));
@@ -405,7 +380,6 @@ async function main() {
           hudEl && !hudEl.classList.contains('active') && !(hudEl.textContent ?? '').includes('制动'),
         );
 
-        // VIEW-06: Toggle showLabels on/off while pointer stays hovered over brakesAndTires.
         store.rigViewport.setOverlayVisibility({ showLabels: true });
         await new Promise((r) => setTimeout(r, 20));
         const hudShownWhenLabelsOn = Boolean(
@@ -418,7 +392,6 @@ async function main() {
         );
         showLabelsHudVerified = hudHiddenWhenLabelsOff && hudShownWhenLabelsOn && hudHiddenAgain;
 
-        // Real pointerdown/pointerup click at window coordinates with showLabels=false MUST still open brakesAndTires!
         vp.dispatchEvent(new PointerEvent('pointerdown', {
           clientX: winX,
           clientY: winY,
@@ -439,7 +412,6 @@ async function main() {
         const clickedTab = store.setupTabs.activeTab();
         const clickedTabOpen = store.setupTabs.openTabs().includes('brakesAndTires');
 
-        // Confirm un-offset window Y (including >=40 px top-bar offset) would have missed the FL wheel.
         const unOffsetHover = store.rigViewport.hoverAt(winX, winY);
         pickUnOffsetMissedWheel = canvasRect.top >= 40 && unOffsetHover !== 'brakesAndTires';
         pickOffsetVerified = canvasRect.top >= 40
@@ -511,7 +483,6 @@ async function main() {
       document.querySelector('.rig-cam-bar [data-cam="threeQuarter"]')?.click();
       await new Promise((r) => setTimeout(r, 40));
 
-      // Verify 17-OBB analytical picking stats (zero THREE.Raycaster) using canvas-local center coordinates.
       if (rect) {
         store.rigViewport.hoverAt(rect.width * 0.5, rect.height * 0.5);
       }
@@ -560,10 +531,8 @@ async function main() {
     })()`);
     recordCheck('e2e/rig-dual-popovers-force-layers-and-17obb-picking', rigCheck.ok, rigCheck);
 
-    // 5. BottomLeftBench: [车辆调校] `+` dynamic tabs, `#FAF8F2` sketch plate, value update, and [激励编排] ConditionV3 + fan curve.
     const benchCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
-      // Open a subsystem tab via '+' menu
       document.getElementById('btnAddTab')?.click();
       await new Promise((r) => setTimeout(r, 40));
       const menuCount = document.querySelectorAll('#addTabMenu .add-menu-item').length;
@@ -579,11 +548,9 @@ async function main() {
       await store.setupTabs.updateSetupField('wheelRateF', 184);
       const updatedWheelRateF = store.setupTabs.setup().wheelRateF;
 
-      // Closing tab resets that subsystem back to baseline!
       await store.setupTabs.closeTab('frontTorsion');
       const resetWheelRateF = store.setupTabs.setup().wheelRateF;
 
-      // Switch to [激励编排] mode and verify ConditionV3 baseline bar + FanCurveEditor
       document.getElementById('modeExcitationBtn')?.click();
       await new Promise((r) => setTimeout(r, 50));
       const condBar = Boolean(document.getElementById('condSpeedInput'));
@@ -617,7 +584,6 @@ async function main() {
     })()`);
     recordCheck('e2e/bottom-bench-tuning-sketch-and-excitation-curve', benchCheck.ok, benchCheck);
 
-    // 6. v0.10.0 TimelineTransportBar: SteadyTrim -> manual dirty amber -> solve -> ±10ms step + zero E_BUSY edit + cursor preservation + loop/rate/reset.
     const transportCheck = await cdp.evaluate(`(async () => {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
@@ -630,14 +596,12 @@ async function main() {
         }
       };
 
-      // First verify SteadyTrim after clearing excitation
       await store.excitationTabs.clearProgram();
       await waitSolved();
       const steadyMode = store.physicsEpisode.mode();
       const steadyPlayDisabled = Boolean(document.getElementById('btnPlayPause')?.disabled);
       const steadySolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
 
-      // Manual mode: autoSolve = false -> apply excitation -> amber dirty -> click [↻ 重算]
       document.getElementById('btnAutoSolve')?.click();
       await new Promise((r) => setTimeout(r, 20));
       const excPreset = store.excitationTabs.presets()[0];
@@ -650,11 +614,9 @@ async function main() {
       const dynMode = store.physicsEpisode.mode();
       const dynDuration = store.transport.durationS();
 
-      // Re-enable autoSolve
       document.getElementById('btnAutoSolve')?.click();
       await new Promise((r) => setTimeout(r, 20));
 
-      // Step +10ms, +10ms, -10ms -> cursor at 0.010s (#1), replaySession stays strictly null!
       document.getElementById('btnResetStart')?.click();
       const t0 = store.transport.cursorTimeS();
       document.getElementById('btnStepFwd')?.click();
@@ -665,7 +627,6 @@ async function main() {
       const tBack = store.transport.cursorTimeS();
       const zeroReplayLock = store.replaySession() === null;
 
-      // Mutate setup parameter immediately after -10ms: zero E_BUSY & cursor preserved at tBack!
       const prevRateF = store.setupTabs.setup().wheelRateF;
       await store.setupTabs.updateSetupField('wheelRateF', prevRateF + 8);
       await new Promise((r) => setTimeout(r, 240));
@@ -676,7 +637,6 @@ async function main() {
       await new Promise((r) => setTimeout(r, 240));
       await waitSolved();
 
-      // Loop toggle, playback rate cycle, and reset to t = 0
       document.getElementById('btnToggleLoop')?.click();
       const loopOn = store.transport.loop();
       document.getElementById('btnToggleLoop')?.click();
@@ -727,7 +687,6 @@ async function main() {
     })()`);
     recordCheck('e2e/v0100-transport-bar-steady-dirty-step-zero-ebusy-and-rate', transportCheck.ok, transportCheck);
 
-    // 7. GraphicsSettingsModal: open, switch preset to high & back to balanced, verify telemetry & Escape close.
     const gfxCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       document.getElementById('btnGfxModal')?.click();
@@ -751,7 +710,6 @@ async function main() {
     })()`);
     recordCheck('e2e/graphics-settings-modal-presets-and-telemetry', gfxCheck.ok, gfxCheck);
 
-    // 8. 30/30 physics self-test modal + Escape close.
     const selfTestCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       await store.setupTabs.resetAllToBaseline();
@@ -774,7 +732,6 @@ async function main() {
     })()`);
     recordCheck('e2e/self-test-modal-30-of-30', selfTestCheck.ok, selfTestCheck);
 
-    // 9. On-demand engineering poster PNG export (non-blank + PNG magic + zero 3D texture uploads).
     const posterCheck = await cdp.evaluate(`(async () => {
       const uploadsBefore = window.__FS01_R4_PROBE__.canvas2dTextureUploads;
       const res = await window.__FS01_WORKSTATION__.exportPoster(false);
@@ -793,7 +750,6 @@ async function main() {
     })()`);
     recordCheck('e2e/export-poster-png-valid', posterCheck.ok, posterCheck);
 
-    // 10. localStorage v2 -> v3 migration across real reload (provingGround canonicalized to rig).
     await cdp.evaluate(`(() => {
       localStorage.clear();
       localStorage.setItem('fs01.rig.setup.v2', JSON.stringify({
@@ -837,7 +793,6 @@ async function main() {
       migrationCheck,
     );
 
-    // 11. Zero errors across page/console/worker/log/network/http/server.
     recordCheck(
       'runtime/zero-page-worker-log-network-errors',
       cdp.pageErrors.length === 0

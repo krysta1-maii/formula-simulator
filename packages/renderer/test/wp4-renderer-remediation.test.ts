@@ -174,7 +174,6 @@ describe('VIEW-01 local canvas picking coordinate alignment & bounds', () => {
     );
 
     expect(projected.visible).toBe(true);
-    // Canvas-local CSS coordinates hit the FL wheel OBB accurately.
     const localHit = picker.pickSubsystem(
       projected.x,
       projected.y,
@@ -186,7 +185,6 @@ describe('VIEW-01 local canvas picking coordinate alignment & bounds', () => {
     );
     expect(localHit).toBe('brakesAndTires');
 
-    // Window coordinates with un-subtracted 44 px top bar offset miss the wheel (hitting aeroWings).
     const unOffsetHit = picker.pickSubsystem(
       projected.x,
       projected.y + topBarOffsetPx,
@@ -199,7 +197,6 @@ describe('VIEW-01 local canvas picking coordinate alignment & bounds', () => {
     expect(unOffsetHit).not.toBe('brakesAndTires');
     expect(unOffsetHit).toBe('aeroWings');
 
-    // Out-of-canvas local coordinates cleanly return null.
     expect(
       picker.hoverSubsystem(-1, projected.y, width, height, camCtrl.camera, chassisMatrix, false),
     ).toBeNull();
@@ -250,18 +247,14 @@ describe('VIEW-07 WebGPU in-flight timestamp draining on dispose & backend switc
     const pending = pp.getPendingTimestampPromise?.();
     expect(pending).not.toBeNull();
 
-    // Dispose while timestamp resolution is still in flight.
     pp.dispose();
-    // Pending promise remains exposed for caller draining until settled.
     expect(pp.getPendingTimestampPromise?.()).toBe(pending);
-    // Subsequent render calls after dispose must be no-ops and issue zero new timestamp queries.
     await pp.render(scene, camera);
     expect(mock.renderer.resolveTimestampsAsync).toHaveBeenCalledTimes(1);
 
     deferred.resolve(3.42);
     await pending;
     expect(pp.getPendingTimestampPromise?.()).toBeNull();
-    // Stale resolution after dispose must NOT mutate gpuFrameMs.
     expect(pp.getTimingStats().gpuFrameMs).toBeNull();
   });
 
@@ -302,20 +295,14 @@ describe('VIEW-07 WebGPU in-flight timestamp draining on dispose & backend switc
     expect(mock.renderer.resolveTimestampsAsync).toHaveBeenCalledTimes(1);
     expect(pp.getPendingTimestampPromise?.()).not.toBeNull();
 
-    // Trigger synchronous engine.dispose() while timestamp mapAsync is still in flight.
     engine.dispose();
 
-    // Immediately after dispose():
-    // - No new timestamp queries can be issued (`trackTimestamp === false`)
-    // - Lifecycle resources are already cleanly released (`leakCount === 0`)
-    // - Underlying renderer.dispose() and gpuDevice.destroy() WAIT for the in-flight timestamp readback!
     expect(mock.backend.trackTimestamp).toBe(false);
     expect(mock.queryPool.trackTimestamp).toBe(false);
     expect(engine.lifecycle.getStats().leakCount).toBe(0);
     expect(mock.renderer.dispose).not.toHaveBeenCalled();
     expect(mock.gpuDevice.destroy).not.toHaveBeenCalled();
 
-    // Complete in-flight timestamp readback -> renderer & GPUDevice now tear down cleanly in order.
     deferred.resolve(1.85);
     await engine.getPendingDisposePromise();
 
@@ -423,7 +410,6 @@ describe('VIEW-07 WebGPU in-flight timestamp draining on dispose & backend switc
     await engine.renderFrame(null, 1 / 60);
     const switchPromise = engine.setRenderBackend('webgl2');
 
-    // Allow microtasks up to timestamp drain wait; old GPUDevice must still be alive.
     await Promise.resolve();
     await Promise.resolve();
     expect(mock1.gpuDevice.destroy).not.toHaveBeenCalled();
@@ -476,19 +462,16 @@ describe('VIEW-07 WebGPU in-flight timestamp draining on dispose & backend switc
     });
     engine.attachModules({ postProcessing: pp });
 
-    // Start a render frame whose underlying postProcessing.renderAsync() is still in flight.
     const framePromise = engine.renderFrame(null, 1 / 60);
     await Promise.resolve();
     expect(mock.events).toEqual(['renderAsync.start']);
 
-    // Call synchronous engine.dispose() while renderAsync() is in flight!
     engine.dispose();
     expect(mock.backend.trackTimestamp).toBe(false);
     expect(engine.lifecycle.getStats().leakCount).toBe(0);
     expect(mock.renderer.dispose).not.toHaveBeenCalled();
     expect(mock.gpuDevice.destroy).not.toHaveBeenCalled();
 
-    // Let renderAsync() complete -> zero new resolveTimestampsAsync query, then renderer & GPUDevice tear down cleanly.
     renderDeferred.resolve();
     await framePromise;
     await engine.getPendingDisposePromise();

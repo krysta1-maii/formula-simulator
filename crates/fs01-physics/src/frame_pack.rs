@@ -1,8 +1,3 @@
-//! Single-source `174-f64` (`144 Core + 30 Extension`) frozen 3D render frame packer.
-//!
-//! Shared between Web WASM (`fs01-wasm`) and Tauri native `rayon` hosts (`fs01-desktop`),
-//! ensuring bit-for-bit identical render frames across both runtimes.
-
 use core::mem::{align_of, size_of};
 
 use fs01_math::{scalar, Quat, Scalar, Vec3};
@@ -17,24 +12,13 @@ use crate::{
     AXLE_COUNT, CORNER_COUNT,
 };
 
-/// Number of binary64 scalars in one core frame.
 pub const CORE_FRAME_SCALAR_COUNT: usize = 144;
-/// Size of one core frame in bytes.
 pub const CORE_FRAME_BYTES: usize = 1152;
-/// Number of binary64 scalars in one extension frame.
 pub const EXTENSION_FRAME_SCALAR_COUNT: usize = 30;
-/// Size of one extension frame in bytes.
 pub const EXTENSION_FRAME_BYTES: usize = 240;
-/// Combined scalar count of a matching core + extension frame (`144 + 30 = 174`).
 pub const FRAME_PAIR_SCALAR_COUNT: usize = CORE_FRAME_SCALAR_COUNT + EXTENSION_FRAME_SCALAR_COUNT;
-/// Combined size of a matching core and extension frame.
 pub const FRAME_PAIR_BYTES: usize = CORE_FRAME_BYTES + EXTENSION_FRAME_BYTES;
 
-/// Core real-time frame in the exact field order frozen by contract v5.
-///
-/// Sequence numbers, revisions, flags, and tire states are encoded as f64 at
-/// the transport boundary. Their checked integer conversions are not part of
-/// this layout-only stage.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameTransportBuffer {
@@ -78,7 +62,6 @@ pub struct FrameTransportBuffer {
 }
 
 impl FrameTransportBuffer {
-    /// Creates an all-zero value without unsafe initialization.
     #[must_use]
     pub const fn zeroed() -> Self {
         Self {
@@ -130,9 +113,6 @@ impl Default for FrameTransportBuffer {
     }
 }
 
-/// Lower-frequency telemetry paired with a core frame by its frame sequence.
-///
-/// This independent buffer deliberately has no duplicate sequence field.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameExtensionBuffer {
@@ -148,7 +128,6 @@ pub struct FrameExtensionBuffer {
 }
 
 impl FrameExtensionBuffer {
-    /// Creates an all-zero value without unsafe initialization.
     #[must_use]
     pub const fn zeroed() -> Self {
         Self {
@@ -172,7 +151,6 @@ impl Default for FrameExtensionBuffer {
     }
 }
 
-/// A matching core/extension pair published from one committed simulation step.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FramePair {
@@ -181,7 +159,6 @@ pub struct FramePair {
 }
 
 impl FrameTransportBuffer {
-    /// Copies the repr(C) fields into their frozen scalar order without heap allocation.
     #[must_use]
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn to_words(&self) -> [Scalar; CORE_FRAME_SCALAR_COUNT] {
@@ -228,7 +205,6 @@ impl FrameTransportBuffer {
 }
 
 impl FrameExtensionBuffer {
-    /// Copies the extension fields into their frozen scalar order.
     #[must_use]
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn to_words(&self) -> [Scalar; EXTENSION_FRAME_SCALAR_COUNT] {
@@ -246,11 +222,6 @@ impl FrameExtensionBuffer {
     }
 }
 
-/// Writes every frozen telemetry field from a real Sim/Evaluation pair.
-///
-/// The output storage is supplied by the caller so the steady-state frame path
-/// performs no allocation. `frame_seq` and both revisions must be ECMAScript
-/// safe integers; instance owners enforce that invariant at their boundaries.
 #[must_use]
 pub fn write_frame(
     sim: &Sim,
@@ -264,7 +235,6 @@ pub fn write_frame(
     pair
 }
 
-/// Writes every frozen telemetry scalar directly into flat core `[144]` and extension `[30]` buffers.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn write_frame_words_into(
     sim: &Sim,
@@ -340,7 +310,6 @@ pub fn write_frame_words_into(
     extension[3] = evaluation.cg.x + projection_t * down.x;
     extension[4] = 0.0;
     extension[5] = evaluation.cg.z + projection_t * down.z;
-    // dynamics::euler_from_quat returns [yaw, pitch, roll].
     extension[6] = evaluation.euler.z * RAD;
     extension[7] = evaluation.euler.y * RAD;
     extension[8] = evaluation.euler.x * RAD;
@@ -423,7 +392,6 @@ pub fn write_frame_words_into(
         extension[13 + index] =
             solved.map_or(Scalar::NAN, |solution| solution.rocker.residual * 1000.0);
         extension[17 + index] = corner.tire.alpha_deg;
-        // Report committed relaxation, not speculative next_kappa from capture.
         extension[21 + index] = sim.tire_state.kappa[index];
     }
 
@@ -449,9 +417,6 @@ pub fn write_frame_words_into(
         );
     }
 
-    // Match the renderer's selected physical flap elements (front flap 2 and
-    // rear flap 1). Driven by live aero evaluation so dynamic aero disturbances
-    // animate both aero_cop_road and aero_flap_rad without polluting t = 0 trim.
     let raw_level = if evaluation.aero.enabled && evaluation.aero.aero_level.is_finite() {
         evaluation.aero.aero_level
     } else {
@@ -502,7 +467,6 @@ pub fn write_frame_words_into(
     core[4] = integer_word(flags);
 }
 
-/// Writes a contiguous `174-f64` (`[0..144]` core + `[144..174]` extension) frame directly into `out`.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn write_frame_pair_words_into(
     sim: &Sim,
@@ -522,7 +486,6 @@ pub fn write_frame_pair_words_into(
     write_frame_words_into(sim, evaluation, frame_seq, revisions, replay, core, ext);
 }
 
-/// Overwrites a previously allocated frame pair without retaining stale fields.
 pub fn write_frame_into(
     sim: &Sim,
     evaluation: &Evaluation,

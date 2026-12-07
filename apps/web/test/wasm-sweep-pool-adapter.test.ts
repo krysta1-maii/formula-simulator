@@ -206,7 +206,6 @@ describe('SweepWorkerPool with real WASM single-cell adapter', () => {
       expect(result.tailSteps).toBe(200);
       expect(result.sampleStride).toBe(5);
       expect(result.physicsConfigHash).toBe(identity.physicsConfigHash);
-      // v5.3: sweep experimentConfigHash is computed from request.base.input, not live initialInput.
       expect(result.experimentConfigHash).not.toBe(identity.experimentConfigHash);
       const cellIndex = result.cellStatus.findIndex((status) => status === 0);
       expect(cellIndex).toBeGreaterThanOrEqual(0);
@@ -274,7 +273,6 @@ describe('SweepWorkerPool with real WASM single-cell adapter', () => {
       const ready = await owner.initialize(transferableInit());
       const identity = owner.getSweepIdentity();
       const template = makeSweepRequest();
-      // Independent preset input (different from live currentInput) with startTime=0, loop=false
       const presetInput = {
         ...ready.config.input,
         throttle: 0.4,
@@ -337,7 +335,6 @@ describe('SweepWorkerPool with real WASM single-cell adapter', () => {
         .toThrowError(expect.objectContaining({ code: 'E_SWEEP_INVALID' }));
       expect(owner.execute(liveRequest('snapshot', null))).toEqual(before);
 
-      // Advance live simulation AND mutate live input — sweepApply MUST still succeed bit-exact!
       const stepped = owner.execute(liveRequest('control', { command: 'stepForward' })) as CommandAck;
       expect(stepped.effectiveStep).toBe(5);
       owner.execute(liveRequest('input', { throttle: 0.85, steerDeg: -3 }));
@@ -355,7 +352,6 @@ describe('SweepWorkerPool with real WASM single-cell adapter', () => {
       expect(applied.trim.maxLatG).toBe(result.cellTrim[cellIndex]!.maxLatG);
       expect(applied.trim.limitAxle).toBe(result.cellTrim[cellIndex]!.limitAxle);
 
-      // Now run a fresh sweep at the updated revisions, then mutate setup -> MUST fail E_STALE_REVISION!
       const nextReadyConfig = owner.execute(liveRequest('configure', {
         patch: {}, expected: applied.revisions,
       })) as ConfigAck;

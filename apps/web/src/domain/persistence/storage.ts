@@ -218,7 +218,6 @@ function sanitizeSpecAndSetup(
 ): { spec: SpecV3; setup: SetupV3 } {
   const { legacyCoerce, schemaVersion, isFlatV1 } = options;
 
-  // §2.6 item 4: apply valid chassisPreset first, then explicit spec fields, then detect preset.
   const specBase: SpecV3 = { ...RIG_DEFAULTS.spec };
   if (rawSpec.chassisPreset !== undefined) {
     if (typeof rawSpec.chassisPreset === 'string' && VALID_CHASSIS_PRESETS.has(rawSpec.chassisPreset)) {
@@ -253,7 +252,6 @@ function sanitizeSpecAndSetup(
     );
   }
 
-  // §2.7 item 5: upgrade legacy v0.7 modern 6-dim geometry when schemaVersion < 2.
   if (shouldUpgradeLegacyModernGeometry(rawSpec, schemaVersion, isFlatV1)) {
     spec.wheelbase = CHASSIS_PRESETS.modern.wheelbase;
     spec.trackFront = CHASSIS_PRESETS.modern.trackFront;
@@ -274,7 +272,6 @@ function sanitizeSpecAndSetup(
     rawSetup.tireCompound, VALID_TIRE_COMPOUNDS, RIG_DEFAULTS.setup.tireCompound, 'setup.tireCompound', warnings,
   );
 
-  // §2.7 item 7: legacy total mass splitting ONLY when mass is explicitly given without dryMass/fuelMass.
   const hasExplicitDry = rawSpec.dryMass !== undefined;
   const hasExplicitFuel = rawSetup.fuelMass !== undefined;
   const rawLegacyMass = rawSetup.mass !== undefined ? rawSetup.mass : rawSpec.mass;
@@ -294,7 +291,6 @@ function sanitizeSpecAndSetup(
 
   spec.chassisPreset = detectChassisPreset(spec);
 
-  // Record unknown fields on non-flat objects.
   if (!isFlatV1) {
     const knownSpec = new Set<string>(['chassisPreset', ...specKeys, 'mass']);
     for (const key of Object.keys(rawSpec)) {
@@ -408,7 +404,6 @@ function getDefaultStorage(): StorageLike | null {
       return globalThis.localStorage;
     }
   } catch {
-    // Storage access blocked (e.g. private browsing / sandboxed iframe).
   }
   return null;
 }
@@ -454,11 +449,6 @@ function serializeViewV3(view: ViewV3): string {
   });
 }
 
-/**
- * Loads persisted RigConfigV3 with strict per-group v3 -> v2 -> v1 fallback and
- * lossless §2.7 migration. Never persists transient input fields and never
- * silently overwrites corrupt v3 or legacy v1/v2 keys.
- */
 export function loadPersistedRigConfig(storageArg?: StorageLike | null): LoadPersistedConfigResult {
   const storage = storageArg === undefined ? getDefaultStorage() : storageArg;
   const config = createDefaultRigConfig();
@@ -497,7 +487,6 @@ export function loadPersistedRigConfig(storageArg?: StorageLike | null): LoadPer
     rawSetupV3 !== null || rawConditionV3 !== null || rawViewV3 !== null
     || rawSetupV2 !== null || rawConditionV2 !== null || rawViewV2 !== null;
 
-  // §2.7 item 3: only fall back to legacy flat v1 when ALL SIX layered keys are absent.
   if (!hasAnyLayeredKey && rawLegacyV1 !== null) {
     const parsed = parseJsonSafe(rawLegacyV1);
     if (!parsed.ok || !isPlainRecord(parsed.value)) {
@@ -525,7 +514,6 @@ export function loadPersistedRigConfig(storageArg?: StorageLike | null): LoadPer
     sources.condition = 'v1';
     sources.view = 'v1';
 
-    // Write each v3 key independently and verify readback; preserve legacy v1.
     const writes: Array<[PersistenceGroup, string, string]> = [
       ['setup', STORAGE_KEYS.setupV3, serializeSetupV3(spec, setup)],
       ['condition', STORAGE_KEYS.conditionV3, serializeConditionV3(condition)],
@@ -547,7 +535,6 @@ export function loadPersistedRigConfig(storageArg?: StorageLike | null): LoadPer
     return { config, warnings, issues, sources, migratedGroups, memoryOnly: false };
   }
 
-  // Group 1: setup (spec + setup)
   const tryLoadSetupV2 = (): { spec: SpecV3; setup: SetupV3 } | null => {
     if (rawSetupV2 === null) return null;
     const parsed = parseJsonSafe(rawSetupV2);
@@ -594,7 +581,6 @@ export function loadPersistedRigConfig(storageArg?: StorageLike | null): LoadPer
       config.setup = setup;
       sources.setup = 'v3';
     } else {
-      // Corrupt v3: emit E_MIGRATION, attempt read-only v2 recovery, NEVER overwrite corrupt v3!
       const recovered = tryLoadSetupV2();
       if (recovered) {
         config.spec = recovered.spec;
@@ -629,7 +615,6 @@ export function loadPersistedRigConfig(storageArg?: StorageLike | null): LoadPer
     }
   }
 
-  // Group 2: condition (note: v2 is a FLAT condition object, v3 is { schemaVersion: 3, condition })
   const tryLoadConditionV2 = (): ConditionV3 | null => {
     if (rawConditionV2 === null) return null;
     const parsed = parseJsonSafe(rawConditionV2);
@@ -689,7 +674,6 @@ export function loadPersistedRigConfig(storageArg?: StorageLike | null): LoadPer
     }
   }
 
-  // Group 3: view (note: v2 is a FLAT view object, v3 is { schemaVersion: 3, view })
   const tryLoadViewV2 = (): ViewV3 | null => {
     if (rawViewV2 === null) return null;
     const parsed = parseJsonSafe(rawViewV2);
@@ -749,15 +733,11 @@ export function loadPersistedRigConfig(storageArg?: StorageLike | null): LoadPer
     }
   }
 
-  // §2.7 item 8: transient input ALWAYS resets to default on load.
   config.input = { ...RIG_DEFAULTS.input, excitation: null };
 
   return { config, warnings, issues, sources, migratedGroups, memoryOnly: false };
 }
 
-/**
- * Persists specified layers into v3 keys (excluding transient input) with readback verification.
- */
 export function persistRigLayers(
   config: Pick<RigConfigV3, 'spec' | 'setup' | 'condition' | 'view'>,
   groups: readonly PersistenceGroup[] = ['setup', 'condition', 'view'],
@@ -786,7 +766,6 @@ export function persistRigLayers(
   return { ok: failedGroups.length === 0, failedGroups };
 }
 
-/** Exports a versioned v3 JSON setup sheet (without transient input). */
 export function exportSetupSheetJson(
   config: Pick<RigConfigV3, 'spec' | 'setup' | 'condition' | 'view'>,
 ): string {
@@ -816,10 +795,6 @@ function hasAnyRecognizedKey(record: Record<string, unknown>, allowed: ReadonlyS
   return false;
 }
 
-/**
- * Imports and sanitizes a JSON setup sheet (supports v3, v2, and legacy v1 flat shapes).
- * Throws an Error on invalid JSON, empty/unrecognized payloads, or prototype-polluting keys.
- */
 export function importSetupSheetJson(jsonText: string): ImportSetupSheetResult {
   const parsed = parseJsonSafe(jsonText);
   if (!parsed.ok || !isPlainRecord(parsed.value)) {
@@ -885,8 +860,6 @@ export function importSetupSheetJson(jsonText: string): ImportSetupSheetResult {
     throw new Error('Invalid setup JSON: v2/v3 setup sheet must contain spec or setup');
   }
 
-  // Flat legacy v1 setup JSON: require at least one recognized parameter key so
-  // unrelated or empty JSON objects never silently reset the car to defaults.
   const hasFlatRecognized =
     hasAnyRecognizedKey(root, KNOWN_SPEC_KEYS)
     || hasAnyRecognizedKey(root, KNOWN_SETUP_KEYS)
@@ -902,8 +875,6 @@ export function importSetupSheetJson(jsonText: string): ImportSetupSheetResult {
   const condition = sanitizeCondition(root, { legacyCoerce: true, isFlatV1: true }, warnings);
   return { spec, setup, condition, warnings };
 }
-
-/* ==================== INDEPENDENT UI LAYOUT PERSISTENCE (P3) ==================== */
 
 export const FS01_LAYOUT_STORAGE_KEY = 'fs01.ui.layout.v1' as const;
 export const LAYOUT_SCHEMA_VERSION = 1 as const;
@@ -969,11 +940,6 @@ function sanitizeOscDockHeight(raw: unknown, legacyCoerce: boolean): number {
   return clampOscDockHeight(parsed);
 }
 
-/**
- * Pure migration & validation for the independent UI layout persistence group.
- * Supports current v1 envelopes and legacy unversioned / v0 flat records;
- * rejects unknown future schema versions or non-object payloads by falling back to defaults.
- */
 export function migrateLayoutPreferences(raw: unknown): MigrateLayoutPreferencesResult {
   const defaults = createDefaultLayoutPreferences();
   if (!isPlainRecord(raw)) {
@@ -1126,27 +1092,18 @@ export function loadLayoutPreferences(storageArg?: StorageLike | null): LoadLayo
   };
 }
 
-/* ==================== THREE-ZONE PANE SPLIT PERSISTENCE ==================== */
-
 export const FS01_PANE_SPLIT_STORAGE_KEY = 'fs01.ui.pane-split.v1' as const;
 export const PANE_SPLIT_SCHEMA_VERSION = 1 as const;
 
-/** 左侧列（3D 台架 + 调校/激励工作台）占主工作区宽度的默认百分比与可拖动范围。 */
 export const PANE_SPLIT_LEFT_COLUMN_DEFAULT = 54 as const;
-/** 下限 44% 保证最小 1280px 窗口下左侧调校工作台仍有约 560px 可用宽度。 */
 export const PANE_SPLIT_LEFT_COLUMN_RANGE: readonly [number, number] = Object.freeze([44, 66] as const);
 
-/** 3D 台架区占左侧列高度的默认百分比与可拖动范围。 */
 export const PANE_SPLIT_STAGE_ROW_DEFAULT = 52 as const;
-/** 下限 32% 保证最小 800px 窗口高度下 3D 台架仍有约 240px 高度。 */
 export const PANE_SPLIT_STAGE_ROW_RANGE: readonly [number, number] = Object.freeze([32, 72] as const);
 
 export interface PaneSplitPreferences {
-  /** 左侧列宽度占主工作区宽度的百分比。 */
   readonly leftColumnPct: number;
-  /** 3D 台架区高度占左侧列高度的百分比。 */
   readonly stageRowPct: number;
-  /** 示波器底部状态空间面板是否收纳为标题条。 */
   readonly stateSpaceCollapsed: boolean;
 }
 
@@ -1177,7 +1134,6 @@ export function createDefaultPaneSplitPreferences(): PaneSplitPreferences {
   };
 }
 
-/** 将分区百分比钳制到 [min, max] 并保留一位小数；非有限值回退到默认值。 */
 export function clampPaneSplitPct(
   value: number,
   range: readonly [number, number],
@@ -1197,10 +1153,6 @@ function sanitizePaneSplitPct(
   return clampPaneSplitPct(parsed, range, fallback);
 }
 
-/**
- * 纯校验：仅接受 v1 信封；字段缺失或类型非法时逐字段回退默认值，
- * 非对象 / 原型污染键 / 未知版本整体回退默认值。
- */
 export function migratePaneSplitPreferences(raw: unknown): MigratePaneSplitResult {
   const defaults = createDefaultPaneSplitPreferences();
   if (!isPlainRecord(raw)) {

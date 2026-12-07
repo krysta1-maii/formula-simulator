@@ -88,7 +88,6 @@ export default function App(props: AppProps = {}) {
       if (isEditableTarget(event.target)) return;
       if (event.ctrlKey || event.metaKey) return;
 
-      // Alt+ArrowLeft / Alt+ArrowRight -> ±10ms step (handle before ignoring altKey).
       if (event.altKey) {
         if (store.workspaceMode() === 'rig' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
           if (event.target instanceof HTMLElement && event.target.closest('[role="separator"], [role="slider"]')) {

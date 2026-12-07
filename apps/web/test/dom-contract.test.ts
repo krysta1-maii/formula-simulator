@@ -84,7 +84,6 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
   it('TimelineTransportBar exposes all 5 control groups, status badges, amber-only-when-dirty/solving rule, scrubber & context pills', () => {
     expectAnchorsInFile('ui/components/TimelineTransportBar.tsx', [
       'id="timelineTransportBar"',
-      // Group 1: Explicit status badges + truncated-by-stop
       'id="transportStatusBadge"',
       'id="transportTruncatedBadge"',
       '稳态配平',
@@ -95,13 +94,11 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
       '待重算',
       '发散截断',
       '刹停截断',
-      // Group 2: Solve controls
       'id="btnSolveEpisode"',
       'id="btnAutoSolve"',
       '↻ 重算',
       '⚡ 自动',
       'is-amber',
-      // Group 3: Standard transport controls
       'id="btnResetStart"',
       'id="btnStepBack"',
       'id="btnPlayPause"',
@@ -109,14 +106,12 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
       'id="btnToggleLoop"',
       'id="btnPlaybackRate"',
       'disabled={isSteadyTrim()}',
-      // Group 4: Scrubber + active/tail zones + buffer + ticks + always-visible readout
       'id="timelineScrubber"',
       'ttb-active-zone',
       'ttb-tail-zone',
       'id="transportBufferFill"',
       'id="transportTimeReadout"',
       't = 0.000 s (稳态)',
-      // Group 5: Mode context pills (compare focus switcher & imported-file clone/exit)
       'id="transportContextBar"',
       '3D 聚焦:',
       'data-focus-track=',

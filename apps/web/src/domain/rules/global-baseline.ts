@@ -1,9 +1,6 @@
 import type { LoadUnit, StaticFeatures } from '@fs01/protocol';
 import { formatSigned, formatSignedLoad } from '../format';
 
-/**
- * Key static setup features captured alongside live scalars when locking Global Baseline A.
- */
 export interface GlobalBaselineStaticMetrics {
   readonly frontWeightPct: number;
   readonly frontRollStiffnessPct: number;
@@ -12,9 +9,6 @@ export interface GlobalBaselineStaticMetrics {
   readonly dragAt300N: number;
 }
 
-/**
- * All 13 RightPanel ground-truth live telemetry scalars captured in Global Baseline A.
- */
 export interface GlobalBaselineLiveScalars {
   readonly heave: number;
   readonly roll: number;
@@ -31,9 +25,6 @@ export interface GlobalBaselineLiveScalars {
   readonly aeroDrag: number;
 }
 
-/**
- * Immutable P4-F Global A/B baseline snapshot covering both static features and live scalars.
- */
 export interface GlobalBaselineSnapshot {
   readonly label: string;
   readonly capturedAtMs: number;

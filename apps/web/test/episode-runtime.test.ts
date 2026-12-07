@@ -175,7 +175,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
     expect(track.summary).not.toBeNull();
     expect(track.summary!.samples).toBe(1);
 
-    // Frame evaluator from @fs01/protocol works directly on Rust-generated FS02 frames.
     const outCore = new Float64Array(CORE_FRAME_WORD_COUNT);
     const outExt = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
     evaluateEpisodeFrameAtTime(track.framesF64, track.sampleCount, 100, 0, true, outCore, outExt);
@@ -228,7 +227,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
       expect(a.activeDurationS).toBeCloseTo(0.6, 12);
       expect(a.totalDurationS).toBeCloseTo(0.8, 12);
 
-      // Bit-for-bit equality between chunked FS02 and single-shot FS02.
       const aFrameBits = new BigUint64Array(a.framesF64.buffer, a.framesF64.byteOffset, a.framesF64.length);
       const bFrameBits = new BigUint64Array(b.framesF64.buffer, b.framesF64.byteOffset, b.framesF64.length);
       expect(aFrameBits).toEqual(bFrameBits);
@@ -237,7 +235,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
       const bTelBits = new BigUint64Array(b.telemetryF64.buffer, b.telemetryF64.byteOffset, b.telemetryF64.length);
       expect(aTelBits).toEqual(bTelBits);
 
-      // Streaming incremental buffers match final FS02 payload bit-for-bit.
       let coveredSamples = 0;
       for (const [startIdx, slice] of streamedFrames[t]!.entries()) {
         const count = slice.length / FRAME_PAIR_WORD_COUNT;
@@ -299,8 +296,8 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
   it('preempts an in-flight dynamic solve when a newer episodeEpoch arrives and supports explicit cancel', async () => {
     const { runtime, client, cleanup } = createConnectedEpisodeWorker();
     try {
-      const longProgram = makeDynamicRoadProgram(10.0, 1.0); // 1101 samples
-      const shortProgram = makeDynamicRoadProgram(0.3, 0.1); // 41 samples
+      const longProgram = makeDynamicRoadProgram(10.0, 1.0);
+      const shortProgram = makeDynamicRoadProgram(0.3, 0.1);
 
       let epoch1ProgressCount = 0;
       let epoch2Promise: ReturnType<typeof client.solve> | null = null;
@@ -315,7 +312,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
           onProgress: () => {
             epoch1ProgressCount += 1;
             if (epoch1ProgressCount === 1 && !epoch2Promise) {
-              // Preempt epoch 1 immediately with epoch 2 while epoch 1 is yielding between chunks!
               epoch2Promise = client.solve(
                 makeEpisodeRequest({
                   episodeEpoch: 2,
@@ -343,7 +339,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
         expect(res2.bundle.tracks[0]!.sampleCount).toBe(41);
       }
 
-      // Now test explicit episodeCancel mid-solve.
       let epoch3Chunks = 0;
       let cancelPromise: ReturnType<typeof client.cancel> | null = null;
       const epoch3Promise = client.solve(
@@ -376,7 +371,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
       expect(cancelAck).toEqual({ episodeEpoch: 3, cancelled: true });
       expect(epoch3Chunks).toBeLessThan(15);
 
-      // Episode solves carry Transferable payloads and must bypass response cache.
       expect(runtime.cachedResponseCount).toBeLessThanOrEqual(4);
     } finally {
       await cleanup();
@@ -407,7 +401,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
     init.config.condition.speedKph = 150;
     init.config.condition.speedHold = true;
     await adapter.initialize(init);
-    // Advance five 10ms intervals cleanly (5 * 5 = 25 substeps -> 6 total 100Hz samples).
     for (let k = 0; k < 5; k += 1) {
       expect(adapter.advance(0.01)).toBe(5);
     }
@@ -442,7 +435,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
       expect(trRaw.geometrySnapshot.configSnapshot?.setup.wheelRateF).toBe(185);
       expect(trRaw.staticFeatures).not.toBeNull();
       expect(trRaw.summary).not.toBeNull();
-      // Replay bit (1 << 9) is set in solver_flags on imported replay frames.
       expect((trRaw.framesF64[4]! & (1 << 9))).not.toBe(0);
 
       const decodedGzip = await client.decodeReplay({
@@ -455,7 +447,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
       expect(decodedGzip.bundle.tracks[0]!.framesF64).toEqual(trRaw.framesF64);
       expect(decodedGzip.bundle.tracks[0]!.telemetryF64).toEqual(trRaw.telemetryF64);
 
-      // Invalid replay magic rejects with E_REPLAY_INCOMPATIBLE.
       await expect(client.decodeReplay({
         episodeEpoch: 43,
         data: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer,
@@ -483,7 +474,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
       core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
       extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
     }));
-    // Open legacy replay lock so mutating commands return E_BUSY.
     adapter.execute(req('replayOpen', { source: 'live-ring', initialSampleIndex: null }));
     expect(() => adapter.execute(req('input', { throttle: 0.3 }))).toThrowError(
       expect.objectContaining({ code: 'E_BUSY' }),
@@ -502,7 +492,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
     expect(report.allPass).toBe(true);
     adapter.dispose();
 
-    // Also verify through EpisodeWorkerClient.
     const { client, cleanup } = createConnectedEpisodeWorker();
     try {
       const workerReport = await client.runSelfTests({
@@ -544,7 +533,6 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
       if (!unified.cancelled) {
         expect(unified.bundle.episodeEpoch).toBe(88);
       }
-      // Verify raw decodeEpisodeBundle also accepts Uint8Array directly.
       expect(decodeEpisodeBundle(fs02Bytes).episodeEpoch).toBe(88);
     } finally {
       if (prevTauri === undefined) delete g.__TAURI_INTERNALS__;

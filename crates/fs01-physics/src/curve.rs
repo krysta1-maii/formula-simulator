@@ -1,12 +1,8 @@
-//! Deterministic piecewise curve evaluator with exact analytic first derivatives
-//! and four-channel stackable boundary excitation program types (`ExcitationProgramV1`).
-
 extern crate alloc;
 
 use alloc::vec::Vec;
 use fs01_math::{scalar, Scalar};
 
-/// Maximum keyframes allowed in one `PiecewiseCurveV1` (matches `@fs01/protocol`).
 pub const MAX_CURVE_KEYFRAMES: usize = 64;
 pub const MIN_PROGRAM_SPAN: Scalar = 0.05;
 pub const MAX_PROGRAM_SPAN: Scalar = 10_000.0;
@@ -310,14 +306,12 @@ impl ExcitationProgramV1 {
     }
 }
 
-/// Evaluated value and exact analytic first derivative `dy/dx` at coordinate `x`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CurveEval {
     pub y: Scalar,
     pub dy: Scalar,
 }
 
-/// Raised-cosine taper window on `[0, total]` with ramp width `ramp`, returning `(w, dw/dtau)`.
 #[inline]
 fn taper_window(tau: Scalar, total: Scalar, ramp: Scalar) -> CurveEval {
     if tau <= 0.0 || tau >= total || total <= 1e-12 {
@@ -345,8 +339,6 @@ fn taper_window(tau: Scalar, total: Scalar, ramp: Scalar) -> CurveEval {
     CurveEval { y: 1.0, dy: 0.0 }
 }
 
-/// Evaluates a single segment `[x0, x1]` with endpoint values `[y0, y1]` at `x in [x0, x1]`.
-/// Returns exact deterministic value `y(x)` and exact analytic first derivative `dy/dx`.
 #[must_use]
 pub fn evaluate_segment(
     x: Scalar,
@@ -514,7 +506,6 @@ impl PiecewiseCurveV1 {
         true
     }
 
-    /// Evaluates `(y(x), dy/dx)` deterministically at coordinate `x`.
     #[must_use]
     pub fn evaluate(&self, x: Scalar) -> CurveEval {
         if !x.is_finite() || self.keyframes.is_empty() {
@@ -549,7 +540,6 @@ impl PiecewiseCurveV1 {
             };
         }
 
-        // Binary search for segment `idx` such that `keyframes[idx].x <= x < keyframes[idx + 1].x`.
         let mut lo = 0_usize;
         let mut hi = last_idx - 1;
         while lo < hi {
@@ -566,7 +556,6 @@ impl PiecewiseCurveV1 {
         evaluate_segment(x, k0.x, k0.y, k1.x, k1.y, seg)
     }
 
-    /// Evaluates `y(x)` clamped to `[min_y, max_y]`, returning `CurveEval` with zeroed derivative if clamped.
     #[must_use]
     pub fn evaluate_clamped(&self, x: Scalar, min_y: Scalar, max_y: Scalar) -> CurveEval {
         let raw = self.evaluate(x);
@@ -580,7 +569,6 @@ impl PiecewiseCurveV1 {
     }
 }
 
-/// Bitwise equality helper for `PiecewiseCurveV1` (used by replay snapshot audits).
 #[must_use]
 pub fn curve_bits_eq(a: &PiecewiseCurveV1, b: &PiecewiseCurveV1) -> bool {
     a.clamp_outside == b.clamp_outside
@@ -607,7 +595,6 @@ fn opt_curve_bits_eq(a: Option<&PiecewiseCurveV1>, b: Option<&PiecewiseCurveV1>)
     }
 }
 
-/// Bitwise equality helper for `ExcitationProgramV1`.
 #[must_use]
 pub fn program_bits_eq(a: &ExcitationProgramV1, b: &ExcitationProgramV1) -> bool {
     if a.version != b.version
@@ -699,7 +686,6 @@ mod tests {
             };
             for step in 1..100 {
                 let x = 1.0 + 3.0 * (step as f64 / 100.0);
-                // Avoid exact ramp corner kinks of sawtooth/chirp where second derivative jumps
                 let eval = curve.evaluate(x);
                 let yp = curve.evaluate(x + h).y;
                 let ym = curve.evaluate(x - h).y;
@@ -742,11 +728,9 @@ mod tests {
         unclamped.clamp_outside = Some(false);
         assert_eq!(unclamped.evaluate(0.0), CurveEval { y: 0.0, dy: 0.0 });
         assert_eq!(unclamped.evaluate(10.0), CurveEval { y: 0.0, dy: 0.0 });
-        // Exact domain endpoints must stay continuous when clamp_outside == Some(false) (P3-1).
         assert_eq!(unclamped.evaluate(2.0), CurveEval { y: 5.0, dy: 5.0 });
         assert_eq!(unclamped.evaluate(8.0), CurveEval { y: 7.0, dy: 0.0 });
         assert_eq!(unclamped.evaluate(f64::NAN), CurveEval::default());
-        // Exact clamp boundary must zero dy.
         assert_eq!(
             unclamped.evaluate_clamped(2.0, 5.0, 20.0),
             CurveEval { y: 5.0, dy: 0.0 }

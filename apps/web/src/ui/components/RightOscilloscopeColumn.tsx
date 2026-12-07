@@ -16,7 +16,6 @@ import {
   useTimelineTransport,
 } from '../../domain/workstation';
 
-// Matches WaveformRenderer DEFAULT_PADDING in packages/oscilloscope/src/waveform.ts
 const LANE_DEFAULT_PAD_LEFT = 44;
 const LANE_DEFAULT_PAD_RIGHT = 10;
 const LANE_DEFAULT_PAD_BOTTOM = 22;
@@ -49,7 +48,6 @@ function formatFlagLabel(flag: KeypointAnchor): string {
 }
 
 function charVisualUnits(code: number): number {
-  // CJK Unified Ideographs, CJK Symbols/Punctuation, Hangul, Fullwidth Forms
   if (
     (code >= 0x2e80 && code <= 0x9fff)
     || (code >= 0xac00 && code <= 0xd7af)
@@ -59,7 +57,6 @@ function charVisualUnits(code: number): number {
   ) {
     return 1.85;
   }
-  // Wide geometric / warning symbols (⚠ ★ ▼ ▲ ◆ ↦ ◎)
   if (code >= 0x2190 && code <= 0x27bf) {
     return 1.5;
   }
@@ -169,7 +166,6 @@ function LanePlotView(props: LanePlotViewProps) {
       const maxX = Math.max(minX, w - boxW - 4);
       let boxX = clamp(flag.calloutX - boxW * 0.5, minX, maxX);
 
-      // Pick the least-colliding row (preferring flag.calloutRow % maxRows)
       const preferredRow = flag.calloutRow % maxRows;
       let chosenRow = preferredRow;
       let foundClean = false;
@@ -182,7 +178,6 @@ function LanePlotView(props: LanePlotViewProps) {
         }
       }
       if (!foundClean) {
-        // Choose row with smallest right edge and nudge boxX minimally to avoid overlap
         let bestRow = 0;
         for (let r = 1; r < maxRows; r += 1) {
           if (rowRightEdges[r]! < rowRightEdges[bestRow]!) bestRow = r;
@@ -275,7 +270,6 @@ function LanePlotView(props: LanePlotViewProps) {
       <div ref={plotWrapRef} class="lane-plot">
         <canvas ref={canvasRef} data-lane-canvas={props.laneId} />
 
-        {/* State bands & clickable keypoint/departure callout flags overlay */}
         <Show when={annotations()}>
           {(ann) => (
             <svg
@@ -297,7 +291,6 @@ function LanePlotView(props: LanePlotViewProps) {
                 </For>
               </defs>
 
-              {/* Shaded state bands (bottoming, lifted, lockup, departure) */}
               <For each={ann().stateBands}>
                 {(band) => (
                   <rect
@@ -311,7 +304,6 @@ function LanePlotView(props: LanePlotViewProps) {
                 )}
               </For>
 
-              {/* Clickable callout flags (<= 5 anti-overlap anchors) */}
               <For each={laidOutFlags()}>
                 {(item) => (
                   <g
@@ -391,15 +383,7 @@ function GgCanvasHost() {
   return <canvas ref={canvasRef} id="oscGgCanvas" class="ss-canvas" />;
 }
 
-/**
- * Right Full-Height Multi-Lane Oscilloscope Column:
- * - Top Cross-Preset Comparison Bar (2-4 tuning presets, Δ B-A toggle, dual-cursor caliper, +lane)
- * - 1..6 vertically stacked synchronized channel lanes with clickable SVG keypoint/departure flags
- * - Shared time axis bar + compact 2x2 Friction Circles <-> G-G Envelope bottom switcher,
- *   which can be stowed to its header strip so the waveform lanes get the extra height
- */
 export interface RightOscilloscopeColumnProps {
-  /** 底部状态空间面板是否收纳为标题条（由 App 的布局控制器持久化）。 */
   readonly stateSpaceCollapsed?: boolean;
   readonly onStateSpaceCollapsedChange?: (collapsed: boolean) => void;
 }
@@ -415,8 +399,6 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
   const compareChoices = createMemo(() => setupTabs.presets());
   const isCompareActive = () => osc.sourceMode() === 'compare';
 
-  // Stable primitive string array for <For> keys so updating channelGroup or snapshots
-  // never unmounts/remounts mounted WebGL2 lane canvases.
   const laneIds = createMemo<readonly string[]>(
     () => osc.lanes().map((l) => l.id),
     [],
@@ -492,7 +474,6 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
 
   return (
     <aside id="rightOscilloscopeColumn" class="osc-column" aria-label="右侧全高多通道示波器">
-      {/* Top Cross-Preset Comparison Bar */}
       <div id="oscCompBar" class="osc-comp-bar">
         <span class="grp-cap">预设对比</span>
         <div
@@ -625,7 +606,6 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
         </div>
       </div>
 
-      {/* Synchronized Multi-Lane Waveform Stack (1..6 lanes) */}
       <div id="oscLanesWrap" class="osc-lanes-wrap">
         <For each={laneIds()}>
           {(laneId, idx) => (
@@ -640,7 +620,6 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
         </For>
       </div>
 
-      {/* Shared Synchronized Time Axis Bar */}
       <div class="osc-time-axis">
         <div
           class="osc-time-ticks"
@@ -716,7 +695,6 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
         </div>
       </div>
 
-      {/* Bottom Compact State-Space Panel: 2x2 Friction Circles <-> G-G Envelope */}
       <div
         id="oscStateSpacePanel"
         class={stateSpaceCollapsed() ? 'state-space-panel is-collapsed' : 'state-space-panel'}

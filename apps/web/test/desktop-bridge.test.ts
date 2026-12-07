@@ -166,7 +166,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     expect(ch.toJSON()).toBe(`__CHANNEL__:${ch.id}`);
     expect(mock.callbacks.has(ch.id)).toBe(true);
 
-    // Deliver index 2, then 0, then end@3, then 1 => must deliver 0, 1, 2 then end!
     mock.emitCallback(ch.id, { index: 2, message: 200 });
     expect(received).toEqual([]);
     mock.emitCallback(ch.id, { index: 0, message: 100 });
@@ -180,7 +179,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
   });
 
   it('decodes binary sweep cell batch and final SweepResultV1 preserving NaN bits', () => {
-    // 1. Cell batch frame (tag 0x01)
     const batchBuf = new ArrayBuffer(16 + 8 + 2 * 8);
     const bv = new DataView(batchBuf);
     bv.setUint8(0, SWEEP_FRAME_CELL_BATCH);
@@ -201,7 +199,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     expect(batch.cells[0]!.metrics[0]).toBe(42.25);
     expect(Number.isNaN(batch.cells[0]!.metrics[1])).toBe(true);
 
-    // 2. Final result frame (tag 0x02)
     const expected: SweepResultV1 = {
       runId: 'native-run-1',
       status: 'completed',
@@ -302,7 +299,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     const fakeLiveClient = {
       isReady: true,
       async applySweepCell(req: { cellIndex: number }) {
-        // Simulate 2e-9 cross-backend ULP delta between native fdlibm and JSC libm (< 1e-6).
         return {
           revisions: { geometryRevision: 1, setupRevision: 2 },
           cellIndex: req.cellIndex,
@@ -365,7 +361,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
   it('enforces InvokeBody::Raw binary file I/O and rejects .parquet open with E_UNSUPPORTED', async () => {
     const mock = installMockTauriInternals();
 
-    // Save replay uses Uint8Array raw body (never JSON)
     mock.invokeSpy.mockResolvedValueOnce({ saved: true, path: '/tmp/out.fs01replay', byteLength: 12 });
     const rawPayload = new Uint8Array([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35, 1, 2, 3, 4]);
     const saved = await saveNativeBinaryFile('fs01replay', rawPayload, 'demo.fs01replay');
@@ -375,7 +370,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     expect(body).toBeInstanceOf(Uint8Array);
     expect((opts as { headers: Record<string, string> }).headers['x-fs01-format']).toBe('fs01replay');
 
-    // Open replay decodes binary framing
     const nameBytes = new TextEncoder().encode('clip.fs01replay');
     const openBuf = new ArrayBuffer(5 + nameBytes.byteLength + rawPayload.byteLength);
     const ov = new DataView(openBuf);
@@ -388,7 +382,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     expect(parsed.fileName).toBe('clip.fs01replay');
     expect(parsed.data?.byteLength).toBe(rawPayload.byteLength);
 
-    // Host rejecting .parquet open maps cleanly to ProtocolException('E_UNSUPPORTED')
     mock.invokeSpy.mockRejectedValueOnce({
       code: 'E_UNSUPPORTED',
       message: 'Contract §8.6.2 forbids opening .parquet as replay',
@@ -538,7 +531,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
         const runId = args.runId as string;
         const entry = channels.get(runId);
         if (entry) {
-          // Simulate host Rayon workers taking 20ms after cancel RPC to emit final cancelled frame.
           setTimeout(() => {
             mock.emitCallback(entry.ch.id, {
               index: 0,
@@ -562,7 +554,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     await runner.cancelSweep('restart-run-1');
     expect(runner.activeRunId).toBeNull();
 
-    // Immediate restart after cancelSweep must NEVER throw E_BUSY.
     const res2 = await runner.startSweep(req2, sink);
     const res1 = await run1Promise;
     expect(res1.status).toBe('cancelled');
@@ -570,7 +561,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     expect(res2.runId).toBe('restart-run-2');
     expect(res2.status).toBe('completed');
 
-    // Also verify safety fallback timeout when host never responds to cancel.
     const timeoutRunner = new TauriNativeSweepRunner({ cancelSettleTimeoutMs: 25 });
     mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
       if (cmd === 'fs01_sweep_start') {
@@ -658,10 +648,8 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
       name: 'ProtocolError',
       code: 'E_UNSUPPORTED',
     });
-    // Callback MUST be cleaned up in catch branch (zero leak).
     expect(mock.callbacks.size).toBe(0);
 
-    // Every frozen protocol error code maps cleanly; non-existent E_INVALID_CONFIG falls back to E_INTERNAL.
     for (const code of PROTOCOL_ERROR_CODES) {
       expect(mapDesktopError({ code, message: 'msg' }).code).toBe(code);
     }

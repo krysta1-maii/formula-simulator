@@ -1,11 +1,3 @@
-// TypeScript ambient declarations for Three.js r180 WebGPU / TSL / Addons and WebGPU DOM APIs.
-// Referenced from packages/renderer/src/index.ts so downstream strict consumers (e.g. apps/web)
-// resolve @fs01/renderer with zero TS7016 or implicit-any errors.
-
-// ---------------------------------------------------------------------------
-// Minimal WebGPU DOM API types (for TypeScript DOM lib without @webgpu/types)
-// ---------------------------------------------------------------------------
-
 interface GPUAdapterInfo {
   readonly vendor: string;
   readonly architecture: string;
@@ -148,25 +140,18 @@ interface HTMLCanvasElement {
   getContext(contextId: 'webgpu'): GPUCanvasContext | null;
 }
 
-// ---------------------------------------------------------------------------
-// Three.js r180 WebGPU entry (`three/webgpu`)
-// ---------------------------------------------------------------------------
-
 declare module 'three/webgpu' {
   export const REVISION: string;
 
-  // Coordinate systems
   export type CoordinateSystem = number;
   export const WebGLCoordinateSystem: CoordinateSystem;
   export const WebGPUCoordinateSystem: CoordinateSystem;
 
-  // Color spaces
   export type ColorSpace = '' | 'srgb' | 'srgb-linear' | (string & {});
   export const NoColorSpace: ColorSpace;
   export const SRGBColorSpace: ColorSpace;
   export const LinearSRGBColorSpace: ColorSpace;
 
-  // Tone mapping
   export type ToneMapping = number;
   export const NoToneMapping: ToneMapping;
   export const LinearToneMapping: ToneMapping;
@@ -176,13 +161,11 @@ declare module 'three/webgpu' {
   export const AgXToneMapping: ToneMapping;
   export const NeutralToneMapping: ToneMapping;
 
-  // Sides
   export type Side = number;
   export const FrontSide: Side;
   export const BackSide: Side;
   export const DoubleSide: Side;
 
-  // Blending
   export type Blending = number;
   export const NoBlending: Blending;
   export const NormalBlending: Blending;
@@ -211,7 +194,6 @@ declare module 'three/webgpu' {
   export const DstColorFactor: number;
   export const OneMinusDstColorFactor: number;
 
-  // Wrapping & filtering
   export type Wrapping = number;
   export const RepeatWrapping: Wrapping;
   export const ClampToEdgeWrapping: Wrapping;
@@ -226,7 +208,6 @@ declare module 'three/webgpu' {
   export const LinearMipmapNearestFilter: number;
   export const LinearMipmapLinearFilter: number;
 
-  // Texture formats, types, mapping, normal map types, shadow map types
   export type PixelFormat = number;
   export const RGBAFormat: PixelFormat;
   export const RGBFormat: PixelFormat;
@@ -283,7 +264,6 @@ declare module 'three/webgpu' {
 
   export type ColorRepresentation = Color | string | number;
 
-  // Math
   export class Vector2 {
     x: number;
     y: number;
@@ -567,7 +547,6 @@ declare module 'three/webgpu' {
     constructor(points?: Vector2[]);
   }
 
-  // Attributes & Geometries
   export class BufferAttribute {
     name: string;
     array: TypedArray;
@@ -725,7 +704,6 @@ declare module 'three/webgpu' {
     );
   }
 
-  // Textures & RenderTargets
   export class Texture {
     id: number;
     uuid: string;
@@ -822,7 +800,6 @@ declare module 'three/webgpu' {
     dispose(): void;
   }
 
-  // Nodes
   export class Node {
     id: number;
     uuid: string;
@@ -841,7 +818,6 @@ declare module 'three/webgpu' {
     constructor(type?: string | null);
   }
 
-  // Materials
   export interface MaterialParameters {
     name?: string;
     opacity?: number;
@@ -1162,7 +1138,6 @@ declare module 'three/webgpu' {
     constructor(parameters?: MeshPhysicalMaterialParameters & NodeMaterialNodeSlots);
   }
 
-  // Scene graph
   export class Object3D {
     id: number;
     uuid: string;
@@ -1277,7 +1252,6 @@ declare module 'three/webgpu' {
     dispose(): void;
   }
 
-  // Cameras
   export class Camera extends Object3D {
     matrixWorldInverse: Matrix4;
     projectionMatrix: Matrix4;
@@ -1332,7 +1306,6 @@ declare module 'three/webgpu' {
     clearViewOffset(): void;
   }
 
-  // Lights
   export class LightShadow {
     camera: Camera;
     bias: number;
@@ -1398,7 +1371,6 @@ declare module 'three/webgpu' {
     );
   }
 
-  // Raycaster
   export interface Intersection {
     distance: number;
     point: Vector3;
@@ -1421,7 +1393,6 @@ declare module 'three/webgpu' {
     intersectObjects(objects: Object3D[], recursive?: boolean, optionalTarget?: Intersection[]): Intersection[];
   }
 
-  // WebGPU Renderer & PostProcessing
   export interface WebGPURendererParameters {
     canvas?: HTMLCanvasElement | OffscreenCanvas;
     antialias?: boolean;
@@ -1511,17 +1482,12 @@ declare module 'three/webgpu' {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Three.js r180 Shading Language (`three/tsl`)
-// ---------------------------------------------------------------------------
-
 declare module 'three/tsl' {
   import type { Camera, ColorRepresentation, Scene, Texture } from 'three/webgpu';
 
   export type TSLInput = TSLNode | number | boolean | any;
 
   export interface TSLNode {
-    // Swizzles
     x: TSLNode;
     y: TSLNode;
     z: TSLNode;
@@ -1540,7 +1506,6 @@ declare module 'three/tsl' {
     rgba: TSLNode;
     xyzw: TSLNode;
 
-    // Arithmetic & math
     add(...nodes: TSLInput[]): TSLNode;
     sub(...nodes: TSLInput[]): TSLNode;
     mul(...nodes: TSLInput[]): TSLNode;
@@ -1581,7 +1546,6 @@ declare module 'three/tsl' {
     normalize(): TSLNode;
     reflect(normal: TSLInput): TSLNode;
 
-    // Comparisons & logic
     equal(node: TSLInput): TSLNode;
     notEqual(node: TSLInput): TSLNode;
     lessThan(node: TSLInput): TSLNode;
@@ -1593,7 +1557,6 @@ declare module 'three/tsl' {
     not(): TSLNode;
     select(a: TSLInput, b: TSLInput): TSLNode;
 
-    // Assignment & casting
     assign(node: TSLInput): TSLNode;
     addAssign(node: TSLInput): TSLNode;
     subAssign(node: TSLInput): TSLNode;
@@ -1639,14 +1602,12 @@ declare module 'three/tsl' {
     Else(method: () => void): ConditionalNode;
   }
 
-  // Control flow & function wrappers
   export function Fn(jsFunc: (...args: any[]) => any): (...args: any[]) => TSLNode;
   export function If(condition: TSLInput, method: () => void): ConditionalNode;
   export function Var(node: TSLInput, name?: string): TSLNode;
   export function Return(value?: TSLInput): TSLNode;
   export function Discard(conditional?: TSLInput): TSLNode;
 
-  // Constructors & uniforms
   export function uniform<T>(value: T, type?: string): UniformNode<T>;
   export function uniformArray<T>(values: T[], type?: string): UniformArrayNode<T>;
   export function attribute(name: string, type?: string): TSLNode;
@@ -1661,7 +1622,6 @@ declare module 'three/tsl' {
   export function color(value?: ColorRepresentation): TSLNode;
   export function uv(index?: number): TSLNode;
 
-  // Sampling & passes
   export function texture(value: Texture, uvNode?: TSLInput, levelNode?: TSLInput): TSLNode;
   export function textureCubeUV(
     textureNode: TSLInput,
@@ -1684,7 +1644,6 @@ declare module 'three/tsl' {
   export function toneMapping(mapping: number, exposure: TSLInput, color: TSLInput): TSLNode;
   export function renderOutput(node: TSLInput, toneMapping?: number, outputColorSpace?: string): TSLNode;
 
-  // Math functions
   export function abs(x: TSLInput): TSLNode;
   export function sign(x: TSLInput): TSLNode;
   export function floor(x: TSLInput): TSLNode;
@@ -1714,7 +1673,6 @@ declare module 'three/tsl' {
   export function tan(x: TSLInput): TSLNode;
   export function atan(y: TSLInput, x?: TSLInput): TSLNode;
 
-  // Built-in shader nodes
   export const positionGeometry: TSLNode;
   export const positionLocal: TSLNode;
   export const positionWorld: TSLNode;
@@ -1737,10 +1695,6 @@ declare module 'three/tsl' {
   export const materialEnvRotation: TSLNode;
   export const output: TSLNode;
 }
-
-// ---------------------------------------------------------------------------
-// Three.js r180 TSL display post-processing nodes (`three/addons/tsl/display/*`)
-// ---------------------------------------------------------------------------
 
 declare module 'three/addons/tsl/display/GTAONode.js' {
   import type { Camera } from 'three/webgpu';
@@ -1829,10 +1783,6 @@ declare module 'three/addons/tsl/display/*' {
   }
   export default DisplayNode;
 }
-
-// ---------------------------------------------------------------------------
-// Three.js r180 Addon Loaders & MeshoptDecoder
-// ---------------------------------------------------------------------------
 
 declare module 'three/addons/loaders/GLTFLoader.js' {
   import type { Group } from 'three/webgpu';

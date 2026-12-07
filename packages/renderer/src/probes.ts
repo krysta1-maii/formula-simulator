@@ -1,13 +1,3 @@
-/**
- * probes.ts — R3.1 on-demand real-mesh diagnostic probes (zero self-proving shortcuts).
- *
- * `sceneProbe` and `suspensionPackagingProbe` are NEVER invoked by buildCar / updateDims.
- * They evaluate real CPU-deformed triangle meshes (GLB envelopes, procedural `rear-wing-flap2`,
- * swept `rear-floor-stays`, and ALL internal suspension meshes: `internalKit`, `dials`,
- * `barsMesh`, `cylinders` including dampers, steering rack, and ARB arms/droplinks) using
- * BVH-accelerated exact 3-ray Möller–Trumbore parity and exact 3D point-to-triangle distance
- * without any THREE.Raycaster.
- */
 import type { SpecV3 } from '@fs01/protocol';
 import type { SceneProbeResult, SuspensionPackagingProbeResult, SuspensionPackagingViolation } from './types';
 import { ENVELOPE_PREFIX, deformSourcePartCPU, type CarAssembly, type SourcePart } from './car';
@@ -15,10 +5,6 @@ import { buildRearWingFlap2Geometry } from './carGeometry';
 import { REF_DIMS, ZONE, deformVertexCPU, stayConstsFromManifest } from './shaders/bodyDeform';
 
 const DEG = Math.PI / 180;
-
-/* ------------------------------------------------------------------------------------------ */
-/* Geometry & BVH utilities                                                                    */
-/* ------------------------------------------------------------------------------------------ */
 
 interface ShellBvh {
   readonly minX: Float32Array;
@@ -287,7 +273,6 @@ function rayTriangleHit(
   return t > 1e-9;
 }
 
-/** Exact Möller–Trumbore 3-ray parity inside-closed-mesh test (majority vote >= 2/3, BVH-accelerated). */
 export function pointInsideShell(px: number, py: number, pz: number, shell: Shell, margin = 0): boolean {
   const { min, max } = shell;
   if (px < min[0] - margin || px > max[0] + margin || py < min[1] - margin || py > max[1] + margin || pz < min[2] - margin || pz > max[2] + margin) {
@@ -351,7 +336,6 @@ export function pointInsideShell(px: number, py: number, pz: number, shell: Shel
   return votes >= 2;
 }
 
-/** Exact squared distance from point P to triangle ABC in 3D (Ericson §5.1.5 Voronoi regions). */
 function pointTriangleDistSq(
   px: number,
   py: number,
@@ -447,7 +431,6 @@ function pointAabbDistSq(
   return dx * dx + dy * dy + dz * dz;
 }
 
-/** Exact 3D Euclidean distance from point to nearest triangle on `shell` (BVH-accelerated). */
 export function pointToShellDistance(px: number, py: number, pz: number, shell: Shell): number {
   const pos = shell.positions;
   const idx = shell.indices;
@@ -552,7 +535,6 @@ function deformedShell(part: SourcePart, spec: SpecV3, aero: readonly [number, n
   return makeShell(part.name, deformSourcePartCPU(part, spec, aero), part.index);
 }
 
-/** Build the CPU-deformed watertight `rear-wing-flap2` triangle mesh for real decal clearance probing. */
 function buildDeformedRearWingFlap2Shell(
   spec: SpecV3,
   aero: readonly [number, number],
@@ -584,19 +566,12 @@ function buildDeformedRearWingFlap2Shell(
   return makeShell('rear-wing-flap2', positions, indices);
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* sceneProbe                                                                                  */
-/* ------------------------------------------------------------------------------------------ */
-
 export interface SceneProbeOptions {
-  /** Evaluate a different spec than the car's current one (used for dimension sweeps). */
   readonly spec?: SpecV3;
-  /** Decal-vs-host parity vertex stride for body decals (rear-wing-decal ALWAYS uses stride=1). */
   readonly decalStride?: number;
   readonly steerDeg?: readonly number[];
   readonly frontWingAeroRad?: number;
   readonly rearWingAeroRad?: number;
-  /** Optional override geometry for `rear-wing-flap2` (used by negative regression tests). */
   readonly rearWingFlap2Geometry?: { getAttribute(name: string): any; index: any } | null;
 }
 
@@ -610,14 +585,12 @@ export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): S
   const carrier = deformedShell(byName(parts, 'envelope-rear-carrier'), spec);
   const rearBodyGapMm = Math.max(0, (cover.min[0] - carrier.max[0]) * 1000);
 
-  // rear wing pylon overlap with the engine cover's rear face.
   const rw = byName(parts, 'rear-wing-static');
   const rwPos = deformSourcePartCPU(rw, spec);
   let rwPylonMaxX = -Infinity;
   for (let i = 0; i < rwPos.length; i += 3) if (Math.abs(rwPos[i + 2]!) < 0.15) rwPylonMaxX = Math.max(rwPylonMaxX, rwPos[i]!);
   const rearWingPylonOverlapMm = Number.isFinite(rwPylonMaxX) ? Math.max(0, (rwPylonMaxX - cover.min[0]) * 1000) : 0;
 
-  // floor vs wheels (0 / +-18 deg steer) + bargeboard width.
   const floor = deformedShell(byName(parts, 'floor-venturi'), spec);
   const xF = spec.wheelbase / 2;
   const xR = -spec.wheelbase / 2;
@@ -669,9 +642,6 @@ export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): S
   const fw = deformedShell(byName(parts, 'front-wing-static'), spec);
   const frontWingMaxAbsZ = Math.max(Math.abs(fw.min[2]), Math.abs(fw.max[2]));
 
-  // Real 3D anchor-distance probe for `rear-floor-stays` (R3-F10):
-  // Measure 3D Euclidean distance from start/end swept cross-section centers to target anchors
-  // on floor `ZONE.bridge` (stayA) and `ZONE.bodyRearBridge` (stayB).
   const stays = byName(parts, 'rear-floor-stays');
   const stayPos = deformSourcePartCPU(stays, spec);
   const stayC = stayConstsFromManifest(stays.node.dualZone ?? null);
@@ -734,7 +704,6 @@ export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): S
     rearFloorStaysMaxErrMm = Math.max(rearFloorStaysMaxErrMm, errStartMm, errEndMm);
   }
 
-  // Real-mesh `rear-wing-decal` vs CPU-deformed `rear-wing-flap2` triangle mesh at stride = 1 (R3-F02).
   const rwDecal = byName(parts, 'rear-wing-decal');
   const flap2Shell = buildDeformedRearWingFlap2Shell(spec, aero, options.rearWingFlap2Geometry);
   const rwDecalPos = deformSourcePartCPU(rwDecal, spec, aero, { stride: 1 });
@@ -753,7 +722,6 @@ export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): S
     if (errMm > rearWingDecalErr) rearWingDecalErr = errMm;
   }
 
-  // Decal burial against deformed host shells for all remaining body decals.
   const stride = Math.max(1, options.decalStride ?? 2);
   const shellCache = new Map<string, Shell>();
   const hostOf = (name: string): Shell => {
@@ -813,26 +781,18 @@ export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): S
   return { ...result, passed };
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* suspensionPackagingProbe                                                                    */
-/* ------------------------------------------------------------------------------------------ */
-
 export const DEFAULT_PACKAGING_ROCKER_POSES: readonly (readonly [number, number, number, number])[] = Object.freeze([
-  [0, 0, 0, 0], // static design ride
-  [0.24, 0.24, 0.24, 0.24], // full symmetric bump compression
-  [-0.24, -0.24, -0.24, -0.24], // full symmetric rebound droop
-  [0.22, -0.22, 0.22, -0.22], // opposing roll articulation
+  [0, 0, 0, 0],
+  [0.24, 0.24, 0.24, 0.24],
+  [-0.24, -0.24, -0.24, -0.24],
+  [0.22, -0.22, 0.22, -0.22],
 ]);
 
 export interface PackagingProbeOptions {
   readonly spec?: SpecV3;
-  /** Steering angles (deg) at which rack/tie-rod inner points are evaluated. */
   readonly steerDeg?: readonly number[];
-  /** Sample every Nth vertex across ALL internal meshes (default 2, max recommended 2). */
   readonly stride?: number;
-  /** Single rocker angle vector (rad) override; when omitted, static + full bump/rebound/roll poses are tested. */
   readonly rockerAngles?: readonly number[];
-  /** Multiple dynamic rocker angle vectors (rad) to test in one sweep. */
   readonly rockerAngleSets?: readonly (readonly number[])[];
 }
 
@@ -857,8 +817,6 @@ export function suspensionPackagingProbe(car: CarAssembly, options: PackagingPro
     points.push({ part: 'damper-tip', corner: i, p: [h.damperTip.x, h.damperTip.y, h.damperTip.z] });
   });
 
-  // Sample ALL internal geometry (`internalKit`, `dials`, `barsMesh`, `cylinders` including dampers,
-  // steering rack, and ARB arms/droplinks) across static AND dynamic bump/rebound/roll rocker poses.
   for (let pIdx = 0; pIdx < poseSets.length; pIdx += 1) {
     const rockerAngles = poseSets[pIdx]!;
     const firstSteer = steerList[0] ?? 0;
@@ -868,7 +826,6 @@ export function suspensionPackagingProbe(car: CarAssembly, options: PackagingPro
       stride,
     });
     for (const pt of posePoints) {
-      // Static bars/dials do not depend on rockerAngles: sample them once (on pose 0).
       if (pIdx > 0 && (pt.part === 'internal-dials' || pt.part === 'internal-torsion-bar' || pt.part.startsWith('internal-arb-bar:'))) {
         continue;
       }
@@ -880,7 +837,6 @@ export function suspensionPackagingProbe(car: CarAssembly, options: PackagingPro
     }
   }
 
-  // Steering rack cylinder + tie-rod inner points across ALL requested steer angles (0 / +-18 deg).
   for (const sd of steerList) {
     if (sd !== (steerList[0] ?? 0)) {
       const steerPoints = susp.getAllInternalGeometrySamplePoints(spec, {

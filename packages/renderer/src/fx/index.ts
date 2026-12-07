@@ -27,7 +27,6 @@ export * from './skidSparks';
 export * from './tireMarks';
 export * from './aeroStreamlines';
 
-/** Maximum contiguous simulation time step before treating the jump as a seek/discontinuity. */
 export const FX_MAX_CONTIGUOUS_STEP_S = 0.25;
 
 export interface FxControllerOptions {
@@ -185,24 +184,6 @@ function isRigConfigSource(
   );
 }
 
-/**
- * Unified R3-4 / v0.10.0 M2 FX controller.
- *
- * Strictly read-only consumer of `FrameView`/`FrameTelemetryInput`, locked `TrackGeometrySnapshot`,
- * and pure visual FX toggles (`showBrakeGlow`, `showSparks`, `showTireMarks`, `showAeroFlow`).
- * Lazily allocates GPU resources only when enabled and disposes them immediately on toggle-off or
- * `dispose()` with zero physics or replay side effects.
- *
- * Seek-safe playback semantics:
- * - `brakeGlow` is strictly instantaneously driven by current frame `brake_disc_temp_c` and is
- *   NEVER disturbed or cleared by seeks/jumps.
- * - `aeroStreamlines` evaluates phase analytically/deterministically from `simTime` (plus optional
- *   steady-trim high-speed preview) and NEVER vanishes or flickers on `±10ms` steps, reverse scrub,
- *   or pause freeze.
- * - Transient history particles (`skidSparks`, `tireMarks` smoke) emit & evolve ONLY during
- *   continuous forward playback (`simAdvanceS > 0`) and cleanly reset in-place (zero GPU buffer
- *   growth/leak) on backward seek, reset-to-zero, or non-contiguous jump.
- */
 export class FxController implements FxControllerHandle {
   readonly root: Group;
 
@@ -333,7 +314,6 @@ export class FxController implements FxControllerHandle {
       this.applyView(geometryOrConfig.view);
     }
 
-    // If all 4 FX passes are disabled, do not touch GPU resources or allocate.
     if (this.getActivePassCount() === 0) {
       return;
     }
@@ -355,7 +335,6 @@ export class FxController implements FxControllerHandle {
       typeof options?.simAdvanceS === 'number' && Number.isFinite(options.simAdvanceS);
     const explicitAdvance = hasExplicitAdvance ? (options!.simAdvanceS as number) : null;
 
-    // Seek/jump discontinuity detection for history-dependent transient particles only.
     const isDiscontinuity =
       Boolean(options?.seekDiscontinuity)
       || (explicitAdvance !== null
@@ -367,15 +346,12 @@ export class FxController implements FxControllerHandle {
       ));
 
     if (isDiscontinuity) {
-      // Cleanly reset ONLY transient history particle pools (zero GPU allocation/leak).
-      // NEVER disturb brakeGlow (instantaneous temperature) or aeroStreamlines (analytic phase).
       this.skidSparks.reset();
       this.tireMarks.reset();
       this.lastSimTime = null;
       this.lastFrameSeq = null;
     }
 
-    // Strict physical simulation advance: zero wall-clock fallback; paused/seek => simDt === 0.
     let simDt = 0;
     if (!isDiscontinuity) {
       if (explicitAdvance !== null) {

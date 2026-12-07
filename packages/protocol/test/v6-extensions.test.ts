@@ -160,7 +160,6 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
       const empty = createEmptyExcitationProgram('time_t', 4);
       expect(validateExcitationProgram(empty)).toBe(empty);
 
-      // Wired onto InputV3 and InputPatch while remaining backward-compatible with v0.8.0 inputs
       const v5Input = makeConfig().input;
       expect(validateInput(v5Input)).toBe(v5Input);
       expect(validateInput({ ...v5Input, program: null })).toBeTruthy();
@@ -233,7 +232,6 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
         expect(decodeTelemetrySampleLockWheel(flags)).toBe('FR');
       }
 
-      // Leaving departureKind omitted preserves exact v0.8.0 flags integer
       const legacyFlags = encodeTelemetrySampleFlags({
         bottomed: true,
         lifted: false,
@@ -272,12 +270,10 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
       expect(TELEMETRY_SAMPLE_V6_WORD_COUNT).toBe(84);
       expect(TELEMETRY_SAMPLE_V6_BYTE_LENGTH).toBe(672);
 
-      // Exact prefix compatibility across 0..71
       for (const entry of TELEMETRY_SAMPLE_V5_LAYOUT.entries) {
         expect(TELEMETRY_SAMPLE_V6_FIELDS[entry.name]).toEqual(entry);
       }
 
-      // Exact frozen tail offsets 72..83
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.torsion_torque_nm).toBe(72);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.arb_torque_nm).toBe(76);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.grip_scale).toBe(78);
@@ -285,7 +281,6 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.aero_balance_dyn_pct).toBe(83);
       expect(TELEMETRY_SAMPLE_V6_LAYOUT.entries.at(-1)?.byteEnd).toBe(671);
 
-      // Ring buffer operates natively on 84-f64 samples
       const ringV6 = new TelemetrySampleRing(8, TELEMETRY_SAMPLE_V6_WORD_COUNT);
       const sampleCount = 3;
       const words = new Float64Array(sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT);
@@ -319,7 +314,6 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
       expect(drained!.words[2 * 84 + TELEMETRY_SAMPLE_V6_OFFSETS.torsion_torque_nm]).toBe(122);
       expect(drained!.words[2 * 84 + TELEMETRY_SAMPLE_V6_OFFSETS.aero_balance_dyn_pct]).toBe(43.5);
 
-      // ReplaySeriesData accepts both v5 (72) and v6 (84) strides
       const v6Series = {
         ...makeReplaySeriesData(sampleCount),
         stride: 84 as const,

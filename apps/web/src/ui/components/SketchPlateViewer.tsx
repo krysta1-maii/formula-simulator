@@ -21,11 +21,6 @@ function arrowMotionClass(motion: SketchArrowPrimitive['motion']): string {
   }
 }
 
-/**
- * Warm-white `#FAF8F2` Giorgio Piola / patent technical drawing SVG placeholder
- * covering all 11 `SubsystemId`s with 45° drafting hatching, warm-yellow target
- * highlight, and animated crimson/cobalt force & torque vectors.
- */
 export function SketchPlatePlaceholder(props: SketchPlatePlaceholderProps) {
   const spec = () => props.plate.placeholder;
   const gridPatternId = () => `sketchGrid-${props.plate.subsystemId}`;
@@ -72,7 +67,6 @@ export function SketchPlatePlaceholder(props: SketchPlatePlaceholderProps) {
         </pattern>
       </defs>
 
-      {/* Warm drafting paper + subtle millimeter grid + technical border */}
       <rect width="640" height="360" fill={SKETCH_PLATE_PALETTE.paper} />
       <rect width="640" height="360" fill={`url(#${gridPatternId()})`} />
       <rect
@@ -94,7 +88,6 @@ export function SketchPlatePlaceholder(props: SketchPlatePlaceholderProps) {
         {props.plate.drawingCode} · {props.plate.titleEn.toUpperCase()}
       </text>
 
-      {/* Reference engineering geometry (fine ink & 45° section hatching) */}
       <g>
         <For each={spec().referenceGeometry}>
           {(item) => (
@@ -112,7 +105,6 @@ export function SketchPlatePlaceholder(props: SketchPlatePlaceholderProps) {
         </For>
       </g>
 
-      {/* Primary target tuning hardware (warm-yellow highlight fill & bold amber-ink stroke) */}
       <g>
         <For each={spec().highlightGeometry}>
           {(item) => (
@@ -130,7 +122,6 @@ export function SketchPlatePlaceholder(props: SketchPlatePlaceholderProps) {
         </For>
       </g>
 
-      {/* Force & torque vector arrows (crimson input / cobalt reaction) */}
       <g>
         <For each={spec().forceArrows}>
           {(arrow) => {
@@ -169,7 +160,6 @@ export function SketchPlatePlaceholder(props: SketchPlatePlaceholderProps) {
         </For>
       </g>
 
-      {/* Technical callout leaders */}
       <g>
         <For each={spec().callouts}>
           {(callout) => (
@@ -214,11 +204,6 @@ export interface SketchPlateViewerProps {
   readonly onVideoError: (reason?: string) => void;
 }
 
-/**
- * Displays the `#FAF8F2` engineering sketch plate card for the active subsystem.
- * Supports `.webm` loop playback when `effectiveMode === 'video-loop'` and silently
- * falls back to `<SketchPlatePlaceholder />` on `<video onError>` with zero console noise.
- */
 export function SketchPlateViewer(props: SketchPlateViewerProps) {
   const showVideo = () =>
     props.playbackState.effectiveMode === 'video-loop'

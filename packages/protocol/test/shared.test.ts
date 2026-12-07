@@ -125,7 +125,6 @@ describe('BigInt64 SAB serial triple buffer', () => {
     const control = new BigInt64Array(buffer);
     expect(Atomics.load(control, SHARED_CONTROL.CONSUMER_SLOT)).toBe(0n);
 
-    // Producer dispose bumps epoch but MUST NOT clobber CONSUMER_SLOT owned by consumer.
     producer.dispose();
     expect(Atomics.load(control, SHARED_CONTROL.EPOCH)).toBe(2n);
     expect(Atomics.load(control, SHARED_CONTROL.CONSUMER_SLOT)).toBe(0n);
@@ -133,7 +132,6 @@ describe('BigInt64 SAB serial triple buffer', () => {
     view!.release();
     expect(Atomics.load(control, SHARED_CONTROL.CONSUMER_SLOT)).toBe(-1n);
 
-    // Subsequent claimLatest on stale epoch returns null immediately without touching CONSUMER_SLOT.
     const storeSpy = vi.spyOn(Atomics, 'store');
     expect(consumer.claimLatest()).toBeNull();
     expect(storeSpy).not.toHaveBeenCalled();

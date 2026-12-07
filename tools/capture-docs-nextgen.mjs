@@ -1,14 +1,4 @@
 #!/usr/bin/env node
-/**
- * v0.9.0 Desktop Workstation official high-resolution preview screenshot capture script.
- *
- * Serves the production Vite build (`apps/web/dist`) over a local HTTP server
- * with COOP/COEP/CORP isolation headers, drives the v0.9.0 SolidJS + Three.js WebGPU
- * + Rust/WASM desktop workstation at 1440x900 via native Chrome CDP, validates
- * every PNG (signature, IHDR/IEND, dimensions, non-blank size, zero runtime errors),
- * and atomically publishes all 13 official v0.9.0 preview images into `docs/assets/`
- * (or `--output-dir <path>`).
- */
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
@@ -327,14 +317,12 @@ async function main() {
       capturedMeta.push({ name, ...info });
     };
 
-    // 01-overview.png: Main v0.9.0 desktop workstation overview with warm-white sketch plate & live multi-lane osc
     if (want('01-overview.png')) {
       await resetDefaultView({ showLoads: true });
       await runSimForSeconds(evaluate, 0.4);
       await record('01-overview.png');
     }
 
-    // 02-tilt.png: 7-Post tilted rig + [ⓘ 车辆摘要] popover open
     if (want('02-tilt.png')) {
       await resetDefaultView({ showLoads: true, showCG: true });
       await evaluate(`(async () => {
@@ -346,7 +334,6 @@ async function main() {
       await record('02-tilt.png');
     }
 
-    // 03-xray.png: Dual-layer force X-Ray (Elastic + 6-rod Linkage + semi-transparent body) + [👁 图层与标注] popover open
     if (want('03-xray.png')) {
       await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: true, showLoads: true });
       await evaluate(`(async () => {
@@ -358,7 +345,6 @@ async function main() {
       await record('03-xray.png');
     }
 
-    // 06-steering.png: Front suspension CNC macro (`inspectSteering`) + dual-layer force X-Ray
     if (want('06-steering.png')) {
       await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: false });
       await evaluate(`(() => {
@@ -371,7 +357,6 @@ async function main() {
       await record('06-steering.png');
     }
 
-    // 07-arb-front.png: Front ARB macro (`inspectArb`) + X-ray nosecone cutaway + frontArb sketch plate
     if (want('07-arb-front.png')) {
       await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: false, showLoads: false });
       await evaluate(`(async () => {
@@ -385,7 +370,6 @@ async function main() {
       await record('07-arb-front.png');
     }
 
-    // 08-arb-rear.png: Rear ARB macro (`inspectArbRear`) + rearArb sketch plate
     if (want('08-arb-rear.png')) {
       await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: false });
       await evaluate(`(async () => {
@@ -399,7 +383,6 @@ async function main() {
       await record('08-arb-rear.png');
     }
 
-    // 09-dynamics.png: [激励编排] bench with ConditionV3 bar + FanCurveEditor + kerb excitation response
     if (want('09-dynamics.png')) {
       await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: true, showLoads: true });
       await evaluate(`(async () => {
@@ -416,7 +399,6 @@ async function main() {
       await record('09-dynamics.png');
     }
 
-    // 10-selftests.png: 30/30 physics self-test modal
     if (want('10-selftests.png')) {
       await resetDefaultView({ showLoads: true });
       const rep = await evaluate(`(async () => {
@@ -432,7 +414,6 @@ async function main() {
       await evaluate('window.__FS01_WORKSTATION__.store.setSelfTestOpen(false)');
     }
 
-    // 14-aero-highspeed-trim.png: High-speed 260 km/h rolling-drum aero trim with CoP & streamlines
     if (want('14-aero-highspeed-trim.png')) {
       await resetDefaultView({ showLoads: true, showAeroCoP: true, showAeroFlow: true, showTireForces: true });
       await evaluate(`(async () => {
@@ -447,7 +428,6 @@ async function main() {
       await record('14-aero-highspeed-trim.png');
     }
 
-    // 15-nextgen-workbench.png: Game-style Graphics Settings Modal (`GraphicsSettingsModal`)
     if (want('15-nextgen-workbench.png')) {
       await resetDefaultView({ showLoads: true, showAeroFlow: true });
       await evaluate(`(async () => {
@@ -460,7 +440,6 @@ async function main() {
       await evaluate('window.__FS01_WORKSTATION__.store.graphicsSettings.setPanelOpen(false)');
     }
 
-    // 16-nextgen-oscilloscope.png: Multi-lane binary preset comparison (3 presets) + G-G envelope
     if (want('16-nextgen-oscilloscope.png')) {
       await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: true });
       await evaluate(`(async () => {
@@ -477,7 +456,6 @@ async function main() {
       await record('16-nextgen-oscilloscope.png');
     }
 
-    // 17-nextgen-sweep.png: Peer Carpet Sweep Workspace (`CarpetSweepWorkspace`)
     if (want('17-nextgen-sweep.png')) {
       await resetDefaultView({ showLoads: true });
       const sweepSummary = await evaluate(`(async () => {
@@ -530,7 +508,6 @@ async function main() {
       })()`);
     }
 
-    // 04-export.png: On-demand engineering poster PNG generated via exportPoster
     if (want('04-export.png')) {
       await resetDefaultView({ showLoads: true, showAeroCoP: true });
       await evaluate(`(async () => {

@@ -1,5 +1,3 @@
-//! The frozen 14 static + 16 dynamic built-in physics self-checks.
-
 use crate::{
     config::{ExcitationKind, FlatStateV08, Regime, TireCompound, Venue, RAD},
     dynamics::{euler_from_quat, Evaluation, Sim, SIM_DT},

@@ -85,7 +85,7 @@ function makeTrackPayload(
     framesF64[fBase + CORE_FRAME_OFFSETS.sim_time] = k / EPISODE_BUNDLE_SAMPLE_HZ;
     framesF64[fBase + CORE_FRAME_OFFSETS.geometry_revision] = 1 + seedOffset;
     framesF64[fBase + CORE_FRAME_OFFSETS.setup_revision] = 2 + seedOffset;
-    framesF64[fBase + CORE_FRAME_OFFSETS.solver_flags] = 0x40; // finite=1
+    framesF64[fBase + CORE_FRAME_OFFSETS.solver_flags] = 0x40;
     framesF64[fBase + CORE_FRAME_OFFSETS.body_pos] = k * 0.25 + seedOffset;
     framesF64[fBase + CORE_FRAME_OFFSETS.body_quat] = 1;
     framesF64[fBase + CORE_FRAME_OFFSETS.wheel_quat] = 1;
@@ -93,7 +93,6 @@ function makeTrackPayload(
     framesF64[fBase + CORE_FRAME_OFFSETS.wheel_quat + 8] = 1;
     framesF64[fBase + CORE_FRAME_OFFSETS.wheel_quat + 12] = 1;
     framesF64[fBase + CORE_FRAME_OFFSETS.normal_load] = 1800 + k * 5 + seedOffset * 10;
-    // Exercise quiet NaN preservation on allowed diagnostic slots
     if (k === sampleCount - 1) {
       framesF64[fBase + CORE_FRAME_OFFSETS.motion_ratio] = Number.NaN;
       framesF64[fBase + CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_OFFSETS.rocker_residual_mm] = Number.NaN;
@@ -156,7 +155,6 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
     expect(header.getUint32(40, true)).toBe(15 * FRAME_PAIR_WORD_COUNT);
     expect(header.getUint32(44, true)).toBe(15 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
 
-    // Padding bytes must be strictly zero
     for (let p = EPISODE_BUNDLE_HEADER_BYTES + metaLen; p < payloadOffset; p += 1) {
       expect(bytes[p]).toBe(0);
     }
@@ -189,7 +187,6 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
     expect(outTrack.staticFeatures).toEqual(JSON.parse(JSON.stringify(track.staticFeatures)));
     expect(outTrack.summary).toEqual(track.summary);
 
-    // Zero-copy view check: directly backed by `encoded` on 8-byte boundary
     expect(outTrack.framesF64.buffer).toBe(encoded);
     expect(outTrack.telemetryF64.buffer).toBe(encoded);
     expect(outTrack.framesF64.byteOffset % 8).toBe(0);
@@ -197,7 +194,6 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
     expect(outTrack.framesF64.length).toBe(15 * 174);
     expect(outTrack.telemetryF64.length).toBe(15 * 84);
 
-    // Bitwise float check including quiet NaN
     expect(outTrack.framesF64[14 * 174 + CORE_FRAME_OFFSETS.motion_ratio]).toBeNaN();
     expect(
       outTrack.framesF64[14 * 174 + CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_OFFSETS.rocker_residual_mm],
@@ -211,7 +207,6 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
     }
     expect(Array.from(outTrack.telemetryF64)).toEqual(Array.from(track.telemetryF64));
 
-    // Mutating backing buffer reflects immediately in decoded view (true zero-copy)
     const probeView = new Float64Array(encoded, outTrack.framesF64.byteOffset, 1);
     probeView[0] = 9999;
     expect(outTrack.framesF64[0]).toBe(9999);
@@ -236,7 +231,6 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
       tracks,
     });
 
-    // Also test zero-copy decode from an 8-byte-aligned Uint8Array slice inside a larger buffer
     const outer = new ArrayBuffer(encoded.byteLength + 16);
     new Uint8Array(outer, 8, encoded.byteLength).set(new Uint8Array(encoded));
     const alignedSlice = new Uint8Array(outer, 8, encoded.byteLength);
@@ -353,7 +347,6 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
       tracks: [makeTrackPayload('t1', 'Track 1', 4, 0)],
     });
 
-    // 1. Misaligned Uint8Array view (byteOffset not divisible by 8)
     const outer = new ArrayBuffer(valid.byteLength + 16);
     new Uint8Array(outer, 4, valid.byteLength).set(new Uint8Array(valid));
     expect(() => decodeEpisodeBundle(new Uint8Array(outer, 4, valid.byteLength))).toThrowError(
@@ -363,7 +356,6 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
 
-    // 2. Truncated header / payload / trailing garbage
     expect(() => decodeEpisodeBundle(valid.slice(0, 24))).toThrowError(
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
@@ -376,21 +368,18 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
 
-    // 3. Bad magic ("FS01")
     const badMagic = valid.slice(0);
     new DataView(badMagic).setUint32(0, 0x31305346, true);
     expect(() => decodeEpisodeBundle(badMagic)).toThrowError(
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
 
-    // 4. Unsupported version
     const badVersion = valid.slice(0);
     new DataView(badVersion).setUint32(4, 2, true);
     expect(() => decodeEpisodeBundle(badVersion)).toThrowError(
       expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
     );
 
-    // 5. Invalid trackCount / frameStride / telemetryStride / sampleHz / stepHz / reserved flags
     for (const [offset, value] of [
       [8, 0],
       [8, 5],
@@ -408,7 +397,6 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
       );
     }
 
-    // 6. Tampered misaligned payloadByteOffset in header
     const badAlignHeader = valid.slice(0);
     const dvAlign = new DataView(badAlignHeader);
     dvAlign.setUint32(36, dvAlign.getUint32(36, true) - 4, true);
@@ -416,7 +404,6 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
 
-    // 7. Non-zero alignment padding byte between JSON metadata and payloadByteOffset
     let paddedBuf = valid;
     let padStart = 0;
     let padEnd = 0;
@@ -445,21 +432,18 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
 
-    // 8. Header mode disagrees with JSON mode
     const modeMismatch = valid.slice(0);
-    new DataView(modeMismatch).setUint32(28, 0, true); // steady_trim flag vs dynamic JSON
+    new DataView(modeMismatch).setUint32(28, 0, true);
     expect(() => decodeEpisodeBundle(modeMismatch)).toThrowError(
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
 
-    // 9. Corrupt JSON metadata
     const badJson = valid.slice(0);
-    new Uint8Array(badJson)[EPISODE_BUNDLE_HEADER_BYTES] = 0x5b; // '[' breaks object JSON
+    new Uint8Array(badJson)[EPISODE_BUNDLE_HEADER_BYTES] = 0x5b;
     expect(() => decodeEpisodeBundle(badJson)).toThrowError(
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
 
-    // 9b. Tampered non-canonical frameWordOffset inside metadata JSON
     const headerValid = new DataView(valid);
     const metaLenValid = headerValid.getUint32(32, true);
     const parsedMeta = JSON.parse(
@@ -485,7 +469,6 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
 
-    // 10. Invalid encode inputs: duplicate track IDs, steady_trim with N!=1, N > 6001, 0 samples without failureReason
     expect(() => encodeEpisodeBundle({
       episodeEpoch: 1,
       mode: 'dynamic',
@@ -557,7 +540,6 @@ describe('hasActiveExcitation', () => {
   it('returns true when any single leaf curve in road, grip, aero, or driver is non-null', () => {
     const base = createEmptyExcitationProgram('time_t', 4);
 
-    // Every corner in road[0..3]
     for (let corner = 0; corner < 4; corner += 1) {
       const corners: [typeof curve | null, typeof curve | null, typeof curve | null, typeof curve | null] = [
         null, null, null, null,
@@ -566,7 +548,6 @@ describe('hasActiveExcitation', () => {
       expect(hasActiveExcitation({ ...base, road: { dispatchMode: 'independent', corners } })).toBe(true);
     }
 
-    // Every corner in grip[0..3]
     for (let corner = 0; corner < 4; corner += 1) {
       const corners: [typeof curve | null, typeof curve | null, typeof curve | null, typeof curve | null] = [
         null, null, null, null,
@@ -575,11 +556,9 @@ describe('hasActiveExcitation', () => {
       expect(hasActiveExcitation({ ...base, grip: { dispatchMode: 'independent', corners } })).toBe(true);
     }
 
-    // Aero sub-dimensions
     expect(hasActiveExcitation({ ...base, aero: { clScale: curve, copDeltaPct: null } })).toBe(true);
     expect(hasActiveExcitation({ ...base, aero: { clScale: null, copDeltaPct: curve } })).toBe(true);
 
-    // Driver sub-dimensions
     expect(hasActiveExcitation({ ...base, driver: { steerDeg: curve, throttle: null, brake: null } })).toBe(true);
     expect(hasActiveExcitation({ ...base, driver: { steerDeg: null, throttle: curve, brake: null } })).toBe(true);
     expect(hasActiveExcitation({ ...base, driver: { steerDeg: null, throttle: null, brake: curve } })).toBe(true);

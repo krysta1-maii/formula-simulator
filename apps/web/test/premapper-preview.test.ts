@@ -59,7 +59,6 @@ describe('premapper-preview: SIM-01 effective initial speed & SIM-07 60s cutoff'
       driver: null,
     };
 
-    // Static regime with stale 108 kph and no throttle must stay stationary and never reach the kerb.
     const noThrottle = estimateExcitationPreview(
       roadOnlyProgram,
       staleStatic,
@@ -78,7 +77,6 @@ describe('premapper-preview: SIM-01 effective initial speed & SIM-07 60s cutoff'
     expect(noThrottle.timeAtDistance(4)).toBeNull();
     expect(noThrottle.rearDelayAtStartS).toBeNull();
 
-    // Static regime with throttle launches from 0 km/h rather than jumping to residual 108 km/h.
     const launchProgram: ExcitationProgramV1 = {
       ...roadOnlyProgram,
       driver: {
@@ -98,7 +96,6 @@ describe('premapper-preview: SIM-01 effective initial speed & SIM-07 60s cutoff'
     expect(withThrottle.truncatedByStop).toBe(false);
     expect(withThrottle.truncatedByTimeLimit).toBe(false);
     expect(withThrottle.uncoveredSpanStartM).toBeNull();
-    // Launching from rest takes > 1.0 s to cover 10 m (at 30 m/s it would be 0.33 s).
     const t10 = withThrottle.timeAtDistance(10);
     expect(t10).not.toBeNull();
     expect(t10!).toBeGreaterThan(1.0);
@@ -135,17 +132,14 @@ describe('premapper-preview: SIM-01 effective initial speed & SIM-07 60s cutoff'
     expect(slowEst.truncatedByStop).toBe(false);
     expect(slowEst.truncatedByTimeLimit).toBe(true);
     expect(slowEst.activeDurationS).toBeCloseTo(60, 4);
-    // Tail duration must not push preview totalDurationS past the 60.0 s episode cap.
     expect(slowEst.totalDurationS).toBeCloseTo(60, 6);
     expect(slowEst.effectiveTailDurationS).toBeCloseTo(0, 6);
-    // 10 km/h = 2.77778 m/s over 60 s -> ~166.67 m covered out of 300 m.
     expect(slowEst.reachedDistanceM).toBeGreaterThan(160);
     expect(slowEst.reachedDistanceM).toBeLessThan(175);
     expect(slowEst.coveredSpanM).toBeCloseTo(slowEst.reachedDistanceM, 6);
     expect(slowEst.uncoveredSpanStartM).toBeCloseTo(slowEst.reachedDistanceM, 6);
     expect(slowEst.endSpeedKph).toBeGreaterThan(9);
 
-    // Reachable distance returns valid time; unreachable distance past reachedDistanceM returns null (never 60 s).
     const t100 = slowEst.timeAtDistance(100);
     expect(t100).not.toBeNull();
     expect(t100!).toBeGreaterThan(30);
@@ -153,7 +147,6 @@ describe('premapper-preview: SIM-01 effective initial speed & SIM-07 60s cutoff'
     expect(slowEst.timeAtDistance(250)).toBeNull();
     expect(slowEst.timeAtDistance(300)).toBeNull();
 
-    // 30 km/h covers 300 m in ~36 s -> ReachedTarget with full tail preserved.
     const fastEst = estimateExcitationPreview(
       distance300m,
       { ...slowCruise, speedKph: 30 },

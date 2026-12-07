@@ -57,7 +57,6 @@ function asCellStatus(code: number): SweepCellEvent['status'] {
   return 5;
 }
 
-/** Decodes a binary `0x01` cell batch frame sent by `apps/desktop/src-tauri/src/sweep_host.rs`. */
 export function decodeSweepCellBatchFrame(buffer: ArrayBuffer): DecodedSweepCellBatch {
   const view = new DataView(buffer);
   if (buffer.byteLength < 16 || view.getUint8(0) !== SWEEP_FRAME_CELL_BATCH) {
@@ -95,7 +94,6 @@ export function decodeSweepCellBatchFrame(buffer: ArrayBuffer): DecodedSweepCell
   return { completedCount, totalCount, metricCount, cells };
 }
 
-/** Decodes a binary `0x02` final `SweepResultV1` frame preserving exact IEEE-754 bit patterns. */
 export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResultV1 {
   const view = new DataView(buffer);
   if (buffer.byteLength < 56 || view.getUint8(0) !== SWEEP_FRAME_FINAL_RESULT) {
@@ -218,16 +216,11 @@ export interface NativeSweepRunner {
 }
 
 export interface TauriNativeSweepRunnerOptions {
-  /** Maximum time `cancelSweep()` waits for the active run Promise to settle before force-cleaning. */
   readonly cancelSettleTimeoutMs?: number;
 }
 
 const DEFAULT_CANCEL_SETTLE_TIMEOUT_MS = 5_000;
 
-/**
- * Tauri v2 `tauri-hybrid` native Rayon sweep runner streaming cell updates and
- * the final `SweepResultV1` over a pure binary `ipc::Channel`.
- */
 export class TauriNativeSweepRunner implements NativeSweepRunner {
   private currentRunId: string | null = null;
   private activeChannel: TauriBinaryChannel<ArrayBuffer> | null = null;

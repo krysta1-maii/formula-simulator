@@ -49,7 +49,6 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
     const ring = new TelemetrySampleRing();
     const drainedSeqs: number[] = [];
     let seq = 1;
-    // Simulate variable 60 Hz ticks at 0.05x (0-1 samples), 1x (1-2), and 2x (3-4)
     const batchSizes = [0, 1, 0, 1, 2, 1, 3, 4, 3, 4, 2, 0, 5];
     for (const count of batchSizes) {
       if (count > 0) {
@@ -87,7 +86,6 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
     expect(wrapped!.droppedCount).toBe(2);
     expect([0, 1, 2, 3].map((i) => wrapped!.words[i * TELEMETRY_SAMPLE_WORD_COUNT])).toEqual([3, 4, 5, 6]);
 
-    // Experiment hash change triggers reset latch
     ring.pushBuffer(makeTelemetrySampleWords(2, 1), HASH_B, false);
     const resetBatch = ring.drain();
     expect(resetBatch!.reset).toBe(true);
@@ -101,7 +99,6 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
     expect(ring.pendingCount).toBe(3);
     expect(ring.droppedCount).toBe(0);
 
-    // Pushing 6 samples into capacity 4 drops all 3 existing + (6 - 4) = 5 total dropped.
     ring.pushBuffer(makeTelemetrySampleWords(6, 4), HASH_A, false);
     expect(ring.pendingCount).toBe(4);
     expect(ring.droppedCount).toBe(5);
@@ -134,7 +131,6 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
         expect.objectContaining({ code: 'E_BUFFER_DETACHED' }),
       );
 
-      // Empty non-reset telemetrySamples payload is rejected
       expect(() => validateTelemetrySamplesPayload({
         experimentConfigHash: HASH_A,
         segment: 0,
@@ -143,7 +139,6 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
         words: new ArrayBuffer(0),
       })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
 
-      // Empty reset payload with a valid 0-byte buffer is accepted
       const resetOnly = {
         experimentConfigHash: HASH_A,
         segment: 0,
@@ -153,7 +148,6 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
       };
       expect(validateTelemetrySamplesPayload(resetOnly)).toBe(resetOnly);
 
-      // Empty reset payload with a detached 0-byte buffer is rejected with E_BUFFER_DETACHED
       expect(() => validateTelemetrySamplesPayload({
         experimentConfigHash: HASH_A,
         segment: 0,

@@ -516,8 +516,6 @@ mod tests {
         reset_for_test();
         init();
         let handle = create_instance("{}", 500, 0).unwrap();
-        // This deliberately follows Sim::advance floating-point subtraction,
-        // rather than rounding 0.022 / 0.002 up to an extra substep.
         assert_eq!(plan_step(handle, 0.022).unwrap(), 10);
         let snapshot: Value = serde_json::from_str(&capture_snapshot(handle).unwrap()).unwrap();
         assert_eq!(snapshot["replay"]["stepCount"], 10);

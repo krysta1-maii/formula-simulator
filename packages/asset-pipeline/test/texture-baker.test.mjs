@@ -213,13 +213,10 @@ test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged
   assert.equal(first.decals['sidepod-26-left'], undefined);
   assert.equal(first.decals['sidepod-26-right'], undefined);
 
-  // Sidepod left and right source functions remain byte-identical.
   const sidepodLeft = rasterizeCarTexture('textMaterialSidepod', 'left');
   const sidepodRight = rasterizeCarTexture('textMaterialSidepod', 'right');
   assert.equal(sha(sidepodLeft.data), sha(sidepodRight.data), 'sidepod left/right must be byte-identical');
 
-  // R2-F06: All repeating textures must use wrapS=wrapT='repeat'; non-repeating must use 'clamp-to-edge'
-  // (except torsionStripe which explicitly assigns RepeatWrapping in 20-car.js).
   for (const [name, raster] of [...Object.entries(first.scene), ...Object.entries(first.car)]) {
     if (TILING_TEXTURES.has(name)) {
       assert.ok(Array.isArray(raster.repeat), name + ' must have repeat');
@@ -236,7 +233,6 @@ test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged
     }
   }
 
-  // R2-F07 / R2-F18: Font metrics & zero border clipping on all 8 source decals.
   for (const [name, raster] of Object.entries(first.decals)) {
     const bounds = alphaBounds(raster.data, raster.width, raster.height);
     assert.ok(bounds.maxX > bounds.minX && bounds.maxY > bounds.minY, name + ' must contain visible ink');
@@ -248,7 +244,6 @@ test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged
     }
   }
 
-  // R2-F07: Canonical exported ATLAS_LAYOUT, 8 regions, >=16 px border, >=32 px inter-region gutter, zero bleed.
   assert.equal(ATLAS_WIDTH, 1024);
   assert.equal(ATLAS_HEIGHT, 2048);
   assert.equal(ATLAS_GUTTER_PX, 16);
@@ -279,7 +274,6 @@ test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged
     assert.deepEqual(getAtlasBinding(region.name).uvClamp, region.uvClamp);
     assert.equal(ATLAS_REGIONS[region.name].name, region.name);
 
-    // Pairwise separation >= 32 px.
     for (let j = i + 1; j < atlasA.regions.length; j += 1) {
       const other = atlasA.regions[j];
       const gapX = Math.max(other.x - (region.x + region.width), region.x - (other.x + other.width));
@@ -287,14 +281,12 @@ test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged
       assert.ok(Math.max(gapX, gapY) >= 32, region.name + ' vs ' + other.name + ' gap >= 32 px');
     }
 
-    // 16 px transparent gutter ring around every region must have zero non-transparent pixels.
     for (let y = region.y - ATLAS_GUTTER_PX; y < region.y + region.height + ATLAS_GUTTER_PX; y += 1) {
       for (let x = region.x - ATLAS_GUTTER_PX; x < region.x + region.width + ATLAS_GUTTER_PX; x += 1) {
         if (x >= region.x && x < region.x + region.width && y >= region.y && y < region.y + region.height) continue;
         assert.equal(atlasA.data[(y * atlasA.width + x) * 4 + 3], 0, region.name + ' gutter leaked at (' + x + ',' + y + ')');
       }
     }
-    // Region outer 1 px border itself must have zero non-transparent pixels (zero clipping).
     for (let x = region.x; x < region.x + region.width; x += 1) {
       assert.equal(atlasA.data[(region.y * atlasA.width + x) * 4 + 3], 0, region.name + ' top border clipped');
       assert.equal(atlasA.data[((region.y + region.height - 1) * atlasA.width + x) * 4 + 3], 0, region.name + ' bottom border clipped');
@@ -305,7 +297,6 @@ test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged
     }
   }
 
-  // R2-F08 / R2-F09: carbonNormal (OpenGL +Y, cell=16 weave) and carbonPbr (G=roughness, B=metallic ~0.08, R=anisotropy).
   const pbrA = createCarbonPBRMaps();
   const pbrB = createCarbonPBRMaps();
   assert.equal(sha(pbrA.carbonNormal.data), sha(pbrB.carbonNormal.data));
@@ -317,7 +308,6 @@ test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged
   assert.equal(pbrA.carbonPbr.valueSpace, 'absolute');
   assert.deepEqual(pbrA.carbonPbr.channels, { r: 'anisotropy', g: 'roughness', b: 'metallic', a: 'unused' });
 
-  // Single-frequency 128 px (4 x cell=32) periodicity check matching 512x512 carbon/carbonBump.
   const size = CARBON_TEXTURE_SIZE;
   const period = size / 4;
   for (let y = 0; y < size; y += 1) {
@@ -334,7 +324,6 @@ test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged
     }
   }
 
-  // OpenGL +Y = up normal polarity check against carbonBump height field.
   const bump = first.scene.carbonBump.data;
   const normal = pbrA.carbonNormal.data;
   const dxSamples = [];
@@ -362,7 +351,6 @@ test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged
   assert.ok(pearson(dxSamples, nxSamples) < -0.95, 'OpenGL normalX must be negatively correlated with +dx');
   assert.ok(pearson(dySamples, nySamples) > 0.95, 'OpenGL normalY must be positively correlated with +dy (top-down canvas)');
 
-  // carbonPbr physical value range check.
   let minAniso = 1, maxAniso = 0, minRough = 1, maxRough = 0, minMetal = 1, maxMetal = 0, sumMetal = 0;
   const count = size * size;
   for (let i = 0; i < count; i += 1) {
@@ -409,7 +397,6 @@ test('raw RGBA KTX2 encoding preserves top-left V-axis on decoded pixels, DFD re
     assert.equal(parsed.dataFormatDescriptor[0].colorModel, model);
     assert.equal(parsed.dataFormatDescriptor[0].transferFunction, transfer);
 
-    // Decode pixels via Basis transcoder and verify top row stays red & bottom row stays blue (top-left origin, flipY=false).
     const decoded = await decodeKtx2Rgba(a, 0);
     assert.equal(decoded.width, width);
     assert.equal(decoded.height, height);
@@ -474,7 +461,6 @@ test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire
   assert.equal(a.data.readUInt32LE(4), 0, 'gzip mtime is fixed to zero');
   assert.equal(a.data[9], 3, 'gzip OS byte is fixed to Unix (3)');
 
-  // Wire protocol, SH9 radiance, and WebGPU consumer contract on manifest record and embedded header.
   const parsed = readEnvironment(a.data);
   for (const target of [a, parsed.header]) {
     assert.equal(target.wireProtocol.magic, 'FS01ENV1');
@@ -511,7 +497,6 @@ test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire
   assert.ok(unique.size > 100, 'environment is not constant or a placeholder');
   assert.ok(maximum > 1, 'environment retains HDR values above one');
 
-  // Verify +Y (face 1, ceiling softboxes) is much brighter than -Y (face 4, floor bounce) at LOD 0.
   const cubeSize = 512;
   const envW = 1536;
   function faceMeanLuminance(face) {
@@ -536,7 +521,6 @@ test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire
   assert.ok(negYMean < 0.15, '-Y floor face must be dark studio ground bounce (got ' + negYMean + ')');
   assert.ok(posYMean > negYMean * 5, '+Y radiance must exceed -Y radiance by >5x');
 
-  // Verify direct zenith (+Y) texel center hits the overhead lightbox (> 3.0 HDR) vs nadir (-Y) (< 0.2).
   const halfCube = cubeSize / 2;
   const zenithOff = (halfCube * envW + (cubeSize + halfCube)) * 8;
   const nadirOff = ((cubeSize + halfCube) * envW + (cubeSize + halfCube)) * 8;
@@ -557,7 +541,6 @@ test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire
     assert.ok(nonzero > 0, 'LOD ' + level.lod + ' contains filtered radiance');
   }
 
-  // SH9 read explicitly as Float32LE: finite, DC > 0, Y10 (+Y dipole) > 0.
   const sh = [];
   for (let i = 0; i < 27; i += 1) {
     sh.push(view.getFloat32(a.cubeUvBytes + i * 4, true));
@@ -596,7 +579,6 @@ test('two complete independent builds satisfy all texture gates, KTX2 pixel deco
     assert.equal(texture.isNormalMap, texture.name === 'carbonNormal', texture.name + ' isNormalMap');
     assert.equal(texture.sRGB, !LINEAR_TEXTURES.has(texture.name), texture.name + ' sRGB');
 
-    // R2-F06: sampler wrapS/wrapT consistency with repeat.
     if (TILING_TEXTURES.has(texture.name)) {
       assert.ok(Array.isArray(texture.sampler.repeat), texture.name + ' repeat');
       assert.equal(texture.sampler.wrapS, 'repeat', texture.name + ' wrapS');
@@ -639,7 +621,6 @@ test('two complete independent builds satisfy all texture gates, KTX2 pixel deco
     assert.equal(sha(other), texture.sha256, texture.name + ' second build SHA');
   }
 
-  // Decode baked decalAtlas.ktx2 and verify zero gutter bleed & non-empty regions.
   const atlas = a.textures.find((texture) => texture.name === 'decalAtlas');
   assert.deepEqual(atlas.textureDimensions, { width: 1024, height: 2048 });
   assert.equal(atlas.atlas.regions.length, 8);
@@ -654,7 +635,6 @@ test('two complete independent builds satisfy all texture gates, KTX2 pixel deco
       }
     }
     assert.ok(maxInkAlpha > 100, 'decoded decalAtlas ' + region.name + ' must retain visible alpha');
-    // Check 12 px outer ring in decoded UASTC (avoiding 4x4 block boundary rounding noise).
     for (let y = region.y - 12; y < region.y + region.height + 12; y += 1) {
       for (let x = region.x - 12; x < region.x + region.width + 12; x += 1) {
         if (x >= region.x && x < region.x + region.width && y >= region.y && y < region.y + region.height) continue;
@@ -663,7 +643,6 @@ test('two complete independent builds satisfy all texture gates, KTX2 pixel deco
     }
   }
 
-  // Decode baked carbonPbr.ktx2 and verify metallic B channel stays ~0.08 after UASTC compression.
   const pbrTex = a.textures.find((texture) => texture.name === 'carbonPbr');
   const pbrDecoded = await decodeKtx2Rgba(await readFile(path.join(temporary, 'a', pbrTex.url)), 0);
   const pbrPixels = CARBON_TEXTURE_SIZE * CARBON_TEXTURE_SIZE;

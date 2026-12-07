@@ -868,7 +868,6 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
   assert.equal(manifest.sourceCoverage?.sceneSources?.length, 13);
   assert.equal(manifest.sourceCoverage?.carSources?.length, 11);
   assert.equal(manifest.sourceCoverage?.sceneSources?.includes('createProvingGroundTexture'), false, 'provingGround texture must be removed in v0.9.0 M2');
-  // v0.9.0 M0.1: lift hardcoded 20-texture / 21-artifact lock; keep manifest-to-disk count parity below.
   assert.ok(
     Number.isInteger(manifest.sourceCoverage?.outputTextureCount) && manifest.sourceCoverage.outputTextureCount > 0,
     'outputTextureCount must be a positive integer',

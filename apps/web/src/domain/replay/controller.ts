@@ -35,7 +35,6 @@ export interface ReplayControllerHost {
   setRunning(running: boolean): void;
   pullLatestFrame(forceSync?: boolean): boolean;
   showToast(message: string, durationMs?: number): void;
-  /** Optional injected binary file sink for native desktop save/open dialogs. */
   readonly fileSink?: FileSink;
 }
 
@@ -58,7 +57,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
   const liveSeries = new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY);
   const fileSeries = new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY);
 
-  // Reactive UI signals for OscilloscopeDock.tsx.
   const [channelGroup, setChannelGroupSignal] = createSignal<OscilloscopeChannelGroupId>('loads');
   const [sampleCount, setSampleCount] = createSignal(0);
   const [durationSec, setDurationSec] = createSignal(0);
@@ -77,13 +75,11 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
   const [fileSeriesMeta, setFileSeriesMeta] = createSignal<Omit<ReplaySeriesData, 'words'> | null>(null);
   const [busyIo, setBusyIo] = createSignal(false);
 
-  // WebGL2 renderers (mounted lazily when OscilloscopeDock mounts).
   let waveformRenderer: WaveformRenderer | null = null;
   let frictionRenderer: FrictionCirclesRenderer | null = null;
   let waveformResizeObserver: ResizeObserver | null = null;
   let frictionResizeObserver: ResizeObserver | null = null;
 
-  // Coalesced latest-request-wins seek state for 60+ Hz drag scrubbing.
   let seekInFlight = false;
   let inFlightSeekPromise: Promise<void> | null = null;
   let pendingSeekIndex: number | null = null;
@@ -93,7 +89,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
   let runningBeforeReplay: boolean | null = null;
   let adaptiveFrictionRefPeakN = DEFAULT_FRICTION_REF_PEAK_N;
 
-  // Throttle heavy KPI / HUD snapshot recalculation while streaming live.
   let lastSummaryMs = 0;
   let lastFrictionSnapshotMs = 0;
   let lastSummaryVersion = -1;
@@ -196,10 +191,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     });
   }
 
-  /**
-   * Clears the pinned oscilloscope cursor and resumes live friction-circle / readout tracking.
-   * Called when playback resumes or simulation resets (R4-F17).
-   */
   function clearCursor(): void {
     batch(() => {
       setCursorIndexSignal(null);
@@ -216,10 +207,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
   }
 
-  /**
-   * Drains lossless 100 Hz telemetry samples from PhysicsWorkerClient into the live ring.
-   * Called on every rAF tick regardless of whether the dock is open (zero drops at 0.05x-2x).
-   */
   function drainFromBackend(): number {
     const client = host.getClient();
     if (!client || !client.isReady) return 0;
@@ -245,7 +232,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
         waveformRenderer?.resetView();
       }
       if (frictionRenderer && liveSeries.count > 0 && cursorIndex() === null) {
-        // Push newly arrived samples into the 2x2 breathing friction circle trail cleanly.
         const startIdx = Math.max(0, liveSeries.count - Math.min(batchData.sampleCount, 60));
         for (let i = startIdx; i < liveSeries.count; i += 1) {
           updateAdaptiveFrictionRef(liveSeries, i, false);
@@ -268,10 +254,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     return batchData.sampleCount;
   }
 
-  /**
-   * Latest-request-wins coalesced Worker seek for 60+ Hz bidirectional cursor scrubbing.
-   * Guarantees zero orphan replay sessions when superseded by returnToLive / importReplayFile (R4-F03).
-   */
   function scheduleWorkerSeek(targetIndex: number): void {
     scrubSeq += 1;
     pendingSeekIndex = targetIndex;
@@ -292,14 +274,12 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
             if (runningBeforeReplay === null) {
               runningBeforeReplay = readClientRunning(client) ?? host.getRunning?.() ?? false;
             }
-            // Open isolated live-ring replay directly at the scrubbed sample index.
             host.setRunning(false);
             const openedSession = await client.openReplay({
               source: 'live-ring',
               initialSampleIndex: nextIdx,
             });
             if (disposed || myEpoch !== seekEpoch) {
-              // R4-F03: Never orphan an opened Worker replay session on epoch invalidation.
               await client.closeReplay(openedSession.replaySessionId).catch(() => undefined);
               if (!disposed) {
                 const restoredRunning = readClientRunning(client) ?? runningBeforeReplay ?? false;
@@ -311,7 +291,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
             }
             session = openedSession;
             host.setReplaySession(openedSession);
-            // R4-F38: Drain any 1-3 frames emitted right before Worker paused into replay.
             drainFromBackend();
             const syncedIdx = liveSeries.count > 0
               ? Math.max(0, Math.min(liveSeries.count - 1, openedSession.sampleIndex))
@@ -345,7 +324,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
         if (inFlightSeekPromise === task) {
           inFlightSeekPromise = null;
         }
-        // R4-F03: Never silently drop a pending seek queued after an epoch change.
         if (pendingSeekIndex !== null && !disposed) {
           const restartIdx = pendingSeekIndex;
           pendingSeekIndex = null;
@@ -356,7 +334,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     inFlightSeekPromise = task;
   }
 
-  /** Moves cursor programmatically or from user drag and triggers coalesced 3D pose scrub. */
   function scrubToIndex(sampleIndex: number, syncWorker = true): void {
     const series = activeSeries();
     if (series.count === 0) return;
@@ -374,7 +351,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
   }
 
-  /** Called by workbenchStore when TopBar ±10ms step moves the active replay/live sample. */
   function syncCursorFromWorkbench(session: ReplaySessionInfo | null): void {
     if (session) {
       const series = activeSeries();
@@ -390,7 +366,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       syncFrictionFromSeriesIndex(clamped, true);
       return;
     }
-    // Live stepForward without replay session: place cursor on latest live sample.
     if (sourceMode() === 'live' && liveSeries.count > 0) {
       const latestIdx = liveSeries.count - 1;
       batch(() => {
@@ -403,7 +378,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
   }
 
-  /** Exits replay/file inspection and returns cleanly to live streaming with zero pollution. */
   async function returnToLive(): Promise<void> {
     const scrubSeqAtStart = scrubSeq;
     seekEpoch += 1;
@@ -452,7 +426,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     recomputeSummary(true);
   }
 
-  /** Pins the current active series as Baseline A for A/B waveform & KPI delta comparison. */
   function pinBaselineA(label?: string): PinnedBaselineA | null {
     const series = activeSeries();
     if (series.count === 0) {
@@ -543,9 +516,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
   }
 
-  /**
-   * Worker-async `.fs01replay` (gzip or raw) / `.csv` export using Transferable (R4-G07).
-   */
   async function exportReplayFile(
     format: ReplayExportFormat = 'fs01replay',
     compression: ReplayCompression = format === 'csv' ? 'none' : 'gzip',
@@ -600,11 +570,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
   }
 
-  /**
-   * Worker-async `.fs01replay` (raw or gzip) import with zero live simulation pollution (R4-G07).
-   * Pre-validates size (<= 64 MiB) & magic header before closing any active replay session,
-   * and closes any newly opened session if readReplaySeries fails (R4-F03 / R4-F38).
-   */
   async function importReplayFile(
     input: File | ArrayBuffer | Uint8Array,
     expected?: { physicsConfigHash?: string | null; experimentConfigHash?: string | null },
@@ -617,7 +582,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       throw new Error('回放导入/导出正在进行中，请稍候');
     }
 
-    // R4-F38: Pre-check file/buffer size against 64 MiB limit BEFORE reading into memory or touching existing session.
     const declaredBytes = input instanceof ArrayBuffer
       ? input.byteLength
       : input instanceof Uint8Array
@@ -635,7 +599,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     setBusyIo(true);
     let closedPrevSession = false;
     try {
-      // Read bytes and verify container magic header BEFORE invalidating any existing session.
       let transferBuffer: ArrayBuffer;
       if (input instanceof ArrayBuffer) {
         transferBuffer = input.slice(0);
@@ -654,14 +617,12 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
         throw new Error('E_REPLAY_INCOMPATIBLE: 非法 .fs01replay 文件头（需为 FS01RPL5 或 gzip 封装）');
       }
 
-      // Cancel any in-flight live-ring seek and wait for it to close any orphan session.
       seekEpoch += 1;
       pendingSeekIndex = null;
       if (inFlightSeekPromise) {
         await inFlightSeekPromise.catch(() => undefined);
       }
 
-      // Close any existing replay session cleanly before opening the external file.
       const prevSession = host.getReplaySession();
       if (prevSession) {
         await client.closeReplay(prevSession.replaySessionId);
@@ -687,7 +648,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
         const packedWords = new Float64Array(seriesData.words);
         fileSeries.loadSeries(packedWords, seriesData.sampleCount);
       } catch (readErr) {
-        // R4-F03: Never leave an opened external replay session orphaned on read/load failure.
         await client.closeReplay(session.replaySessionId).catch(() => undefined);
         throw readErr;
       }
@@ -717,7 +677,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       host.showToast(`已载入回放文件（${seriesData.sampleCount} 帧 · ${(seriesData.sampleCount / 100).toFixed(2)} s）`);
       return { session, series: seriesData };
     } catch (err) {
-      // R4-F38: If we already closed a prior session and the new import failed, revert UI cleanly to live (no split-brain).
       if (closedPrevSession || host.getReplaySession() === null) {
         const restoredRunning = readClientRunning(client) ?? runningBeforeReplay ?? false;
         if (closedPrevSession) {
@@ -758,7 +717,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
   }
 
-  /** Opens `.fs01replay` via OS native Open Dialog (Contract §8.6.2, forbids .parquet/.csv). */
   async function openReplayFromNativeDialog(directPath?: string): Promise<ReplayImportResult | null> {
     if (!fileSink?.openReplayFile) {
       throw new ProtocolException('E_UNSUPPORTED', '原生回放文件打开对话框不可用');
@@ -768,7 +726,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     return importReplayFile(opened.data);
   }
 
-  /** Mounts the WebGL2 waveform canvas and attaches interaction + ResizeObserver. */
   function mountWaveformCanvas(canvas: HTMLCanvasElement): () => void {
     unmountWaveformCanvas();
     const renderer = new WaveformRenderer(canvas, {
@@ -777,7 +734,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       units: host.getUnits(),
       onCursorChange: (idx: number | null, _timeSec: number | null, source: CursorChangeSource) => {
         if (idx === null) {
-          // R4-F38: Double-click / Escape clear exits active replay session cleanly.
           if (source === 'clear' && (host.getReplaySession() !== null || sourceMode() === 'file')) {
             void returnToLive();
             return;
@@ -834,7 +790,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
   }
 
-  /** Mounts the WebGL2 2×2 breathing friction circles canvas. */
   function mountFrictionCanvas(canvas: HTMLCanvasElement): () => void {
     unmountFrictionCanvas();
     const renderer = new FrictionCirclesRenderer(canvas);
@@ -880,18 +835,12 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
   }
 
-  /** Renders active GPU canvases once per rAF when the dock is visible. */
   function renderFrame(): void {
     syncUnits(host.getUnits());
     waveformRenderer?.render();
     frictionRenderer?.render();
   }
 
-  /**
-   * Deterministic full-buffer stress loader (for automated R4-2 6,000-frame A/B verification).
-   * Populates the live oscilloscope series with `count` physically plausible 100 Hz samples
-   * without mutating the live WASM physics state.
-   */
   function loadSyntheticSeriesForBenchmark(count: number = OSCILLOSCOPE_CAPACITY, pinBaseline = true): number {
     const n = Math.max(1, Math.min(OSCILLOSCOPE_CAPACITY, Math.trunc(count)));
     const words = new Float64Array(n * OSCILLOSCOPE_SAMPLE_STRIDE);
@@ -947,7 +896,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 
     liveSeries.loadSeries(words, n);
     if (pinBaseline) {
-      // Shift baseline A slightly so A vs B delta is visibly distinct.
       const baseWords = new Float64Array(words);
       for (let i = 0; i < n; i += 1) {
         const off = i * OSCILLOSCOPE_SAMPLE_STRIDE;
@@ -1006,7 +954,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
   }
 
   return {
-    // Reactive accessors
     channelGroup,
     sampleCount,
     durationSec,
@@ -1024,12 +971,10 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     frictionState,
     fileSeriesMeta,
     busyIo,
-    // Series & renderer accessors
     getLiveSeries: () => liveSeries,
     getActiveSeries: activeSeries,
     getWaveformRenderer: () => waveformRenderer,
     getFrictionRenderer: () => frictionRenderer,
-    // Actions
     drainFromBackend,
     renderFrame,
     mountWaveformCanvas,

@@ -5,7 +5,6 @@ import {
   type SweepResultV1, type SweepTrimCell, type ViewV3,
 } from '@fs01/protocol';
 
-/** The subset used by the pool; PhysicsWorkerClient is structurally assignable. */
 export type SweepPoolClient = Pick<
   PhysicsWorkerClient, 'init' | 'startSweep' | 'cancelSweep' | 'dispose'
 > & Partial<Pick<PhysicsWorkerClient, 'prepareSweepGrid' | 'runSweepCellFast' | 'disposeSweepGrid'>>;
@@ -23,7 +22,6 @@ export interface SweepGridIdentity {
 
 export interface SweepCellTask extends SweepWorkerContext {
   readonly request: SweepRequestV1;
-  /** Identity returned by this run's independent template, never by an old Worker base. */
   readonly gridIdentity: SweepGridIdentity;
   readonly cellIndex: number;
   readonly ix: number;
@@ -42,40 +40,23 @@ export interface SweepWorkerCellResult {
 
 export type SweepCellEmitter = (cell: SweepWorkerCellResult) => void;
 
-/**
- * WASM-specific cell boundary. executeCell must construct an independent t=0 Sim
- * for the task and emit at most once. It must not read or copy the live frame channel.
- * request.base is a self-contained grid capture: its input and baseInputEventSeq must not
- * be checked against the Worker session's unrelated live Sim. Client initialization only
- * establishes that session and does not make the first run's base a later precondition.
- */
 export interface SweepWorkerAdapter {
   readonly maxBatchSize?: number;
-  /** Prepares each run independently with real grid metadata and fresh pool-owned arrays. */
   createEmptyResult(request: SweepRequestV1): SweepResultV1 | Promise<SweepResultV1>;
   executeCell(task: SweepCellTask, emit: SweepCellEmitter): void | Promise<void>;
   executeBatch?(tasks: readonly SweepCellTask[], emit: SweepCellEmitter): void | Promise<void>;
-  /** Registers a completed aggregate with an explicit owner before startSweep resolves. */
   registerResult?(request: SweepRequestV1, result: SweepResultV1): void | Promise<void>;
-  /** Defaults to client.cancelSweep(runId) when omitted. */
   cancel?(context: SweepWorkerContext, runId: string): void | Promise<void>;
-  /** Called once when a retained result is released or the pool is disposed. */
   recycleResult?(result: SweepResultV1): void | Promise<void>;
-  /** Releases adapter state allocated for one run once all workers stop. */
   finishRun?(runId: string): void | Promise<void>;
-  /** Releases adapter state before the corresponding client is disposed. */
   dispose?(context: SweepWorkerContext): void | Promise<void>;
 }
 
 export interface SweepWorkerPoolOptions {
-  /** Fixed for the pool lifetime; defaults to clients.length. */
   readonly concurrency?: number;
-  /** Returns fresh backing stores for each client; called once per active worker. */
   readonly transportForWorker?: (workerIndex: number) => TransportInit;
-  /** Optional factory to recreate a crashed or disposed worker client in-place (R4-F21). */
   readonly replaceWorkerClient?: (workerIndex: number) => SweepPoolClient;
   readonly sessionIdPrefix?: string;
-  /** View has no physical effect; it is needed only to construct RigConfigV3. */
   readonly view?: ViewV3;
 }
 
@@ -125,7 +106,6 @@ const DEFAULT_VIEW: ViewV3 = {
   showSparks: false, showTireMarks: false, showAeroFlow: false,
 };
 
-/** Fixed-concurrency, row-major scheduler over independent PhysicsWorkerClient sessions. */
 export class SweepWorkerPool {
   readonly concurrency: number;
 
@@ -189,7 +169,6 @@ export class SweepWorkerPool {
     return this.active?.request.runId ?? null;
   }
 
-  /** Starts one pooled run. Another run may start after this promise settles. */
   startSweep(request: SweepRequestV1, sink: SweepEventSink = NOOP_SINK): Promise<SweepResultV1> {
     if (this.disposed || this.disposing) {
       return Promise.reject(new ProtocolException('E_DISPOSED', 'SweepWorkerPool is disposed'));
@@ -231,10 +210,6 @@ export class SweepWorkerPool {
     return promise;
   }
 
-  /**
-   * Stops new dispatch immediately, waits for already-executing cells to finish at
-   * their boundary, and resolves only after `executeRun()` `finally` clears `this.active` (R4-F20).
-   */
   async cancelSweep(runId: string): Promise<void> {
     const run = this.active;
     if (!run || run.request.runId !== runId) return;
@@ -252,13 +227,11 @@ export class SweepWorkerPool {
     if (cancelErr) throw cancelErr;
   }
 
-  /** Returns a settled result retained by runId, or null while running/after release. */
   getResult(runId: string): SweepResultV1 | null {
     const run = this.runs.get(runId);
     return run?.settled ? run.result : null;
   }
 
-  /** Releases retained arrays and backend result state exactly once. */
   async releaseResult(runId: string): Promise<boolean> {
     if (this.active?.request.runId === runId) {
       throw new ProtocolException('E_BUSY', 'Cannot release an active sweep result');
@@ -270,7 +243,6 @@ export class SweepWorkerPool {
     return true;
   }
 
-  /** Cancels the active run, recycles every retained result, then disposes every client. */
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     if (this.disposed) return Promise.resolve();
@@ -363,7 +335,6 @@ export class SweepWorkerPool {
           worker.broken = false;
           return ready;
         }).catch((err) => {
-          // R4-F21: Never poison worker slot with a cached rejected initPromise.
           if (worker.initPromise === initTask) {
             worker.initPromise = null;
           }
@@ -486,7 +457,6 @@ export class SweepWorkerPool {
   }
 
   private acceptCell(run: RunRecord, task: MutableCellTask, cell: SweepWorkerCellResult): void {
-    // The task identity check also isolates a reused runId across generations.
     if (run.finalized || this.active !== run || task.emitted || run.failure) return;
     if (cell.runId !== run.request.runId) return;
     task.emitted = true;
@@ -509,7 +479,6 @@ export class SweepWorkerPool {
         return;
       }
       const index = task.cellIndex;
-      // No consumer callback runs until every field for this cell has been committed.
       run.request.metrics.forEach((_, metricIndex) => {
         run.result!.metrics[metricIndex]!.values[index] = cell.metrics[metricIndex]!;
       });
@@ -567,8 +536,6 @@ export class SweepWorkerPool {
       if (failed) throw failed.reason;
     });
     run.cancelPromise = promise;
-    // dispose/executeRun attach their own handlers; this also prevents an ignored
-    // internal cancellation from becoming an unhandled rejection.
     void promise.catch(() => undefined);
     return promise;
   }

@@ -40,7 +40,6 @@ fn make_bump_curve(x0: f64, x1: f64, amp_mm: f64) -> PiecewiseCurveV1 {
 #[test]
 fn mu_split_braking_induces_asymmetric_yaw_and_records_84_f64_telemetry() {
     let cfg = RigConfigV3 {
-        // Use Venue::Rig with Cruise regime + ExcitationProgramV1 -> tests Venue dual-track full-speed isolation!
         condition: ConditionV3 {
             venue: Venue::Rig,
             regime: Regime::Cruise,
@@ -105,7 +104,6 @@ fn mu_split_braking_induces_asymmetric_yaw_and_records_84_f64_telemetry() {
     }
 
     assert!(saw_grip_split);
-    // Must travel well beyond legacy 4.2 m Rig bound without clamping.
     assert!(
         sim.state.position.x > 25.0,
         "full-speed Rig must exceed 4.2m bound, got {}m",
@@ -154,7 +152,6 @@ fn aero_cop_and_cl_disturbance_activates_only_after_t_start_without_polluting_tr
         ..InputV3::default()
     });
 
-    // At t = 0 and before t_start (t = 0.10 s), aero must be untouched (zero trim pollution).
     let base_eval0 = base_sim.evaluate(SIM_DT);
     let dist_eval0 = dist_sim.evaluate(SIM_DT);
     assert_eq!(
@@ -170,7 +167,6 @@ fn aero_cop_and_cl_disturbance_activates_only_after_t_start_without_polluting_tr
         dist_eval0.aero.cop_road.x.to_bits()
     );
 
-    // Step to t = 0.10 s (< t_start = 0.20 s): still identical aero balance & downforce.
     let mut ev_b = Evaluation::default();
     let mut ev_d = Evaluation::default();
     for _ in 0..50 {
@@ -182,7 +178,6 @@ fn aero_cop_and_cl_disturbance_activates_only_after_t_start_without_polluting_tr
         ev_d.aero.aero_balance_pct.to_bits()
     );
 
-    // Step past t_start to t = 0.50 s: downforce drops ~45%, aero balance shifts +12 pct, CoP moves forward!
     for _ in 0..200 {
         base_sim.step_into(SIM_DT, &mut ev_b);
         dist_sim.step_into(SIM_DT, &mut ev_d);
@@ -202,7 +197,6 @@ fn aero_cop_and_cl_disturbance_activates_only_after_t_start_without_polluting_tr
 
 #[test]
 fn departure_diagnosis_detects_lockup_and_rear_oversteer_spin() {
-    // 1. Sustained wheel lockup on low-grip full braking
     let lock_cfg = RigConfigV3 {
         condition: ConditionV3 {
             venue: Venue::Rig,
@@ -254,7 +248,6 @@ fn departure_diagnosis_detects_lockup_and_rear_oversteer_spin() {
     assert!(summary.departure.trigger_time_s.is_some());
     assert!(summary.departure.wheel.is_some());
 
-    // 2. Rear oversteer spin (|beta| > 25 deg): high speed steer + rear icy patch
     let spin_cfg = RigConfigV3 {
         condition: ConditionV3 {
             venue: Venue::Rig,
@@ -388,12 +381,10 @@ fn binary_batch_preset_comparison_matches_sequential_and_parallel_bit_for_bit() 
         }
     }
 
-    // Soft vs Stiff must produce distinct suspension responses (peak heave / CPLV).
     let soft_cplv = seq.items[0].summary.as_ref().unwrap().cplv_n;
     let stiff_cplv = seq.items[2].summary.as_ref().unwrap().cplv_n;
     assert!((soft_cplv - stiff_cplv).abs() > 1.0);
 
-    // Binary encoding check (magic, 8-byte alignment, exact f64 round-trip, zero JSON float arrays).
     let bin = encode_preset_comparison_binary(&par);
     assert_eq!(&bin[0..4], &PRESET_COMPARE_MAGIC);
     let version = u32::from_le_bytes(bin[4..8].try_into().unwrap());
@@ -409,14 +400,12 @@ fn binary_batch_preset_comparison_matches_sequential_and_parallel_bit_for_bit() 
     assert_eq!(data_offset % 8, 0);
     assert_eq!(bin.len(), data_offset + total_words * 8);
 
-    // Verify metadata JSON is valid and compact (no float telemetry array blobs).
     let meta_str = std::str::from_utf8(&bin[32..32 + meta_len]).expect("utf8 meta");
     let meta_jval = json_lite::parse(meta_str).expect("valid meta json");
     let meta_arr = meta_jval.as_array().expect("meta array");
     assert_eq!(meta_arr.len(), 3);
     assert!(meta_len < 4096, "metadata JSON must stay compact, got {meta_len} B");
 
-    // Verify first and last f64 words match bit-for-bit.
     let first_f64 = f64::from_le_bytes(bin[data_offset..data_offset + 8].try_into().unwrap());
     assert_eq!(first_f64.to_bits(), par.items[0].words[0].to_bits());
     let last_word_off = bin.len() - 8;
@@ -426,7 +415,6 @@ fn binary_batch_preset_comparison_matches_sequential_and_parallel_bit_for_bit() 
         par.items[2].words.last().unwrap().to_bits()
     );
 
-    // Also verify wire JSON request parser round-trip.
     let req_json = r#"{
       "presets": [
         { "id": "p1", "label": "Soft", "config": { "setup": { "wheelRateF": 100 } } },
@@ -495,7 +483,6 @@ fn static_rig_program_latches_full_speed_bounds_after_program_ends_and_resets_cl
     assert!(sim.full_speed_rig);
 
     let mut eval = Evaluation::default();
-    // Run to t = 1.60 s (still in tail before should_stop at 1.70 s).
     for _ in 0..800 {
         sim.step_into(SIM_DT, &mut eval);
     }
@@ -506,7 +493,6 @@ fn static_rig_program_latches_full_speed_bounds_after_program_ends_and_resets_cl
         "launch program should travel well past 4.2m rig bound, got {x_before_end}m"
     );
 
-    // Step past program completion (t = 1.70 s) out to t = 2.40 s.
     for _ in 0..400 {
         sim.step_into(SIM_DT, &mut eval);
     }
@@ -529,7 +515,6 @@ fn static_rig_program_latches_full_speed_bounds_after_program_ends_and_resets_cl
         "velocity/wheel_omega must not be zeroed after program ends"
     );
 
-    // Reset must clear full_speed_rig and restore legacy 4.2m Rig bound when no program is applied.
     sim.reset(flat);
     assert!(!sim.full_speed_rig);
     sim.apply_input(InputV3 {
@@ -587,7 +572,6 @@ fn program_steering_recalibrates_on_tail_entry_instead_of_staying_stuck() {
     });
 
     let mut eval = Evaluation::default();
-    // Step into active window (t = 0.20 s, 100 steps at 500 Hz).
     for _ in 0..100 {
         sim.step_into(SIM_DT, &mut eval);
     }
@@ -597,7 +581,6 @@ fn program_steering_recalibrates_on_tail_entry_instead_of_staying_stuck() {
         "expected active steer 6 deg, got {}",
         sim.steer_applied
     );
-    // Positive steer_deg turns left (-Z): lateral accel must be negative and outside front FR carries higher load than FL.
     assert!(
         eval.accel_lat_g < -0.1,
         "positive steer should produce negative accel_lat_g (left turn), got {}",
@@ -610,7 +593,6 @@ fn program_steering_recalibrates_on_tail_entry_instead_of_staying_stuck() {
         eval.corners[0].force
     );
 
-    // Step across active_duration_s = 0.40 s into tail (t = 0.44 s, +120 steps -> total 220 steps).
     for _ in 0..120 {
         sim.step_into(SIM_DT, &mut eval);
     }
@@ -634,14 +616,13 @@ fn distance_program_rear_axle_completes_full_span_before_active_ends() {
         condition: ConditionV3 {
             venue: Venue::Rig,
             regime: Regime::Cruise,
-            speed_kph: 108.0, // 30 m/s
+            speed_kph: 108.0,
             speed_hold: true,
             ..ConditionV3::default()
         },
         ..RigConfigV3::default()
     };
 
-    // Place a 25 mm kerb bump at the end of a 30 m span: [27.0, 29.5].
     let bump = make_bump_curve(27.0, 29.5, 25.0);
     let program = Arc::new(ExcitationProgramV1 {
         version: 1,
@@ -697,7 +678,6 @@ fn preset_compare_respects_program_start_time_for_duration_and_settle_window() {
         ..RigConfigV3::default()
     };
 
-    // Delayed program starting at t = 0.50 s, active for 0.40 s (ends at 0.90 s), tail 0.50 s (total 1.40 s).
     let bump = make_bump_curve(0.0, 0.4, 30.0);
     let program = Arc::new(ExcitationProgramV1 {
         version: 1,
@@ -743,7 +723,6 @@ fn preset_compare_respects_program_start_time_for_duration_and_settle_window() {
         item.duration_s
     );
     let summary = item.summary.as_ref().expect("summary");
-    // settle_s must be measured after start_time + active_duration_s = 0.90 s (so <= 0.50 s tail).
     assert!(
         summary.settle_s <= 0.50 + 1e-6,
         "settle_s must be measured from start_time + active_duration_s (0.90s), got {}s",

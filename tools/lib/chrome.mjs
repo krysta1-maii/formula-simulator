@@ -261,14 +261,14 @@ export async function launchChromeProcess({
     if (onStderrLine && stderrLineBuf.trim()) {
       const remaining = stderrLineBuf.trim();
       stderrLineBuf = '';
-      try { onStderrLine(remaining); } catch { /* ignore */ }
+      try { onStderrLine(remaining); } catch {}
     }
     if (beforeKill) {
-      try { beforeKill(); } catch { /* ignore */ }
+      try { beforeKill(); } catch {}
     }
-    try { child.kill('SIGKILL'); } catch { /* ignore */ }
+    try { child.kill('SIGKILL'); } catch {}
     await sleep(cleanupDelayMs);
-    try { rmSync(profile, { recursive: true, force: true }); } catch { /* ignore */ }
+    try { rmSync(profile, { recursive: true, force: true }); } catch {}
   };
 
   const onSigInt = () => { cleanup().finally(() => process.exit(130)); };

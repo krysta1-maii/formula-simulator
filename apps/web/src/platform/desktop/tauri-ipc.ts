@@ -66,7 +66,6 @@ function getInternals(): TauriInternals | null {
   return null;
 }
 
-/** Returns true when running inside the Tauri v2 desktop WebView host. */
 export function isTauriDesktop(): boolean {
   if (getInternals() !== null) return true;
   if (typeof window !== 'undefined' && window.location) {
@@ -102,7 +101,6 @@ export function mapDesktopError(err: unknown): ProtocolException {
   return new ProtocolException('E_INTERNAL', text);
 }
 
-/** Invokes a Tauri v2 Rust command with JSON arguments. */
 export async function tauriInvoke<T>(
   cmd: string,
   args?: Record<string, unknown>,
@@ -119,10 +117,6 @@ export async function tauriInvoke<T>(
   }
 }
 
-/**
- * Invokes a Tauri v2 Rust command sending raw binary bytes (`InvokeBody::Raw`)
- * with zero JSON array serialization.
- */
 export async function tauriInvokeRaw<T>(
   cmd: string,
   data: Uint8Array | ArrayBuffer,
@@ -150,10 +144,6 @@ interface ChannelPacket<T> {
   readonly index: number;
 }
 
-/**
- * Ordered Tauri v2 `ipc::Channel` client supporting raw binary `ArrayBuffer` frames
- * without requiring `@tauri-apps/api`.
- */
 export class TauriBinaryChannel<T = ArrayBuffer> {
   readonly id: number;
   onmessage: ((message: T) => void) | null = null;
@@ -221,7 +211,6 @@ export class TauriBinaryChannel<T = ArrayBuffer> {
     try {
       internals?.unregisterCallback(this.id);
     } catch {
-      // Ignore cleanup errors during window teardown.
     }
   }
 }
@@ -232,7 +221,6 @@ export interface TauriEventEnvelope<T> {
   readonly payload: T;
 }
 
-/** Listens to a lightweight scalar Tauri v2 event and returns an async unlisten cleanup fn. */
 export async function tauriListen<T>(
   event: string,
   handler: (payload: T) => void,
@@ -264,7 +252,6 @@ export async function tauriListen<T>(
     try {
       internals.unregisterCallback(cbId);
     } catch {
-      // Ignore callback cleanup errors.
     }
     throw err;
   }
@@ -275,12 +262,10 @@ export async function tauriListen<T>(
     try {
       await tauriInvoke('plugin:event|unlisten', { event, eventId });
     } catch {
-      // Ignore unlisten errors on shutdown.
     } finally {
       try {
         internals.unregisterCallback(cbId);
       } catch {
-        // Ignore.
       }
     }
   };

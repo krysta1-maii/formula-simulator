@@ -22,10 +22,6 @@ export interface OpenSetupJsonResponse {
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-/**
- * Decodes `[cancelled: u8][nameLen: u32 LE][nameUtf8][fileBytes]` returned by
- * `fs01_open_replay_file` as a raw `ArrayBuffer`.
- */
 export function decodeOpenReplayBinaryResponse(buffer: ArrayBuffer): OpenReplayResponse {
   if (buffer.byteLength < 5) {
     throw new ProtocolException('E_IO', 'Truncated open replay binary response');
@@ -44,10 +40,6 @@ export function decodeOpenReplayBinaryResponse(buffer: ArrayBuffer): OpenReplayR
   return { cancelled: false, fileName, data };
 }
 
-/**
- * Opens a `.fs01replay` file via native OS Open Dialog (Contract §8.6.2).
- * Host strictly rejects `.parquet` and `.csv` as replay sources.
- */
 export async function openNativeReplayFile(directPath?: string): Promise<OpenReplayResponse> {
   const args: Record<string, unknown> = {};
   if (directPath !== undefined) args.directPath = directPath;
@@ -58,17 +50,12 @@ export async function openNativeReplayFile(directPath?: string): Promise<OpenRep
   return decodeOpenReplayBinaryResponse(raw);
 }
 
-/** Opens a 5-layer `.json` setup sheet via native OS Open Dialog (Contract §8.6.2). */
 export async function openNativeSetupJson(directPath?: string): Promise<OpenSetupJsonResponse> {
   const args: Record<string, unknown> = {};
   if (directPath !== undefined) args.directPath = directPath;
   return tauriInvoke<OpenSetupJsonResponse>('fs01_open_setup_json', args);
 }
 
-/**
- * Saves `.fs01replay`, `.csv`, `.json`, or `.png` via `InvokeBody::Raw` and OS native Save Dialog
- * with zero JSON array serialization.
- */
 export async function saveNativeBinaryFile(
   format: 'fs01replay' | 'csv' | 'json' | 'png',
   data: Uint8Array | ArrayBuffer | string,
@@ -91,10 +78,6 @@ export async function saveNativeBinaryFile(
   return tauriInvokeRaw<FileSaveResponse>('fs01_save_binary_file', bytes, headers);
 }
 
-/**
- * Exports a completed native `SweepResultV1` directly to `.parquet` via
- * `crates/fs01-physics/src/sweep.rs::write_parquet` and OS native Save Dialog.
- */
 export async function saveNativeSweepParquet(
   runId: string,
   suggestedName?: string,

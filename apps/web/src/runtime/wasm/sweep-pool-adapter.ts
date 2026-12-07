@@ -30,13 +30,10 @@ export interface WasmSweepResultOwner {
 }
 
 export interface WasmSweepWorkerAdapterOptions extends WasmPhysicsAdapterOptions {
-  /** View has no physical effect; it only completes RigConfigV3 for the template instance. */
   readonly view?: ViewV3;
-  /** Optional live adapter that supplies the captured identity and retains completed aggregates. */
   readonly resultOwner?: WasmSweepResultOwner;
 }
 
-/** Real fs01-wasm cell adapter for SweepWorkerPool; no cell result is synthesized here. */
 export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
   readonly maxBatchSize = 8;
   private readonly wasmOptions: WasmPhysicsAdapterOptions;
@@ -120,7 +117,6 @@ export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
       detachedPhysicsConfigHash: task.gridIdentity.physicsConfigHash,
       detachedExperimentConfigHash: task.gridIdentity.experimentConfigHash,
     } as SweepRequestV1;
-    // Raw single-cell events stay local. SweepWorkerPool alone emits user progress.
     const result = await task.client.startSweep(request, LOCAL_SINK);
     if (task.signal.aborted) return;
     emit(extractCell(result, task.cellIndex, task.request));

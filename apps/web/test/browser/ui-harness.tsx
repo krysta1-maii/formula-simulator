@@ -111,7 +111,6 @@ function createSyntheticTelemetrySamples(count = 240, offsetScale = 1.0): Float6
     if (count > 1 && i >= 40 && i <= 180) flags |= TELEMETRY_SAMPLE_FLAGS.EXCITATION_ACTIVE;
     if (count > 1 && i === 112) flags |= TELEMETRY_SAMPLE_FLAGS.BOTTOMED;
     if (count > 1 && i === 155) {
-      // Encode rear_oversteer_spin (departure code 2 in bits 6..8)
       flags |= 2 << TELEMETRY_SAMPLE_FLAGS.DEPARTURE_SHIFT;
     }
     words[base + O.flags] = flags;
@@ -575,7 +574,6 @@ if (root) {
     capabilities: { nativeFileDialog: false, nativeSweep: false },
   });
 
-  // Open two default tuning tabs so the bottom-left bench is populated immediately.
   store.setupTabs.openTab('frontTorsion');
   store.setupTabs.openTab('aeroWings');
 

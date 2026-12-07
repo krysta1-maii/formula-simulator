@@ -156,7 +156,6 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     const store = createWorkstationStore({ storage: new MemoryStorage() });
     activeStores.push(store);
 
-    // 5 orthogonal domain controllers
     expect(typeof store.setupTabs.openTab).toBe('function');
     expect(typeof store.setupTabs.closeTab).toBe('function');
     expect(typeof store.setupTabs.applyPreset).toBe('function');
@@ -190,7 +189,6 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     expect(typeof store.graphicsSettings.updateSettings).toBe('function');
     expect(typeof store.graphicsSettings.togglePanel).toBe('function');
 
-    // v0.10.0 orthogonal dual state machines + unified O(1) timeline transport
     expect(typeof store.physicsEpisode.solveNow).toBe('function');
     expect(typeof store.physicsEpisode.cancelSolve).toBe('function');
     expect(typeof store.physicsEpisode.setAutoSolve).toBe('function');
@@ -220,7 +218,6 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     expect(typeof store.viewportObserver.setCameraProjection).toBe('function');
     expect(typeof store.viewportObserver.setViewportState).toBe('function');
 
-    // Peer sweep controller & shared workstation lifecycle
     expect(typeof store.sweep.startSweep).toBe('function');
     expect(typeof store.setWorkspaceMode).toBe('function');
     expect(typeof store.setLeftBenchMode).toBe('function');
@@ -264,7 +261,6 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     expect(excIds.size).toBe(BUILTIN_EXCITATION_PRESETS.length);
 
     for (const preset of BUILTIN_EXCITATION_PRESETS) {
-      // v0.9.0 desktop workstation canonicalizes venue to the single rolling-drum 7-post rig.
       expect(preset.condition.venue).toBe('rig');
     }
 
@@ -337,11 +333,9 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     expect(store.physicsEpisode.isDirty()).toBe(false);
     expect(store.transport.durationS()).toBe(0);
 
-    // SteadyTrim: play() must remain strictly paused.
     store.transport.play();
     expect(store.transport.playState()).toBe('paused');
 
-    // Manual mode (`autoSolve = false`): editing inputs marks dirty without auto-solving until solveNow().
     store.physicsEpisode.setAutoSolve(false);
     expect(store.physicsEpisode.autoSolve()).toBe(false);
     await store.excitationTabs.applyPreset(BUILTIN_EXCITATION_PRESETS[0]!.id, { autoInject: false });
@@ -354,7 +348,6 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     expect(store.physicsEpisode.mode()).toBe('dynamic');
     expect(store.transport.durationS()).toBeCloseTo(1.0, 5);
 
-    // Transport controls: step, loop, playbackRate, resetToStart.
     store.transport.step(5);
     expect(store.transport.cursorSampleIndex()).toBe(5);
     expect(store.transport.cursorTimeS()).toBeCloseTo(0.05, 5);
@@ -365,7 +358,6 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     store.transport.resetToStart();
     expect(store.transport.cursorSampleIndex()).toBe(0);
 
-    // Multi-preset compare: tracks.length >= 2 & focus track switcher + exit compare.
     const compareIds = BUILTIN_VEHICLE_PRESETS.slice(0, 3).map((p) => p.id);
     await store.oscilloscopeStack.runPresetCompare(compareIds);
     expect(store.physicsEpisode.tracks().length).toBe(3);
@@ -376,7 +368,6 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(store.physicsEpisode.tracks().length).toBe(1);
 
-    // Imported file mode -> exitImportedFile() and cloneImportedToEditable().
     const fakeReplay = new TextEncoder().encode('FS01RPL5-CONTRACT-TEST');
     await store.oscilloscopeStack.importReplayFile(fakeReplay, 'test-lap.fs01replay');
     expect(store.physicsEpisode.sourceKind()).toBe('imported-file');
@@ -390,14 +381,12 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
     expect(store.setupTabs.setup().wheelRateF).toBe(192);
 
-    // clearProgram() returns to SteadyTrim (T=0, paused).
     store.physicsEpisode.setAutoSolve(true);
     await store.excitationTabs.clearProgram();
     expect(store.physicsEpisode.mode()).toBe('steady_trim');
     expect(store.transport.durationS()).toBe(0);
     expect(store.transport.playState()).toBe('paused');
 
-    // ViewportObserver X-ray toggle & front camera preset.
     expect(store.viewportObserver.opaqueBody()).toBe(true);
     store.viewportObserver.setOpaqueBody(false);
     expect(store.viewportObserver.opaqueBody()).toBe(false);

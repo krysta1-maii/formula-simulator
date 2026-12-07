@@ -41,10 +41,6 @@ function extractErrorTexts(error: unknown, depth = 0): string[] {
   return texts;
 }
 
-/**
- * Returns `true` when an error thrown during lazy Worker / WASM startup matches a
- * cross-version deployment 404 or stale hashed chunk fetch failure (HOST-03).
- */
 export function isCrossVersionWorkerLoadError(error: unknown): boolean {
   if (error instanceof ProtocolException) {
     if (NON_LOAD_PROTOCOL_CODES.has(error.code)) return false;
@@ -60,10 +56,6 @@ export function isCrossVersionWorkerLoadError(error: unknown): boolean {
   return CROSS_VERSION_LOAD_PATTERN.test(combined);
 }
 
-/**
- * Converts a cross-version Worker / WASM 404 load failure into an actionable
- * recovery `ProtocolException` guiding the user to export/save before reloading.
- */
 export function toCrossVersionWorkerLoadError(error: unknown): ProtocolException {
   if (
     error instanceof ProtocolException
@@ -83,19 +75,11 @@ export function toCrossVersionWorkerLoadError(error: unknown): ProtocolException
 }
 
 export interface DefaultSweepPoolFactoryOptions {
-  /** Optional custom factory for sweep pool Worker clients (used by unit tests). */
   readonly sweepClientFactory?: () => SweepPoolClient;
-  /** Optional custom WASM bindings loader for WasmSweepWorkerAdapter (used by unit tests). */
   readonly loadBindings?: () => Promise<WasmBindings>;
-  /** Optional callback notified whenever cross-version 404/chunk load failure is detected. */
   readonly onStaleVersionDetected?: (prompt: string, cause: unknown) => void;
 }
 
-/**
- * Composition-root factory that binds the runtime `SweepWorkerPool` +
- * `WasmSweepWorkerAdapter` implementation to the domain `SweepPoolFactory` port,
- * with HOST-03 cross-version 404 / lazy Worker load recovery prompts.
- */
 export function createDefaultSweepPoolFactory(
   options: DefaultSweepPoolFactoryOptions = {},
 ): SweepPoolFactory {

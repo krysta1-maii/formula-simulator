@@ -33,10 +33,6 @@ import type {
 import type { FileSink } from '../../domain/ports/file-sink';
 import type { NativeSweepRunnerFactory } from '../../domain/ports/native-sweep';
 
-/**
- * Composition-root adapter bridging `platform/desktop` native binary file I/O
- * to the pure domain `FileSink` port.
- */
 export function createDesktopFileSink(): FileSink {
   return {
     get hasNativeDialog(): boolean {
@@ -48,10 +44,6 @@ export function createDesktopFileSink(): FileSink {
   };
 }
 
-/**
- * Composition-root factory bridging `TauriNativeSweepRunner` to the pure domain
- * `NativeSweepRunnerFactory` port.
- */
 export function createDesktopNativeSweepRunnerFactory(): NativeSweepRunnerFactory {
   return () => new TauriNativeSweepRunner();
 }
@@ -64,12 +56,6 @@ export interface WorkstationEpisodeSolverHostOptions {
   readonly initConfig?: RigConfigV3;
 }
 
-/**
- * Composition-root dual-host `EpisodeSolverHost` adapter:
- * - Tauri desktop -> native `rayon` parallel `fs01_solve_episode_bundle` IPC
- * - Web browser   -> off-thread `EpisodeWorkerClient` chunked `episodeSolve` + `episodeEpoch` preemption
- * - Node / test   -> direct `WasmBindings` chunked episode solver fallback
- */
 export function createWorkstationEpisodeSolverHost(
   options: WorkstationEpisodeSolverHostOptions = {},
 ): EpisodeSolverHost {
@@ -252,7 +238,6 @@ export function createWorkstationEpisodeSolverHost(
         try {
           await tauriInvoke<boolean>('fs01_cancel_episode_bundle', { episodeEpoch });
         } catch {
-          // Ignore best-effort native cancellation failure when already completed or unavailable.
         }
         return { episodeEpoch, cancelled: true };
       }

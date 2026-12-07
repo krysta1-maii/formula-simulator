@@ -37,7 +37,6 @@ export const FS01_REPLAY_MAGIC_BYTES = Object.freeze([
 ] as const);
 export const GZIP_MAGIC_BYTES = Object.freeze([0x1f, 0x8b] as const);
 export const FS01_REPLAY_MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
-/** Maximum 100 Hz samples for a full 60.00 s episode replay archive (`t = 0.00 s .. 60.00 s`). */
 export const EPISODE_REPLAY_MAX_SAMPLES = 6001 as const;
 
 export type ReplayContainerFormat = 'raw' | 'gzip' | 'unknown';
@@ -85,10 +84,6 @@ export type WorkerResponseType =
   | 'episodeProgress' | 'episodeComplete' | 'episodeCancelled'
   | 'error';
 
-/**
- * Request types carrying large binary / Transferable payloads that MUST bypass
- * MAX_CACHED_RESPONSES = 128 in both PhysicsWorkerClient and PhysicsWorkerRuntime.
- */
 export const CACHE_BYPASS_REQUEST_TYPES: ReadonlySet<WorkerRequestType> = new Set<WorkerRequestType>([
   'replayOpen',
   'replayExport',
@@ -111,11 +106,6 @@ export interface WorkerResponse<Payload = unknown> extends WorkerEnvelope {
 }
 
 export interface WorkerInitPayload extends PhysicsInit {
-  /**
-   * Optional clock startup flag (defaults to `true` for legacy realtime clients).
-   * Batch-only workers (e.g. `EpisodeWorkerClient`) pass `false` so the 60 Hz
-   * realtime stepping clock and unsubscribed frame/telemetry pushes stay idle.
-   */
   autoStartClock?: boolean;
 }
 
