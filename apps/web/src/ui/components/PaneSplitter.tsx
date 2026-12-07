@@ -36,8 +36,6 @@ function round1(value: number): number {
  */
 export function PaneSplitter(props: PaneSplitterProps) {
   const isColumn = () => props.direction === 'column';
-  // 指针向正方向（向右 / 向下）移动时：竖向分割线让前一个分区变宽，横向分割线让前一个分区变矮。
-  const growSign = () => (isColumn() ? 1 : -1);
 
   const clampValue = (value: number): number =>
     Math.min(props.max, Math.max(props.min, round1(value)));
@@ -49,9 +47,9 @@ export function PaneSplitter(props: PaneSplitterProps) {
       const container = props.containerRef();
       const size = container ? (isColumn() ? container.clientWidth : container.clientHeight) : 0;
       if (size <= 0) return startValue;
-      return clampValue(
-        startValue + growSign() * ((currentCoord - startCoord) / size) * 100,
-      );
+      // 分割线位于前一个分区的末端（竖向分割线在左列右缘，横向分割线在 3D 区下缘）：
+      // 指针向正方向移动多少，前一个分区就增大多少，分割线随之同向移动。
+      return clampValue(startValue + ((currentCoord - startCoord) / size) * 100);
     },
     onUpdate: (next) => props.onChange(next),
   });
@@ -72,8 +70,9 @@ export function PaneSplitter(props: PaneSplitterProps) {
 
   const handleKeyDown = (event: KeyboardEvent) => {
     const step = event.shiftKey ? KEY_STEP_LARGE : KEY_STEP;
-    const shrinkKey = isColumn() ? 'ArrowLeft' : 'ArrowDown';
-    const growKey = isColumn() ? 'ArrowRight' : 'ArrowUp';
+    // 方向键与拖动一致：分割线朝哪个方向移动，前一个分区就朝哪个方向增减。
+    const shrinkKey = isColumn() ? 'ArrowLeft' : 'ArrowUp';
+    const growKey = isColumn() ? 'ArrowRight' : 'ArrowDown';
     let next: number;
     if (event.key === shrinkKey) next = props.value - step;
     else if (event.key === growKey) next = props.value + step;

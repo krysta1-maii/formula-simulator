@@ -369,17 +369,27 @@ async function main(chromePath) {
     };
 
     const before = geometry();
+    const beforePos = { colLeft: col.getBoundingClientRect().left, rowTop: row.getBoundingClientRect().top };
     const defaults = { col: valueOf(col), row: valueOf(row) };
     await drag(col, -60, 0);
     await drag(row, 0, 80);
     const afterDrag = geometry();
+    const afterPos = { colLeft: col.getBoundingClientRect().left, rowTop: row.getBoundingClientRect().top };
     const dragged = { col: valueOf(col), row: valueOf(row) };
 
+    // Keyboard moves each splitter in the same direction as the arrow key.
     col.focus();
     col.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
     const afterKey = valueOf(col);
+    const colLeftAfterKey = col.getBoundingClientRect().left;
     col.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true, cancelable: true }));
     const afterShiftKey = valueOf(col);
+    row.focus();
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    const rowAfterDown = valueOf(row);
+    const rowTopAfterDown = row.getBoundingClientRect().top;
+    row.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', shiftKey: true, bubbles: true, cancelable: true }));
+    const rowAfterShiftUp = valueOf(row);
 
     // Far beyond the limit: the ratio must stop at the minimum (44%) instead of collapsing the zone.
     await drag(col, -600, 0);
@@ -402,19 +412,31 @@ async function main(chromePath) {
 
     const containerW = before.rigW + before.oscW + 6;
     const containerH = before.rigH + before.benchH + 6;
-    return { before, afterDrag, dragged, defaults, afterKey, afterShiftKey, clampedMin, homeValue, endValue, afterReset, persisted, containerW, containerH };
+    return {
+      before, beforePos, afterDrag, afterPos, dragged, defaults,
+      afterKey, colLeftAfterKey, afterShiftKey, rowAfterDown, rowTopAfterDown, rowAfterShiftUp,
+      clampedMin, homeValue, endValue, afterReset, persisted, containerW, containerH,
+    };
   })()`);
   const near = (a, b, eps) => Math.abs(a - b) <= eps;
   check(
     'v090-pane-splitter-drag-keyboard-and-reset',
-    near(splitterProbe.before.rigW - splitterProbe.afterDrag.rigW, 60, 1.5)
+    // The splitter itself must travel with the pointer: left 60px / down 80px.
+    near(splitterProbe.beforePos.colLeft - splitterProbe.afterPos.colLeft, 60, 1.5)
+      && near(splitterProbe.afterPos.rowTop - splitterProbe.beforePos.rowTop, 80, 1.5)
+      // ... which grows the pane before it (left column / 3D stage) and shrinks the pane after it.
+      && near(splitterProbe.before.rigW - splitterProbe.afterDrag.rigW, 60, 1.5)
       && near(splitterProbe.afterDrag.oscW - splitterProbe.before.oscW, 60, 1.5)
-      && near(splitterProbe.before.rigH - splitterProbe.afterDrag.rigH, 80, 1.5)
-      && near(splitterProbe.afterDrag.benchH - splitterProbe.before.benchH, 80, 1.5)
+      && near(splitterProbe.afterDrag.rigH - splitterProbe.before.rigH, 80, 1.5)
+      && near(splitterProbe.before.benchH - splitterProbe.afterDrag.benchH, 80, 1.5)
       && splitterProbe.dragged.col < splitterProbe.defaults.col
-      && splitterProbe.dragged.row < splitterProbe.defaults.row
+      && splitterProbe.dragged.row > splitterProbe.defaults.row
       && near(splitterProbe.afterKey, splitterProbe.dragged.col + 1, 0.05)
+      && splitterProbe.colLeftAfterKey > splitterProbe.afterPos.colLeft
       && near(splitterProbe.afterShiftKey, splitterProbe.afterKey - 5, 0.05)
+      && near(splitterProbe.rowAfterDown, splitterProbe.dragged.row + 1, 0.05)
+      && splitterProbe.rowTopAfterDown > splitterProbe.afterPos.rowTop
+      && near(splitterProbe.rowAfterShiftUp, splitterProbe.rowAfterDown - 5, 0.05)
       && splitterProbe.clampedMin === 44
       && splitterProbe.homeValue === 44
       && splitterProbe.endValue === 66
@@ -423,7 +445,7 @@ async function main(chromePath) {
       && splitterProbe.persisted !== null
       && splitterProbe.persisted.schemaVersion === 1
       && near(splitterProbe.persisted.leftColumnPct, splitterProbe.defaults.col - (90 / splitterProbe.containerW) * 100, 0.6)
-      && near(splitterProbe.persisted.stageRowPct, splitterProbe.defaults.row - (60 / splitterProbe.containerH) * 100, 0.6)
+      && near(splitterProbe.persisted.stageRowPct, splitterProbe.defaults.row + (60 / splitterProbe.containerH) * 100, 0.6)
       && splitterProbe.persisted.stateSpaceCollapsed === false,
     splitterProbe,
   );
@@ -441,7 +463,7 @@ async function main(chromePath) {
     splitterRestoreProbe.col === splitterProbe.persisted.leftColumnPct
       && splitterRestoreProbe.row === splitterProbe.persisted.stageRowPct
       && splitterRestoreProbe.rigW < splitterProbe.before.rigW
-      && splitterRestoreProbe.rigH < splitterProbe.before.rigH,
+      && splitterRestoreProbe.rigH > splitterProbe.before.rigH,
     splitterRestoreProbe,
   );
 
