@@ -38,8 +38,8 @@ const SPEC_FIELD_META: Readonly<Partial<Record<keyof SpecV3, NumericFieldMeta>>>
   trackFront: { label: '前轮距 Tf', unit: 'm', range: SPEC_NUMERIC_RANGES.trackFront, step: 0.01, decimals: 2 },
   trackRear: { label: '后轮距 Tr', unit: 'm', range: SPEC_NUMERIC_RANGES.trackRear, step: 0.01, decimals: 2 },
   wheelRadius: { label: '车轮半径 R', unit: 'm', range: SPEC_NUMERIC_RANGES.wheelRadius, step: 0.005, decimals: 3 },
-  tireWidthF: { label: '前胎宽 Wf', unit: 'm', range: [0.24, 0.36], step: 0.005, decimals: 3 },
-  tireWidthR: { label: '后胎宽 Wr', unit: 'm', range: [0.32, 0.44], step: 0.005, decimals: 3 },
+  tireWidthF: { label: '前胎宽 Wf', unit: 'm', range: SPEC_NUMERIC_RANGES.tireWidthF, step: 0.005, decimals: 3 },
+  tireWidthR: { label: '后胎宽 Wr', unit: 'm', range: SPEC_NUMERIC_RANGES.tireWidthR, step: 0.005, decimals: 3 },
   dryMass: { label: '整备干重', unit: 'kg', range: SPEC_NUMERIC_RANGES.dryMass, step: 2, decimals: 0 },
   inertiaScale: { label: '转动惯量倍率', unit: '×', range: SPEC_NUMERIC_RANGES.inertiaScale, step: 0.02, decimals: 2 },
   maxDriveTorque: { label: '峰值驱动扭矩', unit: 'N·m', range: SPEC_NUMERIC_RANGES.maxDriveTorque, step: 50, decimals: 0 },
@@ -558,7 +558,7 @@ export function BottomLeftBench() {
                 id="condGripInput"
                 type="number"
                 class="cond-num"
-                style={{ width: '44px' }}
+                style={{ width: '54px' }}
                 min={CONDITION_NUMERIC_RANGES.surfaceGrip[0]}
                 max={CONDITION_NUMERIC_RANGES.surfaceGrip[1]}
                 step={0.05}
@@ -576,7 +576,7 @@ export function BottomLeftBench() {
                 id="condSlopeInput"
                 type="number"
                 class="cond-num"
-                style={{ width: '42px' }}
+                style={{ width: '52px' }}
                 min={CONDITION_NUMERIC_RANGES.slope[0]}
                 max={CONDITION_NUMERIC_RANGES.slope[1]}
                 step={0.5}
@@ -595,7 +595,7 @@ export function BottomLeftBench() {
                 id="condBankInput"
                 type="number"
                 class="cond-num"
-                style={{ width: '42px' }}
+                style={{ width: '52px' }}
                 min={CONDITION_NUMERIC_RANGES.bank[0]}
                 max={CONDITION_NUMERIC_RANGES.bank[1]}
                 step={0.5}

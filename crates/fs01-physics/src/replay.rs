@@ -267,7 +267,7 @@ fn encode_opt_curve(
     }
 }
 
-fn encode_program(out: &mut Vec<u8>, prog: &ExcitationProgramV1) -> Result<(), ReplayError> {
+pub fn encode_program(out: &mut Vec<u8>, prog: &ExcitationProgramV1) -> Result<(), ReplayError> {
     cbor_len(out, 5, 9);
     cbor_text(out, "aero");
     match &prog.aero {
@@ -591,6 +591,7 @@ pub struct ReplaySnapshot {
     pub trim_runtime: Option<TrimRuntime>,
     pub excitation: Option<ExcitationRuntime>,
     pub program: Option<ProgramRuntime>,
+    pub full_speed_rig: bool,
     pub impulse: Option<ImpulseState>,
     pub road_height: [Scalar; 4],
     pub road_vel: [Scalar; 4],
@@ -628,6 +629,7 @@ impl ReplaySnapshot {
             trim_runtime: None,
             excitation: None,
             program: None,
+            full_speed_rig: false,
             impulse: None,
             road_height: [0.0; 4],
             road_vel: [0.0; 4],
@@ -674,6 +676,7 @@ impl ReplaySnapshot {
             trim_runtime: sim.trim,
             excitation: sim.excitation,
             program: sim.program.clone(),
+            full_speed_rig: sim.full_speed_rig,
             impulse: sim.excitation.and_then(|runtime| runtime.impulse),
             road_height: [
                 evaluation.corners[0].road_y,
@@ -788,6 +791,15 @@ impl ReplaySnapshot {
             || !self.excitation.map_or(true, |runtime| {
                 spec_is_valid(&runtime.spec) && option_impulse_eq(runtime.impulse, self.impulse)
             })
+            || !self.program.as_ref().map_or(true, |runtime| {
+                runtime.program.is_valid()
+                    && runtime.start_time.is_finite()
+                    && runtime.start_time >= 0.0
+                    && runtime.active_duration_s.is_finite()
+                    && runtime.active_duration_s >= 0.0
+                    && runtime.tail_duration_s.is_finite()
+                    && runtime.tail_duration_s >= 0.0
+            })
             || !option_impulse_valid(self.impulse)
             || (self.impulse.is_some() && self.excitation.is_none())
         {
@@ -814,6 +826,7 @@ impl ReplaySnapshot {
         sim.step_count = self.step_count;
         sim.excitation = self.excitation;
         sim.program = self.program.clone();
+        sim.full_speed_rig = self.full_speed_rig;
         sim.maneuver_altered_speed = self.maneuver_altered_speed;
         sim.contact = self.contact;
         sim.corner_seed = self.corner_seed;
@@ -865,6 +878,8 @@ impl ReplaySnapshot {
             && option_trim_eq(self.trim, other.trim)
             && option_trim_runtime_eq(self.trim_runtime, other.trim_runtime)
             && option_excitation_eq(self.excitation, other.excitation)
+            && option_program_runtime_eq(self.program.as_ref(), other.program.as_ref())
+            && self.full_speed_rig == other.full_speed_rig
             && option_impulse_eq(self.impulse, other.impulse)
             && slice_bits(&self.road_height, &other.road_height)
             && slice_bits(&self.road_vel, &other.road_vel)
@@ -1291,6 +1306,19 @@ fn option_excitation_eq(a: Option<ExcitationRuntime>, b: Option<ExcitationRuntim
             spec_bits_eq(&a.spec, &b.spec)
                 && option_impulse_eq(a.impulse, b.impulse)
                 && a.tail_entered == b.tail_entered
+        }
+        _ => false,
+    }
+}
+fn option_program_runtime_eq(a: Option<&ProgramRuntime>, b: Option<&ProgramRuntime>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => {
+            program_bits_eq(&a.program, &b.program)
+                && bits(a.start_time, b.start_time)
+                && bits(a.active_duration_s, b.active_duration_s)
+                && bits(a.tail_duration_s, b.tail_duration_s)
+                && a.distance_map.is_some() == b.distance_map.is_some()
         }
         _ => false,
     }

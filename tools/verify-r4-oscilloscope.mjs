@@ -231,7 +231,7 @@ async function main() {
           && tracks.every((t) => t.sampleCount > 0 && t.series.sampleStride === 84)
           && deltaEnabled
           && caliperActive
-          && (keypoints.length === 0 || jumpedToFlag),
+          && keypoints.length > 0 && jumpedToFlag,
         presetCount: tracks.length,
         sampleCounts: tracks.map((t) => t.sampleCount),
         compareMs: Number(compareMs.toFixed(1)),

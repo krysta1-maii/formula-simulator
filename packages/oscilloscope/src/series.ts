@@ -816,7 +816,7 @@ export class OscilloscopeSeries {
     }
     this.capacity = capacity;
     this._sampleStride = sampleStride;
-    this._hasV6Tail = sampleStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+    this._hasV6Tail = false;
     this.storage = new Float64Array(capacity * sampleStride);
   }
 
@@ -943,6 +943,7 @@ export class OscilloscopeSeries {
     this._count = 0;
     this._totalAppended = 0;
     this._droppedCount = 0;
+    this._hasV6Tail = false;
     this._epochGeneration += 1;
     this._version += 1;
   }
@@ -980,16 +981,17 @@ export class OscilloscopeSeries {
         this._version += 1;
         return 0;
       }
-    } else if (
-      this._count === 0
-      && incoming > 0
-      && incomingStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE
-      && this._sampleStride !== OSCILLOSCOPE_SAMPLE_V6_STRIDE
-    ) {
-      this._sampleStride = OSCILLOSCOPE_SAMPLE_V6_STRIDE;
-      this.storage = new Float64Array(this.capacity * OSCILLOSCOPE_SAMPLE_V6_STRIDE);
-      this._hasV6Tail = true;
-      this._epochGeneration += 1;
+    } else if (this._count === 0 && incoming > 0) {
+      if (incomingStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+        if (this._sampleStride !== OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+          this._sampleStride = OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+          this.storage = new Float64Array(this.capacity * OSCILLOSCOPE_SAMPLE_V6_STRIDE);
+          this._epochGeneration += 1;
+        }
+        this._hasV6Tail = true;
+      } else {
+        this._hasV6Tail = false;
+      }
     }
 
     if (incoming === 0) return 0;

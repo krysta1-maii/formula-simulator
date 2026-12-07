@@ -48,9 +48,14 @@ export function TopInstrumentBar() {
   };
 
   const handleInjectAndPlay = async () => {
-    await excTabs.injectProgram({ loop: false });
-    if (!store.running()) {
-      await store.play();
+    try {
+      await excTabs.injectProgram({ loop: false });
+      if (!store.running()) {
+        await store.play();
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      store.showToast(`激励注入失败：${msg}`);
     }
   };
 
@@ -64,10 +69,15 @@ export function TopInstrumentBar() {
     }
   };
 
-  const handleImportClick = () => {
+  const handleImportClick = async () => {
     setExportOpen(false);
     if (store.capabilities().nativeFileDialog) {
-      void osc.openNativeReplayFile();
+      try {
+        await osc.openNativeReplayFile();
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        store.showToast(`回放导入失败：${msg}`);
+      }
     } else {
       replayFileInputRef?.click();
     }
@@ -295,7 +305,7 @@ export function TopInstrumentBar() {
               type="button"
               role="menuitem"
               class="export-item"
-              onClick={handleImportClick}
+              onClick={() => void handleImportClick()}
             >
               <span>载入本地回放文件…</span>
               <span class="mono">打开</span>

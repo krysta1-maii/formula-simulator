@@ -528,7 +528,7 @@ impl PiecewiseCurveV1 {
                 dy: 0.0,
             };
         }
-        if x <= first.x {
+        if x < first.x {
             return CurveEval {
                 y: if clamp_outside { first.y } else { 0.0 },
                 dy: 0.0,
@@ -536,9 +536,15 @@ impl PiecewiseCurveV1 {
         }
         let last_idx = self.keyframes.len() - 1;
         let last = self.keyframes[last_idx];
-        if x >= last.x {
+        if x > last.x {
             return CurveEval {
                 y: if clamp_outside { last.y } else { 0.0 },
+                dy: 0.0,
+            };
+        }
+        if x == last.x {
+            return CurveEval {
+                y: last.y,
                 dy: 0.0,
             };
         }
@@ -736,5 +742,14 @@ mod tests {
         unclamped.clamp_outside = Some(false);
         assert_eq!(unclamped.evaluate(0.0), CurveEval { y: 0.0, dy: 0.0 });
         assert_eq!(unclamped.evaluate(10.0), CurveEval { y: 0.0, dy: 0.0 });
+        // Exact domain endpoints must stay continuous when clamp_outside == Some(false) (P3-1).
+        assert_eq!(unclamped.evaluate(2.0), CurveEval { y: 5.0, dy: 5.0 });
+        assert_eq!(unclamped.evaluate(8.0), CurveEval { y: 7.0, dy: 0.0 });
+        assert_eq!(unclamped.evaluate(f64::NAN), CurveEval::default());
+        // Exact clamp boundary must zero dy.
+        assert_eq!(
+            unclamped.evaluate_clamped(2.0, 5.0, 20.0),
+            CurveEval { y: 5.0, dy: 0.0 }
+        );
     }
 }

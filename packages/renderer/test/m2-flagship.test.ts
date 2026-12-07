@@ -401,18 +401,18 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
           longForceChassis: new THREE.Vector3(fx, 0, 0),
           rawTireFxN: fx,
           bodyPoints: [
-            corner.body.upperFront,
-            corner.body.upperRear,
             corner.body.lowerFront,
             corner.body.lowerRear,
+            corner.body.upperFront,
+            corner.body.upperRear,
             pushBody,
             corner.body.track,
           ],
           uprightPoints: [
-            hub.clone().add(corner.wheelLocal.upper),
-            hub.clone().add(corner.wheelLocal.upper),
             hub.clone().add(corner.wheelLocal.lower),
             hub.clone().add(corner.wheelLocal.lower),
+            hub.clone().add(corner.wheelLocal.upper),
+            hub.clone().add(corner.wheelLocal.upper),
             hub.clone().add(corner.wheelLocal.push),
             hub.clone().add(corner.wheelLocal.track),
           ],
@@ -442,18 +442,18 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       const hub = new THREE.Vector3(hubX, hubY, hubZ);
       const pushBody = corner.rocker.pivot.clone().add(corner.rocker.pushArm);
       const bodyPts = [
-        corner.body.upperFront,
-        corner.body.upperRear,
         corner.body.lowerFront,
         corner.body.lowerRear,
+        corner.body.upperFront,
+        corner.body.upperRear,
         pushBody,
         corner.body.track,
       ];
       const upPts = [
-        hub.clone().add(corner.wheelLocal.upper),
-        hub.clone().add(corner.wheelLocal.upper),
         hub.clone().add(corner.wheelLocal.lower),
         hub.clone().add(corner.wheelLocal.lower),
+        hub.clone().add(corner.wheelLocal.upper),
+        hub.clone().add(corner.wheelLocal.upper),
         hub.clone().add(corner.wheelLocal.push),
         hub.clone().add(corner.wheelLocal.track),
       ];
@@ -890,5 +890,534 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     engine.dispose();
     assets.dispose();
     expect(engine.lifecycle.getStats().leakCount).toBe(0);
+  });
+
+  it('P1-5 regression: active GraphicsSettingsV1 overrides survive setOverlayVisibility(), applyConfig(), and renderFrame()', async () => {
+    const assets = await loadRealAssetsForTests();
+    const mockRenderer = createMockWebGpuRenderer({
+      isWebGPURenderer: true,
+      maxTextureDimension2D: 8192,
+      adapterName: 'NVIDIA GeForce RTX 5070 Ti',
+    });
+
+    const engine = await createRendererEngine({
+      container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
+      width: 1280,
+      height: 720,
+      devicePixelRatio: 1.0,
+      assets,
+      renderBackend: 'webgpu',
+      rendererFactory: { create: () => mockRenderer },
+      initialConfig: DEFAULT_RIG_CONFIG,
+    });
+
+    const flagshipSettings: GraphicsSettingsV1 = {
+      preset: 'custom',
+      renderScalePct: 150,
+      antiAliasing: 'msaa_smaa',
+      geometryTier: 'highPoly',
+      shadowResolution: 4096,
+      gtaoTier: 'full_32',
+      bloomIntensity: 1.15,
+      fpsCap: '144',
+    };
+
+    engine.applyGraphicsSettings(flagshipSettings);
+    const assertFlagshipIntact = () => {
+      const telemetry = engine.getGraphicsTelemetry();
+      expect(engine.isGraphicsOverrideActive()).toBe(true);
+      expect(engine.getPostProcessing()?.getMsaaSamples?.()).toBe(4);
+      expect(telemetry.effectiveRenderScalePct).toBeCloseTo(150, 4);
+      expect(telemetry.gtaoTier).toBe('full_32');
+      expect(telemetry.shadowResolution).toBe(4096);
+      expect(telemetry.geometryTier).toBe('highPoly');
+    };
+
+    assertFlagshipIntact();
+
+    // Toggling overlays invokes applyView(nextView) where view.qualityPreset is still legacy 'balanced'
+    engine.setOverlayVisibility({ showLabels: true, showTireForces: false });
+    assertFlagshipIntact();
+
+    // Applying a config update (e.g., setup/spec slider change) invokes applyView(config.view)
+    engine.applyConfig({
+      ...DEFAULT_RIG_CONFIG,
+      spec: { ...DEFAULT_RIG_CONFIG.spec, wheelbase: 3.55 },
+      view: { ...DEFAULT_RIG_CONFIG.view, qualityPreset: 'balanced' },
+    });
+    assertFlagshipIntact();
+
+    // Rendering a frame with a differing legacy view.qualityPreset must also preserve GraphicsSettingsV1 overrides
+    const pp = engine.getPostProcessing();
+    expect(pp).not.toBeNull();
+    vi.spyOn(pp!, 'render').mockResolvedValue(undefined);
+    const rawFrame = makeHighSpeedYawedFrame({ bx: 10, bz: 0, yawRad: 0 });
+    await engine.renderFrame(
+      { frameSeq: 1, simTime: 0.016, core: rawFrame.core, extension: rawFrame.extension },
+      0.016,
+      {
+        ...DEFAULT_RIG_CONFIG,
+        view: { ...DEFAULT_RIG_CONFIG.view, qualityPreset: 'performance' },
+      },
+    );
+    assertFlagshipIntact();
+
+    engine.dispose();
+    assets.dispose();
+    expect(engine.lifecycle.getStats().leakCount).toBe(0);
+  });
+
+  it('P1-6 regression: setForceLayers({ elasticLayer: true }) stays synchronized across setOverlayVisibility(), applyConfig(), and car/suspension', async () => {
+    const assets = await loadRealAssetsForTests();
+    const mockRenderer = createMockWebGpuRenderer({
+      isWebGPURenderer: true,
+      maxTextureDimension2D: 8192,
+    });
+
+    const engine = await createRendererEngine({
+      container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
+      width: 1280,
+      height: 720,
+      devicePixelRatio: 1.0,
+      assets,
+      renderBackend: 'webgpu',
+      rendererFactory: { create: () => mockRenderer },
+      initialConfig: DEFAULT_RIG_CONFIG,
+    });
+
+    const car = engine.getCar() as any;
+    expect(car).toBeTruthy();
+
+    const assertForceLayersSynced = (expected: { elasticLayer: boolean; linkageLayer: boolean }) => {
+      expect(engine.getForceLayers()).toEqual(expected);
+      expect(engine.getOverlayVisibility().elasticLayer).toBe(expected.elasticLayer);
+      expect(engine.getOverlayVisibility().linkageLayer).toBe(expected.linkageLayer);
+      expect(car.getForceLayers()).toEqual(expected);
+      expect(car.suspension.getForceLayers()).toEqual(expected);
+      expect(car.suspension.meshes.internalKit.parent.visible).toBe(expected.elasticLayer);
+    };
+
+    // Enable Layer 1 (elastic force X-ray)
+    engine.setForceLayers({ elasticLayer: true });
+    assertForceLayersSynced({ elasticLayer: true, linkageLayer: false });
+
+    // Toggling labels without specifying elasticLayer must NOT reset car/suspension elasticLayer
+    engine.setOverlayVisibility({ showLabels: true });
+    assertForceLayersSynced({ elasticLayer: true, linkageLayer: false });
+
+    // Applying config whose legacy view.xray === false must NOT clobber active elasticLayer
+    engine.applyConfig({
+      ...DEFAULT_RIG_CONFIG,
+      spec: { ...DEFAULT_RIG_CONFIG.spec, wheelbase: 3.52 },
+      view: { ...DEFAULT_RIG_CONFIG.view, xray: false },
+    });
+    assertForceLayersSynced({ elasticLayer: true, linkageLayer: false });
+
+    // Layer 2 only (elasticLayer: false, linkageLayer: true) followed by applyView({ xray: true })
+    // (as workstation.ts does when xray = elasticLayer || linkageLayer) must not re-enable elasticLayer
+    engine.setForceLayers({ elasticLayer: false, linkageLayer: true });
+    engine.applyView({ ...DEFAULT_RIG_CONFIG.view, xray: true });
+    assertForceLayersSynced({ elasticLayer: false, linkageLayer: true });
+
+    engine.dispose();
+
+    // Separate fresh engine: legacy applyView({ xray: true }) without setForceLayers syncs engine.forceLayers too
+    const legacyEngine = await createRendererEngine({
+      container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
+      width: 1280,
+      height: 720,
+      devicePixelRatio: 1.0,
+      assets,
+      renderBackend: 'webgpu',
+      rendererFactory: { create: () => createMockWebGpuRenderer({ isWebGPURenderer: true }) },
+      initialConfig: DEFAULT_RIG_CONFIG,
+    });
+    const legacyCar = legacyEngine.getCar() as any;
+    legacyEngine.applyView({ ...DEFAULT_RIG_CONFIG.view, xray: true });
+    expect(legacyEngine.getForceLayers()).toEqual({ elasticLayer: true, linkageLayer: false });
+    expect(legacyCar.getForceLayers()).toEqual({ elasticLayer: true, linkageLayer: false });
+    expect(legacyCar.suspension.getForceLayers()).toEqual({ elasticLayer: true, linkageLayer: false });
+
+    legacyEngine.dispose();
+    assets.dispose();
+    expect(engine.lifecycle.getStats().leakCount).toBe(0);
+    expect(legacyEngine.lifecycle.getStats().leakCount).toBe(0);
+  });
+
+  it('P1-7 regression: X-ray OBB picking is symmetric and order-independent so near exterior OBBs beat distant internal OBBs', () => {
+    const spec: SpecV3 = DEFAULT_RIG_CONFIG.spec;
+    const picker = new AnalyticSubsystemPicker(spec, DEFAULT_RIG_CONFIG.setup);
+    const obbs = picker.getObbs();
+
+    // Verify internal OBBs appear earlier in the OBB array than exterior front wing & wheels
+    const rearTorsionIdx = obbs.findIndex((o) => o.id === 'rear-torsion-assembly');
+    const frontWingIdx = obbs.findIndex((o) => o.id === 'aero-front-wing');
+    const flWheelIdx = obbs.findIndex((o) => o.id === 'brakes-tires-fl');
+    expect(rearTorsionIdx).toBeGreaterThanOrEqual(0);
+    expect(frontWingIdx).toBeGreaterThan(rearTorsionIdx);
+    expect(flWheelIdx).toBeGreaterThan(rearTorsionIdx);
+
+    const width = 1280;
+    const height = 720;
+    const chassisMatrix = new THREE.Matrix4().makeTranslation(0, 0.34, 0);
+    const cam = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
+
+    // 1. Ray straight from the front piercing aero-front-wing (near) -> distant internal rear-torsion / CG OBBs
+    const frontWing = obbs[frontWingIdx]!;
+    const rearTorsion = obbs[rearTorsionIdx]!;
+    const frontTarget = new THREE.Vector3(rearTorsion.center[0], rearTorsion.center[1], 0).applyMatrix4(
+      chassisMatrix,
+    );
+    cam.position.set(frontWing.center[0] + 2.5, rearTorsion.center[1] + 0.34, 0);
+    cam.lookAt(frontTarget);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    const wingHitXray = picker.raycastDetailed(width / 2, height / 2, width, height, cam, chassisMatrix, true);
+    expect(wingHitXray?.obbId).toBe('aero-front-wing');
+    expect(wingHitXray?.subsystemId).toBe('aeroWings');
+
+    // 2. Ray from front-left exterior wheel aimed through wheel center toward distant internal CG fuel cell
+    const flWheel = obbs[flWheelIdx]!;
+    const cgObb = obbs.find((o) => o.id === 'mass-cg-fuel-cell')!;
+    const wheelWorld = new THREE.Vector3(flWheel.center[0], flWheel.center[1], flWheel.center[2]).applyMatrix4(
+      chassisMatrix,
+    );
+    const cgWorld = new THREE.Vector3(cgObb.center[0], cgObb.center[1], cgObb.center[2]).applyMatrix4(
+      chassisMatrix,
+    );
+    const wheelToCgDir = cgWorld.clone().sub(wheelWorld).normalize();
+    cam.position.copy(wheelWorld).addScaledVector(wheelToCgDir, -2.0);
+    cam.lookAt(cgWorld);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    const wheelHitXray = picker.raycastDetailed(width / 2, height / 2, width, height, cam, chassisMatrix, true);
+    expect(wheelHitXray?.obbId).toBe('brakes-tires-fl');
+    expect(wheelHitXray?.subsystemId).toBe('brakesAndTires');
+
+    // 3. Nearby internal mechanical part (< 0.8 m behind exterior floor plank) still wins in X-ray mode,
+    //    while exterior floor plank wins when X-ray mode is disabled.
+    const frontDamper = obbs.find((o) => o.id === 'front-damper-fl')!;
+    const damperWorld = new THREE.Vector3(
+      frontDamper.center[0],
+      frontDamper.center[1],
+      frontDamper.center[2],
+    ).applyMatrix4(chassisMatrix);
+    cam.position.set(damperWorld.x, damperWorld.y - 1.5, damperWorld.z);
+    cam.lookAt(damperWorld);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    const nearbyInternalXray = picker.raycastDetailed(width / 2, height / 2, width, height, cam, chassisMatrix, true);
+    expect(nearbyInternalXray?.obbId).toBe('front-damper-fl');
+    expect(nearbyInternalXray?.subsystemId).toBe('frontDamper');
+
+    const nearbyExteriorNormal = picker.raycastDetailed(
+      width / 2,
+      height / 2,
+      width,
+      height,
+      cam,
+      chassisMatrix,
+      false,
+    );
+    expect(nearbyExteriorNormal?.obbId).toBe('ride-floor-plank');
+    expect(nearbyExteriorNormal?.subsystemId).toBe('rideAndBumpStop');
+
+    // 4. Order-independence check: reversing the OBB array must yield identical picks in X-ray mode
+    const reversedPicker = new AnalyticSubsystemPicker(spec, DEFAULT_RIG_CONFIG.setup);
+    (reversedPicker.getObbs() as unknown as any[]).reverse();
+
+    cam.position.set(frontWing.center[0] + 2.5, rearTorsion.center[1] + 0.34, 0);
+    cam.lookAt(frontTarget);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+    expect(reversedPicker.raycastDetailed(width / 2, height / 2, width, height, cam, chassisMatrix, true)?.obbId).toBe(
+      'aero-front-wing',
+    );
+
+    cam.position.set(damperWorld.x, damperWorld.y - 1.5, damperWorld.z);
+    cam.lookAt(damperWorld);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+    expect(reversedPicker.raycastDetailed(width / 2, height / 2, width, height, cam, chassisMatrix, true)?.obbId).toBe(
+      'front-damper-fl',
+    );
+  });
+
+  it('P2-7 regression: rounds fractional CSS viewport sizes, clamps non-override setQualityPreset/resize/postProcessing against maxTextureDimension2D, and avoids duplicate renderer resize in applyGraphicsSettings()', async () => {
+    const assets = await loadRealAssetsForTests();
+    const mockRenderer = createMockWebGpuRenderer({
+      isWebGPURenderer: true,
+      maxTextureDimension2D: 8192,
+    });
+    const setSizeSpy = vi.spyOn(mockRenderer, 'setSize');
+    const setPixelRatioSpy = vi.spyOn(mockRenderer, 'setPixelRatio');
+
+    // 1. Fractional CSS size (2560.4 x 1440.4 at 2x DPR, 200% render scale) must round cleanly to 2560x1440
+    //    so physical backing dimensions never overflow 8192 (e.g. floor(2560.4 * 3.2) === 8193 > 8192).
+    const engine = await createRendererEngine({
+      container: { clientWidth: 2560.4, clientHeight: 1440.4, appendChild() {}, removeChild() {} } as any,
+      width: 2560.4,
+      height: 1440.4,
+      devicePixelRatio: 2.0,
+      assets,
+      renderBackend: 'webgpu',
+      rendererFactory: { create: () => mockRenderer },
+      initialConfig: DEFAULT_RIG_CONFIG,
+    });
+
+    setSizeSpy.mockClear();
+    setPixelRatioSpy.mockClear();
+    engine.applyGraphicsSettings({
+      preset: 'extreme',
+      renderScalePct: 200,
+      antiAliasing: 'msaa_smaa',
+      geometryTier: 'standard',
+      shadowResolution: 4096,
+      gtaoTier: 'full_32',
+      bloomIntensity: 1.0,
+      fpsCap: 'vsync',
+    });
+
+    // applyGraphicsSettings() must resize renderer exactly once (no duplicate postProcessing resize)
+    expect(setSizeSpy).toHaveBeenCalledTimes(1);
+    expect(setSizeSpy).toHaveBeenCalledWith(2560, 1440, true);
+    expect(setPixelRatioSpy).toHaveBeenCalledTimes(1);
+    const appliedSize = new THREE.Vector2();
+    mockRenderer.getSize(appliedSize);
+    expect(appliedSize.x).toBe(2560);
+    expect(appliedSize.y).toBe(1440);
+    expect(Math.floor(appliedSize.x * mockRenderer.getPixelRatio())).toBeLessThanOrEqual(8192);
+    expect(Math.floor(appliedSize.y * mockRenderer.getPixelRatio())).toBeLessThanOrEqual(8192);
+
+    // Fractional resize() under override mode also rounds cleanly and stays <= 8192
+    setSizeSpy.mockClear();
+    engine.resize(2560.4, 1440.4, 2.0);
+    expect(setSizeSpy).toHaveBeenCalledTimes(1);
+    expect(setSizeSpy).toHaveBeenCalledWith(2560, 1440, true);
+    expect(Math.floor(2560 * mockRenderer.getPixelRatio())).toBeLessThanOrEqual(8192);
+    expect(mockRenderer.domElement.width).toBeLessThanOrEqual(8192);
+
+    engine.dispose();
+
+    // 2. Non-override setQualityPreset() & resize() must clamp pixel ratio against hardware maxTextureDimension2D (4096)
+    const lowLimitRenderer = createMockWebGpuRenderer({
+      isWebGPURenderer: true,
+      maxTextureDimension2D: 4096,
+    });
+    const lowLimitEngine = await createRendererEngine({
+      container: { clientWidth: 3840, clientHeight: 2160, appendChild() {}, removeChild() {} } as any,
+      width: 3840,
+      height: 2160,
+      devicePixelRatio: 2.0,
+      assets,
+      renderBackend: 'webgpu',
+      rendererFactory: { create: () => lowLimitRenderer },
+      initialConfig: DEFAULT_RIG_CONFIG,
+    });
+
+    lowLimitEngine.setQualityPreset('ultra');
+    expect(lowLimitRenderer.getPixelRatio()).toBeCloseTo(4096 / 3840, 6);
+    expect(Math.floor(3840 * lowLimitRenderer.getPixelRatio())).toBeLessThanOrEqual(4096);
+
+    lowLimitEngine.resize(3840.4, 2160.4, 2.0);
+    expect(lowLimitRenderer.getPixelRatio()).toBeCloseTo(4096 / 3840, 6);
+    expect(Math.floor(3840 * lowLimitRenderer.getPixelRatio())).toBeLessThanOrEqual(4096);
+    expect(lowLimitEngine.getGraphicsTelemetry().effectiveRenderWidth).toBeLessThanOrEqual(4096);
+
+    lowLimitEngine.dispose();
+
+    // 3. Standalone PostProcessing pipeline clamps capDevicePixelRatio against maxTextureDimension2D even when graphicsRenderScalePct === null
+    const ppScene = new THREE.Scene();
+    const ppCam = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 100);
+    const ppLifecycle = createLifecycleTracker();
+    const ppRenderer = createMockWebGpuRenderer({
+      isWebGPURenderer: true,
+      maxTextureDimension2D: 4096,
+    });
+    const pp = createPostProcessingPipeline({
+      renderer: ppRenderer,
+      scene: ppScene,
+      camera: ppCam,
+      preset: 'balanced',
+      width: 3840.4,
+      height: 2160.4,
+      dpr: 2.0,
+      lifecycle: ppLifecycle,
+    });
+    expect(Math.floor(3840 * ppRenderer.getPixelRatio())).toBeLessThanOrEqual(4096);
+
+    pp.setQualityPreset('ultra');
+    expect(ppRenderer.getPixelRatio()).toBeCloseTo(4096 / 3840, 6);
+    expect(Math.floor(3840 * ppRenderer.getPixelRatio())).toBeLessThanOrEqual(4096);
+
+    pp.setSize(3840.4, 2160.4, 2.0);
+    expect(ppRenderer.getPixelRatio()).toBeCloseTo(4096 / 3840, 6);
+    expect(Math.floor(3840 * ppRenderer.getPixelRatio())).toBeLessThanOrEqual(4096);
+
+    pp.dispose();
+    assets.dispose();
+    expect(ppLifecycle.getStats().leakCount).toBe(0);
+    expect(engine.lifecycle.getStats().leakCount).toBe(0);
+    expect(lowLimitEngine.lifecycle.getStats().leakCount).toBe(0);
+  });
+
+  it('P2-9 regression: renderFrame() refreshes mass-cg-fuel-cell OBB when setup CG scalars change without a spec change', async () => {
+    const assets = await loadRealAssetsForTests();
+    const mockRenderer = createMockWebGpuRenderer({
+      isWebGPURenderer: true,
+      maxTextureDimension2D: 8192,
+    });
+    const engine = await createRendererEngine({
+      container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
+      width: 1280,
+      height: 720,
+      devicePixelRatio: 1.0,
+      assets,
+      renderBackend: 'webgpu',
+      rendererFactory: { create: () => mockRenderer },
+      initialConfig: DEFAULT_RIG_CONFIG,
+    });
+
+    const pp = engine.getPostProcessing();
+    expect(pp).not.toBeNull();
+    vi.spyOn(pp!, 'render').mockResolvedValue(undefined);
+
+    const frame1 = makeHighSpeedYawedFrame({ bx: 5, bz: 0, yawRad: 0 });
+    await engine.renderFrame(
+      { frameSeq: 1, simTime: 0.016, core: frame1.core, extension: frame1.extension },
+      0.016,
+      DEFAULT_RIG_CONFIG,
+    );
+
+    const beforeCg = engine.getSubsystemObbs().find((o) => o.id === 'mass-cg-fuel-cell')!;
+    const beforeCenter: [number, number, number] = [...beforeCg.center];
+
+    // Mutate only config.setup CG scalars while keeping the exact same config.spec reference
+    const updatedSetupConfig = {
+      ...DEFAULT_RIG_CONFIG,
+      spec: DEFAULT_RIG_CONFIG.spec,
+      setup: {
+        ...DEFAULT_RIG_CONFIG.setup,
+        frontWeightPct: 54.0,
+        cgHeight: 0.42,
+        cgLateral: 0.12,
+      },
+    };
+    await engine.renderFrame(
+      { frameSeq: 2, simTime: 0.032, core: frame1.core, extension: frame1.extension },
+      0.016,
+      updatedSetupConfig,
+    );
+
+    const afterCg = engine.getSubsystemObbs().find((o) => o.id === 'mass-cg-fuel-cell')!;
+    const wb = DEFAULT_RIG_CONFIG.spec.wheelbase;
+    const expectedCgX = -wb * 0.5 + wb * 0.54;
+    expect(afterCg.center[0]).toBeCloseTo(expectedCgX, 6);
+    expect(afterCg.center[1]).toBeCloseTo(0.42 + 0.08, 6);
+    expect(afterCg.center[2]).toBeCloseTo(0.12, 6);
+    expect(afterCg.center[0]).not.toBeCloseTo(beforeCenter[0], 3);
+    expect(afterCg.center[1]).not.toBeCloseTo(beforeCenter[1], 3);
+    expect(afterCg.center[2]).not.toBeCloseTo(beforeCenter[2], 3);
+
+    engine.dispose();
+    assets.dispose();
+    expect(engine.lifecycle.getStats().leakCount).toBe(0);
+  });
+
+  it('P2-10 & P3-10 regression: canonicalizeFramePair() zeroes short/empty extension tails and preserves all-zero wheel_quat; geometry tier swap detaches aForceRgba', async () => {
+    const canonicalizer = new FrameCanonicalizer();
+
+    // Seed both double-buffer slots with non-zero high-speed yawed extension data
+    const seeded1 = makeHighSpeedYawedFrame({ bx: 180, bz: -45, yawRad: 1.1 });
+    const seeded2 = makeHighSpeedYawedFrame({ bx: -95, bz: 60, yawRad: -0.8 });
+    canonicalizer.canonicalize(seeded1.core, seeded1.extension);
+    canonicalizer.canonicalize(seeded2.core, seeded2.extension);
+
+    // 1. Empty srcExtension must zero the entire dstExtension (no stale tail, no fabricated R_y(-psi)*(-bx,0,-bz))
+    const emptyExtFrame = makeHighSpeedYawedFrame({ bx: 120, bz: 35, yawRad: 1.15 });
+    // Clear FL and RR wheel_quat to all-zero [0,0,0,0] while leaving FR and RL populated
+    for (const corner of [0, 3]) {
+      const off = CORE_FRAME_OFFSETS.wheel_quat + corner * 4;
+      emptyExtFrame.core[off] = 0;
+      emptyExtFrame.core[off + 1] = 0;
+      emptyExtFrame.core[off + 2] = 0;
+      emptyExtFrame.core[off + 3] = 0;
+    }
+
+    const slotEmpty = canonicalizer.canonicalize(emptyExtFrame.core, new Float64Array(0));
+    for (let i = 0; i < slotEmpty.extension.length; i += 1) {
+      expect(slotEmpty.extension[i]).toBe(0);
+    }
+
+    // All-zero wheel_quat on FL (0) and RR (3) must stay strictly [0, 0, 0, 0]
+    for (const corner of [0, 3]) {
+      const off = CORE_FRAME_OFFSETS.wheel_quat + corner * 4;
+      expect(slotEmpty.core[off]).toBe(0);
+      expect(slotEmpty.core[off + 1]).toBe(0);
+      expect(slotEmpty.core[off + 2]).toBe(0);
+      expect(slotEmpty.core[off + 3]).toBe(0);
+    }
+    // Populated wheel_quat on FR (1) and RL (2) must still be rotated into unit rig-frame quaternions
+    for (const corner of [1, 2]) {
+      const off = CORE_FRAME_OFFSETS.wheel_quat + corner * 4;
+      const normSq =
+        slotEmpty.core[off]! ** 2 +
+        slotEmpty.core[off + 1]! ** 2 +
+        slotEmpty.core[off + 2]! ** 2 +
+        slotEmpty.core[off + 3]! ** 2;
+      expect(normSq).toBeCloseTo(1, 6);
+    }
+
+    // 2. Partial srcExtension (covers cg_world + proj_world, stops before aero_cop_road) transforms present fields and zeroes tail
+    const partialExtLen = FRAME_EXTENSION_OFFSETS.proj_world + 3;
+    expect(partialExtLen).toBeLessThan(FRAME_EXTENSION_OFFSETS.aero_cop_road);
+    const partialExt = emptyExtFrame.extension.subarray(0, partialExtLen);
+    const dstCore = new Float64Array(CORE_FRAME_WORD_COUNT).fill(999);
+    const dstExt = new Float64Array(FRAME_EXTENSION_WORD_COUNT).fill(999);
+    canonicalizeFramePair(emptyExtFrame.core, partialExt, dstCore, dstExt);
+
+    // cg_world is canonicalized near origin, while tail [partialExtLen..) including aero_cop_road is strictly zeroed
+    expect(Math.hypot(dstExt[FRAME_EXTENSION_OFFSETS.cg_world]!, dstExt[FRAME_EXTENSION_OFFSETS.cg_world + 2]!)).toBeLessThan(1.0);
+    for (let i = partialExtLen; i < dstExt.length; i += 1) {
+      expect(dstExt[i]).toBe(0);
+    }
+
+    // 3. P3-10: geometry tier swap detaches shared aForceRgba from old wishbone/rod geometries before disposal
+    const assets = await loadRealAssetsForTests();
+    const lifecycle = createLifecycleTracker();
+    const studioEnv = createStudioEnvironmentHook(assets.studioEnv);
+    const materials = createPbrMaterialLibrary({
+      textures: assets.textures,
+      studioEnv,
+      lifecycle,
+    });
+    const car = createCar({
+      assets,
+      spec: DEFAULT_RIG_CONFIG.spec,
+      materials,
+      lifecycle,
+      initialView: DEFAULT_RIG_CONFIG.view,
+    });
+    const oldWishGeo = car.suspension.meshes.wishbones.geometry;
+    const oldRodGeo = car.suspension.meshes.rods.geometry;
+    const wishAttr = oldWishGeo.getAttribute('aForceRgba');
+    const rodAttr = oldRodGeo.getAttribute('aForceRgba');
+    expect(wishAttr).toBeTruthy();
+    expect(rodAttr).toBeTruthy();
+
+    car.setGeometryTier?.('highPoly');
+    expect(oldWishGeo.getAttribute('aForceRgba')).toBeUndefined();
+    expect(oldRodGeo.getAttribute('aForceRgba')).toBeUndefined();
+    expect(car.suspension.meshes.wishbones.geometry.getAttribute('aForceRgba')).toBe(wishAttr);
+    expect(car.suspension.meshes.rods.geometry.getAttribute('aForceRgba')).toBe(rodAttr);
+
+    car.dispose();
+    materials.dispose();
+    studioEnv.dispose();
+    assets.dispose();
+    expect(lifecycle.getStats().leakCount).toBe(0);
   });
 });

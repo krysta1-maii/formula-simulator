@@ -49,7 +49,6 @@ import {
   type WheelDispatchMode,
 } from '@fs01/protocol';
 import {
-  FrictionCirclesRenderer,
   GgDiagramRenderer,
   MAX_KEYPOINT_ANCHORS,
   MultiLaneOscilloscope,
@@ -64,6 +63,7 @@ import {
   type CaliperIntervalStats,
   type CaliperRange,
   type DeltaModeConfig,
+  type FrictionCirclesRenderer,
   type GgDiagramSnapshot,
   type KeypointAnchor,
   type OscilloscopeChannelGroupId,
@@ -85,10 +85,13 @@ import type {
 } from '@fs01/renderer';
 import { createPhysicsWorkerClient } from '../../runtime/worker-client';
 import {
+  createPresetCompareWorkerClient,
+  isTauriDesktopRuntime,
   runPresetComparison,
   type PresetCompareOptions,
   type PresetCompareRequest,
   type PresetCompareResult,
+  type PresetCompareWorkerClient,
 } from '../../runtime/preset-compare';
 import type { SweepPoolClient } from '../../runtime/sweep-worker-pool';
 import type { WasmBindings } from '../../runtime/wasm/adapter';
@@ -96,26 +99,7 @@ import { createDefaultSweepPoolFactory } from './sweep-runtime';
 import {
   createDesktopFileSink,
   createDesktopNativeSweepRunnerFactory,
-  createDesktopOscBridge,
 } from './platform-ports';
-
-export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_PALETTE): PosterPalette {
-  return Object.freeze({
-    backdropTop: palette.surface.backdropTop,
-    backdropMid: palette.surface.backdropMid,
-    backdropBottom: palette.surface.backdropBottom,
-    vignetteInner: palette.surface.vignetteInner,
-    vignetteOuter: palette.surface.vignetteOuter,
-    titleText: palette.text.primary,
-    accent: palette.semantic.accentStrong,
-    subtitleText: palette.text.muted,
-    cardBg: palette.surface.cardBg,
-    cardBorder: palette.surface.cardBorder,
-    bodyText: palette.text.body,
-    loadsText: palette.text.secondary,
-    footerText: palette.text.subtle,
-  });
-}
 import {
   RIG_DEFAULTS,
   createDefaultRigConfig,
@@ -143,7 +127,6 @@ import {
   type SweepControllerOptions,
 } from '../../domain/sweep/controller';
 import {
-  SKETCH_PLATE_REGISTRY,
   addCurveKeyframe,
   applyWheelDispatch,
   cloneExcitationProgram,
@@ -191,14 +174,55 @@ import {
   type WorkstationWorkspaceMode,
 } from '../../domain/workstation';
 import {
-  closeDetachedOscWindow,
-  isDetachedOscilloscopeWindow,
   isTauriDesktop,
-  openDetachedOscWindow,
   reportDesktopMilestone,
   startDesktopSmokeDriverIfConfigured,
   type WorkbenchSmokeHost,
 } from '../../platform/desktop';
+
+export const LIVE_DERIVED_REFRESH_INTERVAL_MS = 100;
+
+export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_PALETTE): PosterPalette {
+  return Object.freeze({
+    backdropTop: palette.surface.backdropTop,
+    backdropMid: palette.surface.backdropMid,
+    backdropBottom: palette.surface.backdropBottom,
+    vignetteInner: palette.surface.vignetteInner,
+    vignetteOuter: palette.surface.vignetteOuter,
+    titleText: palette.text.primary,
+    accent: palette.semantic.accentStrong,
+    subtitleText: palette.text.muted,
+    cardBg: palette.surface.cardBg,
+    cardBorder: palette.surface.cardBorder,
+    bodyText: palette.text.body,
+    loadsText: palette.text.secondary,
+    footerText: palette.text.subtle,
+  });
+}
+
+export function computeFpsCapIntervalMs(fpsCap: GraphicsSettingsV1['fpsCap']): number {
+  if (fpsCap === 'uncapped' || fpsCap === 'vsync') return 0;
+  const hz = Number(fpsCap);
+  return Number.isFinite(hz) && hz > 0 ? 1000 / hz : 0;
+}
+
+export function shouldRenderRigFrame(
+  nowMs: number,
+  lastRigRenderMs: number,
+  targetIntervalMs: number,
+  forceRender: boolean,
+): boolean {
+  if (forceRender || !Number.isFinite(lastRigRenderMs)) return true;
+  if (!Number.isFinite(targetIntervalMs) || targetIntervalMs <= 0) return true;
+  return nowMs - lastRigRenderMs >= targetIntervalMs - 0.5;
+}
+
+function departureDiagnosisKey(d: DepartureDiagnosisV1): string {
+  const t = d.triggerTimeS === null || !Number.isFinite(d.triggerTimeS)
+    ? 'null'
+    : d.triggerTimeS.toFixed(6);
+  return `${d.kind}|${t}|${d.wheel ?? 'null'}|${d.reason}`;
+}
 
 export interface WorkstationSweepOptions extends SweepControllerOptions {
   readonly sweepClientFactory?: () => SweepPoolClient;
@@ -227,10 +251,7 @@ export interface WorkstationStoreOptions {
 }
 
 function makeDefaultGraphicsTelemetry(settings: GraphicsSettingsV1): GraphicsTelemetryStats {
-  const targetInterval =
-    settings.fpsCap === 'uncapped' || settings.fpsCap === 'vsync'
-      ? 0
-      : 1000 / Number(settings.fpsCap);
+  const targetInterval = computeFpsCapIntervalMs(settings.fpsCap);
   return {
     backend: 'webgpu',
     adapterName: 'Initializing GPU Adapter',
@@ -388,6 +409,123 @@ function getOpenDimensionsForProgram(program: ExcitationProgramV1): ExcitationDi
   return open;
 }
 
+function rescalePiecewiseCurveSpan(
+  curve: PiecewiseCurveV1,
+  oldSpan: number,
+  nextSpan: number,
+): PiecewiseCurveV1 {
+  const cloned = clonePiecewiseCurve(curve);
+  const n = cloned.keyframes.length;
+  if (n < 2) return cloned;
+  const safeNextSpan = Math.max(
+    EXCITATION_PROGRAM_LIMITS.minSpan,
+    Math.min(EXCITATION_PROGRAM_LIMITS.maxSpan, nextSpan),
+  );
+  const safeOldSpan = Number.isFinite(oldSpan) && oldSpan > 0 ? oldSpan : safeNextSpan;
+  const scale = safeNextSpan / safeOldSpan;
+  const xs = cloned.keyframes.map((kf) => {
+    if (Math.abs(kf.x) <= 1e-12) return 0;
+    if (Math.abs(kf.x - safeOldSpan) <= 1e-12) return safeNextSpan;
+    return Math.max(0, Math.min(safeNextSpan, kf.x * scale));
+  });
+  const minGap = Math.min(1e-4, safeNextSpan / Math.max(1, (n - 1) * 4));
+  for (let i = 1; i < n; i += 1) {
+    if (xs[i]! <= xs[i - 1]!) {
+      xs[i] = xs[i - 1]! + minGap;
+    }
+  }
+  if (xs[n - 1]! > safeNextSpan) {
+    xs[n - 1] = safeNextSpan;
+    for (let i = n - 2; i >= 0; i -= 1) {
+      const maxAllowed = xs[i + 1]! - minGap;
+      if (xs[i]! >= xs[i + 1]! || xs[i]! > maxAllowed) {
+        xs[i] = Math.max(0, maxAllowed);
+      }
+    }
+  }
+  return {
+    ...cloned,
+    keyframes: cloned.keyframes.map((kf, idx) => ({
+      x: xs[idx]!,
+      y: kf.y,
+    })),
+  };
+}
+
+function rescaleProgramCurvesSpan(
+  prog: ExcitationProgramV1,
+  nextSpan: number,
+): ExcitationProgramV1 {
+  const next = cloneExcitationProgram(prog);
+  const oldSpan = prog.span;
+  const rescaleOpt = (curve: PiecewiseCurveV1 | null): PiecewiseCurveV1 | null =>
+    curve ? rescalePiecewiseCurveSpan(curve, oldSpan, nextSpan) : null;
+
+  if (next.road) {
+    next.road = {
+      ...(next.road.dispatchMode !== undefined ? { dispatchMode: next.road.dispatchMode } : {}),
+      corners: [
+        rescaleOpt(next.road.corners[0]),
+        rescaleOpt(next.road.corners[1]),
+        rescaleOpt(next.road.corners[2]),
+        rescaleOpt(next.road.corners[3]),
+      ],
+    };
+  }
+  if (next.grip) {
+    next.grip = {
+      ...(next.grip.dispatchMode !== undefined ? { dispatchMode: next.grip.dispatchMode } : {}),
+      corners: [
+        rescaleOpt(next.grip.corners[0]),
+        rescaleOpt(next.grip.corners[1]),
+        rescaleOpt(next.grip.corners[2]),
+        rescaleOpt(next.grip.corners[3]),
+      ],
+    };
+  }
+  if (next.aero) {
+    next.aero = {
+      clScale: rescaleOpt(next.aero.clScale),
+      copDeltaPct: rescaleOpt(next.aero.copDeltaPct),
+    };
+  }
+  if (next.driver) {
+    next.driver = {
+      steerDeg: rescaleOpt(next.driver.steerDeg),
+      throttle: rescaleOpt(next.driver.throttle),
+      brake: rescaleOpt(next.driver.brake),
+    };
+  }
+  next.span = nextSpan;
+  return next;
+}
+
+function measureCanvasSize(
+  canvas: HTMLCanvasElement,
+  fallbackWidth: number,
+  fallbackHeight: number,
+  minWidth: number,
+  minHeight: number,
+): { width: number; height: number; dpr: number } {
+  const rect = typeof canvas.getBoundingClientRect === 'function'
+    ? canvas.getBoundingClientRect()
+    : { width: 0, height: 0 };
+  const rawW = Number.isFinite(rect.width) && rect.width > 0
+    ? rect.width
+    : (canvas.clientWidth > 0 ? canvas.clientWidth : fallbackWidth);
+  const rawH = Number.isFinite(rect.height) && rect.height > 0
+    ? rect.height
+    : (canvas.clientHeight > 0 ? canvas.clientHeight : fallbackHeight);
+  const dpr = typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+    ? window.devicePixelRatio
+    : 1;
+  return {
+    width: Math.max(minWidth, Math.round(rawW)),
+    height: Math.max(minHeight, Math.round(rawH)),
+    dpr,
+  };
+}
+
 /**
  * Composition root for the v0.9.0 desktop workstation architecture.
  * Wires all 5 orthogonal domain controllers (`setupTabs`, `excitationTabs`,
@@ -400,7 +538,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const desktop = isTauriDesktop();
   const [capabilities] = createSignal<WorkstationCapabilities>({
     nativeFileDialog: options.capabilities?.nativeFileDialog ?? desktop,
-    oscPopout: options.capabilities?.oscPopout ?? desktop,
     nativeSweep: options.capabilities?.nativeSweep ?? desktop,
   });
 
@@ -479,6 +616,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   let lastInputEventSeq = 0;
   let rafId = 0;
   let lastRafMs = 0;
+  let lastRigRenderMs = Number.NEGATIVE_INFINITY;
+  let rigRenderDirty = true;
   let renderInFlight = false;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let configQueue: Promise<void> = Promise.resolve();
@@ -524,7 +663,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent(milestone, { detail: { ...bootMilestones } }));
     }
-    if (isTauriDesktop() && !isDetachedOscilloscopeWindow()) {
+    if (isTauriDesktop()) {
       void reportDesktopMilestone({
         milestone,
         webElapsedMs: now,
@@ -555,8 +694,37 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   const fileSink = createDesktopFileSink();
-  const oscBridge = createDesktopOscBridge();
-  const compareRunner = options.presetCompareRunner ?? runPresetComparison;
+  const customCompareRunner = options.presetCompareRunner ?? null;
+  let presetCompareWorkerClient: PresetCompareWorkerClient | null = null;
+
+  function executePresetComparison(request: PresetCompareRequest): Promise<PresetCompareResult> {
+    if (customCompareRunner) {
+      return customCompareRunner(request, options.presetCompareOptions);
+    }
+    const compareOpts = options.presetCompareOptions ?? {};
+    const prefer = compareOpts.preferBackend ?? 'auto';
+    const shouldUseManagedWorker =
+      !compareOpts.worker
+      && (
+        prefer === 'worker'
+        || (
+          prefer === 'auto'
+          && !compareOpts.bindings
+          && !isTauriDesktopRuntime()
+          && (compareOpts.workerFactory !== undefined || typeof Worker !== 'undefined')
+        )
+      );
+    if (shouldUseManagedWorker) {
+      if (!presetCompareWorkerClient) {
+        presetCompareWorkerClient = createPresetCompareWorkerClient({
+          ...(compareOpts.workerFactory ? { workerFactory: compareOpts.workerFactory } : {}),
+          ...(compareOpts.timeoutMs !== undefined ? { timeoutMs: compareOpts.timeoutMs } : {}),
+        });
+      }
+      return presetCompareWorkerClient.run(request, compareOpts.timeoutMs);
+    }
+    return runPresetComparison(request, compareOpts);
+  }
 
   function showToast(message: string, durationMs = 2600): void {
     setToastMessage(message);
@@ -602,6 +770,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         });
         latestFrameSeq = frame.frameSeq;
         hasLatestFrame = true;
+        if (forceSync) {
+          rigRenderDirty = true;
+        }
       } finally {
         frame.release();
       }
@@ -612,6 +783,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       return true;
     }
     if (forceSync && hasLatestFrame) {
+      rigRenderDirty = true;
       const t = latestCore[CORE_FRAME_OFFSETS.sim_time];
       if (t !== undefined && Number.isFinite(t)) {
         setSimTime(t);
@@ -621,70 +793,77 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     return false;
   }
 
+  async function applyConfigureNow(
+    patch: { spec?: Partial<SpecV3>; setup?: Partial<SetupV3>; condition?: Partial<ConditionV3> },
+    persistGroups: readonly PersistenceGroup[],
+  ): Promise<void> {
+    const normalizedConditionPatch = patch.condition
+      ? { ...patch.condition, venue: 'rig' as const }
+      : undefined;
+    if (patch.condition?.venue === 'provingGround') {
+      setMigratedFromProvingGround(true);
+    }
+    const effectivePatch = {
+      ...(patch.spec ? { spec: patch.spec } : {}),
+      ...(patch.setup ? { setup: patch.setup } : {}),
+      ...(normalizedConditionPatch ? { condition: normalizedConditionPatch } : {}),
+    };
+
+    const prevSpec = effectivePatch.spec ? { ...spec() } : null;
+    const prevSetup = effectivePatch.setup ? { ...setup() } : null;
+    const prevCondition = effectivePatch.condition ? { ...condition() } : null;
+
+    batch(() => {
+      if (effectivePatch.spec) setSpec((prev) => ({ ...prev, ...effectivePatch.spec }));
+      if (effectivePatch.setup) setSetup((prev) => ({ ...prev, ...effectivePatch.setup }));
+      if (effectivePatch.condition) {
+        setCondition((prev) => ({ ...prev, ...effectivePatch.condition, venue: 'rig' }));
+      }
+      setSelfTestReport(null);
+      setSelfTestError(null);
+    });
+
+    if (client && client.isReady) {
+      try {
+        const ack = await client.configure(effectivePatch, revisions());
+        batch(() => {
+          setSpec({ ...ack.config.spec });
+          setSetup({ ...ack.config.setup });
+          setCondition({ ...ack.config.condition, venue: 'rig' });
+          setRevisions({ ...ack.revisions });
+          setPhysicsConfigHash(ack.physicsConfigHash);
+          setExperimentConfigHash(ack.experimentConfigHash);
+          setStaticFeatures(ack.staticFeatures);
+          setWarnings(ack.warnings);
+        });
+        renderer?.applyConfig(getFullConfig());
+        rigRenderDirty = true;
+        sweep.notifyLiveConfigChanged();
+      } catch (error) {
+        batch(() => {
+          if (prevSpec) setSpec(prevSpec);
+          if (prevSetup) setSetup(prevSetup);
+          if (prevCondition) setCondition(prevCondition);
+        });
+        const msg = error instanceof Error ? error.message : String(error);
+        showToast(`配置更新失败：${msg}`);
+        throw error;
+      }
+    } else {
+      renderer?.applyConfig(getFullConfig());
+      rigRenderDirty = true;
+    }
+
+    if (persistGroups.length > 0) {
+      persistRigLayers(getFullConfig(), persistGroups, options.storage);
+    }
+  }
+
   function enqueueConfigure(
     patch: { spec?: Partial<SpecV3>; setup?: Partial<SetupV3>; condition?: Partial<ConditionV3> },
     persistGroups: readonly PersistenceGroup[],
   ): Promise<void> {
-    return enqueueConfigTask(async () => {
-      const normalizedConditionPatch = patch.condition
-        ? { ...patch.condition, venue: 'rig' as const }
-        : undefined;
-      if (patch.condition?.venue === 'provingGround') {
-        setMigratedFromProvingGround(true);
-      }
-      const effectivePatch = {
-        ...(patch.spec ? { spec: patch.spec } : {}),
-        ...(patch.setup ? { setup: patch.setup } : {}),
-        ...(normalizedConditionPatch ? { condition: normalizedConditionPatch } : {}),
-      };
-
-      const prevSpec = effectivePatch.spec ? { ...spec() } : null;
-      const prevSetup = effectivePatch.setup ? { ...setup() } : null;
-      const prevCondition = effectivePatch.condition ? { ...condition() } : null;
-
-      batch(() => {
-        if (effectivePatch.spec) setSpec((prev) => ({ ...prev, ...effectivePatch.spec }));
-        if (effectivePatch.setup) setSetup((prev) => ({ ...prev, ...effectivePatch.setup }));
-        if (effectivePatch.condition) {
-          setCondition((prev) => ({ ...prev, ...effectivePatch.condition, venue: 'rig' }));
-        }
-        setSelfTestReport(null);
-        setSelfTestError(null);
-      });
-
-      if (client && client.isReady) {
-        try {
-          const ack = await client.configure(effectivePatch, revisions());
-          batch(() => {
-            setSpec({ ...ack.config.spec });
-            setSetup({ ...ack.config.setup });
-            setCondition({ ...ack.config.condition, venue: 'rig' });
-            setRevisions({ ...ack.revisions });
-            setPhysicsConfigHash(ack.physicsConfigHash);
-            setExperimentConfigHash(ack.experimentConfigHash);
-            setStaticFeatures(ack.staticFeatures);
-            setWarnings(ack.warnings);
-          });
-          renderer?.applyConfig(getFullConfig());
-          sweep.notifyLiveConfigChanged();
-        } catch (error) {
-          batch(() => {
-            if (prevSpec) setSpec(prevSpec);
-            if (prevSetup) setSetup(prevSetup);
-            if (prevCondition) setCondition(prevCondition);
-          });
-          const msg = error instanceof Error ? error.message : String(error);
-          showToast(`配置更新失败：${msg}`);
-          throw error;
-        }
-      } else {
-        renderer?.applyConfig(getFullConfig());
-      }
-
-      if (persistGroups.length > 0) {
-        persistRigLayers(getFullConfig(), persistGroups, options.storage);
-      }
-    });
+    return enqueueConfigTask(() => applyConfigureNow(patch, persistGroups));
   }
 
   // =========================================================================
@@ -724,11 +903,28 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [openSetupTabs, setOpenSetupTabs] = createSignal<readonly SubsystemId[]>(initialModified);
   const [activeSetupTab, setActiveSetupTab] = createSignal<SubsystemId | null>(initialModified[0] ?? null);
 
-  const modifiedSubsystems = (): readonly SubsystemId[] =>
-    diffModifiedSubsystems(
-      { spec: spec(), setup: setup() },
+  let cachedModifiedSpec: SpecV3 | null = null;
+  let cachedModifiedSetup: SetupV3 | null = null;
+  let cachedModifiedSubsystems: readonly SubsystemId[] | null = null;
+
+  const modifiedSubsystems = (): readonly SubsystemId[] => {
+    const curSpec = spec();
+    const curSetup = setup();
+    if (
+      cachedModifiedSubsystems !== null
+      && cachedModifiedSpec === curSpec
+      && cachedModifiedSetup === curSetup
+    ) {
+      return cachedModifiedSubsystems;
+    }
+    cachedModifiedSpec = curSpec;
+    cachedModifiedSetup = curSetup;
+    cachedModifiedSubsystems = diffModifiedSubsystems(
+      { spec: curSpec, setup: curSetup },
       { spec: baselineSpecVal, setup: baselineSetupVal },
     );
+    return cachedModifiedSubsystems;
+  };
 
   const activeSketchPlate = (): SketchPlateDescriptor | null => {
     const id = activeSetupTab();
@@ -740,11 +936,32 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     return id ? sketchStates()[id] : null;
   };
 
-  const vehicleSummary = () =>
-    computeVehicleKeySummary(spec(), setup(), staticFeatures(), {
+  let cachedSummarySpec: SpecV3 | null = null;
+  let cachedSummarySetup: SetupV3 | null = null;
+  let cachedSummaryStatic: StaticFeatures | null | undefined = undefined;
+  let cachedVehicleSummary: ReturnType<typeof computeVehicleKeySummary> | null = null;
+
+  const vehicleSummary = () => {
+    const curSpec = spec();
+    const curSetup = setup();
+    const curStatic = staticFeatures();
+    if (
+      cachedVehicleSummary !== null
+      && cachedSummarySpec === curSpec
+      && cachedSummarySetup === curSetup
+      && cachedSummaryStatic === curStatic
+    ) {
+      return cachedVehicleSummary;
+    }
+    cachedSummarySpec = curSpec;
+    cachedSummarySetup = curSetup;
+    cachedSummaryStatic = curStatic;
+    cachedVehicleSummary = computeVehicleKeySummary(curSpec, curSetup, curStatic, {
       spec: baselineSpecVal,
       setup: baselineSetupVal,
     });
+    return cachedVehicleSummary;
+  };
 
   function openSetupTab(subsystemId: SubsystemId): void {
     batch(() => {
@@ -774,29 +991,44 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     const hasSpec = Object.keys(res.specPatch).length > 0;
     const hasSetup = Object.keys(res.setupPatch).length > 0;
     if (!hasSpec && !hasSetup) return;
+    const prevPresetId = activeVehiclePresetId();
     setActiveVehiclePresetId(null);
-    await enqueueConfigure(
-      {
-        ...(hasSpec ? { spec: res.specPatch } : {}),
-        ...(hasSetup ? { setup: res.setupPatch } : {}),
-      },
-      ['setup'],
-    );
+    try {
+      await enqueueConfigure(
+        {
+          ...(hasSpec ? { spec: res.specPatch } : {}),
+          ...(hasSetup ? { setup: res.setupPatch } : {}),
+        },
+        ['setup'],
+      );
+    } catch (error) {
+      setActiveVehiclePresetId(prevPresetId);
+      throw error;
+    }
   }
 
   async function closeSetupTab(subsystemId: SubsystemId): Promise<void> {
-    const prev = openSetupTabs();
-    const idx = prev.indexOf(subsystemId);
-    const nextTabs = prev.filter((id) => id !== subsystemId);
+    const prevTabs = openSetupTabs();
+    const prevActive = activeSetupTab();
+    const idx = prevTabs.indexOf(subsystemId);
+    const nextTabs = prevTabs.filter((id) => id !== subsystemId);
     batch(() => {
       setOpenSetupTabs(nextTabs);
-      if (activeSetupTab() === subsystemId) {
+      if (prevActive === subsystemId) {
         const fallback = nextTabs[Math.max(0, idx - 1)] ?? nextTabs[0] ?? null;
         setActiveSetupTab(fallback);
       }
     });
     // Closing a `+` tuning tab resets all fields of that subsystem back to factory baseline.
-    await resetSubsystemFields(subsystemId);
+    try {
+      await resetSubsystemFields(subsystemId);
+    } catch (error) {
+      batch(() => {
+        setOpenSetupTabs(prevTabs);
+        setActiveSetupTab(prevActive);
+      });
+      throw error;
+    }
   }
 
   const setupTabs: SetupTabsController = {
@@ -1000,8 +1232,33 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     persisted.config.input.program != null || persisted.config.input.excitation != null,
   );
 
-  const preview = () =>
-    estimateExcitationPreview(program(), condition(), spec(), setup());
+  let cachedPreviewProgram: ExcitationProgramV1 | null = null;
+  let cachedPreviewCondition: ConditionV3 | null = null;
+  let cachedPreviewSpec: SpecV3 | null = null;
+  let cachedPreviewSetup: SetupV3 | null = null;
+  let cachedPreview: ReturnType<typeof estimateExcitationPreview> | null = null;
+
+  const preview = () => {
+    const curProgram = program();
+    const curCondition = condition();
+    const curSpec = spec();
+    const curSetup = setup();
+    if (
+      cachedPreview !== null
+      && cachedPreviewProgram === curProgram
+      && cachedPreviewCondition === curCondition
+      && cachedPreviewSpec === curSpec
+      && cachedPreviewSetup === curSetup
+    ) {
+      return cachedPreview;
+    }
+    cachedPreviewProgram = curProgram;
+    cachedPreviewCondition = curCondition;
+    cachedPreviewSpec = curSpec;
+    cachedPreviewSetup = curSetup;
+    cachedPreview = estimateExcitationPreview(curProgram, curCondition, curSpec, curSetup);
+    return cachedPreview;
+  };
 
   function getCurveByTarget(prog: ExcitationProgramV1, target: CurveTargetRef): PiecewiseCurveV1 | null {
     switch (target.dimension) {
@@ -1131,50 +1388,61 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     });
   }
 
-  async function injectProgram(injectOpts?: { readonly loop?: boolean }): Promise<void> {
+  function injectProgram(injectOpts?: { readonly loop?: boolean }): Promise<void> {
     const activeProgram = cloneExcitationProgram(program());
     const loop = injectOpts?.loop ?? false;
-    const nextInput: InputV3 = {
-      ...input(),
-      excitationLoop: loop,
-      excitation: null,
-      program: activeProgram,
-    };
-    batch(() => {
-      setInput(nextInput);
-      setIsProgramActive(true);
-    });
-    if (client && client.isReady) {
-      await enqueueConfigure({ condition: { ...condition(), venue: 'rig' } }, ['condition']);
-      const ack = await client.setInput({
+    return enqueueConfigTask(async () => {
+      if (disposed) return;
+      const nextInput: InputV3 = {
+        ...input(),
         excitationLoop: loop,
         excitation: null,
         program: activeProgram,
+      };
+      batch(() => {
+        setInput(nextInput);
+        setIsProgramActive(true);
       });
-      lastInputEventSeq = ack.inputEventSeq;
-      setInput({ ...ack.input });
-      if (!running()) {
-        await client.control('play');
-        setRunning(true);
+      if (client && client.isReady) {
+        await applyConfigureNow({ condition: { ...condition(), venue: 'rig' } }, ['condition']);
+        if (disposed || !client || !client.isReady) return;
+        const ack = await client.setInput({
+          excitationLoop: loop,
+          excitation: null,
+          program: activeProgram,
+        });
+        if (disposed) return;
+        lastInputEventSeq = ack.inputEventSeq;
+        setInput({ ...ack.input });
+        if (!running() && client && client.isReady) {
+          await client.control('play');
+          if (!disposed) {
+            setRunning(true);
+          }
+        }
       }
-    }
+    });
   }
 
-  async function clearProgram(): Promise<void> {
-    const empty = createEmptyExcitationProgram(program().domain, program().span);
-    batch(() => {
-      setProgram(empty);
-      setOpenExcTabs([]);
-      setActiveExcTab(null);
-      setActiveExcitationPresetId(null);
-      setIsProgramActive(false);
-      setInput((prev) => ({ ...prev, excitation: null, program: null }));
+  function clearProgram(): Promise<void> {
+    return enqueueConfigTask(async () => {
+      if (disposed) return;
+      const empty = createEmptyExcitationProgram(program().domain, program().span);
+      batch(() => {
+        setProgram(empty);
+        setOpenExcTabs([]);
+        setActiveExcTab(null);
+        setActiveExcitationPresetId(null);
+        setIsProgramActive(false);
+        setInput((prev) => ({ ...prev, excitation: null, program: null }));
+      });
+      if (client && client.isReady) {
+        const ack = await client.setInput({ excitation: null, program: null, excitationLoop: false });
+        if (disposed) return;
+        lastInputEventSeq = ack.inputEventSeq;
+        setInput({ ...ack.input });
+      }
     });
-    if (client && client.isReady) {
-      const ack = await client.setInput({ excitation: null, program: null, excitationLoop: false });
-      lastInputEventSeq = ack.inputEventSeq;
-      setInput({ ...ack.input });
-    }
   }
 
   const excitationTabs: ExcitationTabsController = {
@@ -1197,8 +1465,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const cur = program();
       if (cur.domain === domain) return;
       const defaultSpan = domain === 'distance_x' ? 100 : 4;
+      const rescaled = rescaleProgramCurvesSpan(cur, defaultSpan);
       setProgram({
-        ...cloneExcitationProgram(cur),
+        ...rescaled,
         domain,
         span: defaultSpan,
       });
@@ -1211,7 +1480,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         EXCITATION_PROGRAM_LIMITS.minSpan,
         Math.min(EXCITATION_PROGRAM_LIMITS.maxSpan, span),
       );
-      setProgram((prev) => ({ ...cloneExcitationProgram(prev), span: clamped }));
+      setProgram((prev) => (prev.span === clamped ? prev : rescaleProgramCurvesSpan(prev, clamped)));
       setActiveExcitationPresetId(null);
     },
 
@@ -1506,6 +1775,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     });
     renderer?.setOverlayVisibility(next);
     renderer?.applyView(nextView);
+    rigRenderDirty = true;
     persistRigLayers(getFullConfig(), ['view'], options.storage);
   }
 
@@ -1527,6 +1797,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       ...patch,
     });
     const applied = renderer ? renderer.applyGraphicsSettings(merged) : merged;
+    rigRenderDirty = true;
     setGraphicsSettingsSig(applied);
     persistGraphicsSettings(applied, options.storage);
     if (renderer) {
@@ -1541,6 +1812,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         gtaoTier: applied.gtaoTier,
         bloomIntensity: applied.bloomIntensity,
         fpsCap: applied.fpsCap,
+        targetFrameIntervalMs: computeFpsCapIntervalMs(applied.fpsCap),
       }));
     }
     return applied;
@@ -1581,6 +1853,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         return fallback;
       }
       const resolved = await renderer.setRenderBackend(backend);
+      rigRenderDirty = true;
       setActiveBackend(resolved);
       setGraphicsTelemetry(renderer.getGraphicsTelemetry());
       return resolved;
@@ -1671,6 +1944,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           if (!rect || !renderer) return;
           const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
           renderer.resize(Math.max(1, Math.floor(rect.width)), Math.max(1, Math.floor(rect.height)), dpr);
+          rigRenderDirty = true;
           setGraphicsTelemetry(renderer.getGraphicsTelemetry());
         });
         viewportResizeObserver.observe(container);
@@ -1681,6 +1955,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     unmountViewport(): void {
       mountGeneration += 1;
       stopLoop();
+      lastRigRenderMs = Number.NEGATIVE_INFINITY;
+      rigRenderDirty = true;
       viewportResizeObserver?.disconnect();
       viewportResizeObserver = null;
       if (renderer) {
@@ -1696,6 +1972,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const hit = renderer.hoverSubsystem(clientX, clientY);
       setHoveredSubsystem(hit);
       setPickingStats(renderer.getPickingStats());
+      rigRenderDirty = true;
       return hit;
     },
 
@@ -1704,6 +1981,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const hit = renderer.pickSubsystem(clientX, clientY);
       setSelectedSubsystem(hit);
       setPickingStats(renderer.getPickingStats());
+      rigRenderDirty = true;
       if (hit) {
         setupTabs.openTab(hit);
       }
@@ -1712,6 +1990,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     clearHover(): void {
       setHoveredSubsystem(null);
+      rigRenderDirty = true;
     },
 
     setVehicleSummaryOpen(open: boolean): void {
@@ -1763,24 +2042,25 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setCameraPresetSignal(preset);
       const camCtrl = renderer?.cameraController ?? (renderer?.getCamera?.() as { setPreset?: (p: CameraPresetName) => void } | undefined);
       camCtrl?.setPreset?.(preset);
+      rigRenderDirty = true;
     },
 
     setCameraProjection(projection: CameraProjection): void {
       setCameraProjectionSignal(projection);
       const camCtrl = renderer?.cameraController ?? (renderer?.getCamera?.() as { setProjection?: (p: CameraProjection) => void } | undefined);
       camCtrl?.setProjection?.(projection);
+      rigRenderDirty = true;
     },
 
     freezeAtFlag(flag: KeypointAnchor | null): void {
       setFrozenAtFlag(flag);
+      rigRenderDirty = true;
     },
   };
 
   // =========================================================================
   // 3. OscilloscopeStackController (MultiLane + Preset Compare + Keypoints + G-G)
   // =========================================================================
-
-  const [oscDetached, setOscDetached] = createSignal(false);
 
   const replayCtrl: ReplayOscilloscopeController = createReplayOscilloscopeController({
     getClient: () => client,
@@ -1796,9 +2076,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     setRunning,
     pullLatestFrame,
     showToast,
-    isOscDetached: () => oscDetached(),
     fileSink,
-    oscBridge,
   });
 
   const multiLane = new MultiLaneOscilloscope({
@@ -1821,8 +2099,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
   });
 
-  let frictionRenderer: FrictionCirclesRenderer | null = null;
   let ggRenderer: GgDiagramRenderer | null = null;
+  const laneResizeObservers = new Map<string, ResizeObserver>();
+  let ggResizeObserver: ResizeObserver | null = null;
+  let compareRequestSeq = 0;
+  let lastLiveDerivedRefreshMs = Number.NEGATIVE_INFINITY;
+  let liveDerivedRefreshPending = false;
 
   const [lanesSignal, setLanesSignal] = createSignal<readonly OscilloscopeLaneSpec[]>(
     multiLane.getLaneConfigs(),
@@ -1860,7 +2142,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     return replayCtrl.getActiveSeries();
   }
 
-  function refreshLaneDerivedSignals(): void {
+  function refreshLaneDerivedSignals(liveNowMs?: number): void {
+    if (liveNowMs !== undefined) {
+      lastLiveDerivedRefreshMs = liveNowMs;
+    }
+    liveDerivedRefreshPending = false;
     const snapshots = multiLane.getLaneSnapshots();
     const primarySeries = getPrimaryDisplaySeries();
     const range = caliperRangeSig();
@@ -1896,6 +2182,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     }
 
     const departure = extractDepartureFromSeries(primarySeries);
+    const prevDeparture = departureDiagnosisSig();
+    const departureChanged = departureDiagnosisKey(departure) !== departureDiagnosisKey(prevDeparture);
 
     const nextLanes = multiLane.getLaneConfigs();
     const prevLanes = lanesSignal();
@@ -1908,30 +2196,40 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           || l.heightWeight !== prevLanes[idx]?.heightWeight,
       );
 
+    const nextViewport = multiLane.getSharedViewport();
+    const prevViewport = sharedViewportSignal();
+    const viewportChanged =
+      Math.abs(nextViewport.viewStartSec - prevViewport.viewStartSec) > 1e-6
+      || Math.abs(nextViewport.viewWindowSec - prevViewport.viewWindowSec) > 1e-6
+      || nextViewport.autoFollow !== prevViewport.autoFollow;
+
     batch(() => {
       if (lanesChanged) setLanesSignal(nextLanes);
+      if (viewportChanged) setSharedViewportSignal(nextViewport);
       setLaneSnapshots(snapshots);
       setCaliperStatsByLane(statsMap);
       setKeypointsSig(deduped);
-      setDepartureDiagnosisSig(departure);
+      if (departureChanged) setDepartureDiagnosisSig(departure);
       if (ggRenderer) {
         setGgSnapshot(ggRenderer.getSnapshot());
       }
     });
   }
 
-  function syncMultiLaneWithActiveSource(): void {
+  function syncMultiLaneWithActiveSource(syncOpts?: {
+    readonly throttleDerived?: boolean;
+    readonly nowMs?: number;
+  }): void {
     const mode = oscSourceMode();
     if (mode === 'compare' && compareResults().length > 0) {
       const tracks = compareResults();
-      const entries: PresetSeriesEntry[] = tracks.map((t, idx) => ({
+      const entries: PresetSeriesEntry[] = tracks.map((t) => ({
         id: t.presetId,
         label: t.label,
         series: t.series,
         color: t.color,
         lineStyle: t.lineStyle,
         visible: true,
-        ...(PRESET_OVERLAY_PALETTE[idx] ? {} : {}),
       }));
       multiLane.setPresetSeries(entries);
       ggRenderer?.setPresetOverlays(
@@ -1950,7 +2248,45 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       multiLane.setSeries(primary, baseA);
       ggRenderer?.setSeries(primary, baseA);
     }
+
+    if (syncOpts?.throttleDerived && mode === 'live') {
+      const nowMs = syncOpts.nowMs ?? (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      if (
+        !Number.isFinite(lastLiveDerivedRefreshMs)
+        || nowMs < lastLiveDerivedRefreshMs
+        || nowMs - lastLiveDerivedRefreshMs >= LIVE_DERIVED_REFRESH_INTERVAL_MS
+      ) {
+        refreshLaneDerivedSignals(nowMs);
+      } else {
+        liveDerivedRefreshPending = true;
+      }
+      return;
+    }
     refreshLaneDerivedSignals();
+  }
+
+  function drainFromBackendInternal(throttleLive: boolean, nowMs?: number): number {
+    const added = replayCtrl.drainFromBackend();
+    if (added > 0 && oscSourceMode() !== 'compare') {
+      syncMultiLaneWithActiveSource(
+        throttleLive
+          ? { throttleDerived: true, ...(nowMs !== undefined ? { nowMs } : {}) }
+          : undefined,
+      );
+    } else if (
+      throttleLive
+      && liveDerivedRefreshPending
+      && oscSourceMode() === 'live'
+      && nowMs !== undefined
+      && (
+        !Number.isFinite(lastLiveDerivedRefreshMs)
+        || nowMs < lastLiveDerivedRefreshMs
+        || nowMs - lastLiveDerivedRefreshMs >= LIVE_DERIVED_REFRESH_INTERVAL_MS
+      )
+    ) {
+      refreshLaneDerivedSignals(nowMs);
+    }
+    return added;
   }
 
   async function jumpToFlag(flag: KeypointAnchor): Promise<void> {
@@ -1968,8 +2304,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       replayCtrl.scrubToIndex(flag.sampleIndex, true);
     }
     setSimTime(flag.simTimeSec);
+    rigRenderDirty = true;
     // Automatically highlight dual-layer force X-ray on the 3D rig so the engineer sees root cause.
     rigViewport.highlightDualForceXray(true);
+    refreshLaneDerivedSignals();
     showToast(`已定格至 ${flag.symbol} ${flag.label} (t=${flag.simTimeSec.toFixed(3)}s)`);
   }
 
@@ -1987,6 +2325,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       throw new ProtocolException('E_BAD_MESSAGE', msg);
     }
 
+    if (disposed) {
+      return [];
+    }
+
+    const seq = ++compareRequestSeq;
     setCompareBusy(true);
     setCompareError(null);
     try {
@@ -2010,7 +2353,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         stepHz: 500,
         seed: 1,
       };
-      const res = await compareRunner(req, options.presetCompareOptions);
+      const res = await executePresetComparison(req);
+      if (disposed || seq !== compareRequestSeq) {
+        return [];
+      }
       const tracks: PresetComparisonTrack[] = res.items.map((item, idx) => {
         const palette = PRESET_OVERLAY_PALETTE[idx % PRESET_OVERLAY_PALETTE.length]!;
         const series = new OscilloscopeSeries(Math.max(OSCILLOSCOPE_CAPACITY, item.sampleCount), res.stride);
@@ -2046,11 +2392,16 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       showToast(`多预设对比完成：${tracks.map((t) => t.label).join(' vs ')}`);
       return tracks;
     } catch (error) {
+      if (disposed || seq !== compareRequestSeq) {
+        return [];
+      }
       const msg = error instanceof Error ? error.message : String(error);
       setCompareError(msg);
       throw error;
     } finally {
-      setCompareBusy(false);
+      if (!disposed && seq === compareRequestSeq) {
+        setCompareBusy(false);
+      }
     }
   }
 
@@ -2084,7 +2435,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     frictionState: replayCtrl.frictionState,
     ggSnapshot,
     baselineA: replayCtrl.baselineA,
-    detached: oscDetached,
     busyIo: replayCtrl.busyIo,
     units: () => view().units,
 
@@ -2102,6 +2452,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     removeLane(laneId: string): boolean {
+      const existingObs = laneResizeObservers.get(laneId);
+      if (existingObs) {
+        existingObs.disconnect();
+        laneResizeObservers.delete(laneId);
+      }
       const ok = multiLane.removeLane(laneId);
       if (ok) refreshLaneDerivedSignals();
       return ok;
@@ -2131,14 +2486,55 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     mountLaneCanvas(laneId: string, canvas: HTMLCanvasElement, mountOpts?: { readonly attachInteraction?: boolean }): () => void {
+      const prevObs = laneResizeObservers.get(laneId);
+      if (prevObs) {
+        prevObs.disconnect();
+        laneResizeObservers.delete(laneId);
+      }
       const unmount = multiLane.mountLaneCanvas(laneId, canvas, {
         attachInteraction: mountOpts?.attachInteraction ?? true,
       });
+      const initialSize = measureCanvasSize(canvas, 640, 160, 120, 64);
+      multiLane.resizeLane(laneId, initialSize.width, initialSize.height, initialSize.dpr);
       syncMultiLaneWithActiveSource();
       multiLane.renderAll();
+
+      let observer: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver((entries) => {
+          if (disposed) return;
+          const entry = entries[0];
+          const contentW = entry?.contentRect?.width ?? 0;
+          const contentH = entry?.contentRect?.height ?? 0;
+          const measured = contentW > 0 && contentH > 0
+            ? {
+                width: Math.max(120, Math.round(contentW)),
+                height: Math.max(64, Math.round(contentH)),
+                dpr: typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+                  ? window.devicePixelRatio
+                  : 1,
+              }
+            : measureCanvasSize(canvas, 640, 160, 120, 64);
+          multiLane.resizeLane(laneId, measured.width, measured.height, measured.dpr);
+          multiLane.renderAll();
+          refreshLaneDerivedSignals();
+        });
+        observer.observe(canvas);
+        laneResizeObservers.set(laneId, observer);
+      }
+
       return () => {
+        if (observer) {
+          observer.disconnect();
+          if (laneResizeObservers.get(laneId) === observer) {
+            laneResizeObservers.delete(laneId);
+          }
+          observer = null;
+        }
         unmount();
-        refreshLaneDerivedSignals();
+        if (!disposed) {
+          refreshLaneDerivedSignals();
+        }
       };
     },
 
@@ -2150,14 +2546,53 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     mountGgCanvas(canvas: HTMLCanvasElement): () => void {
+      ggResizeObserver?.disconnect();
+      ggResizeObserver = null;
       ggRenderer?.dispose();
-      ggRenderer = new GgDiagramRenderer(canvas);
+      const rendererInstance = new GgDiagramRenderer(canvas);
+      ggRenderer = rendererInstance;
+      const initialSize = measureCanvasSize(canvas, 240, 240, 80, 80);
+      rendererInstance.resize(initialSize.width, initialSize.height, initialSize.dpr);
       syncMultiLaneWithActiveSource();
-      ggRenderer.render();
-      setGgSnapshot(ggRenderer.getSnapshot());
+      rendererInstance.render();
+      setGgSnapshot(rendererInstance.getSnapshot());
+
+      let observer: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver((entries) => {
+          if (disposed || ggRenderer !== rendererInstance) return;
+          const entry = entries[0];
+          const contentW = entry?.contentRect?.width ?? 0;
+          const contentH = entry?.contentRect?.height ?? 0;
+          const measured = contentW > 0 && contentH > 0
+            ? {
+                width: Math.max(80, Math.round(contentW)),
+                height: Math.max(80, Math.round(contentH)),
+                dpr: typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+                  ? window.devicePixelRatio
+                  : 1,
+              }
+            : measureCanvasSize(canvas, 240, 240, 80, 80);
+          rendererInstance.resize(measured.width, measured.height, measured.dpr);
+          rendererInstance.render();
+          setGgSnapshot(rendererInstance.getSnapshot());
+        });
+        observer.observe(canvas);
+        ggResizeObserver = observer;
+      }
+
       return () => {
-        ggRenderer?.dispose();
-        ggRenderer = null;
+        if (observer) {
+          observer.disconnect();
+          if (ggResizeObserver === observer) {
+            ggResizeObserver = null;
+          }
+          observer = null;
+        }
+        if (ggRenderer === rendererInstance) {
+          ggRenderer.dispose();
+          ggRenderer = null;
+        }
       };
     },
 
@@ -2232,7 +2667,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     runPresetCompare,
 
     clearPresetCompare(): void {
+      compareRequestSeq += 1;
       batch(() => {
+        setCompareBusy(false);
         setCompareResults([]);
         setCompareError(null);
         setOscSourceMode(replayCtrl.sourceMode());
@@ -2253,11 +2690,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     drainFromBackend(): number {
-      const added = replayCtrl.drainFromBackend();
-      if (added > 0 && oscSourceMode() !== 'compare') {
-        syncMultiLaneWithActiveSource();
-      }
-      return added;
+      return drainFromBackendInternal(false);
     },
 
     renderFrame(): void {
@@ -2270,8 +2703,13 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     async returnToLive(): Promise<void> {
-      setFrozenAtFlag(null);
+      compareRequestSeq += 1;
+      batch(() => {
+        setCompareBusy(false);
+        setFrozenAtFlag(null);
+      });
       await replayCtrl.returnToLive();
+      if (disposed) return;
       multiLane.setCursorIndex(null, false, 'programmatic');
       setOscSourceMode('live');
       syncMultiLaneWithActiveSource();
@@ -2299,18 +2737,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         syncMultiLaneWithActiveSource();
       }
       return res;
-    },
-
-    async toggleDetachedWindow(): Promise<void> {
-      if (!capabilities().oscPopout) return;
-      if (oscDetached()) {
-        await closeDetachedOscWindow();
-        setOscDetached(false);
-        return;
-      }
-      await openDetachedOscWindow();
-      setOscDetached(true);
-      await replayCtrl.syncDetachedWindowBinary();
     },
 
     setUnits(units: LoadUnit): void {
@@ -2399,6 +2825,18 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   // Render loop, transport, worker boot, self-test, poster, dispose
   // =========================================================================
 
+  function getRendererTargetFrameIntervalMs(activeRenderer: RendererEngine): number {
+    if (typeof activeRenderer.getTargetFrameIntervalMs === 'function') {
+      const interval = activeRenderer.getTargetFrameIntervalMs();
+      if (Number.isFinite(interval) && interval >= 0) return interval;
+    }
+    const telInterval = activeRenderer.getGraphicsTelemetry?.()?.targetFrameIntervalMs;
+    if (typeof telInterval === 'number' && Number.isFinite(telInterval) && telInterval >= 0) {
+      return telInterval;
+    }
+    return computeFpsCapIntervalMs(graphicsSettingsSig().fpsCap);
+  }
+
   function stepRenderLoop(nowMs: number): void {
     if (disposed) return;
     rafId = requestAnimationFrame(stepRenderLoop);
@@ -2406,41 +2844,52 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     lastRafMs = nowMs;
 
     pullLatestFrame(false);
-    oscilloscopeStack.drainFromBackend();
-    if (!oscDetached()) {
-      oscilloscopeStack.renderFrame();
-    }
+    drainFromBackendInternal(true, nowMs);
+    oscilloscopeStack.renderFrame();
 
     if (renderer && hasLatestFrame && !renderInFlight) {
-      renderInFlight = true;
-      const cfg = getFullConfig();
-      const framePayload = {
-        core: latestCore,
-        extension: latestExtension,
-        frameSeq: latestFrameSeq,
-        simTime: simTime(),
-      };
-      void renderer.renderFrame(framePayload, dtS, cfg).then(
-        () => {
-          if (renderer) {
-            setGraphicsTelemetry(renderer.getGraphicsTelemetry());
-          }
-          if (workerReady && !appReady()) {
-            maybeFireAppReady();
-          }
-        },
-        () => {
-          // Ignore transient per-frame render failure.
-        },
-      ).finally(() => {
-        renderInFlight = false;
-      });
+      const targetIntervalMs = getRendererTargetFrameIntervalMs(renderer);
+      const forceRender = rigRenderDirty;
+      if (shouldRenderRigFrame(nowMs, lastRigRenderMs, targetIntervalMs, forceRender)) {
+        const rigDtS = Number.isFinite(lastRigRenderMs)
+          ? Math.min(0.1, Math.max(0.001, (nowMs - lastRigRenderMs) / 1000))
+          : dtS;
+        lastRigRenderMs = nowMs;
+        rigRenderDirty = false;
+        renderInFlight = true;
+        const cfg = getFullConfig();
+        const framePayload = {
+          core: latestCore,
+          extension: latestExtension,
+          frameSeq: latestFrameSeq,
+          simTime: simTime(),
+        };
+        void renderer.renderFrame(framePayload, rigDtS, cfg).then(
+          () => {
+            if (renderer) {
+              setGraphicsTelemetry(renderer.getGraphicsTelemetry());
+            }
+            if (workerReady && !appReady()) {
+              maybeFireAppReady();
+            }
+          },
+          () => {
+            // Ignore transient per-frame render failure.
+          },
+        ).finally(() => {
+          renderInFlight = false;
+        });
+      }
     }
   }
 
   function startLoop(): void {
     if (rafId !== 0 || typeof requestAnimationFrame === 'undefined') return;
     lastRafMs = 0;
+    lastRigRenderMs = Number.NEGATIVE_INFINITY;
+    rigRenderDirty = true;
+    lastLiveDerivedRefreshMs = Number.NEGATIVE_INFINITY;
+    liveDerivedRefreshPending = false;
     rafId = requestAnimationFrame(stepRenderLoop);
   }
 
@@ -2452,61 +2901,94 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   async function bootWorker(): Promise<BackendReady> {
-    if (isDetachedOscilloscopeWindow()) {
-      return {
-        protocolVersion: 5,
-        sessionId: 'detached-oscilloscope',
-        transport: 'transferable',
-        config: getFullConfig(),
-        revisions: revisions(),
-        physicsConfigHash: '',
-        experimentConfigHash: '',
-        staticFeatures: null as unknown as StaticFeatures,
-        warnings: [],
-      } as unknown as BackendReady;
+    if (disposed) {
+      throw new ProtocolException('E_DISPOSED', 'Workstation store has been disposed');
     }
     setBootError(null);
     const activeClient = options.clientFactory
       ? options.clientFactory()
       : createPhysicsWorkerClient({ requestTimeoutMs: 20_000, disposeTimeoutMs: 5_000 });
     client = activeClient;
-    const cfg = getFullConfig();
-    const ready = await activeClient.init({
-      protocolVersion: 5,
-      sessionId: `workstation-${Date.now()}`,
-      epoch: 1,
-      config: cfg,
-      stepHz: 500,
-      seed: 0,
-      transport: 'auto',
-      recordReplay: true,
-    });
-    workerReady = true;
-    bootMilestones.transport = ready.transport;
-    syncBootGlobal();
-    batch(() => {
-      setSpec({ ...ready.config.spec });
-      setSetup({ ...ready.config.setup });
-      setCondition({ ...ready.config.condition, venue: 'rig' });
-      setInput({ ...ready.config.input });
-      setRevisions({ ...ready.revisions });
-      setPhysicsConfigHash(ready.physicsConfigHash);
-      setExperimentConfigHash(ready.experimentConfigHash);
-      setStaticFeatures(ready.staticFeatures);
-      setTransportMode(ready.transport);
-      setWarnings(ready.warnings);
-    });
-    maybeFireShellReady();
-    pullLatestFrame(true);
-    oscilloscopeStack.drainFromBackend();
-    if (options.autoStart !== false) {
-      await activeClient.control('play');
-      setRunning(true);
-    } else {
-      await activeClient.control('pause');
-      setRunning(false);
+    try {
+      const cfg = getFullConfig();
+      const ready = await activeClient.init({
+        protocolVersion: 5,
+        sessionId: `workstation-${Date.now()}`,
+        epoch: 1,
+        config: cfg,
+        stepHz: 500,
+        seed: 0,
+        transport: 'auto',
+        recordReplay: true,
+      });
+      if (disposed) {
+        if (client === activeClient) client = null;
+        try {
+          await activeClient.dispose();
+        } catch {
+          // Ignore disposal errors after store teardown.
+        }
+        throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during worker boot');
+      }
+      workerReady = true;
+      bootMilestones.transport = ready.transport;
+      syncBootGlobal();
+      batch(() => {
+        setSpec({ ...ready.config.spec });
+        setSetup({ ...ready.config.setup });
+        setCondition({ ...ready.config.condition, venue: 'rig' });
+        setInput({ ...ready.config.input });
+        setRevisions({ ...ready.revisions });
+        setPhysicsConfigHash(ready.physicsConfigHash);
+        setExperimentConfigHash(ready.experimentConfigHash);
+        setStaticFeatures(ready.staticFeatures);
+        setTransportMode(ready.transport);
+        setWarnings(ready.warnings);
+      });
+      maybeFireShellReady();
+      pullLatestFrame(true);
+      oscilloscopeStack.drainFromBackend();
+      if (options.autoStart !== false) {
+        await activeClient.control('play');
+        if (disposed) {
+          if (client === activeClient) client = null;
+          try {
+            await activeClient.dispose();
+          } catch {
+            // Ignore disposal errors after store teardown.
+          }
+          throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during worker start');
+        }
+        setRunning(true);
+      } else {
+        await activeClient.control('pause');
+        if (disposed) {
+          if (client === activeClient) client = null;
+          try {
+            await activeClient.dispose();
+          } catch {
+            // Ignore disposal errors after store teardown.
+          }
+          throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during worker pause');
+        }
+        setRunning(false);
+      }
+      return ready;
+    } catch (error) {
+      if (client === activeClient) {
+        client = null;
+      }
+      try {
+        await activeClient.dispose();
+      } catch {
+        // Ignore cleanup errors on failed boot.
+      }
+      if (!disposed) {
+        const msg = error instanceof Error ? error.message : String(error);
+        setBootError(msg);
+      }
+      throw error;
     }
-    return ready;
   }
 
   async function play(): Promise<void> {
@@ -2518,7 +3000,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       await client.control('play');
     }
     setRunning(true);
-    replayCtrl.syncDetachedPlaybackState();
   }
 
   async function pause(): Promise<void> {
@@ -2526,7 +3007,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       await client.control('pause');
     }
     setRunning(false);
-    replayCtrl.syncDetachedPlaybackState();
+    rigRenderDirty = true;
+    refreshLaneDerivedSignals();
   }
 
   async function toggleRunning(): Promise<void> {
@@ -2554,7 +3036,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       await client.control('stepForward');
       pullLatestFrame(true);
       oscilloscopeStack.drainFromBackend();
-      replayCtrl.syncDetachedPlaybackState();
       return;
     }
 
@@ -2575,7 +3056,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       pullLatestFrame(true);
       oscilloscopeStack.scrubToIndex(activeReplay.sampleIndex, true);
     }
-    replayCtrl.syncDetachedPlaybackState();
   }
 
   async function setPlaybackRate(rate: PlaybackRate): Promise<void> {
@@ -2666,12 +3146,19 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   async function dispose(): Promise<void> {
     if (disposed) return;
     disposed = true;
+    compareRequestSeq += 1;
     stopLoop();
     dismissToast();
     rigViewport.unmountViewport();
+    for (const obs of laneResizeObservers.values()) {
+      obs.disconnect();
+    }
+    laneResizeObservers.clear();
+    ggResizeObserver?.disconnect();
+    ggResizeObserver = null;
+    presetCompareWorkerClient?.dispose();
+    presetCompareWorkerClient = null;
     multiLane.dispose();
-    frictionRenderer?.dispose();
-    frictionRenderer = null;
     ggRenderer?.dispose();
     ggRenderer = null;
     replayCtrl.dispose();
@@ -2686,8 +3173,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       }
     }
   }
-
-  void SKETCH_PLATE_REGISTRY;
 
   const store: WorkstationStore = {
     setupTabs,
@@ -2758,14 +3243,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     getPickingStats: () => (renderer ? renderer.getPickingStats() : pickingStats()),
     getOscPerfStats: () => ({
       multiLane: multiLane.getPerfStats(),
-      friction: (replayCtrl.getFrictionRenderer() ?? frictionRenderer)?.getPerfStats() ?? null,
+      friction: replayCtrl.getFrictionRenderer()?.getPerfStats() ?? null,
       gg: ggRenderer ? ggRenderer.getPerfStats() : null,
     }),
     resetOscPerfStats: () => {
       for (const lane of multiLane.getLaneConfigs()) {
         multiLane.getLaneRenderer(lane.id)?.resetPerfStats();
       }
-      (replayCtrl.getFrictionRenderer() ?? frictionRenderer)?.resetPerfStats();
+      replayCtrl.getFrictionRenderer()?.resetPerfStats();
     },
     getLiveSeries: () => replayCtrl.getLiveSeries(),
     getActiveSeries: () => getPrimaryDisplaySeries() ?? replayCtrl.getActiveSeries(),
@@ -2778,7 +3263,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     captureSnapshot: async () => (client && client.isReady ? client.captureSnapshot() : null),
     pullLatestFrame: (forceSync = true) => pullLatestFrame(forceSync),
     getMultiLane: () => multiLane,
-    getFrictionRenderer: () => frictionRenderer,
+    getFrictionRenderer: () => replayCtrl.getFrictionRenderer(),
     getGgRenderer: () => ggRenderer,
   });
 
@@ -2875,8 +3360,6 @@ function createWorkstationSmokeAdapter(store: WorkstationStore): WorkbenchSmokeH
       importReplayFile: (input: File | ArrayBuffer | Uint8Array) =>
         store.oscilloscopeStack.importReplayFile(input),
       returnToLive: () => store.oscilloscopeStack.returnToLive(),
-      getLiveSeries: () => (diag ? diag.getLiveSeries() : new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY)),
-      baselineA: () => store.oscilloscopeStack.baselineA(),
     },
   };
 }
@@ -2924,7 +3407,7 @@ export function getWorkstationStore(): WorkstationStore {
         getCompletedRequest: () => singletonWorkstationStore!.sweep.getCompletedRequest(),
       };
     }
-    if (isTauriDesktop() && !isDetachedOscilloscopeWindow()) {
+    if (isTauriDesktop()) {
       startDesktopSmokeDriverIfConfigured(createWorkstationSmokeAdapter(singletonWorkstationStore));
     }
   }

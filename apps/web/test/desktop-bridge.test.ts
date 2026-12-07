@@ -6,37 +6,22 @@ import {
   type SweepResultV1,
 } from '@fs01/protocol';
 import {
-  OSCILLOSCOPE_CAPACITY,
-  OSCILLOSCOPE_SAMPLE_STRIDE,
-  OscilloscopeSeries,
-} from '@fs01/oscilloscope';
-import {
-  OSC_FRAME_BASELINE_A,
-  OSC_FRAME_FULL_SNAPSHOT,
-  OSC_FRAME_LIVE_BATCH,
   SWEEP_FRAME_CELL_BATCH,
   SWEEP_FRAME_FINAL_RESULT,
   TauriBinaryChannel,
   TauriNativeSweepRunner,
   decodeOpenReplayBinaryResponse,
-  decodeOscBinaryFrame,
   decodeSweepCellBatchFrame,
   decodeSweepFinalResultFrame,
   isTauriDesktop,
   mapDesktopError,
   openNativeReplayFile,
-  packSeriesChronologicalBytes,
-  pushOscBaselineABinary,
-  pushOscLiveBatchBinary,
   saveNativeBinaryFile,
   tauriListen,
   type NativeSweepRunner,
 } from '../src/platform/desktop';
 import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
-import { createReplayOscilloscopeController } from '../src/domain/replay/controller';
 import { createSweepController } from '../src/domain/sweep/controller';
-import { createDesktopOscBridge } from '../src/app/composition/platform-ports';
-import { createWorkstationStore } from '../src/app/composition/workstation';
 
 function installMockTauriInternals() {
   const callbacks = new Map<number, (payload: unknown) => void>();
@@ -415,86 +400,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     });
   });
 
-  it('encodes and decodes 6,000-frame oscilloscope ring snapshots and Pin A purely in binary', async () => {
-    const mock = installMockTauriInternals();
-    mock.invokeSpy.mockResolvedValue(4);
-
-    // Wrapped ring chronological packing
-    const series = new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY);
-    const batch1 = new Float64Array(4_500 * OSCILLOSCOPE_SAMPLE_STRIDE);
-    for (let i = 0; i < 4_500; i += 1) batch1[i * OSCILLOSCOPE_SAMPLE_STRIDE] = i + 1;
-    const batch2 = new Float64Array(2_500 * OSCILLOSCOPE_SAMPLE_STRIDE);
-    for (let i = 0; i < 2_500; i += 1) batch2[i * OSCILLOSCOPE_SAMPLE_STRIDE] = 4_501 + i;
-    series.appendBatch(batch1, 4_500, true);
-    series.appendBatch(batch2, 2_500, false);
-
-    const stride = OSCILLOSCOPE_SAMPLE_STRIDE;
-    const packed = packSeriesChronologicalBytes(series);
-    expect(packed.byteLength).toBe(6_000 * stride * 8); // exact 6000 * 84 * 8 = 4,032,000 B
-    const unpackedF64 = new Float64Array(packed.buffer);
-    expect(unpackedF64[0]).toBe(1001);
-    expect(unpackedF64[(6_000 - 1) * stride]).toBe(7000);
-
-    // Live batch push uses raw Uint8Array (zero JSON)
-    await pushOscLiveBatchBinary(batch2.subarray(0, 4 * stride), 4, false, 0);
-    const [cmd, rawBody, opts] = mock.invokeSpy.mock.calls[0]!;
-    expect(cmd).toBe('fs01_osc_push_binary');
-    expect(rawBody).toBeInstanceOf(Uint8Array);
-    expect((rawBody as Uint8Array).byteLength).toBe(4 * stride * 8);
-    expect((opts as { headers: Record<string, string> }).headers['x-fs01-osc-kind']).toBe('live-batch');
-
-    // Decode live batch frame (0x01)
-    const liveBuf = new ArrayBuffer(16 + 2 * stride * 8);
-    const lv = new DataView(liveBuf);
-    lv.setUint8(0, OSC_FRAME_LIVE_BATCH);
-    lv.setUint8(1, 1);
-    lv.setUint32(4, 2, true);
-    lv.setUint32(8, 3, true);
-    lv.setFloat64(16, 99, true);
-    const decodedLive = decodeOscBinaryFrame(liveBuf);
-    expect(decodedLive.kind).toBe('live-batch');
-    if (decodedLive.kind === 'live-batch') {
-      expect(decodedLive.reset).toBe(true);
-      expect(decodedLive.sampleCount).toBe(2);
-      expect(decodedLive.droppedCount).toBe(3);
-      expect(decodedLive.words[0]).toBe(99);
-    }
-
-    // Decode full snapshot frame (0x02)
-    const snapBuf = new ArrayBuffer(16 + packed.byteLength);
-    const sv = new DataView(snapBuf);
-    sv.setUint8(0, OSC_FRAME_FULL_SNAPSHOT);
-    sv.setUint8(1, 0);
-    sv.setUint32(4, 6_000, true);
-    sv.setUint32(8, 5, true);
-    new Uint8Array(snapBuf, 16).set(packed);
-    const decodedSnap = decodeOscBinaryFrame(snapBuf);
-    expect(decodedSnap.kind).toBe('full-snapshot');
-    if (decodedSnap.kind === 'full-snapshot') {
-      expect(decodedSnap.sampleCount).toBe(6_000);
-      expect(decodedSnap.words[0]).toBe(1001);
-      expect(decodedSnap.words[(6_000 - 1) * stride]).toBe(7000);
-    }
-
-    // Decode Pin A baseline frame (0x03)
-    const label = new TextEncoder().encode('Pin A Test');
-    const headerPadded = (8 + label.byteLength + 7) & ~7;
-    const baseBuf = new ArrayBuffer(headerPadded + stride * 8);
-    const baseView = new DataView(baseBuf);
-    baseView.setUint8(0, OSC_FRAME_BASELINE_A);
-    baseView.setUint16(2, label.byteLength, true);
-    baseView.setUint32(4, 1, true);
-    new Uint8Array(baseBuf, 8, label.byteLength).set(label);
-    baseView.setFloat64(headerPadded, 777, true);
-    const decodedBase = decodeOscBinaryFrame(baseBuf);
-    expect(decodedBase.kind).toBe('baseline-a');
-    if (decodedBase.kind === 'baseline-a') {
-      expect(decodedBase.label).toBe('Pin A Test');
-      expect(decodedBase.sampleCount).toBe(1);
-      expect(decodedBase.words[0]).toBe(777);
-    }
-  });
-
   it('TauriNativeSweepRunner streams cell batches and resolves final result over binary channel', async () => {
     const mock = installMockTauriInternals();
     const cfg = createDefaultRigConfig();
@@ -741,140 +646,6 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     await rejectionExpectation;
   });
 
-  it('pushOscBaselineABinary percent-encodes middle-dot (·) and Chinese labels in x-fs01-label', async () => {
-    const mock = installMockTauriInternals();
-    mock.invokeSpy.mockResolvedValue(2);
-
-    const series = new OscilloscopeSeries(OSCILLOSCOPE_CAPACITY);
-    const words = new Float64Array(2 * OSCILLOSCOPE_SAMPLE_STRIDE);
-    words[0] = 1;
-    words[OSCILLOSCOPE_SAMPLE_STRIDE] = 2;
-    series.appendBatch(words, 2, true);
-
-    const label = '基准配置 · 高下压力 (前软/后硬)';
-    await pushOscBaselineABinary(label, series);
-
-    const [cmd, body, opts] = mock.invokeSpy.mock.calls[0]!;
-    expect(cmd).toBe('fs01_osc_push_binary');
-    expect(body).toBeInstanceOf(Uint8Array);
-    expect((body as Uint8Array).byteLength).toBe(2 * OSCILLOSCOPE_SAMPLE_STRIDE * 8);
-    const headers = (opts as { headers: Record<string, string> }).headers;
-    expect(headers['x-fs01-osc-kind']).toBe('baseline-a');
-    expect(headers['x-fs01-label']).toBe(encodeURIComponent(label));
-    expect(headers['x-fs01-label']).toContain('%C2%B7');
-    // Strictly ASCII header value so Fetch/WebView Headers never throws TypeError.
-    expect(/^[\x20-\x7E]*$/.test(headers['x-fs01-label']!)).toBe(true);
-    expect(decodeURIComponent(headers['x-fs01-label']!)).toBe(label);
-  });
-
-  it('replay controller serializes and coalesces detached live-batch binary pushes under backpressure', async () => {
-    const mock = installMockTauriInternals();
-
-    const resolvers: Array<() => void> = [];
-    const observedCalls: Array<{
-      seqs: number[];
-      reset: string;
-      dropped: string;
-    }> = [];
-    let inFlightCount = 0;
-    let maxInFlight = 0;
-
-    mock.invokeSpy.mockImplementation((cmd: string, body: unknown, opts?: { headers?: Record<string, string> }) => {
-      if (cmd !== 'fs01_osc_push_binary') return Promise.resolve(true);
-      inFlightCount += 1;
-      maxInFlight = Math.max(maxInFlight, inFlightCount);
-
-      const u8 = body as Uint8Array;
-      const f64 = new Float64Array(u8.buffer, u8.byteOffset, u8.byteLength / 8);
-      const count = f64.length / OSCILLOSCOPE_SAMPLE_STRIDE;
-      const seqs: number[] = [];
-      for (let i = 0; i < count; i += 1) {
-        seqs.push(f64[i * OSCILLOSCOPE_SAMPLE_STRIDE]!);
-      }
-      observedCalls.push({
-        seqs,
-        reset: opts?.headers?.['x-fs01-reset'] ?? '0',
-        dropped: opts?.headers?.['x-fs01-dropped'] ?? '0',
-      });
-
-      return new Promise<number>((resolve) => {
-        resolvers.push(() => {
-          inFlightCount -= 1;
-          resolve(count);
-        });
-      });
-    });
-
-    const makeBatch = (startSeq: number, count: number, reset: boolean, droppedCount: number) => {
-      const words = new Float64Array(count * OSCILLOSCOPE_SAMPLE_STRIDE);
-      for (let i = 0; i < count; i += 1) {
-        words[i * OSCILLOSCOPE_SAMPLE_STRIDE] = startSeq + i;
-      }
-      return { words, sampleCount: count, reset, droppedCount };
-    };
-
-    const drainedQueue = [
-      makeBatch(1, 2, true, 0),
-      makeBatch(3, 2, false, 1),
-      makeBatch(5, 2, false, 2),
-    ];
-
-    const fakeClient = {
-      isReady: true,
-      drainTelemetrySamples: () => drainedQueue.shift() ?? null,
-    } as unknown as PhysicsWorkerClient;
-
-    const controller = createReplayOscilloscopeController({
-      getClient: () => fakeClient,
-      getUnits: () => 'N',
-      getSetupLabel: () => '基准 · Setup',
-      getReplaySession: () => null,
-      setReplaySession: () => undefined,
-      setRunning: () => undefined,
-      pullLatestFrame: () => false,
-      showToast: () => undefined,
-      isOscDetached: () => true,
-      oscBridge: createDesktopOscBridge(),
-    });
-
-    const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-
-    // Trigger 3 back-to-back rAF drains while IPC call #1 is still pending.
-    controller.drainFromBackend();
-    controller.drainFromBackend();
-    controller.drainFromBackend();
-
-    await flushMicrotasks();
-
-    expect(observedCalls).toHaveLength(1);
-    expect(observedCalls[0]).toEqual({ seqs: [1, 2], reset: '1', dropped: '0' });
-    expect(maxInFlight).toBe(1);
-
-    // Complete first IPC call; queued batches 2 and 3 must coalesce into a single ordered second push.
-    resolvers.shift()!();
-    await flushMicrotasks();
-
-    expect(observedCalls).toHaveLength(2);
-    expect(observedCalls[1]).toEqual({ seqs: [3, 4, 5, 6], reset: '0', dropped: '3' });
-    expect(maxInFlight).toBe(1);
-
-    // While call #2 is still in flight, queue a normal batch followed by a reset batch:
-    // the reset batch must discard the stale pre-reset queued samples.
-    drainedQueue.push(makeBatch(7, 2, false, 0), makeBatch(100, 1, true, 0));
-    controller.drainFromBackend();
-    controller.drainFromBackend();
-    resolvers.shift()!();
-    await flushMicrotasks();
-
-    expect(observedCalls).toHaveLength(3);
-    expect(observedCalls[2]).toEqual({ seqs: [100], reset: '1', dropped: '0' });
-    expect(maxInFlight).toBe(1);
-
-    resolvers.shift()!();
-    await flushMicrotasks();
-    controller.dispose();
-  });
-
   it('P2-3: tauriListen unregisters callback when plugin:event|listen rejects and mapDesktopError aligns with PROTOCOL_ERROR_CODES', async () => {
     const mock = installMockTauriInternals();
     mock.invokeSpy.mockRejectedValueOnce({
@@ -883,7 +654,7 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
       fatal: false,
     });
 
-    await expect(tauriListen('fs01:osc-control', () => undefined)).rejects.toMatchObject({
+    await expect(tauriListen('fs01:test-event', () => undefined)).rejects.toMatchObject({
       name: 'ProtocolError',
       code: 'E_UNSUPPORTED',
     });
@@ -909,99 +680,5 @@ describe('R5-1 Tauri Desktop Hybrid Bridge', () => {
     expect(cmd).toBe('fs01_save_binary_file');
     expect(body).toBeInstanceOf(Uint8Array);
     expect((opts as { headers: Record<string, string> }).headers['x-fs01-format']).toBe('png');
-  });
-
-  it('P2-5: ensureDesktopOscListeners deduplicates concurrent popout calls, rolls back on open failure, and syncUnits/playback broadcast sendOscControl', async () => {
-    const mock = installMockTauriInternals();
-    let listenCount = 0;
-    const oscControlMessages: Array<Record<string, unknown>> = [];
-    let failOpenWindow = false;
-
-    mock.invokeSpy.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
-      if (cmd === 'plugin:event|listen') {
-        listenCount += 1;
-        return Promise.resolve(listenCount);
-      }
-      if (cmd === 'plugin:event|unlisten') return Promise.resolve(null);
-      if (cmd === 'fs01_osc_push_binary') return Promise.resolve(0);
-      if (cmd === 'fs01_osc_send_control') {
-        oscControlMessages.push((args?.message ?? {}) as Record<string, unknown>);
-        return Promise.resolve(null);
-      }
-      if (cmd === 'fs01_osc_open_window') {
-        if (failOpenWindow) return Promise.reject({ code: 'E_INTERNAL', message: 'window open failed' });
-        return Promise.resolve(true);
-      }
-      if (cmd === 'fs01_osc_close_window') return Promise.resolve(true);
-      return Promise.resolve(true);
-    });
-
-    const fakeClient = {
-      isReady: true,
-      isRunning: true,
-      control: vi.fn(async () => ({ revisions: { geometryRevision: 1, setupRevision: 1 }, inputEventSeq: 0 })),
-      readLatestFrame: () => null,
-      drainTelemetrySamples: () => null,
-      dispose: vi.fn(async () => undefined),
-    } as unknown as PhysicsWorkerClient;
-
-    const store = createWorkstationStore({
-      storage: null,
-      clientFactory: () => fakeClient,
-      autoStart: false,
-    });
-
-    // Inject ready fake client by stubbing init
-    (fakeClient as unknown as { init: () => Promise<unknown> }).init = async () => ({
-      protocolVersion: 5,
-      sessionId: 'test',
-      transport: 'transferable',
-      config: createDefaultRigConfig(),
-      revisions: { geometryRevision: 1, setupRevision: 1 },
-      physicsConfigHash: 'a'.repeat(64),
-      experimentConfigHash: 'b'.repeat(64),
-      staticFeatures: null,
-      warnings: [],
-    });
-    await store.bootWorker();
-
-    try {
-      // 1. Failed open window MUST keep oscilloscopeStack.detached() === false!
-      failOpenWindow = true;
-      const err1 = await store.oscilloscopeStack.toggleDetachedWindow().catch((e: unknown) => e);
-      expect(err1).toBeInstanceOf(Error);
-      expect(store.oscilloscopeStack.detached()).toBe(false);
-
-      // 2. Successful popout sets detached=true, then setUnits & playback controls broadcast sendOscControl.
-      failOpenWindow = false;
-      await store.oscilloscopeStack.toggleDetachedWindow();
-      expect(store.oscilloscopeStack.detached()).toBe(true);
-
-      oscControlMessages.length = 0;
-      store.oscilloscopeStack.setUnits('kg');
-      expect(oscControlMessages.some((m) => m.action === 'units' && m.units === 'kg')).toBe(true);
-
-      oscControlMessages.length = 0;
-      await store.pause();
-      expect(oscControlMessages.some((m) => m.action === 'sync-state' && m.running === false)).toBe(true);
-
-      oscControlMessages.length = 0;
-      await store.play();
-      expect(oscControlMessages.some((m) => m.action === 'sync-state' && m.running === true)).toBe(true);
-
-      oscControlMessages.length = 0;
-      await store.stepFrame('forward');
-      expect(oscControlMessages.some((m) => m.action === 'sync-state' && m.running === false)).toBe(true);
-
-      oscControlMessages.length = 0;
-      await store.resetDynamics();
-      expect(oscControlMessages.some((m) => m.action === 'sync-state' && m.cursorIndex === null)).toBe(true);
-
-      // Clean close flips detached back to false.
-      await store.oscilloscopeStack.toggleDetachedWindow();
-      expect(store.oscilloscopeStack.detached()).toBe(false);
-    } finally {
-      await store.dispose();
-    }
   });
 });

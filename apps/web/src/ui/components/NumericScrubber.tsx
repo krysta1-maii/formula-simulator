@@ -67,6 +67,7 @@ export function NumericScrubber(props: NumericScrubberProps) {
   };
 
   const commitDraft = () => {
+    if (!editing()) return;
     const parsed = Number(draft().trim());
     setEditing(false);
     if (!Number.isFinite(parsed)) return;
@@ -161,6 +162,7 @@ export function NumericScrubber(props: NumericScrubberProps) {
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
+        onLostPointerCapture={handlePointerUp}
         onDblClick={enterEdit}
         onKeyDown={handleKeyDown}
       >

@@ -15,17 +15,6 @@ import {
   type SeriesSummaryDelta, type WaveformViewportSnapshot,
 } from '@fs01/oscilloscope';
 import type { FileSink } from '../ports/file-sink';
-import type { OscBridgePort } from '../ports/osc-bridge';
-import type {
-  DockOscilloscopeViewModelAccessors,
-  OscilloscopeViewModel,
-} from './oscilloscope-view-model';
-
-export type {
-  DockOscilloscopeViewModelAccessors,
-  OscilloscopeBaselineInfo,
-  OscilloscopeViewModel,
-} from './oscilloscope-view-model';
 
 export interface PinnedBaselineA {
   readonly label: string;
@@ -46,11 +35,8 @@ export interface ReplayControllerHost {
   setRunning(running: boolean): void;
   pullLatestFrame(forceSync?: boolean): boolean;
   showToast(message: string, durationMs?: number): void;
-  isOscDetached?(): boolean;
   /** Optional injected binary file sink for native desktop save/open dialogs. */
   readonly fileSink?: FileSink;
-  /** Optional injected cross-window binary oscilloscope bridge port. */
-  readonly oscBridge?: OscBridgePort;
 }
 
 export interface ReplayImportResult {
@@ -115,121 +101,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
   let disposed = false;
 
   const fileSink = host.fileSink;
-  const oscBridge = host.oscBridge;
-  const isOscBridgeReady = (): boolean => Boolean(oscBridge?.isAvailable());
-
-  // Serialized + coalesced detached oscilloscope binary IPC queue (A-P1-3).
-  interface QueuedOscLiveBatch {
-    chunks: Float64Array[];
-    sampleCount: number;
-    reset: boolean;
-    droppedCount: number;
-  }
-  let oscBinaryTail: Promise<void> = Promise.resolve();
-  let oscLivePushInFlight = false;
-  let oscLivePending: QueuedOscLiveBatch | null = null;
-
-  function enqueueOscBinaryTask<T>(fn: () => Promise<T>): Promise<T> {
-    const run = oscBinaryTail.then(() => fn());
-    oscBinaryTail = run.then(() => undefined, () => undefined);
-    return run;
-  }
-
-  function clearPendingOscLivePush(): void {
-    oscLivePending = null;
-  }
-
-  async function flushOscLiveBatchQueue(): Promise<void> {
-    try {
-      while (!disposed && oscLivePending !== null) {
-        if (!host.isOscDetached?.() || sourceMode() !== 'live' || !isOscBridgeReady()) {
-          oscLivePending = null;
-          break;
-        }
-        const batchToSend = oscLivePending;
-        oscLivePending = null;
-
-        let merged: Float64Array;
-        if (batchToSend.chunks.length === 0) {
-          merged = new Float64Array(0);
-        } else if (batchToSend.chunks.length === 1) {
-          merged = batchToSend.chunks[0]!;
-        } else {
-          merged = new Float64Array(batchToSend.sampleCount * OSCILLOSCOPE_SAMPLE_STRIDE);
-          let off = 0;
-          for (const chunk of batchToSend.chunks) {
-            merged.set(chunk, off);
-            off += chunk.length;
-          }
-        }
-
-        await enqueueOscBinaryTask(() =>
-          oscBridge!.pushLiveBatch(
-            merged,
-            batchToSend.sampleCount,
-            batchToSend.reset,
-            batchToSend.droppedCount,
-          ),
-        ).catch(() => undefined);
-      }
-    } finally {
-      oscLivePushInFlight = false;
-      if (!disposed && oscLivePending !== null) {
-        oscLivePushInFlight = true;
-        void flushOscLiveBatchQueue();
-      }
-    }
-  }
-
-  function enqueueOscLiveBatchPush(
-    words: Float64Array,
-    sampleCount: number,
-    reset: boolean,
-    droppedCount: number,
-  ): void {
-    if (disposed) return;
-    const wordLen = sampleCount * OSCILLOSCOPE_SAMPLE_STRIDE;
-    const copied = wordLen > 0 ? words.slice(0, wordLen) : new Float64Array(0);
-    const clampedDropped = Math.max(0, Math.trunc(droppedCount));
-
-    if (reset || oscLivePending === null) {
-      oscLivePending = {
-        chunks: wordLen > 0 ? [copied] : [],
-        sampleCount,
-        reset,
-        droppedCount: clampedDropped,
-      };
-    } else {
-      if (wordLen > 0) {
-        oscLivePending.chunks.push(copied);
-      }
-      oscLivePending.sampleCount += sampleCount;
-      oscLivePending.droppedCount += clampedDropped;
-    }
-
-    // Cap coalesced payload to ring capacity (newest 6,000 frames) so backpressure
-    // never exceeds host OSC_MAX_SNAPSHOT_BYTES or leaks memory.
-    if (oscLivePending.sampleCount > OSCILLOSCOPE_CAPACITY) {
-      let excess = oscLivePending.sampleCount - OSCILLOSCOPE_CAPACITY;
-      while (excess > 0 && oscLivePending.chunks.length > 0) {
-        const head = oscLivePending.chunks[0]!;
-        const headSamples = Math.floor(head.length / OSCILLOSCOPE_SAMPLE_STRIDE);
-        if (headSamples <= excess) {
-          oscLivePending.chunks.shift();
-          excess -= headSamples;
-          oscLivePending.sampleCount -= headSamples;
-        } else {
-          oscLivePending.chunks[0] = head.subarray(excess * OSCILLOSCOPE_SAMPLE_STRIDE);
-          oscLivePending.sampleCount -= excess;
-          excess = 0;
-        }
-      }
-    }
-
-    if (oscLivePushInFlight) return;
-    oscLivePushInFlight = true;
-    void flushOscLiveBatchQueue();
-  }
 
   const activeSeries = (): OscilloscopeSeries =>
     sourceMode() === 'file' ? fileSeries : liveSeries;
@@ -359,14 +230,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setTotalDropped((prev) => prev + batchData.droppedCount);
     }
     liveSeries.appendBatch(batchData.words, batchData.sampleCount, batchData.reset);
-    if (host.isOscDetached?.() && sourceMode() === 'live' && isOscBridgeReady()) {
-      enqueueOscLiveBatchPush(
-        batchData.words,
-        batchData.sampleCount,
-        batchData.reset,
-        batchData.droppedCount,
-      );
-    }
 
     if (sourceMode() === 'live') {
       syncSeriesStats();
@@ -511,20 +374,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     }
   }
 
-  /** Broadcasts lightweight scalar playback & cursor state to the detached oscilloscope window. */
-  function syncDetachedPlaybackState(): void {
-    if (!host.isOscDetached?.() || !isOscBridgeReady()) return;
-    void oscBridge!.sendControl({
-      sourceWindow: 'main',
-      action: 'sync-state',
-      units: host.getUnits(),
-      cursorIndex: cursorIndex(),
-      running: host.getRunning?.() ?? true,
-      isReplay: host.getReplaySession() !== null,
-      sourceMode: sourceMode(),
-    }).catch(() => undefined);
-  }
-
   /** Called by workbenchStore when TopBar ±10ms step moves the active replay/live sample. */
   function syncCursorFromWorkbench(session: ReplaySessionInfo | null): void {
     if (session) {
@@ -539,7 +388,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       waveformRenderer?.setCursorIndex(clamped, true);
       refreshCursorReadout(clamped);
       syncFrictionFromSeriesIndex(clamped, true);
-      syncDetachedPlaybackState();
       return;
     }
     // Live stepForward without replay session: place cursor on latest live sample.
@@ -553,7 +401,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       refreshCursorReadout(latestIdx);
       syncFrictionFromSeriesIndex(latestIdx, false);
     }
-    syncDetachedPlaybackState();
   }
 
   /** Exits replay/file inspection and returns cleanly to live streaming with zero pollution. */
@@ -603,18 +450,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setCursorReadout(null);
     }
     recomputeSummary(true);
-    if (host.isOscDetached?.() && isOscBridgeReady()) {
-      clearPendingOscLivePush();
-      void enqueueOscBinaryTask(() => oscBridge!.pushFullSnapshot(liveSeries, 'live')).catch(() => undefined);
-      void oscBridge!.sendControl({
-        sourceWindow: 'main',
-        action: 'sync-state',
-        sourceMode: 'live',
-        isReplay: false,
-        cursorIndex: null,
-        running: host.getRunning?.() ?? true,
-      }).catch(() => undefined);
-    }
   }
 
   /** Pins the current active series as Baseline A for A/B waveform & KPI delta comparison. */
@@ -643,14 +478,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     });
     waveformRenderer?.setBaselineSeries(snapshot);
     refreshCursorReadout();
-    if (host.isOscDetached?.() && isOscBridgeReady()) {
-      void enqueueOscBinaryTask(() => oscBridge!.pushBaselineA(pinned.label, pinned.series)).catch(() => undefined);
-      void oscBridge!.sendControl({
-        sourceWindow: 'main',
-        action: 'compare-enabled',
-        compareEnabled: true,
-      }).catch(() => undefined);
-    }
     host.showToast(`已固定基线 A（${snapshot.count} 帧）`);
     return pinned;
   }
@@ -662,9 +489,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     });
     waveformRenderer?.setBaselineSeries(null);
     refreshCursorReadout();
-    if (host.isOscDetached?.() && isOscBridgeReady()) {
-      void enqueueOscBinaryTask(() => oscBridge!.pushBaselineA('', null)).catch(() => undefined);
-    }
     host.showToast('已清除基线 A');
   }
 
@@ -672,13 +496,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     setCompareEnabledSignal(enabled);
     waveformRenderer?.setBaselineSeries(enabled ? (baselineA()?.series ?? null) : null);
     refreshCursorReadout();
-    if (host.isOscDetached?.() && isOscBridgeReady()) {
-      void oscBridge!.sendControl({
-        sourceWindow: 'main',
-        action: 'compare-enabled',
-        compareEnabled: enabled,
-      }).catch(() => undefined);
-    }
   }
 
   function setChannelGroup(group: OscilloscopeChannelGroupId): void {
@@ -689,13 +506,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setViewport(waveformRenderer.getViewportSnapshot());
     }
     refreshCursorReadout();
-    if (host.isOscDetached?.() && isOscBridgeReady()) {
-      void oscBridge!.sendControl({
-        sourceWindow: 'main',
-        action: 'channel-group',
-        channelGroup: group,
-      }).catch(() => undefined);
-    }
   }
 
   function syncUnits(units: LoadUnit): void {
@@ -707,13 +517,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       setViewport(waveformRenderer.getViewportSnapshot());
     }
     refreshCursorReadout();
-    if (host.isOscDetached?.() && isOscBridgeReady()) {
-      void oscBridge!.sendControl({
-        sourceWindow: 'main',
-        action: 'units',
-        units,
-      }).catch(() => undefined);
-    }
   }
 
   function zoomIn(): void {
@@ -910,18 +713,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
       syncFrictionFromSeriesIndex(session.sampleIndex, true);
       refreshCursorReadout(session.sampleIndex);
       recomputeSummary(true);
-      if (host.isOscDetached?.() && isOscBridgeReady()) {
-        clearPendingOscLivePush();
-        void enqueueOscBinaryTask(() => oscBridge!.pushFullSnapshot(fileSeries, 'file')).catch(() => undefined);
-        void oscBridge!.sendControl({
-          sourceWindow: 'main',
-          action: 'sync-state',
-          sourceMode: 'file',
-          isReplay: true,
-          cursorIndex: session.sampleIndex,
-          running: false,
-        }).catch(() => undefined);
-      }
 
       host.showToast(`已载入回放文件（${seriesData.sampleCount} 帧 · ${(seriesData.sampleCount / 100).toFixed(2)} s）`);
       return { session, series: seriesData };
@@ -975,26 +766,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     const opened = await fileSink.openReplayFile(directPath);
     if (opened.cancelled || !opened.data) return null;
     return importReplayFile(opened.data);
-  }
-
-  /** Syncs the full current series + Pin A baseline to the detached oscilloscope bridge. */
-  async function syncDetachedWindowBinary(): Promise<void> {
-    if (!isOscBridgeReady()) return;
-    clearPendingOscLivePush();
-    await enqueueOscBinaryTask(() => oscBridge!.pushFullSnapshot(activeSeries(), sourceMode()));
-    const pin = baselineA();
-    await enqueueOscBinaryTask(() => oscBridge!.pushBaselineA(pin?.label ?? '', pin?.series ?? null));
-    await oscBridge!.sendControl({
-      sourceWindow: 'main',
-      action: 'sync-state',
-      channelGroup: channelGroup(),
-      units: host.getUnits(),
-      cursorIndex: cursorIndex(),
-      compareEnabled: compareEnabled(),
-      running: host.getRunning?.() ?? true,
-      isReplay: host.getReplaySession() !== null,
-      sourceMode: sourceMode(),
-    });
   }
 
   /** Mounts the WebGL2 waveform canvas and attaches interaction + ResizeObserver. */
@@ -1228,7 +999,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 
   function dispose(): void {
     disposed = true;
-    clearPendingOscLivePush();
     seekEpoch += 1;
     pendingSeekIndex = null;
     unmountWaveformCanvas();
@@ -1281,8 +1051,6 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
     exportReplayFile,
     importReplayFile,
     openReplayFromNativeDialog,
-    syncDetachedWindowBinary,
-    syncDetachedPlaybackState,
     loadSyntheticSeriesForBenchmark,
     getPerfStats,
     resetPerfStats,
@@ -1291,51 +1059,3 @@ export function createReplayOscilloscopeController(host: ReplayControllerHost) {
 }
 
 export type ReplayOscilloscopeController = ReturnType<typeof createReplayOscilloscopeController>;
-
-/**
- * Adapts the main workbench `ReplayOscilloscopeController` into the unified read-only
- * `OscilloscopeViewModel` protocol consumed by `OscilloscopeView`, without altering any
- * of the 48 locked keys on `store.oscilloscope`.
- */
-export function createDockOscilloscopeViewModel(
-  osc: ReplayOscilloscopeController,
-  accessors?: DockOscilloscopeViewModelAccessors,
-): OscilloscopeViewModel {
-  const readUnits = accessors?.units ?? (() => 'N' as LoadUnit);
-  const readRunning = accessors?.running ?? (() => true);
-  const readIsReplaySession = accessors?.isReplaySession ?? (() => false);
-
-  return {
-    channelGroup: osc.channelGroup,
-    units: readUnits,
-    sourceMode: osc.sourceMode,
-    running: readRunning,
-    isReplay: () => readIsReplaySession() || osc.sourceMode() === 'file',
-    sampleCount: osc.sampleCount,
-    durationSec: osc.durationSec,
-    cursorIndex: osc.cursorIndex,
-    hoverIndex: osc.hoverIndex,
-    cursorReadout: osc.cursorReadout,
-    viewport: osc.viewport,
-    activeSummary: osc.activeSummary,
-    summaryDelta: osc.summaryDelta,
-    baseline: () => osc.baselineA(),
-    compareEnabled: osc.compareEnabled,
-    frictionState: osc.frictionState,
-    busyIo: osc.busyIo,
-    framesReceived: () => null,
-    bridgeError: () => null,
-    mountWaveformCanvas: osc.mountWaveformCanvas,
-    mountFrictionCanvas: osc.mountFrictionCanvas,
-    setChannelGroup: osc.setChannelGroup,
-    zoomIn: osc.zoomIn,
-    zoomOut: osc.zoomOut,
-    resetView: osc.resetView,
-    returnToLive: osc.returnToLive,
-    pinBaselineA: () => {
-      osc.pinBaselineA();
-    },
-    clearBaselineA: osc.clearBaselineA,
-    setCompareEnabled: osc.setCompareEnabled,
-  };
-}

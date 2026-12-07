@@ -431,6 +431,14 @@ impl ProgramRuntime {
     }
 
     #[must_use]
+    pub fn in_tail(&self, time: Scalar) -> bool {
+        let elapsed = time - self.start_time;
+        elapsed.is_finite()
+            && elapsed >= self.active_duration_s
+            && elapsed < self.active_duration_s + self.tail_duration_s
+    }
+
+    #[must_use]
     pub fn should_stop(&self, time: Scalar) -> bool {
         let elapsed = time - self.start_time;
         elapsed.is_finite() && elapsed >= self.active_duration_s + self.tail_duration_s
@@ -487,6 +495,7 @@ pub struct Sim {
     pub step_count: usize,
     pub excitation: Option<ExcitationRuntime>,
     pub program: Option<ProgramRuntime>,
+    pub full_speed_rig: bool,
     pub maneuver_altered_speed: bool,
     pub contact: ContactState,
     pub corner_seed: [Option<CornerSeed>; 4],
@@ -678,6 +687,7 @@ impl Sim {
             step_count: 0,
             excitation: None,
             program: None,
+            full_speed_rig: false,
             maneuver_altered_speed: false,
             contact: ContactState::default(),
             corner_seed: [None; 4],
@@ -1118,6 +1128,7 @@ impl Sim {
             self.excitation = None;
         }
         if let Some(program) = input.program {
+            self.full_speed_rig = true;
             self.program = Some(ProgramRuntime::new(
                 program,
                 &self.reference.source,
@@ -2537,11 +2548,6 @@ impl Sim {
         let prog_steer = self.program.as_ref().and_then(|runtime| {
             let ps = runtime.evaluate(self.time, self.reference.dims.l);
             if ps.active {
-                if (ps.throttle.is_some() || ps.brake.is_some())
-                    && !self.reference.source.speed_hold
-                {
-                    // handled below after borrow ends
-                }
                 Some((ps.steer_deg, ps.throttle.is_some() || ps.brake.is_some()))
             } else {
                 None
@@ -2714,6 +2720,7 @@ impl Sim {
         self.state.quaternion = next_q;
         let full_speed_bounds = self.reference.source.venue == Venue::ProvingGround
             || self.program.is_some()
+            || self.full_speed_rig
             || matches!(self.reference.source.regime, Regime::Cruise | Regime::Corner);
         let bound = if full_speed_bounds {
             SIM_PROVING_BOUND
@@ -2893,6 +2900,7 @@ impl Sim {
         {
             self.flags.finite = false;
         }
+        let prev_time = self.time;
         self.time += dt;
         self.step_count += 1;
         if let Some(runtime) = &mut self.excitation {
@@ -2915,17 +2923,21 @@ impl Sim {
             }
         }
         if let Some(runtime) = &self.program {
+            let had_steer = runtime
+                .program
+                .driver
+                .as_ref()
+                .is_some_and(|d| d.steer_deg.is_some());
             if runtime.should_stop(self.time) {
-                let had_steer = runtime
-                    .program
-                    .driver
-                    .as_ref()
-                    .is_some_and(|d| d.steer_deg.is_some());
                 self.program = None;
                 if had_steer {
                     self.rack_slope = None;
                     self.calibrate_rack();
                 }
+            } else if had_steer && runtime.in_tail(self.time) && !runtime.in_tail(prev_time) {
+                // Recalibrate once upon active -> tail transition so steering returns smoothly during tail.
+                self.rack_slope = None;
+                self.calibrate_rack();
             }
         }
         contact_next

@@ -31,7 +31,7 @@
     "active": true,
     "targets": ["deb", "nsis", "dmg"],
     "shortDescription": "Formula Simulator FS-01 5-layer F1 vehicle dynamics rig",
-    "longDescription": "Formula Simulator FS-01 desktop workbench with hybrid WASM real-time physics, native multi-core Rayon parameter sweeps, Parquet export, and detached oscilloscope bridge.",
+    "longDescription": "Formula Simulator FS-01 desktop workbench with hybrid WASM real-time physics, native multi-core Rayon parameter sweeps, binary preset comparison, and Parquet export.",
     "category": "DeveloperTool",
     "icon": [
       "icons/32x32.png",

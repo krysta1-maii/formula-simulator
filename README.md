@@ -19,16 +19,16 @@
 ## 核心特性（`v0.9.0` 桌面工作站交付）
 
 - **Rust 单源确定性物理与多维激励内核（`crates/fs01-math`、`fs01-physics`、`fs01-wasm`、`fs01-parity-cli`）**：
-  - 无 `v0.9.0` 扩展激励时，默认模式相对 `crates/fs01-parity-cli/golden/v0.8.0` 维持 **`3,404,178` 项比较 `0` 分歧** 与 **30/30 内置物理自检全通**；`FramePair`（`144 + 30 = 174 × f64`）保持前段永久冻结兼容，100 Hz 遥测样本向后兼容尾部扩展至 **`84 × f64`**（新增失控状态位掩码 `loss_of_control_flags`、前后轴有效载荷/抓地余量与 4 边界实时激励采样）。
+  - 无 `v0.9.0` 扩展激励时，默认模式相对 `crates/fs01-parity-cli/golden/v0.8.0` 维持 **`3,404,178` 项比较 `0` 分歧** 与 **30/30 内置物理自检全通**；`FramePair`（`144 + 30 = 174 × f64`）保持前段永久冻结兼容，100 Hz 遥测样本向后兼容尾部扩展至 **`84 × f64`**（尾部 `72..83` 列新增扭杆力矩 `torsion_torque_nm[4]`、防倾杆力矩 `arb_torque_nm[2]`、四轮有效抓地缩放 `grip_scale[4]`、质心侧偏角 `sideslip_deg` 与动态气动平衡 `aero_balance_dyn_pct`，失控诊断码 `departureCode` 紧凑编码于第 `4` 列 `flags` 的 `bits 6..8`）。
   - 核心算法全面下沉至 `crates/fs01-physics`（WASM 与 Tauri `rayon` 共享单源）：
-    - **四大边界分段激励引擎**（路面高度 $z_i$ + 解析导数 $\dot z_i$ + 后轮空间滞后 $x - L$、四轮解耦抓地 $\mu_i$、气动扰动 $[C_L, \mathrm{CoP}]$、操纵输入 $[\delta, \mathrm{Thr}, \mathrm{Brk}]$），支持 5 种区间波形段（`constant / linear / smoothstep / sine / chirp`）；
+    - **四大边界分段激励引擎**（路面高度 $z_i$ + 解析导数 $\dot z_i$ + 后轮空间滞后 $x - L$、四轮解耦抓地 $\mu_i$、气动扰动 $[C_L, \mathrm{CoP}]$、操纵输入 $[\delta, \mathrm{Thr}, \mathrm{Brk}]$），支持 5 种区间波形段（`smooth / linear / bump / sawtooth / chirp`）；
     - **1D 直线 `x → t` 距离预反解器**（含坡度、配平推力与轮胎峰值附着包络钳制，支持刹停自动截断预览）；
     - **失控包线诊断器**（抱死、后轴侧滑、触底、腾空失稳自动打标）与 **跨调校预设纯二进制批量瞬算器（`FS01` 32 B 协议头 + 8 字节对齐 `Float64Array` 零拷贝传输，WASM 与 Tauri `InvokeResponseBody::Raw` + `rayon` 双宿互通）**。
 - **Three.js r180 WebGPU / TSL 旗舰单台架渲染引擎（`packages/renderer`、`packages/asset-pipeline`）**：
   - 渲染与交互收敛为唯一 **「滚动转鼓 + 七柱风洞实验台」**，渲染入口执行统一 **SE(2) 平面刚体逆变换** 将车体水平位移与航向锚定于台架原点，车轮旋转/抱死、转向、姿态、力矢量、火花与气动流线原地 100% 几何自洽；
   - **零 `THREE.Raycaster` 的 17-OBB 解析部件拾取**覆盖全部 11 个可调子系统（悬停微亮、单击直开左下对应调校标签）；
   - **双层 3D 受力拆解透视**：① 弹性储能层（同轴扭杆螺旋检扭热力着色 + 减震筒 + 防倾杆）与 ② 六杆 6×6 Plücker 静定拉压杆力层（复用 `InstancedMesh` 合批）；
-  - **PC 游戏级图形画质设置（`GraphicsSettingsModal`）**：支持 `ultra / balanced / performance` 档位、受硬件 `maxTextureDimension2D` 钳制的 `50%–200%` Render Scale（SSAA）、`highPoly` 高精 CNC 几何档位、`1K–8K` 台架聚光阴影、全分辨率 GTAO、SMAA/MSAA、Bloom 与实时帧率/GPU 适配器遥测；
+  - **PC 游戏级图形画质设置（`GraphicsSettingsModal`）**：支持 `performance / balanced / high / extreme / custom` 五档画质预设、受硬件 `maxTextureDimension2D` 钳制的 `50%–200%` Render Scale（SSAA）、`highPoly` 高精 CNC 几何档位、`1K–8K` 台架聚光阴影、全分辨率 GTAO、SMAA/MSAA、Bloom 与实时帧率/GPU 适配器遥测；
   - 确定性离线资产管线产出 `fs01-2026-car.glb`（`597,744 B`）、`19` 张 BasisU `.ktx2` 纹理（LDR 显存降幅 `76.20%`）、高分软灯箱 HDR 环境包 `studio-env.bin` 与 `manifest.v1.json`，跨进程 `22/22` 文件 `SHA-256` 100% 确定性一致。
 - **SolidJS 三区精密工业桌面工作站（`apps/web`，五层单向依赖零违规）**：
   - 拆解单体 Store 为五大正交领域控制器（`SetupTabs` / `ExcitationTabs` / `OscilloscopeStack` / `RigViewport` / `GraphicsSettings`），采用 Option A 中性哑光炭黑工业分栏（`min-width: 1280px; min-height: 800px`）与 `tabular-nums` 等宽读数，彻底移除旧移动端抽屉与 AI 装饰性渐变；
@@ -43,7 +43,7 @@
   - 平级 **双参调校热力图室（`CarpetSweepWorkspace`）** 支持 17 个数值调校轴、`16×16 / 24×24 / 32×32` 网格、Viridis/Turbo 热力图 + Marching Squares 等高线与点击格点原子 `sweepApply`。
 - **PWA 延迟离线与 Tauri v2 混合桌面端（`apps/web/src/platform/`、`apps/desktop`）**：
   - Web 端在 `fs01-app-ready` 后空闲延迟注册 Service Worker，确定性预缓存全部 34 项本地产物并保持 `COOP/COEP/CORP` 跨源隔离与 `SharedArrayBuffer`；
-  - Tauri v2 桌面端提供原生 `rayon` 多核后台扫掠与多预设二进制对比（`InvokeResponseBody::Raw`）、纯二进制多栏同步独立副屏示波器、原生系统文件对话框（`.fs01replay`/`.csv`/`.json`/`.parquet`）与最小 `1280×800` 桌面窗口配置。
+  - Tauri v2 桌面端提供原生 `rayon` 多核后台扫掠与多预设二进制对比（`InvokeResponseBody::Raw`）、原生系统文件对话框（`.fs01replay`/`.csv`/`.json`/`.parquet`）与最小 `1280×800` 桌面窗口配置。
 
 ![v0.9.0 桌面工作站、17-OBB 部件调校与手稿卡片](docs/assets/15-nextgen-workbench.png)
 
@@ -107,10 +107,10 @@ npm run ci:r2
 # R3：全工作区类型/单测/构建 + WebGPU/WebGL2 渲染器与 60 轮生命周期零泄漏门禁
 npm run ci:r3
 
-# R4：v0.9.0 桌面工作站（12/12）+ 多栏示波器与二进制预设对比（7/7）+ 32×32 热力图（8/8）+ UI 独立夹具（9/9）
+# R4：v0.9.0 桌面工作站（12/12）+ 多栏示波器与二进制预设对比（7/7）+ 32×32 热力图（8/8）+ UI 独立夹具（8/8）
 npm run ci:r4
 
-# R5：PWA 延迟离线与断网重载（10/10）+ 当前宿主 OS Tauri v2 打包与真宿主 E2E（含 rayon 预设对比与多栏副屏同步）
+# R5：PWA 延迟离线与断网重载（10/10）+ 当前宿主 OS Tauri v2 打包与真宿主 E2E（含 rayon 扫掠、预设对比与原生文件 I/O）
 npm run ci:r5
 
 # 统一全仓门禁（按序串联 parity / wasm / r2 / r3 / r4 / r5）
@@ -130,7 +130,7 @@ npm run docs:capture
 | 快捷键 | `Space` 暂停/继续；`[` / `]` 单步 `−10 ms` / `+10 ms`（自动进入独立 100 Hz 活环回放定格）；`-` / `=` 调节六档倍速（`0.05×`～`2×`）；`1–5` 视角切换；`X` 车身 X-Ray 透视；`Esc` 关闭弹窗或退出定格 |
 | 左上双浮层钮 | `[ⓘ 车辆摘要]` 查看整车静重、固有频率（升沉/俯仰/侧倾）、静载/侧倾/气动平衡尺与已覆写子系统；`[👁 图层与标注]` 切换 ①弹性储能层、②六杆拉压层、部件标签、四轮载荷/胎力/CG/CoP/风洞流线 |
 | 左下工作台 | `[车辆调校]` 通过 `➕` 按需展开 11 个子系统标签（含 `#FAF8F2` 手稿示意卡与拖拽数值微调器）；`[激励编排]` 设定顶部初始稳态工况基线（$v_0$/配平/$\mu_0$/坡度/倾角）并通过 `➕` 编排四大边界分段曲线与 `x → t` 距离预反解 |
-| 右侧示波器列 | 纵向 1～6 栏同步显示 84-`f64` 物理通道；顶部勾选 2～4 套调校预设执行二进制瞬算对比与 `Δ` 差值；点击 `★ 极值 / ⚠ 已失控` 旗标直达左上 3D 案发毫秒定格；底部切换 `2×2 呼吸摩擦圆` 与 `整车 G-G 包络图`；桌面端可弹出纯二进制同步副屏 |
+| 右侧示波器列 | 纵向 1～6 栏同步显示 84-`f64` 物理通道；顶部勾选 2～4 套调校预设执行二进制瞬算对比与 `Δ` 差值；点击 `★ 极值 / ⚠ 已失控` 旗标直达左上 3D 案发毫秒定格；底部切换 `2×2 呼吸摩擦圆` 与 `整车 G-G 包络图` |
 | 顶栏工具 | 切换 `[台架主工作区 | 双参热力图室]`、打开 `⚙ 图形画质` 游戏级渲染弹窗、运行 **30 项物理自检**、按需导出工程海报 PNG，以及读写 `.fs01replay`/`.csv`/`.json`/`.parquet` |
 
 ---
@@ -190,9 +190,9 @@ formula-simulator/
 │   │       ├── app/                  # 唯一组合根（composition/workstation.ts）与依赖注入装配
 │   │       ├── runtime/              # WASM 适配器、PhysicsWorker、SweepWorkerPool 与二进制 preset-compare
 │   │       ├── domain/               # 五层默认值、五大控制器接口/Context、双预设库、11 手稿注册表与纯业务规则
-│   │       ├── platform/             # Tauri 桌面 IPC/多栏副屏桥接与 PWA 延迟离线预缓存
+│   │       ├── platform/             # Tauri 桌面 IPC/扫掠/文件桥接与 PWA 延迟离线预缓存
 │   │       └── ui/                   # 工业三区组件（TopInstrumentBar/RigStagePane/BottomLeftBench/RightOscilloscopeColumn 等）
-│   └── desktop/                      # Tauri v2 混合桌面宿主（原生 rayon 扫掠 + 二进制预设对比 + 副屏多栏桥 + 文件 I/O）
+│   └── desktop/                      # Tauri v2 混合桌面宿主（原生 rayon 扫掠 + 二进制预设对比 + 文件 I/O）
 ├── tools/                            # 原生 CDP 自动化验证、UI 独立夹具与 13 张 v0.9.0 官方截图采集脚本
 ├── .github/workflows/                # Node 24.22.1 Web/Rust CI 与 Linux/macOS/Windows 三端 Tauri 构建矩阵
 └── docs/                             # 文档索引（README.md）、assets/（13 张 v0.9.0 预览图）、plan/、review/ 与 archive/

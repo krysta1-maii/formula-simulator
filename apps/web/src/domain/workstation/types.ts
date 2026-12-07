@@ -114,7 +114,6 @@ export interface PresetComparisonTrack {
 
 export interface WorkstationCapabilities {
   readonly nativeFileDialog: boolean;
-  readonly oscPopout: boolean;
   readonly nativeSweep: boolean;
 }
 
@@ -215,7 +214,7 @@ export interface ExcitationTabsController {
  * `t = 0` excitation alignment, `Delta y(t)` (`B - A`) toggle & dual-cursor `[t1, t2]` caliper stats,
  * automatic keypoint & departure flags (`<= 5` anchors) + `jumpToFlag(flag)` freezing 3D rig and
  * highlighting dual-layer force X-ray, compact `2x2 friction circles <-> G-G envelope` toggle,
- * `.fs01replay`/`.csv`/`.parquet` import/export, and detached second-screen sync.
+ * and `.fs01replay`/`.csv`/`.parquet` import/export.
  */
 export interface OscilloscopeStackController {
   readonly lanes: Accessor<readonly OscilloscopeLaneSpec[]>;
@@ -241,7 +240,6 @@ export interface OscilloscopeStackController {
   readonly frictionState: Accessor<FrictionCirclesStateSnapshot | null>;
   readonly ggSnapshot: Accessor<GgDiagramSnapshot | null>;
   readonly baselineA: Accessor<PinnedBaselineA | null>;
-  readonly detached: Accessor<boolean>;
   readonly busyIo: Accessor<boolean>;
   readonly units: Accessor<LoadUnit>;
 
@@ -287,7 +285,6 @@ export interface OscilloscopeStackController {
   ): Promise<ReplayExportResult>;
   importReplayFile(input: ArrayBuffer | Uint8Array | File, fileName?: string): Promise<ReplayImportResult>;
   openNativeReplayFile(directPath?: string): Promise<ReplayImportResult | null>;
-  toggleDetachedWindow(): Promise<void>;
 
   setUnits(units: LoadUnit): void;
   zoomIn(): void;

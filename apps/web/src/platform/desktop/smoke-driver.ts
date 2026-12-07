@@ -6,11 +6,9 @@ import {
   type SweepResultV1,
   type TransportMode,
 } from '@fs01/protocol';
-import type { OscilloscopeSeries } from '@fs01/oscilloscope';
 import {
   finishDesktopSmoke,
   getDesktopHostInfo,
-  isDetachedOscilloscopeWindow,
   isTauriDesktop,
 } from './tauri-ipc';
 import {
@@ -19,14 +17,6 @@ import {
   saveNativeBinaryFile,
   saveNativeSweepParquet,
 } from './file-dialogs';
-import {
-  closeDetachedOscWindow,
-  getOscBridgeStats,
-  openDetachedOscWindow,
-  pushOscBaselineABinary,
-  pushOscFullSnapshotBinary,
-  sendOscControl,
-} from './osc-bridge';
 
 export interface SmokeBootMilestones {
   readonly shellReadyMs: number | null;
@@ -72,8 +62,6 @@ export interface WorkbenchSmokeHost {
       input: File | ArrayBuffer | Uint8Array,
     ) => Promise<{ readonly series: { readonly sampleCount: number } }>;
     readonly returnToLive: () => Promise<void>;
-    readonly getLiveSeries: () => OscilloscopeSeries;
-    readonly baselineA: () => { readonly label: string; readonly series: OscilloscopeSeries } | null;
   };
 }
 
@@ -155,7 +143,7 @@ function probeDesktopGpuRenderer(
  * Zero side effects in normal desktop sessions.
  */
 export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): void {
-  if (!isTauriDesktop() || isDetachedOscilloscopeWindow()) return;
+  if (!isTauriDesktop()) return;
 
   const consoleErrors: string[] = [];
   const consoleWarns: string[] = [];
@@ -321,56 +309,6 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           };
         }
 
-        // 7. Detached secondary oscilloscope window open/binary sync/Pin A/close/zero-leak (§8.6.3)
-        store.oscilloscope.loadSyntheticSeriesForBenchmark(6_000, true);
-        await pushOscFullSnapshotBinary(store.oscilloscope.getLiveSeries(), 'live');
-        const pinA = store.oscilloscope.baselineA();
-        if (pinA) {
-          await pushOscBaselineABinary(pinA.label, pinA.series);
-        }
-
-        await openDetachedOscWindow();
-        await waitUntil(() => false, 150, 'settle').catch(() => undefined);
-
-        // Wait until the detached oscilloscope window subscribes via binary ipc::Channel
-        let activeStats = await getOscBridgeStats();
-        const subDeadline = performance.now() + 12_000;
-        while (activeStats.subscriberCount < 1 && performance.now() < subDeadline) {
-          await new Promise((r) => setTimeout(r, 80));
-          activeStats = await getOscBridgeStats();
-        }
-        if (activeStats.subscriberCount < 1) {
-          throw new Error(`Detached oscilloscope window did not subscribe via binary channel: ${JSON.stringify(activeStats)}`);
-        }
-
-        // Push multi-lane control sync + scalar channel switch + full 84-f64 binary snapshot while detached
-        await sendOscControl({
-          sourceWindow: 'main',
-          action: 'lanes',
-          lanes: [
-            { id: 'lane-1', groupId: 'loads' },
-            { id: 'lane-2', groupId: 'ride' },
-          ],
-          deltaMode: true,
-          bottomPanelMode: 'gg',
-        });
-        await sendOscControl({
-          sourceWindow: 'main',
-          action: 'channel-group',
-          channelGroup: 'ride',
-        });
-        await pushOscFullSnapshotBinary(store.oscilloscope.getLiveSeries(), 'live');
-        const statsWhileOpen = await getOscBridgeStats();
-
-        // Close detached window and verify subscriber count returns strictly to 0 (zero leak)
-        await closeDetachedOscWindow();
-        let statsAfterClose = await getOscBridgeStats();
-        const closeDeadline = performance.now() + 8_000;
-        while ((statsAfterClose.subscriberCount !== 0 || statsAfterClose.detached) && performance.now() < closeDeadline) {
-          await new Promise((r) => setTimeout(r, 60));
-          statsAfterClose = await getOscBridgeStats();
-        }
-
         const report = {
           mode: 'e2e',
           ok:
@@ -387,12 +325,7 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
             && parquetOpenRejectedCode === 'E_UNSUPPORTED'
             && csvOpenRejectedCode === 'E_UNSUPPORTED'
             && presetCompareCheck.ok
-            && graphicsCheck.ok
-            && statsWhileOpen.subscriberCount >= 1
-            && statsWhileOpen.binaryFramesSent >= 2
-            && statsWhileOpen.binaryBytesSent >= 3_456_000
-            && statsAfterClose.subscriberCount === 0
-            && !statsAfterClose.detached,
+            && graphicsCheck.ok,
           hostInfo,
           milestones,
           gpuProbe,
@@ -420,10 +353,6 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
             importedReplaySampleCount: importedReplay.series.sampleCount,
             parquetOpenRejectedCode,
             csvOpenRejectedCode,
-          },
-          oscBridge: {
-            statsWhileOpen,
-            statsAfterClose,
           },
           bootError: store.bootError(),
           consoleErrors,

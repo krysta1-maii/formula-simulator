@@ -75,13 +75,17 @@ function leftMultiplyInvYawQuatInto(
   offset: number,
   cw: number,
   syHalf: number,
+  preserveZero = false,
 ): void {
-  let bw = dst[offset] ?? 1;
+  let bw = dst[offset] ?? (preserveZero ? 0 : 1);
   let bx = dst[offset + 1] ?? 0;
   let by = dst[offset + 2] ?? 0;
   let bz = dst[offset + 3] ?? 0;
   const normSq = bw * bw + bx * bx + by * by + bz * bz;
-  if (normSq <= 1e-12) {
+  if (!Number.isFinite(normSq) || normSq <= 1e-12) {
+    if (preserveZero) {
+      return;
+    }
     bw = 1;
     bx = 0;
     by = 0;
@@ -122,9 +126,15 @@ export function canonicalizeFramePair(
   if (coreLen > 0) {
     dstCore.set(coreLen === srcCore.length ? srcCore : srcCore.subarray(0, coreLen));
   }
+  if (coreLen < dstCore.length) {
+    dstCore.fill(0, coreLen);
+  }
   const extLen = Math.min(srcExtension.length, dstExtension.length);
   if (extLen > 0) {
     dstExtension.set(extLen === srcExtension.length ? srcExtension : srcExtension.subarray(0, extLen));
+  }
+  if (extLen < dstExtension.length) {
+    dstExtension.fill(0, extLen);
   }
 
   const rawBx = dstCore[O_BODY_POS] ?? 0;
@@ -157,29 +167,48 @@ export function canonicalizeFramePair(
   const syHalf = Math.sin(-yaw * 0.5);
 
   // Core positions
-  rotatePointSE2Into(dstCore, O_BODY_POS, bx, bz, cosYaw, sinYaw);
+  if (coreLen >= O_BODY_POS + 3) {
+    rotatePointSE2Into(dstCore, O_BODY_POS, bx, bz, cosYaw, sinYaw);
+  }
   for (let i = 0; i < 4; i += 1) {
-    rotatePointSE2Into(dstCore, O_WHEEL_POS + i * 3, bx, bz, cosYaw, sinYaw);
-    rotatePointSE2Into(dstCore, O_CONTACT_ROAD + i * 3, bx, bz, cosYaw, sinYaw);
+    const wpOff = O_WHEEL_POS + i * 3;
+    if (coreLen >= wpOff + 3) {
+      rotatePointSE2Into(dstCore, wpOff, bx, bz, cosYaw, sinYaw);
+    }
+    const crOff = O_CONTACT_ROAD + i * 3;
+    if (coreLen >= crOff + 3) {
+      rotatePointSE2Into(dstCore, crOff, bx, bz, cosYaw, sinYaw);
+    }
   }
 
   // Core velocity vector (rotation only, preserves longitudinal/lateral speed in rig frame)
-  rotateVectorYInto(dstCore, O_VEL_ROAD, cosYaw, sinYaw);
+  if (coreLen >= O_VEL_ROAD + 3) {
+    rotateVectorYInto(dstCore, O_VEL_ROAD, cosYaw, sinYaw);
+  }
 
-  // Core quaternions
-  leftMultiplyInvYawQuatInto(dstCore, O_BODY_QUAT, cw, syHalf);
+  // Core quaternions (leave unpopulated all-zero wheel_quat untouched so downstream fallback checks stay intact)
+  if (coreLen >= O_BODY_QUAT + 4) {
+    leftMultiplyInvYawQuatInto(dstCore, O_BODY_QUAT, cw, syHalf, false);
+  }
   for (let i = 0; i < 4; i += 1) {
-    leftMultiplyInvYawQuatInto(dstCore, O_WHEEL_QUAT + i * 4, cw, syHalf);
+    const wqOff = O_WHEEL_QUAT + i * 4;
+    if (coreLen >= wqOff + 4) {
+      leftMultiplyInvYawQuatInto(dstCore, wqOff, cw, syHalf, true);
+    }
   }
 
-  // Extension positions
-  if (dstExtension.length >= E_AERO_COP_ROAD + 3) {
+  // Extension positions & yaw (only transform fields present in srcExtension)
+  if (extLen >= E_CG_WORLD + 3) {
     rotatePointSE2Into(dstExtension, E_CG_WORLD, bx, bz, cosYaw, sinYaw);
-    rotatePointSE2Into(dstExtension, E_PROJ_WORLD, bx, bz, cosYaw, sinYaw);
-    rotatePointSE2Into(dstExtension, E_AERO_COP_ROAD, bx, bz, cosYaw, sinYaw);
   }
-  if (dstExtension.length >= E_EULER_DEG + 3) {
+  if (extLen >= E_PROJ_WORLD + 3) {
+    rotatePointSE2Into(dstExtension, E_PROJ_WORLD, bx, bz, cosYaw, sinYaw);
+  }
+  if (extLen >= E_EULER_DEG + 3) {
     dstExtension[E_EULER_DEG + 2] = 0;
+  }
+  if (extLen >= E_AERO_COP_ROAD + 3) {
+    rotatePointSE2Into(dstExtension, E_AERO_COP_ROAD, bx, bz, cosYaw, sinYaw);
   }
 
   if (outMeta) {

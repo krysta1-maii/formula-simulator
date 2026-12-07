@@ -121,6 +121,7 @@ export class MultiLaneOscilloscope {
   private cursorPinned = false;
   private hoverNormX: number | null = null;
   private syncingViewport = false;
+  private renderingAll = false;
 
   private onViewportChangeCb?: MultiLaneOscilloscopeOptions['onViewportChange'];
   private onCursorChangeCb?: MultiLaneOscilloscopeOptions['onCursorChange'];
@@ -266,6 +267,14 @@ export class MultiLaneOscilloscope {
     lane.canvas = null;
   }
 
+  private syncLaneAlignment(renderer: WaveformRenderer): void {
+    if (this.explicitAlignPreference !== null) {
+      renderer.setAlignToExcitationTrigger(this.explicitAlignPreference);
+    } else {
+      renderer.syncAlignToExcitationTrigger(this.alignToExcitationTrigger);
+    }
+  }
+
   private configureLaneRenderer(lane: InternalLane, renderer: WaveformRenderer): void {
     renderer.setUnits(this.units);
     renderer.setChannelGroup(lane.channelGroup);
@@ -275,11 +284,7 @@ export class MultiLaneOscilloscope {
     } else {
       renderer.setSeries(this.seriesB, this.seriesA);
     }
-    if (this.explicitAlignPreference !== null) {
-      renderer.setAlignToExcitationTrigger(this.explicitAlignPreference);
-    } else {
-      renderer.setAlignToExcitationTrigger(this.alignToExcitationTrigger);
-    }
+    this.syncLaneAlignment(renderer);
     renderer.setDeltaMode(this.deltaConfig.enabled, {
       presetAIndex: this.deltaConfig.presetAIndex,
       presetBIndex: this.deltaConfig.presetBIndex,
@@ -316,7 +321,7 @@ export class MultiLaneOscilloscope {
       units: this.units,
       ...(this.padding ? { padding: this.padding } : {}),
       ...(this.backgroundColor ? { backgroundColor: this.backgroundColor } : {}),
-      alignToExcitationTrigger: this.alignToExcitationTrigger,
+      ...(this.explicitAlignPreference !== null ? { alignToExcitationTrigger: this.explicitAlignPreference } : {}),
       onViewportChange: (vp) => {
         if (this.syncingViewport) return;
         const changed = Math.abs(vp.viewStartSec - this.sharedViewport.viewStartSec) > 1e-6
@@ -337,7 +342,9 @@ export class MultiLaneOscilloscope {
         for (const other of this.lanes) {
           if (other.id !== lane.id && other.renderer) {
             other.renderer.setCursorIndex(sampleIndex, this.cursorPinned);
-            other.renderer.render();
+            if (!this.renderingAll) {
+              other.renderer.render();
+            }
           }
         }
         this.onCursorChangeCb?.(sampleIndex, timeSec, source);
@@ -463,7 +470,9 @@ export class MultiLaneOscilloscope {
       this.alignToExcitationTrigger = false;
     }
     for (const lane of this.lanes) {
-      lane.renderer?.setSeries(seriesB, seriesA);
+      if (!lane.renderer) continue;
+      lane.renderer.setSeries(seriesB, seriesA);
+      this.syncLaneAlignment(lane.renderer);
     }
     this.syncSharedAutoFollow();
     this.broadcastViewportToAllLanes();
@@ -479,9 +488,17 @@ export class MultiLaneOscilloscope {
       if (this.explicitAlignPreference === null) {
         this.alignToExcitationTrigger = true;
       }
+    } else {
+      this.seriesB = null;
+      this.seriesA = null;
+      if (this.explicitAlignPreference === null) {
+        this.alignToExcitationTrigger = false;
+      }
     }
     for (const lane of this.lanes) {
-      lane.renderer?.setPresetSeries(visible);
+      if (!lane.renderer) continue;
+      lane.renderer.setPresetSeries(visible);
+      this.syncLaneAlignment(lane.renderer);
     }
     this.syncSharedAutoFollow();
     this.broadcastViewportToAllLanes();
@@ -679,6 +696,7 @@ export class MultiLaneOscilloscope {
   renderAll(): void {
     if (this._disposed) return;
     this.syncSharedAutoFollow();
+    this.renderingAll = true;
     this.syncingViewport = true;
     try {
       for (const lane of this.lanes) {
@@ -688,6 +706,7 @@ export class MultiLaneOscilloscope {
       }
     } finally {
       this.syncingViewport = false;
+      this.renderingAll = false;
     }
   }
 

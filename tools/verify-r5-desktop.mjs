@@ -12,7 +12,7 @@
  *     and non-blocking TTI timing telemetry (v0.9.0 M0.1 report-only; legacy HW ref 450ms / 950ms)
  *  5. Real-host E2E spawn verifying native rayon binary-channel sweep + `crossBackend: true` `sweepApply < 1e-6`,
  *     `.parquet`/`.fs01replay`/`.csv`/`.json` open/save symmetry & negative `.parquet`/`.csv` open rejection,
- *     and independent detached oscilloscope window binary sync + close zero-leak (R5-G04/G05).
+ *     and native multi-preset comparison + graphics settings presets (R5-G04/G05).
  */
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -309,8 +309,8 @@ function packageFallbackLinuxDeb(binaryPath, version) {
       'Priority: optional',
       'Description: Formula Simulator FS-01 desktop workbench',
       ' Hybrid Tauri v2 desktop workbench with WASM real-time physics,',
-      ' native multi-core Rayon parameter sweeps, Parquet export, and',
-      ' binary cross-window oscilloscope bridge.',
+      ' native multi-core Rayon parameter sweeps, binary preset comparison,',
+      ' and Parquet export.',
       '',
     ].join('\n');
     writeFileSync(join(debianDir, 'control'), control);

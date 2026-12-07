@@ -1,9 +1,9 @@
 # 方程式赛车动力学模拟器：设计基线、动力学实现与实验台演进架构
 
-- 文档版本：v0.8.0（次世代工程架构重构收口：Rust/WASM 双目标物理核 + Three.js r180 WebGPU/TSL + 确定性离线资产 + SolidJS 工作台 + GPU 示波器与双参数热力图 + PWA + Tauri v2 桌面端）
-- 文档日期：2026-12-02
+- 文档版本：v0.9.0（桌面工作站重塑与多维动力学分析收口：单台架 7-Post/Rolling-Drum 实验台 + 四边界分段激励与 `x → t` 预反解 + 84-`f64` 纵向多栏示波栈与二进制跨预设对比 + 17-OBB 部件拾取与双层受力透视 + 五大领域控制器桌面工作站）
+- 文档日期：2026-12-07
 - 项目性质：个人兴趣向 F1 车辆动力学交互实验台项目
-- 设计状态：**`v0.8.0` 次世代全栈架构重构（`R0`–`R5`）已全量闭环并完成正式切换**（版本号维持 `v0.8.0`，不升 `v1.0.0`；旧版单文件实现已移出主工作树并封存于只读 Git 标签 `archive/v0.8.0-legacy`（可经 `git checkout archive/v0.8.0-legacy` 或 `git show archive/v0.8.0-legacy:archive/v0.8.0-legacy/README.md` 检出与查阅），永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，**第 22 节同步 `v0.8.0` 次世代最终落地架构（含 Rust WASM `zlib` 离线资产管线、`tauri-hybrid` 混合桌面双引擎与 PWA 延迟离线缓存），第 23 节正式冻结后续 `0.9.0+`（原 P4）扩展口与向后兼容边界**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md)（`v5.4`）为唯一权威来源。
+- 设计状态：**`v0.9.0` 桌面工作站重塑与多维动力学分析里程碑（`M0`–`M6`）已全量闭环并正式交付**（详见 **第 24 节**，实测产物体积与运行时性能基线归档于 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现已移出主工作树并封存于只读 Git 标签 `archive/v0.8.0-legacy`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，**第 24 节记录 `v0.9.0`（`M0`–`M6`）最终交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
 
 ## 1. 项目定位
 
@@ -808,8 +808,7 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 
 1. **前台实时与后台原生分工**：500 Hz 实时积分、100 Hz 示波采样与历史帧定格仍运行于 WebView 内 `PhysicsWorker`（`fs01-wasm`），避免逐帧跨进程 IPC 抖动；双参数扫掠通过 Tauri v2 二进制 `ipc::Channel` 直接调用宿主原生链接的 `fs01-physics` + `rayon` 全核线程池，完成后经 `sweepRegisterResult`（显式标记 `crossBackend: true`）注册回实时 Worker。同后端维持 `0 ULP` `to_bits()` 严校，跨引擎（Linux WebKitGTK / macOS WKWebView JavaScriptCore `libm` vs 原生内置 V8 `fdlibm`）按契约 §10.3 在 `< 1e-6` 容差内完成原子 `sweepApply` 复核（实测 `maxAbsDiff ≈ 1.1e-12`）。
 2. **原生文件对话框读写对称性（§8.6.2）**：**打开**严格限定 `.fs01replay`（含完整 `ReplaySnapshotV1` 检查点）与调车单 `.json`，拒绝打开 `.parquet`/`.csv`（返回 `E_UNSUPPORTED`）；**保存**覆盖 `6,000` 帧时域 `.fs01replay` / `.csv`、调车单 `.json` 以及扫掠网格原生 `.parquet`（`crates/fs01-physics/src/sweep.rs#write_parquet` 冻结 10 固定列 + 请求指标列）。
-3. **独立副屏示波坞二进制桥（§8.6.3）**：底部示波坞可弹出为独立 Tauri `WebviewWindow`；主窗向宿主推送 `100 Hz × 72 f64` 增量帧、满环 `6,000 × 72 f64`（`3.456 MB`）快照与 `Pin A` 基准均强制走 `InvokeBody::Raw`（显式拒绝 `InvokeBody::Json`）+ 二进制 `ipc::Channel` 广播，严禁大数组 JSON `emit`；仅游标索引、通道组与开关等小标量控制信令走轻量事件；副窗关闭时自动退订清理，订阅者计数严格归零。
-4. **单架构精简分发**：`tauri.conf.json` 启用 `strip = "symbols"`，锁定三端单架构系统 WebView 安装包 `["deb", "nsis", "dmg"]`（显式排除捆绑 WebKitGTK 的 `.AppImage` 与双架构 Universal 包），安装包上限 `<= 15 MB`（Linux `.deb` 实测 `4.216 MB`）。
+3. **单架构精简分发**：`tauri.conf.json` 启用 `strip = "symbols"`，锁定三端单架构系统 WebView 安装包 `["deb", "nsis", "dmg"]`（显式排除捆绑 WebKitGTK 的 `.AppImage` 与双架构 Universal 包），安装包上限 `<= 15 MB`（Linux `.deb` 实测 `4.216 MB`）。
 
 ### 22.5 PWA 延迟离线缓存架构（`apps/web/src/platform/pwa/*` + `public/sw.js`）
 
@@ -839,7 +838,7 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 ### 23.3 外部硬件遥测流接入扩展口
 
 - **只读流注入协议**：基于 `packages/protocol` 的 `PhysicsBackend` 接口与 `100 Hz × 72 f64` 环形采样缓冲区契约，冻结外设/实车遥测只读适配器口 `TelemetryStreamSource`（经 WebSocket / WebSerial / Tauri 原生 UDP/CAN 插件接收外部二进制帧并映射为标准 `FramePair` 与 72-`f64` 采样批）。
-- **状态隔离约束**：外部遥测流仅允许以只读回放/监视模式驱动 `packages/renderer`（3D 车身/悬架/特效可视化）与 `packages/oscilloscope`（波形、摩擦圆与副屏同步），严禁反向注入或改写离线物理内核状态机。
+- **状态隔离约束**：外部遥测流仅允许以只读回放/监视模式驱动 `packages/renderer`（3D 车身/悬架/特效可视化）与 `packages/oscilloscope`（波形、摩擦圆与 G-G 包络），严禁反向注入或改写离线物理内核状态机。
 
 ### 23.4 插件化渲染预设与后处理管线扩展口
 
@@ -860,7 +859,7 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 
 ### 24.1 `M0` · 跨语言 `v6` 扩展与门禁分级治理
 
-- **向后兼容 `v6` 协议扩展（`packages/protocol`）**：冻结 `TELEMETRY_SAMPLE_V6_WORD_COUNT = 84`（原 `72` 列尾部只增不改，新增 `loss_of_control_flags` 失控位掩码、四轮有效抓地余量及四大边界实时激励采样）；冻结 `SUBSYSTEM_IDS`（11 个可调子系统注册表）、`ExcitationProgramV1`（四大边界 × 5 种区间波形段）、`GraphicsSettingsV1` 与 `PRESET_COMPARE` 纯二进制线协议（`FS01` 32 B 协议头 + 8 字节对齐 `Float64Array`）。
+- **向后兼容 `v6` 协议扩展（`packages/protocol`）**：冻结 `TELEMETRY_SAMPLE_V6_WORD_COUNT = 84`（原 `72` 列尾部只增不改，尾部 `72..83` 列新增 `torsion_torque_nm[4]`、`arb_torque_nm[2]`、`grip_scale[4]`、`sideslip_deg`、`aero_balance_dyn_pct`，失控诊断码 `departureCode` 编码于第 `4` 列 `flags` 的 `bits 6..8`）；冻结 `SUBSYSTEM_IDS`（11 个可调子系统注册表）、`ExcitationProgramV1`（四大边界 × 5 种区间波形段 `smooth / linear / bump / sawtooth / chirp`）、`GraphicsSettingsV1`（`performance / balanced / high / extreme / custom` 预设）与 `PRESET_COMPARE` 纯二进制线协议（`FS01` 32 B 协议头 + 8 字节对齐 `Float64Array`）。
 - **门禁分层（§1.3）**：严守四条正确性硬阻断（`ci:parity` 零分歧、`contract-drift` 跨语言一致性、`layer-boundary-contract` 五层单向依赖零违规、全仓 `typecheck`/单测/生命周期零泄漏）；将 WASM/资产/安装包体积上限放宽至桌面工作站防呆线（`512 KiB` / `32 MB` / `80 MB`），耗时与 Draw Calls 转为 `[telemetry]` 观测输出。
 
 ### 24.2 `M1` · Rust 单源物理、四边界激励与二进制批量瞬算
@@ -879,7 +878,7 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 ### 24.5 `M4` & `M5` · 五大领域控制器与桌面工作站原子换壳
 
 - **五层单向分层重构（`apps/web`）**：拆解旧 114-key 单体 Store 为五大正交控制器（`SetupTabs` / `ExcitationTabs` / `OscilloscopeStack` / `RigViewport` / `GraphicsSettings`），纯接口与 Context 驻留 `domain/workstation/`、组合根集中于 `app/composition/workstation.ts`（`layer-boundary-contract.test.ts` 零违规）。
-- **工业三区界面与手稿占位协议**：采用 Option A 中性哑光炭黑分栏与 `#FAF8F2` 暖白底工程矢量手稿占位卡（`<SketchPlatePlaceholder />`，预留 `M-Art` `.webm` 热替换与 `<video onError>` 静默兜底）；支持独立「调校预设库」与「激励预设库」、风扇式分段曲线编辑器、平级 `CarpetSweepWorkspace`、`GraphicsSettingsModal` 以及 Tauri v2 独立副屏多栏示波同步；清理旧移动抽屉并统一 `min-width: 1280px; min-height: 800px`。
+- **工业三区界面与手稿占位协议**：采用 Option A 中性哑光炭黑分栏与 `#FAF8F2` 暖白底工程矢量手稿占位卡（`<SketchPlatePlaceholder />`，预留 `M-Art` `.webm` 热替换与 `<video onError>` 静默兜底）；支持独立「调校预设库」与「激励预设库」、风扇式分段曲线编辑器、平级 `CarpetSweepWorkspace` 与 `GraphicsSettingsModal`；清理旧移动抽屉并统一 `min-width: 1280px; min-height: 800px`。
 
 ### 24.6 `M6` · 轻量新契约、全链路 E2E、13 张官方预览图与 `0.9.0` 发版收口
 

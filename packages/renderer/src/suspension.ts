@@ -1751,9 +1751,13 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         oldGeo: BufferGeometry,
         newGeo: BufferGeometry,
         label: string,
+        detachSharedAttr?: string,
       ): BufferGeometry => {
         const tracked = own(newGeo, `${label}:${nextTier}`);
         mesh.geometry = tracked;
+        if (detachSharedAttr) {
+          oldGeo.deleteAttribute(detachSharedAttr);
+        }
         releaseOwned(oldGeo);
         return tracked;
       };
@@ -1765,11 +1769,23 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
 
       const nextWishCyl = buildUnitCylinder(segs);
       nextWishCyl.setAttribute('aForceRgba', wishboneForceAttr);
-      wishboneCylGeo = swapGeo(wishbones, wishboneCylGeo, nextWishCyl, 'geo:wishbone-cylinder');
+      wishboneCylGeo = swapGeo(
+        wishbones,
+        wishboneCylGeo,
+        nextWishCyl,
+        'geo:wishbone-cylinder',
+        'aForceRgba',
+      );
 
       const nextRodCyl = buildUnitCylinder(segs);
       nextRodCyl.setAttribute('aForceRgba', rodForceAttr);
-      rodCylGeo = swapGeo(rods, rodCylGeo, nextRodCyl, 'geo:rod-cylinder');
+      rodCylGeo = swapGeo(
+        rods,
+        rodCylGeo,
+        nextRodCyl,
+        'geo:rod-cylinder',
+        'aForceRgba',
+      );
 
       sphereGeo = swapGeo(joints, sphereGeo, buildUnitSphere(nextTier), 'geo:unit-sphere');
       bushingGeo = swapGeo(bushings, bushingGeo, buildBushingKitGeometry(nextTier), 'geo:bushing-kit');

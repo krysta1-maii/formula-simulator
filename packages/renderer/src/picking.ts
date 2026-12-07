@@ -377,8 +377,15 @@ export class AnalyticSubsystemPicker {
     }
     this.localDir.multiplyScalar(1 / localDirLen);
 
-    let bestObb: SubsystemObb | null = null;
-    let bestDist = Infinity;
+    // Partition fallback chassis shell (priority === 1) from component OBBs (internal & exterior)
+    // and rank all component hits by a single transitive, order-independent effective-distance score:
+    // in X-ray mode, internal mechanical OBBs receive a 0.8 m preference over nearby exterior shells,
+    // while a significantly closer exterior OBB (e.g. front wing/wheel) symmetrically beats distant internals.
+    let bestPrimary: SubsystemObb | null = null;
+    let bestPrimaryDist = Infinity;
+    let bestPrimaryScore = Infinity;
+    let bestFallback: SubsystemObb | null = null;
+    let bestFallbackDist = Infinity;
 
     for (let i = 0; i < this.obbs.length; i += 1) {
       const obb = this.obbs[i]!;
@@ -398,46 +405,60 @@ export class AnalyticSubsystemPicker {
       );
       if (t === null) continue;
 
-      if (!bestObb) {
-        bestObb = obb;
-        bestDist = t;
+      if (obb.priority === 1) {
+        if (!bestFallback || t < bestFallbackDist) {
+          bestFallback = obb;
+          bestFallbackDist = t;
+        }
         continue;
       }
 
+      const score = xrayActive && obb.internal ? t - 0.8 : t;
+      if (
+        !bestPrimary ||
+        score < bestPrimaryScore - 1e-3 ||
+        (Math.abs(score - bestPrimaryScore) <= 1e-3 &&
+          (obb.priority > bestPrimary.priority ||
+            (obb.priority === bestPrimary.priority && score < bestPrimaryScore)))
+      ) {
+        bestPrimary = obb;
+        bestPrimaryDist = t;
+        bestPrimaryScore = score;
+      }
+    }
+
+    let bestObb: SubsystemObb | null = null;
+    let bestDist = Infinity;
+
+    if (bestPrimary && bestFallback) {
       // Internal mechanical OBBs nested inside the outer chassis shell win over the
-      // fallback chassis envelope so clicking torsion/ARB/damper/CG areas resolves cleanly,
-      // while exterior OBBs (floor plank, wings, wheels) compete by hit distance.
-      const curIsFallbackShell = obb.priority === 1;
-      const bestIsFallbackShell = bestObb.priority === 1;
-
-      if (bestIsFallbackShell && obb.internal) {
-        if (xrayActive || t < bestDist + 1.5) {
-          bestObb = obb;
-          bestDist = t;
+      // fallback chassis envelope (unconditionally in X-ray mode, or within 1.5 m otherwise),
+      // while exterior component OBBs (floor plank, wings, wheels) compete by hit distance.
+      if (bestPrimary.internal) {
+        if (xrayActive || bestPrimaryDist < bestFallbackDist + 1.5) {
+          bestObb = bestPrimary;
+          bestDist = bestPrimaryDist;
+        } else {
+          bestObb = bestFallback;
+          bestDist = bestFallbackDist;
         }
-        continue;
+      } else if (
+        bestPrimaryDist < bestFallbackDist - 1e-3 ||
+        (Math.abs(bestPrimaryDist - bestFallbackDist) <= 1e-3 &&
+          bestPrimary.priority > bestFallback.priority)
+      ) {
+        bestObb = bestPrimary;
+        bestDist = bestPrimaryDist;
+      } else {
+        bestObb = bestFallback;
+        bestDist = bestFallbackDist;
       }
-      if (bestObb.internal && curIsFallbackShell) {
-        if (!xrayActive && t + 1.5 < bestDist) {
-          bestObb = obb;
-          bestDist = t;
-        }
-        continue;
-      }
-
-      if (xrayActive && obb.internal !== bestObb.internal) {
-        // In X-ray mode, prefer internal mechanical OBBs when rays pierce through outer shells
-        if (obb.internal && t < bestDist + 0.8) {
-          bestObb = obb;
-          bestDist = t;
-        }
-        continue;
-      }
-
-      if (t < bestDist - 1e-3 || (Math.abs(t - bestDist) <= 1e-3 && obb.priority > bestObb.priority)) {
-        bestObb = obb;
-        bestDist = t;
-      }
+    } else if (bestPrimary) {
+      bestObb = bestPrimary;
+      bestDist = bestPrimaryDist;
+    } else if (bestFallback) {
+      bestObb = bestFallback;
+      bestDist = bestFallbackDist;
     }
 
     if (!bestObb) return null;

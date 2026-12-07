@@ -1,4 +1,4 @@
-import { For, Show, createMemo, onCleanup, onMount } from 'solid-js';
+import { For, Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import {
   MULTI_LANE_MAX_LANES,
   OSCILLOSCOPE_CHANNEL_GROUPS,
@@ -8,24 +8,88 @@ import {
   type OscilloscopeChannelGroupId,
   type OscilloscopeLaneSnapshot,
   type OscilloscopeLaneSpec,
+  type PresetLineStyle,
 } from '@fs01/oscilloscope';
 import {
   useOscilloscopeStack,
   useSetupTabs,
-  useWorkstation,
 } from '../../domain/workstation';
 
-function dashArrayForStyle(style: string): string | undefined {
+// Matches WaveformRenderer DEFAULT_PADDING in packages/oscilloscope/src/waveform.ts
+const LANE_DEFAULT_PAD_LEFT = 44;
+const LANE_DEFAULT_PAD_RIGHT = 10;
+const LANE_DEFAULT_PAD_BOTTOM = 22;
+
+const FLAG_CHAR_PX = 5.9;
+const FLAG_PAD_X = 12;
+const FLAG_MIN_W = 64;
+const FLAG_MAX_W = 210;
+const FLAG_BOX_H = 17;
+const FLAG_ROW_STEP = 20;
+
+function dashArrayForStyle(style: PresetLineStyle): string | undefined {
   switch (style) {
-    case 'dashed':
-      return '5 3';
-    case 'dashdot':
-      return '6 2 1.5 2';
-    case 'dotted':
-      return '2 2.5';
-    default:
+    case 'solid':
       return undefined;
+    case 'long-dash':
+      return '6 3';
+    case 'dash-dot':
+      return '6 2 1.5 2';
+    case 'short-dash':
+      return '2.5 2';
   }
+}
+
+function formatFlagLabel(flag: KeypointAnchor): string {
+  const label = flag.label.trim();
+  const sym = flag.symbol.trim();
+  if (!sym || label.startsWith(sym)) return label;
+  return `${sym} ${label}`;
+}
+
+function charVisualUnits(code: number): number {
+  // CJK Unified Ideographs, CJK Symbols/Punctuation, Hangul, Fullwidth Forms
+  if (
+    (code >= 0x2e80 && code <= 0x9fff)
+    || (code >= 0xac00 && code <= 0xd7af)
+    || (code >= 0xf900 && code <= 0xfaff)
+    || (code >= 0xfe30 && code <= 0xfe4f)
+    || (code >= 0xff00 && code <= 0xffef)
+  ) {
+    return 1.85;
+  }
+  // Wide geometric / warning symbols (⚠ ★ ▼ ▲ ◆ ↦ ◎)
+  if (code >= 0x2190 && code <= 0x27bf) {
+    return 1.5;
+  }
+  return 1.0;
+}
+
+function estimateFlagTextWidth(text: string): number {
+  let units = 0;
+  for (const ch of text) {
+    units += charVisualUnits(ch.codePointAt(0) ?? 0);
+  }
+  return units * FLAG_CHAR_PX;
+}
+
+function truncateFlagText(text: string, maxTextPx: number): string {
+  if (estimateFlagTextWidth(text) <= maxTextPx) return text;
+  const ellipsisPx = FLAG_CHAR_PX * 1.25;
+  const budget = Math.max(FLAG_CHAR_PX * 3, maxTextPx - ellipsisPx);
+  let used = 0;
+  let out = '';
+  for (const ch of text) {
+    const w = charVisualUnits(ch.codePointAt(0) ?? 0) * FLAG_CHAR_PX;
+    if (used + w > budget) break;
+    out += ch;
+    used += w;
+  }
+  return `${out.trimEnd()}…`;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
 interface LanePlotViewProps {
@@ -39,8 +103,27 @@ interface LanePlotViewProps {
 function LanePlotView(props: LanePlotViewProps) {
   const osc = useOscilloscopeStack();
   let canvasRef: HTMLCanvasElement | undefined;
+  let plotWrapRef: HTMLDivElement | undefined;
+  const [plotSize, setPlotSize] = createSignal<{ w: number; h: number }>({ w: 0, h: 0 });
 
   onMount(() => {
+    if (plotWrapRef) {
+      const measure = () => {
+        if (!plotWrapRef) return;
+        const rect = plotWrapRef.getBoundingClientRect();
+        const w = Math.round(rect.width);
+        const h = Math.round(rect.height);
+        if (w > 0 && h > 0) {
+          setPlotSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+        }
+      };
+      measure();
+      if (typeof ResizeObserver !== 'undefined') {
+        const ro = new ResizeObserver(measure);
+        ro.observe(plotWrapRef);
+        onCleanup(() => ro.disconnect());
+      }
+    }
     if (!canvasRef) return;
     const dispose = osc.mountLaneCanvas(props.laneId, canvasRef, { attachInteraction: true });
     onCleanup(dispose);
@@ -49,15 +132,80 @@ function LanePlotView(props: LanePlotViewProps) {
   const channelGroup = (): OscilloscopeChannelGroupId => props.lane()?.channelGroup ?? 'loads';
   const groupDef = () => OSCILLOSCOPE_CHANNEL_GROUPS[channelGroup()];
   const annotations = () => props.snapshot()?.annotations;
-  const plotRect = () => props.snapshot()?.viewport?.plotRect ?? { x: 44, y: 8, width: 520, height: 110 };
+  const plotRect = () => props.snapshot()?.viewport?.plotRect ?? { x: LANE_DEFAULT_PAD_LEFT, y: 10, width: 520, height: 110 };
   const svgW = () => {
+    const measured = plotSize().w;
+    if (measured > 0) return measured;
     const r = plotRect();
-    return Math.max(200, r.x + r.width + 12);
+    return Math.max(200, Math.round(r.x + r.width + LANE_DEFAULT_PAD_RIGHT));
   };
   const svgH = () => {
+    const measured = plotSize().h;
+    if (measured > 0) return measured;
     const r = plotRect();
-    return Math.max(80, r.y + r.height + 16);
+    return Math.max(80, Math.round(r.y + r.height + LANE_DEFAULT_PAD_BOTTOM));
   };
+
+  const laidOutFlags = createMemo(() => {
+    const ann = annotations();
+    if (!ann || ann.anchors.length === 0) return [];
+    const w = svgW();
+    const h = svgH();
+    const rect = plotRect();
+    const minX = Math.max(4, Math.min(rect.x + 2, w - FLAG_MIN_W - 4));
+    const maxW = Math.min(FLAG_MAX_W, Math.max(116, Math.floor(rect.width * 0.45)));
+    const maxRows = h >= 92 ? 3 : 2;
+    const rowRightEdges = new Array<number>(maxRows).fill(Number.NEGATIVE_INFINITY);
+    const minY = Math.max(4, rect.y + 2);
+    const maxY = Math.max(minY, h - FLAG_BOX_H - 4);
+    const safeLaneId = props.laneId.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+    return ann.anchors.map((flag, idx) => {
+      const fullLabel = formatFlagLabel(flag);
+      const textW = estimateFlagTextWidth(fullLabel);
+      const boxW = Math.ceil(Math.min(maxW, Math.max(FLAG_MIN_W, textW + FLAG_PAD_X)));
+      const displayLabel = truncateFlagText(fullLabel, boxW - FLAG_PAD_X + 2);
+      const maxX = Math.max(minX, w - boxW - 4);
+      let boxX = clamp(flag.calloutX - boxW * 0.5, minX, maxX);
+
+      // Pick the least-colliding row (preferring flag.calloutRow % maxRows)
+      const preferredRow = flag.calloutRow % maxRows;
+      let chosenRow = preferredRow;
+      let foundClean = false;
+      for (let attempt = 0; attempt < maxRows; attempt += 1) {
+        const r = (preferredRow + attempt) % maxRows;
+        if (boxX >= rowRightEdges[r]! + 4) {
+          chosenRow = r;
+          foundClean = true;
+          break;
+        }
+      }
+      if (!foundClean) {
+        // Choose row with smallest right edge and nudge boxX minimally to avoid overlap
+        let bestRow = 0;
+        for (let r = 1; r < maxRows; r += 1) {
+          if (rowRightEdges[r]! < rowRightEdges[bestRow]!) bestRow = r;
+        }
+        chosenRow = bestRow;
+        boxX = clamp(Math.max(boxX, rowRightEdges[chosenRow]! + 4), minX, maxX);
+      }
+      rowRightEdges[chosenRow] = Math.max(rowRightEdges[chosenRow]!, boxX + boxW);
+
+      const boxY = clamp(minY + chosenRow * FLAG_ROW_STEP, minY, maxY);
+      const leaderY = flag.screenY < boxY ? boxY : boxY + FLAG_BOX_H;
+
+      return {
+        flag,
+        fullLabel,
+        displayLabel,
+        boxW,
+        boxX,
+        boxY,
+        leaderY,
+        clipId: `flag-clip-${safeLaneId}-${idx}`,
+      };
+    });
+  });
 
   const handleFlagClick = (flag: KeypointAnchor, e: MouseEvent) => {
     e.stopPropagation();
@@ -123,7 +271,7 @@ function LanePlotView(props: LanePlotViewProps) {
         </div>
       </div>
 
-      <div class="lane-plot">
+      <div ref={plotWrapRef} class="lane-plot">
         <canvas ref={canvasRef} data-lane-canvas={props.laneId} />
 
         {/* State bands & clickable keypoint/departure callout flags overlay */}
@@ -132,8 +280,22 @@ function LanePlotView(props: LanePlotViewProps) {
             <svg
               class="lane-overlay-svg"
               viewBox={`0 0 ${svgW()} ${svgH()}`}
-              preserveAspectRatio="none"
             >
+              <defs>
+                <For each={laidOutFlags()}>
+                  {(item) => (
+                    <clipPath id={item.clipId}>
+                      <rect
+                        x={item.boxX + 3}
+                        y={item.boxY}
+                        width={Math.max(4, item.boxW - 6)}
+                        height={FLAG_BOX_H}
+                      />
+                    </clipPath>
+                  )}
+                </For>
+              </defs>
+
               {/* Shaded state bands (bottoming, lifted, lockup, departure) */}
               <For each={ann().stateBands}>
                 {(band) => (
@@ -149,54 +311,50 @@ function LanePlotView(props: LanePlotViewProps) {
               </For>
 
               {/* Clickable callout flags (<= 5 anti-overlap anchors) */}
-              <For each={ann().anchors}>
-                {(flag) => {
-                  const boxW = () => Math.min(144, Math.max(66, flag.label.length * 6.5 + 24));
-                  const boxX = () => Math.max(4, Math.min(svgW() - boxW() - 4, flag.calloutX - boxW() * 0.5));
-                  const boxY = () => Math.max(4, Math.min(svgH() - 22, flag.calloutY - 9));
-                  return (
-                    <g
-                      class="osc-flag-group"
-                      data-flag-kind={flag.kind}
-                      data-flag-id={flag.id}
-                      onClick={(e) => handleFlagClick(flag, e)}
+              <For each={laidOutFlags()}>
+                {(item) => (
+                  <g
+                    class="osc-flag-group"
+                    data-flag-kind={item.flag.kind}
+                    data-flag-id={item.flag.id}
+                    onClick={(e) => handleFlagClick(item.flag, e)}
+                  >
+                    <title>{`${item.fullLabel} · ${item.flag.detail}（点击定格3D与双层受力透视）`}</title>
+                    <line
+                      x1={item.flag.screenX}
+                      y1={item.flag.screenY}
+                      x2={item.boxX + item.boxW * 0.5}
+                      y2={item.leaderY}
+                      stroke={item.flag.color}
+                      stroke-width="1"
+                      stroke-dasharray="2 2"
+                    />
+                    <circle cx={item.flag.screenX} cy={item.flag.screenY} r="3" fill={item.flag.color} />
+                    <rect
+                      class="flag-box"
+                      x={item.boxX}
+                      y={item.boxY}
+                      width={item.boxW}
+                      height={FLAG_BOX_H}
+                      rx="2"
+                      fill="#111214"
+                      fill-opacity="0.92"
+                      stroke={item.flag.color}
+                      stroke-width="1"
+                    />
+                    <text
+                      x={item.boxX + 6}
+                      y={item.boxY + 12}
+                      fill={item.flag.color}
+                      font-family="JetBrains Mono, Consolas, monospace"
+                      font-size="9.5"
+                      font-weight="600"
+                      clip-path={`url(#${item.clipId})`}
                     >
-                      <title>{`${flag.symbol} ${flag.label} · ${flag.detail}（点击定格3D与双层受力透视）`}</title>
-                      <line
-                        x1={flag.screenX}
-                        y1={flag.screenY}
-                        x2={boxX() + boxW() * 0.5}
-                        y2={boxY() + 17}
-                        stroke={flag.color}
-                        stroke-width="1"
-                        stroke-dasharray="2 2"
-                      />
-                      <circle cx={flag.screenX} cy={flag.screenY} r="3" fill={flag.color} />
-                      <rect
-                        class="flag-box"
-                        x={boxX()}
-                        y={boxY()}
-                        width={boxW()}
-                        height="17"
-                        rx="2"
-                        fill="#111214"
-                        fill-opacity="0.92"
-                        stroke={flag.color}
-                        stroke-width="1"
-                      />
-                      <text
-                        x={boxX() + 6}
-                        y={boxY() + 12}
-                        fill={flag.color}
-                        font-family="JetBrains Mono, Consolas, monospace"
-                        font-size="9.5"
-                        font-weight="600"
-                      >
-                        {flag.symbol} {flag.label}
-                      </text>
-                    </g>
-                  );
-                }}
+                      {item.displayLabel}
+                    </text>
+                  </g>
+                )}
               </For>
             </svg>
           )}
@@ -234,17 +392,16 @@ function GgCanvasHost() {
 
 /**
  * Right Full-Height Multi-Lane Oscilloscope Column:
- * - Top Cross-Preset Comparison Bar (2-4 tuning presets, Δ B-A toggle, dual-cursor caliper, +lane, detach)
+ * - Top Cross-Preset Comparison Bar (2-4 tuning presets, Δ B-A toggle, dual-cursor caliper, +lane)
  * - 1..6 vertically stacked synchronized channel lanes with clickable SVG keypoint/departure flags
  * - Shared time axis bar + compact 2x2 Friction Circles <-> G-G Envelope bottom switcher
  */
 export function RightOscilloscopeColumn() {
-  const store = useWorkstation();
   const setupTabs = useSetupTabs();
   const osc = useOscilloscopeStack();
 
-  const compareChoices = createMemo(() => setupTabs.presets().slice(0, 4));
-  const selectedIds = createMemo(() => new Set(osc.comparePresetIds()));
+  const compareChoices = createMemo(() => setupTabs.presets());
+  const isCompareActive = () => osc.sourceMode() === 'compare';
 
   // Stable primitive string array for <For> keys so updating channelGroup or snapshots
   // never unmounts/remounts mounted WebGL2 lane canvases.
@@ -311,36 +468,72 @@ export function RightOscilloscopeColumn() {
     return ticks;
   });
 
+  const sharedPlotBounds = createMemo(() => {
+    const r = osc.laneSnapshots()[0]?.viewport?.plotRect;
+    return {
+      leftPx: r ? Math.round(r.x) : LANE_DEFAULT_PAD_LEFT,
+      rightPx: LANE_DEFAULT_PAD_RIGHT,
+    };
+  });
+
   const isFriction = () => osc.bottomWidgetMode() === 'frictionCircles';
 
   return (
     <aside id="rightOscilloscopeColumn" class="osc-column" aria-label="右侧全高多通道示波器">
       {/* Top Cross-Preset Comparison Bar */}
       <div id="oscCompBar" class="osc-comp-bar">
-        <div id="presetCheckGroup" class="preset-checks" role="group" aria-label="跨调校预设同屏对比">
+        <div
+          id="presetCheckGroup"
+          class="preset-checks"
+          role="group"
+          aria-label="跨调校预设同屏对比"
+          data-compare-active={isCompareActive() ? 'true' : 'false'}
+        >
           <For each={compareChoices()}>
-            {(preset, idx) => {
-              const checked = () => selectedIds().has(preset.id);
-              const styleDef = () => PRESET_OVERLAY_PALETTE[idx() % PRESET_OVERLAY_PALETTE.length]!;
+            {(preset) => {
+              const selIdx = () => osc.comparePresetIds().indexOf(preset.id);
+              const checked = () => selIdx() >= 0;
+              const styleDef = () =>
+                selIdx() >= 0
+                  ? PRESET_OVERLAY_PALETTE[selIdx() % PRESET_OVERLAY_PALETTE.length]!
+                  : null;
+              const strokeColor = () => {
+                const def = styleDef();
+                if (!def) return '#545963';
+                return isCompareActive() ? def.color : '#8E949E';
+              };
+              const strokeDash = () => {
+                const def = styleDef();
+                return def ? dashArrayForStyle(def.lineStyle) : undefined;
+              };
+              const itemClass = () => {
+                if (!checked()) return 'p-check-item';
+                return isCompareActive() ? 'p-check-item checked' : 'p-check-item checked standby';
+              };
               return (
                 <button
                   type="button"
                   data-compare-preset={preset.id}
                   aria-pressed={checked()}
-                  class={checked() ? 'p-check-item checked' : 'p-check-item'}
-                  title={`勾选对比：${preset.name}`}
+                  class={itemClass()}
+                  title={
+                    isCompareActive()
+                      ? `勾选对比：${preset.name}`
+                      : `点击切换同工况预设对比：${preset.name}（当前为实时模式）`
+                  }
                   onClick={() => handleTogglePreset(preset.id)}
                 >
                   <span class="p-check-box">✓</span>
-                  <svg width="16" height="6" aria-hidden="true">
+                  <svg width="18" height="6" aria-hidden="true">
                     <line
                       x1="0"
                       y1="3"
-                      x2="16"
+                      x2="18"
                       y2="3"
-                      stroke={styleDef().color}
+                      stroke={strokeColor()}
+                      stroke-opacity={checked() ? (isCompareActive() ? 1 : 0.65) : 0.45}
                       stroke-width="1.8"
-                      stroke-dasharray={dashArrayForStyle(styleDef().lineStyle)}
+                      stroke-dasharray={strokeDash()}
                     />
                   </svg>
                   <span>{preset.name}</span>
@@ -397,18 +590,6 @@ export function RightOscilloscopeColumn() {
           >
             ＋栏
           </button>
-
-          <Show when={store.capabilities().oscPopout}>
-            <button
-              id="btnDetachOsc"
-              type="button"
-              class={osc.detached() ? 'osc-mini-btn active' : 'osc-mini-btn'}
-              title="Tauri 桌面端弹出独立副屏示波器窗口"
-              onClick={() => void osc.toggleDetachedWindow()}
-            >
-              {osc.detached() ? '收回副屏' : '弹出副屏'}
-            </button>
-          </Show>
         </div>
       </div>
 
@@ -429,45 +610,77 @@ export function RightOscilloscopeColumn() {
 
       {/* Shared Synchronized Time Axis Bar */}
       <div class="osc-time-axis">
-        <For each={timeTicks()}>
-          {(t) => <span>{t.toFixed(2)} s</span>}
-        </For>
-        <div style={{ display: 'flex', 'align-items': 'center', gap: '4px' }}>
-          <button
-            type="button"
-            class={osc.alignToTrigger() ? 'osc-mini-btn active' : 'osc-mini-btn'}
-            style={{ height: '16px', padding: '0 4px', 'font-size': '9px' }}
-            onClick={() => osc.setAlignToTrigger(!osc.alignToTrigger())}
-          >
-            t=0对齐
-          </button>
-          <button
-            type="button"
-            class="osc-mini-btn"
-            style={{ height: '16px', padding: '0 4px', 'font-size': '9px' }}
-            title="放大时间轴"
-            onClick={() => osc.zoomIn()}
-          >
-            +
-          </button>
-          <button
-            type="button"
-            class="osc-mini-btn"
-            style={{ height: '16px', padding: '0 4px', 'font-size': '9px' }}
-            title="缩小时间轴"
-            onClick={() => osc.zoomOut()}
-          >
-            −
-          </button>
-          <button
-            type="button"
-            class="osc-mini-btn"
-            style={{ height: '16px', padding: '0 4px', 'font-size': '9px' }}
-            title="复位时间窗"
-            onClick={() => osc.resetView()}
-          >
-            复位
-          </button>
+        <div
+          class="osc-time-ticks"
+          style={{
+            'padding-left': `${sharedPlotBounds().leftPx}px`,
+            'padding-right': `${sharedPlotBounds().rightPx}px`,
+          }}
+        >
+          <div class="osc-time-ticks-track">
+            <For each={timeTicks()}>
+              {(t, idx) => (
+                <span
+                  class="osc-time-tick"
+                  classList={{
+                    first: idx() === 0,
+                    last: idx() === timeTicks().length - 1,
+                  }}
+                  style={{ left: `${(idx() / (timeTicks().length - 1)) * 100}%` }}
+                >
+                  {t.toFixed(2)} s
+                </span>
+              )}
+            </For>
+          </div>
+        </div>
+        <div
+          class="osc-time-controls"
+          style={{
+            'padding-left': `${sharedPlotBounds().leftPx}px`,
+            'padding-right': `${sharedPlotBounds().rightPx}px`,
+          }}
+        >
+          <span class="osc-time-window-label">
+            Δt {osc.sharedViewport().viewWindowSec.toFixed(2)} s
+          </span>
+          <div class="osc-time-btns">
+            <button
+              type="button"
+              class={osc.alignToTrigger() ? 'osc-mini-btn active' : 'osc-mini-btn'}
+              style={{ height: '16px', padding: '0 4px', 'font-size': '9px' }}
+              onClick={() => osc.setAlignToTrigger(!osc.alignToTrigger())}
+            >
+              t=0对齐
+            </button>
+            <button
+              type="button"
+              class="osc-mini-btn"
+              style={{ height: '16px', padding: '0 4px', 'font-size': '9px' }}
+              title="放大时间轴"
+              onClick={() => osc.zoomIn()}
+            >
+              +
+            </button>
+            <button
+              type="button"
+              class="osc-mini-btn"
+              style={{ height: '16px', padding: '0 4px', 'font-size': '9px' }}
+              title="缩小时间轴"
+              onClick={() => osc.zoomOut()}
+            >
+              −
+            </button>
+            <button
+              type="button"
+              class="osc-mini-btn"
+              style={{ height: '16px', padding: '0 4px', 'font-size': '9px' }}
+              title="复位时间窗"
+              onClick={() => osc.resetView()}
+            >
+              复位
+            </button>
+          </div>
         </div>
       </div>
 

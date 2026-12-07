@@ -792,9 +792,31 @@ export function createPostProcessingPipeline(
   let currentPreset: QualityPreset = options.preset ?? 'balanced';
   let currentPassConfig: EffectivePassConfig = passConfigFromQualityPreset(currentPreset);
   let graphicsRenderScalePct: number | null = null;
-  let graphicsMaxTextureDim = 8192;
-  let currentWidth = options.width ?? 1280;
-  let currentHeight = options.height ?? 720;
+  let hasExplicitMaxTextureDim = false;
+  const resolveRendererMaxTextureDim = (fallback = 8192): number => {
+    const gpuLimit = renderer?.backend?.device?.limits?.maxTextureDimension2D;
+    if (typeof gpuLimit === 'number' && Number.isFinite(gpuLimit) && gpuLimit >= 256) {
+      return Math.floor(gpuLimit);
+    }
+    const glLimit = renderer?.capabilities?.maxTextureSize;
+    if (typeof glLimit === 'number' && Number.isFinite(glLimit) && glLimit >= 256) {
+      return Math.floor(glLimit);
+    }
+    const glParam = renderer?.backend?.gl?.getParameter?.(0x0d33);
+    if (typeof glParam === 'number' && Number.isFinite(glParam) && glParam >= 256) {
+      return Math.floor(glParam);
+    }
+    return fallback;
+  };
+  let graphicsMaxTextureDim = resolveRendererMaxTextureDim(8192);
+  let currentWidth = Math.max(
+    1,
+    Math.round(Number.isFinite(options.width) ? (options.width as number) : 1280),
+  );
+  let currentHeight = Math.max(
+    1,
+    Math.round(Number.isFinite(options.height) ? (options.height as number) : 720),
+  );
   let currentRawDpr = options.dpr ?? 1.0;
   let disposed = false;
 
@@ -1394,8 +1416,11 @@ export function createPostProcessingPipeline(
     dpr: number,
     sizeOptions?: PostProcessingSizeOptions,
   ): void {
-    const safeW = Math.max(1, Math.round(width));
-    const safeH = Math.max(1, Math.round(height));
+    const safeW = Math.max(1, Math.round(Number.isFinite(width) ? width : currentWidth));
+    const safeH = Math.max(1, Math.round(Number.isFinite(height) ? height : currentHeight));
+    const maxTexDim = hasExplicitMaxTextureDim
+      ? graphicsMaxTextureDim
+      : resolveRendererMaxTextureDim(graphicsMaxTextureDim);
     const effectiveDpr =
       graphicsRenderScalePct !== null
         ? computeClampedRenderResolution(
@@ -1403,9 +1428,15 @@ export function createPostProcessingPipeline(
             safeH,
             dpr,
             graphicsRenderScalePct,
-            graphicsMaxTextureDim,
+            maxTexDim,
           ).effectivePixelRatio
-        : capDevicePixelRatio(dpr, currentPreset);
+        : computeClampedRenderResolution(
+            safeW,
+            safeH,
+            capDevicePixelRatio(dpr, currentPreset),
+            100,
+            maxTexDim,
+          ).effectivePixelRatio;
     if (renderer && !sizeOptions?.skipRendererResize) {
       if (typeof renderer.setPixelRatio === 'function') {
         renderer.setPixelRatio(effectiveDpr);
@@ -1461,6 +1492,8 @@ export function createPostProcessingPipeline(
         !passConfigsEqual(currentPassConfig, nextConfig);
       currentPreset = preset;
       graphicsRenderScalePct = null;
+      hasExplicitMaxTextureDim = false;
+      graphicsMaxTextureDim = resolveRendererMaxTextureDim(graphicsMaxTextureDim);
       currentPassConfig = nextConfig;
       contactShadowRig.mesh.visible = currentPassConfig.contactShadowsEnabled;
       if (!changed && activePasses) return;
@@ -1473,8 +1506,16 @@ export function createPostProcessingPipeline(
     applyGraphicsSettings(settings: GraphicsSettingsV1, maxTextureDimension2D?: number): void {
       if (disposed) return;
       const nextConfig = passConfigFromGraphicsSettings(settings);
-      if (typeof maxTextureDimension2D === 'number' && Number.isFinite(maxTextureDimension2D) && maxTextureDimension2D > 0) {
-        graphicsMaxTextureDim = maxTextureDimension2D;
+      if (
+        typeof maxTextureDimension2D === 'number' &&
+        Number.isFinite(maxTextureDimension2D) &&
+        maxTextureDimension2D > 0
+      ) {
+        graphicsMaxTextureDim = Math.floor(maxTextureDimension2D);
+        hasExplicitMaxTextureDim = true;
+      } else {
+        graphicsMaxTextureDim = resolveRendererMaxTextureDim(graphicsMaxTextureDim);
+        hasExplicitMaxTextureDim = false;
       }
       graphicsRenderScalePct = settings.renderScalePct;
       if (settings.preset === 'performance') {
@@ -1491,7 +1532,9 @@ export function createPostProcessingPipeline(
         if (passChanged) {
           buildPasses(currentPassConfig, currentScene, currentCamera);
         }
-        applyRendererSize(currentWidth, currentHeight, currentRawDpr);
+        applyRendererSize(currentWidth, currentHeight, currentRawDpr, {
+          skipRendererResize: true,
+        });
       }
     },
 
@@ -1506,10 +1549,10 @@ export function createPostProcessingPipeline(
       sizeOptions?: PostProcessingSizeOptions,
     ): void {
       if (disposed) return;
-      currentWidth = width;
-      currentHeight = height;
+      currentWidth = Math.max(1, Math.round(Number.isFinite(width) ? width : currentWidth));
+      currentHeight = Math.max(1, Math.round(Number.isFinite(height) ? height : currentHeight));
       currentRawDpr = dpr;
-      applyRendererSize(width, height, dpr, sizeOptions);
+      applyRendererSize(currentWidth, currentHeight, dpr, sizeOptions);
     },
 
     markMaterialsDirty(): void {

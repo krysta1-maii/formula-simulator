@@ -36,6 +36,7 @@ import {
   VALID_TIRE_COMPOUNDS,
 } from '../persistence/defaults';
 import {
+  detectChassisPreset,
   loadPersistedRigConfig,
   type StorageLike,
 } from '../persistence/storage';
@@ -735,6 +736,9 @@ export function diffModifiedSubsystems(
 
 /**
  * Resets every `SpecV3` and `SetupV3` field owned by `subsystemId` back to `baseline`.
+ * Only emits fields that actually differ from `baseline`, and omits `chassisPreset` from
+ * partial `specPatch` payloads so Rust (`wire.rs`) does not reset unrelated `SpecV3` fields
+ * before applying the patch and instead re-detects `chassisPreset` safely.
  */
 export function resetSubsystemToBaseline(
   subsystemId: SubsystemId,
@@ -748,14 +752,25 @@ export function resetSubsystemToBaseline(
   const setupPatch: Partial<SetupV3> = {};
 
   for (const field of meta.specFields) {
-    const val = baseline.spec[field];
-    (nextSpec as unknown as Record<string, unknown>)[field] = val;
-    (specPatch as unknown as Record<string, unknown>)[field] = val;
+    if (field === 'chassisPreset') continue;
+    const cur = config.spec[field];
+    const base = baseline.spec[field];
+    if (valuesDiffer(cur, base)) {
+      (nextSpec as unknown as Record<string, unknown>)[field] = base;
+      (specPatch as unknown as Record<string, unknown>)[field] = base;
+    }
   }
   for (const field of meta.setupFields) {
-    const val = baseline.setup[field];
-    (nextSetup as unknown as Record<string, unknown>)[field] = val;
-    (setupPatch as unknown as Record<string, unknown>)[field] = val;
+    const cur = config.setup[field];
+    const base = baseline.setup[field];
+    if (valuesDiffer(cur, base)) {
+      (nextSetup as unknown as Record<string, unknown>)[field] = base;
+      (setupPatch as unknown as Record<string, unknown>)[field] = base;
+    }
+  }
+
+  if (Object.keys(specPatch).length > 0) {
+    nextSpec.chassisPreset = detectChassisPreset(nextSpec);
   }
 
   return { spec: nextSpec, setup: nextSetup, specPatch, setupPatch };
@@ -935,22 +950,33 @@ function sanitizePiecewiseCurve(
     warnings.push({ path, code: 'invalidType', message: `${path} must contain at least 2 keyframes` });
     return null;
   }
+  const safeSpan = clamp(span, EXCITATION_PROGRAM_LIMITS.minSpan, EXCITATION_PROGRAM_LIMITS.maxSpan);
   const keyframes: CurveKeyframeV1[] = [];
   for (const item of raw.keyframes.slice(0, EXCITATION_PROGRAM_LIMITS.maxKeyframes)) {
     if (!isPlainRecord(item) || typeof item.x !== 'number' || !Number.isFinite(item.x) || typeof item.y !== 'number' || !Number.isFinite(item.y)) {
       continue;
     }
     keyframes.push({
-      x: clamp(item.x, 0, span),
+      x: clamp(item.x, 0, safeSpan),
       y: clamp(item.y, yRange[0], yRange[1]),
     });
   }
   if (keyframes.length < 2) return null;
   keyframes.sort((a, b) => a.x - b.x);
-  // Ensure strict monotonic x
+  // Ensure strict monotonic x within [0, safeSpan]: nudge forward, then pull backward from safeSpan if overflowing.
+  const minStep = Math.min(1e-4, safeSpan / Math.max(1, (keyframes.length - 1) * 4));
   for (let i = 1; i < keyframes.length; i += 1) {
     if (keyframes[i]!.x <= keyframes[i - 1]!.x) {
-      keyframes[i] = { x: keyframes[i - 1]!.x + 1e-4, y: keyframes[i]!.y };
+      keyframes[i] = { x: keyframes[i - 1]!.x + minStep, y: keyframes[i]!.y };
+    }
+  }
+  if (keyframes[keyframes.length - 1]!.x > safeSpan) {
+    keyframes[keyframes.length - 1] = { x: safeSpan, y: keyframes[keyframes.length - 1]!.y };
+    for (let i = keyframes.length - 2; i >= 0; i -= 1) {
+      const maxAllowed = keyframes[i + 1]!.x - minStep;
+      if (keyframes[i]!.x >= keyframes[i + 1]!.x || keyframes[i]!.x > maxAllowed) {
+        keyframes[i] = { x: Math.max(0, maxAllowed), y: keyframes[i]!.y };
+      }
     }
   }
   const rawSegs = Array.isArray(raw.segments) ? raw.segments : [];

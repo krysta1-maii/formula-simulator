@@ -322,7 +322,7 @@ export function CarpetSweepWorkspace() {
             id="btnSweepExportParquet"
             type="button"
             class="act-btn mono"
-            disabled={!sw.getCompletedResult()}
+            disabled={sw.status() !== 'completed' || !sw.getCompletedResult()}
             onClick={() => void sw.exportParquet()}
           >
             Parquet

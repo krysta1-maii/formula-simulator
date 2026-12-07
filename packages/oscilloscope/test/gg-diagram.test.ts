@@ -232,4 +232,108 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
     fallback.dispose();
     expect(fallback.disposed).toBe(true);
   });
+
+  it('P1-9 & P2-20: falls back to Canvas2D on webglcontextlost, draws scatter + 2-point collinear hull, and restores WebGL2', () => {
+    const mock = createMockWebGL2();
+    const listeners = new Map<string, Set<(e: unknown) => void>>();
+    let arcCalls = 0;
+    let scatterArcCalls = 0;
+    let strokeCalls = 0;
+    let fillCalls = 0;
+    const ctx2d = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      save: () => {},
+      restore: () => {},
+      setTransform: () => {},
+      fillRect: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      arc: (_x: number, _y: number, r: number) => {
+        arcCalls += 1;
+        if (Math.abs(r - 1.5) < 1e-6) scatterArcCalls += 1;
+      },
+      stroke: () => { strokeCalls += 1; },
+      fill: () => { fillCalls += 1; },
+      setLineDash: () => {},
+    };
+    const canvas = {
+      width: 240,
+      height: 240,
+      getContext: (type: string) => (type === 'webgl2' ? mock.gl : type === '2d' ? ctx2d : null),
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        let set = listeners.get(type);
+        if (!set) { set = new Set(); listeners.set(type, set); }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: (e: unknown) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = new GgDiagramRenderer(canvas);
+    expect(renderer.backend).toBe('webgl2');
+
+    // Collinear 2-point hull series (straight-line braking/accel along ax axis -> hull.length === 2)
+    const words = new Float64Array(4 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    const axVals = [-2.0, -0.5, 0.5, 1.5];
+    for (let i = 0; i < 4; i += 1) {
+      const base = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
+      words[base + O.sample_seq] = i + 1;
+      words[base + O.t] = i * OSCILLOSCOPE_SAMPLE_DT;
+      words[base + O.accel_lat_g] = 0;
+      words[base + O.accel_long_g] = axVals[i]!;
+      words[base + O.speed_kph] = 180;
+    }
+    const collinearSeries = new OscilloscopeSeries(10, TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    collinearSeries.loadSeries(words, 4, TELEMETRY_SAMPLE_V6_WORD_COUNT);
+
+    renderer.setPresetOverlays([
+      {
+        id: 'collinear',
+        label: 'Straight Line',
+        series: collinearSeries,
+        showTrajectory: false,
+        showHull: true,
+        showScatter: true,
+      },
+    ]);
+    renderer.resize(240, 240, 1);
+    renderer.render();
+    expect(renderer.getSnapshot().presets[0]!.hullVertexCount).toBe(2);
+
+    // Lose WebGL2 context -> must seamlessly fall back to Canvas2D and paint scatter + 2-point hull!
+    mock.resetDrawCalls();
+    let prevented = false;
+    for (const fn of listeners.get('webglcontextlost') ?? []) {
+      fn({ preventDefault: () => { prevented = true; } });
+    }
+    expect(prevented).toBe(true);
+    expect(renderer.backend).toBe('canvas2d-fallback');
+    expect(mock.getDrawCalls()).toBe(0);
+    // 4 scatter dots drawn via arc(r=1.5), and 2-point hull stroked (not filled!)
+    expect(scatterArcCalls).toBe(4);
+    expect(strokeCalls).toBeGreaterThanOrEqual(3); // rings + axes + 2-point hull segment
+    expect(fillCalls).toBe(4); // only scatter dots filled, no closed polygon fill for 2-pt hull
+
+    // Subsequent render() while contextLost keeps rendering via Canvas2D
+    const scatterBefore = scatterArcCalls;
+    renderer.render();
+    expect(scatterArcCalls).toBe(scatterBefore + 4);
+    expect(mock.getDrawCalls()).toBe(0);
+
+    // Context restored -> resumes WebGL2 rendering
+    for (const fn of listeners.get('webglcontextrestored') ?? []) {
+      fn({});
+    }
+    expect(renderer.backend).toBe('webgl2');
+    expect(mock.getDrawCalls()).toBeGreaterThan(0);
+
+    renderer.dispose();
+    expect(renderer.disposed).toBe(true);
+  });
 });

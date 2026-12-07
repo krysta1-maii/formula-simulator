@@ -546,4 +546,324 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
       expect(m.livePrograms.size).toBe(0);
     }
   });
+
+  it('P1-8 & P1-10: keeps excitation alignment synced on mounted lanes across preset/series switches and clears stale series on setPresetSeries([])', () => {
+    const stack = new MultiLaneOscilloscope({
+      initialLanes: [
+        { id: 'l1', channelGroup: 'loads' },
+        { id: 'l2', channelGroup: 'gap' },
+      ],
+    });
+    const m1 = createMockWebGL2();
+    const m2 = createMockWebGL2();
+    stack.mountLaneCanvas('l1', createMockCanvas(m1.gl), { attachInteraction: false });
+    stack.mountLaneCanvas('l2', createMockCanvas(m2.gl), { attachInteraction: false });
+
+    const r1 = stack.getLaneRenderer('l1')!;
+    const r2 = stack.getLaneRenderer('l2')!;
+    expect(r1.isAlignedToExcitation).toBe(false);
+    expect(r2.isAlignedToExcitation).toBe(false);
+
+    // Mount in default mode, then switch to preset mode -> mounted lanes MUST auto-align to t = 0
+    const p0 = buildV6Series(120, { stride: 84, excitationStartIdx: 25, loadOffset: 0 });
+    const p1 = buildV6Series(140, { stride: 84, excitationStartIdx: 45, loadOffset: 200 });
+    stack.setPresetSeries([
+      { id: 'p0', label: 'Base', series: p0 },
+      { id: 'p1', label: 'Stiff', series: p1 },
+    ]);
+    stack.renderAll();
+
+    expect(r1.isAlignedToExcitation).toBe(true);
+    expect(r2.isAlignedToExcitation).toBe(true);
+    const sharedVp = stack.getSharedViewport();
+    expect(sharedVp.viewStartSec).toBeLessThan(0); // negative pre-roll (-0.45s)
+    expect(r1.getViewportSnapshot().alignToExcitationTrigger).toBe(true);
+    expect(r1.getViewportSnapshot().viewStartSec).toBeCloseTo(sharedVp.viewStartSec, 6);
+    expect(r2.getViewportSnapshot().viewStartSec).toBeCloseTo(sharedVp.viewStartSec, 6);
+
+    // Switch back to single-series mode -> mounted lanes MUST flip back to unaligned tRel
+    stack.setSeries(p0);
+    stack.renderAll();
+    expect(r1.isAlignedToExcitation).toBe(false);
+    expect(r2.isAlignedToExcitation).toBe(false);
+    expect(r1.getViewportSnapshot().viewStartSec).toBeCloseTo(0, 6);
+
+    // Explicit preference is still respected across mode switches
+    stack.setAlignToExcitationTrigger(false);
+    stack.setPresetSeries([
+      { id: 'p0', label: 'Base', series: p0 },
+      { id: 'p1', label: 'Stiff', series: p1 },
+    ]);
+    expect(r1.isAlignedToExcitation).toBe(false);
+    expect(r2.isAlignedToExcitation).toBe(false);
+
+    // P1-10: Hiding/clearing all presets clears stale seriesB/seriesA so hidden presets are not redrawn
+    m1.drawInstancedCalls = 0;
+    m2.drawInstancedCalls = 0;
+    stack.setPresetSeries([{ id: 'p0', label: 'Base', series: p0, visible: false }]);
+    stack.renderAll();
+    expect(m1.drawInstancedCalls).toBe(0);
+    expect(m2.drawInstancedCalls).toBe(0);
+    expect(r1.getPresetSeries()).toHaveLength(0);
+    expect(stack.getLaneAnnotations('l1').anchors).toHaveLength(0);
+
+    stack.dispose();
+  });
+
+  it('P1-9 & P2-20: WaveformRenderer falls back to Canvas2D on webglcontextlost with event bands, t=0 line & zero line, and restores WebGL2', () => {
+    const mock = createMockWebGL2();
+    const listeners = new Map<string, Set<(e: unknown) => void>>();
+    const fillColors: string[] = [];
+    const strokeColors: string[] = [];
+    const dashCalls: number[][] = [];
+    const ctx2d = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      globalAlpha: 1,
+      save: () => {},
+      restore: () => {},
+      setTransform: () => {},
+      fillRect: () => { fillColors.push(String(ctx2d.fillStyle)); },
+      beginPath: () => {},
+      rect: () => {},
+      clip: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      arc: () => {},
+      fill: () => {},
+      stroke: () => { strokeColors.push(String(ctx2d.strokeStyle)); },
+      setLineDash: (d: number[]) => { dashCalls.push([...d]); },
+    };
+    const canvas = {
+      width: 640,
+      height: 180,
+      getContext: (type: string) => (type === 'webgl2' ? mock.gl : type === '2d' ? ctx2d : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 180 }),
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        let set = listeners.get(type);
+        if (!set) { set = new Set(); listeners.set(type, set); }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: (e: unknown) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    } as unknown as HTMLCanvasElement;
+
+    const renderer = new WaveformRenderer(canvas, { channelGroup: 'handling' }); // handling has zeroLine = 0
+    const s = buildV6Series(120, { stride: 84, excitationStartIdx: 20, lockIdx: 40, departureIdx: 80 });
+    renderer.setPresetSeries([{ id: 'p0', label: 'Base', series: s }]);
+    renderer.resize(640, 180, 1);
+    renderer.setCursorIndex(45, true);
+    renderer.render();
+    expect(renderer.backend).toBe('webgl2');
+
+    mock.drawInstancedCalls = 0;
+    let prevented = false;
+    for (const fn of listeners.get('webglcontextlost') ?? []) {
+      fn({ preventDefault: () => { prevented = true; } });
+    }
+    expect(prevented).toBe(true);
+    expect(renderer.backend).toBe('canvas2d-fallback');
+    expect(mock.drawInstancedCalls).toBe(0);
+    // Event bands drawn (bottoming/lockup/departure rgba fills)
+    expect(fillColors.some((c) => c.includes('255, 89, 82'))).toBe(true); // bottoming band
+    expect(fillColors.some((c) => c.includes('255, 191, 92'))).toBe(true); // lockup band
+    expect(fillColors.some((c) => c.includes('255, 59, 48'))).toBe(true); // departure band
+    // t = 0 excitation vertical line drawn
+    expect(strokeColors.some((c) => c.includes('69, 217, 199'))).toBe(true);
+    // Dashed zero reference line drawn
+    expect(strokeColors.some((c) => c.includes('255, 115, 115'))).toBe(true);
+    expect(dashCalls.some((d) => d.length === 2 && d[0] === 4 && d[1] === 3)).toBe(true);
+
+    // Subsequent render() while lost still paints Canvas2D without touching lost WebGL2
+    const strokesBefore = strokeColors.length;
+    renderer.render();
+    expect(strokeColors.length).toBeGreaterThan(strokesBefore);
+    expect(mock.drawInstancedCalls).toBe(0);
+
+    // Restore WebGL2 -> resumes WebGL2 rendering
+    for (const fn of listeners.get('webglcontextrestored') ?? []) {
+      fn({});
+    }
+    expect(renderer.backend).toBe('webgl2');
+    expect(mock.drawInstancedCalls).toBeGreaterThan(0);
+
+    renderer.dispose();
+  });
+
+  it('P1-11, P2-11, P2-12: plots accurate Delta cursor dots by timestamp, avoids mid-frame VBO wipe on capacity growth, and filters Delta Y-range by visibleTraceKeys', () => {
+    // Custom mock capturing bufferData/bufferSubData sequence and dot uploads
+    const ops: Array<{ op: 'bufferData' | 'bufferSubData'; buf: object; data?: Float32Array }> = [];
+    let boundBuffer: object | null = null;
+    let pointDraws = 0;
+    const mock = createMockWebGL2();
+    const glRec = mock.gl as unknown as Record<string, unknown>;
+    glRec.bindBuffer = (_target: number, buf: object | null) => { boundBuffer = buf; };
+    glRec.bufferData = () => { if (boundBuffer) ops.push({ op: 'bufferData', buf: boundBuffer }); };
+    glRec.bufferSubData = (_target: number, _off: number, data: Float32Array) => {
+      if (boundBuffer) ops.push({ op: 'bufferSubData', buf: boundBuffer, data: new Float32Array(data) });
+    };
+    glRec.drawArrays = (mode: number) => {
+      mock.drawArraysCalls += 1;
+      if (mode === 0x0000) pointDraws += 1; // gl.POINTS
+    };
+
+    // P2-11: Preset 0 has capacity 50 (loads ~500 N), Preset 1 has capacity 160 (loads ~2500 N)
+    const renderer = new WaveformRenderer(createMockCanvas(mock.gl), { capacity: 50, channelGroup: 'loads' });
+    const makeConstantSeries = (cap: number, count: number, excIdx: number, flFn: (tAligned: number) => number, frVal: number) => {
+      const words = new Float64Array(count * 84);
+      for (let i = 0; i < count; i += 1) {
+        const base = i * 84;
+        words[base + O6.sample_seq] = i + 1;
+        words[base + O6.t] = i * 0.01;
+        words[base + O6.flags] = encodeTelemetrySampleFlags({ excitationActive: i >= excIdx });
+        const tAl = (i - excIdx) * 0.01;
+        words[base + O6.loads + 0] = flFn(tAl);
+        words[base + O6.loads + 1] = frVal;
+        words[base + O6.loads + 2] = 2000;
+        words[base + O6.loads + 3] = 2000;
+      }
+      const s = new OscilloscopeSeries(cap, 84);
+      s.loadSeries(words, count, 84);
+      return s;
+    };
+
+    const smallP0 = makeConstantSeries(50, 40, 10, () => 500, 2000);
+    const largeP1 = makeConstantSeries(160, 150, 20, () => 2500, 2000);
+    renderer.setPresetSeries([
+      { id: 'small', label: 'Small', series: smallP0 },
+      { id: 'large', label: 'Large', series: largeP1 },
+    ]);
+    renderer.resize(640, 200, 1);
+    ops.length = 0;
+    renderer.render();
+
+    // Every bufferData resize must occur BEFORE the first bufferSubData upload (no mid-frame wipe!)
+    const firstSubIdx = ops.findIndex((o) => o.op === 'bufferSubData');
+    const lastDataIdx = ops.map((o) => o.op).lastIndexOf('bufferData');
+    expect(firstSubIdx).toBeGreaterThan(-1);
+    expect(lastDataIdx).toBeLessThan(firstSubIdx);
+    // And Preset 0's 500 N bound must NOT have been wiped from computeYRange
+    const vpGrowth = renderer.getViewportSnapshot();
+    expect(vpGrowth.yMin).toBeLessThan(500);
+    expect(vpGrowth.yMax).toBeGreaterThan(2500);
+
+    // P1-11 & P2-12: Delta mode with mismatched pre-rolls (Preset A excIdx=20, Preset B excIdx=50)
+    // FL delta(t) = 1000 + 200*t (large!), FR delta(t) = +20 (small!)
+    // Preset A tAligned in [-0.20, +1.19] (count 140); Preset B tAligned in [-0.50, +0.79] (count 130)
+    const presetA = makeConstantSeries(160, 140, 20, () => 2000, 2000);
+    const presetB = makeConstantSeries(160, 130, 50, (tAl) => 2000 + 1000 + 200 * tAl, 2020);
+    renderer.setPresetSeries([
+      { id: 'a', label: 'Preset A', series: presetA },
+      { id: 'b', label: 'Preset B', series: presetB },
+    ]);
+    renderer.setDeltaMode(true, { presetAIndex: 0, presetBIndex: 1 });
+
+    // Cursor at Preset A index 40 -> tAligned = +0.20s -> FL delta = 1000 + 200*0.20 = 1040 N
+    // (Buggy index-40 lookup into Preset B would read tAligned = -0.10s -> 980 N!)
+    const flKey = OSCILLOSCOPE_CHANNEL_GROUPS.loads.traces[0]!.key;
+    const frKey = OSCILLOSCOPE_CHANNEL_GROUPS.loads.traces[1]!.key;
+    renderer.setVisibleTraceKeys([flKey]);
+    renderer.setCursorIndex(40, true);
+    ops.length = 0;
+    pointDraws = 0;
+    renderer.render();
+    expect(pointDraws).toBe(1);
+    const vpFl = renderer.getViewportSnapshot();
+    const dotUpload = ops.filter((o) => o.op === 'bufferSubData' && o.data && o.data.length === 6).pop();
+    expect(dotUpload).toBeDefined();
+    const dotY = dotUpload!.data![1]!;
+    const expectedNormY = (1040 - vpFl.yMin) / (vpFl.yMax - vpFl.yMin);
+    const expectedSy = vpFl.plotRect.y + (1 - expectedNormY) * vpFl.plotRect.height;
+    expect(dotY).toBeCloseTo(expectedSy, 2);
+
+    // Cursor at Preset A index 125 -> tAligned = +1.05s (OUTSIDE Preset B's max +0.79s overlap!)
+    // Must skip dot cleanly (0 POINTS draws) rather than falling back to raw ~2000 N!
+    renderer.setCursorIndex(125, true);
+    pointDraws = 0;
+    renderer.render();
+    expect(pointDraws).toBe(0);
+
+    // P2-12: Filtering visibleTraceKeys to [frKey] autoscales Delta Y-axis to ~20 N, ignoring hidden 1000+ N FL trace
+    renderer.setVisibleTraceKeys([frKey]);
+    renderer.render();
+    const vpFr = renderer.getViewportSnapshot();
+    expect(vpFr.yMax).toBeLessThan(150);
+    expect(vpFr.yMax).toBeGreaterThanOrEqual(20);
+
+    renderer.dispose();
+  });
+
+  it('P2-17 & P2-18: resets _hasV6Tail on empty/clear/v5 append and prevents redundant nested renders during renderAll()', () => {
+    // P2-17: _hasV6Tail lifecycle
+    const s84 = new OscilloscopeSeries(50, 84);
+    expect(s84.hasV6Extension).toBe(false);
+
+    const v5Words = new Float64Array(10 * TELEMETRY_SAMPLE_V5_WORD_COUNT);
+    for (let i = 0; i < 10; i += 1) {
+      v5Words[i * TELEMETRY_SAMPLE_V5_WORD_COUNT + O6.t] = i * 0.01;
+    }
+    // Non-reset v5 append into empty 84-stride ring must keep hasV6Extension = false
+    s84.appendBatch(v5Words, 10, false, TELEMETRY_SAMPLE_V5_WORD_COUNT);
+    expect(s84.count).toBe(10);
+    expect(s84.hasV6Extension).toBe(false);
+
+    // Loading v6 words sets hasV6Extension = true; clear() resets it to false
+    const v6Words = new Float64Array(10 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    for (let i = 0; i < 10; i += 1) {
+      v6Words[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + O6.t] = i * 0.01;
+    }
+    s84.appendBatch(v6Words, 10, true, TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    expect(s84.hasV6Extension).toBe(true);
+    s84.clear();
+    expect(s84.hasV6Extension).toBe(false);
+
+    // Non-reset v5 append after clear() must also keep hasV6Extension = false
+    s84.appendBatch(v5Words, 10, false, TELEMETRY_SAMPLE_V5_WORD_COUNT);
+    expect(s84.hasV6Extension).toBe(false);
+
+    // P2-18: MultiLaneOscilloscope.renderAll() re-entrancy guard prevents double-rendering sibling lanes on cursor eviction
+    const stack = new MultiLaneOscilloscope({
+      capacity: 40,
+      initialLanes: [
+        { id: 'l1', channelGroup: 'loads' },
+        { id: 'l2', channelGroup: 'gap' },
+        { id: 'l3', channelGroup: 'speed' },
+      ],
+    });
+    for (const id of stack.getLaneIds()) {
+      stack.mountLaneCanvas(id, createMockCanvas(createMockWebGL2().gl), { attachInteraction: false });
+    }
+    const ring = new OscilloscopeSeries(40, 84);
+    const fill40 = new Float64Array(40 * 84);
+    for (let i = 0; i < 40; i += 1) {
+      fill40[i * 84 + O6.t] = i * 0.01;
+      fill40[i * 84 + O6.loads] = 2000;
+    }
+    ring.appendBatch(fill40, 40, true, 84);
+    stack.setSeries(ring);
+    stack.renderAll();
+
+    // Pin cursor at sample 3, then append 10 samples -> sample 3 evicted on next renderAll()
+    stack.setCursorIndex(3, true);
+    const extra10 = new Float64Array(10 * 84);
+    for (let i = 0; i < 10; i += 1) {
+      extra10[i * 84 + O6.t] = (40 + i) * 0.01;
+      extra10[i * 84 + O6.loads] = 2100;
+    }
+    ring.appendBatch(extra10, 10, false, 84);
+
+    const beforeCounts = stack.getLaneIds().map((id) => stack.getLaneRenderer(id)!.getPerfStats().renderCount);
+    stack.renderAll();
+    const afterCounts = stack.getLaneIds().map((id) => stack.getLaneRenderer(id)!.getPerfStats().renderCount);
+
+    expect(stack.getCursorIndex()).toBeNull();
+    // Every lane must render EXACTLY once during renderAll() (no redundant nested re-render of lanes 2 & 3)
+    for (let i = 0; i < beforeCounts.length; i += 1) {
+      expect(afterCounts[i]! - beforeCounts[i]!).toBe(1);
+    }
+
+    stack.dispose();
+  });
 });

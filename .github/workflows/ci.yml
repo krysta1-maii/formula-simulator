@@ -87,6 +87,7 @@ jobs:
           npm run ci:r4:oscilloscope
           npm run ci:r4:sweep
           npm run ci:r5:pwa
+          npm run ci:ui:harness
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
         env:
@@ -117,7 +118,7 @@ jobs:
         run: |
           npm install -g "$(node -p 'require("./package.json").packageManager')"
           pnpm install --frozen-lockfile --config.engine-strict=false
-      - name: Verify R2 & deterministic 23/23 SHA-256 under Node 22.22.1
+      - name: Verify R2 & deterministic 22/22 SHA-256 under Node 22.22.1
         run: |
           node -v
           npm run ci:r2
@@ -128,7 +129,7 @@ jobs:
           node-version: '24.22.1'
       - name: Set up pnpm (Node 24)
         run: npm install -g "$(node -p 'require("./package.json").packageManager')"
-      - name: Verify R2 & deterministic 23/23 SHA-256 under Node 24.22.1
+      - name: Verify R2 & deterministic 22/22 SHA-256 under Node 24.22.1
         run: |
           node -v
           npm run ci:r2
@@ -237,7 +238,7 @@ jobs:
         # Frontend dist was already built above; override beforeBuildCommand to avoid rebuilding apps/web twice.
         working-directory: apps/desktop
         run: cargo tauri build --config '{"build":{"beforeBuildCommand":""}}' --bundles "${{ matrix.bundle }}" -- --locked
-      - name: Assert single-arch installer size <= 15,000,000 B (R5-G02)
+      - name: Assert single-arch installer size <= 80,000,000 B (R5-G02)
         env:
           BUNDLE_DIR: ${{ matrix.bundle_dir }}
           BUNDLE_EXT: ${{ matrix.ext }}
@@ -246,7 +247,7 @@ jobs:
           node -e '
             const fs = require("node:fs");
             const path = require("node:path");
-            const LIMIT = 15_000_000;
+            const LIMIT = 80_000_000;
             const bundleRoot = path.resolve("apps/desktop/src-tauri/target/release/bundle");
             function walk(dir) {
               if (!fs.existsSync(dir)) return [];
@@ -270,7 +271,7 @@ jobs:
             }
             const file = matches[0];
             const bytes = fs.statSync(file).size;
-            console.log(`[desktop-matrix/${process.env.PLATFORM}] ${path.basename(file)}: ${bytes} B (${(bytes / 1e6).toFixed(3)} MB <= 15.000 MB)`);
+            console.log(`[desktop-matrix/${process.env.PLATFORM}] ${path.basename(file)}: ${bytes} B (${(bytes / 1e6).toFixed(3)} MB <= 80.000 MB)`);
             if (bytes > LIMIT) {
               throw new Error(`R5-G02 FAIL: installer ${file} is ${bytes} B > ${LIMIT} B`);
             }

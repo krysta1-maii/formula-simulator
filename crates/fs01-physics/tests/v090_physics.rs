@@ -39,15 +39,17 @@ fn make_bump_curve(x0: f64, x1: f64, amp_mm: f64) -> PiecewiseCurveV1 {
 
 #[test]
 fn mu_split_braking_induces_asymmetric_yaw_and_records_84_f64_telemetry() {
-    let mut cfg = RigConfigV3::default();
-    // Use Venue::Rig with Cruise regime + ExcitationProgramV1 -> tests Venue dual-track full-speed isolation!
-    cfg.condition = ConditionV3 {
-        venue: Venue::Rig,
-        regime: Regime::Cruise,
-        speed_kph: 180.0,
-        speed_hold: false,
-        surface_grip: 1.4,
-        ..ConditionV3::default()
+    let cfg = RigConfigV3 {
+        // Use Venue::Rig with Cruise regime + ExcitationProgramV1 -> tests Venue dual-track full-speed isolation!
+        condition: ConditionV3 {
+            venue: Venue::Rig,
+            regime: Regime::Cruise,
+            speed_kph: 180.0,
+            speed_hold: false,
+            surface_grip: 1.4,
+            ..ConditionV3::default()
+        },
+        ..RigConfigV3::default()
     };
 
     let right_ice = PiecewiseCurveV1::linear(0.0, 0.20, 4.0, 0.20);
@@ -118,13 +120,15 @@ fn mu_split_braking_induces_asymmetric_yaw_and_records_84_f64_telemetry() {
 
 #[test]
 fn aero_cop_and_cl_disturbance_activates_only_after_t_start_without_polluting_trim() {
-    let mut cfg = RigConfigV3::default();
-    cfg.condition = ConditionV3 {
-        venue: Venue::Rig,
-        regime: Regime::Cruise,
-        speed_kph: 260.0,
-        speed_hold: true,
-        ..ConditionV3::default()
+    let cfg = RigConfigV3 {
+        condition: ConditionV3 {
+            venue: Venue::Rig,
+            regime: Regime::Cruise,
+            speed_kph: 260.0,
+            speed_hold: true,
+            ..ConditionV3::default()
+        },
+        ..RigConfigV3::default()
     };
 
     let t_start = 0.20;
@@ -199,13 +203,15 @@ fn aero_cop_and_cl_disturbance_activates_only_after_t_start_without_polluting_tr
 #[test]
 fn departure_diagnosis_detects_lockup_and_rear_oversteer_spin() {
     // 1. Sustained wheel lockup on low-grip full braking
-    let mut lock_cfg = RigConfigV3::default();
-    lock_cfg.condition = ConditionV3 {
-        venue: Venue::Rig,
-        regime: Regime::Cruise,
-        speed_kph: 160.0,
-        surface_grip: 0.6,
-        ..ConditionV3::default()
+    let lock_cfg = RigConfigV3 {
+        condition: ConditionV3 {
+            venue: Venue::Rig,
+            regime: Regime::Cruise,
+            speed_kph: 160.0,
+            surface_grip: 0.6,
+            ..ConditionV3::default()
+        },
+        ..RigConfigV3::default()
     };
     let lock_program = Arc::new(ExcitationProgramV1 {
         version: 1,
@@ -249,14 +255,16 @@ fn departure_diagnosis_detects_lockup_and_rear_oversteer_spin() {
     assert!(summary.departure.wheel.is_some());
 
     // 2. Rear oversteer spin (|beta| > 25 deg): high speed steer + rear icy patch
-    let mut spin_cfg = RigConfigV3::default();
-    spin_cfg.condition = ConditionV3 {
-        venue: Venue::Rig,
-        regime: Regime::Cruise,
-        speed_kph: 180.0,
-        speed_hold: false,
-        surface_grip: 1.3,
-        ..ConditionV3::default()
+    let spin_cfg = RigConfigV3 {
+        condition: ConditionV3 {
+            venue: Venue::Rig,
+            regime: Regime::Cruise,
+            speed_kph: 180.0,
+            speed_hold: false,
+            surface_grip: 1.3,
+            ..ConditionV3::default()
+        },
+        ..RigConfigV3::default()
     };
     let rear_ice = PiecewiseCurveV1::linear(0.0, 0.15, 2.0, 0.15);
     let spin_program = Arc::new(ExcitationProgramV1 {
@@ -446,4 +454,299 @@ fn binary_batch_preset_comparison_matches_sequential_and_parallel_bit_for_bit() 
     assert_eq!(parsed_res.items.len(), 2);
     assert_eq!(parsed_res.items[0].id, "p1");
     assert_eq!(parsed_res.items[1].id, "p2");
+}
+
+#[test]
+fn static_rig_program_latches_full_speed_bounds_after_program_ends_and_resets_cleanly() {
+    let cfg = RigConfigV3 {
+        condition: ConditionV3 {
+            venue: Venue::Rig,
+            regime: Regime::Static,
+            speed_kph: 0.0,
+            speed_hold: false,
+            ..ConditionV3::default()
+        },
+        ..RigConfigV3::default()
+    };
+
+    let launch_program = Arc::new(ExcitationProgramV1 {
+        version: 1,
+        domain: ExcitationDomain::TimeT,
+        start_time: Some(0.0),
+        span: 1.5,
+        tail_duration_s: 0.2,
+        road: None,
+        grip: None,
+        aero: None,
+        driver: Some(DriverInputChannelV1 {
+            steer_deg: None,
+            throttle: Some(PiecewiseCurveV1::linear(0.0, 1.0, 1.5, 1.0)),
+            brake: None,
+        }),
+    });
+
+    let flat = cfg.to_flat_v08();
+    let mut sim = Sim::new(flat);
+    assert!(!sim.full_speed_rig);
+    sim.apply_input(InputV3 {
+        program: Some(launch_program),
+        ..InputV3::default()
+    });
+    assert!(sim.full_speed_rig);
+
+    let mut eval = Evaluation::default();
+    // Run to t = 1.60 s (still in tail before should_stop at 1.70 s).
+    for _ in 0..800 {
+        sim.step_into(SIM_DT, &mut eval);
+    }
+    assert!(sim.program.is_some());
+    let x_before_end = sim.state.position.x;
+    assert!(
+        x_before_end > 10.0,
+        "launch program should travel well past 4.2m rig bound, got {x_before_end}m"
+    );
+
+    // Step past program completion (t = 1.70 s) out to t = 2.40 s.
+    for _ in 0..400 {
+        sim.step_into(SIM_DT, &mut eval);
+    }
+    assert!(
+        sim.program.is_none(),
+        "program should have terminated after active + tail duration"
+    );
+    assert!(sim.full_speed_rig, "full_speed_rig latch must remain sticky");
+    assert!(
+        !sim.flags.boundary,
+        "post-program static Rig vehicle must not collapse into 4.2m boundary"
+    );
+    assert!(
+        sim.state.position.x > x_before_end,
+        "vehicle must keep coasting forward past {x_before_end}m, got {}m",
+        sim.state.position.x
+    );
+    assert!(
+        sim.state.velocity.x > 1.0 && sim.state.wheel_omega[0] > 1.0,
+        "velocity/wheel_omega must not be zeroed after program ends"
+    );
+
+    // Reset must clear full_speed_rig and restore legacy 4.2m Rig bound when no program is applied.
+    sim.reset(flat);
+    assert!(!sim.full_speed_rig);
+    sim.apply_input(InputV3 {
+        throttle: 1.0,
+        ..InputV3::default()
+    });
+    assert!(!sim.full_speed_rig);
+    for _ in 0..1000 {
+        sim.step_into(SIM_DT, &mut eval);
+    }
+    assert!(
+        sim.flags.boundary,
+        "without ExcitationProgramV1, Venue::Rig + Regime::Static must preserve legacy 4.2m bound"
+    );
+    assert!(
+        sim.state.position.x <= 4.2 + 1e-9,
+        "legacy 4.2m clamp must remain intact when program is None, got {}m",
+        sim.state.position.x
+    );
+}
+
+#[test]
+fn program_steering_recalibrates_on_tail_entry_instead_of_staying_stuck() {
+    let cfg = RigConfigV3 {
+        condition: ConditionV3 {
+            venue: Venue::Rig,
+            regime: Regime::Cruise,
+            speed_kph: 144.0,
+            speed_hold: true,
+            ..ConditionV3::default()
+        },
+        ..RigConfigV3::default()
+    };
+
+    let program = Arc::new(ExcitationProgramV1 {
+        version: 1,
+        domain: ExcitationDomain::TimeT,
+        start_time: Some(0.0),
+        span: 0.4,
+        tail_duration_s: 0.4,
+        road: None,
+        grip: None,
+        aero: None,
+        driver: Some(DriverInputChannelV1 {
+            steer_deg: Some(PiecewiseCurveV1::linear(0.0, 6.0, 0.4, 6.0)),
+            throttle: None,
+            brake: None,
+        }),
+    });
+
+    let mut sim = Sim::new(cfg.to_flat_v08());
+    sim.apply_input(InputV3 {
+        program: Some(program),
+        ..InputV3::default()
+    });
+
+    let mut eval = Evaluation::default();
+    // Step into active window (t = 0.20 s, 100 steps at 500 Hz).
+    for _ in 0..100 {
+        sim.step_into(SIM_DT, &mut eval);
+    }
+    assert!(sim.program_is_active());
+    assert!(
+        (sim.steer_applied - 6.0).abs() < 1e-6,
+        "expected active steer 6 deg, got {}",
+        sim.steer_applied
+    );
+    // Positive steer_deg turns left (-Z): lateral accel must be negative and outside front FR carries higher load than FL.
+    assert!(
+        eval.accel_lat_g < -0.1,
+        "positive steer should produce negative accel_lat_g (left turn), got {}",
+        eval.accel_lat_g
+    );
+    assert!(
+        eval.corners[1].force > eval.corners[0].force,
+        "left turn should load outside front FR ({}) more than FL ({})",
+        eval.corners[1].force,
+        eval.corners[0].force
+    );
+
+    // Step across active_duration_s = 0.40 s into tail (t = 0.44 s, +120 steps -> total 220 steps).
+    for _ in 0..120 {
+        sim.step_into(SIM_DT, &mut eval);
+    }
+    assert!(sim.program.is_some(), "program should still be in tail");
+    assert!(!sim.program_is_active(), "program should no longer be active");
+    assert!(
+        sim.steer_applied.abs() < 1e-6,
+        "steering must return to baseline upon entering tail, got {}",
+        sim.steer_applied
+    );
+    assert!(
+        sim.rack_shift.abs() < 1e-9,
+        "rack_shift must recalibrate on tail entry, got {}",
+        sim.rack_shift
+    );
+}
+
+#[test]
+fn distance_program_rear_axle_completes_full_span_before_active_ends() {
+    let cfg = RigConfigV3 {
+        condition: ConditionV3 {
+            venue: Venue::Rig,
+            regime: Regime::Cruise,
+            speed_kph: 108.0, // 30 m/s
+            speed_hold: true,
+            ..ConditionV3::default()
+        },
+        ..RigConfigV3::default()
+    };
+
+    // Place a 25 mm kerb bump at the end of a 30 m span: [27.0, 29.5].
+    let bump = make_bump_curve(27.0, 29.5, 25.0);
+    let program = Arc::new(ExcitationProgramV1 {
+        version: 1,
+        domain: ExcitationDomain::DistanceX,
+        start_time: Some(0.0),
+        span: 30.0,
+        tail_duration_s: 0.2,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::Left),
+            corners: [Some(bump.clone()), None, Some(bump), None],
+        }),
+        grip: None,
+        aero: None,
+        driver: None,
+    });
+
+    let mut sim = Sim::new(cfg.to_flat_v08());
+    sim.apply_input(InputV3 {
+        program: Some(program),
+        ..InputV3::default()
+    });
+
+    let mut eval = Evaluation::default();
+    let mut max_fl_road_mm = 0.0_f64;
+    let mut max_rl_road_mm = 0.0_f64;
+    for _ in 0..650 {
+        sim.step_into(SIM_DT, &mut eval);
+        if sim.program_is_active() {
+            max_fl_road_mm = max_fl_road_mm.max(eval.corners[0].road_y * 1000.0);
+            max_rl_road_mm = max_rl_road_mm.max(eval.corners[2].road_y * 1000.0);
+        }
+    }
+    assert!(
+        max_fl_road_mm > 23.0,
+        "FL should hit end bump peak, got {max_fl_road_mm} mm"
+    );
+    assert!(
+        max_rl_road_mm > 23.0,
+        "RL must also hit end bump peak before active_duration_s ends, got {max_rl_road_mm} mm"
+    );
+}
+
+#[test]
+fn preset_compare_respects_program_start_time_for_duration_and_settle_window() {
+    let cfg = RigConfigV3 {
+        condition: ConditionV3 {
+            venue: Venue::Rig,
+            regime: Regime::Cruise,
+            speed_kph: 144.0,
+            speed_hold: true,
+            ..ConditionV3::default()
+        },
+        ..RigConfigV3::default()
+    };
+
+    // Delayed program starting at t = 0.50 s, active for 0.40 s (ends at 0.90 s), tail 0.50 s (total 1.40 s).
+    let bump = make_bump_curve(0.0, 0.4, 30.0);
+    let program = Arc::new(ExcitationProgramV1 {
+        version: 1,
+        domain: ExcitationDomain::TimeT,
+        start_time: Some(0.50),
+        span: 0.40,
+        tail_duration_s: 0.50,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [
+                Some(bump.clone()),
+                Some(bump.clone()),
+                Some(bump.clone()),
+                Some(bump),
+            ],
+        }),
+        grip: None,
+        aero: None,
+        driver: None,
+    });
+
+    let req = PresetCompareRequest {
+        presets: vec![PresetCompareEntry {
+            id: String::from("delayed"),
+            label: String::from("Delayed"),
+            config: cfg,
+        }],
+        condition: None,
+        input: InputV3 {
+            program: Some(program),
+            ..InputV3::default()
+        },
+        duration_s: None,
+        step_hz: 500,
+        seed: 1,
+    };
+
+    let res = run_preset_comparison(&req).expect("delayed preset compare");
+    let item = &res.items[0];
+    assert!(
+        (item.duration_s - 1.40).abs() < 1e-6,
+        "default duration must include start_time (0.50 + 0.40 + 0.50 = 1.40 s), got {}",
+        item.duration_s
+    );
+    let summary = item.summary.as_ref().expect("summary");
+    // settle_s must be measured after start_time + active_duration_s = 0.90 s (so <= 0.50 s tail).
+    assert!(
+        summary.settle_s <= 0.50 + 1e-6,
+        "settle_s must be measured from start_time + active_duration_s (0.90s), got {}s",
+        summary.settle_s
+    );
 }

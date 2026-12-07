@@ -11,6 +11,7 @@ import {
   OSCILLOSCOPE_CHANNEL_GROUPS,
   OSCILLOSCOPE_CORNER_KEYS,
   OSCILLOSCOPE_SAMPLE_DT,
+  type ChannelTraceDef,
   type ForceUnit,
   type OscilloscopeChannelGroupId,
   type OscilloscopeSeries,
@@ -94,9 +95,10 @@ export interface StepResponseMetrics {
   readonly peakValue: number;
   readonly peakIndex: number;
   readonly peakTimeSec: number;
-  readonly settlingMs: number;
-  readonly settlingIndex: number;
-  readonly settlingTimeSec: number;
+  readonly settled: boolean;
+  readonly settlingMs: number | null;
+  readonly settlingIndex: number | null;
+  readonly settlingTimeSec: number | null;
 }
 
 export interface KeypointAnnotationResult {
@@ -196,16 +198,23 @@ export function analyzeStepResponse(
     const pre = series.getFieldAt(Math.max(0, steerStepIdx - 1), wordOffset);
     baselineVal = Number.isFinite(pre) ? pre : 0;
   } else {
-    // 2. Check for a road/excitation step driving heave response
+    // 2. Check for a road/excitation step driving heave response across all 4 corners
     let roadStepIdx = -1;
     for (let i = 1; i < n; i += 1) {
-      const r0 = series.getFieldAt(i, O.road_mm);
-      const rPrev = series.getFieldAt(i - 1, O.road_mm);
       const flags = series.getFlagsAt(i);
       const prevFlags = series.getFlagsAt(i - 1);
       const excRising = (flags & TELEMETRY_SAMPLE_FLAGS.EXCITATION_ACTIVE) !== 0
         && (prevFlags & TELEMETRY_SAMPLE_FLAGS.EXCITATION_ACTIVE) === 0;
-      if (excRising || (Number.isFinite(r0) && Number.isFinite(rPrev) && Math.abs(r0 - rPrev) >= 2.0)) {
+      let cornerStep = false;
+      for (let c = 0; c < 4; c += 1) {
+        const r0 = series.getFieldAt(i, O.road_mm + c);
+        const rPrev = series.getFieldAt(i - 1, O.road_mm + c);
+        if (Number.isFinite(r0) && Number.isFinite(rPrev) && Math.abs(r0 - rPrev) >= 2.0) {
+          cornerStep = true;
+          break;
+        }
+      }
+      if (excRising || cornerStep) {
         roadStepIdx = i;
         break;
       }
@@ -265,10 +274,11 @@ export function analyzeStepResponse(
 
   if (delayIdx < 0) return null;
 
-  const settlingIdx = Math.min(n - 1, lastOutOfBandIdx + 1);
+  const settled = lastOutOfBandIdx < n - 1;
+  const settlingIdx = settled ? lastOutOfBandIdx + 1 : null;
   const delayT = getSeriesTime(series, delayIdx, aligned);
   const peakT = getSeriesTime(series, peakIdx, aligned);
-  const settlingT = getSeriesTime(series, settlingIdx, aligned);
+  const settlingT = settlingIdx !== null ? getSeriesTime(series, settlingIdx, aligned) : null;
   const overshootPct = Math.max(0, ((peakDelta - absSteady) / absSteady) * 100);
 
   return {
@@ -283,7 +293,8 @@ export function analyzeStepResponse(
     peakValue: baselineVal + peakDelta * dir,
     peakIndex: peakIdx,
     peakTimeSec: peakT,
-    settlingMs: Math.max(0, (settlingT - stepStartT) * 1000),
+    settled,
+    settlingMs: settlingT !== null ? Math.max(0, (settlingT - stepStartT) * 1000) : null,
     settlingIndex: settlingIdx,
     settlingTimeSec: settlingT,
   };
@@ -341,6 +352,7 @@ export function detectKeypointsAndBands(
   let lockBandWheel: TelemetryLockWheel = null;
   let departStart = -1;
   let departBandKind: DepartureKind = 'none';
+  let departBandWheel: TelemetryLockWheel = null;
 
   let firstDepartureIdx = -1;
   let firstDepartureKind: DepartureKind = 'none';
@@ -462,10 +474,14 @@ export function detectKeypointsAndBands(
     if (isDepart && departStart < 0) {
       departStart = i;
       departBandKind = departKind;
+      departBandWheel = lockWheel;
+    } else if (isDepart && departStart >= 0 && departBandWheel === null && lockWheel !== null) {
+      departBandWheel = lockWheel;
     } else if (!isDepart && departStart >= 0) {
-      pushBand('departure', departStart, i - 1, formatDepartureReason(departBandKind, lockWheel));
+      pushBand('departure', departStart, i - 1, formatDepartureReason(departBandKind, departBandWheel));
       departStart = -1;
       departBandKind = 'none';
+      departBandWheel = null;
     }
 
     const tView = getSeriesTime(series, i, aligned);
@@ -508,7 +524,7 @@ export function detectKeypointsAndBands(
   if (bottomStart >= 0) pushBand('bottoming', bottomStart, n - 1, 'remGapMm = 0');
   if (liftStart >= 0) pushBand('lifted', liftStart, n - 1, 'Fz = 0');
   if (lockStart >= 0) pushBand('lockup', lockStart, n - 1, lockBandWheel);
-  if (departStart >= 0) pushBand('departure', departStart, n - 1, formatDepartureReason(departBandKind, firstDepartureWheel));
+  if (departStart >= 0) pushBand('departure', departStart, n - 1, formatDepartureReason(departBandKind, departBandWheel));
 
   // 2. Build candidate anchors with engineering priority
   type RawCandidate = Omit<KeypointAnchor, 'normX' | 'normY' | 'screenX' | 'screenY' | 'calloutX' | 'calloutY' | 'calloutRow'> & {
@@ -645,27 +661,35 @@ export function detectKeypointsAndBands(
       });
     }
 
-    candidates.push({
-      id: `step-settling-${stepResponse.settlingIndex}`,
-      kind: 'step_settling',
-      priority: 60,
-      sampleIndex: stepResponse.settlingIndex,
-      timeSec: stepResponse.settlingTimeSec,
-      simTimeSec: series.getTimeAt(stepResponse.settlingIndex),
-      value: stepResponse.settlingMs,
-      unit: 'ms',
-      symbol: '◎',
-      label: `Settling ${stepResponse.settlingMs.toFixed(0)} ms`,
-      detail: `±5% settling time (${stepResponse.signal})`,
-      color: KEYPOINT_EVENT_PALETTE.stepResponseFlag,
-      plotYValue: getLanePlotYAt(stepResponse.settlingIndex),
-    });
+    if (
+      stepResponse.settled
+      && stepResponse.settlingIndex !== null
+      && stepResponse.settlingTimeSec !== null
+      && stepResponse.settlingMs !== null
+    ) {
+      candidates.push({
+        id: `step-settling-${stepResponse.settlingIndex}`,
+        kind: 'step_settling',
+        priority: 60,
+        sampleIndex: stepResponse.settlingIndex,
+        timeSec: stepResponse.settlingTimeSec,
+        simTimeSec: series.getTimeAt(stepResponse.settlingIndex),
+        value: stepResponse.settlingMs,
+        unit: 'ms',
+        symbol: '◎',
+        label: `Settling ${stepResponse.settlingMs.toFixed(0)} ms`,
+        detail: `±5% settling time (${stepResponse.signal})`,
+        color: KEYPOINT_EVENT_PALETTE.stepResponseFlag,
+        plotYValue: getLanePlotYAt(stepResponse.settlingIndex),
+      });
+    }
   }
 
   // 4. Visible channel-group extremum fallback (priority 50)
   let chanBestAbs = Number.NEGATIVE_INFINITY;
   let chanBestVal = 0;
   let chanBestIdx = -1;
+  let chanBestTrace: ChannelTraceDef | null = null;
   let chanBestLabel = '';
   let chanBestUnit = group.unit;
   for (let i = 0; i < n; i += 1) {
@@ -679,12 +703,14 @@ export function detectKeypointsAndBands(
         chanBestAbs = absV;
         chanBestVal = v;
         chanBestIdx = i;
+        chanBestTrace = trace;
         chanBestLabel = trace.label;
         chanBestUnit = trace.isForce ? units : trace.unit;
       }
     }
   }
-  if (chanBestIdx >= 0 && Number.isFinite(chanBestVal)) {
+  if (chanBestIdx >= 0 && chanBestTrace && Number.isFinite(chanBestVal)) {
+    const plotY = series.getTracePlotValueAt(chanBestTrace, chanBestIdx, units);
     candidates.push({
       id: `channel-peak-${channelGroupId}-${chanBestIdx}`,
       kind: 'channel_peak',
@@ -697,8 +723,8 @@ export function detectKeypointsAndBands(
       symbol: '◆',
       label: `◆ ${chanBestLabel} ${chanBestVal.toFixed(1)} ${chanBestUnit}`,
       detail: `Channel extremum in ${group.label}`,
-      color: group.traces[0]?.color ?? '#45d9c8',
-      plotYValue: getLanePlotYAt(chanBestIdx),
+      color: chanBestTrace.color,
+      plotYValue: Number.isFinite(plotY) ? plotY : getLanePlotYAt(chanBestIdx),
     });
   }
 
@@ -715,15 +741,22 @@ export function detectKeypointsAndBands(
     })
     .sort((a, b) => (b.priority !== a.priority ? b.priority - a.priority : a.sampleIndex - b.sampleIndex));
 
-  const selected: KeypointAnchor[] = [];
+  const picked: typeof visibleCandidates = [];
   for (const cand of visibleCandidates) {
-    if (selected.length >= maxAnchors) break;
-    const overlaps = selected.some((existing) => Math.abs(existing.screenX - cand.screenX) < minHorizontalGapPx);
+    if (picked.length >= maxAnchors) break;
+    const overlaps = picked.some((existing) => Math.abs(existing.screenX - cand.screenX) < minHorizontalGapPx);
     if (overlaps) continue;
-    const calloutRow = selected.length % 2;
+    picked.push(cand);
+  }
+
+  // Sort final callouts left-to-right FIRST, then assign alternating 2-row stagger
+  picked.sort((a, b) => a.screenX - b.screenX);
+
+  const selected: KeypointAnchor[] = picked.map((cand, idx) => {
+    const calloutRow = idx % 2;
     const calloutX = clamp(cand.screenX, plotRect.x + 8, plotRect.x + plotRect.width - 8);
     const calloutY = plotRect.y + 8 + calloutRow * 18;
-    selected.push({
+    return {
       id: cand.id,
       kind: cand.kind,
       priority: cand.priority,
@@ -745,11 +778,8 @@ export function detectKeypointsAndBands(
       calloutX,
       calloutY,
       calloutRow,
-    });
-  }
-
-  // Sort final callouts left-to-right for tidy SVG rendering order
-  selected.sort((a, b) => a.screenX - b.screenX);
+    };
+  });
 
   return {
     channelGroupId,

@@ -22,6 +22,11 @@ const COMPACT_CAMERA_PRESETS: readonly CameraOption[] = [
   { id: 'top', label: '俯视' },
 ];
 
+function clampPct(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  return v < 0 ? 0 : v > 100 ? 100 : v;
+}
+
 /**
  * Top-Left 3D Dynamic Rolling-Drum & 7-Post Rig Stage Pane:
  * - Mounts single 3D rig renderer canvas with 17-OBB hover highlight & click-to-open-tab
@@ -138,7 +143,7 @@ export function RigStagePane() {
               <div class="kv-cell">
                 <div class="kv-k">轴距 / 轮距 (F/R)</div>
                 <div class="kv-v">
-                  {Math.round(spec().wheelbase * 1000)} / {Math.round(spec().trackFront * 1000)} mm
+                  {Math.round(spec().wheelbase * 1000)} / {Math.round(spec().trackFront * 1000)}/{Math.round(spec().trackRear * 1000)} mm
                 </div>
               </div>
               <div class="kv-cell">
@@ -169,21 +174,21 @@ export function RigStagePane() {
               <div class="balance-row">
                 <span class="balance-label">静载配重</span>
                 <div class="balance-track">
-                  <div class="balance-fill" style={{ width: `${summary().frontWeightPct.toFixed(1)}%` }} />
+                  <div class="balance-fill" style={{ width: `${clampPct(summary().frontWeightPct).toFixed(1)}%` }} />
                 </div>
                 <span class="mono balance-val">{summary().frontWeightPct.toFixed(1)}% F</span>
               </div>
               <div class="balance-row">
                 <span class="balance-label">侧倾刚度</span>
                 <div class="balance-track">
-                  <div class="balance-fill" style={{ width: `${summary().frontRollStiffnessPct.toFixed(1)}%` }} />
+                  <div class="balance-fill" style={{ width: `${clampPct(summary().frontRollStiffnessPct).toFixed(1)}%` }} />
                 </div>
                 <span class="mono balance-val">{summary().frontRollStiffnessPct.toFixed(1)}% F</span>
               </div>
               <div class="balance-row">
                 <span class="balance-label">气动 CoP</span>
                 <div class="balance-track">
-                  <div class="balance-fill" style={{ width: `${summary().aeroBalancePct.toFixed(1)}%` }} />
+                  <div class="balance-fill" style={{ width: `${clampPct(summary().aeroBalancePct).toFixed(1)}%` }} />
                 </div>
                 <span class="mono balance-val">{summary().aeroBalancePct.toFixed(1)}% F</span>
               </div>
@@ -356,7 +361,10 @@ export function RigStagePane() {
             onClick={() => rig.freezeAtFlag(null)}
           >
             <span>
-              {flag().symbol} {flag().label} @ t={flag().timeSec.toFixed(2)}s
+              {flag().label.trim().startsWith(flag().symbol.trim())
+                ? flag().label.trim()
+                : `${flag().symbol} ${flag().label}`.trim()}{' '}
+              @ t={flag().timeSec.toFixed(2)}s
             </span>
             <span>✕</span>
           </button>

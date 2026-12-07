@@ -717,11 +717,15 @@ export class RendererEngine {
   private effectiveShadowResolution: ShadowResolution = 2048;
   private adapterInfo: { name: string; vendor: string; architecture: string };
   private forceLayers: ForceVisualizationLayers = { elasticLayer: false, linkageLayer: false };
+  private forceLayersOverrideActive = false;
   private rollingFps = 0;
   private lastRenderStampMs: number | null = null;
   private lastCanonicalSlot: CanonicalFrameSlot | null = null;
 
   private appliedSpec: SpecV3 | null = null;
+  private appliedCgFrontWeightPct = Number.NaN;
+  private appliedCgHeight = Number.NaN;
+  private appliedCgLateral = Number.NaN;
   private appliedView: ViewV3 | null = null;
   private appliedVenue: Venue | null = null;
   private appliedSlope = Number.NaN;
@@ -804,12 +808,19 @@ export class RendererEngine {
     this.activeBackend = params.activeBackend;
     this.requestedBackend = params.requestedBackend;
     this.qualityPreset = params.qualityPreset;
-    this.width = params.width;
-    this.height = params.height;
+    this.width = Math.max(1, Math.round(Number.isFinite(params.width) ? params.width : 1280));
+    this.height = Math.max(1, Math.round(Number.isFinite(params.height) ? params.height : 720));
     this.baseDpr = params.baseDpr;
     this.rendererFactory = params.rendererFactory;
     this.currentConfig = params.config;
+    this.forceLayers = {
+      elasticLayer: Boolean(params.config.view.xray),
+      linkageLayer: false,
+    };
     this.subsystemPicker = new AnalyticSubsystemPicker(params.config.spec, params.config.setup);
+    this.appliedCgFrontWeightPct = params.config.setup?.frontWeightPct ?? Number.NaN;
+    this.appliedCgHeight = params.config.setup?.cgHeight ?? Number.NaN;
+    this.appliedCgLateral = params.config.setup?.cgLateral ?? Number.NaN;
     this.graphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
     this.maxTextureDimension2D = detectMaxTextureDimension2D(params.renderer);
     this.clampedRenderState = computeClampedRenderResolution(
@@ -850,8 +861,10 @@ export class RendererEngine {
   static async create(options: RendererEngineCreateOptions): Promise<RendererEngine> {
     const lifecycle = createLifecycleTracker();
     const config = mergeRigConfig(options.initialConfig);
-    const width = Math.max(1, options.width ?? options.container.clientWidth ?? 1280);
-    const height = Math.max(1, options.height ?? options.container.clientHeight ?? 720);
+    const rawWidth = options.width ?? options.container.clientWidth ?? 1280;
+    const rawHeight = options.height ?? options.container.clientHeight ?? 720;
+    const width = Math.max(1, Math.round(Number.isFinite(rawWidth) ? rawWidth : 1280));
+    const height = Math.max(1, Math.round(Number.isFinite(rawHeight) ? rawHeight : 720));
     const qualityPreset: QualityPreset = options.qualityPreset ?? config.view.qualityPreset;
     const requestedBackend: RenderBackend = options.renderBackend ?? config.view.renderBackend;
     const baseDpr =
@@ -1279,8 +1292,12 @@ export class RendererEngine {
       activeBackend = 'webgl2';
     }
 
-    renderer.setPixelRatio?.(dpr);
-    renderer.setSize?.(width, height, true);
+    const safeW = Math.max(1, Math.round(Number.isFinite(width) ? width : 1280));
+    const safeH = Math.max(1, Math.round(Number.isFinite(height) ? height : 720));
+    const maxTexDim = detectMaxTextureDimension2D(renderer);
+    const clampedInit = computeClampedRenderResolution(safeW, safeH, dpr, 100, maxTexDim);
+    renderer.setPixelRatio?.(clampedInit.effectivePixelRatio);
+    renderer.setSize?.(safeW, safeH, true);
     if ('shadowMap' in renderer && renderer.shadowMap) {
       renderer.shadowMap.enabled = true;
     }
@@ -1511,7 +1528,11 @@ export class RendererEngine {
       this.postProcessing?.setSize(this.width, this.height, this.baseDpr, {
         skipRendererResize: true,
       });
-      this.postProcessing?.setQualityPreset(this.qualityPreset);
+      if (this.graphicsOverrideActive && this.postProcessing?.applyGraphicsSettings) {
+        this.postProcessing.applyGraphicsSettings(this.graphicsSettings, this.maxTextureDimension2D);
+      } else {
+        this.postProcessing?.setQualityPreset(this.qualityPreset);
+      }
     }
     this.markSceneStructureDirty(true);
   }
@@ -2072,15 +2093,15 @@ export class RendererEngine {
     this.syncKeyLightShadow();
 
     if (this.postProcessing?.applyGraphicsSettings) {
+      this.postProcessing.setSize(this.width, this.height, this.baseDpr, {
+        skipRendererResize: true,
+      });
       this.postProcessing.applyGraphicsSettings(resolved, this.maxTextureDimension2D);
-      this.postProcessing.setSize(this.width, this.height, this.baseDpr, {
-        skipRendererResize: true,
-      });
     } else if (this.postProcessing) {
-      this.postProcessing.setQualityPreset(this.qualityPreset);
       this.postProcessing.setSize(this.width, this.height, this.baseDpr, {
         skipRendererResize: true,
       });
+      this.postProcessing.setQualityPreset(this.qualityPreset);
     }
 
     this.markSceneStructureDirty(true);
@@ -2089,6 +2110,10 @@ export class RendererEngine {
 
   getGraphicsSettings(): GraphicsSettingsV1 {
     return { ...this.graphicsSettings };
+  }
+
+  isGraphicsOverrideActive(): boolean {
+    return this.graphicsOverrideActive;
   }
 
   getTargetFrameIntervalMs(): number {
@@ -2127,10 +2152,20 @@ export class RendererEngine {
    */
   setForceLayers(layers: Partial<ForceVisualizationLayers>): ForceVisualizationLayers {
     if (this.disposed) return { ...this.forceLayers };
+    this.forceLayersOverrideActive = true;
     this.forceLayers = {
       elasticLayer: layers.elasticLayer ?? this.forceLayers.elasticLayer,
       linkageLayer: layers.linkageLayer ?? this.forceLayers.linkageLayer,
     };
+    if (this.currentConfig.view.xray !== this.forceLayers.elasticLayer) {
+      this.currentConfig = {
+        ...this.currentConfig,
+        view: {
+          ...this.currentConfig.view,
+          xray: this.forceLayers.elasticLayer,
+        },
+      };
+    }
     this.car?.setForceLayers?.(this.forceLayers);
     this.markSceneStructureDirty(true);
     return { ...this.forceLayers };
@@ -2149,8 +2184,18 @@ export class RendererEngine {
    */
   setOverlayVisibility(patch: Partial<RendererOverlayVisibility>): RendererOverlayVisibility {
     if (this.disposed) return this.getOverlayVisibility();
+    const hasForceLayerPatch =
+      patch.elasticLayer !== undefined || patch.linkageLayer !== undefined;
+    if (hasForceLayerPatch) {
+      this.forceLayersOverrideActive = true;
+      this.forceLayers = {
+        elasticLayer: patch.elasticLayer ?? this.forceLayers.elasticLayer,
+        linkageLayer: patch.linkageLayer ?? this.forceLayers.linkageLayer,
+      };
+    }
     const nextView: ViewV3 = {
       ...this.currentConfig.view,
+      xray: this.forceLayers.elasticLayer,
       showLabels: patch.showLabels ?? this.currentConfig.view.showLabels,
       showLoads: patch.showLoads ?? this.currentConfig.view.showLoads,
       showTireForces: patch.showTireForces ?? this.currentConfig.view.showTireForces,
@@ -2164,11 +2209,9 @@ export class RendererEngine {
     };
     this.applyView(nextView);
 
-    if (patch.elasticLayer !== undefined || patch.linkageLayer !== undefined) {
-      this.setForceLayers({
-        ...(patch.elasticLayer !== undefined ? { elasticLayer: patch.elasticLayer } : {}),
-        ...(patch.linkageLayer !== undefined ? { linkageLayer: patch.linkageLayer } : {}),
-      });
+    if (hasForceLayerPatch) {
+      this.car?.setForceLayers?.(this.forceLayers);
+      this.markSceneStructureDirty(true);
     }
     return this.getOverlayVisibility();
   }
@@ -2265,6 +2308,7 @@ export class RendererEngine {
     this.qualityPreset = preset;
     this.graphicsOverrideActive = false;
     this.markSceneStructureDirty(true);
+    this.maxTextureDimension2D = detectMaxTextureDimension2D(this.renderer);
     const dpr = Math.min(this.baseDpr, getQualityDprCap(preset));
     this.clampedRenderState = computeClampedRenderResolution(
       this.width,
@@ -2273,22 +2317,21 @@ export class RendererEngine {
       100,
       this.maxTextureDimension2D,
     );
-    this.renderer?.setPixelRatio?.(dpr);
+    this.renderer?.setPixelRatio?.(this.clampedRenderState.effectivePixelRatio);
     if (this.postProcessing) {
-      this.postProcessing.setQualityPreset(preset);
       this.postProcessing.setSize(this.width, this.height, this.baseDpr, {
         skipRendererResize: true,
       });
+      this.postProcessing.setQualityPreset(preset);
     }
   }
 
   resize(width: number, height: number, dpr = this.baseDpr): void {
     if (this.disposed) return;
-    this.width = Math.max(1, width);
-    this.height = Math.max(1, height);
+    this.width = Math.max(1, Math.round(Number.isFinite(width) ? width : this.width));
+    this.height = Math.max(1, Math.round(Number.isFinite(height) ? height : this.height));
     this.baseDpr = dpr;
     this.maxTextureDimension2D = detectMaxTextureDimension2D(this.renderer);
-    let effectiveDpr: number;
     if (this.graphicsOverrideActive) {
       this.clampedRenderState = computeClampedRenderResolution(
         this.width,
@@ -2297,18 +2340,17 @@ export class RendererEngine {
         this.graphicsSettings.renderScalePct,
         this.maxTextureDimension2D,
       );
-      effectiveDpr = this.clampedRenderState.effectivePixelRatio;
     } else {
-      effectiveDpr = Math.min(dpr, getQualityDprCap(this.qualityPreset));
+      const cappedDpr = Math.min(dpr, getQualityDprCap(this.qualityPreset));
       this.clampedRenderState = computeClampedRenderResolution(
         this.width,
         this.height,
-        effectiveDpr,
+        cappedDpr,
         100,
         this.maxTextureDimension2D,
       );
     }
-    this.renderer?.setPixelRatio?.(effectiveDpr);
+    this.renderer?.setPixelRatio?.(this.clampedRenderState.effectivePixelRatio);
     this.renderer?.setSize?.(this.width, this.height, true);
     this.cameraController.setViewportSize(this.width, this.height);
     this.postProcessing?.setSize(this.width, this.height, this.baseDpr, {
@@ -2327,6 +2369,9 @@ export class RendererEngine {
     if (this.disposed) return;
     this.currentConfig = config;
     this.appliedSpec = { ...config.spec };
+    this.appliedCgFrontWeightPct = config.setup?.frontWeightPct ?? Number.NaN;
+    this.appliedCgHeight = config.setup?.cgHeight ?? Number.NaN;
+    this.appliedCgLateral = config.setup?.cgLateral ?? Number.NaN;
     this.appliedVenue = config.condition.venue;
     this.car?.updateDims(config.spec);
     this.postProcessing?.updateDims?.(config.spec);
@@ -2345,15 +2390,45 @@ export class RendererEngine {
   applyView(view: ViewV3): void {
     if (this.disposed) return;
     this.appliedView = { ...view };
-    if (view.qualityPreset !== this.qualityPreset) {
+    if (!this.graphicsOverrideActive && view.qualityPreset !== this.qualityPreset) {
       this.setQualityPreset(view.qualityPreset);
     }
     if (view.cameraMode !== this.cameraController.mode) {
       this.cameraController.setMode(view.cameraMode);
     }
-    this.car?.applyView(view);
-    this.venue?.applyView(view);
-    this.fx?.applyView(view);
+    let effectiveView = view;
+    if (this.forceLayersOverrideActive) {
+      if (view.xray !== this.forceLayers.elasticLayer) {
+        effectiveView = { ...view, xray: this.forceLayers.elasticLayer };
+      }
+    } else {
+      const nextElastic = Boolean(view.xray);
+      if (this.forceLayers.elasticLayer !== nextElastic) {
+        this.forceLayers = {
+          elasticLayer: nextElastic,
+          linkageLayer: this.forceLayers.linkageLayer,
+        };
+      }
+    }
+    if (this.currentConfig.view !== effectiveView) {
+      this.currentConfig = {
+        ...this.currentConfig,
+        view: effectiveView,
+      };
+    }
+    this.car?.applyView(effectiveView);
+    if (this.forceLayersOverrideActive) {
+      const carLayers = this.car?.getForceLayers?.();
+      if (
+        !carLayers ||
+        carLayers.elasticLayer !== this.forceLayers.elasticLayer ||
+        carLayers.linkageLayer !== this.forceLayers.linkageLayer
+      ) {
+        this.car?.setForceLayers?.(this.forceLayers);
+      }
+    }
+    this.venue?.applyView(effectiveView);
+    this.fx?.applyView(effectiveView);
     if (this.materials && this.fx) {
       this.materials.setBrakeGlowHook(this.fx.getBrakeGlowHook());
     }
@@ -2397,15 +2472,29 @@ export class RendererEngine {
 
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-    // Detect spec/view/venue/slope/bank changes by value (or reference) and sync automatically.
-    if (!specsEqual(this.appliedSpec, config.spec)) {
+    // Detect spec/setup-CG/view/venue/slope/bank changes by value (or reference) and sync automatically.
+    const specChanged = !specsEqual(this.appliedSpec, config.spec);
+    const nextFrontWeightPct = config.setup?.frontWeightPct ?? Number.NaN;
+    const nextCgHeight = config.setup?.cgHeight ?? Number.NaN;
+    const nextCgLateral = config.setup?.cgLateral ?? Number.NaN;
+    const setupCgChanged =
+      !Object.is(this.appliedCgFrontWeightPct, nextFrontWeightPct) ||
+      !Object.is(this.appliedCgHeight, nextCgHeight) ||
+      !Object.is(this.appliedCgLateral, nextCgLateral);
+
+    if (specChanged) {
       this.appliedSpec = { ...config.spec };
       this.car?.updateDims(config.spec);
       this.postProcessing?.updateDims?.(config.spec);
-      this.subsystemPicker.updateDims(config.spec, config.setup);
       if (this.car) {
         this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
       }
+    }
+    if (specChanged || setupCgChanged) {
+      this.appliedCgFrontWeightPct = nextFrontWeightPct;
+      this.appliedCgHeight = nextCgHeight;
+      this.appliedCgLateral = nextCgLateral;
+      this.subsystemPicker.updateDims(config.spec, config.setup);
     }
     if (!viewsEqual(this.appliedView, config.view)) {
       this.applyView(config.view);

@@ -692,10 +692,14 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     suspension.setForceLayers(forceLayers);
   };
 
-  const applyViewInternal = (view: Pick<ViewV3, 'xray' | 'showTires'>): void => {
+  const applyViewInternal = (
+    view: Pick<ViewV3, 'xray' | 'showTires'> & Partial<ForceVisualizationLayers>,
+  ): void => {
     forceLayers = {
-      elasticLayer: Boolean(view.xray),
-      linkageLayer: forceLayers.linkageLayer,
+      elasticLayer:
+        typeof view.elasticLayer === 'boolean' ? view.elasticLayer : Boolean(view.xray),
+      linkageLayer:
+        typeof view.linkageLayer === 'boolean' ? view.linkageLayer : forceLayers.linkageLayer,
     };
     const fadeBody = forceLayers.elasticLayer || forceLayers.linkageLayer;
     setXray(fadeBody);

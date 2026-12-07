@@ -9,7 +9,6 @@ import {
 } from '@fs01/protocol';
 import { createReplayOscilloscopeController, type ReplayControllerHost } from '../src/domain/replay/controller';
 import type { FileSink } from '../src/domain/ports/file-sink';
-import type { OscBridgeControlMessage, OscBridgePort } from '../src/domain/ports/osc-bridge';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
 import { createWorkstationStore } from '../src/app/composition/workstation';
@@ -373,7 +372,7 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
     ctrl.dispose();
   });
 
-  it('P2-4: delegates binary file I/O and detached oscilloscope sync through injected FileSink & OscBridgePort without Tauri globals', async () => {
+  it('P2-4: delegates binary file I/O through injected FileSink without Tauri globals', async () => {
     const sampleStride = TELEMETRY_SAMPLE_WORD_COUNT;
     const words = new Float64Array(2 * sampleStride);
     words[TELEMETRY_SAMPLE_OFFSETS.t] = 0.01;
@@ -402,30 +401,6 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
         openedPaths.push(directPath);
         if (openCancelled) return { cancelled: true, fileName: null, data: null };
         return { cancelled: false, fileName: 'demo.fs01replay', data: rawHeader.buffer.slice(0) };
-      },
-    };
-
-    const livePushes: Array<{ sampleCount: number; reset: boolean; droppedCount: number }> = [];
-    const fullSnapshots: Array<{ count: number; mode: 'live' | 'file' }> = [];
-    const baselines: Array<{ label: string; count: number }> = [];
-    const controls: OscBridgeControlMessage[] = [];
-
-    const mockOscBridge: OscBridgePort = {
-      isAvailable: () => true,
-      async pushLiveBatch(_words, sampleCount, reset, droppedCount) {
-        livePushes.push({ sampleCount, reset, droppedCount });
-        return sampleCount;
-      },
-      async pushFullSnapshot(series, sourceMode) {
-        fullSnapshots.push({ count: series.count, mode: sourceMode });
-        return series.count;
-      },
-      async pushBaselineA(label, series) {
-        baselines.push({ label, count: series?.count ?? 0 });
-        return series?.count ?? 0;
-      },
-      async sendControl(msg) {
-        controls.push(msg);
       },
     };
 
@@ -507,28 +482,21 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
       setRunning: () => undefined,
       pullLatestFrame: () => false,
       showToast: (m) => { toasts.push(m); },
-      isOscDetached: () => true,
       fileSink: mockFileSink,
-      oscBridge: mockOscBridge,
     });
 
-    // 1. Live drain pushes through injected OscBridgePort.
+    // 1. Live drain updates live series & Pin A / channel / compare state cleanly.
     ctrl.drainFromBackend();
-    await new Promise<void>((r) => setTimeout(r, 0));
-    expect(livePushes).toEqual([{ sampleCount: 2, reset: true, droppedCount: 0 }]);
+    expect(ctrl.sampleCount()).toBe(2);
 
-    // 2. Pin A, channel switch, compare toggle, and full sync route through injected OscBridgePort.
     ctrl.pinBaselineA('Run A');
     ctrl.setChannelGroup('ride');
     ctrl.setCompareEnabled(false);
-    await ctrl.syncDetachedWindowBinary();
-    expect(baselines.some((b) => b.label === 'Run A' && b.count === 2)).toBe(true);
-    expect(fullSnapshots.some((s) => s.mode === 'live' && s.count === 2)).toBe(true);
-    expect(controls.some((c) => c.action === 'channel-group' && c.channelGroup === 'ride')).toBe(true);
-    expect(controls.some((c) => c.action === 'compare-enabled' && c.compareEnabled === false)).toBe(true);
-    expect(controls.some((c) => c.action === 'sync-state')).toBe(true);
+    expect(ctrl.baselineA()?.label).toBe('Run A');
+    expect(ctrl.channelGroup()).toBe('ride');
+    expect(ctrl.compareEnabled()).toBe(false);
 
-    // 3. Export & native open route through injected FileSink (saved + cancelled paths).
+    // 2. Export & native open route through injected FileSink (saved + cancelled paths).
     await ctrl.exportReplayFile('fs01replay', 'gzip', true);
     expect(savedCalls).toHaveLength(1);
     expect(savedCalls[0]).toEqual({ format: 'fs01replay', name: 'demo.fs01replay', size: 16 });

@@ -8,6 +8,7 @@ import {
 } from '@fs01/protocol';
 import {
   MAX_KEYPOINT_ANCHORS,
+  OSCILLOSCOPE_CHANNEL_GROUPS,
   OSCILLOSCOPE_SAMPLE_DT,
   OscilloscopeSeries,
   analyzeStepResponse,
@@ -237,5 +238,145 @@ describe('keypoints.ts — state bands, step response, departure flags & <= 5 no
       expect(Number.isFinite(a.screenY)).toBe(true);
       expect(Number.isFinite(a.simTimeSec)).toBe(true);
     }
+  });
+
+  it('P2-13..P2-16: tracks per-band departure wheel, attaches channel_peak to peaking trace, staggers rows after X sort, scans all 4 road corners, and omits unsettled settling', () => {
+    // P2-13: Two separate wheel_lockup departure bands (RL then FR) -> each band retains its own in-band wheel
+    const departSeries = createEventSeries(90, (i) => {
+      if (i >= 15 && i <= 25) {
+        return { departureKind: 'wheel_lockup', lockWheel: 'RL' };
+      }
+      if (i >= 55) {
+        return { departureKind: 'wheel_lockup', lockWheel: 'FR' };
+      }
+      return {};
+    });
+    const depRes = detectKeypointsAndBands(departSeries, { channelGroupId: 'handling' });
+    const depBands = depRes.stateBands.filter((b) => b.kind === 'departure');
+    expect(depBands).toHaveLength(2);
+    expect(depBands[0]!.detail).toContain('RL');
+    expect(depBands[1]!.detail).toContain('FR');
+
+    // P2-14: channel_peak attaches to peaking trace (RL = index 2), not trace 0 (FL)
+    const peakSeries = createEventSeries(60, (i, base, w) => {
+      for (let c = 0; c < 4; c += 1) {
+        w[base + O.loads + c] = 1500;
+      }
+      if (i === 30) {
+        w[base + O.loads + 2] = 4500; // RL peaks far above FL (1500)
+      }
+      return {};
+    });
+    const peakRes = detectKeypointsAndBands(peakSeries, {
+      channelGroupId: 'loads',
+      minHorizontalGapPx: 16,
+      viewport: {
+        viewStartSec: 0,
+        viewWindowSec: 0.59,
+        yMin: 0,
+        yMax: 5000,
+        plotRect: { x: 40, y: 10, width: 600, height: 200 },
+      },
+    });
+    // Check channel_peak directly on a group without higher-priority collision (e.g. torsion where trace 2 peaks)
+    const torsionSeries = createEventSeries(60, (i, base, w) => {
+      for (let c = 0; c < 4; c += 1) {
+        w[base + O.torsion_torque_nm + c] = 100;
+      }
+      if (i === 35) {
+        w[base + O.torsion_torque_nm + 2] = 600; // RL torsion bar peaks
+      }
+      return {};
+    });
+    const torsionRes = detectKeypointsAndBands(torsionSeries, {
+      channelGroupId: 'torsion',
+      viewport: {
+        viewStartSec: 0,
+        viewWindowSec: 0.59,
+        yMin: 0,
+        yMax: 800,
+        plotRect: { x: 40, y: 10, width: 600, height: 200 },
+      },
+    });
+    const chanPeak = torsionRes.anchors.find((a) => a.kind === 'channel_peak');
+    expect(chanPeak).toBeDefined();
+    expect(chanPeak!.sampleIndex).toBe(35);
+    expect(chanPeak!.value).toBeCloseTo(600, 6);
+    // yMin=0, yMax=800, value=600 -> normY=0.75 -> screenY = 10 + (1 - 0.75) * 200 = 60 (trace 0 at 100 would be 185!)
+    expect(chanPeak!.screenY).toBeCloseTo(60, 2);
+    expect(chanPeak!.color).toBe(OSCILLOSCOPE_CHANNEL_GROUPS.torsion.traces[2]!.color);
+    expect(chanPeak!.color).not.toBe(OSCILLOSCOPE_CHANNEL_GROUPS.torsion.traces[0]!.color);
+    expect(peakRes.anchors.some((a) => a.kind === 'peak_load')).toBe(true);
+
+    // P2-15: 2-row calloutRow stagger assigned AFTER left-to-right screenX sort
+    // Priority order (departure@250=100, first_lockup@40=90, min_ride_height@140=82, peak_load@200=78)
+    // is NOT monotonic in X, so sorted X order must strictly alternate row 0, 1, 0, 1!
+    const staggerSeries = createEventSeries(300, (i, base, w) => {
+      if (i === 40) return { lockWheel: 'FL' };
+      if (i === 140) w[base + O.rh_f_mm] = 5.0;
+      if (i === 200) w[base + O.loads + 1] = 4800;
+      if (i >= 250) return { departureKind: 'rear_oversteer_spin' };
+      return {};
+    });
+    const staggerRes = detectKeypointsAndBands(staggerSeries, {
+      channelGroupId: 'loads',
+      minHorizontalGapPx: 40,
+      viewport: {
+        viewStartSec: 0,
+        viewWindowSec: 2.99,
+        yMin: 0,
+        yMax: 5200,
+        plotRect: { x: 40, y: 12, width: 600, height: 180 },
+      },
+    });
+    expect(staggerRes.anchors.length).toBeGreaterThanOrEqual(4);
+    for (let idx = 0; idx < staggerRes.anchors.length; idx += 1) {
+      const a = staggerRes.anchors[idx]!;
+      expect(a.calloutRow).toBe(idx % 2);
+      expect(a.calloutY).toBe(12 + 8 + (idx % 2) * 18);
+      if (idx > 0) {
+        expect(a.screenX).toBeGreaterThan(staggerRes.anchors[idx - 1]!.screenX);
+      }
+    }
+
+    // P2-16a: Road step on RR corner (O.road_mm + 3) detected even when EXCITATION_ACTIVE is already high
+    const rrStepSeries = createEventSeries(120, (i, base, w) => {
+      // FL/FR/RL road stays flat; only RR steps at i = 20
+      w[base + O.road_mm + 3] = i >= 20 ? 15.0 : 0;
+      if (i < 20) {
+        w[base + O.heave_mm] = 0;
+      } else {
+        const tau = (i - 20) * OSCILLOSCOPE_SAMPLE_DT;
+        w[base + O.heave_mm] = 8.0 * (1 - Math.exp(-10 * tau));
+      }
+      return { excitationActive: true };
+    });
+    const rrStep = analyzeStepResponse(rrStepSeries);
+    expect(rrStep).not.toBeNull();
+    expect(rrStep!.signal).toBe('heave');
+    expect(rrStep!.stepStartIndex).toBe(20);
+    expect(rrStep!.settled).toBe(true);
+    expect(rrStep!.settlingIndex).not.toBeNull();
+
+    // P2-16b: Unsettled oscillating signal omits step_settling anchor and marks settled=false
+    const unsettledSeries = createEventSeries(100, (i, base, w) => {
+      if (i < 15) {
+        w[base + O.steer_deg] = 0;
+        w[base + O.yaw_rate_deg] = 0;
+        return {};
+      }
+      w[base + O.steer_deg] = 6.0;
+      // Persistent +-30% oscillation never enters +-5% band by the last sample
+      w[base + O.yaw_rate_deg] = 20 + 6 * Math.sin((i - 15) * 0.65);
+      return { excitationActive: true };
+    });
+    const unsettledStep = analyzeStepResponse(unsettledSeries);
+    expect(unsettledStep).not.toBeNull();
+    expect(unsettledStep!.settled).toBe(false);
+    expect(unsettledStep!.settlingIndex).toBeNull();
+    expect(unsettledStep!.settlingMs).toBeNull();
+    expect(unsettledStep!.settlingTimeSec).toBeNull();
+    const unsettledAnn = detectKeypointsAndBands(unsettledSeries, { channelGroupId: 'handling' });
+    expect(unsettledAnn.anchors.some((a) => a.kind === 'step_settling')).toBe(false);
   });
 });

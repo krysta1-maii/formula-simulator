@@ -163,39 +163,117 @@ pub fn compute_sideslip_deg(evaluation: &Evaluation) -> f64 {
     scalar::atan2(v_right, v_fwd) * RAD
 }
 
-/// Instantaneous per-sample departure classification encoded into sample `flags` bits `6..8`.
+const SPIN_MIN_SPEED_KPH: f64 = 15.0;
+const SPIN_MIN_BETA_DEG: f64 = 25.0;
+const SPIN_INSTANT_BETA_DEG: f64 = 30.0;
+const SPIN_MIN_STREAK: usize = 3;
+
+const BOTTOM_MIN_SPEED_KPH: f64 = 20.0;
+const BOTTOM_SEVERE_ROLL_DEG: f64 = 4.5;
+const BOTTOM_SEVERE_PITCH_DEG: f64 = 3.5;
+const BOTTOM_SEVERE_BUMP_N: f64 = 8000.0;
+const BOTTOM_SEVERE_MIN_STREAK: usize = 10;
+const BOTTOM_MILD_MIN_STREAK: usize = 15;
+
+const PLOUGH_MIN_SPEED_KPH: f64 = 25.0;
+const PLOUGH_MIN_STEER_DEG: f64 = 3.0;
+const PLOUGH_MIN_UNDERSTEER_DEG: f64 = 6.0;
+const PLOUGH_MIN_FRONT_USAGE: f64 = 0.90;
+const PLOUGH_MAX_REAR_USAGE: f64 = 0.88;
+const PLOUGH_MIN_STREAK: usize = 10;
+
+const LOCK_MIN_SPEED_KPH: f64 = 15.0;
+const LOCK_MIN_STREAK: usize = 10;
+
 #[inline]
-fn classify_instant_departure(
+fn is_rear_oversteer_spin(speed_kph: f64, beta_abs: f64) -> bool {
+    speed_kph > SPIN_MIN_SPEED_KPH && beta_abs > SPIN_MIN_BETA_DEG
+}
+
+#[inline]
+fn is_bottoming_at_speed(bottomed: bool, speed_kph: f64) -> bool {
+    bottomed && speed_kph > BOTTOM_MIN_SPEED_KPH
+}
+
+#[inline]
+fn is_severe_bottoming(
+    bottomed: bool,
+    speed_kph: f64,
+    roll_abs: f64,
+    pitch_abs: f64,
+    max_bump: f64,
+) -> bool {
+    is_bottoming_at_speed(bottomed, speed_kph)
+        && (roll_abs > BOTTOM_SEVERE_ROLL_DEG
+            || pitch_abs > BOTTOM_SEVERE_PITCH_DEG
+            || max_bump > BOTTOM_SEVERE_BUMP_N)
+}
+
+#[inline]
+fn is_front_understeer_plough(
+    speed_kph: f64,
+    steer_abs: f64,
+    understeer_deg: f64,
+    front_usage: f64,
+    rear_usage: f64,
+) -> bool {
+    speed_kph > PLOUGH_MIN_SPEED_KPH
+        && steer_abs > PLOUGH_MIN_STEER_DEG
+        && understeer_deg > PLOUGH_MIN_UNDERSTEER_DEG
+        && front_usage > PLOUGH_MIN_FRONT_USAGE
+        && rear_usage < PLOUGH_MAX_REAR_USAGE
+}
+
+#[inline]
+fn is_wheel_lockup(lock_code: u32, speed_kph: f64) -> bool {
+    (1..=4).contains(&lock_code) && speed_kph > LOCK_MIN_SPEED_KPH
+}
+
+/// Resolves the loaded outside front wheel during understeer plough.
+/// FS-01 convention: `+Z` is `body_right`, so `ay_g > 0` (turning right) loads `FL`
+/// and `ay_g < 0` (turning left) loads `FR`; `steer_deg > 0` steers left (`FR` outside).
+#[inline]
+fn outside_front_wheel(ay_g: f64, steer_deg: f64) -> Option<&'static str> {
+    if ay_g.abs() > 0.05 {
+        Some(if ay_g > 0.0 { "FL" } else { "FR" })
+    } else if steer_deg.abs() > 0.1 {
+        Some(if steer_deg > 0.0 { "FR" } else { "FL" })
+    } else {
+        None
+    }
+}
+
+struct InstantDepartureInput {
     speed_kph: f64,
     sideslip_deg: f64,
-    roll_deg: f64,
-    pitch_deg: f64,
     understeer_deg: f64,
     steer_deg: f64,
     bottomed: bool,
     lock_code: u32,
-    max_bump_f: f64,
     front_usage: f64,
     rear_usage: f64,
-) -> DepartureKind {
-    if speed_kph > 15.0 && sideslip_deg.abs() > 25.0 {
+}
+
+/// Instantaneous per-sample departure classification encoded into sample `flags` bits `6..8`.
+/// Uses the exact same per-sample predicate thresholds as `diagnose_departure`.
+#[inline]
+fn classify_instant_departure(input: InstantDepartureInput) -> DepartureKind {
+    if is_rear_oversteer_spin(input.speed_kph, input.sideslip_deg.abs()) {
         return DepartureKind::RearOversteerSpin;
     }
-    if bottomed
-        && speed_kph > 20.0
-        && (roll_deg.abs() > 4.5 || pitch_deg.abs() > 3.5 || max_bump_f > 8000.0)
-    {
+    if is_bottoming_at_speed(input.bottomed, input.speed_kph) {
         return DepartureKind::BottomingInstability;
     }
-    if speed_kph > 25.0
-        && steer_deg.abs() > 3.0
-        && understeer_deg > 8.0
-        && front_usage > 0.92
-        && rear_usage < 0.85
-    {
+    if is_front_understeer_plough(
+        input.speed_kph,
+        input.steer_deg.abs(),
+        input.understeer_deg,
+        input.front_usage,
+        input.rear_usage,
+    ) {
         return DepartureKind::FrontUndersteerPlough;
     }
-    if lock_code != 0 && speed_kph > 15.0 {
+    if is_wheel_lockup(input.lock_code, input.speed_kph) {
         return DepartureKind::WheelLockup;
     }
     DepartureKind::None
@@ -237,7 +315,6 @@ pub fn write_telemetry_sample_into(
     let mut lifted = false;
     let mut bottomed = rh_f <= 0.0 || rh_r <= 0.0;
     let mut lock_code = 0_u32;
-    let mut max_bump_f = 0.0_f64;
     let mut usages = [0.0_f64; 4];
 
     for i in 0..4 {
@@ -254,9 +331,6 @@ pub fn write_telemetry_sample_into(
             lock_code = (i as u32) + 1;
         }
         let bump_f = scalar::js_max(0.0, c.bump_stop_force);
-        if bump_f > max_bump_f {
-            max_bump_f = bump_f;
-        }
         out[12 + i] = load;
         out[16 + i] = c.road_y * 1000.0;
         out[20 + i] = -c.corner_rel_y * 1000.0;
@@ -332,19 +406,16 @@ pub fn write_telemetry_sample_into(
 
     let front_usage = 0.5 * (usages[0] + usages[1]);
     let rear_usage = 0.5 * (usages[2] + usages[3]);
-    let departure_kind = classify_instant_departure(
+    let departure_kind = classify_instant_departure(InstantDepartureInput {
         speed_kph,
         sideslip_deg,
-        roll_deg,
-        pitch_deg,
         understeer_deg,
-        sim.steer_applied,
+        steer_deg: sim.steer_applied,
         bottomed,
         lock_code,
-        max_bump_f,
         front_usage,
         rear_usage,
-    );
+    });
 
     let exc_active = sim.excitation.is_some() || sim.program_is_active();
     let flags = u32::from(bottomed)
@@ -413,14 +484,19 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
     let mut plough_streak = 0_usize;
     let mut plough_start_t = 0.0_f64;
     let mut plough_start_d = 0.0_f64;
+    let mut plough_wheel: Option<&'static str> = None;
 
-    let mut bottom_streak = 0_usize;
-    let mut bottom_start_t = 0.0_f64;
-    let mut bottom_start_d = 0.0_f64;
+    let mut severe_bottom_streak = 0_usize;
+    let mut severe_bottom_start_t = 0.0_f64;
+    let mut severe_bottom_start_d = 0.0_f64;
+
+    let mut mild_bottom_streak = 0_usize;
+    let mut mild_bottom_start_t = 0.0_f64;
+    let mut mild_bottom_start_d = 0.0_f64;
 
     let mut first_spin: Option<(f64, f64)> = None;
     let mut first_bottom: Option<(f64, f64)> = None;
-    let mut first_plough: Option<(f64, f64)> = None;
+    let mut first_plough: Option<(f64, f64, Option<&'static str>)> = None;
     let mut first_lock: Option<(f64, f64, Option<&'static str>)> = None;
 
     for (i, chunk) in packed
@@ -445,10 +521,12 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
         let bottomed = (flags & 1) != 0;
         let lock_code = (flags >> 3) & 7;
         let spd = fin0(s[44]);
+        let ay_g = fin0(s[50]);
         let beta_abs = fin0(s[82]).abs();
         let roll_abs = fin0(s[7]).abs();
         let pitch_abs = fin0(s[6]).abs();
-        let steer_abs = fin0(s[53]).abs();
+        let steer_deg = fin0(s[53]);
+        let steer_abs = steer_deg.abs();
         let understeer = fin0(s[52]);
         let max_bump = scalar::js_max(
             scalar::js_max(fin0(s[40]), fin0(s[41])),
@@ -458,73 +536,75 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
         let rear_usage = 0.5 * (fin0(s[70]) + fin0(s[71]));
 
         // 1. Rear oversteer spin: |beta| > 25 deg at speed
-        if spd > 15.0 && beta_abs > 25.0 {
+        if is_rear_oversteer_spin(spd, beta_abs) {
             if spin_streak == 0 {
                 spin_start_t = t_s;
                 spin_start_d = dist_m;
             }
             spin_streak += 1;
-            if first_spin.is_none() && (spin_streak >= 3 || beta_abs > 30.0) {
+            if first_spin.is_none()
+                && (spin_streak >= SPIN_MIN_STREAK || beta_abs > SPIN_INSTANT_BETA_DEG)
+            {
                 first_spin = Some((spin_start_t, spin_start_d));
             }
         } else {
             spin_streak = 0;
         }
 
-        // 2. Bottoming instability
-        if bottomed
-            && spd > 20.0
-            && (roll_abs > 4.5 || pitch_abs > 3.5 || max_bump > 8000.0 || bottom_streak >= 10)
-        {
-            if bottom_streak == 0 {
-                bottom_start_t = t_s;
-                bottom_start_d = dist_m;
+        // 2. Bottoming instability: severe >= 100 ms (10 samples) or mild >= 150 ms (15 samples)
+        if is_severe_bottoming(bottomed, spd, roll_abs, pitch_abs, max_bump) {
+            if severe_bottom_streak == 0 {
+                severe_bottom_start_t = t_s;
+                severe_bottom_start_d = dist_m;
             }
-            bottom_streak += 1;
-            if first_bottom.is_none() && bottom_streak >= 10 {
-                first_bottom = Some((bottom_start_t, bottom_start_d));
-            }
-        } else if bottomed && spd > 20.0 {
-            if bottom_streak == 0 {
-                bottom_start_t = t_s;
-                bottom_start_d = dist_m;
-            }
-            bottom_streak += 1;
-            if first_bottom.is_none() && bottom_streak >= 15 {
-                first_bottom = Some((bottom_start_t, bottom_start_d));
+            severe_bottom_streak += 1;
+            if first_bottom.is_none() && severe_bottom_streak >= BOTTOM_SEVERE_MIN_STREAK {
+                first_bottom = Some((severe_bottom_start_t, severe_bottom_start_d));
             }
         } else {
-            bottom_streak = 0;
+            severe_bottom_streak = 0;
+        }
+
+        if is_bottoming_at_speed(bottomed, spd) {
+            if mild_bottom_streak == 0 {
+                mild_bottom_start_t = t_s;
+                mild_bottom_start_d = dist_m;
+            }
+            mild_bottom_streak += 1;
+            if first_bottom.is_none() && mild_bottom_streak >= BOTTOM_MILD_MIN_STREAK {
+                first_bottom = Some((mild_bottom_start_t, mild_bottom_start_d));
+            }
+        } else {
+            mild_bottom_streak = 0;
         }
 
         // 3. Front understeer plough
-        if spd > 25.0
-            && steer_abs > 3.0
-            && understeer > 6.0
-            && front_usage > 0.90
-            && rear_usage < 0.88
-        {
+        if is_front_understeer_plough(spd, steer_abs, understeer, front_usage, rear_usage) {
             if plough_streak == 0 {
                 plough_start_t = t_s;
                 plough_start_d = dist_m;
+                plough_wheel = outside_front_wheel(ay_g, steer_deg);
+            } else if plough_wheel.is_none() {
+                plough_wheel = outside_front_wheel(ay_g, steer_deg);
             }
             plough_streak += 1;
-            if first_plough.is_none() && plough_streak >= 10 {
-                first_plough = Some((plough_start_t, plough_start_d));
+            if first_plough.is_none() && plough_streak >= PLOUGH_MIN_STREAK {
+                first_plough = Some((plough_start_t, plough_start_d, plough_wheel));
             }
         } else {
             plough_streak = 0;
+            plough_wheel = None;
         }
 
         // 4. Sustained wheel lockup (>= 100 ms = 10 samples at 100 Hz)
-        if (1..=4).contains(&lock_code) && spd > 15.0 {
+        if is_wheel_lockup(lock_code, spd) {
             if lock_streak == 0 {
                 lock_start_t = t_s;
                 lock_start_d = dist_m;
                 lock_wheel = Some(WHEEL_NAMES[(lock_code - 1) as usize]);
             }
             lock_streak += 1;
-            if first_lock.is_none() && lock_streak >= 10 {
+            if first_lock.is_none() && lock_streak >= LOCK_MIN_STREAK {
                 first_lock = Some((lock_start_t, lock_start_d, lock_wheel));
             }
         } else {
@@ -554,12 +634,12 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
             detail: Some(String::from("remGapMm <= 0 at speed")),
         };
     }
-    if let Some((t, d)) = first_plough {
+    if let Some((t, d, wheel)) = first_plough {
         return DepartureDiagnosis {
             kind: DepartureKind::FrontUndersteerPlough,
             trigger_time_s: Some(t),
             trigger_distance_m: Some(d),
-            wheel: Some("FL"),
+            wheel,
             reason: String::from("Front axle saturated: sustained understeer plough"),
             detail: Some(String::from("front tire usage > 90% with excess understeer")),
         };
@@ -967,4 +1047,174 @@ pub fn write_self_test_report_json(
     write_test_group(w, "dynamic", &report.dynamic_tests);
     w.end_arr();
     w.end_obj();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    struct TestSample {
+        t_s: f64,
+        speed_kph: f64,
+        bottomed: bool,
+        roll_deg: f64,
+        pitch_deg: f64,
+        bump_f: f64,
+        ay_g: f64,
+        steer_deg: f64,
+        understeer_deg: f64,
+        front_usage: f64,
+        rear_usage: f64,
+    }
+
+    fn make_sample(p: TestSample) -> [f64; TELEMETRY_SAMPLE_SCALAR_COUNT] {
+        let mut s = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+        let kind = classify_instant_departure(InstantDepartureInput {
+            speed_kph: p.speed_kph,
+            sideslip_deg: 0.0,
+            understeer_deg: p.understeer_deg,
+            steer_deg: p.steer_deg,
+            bottomed: p.bottomed,
+            lock_code: 0,
+            front_usage: p.front_usage,
+            rear_usage: p.rear_usage,
+        });
+        let flags = u32::from(p.bottomed) | (kind.code() << 6);
+        s[1] = p.t_s;
+        s[4] = f64::from(flags);
+        s[6] = p.pitch_deg;
+        s[7] = p.roll_deg;
+        s[40] = p.bump_f;
+        s[44] = p.speed_kph;
+        s[50] = p.ay_g;
+        s[52] = p.understeer_deg;
+        s[53] = p.steer_deg;
+        s[68] = p.front_usage;
+        s[69] = p.front_usage;
+        s[70] = p.rear_usage;
+        s[71] = p.rear_usage;
+        s
+    }
+
+    #[test]
+    fn bottoming_distinguishes_mild_15_vs_severe_10_and_matches_flags() {
+        // 12 samples of mild bottoming (< 15) must NOT trigger BottomingInstability.
+        let mut mild_12 = vec![];
+        for i in 0..12 {
+            mild_12.extend_from_slice(&make_sample(TestSample {
+                t_s: i as f64 * 0.01,
+                speed_kph: 120.0,
+                bottomed: true,
+                roll_deg: 1.0,
+                pitch_deg: 1.0,
+                bump_f: 1000.0,
+                ay_g: 0.0,
+                steer_deg: 0.0,
+                understeer_deg: 0.0,
+                front_usage: 0.4,
+                rear_usage: 0.4,
+            }));
+        }
+        assert_eq!(diagnose_departure(&mild_12).kind, DepartureKind::None);
+
+        // 15 samples of mild bottoming MUST trigger BottomingInstability and carry matching flags bits 6..8.
+        let mut mild_15 = mild_12;
+        for i in 12..15 {
+            mild_15.extend_from_slice(&make_sample(TestSample {
+                t_s: i as f64 * 0.01,
+                speed_kph: 120.0,
+                bottomed: true,
+                roll_deg: 1.0,
+                pitch_deg: 1.0,
+                bump_f: 1000.0,
+                ay_g: 0.0,
+                steer_deg: 0.0,
+                understeer_deg: 0.0,
+                front_usage: 0.4,
+                rear_usage: 0.4,
+            }));
+        }
+        let diag_mild = diagnose_departure(&mild_15);
+        assert_eq!(diag_mild.kind, DepartureKind::BottomingInstability);
+        let flagged_mild = mild_15
+            .chunks_exact(TELEMETRY_SAMPLE_SCALAR_COUNT)
+            .filter(|s| (((s[4] as u32) >> 6) & 7) == DepartureKind::BottomingInstability.code())
+            .count();
+        assert_eq!(flagged_mild, 15);
+
+        // 10 samples of severe bottoming (bump > 8000 N) triggers immediately at 100 ms.
+        let mut severe_10 = vec![];
+        for i in 0..10 {
+            severe_10.extend_from_slice(&make_sample(TestSample {
+                t_s: i as f64 * 0.01,
+                speed_kph: 120.0,
+                bottomed: true,
+                roll_deg: 1.0,
+                pitch_deg: 1.0,
+                bump_f: 9500.0,
+                ay_g: 0.0,
+                steer_deg: 0.0,
+                understeer_deg: 0.0,
+                front_usage: 0.4,
+                rear_usage: 0.4,
+            }));
+        }
+        assert_eq!(
+            diagnose_departure(&severe_10).kind,
+            DepartureKind::BottomingInstability
+        );
+    }
+
+    #[test]
+    fn front_understeer_plough_matches_flags_and_picks_loaded_outside_front_wheel() {
+        // Right turn (ay_g > 0, steer < 0) -> outside front wheel is FL; thresholds unified at (6, 0.90, 0.88).
+        let mut right_turn = vec![];
+        for i in 0..10 {
+            right_turn.extend_from_slice(&make_sample(TestSample {
+                t_s: i as f64 * 0.01,
+                speed_kph: 100.0,
+                bottomed: false,
+                roll_deg: 0.0,
+                pitch_deg: 0.0,
+                bump_f: 0.0,
+                ay_g: 1.2,
+                steer_deg: -5.0,
+                understeer_deg: 7.0,
+                front_usage: 0.91,
+                rear_usage: 0.86,
+            }));
+        }
+        let diag_right = diagnose_departure(&right_turn);
+        assert_eq!(diag_right.kind, DepartureKind::FrontUndersteerPlough);
+        assert_eq!(diag_right.wheel, Some("FL"));
+        let flagged_right = right_turn
+            .chunks_exact(TELEMETRY_SAMPLE_SCALAR_COUNT)
+            .filter(|s| (((s[4] as u32) >> 6) & 7) == DepartureKind::FrontUndersteerPlough.code())
+            .count();
+        assert_eq!(flagged_right, 10);
+
+        // Left turn (ay_g < 0, steer > 0) -> outside front wheel is FR.
+        let mut left_turn = vec![];
+        for i in 0..10 {
+            left_turn.extend_from_slice(&make_sample(TestSample {
+                t_s: i as f64 * 0.01,
+                speed_kph: 100.0,
+                bottomed: false,
+                roll_deg: 0.0,
+                pitch_deg: 0.0,
+                bump_f: 0.0,
+                ay_g: -1.2,
+                steer_deg: 5.0,
+                understeer_deg: 7.0,
+                front_usage: 0.91,
+                rear_usage: 0.86,
+            }));
+        }
+        let diag_left = diagnose_departure(&left_turn);
+        assert_eq!(diag_left.kind, DepartureKind::FrontUndersteerPlough);
+        assert_eq!(diag_left.wheel, Some("FR"));
+
+        assert_eq!(outside_front_wheel(0.0, 0.0), None);
+    }
 }

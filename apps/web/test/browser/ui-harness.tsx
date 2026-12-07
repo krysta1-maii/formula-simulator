@@ -1,4 +1,3 @@
-import { createSignal } from 'solid-js';
 import { render } from 'solid-js/web';
 import {
   CORE_FRAME_OFFSETS,
@@ -14,23 +13,12 @@ import {
   type StaticFeatures,
   type SubsystemId,
 } from '@fs01/protocol';
-import {
-  OSCILLOSCOPE_PALETTE,
-  type FrictionCirclesStateSnapshot,
-  type OscilloscopeChannelGroupId,
-  type SeriesSummary,
-  type WaveformViewportSnapshot,
-} from '@fs01/oscilloscope';
+import { OSCILLOSCOPE_PALETTE } from '@fs01/oscilloscope';
 import type { RendererEngine, RendererInitOptions } from '@fs01/renderer';
 import '../../src/ui/styles/index.css';
 import App from '../../src/App';
-import {
-  DetachedOscilloscopeApp,
-  type DetachedOscilloscopeHost,
-} from '../../src/ui/components/DetachedOscilloscopeApp';
 import { createWorkstationStore } from '../../src/app/composition/workstation';
 import { createDefaultRigConfig } from '../../src/domain/persistence/defaults';
-import type { OscilloscopeViewModel } from '../../src/domain/replay/oscilloscope-view-model';
 import type { PresetCompareRequest, PresetCompareResult } from '../../src/runtime/preset-compare';
 
 const MOCK_HASH = '0'.repeat(64);
@@ -107,8 +95,8 @@ function createSyntheticTelemetrySamples(count = 240, offsetScale = 1.0): Float6
     if (i >= 40 && i <= 180) flags |= TELEMETRY_SAMPLE_FLAGS.EXCITATION_ACTIVE;
     if (i === 112) flags |= TELEMETRY_SAMPLE_FLAGS.BOTTOMED;
     if (i === 155) {
-      // Encode rear_oversteer_spin (departure code 2 in bits 8..10)
-      flags |= 2 << 8;
+      // Encode rear_oversteer_spin (departure code 2 in bits 6..8)
+      flags |= 2 << TELEMETRY_SAMPLE_FLAGS.DEPARTURE_SHIFT;
     }
     words[base + O.flags] = flags;
 
@@ -350,9 +338,8 @@ async function createMockRenderer(opts: RendererInitOptions): Promise<RendererEn
     },
     getPickingStats() {
       return {
-        boxCount: 17,
-        lastPickMs: 0.04,
-        lastHitSubsystem: hovered,
+        obbCount: 17,
+        subsystemCount: 11,
         raycasterCalls: 0,
       };
     },
@@ -407,123 +394,32 @@ async function runMockPresetCompare(request: PresetCompareRequest): Promise<Pres
   };
 }
 
-function createDetachedHarnessHost(): DetachedOscilloscopeHost {
-  const [channelGroup, setChannelGroup] = createSignal<OscilloscopeChannelGroupId>('loads');
-  const [compareEnabled, setCompareEnabled] = createSignal(true);
-  const [baseline, setBaseline] = createSignal<{ label: string; sampleCount: number } | null>({
-    label: 'Harness Pin A',
-    sampleCount: 240,
-  });
-  const [viewport, setViewport] = createSignal<WaveformViewportSnapshot | null>({
-    viewStartSec: 0,
-    viewWindowSec: 6.0,
-    viewEndSec: 6.0,
-    totalDurationSec: 6.0,
-    autoFollow: true,
-    yMin: 0,
-    yMax: 5500,
-    cssWidth: 720,
-    cssHeight: 220,
-    dpr: 1,
-    plotRect: { x: 44, y: 10, width: 660, height: 184 },
-    xTicks: [{ value: 0, normPos: 0 }, { value: 6, normPos: 1 }],
-    yTicks: [{ value: 0, normPos: 0 }, { value: 5500, normPos: 1 }],
-  });
-
-  const frictionState: FrictionCirclesStateSnapshot = {
-    fRefN: 4500,
-    simTime: 1.55,
-    trailCounts: [24, 24, 24, 24],
-    corners: [
-      { key: 'FL', fx: -420, fy: 1120, fMax: 4200, usage: 0.28, state: 'NORMAL', color: OSCILLOSCOPE_PALETTE.frictionStates.NORMAL, label: 'GRIP', wheelSpeedKph: 190 },
-      { key: 'FR', fx: -410, fy: 1180, fMax: 4260, usage: 0.29, state: 'NORMAL', color: OSCILLOSCOPE_PALETTE.frictionStates.NORMAL, label: 'GRIP', wheelSpeedKph: 190 },
-      { key: 'RL', fx: 360, fy: 1320, fMax: 4860, usage: 0.72, state: 'NORMAL', color: OSCILLOSCOPE_PALETTE.frictionStates.NORMAL, label: 'GRIP', wheelSpeedKph: 190 },
-      { key: 'RR', fx: 350, fy: 1360, fMax: 4920, usage: 0.96, state: 'SLIDE', color: OSCILLOSCOPE_PALETTE.frictionStates.SLIDE, label: 'SLIDE', wheelSpeedKph: 190 },
-    ],
-  };
-
-  const viewModel: OscilloscopeViewModel = {
-    channelGroup,
-    units: () => 'N',
-    sourceMode: () => 'live',
-    running: () => true,
-    isReplay: () => false,
-    sampleCount: () => 240,
-    durationSec: () => 2.4,
-    cursorIndex: () => 155,
-    hoverIndex: () => null,
-    cursorReadout: () => null,
-    viewport,
-    activeSummary: (): SeriesSummary | null => null,
-    summaryDelta: () => null,
-    baseline,
-    compareEnabled,
-    frictionState: () => frictionState,
-    busyIo: () => false,
-    framesReceived: () => 12,
-    bridgeError: () => null,
-    mountWaveformCanvas: () => () => {},
-    mountFrictionCanvas: () => () => {},
-    setChannelGroup,
-    zoomIn: () => setViewport((v) => (v ? { ...v, viewWindowSec: Math.max(0.5, v.viewWindowSec * 0.5) } : v)),
-    zoomOut: () => setViewport((v) => (v ? { ...v, viewWindowSec: Math.min(60, v.viewWindowSec * 2) } : v)),
-    resetView: () => setViewport((v) => (v ? { ...v, viewWindowSec: 6.0 } : v)),
-    returnToLive: () => {},
-    pinBaselineA: () => setBaseline({ label: 'Pin A', sampleCount: 240 }),
-    clearBaselineA: () => setBaseline(null),
-    setCompareEnabled,
-  };
-
-  return {
-    viewModel,
-    connect() {},
-    dispose() {},
-    redock() {
-      (window as unknown as { __FS01_DETACHED_REDOCKED__?: boolean }).__FS01_DETACHED_REDOCKED__ = true;
-    },
-  };
-}
-
 const root = document.getElementById('app');
-const params = new URLSearchParams(window.location.search);
-const mode = params.get('mode') === 'detached-osc' ? 'detached-osc' : 'workstation';
 
 if (root) {
-  if (mode === 'detached-osc') {
-    const host = createDetachedHarnessHost();
-    render(
-      () => <DetachedOscilloscopeApp palette={OSCILLOSCOPE_PALETTE} createController={() => host} />,
-      root,
-    );
+  const store = createWorkstationStore({
+    storage: null,
+    clientFactory: createHarnessWorkerClient,
+    rendererFactory: createMockRenderer,
+    presetCompareRunner: runMockPresetCompare,
+    autoStart: false,
+    capabilities: { nativeFileDialog: false, nativeSweep: false },
+  });
+
+  // Open a default tuning tab and drain initial synthetic samples so every zone is populated immediately.
+  store.setupTabs.openTab('frontTorsion');
+  store.setupTabs.openTab('aeroWings');
+
+  render(() => <App store={store} palette={OSCILLOSCOPE_PALETTE} />, root);
+  store.markShellMounted();
+
+  void store.bootWorker().then(() => {
+    store.oscilloscopeStack.drainFromBackend();
+    store.oscilloscopeStack.renderFrame();
     (window as unknown as { __FS01_UI_HARNESS__?: unknown }).__FS01_UI_HARNESS__ = {
       ready: true,
-      mode: 'detached-osc',
+      mode: 'workstation',
+      store,
     };
-  } else {
-    const store = createWorkstationStore({
-      storage: null,
-      clientFactory: createHarnessWorkerClient,
-      rendererFactory: createMockRenderer,
-      presetCompareRunner: runMockPresetCompare,
-      autoStart: false,
-      capabilities: { nativeFileDialog: false, oscPopout: true, nativeSweep: false },
-    });
-
-    // Open a default tuning tab and drain initial synthetic samples so every zone is populated immediately.
-    store.setupTabs.openTab('frontTorsion');
-    store.setupTabs.openTab('aeroWings');
-
-    render(() => <App store={store} palette={OSCILLOSCOPE_PALETTE} />, root);
-    store.markShellMounted();
-
-    void store.bootWorker().then(() => {
-      store.oscilloscopeStack.drainFromBackend();
-      store.oscilloscopeStack.renderFrame();
-      (window as unknown as { __FS01_UI_HARNESS__?: unknown }).__FS01_UI_HARNESS__ = {
-        ready: true,
-        mode: 'workstation',
-        store,
-      };
-    });
-  }
+  });
 }

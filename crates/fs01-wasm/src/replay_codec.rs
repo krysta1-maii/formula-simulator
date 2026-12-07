@@ -5,21 +5,23 @@ use fs01_math::{Quat, Vec3};
 use fs01_physics::{
     config::{
         ChassisPreset, ConditionV3, ExcitationKind, ExcitationParams, ExcitationSide,
-        ExcitationSpec, ImpulseKind, InputV3, LoopMode, Regime, RigConfigV3, SetupV3, SpecV3,
-        TireCompound, Venue, ViewV3,
+        ExcitationSpec, FlatStateV08, ImpulseKind, InputV3, LoopMode, Regime, RigConfigV3, SetupV3,
+        SpecV3, TireCompound, Venue, ViewV3,
     },
+    curve::program_bits_eq,
     dynamics::{
-        ContactBranch, ContactMode, ContactReason, DriverInput, Flags, Scheduler, Sim, TrimRuntime,
+        ContactBranch, ContactMode, ContactReason, DriverInput, Flags, ProgramRuntime, Scheduler,
+        Sim, TrimRuntime,
     },
     excitation::{self, ExcitationCategory, ExcitationRuntime, ImpulseState},
     json_lite::JsonWriter,
     replay::{
         cbor_bool, cbor_kv_num, cbor_kv_nums, cbor_kv_text, cbor_len, cbor_number, cbor_text,
-        condition_v3_is_valid, encode_condition, encode_input, encode_params, encode_setup,
-        encode_spec, excitation_params_is_valid, experiment_config_hash, input_bits_eq,
-        input_is_valid, physics_config_hash, setup_v3_is_valid, spec_bits_eq, spec_is_valid,
-        spec_v3_is_valid, ExperimentIdentity, InputEventKind, InputTimelineEvent, ReplaySample,
-        ReplaySnapshot, MAX_SAFE_SEED, REPLAY_CAPACITY,
+        condition_v3_is_valid, encode_condition, encode_input, encode_params, encode_program,
+        encode_setup, encode_spec, excitation_params_is_valid, experiment_config_hash,
+        input_bits_eq, input_is_valid, physics_config_hash, setup_v3_is_valid, spec_bits_eq,
+        spec_is_valid, spec_v3_is_valid, ExperimentIdentity, InputEventKind, InputTimelineEvent,
+        ReplaySample, ReplaySnapshot, MAX_SAFE_SEED, REPLAY_CAPACITY,
     },
     suspension::CornerSeed,
     trim::{TrimAero, TrimControl, TrimLabel, TrimReason, TrimResult, TrimState},
@@ -320,13 +322,28 @@ impl CborEnc {
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn encode_program_runtime(&mut self, runtime: &ProgramRuntime) {
+        self.map(4);
+        self.kv_num("activeDurationS", runtime.active_duration_s);
+        self.text("program");
+        if encode_program(&mut self.out, &runtime.program).is_err() {
+            self.fail();
+        }
+        self.kv_nums(
+            "startTime,tailDurationS",
+            &[runtime.start_time, runtime.tail_duration_s],
+        );
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn encode_snapshot(&mut self, snap: &ReplaySnapshot, phys_hex: &str, exp_hex: &str) {
         let branch_str = match (snap.contact.mode, snap.contact.branch) {
             (ContactMode::Hold, _) => "HOLD",
             (ContactMode::Slip, ContactBranch::Tire) => "TIRE_DYNAMIC",
             (ContactMode::Slip, ContactBranch::Parking) => "SLIP",
         };
-        self.map(30);
+        let extra_keys = usize::from(snap.full_speed_rig) + usize::from(snap.program.is_some());
+        self.map(30 + extra_keys);
         self.kv_arr("brakeDiscTempC", &snap.brake_disc_temp_c);
         self.kv_map("contact", 9);
         self.kv_text("branch", branch_str);
@@ -396,6 +413,9 @@ impl CborEnc {
                 snap.flags.sliding,
             ],
         );
+        if snap.full_speed_rig {
+            self.kv_bool("fullSpeedRig", true);
+        }
         self.kv_num("geometryRevision", snap.revisions.geometry_revision as f64);
         self.text("impulse");
         match snap.impulse.as_ref() {
@@ -427,6 +447,10 @@ impl CborEnc {
         );
         self.kv_arr("wheelAngle", &pv.wheel_angle);
         self.kv_nums("x,y,z", &[pv.position.x, pv.position.y, pv.position.z]);
+        if let Some(rt) = snap.program.as_ref() {
+            self.text("program");
+            self.encode_program_runtime(rt);
+        }
         self.kv_num("rackShift", snap.rack_shift);
         self.kv_opt_num("rackSlope", snap.rack_slope);
         self.kv_arr("roadHeight", &snap.road_height);
@@ -791,6 +815,26 @@ impl<'a> CborReader<'a> {
 
     fn expect_key(&mut self, key: &str) {
         self.expect_key_bytes(key.as_bytes());
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    fn try_consume_key(&mut self, key: &str) -> bool {
+        if self.err != ERR_NONE {
+            return false;
+        }
+        let kb = key.as_bytes();
+        debug_assert!(kb.len() <= 23);
+        let hdr = (3_u8 << 5) | (kb.len() as u8);
+        let end = self.pos.saturating_add(1 + kb.len());
+        if end <= self.data.len()
+            && self.data[self.pos] == hdr
+            && &self.data[self.pos + 1..end] == kb
+        {
+            self.pos = end;
+            true
+        } else {
+            false
+        }
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1262,11 +1306,14 @@ fn decode_exc_spec(r: &mut CborReader<'_>) -> ExcitationSpec {
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn decode_curve(r: &mut CborReader<'_>) -> fs01_physics::curve::PiecewiseCurveV1 {
-    use fs01_physics::curve::{CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, PiecewiseCurveV1};
+    use fs01_physics::curve::{
+        CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, PiecewiseCurveV1, MAX_CURVE_KEYFRAMES,
+    };
+    let fallback = || PiecewiseCurveV1::linear(0.0, 0.0, 1.0, 0.0);
     let n = r.read_len(5);
-    if n != 2 && n != 3 {
+    if r.err != ERR_NONE || (n != 2 && n != 3) {
         r.fail(ERR_SNAP);
-        return PiecewiseCurveV1::linear(0.0, 0.0, 1.0, 0.0);
+        return fallback();
     }
     let clamp_outside = if n == 3 {
         Some(r.kv_bool("clampOutside"))
@@ -1275,25 +1322,47 @@ fn decode_curve(r: &mut CborReader<'_>) -> fs01_physics::curve::PiecewiseCurveV1
     };
     r.expect_key("keyframes");
     let kf_len = r.arr_len();
-    let mut keyframes = Vec::with_capacity(kf_len.min(64));
+    if r.err != ERR_NONE || !(2..=MAX_CURVE_KEYFRAMES).contains(&kf_len) {
+        r.fail(ERR_SNAP);
+        return fallback();
+    }
+    let mut keyframes = Vec::with_capacity(kf_len);
     for _ in 0..kf_len {
         r.map_len(2);
         let x = r.kv_f64("x");
         let y = r.kv_f64("y");
+        if r.err != ERR_NONE {
+            return fallback();
+        }
         keyframes.push(CurveKeyframeV1 { x, y });
     }
     r.expect_key("segments");
     let seg_len = r.arr_len();
-    let mut segments = Vec::with_capacity(seg_len.min(64));
+    if r.err != ERR_NONE || seg_len != kf_len - 1 {
+        r.fail(ERR_SNAP);
+        return fallback();
+    }
+    let mut segments = Vec::with_capacity(seg_len);
     for _ in 0..seg_len {
         let sn = r.read_len(5);
+        if r.err != ERR_NONE || sn == 0 || sn > 5 {
+            r.fail(ERR_SNAP);
+            return fallback();
+        }
         let mut kind = CurveSegmentKind::Linear;
         let mut amplitude = None;
         let mut cycles = None;
         let mut freq_start = None;
         let mut freq_end = None;
+        let mut seen_kind = false;
+        let mut prev_key: Option<&str> = None;
         for _ in 0..sn {
             let k = r.text();
+            if r.err != ERR_NONE || prev_key.is_some_and(|p| p >= k) {
+                r.fail(ERR_SNAP);
+                return fallback();
+            }
+            prev_key = Some(k);
             match k {
                 "amplitude" => amplitude = Some(r.f64()),
                 "cycles" => cycles = Some(r.f64()),
@@ -1302,9 +1371,20 @@ fn decode_curve(r: &mut CborReader<'_>) -> fs01_physics::curve::PiecewiseCurveV1
                 "kind" => {
                     let ks = r.text();
                     kind = r.parse_enum(CurveSegmentKind::from_str(ks), CurveSegmentKind::Linear);
+                    seen_kind = true;
                 }
-                _ => r.fail(ERR_SNAP),
+                _ => {
+                    r.fail(ERR_SNAP);
+                    return fallback();
+                }
             }
+            if r.err != ERR_NONE {
+                return fallback();
+            }
+        }
+        if !seen_kind {
+            r.fail(ERR_SNAP);
+            return fallback();
         }
         segments.push(CurveSegmentV1 {
             kind,
@@ -1675,13 +1755,80 @@ fn decode_excitation_runtime(r: &mut CborReader<'_>) -> ExcitationRuntime {
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_program_runtime(
+    r: &mut CborReader<'_>,
+    source: &FlatStateV08,
+    cache: &mut Option<ProgramRuntime>,
+) -> ProgramRuntime {
+    r.map_len(4);
+    let active_duration_s = r.kv_f64("activeDurationS");
+    r.expect_key("program");
+    let program = decode_program(r);
+    let mut st_td = [0.0; 2];
+    r.kv_f64s("startTime,tailDurationS", &mut st_td);
+    let start_time = st_td[0];
+    let tail_duration_s = st_td[1];
+    if r.err != ERR_NONE
+        || !program.is_valid()
+        || !start_time.is_finite()
+        || start_time < 0.0
+        || !active_duration_s.is_finite()
+        || active_duration_s < 0.0
+        || !tail_duration_s.is_finite()
+        || tail_duration_s < 0.0
+    {
+        r.fail(ERR_SNAP);
+        return ProgramRuntime {
+            program: std::sync::Arc::new(program),
+            start_time: 0.0,
+            active_duration_s: 0.0,
+            tail_duration_s: 0.0,
+            distance_map: None,
+        };
+    }
+    let runtime = if let Some(prev) = cache
+        .as_ref()
+        .filter(|prev| program_bits_eq(&prev.program, &program))
+    {
+        ProgramRuntime {
+            program: prev.program.clone(),
+            start_time: prev
+                .program
+                .start_time
+                .filter(|t| t.is_finite() && *t >= 0.0)
+                .unwrap_or(start_time),
+            active_duration_s: prev.active_duration_s,
+            tail_duration_s: prev.tail_duration_s,
+            distance_map: prev.distance_map.clone(),
+        }
+    } else {
+        let rt = ProgramRuntime::new(std::sync::Arc::new(program), source, start_time);
+        *cache = Some(rt.clone());
+        rt
+    };
+    if (runtime.start_time - start_time).abs() > 1e-12
+        || (runtime.active_duration_s - active_duration_s).abs() > 1e-9
+        || (runtime.tail_duration_s - tail_duration_s).abs() > 1e-12
+    {
+        r.fail(ERR_SNAP);
+    }
+    runtime
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn decode_snapshot_into(
     r: &mut CborReader<'_>,
     out: &mut ReplaySnapshot,
     phys_hex: &str,
     exp_hex: &str,
+    program_cache: &mut Option<ProgramRuntime>,
 ) {
-    r.map_len(30);
+    let map_len = r.read_len(5);
+    if !(30..=32).contains(&map_len) {
+        r.fail(ERR_SNAP);
+        return;
+    }
+    let mut optional_keys_seen = 0_usize;
     r.kv_arr("brakeDiscTempC", &mut out.brake_disc_temp_c);
     r.expect_map("contact", 9);
     let branch_str = r.kv_text("branch");
@@ -1773,6 +1920,12 @@ fn decode_snapshot_into(
         recovered: fl[3],
         sliding: fl[4],
     };
+    out.full_speed_rig = if r.try_consume_key("fullSpeedRig") {
+        optional_keys_seen += 1;
+        r.bool()
+    } else {
+        false
+    };
     let gr_f = r.kv_f64("geometryRevision");
     out.revisions.geometry_revision = r.checked_u64(gr_f);
     r.expect_key("impulse");
@@ -1817,6 +1970,16 @@ fn decode_snapshot_into(
     out.previous_visual.position = Vec3::new(pvb[0], pvb[1], pvb[2]);
     out.previous_visual.quaternion = Quat::new(pva[0], pva[1], pva[2], pva[3]);
     out.previous_visual.time = pva[4];
+    out.program = if r.try_consume_key("program") {
+        optional_keys_seen += 1;
+        if r.is_null() {
+            None
+        } else {
+            Some(decode_program_runtime(r, &out.source, program_cache))
+        }
+    } else {
+        None
+    };
     out.rack_shift = r.kv_f64("rackShift");
     out.rack_slope = r.kv_opt_f64("rackSlope");
     r.kv_arr("roadHeight", &mut out.road_height);
@@ -1877,6 +2040,9 @@ fn decode_snapshot_into(
         target_speed_ms: tr.speed_kph / 3.6,
         active: true,
     });
+    if 30 + optional_keys_seen != map_len {
+        r.fail(ERR_SNAP);
+    }
 }
 
 fn read_le_f64(bytes: &[u8], word_idx: usize) -> f64 {
@@ -2166,6 +2332,7 @@ pub fn decode_replay_file(
     let mut prev_frame_seq: Option<u64> = None;
     let mut prev_segment: Option<u32> = None;
     let mut prev_step: Option<usize> = None;
+    let mut program_cache: Option<ProgramRuntime> = None;
 
     for idx in 0..sample_count {
         r.map_len(6);
@@ -2186,7 +2353,13 @@ pub fn decode_replay_file(
             snapshot: template.clone(),
         });
         let snap = &mut samples[idx].snapshot;
-        decode_snapshot_into(&mut r, snap, header_phys_hex, header_exp_hex);
+        decode_snapshot_into(
+            &mut r,
+            snap,
+            header_phys_hex,
+            header_exp_hex,
+            &mut program_cache,
+        );
         if r.err != ERR_NONE
             || ordinal != idx
             || frame_seq == 0
@@ -2625,5 +2798,252 @@ mod tests {
             r.finish().expect("minimal CBOR length must succeed");
             assert_eq!(got, expected);
         }
+    }
+
+    #[test]
+    fn replay_roundtrip_preserves_active_program_runtime_and_distance_map() {
+        use fs01_physics::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT;
+
+        let init_cfg = r#"{
+            "condition": {
+                "venue": "rig",
+                "regime": "cruise",
+                "speedKph": 144,
+                "speedHold": true,
+                "surfaceGrip": 1.4
+            }
+        }"#;
+        let mut inst = SimInstance::from_json_with_replay(init_cfg, 500, 1, true).unwrap();
+        // Advance 5 steps (t = 0.01s) before applying program with startTime=null
+        // so ProgramRuntime resolves start_time dynamically from sim.time.
+        inst.step(5).unwrap();
+        inst.set_input(
+            r#"{
+                "program": {
+                    "version": 1,
+                    "domain": "distance_x",
+                    "startTime": null,
+                    "span": 60,
+                    "tailDurationS": 0.4,
+                    "road": {
+                        "dispatchMode": "left",
+                        "corners": [
+                            {
+                                "keyframes": [{"x": 0, "y": 0}, {"x": 20, "y": 0}],
+                                "segments": [{"kind": "bump", "amplitude": 22}],
+                                "clampOutside": false
+                            },
+                            null,
+                            {
+                                "keyframes": [{"x": 0, "y": 0}, {"x": 20, "y": 0}],
+                                "segments": [{"kind": "bump", "amplitude": 22}],
+                                "clampOutside": false
+                            },
+                            null
+                        ]
+                    },
+                    "grip": {
+                        "dispatchMode": "independent",
+                        "corners": [
+                            {"keyframes": [{"x": 0, "y": 1.0}, {"x": 60, "y": 1.0}], "segments": [{"kind": "linear"}]},
+                            {"keyframes": [{"x": 0, "y": 0.30}, {"x": 60, "y": 0.30}], "segments": [{"kind": "linear"}]},
+                            {"keyframes": [{"x": 0, "y": 1.0}, {"x": 60, "y": 1.0}], "segments": [{"kind": "linear"}]},
+                            {"keyframes": [{"x": 0, "y": 0.30}, {"x": 60, "y": 0.30}], "segments": [{"kind": "linear"}]}
+                        ]
+                    },
+                    "aero": {
+                        "clScale": {"keyframes": [{"x": 0, "y": 0.65}, {"x": 60, "y": 0.65}], "segments": [{"kind": "linear"}]},
+                        "copDeltaPct": {"keyframes": [{"x": 0, "y": 8.0}, {"x": 60, "y": 8.0}], "segments": [{"kind": "linear"}]}
+                    },
+                    "driver": {
+                        "steerDeg": {"keyframes": [{"x": 0, "y": 2.5}, {"x": 60, "y": 2.5}], "segments": [{"kind": "linear"}]},
+                        "throttle": null,
+                        "brake": null
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        // Step 100 steps (20 samples at 100 Hz) while program is active.
+        inst.step(100).unwrap();
+
+        let count = inst.replay_sample_count("").unwrap() as usize;
+        assert!(count >= 20);
+        let mut live_words = vec![0.0_f64; count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+        let live_meta = inst.read_replay_series("", &mut live_words).unwrap();
+
+        let exported = inst.export_replay(None).unwrap();
+        let decoded = decode_replay_file(&exported, None, None).expect("program replay decodes");
+        assert_eq!(decoded.samples.len(), count);
+        // Active sample (index 10, t = 0.10 s) must carry ProgramRuntime + DistanceTimeMap + full_speed_rig.
+        let active_snap = &decoded.samples[10].snapshot;
+        let rt = active_snap
+            .program
+            .as_ref()
+            .expect("decoded snapshot must retain ProgramRuntime");
+        assert!((rt.start_time - 0.01).abs() < 1e-12);
+        assert!(
+            rt.distance_map.is_some(),
+            "DistanceX program must reconstruct DistanceTimeMap on decode"
+        );
+        assert!(active_snap.full_speed_rig);
+
+        // Open exported file in a fresh SimInstance and compare every 84-f64 telemetry word bit-for-bit.
+        let mut viewer = SimInstance::from_json_with_replay(init_cfg, 500, 1, true).unwrap();
+        let session_id = "r-program";
+        let _open_info = viewer
+            .open_replay_bytes(
+                r#"{"sessionId":"s-program","replaySessionId":"r-program","source":"fs01replay"}"#,
+                &exported,
+            )
+            .unwrap();
+        let mut file_words = vec![0.0_f64; count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+        let file_meta = viewer
+            .read_replay_series(session_id, &mut file_words)
+            .unwrap();
+
+        // Confirm active sample actually carries non-trivial program road/grip/aero/flags values.
+        let active_off = 10 * TELEMETRY_SAMPLE_SCALAR_COUNT;
+        let active_flags = file_words[active_off + 4] as u32;
+        assert_ne!(active_flags & (1 << 2), 0, "EXCITATION_ACTIVE flag bit 2 must be set");
+        assert!((file_words[active_off + 78] - 1.0).abs() < 1e-6);
+        assert!((file_words[active_off + 79] - 0.30).abs() < 1e-6);
+        let expected_aero_bal = fs01_physics::config::SetupV3::default().aero_balance + 8.0;
+        assert!(
+            (file_words[active_off + 83] - expected_aero_bal).abs() < 1e-6,
+            "expected aero balance {expected_aero_bal}, got {}",
+            file_words[active_off + 83]
+        );
+        assert!(
+            (0..count).any(|s| file_words[s * TELEMETRY_SAMPLE_SCALAR_COUNT + 16].abs() > 1.0),
+            "road height channel (FL) must reflect program bump"
+        );
+
+        for idx in 0..live_words.len() {
+            assert_eq!(
+                live_words[idx].to_bits(),
+                file_words[idx].to_bits(),
+                "telemetry mismatch at word {idx} (sample {}, col {})",
+                idx / TELEMETRY_SAMPLE_SCALAR_COUNT,
+                idx % TELEMETRY_SAMPLE_SCALAR_COUNT
+            );
+        }
+        let live_summary = fs01_physics::json_lite::parse(&live_meta)
+            .unwrap()
+            .get("summary")
+            .cloned();
+        let file_summary = fs01_physics::json_lite::parse(&file_meta)
+            .unwrap()
+            .get("summary")
+            .cloned();
+        assert_eq!(live_summary, file_summary);
+
+        // Seek to active sample and confirm seek_replay succeeds with program active.
+        viewer.seek_replay(session_id, 10).unwrap();
+
+        // v0.8.0 backward compatibility: replay without program must omit program & fullSpeedRig keys.
+        let mut legacy = SimInstance::from_json_with_replay("{}", 500, 0, true).unwrap();
+        legacy.step(5).unwrap();
+        let legacy_bytes = legacy.export_replay(None).unwrap();
+        let mut full_speed_pat = Vec::new();
+        fs01_physics::replay::cbor_text(&mut full_speed_pat, "fullSpeedRig");
+        let mut prog_pat = Vec::new();
+        fs01_physics::replay::cbor_text(&mut prog_pat, "program");
+        assert!(
+            !legacy_bytes
+                .windows(full_speed_pat.len())
+                .any(|w| w == full_speed_pat.as_slice()),
+            "v0.8.0 replay without program must omit fullSpeedRig key"
+        );
+        assert!(
+            !legacy_bytes
+                .windows(prog_pat.len())
+                .any(|w| w == prog_pat.as_slice()),
+            "v0.8.0 replay without program must omit program key"
+        );
+    }
+
+    #[test]
+    fn decode_curve_rejects_unbounded_lengths_without_oom_or_hang() {
+        use super::decode_curve;
+        use fs01_physics::replay::{cbor_kv_num, cbor_len, cbor_text};
+
+        // 1. Huge kf_len = 1_000_000_000 (major 4, ai=26) -> immediate ERR_SNAP without OOM/spin.
+        let mut bad_kf_huge = Vec::new();
+        cbor_len(&mut bad_kf_huge, 5, 2);
+        cbor_text(&mut bad_kf_huge, "keyframes");
+        bad_kf_huge.push((4 << 5) | 26);
+        bad_kf_huge.extend_from_slice(&1_000_000_000_u32.to_be_bytes());
+        let mut r = CborReader::new(&bad_kf_huge);
+        let _ = decode_curve(&mut r);
+        assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+
+        // 2. kf_len < 2 (1) and kf_len > MAX_CURVE_KEYFRAMES (65) -> ERR_SNAP.
+        for bad_len in [0_usize, 1, 65] {
+            let mut buf = Vec::new();
+            cbor_len(&mut buf, 5, 2);
+            cbor_text(&mut buf, "keyframes");
+            cbor_len(&mut buf, 4, bad_len);
+            let mut r = CborReader::new(&buf);
+            let _ = decode_curve(&mut r);
+            assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+        }
+
+        // Helper to emit a valid 2-keyframe prefix up to "segments".
+        let make_prefix = || {
+            let mut buf = Vec::new();
+            cbor_len(&mut buf, 5, 2);
+            cbor_text(&mut buf, "keyframes");
+            cbor_len(&mut buf, 4, 2);
+            for (x, y) in [(0.0, 0.0), (1.0, 1.0)] {
+                cbor_len(&mut buf, 5, 2);
+                cbor_kv_num(&mut buf, "x", x).unwrap();
+                cbor_kv_num(&mut buf, "y", y).unwrap();
+            }
+            cbor_text(&mut buf, "segments");
+            buf
+        };
+
+        // 3. seg_len != kf_len - 1 (both huge 1e9 and mismatch 2).
+        let mut bad_seg_huge = make_prefix();
+        bad_seg_huge.push((4 << 5) | 26);
+        bad_seg_huge.extend_from_slice(&1_000_000_000_u32.to_be_bytes());
+        let mut r = CborReader::new(&bad_seg_huge);
+        let _ = decode_curve(&mut r);
+        assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+
+        let mut bad_seg_mismatch = make_prefix();
+        cbor_len(&mut bad_seg_mismatch, 4, 2);
+        let mut r = CborReader::new(&bad_seg_mismatch);
+        let _ = decode_curve(&mut r);
+        assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+
+        // 4. Huge segment map length sn = 1e9, sn = 6 (> 5), and sn = 0 -> ERR_SNAP.
+        let mut bad_sn_huge = make_prefix();
+        cbor_len(&mut bad_sn_huge, 4, 1);
+        bad_sn_huge.push((5 << 5) | 26);
+        bad_sn_huge.extend_from_slice(&1_000_000_000_u32.to_be_bytes());
+        let mut r = CborReader::new(&bad_sn_huge);
+        let _ = decode_curve(&mut r);
+        assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+
+        for bad_sn in [0_usize, 6] {
+            let mut buf = make_prefix();
+            cbor_len(&mut buf, 4, 1);
+            cbor_len(&mut buf, 5, bad_sn);
+            let mut r = CborReader::new(&buf);
+            let _ = decode_curve(&mut r);
+            assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+        }
+
+        // 5. Truncated segment payload breaks immediately without panic/hang.
+        let mut truncated = make_prefix();
+        cbor_len(&mut truncated, 4, 1);
+        cbor_len(&mut truncated, 5, 2);
+        cbor_text(&mut truncated, "amplitude");
+        // Missing f64 payload and second key.
+        let mut r = CborReader::new(&truncated);
+        let _ = decode_curve(&mut r);
+        assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
     }
 }

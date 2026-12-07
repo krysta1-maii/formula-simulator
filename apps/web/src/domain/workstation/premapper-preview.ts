@@ -184,33 +184,44 @@ export function evaluatePiecewiseCurve(
   yRange?: readonly [number, number],
 ): CurveEvaluation {
   const kfs = curve.keyframes;
-  if (kfs.length === 0) return { y: 0, dy: 0 };
   const clampY = (ev: CurveEvaluation): CurveEvaluation => {
     if (!yRange) return ev;
-    const clamped = clamp(ev.y, yRange[0], yRange[1]);
-    return { y: clamped, dy: clamped === ev.y ? ev.dy : 0 };
+    if (ev.y <= yRange[0]) return { y: yRange[0], dy: 0 };
+    if (ev.y >= yRange[1]) return { y: yRange[1], dy: 0 };
+    return ev;
   };
-  if (kfs.length === 1) {
-    return clampY({ y: kfs[0]!.y, dy: 0 });
+  if (!Number.isFinite(x) || kfs.length === 0) {
+    return clampY({ y: 0, dy: 0 });
   }
+  const clampOutside = curve.clampOutside !== false;
   const first = kfs[0]!;
-  const last = kfs[kfs.length - 1]!;
-  if (x <= first.x) {
-    return clampY({ y: curve.clampOutside === false ? 0 : first.y, dy: 0 });
+  if (kfs.length === 1 || curve.segments.length === 0) {
+    return clampY({ y: clampOutside ? first.y : 0, dy: 0 });
   }
-  if (x >= last.x) {
-    return clampY({ y: curve.clampOutside === false ? 0 : last.y, dy: 0 });
+  if (x < first.x) {
+    return clampY({ y: clampOutside ? first.y : 0, dy: 0 });
   }
-  let segIdx = 0;
-  for (let i = 0; i < kfs.length - 1; i += 1) {
-    if (x <= kfs[i + 1]!.x) {
-      segIdx = i;
-      break;
+  const lastIdx = kfs.length - 1;
+  const last = kfs[lastIdx]!;
+  if (x > last.x) {
+    return clampY({ y: clampOutside ? last.y : 0, dy: 0 });
+  }
+  if (x === last.x) {
+    return clampY({ y: last.y, dy: 0 });
+  }
+  let lo = 0;
+  let hi = lastIdx - 1;
+  while (lo < hi) {
+    const mid = lo + Math.ceil((hi - lo) / 2);
+    if (kfs[mid]!.x <= x) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
     }
   }
-  const a = kfs[segIdx]!;
-  const b = kfs[segIdx + 1]!;
-  const seg = curve.segments[segIdx] ?? { kind: 'linear' as const };
+  const a = kfs[lo]!;
+  const b = kfs[lo + 1]!;
+  const seg = curve.segments[lo] ?? { kind: 'linear' as const };
   return clampY(evaluateCurveSegment(x, a.x, a.y, b.x, b.y, seg));
 }
 
@@ -463,6 +474,7 @@ export interface ExcitationPreviewEstimate {
   readonly endSpeedKph: number;
   readonly rearDelayAtStartS: number | null;
   readonly samples: readonly PremapperPreviewSample[];
+  sampleAtTime(t: number): { readonly x: number; readonly v: number };
   timeAtDistance(x: number): number | null;
 }
 
@@ -511,6 +523,15 @@ export function estimateExcitationPreview(
       endSpeedKph: v0 * 3.6,
       rearDelayAtStartS: v0 > 0.1 ? wheelbase / v0 : null,
       samples,
+      sampleAtTime(queryT: number): { readonly x: number; readonly v: number } {
+        if (!Number.isFinite(queryT) || queryT <= 0) {
+          return { x: 0, v: v0 };
+        }
+        if (queryT >= span) {
+          return { x: reachedDistanceM, v: 0 };
+        }
+        return { x: v0 * queryT, v: v0 };
+      },
       timeAtDistance(x: number): number | null {
         if (!Number.isFinite(x) || x < 0) return null;
         if (v0 <= 1e-6) return x === 0 ? 0 : null;
@@ -551,6 +572,9 @@ export function estimateExcitationPreview(
   const positions: number[] = [0];
   const velocities: number[] = [v0];
 
+  const extendForRearAxle = Boolean(program.road || program.grip);
+  const targetDistance = extendForRearAxle ? span + wheelbase : span;
+
   let t = 0;
   let x = 0;
   let v = v0;
@@ -581,12 +605,11 @@ export function estimateExcitationPreview(
     const nFrontEach = Math.max(0, 0.5 * (staticNormalTotal * frontWeightShare + downforce * aeroFrontShare));
     const nRearEach = Math.max(0, 0.5 * (staticNormalTotal * rearWeightShare + downforce * aeroRearShare));
 
-    const fPeakFront =
-      tirePeakForce(nFrontEach, surfaceGrip * gripScales[0], setup.tireCompound, tireWidthF) +
-      tirePeakForce(nFrontEach, surfaceGrip * gripScales[1], setup.tireCompound, tireWidthF);
-    const fPeakRear =
-      tirePeakForce(nRearEach, surfaceGrip * gripScales[2], setup.tireCompound, tireWidthR) +
-      tirePeakForce(nRearEach, surfaceGrip * gripScales[3], setup.tireCompound, tireWidthR);
+    const peakFl = tirePeakForce(nFrontEach, surfaceGrip * gripScales[0], setup.tireCompound, tireWidthF);
+    const peakFr = tirePeakForce(nFrontEach, surfaceGrip * gripScales[1], setup.tireCompound, tireWidthF);
+    const peakRl = tirePeakForce(nRearEach, surfaceGrip * gripScales[2], setup.tireCompound, tireWidthR);
+    const peakRr = tirePeakForce(nRearEach, surfaceGrip * gripScales[3], setup.tireCompound, tireWidthR);
+    const fPeakRear = peakRl + peakRr;
 
     const fRoll = v > 0.05 ? DRIVELINE_ROLL_RESIST * (staticNormalTotal + downforce) : 0;
     const omegaEst = v / wheelRadius;
@@ -603,9 +626,11 @@ export function estimateExcitationPreview(
 
     const fDrive = Math.min(throttleEff * maxDriveForce, fPeakRear);
     const fBrakeReq = (brakeCmd * maxBrakeTorque) / wheelRadius;
-    const fBrake =
-      Math.min(fBrakeReq * frontBrakeShare, fPeakFront) +
-      Math.min(fBrakeReq * rearBrakeShare, fPeakRear);
+    const fReqF = fBrakeReq * frontBrakeShare;
+    const fReqR = fBrakeReq * rearBrakeShare;
+    const fBrakeF = Math.min(0.5 * fReqF, peakFl) + Math.min(0.5 * fReqF, peakFr);
+    const fBrakeR = Math.min(0.5 * fReqR, peakRl) + Math.min(0.5 * fReqR, peakRr);
+    const fBrake = fBrakeF + fBrakeR;
 
     const fNet = fDrive + fGravX - drag - fBrake - fRoll;
     const accel = fNet / mass;
@@ -631,12 +656,12 @@ export function estimateExcitationPreview(
     }
 
     const dx = 0.5 * (v + vNext) * PREMAPPER_DT;
-    if (x + dx >= span) {
-      const rem = Math.max(0, span - x);
+    if (x + dx >= targetDistance) {
+      const rem = Math.max(0, targetDistance - x);
       const vAvg = 0.5 * (v + vNext);
       const dtRem = vAvg > 1e-9 ? clamp(rem / vAvg, 0, PREMAPPER_DT) : PREMAPPER_DT;
       t += dtRem;
-      x = span;
+      x = targetDistance;
       v = Math.max(0, v + accel * dtRem);
       times.push(t);
       positions.push(x);
@@ -681,6 +706,36 @@ export function estimateExcitationPreview(
     endSpeedKph: v * 3.6,
     rearDelayAtStartS: v0 > 0.1 ? wheelbase / v0 : null,
     samples,
+    sampleAtTime(queryT: number): { readonly x: number; readonly v: number } {
+      if (times.length === 0 || !Number.isFinite(queryT) || queryT <= 0) {
+        return { x: 0, v: velocities[0] ?? 0 };
+      }
+      const last = times.length - 1;
+      if (queryT >= times[last]!) {
+        return { x: positions[last]!, v: 0 };
+      }
+      let lo = 0;
+      let hi = last;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (times[mid]! <= queryT) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      const t0 = times[lo]!;
+      const t1 = times[lo + 1]!;
+      const spanT = t1 - t0;
+      if (spanT <= 1e-12) {
+        return { x: positions[lo]!, v: velocities[lo]! };
+      }
+      const alpha = clamp((queryT - t0) / spanT, 0, 1);
+      return {
+        x: positions[lo]! + (positions[lo + 1]! - positions[lo]!) * alpha,
+        v: velocities[lo]! + (velocities[lo + 1]! - velocities[lo]!) * alpha,
+      };
+    },
     timeAtDistance(targetX: number): number | null {
       if (!Number.isFinite(targetX) || positions.length === 0) return null;
       if (targetX <= 0) return 0;

@@ -142,15 +142,17 @@ fn run_single_preset(
                 .as_ref()
                 .map_or(0.0, |m| m.total_distance_m);
             (
-                Some(prog.active_duration_s),
-                prog.total_duration_s(),
+                Some(prog.start_time + prog.active_duration_s),
+                prog.start_time + prog.total_duration_s(),
                 truncated,
                 dist,
             )
         } else if let Some(exc) = &sim.excitation {
             (
-                Some(exc.spec.duration),
-                exc.spec.duration + crate::excitation::tail_duration(exc.spec.kind),
+                Some(exc.spec.start_time + exc.spec.duration),
+                exc.spec.start_time
+                    + exc.spec.duration
+                    + crate::excitation::tail_duration(exc.spec.kind),
                 false,
                 0.0,
             )
@@ -312,8 +314,7 @@ pub fn parse_preset_comparison_request_lite(
         if matches!(cond_val, JVal::Null) {
             None
         } else {
-            let mut wrapper = Vec::with_capacity(1);
-            wrapper.push((String::from("condition"), cond_val.clone()));
+            let wrapper = vec![(String::from("condition"), cond_val.clone())];
             let patched = wire::apply_config_patch_lite(&RigConfigV3::default(), &JVal::Obj(wrapper))
                 .map_err(|e| PresetCompareError::bad_config(e.message))?;
             Some(patched.config.condition)
@@ -327,8 +328,7 @@ pub fn parse_preset_comparison_request_lite(
             .map_err(|e| PresetCompareError::bad_config(e.message))?;
         outcome.input
     } else if let Some(prog_val) = root.get("program") {
-        let mut wrapper = Vec::with_capacity(1);
-        wrapper.push((String::from("program"), prog_val.clone()));
+        let wrapper = vec![(String::from("program"), prog_val.clone())];
         let outcome = wire::apply_input_patch_lite(&InputV3::default(), &JVal::Obj(wrapper), 0.0)
             .map_err(|e| PresetCompareError::bad_config(e.message))?;
         outcome.input
@@ -387,6 +387,7 @@ pub fn parse_preset_comparison_request_lite(
 /// - `[20..24]` u32 `step_hz`
 /// - `[24..28]` u32 `meta_json_len`
 /// - `[28..32]` u32 `total_f64_words`
+///
 /// Followed by:
 /// - `[32 .. 32 + meta_json_len]`: UTF-8 metadata JSON (summaries + offsets, ZERO float arrays)
 /// - `0..7` zero padding bytes to 8-byte alignment

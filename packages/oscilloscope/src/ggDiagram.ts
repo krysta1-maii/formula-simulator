@@ -372,6 +372,7 @@ export class GgDiagramRenderer {
 
   private gl: WebGL2RenderingContext | null = null;
   private ctx2d: CanvasRenderingContext2D | null = null;
+  private fallbackCanvas: HTMLCanvasElement | null = null;
   private _backend: RendererBackend = 'webgl2';
   private _disposed = false;
   private contextLost = false;
@@ -433,19 +434,81 @@ export class GgDiagramRenderer {
     }
   }
 
+  private acquireCanvas2DFallback(): void {
+    this._backend = 'canvas2d-fallback';
+    if (this.ctx2d) return;
+    try {
+      this.ctx2d = this.canvas.getContext('2d');
+    } catch {
+      this.ctx2d = null;
+    }
+    if (this.ctx2d) return;
+
+    const parent = this.canvas.parentElement;
+    if (
+      !this.fallbackCanvas
+      && parent
+      && typeof document !== 'undefined'
+      && typeof document.createElement === 'function'
+    ) {
+      const fb = document.createElement('canvas');
+      fb.width = this.canvas.width || Math.round(this.cssWidth * this.dpr);
+      fb.height = this.canvas.height || Math.round(this.cssHeight * this.dpr);
+      fb.className = this.canvas.className;
+      fb.style.position = 'absolute';
+      fb.style.inset = '0';
+      fb.style.width = '100%';
+      fb.style.height = '100%';
+      fb.style.pointerEvents = 'none';
+      fb.setAttribute('data-fallback-2d', 'true');
+      const computedPos = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+        ? window.getComputedStyle(parent).position
+        : '';
+      if (computedPos === 'static') {
+        parent.style.position = 'relative';
+      }
+      parent.insertBefore(fb, this.canvas.nextSibling);
+      this.fallbackCanvas = fb;
+    }
+    if (this.fallbackCanvas) {
+      try {
+        this.ctx2d = this.fallbackCanvas.getContext('2d');
+      } catch {
+        this.ctx2d = null;
+      }
+    }
+  }
+
+  private teardownCanvas2DFallback(): void {
+    if (this.fallbackCanvas) {
+      this.fallbackCanvas.remove();
+      this.fallbackCanvas = null;
+    }
+    this.ctx2d = null;
+  }
+
   private attachContextLifecycleListeners(): void {
     if (typeof this.canvas.addEventListener !== 'function' || this.onContextLostHandler) return;
     this.onContextLostHandler = (e: Event) => {
       if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (this._disposed) return;
       this.contextLost = true;
       this.resetWebGL2RefsAfterLoss();
+      this.acquireCanvas2DFallback();
+      if (this.ctx2d) {
+        this.render();
+      }
     };
     this.onContextRestoredHandler = () => {
       if (this._disposed) return;
       const gl = this.getWebGL2Context();
-      if (!gl) return;
+      if (!gl) {
+        this.acquireCanvas2DFallback();
+        return;
+      }
       try {
         this.initWebGL2Resources(gl);
+        this.teardownCanvas2DFallback();
         this.gl = gl;
         this._backend = 'webgl2';
         this.contextLost = false;
@@ -454,6 +517,10 @@ export class GgDiagramRenderer {
         this.cleanupWebGL2(gl);
         this.gl = null;
         this.contextLost = true;
+        this.acquireCanvas2DFallback();
+        if (this.ctx2d) {
+          this.render();
+        }
       }
     };
     this.canvas.addEventListener('webglcontextlost', this.onContextLostHandler);
@@ -508,17 +575,11 @@ export class GgDiagramRenderer {
       } catch {
         this.cleanupWebGL2(gl);
         this.gl = null;
-        this.ctx2d = null;
-        this._backend = 'canvas2d-fallback';
+        this.acquireCanvas2DFallback();
         return;
       }
     }
-    this._backend = 'canvas2d-fallback';
-    try {
-      this.ctx2d = this.canvas.getContext('2d');
-    } catch {
-      this.ctx2d = null;
-    }
+    this.acquireCanvas2DFallback();
   }
 
   private initWebGL2Resources(gl: WebGL2RenderingContext): void {
@@ -652,6 +713,10 @@ export class GgDiagramRenderer {
     if (this.canvas.width !== pixelW || this.canvas.height !== pixelH) {
       this.canvas.width = pixelW;
       this.canvas.height = pixelH;
+    }
+    if (this.fallbackCanvas && (this.fallbackCanvas.width !== pixelW || this.fallbackCanvas.height !== pixelH)) {
+      this.fallbackCanvas.width = pixelW;
+      this.fallbackCanvas.height = pixelH;
     }
   }
 
@@ -906,6 +971,11 @@ export class GgDiagramRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
+  private formatBgColorCss(): string {
+    const [r, g, b, a] = this.bgColor;
+    return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
+  }
+
   private renderCanvas2DFallback(): void {
     const ctx = this.ctx2d;
     if (!ctx) return;
@@ -914,7 +984,7 @@ export class GgDiagramRenderer {
 
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = '#070c12';
+    ctx.fillStyle = this.formatBgColorCss();
     ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
 
     ctx.strokeStyle = 'rgba(130,144,163,0.25)';
@@ -952,7 +1022,7 @@ export class GgDiagramRenderer {
         ctx.restore();
       }
 
-      if (ov.entry.showHull !== false && hull.length >= 3) {
+      if (ov.entry.showHull !== false && hull.length >= 2) {
         ctx.save();
         ctx.beginPath();
         const [x0, y0] = this.gToScreen(hull[0]!.ayG, hull[0]!.axG, cx, cy, radius);
@@ -961,15 +1031,31 @@ export class GgDiagramRenderer {
           const [xk, yk] = this.gToScreen(hull[k]!.ayG, hull[k]!.axG, cx, cy, radius);
           ctx.lineTo(xk, yk);
         }
-        ctx.closePath();
-        ctx.fillStyle = ov.color;
-        ctx.globalAlpha = i === 0 ? 0.14 : 0.08;
-        ctx.fill();
+        if (hull.length >= 3) {
+          ctx.closePath();
+          ctx.fillStyle = ov.color;
+          ctx.globalAlpha = i === 0 ? 0.14 : 0.08;
+          ctx.fill();
+        }
         ctx.globalAlpha = 0.95;
         ctx.strokeStyle = ov.color;
         ctx.lineWidth = 1.6;
         ctx.setLineDash(lineStyleToCanvas2D(ov.lineStyle));
         ctx.stroke();
+        ctx.restore();
+      }
+
+      if (ov.entry.showScatter !== false && pts.length > 0) {
+        ctx.save();
+        ctx.fillStyle = ov.color;
+        ctx.globalAlpha = i === 0 ? 0.65 : 0.4;
+        for (let k = 0; k < pts.length; k += 1) {
+          const p = pts[k]!;
+          const [sx, sy] = this.gToScreen(p.ayG, p.axG, cx, cy, radius);
+          ctx.beginPath();
+          ctx.arc(sx, sy, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
         ctx.restore();
       }
     }
@@ -986,9 +1072,14 @@ export class GgDiagramRenderer {
   }
 
   render(): void {
-    if (this._disposed || this.contextLost) return;
-    const gl = this.gl;
-    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) return;
+    if (this._disposed) return;
+    let gl = this.gl;
+    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) {
+      this.contextLost = true;
+      this.resetWebGL2RefsAfterLoss();
+      this.acquireCanvas2DFallback();
+      gl = null;
+    }
     const t0 = nowMs();
 
     if (this.syncEnvelopes()) {
@@ -1037,7 +1128,7 @@ export class GgDiagramRenderer {
         // ignore
       }
     }
-    this.ctx2d = null;
+    this.teardownCanvas2DFallback();
     this.overlays = [];
   }
 }

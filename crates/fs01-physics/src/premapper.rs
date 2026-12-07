@@ -138,12 +138,7 @@ impl DistanceTimeMap {
         }
         let last = self.times.len() - 1;
         if t >= self.times[last] {
-            let v_end = if self.truncated_by_stop {
-                0.0
-            } else {
-                self.velocities[last]
-            };
-            return (self.positions[last], v_end);
+            return (self.positions[last], 0.0);
         }
         // Binary search for largest `lo` with `times[lo] <= t`.
         let mut lo = 0_usize;
@@ -247,7 +242,7 @@ impl DistanceTimeMap {
         let (x_front, _) = self.sample_at_time(t);
         let x_rear = x_front - wheelbase;
         let mut out = [1.0; 4];
-        for i in 0..4 {
+        for (i, slot) in out.iter_mut().enumerate() {
             let Some(curve) = &grip.corners[i] else {
                 continue;
             };
@@ -255,7 +250,7 @@ impl DistanceTimeMap {
             if coord < 0.0 {
                 continue;
             }
-            out[i] = curve
+            *slot = curve
                 .evaluate_clamped(coord, GRIP_SCALE_MIN, GRIP_SCALE_MAX)
                 .y;
         }
@@ -274,7 +269,7 @@ fn eval_grip_at_x(
         return scales;
     };
     let x_rear = x_front - wheelbase;
-    for i in 0..4 {
+    for (i, slot) in scales.iter_mut().enumerate() {
         let Some(curve) = &channel.corners[i] else {
             continue;
         };
@@ -282,7 +277,7 @@ fn eval_grip_at_x(
         if coord < 0.0 {
             continue;
         }
-        scales[i] = curve
+        *slot = curve
             .evaluate_clamped(coord, GRIP_SCALE_MIN, GRIP_SCALE_MAX)
             .y;
     }
@@ -300,11 +295,39 @@ pub fn build_distance_time_map(
     span_m: Scalar,
     max_duration_s: Scalar,
 ) -> DistanceTimeMap {
+    build_distance_time_map_inner(
+        condition,
+        vehicle,
+        driver,
+        grip,
+        aero_dist,
+        span_m,
+        max_duration_s,
+        grip.is_some(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_distance_time_map_inner(
+    condition: &ConditionV3,
+    vehicle: &PremapperVehicleParams,
+    driver: Option<&DriverInputChannelV1>,
+    grip: Option<&DecoupledGripChannelV1>,
+    aero_dist: Option<&AeroDisturbanceChannelV1>,
+    span_m: Scalar,
+    max_duration_s: Scalar,
+    extend_for_rear_axle: bool,
+) -> DistanceTimeMap {
     let span = scalar::clamp(
         if span_m.is_finite() { span_m } else { 100.0 },
         0.05,
         10_000.0,
     );
+    let target_distance = if extend_for_rear_axle {
+        span + vehicle.wheelbase
+    } else {
+        span
+    };
     let max_t = scalar::clamp(
         if max_duration_s.is_finite() {
             max_duration_s
@@ -401,7 +424,6 @@ pub fn build_distance_time_map(
                 width,
             );
         }
-        let f_peak_front = peak[0] + peak[1];
         let f_peak_rear = peak[2] + peak[3];
 
         let f_norm_total = static_normal_total + downforce;
@@ -431,8 +453,12 @@ pub fn build_distance_time_map(
         let f_drive = scalar::js_min(f_drive_req, f_peak_rear);
 
         let f_brake_req_total = (brake_cmd * vehicle.max_brake_torque) / vehicle.wheel_radius;
-        let f_brake_f = scalar::js_min(f_brake_req_total * front_brake_share, f_peak_front);
-        let f_brake_r = scalar::js_min(f_brake_req_total * rear_brake_share, f_peak_rear);
+        let f_req_f = f_brake_req_total * front_brake_share;
+        let f_req_r = f_brake_req_total * rear_brake_share;
+        let f_brake_f =
+            scalar::js_min(0.5 * f_req_f, peak[0]) + scalar::js_min(0.5 * f_req_f, peak[1]);
+        let f_brake_r =
+            scalar::js_min(0.5 * f_req_r, peak[2]) + scalar::js_min(0.5 * f_req_r, peak[3]);
         let f_brake = f_brake_f + f_brake_r;
 
         let f_net = f_drive + f_grav_x - drag - f_brake - f_roll;
@@ -464,9 +490,9 @@ pub fn build_distance_time_map(
         }
 
         let dx = 0.5 * (v + v_next) * PREMAPPER_DT;
-        if x + dx >= span {
-            // Interpolate exact crossing time of `span`.
-            let rem = scalar::js_max(0.0, span - x);
+        if x + dx >= target_distance {
+            // Interpolate exact crossing time of `target_distance`.
+            let rem = scalar::js_max(0.0, target_distance - x);
             let v_avg = 0.5 * (v + v_next);
             let dt_rem = if v_avg > 1e-9 {
                 scalar::clamp(rem / v_avg, 0.0, PREMAPPER_DT)
@@ -475,7 +501,7 @@ pub fn build_distance_time_map(
             };
             let v_cross = v + accel * dt_rem;
             t += dt_rem;
-            x = span;
+            x = target_distance;
             v = scalar::js_max(0.0, v_cross);
             times.push(t);
             positions.push(x);
@@ -529,7 +555,8 @@ pub fn build_program_distance_map(
         speed_hold: source.speed_hold,
     };
     let vehicle = PremapperVehicleParams::from_flat(source);
-    build_distance_time_map(
+    let extend_for_rear_axle = program.road.is_some() || program.grip.is_some();
+    build_distance_time_map_inner(
         &condition,
         &vehicle,
         program.driver.as_ref(),
@@ -537,6 +564,7 @@ pub fn build_program_distance_map(
         program.aero.as_ref(),
         program.span,
         PREMAPPER_MAX_DURATION_S,
+        extend_for_rear_axle,
     )
 }
 
@@ -555,9 +583,11 @@ mod tests {
 
     #[test]
     fn monotonic_x_t_mapping_and_roundtrip_inverse() {
-        let mut cond = ConditionV3::default();
-        cond.speed_kph = 180.0;
-        cond.speed_hold = true;
+        let cond = ConditionV3 {
+            speed_kph: 180.0,
+            speed_hold: true,
+            ..ConditionV3::default()
+        };
         let map = build_distance_time_map(&cond, &default_vehicle(), None, None, None, 100.0, 30.0);
 
         assert!(!map.truncated_by_stop);
@@ -577,9 +607,11 @@ mod tests {
 
     #[test]
     fn grip_clamp_limits_braking_deceleration_and_truncates_on_stop() {
-        let mut cond = ConditionV3::default();
-        cond.speed_kph = 144.0; // 40 m/s
-        cond.surface_grip = 1.4;
+        let cond = ConditionV3 {
+            speed_kph: 144.0, // 40 m/s
+            surface_grip: 1.4,
+            ..ConditionV3::default()
+        };
         let vehicle = default_vehicle();
         let driver = DriverInputChannelV1 {
             steer_deg: None,
@@ -624,9 +656,11 @@ mod tests {
 
     #[test]
     fn rear_wheels_sample_at_wheelbase_delay_with_exact_chain_rule_velocity() {
-        let mut cond = ConditionV3::default();
-        cond.speed_kph = 108.0; // 30 m/s
-        cond.speed_hold = true;
+        let cond = ConditionV3 {
+            speed_kph: 108.0, // 30 m/s
+            speed_hold: true,
+            ..ConditionV3::default()
+        };
         let vehicle = default_vehicle(); // wheelbase = 3.40 m
         let map = build_distance_time_map(&cond, &vehicle, None, None, None, 60.0, 20.0);
 
@@ -678,5 +712,128 @@ mod tests {
         assert!(map.truncated_by_stop);
         assert_eq!(map.total_time_s, 0.0);
         assert_eq!(map.total_distance_m, 0.0);
+    }
+
+    #[test]
+    fn road_or_grip_program_extends_map_by_wheelbase_and_zeroes_clamped_velocity() {
+        let mut cfg = RigConfigV3::default();
+        cfg.condition.speed_kph = 108.0; // 30 m/s
+        cfg.condition.speed_hold = true;
+        let flat = cfg.to_flat_v08();
+        let wheelbase = cfg.spec.wheelbase;
+
+        // Bump placed at the very end of the 40 m span: [37.0, 40.0], peak at 38.5 m.
+        let end_bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 37.0, y: 0.0 },
+                CurveKeyframeV1 { x: 40.0, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(24.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let road = RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [
+                Some(end_bump.clone()),
+                Some(end_bump.clone()),
+                Some(end_bump.clone()),
+                Some(end_bump),
+            ],
+        };
+        let program = ExcitationProgramV1 {
+            version: 1,
+            domain: crate::curve::ExcitationDomain::DistanceX,
+            start_time: Some(0.0),
+            span: 40.0,
+            tail_duration_s: 0.3,
+            road: Some(road.clone()),
+            grip: None,
+            aero: None,
+            driver: None,
+        };
+        let map = build_program_distance_map(&flat, &program);
+        assert!(!map.truncated_by_stop);
+        assert!((map.span_m - 40.0).abs() < 1e-9);
+        assert!((map.total_distance_m - (40.0 + wheelbase)).abs() < 1e-6);
+
+        // Rear wheel must reach the bump peak at x_rear = 38.5 m (x_front = 38.5 + wheelbase) before total_time_s.
+        let t_rear_peak = map
+            .time_at_distance(38.5 + wheelbase)
+            .expect("rear axle must traverse [0, span]");
+        assert!(t_rear_peak < map.total_time_s);
+        let (ry, _) = map.sample_road_corners(t_rear_peak, wheelbase, &road);
+        assert!((ry[2] - 0.024).abs() < 1e-4, "rear road_y={}", ry[2]);
+
+        // Clamped sampling at t >= total_time_s must return v_1d == 0.0 (no phantom road velocity).
+        let (x_end, v_end) = map.sample_at_time(map.total_time_s);
+        assert!((x_end - (40.0 + wheelbase)).abs() < 1e-6);
+        assert_eq!(v_end, 0.0);
+        let (_, v_past) = map.sample_at_time(map.total_time_s + 0.5);
+        assert_eq!(v_past, 0.0);
+    }
+
+    #[test]
+    fn mu_split_braking_clamps_per_wheel_not_per_axle() {
+        let cond = ConditionV3 {
+            speed_kph: 144.0, // 40 m/s
+            surface_grip: 1.4,
+            ..ConditionV3::default()
+        };
+        let vehicle = default_vehicle();
+        // Light-to-moderate brake command (~1650 N/wheel front) where:
+        // - uniform 0.6 grip (peak ~1850 N/wheel) does not lock either wheel;
+        // - mu-split (1.0 / 0.2, peaks ~3080 N and ~616 N) locks the ice wheel at ~616 N while
+        //   per-wheel clamping keeps the dry wheel at its ~1650 N hydraulic share (instead of letting
+        //   per-axle clamping borrow unused dry-side grip).
+        let driver = DriverInputChannelV1 {
+            steer_deg: None,
+            throttle: None,
+            brake: Some(PiecewiseCurveV1::linear(0.0, 0.15, 300.0, 0.15)),
+        };
+
+        let dry = PiecewiseCurveV1::linear(0.0, 1.0, 300.0, 1.0);
+        let ice = PiecewiseCurveV1::linear(0.0, 0.2, 300.0, 0.2);
+        let avg = PiecewiseCurveV1::linear(0.0, 0.6, 300.0, 0.6);
+
+        let split_grip = DecoupledGripChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::Independent),
+            corners: [Some(dry.clone()), Some(ice.clone()), Some(dry), Some(ice)],
+        };
+        let uniform_avg_grip = DecoupledGripChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [Some(avg.clone()), Some(avg.clone()), Some(avg.clone()), Some(avg)],
+        };
+
+        let split_map = build_distance_time_map(
+            &cond,
+            &vehicle,
+            Some(&driver),
+            Some(&split_grip),
+            None,
+            300.0,
+            30.0,
+        );
+        let avg_map = build_distance_time_map(
+            &cond,
+            &vehicle,
+            Some(&driver),
+            Some(&uniform_avg_grip),
+            None,
+            300.0,
+            30.0,
+        );
+        assert!(split_map.truncated_by_stop && avg_map.truncated_by_stop);
+        assert!(
+            split_map.total_distance_m > avg_map.total_distance_m + 5.0,
+            "mu-split stop ({}m) must be longer than uniform average grip ({}m) under per-wheel brake clamping",
+            split_map.total_distance_m,
+            avg_map.total_distance_m
+        );
     }
 }

@@ -117,7 +117,7 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
     ]);
   });
 
-  it('GraphicsSettingsModal, CarpetSweepWorkspace, SelfTestModal, and DetachedOscilloscopeApp expose core anchors', () => {
+  it('GraphicsSettingsModal, CarpetSweepWorkspace, and SelfTestModal expose core anchors', () => {
     expectAnchorsInFile('ui/components/GraphicsSettingsModal.tsx', [
       'id="graphicsSettingsModal"',
       'id="gfxTelemetryStrip"',
@@ -136,14 +136,6 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
     ]);
     expectAnchorsInFile('ui/components/SelfTestModal.tsx', [
       'id="selfTestModal"',
-    ]);
-    expectAnchorsInFile('ui/components/DetachedOscilloscopeApp.tsx', [
-      'id="detachedOscRoot"',
-      'id="detachedOscModeBadge"',
-      'id="detachedOscStats"',
-      'id="detachedOscWaveform"',
-      'id="detachedOscFriction"',
-      'id="btnDetachedRedock"',
     ]);
   });
 

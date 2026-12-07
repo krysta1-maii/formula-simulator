@@ -1,6 +1,6 @@
 import { Show, onCleanup, onMount } from 'solid-js';
 import type { CameraPresetName } from '@fs01/renderer';
-import { OSCILLOSCOPE_PALETTE, type OscilloscopePalette } from '@fs01/oscilloscope';
+import type { OscilloscopePalette } from '@fs01/oscilloscope';
 import {
   WorkstationContext,
   type WorkstationStore,
@@ -13,14 +13,6 @@ import { RightOscilloscopeColumn } from './ui/components/RightOscilloscopeColumn
 import { CarpetSweepWorkspace } from './ui/components/CarpetSweepWorkspace';
 import { GraphicsSettingsModal } from './ui/components/GraphicsSettingsModal';
 import { SelfTestModal } from './ui/components/SelfTestModal';
-import {
-  DetachedOscilloscopeApp,
-  type DetachedOscilloscopeHost,
-} from './ui/components/DetachedOscilloscopeApp';
-import {
-  createDetachedOscilloscopeController,
-  isDetachedOscilloscopeWindow,
-} from './platform/desktop';
 
 const NUMBER_CAMERA_PRESETS: readonly CameraPresetName[] = [
   'threeQuarter',
@@ -41,19 +33,9 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export interface AppProps {
   store?: WorkstationStore;
   palette?: OscilloscopePalette;
-  createDetachedController?: () => DetachedOscilloscopeHost;
 }
 
 export default function App(props: AppProps = {}) {
-  const palette = props.palette ?? OSCILLOSCOPE_PALETTE;
-  if (!props.store && isDetachedOscilloscopeWindow()) {
-    return (
-      <DetachedOscilloscopeApp
-        palette={palette}
-        createController={props.createDetachedController ?? createDetachedOscilloscopeController}
-      />
-    );
-  }
   const store = props.store ?? getWorkstationStore();
 
   onMount(() => {

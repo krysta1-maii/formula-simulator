@@ -45,15 +45,6 @@ const CORE_WORKSTATION_IDS = [
   'oscStateSpacePanel',
 ];
 
-const DETACHED_OSC_DOM_IDS = [
-  'detachedOscRoot',
-  'detachedOscModeBadge',
-  'detachedOscStats',
-  'detachedOscWaveform',
-  'detachedOscFriction',
-  'btnDetachedRedock',
-];
-
 const report = {
   ok: false,
   startedAt: new Date().toISOString(),
@@ -351,22 +342,7 @@ async function main(chromePath) {
     minDeskProbe,
   );
 
-  // 8. Verify detached second-screen oscilloscope mode (?mode=detached-osc).
-  await browser.send('Page.navigate', { url: serverOrigin + '/?mode=detached-osc' });
-  await waitForHarnessMode('detached-osc');
-  const detachedProbe = await browser.evaluateJson(`(() => {
-    const ids = ${JSON.stringify(DETACHED_OSC_DOM_IDS)};
-    const missing = ids.filter((id) => !document.getElementById(id));
-    document.getElementById('btnDetachedRedock')?.click();
-    return { missing, redocked: Boolean(window.__FS01_DETACHED_REDOCKED__) };
-  })()`);
-  check(
-    'v090-detached-osc-window',
-    detachedProbe.missing.length === 0 && detachedProbe.redocked,
-    detachedProbe,
-  );
-
-  // 9. Zero console/page errors & zero WASM network requests gate.
+  // 8. Zero console/page errors & zero WASM network requests gate.
   const pageUrls = [...(browser.networkRequests ?? [])];
   const wasmNetworkReqs = pageUrls.filter((u) => /\.wasm(?:$|\?)/i.test(u));
   report.pageErrors = [...browser.pageErrors];

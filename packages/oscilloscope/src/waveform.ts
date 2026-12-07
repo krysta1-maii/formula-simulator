@@ -465,6 +465,8 @@ interface DeltaGpuCache {
   values: Float64Array[];
   minVal: number;
   maxVal: number;
+  traceMin: Float64Array;
+  traceMax: Float64Array;
   valid: boolean;
   vbos: WebGLBuffer[];
 }
@@ -520,6 +522,7 @@ export class WaveformRenderer {
 
   private gl: WebGL2RenderingContext | null = null;
   private ctx2d: CanvasRenderingContext2D | null = null;
+  private fallbackCanvas: HTMLCanvasElement | null = null;
   private _backend: RendererBackend = 'webgl2';
   private _disposed = false;
   private contextLost = false;
@@ -667,6 +670,8 @@ export class WaveformRenderer {
       values: [],
       minVal: 0,
       maxVal: 0,
+      traceMin: new Float64Array(MAX_TRACES),
+      traceMax: new Float64Array(MAX_TRACES),
       valid: false,
       vbos: [],
     };
@@ -728,19 +733,83 @@ export class WaveformRenderer {
     }
   }
 
+  private acquireCanvas2DFallback(): void {
+    this._backend = 'canvas2d-fallback';
+    if (this.ctx2d) return;
+    try {
+      this.ctx2d = this.canvas.getContext('2d');
+    } catch {
+      this.ctx2d = null;
+    }
+    if (this.ctx2d) return;
+
+    // A canvas that previously acquired a WebGL2 context cannot switch to 2D in browsers;
+    // mount a sibling overlay canvas inside the same parent so context-lost lanes still render.
+    const parent = this.canvas.parentElement;
+    if (
+      !this.fallbackCanvas
+      && parent
+      && typeof document !== 'undefined'
+      && typeof document.createElement === 'function'
+    ) {
+      const fb = document.createElement('canvas');
+      fb.width = this.canvas.width || Math.round(this.cssWidth * this.dpr);
+      fb.height = this.canvas.height || Math.round(this.cssHeight * this.dpr);
+      fb.className = this.canvas.className;
+      fb.style.position = 'absolute';
+      fb.style.inset = '0';
+      fb.style.width = '100%';
+      fb.style.height = '100%';
+      fb.style.pointerEvents = 'none';
+      fb.setAttribute('data-fallback-2d', 'true');
+      const computedPos = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+        ? window.getComputedStyle(parent).position
+        : '';
+      if (computedPos === 'static') {
+        parent.style.position = 'relative';
+      }
+      parent.insertBefore(fb, this.canvas.nextSibling);
+      this.fallbackCanvas = fb;
+    }
+    if (this.fallbackCanvas) {
+      try {
+        this.ctx2d = this.fallbackCanvas.getContext('2d');
+      } catch {
+        this.ctx2d = null;
+      }
+    }
+  }
+
+  private teardownCanvas2DFallback(): void {
+    if (this.fallbackCanvas) {
+      this.fallbackCanvas.remove();
+      this.fallbackCanvas = null;
+    }
+    this.ctx2d = null;
+  }
+
   private attachContextLifecycleListeners(): void {
     if (typeof this.canvas.addEventListener !== 'function' || this.onContextLostHandler) return;
     this.onContextLostHandler = (e: Event) => {
       if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (this._disposed) return;
       this.contextLost = true;
       this.resetWebGL2RefsAfterLoss();
+      this.acquireCanvas2DFallback();
+      if (this.ctx2d) {
+        this.render();
+      }
     };
     this.onContextRestoredHandler = () => {
       if (this._disposed) return;
       const gl = this.getWebGL2Context();
-      if (!gl) return;
+      if (!gl) {
+        this.acquireCanvas2DFallback();
+        return;
+      }
       try {
         this.initWebGL2Resources(gl);
+        this.teardownCanvas2DFallback();
         this.gl = gl;
         this._backend = 'webgl2';
         this.contextLost = false;
@@ -750,6 +819,10 @@ export class WaveformRenderer {
         this.cleanupWebGL2(gl);
         this.gl = null;
         this.contextLost = true;
+        this.acquireCanvas2DFallback();
+        if (this.ctx2d) {
+          this.render();
+        }
       }
     };
     this.canvas.addEventListener('webglcontextlost', this.onContextLostHandler);
@@ -817,18 +890,12 @@ export class WaveformRenderer {
       } catch {
         this.cleanupWebGL2(gl);
         this.gl = null;
-        this.ctx2d = null;
-        this._backend = 'canvas2d-fallback';
+        this.acquireCanvas2DFallback();
         return;
       }
     }
 
-    this._backend = 'canvas2d-fallback';
-    try {
-      this.ctx2d = this.canvas.getContext('2d');
-    } catch {
-      this.ctx2d = null;
-    }
+    this.acquireCanvas2DFallback();
   }
 
   private initWebGL2Resources(gl: WebGL2RenderingContext): void {
@@ -982,7 +1049,7 @@ export class WaveformRenderer {
       this.seriesA = seriesA;
     }
     if (this.explicitAlignPreference === null) {
-      this.alignToExcitationTrigger = false;
+      this.applyAlignToExcitationTrigger(false);
     }
     this.deltaCache.valid = false;
   }
@@ -1006,7 +1073,13 @@ export class WaveformRenderer {
       this.seriesB = visibleEntries[0]?.series ?? null;
       this.seriesA = visibleEntries[1]?.series ?? null;
       if (this.explicitAlignPreference === null) {
-        this.alignToExcitationTrigger = true;
+        this.applyAlignToExcitationTrigger(true);
+      }
+    } else {
+      this.seriesB = null;
+      this.seriesA = null;
+      if (this.explicitAlignPreference === null) {
+        this.applyAlignToExcitationTrigger(false);
       }
     }
     this.deltaCache.valid = false;
@@ -1016,12 +1089,24 @@ export class WaveformRenderer {
     return this.presetEntries;
   }
 
-  setAlignToExcitationTrigger(enabled: boolean): void {
-    this.explicitAlignPreference = enabled;
+  private applyAlignToExcitationTrigger(enabled: boolean): void {
     if (this.alignToExcitationTrigger === enabled) return;
     this.alignToExcitationTrigger = enabled;
     this.deltaCache.valid = false;
     this.cachedEventVersion = -1;
+  }
+
+  setAlignToExcitationTrigger(enabled: boolean): void {
+    this.explicitAlignPreference = enabled;
+    this.applyAlignToExcitationTrigger(enabled);
+  }
+
+  /**
+   * Synchronizes excitation-trigger alignment state without locking
+   * `explicitAlignPreference` (used by `MultiLaneOscilloscope` auto-switching).
+   */
+  syncAlignToExcitationTrigger(enabled: boolean): void {
+    this.applyAlignToExcitationTrigger(enabled);
   }
 
   /**
@@ -1256,6 +1341,10 @@ export class WaveformRenderer {
     if (this.canvas.width !== pixelW || this.canvas.height !== pixelH) {
       this.canvas.width = pixelW;
       this.canvas.height = pixelH;
+    }
+    if (this.fallbackCanvas && (this.fallbackCanvas.width !== pixelW || this.fallbackCanvas.height !== pixelH)) {
+      this.fallbackCanvas.width = pixelW;
+      this.fallbackCanvas.height = pixelH;
     }
   }
 
@@ -1965,6 +2054,8 @@ export class WaveformRenderer {
     let dMin = Number.POSITIVE_INFINITY;
     let dMax = Number.NEGATIVE_INFINITY;
     dc.values = new Array(traces.length);
+    dc.traceMin.fill(Number.POSITIVE_INFINITY);
+    dc.traceMax.fill(Number.NEGATIVE_INFINITY);
 
     for (let tIdx = 0; tIdx < traces.length; tIdx += 1) {
       const trace = traces[tIdx]!;
@@ -1978,6 +2069,8 @@ export class WaveformRenderer {
       }
       dc.values[tIdx] = res.values;
       if (res.validCount > 0) {
+        dc.traceMin[tIdx] = res.min;
+        dc.traceMax[tIdx] = res.max;
         if (res.min < dMin) dMin = res.min;
         if (res.max > dMax) dMax = res.max;
       }
@@ -2009,8 +2102,18 @@ export class WaveformRenderer {
     const traces = this.getActiveTraces(group);
 
     if (this.deltaConfig.enabled && this.deltaCache.valid && this.deltaCache.sampleCount > 0) {
-      let vMin = this.deltaCache.minVal;
-      let vMax = this.deltaCache.maxVal;
+      let vMin = Number.POSITIVE_INFINITY;
+      let vMax = Number.NEGATIVE_INFINITY;
+      const traceLimit = Math.min(group.traces.length, MAX_TRACES);
+      for (let i = 0; i < traceLimit; i += 1) {
+        const trace = group.traces[i]!;
+        if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
+        const lo = this.deltaCache.traceMin[i]!;
+        const hi = this.deltaCache.traceMax[i]!;
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
+        if (lo < vMin) vMin = lo;
+        if (hi > vMax) vMax = hi;
+      }
       if (!Number.isFinite(vMin) || !Number.isFinite(vMax)) {
         vMin = -10;
         vMax = 10;
@@ -2316,6 +2419,59 @@ export class WaveformRenderer {
     gl.drawArrays(gl.TRIANGLES, 0, bandVertCount);
   }
 
+  private resolveDeltaCursorLookup(tCur: number): { lo: number; hi: number; alpha: number } | null {
+    const dc = this.deltaCache;
+    if (!dc.valid || !dc.seriesB || dc.sampleCount === 0 || !Number.isFinite(tCur)) {
+      return null;
+    }
+    const n = dc.sampleCount;
+    const tFirst = dc.times[0]!;
+    const tLast = dc.times[n - 1]!;
+    if (!Number.isFinite(tFirst) || !Number.isFinite(tLast)) return null;
+    if (tCur < tFirst - 1e-9 || tCur > tLast + 1e-9) return null;
+
+    const rawIdx = this.findSeriesNearestIndex(dc.seriesB, tCur);
+    if (rawIdx < 0) return null;
+    const idx = clamp(rawIdx, 0, n - 1);
+    const tIdx = dc.times[idx]!;
+    if (!Number.isFinite(tIdx)) return null;
+
+    if (Math.abs(tCur - tIdx) <= 1e-9 || n === 1) {
+      return { lo: idx, hi: idx, alpha: 0 };
+    }
+    if (tCur > tIdx && idx + 1 < n) {
+      const tNext = dc.times[idx + 1]!;
+      const span = tNext - tIdx;
+      return { lo: idx, hi: idx + 1, alpha: span > 1e-12 ? clamp((tCur - tIdx) / span, 0, 1) : 0 };
+    }
+    if (tCur < tIdx && idx > 0) {
+      const tPrev = dc.times[idx - 1]!;
+      const span = tIdx - tPrev;
+      return { lo: idx - 1, hi: idx, alpha: span > 1e-12 ? clamp((tCur - tPrev) / span, 0, 1) : 1 };
+    }
+    return { lo: idx, hi: idx, alpha: 0 };
+  }
+
+  private sampleDeltaValueAt(traceIdx: number, lookup: { lo: number; hi: number; alpha: number } | null): number {
+    if (!lookup) return Number.NaN;
+    const vals = this.deltaCache.values[traceIdx];
+    if (!vals) return Number.NaN;
+    const v0 = vals[lookup.lo]!;
+    if (lookup.lo === lookup.hi) return v0;
+    const v1 = vals[lookup.hi]!;
+    if (Number.isFinite(v0) && Number.isFinite(v1)) {
+      return v0 + (v1 - v0) * lookup.alpha;
+    }
+    if (lookup.alpha <= 1e-6 && Number.isFinite(v0)) return v0;
+    if (lookup.alpha >= 1 - 1e-6 && Number.isFinite(v1)) return v1;
+    return Number.NaN;
+  }
+
+  private formatBgColorCss(): string {
+    const [r, g, b, a] = this.bgColor;
+    return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
+  }
+
   private drawGridAndCursorsWebGL2(
     gl: WebGL2RenderingContext,
     group: ChannelGroupDef,
@@ -2374,8 +2530,10 @@ export class WaveformRenderer {
 
     // Pinned / active replay cursor line (amber highlight)
     let cursorScreenX: number | null = null;
+    let cursorTimeSec: number | null = null;
     if (this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count) {
       const tCur = this.getSeriesSampleTime(this.seriesB, this.cursorIndex);
+      cursorTimeSec = tCur;
       const nx = timeToNormX(tCur, this.viewport.viewStartSec, this.viewport.viewWindowSec);
       if (nx >= 0 && nx <= 1) {
         cursorScreenX = plot.x + nx * plot.width;
@@ -2404,15 +2562,18 @@ export class WaveformRenderer {
     }
 
     // Active cursor intersection dots
-    if (cursorScreenX !== null && this.cursorIndex !== null && this.seriesB && this.dotLocs) {
+    if (cursorScreenX !== null && cursorTimeSec !== null && this.cursorIndex !== null && this.seriesB && this.dotLocs) {
       let dotCount = 0;
       const dBuf = this.dotScratch;
       const traceLimit = Math.min(group.traces.length, MAX_TRACES);
+      const deltaLookup = this.deltaConfig.enabled
+        ? this.resolveDeltaCursorLookup(cursorTimeSec)
+        : null;
       for (let i = 0; i < traceLimit && dotCount < MAX_DOT_VERTS; i += 1) {
         const trace = group.traces[i]!;
         if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
-        const val = this.deltaConfig.enabled && this.deltaCache.valid && this.cursorIndex < this.deltaCache.sampleCount
-          ? this.deltaCache.values[i]![this.cursorIndex]!
+        const val = this.deltaConfig.enabled
+          ? this.sampleDeltaValueAt(i, deltaLookup)
           : this.seriesB.getTracePlotValueAt(trace, this.cursorIndex, this.units);
         if (!Number.isFinite(val)) continue;
         const ny = valueToNormY(val, this.yMin, this.yMax);
@@ -2444,28 +2605,44 @@ export class WaveformRenderer {
     if (!ctx) return;
     ctx.save();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.fillStyle = '#070c12';
+    ctx.fillStyle = this.formatBgColorCss();
     ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
 
-    ctx.strokeStyle = 'rgba(130,144,163,0.15)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let i = 0; i <= 4; i += 1) {
-      const gy = plot.y + (plot.height * i) / 4;
-      ctx.moveTo(plot.x, gy);
-      ctx.lineTo(plot.x + plot.width, gy);
-      const gx = plot.x + (plot.width * i) / 4;
-      ctx.moveTo(gx, plot.y);
-      ctx.lineTo(gx, plot.y + plot.height);
-    }
-    ctx.stroke();
-
     const viewStart = this.viewport.viewStartSec;
-    const viewEnd = viewStart + this.viewport.viewWindowSec;
+    const viewWindow = Math.max(1e-6, this.viewport.viewWindowSec);
+    const viewEnd = viewStart + viewWindow;
+
+    // Event bands (bottoming, lockup, lifted, departure) — WebGL2 parity
+    if (this.seriesB && this.seriesB.count >= 2) {
+      this.syncEventBandCache(this.seriesB);
+      const runs = this.cachedEventRuns;
+      for (let i = 0; i < this.cachedEventRunCount; i += 1) {
+        const ro = i * 3;
+        const t0 = runs[ro]!;
+        const t1 = runs[ro + 1]!;
+        const kind = runs[ro + 2]!;
+        if (t1 < viewStart || t0 > viewEnd) continue;
+        const rawX0 = plot.x + ((t0 - viewStart) / viewWindow) * plot.width;
+        const rawX1 = plot.x + ((t1 - viewStart) / viewWindow) * plot.width;
+        const x0 = clamp(rawX0, plot.x, plot.x + plot.width);
+        const x1 = clamp(Math.max(rawX1, x0 + 1.5), plot.x, plot.x + plot.width);
+        if (x1 <= x0) continue;
+        if (kind < 0.5) {
+          ctx.fillStyle = 'rgba(255, 89, 82, 0.14)';
+        } else if (kind < 1.5) {
+          ctx.fillStyle = 'rgba(255, 191, 92, 0.16)';
+        } else if (kind < 2.5) {
+          ctx.fillStyle = 'rgba(158, 173, 194, 0.15)';
+        } else {
+          ctx.fillStyle = 'rgba(255, 59, 48, 0.22)';
+        }
+        ctx.fillRect(x0, plot.y, x1 - x0, plot.height);
+      }
+    }
 
     if (this.caliperRange) {
-      const x0 = clamp(plot.x + timeToNormX(this.caliperRange.t1, viewStart, this.viewport.viewWindowSec) * plot.width, plot.x, plot.x + plot.width);
-      const x1 = clamp(plot.x + timeToNormX(this.caliperRange.t2, viewStart, this.viewport.viewWindowSec) * plot.width, plot.x, plot.x + plot.width);
+      const x0 = clamp(plot.x + timeToNormX(this.caliperRange.t1, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+      const x1 = clamp(plot.x + timeToNormX(this.caliperRange.t2, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
       if (x1 > x0) {
         ctx.fillStyle = 'rgba(110,178,255,0.12)';
         ctx.fillRect(x0, plot.y, x1 - x0, plot.height);
@@ -2499,7 +2676,7 @@ export class WaveformRenderer {
             penDown = false;
             continue;
           }
-          const nx = timeToNormX(this.getSeriesSampleTime(series, i), viewStart, this.viewport.viewWindowSec);
+          const nx = timeToNormX(this.getSeriesSampleTime(series, i), viewStart, viewWindow);
           const ny = valueToNormY(v, this.yMin, this.yMax);
           const x = plot.x + nx * plot.width;
           const y = plot.y + (1 - ny) * plot.height;
@@ -2536,7 +2713,7 @@ export class WaveformRenderer {
             penDown = false;
             continue;
           }
-          const nx = timeToNormX(dc.times[i]!, viewStart, this.viewport.viewWindowSec);
+          const nx = timeToNormX(dc.times[i]!, viewStart, viewWindow);
           const ny = valueToNormY(v, this.yMin, this.yMax);
           const x = plot.x + nx * plot.width;
           const y = plot.y + (1 - ny) * plot.height;
@@ -2567,12 +2744,81 @@ export class WaveformRenderer {
       drawSeries2D(this.seriesB, { lineStyle: 'solid', alpha: 1.0, widthPx: 1.6 });
     }
 
+    // 5 horizontal + 5 vertical grid lines
+    ctx.strokeStyle = 'rgba(130,144,163,0.15)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= 4; i += 1) {
+      const gy = plot.y + (plot.height * i) / 4;
+      ctx.moveTo(plot.x, gy);
+      ctx.lineTo(plot.x + plot.width, gy);
+      const gx = plot.x + (plot.width * i) / 4;
+      ctx.moveTo(gx, plot.y);
+      ctx.lineTo(gx, plot.y + plot.height);
+    }
+    ctx.stroke();
+
+    // Excitation trigger t = 0 vertical marker when aligned
+    if (this.alignToExcitationTrigger) {
+      const nx0 = timeToNormX(0, viewStart, viewWindow);
+      if (nx0 >= 0 && nx0 <= 1) {
+        const tx0 = plot.x + nx0 * plot.width;
+        ctx.strokeStyle = 'rgba(69, 217, 199, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(tx0, plot.y);
+        ctx.lineTo(tx0, plot.y + plot.height);
+        ctx.stroke();
+      }
+    }
+
+    // Dual-cursor caliper boundary lines
+    if (this.caliperRange) {
+      ctx.strokeStyle = 'rgba(110, 178, 255, 0.85)';
+      ctx.lineWidth = 1;
+      for (const ct of [this.caliperRange.t1, this.caliperRange.t2]) {
+        const nx = timeToNormX(ct, viewStart, viewWindow);
+        if (nx >= 0 && nx <= 1) {
+          const cx = plot.x + nx * plot.width;
+          ctx.beginPath();
+          ctx.moveTo(cx, plot.y);
+          ctx.lineTo(cx, plot.y + plot.height);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Dashed zero reference line (always drawn at 0 in Delta mode)
+    const zeroRef = this.deltaConfig.enabled ? 0 : group.zeroLine;
+    if (zeroRef !== null && zeroRef >= this.yMin && zeroRef <= this.yMax) {
+      const ny = valueToNormY(zeroRef, this.yMin, this.yMax);
+      const zy = plot.y + (1 - ny) * plot.height;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 115, 115, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(plot.x, zy);
+      ctx.lineTo(plot.x + plot.width, zy);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Hover crosshair
+    if (this.hoverNormX !== null) {
+      const hx = plot.x + this.hoverNormX * plot.width;
+      ctx.strokeStyle = 'rgba(232, 237, 242, 0.42)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(hx, plot.y);
+      ctx.lineTo(hx, plot.y + plot.height);
+      ctx.stroke();
+    }
+
+    // Pinned / active replay cursor line & intersection dots
     if (this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count) {
-      const nx = timeToNormX(
-        this.getSeriesSampleTime(this.seriesB, this.cursorIndex),
-        this.viewport.viewStartSec,
-        this.viewport.viewWindowSec,
-      );
+      const tCur = this.getSeriesSampleTime(this.seriesB, this.cursorIndex);
+      const nx = timeToNormX(tCur, viewStart, viewWindow);
       if (nx >= 0 && nx <= 1) {
         const cx = plot.x + nx * plot.width;
         ctx.strokeStyle = 'rgba(255,176,66,0.92)';
@@ -2581,6 +2827,26 @@ export class WaveformRenderer {
         ctx.moveTo(cx, plot.y);
         ctx.lineTo(cx, plot.y + plot.height);
         ctx.stroke();
+
+        const traceLimit = Math.min(group.traces.length, MAX_TRACES);
+        const deltaLookup = this.deltaConfig.enabled
+          ? this.resolveDeltaCursorLookup(tCur)
+          : null;
+        for (let i = 0; i < traceLimit; i += 1) {
+          const trace = group.traces[i]!;
+          if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
+          const val = this.deltaConfig.enabled
+            ? this.sampleDeltaValueAt(i, deltaLookup)
+            : this.seriesB.getTracePlotValueAt(trace, this.cursorIndex, this.units);
+          if (!Number.isFinite(val)) continue;
+          const ny = valueToNormY(val, this.yMin, this.yMax);
+          const sy = plot.y + (1 - ny) * plot.height;
+          if (sy < plot.y - 2 || sy > plot.y + plot.height + 2) continue;
+          ctx.fillStyle = trace.color;
+          ctx.beginPath();
+          ctx.arc(cx, sy, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
     ctx.restore();
@@ -2588,18 +2854,42 @@ export class WaveformRenderer {
 
   /** Renders one frame and records CPU submit time (+ optional GPU time). */
   render(): void {
-    if (this._disposed || this.contextLost) return;
-    const gl = this.gl;
-    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) return;
+    if (this._disposed) return;
+    let gl = this.gl;
+    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) {
+      this.contextLost = true;
+      this.resetWebGL2RefsAfterLoss();
+      this.acquireCanvas2DFallback();
+      gl = null;
+    }
     const t0 = nowMs();
 
     const group = OSCILLOSCOPE_CHANNEL_GROUPS[this.channelGroupId];
     this.syncAutoFollowWindow();
     const plot = this.getPlotRect();
 
+    // Ensure shared VBO/scratch capacity covers all active series before uploading any cache
+    // so a later series never triggers ensureCapacity() and wipes earlier VBOs mid-frame.
+    let maxCap = this.capacity;
+    if (this.deltaConfig.enabled) {
+      const pair = this.resolveDeltaPair();
+      if (pair && pair.seriesB.count > maxCap) maxCap = pair.seriesB.count;
+    } else if (this.presetMode) {
+      for (let p = 0; p < this.presetEntries.length; p += 1) {
+        const cap = this.presetEntries[p]!.series.capacity;
+        if (cap > maxCap) maxCap = cap;
+      }
+    } else {
+      if (this.seriesB && this.seriesB.capacity > maxCap) maxCap = this.seriesB.capacity;
+      if (this.seriesA && this.seriesA.capacity > maxCap) maxCap = this.seriesA.capacity;
+    }
+    if (maxCap > this.capacity) {
+      this.ensureCapacity(maxCap);
+    }
+
     let anyUploaded = false;
     if (this.deltaConfig.enabled) {
-      if (this.seriesB) this.reconcileCursorWithSeriesB(this.seriesB);
+      this.reconcileCursorWithSeriesB(this.seriesB);
       anyUploaded = this.syncDeltaCache(gl, group);
     } else if (this.presetMode) {
       for (let p = 0; p < this.presetEntries.length; p += 1) {
@@ -2646,7 +2936,8 @@ export class WaveformRenderer {
             const entry = this.presetEntries[p]!;
             if (entry.series.count < 2) continue;
             const spec = PRESET_OVERLAY_PALETTE[p % PRESET_OVERLAY_PALETTE.length]!;
-            const colorOverrideRgba = entry.color ? parseHexColor(entry.color, 1) : null;
+            const singleTraceOverride = group.traces.length === 1 || Boolean(entry.color);
+            const colorOverrideRgba = singleTraceOverride ? parseHexColor(entry.color ?? spec.color, 1) : null;
             this.drawSeriesTracesWebGL2(gl, this.getPresetCache(p), entry.series, group, plot, {
               lineStyle: entry.lineStyle ?? spec.lineStyle,
               alpha: entry.alpha ?? spec.alpha,
@@ -2722,7 +3013,7 @@ export class WaveformRenderer {
         // Ignore loseContext errors during teardown
       }
     }
-    this.ctx2d = null;
+    this.teardownCanvas2DFallback();
     this.seriesB = null;
     this.seriesA = null;
     this.presetEntries = [];

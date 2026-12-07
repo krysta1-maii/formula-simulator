@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import {
   CURVE_SEGMENT_KINDS,
   EXCITATION_PROGRAM_LIMITS,
@@ -34,14 +34,12 @@ const SEGMENT_LABELS: Readonly<Record<CurveSegmentKind, string>> = {
   chirp: 'Chirp',
 };
 
-const VB_W = 540;
-const VB_H = 196;
+const DEFAULT_VB_W = 540;
+const DEFAULT_VB_H = 196;
 const PAD_L = 42;
 const PAD_R = 14;
 const PAD_T = 16;
 const PAD_B = 26;
-const PLOT_W = VB_W - PAD_L - PAD_R;
-const PLOT_H = VB_H - PAD_T - PAD_B;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -150,7 +148,32 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   const [selectedKf, setSelectedKf] = createSignal(1);
   const [selectedSeg, setSelectedSeg] = createSignal(0);
   const [draggingIdx, setDraggingIdx] = createSignal<number | null>(null);
+  const [svgSize, setSvgSize] = createSignal<{ w: number; h: number }>({ w: DEFAULT_VB_W, h: DEFAULT_VB_H });
+  let wrapRef: HTMLDivElement | undefined;
   let svgRef: SVGSVGElement | undefined;
+  let didDrag = false;
+
+  onMount(() => {
+    if (!wrapRef) return;
+    const measure = () => {
+      if (!wrapRef) return;
+      const rect = wrapRef.getBoundingClientRect();
+      const w = Math.max(200, Math.round(rect.width));
+      const h = Math.max(110, Math.round(rect.height));
+      setSvgSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(wrapRef);
+      onCleanup(() => ro.disconnect());
+    }
+  });
+
+  const vbW = () => svgSize().w;
+  const vbH = () => svgSize().h;
+  const plotW = () => Math.max(60, vbW() - PAD_L - PAD_R);
+  const plotH = () => Math.max(40, vbH() - PAD_T - PAD_B);
 
   const target = createMemo<CurveTargetRef>(() => {
     const dim = props.dimension;
@@ -181,16 +204,16 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     }
   });
 
-  const xToPx = (x: number) => PAD_L + (clamp(x, 0, span()) / span()) * PLOT_W;
+  const xToPx = (x: number) => PAD_L + (clamp(x, 0, span()) / span()) * plotW();
   const yToPx = (y: number) => {
     const [lo, hi] = meta().range;
     const norm = hi > lo ? (clamp(y, lo, hi) - lo) / (hi - lo) : 0.5;
-    return PAD_T + (1 - norm) * PLOT_H;
+    return PAD_T + (1 - norm) * plotH();
   };
-  const pxToX = (px: number) => clamp(((px - PAD_L) / PLOT_W) * span(), 0, span());
+  const pxToX = (px: number) => clamp(((px - PAD_L) / plotW()) * span(), 0, span());
   const pxToY = (py: number) => {
     const [lo, hi] = meta().range;
-    const norm = clamp(1 - (py - PAD_T) / PLOT_H, 0, 1);
+    const norm = clamp(1 - (py - PAD_T) / plotH(), 0, 1);
     return lo + norm * (hi - lo);
   };
 
@@ -226,22 +249,40 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     return { index: idx, kf: c.keyframes[idx]! };
   });
 
+  const selectedSegmentBounds = createMemo(() => {
+    const c = curve();
+    const segIdx = selectedSeg();
+    if (!c || segIdx < 0 || c.keyframes.length <= segIdx + 1) return null;
+    const k0 = c.keyframes[segIdx]!;
+    const k1 = c.keyframes[segIdx + 1]!;
+    const x0 = xToPx(k0.x);
+    const x1 = xToPx(k1.x);
+    return {
+      x0,
+      width: Math.max(1, x1 - x0),
+    };
+  });
+
   const clientToSvg = (clientX: number, clientY: number): [number, number] | null => {
     if (!svgRef) return null;
     const rect = svgRef.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    const sx = ((clientX - rect.left) / rect.width) * VB_W;
-    const sy = ((clientY - rect.top) / rect.height) * VB_H;
+    const sx = ((clientX - rect.left) / rect.width) * vbW();
+    const sy = ((clientY - rect.top) / rect.height) * vbH();
     return [sx, sy];
   };
 
   const handlePlotClick = (e: MouseEvent) => {
+    if (didDrag) {
+      didDrag = false;
+      return;
+    }
     if (draggingIdx() !== null) return;
     if ((e.target as Element | null)?.closest('.kp-handle')) return;
     const pt = clientToSvg(e.clientX, e.clientY);
     if (!pt) return;
     const [sx, sy] = pt;
-    if (sx < PAD_L || sx > VB_W - PAD_R || sy < PAD_T || sy > VB_H - PAD_B) return;
+    if (sx < PAD_L || sx > vbW() - PAD_R || sy < PAD_T || sy > vbH() - PAD_B) return;
     const x = Math.round(pxToX(sx) * 20) / 20;
     const step = meta().step;
     const y = Math.round(pxToY(sy) / step) * step;
@@ -250,6 +291,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
 
   const handleHandlePointerDown = (idx: number, e: PointerEvent) => {
     e.stopPropagation();
+    didDrag = false;
     setSelectedKf(idx);
     const c = curve();
     if (c && c.segments.length > 0) {
@@ -262,6 +304,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   const handleSvgPointerMove = (e: PointerEvent) => {
     const idx = draggingIdx();
     if (idx === null) return;
+    didDrag = true;
     const pt = clientToSvg(e.clientX, e.clientY);
     if (!pt) return;
     const x = Math.round(pxToX(pt[0]) * 50) / 50;
@@ -273,6 +316,11 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   const handleSvgPointerUp = () => {
     if (draggingIdx() !== null) {
       setDraggingIdx(null);
+      if (didDrag) {
+        setTimeout(() => {
+          didDrag = false;
+        }, 0);
+      }
     }
   };
 
@@ -391,13 +439,21 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                       const c = curve();
                       if (!c || c.segments.length === 0) return;
                       const segIdx = clamp(selectedSeg(), 0, c.segments.length - 1);
+                      const [rangeMin, rangeMax] = meta().range;
+                      const rangeSpan = Math.abs(rangeMax - rangeMin);
+                      const maxAmp = rangeSpan * 0.5;
+                      const scaledAmp = Math.max(0.05, Number((rangeSpan * 0.15).toPrecision(2)));
+                      const existingAmp = activeSegment()?.amplitude;
+                      const nextAmp = existingAmp !== undefined && Math.abs(existingAmp) <= maxAmp
+                        ? existingAmp
+                        : scaledAmp;
                       const defaults: Partial<CurveSegmentV1> =
                         kind === 'bump'
-                          ? { kind, amplitude: activeSegment()?.amplitude ?? (props.dimension === 'road' ? 25 : 0.2) }
+                          ? { kind, amplitude: nextAmp }
                           : kind === 'sawtooth'
-                            ? { kind, amplitude: activeSegment()?.amplitude ?? 15, cycles: activeSegment()?.cycles ?? 5 }
+                            ? { kind, amplitude: nextAmp, cycles: activeSegment()?.cycles ?? 5 }
                             : kind === 'chirp'
-                              ? { kind, amplitude: activeSegment()?.amplitude ?? 12, freqStart: activeSegment()?.freqStart ?? 1, freqEnd: activeSegment()?.freqEnd ?? 12 }
+                              ? { kind, amplitude: nextAmp, freqStart: activeSegment()?.freqStart ?? 1, freqEnd: activeSegment()?.freqEnd ?? 12 }
                               : { kind };
                       exc.setSegment(target(), segIdx, defaults);
                     }}
@@ -421,27 +477,27 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
           </div>
         </div>
 
-        <div class="curve-canvas-wrap">
+        <div ref={wrapRef} class="curve-canvas-wrap">
           <svg
             ref={svgRef}
             id="fanCurveSvg"
             class="fan-curve-svg"
-            viewBox={`0 0 ${VB_W} ${VB_H}`}
-            preserveAspectRatio="none"
+            viewBox={`0 0 ${vbW()} ${vbH()}`}
             onClick={handlePlotClick}
             onPointerMove={handleSvgPointerMove}
             onPointerUp={handleSvgPointerUp}
             onPointerCancel={handleSvgPointerUp}
+            onLostPointerCapture={handleSvgPointerUp}
           >
             {/* Plot grid */}
-            <rect x={PAD_L} y={PAD_T} width={PLOT_W} height={PLOT_H} fill="#0D0E10" stroke="#24272E" stroke-width="1" />
+            <rect x={PAD_L} y={PAD_T} width={plotW()} height={plotH()} fill="#0D0E10" stroke="#24272E" stroke-width="1" />
             <For each={yTicks()}>
               {(val) => (
                 <g>
                   <line
                     x1={PAD_L}
                     y1={yToPx(val)}
-                    x2={VB_W - PAD_R}
+                    x2={vbW() - PAD_R}
                     y2={yToPx(val)}
                     stroke="#1D2026"
                     stroke-width="1"
@@ -466,13 +522,13 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                     x1={xToPx(val)}
                     y1={PAD_T}
                     x2={xToPx(val)}
-                    y2={VB_H - PAD_B}
+                    y2={vbH() - PAD_B}
                     stroke="#1D2026"
                     stroke-width="1"
                   />
                   <text
                     x={xToPx(val)}
-                    y={VB_H - 9}
+                    y={vbH() - 9}
                     text-anchor="middle"
                     fill="#6C717B"
                     font-family="JetBrains Mono, monospace"
@@ -489,7 +545,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             <line
               x1={PAD_L}
               y1={yToPx(meta().baseline)}
-              x2={VB_W - PAD_R}
+              x2={vbW() - PAD_R}
               y2={yToPx(meta().baseline)}
               stroke="#3C4049"
               stroke-width="1"
@@ -497,25 +553,18 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             />
 
             {/* Selected segment subtle band highlight */}
-            <Show when={curve() && curve()!.keyframes.length > selectedSeg() + 1}>
-              {(() => {
-                const c = curve()!;
-                const k0 = c.keyframes[selectedSeg()]!;
-                const k1 = c.keyframes[selectedSeg() + 1]!;
-                const x0 = xToPx(k0.x);
-                const x1 = xToPx(k1.x);
-                return (
-                  <rect
-                    x={x0}
-                    y={PAD_T}
-                    width={Math.max(1, x1 - x0)}
-                    height={PLOT_H}
-                    fill="rgba(217, 155, 22, 0.07)"
-                    stroke="rgba(217, 155, 22, 0.25)"
-                    stroke-width="0.8"
-                  />
-                );
-              })()}
+            <Show when={selectedSegmentBounds()}>
+              {(b) => (
+                <rect
+                  x={b().x0}
+                  y={PAD_T}
+                  width={b().width}
+                  height={plotH()}
+                  fill="rgba(217, 155, 22, 0.07)"
+                  stroke="rgba(217, 155, 22, 0.25)"
+                  stroke-width="0.8"
+                />
+              )}
             </Show>
 
             {/* Curve fill & waveform polyline */}
@@ -671,10 +720,21 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
 
           <Show when={activeSegment()?.kind === 'chirp'}>
             <NumericScrubber
+              id="scrubberSegFreqStart"
+              label="扫频起始频率"
+              value={activeSegment()!.freqStart ?? 1}
+              min={0.5}
+              max={EXCITATION_PROGRAM_LIMITS.maxFreq}
+              step={0.5}
+              decimals={1}
+              unit="Hz"
+              onChange={(v) => exc.setSegment(target(), selectedSeg(), { freqStart: v })}
+            />
+            <NumericScrubber
               id="scrubberSegFreqEnd"
               label="扫频截止频率"
               value={activeSegment()!.freqEnd ?? 12}
-              min={1}
+              min={0.5}
               max={EXCITATION_PROGRAM_LIMITS.maxFreq}
               step={0.5}
               decimals={1}

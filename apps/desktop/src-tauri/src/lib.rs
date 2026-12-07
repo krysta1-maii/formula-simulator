@@ -1,6 +1,5 @@
 pub mod error;
 pub mod file_io;
-pub mod osc_bridge;
 pub mod preset_compare_host;
 pub mod sweep_host;
 
@@ -8,10 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, State, WindowEvent};
 
 use crate::error::DesktopError;
-use crate::osc_bridge::{OscBridgeState, OSC_DETACHED_EVENT, OSC_WINDOW_LABEL};
 use crate::sweep_host::SweepHostState;
 
 pub struct ProcessMetrics {
@@ -171,46 +169,22 @@ fn fs01_finish_smoke(
 
 pub fn run_with_start_time(started_at: Instant) {
     let sweep_state = Arc::new(SweepHostState::default());
-    let osc_state = Arc::new(OscBridgeState::default());
     let metrics = Arc::new(ProcessMetrics {
         started_at,
         milestones: Mutex::new(MilestoneRecord::default()),
     });
 
     let sweep_for_events = Arc::clone(&sweep_state);
-    let osc_for_events = Arc::clone(&osc_state);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(sweep_state)
-        .manage(osc_state)
         .manage(metrics)
         .on_window_event(move |window, event| match event {
-            WindowEvent::CloseRequested { .. } => {
-                if window.label() == "main" {
-                    sweep_for_events.cancel_all();
-                    if let Some(osc_win) = window.app_handle().get_webview_window(OSC_WINDOW_LABEL)
-                    {
-                        let _ = osc_win.close();
-                    }
-                }
-            }
-            WindowEvent::Destroyed => {
-                let label = window.label();
-                if label == "main" {
-                    sweep_for_events.cancel_all();
-                    if let Some(osc_win) = window.app_handle().get_webview_window(OSC_WINDOW_LABEL)
-                    {
-                        let _ = osc_win.close();
-                    }
-                }
-                let was_detached = osc_for_events.on_window_destroyed(label);
-                if label == OSC_WINDOW_LABEL && was_detached {
-                    let _ = window.app_handle().emit(
-                        OSC_DETACHED_EVENT,
-                        serde_json::json!({ "detached": false }),
-                    );
-                }
+            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                if window.label() == "main" =>
+            {
+                sweep_for_events.cancel_all();
             }
             _ => {}
         })
@@ -226,13 +200,6 @@ pub fn run_with_start_time(started_at: Instant) {
             file_io::fs01_open_replay_file,
             file_io::fs01_open_setup_json,
             file_io::fs01_save_binary_file,
-            osc_bridge::fs01_osc_push_binary,
-            osc_bridge::fs01_osc_subscribe,
-            osc_bridge::fs01_osc_unsubscribe,
-            osc_bridge::fs01_osc_send_control,
-            osc_bridge::fs01_osc_open_window,
-            osc_bridge::fs01_osc_close_window,
-            osc_bridge::fs01_osc_get_stats,
         ])
         .run(tauri::generate_context!())
         .expect("error while running FS-01 desktop application");

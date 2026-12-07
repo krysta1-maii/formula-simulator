@@ -79,16 +79,6 @@ export function isTauriDesktop(): boolean {
   return false;
 }
 
-/** Returns true when the current window is the detached secondary oscilloscope window. */
-export function isDetachedOscilloscopeWindow(): boolean {
-  if (typeof window === 'undefined' || !window.location) return false;
-  try {
-    return new URLSearchParams(window.location.search).get('window') === 'oscilloscope';
-  } catch {
-    return false;
-  }
-}
-
 const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<string>(PROTOCOL_ERROR_CODES);
 
 export function mapDesktopError(err: unknown): ProtocolException {
