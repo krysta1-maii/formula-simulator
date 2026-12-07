@@ -76,7 +76,8 @@ const RESPONSE_TYPES = new Set<WorkerResponseType>([
   'ack', 'event', 'disposed', 'playbackRateSet', 'frame', 'telemetrySamples',
   'snapshot', 'replayOpened', 'replayClosed', 'replayExported', 'replaySeriesResult',
   'selfTestReport', 'sweepProgress', 'sweepCell', 'sweepResult', 'sweepResultRegistered',
-  'sweepGridPrepared', 'sweepCellFastResult', 'sweepGridDisposed', 'error',
+  'sweepGridPrepared', 'sweepCellFastResult', 'sweepGridDisposed',
+  'episodeProgress', 'episodeComplete', 'episodeCancelled', 'error',
 ]);
 const CONTROL_COMMANDS = new Set<BackendCommand>([
   'play', 'pause', 'resume', 'stepForward', 'stepBackward', 'reset', 'resetDynamics', 'stopExcitation',

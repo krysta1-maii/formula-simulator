@@ -1,3 +1,11 @@
+import type {
+  EpisodeCancelAck,
+  EpisodeCancelRequest,
+  EpisodeDecodeReplayRequest,
+  EpisodeProgressChunk,
+  EpisodeSolveComplete,
+  EpisodeSolveRequest,
+} from './episode-bundle';
 import type { InputPatch } from './schema';
 import type {
   BackendReady,
@@ -62,6 +70,7 @@ export type WorkerRequestType =
   | 'replayOpen' | 'replaySeek' | 'replayClose' | 'replayExport' | 'replaySeries'
   | 'selfTests' | 'sweepStart' | 'sweepCancel' | 'sweepRegisterResult'
   | 'sweepApply' | 'sweepGridPrepare' | 'sweepCellFast' | 'sweepGridDispose'
+  | 'episodeSolve' | 'episodeCancel' | 'episodeDecodeReplay'
   | 'recycle' | 'dispose';
 
 export type WorkerResponseType =
@@ -69,6 +78,7 @@ export type WorkerResponseType =
   | 'snapshot' | 'replayOpened' | 'replayClosed' | 'replayExported' | 'replaySeriesResult'
   | 'selfTestReport' | 'sweepProgress' | 'sweepCell'
   | 'sweepResult' | 'sweepResultRegistered' | 'sweepGridPrepared' | 'sweepCellFastResult' | 'sweepGridDisposed'
+  | 'episodeProgress' | 'episodeComplete' | 'episodeCancelled'
   | 'error';
 
 /**
@@ -81,6 +91,8 @@ export const CACHE_BYPASS_REQUEST_TYPES: ReadonlySet<WorkerRequestType> = new Se
   'replaySeries',
   'sweepRegisterResult',
   'sweepCellFast',
+  'episodeSolve',
+  'episodeDecodeReplay',
 ]);
 
 export interface WorkerRequest<Payload = unknown> extends WorkerEnvelope {
@@ -172,6 +184,9 @@ export type WorkerRequestPayload =
   | SweepGridPreparePayload
   | SweepCellFastPayload
   | SweepGridDisposePayload
+  | EpisodeSolveRequest
+  | EpisodeCancelRequest
+  | EpisodeDecodeReplayRequest
   | RecycleMessagePayload
   | unknown;
 
@@ -181,6 +196,7 @@ export type WorkerResponsePayload =
   | ReplaySessionInfo | ReplayClosedPayload | ReplayExportResult | ReplaySeriesData | SelfTestReport
   | SweepProgressEvent | SweepCellEvent | SweepResultV1
   | SweepGridPreparedResult | SweepCellFastResult
+  | EpisodeProgressChunk | EpisodeSolveComplete | EpisodeCancelAck
   | FrameMessagePayload | ProtocolError | null;
 
 export type WorkerMessage = WorkerRequest | WorkerResponse;

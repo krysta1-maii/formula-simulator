@@ -10,6 +10,16 @@ import {
   type FrameLayout,
 } from '../src/frame-layout';
 import {
+  EPISODE_BUNDLE_ALIGNMENT_BYTES,
+  EPISODE_BUNDLE_HEADER_BYTES,
+} from '../src/episode-bundle';
+import {
+  CORE_FRAME_DISCRETE_OFFSETS,
+  CORE_FRAME_QUAT_OFFSETS,
+  FRAME_EXTENSION_ANGLE_DEG_OFFSETS,
+} from '../src/frame-interpolate';
+import { CACHE_BYPASS_REQUEST_TYPES } from '../src/messages';
+import {
   CONDITION_V3_FIELDS,
   INPUT_V3_FIELDS,
   RIG_CONFIG_V3_FIELDS,
@@ -118,6 +128,7 @@ for (const [fileName, url] of [
   ['excitation-program.ts', new URL('../src/excitation-program.ts', import.meta.url)],
   ['departure.ts', new URL('../src/departure.ts', import.meta.url)],
   ['graphics.ts', new URL('../src/graphics.ts', import.meta.url)],
+  ['episode-bundle.ts', new URL('../src/episode-bundle.ts', import.meta.url)],
   ['frame-layout.ts', new URL('../src/frame-layout.ts', import.meta.url)],
 ] as const) {
   for (const [name, declaration] of declarationsIn(readFileSync(url, 'utf8'), fileName)) {
@@ -188,7 +199,7 @@ describe('contracts.v5-nextgen drift guards', () => {
   });
 
   it('matches frozen v0.9.0 (v6 backward-compatible extension) declarations and 11-subsystem partition', () => {
-    expectTypesMatchFrozenBlock('## 15. `v0.9.0`');
+    expectTypesMatchFrozenBlock('## 15. `v0.9.0`', '## 16. `v0.10.0`');
 
     const rows = [
       ...section('### 15.1', '### 15.2').matchAll(
@@ -208,5 +219,34 @@ describe('contracts.v5-nextgen drift guards', () => {
       expect([...meta.specFields]).toEqual(parseList(rawSpec));
       expect([...meta.setupFields]).toEqual(parseList(rawSetup));
     }
+  });
+
+  it('matches frozen v0.10.0 M0 FS02 header layout, interpolation offsets, and dual state-machine declarations', () => {
+    expectTypesMatchFrozenBlock('## 16. `v0.10.0`');
+
+    const headerRows = [
+      ...section('#### 固定二进制文件头', '#### 分段排列').matchAll(
+        /^\| `([^`]+)` \| (\d+)\.\.(\d+) \| (\d+) \|/gm,
+      ),
+    ];
+    expect(headerRows.length).toBe(12);
+    let expectedOffset = 0;
+    for (const row of headerRows) {
+      const start = Number(row[2]);
+      const end = Number(row[3]);
+      const size = Number(row[4]);
+      expect(start).toBe(expectedOffset);
+      expect(end - start + 1).toBe(size);
+      expect(size).toBe(4);
+      expectedOffset += size;
+    }
+    expect(expectedOffset).toBe(EPISODE_BUNDLE_HEADER_BYTES);
+    expect(EPISODE_BUNDLE_HEADER_BYTES % EPISODE_BUNDLE_ALIGNMENT_BYTES).toBe(0);
+
+    expect([...CORE_FRAME_DISCRETE_OFFSETS]).toEqual([0, 2, 3, 4, 134, 135, 136, 137]);
+    expect([...CORE_FRAME_QUAT_OFFSETS]).toEqual([8, 34, 38, 42, 46]);
+    expect([...FRAME_EXTENSION_ANGLE_DEG_OFFSETS]).toEqual([6, 7, 8]);
+    expect(CACHE_BYPASS_REQUEST_TYPES.has('episodeSolve')).toBe(true);
+    expect(CACHE_BYPASS_REQUEST_TYPES.has('episodeDecodeReplay')).toBe(true);
   });
 });

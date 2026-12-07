@@ -124,3 +124,36 @@ export function createEmptyExcitationProgram(
     driver: null,
   };
 }
+
+/**
+ * Returns `true` iff `program` defines at least one active (non-null) leaf curve
+ * across any of the four boundary excitation dimensions (`road`, `grip`, `aero`, `driver`).
+ * Empty channel wrappers whose leaf curves are all `null` return `false`.
+ */
+export function hasActiveExcitation(
+  program: ExcitationProgramV1 | null | undefined,
+): boolean {
+  if (program == null) return false;
+  if (program.road != null && Array.isArray(program.road.corners)) {
+    for (let i = 0; i < program.road.corners.length; i += 1) {
+      if (program.road.corners[i] != null) return true;
+    }
+  }
+  if (program.grip != null && Array.isArray(program.grip.corners)) {
+    for (let i = 0; i < program.grip.corners.length; i += 1) {
+      if (program.grip.corners[i] != null) return true;
+    }
+  }
+  if (program.aero != null && (program.aero.clScale != null || program.aero.copDeltaPct != null)) {
+    return true;
+  }
+  if (
+    program.driver != null
+    && (program.driver.steerDeg != null
+      || program.driver.throttle != null
+      || program.driver.brake != null)
+  ) {
+    return true;
+  }
+  return false;
+}

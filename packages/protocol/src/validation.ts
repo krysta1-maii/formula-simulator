@@ -7,6 +7,20 @@ import {
   EXCITATION_PROGRAM_LIMITS,
   WHEEL_DISPATCH_MODES,
 } from './excitation-program';
+import type {
+  EpisodeCancelRequest,
+  EpisodeProgressChunk,
+  EpisodeSolveComplete,
+  EpisodeSolveRequest,
+  TrackGeometrySnapshot,
+  ViewportObserverState,
+} from './episode-bundle';
+import {
+  EPISODE_BUNDLE_MAX_SAMPLES,
+  EPISODE_BUNDLE_MAX_TRACKS,
+  VIEWPORT_CAMERA_PRESETS,
+  VIEWPORT_CAMERA_PROJECTIONS,
+} from './episode-bundle';
 import type { GraphicsSettingsV1 } from './graphics';
 import {
   ANTI_ALIASING_MODES,
@@ -34,6 +48,7 @@ import {
 } from './schema';
 import {
   CORE_FRAME_BYTE_LENGTH, F64_BYTES, FRAME_EXTENSION_BYTE_LENGTH,
+  FRAME_PAIR_BYTE_LENGTH,
   TELEMETRY_SAMPLE_V5_BYTE_LENGTH, TELEMETRY_SAMPLE_V5_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_BYTE_LENGTH, TELEMETRY_SAMPLE_V6_WORD_COUNT,
   type TelemetrySampleStride,
@@ -1294,6 +1309,187 @@ export function validateSweepRequest(value: unknown): SweepRequestV1 {
     fail('E_SWEEP_INVALID', 'sweep.durationS', 'duration does not cover excitation/tail and two samples');
   }
   return value as SweepRequestV1;
+}
+
+export function validateTrackGeometrySnapshot(
+  value: unknown,
+  path = 'geometrySnapshot',
+): TrackGeometrySnapshot {
+  const record = object(value, path, 'E_BAD_MESSAGE');
+  validateSpec(record.spec);
+  const setup = object(record.setup, `${path}.setup`, 'E_BAD_MESSAGE');
+  for (const key of ['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral', 'arbFront', 'arbRear'] as const) {
+    finite(setup[key], `${path}.setup.${key}`, SETUP_RANGES[key], 'E_BAD_MESSAGE');
+  }
+  enumeration(setup.tireCompound, ['C1', 'C3', 'C5', 'Inter'], `${path}.setup.tireCompound`, 'E_BAD_MESSAGE');
+  finite(record.slope, `${path}.slope`, CONDITION_RANGES.slope, 'E_BAD_MESSAGE');
+  finite(record.bank, `${path}.bank`, CONDITION_RANGES.bank, 'E_BAD_MESSAGE');
+  enumeration(record.venue, ['rig', 'provingGround'], `${path}.venue`, 'E_BAD_MESSAGE');
+  if (record.configSnapshot !== undefined && record.configSnapshot !== null) {
+    const cfg = object(record.configSnapshot, `${path}.configSnapshot`, 'E_BAD_MESSAGE');
+    validateSpec(cfg.spec);
+    validateSetup(cfg.setup);
+    validateCondition(cfg.condition);
+    if (cfg.input !== undefined && cfg.input !== null) {
+      validateInput(cfg.input);
+    }
+  }
+  return value as TrackGeometrySnapshot;
+}
+
+export function validateViewportObserverState(
+  value: unknown,
+  path = 'viewportObserverState',
+): ViewportObserverState {
+  const record = object(value, path, 'E_BAD_CONFIG');
+  for (const key of [
+    'opaqueBody', 'elasticLayer', 'linkageLayer', 'showLabels', 'showLoads',
+    'showTireForces', 'showCG', 'showAeroCoP', 'showAeroFlow',
+    'showBrakeGlow', 'showSparks', 'showTireMarks',
+  ] as const) {
+    boolean(record[key], `${path}.${key}`, 'E_BAD_CONFIG');
+  }
+  enumeration(record.cameraMode, ['preset', 'followOrbit', 'chase'], `${path}.cameraMode`, 'E_BAD_CONFIG');
+  if (record.cameraPreset !== null) {
+    enumeration(record.cameraPreset, VIEWPORT_CAMERA_PRESETS, `${path}.cameraPreset`, 'E_BAD_CONFIG');
+  }
+  enumeration(
+    record.cameraProjection,
+    VIEWPORT_CAMERA_PROJECTIONS,
+    `${path}.cameraProjection`,
+    'E_BAD_CONFIG',
+  );
+  enumeration(record.units, ['N', 'kg'], `${path}.units`, 'E_BAD_CONFIG');
+  validateGraphicsSettings(record.graphics, `${path}.graphics`, 'E_BAD_CONFIG');
+  return value as ViewportObserverState;
+}
+
+export function validateEpisodeSolveRequest(
+  value: unknown,
+  path = 'episodeSolve',
+): EpisodeSolveRequest {
+  const record = object(value, path, 'E_BAD_CONFIG');
+  integer(record.episodeEpoch, `${path}.episodeEpoch`, 0, 'E_BAD_CONFIG');
+  if (
+    !Array.isArray(record.tracks)
+    || record.tracks.length < 1
+    || record.tracks.length > EPISODE_BUNDLE_MAX_TRACKS
+  ) {
+    fail('E_BAD_CONFIG', `${path}.tracks`, `1..${EPISODE_BUNDLE_MAX_TRACKS} tracks required`);
+  }
+  const seenIds = new Set<string>();
+  for (const [index, trackVal] of record.tracks.entries()) {
+    const tr = object(trackVal, `${path}.tracks[${index}]`, 'E_BAD_CONFIG');
+    const id = string(tr.id, `${path}.tracks[${index}].id`);
+    if (seenIds.has(id)) {
+      fail('E_BAD_CONFIG', `${path}.tracks[${index}].id`, `duplicate track id "${id}"`);
+    }
+    seenIds.add(id);
+    if (typeof tr.label !== 'string') {
+      fail('E_BAD_CONFIG', `${path}.tracks[${index}].label`, 'string required');
+    }
+    validateSpec(tr.spec);
+    validateSetup(tr.setup);
+  }
+  validateCondition(record.condition);
+  if (record.program !== null) {
+    validateExcitationProgram(record.program, `${path}.program`, 'E_BAD_CONFIG');
+  }
+  if (record.input !== undefined && record.input !== null) {
+    validateInput(record.input);
+  }
+  if (record.durationS !== undefined && record.durationS !== null) {
+    finite(record.durationS, `${path}.durationS`, [0.05, 60], 'E_BAD_CONFIG');
+  }
+  if (record.stepHz !== 500 && record.stepHz !== 1000 && record.stepHz !== 2000) {
+    fail('E_BAD_CONFIG', `${path}.stepHz`, '500/1000/2000 required');
+  }
+  integer(record.seed, `${path}.seed`, 0, 'E_BAD_CONFIG');
+  if (record.chunkSamples !== undefined) {
+    const chunk = integer(record.chunkSamples, `${path}.chunkSamples`, 1, 'E_BAD_CONFIG');
+    if (chunk > EPISODE_BUNDLE_MAX_SAMPLES) {
+      fail('E_BAD_CONFIG', `${path}.chunkSamples`, `<=${EPISODE_BUNDLE_MAX_SAMPLES} required`);
+    }
+  }
+  return value as EpisodeSolveRequest;
+}
+
+export function validateEpisodeProgressChunk(
+  value: unknown,
+  path = 'episodeProgress',
+): EpisodeProgressChunk {
+  const record = object(value, path, 'E_BAD_MESSAGE');
+  integer(record.episodeEpoch, `${path}.episodeEpoch`, 0);
+  const trackIndex = integer(record.trackIndex, `${path}.trackIndex`, 0);
+  if (trackIndex >= EPISODE_BUNDLE_MAX_TRACKS) {
+    fail('E_BAD_MESSAGE', `${path}.trackIndex`, `<${EPISODE_BUNDLE_MAX_TRACKS} required`);
+  }
+  string(record.trackId, `${path}.trackId`);
+  const startSampleIndex = integer(record.startSampleIndex, `${path}.startSampleIndex`, 0);
+  const chunkSampleCount = integer(record.chunkSampleCount, `${path}.chunkSampleCount`, 0);
+  const solvedSampleCount = integer(record.solvedSampleCount, `${path}.solvedSampleCount`, 0);
+  const totalSampleCount = integer(record.totalSampleCount, `${path}.totalSampleCount`, 1);
+  if (totalSampleCount > EPISODE_BUNDLE_MAX_SAMPLES) {
+    fail('E_BAD_MESSAGE', `${path}.totalSampleCount`, `<=${EPISODE_BUNDLE_MAX_SAMPLES} required`);
+  }
+  if (startSampleIndex + chunkSampleCount > solvedSampleCount || solvedSampleCount > totalSampleCount) {
+    fail('E_BAD_MESSAGE', path, 'inconsistent start/chunk/solved/total sample counts');
+  }
+  finite(record.progress, `${path}.progress`, [0, 1], 'E_BAD_MESSAGE');
+
+  if (record.framesBuffer !== undefined && record.framesBuffer !== null) {
+    const detached = !(record.framesBuffer instanceof ArrayBuffer)
+      || ('detached' in record.framesBuffer
+        && (record.framesBuffer as ArrayBuffer & { detached?: boolean }).detached);
+    if (detached) {
+      fail('E_BUFFER_DETACHED', `${path}.framesBuffer`, 'non-detached ArrayBuffer required');
+    }
+    const expected = chunkSampleCount * FRAME_PAIR_BYTE_LENGTH;
+    if ((record.framesBuffer as ArrayBuffer).byteLength !== expected) {
+      fail('E_BUFFER_DETACHED', `${path}.framesBuffer`, `ArrayBuffer of ${expected} bytes required`);
+    }
+  }
+  if (record.telemetryBuffer !== undefined && record.telemetryBuffer !== null) {
+    const detached = !(record.telemetryBuffer instanceof ArrayBuffer)
+      || ('detached' in record.telemetryBuffer
+        && (record.telemetryBuffer as ArrayBuffer & { detached?: boolean }).detached);
+    if (detached) {
+      fail('E_BUFFER_DETACHED', `${path}.telemetryBuffer`, 'non-detached ArrayBuffer required');
+    }
+    const expected = chunkSampleCount * TELEMETRY_SAMPLE_V6_BYTE_LENGTH;
+    if ((record.telemetryBuffer as ArrayBuffer).byteLength !== expected) {
+      fail('E_BUFFER_DETACHED', `${path}.telemetryBuffer`, `ArrayBuffer of ${expected} bytes required`);
+    }
+  }
+  return value as EpisodeProgressChunk;
+}
+
+export function validateEpisodeSolveComplete(
+  value: unknown,
+  path = 'episodeComplete',
+): EpisodeSolveComplete {
+  const record = object(value, path, 'E_BAD_MESSAGE');
+  integer(record.episodeEpoch, `${path}.episodeEpoch`, 0);
+  enumeration(record.status, ['ready', 'partial_diverged'], `${path}.status`, 'E_BAD_MESSAGE');
+  const detached = !(record.bundleBuffer instanceof ArrayBuffer)
+    || ('detached' in record.bundleBuffer
+      && (record.bundleBuffer as ArrayBuffer & { detached?: boolean }).detached);
+  if (detached) {
+    fail('E_BUFFER_DETACHED', `${path}.bundleBuffer`, 'non-detached ArrayBuffer required');
+  }
+  if (record.solveDurationMs !== undefined) {
+    finite(record.solveDurationMs, `${path}.solveDurationMs`, [0, Number.MAX_SAFE_INTEGER], 'E_BAD_MESSAGE');
+  }
+  return value as EpisodeSolveComplete;
+}
+
+export function validateEpisodeCancelRequest(
+  value: unknown,
+  path = 'episodeCancel',
+): EpisodeCancelRequest {
+  const record = object(value, path, 'E_BAD_MESSAGE');
+  integer(record.episodeEpoch, `${path}.episodeEpoch`, 0);
+  return value as EpisodeCancelRequest;
 }
 
 export function isSharedTransportAvailable(crossOriginIsolated: boolean): boolean {

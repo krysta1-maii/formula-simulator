@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 契约 ID | `fs01.contracts.v5-nextgen` |
-| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`） |
+| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`）；`v5.6 / v0.10.0-M0` 2026-12-07（`M0` 双状态机解耦与统一过程播控契约冻结：`FS02` 8 字节对齐纯二进制 `EpisodeBundleV1` 容器规范、零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime`、`hasActiveExcitation` 判定及 Worker 分片求解与双状态机共享类型，保持既有 `144+30` 渲染帧与 `84` 列遥测偏移 100% 不变） |
 | 物理与迁移基线 | `v0.8.0`，提交 `3ef35ad` |
 | 目标 | `v0.8.0` 架构重构收口（不升 `v1.0.0`）：Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
 | 上位文件 | `rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
@@ -1657,6 +1657,296 @@ export interface GraphicsSettingsV1 {
   gtaoTier: GtaoTier;
   bloomIntensity: number;
   fpsCap: FpsCapMode;
+}
+```
+
+---
+
+## 16. `v0.10.0` 双状态机、`EpisodeBundleV1`（`FS02`）与帧间插值冻结协议（M0）
+
+本章冻结 `v0.10.0` 双状态机解耦（状态机 A 物理周期求解器 `PhysicsEpisodeMachine` + 状态机 B 纯只读 3D 观测器 `ViewportObserverMachine` + 主线程统一时间游标 `TimelineTransportController`）所需的纯二进制轨迹容器、帧间插值规则与共享跨线程契约。所有既有 `144+30` 渲染帧偏移（§4、§5）与 `84 × f64` 100 Hz 遥测偏移（§9.2.2）**100% 冻结不变**。
+
+### 16.1 `EpisodeBundleV1` 纯二进制容器规范（Magic `FS02`，8 字节对齐，小端序）
+
+`FS02` 容器由 Web WASM Worker 与 Tauri v2 原生 `rayon` 宿主共享同一套二进制布局，同时承载单车实验（`trackCount = 1`）与多预设对比（`trackCount = 2..4`），以及稳态配平（`mode = 'steady_trim'`, `sampleCount = 1`, `totalDurationS = 0`）、动态周期（`mode = 'dynamic'`, `sampleCount ∈ [1, 6001]`）与外部 `.fs01replay` 只读快照导入（`sourceKind = 'imported-file'`）。
+
+#### 固定二进制文件头（`48 B`，`12 × u32` 小端序，8 字节对齐）
+
+| 字段 | byte offset | 大小 | 类型 | 规范值与不变量 |
+| --- | --- | ---: | --- | --- |
+| `magic` | 0..3 | 4 | `[u8; 4]` / `u32 LE` | ASCII `"FS02"`（`[0x46, 0x53, 0x30, 0x32]`，LE `0x32305346`） |
+| `version` | 4..7 | 4 | `u32 LE` | `1`（更高或非 `1` 版本返回 `E_PROTOCOL_VERSION`） |
+| `trackCount` | 8..11 | 4 | `u32 LE` | `1..=4`（兼容单车与 2–4 套预设对比） |
+| `frameStride` | 12..15 | 4 | `u32 LE` | `174`（`CORE 144 + EXTENSION 30`） |
+| `telemetryStride` | 16..19 | 4 | `u32 LE` | `84`（`TELEMETRY_SAMPLE_V6_WORD_COUNT`） |
+| `sampleHz` | 20..23 | 4 | `u32 LE` | `100`（100 Hz 固定采样率） |
+| `stepHz` | 24..27 | 4 | `u32 LE` | `500 \| 1000 \| 2000` |
+| `flags` | 28..31 | 4 | `u32 LE` | `bit 0`: `mode`（`0 = steady_trim`, `1 = dynamic`）；`bit 1`: `sourceKind`（`0 = live-experiment`, `1 = imported-file`）；`bits 2..31`: 保留位 MUST 写 `0` |
+| `metaJsonByteLength` | 32..35 | 4 | `u32 LE` | UTF-8 JSON 元数据区精确字节数（`> 0`） |
+| `payloadByteOffset` | 36..39 | 4 | `u32 LE` | `((48 + metaJsonByteLength + 7) & !7)`，严格 8 字节对齐 |
+| `totalFrameWords` | 40..43 | 4 | `u32 LE` | `∑ track[i].sampleCount × 174` |
+| `totalTelemetryWords` | 44..47 | 4 | `u32 LE` | `∑ track[i].sampleCount × 84` |
+
+#### 分段排列、对齐填充与零拷贝不变量
+
+1. **`[48 .. 48 + metaJsonByteLength)`**：合法 UTF-8 编码的 `EpisodeBundleMetaV1` JSON 文本（小驼峰字段名，零浮点大数组；Rust 侧沿用零 serde `JsonWriter` 输出）。`meta.mode`、`meta.sourceKind`、`meta.stepHz`、`meta.sampleHz`、`meta.tracks.length` MUST 与二进制文件头严格一致。
+2. **`[48 + metaJsonByteLength .. payloadByteOffset)`**：`0..7` 字节对齐填充区，**所有填充字节 MUST 为 `0x00`**；解码器遇非零填充立即拒绝（`E_BAD_MESSAGE`）。
+3. **`[payloadByteOffset .. totalBytes)`**：连续小端 IEEE-754 binary64 数值载荷区，总字节数严格等于 `payloadByteOffset + (totalFrameWords + totalTelemetryWords) × 8`（禁止截断或尾部冗余字节）。按 Track 下标 `i = 0 .. trackCount - 1` 顺序连续紧排：
+   - Track `i` 的 `framesF64`：起始词偏移 `frameWordOffset`（相对 `payloadByteOffset`，单位 `f64` 词 = 8 B），长度 `sampleCount_i × 174` 词；每采样点 `k` 为 `144` 词 `Core` + `30` 词 `Extension`；
+   - 紧随其后为 Track `i` 的 `telemetryF64`：起始词偏移 `telemetryWordOffset = frameWordOffset + sampleCount_i × 174`，长度 `sampleCount_i × 84` 词（`TELEMETRY_SAMPLE_V6_LAYOUT`）；
+   - 下一条 Track 紧接在 `telemetryWordOffset + sampleCount_i × 84` 开始，无间隙、无重叠，Track `id` 在容器内唯一且非空。
+4. **零拷贝与非法输入拒绝规则**：
+   - 解码器直接以 `new Float64Array(buffer, baseOffset + payloadByteOffset + wordOffset * 8, wordLen)` 创建零拷贝子视图（大端宿主回退按小端 `DataView` 读出）；
+   - 若输入为 `Uint8Array` 且 `input.byteOffset % 8 !== 0`（无法构造 8 字节对齐零拷贝 `Float64Array` 视图），或 backing buffer 已 detached，或 `payloadByteOffset % 8 !== 0`，或 `sampleCount > 6001`，或 `steady_trim` 且无 `failureReason` 时 `sampleCount !== 1`，或 `divergedAtSample` 超出 `[0, sampleCount]`，MUST 立即抛出 `ProtocolException`（`E_BUFFER_DETACHED` / `E_PROTOCOL_VERSION` / `E_BAD_MESSAGE`）。
+
+### 16.2 零分配帧间姿态插值规范（`evaluateEpisodeFrameAtTime`）
+
+主线程时间游标通过纯函数 `evaluateEpisodeFrameAtTime(framesF64, sampleCount, sampleHz, tSec, snapToSample, outCore, outExt)` 直接写入调用方预分配的 `outCore (144 × f64)` 与 `outExt (30 × f64)`，**热路径严格零堆分配**（禁止 `new Float64Array` / `subarray` / 临时对象）：
+
+1. **边界钳制与定格吸附**：
+   - `sampleCount === 1`、`Number.isNaN(tSec)`、`tSec <= 0`（含 `-Infinity`）→ 原样整帧拷贝第 `0` 样本；
+   - `tSec >= (sampleCount - 1) / sampleHz`（含 `+Infinity`）→ 原样整帧拷贝第 `sampleCount - 1` 样本；
+   - `snapToSample === true` → 原样整帧拷贝最近样本 `clamp(Math.round(tSec * sampleHz), 0, sampleCount - 1)`；
+   - `snapToSample === false` 且 `|tSec * sampleHz - Math.round(tSec * sampleHz)| <= 1e-11` → 原样整帧拷贝该整数样本（消除 `29 / 100 * 100` 类浮点舍入导致离散标志位退格及 `0 * NaN` 污染）。
+2. **离散/枚举/版本号字段（MUST 保持左端 `idx0` 原值，严禁插值）**：
+   - Core `[0]` `frame_seq`（`readFrameHeader` 强校验安全正整数）
+   - Core `[2]` `geometry_revision`
+   - Core `[3]` `setup_revision`
+   - Core `[4]` `solver_flags`
+   - Core `[134..137]` `tire_status_code[0..3]`
+   - Extension `[0..29]` 无离散字段。
+3. **最短弧归一化四元数插值 `nlerp`（`[w, x, y, z]`，当 `dot(a, b) < 0` 时对 `b` 取反后线性混合并单位化）**：
+   - Core `[8..11]` `body_quat`
+   - Core `[34..37]` `wheel_quat[0]`（FL）
+   - Core `[38..41]` `wheel_quat[1]`（FR）
+   - Core `[42..45]` `wheel_quat[2]`（RL）
+   - Core `[46..49]` `wheel_quat[3]`（RR）
+4. **跨 `±180°` 最短角插值与 `NaN` 容忍字段**：
+   - Extension `[6..8]` `euler_deg[0..2]`（`[roll, pitch, yaw]`）按 `(-180, 180]` 最短角差插值并规约回 `(-180, 180]`；`wheel_angle[4]` 为累计连续转角，保持普通线性 `lerp`。
+   - 其余连续物理量执行 `va + (vb - va) * alpha`；对允许 quiet `NaN` 的诊断槽（Core `motion_ratio[4]` `[86..89]` 与 Extension `rocker_residual_mm[4]` `[13..16]`）及任意非有限端点，任一端非有限时保持左端 `va` 不传播污染。
+
+### 16.3 双状态机、激励激活判定与 Worker 分片求解共享契约
+
+- **纯函数 `hasActiveExcitation(program)`**：当且仅当 `program` 非空且至少存在一条非 `null` 叶子曲线（`road.corners[0..3]`、`grip.corners[0..3]`、`aero.clScale`、`aero.copDeltaPct`、`driver.steerDeg`、`driver.throttle`、`driver.brake`）时返回 `true`；仅含全 `null` 通道外壳时返回 `false`，进入 `SteadyTrim` 快速路径。
+- **Worker 消息与缓存旁路扩展**：新增请求类型 `'episodeSolve' | 'episodeCancel' | 'episodeDecodeReplay'` 与响应类型 `'episodeProgress' | 'episodeComplete' | 'episodeCancelled'`；其中 `'episodeSolve'` 与 `'episodeDecodeReplay'` 携带多 MB `Transferable` `ArrayBuffer`，MUST 加入 `CACHE_BYPASS_REQUEST_TYPES` 严格绕过 `MAX_CACHED_RESPONSES = 128` 响应缓存。
+- **状态机 B 几何快照完备性**：`TrackGeometrySnapshot` 严格覆盖 `@fs01/renderer` 读取的全部已求解车辆/环境只读字段（完整 `SpecV3`、`SetupV3` 7 项渲染字段 `fuelMass / frontWeightPct / cgHeight / cgLateral / arbFront / arbRear / tireCompound`、`slope / bank / venue` 及可选 `configSnapshot` 供外部回放克隆编辑），彻底隔绝草稿 `RigConfigV3` 与 `input.steerDeg`。
+
+```ts
+export type EpisodeMode = 'steady_trim' | 'dynamic';
+export type EpisodeSourceKind = 'live-experiment' | 'imported-file';
+export type EpisodeStatus = 'ready' | 'solving' | 'dirty' | 'partial_diverged' | 'error';
+export type EpisodePlayState = 'paused' | 'playing';
+
+export type ViewportCameraPreset =
+  | 'threeQuarter'
+  | 'side'
+  | 'front'
+  | 'rear'
+  | 'top'
+  | 'portrait'
+  | 'inspectSteering'
+  | 'inspectDrivetrain'
+  | 'inspectArb'
+  | 'inspectArbRear';
+
+export type ViewportCameraProjection = 'perspective' | 'orthographic';
+
+export interface TrackSetupRenderSnapshot {
+  fuelMass: number;
+  frontWeightPct: number;
+  cgHeight: number;
+  cgLateral: number;
+  arbFront: number;
+  arbRear: number;
+  tireCompound: TireCompound;
+}
+
+export interface EpisodeTrackConfigSnapshot {
+  spec: SpecV3;
+  setup: SetupV3;
+  condition: ConditionV3;
+  input?: InputV3 | null;
+}
+
+export interface TrackGeometrySnapshot {
+  spec: SpecV3;
+  setup: TrackSetupRenderSnapshot;
+  slope: number;
+  bank: number;
+  venue: Venue;
+  configSnapshot?: EpisodeTrackConfigSnapshot | null;
+}
+
+export interface EpisodeTrackSpec {
+  id: string;
+  label: string;
+  spec: SpecV3;
+  setup: SetupV3;
+}
+
+export interface ViewportOverlayVisibility {
+  opaqueBody: boolean;
+  elasticLayer: boolean;
+  linkageLayer: boolean;
+  showLabels: boolean;
+  showLoads: boolean;
+  showTireForces: boolean;
+  showCG: boolean;
+  showAeroCoP: boolean;
+  showAeroFlow: boolean;
+}
+
+export interface ViewportObserverState extends ViewportOverlayVisibility {
+  cameraMode: CameraMode;
+  cameraPreset: ViewportCameraPreset | null;
+  cameraProjection: ViewportCameraProjection;
+  showBrakeGlow: boolean;
+  showSparks: boolean;
+  showTireMarks: boolean;
+  units: LoadUnit;
+  graphics: GraphicsSettingsV1;
+}
+
+export interface TimelineTransportState {
+  playState: EpisodePlayState;
+  cursorTimeS: number;
+  cursorSampleIndex: number;
+  durationS: number;
+  activeDurationS: number;
+  loop: boolean;
+  playbackRate: PlaybackRate;
+  focusTrackId: string | null;
+}
+
+export interface EpisodeTrackMetaV1 {
+  id: string;
+  label: string;
+  sampleCount: number;
+  frameWordOffset: number;
+  telemetryWordOffset: number;
+  activeDurationS: number;
+  totalDurationS: number;
+  truncatedByStop: boolean;
+  truncatedDistanceM: number | null;
+  divergedAtSample: number | null;
+  failureReason: string | null;
+  geometrySnapshot: TrackGeometrySnapshot;
+  staticFeatures: StaticFeatures | null;
+  summary: ManeuverSummaryV1 | null;
+}
+
+export interface EpisodeBundleMetaV1 {
+  episodeEpoch: number;
+  mode: EpisodeMode;
+  sourceKind: EpisodeSourceKind;
+  stepHz: StepHz;
+  sampleHz: 100;
+  tracks: EpisodeTrackMetaV1[];
+}
+
+export interface EpisodeTrackDataV1 {
+  id: string;
+  label: string;
+  sampleCount: number;
+  activeDurationS: number;
+  totalDurationS: number;
+  truncatedByStop: boolean;
+  truncatedDistanceM: number | null;
+  divergedAtSample: number | null;
+  failureReason: string | null;
+  geometrySnapshot: TrackGeometrySnapshot;
+  staticFeatures: StaticFeatures | null;
+  summary: ManeuverSummaryV1 | null;
+  framesF64: Float64Array;
+  telemetryF64: Float64Array;
+}
+
+export interface EpisodeBundleV1 {
+  version: 1;
+  episodeEpoch: number;
+  mode: EpisodeMode;
+  sourceKind: EpisodeSourceKind;
+  stepHz: StepHz;
+  sampleHz: 100;
+  frameStride: 174;
+  telemetryStride: 84;
+  buffer: ArrayBufferLike;
+  byteOffset: number;
+  byteLength: number;
+  tracks: EpisodeTrackDataV1[];
+}
+
+export interface EpisodeTrackEncodeInput {
+  id: string;
+  label: string;
+  sampleCount: number;
+  activeDurationS: number;
+  totalDurationS: number;
+  truncatedByStop: boolean;
+  truncatedDistanceM?: number | null;
+  divergedAtSample: number | null;
+  failureReason: string | null;
+  geometrySnapshot: TrackGeometrySnapshot;
+  staticFeatures: StaticFeatures | null;
+  summary: ManeuverSummaryV1 | null;
+  framesF64: Float64Array;
+  telemetryF64: Float64Array;
+}
+
+export interface EpisodeBundleEncodeInput {
+  episodeEpoch: number;
+  mode: EpisodeMode;
+  sourceKind: EpisodeSourceKind;
+  stepHz: StepHz;
+  sampleHz?: 100;
+  tracks: readonly EpisodeTrackEncodeInput[];
+}
+
+export interface EpisodeSolveRequest {
+  episodeEpoch: number;
+  tracks: EpisodeTrackSpec[];
+  condition: ConditionV3;
+  program: ExcitationProgramV1 | null;
+  input?: InputV3 | null;
+  durationS?: number | null;
+  stepHz: StepHz;
+  seed: number;
+  chunkSamples?: number;
+}
+
+export interface EpisodeProgressChunk {
+  episodeEpoch: number;
+  trackIndex: number;
+  trackId: string;
+  startSampleIndex: number;
+  chunkSampleCount: number;
+  solvedSampleCount: number;
+  totalSampleCount: number;
+  progress: number;
+  framesBuffer?: ArrayBuffer | null;
+  telemetryBuffer?: ArrayBuffer | null;
+}
+
+export interface EpisodeSolveComplete {
+  episodeEpoch: number;
+  status: 'ready' | 'partial_diverged';
+  bundleBuffer: ArrayBuffer;
+  solveDurationMs?: number;
+}
+
+export interface EpisodeCancelRequest {
+  episodeEpoch: number;
+}
+
+export interface EpisodeCancelAck {
+  episodeEpoch: number;
+  cancelled: boolean;
+}
+
+export interface EpisodeDecodeReplayRequest {
+  episodeEpoch: number;
+  data: ArrayBuffer;
+  fileName?: string | null;
 }
 ```
 
