@@ -284,12 +284,33 @@ async function main() {
       await new Promise((r) => setTimeout(r, 40));
       const layersOpen = Boolean(document.getElementById('layersPopover'));
       const summaryAutoClosed = !document.getElementById('summaryPopover');
+      const opaqueBtn = document.querySelector('#layerCheckList [data-layer="opaqueBody"]');
       const linkageBtn = document.querySelector('#layerCheckList [data-layer="linkageLayer"]');
+      const opaqueInitial = opaqueBtn?.getAttribute('aria-pressed');
       const beforePressed = linkageBtn?.getAttribute('aria-pressed');
       linkageBtn?.click();
       await new Promise((r) => setTimeout(r, 40));
       const afterPressed = linkageBtn?.getAttribute('aria-pressed');
+      const opaqueAfterLinkage = opaqueBtn?.getAttribute('aria-pressed');
+      opaqueBtn?.click();
+      await new Promise((r) => setTimeout(r, 40));
+      const opaqueAfterToggle = opaqueBtn?.getAttribute('aria-pressed');
+      const linkageAfterOpaque = linkageBtn?.getAttribute('aria-pressed');
+      opaqueBtn?.click();
+      await new Promise((r) => setTimeout(r, 40));
       document.getElementById('btnLayersPop')?.click();
+
+      const frontBtn = document.querySelector('.rig-cam-bar [data-cam="front"]');
+      frontBtn?.click();
+      await new Promise((r) => setTimeout(r, 40));
+      const cameraAfterFront = store.rigViewport.cameraPreset();
+      const stampRect = document.querySelector('.rig-bl-stamp')?.getBoundingClientRect();
+      const camBarRect = document.querySelector('.rig-cam-bar')?.getBoundingClientRect();
+      const camBarNoOverlap = Boolean(
+        stampRect && camBarRect && (stampRect.right + 4 <= camBarRect.left || camBarRect.bottom <= stampRect.top),
+      );
+      document.querySelector('.rig-cam-bar [data-cam="threeQuarter"]')?.click();
+      await new Promise((r) => setTimeout(r, 40));
 
       // Verify 17-OBB analytical picking stats (zero THREE.Raycaster).
       const vp = document.getElementById('viewport');
@@ -308,7 +329,14 @@ async function main() {
           && freqText.includes('Hz')
           && layersOpen
           && summaryAutoClosed
+          && opaqueInitial === 'true'
           && beforePressed !== afterPressed
+          && opaqueAfterLinkage === 'true'
+          && opaqueAfterToggle === 'false'
+          && linkageAfterOpaque === afterPressed
+          && Boolean(frontBtn)
+          && cameraAfterFront === 'front'
+          && camBarNoOverlap
           && Boolean(canvas && canvasRect && canvasRect.width > 300 && canvasRect.height > 200)
           && pickStats.obbCount === 17
           && Boolean(fb && fb.core.length === 144 && fb.extension.length === 30),
@@ -317,8 +345,14 @@ async function main() {
         freqText,
         layersOpen,
         summaryAutoClosed,
+        opaqueInitial,
         beforePressed,
         afterPressed,
+        opaqueAfterLinkage,
+        opaqueAfterToggle,
+        linkageAfterOpaque,
+        cameraAfterFront,
+        camBarNoOverlap,
         pickStats,
       };
     })()`);
@@ -522,6 +556,7 @@ async function main() {
         surfaceGrip: store.excitationTabs.condition().surfaceGrip,
         speedKph: store.excitationTabs.condition().speedKph,
         playbackRate: store.playbackRate(),
+        opaqueBody: store.rigViewport.overlayVisibility().opaqueBody,
         probe: window.__FS01_R4_PROBE__.snapshot(),
       };
     })()`);
@@ -534,6 +569,7 @@ async function main() {
         && migrationCheck.surfaceGrip === 1.25
         && migrationCheck.speedKph === 190
         && migrationCheck.playbackRate === 0.5
+        && migrationCheck.opaqueBody === false
         && migrationCheck.probe.canvas2dTextureUploads === 0,
       migrationCheck,
     );

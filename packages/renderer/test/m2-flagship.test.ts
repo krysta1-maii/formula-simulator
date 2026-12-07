@@ -872,6 +872,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       linkageLayer: true,
     });
     expect(vis).toEqual({
+      opaqueBody: true,
       showLabels: true,
       showLoads: false,
       showTireForces: true,
@@ -988,22 +989,30 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     const car = engine.getCar() as any;
     expect(car).toBeTruthy();
 
-    const assertForceLayersSynced = (expected: { elasticLayer: boolean; linkageLayer: boolean }) => {
+    const assertForceLayersSynced = (
+      expected: { elasticLayer: boolean; linkageLayer: boolean },
+      expectedOpaqueBody = true,
+    ) => {
       expect(engine.getForceLayers()).toEqual(expected);
       expect(engine.getOverlayVisibility().elasticLayer).toBe(expected.elasticLayer);
       expect(engine.getOverlayVisibility().linkageLayer).toBe(expected.linkageLayer);
+      expect(engine.getOverlayVisibility().opaqueBody).toBe(expectedOpaqueBody);
       expect(car.getForceLayers()).toEqual(expected);
+      expect(car.getBodyOpaque()).toBe(expectedOpaqueBody);
       expect(car.suspension.getForceLayers()).toEqual(expected);
-      expect(car.suspension.meshes.internalKit.parent.visible).toBe(expected.elasticLayer);
+      expect(car.suspension.getBodyOpaque()).toBe(expectedOpaqueBody);
+      expect(car.suspension.meshes.internalKit.parent.visible).toBe(
+        expected.elasticLayer || !expectedOpaqueBody,
+      );
     };
 
-    // Enable Layer 1 (elastic force X-ray)
+    // Enable Layer 1 (elastic force layer) without changing opaqueBody
     engine.setForceLayers({ elasticLayer: true });
-    assertForceLayersSynced({ elasticLayer: true, linkageLayer: false });
+    assertForceLayersSynced({ elasticLayer: true, linkageLayer: false }, true);
 
     // Toggling labels without specifying elasticLayer must NOT reset car/suspension elasticLayer
     engine.setOverlayVisibility({ showLabels: true });
-    assertForceLayersSynced({ elasticLayer: true, linkageLayer: false });
+    assertForceLayersSynced({ elasticLayer: true, linkageLayer: false }, true);
 
     // Applying config whose legacy view.xray === false must NOT clobber active elasticLayer
     engine.applyConfig({
@@ -1011,17 +1020,19 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       spec: { ...DEFAULT_RIG_CONFIG.spec, wheelbase: 3.52 },
       view: { ...DEFAULT_RIG_CONFIG.view, xray: false },
     });
-    assertForceLayersSynced({ elasticLayer: true, linkageLayer: false });
+    assertForceLayersSynced({ elasticLayer: true, linkageLayer: false }, true);
 
-    // Layer 2 only (elasticLayer: false, linkageLayer: true) followed by applyView({ xray: true })
-    // (as workstation.ts does when xray = elasticLayer || linkageLayer) must not re-enable elasticLayer
+    // Layer 2 only (elasticLayer: false, linkageLayer: true) keeps opaqueBody true & internalGroup hidden,
+    // and a subsequent applyView({ xray: true }) enables cutaway (opaqueBody: false) without re-enabling elasticLayer
     engine.setForceLayers({ elasticLayer: false, linkageLayer: true });
+    assertForceLayersSynced({ elasticLayer: false, linkageLayer: true }, true);
     engine.applyView({ ...DEFAULT_RIG_CONFIG.view, xray: true });
-    assertForceLayersSynced({ elasticLayer: false, linkageLayer: true });
+    assertForceLayersSynced({ elasticLayer: false, linkageLayer: true }, false);
 
     engine.dispose();
 
-    // Separate fresh engine: legacy applyView({ xray: true }) without setForceLayers syncs engine.forceLayers too
+    // Separate fresh engine: applyView({ xray: true }) toggles pure cutaway (opaqueBody: false)
+    // and reveals internal suspension mechanisms WITHOUT turning on elasticLayer
     const legacyEngine = await createRendererEngine({
       container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
       width: 1280,
@@ -1034,14 +1045,165 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     });
     const legacyCar = legacyEngine.getCar() as any;
     legacyEngine.applyView({ ...DEFAULT_RIG_CONFIG.view, xray: true });
-    expect(legacyEngine.getForceLayers()).toEqual({ elasticLayer: true, linkageLayer: false });
-    expect(legacyCar.getForceLayers()).toEqual({ elasticLayer: true, linkageLayer: false });
-    expect(legacyCar.suspension.getForceLayers()).toEqual({ elasticLayer: true, linkageLayer: false });
+    expect(legacyEngine.getOverlayVisibility().opaqueBody).toBe(false);
+    expect(legacyCar.getBodyOpaque()).toBe(false);
+    expect(legacyCar.suspension.getBodyOpaque()).toBe(false);
+    expect(legacyCar.suspension.meshes.internalKit.parent.visible).toBe(true);
+    expect(legacyCar.suspension.meshes.cylinders.parent.visible).toBe(true);
+    expect(legacyEngine.getForceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
+    expect(legacyCar.getForceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
+    expect(legacyCar.suspension.getForceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
 
     legacyEngine.dispose();
     assets.dispose();
     expect(engine.lifecycle.getStats().leakCount).toBe(0);
     expect(legacyEngine.lifecycle.getStats().leakCount).toBe(0);
+  });
+
+  it('ISSUE-02: opaqueBody cutaway is orthogonal to elasticLayer & linkageLayer across materials, internal visibility, OBB picking, and applyView()', async () => {
+    const assets = await loadRealAssetsForTests();
+    const mockRenderer = createMockWebGpuRenderer({
+      isWebGPURenderer: true,
+      maxTextureDimension2D: 8192,
+    });
+
+    const engine = await createRendererEngine({
+      container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
+      width: 1280,
+      height: 720,
+      devicePixelRatio: 1.0,
+      assets,
+      renderBackend: 'webgpu',
+      rendererFactory: { create: () => mockRenderer },
+      initialConfig: DEFAULT_RIG_CONFIG,
+    });
+
+    const car = engine.getCar() as any;
+    expect(car).toBeTruthy();
+
+    const { shellPaint, shellPaintDeep, shellCarbon, textDecals, accents, shadowParts, steeringWheel, radiators } =
+      car.bodyMeshes;
+    const internalGroup = car.suspension.meshes.internalKit.parent;
+    const internalRoad = car.suspension.meshes.cylinders.parent;
+    const wishbonesMat = car.suspension.meshes.wishbones.material;
+    const rodsMat = car.suspension.meshes.rods.material;
+
+    // Helper: aim engine camera from below front-left damper through exterior floor plank to test X-ray OBB priority
+    const frontDamper = engine.getSubsystemObbs().find((o) => o.id === 'front-damper-fl')!;
+    const { core, extension } = makeHighSpeedYawedFrame({ bx: 0, by: 0.34, bz: 0, yawRad: 0, pitchRad: 0, rollRad: 0 });
+    car.applyFrame(core, extension, DEFAULT_RIG_CONFIG);
+    engine.scene.updateMatrixWorld(true);
+    const chassisMatrix = car.bodyPivot.matrixWorld as THREE.Matrix4;
+    const damperWorld = new THREE.Vector3(
+      frontDamper.center[0],
+      frontDamper.center[1],
+      frontDamper.center[2],
+    ).applyMatrix4(chassisMatrix);
+    const cam = engine.cameraController.camera as THREE.PerspectiveCamera;
+    cam.position.set(damperWorld.x, damperWorld.y - 1.5, damperWorld.z);
+    cam.lookAt(damperWorld);
+    cam.updateMatrixWorld(true);
+    cam.updateProjectionMatrix();
+
+    // Baseline: opaque body, both force layers off
+    expect(engine.getOverlayVisibility().opaqueBody).toBe(true);
+    expect(car.getBodyOpaque()).toBe(true);
+    expect(shellPaint.material).not.toBe(shellPaint.userData.xrayMaterial);
+    expect(textDecals.visible).toBe(true);
+    expect(internalGroup.visible).toBe(false);
+    expect(internalRoad.visible).toBe(false);
+    expect(engine.hoverSubsystem(640, 360)).toBe('rideAndBumpStop');
+    expect(engine.pickSubsystem(640, 360)).toBe('rideAndBumpStop');
+
+    // 1. Pure X-ray cutaway (opaqueBody: false, elasticLayer: false, linkageLayer: false):
+    //    fades body shells, hides opaque decals/details, shows internal suspension mechanisms,
+    //    keeps outer wishbones/rods undimmed, and enables X-ray OBB picking.
+    const pureCutaway = engine.setOverlayVisibility({ opaqueBody: false });
+    expect(pureCutaway.opaqueBody).toBe(false);
+    expect(pureCutaway.elasticLayer).toBe(false);
+    expect(pureCutaway.linkageLayer).toBe(false);
+    expect(car.getBodyOpaque()).toBe(false);
+    expect(shellPaint.material).toBe(shellPaint.userData.xrayMaterial);
+    expect(shellPaintDeep.material).toBe(shellPaintDeep.userData.xrayMaterial);
+    expect(shellCarbon.material).toBe(shellCarbon.userData.xrayMaterial);
+    expect(textDecals.visible).toBe(false);
+    expect(accents.visible).toBe(false);
+    expect(shadowParts.visible).toBe(false);
+    expect(steeringWheel.visible).toBe(false);
+    expect(radiators.visible).toBe(false);
+    expect(internalGroup.visible).toBe(true);
+    expect(internalRoad.visible).toBe(true);
+    expect(wishbonesMat.transparent).toBe(false);
+    expect(rodsMat.transparent).toBe(false);
+    expect(engine.hoverSubsystem(640, 360)).toBe('frontDamper');
+    expect(engine.pickSubsystem(640, 360)).toBe('frontDamper');
+
+    // 2. Opaque body + linkage layer (opaqueBody: true, linkageLayer: true, elasticLayer: false):
+    //    body shell stays solid opaque, outer 6-rod linkage forces color wishbones/rods,
+    //    internal group stays hidden, and OBB picking hits exterior body instead of penetrating.
+    const opaqueLinkage = engine.setOverlayVisibility({ opaqueBody: true, linkageLayer: true });
+    expect(opaqueLinkage.opaqueBody).toBe(true);
+    expect(opaqueLinkage.elasticLayer).toBe(false);
+    expect(opaqueLinkage.linkageLayer).toBe(true);
+    car.applyFrame(core, extension, DEFAULT_RIG_CONFIG);
+    expect(shellPaint.material).not.toBe(shellPaint.userData.xrayMaterial);
+    expect(shellPaintDeep.material).not.toBe(shellPaintDeep.userData.xrayMaterial);
+    expect(shellCarbon.material).not.toBe(shellCarbon.userData.xrayMaterial);
+    expect(textDecals.visible).toBe(true);
+    expect(accents.visible).toBe(true);
+    expect(shadowParts.visible).toBe(true);
+    expect(steeringWheel.visible).toBe(true);
+    expect(radiators.visible).toBe(true);
+    expect(internalGroup.visible).toBe(false);
+    expect(internalRoad.visible).toBe(false);
+    expect(wishbonesMat.transparent).toBe(false);
+    const wishForceAttr = car.suspension.meshes.wishbones.geometry.getAttribute(
+      'aForceRgba',
+    ) as THREE.InstancedBufferAttribute;
+    expect(wishForceAttr.getW(0)).toBeGreaterThan(0.5);
+    expect(engine.pickSubsystem(640, 360)).toBe('rideAndBumpStop');
+
+    // 3. setForceLayers() must NOT overwrite opaqueBody or view.xray, and elasticLayer alone
+    //    still dims outer rods (dimOuter = elasticLayer && !linkageLayer) while preserving opaqueBody.
+    engine.setForceLayers({ elasticLayer: true, linkageLayer: false });
+    expect(engine.getOverlayVisibility().opaqueBody).toBe(true);
+    expect(car.getBodyOpaque()).toBe(true);
+    expect(shellPaint.material).not.toBe(shellPaint.userData.xrayMaterial);
+    expect(internalGroup.visible).toBe(true);
+    expect(internalRoad.visible).toBe(true);
+    expect(wishbonesMat.transparent).toBe(true);
+    expect(rodsMat.transparent).toBe(true);
+
+    // 4. Independent toggling via setOverlayVisibility preserves the other two flags across applyView()
+    engine.setOverlayVisibility({ opaqueBody: false });
+    expect(engine.getOverlayVisibility()).toMatchObject({
+      opaqueBody: false,
+      elasticLayer: true,
+      linkageLayer: false,
+    });
+    // Conflicting applyView({ xray: false }) must preserve active opaqueBody override & force layers
+    engine.applyView({ ...DEFAULT_RIG_CONFIG.view, xray: false, showLabels: true });
+    expect(engine.getOverlayVisibility()).toMatchObject({
+      opaqueBody: false,
+      elasticLayer: true,
+      linkageLayer: false,
+      showLabels: true,
+    });
+    expect(car.getBodyOpaque()).toBe(false);
+    expect(shellPaint.material).toBe(shellPaint.userData.xrayMaterial);
+    expect(car.getForceLayers()).toEqual({ elasticLayer: true, linkageLayer: false });
+
+    // getDrawCallEstimate() must restore exact opaqueBody & forceLayers state
+    const est = car.getDrawCallEstimate();
+    expect(est.normal).toBeLessThanOrEqual(28);
+    expect(est.xray).toBeLessThanOrEqual(28);
+    expect(car.getBodyOpaque()).toBe(false);
+    expect(shellPaint.material).toBe(shellPaint.userData.xrayMaterial);
+    expect(car.getForceLayers()).toEqual({ elasticLayer: true, linkageLayer: false });
+
+    engine.dispose();
+    assets.dispose();
+    expect(engine.lifecycle.getStats().leakCount).toBe(0);
   });
 
   it('P1-7 regression: X-ray OBB picking is symmetric and order-independent so near exterior OBBs beat distant internal OBBs', () => {

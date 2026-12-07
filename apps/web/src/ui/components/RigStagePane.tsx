@@ -16,10 +16,11 @@ interface CameraOption {
 
 const COMPACT_CAMERA_PRESETS: readonly CameraOption[] = [
   { id: 'threeQuarter', label: '整车3/4' },
-  { id: 'inspectSteering', label: '前悬微距' },
-  { id: 'inspectArbRear', label: '后悬微距' },
+  { id: 'front', label: '前视' },
   { id: 'side', label: '侧视' },
   { id: 'top', label: '俯视' },
+  { id: 'inspectSteering', label: '前悬微距' },
+  { id: 'inspectArbRear', label: '后悬微距' },
 ];
 
 function clampPct(v: number): number {
@@ -217,7 +218,7 @@ export function RigStagePane() {
       <Show when={rig.layersPopoverOpen()}>
         <div id="layersPopover" class="rig-popover layers-pop" role="region" aria-label="图层与空间标注控制">
           <div class="pop-head">
-            <span class="pop-head-title">双层受力透视与空间标注</span>
+            <span class="pop-head-title">图层、车身透视与空间标注</span>
             <button
               type="button"
               class="pop-close"
@@ -228,6 +229,27 @@ export function RigStagePane() {
             </button>
           </div>
           <div class="pop-body" id="layerCheckList">
+            <button
+              type="button"
+              class="layer-row"
+              data-layer="opaqueBody"
+              aria-pressed={layers().opaqueBody}
+              title="取消勾选即切换为 X 光半透明车身透视（快捷键 X），可独立观察车内悬挂机构"
+              onClick={() => rig.setOverlayVisibility({ opaqueBody: !layers().opaqueBody })}
+            >
+              <span class="layer-row-left">
+                <span
+                  class="layer-swatch"
+                  style={{
+                    background: layers().opaqueBody ? '#D8DCE2' : 'rgba(96, 168, 255, 0.35)',
+                    'border-color': layers().opaqueBody ? 'var(--border-strong)' : '#60A8FF',
+                  }}
+                />
+                渲染不透明车身轮廓 (关=X光透视)
+              </span>
+              <span class={layers().opaqueBody ? 'sq-check checked' : 'sq-check'}>✓</span>
+            </button>
+
             <button
               type="button"
               class="layer-row"
@@ -421,17 +443,18 @@ export function RigStagePane() {
         <span>
           v0 = <b id="rigStampV">{excTabs.condition().speedKph.toFixed(0)} km/h</b>
         </span>
-        <span style={{ color: 'var(--text-muted)' }}>SE(2) 滚动转鼓 + 七柱台架</span>
+        <span class="rig-bl-subtitle">SE(2) 滚动转鼓 + 七柱台架</span>
       </div>
 
       {/* Bottom-Right Compact Camera Switcher */}
       <div class="rig-cam-bar" role="group" aria-label="台架相机视角切换">
         <For each={COMPACT_CAMERA_PRESETS}>
-          {(cam) => (
+          {(cam, idx) => (
             <button
               type="button"
               data-cam={cam.id}
               class={rig.cameraPreset() === cam.id ? 'cam-btn active' : 'cam-btn'}
+              title={`${cam.label}视角（快捷键 ${idx() + 1}）`}
               onClick={() => rig.setCameraPreset(cam.id)}
             >
               {cam.label}
@@ -442,7 +465,8 @@ export function RigStagePane() {
           id="btnCamProjection"
           type="button"
           class={rig.cameraProjection() === 'orthographic' ? 'cam-btn active' : 'cam-btn'}
-          title="切换透视 / 正交投影"
+          title="切换相机投影方式：透视投影 / 正交投影"
+          aria-label="切换相机投影方式：透视投影 / 正交投影"
           onClick={() =>
             rig.setCameraProjection(
               rig.cameraProjection() === 'perspective' ? 'orthographic' : 'perspective',

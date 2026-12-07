@@ -275,7 +275,8 @@ async function createMockRenderer(opts: RendererInitOptions): Promise<RendererEn
   canvas.style.height = '100%';
   opts.container.appendChild(canvas);
 
-  let forceLayers = { elasticLayer: true, linkageLayer: false };
+  let forceLayers = { elasticLayer: false, linkageLayer: false };
+  let opaqueBody = true;
   let hovered: SubsystemId | null = null;
   let gfxTelemetry = {
     backend: 'webgpu' as const,
@@ -311,6 +312,9 @@ async function createMockRenderer(opts: RendererInitOptions): Promise<RendererEn
     setCameraPreset() {},
     setCameraProjection() {},
     setOverlayVisibility(patch: Record<string, unknown>) {
+      if (typeof patch.opaqueBody === 'boolean') {
+        opaqueBody = patch.opaqueBody;
+      }
       if (typeof patch.elasticLayer === 'boolean' || typeof patch.linkageLayer === 'boolean') {
         forceLayers = {
           elasticLayer: typeof patch.elasticLayer === 'boolean' ? patch.elasticLayer : forceLayers.elasticLayer,
@@ -318,6 +322,7 @@ async function createMockRenderer(opts: RendererInitOptions): Promise<RendererEn
         };
       }
     },
+    getOverlayVisibility: () => ({ ...forceLayers, opaqueBody }),
     setForceLayers(patch: Partial<typeof forceLayers>) {
       forceLayers = { ...forceLayers, ...patch };
     },

@@ -320,6 +320,8 @@ export interface CarAssembly extends CarAssemblyHandle {
   };
   readonly spec: SpecV3;
   readonly view: ViewV3 | null;
+  setBodyOpaque(opaque: boolean): void;
+  getBodyOpaque(): boolean;
   getBuildStats(): CarBuildStats;
   getDrawCalls(): number;
 }
@@ -666,8 +668,9 @@ export function createCar(options: CreateCarOptions): CarAssembly {
 
   let lastView: ViewV3 | null = null;
   const defaultView = { xray: false, showTires: true, showParts: true, ...(options.initialView ?? {}) } as ViewV3;
+  let opaqueBody = !Boolean(defaultView.xray);
   let forceLayers: ForceVisualizationLayers = {
-    elasticLayer: Boolean(defaultView.xray),
+    elasticLayer: false,
     linkageLayer: false,
   };
 
@@ -686,25 +689,33 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     radiatorMesh.visible = !fadeBody;
   };
 
+  const syncBodyOpacity = (): void => {
+    setXray(!opaqueBody);
+    suspension.setBodyOpaque(opaqueBody);
+  };
+
   const syncForceLayers = (): void => {
-    const fadeBody = forceLayers.elasticLayer || forceLayers.linkageLayer;
-    setXray(fadeBody);
     suspension.setForceLayers(forceLayers);
   };
 
   const applyViewInternal = (
-    view: Pick<ViewV3, 'xray' | 'showTires'> & Partial<ForceVisualizationLayers>,
+    view: Pick<ViewV3, 'xray' | 'showTires'> &
+      Partial<ForceVisualizationLayers> & { readonly opaqueBody?: boolean },
   ): void => {
-    forceLayers = {
-      elasticLayer:
-        typeof view.elasticLayer === 'boolean' ? view.elasticLayer : Boolean(view.xray),
-      linkageLayer:
-        typeof view.linkageLayer === 'boolean' ? view.linkageLayer : forceLayers.linkageLayer,
-    };
-    const fadeBody = forceLayers.elasticLayer || forceLayers.linkageLayer;
-    setXray(fadeBody);
+    opaqueBody =
+      typeof view.opaqueBody === 'boolean' ? view.opaqueBody : !Boolean(view.xray);
+    if (typeof view.elasticLayer === 'boolean' || typeof view.linkageLayer === 'boolean') {
+      forceLayers = {
+        elasticLayer:
+          typeof view.elasticLayer === 'boolean' ? view.elasticLayer : forceLayers.elasticLayer,
+        linkageLayer:
+          typeof view.linkageLayer === 'boolean' ? view.linkageLayer : forceLayers.linkageLayer,
+      };
+    }
+    setXray(!opaqueBody);
     suspension.applyView({
-      xray: forceLayers.elasticLayer,
+      xray: !opaqueBody,
+      opaqueBody,
       elasticLayer: forceLayers.elasticLayer,
       linkageLayer: forceLayers.linkageLayer,
       showTires: view.showTires !== false,
@@ -828,28 +839,38 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     getForceLayers(): ForceVisualizationLayers {
       return { ...forceLayers };
     },
+    setBodyOpaque(opaque: boolean): void {
+      opaqueBody = Boolean(opaque);
+      syncBodyOpacity();
+    },
+    getBodyOpaque(): boolean {
+      return opaqueBody;
+    },
     getLinkageForces() {
       return suspension.getLinkageForces();
     },
     getDrawCallEstimate() {
       const saved = lastView;
+      const prevOpaque = opaqueBody;
       const prevLayers = { ...forceLayers };
       const wasTires = suspension.meshes.tyres.visible;
       forceLayers = { elasticLayer: false, linkageLayer: false };
-      applyViewInternal({ xray: false, showTires: true });
+      applyViewInternal({ xray: false, opaqueBody: true, showTires: true });
       const normal = countVisibleDrawCalls(root);
-      applyViewInternal({ xray: true, showTires: true });
+      applyViewInternal({ xray: true, opaqueBody: false, showTires: true });
       const xray = countVisibleDrawCalls(root);
       const breakdown: Record<string, number> = {};
-      applyViewInternal({ xray: true, showTires: true });
+      applyViewInternal({ xray: true, opaqueBody: false, showTires: true });
       root.traverseVisible((o: any) => {
         if (o.isMesh) breakdown[`xray:${o.name}`] = 1;
       });
-      applyViewInternal({ xray: false, showTires: true });
+      applyViewInternal({ xray: false, opaqueBody: true, showTires: true });
       root.traverseVisible((o: any) => {
         if (o.isMesh) breakdown[o.name] = 1;
       });
+      opaqueBody = prevOpaque;
       forceLayers = prevLayers;
+      syncBodyOpacity();
       syncForceLayers();
       suspension.meshes.tyres.visible = wasTires;
       suspension.meshes.rims.visible = wasTires;

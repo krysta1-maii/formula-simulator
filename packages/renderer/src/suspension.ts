@@ -561,6 +561,7 @@ export interface SuspensionView {
   readonly showTires: boolean;
   readonly elasticLayer?: boolean;
   readonly linkageLayer?: boolean;
+  readonly opaqueBody?: boolean;
 }
 
 export interface SuspensionAssembly {
@@ -591,6 +592,8 @@ export interface SuspensionAssembly {
   getGeometryTier(): GeometryTier;
   setForceLayers(layers: Partial<ForceVisualizationLayers>): void;
   getForceLayers(): ForceVisualizationLayers;
+  setBodyOpaque(opaque: boolean): void;
+  getBodyOpaque(): boolean;
   getLinkageForces(): readonly CornerLinkageForces[];
   setCompoundColor(hex: number): void;
   updateDims(spec: SpecV3): void;
@@ -642,6 +645,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   let geometryTier: GeometryTier = opts.geometryTier ?? 'standard';
   let elasticLayer = false;
   let linkageLayer = false;
+  let opaqueBody = true;
   const linkageSolver = new LinkageForceSolver();
   const linkageMixUniform = uniform(0.0);
   const outerFadeUniform = uniform(1.0);
@@ -1103,7 +1107,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   void FRAME_EXTENSION_OFFSETS;
 
   const syncLayerMaterialState = (): void => {
-    const showInternal = elasticLayer;
+    const showInternal = elasticLayer || !opaqueBody;
     internalGroup.visible = showInternal;
     internalRoad.visible = showInternal;
 
@@ -1810,6 +1814,13 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     getForceLayers(): ForceVisualizationLayers {
       return { elasticLayer, linkageLayer };
     },
+    setBodyOpaque(opaque: boolean): void {
+      opaqueBody = Boolean(opaque);
+      syncLayerMaterialState();
+    },
+    getBodyOpaque(): boolean {
+      return opaqueBody;
+    },
     getLinkageForces(): readonly CornerLinkageForces[] {
       return linkageSolver.results;
     },
@@ -1824,7 +1835,14 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       if (!hasLiveFrame) applyStaticPose();
     },
     applyView(view: SuspensionView): void {
-      elasticLayer = view.elasticLayer ?? Boolean(view.xray);
+      if (typeof view.opaqueBody === 'boolean') {
+        opaqueBody = view.opaqueBody;
+      } else {
+        opaqueBody = !Boolean(view.xray);
+      }
+      if (typeof view.elasticLayer === 'boolean') {
+        elasticLayer = view.elasticLayer;
+      }
       if (typeof view.linkageLayer === 'boolean') {
         linkageLayer = view.linkageLayer;
       }

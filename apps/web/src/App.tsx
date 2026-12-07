@@ -24,10 +24,11 @@ import { createPaneSplitController } from './ui/hooks/pane-split';
 
 const NUMBER_CAMERA_PRESETS: readonly CameraPresetName[] = [
   'threeQuarter',
-  'inspectSteering',
-  'inspectArbRear',
+  'front',
   'side',
   'top',
+  'inspectSteering',
+  'inspectArbRear',
 ];
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -116,9 +117,9 @@ export default function App(props: AppProps = {}) {
         void store.stepFrame('forward');
         event.preventDefault();
       } else if (lower === 'x') {
-        const layers = store.rigViewport.forceLayers();
-        const next = !(layers.elasticLayer && layers.linkageLayer);
-        store.rigViewport.setForceLayers({ elasticLayer: next, linkageLayer: next });
+        const nextOpaque = !store.rigViewport.overlayVisibility().opaqueBody;
+        store.rigViewport.setOverlayVisibility({ opaqueBody: nextOpaque });
+        store.showToast(nextOpaque ? '已恢复不透明车身轮廓' : '已开启 X 光车身透视');
         event.preventDefault();
       } else if (lower === 'r') {
         if (event.shiftKey) {
@@ -128,7 +129,7 @@ export default function App(props: AppProps = {}) {
           store.showToast('相机视角已重置');
         }
         event.preventDefault();
-      } else if (event.key >= '1' && event.key <= '5') {
+      } else if (event.key >= '1' && event.key <= '6') {
         const preset = NUMBER_CAMERA_PRESETS[Number(event.key) - 1];
         if (preset) {
           store.rigViewport.setCameraPreset(preset);

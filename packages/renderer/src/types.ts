@@ -46,6 +46,8 @@ export interface ForceVisualizationLayers {
 }
 
 export interface RendererOverlayVisibility extends ForceVisualizationLayers {
+  /** Whether the outer body shell renders opaque (`true`) or translucent X-ray cutaway (`false`). */
+  readonly opaqueBody: boolean;
   readonly showLabels: boolean;
   readonly showLoads: boolean;
   readonly showTireForces: boolean;
@@ -405,6 +407,8 @@ export interface CarAssemblyHandle {
   getGeometryTier?(): GeometryTier;
   setForceLayers?(layers: Partial<ForceVisualizationLayers>): void;
   getForceLayers?(): ForceVisualizationLayers;
+  setBodyOpaque?(opaque: boolean): void;
+  getBodyOpaque?(): boolean;
   getLinkageForces?(): readonly {
     readonly cornerIndex: 0 | 1 | 2 | 3;
     readonly axialForcesN: Float64Array;

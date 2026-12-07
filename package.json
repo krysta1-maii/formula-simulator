@@ -1,6 +1,6 @@
 {
   "name": "formula-simulator",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "private": true,
   "packageManager": "pnpm@12.5.1",
   "description": "Formula Simulator FS-01 · F1 动态实验台（七柱台架 / 轮胎制动 / 空气动力学与稳态配平）",

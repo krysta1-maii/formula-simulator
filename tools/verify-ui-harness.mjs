@@ -157,8 +157,9 @@ async function main(chromePath) {
     layoutProbe,
   );
 
-  // 2. Verify top-left [ⓘ 车辆摘要] & [👁 图层与标注] popovers inside 3D rig stage.
+  // 2. Verify top-left [ⓘ 车辆摘要] & [👁 图层与标注] popovers, independent opaqueBody toggle, front camera & layout fit.
   const popoverProbe = await browser.evaluateJson(`(() => {
+    const store = window.__FS01_UI_HARNESS__.store;
     const btnSummary = document.getElementById('btnSummaryPop');
     const btnLayers = document.getElementById('btnLayersPop');
     btnSummary?.click();
@@ -167,12 +168,60 @@ async function main(chromePath) {
     const freqText = document.getElementById('summaryModalFreq')?.textContent ?? '';
     btnLayers?.click();
     const layersVisible = Boolean(document.getElementById('layersPopover'));
+    const opaqueRow = document.querySelector('#layerCheckList [data-layer="opaqueBody"]');
     const layerRow = document.querySelector('#layerCheckList [data-layer="linkageLayer"]');
+    const opaqueInitial = opaqueRow?.getAttribute('aria-pressed');
     const beforePressed = layerRow?.getAttribute('aria-pressed');
     layerRow?.click();
     const afterPressed = layerRow?.getAttribute('aria-pressed');
+    const opaqueAfterLinkage = opaqueRow?.getAttribute('aria-pressed');
+    opaqueRow?.click();
+    const opaqueAfterClick = opaqueRow?.getAttribute('aria-pressed');
+    const linkageAfterOpaque = layerRow?.getAttribute('aria-pressed');
+    // Restore opaqueBody via 'x' hotkey and verify toast + state.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+    const opaqueAfterKeyX = opaqueRow?.getAttribute('aria-pressed');
     btnLayers?.click();
-    return { summaryVisible, massText, freqText, layersVisible, beforePressed, afterPressed };
+
+    // ISSUE-01: verify 'front' camera button, digit shortcuts '1'..'6', projection tooltip & zero overlap at 1440x900.
+    const frontBtn = document.querySelector('.rig-cam-bar [data-cam="front"]');
+    frontBtn?.click();
+    const presetAfterFrontClick = store.rigViewport.cameraPreset();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
+    const presetAfterKey1 = store.rigViewport.cameraPreset();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }));
+    const presetAfterKey2 = store.rigViewport.cameraPreset();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '6', bubbles: true, cancelable: true }));
+    const presetAfterKey6 = store.rigViewport.cameraPreset();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
+    const projTitle = document.getElementById('btnCamProjection')?.getAttribute('title') ?? '';
+    const stampRect = document.querySelector('.rig-bl-stamp')?.getBoundingClientRect();
+    const camBarRect = document.querySelector('.rig-cam-bar')?.getBoundingClientRect();
+    const noOverlap1440 = Boolean(
+      stampRect && camBarRect && (stampRect.right + 4 <= camBarRect.left || camBarRect.bottom <= stampRect.top),
+    );
+    return {
+      summaryVisible,
+      massText,
+      freqText,
+      layersVisible,
+      opaqueInitial,
+      beforePressed,
+      afterPressed,
+      opaqueAfterLinkage,
+      opaqueAfterClick,
+      linkageAfterOpaque,
+      opaqueAfterKeyX,
+      hasFrontBtn: Boolean(frontBtn),
+      presetAfterFrontClick,
+      presetAfterKey1,
+      presetAfterKey2,
+      presetAfterKey6,
+      projTitle,
+      noOverlap1440,
+      stampRight1440: stampRect?.right ?? 0,
+      camLeft1440: camBarRect?.left ?? 0,
+    };
   })()`);
   check(
     'v090-rig-popovers-summary-and-layers',
@@ -180,8 +229,73 @@ async function main(chromePath) {
       && popoverProbe.massText.includes('kg')
       && popoverProbe.freqText.includes('Hz')
       && popoverProbe.layersVisible
-      && popoverProbe.beforePressed !== popoverProbe.afterPressed,
+      && popoverProbe.opaqueInitial === 'true'
+      && popoverProbe.beforePressed !== popoverProbe.afterPressed
+      && popoverProbe.opaqueAfterLinkage === 'true'
+      && popoverProbe.opaqueAfterClick === 'false'
+      && popoverProbe.linkageAfterOpaque === popoverProbe.afterPressed
+      && popoverProbe.opaqueAfterKeyX === 'true'
+      && popoverProbe.hasFrontBtn
+      && popoverProbe.presetAfterFrontClick === 'front'
+      && popoverProbe.presetAfterKey1 === 'threeQuarter'
+      && popoverProbe.presetAfterKey2 === 'front'
+      && popoverProbe.presetAfterKey6 === 'inspectArbRear'
+      && popoverProbe.projTitle.includes('透视投影')
+      && popoverProbe.noOverlap1440,
     popoverProbe,
+  );
+
+  // Verify 1280x800 viewport fit for .rig-cam-bar (6 presets + projection) vs .rig-bl-stamp & #layersPopover.
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const narrowFitProbe = await browser.evaluateJson(`(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const rigRect = document.getElementById('rigStagePane')?.getBoundingClientRect();
+    const stampRect = document.querySelector('.rig-bl-stamp')?.getBoundingClientRect();
+    const camBarRect = document.querySelector('.rig-cam-bar')?.getBoundingClientRect();
+    document.getElementById('btnLayersPop')?.click();
+    await new Promise((r) => requestAnimationFrame(r));
+    const popRect = document.getElementById('layersPopover')?.getBoundingClientRect();
+    const lastRow = document.querySelector('#layerCheckList .layer-row:last-child')?.getBoundingClientRect();
+    document.getElementById('btnLayersPop')?.click();
+    const noOverlap1280 = Boolean(
+      stampRect && camBarRect && (stampRect.right + 4 <= camBarRect.left || camBarRect.bottom <= stampRect.top),
+    );
+    const camBarInsideRig = Boolean(
+      rigRect && camBarRect && camBarRect.left >= rigRect.left && camBarRect.right <= rigRect.right + 1,
+    );
+    const popoverFits1280 = Boolean(
+      rigRect && popRect && lastRow && popRect.bottom <= rigRect.bottom + 1 && lastRow.bottom <= popRect.bottom + 1,
+    );
+    return {
+      rigW: rigRect?.width ?? 0,
+      rigH: rigRect?.height ?? 0,
+      stampRight: stampRect?.right ?? 0,
+      camLeft: camBarRect?.left ?? 0,
+      camRight: camBarRect?.right ?? 0,
+      noOverlap1280,
+      camBarInsideRig,
+      popoverFits1280,
+    };
+  })()`);
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await browser.evaluateJson(`(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return true;
+  })()`);
+  check(
+    'v092-rig-cam-bar-and-layers-fit-1280x800',
+    narrowFitProbe.noOverlap1280 && narrowFitProbe.camBarInsideRig && narrowFitProbe.popoverFits1280,
+    narrowFitProbe,
   );
 
   // 3. Verify [车辆调校] mode: [+] dynamic tabs, #FAF8F2 warm-white sketch plate, scrubbers & silent video fallback.

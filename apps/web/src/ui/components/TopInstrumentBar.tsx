@@ -126,7 +126,7 @@ export function TopInstrumentBar() {
       <div class="brand-block">
         <div class="brand-mark">F1</div>
         <span class="brand-title">FS-01</span>
-        <span class="brand-ver">v0.9.1</span>
+        <span class="brand-ver">v0.9.2</span>
       </div>
 
       {/* Vehicle Tuning Preset Quick-Select */}

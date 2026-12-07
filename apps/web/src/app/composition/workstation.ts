@@ -1745,6 +1745,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     linkageLayer: false,
   });
   const [overlayVisibility, setOverlayVisibilitySignal] = createSignal<RendererOverlayVisibility>({
+    opaqueBody: !persisted.config.view.xray,
     elasticLayer: false,
     linkageLayer: false,
     showLabels: persisted.config.view.showLabels,
@@ -1766,7 +1767,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   function pushOverlayVisibilityToRenderer(next: RendererOverlayVisibility): void {
     const nextView: ViewV3 = {
       ...view(),
-      xray: next.elasticLayer || next.linkageLayer,
+      xray: !next.opaqueBody,
       showLabels: next.showLabels,
       showLoads: next.showLoads,
       showTireForces: next.showTireForces,
@@ -2057,9 +2058,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setForceLayers(patch: Partial<ForceVisualizationLayers>): void {
+      const current = overlayVisibility();
       const next: RendererOverlayVisibility = {
-        ...overlayVisibility(),
-        ...patch,
+        ...current,
+        elasticLayer: patch.elasticLayer ?? current.elasticLayer,
+        linkageLayer: patch.linkageLayer ?? current.linkageLayer,
       };
       pushOverlayVisibilityToRenderer(next);
     },
@@ -2073,9 +2076,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     highlightDualForceXray(enabled = true): void {
-      rigViewport.setForceLayers({
+      rigViewport.setOverlayVisibility({
         elasticLayer: enabled,
         linkageLayer: enabled,
+        opaqueBody: !enabled,
       });
     },
 

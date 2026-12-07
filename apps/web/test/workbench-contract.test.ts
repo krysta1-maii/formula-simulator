@@ -65,6 +65,11 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     expect(typeof store.rigViewport.toggleVehicleSummary).toBe('function');
     expect(typeof store.rigViewport.toggleLayersPopover).toBe('function');
     expect(typeof store.rigViewport.setForceLayers).toBe('function');
+    expect(typeof store.rigViewport.setOverlayVisibility).toBe('function');
+    expect(typeof store.rigViewport.setCameraPreset).toBe('function');
+    expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
+    store.rigViewport.setCameraPreset('front');
+    expect(store.rigViewport.cameraPreset()).toBe('front');
 
     expect(typeof store.graphicsSettings.setPreset).toBe('function');
     expect(typeof store.graphicsSettings.updateSettings).toBe('function');

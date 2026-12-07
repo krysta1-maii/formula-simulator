@@ -45,6 +45,8 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
       '<CarpetSweepWorkspace',
       '<GraphicsSettingsModal',
       '<SelfTestModal',
+      "'front'",
+      "event.key <= '6'",
     ]);
   });
 
@@ -77,8 +79,12 @@ describe('v0.9.0 lightweight structural DOM & component anchor contract', () => 
       'id="summaryPopover"',
       'id="layersPopover"',
       'id="layerCheckList"',
+      'data-layer="opaqueBody"',
       'data-layer="elasticLayer"',
       'data-layer="linkageLayer"',
+      "id: 'front', label: '前视'",
+      'id="btnCamProjection"',
+      '切换相机投影方式：透视投影 / 正交投影',
       'id="viewport"',
     ]);
   });

@@ -145,6 +145,7 @@ function createConnectedWorker() {
 function createMockRenderer(hitSubsystem: SubsystemId | null = 'frontTorsion') {
   let graphics: GraphicsSettingsV1 = { ...DEFAULT_GRAPHICS_SETTINGS };
   let overlay: RendererOverlayVisibility = {
+    opaqueBody: true,
     elasticLayer: false,
     linkageLayer: false,
     showLabels: false,
@@ -736,8 +737,10 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.rigViewport.frozenAtFlag()?.id).toBe(targetFlag.id);
       expect(store.simTime()).toBeCloseTo(targetFlag.simTimeSec, 6);
       expect(store.rigViewport.forceLayers()).toEqual({ elasticLayer: true, linkageLayer: true });
+      expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(false);
       expect(mockRenderer.getOverlay().elasticLayer).toBe(true);
       expect(mockRenderer.getOverlay().linkageLayer).toBe(true);
+      expect(mockRenderer.getOverlay().opaqueBody).toBe(false);
 
       // Zero-speed modal hammer pulse helper switches to static rig and injects pulse cleanly.
       await store.excitationTabs.applyModalHammerPulse('roll', 20);
@@ -2073,6 +2076,90 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       vi.unstubAllGlobals();
       globalThis.requestAnimationFrame = origRaf;
       globalThis.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it('decouples opaqueBody (X-ray cutaway) from force layers, persists via view.xray, and supports front camera preset', async () => {
+    const storage = new MemoryStorage();
+    const mockRenderer = createMockRenderer('frontTorsion');
+    const store = createWorkstationStore({
+      storage,
+      rendererFactory: async () => mockRenderer.engine,
+      autoStart: false,
+    });
+
+    try {
+      await store.rigViewport.mountViewport({} as HTMLElement);
+
+      // ISSUE-01: switching to 'front' camera preset updates signal and forwards to cameraController.
+      store.rigViewport.setCameraPreset('front');
+      expect(store.rigViewport.cameraPreset()).toBe('front');
+      expect(mockRenderer.setPresetSpy).toHaveBeenCalledWith('front');
+
+      // ISSUE-02: opaqueBody defaults to true (view.xray === false).
+      expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
+      expect(mockRenderer.getOverlay().opaqueBody).toBe(true);
+
+      // Enabling force layers preserves opaqueBody: true and view.xray: false.
+      store.rigViewport.setForceLayers({ elasticLayer: true, linkageLayer: true });
+      expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
+      expect(store.rigViewport.forceLayers()).toEqual({ elasticLayer: true, linkageLayer: true });
+      expect(mockRenderer.getOverlay().opaqueBody).toBe(true);
+      expect(mockRenderer.mock.applyView).toHaveBeenLastCalledWith(
+        expect.objectContaining({ xray: false }),
+      );
+
+      // Turning off force layers preserves opaqueBody: true.
+      store.rigViewport.setForceLayers({ elasticLayer: false, linkageLayer: false });
+      expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
+
+      // Toggling opaqueBody to false activates X-ray independently of force layers & persists view.xray = true.
+      store.rigViewport.setOverlayVisibility({ opaqueBody: false });
+      expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(false);
+      expect(store.rigViewport.forceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
+      expect(mockRenderer.getOverlay().opaqueBody).toBe(false);
+      expect(mockRenderer.mock.applyView).toHaveBeenLastCalledWith(
+        expect.objectContaining({ xray: true }),
+      );
+
+      // Reloading a new store from the same storage hydrates opaqueBody: false from persisted view.xray = true.
+      const reloadedStore = createWorkstationStore({
+        storage,
+        rendererFactory: async () => createMockRenderer('frontTorsion').engine,
+        autoStart: false,
+      });
+      try {
+        expect(reloadedStore.rigViewport.overlayVisibility().opaqueBody).toBe(false);
+      } finally {
+        await reloadedStore.dispose();
+      }
+
+      // Restore opaqueBody: true, then verify highlightDualForceXray(true) opens X-ray + both force layers.
+      store.rigViewport.setOverlayVisibility({ opaqueBody: true });
+      expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
+      expect(mockRenderer.mock.applyView).toHaveBeenLastCalledWith(
+        expect.objectContaining({ xray: false }),
+      );
+
+      store.rigViewport.highlightDualForceXray(true);
+      expect(store.rigViewport.overlayVisibility()).toMatchObject({
+        opaqueBody: false,
+        elasticLayer: true,
+        linkageLayer: true,
+      });
+      expect(mockRenderer.getOverlay().opaqueBody).toBe(false);
+      expect(mockRenderer.mock.applyView).toHaveBeenLastCalledWith(
+        expect.objectContaining({ xray: true }),
+      );
+
+      store.rigViewport.highlightDualForceXray(false);
+      expect(store.rigViewport.overlayVisibility()).toMatchObject({
+        opaqueBody: true,
+        elasticLayer: false,
+        linkageLayer: false,
+      });
+    } finally {
+      await store.dispose();
     }
   });
 });

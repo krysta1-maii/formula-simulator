@@ -718,6 +718,8 @@ export class RendererEngine {
   private adapterInfo: { name: string; vendor: string; architecture: string };
   private forceLayers: ForceVisualizationLayers = { elasticLayer: false, linkageLayer: false };
   private forceLayersOverrideActive = false;
+  private opaqueBody = true;
+  private opaqueBodyOverrideActive = false;
   private rollingFps = 0;
   private lastRenderStampMs: number | null = null;
   private lastCanonicalSlot: CanonicalFrameSlot | null = null;
@@ -813,8 +815,9 @@ export class RendererEngine {
     this.baseDpr = params.baseDpr;
     this.rendererFactory = params.rendererFactory;
     this.currentConfig = params.config;
+    this.opaqueBody = !Boolean(params.config.view.xray);
     this.forceLayers = {
-      elasticLayer: Boolean(params.config.view.xray),
+      elasticLayer: false,
       linkageLayer: false,
     };
     this.subsystemPicker = new AnalyticSubsystemPicker(params.config.spec, params.config.setup);
@@ -2157,15 +2160,6 @@ export class RendererEngine {
       elasticLayer: layers.elasticLayer ?? this.forceLayers.elasticLayer,
       linkageLayer: layers.linkageLayer ?? this.forceLayers.linkageLayer,
     };
-    if (this.currentConfig.view.xray !== this.forceLayers.elasticLayer) {
-      this.currentConfig = {
-        ...this.currentConfig,
-        view: {
-          ...this.currentConfig.view,
-          xray: this.forceLayers.elasticLayer,
-        },
-      };
-    }
     this.car?.setForceLayers?.(this.forceLayers);
     this.markSceneStructureDirty(true);
     return { ...this.forceLayers };
@@ -2180,7 +2174,8 @@ export class RendererEngine {
   }
 
   /**
-   * Consolidated toggle API for part labels, spatial force vectors, and dual-layer force X-ray.
+   * Consolidated toggle API for opaque body shell cutaway, part labels, spatial force vectors,
+   * and dual-layer force visualization.
    */
   setOverlayVisibility(patch: Partial<RendererOverlayVisibility>): RendererOverlayVisibility {
     if (this.disposed) return this.getOverlayVisibility();
@@ -2193,9 +2188,14 @@ export class RendererEngine {
         linkageLayer: patch.linkageLayer ?? this.forceLayers.linkageLayer,
       };
     }
+    const hasOpaqueBodyPatch = patch.opaqueBody !== undefined;
+    if (hasOpaqueBodyPatch) {
+      this.opaqueBodyOverrideActive = true;
+      this.opaqueBody = Boolean(patch.opaqueBody);
+    }
     const nextView: ViewV3 = {
       ...this.currentConfig.view,
-      xray: this.forceLayers.elasticLayer,
+      xray: !this.opaqueBody,
       showLabels: patch.showLabels ?? this.currentConfig.view.showLabels,
       showLoads: patch.showLoads ?? this.currentConfig.view.showLoads,
       showTireForces: patch.showTireForces ?? this.currentConfig.view.showTireForces,
@@ -2209,6 +2209,10 @@ export class RendererEngine {
     };
     this.applyView(nextView);
 
+    if (hasOpaqueBodyPatch) {
+      this.car?.setBodyOpaque?.(this.opaqueBody);
+      this.markSceneStructureDirty(true);
+    }
     if (hasForceLayerPatch) {
       this.car?.setForceLayers?.(this.forceLayers);
       this.markSceneStructureDirty(true);
@@ -2219,6 +2223,7 @@ export class RendererEngine {
   getOverlayVisibility(): RendererOverlayVisibility {
     const v = this.currentConfig.view;
     return {
+      opaqueBody: this.opaqueBody,
       showLabels: v.showLabels,
       showLoads: v.showLoads,
       showTireForces: v.showTireForces,
@@ -2240,11 +2245,7 @@ export class RendererEngine {
   }
 
   private isAnyXrayActive(): boolean {
-    return Boolean(
-      this.currentConfig.view.xray ||
-        this.forceLayers.elasticLayer ||
-        this.forceLayers.linkageLayer,
-    );
+    return !this.opaqueBody;
   }
 
   /**
@@ -2397,18 +2398,13 @@ export class RendererEngine {
       this.cameraController.setMode(view.cameraMode);
     }
     let effectiveView = view;
-    if (this.forceLayersOverrideActive) {
-      if (view.xray !== this.forceLayers.elasticLayer) {
-        effectiveView = { ...view, xray: this.forceLayers.elasticLayer };
+    if (this.opaqueBodyOverrideActive) {
+      const expectedXray = !this.opaqueBody;
+      if (effectiveView.xray !== expectedXray) {
+        effectiveView = { ...effectiveView, xray: expectedXray };
       }
     } else {
-      const nextElastic = Boolean(view.xray);
-      if (this.forceLayers.elasticLayer !== nextElastic) {
-        this.forceLayers = {
-          elasticLayer: nextElastic,
-          linkageLayer: this.forceLayers.linkageLayer,
-        };
-      }
+      this.opaqueBody = !Boolean(effectiveView.xray);
     }
     if (this.currentConfig.view !== effectiveView) {
       this.currentConfig = {
@@ -2417,6 +2413,9 @@ export class RendererEngine {
       };
     }
     this.car?.applyView(effectiveView);
+    if (this.opaqueBodyOverrideActive) {
+      this.car?.setBodyOpaque?.(this.opaqueBody);
+    }
     if (this.forceLayersOverrideActive) {
       const carLayers = this.car?.getForceLayers?.();
       if (
