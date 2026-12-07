@@ -442,6 +442,19 @@ export function BottomLeftBench() {
           </Show>
         </div>
 
+        <Show when={!isSetup()}>
+          <button
+            id="btnClearExcitation"
+            type="button"
+            class="save-preset-btn clear-exc-btn"
+            disabled={!hasAnyExcitation()}
+            title="清空全部激励维度并退回稳态配平 (T=0)"
+            onClick={() => void excTabs.clearProgram()}
+          >
+            清空激励
+          </button>
+        </Show>
+
         <button
           id="btnSavePreset"
           type="button"
@@ -758,17 +771,6 @@ export function BottomLeftBench() {
                 时间域(s)
               </button>
             </div>
-
-            <button
-              id="btnClearExcitation"
-              type="button"
-              class="cond-chip clear-exc-btn"
-              disabled={!hasAnyExcitation()}
-              title="清空全部激励维度并退回稳态配平 (T=0)"
-              onClick={() => void excTabs.clearProgram()}
-            >
-              清空激励 (回稳态)
-            </button>
           </div>
 
           <Show

@@ -1,9 +1,9 @@
 # 方程式赛车动力学模拟器：设计基线、动力学实现与实验台演进架构
 
-- 文档版本：v0.9.0（桌面工作站重塑与多维动力学分析收口：单台架 7-Post/Rolling-Drum 实验台 + 四边界分段激励与 `x → t` 预反解 + 84-`f64` 纵向多栏示波栈与二进制跨预设对比 + 17-OBB 部件拾取与双层受力透视 + 五大领域控制器桌面工作站）
+- 文档版本：v0.10.0（正交双状态机解耦与统一过程播控收口：`PhysicsEpisodeMachine` + `ViewportObserverMachine` + 主线程 `O(1)` `TimelineTransportController` + `FS02` `EpisodeBundleV1` 协议 + 独立 `TimelineTransportBar` 播控栏，彻底根治 `ISSUE-03` 与 `E_BUSY` 冲突）
 - 文档日期：2026-12-07
 - 项目性质：个人兴趣向 F1 车辆动力学交互实验台项目
-- 设计状态：**`v0.9.0` 桌面工作站重塑与多维动力学分析里程碑（`M0`–`M6`）已全量闭环并正式交付**（详见 **第 24 节**，实测产物体积与运行时性能基线归档于 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现已移出主工作树并封存于只读 Git 标签 `archive/v0.8.0-legacy`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，**第 24 节记录 `v0.9.0`（`M0`–`M6`）最终交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
+- 设计状态：**`v0.10.0` 双状态机解耦与统一过程播控里程碑（`M0`–`M5`）已全量闭环并正式交付**（详见 **第 25 节**；`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，**第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控最终交付架构**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
 
 ## 1. 项目定位
 
@@ -884,4 +884,40 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 
 - **轻量桌面工作站契约**：在 `apps/web/test/` 重建 4 套无跳过、去脆弱性的 `v0.9.0` 契约测试（`workbench-contract`、`dom-contract`、`breakpoints-contract`、`ui-token-contract`，合计 21/21 与 `layer-boundary-contract` 全绿），同步升级 `tools/verify-r4-{workbench,oscilloscope,sweep}.mjs`、`verify-r5-{pwa,desktop}.mjs` 与 `capture-docs-nextgen.mjs`。
 - **端到端验证与基线建档**：全仓版本号统一升级至 **`0.9.0`**，自动采集并校验 13 张 `1440×900` 官方桌面工作站预览图（`docs/assets/*.png`），完成包含原生 Rust/Tauri `.deb` 与真宿主 E2E 在内的全量串行 `npm run ci` 一次通过，并沉淀 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md) 供后续专项性能优化作为定量基准输入。
+
+---
+
+## 25. `v0.10.0` 双状态机解耦与统一过程播控架构交付记录（`M0–M5` 全量收口）
+
+为彻底根治 [`docs/review/v0.9.1-manual-test-issues-2026-12-07.md`](docs/review/v0.9.1-manual-test-issues-2026-12-07.md) `ISSUE-03` 暴露的五大系统性症结（排他 `ReplayState` 引发的 `E_BUSY` 死锁、启动空转与主按钮语义错位、调校即时生效与激励草稿双轨分裂、多预设对比与 3D 台架脱钩、播控控件残缺与窄屏藏时），`v0.10.0` 按 [`docs/plan/v0.10.0-execution-plan.md`](docs/plan/v0.10.0-execution-plan.md) 完成了 **`M0`～`M5`** 全量重构，在严格守住物理微分代数方程零改动（对 `golden/v0.8.0` 维持 **`3,404,178` 项比较 `0` 分歧** 与 **30/30 内置物理自检全通**）及 `144+30` / `84 × f64` 偏移冻结的前提下，将工作台彻底升级为**正交双状态机 + 主线程 `O(1)` 统一过程播控**架构。
+
+### 25.1 架构裁决：正交双状态机与统一时间游标 `t ∈ [0, T]`
+
+台架动力学实验被严格建模为确定性初边值映射 `(tracks[1..4](SpecV3 + SetupV3), ConditionV3, ExcitationProgramV1 | null) ↦ EpisodeBundleV1`，并拆解为三个职责正交的运行域：
+
+1. **状态机 A · 物理周期求解状态机（`PhysicsEpisodeMachine` / `PhysicsEpisodeController`）**：
+   - 彻底退役 `60 Hz` 无限实时空转时钟与工作台侧对 `SimInstance.replay` 排他会话锁的依赖，根除 `E_BUSY`；
+   - 通过纯函数 `hasActiveExcitation(program)` 显式区分 **`SteadyTrim`（无激活激励维度：`N = 1, T = 0`，RAF 节流 `< 1 ms` 即时配平）** 与 **`DynamicEpisode`（有激励：`N = 2..6001`，`100 Hz` 同步打包 `174-f64` 3D 帧与 `84-f64` 遥测）**；
+   - 统一 `Spec/Setup + Condition + ExcitationProgram` 的输入指纹与 `autoSolve`（默认开启：`DynamicEpisode` 采用 `150 ms` 尾部防抖 + 曲线拖拽松手 `pointerup` 即时冲刷；手动模式仅置 `isDirty = true` 与 `status = 'dirty'`，直至显式点击 `[↻ 重算]`）；
+   - 引入单调递增 `episodeEpoch` 抢占取消机制与数值发散截断保护（保留 `[0..k]` 有效轨迹并置 `PartialDiverged`）；外部 `.fs01replay` 文件在 Worker 内一次性转为 `sourceKind: 'imported-file'` 只读 `EpisodeBundleV1`，提供显式 `cloneImportedToEditable()` 与 `exitImportedFile()` 迁移出口。
+2. **状态机 B · 3D 纯只读展示状态机（`ViewportObserverMachine` / `ViewportObserverController`）**：
+   - 渲染器（`packages/renderer`）改为绑定已求解轨迹锁定的几何快照 `TrackGeometrySnapshot` 与当前游标求值出的单帧 `(core144, ext30)`，彻底切断对左栏未提交草稿 `RigConfigV3` 的读取（接触阴影转向角改为直接由渲染帧车轮姿态解算）；
+   - `renderFrame` 显式拆分墙钟相机阻尼 `wallDtS` 与游标物理推进量 `simAdvanceS`；重构气动流线为基于仿真相位的无闪烁解析求值，支持暂停定格与正反拖拽；通过 `cameraController.isSettled()` 实现定格收敛态的按需渲染静默。
+3. **衔接纽带 · 主线程 `O(1)` 统一播控控制器（`TimelineTransportController`）**：
+   - 单车或 2～4 套对比轨迹全部驻留主线程 `Float64Array`，播放、暂停、回到 `t = 0`、`±10 ms` 单步、循环、倍速、进度条拖拽、点击示波器旗标跳帧与多预设 `focusTrackId` 切换全部为**主线程 `O(1)` 寻址（0 Worker IPC）**；
+   - 连续播放采用零分配 `evaluateEpisodeFrameAtTime`（标量 `lerp` + 车体/四轮四元数最短弧 `nlerp`，离散标志位与修订号不插值），暂停/单步/跳旗标严格吸附 `10 ms` 采样点与示波器逐位一致；
+   - 落实 **`Paused` 调参重算游标保持规则 `t_next = min(t_prev, T_new)`**，使工程师可在任意案发毫秒定格调校弹簧/翼片并原地观察因果变化。
+
+### 25.2 `FS02` 二进制容器、双宿单源下沉与多轨示波直连（`M0`–`M3`）
+
+- **`FS02` 容器与帧插值底座（`packages/protocol`）**：冻结 Magic `FS02` 8 字节对齐二进制容器编解码（`EpisodeBundleV1`，承载 1～4 条 Track 的元信息、`GeometrySnapshot`、`174 × f64` 帧数组与 `84 × f64` 遥测数组）及 `frame-interpolate.ts` 零分配帧插值器，纳入 `contract-drift.test.ts` 双向守卫。
+- **物理核单源下沉与双宿主同构（`crates/fs01-physics`、`fs01-wasm`、`apps/desktop/src-tauri`、`apps/web/src/runtime/`）**：将 `174-f64` 帧打包器（`frame_pack.rs`）与通用周期求解引擎（`episode.rs`：`SteadyTrim` 快速路径 + `EpisodeStepper` 可分片推进与 `rayon` 多预设并行）全部下沉至 `crates/fs01-physics`；Web 端通过 WASM 分片 Job（`create/step/finish/cancel_episode_job`）与 `physics.worker.ts` 宏任务让出流式上报分片进度，Tauri 桌面端暴露 `fs01_solve_episode_bundle`（`rayon` 并行 + `InvokeResponseBody::Raw` 二进制直传）。
+- **示波器多轨直连与渐进缓冲（`packages/oscilloscope`）**：新增 `OscilloscopeSeries.fromFlatWords` 与 `MultiLaneOscilloscope.setEpisodeTracks / updateEpisodeTrackProgress`，统一承载单车（+ 基线 A）与 2～4 轨预设对比（高亮 `focusTrackId` 主轨并联动 `2×2 呼吸摩擦圆` 与 `G-G` 当前点），支持分片期间波形平滑向右生长、激励有效段 `activeDurationS` 分界线及 `T_new < T_old` 时视口/双游标卡尺防御式自动钳制。
+
+### 25.3 独立过程播控栏 UI、顶栏减负与 `v0.10.0` 全链路闭环（`M4`–`M5`）
+
+- **独立过程播控栏（`apps/web/src/ui/components/TimelineTransportBar.tsx`）**：无缝停靠于左上 3D 台架区（`RigStagePane`）底沿（`.rig-stage-canvas-area` 下方 `58 px` 紧凑双行，在 `1280×800` 下仍保持 `332 px` 3D 视口高度且与右下相机栏/左上浮层零重叠），包含 5 组清晰控件：显式状态徽章（含 `刹停截断` 副标）、求解控制（`[↻ 重算]` 仅在 `isDirty` 或 `solving` 时呈现琥珀高亮 + `[⚡ 自动]` 开关）、标准播控组（`SteadyTrim` 态置灰播放并提示添加激励维度）、区分激励段与尾段衰减区的可拖拽进度条与 `1280px` 常驻等宽时间读数，以及多预设 `3D 聚焦:` 切换胶囊 / 外部只读回放克隆与退出入口。
+- **顶栏减负、左下闭环与快捷键对齐**：`TopInstrumentBar` 移除旧 `▶ 注入激励` 与残缺播控按钮，单行清爽适配 `1280px` 零溢出；`BottomLeftBench` / `FanCurveEditor` 补齐「清空激励」（退回稳态配平）、手动模式 `待重算` 提示条、外部文件只读提示条与曲线拖拽松手即时求解；`RightOscilloscopeColumn` 在预设对比项旁同步呈现 `3D` 聚焦切换钮；`App.tsx` 统一对齐 `Space` / `Shift+R` / `[` `]` & 修饰方向键 / `L` / `1`–`6`（含前视）/ `X` 快捷键，并保持 `layer-boundary-contract.test.ts` 五层单向依赖零违规。
+- **全仓发版收口**：全仓包与 Crate 版本统一升至 **`0.10.0`**（同步锁定 `Cargo.lock`），重录并完成全部 13 张官方 `1440×900` 桌面工作站预览图视觉复核，更新 `README.md`、`DESIGN.md`、`docs/README.md` 与 `ISSUE-03` 闭环记录，全量串行门禁 `npm run ci`（`ci:parity` + `ci:wasm` + `ci:r2` + `ci:r3` + `ci:r4` + `ci:r5`）一次全绿通过。
+
 

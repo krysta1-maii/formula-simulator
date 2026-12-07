@@ -1624,12 +1624,14 @@ body.is-pane-resizing-row * {
   flex-shrink: 0;
 }
 
-.cond-chip.clear-exc-btn {
+.cond-chip.clear-exc-btn,
+.save-preset-btn.clear-exc-btn {
   border-color: var(--border-strong);
   color: var(--text-secondary);
 }
 
-.cond-chip.clear-exc-btn:hover:not(:disabled) {
+.cond-chip.clear-exc-btn:hover:not(:disabled),
+.save-preset-btn.clear-exc-btn:hover:not(:disabled) {
   border-color: var(--crimson-border);
   color: #F4A59D;
   background: var(--crimson-dim);
@@ -2328,20 +2330,15 @@ body.is-pane-resizing-row * {
 }
 
 .cond-baseline-bar {
-  height: 30px;
+  min-height: 30px;
   background: #141619;
   border-bottom: 1px solid var(--border);
-  padding: 0 8px;
+  padding: 4px 8px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 6px;
   flex-shrink: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.cond-baseline-bar::-webkit-scrollbar {
-  display: none;
 }
 
 .cond-tag {
@@ -2352,15 +2349,17 @@ body.is-pane-resizing-row * {
   padding: 1px 5px;
   border-radius: var(--radius);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .cond-item {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 11px;
+  gap: 3px;
+  font-size: 10.5px;
   color: var(--text-muted);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* 工况栏分段：主项（v0 / 配平 / μ0）与路面项（坡度 / 倾角 / 定速）之间 */
@@ -2383,6 +2382,8 @@ body.is-pane-resizing-row * {
   display: inline-flex;
   align-items: center;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .cond-chip:hover {
@@ -2396,9 +2397,9 @@ body.is-pane-resizing-row * {
 }
 
 .cond-num {
-  width: 56px;
+  width: 48px;
   height: 20px;
-  padding: 0 5px;
+  padding: 0 4px;
   border: 1px solid var(--border);
   background: var(--bg-panel);
   color: var(--text-primary);
@@ -2474,6 +2475,7 @@ body.is-pane-resizing-row * {
   border-radius: var(--radius);
   overflow: hidden;
   background: var(--bg-base);
+  flex-shrink: 0;
 }
 
 .seg-btn {
@@ -2570,7 +2572,7 @@ body.is-pane-resizing-row * {
 .preset-checks {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex: 1;
   overflow-x: auto;
   scrollbar-width: none;
@@ -2589,14 +2591,14 @@ body.is-pane-resizing-row * {
 
 .p-check-item {
   height: 22px;
-  padding: 0 6px;
+  padding: 0 5px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-base);
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-size: 10.5px;
+  gap: 3px;
+  font-size: 10px;
   color: var(--text-secondary);
   cursor: pointer;
   white-space: nowrap;
@@ -2609,14 +2611,14 @@ body.is-pane-resizing-row * {
 
 .p-focus-btn {
   height: 22px;
-  padding: 0 5px;
+  padding: 0 3px;
   margin-left: -1px;
   border: 1px solid var(--border-strong);
   border-radius: 0 var(--radius) var(--radius) 0;
   background: var(--bg-base);
   color: var(--text-muted);
   font-family: var(--font-mono);
-  font-size: 9px;
+  font-size: 8.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;

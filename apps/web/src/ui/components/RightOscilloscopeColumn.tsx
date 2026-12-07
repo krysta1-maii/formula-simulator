@@ -543,11 +543,11 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
                     onClick={() => handleTogglePreset(preset.id)}
                   >
                     <span class="p-check-box">✓</span>
-                    <svg width="18" height="6" aria-hidden="true">
+                    <svg width="12" height="6" aria-hidden="true">
                       <line
                         x1="0"
                         y1="3"
-                        x2="18"
+                        x2="12"
                         y2="3"
                         stroke={strokeColor()}
                         stroke-opacity={checked() ? (isCompareActive() ? 1 : 0.65) : 0.45}

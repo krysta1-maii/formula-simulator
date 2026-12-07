@@ -1,12 +1,13 @@
 # Formula Simulator 文档索引
 
-本索引按**权威层级与时效**分类管理全仓文档（目录布局：`plan/` 现行契约与施工计划/阶段报告、`review/` 独立审阅记录与 **`v0.9.0` 产物体积与性能基线表**、`assets/` **13 张 `v0.9.0` 桌面工作站高清截图**、`archive/` 0.2.0–0.7.0 只读归档；旧单文件实现封存于 Git 标签 `archive/v0.8.0-legacy`）。
+本索引按**权威层级与时效**分类管理全仓文档（目录布局：`plan/` 现行契约与施工计划/阶段报告、`review/` 独立审阅记录与产物体积/性能基线表、`assets/` **13 张 `v0.10.0` 桌面工作站高清截图**、`archive/` 0.2.0–0.7.0 只读归档；旧单文件实现封存于 Git 标签 `archive/v0.8.0-legacy`）。
 
-- **当前已交付主线基线（`v0.9.0` · 桌面工作站重塑与多维动力学分析全量收口：`M0`–`M6` 全部闭环 ✓）**：
-  - 入口与总览见根目录 [`README.md`](../README.md) 与 [`DESIGN.md`](../DESIGN.md)（特别是 **第 24 节 `v0.9.0` 桌面工作站交付记录**，以及第 20–23 节物理与次世代架构基线）；
-  - 产品总纲与分阶段施工计划见 [`v2-workbench-and-sketch-direction.md`](plan/v2-workbench-and-sketch-direction.md) 与 [`v0.9.0-execution-plan.md`](plan/v0.9.0-execution-plan.md)（`M0`–`M6` 已交付，异步 3D 烘焙支线 `M-Art` 可按需随时执行）；
+- **当前已交付主线基线（`v0.10.0` · 双状态机解耦与统一过程播控全量收口：`M0`–`M5` 全部闭环 ✓）**：
+  - 入口与总览见根目录 [`README.md`](../README.md) 与 [`DESIGN.md`](../DESIGN.md)（特别是 **第 25 节 `v0.10.0` 双状态机与统一过程播控交付记录**、第 24 节 `v0.9.0` 桌面工作站交付记录，以及第 20–23 节物理与次世代架构基线）；
+  - `v0.10.0` 双状态机解耦与统一过程播控主册见 **[`v0.10.0-execution-plan.md`](plan/v0.10.0-execution-plan.md)**（`M0`–`M5` 已全量交付 ✓），完整闭环 [`v0.9.1-manual-test-issues-2026-12-07.md`](review/v0.9.1-manual-test-issues-2026-12-07.md) 中登记的全部 3 项手动测试问题（`ISSUE-01` / `ISSUE-02` / `ISSUE-03`）；
+  - `v0.9.0` 产品总纲与分阶段施工计划见 [`v2-workbench-and-sketch-direction.md`](plan/v2-workbench-and-sketch-direction.md) 与 [`v0.9.0-execution-plan.md`](plan/v0.9.0-execution-plan.md)（`M0`–`M6` 已交付，异步 3D 烘焙支线 `M-Art` 可按需随时执行）；
   - 实测产物体积、物理对拍与全链路运行时帧耗时数据详见 **[`《v0.9.0 产物体积与运行时帧耗时实测基线表》`](review/v0.9.0-performance-baseline.md)**；
-  - 跨语言二进制布局与协议以 **[`下一代跨语言施工契约 v5`（含 `v6` 84-`f64` 扩展）](plan/contracts.v5-nextgen.md)** 为唯一权威来源，永久物理真值基线锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`（默认模式维持 **`3,404,178` 项比较 `0` 分歧**）。
+  - 跨语言二进制布局与协议以 **[`下一代跨语言施工契约 v5`（含 `v6` 84-`f64` 扩展与 `FS02` `EpisodeBundleV1`）](plan/contracts.v5-nextgen.md)** 为唯一权威来源，永久物理真值基线锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`（默认模式维持 **`3,404,178` 项比较 `0` 分歧**）。
 - **历史 `v0.8.0` 次世代重构基线（`R0`–`R5` 已完成 ✓）**：
   - 全量验收与切换收口详见 **[`R5 桌面端、PWA 与 v0.8.0 架构切换阶段报告`](plan/r5-desktop-cutover-stage-report.md)**；
   - 旧版单文件实现已移出主工作树并封存于只读 Git 标签 `archive/v0.8.0-legacy`（可通过 `git checkout archive/v0.8.0-legacy`、`git show archive/v0.8.0-legacy:archive/v0.8.0-legacy/README.md` 或 `git archive archive/v0.8.0-legacy -- archive/v0.8.0-legacy | tar -x` 检出与查阅）。
@@ -15,15 +16,17 @@
 
 ---
 
-## 1. 当前有效设计与交付基线（`v0.9.0` 桌面工作站）
+## 1. 当前有效设计与交付基线（`v0.10.0` 双状态机桌面工作站）
 
 | 文档 | 用途 |
 | --- | --- |
-| [根 README](../README.md) | `v0.9.0` 桌面工作站运行与构建说明（Node LTS `>=24.0.0 <27` / CI `24.22.1`）、Web/PWA 与 Tauri v2 桌面端入口、全量 CI 门禁命令、三区工作站交互、物理模型与 13 张官方预览图 |
-| [DESIGN](../DESIGN.md) | 总体物理与软件架构基线：第 1–19 节初版基线、第 20 节刚体与同轴扭杆动力学、第 21 节五层实验台裁决、第 22 节 `v0.8.0` 次世代落地架构、第 23 节高阶扩展口冻结、**第 24 节 `v0.9.0` 桌面工作站重塑与多维分析交付记录（`M0`–`M6`）** |
-| **[`v0.9.0` 产物体积与运行时帧耗时实测基线表](review/v0.9.0-performance-baseline.md)** | **`M6` 终验实测基线表**。完整记录 `v0.9.0` WASM/Web/Asset/Packages/Tauri `.deb` 产物体积、物理 `3,404,178` 项 0 分歧对拍、Web/Desktop TTI、渲染帧耗时与 Draw Calls、6 栏 6,000 帧示波与二进制预设对比耗时、32×32 扫掠实测及后续专项优化热点输入 |
-| **[FS-01 `v0.9.0` 桌面实验台重塑与多维动力学分析施工计划](plan/v0.9.0-execution-plan.md)** | **`v0.9.0` 架构裁决与施工主册（`M0`–`M6` 已全量交付 ✓；`M-Art` 独立异步待按需执行）** |
-| **[下一代跨语言施工契约 v5（含 `v6` 扩展）](plan/contracts.v5-nextgen.md)** | **唯一权威跨语言契约（生效中）**。冻结五层 Schema、实时帧二进制布局（`144+30`）、100 Hz 遥测采样布局（`72 → 84` `f64` 尾部兼容扩展）、SAB/Transferable 与 Worker 协议、回放/扫掠、离线资产线协议与 Tauri 混合宿主规则 |
+| [根 README](../README.md) | `v0.10.0` 双状态机桌面工作站运行与构建说明（Node LTS `>=24.0.0 <27` / CI `24.22.1`）、Web/PWA 与 Tauri v2 桌面端入口、独立过程播控栏操作、全量 CI 门禁命令与 13 张官方预览图 |
+| [DESIGN](../DESIGN.md) | 总体物理与软件架构基线：第 1–19 节初版基线、第 20 节刚体与同轴扭杆动力学、第 21 节五层实验台裁决、第 22 节 `v0.8.0` 次世代落地架构、第 23 节高阶扩展口冻结、第 24 节 `v0.9.0` 桌面工作站交付记录、**第 25 节 `v0.10.0` 双状态机解耦与统一过程播控交付记录（`M0`–`M5`）** |
+| **[FS-01 `v0.10.0` 双状态机解耦与统一过程播控重构施工计划](plan/v0.10.0-execution-plan.md)** | **`v0.10.0` 核心架构裁决与分阶段施工主册（`M0`–`M5` 已全量交付 ✓）**。冻结 `FS02` `EpisodeBundleV1` 协议、物理核 `174-f64` 帧打包与分片求解下沉、3D 纯只读观测器、多轨示波器直连、双状态机 Store 及独立 `TimelineTransportBar` 播控栏 |
+| [v0.9.1 手动测试问题记录与根因分析（2026-12-07）](review/v0.9.1-manual-test-issues-2026-12-07.md) | `ISSUE-01` / `ISSUE-02`（`v0.9.2` 闭环）与 `ISSUE-03`（`v0.10.0` 闭环）完整根因核实与闭环追踪台账 |
+| **[`v0.9.0` 产物体积与运行时帧耗时实测基线表](review/v0.9.0-performance-baseline.md)** | **`M6` 终验实测基线表**。完整记录 WASM/Web/Asset/Packages/Tauri `.deb` 产物体积、物理 `3,404,178` 项 0 分歧对拍、Web/Desktop TTI、渲染帧耗时与 Draw Calls、6 栏 6,000 帧示波与二进制预设对比耗时、32×32 扫掠实测及后续专项优化热点输入 |
+| [FS-01 `v0.9.0` 桌面实验台重塑与多维动力学分析施工计划](plan/v0.9.0-execution-plan.md) | `v0.9.0` 桌面工作站重塑施工主册（`M0`–`M6` 已全量交付 ✓；`M-Art` 独立异步待按需执行） |
+| **[下一代跨语言施工契约 v5（含 `v6` 与 `FS02` 扩展）](plan/contracts.v5-nextgen.md)** | **唯一权威跨语言契约（生效中）**。冻结五层 Schema、实时帧二进制布局（`144+30`）、100 Hz 遥测采样布局（`72 → 84` `f64`）、`FS02` `EpisodeBundleV1` 周期轨迹容器、SAB/Transferable 与 Worker 协议、回放/扫掠、离线资产线协议与 Tauri 混合宿主规则 |
 | [FS-01 次世代技术路线重构与分阶段施工计划](plan/rust-webgpu-refactor-plan.md) | `v0.8.0` 重构主册（`R0`～`R5` 全部已完成 ✓），作为底层物理/渲染/资产内核历史架构档案保留 |
 | [R5 桌面端、PWA 与 `v0.8.0` 架构切换阶段报告](plan/r5-desktop-cutover-stage-report.md) | `v0.8.0` `R5-0`～`R5-3` 收口总报告与旧单文件归档说明 |
 
@@ -50,9 +53,9 @@
 
 ---
 
-## 3. `v0.9.0` 桌面工作站预览图片目录（`docs/assets/*.png`）
+## 3. `v0.10.0` 桌面工作站预览图片目录（`docs/assets/*.png`）
 
-- `docs/assets/01-overview.png` ～ `docs/assets/17-nextgen-sweep.png`（共 **13 张**，已移除退役的移动端竖屏 `05-mobile.png`、旧侧视 `11/12` 与退役的室外试验场 `13-proving-ground-braking.png`）：全部由 `node tools/capture-docs-nextgen.mjs`（`npm run docs:capture`，[`tools/capture-docs-nextgen.mjs`](../tools/capture-docs-nextgen.mjs)）基于 `v0.9.0` 生产构建 `apps/web/dist` 在本地隔离 HTTP 服务器下通过无头 Chrome 原生 CDP 于 `1440×900` 自动采集并校验（涵盖默认桌面工作站总览、倾斜台、X-Ray 双层受力剖视、按需工程海报 PNG、三处机构微距视角、七柱路肩冲击多栏示波对比、30 项物理自检弹窗、260 km/h 高速配平与风洞流线、17-OBB 调校工作台与手稿卡 `15-nextgen-workbench.png`、右侧全高多栏示波与跨预设对比 `16-nextgen-oscilloscope.png` 以及平级双参数调校热力图室 `17-nextgen-sweep.png`）。
+- `docs/assets/01-overview.png` ～ `docs/assets/17-nextgen-sweep.png`（共 **13 张**，已移除退役的移动端竖屏 `05-mobile.png`、旧侧视 `11/12` 与退役的室外试验场 `13-proving-ground-braking.png`）：全部由 `node tools/capture-docs-nextgen.mjs`（`npm run docs:capture`，[`tools/capture-docs-nextgen.mjs`](../tools/capture-docs-nextgen.mjs)）基于 `v0.10.0` 生产构建 `apps/web/dist` 在本地隔离 HTTP 服务器下通过无头 Chrome 原生 CDP 于 `1440×900` 自动采集并校验（涵盖停靠独立过程播控栏的默认桌面工作站总览、倾斜台、X-Ray 双层受力剖视、按需工程海报 PNG、三处机构微距视角、七柱路肩冲击多栏示波对比、30 项物理自检弹窗、260 km/h 高速配平与风洞流线、图形画质设置弹窗 `15-nextgen-workbench.png`、右侧全高多栏示波与跨预设 3D 联动对比 `16-nextgen-oscilloscope.png` 以及平级双参数调校热力图室 `17-nextgen-sweep.png`）。
 - **截图基线工具**（[`tools/ui-screenshot-baseline.mjs`](../tools/ui-screenshot-baseline.mjs)，零依赖，`EXPECTED_COUNT = 13`）：支持 `save` / `compare` / `restore <ref>` / `list` 将当前 13 张正式截图或任意历史 Git 基线导出至 `.tmp-review/ui-baseline/`（已被 `.gitignore` 忽略）执行 SHA-256 / 字节 / 尺寸比对。
 
 ---

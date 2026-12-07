@@ -371,9 +371,9 @@ async function main() {
       await record('06-steering.png');
     }
 
-    // 07-arb-front.png: Front ARB macro (`inspectArb`) + frontArb sketch plate
+    // 07-arb-front.png: Front ARB macro (`inspectArb`) + X-ray nosecone cutaway + frontArb sketch plate
     if (want('07-arb-front.png')) {
-      await resetDefaultView({ elasticLayer: true, linkageLayer: false, showLoads: false });
+      await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: false, showLoads: false });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
         await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 7, surfaceGrip: 1.4 });
@@ -556,7 +556,7 @@ async function main() {
       console.log(`  captured 04-export.png (poster ${info.width}x${info.height}, ${(info.bytes / 1024).toFixed(1)} KiB)`);
     }
 
-    desktop.assertZeroErrors('desktop v0.9.0 capture');
+    desktop.assertZeroErrors('desktop v0.10.0 capture');
     await desktop.close();
     desktop = null;
 
@@ -565,7 +565,7 @@ async function main() {
     }
 
     publishCaptureRun(run, outputDir, targets);
-    console.log(`ALL ${targets.length} v0.9.0 DESKTOP WORKSTATION SCREENSHOTS CAPTURED AND VERIFIED -> ${outputDir}`);
+    console.log(`ALL ${targets.length} v0.10.0 DESKTOP WORKSTATION SCREENSHOTS CAPTURED AND VERIFIED -> ${outputDir}`);
   } finally {
     if (desktop) await desktop.close();
     await server.close();

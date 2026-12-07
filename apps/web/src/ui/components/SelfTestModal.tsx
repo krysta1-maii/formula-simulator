@@ -155,7 +155,7 @@ export function SelfTestModal() {
           </div>
 
           <div class="modal-foot">
-            <span class="modal-hint">FS-01 v0.9.2 · Rust/WASM 500 Hz 物理内核后台验证</span>
+            <span class="modal-hint">FS-01 v0.10.0 · Rust/WASM 500 Hz 物理内核后台验证</span>
             <span class="modal-hint">按 Esc 或点击遮罩关闭</span>
           </div>
         </div>
