@@ -264,7 +264,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(pads[0]!.value.z).toBeCloseTo(-0.8, 4);
 
     expect(pads[1]!.value.w).toBe(1);
-    expect(pads[1]!.value.y).toBeCloseTo(0.006, 5); // clamped floor when road_u < -2 mm
+    expect(pads[1]!.value.y).toBeCloseTo(0.008 - 0.018, 5); // signed negative travel inside recessed well (VIEW-04)
 
     expect(pads[2]!.value.w).toBe(0); // RL road_u === 0 stays hidden
 
@@ -292,9 +292,9 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     });
     venue.applyFrame(core, ext, SPEC);
 
-    // Shaker pads sit at 1x road_u (+0.008 nominal clearance, clamped at 0.006), never 2x and never lifted with tire
+    // Shaker pads sit at 1x signed road_u (0.008 + roadY) inside recessed wells, never 2x and never clamped at +6 mm (VIEW-04)
     expect(pads[0]!.value.y).toBeCloseTo(0.008 + 0.025, 5);
-    expect(pads[1]!.value.y).toBeCloseTo(0.006, 5);
+    expect(pads[1]!.value.y).toBeCloseTo(0.008 - 0.025, 5);
     expect(pads[2]!.value.y).toBeCloseTo(0.008 + 0.025, 5);
     expect(pads[3]!.value.w).toBe(0);
 
@@ -313,6 +313,102 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(tm[1 * 16 + 13]).toBeCloseTo(0.032 - 0.025, 5);
     expect(tm[2 * 16 + 13]).toBeCloseTo(0.032 + 0.025, 5);
     expect(tm[3 * 16 + 13]).toBeCloseTo(0.032, 5);
+
+    venue.dispose();
+  });
+
+  it('maps signed shaker travel monotonically across [-35 mm, +50 mm] inside recessed actuator wells with strictly distinct -25/-15/-5 mm pad, ring, and load heights (VIEW-04)', () => {
+    const venue = createVenue({ textures: {}, initialVenue: 'rig' });
+    venue.applyView(view());
+    const lit = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
+    const pads = lit.userData.shakerPadUniforms as Array<{ value: THREE.Vector4 }>;
+    const wellCfg = lit.userData.shakerWellConfig as {
+      floorY: number;
+      halfX: number;
+      halfZ: number;
+      minRoadY: number;
+      maxRoadY: number;
+    };
+    const loads = venue.root.getObjectByName('venue-loads') as THREE.InstancedMesh;
+    const tires = venue.root.getObjectByName('venue-tireForces') as THREE.InstancedMesh;
+
+    // Recessed well cutout & liner metadata + alpha-cutout deck material stay within <=6 draw calls.
+    expect(wellCfg).toBeTruthy();
+    expect(wellCfg.floorY).toBeLessThanOrEqual(-0.055);
+    expect(wellCfg.halfX).toBeGreaterThan(0.28);
+    expect(wellCfg.halfZ).toBeGreaterThan(0.26);
+    expect((lit.material as any).alphaTest).toBeCloseTo(0.5, 5);
+    expect((lit.material as any).opacityNode).toBeTruthy();
+    expect(venue.getVisibleDrawCalls()).toBeLessThanOrEqual(6);
+
+    // Merged lit geometry includes well liner vertices (aMisc.y in 5..8) reaching down to well floor.
+    const miscAttr = lit.geometry.getAttribute('aMisc');
+    const posAttr = lit.geometry.getAttribute('position');
+    let wellVertexCount = 0;
+    let wellMinY = Infinity;
+    for (let v = 0; v < miscAttr.count; v += 1) {
+      if (miscAttr.getY(v) > 4.5) {
+        wellVertexCount += 1;
+        wellMinY = Math.min(wellMinY, posAttr.getY(v));
+      }
+    }
+    expect(wellVertexCount).toBeGreaterThan(0);
+    expect(wellMinY).toBeLessThanOrEqual(wellCfg.floorY);
+
+    // Strictly monotonic mapping across [-35, -25, -15, -5, +5, +15, +25, +50] mm
+    const sweepMm = [-35, -25, -15, -5, 5, 15, 25, 50];
+    let prevPadY = -Infinity;
+    let prevRingY = -Infinity;
+    let prevLoadY = -Infinity;
+    let prevTireY = -Infinity;
+    for (const mm of sweepMm) {
+      const roadY = mm * 0.001;
+      const { core, ext } = makeFrames({ roadU: [mm, mm, mm, mm] });
+      venue.applyFrame(core, ext, SPEC);
+
+      const padY = pads[0]!.value.y;
+      const lm = loads.instanceMatrix.array as Float32Array;
+      const loadY = lm[0 * 16 + 13]!;
+      const ringY = lm[8 * 16 + 13]!;
+      const tm = tires.instanceMatrix.array as Float32Array;
+      const tireY = tm[0 * 16 + 13]!;
+
+      expect(pads[0]!.value.w).toBe(1);
+      expect(padY).toBeCloseTo(0.008 + roadY, 5);
+      expect(ringY).toBeCloseTo(0.018 + roadY, 5);
+      expect(loadY).toBeCloseTo(0.035 + roadY, 5);
+      expect(tireY).toBeCloseTo(0.032 + roadY, 5);
+      // Pad bottom edge (padY - 0.018) stays strictly above recessed well floor even at -35 mm.
+      expect(padY - 0.018).toBeGreaterThan(wellCfg.floorY);
+      // Contact ring & load origin always sit cleanly above the shaker pad surface.
+      expect(ringY).toBeGreaterThan(padY);
+      expect(loadY).toBeGreaterThan(ringY);
+
+      expect(padY).toBeGreaterThan(prevPadY);
+      expect(ringY).toBeGreaterThan(prevRingY);
+      expect(loadY).toBeGreaterThan(prevLoadY);
+      expect(tireY).toBeGreaterThan(prevTireY);
+      prevPadY = padY;
+      prevRingY = ringY;
+      prevLoadY = loadY;
+      prevTireY = tireY;
+    }
+
+    // Simultaneous negative stroke corner comparison (-25, -15, -5, +15 mm): all 4 distinct!
+    const { core, ext } = makeFrames({ roadU: [-25, -15, -5, 15] });
+    venue.applyFrame(core, ext, SPEC);
+    const lm = loads.instanceMatrix.array as Float32Array;
+    expect(pads[0]!.value.y).toBeCloseTo(0.008 - 0.025, 5);
+    expect(pads[1]!.value.y).toBeCloseTo(0.008 - 0.015, 5);
+    expect(pads[2]!.value.y).toBeCloseTo(0.008 - 0.005, 5);
+    expect(pads[3]!.value.y).toBeCloseTo(0.008 + 0.015, 5);
+    expect(pads[0]!.value.y).toBeLessThan(pads[1]!.value.y);
+    expect(pads[1]!.value.y).toBeLessThan(pads[2]!.value.y);
+    expect(pads[2]!.value.y).toBeLessThan(pads[3]!.value.y);
+    expect(lm[8 * 16 + 13]!).toBeLessThan(lm[9 * 16 + 13]!);
+    expect(lm[9 * 16 + 13]!).toBeLessThan(lm[10 * 16 + 13]!);
+    expect(lm[0 * 16 + 13]!).toBeLessThan(lm[1 * 16 + 13]!);
+    expect(lm[1 * 16 + 13]!).toBeLessThan(lm[2 * 16 + 13]!);
 
     venue.dispose();
   });

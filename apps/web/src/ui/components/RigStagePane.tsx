@@ -32,6 +32,41 @@ function clampPct(v: number): number {
   return v < 0 ? 0 : v > 100 ? 100 : v;
 }
 
+export interface ViewportRectLike {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/**
+ * Converts viewport-window pointer coordinates `(clientX, clientY)` into canvas-local CSS pixel
+ * coordinates `(x, y)` relative to the rendered viewport rectangle (`VIEW-01`).
+ */
+export function clientToViewportLocalCoords(
+  clientX: number,
+  clientY: number,
+  rect: ViewportRectLike | null | undefined,
+): { readonly x: number; readonly y: number } | null {
+  if (
+    !rect ||
+    !Number.isFinite(clientX) ||
+    !Number.isFinite(clientY) ||
+    !Number.isFinite(rect.left) ||
+    !Number.isFinite(rect.top) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    rect.width <= 0 ||
+    rect.height <= 0
+  ) {
+    return null;
+  }
+  return {
+    x: clientX - rect.left,
+    y: clientY - rect.top,
+  };
+}
+
 /**
  * Top-Left 3D Dynamic Rolling-Drum & 7-Post Rig Stage Pane:
  * - Mounts single 3D rig renderer canvas with 17-OBB hover highlight & click-to-open-tab
@@ -60,6 +95,21 @@ export function RigStagePane() {
     });
   });
 
+  const resolveViewportLocalCoords = (e: PointerEvent): { readonly x: number; readonly y: number } | null => {
+    const container = viewportEl ?? (e.currentTarget as HTMLElement | null);
+    if (!container) return null;
+    const canvas = typeof container.querySelector === 'function' ? container.querySelector('canvas') : null;
+    const canvasRect = canvas && typeof canvas.getBoundingClientRect === 'function'
+      ? canvas.getBoundingClientRect()
+      : null;
+    const rect = canvasRect && canvasRect.width > 0 && canvasRect.height > 0
+      ? canvasRect
+      : typeof container.getBoundingClientRect === 'function'
+        ? container.getBoundingClientRect()
+        : null;
+    return clientToViewportLocalCoords(e.clientX, e.clientY, rect);
+  };
+
   const handlePointerMove = (e: PointerEvent) => {
     if (e.buttons !== 0) {
       if (rig.hoveredSubsystem() !== null) {
@@ -67,7 +117,9 @@ export function RigStagePane() {
       }
       return;
     }
-    rig.hoverAt(e.clientX, e.clientY);
+    const local = resolveViewportLocalCoords(e);
+    if (!local) return;
+    rig.hoverAt(local.x, local.y);
   };
 
   const handlePointerDown = (e: PointerEvent) => {
@@ -82,7 +134,9 @@ export function RigStagePane() {
     pointerDownPos = null;
     // Treat short stationary click (not orbit drag) as a 17-OBB subsystem pick.
     if (dist < 5) {
-      const picked = rig.pickAt(e.clientX, e.clientY);
+      const local = resolveViewportLocalCoords(e);
+      if (!local) return;
+      const picked = rig.pickAt(local.x, local.y);
       if (picked) {
         setupTabs.openTab(picked);
         store.setLeftBenchMode('setup');
@@ -101,6 +155,7 @@ export function RigStagePane() {
     const id = rig.hoveredSubsystem();
     return id ? SUBSYSTEM_REGISTRY[id] : null;
   };
+  const visibleHoveredMeta = () => (layers().showLabels ? hoveredMeta() : null);
   const activePresetName = () => {
     const id = setupTabs.activePresetId();
     return setupTabs.presets().find((p) => p.id === id)?.name ?? '自定义调校';
@@ -386,11 +441,11 @@ export function RigStagePane() {
       {/* Top-Right Hover Pick HUD */}
       <div
         id="rigPickHud"
-        class={hoveredMeta() ? 'rig-pick-hud mono active' : 'rig-pick-hud mono'}
+        class={visibleHoveredMeta() ? 'rig-pick-hud mono active' : 'rig-pick-hud mono'}
         title="17-OBB 解析拾取：单击车体部件可直接开启左下对应子系统调校标签"
       >
         <Show
-          when={hoveredMeta()}
+          when={visibleHoveredMeta()}
           fallback={<span class="rig-pick-idle">拾取就绪</span>}
         >
           {(meta) => (

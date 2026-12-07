@@ -165,20 +165,9 @@ export const RIG_SHADOW_FRUSTUM_HALF_EXTENT = 2.25;
 
 /** Maps FpsCapMode to a target frame pacing interval in milliseconds (0 = display VSync / uncapped). */
 export function fpsCapToIntervalMs(fpsCap: FpsCapMode): number {
-  switch (fpsCap) {
-    case '60':
-      return 1000 / 60;
-    case '120':
-      return 1000 / 120;
-    case '144':
-      return 1000 / 144;
-    case '240':
-      return 1000 / 240;
-    case 'vsync':
-    case 'uncapped':
-    default:
-      return 0;
-  }
+  if (fpsCap === 'vsync' || fpsCap === 'uncapped') return 0;
+  const hz = Number(fpsCap);
+  return Number.isFinite(hz) && hz > 0 ? 1000 / hz : 0;
 }
 
 /** Reads hardware `maxTextureDimension2D` from WebGPU device limits or WebGL2 capabilities. */
@@ -832,6 +821,7 @@ export class RendererEngine {
   private backendSwitchLock: Promise<void> = Promise.resolve();
   private pendingBackendOps = 0;
   private inFlightRender: Promise<void> | null = null;
+  private pendingDisposePromise: Promise<void> = Promise.resolve();
   private contextLost = false;
   private contextRecovering = false;
   private contextRecoveryCount = 0;
@@ -1229,6 +1219,7 @@ export class RendererEngine {
     } catch (err) {
       // Roll back and dispose all local modules (including any constructed before attachModules)
       // in reverse order, while NEVER disposing externally injected options.assets.
+      const pendingTimestamp = postProcessing?.getPendingTimestampPromise?.() ?? null;
       try { postProcessing?.dispose(); } catch { /* ignore rollback error */ }
       try { fx?.dispose(); } catch { /* ignore rollback error */ }
       try { venue?.dispose(); } catch { /* ignore rollback error */ }
@@ -1249,7 +1240,7 @@ export class RendererEngine {
         if (dom && dom.parentNode === options.container) {
           try { options.container.removeChild(dom); } catch { /* ignore rollback error */ }
         }
-        RendererEngine.disposeRendererGracefully(renderer);
+        void RendererEngine.disposeRendererGracefully(renderer, pendingTimestamp);
       }
       throw err;
     }
@@ -1278,15 +1269,44 @@ export class RendererEngine {
     return null;
   }
 
-  private static disposeRendererGracefully(renderer: any): void {
-    if (!renderer) return;
+  private static readonly TIMESTAMP_DRAIN_TIMEOUT_MS = 500;
+
+  private static collectPendingTeardownPromises(
+    renderer: any,
+    extraPending?: Promise<unknown> | readonly (Promise<unknown> | null | undefined)[] | null,
+  ): Promise<unknown>[] {
+    const pending: Promise<unknown>[] = [];
+    const pushIfPromise = (candidate: unknown): void => {
+      if (candidate && typeof (candidate as PromiseLike<unknown>).then === 'function') {
+        pending.push(Promise.resolve(candidate));
+      }
+    };
+    if (Array.isArray(extraPending)) {
+      for (const item of extraPending) {
+        pushIfPromise(item);
+      }
+    } else {
+      pushIfPromise(extraPending);
+    }
+    const pools = renderer?.backend?.timestampQueryPool;
+    if (pools && typeof pools === 'object') {
+      for (const pool of Object.values(pools) as Array<{
+        pendingResolve?: Promise<unknown> | null;
+        trackTimestamp?: boolean;
+      } | null>) {
+        if (pool && typeof pool === 'object') {
+          if ('trackTimestamp' in pool) {
+            pool.trackTimestamp = false;
+          }
+          pushIfPromise(pool.pendingResolve);
+        }
+      }
+    }
+    return pending;
+  }
+
+  private static finalizeRendererTeardown(renderer: any): void {
     try {
-      if ('onDeviceLost' in renderer) {
-        renderer.onDeviceLost = NOOP_DEVICE_LOST;
-      }
-      if (renderer.backend && 'trackTimestamp' in renderer.backend) {
-        renderer.backend.trackTimestamp = false;
-      }
       const gl = renderer.backend?.gl;
       const quadListeners = renderer.__fs01QuadGeoListeners as
         | Array<{ geo: { removeEventListener?: (t: string, fn: unknown) => void }; fn: unknown }>
@@ -1352,6 +1372,52 @@ export class RendererEngine {
     } catch {
       // Best-effort cleanup on backend teardown
     }
+  }
+
+  private static disposeRendererGracefully(
+    renderer: any,
+    pendingAsyncOps?: Promise<unknown> | readonly (Promise<unknown> | null | undefined)[] | null,
+    drainTimeoutMs = RendererEngine.TIMESTAMP_DRAIN_TIMEOUT_MS,
+  ): Promise<void> {
+    if (!renderer) return Promise.resolve();
+    try {
+      if ('onDeviceLost' in renderer) {
+        renderer.onDeviceLost = NOOP_DEVICE_LOST;
+      }
+      if (renderer.backend && 'trackTimestamp' in renderer.backend) {
+        renderer.backend.trackTimestamp = false;
+      }
+    } catch {
+      // Best-effort pre-teardown guard
+    }
+
+    const pending = RendererEngine.collectPendingTeardownPromises(renderer, pendingAsyncOps);
+    if (pending.length === 0) {
+      RendererEngine.finalizeRendererTeardown(renderer);
+      return Promise.resolve();
+    }
+
+    // VIEW-07: Drain in-flight render submissions and WebGPU timestamp queries
+    // (`renderAsync` / `resolveTimestampsAsync` / `mapAsync`) before tearing down
+    // `renderer` / `GPUDevice` so `GPUBuffer.mapAsync` never aborts with AbortError.
+    const safeTimeout =
+      typeof drainTimeoutMs === 'number' && Number.isFinite(drainTimeoutMs) && drainTimeoutMs > 0
+        ? drainTimeoutMs
+        : RendererEngine.TIMESTAMP_DRAIN_TIMEOUT_MS;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const drainPromise = Promise.allSettled(pending).then(() => undefined);
+    const timeoutPromise = new Promise<void>((resolve) => {
+      timerId = setTimeout(resolve, safeTimeout);
+    });
+    return Promise.race([drainPromise, timeoutPromise])
+      .catch(() => undefined)
+      .finally(() => {
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        RendererEngine.finalizeRendererTeardown(renderer);
+      });
   }
 
   private static async probeWebGpuAdapter(): Promise<{
@@ -2043,6 +2109,7 @@ export class RendererEngine {
       }
     }
 
+    const pendingTimestamp = this.postProcessing?.getPendingTimestampPromise?.() ?? null;
     if (this.postProcessing) {
       this.postProcessing.dispose();
       this.postProcessing = null;
@@ -2063,7 +2130,7 @@ export class RendererEngine {
     if (oldDom && oldDom.parentNode === this.container) {
       this.container.removeChild(oldDom);
     }
-    RendererEngine.disposeRendererGracefully(oldRenderer);
+    await RendererEngine.disposeRendererGracefully(oldRenderer, pendingTimestamp);
 
     // Yield briefly in browser environments so Dawn/ANGLE surface teardown completes before creating the next context.
     if (typeof document !== 'undefined') {
@@ -3277,6 +3344,10 @@ export class RendererEngine {
     return this.getStats();
   }
 
+  getPendingDisposePromise(): Promise<void> {
+    return this.pendingDisposePromise;
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -3285,12 +3356,14 @@ export class RendererEngine {
       this.sceneStructureListenerCleanup();
       this.sceneStructureListenerCleanup = null;
     }
+    const pendingRender = this.inFlightRender;
     this.inFlightRender = null;
     this.contextLost = false;
     this.contextRecovering = false;
     this.recoveringFromRenderer = null;
     this.pendingRecovery = null;
 
+    const pendingTimestamp = this.postProcessing?.getPendingTimestampPromise?.() ?? null;
     this.fx?.dispose();
     this.fx = null;
     this.postProcessing?.dispose();
@@ -3329,7 +3402,10 @@ export class RendererEngine {
     if (dom && dom.parentNode === this.container) {
       this.container.removeChild(dom);
     }
-    RendererEngine.disposeRendererGracefully(this.renderer);
+    this.pendingDisposePromise = RendererEngine.disposeRendererGracefully(
+      this.renderer,
+      [pendingRender, pendingTimestamp],
+    );
     this.renderer = null;
   }
 }

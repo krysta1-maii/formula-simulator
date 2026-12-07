@@ -4,7 +4,12 @@ import { fileURLToPath } from 'node:url';
 import * as THREE from 'three/webgpu';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createLifecycleTracker, disposeSharedKtx2Loaders, loadR2Assets } from '../src/index';
+import {
+  createLifecycleTracker,
+  detectKtx2WorkerConfig,
+  disposeSharedKtx2Loaders,
+  loadR2Assets,
+} from '../src/index';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_DIR = path.resolve(TEST_DIR, '../../asset-pipeline/assets');
@@ -203,6 +208,143 @@ describe('R2 asset loader failure short-circuit and immediate texture tracking (
     ).rejects.toThrow(/KTX2 transcoder worker failed: EvalError/);
 
     expect(tracker.getStats().totalActive).toBe(0);
+    expect(tracker.getStats().leakCount).toBe(0);
+  });
+});
+
+describe('VIEW-05 WebGL2 S3TC/BPTC independent detection vs native WebGPU BC', () => {
+  it('does NOT advertise BPTC/BC7 on WebGL2 fallback with S3TC-only via backend.extensions even when hasFeatureAsync(texture-compression-bc) is true', async () => {
+    const webglWrappedRenderer = {
+      isWebGPURenderer: true,
+      backend: {
+        isWebGLBackend: true,
+        isWebGPUBackend: false,
+        extensions: {
+          has: (name: string) => name === 'WEBGL_compressed_texture_s3tc',
+          get: () => null,
+        },
+      },
+      // Mirrors Three.js r180 WebGLBackend mapping WEBGL_compressed_texture_s3tc -> 'texture-compression-bc'
+      hasFeatureAsync: vi.fn(async (feature: string) => feature === 'texture-compression-bc'),
+      hasFeature: vi.fn((feature: string) => feature === 'texture-compression-bc'),
+    };
+
+    const cfg = await detectKtx2WorkerConfig(webglWrappedRenderer, true);
+    expect(cfg.dxtSupported).toBe(true);
+    expect(cfg.bptcSupported).toBe(false);
+    expect(cfg.astcSupported).toBe(false);
+    expect(cfg.etc2Supported).toBe(false);
+  });
+
+  it('independently queries S3TC and BPTC via raw backend.gl.getExtension on WebGL2 fallback', async () => {
+    const glOnlyRenderer = {
+      isWebGPURenderer: true,
+      backend: {
+        isWebGLBackend: true,
+        gl: {
+          getExtension: (name: string) =>
+            name === 'WEBGL_compressed_texture_s3tc' ? { COMPRESSED_RGBA_S3TC_DXT5_EXT: 0x83f3 } : null,
+        },
+      },
+      hasFeatureAsync: vi.fn(async (feature: string) => feature === 'texture-compression-bc'),
+    };
+
+    const cfg = await detectKtx2WorkerConfig(glOnlyRenderer, true);
+    expect(cfg.dxtSupported).toBe(true);
+    expect(cfg.bptcSupported).toBe(false);
+
+    // When both S3TC and BPTC exist on WebGL2, both are enabled.
+    const glBothRenderer = {
+      isWebGPURenderer: true,
+      backend: {
+        isWebGLBackend: true,
+        gl: {
+          getExtension: (name: string) =>
+            name === 'WEBGL_compressed_texture_s3tc' || name === 'EXT_texture_compression_bptc'
+              ? {}
+              : null,
+        },
+      },
+    };
+    const bothCfg = await detectKtx2WorkerConfig(glBothRenderer, true);
+    expect(bothCfg.dxtSupported).toBe(true);
+    expect(bothCfg.bptcSupported).toBe(true);
+  });
+
+  it('keeps S3TC and BPTC independent when WebGL2 fallback only exposes hasFeatureAsync', async () => {
+    const featureOnlyWebGL = {
+      isWebGPURenderer: true,
+      backend: {
+        isWebGLBackend: true,
+      },
+      hasFeatureAsync: vi.fn(async (feature: string) => feature === 'texture-compression-bc'),
+    };
+
+    const cfg = await detectKtx2WorkerConfig(featureOnlyWebGL, true);
+    expect(cfg.dxtSupported).toBe(true);
+    expect(cfg.bptcSupported).toBe(false);
+    expect(featureOnlyWebGL.hasFeatureAsync).toHaveBeenCalledWith('texture-compression-bptc');
+  });
+
+  it('enables both DXT and BPTC from texture-compression-bc ONLY on true native WebGPU backend', async () => {
+    const nativeWebGpuRenderer = {
+      isWebGPURenderer: true,
+      backend: {
+        isWebGPUBackend: true,
+        isWebGLBackend: false,
+      },
+      hasFeatureAsync: vi.fn(async (feature: string) => feature === 'texture-compression-bc'),
+    };
+
+    const cfg = await detectKtx2WorkerConfig(nativeWebGpuRenderer, true);
+    expect(cfg.dxtSupported).toBe(true);
+    expect(cfg.bptcSupported).toBe(true);
+  });
+
+  it('configures shared KTX2Loader workerConfig with bptcSupported=false during loadR2Assets on S3TC-only WebGL2', async () => {
+    const { manifestBuf, glbBytes, envGzBytes, toArrayBuffer } = await loadFixtures();
+    let observedWorkerConfig: Record<string, boolean> | null = null;
+
+    vi.spyOn(KTX2Loader.prototype, 'parse').mockImplementation(function (this: any, _buffer, onLoad) {
+      if (!observedWorkerConfig) {
+        observedWorkerConfig = { ...this.workerConfig };
+      }
+      onLoad?.(new THREE.Texture() as any);
+      return undefined as any;
+    });
+
+    const s3tcOnlyWebGLRenderer = {
+      isWebGPURenderer: true,
+      backend: {
+        isWebGLBackend: true,
+        extensions: {
+          has: (name: string) => name === 'WEBGL_compressed_texture_s3tc',
+          get: () => null,
+        },
+      },
+      hasFeatureAsync: async (feature: string) => feature === 'texture-compression-bc',
+    };
+
+    const tracker = createLifecycleTracker();
+    const assets = await loadR2Assets({
+      assetBaseUrl: '/assets',
+      renderer: s3tcOnlyWebGLRenderer,
+      lifecycle: tracker,
+      ktx2Concurrency: 2,
+      fetcher: async (url: string) => {
+        if (url.endsWith('manifest.v1.json')) return manifestBuf.slice(0);
+        if (url.endsWith('.glb')) return toArrayBuffer(glbBytes);
+        if (url.endsWith('studio-env.bin')) return toArrayBuffer(envGzBytes);
+        if (url.endsWith('.ktx2')) return new ArrayBuffer(4);
+        throw new Error(`Unexpected URL ${url}`);
+      },
+    });
+
+    expect(observedWorkerConfig).not.toBeNull();
+    expect(observedWorkerConfig!.dxtSupported).toBe(true);
+    expect(observedWorkerConfig!.bptcSupported).toBe(false);
+
+    assets.dispose();
     expect(tracker.getStats().leakCount).toBe(0);
   });
 });

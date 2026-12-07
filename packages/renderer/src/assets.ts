@@ -459,9 +459,57 @@ function attachKtx2WorkerPoolErrorGuard(entry: SharedKtx2LoaderEntry): void {
   };
 }
 
-async function detectKtx2WorkerConfig(
+function readWebGlCompressedTextureConfig(
+  extSource: { has?: (name: string) => boolean; get?: (name: string) => any } | null | undefined,
+  gl: { getExtension?: (name: string) => any } | null | undefined,
+): Ktx2WorkerConfig | null {
+  if (extSource && typeof extSource.has === 'function') {
+    const hasAstc = Boolean(extSource.has('WEBGL_compressed_texture_astc'));
+    const astcExt = hasAstc ? extSource.get?.('WEBGL_compressed_texture_astc') : null;
+    const profiles = astcExt?.getSupportedProfiles?.();
+    return {
+      astcSupported: hasAstc,
+      astcHDRSupported: Boolean(Array.isArray(profiles) && profiles.includes('hdr')),
+      etc1Supported: Boolean(extSource.has('WEBGL_compressed_texture_etc1')),
+      etc2Supported: Boolean(extSource.has('WEBGL_compressed_texture_etc')),
+      dxtSupported: Boolean(extSource.has('WEBGL_compressed_texture_s3tc')),
+      bptcSupported: Boolean(extSource.has('EXT_texture_compression_bptc')),
+      pvrtcSupported: Boolean(
+        extSource.has('WEBGL_compressed_texture_pvrtc') ||
+          extSource.has('WEBKIT_WEBGL_compressed_texture_pvrtc'),
+      ),
+    };
+  }
+  if (gl && typeof gl.getExtension === 'function') {
+    const astcExt = gl.getExtension('WEBGL_compressed_texture_astc');
+    const profiles = astcExt?.getSupportedProfiles?.();
+    return {
+      astcSupported: Boolean(astcExt),
+      astcHDRSupported: Boolean(Array.isArray(profiles) && profiles.includes('hdr')),
+      etc1Supported: Boolean(gl.getExtension('WEBGL_compressed_texture_etc1')),
+      etc2Supported: Boolean(gl.getExtension('WEBGL_compressed_texture_etc')),
+      dxtSupported: Boolean(gl.getExtension('WEBGL_compressed_texture_s3tc')),
+      bptcSupported: Boolean(gl.getExtension('EXT_texture_compression_bptc')),
+      pvrtcSupported: Boolean(
+        gl.getExtension('WEBGL_compressed_texture_pvrtc') ||
+          gl.getExtension('WEBKIT_WEBGL_compressed_texture_pvrtc'),
+      ),
+    };
+  }
+  return null;
+}
+
+/**
+ * Detects KTX2 transcoder compression support for the ACTUAL underlying GPU backend (`VIEW-05`):
+ * - On WebGL2 (including `THREE.WebGPURenderer` running on `WebGLBackend`), independently probes
+ *   `WEBGL_compressed_texture_s3tc` (`dxtSupported`) and `EXT_texture_compression_bptc`
+ *   (`bptcSupported`), preventing S3TC-only devices from advertising BC7/BPTC.
+ * - Only on a true native WebGPU backend sets both `dxtSupported` and `bptcSupported` from
+ *   `texture-compression-bc`.
+ */
+export async function detectKtx2WorkerConfig(
   renderer: any,
-  preferPortableDesktopCompression: boolean,
+  preferPortableDesktopCompression = true,
 ): Promise<Ktx2WorkerConfig> {
   if (!renderer) {
     return normalizeKtx2WorkerConfig(
@@ -477,53 +525,133 @@ async function detectKtx2WorkerConfig(
       preferPortableDesktopCompression,
     );
   }
+
+  if (
+    renderer.isWebGPURenderer === true &&
+    typeof renderer.hasInitialized === 'function' &&
+    !renderer.hasInitialized() &&
+    typeof renderer.init === 'function'
+  ) {
+    await renderer.init();
+  }
+
+  const backend = renderer.backend;
+  const rawGl =
+    backend?.gl ??
+    (renderer.isWebGPURenderer !== true && typeof renderer.getContext === 'function'
+      ? renderer.getContext()
+      : null);
+  const isWebGLBackend = Boolean(
+    backend?.isWebGLBackend ||
+      backend?.gl ||
+      (!backend?.isWebGPUBackend &&
+        renderer.isWebGPURenderer !== true &&
+        (renderer.extensions || rawGl)),
+  );
+  const isNativeWebGPUBackend = Boolean(
+    !isWebGLBackend &&
+      (backend?.isWebGPUBackend ||
+        (renderer.isWebGPURenderer === true &&
+          (typeof renderer.hasFeatureAsync === 'function' ||
+            typeof renderer.hasFeature === 'function' ||
+            backend?.device?.features))),
+  );
+
   let raw: Ktx2WorkerConfig;
-  if (renderer.isWebGPURenderer === true && typeof renderer.hasFeatureAsync === 'function') {
-    const [astc, etc2, bc, pvrtc] = await Promise.all([
-      renderer.hasFeatureAsync('texture-compression-astc'),
-      renderer.hasFeatureAsync('texture-compression-etc2'),
-      renderer.hasFeatureAsync('texture-compression-bc'),
-      renderer.hasFeatureAsync('texture-compression-pvrtc'),
-    ]);
-    raw = {
-      astcSupported: Boolean(astc),
-      astcHDRSupported: false,
-      etc1Supported: Boolean(etc2),
-      etc2Supported: Boolean(etc2),
-      dxtSupported: Boolean(bc),
-      bptcSupported: Boolean(bc),
-      pvrtcSupported: Boolean(pvrtc),
-    };
-  } else if (renderer.isWebGPURenderer === true && typeof renderer.hasFeature === 'function') {
-    const etc2 = Boolean(renderer.hasFeature('texture-compression-etc2'));
-    const bc = Boolean(renderer.hasFeature('texture-compression-bc'));
-    raw = {
-      astcSupported: Boolean(renderer.hasFeature('texture-compression-astc')),
-      astcHDRSupported: false,
-      etc1Supported: etc2,
-      etc2Supported: etc2,
-      dxtSupported: bc,
-      bptcSupported: bc,
-      pvrtcSupported: Boolean(renderer.hasFeature('texture-compression-pvrtc')),
-    };
-  } else if (renderer.extensions && typeof renderer.extensions.has === 'function') {
-    const hasAstc = Boolean(renderer.extensions.has('WEBGL_compressed_texture_astc'));
-    const astcExt = hasAstc ? renderer.extensions.get?.('WEBGL_compressed_texture_astc') : null;
-    const profiles = astcExt?.getSupportedProfiles?.();
-    raw = {
-      astcSupported: hasAstc,
-      astcHDRSupported: Boolean(Array.isArray(profiles) && profiles.includes('hdr')),
-      etc1Supported: Boolean(renderer.extensions.has('WEBGL_compressed_texture_etc1')),
-      etc2Supported: Boolean(renderer.extensions.has('WEBGL_compressed_texture_etc')),
-      dxtSupported: Boolean(renderer.extensions.has('WEBGL_compressed_texture_s3tc')),
-      bptcSupported: Boolean(renderer.extensions.has('EXT_texture_compression_bptc')),
-      pvrtcSupported: Boolean(
-        renderer.extensions.has('WEBGL_compressed_texture_pvrtc') ||
-          renderer.extensions.has('WEBKIT_WEBGL_compressed_texture_pvrtc'),
-      ),
-    };
+  if (isWebGLBackend) {
+    const fromGl = readWebGlCompressedTextureConfig(
+      backend?.extensions ?? renderer.extensions,
+      rawGl,
+    );
+    if (fromGl) {
+      raw = fromGl;
+    } else if (typeof renderer.hasFeatureAsync === 'function') {
+      // Three.js r180 WebGLBackend maps S3TC -> 'texture-compression-bc' and
+      // BPTC -> 'texture-compression-bptc' independently; never derive BPTC from BC on WebGL2.
+      const [astc, etc1, etc2, s3tc, bptc, pvrtc] = await Promise.all([
+        renderer.hasFeatureAsync('texture-compression-astc'),
+        renderer.hasFeatureAsync('texture-compression-etc1'),
+        renderer.hasFeatureAsync('texture-compression-etc2'),
+        renderer.hasFeatureAsync('texture-compression-bc'),
+        renderer.hasFeatureAsync('texture-compression-bptc'),
+        renderer.hasFeatureAsync('texture-compression-pvrtc'),
+      ]);
+      raw = {
+        astcSupported: Boolean(astc),
+        astcHDRSupported: false,
+        etc1Supported: Boolean(etc1),
+        etc2Supported: Boolean(etc2),
+        dxtSupported: Boolean(s3tc),
+        bptcSupported: Boolean(bptc),
+        pvrtcSupported: Boolean(pvrtc),
+      };
+    } else if (typeof renderer.hasFeature === 'function') {
+      raw = {
+        astcSupported: Boolean(renderer.hasFeature('texture-compression-astc')),
+        astcHDRSupported: false,
+        etc1Supported: Boolean(renderer.hasFeature('texture-compression-etc1')),
+        etc2Supported: Boolean(renderer.hasFeature('texture-compression-etc2')),
+        dxtSupported: Boolean(renderer.hasFeature('texture-compression-bc')),
+        bptcSupported: Boolean(renderer.hasFeature('texture-compression-bptc')),
+        pvrtcSupported: Boolean(renderer.hasFeature('texture-compression-pvrtc')),
+      };
+    } else {
+      raw = {
+        astcSupported: false,
+        astcHDRSupported: false,
+        etc1Supported: false,
+        etc2Supported: false,
+        dxtSupported: false,
+        bptcSupported: false,
+        pvrtcSupported: false,
+      };
+    }
+  } else if (isNativeWebGPUBackend) {
+    if (typeof renderer.hasFeatureAsync === 'function') {
+      const [astc, etc2, bc, pvrtc] = await Promise.all([
+        renderer.hasFeatureAsync('texture-compression-astc'),
+        renderer.hasFeatureAsync('texture-compression-etc2'),
+        renderer.hasFeatureAsync('texture-compression-bc'),
+        renderer.hasFeatureAsync('texture-compression-pvrtc'),
+      ]);
+      raw = {
+        astcSupported: Boolean(astc),
+        astcHDRSupported: false,
+        etc1Supported: Boolean(etc2),
+        etc2Supported: Boolean(etc2),
+        dxtSupported: Boolean(bc),
+        bptcSupported: Boolean(bc),
+        pvrtcSupported: Boolean(pvrtc),
+      };
+    } else if (typeof renderer.hasFeature === 'function') {
+      const etc2 = Boolean(renderer.hasFeature('texture-compression-etc2'));
+      const bc = Boolean(renderer.hasFeature('texture-compression-bc'));
+      raw = {
+        astcSupported: Boolean(renderer.hasFeature('texture-compression-astc')),
+        astcHDRSupported: false,
+        etc1Supported: etc2,
+        etc2Supported: etc2,
+        dxtSupported: bc,
+        bptcSupported: bc,
+        pvrtcSupported: Boolean(renderer.hasFeature('texture-compression-pvrtc')),
+      };
+    } else {
+      const features = backend?.device?.features;
+      const has = (name: string) => Boolean(features && typeof features.has === 'function' && features.has(name));
+      const etc2 = has('texture-compression-etc2');
+      const bc = has('texture-compression-bc');
+      raw = {
+        astcSupported: has('texture-compression-astc'),
+        astcHDRSupported: false,
+        etc1Supported: etc2,
+        etc2Supported: etc2,
+        dxtSupported: bc,
+        bptcSupported: bc,
+        pvrtcSupported: has('texture-compression-pvrtc'),
+      };
+    }
   } else {
-    raw = {
+    raw = readWebGlCompressedTextureConfig(renderer.extensions, rawGl) ?? {
       astcSupported: false,
       astcHDRSupported: false,
       etc1Supported: false,

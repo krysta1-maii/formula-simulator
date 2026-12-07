@@ -287,10 +287,192 @@ async function main() {
       layoutAndHygiene,
     );
 
-    // 4. RigStagePane dual popovers ([ⓘ 车辆摘要] & [👁 图层与标注]) + dual-layer force visibility + 17-OBB picking.
+    // 4. RigStagePane dual popovers ([ⓘ 车辆摘要] & [👁 图层与标注]) + dual-layer force visibility + 17-OBB local-canvas picking (VIEW-01/VIEW-06).
     const rigCheck = await cdp.evaluate(`(async () => {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
+
+      // Ensure initial settled threeQuarter frame & bodyPivot matrix are synced before inverse-projection picking.
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const vp = document.getElementById('viewport');
+      const canvas = vp?.querySelector('canvas');
+      const canvasRect = canvas?.getBoundingClientRect();
+      const rect = vp?.getBoundingClientRect();
+      const fb = ws.getLatestFrameBuffers();
+
+      // VIEW-01: Inverse-project FL wheel center (brakes-tires-fl -> brakesAndTires) in settled threeQuarter camera
+      // and dispatch real DOM PointerEvents at window coordinates (canvasRect.left + localX, canvasRect.top + localY)
+      // accounting for the 44 px top instrument bar offset.
+      let pickOffsetVerified = false;
+      let pickUnOffsetMissedWheel = false;
+      let showLabelsHudVerified = false;
+      let pickDiag = null;
+      if (vp && canvasRect && canvasRect.width > 300 && canvasRect.height > 200 && fb && fb.core.length === 144) {
+        const spec = store.setupTabs.spec();
+        const wb = Number.isFinite(spec.wheelbase) ? spec.wheelbase : 3.4;
+        const tf = Number.isFinite(spec.trackFront) ? spec.trackFront : 1.6;
+        const wheelR = Number.isFinite(spec.wheelRadius) ? spec.wheelRadius : 0.355;
+
+        // Canonical SE(2) chassis pose matching canonicalize.ts (body x=0, z=0, yaw stripped).
+        // Frozen CORE_FRAME_OFFSETS (packages/protocol/src/frame-layout.ts): body_pos = 5, body_quat = 8.
+        const CORE_BODY_POS_OFFSET = 5;
+        const CORE_BODY_QUAT_OFFSET = 8;
+        const bodyY = Number.isFinite(fb.core[CORE_BODY_POS_OFFSET + 1]) ? fb.core[CORE_BODY_POS_OFFSET + 1] : 0;
+        let qw = Number.isFinite(fb.core[CORE_BODY_QUAT_OFFSET]) ? fb.core[CORE_BODY_QUAT_OFFSET] : 1;
+        let qx = Number.isFinite(fb.core[CORE_BODY_QUAT_OFFSET + 1]) ? fb.core[CORE_BODY_QUAT_OFFSET + 1] : 0;
+        let qy = Number.isFinite(fb.core[CORE_BODY_QUAT_OFFSET + 2]) ? fb.core[CORE_BODY_QUAT_OFFSET + 2] : 0;
+        let qz = Number.isFinite(fb.core[CORE_BODY_QUAT_OFFSET + 3]) ? fb.core[CORE_BODY_QUAT_OFFSET + 3] : 0;
+        const qNorm = Math.hypot(qw, qx, qy, qz);
+        if (qNorm > 1e-9) {
+          qw /= qNorm; qx /= qNorm; qy /= qNorm; qz /= qNorm;
+        } else {
+          qw = 1; qx = 0; qy = 0; qz = 0;
+        }
+        const yaw = Math.atan2(2 * (qw * qy - qz * qx), 1 - 2 * (qy * qy + qz * qz));
+        const cyh = Math.cos(-yaw * 0.5);
+        const syh = Math.sin(-yaw * 0.5);
+        // q_canon = q_invYaw * q_body
+        const cw = cyh * qw - syh * qy;
+        const cxq = cyh * qx + syh * qz;
+        const cyq = cyh * qy + syh * qw;
+        const czq = cyh * qz - syh * qx;
+
+        // Rotate local FL wheel OBB center [wb * 0.5, wheelR, -tf * 0.5] by q_canon and translate by [0, bodyY, 0].
+        const lx = wb * 0.5;
+        const ly = wheelR;
+        const lz = -tf * 0.5;
+        const tx = 2 * (cyq * lz - czq * ly);
+        const ty = 2 * (czq * lx - cxq * lz);
+        const tz = 2 * (cxq * ly - cyq * lx);
+        const wx = lx + cw * tx + (cyq * tz - czq * ty);
+        const wy = bodyY + ly + cw * ty + (czq * tx - cxq * tz);
+        const wz = lz + cw * tz + (cxq * ty - cyq * tx);
+
+        // Exact CAMERA_PRESETS.threeQuarter projection (theta=0.62, phi=1.22, zoom=5.79, fitWidth=6.2, fov=36).
+        const w = canvasRect.width;
+        const h = canvasRect.height;
+        const aspect = Math.max(0.2, w / Math.max(1, h));
+        const fovRad = (36 * Math.PI) / 180;
+        const effZoom = Math.max(5.79, 6.2 / aspect);
+        const dist = effZoom / (2 * Math.tan(fovRad / 2));
+        const sinPhi = Math.sin(1.22);
+        const camX = dist * sinPhi * Math.cos(0.62);
+        const camY = 0.55 + dist * Math.cos(1.22);
+        const camZ = dist * sinPhi * Math.sin(0.62);
+
+        let fx = -camX;
+        let fy = 0.55 - camY;
+        let fz = -camZ;
+        const fl = Math.hypot(fx, fy, fz) || 1;
+        fx /= fl; fy /= fl; fz /= fl;
+        let rx = -fz;
+        let rz = fx;
+        const rl = Math.hypot(rx, rz) || 1;
+        rx /= rl; rz /= rl;
+        const ux = -rz * fy;
+        const uy = rz * fx - rx * fz;
+        const uz = rx * fy;
+
+        const dx = wx - camX;
+        const dy = wy - camY;
+        const dz = wz - camZ;
+        const vx = dx * rx + dz * rz;
+        const vy = dx * ux + dy * uy + dz * uz;
+        const vz = dx * fx + dy * fy + dz * fz;
+        const focal = 1 / Math.tan(fovRad / 2);
+        const ndcX = (vx * (focal / aspect)) / vz;
+        const ndcY = (vy * focal) / vz;
+        const localX = (ndcX * 0.5 + 0.5) * w;
+        const localY = (-ndcY * 0.5 + 0.5) * h;
+        const winX = canvasRect.left + localX;
+        const winY = canvasRect.top + localY;
+
+        const initialShowLabels = store.rigViewport.overlayVisibility().showLabels;
+        store.rigViewport.setOverlayVisibility({ showLabels: false });
+        await new Promise((r) => setTimeout(r, 20));
+
+        vp.dispatchEvent(new PointerEvent('pointermove', {
+          clientX: winX,
+          clientY: winY,
+          buttons: 0,
+          bubbles: true,
+          cancelable: true,
+        }));
+        await new Promise((r) => setTimeout(r, 20));
+        const hoveredLocal = store.rigViewport.hoveredSubsystem();
+        const hudEl = document.getElementById('rigPickHud');
+        const hudHiddenWhenLabelsOff = Boolean(
+          hudEl && !hudEl.classList.contains('active') && !(hudEl.textContent ?? '').includes('制动'),
+        );
+
+        // VIEW-06: Toggle showLabels on/off while pointer stays hovered over brakesAndTires.
+        store.rigViewport.setOverlayVisibility({ showLabels: true });
+        await new Promise((r) => setTimeout(r, 20));
+        const hudShownWhenLabelsOn = Boolean(
+          hudEl && hudEl.classList.contains('active') && (hudEl.textContent ?? '').includes('制动'),
+        );
+        store.rigViewport.setOverlayVisibility({ showLabels: false });
+        await new Promise((r) => setTimeout(r, 20));
+        const hudHiddenAgain = Boolean(
+          hudEl && !hudEl.classList.contains('active') && !(hudEl.textContent ?? '').includes('制动'),
+        );
+        showLabelsHudVerified = hudHiddenWhenLabelsOff && hudShownWhenLabelsOn && hudHiddenAgain;
+
+        // Real pointerdown/pointerup click at window coordinates with showLabels=false MUST still open brakesAndTires!
+        vp.dispatchEvent(new PointerEvent('pointerdown', {
+          clientX: winX,
+          clientY: winY,
+          button: 0,
+          buttons: 1,
+          bubbles: true,
+          cancelable: true,
+        }));
+        vp.dispatchEvent(new PointerEvent('pointerup', {
+          clientX: winX,
+          clientY: winY,
+          button: 0,
+          buttons: 0,
+          bubbles: true,
+          cancelable: true,
+        }));
+        await new Promise((r) => setTimeout(r, 40));
+        const clickedTab = store.setupTabs.activeTab();
+        const clickedTabOpen = store.setupTabs.openTabs().includes('brakesAndTires');
+
+        // Confirm un-offset window Y (including >=40 px top-bar offset) would have missed the FL wheel.
+        const unOffsetHover = store.rigViewport.hoverAt(winX, winY);
+        pickUnOffsetMissedWheel = canvasRect.top >= 40 && unOffsetHover !== 'brakesAndTires';
+        pickOffsetVerified = canvasRect.top >= 40
+          && hoveredLocal === 'brakesAndTires'
+          && clickedTab === 'brakesAndTires'
+          && clickedTabOpen;
+
+        pickDiag = {
+          canvasTop: canvasRect.top,
+          canvasLeft: canvasRect.left,
+          canvasWidth: w,
+          canvasHeight: h,
+          localX: Number(localX.toFixed(1)),
+          localY: Number(localY.toFixed(1)),
+          winX: Number(winX.toFixed(1)),
+          winY: Number(winY.toFixed(1)),
+          hoveredLocal,
+          clickedTab,
+          clickedTabOpen,
+          unOffsetHover,
+          hudHiddenWhenLabelsOff,
+          hudShownWhenLabelsOn,
+          hudHiddenAgain,
+        };
+
+        store.rigViewport.clearHover();
+        store.rigViewport.setOverlayVisibility({ showLabels: initialShowLabels });
+        if (clickedTabOpen) {
+          await store.setupTabs.closeTab('brakesAndTires');
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
       document.getElementById('btnSummaryPop')?.click();
       await new Promise((r) => setTimeout(r, 40));
       const summaryOpen = Boolean(document.getElementById('summaryPopover'));
@@ -329,16 +511,12 @@ async function main() {
       document.querySelector('.rig-cam-bar [data-cam="threeQuarter"]')?.click();
       await new Promise((r) => setTimeout(r, 40));
 
-      // Verify 17-OBB analytical picking stats (zero THREE.Raycaster).
-      const vp = document.getElementById('viewport');
-      const canvas = vp?.querySelector('canvas');
-      const canvasRect = canvas?.getBoundingClientRect();
-      const rect = vp?.getBoundingClientRect();
+      // Verify 17-OBB analytical picking stats (zero THREE.Raycaster) using canvas-local center coordinates.
       if (rect) {
-        store.rigViewport.hoverAt(rect.left + rect.width * 0.5, rect.top + rect.height * 0.5);
+        store.rigViewport.hoverAt(rect.width * 0.5, rect.height * 0.5);
       }
       const pickStats = ws.getPickingStats();
-      const fb = ws.getLatestFrameBuffers();
+      store.rigViewport.clearHover();
 
       return {
         ok: summaryOpen
@@ -355,6 +533,9 @@ async function main() {
           && cameraAfterFront === 'front'
           && camBarNoOverlap
           && Boolean(canvas && canvasRect && canvasRect.width > 300 && canvasRect.height > 200)
+          && pickOffsetVerified
+          && pickUnOffsetMissedWheel
+          && showLabelsHudVerified
           && pickStats.obbCount === 17
           && Boolean(fb && fb.core.length === 144 && fb.extension.length === 30),
         summaryOpen,
@@ -370,6 +551,10 @@ async function main() {
         linkageAfterOpaque,
         cameraAfterFront,
         camBarNoOverlap,
+        pickOffsetVerified,
+        pickUnOffsetMissedWheel,
+        showLabelsHudVerified,
+        pickDiag,
         pickStats,
       };
     })()`);

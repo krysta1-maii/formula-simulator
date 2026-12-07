@@ -885,10 +885,10 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(p.y).toBeCloseTo(0.008 + 0.025 + 0.003, 5);
     expect(alphas[0]).toBeCloseTo(0.68, 4);
 
-    // Corner 1 (-25 mm grounded): shadow clamped at 0.006 + 0.003 = 0.009 m, rawLift === 0 (no false airborne fade)
+    // Corner 1 (-25 mm grounded): shadow tracks signed recessed shaker pad at 0.008 - 0.025 + 0.003 = -0.014 m, rawLift === 0 (VIEW-04)
     shadowMesh.getMatrixAt(1, m);
     m.decompose(p, q, s);
-    expect(p.y).toBeCloseTo(0.006 + 0.003, 5);
+    expect(p.y).toBeCloseTo(0.008 - 0.025 + 0.003, 5);
     expect(alphas[1]).toBeCloseTo(0.68, 4);
 
     // Corner 2 (+25 mm pad + 30 mm real wheel lift): shadow stays on pad (0.036 m), properly faded by exp(-0.03*22)

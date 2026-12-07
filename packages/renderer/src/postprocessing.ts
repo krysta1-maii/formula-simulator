@@ -840,6 +840,7 @@ export function createPostProcessingPipeline(
   let lastGpuFrameMs: number | null = null;
   let lastCpuSubmitMs = 0;
   let resolvingTimestamp = false;
+  let inFlightTimestampPromise: Promise<void> | null = null;
 
   // Single unified Contact Shadow rig
   const contactShadowRig = createContactShadowRig(lifecycle);
@@ -1633,10 +1634,11 @@ export function createPostProcessingPipeline(
         // Use roadUM directly as ground elevation (fallback to contact_road.y) to avoid double-counting 2x road_u.
         const effectiveContactY = hasRoadU ? roadUM : safeCy;
 
-        // Non-coplanar positive normal offset above rig padTop (0.004) or active shaker pad.
+        // Non-coplanar positive normal offset above rig padTop (0.004) or active recessed shaker pad (VIEW-04).
         const shakerActive = Math.abs(roadUMm) > PAD_MIN_ROAD_U_MM;
+        const clampedContactY = Math.max(-0.045, Math.min(0.08, effectiveContactY));
         const surfaceY = shakerActive
-          ? Math.max(0.006, 0.008 + effectiveContactY)
+          ? 0.008 + clampedContactY
           : Math.max(effectiveContactY, baseFloorY);
         const shadowY = shakerActive ? surfaceY + 0.003 : surfaceY + 0.006;
 
@@ -1750,15 +1752,19 @@ export function createPostProcessingPipeline(
         }
       }
       lastCpuSubmitMs = performance.now() - t0;
+      if (disposed) return;
 
       timerQuerySupported = detectTimerQuerySupport(renderer);
       if (
+        !disposed &&
         timerQuerySupported &&
         !resolvingTimestamp &&
         typeof renderer.resolveTimestampsAsync === 'function'
       ) {
         resolvingTimestamp = true;
-        Promise.resolve(renderer.resolveTimestampsAsync(TimestampQuery.RENDER))
+        const pending: Promise<void> = Promise.resolve(
+          renderer.resolveTimestampsAsync(TimestampQuery.RENDER),
+        )
           .then((ms: unknown) => {
             if (!disposed && typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) {
               lastGpuFrameMs = ms;
@@ -1769,8 +1775,16 @@ export function createPostProcessingPipeline(
           })
           .finally(() => {
             resolvingTimestamp = false;
+            if (inFlightTimestampPromise === pending) {
+              inFlightTimestampPromise = null;
+            }
           });
+        inFlightTimestampPromise = pending;
       }
+    },
+
+    getPendingTimestampPromise(): Promise<void> | null {
+      return inFlightTimestampPromise;
     },
 
     getTimingStats(): PostProcessingTimingStats {

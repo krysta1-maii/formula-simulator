@@ -707,6 +707,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   let lastRafMs = 0;
   let lastRigRenderMs = Number.NEGATIVE_INFINITY;
   let rigRenderDirty = true;
+  let playbackRenderDirty = false;
   let cameraDirty = false;
   let renderInFlight = false;
   let pendingSeekDiscontinuity = false;
@@ -2538,6 +2539,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const focusedTrack = getFocusedTrack();
       const initialGeometry = focusedTrack?.geometrySnapshot ?? createTrackGeometrySnapshot(cfg);
       const initialViewportState = buildViewportObserverState();
+      const initWidth = container.clientWidth || 1280;
+      const initHeight = container.clientHeight || 720;
       const created = await factory({
         container,
         assetBaseUrl: options.assetBaseUrl ?? '/assets',
@@ -2548,8 +2551,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         renderBackend: cfg.view.renderBackend,
         qualityPreset: cfg.view.qualityPreset,
         graphicsSettings: graphicsSettingsSig(),
-        width: container.clientWidth || 1280,
-        height: container.clientHeight || 720,
+        width: initWidth,
+        height: initHeight,
       });
       if (disposed || gen !== mountGeneration) {
         created.dispose();
@@ -2558,26 +2561,23 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       unbindViewportInteractions?.();
       unbindViewportInteractions = null;
       renderer = created;
-      const backend = created.getActiveBackend();
-      const tel = created.getGraphicsTelemetry();
-      const adapterName = tel.adapterName || null;
-      bootMilestones.backend = backend;
-      bootMilestones.gpuAdapterInfo = adapterName;
-      bootMilestones.deferredNoHwGpu = Boolean(
-        adapterName && SOFTWARE_GPU_RE.test(adapterName),
-      );
-      syncBootGlobal();
-      setViewportMounted(true);
-      setActiveBackend(backend);
 
-      // Lock State Machine B to the active solved TrackGeometrySnapshot + pure ViewportObserverState.
+      // VIEW-02: Re-read the LATEST committed focused track geometry and viewport observer state
+      // after `await factory(...)` resolves so geometry/layer/focus updates committed during async
+      // renderer initialization are never overwritten by stale pre-await snapshots.
+      const latestCfg = getFullConfig();
+      const latestFocusedTrack = getFocusedTrack();
+      const latestGeometry = latestFocusedTrack?.geometrySnapshot ?? createTrackGeometrySnapshot(latestCfg);
+      const latestViewportState = buildViewportObserverState();
+
+      // Lock State Machine B to the latest active solved TrackGeometrySnapshot + pure ViewportObserverState.
       if (typeof created.setTrackGeometry === 'function') {
-        created.setTrackGeometry(initialGeometry);
+        created.setTrackGeometry(latestGeometry);
       } else {
-        created.applyConfig?.(cfg);
+        created.applyConfig?.(latestCfg);
       }
       if (typeof created.setViewportState === 'function') {
-        created.setViewportState(initialViewportState, { immediateCamera: true });
+        created.setViewportState(latestViewportState, { immediateCamera: true });
       } else {
         created.applyView?.(view());
         created.setOverlayVisibility?.(overlayVisibility());
@@ -2592,8 +2592,34 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       } else {
         setCameraProjectionSignal(resolveSyncedCameraProjection(activePreset, camCtrl));
       }
+
+      const liveWidth = container.clientWidth || 0;
+      const liveHeight = container.clientHeight || 0;
+      if (
+        liveWidth > 0
+        && liveHeight > 0
+        && (liveWidth !== initWidth || liveHeight !== initHeight)
+        && typeof created.resize === 'function'
+      ) {
+        const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+        created.resize(Math.max(1, Math.floor(liveWidth)), Math.max(1, Math.floor(liveHeight)), dpr);
+      }
+
+      const backend = created.getActiveBackend();
+      const tel = created.getGraphicsTelemetry();
+      const adapterName = tel.adapterName || null;
+      bootMilestones.backend = backend;
+      bootMilestones.gpuAdapterInfo = adapterName;
+      bootMilestones.deferredNoHwGpu = Boolean(
+        adapterName && SOFTWARE_GPU_RE.test(adapterName),
+      );
+      syncBootGlobal();
+      setActiveBackend(backend);
       setGraphicsTelemetry(tel);
       setPickingStats(created.getPickingStats());
+      setViewportMounted(true);
+      rigRenderDirty = true;
+      playbackRenderDirty = false;
 
       if (typeof container.addEventListener === 'function') {
         unbindViewportInteractions = bindViewportInteractions(
@@ -5396,7 +5422,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       } else {
         syncMultiLaneDerivedThrottled(nowMs);
       }
-      rigRenderDirty = true;
+      // VIEW-03: Continuous playback marks throttled `playbackRenderDirty` instead of
+      // forcing an unthrottled render on every rAF tick, keeping `fpsCap` strictly enforced.
+      playbackRenderDirty = true;
       playbackAdvanced = true;
     } else if (
       liveDerivedRefreshPending
@@ -5422,19 +5450,30 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const isPlayingNow = playState() === 'playing' || playbackAdvanced;
       const hasVisualSettledCheck = typeof renderer.isVisualSettled === 'function';
       const isSettled = hasVisualSettledCheck ? renderer.isVisualSettled() : false;
-      const needsRender = isPlayingNow || rigRenderDirty || cameraDirty || steadyTrimFlowPreview || !isSettled;
+      const needsRender =
+        isPlayingNow
+        || playbackRenderDirty
+        || rigRenderDirty
+        || cameraDirty
+        || steadyTrimFlowPreview
+        || !isSettled;
 
       if (needsRender) {
         const targetIntervalMs = getRendererTargetFrameIntervalMs(renderer);
+        // Only discrete interactive changes (`rigRenderDirty`, `cameraDirty`) bypass `fpsCap`.
         const forceRender = rigRenderDirty || cameraDirty;
         if (shouldRenderRigFrame(nowMs, lastRigRenderMs, targetIntervalMs, forceRender)) {
           const rigDtS = Number.isFinite(lastRigRenderMs)
             ? Math.min(0.1, Math.max(0.001, (nowMs - lastRigRenderMs) / 1000))
             : wallDtS;
-          const simAdvanceS = isPlayingNow && !pendingSeekDiscontinuity ? accumulatedSimAdvanceS : 0;
+          const simAdvanceS =
+            (isPlayingNow || playbackRenderDirty) && !pendingSeekDiscontinuity
+              ? accumulatedSimAdvanceS
+              : 0;
           const seekDiscontinuity = pendingSeekDiscontinuity;
           lastRigRenderMs = nowMs;
           rigRenderDirty = false;
+          playbackRenderDirty = false;
           cameraDirty = false;
           pendingSeekDiscontinuity = false;
           accumulatedSimAdvanceS = 0;

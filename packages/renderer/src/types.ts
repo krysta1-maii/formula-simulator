@@ -503,6 +503,7 @@ export interface PostProcessingHandle {
     options?: ContactShadowUpdateOptions,
   ): void;
   render(scene: any, camera: any): Promise<void> | void;
+  getPendingTimestampPromise?(): Promise<void> | null;
   getTimingStats(): PostProcessingTimingStats;
   getPassCount?(): number;
   getPatchedMaterialCount?(): number;

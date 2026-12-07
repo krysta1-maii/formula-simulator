@@ -80,6 +80,18 @@ export interface CreateVenueOptions {
 /* ------------------------------------------------------------------ constants */
 
 const PAD_MIN_ROAD_U_MM = 0.01;
+/** Nominal top-surface Y (m) of a 7-post shaker pad at road_u = 0 mm. */
+export const RIG_SHAKER_PAD_NOMINAL_Y = 0.008;
+/** Minimum signed road elevation (m) supported monotonically inside the 4 recessed actuator wells. */
+export const RIG_SHAKER_MIN_ROAD_Y = -0.045;
+/** Maximum signed road elevation (m) supported monotonically by the 4 actuator pads. */
+export const RIG_SHAKER_MAX_ROAD_Y = 0.080;
+/** Floor elevation (m) of each recessed 7-post actuator well below the y = 0.004 m fixed deck. */
+export const RIG_SHAKER_WELL_FLOOR_Y = -0.060;
+/** Longitudinal half-opening (m) of each recessed actuator well (clears 0.56 m pad assembly). */
+export const RIG_SHAKER_WELL_HALF_X = 0.31;
+/** Lateral half-opening (m) of each recessed actuator well (clears 0.52 m pad assembly). */
+export const RIG_SHAKER_WELL_HALF_Z = 0.29;
 const LOAD_ARROW_REF_HEIGHT = 0.3;
 const LOAD_ARROW_MAX_HEIGHT = 1.35;
 const HALF_PI = Math.PI / 2;
@@ -314,6 +326,7 @@ const M_DARK_METAL: LitMetal = { color: 0x262c36, metal: 0.86, rough: 0.28 };
 const M_STEEL: LitMetal = { color: 0x606b7a, metal: 0.8, rough: 0.3 };
 const M_PAD_EDGE: LitMetal = { color: 0x22272e, metal: 0.84, rough: 0.35 };
 const M_PAD_SIDE: LitMetal = { color: 0x171c23, metal: 0.7, rough: 0.44 };
+const M_WELL_INTERIOR: LitMetal = { color: 0x0f141b, metal: 0.65, rough: 0.52 };
 const M_ASPHALT: LitMetal = { color: 0x5c626a, metal: 0.02, rough: 0.98 };
 
 function litValues(m: LitMetal, tex = 0, pad = 0): Record<string, number[]> {
@@ -414,11 +427,57 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     addLit(new THREE.BoxGeometry(0.16, 0.12, 5.8), mat(x, -0.23, 0), litValues(M_DARK_METAL));
   }
   addLit(new THREE.CylinderGeometry(0.52, 0.58, 0.16, 32), mat(0, -0.25, 0), litValues(M_STEEL));
-  // Shaker pads (plate + edge + piston) x4, moved by uPad[i] uniforms.
+  // Shaker pads (plate + edge + piston) x4, moved in XYZ by uPad[i] uniforms (aMisc.y = 1..4).
   for (let i = 0; i < 4; i += 1) {
     addLit(new THREE.BoxGeometry(0.54, 0.016, 0.5), mat(0, -0.008, 0), litValues(M_RIG_TOP, 0, i + 1));
     addLit(new THREE.BoxGeometry(0.56, 0.006, 0.52), mat(0, -0.015, 0), litValues(M_PAD_EDGE, 0, i + 1));
     addLit(new THREE.CylinderGeometry(0.065, 0.075, 0.16, 18), mat(0, -0.095, 0), litValues(M_STEEL, 0, i + 1));
+  }
+  // Recessed 7-post actuator wells (floor + 4 pit walls + flush machined collar) x4,
+  // positioned horizontally at each active wheel (uPad[i].x, 0, uPad[i].z) so negative travel
+  // down to -35 mm (-45 mm travel floor) drops cleanly inside the deck without clipping (VIEW-04).
+  {
+    const wellW = RIG_SHAKER_WELL_HALF_X * 2;
+    const wellD = RIG_SHAKER_WELL_HALF_Z * 2;
+    const deckRimY = 0.0045;
+    const wallH = deckRimY - RIG_SHAKER_WELL_FLOOR_Y;
+    const wallY = RIG_SHAKER_WELL_FLOOR_Y + wallH * 0.5;
+    const wallT = 0.016;
+    const bezelW = 0.024;
+    const bezelH = 0.0024;
+    const bezelY = deckRimY + bezelH * 0.5 - 0.0005;
+    for (let i = 0; i < 4; i += 1) {
+      const wellId = 5 + i;
+      addLit(
+        new THREE.BoxGeometry(wellW, 0.01, wellD),
+        mat(0, RIG_SHAKER_WELL_FLOOR_Y - 0.005, 0),
+        litValues(M_WELL_INTERIOR, 0, wellId),
+      );
+      for (const sx of [-1, 1]) {
+        addLit(
+          new THREE.BoxGeometry(wallT, wallH, wellD + wallT * 2),
+          mat(sx * (RIG_SHAKER_WELL_HALF_X + wallT * 0.5), wallY, 0),
+          litValues(M_WELL_INTERIOR, 0, wellId),
+        );
+        addLit(
+          new THREE.BoxGeometry(bezelW, bezelH, wellD + bezelW * 2),
+          mat(sx * (RIG_SHAKER_WELL_HALF_X + bezelW * 0.5), bezelY, 0),
+          litValues(M_PAD_EDGE, 0, wellId),
+        );
+      }
+      for (const sz of [-1, 1]) {
+        addLit(
+          new THREE.BoxGeometry(wellW, wallH, wallT),
+          mat(0, wallY, sz * (RIG_SHAKER_WELL_HALF_Z + wallT * 0.5)),
+          litValues(M_WELL_INTERIOR, 0, wellId),
+        );
+        addLit(
+          new THREE.BoxGeometry(wellW, bezelH, bezelW),
+          mat(0, bezelY, sz * (RIG_SHAKER_WELL_HALF_Z + bezelW * 0.5)),
+          litValues(M_PAD_EDGE, 0, wellId),
+        );
+      }
+    }
   }
   const litGeometry = trackG(mergeParts(litParts, litSpecs, true), 'lit');
 
@@ -438,7 +497,9 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     const grooveY = step(0.12, padGrid.y).mul(step(padGrid.y, 0.88));
     const plateBorder = step(0.06, uvN.x).mul(step(uvN.x, 0.94)).mul(step(0.06, uvN.y)).mul(step(uvN.y, 0.94));
     const plateShade = mix(float(1.18), mix(float(0.76), float(1.04), grooveX.mul(grooveY)), plateBorder);
-    const isPadPlate = misc.y.greaterThan(0.5);
+    const idx = misc.y;
+    const isPadPlate = idx.greaterThan(0.5).and(idx.lessThan(4.5));
+    const isWellLiner = idx.greaterThan(4.5);
 
     const baseRgb = select(
       misc.x.greaterThan(0.5),
@@ -452,14 +513,48 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       mix(pbr.y.add(0.16), pbr.y, grooveX.mul(grooveY)),
       pbr.y,
     );
-    const idx = misc.y;
+    const padSlot = select(isWellLiner, idx.sub(4.0), idx);
     const off = select(
-      idx.lessThan(1.5),
+      padSlot.lessThan(1.5),
       uPad[0],
-      select(idx.lessThan(2.5), uPad[1], select(idx.lessThan(3.5), uPad[2], uPad[3])),
+      select(padSlot.lessThan(2.5), uPad[1], select(padSlot.lessThan(3.5), uPad[2], uPad[3])),
     );
-    const moved = positionLocal.mul(off.w).add(off.xyz);
-    litMaterial.positionNode = select(idx.greaterThan(0.5), moved, positionLocal);
+    const movedPad = positionLocal.mul(off.w).add(off.xyz);
+    const movedWell = positionLocal.mul(off.w).add(vec3(off.x, float(0.0), off.z));
+    litMaterial.positionNode = select(
+      isWellLiner,
+      movedWell,
+      select(isPadPlate, movedPad, positionLocal),
+    );
+
+    // Cut clean recessed openings through the static deck (y > well floor) over active actuator wells
+    // so negative shaker strokes drop visibly below the y = 4 mm fixed deck with zero clipping.
+    const isStaticDeckAboveWell = idx
+      .lessThan(0.5)
+      .and(positionLocal.y.greaterThan(float(RIG_SHAKER_WELL_FLOOR_Y + 0.002)));
+    const pad0 = uPad[0]!;
+    const pad1 = uPad[1]!;
+    const pad2 = uPad[2]!;
+    const pad3 = uPad[3]!;
+    const inWell0 = pad0.w
+      .greaterThan(0.5)
+      .and(abs(positionLocal.x.sub(pad0.x)).lessThan(float(RIG_SHAKER_WELL_HALF_X)))
+      .and(abs(positionLocal.z.sub(pad0.z)).lessThan(float(RIG_SHAKER_WELL_HALF_Z)));
+    const inWell1 = pad1.w
+      .greaterThan(0.5)
+      .and(abs(positionLocal.x.sub(pad1.x)).lessThan(float(RIG_SHAKER_WELL_HALF_X)))
+      .and(abs(positionLocal.z.sub(pad1.z)).lessThan(float(RIG_SHAKER_WELL_HALF_Z)));
+    const inWell2 = pad2.w
+      .greaterThan(0.5)
+      .and(abs(positionLocal.x.sub(pad2.x)).lessThan(float(RIG_SHAKER_WELL_HALF_X)))
+      .and(abs(positionLocal.z.sub(pad2.z)).lessThan(float(RIG_SHAKER_WELL_HALF_Z)));
+    const inWell3 = pad3.w
+      .greaterThan(0.5)
+      .and(abs(positionLocal.x.sub(pad3.x)).lessThan(float(RIG_SHAKER_WELL_HALF_X)))
+      .and(abs(positionLocal.z.sub(pad3.z)).lessThan(float(RIG_SHAKER_WELL_HALF_Z)));
+    const inAnyActiveWell = inWell0.or(inWell1).or(inWell2).or(inWell3);
+    litMaterial.opacityNode = select(isStaticDeckAboveWell.and(inAnyActiveWell), float(0.0), float(1.0));
+    litMaterial.alphaTest = 0.5;
   }
   const litMesh = new THREE.Mesh(litGeometry, litMaterial);
   litMesh.name = 'venue-lit';
@@ -467,6 +562,14 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   litMesh.castShadow = false;
   litMesh.receiveShadow = true;
   litMesh.userData.shakerPadUniforms = uPad;
+  litMesh.userData.shakerWellConfig = {
+    nominalY: RIG_SHAKER_PAD_NOMINAL_Y,
+    minRoadY: RIG_SHAKER_MIN_ROAD_Y,
+    maxRoadY: RIG_SHAKER_MAX_ROAD_Y,
+    floorY: RIG_SHAKER_WELL_FLOOR_Y,
+    halfX: RIG_SHAKER_WELL_HALF_X,
+    halfZ: RIG_SHAKER_WELL_HALF_Z,
+  };
   rigGroup.add(litMesh);
 
   /* ================= DECALS (unlit, premultiplied, one material for floor/glow/gauge/lines/blob) ================= */
@@ -875,9 +978,11 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
           const cyy = core[O_CONTACT + 3 * i + 1]!;
           const cz = core[O_CONTACT + 3 * i + 2]!;
           // Rust physics sets contact_road.y == road_y when grounded and extension.road_u_mm == road_y * 1000.
-          // Use road_u directly (fallback to contact_road.y) so pad travel is 1x road_y, never 2x.
+          // Use road_u directly (fallback to contact_road.y) so pad travel is 1x signed road_y inside the
+          // recessed actuator wells (monotonic across [-35 mm, +50 mm] with zero +6 mm floor clamp; VIEW-04).
           const roadY = hasRoadU ? roadU * 0.001 : Number.isFinite(cyy) ? cyy : 0;
-          pad.set(cx, Math.max(0.006, 0.008 + roadY), cz, 1);
+          const clampedRoadY = clamp(roadY, RIG_SHAKER_MIN_ROAD_Y, RIG_SHAKER_MAX_ROAD_Y);
+          pad.set(cx, RIG_SHAKER_PAD_NOMINAL_Y + clampedRoadY, cz, 1);
         } else {
           pad.set(0, 0, 0, 0);
         }

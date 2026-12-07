@@ -309,7 +309,8 @@ export class AnalyticSubsystemPicker {
   }
 
   /**
-   * Computes a world-space ray from CSS viewport pixel coordinates (x, y) using the active camera.
+   * Computes a world-space ray from canvas-local CSS pixel coordinates `(x, y)` in
+   * `[0, viewportWidth] x [0, viewportHeight]` using the active camera.
    * Supports both perspective and orthographic cameras without allocating or touching Raycaster.
    */
   private buildWorldRay(
@@ -326,7 +327,11 @@ export class AnalyticSubsystemPicker {
       !Number.isFinite(viewportWidth) ||
       !Number.isFinite(viewportHeight) ||
       viewportWidth <= 0 ||
-      viewportHeight <= 0
+      viewportHeight <= 0 ||
+      viewportX < 0 ||
+      viewportX > viewportWidth ||
+      viewportY < 0 ||
+      viewportY > viewportHeight
     ) {
       return false;
     }
