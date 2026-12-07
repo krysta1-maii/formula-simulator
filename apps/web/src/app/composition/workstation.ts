@@ -186,6 +186,33 @@ import {
 
 export const LIVE_DERIVED_REFRESH_INTERVAL_MS = 100;
 
+/**
+ * Default camera projection per preset, mirroring `CAMERA_PRESETS` in `@fs01/renderer`
+ * without statically importing `@fs01/renderer` into the initial shell chunk.
+ */
+export const CAMERA_PRESET_DEFAULT_PROJECTION: Readonly<Record<CameraPresetName, CameraProjection>> = Object.freeze({
+  threeQuarter: 'perspective',
+  side: 'orthographic',
+  front: 'orthographic',
+  rear: 'orthographic',
+  top: 'orthographic',
+  portrait: 'perspective',
+  inspectSteering: 'perspective',
+  inspectDrivetrain: 'perspective',
+  inspectArb: 'perspective',
+  inspectArbRear: 'perspective',
+});
+
+interface CameraPresetControllerLike {
+  readonly projection?: CameraProjection;
+  setPreset?: (preset: CameraPresetName, opts?: { immediate?: boolean }) => void;
+  setProjection?: (projection: CameraProjection, opts?: { silent?: boolean }) => void;
+}
+
+function isCameraProjection(value: unknown): value is CameraProjection {
+  return value === 'perspective' || value === 'orthographic';
+}
+
 export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_PALETTE): PosterPalette {
   return Object.freeze({
     backdropTop: palette.surface.backdropTop,
@@ -1757,6 +1784,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   });
   const [cameraPreset, setCameraPresetSignal] = createSignal<CameraPresetName>('threeQuarter');
   const [cameraProjection, setCameraProjectionSignal] = createSignal<CameraProjection>('perspective');
+  let cameraProjectionManualOverride = false;
+  let rendererCameraPresets: Readonly<
+    Record<CameraPresetName, { readonly projection?: CameraProjection }>
+  > | null = null;
   const [frozenAtFlag, setFrozenAtFlag] = createSignal<KeypointAnchor | null>(null);
   const [pickingStats, setPickingStats] = createSignal<PickingStats>({
     obbCount: 17,
@@ -1880,6 +1911,30 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   // 4 (cont.) RigViewportController methods
   // =========================================================================
 
+  function resolveCameraPresetController(
+    target: RendererEngine | null = renderer,
+  ): CameraPresetControllerLike | undefined {
+    if (!target) return undefined;
+    return (
+      target.cameraController
+      ?? (target.getCamera?.() as CameraPresetControllerLike | undefined)
+    );
+  }
+
+  function resolveSyncedCameraProjection(
+    preset: CameraPresetName,
+    camCtrl?: CameraPresetControllerLike,
+  ): CameraProjection {
+    if (isCameraProjection(camCtrl?.projection)) {
+      return camCtrl.projection;
+    }
+    const presetProjection = rendererCameraPresets?.[preset]?.projection;
+    if (isCameraProjection(presetProjection)) {
+      return presetProjection;
+    }
+    return CAMERA_PRESET_DEFAULT_PROJECTION[preset] ?? 'perspective';
+  }
+
   function resolveViewportCameraController(): ViewportCameraControllerLike | null {
     if (!renderer) return null;
     const candidate =
@@ -1922,6 +1977,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       }
       const factory = options.rendererFactory ?? (async (initOpts: RendererInitOptions) => {
         const mod = await import('@fs01/renderer');
+        rendererCameraPresets = mod.CAMERA_PRESETS;
         return mod.createRendererEngine(initOpts);
       });
       const cfg = getFullConfig();
@@ -1958,8 +2014,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       created.applyView(view());
       created.setOverlayVisibility(overlayVisibility());
       created.applyGraphicsSettings(graphicsSettingsSig());
-      const camCtrl = created.cameraController ?? (created.getCamera?.() as { setPreset?: (p: CameraPresetName, opts?: { immediate?: boolean }) => void } | undefined);
-      camCtrl?.setPreset?.(cameraPreset(), { immediate: true });
+      const camCtrl = resolveCameraPresetController(created);
+      const activePreset = cameraPreset();
+      camCtrl?.setPreset?.(activePreset, { immediate: true });
+      if (cameraProjectionManualOverride) {
+        camCtrl?.setProjection?.(cameraProjection());
+      } else {
+        setCameraProjectionSignal(resolveSyncedCameraProjection(activePreset, camCtrl));
+      }
       setGraphicsTelemetry(tel);
       setPickingStats(created.getPickingStats());
 
@@ -2084,16 +2146,22 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setCameraPreset(preset: CameraPresetName): void {
-      setCameraPresetSignal(preset);
-      const camCtrl = renderer?.cameraController ?? (renderer?.getCamera?.() as { setPreset?: (p: CameraPresetName) => void } | undefined);
+      cameraProjectionManualOverride = false;
+      const camCtrl = resolveCameraPresetController();
       camCtrl?.setPreset?.(preset);
+      const nextProjection = resolveSyncedCameraProjection(preset, camCtrl);
+      batch(() => {
+        setCameraPresetSignal(preset);
+        setCameraProjectionSignal(nextProjection);
+      });
       rigRenderDirty = true;
       cameraDirty = true;
     },
 
     setCameraProjection(projection: CameraProjection): void {
+      cameraProjectionManualOverride = true;
       setCameraProjectionSignal(projection);
-      const camCtrl = renderer?.cameraController ?? (renderer?.getCamera?.() as { setProjection?: (p: CameraProjection) => void } | undefined);
+      const camCtrl = resolveCameraPresetController();
       camCtrl?.setProjection?.(projection);
       rigRenderDirty = true;
       cameraDirty = true;

@@ -14,10 +14,18 @@ import {
   type SubsystemId,
 } from '@fs01/protocol';
 import { OSCILLOSCOPE_PALETTE } from '@fs01/oscilloscope';
-import type { RendererEngine, RendererInitOptions } from '@fs01/renderer';
+import type {
+  CameraPresetName,
+  CameraProjection,
+  RendererEngine,
+  RendererInitOptions,
+} from '@fs01/renderer';
 import '../../src/ui/styles/index.css';
 import App from '../../src/App';
-import { createWorkstationStore } from '../../src/app/composition/workstation';
+import {
+  CAMERA_PRESET_DEFAULT_PROJECTION,
+  createWorkstationStore,
+} from '../../src/app/composition/workstation';
 import { createDefaultRigConfig } from '../../src/domain/persistence/defaults';
 import type { PresetCompareRequest, PresetCompareResult } from '../../src/runtime/preset-compare';
 
@@ -278,6 +286,23 @@ async function createMockRenderer(opts: RendererInitOptions): Promise<RendererEn
   let forceLayers = { elasticLayer: false, linkageLayer: false };
   let opaqueBody = true;
   let hovered: SubsystemId | null = null;
+  let camPreset: CameraPresetName = 'threeQuarter';
+  let camProjection: CameraProjection = 'perspective';
+  const cameraController = {
+    get preset() {
+      return camPreset;
+    },
+    get projection() {
+      return camProjection;
+    },
+    setPreset(preset: CameraPresetName) {
+      camPreset = preset;
+      camProjection = CAMERA_PRESET_DEFAULT_PROJECTION[preset] ?? 'perspective';
+    },
+    setProjection(projection: CameraProjection) {
+      camProjection = projection;
+    },
+  };
   let gfxTelemetry = {
     backend: 'webgpu' as const,
     adapterName: 'Harness Virtual RTX WebGPU',
@@ -303,14 +328,16 @@ async function createMockRenderer(opts: RendererInitOptions): Promise<RendererEn
   const mock = {
     activeBackend: 'webgpu' as const,
     getActiveBackend: () => 'webgpu' as const,
-    getCamera: () => ({
-      setPreset() {},
-      setProjection() {},
-    }),
+    cameraController,
+    getCamera: () => cameraController,
     applyConfig() {},
     applyView() {},
-    setCameraPreset() {},
-    setCameraProjection() {},
+    setCameraPreset(preset: CameraPresetName) {
+      cameraController.setPreset(preset);
+    },
+    setCameraProjection(projection: CameraProjection) {
+      cameraController.setProjection(projection);
+    },
     setOverlayVisibility(patch: Record<string, unknown>) {
       if (typeof patch.opaqueBody === 'boolean') {
         opaqueBody = patch.opaqueBody;

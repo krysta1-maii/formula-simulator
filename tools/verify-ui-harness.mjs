@@ -245,6 +245,73 @@ async function main(chromePath) {
     popoverProbe,
   );
 
+  // 2b. Verify camera preset <-> #btnCamProjection ('透视' / '正交' + .active) synchronization and manual override.
+  const camProjProbe = await browser.evaluateJson(`(() => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const projBtn = document.getElementById('btnCamProjection');
+    const snapshot = () => ({
+      preset: store.rigViewport.cameraPreset(),
+      projection: store.rigViewport.cameraProjection(),
+      text: projBtn?.textContent?.trim() ?? '',
+      active: projBtn?.classList.contains('active') ?? false,
+    });
+    const clickCam = (id) => {
+      document.querySelector('.rig-cam-bar [data-cam="' + id + '"]')?.click();
+      return snapshot();
+    };
+    const afterFront = clickCam('front');
+    const afterSide = clickCam('side');
+    const afterThreeQuarter = clickCam('threeQuarter');
+    const afterInspectSteering = clickCam('inspectSteering');
+    const afterFrontAgain = clickCam('front');
+    projBtn?.click();
+    const afterManualToggleOnFront = snapshot();
+    const afterFrontReclick = clickCam('front');
+    const restoredThreeQuarter = clickCam('threeQuarter');
+    return {
+      afterFront,
+      afterSide,
+      afterThreeQuarter,
+      afterInspectSteering,
+      afterFrontAgain,
+      afterManualToggleOnFront,
+      afterFrontReclick,
+      restoredThreeQuarter,
+    };
+  })()`);
+  check(
+    'v092-camera-preset-projection-sync',
+    camProjProbe.afterFront.preset === 'front'
+      && camProjProbe.afterFront.projection === 'orthographic'
+      && camProjProbe.afterFront.text === '正交'
+      && camProjProbe.afterFront.active === true
+      && camProjProbe.afterSide.preset === 'side'
+      && camProjProbe.afterSide.projection === 'orthographic'
+      && camProjProbe.afterSide.text === '正交'
+      && camProjProbe.afterSide.active === true
+      && camProjProbe.afterThreeQuarter.preset === 'threeQuarter'
+      && camProjProbe.afterThreeQuarter.projection === 'perspective'
+      && camProjProbe.afterThreeQuarter.text === '透视'
+      && camProjProbe.afterThreeQuarter.active === false
+      && camProjProbe.afterInspectSteering.preset === 'inspectSteering'
+      && camProjProbe.afterInspectSteering.projection === 'perspective'
+      && camProjProbe.afterInspectSteering.text === '透视'
+      && camProjProbe.afterInspectSteering.active === false
+      && camProjProbe.afterFrontAgain.text === '正交'
+      && camProjProbe.afterFrontAgain.active === true
+      && camProjProbe.afterManualToggleOnFront.preset === 'front'
+      && camProjProbe.afterManualToggleOnFront.projection === 'perspective'
+      && camProjProbe.afterManualToggleOnFront.text === '透视'
+      && camProjProbe.afterManualToggleOnFront.active === false
+      && camProjProbe.afterFrontReclick.projection === 'orthographic'
+      && camProjProbe.afterFrontReclick.text === '正交'
+      && camProjProbe.afterFrontReclick.active === true
+      && camProjProbe.restoredThreeQuarter.projection === 'perspective'
+      && camProjProbe.restoredThreeQuarter.text === '透视'
+      && camProjProbe.restoredThreeQuarter.active === false,
+    camProjProbe,
+  );
+
   // Verify 1280x800 viewport fit for .rig-cam-bar (6 presets + projection) vs .rig-bl-stamp & #layersPopover.
   await browser.send('Emulation.setDeviceMetricsOverride', {
     width: 1280,

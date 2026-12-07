@@ -22,12 +22,15 @@ import {
   type WorkerEndpoint,
 } from '@fs01/protocol';
 import type { KeypointAnchor } from '@fs01/oscilloscope';
-import type {
-  ForceVisualizationLayers,
-  GraphicsTelemetryStats,
-  PickingStats,
-  RendererEngine,
-  RendererOverlayVisibility,
+import {
+  CAMERA_PRESETS,
+  type CameraPresetName,
+  type CameraProjection,
+  type ForceVisualizationLayers,
+  type GraphicsTelemetryStats,
+  type PickingStats,
+  type RendererEngine,
+  type RendererOverlayVisibility,
 } from '@fs01/renderer';
 import {
   BUILTIN_EXCITATION_PRESETS,
@@ -78,6 +81,7 @@ import {
   type PresetCompareWorkerLike,
 } from '../src/runtime/preset-compare';
 import {
+  CAMERA_PRESET_DEFAULT_PROJECTION,
   LIVE_DERIVED_REFRESH_INTERVAL_MS,
   computeFpsCapIntervalMs,
   createWorkstationStore,
@@ -159,13 +163,26 @@ function createMockRenderer(hitSubsystem: SubsystemId | null = 'frontTorsion') {
   let selected: SubsystemId | null = null;
   const appliedConfigs: unknown[] = [];
   const appliedGraphics: GraphicsSettingsV1[] = [];
-  const setPresetSpy = vi.fn();
-  const setProjectionSpy = vi.fn();
+  let camPreset: CameraPresetName = 'threeQuarter';
+  let camProjection: CameraProjection = 'perspective';
+  const setPresetSpy = vi.fn((preset: CameraPresetName) => {
+    camPreset = preset;
+    camProjection = CAMERA_PRESETS[preset]?.projection ?? 'perspective';
+  });
+  const setProjectionSpy = vi.fn((projection: CameraProjection) => {
+    camProjection = projection;
+  });
   const setDraggingSpy = vi.fn();
   const orbitBySpy = vi.fn();
   const panBySpy = vi.fn();
   const zoomAtSpy = vi.fn();
   const cameraController = {
+    get preset() {
+      return camPreset;
+    },
+    get projection() {
+      return camProjection;
+    },
     setPreset: setPresetSpy,
     setProjection: setProjectionSpy,
     setDragging: setDraggingSpy,
@@ -232,10 +249,7 @@ function createMockRenderer(hitSubsystem: SubsystemId | null = 'frontTorsion') {
       raycasterCalls: 0,
     }),
     cameraController,
-    getCamera: () => ({
-      setPreset: setPresetSpy,
-      setProjection: setProjectionSpy,
-    }),
+    getCamera: () => cameraController,
     resize: vi.fn(),
     renderFrame: vi.fn(async () => ({})),
     dispose: vi.fn(),
@@ -2160,6 +2174,104 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       });
     } finally {
       await store.dispose();
+    }
+  });
+
+  it('synchronizes cameraProjection with camera preset switches, manual overrides, and pre-mount state', async () => {
+    // 1. Default projection lookup matches CAMERA_PRESETS in @fs01/renderer for every CameraPresetName.
+    for (const [presetName, def] of Object.entries(CAMERA_PRESETS) as Array<
+      [CameraPresetName, (typeof CAMERA_PRESETS)[CameraPresetName]]
+    >) {
+      expect(CAMERA_PRESET_DEFAULT_PROJECTION[presetName]).toBe(def.projection ?? 'perspective');
+    }
+
+    // 2. Mounted store syncs projection on orthographic and perspective presets & supports manual override.
+    const storage = new MemoryStorage();
+    const mockRenderer = createMockRenderer('frontTorsion');
+    const store = createWorkstationStore({
+      storage,
+      rendererFactory: async () => mockRenderer.engine,
+      autoStart: false,
+    });
+
+    try {
+      await store.rigViewport.mountViewport({} as HTMLElement);
+      expect(store.rigViewport.cameraPreset()).toBe('threeQuarter');
+      expect(store.rigViewport.cameraProjection()).toBe('perspective');
+      expect(mockRenderer.engine.cameraController.projection).toBe('perspective');
+
+      for (const orthoPreset of ['front', 'side', 'top', 'rear'] as const) {
+        store.rigViewport.setCameraPreset(orthoPreset);
+        expect(store.rigViewport.cameraPreset()).toBe(orthoPreset);
+        expect(store.rigViewport.cameraProjection()).toBe('orthographic');
+        expect(mockRenderer.engine.cameraController.projection).toBe('orthographic');
+      }
+
+      for (const perspPreset of ['threeQuarter', 'inspectSteering', 'inspectArbRear'] as const) {
+        store.rigViewport.setCameraPreset(perspPreset);
+        expect(store.rigViewport.cameraPreset()).toBe(perspPreset);
+        expect(store.rigViewport.cameraProjection()).toBe('perspective');
+        expect(mockRenderer.engine.cameraController.projection).toBe('perspective');
+      }
+
+      // Manual setCameraProjection('perspective') while on 'front' overrides cleanly.
+      store.rigViewport.setCameraPreset('front');
+      expect(store.rigViewport.cameraProjection()).toBe('orthographic');
+      store.rigViewport.setCameraProjection('perspective');
+      expect(store.rigViewport.cameraPreset()).toBe('front');
+      expect(store.rigViewport.cameraProjection()).toBe('perspective');
+      expect(mockRenderer.setProjectionSpy).toHaveBeenLastCalledWith('perspective');
+      expect(mockRenderer.engine.cameraController.projection).toBe('perspective');
+
+      // Re-selecting 'front' resets back to orthographic in both controller and signal.
+      store.rigViewport.setCameraPreset('front');
+      expect(store.rigViewport.cameraProjection()).toBe('orthographic');
+      expect(mockRenderer.engine.cameraController.projection).toBe('orthographic');
+    } finally {
+      await store.dispose();
+    }
+
+    // 3. Pre-mount preset selection syncs immediately and stays orthographic after mountViewport().
+    const preMountPresetRenderer = createMockRenderer('frontTorsion');
+    const preMountPresetStore = createWorkstationStore({
+      storage: new MemoryStorage(),
+      rendererFactory: async () => preMountPresetRenderer.engine,
+      autoStart: false,
+    });
+    try {
+      preMountPresetStore.rigViewport.setCameraPreset('side');
+      expect(preMountPresetStore.rigViewport.cameraPreset()).toBe('side');
+      expect(preMountPresetStore.rigViewport.cameraProjection()).toBe('orthographic');
+
+      await preMountPresetStore.rigViewport.mountViewport({} as HTMLElement);
+      expect(preMountPresetRenderer.setPresetSpy).toHaveBeenLastCalledWith('side', { immediate: true });
+      expect(preMountPresetRenderer.setProjectionSpy).not.toHaveBeenCalled();
+      expect(preMountPresetStore.rigViewport.cameraProjection()).toBe('orthographic');
+      expect(preMountPresetRenderer.engine.cameraController.projection).toBe('orthographic');
+    } finally {
+      await preMountPresetStore.dispose();
+    }
+
+    // 4. Pre-mount manual setCameraProjection override is preserved across mountViewport().
+    const preMountOverrideRenderer = createMockRenderer('frontTorsion');
+    const preMountOverrideStore = createWorkstationStore({
+      storage: new MemoryStorage(),
+      rendererFactory: async () => preMountOverrideRenderer.engine,
+      autoStart: false,
+    });
+    try {
+      preMountOverrideStore.rigViewport.setCameraPreset('front');
+      expect(preMountOverrideStore.rigViewport.cameraProjection()).toBe('orthographic');
+      preMountOverrideStore.rigViewport.setCameraProjection('perspective');
+      expect(preMountOverrideStore.rigViewport.cameraProjection()).toBe('perspective');
+
+      await preMountOverrideStore.rigViewport.mountViewport({} as HTMLElement);
+      expect(preMountOverrideRenderer.setPresetSpy).toHaveBeenLastCalledWith('front', { immediate: true });
+      expect(preMountOverrideRenderer.setProjectionSpy).toHaveBeenLastCalledWith('perspective');
+      expect(preMountOverrideStore.rigViewport.cameraProjection()).toBe('perspective');
+      expect(preMountOverrideRenderer.engine.cameraController.projection).toBe('perspective');
+    } finally {
+      await preMountOverrideStore.dispose();
     }
   });
 });
