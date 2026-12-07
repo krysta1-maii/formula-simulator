@@ -128,10 +128,15 @@ export interface EpisodeTrackCursorReadout {
   readonly label: string;
   readonly color: string;
   readonly isFocused: boolean;
+  /** `true` when the unified cursor timestamp falls outside this secondary track's valid sample span. */
+  readonly outOfRange: boolean;
+  /** Resolved sample index (`-1` when `outOfRange === true`). */
   readonly sampleIndex: number;
   readonly t: number;
   readonly tRel: number;
   readonly tAligned: number;
+  /** Last valid view-axis timestamp (`tRel` or `tAligned`) covered by this track. */
+  readonly endViewTimeSec?: number;
   readonly solvedSampleCount: number;
   readonly totalSampleCount: number;
   readonly laneReadouts: Readonly<Record<string, ChannelCursorReadout | null>>;
@@ -1572,6 +1577,57 @@ export class MultiLaneOscilloscope {
     return idx >= 0 ? clamp(idx, 0, series.count - 1) : 0;
   }
 
+  private isSeriesViewTimeInRange(
+    series: OscilloscopeSeries,
+    tView: number,
+    sampleHzOverride?: number,
+  ): boolean {
+    if (series.count === 0 || !Number.isFinite(tView)) return false;
+    const startViewTime = this.getSeriesViewTime(series, 0);
+    const endViewTime = this.getSeriesViewTime(series, series.count - 1);
+    const hz =
+      sampleHzOverride !== undefined && Number.isFinite(sampleHzOverride) && sampleHzOverride > 0
+        ? sampleHzOverride
+        : series.sampleHz > 0
+          ? series.sampleHz
+          : 100;
+    const halfStep = 0.5 / hz;
+    return tView >= startViewTime - halfStep && tView <= endViewTime + halfStep;
+  }
+
+  private buildOutOfRangeTrackReadout(meta: {
+    id: string;
+    label: string;
+    color: string;
+    series: OscilloscopeSeries;
+    solvedSampleCount: number;
+    totalSampleCount: number;
+  }): EpisodeTrackCursorReadout {
+    const laneReadouts: Record<string, ChannelCursorReadout | null> = {};
+    for (const lane of this.lanes) {
+      laneReadouts[lane.id] = null;
+    }
+    const endViewTimeSec =
+      meta.series.count > 0 ? this.getSeriesViewTime(meta.series, meta.series.count - 1) : Number.NaN;
+    return {
+      trackId: meta.id,
+      label: meta.label,
+      color: meta.color,
+      isFocused: false,
+      outOfRange: true,
+      sampleIndex: -1,
+      t: Number.NaN,
+      tRel: Number.NaN,
+      tAligned: Number.NaN,
+      ...(Number.isFinite(endViewTimeSec) ? { endViewTimeSec } : {}),
+      solvedSampleCount: meta.solvedSampleCount,
+      totalSampleCount: meta.totalSampleCount,
+      laneReadouts,
+      ggPoint: null,
+      frictionCorners: null,
+    };
+  }
+
   private buildTrackReadoutAt(
     meta: {
       id: string;
@@ -1593,15 +1649,18 @@ export class MultiLaneOscilloscope {
         aligned: this.alignToExcitationTrigger,
       });
     }
+    const endViewTimeSec = this.getSeriesViewTime(s, s.count - 1);
     return {
       trackId: meta.id,
       label: meta.label,
       color: meta.color,
       isFocused: meta.isFocused,
+      outOfRange: false,
       sampleIndex: idx,
       t: s.getTimeAt(idx),
       tRel: s.getRelativeTimeAt(idx),
       tAligned: s.getAlignedTimeAt(idx),
+      endViewTimeSec,
       solvedSampleCount: meta.solvedSampleCount,
       totalSampleCount: meta.totalSampleCount,
       laneReadouts,
@@ -1628,14 +1687,32 @@ export class MultiLaneOscilloscope {
 
     if (this.episodeMode && this.episodeTracks.length > 0) {
       const focused = this.getFocusedEpisodeTrack();
-      const singleBaseline = this.episodeTracks.length <= 1 ? this.episodeBaselineA : null;
+      const singleBaselineRaw = this.episodeTracks.length <= 1 ? this.episodeBaselineA : null;
+      const singleBaseline =
+        singleBaselineRaw && this.isSeriesViewTimeInRange(singleBaselineRaw, timeSec)
+          ? singleBaselineRaw
+          : null;
       for (const track of this.episodeTracks) {
         if (track.series.count === 0) continue;
         const isFocused = focused !== null && track.id === focused.id;
+        if (!isFocused && !this.isSeriesViewTimeInRange(track.series, timeSec, track.sampleHz)) {
+          trackReadouts.push(
+            this.buildOutOfRangeTrackReadout({
+              id: track.id,
+              label: track.label,
+              color: track.color,
+              series: track.series,
+              solvedSampleCount: track.series.count,
+              totalSampleCount: Math.max(track.series.count, track.totalSampleCount),
+            }),
+          );
+          continue;
+        }
         const tIdx = isFocused
           ? primaryIdx
           : this.resolveSeriesIndexForViewTime(track.series, timeSec);
         if (tIdx < 0) continue;
+        const peerBaseline = !isFocused && focused && focused.series.count > 0 ? focused.series : null;
         const ro = this.buildTrackReadoutAt(
           {
             id: track.id,
@@ -1645,7 +1722,7 @@ export class MultiLaneOscilloscope {
             series: track.series,
             solvedSampleCount: track.series.count,
             totalSampleCount: Math.max(track.series.count, track.totalSampleCount),
-            baseline: isFocused ? singleBaseline : null,
+            baseline: isFocused ? singleBaseline : peerBaseline,
           },
           tIdx,
         );
@@ -1654,15 +1731,30 @@ export class MultiLaneOscilloscope {
       }
     } else if (this.presetMode && this.presetEntries.length > 0) {
       const focusIdx = Math.max(0, this.presetEntries.findIndex((e) => e.isFocused));
+      const focusedEntry = this.presetEntries[focusIdx] ?? null;
       for (let i = 0; i < this.presetEntries.length; i += 1) {
         const entry = this.presetEntries[i]!;
         if (entry.series.count === 0) continue;
         const isFocused = i === focusIdx;
+        const spec = PRESET_OVERLAY_PALETTE[i % PRESET_OVERLAY_PALETTE.length]!;
+        if (!isFocused && !this.isSeriesViewTimeInRange(entry.series, timeSec)) {
+          trackReadouts.push(
+            this.buildOutOfRangeTrackReadout({
+              id: entry.id,
+              label: entry.label,
+              color: entry.color ?? spec.color,
+              series: entry.series,
+              solvedSampleCount: entry.series.count,
+              totalSampleCount: entry.series.totalSampleCount,
+            }),
+          );
+          continue;
+        }
         const tIdx = isFocused
           ? primaryIdx
           : this.resolveSeriesIndexForViewTime(entry.series, timeSec);
         if (tIdx < 0) continue;
-        const spec = PRESET_OVERLAY_PALETTE[i % PRESET_OVERLAY_PALETTE.length]!;
+        const peerBaseline = !isFocused && focusedEntry && focusedEntry.series.count > 0 ? focusedEntry.series : null;
         const ro = this.buildTrackReadoutAt(
           {
             id: entry.id,
@@ -1672,6 +1764,7 @@ export class MultiLaneOscilloscope {
             series: entry.series,
             solvedSampleCount: entry.series.count,
             totalSampleCount: entry.series.totalSampleCount,
+            baseline: isFocused ? null : peerBaseline,
           },
           tIdx,
         );
@@ -1679,6 +1772,10 @@ export class MultiLaneOscilloscope {
         if (isFocused) primary = ro;
       }
     } else {
+      const activeBaseline =
+        this.seriesA && this.isSeriesViewTimeInRange(this.seriesA, timeSec)
+          ? this.seriesA
+          : null;
       const ro = this.buildTrackReadoutAt(
         {
           id: 'active',
@@ -1688,7 +1785,7 @@ export class MultiLaneOscilloscope {
           series: this.seriesB,
           solvedSampleCount: this.seriesB.count,
           totalSampleCount: this.seriesB.totalSampleCount,
-          baseline: this.seriesA,
+          baseline: activeBaseline,
         },
         primaryIdx,
       );
@@ -1898,10 +1995,21 @@ export class MultiLaneOscilloscope {
 
   getLaneSnapshots(): readonly OscilloscopeLaneSnapshot[] {
     const multiReadout = this.episodeMode ? this.getMultiTrackCursorReadout() : null;
+    const cursorViewTime =
+      this.seriesB && this.cursorIndex !== null && this.cursorIndex < this.seriesB.count
+        ? this.getSeriesViewTime(this.seriesB, this.cursorIndex)
+        : null;
+    const seriesATrack = this.episodeMode && this.seriesA
+      ? this.episodeTracks.find((t) => t.series === this.seriesA)
+      : undefined;
+    const activeSeriesA =
+      this.seriesA && cursorViewTime !== null && this.isSeriesViewTimeInRange(this.seriesA, cursorViewTime, seriesATrack?.sampleHz)
+        ? this.seriesA
+        : null;
     return this.lanes.map((lane, index) => {
       const vp = lane.renderer ? lane.renderer.getViewportSnapshot() : null;
       const readout = this.seriesB && this.cursorIndex !== null && this.cursorIndex < this.seriesB.count
-        ? this.seriesB.getChannelReadoutAt(lane.channelGroup, this.cursorIndex, this.units, this.seriesA, {
+        ? this.seriesB.getChannelReadoutAt(lane.channelGroup, this.cursorIndex, this.units, activeSeriesA, {
             aligned: this.alignToExcitationTrigger,
           })
         : null;

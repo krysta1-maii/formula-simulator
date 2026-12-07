@@ -1114,7 +1114,7 @@ pub fn parse_episode_solve_request_lite(root: &JVal) -> Result<EpisodeSolveReque
                     "input must be a JSON object or null",
                 ));
             }
-            let outcome = wire::apply_input_patch_lite(&InputV3::default(), input_val, 0.0)
+            let outcome = wire::parse_episode_input_lite(input_val)
                 .map_err(|e| EpisodeError::bad_config(e.message))?;
             Some(outcome.input)
         }
@@ -2120,5 +2120,71 @@ mod tests {
         for ry in ps.road_y {
             assert!(ry.abs() < 1e-9, "unreachable kerb must not fire near 60 s: {ry}");
         }
+    }
+
+    #[cfg(feature = "wire")]
+    #[test]
+    fn parse_episode_solve_request_accepts_normalized_input_with_impulse_kind_and_preserves_public_patch_guard() {
+        use crate::config::ExcitationKind;
+
+        let base_cfg = RigConfigV3::default();
+        let mut cfg_w = JsonWriter::with_capacity(4096);
+        wire::write_rig_config_json(&mut cfg_w, &base_cfg);
+        let cfg_json = cfg_w.finish();
+
+        // 1. Full normalized InputV3 with kerbStrike + derived impulseKind: null (matches TS validateInput)
+        let req_kerb_json = alloc::format!(
+            r#"{{"episodeEpoch":7,"tracks":[{{"id":"live","label":"Live","config":{cfg_json}}}],"condition":{{"venue":"rig","regime":"cruise","speedKph":120,"targetLatG":0,"speedHold":false,"surface":"dry"}},"program":null,"input":{{"steerDeg":0,"steerHold":true,"throttle":0,"brake":0,"excitationLoop":false,"excitation":{{"kind":"kerbStrike","startTime":0,"duration":1.2,"loop":false,"loopMode":"continuous","cycleCount":1,"params":{{"amplitudeMm":25,"speedKph":120,"side":"left","pulseLengthM":2.2,"freqHz":6,"cycles":4,"fStartHz":1,"fEndHz":8,"sweepDuration":1.2,"scale":1,"steerDeg":0,"throttlePeak":0,"brakePeak":0,"speedHold":false,"impulseKind":null}}}},"program":null}},"durationS":1.8,"stepHz":500,"seed":0,"chunkSamples":64}}"#
+        );
+        let val = crate::json_lite::parse(&req_kerb_json).expect("valid kerb JSON");
+        let parsed = parse_episode_solve_request_lite(&val).expect("parse kerbStrike EpisodeSolveRequest");
+        assert_eq!(parsed.duration_s, Some(1.8));
+        assert_eq!(
+            parsed.input.as_ref().and_then(|i| i.excitation.map(|e| e.kind)),
+            Some(ExcitationKind::KerbStrike)
+        );
+        let bundle = solve_episode_bundle(&parsed).expect("solve kerbStrike episode");
+        assert_eq!(bundle.mode, EpisodeMode::Dynamic);
+        assert_eq!(bundle.tracks[0].sample_count, 181);
+        let max_road_fl = (0..bundle.tracks[0].sample_count)
+            .map(|i| bundle.tracks[0].telemetry_f64[i * TELEMETRY_SAMPLE_SCALAR_COUNT + 16])
+            .fold(0.0_f64, f64::max);
+        assert!(max_road_fl > 20.0, "25mm kerb strike must appear on FL road channel, got {max_road_fl}");
+
+        // 2. Derived non-null impulseKind ("heave") on impulseHeave is accepted
+        let req_imp_json = alloc::format!(
+            r#"{{"episodeEpoch":8,"tracks":[{{"id":"live","label":"Live","config":{cfg_json}}}],"program":null,"input":{{"steerDeg":0,"steerHold":true,"throttle":0,"brake":0,"excitationLoop":false,"excitation":{{"kind":"impulseHeave","startTime":0,"duration":0.8,"loop":false,"loopMode":"continuous","cycleCount":1,"params":{{"scale":1.0,"impulseKind":"heave"}}}},"program":null}},"stepHz":500,"seed":0}}"#
+        );
+        let imp_val = crate::json_lite::parse(&req_imp_json).expect("valid impulse JSON");
+        let imp_parsed = parse_episode_solve_request_lite(&imp_val).expect("parse impulseHeave with derived impulseKind");
+        assert_eq!(
+            imp_parsed.input.as_ref().and_then(|i| i.excitation.map(|e| e.kind)),
+            Some(ExcitationKind::ImpulseHeave)
+        );
+
+        // 3. Omitting impulseKind is also accepted on EpisodeSolveRequest.input
+        let req_omit_json = alloc::format!(
+            r#"{{"episodeEpoch":9,"tracks":[{{"id":"live","label":"Live","config":{cfg_json}}}],"program":null,"input":{{"steerDeg":0,"steerHold":true,"throttle":0,"brake":0,"excitationLoop":false,"excitation":{{"kind":"kerbStrike","startTime":0,"duration":1.2,"loop":false,"loopMode":"continuous","cycleCount":1,"params":{{"amplitudeMm":20,"side":"left"}}}},"program":null}},"stepHz":500,"seed":0}}"#
+        );
+        let omit_val = crate::json_lite::parse(&req_omit_json).expect("valid omit JSON");
+        assert!(parse_episode_solve_request_lite(&omit_val).is_ok());
+
+        // 4. Mismatched derived impulseKind MUST still be rejected with E_BAD_CONFIG
+        let req_bad_json = alloc::format!(
+            r#"{{"episodeEpoch":10,"tracks":[{{"id":"live","label":"Live","config":{cfg_json}}}],"program":null,"input":{{"steerDeg":0,"steerHold":true,"throttle":0,"brake":0,"excitationLoop":false,"excitation":{{"kind":"kerbStrike","startTime":0,"duration":1.2,"loop":false,"loopMode":"continuous","cycleCount":1,"params":{{"impulseKind":"heave"}}}},"program":null}},"stepHz":500,"seed":0}}"#
+        );
+        let bad_val = crate::json_lite::parse(&req_bad_json).expect("valid bad JSON");
+        let bad_err = parse_episode_solve_request_lite(&bad_val).expect_err("mismatched impulseKind must fail");
+        assert_eq!(bad_err.code, "E_BAD_CONFIG");
+
+        // 5. Public set_input patch contract (`apply_input_patch_lite`) remains unchanged and forbids impulseKind
+        let patch_val = crate::json_lite::parse(
+            r#"{"excitation":{"kind":"kerbStrike","duration":1.2,"params":{"impulseKind":null}}}"#,
+        )
+        .expect("valid patch JSON");
+        assert!(
+            wire::apply_input_patch_lite(&InputV3::default(), &patch_val, 0.0).is_err(),
+            "public input patch must continue rejecting derived impulseKind"
+        );
     }
 }

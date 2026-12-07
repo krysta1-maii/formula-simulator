@@ -233,9 +233,41 @@ export function clonePiecewiseCurve(curve: PiecewiseCurveV1): PiecewiseCurveV1 {
   };
 }
 
-export function invertPiecewiseCurve(curve: PiecewiseCurveV1, baselineY = 0): PiecewiseCurveV1 {
+export function isCornerEditableForDispatch(
+  corner: 0 | 1 | 2 | 3,
+  dispatchMode: WheelDispatchMode,
+): boolean {
+  if (dispatchMode === 'left') return corner === 0 || corner === 2;
+  if (dispatchMode === 'right') return corner === 1 || corner === 3;
+  return true;
+}
+
+export function resolveEditableCornerForDispatch(
+  corner: 0 | 1 | 2 | 3,
+  dispatchMode: WheelDispatchMode,
+): 0 | 1 | 2 | 3 {
+  if (dispatchMode === 'left') {
+    return corner === 1 ? 0 : corner === 3 ? 2 : corner;
+  }
+  if (dispatchMode === 'right') {
+    return corner === 0 ? 1 : corner === 2 ? 3 : corner;
+  }
+  return corner;
+}
+
+export function invertPiecewiseCurve(
+  curve: PiecewiseCurveV1,
+  baselineY = 0,
+  yRange?: readonly [number, number],
+): PiecewiseCurveV1 {
   return {
-    keyframes: curve.keyframes.map((k) => ({ x: k.x, y: baselineY - (k.y - baselineY) })),
+    keyframes: curve.keyframes.map((k) => {
+      const inverted = baselineY - (k.y - baselineY);
+      return {
+        x: k.x,
+        y: yRange ? clamp(inverted, yRange[0], yRange[1]) : inverted,
+      };
+    }),
     segments: curve.segments.map((s) => ({
       ...s,
       ...(s.amplitude !== undefined ? { amplitude: -s.amplitude } : {}),
@@ -248,6 +280,7 @@ export function applyWheelDispatch(
   baseCurve: PiecewiseCurveV1 | null,
   dispatchMode: WheelDispatchMode,
   antiPhaseBaselineY = 0,
+  yRange?: readonly [number, number],
 ): [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null] {
   if (!baseCurve) {
     return [null, null, null, null];
@@ -275,7 +308,7 @@ export function applyWheelDispatch(
         clonePiecewiseCurve(baseCurve),
       ];
     case 'antiPhase': {
-      const inv = invertPiecewiseCurve(baseCurve, antiPhaseBaselineY);
+      const inv = invertPiecewiseCurve(baseCurve, antiPhaseBaselineY, yRange);
       return [
         clonePiecewiseCurve(baseCurve),
         clonePiecewiseCurve(inv),

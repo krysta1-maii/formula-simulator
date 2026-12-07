@@ -10,6 +10,8 @@ import {
 } from '@fs01/protocol';
 import {
   evaluatePiecewiseCurve,
+  isCornerEditableForDispatch,
+  resolveEditableCornerForDispatch,
   useExcitationTabs,
   usePhysicsEpisode,
   type CurveTargetRef,
@@ -177,10 +179,40 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   const plotW = () => Math.max(60, vbW() - PAD_L - PAD_R);
   const plotH = () => Math.max(40, vbH() - PAD_T - PAD_B);
 
+  const isReadonly = () => episode.sourceKind() === 'imported-file';
+
+  const currentDispatch = (): WheelDispatchMode => {
+    if (props.dimension === 'road') return program().road?.dispatchMode ?? 'all';
+    if (props.dimension === 'grip') return program().grip?.dispatchMode ?? 'right';
+    return 'all';
+  };
+
+  // SIM-02: Bind selected corner to the active dispatch mode so `'right'` defaults to FR
+  // and switching to `'left'`/`'right'` moves to the same-axle active wheel automatically.
+  createEffect(() => {
+    if (props.dimension !== 'road' && props.dimension !== 'grip') return;
+    const mode = currentDispatch();
+    const cur = selectedCorner();
+    const resolved = resolveEditableCornerForDispatch(cur, mode);
+    if (resolved !== cur) {
+      setSelectedCorner(resolved);
+    }
+  });
+
   const target = createMemo<CurveTargetRef>(() => {
     const dim = props.dimension;
-    if (dim === 'road') return { dimension: 'road', corner: selectedCorner() };
-    if (dim === 'grip') return { dimension: 'grip', corner: selectedCorner() };
+    if (dim === 'road') {
+      return {
+        dimension: 'road',
+        corner: resolveEditableCornerForDispatch(selectedCorner(), currentDispatch()),
+      };
+    }
+    if (dim === 'grip') {
+      return {
+        dimension: 'grip',
+        corner: resolveEditableCornerForDispatch(selectedCorner(), currentDispatch()),
+      };
+    }
     if (dim === 'aero') return { dimension: 'aero', channel: aeroChannel() };
     return { dimension: 'driver', channel: driverChannel() };
   });
@@ -275,6 +307,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   };
 
   const handlePlotClick = (e: MouseEvent) => {
+    if (isReadonly()) return;
     if (didDrag) {
       didDrag = false;
       return;
@@ -299,11 +332,13 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     if (c && c.segments.length > 0) {
       setSelectedSeg(Math.min(idx, c.segments.length - 1));
     }
+    if (isReadonly()) return;
     setDraggingIdx(idx);
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
   };
 
   const handleSvgPointerMove = (e: PointerEvent) => {
+    if (isReadonly()) return;
     const idx = draggingIdx();
     if (idx === null) return;
     didDrag = true;
@@ -331,14 +366,10 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   };
 
   const handleDispatchChange = (mode: WheelDispatchMode) => {
+    if (isReadonly()) return;
+    setSelectedCorner((prev) => resolveEditableCornerForDispatch(prev, mode));
     if (props.dimension === 'road') exc.setRoadDispatchMode(mode);
     else if (props.dimension === 'grip') exc.setGripDispatchMode(mode);
-  };
-
-  const currentDispatch = (): WheelDispatchMode => {
-    if (props.dimension === 'road') return program().road?.dispatchMode ?? 'left';
-    if (props.dimension === 'grip') return program().grip?.dispatchMode ?? 'right';
-    return 'all';
   };
 
   const yTicks = createMemo(() => {
@@ -352,7 +383,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     return [0, s * 0.25, s * 0.5, s * 0.75, s];
   });
 
-  const isZeroSpeed = () => exc.condition().speedKph <= 0.5;
+  const isZeroSpeed = () => exc.condition().regime === 'static' || exc.condition().speedKph <= 0.5;
 
   return (
     <div class="bench-body" id="excitationBenchBody">
@@ -366,6 +397,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                 id="curveDispatchSelect"
                 class="cond-select"
                 aria-label="四轮分发模式"
+                disabled={isReadonly()}
                 value={currentDispatch()}
                 onChange={(e) => handleDispatchChange(e.currentTarget.value as WheelDispatchMode)}
               >
@@ -376,15 +408,29 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               <span class="grp-cap">车轮</span>
               <div class="seg-selector" role="group" aria-label="编辑车轮角位">
                 <For each={CORNER_LABELS}>
-                  {(cLabel, idx) => (
-                    <button
-                      type="button"
-                      class={selectedCorner() === idx() ? 'seg-btn active' : 'seg-btn'}
-                      onClick={() => setSelectedCorner(idx() as 0 | 1 | 2 | 3)}
-                    >
-                      {cLabel}
-                    </button>
-                  )}
+                  {(cLabel, idx) => {
+                    const cornerIdx = () => idx() as 0 | 1 | 2 | 3;
+                    const cornerEditable = () => isCornerEditableForDispatch(cornerIdx(), currentDispatch());
+                    return (
+                      <button
+                        type="button"
+                        data-corner={cLabel}
+                        disabled={!cornerEditable()}
+                        aria-disabled={!cornerEditable()}
+                        title={
+                          !cornerEditable()
+                            ? `当前分发模式（${DISPATCH_LABELS[currentDispatch()]}）下 ${cLabel} 角位未激活`
+                            : undefined
+                        }
+                        class={selectedCorner() === idx() ? 'seg-btn active' : 'seg-btn'}
+                        onClick={() => {
+                          if (cornerEditable()) setSelectedCorner(cornerIdx());
+                        }}
+                      >
+                        {cLabel}
+                      </button>
+                    );
+                  }}
                 </For>
               </div>
             </Show>
@@ -444,8 +490,10 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   <button
                     type="button"
                     data-wf={kind}
+                    disabled={isReadonly()}
                     class={activeSegment()?.kind === kind ? 'seg-btn active' : 'seg-btn'}
                     onClick={() => {
+                      if (isReadonly()) return;
                       const c = curve();
                       if (!c || c.segments.length === 0) return;
                       const segIdx = clamp(selectedSeg(), 0, c.segments.length - 1);
@@ -617,6 +665,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                         onPointerDown={(e) => handleHandlePointerDown(idx(), e)}
                         onDblClick={(e) => {
                           e.stopPropagation();
+                          if (isReadonly()) return;
                           exc.deleteKeyframe(target(), idx());
                         }}
                       >
@@ -680,6 +729,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             step={program().domain === 'distance_x' ? 5 : 0.2}
             decimals={program().domain === 'distance_x' ? 0 : 1}
             unit={domainUnit()}
+            disabled={isReadonly()}
             onChange={(v) => exc.setSpan(v)}
           />
 
@@ -695,6 +745,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   step={program().domain === 'distance_x' ? 0.5 : 0.05}
                   decimals={2}
                   unit={domainUnit()}
+                  disabled={isReadonly()}
                   onChange={(v) => exc.moveKeyframe(target(), item().index, v, item().kf.y)}
                 />
                 <NumericScrubber
@@ -707,6 +758,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   step={meta().step}
                   decimals={meta().decimals}
                   unit={meta().unit}
+                  disabled={isReadonly()}
                   onChange={(v) => exc.moveKeyframe(target(), item().index, item().kf.x, v)}
                 />
               </>
@@ -723,6 +775,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               step={meta().step}
               decimals={meta().decimals}
               unit={meta().unit}
+              disabled={isReadonly()}
               onChange={(v) => exc.setSegment(target(), selectedSeg(), { amplitude: v })}
             />
           </Show>
@@ -737,6 +790,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               step={0.5}
               decimals={1}
               unit="cyc"
+              disabled={isReadonly()}
               onChange={(v) => exc.setSegment(target(), selectedSeg(), { cycles: v })}
             />
           </Show>
@@ -751,6 +805,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               step={0.5}
               decimals={1}
               unit="Hz"
+              disabled={isReadonly()}
               onChange={(v) => exc.setSegment(target(), selectedSeg(), { freqStart: v })}
             />
             <NumericScrubber
@@ -762,6 +817,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               step={0.5}
               decimals={1}
               unit="Hz"
+              disabled={isReadonly()}
               onChange={(v) => exc.setSegment(target(), selectedSeg(), { freqEnd: v })}
             />
           </Show>
@@ -777,6 +833,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   type="button"
                   class="seg-btn"
                   style={{ flex: 1 }}
+                  disabled={isReadonly()}
                   onClick={() => void exc.applyModalHammerPulse('heave', 20)}
                 >
                   升沉
@@ -785,6 +842,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   type="button"
                   class="seg-btn"
                   style={{ flex: 1 }}
+                  disabled={isReadonly()}
                   onClick={() => void exc.applyModalHammerPulse('roll', 20)}
                 >
                   侧倾
@@ -793,6 +851,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   type="button"
                   class="seg-btn"
                   style={{ flex: 1 }}
+                  disabled={isReadonly()}
                   onClick={() => void exc.applyModalHammerPulse('pitch', 20)}
                 >
                   俯仰

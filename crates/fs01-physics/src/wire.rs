@@ -549,11 +549,28 @@ pub fn apply_config_patch_lite(
     )
 }
 
-/// Input patch without serde.
+/// Input patch without serde (strict public input rules: derived `impulseKind` forbidden).
 pub fn apply_input_patch_lite(
     base: &InputV3,
     patch: &JVal,
     current_time: Scalar,
+) -> Result<InputLiteOutcome, WireError> {
+    apply_input_patch_lite_with_mode(base, patch, current_time, ExcitationMode::PublicInput)
+}
+
+/// Parses a full or patched `InputV3` carried on `EpisodeSolveRequest.input`.
+/// Uses `ExcitationMode::SweepBase` so both normalized `InputV3` objects (which include
+/// derived `impulseKind`, matching TS `validateInput`) and compact inputs omitting
+/// `impulseKind` are accepted while still validating any supplied `impulseKind`.
+pub fn parse_episode_input_lite(input: &JVal) -> Result<InputLiteOutcome, WireError> {
+    apply_input_patch_lite_with_mode(&InputV3::default(), input, 0.0, ExcitationMode::SweepBase)
+}
+
+fn apply_input_patch_lite_with_mode(
+    base: &InputV3,
+    patch: &JVal,
+    current_time: Scalar,
+    excitation_mode: ExcitationMode,
 ) -> Result<InputLiteOutcome, WireError> {
     reject_dangerous_keys(patch, "input")?;
     let object = expect_object(patch, "input")?;
@@ -637,7 +654,7 @@ pub fn apply_input_patch_lite(
                 next.excitation_loop,
                 current_time,
                 "input.excitation",
-                ExcitationMode::PublicInput,
+                excitation_mode,
                 &mut ctx.warnings,
             )?;
             next.excitation = Some(excitation);

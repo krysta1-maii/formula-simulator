@@ -1617,6 +1617,21 @@ body.is-pane-resizing-row * {
   color: #93C0F8;
 }
 
+.bench-status-banner.parametric {
+  background: rgba(43, 158, 98, 0.14);
+  border-bottom-color: rgba(43, 158, 98, 0.45);
+  color: #79DBA3;
+}
+
+.save-preset-error {
+  padding: 4px 8px;
+  font-size: 10.5px;
+  background: var(--crimson-dim);
+  border-bottom: 1px solid var(--crimson-border);
+  color: #F4A59D;
+  flex-shrink: 0;
+}
+
 .bench-status-actions {
   display: inline-flex;
   align-items: center;
@@ -2386,8 +2401,20 @@ body.is-pane-resizing-row * {
   flex-shrink: 0;
 }
 
-.cond-chip:hover {
+.cond-chip:hover:not(:disabled) {
   border-color: var(--border-strong);
+}
+
+.cond-chip:disabled,
+.cond-num:disabled,
+.cond-select:disabled,
+.seg-btn:disabled,
+.scrubber-select:disabled,
+.add-tab-btn:disabled,
+.tab-close:disabled,
+.reset-sub-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .cond-chip.on {
@@ -2492,7 +2519,7 @@ body.is-pane-resizing-row * {
   border-right: none;
 }
 
-.seg-btn:hover {
+.seg-btn:hover:not(:disabled) {
   color: var(--text-primary);
   background: var(--bg-hover);
 }

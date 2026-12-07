@@ -1,4 +1,4 @@
-import type { RigConfigV3, StaticFeatures } from '@fs01/protocol';
+import type { LoadUnit, RigConfigV3, StaticFeatures } from '@fs01/protocol';
 import { APP_VERSION } from '../persistence/defaults';
 import { GRAVITY, formatLoad } from '../format';
 import type { FileSink } from '../ports/file-sink';
@@ -37,6 +37,8 @@ export interface PosterExportOptions {
   readonly sourceWidth: number;
   readonly sourceHeight: number;
   readonly config: RigConfigV3;
+  /** Optional UI display unit override (`'N'` or `'kg'`); defaults to `config.view.units`. */
+  readonly units?: LoadUnit;
   readonly staticFeatures: StaticFeatures | null;
   readonly telemetry: PosterTelemetrySnapshot;
   /** Injected drawing-surface palette provided by the composition root. */
@@ -169,7 +171,7 @@ export async function exportEngineeringPoster(
     ctx.stroke();
 
     const { spec, setup, condition, view } = options.config;
-    const units = view.units;
+    const units = options.units ?? view.units;
     const { telemetry, staticFeatures } = options;
     const totalMass = spec.dryMass + setup.fuelMass;
     const lx = cardX + 18 * scale;

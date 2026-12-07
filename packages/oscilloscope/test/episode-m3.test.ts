@@ -743,13 +743,100 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
 
     const roLong = stack.setCursorTime(2.5);
     expect(roLong!.sampleIndex).toBe(250);
-    expect(roLong!.tracks[1]!.sampleIndex).toBe(120); // peer clamped cleanly to its last sample
+    expect(roLong!.tracks[0]!.outOfRange).toBe(false);
+    // STATE-05: ended peer track reports outOfRange=true instead of clamping stale tail values.
+    expect(roLong!.tracks[1]!.outOfRange).toBe(true);
+    expect(roLong!.tracks[1]!.sampleIndex).toBe(-1);
+    expect(roLong!.tracks[1]!.laneReadouts.loads).toBeNull();
+    expect(roLong!.tracks[1]!.ggPoint).toBeNull();
+    expect(roLong!.tracks[1]!.frictionCorners).toBeNull();
 
     const roShort = stack.setFocusTrack('short-stopped');
     expect(roShort).not.toBeNull();
     expect(roShort!.sampleIndex).toBe(120);
     expect(roShort!.timeSec).toBeCloseTo(1.2, 6);
+    expect(roShort!.primary!.outOfRange).toBe(false);
     expect(Number.isFinite(roShort!.primary!.laneReadouts.loads!.traces[0]!.valueB)).toBe(true);
+
+    stack.dispose();
+  });
+
+  it('STATE-05: marks ended secondary tracks outOfRange and clears channel readouts and cross-track delta beyond trackEndViewTime + 0.5/sampleHz', () => {
+    const stack = new MultiLaneOscilloscope({
+      initialLanes: [
+        { id: 'loads', channelGroup: 'loads' },
+        { id: 'speed', channelGroup: 'speed' },
+      ],
+    });
+    stack.setEpisodeTracks(
+      [
+        {
+          id: 'primary-1s',
+          label: 'Primary 1.0s',
+          telemetryF64: buildFlatWords(101, { loadBias: 0 }),
+          sampleCount: 101,
+          sampleHz: 100,
+          activeDurationS: 1.0,
+          totalDurationS: 1.0,
+        },
+        {
+          id: 'peer-02s',
+          label: 'Stopped 0.2s',
+          telemetryF64: buildFlatWords(21, { loadBias: 350 }),
+          sampleCount: 21,
+          sampleHz: 100,
+          activeDurationS: 0.2,
+          totalDurationS: 0.2,
+          truncatedByStop: true,
+        },
+      ],
+      { focusTrackId: 'primary-1s' },
+    );
+
+    // At exact end of secondary track (t = 0.20s): secondary track is still valid & cross-track delta is finite.
+    const roAtEnd = stack.setCursorTime(0.2)!;
+    expect(roAtEnd.sampleIndex).toBe(20);
+    const peerAtEnd = roAtEnd.tracks.find((t) => t.trackId === 'peer-02s')!;
+    expect(peerAtEnd.outOfRange).toBe(false);
+    expect(peerAtEnd.sampleIndex).toBe(20);
+    expect(peerAtEnd.tRel).toBeCloseTo(0.2, 6);
+    expect(peerAtEnd.laneReadouts.loads).not.toBeNull();
+    expect(peerAtEnd.laneReadouts.loads!.traces[0]!.delta).toBeCloseTo(350, 6);
+    const snapsAtEnd = stack.getLaneSnapshots();
+    expect(snapsAtEnd[0]!.cursorReadout!.traces[0]!.delta).toBeCloseTo(-350, 6);
+    expect(snapsAtEnd[0]!.trackReadouts!['peer-02s']).not.toBeNull();
+
+    // Immediately past secondary end (t = 0.21s > 0.20 + 0.005) and well past (t = 0.80s):
+    // secondary track MUST be outOfRange with cleared channel readouts & null cross-track delta.
+    for (const targetT of [0.21, 0.8]) {
+      const roPast = stack.setCursorTime(targetT)!;
+      const primaryPast = roPast.primary!;
+      const peerPast = roPast.tracks.find((t) => t.trackId === 'peer-02s')!;
+      expect(primaryPast.outOfRange).toBe(false);
+      expect(primaryPast.laneReadouts.loads).not.toBeNull();
+
+      expect(peerPast.outOfRange).toBe(true);
+      expect(peerPast.sampleIndex).toBe(-1);
+      expect(Number.isNaN(peerPast.t)).toBe(true);
+      expect(Number.isNaN(peerPast.tRel)).toBe(true);
+      expect(peerPast.endViewTimeSec).toBeCloseTo(0.2, 6);
+      expect(peerPast.laneReadouts.loads).toBeNull();
+      expect(peerPast.laneReadouts.speed).toBeNull();
+      expect(peerPast.ggPoint).toBeNull();
+      expect(peerPast.frictionCorners).toBeNull();
+
+      const snapsPast = stack.getLaneSnapshots();
+      expect(snapsPast[0]!.trackReadouts!['peer-02s']).toBeNull();
+      expect(snapsPast[0]!.cursorReadout!.traces[0]!.valueA).toBeNull();
+      expect(snapsPast[0]!.cursorReadout!.traces[0]!.delta).toBeNull();
+    }
+
+    // Focused single-track navigation clamping still works when switching focus to the shorter track.
+    const roFocusShort = stack.setFocusTrack('peer-02s')!;
+    expect(roFocusShort.sampleIndex).toBe(20);
+    expect(roFocusShort.timeSec).toBeCloseTo(0.2, 6);
+    expect(roFocusShort.primary!.outOfRange).toBe(false);
+    expect(roFocusShort.tracks.find((t) => t.trackId === 'primary-1s')!.outOfRange).toBe(false);
 
     stack.dispose();
   });

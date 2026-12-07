@@ -168,20 +168,26 @@ import {
   estimateExcitationPreview,
   exportExcitationPresetJson,
   exportVehiclePresetJson,
-  extractDepartureFromSeries,
+  formatParametricExcitationSummary,
   getSketchPlate,
+  hasActiveLegacyExcitation,
   importExcitationPresetJson,
   importVehiclePresetJson,
+  invertPiecewiseCurve,
+  isCornerEditableForDispatch,
   loadExcitationPresetLibrary,
   loadPersistedGraphicsSettings,
   loadVehiclePresetLibrary,
   markSketchPlateVideoError,
   moveCurveKeyframe,
   persistGraphicsSettings,
+  reconcileDepartureKeypoints,
   resetSubsystemToBaseline,
   resolvePostSolveCursor,
+  resolveTrackDepartureDiagnosis,
   saveExcitationPreset,
   saveVehiclePreset,
+  tryConvertLegacyExcitationToProgram,
   updateCurveSegment,
   type BenchLeftMode,
   type CurveEditLimits,
@@ -192,8 +198,11 @@ import {
   type GraphicsSettingsController,
   type OscilloscopeBottomWidgetMode,
   type OscilloscopeStackController,
+  type ParametricExcitationSummary,
   type PhysicsEpisodeController,
   type PresetComparisonTrack,
+  type PresetDeleteResult,
+  type PresetSaveResult,
   type RigViewportController,
   type SetupTabsController,
   type SketchPlateDescriptor,
@@ -898,7 +907,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   // State Machine A (`PhysicsEpisodeController`) signals
   const [episodeMode, setEpisodeMode] = createSignal<EpisodeMode>(
-    hasActiveExcitation(program()) ? 'dynamic' : 'steady_trim',
+    hasActiveExcitation(program()) || hasActiveLegacyExcitation(persisted.config.input) ? 'dynamic' : 'steady_trim',
   );
   const [episodeStatus, setEpisodeStatus] = createSignal<EpisodeStatus>('ready');
   const [episodeProgress, setEpisodeProgress] = createSignal<number>(1);
@@ -936,25 +945,80 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   // Episode scheduler & streaming state
   const EPISODE_STEP_HZ: StepHz = 500;
   const EPISODE_SEED = 0;
+  let activeEpisodeStepHz: StepHz = EPISODE_STEP_HZ;
+  let activeEpisodeSeed = EPISODE_SEED;
+  let activeEpisodeDurationOverrideS: number | null = null;
   let episodeEpochCounter = 0;
   let activeSolveEpoch = 0;
   let inFlightSolveEpoch: number | null = null;
   let inFlightSolvePromise: Promise<EpisodeBundleV1 | null> | null = null;
+  let progressivePreviewActive = false;
   let lastSolvedFingerprint: string | null = null;
   let lastSolvedTracksMeta = new Map<string, EpisodeTrackSpec>();
   let lastSolvedCondition: ConditionV3 = { ...condition(), venue: 'rig' };
   let lastSolvedProgram: ExcitationProgramV1 | null = hasActiveExcitation(program())
     ? cloneExcitationProgram(program())
     : null;
+  let lastSolvedInput: InputV3 | null = null;
   let importedReplayRawBytes: Uint8Array | null = null;
   let steadyTrimRafId = 0;
   let steadyTrimRafPending = false;
+  let steadyTrimRafGen = 0;
   let dynamicDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingResetCursor = false;
   let compareRequestSeq = 0;
   let ioInFlight = false;
   let inJumpToAnchor = false;
   let syncingCursorFromTransport = false;
+
+  const IMPORTED_READONLY_TOAST = '当前处于文件回放（只读）模式，请先点击「克隆为当前调校」或「退出回放」';
+
+  function guardImportedReadonly(actionLabel?: string): boolean {
+    if (sourceKind() !== 'imported-file') return false;
+    showToast(actionLabel ? `${actionLabel}已锁定：${IMPORTED_READONLY_TOAST}` : IMPORTED_READONLY_TOAST);
+    return true;
+  }
+
+  function resolveActiveSolveExcitation(): {
+    readonly effectiveProgram: ExcitationProgramV1 | null;
+    readonly effectiveInput: InputV3 | null;
+    readonly isDynamic: boolean;
+    readonly durationS: number | null;
+  } {
+    const curProg = program();
+    if (hasActiveExcitation(curProg)) {
+      return {
+        effectiveProgram: cloneExcitationProgram(curProg),
+        effectiveInput: null,
+        isDynamic: true,
+        durationS: null,
+      };
+    }
+    const curInput = input();
+    if (hasActiveLegacyExcitation(curInput)) {
+      return {
+        effectiveProgram: null,
+        effectiveInput: { ...curInput, program: null },
+        isDynamic: true,
+        durationS: activeEpisodeDurationOverrideS,
+      };
+    }
+    return {
+      effectiveProgram: null,
+      effectiveInput: null,
+      isDynamic: false,
+      durationS: null,
+    };
+  }
+
+  function clearLegacyExcitationOverrides(): void {
+    activeEpisodeDurationOverrideS = null;
+    activeEpisodeStepHz = EPISODE_STEP_HZ;
+    activeEpisodeSeed = EPISODE_SEED;
+    if (input().excitation !== null) {
+      setInput((prev) => ({ ...prev, excitation: null }));
+    }
+  }
 
   // Synthetic/legacy fallback series for benchmark & legacy mock tests
   let syntheticFallbackSeries: OscilloscopeSeries | null = null;
@@ -1013,17 +1077,20 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   function computeCurrentFingerprint(tracksOverride?: readonly EpisodeTrackSpec[]): string {
     const curTracks = tracksOverride ?? buildCurrentEpisodeTracks();
-    const curProg = program();
+    const { effectiveProgram, effectiveInput, durationS: effectiveDurationS } = resolveActiveSolveExcitation();
     return computeExperimentFingerprint({
       tracks: curTracks,
       condition: { ...condition(), venue: 'rig' },
-      program: hasActiveExcitation(curProg) ? curProg : null,
-      stepHz: EPISODE_STEP_HZ,
-      seed: EPISODE_SEED,
+      program: effectiveProgram,
+      input: effectiveInput,
+      durationS: effectiveDurationS,
+      stepHz: activeEpisodeStepHz,
+      seed: activeEpisodeSeed,
     });
   }
 
   function cancelPendingSolveTimers(): void {
+    steadyTrimRafGen += 1;
     if (steadyTrimRafId !== 0 && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(steadyTrimRafId);
       steadyTrimRafId = 0;
@@ -1276,6 +1343,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   async function resetSubsystemFields(subsystemId: SubsystemId): Promise<void> {
+    if (guardImportedReadonly('重置参数')) return;
     const res = resetSubsystemToBaseline(
       subsystemId,
       { spec: spec(), setup: setup() },
@@ -1301,6 +1369,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   async function closeSetupTab(subsystemId: SubsystemId): Promise<void> {
+    if (guardImportedReadonly('关闭并复位子系统')) return;
     const prevTabs = openSetupTabs();
     const prevActive = activeSetupTab();
     const idx = prevTabs.indexOf(subsystemId);
@@ -1343,6 +1412,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     closeTab: closeSetupTab,
 
     async updateSpecField<K extends keyof SpecV3>(key: K, value: SpecV3[K]): Promise<void> {
+      if (guardImportedReadonly('调整整车规格')) return;
       const owner = SUBSYSTEM_IDS.find((id) => SUBSYSTEM_REGISTRY[id].specFields.includes(key));
       if (owner) openSetupTab(owner);
       setActiveVehiclePresetId(null);
@@ -1350,6 +1420,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     async updateSetupField<K extends keyof SetupV3>(key: K, value: SetupV3[K]): Promise<void> {
+      if (guardImportedReadonly('调整调校参数')) return;
       const owner = SUBSYSTEM_IDS.find((id) => SUBSYSTEM_REGISTRY[id].setupFields.includes(key));
       if (owner) openSetupTab(owner);
       setActiveVehiclePresetId(null);
@@ -1360,6 +1431,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       subsystemId: SubsystemId,
       patch: { readonly spec?: Partial<SpecV3>; readonly setup?: Partial<SetupV3> },
     ): Promise<void> {
+      if (guardImportedReadonly('调整子系统参数')) return;
       openSetupTab(subsystemId);
       setActiveVehiclePresetId(null);
       await enqueueConfigure(
@@ -1374,6 +1446,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     resetSubsystem: resetSubsystemFields,
 
     async resetAllToBaseline(): Promise<void> {
+      if (guardImportedReadonly('恢复基线')) return;
       batch(() => {
         setOpenSetupTabs([]);
         setActiveSetupTab(null);
@@ -1409,6 +1482,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     async applyPreset(presetId: string): Promise<void> {
+      if (guardImportedReadonly('载入调校预设')) return;
       const preset = vehiclePresets().find((p) => p.id === presetId);
       if (!preset) {
         throw new Error(`Unknown vehicle tuning preset: ${presetId}`);
@@ -1430,7 +1504,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       showToast(`已载入调校预设：${preset.name}`);
     },
 
-    savePreset(name: string, saveOpts?: { readonly id?: string; readonly description?: string }): VehicleTuningPreset {
+    savePreset(
+      name: string,
+      saveOpts?: { readonly id?: string; readonly description?: string },
+    ): PresetSaveResult<VehicleTuningPreset> {
       const result = saveVehiclePreset(
         vehiclePresets(),
         {
@@ -1446,13 +1523,19 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         setVehiclePresets(result.presets);
         setActiveVehiclePresetId(result.saved.id);
       });
-      showToast(`已保存调校预设：${result.saved.name}`);
-      return result.saved;
+      if (result.persisted) {
+        showToast(`已保存调校预设：${result.saved.name}`);
+      } else {
+        showToast(
+          `调校预设「${result.saved.name}」仅在当前会话可用：本地存储写入失败（配额不足或不可用），请清理空间后重试`,
+        );
+      }
+      return { preset: result.saved, persisted: result.persisted };
     },
 
-    deletePreset(presetId: string): boolean {
+    deletePreset(presetId: string): PresetDeleteResult {
       const result = deleteVehiclePreset(vehiclePresets(), presetId, options.storage);
-      if (!result.deleted) return false;
+      if (!result.deleted) return { deleted: false, persisted: false };
       batch(() => {
         setVehiclePresets(result.presets);
         if (activeVehiclePresetId() === presetId) {
@@ -1460,7 +1543,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         }
         setComparePresetIdsSignal((prev) => prev.filter((id) => id !== presetId));
       });
-      return true;
+      if (!result.persisted) {
+        showToast('已在当前会话移除调校预设，但本地存储同步失败（刷新后可能恢复）');
+      }
+      return { deleted: true, persisted: result.persisted };
     },
 
     exportPresetJson(presetId?: string): string {
@@ -1497,11 +1583,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         options.storage,
       );
       setVehiclePresets(saved.presets);
-      await setupTabs.applyPreset(saved.saved.id);
+      if (sourceKind() === 'live-experiment') {
+        await setupTabs.applyPreset(saved.saved.id);
+      }
+      if (!saved.persisted) {
+        showToast(`已导入调校预设「${saved.saved.name}」，但本地存储写入失败（仅本会话有效）`);
+      }
       return {
         preset: saved.saved,
         warnings: imported.warnings,
         migratedProvingGround: false,
+        persisted: saved.persisted,
       };
     },
   };
@@ -1511,7 +1603,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   // =========================================================================
 
   const isProgramActive = (): boolean =>
-    episodeMode() === 'dynamic' || hasActiveExcitation(program());
+    episodeMode() === 'dynamic' || hasActiveExcitation(program()) || hasActiveLegacyExcitation(input());
+
+  const activeParametricExcitation = (): ParametricExcitationSummary | null => {
+    if (hasActiveExcitation(program())) return null;
+    return formatParametricExcitationSummary(input().excitation, activeEpisodeDurationOverrideS);
+  };
 
   let cachedPreviewProgram: ExcitationProgramV1 | null = null;
   let cachedPreviewCondition: ConditionV3 | null = null;
@@ -1564,32 +1661,56 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     switch (target.dimension) {
       case 'road': {
         const mode = next.road?.dispatchMode ?? 'all';
+        if (!isCornerEditableForDispatch(target.corner, mode)) {
+          return prog;
+        }
         if (mode === 'independent') {
           const corners = next.road
             ? [...next.road.corners] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null]
             : [null, null, null, null] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null];
           corners[target.corner] = cloned;
           next.road = { dispatchMode: 'independent', corners };
+        } else if (mode === 'antiPhase') {
+          const base =
+            cloned && (target.corner === 1 || target.corner === 3)
+              ? invertPiecewiseCurve(cloned, 0, EXCITATION_PROGRAM_LIMITS.roadMm)
+              : cloned;
+          next.road = {
+            dispatchMode: mode,
+            corners: applyWheelDispatch(base, mode, 0, EXCITATION_PROGRAM_LIMITS.roadMm),
+          };
         } else {
           next.road = {
             dispatchMode: mode,
-            corners: applyWheelDispatch(cloned, mode, 0),
+            corners: applyWheelDispatch(cloned, mode, 0, EXCITATION_PROGRAM_LIMITS.roadMm),
           };
         }
         break;
       }
       case 'grip': {
         const mode = next.grip?.dispatchMode ?? 'right';
+        if (!isCornerEditableForDispatch(target.corner, mode)) {
+          return prog;
+        }
         if (mode === 'independent') {
           const corners = next.grip
             ? [...next.grip.corners] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null]
             : [null, null, null, null] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null];
           corners[target.corner] = cloned;
           next.grip = { dispatchMode: 'independent', corners };
+        } else if (mode === 'antiPhase') {
+          const base =
+            cloned && (target.corner === 1 || target.corner === 3)
+              ? invertPiecewiseCurve(cloned, 1.0, EXCITATION_PROGRAM_LIMITS.gripScale)
+              : cloned;
+          next.grip = {
+            dispatchMode: mode,
+            corners: applyWheelDispatch(base, mode, 1.0, EXCITATION_PROGRAM_LIMITS.gripScale),
+          };
         } else {
           next.grip = {
             dispatchMode: mode,
-            corners: applyWheelDispatch(cloned, mode, 1.0),
+            corners: applyWheelDispatch(cloned, mode, 1.0, EXCITATION_PROGRAM_LIMITS.gripScale),
           };
         }
         break;
@@ -1614,7 +1735,15 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     target: CurveTargetRef,
     mutator: (curve: PiecewiseCurveV1, limits: CurveEditLimits) => PiecewiseCurveV1,
   ): void {
+    if (guardImportedReadonly('编辑激励曲线')) return;
     const current = program();
+    if (target.dimension === 'road') {
+      const mode = current.road?.dispatchMode ?? 'all';
+      if (!isCornerEditableForDispatch(target.corner, mode)) return;
+    } else if (target.dimension === 'grip') {
+      const mode = current.grip?.dispatchMode ?? 'right';
+      if (!isCornerEditableForDispatch(target.corner, mode)) return;
+    }
     const yRange = getTargetYRange(target);
     const limits: CurveEditLimits = {
       minX: 0,
@@ -1625,6 +1754,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     const existing = getCurveByTarget(current, target) ?? defaultCurveForDimension(target.dimension, current.span);
     const updated = mutator(existing, limits);
     batch(() => {
+      clearLegacyExcitationOverrides();
       setProgram(setCurveByTarget(current, target, updated));
       setActiveExcitationPresetId(null);
     });
@@ -1632,14 +1762,21 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   function openDimension(dimension: ExcitationDimensionId): void {
+    if (guardImportedReadonly('添加激励维度')) return;
     const cur = program();
     const next = cloneExcitationProgram(cur);
     if (dimension === 'road' && !next.road) {
       const curve = defaultCurveForDimension('road', next.span);
-      next.road = { dispatchMode: 'all', corners: applyWheelDispatch(curve, 'all', 0) };
+      next.road = {
+        dispatchMode: 'all',
+        corners: applyWheelDispatch(curve, 'all', 0, EXCITATION_PROGRAM_LIMITS.roadMm),
+      };
     } else if (dimension === 'grip' && !next.grip) {
       const curve = defaultCurveForDimension('grip', next.span);
-      next.grip = { dispatchMode: 'right', corners: applyWheelDispatch(curve, 'right', 1.0) };
+      next.grip = {
+        dispatchMode: 'right',
+        corners: applyWheelDispatch(curve, 'right', 1.0, EXCITATION_PROGRAM_LIMITS.gripScale),
+      };
     } else if (dimension === 'aero' && !next.aero) {
       next.aero = {
         clScale: defaultCurveForDimension('aero', next.span),
@@ -1653,6 +1790,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       };
     }
     batch(() => {
+      clearLegacyExcitationOverrides();
       setProgram(next);
       setOpenExcTabs((prev) => (prev.includes(dimension) ? prev : [...prev, dimension]));
       setActiveExcTab(dimension);
@@ -1662,6 +1800,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   function closeDimension(dimension: ExcitationDimensionId): void {
+    if (guardImportedReadonly('关闭激励维度')) return;
     const next = cloneExcitationProgram(program());
     next[dimension] = null;
     const prevTabs = openExcTabs();
@@ -1679,11 +1818,15 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   function injectProgram(injectOpts?: { readonly loop?: boolean }): Promise<void> {
+    if (guardImportedReadonly('注入激励')) {
+      return Promise.resolve();
+    }
     const activeProgram = cloneExcitationProgram(program());
     const hasExc = hasActiveExcitation(activeProgram);
     const loop = injectOpts?.loop ?? loopSig();
     return enqueueConfigTask(async () => {
-      if (disposed) return;
+      if (disposed || guardImportedReadonly('注入激励')) return;
+      clearLegacyExcitationOverrides();
       const nextInput: InputV3 = {
         ...input(),
         excitationLoop: loop,
@@ -1695,11 +1838,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         if (injectOpts?.loop !== undefined) {
           setLoopSig(injectOpts.loop);
         }
-        if (sourceKind() === 'imported-file') {
-          setSourceKind('live-experiment');
-          setImportedFileName(null);
-          importedReplayRawBytes = null;
-        }
       });
       if (client && client.isReady) {
         await applyConfigureNow(
@@ -1707,7 +1845,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           ['condition'],
           { skipAutoSolve: true },
         );
-        if (disposed || !client || !client.isReady) return;
+        if (disposed || !client || !client.isReady || sourceKind() === 'imported-file') return;
         if (typeof client.setInput === 'function') {
           const ack = await client.setInput({
             excitationLoop: loop,
@@ -1719,7 +1857,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           setInput({ ...ack.input });
         }
       }
-      if (canAutoRunEpisodeSolver) {
+      if (canAutoRunEpisodeSolver && sourceKind() === 'live-experiment') {
         await solveEpisodeNow({
           resetCursor: true,
           autoPlay: hasExc,
@@ -1729,8 +1867,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   function clearProgram(): Promise<void> {
+    if (guardImportedReadonly('清空激励')) {
+      return Promise.resolve();
+    }
     return enqueueConfigTask(async () => {
-      if (disposed) return;
+      if (disposed || guardImportedReadonly('清空激励')) return;
+      clearLegacyExcitationOverrides();
       const empty = createEmptyExcitationProgram(program().domain, program().span);
       batch(() => {
         setProgram(empty);
@@ -1740,11 +1882,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         setInput((prev) => ({ ...prev, excitation: null, program: null }));
         setEpisodeMode('steady_trim');
         setPlayState('paused');
-        if (sourceKind() === 'imported-file') {
-          setSourceKind('live-experiment');
-          setImportedFileName(null);
-          importedReplayRawBytes = null;
-        }
       });
       if (client && client.isReady && typeof client.setInput === 'function') {
         const ack = await client.setInput({ excitation: null, program: null, excitationLoop: false });
@@ -1752,7 +1889,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         lastInputEventSeq = ack.inputEventSeq;
         setInput({ ...ack.input });
       }
-      if (canAutoRunEpisodeSolver) {
+      if (canAutoRunEpisodeSolver && sourceKind() === 'live-experiment') {
         await solveEpisodeNow({ resetCursor: true, autoPlay: false });
       }
     });
@@ -1767,14 +1904,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     presets: excitationPresets,
     activePresetId: activeExcitationPresetId,
     isProgramActive,
+    activeParametricExcitation,
     migratedFromProvingGround,
 
     async updateCondition(patch: Partial<ConditionV3>): Promise<void> {
+      if (guardImportedReadonly('调整初始工况')) return;
       setActiveExcitationPresetId(null);
       await enqueueConfigure({ condition: { ...patch, venue: 'rig' } }, ['condition']);
     },
 
     setDomain(domain: ExcitationDomain): void {
+      if (guardImportedReadonly('切换激励域')) return;
       const cur = program();
       if (cur.domain === domain) return;
       const defaultSpan = domain === 'distance_x' ? 100 : 4;
@@ -1791,6 +1931,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setSpan(span: number): void {
+      if (guardImportedReadonly('调整激励跨度')) return;
       if (!Number.isFinite(span)) return;
       const clamped = Math.max(
         EXCITATION_PROGRAM_LIMITS.minSpan,
@@ -1809,6 +1950,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setTailDuration(tailDurationS: number): void {
+      if (guardImportedReadonly('调整激励尾段')) return;
       if (!Number.isFinite(tailDurationS)) return;
       const clamped = Math.max(0, Math.min(EXCITATION_PROGRAM_LIMITS.maxTailDurationS, tailDurationS));
       batch(() => {
@@ -1835,15 +1977,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     closeDimension,
 
     setRoadDispatchMode(mode: WheelDispatchMode): void {
+      if (guardImportedReadonly('切换路面分发模式')) return;
       const cur = cloneExcitationProgram(program());
       const seedCurve = cur.road?.corners.find((c) => c !== null) ?? defaultCurveForDimension('road', cur.span);
       cur.road = {
         dispatchMode: mode,
         corners: mode === 'independent' && cur.road
           ? cur.road.corners
-          : applyWheelDispatch(seedCurve, mode, 0),
+          : applyWheelDispatch(seedCurve, mode, 0, EXCITATION_PROGRAM_LIMITS.roadMm),
       };
       batch(() => {
+        clearLegacyExcitationOverrides();
         setProgram(cur);
         setActiveExcitationPresetId(null);
       });
@@ -1851,15 +1995,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setGripDispatchMode(mode: WheelDispatchMode): void {
+      if (guardImportedReadonly('切换附着分发模式')) return;
       const cur = cloneExcitationProgram(program());
       const seedCurve = cur.grip?.corners.find((c) => c !== null) ?? defaultCurveForDimension('grip', cur.span);
       cur.grip = {
         dispatchMode: mode,
         corners: mode === 'independent' && cur.grip
           ? cur.grip.corners
-          : applyWheelDispatch(seedCurve, mode, 1.0),
+          : applyWheelDispatch(seedCurve, mode, 1.0, EXCITATION_PROGRAM_LIMITS.gripScale),
       };
       batch(() => {
+        clearLegacyExcitationOverrides();
         setProgram(cur);
         setActiveExcitationPresetId(null);
       });
@@ -1871,8 +2017,20 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setCurve(target: CurveTargetRef, curve: PiecewiseCurveV1 | null): void {
+      if (guardImportedReadonly('编辑激励曲线')) return;
+      const current = program();
+      if (target.dimension === 'road') {
+        const mode = current.road?.dispatchMode ?? 'all';
+        if (!isCornerEditableForDispatch(target.corner, mode)) return;
+      } else if (target.dimension === 'grip') {
+        const mode = current.grip?.dispatchMode ?? 'right';
+        if (!isCornerEditableForDispatch(target.corner, mode)) return;
+      }
+      const updated = setCurveByTarget(current, target, curve);
+      if (updated === current) return;
       batch(() => {
-        setProgram(setCurveByTarget(program(), target, curve));
+        clearLegacyExcitationOverrides();
+        setProgram(updated);
         setActiveExcitationPresetId(null);
       });
       notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
@@ -1895,6 +2053,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     async applyModalHammerPulse(axis: 'heave' | 'roll' | 'pitch' = 'heave', amplitudeMm = 22): Promise<void> {
+      if (guardImportedReadonly('施加模态锤击脉冲')) return;
       const amp = Math.max(-100, Math.min(100, amplitudeMm));
       const pulse: PiecewiseCurveV1 = {
         keyframes: [
@@ -1940,6 +2099,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         driver: null,
       };
       batch(() => {
+        clearLegacyExcitationOverrides();
         setProgram(nextProg);
         setOpenExcTabs(['road']);
         setActiveExcTab('road');
@@ -1965,6 +2125,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     clearProgram,
 
     async applyPreset(presetId: string, applyOpts?: { readonly autoInject?: boolean }): Promise<void> {
+      if (guardImportedReadonly('载入激励预设')) return;
       const preset = excitationPresets().find((p) => p.id === presetId);
       if (!preset) {
         throw new Error(`Unknown excitation program preset: ${presetId}`);
@@ -1972,6 +2133,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const nextProg = cloneExcitationProgram(preset.program);
       const dims = getOpenDimensionsForProgram(nextProg);
       batch(() => {
+        clearLegacyExcitationOverrides();
         setProgram(nextProg);
         setOpenExcTabs(dims);
         setActiveExcTab(dims[0] ?? null);
@@ -1989,7 +2151,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       showToast(`已载入激励预设：${preset.name}`);
     },
 
-    savePreset(name: string, saveOpts?: { readonly id?: string; readonly description?: string }): ExcitationProgramPreset {
+    savePreset(
+      name: string,
+      saveOpts?: { readonly id?: string; readonly description?: string },
+    ): PresetSaveResult<ExcitationProgramPreset> {
       const result = saveExcitationPreset(
         excitationPresets(),
         {
@@ -2005,20 +2170,29 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         setExcitationPresets(result.presets);
         setActiveExcitationPresetId(result.saved.id);
       });
-      showToast(`已保存激励预设：${result.saved.name}`);
-      return result.saved;
+      if (result.persisted) {
+        showToast(`已保存激励预设：${result.saved.name}`);
+      } else {
+        showToast(
+          `激励预设「${result.saved.name}」仅在当前会话可用：本地存储写入失败（配额不足或不可用），请清理空间后重试`,
+        );
+      }
+      return { preset: result.saved, persisted: result.persisted };
     },
 
-    deletePreset(presetId: string): boolean {
+    deletePreset(presetId: string): PresetDeleteResult {
       const result = deleteExcitationPreset(excitationPresets(), presetId, options.storage);
-      if (!result.deleted) return false;
+      if (!result.deleted) return { deleted: false, persisted: false };
       batch(() => {
         setExcitationPresets(result.presets);
         if (activeExcitationPresetId() === presetId) {
           setActiveExcitationPresetId(null);
         }
       });
-      return true;
+      if (!result.persisted) {
+        showToast('已在当前会话移除激励预设，但本地存储同步失败（刷新后可能恢复）');
+      }
+      return { deleted: true, persisted: result.persisted };
     },
 
     exportPresetJson(presetId?: string): string {
@@ -2058,11 +2232,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         options.storage,
       );
       setExcitationPresets(saved.presets);
-      await excitationTabs.applyPreset(saved.saved.id);
+      if (sourceKind() === 'live-experiment') {
+        await excitationTabs.applyPreset(saved.saved.id);
+      }
+      if (!saved.persisted) {
+        showToast(`已导入激励预设「${saved.saved.name}」，但本地存储写入失败（仅本会话有效）`);
+      }
       return {
         preset: saved.saved,
         warnings: imported.warnings,
         migratedProvingGround: imported.migratedProvingGround,
+        persisted: saved.persisted,
       };
     },
   };
@@ -2774,7 +2954,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (deduped.length >= MAX_KEYPOINT_ANCHORS) break;
     }
 
-    const departure = extractDepartureFromSeries(primarySeries);
+    const focusedTrack = getFocusedTrack();
+    const curStatus = episodeStatus();
+    const departure = resolveTrackDepartureDiagnosis({
+      status: curStatus,
+      focusedTrack,
+      primarySeries,
+    });
+    const reconciledKeypoints =
+      curStatus !== 'solving' && focusedTrack?.summary
+        ? reconcileDepartureKeypoints(deduped, departure, primarySeries, aligned)
+        : deduped;
     const prevDeparture = departureDiagnosisSig();
     const departureChanged = departureDiagnosisKey(departure) !== departureDiagnosisKey(prevDeparture);
 
@@ -2811,7 +3001,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (caliperChanged) setCaliperRangeSig(range);
       setLaneSnapshots(snapshots);
       setCaliperStatsByLane(statsMap);
-      setKeypointsSig(deduped);
+      setKeypointsSig(reconciledKeypoints);
       if (departureChanged) setDepartureDiagnosisSig(departure);
       setMultiTrackReadoutSig(readout);
       if (frictionRenderer) {
@@ -2870,7 +3060,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         totalDistanceM: track.truncatedDistanceM ?? track.summary?.brakeDistM ?? 0,
         summary: track.summary,
         seriesSummary: computeSeriesSummary(series),
-        departure: extractDepartureFromSeries(series),
+        departure: resolveTrackDepartureDiagnosis({
+          status: 'ready',
+          focusedTrack: track,
+          primarySeries: series,
+        }),
         series,
       };
     });
@@ -2880,6 +3074,90 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   // State Machine A: Commit, Streaming Progress, Scheduler, Cancel, File Modes
   // =========================================================================
 
+  /**
+   * STATE-01: Atomically restores `multiLane` tracks, focus, solved/total counts,
+   * baseline A, 3D geometry, and cursor back to the committed `episodeBundle()`
+   * (or clears progressive preview buffers when no bundle has been committed yet).
+   */
+  function restoreCommittedEpisodeToOscilloscope(): void {
+    const committed = episodeBundle();
+    progressivePreviewActive = false;
+
+    if (committed && committed.tracks.length > 0) {
+      const focused = getFocusedTrack(committed);
+      const resolvedFocusId = focused?.id ?? committed.tracks[0]?.id ?? null;
+      const sampleCount = focused?.sampleCount ?? 0;
+      const restoredCursorIdx = sampleCount > 0
+        ? clamp(cursorSampleIndex(), 0, sampleCount - 1)
+        : 0;
+      const singleBaselineA = committed.tracks.length <= 1
+        ? (baselineASig()?.series ?? null)
+        : null;
+
+      batch(() => {
+        setEpisodeEpochSig(committed.episodeEpoch);
+        setEpisodeMode(committed.mode);
+        setEpisodeProgress(1);
+        setSolvedSampleCount(sampleCount);
+        setTotalSampleCount(sampleCount);
+        setFocusTrackIdSig(resolvedFocusId);
+        setDurationS(focused?.totalDurationS ?? 0);
+        setActiveDurationS(focused?.activeDurationS ?? 0);
+        setTruncatedByStop(Boolean(focused?.truncatedByStop));
+        setTruncatedDistanceM(focused?.truncatedDistanceM ?? null);
+      });
+
+      syncingCursorFromTransport = true;
+      try {
+        multiLane.setEpisodeBundle(committed, {
+          focusTrackId: resolvedFocusId,
+          baselineA: singleBaselineA,
+          preserveCursor: false,
+        });
+        if (focused && focused.sampleCount > 0) {
+          multiLane.setCursorSample(restoredCursorIdx, {
+            pinned: playState() === 'paused',
+            source: 'programmatic',
+          });
+        }
+      } finally {
+        syncingCursorFromTransport = false;
+      }
+
+      applyTrackGeometryToRenderer(focused?.geometrySnapshot ?? null);
+      evaluateCurrentEpisodeFrame(playState() === 'paused');
+      rigRenderDirty = true;
+    } else {
+      batch(() => {
+        setEpisodeProgress(0);
+        setSolvedSampleCount(0);
+        setTotalSampleCount(0);
+        setFocusTrackIdSig(null);
+        setDurationS(0);
+        setActiveDurationS(0);
+        setTruncatedByStop(false);
+        setTruncatedDistanceM(null);
+      });
+
+      syncingCursorFromTransport = true;
+      try {
+        multiLane.setEpisodeTracks([], {
+          focusTrackId: null,
+          baselineA: baselineASig()?.series ?? null,
+          preserveCursor: false,
+        });
+        multiLane.setCursorSample(null, { pinned: false, source: 'programmatic' });
+      } finally {
+        syncingCursorFromTransport = false;
+      }
+    }
+
+    multiLane.renderAll();
+    frictionRenderer?.render();
+    ggRenderer?.render();
+    refreshLaneDerivedSignals();
+  }
+
   function commitSolvedBundle(
     bundle: EpisodeBundleV1,
     commitOpts: {
@@ -2887,6 +3165,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       readonly trackSpecs?: readonly EpisodeTrackSpec[];
       readonly solvedCondition?: ConditionV3;
       readonly solvedProgram?: ExcitationProgramV1 | null;
+      readonly solvedInput?: InputV3 | null;
       readonly resetCursor: boolean;
       readonly autoPlay?: boolean;
       readonly preferredFocusTrackId?: string | null;
@@ -2894,15 +3173,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       readonly resetViewport?: boolean;
     },
   ): void {
+    progressivePreviewActive = false;
     const prevPlayState = playState();
     const prevCursorT = cursorTimeS();
     const tracks = bundle.tracks;
-    const preferredFocus = commitOpts.preferredFocusTrackId ?? focusTrackIdSig();
-    const focusedTrack =
-      (preferredFocus ? tracks.find((t) => t.id === preferredFocus) : null)
-      ?? tracks[0]
-      ?? null;
-    const resolvedFocusId = focusedTrack?.id ?? null;
 
     if (commitOpts.trackSpecs) {
       lastSolvedTracksMeta = new Map(commitOpts.trackSpecs.map((t) => [t.id, t]));
@@ -2913,9 +3187,56 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     if (commitOpts.solvedProgram !== undefined) {
       lastSolvedProgram = commitOpts.solvedProgram ? cloneExcitationProgram(commitOpts.solvedProgram) : null;
     }
+    if (commitOpts.solvedInput !== undefined) {
+      lastSolvedInput = commitOpts.solvedInput ? { ...commitOpts.solvedInput } : null;
+    } else if (commitOpts.solvedProgram !== undefined) {
+      lastSolvedInput = commitOpts.solvedProgram
+        ? { ...RIG_DEFAULTS.input, excitation: null, program: cloneExcitationProgram(commitOpts.solvedProgram) }
+        : null;
+    }
     if (commitOpts.fingerprint !== null) {
       lastSolvedFingerprint = commitOpts.fingerprint;
     }
+
+    // IO-03: Attach complete immutable `{ spec, setup, condition, input }` onto each track's
+    // `TrackGeometrySnapshot.configSnapshot` on normal solve commit so poster export and
+    // downstream snapshots read strictly from the solved focused track, never uncommitted drafts.
+    if (bundle.sourceKind === 'live-experiment') {
+      const committedCondition: ConditionV3 = commitOpts.solvedCondition
+        ? { ...commitOpts.solvedCondition, venue: 'rig' }
+        : { ...lastSolvedCondition, venue: 'rig' };
+      const committedInput: InputV3 | null =
+        lastSolvedInput !== null
+          ? { ...lastSolvedInput }
+          : lastSolvedProgram !== null
+            ? { ...RIG_DEFAULTS.input, excitation: null, program: cloneExcitationProgram(lastSolvedProgram) }
+            : null;
+      for (const track of tracks) {
+        if (!track.geometrySnapshot.configSnapshot) {
+          const trackSpec =
+            commitOpts.trackSpecs?.find((ts) => ts.id === track.id)
+            ?? lastSolvedTracksMeta.get(track.id);
+          if (trackSpec) {
+            track.geometrySnapshot = {
+              ...track.geometrySnapshot,
+              configSnapshot: {
+                spec: { ...trackSpec.spec },
+                setup: { ...trackSpec.setup },
+                condition: { ...committedCondition },
+                ...(committedInput !== null ? { input: { ...committedInput } } : {}),
+              },
+            };
+          }
+        }
+      }
+    }
+
+    const preferredFocus = commitOpts.preferredFocusTrackId ?? focusTrackIdSig();
+    const focusedTrack =
+      (preferredFocus ? tracks.find((t) => t.id === preferredFocus) : null)
+      ?? tracks[0]
+      ?? null;
+    const resolvedFocusId = focusedTrack?.id ?? null;
 
     const anyDiverged = tracks.some((t) => t.divergedAtSample !== null);
     const firstDivergedTrack = tracks.find((t) => t.divergedAtSample !== null) ?? null;
@@ -3042,9 +3363,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       ? [...solveOpts.tracksOverride]
       : buildCurrentEpisodeTracks();
     const curCondition: ConditionV3 = { ...condition(), venue: 'rig' };
-    const curProg = program();
-    const effectiveProgram = hasActiveExcitation(curProg) ? cloneExcitationProgram(curProg) : null;
-    const isDynamic = effectiveProgram !== null;
+    const {
+      effectiveProgram,
+      effectiveInput,
+      isDynamic,
+      durationS: effectiveDurationS,
+    } = resolveActiveSolveExcitation();
+    const solveStepHz = activeEpisodeStepHz;
+    const solveSeed = activeEpisodeSeed;
     const fingerprint = computeCurrentFingerprint(tracksSpec);
 
     const prevEpoch = inFlightSolveEpoch;
@@ -3054,6 +3380,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     if (prevEpoch !== null && prevEpoch !== myEpoch) {
       void episodeSolverHost.cancel(prevEpoch).catch(() => undefined);
+    }
+    if (progressivePreviewActive) {
+      // Clear superseded progressive preview before launching the new epoch.
+      restoreCommittedEpisodeToOscilloscope();
     }
 
     batch(() => {
@@ -3071,10 +3401,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       tracks: tracksSpec,
       condition: curCondition,
       program: effectiveProgram,
-      input: null,
-      durationS: null,
-      stepHz: EPISODE_STEP_HZ,
-      seed: EPISODE_SEED,
+      input: effectiveInput,
+      durationS: effectiveDurationS,
+      stepHz: solveStepHz,
+      seed: solveSeed,
       chunkSamples: 64,
     };
 
@@ -3136,6 +3466,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
       if (!progressiveInitialized) {
         progressiveInitialized = true;
+        progressivePreviewActive = true;
         const inputs: EpisodeOscilloscopeTrackInput[] = tracksSpec.map((ts) => {
           const pb = progressiveBuffers.get(ts.id);
           return {
@@ -3179,13 +3510,16 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           inFlightSolveEpoch = null;
         }
         if (result.cancelled) {
-          const curDirty = computeCurrentFingerprint() !== lastSolvedFingerprint;
+          const curDirty = lastSolvedFingerprint !== null && computeCurrentFingerprint() !== lastSolvedFingerprint;
           const prevBundle = episodeBundle();
+          const prevFocused = getFocusedTrack(prevBundle);
           const prevDiverged = prevBundle?.tracks.some((t) => t.divergedAtSample !== null) ?? false;
           batch(() => {
             setIsDirtySig(curDirty);
+            setFailureReason(prevFocused?.failureReason ?? null);
             setEpisodeStatus(curDirty ? 'dirty' : (prevDiverged ? 'partial_diverged' : 'ready'));
           });
+          restoreCommittedEpisodeToOscilloscope();
           return null;
         }
         commitSolvedBundle(result.bundle, {
@@ -3193,6 +3527,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           trackSpecs: tracksSpec,
           solvedCondition: curCondition,
           solvedProgram: effectiveProgram,
+          solvedInput: effectiveInput,
           resetCursor: solveOpts.resetCursor,
           autoPlay: Boolean(solveOpts.autoPlay),
           preferredFocusTrackId: solveOpts.preferredFocusTrackId ?? null,
@@ -3207,12 +3542,18 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         if (inFlightSolveEpoch === myEpoch) {
           inFlightSolveEpoch = null;
         }
-        const msg = error instanceof Error ? error.message : String(error);
+        const msg = error instanceof Error
+          ? error.message
+          : (typeof error === 'object' && error !== null && 'message' in error && typeof (error as { message?: unknown }).message === 'string')
+            ? (error as { message: string }).message
+            : String(error);
+        const curDirty = lastSolvedFingerprint !== null && computeCurrentFingerprint() !== lastSolvedFingerprint;
         batch(() => {
+          setIsDirtySig(curDirty);
           setEpisodeStatus('error');
           setFailureReason(msg);
-          setEpisodeProgress(0);
         });
+        restoreCommittedEpisodeToOscilloscope();
         showToast(`物理周期求解失败：${msg}`);
         throw error;
       } finally {
@@ -3253,7 +3594,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     }
 
     const curFp = computeCurrentFingerprint();
-    const isDynamic = hasActiveExcitation(program());
+    const { isDynamic } = resolveActiveSolveExcitation();
 
     if (!opts.force && lastSolvedFingerprint !== null && curFp === lastSolvedFingerprint && inFlightSolveEpoch === null) {
       batch(() => {
@@ -3307,12 +3648,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       pendingResetCursor = pendingResetCursor || Boolean(opts.resetCursor);
       if (steadyTrimRafPending) return;
       steadyTrimRafPending = true;
+      const myRafGen = ++steadyTrimRafGen;
       const runSteady = () => {
+        if (myRafGen !== steadyTrimRafGen) return;
         steadyTrimRafId = 0;
         steadyTrimRafPending = false;
         const rc = pendingResetCursor;
         pendingResetCursor = false;
-        if (!disposed && sourceKind() === 'live-experiment') {
+        if (!disposed && autoSolveSig() === true && sourceKind() === 'live-experiment') {
           void triggerEpisodeSolve({ resetCursor: rc, autoPlay: false }).catch(() => undefined);
         }
       };
@@ -3325,6 +3668,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     }
 
     // DynamicEpisode (`autoSolve = true`): 150ms trailing debounce with monotonic epoch preemption.
+    steadyTrimRafGen += 1;
     if (steadyTrimRafId !== 0 && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(steadyTrimRafId);
       steadyTrimRafId = 0;
@@ -3339,7 +3683,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       dynamicDebounceTimer = null;
       const rc = pendingResetCursor;
       pendingResetCursor = false;
-      if (!disposed && sourceKind() === 'live-experiment') {
+      if (!disposed && autoSolveSig() === true && sourceKind() === 'live-experiment') {
         void triggerEpisodeSolve({ resetCursor: rc, autoPlay: false }).catch(() => undefined);
       }
     }, dynamicDebounceMs);
@@ -3348,22 +3692,34 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   async function cancelEpisodeSolve(): Promise<void> {
     cancelPendingSolveTimers();
     const targetEpoch = inFlightSolveEpoch;
-    activeSolveEpoch = ++episodeEpochCounter;
+    const cancelEpoch = ++episodeEpochCounter;
+    activeSolveEpoch = cancelEpoch;
     inFlightSolveEpoch = null;
     if (targetEpoch !== null) {
       await episodeSolverHost.cancel(targetEpoch).catch(() => undefined);
     }
-    const curDirty = sourceKind() === 'live-experiment' && computeCurrentFingerprint() !== lastSolvedFingerprint;
-    const prevDiverged = episodeBundle()?.tracks.some((t) => t.divergedAtSample !== null) ?? false;
+    if (disposed || activeSolveEpoch !== cancelEpoch) {
+      return;
+    }
+    const curDirty =
+      sourceKind() === 'live-experiment'
+      && lastSolvedFingerprint !== null
+      && computeCurrentFingerprint() !== lastSolvedFingerprint;
+    const prevBundle = episodeBundle();
+    const prevFocused = getFocusedTrack(prevBundle);
+    const prevDiverged = prevBundle?.tracks.some((t) => t.divergedAtSample !== null) ?? false;
     batch(() => {
       setIsDirtySig(curDirty);
+      setFailureReason(prevFocused?.failureReason ?? null);
       setEpisodeStatus(curDirty ? 'dirty' : (prevDiverged ? 'partial_diverged' : 'ready'));
     });
+    restoreCommittedEpisodeToOscilloscope();
   }
 
   async function cloneImportedToEditable(): Promise<EpisodeBundleV1 | null> {
-    const track = getFocusedTrack();
-    if (!track || sourceKind() !== 'imported-file') {
+    const b = episodeBundle();
+    const track = getFocusedTrack(b);
+    if (!b || !track || sourceKind() !== 'imported-file') {
       return episodeBundle();
     }
     const snap = track.geometrySnapshot.configSnapshot;
@@ -3388,14 +3744,62 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           slope: track.geometrySnapshot.slope,
           bank: track.geometrySnapshot.bank,
         };
-    const nextProgram: ExcitationProgramV1 = snap?.input?.program
-      ? cloneExcitationProgram(snap.input.program)
-      : createEmptyExcitationProgram('time_t', 4);
+
+    // SIM-03: Preserve either ExcitationProgramV1 or legacy InputV3.excitation cleanly.
+    let nextProgram: ExcitationProgramV1;
+    let nextInput: InputV3;
+    let nextDurationOverride: number | null = null;
+    const clonedStepHz: StepHz = b.stepHz ?? EPISODE_STEP_HZ;
+
+    if (snap?.input?.program && hasActiveExcitation(snap.input.program)) {
+      nextProgram = cloneExcitationProgram(snap.input.program);
+      nextInput = {
+        ...input(),
+        ...snap.input,
+        excitation: null,
+        program: nextProgram,
+      };
+    } else if (snap?.input && hasActiveLegacyExcitation(snap.input)) {
+      const importedDurationS = track.totalDurationS > 0 ? track.totalDurationS : null;
+      const converted = tryConvertLegacyExcitationToProgram(snap.input, {
+        durationOverrideS: importedDurationS,
+      });
+      if (converted) {
+        nextProgram = converted;
+        nextInput = {
+          ...input(),
+          ...snap.input,
+          excitation: null,
+          program: nextProgram,
+        };
+      } else {
+        nextProgram = createEmptyExcitationProgram('time_t', 4);
+        nextInput = {
+          ...input(),
+          ...snap.input,
+          program: null,
+        };
+        nextDurationOverride = importedDurationS;
+      }
+    } else {
+      nextProgram = createEmptyExcitationProgram('time_t', 4);
+      nextInput = {
+        ...input(),
+        ...(snap?.input ? { ...snap.input } : {}),
+        excitation: null,
+        program: null,
+      };
+    }
+
     const nextOpenSetupTabs = diffModifiedSubsystems(
       { spec: nextSpec, setup: nextSetup },
       { spec: baselineSpecVal, setup: baselineSetupVal },
     );
     const nextOpenExcTabs = getOpenDimensionsForProgram(nextProgram);
+
+    activeEpisodeDurationOverrideS = nextDurationOverride;
+    activeEpisodeStepHz = clonedStepHz;
+    activeEpisodeSeed = EPISODE_SEED;
 
     importedReplayRawBytes = null;
     batch(() => {
@@ -3407,11 +3811,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setSetup(nextSetup);
       setCondition(nextCondition);
       setProgram(nextProgram);
-      setInput({
-        ...input(),
-        ...(snap?.input ? { ...snap.input } : {}),
-        program: hasActiveExcitation(nextProgram) ? nextProgram : null,
-      });
+      setInput(nextInput);
       setOpenSetupTabs(nextOpenSetupTabs);
       setActiveSetupTab(nextOpenSetupTabs[0] ?? null);
       setActiveVehiclePresetId(null);
@@ -3471,7 +3871,24 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     setAutoSolve(enabled: boolean): void {
       const next = Boolean(enabled);
       setAutoSolveSig(next);
-      if (next && isDirtySig() && sourceKind() === 'live-experiment') {
+      if (!next) {
+        const hadPendingTimer = steadyTrimRafPending || dynamicDebounceTimer !== null;
+        cancelPendingSolveTimers();
+        if (hadPendingTimer && sourceKind() === 'live-experiment') {
+          const curDirty =
+            lastSolvedFingerprint !== null && computeCurrentFingerprint() !== lastSolvedFingerprint;
+          if (curDirty) {
+            batch(() => {
+              setIsDirtySig(true);
+              if (episodeStatus() !== 'solving') {
+                setEpisodeStatus('dirty');
+              }
+            });
+          }
+        }
+        return;
+      }
+      if (isDirtySig() && sourceKind() === 'live-experiment') {
         notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
       }
     },
@@ -3764,6 +4181,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   async function runPresetCompare(presetIdsInput?: readonly string[]): Promise<readonly PresetComparisonTrack[]> {
+    if (guardImportedReadonly('预设对比')) {
+      setCompareError('文件回放只读模式下无法启动预设对比，请先克隆或退出回放');
+      return [];
+    }
     const requestedIds = (presetIdsInput ?? comparePresetIdsSig()).slice(0, 4);
     const allPresets = vehiclePresets();
     const selectedPresets: VehicleTuningPreset[] = [];
@@ -3828,7 +4249,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
             totalDistanceM: item.totalDistanceM,
             summary: item.summary,
             seriesSummary: computeSeriesSummary(series),
-            departure: extractDepartureFromSeries(series),
+            departure: resolveTrackDepartureDiagnosis({
+              status: 'ready',
+              focusedTrack: { summary: item.summary },
+              primarySeries: series,
+            }),
             series,
           };
         });
@@ -3869,11 +4294,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       batch(() => {
         setComparePresetIdsSignal(selectedPresets.map((p) => p.id));
         setCompareActive(true);
-        if (sourceKind() === 'imported-file') {
-          setSourceKind('live-experiment');
-          setImportedFileName(null);
-          importedReplayRawBytes = null;
-        }
         setAlignToTriggerSig(true);
       });
 
@@ -4148,6 +4568,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     ioInFlight = true;
     setBusyIoSig(true);
+    let myEpoch: number | null = null;
     try {
       let transferBuffer: ArrayBuffer;
       if (inputData instanceof ArrayBuffer) {
@@ -4172,22 +4593,30 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         );
       }
 
-      // Preserve uncompressed raw FS01RPL5 copy for re-export before transferring buffer to Worker.
-      const cachedRawBytes = await decodeReplayContainerBytes(transferBuffer.slice(0));
-      const resolvedFileName =
-        fileName
-        ?? (typeof File !== 'undefined' && inputData instanceof File ? inputData.name : null)
-        ?? 'Imported Replay';
-
-      // Cancel any pending live solve cleanly without touching any Worker replay lock.
+      // Cancel any pending live solve cleanly and claim monotonic epoch BEFORE async decode steps (STATE-02).
       cancelPendingSolveTimers();
       const prevInFlight = inFlightSolveEpoch;
-      const myEpoch = ++episodeEpochCounter;
+      myEpoch = ++episodeEpochCounter;
       activeSolveEpoch = myEpoch;
       inFlightSolveEpoch = null;
       if (prevInFlight !== null) {
         void episodeSolverHost.cancel(prevInFlight).catch(() => undefined);
       }
+
+      // Preserve uncompressed raw FS01RPL5 copy for re-export before transferring buffer to Worker.
+      const cachedRawBytes = await decodeReplayContainerBytes(transferBuffer.slice(0));
+      if (disposed) {
+        throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during replay import');
+      }
+      if (myEpoch !== activeSolveEpoch) {
+        showToast('回放导入已过期，保留当前最新求解结果');
+        throw new ProtocolException('E_CANCELLED', '回放导入已被更新的求解操作取代');
+      }
+
+      const resolvedFileName =
+        fileName
+        ?? (typeof File !== 'undefined' && inputData instanceof File ? inputData.name : null)
+        ?? 'Imported Replay';
 
       const decoded = await episodeSolverHost.decodeReplay({
         episodeEpoch: myEpoch,
@@ -4196,6 +4625,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       });
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during replay import');
+      }
+      // STATE-02: Re-verify epoch fence after async decodeReplay before mutating any state.
+      if (myEpoch !== activeSolveEpoch) {
+        showToast('回放导入已过期，保留当前最新求解结果');
+        throw new ProtocolException('E_CANCELLED', '回放导入已被更新的求解操作取代');
       }
 
       importedReplayRawBytes = cachedRawBytes;
@@ -4247,6 +4681,23 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       };
       showToast(`已载入回放文件（${importedTrack.sampleCount} 帧 · ${importedTrack.totalDurationS.toFixed(2)} s）`);
       return { session, series };
+    } catch (error) {
+      if (!disposed && myEpoch !== null && myEpoch === activeSolveEpoch) {
+        if (episodeStatus() === 'solving' || progressivePreviewActive) {
+          const curDirty =
+            sourceKind() === 'live-experiment'
+            && lastSolvedFingerprint !== null
+            && computeCurrentFingerprint() !== lastSolvedFingerprint;
+          const prevBundle = episodeBundle();
+          const prevDiverged = prevBundle?.tracks.some((t) => t.divergedAtSample !== null) ?? false;
+          batch(() => {
+            setIsDirtySig(curDirty);
+            setEpisodeStatus(curDirty ? 'dirty' : (prevDiverged ? 'partial_diverged' : 'ready'));
+          });
+          restoreCommittedEpisodeToOscilloscope();
+        }
+      }
+      throw error;
     } finally {
       ioInFlight = false;
       setBusyIoSig(false);
@@ -4572,6 +5023,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     jumpToFlag,
 
     toggleComparePreset(presetId: string): void {
+      if (guardImportedReadonly('预设对比')) return;
       setComparePresetIdsSignal((prev) => {
         if (prev.includes(presetId)) {
           return prev.filter((id) => id !== presetId);
@@ -4584,6 +5036,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setComparePresetIds(presetIds: readonly string[]): void {
+      if (guardImportedReadonly('预设对比')) return;
       setComparePresetIdsSignal(presetIds.slice(0, 4));
     },
 
@@ -4791,10 +5244,69 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       getInputEventSeq: () => lastInputEventSeq,
       enqueueConfigTask,
       onSweepApplied: (update) => {
+        if (guardImportedReadonly('套用扫参格点')) return;
         lastInputEventSeq = update.inputEventSeq;
+        const completedReq = sweep.getCompletedRequest();
+        const sweepCondition: ConditionV3 | null = completedReq?.base.condition
+          ? { ...completedReq.base.condition, venue: 'rig' }
+          : null;
+        const sweepDurationS = completedReq?.durationS ?? null;
+        const sweepStepHz: StepHz = completedReq?.stepHz ?? EPISODE_STEP_HZ;
+        const sweepSeed = completedReq?.seed ?? EPISODE_SEED;
+
+        const rawInput: InputV3 = { ...update.input };
+        let nextProgram: ExcitationProgramV1;
+        let nextInput: InputV3;
+        let nextOpenExcTabs: readonly ExcitationDimensionId[];
+        let nextDurationOverride: number | null = null;
+
+        if (rawInput.program && hasActiveExcitation(rawInput.program)) {
+          nextProgram = cloneExcitationProgram(rawInput.program);
+          nextOpenExcTabs = getOpenDimensionsForProgram(nextProgram);
+          nextInput = { ...rawInput, excitation: null, program: nextProgram };
+        } else if (hasActiveLegacyExcitation(rawInput)) {
+          const converted = tryConvertLegacyExcitationToProgram(rawInput, {
+            durationOverrideS: sweepDurationS,
+          });
+          if (converted) {
+            nextProgram = converted;
+            nextOpenExcTabs = getOpenDimensionsForProgram(nextProgram);
+            nextInput = { ...rawInput, excitation: null, program: nextProgram };
+          } else {
+            nextProgram = createEmptyExcitationProgram('time_t', 4);
+            nextOpenExcTabs = [];
+            nextInput = { ...rawInput, program: null };
+            nextDurationOverride = sweepDurationS;
+          }
+        } else {
+          nextProgram = createEmptyExcitationProgram('time_t', 4);
+          nextOpenExcTabs = [];
+          nextInput = { ...rawInput, excitation: null, program: null };
+        }
+
+        activeEpisodeDurationOverrideS = nextDurationOverride;
+        activeEpisodeStepHz = sweepStepHz;
+        activeEpisodeSeed = sweepSeed;
+
+        const nextSetup: SetupV3 = { ...setup(), ...update.setupPatch };
+        const nextOpenSetupTabs = diffModifiedSubsystems(
+          { spec: spec(), setup: nextSetup },
+          { spec: baselineSpecVal, setup: baselineSetupVal },
+        );
+
         batch(() => {
-          setSetup((prev) => ({ ...prev, ...update.setupPatch }));
-          setInput({ ...update.input });
+          setSetup(nextSetup);
+          if (sweepCondition) {
+            setCondition(sweepCondition);
+          }
+          setProgram(nextProgram);
+          setOpenExcTabs(nextOpenExcTabs);
+          setActiveExcTab(nextOpenExcTabs[0] ?? null);
+          setActiveExcitationPresetId(null);
+          setActiveVehiclePresetId(null);
+          setOpenSetupTabs(nextOpenSetupTabs);
+          setActiveSetupTab(nextOpenSetupTabs[0] ?? activeSetupTab());
+          setInput(nextInput);
           setRevisions({ ...update.revisions });
           setPhysicsConfigHash(update.physicsConfigHash);
           setExperimentConfigHash(update.experimentConfigHash);
@@ -4802,8 +5314,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           setSelfTestReport(null);
           setSelfTestError(null);
         });
-        persistRigLayers(getFullConfig(), ['setup'], options.storage);
-        notifyExperimentInputsChanged({ immediate: autoSolveSig(), resetCursor: false });
+        persistRigLayers(
+          getFullConfig(),
+          sweepCondition ? ['setup', 'condition'] : ['setup'],
+          options.storage,
+        );
+        notifyExperimentInputsChanged({ immediate: autoSolveSig(), resetCursor: true });
       },
       showToast,
     },
@@ -5198,13 +5714,88 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     }
   }
 
+  function buildPosterConfigForTrack(
+    focusedTrack: EpisodeTrackDataV1 | null,
+    units: LoadUnit,
+  ): RigConfigV3 {
+    const posterView: ViewV3 = { ...RIG_DEFAULTS.view, units };
+    if (focusedTrack) {
+      const snap = focusedTrack.geometrySnapshot.configSnapshot;
+      if (snap) {
+        return {
+          spec: { ...snap.spec },
+          setup: { ...snap.setup },
+          condition: { ...snap.condition },
+          input: snap.input ? { ...snap.input } : { ...RIG_DEFAULTS.input },
+          view: posterView,
+        };
+      }
+      const meta = lastSolvedTracksMeta.get(focusedTrack.id);
+      const geom = focusedTrack.geometrySnapshot;
+      const baseSetup: SetupV3 = meta ? { ...meta.setup } : { ...RIG_DEFAULTS.setup };
+      return {
+        spec: { ...geom.spec },
+        setup: {
+          ...baseSetup,
+          fuelMass: geom.setup.fuelMass,
+          frontWeightPct: geom.setup.frontWeightPct,
+          cgHeight: geom.setup.cgHeight,
+          cgLateral: geom.setup.cgLateral,
+          arbFront: geom.setup.arbFront,
+          arbRear: geom.setup.arbRear,
+          tireCompound: geom.setup.tireCompound,
+        },
+        condition: {
+          ...lastSolvedCondition,
+          slope: geom.slope,
+          bank: geom.bank,
+          venue: geom.venue,
+        },
+        input: lastSolvedInput ? { ...lastSolvedInput } : { ...RIG_DEFAULTS.input },
+        view: posterView,
+      };
+    }
+    return {
+      ...getFullConfig(),
+      view: posterView,
+    };
+  }
+
   async function exportPoster(posterOpts?: { readonly download?: boolean }): Promise<PosterExportResult | null> {
     if (!renderer) {
       showToast('3D 视口尚未就绪，无法导出海报');
       return null;
     }
+    const b = episodeBundle();
+    const focusedTrack = getFocusedTrack(b);
+    const capturedSimTime = cursorTimeS();
+    const units = view().units;
+
+    // IO-03: Capture solved focused-track config & exact same-frame core snapshot synchronously
+    // so uncommitted left-pane drafts or playback ticks cannot mix mismatched parameters.
+    let frameCore: Float64Array | null = null;
+    if (b && focusedTrack && focusedTrack.sampleCount > 0) {
+      const evalCore = new Float64Array(CORE_FRAME_WORD_COUNT);
+      const evalExt = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
+      evaluateEpisodeFrameAtTime(
+        focusedTrack.framesF64,
+        focusedTrack.sampleCount,
+        b.sampleHz,
+        capturedSimTime,
+        playState() === 'paused',
+        evalCore,
+        evalExt,
+      );
+      frameCore = evalCore;
+    } else if (hasLatestFrame) {
+      frameCore = latestCore.slice();
+    }
+
+    const posterConfig = buildPosterConfigForTrack(focusedTrack, units);
+    const posterStaticFeatures = focusedTrack ? focusedTrack.staticFeatures : staticFeatures();
+
     const captured = await renderer.captureFrameCanvas();
-    const core = hasLatestFrame ? latestCore : null;
+    const core = frameCore;
     const vx = core ? (core[CORE_FRAME_OFFSETS.vel_road + 0] ?? 0) : 0;
     const vz = core ? (core[CORE_FRAME_OFFSETS.vel_road + 2] ?? 0) : 0;
     const speedKph = Math.hypot(vx, vz) * 3.6;
@@ -5212,13 +5803,18 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       source: captured,
       sourceWidth: captured.width,
       sourceHeight: captured.height,
-      config: getFullConfig(),
-      staticFeatures: staticFeatures(),
+      config: posterConfig,
+      units,
+      staticFeatures: posterStaticFeatures,
       telemetry: {
-        simTime: cursorTimeS(),
+        simTime: capturedSimTime,
         speedKph,
-        rideHeightFrontMm: core ? (core[CORE_FRAME_OFFSETS.ride_height_mm + 0] ?? setup().rideHeightF) : setup().rideHeightF,
-        rideHeightRearMm: core ? (core[CORE_FRAME_OFFSETS.ride_height_mm + 1] ?? setup().rideHeightR) : setup().rideHeightR,
+        rideHeightFrontMm: core
+          ? (core[CORE_FRAME_OFFSETS.ride_height_mm + 0] ?? posterConfig.setup.rideHeightF)
+          : posterConfig.setup.rideHeightF,
+        rideHeightRearMm: core
+          ? (core[CORE_FRAME_OFFSETS.ride_height_mm + 1] ?? posterConfig.setup.rideHeightR)
+          : posterConfig.setup.rideHeightR,
         downforceN: core ? (core[CORE_FRAME_OFFSETS.aero_downforce_n] ?? 0) : 0,
         dragN: core ? (core[CORE_FRAME_OFFSETS.aero_drag_n] ?? 0) : 0,
         normalLoads: core
@@ -5236,7 +5832,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       fileSink,
       triggerDownload: posterOpts?.download ?? true,
     });
-    showToast(`工程海报已导出：${res.fileName}`);
+    if (res.saved === false) {
+      showToast('已取消导出工程海报');
+    } else {
+      showToast(`工程海报已导出：${res.fileName}`);
+    }
     return res;
   }
 

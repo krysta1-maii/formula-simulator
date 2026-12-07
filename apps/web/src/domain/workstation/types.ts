@@ -62,10 +62,13 @@ import type {
 import type { PosterExportResult } from '../export/poster';
 import type { PinnedBaselineA, ReplayImportResult } from '../replay/controller';
 import type { SweepController } from '../sweep/controller';
+import type { ParametricExcitationSummary } from './episode-helpers';
 import type { ExcitationPreviewEstimate } from './premapper-preview';
 import type {
   ExcitationProgramPreset,
+  PresetDeleteResult,
   PresetJsonImportResult,
+  PresetSaveResult,
   SubsystemFieldDiff,
   VehicleKeySummary,
   VehicleTuningPreset,
@@ -164,8 +167,11 @@ export interface SetupTabsController {
   getSubsystemDiffs(subsystemId: SubsystemId): readonly SubsystemFieldDiff[];
 
   applyPreset(presetId: string): Promise<void>;
-  savePreset(name: string, options?: { readonly id?: string; readonly description?: string }): VehicleTuningPreset;
-  deletePreset(presetId: string): boolean;
+  savePreset(
+    name: string,
+    options?: { readonly id?: string; readonly description?: string },
+  ): PresetSaveResult<VehicleTuningPreset>;
+  deletePreset(presetId: string): PresetDeleteResult;
   exportPresetJson(presetId?: string): string;
   importPresetJson(rawJson: string): Promise<PresetJsonImportResult<VehicleTuningPreset>>;
 }
@@ -185,6 +191,7 @@ export interface ExcitationTabsController {
   readonly presets: Accessor<readonly ExcitationProgramPreset[]>;
   readonly activePresetId: Accessor<string | null>;
   readonly isProgramActive: Accessor<boolean>;
+  readonly activeParametricExcitation: Accessor<ParametricExcitationSummary | null>;
   readonly migratedFromProvingGround: Accessor<boolean>;
 
   updateCondition(patch: Partial<ConditionV3>): Promise<void>;
@@ -210,8 +217,11 @@ export interface ExcitationTabsController {
   clearProgram(): Promise<void>;
 
   applyPreset(presetId: string, options?: { readonly autoInject?: boolean }): Promise<void>;
-  savePreset(name: string, options?: { readonly id?: string; readonly description?: string }): ExcitationProgramPreset;
-  deletePreset(presetId: string): boolean;
+  savePreset(
+    name: string,
+    options?: { readonly id?: string; readonly description?: string },
+  ): PresetSaveResult<ExcitationProgramPreset>;
+  deletePreset(presetId: string): PresetDeleteResult;
   exportPresetJson(presetId?: string): string;
   importPresetJson(rawJson: string): Promise<PresetJsonImportResult<ExcitationProgramPreset>>;
 }

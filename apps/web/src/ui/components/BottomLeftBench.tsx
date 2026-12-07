@@ -14,6 +14,7 @@ import {
   SPEC_NUMERIC_RANGES,
   VALID_TIRE_COMPOUNDS,
 } from '../../domain/persistence/defaults';
+import { resolveRegimeSwitchPatch } from '../../domain/rules/condition-trim';
 import {
   EXCITATION_DIMENSION_IDS,
   useExcitationTabs,
@@ -102,6 +103,7 @@ export function BottomLeftBench() {
   const [addMenuOpen, setAddMenuOpen] = createSignal(false);
   const [saveOpen, setSaveOpen] = createSignal(false);
   const [presetNameDraft, setPresetNameDraft] = createSignal('');
+  const [saveStorageError, setSaveStorageError] = createSignal<string | null>(null);
   const [onlyChanged, setOnlyChanged] = createSignal(false);
   let addWrapRef: HTMLDivElement | undefined;
 
@@ -164,6 +166,7 @@ export function BottomLeftBench() {
           <select
             id="scrubber-chassisPreset"
             class="scrubber-select"
+            disabled={isImportedReadonly()}
             value={setupTabs.spec().chassisPreset}
             onChange={(e) =>
               void setupTabs.updateSpecField('chassisPreset', e.currentTarget.value as ChassisPreset)}
@@ -188,6 +191,7 @@ export function BottomLeftBench() {
         step={fm.step}
         decimals={fm.decimals}
         unit={fm.unit}
+        disabled={isImportedReadonly()}
         onChange={(v) => void setupTabs.updateSpecField(field, v as never)}
       />
     );
@@ -214,6 +218,7 @@ export function BottomLeftBench() {
           <select
             id="scrubber-tireCompound"
             class="scrubber-select"
+            disabled={isImportedReadonly()}
             value={setupTabs.setup().tireCompound}
             onChange={(e) =>
               void setupTabs.updateSetupField('tireCompound', e.currentTarget.value as TireCompound)}
@@ -238,6 +243,7 @@ export function BottomLeftBench() {
         step={fm.step}
         decimals={fm.decimals}
         unit={fm.unit}
+        disabled={isImportedReadonly()}
         onChange={(v) => void setupTabs.updateSetupField(field, v as never)}
       />
     );
@@ -247,22 +253,25 @@ export function BottomLeftBench() {
     e.preventDefault();
     const trimmed = presetNameDraft().trim();
     if (!trimmed) return;
-    if (isSetup()) {
-      setupTabs.savePreset(trimmed);
-      store.showToast(`已保存调校预设：${trimmed}`);
+    const res = isSetup() ? setupTabs.savePreset(trimmed) : excTabs.savePreset(trimmed);
+    if (res.persisted) {
+      setSaveStorageError(null);
+      setPresetNameDraft('');
+      setSaveOpen(false);
     } else {
-      excTabs.savePreset(trimmed);
-      store.showToast(`已保存激励预设：${trimmed}`);
+      // IO-04: Retain draft name & form so user can retry after freeing storage quota.
+      setSaveStorageError('本地存储写入失败（配额不足或不可用），预设仅在本会话有效，请清理后重试');
     }
-    setPresetNameDraft('');
-    setSaveOpen(false);
   };
 
   const cond = () => excTabs.condition();
+  const isStaticRegime = () => cond().regime === 'static';
   const isImportedReadonly = () => episode.sourceKind() === 'imported-file';
   const showManualDirtyHint = () =>
     !isImportedReadonly() && !episode.autoSolve() && (episode.isDirty() || episode.status() === 'dirty');
-  const hasAnyExcitation = () => excTabs.openTabs().length > 0 || excTabs.isProgramActive();
+  const activeParametric = () => excTabs.activeParametricExcitation();
+  const hasAnyExcitation = () =>
+    excTabs.openTabs().length > 0 || excTabs.isProgramActive() || activeParametric() !== null;
 
   return (
     <section id="bottomLeftBench" class="bottom-bench" aria-label="左下按需标签调校与激励编排工作台">
@@ -323,7 +332,12 @@ export function BottomLeftBench() {
                     <button
                       type="button"
                       class="tab-close"
-                      title={`关闭并清空 ${EXC_DIM_META[dim].label}`}
+                      disabled={isImportedReadonly()}
+                      title={
+                        isImportedReadonly()
+                          ? '文件回放只读模式已锁定，请先克隆或退出回放'
+                          : `关闭并清空 ${EXC_DIM_META[dim].label}`
+                      }
                       aria-label={`关闭 ${EXC_DIM_META[dim].label}`}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -362,7 +376,12 @@ export function BottomLeftBench() {
                     <button
                       type="button"
                       class="tab-close"
-                      title={`关闭并将 ${meta.labelZh} 复位至基线`}
+                      disabled={isImportedReadonly()}
+                      title={
+                        isImportedReadonly()
+                          ? '文件回放只读模式已锁定，请先克隆或退出回放'
+                          : `关闭并将 ${meta.labelZh} 复位至基线`
+                      }
                       aria-label={`关闭 ${meta.labelZh}`}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -384,9 +403,18 @@ export function BottomLeftBench() {
             id="btnAddTab"
             type="button"
             class="add-tab-btn"
+            disabled={isImportedReadonly()}
             aria-expanded={addMenuOpen()}
-            title={isSetup() ? '按需添加调校部件标签页' : '按需添加激励维度标签页'}
-            onClick={() => setAddMenuOpen((v) => !v)}
+            title={
+              isImportedReadonly()
+                ? '文件回放只读模式已锁定，请先克隆或退出回放'
+                : isSetup()
+                  ? '按需添加调校部件标签页'
+                  : '按需添加激励维度标签页'
+            }
+            onClick={() => {
+              if (!isImportedReadonly()) setAddMenuOpen((v) => !v);
+            }}
           >
             ＋
           </button>
@@ -447,8 +475,12 @@ export function BottomLeftBench() {
             id="btnClearExcitation"
             type="button"
             class="save-preset-btn clear-exc-btn"
-            disabled={!hasAnyExcitation()}
-            title="清空全部激励维度并退回稳态配平 (T=0)"
+            disabled={isImportedReadonly() || !hasAnyExcitation()}
+            title={
+              isImportedReadonly()
+                ? '文件回放只读模式已锁定，请先克隆或退出回放'
+                : '清空全部激励维度并退回稳态配平 (T=0)'
+            }
             onClick={() => void excTabs.clearProgram()}
           >
             清空激励
@@ -460,6 +492,7 @@ export function BottomLeftBench() {
           type="button"
           class="save-preset-btn"
           onClick={() => {
+            setSaveStorageError(null);
             setPresetNameDraft(isSetup() ? '自定义调校' : '自定义激励');
             setSaveOpen((v) => !v);
           }}
@@ -480,22 +513,39 @@ export function BottomLeftBench() {
             class="save-preset-input"
             placeholder="输入预设名称…"
             value={presetNameDraft()}
-            onInput={(e) => setPresetNameDraft(e.currentTarget.value)}
+            onInput={(e) => {
+              setPresetNameDraft(e.currentTarget.value);
+              if (saveStorageError()) setSaveStorageError(null);
+            }}
           />
           <button type="submit" class="btn-primary-sq">
-            确认
+            {saveStorageError() ? '重试保存' : '确认'}
           </button>
-          <button type="button" class="reset-sub-btn" onClick={() => setSaveOpen(false)}>
+          <button
+            type="button"
+            class="reset-sub-btn"
+            onClick={() => {
+              setSaveStorageError(null);
+              setSaveOpen(false);
+            }}
+          >
             取消
           </button>
         </form>
+        <Show when={saveStorageError()}>
+          {(err) => (
+            <div id="savePresetError" class="save-preset-error mono" role="alert">
+              ⚠ {err()}
+            </div>
+          )}
+        </Show>
       </Show>
 
       {/* Read-only Imported File Notice Banner */}
       <Show when={isImportedReadonly()}>
         <div id="importedReadonlyBanner" class="bench-status-banner readonly" role="status">
           <span class="mono">
-            文件回放 (只读)：{episode.importedFileName() ?? '.fs01replay'} · 调整下方参数不会覆盖当前回放
+            文件回放 (只读)：{episode.importedFileName() ?? '.fs01replay'} · 参数与激励编辑已锁定，请先克隆或退出回放
           </span>
           <div class="bench-status-actions">
             <button
@@ -591,6 +641,7 @@ export function BottomLeftBench() {
                         id="btnResetSub"
                         type="button"
                         class="reset-sub-btn"
+                        disabled={isImportedReadonly()}
                         onClick={() => void setupTabs.resetSubsystem(meta().id)}
                       >
                         恢复默认
@@ -660,13 +711,21 @@ export function BottomLeftBench() {
                 min={CONDITION_NUMERIC_RANGES.speedKph[0]}
                 max={CONDITION_NUMERIC_RANGES.speedKph[1]}
                 step={10}
-                value={Math.round(cond().speedKph)}
+                disabled={isStaticRegime() || isImportedReadonly()}
+                aria-disabled={isStaticRegime() || isImportedReadonly()}
+                title={
+                  isStaticRegime()
+                    ? '原地配平模式下有效初速恒为 0 km/h（切换至稳态巡航或稳态过弯以设置初速）'
+                    : undefined
+                }
+                value={isStaticRegime() ? 0 : Math.round(cond().speedKph)}
                 onChange={(e) => {
                   const v = Number(e.currentTarget.value);
                   if (Number.isFinite(v)) {
                     void excTabs.updateCondition({
                       speedKph: v,
                       regime: v <= 0.5 ? 'static' : cond().regime === 'static' ? 'cruise' : cond().regime,
+                      ...(v <= 0.5 ? { speedHold: false } : {}),
                     });
                   }
                 }}
@@ -679,8 +738,13 @@ export function BottomLeftBench() {
               <select
                 id="condTrimSelect"
                 class="cond-select"
+                disabled={isImportedReadonly()}
                 value={cond().regime}
-                onChange={(e) => void excTabs.updateCondition({ regime: e.currentTarget.value as Regime })}
+                onChange={(e) => {
+                  const nextRegime = e.currentTarget.value as Regime;
+                  const patch = resolveRegimeSwitchPatch(nextRegime, cond());
+                  void excTabs.updateCondition({ ...patch, venue: 'rig' });
+                }}
               >
                 <For each={['static', 'cruise', 'corner'] as Regime[]}>
                   {(r) => <option value={r}>{REGIME_LABELS[r]}</option>}
@@ -695,6 +759,7 @@ export function BottomLeftBench() {
                 type="number"
                 class="cond-num"
                 style={{ width: '54px' }}
+                disabled={isImportedReadonly()}
                 min={CONDITION_NUMERIC_RANGES.surfaceGrip[0]}
                 max={CONDITION_NUMERIC_RANGES.surfaceGrip[1]}
                 step={0.05}
@@ -715,6 +780,7 @@ export function BottomLeftBench() {
                 type="number"
                 class="cond-num"
                 style={{ width: '52px' }}
+                disabled={isImportedReadonly()}
                 min={CONDITION_NUMERIC_RANGES.slope[0]}
                 max={CONDITION_NUMERIC_RANGES.slope[1]}
                 step={0.5}
@@ -734,6 +800,7 @@ export function BottomLeftBench() {
                 type="number"
                 class="cond-num"
                 style={{ width: '52px' }}
+                disabled={isImportedReadonly()}
                 min={CONDITION_NUMERIC_RANGES.bank[0]}
                 max={CONDITION_NUMERIC_RANGES.bank[1]}
                 step={0.5}
@@ -749,15 +816,19 @@ export function BottomLeftBench() {
             <button
               id="condSpeedHoldBtn"
               type="button"
-              class={cond().speedHold ? 'cond-chip on' : 'cond-chip'}
+              disabled={isStaticRegime() || isImportedReadonly()}
+              aria-disabled={isStaticRegime() || isImportedReadonly()}
+              title={isStaticRegime() ? '原地配平模式下巡航定速控制器已禁用' : undefined}
+              class={!isStaticRegime() && cond().speedHold ? 'cond-chip on' : 'cond-chip'}
               onClick={() => void excTabs.updateCondition({ speedHold: !cond().speedHold })}
             >
-              定速 {cond().speedHold ? '开' : '关'}
+              定速 {!isStaticRegime() && cond().speedHold ? '开' : '关'}
             </button>
 
             <div class="seg-selector" style={{ 'margin-left': 'auto' }}>
               <button
                 type="button"
+                disabled={isImportedReadonly()}
                 class={excTabs.program().domain === 'distance_x' ? 'seg-btn active' : 'seg-btn'}
                 onClick={() => excTabs.setDomain('distance_x')}
               >
@@ -765,6 +836,7 @@ export function BottomLeftBench() {
               </button>
               <button
                 type="button"
+                disabled={isImportedReadonly()}
                 class={excTabs.program().domain === 'time_t' ? 'seg-btn active' : 'seg-btn'}
                 onClick={() => excTabs.setDomain('time_t')}
               >
@@ -773,17 +845,32 @@ export function BottomLeftBench() {
             </div>
           </div>
 
+          <Show when={activeParametric()}>
+            {(summary) => (
+              <div id="parametricExcitationBanner" class="bench-status-banner parametric" role="status">
+                <span class="mono">
+                  当前激活参数化激励：{summary().label}（{summary().detail}）· 添加任意曲线维度或点「清空激励」切回曲线编排
+                </span>
+              </div>
+            )}
+          </Show>
+
           <Show
             when={excTabs.activeTab()}
             fallback={
               <div class="bench-empty">
-                <div class="bench-empty-title">尚未启用激励维度 · 点击「＋」添加路面 / 附着 / 气动 / 车手曲线</div>
+                <div class="bench-empty-title">
+                  {activeParametric()
+                    ? `参数化激励「${activeParametric()!.label}」运行中 · 点击下方维度即可切回自定义曲线编排`
+                    : '尚未启用激励维度 · 点击「＋」添加路面 / 附着 / 气动 / 车手曲线'}
+                </div>
                 <div class="bench-empty-chips">
                   <For each={EXCITATION_DIMENSION_IDS}>
                     {(dim) => (
                       <button
                         type="button"
                         class="act-btn"
+                        disabled={isImportedReadonly()}
                         onClick={() => excTabs.openDimension(dim)}
                       >
                         ＋ {EXC_DIM_META[dim].label}

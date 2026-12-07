@@ -123,6 +123,17 @@ export interface PresetJsonImportResult<T> {
   readonly preset: T;
   readonly warnings: readonly ConfigWarning[];
   readonly migratedProvingGround: boolean;
+  readonly persisted?: boolean;
+}
+
+export interface PresetSaveResult<T> {
+  readonly preset: T;
+  readonly persisted: boolean;
+}
+
+export interface PresetDeleteResult {
+  readonly deleted: boolean;
+  readonly persisted: boolean;
 }
 
 const BUILTIN_TIMESTAMP = '2026-01-01T00:00:00.000Z';
@@ -1215,7 +1226,11 @@ export function saveVehiclePreset(
     readonly setup: SetupV3;
   },
   storage?: StorageLike | null,
-): { readonly presets: readonly VehicleTuningPreset[]; readonly saved: VehicleTuningPreset } {
+): {
+  readonly presets: readonly VehicleTuningPreset[];
+  readonly saved: VehicleTuningPreset;
+  readonly persisted: boolean;
+} {
   const trimmedName = input.name.trim() || '自定义调校预设';
   const now = new Date().toISOString();
   const existingIdx = input.id
@@ -1238,22 +1253,26 @@ export function saveVehiclePreset(
     ? presets.map((p, idx) => (idx === existingIdx ? saved : p))
     : [...presets, saved];
 
-  persistVehiclePresetLibrary(next, storage);
-  return { presets: next, saved };
+  const persisted = persistVehiclePresetLibrary(next, storage);
+  return { presets: next, saved, persisted };
 }
 
 export function deleteVehiclePreset(
   presets: readonly VehicleTuningPreset[],
   presetId: string,
   storage?: StorageLike | null,
-): { readonly presets: readonly VehicleTuningPreset[]; readonly deleted: boolean } {
+): {
+  readonly presets: readonly VehicleTuningPreset[];
+  readonly deleted: boolean;
+  readonly persisted: boolean;
+} {
   const target = presets.find((p) => p.id === presetId);
   if (!target || target.builtin) {
-    return { presets, deleted: false };
+    return { presets, deleted: false, persisted: false };
   }
   const next = presets.filter((p) => p.id !== presetId);
-  persistVehiclePresetLibrary(next, storage);
-  return { presets: next, deleted: true };
+  const persisted = persistVehiclePresetLibrary(next, storage);
+  return { presets: next, deleted: true, persisted };
 }
 
 export function exportVehiclePresetJson(preset: VehicleTuningPreset): string {
@@ -1442,7 +1461,11 @@ export function saveExcitationPreset(
     readonly program: ExcitationProgramV1;
   },
   storage?: StorageLike | null,
-): { readonly presets: readonly ExcitationProgramPreset[]; readonly saved: ExcitationProgramPreset } {
+): {
+  readonly presets: readonly ExcitationProgramPreset[];
+  readonly saved: ExcitationProgramPreset;
+  readonly persisted: boolean;
+} {
   const trimmedName = input.name.trim() || '自定义激励预设';
   const now = new Date().toISOString();
   const existingIdx = input.id
@@ -1465,22 +1488,26 @@ export function saveExcitationPreset(
     ? presets.map((p, idx) => (idx === existingIdx ? saved : p))
     : [...presets, saved];
 
-  persistExcitationPresetLibrary(next, storage);
-  return { presets: next, saved };
+  const persisted = persistExcitationPresetLibrary(next, storage);
+  return { presets: next, saved, persisted };
 }
 
 export function deleteExcitationPreset(
   presets: readonly ExcitationProgramPreset[],
   presetId: string,
   storage?: StorageLike | null,
-): { readonly presets: readonly ExcitationProgramPreset[]; readonly deleted: boolean } {
+): {
+  readonly presets: readonly ExcitationProgramPreset[];
+  readonly deleted: boolean;
+  readonly persisted: boolean;
+} {
   const target = presets.find((p) => p.id === presetId);
   if (!target || target.builtin) {
-    return { presets, deleted: false };
+    return { presets, deleted: false, persisted: false };
   }
   const next = presets.filter((p) => p.id !== presetId);
-  persistExcitationPresetLibrary(next, storage);
-  return { presets: next, deleted: true };
+  const persisted = persistExcitationPresetLibrary(next, storage);
+  return { presets: next, deleted: true, persisted };
 }
 
 export function exportExcitationPresetJson(preset: ExcitationProgramPreset): string {
