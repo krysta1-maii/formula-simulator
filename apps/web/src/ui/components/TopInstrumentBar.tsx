@@ -10,7 +10,7 @@ import {
 
 /**
  * 44px Decluttered Top Instrument Bar (v0.10.0 Option A matte charcoal) housing:
- * - Brand + version (`FS-01 v0.10.0`)
+ * - Brand + version (`FS-01 v0.10.1`)
  * - Vehicle tuning preset & excitation preset quick-selects
  * - Departure diagnosis status lamp (click jumps directly to fault frame via `jumpToFlag`)
  * - `数据存取` dropdown: `.fs01replay / CSV / Parquet` export, replay import & engineering poster PNG
@@ -128,7 +128,7 @@ export function TopInstrumentBar() {
       <div class="brand-block">
         <div class="brand-mark">F1</div>
         <span class="brand-title">FS-01</span>
-        <span class="brand-ver">v0.10.0</span>
+        <span class="brand-ver">v0.10.1</span>
       </div>
 
       {/* Vehicle Tuning Preset Quick-Select */}

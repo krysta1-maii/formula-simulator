@@ -1,9 +1,9 @@
 # 方程式赛车动力学模拟器：设计基线、动力学实现与实验台演进架构
 
-- 文档版本：v0.10.0（正交双状态机解耦与统一过程播控收口：`PhysicsEpisodeMachine` + `ViewportObserverMachine` + 主线程 `O(1)` `TimelineTransportController` + `FS02` `EpisodeBundleV1` 协议 + 独立 `TimelineTransportBar` 播控栏，彻底根治 `ISSUE-03` 与 `E_BUSY` 冲突）
+- 文档版本：v0.10.1（全栈独立代码审查整改与工程真值加固：100% 闭环 `v0.10.0` 35/35 项审查发现，涵物理真值与诊断单源化、双状态机原子回滚与只读门禁、`FS01RPL5 v1.1` 去重 6,001 帧后台异步导出、3D 局部拾取/负行程凹槽/GPU 生命周期、Worker 静默、Tauri Rayon 取消令牌、PWA 两代哈希缓存与交付门禁收敛）
 - 文档日期：2026-12-07
 - 项目性质：个人兴趣向 F1 车辆动力学交互实验台项目
-- 设计状态：**`v0.10.0` 双状态机解耦与统一过程播控里程碑（`M0`–`M5`）已全量闭环并正式交付**（详见 **第 25 节**；`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，**第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控最终交付架构**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
+- 设计状态：**`v0.10.1` 代码审查整改与工程真值加固里程碑（`WP-1`–`WP-6`，35/35 项发现归零）已全量闭环并正式交付**（详见 **第 26 节**；`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，**第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）代码审查整改与工程真值加固最终交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
 
 ## 1. 项目定位
 
@@ -919,5 +919,38 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 - **独立过程播控栏（`apps/web/src/ui/components/TimelineTransportBar.tsx`）**：无缝停靠于左上 3D 台架区（`RigStagePane`）底沿（`.rig-stage-canvas-area` 下方 `58 px` 紧凑双行，在 `1280×800` 下仍保持 `332 px` 3D 视口高度且与右下相机栏/左上浮层零重叠），包含 5 组清晰控件：显式状态徽章（含 `刹停截断` 副标）、求解控制（`[↻ 重算]` 仅在 `isDirty` 或 `solving` 时呈现琥珀高亮 + `[⚡ 自动]` 开关）、标准播控组（`SteadyTrim` 态置灰播放并提示添加激励维度）、区分激励段与尾段衰减区的可拖拽进度条与 `1280px` 常驻等宽时间读数，以及多预设 `3D 聚焦:` 切换胶囊 / 外部只读回放克隆与退出入口。
 - **顶栏减负、左下闭环与快捷键对齐**：`TopInstrumentBar` 移除旧 `▶ 注入激励` 与残缺播控按钮，单行清爽适配 `1280px` 零溢出；`BottomLeftBench` / `FanCurveEditor` 补齐「清空激励」（退回稳态配平）、手动模式 `待重算` 提示条、外部文件只读提示条与曲线拖拽松手即时求解；`RightOscilloscopeColumn` 在预设对比项旁同步呈现 `3D` 聚焦切换钮；`App.tsx` 统一对齐 `Space` / `Shift+R` / `[` `]` & 修饰方向键 / `L` / `1`–`6`（含前视）/ `X` 快捷键，并保持 `layer-boundary-contract.test.ts` 五层单向依赖零违规。
 - **全仓发版收口**：全仓包与 Crate 版本统一升至 **`0.10.0`**（同步锁定 `Cargo.lock`），重录并完成全部 13 张官方 `1440×900` 桌面工作站预览图视觉复核，更新 `README.md`、`DESIGN.md`、`docs/README.md` 与 `ISSUE-03` 闭环记录，全量串行门禁 `npm run ci`（`ci:parity` + `ci:wasm` + `ci:r2` + `ci:r3` + `ci:r4` + `ci:r5`）一次全绿通过。
+
+---
+
+## 26. `v0.10.1` 代码审查整改与工程真值加固交付记录（`WP-1–WP-6`，35/35 全量闭环）
+
+针对 [`docs/review/v0.10.0-code-review-2026-12-07.md`](docs/review/v0.10.0-code-review-2026-12-07.md) 独立代码审查识别出的 **35 项发现（8 P1 + 24 P2 + 3 P3）**，`v0.10.1` 按 [`docs/plan/v0.10.1-remediation-plan.md`](docs/plan/v0.10.1-remediation-plan.md) 分 6 个施工包（`WP-1`–`WP-6`）完成工程真值与交付稳健性全量闭环，严格保持底层微分代数方程零改动与已冻结的 `144+30` / `84 × f64` / `FS02` 二进制布局不变：
+
+1. **`WP-1` · 物理输入初态、距离预映射、制动指标与失控诊断收敛（`ad84022`，覆盖 `SIM-01/04/06/07`、`ENG-06`）**：
+   - 在 `crates/fs01-physics` 与前端 `premapper-preview.ts` 统一 `effective_initial_speed_kph`，`Regime::Static` 强制 `v0 = 0` 且禁用巡航定速；
+   - `DistanceTimeMap` 区分抵达目标、`TruncatedByStop` 与 `TruncatedByTimeLimit`（`60 s` 上限），未达距离 `time_at_distance` 返回 `None`；
+   - `telemetry.rs`、`sweep.rs` 与 `packages/oscilloscope/src/summary.ts` 三端统一制动距离松刹截止条件；
+   - `diagnose_departure` 抱死检测改为按四轮独立连续帧计数器 `lock_streaks: [usize; 4]`；清零 Rust 1.100+ Clippy 告警。
+2. **`WP-2` · 双状态机批次原子性、四轮分发、激励桥接与只读门禁（`b5e6db3`，覆盖 `SIM-02/03/05`、`STATE-01~05`、`IO-03/04`）**：
+   - 绑定五种四轮分发模式与可编辑角位激活矩阵，反相模式编辑右轮先做对合逆变换再分发；
+   - 打通热力图套用与旧回放克隆的 `input.excitation` 透传/转换与指纹识别；
+   - 已完成轨迹顶栏失控告警单源化至权威 `track.summary.departure`；
+   - 实现 `restoreCommittedEpisodeToOscilloscope()` 保障取消/报错/抢占原子回滚，`importReplayFile` 补齐 `episodeEpoch` 提交栅栏，`setAutoSolve(false)` 撤销待执行计时器，`imported-file` 只读门禁加固，多轨跨界副轨标记 `outOfRange: true`；工程海报绑定聚焦轨快照，预设写盘透传真实持久化结果。
+3. **`WP-3` · `FS01RPL5 v1.1` 去重扩容、后台异步导出与桌面原子写盘（`994b58f`，覆盖 `IO-01/02/05/06`、`HOST-04`）**：
+   - `FS01RPL5` 扩展 `formatMinor = 1`（向后兼容解码 `0` 与 `1`），通过头部事件表去重逐帧曲线，使 `20 s–60 s` 复杂曲线存档稳定低于 `64 MiB` 硬上限；
+   - 完整周期存档上限对齐 `EPISODE_REPLAY_MAX_SAMPLES = 6,001`（无损保留 `t = 0.00 s .. 60.00 s` 首尾双端点）；
+   - 将回放重积分与编码迁入后台 Worker / 原生异步任务并以 `Transferable` 返回；Tauri `file_io.rs` 与 `sweep_host.rs` 统一采用同目录临时文件 + `sync_all` 原子替换覆盖；Web 端菜单明确禁用 Parquet 导出并注明桌面端能力边界。
+4. **`WP-4` · 3D 画布局部拾取、限帧调度、台架负行程与 GPU 生命周期（`33771b9`，覆盖 `VIEW-01~07`）**：
+   - `RigStagePane.tsx` 悬停与点击统一扣除画布 `getBoundingClientRect()` 偏移，并由 `layers().showLabels` 控制 `#rigPickHud` 标签显示；
+   - `mountViewport` 异步工厂返回后重拉最新几何与图层快照；拆分连续播放 `fpsCap` 节流与离散交互即时刷新；
+   - `venue.ts` 建立轮位负行程容腔凹槽（`[-35 mm, +50 mm]` 单调线性无穿模）；`assets.ts` 在 WebGL2 回退下独立探测 S3TC 与 BPTC；`postprocessing.ts` 与 `engine.ts` 销毁设备前排空在途 `resolveTimestampsAsync` 消除 `AbortError`。
+5. **`WP-5` · 批量 Worker 静默、原生 Rayon 取消、PWA 两代缓存与交付门禁（`98c05a2`，覆盖 `HOST-01~03`、`ENG-01~05`）**：
+   - `EpisodeWorkerClient` 以 `autoStartClock: false` 启动，消除空闲期 60 Hz 推演与无订阅遥测；
+   - Tauri 原生周期求解按 `episode_epoch` 注册 `AtomicBool` 取消令牌并暴露 `fs01_cancel_episode_bundle`；
+   - `sw.js` 升级为保留上一版不可变哈希静态 chunk 的两代缓冲并在跨版本 404 时给出保存刷新引导；
+   - `packages/asset-pipeline/src/build.mjs` 增加输出目录归属护栏；`ci:parity` 前置 `inspect --golden` 校验 75 项黄金文件 SHA-256；`verify-r5-pwa.mjs` 改为 `process.execPath` 直启 Vite 且在 `finally` 落盘报告；`cdp.mjs` 区分示波器合法 2D 降级画布，`gate-report.mjs` 按 `report.ok` 输出真实状态，并校准跨平台桌面验证矩阵。
+6. **`WP-6` · `v0.10.1` 版本收口、官方截图刷新与全量串行门禁终验**：
+   - 全仓包、Rust Crate、`Cargo.lock` 与离线资产清单统一升至 **`0.10.1`**，修复真实浏览器门禁捕获的 `FanCurveEditor.tsx` `program` 声明顺序 TDZ 缺陷，刷新全部 13 张官方 `1440×900` 预览图并串行通过全部 16 项全仓门禁（Rust Clippy 0 告警、Rust 单测 `249+16` 全通、75 项黄金文件 SHA-256 全通 + **`3,404,178` 项比较 `0` 分歧**、`fs01_wasm_bg.wasm` `413,649 B` raw / `182,415 B` gzip、资产 `22/22` SHA-256 确定性复建、前端 Vitest `513` + `asset-pipeline` `65` 全通、`wasm:browser` `18/18`、`r3:browser` `24/24` + `fallback` `5/5`、`r4:workbench` `12/12`、`r4:oscilloscope` `7/7`、`r4:sweep` `8/8`、`ui:harness` `13/13`、`r5:pwa` `10/10`）。
+
 
 

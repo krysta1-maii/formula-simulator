@@ -556,7 +556,7 @@ async function main() {
       console.log(`  captured 04-export.png (poster ${info.width}x${info.height}, ${(info.bytes / 1024).toFixed(1)} KiB)`);
     }
 
-    desktop.assertZeroErrors('desktop v0.10.0 capture');
+    desktop.assertZeroErrors('desktop v0.10.1 capture');
     await desktop.close();
     desktop = null;
 
@@ -565,7 +565,7 @@ async function main() {
     }
 
     publishCaptureRun(run, outputDir, targets);
-    console.log(`ALL ${targets.length} v0.10.0 DESKTOP WORKSTATION SCREENSHOTS CAPTURED AND VERIFIED -> ${outputDir}`);
+    console.log(`ALL ${targets.length} v0.10.1 DESKTOP WORKSTATION SCREENSHOTS CAPTURED AND VERIFIED -> ${outputDir}`);
   } finally {
     if (desktop) await desktop.close();
     await server.close();

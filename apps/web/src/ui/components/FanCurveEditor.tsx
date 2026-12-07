@@ -180,6 +180,10 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   const plotH = () => Math.max(40, vbH() - PAD_T - PAD_B);
 
   const isReadonly = () => episode.sourceKind() === 'imported-file';
+  const program = () => exc.program();
+  const domainUnit = () => (program().domain === 'distance_x' ? 'm' : 's');
+  const span = () => Math.max(EXCITATION_PROGRAM_LIMITS.minSpan, program().span);
+  const preview = () => exc.preview();
 
   const currentDispatch = (): WheelDispatchMode => {
     if (props.dimension === 'road') return program().road?.dispatchMode ?? 'all';
@@ -218,10 +222,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   });
 
   const meta = createMemo(() => getTargetMeta(target()));
-  const program = () => exc.program();
-  const domainUnit = () => (program().domain === 'distance_x' ? 'm' : 's');
-  const span = () => Math.max(EXCITATION_PROGRAM_LIMITS.minSpan, program().span);
-  const preview = () => exc.preview();
 
   const curve = createMemo<PiecewiseCurveV1 | null>(() => exc.getCurve(target()));
 

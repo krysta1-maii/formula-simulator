@@ -967,7 +967,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     const req = validateEpisodeExportReplayRequest(request.payload);
     const optionsJson = JSON.stringify({
       source: 'episode',
-      appVersion: req.appVersion ?? '0.10.0',
+      appVersion: req.appVersion ?? '0.10.1',
       createdAt: req.createdAt ?? new Date().toISOString(),
       config: req.config,
       stepHz: req.stepHz,
@@ -1310,7 +1310,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       ? this.activeReplayId(options.replaySessionId)
       : null;
     const optionsJson = JSON.stringify({
-      appVersion: '0.10.0',
+      appVersion: '0.10.1',
       createdAt: new Date().toISOString(),
       source,
       ...(replaySessionId ? { replaySessionId } : {}),

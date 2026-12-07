@@ -1,11 +1,11 @@
 # Formula Simulator 文档索引
 
-本索引按**权威层级与时效**分类管理全仓文档（目录布局：`plan/` 现行契约与施工计划/阶段报告、`review/` 独立审阅记录与产物体积/性能基线表、`assets/` **13 张 `v0.10.0` 桌面工作站高清截图**、`archive/` 0.2.0–0.7.0 只读归档；旧单文件实现封存于 Git 标签 `archive/v0.8.0-legacy`）。
+本索引按**权威层级与时效**分类管理全仓文档（目录布局：`plan/` 现行契约与施工计划/阶段报告、`review/` 独立审阅记录与产物体积/性能基线表、`assets/` **13 张 `v0.10.1` 桌面工作站高清截图**、`archive/` 0.2.0–0.7.0 只读归档；旧单文件实现封存于 Git 标签 `archive/v0.8.0-legacy`）。
 
-- **当前已交付主线基线（`v0.10.0` · 双状态机解耦与统一过程播控全量收口：`M0`–`M5` 全部闭环 ✓）**：
-  - 入口与总览见根目录 [`README.md`](../README.md) 与 [`DESIGN.md`](../DESIGN.md)（特别是 **第 25 节 `v0.10.0` 双状态机与统一过程播控交付记录**、第 24 节 `v0.9.0` 桌面工作站交付记录，以及第 20–23 节物理与次世代架构基线）；
+- **当前已交付主线基线（`v0.10.1` · 全栈审查整改与工程真值加固全量收口：`WP-1`–`WP-6` 35/35 项全部闭环 ✓）**：
+  - 入口与总览见根目录 [`README.md`](../README.md) 与 [`DESIGN.md`](../DESIGN.md)（特别是 **第 26 节 `v0.10.1` 代码审查整改与工程真值加固交付记录**、第 25 节 `v0.10.0` 双状态机与统一过程播控交付记录、第 24 节 `v0.9.0` 桌面工作站交付记录，以及第 20–23 节物理与次世代架构基线）；
+  - **`v0.10.1` 全栈独立审查整改与工程真值加固主册（`WP-1`–`WP-6` 已全量交付 ✓）**：对应 [`v0.10.0-code-review-2026-12-07.md`](review/v0.10.0-code-review-2026-12-07.md) 登记的全部 **8 P1 + 24 P2 + 3 P3 = 35 项**发现，分包裁决与 35/35 闭环追踪账本见 **[`v0.10.1-remediation-plan.md`](plan/v0.10.1-remediation-plan.md)**；
   - `v0.10.0` 双状态机解耦与统一过程播控主册见 **[`v0.10.0-execution-plan.md`](plan/v0.10.0-execution-plan.md)**（`M0`–`M5` 已全量交付 ✓），完整闭环 [`v0.9.1-manual-test-issues-2026-12-07.md`](review/v0.9.1-manual-test-issues-2026-12-07.md) 中登记的全部 3 项手动测试问题（`ISSUE-01` / `ISSUE-02` / `ISSUE-03`）；
-  - **`v0.10.0` 全栈独立审查与 `v0.10.1` 整改施工主册（当前待执行）**：审查报告已归档至 **[`v0.10.0-code-review-2026-12-07.md`](review/v0.10.0-code-review-2026-12-07.md)**（8 P1 + 24 P2 + 3 P3 = 35 项），对应的分包技术裁决与全量追踪施工计划见 **[`v0.10.1-remediation-plan.md`](plan/v0.10.1-remediation-plan.md)**（`WP-1`～`WP-6`）；
   - `v0.9.0` 产品总纲与分阶段施工计划见 [`v2-workbench-and-sketch-direction.md`](plan/v2-workbench-and-sketch-direction.md) 与 [`v0.9.0-execution-plan.md`](plan/v0.9.0-execution-plan.md)（`M0`–`M6` 已交付，异步 3D 烘焙支线 `M-Art` 可按需随时执行）；
   - 实测产物体积、物理对拍与全链路运行时帧耗时数据详见 **[`《v0.9.0 产物体积与运行时帧耗时实测基线表》`](review/v0.9.0-performance-baseline.md)**；
   - 跨语言二进制布局与协议以 **[`下一代跨语言施工契约 v5`（含 `v6` 84-`f64` 扩展与 `FS02` `EpisodeBundleV1`）](plan/contracts.v5-nextgen.md)** 为唯一权威来源，永久物理真值基线锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`（默认模式维持 **`3,404,178` 项比较 `0` 分歧**）。
@@ -17,13 +17,13 @@
 
 ---
 
-## 1. 当前有效设计与交付基线（`v0.10.0` 双状态机桌面工作站）
+## 1. 当前有效设计与交付基线（`v0.10.1` 质量加固与双状态机桌面工作站）
 
 | 文档 | 用途 |
 | --- | --- |
-| [根 README](../README.md) | `v0.10.0` 双状态机桌面工作站运行与构建说明（Node LTS `>=24.0.0 <27` / CI `24.22.1`）、Web/PWA 与 Tauri v2 桌面端入口、独立过程播控栏操作、全量 CI 门禁命令与 13 张官方预览图 |
-| [DESIGN](../DESIGN.md) | 总体物理与软件架构基线：第 1–19 节初版基线、第 20 节刚体与同轴扭杆动力学、第 21 节五层实验台裁决、第 22 节 `v0.8.0` 次世代落地架构、第 23 节高阶扩展口冻结、第 24 节 `v0.9.0` 桌面工作站交付记录、**第 25 节 `v0.10.0` 双状态机解耦与统一过程播控交付记录（`M0`–`M5`）** |
-| **[FS-01 `v0.10.1` 代码审查整改与工程真值加固施工计划](plan/v0.10.1-remediation-plan.md)** | **`v0.10.1` 质量加固与真值收敛施工主册（`WP-1`–`WP-6` 待执行）**。冻结 9 项跨模块边界裁决（含 `FS01RPL5 v1.1` 向后兼容曲线去重与 `6,001` 帧存档、台架负行程凹槽、PWA 两代哈希缓冲等），100% 映射闭环 `v0.10.0` 审查报告全部 35 项发现 |
+| [根 README](../README.md) | `v0.10.1` 双状态机桌面工作站运行与构建说明（Node LTS `>=24.0.0 <27` / CI `24.22.1`）、Web/PWA 与 Tauri v2 桌面端入口、独立过程播控栏操作、跨平台验证矩阵、全量 CI 门禁命令与 13 张官方预览图 |
+| [DESIGN](../DESIGN.md) | 总体物理与软件架构基线：第 1–19 节初版基线、第 20 节刚体与同轴扭杆动力学、第 21 节五层实验台裁决、第 22 节 `v0.8.0` 次世代落地架构、第 23 节高阶扩展口冻结、第 24 节 `v0.9.0` 桌面工作站交付记录、第 25 节 `v0.10.0` 双状态机解耦与统一过程播控交付记录、**第 26 节 `v0.10.1` 代码审查整改与工程真值加固交付记录（`WP-1`–`WP-6`）** |
+| **[FS-01 `v0.10.1` 代码审查整改与工程真值加固施工计划](plan/v0.10.1-remediation-plan.md)** | **`v0.10.1` 质量加固与真值收敛施工主册（`WP-1`–`WP-6` 已全量交付 ✓）**。冻结 9 项跨模块边界裁决（含 `FS01RPL5 v1.1` 向后兼容曲线去重与 `6,001` 帧存档、台架负行程凹槽、PWA 两代哈希缓冲等），100% 闭环 `v0.10.0` 审查报告全部 35 项发现 |
 | [Formula Simulator `v0.10.0` 代码审查报告（2026-12-07）](review/v0.10.0-code-review-2026-12-07.md) | `v0.10.0` 全栈独立代码审查基线记录（覆盖物理输入/诊断、双状态机与示波器、回放导出、WebGPU/WebGL2 渲染、Tauri/PWA 宿主与交付门禁共 **8 P1 + 24 P2 + 3 P3 = 35 项**） |
 | **[FS-01 `v0.10.0` 双状态机解耦与统一过程播控重构施工计划](plan/v0.10.0-execution-plan.md)** | **`v0.10.0` 核心架构裁决与分阶段施工主册（`M0`–`M5` 已全量交付 ✓）**。冻结 `FS02` `EpisodeBundleV1` 协议、物理核 `174-f64` 帧打包与分片求解下沉、3D 纯只读观测器、多轨示波器直连、双状态机 Store 及独立 `TimelineTransportBar` 播控栏 |
 | [v0.9.1 手动测试问题记录与根因分析（2026-12-07）](review/v0.9.1-manual-test-issues-2026-12-07.md) | `ISSUE-01` / `ISSUE-02`（`v0.9.2` 闭环）与 `ISSUE-03`（`v0.10.0` 闭环）完整根因核实与闭环追踪台账 |
@@ -56,9 +56,9 @@
 
 ---
 
-## 3. `v0.10.0` 桌面工作站预览图片目录（`docs/assets/*.png`）
+## 3. `v0.10.1` 桌面工作站预览图片目录（`docs/assets/*.png`）
 
-- `docs/assets/01-overview.png` ～ `docs/assets/17-nextgen-sweep.png`（共 **13 张**，已移除退役的移动端竖屏 `05-mobile.png`、旧侧视 `11/12` 与退役的室外试验场 `13-proving-ground-braking.png`）：全部由 `node tools/capture-docs-nextgen.mjs`（`npm run docs:capture`，[`tools/capture-docs-nextgen.mjs`](../tools/capture-docs-nextgen.mjs)）基于 `v0.10.0` 生产构建 `apps/web/dist` 在本地隔离 HTTP 服务器下通过无头 Chrome 原生 CDP 于 `1440×900` 自动采集并校验（涵盖停靠独立过程播控栏的默认桌面工作站总览、倾斜台、X-Ray 双层受力剖视、按需工程海报 PNG、三处机构微距视角、七柱路肩冲击多栏示波对比、30 项物理自检弹窗、260 km/h 高速配平与风洞流线、图形画质设置弹窗 `15-nextgen-workbench.png`、右侧全高多栏示波与跨预设 3D 联动对比 `16-nextgen-oscilloscope.png` 以及平级双参数调校热力图室 `17-nextgen-sweep.png`）。
+- `docs/assets/01-overview.png` ～ `docs/assets/17-nextgen-sweep.png`（共 **13 张**，已移除退役的移动端竖屏 `05-mobile.png`、旧侧视 `11/12` 与退役的室外试验场 `13-proving-ground-braking.png`）：全部由 `node tools/capture-docs-nextgen.mjs`（`npm run docs:capture`，[`tools/capture-docs-nextgen.mjs`](../tools/capture-docs-nextgen.mjs)）基于 `v0.10.1` 生产构建 `apps/web/dist` 在本地隔离 HTTP 服务器下通过无头 Chrome 原生 CDP 于 `1440×900` 自动采集并校验（涵盖停靠独立过程播控栏的默认桌面工作站总览、倾斜台、X-Ray 双层受力剖视、按需工程海报 PNG、三处机构微距视角、七柱路肩冲击多栏示波对比、30 项物理自检弹窗、260 km/h 高速配平与风洞流线、图形画质设置弹窗 `15-nextgen-workbench.png`、右侧全高多栏示波与跨预设 3D 联动对比 `16-nextgen-oscilloscope.png` 以及平级双参数调校热力图室 `17-nextgen-sweep.png`）。
 - **截图基线工具**（[`tools/ui-screenshot-baseline.mjs`](../tools/ui-screenshot-baseline.mjs)，零依赖，`EXPECTED_COUNT = 13`）：支持 `save` / `compare` / `restore <ref>` / `list` 将当前 13 张正式截图或任意历史 Git 基线导出至 `.tmp-review/ui-baseline/`（已被 `.gitignore` 忽略）执行 SHA-256 / 字节 / 尺寸比对。
 
 ---

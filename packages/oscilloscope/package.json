@@ -1,6 +1,6 @@
 {
   "name": "@fs01/oscilloscope",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "private": true,
   "type": "module",
   "exports": {
