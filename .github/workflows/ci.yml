@@ -3,93 +3,67 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
+  docs-hygiene:
+    name: Docs, Versions & CI Hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Set up Node.js from .nvmrc
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: '.nvmrc'
+      - name: Verify docs links, version sync, and CI references
+        run: npm run ci:docs
+
   toolchain:
     name: Web, Rust, WASM & PWA Gate (Node 24.22.1)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - name: Check out repository
-        # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Install Linux desktop host dependencies (WebKitGTK 4.1)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libsoup-3.0-dev \
-            librsvg2-dev \
-            libayatana-appindicator3-dev \
-            patchelf \
-            pkg-config
-      - name: Set up Rust stable, clippy & wasm32 target
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
-          rustup component add clippy
-          rustup target add wasm32-unknown-unknown
-          rustc --version
-          cargo --version
-          cargo clippy --version
-      - name: Cache wasm-bindgen-cli 0.2.130
-        id: cache-wasm-bindgen
-        # actions/cache v4.0.2
-        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
+      - name: Set up Rust toolchain, cache & wasm-bindgen-cli
+        uses: ./.github/actions/setup-rust-tools
         with:
-          path: target/wasm-tools
-          key: ${{ runner.os }}-${{ runner.arch }}-wasm-bindgen-cli-0.2.130
-      - name: Install wasm-bindgen-cli 0.2.130
-        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
-        run: |
-          cargo install wasm-bindgen-cli --version 0.2.130 --locked --root target/wasm-tools
-          target/wasm-tools/bin/wasm-bindgen --version
-      - name: Add wasm-tools to PATH
-        run: echo "$PWD/target/wasm-tools/bin" >> "$GITHUB_PATH"
-      - name: Set up Node.js 24.22.1
-        # actions/setup-node v4.4.0
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '24.22.1'
-      - name: Set up pnpm
-        run: |
-          npm install -g "$(node -p 'require("./package.json").packageManager')"
-          pnpm --version
-      - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+          install-wasm-bindgen: 'true'
+          install-tauri-cli: 'false'
+          rust-cache-key: toolchain
+          rust-cache-workspaces: '.'
+      - name: Set up Node.js and pnpm dependencies
+        uses: ./.github/actions/setup-node-pnpm
       - name: Run Rust workspace clippy, tests, 6-group golden parity & WASM gate
         run: |
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
+          npm run ci:rust
           npm run ci:parity
           npm run ci:wasm
-      - name: Run R2 asset gate & workspace typecheck/test/build once
-        run: |
-          npm run ci:r2
-          npm run ci:r3:unit
+      - name: Run workspace typecheck, unit tests & production build
+        run: npm run ci:r3:unit
       - name: Set up stable Chrome
         id: chrome
-        # browser-actions/setup-chrome v1.7.3
         uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce
         with:
           chrome-version: stable
-      - name: Run WASM, R3, R4 & R5 PWA browser gates and desktop Rust clippy/tests
-        run: |
-          npm run ci:wasm:browser
-          npm run ci:r3:browser
-          npm run ci:r4:workbench
-          npm run ci:r4:oscilloscope
-          npm run ci:r4:sweep
-          npm run ci:r5:pwa
-          npm run ci:ui:harness
-          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
-          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
+      - name: Run WASM, R3, R4, UI harness & R5 PWA browser gates
+        run: npm run ci:browser
         env:
           FS_REQUIRE_CHROME: '1'
           CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
@@ -100,39 +74,26 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Set up Node.js 22.22.1
-        # actions/setup-node v4.4.0
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - name: Set up Node.js 22.22.1 & pnpm dependencies
+        uses: ./.github/actions/setup-node-pnpm
         with:
           node-version: '22.22.1'
-      - name: Set up pnpm & install dependencies (Node 22 cross-major determinism check)
-        # Intentionally tests Node 22.22.1 against engines.node (>=24.0.0 <27) to prove
-        # fs01-zlib.wasm + srgb-lut.mjs determinism across Node majors; disable engine-strict
-        # so pnpm install --frozen-lockfile stays deterministic under Node 22.
-        env:
-          npm_config_engine_strict: 'false'
-        run: |
-          npm install -g "$(node -p 'require("./package.json").packageManager')"
-          pnpm install --frozen-lockfile --config.engine-strict=false
+          engine-strict: 'false'
       - name: Verify R2 & deterministic 22/22 SHA-256 under Node 22.22.1
         run: |
           node -v
           npm run ci:r2
-      - name: Set up Node.js 24.22.1
-        # actions/setup-node v4.4.0
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - name: Switch to .nvmrc Node.js (24.22.1)
+        uses: ./.github/actions/setup-node-pnpm
         with:
-          node-version: '24.22.1'
-      - name: Set up pnpm (Node 24)
-        run: npm install -g "$(node -p 'require("./package.json").packageManager')"
+          install: 'false'
       - name: Verify R2 & deterministic 22/22 SHA-256 under Node 24.22.1
         run: |
           node -v
-          npm run ci:r2
+          npm run ci:r2:verify
 
   desktop-matrix:
     name: Tauri v2 Desktop (${{ matrix.platform }} / ${{ matrix.bundle }})
@@ -162,7 +123,6 @@ jobs:
         shell: bash
     steps:
       - name: Check out repository
-        # actions/checkout v4.4.0
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
@@ -181,101 +141,34 @@ jobs:
             xvfb \
             dpkg \
             file
-      - name: Set up Rust stable, clippy & wasm32 target
-        run: |
-          rustup toolchain install stable --profile minimal --no-self-update
-          rustup default stable
-          rustup component add clippy
-          rustup target add wasm32-unknown-unknown
-          rustc --version
-          cargo --version
-          cargo clippy --version
-      - name: Cache wasm-bindgen-cli 0.2.130
-        id: cache-wasm-bindgen
-        # actions/cache v4.0.2
-        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
+      - name: Set up Rust toolchain, cache, wasm-bindgen-cli & tauri-cli
+        uses: ./.github/actions/setup-rust-tools
         with:
-          path: target/wasm-tools
-          key: ${{ runner.os }}-${{ runner.arch }}-wasm-bindgen-cli-0.2.130
-      - name: Install wasm-bindgen-cli 0.2.130
-        if: steps.cache-wasm-bindgen.outputs.cache-hit != 'true'
-        run: |
-          cargo install wasm-bindgen-cli --version 0.2.130 --locked --root target/wasm-tools
-      - name: Cache tauri-cli 2.13.0
-        id: cache-tauri-cli
-        # actions/cache v4.0.2
-        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
-        with:
-          path: target/tauri-cli
-          key: ${{ runner.os }}-${{ runner.arch }}-tauri-cli-2.13.0
-      - name: Install tauri-cli 2.13.0
-        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
-        run: |
-          cargo install tauri-cli --version 2.13.0 --locked --root target/tauri-cli
-      - name: Add cached Rust CLIs to PATH
-        run: |
-          ROOT_DIR="$(pwd -W 2>/dev/null || pwd)"
-          echo "${ROOT_DIR}/target/wasm-tools/bin" >> "$GITHUB_PATH"
-          echo "${ROOT_DIR}/target/tauri-cli/bin" >> "$GITHUB_PATH"
-      - name: Set up Node.js 24.22.1
-        # actions/setup-node v4.4.0
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: '24.22.1'
-      - name: Set up pnpm & install workspace dependencies
-        run: |
-          npm install -g "$(node -p 'require("./package.json").packageManager')"
-          pnpm install --frozen-lockfile
+          install-wasm-bindgen: 'true'
+          install-tauri-cli: 'true'
+          rust-cache-key: desktop-${{ matrix.platform }}
+          rust-cache-workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
+      - name: Set up Node.js and pnpm dependencies
+        uses: ./.github/actions/setup-node-pnpm
       - name: Build WASM & web frontend
         run: |
-          crates/fs01-wasm/build.sh build
+          bash crates/fs01-wasm/build.sh build
           pnpm -r build
       - name: Run Tauri desktop Rust clippy & unit tests
         run: |
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
       - name: Build single-arch native installer (${{ matrix.bundle }})
-        # Frontend dist was already built above; override beforeBuildCommand to avoid rebuilding apps/web twice.
         working-directory: apps/desktop
         run: cargo tauri build --config '{"build":{"beforeBuildCommand":""}}' --bundles "${{ matrix.bundle }}" -- --locked
       - name: Assert single-arch installer size <= 80,000,000 B (R5-G02)
-        env:
-          BUNDLE_DIR: ${{ matrix.bundle_dir }}
-          BUNDLE_EXT: ${{ matrix.ext }}
-          PLATFORM: ${{ matrix.platform }}
         run: |
-          node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const LIMIT = 80_000_000;
-            const bundleRoot = path.resolve("apps/desktop/src-tauri/target/release/bundle");
-            function walk(dir) {
-              if (!fs.existsSync(dir)) return [];
-              const out = [];
-              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-                const abs = path.join(dir, entry.name);
-                if (entry.isDirectory()) out.push(...walk(abs));
-                else if (entry.isFile()) out.push(abs);
-              }
-              return out;
-            }
-            const allFiles = walk(bundleRoot);
-            const forbidden = allFiles.filter((f) => /\.AppImage$/i.test(f) || /universal/i.test(path.basename(f)));
-            if (forbidden.length > 0) {
-              throw new Error(`Forbidden AppImage/Universal artifact detected: ${forbidden.join(", ")}`);
-            }
-            const targetDir = path.join(bundleRoot, process.env.BUNDLE_DIR);
-            const matches = walk(targetDir).filter((f) => f.endsWith(process.env.BUNDLE_EXT));
-            if (matches.length !== 1) {
-              throw new Error(`Expected exactly 1 ${process.env.BUNDLE_EXT} installer under ${targetDir}, found ${matches.length}: ${matches.join(", ")}`);
-            }
-            const file = matches[0];
-            const bytes = fs.statSync(file).size;
-            console.log(`[desktop-matrix/${process.env.PLATFORM}] ${path.basename(file)}: ${bytes} B (${(bytes / 1e6).toFixed(3)} MB <= 80.000 MB)`);
-            if (bytes > LIMIT) {
-              throw new Error(`R5-G02 FAIL: installer ${file} is ${bytes} B > ${LIMIT} B`);
-            }
-          '
+          node tools/verify-desktop-bundle.mjs \
+            --platform "${{ matrix.platform }}" \
+            --bundle-dir "${{ matrix.bundle_dir }}" \
+            --ext "${{ matrix.ext }}"
       - name: Run headless Linux desktop smoke & 10-run TTI gate (xvfb-run)
         if: matrix.platform == 'linux'
         run: |

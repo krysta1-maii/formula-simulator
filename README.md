@@ -1,8 +1,8 @@
 # Formula Simulator · FS-01 桌面动态实验台
 
-`v0.10.1`（承接 `v0.10.0` 正交双状态机解耦、统一过程播控栏 `TimelineTransportBar` 与零 `E_BUSY` 架构，100% 闭环全栈独立代码审查 **35/35** 项发现并完成工程真值与跨平台交付加固）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先、跨平台车辆动力学工程实验台（**Rolling-Drum & 7-Post Rig + 四边界激励编排 + 独立过程播控条 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 双参调校热力图室**）。采用 **Rust/WASM + Tauri v2 `rayon` 多核双宿单源物理核（`FS02` `EpisodeBundleV1` 容器 + `FS01RPL5 v1.1` 去重回放）+ Three.js r180 WebGPU/TSL 纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 双状态机桌面工作台 + PWA 两代哈希离线缓存**，以 Windows / Linux / macOS 原生桌面软件为旗舰形态，同时保留本地浏览器直连与无头 CDP 自动化验收通道。
+`v0.10.2`（在 `v0.10.0` 正交双状态机与 `v0.10.1` 全栈独立审查 **35/35** 项闭环加固基础上，修复弹性储能图层误淡化外露悬挂并完成热力着色门控）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先、跨平台车辆动力学工程实验台（**Rolling-Drum & 7-Post Rig + 四边界激励编排 + 独立过程播控条 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 双参调校热力图室**）。采用 **Rust/WASM + Tauri v2 `rayon` 多核双宿单源物理核（`FS02` `EpisodeBundleV1` 容器 + `FS01RPL5 v1.1` 去重回放）+ Three.js r180 WebGPU/TSL 纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 双状态机桌面工作台 + PWA 两代哈希离线缓存**，以 Windows / Linux / macOS 原生桌面软件为旗舰形态，同时保留本地浏览器直连与无头 CDP 自动化验收通道。
 
-![FS-01 v0.10.1 桌面工作站总览](docs/assets/01-overview.png)
+![FS-01 v0.10.2 桌面工作站总览](docs/assets/01-overview.png)
 
 - **权威架构与施工文档**：
   - **`v0.10.1` 代码审查整改与工程真值加固施工计划（`WP-1`–`WP-6` 全部已交付 ✓，35/35 闭环）**：[`v0.10.1-remediation-plan.md`](docs/plan/v0.10.1-remediation-plan.md) · [`v0.10.0` 独立代码审查报告](docs/review/v0.10.0-code-review-2026-12-07.md)
@@ -10,14 +10,19 @@
   - `v0.9.0` 产品设计总纲与工作站重塑主册（`M0`–`M6` 已交付 ✓）：[下一代工作台设计方向](docs/plan/v2-workbench-and-sketch-direction.md) · [`v0.9.0-execution-plan.md`](docs/plan/v0.9.0-execution-plan.md)
   - **`v0.9.0` 实测产物体积与运行时基线表**：[**`docs/review/v0.9.0-performance-baseline.md`**](docs/review/v0.9.0-performance-baseline.md)
   - 跨语言二进制布局与协议（`v6` 84-`f64` 扩展 + `FS02` `EpisodeBundleV1`）：[下一代跨语言施工契约 v5](docs/plan/contracts.v5-nextgen.md)
-  - 总体物理与软件架构基线（含 **`§24` `v0.9.0`**、**`§25` `v0.10.0`** 与 **`§26` `v0.10.1` 质量加固交付记录**）：[DESIGN.md](DESIGN.md)
+  - 总体物理与软件架构基线（含 **`§24` `v0.9.0`**、**`§25` `v0.10.0`** 与 **`§26` `v0.10.1` / `v0.10.2` 交付记录**）：[DESIGN.md](DESIGN.md)
+  - **CI 流水线、本地门禁与发版校验手册**：[docs/ci.md](docs/ci.md)
   - 全仓文档索引：[docs/README.md](docs/README.md)
 
 > 旧单文件实现已封存于只读 Git 标签 `archive/v0.8.0-legacy`（可通过 `git checkout archive/v0.8.0-legacy` 或 `git show archive/v0.8.0-legacy:archive/v0.8.0-legacy/README.md` 查阅），永久物理真值基线锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`。
 
 ---
 
-## 核心特性（`v0.10.1` 质量加固与双状态机桌面工作站交付）
+## 核心特性（`v0.10.2` 双状态机桌面工作站与全栈工程加固）
+
+- **`v0.10.2` 3D 弹性储能图层隔离修复**：
+  - 移除外露悬挂叉臂/推拉杆/横拉杆/半轴的错误淡化逻辑，开启 ① 弹性储能层（`elasticLayer`）时外露悬挂严格保持不透明清晰轮廓；
+  - 扭杆与防倾杆热力着色及自发光由 `thermalMix` uniform 严格受 `elasticLayer` 门控（关闭时保留中性钢材与实时螺旋检扭纹），并缓存减震筒与限位块力确保暂停定格态切换图层即时刷新颜色。
 
 - **`v0.10.1` 全栈审查整改与工程真值加固（35/35 项全量闭环）**：
   - **物理真值与诊断口径统一**：静态工况统一有效初速 `v0 = 0`（禁用巡航定速），距离预反解明确区分抵达目标/刹停/60 s 时限不可达，三端统一松刹截止的制动距离算法，按四轮独立连续帧诊断抱死，顶栏失控告警严格单源化至权威 `summary.departure`；
@@ -60,7 +65,7 @@
   - Web 端在 `fs01-app-ready` 后空闲延迟注册 Service Worker，确定性预缓存全部 34 项本地产物并保持 `COOP/COEP/CORP` 跨源隔离与 `SharedArrayBuffer`；
   - Tauri v2 桌面端提供原生 `rayon` 多核后台扫掠与多预设二进制对比（`InvokeResponseBody::Raw`）、原生系统文件对话框（`.fs01replay`/`.csv`/`.json`/`.parquet`）与最小 `1280×800` 桌面窗口配置。
 
-![v0.10.1 桌面工作站、独立过程播控栏与图形画质弹窗](docs/assets/15-nextgen-workbench.png)
+![v0.10.2 桌面工作站、独立过程播控栏与图形画质弹窗](docs/assets/15-nextgen-workbench.png)
 
 ![右侧全高多栏示波器、跨调校预设二进制对比与 G-G 包络](docs/assets/16-nextgen-oscilloscope.png)
 
@@ -104,40 +109,44 @@ cd apps/desktop && cargo tauri build
 
 ### 验证、对拍与全量 CI 门禁
 
+完整 CI 流水线拓扑、缓存策略与分端门禁细则见 **[`docs/ci.md`](docs/ci.md)**。
+
 ```bash
-# Rust 工作区与桌面宿主单元测试
-cargo test --workspace --locked
+# 文档链接、版本一致性与工具链护栏
+npm run ci:docs
+
+# Rust 工作区 Clippy (-D warnings) 与单元测试
+npm run ci:rust
+cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
 
 # Rust 物理核 ↔ crates/fs01-parity-cli/golden/v0.8.0：先校验 75 项黄金文件 SHA-256 完整性（inspect），再执行六组物理容差差分对拍（3,404,178 项 0 分歧）+ verify-sweep
 npm run ci:parity
 
-# WASM 确定性单包构建与桌面防呆守卫 + Node 冒烟
+# WASM 确定性单包构建与 512 KiB 桌面防呆守卫 + Node 冒烟
 npm run ci:wasm
 
 # R2：离线资产管线单测、几何/体积/显存校验与双进程 22/22 SHA-256 确定性复建
 npm run ci:r2
 # （仅当修改资产源码时显式重新烘焙受控资产：npm run build:assets）
 
-# R3：全工作区类型/单测/构建 + WebGPU/WebGL2 渲染器与 60 轮生命周期零泄漏门禁
-npm run ci:r3
+# 全工作区类型检查、前端四包 Vitest 单测（去重已由 ci:r2 覆盖的资产单测）与生产构建
+npm run ci:r3:unit
 
-# R4：v0.10.1 桌面工作站（12/12）+ 多栏示波器与多轨对比（7/7）+ 32×32 热力图（8/8）+ UI 独立夹具（13/13）
-npm run ci:r4
+# 全量浏览器无头 CDP 门禁（WASM 浏览器 + R3 渲染器 + R4 工作站/示波器/热力图/UI 夹具 + R5 PWA 离线）
+npm run ci:browser
 
-# R5-2：跨平台 PWA 延迟离线与断网重载门禁（Linux / Windows / macOS 均支持，10/10）
-npm run ci:r5:pwa
+# 也可按阶段单独执行：
+npm run ci:r3            # ci:r3:unit + ci:r3:browser
+npm run ci:r4            # ci:r3:unit + ci:r4:browser（workbench / oscilloscope / sweep / ui:harness）
+npm run ci:r5:pwa        # 跨平台 PWA 延迟离线与断网重载门禁（10/10）
+npm run ci:r5:desktop    # Linux 专用 Tauri v2 .deb 打包、xvfb-run 10 轮冷启与真宿主 E2E
+npm run ci:r5            # ci:r5:pwa + ci:r5:desktop
 
-# R5-1：Linux 专用 Tauri v2 `.deb` 打包、xvfb-run 10 轮冷启动遥测与真宿主 E2E（Windows / macOS 请见下方跨平台桌面验证矩阵）
-npm run ci:r5:desktop
-
-# R5 组合门禁（按序运行 ci:r5:pwa + Linux 专用 ci:r5:desktop；非 Linux 宿主会在 ci:r5:desktop 前置给出平台适用说明与原生验证命令）
-npm run ci:r5
-
-# 统一全仓门禁（Linux 完整链路，按序串联 parity / wasm / r2 / r3 / r4 / r5）
+# 统一全仓门禁（Linux 完整链路，去重编排：docs / rust / parity / wasm / r2 / unit+build / browser / desktop）
 npm run ci
 
-# 基于 apps/web/dist 自动采集并校验全部 13 张 v0.10.1 桌面工作站高清预览图（docs/assets/*.png）
+# 基于 apps/web/dist 自动采集并校验全部 13 张官方桌面工作站高清预览图（docs/assets/*.png）
 npm run docs:capture
 ```
 
@@ -204,7 +213,7 @@ formula-simulator/
 ├── pnpm-workspace.yaml               # 前端多包 Workspace 配置
 ├── package.json                      # 根脚本与 Node LTS 约束（>=24.0.0 <27，pnpm@12.5.1）
 ├── .nvmrc                            # CI / 参考环境锁定 Node 24.22.1
-├── DESIGN.md                         # 总体设计基线、v0.8.0（§22）、扩展口（§23）、v0.9.0（§24）、v0.10.0（§25）与 v0.10.1 质量加固（§26）
+├── DESIGN.md                         # 总体设计基线、v0.8.0（§22）、扩展口（§23）、v0.9.0（§24）、v0.10.0（§25）与 v0.10.1/v0.10.2（§26）
 ├── crates/
 │   ├── fs01-math/                    # 确定性 f64 向量/四元数/V8 兼容标量数学与小规模线性求解器
 │   ├── fs01-physics/                 # 2026 F1 6-DOF 物理核、174-f64 帧打包、84-f64 遥测、周期分片求解器（FS02）与四边界激励
@@ -224,9 +233,9 @@ formula-simulator/
 │   │       ├── platform/             # Tauri 桌面 IPC/扫掠/周期求解/文件桥接与 PWA 延迟离线预缓存
 │   │       └── ui/                   # 工业三区组件（TopInstrumentBar/RigStagePane/TimelineTransportBar/BottomLeftBench/RightOscilloscopeColumn 等）
 │   └── desktop/                      # Tauri v2 混合桌面宿主（原生 rayon 扫掠 + fs01_solve_episode_bundle + 文件 I/O）
-├── tools/                            # 原生 CDP 自动化验证、UI 独立夹具与 13 张 v0.10.1 官方截图采集脚本
-├── .github/workflows/                # Node 24.22.1 Web/Rust CI 与 Linux/macOS/Windows 三端 Tauri 构建矩阵
-└── docs/                             # 文档索引（README.md）、assets/（13 张 v0.10.1 预览图）、plan/、review/ 与 archive/
+├── tools/                            # 原生 CDP 自动化验证、UI 独立夹具、文档/打包守卫与 13 张官方截图采集脚本
+├── .github/                          # GitHub Actions CI 工作流（workflows/ci.yml）与复用复合动作（actions/*）
+└── docs/                             # 文档索引（README.md）、CI 手册（ci.md）、assets/（13 张预览图）、design/、plan/、review/ 与 archive/
 ```
 
 ---

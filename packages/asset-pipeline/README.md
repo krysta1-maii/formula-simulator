@@ -8,7 +8,7 @@
 
 ~~~sh
 pnpm install --frozen-lockfile
-npm run build:assets:r2
+npm run build:assets
 pnpm --dir packages/asset-pipeline verify
 pnpm --dir packages/asset-pipeline verify:deterministic
 ~~~
@@ -35,8 +35,8 @@ node packages/asset-pipeline/src/verify-assets.mjs --assets target/my-assets
   - **UV 反量化规则**（`sourceStats.uvQuantizationByRole`）：`closedShell` 为 `originalUV = storedUV * 16 - 8`；`decalPatch` 按 glTF 顶向下 `TEXCOORD_0.y = 1 - v` 导出（`scale=[1,1], offset=[0,0]`）；`detailMesh` 按各节点动态 AABB `uvQuantization` 还原。
   - **变形分区与切线变换**：标准 7 区 `_ZONE_ID ∈ 0..6`；`rear-wing-decal` 使用 `zoneId = 255`（`coordinateSpace: "rear-wing-flap2-local"`，`parentNode: "rear-wing-flap2"`，枢轴元数据 `basePosition: [-2.248, 0.872, 0]`、`baseAngle: -0.34`、`aeroScale: 0.88`，完整世界变换 `T([basePosition[0]+dRear, ...]) · Rz(baseAngle + aeroAngle*aeroScale) · diag(1,1,rearSpanScale) · p_local`）；`rear-floor-stays` 使用 `zoneId = 254`（`deformationMode: "dual-anchor-sweep"`）配合逐顶点 `_ZONE_WEIGHT ∈ [0, 1]` 在 `bridge (6)`（`zInsetM = -0.004`）与 `bodyRearBridge (2)`（`refAbsZ = 0.3674762547016144`）双锚点标架间变换（完整位置/法线/切线公式见 `dualZone`）；切线由 `deformation.mjs` 导出的 `deformTangent` 按雅可比正交变换并保留 handedness $w$。
   - **贴花混合与百叶边界**：7 组文字贴花通过节点 `atlasBinding` 显式指向图集区域，GLB 材质声明 `alphaMode: "BLEND"`，清单 `renderHints` 标注 `blendMode: "straight-alpha"`、`premultipliedAlpha: false`、`depthWrite: false` 与 `polygonOffset: { factor: -1, units: -1 }`，R3 按 `atlasUV = uv * uvSize + uvTopLeft` 采样（可配 `uvClamp` 与 `maxSafeMipLevel: 4`）；11 组非文字贴花 `atlasBinding: null`、`alphaMode: "OPAQUE"`。17 组投射贴花经三射线奇偶校验、活动后翼贴花经 65 点解析底面校验，18/18 均满足 `quantizedBuriedVertices === 0`。`sidepod-louvers` 与 `engine-cover-louvers` 按 `bodyRearBridge` 连续拉伸（极限轴距最大偏离 `<= 7.0 mm`，实测 `6.83 mm`，已写入契约边界）。
-- **`textures/*.ktx2`**：20 张 POT 完整 mip 链 KTX2，统一顶左纹素（`texelOrigin: "top-left"`、`flipY: false`）。对于非 GLB 运行时底向上 UV 网格（如 `steeringOled`、`vernierDial`、`baseGauge`、`tyreSidewall`、`tyreSidewallSub`、`padPlate`），R3 消费时必须显式应用 `v' = 1.0 - v`。
-  - 7 张双轴平铺纹理（`asphalt`/`provingGround`/`carbon`/`carbonBump`/`rubber`/`rubberBump`/`radiatorCore`）声明 `sampler.wrapS = wrapT = "repeat"`，`torsionStripe` 保持 `wrapS = "repeat"` / `wrapT = "clamp-to-edge"`，其余为 `"clamp-to-edge"`。
+- **`textures/*.ktx2`**：19 张 POT 完整 mip 链 KTX2（含 1 个 GLB、19 张 `.ktx2`、1 个 `studio-env.bin` 与 1 份 `manifest.v1.json`，共 22 项受控资产；原室外试验场 `provingGround.ktx2` 已随 `v0.9.0` 单台架收敛移除），统一顶左纹素（`texelOrigin: "top-left"`、`flipY: false`）。对于非 GLB 运行时底向上 UV 网格（如 `steeringOled`、`vernierDial`、`baseGauge`、`tyreSidewall`、`tyreSidewallSub`、`padPlate`），R3 消费时必须显式应用 `v' = 1.0 - v`。
+  - 6 张双轴平铺纹理（`asphalt`/`carbon`/`carbonBump`/`rubber`/`rubberBump`/`radiatorCore`）声明 `sampler.wrapS = wrapT = "repeat"`，`torsionStripe` 保持 `wrapS = "repeat"` / `wrapT = "clamp-to-edge"`，其余为 `"clamp-to-edge"`。
   - `decalAtlas.ktx2`（`1024×2048`，UASTC+Zstd）含 8 个子区（合并同构左右 `sidepod-26`），提供 `>= 16 px` 外边距与 `>= 32 px` 区间隔离带（4×4 块对齐、零边界裁切），清单记录 `sourceWidth`/`sourceHeight` 与打包区域尺寸，`padPlate` 不绑定到车身。
   - `carbonNormal.ktx2`：Linear UASTC+Zstd，`gpuFormat: { desktop: "BC7", mobile: "ASTC_4x4" }`、`isNormalMap: true`、`normalYConvention: "opengl"`（`+Y = up`），单频 `cell=16` 织纹与 `carbon`/`carbonBump` 同源。
   - `carbonPbr.ktx2`：Linear UASTC+Zstd，`R = anisotropy`、`G = roughness`、`B = metallic`（`pbrEncoding: "gltf-roughness-g-metallic-b-anisotropy-r"`、`valueSpace: "absolute"`，`metallic ∈ [0.06, 0.10]` 匹配原 `0.08`，`roughness ∈ [0.24, 0.51]`），同源 `cell=16` 织纹。

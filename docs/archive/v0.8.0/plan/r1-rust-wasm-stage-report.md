@@ -30,7 +30,7 @@
 
 | 提交 | 内容 |
 | --- | --- |
-| `0f649ba` | `docs(contract)`: 校准 [contracts.v5-nextgen.md](file:///home/andyk/.gemini/antigravity/worktrees/formula-simulator/commit_execution_issues/docs/plan/contracts.v5-nextgen.md) v5.1 标量扫掠门禁（6C/12T 8 线程 `<= 850 ms`，Web 4-Worker Pool `<= 2200 ms`）与浏览器生命周期内存协议，并归档 [r1.1-remediation-plan.md](file:///home/andyk/.gemini/antigravity/worktrees/formula-simulator/commit_execution_issues/docs/plan/r1.1-remediation-plan.md)。 |
+| `0f649ba` | `docs(contract)`: 校准 [contracts.v5-nextgen.md](../../../../docs/plan/contracts.v5-nextgen.md) v5.1 标量扫掠门禁（6C/12T 8 线程 `<= 850 ms`，Web 4-Worker Pool `<= 2200 ms`）与浏览器生命周期内存协议，并归档 `docs/plan/r1.1-remediation-plan.md`。 |
 | `e1cbad7` | `fix(physics)`: 统一回放 53 位安全整数种子并去重 `fs01-math` / `tire` / `trim` 三份 V8 数学核。 |
 | `5168a65` | `perf(physics)`: 启用硬件 `sqrt`、四轮锁步 AoSoA 求解、`evaluate_sim_into` / `solve_corner_into` 就地求值、样本边界缓存复用与跨格悬架几何共享。 |
 | `e1a2f2e` | `refactor(wasm)`: 从 WASM 目标彻底剥离 `serde`/`serde_json`，改为轻量 `json_lite`（`ryu` + `itoa`）编解码并修整 `build.sh` 与函数体积轮廓。 |

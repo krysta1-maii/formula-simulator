@@ -1,9 +1,9 @@
 # 方程式赛车动力学模拟器：设计基线、动力学实现与实验台演进架构
 
-- 文档版本：v0.10.1（全栈独立代码审查整改与工程真值加固：100% 闭环 `v0.10.0` 35/35 项审查发现，涵物理真值与诊断单源化、双状态机原子回滚与只读门禁、`FS01RPL5 v1.1` 去重 6,001 帧后台异步导出、3D 局部拾取/负行程凹槽/GPU 生命周期、Worker 静默、Tauri Rayon 取消令牌、PWA 两代哈希缓存与交付门禁收敛）
+- 文档版本：v0.10.2（在 `v0.10.1` 35/35 全栈独立代码审查整改与工程真值加固基础上，修复弹性储能图层误淡化外露悬挂并完成热力着色门控）
 - 文档日期：2026-12-07
 - 项目性质：个人兴趣向 F1 车辆动力学交互实验台项目
-- 设计状态：**`v0.10.1` 代码审查整改与工程真值加固里程碑（`WP-1`–`WP-6`，35/35 项发现归零）已全量闭环并正式交付**（详见 **第 26 节**；`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，**第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）代码审查整改与工程真值加固最终交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
+- 设计状态：**`v0.10.2`（承接 `v0.10.1` `WP-1`–`WP-6` 35/35 项全量闭环与 `v0.10.2` 渲染图层隔离修复）已正式交付**（详见 **第 26 节**；`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，**第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）质量加固与 `v0.10.2` 渲染图层修复交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
 
 ## 1. 项目定位
 
@@ -951,6 +951,11 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
    - `packages/asset-pipeline/src/build.mjs` 增加输出目录归属护栏；`ci:parity` 前置 `inspect --golden` 校验 75 项黄金文件 SHA-256；`verify-r5-pwa.mjs` 改为 `process.execPath` 直启 Vite 且在 `finally` 落盘报告；`cdp.mjs` 区分示波器合法 2D 降级画布，`gate-report.mjs` 按 `report.ok` 输出真实状态，并校准跨平台桌面验证矩阵。
 6. **`WP-6` · `v0.10.1` 版本收口、官方截图刷新与全量串行门禁终验**：
    - 全仓包、Rust Crate、`Cargo.lock` 与离线资产清单统一升至 **`0.10.1`**，修复真实浏览器门禁捕获的 `FanCurveEditor.tsx` `program` 声明顺序 TDZ 缺陷，刷新全部 13 张官方 `1440×900` 预览图并串行通过全部 16 项全仓门禁（Rust Clippy 0 告警、Rust 单测 `249+16` 全通、75 项黄金文件 SHA-256 全通 + **`3,404,178` 项比较 `0` 分歧**、`fs01_wasm_bg.wasm` `413,649 B` raw / `182,415 B` gzip、资产 `22/22` SHA-256 确定性复建、前端 Vitest `513` + `asset-pipeline` `65` 全通、`wasm:browser` `18/18`、`r3:browser` `24/24` + `fallback` `5/5`、`r4:workbench` `12/12`、`r4:oscilloscope` `7/7`、`r4:sweep` `8/8`、`ui:harness` `13/13`、`r5:pwa` `10/10`）。
+
+### 26.1 `v0.10.2` 弹性储能图层隔离与着色门控增量修复（`a610937`）
+
+- **解除外露悬挂误淡化**：移除 `packages/renderer/src/suspension.ts` 中 `wishboneMaterial` 与 `rodMaterial` 的 `outerFadeUniform` / `dimOuter` 不透明度衰减逻辑，确保开启 ① 弹性储能层（`elasticLayer`）时外露双叉臂、推拉杆、转向横拉杆与传动半轴严格保持不透明。
+- **热力着色与减震/限位力实时门控**：在 `packages/renderer/src/shaders/torsionBar.ts` 中引入 `thermalMix` uniform，使扭杆与防倾杆热力应力着色及自发光严格受 `elasticLayer` 开关控制（关闭时保持中性钢色与实时螺旋检扭纹）；缓存最近一帧的减震阻尼力与限位力，使暂停定格态下切换 `elasticLayer` 立即刷新对应颜色；同步升级全仓版本号至 **`0.10.2`**。
 
 
 

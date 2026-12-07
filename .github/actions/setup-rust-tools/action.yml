@@ -1,0 +1,86 @@
+name: Setup Rust toolchain and CLIs
+description: Install Rust stable with clippy and wasm32 target, restore Swatinem/rust-cache for Cargo workspaces, and install pinned wasm-bindgen-cli / tauri-cli outside target/.
+inputs:
+  wasm-bindgen-version:
+    description: Locked wasm-bindgen-cli version matching Cargo.lock.
+    required: false
+    default: '0.2.130'
+  install-wasm-bindgen:
+    description: Whether to cache and install wasm-bindgen-cli.
+    required: false
+    default: 'true'
+  tauri-cli-version:
+    description: Locked tauri-cli version.
+    required: false
+    default: '2.13.0'
+  install-tauri-cli:
+    description: Whether to cache and install tauri-cli.
+    required: false
+    default: 'false'
+  rust-cache-key:
+    description: Extra cache key suffix for Swatinem/rust-cache.
+    required: false
+    default: ''
+  rust-cache-workspaces:
+    description: Cargo workspaces and target directories for Swatinem/rust-cache.
+    required: false
+    default: '.'
+runs:
+  using: composite
+  steps:
+    - name: Set up Rust stable, clippy & wasm32 target
+      shell: bash
+      run: |
+        rustup toolchain install stable --profile minimal --no-self-update
+        rustup default stable
+        rustup component add clippy
+        rustup target add wasm32-unknown-unknown
+        rustc --version
+        cargo --version
+        cargo clippy --version
+    - name: Cache Rust dependencies and target artifacts
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        key: ${{ inputs.rust-cache-key }}
+        workspaces: ${{ inputs.rust-cache-workspaces }}
+        cache-bin: false
+    - name: Cache wasm-bindgen-cli
+      if: ${{ inputs.install-wasm-bindgen == 'true' }}
+      id: cache-wasm-bindgen
+      uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
+      with:
+        path: ${{ runner.temp }}/fs01-rust-tools/wasm-tools
+        key: ${{ runner.os }}-${{ runner.arch }}-wasm-bindgen-cli-${{ inputs.wasm-bindgen-version }}
+    - name: Install wasm-bindgen-cli
+      if: ${{ inputs.install-wasm-bindgen == 'true' && steps.cache-wasm-bindgen.outputs.cache-hit != 'true' }}
+      shell: bash
+      env:
+        TOOLS_ROOT: ${{ runner.temp }}/fs01-rust-tools
+      run: |
+        cargo install wasm-bindgen-cli --version "${{ inputs.wasm-bindgen-version }}" --locked --root "${TOOLS_ROOT}/wasm-tools"
+        "${TOOLS_ROOT}/wasm-tools/bin/wasm-bindgen" --version
+    - name: Cache tauri-cli
+      if: ${{ inputs.install-tauri-cli == 'true' }}
+      id: cache-tauri-cli
+      uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
+      with:
+        path: ${{ runner.temp }}/fs01-rust-tools/tauri-cli
+        key: ${{ runner.os }}-${{ runner.arch }}-tauri-cli-${{ inputs.tauri-cli-version }}
+    - name: Install tauri-cli
+      if: ${{ inputs.install-tauri-cli == 'true' && steps.cache-tauri-cli.outputs.cache-hit != 'true' }}
+      shell: bash
+      env:
+        TOOLS_ROOT: ${{ runner.temp }}/fs01-rust-tools
+      run: cargo install tauri-cli --version "${{ inputs.tauri-cli-version }}" --locked --root "${TOOLS_ROOT}/tauri-cli"
+    - name: Add cached Rust CLIs to PATH
+      if: ${{ inputs.install-wasm-bindgen == 'true' || inputs.install-tauri-cli == 'true' }}
+      shell: bash
+      env:
+        TOOLS_ROOT: ${{ runner.temp }}/fs01-rust-tools
+      run: |
+        if [ "${{ inputs.install-wasm-bindgen }}" = "true" ]; then
+          echo "${TOOLS_ROOT}/wasm-tools/bin" >> "$GITHUB_PATH"
+        fi
+        if [ "${{ inputs.install-tauri-cli }}" = "true" ]; then
+          echo "${TOOLS_ROOT}/tauri-cli/bin" >> "$GITHUB_PATH"
+        fi

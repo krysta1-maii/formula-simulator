@@ -1,0 +1,58 @@
+name: Setup Node.js and pnpm
+description: Install pinned Node.js, pnpm from packageManager, cache pnpm store, and optionally install workspace dependencies.
+inputs:
+  node-version:
+    description: Explicit Node.js version; defaults to .nvmrc when empty.
+    required: false
+    default: ''
+  install:
+    description: Run pnpm install --frozen-lockfile after setup.
+    required: false
+    default: 'true'
+  engine-strict:
+    description: Pass engine-strict setting for cross-major Node checks.
+    required: false
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js from .nvmrc
+      if: ${{ inputs.node-version == '' }}
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version-file: '.nvmrc'
+    - name: Set up explicit Node.js version
+      if: ${{ inputs.node-version != '' }}
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: ${{ inputs.node-version }}
+    - name: Install pnpm from packageManager
+      shell: bash
+      env:
+        npm_config_engine_strict: ${{ inputs.engine-strict }}
+      run: |
+        npm install -g "$(node -p 'require("./package.json").packageManager')"
+        pnpm --version
+    - name: Resolve pnpm store path
+      if: ${{ inputs.install == 'true' }}
+      id: pnpm-store
+      shell: bash
+      run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+    - name: Cache pnpm store
+      if: ${{ inputs.install == 'true' }}
+      uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: ${{ runner.os }}-${{ runner.arch }}-pnpm-store-${{ hashFiles('pnpm-lock.yaml') }}
+        restore-keys: |
+          ${{ runner.os }}-${{ runner.arch }}-pnpm-store-
+    - name: Install workspace dependencies
+      if: ${{ inputs.install == 'true' && inputs.engine-strict == 'true' }}
+      shell: bash
+      run: pnpm install --frozen-lockfile
+    - name: Install workspace dependencies without engine-strict
+      if: ${{ inputs.install == 'true' && inputs.engine-strict == 'false' }}
+      shell: bash
+      env:
+        npm_config_engine_strict: 'false'
+      run: pnpm install --frozen-lockfile --config.engine-strict=false

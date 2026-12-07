@@ -11,6 +11,7 @@ import { startStaticServer as startLocalStaticServer } from './lib/static-server
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const DIST_DIR = resolve(ROOT, 'apps/web/dist');
 const DEFAULT_DOCS_DIR = resolve(ROOT, 'docs/assets');
+const APP_VERSION = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')).version;
 
 export const CAPTURE_TARGETS = Object.freeze([
   '01-overview.png',
@@ -533,7 +534,7 @@ async function main() {
       console.log(`  captured 04-export.png (poster ${info.width}x${info.height}, ${(info.bytes / 1024).toFixed(1)} KiB)`);
     }
 
-    desktop.assertZeroErrors('desktop v0.10.1 capture');
+    desktop.assertZeroErrors(`desktop v${APP_VERSION} capture`);
     await desktop.close();
     desktop = null;
 
@@ -542,7 +543,7 @@ async function main() {
     }
 
     publishCaptureRun(run, outputDir, targets);
-    console.log(`ALL ${targets.length} v0.10.1 DESKTOP WORKSTATION SCREENSHOTS CAPTURED AND VERIFIED -> ${outputDir}`);
+    console.log(`ALL ${targets.length} v${APP_VERSION} DESKTOP WORKSTATION SCREENSHOTS CAPTURED AND VERIFIED -> ${outputDir}`);
   } finally {
     if (desktop) await desktop.close();
     await server.close();

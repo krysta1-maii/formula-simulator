@@ -2,9 +2,9 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 基线版本 | `0.8.0`（提交 `3ef35ad` 物理/造型真值基线）；**全部阶段 `R0`、`R1`（含 `R1.1`）、`R2`（含 `R2.1`）、`R3`（含 `R3.1`）、`R4`（含 `R4.1`）与 `R5`（`R5-0`～`R5-3`）均已全量闭环收口**（见 [`r1-rust-wasm-stage-report.md`](r1-rust-wasm-stage-report.md)、[`r2-asset-pipeline-stage-report.md`](r2-asset-pipeline-stage-report.md)、[`r3-renderer-stage-report.md`](r3-renderer-stage-report.md)、[`r4-workbench-stage-report.md`](r4-workbench-stage-report.md)、[`r5-desktop-cutover-stage-report.md`](r5-desktop-cutover-stage-report.md)） |
+| 基线版本 | `0.8.0`（提交 `3ef35ad` 物理/造型真值基线）；**全部阶段 `R0`、`R1`（含 `R1.1`）、`R2`（含 `R2.1`）、`R3`（含 `R3.1`）、`R4`（含 `R4.1`）与 `R5`（`R5-0`～`R5-3`）均已全量闭环收口**（见 [`r1-rust-wasm-stage-report.md`](../archive/v0.8.0/plan/r1-rust-wasm-stage-report.md)、[`r2-asset-pipeline-stage-report.md`](../archive/v0.8.0/plan/r2-asset-pipeline-stage-report.md)、[`r3-renderer-stage-report.md`](../archive/v0.8.0/plan/r3-renderer-stage-report.md)、[`r4-workbench-stage-report.md`](../archive/v0.8.0/plan/r4-workbench-stage-report.md)、[`r5-desktop-cutover-stage-report.md`](../archive/v0.8.0/plan/r5-desktop-cutover-stage-report.md)） |
 | 目标版本 | 仍保持 `v0.8.0`（本轮次世代全栈工程架构重构已正式收口切换，版本号维持 `v0.8.0`，不升级至 `v1.0.0`）→ 后续 `0.9.0+`（承接原 P4 高阶物理与工具链扩展口，见 [`DESIGN.md` §23](../../DESIGN.md)） |
-| 计划与修订 | 初版 2026-11-29；`v5.1`（`R1.1-0`）校准标量保序扫掠与生命周期内存门禁；`v5.2`（`R2-0`，2026-12-01）归档主册并校准 R2 离线资产预算、拓扑分类与跨阶段门禁归属；2026-12-01 补充 `R5` 阶段 Node LTS 基线切换与离线压缩确定性解耦计划，并明确本轮重构收口版本号维持 `v0.8.0`（不进 `v1.0.0`）；2026-12-02 依次闭环 `R4`（`R4-0`～`R4-3` + `R4.1` 整改收口 `38387ae`）、`R5-0`（契约 `v5.4` 与跨引擎底座校准 `0c43497`）、`R5-1`（Tauri v2 混合桌面宿主 `f72dca2`）、`R5-2`（PWA 延迟离线缓存 `70bae9f`）、`R5-3a`（资产管线内聚与确定性 Rust WASM `zlib` `1997df9`）及 `R5-3b/3c`（旧链归档至 `archive/v0.8.0-legacy/`、Node `24.22.1` LTS 与三平台 CI 矩阵、次世代文档与 17 张高清预览图收口），并归档终验总报告 [`r5-desktop-cutover-stage-report.md`](r5-desktop-cutover-stage-report.md) |
+| 计划与修订 | 初版 2026-11-29；`v5.1`（`R1.1-0`）校准标量保序扫掠与生命周期内存门禁；`v5.2`（`R2-0`，2026-12-01）归档主册并校准 R2 离线资产预算、拓扑分类与跨阶段门禁归属；2026-12-01 补充 `R5` 阶段 Node LTS 基线切换与离线压缩确定性解耦计划，并明确本轮重构收口版本号维持 `v0.8.0`（不进 `v1.0.0`）；2026-12-02 依次闭环 `R4`（`R4-0`～`R4-3` + `R4.1` 整改收口 `38387ae`）、`R5-0`（契约 `v5.4` 与跨引擎底座校准 `0c43497`）、`R5-1`（Tauri v2 混合桌面宿主 `f72dca2`）、`R5-2`（PWA 延迟离线缓存 `70bae9f`）、`R5-3a`（资产管线内聚与确定性 Rust WASM `zlib` `1997df9`）及 `R5-3b/3c`（旧链归档至 `archive/v0.8.0-legacy/`、Node `24.22.1` LTS 与三平台 CI 矩阵、次世代文档与 17 张高清预览图收口），并归档终验总报告 [`r5-desktop-cutover-stage-report.md`](../archive/v0.8.0/plan/r5-desktop-cutover-stage-report.md) |
 | 总体框架 | **方案 B：Rust 确定性物理与配平核心（编译至 WebAssembly SIMD & 原生多线程双目标）+ Vite/TypeScript Monorepo + Three.js WebGPU/TSL 次世代渲染管线 + `.glb`/`.ktx2` 离线烘焙资产 + SolidJS 细粒度信号工作台 & GPU 示波器 + Tauri v2 跨平台桌面客户端** |
 | 设计依据 | [`DESIGN.md`](../../DESIGN.md) 第 20–21 节、[`contracts.v5-nextgen.md`](contracts.v5-nextgen.md)、[`contracts.v4.md`](../archive/plan/contracts.v4.md)、[`f1-test-rig-plan.md`](f1-test-rig-plan.md) |
 | 核心承诺 | **物理数值零退化**（与 `0.8.0` 黄金参考核逐模块对拍通过）、**高价值几何造型与算法最大化复用**、**Web PWA 与原生桌面双端同源交付**、**重构期并轨推进零停机窗口** |
@@ -196,13 +196,13 @@ flowchart LR
 
 ### 阶段 R1（含 R1.1 收口）：Rust 核心物理与配平引擎实现及逐位对拍闭环（已完成 ✓）
 
-详见 [`r1-rust-wasm-stage-report.md`](r1-rust-wasm-stage-report.md) 与 [`r1.1-remediation-plan.md`](r1.1-remediation-plan.md)。六组对拍全部 `0` 分歧（`maxAbs = 0.0`），WASM 产物 `gzip = 122,484 B <= 120 KiB`，6C/12T 参考机 8 线程 `32×32×3000` 扫掠 `666.74 ms <= 850 ms`，Chrome 156 4-Worker Pool 扫掠 `2,145.12 ms <= 2,200 ms`（`droppedFrames = 0`），生命周期内存斜率 `< 70 B/轮 < 512 B/轮`。
+详见 [`r1-rust-wasm-stage-report.md`](../archive/v0.8.0/plan/r1-rust-wasm-stage-report.md) 与 [`r1.1-remediation-plan.md`](../archive/v0.8.0/plan/r1.1-remediation-plan.md)。六组对拍全部 `0` 分歧（`maxAbs = 0.0`），WASM 产物 `gzip = 122,484 B <= 120 KiB`，6C/12T 参考机 8 线程 `32×32×3000` 扫掠 `666.74 ms <= 850 ms`，Chrome 156 4-Worker Pool 扫掠 `2,145.12 ms <= 2,200 ms`（`droppedFrames = 0`），生命周期内存斜率 `< 70 B/轮 < 512 B/轮`。
 
 ---
 
 ### 阶段 R2：离线资产管线现代化（`.glb` Meshopt + `.ktx2` BasisU + 确定性环境包，已完成 ✓）
 
-**施工状态**：R2-1 与 R2-2 已完成全部纯离线门禁、81 组尺寸矩阵及双进程逐文件 SHA-256 复建，实测证据见 [`r2-asset-pipeline-stage-report.md`](r2-asset-pipeline-stage-report.md)。
+**施工状态**：R2-1 与 R2-2 已完成全部纯离线门禁、81 组尺寸矩阵及双进程逐文件 SHA-256 复建，实测证据见 [`r2-asset-pipeline-stage-report.md`](../archive/v0.8.0/plan/r2-asset-pipeline-stage-report.md)。
 
 **阶段目标**：在不依赖 R3 浏览器渲染器与 R5 桌面宿主的前提下，最大化复用 `tools/build-car-asset.mjs` 的 2026 FIA F1 九分件高精造型与 `20-car.js` / `10-scene.js` 全部程序化贴花与纹理设计，将耗时几何分裂、射线贴合、表面附着件定位、25 项程序化贴图绘制与软灯箱环境积分彻底前移至构建期确定性管线。
 
@@ -216,7 +216,7 @@ flowchart LR
 
 ### 阶段 R3（含 R3.1 整改收口）：Three.js WebGPU / TSL 次世代渲染引擎与 GPU 变形（`packages/renderer`，已完成 ✓）
 
-**施工状态**：`R3-1 ~ R3-4` 与 `R3.1-1 ~ R3.1-6` 全部整改与 26/26 无头 Chrome CDP + 真实 WASM 门禁已闭环（`19bb3e7`），详见 [`r3-renderer-stage-report.md`](r3-renderer-stage-report.md) 与 [`r3.1-remediation-plan.md`](r3.1-remediation-plan.md)。
+**施工状态**：`R3-1 ~ R3-4` 与 `R3.1-1 ~ R3.1-6` 全部整改与 26/26 无头 Chrome CDP + 真实 WASM 门禁已闭环（`19bb3e7`），详见 [`r3-renderer-stage-report.md`](../archive/v0.8.0/plan/r3-renderer-stage-report.md) 与 [`r3.1-remediation-plan.md`](../archive/v0.8.0/plan/r3.1-remediation-plan.md)。
 
 **阶段目标**：升级至 Three.js r170+ `WebGPURenderer`（自动回退 WebGL2），消费 R2 受控资产清零客户端启动烘焙，用 GPU 着色器接管参数化底盘变形与扭杆检扭，通过合批压降 Draw Calls，并落地次世代工业数字孪生光影与物理特效。
 
@@ -231,10 +231,10 @@ flowchart LR
 
 ### 阶段 R4（含 R4.1 整改收口）：SolidJS 细粒度信号工作台、GPU 示波器与调校热力图（`apps/web` & `packages/oscilloscope`，已完成 ✓）
 
-**施工状态**：`R4-0`（`d6e4338`）、`R4-1`（`39588ce`）、`R4-2`（`fa33119`）、`R4-3`（`073b368`）及 **`R4.1` 审阅整改收口**（闭环 [`r4-review-2026-12-02.md`](../review/r4/r4-review-2026-12-02.md) 全部 5 P0 / 21 P1 / 19 项去重 P2 与 P3 清理，详见 **[`r4.1-remediation-plan.md`](r4.1-remediation-plan.md)**）已全部完成并通过全量串行门禁复验，正式解除 `NO-GO for R5`；完整实测记录与 `DEFERRED_NO_HW_GPU` 边界说明见 **[`r4-workbench-stage-report.md`](r4-workbench-stage-report.md)**：
+**施工状态**：`R4-0`（`d6e4338`）、`R4-1`（`39588ce`）、`R4-2`（`fa33119`）、`R4-3`（`073b368`）及 **`R4.1` 审阅整改收口**（闭环 [`r4-review-2026-12-02.md`](../archive/v0.8.0/review/r4/r4-review-2026-12-02.md) 全部 5 P0 / 21 P1 / 19 项去重 P2 与 P3 清理，详见 **[`r4.1-remediation-plan.md`](../archive/v0.8.0/plan/r4.1-remediation-plan.md)**）已全部完成并通过全量串行门禁复验，正式解除 `NO-GO for R5`；完整实测记录与 `DEFERRED_NO_HW_GPU` 边界说明见 **[`r4-workbench-stage-report.md`](../archive/v0.8.0/plan/r4-workbench-stage-report.md)**：
 - **R4.1 终验核心门禁实测摘要（2026-12-02，锁定 `Node v22.22.1` + Headless Chrome 156 WebGPU `google/swiftshader`）**：`cargo test --workspace --locked` `184 passed`（`fs01-wasm` `31/31`）、`fs01-wasm` 确定性 `gzip -9 -cn < = 146,939 B <= 147,456 B`（余量 `517 B`，42 raw + 42 bound + Node 冒烟）、`pnpm -r typecheck` 5/5 0 errors、`pnpm -r test` **268 pass**（`49 + 88 + 21 + 58 + 52`，1 skip）、`pnpm -r build` 5/5 通过且 `asset-pipeline` 解耦不写脏 R2 目录、`npm run build:check` 完好、`ci:r2` `23/23` SHA-256 零差异（22 项二进制资产 0 改动）、`ci:r3` PASS（60 轮 `0` 泄漏，斜率 `-563.9 B/cycle < 512`）、`ci:r4:workbench` **23/23**（20 轮冷启 nearest-rank `shellReadyP95 = 212.41 ms <= 220 ms`、真实 330 帧 WASM 遥测 `median = 0.045 ms / p95 = 0.110 ms`、DOM vs WASM 真值一致、`+10.000/-10.000 ms` 精确步进、真实 `window.resize`、`*` 831 元素 0 模糊）、`ci:r4:oscilloscope` **10/10**（6,000 帧 30 预热 + 60 实测：波形 `p95 = 0.350 ms` / 摩擦圆 `p95 = 0.245 ms` / `longTasks = []`、真实 UI 交互与三类负例全过）、`ci:r4:sweep` **9/9**（完整契约 `32×32 6.0 s / 3,000 步` 并发扫掠 **`2,489.8 ms <= 2,800 ms`**、Carpet CPU `p95 = 0.605 ms`、精确格点 `(22, 8)` `bitExact` + `staticFeatures` 刷新、`E_STALE_REVISION` 拒收、`longTasks = []`）；`ci:r4` 已正式接入根 `npm run ci` 与 `.github/workflows/ci.yml`（依赖硬件光栅的墙钟指标按 §13 诚实标 `DEFERRED_NO_HW_GPU`）。
 
-**前置与施工纪律（已闭环 [`r4-gate-review-2026-12-01.md`](../review/r4/r4-gate-review-2026-12-01.md) `R4-G01`～`R4-G08`）**：按契约 §14.2 先行完成 `R4-0`（[`contracts.v5-nextgen.md`](contracts.v5-nextgen.md) 升至 `v5.3` 并同步 `@fs01/protocol`、`fs01-wasm` 与 Worker 底座），再依次闭环 `R4-1`、`R4-2`、`R4-3`。
+**前置与施工纪律（已闭环 [`r4-gate-review-2026-12-01.md`](../archive/v0.8.0/review/r4/r4-gate-review-2026-12-01.md) `R4-G01`～`R4-G08`）**：按契约 §14.2 先行完成 `R4-0`（[`contracts.v5-nextgen.md`](contracts.v5-nextgen.md) 升至 `v5.3` 并同步 `@fs01/protocol`、`fs01-wasm` 与 Worker 底座），再依次闭环 `R4-1`、`R4-2`、`R4-3`。
 
 | 批次 | 工作内容 | 涉及主要模块 | 出口验收门禁 |
 | --- | --- | --- | --- |
@@ -254,8 +254,8 @@ flowchart LR
 
 ### 阶段 R5：Tauri v2 跨平台桌面封装、全量验收切换与 `v0.8.0` 重构收口（`apps/desktop` & Cutover，已完成 ✓）
 
-**施工状态**：`R5-0`（`0c43497`）、`R5-1`（`f72dca2`）、`R5-2`（`70bae9f`）、`R5-3a`（`1997df9`）及 `R5-3b/3c`（旧链归档 `archive/v0.8.0-legacy/`、Node `24.22.1` LTS 与三平台 CI 矩阵、次世代 17 张高清预览图与文档收口）已全部闭环并通过独立复验，详见 **[`r5-desktop-cutover-stage-report.md`](r5-desktop-cutover-stage-report.md)**：
-- **`R5-0`（`0c43497` ✓）**：归档 [`r5-gate-review-2026-12-02.md`](../review/r5/r5-gate-review-2026-12-02.md)（`R5-G01`～`R5-G08`），契约升至 `v5.4`，落地 `crossBackend` 跨引擎扫掠校验（同后端 `0 ULP` / 跨引擎 `< 1e-6`）、WASM 单包 `<= 148 KiB` 门限与 `tools/browser-runner.mjs` 惰性导入解耦。
+**施工状态**：`R5-0`（`0c43497`）、`R5-1`（`f72dca2`）、`R5-2`（`70bae9f`）、`R5-3a`（`1997df9`）及 `R5-3b/3c`（旧链归档 `archive/v0.8.0-legacy/`、Node `24.22.1` LTS 与三平台 CI 矩阵、次世代 17 张高清预览图与文档收口）已全部闭环并通过独立复验，详见 **[`r5-desktop-cutover-stage-report.md`](../archive/v0.8.0/plan/r5-desktop-cutover-stage-report.md)**：
+- **`R5-0`（`0c43497` ✓）**：归档 [`r5-gate-review-2026-12-02.md`](../archive/v0.8.0/review/r5/r5-gate-review-2026-12-02.md)（`R5-G01`～`R5-G08`），契约升至 `v5.4`，落地 `crossBackend` 跨引擎扫掠校验（同后端 `0 ULP` / 跨引擎 `< 1e-6`）、WASM 单包 `<= 148 KiB` 门限与 `tools/browser-runner.mjs` 惰性导入解耦。
 - **`R5-1`（`f72dca2` ✓）**：Tauri v2 `tauri-hybrid` 独立 Cargo workspace 落地；启用 `strip = "symbols"` 后 Linux 单架构 `.deb = 4.20 MB <= 15 MB`；10 轮 `xvfb-run` 独立进程断网冷启 `10/10` 达标（`0` 错误、`0` SW 注册、`DEFERRED_NO_HW_GPU`）；原生 `rayon` 16×16 二进制扫掠 + `crossBackend: true` 原子 `sweepApply` 实测 `maxAbsDiff = 1.08e-12–1.19e-12 < 1e-6`；原生文件 Open 严格拒绝 `.parquet`/`.csv`（`E_UNSUPPORTED`），Save 全通 `.fs01replay`/`.csv`/`.json`/`.parquet`（`PAR1` 魔数与冻结列通过）；副屏示波坞 `InvokeBody::Raw` + 二进制 `ipc::Channel` 实测 6,000 帧同步与关窗订阅归零零泄漏。
 - **`R5-2`（`70bae9f` ✓）**：`apps/web` PWA 严格延迟至 `fs01-app-ready` 后注册（`+451–457 ms`），双次构建 `dist/sw.js` `SHA-256` 逐字节一致（确定性预缓存 35/35 本地资产、0 外链）；`verify-r5-pwa.mjs` **10/10 PASS**（真断网 + 关闭上游 HTTP 服务重载后 `controlledBySw=true`、`crossOriginIsolated=true`、`SharedArrayBuffer`、`upstreamRequestsDuringOffline=0`、持久化与离线导出回读全通，无隔离静态宿主自动降级 `transferable`）；`verify-r4-workbench.mjs` 23/23 `shellReady p95 = 144.89–157.19 ms <= 220 ms` 零劣化。
 - **`R5-3a/3b/3c`（`1997df9` + Cutover ✓）**：`packages/asset-pipeline` 旧源完全内聚并切换独立 Rust→WASM `zlib`（`fs01-zlib.wasm` + `srgb-lut.mjs`），实现 `21+2` 受控重锁（`.glb` + 20 `.ktx2` 21/21 零变动、`glb.gzipBytes = 283,331 B <= 280 KiB`、非 GLB `1,414,420 B <= 1,400 KiB`、LDR 显存 `-77.87%`、GLB 解码 `p95 = 2.16–4.14 ms < 5.0 ms`），在 Node `22.22.1`、Node `24.22.1` 及脱离旧源孤立目录下 **23/23 `SHA-256` 100% 全等**；完成旧链归档 `archive/v0.8.0-legacy/`、`golden/v0.8.0` 永久真值守护、Node LTS `>=24.0.0 <27`（CI / `.nvmrc` 锁定 `24.22.1`）与三平台 Tauri CI 矩阵切换，刷新全部 17 张次世代高清预览图与全仓文档，并于 [`DESIGN.md` §23](../../DESIGN.md) 正式冻结 `0.9.0+` 扩展口。

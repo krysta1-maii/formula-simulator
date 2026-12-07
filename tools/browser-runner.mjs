@@ -105,10 +105,19 @@ export async function launchBrowser({
   }
 }
 
+export const CI_BROWSER_SCRIPTS = Object.freeze([
+  'ci:wasm:browser',
+  'ci:r3:browser',
+  'ci:r4:workbench',
+  'ci:r4:oscilloscope',
+  'ci:r4:sweep',
+  'ci:ui:harness',
+  'ci:r5:pwa',
+]);
+
 export function runCiBrowser() {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const scripts = ['ci:r3:browser', 'ci:r4:workbench', 'ci:r4:oscilloscope', 'ci:r4:sweep', 'ci:r5:pwa'];
-  for (const script of scripts) {
+  for (const script of CI_BROWSER_SCRIPTS) {
     const result = spawnSync(npm, ['run', script], {
       cwd: ROOT,
       stdio: 'inherit',

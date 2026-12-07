@@ -1,0 +1,87 @@
+# FS-01 CI 流水线、本地门禁与发版校验手册
+
+本文档集中说明 Formula Simulator（FS-01）的 GitHub Actions 工作流、本地 `npm run ci:*` 门禁脚本分层、缓存与并发策略、跨平台桌面验证边界以及发版版本同步守卫。
+
+---
+
+## 1. GitHub Actions 工作流拓扑（`.github/workflows/ci.yml`）
+
+工作流由 `push`、`pull_request` 与手动 `workflow_dispatch` 触发，并配置分组并发控制：非 `main` 分支（如 PR 与特性分支）新推送会自动取消同分支未完成的旧运行，而 `main` 分支保留完整串行检查不中断。
+
+共享环境搭建已沉淀为两个零注释本地复合动作：
+
+- [`.github/actions/setup-node-pnpm/action.yml`](../.github/actions/setup-node-pnpm/action.yml)：从 `.nvmrc`（或显式入参，例如跨主版本对拍时的 `22.22.1`）安装 Node.js，读取根 `package.json#packageManager` 安装对应 `pnpm`，并按 `pnpm-lock.yaml` 哈希缓存 pnpm store 后执行 `pnpm install --frozen-lockfile`。
+- [`.github/actions/setup-rust-tools/action.yml`](../.github/actions/setup-rust-tools/action.yml)：安装 Rust stable、`clippy`、`wasm32-unknown-unknown`，通过锁定 SHA 的 `Swatinem/rust-cache`（`v2.9.3`）智能缓存 Cargo registry、git 与依赖编译产物（`toolchain` 覆盖根 workspace；`desktop-matrix` 同时覆盖根 `.` 与 `apps/desktop/src-tauri` 双 workspace），并将 `wasm-bindgen-cli`（`0.2.130`）与 `tauri-cli`（`2.13.0`）缓存安装到 `${{ runner.temp }}/fs01-rust-tools` 避免与 `target/` 重复打包。
+
+### 并行 Job 职责矩阵
+
+| Job ID | 运行环境 | 超时 | 覆盖门禁与职责 |
+| :--- | :--- | :---: | :--- |
+| `docs-hygiene` | `ubuntu-24.04` | 10 min | 轻量极速守卫（无需 Rust / Chrome）：执行 `npm run ci:docs`（[`tools/verify-docs-and-versions.mjs`](../tools/verify-docs-and-versions.mjs)），校验全仓版本号同步、现行文档零断链、零本机绝对路径 URI 泄漏、零过时脚本命令，以及 CI / 工具脚本一致性。 |
+| `toolchain` | `ubuntu-24.04` | 45 min | 核心全栈门禁（Node `.nvmrc` `24.22.1`）：<br>1. `npm run ci:rust`（Rust workspace `clippy -D warnings` + 全部单元测试）；<br>2. `npm run ci:parity`（75 项黄金文件 SHA-256 `inspect` + 六组 `3,404,178` 项 0 分歧对拍 + `verify-sweep`）；<br>3. `npm run ci:wasm`（`wasm-release` + 导出核验 + `wasm-opt -Oz` + Node 冒烟 + `512 KiB` 守卫）；<br>4. `npm run ci:r3:unit`（全工作区 `typecheck` + 前端四包 Vitest 单测 + 生产构建，不重复跑已由 `ci:r2` 覆盖的 `@fs01/asset-pipeline` 单测）；<br>5. 稳定版 Chrome（`FS_REQUIRE_CHROME=1`）下执行 `npm run ci:browser`（`ci:wasm:browser`、`ci:r3:browser`、`ci:r4:workbench`、`ci:r4:oscilloscope`、`ci:r4:sweep`、`ci:ui:harness`、`ci:r5:pwa`）。 |
+| `r2-node-determinism` | `ubuntu-24.04` | 15 min | 跨 Node 主版本离线资产确定性门禁：先在 `Node 22.22.1`（关闭 `engine-strict` 以专测跨主版本一致性）下运行完整 `npm run ci:r2`（含 `typecheck`、65 项单测、`verify` 与 `verify:deterministic`），再切换至 `.nvmrc` `Node 24.22.1` 运行 `npm run ci:r2:verify` 验证 `fs01-zlib.wasm` + `srgb-lut.mjs` 产出的 `22/22` 受控资产与仓库基线 `SHA-256` 逐字节全等（免去重复跑两遍纹理烘焙单测）。 |
+| `desktop-matrix` | `ubuntu-24.04` / `macos-latest` / `windows-latest` | 45 min | 三端 Tauri v2 单架构桌面端构建与验证矩阵：<br>1. 构建 WASM 与前端生产包；<br>2. 运行 `apps/desktop/src-tauri` 的 `cargo clippy --all-targets --locked -- -D warnings` 与 `cargo test --locked`；<br>3. 构建各平台单架构原生安装包（`.deb` / `.dmg` / NSIS `-setup.exe`）；<br>4. 执行 [`tools/verify-desktop-bundle.mjs`](../tools/verify-desktop-bundle.mjs) 校验禁止 `.AppImage`/Universal 包且安装包体积 `<= 80,000,000 B`；<br>5. Linux 平台额外执行 `tools/verify-r5-desktop.mjs --skip-web-build --skip-rust-tests --runs 10` 完成 `xvfb-run` 10 轮冷启动遥测与真宿主 WebKitGTK E2E。 |
+
+> `toolchain` 不再重复安装 Linux WebKitGTK 或重复运行 `ci:r2` 与桌面端 Rust 单测：R2 确定性已由 `r2-node-determinism` 双 Node 版本覆盖，三端桌面 Rust Clippy/单测与打包已由 `desktop-matrix` 独立覆盖。
+
+---
+
+## 2. 本地根脚本分层（`package.json`）
+
+| 脚本命令 | 执行内容 | 适用场景 |
+| :--- | :--- | :--- |
+| `npm run ci:docs` | `node tools/verify-docs-and-versions.mjs` | 修改文档、版本号、CI 或工具脚本后秒级校验 |
+| `npm run ci:rust` | `cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked` | 修改 `crates/*` 后验证编译警告与单元测试 |
+| `npm run ci:parity` | `fs01-parity-cli` 黄金文件 `inspect` + 六组差分对拍 + `verify-sweep` | 修改物理核后校验 `3,404,178` 项零分歧 |
+| `npm run ci:wasm` | `bash crates/fs01-wasm/build.sh build` | 构建 WASM、核验导出、Node 冒烟与 `512 KiB` 守卫 |
+| `npm run ci:wasm:browser` | `node tools/test-wasm-browser.mjs` | 浏览器 SAB / Transferable / Worker 生命周期与扫掠验证 |
+| `npm run ci:r2` | `@fs01/asset-pipeline` `typecheck` + `test` + `verify` + `verify:deterministic` | 校验离线资产完整性、全部资产单测与跨进程 `22/22` 确定性 |
+| `npm run ci:r2:verify` | `@fs01/asset-pipeline` `verify` + `verify:deterministic` | 快速复验离线资产完整性与双进程 `22/22` 确定性（跳过重型纹理烘焙单测） |
+| `npm run ci:r3:unit` | `pnpm -r typecheck && pnpm --filter "@fs01/*" --filter "!@fs01/asset-pipeline" test && pnpm -r build` | 全工作区类型检查、前端四包 Vitest 单测（去重已由 `ci:r2` 覆盖的资产单测）与生产构建 |
+| `npm run ci:r3:browser` | `node tools/verify-r3-renderer.mjs` | WebGPU / WebGL2 渲染器与 60 轮生命周期零泄漏验证 |
+| `npm run ci:r3` | `ci:r3:unit && ci:r3:browser` | R3 渲染阶段独立完整验证 |
+| `npm run ci:r4:workbench` | `node tools/verify-r4-workbench.mjs` | 桌面工作站 12 项 E2E（含 17-OBB 局部拾取与双状态机播控） |
+| `npm run ci:r4:oscilloscope` | `node tools/verify-r4-oscilloscope.mjs` | 多栏示波器、跨预设对比与零违规 Canvas2D 上传验证 |
+| `npm run ci:r4:sweep` | `node tools/verify-r4-sweep.mjs` | `32×32` 双参数热力图、中途取消与原子 `sweepApply` 验证 |
+| `npm run ci:ui:harness` | `node tools/verify-ui-harness.mjs` | `1280×800` 三区布局、分割线拖拽持久化与独立播控栏夹具验证 |
+| `npm run ci:r4:browser` | 按序运行上述 4 个 R4 / UI 浏览器门禁 | 已构建 `apps/web/dist` 后快速复验全部前端 E2E |
+| `npm run ci:r4` | `ci:r3:unit && ci:r4:browser` | R4 工作台阶段独立完整验证 |
+| `npm run ci:r5:pwa` | `node tools/verify-r5-pwa.mjs` | 跨平台 PWA 延迟注册、两代哈希缓存与真断网重载验证（10/10） |
+| `npm run ci:r5:desktop` | `node tools/verify-r5-desktop.mjs` | Linux 专用 Tauri v2 `.deb` 打包、10 轮冷启与真宿主 E2E |
+| `npm run ci:r5` | `ci:r5:pwa && ci:r5:desktop` | R5 交付阶段组合验证（非 Linux 平台会在 `desktop` 步骤输出平台指引） |
+| `npm run ci:browser` | `ci:wasm:browser && ci:r3:browser && ci:r4:browser && ci:r5:pwa` | 已构建产物后一次性串联全部 7 项浏览器无头 CDP 门禁 |
+| `npm run ci` | `ci:docs && ci:rust && ci:parity && ci:wasm && ci:r2 && ci:r3:unit && ci:browser && ci:r5:desktop` | Linux 本地全仓单次去重完整门禁（不再重复执行两遍 `pnpm -r typecheck/test/build`） |
+
+> 也可通过 `node tools/browser-runner.mjs --ci` 在强制要求 Chrome（`FS_REQUIRE_CHROME=1`）下依次运行与 `ci:browser` 一致的全部 7 项浏览器门禁。
+
+---
+
+## 3. 版本号同步与文档守卫规则（`ci:docs`）
+
+[`tools/verify-docs-and-versions.mjs`](../tools/verify-docs-and-versions.mjs) 以根 [`package.json`](../package.json) 的 `version` 为单一真值源，在每次 PR/push 上自动阻断以下漂移：
+
+1. **全仓版本号一致性**：
+   - Workspace manifest：`package.json`、`apps/web/package.json`、`packages/{asset-pipeline,oscilloscope,protocol,renderer}/package.json`；
+   - Rust 与 Tauri manifest：`Cargo.toml`（`[workspace.package].version`）、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/tauri.conf.json`；
+   - 前端与应用内硬编码版本：`apps/web/index.html`、`apps/web/src/domain/persistence/defaults.ts`、`apps/web/src/platform/pwa/precache.ts`、`apps/web/vite.config.ts`、`apps/web/src/ui/components/TopInstrumentBar.tsx`、`apps/web/src/ui/components/SelfTestModal.tsx`、`apps/web/src/app/composition/workstation.ts`、`apps/web/src/runtime/episode-client.ts`、`apps/web/src/runtime/wasm/adapter.ts`、`packages/oscilloscope/src/index.ts`；
+   - 根与索引文档声明：`README.md`、`DESIGN.md`、`docs/README.md`。
+2. **现行文档健康度**：
+   - `README.md`、`DESIGN.md`、`docs/README.md`、`docs/ci.md`、`docs/design/*.md`、`docs/plan/*.md`、`docs/review/*.md`、`crates/fs01-wasm/README.md`、`packages/asset-pipeline/README.md` 中的所有相对 Markdown 链接与图片路径必须存在（0 断链）；
+   - 全仓文档（含 `docs/archive/`）严禁出现指向本机文件系统路径的绝对 URI 泄漏；
+   - 现行文档严禁残留指向旧资产烘焙脚本的过时命令调用；
+   - `docs/assets/*.png` 文件列表必须与 `tools/capture-docs-nextgen.mjs` 的 `CAPTURE_TARGETS`（13 张）完全一致。
+3. **CI 与工具链同步**：
+   - `.nvmrc` 必须满足 `package.json#engines.node` 约束范围；
+   - `tools/browser-runner.mjs` 执行的浏览器脚本列表必须与 `package.json#scripts["ci:browser"]` 覆盖集合一致。
+
+---
+
+## 4. 跨平台桌面验证边界与本地排障
+
+- **平台证明边界**：Linux CI 与本地 `npm run ci:r5:desktop` 覆盖原生 Rust 单测、`.deb` 体积与 strip、`xvfb-run` 10 轮冷启与 WebKitGTK 真宿主 E2E；Windows / macOS CI 覆盖原生 Rust Clippy/单测与单架构 NSIS `-setup.exe` / `.dmg` 打包及体积守卫（不含 Linux `xvfb-run` 真机窗口交互）。
+- **无头软件渲染口径（`DEFERRED_NO_HW_GPU`）**：GitHub Actions 与无独立显卡的 WSL2 环境下，WebGPU 运行于 SwiftShader、WebGL2 运行于 ANGLE/Mesa 软件栈，依赖硬件光栅化的墙钟冷启耗时记为遥测观测；正确性、零报错、零泄漏与数值对拍全程硬阻断。
+- **Chrome 自动发现**：若系统 Chrome 不在默认路径，可显式设置 `CHROME_PATH=/path/to/chrome`，并配合 `FS_REQUIRE_CHROME=1` 禁止无浏览器静默跳过。
+- **锁定 `wasm-bindgen-cli`**：若本地编译 WASM 报 `wasm-bindgen` 版本不匹配，安装锁定版本至仓库目录即可：
+  ```bash
+  cargo install wasm-bindgen-cli --version 0.2.130 --locked --root target/wasm-tools
+  ```
