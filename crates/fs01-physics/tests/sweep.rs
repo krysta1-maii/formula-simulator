@@ -343,3 +343,103 @@ fn captured_identity_survives_current_input_timeline_changes() {
     );
     assert_eq!(result.completed_count, 0);
 }
+
+#[test]
+fn sim04_sweep_brake_dist_excludes_coasting_tail_and_matches_telemetry_summary() {
+    use fs01_physics::{
+        config::{Regime, Venue},
+        curve::{
+            CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1,
+            ExcitationDomain, ExcitationProgramV1, PiecewiseCurveV1,
+        },
+        episode::{solve_episode_bundle, EpisodeSolveRequest, EpisodeTrackSpec},
+    };
+    use std::sync::Arc;
+
+    let brake_curve = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.0, y: 0.0 },
+            CurveKeyframeV1 { x: 0.06, y: 0.60 },
+            CurveKeyframeV1 { x: 0.35, y: 0.60 },
+            CurveKeyframeV1 { x: 0.50, y: 0.0 },
+        ],
+        segments: vec![
+            CurveSegmentV1::new(CurveSegmentKind::Linear),
+            CurveSegmentV1::new(CurveSegmentKind::Linear),
+            CurveSegmentV1::new(CurveSegmentKind::Linear),
+        ],
+        clamp_outside: Some(false),
+    };
+
+    let mut prog = ExcitationProgramV1::empty(ExcitationDomain::TimeT, 0.50);
+    prog.tail_duration_s = 0.0;
+    prog.driver = Some(DriverInputChannelV1 {
+        steer_deg: None,
+        throttle: None,
+        brake: Some(brake_curve),
+    });
+
+    let run_sweep_cell = |duration_s: f64| {
+        let mut req = request();
+        req.base.condition.venue = Venue::ProvingGround;
+        req.base.condition.regime = Regime::Cruise;
+        req.base.condition.speed_kph = 180.0;
+        req.base.condition.speed_hold = false;
+        req.base.input.program = Some(Arc::new(prog.clone()));
+        req.axes[0].start = 140.0;
+        req.axes[0].end = 140.0;
+        req.axes[1].start = 160.0;
+        req.axes[1].end = 160.0;
+        req.metrics = vec![SweepMetric::BrakeDistM];
+        req.duration_s = duration_s;
+        req.tail_policy = TailPolicy::Preset;
+        let grid = SweepGrid::new(&req).unwrap();
+        let cell = execute_cell(&req, &grid, 0);
+        assert_eq!(cell.status, CellStatus::Ok);
+        cell.metrics[0]
+    };
+
+    let sweep_tail0 = run_sweep_cell(0.50);
+    let sweep_tail1 = run_sweep_cell(1.50);
+    assert!(
+        sweep_tail0 > 18.0 && sweep_tail0 < 25.0,
+        "realistic sweep brake_dist_m: {sweep_tail0}"
+    );
+    assert!(
+        (sweep_tail1 - sweep_tail0).abs() < 1e-6,
+        "sweep BrakeDistM must be invariant to post-release coasting tail: tail0={sweep_tail0} tail1={sweep_tail1}"
+    );
+
+    // Cross-check against EpisodeBundle ManeuverSummary computed from 84-f64 telemetry.
+    let mut prog_ep = prog;
+    prog_ep.tail_duration_s = 1.0;
+    let base_cfg = RigConfigV3::default();
+    let ep_bundle = solve_episode_bundle(&EpisodeSolveRequest {
+        episode_epoch: 1,
+        tracks: vec![EpisodeTrackSpec {
+            id: "base".to_owned(),
+            label: "base".to_owned(),
+            spec: base_cfg.spec,
+            setup: base_cfg.setup,
+        }],
+        condition: fs01_physics::config::ConditionV3 {
+            venue: Venue::ProvingGround,
+            regime: Regime::Cruise,
+            speed_kph: 180.0,
+            speed_hold: false,
+            ..base_cfg.condition
+        },
+        program: Some(prog_ep),
+        input: None,
+        duration_s: None,
+        step_hz: 500,
+        seed: 0,
+        chunk_samples: 64,
+    })
+    .unwrap();
+    let ep_brake_dist = ep_bundle.tracks[0].summary.as_ref().unwrap().brake_dist_m;
+    assert!(
+        (sweep_tail1 - ep_brake_dist).abs() < 1e-6,
+        "sweep BrakeDistM ({sweep_tail1}) and episode telemetry summary brake_dist_m ({ep_brake_dist}) must match identically"
+    );
+}

@@ -22,8 +22,8 @@ use crate::{
     },
     replay::{RevisionToken, MAX_SAFE_SEED},
     telemetry::{
-        compute_maneuver_summary, write_telemetry_sample_into, ManeuverSummary,
-        TELEMETRY_SAMPLE_SCALAR_COUNT,
+        active_brake_state, compute_maneuver_summary_with_brake_states,
+        write_telemetry_sample_into, ManeuverSummary, TELEMETRY_SAMPLE_SCALAR_COUNT,
     },
 };
 
@@ -436,6 +436,7 @@ pub struct EpisodeStepper {
     static_features_json: Option<String>,
     frames_f64: Vec<f64>,
     telemetry_f64: Vec<f64>,
+    brake_states: Vec<(bool, bool)>,
 }
 
 impl EpisodeStepper {
@@ -480,7 +481,7 @@ impl EpisodeStepper {
                                 .as_ref()
                                 .is_some_and(|m| m.truncated_by_stop);
                             let trunc_dist = prog.distance_map.as_ref().and_then(|m| {
-                                if m.truncated_by_stop {
+                                if m.is_truncated() {
                                     Some(scalar::js_max(0.0, m.total_distance_m))
                                 } else {
                                     None
@@ -540,6 +541,7 @@ impl EpisodeStepper {
             static_features_json,
             frames_f64: Vec::with_capacity(target_sample_count * FRAME_PAIR_SCALAR_COUNT),
             telemetry_f64: Vec::with_capacity(target_sample_count * TELEMETRY_SAMPLE_SCALAR_COUNT),
+            brake_states: Vec::with_capacity(target_sample_count),
         }
     }
 
@@ -653,6 +655,8 @@ impl EpisodeStepper {
             write_telemetry_sample_into(&self.sim, &self.eval, frame_seq, 0, &mut tel_buf);
             self.frames_f64.extend_from_slice(&frame_buf);
             self.telemetry_f64.extend_from_slice(&tel_buf);
+            self.brake_states
+                .push(active_brake_state(&self.sim, &self.eval));
             self.solved_samples += 1;
         }
 
@@ -706,13 +710,14 @@ impl EpisodeStepper {
             scalar::clamp(self.active_duration_s, 0.0, total_duration_s)
         };
         let summary = if sample_count > 0 {
-            compute_maneuver_summary(
+            compute_maneuver_summary_with_brake_states(
                 &self.telemetry_f64,
                 if self.mode == EpisodeMode::Dynamic {
                     Some(active_duration_s)
                 } else {
                     None
                 },
+                Some(&self.brake_states),
             )
         } else {
             None
@@ -1404,8 +1409,10 @@ mod tests {
     }
 
     fn default_track(id: &str, wheel_rate_f: f64) -> EpisodeTrackSpec {
-        let mut setup = SetupV3::default();
-        setup.wheel_rate_f = wheel_rate_f;
+        let setup = SetupV3 {
+            wheel_rate_f,
+            ..SetupV3::default()
+        };
         EpisodeTrackSpec {
             id: String::from(id),
             label: String::from(id),
@@ -1758,5 +1765,360 @@ mod tests {
         assert!(dist > 1.0 && dist < 500.0, "realistic stopping distance: {dist}");
         assert!(tr.total_duration_s < 10.0);
         assert!(tr.active_duration_s <= tr.total_duration_s + 1e-12);
+    }
+
+    #[test]
+    fn sim01_static_regime_with_residual_speed_handles_no_throttle_and_throttle_launch() {
+        // Exact SIM-01 regression: 108 km/h switched to Static with stale speed_kph=108 & speed_hold=true.
+        // 4/6/8 m kerb (0 -> 10 mm -> 0) on all 4 wheels.
+        let kerb = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 4.0, y: 0.0 },
+                CurveKeyframeV1 { x: 6.0, y: 10.0 },
+                CurveKeyframeV1 { x: 8.0, y: 0.0 },
+            ],
+            segments: vec![
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+            ],
+            clamp_outside: Some(false),
+        };
+        let mut no_throttle_prog = ExcitationProgramV1::empty(ExcitationDomain::DistanceX, 20.0);
+        no_throttle_prog.tail_duration_s = 0.4;
+        no_throttle_prog.road = Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [
+                Some(kerb.clone()),
+                Some(kerb.clone()),
+                Some(kerb.clone()),
+                Some(kerb),
+            ],
+        });
+
+        let stale_static = ConditionV3 {
+            venue: Venue::Rig,
+            regime: Regime::Static,
+            speed_kph: 108.0,
+            speed_hold: true,
+            ..ConditionV3::default()
+        };
+
+        let req_static = EpisodeSolveRequest {
+            episode_epoch: 101,
+            tracks: vec![default_track("static-no-throttle", 140.0)],
+            condition: stale_static,
+            program: Some(no_throttle_prog),
+            input: None,
+            duration_s: None,
+            step_hz: 500,
+            seed: 0,
+            chunk_samples: 64,
+        };
+        let bundle_static = solve_episode_bundle(&req_static).expect("static no-throttle solve");
+        let tr = &bundle_static.tracks[0];
+        assert!(tr.truncated_by_stop);
+        assert_eq!(tr.truncated_distance_m, Some(0.0));
+        let x0 = tr.telemetry_f64[10];
+        for k in 0..tr.sample_count {
+            let base = k * TELEMETRY_SAMPLE_SCALAR_COUNT;
+            let pos_x = tr.telemetry_f64[base + 10];
+            let spd = tr.telemetry_f64[base + 44];
+            assert!(
+                (pos_x - x0).abs() < 1e-3,
+                "stationary car moved at sample {k}: dx={}",
+                pos_x - x0
+            );
+            assert!(spd < 0.1, "stationary car gained speed at sample {k}: spd={spd}");
+            for c in 0..4 {
+                let road_mm = tr.telemetry_f64[base + 16 + c];
+                assert!(
+                    road_mm.abs() < 1e-6,
+                    "stationary car must not hit 4..8m kerb at sample {k} corner {c}: road_mm={road_mm}"
+                );
+            }
+        }
+
+        // Now launch from Static (still with stale speed_kph=108 & speed_hold=true) using throttle = 0.6.
+        let launch_kerb = make_bump_curve(8.0, 12.0, 12.0);
+        let mut launch_prog = ExcitationProgramV1::empty(ExcitationDomain::DistanceX, 20.0);
+        launch_prog.tail_duration_s = 0.2;
+        launch_prog.road = Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [
+                Some(launch_kerb.clone()),
+                Some(launch_kerb.clone()),
+                Some(launch_kerb.clone()),
+                Some(launch_kerb),
+            ],
+        });
+        launch_prog.driver = Some(DriverInputChannelV1 {
+            steer_deg: None,
+            throttle: Some(make_linear_curve(0.0, 0.6, 20.0, 0.6)),
+            brake: None,
+        });
+        let req_launch = EpisodeSolveRequest {
+            episode_epoch: 102,
+            tracks: vec![default_track("static-throttle-launch", 140.0)],
+            condition: stale_static,
+            program: Some(launch_prog),
+            input: None,
+            duration_s: None,
+            step_hz: 500,
+            seed: 0,
+            chunk_samples: 64,
+        };
+        let bundle_launch = solve_episode_bundle(&req_launch).expect("static throttle launch solve");
+        let tr_l = &bundle_launch.tracks[0];
+        assert!(!tr_l.truncated_by_stop);
+        // Must start from rest (v0 == 0 km/h), not stale 108 km/h.
+        assert!(tr_l.telemetry_f64[44] < 0.1, "initial speed must be 0 km/h");
+        let mut front_peak_t = None;
+        let mut front_peak_mm = 0.0_f64;
+        let mut rear_peak_t = None;
+        let mut rear_peak_mm = 0.0_f64;
+        for k in 0..tr_l.sample_count {
+            let base = k * TELEMETRY_SAMPLE_SCALAR_COUNT;
+            let t_s = tr_l.telemetry_f64[base + 1];
+            let fl_mm = tr_l.telemetry_f64[base + 16];
+            let rl_mm = tr_l.telemetry_f64[base + 18];
+            if fl_mm > front_peak_mm {
+                front_peak_mm = fl_mm;
+                front_peak_t = Some(t_s);
+            }
+            if rl_mm > rear_peak_mm {
+                rear_peak_mm = rl_mm;
+                rear_peak_t = Some(t_s);
+            }
+        }
+        assert!(front_peak_mm > 10.0, "front axle must traverse kerb: {front_peak_mm}");
+        assert!(rear_peak_mm > 10.0, "rear axle must traverse kerb: {rear_peak_mm}");
+        let tf = front_peak_t.unwrap();
+        let tr_time = rear_peak_t.unwrap();
+        assert!(
+            tf > 1.0,
+            "launching from rest to 10 m peak must take > 1.0 s (not 0.33 s at 30 m/s), got {tf}s"
+        );
+        assert!(
+            tr_time > tf + 0.10,
+            "rear axle must hit kerb after front axle by wheelbase delay: tf={tf} tr={tr_time}"
+        );
+    }
+
+    #[test]
+    fn sim04_braking_distance_excludes_post_release_coasting_and_handles_rebraking() {
+        // Exact SIM-04 scenario: 180 km/h cruise, brake ramps 0 -> 0.60 at 0.06 s, holds to 0.35 s,
+        // releases linearly to 0.0 at 0.50 s. Comparing tail = 0.0 s vs tail = 1.0 s must give identical brake_dist_m.
+        let brake_curve = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.0, y: 0.0 },
+                CurveKeyframeV1 { x: 0.06, y: 0.60 },
+                CurveKeyframeV1 { x: 0.35, y: 0.60 },
+                CurveKeyframeV1 { x: 0.50, y: 0.0 },
+            ],
+            segments: vec![
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+            ],
+            clamp_outside: Some(false),
+        };
+        let cond = ConditionV3 {
+            venue: Venue::ProvingGround,
+            regime: Regime::Cruise,
+            speed_kph: 180.0,
+            speed_hold: false,
+            ..ConditionV3::default()
+        };
+
+        let solve_with_tail = |tail_s: f64| {
+            let mut prog = ExcitationProgramV1::empty(ExcitationDomain::TimeT, 0.50);
+            prog.tail_duration_s = tail_s;
+            prog.driver = Some(DriverInputChannelV1 {
+                steer_deg: None,
+                throttle: None,
+                brake: Some(brake_curve.clone()),
+            });
+            let req = EpisodeSolveRequest {
+                episode_epoch: 200,
+                tracks: vec![default_track("brake-release", 140.0)],
+                condition: cond,
+                program: Some(prog),
+                input: None,
+                duration_s: None,
+                step_hz: 500,
+                seed: 0,
+                chunk_samples: 64,
+            };
+            solve_episode_bundle(&req).expect("brake solve")
+        };
+
+        let b0 = solve_with_tail(0.0);
+        let b1 = solve_with_tail(1.0);
+        let d0 = b0.tracks[0].summary.as_ref().unwrap().brake_dist_m;
+        let d1 = b1.tracks[0].summary.as_ref().unwrap().brake_dist_m;
+        let release_x = b0.tracks[0].telemetry_f64[(b0.tracks[0].sample_count - 1) * TELEMETRY_SAMPLE_SCALAR_COUNT + 10];
+        let final_x_tail1 = b1.tracks[0].telemetry_f64[(b1.tracks[0].sample_count - 1) * TELEMETRY_SAMPLE_SCALAR_COUNT + 10];
+        assert!(final_x_tail1 > release_x + 30.0, "1s coasting tail must travel > 30m further");
+        assert!(
+            d0 > 18.0 && d0 < 25.0,
+            "realistic braking distance during 0..0.50s window, got {d0}m"
+        );
+        assert!(
+            (d1 - d0).abs() < 1e-6,
+            "post-release coasting tail must not change brake_dist_m: tail0={d0}m tail1={d1}m"
+        );
+
+        // Two braking pulses separated by a 0.50 s free-coasting gap: both braking windows counted, gap excluded.
+        let double_brake_curve = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.0, y: 0.0 },
+                CurveKeyframeV1 { x: 0.06, y: 0.60 },
+                CurveKeyframeV1 { x: 0.35, y: 0.60 },
+                CurveKeyframeV1 { x: 0.50, y: 0.0 },
+                CurveKeyframeV1 { x: 1.00, y: 0.0 },
+                CurveKeyframeV1 { x: 1.06, y: 0.50 },
+                CurveKeyframeV1 { x: 1.25, y: 0.50 },
+                CurveKeyframeV1 { x: 1.35, y: 0.0 },
+            ],
+            segments: vec![
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+            ],
+            clamp_outside: Some(false),
+        };
+        let mut prog2 = ExcitationProgramV1::empty(ExcitationDomain::TimeT, 1.35);
+        prog2.tail_duration_s = 0.50;
+        prog2.driver = Some(DriverInputChannelV1 {
+            steer_deg: None,
+            throttle: None,
+            brake: Some(double_brake_curve),
+        });
+        let b2 = solve_episode_bundle(&EpisodeSolveRequest {
+            episode_epoch: 201,
+            tracks: vec![default_track("double-brake", 140.0)],
+            condition: cond,
+            program: Some(prog2),
+            input: None,
+            duration_s: None,
+            step_hz: 500,
+            seed: 0,
+            chunk_samples: 64,
+        })
+        .expect("double brake solve");
+        let d2 = b2.tracks[0].summary.as_ref().unwrap().brake_dist_m;
+        let total_x2 = b2.tracks[0].telemetry_f64[(b2.tracks[0].sample_count - 1) * TELEMETRY_SAMPLE_SCALAR_COUNT + 10];
+        assert!(
+            d2 > d0 + 8.0 && d2 < total_x2 - 25.0,
+            "second braking event must accumulate while coasting gaps stay excluded: d0={d0} d2={d2} total_x2={total_x2}"
+        );
+
+        // Pure 300 km/h high-aero lift-and-coast (throttle = 0, brake = 0, aero drag > 0.35 g)
+        // must report brake_dist_m == 0.0 in BOTH EpisodeStepper and pure-telemetry compute_maneuver_summary.
+        let mut coast_prog = ExcitationProgramV1::empty(ExcitationDomain::TimeT, 0.8);
+        coast_prog.tail_duration_s = 0.2;
+        coast_prog.driver = Some(DriverInputChannelV1 {
+            steer_deg: None,
+            throttle: Some(make_linear_curve(0.0, 0.0, 0.8, 0.0)),
+            brake: None,
+        });
+        let b_coast = solve_episode_bundle(&EpisodeSolveRequest {
+            episode_epoch: 202,
+            tracks: vec![default_track("high-aero-coast", 140.0)],
+            condition: ConditionV3 {
+                venue: Venue::ProvingGround,
+                regime: Regime::Cruise,
+                speed_kph: 300.0,
+                speed_hold: false,
+                ..ConditionV3::default()
+            },
+            program: Some(coast_prog),
+            input: None,
+            duration_s: None,
+            step_hz: 500,
+            seed: 0,
+            chunk_samples: 64,
+        })
+        .expect("high aero coast solve");
+        let coast_sum = b_coast.tracks[0].summary.as_ref().unwrap();
+        assert!(
+            coast_sum.peak_decel_g > 0.35,
+            "300 kph aero drag should exceed 0.35 g, got {}",
+            coast_sum.peak_decel_g
+        );
+        assert_eq!(
+            coast_sum.brake_dist_m, 0.0,
+            "pure aero coasting without brake application must report 0 braking distance"
+        );
+        let raw_coast_sum =
+            crate::telemetry::compute_maneuver_summary(&b_coast.tracks[0].telemetry_f64, Some(0.8))
+                .expect("raw summary");
+        assert_eq!(
+            raw_coast_sum.brake_dist_m, 0.0,
+            "pure-telemetry summary must also report 0 braking distance during 300 kph aero coasting"
+        );
+    }
+
+    #[test]
+    fn sim07_sixty_second_time_limit_episode_caps_duration_and_skips_unreachable_kerb() {
+        let unreachable_kerb = make_bump_curve(240.0, 260.0, 20.0);
+        let mut prog = ExcitationProgramV1::empty(ExcitationDomain::DistanceX, 300.0);
+        prog.tail_duration_s = 0.6;
+        prog.road = Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [
+                Some(unreachable_kerb.clone()),
+                Some(unreachable_kerb.clone()),
+                Some(unreachable_kerb.clone()),
+                Some(unreachable_kerb),
+            ],
+        });
+        let req = EpisodeSolveRequest {
+            episode_epoch: 300,
+            tracks: vec![default_track("slow-300m", 140.0)],
+            condition: ConditionV3 {
+                venue: Venue::ProvingGround,
+                regime: Regime::Cruise,
+                speed_kph: 10.0,
+                speed_hold: true,
+                ..ConditionV3::default()
+            },
+            program: Some(prog),
+            input: None,
+            duration_s: None,
+            step_hz: 500,
+            seed: 0,
+            chunk_samples: 500,
+        };
+        // Only check EpisodeStepper metadata and verify unreachable kerb is never sampled at t = 60 s.
+        let (effective_input, mode) = build_effective_input_and_mode(&req);
+        let stepper = EpisodeStepper::new(
+            &req.tracks[0],
+            req.condition,
+            &effective_input,
+            mode,
+            req.duration_s,
+            req.step_hz,
+        );
+        assert_eq!(stepper.target_sample_count(), EPISODE_BUNDLE_MAX_SAMPLES);
+        assert!(!stepper.truncated_by_stop);
+        let covered = stepper
+            .truncated_distance_m
+            .expect("time-limit truncation must expose covered distance");
+        assert!(covered > 160.0 && covered < 175.0, "covered={covered}");
+        let rt = stepper.sim.program.as_ref().expect("program installed");
+        let map = rt.distance_map.as_ref().expect("distance map");
+        assert!(map.truncated_by_time_limit);
+        assert!(map.time_at_distance(250.0).is_none());
+        // Sample near end of 60 s window: unreachable 240..260 m kerb must remain 0.
+        let ps = rt.evaluate(59.99, req.tracks[0].spec.wheelbase);
+        assert!(ps.active);
+        for ry in ps.road_y {
+            assert!(ry.abs() < 1e-9, "unreachable kerb must not fire near 60 s: {ry}");
+        }
     }
 }

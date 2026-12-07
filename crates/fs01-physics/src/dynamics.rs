@@ -14,7 +14,10 @@ use crate::{
     },
     driveline::{self, BrakeDiscThermal, TorqueParams, TorqueResult, WheelStepInput},
     excitation::{self, ExcitationRuntime, LoopAction},
-    premapper::{build_program_distance_map, DistanceTimeMap},
+    premapper::{
+        build_program_distance_map, effective_initial_speed_kph_parts, effective_speed_hold_parts,
+        DistanceTimeMap,
+    },
     static_solver::{compute_static, compute_static_with_suspension, SpringDesign, StaticReference},
     suspension::{self, CornerGeometry, CornerSeed, CornerSolution, SuspensionGeometry},
     tire::{self, TireResult, TireStatus},
@@ -990,10 +993,7 @@ impl Sim {
 
     fn apply_cruise_initial_condition(&mut self) {
         let source = self.reference.source;
-        if !matches!(source.regime, Regime::Cruise | Regime::Corner)
-            || !source.speed_kph.is_finite()
-            || source.speed_kph <= 0.1
-        {
+        if effective_initial_speed_kph_parts(source.regime, source.speed_kph) <= 0.1 {
             return;
         }
         let trim = crate::trim::compute_trim(
@@ -1008,17 +1008,18 @@ impl Sim {
     pub fn apply_trim(&mut self, trim: &crate::trim::TrimResult) {
         let x0 = trim.x0;
         let u0 = trim.u0;
+        let eff_speed_kph = effective_initial_speed_kph_parts(trim.regime, trim.speed_kph);
+        let is_static = eff_speed_kph <= 0.1;
+        let v0 = eff_speed_kph / 3.6;
         self.trim_result = Some(*trim);
         self.trim = Some(TrimRuntime {
             base_steer_deg: u0.steer_deg,
             throttle: u0.throttle,
-            target_speed_ms: trim.speed_kph / 3.6,
+            target_speed_ms: v0,
             active: true,
         });
         self.maneuver_altered_speed = false;
-        let is_static = trim.regime == Regime::Static || trim.speed_kph <= 0.1;
         let q = quat_from_euler(0.0, x0.pitch, x0.roll);
-        let v0 = if is_static { 0.0 } else { trim.speed_kph / 3.6 };
         self.state.position =
             cg_from_body_point(Vec3::new(0.0, x0.heave, 0.0), q, self.reference.cg_body);
         self.state.velocity = if is_static {
@@ -1752,12 +1753,11 @@ fn evaluate_sim_into(
             |controls| controls.throttle,
         )
     });
-    let speed_hold = maneuver.map_or(source.speed_hold, |controls| controls.speed_hold);
-    let target_speed = (if source.speed_kph.is_finite() {
-        source.speed_kph
-    } else {
-        0.0
-    }) / 3.6;
+    let target_speed = effective_initial_speed_kph_parts(source.regime, source.speed_kph) / 3.6;
+    let speed_hold = maneuver.map_or_else(
+        || effective_speed_hold_parts(source.regime, source.speed_kph, source.speed_hold),
+        |controls| controls.speed_hold && target_speed > 0.1 / 3.6,
+    );
     let speed_hold_engaged = speed_hold && driver_brake <= 1e-3 && target_speed > 1.0;
     let wheel_radius = if reference.dims.r > 0.05 {
         reference.dims.r
@@ -2554,7 +2554,13 @@ impl Sim {
             }
         });
         if let Some((steer_opt, altered)) = prog_steer {
-            if altered && !self.reference.source.speed_hold {
+            if altered
+                && !effective_speed_hold_parts(
+                    self.reference.source.regime,
+                    self.reference.source.speed_kph,
+                    self.reference.source.speed_hold,
+                )
+            {
                 self.maneuver_altered_speed = true;
             }
             if let Some(steer_deg) = steer_opt.filter(|v| v.is_finite()) {
@@ -3161,9 +3167,7 @@ impl Sim {
         } else {
             false
         };
-        if source.regime == Regime::Static
-            || !source.speed_kph.is_finite()
-            || source.speed_kph <= 0.1
+        if effective_initial_speed_kph_parts(source.regime, source.speed_kph) <= 0.1
             || trim_stale
         {
             self.trim = None;

@@ -454,6 +454,38 @@ function evalGripAtX(
   return scales;
 }
 
+export type DistanceMapTermination =
+  | 'reached_target'
+  | 'truncated_by_stop'
+  | 'truncated_by_time_limit';
+
+/**
+ * Shared effective initial longitudinal speed rule in km/h matching Rust
+ * `premapper::effective_initial_speed_kph` (SIM-01).
+ * Returns `0` whenever `condition.regime === 'static'` or `!Number.isFinite(speedKph) || speedKph <= 0.1`.
+ */
+export function effectiveInitialSpeedKph(
+  condition: Pick<ConditionV3, 'regime' | 'speedKph'>,
+): number {
+  if (
+    condition.regime === 'static'
+    || !Number.isFinite(condition.speedKph)
+    || condition.speedKph <= 0.1
+  ) {
+    return 0;
+  }
+  return condition.speedKph;
+}
+
+/**
+ * Shared cruise `speedHold` enablement rule matching Rust `premapper::effective_speed_hold` (SIM-01).
+ */
+export function effectiveSpeedHold(
+  condition: Pick<ConditionV3, 'regime' | 'speedKph' | 'speedHold'>,
+): boolean {
+  return Boolean(condition.speedHold) && effectiveInitialSpeedKph(condition) > 0.1;
+}
+
 export interface PremapperPreviewSample {
   readonly t: number;
   readonly x: number;
@@ -463,11 +495,17 @@ export interface PremapperPreviewSample {
 export interface ExcitationPreviewEstimate {
   readonly domain: ExcitationDomain;
   readonly span: number;
+  readonly targetDistanceM: number;
   readonly tailDurationS: number;
+  readonly effectiveTailDurationS: number;
   readonly activeDurationS: number;
   readonly totalDurationS: number;
   readonly reachedDistanceM: number;
+  readonly coveredSpanM: number;
+  readonly uncoveredSpanStartM: number | null;
+  readonly termination: DistanceMapTermination;
   readonly truncatedByStop: boolean;
+  readonly truncatedByTimeLimit: boolean;
   readonly stopDistanceM: number | null;
   readonly stopTimeS: number | null;
   readonly startSpeedKph: number;
@@ -480,7 +518,7 @@ export interface ExcitationPreviewEstimate {
 
 /**
  * Pure TypeScript `x -> t` premapper preview matching `crates/fs01-physics/src/premapper.rs`.
- * Provides instant UI duration, stop-truncation, and coordinate-ruler estimation without round-tripping WASM.
+ * Provides instant UI duration, stop/time-limit truncation, and coordinate-ruler estimation without round-tripping WASM.
  */
 export function estimateExcitationPreview(
   program: ExcitationProgramV1,
@@ -498,44 +536,57 @@ export function estimateExcitationPreview(
     0,
     EXCITATION_PROGRAM_LIMITS.maxTailDurationS,
   );
-  const v0 = Math.max(0, Number.isFinite(condition.speedKph) ? condition.speedKph / 3.6 : 0);
+  const v0Kph = effectiveInitialSpeedKph(condition);
+  const v0 = v0Kph / 3.6;
+  const speedHoldEnabled = effectiveSpeedHold(condition);
   const wheelbase = clamp(Number.isFinite(spec.wheelbase) ? spec.wheelbase : 3.4, 2.5, 4.2);
 
   if (program.domain === 'time_t') {
-    const reachedDistanceM = v0 * span;
+    const activeDurationS = Math.min(span, PREMAPPER_MAX_DURATION_S);
+    const totalDurationS = Math.min(activeDurationS + tailDurationS, PREMAPPER_MAX_DURATION_S);
+    const effectiveTailDurationS = Math.max(0, totalDurationS - activeDurationS);
+    const truncatedByTimeLimit = span > PREMAPPER_MAX_DURATION_S;
+    const reachedDistanceM = v0 * activeDurationS;
     const sampleCount = 32;
     const samples: PremapperPreviewSample[] = [];
     for (let i = 0; i <= sampleCount; i += 1) {
-      const t = (span * i) / sampleCount;
-      samples.push({ t, x: v0 * t, speedKph: v0 * 3.6 });
+      const t = (activeDurationS * i) / sampleCount;
+      samples.push({ t, x: v0 * t, speedKph: v0Kph });
     }
     return {
       domain: 'time_t',
       span,
+      targetDistanceM: reachedDistanceM,
       tailDurationS,
-      activeDurationS: span,
-      totalDurationS: span + tailDurationS,
+      effectiveTailDurationS,
+      activeDurationS,
+      totalDurationS,
       reachedDistanceM,
+      coveredSpanM: reachedDistanceM,
+      uncoveredSpanStartM: null,
+      termination: truncatedByTimeLimit ? 'truncated_by_time_limit' : 'reached_target',
       truncatedByStop: false,
+      truncatedByTimeLimit,
       stopDistanceM: null,
       stopTimeS: null,
-      startSpeedKph: v0 * 3.6,
-      endSpeedKph: v0 * 3.6,
+      startSpeedKph: v0Kph,
+      endSpeedKph: v0Kph,
       rearDelayAtStartS: v0 > 0.1 ? wheelbase / v0 : null,
       samples,
       sampleAtTime(queryT: number): { readonly x: number; readonly v: number } {
         if (!Number.isFinite(queryT) || queryT <= 0) {
           return { x: 0, v: v0 };
         }
-        if (queryT >= span) {
+        if (queryT >= activeDurationS) {
           return { x: reachedDistanceM, v: 0 };
         }
         return { x: v0 * queryT, v: v0 };
       },
       timeAtDistance(x: number): number | null {
         if (!Number.isFinite(x) || x < 0) return null;
-        if (v0 <= 1e-6) return x === 0 ? 0 : null;
-        return clamp(x / v0, 0, span);
+        if (x === 0) return 0;
+        if (v0 <= 1e-6 || x > reachedDistanceM) return null;
+        return clamp(x / v0, 0, activeDurationS);
       },
     };
   }
@@ -578,6 +629,7 @@ export function estimateExcitationPreview(
   let t = 0;
   let x = 0;
   let v = v0;
+  let reachedTarget = false;
   let truncatedByStop = false;
   const maxSteps = Math.round(PREMAPPER_MAX_DURATION_S / PREMAPPER_DT);
 
@@ -617,7 +669,7 @@ export function estimateExcitationPreview(
     const maxDriveForce = (maxDriveTorque * powerFactor) / wheelRadius;
 
     let throttleEff = throttleCmd;
-    if (condition.speedHold && brakeCmd <= 1e-3 && v0 > 1.0 && maxDriveForce > 1.0) {
+    if (speedHoldEnabled && brakeCmd <= 1e-3 && v0 > 1.0 && maxDriveForce > 1.0) {
       const fTrim = Math.max(0, drag + fRoll - fGravX);
       const fCorr = mass * 2.0 * (v0 - v);
       const throttleHold = clamp((fTrim + fCorr) / maxDriveForce, 0, 1);
@@ -663,6 +715,7 @@ export function estimateExcitationPreview(
       t += dtRem;
       x = targetDistance;
       v = Math.max(0, v + accel * dtRem);
+      reachedTarget = true;
       times.push(t);
       positions.push(x);
       velocities.push(v);
@@ -686,6 +739,16 @@ export function estimateExcitationPreview(
     velocities.push(v);
   }
 
+  const truncatedByTimeLimit = !reachedTarget && !truncatedByStop;
+  const termination: DistanceMapTermination = reachedTarget
+    ? 'reached_target'
+    : (truncatedByStop ? 'truncated_by_stop' : 'truncated_by_time_limit');
+  const activeDurationS = Math.min(t, PREMAPPER_MAX_DURATION_S);
+  const totalDurationS = Math.min(activeDurationS + tailDurationS, PREMAPPER_MAX_DURATION_S);
+  const effectiveTailDurationS = Math.max(0, totalDurationS - activeDurationS);
+  const coveredSpanM = Math.min(span, x);
+  const uncoveredSpanStartM = termination === 'reached_target' ? null : x;
+
   const samples: PremapperPreviewSample[] = times.map((ti, idx) => ({
     t: ti,
     x: positions[idx]!,
@@ -695,14 +758,20 @@ export function estimateExcitationPreview(
   return {
     domain: 'distance_x',
     span,
+    targetDistanceM: targetDistance,
     tailDurationS,
-    activeDurationS: t,
-    totalDurationS: t + tailDurationS,
+    effectiveTailDurationS,
+    activeDurationS,
+    totalDurationS,
     reachedDistanceM: x,
+    coveredSpanM,
+    uncoveredSpanStartM,
+    termination,
     truncatedByStop,
+    truncatedByTimeLimit,
     stopDistanceM: truncatedByStop ? x : null,
     stopTimeS: truncatedByStop ? t : null,
-    startSpeedKph: v0 * 3.6,
+    startSpeedKph: v0Kph,
     endSpeedKph: v * 3.6,
     rearDelayAtStartS: v0 > 0.1 ? wheelbase / v0 : null,
     samples,
@@ -741,7 +810,7 @@ export function estimateExcitationPreview(
       if (targetX <= 0) return 0;
       const last = positions.length - 1;
       if (targetX > positions[last]!) {
-        return truncatedByStop ? null : times[last]!;
+        return null;
       }
       let lo = 0;
       let hi = last;

@@ -2488,8 +2488,7 @@ fn solve_cramer_4(j: &[[F64x4; 3]; 3], b: [F64x4; 3]) -> Option<[F64x4; 3]> {
     let c01 = j10 * j22 - j12 * j20;
     let c02 = j10 * j21 - j11 * j20;
     let det = j00 * c00 - j01 * c01 + j02 * c02;
-    for lane in 0..4 {
-        let d = det.0[lane];
+    for d in det.0 {
         if !d.is_finite() || d.abs() < 1e-14 {
             return None;
         }
@@ -2578,9 +2577,9 @@ fn eval_into_4(
 
     let delta = bu.sub(bl);
     let seg_len = hypot3_4(delta.x, delta.y, delta.z);
-    for lane in 0..4 {
+    for len in seg_len.0 {
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
-        if !(seg_len.0[lane] > 1e-15) {
+        if !(len > 1e-15) {
             return false;
         }
     }
@@ -2588,9 +2587,9 @@ fn eval_into_4(
     let line = delta.scale(inv_seg);
     let l0 = d.line0;
     let r = l0.dot(line) + F64x4::splat(1.0);
-    for lane in 0..4 {
+    for val in r.0 {
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
-        if !(r.0[lane] >= 1e-6) {
+        if !(val >= 1e-6) {
             return false;
         }
     }
@@ -2599,9 +2598,9 @@ fn eval_into_4(
     let mut q0z = l0.x * line.y - l0.y * line.x;
     let mut q0w = r;
     let q0_len = hypot4_4(q0x, q0y, q0z, q0w);
-    for lane in 0..4 {
+    for len in q0_len.0 {
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
-        if !(q0_len.0[lane] > 0.0) {
+        if !(len > 0.0) {
             return false;
         }
     }
@@ -2669,8 +2668,8 @@ fn jacobian_analytic_4(
     om_u_out: &mut Vec3x4,
 ) -> bool {
     let seg_len = e.seg_len;
-    for lane in 0..4 {
-        if !(seg_len.0[lane] > 1e-12) {
+    for len in seg_len.0 {
+        if !(len > 1e-12) {
             return false;
         }
     }
@@ -2746,8 +2745,8 @@ fn jacobian_analytic_4(
     let om_s = line;
     let tv = e.t.sub(in_tr);
     let t_len = hypot3_4(tv.x, tv.y, tv.z);
-    for lane in 0..4 {
-        if !(t_len.0[lane] > 1e-12) {
+    for len in t_len.0 {
+        if !(len > 1e-12) {
             return false;
         }
     }
@@ -2756,8 +2755,8 @@ fn jacobian_analytic_4(
     let c_rel = e.c.sub(e.bl);
     let ax = e.axle;
     let down = e.down_projection;
-    for lane in 0..4 {
-        if !(down.0[lane] > 1e-9) {
+    for val in down.0 {
+        if !(val > 1e-9) {
             return false;
         }
     }
@@ -2788,8 +2787,8 @@ fn jacobian_analytic_4(
     ];
     for row in rows {
         for col in row {
-            for lane in 0..4 {
-                if !col.0[lane].is_finite() {
+            for val in col.0 {
+                if !val.is_finite() {
                     return false;
                 }
             }
@@ -2960,9 +2959,9 @@ pub(crate) fn solve_four_corners_fast(
     let res_ry = d.pivot.y + d.push_arm.x * sin_r + d.push_arm.y * cos_r - e.p.y;
     let res_rz = d.pivot.z + d.push_arm.z - e.p.z;
     let residual = (hypot3_4(res_rx, res_ry, res_rz) - d.push_len0).abs();
-    for i in 0..4 {
+    for res in residual.0 {
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
-        if !(residual.0[i] <= 1e-9) {
+        if !(res <= 1e-9) {
             return false;
         }
     }
@@ -3017,9 +3016,9 @@ pub(crate) fn solve_four_corners_fast(
         z: -nb4.z + e.axle.z * nb_dot_axle,
     };
     let down_len_sq = down_raw.dot(down_raw);
-    for i in 0..4 {
+    for sq in down_len_sq.0 {
         #[allow(clippy::neg_cmp_op_on_partial_ord)]
-        if !(down_len_sq.0[i] > 1e-12) {
+        if !(sq > 1e-12) {
             return false;
         }
     }

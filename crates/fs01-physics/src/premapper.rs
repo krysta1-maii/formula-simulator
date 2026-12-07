@@ -15,7 +15,7 @@ use fs01_math::{scalar, Scalar};
 
 use crate::{
     aero::{self, AeroConfig},
-    config::{ConditionV3, FlatStateV08, TireCompound, DEG, GRAVITY},
+    config::{ConditionV3, FlatStateV08, Regime, TireCompound, DEG, GRAVITY},
     curve::{
         AeroDisturbanceChannelV1, DecoupledGripChannelV1, DriverInputChannelV1,
         ExcitationProgramV1, RoadHeightChannelV1, CL_SCALE_MAX, CL_SCALE_MIN, COP_DELTA_PCT_MAX,
@@ -31,6 +31,53 @@ pub const PREMAPPER_DT: Scalar = 1.0 / 500.0;
 const TABLE_STRIDE: usize = 5;
 /// Hard safety cap on integrated duration to prevent runaway on tiny speeds.
 pub const PREMAPPER_MAX_DURATION_S: Scalar = 60.0;
+
+/// Shared effective initial longitudinal speed rule in km/h (SIM-01).
+///
+/// Whenever `regime == Regime::Static` or `!speed_kph.is_finite() || speed_kph <= 0.1`,
+/// the effective initial speed is `0.0`.
+#[inline]
+#[must_use]
+pub fn effective_initial_speed_kph_parts(regime: Regime, speed_kph: Scalar) -> Scalar {
+    if regime == Regime::Static || !speed_kph.is_finite() || speed_kph <= 0.1 {
+        0.0
+    } else {
+        speed_kph
+    }
+}
+
+/// Shared effective initial longitudinal speed rule in km/h for a `ConditionV3` (SIM-01).
+#[inline]
+#[must_use]
+pub fn effective_initial_speed_kph(condition: &ConditionV3) -> Scalar {
+    effective_initial_speed_kph_parts(condition.regime, condition.speed_kph)
+}
+
+/// Shared cruise `speed_hold` enablement rule (SIM-01): disabled under `Regime::Static`
+/// or whenever effective initial speed is zero (`<= 0.1 km/h`).
+#[inline]
+#[must_use]
+pub fn effective_speed_hold_parts(regime: Regime, speed_kph: Scalar, speed_hold: bool) -> bool {
+    speed_hold && effective_initial_speed_kph_parts(regime, speed_kph) > 0.1
+}
+
+/// Shared cruise `speed_hold` enablement rule for a `ConditionV3` (SIM-01).
+#[inline]
+#[must_use]
+pub fn effective_speed_hold(condition: &ConditionV3) -> bool {
+    effective_speed_hold_parts(condition.regime, condition.speed_kph, condition.speed_hold)
+}
+
+/// Termination outcome of a 1D `x -> t` distance-domain premapper integration (SIM-07).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DistanceMapTermination {
+    /// Integration covered the full target distance before hitting the time limit or stopping.
+    ReachedTarget,
+    /// Longitudinal velocity dropped to zero (or could not launch) before covering target distance.
+    TruncatedByStop,
+    /// Integration reached `max_duration_s` (`60.0 s` cap) before covering target distance.
+    TruncatedByTimeLimit,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PremapperVehicleParams {
@@ -124,11 +171,21 @@ pub struct DistanceTimeMap {
     pub velocities: Vec<Scalar>,
     pub total_time_s: Scalar,
     pub total_distance_m: Scalar,
+    pub target_distance_m: Scalar,
     pub span_m: Scalar,
+    pub termination: DistanceMapTermination,
     pub truncated_by_stop: bool,
+    pub truncated_by_time_limit: bool,
 }
 
 impl DistanceTimeMap {
+    /// Returns `true` when the distance map terminated before covering `target_distance_m`
+    /// (either stopped early or hit the integration time limit).
+    #[must_use]
+    pub const fn is_truncated(&self) -> bool {
+        !matches!(self.termination, DistanceMapTermination::ReachedTarget)
+    }
+
     /// Returns `(x_front(t), v_1d(t))` at elapsed time `t >= 0` relative to program start.
     #[must_use]
     pub fn sample_at_time(&self, t: Scalar) -> (Scalar, Scalar) {
@@ -163,7 +220,7 @@ impl DistanceTimeMap {
         (x, v)
     }
 
-    /// Inverse lookup `x -> t`. Returns `None` if `x` is beyond the reached distance when stopped.
+    /// Inverse lookup `x -> t`. Returns `None` whenever `x > positions[last]` (unreachable).
     #[must_use]
     pub fn time_at_distance(&self, x: Scalar) -> Option<Scalar> {
         if self.positions.is_empty() || !x.is_finite() {
@@ -174,11 +231,7 @@ impl DistanceTimeMap {
         }
         let last = self.positions.len() - 1;
         if x > self.positions[last] {
-            return if self.truncated_by_stop {
-                None
-            } else {
-                Some(self.times[last])
-            };
+            return None;
         }
         let mut lo = 0_usize;
         let mut hi = last;
@@ -337,14 +390,8 @@ fn build_distance_time_map_inner(
         0.1,
         PREMAPPER_MAX_DURATION_S,
     );
-    let v0 = scalar::js_max(
-        0.0,
-        if condition.speed_kph.is_finite() {
-            condition.speed_kph / 3.6
-        } else {
-            0.0
-        },
-    );
+    let v0 = effective_initial_speed_kph(condition) / 3.6;
+    let speed_hold_enabled = effective_speed_hold(condition);
     let slope_rad = if condition.slope.is_finite() {
         condition.slope * DEG
     } else {
@@ -373,6 +420,7 @@ fn build_distance_time_map_inner(
     let mut t = 0.0_f64;
     let mut x = 0.0_f64;
     let mut v = v0;
+    let mut reached_target = false;
     let mut truncated_by_stop = false;
     let max_steps = (max_t / PREMAPPER_DT + 0.5) as usize;
 
@@ -442,7 +490,7 @@ fn build_distance_time_map_inner(
         let max_drive_force = (vehicle.max_drive_torque * power_factor) / vehicle.wheel_radius;
 
         let mut throttle_eff = throttle_cmd;
-        if condition.speed_hold && brake_cmd <= 1e-3 && v0 > 1.0 && max_drive_force > 1.0 {
+        if speed_hold_enabled && brake_cmd <= 1e-3 && v0 > 1.0 && max_drive_force > 1.0 {
             let f_trim = scalar::js_max(0.0, drag + f_roll - f_grav_x);
             let f_corr = vehicle.mass * 2.0 * (v0 - v);
             let throttle_hold = scalar::clamp((f_trim + f_corr) / max_drive_force, 0.0, 1.0);
@@ -503,6 +551,7 @@ fn build_distance_time_map_inner(
             t += dt_rem;
             x = target_distance;
             v = scalar::js_max(0.0, v_cross);
+            reached_target = true;
             times.push(t);
             positions.push(x);
             velocities.push(v);
@@ -526,11 +575,23 @@ fn build_distance_time_map_inner(
         velocities.push(v);
     }
 
+    let truncated_by_time_limit = !reached_target && !truncated_by_stop;
+    let termination = if reached_target {
+        DistanceMapTermination::ReachedTarget
+    } else if truncated_by_stop {
+        DistanceMapTermination::TruncatedByStop
+    } else {
+        DistanceMapTermination::TruncatedByTimeLimit
+    };
+
     DistanceTimeMap {
         total_time_s: t,
         total_distance_m: x,
+        target_distance_m: target_distance,
         span_m: span,
+        termination,
         truncated_by_stop,
+        truncated_by_time_limit,
         times,
         positions,
         velocities,
@@ -584,13 +645,16 @@ mod tests {
     #[test]
     fn monotonic_x_t_mapping_and_roundtrip_inverse() {
         let cond = ConditionV3 {
+            regime: Regime::Cruise,
             speed_kph: 180.0,
             speed_hold: true,
             ..ConditionV3::default()
         };
         let map = build_distance_time_map(&cond, &default_vehicle(), None, None, None, 100.0, 30.0);
 
+        assert_eq!(map.termination, DistanceMapTermination::ReachedTarget);
         assert!(!map.truncated_by_stop);
+        assert!(!map.truncated_by_time_limit);
         assert!((map.total_distance_m - 100.0).abs() < 1e-6);
         assert!((map.total_time_s - 2.0).abs() < 0.05);
         for i in 1..map.times.len() {
@@ -608,6 +672,7 @@ mod tests {
     #[test]
     fn grip_clamp_limits_braking_deceleration_and_truncates_on_stop() {
         let cond = ConditionV3 {
+            regime: Regime::Cruise,
             speed_kph: 144.0, // 40 m/s
             surface_grip: 1.4,
             ..ConditionV3::default()
@@ -657,6 +722,7 @@ mod tests {
     #[test]
     fn rear_wheels_sample_at_wheelbase_delay_with_exact_chain_rule_velocity() {
         let cond = ConditionV3 {
+            regime: Regime::Cruise,
             speed_kph: 108.0, // 30 m/s
             speed_hold: true,
             ..ConditionV3::default()
@@ -717,6 +783,7 @@ mod tests {
     #[test]
     fn road_or_grip_program_extends_map_by_wheelbase_and_zeroes_clamped_velocity() {
         let mut cfg = RigConfigV3::default();
+        cfg.condition.regime = Regime::Cruise;
         cfg.condition.speed_kph = 108.0; // 30 m/s
         cfg.condition.speed_hold = true;
         let flat = cfg.to_flat_v08();
@@ -781,6 +848,7 @@ mod tests {
     #[test]
     fn mu_split_braking_clamps_per_wheel_not_per_axle() {
         let cond = ConditionV3 {
+            regime: Regime::Cruise,
             speed_kph: 144.0, // 40 m/s
             surface_grip: 1.4,
             ..ConditionV3::default()
@@ -835,5 +903,119 @@ mod tests {
             split_map.total_distance_m,
             avg_map.total_distance_m
         );
+    }
+
+    #[test]
+    fn sim01_static_regime_ignores_residual_speed_and_speed_hold() {
+        let stale_static = ConditionV3 {
+            regime: Regime::Static,
+            speed_kph: 108.0,
+            speed_hold: true,
+            ..ConditionV3::default()
+        };
+        assert_eq!(effective_initial_speed_kph(&stale_static), 0.0);
+        assert!(!effective_speed_hold(&stale_static));
+        assert_eq!(
+            effective_initial_speed_kph_parts(Regime::Cruise, Scalar::NAN),
+            0.0
+        );
+        assert_eq!(effective_initial_speed_kph_parts(Regime::Cruise, 0.1), 0.0);
+        assert_eq!(
+            effective_initial_speed_kph_parts(Regime::Cruise, 108.0),
+            108.0
+        );
+        assert!(effective_speed_hold_parts(Regime::Cruise, 108.0, true));
+
+        let vehicle = default_vehicle();
+
+        // Without throttle, static regime with stale 108 kph stays at rest and never advances.
+        let no_throttle =
+            build_distance_time_map(&stale_static, &vehicle, None, None, None, 30.0, 60.0);
+        assert_eq!(no_throttle.termination, DistanceMapTermination::TruncatedByStop);
+        assert!(no_throttle.truncated_by_stop);
+        assert!(!no_throttle.truncated_by_time_limit);
+        assert_eq!(no_throttle.velocities[0], 0.0);
+        assert_eq!(no_throttle.total_time_s, 0.0);
+        assert_eq!(no_throttle.total_distance_m, 0.0);
+        assert!(no_throttle.time_at_distance(4.0).is_none());
+
+        // With throttle, static regime launches from v0 = 0 (not stale 30 m/s).
+        let launch_driver = DriverInputChannelV1 {
+            steer_deg: None,
+            throttle: Some(PiecewiseCurveV1::linear(0.0, 0.6, 30.0, 0.6)),
+            brake: None,
+        };
+        let with_throttle = build_distance_time_map(
+            &stale_static,
+            &vehicle,
+            Some(&launch_driver),
+            None,
+            None,
+            30.0,
+            60.0,
+        );
+        assert_eq!(with_throttle.termination, DistanceMapTermination::ReachedTarget);
+        assert!(!with_throttle.truncated_by_stop);
+        assert!(!with_throttle.truncated_by_time_limit);
+        assert_eq!(with_throttle.velocities[0], 0.0);
+        let t10 = with_throttle.time_at_distance(10.0).expect("10m reachable");
+        assert!(
+            t10 > 1.0,
+            "launching from rest must take > 1.0 s to cover 10 m, got {t10}s"
+        );
+    }
+
+    #[test]
+    fn sim07_sixty_second_time_limit_distinguishes_truncation_and_returns_none_past_reached() {
+        let slow_cond = ConditionV3 {
+            regime: Regime::Cruise,
+            speed_kph: 10.0, // 2.77778 m/s -> 166.67 m in 60 s
+            speed_hold: true,
+            ..ConditionV3::default()
+        };
+        let vehicle = default_vehicle();
+        let slow_map =
+            build_distance_time_map(&slow_cond, &vehicle, None, None, None, 300.0, 60.0);
+
+        assert_eq!(
+            slow_map.termination,
+            DistanceMapTermination::TruncatedByTimeLimit
+        );
+        assert!(!slow_map.truncated_by_stop);
+        assert!(slow_map.truncated_by_time_limit);
+        assert!(slow_map.is_truncated());
+        assert!((slow_map.total_time_s - 60.0).abs() < 1e-6);
+        assert!(
+            slow_map.total_distance_m > 160.0 && slow_map.total_distance_m < 175.0,
+            "10 km/h over 60 s should cover ~166.67 m, got {}m",
+            slow_map.total_distance_m
+        );
+        assert!(slow_map.velocities.last().copied().unwrap_or(0.0) > 2.5);
+        // Reachable distance succeeds; unreachable distances past total_distance_m return None (never 60 s).
+        let t100 = slow_map.time_at_distance(100.0).expect("100 m is reachable");
+        assert!(t100 > 30.0 && t100 < 40.0, "100 m at 10 km/h: t={t100}");
+        assert!(
+            slow_map.time_at_distance(250.0).is_none(),
+            "250 m is beyond reached {}m and must return None",
+            slow_map.total_distance_m
+        );
+        assert!(slow_map.time_at_distance(300.0).is_none());
+
+        // 30 km/h covers 300 m in ~36 s -> ReachedTarget.
+        let fast_cond = ConditionV3 {
+            speed_kph: 30.0,
+            ..slow_cond
+        };
+        let fast_map =
+            build_distance_time_map(&fast_cond, &vehicle, None, None, None, 300.0, 60.0);
+        assert_eq!(fast_map.termination, DistanceMapTermination::ReachedTarget);
+        assert!(!fast_map.truncated_by_stop);
+        assert!(!fast_map.truncated_by_time_limit);
+        assert!(!fast_map.is_truncated());
+        assert!((fast_map.total_distance_m - 300.0).abs() < 1e-6);
+        let t250 = fast_map.time_at_distance(250.0).expect("250 m reachable at 30 km/h");
+        assert!((t250 - 30.0).abs() < 1.5, "t250={t250}");
+        assert!(fast_map.time_at_distance(300.0).is_some());
+        assert!(fast_map.time_at_distance(300.1).is_none());
     }
 }

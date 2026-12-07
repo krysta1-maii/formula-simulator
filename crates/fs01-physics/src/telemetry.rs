@@ -472,10 +472,8 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
     let mut prev_z = first[11];
     let mut dist_m = 0.0_f64;
 
-    let mut lock_streak = 0_usize;
-    let mut lock_start_t = 0.0_f64;
-    let mut lock_start_d = 0.0_f64;
-    let mut lock_wheel: Option<&'static str> = None;
+    let mut lock_streaks = [0_usize; 4];
+    let mut lock_starts = [(0.0_f64, 0.0_f64); 4];
 
     let mut spin_streak = 0_usize;
     let mut spin_start_t = 0.0_f64;
@@ -596,20 +594,28 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
             plough_wheel = None;
         }
 
-        // 4. Sustained wheel lockup (>= 100 ms = 10 samples at 100 Hz)
-        if is_wheel_lockup(lock_code, spd) {
-            if lock_streak == 0 {
-                lock_start_t = t_s;
-                lock_start_d = dist_m;
-                lock_wheel = Some(WHEEL_NAMES[(lock_code - 1) as usize]);
-            }
-            lock_streak += 1;
-            if first_lock.is_none() && lock_streak >= LOCK_MIN_STREAK {
-                first_lock = Some((lock_start_t, lock_start_d, lock_wheel));
-            }
+        // 4. Sustained wheel lockup (>= 100 ms = 10 samples at 100 Hz on the SAME wheel, SIM-06)
+        let active_lock_idx = if is_wheel_lockup(lock_code, spd) {
+            Some((lock_code - 1) as usize)
         } else {
-            lock_streak = 0;
-            lock_wheel = None;
+            None
+        };
+        for (w, (streak, start)) in lock_streaks
+            .iter_mut()
+            .zip(lock_starts.iter_mut())
+            .enumerate()
+        {
+            if active_lock_idx == Some(w) {
+                if *streak == 0 {
+                    *start = (t_s, dist_m);
+                }
+                *streak += 1;
+                if first_lock.is_none() && *streak >= LOCK_MIN_STREAK {
+                    first_lock = Some((start.0, start.1, Some(WHEEL_NAMES[w])));
+                }
+            } else {
+                *streak = 0;
+            }
         }
     }
 
@@ -657,10 +663,115 @@ pub fn diagnose_departure(packed: &[f64]) -> DepartureDiagnosis {
     DepartureDiagnosis::none()
 }
 
+/// Evaluates active braking `(trigger, active)` directly from live `Sim` + `Evaluation`
+/// brake command/effective channels (SIM-04). Shared across `episode.rs` and `sweep.rs`.
+#[inline]
+#[must_use]
+pub fn active_brake_state(sim: &Sim, evaluation: &Evaluation) -> (bool, bool) {
+    let speed_kph = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z) * 3.6;
+    let brake_eff = if evaluation.brake_eff.is_finite() {
+        evaluation.brake_eff
+    } else {
+        0.0
+    };
+    let brake_cmd_raw = sim
+        .program
+        .as_ref()
+        .and_then(|rt| {
+            let ps = rt.evaluate(sim.time, sim.reference.dims.l);
+            if ps.active { ps.brake } else { None }
+        })
+        .unwrap_or_else(|| {
+            evaluation
+                .maneuver_controls
+                .map_or(sim.driver_input.brake, |controls| controls.brake)
+        });
+    let brake_cmd = if brake_cmd_raw.is_finite() {
+        brake_cmd_raw
+    } else {
+        0.0
+    };
+    let brake_applied = brake_cmd > 1e-3 || brake_eff > 1e-3;
+    let trigger = speed_kph > 5.0
+        && (brake_eff > 0.01
+            || brake_cmd > 0.01
+            || (brake_applied && evaluation.accel_long_g < -0.25));
+    let active = speed_kph > 0.5 && brake_applied;
+    (trigger, active)
+}
+
+/// Classifies whether a packed 84-f64 telemetry sample is inside an active braking window
+/// beyond natural aerodynamic drag and rolling resistance (SIM-04).
+///
+/// Returns `(trigger, active)`:
+/// - `trigger`: meets braking-window entry threshold (`spd > 5.0 km/h` + active braking).
+/// - `active`: remains inside active braking window (`spd > 0.5 km/h` + active braking).
+#[inline]
+fn sample_braking_state(
+    s: &[f64; TELEMETRY_SAMPLE_SCALAR_COUNT],
+    spd: f64,
+    ax_g: f64,
+    lock_code: u32,
+) -> (bool, bool) {
+    let lock_active = (1..=4).contains(&lock_code);
+    let l0 = scalar::js_max(0.0, fin0(s[12]));
+    let l1 = scalar::js_max(0.0, fin0(s[13]));
+    let l2 = scalar::js_max(0.0, fin0(s[14]));
+    let l3 = scalar::js_max(0.0, fin0(s[15]));
+    let sum_loads = l0 + l1 + l2 + l3;
+    let front_loads = l0 + l1;
+    let fx0 = fin0(s[56]);
+    let fx1 = fin0(s[57]);
+    let fx2 = fin0(s[58]);
+    let fx3 = fin0(s[59]);
+    let sum_fx = fx0 + fx1 + fx2 + fx3;
+    let front_fx = fx0 + fx1;
+    let abs_fx_sum = fx0.abs() + fx1.abs() + fx2.abs() + fx3.abs();
+    let downforce_n = scalar::js_max(0.0, fin0(s[54]));
+    let drag_n = scalar::js_max(0.0, fin0(s[55]));
+
+    if sum_loads > 1.0 && abs_fx_sum > 1e-6 {
+        // Real physics telemetry: tire longitudinal braking force excludes aero drag and slope gravity,
+        // and exceeds natural rolling resistance (~0.012 * Fz) plus spin damping.
+        let trigger_force = lock_active
+            || (-sum_fx > 0.04 * sum_loads + 160.0)
+            || (-front_fx > 0.04 * front_loads + 100.0);
+        let active_force = lock_active
+            || (-sum_fx > 0.03 * sum_loads + 120.0)
+            || (-front_fx > 0.03 * front_loads + 80.0);
+        (spd > 5.0 && trigger_force, spd > 0.5 && active_force)
+    } else if sum_loads > 1.0 && drag_n > 1e-6 {
+        let static_weight = scalar::js_max(1000.0, sum_loads - downforce_n);
+        let coast_decel_g = (drag_n + 0.015 * sum_loads) / static_weight;
+        let net_brake_g = -ax_g - coast_decel_g;
+        (
+            spd > 5.0 && (lock_active || net_brake_g > 0.15),
+            spd > 0.5 && (lock_active || net_brake_g > 0.08),
+        )
+    } else {
+        // Pure synthetic sample arrays without tire_fx or drag_n channels.
+        (
+            spd > 5.0 && (lock_active || ax_g < -0.25),
+            spd > 0.5 && (lock_active || ax_g < -0.20),
+        )
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn compute_maneuver_summary(
     packed: &[f64],
     excitation_duration: Option<f64>,
+) -> Option<ManeuverSummary> {
+    compute_maneuver_summary_with_brake_states(packed, excitation_duration, None)
+}
+
+/// Computes `ManeuverSummary` from packed 84-f64 telemetry rows, optionally using exact per-sample
+/// `(trigger, active)` brake-channel flags captured directly from `Sim` + `Evaluation` (SIM-04).
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn compute_maneuver_summary_with_brake_states(
+    packed: &[f64],
+    excitation_duration: Option<f64>,
+    brake_states: Option<&[(bool, bool)]>,
 ) -> Option<ManeuverSummary> {
     let n = packed.len() / TELEMETRY_SAMPLE_SCALAR_COUNT;
     if n == 0 {
@@ -684,7 +795,7 @@ pub fn compute_maneuver_summary(
     let mut peak_decel_g = 0.0_f64;
     let mut peak_lat_g = 0.0_f64;
     let mut first_lockup: Option<FirstLockup> = None;
-    let mut brake_start: Option<usize> = None;
+    let mut braking_active = false;
     let mut brake_dist_m = 0.0_f64;
     let mut max_yaw_rate_deg = 0.0_f64;
     let mut steer_start_t: Option<f64> = None;
@@ -741,15 +852,21 @@ pub fn compute_maneuver_summary(
                 t_rel,
             });
         }
-        if brake_start.is_none() && ax_g < -0.25 && spd > 5.0 {
-            brake_start = Some(i);
-        }
-        if brake_start.is_some_and(|start| i > start) && spd > 0.5 {
+        let (brake_trigger, brake_continue) = brake_states
+            .and_then(|states| states.get(i).copied())
+            .unwrap_or_else(|| sample_braking_state(s, spd, ax_g, lock_code));
+        if !braking_active {
+            if brake_trigger {
+                braking_active = true;
+            }
+        } else if brake_continue {
             if s[10].is_finite() && prev_x.is_finite() && s[11].is_finite() && prev_z.is_finite() {
                 brake_dist_m += scalar::js_hypot2(s[10] - prev_x, s[11] - prev_z);
             } else {
                 brake_dist_m += (spd / 3.6) * 0.01;
             }
+        } else {
+            braking_active = false;
         }
         prev_x = s[10];
         prev_z = s[11];
@@ -1216,5 +1333,130 @@ mod tests {
         assert_eq!(diag_left.wheel, Some("FR"));
 
         assert_eq!(outside_front_wheel(0.0, 0.0), None);
+    }
+
+    fn make_lock_sample(t_s: f64, pos_x: f64, speed_kph: f64, lock_code: u32) -> [f64; TELEMETRY_SAMPLE_SCALAR_COUNT] {
+        let mut s = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+        let kind = classify_instant_departure(InstantDepartureInput {
+            speed_kph,
+            sideslip_deg: 0.0,
+            understeer_deg: 0.0,
+            steer_deg: 0.0,
+            bottomed: false,
+            lock_code,
+            front_usage: 0.5,
+            rear_usage: 0.5,
+        });
+        let flags = (lock_code << 3) | (kind.code() << 6);
+        s[1] = t_s;
+        s[4] = f64::from(flags);
+        s[10] = pos_x;
+        s[44] = speed_kph;
+        s
+    }
+
+    #[test]
+    fn sim06_wheel_lockup_tracks_each_wheel_independently() {
+        // 1. Single wheel (FL = 1) locked for 9 frames (< LOCK_MIN_STREAK = 10) -> None.
+        let mut fl_9 = vec![];
+        for i in 0..9 {
+            fl_9.extend_from_slice(&make_lock_sample(i as f64 * 0.01, i as f64 * 0.3, 120.0, 1));
+        }
+        assert_eq!(diagnose_departure(&fl_9).kind, DepartureKind::None);
+
+        // 2. Single wheel (FL = 1) locked for 10 consecutive frames -> WheelLockup on FL at t = 0.0.
+        let mut fl_10 = fl_9;
+        fl_10.extend_from_slice(&make_lock_sample(0.09, 2.7, 120.0, 1));
+        let diag_fl = diagnose_departure(&fl_10);
+        assert_eq!(diag_fl.kind, DepartureKind::WheelLockup);
+        assert_eq!(diag_fl.wheel, Some("FL"));
+        assert_eq!(diag_fl.trigger_time_s, Some(0.0));
+
+        // 3. Alternating FL (1) and FR (2) across 10 (and 20) consecutive frames -> each wheel only hits streak=1 -> None!
+        let mut alternating = vec![];
+        for i in 0..20 {
+            let code = if i % 2 == 0 { 1 } else { 2 };
+            alternating.extend_from_slice(&make_lock_sample(i as f64 * 0.01, i as f64 * 0.3, 120.0, code));
+        }
+        assert_eq!(
+            diagnose_departure(&alternating).kind,
+            DepartureKind::None,
+            "alternating FL/FR lockup must not misreport sustained single-wheel lockup"
+        );
+
+        // 4. Mid-event wheel switch: FL locked 5 frames [0.00..0.04], then FR locked 10 frames [0.05..0.14].
+        // Must report FR (not FL) with trigger_time_s = 0.05 and trigger_distance_m = 1.5 m.
+        let mut switched = vec![];
+        for i in 0..5 {
+            switched.extend_from_slice(&make_lock_sample(i as f64 * 0.01, i as f64 * 0.3, 120.0, 1));
+        }
+        for i in 5..15 {
+            switched.extend_from_slice(&make_lock_sample(i as f64 * 0.01, i as f64 * 0.3, 120.0, 2));
+        }
+        let diag_sw = diagnose_departure(&switched);
+        assert_eq!(diag_sw.kind, DepartureKind::WheelLockup);
+        assert_eq!(diag_sw.wheel, Some("FR"));
+        assert!((diag_sw.trigger_time_s.unwrap() - 0.05).abs() < 1e-12);
+        assert!((diag_sw.trigger_distance_m.unwrap() - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn sim04_packed_telemetry_summary_stops_accumulating_on_release_and_excludes_aero_coast() {
+        let make_row = |t: f64, pos_x: f64, spd: f64, ax_g: f64, fx_each: f64, drag_n: f64| {
+            let mut s = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+            s[1] = t;
+            s[10] = pos_x;
+            s[12] = 2500.0;
+            s[13] = 2500.0;
+            s[14] = 2500.0;
+            s[15] = 2500.0;
+            s[44] = spd;
+            s[49] = ax_g;
+            s[54] = 3000.0;
+            s[55] = drag_n;
+            s[56] = fx_each;
+            s[57] = fx_each;
+            s[58] = fx_each;
+            s[59] = fx_each;
+            s
+        };
+        let build = |coast_frames: usize| {
+            let mut packed = vec![];
+            let mut x = 0.0;
+            packed.extend_from_slice(&make_row(0.0, x, 180.0, 0.0, -20.0, 1400.0));
+            for i in 1..=30 {
+                x += 0.45;
+                packed.extend_from_slice(&make_row(
+                    i as f64 * 0.01,
+                    x,
+                    180.0 - i as f64 * 1.2,
+                    -2.2,
+                    -4500.0,
+                    1100.0,
+                ));
+            }
+            for j in 1..=coast_frames {
+                x += 0.40;
+                packed.extend_from_slice(&make_row(
+                    (30 + j) as f64 * 0.01,
+                    x,
+                    140.0 - j as f64 * 0.1,
+                    -0.16,
+                    -25.0,
+                    950.0,
+                ));
+            }
+            packed
+        };
+
+        let s0 = compute_maneuver_summary(&build(0), Some(0.30)).unwrap();
+        let s1 = compute_maneuver_summary(&build(100), Some(0.30)).unwrap();
+        assert!((s0.brake_dist_m - 29.0 * 0.45).abs() < 1e-6);
+        assert!(
+            (s1.brake_dist_m - s0.brake_dist_m).abs() < 1e-12,
+            "coasting tail must not change packed summary brake_dist_m: {} vs {}",
+            s0.brake_dist_m,
+            s1.brake_dist_m
+        );
     }
 }

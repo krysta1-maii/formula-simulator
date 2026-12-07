@@ -318,8 +318,8 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     expect(sumA.peakRollDeg).toBeCloseTo(1.4, 6);
     expect(sumA.peakLoadN).toBeCloseTo(2200, 6);
     expect(sumA.maxBumpN).toBeCloseTo(800, 6);
-    // Braking starts at idx=1 (axG=-2.0 < -0.25); integrates idx 2 (0.50m) + idx 3 (0.40m) = 0.90m
-    expect(sumA.brakingDistM).toBeCloseTo(0.9, 6);
+    // Braking starts at idx=1 (axG=-2.0 < -0.25); integrates idx 2 (0.50m) and stops at idx 3 (axG=+0.5, accelerating).
+    expect(sumA.brakingDistM).toBeCloseTo(0.5, 6);
     expect(sumA.maxSpeedKph).toBeCloseTo(200, 6);
     expect(sumA.minSpeedKph).toBeCloseTo(140, 6);
     expect(sumA.peakLongG).toBeCloseTo(3.5, 6);
@@ -351,5 +351,120 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     expect(isSummaryDeltaBetter('minRhFrontMm', delta.minRhFrontMm)).toBe(true);
     expect(isSummaryDeltaBetter('cplvN', 50)).toBe(false);
     expect(isSummaryDeltaBetter('cplvN', 0)).toBeNull();
+  });
+
+  it('SIM-04: stops accumulating brakingDistM after brake release during free coasting and handles re-braking', () => {
+    // 1. Physics telemetry profile (with loads, tireFx, dragN): 50 braking samples then 0 vs 100 free-coasting samples.
+    const buildBrakingPlusCoast = (coastSamples: number): SyntheticSampleOptions[] => {
+      const out: SyntheticSampleOptions[] = [];
+      let x = 0;
+      // Sample 0: cruise before brake
+      out.push({
+        t: 0,
+        loads: [2500, 2500, 2500, 2500],
+        tireFx: [-30, -30, 150, 150],
+        dragN: 1400,
+        downforceN: 3500,
+        speedKph: 180,
+        accelLongG: 0.0,
+        posX: x,
+      });
+      // Samples 1..=50: active braking (large negative tireFx)
+      for (let i = 1; i <= 50; i += 1) {
+        const v = 50 - i * 0.2;
+        x += v * 0.01;
+        out.push({
+          t: i * 0.01,
+          loads: [3200, 3200, 1800, 1800],
+          tireFx: [-5500, -5500, -3500, -3500],
+          dragN: 1100,
+          downforceN: 2800,
+          speedKph: v * 3.6,
+          accelLongG: -2.4,
+          posX: x,
+        });
+      }
+      // Post-release free coasting tail: only tiny rolling resistance on tireFx, despite aero drag decel.
+      for (let j = 1; j <= coastSamples; j += 1) {
+        const v = 40 - j * 0.015;
+        x += v * 0.01;
+        out.push({
+          t: (50 + j) * 0.01,
+          loads: [2400, 2400, 2400, 2400],
+          tireFx: [-20, -20, -20, -20],
+          dragN: 950,
+          downforceN: 2400,
+          speedKph: v * 3.6,
+          accelLongG: -0.15,
+          posX: x,
+        });
+      }
+      return out;
+    };
+
+    const s0 = new OscilloscopeSeries();
+    s0.loadSeries(packSamples(buildBrakingPlusCoast(0)));
+    const s1 = new OscilloscopeSeries();
+    s1.loadSeries(packSamples(buildBrakingPlusCoast(100)));
+
+    const sum0 = computeSeriesSummary(s0)!;
+    const sum1 = computeSeriesSummary(s1)!;
+    expect(sum0.brakingDistM).toBeGreaterThan(20);
+    expect(sum1.brakingDistM).toBeCloseTo(sum0.brakingDistM, 6);
+
+    // 2. Pure high-aero 300 km/h coasting (axG = -0.60 g from drag alone, tireFx = rolling resistance only) -> 0 m.
+    const highAeroCoast: SyntheticSampleOptions[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      highAeroCoast.push({
+        t: i * 0.01,
+        loads: [5500, 5500, 6000, 6000],
+        tireFx: [-30, -30, -35, -35],
+        dragN: 4600,
+        downforceN: 15000,
+        speedKph: 300 - i * 0.2,
+        accelLongG: -0.60,
+        posX: i * 0.82,
+      });
+    }
+    const sCoast = new OscilloscopeSeries();
+    sCoast.loadSeries(packSamples(highAeroCoast));
+    expect(computeSeriesSummary(sCoast)!.brakingDistM).toBe(0);
+
+    // 3. Second braking event after coasting gap: accumulates both braking windows, excludes coasting gap.
+    const doubleBrake = buildBrakingPlusCoast(40);
+    let x2 = doubleBrake[doubleBrake.length - 1]!.posX!;
+    const tBase = doubleBrake.length * 0.01;
+    for (let k = 0; k < 20; k += 1) {
+      x2 += 0.35;
+      doubleBrake.push({
+        t: tBase + k * 0.01,
+        loads: [3000, 3000, 2000, 2000],
+        tireFx: [-4500, -4500, -3000, -3000],
+        dragN: 800,
+        downforceN: 2000,
+        speedKph: 120 - k * 0.5,
+        accelLongG: -1.8,
+        posX: x2,
+      });
+    }
+    // Trailing coast after second brake
+    for (let k = 0; k < 30; k += 1) {
+      x2 += 0.30;
+      doubleBrake.push({
+        t: tBase + (20 + k) * 0.01,
+        loads: [2200, 2200, 2200, 2200],
+        tireFx: [-15, -15, -15, -15],
+        dragN: 600,
+        downforceN: 1500,
+        speedKph: 100,
+        accelLongG: -0.10,
+        posX: x2,
+      });
+    }
+    const sDouble = new OscilloscopeSeries();
+    sDouble.loadSeries(packSamples(doubleBrake));
+    const sumDouble = computeSeriesSummary(sDouble)!;
+    // Second braking window adds 19 intervals * 0.35 m = 6.65 m (first sample re-triggers braking).
+    expect(sumDouble.brakingDistM).toBeCloseTo(sum0.brakingDistM + 19 * 0.35, 6);
   });
 });

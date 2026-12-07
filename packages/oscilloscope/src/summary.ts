@@ -125,6 +125,58 @@ function finiteOrZero(v: number): number {
 }
 
 /**
+ * Classifies whether a packed telemetry sample is inside an active braking window
+ * beyond natural aerodynamic drag and rolling resistance (SIM-04).
+ * Matches `crates/fs01-physics/src/telemetry.rs::sample_braking_state`.
+ */
+function sampleBrakingState(
+  storage: Float64Array,
+  base: number,
+  spd: number,
+  axG: number,
+  lockActive: boolean,
+): readonly [trigger: boolean, active: boolean] {
+  const l0 = Math.max(0, finiteOrZero(storage[base + O.loads + 0]!));
+  const l1 = Math.max(0, finiteOrZero(storage[base + O.loads + 1]!));
+  const l2 = Math.max(0, finiteOrZero(storage[base + O.loads + 2]!));
+  const l3 = Math.max(0, finiteOrZero(storage[base + O.loads + 3]!));
+  const sumLoads = l0 + l1 + l2 + l3;
+  const frontLoads = l0 + l1;
+  const fx0 = finiteOrZero(storage[base + O.tire_fx + 0]!);
+  const fx1 = finiteOrZero(storage[base + O.tire_fx + 1]!);
+  const fx2 = finiteOrZero(storage[base + O.tire_fx + 2]!);
+  const fx3 = finiteOrZero(storage[base + O.tire_fx + 3]!);
+  const sumFx = fx0 + fx1 + fx2 + fx3;
+  const frontFx = fx0 + fx1;
+  const absFxSum = Math.abs(fx0) + Math.abs(fx1) + Math.abs(fx2) + Math.abs(fx3);
+  const downforceN = Math.max(0, finiteOrZero(storage[base + O.downforce_n]!));
+  const dragN = Math.max(0, finiteOrZero(storage[base + O.drag_n]!));
+
+  if (sumLoads > 1.0 && absFxSum > 1e-6) {
+    const triggerForce = lockActive
+      || (-sumFx > 0.04 * sumLoads + 160.0)
+      || (-frontFx > 0.04 * frontLoads + 100.0);
+    const activeForce = lockActive
+      || (-sumFx > 0.03 * sumLoads + 120.0)
+      || (-frontFx > 0.03 * frontLoads + 80.0);
+    return [spd > 5.0 && triggerForce, spd > 0.5 && activeForce];
+  }
+  if (sumLoads > 1.0 && dragN > 1e-6) {
+    const staticWeight = Math.max(1000.0, sumLoads - downforceN);
+    const coastDecelG = (dragN + 0.015 * sumLoads) / staticWeight;
+    const netBrakeG = -axG - coastDecelG;
+    return [
+      spd > 5.0 && (lockActive || netBrakeG > 0.15),
+      spd > 0.5 && (lockActive || netBrakeG > 0.08),
+    ];
+  }
+  return [
+    spd > 5.0 && (lockActive || axG < -0.25),
+    spd > 0.5 && (lockActive || axG < -0.20),
+  ];
+}
+
+/**
  * Computes engineering maneuver KPIs directly over the packed `Float64Array`
  * ring without per-sample JS object allocations.
  * Supports both 72-f64 (v5) and 84-f64 (v6) strides seamlessly.
@@ -173,7 +225,7 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
 
   let firstLockup: FirstLockupInfo | null = null;
   let firstDeparture: FirstDepartureInfo | null = null;
-  let brakeStartIdx = -1;
+  let brakingActive = false;
   let brakingDistM = 0;
   let prevX = storage[firstBase + O.pos_x_m]!;
   let prevZ = storage[firstBase + O.pos_z_m]!;
@@ -269,15 +321,25 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
 
     const posX = storage[base + O.pos_x_m]!;
     const posZ = storage[base + O.pos_z_m]!;
-    if (brakeStartIdx < 0 && axG < -0.25 && spd > 5) {
-      brakeStartIdx = i;
-    }
-    if (brakeStartIdx >= 0 && i > brakeStartIdx && spd > 0.5) {
+    const [brakeTrigger, brakeContinue] = sampleBrakingState(
+      storage,
+      base,
+      spd,
+      axG,
+      lockWheel !== null,
+    );
+    if (!brakingActive) {
+      if (brakeTrigger) {
+        brakingActive = true;
+      }
+    } else if (brakeContinue) {
       if (Number.isFinite(posX) && Number.isFinite(prevX) && Number.isFinite(posZ) && Number.isFinite(prevZ)) {
         brakingDistM += Math.hypot(posX - prevX, posZ - prevZ);
       } else {
         brakingDistM += (spd / 3.6) * OSCILLOSCOPE_SAMPLE_DT;
       }
+    } else {
+      brakingActive = false;
     }
     prevX = posX;
     prevZ = posZ;

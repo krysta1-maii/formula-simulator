@@ -1027,7 +1027,7 @@ struct CellStatistics {
     min_ride_height_mm: Scalar,
     bottom_samples: usize,
     lift_samples: usize,
-    brake_start: Option<usize>,
+    braking_active: bool,
     brake_dist_m: Scalar,
     peak_decel_g: Scalar,
     peak_lat_g: Scalar,
@@ -1046,7 +1046,7 @@ impl CellStatistics {
             min_ride_height_mm: Scalar::INFINITY,
             bottom_samples: 0,
             lift_samples: 0,
-            brake_start: None,
+            braking_active: false,
             brake_dist_m: 0.0,
             peak_decel_g: 0.0,
             peak_lat_g: 0.0,
@@ -1106,7 +1106,6 @@ impl CellStatistics {
             return false;
         }
 
-        let sample_index = self.samples.len();
         self.samples.push(CellSample {
             loads,
             time: sim.time,
@@ -1140,14 +1139,19 @@ impl CellStatistics {
         if yaw_rate_deg.abs() > self.max_yaw_rate_deg {
             self.max_yaw_rate_deg = yaw_rate_deg.abs();
         }
-        if self.brake_start.is_none() && evaluation.accel_long_g < -0.25 && speed_kph > 5.0 {
-            self.brake_start = Some(sample_index);
-        }
-        if self.brake_start.is_some_and(|start| sample_index > start) && speed_kph > 0.5 {
+        let (brake_trigger, brake_continue) =
+            crate::telemetry::active_brake_state(sim, evaluation);
+        if !self.braking_active {
+            if brake_trigger {
+                self.braking_active = true;
+            }
+        } else if brake_continue {
             if let Some(previous) = self.previous_position {
                 self.brake_dist_m +=
                     scalar::js_hypot2(position[0] - previous[0], position[1] - previous[1]);
             }
+        } else {
+            self.braking_active = false;
         }
         if self.steer_start.is_none() && sim.steer_applied.abs() > 0.5 {
             self.steer_start = Some(sim.time);
