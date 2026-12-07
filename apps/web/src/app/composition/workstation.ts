@@ -6,17 +6,20 @@ import {
   DEFAULT_GRAPHICS_SETTINGS,
   EXCITATION_PROGRAM_LIMITS,
   FRAME_EXTENSION_WORD_COUNT,
+  FRAME_PAIR_WORD_COUNT,
+  FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
   GRAPHICS_SETTINGS_PRESETS,
   ProtocolException,
   SUBSYSTEM_IDS,
   SUBSYSTEM_METADATA_LIST,
   SUBSYSTEM_REGISTRY,
-  TELEMETRY_SAMPLE_V6_OFFSETS,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
   createEmptyExcitationProgram,
   createLinearPiecewiseCurve,
-  createNoDepartureDiagnosis,
-  decodeTelemetrySampleDepartureKind,
-  decodeTelemetrySampleLockWheel,
+  createTrackGeometrySnapshot,
+  detectReplayContainerFormat,
+  evaluateEpisodeFrameAtTime,
+  hasActiveExcitation,
   resolveGraphicsSettings,
   type BackendReady,
   type BuiltinGraphicsPresetTier,
@@ -24,6 +27,15 @@ import {
   type ConfigWarning,
   type CurveSegmentV1,
   type DepartureDiagnosisV1,
+  type EpisodeBundleV1,
+  type EpisodeMode,
+  type EpisodePlayState,
+  type EpisodeProgressChunk,
+  type EpisodeSolveRequest,
+  type EpisodeSourceKind,
+  type EpisodeStatus,
+  type EpisodeTrackDataV1,
+  type EpisodeTrackSpec,
   type ExcitationDomain,
   type ExcitationProgramV1,
   type GraphicsSettingsV1,
@@ -36,6 +48,7 @@ import {
   type ReplayCompression,
   type ReplayExportFormat,
   type ReplayExportResult,
+  type ReplaySeriesData,
   type ReplaySessionInfo,
   type RevisionToken,
   type RigConfigV3,
@@ -43,12 +56,16 @@ import {
   type SetupV3,
   type SpecV3,
   type StaticFeatures,
+  type StepHz,
   type SubsystemId,
+  type TrackGeometrySnapshot,
   type TransportMode,
+  type ViewportObserverState,
   type ViewV3,
   type WheelDispatchMode,
 } from '@fs01/protocol';
 import {
+  FrictionCirclesRenderer,
   GgDiagramRenderer,
   MAX_KEYPOINT_ANCHORS,
   MultiLaneOscilloscope,
@@ -59,13 +76,14 @@ import {
   PRESET_OVERLAY_PALETTE,
   computeCaliperIntervalStats,
   computeSeriesSummary,
-  formatDepartureReason,
   type CaliperIntervalStats,
   type CaliperRange,
   type DeltaModeConfig,
-  type FrictionCirclesRenderer,
+  type EpisodeOscilloscopeTrackInput,
+  type FrictionCirclesStateSnapshot,
   type GgDiagramSnapshot,
   type KeypointAnchor,
+  type MultiTrackCursorReadout,
   type OscilloscopeChannelGroupId,
   type OscilloscopeLaneSnapshot,
   type OscilloscopeLaneSpec,
@@ -79,11 +97,13 @@ import type {
   ForceVisualizationLayers,
   GraphicsTelemetryStats,
   PickingStats,
+  RenderFrameOptions,
   RendererEngine,
   RendererInitOptions,
   RendererOverlayVisibility,
 } from '@fs01/renderer';
 import { createPhysicsWorkerClient } from '../../runtime/worker-client';
+import type { EpisodeWorkerClient } from '../../runtime/episode-client';
 import {
   createPresetCompareWorkerClient,
   isTauriDesktopRuntime,
@@ -94,13 +114,20 @@ import {
   type PresetCompareWorkerClient,
 } from '../../runtime/preset-compare';
 import type { SweepPoolClient } from '../../runtime/sweep-worker-pool';
-import type { WasmBindings } from '../../runtime/wasm/adapter';
+import { getProductionBindings, type WasmBindings } from '../../runtime/wasm/adapter';
+import {
+  compressDeterministicGzip,
+  decodeReplayContainerBytes,
+  formatTelemetrySeriesCsv,
+} from '../../runtime/wasm/replay-codec';
 import { createDefaultSweepPoolFactory } from './sweep-runtime';
 import {
   createDesktopFileSink,
   createDesktopNativeSweepRunnerFactory,
+  createWorkstationEpisodeSolverHost,
 } from './platform-ports';
 import {
+  PLAYBACK_RATES,
   RIG_DEFAULTS,
   createDefaultRigConfig,
 } from '../../domain/persistence/defaults';
@@ -115,22 +142,22 @@ import {
   type PosterExportResult,
   type PosterPalette,
 } from '../../domain/export/poster';
-import {
-  createReplayOscilloscopeController,
-  type PinnedBaselineA,
-  type ReplayImportResult,
-  type ReplayOscilloscopeController,
-} from '../../domain/replay/controller';
+import type { EpisodeSolverHost } from '../../domain/ports/episode-solver';
+import type { PinnedBaselineA, ReplayImportResult } from '../../domain/replay/controller';
+import { cyclePlaybackRate as cyclePlaybackRateValue } from '../../domain/rules/playback-rate';
 import {
   createSweepController,
   type SweepController,
   type SweepControllerOptions,
 } from '../../domain/sweep/controller';
 import {
+  DEFAULT_DYNAMIC_SOLVE_DEBOUNCE_MS,
   addCurveKeyframe,
   applyWheelDispatch,
+  buildFrictionSnapshotFromCorners,
   cloneExcitationProgram,
   clonePiecewiseCurve,
+  computeExperimentFingerprint,
   computeVehicleKeySummary,
   createSketchPlateFallbackState,
   deleteCurveKeyframe,
@@ -141,6 +168,7 @@ import {
   estimateExcitationPreview,
   exportExcitationPresetJson,
   exportVehiclePresetJson,
+  extractDepartureFromSeries,
   getSketchPlate,
   importExcitationPresetJson,
   importVehiclePresetJson,
@@ -151,6 +179,7 @@ import {
   moveCurveKeyframe,
   persistGraphicsSettings,
   resetSubsystemToBaseline,
+  resolvePostSolveCursor,
   saveExcitationPreset,
   saveVehiclePreset,
   updateCurveSegment,
@@ -163,12 +192,15 @@ import {
   type GraphicsSettingsController,
   type OscilloscopeBottomWidgetMode,
   type OscilloscopeStackController,
+  type PhysicsEpisodeController,
   type PresetComparisonTrack,
   type RigViewportController,
   type SetupTabsController,
   type SketchPlateDescriptor,
   type SketchPlatePlaybackState,
+  type TimelineTransportController,
   type VehicleTuningPreset,
+  type ViewportObserverController,
   type WorkstationCapabilities,
   type WorkstationStore,
   type WorkstationWorkspaceMode,
@@ -211,6 +243,10 @@ interface CameraPresetControllerLike {
 
 function isCameraProjection(value: unknown): value is CameraProjection {
   return value === 'perspective' || value === 'orthographic';
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
 export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_PALETTE): PosterPalette {
@@ -263,6 +299,11 @@ export interface WorkstationSweepOptions extends SweepControllerOptions {
 export interface WorkstationStoreOptions {
   readonly storage?: StorageLike | null;
   readonly clientFactory?: () => PhysicsWorkerClient;
+  readonly episodeSolver?: EpisodeSolverHost;
+  readonly episodeWorkerClient?: EpisodeWorkerClient;
+  readonly episodeBindings?: WasmBindings;
+  readonly loadEpisodeBindings?: () => Promise<WasmBindings>;
+  readonly dynamicDebounceMs?: number;
   readonly rendererFactory?: (options: RendererInitOptions) => Promise<RendererEngine>;
   readonly presetCompareRunner?: (
     request: PresetCompareRequest,
@@ -304,36 +345,6 @@ function makeDefaultGraphicsTelemetry(settings: GraphicsSettingsV1): GraphicsTel
     cpuFrameMs: 0,
     gpuFrameMs: null,
   };
-}
-
-function extractDepartureFromSeries(series: OscilloscopeSeries | null): DepartureDiagnosisV1 {
-  if (!series || series.count === 0) return createNoDepartureDiagnosis();
-  const O = TELEMETRY_SAMPLE_V6_OFFSETS;
-  const stride = series.sampleStride;
-  const cap = series.capacity;
-  const head = series.head;
-  const words = series.words;
-
-  for (let i = 0; i < series.count; i += 1) {
-    const slot = head + i;
-    const base = (slot >= cap ? slot - cap : slot) * stride;
-    const flags = words[base + O.flags]!;
-    const kind = decodeTelemetrySampleDepartureKind(flags);
-    if (kind !== 'none') {
-      const wheel = decodeTelemetrySampleLockWheel(flags);
-      const t = series.getRelativeTimeAt(i);
-      const x = words[base + O.pos_x_m]!;
-      return {
-        kind,
-        triggerTimeS: Number.isFinite(t) ? t : null,
-        triggerDistanceM: Number.isFinite(x) ? x : null,
-        wheel,
-        reason: formatDepartureReason(kind, wheel),
-        detail: `t=${t.toFixed(2)}s`,
-      };
-    }
-  }
-  return createNoDepartureDiagnosis();
 }
 
 function getTargetYRange(target: CurveTargetRef): readonly [number, number] {
@@ -557,16 +568,33 @@ function measureCanvasSize(
   };
 }
 
+interface ProgressiveTrackBuffer {
+  readonly id: string;
+  readonly label: string;
+  telemetryF64: Float64Array;
+  framesF64: Float64Array;
+  solvedSampleCount: number;
+  totalSampleCount: number;
+}
+
 /**
- * Composition root for the v0.9.0 desktop workstation architecture.
- * Wires all 5 orthogonal domain controllers (`setupTabs`, `excitationTabs`,
- * `oscilloscopeStack`, `rigViewport`, `graphicsSettings`) against M1 physics/comparison,
- * M2 renderer/17-OBB/force-layers/graphics, M3 multi-lane oscilloscope/G-G/keypoints,
- * plus replay, sweep, self-test, poster, and desktop bridges.
+ * Composition root for the v0.10.0 dual-state-machine workstation architecture.
+ *
+ * Orthogonal state machines bridged by a unified O(1) main-thread cursor:
+ * - **State Machine A (`physicsEpisode`)**: deterministic `(SpecV3 + SetupV3, ConditionV3, ExcitationProgramV1 | null) -> EpisodeBundleV1`
+ *   via Tauri native `rayon` (`fs01_solve_episode_bundle`) or Web Worker chunked `episodeSolve` (`episodeEpoch` preemption).
+ * - **Unified Cursor Bridge (`transport`)**: main-thread zero-IPC `Float64Array(144 + 30)` frame evaluation,
+ *   play/pause/±10ms/seek/loop/rate/focusTrackId, completely retiring Worker `openReplay / seekReplay / closeReplay` locks (`E_BUSY` eradicated).
+ * - **State Machine B (`viewportObserver` / `rigViewport` / `graphicsSettings`)**: pure read-only 3D visual observer
+ *   binding `TrackGeometrySnapshot` + `ViewportObserverState` with demand-driven idle hibernation (`renderer.isVisualSettled()`).
  */
 export function createWorkstationStore(options: WorkstationStoreOptions = {}): WorkstationStore {
   const posterPalette = options.posterPalette ?? createPosterPalette(OSCILLOSCOPE_PALETTE);
   const desktop = isTauriDesktop();
+  const dynamicDebounceMs = Math.max(
+    0,
+    options.dynamicDebounceMs ?? DEFAULT_DYNAMIC_SOLVE_DEBOUNCE_MS,
+  );
   const [capabilities] = createSignal<WorkstationCapabilities>({
     nativeFileDialog: options.capabilities?.nativeFileDialog ?? desktop,
     nativeSweep: options.capabilities?.nativeSweep ?? desktop,
@@ -613,10 +641,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   // Top-level workstation mode & session signals
   const [workspaceMode, setWorkspaceMode] = createSignal<WorkstationWorkspaceMode>('rig');
   const [leftBenchMode, setLeftBenchMode] = createSignal<BenchLeftMode>('setup');
-  const [running, setRunning] = createSignal(true);
-  const [playbackRate, setPlaybackRateSignal] = createSignal<PlaybackRate>(persisted.config.view.playbackRate);
-  const [simTime, setSimTime] = createSignal(0);
-  const [replaySession, setReplaySession] = createSignal<ReplaySessionInfo | null>(null);
   const [staticFeatures, setStaticFeatures] = createSignal<StaticFeatures | null>(null);
   const [revisions, setRevisions] = createSignal<RevisionToken>({ geometryRevision: 0, setupRevision: 0 });
   const [physicsConfigHash, setPhysicsConfigHash] = createSignal('');
@@ -636,7 +660,31 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [selfTestError, setSelfTestError] = createSignal<string | null>(null);
   const [toastMessage, setToastMessage] = createSignal<string | null>(null);
 
-  // Runtime handles & latest frame snapshot
+  // =========================================================================
+  // Episode Solver Host (Dual-host: Tauri Rayon / Web Worker / WASM fallback)
+  // =========================================================================
+
+  const resolvedBindings = options.episodeBindings ?? options.presetCompareOptions?.bindings;
+  const resolvedLoadBindings = options.loadEpisodeBindings ?? options.sweepOptions?.loadBindings;
+  const hasExplicitEpisodeBackend = Boolean(
+    options.episodeSolver
+    || options.episodeWorkerClient
+    || resolvedBindings
+    || resolvedLoadBindings,
+  );
+  const canAutoRunEpisodeSolver =
+    hasExplicitEpisodeBackend || desktop || typeof Worker !== 'undefined';
+
+  const episodeSolverHost: EpisodeSolverHost =
+    options.episodeSolver
+    ?? createWorkstationEpisodeSolverHost({
+      ...(options.episodeWorkerClient ? { workerClient: options.episodeWorkerClient } : {}),
+      ...(resolvedBindings ? { bindings: resolvedBindings } : {}),
+      ...(resolvedLoadBindings ? { loadBindings: resolvedLoadBindings } : {}),
+      initConfig: persisted.config,
+    });
+
+  // Runtime handles & pre-allocated reusable frame evaluation buffers (zero per-frame alloc)
   let client: PhysicsWorkerClient | null = null;
   let renderer: RendererEngine | null = null;
   let viewportResizeObserver: ResizeObserver | null = null;
@@ -652,6 +700,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   let rigRenderDirty = true;
   let cameraDirty = false;
   let renderInFlight = false;
+  let pendingSeekDiscontinuity = false;
+  let accumulatedSimAdvanceS = 0;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let configQueue: Promise<void> = Promise.resolve();
   let disposed = false;
@@ -728,9 +778,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   const fileSink = createDesktopFileSink();
   const customCompareRunner = options.presetCompareRunner ?? null;
+  const hasExplicitLegacyCompareWorker = Boolean(
+    options.presetCompareOptions?.worker || options.presetCompareOptions?.workerFactory,
+  );
   let presetCompareWorkerClient: PresetCompareWorkerClient | null = null;
 
-  function executePresetComparison(request: PresetCompareRequest): Promise<PresetCompareResult> {
+  function executeLegacyPresetComparison(request: PresetCompareRequest): Promise<PresetCompareResult> {
     if (customCompareRunner) {
       return customCompareRunner(request, options.presetCompareOptions);
     }
@@ -792,8 +845,15 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     return task;
   }
 
-  function pullLatestFrame(forceSync = false): boolean {
-    if (!client || !client.isReady) return false;
+  /**
+   * Fallback frame reader ONLY for legacy mock-client tests that supply
+   * `clientFactory` without an episode solver/bindings.
+   */
+  function pullFallbackFrameFromClient(forceSync = false): boolean {
+    if (episodeBundle() !== null) {
+      return evaluateCurrentEpisodeFrame();
+    }
+    if (!client || !client.isReady || typeof client.readLatestFrame !== 'function') return false;
     const frame = client.readLatestFrame();
     if (frame) {
       try {
@@ -803,32 +863,223 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         });
         latestFrameSeq = frame.frameSeq;
         hasLatestFrame = true;
-        if (forceSync) {
-          rigRenderDirty = true;
-        }
+        if (forceSync) rigRenderDirty = true;
       } finally {
         frame.release();
       }
       const t = latestCore[CORE_FRAME_OFFSETS.sim_time];
       if (t !== undefined && Number.isFinite(t)) {
-        setSimTime(t);
+        setCursorTimeS(t);
       }
       return true;
     }
     if (forceSync && hasLatestFrame) {
       rigRenderDirty = true;
-      const t = latestCore[CORE_FRAME_OFFSETS.sim_time];
-      if (t !== undefined && Number.isFinite(t)) {
-        setSimTime(t);
-      }
       return true;
     }
     return false;
   }
 
+  // =========================================================================
+  // Core Signals: Excitation Program, State Machine A, Transport, State Machine B
+  // =========================================================================
+
+  const [program, setProgram] = createSignal<ExcitationProgramV1>(
+    persisted.config.input.program
+      ? cloneExcitationProgram(persisted.config.input.program)
+      : createEmptyExcitationProgram('time_t', 4),
+  );
+  const [openExcTabs, setOpenExcTabs] = createSignal<readonly ExcitationDimensionId[]>(
+    getOpenDimensionsForProgram(program()),
+  );
+  const [activeExcTab, setActiveExcTab] = createSignal<ExcitationDimensionId | null>(
+    openExcTabs()[0] ?? null,
+  );
+
+  // State Machine A (`PhysicsEpisodeController`) signals
+  const [episodeMode, setEpisodeMode] = createSignal<EpisodeMode>(
+    hasActiveExcitation(program()) ? 'dynamic' : 'steady_trim',
+  );
+  const [episodeStatus, setEpisodeStatus] = createSignal<EpisodeStatus>('ready');
+  const [episodeProgress, setEpisodeProgress] = createSignal<number>(1);
+  const [solvedSampleCount, setSolvedSampleCount] = createSignal<number>(0);
+  const [totalSampleCount, setTotalSampleCount] = createSignal<number>(0);
+  const [episodeEpochSig, setEpisodeEpochSig] = createSignal<number>(0);
+  const [failureReason, setFailureReason] = createSignal<string | null>(null);
+  const [truncatedByStop, setTruncatedByStop] = createSignal<boolean>(false);
+  const [truncatedDistanceM, setTruncatedDistanceM] = createSignal<number | null>(null);
+  const [autoSolveSig, setAutoSolveSig] = createSignal<boolean>(true);
+  const [isDirtySig, setIsDirtySig] = createSignal<boolean>(false);
+  const [episodeBundle, setEpisodeBundle] = createSignal<EpisodeBundleV1 | null>(null);
+  const [sourceKind, setSourceKind] = createSignal<EpisodeSourceKind>('live-experiment');
+  const [importedFileName, setImportedFileName] = createSignal<string | null>(null);
+
+  // Compare mode signals (tracks solved as part of State Machine A when active)
+  const [comparePresetIdsSig, setComparePresetIdsSignal] = createSignal<readonly string[]>(
+    vehiclePresets().slice(0, 2).map((p) => p.id),
+  );
+  const [compareActive, setCompareActive] = createSignal<boolean>(false);
+  const [compareResults, setCompareResults] = createSignal<readonly PresetComparisonTrack[]>([]);
+  const [compareBusy, setCompareBusy] = createSignal<boolean>(false);
+  const [compareError, setCompareError] = createSignal<string | null>(null);
+
+  // Unified Cursor Bridge (`TimelineTransportController`) signals
+  const [playState, setPlayState] = createSignal<EpisodePlayState>('paused');
+  const [cursorTimeS, setCursorTimeS] = createSignal<number>(0);
+  const [cursorSampleIndex, setCursorSampleIndex] = createSignal<number>(0);
+  const [durationS, setDurationS] = createSignal<number>(0);
+  const [activeDurationS, setActiveDurationS] = createSignal<number>(0);
+  const [loopSig, setLoopSig] = createSignal<boolean>(false);
+  const [playbackRateSig, setPlaybackRateSig] = createSignal<PlaybackRate>(persisted.config.view.playbackRate);
+  const [focusTrackIdSig, setFocusTrackIdSig] = createSignal<string | null>(null);
+
+  // Episode scheduler & streaming state
+  const EPISODE_STEP_HZ: StepHz = 500;
+  const EPISODE_SEED = 0;
+  let episodeEpochCounter = 0;
+  let activeSolveEpoch = 0;
+  let inFlightSolveEpoch: number | null = null;
+  let inFlightSolvePromise: Promise<EpisodeBundleV1 | null> | null = null;
+  let lastSolvedFingerprint: string | null = null;
+  let lastSolvedTracksMeta = new Map<string, EpisodeTrackSpec>();
+  let lastSolvedCondition: ConditionV3 = { ...condition(), venue: 'rig' };
+  let lastSolvedProgram: ExcitationProgramV1 | null = hasActiveExcitation(program())
+    ? cloneExcitationProgram(program())
+    : null;
+  let importedReplayRawBytes: Uint8Array | null = null;
+  let steadyTrimRafId = 0;
+  let steadyTrimRafPending = false;
+  let dynamicDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingResetCursor = false;
+  let compareRequestSeq = 0;
+  let ioInFlight = false;
+  let inJumpToAnchor = false;
+  let syncingCursorFromTransport = false;
+
+  // Synthetic/legacy fallback series for benchmark & legacy mock tests
+  let syntheticFallbackSeries: OscilloscopeSeries | null = null;
+  const [baselineASig, setBaselineASig] = createSignal<PinnedBaselineA | null>(null);
+  const [busyIoSig, setBusyIoSig] = createSignal<boolean>(false);
+  const [multiTrackReadoutSig, setMultiTrackReadoutSig] = createSignal<MultiTrackCursorReadout | null>(null);
+  const [frictionStateSig, setFrictionStateSig] = createSignal<FrictionCirclesStateSnapshot | null>(null);
+
+  // Helper: active track in solved EpisodeBundleV1
+  function getFocusedTrack(bundleOverride?: EpisodeBundleV1 | null): EpisodeTrackDataV1 | null {
+    const b = bundleOverride !== undefined ? bundleOverride : episodeBundle();
+    if (!b || b.tracks.length === 0) return null;
+    const fId = focusTrackIdSig();
+    if (fId) {
+      const found = b.tracks.find((t) => t.id === fId);
+      if (found) return found;
+    }
+    return b.tracks[0] ?? null;
+  }
+
+  function getActiveSetupLabel(): string {
+    const activeId = activeVehiclePresetId();
+    const presetName = activeId ? vehiclePresets().find((p) => p.id === activeId)?.name : null;
+    return presetName ?? `${spec().chassisPreset.toUpperCase()} · ${setup().tireCompound}`;
+  }
+
+  function buildCurrentEpisodeTracks(): EpisodeTrackSpec[] {
+    if (compareActive()) {
+      const allPresets = vehiclePresets();
+      const ids = comparePresetIdsSig().slice(0, 4);
+      const selected: EpisodeTrackSpec[] = [];
+      for (const id of ids) {
+        const found = allPresets.find((p) => p.id === id);
+        if (found) {
+          selected.push({
+            id: found.id,
+            label: found.name,
+            spec: { ...found.spec },
+            setup: { ...found.setup },
+          });
+        }
+      }
+      if (selected.length >= 2) {
+        return selected;
+      }
+    }
+    return [
+      {
+        id: 'primary',
+        label: getActiveSetupLabel(),
+        spec: { ...spec() },
+        setup: { ...setup() },
+      },
+    ];
+  }
+
+  function computeCurrentFingerprint(tracksOverride?: readonly EpisodeTrackSpec[]): string {
+    const curTracks = tracksOverride ?? buildCurrentEpisodeTracks();
+    const curProg = program();
+    return computeExperimentFingerprint({
+      tracks: curTracks,
+      condition: { ...condition(), venue: 'rig' },
+      program: hasActiveExcitation(curProg) ? curProg : null,
+      stepHz: EPISODE_STEP_HZ,
+      seed: EPISODE_SEED,
+    });
+  }
+
+  function cancelPendingSolveTimers(): void {
+    if (steadyTrimRafId !== 0 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(steadyTrimRafId);
+      steadyTrimRafId = 0;
+    }
+    steadyTrimRafPending = false;
+    if (dynamicDebounceTimer !== null) {
+      clearTimeout(dynamicDebounceTimer);
+      dynamicDebounceTimer = null;
+    }
+    pendingResetCursor = false;
+  }
+
+  /**
+   * Zero-allocation O(1) main-thread frame evaluation into pre-allocated
+   * `latestCore (144)` + `latestExtension (30)`.
+   */
+  function evaluateCurrentEpisodeFrame(snapOverride?: boolean): boolean {
+    const b = episodeBundle();
+    const track = getFocusedTrack(b);
+    if (!b || !track || track.sampleCount <= 0) {
+      return false;
+    }
+    const snap = snapOverride ?? (playState() === 'paused');
+    const resolvedIdx = evaluateEpisodeFrameAtTime(
+      track.framesF64,
+      track.sampleCount,
+      b.sampleHz,
+      cursorTimeS(),
+      snap,
+      latestCore,
+      latestExtension,
+    );
+    const seqWord = latestCore[CORE_FRAME_OFFSETS.frame_seq];
+    latestFrameSeq = seqWord !== undefined && Number.isFinite(seqWord) && seqWord > 0
+      ? Math.round(seqWord)
+      : resolvedIdx + 1;
+    hasLatestFrame = true;
+    return true;
+  }
+
+  function applyTrackGeometryToRenderer(snapshot: TrackGeometrySnapshot | null): void {
+    if (!renderer || !snapshot) return;
+    if (typeof renderer.setTrackGeometry === 'function') {
+      renderer.setTrackGeometry(snapshot);
+    }
+    rigRenderDirty = true;
+  }
+
+  // =========================================================================
+  // Apply Draft Config Helper (syncs Spec/Setup/Condition & optional Sweep client)
+  // =========================================================================
+
   async function applyConfigureNow(
     patch: { spec?: Partial<SpecV3>; setup?: Partial<SetupV3>; condition?: Partial<ConditionV3> },
     persistGroups: readonly PersistenceGroup[],
+    scheduleOpts?: { readonly skipAutoSolve?: boolean; readonly immediate?: boolean; readonly resetCursor?: boolean },
   ): Promise<void> {
     const normalizedConditionPatch = patch.condition
       ? { ...patch.condition, venue: 'rig' as const }
@@ -856,7 +1107,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setSelfTestError(null);
     });
 
-    if (client && client.isReady) {
+    if (client && client.isReady && typeof client.configure === 'function') {
       try {
         const ack = await client.configure(effectivePatch, revisions());
         batch(() => {
@@ -866,11 +1117,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           setRevisions({ ...ack.revisions });
           setPhysicsConfigHash(ack.physicsConfigHash);
           setExperimentConfigHash(ack.experimentConfigHash);
-          setStaticFeatures(ack.staticFeatures);
+          if (ack.staticFeatures && episodeBundle() === null) {
+            setStaticFeatures(ack.staticFeatures);
+          }
           setWarnings(ack.warnings);
         });
-        renderer?.applyConfig(getFullConfig());
-        rigRenderDirty = true;
         sweep.notifyLiveConfigChanged();
       } catch (error) {
         batch(() => {
@@ -883,20 +1134,29 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         throw error;
       }
     } else {
-      renderer?.applyConfig(getFullConfig());
-      rigRenderDirty = true;
+      sweep.notifyLiveConfigChanged();
     }
 
     if (persistGroups.length > 0) {
       persistRigLayers(getFullConfig(), persistGroups, options.storage);
+    }
+
+    // Notice: NEVER push draft RigConfigV3 into renderer! State Machine B stays strictly locked
+    // to the active solved track's TrackGeometrySnapshot until State Machine A commits a new bundle.
+    if (!scheduleOpts?.skipAutoSolve) {
+      notifyExperimentInputsChanged({
+        immediate: Boolean(scheduleOpts?.immediate),
+        resetCursor: Boolean(scheduleOpts?.resetCursor),
+      });
     }
   }
 
   function enqueueConfigure(
     patch: { spec?: Partial<SpecV3>; setup?: Partial<SetupV3>; condition?: Partial<ConditionV3> },
     persistGroups: readonly PersistenceGroup[],
+    scheduleOpts?: { readonly skipAutoSolve?: boolean; readonly immediate?: boolean; readonly resetCursor?: boolean },
   ): Promise<void> {
-    return enqueueConfigTask(() => applyConfigureNow(patch, persistGroups));
+    return enqueueConfigTask(() => applyConfigureNow(patch, persistGroups, scheduleOpts));
   }
 
   // =========================================================================
@@ -1052,7 +1312,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         setActiveSetupTab(fallback);
       }
     });
-    // Closing a `+` tuning tab resets all fields of that subsystem back to factory baseline.
     try {
       await resetSubsystemFields(subsystemId);
     } catch (error) {
@@ -1166,6 +1425,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       await enqueueConfigure(
         { spec: { ...preset.spec }, setup: { ...preset.setup } },
         ['setup'],
+        { immediate: autoSolveSig(), resetCursor: false },
       );
       showToast(`已载入调校预设：${preset.name}`);
     },
@@ -1250,20 +1510,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   // 2. ExcitationTabsController (ConditionV3 Baseline + Fan-Curve + Presets)
   // =========================================================================
 
-  const [program, setProgram] = createSignal<ExcitationProgramV1>(
-    persisted.config.input.program
-      ? cloneExcitationProgram(persisted.config.input.program)
-      : createEmptyExcitationProgram('time_t', 4),
-  );
-  const [openExcTabs, setOpenExcTabs] = createSignal<readonly ExcitationDimensionId[]>(
-    getOpenDimensionsForProgram(program()),
-  );
-  const [activeExcTab, setActiveExcTab] = createSignal<ExcitationDimensionId | null>(
-    openExcTabs()[0] ?? null,
-  );
-  const [isProgramActive, setIsProgramActive] = createSignal<boolean>(
-    persisted.config.input.program != null || persisted.config.input.excitation != null,
-  );
+  const isProgramActive = (): boolean =>
+    episodeMode() === 'dynamic' || hasActiveExcitation(program());
 
   let cachedPreviewProgram: ExcitationProgramV1 | null = null;
   let cachedPreviewCondition: ConditionV3 | null = null;
@@ -1317,7 +1565,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       case 'road': {
         const mode = next.road?.dispatchMode ?? 'all';
         if (mode === 'independent') {
-          const corners = next.road ? [...next.road.corners] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null] : [null, null, null, null] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null];
+          const corners = next.road
+            ? [...next.road.corners] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null]
+            : [null, null, null, null] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null];
           corners[target.corner] = cloned;
           next.road = { dispatchMode: 'independent', corners };
         } else {
@@ -1331,7 +1581,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       case 'grip': {
         const mode = next.grip?.dispatchMode ?? 'right';
         if (mode === 'independent') {
-          const corners = next.grip ? [...next.grip.corners] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null] : [null, null, null, null] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null];
+          const corners = next.grip
+            ? [...next.grip.corners] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null]
+            : [null, null, null, null] as [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null];
           corners[target.corner] = cloned;
           next.grip = { dispatchMode: 'independent', corners };
         } else {
@@ -1372,8 +1624,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     };
     const existing = getCurveByTarget(current, target) ?? defaultCurveForDimension(target.dimension, current.span);
     const updated = mutator(existing, limits);
-    setProgram(setCurveByTarget(current, target, updated));
-    setActiveExcitationPresetId(null);
+    batch(() => {
+      setProgram(setCurveByTarget(current, target, updated));
+      setActiveExcitationPresetId(null);
+    });
+    notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
   }
 
   function openDimension(dimension: ExcitationDimensionId): void {
@@ -1403,6 +1658,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setActiveExcTab(dimension);
       setLeftBenchMode('excitation');
     });
+    notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
   }
 
   function closeDimension(dimension: ExcitationDimensionId): void {
@@ -1419,40 +1675,55 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       }
       setActiveExcitationPresetId(null);
     });
+    notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
   }
 
   function injectProgram(injectOpts?: { readonly loop?: boolean }): Promise<void> {
     const activeProgram = cloneExcitationProgram(program());
-    const loop = injectOpts?.loop ?? false;
+    const hasExc = hasActiveExcitation(activeProgram);
+    const loop = injectOpts?.loop ?? loopSig();
     return enqueueConfigTask(async () => {
       if (disposed) return;
       const nextInput: InputV3 = {
         ...input(),
         excitationLoop: loop,
         excitation: null,
-        program: activeProgram,
+        program: hasExc ? activeProgram : null,
       };
       batch(() => {
         setInput(nextInput);
-        setIsProgramActive(true);
+        if (injectOpts?.loop !== undefined) {
+          setLoopSig(injectOpts.loop);
+        }
+        if (sourceKind() === 'imported-file') {
+          setSourceKind('live-experiment');
+          setImportedFileName(null);
+          importedReplayRawBytes = null;
+        }
       });
       if (client && client.isReady) {
-        await applyConfigureNow({ condition: { ...condition(), venue: 'rig' } }, ['condition']);
+        await applyConfigureNow(
+          { condition: { ...condition(), venue: 'rig' } },
+          ['condition'],
+          { skipAutoSolve: true },
+        );
         if (disposed || !client || !client.isReady) return;
-        const ack = await client.setInput({
-          excitationLoop: loop,
-          excitation: null,
-          program: activeProgram,
-        });
-        if (disposed) return;
-        lastInputEventSeq = ack.inputEventSeq;
-        setInput({ ...ack.input });
-        if (!running() && client && client.isReady) {
-          await client.control('play');
-          if (!disposed) {
-            setRunning(true);
-          }
+        if (typeof client.setInput === 'function') {
+          const ack = await client.setInput({
+            excitationLoop: loop,
+            excitation: null,
+            program: hasExc ? activeProgram : null,
+          });
+          if (disposed) return;
+          lastInputEventSeq = ack.inputEventSeq;
+          setInput({ ...ack.input });
         }
+      }
+      if (canAutoRunEpisodeSolver) {
+        await solveEpisodeNow({
+          resetCursor: true,
+          autoPlay: hasExc,
+        });
       }
     });
   }
@@ -1466,14 +1737,23 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         setOpenExcTabs([]);
         setActiveExcTab(null);
         setActiveExcitationPresetId(null);
-        setIsProgramActive(false);
         setInput((prev) => ({ ...prev, excitation: null, program: null }));
+        setEpisodeMode('steady_trim');
+        setPlayState('paused');
+        if (sourceKind() === 'imported-file') {
+          setSourceKind('live-experiment');
+          setImportedFileName(null);
+          importedReplayRawBytes = null;
+        }
       });
-      if (client && client.isReady) {
+      if (client && client.isReady && typeof client.setInput === 'function') {
         const ack = await client.setInput({ excitation: null, program: null, excitationLoop: false });
         if (disposed) return;
         lastInputEventSeq = ack.inputEventSeq;
         setInput({ ...ack.input });
+      }
+      if (canAutoRunEpisodeSolver) {
+        await solveEpisodeNow({ resetCursor: true, autoPlay: false });
       }
     });
   }
@@ -1499,12 +1779,15 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (cur.domain === domain) return;
       const defaultSpan = domain === 'distance_x' ? 100 : 4;
       const rescaled = rescaleProgramCurvesSpan(cur, defaultSpan);
-      setProgram({
-        ...rescaled,
-        domain,
-        span: defaultSpan,
+      batch(() => {
+        setProgram({
+          ...rescaled,
+          domain,
+          span: defaultSpan,
+        });
+        setActiveExcitationPresetId(null);
       });
-      setActiveExcitationPresetId(null);
+      notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
     },
 
     setSpan(span: number): void {
@@ -1513,15 +1796,26 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         EXCITATION_PROGRAM_LIMITS.minSpan,
         Math.min(EXCITATION_PROGRAM_LIMITS.maxSpan, span),
       );
-      setProgram((prev) => (prev.span === clamped ? prev : rescaleProgramCurvesSpan(prev, clamped)));
+      let changed = false;
+      setProgram((prev) => {
+        if (prev.span === clamped) return prev;
+        changed = true;
+        return rescaleProgramCurvesSpan(prev, clamped);
+      });
       setActiveExcitationPresetId(null);
+      if (changed) {
+        notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
+      }
     },
 
     setTailDuration(tailDurationS: number): void {
       if (!Number.isFinite(tailDurationS)) return;
       const clamped = Math.max(0, Math.min(EXCITATION_PROGRAM_LIMITS.maxTailDurationS, tailDurationS));
-      setProgram((prev) => ({ ...cloneExcitationProgram(prev), tailDurationS: clamped }));
-      setActiveExcitationPresetId(null);
+      batch(() => {
+        setProgram((prev) => ({ ...cloneExcitationProgram(prev), tailDurationS: clamped }));
+        setActiveExcitationPresetId(null);
+      });
+      notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
     },
 
     openDimension,
@@ -1549,8 +1843,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           ? cur.road.corners
           : applyWheelDispatch(seedCurve, mode, 0),
       };
-      setProgram(cur);
-      setActiveExcitationPresetId(null);
+      batch(() => {
+        setProgram(cur);
+        setActiveExcitationPresetId(null);
+      });
+      notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
     },
 
     setGripDispatchMode(mode: WheelDispatchMode): void {
@@ -1562,8 +1859,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           ? cur.grip.corners
           : applyWheelDispatch(seedCurve, mode, 1.0),
       };
-      setProgram(cur);
-      setActiveExcitationPresetId(null);
+      batch(() => {
+        setProgram(cur);
+        setActiveExcitationPresetId(null);
+      });
+      notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
     },
 
     getCurve(target: CurveTargetRef): PiecewiseCurveV1 | null {
@@ -1571,8 +1871,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setCurve(target: CurveTargetRef, curve: PiecewiseCurveV1 | null): void {
-      setProgram(setCurveByTarget(program(), target, curve));
-      setActiveExcitationPresetId(null);
+      batch(() => {
+        setProgram(setCurveByTarget(program(), target, curve));
+        setActiveExcitationPresetId(null);
+      });
+      notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
     },
 
     addKeyframe(target: CurveTargetRef, x: number, y: number): void {
@@ -1653,6 +1956,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           },
         },
         ['condition'],
+        { skipAutoSolve: true },
       );
       await injectProgram({ loop: false });
     },
@@ -1673,7 +1977,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         setActiveExcTab(dims[0] ?? null);
         setActiveExcitationPresetId(preset.id);
       });
-      await enqueueConfigure({ condition: { ...preset.condition, venue: 'rig' } }, ['condition']);
+      // Selecting a new excitation preset resets cursor to t = 0 per v0.10.0 §2.3.
+      await enqueueConfigure(
+        { condition: { ...preset.condition, venue: 'rig' } },
+        ['condition'],
+        { skipAutoSolve: Boolean(applyOpts?.autoInject), immediate: autoSolveSig(), resetCursor: true },
+      );
       if (applyOpts?.autoInject) {
         await injectProgram({ loop: false });
       }
@@ -1759,7 +2068,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   };
 
   // =========================================================================
-  // 4. RigViewportController (Declared before OscilloscopeStack for jumpToFlag)
+  // 4 & 5. State Machine B: ViewportObserverController, RigViewport, Graphics
   // =========================================================================
 
   const [viewportMounted, setViewportMounted] = createSignal(false);
@@ -1795,6 +2104,68 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     raycasterCalls: 0,
   });
 
+  const initialGraphics = loadPersistedGraphicsSettings(options.storage);
+  const [graphicsSettingsSig, setGraphicsSettingsSig] = createSignal<GraphicsSettingsV1>(initialGraphics);
+  const [graphicsTelemetry, setGraphicsTelemetry] = createSignal<GraphicsTelemetryStats>(
+    makeDefaultGraphicsTelemetry(initialGraphics),
+  );
+  const [graphicsPanelOpen, setGraphicsPanelOpen] = createSignal(false);
+  const [activeBackend, setActiveBackend] = createSignal<'webgpu' | 'webgl2' | 'initializing'>('initializing');
+
+  function buildViewportObserverState(): ViewportObserverState {
+    const ov = overlayVisibility();
+    const v = view();
+    return {
+      opaqueBody: ov.opaqueBody,
+      elasticLayer: ov.elasticLayer,
+      linkageLayer: ov.linkageLayer,
+      showLabels: ov.showLabels,
+      showLoads: ov.showLoads,
+      showTireForces: ov.showTireForces,
+      showCG: ov.showCG,
+      showAeroCoP: ov.showAeroCoP,
+      showAeroFlow: ov.showAeroFlow,
+      cameraMode: v.cameraMode,
+      cameraPreset: cameraPreset(),
+      cameraProjection: cameraProjection(),
+      showBrakeGlow: v.showBrakeGlow,
+      showSparks: v.showSparks,
+      showTireMarks: v.showTireMarks,
+      units: v.units,
+      graphics: { ...graphicsSettingsSig() },
+    };
+  }
+
+  function pushViewportObserverToRenderer(nextOverlay: RendererOverlayVisibility, nextView: ViewV3): void {
+    if (renderer) {
+      if (typeof renderer.setViewportState === 'function') {
+        renderer.setViewportState({
+          opaqueBody: nextOverlay.opaqueBody,
+          elasticLayer: nextOverlay.elasticLayer,
+          linkageLayer: nextOverlay.linkageLayer,
+          showLabels: nextOverlay.showLabels,
+          showLoads: nextOverlay.showLoads,
+          showTireForces: nextOverlay.showTireForces,
+          showCG: nextOverlay.showCG,
+          showAeroCoP: nextOverlay.showAeroCoP,
+          showAeroFlow: nextOverlay.showAeroFlow,
+          cameraMode: nextView.cameraMode,
+          cameraPreset: cameraPreset(),
+          cameraProjection: cameraProjection(),
+          showBrakeGlow: nextView.showBrakeGlow,
+          showSparks: nextView.showSparks,
+          showTireMarks: nextView.showTireMarks,
+          units: nextView.units,
+          graphics: { ...graphicsSettingsSig() },
+        });
+      } else {
+        renderer.setOverlayVisibility?.(nextOverlay);
+        renderer.applyView?.(nextView);
+      }
+    }
+    rigRenderDirty = true;
+  }
+
   function pushOverlayVisibilityToRenderer(next: RendererOverlayVisibility): void {
     const nextView: ViewV3 = {
       ...view(),
@@ -1811,23 +2182,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setOverlayVisibilitySignal(next);
       setView(nextView);
     });
-    renderer?.setOverlayVisibility(next);
-    renderer?.applyView(nextView);
-    rigRenderDirty = true;
+    pushViewportObserverToRenderer(next, nextView);
     persistRigLayers(getFullConfig(), ['view'], options.storage);
   }
-
-  // =========================================================================
-  // 5. GraphicsSettingsController
-  // =========================================================================
-
-  const initialGraphics = loadPersistedGraphicsSettings(options.storage);
-  const [graphicsSettingsSig, setGraphicsSettingsSig] = createSignal<GraphicsSettingsV1>(initialGraphics);
-  const [graphicsTelemetry, setGraphicsTelemetry] = createSignal<GraphicsTelemetryStats>(
-    makeDefaultGraphicsTelemetry(initialGraphics),
-  );
-  const [graphicsPanelOpen, setGraphicsPanelOpen] = createSignal(false);
-  const [activeBackend, setActiveBackend] = createSignal<'webgpu' | 'webgl2' | 'initializing'>('initializing');
 
   function applyGraphicsPatch(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1 {
     const merged = resolveGraphicsSettings({
@@ -1907,10 +2264,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
   };
 
-  // =========================================================================
-  // 4 (cont.) RigViewportController methods
-  // =========================================================================
-
   function resolveCameraPresetController(
     target: RendererEngine | null = renderer,
   ): CameraPresetControllerLike | undefined {
@@ -1952,6 +2305,28 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     return null;
   }
 
+  function setCameraPresetInternal(preset: CameraPresetName): void {
+    cameraProjectionManualOverride = false;
+    const camCtrl = resolveCameraPresetController();
+    camCtrl?.setPreset?.(preset);
+    const nextProjection = resolveSyncedCameraProjection(preset, camCtrl);
+    batch(() => {
+      setCameraPresetSignal(preset);
+      setCameraProjectionSignal(nextProjection);
+    });
+    rigRenderDirty = true;
+    cameraDirty = true;
+  }
+
+  function setCameraProjectionInternal(projection: CameraProjection): void {
+    cameraProjectionManualOverride = true;
+    setCameraProjectionSignal(projection);
+    const camCtrl = resolveCameraPresetController();
+    camCtrl?.setProjection?.(projection);
+    rigRenderDirty = true;
+    cameraDirty = true;
+  }
+
   const rigViewport: RigViewportController = {
     mounted: viewportMounted,
     hoveredSubsystem,
@@ -1967,7 +2342,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     async mountViewport(container: HTMLElement): Promise<void> {
       const gen = ++mountGeneration;
-      // Yield 3D chunk evaluation until fs01-shell-ready fires so Three.js never blocks shell TTI.
       if (!shellReady() && !options.rendererFactory) {
         await Promise.race([
           shellReadyPromise,
@@ -1981,11 +2355,16 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         return mod.createRendererEngine(initOpts);
       });
       const cfg = getFullConfig();
+      const focusedTrack = getFocusedTrack();
+      const initialGeometry = focusedTrack?.geometrySnapshot ?? createTrackGeometrySnapshot(cfg);
+      const initialViewportState = buildViewportObserverState();
       const created = await factory({
         container,
         assetBaseUrl: options.assetBaseUrl ?? '/assets',
         basisTranscoderPath: options.basisTranscoderPath ?? '/assets/basis/',
         initialConfig: cfg,
+        initialTrackGeometry: initialGeometry,
+        initialViewportState,
         renderBackend: cfg.view.renderBackend,
         qualityPreset: cfg.view.qualityPreset,
         graphicsSettings: graphicsSettingsSig(),
@@ -2010,10 +2389,21 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       syncBootGlobal();
       setViewportMounted(true);
       setActiveBackend(backend);
-      created.applyConfig(getFullConfig());
-      created.applyView(view());
-      created.setOverlayVisibility(overlayVisibility());
-      created.applyGraphicsSettings(graphicsSettingsSig());
+
+      // Lock State Machine B to the active solved TrackGeometrySnapshot + pure ViewportObserverState.
+      if (typeof created.setTrackGeometry === 'function') {
+        created.setTrackGeometry(initialGeometry);
+      } else {
+        created.applyConfig?.(cfg);
+      }
+      if (typeof created.setViewportState === 'function') {
+        created.setViewportState(initialViewportState, { immediateCamera: true });
+      } else {
+        created.applyView?.(view());
+        created.setOverlayVisibility?.(overlayVisibility());
+        created.applyGraphicsSettings?.(graphicsSettingsSig());
+      }
+
       const camCtrl = resolveCameraPresetController(created);
       const activePreset = cameraPreset();
       camCtrl?.setPreset?.(activePreset, { immediate: true });
@@ -2145,27 +2535,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       });
     },
 
-    setCameraPreset(preset: CameraPresetName): void {
-      cameraProjectionManualOverride = false;
-      const camCtrl = resolveCameraPresetController();
-      camCtrl?.setPreset?.(preset);
-      const nextProjection = resolveSyncedCameraProjection(preset, camCtrl);
-      batch(() => {
-        setCameraPresetSignal(preset);
-        setCameraProjectionSignal(nextProjection);
-      });
-      rigRenderDirty = true;
-      cameraDirty = true;
-    },
-
-    setCameraProjection(projection: CameraProjection): void {
-      cameraProjectionManualOverride = true;
-      setCameraProjectionSignal(projection);
-      const camCtrl = resolveCameraPresetController();
-      camCtrl?.setProjection?.(projection);
-      rigRenderDirty = true;
-      cameraDirty = true;
-    },
+    setCameraPreset: setCameraPresetInternal,
+    setCameraProjection: setCameraProjectionInternal,
 
     freezeAtFlag(flag: KeypointAnchor | null): void {
       setFrozenAtFlag(flag);
@@ -2173,26 +2544,105 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
   };
 
+  // Pure State Machine B facade (`ViewportObserverController`) — zero physics side effects!
+  const viewportObserver: ViewportObserverController = {
+    state: buildViewportObserverState,
+    overlayVisibility,
+    forceLayers,
+    opaqueBody: () => overlayVisibility().opaqueBody,
+    cameraPreset,
+    cameraProjection,
+    graphics: graphicsSettingsSig,
+    graphicsTelemetry,
+    activeBackend,
+    mounted: viewportMounted,
+    hoveredSubsystem,
+    selectedSubsystem,
+    pickingStats,
+
+    setOverlayVisibility: (patch) => rigViewport.setOverlayVisibility(patch),
+    setForceLayers: (patch) => rigViewport.setForceLayers(patch),
+    setOpaqueBody(opaque: boolean): void {
+      rigViewport.setOverlayVisibility({ opaqueBody: opaque });
+    },
+    toggleOpaqueBody(): void {
+      rigViewport.setOverlayVisibility({ opaqueBody: !overlayVisibility().opaqueBody });
+    },
+    highlightDualForceXray: (enabled = true) => rigViewport.highlightDualForceXray(enabled),
+    setCameraPreset: setCameraPresetInternal,
+    setCameraProjection: setCameraProjectionInternal,
+
+    setViewportState(patch: Partial<ViewportObserverState>): void {
+      const curOv = overlayVisibility();
+      const nextOv: RendererOverlayVisibility = {
+        opaqueBody: patch.opaqueBody ?? curOv.opaqueBody,
+        elasticLayer: patch.elasticLayer ?? curOv.elasticLayer,
+        linkageLayer: patch.linkageLayer ?? curOv.linkageLayer,
+        showLabels: patch.showLabels ?? curOv.showLabels,
+        showLoads: patch.showLoads ?? curOv.showLoads,
+        showTireForces: patch.showTireForces ?? curOv.showTireForces,
+        showCG: patch.showCG ?? curOv.showCG,
+        showAeroCoP: patch.showAeroCoP ?? curOv.showAeroCoP,
+        showAeroFlow: patch.showAeroFlow ?? curOv.showAeroFlow,
+      };
+      const curView = view();
+      const nextView: ViewV3 = {
+        ...curView,
+        xray: !nextOv.opaqueBody,
+        showLabels: nextOv.showLabels,
+        showLoads: nextOv.showLoads,
+        showTireForces: nextOv.showTireForces,
+        showCG: nextOv.showCG,
+        showAeroCoP: nextOv.showAeroCoP,
+        showAeroFlow: nextOv.showAeroFlow,
+        cameraMode: patch.cameraMode ?? curView.cameraMode,
+        showBrakeGlow: patch.showBrakeGlow ?? curView.showBrakeGlow,
+        showSparks: patch.showSparks ?? curView.showSparks,
+        showTireMarks: patch.showTireMarks ?? curView.showTireMarks,
+        units: patch.units ?? curView.units,
+      };
+      batch(() => {
+        setForceLayersSignal({ elasticLayer: nextOv.elasticLayer, linkageLayer: nextOv.linkageLayer });
+        setOverlayVisibilitySignal(nextOv);
+        setView(nextView);
+      });
+      if (patch.graphics) {
+        applyGraphicsPatch(patch.graphics);
+      }
+      if (patch.cameraPreset !== undefined && patch.cameraPreset !== null) {
+        setCameraPresetInternal(patch.cameraPreset);
+      }
+      if (patch.cameraProjection !== undefined) {
+        setCameraProjectionInternal(patch.cameraProjection);
+      }
+      if (patch.units !== undefined) {
+        multiLane.setUnits(patch.units);
+        refreshLaneDerivedSignals();
+      }
+      pushViewportObserverToRenderer(nextOv, nextView);
+      persistRigLayers(getFullConfig(), ['view'], options.storage);
+    },
+
+    setGraphicsPreset: (tier) => graphicsSettings.setPreset(tier),
+    updateGraphicsSettings: (patch) => graphicsSettings.updateSettings(patch),
+    resetGraphicsDefaults: () => graphicsSettings.resetDefaults(),
+    setRenderBackend: (backend) => graphicsSettings.setRenderBackend(backend),
+    setUnits(units: LoadUnit): void {
+      oscilloscopeStack.setUnits(units);
+    },
+  };
+
   // =========================================================================
-  // 3. OscilloscopeStackController (MultiLane + Preset Compare + Keypoints + G-G)
+  // 3. OscilloscopeStackController (M3 EpisodeBundle + Multi-Track + G-G + Friction)
   // =========================================================================
 
-  const replayCtrl: ReplayOscilloscopeController = createReplayOscilloscopeController({
-    getClient: () => client,
-    getUnits: () => view().units,
-    getSetupLabel: () => {
-      const activeId = activeVehiclePresetId();
-      const presetName = activeId ? vehiclePresets().find((p) => p.id === activeId)?.name : null;
-      return presetName ?? `${spec().chassisPreset.toUpperCase()} · ${setup().tireCompound}`;
-    },
-    getReplaySession: () => replaySession(),
-    setReplaySession,
-    getRunning: () => running(),
-    setRunning,
-    pullLatestFrame,
-    showToast,
-    fileSink,
-  });
+  let frictionRenderer: FrictionCirclesRenderer | null = null;
+  let ggRenderer: GgDiagramRenderer | null = null;
+  const laneResizeObservers = new Map<string, ResizeObserver>();
+  let frictionResizeObserver: ResizeObserver | null = null;
+  let ggResizeObserver: ResizeObserver | null = null;
+  let lastLiveDerivedRefreshMs = Number.NEGATIVE_INFINITY;
+  let liveDerivedRefreshPending = false;
 
   const multiLane = new MultiLaneOscilloscope({
     capacity: OSCILLOSCOPE_CAPACITY,
@@ -2207,19 +2657,41 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         setOscCursorIndex(idx);
         setOscCursorTimeSec(timeSec);
       });
-      ggRenderer?.setCursorIndex(idx);
-      if (source === 'pointer' && idx !== null && oscSourceMode() !== 'compare') {
-        replayCtrl.scrubToIndex(idx, true);
+      if (syncingCursorFromTransport) return;
+      if (source === 'clear') {
+        setFrozenAtFlag(null);
+        return;
+      }
+      if ((source === 'pointer' || source === 'drag' || source === 'keyboard') && idx !== null) {
+        const b = episodeBundle();
+        if (b) {
+          const sampleHz = b.sampleHz || 100;
+          if (playState() === 'playing') {
+            transport.pause();
+          }
+          transport.seekTime(idx / sampleHz, true);
+        }
+      }
+    },
+    onMultiTrackCursorReadout: (readout) => {
+      setMultiTrackReadoutSig(readout);
+      if (frictionRenderer) {
+        setFrictionStateSig(frictionRenderer.getStateSnapshot());
+      } else if (readout) {
+        setFrictionStateSig(buildFrictionSnapshotFromCorners(readout.frictionCorners, readout.simTimeSec));
+      } else {
+        setFrictionStateSig(null);
+      }
+      if (ggRenderer) {
+        setGgSnapshot(ggRenderer.getSnapshot());
+      }
+    },
+    onJumpToFrame: (_sampleIndex, _simTimeSec, anchor) => {
+      if (!inJumpToAnchor) {
+        void jumpToFlag(anchor);
       }
     },
   });
-
-  let ggRenderer: GgDiagramRenderer | null = null;
-  const laneResizeObservers = new Map<string, ResizeObserver>();
-  let ggResizeObserver: ResizeObserver | null = null;
-  let compareRequestSeq = 0;
-  let lastLiveDerivedRefreshMs = Number.NEGATIVE_INFINITY;
-  let liveDerivedRefreshPending = false;
 
   const [lanesSignal, setLanesSignal] = createSignal<readonly OscilloscopeLaneSpec[]>(
     multiLane.getLaneConfigs(),
@@ -2230,19 +2702,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [sharedViewportSignal, setSharedViewportSignal] = createSignal<TimeViewportState>(
     multiLane.getSharedViewport(),
   );
-  const [oscSourceMode, setOscSourceMode] = createSignal<'live' | 'file' | 'compare'>('live');
   const [oscCursorIndex, setOscCursorIndex] = createSignal<number | null>(null);
   const [oscCursorTimeSec, setOscCursorTimeSec] = createSignal<number | null>(null);
   const [caliperRangeSig, setCaliperRangeSig] = createSignal<CaliperRange | null>(null);
   const [caliperStatsByLane, setCaliperStatsByLane] = createSignal<Readonly<Record<string, CaliperIntervalStats | null>>>({});
   const [alignToTriggerSig, setAlignToTriggerSig] = createSignal<boolean>(false);
   const [deltaModeSig, setDeltaModeSig] = createSignal<DeltaModeConfig>(multiLane.getDeltaModeConfig());
-  const [comparePresetIdsSig, setComparePresetIdsSignal] = createSignal<readonly string[]>(
-    vehiclePresets().slice(0, 2).map((p) => p.id),
-  );
-  const [compareResults, setCompareResults] = createSignal<readonly PresetComparisonTrack[]>([]);
-  const [compareBusy, setCompareBusy] = createSignal(false);
-  const [compareError, setCompareError] = createSignal<string | null>(null);
   const [keypointsSig, setKeypointsSig] = createSignal<readonly KeypointAnchor[]>([]);
   const [departureDiagnosisSig, setDepartureDiagnosisSig] = createSignal<DepartureDiagnosisV1>(
     DEFAULT_DEPARTURE_DIAGNOSIS,
@@ -2250,11 +2715,25 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [bottomWidgetMode, setBottomWidgetMode] = createSignal<OscilloscopeBottomWidgetMode>('frictionCircles');
   const [ggSnapshot, setGgSnapshot] = createSignal<GgDiagramSnapshot | null>(null);
 
+  const oscSourceMode = (): 'live' | 'file' | 'compare' => {
+    if (sourceKind() === 'imported-file') return 'file';
+    if (compareActive() && compareResults().length > 0) return 'compare';
+    return 'live';
+  };
+
   function getPrimaryDisplaySeries(): OscilloscopeSeries | null {
-    if (oscSourceMode() === 'compare') {
-      return compareResults()[0]?.series ?? null;
+    const epTracks = multiLane.getEpisodeTracks();
+    if (epTracks.length > 0) {
+      const focused = epTracks.find((t) => t.isFocused) ?? epTracks[0];
+      return focused?.series ?? null;
     }
-    return replayCtrl.getActiveSeries();
+    if (oscSourceMode() === 'compare') {
+      const fId = focusTrackIdSig();
+      const tracks = compareResults();
+      const focused = (fId ? tracks.find((t) => t.presetId === fId) : null) ?? tracks[0];
+      return focused?.series ?? null;
+    }
+    return syntheticFallbackSeries;
   }
 
   function refreshLaneDerivedSignals(liveNowMs?: number): void {
@@ -2264,7 +2743,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     liveDerivedRefreshPending = false;
     const snapshots = multiLane.getLaneSnapshots();
     const primarySeries = getPrimaryDisplaySeries();
-    const range = caliperRangeSig();
+    const range = multiLane.getCaliperRange();
     const aligned = alignToTriggerSig();
     const u = view().units;
 
@@ -2278,7 +2757,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       }
     }
 
-    // Collect highest-priority deduplicated keypoint anchors (<= 5) across visible lanes.
     const anchorPool: KeypointAnchor[] = [];
     for (const snap of snapshots) {
       for (const a of snap.annotations.anchors) {
@@ -2318,112 +2796,971 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       || Math.abs(nextViewport.viewWindowSec - prevViewport.viewWindowSec) > 1e-6
       || nextViewport.autoFollow !== prevViewport.autoFollow;
 
+    const prevCaliper = caliperRangeSig();
+    const caliperChanged =
+      (range === null) !== (prevCaliper === null)
+      || (range !== null && prevCaliper !== null && (
+        Math.abs(range.t1 - prevCaliper.t1) > 1e-6 || Math.abs(range.t2 - prevCaliper.t2) > 1e-6
+      ));
+
+    const readout = multiLane.getMultiTrackCursorReadout();
+
     batch(() => {
       if (lanesChanged) setLanesSignal(nextLanes);
       if (viewportChanged) setSharedViewportSignal(nextViewport);
+      if (caliperChanged) setCaliperRangeSig(range);
       setLaneSnapshots(snapshots);
       setCaliperStatsByLane(statsMap);
       setKeypointsSig(deduped);
       if (departureChanged) setDepartureDiagnosisSig(departure);
+      setMultiTrackReadoutSig(readout);
+      if (frictionRenderer) {
+        setFrictionStateSig(frictionRenderer.getStateSnapshot());
+      } else if (readout) {
+        setFrictionStateSig(buildFrictionSnapshotFromCorners(readout.frictionCorners, readout.simTimeSec));
+      }
       if (ggRenderer) {
         setGgSnapshot(ggRenderer.getSnapshot());
       }
     });
   }
 
-  function syncMultiLaneWithActiveSource(syncOpts?: {
-    readonly throttleDerived?: boolean;
-    readonly nowMs?: number;
-  }): void {
-    const mode = oscSourceMode();
-    if (mode === 'compare' && compareResults().length > 0) {
-      const tracks = compareResults();
-      const entries: PresetSeriesEntry[] = tracks.map((t) => ({
-        id: t.presetId,
-        label: t.label,
-        series: t.series,
-        color: t.color,
-        lineStyle: t.lineStyle,
-        visible: true,
-      }));
-      multiLane.setPresetSeries(entries);
-      ggRenderer?.setPresetOverlays(
-        tracks.map((t) => ({
-          id: t.presetId,
-          label: t.label,
-          series: t.series,
-          color: t.color,
-          lineStyle: t.lineStyle,
-          visible: true,
-        })),
-      );
+  function syncMultiLaneDerivedThrottled(nowMs: number): void {
+    if (
+      !Number.isFinite(lastLiveDerivedRefreshMs)
+      || nowMs < lastLiveDerivedRefreshMs
+      || nowMs - lastLiveDerivedRefreshMs >= LIVE_DERIVED_REFRESH_INTERVAL_MS
+    ) {
+      refreshLaneDerivedSignals(nowMs);
     } else {
-      const primary = replayCtrl.getActiveSeries();
-      const baseA = replayCtrl.baselineA()?.series ?? null;
-      multiLane.setSeries(primary, baseA);
-      ggRenderer?.setSeries(primary, baseA);
+      liveDerivedRefreshPending = true;
+    }
+  }
+
+  function syncOscilloscopeCursorFromTransport(sampleIdx: number, pinned: boolean): void {
+    syncingCursorFromTransport = true;
+    try {
+      multiLane.setCursorSample(sampleIdx, { pinned, source: 'programmatic' });
+    } finally {
+      syncingCursorFromTransport = false;
+    }
+  }
+
+  function buildPresetComparisonTracksFromBundle(bundle: EpisodeBundleV1): PresetComparisonTrack[] {
+    const epTracks = multiLane.getEpisodeTracks();
+    const seriesById = new Map(epTracks.map((t) => [t.id, t.series]));
+    return bundle.tracks.map((track, idx) => {
+      const palette = PRESET_OVERLAY_PALETTE[idx % PRESET_OVERLAY_PALETTE.length]!;
+      const series =
+        seriesById.get(track.id)
+        ?? OscilloscopeSeries.fromFlatWords(track.telemetryF64, track.sampleCount, {
+          totalSampleCount: track.sampleCount,
+          sampleHz: bundle.sampleHz,
+          totalDurationS: track.totalDurationS,
+          activeDurationS: track.activeDurationS,
+        });
+      return {
+        presetId: track.id,
+        label: track.label,
+        color: palette.color,
+        lineStyle: palette.lineStyle,
+        sampleCount: track.sampleCount,
+        durationS: track.totalDurationS,
+        truncatedByStop: track.truncatedByStop,
+        totalDistanceM: track.truncatedDistanceM ?? track.summary?.brakeDistM ?? 0,
+        summary: track.summary,
+        seriesSummary: computeSeriesSummary(series),
+        departure: extractDepartureFromSeries(series),
+        series,
+      };
+    });
+  }
+
+  // =========================================================================
+  // State Machine A: Commit, Streaming Progress, Scheduler, Cancel, File Modes
+  // =========================================================================
+
+  function commitSolvedBundle(
+    bundle: EpisodeBundleV1,
+    commitOpts: {
+      readonly fingerprint: string | null;
+      readonly trackSpecs?: readonly EpisodeTrackSpec[];
+      readonly solvedCondition?: ConditionV3;
+      readonly solvedProgram?: ExcitationProgramV1 | null;
+      readonly resetCursor: boolean;
+      readonly autoPlay?: boolean;
+      readonly preferredFocusTrackId?: string | null;
+      readonly alignToTrigger?: boolean;
+      readonly resetViewport?: boolean;
+    },
+  ): void {
+    const prevPlayState = playState();
+    const prevCursorT = cursorTimeS();
+    const tracks = bundle.tracks;
+    const preferredFocus = commitOpts.preferredFocusTrackId ?? focusTrackIdSig();
+    const focusedTrack =
+      (preferredFocus ? tracks.find((t) => t.id === preferredFocus) : null)
+      ?? tracks[0]
+      ?? null;
+    const resolvedFocusId = focusedTrack?.id ?? null;
+
+    if (commitOpts.trackSpecs) {
+      lastSolvedTracksMeta = new Map(commitOpts.trackSpecs.map((t) => [t.id, t]));
+    }
+    if (commitOpts.solvedCondition) {
+      lastSolvedCondition = { ...commitOpts.solvedCondition, venue: 'rig' };
+    }
+    if (commitOpts.solvedProgram !== undefined) {
+      lastSolvedProgram = commitOpts.solvedProgram ? cloneExcitationProgram(commitOpts.solvedProgram) : null;
+    }
+    if (commitOpts.fingerprint !== null) {
+      lastSolvedFingerprint = commitOpts.fingerprint;
     }
 
-    if (syncOpts?.throttleDerived && mode === 'live') {
-      const nowMs = syncOpts.nowMs ?? (typeof performance !== 'undefined' ? performance.now() : Date.now());
-      if (
-        !Number.isFinite(lastLiveDerivedRefreshMs)
-        || nowMs < lastLiveDerivedRefreshMs
-        || nowMs - lastLiveDerivedRefreshMs >= LIVE_DERIVED_REFRESH_INTERVAL_MS
-      ) {
-        refreshLaneDerivedSignals(nowMs);
+    const anyDiverged = tracks.some((t) => t.divergedAtSample !== null);
+    const firstDivergedTrack = tracks.find((t) => t.divergedAtSample !== null) ?? null;
+    const nextFailureReason = focusedTrack?.failureReason ?? firstDivergedTrack?.failureReason ?? null;
+
+    const currentFp = bundle.sourceKind === 'live-experiment' ? computeCurrentFingerprint() : null;
+    const stillDirty =
+      bundle.sourceKind === 'live-experiment'
+      && lastSolvedFingerprint !== null
+      && currentFp !== null
+      && currentFp !== lastSolvedFingerprint;
+
+    const nextStatus: EpisodeStatus = stillDirty
+      ? 'dirty'
+      : anyDiverged
+        ? 'partial_diverged'
+        : 'ready';
+
+    const cursorRes = resolvePostSolveCursor({
+      mode: bundle.mode,
+      sampleCount: focusedTrack?.sampleCount ?? 0,
+      sampleHz: bundle.sampleHz,
+      totalDurationS: focusedTrack?.totalDurationS ?? 0,
+      prevPlayState,
+      prevCursorTimeS: prevCursorT,
+      loop: loopSig(),
+      resetCursor: commitOpts.resetCursor,
+      autoPlay: Boolean(commitOpts.autoPlay),
+    });
+
+    const totalSamplesAll = tracks.reduce((acc, t) => acc + t.sampleCount, 0);
+
+    batch(() => {
+      setEpisodeBundle(bundle);
+      setSourceKind(bundle.sourceKind);
+      setEpisodeMode(bundle.mode);
+      setEpisodeStatus(nextStatus);
+      setEpisodeProgress(1);
+      setSolvedSampleCount(focusedTrack?.sampleCount ?? totalSamplesAll);
+      setTotalSampleCount(focusedTrack?.sampleCount ?? totalSamplesAll);
+      setEpisodeEpochSig(bundle.episodeEpoch);
+      setFailureReason(nextFailureReason);
+      setTruncatedByStop(Boolean(focusedTrack?.truncatedByStop));
+      setTruncatedDistanceM(focusedTrack?.truncatedDistanceM ?? null);
+      setIsDirtySig(stillDirty);
+      setFocusTrackIdSig(resolvedFocusId);
+      setDurationS(focusedTrack?.totalDurationS ?? 0);
+      setActiveDurationS(focusedTrack?.activeDurationS ?? 0);
+      setCursorTimeS(cursorRes.cursorTimeS);
+      setCursorSampleIndex(cursorRes.cursorSampleIndex);
+      setPlayState(cursorRes.playState);
+      if (focusedTrack?.staticFeatures) {
+        setStaticFeatures(focusedTrack.staticFeatures);
+      }
+    });
+
+    // Clear synthetic fallback when a real EpisodeBundle commits.
+    syntheticFallbackSeries = null;
+
+    // Load zero-copy bundle into M3 MultiLaneOscilloscope (handles viewport & caliper clamping).
+    const singleBaselineA = bundle.tracks.length <= 1 ? (baselineASig()?.series ?? null) : null;
+    syncingCursorFromTransport = true;
+    try {
+      multiLane.setEpisodeBundle(bundle, {
+        focusTrackId: resolvedFocusId,
+        baselineA: singleBaselineA,
+        preserveCursor: !commitOpts.resetCursor,
+        ...(commitOpts.resetViewport !== undefined ? { resetViewport: commitOpts.resetViewport } : {}),
+        ...(commitOpts.alignToTrigger !== undefined
+          ? { alignToExcitationTrigger: commitOpts.alignToTrigger }
+          : {}),
+      });
+      if (focusedTrack && focusedTrack.sampleCount > 0) {
+        multiLane.setCursorSample(cursorRes.cursorSampleIndex, { pinned: true, source: 'programmatic' });
+      }
+    } finally {
+      syncingCursorFromTransport = false;
+    }
+
+    // Reconcile or clear stale frozenAtFlag after duration shrink / truncation / mode change.
+    const existingFlag = frozenAtFlag();
+    if (existingFlag) {
+      const maxDur = focusedTrack?.totalDurationS ?? 0;
+      if (bundle.mode === 'steady_trim' || !focusedTrack || existingFlag.simTimeSec > maxDur + 1e-6) {
+        setFrozenAtFlag(null);
       } else {
-        liveDerivedRefreshPending = true;
+        const reconciled = multiLane.normalizeAnchor(existingFlag, { dropOutOfBounds: true });
+        setFrozenAtFlag(reconciled);
+      }
+    }
+
+    // Update compareResults if in multi-track compare mode.
+    if (compareActive() && bundle.tracks.length >= 2 && bundle.sourceKind === 'live-experiment') {
+      setCompareResults(buildPresetComparisonTracksFromBundle(bundle));
+    } else if (!compareActive()) {
+      setCompareResults([]);
+    }
+
+    // Lock State Machine B 3D geometry to the solved focused track snapshot & evaluate frame!
+    applyTrackGeometryToRenderer(focusedTrack?.geometrySnapshot ?? null);
+    pendingSeekDiscontinuity = true;
+    accumulatedSimAdvanceS = 0;
+    evaluateCurrentEpisodeFrame(cursorRes.playState === 'paused');
+    rigRenderDirty = true;
+
+    multiLane.renderAll();
+    frictionRenderer?.render();
+    ggRenderer?.render();
+    refreshLaneDerivedSignals();
+  }
+
+  async function triggerEpisodeSolve(solveOpts: {
+    readonly resetCursor: boolean;
+    readonly autoPlay?: boolean;
+    readonly tracksOverride?: readonly EpisodeTrackSpec[];
+    readonly preferredFocusTrackId?: string | null;
+    readonly alignToTrigger?: boolean;
+    readonly resetViewport?: boolean;
+  }): Promise<EpisodeBundleV1 | null> {
+    if (disposed) return null;
+    cancelPendingSolveTimers();
+
+    const tracksSpec = solveOpts.tracksOverride
+      ? [...solveOpts.tracksOverride]
+      : buildCurrentEpisodeTracks();
+    const curCondition: ConditionV3 = { ...condition(), venue: 'rig' };
+    const curProg = program();
+    const effectiveProgram = hasActiveExcitation(curProg) ? cloneExcitationProgram(curProg) : null;
+    const isDynamic = effectiveProgram !== null;
+    const fingerprint = computeCurrentFingerprint(tracksSpec);
+
+    const prevEpoch = inFlightSolveEpoch;
+    const myEpoch = ++episodeEpochCounter;
+    activeSolveEpoch = myEpoch;
+    inFlightSolveEpoch = myEpoch;
+
+    if (prevEpoch !== null && prevEpoch !== myEpoch) {
+      void episodeSolverHost.cancel(prevEpoch).catch(() => undefined);
+    }
+
+    batch(() => {
+      setEpisodeEpochSig(myEpoch);
+      setEpisodeMode(isDynamic ? 'dynamic' : 'steady_trim');
+      setEpisodeStatus('solving');
+      setEpisodeProgress(0);
+      setSolvedSampleCount(0);
+      setFailureReason(null);
+      setIsDirtySig(false);
+    });
+
+    const request: EpisodeSolveRequest = {
+      episodeEpoch: myEpoch,
+      tracks: tracksSpec,
+      condition: curCondition,
+      program: effectiveProgram,
+      input: null,
+      durationS: null,
+      stepHz: EPISODE_STEP_HZ,
+      seed: EPISODE_SEED,
+      chunkSamples: 64,
+    };
+
+    // Progressive streaming buffers for dynamic multi-chunk Web Worker solves
+    const progressiveBuffers = new Map<string, ProgressiveTrackBuffer>();
+    let progressiveInitialized = false;
+
+    const handleProgressChunk = (chunk: EpisodeProgressChunk): void => {
+      if (disposed || chunk.episodeEpoch !== activeSolveEpoch) return;
+
+      const trackSpec = tracksSpec[chunk.trackIndex] ?? tracksSpec.find((t) => t.id === chunk.trackId);
+      const trackId = chunk.trackId;
+      const trackLabel = trackSpec?.label ?? trackId;
+      const totalForTrack = Math.max(chunk.totalSampleCount, chunk.solvedSampleCount, 1);
+
+      let buf = progressiveBuffers.get(trackId);
+      if (!buf) {
+        buf = {
+          id: trackId,
+          label: trackLabel,
+          telemetryF64: new Float64Array(totalForTrack * TELEMETRY_SAMPLE_V6_WORD_COUNT),
+          framesF64: new Float64Array(totalForTrack * FRAME_PAIR_WORD_COUNT),
+          solvedSampleCount: 0,
+          totalSampleCount: totalForTrack,
+        };
+        progressiveBuffers.set(trackId, buf);
+      } else if (totalForTrack > buf.totalSampleCount) {
+        const nextTel = new Float64Array(totalForTrack * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+        nextTel.set(buf.telemetryF64);
+        buf.telemetryF64 = nextTel;
+        const nextFrames = new Float64Array(totalForTrack * FRAME_PAIR_WORD_COUNT);
+        nextFrames.set(buf.framesF64);
+        buf.framesF64 = nextFrames;
+        buf.totalSampleCount = totalForTrack;
+      }
+
+      if (chunk.telemetryBuffer) {
+        const src = new Float64Array(chunk.telemetryBuffer);
+        const dstOffset = chunk.startSampleIndex * TELEMETRY_SAMPLE_V6_WORD_COUNT;
+        if (dstOffset + src.length <= buf.telemetryF64.length) {
+          buf.telemetryF64.set(src, dstOffset);
+        }
+      }
+      if (chunk.framesBuffer) {
+        const src = new Float64Array(chunk.framesBuffer);
+        const dstOffset = chunk.startSampleIndex * FRAME_PAIR_WORD_COUNT;
+        if (dstOffset + src.length <= buf.framesF64.length) {
+          buf.framesF64.set(src, dstOffset);
+        }
+      }
+      buf.solvedSampleCount = Math.max(buf.solvedSampleCount, chunk.solvedSampleCount);
+      buf.totalSampleCount = Math.max(buf.totalSampleCount, chunk.totalSampleCount);
+
+      batch(() => {
+        setEpisodeProgress(clamp(chunk.progress, 0, 1));
+        setSolvedSampleCount(chunk.solvedSampleCount);
+        setTotalSampleCount(chunk.totalSampleCount);
+      });
+
+      if (!progressiveInitialized) {
+        progressiveInitialized = true;
+        const inputs: EpisodeOscilloscopeTrackInput[] = tracksSpec.map((ts) => {
+          const pb = progressiveBuffers.get(ts.id);
+          return {
+            id: ts.id,
+            label: ts.label,
+            telemetryF64: pb?.telemetryF64 ?? new Float64Array(0),
+            solvedSampleCount: pb?.solvedSampleCount ?? 0,
+            totalSampleCount: pb?.totalSampleCount ?? chunk.totalSampleCount,
+            sampleHz: 100,
+          };
+        });
+        const singleBaselineA = tracksSpec.length <= 1 ? (baselineASig()?.series ?? null) : null;
+        multiLane.setEpisodeTracks(inputs, {
+          focusTrackId: solveOpts.preferredFocusTrackId ?? focusTrackIdSig() ?? tracksSpec[0]?.id ?? null,
+          baselineA: singleBaselineA,
+          preserveCursor: !solveOpts.resetCursor,
+        });
+      } else {
+        multiLane.updateEpisodeTrackProgress(trackId, {
+          telemetryF64: buf.telemetryF64,
+          solvedSampleCount: buf.solvedSampleCount,
+          totalSampleCount: buf.totalSampleCount,
+        });
+      }
+
+      multiLane.renderAll();
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      syncMultiLaneDerivedThrottled(now);
+    };
+
+    let solvePromise: Promise<EpisodeBundleV1 | null> | null = null;
+    solvePromise = (async (): Promise<EpisodeBundleV1 | null> => {
+      try {
+        const result = await episodeSolverHost.solve(request, {
+          onProgress: handleProgressChunk,
+        });
+        if (disposed || myEpoch !== activeSolveEpoch) {
+          return null;
+        }
+        if (inFlightSolveEpoch === myEpoch) {
+          inFlightSolveEpoch = null;
+        }
+        if (result.cancelled) {
+          const curDirty = computeCurrentFingerprint() !== lastSolvedFingerprint;
+          const prevBundle = episodeBundle();
+          const prevDiverged = prevBundle?.tracks.some((t) => t.divergedAtSample !== null) ?? false;
+          batch(() => {
+            setIsDirtySig(curDirty);
+            setEpisodeStatus(curDirty ? 'dirty' : (prevDiverged ? 'partial_diverged' : 'ready'));
+          });
+          return null;
+        }
+        commitSolvedBundle(result.bundle, {
+          fingerprint,
+          trackSpecs: tracksSpec,
+          solvedCondition: curCondition,
+          solvedProgram: effectiveProgram,
+          resetCursor: solveOpts.resetCursor,
+          autoPlay: Boolean(solveOpts.autoPlay),
+          preferredFocusTrackId: solveOpts.preferredFocusTrackId ?? null,
+          ...(solveOpts.alignToTrigger !== undefined ? { alignToTrigger: solveOpts.alignToTrigger } : {}),
+          ...(solveOpts.resetViewport !== undefined ? { resetViewport: solveOpts.resetViewport } : {}),
+        });
+        return result.bundle;
+      } catch (error) {
+        if (disposed || myEpoch !== activeSolveEpoch) {
+          return null;
+        }
+        if (inFlightSolveEpoch === myEpoch) {
+          inFlightSolveEpoch = null;
+        }
+        const msg = error instanceof Error ? error.message : String(error);
+        batch(() => {
+          setEpisodeStatus('error');
+          setFailureReason(msg);
+          setEpisodeProgress(0);
+        });
+        showToast(`物理周期求解失败：${msg}`);
+        throw error;
+      } finally {
+        if (inFlightSolvePromise === solvePromise) {
+          inFlightSolvePromise = null;
+        }
+      }
+    })();
+
+    inFlightSolvePromise = solvePromise;
+    return solvePromise;
+  }
+
+  function solveEpisodeNow(opts?: {
+    readonly resetCursor?: boolean;
+    readonly autoPlay?: boolean;
+  }): Promise<EpisodeBundleV1 | null> {
+    if (sourceKind() === 'imported-file') {
+      return Promise.resolve(episodeBundle());
+    }
+    return triggerEpisodeSolve({
+      resetCursor: Boolean(opts?.resetCursor),
+      autoPlay: Boolean(opts?.autoPlay),
+    });
+  }
+
+  function notifyExperimentInputsChanged(opts: {
+    readonly immediate?: boolean;
+    readonly resetCursor?: boolean;
+    readonly autoPlay?: boolean;
+    readonly force?: boolean;
+  } = {}): void {
+    if (disposed) return;
+    // In read-only imported-file mode, left-pane draft edits do NOT silently overwrite
+    // the imported replay bundle; user explicitly chooses cloneImportedToEditable() or exitImportedFile().
+    if (sourceKind() === 'imported-file') {
+      return;
+    }
+
+    const curFp = computeCurrentFingerprint();
+    const isDynamic = hasActiveExcitation(program());
+
+    if (!opts.force && lastSolvedFingerprint !== null && curFp === lastSolvedFingerprint && inFlightSolveEpoch === null) {
+      batch(() => {
+        setIsDirtySig(false);
+        setEpisodeMode(isDynamic ? 'dynamic' : 'steady_trim');
+        if (episodeStatus() === 'dirty') {
+          const prevDiverged = episodeBundle()?.tracks.some((t) => t.divergedAtSample !== null) ?? false;
+          setEpisodeStatus(prevDiverged ? 'partial_diverged' : 'ready');
+        }
+      });
+      return;
+    }
+
+    if (!canAutoRunEpisodeSolver) {
+      batch(() => {
+        setEpisodeMode(isDynamic ? 'dynamic' : 'steady_trim');
+        setIsDirtySig(lastSolvedFingerprint !== null && curFp !== lastSolvedFingerprint);
+      });
+      return;
+    }
+
+    // Manual mode (`autoSolve === false`): mark dirty without launching a solve until solveNow().
+    if (!autoSolveSig() && !opts.immediate) {
+      cancelPendingSolveTimers();
+      batch(() => {
+        setIsDirtySig(true);
+        if (episodeStatus() !== 'solving') {
+          setEpisodeStatus('dirty');
+        }
+      });
+      return;
+    }
+
+    if (opts.immediate) {
+      cancelPendingSolveTimers();
+      void triggerEpisodeSolve({
+        resetCursor: Boolean(opts.resetCursor),
+        autoPlay: Boolean(opts.autoPlay),
+      }).catch(() => undefined);
+      return;
+    }
+
+    setIsDirtySig(true);
+
+    if (!isDynamic) {
+      // SteadyTrim (`N = 1, T = 0`): RAF-throttled immediate re-solve (< 1ms).
+      if (dynamicDebounceTimer !== null) {
+        clearTimeout(dynamicDebounceTimer);
+        dynamicDebounceTimer = null;
+      }
+      pendingResetCursor = pendingResetCursor || Boolean(opts.resetCursor);
+      if (steadyTrimRafPending) return;
+      steadyTrimRafPending = true;
+      const runSteady = () => {
+        steadyTrimRafId = 0;
+        steadyTrimRafPending = false;
+        const rc = pendingResetCursor;
+        pendingResetCursor = false;
+        if (!disposed && sourceKind() === 'live-experiment') {
+          void triggerEpisodeSolve({ resetCursor: rc, autoPlay: false }).catch(() => undefined);
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        steadyTrimRafId = requestAnimationFrame(runSteady);
+      } else {
+        queueMicrotask(runSteady);
       }
       return;
     }
-    refreshLaneDerivedSignals();
+
+    // DynamicEpisode (`autoSolve = true`): 150ms trailing debounce with monotonic epoch preemption.
+    if (steadyTrimRafId !== 0 && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(steadyTrimRafId);
+      steadyTrimRafId = 0;
+    }
+    steadyTrimRafPending = false;
+    if (dynamicDebounceTimer !== null) {
+      clearTimeout(dynamicDebounceTimer);
+      dynamicDebounceTimer = null;
+    }
+    pendingResetCursor = pendingResetCursor || Boolean(opts.resetCursor);
+    dynamicDebounceTimer = setTimeout(() => {
+      dynamicDebounceTimer = null;
+      const rc = pendingResetCursor;
+      pendingResetCursor = false;
+      if (!disposed && sourceKind() === 'live-experiment') {
+        void triggerEpisodeSolve({ resetCursor: rc, autoPlay: false }).catch(() => undefined);
+      }
+    }, dynamicDebounceMs);
   }
 
-  function drainFromBackendInternal(throttleLive: boolean, nowMs?: number): number {
-    const added = replayCtrl.drainFromBackend();
-    if (added > 0 && oscSourceMode() !== 'compare') {
-      syncMultiLaneWithActiveSource(
-        throttleLive
-          ? { throttleDerived: true, ...(nowMs !== undefined ? { nowMs } : {}) }
-          : undefined,
-      );
-    } else if (
-      throttleLive
-      && liveDerivedRefreshPending
-      && oscSourceMode() === 'live'
-      && nowMs !== undefined
-      && (
-        !Number.isFinite(lastLiveDerivedRefreshMs)
-        || nowMs < lastLiveDerivedRefreshMs
-        || nowMs - lastLiveDerivedRefreshMs >= LIVE_DERIVED_REFRESH_INTERVAL_MS
-      )
-    ) {
-      refreshLaneDerivedSignals(nowMs);
+  async function cancelEpisodeSolve(): Promise<void> {
+    cancelPendingSolveTimers();
+    const targetEpoch = inFlightSolveEpoch;
+    activeSolveEpoch = ++episodeEpochCounter;
+    inFlightSolveEpoch = null;
+    if (targetEpoch !== null) {
+      await episodeSolverHost.cancel(targetEpoch).catch(() => undefined);
     }
-    return added;
+    const curDirty = sourceKind() === 'live-experiment' && computeCurrentFingerprint() !== lastSolvedFingerprint;
+    const prevDiverged = episodeBundle()?.tracks.some((t) => t.divergedAtSample !== null) ?? false;
+    batch(() => {
+      setIsDirtySig(curDirty);
+      setEpisodeStatus(curDirty ? 'dirty' : (prevDiverged ? 'partial_diverged' : 'ready'));
+    });
   }
+
+  async function cloneImportedToEditable(): Promise<EpisodeBundleV1 | null> {
+    const track = getFocusedTrack();
+    if (!track || sourceKind() !== 'imported-file') {
+      return episodeBundle();
+    }
+    const snap = track.geometrySnapshot.configSnapshot;
+    const nextSpec: SpecV3 = snap ? { ...snap.spec } : { ...track.geometrySnapshot.spec };
+    const nextSetup: SetupV3 = snap
+      ? { ...snap.setup }
+      : {
+          ...setup(),
+          fuelMass: track.geometrySnapshot.setup.fuelMass,
+          frontWeightPct: track.geometrySnapshot.setup.frontWeightPct,
+          cgHeight: track.geometrySnapshot.setup.cgHeight,
+          cgLateral: track.geometrySnapshot.setup.cgLateral,
+          arbFront: track.geometrySnapshot.setup.arbFront,
+          arbRear: track.geometrySnapshot.setup.arbRear,
+          tireCompound: track.geometrySnapshot.setup.tireCompound,
+        };
+    const nextCondition: ConditionV3 = snap
+      ? { ...snap.condition, venue: 'rig' }
+      : {
+          ...condition(),
+          venue: 'rig',
+          slope: track.geometrySnapshot.slope,
+          bank: track.geometrySnapshot.bank,
+        };
+    const nextProgram: ExcitationProgramV1 = snap?.input?.program
+      ? cloneExcitationProgram(snap.input.program)
+      : createEmptyExcitationProgram('time_t', 4);
+    const nextOpenSetupTabs = diffModifiedSubsystems(
+      { spec: nextSpec, setup: nextSetup },
+      { spec: baselineSpecVal, setup: baselineSetupVal },
+    );
+    const nextOpenExcTabs = getOpenDimensionsForProgram(nextProgram);
+
+    importedReplayRawBytes = null;
+    batch(() => {
+      setCompareActive(false);
+      setCompareResults([]);
+      setSourceKind('live-experiment');
+      setImportedFileName(null);
+      setSpec(nextSpec);
+      setSetup(nextSetup);
+      setCondition(nextCondition);
+      setProgram(nextProgram);
+      setInput({
+        ...input(),
+        ...(snap?.input ? { ...snap.input } : {}),
+        program: hasActiveExcitation(nextProgram) ? nextProgram : null,
+      });
+      setOpenSetupTabs(nextOpenSetupTabs);
+      setActiveSetupTab(nextOpenSetupTabs[0] ?? null);
+      setActiveVehiclePresetId(null);
+      setOpenExcTabs(nextOpenExcTabs);
+      setActiveExcTab(nextOpenExcTabs[0] ?? null);
+      setActiveExcitationPresetId(null);
+    });
+
+    await enqueueConfigure(
+      { spec: nextSpec, setup: nextSetup, condition: nextCondition },
+      ['setup', 'condition'],
+      { skipAutoSolve: true },
+    );
+
+    const solved = canAutoRunEpisodeSolver
+      ? await triggerEpisodeSolve({ resetCursor: false, autoPlay: false })
+      : episodeBundle();
+    showToast('已将导入回放配置克隆为可编辑实验');
+    return solved;
+  }
+
+  async function exitImportedFile(): Promise<EpisodeBundleV1 | null> {
+    if (sourceKind() !== 'imported-file') {
+      return episodeBundle();
+    }
+    importedReplayRawBytes = null;
+    batch(() => {
+      setSourceKind('live-experiment');
+      setImportedFileName(null);
+      setFrozenAtFlag(null);
+    });
+    if (!canAutoRunEpisodeSolver) {
+      return episodeBundle();
+    }
+    const solved = await triggerEpisodeSolve({ resetCursor: true, autoPlay: false, resetViewport: true });
+    showToast('已退出外部文件回放');
+    return solved;
+  }
+
+  const physicsEpisode: PhysicsEpisodeController = {
+    mode: episodeMode,
+    status: episodeStatus,
+    progress: episodeProgress,
+    solvedSampleCount,
+    totalSampleCount,
+    episodeEpoch: episodeEpochSig,
+    failureReason,
+    truncatedByStop,
+    truncatedDistanceM,
+    autoSolve: autoSolveSig,
+    isDirty: isDirtySig,
+    tracks: () => episodeBundle()?.tracks ?? [],
+    bundle: episodeBundle,
+    sourceKind,
+    importedFileName,
+
+    setAutoSolve(enabled: boolean): void {
+      const next = Boolean(enabled);
+      setAutoSolveSig(next);
+      if (next && isDirtySig() && sourceKind() === 'live-experiment') {
+        notifyExperimentInputsChanged({ immediate: false, resetCursor: false });
+      }
+    },
+
+    solveNow: solveEpisodeNow,
+    cancelSolve: cancelEpisodeSolve,
+    cloneImportedToEditable,
+    exitImportedFile,
+  };
+
+  // =========================================================================
+  // Unified Main-Thread O(1) Transport Controller (`TimelineTransportController`)
+  // =========================================================================
+
+  const transport: TimelineTransportController = {
+    playState,
+    cursorTimeS,
+    cursorSampleIndex,
+    durationS,
+    activeDurationS,
+    loop: loopSig,
+    playbackRate: playbackRateSig,
+    focusTrackId: focusTrackIdSig,
+
+    play(): void {
+      const b = episodeBundle();
+      const track = getFocusedTrack(b);
+      if (!b || !track || b.mode === 'steady_trim' || track.sampleCount <= 1 || track.totalDurationS <= 0) {
+        // SteadyTrim (N=1, T=0) cannot play — strictly remains paused!
+        setPlayState('paused');
+        return;
+      }
+      const maxDur = track.totalDurationS;
+      let nextTime = cursorTimeS();
+      let nextIdx = cursorSampleIndex();
+      if (!loopSig() && nextTime >= maxDur - 1e-9) {
+        // Single-shot finished at end -> restart cleanly from t = 0.
+        nextTime = 0;
+        nextIdx = 0;
+        pendingSeekDiscontinuity = true;
+      }
+      batch(() => {
+        setFrozenAtFlag(null);
+        setCursorTimeS(nextTime);
+        setCursorSampleIndex(nextIdx);
+        setPlayState('playing');
+      });
+      evaluateCurrentEpisodeFrame(false);
+      syncOscilloscopeCursorFromTransport(nextIdx, false);
+      rigRenderDirty = true;
+      startLoop();
+    },
+
+    pause(): void {
+      const b = episodeBundle();
+      const track = getFocusedTrack(b);
+      if (b && track && track.sampleCount > 0) {
+        const sampleHz = b.sampleHz || 100;
+        const maxDur = track.totalDurationS;
+        const snappedIdx = clamp(Math.round(cursorTimeS() * sampleHz), 0, track.sampleCount - 1);
+        const snappedTime = track.sampleCount > 1 ? clamp(snappedIdx / sampleHz, 0, maxDur) : 0;
+        batch(() => {
+          setPlayState('paused');
+          setCursorSampleIndex(snappedIdx);
+          setCursorTimeS(snappedTime);
+        });
+        evaluateCurrentEpisodeFrame(true);
+        syncOscilloscopeCursorFromTransport(snappedIdx, true);
+      } else {
+        setPlayState('paused');
+      }
+      accumulatedSimAdvanceS = 0;
+      rigRenderDirty = true;
+      multiLane.renderAll();
+      frictionRenderer?.render();
+      ggRenderer?.render();
+      refreshLaneDerivedSignals();
+    },
+
+    togglePlay(): void {
+      if (playState() === 'playing') {
+        transport.pause();
+      } else {
+        transport.play();
+      }
+    },
+
+    resetToStart(): void {
+      const b = episodeBundle();
+      const track = getFocusedTrack(b);
+      pendingSeekDiscontinuity = true;
+      accumulatedSimAdvanceS = 0;
+      batch(() => {
+        setPlayState('paused');
+        setFrozenAtFlag(null);
+        setCursorTimeS(0);
+        setCursorSampleIndex(0);
+      });
+      if (b && track && track.sampleCount > 0) {
+        evaluateCurrentEpisodeFrame(true);
+        syncOscilloscopeCursorFromTransport(0, true);
+      }
+      rigRenderDirty = true;
+      multiLane.renderAll();
+      frictionRenderer?.render();
+      ggRenderer?.render();
+      refreshLaneDerivedSignals();
+    },
+
+    step(deltaSamples: number): void {
+      const b = episodeBundle();
+      const track = getFocusedTrack(b);
+      if (!b || !track || track.sampleCount <= 0) {
+        setPlayState('paused');
+        return;
+      }
+      const delta = Math.trunc(deltaSamples);
+      const sampleHz = b.sampleHz || 100;
+      const prevIdx = cursorSampleIndex();
+      const nextIdx = clamp(prevIdx + delta, 0, track.sampleCount - 1);
+      const nextTime = track.sampleCount > 1 ? clamp(nextIdx / sampleHz, 0, track.totalDurationS) : 0;
+      if (delta < 0 || Math.abs(delta) > 1) {
+        pendingSeekDiscontinuity = true;
+      }
+      accumulatedSimAdvanceS = 0;
+      batch(() => {
+        setPlayState('paused');
+        setCursorSampleIndex(nextIdx);
+        setCursorTimeS(nextTime);
+        const curFlag = frozenAtFlag();
+        if (curFlag && curFlag.sampleIndex !== nextIdx) {
+          setFrozenAtFlag(null);
+        }
+      });
+      evaluateCurrentEpisodeFrame(true);
+      syncOscilloscopeCursorFromTransport(nextIdx, true);
+      rigRenderDirty = true;
+      multiLane.renderAll();
+      frictionRenderer?.render();
+      ggRenderer?.render();
+      refreshLaneDerivedSignals();
+    },
+
+    seekTime(tSec: number, snap = true): void {
+      const b = episodeBundle();
+      const track = getFocusedTrack(b);
+      if (!b || !track || track.sampleCount <= 0) {
+        // Fallback when legacy compare series exists without EpisodeBundle.
+        const primary = getPrimaryDisplaySeries();
+        if (primary && primary.count > 0) {
+          const safeT = Number.isFinite(tSec) ? Math.max(0, tSec) : 0;
+          const idx = clamp(Math.round(safeT * 100), 0, primary.count - 1);
+          const resolvedT = snap ? idx / 100 : safeT;
+          batch(() => {
+            setCursorSampleIndex(idx);
+            setCursorTimeS(resolvedT);
+          });
+          syncOscilloscopeCursorFromTransport(idx, true);
+          multiLane.renderAll();
+          refreshLaneDerivedSignals();
+        }
+        return;
+      }
+      const sampleHz = b.sampleHz || 100;
+      const maxDur = track.totalDurationS;
+      const safeT = Number.isFinite(tSec) ? clamp(tSec, 0, maxDur) : 0;
+      const idx = clamp(Math.round(safeT * sampleHz), 0, track.sampleCount - 1);
+      const resolvedT = snap
+        ? (track.sampleCount > 1 ? clamp(idx / sampleHz, 0, maxDur) : 0)
+        : safeT;
+      pendingSeekDiscontinuity = true;
+      accumulatedSimAdvanceS = 0;
+      batch(() => {
+        setCursorSampleIndex(idx);
+        setCursorTimeS(resolvedT);
+      });
+      evaluateCurrentEpisodeFrame(snap || playState() === 'paused');
+      syncOscilloscopeCursorFromTransport(idx, true);
+      rigRenderDirty = true;
+      multiLane.renderAll();
+      frictionRenderer?.render();
+      ggRenderer?.render();
+      refreshLaneDerivedSignals();
+    },
+
+    setLoop(enabled: boolean): void {
+      setLoopSig(Boolean(enabled));
+    },
+
+    setPlaybackRate(rate: PlaybackRate): void {
+      setPlaybackRateSig(rate);
+      setView((prev) => ({ ...prev, playbackRate: rate }));
+      persistRigLayers(getFullConfig(), ['view'], options.storage);
+    },
+
+    cyclePlaybackRate(): PlaybackRate {
+      const next = cyclePlaybackRateValue(PLAYBACK_RATES, playbackRateSig());
+      transport.setPlaybackRate(next);
+      return next;
+    },
+
+    setFocusTrack(trackId: string): void {
+      const b = episodeBundle();
+      if (!b) return;
+      const target = b.tracks.find((t) => t.id === trackId);
+      if (!target) return;
+
+      const sampleHz = b.sampleHz || 100;
+      const maxDur = target.totalDurationS;
+      const clampedT = clamp(cursorTimeS(), 0, maxDur);
+      const nextIdx = target.sampleCount > 0
+        ? clamp(Math.round(clampedT * sampleHz), 0, target.sampleCount - 1)
+        : 0;
+      const resolvedT = playState() === 'paused' && target.sampleCount > 1
+        ? clamp(nextIdx / sampleHz, 0, maxDur)
+        : clampedT;
+
+      pendingSeekDiscontinuity = true;
+      accumulatedSimAdvanceS = 0;
+
+      batch(() => {
+        setFocusTrackIdSig(target.id);
+        setDurationS(target.totalDurationS);
+        setActiveDurationS(target.activeDurationS);
+        setCursorTimeS(resolvedT);
+        setCursorSampleIndex(nextIdx);
+        setTruncatedByStop(target.truncatedByStop);
+        setTruncatedDistanceM(target.truncatedDistanceM);
+        setFailureReason(target.failureReason);
+        setSolvedSampleCount(target.sampleCount);
+        setTotalSampleCount(target.sampleCount);
+        if (target.staticFeatures) {
+          setStaticFeatures(target.staticFeatures);
+        }
+      });
+
+      // Zero Worker IPC: immediately lock 3D rig geometry to the focused track snapshot & evaluate frame!
+      applyTrackGeometryToRenderer(target.geometrySnapshot);
+      evaluateCurrentEpisodeFrame(playState() === 'paused');
+
+      // Synchronously switch M3 oscilloscope focus track (bold primary trace + friction circles + G-G highlight dot).
+      syncingCursorFromTransport = true;
+      try {
+        const readout = multiLane.setFocusTrack(target.id);
+        setMultiTrackReadoutSig(readout);
+        if (target.sampleCount > 0) {
+          multiLane.setCursorSample(nextIdx, { pinned: playState() === 'paused', source: 'programmatic' });
+        }
+      } finally {
+        syncingCursorFromTransport = false;
+      }
+
+      rigRenderDirty = true;
+      multiLane.renderAll();
+      frictionRenderer?.render();
+      ggRenderer?.render();
+      refreshLaneDerivedSignals();
+    },
+  };
+
+  // =========================================================================
+  // Flag Jump, Multi-Preset Compare (via EpisodeBundle), and Replay I/O
+  // =========================================================================
 
   async function jumpToFlag(flag: KeypointAnchor): Promise<void> {
-    multiLane.jumpToAnchor(flag);
+    const normalized = multiLane.normalizeAnchor(flag) ?? flag;
+    inJumpToAnchor = true;
+    try {
+      multiLane.jumpToAnchor(normalized);
+    } finally {
+      inJumpToAnchor = false;
+    }
+    const b = episodeBundle();
+    const targetEpisodeTime =
+      b && Number.isFinite(normalized.sampleIndex) && normalized.sampleIndex >= 0
+        ? clamp(normalized.sampleIndex / (b.sampleHz || 100), 0, durationS())
+        : normalized.simTimeSec;
+    transport.pause();
+    transport.seekTime(targetEpisodeTime, true);
     batch(() => {
-      setOscCursorIndex(flag.sampleIndex);
-      setOscCursorTimeSec(flag.simTimeSec);
-      setFrozenAtFlag(flag);
+      setOscCursorIndex(normalized.sampleIndex);
+      setOscCursorTimeSec(normalized.simTimeSec);
+      setFrozenAtFlag(normalized);
     });
-    // Pause & seek 3D rig to the exact millisecond of the keypoint/departure event.
-    if (running()) {
-      await pause();
-    }
-    if (oscSourceMode() !== 'compare') {
-      replayCtrl.scrubToIndex(flag.sampleIndex, true);
-    }
-    setSimTime(flag.simTimeSec);
+    // Enable dual-layer force X-ray on the 3D rig via State Machine B (zero physics side effects!).
+    viewportObserver.highlightDualForceXray(true);
     rigRenderDirty = true;
-    // Automatically highlight dual-layer force X-ray on the 3D rig so the engineer sees root cause.
-    rigViewport.highlightDualForceXray(true);
     refreshLaneDerivedSignals();
-    showToast(`已定格至 ${flag.symbol} ${flag.label} (t=${flag.simTimeSec.toFixed(3)}s)`);
+    showToast(`已定格至 ${normalized.symbol} ${normalized.label} (t=${normalized.simTimeSec.toFixed(3)}s)`);
   }
 
   async function runPresetCompare(presetIdsInput?: readonly string[]): Promise<readonly PresetComparisonTrack[]> {
@@ -2439,7 +3776,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setCompareError(msg);
       throw new ProtocolException('E_BAD_MESSAGE', msg);
     }
-
     if (disposed) {
       return [];
     }
@@ -2447,63 +3783,115 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     const seq = ++compareRequestSeq;
     setCompareBusy(true);
     setCompareError(null);
+
     try {
-      const cond: ConditionV3 = { ...condition(), venue: 'rig' };
-      const prog = cloneExcitationProgram(program());
-      const hasAnyChannel = getOpenDimensionsForProgram(prog).length > 0;
-      const req: PresetCompareRequest = {
-        presets: selectedPresets.map((p) => ({
-          id: p.id,
-          label: p.name,
-          config: {
-            ...createDefaultRigConfig(),
-            spec: { ...p.spec },
-            setup: { ...p.setup },
-            condition: cond,
-          },
-        })),
-        condition: cond,
-        program: hasAnyChannel ? prog : null,
-        durationS: hasAnyChannel ? preview().totalDurationS : 2.0,
-        stepHz: 500,
-        seed: 1,
-      };
-      const res = await executePresetComparison(req);
-      if (disposed || seq !== compareRequestSeq) {
-        return [];
-      }
-      const tracks: PresetComparisonTrack[] = res.items.map((item, idx) => {
-        const palette = PRESET_OVERLAY_PALETTE[idx % PRESET_OVERLAY_PALETTE.length]!;
-        const series = new OscilloscopeSeries(Math.max(OSCILLOSCOPE_CAPACITY, item.sampleCount), res.stride);
-        if (item.sampleCount > 0) {
-          series.appendBatch(item.words, item.sampleCount, true);
-        }
-        return {
-          presetId: item.id,
-          label: item.label,
-          color: palette.color,
-          lineStyle: palette.lineStyle,
-          sampleCount: item.sampleCount,
-          durationS: item.durationS,
-          truncatedByStop: item.truncatedByStop,
-          totalDistanceM: item.totalDistanceM,
-          summary: item.summary,
-          seriesSummary: computeSeriesSummary(series),
-          departure: extractDepartureFromSeries(series),
-          series,
+      // Legacy custom runner / explicit presetCompareOptions.worker compatibility path
+      if (customCompareRunner || hasExplicitLegacyCompareWorker) {
+        const cond: ConditionV3 = { ...condition(), venue: 'rig' };
+        const prog = cloneExcitationProgram(program());
+        const hasAnyChannel = hasActiveExcitation(prog);
+        const req: PresetCompareRequest = {
+          presets: selectedPresets.map((p) => ({
+            id: p.id,
+            label: p.name,
+            config: {
+              ...createDefaultRigConfig(),
+              spec: { ...p.spec },
+              setup: { ...p.setup },
+              condition: cond,
+            },
+          })),
+          condition: cond,
+          program: hasAnyChannel ? prog : null,
+          durationS: hasAnyChannel ? preview().totalDurationS : 2.0,
+          stepHz: EPISODE_STEP_HZ,
+          seed: 1,
         };
-      });
+        const res = await executeLegacyPresetComparison(req);
+        if (disposed || seq !== compareRequestSeq) {
+          return [];
+        }
+        const tracks: PresetComparisonTrack[] = res.items.map((item, idx) => {
+          const palette = PRESET_OVERLAY_PALETTE[idx % PRESET_OVERLAY_PALETTE.length]!;
+          const series = new OscilloscopeSeries(Math.max(OSCILLOSCOPE_CAPACITY, item.sampleCount), res.stride);
+          if (item.sampleCount > 0) {
+            series.appendBatch(item.words, item.sampleCount, true);
+          }
+          return {
+            presetId: item.id,
+            label: item.label,
+            color: palette.color,
+            lineStyle: palette.lineStyle,
+            sampleCount: item.sampleCount,
+            durationS: item.durationS,
+            truncatedByStop: item.truncatedByStop,
+            totalDistanceM: item.totalDistanceM,
+            summary: item.summary,
+            seriesSummary: computeSeriesSummary(series),
+            departure: extractDepartureFromSeries(series),
+            series,
+          };
+        });
+        batch(() => {
+          setComparePresetIdsSignal(selectedPresets.map((p) => p.id));
+          setCompareActive(true);
+          setCompareResults(tracks);
+          setAlignToTriggerSig(true);
+          setFocusTrackIdSig(tracks[0]?.presetId ?? null);
+          setDurationS(tracks[0]?.durationS ?? 0);
+        });
+        const entries: PresetSeriesEntry[] = tracks.map((t, idx) => ({
+          id: t.presetId,
+          label: t.label,
+          series: t.series,
+          color: t.color,
+          lineStyle: t.lineStyle,
+          visible: true,
+          isFocused: idx === 0,
+        }));
+        multiLane.setAlignToExcitationTrigger(true);
+        multiLane.setPresetSeries(entries);
+        multiLane.renderAll();
+        ggRenderer?.render();
+        refreshLaneDerivedSignals();
+        showToast(`多预设对比完成：${tracks.map((t) => t.label).join(' vs ')}`);
+        return tracks;
+      }
+
+      // Unified v0.10.0 EpisodeBundle multi-track compare path (full 174-f64 3D frames + 84-f64 telemetry!)
+      const trackSpecs: EpisodeTrackSpec[] = selectedPresets.map((p) => ({
+        id: p.id,
+        label: p.name,
+        spec: { ...p.spec },
+        setup: { ...p.setup },
+      }));
 
       batch(() => {
         setComparePresetIdsSignal(selectedPresets.map((p) => p.id));
-        setCompareResults(tracks);
-        setOscSourceMode('compare');
+        setCompareActive(true);
+        if (sourceKind() === 'imported-file') {
+          setSourceKind('live-experiment');
+          setImportedFileName(null);
+          importedReplayRawBytes = null;
+        }
         setAlignToTriggerSig(true);
       });
-      multiLane.setAlignToExcitationTrigger(true);
-      syncMultiLaneWithActiveSource();
-      multiLane.renderAll();
-      ggRenderer?.render();
+
+      const bundle = await triggerEpisodeSolve({
+        resetCursor: true,
+        autoPlay: false,
+        tracksOverride: trackSpecs,
+        preferredFocusTrackId: selectedPresets[0]!.id,
+        alignToTrigger: true,
+        resetViewport: true,
+      });
+
+      if (disposed || seq !== compareRequestSeq || !bundle) {
+        return [];
+      }
+
+      const tracks = buildPresetComparisonTracksFromBundle(bundle);
+      setCompareResults(tracks);
       showToast(`多预设对比完成：${tracks.map((t) => t.label).join(' vs ')}`);
       return tracks;
     } catch (error) {
@@ -2520,19 +3908,387 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     }
   }
 
+  async function resolveBindingsForExport(): Promise<WasmBindings | null> {
+    if (resolvedBindings) return resolvedBindings;
+    if (resolvedLoadBindings) return resolvedLoadBindings();
+    if (typeof window !== 'undefined' || typeof Worker !== 'undefined') {
+      try {
+        return await getProductionBindings();
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  async function triggerExportDownload(
+    format: ReplayExportFormat,
+    result: ReplayExportResult,
+  ): Promise<boolean> {
+    if (fileSink.hasNativeDialog) {
+      const saved = await fileSink.saveBinary(format, result.data, result.suggestedFileName);
+      if (!saved.saved) {
+        showToast('已取消保存');
+        return false;
+      }
+      return true;
+    }
+    if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof document !== 'undefined') {
+      const blob = new Blob([result.data], { type: result.mimeType });
+      const url = URL.createObjectURL(blob);
+      try {
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = result.suggestedFileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    }
+    return true;
+  }
+
+  async function exportReplayFile(
+    format: ReplayExportFormat = 'fs01replay',
+    compression: ReplayCompression = format === 'csv' ? 'none' : 'gzip',
+    download = true,
+  ): Promise<ReplayExportResult> {
+    if (ioInFlight) {
+      throw new ProtocolException('E_BUSY', '回放导入/导出正在进行中，请稍候');
+    }
+    if (format === 'csv' && compression !== 'none') {
+      throw new ProtocolException('E_BAD_MESSAGE', 'CSV 导出不支持 gzip 压缩');
+    }
+
+    ioInFlight = true;
+    setBusyIoSig(true);
+    try {
+      const b = episodeBundle();
+      const track = getFocusedTrack(b);
+
+      if (format === 'csv') {
+        let words: Float64Array;
+        let sampleCount: number;
+        if (track && track.sampleCount > 0) {
+          words = track.telemetryF64;
+          sampleCount = track.sampleCount;
+        } else {
+          const fallbackSeries = getPrimaryDisplaySeries();
+          if (!fallbackSeries || fallbackSeries.count === 0) {
+            throw new ProtocolException('E_NOT_READY', '当前无可导出的遥测样本');
+          }
+          sampleCount = fallbackSeries.count;
+          words = new Float64Array(sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+          const cap = fallbackSeries.capacity;
+          const head = fallbackSeries.head;
+          const stride = fallbackSeries.sampleStride;
+          for (let i = 0; i < sampleCount; i += 1) {
+            const slot = (head + i) % cap;
+            words.set(
+              fallbackSeries.words.subarray(slot * stride, slot * stride + TELEMETRY_SAMPLE_V6_WORD_COUNT),
+              i * TELEMETRY_SAMPLE_V6_WORD_COUNT,
+            );
+          }
+        }
+        const data = formatTelemetrySeriesCsv(words, sampleCount);
+        const result: ReplayExportResult = {
+          format: 'csv',
+          compression: 'none',
+          mimeType: 'text/csv;charset=utf-8',
+          suggestedFileName: 'fs01-replay.csv',
+          byteLength: data.byteLength,
+          sampleCount,
+          physicsConfigHash: physicsConfigHash(),
+          experimentConfigHash: experimentConfigHash(),
+          data,
+        };
+        if (download) {
+          const saved = await triggerExportDownload(format, result);
+          if (!saved) return result;
+        }
+        const kb = (result.byteLength / 1024).toFixed(1);
+        showToast(`已导出 ${result.suggestedFileName}（${result.sampleCount} 帧 · ${kb} KiB）`);
+        return result;
+      }
+
+      // `.fs01replay` export:
+      // 1) Imported file re-export directly from cached validated raw FS01RPL5 bytes.
+      if (sourceKind() === 'imported-file' && importedReplayRawBytes) {
+        const data = compression === 'gzip'
+          ? await compressDeterministicGzip(importedReplayRawBytes)
+          : importedReplayRawBytes.slice().buffer;
+        const result: ReplayExportResult = {
+          format: 'fs01replay',
+          compression,
+          mimeType: 'application/octet-stream',
+          suggestedFileName: 'fs01-replay.fs01replay',
+          byteLength: data.byteLength,
+          sampleCount: track?.sampleCount ?? 0,
+          physicsConfigHash: physicsConfigHash(),
+          experimentConfigHash: experimentConfigHash(),
+          data,
+        };
+        if (download) {
+          const saved = await triggerExportDownload(format, result);
+          if (!saved) return result;
+        }
+        const kb = (result.byteLength / 1024).toFixed(1);
+        showToast(`已导出 ${result.suggestedFileName}（${result.sampleCount} 帧 · ${kb} KiB）`);
+        return result;
+      }
+
+      // 2) Live-experiment active track deterministic FS01RPL5 encode via isolated scratch WASM instance.
+      const bindings = await resolveBindingsForExport();
+      if (bindings && b && track) {
+        const trackMeta = lastSolvedTracksMeta.get(track.id);
+        const trackSpec: SpecV3 = trackMeta ? { ...trackMeta.spec } : { ...track.geometrySnapshot.spec };
+        const trackSetup: SetupV3 = trackMeta
+          ? { ...trackMeta.setup }
+          : { ...setup() };
+        const exportCfg: RigConfigV3 = {
+          spec: trackSpec,
+          setup: trackSetup,
+          condition: { ...lastSolvedCondition, venue: 'rig' },
+          input: {
+            ...RIG_DEFAULTS.input,
+            program: lastSolvedProgram ? cloneExcitationProgram(lastSolvedProgram) : null,
+          },
+          view: view(),
+        };
+        const stepHz = b.stepHz;
+        const substepsPerSample = Math.max(1, Math.round(stepHz / b.sampleHz));
+        const handle = bindings.create_instance(JSON.stringify(exportCfg), stepHz, EPISODE_SEED, true);
+        try {
+          const stepsNeeded = Math.max(0, track.sampleCount - 1) * substepsPerSample;
+          if (stepsNeeded > 0) {
+            bindings.step(handle, stepsNeeded);
+          }
+          const rawBytes = bindings.export_replay(
+            handle,
+            JSON.stringify({
+              appVersion: '0.10.0',
+              createdAt: new Date().toISOString(),
+              source: 'live-ring',
+            }),
+          );
+          const sampleCount = bindings.live_sample_count(handle);
+          const info = JSON.parse(bindings.instance_info(handle)) as {
+            ack?: { physicsConfigHash?: string; experimentConfigHash?: string };
+          };
+          const data = compression === 'gzip'
+            ? await compressDeterministicGzip(rawBytes)
+            : rawBytes.slice().buffer;
+          const result: ReplayExportResult = {
+            format: 'fs01replay',
+            compression,
+            mimeType: 'application/octet-stream',
+            suggestedFileName: 'fs01-replay.fs01replay',
+            byteLength: data.byteLength,
+            sampleCount,
+            physicsConfigHash: info.ack?.physicsConfigHash ?? physicsConfigHash(),
+            experimentConfigHash: info.ack?.experimentConfigHash ?? experimentConfigHash(),
+            data,
+          };
+          if (download) {
+            const saved = await triggerExportDownload(format, result);
+            if (!saved) return result;
+          }
+          const kb = (result.byteLength / 1024).toFixed(1);
+          showToast(`已导出 ${result.suggestedFileName}（${result.sampleCount} 帧 · ${kb} KiB）`);
+          return result;
+        } finally {
+          try {
+            bindings.dispose(handle);
+          } catch {
+            // Ignore scratch instance cleanup failure.
+          }
+        }
+      }
+
+      // 3) Fallback to lock-free live-ring export on legacy client when WASM bindings are not directly available.
+      if (client && client.isReady && typeof client.exportReplay === 'function') {
+        const result = await client.exportReplay({
+          format,
+          compression,
+          source: 'live-ring',
+          replaySessionId: null,
+        });
+        if (download) {
+          const saved = await triggerExportDownload(format, result);
+          if (!saved) return result;
+        }
+        const kb = (result.byteLength / 1024).toFixed(1);
+        showToast(`已导出 ${result.suggestedFileName}（${result.sampleCount} 帧 · ${kb} KiB）`);
+        return result;
+      }
+
+      throw new ProtocolException('E_NOT_READY', '物理引擎尚未就绪，无法导出 .fs01replay');
+    } finally {
+      ioInFlight = false;
+      setBusyIoSig(false);
+    }
+  }
+
+  async function importReplayFile(
+    inputData: ArrayBuffer | Uint8Array | File,
+    fileName?: string,
+  ): Promise<ReplayImportResult> {
+    if (ioInFlight) {
+      throw new ProtocolException('E_BUSY', '回放导入/导出正在进行中，请稍候');
+    }
+
+    const declaredBytes = inputData instanceof ArrayBuffer
+      ? inputData.byteLength
+      : inputData instanceof Uint8Array
+        ? inputData.byteLength
+        : inputData.size;
+    if (!Number.isFinite(declaredBytes) || declaredBytes <= 0) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', '回放文件为空，无法导入');
+    }
+    if (declaredBytes > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+      const limitMiB = Math.round(FS01_REPLAY_MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', `回放文件超过 ${limitMiB} MiB 上限`);
+    }
+
+    ioInFlight = true;
+    setBusyIoSig(true);
+    try {
+      let transferBuffer: ArrayBuffer;
+      if (inputData instanceof ArrayBuffer) {
+        transferBuffer = inputData.slice(0);
+      } else if (inputData instanceof Uint8Array) {
+        const copy = new Uint8Array(inputData.byteLength);
+        copy.set(inputData);
+        transferBuffer = copy.buffer;
+      } else {
+        transferBuffer = await inputData.arrayBuffer();
+      }
+      if (transferBuffer.byteLength === 0 || transferBuffer.byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+        throw new ProtocolException('E_REPLAY_INCOMPATIBLE', '回放文件大小不合法');
+      }
+      const containerFormat = detectReplayContainerFormat(
+        new Uint8Array(transferBuffer, 0, Math.min(8, transferBuffer.byteLength)),
+      );
+      if (containerFormat === 'unknown') {
+        throw new ProtocolException(
+          'E_REPLAY_INCOMPATIBLE',
+          '非法 .fs01replay 文件头（需为 FS01RPL5 或 gzip 封装）',
+        );
+      }
+
+      // Preserve uncompressed raw FS01RPL5 copy for re-export before transferring buffer to Worker.
+      const cachedRawBytes = await decodeReplayContainerBytes(transferBuffer.slice(0));
+      const resolvedFileName =
+        fileName
+        ?? (typeof File !== 'undefined' && inputData instanceof File ? inputData.name : null)
+        ?? 'Imported Replay';
+
+      // Cancel any pending live solve cleanly without touching any Worker replay lock.
+      cancelPendingSolveTimers();
+      const prevInFlight = inFlightSolveEpoch;
+      const myEpoch = ++episodeEpochCounter;
+      activeSolveEpoch = myEpoch;
+      inFlightSolveEpoch = null;
+      if (prevInFlight !== null) {
+        void episodeSolverHost.cancel(prevInFlight).catch(() => undefined);
+      }
+
+      const decoded = await episodeSolverHost.decodeReplay({
+        episodeEpoch: myEpoch,
+        data: transferBuffer,
+        fileName: resolvedFileName,
+      });
+      if (disposed) {
+        throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during replay import');
+      }
+
+      importedReplayRawBytes = cachedRawBytes;
+      batch(() => {
+        setCompareActive(false);
+        setCompareResults([]);
+        setImportedFileName(resolvedFileName);
+      });
+
+      commitSolvedBundle(decoded.bundle, {
+        fingerprint: null,
+        resetCursor: true,
+        autoPlay: false,
+        preferredFocusTrackId: decoded.bundle.tracks[0]?.id ?? null,
+        resetViewport: true,
+      });
+
+      const importedTrack = decoded.bundle.tracks[0]!;
+      const syntheticId = `episode-file-${myEpoch}`;
+      const session: ReplaySessionInfo = {
+        replaySessionId: syntheticId,
+        sessionId: 'episode',
+        source: 'fs01replay',
+        active: false,
+        sampleIndex: 0,
+        sampleCount: importedTrack.sampleCount,
+        segment: 0,
+        t: 0,
+        liveTime: 0,
+        stepCount: 0,
+        inputEventSeq: 0,
+        revisions: revisions(),
+        physicsConfigHash: physicsConfigHash(),
+        experimentConfigHash: experimentConfigHash(),
+      };
+      const series: ReplaySeriesData = {
+        replaySessionId: syntheticId,
+        source: 'fs01replay',
+        stepHz: decoded.bundle.stepHz,
+        sampleHz: decoded.bundle.sampleHz,
+        sampleCount: importedTrack.sampleCount,
+        stride: TELEMETRY_SAMPLE_V6_WORD_COUNT,
+        physicsConfigHash: physicsConfigHash(),
+        experimentConfigHash: experimentConfigHash(),
+        initialInput: importedTrack.geometrySnapshot.configSnapshot?.input ?? input(),
+        inputEvents: [],
+        summary: importedTrack.summary,
+        words: importedTrack.telemetryF64.slice().buffer,
+      };
+      showToast(`已载入回放文件（${importedTrack.sampleCount} 帧 · ${importedTrack.totalDurationS.toFixed(2)} s）`);
+      return { session, series };
+    } finally {
+      ioInFlight = false;
+      setBusyIoSig(false);
+    }
+  }
+
+  async function openNativeReplayFile(directPath?: string): Promise<ReplayImportResult | null> {
+    if (!fileSink.openReplayFile) {
+      throw new ProtocolException('E_UNSUPPORTED', '原生回放文件打开对话框不可用');
+    }
+    const opened = await fileSink.openReplayFile(directPath);
+    if (opened.cancelled || !opened.data) return null;
+    return importReplayFile(opened.data, opened.fileName ?? undefined);
+  }
+
   const oscilloscopeStack: OscilloscopeStackController = {
     lanes: lanesSignal,
     laneSnapshots,
     sharedViewport: sharedViewportSignal,
-    sampleCount: () =>
-      oscSourceMode() === 'compare'
-        ? (compareResults()[0]?.sampleCount ?? 0)
-        : replayCtrl.sampleCount(),
-    durationSec: () =>
-      oscSourceMode() === 'compare'
-        ? (compareResults()[0]?.durationS ?? 0)
-        : replayCtrl.durationSec(),
-    totalDropped: replayCtrl.totalDropped,
+    sampleCount: () => {
+      const track = getFocusedTrack();
+      if (track) return track.sampleCount;
+      if (oscSourceMode() === 'compare') {
+        return compareResults()[0]?.sampleCount ?? 0;
+      }
+      return syntheticFallbackSeries?.count ?? 0;
+    },
+    durationSec: () => {
+      const track = getFocusedTrack();
+      if (track) return track.totalDurationS;
+      if (oscSourceMode() === 'compare') {
+        return compareResults()[0]?.durationS ?? 0;
+      }
+      return syntheticFallbackSeries?.durationSec ?? 0;
+    },
+    totalDropped: () => 0,
     sourceMode: oscSourceMode,
     cursorIndex: oscCursorIndex,
     cursorTimeSec: oscCursorTimeSec,
@@ -2547,11 +4303,13 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     keypoints: keypointsSig,
     departureDiagnosis: departureDiagnosisSig,
     bottomWidgetMode,
-    frictionState: replayCtrl.frictionState,
+    frictionState: frictionStateSig,
     ggSnapshot,
-    baselineA: replayCtrl.baselineA,
-    busyIo: replayCtrl.busyIo,
+    baselineA: baselineASig,
+    busyIo: busyIoSig,
     units: () => view().units,
+    focusTrackId: focusTrackIdSig,
+    multiTrackReadout: multiTrackReadoutSig,
 
     addLane(channelGroup?: OscilloscopeChannelGroupId): string | null {
       const existing = new Set(multiLane.getLaneConfigs().map((l) => l.channelGroup));
@@ -2561,7 +4319,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         ?? 'loads';
       const id = multiLane.addLane(fallback);
       if (id) {
-        syncMultiLaneWithActiveSource();
+        refreshLaneDerivedSignals();
       }
       return id;
     },
@@ -2611,8 +4369,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       });
       const initialSize = measureCanvasSize(canvas, 640, 160, 120, 64);
       multiLane.resizeLane(laneId, initialSize.width, initialSize.height, initialSize.dpr);
-      syncMultiLaneWithActiveSource();
       multiLane.renderAll();
+      refreshLaneDerivedSignals();
 
       let observer: ResizeObserver | null = null;
       if (typeof ResizeObserver !== 'undefined') {
@@ -2654,9 +4412,54 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     mountFrictionCanvas(canvas: HTMLCanvasElement): () => void {
-      const detachReplay = replayCtrl.mountFrictionCanvas(canvas);
+      frictionResizeObserver?.disconnect();
+      frictionResizeObserver = null;
+      frictionRenderer?.dispose();
+      const rendererInstance = new FrictionCirclesRenderer(canvas);
+      frictionRenderer = rendererInstance;
+      const initialSize = measureCanvasSize(canvas, 220, 180, 100, 100);
+      rendererInstance.resize(initialSize.width, initialSize.height, initialSize.dpr);
+      multiLane.attachFrictionCirclesRenderer(rendererInstance);
+      rendererInstance.render();
+      setFrictionStateSig(rendererInstance.getStateSnapshot());
+
+      let observer: ResizeObserver | null = null;
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver((entries) => {
+          if (disposed || frictionRenderer !== rendererInstance) return;
+          const entry = entries[0];
+          const contentW = entry?.contentRect?.width ?? 0;
+          const contentH = entry?.contentRect?.height ?? 0;
+          const measured = contentW > 0 && contentH > 0
+            ? {
+                width: Math.max(100, Math.round(contentW)),
+                height: Math.max(100, Math.round(contentH)),
+                dpr: typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+                  ? window.devicePixelRatio
+                  : 1,
+              }
+            : measureCanvasSize(canvas, 220, 180, 100, 100);
+          rendererInstance.resize(measured.width, measured.height, measured.dpr);
+          rendererInstance.render();
+          setFrictionStateSig(rendererInstance.getStateSnapshot());
+        });
+        observer.observe(canvas);
+        frictionResizeObserver = observer;
+      }
+
       return () => {
-        detachReplay();
+        if (observer) {
+          observer.disconnect();
+          if (frictionResizeObserver === observer) {
+            frictionResizeObserver = null;
+          }
+          observer = null;
+        }
+        if (frictionRenderer === rendererInstance) {
+          multiLane.attachFrictionCirclesRenderer(null);
+          frictionRenderer.dispose();
+          frictionRenderer = null;
+        }
       };
     },
 
@@ -2668,7 +4471,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       ggRenderer = rendererInstance;
       const initialSize = measureCanvasSize(canvas, 240, 240, 80, 80);
       rendererInstance.resize(initialSize.width, initialSize.height, initialSize.dpr);
-      syncMultiLaneWithActiveSource();
+      multiLane.attachGgDiagramRenderer(rendererInstance);
       rendererInstance.render();
       setGgSnapshot(rendererInstance.getSnapshot());
 
@@ -2705,6 +4508,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           observer = null;
         }
         if (ggRenderer === rendererInstance) {
+          multiLane.attachGgDiagramRenderer(null);
           ggRenderer.dispose();
           ggRenderer = null;
         }
@@ -2745,18 +4549,28 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     scrubToIndex(sampleIndex: number, pinned = true): void {
-      multiLane.setCursorIndex(sampleIndex, pinned, 'programmatic');
-      if (oscSourceMode() !== 'compare') {
-        replayCtrl.scrubToIndex(sampleIndex, pinned);
+      const b = episodeBundle();
+      if (b) {
+        const sampleHz = b.sampleHz || 100;
+        if (pinned && playState() === 'playing') {
+          transport.pause();
+        }
+        transport.seekTime(sampleIndex / sampleHz, true);
+        return;
       }
+      multiLane.setCursorIndex(sampleIndex, pinned, 'programmatic');
       multiLane.renderAll();
       refreshLaneDerivedSignals();
     },
 
     clearCursor(): void {
-      multiLane.setCursorIndex(null, false, 'programmatic');
-      replayCtrl.clearCursor();
       setFrozenAtFlag(null);
+      syncingCursorFromTransport = true;
+      try {
+        multiLane.setCursorIndex(null, false, 'programmatic');
+      } finally {
+        syncingCursorFromTransport = false;
+      }
       multiLane.renderAll();
       refreshLaneDerivedSignals();
     },
@@ -2783,29 +4597,93 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     clearPresetCompare(): void {
       compareRequestSeq += 1;
+      const wasCompare = compareActive();
       batch(() => {
         setCompareBusy(false);
+        setCompareActive(false);
         setCompareResults([]);
         setCompareError(null);
-        setOscSourceMode(replayCtrl.sourceMode());
       });
-      syncMultiLaneWithActiveSource();
-      multiLane.renderAll();
+      if (wasCompare && canAutoRunEpisodeSolver && sourceKind() === 'live-experiment') {
+        void triggerEpisodeSolve({ resetCursor: false, autoPlay: false, alignToTrigger: false }).catch(() => undefined);
+      } else {
+        const b = episodeBundle();
+        if (b && b.tracks.length <= 1) {
+          multiLane.setEpisodeBundle(b, {
+            focusTrackId: b.tracks[0]?.id ?? null,
+            baselineA: baselineASig()?.series ?? null,
+            preserveCursor: true,
+          });
+        } else if (syntheticFallbackSeries) {
+          multiLane.setSeries(syntheticFallbackSeries, baselineASig()?.series ?? null);
+        }
+        multiLane.renderAll();
+        refreshLaneDerivedSignals();
+      }
     },
 
     pinBaselineA(label?: string): PinnedBaselineA | null {
-      const pinned = replayCtrl.pinBaselineA(label);
-      syncMultiLaneWithActiveSource();
+      const series = getPrimaryDisplaySeries();
+      if (!series || series.count === 0) {
+        showToast('当前示波缓冲为空，无法固定基线 A');
+        return null;
+      }
+      const snapshot = series.cloneSnapshot();
+      const summary = computeSeriesSummary(snapshot);
+      const pinned: PinnedBaselineA = {
+        label: label ?? getActiveSetupLabel(),
+        pinnedAtIso: new Date().toISOString(),
+        sampleCount: snapshot.count,
+        durationSec: snapshot.durationSec,
+        series: snapshot,
+        summary,
+      };
+      setBaselineASig(pinned);
+      const b = episodeBundle();
+      if (b && b.tracks.length <= 1) {
+        syncingCursorFromTransport = true;
+        try {
+          multiLane.setEpisodeBundle(b, {
+            focusTrackId: focusTrackIdSig(),
+            baselineA: snapshot,
+            preserveCursor: true,
+          });
+        } finally {
+          syncingCursorFromTransport = false;
+        }
+      } else if (!b && syntheticFallbackSeries) {
+        multiLane.setSeries(syntheticFallbackSeries, snapshot);
+      }
+      multiLane.renderAll();
+      refreshLaneDerivedSignals();
+      showToast(`已固定基线 A（${snapshot.count} 帧）`);
       return pinned;
     },
 
     clearBaselineA(): void {
-      replayCtrl.clearBaselineA();
-      syncMultiLaneWithActiveSource();
+      setBaselineASig(null);
+      const b = episodeBundle();
+      if (b && b.tracks.length <= 1) {
+        syncingCursorFromTransport = true;
+        try {
+          multiLane.setEpisodeBundle(b, {
+            focusTrackId: focusTrackIdSig(),
+            baselineA: null,
+            preserveCursor: true,
+          });
+        } finally {
+          syncingCursorFromTransport = false;
+        }
+      } else if (!b && syntheticFallbackSeries) {
+        multiLane.setSeries(syntheticFallbackSeries, null);
+      }
+      multiLane.renderAll();
+      refreshLaneDerivedSignals();
+      showToast('已清除基线 A');
     },
 
     drainFromBackend(): number {
-      return drainFromBackendInternal(false);
+      return 0;
     },
 
     renderFrame(): void {
@@ -2813,7 +4691,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (bottomWidgetMode() === 'ggDiagram') {
         ggRenderer?.render();
       } else {
-        replayCtrl.renderFrame();
+        frictionRenderer?.render();
       }
     },
 
@@ -2823,43 +4701,47 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         setCompareBusy(false);
         setFrozenAtFlag(null);
       });
-      await replayCtrl.returnToLive();
-      if (disposed) return;
-      multiLane.setCursorIndex(null, false, 'programmatic');
-      setOscSourceMode('live');
-      syncMultiLaneWithActiveSource();
-    },
-
-    async exportReplayFile(
-      format: ReplayExportFormat,
-      compression: ReplayCompression = 'gzip',
-      download = true,
-    ): Promise<ReplayExportResult> {
-      return replayCtrl.exportReplayFile(format, compression, download);
-    },
-
-    async importReplayFile(inputData: ArrayBuffer | Uint8Array | File, _fileName?: string): Promise<ReplayImportResult> {
-      const res = await replayCtrl.importReplayFile(inputData);
-      setOscSourceMode('file');
-      syncMultiLaneWithActiveSource();
-      return res;
-    },
-
-    async openNativeReplayFile(directPath?: string): Promise<ReplayImportResult | null> {
-      const res = await replayCtrl.openReplayFromNativeDialog(directPath);
-      if (res) {
-        setOscSourceMode('file');
-        syncMultiLaneWithActiveSource();
+      if (sourceKind() === 'imported-file') {
+        await exitImportedFile();
+        return;
       }
-      return res;
+      if (compareActive()) {
+        batch(() => {
+          setCompareActive(false);
+          setCompareResults([]);
+          setCompareError(null);
+        });
+        if (canAutoRunEpisodeSolver) {
+          await triggerEpisodeSolve({ resetCursor: false, autoPlay: false, alignToTrigger: false });
+          return;
+        }
+      }
+      syncingCursorFromTransport = true;
+      try {
+        multiLane.setCursorIndex(null, false, 'programmatic');
+      } finally {
+        syncingCursorFromTransport = false;
+      }
+      multiLane.renderAll();
+      refreshLaneDerivedSignals();
     },
+
+    exportReplayFile,
+    importReplayFile,
+    openNativeReplayFile,
 
     setUnits(units: LoadUnit): void {
       setView((prev) => ({ ...prev, units }));
       multiLane.setUnits(units);
-      replayCtrl.syncUnits(units);
+      if (renderer && typeof renderer.setViewportState === 'function') {
+        renderer.setViewportState({ units });
+      }
       persistRigLayers(getFullConfig(), ['view'], options.storage);
       refreshLaneDerivedSignals();
+    },
+
+    setFocusTrack(trackId: string): void {
+      transport.setFocusTrack(trackId);
     },
 
     zoomIn(): void {
@@ -2882,7 +4764,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   };
 
   // =========================================================================
-  // SweepController integration (dual-parameter heatmap room)
+  // SweepController integration (lock-free dual-parameter heatmap room)
   // =========================================================================
 
   const resolveSweepOptions = (raw?: WorkstationSweepOptions): SweepControllerOptions => {
@@ -2927,9 +4809,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           setSelfTestError(null);
         });
         persistRigLayers(getFullConfig(), ['setup'], options.storage);
-        renderer?.applyConfig(getFullConfig());
-        pullLatestFrame(true);
-        oscilloscopeStack.drainFromBackend();
+        notifyExperimentInputsChanged({ immediate: autoSolveSig(), resetCursor: false });
       },
       showToast,
     },
@@ -2937,7 +4817,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   );
 
   // =========================================================================
-  // Render loop, transport, worker boot, self-test, poster, dispose
+  // Main-thread Render Loop (O(1) Transport + Demand-Driven Idle Hibernation)
   // =========================================================================
 
   function getRendererTargetFrameIntervalMs(activeRenderer: RendererEngine): number {
@@ -2955,48 +4835,130 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   function stepRenderLoop(nowMs: number): void {
     if (disposed) return;
     rafId = requestAnimationFrame(stepRenderLoop);
-    const dtS = lastRafMs > 0 ? Math.min(0.1, Math.max(0.001, (nowMs - lastRafMs) / 1000)) : 1 / 60;
+    const wallDtS = lastRafMs > 0 ? Math.min(0.1, Math.max(0.001, (nowMs - lastRafMs) / 1000)) : 1 / 60;
     lastRafMs = nowMs;
 
-    pullLatestFrame(false);
-    drainFromBackendInternal(true, nowMs);
-    oscilloscopeStack.renderFrame();
+    const b = episodeBundle();
+    const track = getFocusedTrack(b);
+    let playbackAdvanced = false;
+
+    if (playState() === 'playing' && b && track && track.sampleCount > 1 && track.totalDurationS > 0) {
+      const maxDur = track.totalDurationS;
+      const sampleHz = b.sampleHz || 100;
+      const prevT = cursorTimeS();
+      const dtSim = wallDtS * playbackRateSig();
+      let nextT = prevT + dtSim;
+      let hitEndPause = false;
+
+      if (nextT >= maxDur) {
+        if (loopSig()) {
+          nextT = maxDur > 0 ? nextT % maxDur : 0;
+          pendingSeekDiscontinuity = true;
+          accumulatedSimAdvanceS = 0;
+        } else {
+          nextT = maxDur;
+          accumulatedSimAdvanceS += Math.max(0, maxDur - prevT);
+          hitEndPause = true;
+        }
+      } else {
+        accumulatedSimAdvanceS += dtSim;
+      }
+
+      const nextIdx = clamp(Math.round(nextT * sampleHz), 0, track.sampleCount - 1);
+      batch(() => {
+        setCursorTimeS(nextT);
+        setCursorSampleIndex(nextIdx);
+        if (hitEndPause) {
+          setPlayState('paused');
+        }
+      });
+
+      evaluateCurrentEpisodeFrame(hitEndPause);
+      syncOscilloscopeCursorFromTransport(nextIdx, hitEndPause);
+      multiLane.renderAll();
+      if (bottomWidgetMode() === 'ggDiagram') {
+        ggRenderer?.render();
+      } else {
+        frictionRenderer?.render();
+      }
+      if (hitEndPause) {
+        refreshLaneDerivedSignals(nowMs);
+      } else {
+        syncMultiLaneDerivedThrottled(nowMs);
+      }
+      rigRenderDirty = true;
+      playbackAdvanced = true;
+    } else if (
+      liveDerivedRefreshPending
+      && (
+        !Number.isFinite(lastLiveDerivedRefreshMs)
+        || nowMs < lastLiveDerivedRefreshMs
+        || nowMs - lastLiveDerivedRefreshMs >= LIVE_DERIVED_REFRESH_INTERVAL_MS
+      )
+    ) {
+      refreshLaneDerivedSignals(nowMs);
+    }
+
+    // Fallback frame read for legacy mock-client tests that do not supply an EpisodeBundle.
+    if (!b && !hasLatestFrame) {
+      pullFallbackFrameFromClient(false);
+    }
 
     if (renderer && (hasLatestFrame || cameraDirty) && !renderInFlight) {
-      const targetIntervalMs = getRendererTargetFrameIntervalMs(renderer);
-      const forceRender = rigRenderDirty || cameraDirty;
-      if (shouldRenderRigFrame(nowMs, lastRigRenderMs, targetIntervalMs, forceRender)) {
-        const rigDtS = Number.isFinite(lastRigRenderMs)
-          ? Math.min(0.1, Math.max(0.001, (nowMs - lastRigRenderMs) / 1000))
-          : dtS;
-        lastRigRenderMs = nowMs;
-        rigRenderDirty = false;
-        cameraDirty = false;
-        renderInFlight = true;
-        const cfg = getFullConfig();
-        const framePayload = hasLatestFrame
-          ? {
-              core: latestCore,
-              extension: latestExtension,
-              frameSeq: latestFrameSeq,
-              simTime: simTime(),
-            }
-          : null;
-        void renderer.renderFrame(framePayload, rigDtS, cfg).then(
-          () => {
-            if (renderer) {
-              setGraphicsTelemetry(renderer.getGraphicsTelemetry());
-            }
-            if (hasLatestFrame && workerReady && !appReady()) {
-              maybeFireAppReady();
-            }
-          },
-          () => {
-            // Ignore transient per-frame render failure.
-          },
-        ).finally(() => {
-          renderInFlight = false;
-        });
+      const steadyTrimFlowPreview =
+        episodeMode() === 'steady_trim'
+        && overlayVisibility().showAeroFlow
+        && Math.abs(condition().speedKph) > 1;
+      const isPlayingNow = playState() === 'playing' || playbackAdvanced;
+      const hasVisualSettledCheck = typeof renderer.isVisualSettled === 'function';
+      const isSettled = hasVisualSettledCheck ? renderer.isVisualSettled() : false;
+      const needsRender = isPlayingNow || rigRenderDirty || cameraDirty || steadyTrimFlowPreview || !isSettled;
+
+      if (needsRender) {
+        const targetIntervalMs = getRendererTargetFrameIntervalMs(renderer);
+        const forceRender = rigRenderDirty || cameraDirty;
+        if (shouldRenderRigFrame(nowMs, lastRigRenderMs, targetIntervalMs, forceRender)) {
+          const rigDtS = Number.isFinite(lastRigRenderMs)
+            ? Math.min(0.1, Math.max(0.001, (nowMs - lastRigRenderMs) / 1000))
+            : wallDtS;
+          const simAdvanceS = isPlayingNow && !pendingSeekDiscontinuity ? accumulatedSimAdvanceS : 0;
+          const seekDiscontinuity = pendingSeekDiscontinuity;
+          lastRigRenderMs = nowMs;
+          rigRenderDirty = false;
+          cameraDirty = false;
+          pendingSeekDiscontinuity = false;
+          accumulatedSimAdvanceS = 0;
+          renderInFlight = true;
+
+          const framePayload = hasLatestFrame
+            ? {
+                core: latestCore,
+                extension: latestExtension,
+                frameSeq: latestFrameSeq,
+                simTime: cursorTimeS(),
+              }
+            : null;
+          const renderOpts: RenderFrameOptions = {
+            simAdvanceS,
+            seekDiscontinuity,
+            steadyTrimFlowPreview,
+          };
+          void renderer.renderFrame(framePayload, rigDtS, renderOpts).then(
+            () => {
+              if (renderer) {
+                setGraphicsTelemetry(renderer.getGraphicsTelemetry());
+              }
+              if (hasLatestFrame && workerReady && !appReady()) {
+                maybeFireAppReady();
+              }
+            },
+            () => {
+              // Ignore transient per-frame render failure.
+            },
+          ).finally(() => {
+            renderInFlight = false;
+          });
+        }
       }
     }
   }
@@ -3018,89 +4980,156 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     }
   }
 
+  // =========================================================================
+  // Worker Boot, Backward-Compatible Transport Facades, Self-Tests, Poster, Dispose
+  // =========================================================================
+
   async function bootWorker(): Promise<BackendReady> {
     if (disposed) {
       throw new ProtocolException('E_DISPOSED', 'Workstation store has been disposed');
     }
     setBootError(null);
-    const activeClient = options.clientFactory
-      ? options.clientFactory()
-      : createPhysicsWorkerClient({ requestTimeoutMs: 20_000, disposeTimeoutMs: 5_000 });
-    client = activeClient;
-    try {
-      const cfg = getFullConfig();
-      const ready = await activeClient.init({
-        protocolVersion: 5,
-        sessionId: `workstation-${Date.now()}`,
-        epoch: 1,
-        config: cfg,
-        stepHz: 500,
-        seed: 0,
-        transport: 'auto',
-        recordReplay: true,
-      });
-      if (disposed) {
-        if (client === activeClient) client = null;
+
+    const shouldBootLegacySweepClient =
+      Boolean(options.clientFactory)
+      || (!hasExplicitEpisodeBackend && typeof Worker !== 'undefined');
+
+    if (shouldBootLegacySweepClient) {
+      const activeClient = options.clientFactory
+        ? options.clientFactory()
+        : createPhysicsWorkerClient({ requestTimeoutMs: 20_000, disposeTimeoutMs: 5_000 });
+      client = activeClient;
+      try {
+        const cfg = getFullConfig();
+        const ready = await activeClient.init({
+          protocolVersion: 5,
+          sessionId: `workstation-${Date.now()}`,
+          epoch: 1,
+          config: cfg,
+          stepHz: EPISODE_STEP_HZ,
+          seed: EPISODE_SEED,
+          transport: 'auto',
+          recordReplay: true,
+        });
+        if (disposed) {
+          if (client === activeClient) client = null;
+          try {
+            await activeClient.dispose();
+          } catch {
+            // Ignore disposal errors after store teardown.
+          }
+          throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during worker boot');
+        }
+        // Always keep legacy Sweep client paused — v0.10.0 never runs an infinite 60Hz live clock!
+        if (typeof activeClient.control === 'function') {
+          await activeClient.control('pause');
+          if (disposed) {
+            if (client === activeClient) client = null;
+            try {
+              await activeClient.dispose();
+            } catch {
+              // Ignore disposal errors after store teardown.
+            }
+            throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during worker pause');
+          }
+        }
+        workerReady = true;
+        bootMilestones.transport = ready.transport;
+        syncBootGlobal();
+        batch(() => {
+          setSpec({ ...ready.config.spec });
+          setSetup({ ...ready.config.setup });
+          setCondition({ ...ready.config.condition, venue: 'rig' });
+          setInput({ ...ready.config.input });
+          setRevisions({ ...ready.revisions });
+          setPhysicsConfigHash(ready.physicsConfigHash);
+          setExperimentConfigHash(ready.experimentConfigHash);
+          setStaticFeatures(ready.staticFeatures);
+          setTransportMode(ready.transport);
+          setWarnings(ready.warnings);
+          setPlayState('paused');
+        });
+        maybeFireShellReady();
+
+        if (canAutoRunEpisodeSolver) {
+          try {
+            await triggerEpisodeSolve({
+              resetCursor: true,
+              autoPlay: false,
+              resetViewport: true,
+            });
+          } catch {
+            // Pure mock-client tests without WASM bindings fall back cleanly to client frame reads.
+            pullFallbackFrameFromClient(true);
+          }
+        } else {
+          pullFallbackFrameFromClient(true);
+        }
+        return ready;
+      } catch (error) {
+        if (client === activeClient) {
+          client = null;
+        }
         try {
           await activeClient.dispose();
         } catch {
-          // Ignore disposal errors after store teardown.
+          // Ignore cleanup errors on failed boot.
         }
-        throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during worker boot');
+        if (!disposed) {
+          const msg = error instanceof Error ? error.message : String(error);
+          setBootError(msg);
+        }
+        throw error;
       }
+    }
+
+    // Standalone Episode-only boot (e.g. Node/Tauri/test store with episodeSolver/episodeWorkerClient/episodeBindings)
+    try {
+      const solved = await triggerEpisodeSolve({
+        resetCursor: true,
+        autoPlay: false,
+        resetViewport: true,
+      });
+      if (disposed) {
+        throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during episode boot');
+      }
+      const focused = getFocusedTrack(solved);
+      const cfg = getFullConfig();
+      const mode: TransportMode = 'transferable';
       workerReady = true;
-      bootMilestones.transport = ready.transport;
+      bootMilestones.transport = mode;
       syncBootGlobal();
       batch(() => {
-        setSpec({ ...ready.config.spec });
-        setSetup({ ...ready.config.setup });
-        setCondition({ ...ready.config.condition, venue: 'rig' });
-        setInput({ ...ready.config.input });
-        setRevisions({ ...ready.revisions });
-        setPhysicsConfigHash(ready.physicsConfigHash);
-        setExperimentConfigHash(ready.experimentConfigHash);
-        setStaticFeatures(ready.staticFeatures);
-        setTransportMode(ready.transport);
-        setWarnings(ready.warnings);
+        setTransportMode(mode);
+        if (focused?.staticFeatures) {
+          setStaticFeatures(focused.staticFeatures);
+        }
+        setPlayState('paused');
       });
       maybeFireShellReady();
-      pullLatestFrame(true);
-      oscilloscopeStack.drainFromBackend();
-      if (options.autoStart !== false) {
-        await activeClient.control('play');
-        if (disposed) {
-          if (client === activeClient) client = null;
-          try {
-            await activeClient.dispose();
-          } catch {
-            // Ignore disposal errors after store teardown.
-          }
-          throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during worker start');
-        }
-        setRunning(true);
-      } else {
-        await activeClient.control('pause');
-        if (disposed) {
-          if (client === activeClient) client = null;
-          try {
-            await activeClient.dispose();
-          } catch {
-            // Ignore disposal errors after store teardown.
-          }
-          throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during worker pause');
-        }
-        setRunning(false);
-      }
-      return ready;
+      return {
+        protocolVersion: 5,
+        sessionId: `episode-workstation-${Date.now()}`,
+        epoch: 1,
+        backend: desktop ? 'tauri-hybrid' : 'wasm-worker',
+        transport: mode,
+        capabilities: {
+          sharedTransport: false,
+          transferableTransport: true,
+          nativeSweep: desktop,
+          workerPoolSweep: !desktop,
+          maxSweepWorkers: 4,
+        },
+        config: cfg,
+        revisions: revisions(),
+        physicsConfigHash: physicsConfigHash(),
+        experimentConfigHash: experimentConfigHash(),
+        effectiveStep: 0,
+        inputEventSeq: 0,
+        staticFeatures: focused?.staticFeatures ?? staticFeatures()!,
+        warnings: [...warnings()],
+      };
     } catch (error) {
-      if (client === activeClient) {
-        client = null;
-      }
-      try {
-        await activeClient.dispose();
-      } catch {
-        // Ignore cleanup errors on failed boot.
-      }
       if (!disposed) {
         const msg = error instanceof Error ? error.message : String(error);
         setBootError(msg);
@@ -3110,104 +5139,60 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   async function play(): Promise<void> {
-    setFrozenAtFlag(null);
-    if (replaySession() !== null) {
-      await oscilloscopeStack.returnToLive();
-    }
-    if (client && client.isReady) {
-      await client.control('play');
-    }
-    setRunning(true);
+    transport.play();
   }
 
   async function pause(): Promise<void> {
-    if (client && client.isReady) {
-      await client.control('pause');
-    }
-    setRunning(false);
-    rigRenderDirty = true;
-    refreshLaneDerivedSignals();
+    transport.pause();
   }
 
   async function toggleRunning(): Promise<void> {
-    if (running()) {
-      await pause();
-    } else {
-      await play();
-    }
+    transport.togglePlay();
   }
 
   async function stepFrame(direction: 'forward' | 'backward'): Promise<void> {
-    if (!client || !client.isReady) return;
-    if (direction === 'forward') {
-      const session = replaySession();
-      if (session) {
-        if (session.sampleIndex < session.sampleCount - 1) {
-          const sought = await client.seekReplay(session.replaySessionId, session.sampleIndex + 1);
-          setReplaySession(sought);
-          pullLatestFrame(true);
-          oscilloscopeStack.scrubToIndex(sought.sampleIndex, true);
-        }
-        return;
-      }
-      if (running()) await pause();
-      await client.control('stepForward');
-      pullLatestFrame(true);
-      oscilloscopeStack.drainFromBackend();
-      return;
-    }
-
-    // Backward step (-10 ms) uses isolated live-ring replay session per Contract §9.3.
-    let activeReplay = replaySession();
-    if (!activeReplay) {
-      if (running()) await pause();
-      oscilloscopeStack.drainFromBackend();
-      activeReplay = await client.openReplay({ source: 'live-ring', initialSampleIndex: null });
-      setReplaySession(activeReplay);
-    }
-    if (activeReplay.sampleIndex > 0) {
-      const sought = await client.seekReplay(activeReplay.replaySessionId, activeReplay.sampleIndex - 1);
-      setReplaySession(sought);
-      pullLatestFrame(true);
-      oscilloscopeStack.scrubToIndex(sought.sampleIndex, true);
-    } else {
-      pullLatestFrame(true);
-      oscilloscopeStack.scrubToIndex(activeReplay.sampleIndex, true);
-    }
+    transport.step(direction === 'forward' ? 1 : -1);
   }
 
   async function setPlaybackRate(rate: PlaybackRate): Promise<void> {
-    setPlaybackRateSignal(rate);
-    setView((prev) => ({ ...prev, playbackRate: rate }));
-    if (client && client.isReady) {
+    transport.setPlaybackRate(rate);
+    if (client && client.isReady && typeof client.setPlaybackRate === 'function') {
       await client.setPlaybackRate(rate);
     }
-    persistRigLayers(getFullConfig(), ['view'], options.storage);
   }
 
   async function resetDynamics(): Promise<void> {
-    setFrozenAtFlag(null);
-    if (replaySession() !== null) {
-      await oscilloscopeStack.returnToLive();
-    }
-    if (client && client.isReady) {
-      await client.control('resetDynamics');
-      pullLatestFrame(true);
-      oscilloscopeStack.drainFromBackend();
-    }
-    replayCtrl.syncCursorFromWorkbench(null);
+    transport.resetToStart();
   }
 
   async function runSelfTests(): Promise<SelfTestReport | null> {
-    if (!client || !client.isReady) return null;
     setSelfTestOpen(true);
     setSelfTestLoading(true);
     setSelfTestError(null);
     try {
-      const report = await client.runSelfTests({
-        revisions: revisions(),
-        physicsConfigHash: physicsConfigHash(),
-      });
+      let report: SelfTestReport | null = null;
+      if (canAutoRunEpisodeSolver && typeof episodeSolverHost.runSelfTests === 'function') {
+        try {
+          report = await episodeSolverHost.runSelfTests(getFullConfig());
+        } catch (episodeErr) {
+          if (client && client.isReady && typeof client.runSelfTests === 'function') {
+            report = await client.runSelfTests({
+              revisions: revisions(),
+              physicsConfigHash: physicsConfigHash(),
+            });
+          } else {
+            throw episodeErr;
+          }
+        }
+      } else if (client && client.isReady && typeof client.runSelfTests === 'function') {
+        report = await client.runSelfTests({
+          revisions: revisions(),
+          physicsConfigHash: physicsConfigHash(),
+        });
+      } else {
+        setSelfTestLoading(false);
+        return null;
+      }
       setSelfTestReport(report);
       return report;
     } catch (error) {
@@ -3236,7 +5221,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       config: getFullConfig(),
       staticFeatures: staticFeatures(),
       telemetry: {
-        simTime: simTime(),
+        simTime: cursorTimeS(),
         speedKph,
         rideHeightFrontMm: core ? (core[CORE_FRAME_OFFSETS.ride_height_mm + 0] ?? setup().rideHeightF) : setup().rideHeightF,
         rideHeightRearMm: core ? (core[CORE_FRAME_OFFSETS.ride_height_mm + 1] ?? setup().rideHeightR) : setup().rideHeightR,
@@ -3261,10 +5246,109 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     return res;
   }
 
+  function loadSyntheticSeriesForBenchmark(count: number = OSCILLOSCOPE_CAPACITY, pinBaseline = false): number {
+    const n = Math.max(1, Math.min(OSCILLOSCOPE_CAPACITY, Math.trunc(count)));
+    const words = new Float64Array(n * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    for (let i = 0; i < n; i += 1) {
+      const off = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
+      const t = i * 0.01;
+      const w1 = Math.sin(t * 2.4);
+      const w2 = Math.cos(t * 1.7);
+      const w3 = Math.sin(t * 5.2) * 0.35;
+      words[off + 0] = i + 1;
+      words[off + 1] = t;
+      words[off + 2] = i * 5;
+      words[off + 3] = 0;
+      words[off + 4] = (i % 400 >= 120 && i % 400 < 126) ? 1 : 0;
+      words[off + 5] = -4.5 + w1 * 3.8 + w3;
+      words[off + 6] = -0.35 + w2 * 0.85;
+      words[off + 7] = w1 * 1.45;
+      words[off + 8] = 27.0 + w2 * 4.2;
+      words[off + 9] = 42.0 - w2 * 4.5;
+      words[off + 10] = i * 0.55;
+      words[off + 11] = Math.sin(t * 0.35) * 4.0;
+      for (let c = 0; c < 4; c += 1) {
+        const side = c % 2 === 0 ? -1 : 1;
+        const front = c < 2 ? 1 : -1;
+        const fz = 2250 + front * w2 * 480 + side * w1 * 620 + w3 * 120;
+        const fMax = fz * 1.48;
+        const fx = front * w2 * 950;
+        const fy = w1 * 1450;
+        const usage = fMax > 1 ? Math.hypot(fx, fy) / fMax : 0;
+        words[off + 12 + c] = fz;
+        words[off + 16 + c] = w3 * 8;
+        words[off + 20 + c] = 8 + w1 * 5 * side;
+        words[off + 24 + c] = Math.max(2, 24 - Math.abs(w1 * 12));
+        words[off + 28 + c] = fz * 0.78;
+        words[off + 32 + c] = w3 * 420;
+        words[off + 36 + c] = side * w1 * 360;
+        words[off + 40 + c] = 0;
+        words[off + 44 + c] = 200 + w2 * 45;
+        words[off + 48 + c] = fx;
+        words[off + 52 + c] = fy;
+        words[off + 56 + c] = fMax;
+        words[off + 60 + c] = usage;
+      }
+      words[off + 64] = 200 + w2 * 45;
+      words[off + 65] = w2 * 1.8;
+      words[off + 66] = w1 * 2.4;
+      words[off + 67] = w1 * 18;
+      words[off + 68] = w1 * 0.8;
+      words[off + 69] = w1 * 3.5;
+      words[off + 70] = 4800 + w2 * 1400;
+      words[off + 71] = 1550 + w2 * 420;
+    }
+
+    const synthSeries = OscilloscopeSeries.fromFlatWords(words, n, {
+      totalSampleCount: n,
+      sampleHz: 100,
+      totalDurationS: (n - 1) / 100,
+    });
+    syntheticFallbackSeries = synthSeries;
+
+    let baseSeries: OscilloscopeSeries | null = null;
+    if (pinBaseline) {
+      const baseWords = new Float64Array(words);
+      for (let i = 0; i < n; i += 1) {
+        const off = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
+        baseWords[off + 8] = words[off + 8]! + 1.5;
+        for (let c = 0; c < 4; c += 1) {
+          baseWords[off + 12 + c] = words[off + 12 + c]! * 0.96;
+        }
+      }
+      baseSeries = OscilloscopeSeries.fromFlatWords(baseWords, n, {
+        totalSampleCount: n,
+        sampleHz: 100,
+        totalDurationS: (n - 1) / 100,
+      });
+      setBaselineASig({
+        label: 'Benchmark Baseline A',
+        pinnedAtIso: new Date().toISOString(),
+        sampleCount: baseSeries.count,
+        durationSec: baseSeries.durationSec,
+        series: baseSeries,
+        summary: computeSeriesSummary(baseSeries),
+      });
+    }
+
+    multiLane.setSeries(synthSeries, baseSeries);
+    multiLane.resetView();
+    multiLane.setCursorIndex(n - 1, false, 'programmatic');
+    multiLane.renderAll();
+    frictionRenderer?.render();
+    ggRenderer?.render();
+    refreshLaneDerivedSignals();
+    return n;
+  }
+
   async function dispose(): Promise<void> {
     if (disposed) return;
     disposed = true;
     compareRequestSeq += 1;
+    activeSolveEpoch = ++episodeEpochCounter;
+    const cancelTarget = inFlightSolveEpoch;
+    inFlightSolveEpoch = null;
+    cancelPendingSolveTimers();
     stopLoop();
     dismissToast();
     rigViewport.unmountViewport();
@@ -3272,15 +5356,24 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       obs.disconnect();
     }
     laneResizeObservers.clear();
+    frictionResizeObserver?.disconnect();
+    frictionResizeObserver = null;
     ggResizeObserver?.disconnect();
     ggResizeObserver = null;
     presetCompareWorkerClient?.dispose();
     presetCompareWorkerClient = null;
     multiLane.dispose();
+    frictionRenderer?.dispose();
+    frictionRenderer = null;
     ggRenderer?.dispose();
     ggRenderer = null;
-    replayCtrl.dispose();
     await sweep.dispose();
+    if (cancelTarget !== null) {
+      await episodeSolverHost.cancel(cancelTarget).catch(() => undefined);
+    }
+    if (!options.episodeSolver && typeof episodeSolverHost.dispose === 'function') {
+      await episodeSolverHost.dispose().catch(() => undefined);
+    }
     if (client) {
       const c = client;
       client = null;
@@ -3293,6 +5386,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   }
 
   const store: WorkstationStore = {
+    physicsEpisode,
+    transport,
+    viewportObserver,
     setupTabs,
     excitationTabs,
     oscilloscopeStack,
@@ -3302,10 +5398,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     workspaceMode,
     leftBenchMode,
-    running,
-    playbackRate,
-    simTime,
-    replaySession,
+    // Backward-compatible facades delegating strictly to TimelineTransportController
+    running: () => playState() === 'playing',
+    playbackRate: playbackRateSig,
+    simTime: cursorTimeS,
+    // Worker replay lock permanently retired in v0.10.0 (`E_BUSY` eradicated)
+    replaySession: () => null,
     staticFeatures,
     revisions,
     physicsConfigHash,
@@ -3352,7 +5450,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
             core: latestCore,
             extension: latestExtension,
             frameSeq: latestFrameSeq,
-            simTime: simTime(),
+            simTime: cursorTimeS(),
           }
         : null
     ),
@@ -3361,27 +5459,22 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     getPickingStats: () => (renderer ? renderer.getPickingStats() : pickingStats()),
     getOscPerfStats: () => ({
       multiLane: multiLane.getPerfStats(),
-      friction: replayCtrl.getFrictionRenderer()?.getPerfStats() ?? null,
+      friction: frictionRenderer ? frictionRenderer.getPerfStats() : null,
       gg: ggRenderer ? ggRenderer.getPerfStats() : null,
     }),
     resetOscPerfStats: () => {
       for (const lane of multiLane.getLaneConfigs()) {
         multiLane.getLaneRenderer(lane.id)?.resetPerfStats();
       }
-      replayCtrl.getFrictionRenderer()?.resetPerfStats();
+      frictionRenderer?.resetPerfStats();
     },
-    getLiveSeries: () => replayCtrl.getLiveSeries(),
-    getActiveSeries: () => getPrimaryDisplaySeries() ?? replayCtrl.getActiveSeries(),
-    loadSyntheticSeries: (count = 6_000, pinBaseline = false) => {
-      const n = replayCtrl.loadSyntheticSeriesForBenchmark(count, pinBaseline);
-      syncMultiLaneWithActiveSource();
-      oscilloscopeStack.renderFrame();
-      return n;
-    },
+    getLiveSeries: () => getPrimaryDisplaySeries() ?? new OscilloscopeSeries(1),
+    getActiveSeries: () => getPrimaryDisplaySeries() ?? new OscilloscopeSeries(1),
+    loadSyntheticSeries: loadSyntheticSeriesForBenchmark,
     captureSnapshot: async () => (client && client.isReady ? client.captureSnapshot() : null),
-    pullLatestFrame: (forceSync = true) => pullLatestFrame(forceSync),
+    pullLatestFrame: (forceSync = true) => pullFallbackFrameFromClient(forceSync),
     getMultiLane: () => multiLane,
-    getFrictionRenderer: () => replayCtrl.getFrictionRenderer(),
+    getFrictionRenderer: () => frictionRenderer,
     getGgRenderer: () => ggRenderer,
   });
 

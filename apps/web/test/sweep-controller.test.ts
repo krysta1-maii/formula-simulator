@@ -180,10 +180,10 @@ describe('Phase R4-3 Dual-Parameter Setup Carpet Plot Controller', () => {
       const snapBefore = await live.client.captureSnapshot();
       const runPromise = sweep.startSweep();
 
-      // Advance live simulation steps AND change live input while sweep is running!
+      // Advance live Worker steps AND change live input concurrently while sweep is running!
       await live.client.setInput({ throttle: 0.35, steerDeg: 1.5 });
       for (let i = 0; i < 6; i += 1) {
-        await store.stepFrame('forward');
+        await live.client.control('stepForward');
       }
       const snapMid = await live.client.captureSnapshot();
       expect(snapMid!.replay.stepCount).toBeGreaterThan(snapBefore!.replay.stepCount);

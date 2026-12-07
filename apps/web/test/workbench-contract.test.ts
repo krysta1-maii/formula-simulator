@@ -75,6 +75,36 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     expect(typeof store.graphicsSettings.updateSettings).toBe('function');
     expect(typeof store.graphicsSettings.togglePanel).toBe('function');
 
+    // v0.10.0 orthogonal dual state machines + unified O(1) timeline transport
+    expect(typeof store.physicsEpisode.solveNow).toBe('function');
+    expect(typeof store.physicsEpisode.cancelSolve).toBe('function');
+    expect(typeof store.physicsEpisode.setAutoSolve).toBe('function');
+    expect(typeof store.physicsEpisode.cloneImportedToEditable).toBe('function');
+    expect(typeof store.physicsEpisode.exitImportedFile).toBe('function');
+    expect(store.physicsEpisode.autoSolve()).toBe(true);
+    expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
+
+    expect(typeof store.transport.play).toBe('function');
+    expect(typeof store.transport.pause).toBe('function');
+    expect(typeof store.transport.togglePlay).toBe('function');
+    expect(typeof store.transport.resetToStart).toBe('function');
+    expect(typeof store.transport.step).toBe('function');
+    expect(typeof store.transport.seekTime).toBe('function');
+    expect(typeof store.transport.setLoop).toBe('function');
+    expect(typeof store.transport.setPlaybackRate).toBe('function');
+    expect(typeof store.transport.cyclePlaybackRate).toBe('function');
+    expect(typeof store.transport.setFocusTrack).toBe('function');
+    expect(store.transport.playState()).toBe('paused');
+    expect(store.replaySession()).toBeNull();
+
+    expect(typeof store.viewportObserver.setOverlayVisibility).toBe('function');
+    expect(typeof store.viewportObserver.setForceLayers).toBe('function');
+    expect(typeof store.viewportObserver.setOpaqueBody).toBe('function');
+    expect(typeof store.viewportObserver.toggleOpaqueBody).toBe('function');
+    expect(typeof store.viewportObserver.setCameraPreset).toBe('function');
+    expect(typeof store.viewportObserver.setCameraProjection).toBe('function');
+    expect(typeof store.viewportObserver.setViewportState).toBe('function');
+
     // Peer sweep controller & shared workstation lifecycle
     expect(typeof store.sweep.startSweep).toBe('function');
     expect(typeof store.setWorkspaceMode).toBe('function');

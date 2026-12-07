@@ -1538,67 +1538,111 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       }
     };
 
-    let sampleSeq = 0;
-    let nextSampleFlags = 0;
-    const makeBatch = () => {
-      const words = new Float64Array(TELEMETRY_SAMPLE_WORD_COUNT);
-      words[TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = sampleSeq;
-      words[TELEMETRY_SAMPLE_V6_OFFSETS.t] = sampleSeq * 0.01;
-      words[TELEMETRY_SAMPLE_V6_OFFSETS.flags] = nextSampleFlags;
-      words[TELEMETRY_SAMPLE_V6_OFFSETS.pos_x_m] = sampleSeq * 0.5;
-      words[TELEMETRY_SAMPLE_V6_OFFSETS.speed_kph] = 120;
-      sampleSeq += 1;
-      return { words, sampleCount: 1, dropped: 0, reset: false };
-    };
+    const sampleCount = 101;
+    const framesF64 = new Float64Array(sampleCount * (CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_WORD_COUNT));
+    const telemetryF64 = new Float64Array(sampleCount * TELEMETRY_SAMPLE_WORD_COUNT);
+    for (let i = 0; i < sampleCount; i += 1) {
+      const fBase = i * (CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_WORD_COUNT);
+      framesF64[fBase + 0] = i + 1;
+      framesF64[fBase + 1] = i * 0.01;
+      framesF64[fBase + 8] = 1; // unit body_quat w
+      const tBase = i * TELEMETRY_SAMPLE_WORD_COUNT;
+      telemetryF64[tBase + TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = i + 1;
+      telemetryF64[tBase + TELEMETRY_SAMPLE_V6_OFFSETS.t] = i * 0.01;
+      telemetryF64[tBase + TELEMETRY_SAMPLE_V6_OFFSETS.flags] =
+        i === 40 ? encodeTelemetrySampleFlags({ departureKind: 'wheel_lockup', lockWheel: 'FL' }) : 0;
+      telemetryF64[tBase + TELEMETRY_SAMPLE_V6_OFFSETS.pos_x_m] = i * 0.5;
+      telemetryF64[tBase + TELEMETRY_SAMPLE_V6_OFFSETS.speed_kph] = 120;
+    }
 
-    const mockClient = {
-      isReady: true,
-      init: vi.fn(async () => ({
-        protocolVersion: 5,
-        sessionId: 'live-throttle-test',
-        transport: 'transferable',
-        config: {
-          spec: RIG_DEFAULTS.spec,
-          setup: RIG_DEFAULTS.setup,
-          condition: { ...RIG_DEFAULTS.condition, venue: 'rig' },
-          input: RIG_DEFAULTS.input,
-          view: RIG_DEFAULTS.view,
-        },
-        revisions: { geometryRevision: 0, setupRevision: 0 },
-        physicsConfigHash: 'h0',
-        experimentConfigHash: 'e0',
-        staticFeatures: null,
-        warnings: [],
-      })),
-      control: vi.fn(async () => ({})),
-      readLatestFrame: vi.fn(() => null),
-      drainTelemetrySamples: vi.fn(() => makeBatch()),
-      dispose: vi.fn(async () => {}),
+    const mockEpisodeSolver = {
+      backendKind: 'custom' as const,
+      async solve(req: { episodeEpoch: number; tracks: Array<{ id: string; label: string; spec: typeof RIG_DEFAULTS.spec; setup: typeof RIG_DEFAULTS.setup }> }) {
+        const t0 = req.tracks[0]!;
+        return {
+          episodeEpoch: req.episodeEpoch,
+          cancelled: false as const,
+          status: 'ready' as const,
+          bundle: {
+            version: 1 as const,
+            episodeEpoch: req.episodeEpoch,
+            mode: 'dynamic' as const,
+            sourceKind: 'live-experiment' as const,
+            stepHz: 500 as const,
+            sampleHz: 100 as const,
+            frameStride: 174 as const,
+            telemetryStride: 84 as const,
+            buffer: new ArrayBuffer(0),
+            byteOffset: 0,
+            byteLength: 0,
+            tracks: [
+              {
+                id: t0.id,
+                label: t0.label,
+                sampleCount,
+                activeDurationS: 0.8,
+                totalDurationS: 1.0,
+                truncatedByStop: false,
+                truncatedDistanceM: null,
+                divergedAtSample: null,
+                failureReason: null,
+                geometrySnapshot: {
+                  spec: { ...t0.spec },
+                  setup: {
+                    fuelMass: t0.setup.fuelMass,
+                    frontWeightPct: t0.setup.frontWeightPct,
+                    cgHeight: t0.setup.cgHeight,
+                    cgLateral: t0.setup.cgLateral,
+                    arbFront: t0.setup.arbFront,
+                    arbRear: t0.setup.arbRear,
+                    tireCompound: t0.setup.tireCompound,
+                  },
+                  slope: 0,
+                  bank: 0,
+                  venue: 'rig' as const,
+                },
+                staticFeatures: null,
+                summary: null,
+                framesF64,
+                telemetryF64,
+              },
+            ],
+          },
+        };
+      },
+      async cancel(episodeEpoch: number) {
+        return { episodeEpoch, cancelled: true };
+      },
+      async decodeReplay() {
+        throw new Error('unused');
+      },
     };
 
     const mockRenderer = createMockRenderer();
     const store = createWorkstationStore({
       storage: new MemoryStorage(),
-      clientFactory: () => mockClient as unknown as PhysicsWorkerClient,
+      episodeSolver: mockEpisodeSolver,
       rendererFactory: async () => mockRenderer.engine,
-      autoStart: true,
+      autoStart: false,
     });
 
     try {
       await store.bootWorker();
       await store.rigViewport.mountViewport({ clientWidth: 800, clientHeight: 450 } as HTMLElement);
+      store.transport.play();
 
       const snapInitial = store.oscilloscopeStack.laneSnapshots();
       const depInitial = store.oscilloscopeStack.departureDiagnosis();
-      expect(depInitial.kind).toBe('none');
+      expect(depInitial.kind).toBe('wheel_lockup');
+      expect(depInitial.wheel).toBe('FL');
 
-      // First rAF tick at t=0 refreshes derived signals once; departure remains 'none' so departure signal reference is deduped.
+      // First playing rAF tick at t=0 refreshes derived signals once; unchanged departure reference is deduped.
       flushRaf(0);
       const snapAt0 = store.oscilloscopeStack.laneSnapshots();
       expect(snapAt0).not.toBe(snapInitial);
       expect(store.oscilloscopeStack.departureDiagnosis()).toBe(depInitial);
 
-      // High-rate ticks within LIVE_DERIVED_REFRESH_INTERVAL_MS (100ms) are throttled (no new laneSnapshots emission).
+      // High-rate playback ticks within LIVE_DERIVED_REFRESH_INTERVAL_MS (100ms) are throttled.
       flushRaf(16);
       flushRaf(32);
       flushRaf(64);
@@ -1606,22 +1650,17 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(store.oscilloscopeStack.laneSnapshots()).toBe(snapAt0);
       expect(store.oscilloscopeStack.departureDiagnosis()).toBe(depInitial);
 
-      // Inject a wheel_lockup departure sample on FL and cross the 100ms threshold.
-      nextSampleFlags = encodeTelemetrySampleFlags({ departureKind: 'wheel_lockup', lockWheel: 'FL' });
+      // Crossing the 100ms threshold emits a fresh laneSnapshots while still deduping unchanged departure!
       flushRaf(LIVE_DERIVED_REFRESH_INTERVAL_MS);
       const snapAt100 = store.oscilloscopeStack.laneSnapshots();
-      const depAt100 = store.oscilloscopeStack.departureDiagnosis();
       expect(snapAt100).not.toBe(snapAt0);
-      expect(depAt100).not.toBe(depInitial);
-      expect(depAt100.kind).toBe('wheel_lockup');
-      expect(depAt100.wheel).toBe('FL');
+      expect(store.oscilloscopeStack.departureDiagnosis()).toBe(depInitial);
 
-      // Next interval at t=200ms: laneSnapshots updates, but earliest departure is unchanged -> departure signal reference deduped!
-      nextSampleFlags = 0;
+      // Next interval at t=200ms refreshes again and keeps departure deduped.
       flushRaf(LIVE_DERIVED_REFRESH_INTERVAL_MS * 2);
       const snapAt200 = store.oscilloscopeStack.laneSnapshots();
       expect(snapAt200).not.toBe(snapAt100);
-      expect(store.oscilloscopeStack.departureDiagnosis()).toBe(depAt100);
+      expect(store.oscilloscopeStack.departureDiagnosis()).toBe(depInitial);
 
       // Explicit non-streaming actions refresh immediately even within the 100ms window.
       flushRaf(LIVE_DERIVED_REFRESH_INTERVAL_MS * 2 + 16);

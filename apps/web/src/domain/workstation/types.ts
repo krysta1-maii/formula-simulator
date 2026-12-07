@@ -6,6 +6,12 @@ import type {
   ConfigWarning,
   CurveSegmentV1,
   DepartureDiagnosisV1,
+  EpisodeBundleV1,
+  EpisodeMode,
+  EpisodePlayState,
+  EpisodeSourceKind,
+  EpisodeStatus,
+  EpisodeTrackDataV1,
   ExcitationDomain,
   ExcitationProgramV1,
   GraphicsSettingsV1,
@@ -26,6 +32,7 @@ import type {
   SubsystemId,
   SubsystemMetadata,
   TransportMode,
+  ViewportObserverState,
   WheelDispatchMode,
 } from '@fs01/protocol';
 import type {
@@ -35,6 +42,7 @@ import type {
   FrictionCirclesStateSnapshot,
   GgDiagramSnapshot,
   KeypointAnchor,
+  MultiTrackCursorReadout,
   OscilloscopeChannelGroupId,
   OscilloscopeLaneSnapshot,
   OscilloscopeLaneSpec,
@@ -242,6 +250,8 @@ export interface OscilloscopeStackController {
   readonly baselineA: Accessor<PinnedBaselineA | null>;
   readonly busyIo: Accessor<boolean>;
   readonly units: Accessor<LoadUnit>;
+  readonly focusTrackId: Accessor<string | null>;
+  readonly multiTrackReadout: Accessor<MultiTrackCursorReadout | null>;
 
   addLane(channelGroup?: OscilloscopeChannelGroupId): string | null;
   removeLane(laneId: string): boolean;
@@ -287,6 +297,7 @@ export interface OscilloscopeStackController {
   openNativeReplayFile(directPath?: string): Promise<ReplayImportResult | null>;
 
   setUnits(units: LoadUnit): void;
+  setFocusTrack(trackId: string): void;
   zoomIn(): void;
   zoomOut(): void;
   resetView(): void;
@@ -350,10 +361,109 @@ export interface GraphicsSettingsController {
 }
 
 /**
- * Root v0.9.0 WorkstationStore exposing the 5 orthogonal domain controllers plus
- * shared transport, session, sweep, selftest, and poster actions.
+ * State Machine A (`PhysicsEpisodeController`): deterministic experiment-to-episode
+ * solver mapping `(tracks[1..4](SpecV3 + SetupV3), ConditionV3, ExcitationProgramV1 | null)`
+ * to an immutable `EpisodeBundleV1` (either `SteadyTrim` `N=1, T=0` or chunked `DynamicEpisode`
+ * `N=2..6001`) with monotonic `episodeEpoch` preemption, `autoSolve` / dirty tracking,
+ * `PartialDiverged` preservation, and read-only `.fs01replay` file import transitions.
+ */
+export interface PhysicsEpisodeController {
+  readonly mode: Accessor<EpisodeMode>;
+  readonly status: Accessor<EpisodeStatus>;
+  readonly progress: Accessor<number>;
+  readonly solvedSampleCount: Accessor<number>;
+  readonly totalSampleCount: Accessor<number>;
+  readonly episodeEpoch: Accessor<number>;
+  readonly failureReason: Accessor<string | null>;
+  readonly truncatedByStop: Accessor<boolean>;
+  readonly truncatedDistanceM: Accessor<number | null>;
+  readonly autoSolve: Accessor<boolean>;
+  readonly isDirty: Accessor<boolean>;
+  readonly tracks: Accessor<readonly EpisodeTrackDataV1[]>;
+  readonly bundle: Accessor<EpisodeBundleV1 | null>;
+  readonly sourceKind: Accessor<EpisodeSourceKind>;
+  readonly importedFileName: Accessor<string | null>;
+
+  setAutoSolve(enabled: boolean): void;
+  solveNow(options?: { readonly resetCursor?: boolean; readonly autoPlay?: boolean }): Promise<EpisodeBundleV1 | null>;
+  cancelSolve(): Promise<void>;
+  cloneImportedToEditable(): Promise<EpisodeBundleV1 | null>;
+  exitImportedFile(): Promise<EpisodeBundleV1 | null>;
+}
+
+/**
+ * Unified main-thread `O(1)` timeline transport controller bridging State Machine A
+ * (`EpisodeBundleV1`) to State Machine B (3D rig) and the multi-lane oscilloscope stack
+ * with zero Worker IPC and zero `openReplay / seekReplay / closeReplay` locks.
+ */
+export interface TimelineTransportController {
+  readonly playState: Accessor<EpisodePlayState>;
+  readonly cursorTimeS: Accessor<number>;
+  readonly cursorSampleIndex: Accessor<number>;
+  readonly durationS: Accessor<number>;
+  readonly activeDurationS: Accessor<number>;
+  readonly loop: Accessor<boolean>;
+  readonly playbackRate: Accessor<PlaybackRate>;
+  readonly focusTrackId: Accessor<string | null>;
+
+  play(): void;
+  pause(): void;
+  togglePlay(): void;
+  resetToStart(): void;
+  step(deltaSamples: number): void;
+  seekTime(tSec: number, snap?: boolean): void;
+  setLoop(enabled: boolean): void;
+  setPlaybackRate(rate: PlaybackRate): void;
+  cyclePlaybackRate(): PlaybackRate;
+  setFocusTrack(trackId: string): void;
+}
+
+/**
+ * State Machine B (`ViewportObserverController`): pure read-only 3D visual observer
+ * governing body opacity (`opaqueBody`), dual force layers (`elasticLayer`, `linkageLayer`),
+ * 6 spatial overlay toggles, camera presets/projection, and graphics settings.
+ * Strictly zero physics side effects — never restarts, mutates, or blocks State Machine A.
+ */
+export interface ViewportObserverController {
+  readonly state: Accessor<ViewportObserverState>;
+  readonly overlayVisibility: Accessor<RendererOverlayVisibility>;
+  readonly forceLayers: Accessor<ForceVisualizationLayers>;
+  readonly opaqueBody: Accessor<boolean>;
+  readonly cameraPreset: Accessor<CameraPresetName>;
+  readonly cameraProjection: Accessor<CameraProjection>;
+  readonly graphics: Accessor<GraphicsSettingsV1>;
+  readonly graphicsTelemetry: Accessor<GraphicsTelemetryStats>;
+  readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
+  readonly mounted: Accessor<boolean>;
+  readonly hoveredSubsystem: Accessor<SubsystemId | null>;
+  readonly selectedSubsystem: Accessor<SubsystemId | null>;
+  readonly pickingStats: Accessor<PickingStats>;
+
+  setOverlayVisibility(patch: Partial<RendererOverlayVisibility>): void;
+  setForceLayers(patch: Partial<ForceVisualizationLayers>): void;
+  setOpaqueBody(opaque: boolean): void;
+  toggleOpaqueBody(): void;
+  highlightDualForceXray(enabled?: boolean): void;
+  setCameraPreset(preset: CameraPresetName): void;
+  setCameraProjection(projection: CameraProjection): void;
+  setViewportState(patch: Partial<ViewportObserverState>): void;
+  setGraphicsPreset(tier: BuiltinGraphicsPresetTier): GraphicsSettingsV1;
+  updateGraphicsSettings(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1;
+  resetGraphicsDefaults(): GraphicsSettingsV1;
+  setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'>;
+  setUnits(units: LoadUnit): void;
+}
+
+/**
+ * Root v0.10.0 WorkstationStore exposing the orthogonal dual state machines
+ * (`physicsEpisode`, `viewportObserver`), unified main-thread cursor bridge (`transport`),
+ * the 5 domain controllers (`setupTabs`, `excitationTabs`, `oscilloscopeStack`, `rigViewport`,
+ * `graphicsSettings`), sweep workspace, and backward-compatible transport facades.
  */
 export interface WorkstationStore {
+  readonly physicsEpisode: PhysicsEpisodeController;
+  readonly transport: TimelineTransportController;
+  readonly viewportObserver: ViewportObserverController;
   readonly setupTabs: SetupTabsController;
   readonly excitationTabs: ExcitationTabsController;
   readonly oscilloscopeStack: OscilloscopeStackController;

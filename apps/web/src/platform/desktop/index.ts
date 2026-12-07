@@ -41,3 +41,5 @@ export {
   startDesktopSmokeDriverIfConfigured,
   type WorkbenchSmokeHost,
 } from './smoke-driver';
+
+export { solveEpisodeBundleTauri } from './episode-host';

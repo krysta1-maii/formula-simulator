@@ -1,16 +1,14 @@
 import { readFileSync } from 'node:fs';
-import { MessageChannel } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import {
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
-  PhysicsWorkerClient, TELEMETRY_SAMPLE_OFFSETS, TELEMETRY_SAMPLE_WORD_COUNT, detectReplayContainerFormat,
+  TELEMETRY_SAMPLE_OFFSETS, TELEMETRY_SAMPLE_WORD_COUNT, detectReplayContainerFormat,
   type PhysicsWorkerClient as PhysicsWorkerClientType,
-  type ReplaySeriesData, type ReplaySessionInfo, type WorkerEndpoint,
+  type ReplaySeriesData, type ReplaySessionInfo,
 } from '@fs01/protocol';
 import { createReplayOscilloscopeController, type ReplayControllerHost } from '../src/domain/replay/controller';
 import type { FileSink } from '../src/domain/ports/file-sink';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
-import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
+import { instantiateWasmBindings } from '../src/runtime/wasm/adapter';
 import { createWorkstationStore } from '../src/app/composition/workstation';
 import type { StorageLike } from '../src/domain/persistence/storage';
 
@@ -26,45 +24,6 @@ class MemoryStorage implements StorageLike {
   removeItem(key: string): void { this.data.delete(key); }
 }
 
-function createConnectedWorker() {
-  const channel = new MessageChannel();
-  const workerHost: WorkerHost = {
-    onmessage: null,
-    postMessage(message, transfer = []) {
-      channel.port2.postMessage(message, transfer as ArrayBuffer[]);
-    },
-  };
-  const clientEndpoint: WorkerEndpoint = {
-    onmessage: null, onerror: null, onmessageerror: null,
-    postMessage(message, transfer = []) {
-      channel.port1.postMessage(message, transfer as ArrayBuffer[]);
-    },
-    terminate() {},
-  };
-  channel.port1.on('message', (data) => clientEndpoint.onmessage?.({ data } as MessageEvent<unknown>));
-  channel.port2.on('message', (data) => workerHost.onmessage?.({ data } as MessageEvent<unknown>));
-  channel.port1.start();
-  channel.port2.start();
-
-  const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindingsPromise });
-  const runtime = new PhysicsWorkerRuntime(workerHost, adapter);
-  const client = new PhysicsWorkerClient(clientEndpoint, {
-    crossOriginIsolated: true,
-    requestTimeoutMs: 15_000,
-  });
-
-  return {
-    client,
-    runtime,
-    adapter,
-    async close() {
-      await runtime.dispose();
-      channel.port1.close();
-      channel.port2.close();
-    },
-  };
-}
-
 async function waitUntil(cond: () => boolean, timeoutMs = 4000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!cond()) {
@@ -74,11 +33,12 @@ async function waitUntil(cond: () => boolean, timeoutMs = 4000): Promise<void> {
 }
 
 describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', () => {
-  it('drains lossless 100 Hz samples, pins A/B deltas, scrubs bidirectionally, and round-trips .fs01replay & CSV with zero live pollution', async () => {
-    const conn = createConnectedWorker();
+  it('solves lossless 100 Hz episode samples, pins A/B deltas, scrubs bidirectionally without E_BUSY replay locks, and round-trips .fs01replay & CSV', async () => {
+    const bindings = await bindingsPromise;
     const store = createWorkstationStore({
       storage: new MemoryStorage(),
-      clientFactory: () => conn.client,
+      episodeBindings: bindings,
+      dynamicDebounceMs: 10,
       autoStart: false,
     });
     const osc = store.oscilloscopeStack;
@@ -86,108 +46,83 @@ describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', 
     try {
       store.markShellMounted();
       await store.bootWorker();
-      await store.pause();
+      expect(store.replaySession()).toBeNull();
+      expect(store.physicsEpisode.mode()).toBe('steady_trim');
 
-      // Advance live simulation by 15 x 10ms steps (150ms = 16 total samples including t=0).
-      await conn.client.setInput({ throttle: 0.45, steerDeg: 2.0 });
-      for (let i = 0; i < 15; i += 1) {
-        await store.stepFrame('forward');
-      }
-      await waitUntil(() => {
-        osc.drainFromBackend();
-        return osc.sampleCount() >= 16;
-      });
-      expect(osc.sampleCount()).toBe(16);
+      // Load a short dynamic excitation episode (0.5s + 0.1s tail = 61 lossless 100 Hz samples).
+      await store.excitationTabs.applyPreset('builtin-kerb-10m-heavy-brake', { autoInject: true });
+      store.transport.pause();
+      expect(store.physicsEpisode.mode()).toBe('dynamic');
+      expect(osc.sampleCount()).toBeGreaterThan(20);
       expect(osc.totalDropped()).toBe(0);
+      const initialSamples = osc.sampleCount();
 
       // Pin Baseline A & verify pinned metadata.
       const pinned = osc.pinBaselineA('Run A');
       expect(pinned).not.toBeNull();
-      expect(pinned?.sampleCount).toBe(16);
+      expect(pinned?.sampleCount).toBe(initialSamples);
       expect(osc.baselineA()?.label).toBe('Run A');
 
-      // Step 5 more samples so live B diverges from pinned A.
-      for (let i = 0; i < 5; i += 1) {
-        await store.stepFrame('forward');
-      }
-      await waitUntil(() => {
-        osc.drainFromBackend();
-        return osc.sampleCount() >= 21;
-      });
-      expect(osc.sampleCount()).toBe(21);
-      expect(osc.baselineA()?.sampleCount).toBe(16);
-
-      // Capture live snapshot BEFORE scrubbing / export / file replay.
-      const beforeLive = await conn.client.captureSnapshot();
-      expect(beforeLive).not.toBeNull();
-
-      // Bidirectional cursor scrub -> opens isolated live-ring replay & updates 3D pose/clock.
+      // Bidirectional cursor scrub -> zero Worker replay lock (`replaySession() === null`), instant O(1) seek!
       osc.scrubToIndex(4, true);
-      await waitUntil(() => store.replaySession()?.sampleIndex === 4);
+      expect(store.replaySession()).toBeNull();
       expect(osc.cursorIndex()).toBe(4);
+      expect(store.transport.cursorSampleIndex()).toBe(4);
       expect(store.simTime()).toBeCloseTo(0.04, 6);
 
-      // TopBar ±10ms step moves oscilloscope cursor symmetrically!
+      // TopBar ±10ms step moves oscilloscope cursor symmetrically with zero Worker IPC!
       await store.stepFrame('forward');
-      expect(store.replaySession()?.sampleIndex).toBe(5);
+      expect(store.replaySession()).toBeNull();
       expect(osc.cursorIndex()).toBe(5);
       expect(store.simTime()).toBeCloseTo(0.05, 6);
 
       await store.stepFrame('backward');
-      expect(store.replaySession()?.sampleIndex).toBe(4);
+      expect(store.replaySession()).toBeNull();
       expect(osc.cursorIndex()).toBe(4);
       expect(store.simTime()).toBeCloseTo(0.04, 6);
 
-      // Return to live -> restores live state cleanly.
-      await osc.returnToLive();
-      expect(store.replaySession()).toBeNull();
-      expect(osc.sourceMode()).toBe('live');
-      expect(osc.cursorIndex()).toBeNull();
-
-      // Export .fs01replay (gzip), .fs01replay (raw), and .csv inside Worker (Transferable).
+      // Export .fs01replay (gzip), .fs01replay (raw), and .csv directly from the active episode track.
       const gzipExp = await osc.exportReplayFile('fs01replay', 'gzip', false);
       expect(gzipExp.compression).toBe('gzip');
-      expect(gzipExp.sampleCount).toBe(21);
+      expect(gzipExp.sampleCount).toBe(initialSamples);
       expect(detectReplayContainerFormat(new Uint8Array(gzipExp.data))).toBe('gzip');
 
       const rawExp = await osc.exportReplayFile('fs01replay', 'none', false);
       expect(rawExp.compression).toBe('none');
-      expect(rawExp.sampleCount).toBe(21);
+      expect(rawExp.sampleCount).toBe(initialSamples);
       expect(detectReplayContainerFormat(new Uint8Array(rawExp.data))).toBe('raw');
       expect(gzipExp.byteLength).toBeLessThan(rawExp.byteLength);
 
       const csvExp = await osc.exportReplayFile('csv', 'none', false);
       expect(csvExp.format).toBe('csv');
-      expect(csvExp.sampleCount).toBe(21);
+      expect(csvExp.sampleCount).toBe(initialSamples);
       const csvText = new TextDecoder().decode(csvExp.data);
-      expect(csvText.trim().split('\n')).toHaveLength(22);
+      expect(csvText.trim().split('\n')).toHaveLength(initialSamples + 1);
 
-      // Re-import gzip .fs01replay -> switches oscilloscope to file series & allows scrubbing.
-      const imported = await osc.importReplayFile(gzipExp.data);
+      // Re-import gzip .fs01replay -> decodes to read-only EpisodeBundleV1 (`sourceKind: 'imported-file'`).
+      const imported = await osc.importReplayFile(gzipExp.data, 'roundtrip.fs01replay');
       expect(imported.session.source).toBe('fs01replay');
-      expect(imported.series.sampleCount).toBe(21);
+      expect(imported.series.sampleCount).toBe(initialSamples);
+      expect(store.physicsEpisode.sourceKind()).toBe('imported-file');
       expect(osc.sourceMode()).toBe('file');
-      expect(osc.sampleCount()).toBe(21);
+      expect(osc.sampleCount()).toBe(initialSamples);
+      expect(store.replaySession()).toBeNull();
 
-      // Scrub inside imported file replay, then return to live.
+      // Scrub inside imported file replay with zero Worker IPC, then exit back to live-experiment.
       osc.scrubToIndex(10, true);
-      await waitUntil(() => store.replaySession()?.sampleIndex === 10);
+      expect(store.replaySession()).toBeNull();
       expect(store.simTime()).toBeCloseTo(0.10, 6);
 
       await osc.returnToLive();
       expect(store.replaySession()).toBeNull();
+      expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
       expect(osc.sourceMode()).toBe('live');
-
-      // Live state zero-pollution verification!
-      const afterLive = await conn.client.captureSnapshot();
-      expect(afterLive?.replay).toEqual(beforeLive?.replay);
 
       // Clear baseline A.
       osc.clearBaselineA();
       expect(osc.baselineA()).toBeNull();
     } finally {
       await store.dispose();
-      await conn.close();
     }
   }, 30_000);
 
