@@ -5,9 +5,14 @@ export interface ViewportCameraControllerLike {
   zoomAt(x: number, y: number, scale: number): void;
 }
 
+export interface ViewportInteractionOptions {
+  readonly onInteract?: () => void;
+}
+
 export function bindViewportInteractions(
   container: HTMLElement,
   getCameraController: () => ViewportCameraControllerLike | null | undefined,
+  options?: ViewportInteractionOptions,
 ): () => void {
   let dragging = false;
   let panMode = false;
@@ -21,6 +26,8 @@ export function bindViewportInteractions(
       : null;
 
   const setCursorClasses = (isDragging: boolean, isPanning: boolean) => {
+    container.classList?.toggle?.('is-dragging', isDragging && !isPanning);
+    container.classList?.toggle?.('is-panning', isDragging && isPanning);
     const canvas = getCanvas();
     if (!canvas) return;
     canvas.classList.toggle('is-dragging', isDragging && !isPanning);
@@ -33,7 +40,11 @@ export function bindViewportInteractions(
     panMode = false;
     const releaseId = pointerId ?? activePointerId;
     activePointerId = null;
-    getCameraController()?.setDragging(false);
+    const cameraController = getCameraController();
+    if (cameraController) {
+      cameraController.setDragging(false);
+      options?.onInteract?.();
+    }
     setCursorClasses(false, false);
     if (releaseId !== null) {
       try {
@@ -68,7 +79,11 @@ export function bindViewportInteractions(
     activePointerId = e.pointerId;
     lastX = e.clientX;
     lastY = e.clientY;
-    getCameraController()?.setDragging(true);
+    const cameraController = getCameraController();
+    if (cameraController) {
+      cameraController.setDragging(true);
+      options?.onInteract?.();
+    }
     setCursorClasses(true, panMode);
     e.preventDefault();
     try {
@@ -98,6 +113,7 @@ export function bindViewportInteractions(
         -dy * ((Math.PI * 0.9) / height),
       );
     }
+    options?.onInteract?.();
     e.preventDefault();
   };
 
@@ -130,6 +146,7 @@ export function bindViewportInteractions(
     const rect = container.getBoundingClientRect();
     const scale = e.deltaY > 0 ? 1.09 : 1 / 1.09;
     cameraController.zoomAt(e.clientX - rect.left, e.clientY - rect.top, scale);
+    options?.onInteract?.();
   };
 
   const onContextMenu = (e: MouseEvent) => e.preventDefault();

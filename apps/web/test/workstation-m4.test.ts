@@ -160,6 +160,18 @@ function createMockRenderer(hitSubsystem: SubsystemId | null = 'frontTorsion') {
   const appliedGraphics: GraphicsSettingsV1[] = [];
   const setPresetSpy = vi.fn();
   const setProjectionSpy = vi.fn();
+  const setDraggingSpy = vi.fn();
+  const orbitBySpy = vi.fn();
+  const panBySpy = vi.fn();
+  const zoomAtSpy = vi.fn();
+  const cameraController = {
+    setPreset: setPresetSpy,
+    setProjection: setProjectionSpy,
+    setDragging: setDraggingSpy,
+    orbitBy: orbitBySpy,
+    panBy: panBySpy,
+    zoomAt: zoomAtSpy,
+  };
 
   const mock = {
     getActiveBackend: () => 'webgpu' as const,
@@ -218,6 +230,7 @@ function createMockRenderer(hitSubsystem: SubsystemId | null = 'frontTorsion') {
       subsystemCount: 11,
       raycasterCalls: 0,
     }),
+    cameraController,
     getCamera: () => ({
       setPreset: setPresetSpy,
       setProjection: setProjectionSpy,
@@ -235,6 +248,10 @@ function createMockRenderer(hitSubsystem: SubsystemId | null = 'frontTorsion') {
     appliedGraphics,
     setPresetSpy,
     setProjectionSpy,
+    setDraggingSpy,
+    orbitBySpy,
+    panBySpy,
+    zoomAtSpy,
   };
 }
 
@@ -1725,6 +1742,335 @@ describe('v0.9.0 M4: createWorkstationStore() & 5 orthogonal controllers end-to-
       expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(5);
     } finally {
       await store.dispose();
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it('binds 3D viewport orbit/pan/zoom drag & wheel interactions, renders while paused, and removes all listeners on unmount/dispose', async () => {
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancelRaf = globalThis.cancelAnimationFrame;
+    let nextRafId = 1;
+    const pendingRaf = new Map<number, FrameRequestCallback>();
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      pendingRaf.set(id, cb);
+      return id;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = ((id: number) => {
+      pendingRaf.delete(id);
+    }) as typeof cancelAnimationFrame;
+
+    const flushRaf = async (nowMs: number) => {
+      const entries = [...pendingRaf.entries()];
+      pendingRaf.clear();
+      for (const [, cb] of entries) {
+        cb(nowMs);
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const createEventTargetMock = () => {
+      const listeners = new Map<string, Set<EventListenerOrEventListenerObject>>();
+      const addEventListener = vi.fn((type: string, cb: EventListenerOrEventListenerObject) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(cb);
+      });
+      const removeEventListener = vi.fn((type: string, cb: EventListenerOrEventListenerObject) => {
+        const set = listeners.get(type);
+        if (!set) return;
+        set.delete(cb);
+        if (set.size === 0) listeners.delete(type);
+      });
+      const emit = (type: string, event: Record<string, unknown> = {}) => {
+        for (const cb of [...(listeners.get(type) ?? [])]) {
+          if (typeof cb === 'function') {
+            cb(event as unknown as Event);
+          } else {
+            cb.handleEvent(event as unknown as Event);
+          }
+        }
+      };
+      const listenerCount = () => {
+        let total = 0;
+        for (const set of listeners.values()) total += set.size;
+        return total;
+      };
+      return { addEventListener, removeEventListener, emit, listenerCount };
+    };
+
+    const createInteractiveContainer = () => {
+      const host = createEventTargetMock();
+      const containerClasses = new Set<string>();
+      const canvasClasses = new Set<string>();
+      const makeClassList = (set: Set<string>) => ({
+        toggle: vi.fn((cls: string, force?: boolean) => {
+          if (force === undefined) {
+            if (set.has(cls)) {
+              set.delete(cls);
+              return false;
+            }
+            set.add(cls);
+            return true;
+          }
+          if (force) set.add(cls);
+          else set.delete(cls);
+          return force;
+        }),
+      });
+      const fakeCanvas = { classList: makeClassList(canvasClasses) };
+      const setPointerCapture = vi.fn();
+      const releasePointerCapture = vi.fn();
+      const container = {
+        clientWidth: 960,
+        clientHeight: 640,
+        classList: makeClassList(containerClasses),
+        querySelector: vi.fn((sel: string) => (sel === 'canvas' ? fakeCanvas : null)),
+        addEventListener: host.addEventListener,
+        removeEventListener: host.removeEventListener,
+        setPointerCapture,
+        releasePointerCapture,
+        getBoundingClientRect: vi.fn(() => ({ left: 40, top: 20, width: 960, height: 640 })),
+      } as unknown as HTMLElement;
+      return {
+        container,
+        host,
+        containerClasses,
+        canvasClasses,
+        setPointerCapture,
+        releasePointerCapture,
+      };
+    };
+
+    const winHost = createEventTargetMock();
+    vi.stubGlobal('window', {
+      addEventListener: winHost.addEventListener,
+      removeEventListener: winHost.removeEventListener,
+      dispatchEvent: vi.fn(),
+      devicePixelRatio: 1,
+    });
+
+    const coreBuf = new Float64Array(CORE_FRAME_WORD_COUNT);
+    const extBuf = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
+    const mockClient = {
+      isReady: true,
+      init: vi.fn(async () => ({
+        protocolVersion: 5,
+        sessionId: 'viewport-orbit-test',
+        transport: 'transferable',
+        config: {
+          spec: RIG_DEFAULTS.spec,
+          setup: RIG_DEFAULTS.setup,
+          condition: { ...RIG_DEFAULTS.condition, venue: 'rig', speedKph: 0 },
+          input: RIG_DEFAULTS.input,
+          view: RIG_DEFAULTS.view,
+        },
+        revisions: { geometryRevision: 0, setupRevision: 0 },
+        physicsConfigHash: 'h0',
+        experimentConfigHash: 'e0',
+        staticFeatures: null,
+        warnings: [],
+      })),
+      control: vi.fn(async () => ({})),
+      readLatestFrame: vi.fn(() => ({
+        frameSeq: 1,
+        read(cb: (core: Float64Array, ext: Float64Array) => void) {
+          cb(coreBuf, extBuf);
+        },
+        release() {},
+      })),
+      drainTelemetrySamples: vi.fn(() => null),
+      dispose: vi.fn(async () => {}),
+    };
+
+    const mockRenderer = createMockRenderer();
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      clientFactory: () => mockClient as unknown as PhysicsWorkerClient,
+      rendererFactory: async () => mockRenderer.engine,
+      autoStart: false,
+    });
+
+    const viewport = createInteractiveContainer();
+    try {
+      await store.bootWorker();
+      expect(store.running()).toBe(false);
+      await store.rigViewport.mountViewport(viewport.container);
+      store.graphicsSettings.updateSettings({ fpsCap: '60' });
+
+      // All 8 viewport listeners + 1 window blur listener are bound.
+      expect(viewport.host.listenerCount()).toBe(8);
+      expect(winHost.listenerCount()).toBe(1);
+
+      // Initial render when paused.
+      await flushRaf(0);
+      expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(1);
+
+      // Idle frame within fpsCap window (6ms < 16.67ms) is throttled.
+      await flushRaf(6);
+      expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(1);
+
+      // 1. Left-drag orbit: setDragging(true) -> orbitBy -> setDragging(false), renders immediately while paused!
+      viewport.host.emit('pointerdown', {
+        button: 0,
+        shiftKey: false,
+        pointerId: 1,
+        clientX: 200,
+        clientY: 200,
+        preventDefault: vi.fn(),
+      });
+      expect(mockRenderer.setDraggingSpy).toHaveBeenLastCalledWith(true);
+      expect(viewport.canvasClasses.has('is-dragging')).toBe(true);
+      expect(viewport.containerClasses.has('is-dragging')).toBe(true);
+
+      viewport.host.emit('pointermove', {
+        pointerId: 1,
+        clientX: 264,
+        clientY: 232,
+        preventDefault: vi.fn(),
+      });
+      expect(mockRenderer.orbitBySpy).toHaveBeenCalledTimes(1);
+      const [dTheta, dPhi] = mockRenderer.orbitBySpy.mock.calls[0] as [number, number];
+      expect(dTheta).toBeCloseTo(64 * ((Math.PI * 2 * 0.65) / 640), 10);
+      expect(dPhi).toBeCloseTo(-32 * ((Math.PI * 0.9) / 640), 10);
+
+      // Even 2ms later (well inside 16.67ms fpsCap and while paused), dirty camera triggers immediate render!
+      await flushRaf(8);
+      expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(2);
+
+      viewport.host.emit('pointerup', { pointerId: 1 });
+      expect(mockRenderer.setDraggingSpy).toHaveBeenLastCalledWith(false);
+      expect(viewport.canvasClasses.has('is-dragging')).toBe(false);
+      expect(viewport.containerClasses.has('is-dragging')).toBe(false);
+      await flushRaf(10);
+      expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(3);
+
+      // 2. Right-drag, middle-drag, and Shift+left-drag all invoke panBy(...) and toggle .is-panning.
+      // 2a. Right-drag
+      viewport.host.emit('pointerdown', {
+        button: 2,
+        shiftKey: false,
+        pointerId: 2,
+        clientX: 300,
+        clientY: 300,
+        preventDefault: vi.fn(),
+      });
+      expect(viewport.canvasClasses.has('is-panning')).toBe(true);
+      viewport.host.emit('pointermove', {
+        pointerId: 2,
+        clientX: 324,
+        clientY: 288,
+        preventDefault: vi.fn(),
+      });
+      expect(mockRenderer.panBySpy).toHaveBeenNthCalledWith(1, 24, -12);
+      viewport.host.emit('pointerup', { pointerId: 2 });
+      expect(viewport.canvasClasses.has('is-panning')).toBe(false);
+
+      // 2b. Middle-drag
+      viewport.host.emit('pointerdown', {
+        button: 1,
+        shiftKey: false,
+        pointerId: 3,
+        clientX: 150,
+        clientY: 150,
+        preventDefault: vi.fn(),
+      });
+      viewport.host.emit('pointermove', {
+        pointerId: 3,
+        clientX: 135,
+        clientY: 170,
+        preventDefault: vi.fn(),
+      });
+      expect(mockRenderer.panBySpy).toHaveBeenNthCalledWith(2, -15, 20);
+      viewport.host.emit('pointerup', { pointerId: 3 });
+
+      // 2c. Shift + Left-drag
+      viewport.host.emit('pointerdown', {
+        button: 0,
+        shiftKey: true,
+        pointerId: 4,
+        clientX: 400,
+        clientY: 400,
+        preventDefault: vi.fn(),
+      });
+      expect(viewport.canvasClasses.has('is-panning')).toBe(true);
+      viewport.host.emit('pointermove', {
+        pointerId: 4,
+        clientX: 418,
+        clientY: 406,
+        preventDefault: vi.fn(),
+      });
+      expect(mockRenderer.panBySpy).toHaveBeenNthCalledWith(3, 18, 6);
+      viewport.host.emit('pointerup', { pointerId: 4 });
+      await flushRaf(12);
+      expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(4);
+
+      // 3. Mouse wheel calls zoomAt(localX, localY, scale) and triggers immediate render while paused.
+      viewport.host.emit('wheel', {
+        deltaY: 120,
+        clientX: 240,
+        clientY: 120,
+        preventDefault: vi.fn(),
+      });
+      expect(mockRenderer.zoomAtSpy).toHaveBeenNthCalledWith(1, 200, 100, 1.09);
+      await flushRaf(14);
+      expect(mockRenderer.mock.renderFrame).toHaveBeenCalledTimes(5);
+
+      // Backend switch preserves active viewport bindings cleanly.
+      await store.graphicsSettings.setRenderBackend('webgl2');
+      viewport.host.emit('wheel', {
+        deltaY: -120,
+        clientX: 140,
+        clientY: 70,
+        preventDefault: vi.fn(),
+      });
+      expect(mockRenderer.zoomAtSpy).toHaveBeenNthCalledWith(2, 100, 50, 1 / 1.09);
+
+      // 4. unmountViewport() removes all pointer/wheel/window listeners cleanly.
+      store.rigViewport.unmountViewport();
+      expect(viewport.host.listenerCount()).toBe(0);
+      expect(winHost.listenerCount()).toBe(0);
+
+      mockRenderer.orbitBySpy.mockClear();
+      mockRenderer.zoomAtSpy.mockClear();
+      viewport.host.emit('pointerdown', {
+        button: 0,
+        shiftKey: false,
+        pointerId: 9,
+        clientX: 100,
+        clientY: 100,
+        preventDefault: vi.fn(),
+      });
+      viewport.host.emit('pointermove', {
+        pointerId: 9,
+        clientX: 180,
+        clientY: 140,
+        preventDefault: vi.fn(),
+      });
+      viewport.host.emit('wheel', {
+        deltaY: 100,
+        clientX: 100,
+        clientY: 100,
+        preventDefault: vi.fn(),
+      });
+      expect(mockRenderer.orbitBySpy).not.toHaveBeenCalled();
+      expect(mockRenderer.zoomAtSpy).not.toHaveBeenCalled();
+
+      // 5. Re-mount then dispose() also cleans up all listeners cleanly.
+      await store.rigViewport.mountViewport(viewport.container);
+      expect(viewport.host.listenerCount()).toBe(8);
+      expect(winHost.listenerCount()).toBe(1);
+      await store.dispose();
+      expect(viewport.host.listenerCount()).toBe(0);
+      expect(winHost.listenerCount()).toBe(0);
+    } finally {
+      await store.dispose();
+      vi.unstubAllGlobals();
       globalThis.requestAnimationFrame = origRaf;
       globalThis.cancelAnimationFrame = origCancelRaf;
     }

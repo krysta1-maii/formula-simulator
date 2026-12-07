@@ -53,12 +53,17 @@ export function RigStagePane() {
   });
 
   const handlePointerMove = (e: PointerEvent) => {
-    if (e.buttons !== 0) return;
+    if (e.buttons !== 0) {
+      if (rig.hoveredSubsystem() !== null) {
+        rig.clearHover();
+      }
+      return;
+    }
     rig.hoverAt(e.clientX, e.clientY);
   };
 
   const handlePointerDown = (e: PointerEvent) => {
-    if (e.button === 0) {
+    if (e.button === 0 && !e.shiftKey) {
       pointerDownPos = { x: e.clientX, y: e.clientY };
     }
   };
@@ -68,13 +73,17 @@ export function RigStagePane() {
     const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
     pointerDownPos = null;
     // Treat short stationary click (not orbit drag) as a 17-OBB subsystem pick.
-    if (dist <= 5) {
+    if (dist < 5) {
       const picked = rig.pickAt(e.clientX, e.clientY);
       if (picked) {
         setupTabs.openTab(picked);
         store.setLeftBenchMode('setup');
       }
     }
+  };
+
+  const handlePointerCancel = () => {
+    pointerDownPos = null;
   };
 
   const summary = () => setupTabs.vehicleSummary();
@@ -388,6 +397,7 @@ export function RigStagePane() {
         onPointerMove={handlePointerMove}
         onPointerDown={handlePointerDown}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
         onPointerLeave={() => rig.clearHover()}
       />
       <Show when={!rig.mounted()}>

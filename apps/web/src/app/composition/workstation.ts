@@ -179,6 +179,10 @@ import {
   startDesktopSmokeDriverIfConfigured,
   type WorkbenchSmokeHost,
 } from '../../platform/desktop';
+import {
+  bindViewportInteractions,
+  type ViewportCameraControllerLike,
+} from '../../ui/stores/viewport-input';
 
 export const LIVE_DERIVED_REFRESH_INTERVAL_MS = 100;
 
@@ -609,6 +613,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   let client: PhysicsWorkerClient | null = null;
   let renderer: RendererEngine | null = null;
   let viewportResizeObserver: ResizeObserver | null = null;
+  let unbindViewportInteractions: (() => void) | null = null;
   const latestCore = new Float64Array(CORE_FRAME_WORD_COUNT);
   const latestExtension = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
   let latestFrameSeq = -1;
@@ -618,6 +623,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   let lastRafMs = 0;
   let lastRigRenderMs = Number.NEGATIVE_INFINITY;
   let rigRenderDirty = true;
+  let cameraDirty = false;
   let renderInFlight = false;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let configQueue: Promise<void> = Promise.resolve();
@@ -1873,6 +1879,23 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   // 4 (cont.) RigViewportController methods
   // =========================================================================
 
+  function resolveViewportCameraController(): ViewportCameraControllerLike | null {
+    if (!renderer) return null;
+    const candidate =
+      (renderer as { cameraController?: Partial<ViewportCameraControllerLike> }).cameraController
+      ?? (renderer.getCamera?.() as Partial<ViewportCameraControllerLike> | undefined);
+    if (
+      candidate
+      && typeof candidate.setDragging === 'function'
+      && typeof candidate.panBy === 'function'
+      && typeof candidate.orbitBy === 'function'
+      && typeof candidate.zoomAt === 'function'
+    ) {
+      return candidate as ViewportCameraControllerLike;
+    }
+    return null;
+  }
+
   const rigViewport: RigViewportController = {
     mounted: viewportMounted,
     hoveredSubsystem,
@@ -1916,6 +1939,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         created.dispose();
         return;
       }
+      unbindViewportInteractions?.();
+      unbindViewportInteractions = null;
       renderer = created;
       const backend = created.getActiveBackend();
       const tel = created.getGraphicsTelemetry();
@@ -1937,6 +1962,19 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setGraphicsTelemetry(tel);
       setPickingStats(created.getPickingStats());
 
+      if (typeof container.addEventListener === 'function') {
+        unbindViewportInteractions = bindViewportInteractions(
+          container,
+          resolveViewportCameraController,
+          {
+            onInteract: () => {
+              rigRenderDirty = true;
+              cameraDirty = true;
+            },
+          },
+        );
+      }
+
       if (typeof ResizeObserver !== 'undefined') {
         viewportResizeObserver?.disconnect();
         viewportResizeObserver = new ResizeObserver((entries) => {
@@ -1957,6 +1995,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       stopLoop();
       lastRigRenderMs = Number.NEGATIVE_INFINITY;
       rigRenderDirty = true;
+      cameraDirty = false;
+      unbindViewportInteractions?.();
+      unbindViewportInteractions = null;
       viewportResizeObserver?.disconnect();
       viewportResizeObserver = null;
       if (renderer) {
@@ -2043,6 +2084,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const camCtrl = renderer?.cameraController ?? (renderer?.getCamera?.() as { setPreset?: (p: CameraPresetName) => void } | undefined);
       camCtrl?.setPreset?.(preset);
       rigRenderDirty = true;
+      cameraDirty = true;
     },
 
     setCameraProjection(projection: CameraProjection): void {
@@ -2050,6 +2092,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const camCtrl = renderer?.cameraController ?? (renderer?.getCamera?.() as { setProjection?: (p: CameraProjection) => void } | undefined);
       camCtrl?.setProjection?.(projection);
       rigRenderDirty = true;
+      cameraDirty = true;
     },
 
     freezeAtFlag(flag: KeypointAnchor | null): void {
@@ -2847,29 +2890,32 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     drainFromBackendInternal(true, nowMs);
     oscilloscopeStack.renderFrame();
 
-    if (renderer && hasLatestFrame && !renderInFlight) {
+    if (renderer && (hasLatestFrame || cameraDirty) && !renderInFlight) {
       const targetIntervalMs = getRendererTargetFrameIntervalMs(renderer);
-      const forceRender = rigRenderDirty;
+      const forceRender = rigRenderDirty || cameraDirty;
       if (shouldRenderRigFrame(nowMs, lastRigRenderMs, targetIntervalMs, forceRender)) {
         const rigDtS = Number.isFinite(lastRigRenderMs)
           ? Math.min(0.1, Math.max(0.001, (nowMs - lastRigRenderMs) / 1000))
           : dtS;
         lastRigRenderMs = nowMs;
         rigRenderDirty = false;
+        cameraDirty = false;
         renderInFlight = true;
         const cfg = getFullConfig();
-        const framePayload = {
-          core: latestCore,
-          extension: latestExtension,
-          frameSeq: latestFrameSeq,
-          simTime: simTime(),
-        };
+        const framePayload = hasLatestFrame
+          ? {
+              core: latestCore,
+              extension: latestExtension,
+              frameSeq: latestFrameSeq,
+              simTime: simTime(),
+            }
+          : null;
         void renderer.renderFrame(framePayload, rigDtS, cfg).then(
           () => {
             if (renderer) {
               setGraphicsTelemetry(renderer.getGraphicsTelemetry());
             }
-            if (workerReady && !appReady()) {
+            if (hasLatestFrame && workerReady && !appReady()) {
               maybeFireAppReady();
             }
           },
