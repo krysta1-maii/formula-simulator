@@ -17,8 +17,9 @@ mod sweep;
 mod telemetry;
 
 pub use episode::{
-    cancel_episode_job, create_episode_job, decode_replay_to_episode_bundle, finish_episode_job,
-    run_self_tests_for_config, step_episode_job_into, step_episode_job_with,
+    cancel_episode_job, create_episode_job, decode_replay_to_episode_bundle,
+    export_episode_replay, finish_episode_job, run_self_tests_for_config, step_episode_job_into,
+    step_episode_job_with,
 };
 
 pub use frame::{

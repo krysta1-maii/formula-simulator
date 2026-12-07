@@ -1,5 +1,6 @@
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request, Response};
@@ -390,6 +391,147 @@ pub(crate) fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// RAII guard removing the temporary sibling file if atomic replacement does not complete.
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn create_unique_sibling_temp_file(
+    target: &Path,
+) -> Result<(PathBuf, std::fs::File), DesktopError> {
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let stem = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("fs01-export");
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{stem}.fs01-tmp-{pid}-{seq}"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(DesktopError::io(format!(
+                    "cannot create atomic temp file: {err}"
+                )));
+            }
+        }
+    }
+    Err(DesktopError::io(
+        "cannot allocate unique atomic temp file after 64 attempts",
+    ))
+}
+
+#[cfg(windows)]
+fn replace_file_atomic(temp_path: &Path, target: &Path) -> Result<(), DesktopError> {
+    if std::fs::rename(temp_path, target).is_ok() {
+        return Ok(());
+    }
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let stem = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("fs01-export");
+    let backup = parent.join(format!(".{stem}.fs01-bak-{}", std::process::id()));
+    let _ = std::fs::remove_file(&backup);
+    let moved_backup = std::fs::rename(target, &backup).is_ok();
+    match std::fs::rename(temp_path, target) {
+        Ok(()) => {
+            if moved_backup {
+                let _ = std::fs::remove_file(&backup);
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if moved_backup {
+                let _ = std::fs::rename(&backup, target);
+            }
+            Err(DesktopError::io(format!(
+                "cannot replace target file atomically: {err}"
+            )))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_file_atomic(temp_path: &Path, target: &Path) -> Result<(), DesktopError> {
+    std::fs::rename(temp_path, target)
+        .map_err(|e| DesktopError::io(format!("cannot replace target file atomically: {e}")))
+}
+
+/// Atomically writes a file by streaming into a unique sibling temporary file in the target's
+/// directory, flushing and calling `sync_all()`, closing the handle, and atomically replacing
+/// `path`. On error, the temporary file is removed and any existing target bytes remain untouched.
+pub fn write_file_atomic_with<F>(path: &Path, write_fn: F) -> Result<usize, DesktopError>
+where
+    F: FnOnce(&mut std::fs::File) -> Result<(), DesktopError>,
+{
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| DesktopError::io(format!("create directory failed: {e}")))?;
+        }
+    }
+    let (temp_path, mut file) = create_unique_sibling_temp_file(path)?;
+    let mut guard = TempFileGuard::new(temp_path.clone());
+
+    write_fn(&mut file)?;
+    file.flush()
+        .map_err(|e| DesktopError::io(format!("cannot flush temp file: {e}")))?;
+    file.sync_all()
+        .map_err(|e| DesktopError::io(format!("cannot sync temp file: {e}")))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| DesktopError::io(format!("cannot stat temp file: {e}")))?;
+    let byte_length = usize::try_from(meta.len())
+        .map_err(|_| DesktopError::io("written file length exceeds usize range"))?;
+    drop(file);
+
+    replace_file_atomic(&temp_path, path)?;
+    guard.disarm();
+    Ok(byte_length)
+}
+
+/// Atomically writes `bytes` to `path` via a unique same-directory temp file + `sync_all()` +
+/// atomic replace. Existing target bytes are preserved intact on any write failure.
+pub fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<usize, DesktopError> {
+    write_file_atomic_with(path, |file| {
+        file.write_all(bytes)
+            .map_err(|e| DesktopError::io(format!("cannot write file: {e}")))
+    })
+}
+
 /// Saves raw binary payloads (`.fs01replay`, `.csv`, `.json`, `.png`) via `InvokeBody::Raw`
 /// and OS native Save Dialog without JSON array serialization.
 #[tauri::command]
@@ -434,18 +576,11 @@ pub async fn fs01_save_binary_file(
                 byte_length: 0,
             });
         };
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| DesktopError::io(format!("create directory failed: {e}")))?;
-            }
-        }
-        std::fs::write(&path, &payload)
-            .map_err(|e| DesktopError::io(format!("cannot write file: {e}")))?;
+        let byte_length = write_file_atomic(&path, &payload)?;
         Ok(FileSaveResponse {
             saved: true,
             path: Some(path.to_string_lossy().into_owned()),
-            byte_length: payload.len(),
+            byte_length,
         })
     })
     .await
@@ -593,5 +728,107 @@ mod tests {
         let err = read_file_bounded(&path, 63, || DesktopError::replay_incompatible("over limit"))
             .expect_err("file 1 byte over limit must be rejected");
         assert_eq!(err.code, "E_REPLAY_INCOMPATIBLE");
+    }
+
+    fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+        #[rustfmt::skip]
+        const K: [u32; 64] = [
+            0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5,
+            0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174,
+            0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
+            0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7, 0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967,
+            0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85,
+            0xa2bf_e8a1, 0xa81a_664b, 0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
+            0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
+            0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+        ];
+        let mut h: [u32; 8] = [
+            0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
+            0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
+        ];
+        let mut padded = data.to_vec();
+        padded.push(0x80);
+        while (padded.len() % 64) != 56 {
+            padded.push(0);
+        }
+        padded.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
+        for block in padded.chunks_exact(64) {
+            let mut w = [0_u32; 64];
+            for (slot, chunk) in w.iter_mut().take(16).zip(block.chunks_exact(4)) {
+                *slot = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            }
+            for i in 16..64 {
+                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+                w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+            }
+            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+            for i in 0..64 {
+                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                let ch = (e & f) ^ ((!e) & g);
+                let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                let maj = (a & b) ^ (a & c) ^ (b & c);
+                let t2 = s0.wrapping_add(maj);
+                hh = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(t1);
+                d = c;
+                c = b;
+                b = a;
+                a = t1.wrapping_add(t2);
+            }
+            let next = [a, b, c, d, e, f, g, hh];
+            for (dst, add) in h.iter_mut().zip(next) {
+                *dst = dst.wrapping_add(add);
+            }
+        }
+        let mut out = [0_u8; 32];
+        for (chunk, word) in out.chunks_exact_mut(4).zip(h) {
+            chunk.copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn io05_write_file_atomic_preserves_original_sha256_on_mid_write_failure_and_cleans_temp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("archive.fs01replay");
+        let original = b"FS01RPL5-original-validated-replay-payload-0123456789";
+        let initial_len = write_file_atomic(&target, original).expect("initial atomic write");
+        assert_eq!(initial_len, original.len());
+        let original_sha = sha256_bytes(&std::fs::read(&target).expect("read original"));
+
+        // Simulate mid-write disk full / encoding failure after partial bytes written to temp file.
+        let err = write_file_atomic_with(&target, |file| {
+            file.write_all(b"FS01RPL5-partial-corrupt-")
+                .map_err(|e| DesktopError::io(e.to_string()))?;
+            file.flush().map_err(|e| DesktopError::io(e.to_string()))?;
+            Err(DesktopError::io("simulated ENOSPC mid-write failure"))
+        })
+        .expect_err("mid-write error must propagate");
+        assert_eq!(err.code, "E_IO");
+
+        // Original target bytes and SHA-256 MUST be 100% untouched.
+        let after_fail = std::fs::read(&target).expect("read target after failure");
+        assert_eq!(sha256_bytes(&after_fail), original_sha);
+        assert_eq!(after_fail.as_slice(), original);
+
+        // Zero stray temporary files may remain in target directory.
+        let entries: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec![String::from("archive.fs01replay")]);
+
+        // Subsequent valid atomic overwrite replaces contents cleanly and returns exact byte count.
+        let replacement = b"FS01RPL5-new-replacement-payload-abcdef";
+        let new_len = write_file_atomic(&target, replacement).expect("atomic overwrite");
+        assert_eq!(new_len, replacement.len());
+        let after_ok = std::fs::read(&target).expect("read overwritten");
+        assert_eq!(after_ok.as_slice(), replacement);
+        assert_ne!(sha256_bytes(&after_ok), original_sha);
     }
 }

@@ -1,6 +1,8 @@
 //! Compact FS01RPL5 deterministic CBOR encoder/decoder and §9.4 validation.
 //! Uses zero-drop-glue error flags (`u8`) internally to keep wasm32 binary tiny.
 
+use std::sync::Arc;
+
 use fs01_math::{Quat, Vec3};
 use fs01_physics::{
     config::{
@@ -8,7 +10,7 @@ use fs01_physics::{
         ExcitationSpec, FlatStateV08, ImpulseKind, InputV3, LoopMode, Regime, RigConfigV3, SetupV3,
         SpecV3, TireCompound, Venue, ViewV3,
     },
-    curve::program_bits_eq,
+    curve::{program_bits_eq, ExcitationProgramV1},
     dynamics::{
         ContactBranch, ContactMode, ContactReason, DriverInput, Flags, ProgramRuntime, Scheduler,
         Sim, TrimRuntime,
@@ -17,11 +19,11 @@ use fs01_physics::{
     json_lite::JsonWriter,
     replay::{
         cbor_bool, cbor_kv_num, cbor_kv_nums, cbor_kv_text, cbor_len, cbor_number, cbor_text,
-        condition_v3_is_valid, encode_condition, encode_input, encode_params, encode_program,
-        encode_setup, encode_spec, excitation_params_is_valid, experiment_config_hash,
-        input_bits_eq, input_is_valid, physics_config_hash, setup_v3_is_valid, spec_bits_eq,
-        spec_is_valid, spec_v3_is_valid, ExperimentIdentity, InputEventKind, InputTimelineEvent,
-        ReplaySample, ReplaySnapshot, MAX_SAFE_SEED, REPLAY_CAPACITY,
+        condition_v3_is_valid, encode_condition, encode_input, encode_params, encode_setup,
+        encode_spec, excitation_params_is_valid, experiment_config_hash, input_bits_eq,
+        input_is_valid, physics_config_hash, setup_v3_is_valid, spec_bits_eq, spec_is_valid,
+        spec_v3_is_valid, ExperimentIdentity, InputEventKind, InputTimelineEvent, ReplaySample,
+        ReplaySnapshot, EPISODE_REPLAY_MAX_SAMPLES, MAX_SAFE_SEED,
     },
     suspension::CornerSeed,
     trim::{TrimAero, TrimControl, TrimLabel, TrimReason, TrimResult, TrimState},
@@ -37,8 +39,25 @@ use crate::{
 };
 
 pub const FS01RPL5_MAGIC: &[u8; 8] = b"FS01RPL5";
+pub const FS01RPL5_MAX_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 const CONTRACT_ID: &str = "fs01.contracts.v5-nextgen";
 const THERMAL_MODEL: &str = "brake-disc-v1";
+
+fn resolve_input_by_seq<'a>(
+    initial_input: &'a InputV3,
+    input_events: &'a [InputTimelineEvent],
+    seq: u64,
+) -> Option<&'a InputV3> {
+    if seq == 0 {
+        Some(initial_input)
+    } else {
+        let idx = usize::try_from(seq - 1).ok()?;
+        input_events
+            .get(idx)
+            .filter(|ev| ev.event_seq == seq)
+            .map(|ev| &ev.resulting_input)
+    }
+}
 
 const ERR_NONE: u8 = 0;
 const ERR_SNAP: u8 = 1;
@@ -321,12 +340,13 @@ impl CborEnc {
         self.kv_bool("tailEntered", runtime.tail_entered);
     }
 
+    #[cfg(test)]
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn encode_program_runtime(&mut self, runtime: &ProgramRuntime) {
         self.map(4);
         self.kv_num("activeDurationS", runtime.active_duration_s);
         self.text("program");
-        if encode_program(&mut self.out, &runtime.program).is_err() {
+        if fs01_physics::replay::encode_program(&mut self.out, &runtime.program).is_err() {
             self.fail();
         }
         self.kv_nums(
@@ -336,14 +356,21 @@ impl CborEnc {
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn encode_snapshot(&mut self, snap: &ReplaySnapshot, phys_hex: &str, exp_hex: &str) {
+    fn encode_snapshot_inner(
+        &mut self,
+        snap: &ReplaySnapshot,
+        phys_hex: &str,
+        exp_hex: &str,
+        dedup_v11: bool,
+    ) {
         let branch_str = match (snap.contact.mode, snap.contact.branch) {
             (ContactMode::Hold, _) => "HOLD",
             (ContactMode::Slip, ContactBranch::Tire) => "TIRE_DYNAMIC",
             (ContactMode::Slip, ContactBranch::Parking) => "SLIP",
         };
+        let base_keys = if dedup_v11 { 29 } else { 30 };
         let extra_keys = usize::from(snap.full_speed_rig) + usize::from(snap.program.is_some());
-        self.map(30 + extra_keys);
+        self.map(base_keys + extra_keys);
         self.kv_arr("brakeDiscTempC", &snap.brake_disc_temp_c);
         self.kv_map("contact", 9);
         self.kv_text("branch", branch_str);
@@ -387,9 +414,11 @@ impl CborEnc {
                 }
             }
         }
-        self.text("currentInput");
-        if encode_input(&mut self.out, &snap.current_input).is_err() {
-            self.fail();
+        if !dedup_v11 {
+            self.text("currentInput");
+            if encode_input(&mut self.out, &snap.current_input).is_err() {
+                self.fail();
+            }
         }
         self.kv_map("driverInput", 2);
         self.kv_nums(
@@ -448,8 +477,17 @@ impl CborEnc {
         self.kv_arr("wheelAngle", &pv.wheel_angle);
         self.kv_nums("x,y,z", &[pv.position.x, pv.position.y, pv.position.z]);
         if let Some(rt) = snap.program.as_ref() {
-            self.text("program");
-            self.encode_program_runtime(rt);
+            if dedup_v11 {
+                self.kv_map("programState", 3);
+                self.kv_bool("active", true);
+                self.kv_nums("cycleCount,startTime", &[1.0, rt.start_time]);
+            } else {
+                #[cfg(test)]
+                {
+                    self.text("program");
+                    self.encode_program_runtime(rt);
+                }
+            }
         }
         self.kv_num("rackShift", snap.rack_shift);
         self.kv_opt_num("rackSlope", snap.rack_slope);
@@ -519,7 +557,8 @@ impl CborEnc {
     }
 }
 
-/// Encodes any validated sample sequence (live ring or opened replay) into deterministic FS01RPL5 CBOR bytes.
+/// Encodes any validated sample sequence (live ring, opened replay, or 6,001-frame episode archive)
+/// into deterministic `FS01RPL5` v1.1 (`formatMajor = 1, formatMinor = 1`) CBOR bytes.
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 #[allow(clippy::too_many_arguments)]
 pub fn encode_replay_samples<'a>(
@@ -533,7 +572,36 @@ pub fn encode_replay_samples<'a>(
     app_version: &str,
     created_at: &str,
 ) -> ApiResult<Vec<u8>> {
-    if sample_count == 0 || sample_count > REPLAY_CAPACITY {
+    encode_replay_samples_with_minor(
+        config,
+        identity,
+        initial_input,
+        input_events,
+        initial_trim,
+        sample_count,
+        get_sample,
+        app_version,
+        created_at,
+        1,
+    )
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[allow(clippy::too_many_arguments)]
+fn encode_replay_samples_with_minor<'a>(
+    config: &RigConfigV3,
+    identity: ExperimentIdentity,
+    initial_input: &InputV3,
+    input_events: &[InputTimelineEvent],
+    initial_trim: Option<&TrimResult>,
+    sample_count: usize,
+    get_sample: &(dyn Fn(usize) -> Option<&'a ReplaySample> + 'a),
+    app_version: &str,
+    created_at: &str,
+    format_minor: u32,
+) -> ApiResult<Vec<u8>> {
+    let dedup_v11 = format_minor == 1;
+    if sample_count == 0 || sample_count > EPISODE_REPLAY_MAX_SAMPLES {
         return Err(invalid_snap());
     }
     let phys_buf = hash_hex_buf(&identity.physics_config_hash);
@@ -567,7 +635,7 @@ pub fn encode_replay_samples<'a>(
     e.kv_text("contract", CONTRACT_ID);
     e.kv_text("createdAt", created_at);
     e.kv_text("experimentConfigHash", exp_hex);
-    e.kv_nums("formatMajor,formatMinor", &[1.0, 0.0]);
+    e.kv_nums("formatMajor,formatMinor", &[1.0, f64::from(format_minor)]);
     e.text("initialInput");
     if encode_input(&mut e.out, initial_input).is_err() {
         e.fail();
@@ -606,6 +674,24 @@ pub fn encode_replay_samples<'a>(
         let Some(sample) = get_sample(idx) else {
             return Err(invalid_snap());
         };
+        if dedup_v11 {
+            let Some(resolved) =
+                resolve_input_by_seq(initial_input, input_events, sample.snapshot.input_event_seq)
+            else {
+                return Err(invalid_snap());
+            };
+            if !input_bits_eq(resolved, &sample.snapshot.current_input) {
+                return Err(invalid_snap());
+            }
+            if let Some(rt) = sample.snapshot.program.as_ref() {
+                let Some(ref_prog) = resolved.program.as_ref() else {
+                    return Err(invalid_snap());
+                };
+                if !Arc::ptr_eq(&rt.program, ref_prog) && !program_bits_eq(&rt.program, ref_prog) {
+                    return Err(invalid_snap());
+                }
+            }
+        }
         sample.snapshot.restore_fields_into(&mut scratch);
         scratch.capture_committed_with_dt_into(dt, &mut eval_box);
         write_frame_words_into(
@@ -629,12 +715,17 @@ pub fn encode_replay_samples<'a>(
             ],
         );
         e.text("snapshot");
-        e.encode_snapshot(&sample.snapshot, phys_hex, exp_hex);
+        e.encode_snapshot_inner(&sample.snapshot, phys_hex, exp_hex, dedup_v11);
     }
     e.kv_nums("seed,stepHz", &[identity.seed as f64, f64::from(identity.step_hz)]);
     e.kv_text("thermalModel", THERMAL_MODEL);
     if e.err {
         Err(invalid_snap())
+    } else if e.out.len() > FS01RPL5_MAX_UNCOMPRESSED_BYTES {
+        Err(ApiError::msg(
+            "E_REPLAY_INCOMPATIBLE",
+            "encoded FS01RPL5 replay exceeds 64 MiB uncompressed limit",
+        ))
     } else {
         Ok(e.out)
     }
@@ -1410,7 +1501,7 @@ fn decode_opt_curve(r: &mut CborReader<'_>) -> Option<fs01_physics::curve::Piece
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn decode_program(r: &mut CborReader<'_>) -> fs01_physics::curve::ExcitationProgramV1 {
+fn decode_program(r: &mut CborReader<'_>) -> ExcitationProgramV1 {
     use fs01_physics::curve::{
         AeroDisturbanceChannelV1, DecoupledGripChannelV1, DriverInputChannelV1, ExcitationDomain,
         ExcitationProgramV1, RoadHeightChannelV1, WheelDispatchMode,
@@ -1548,7 +1639,7 @@ fn decode_input(r: &mut CborReader<'_>) -> InputV3 {
         if r.is_null() {
             None
         } else {
-            Some(std::sync::Arc::new(decode_program(r)))
+            Some(Arc::new(decode_program(r)))
         }
     } else {
         None
@@ -1779,7 +1870,7 @@ fn decode_program_runtime(
     {
         r.fail(ERR_SNAP);
         return ProgramRuntime {
-            program: std::sync::Arc::new(program),
+            program: Arc::new(program),
             start_time: 0.0,
             active_duration_s: 0.0,
             tail_duration_s: 0.0,
@@ -1802,7 +1893,7 @@ fn decode_program_runtime(
             distance_map: prev.distance_map.clone(),
         }
     } else {
-        let rt = ProgramRuntime::new(std::sync::Arc::new(program), source, start_time);
+        let rt = ProgramRuntime::new(Arc::new(program), source, start_time);
         *cache = Some(rt.clone());
         rt
     };
@@ -1816,15 +1907,79 @@ fn decode_program_runtime(
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
+fn decode_program_state_v11(
+    r: &mut CborReader<'_>,
+    source: &FlatStateV08,
+    input_program: Option<&Arc<ExcitationProgramV1>>,
+    cache: &mut Option<ProgramRuntime>,
+) -> Option<ProgramRuntime> {
+    if r.is_null() {
+        return None;
+    }
+    r.map_len(3);
+    let active = r.kv_bool("active");
+    let mut cs = [0.0; 2];
+    r.kv_f64s("cycleCount,startTime", &mut cs);
+    let _cycle_count = r.checked_u32(cs[0]);
+    let start_time = cs[1];
+    if r.err != ERR_NONE || !start_time.is_finite() || start_time < 0.0 {
+        r.fail(ERR_SNAP);
+        return None;
+    }
+    if !active {
+        return None;
+    }
+    let Some(prog) = input_program else {
+        r.fail(ERR_SNAP);
+        return None;
+    };
+    if !prog.is_valid() {
+        r.fail(ERR_SNAP);
+        return None;
+    }
+    let runtime = if let Some(prev) = cache
+        .as_ref()
+        .filter(|prev| Arc::ptr_eq(&prev.program, prog) || program_bits_eq(&prev.program, prog))
+    {
+        ProgramRuntime {
+            program: prev.program.clone(),
+            start_time: prev
+                .program
+                .start_time
+                .filter(|t| t.is_finite() && *t >= 0.0)
+                .unwrap_or(start_time),
+            active_duration_s: prev.active_duration_s,
+            tail_duration_s: prev.tail_duration_s,
+            distance_map: prev.distance_map.clone(),
+        }
+    } else {
+        let rt = ProgramRuntime::new(prog.clone(), source, start_time);
+        *cache = Some(rt.clone());
+        rt
+    };
+    if (runtime.start_time - start_time).abs() > 1e-12 {
+        r.fail(ERR_SNAP);
+        return None;
+    }
+    Some(runtime)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[allow(clippy::too_many_arguments)]
 fn decode_snapshot_into(
     r: &mut CborReader<'_>,
     out: &mut ReplaySnapshot,
     phys_hex: &str,
     exp_hex: &str,
+    format_minor: u32,
+    initial_input: &InputV3,
+    input_events: &[InputTimelineEvent],
     program_cache: &mut Option<ProgramRuntime>,
 ) {
+    let dedup_v11 = format_minor == 1;
+    let base_keys = if dedup_v11 { 29 } else { 30 };
     let map_len = r.read_len(5);
-    if !(30..=32).contains(&map_len) {
+    if !(base_keys..=(base_keys + 2)).contains(&map_len) {
         r.fail(ERR_SNAP);
         return;
     }
@@ -1891,8 +2046,10 @@ fn decode_snapshot_into(
         };
     }
 
-    r.expect_key("currentInput");
-    out.current_input = decode_input(r);
+    if !dedup_v11 {
+        r.expect_key("currentInput");
+        out.current_input = decode_input(r);
+    }
     r.expect_map("driverInput", 2);
     let mut di = [0.0; 2];
     r.kv_f64s("brake,throttle", &mut di);
@@ -1957,6 +2114,15 @@ fn decode_snapshot_into(
     }
     let ies_f = r.kv_f64("inputEventSeq");
     out.input_event_seq = r.checked_u64(ies_f);
+    if dedup_v11 {
+        if let Some(resolved) =
+            resolve_input_by_seq(initial_input, input_events, out.input_event_seq)
+        {
+            out.current_input = resolved.clone();
+        } else {
+            r.fail(ERR_SNAP);
+        }
+    }
     out.maneuver_altered_speed = r.kv_bool("maneuverAlteredSpeed");
     if r.kv_text("physicsConfigHash") != phys_hex {
         r.fail(ERR_INCOMPAT);
@@ -1970,7 +2136,19 @@ fn decode_snapshot_into(
     out.previous_visual.position = Vec3::new(pvb[0], pvb[1], pvb[2]);
     out.previous_visual.quaternion = Quat::new(pva[0], pva[1], pva[2], pva[3]);
     out.previous_visual.time = pva[4];
-    out.program = if r.try_consume_key("program") {
+    out.program = if dedup_v11 {
+        if r.try_consume_key("programState") {
+            optional_keys_seen += 1;
+            decode_program_state_v11(
+                r,
+                &out.source,
+                out.current_input.program.as_ref(),
+                program_cache,
+            )
+        } else {
+            None
+        }
+    } else if r.try_consume_key("program") {
         optional_keys_seen += 1;
         if r.is_null() {
             None
@@ -2040,7 +2218,7 @@ fn decode_snapshot_into(
         target_speed_ms: tr.speed_kph / 3.6,
         active: true,
     });
-    if 30 + optional_keys_seen != map_len {
+    if base_keys + optional_keys_seen != map_len {
         r.fail(ERR_SNAP);
     }
 }
@@ -2163,8 +2341,8 @@ fn validate_decoded_timeline(
         prev_step = Some(sample.snapshot.step_count);
         sample.snapshot.validate()?;
 
-        let (baseline_seq, mut expected_input) = if sample.segment == 0 {
-            (0_u64, initial_input.clone())
+        let (baseline_seq, mut expected_input): (u64, &InputV3) = if sample.segment == 0 {
+            (0_u64, initial_input)
         } else {
             let mut found = None;
             for ev in input_events {
@@ -2172,7 +2350,7 @@ fn validate_decoded_timeline(
                     && ev.effective_step == 0
                     && matches!(ev.kind, InputEventKind::Reset | InputEventKind::ResetLoop)
                 {
-                    found = Some((ev.event_seq, ev.resulting_input.clone()));
+                    found = Some((ev.event_seq, &ev.resulting_input));
                     break;
                 }
             }
@@ -2188,12 +2366,12 @@ fn validate_decoded_timeline(
                 && ev.event_seq >= baseline_seq
                 && ev.event_seq <= sample.snapshot.input_event_seq
             {
-                expected_input = ev.resulting_input.clone();
+                expected_input = &ev.resulting_input;
                 last_seq = ev.event_seq;
             }
         }
         if last_seq != sample.snapshot.input_event_seq
-            || !input_bits_eq(&expected_input, &sample.snapshot.current_input)
+            || !input_bits_eq(expected_input, &sample.snapshot.current_input)
         {
             return Err(invalid_snap());
         }
@@ -2250,7 +2428,9 @@ pub fn decode_replay_file(
     let header_exp_hex = r.kv_text("experimentConfigHash");
     let mut ver = [0.0; 2];
     r.kv_f64s("formatMajor,formatMinor", &mut ver);
-    if r.checked_u32(ver[0]) != 1 || r.checked_u32(ver[1]) != 0 {
+    let format_major = r.checked_u32(ver[0]);
+    let format_minor = r.checked_u32(ver[1]);
+    if format_major != 1 || format_minor > 1 {
         r.fail(ERR_INCOMPAT);
     }
     r.expect_key("initialInput");
@@ -2308,7 +2488,7 @@ pub fn decode_replay_file(
     r.expect_key("samples");
     let sample_count = r.arr_len();
     r.finish()?;
-    if sample_count == 0 || sample_count > REPLAY_CAPACITY {
+    if sample_count == 0 || sample_count > EPISODE_REPLAY_MAX_SAMPLES {
         return Err(invalid_snap());
     }
 
@@ -2358,6 +2538,9 @@ pub fn decode_replay_file(
             snap,
             header_phys_hex,
             header_exp_hex,
+            format_minor,
+            &initial_input,
+            &input_events,
             &mut program_cache,
         );
         if r.err != ERR_NONE
@@ -3045,5 +3228,209 @@ mod tests {
         let mut r = CborReader::new(&truncated);
         let _ = decode_curve(&mut r);
         assert_eq!(r.finish().unwrap_err().code, "E_SNAPSHOT_INVALID");
+    }
+
+    #[test]
+    fn io01_v11_dedup_20s_8x64_program_is_under_64mib_and_roundtrips_cleanly() {
+        use super::FS01RPL5_MAX_UNCOMPRESSED_BYTES;
+        use crate::episode::{decode_replay_to_episode_bundle, export_episode_replay};
+
+        let make_64_kf_curve = |y_val: f64| -> String {
+            let mut kfs = Vec::with_capacity(64);
+            for i in 0..64 {
+                let x = (i as f64) * (20.0 / 63.0);
+                kfs.push(format!(r#"{{"x":{x:.12},"y":{y_val}}}"#));
+            }
+            let segs = vec![r#"{"kind":"linear"}"#; 63].join(",");
+            format!(
+                r#"{{"keyframes":[{}],"segments":[{}],"clampOutside":true}}"#,
+                kfs.join(","),
+                segs
+            )
+        };
+        let road_curve = make_64_kf_curve(0.0);
+        let grip_curve = make_64_kf_curve(1.0);
+        let cfg_json = format!(
+            r#"{{
+                "condition": {{"venue":"rig","regime":"cruise","speedKph":144,"speedHold":true,"surfaceGrip":1.4}},
+                "input": {{
+                    "program": {{
+                        "version": 1,
+                        "domain": "time_t",
+                        "startTime": 0,
+                        "span": 20.0,
+                        "tailDurationS": 0.0,
+                        "road": {{"dispatchMode":"independent","corners":[{road_curve},{road_curve},{road_curve},{road_curve}]}},
+                        "grip": {{"dispatchMode":"independent","corners":[{grip_curve},{grip_curve},{grip_curve},{grip_curve}]}},
+                        "aero": null,
+                        "driver": null
+                    }}
+                }}
+            }}"#
+        );
+
+        let bytes = export_episode_replay(
+            &cfg_json,
+            500,
+            0,
+            2001,
+            "0.10.1",
+            "2026-12-07T00:00:00.000Z",
+        )
+        .expect("20s 8x64 v1.1 export must succeed");
+
+        assert!(
+            bytes.len() < 10 * 1024 * 1024,
+            "20s 8x64 FS01RPL5 v1.1 raw bytes must be ~5 MB (<< 64 MiB), got {} B",
+            bytes.len()
+        );
+        assert!(bytes.len() < FS01RPL5_MAX_UNCOMPRESSED_BYTES);
+
+        // Verify v1.1 header carries formatMajor=1, formatMinor=1.
+        let mut minor_pat = Vec::new();
+        fs01_physics::replay::cbor_kv_num(&mut minor_pat, "formatMinor", 1.0).unwrap();
+        assert!(
+            bytes.windows(minor_pat.len()).any(|w| w == minor_pat.as_slice()),
+            "exported FS01RPL5 must declare formatMinor=1"
+        );
+
+        let decoded = decode_replay_file(&bytes, None, None).expect("v1.1 20s 8x64 decodes");
+        assert_eq!(decoded.samples.len(), 2001);
+        assert_eq!(decoded.samples[0].snapshot.t, 0.0);
+        assert!((decoded.samples[2000].snapshot.t - 20.0).abs() < 1e-9);
+        assert!(decoded.samples[10].snapshot.program.is_some());
+        assert_eq!(
+            decoded.samples[10]
+                .snapshot
+                .program
+                .as_ref()
+                .unwrap()
+                .program
+                .road
+                .as_ref()
+                .unwrap()
+                .corners[0]
+                .as_ref()
+                .unwrap()
+                .keyframes
+                .len(),
+            64
+        );
+
+        let fs02 = decode_replay_to_episode_bundle(&bytes, 42, Some("20s-8x64.fs01replay"))
+            .expect("v1.1 20s 8x64 converts to FS02 bundle");
+        assert_eq!(&fs02[..4], b"FS02");
+        let meta_len = u32::from_le_bytes([fs02[32], fs02[33], fs02[34], fs02[35]]) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&fs02[48..48 + meta_len]).unwrap();
+        assert_eq!(meta["tracks"][0]["sampleCount"], 2001);
+        assert_eq!(meta["tracks"][0]["totalDurationS"], 20.0);
+    }
+
+    #[test]
+    fn io01_v10_legacy_fixture_decodes_identically_to_v11_and_rejects_minor_2() {
+        use super::{encode_replay_samples_with_minor, FS01RPL5_MAGIC};
+        use fs01_physics::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT;
+
+        let init_cfg = r#"{
+            "condition": {
+                "venue": "rig",
+                "regime": "cruise",
+                "speedKph": 144,
+                "speedHold": true,
+                "surfaceGrip": 1.4
+            }
+        }"#;
+        let mut inst = SimInstance::from_json_with_replay(init_cfg, 500, 7, true).unwrap();
+        inst.step(5).unwrap();
+        inst.set_input(
+            r#"{
+                "program": {
+                    "version": 1,
+                    "domain": "distance_x",
+                    "startTime": null,
+                    "span": 40,
+                    "tailDurationS": 0.3,
+                    "road": {
+                        "dispatchMode": "left",
+                        "corners": [
+                            {"keyframes":[{"x":0,"y":0},{"x":20,"y":0}],"segments":[{"kind":"bump","amplitude":18}],"clampOutside":false},
+                            null,
+                            {"keyframes":[{"x":0,"y":0},{"x":20,"y":0}],"segments":[{"kind":"bump","amplitude":18}],"clampOutside":false},
+                            null
+                        ]
+                    },
+                    "grip": null,
+                    "aero": null,
+                    "driver": null
+                }
+            }"#,
+        )
+        .unwrap();
+        inst.step(75).unwrap();
+
+        let v11_bytes = inst.export_replay(None).unwrap();
+        let decoded_v11 = decode_replay_file(&v11_bytes, None, None).expect("v1.1 decodes");
+        let count = decoded_v11.samples.len();
+
+        // Synthesize a genuine legacy formatMajor=1, formatMinor=0 fixture from the exact same samples.
+        let v10_bytes = encode_replay_samples_with_minor(
+            &decoded_v11.config,
+            decoded_v11.identity,
+            &decoded_v11.initial_input,
+            &decoded_v11.input_events,
+            decoded_v11.initial_trim.as_ref(),
+            count,
+            &|i| decoded_v11.samples.get(i),
+            "0.10.0",
+            "2026-12-07T00:00:00.000Z",
+            0,
+        )
+        .expect("v1.0 fixture encodes");
+        assert_eq!(&v10_bytes[..8], FS01RPL5_MAGIC);
+        assert!(
+            v11_bytes.len() < v10_bytes.len(),
+            "v1.1 ({}) must be strictly smaller than legacy v1.0 ({})",
+            v11_bytes.len(),
+            v10_bytes.len()
+        );
+
+        let decoded_v10 = decode_replay_file(&v10_bytes, None, None)
+            .expect("legacy formatMinor=0 fixture must remain 100% decodable");
+        assert_eq!(decoded_v10.samples.len(), count);
+
+        // Open both v1.0 and v1.1 in isolated viewers and verify bit-identical 84-f64 telemetry.
+        let mut viewer_v10 = SimInstance::from_json_with_replay(init_cfg, 500, 7, true).unwrap();
+        let mut viewer_v11 = SimInstance::from_json_with_replay(init_cfg, 500, 7, true).unwrap();
+        viewer_v10
+            .open_replay_bytes(
+                r#"{"source":"fs01replay","sessionId":"s10","replaySessionId":"r10"}"#,
+                &v10_bytes,
+            )
+            .unwrap();
+        viewer_v11
+            .open_replay_bytes(
+                r#"{"source":"fs01replay","sessionId":"s11","replaySessionId":"r11"}"#,
+                &v11_bytes,
+            )
+            .unwrap();
+        let mut words_v10 = vec![0.0_f64; count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+        let mut words_v11 = vec![0.0_f64; count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+        viewer_v10.read_replay_series("r10", &mut words_v10).unwrap();
+        viewer_v11.read_replay_series("r11", &mut words_v11).unwrap();
+        for i in 0..words_v10.len() {
+            assert_eq!(
+                words_v10[i].to_bits(),
+                words_v11[i].to_bits(),
+                "v1.0 vs v1.1 telemetry mismatch at word {i}"
+            );
+        }
+
+        // Unsupported formatMinor = 2 must be rejected with E_REPLAY_INCOMPATIBLE.
+        let mut bad_minor = v11_bytes.clone();
+        patch_cbor_kv_f64(&mut bad_minor, "formatMinor", 2.0);
+        assert_eq!(
+            decode_replay_file(&bad_minor, None, None).err().unwrap().code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
     }
 }

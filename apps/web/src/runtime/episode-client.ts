@@ -9,19 +9,23 @@ import {
   asProtocolException,
   decodeEpisodeBundle,
   hasActiveExcitation,
+  validateEpisodeExportReplayRequest,
   validateEpisodeProgressChunk,
   validateEpisodeSolveComplete,
   validateEpisodeSolveRequest,
   validateProtocolError,
+  validateReplayExportResult,
   validateSelfTestReport,
   validateWorkerEnvelope,
   type EpisodeBundleV1,
   type EpisodeCancelAck,
   type EpisodeDecodeReplayRequest,
+  type EpisodeExportReplayRequest,
   type EpisodeProgressChunk,
   type EpisodeSolveRequest,
   type PhysicsInit,
   type ProtocolErrorCode,
+  type ReplayExportResult,
   type RigConfigV3,
   type SelfTestExpected,
   type SelfTestReport,
@@ -36,6 +40,11 @@ import {
   getProductionBindings,
   type WasmBindings,
 } from './wasm/adapter';
+import {
+  assertReplayWithinUncompressedLimit,
+  compressDeterministicGzip,
+  readReplayHeaderMeta,
+} from './wasm/replay-codec';
 
 const DEFAULT_EPISODE_TIMEOUT_MS = 60_000;
 
@@ -80,6 +89,10 @@ export interface EpisodeWorkerClient {
     request: EpisodeDecodeReplayRequest,
     timeoutMs?: number,
   ): Promise<EpisodeDecodeReplayClientResult>;
+  exportReplay(
+    request: EpisodeExportReplayRequest,
+    timeoutMs?: number,
+  ): Promise<ReplayExportResult>;
   runSelfTests(
     config: Partial<RigConfigV3>,
     expected?: SelfTestExpected,
@@ -92,6 +105,13 @@ export interface SolveEpisodeBundleOptions {
   readonly bindings?: WasmBindings;
   readonly workerClient?: EpisodeWorkerClient;
   readonly onProgress?: (chunk: EpisodeProgressChunk) => void;
+  readonly timeoutMs?: number;
+}
+
+export interface ExportEpisodeReplayOptions {
+  readonly preferBackend?: 'auto' | 'worker' | 'wasm';
+  readonly bindings?: WasmBindings;
+  readonly workerClient?: EpisodeWorkerClient;
   readonly timeoutMs?: number;
 }
 
@@ -351,6 +371,10 @@ export function createEpisodeWorkerClient(
           }
           return;
         }
+        case 'replayExported': {
+          entry.resolve(validateReplayExportResult(message.payload));
+          return;
+        }
         case 'selfTestReport': {
           entry.resolve(validateSelfTestReport(message.payload));
           return;
@@ -501,6 +525,17 @@ export function createEpisodeWorkerClient(
       await ensureInitialized();
       return postRequest<EpisodeDecodeReplayClientResult>('episodeDecodeReplay', request, {
         transfer: [request.data],
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+      });
+    },
+
+    async exportReplay(
+      request: EpisodeExportReplayRequest,
+      timeoutMs?: number,
+    ): Promise<ReplayExportResult> {
+      const validated = validateEpisodeExportReplayRequest(request);
+      await ensureInitialized();
+      return postRequest<ReplayExportResult>('episodeExportReplay', validated, {
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       });
     },
@@ -692,6 +727,76 @@ export async function solveEpisodeBundle(
     bundle,
     solveDurationMs: Math.max(0, performance.now() - started),
   };
+}
+
+/**
+ * Exports a deterministic full-episode `FS01RPL5` v1.1 archive (up to 6,001 samples)
+ * directly against WASM bindings (Node/test fallback when no Worker is used).
+ */
+export async function exportEpisodeReplayWasm(
+  request: EpisodeExportReplayRequest,
+  bindings?: WasmBindings,
+): Promise<ReplayExportResult> {
+  const validated = validateEpisodeExportReplayRequest(request);
+  const wasm = bindings ?? await getProductionBindings();
+  const handle = wasm.create_instance('{}', validated.stepHz, validated.seed, false);
+  try {
+    const rawBytes = wasm.export_replay(
+      handle,
+      JSON.stringify({
+        source: 'episode',
+        appVersion: validated.appVersion ?? '0.10.0',
+        createdAt: validated.createdAt ?? new Date().toISOString(),
+        config: validated.config,
+        stepHz: validated.stepHz,
+        seed: validated.seed,
+        sampleCount: validated.sampleCount,
+      }),
+    );
+    assertReplayWithinUncompressedLimit(rawBytes);
+    const meta = readReplayHeaderMeta(rawBytes);
+    const data = validated.compression === 'gzip'
+      ? await compressDeterministicGzip(rawBytes)
+      : rawBytes.slice().buffer;
+    return {
+      format: 'fs01replay',
+      compression: validated.compression,
+      mimeType: 'application/octet-stream',
+      suggestedFileName: 'fs01-replay.fs01replay',
+      byteLength: data.byteLength,
+      sampleCount: meta.sampleCount,
+      physicsConfigHash: meta.physicsConfigHash,
+      experimentConfigHash: meta.experimentConfigHash,
+      data,
+    };
+  } finally {
+    try {
+      wasm.dispose(handle);
+    } catch {
+      // Ignore scratch handle disposal failure.
+    }
+  }
+}
+
+/**
+ * Unified off-thread episode replay exporter (IO-01 / IO-02 / IO-06).
+ * Runs re-integration, `FS01RPL5` v1.1 CBOR encoding, and optional deterministic `gzip`
+ * inside the background Episode Worker (returning final bytes via `Transferable`),
+ * falling back to direct WASM bindings only when explicitly injected or in Node tests.
+ */
+export async function exportEpisodeReplay(
+  request: EpisodeExportReplayRequest,
+  options: ExportEpisodeReplayOptions = {},
+): Promise<ReplayExportResult> {
+  const prefer = options.preferBackend ?? 'auto';
+  if (
+    prefer === 'worker'
+    || (prefer === 'auto' && !options.bindings && (options.workerClient !== undefined || typeof Worker !== 'undefined'))
+  ) {
+    const client = options.workerClient ?? (sharedEpisodeWorkerClient ??= createEpisodeWorkerClient());
+    return client.exportReplay(request, options.timeoutMs);
+  }
+  return exportEpisodeReplayWasm(request, options.bindings);
 }
 
 function defaultInitConfig(): RigConfigV3 {

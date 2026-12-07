@@ -1,4 +1,4 @@
-import type { ManeuverSummaryV1, StaticFeatures, StepHz } from './backend';
+import type { ManeuverSummaryV1, ReplayCompression, StaticFeatures, StepHz } from './backend';
 import { ProtocolException } from './errors';
 import type { ExcitationProgramV1 } from './excitation-program';
 import {
@@ -13,6 +13,7 @@ import type {
   InputV3,
   LoadUnit,
   PlaybackRate,
+  RigConfigV3,
   SetupV3,
   SpecV3,
   TireCompound,
@@ -325,6 +326,17 @@ export interface EpisodeDecodeReplayRequest {
   episodeEpoch: number;
   data: ArrayBuffer;
   fileName?: string | null;
+}
+
+/** Request exporting a solved episode track as `FS01RPL5` v1.1 (raw or deterministic gzip) off the UI thread. */
+export interface EpisodeExportReplayRequest {
+  config: RigConfigV3;
+  stepHz: StepHz;
+  seed: number;
+  sampleCount: number;
+  compression: ReplayCompression;
+  appVersion?: string;
+  createdAt?: string;
 }
 
 export function createTrackGeometrySnapshot(

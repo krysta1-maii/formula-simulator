@@ -51,7 +51,7 @@ impl ApiError {
 
     #[cold]
     #[inline(never)]
-    fn bad_config(message: impl Into<String>) -> Self {
+    pub(crate) fn bad_config(message: impl Into<String>) -> Self {
         Self::new("E_BAD_CONFIG", message)
     }
 
@@ -1993,9 +1993,20 @@ impl SimInstance {
                 }
             }
             "live-ring" => {}
+            "episode" => {
+                let obj = parsed
+                    .as_ref()
+                    .and_then(JVal::as_object)
+                    .ok_or_else(|| ApiError::bad_config("episode exportReplay requires options object"))?;
+                return crate::episode::export_episode_replay_from_options(
+                    obj,
+                    app_version,
+                    created_at,
+                );
+            }
             _ => {
                 return Err(ApiError::bad_config(
-                    "exportReplay source must be 'live-ring' or 'active-replay'",
+                    "exportReplay source must be 'live-ring', 'active-replay', or 'episode'",
                 ));
             }
         }

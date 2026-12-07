@@ -15,7 +15,10 @@ use fs01_physics::{
     },
     frame_pack::{write_frame_pair_words_into, FRAME_PAIR_SCALAR_COUNT},
     json_lite::{self, obj_get, JVal, JsonWriter},
-    replay::{physics_config_hash, RevisionToken},
+    replay::{
+        physics_config_hash, ExperimentIdentity, ReplayRecorder, RevisionToken,
+        EPISODE_REPLAY_MAX_SAMPLES, MAX_SAFE_SEED,
+    },
     telemetry::{
         compute_maneuver_summary, write_self_test_report_json, write_static_features_json,
         write_telemetry_sample_into, TELEMETRY_SAMPLE_SCALAR_COUNT,
@@ -24,7 +27,7 @@ use fs01_physics::{
 };
 
 use crate::{
-    instance::{hash_hex, new_boxed_eval, ApiError, ApiResult, MAX_SAFE_INTEGER},
+    instance::{hash_hex, new_boxed_eval, new_boxed_sim, ApiError, ApiResult, MAX_SAFE_INTEGER},
     replay_codec,
 };
 
@@ -312,6 +315,138 @@ pub fn decode_replay_to_episode_bundle(
     Ok(encode_episode_bundle_binary(&bundle))
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn export_episode_replay_config(
+    config: &RigConfigV3,
+    step_hz: u32,
+    seed: u64,
+    sample_count: usize,
+    app_version: &str,
+    created_at: &str,
+) -> ApiResult<Vec<u8>> {
+    if !matches!(step_hz, 500 | 1000 | 2000) {
+        return Err(ApiError::bad_config(
+            "stepHz must be one of 500, 1000, 2000",
+        ));
+    }
+    if seed > MAX_SAFE_SEED {
+        return Err(ApiError::bad_config("seed must not exceed 2^53-1"));
+    }
+    if sample_count == 0 || sample_count > EPISODE_REPLAY_MAX_SAMPLES {
+        return Err(ApiError::bad_config(
+            "sampleCount must be within [1, 6001]",
+        ));
+    }
+
+    let source = config.to_flat_v08();
+    let identity = ExperimentIdentity::new_with_seed(&source, &config.input, step_hz, seed)?;
+    let mut recorder = ReplayRecorder::with_capacity(
+        config.input.clone(),
+        identity,
+        RevisionToken::default(),
+        sample_count,
+    )?;
+    let mut sim = new_boxed_sim(source);
+    sim.apply_input(config.input.clone());
+    let initial_trim = sim.trim_result;
+    recorder.capture(&mut sim)?;
+
+    let stride = identity.sample_stride();
+    let dt = 1.0 / f64::from(step_hz);
+    let mut eval_box = new_boxed_eval();
+    'samples: for _ in 1..sample_count {
+        for _ in 0..stride {
+            if !recorder.step_into_checked(&mut sim, dt, &mut eval_box)? {
+                break 'samples;
+            }
+        }
+    }
+
+    replay_codec::encode_replay_samples(
+        config,
+        identity,
+        &recorder.initial_input,
+        &recorder.input_events,
+        initial_trim.as_ref(),
+        recorder.ring.len(),
+        &|i| recorder.ring.get(i),
+        app_version,
+        created_at,
+    )
+}
+
+/// Deterministically integrates and encodes a full-episode `FS01RPL5` v1.1 archive
+/// supporting up to `EPISODE_REPLAY_MAX_SAMPLES = 6,001` frames (`t = 0.00 s .. 60.00 s`
+/// inclusive of both endpoints) without touching any live `SimInstance` state.
+#[inline(never)]
+pub fn export_episode_replay(
+    config_json: &str,
+    step_hz: u32,
+    seed: u64,
+    sample_count: usize,
+    app_version: &str,
+    created_at: &str,
+) -> ApiResult<Vec<u8>> {
+    let root = json_lite::parse(config_json)
+        .map_err(|e| ApiError::new("E_BAD_CONFIG", e.message))?;
+    let outcome = wire::load_config_v3_lite(&root)
+        .map_err(|e| ApiError::new("E_BAD_CONFIG", e.message))?;
+    export_episode_replay_config(
+        &outcome.config,
+        step_hz,
+        seed,
+        sample_count,
+        app_version,
+        created_at,
+    )
+}
+
+fn parse_req_u64(obj: &[(String, JVal)], key: &str, default: Option<u64>) -> ApiResult<u64> {
+    match obj_get(obj, key) {
+        None | Some(JVal::Null) => default.ok_or_else(|| {
+            ApiError::bad_config(format!("episode exportReplay requires integer field `{key}`"))
+        }),
+        Some(JVal::Num(n))
+            if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= MAX_SAFE_SEED as f64 =>
+        {
+            Ok(*n as u64)
+        }
+        _ => Err(ApiError::bad_config(format!(
+            "episode exportReplay field `{key}` must be a non-negative safe integer"
+        ))),
+    }
+}
+
+/// Parses `source = "episode"` options from `SimInstance::export_replay` and produces a
+/// full-episode `FS01RPL5` v1.1 archive (up to 6,001 samples) without mutating the instance.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn export_episode_replay_from_options(
+    obj: &[(String, JVal)],
+    app_version: &str,
+    created_at: &str,
+) -> ApiResult<Vec<u8>> {
+    let cfg_val = obj_get(obj, "config")
+        .filter(|v| v.as_object().is_some())
+        .ok_or_else(|| {
+            ApiError::bad_config("episode exportReplay requires a `config` object")
+        })?;
+    let outcome = wire::load_config_v3_lite(cfg_val)
+        .map_err(|e| ApiError::new("E_BAD_CONFIG", e.message))?;
+    let step_hz = u32::try_from(parse_req_u64(obj, "stepHz", Some(500))?)
+        .map_err(|_| ApiError::bad_config("stepHz out of u32 range"))?;
+    let seed = parse_req_u64(obj, "seed", Some(0))?;
+    let sample_count = usize::try_from(parse_req_u64(obj, "sampleCount", None)?)
+        .map_err(|_| ApiError::bad_config("sampleCount out of usize range"))?;
+    export_episode_replay_config(
+        &outcome.config,
+        step_hz,
+        seed,
+        sample_count,
+        app_version,
+        created_at,
+    )
+}
+
 /// Runs all 30 built-in physics self-tests lock-free on an explicit configuration JSON snapshot
 /// without touching any `SimInstance`, episode job, or legacy replay session lock.
 #[inline(never)]
@@ -538,5 +673,133 @@ mod tests {
         assert_eq!(report["allPass"], true);
 
         registry::dispose(handle);
+    }
+
+    #[test]
+    fn io02_60s_and_59_99s_episode_replay_roundtrip_matches_episode_job_frame_for_frame() {
+        use fs01_physics::episode::EPISODE_BUNDLE_MAX_SAMPLES;
+        use fs01_physics::frame_pack::FRAME_PAIR_SCALAR_COUNT;
+        use fs01_physics::telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT;
+
+        let parse_fs02_telemetry = |fs02: &[u8]| -> (Value, Vec<f64>) {
+            assert_eq!(&fs02[..4], b"FS02");
+            let meta_len = u32::from_le_bytes([fs02[32], fs02[33], fs02[34], fs02[35]]) as usize;
+            let payload_off =
+                u32::from_le_bytes([fs02[36], fs02[37], fs02[38], fs02[39]]) as usize;
+            let meta: Value = serde_json::from_slice(&fs02[48..48 + meta_len]).unwrap();
+            let sample_count = meta["tracks"][0]["sampleCount"].as_u64().unwrap() as usize;
+            let tel_word_off =
+                meta["tracks"][0]["telemetryWordOffset"].as_u64().unwrap() as usize;
+            let start = payload_off + tel_word_off * 8;
+            let total_words = sample_count * TELEMETRY_SAMPLE_SCALAR_COUNT;
+            let mut words = Vec::with_capacity(total_words);
+            for i in 0..total_words {
+                let b = &fs02[start + i * 8..start + i * 8 + 8];
+                words.push(f64::from_le_bytes([
+                    b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+                ]));
+            }
+            (meta, words)
+        };
+
+        for (duration_s, expected_samples) in [(59.99_f64, 6000_usize), (60.0_f64, EPISODE_BUNDLE_MAX_SAMPLES)] {
+            let program_json = r#"{
+                "version": 1,
+                "domain": "time_t",
+                "startTime": 0,
+                "span": 59.6,
+                "tailDurationS": 0.4,
+                "road": {
+                    "dispatchMode": "all",
+                    "corners": [
+                        {"keyframes":[{"x":0,"y":0},{"x":59.6,"y":0}],"segments":[{"kind":"linear"}],"clampOutside":true},
+                        {"keyframes":[{"x":0,"y":0},{"x":59.6,"y":0}],"segments":[{"kind":"linear"}],"clampOutside":true},
+                        {"keyframes":[{"x":0,"y":0},{"x":59.6,"y":0}],"segments":[{"kind":"linear"}],"clampOutside":true},
+                        {"keyframes":[{"x":0,"y":0},{"x":59.6,"y":0}],"segments":[{"kind":"linear"}],"clampOutside":true}
+                    ]
+                },
+                "grip": null,
+                "aero": null,
+                "driver": null
+            }"#;
+            let solve_req = format!(
+                r#"{{
+                    "episodeEpoch": 11,
+                    "tracks": [{{"id":"main","label":"Main","spec":{{}},"setup":{{}}}}],
+                    "condition": {{"venue":"rig","regime":"static","speedKph":0,"speedHold":false}},
+                    "program": {program_json},
+                    "input": null,
+                    "durationS": {duration_s},
+                    "stepHz": 500,
+                    "seed": 0,
+                    "chunkSamples": 2000
+                }}"#
+            );
+            let job_id = create_episode_job(&solve_req).expect("create episode job");
+            loop {
+                let mut f = vec![0.0_f64; 2000 * FRAME_PAIR_SCALAR_COUNT];
+                let mut t = vec![0.0_f64; 2000 * TELEMETRY_SAMPLE_SCALAR_COUNT];
+                let step_json =
+                    step_episode_job_into(job_id, 2000, Some(&mut f), Some(&mut t)).unwrap();
+                let step: Value = serde_json::from_str(&step_json).unwrap();
+                if step["done"] == true {
+                    break;
+                }
+            }
+            let solved_fs02 = finish_episode_job(job_id).expect("finish episode job");
+            let (solved_meta, solved_tel) = parse_fs02_telemetry(&solved_fs02);
+            assert_eq!(solved_meta["tracks"][0]["sampleCount"], expected_samples);
+
+            let cfg_json = format!(
+                r#"{{
+                    "condition": {{"venue":"rig","regime":"static","speedKph":0,"speedHold":false}},
+                    "input": {{"program": {program_json}}}
+                }}"#
+            );
+            let replay_bytes = export_episode_replay(
+                &cfg_json,
+                500,
+                0,
+                expected_samples,
+                "0.10.1",
+                "2026-12-07T00:00:00.000Z",
+            )
+            .expect("export full episode replay");
+
+            // Also confirm SimInstance::export_replay(source="episode") works on record_replay=false.
+            let inst = crate::instance::SimInstance::from_json_with_replay("{}", 500, 0, false).unwrap();
+            let opts_json = format!(
+                r#"{{"source":"episode","appVersion":"0.10.1","createdAt":"2026-12-07T00:00:00.000Z","config":{cfg_json},"stepHz":500,"seed":0,"sampleCount":{expected_samples}}}"#
+            );
+            let via_inst = inst.export_replay(Some(&opts_json)).expect("export via SimInstance");
+            assert_eq!(replay_bytes, via_inst);
+
+            let imported_fs02 =
+                decode_replay_to_episode_bundle(&replay_bytes, 12, Some("full-episode.fs01replay"))
+                    .expect("decode 6001-frame replay to FS02");
+            let (imported_meta, imported_tel) = parse_fs02_telemetry(&imported_fs02);
+            assert_eq!(imported_meta["tracks"][0]["sampleCount"], expected_samples);
+            assert!(
+                (imported_meta["tracks"][0]["totalDurationS"].as_f64().unwrap() - duration_s).abs()
+                    < 1e-9
+            );
+            // First frame MUST be t = 0.00 s (word offset 1 in 84-f64 telemetry row) and last frame t == duration_s.
+            assert_eq!(imported_tel[1], 0.0, "first frame must retain t = 0.00 s");
+            let last_t = imported_tel[(expected_samples - 1) * TELEMETRY_SAMPLE_SCALAR_COUNT + 1];
+            assert!(
+                (last_t - duration_s).abs() < 1e-9,
+                "last frame t expected {duration_s}, got {last_t}"
+            );
+            assert_eq!(solved_tel.len(), imported_tel.len());
+            for i in 0..solved_tel.len() {
+                assert_eq!(
+                    solved_tel[i].to_bits(),
+                    imported_tel[i].to_bits(),
+                    "duration={duration_s}: telemetry mismatch at sample {}, col {}",
+                    i / TELEMETRY_SAMPLE_SCALAR_COUNT,
+                    i % TELEMETRY_SAMPLE_SCALAR_COUNT
+                );
+            }
+        }
     }
 }

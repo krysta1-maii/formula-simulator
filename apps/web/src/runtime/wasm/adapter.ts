@@ -4,7 +4,7 @@ import {
   PROTOCOL_ERROR_CODES, ProtocolException, TELEMETRY_SAMPLE_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT, TELEMETRY_SAMPLE_WORD_COUNT,
   detectReplayContainerFormat, hasActiveExcitation,
-  validateEpisodeCancelRequest, validateEpisodeSolveRequest,
+  validateEpisodeCancelRequest, validateEpisodeExportReplayRequest, validateEpisodeSolveRequest,
   validateExportReplayOptions, validateInputPatch,
   validateOpenReplayRequest, validatePlaybackRate, validateRevisionToken, validateSelfTestExpected,
   validateSelfTestReport, validateStaticFeatures, validateSweepCellApplyRequest,
@@ -20,7 +20,8 @@ import {
 } from '@fs01/protocol';
 import type { PhysicsWorkerAdapter } from '../worker-runtime';
 import {
-  compressDeterministicGzip, decodeReplayContainerBytes, formatTelemetrySeriesCsv,
+  assertReplayWithinUncompressedLimit, compressDeterministicGzip, decodeReplayContainerBytes,
+  formatTelemetrySeriesCsv, readReplayHeaderMeta,
 } from './replay-codec';
 // wasm-bindgen 0.2.130 exposes the internal setter only from this generated module.
 // @ts-expect-error The generated internal JavaScript module has no declaration file.
@@ -681,6 +682,8 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
         return this.cancelEpisode(request);
       case 'episodeDecodeReplay':
         return this.decodeReplayEpisode(request, context);
+      case 'episodeExportReplay':
+        return this.exportEpisodeReplay(request, context);
       default:
         throw new ProtocolException('E_BAD_MESSAGE',
           `${request.type} is handled by the Worker runtime, not the WASM adapter`);
@@ -933,6 +936,39 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       status: 'ready',
       bundleBuffer: fs02.slice().buffer,
       solveDurationMs: Math.max(0, performance.now() - started),
+    };
+  }
+
+  private async exportEpisodeReplay(
+    request: WorkerRequest, context: AdapterContext,
+  ): Promise<ReplayExportResult> {
+    const req = validateEpisodeExportReplayRequest(request.payload);
+    const optionsJson = JSON.stringify({
+      source: 'episode',
+      appVersion: req.appVersion ?? '0.10.0',
+      createdAt: req.createdAt ?? new Date().toISOString(),
+      config: req.config,
+      stepHz: req.stepHz,
+      seed: req.seed,
+      sampleCount: req.sampleCount,
+    });
+    const rawBytes = this.call(context.bindings, 'export_replay', false,
+      () => context.bindings.export_replay(context.handle, optionsJson));
+    assertReplayWithinUncompressedLimit(rawBytes);
+    const meta = readReplayHeaderMeta(rawBytes);
+    const data = req.compression === 'gzip'
+      ? await compressDeterministicGzip(rawBytes)
+      : rawBytes.slice().buffer;
+    return {
+      format: 'fs01replay',
+      compression: req.compression,
+      mimeType: 'application/octet-stream',
+      suggestedFileName: 'fs01-replay.fs01replay',
+      byteLength: data.byteLength,
+      sampleCount: meta.sampleCount,
+      physicsConfigHash: meta.physicsConfigHash,
+      experimentConfigHash: meta.experimentConfigHash,
+      data,
     };
   }
 
@@ -1259,6 +1295,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     });
     const rawBytes = this.call(context.bindings, 'export_replay', false,
       () => context.bindings.export_replay(context.handle, optionsJson));
+    assertReplayWithinUncompressedLimit(rawBytes);
     const sampleCount = source === 'active-replay'
       ? this.call(context.bindings, 'replay_sample_count', false,
           () => context.bindings.replay_sample_count(context.handle, replaySessionId!))

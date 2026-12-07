@@ -1,7 +1,6 @@
 use std::collections::{HashMap, VecDeque};
-use std::fs::File;
 use std::io::BufWriter;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use fs01_physics::sweep::{
@@ -14,7 +13,9 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, State};
 
 use crate::error::DesktopError;
-use crate::file_io::{resolve_save_path, FileSaveResponse, SaveFormat};
+use crate::file_io::{
+    resolve_save_path, write_file_atomic_with, FileSaveResponse, SaveFormat,
+};
 
 pub const SWEEP_FRAME_CELL_BATCH: u8 = 0x01;
 pub const SWEEP_FRAME_FINAL_RESULT: u8 = 0x02;
@@ -513,7 +514,7 @@ pub fn fs01_sweep_release(run_id: String, state: State<'_, Arc<SweepHostState>>)
 
 pub fn write_sweep_result_to_parquet_path(
     result: &SweepResult,
-    path: &PathBuf,
+    path: &Path,
 ) -> Result<usize, DesktopError> {
     if result.status != SweepRunStatus::Completed {
         return Err(DesktopError::sweep_invalid(format!(
@@ -521,19 +522,11 @@ pub fn write_sweep_result_to_parquet_path(
             result.run_id, result.status
         )));
     }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| DesktopError::io(format!("create directory failed: {e}")))?;
-        }
-    }
-    let file = File::create(path)
-        .map_err(|e| DesktopError::io(format!("cannot create parquet file: {e}")))?;
-    let writer = BufWriter::new(file);
-    write_parquet(writer, result)?;
-    let meta = std::fs::metadata(path)
-        .map_err(|e| DesktopError::io(format!("cannot stat parquet file: {e}")))?;
-    Ok(meta.len() as usize)
+    write_file_atomic_with(path, |file| {
+        let writer = BufWriter::new(file);
+        write_parquet(writer, result)?;
+        Ok(())
+    })
 }
 
 #[tauri::command]
@@ -572,6 +565,8 @@ pub async fn fs01_sweep_export_parquet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
+    use std::io::Write;
     use fs01_physics::config::{ConditionV3, InputV3, RigConfigV3};
     use fs01_physics::sweep::{run_native, SweepAxis, SweepBase, TailPolicy};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -766,5 +761,55 @@ mod tests {
                 .code,
             "E_SWEEP_INVALID"
         );
+    }
+
+    #[test]
+    fn io05_parquet_atomic_overwrite_preserves_existing_file_on_failure_and_replaces_on_success() {
+        let req = sample_request();
+        let token = CancellationToken::new();
+        let res1 = run_native(&req, &token).expect("completed sweep 1");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let parquet_path = dir.path().join("sweep.parquet");
+        let len1 = write_sweep_result_to_parquet_path(&res1, &parquet_path)
+            .expect("initial atomic parquet write");
+        assert!(len1 > 100);
+        let original_bytes = std::fs::read(&parquet_path).expect("read original parquet");
+        assert_eq!(original_bytes.len(), len1);
+
+        // Simulated mid-write failure while overwriting existing Parquet file leaves original intact.
+        let err = write_file_atomic_with(parquet_path.as_path(), |file| {
+            file.write_all(b"PAR1-corrupt-partial")
+                .map_err(|e| DesktopError::io(e.to_string()))?;
+            Err(DesktopError::io("simulated parquet encoder failure"))
+        })
+        .expect_err("mid-write failure must error");
+        assert_eq!(err.code, "E_IO");
+        assert_eq!(
+            std::fs::read(&parquet_path).expect("read after failure"),
+            original_bytes
+        );
+        // Existing Parquet file remains 100% readable after failed overwrite.
+        let file = File::open(&parquet_path).expect("reopen original parquet");
+        let mut reader = ParquetRecordBatchReaderBuilder::try_new(file)
+            .expect("original parquet remains valid")
+            .build()
+            .expect("reader");
+        let batch = reader.next().expect("batch").expect("ok");
+        assert_eq!(batch.num_rows(), 256);
+
+        // Valid overwrite succeeds cleanly with updated run_id and exact byte count.
+        let mut res2 = res1.clone();
+        res2.run_id = String::from("tauri-native-test-v2");
+        let len2 = write_sweep_result_to_parquet_path(&res2, &parquet_path)
+            .expect("atomic parquet overwrite");
+        assert_eq!(std::fs::metadata(&parquet_path).unwrap().len() as usize, len2);
+        let file2 = File::open(&parquet_path).expect("open overwritten parquet");
+        let mut reader2 = ParquetRecordBatchReaderBuilder::try_new(file2)
+            .expect("overwritten parquet valid")
+            .build()
+            .expect("reader2");
+        let batch2 = reader2.next().expect("batch2").expect("ok");
+        assert_eq!(batch2.num_rows(), 256);
     }
 }

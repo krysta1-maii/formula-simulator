@@ -2,6 +2,7 @@ import type {
   EpisodeCancelAck,
   EpisodeCancelRequest,
   EpisodeDecodeReplayRequest,
+  EpisodeExportReplayRequest,
   EpisodeProgressChunk,
   EpisodeSolveComplete,
   EpisodeSolveRequest,
@@ -35,6 +36,8 @@ export const FS01_REPLAY_MAGIC_BYTES = Object.freeze([
 ] as const);
 export const GZIP_MAGIC_BYTES = Object.freeze([0x1f, 0x8b] as const);
 export const FS01_REPLAY_MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+/** Maximum 100 Hz samples for a full 60.00 s episode replay archive (`t = 0.00 s .. 60.00 s`). */
+export const EPISODE_REPLAY_MAX_SAMPLES = 6001 as const;
 
 export type ReplayContainerFormat = 'raw' | 'gzip' | 'unknown';
 
@@ -70,7 +73,7 @@ export type WorkerRequestType =
   | 'replayOpen' | 'replaySeek' | 'replayClose' | 'replayExport' | 'replaySeries'
   | 'selfTests' | 'sweepStart' | 'sweepCancel' | 'sweepRegisterResult'
   | 'sweepApply' | 'sweepGridPrepare' | 'sweepCellFast' | 'sweepGridDispose'
-  | 'episodeSolve' | 'episodeCancel' | 'episodeDecodeReplay'
+  | 'episodeSolve' | 'episodeCancel' | 'episodeDecodeReplay' | 'episodeExportReplay'
   | 'recycle' | 'dispose';
 
 export type WorkerResponseType =
@@ -93,6 +96,7 @@ export const CACHE_BYPASS_REQUEST_TYPES: ReadonlySet<WorkerRequestType> = new Se
   'sweepCellFast',
   'episodeSolve',
   'episodeDecodeReplay',
+  'episodeExportReplay',
 ]);
 
 export interface WorkerRequest<Payload = unknown> extends WorkerEnvelope {
@@ -187,6 +191,7 @@ export type WorkerRequestPayload =
   | EpisodeSolveRequest
   | EpisodeCancelRequest
   | EpisodeDecodeReplayRequest
+  | EpisodeExportReplayRequest
   | RecycleMessagePayload
   | unknown;
 

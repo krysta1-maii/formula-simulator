@@ -917,21 +917,34 @@ export function createSweepController(
 
   /** Exports the completed native Rayon sweep grid to Apache Parquet (Contract §8.6.2). */
   async function exportParquet(directPath?: string): Promise<FileSaveResult | null> {
+    if (!useNativeBackend()) {
+      const msg = 'Parquet 导出仅在原生桌面端（Tauri）宿主可用';
+      setLastError(msg);
+      host.showToast(msg);
+      return null;
+    }
     const run = completedRun;
     if (!run || status() !== 'completed') {
       host.showToast('请先完成一次扫参后再导出 .parquet');
       return null;
     }
-    if (!useNativeBackend()) {
-      throw new ProtocolException('E_UNSUPPORTED', 'Parquet 原生落盘仅在 Tauri 桌面端可用');
-    }
     const runner = ensureNativeRunner();
     const suggested = `fs01-sweep-${run.request.axes[0].path.replace('setup.', '')}-${run.request.axes[1].path.replace('setup.', '')}.parquet`;
-    const saved = await runner.exportParquet(run.request.runId, suggested, directPath);
-    if (saved.saved) {
-      host.showToast(`已导出 Parquet 扫参网格（${(saved.byteLength / 1024).toFixed(1)} KiB）`);
+    try {
+      setLastError(null);
+      const saved = await runner.exportParquet(run.request.runId, suggested, directPath);
+      if (saved.saved) {
+        host.showToast(`已导出 Parquet 扫参网格（${(saved.byteLength / 1024).toFixed(1)} KiB）`);
+      } else {
+        host.showToast('已取消 Parquet 导出');
+      }
+      return saved;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setLastError(msg);
+      host.showToast(`Parquet 导出失败：${msg}`);
+      return null;
     }
-    return saved;
   }
 
   /**
@@ -1164,6 +1177,7 @@ export function createSweepController(
     maneuverPresets: SWEEP_MANEUVER_PRESETS as readonly SweepManeuverPreset[],
     metrics: metricList,
     isNativeBackend: useNativeBackend,
+    canExportParquet: useNativeBackend,
     // Config accessors
     xAxisPath,
     yAxisPath,

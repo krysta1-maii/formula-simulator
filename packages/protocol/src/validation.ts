@@ -9,6 +9,7 @@ import {
 } from './excitation-program';
 import type {
   EpisodeCancelRequest,
+  EpisodeExportReplayRequest,
   EpisodeProgressChunk,
   EpisodeSolveComplete,
   EpisodeSolveRequest,
@@ -775,10 +776,11 @@ export function validateReplaySessionInfo(value: unknown, requestId?: string): R
     'experimentConfigHash'], 'replay');
   string(record.replaySessionId, 'replay.replaySessionId');
   string(record.sessionId, 'replay.sessionId');
-  enumeration(record.source, ['live-ring', 'fs01replay'], 'replay.source', 'E_BAD_MESSAGE');
+  const source = enumeration(record.source, ['live-ring', 'fs01replay'], 'replay.source', 'E_BAD_MESSAGE');
   boolean(record.active, 'replay.active', 'E_BAD_MESSAGE');
   const sampleCount = integer(record.sampleCount, 'replay.sampleCount', 1);
-  if (sampleCount > 6000) fail('E_BAD_MESSAGE', 'replay.sampleCount', '<=6000 required');
+  const maxSamples = source === 'fs01replay' ? EPISODE_BUNDLE_MAX_SAMPLES : 6000;
+  if (sampleCount > maxSamples) fail('E_BAD_MESSAGE', 'replay.sampleCount', `<=${maxSamples} required`);
   const sampleIndex = integer(record.sampleIndex, 'replay.sampleIndex');
   if (sampleIndex >= sampleCount) fail('E_BAD_MESSAGE', 'replay.sampleIndex', 'outside sample count');
   integer(record.segment, 'replay.segment');
@@ -1083,7 +1085,9 @@ export function validateReplayExportResult(value: unknown): ReplayExportResult {
     fail('E_BUFFER_DETACHED', 'replayExportResult.byteLength', 'byteLength mismatch');
   }
   const sampleCount = integer(record.sampleCount, 'replayExportResult.sampleCount', 1);
-  if (sampleCount > 6000) fail('E_BAD_MESSAGE', 'replayExportResult.sampleCount', '<=6000 required');
+  if (sampleCount > EPISODE_BUNDLE_MAX_SAMPLES) {
+    fail('E_BAD_MESSAGE', 'replayExportResult.sampleCount', `<=${EPISODE_BUNDLE_MAX_SAMPLES} required`);
+  }
   hash(record.physicsConfigHash, 'replayExportResult.physicsConfigHash');
   hash(record.experimentConfigHash, 'replayExportResult.experimentConfigHash');
   return value as ReplayExportResult;
@@ -1097,13 +1101,14 @@ export function validateReplaySeriesData(value: unknown): ReplaySeriesData {
     'summary', 'words',
   ], 'replaySeries');
   string(record.replaySessionId, 'replaySeries.replaySessionId');
-  enumeration(record.source, ['live-ring', 'fs01replay'], 'replaySeries.source', 'E_BAD_MESSAGE');
+  const source = enumeration(record.source, ['live-ring', 'fs01replay'], 'replaySeries.source', 'E_BAD_MESSAGE');
   if (![500, 1000, 2000].includes(record.stepHz as number)) {
     fail('E_BAD_MESSAGE', 'replaySeries.stepHz', '500/1000/2000 required');
   }
   if (record.sampleHz !== 100) fail('E_BAD_MESSAGE', 'replaySeries.sampleHz', '100 required');
   const sampleCount = integer(record.sampleCount, 'replaySeries.sampleCount', 1);
-  if (sampleCount > 6000) fail('E_BAD_MESSAGE', 'replaySeries.sampleCount', '<=6000 required');
+  const maxSamples = source === 'fs01replay' ? EPISODE_BUNDLE_MAX_SAMPLES : 6000;
+  if (sampleCount > maxSamples) fail('E_BAD_MESSAGE', 'replaySeries.sampleCount', `<=${maxSamples} required`);
   const stride = record.stride;
   if (stride !== TELEMETRY_SAMPLE_V5_WORD_COUNT && stride !== TELEMETRY_SAMPLE_V6_WORD_COUNT) {
     fail(
@@ -1490,6 +1495,46 @@ export function validateEpisodeCancelRequest(
   const record = object(value, path, 'E_BAD_MESSAGE');
   integer(record.episodeEpoch, `${path}.episodeEpoch`, 0);
   return value as EpisodeCancelRequest;
+}
+
+export function validateEpisodeExportReplayRequest(
+  value: unknown,
+  path = 'episodeExportReplay',
+): EpisodeExportReplayRequest {
+  const record = object(value, path, 'E_BAD_MESSAGE');
+  const config = validateRigConfig(record.config);
+  const stepHz = record.stepHz;
+  if (stepHz !== 500 && stepHz !== 1000 && stepHz !== 2000) {
+    fail('E_BAD_CONFIG', `${path}.stepHz`, '500/1000/2000 required');
+  }
+  const seed = integer(record.seed, `${path}.seed`, 0, 'E_BAD_CONFIG');
+  const sampleCount = integer(record.sampleCount, `${path}.sampleCount`, 1, 'E_BAD_CONFIG');
+  if (sampleCount > EPISODE_BUNDLE_MAX_SAMPLES) {
+    fail('E_BAD_CONFIG', `${path}.sampleCount`, `<=${EPISODE_BUNDLE_MAX_SAMPLES} required`);
+  }
+  const compression = enumeration(
+    record.compression,
+    ['none', 'gzip'],
+    `${path}.compression`,
+    'E_BAD_MESSAGE',
+  );
+  let appVersion: string | undefined;
+  if (record.appVersion !== undefined) {
+    appVersion = string(record.appVersion, `${path}.appVersion`);
+  }
+  let createdAt: string | undefined;
+  if (record.createdAt !== undefined) {
+    createdAt = string(record.createdAt, `${path}.createdAt`);
+  }
+  return {
+    config,
+    stepHz,
+    seed,
+    sampleCount,
+    compression,
+    ...(appVersion !== undefined ? { appVersion } : {}),
+    ...(createdAt !== undefined ? { createdAt } : {}),
+  };
 }
 
 export function isSharedTransportAvailable(crossOriginIsolated: boolean): boolean {

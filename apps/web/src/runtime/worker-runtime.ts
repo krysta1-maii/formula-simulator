@@ -44,7 +44,8 @@ const REQUEST_TYPES = new Set<WorkerRequestType>([
   'init', 'configure', 'input', 'control', 'setPlaybackRate', 'trim', 'snapshot',
   'replayOpen', 'replaySeek', 'replayClose', 'replayExport', 'replaySeries', 'selfTests',
   'sweepStart', 'sweepCancel', 'sweepRegisterResult', 'sweepApply', 'sweepGridPrepare', 'sweepCellFast',
-  'sweepGridDispose', 'episodeSolve', 'episodeCancel', 'episodeDecodeReplay', 'recycle', 'dispose',
+  'sweepGridDispose', 'episodeSolve', 'episodeCancel', 'episodeDecodeReplay', 'episodeExportReplay',
+  'recycle', 'dispose',
 ]);
 
 function commandFor(request: WorkerRequest): string | undefined {
@@ -463,6 +464,9 @@ export class PhysicsWorkerRuntime {
       case 'episodeDecodeReplay':
         validateEpisodeSolveComplete(payload);
         return 'episodeComplete';
+      case 'episodeExportReplay':
+        validateReplayExportResult(payload);
+        return 'replayExported';
       default: throw new ProtocolException('E_BAD_MESSAGE', `No response mapping for ${request.type}`);
     }
   }

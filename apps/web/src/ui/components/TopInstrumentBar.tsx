@@ -57,6 +57,27 @@ export function TopInstrumentBar() {
     }
   };
 
+  const parquetSupported = () =>
+    store.capabilities().nativeSweep && store.sweep.isNativeBackend();
+
+  const handleExportParquet = async () => {
+    setExportOpen(false);
+    if (!parquetSupported()) {
+      store.showToast('Parquet 导出仅在原生桌面端（Tauri）宿主可用');
+      return;
+    }
+    if (!store.sweep.getCompletedResult()) {
+      store.showToast('请先在双参热力图室运行一次扫掠后再导出 Parquet');
+      return;
+    }
+    try {
+      await store.sweep.exportParquet();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      store.showToast(`Parquet 导出失败：${msg}`);
+    }
+  };
+
   const handleImportClick = async () => {
     setExportOpen(false);
     if (store.capabilities().nativeFileDialog) {
@@ -223,17 +244,17 @@ export function TopInstrumentBar() {
             type="button"
             role="menuitem"
             class="export-item"
-            onClick={() => {
-              setExportOpen(false);
-              if (store.sweep.getCompletedResult()) {
-                void store.sweep.exportParquet();
-              } else {
-                store.showToast('请先在双参热力图室运行一次扫掠后再导出 Parquet');
-              }
-            }}
+            disabled={!parquetSupported()}
+            aria-disabled={!parquetSupported()}
+            title={
+              parquetSupported()
+                ? '导出当前完成的扫掠网格为 Apache Parquet 列式归档'
+                : '仅原生桌面端（Tauri）宿主支持导出 .parquet 列式归档'
+            }
+            onClick={() => void handleExportParquet()}
           >
             <span>导出扫掠列式归档</span>
-            <span class="mono">.parquet</span>
+            <span class="mono">{parquetSupported() ? '.parquet' : '.parquet（仅桌面端）'}</span>
           </button>
           <button
             id="btnPoster"

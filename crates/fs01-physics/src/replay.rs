@@ -25,6 +25,8 @@ use fs01_math::{Quat, Scalar, Vec3};
 
 pub const REPLAY_SAMPLE_HZ: u32 = 100;
 pub const REPLAY_CAPACITY: usize = 6000;
+/// Full-episode archive replay capacity inclusive of both endpoints (`t = 0.00 s .. 60.00 s`).
+pub const EPISODE_REPLAY_MAX_SAMPLES: usize = 6001;
 pub const MAX_SAFE_SEED: u64 = (1_u64 << 53) - 1;
 
 fn validate_step_hz(step_hz: u32) -> Result<(), ReplayError> {
@@ -1280,9 +1282,9 @@ pub fn input_bits_eq(a: &InputV3, b: &InputV3) -> bool {
             (Some(a), Some(b)) => spec_bits_eq(a, b),
             _ => false,
         }
-        && match (a.program.as_deref(), b.program.as_deref()) {
+        && match (a.program.as_ref(), b.program.as_ref()) {
             (None, None) => true,
-            (Some(pa), Some(pb)) => program_bits_eq(pa, pb),
+            (Some(pa), Some(pb)) => alloc::sync::Arc::ptr_eq(pa, pb) || program_bits_eq(pa, pb),
             _ => false,
         }
 }
@@ -1314,7 +1316,8 @@ fn option_program_runtime_eq(a: Option<&ProgramRuntime>, b: Option<&ProgramRunti
     match (a, b) {
         (None, None) => true,
         (Some(a), Some(b)) => {
-            program_bits_eq(&a.program, &b.program)
+            (alloc::sync::Arc::ptr_eq(&a.program, &b.program)
+                || program_bits_eq(&a.program, &b.program))
                 && bits(a.start_time, b.start_time)
                 && bits(a.active_duration_s, b.active_duration_s)
                 && bits(a.tail_duration_s, b.tail_duration_s)
@@ -1415,6 +1418,7 @@ pub struct ReplaySample {
 pub struct ReplayRing {
     identity: ExperimentIdentity,
     stride: usize,
+    capacity: usize,
     samples: Vec<ReplaySample>,
     next: usize,
     next_ordinal: u64,
@@ -1423,18 +1427,28 @@ pub struct ReplayRing {
 
 impl ReplayRing {
     pub fn new(identity: ExperimentIdentity) -> Result<Self, ReplayError> {
+        Self::with_capacity(identity, REPLAY_CAPACITY)
+    }
+    pub fn with_capacity(
+        identity: ExperimentIdentity,
+        capacity: usize,
+    ) -> Result<Self, ReplayError> {
         validate_step_hz(identity.step_hz)?;
+        if capacity == 0 || capacity > EPISODE_REPLAY_MAX_SAMPLES {
+            return Err(ReplayError::OutOfRange);
+        }
         Ok(Self {
             identity,
             stride: identity.sample_stride(),
-            samples: Vec::with_capacity(REPLAY_CAPACITY),
+            capacity,
+            samples: Vec::with_capacity(capacity),
             next: 0,
             next_ordinal: 0,
             next_frame_seq: 1,
         })
     }
     pub const fn capacity(&self) -> usize {
-        REPLAY_CAPACITY
+        self.capacity
     }
     pub const fn stride(&self) -> usize {
         self.stride
@@ -1460,7 +1474,7 @@ impl ReplayRing {
         if index >= self.samples.len() {
             return None;
         }
-        let first = if self.samples.len() < REPLAY_CAPACITY {
+        let first = if self.samples.len() < self.capacity {
             0
         } else {
             self.next
@@ -1501,12 +1515,12 @@ impl ReplayRing {
             .next_frame_seq
             .checked_add(1)
             .ok_or(ReplayError::Sequence)?;
-        if self.samples.len() < REPLAY_CAPACITY {
+        if self.samples.len() < self.capacity {
             self.samples.push(sample);
-            self.next = self.samples.len() % REPLAY_CAPACITY;
+            self.next = self.samples.len() % self.capacity;
         } else {
             self.samples[self.next] = sample;
-            self.next = (self.next + 1) % REPLAY_CAPACITY;
+            self.next = (self.next + 1) % self.capacity;
         }
         Ok(true)
     }
@@ -1549,6 +1563,14 @@ impl ReplayRecorder {
         identity: ExperimentIdentity,
         revisions: RevisionToken,
     ) -> Result<Self, ReplayError> {
+        Self::with_capacity(initial_input, identity, revisions, REPLAY_CAPACITY)
+    }
+    pub fn with_capacity(
+        initial_input: InputV3,
+        identity: ExperimentIdentity,
+        revisions: RevisionToken,
+        capacity: usize,
+    ) -> Result<Self, ReplayError> {
         if !input_is_valid(&initial_input) {
             return Err(ReplayError::InvalidSnapshot);
         }
@@ -1563,7 +1585,7 @@ impl ReplayRecorder {
             current_input: initial_input.clone(),
             initial_input,
             input_events: Vec::with_capacity(64),
-            ring: ReplayRing::new(identity)?,
+            ring: ReplayRing::with_capacity(identity, capacity)?,
             segment: 0,
             active_snapshot: None,
         })
@@ -1703,6 +1725,43 @@ impl ReplayRecorder {
     pub fn capture(&mut self, sim: &mut Sim) -> Result<bool, ReplayError> {
         let snapshot = self.snapshot(sim)?;
         self.ring.capture(snapshot, self.segment)
+    }
+
+    /// Record one substep and stop cleanly without failing snapshot validation if integration diverges.
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn step_into_checked(
+        &mut self,
+        sim: &mut Sim,
+        dt: Scalar,
+        out: &mut Evaluation,
+    ) -> Result<bool, ReplayError> {
+        let reset_count = sim.scheduler.reset_count;
+        sim.step_into(dt, out);
+        if !sim.flags.finite || sim.solver_failed {
+            return Ok(false);
+        }
+        if sim.scheduler.reset_count > reset_count {
+            self.segment = self.segment.checked_add(1).ok_or(ReplayError::Sequence)?;
+            let runtime = sim.excitation.ok_or(ReplayError::InvalidSnapshot)?;
+            let source = sim.reference.source;
+            let input = InputV3 {
+                steer_deg: sim.steer_applied,
+                steer_hold: source.steer_hold,
+                throttle: sim.driver_input.throttle,
+                brake: sim.driver_input.brake,
+                excitation_loop: source.excitation_loop,
+                excitation: Some(runtime.spec),
+                program: sim.program.as_ref().map(|p| p.program.clone()),
+            };
+            let trim = sim.trim_result.or_else(|| {
+                Some(crate::trim::compute_trim(
+                    &crate::trim::TrimInput::new(&source).with_reference(&sim.reference),
+                ))
+            });
+            self.append(sim, InputEventKind::ResetLoop, input, trim)?;
+        }
+        self.capture(sim)?;
+        Ok(true)
     }
 
     /// Record every live substep so an automatic reset-loop cannot fall between samples.
@@ -2312,5 +2371,57 @@ mod tests {
         let mut bad_dur = valid_spec;
         bad_dur.duration = 0.01;
         assert!(!spec_is_valid(&bad_dur));
+    }
+
+    #[test]
+    fn episode_archive_capacity_retains_6001_frames_with_t0_while_live_ring_stays_6000() {
+        let mut sim = Sim::new(FlatStateV08::default());
+        let input = input_for(&sim);
+        let identity =
+            ExperimentIdentity::new(&sim.reference.source, &input, 500).expect("identity");
+
+        assert_eq!(REPLAY_CAPACITY, 6000);
+        assert_eq!(EPISODE_REPLAY_MAX_SAMPLES, 6001);
+        assert_eq!(
+            ReplayRing::with_capacity(identity, 0).err(),
+            Some(ReplayError::OutOfRange)
+        );
+        assert_eq!(
+            ReplayRing::with_capacity(identity, EPISODE_REPLAY_MAX_SAMPLES + 1).err(),
+            Some(ReplayError::OutOfRange)
+        );
+
+        let mut recorder = ReplayRecorder::with_capacity(
+            input,
+            identity,
+            RevisionToken::default(),
+            EPISODE_REPLAY_MAX_SAMPLES,
+        )
+        .expect("episode recorder");
+        assert_eq!(recorder.ring.capacity(), EPISODE_REPLAY_MAX_SAMPLES);
+
+        // Capture t = 0.00 s initial frame + 30,000 substeps (60.00 s at 500 Hz) = 6,001 samples.
+        recorder.capture(&mut sim).expect("capture t=0");
+        let mut eval = Evaluation::default();
+        for _ in 0..30_000 {
+            assert!(
+                recorder
+                    .step_into_checked(&mut sim, SIM_DT, &mut eval)
+                    .expect("step_into_checked"),
+                "neutral static episode must remain finite"
+            );
+        }
+
+        assert_eq!(recorder.ring.len(), EPISODE_REPLAY_MAX_SAMPLES);
+        let first = recorder.ring.get(0).expect("first frame");
+        let last = recorder.ring.get(6000).expect("last frame");
+        assert_eq!(first.ordinal, 0);
+        assert_eq!(first.frame_seq, 1);
+        assert_eq!(first.snapshot.step_count, 0);
+        assert_eq!(first.snapshot.t, 0.0);
+        assert_eq!(last.ordinal, 6000);
+        assert_eq!(last.frame_seq, 6001);
+        assert_eq!(last.snapshot.step_count, 30_000);
+        assert!((last.snapshot.t - 60.0).abs() < 1e-9);
     }
 }

@@ -103,7 +103,7 @@ import type {
   RendererOverlayVisibility,
 } from '@fs01/renderer';
 import { createPhysicsWorkerClient } from '../../runtime/worker-client';
-import type { EpisodeWorkerClient } from '../../runtime/episode-client';
+import { exportEpisodeReplay, type EpisodeWorkerClient } from '../../runtime/episode-client';
 import {
   createPresetCompareWorkerClient,
   isTauriDesktopRuntime,
@@ -4039,58 +4039,58 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         return result;
       }
 
-      // 2) Live-experiment active track deterministic FS01RPL5 encode via isolated scratch WASM instance.
-      const bindings = await resolveBindingsForExport();
-      if (bindings && b && track) {
+      // 2) Live-experiment active track deterministic FS01RPL5 v1.1 encode off the UI main thread
+      //    via background Episode Worker (or injected WASM bindings in Node/test fallback).
+      if (b && track) {
         const trackMeta = lastSolvedTracksMeta.get(track.id);
-        const trackSpec: SpecV3 = trackMeta ? { ...trackMeta.spec } : { ...track.geometrySnapshot.spec };
-        const trackSetup: SetupV3 = trackMeta
-          ? { ...trackMeta.setup }
-          : { ...setup() };
+        const cfgSnap = track.geometrySnapshot.configSnapshot ?? null;
+        const trackSpec: SpecV3 = cfgSnap
+          ? { ...cfgSnap.spec }
+          : (trackMeta ? { ...trackMeta.spec } : { ...track.geometrySnapshot.spec });
+        const trackSetup: SetupV3 = cfgSnap
+          ? { ...cfgSnap.setup }
+          : (trackMeta ? { ...trackMeta.setup } : { ...setup() });
+        const trackCondition: ConditionV3 = cfgSnap
+          ? { ...cfgSnap.condition }
+          : { ...lastSolvedCondition, venue: 'rig' };
+        const trackInput: InputV3 = cfgSnap?.input
+          ? {
+              ...cfgSnap.input,
+              program: cfgSnap.input.program ? cloneExcitationProgram(cfgSnap.input.program) : null,
+            }
+          : {
+              ...RIG_DEFAULTS.input,
+              program: lastSolvedProgram ? cloneExcitationProgram(lastSolvedProgram) : null,
+            };
         const exportCfg: RigConfigV3 = {
           spec: trackSpec,
           setup: trackSetup,
-          condition: { ...lastSolvedCondition, venue: 'rig' },
-          input: {
-            ...RIG_DEFAULTS.input,
-            program: lastSolvedProgram ? cloneExcitationProgram(lastSolvedProgram) : null,
-          },
+          condition: trackCondition,
+          input: trackInput,
           view: view(),
         };
-        const stepHz = b.stepHz;
-        const substepsPerSample = Math.max(1, Math.round(stepHz / b.sampleHz));
-        const handle = bindings.create_instance(JSON.stringify(exportCfg), stepHz, EPISODE_SEED, true);
-        try {
-          const stepsNeeded = Math.max(0, track.sampleCount - 1) * substepsPerSample;
-          if (stepsNeeded > 0) {
-            bindings.step(handle, stepsNeeded);
-          }
-          const rawBytes = bindings.export_replay(
-            handle,
-            JSON.stringify({
+        const hasExplicitBindings = Boolean(resolvedBindings || resolvedLoadBindings);
+        const bindingsForFallback = !options.episodeWorkerClient && hasExplicitBindings
+          ? await resolveBindingsForExport()
+          : null;
+        const canUseWorker = Boolean(options.episodeWorkerClient)
+          || (!hasExplicitBindings && typeof Worker !== 'undefined');
+        if (canUseWorker || bindingsForFallback) {
+          const result = await exportEpisodeReplay(
+            {
+              config: exportCfg,
+              stepHz: b.stepHz,
+              seed: EPISODE_SEED,
+              sampleCount: Math.max(1, track.sampleCount),
+              compression,
               appVersion: '0.10.0',
               createdAt: new Date().toISOString(),
-              source: 'live-ring',
-            }),
+            },
+            {
+              ...(options.episodeWorkerClient ? { workerClient: options.episodeWorkerClient } : {}),
+              ...(bindingsForFallback ? { bindings: bindingsForFallback } : {}),
+            },
           );
-          const sampleCount = bindings.live_sample_count(handle);
-          const info = JSON.parse(bindings.instance_info(handle)) as {
-            ack?: { physicsConfigHash?: string; experimentConfigHash?: string };
-          };
-          const data = compression === 'gzip'
-            ? await compressDeterministicGzip(rawBytes)
-            : rawBytes.slice().buffer;
-          const result: ReplayExportResult = {
-            format: 'fs01replay',
-            compression,
-            mimeType: 'application/octet-stream',
-            suggestedFileName: 'fs01-replay.fs01replay',
-            byteLength: data.byteLength,
-            sampleCount,
-            physicsConfigHash: info.ack?.physicsConfigHash ?? physicsConfigHash(),
-            experimentConfigHash: info.ack?.experimentConfigHash ?? experimentConfigHash(),
-            data,
-          };
           if (download) {
             const saved = await triggerExportDownload(format, result);
             if (!saved) return result;
@@ -4098,12 +4098,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           const kb = (result.byteLength / 1024).toFixed(1);
           showToast(`已导出 ${result.suggestedFileName}（${result.sampleCount} 帧 · ${kb} KiB）`);
           return result;
-        } finally {
-          try {
-            bindings.dispose(handle);
-          } catch {
-            // Ignore scratch instance cleanup failure.
-          }
         }
       }
 
