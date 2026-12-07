@@ -12,6 +12,7 @@ import type {
   BackendReady,
   CommandAck,
   ExportReplayOptions,
+  PhysicsInit,
   ProtocolError,
   ReplayExportResult,
   ReplaySeriesData,
@@ -109,6 +110,15 @@ export interface WorkerResponse<Payload = unknown> extends WorkerEnvelope {
   payload: Payload;
 }
 
+export interface WorkerInitPayload extends PhysicsInit {
+  /**
+   * Optional clock startup flag (defaults to `true` for legacy realtime clients).
+   * Batch-only workers (e.g. `EpisodeWorkerClient`) pass `false` so the 60 Hz
+   * realtime stepping clock and unsubscribed frame/telemetry pushes stay idle.
+   */
+  autoStartClock?: boolean;
+}
+
 export interface FrameMessagePayload {
   frameSeq: number;
   revisions: RevisionToken;
@@ -179,6 +189,7 @@ export interface ReplayClosedPayload {
 }
 
 export type WorkerRequestPayload =
+  | WorkerInitPayload
   | InputPatch
   | ExportReplayOptions
   | SetPlaybackRatePayload

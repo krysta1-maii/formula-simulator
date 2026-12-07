@@ -434,6 +434,7 @@ export function buildCanvas2dUploadProbeScript({
   return `(() => {
   const probe = {
     canvas2dContexts: 0,
+    oscilloscope2dFallbackContexts: 0,
     nonExemptCanvas2dContexts: 0,
     offscreen2dContexts: 0,
     canvas2dImageBitmaps: 0,
@@ -443,6 +444,7 @@ export function buildCanvas2dUploadProbeScript({
     snapshot() {
       return {
         canvas2dContexts: this.canvas2dContexts,
+        oscilloscope2dFallbackContexts: this.oscilloscope2dFallbackContexts,
         nonExemptCanvas2dContexts: this.nonExemptCanvas2dContexts,
         offscreen2dContexts: this.offscreen2dContexts,
         canvas2dImageBitmaps: this.canvas2dImageBitmaps,
@@ -452,6 +454,15 @@ export function buildCanvas2dUploadProbeScript({
       };
     },
   };
+  const osc2dFallbackSym = Symbol.for('fs01.oscilloscope.canvas2dFallback');
+  const isOscilloscope2dFallback = (canvas) => Boolean(
+    canvas
+    && (
+      canvas[osc2dFallbackSym] === true
+      || (typeof canvas.getAttribute === 'function'
+          && canvas.getAttribute('data-fs01-osc-2d-fallback') === 'true')
+    )
+  );
   const canvas2dSet = new WeakSet();
   const tag2d = (obj) => {
     if (obj && (typeof obj === 'object' || typeof obj === 'function')) {
@@ -495,7 +506,9 @@ export function buildCanvas2dUploadProbeScript({
       if (type === '2d' && ctx) {
         probe.canvas2dContexts += 1;
         tag2d(this);
-        if (this.id !== 'kinematicsCanvas' && !this.__fs01TestReadback) {
+        if (isOscilloscope2dFallback(this)) {
+          probe.oscilloscope2dFallbackContexts += 1;
+        } else if (this.id !== 'kinematicsCanvas' && !this.__fs01TestReadback) {
           probe.nonExemptCanvas2dContexts += 1;
           if (probe.nonExempt2dStacks.length < 5) {
             probe.nonExempt2dStacks.push(new Error('getContext(2d) id=' + (this.id || '')).stack || '2d');

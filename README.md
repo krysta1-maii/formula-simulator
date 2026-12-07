@@ -102,7 +102,7 @@ cd apps/desktop && cargo tauri build
 cargo test --workspace --locked
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
 
-# Rust 物理核 ↔ crates/fs01-parity-cli/golden/v0.8.0 六组黄金真值差分对拍（3,404,178 项 0 分歧 + verify-sweep）
+# Rust 物理核 ↔ crates/fs01-parity-cli/golden/v0.8.0：先校验 75 项黄金文件 SHA-256 完整性（inspect），再执行六组物理容差差分对拍（3,404,178 项 0 分歧）+ verify-sweep
 npm run ci:parity
 
 # WASM 确定性单包构建与桌面防呆守卫 + Node 冒烟
@@ -118,15 +118,29 @@ npm run ci:r3
 # R4：v0.10.0 桌面工作站（12/12）+ 多栏示波器与多轨对比（7/7）+ 32×32 热力图（8/8）+ UI 独立夹具（13/13）
 npm run ci:r4
 
-# R5：PWA 延迟离线与断网重载（10/10）+ 当前宿主 OS Tauri v2 打包与真宿主 E2E（含 rayon 扫掠、周期求解与原生文件 I/O）
+# R5-2：跨平台 PWA 延迟离线与断网重载门禁（Linux / Windows / macOS 均支持，10/10）
+npm run ci:r5:pwa
+
+# R5-1：Linux 专用 Tauri v2 `.deb` 打包、xvfb-run 10 轮冷启动遥测与真宿主 E2E（Windows / macOS 请见下方跨平台桌面验证矩阵）
+npm run ci:r5:desktop
+
+# R5 组合门禁（按序运行 ci:r5:pwa + Linux 专用 ci:r5:desktop；非 Linux 宿主会在 ci:r5:desktop 前置给出平台适用说明与原生验证命令）
 npm run ci:r5
 
-# 统一全仓门禁（按序串联 parity / wasm / r2 / r3 / r4 / r5）
+# 统一全仓门禁（Linux 完整链路，按序串联 parity / wasm / r2 / r3 / r4 / r5）
 npm run ci
 
 # 基于 apps/web/dist 自动采集并校验全部 13 张 v0.10.0 桌面工作站高清预览图（docs/assets/*.png）
 npm run docs:capture
 ```
+
+### 跨平台桌面验证矩阵（Linux / Windows / macOS）
+
+| 宿主平台 | 本地可执行验证入口 | 实际证明边界 |
+| :--- | :--- | :--- |
+| **Linux** (`x86_64`) | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`<br>`cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings`<br>`npm run ci:r5:pwa`<br>`npm run ci:r5:desktop`（或 `npm run ci:r5`） | 原生 Rust/Rayon/Parquet/原子文件 I/O 单测 + `.deb` 单架构打包体积（`<= 80 MB`）与 strip 校验 + `xvfb-run` 10 轮冷启动遥测 + Linux 真宿主 WebKitGTK E2E（含二进制通道扫掠、周期求解、文件读写与 0 Service Worker 隔离）。 |
+| **Windows** (`x64`) | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`<br>`cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings`<br>`npm run ci:r5:pwa`<br>`pnpm -r build && cd apps/desktop && cargo tauri build` | 原生 Rust/Rayon/Parquet/原子文件 I/O 单测 + Windows PWA/Vite 预览与离线门禁 + NSIS 单架构安装包（`*.exe`，`<= 80 MB`）打包验证；不含 Linux 专用的 `xvfb-run` / `.deb` 自动化真机门禁（需在真实 Windows 桌面交互复核安装与启动）。 |
+| **macOS** (`arm64` / `x64`) | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`<br>`cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings`<br>`npm run ci:r5:pwa`<br>`pnpm -r build && cd apps/desktop && cargo tauri build` | 原生 Rust/Rayon/Parquet/原子文件 I/O 单测 + macOS PWA/Vite 预览与离线门禁 + `.dmg` 单架构安装包（`<= 80 MB`）打包验证；不含 Linux 专用的 `xvfb-run` / `.deb` 自动化真机门禁（需在真实 macOS 桌面交互复核安装与启动）。 |
 
 ---
 
@@ -147,7 +161,7 @@ npm run docs:capture
 
 ## 动力学模型与物理内核
 
-物理核位于 `crates/fs01-physics`，默认模式下与归档基线 `golden/v0.8.0` 严格逐位一致（`3,404,178` 项比较 `0` 分歧）：
+物理核位于 `crates/fs01-physics`：`npm run ci:parity` 先经 `inspect --golden crates/fs01-parity-cli/golden/v0.8.0` 逐一核验全部 75 份归档黄金文件的 `SHA-256` 完整性，再在默认模式下执行六组差分对拍，全部 **`3,404,178` 项比较在逐列物理绝对容差内 `0` 分歧**（并附加 `verify-sweep` 校验）；在同平台、同编译目标与固定步长/固定随机种子下，单源 Rust/WASM 物理核保持逐位确定性可复现：
 
 - **六自由度刚体与积分**：路面局部坐标取 `x` 向前、`y` 沿法向、`z` 向右；单位四元数积分与 `2 ms`（`500 Hz`）半隐式欧拉固定步长，2026 F1 默认整备质量 `798 kg`、轴距 `3.40 m`、前/后轮距 `1.60 / 1.51 m`、惯量 `I_xx = 259.9 / I_yy = 1328.6 / I_zz = 1167.0 kg·m²`。
 - **前推后拉同轴扭杆悬挂、减震与虚功 ARB**：3×3 解析雅可比硬点反解 + 曲率补偿钛合金同轴扭杆（`K_tb = 1453.94 / 1732.25 N·m/rad`，切线轮心刚度误差 `< 0.01%`）+ 卧式细长减震筒 + 虚功防倾杆，并驱动 6×6 Plücker 六杆静定拉压力解算。

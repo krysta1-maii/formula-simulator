@@ -383,7 +383,8 @@ async function main() {
           && ml.laneCount === 6
           && ml.mountedCount === 6
           && ml.totalRenderCount >= frames * 6
-          && probe.canvas2dTextureUploads === 0,
+          && probe.canvas2dTextureUploads === 0
+          && probe.nonExemptCanvas2dContexts === 0,
         loaded,
         laneCount: ml.laneCount,
         mountedCount: ml.mountedCount,
@@ -392,6 +393,9 @@ async function main() {
         sumLaneCpuLastMs: Number(ml.sumLaneCpuLastMs.toFixed(3)),
         rafP95Ms: Number(rafP95.toFixed(2)),
         frictionCpuP95Ms: stats.friction ? Number(stats.friction.cpuMs.p95.toFixed(3)) : null,
+        canvas2dTextureUploads: probe.canvas2dTextureUploads,
+        nonExemptCanvas2dContexts: probe.nonExemptCanvas2dContexts,
+        oscilloscope2dFallbackContexts: probe.oscilloscope2dFallbackContexts,
       };
     })()`);
     report.stressPerf = stressPerf;

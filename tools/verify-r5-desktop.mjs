@@ -47,12 +47,43 @@ const SHELL_READY_P95_LIMIT_MS = 450; // Reference-only telemetry in v0.9.0 M0.1
 const APP_READY_P95_LIMIT_MS = 950; // Reference-only telemetry in v0.9.0 M0.1
 const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
 
+function formatNonLinuxPlatformNotice(platform) {
+  const nativeSection = platform === 'win32'
+    ? [
+        'Recommended Windows native verification commands:',
+        '  1. cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked',
+        '  2. cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings',
+        '  3. npm run ci:r5:pwa',
+        '  4. pnpm -r build && cd apps/desktop && cargo tauri build  # produces single-arch NSIS .exe (<= 80 MB)',
+      ]
+    : platform === 'darwin'
+      ? [
+          'Recommended macOS native verification commands:',
+          '  1. cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked',
+          '  2. cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings',
+          '  3. npm run ci:r5:pwa',
+          '  4. pnpm -r build && cd apps/desktop && cargo tauri build  # produces single-arch .dmg (<= 80 MB)',
+        ]
+      : [
+          'Recommended native verification commands on non-Linux hosts:',
+          '  1. cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked',
+          '  2. npm run ci:r5:pwa',
+          '  3. pnpm -r build && cd apps/desktop && cargo tauri build',
+        ];
+  return [
+    `[verify-r5-desktop] Platform applicability notice (ENG-05):`,
+    `  \`npm run ci:r5:desktop\` (\`tools/verify-r5-desktop.mjs\`) is the Linux real-host desktop gate`,
+    `  (requires Linux \`xvfb-run\`, \`dpkg-deb\`, and a single-arch \`.deb\` bundle); detected platform "${platform}".`,
+    `  On Windows/macOS, automated CI verifies Rust/Tauri unit tests, PWA gates, and native installer packaging`,
+    `  (NSIS \`.exe\` / \`.dmg\` <= 80 MB) separately rather than running Linux xvfb-run E2E.`,
+    ...nativeSection,
+  ].join('\n');
+}
+
 function assertLinuxHost() {
   if (process.platform !== 'linux') {
-    throw new Error(
-      `verify-r5-desktop.mjs only supports Linux hosts (requires xvfb-run, dpkg-deb, and Linux .deb bundles); `
-      + `detected platform "${process.platform}". On macOS/Windows, use \`cargo tauri build\` and the CI desktop-matrix job instead.`,
-    );
+    console.error(formatNonLinuxPlatformNotice(process.platform));
+    process.exit(1);
   }
 }
 

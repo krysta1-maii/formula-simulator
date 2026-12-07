@@ -35,7 +35,7 @@ import {
 } from './graphics';
 import type {
   BackendReady, CommandAck, ConfigAck, ConfigWarning, ExportReplayOptions, FramePairSnapshot,
-  InputAck, OpenReplayRequest, PhysicsInit, ProtocolError, ProtocolErrorCode, ReplayExportResult,
+  InputAck, OpenReplayRequest, ProtocolError, ProtocolErrorCode, ReplayExportResult,
   ReplaySeriesData, ReplaySessionInfo, RevisionToken, SelfTestExpected, SelfTestReport,
   StaticFeatures, SweepCellApplyRequest, SweepCellEvent, SweepProgressEvent, SweepRequestV1,
   SweepResultV1, TelemetrySnapshotV1, TransportInit, TrimResponse,
@@ -56,7 +56,13 @@ import {
 } from './frame-layout';
 import { readFrameHeader } from './frame-io';
 import { ProtocolException, PROTOCOL_ERROR_CODES } from './errors';
-import { WORKER_PROTOCOL, type ReplayClosedPayload, type TelemetrySamplesPayload, type WorkerEnvelope } from './messages';
+import {
+  WORKER_PROTOCOL,
+  type ReplayClosedPayload,
+  type TelemetrySamplesPayload,
+  type WorkerEnvelope,
+  type WorkerInitPayload,
+} from './messages';
 import { assertSharedFrameBuffer, isSharedArrayBuffer, SHARED_CONTROL, SHARED_FRAME_BYTE_LENGTH } from './shared';
 import { resolveSweepAxisValues, SETUP_NUMERIC_RANGES } from './sweep';
 import type { SweepAxis } from './backend';
@@ -540,7 +546,7 @@ export function validateTransportInit(value: unknown, epoch?: number): Transport
   return fail('E_BAD_MESSAGE', 'transport.mode', 'shared or transferable required');
 }
 
-export function validatePhysicsInit(value: unknown): PhysicsInit {
+export function validatePhysicsInit(value: unknown): WorkerInitPayload {
   const record = object(value, 'init');
   required(record, ['protocolVersion', 'sessionId', 'epoch', 'config', 'stepHz', 'seed', 'transport', 'recordReplay'], 'init');
   if (record.protocolVersion !== 5) fail('E_PROTOCOL_VERSION', 'init.protocolVersion', '5 required');
@@ -551,7 +557,10 @@ export function validatePhysicsInit(value: unknown): PhysicsInit {
   integer(record.seed, 'init.seed', 0, 'E_BAD_CONFIG');
   validateTransportInit(record.transport, epoch);
   boolean(record.recordReplay, 'init.recordReplay', 'E_BAD_MESSAGE');
-  return value as PhysicsInit;
+  if (record.autoStartClock !== undefined) {
+    boolean(record.autoStartClock, 'init.autoStartClock', 'E_BAD_MESSAGE');
+  }
+  return value as WorkerInitPayload;
 }
 
 export function validateWorkerEnvelope(value: unknown): WorkerEnvelope {

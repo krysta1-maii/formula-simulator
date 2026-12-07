@@ -39,6 +39,38 @@ export const WAVEFORM_MAX_WINDOW_SEC = 60.0;
 export const WAVEFORM_MAX_TRACES = 16 as const;
 export const WAVEFORM_MAX_PRESETS = 4 as const;
 
+/**
+ * Readonly DOM attribute & Symbol markers tagging legitimate oscilloscope
+ * `Canvas2D` context-loss/software fallback canvases so CDP verification gates
+ * (ENG-04) count them separately from 3D Canvas2D violations while still
+ * enforcing zero `canvas2dTextureUploads` to WebGL/WebGPU 3D textures.
+ */
+export const OSCILLOSCOPE_2D_FALLBACK_ATTR = 'data-fs01-osc-2d-fallback' as const;
+export const OSCILLOSCOPE_2D_FALLBACK_SYMBOL = Symbol.for('fs01.oscilloscope.canvas2dFallback');
+
+function markOscilloscope2DFallbackCanvas(canvas: HTMLCanvasElement): void {
+  try {
+    if (typeof canvas.setAttribute === 'function') {
+      canvas.setAttribute(OSCILLOSCOPE_2D_FALLBACK_ATTR, 'true');
+      canvas.setAttribute('data-fallback-2d', 'true');
+    }
+  } catch {
+    // Ignore minimal synthetic canvas mocks without setAttribute.
+  }
+  try {
+    if (!(OSCILLOSCOPE_2D_FALLBACK_SYMBOL in canvas)) {
+      Object.defineProperty(canvas, OSCILLOSCOPE_2D_FALLBACK_SYMBOL, {
+        value: true,
+        enumerable: false,
+        configurable: false,
+        writable: false,
+      });
+    }
+  } catch {
+    // Ignore sealed/frozen synthetic canvas mocks.
+  }
+}
+
 const MAX_TRACES = WAVEFORM_MAX_TRACES;
 const MAX_EVENT_BANDS = 512;
 const MAX_OVERLAY_VERTS = 512;
@@ -788,6 +820,7 @@ export class WaveformRenderer {
   private acquireCanvas2DFallback(): void {
     this._backend = 'canvas2d-fallback';
     if (this.ctx2d) return;
+    markOscilloscope2DFallbackCanvas(this.canvas);
     try {
       this.ctx2d = this.canvas.getContext('2d');
     } catch {
@@ -813,7 +846,7 @@ export class WaveformRenderer {
       fb.style.width = '100%';
       fb.style.height = '100%';
       fb.style.pointerEvents = 'none';
-      fb.setAttribute('data-fallback-2d', 'true');
+      markOscilloscope2DFallbackCanvas(fb);
       const computedPos = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
         ? window.getComputedStyle(parent).position
         : '';
@@ -824,6 +857,7 @@ export class WaveformRenderer {
       this.fallbackCanvas = fb;
     }
     if (this.fallbackCanvas) {
+      markOscilloscope2DFallbackCanvas(this.fallbackCanvas);
       try {
         this.ctx2d = this.fallbackCanvas.getContext('2d');
       } catch {

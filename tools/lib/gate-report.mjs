@@ -86,7 +86,8 @@ export async function finalizeGateReport({
   const list = checks || report.checks || [];
   if (label) {
     const passed = list.filter((c) => c.ok).length;
-    console.log(`\n${label}: ${passed}/${list.length} checks PASS -> ${reportPath}`);
+    const status = report.ok ? 'PASS' : 'FAIL';
+    console.log(`\n${label}: ${passed}/${list.length} checks ${status} -> ${reportPath}`);
   }
   if (!report.ok) {
     process.exitCode = 1;

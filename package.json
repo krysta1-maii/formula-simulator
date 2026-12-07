@@ -12,7 +12,7 @@
     "build:assets": "pnpm --dir packages/asset-pipeline run build:assets",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "ci:parity": "cargo run --release --locked -p fs01-parity-cli -- verify-static && cargo run --release --locked -p fs01-parity-cli -- verify-suspension && cargo run --release --locked -p fs01-parity-cli -- verify-excitation-driveline && cargo run --release --locked -p fs01-parity-cli -- verify-tire-aero && cargo run --release --locked -p fs01-parity-cli -- verify-trim && cargo run --release --locked -p fs01-parity-cli -- verify-dynamics && cargo run --release --locked -p fs01-parity-cli -- verify-sweep",
+    "ci:parity": "cargo run --release --locked -p fs01-parity-cli -- inspect --golden crates/fs01-parity-cli/golden/v0.8.0 && cargo run --release --locked -p fs01-parity-cli -- verify-static && cargo run --release --locked -p fs01-parity-cli -- verify-suspension && cargo run --release --locked -p fs01-parity-cli -- verify-excitation-driveline && cargo run --release --locked -p fs01-parity-cli -- verify-tire-aero && cargo run --release --locked -p fs01-parity-cli -- verify-trim && cargo run --release --locked -p fs01-parity-cli -- verify-dynamics && cargo run --release --locked -p fs01-parity-cli -- verify-sweep",
     "ci:wasm": "crates/fs01-wasm/build.sh build",
     "ci:wasm:browser": "node tools/test-wasm-browser.mjs",
     "ci:r2": "pnpm --dir packages/asset-pipeline typecheck && pnpm --dir packages/asset-pipeline test && pnpm --dir packages/asset-pipeline verify && pnpm --dir packages/asset-pipeline verify:deterministic",

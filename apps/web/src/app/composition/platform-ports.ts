@@ -15,6 +15,7 @@ import {
   openNativeReplayFile,
   saveNativeBinaryFile,
   solveEpisodeBundleTauri,
+  tauriInvoke,
 } from '../../platform/desktop';
 import {
   createEpisodeWorkerClient,
@@ -101,6 +102,7 @@ export function createWorkstationEpisodeSolverHost(
     : null;
   let disposed = false;
   let latestRequestedEpoch = 0;
+  let activeTauriEpoch: number | null = null;
   const cancelledEpochs = new Set<number>();
 
   const ensureWorkerClient = (): EpisodeWorkerClient => {
@@ -179,7 +181,25 @@ export function createWorkstationEpisodeSolverHost(
           return { episodeEpoch: request.episodeEpoch, cancelled: true };
         }
         const started = performance.now();
-        const bundle = await solveEpisodeBundleTauri(request);
+        activeTauriEpoch = request.episodeEpoch;
+        let bundle;
+        try {
+          bundle = await solveEpisodeBundleTauri(request);
+        } catch (error) {
+          if (
+            disposed
+            || (error instanceof ProtocolException && error.code === 'E_CANCELLED')
+            || cancelledEpochs.delete(request.episodeEpoch)
+            || request.episodeEpoch < latestRequestedEpoch
+          ) {
+            return { episodeEpoch: request.episodeEpoch, cancelled: true };
+          }
+          throw error;
+        } finally {
+          if (activeTauriEpoch === request.episodeEpoch) {
+            activeTauriEpoch = null;
+          }
+        }
         if (disposed || cancelledEpochs.delete(request.episodeEpoch) || request.episodeEpoch < latestRequestedEpoch) {
           return { episodeEpoch: request.episodeEpoch, cancelled: true };
         }
@@ -228,6 +248,14 @@ export function createWorkstationEpisodeSolverHost(
         const oldest = cancelledEpochs.values().next().value;
         if (oldest !== undefined) cancelledEpochs.delete(oldest);
       }
+      if (useTauri) {
+        try {
+          await tauriInvoke<boolean>('fs01_cancel_episode_bundle', { episodeEpoch });
+        } catch {
+          // Ignore best-effort native cancellation failure when already completed or unavailable.
+        }
+        return { episodeEpoch, cancelled: true };
+      }
       if (useWorker && (externalWorkerClient || managedWorkerClient)) {
         return ensureWorkerClient().cancel(episodeEpoch);
       }
@@ -263,7 +291,14 @@ export function createWorkstationEpisodeSolverHost(
     async dispose(): Promise<void> {
       if (disposed) return;
       disposed = true;
+      const pendingTauriEpoch = activeTauriEpoch;
+      activeTauriEpoch = null;
       cancelledEpochs.clear();
+      if (useTauri && pendingTauriEpoch !== null) {
+        await tauriInvoke<boolean>('fs01_cancel_episode_bundle', {
+          episodeEpoch: pendingTauriEpoch,
+        }).catch(() => undefined);
+      }
       if (managedWorkerClient) {
         const client = managedWorkerClient;
         managedWorkerClient = null;

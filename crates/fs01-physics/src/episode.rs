@@ -8,6 +8,7 @@
 extern crate alloc;
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering};
 use fs01_math::{scalar, Scalar};
 
 #[cfg(feature = "rayon")]
@@ -963,6 +964,43 @@ fn solve_single_track(
     stepper.finish()
 }
 
+fn solve_single_track_cancellable(
+    track: &EpisodeTrackSpec,
+    request: &EpisodeSolveRequest,
+    effective_input: &InputV3,
+    mode: EpisodeMode,
+    cancel: Option<&AtomicBool>,
+    mut on_chunk: impl FnMut(usize),
+) -> Option<EpisodeTrackResult> {
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return None;
+    }
+    let mut stepper = EpisodeStepper::new(
+        track,
+        request.condition,
+        effective_input,
+        mode,
+        request.duration_s,
+        request.step_hz,
+    );
+    let chunk_size = if request.chunk_samples > 0 {
+        request.chunk_samples
+    } else {
+        DEFAULT_EPISODE_CHUNK_SAMPLES
+    };
+    while !stepper.is_done() {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return None;
+        }
+        let stepped = stepper.step_samples(chunk_size);
+        on_chunk(stepped.chunk_sample_count);
+    }
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return None;
+    }
+    Some(stepper.finish())
+}
+
 /// Sequential batch episode solver (1..=4 tracks, available on both `wasm32` and native).
 pub fn solve_episode_bundle(request: &EpisodeSolveRequest) -> Result<EpisodeBundle, EpisodeError> {
     validate_episode_request(request)?;
@@ -989,6 +1027,40 @@ pub fn solve_episode_bundle(request: &EpisodeSolveRequest) -> Result<EpisodeBund
         sample_hz: EPISODE_BUNDLE_SAMPLE_HZ,
         tracks,
     })
+}
+
+/// Cooperative cancellation-aware sequential batch episode solver.
+/// Polls `cancel` before and between every chunk iteration (`request.chunk_samples` or
+/// `DEFAULT_EPISODE_CHUNK_SAMPLES`), returning `Ok(None)` immediately on cancellation.
+pub fn solve_episode_bundle_cancellable(
+    request: &EpisodeSolveRequest,
+    cancel: &AtomicBool,
+) -> Result<Option<EpisodeBundle>, EpisodeError> {
+    validate_episode_request(request)?;
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let (effective_input, mode) = build_effective_input_and_mode(request);
+    let mut tracks = Vec::with_capacity(request.tracks.len());
+    for track in &request.tracks {
+        let Some(done) =
+            solve_single_track_cancellable(track, request, &effective_input, mode, Some(cancel), |_| {})
+        else {
+            return Ok(None);
+        };
+        tracks.push(done);
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    Ok(Some(EpisodeBundle {
+        episode_epoch: request.episode_epoch,
+        mode,
+        source_kind: EpisodeSourceKind::LiveExperiment,
+        step_hz: request.step_hz,
+        sample_hz: EPISODE_BUNDLE_SAMPLE_HZ,
+        tracks,
+    }))
 }
 
 /// Multi-core `rayon` parallel episode solver (1..=4 tracks, Tauri desktop native host).
@@ -1020,6 +1092,63 @@ pub fn solve_episode_bundle_parallel(
         sample_hz: EPISODE_BUNDLE_SAMPLE_HZ,
         tracks,
     })
+}
+
+/// Multi-core `rayon` parallel episode solver with cooperative cancellation polled between chunks.
+/// Returns `Ok(None)` immediately once `cancel` is triggered without completing remaining chunks.
+#[cfg(feature = "rayon")]
+pub fn solve_episode_bundle_parallel_cancellable(
+    request: &EpisodeSolveRequest,
+    cancel: &AtomicBool,
+) -> Result<Option<EpisodeBundle>, EpisodeError> {
+    solve_episode_bundle_parallel_cancellable_with_hook(request, cancel, |_, _| {})
+}
+
+/// Multi-core `rayon` parallel cancellable episode solver with a per-chunk progress callback
+/// invoked after each chunk (`on_chunk(track_index, stepped_samples)`).
+#[cfg(feature = "rayon")]
+pub fn solve_episode_bundle_parallel_cancellable_with_hook<F>(
+    request: &EpisodeSolveRequest,
+    cancel: &AtomicBool,
+    on_chunk: F,
+) -> Result<Option<EpisodeBundle>, EpisodeError>
+where
+    F: Fn(usize, usize) + Sync,
+{
+    validate_episode_request(request)?;
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let (effective_input, mode) = build_effective_input_and_mode(request);
+    let maybe_tracks: Option<Vec<EpisodeTrackResult>> = request
+        .tracks
+        .par_iter()
+        .enumerate()
+        .map(|(track_index, track)| {
+            solve_single_track_cancellable(
+                track,
+                request,
+                &effective_input,
+                mode,
+                Some(cancel),
+                |stepped| on_chunk(track_index, stepped),
+            )
+        })
+        .collect();
+    let Some(tracks) = maybe_tracks else {
+        return Ok(None);
+    };
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    Ok(Some(EpisodeBundle {
+        episode_epoch: request.episode_epoch,
+        mode,
+        source_kind: EpisodeSourceKind::LiveExperiment,
+        step_hz: request.step_hz,
+        sample_hz: EPISODE_BUNDLE_SAMPLE_HZ,
+        tracks,
+    }))
 }
 
 /// Parses an `EpisodeSolveRequest` from a `json_lite::JVal` DOM without `serde`.
@@ -2185,6 +2314,101 @@ mod tests {
         assert!(
             wire::apply_input_patch_lite(&InputV3::default(), &patch_val, 0.0).is_err(),
             "public input patch must continue rejecting derived impulseKind"
+        );
+    }
+
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn host02_parallel_cancellable_stops_multi_track_within_one_chunk() {
+        use core::sync::atomic::AtomicUsize;
+
+        let mut program = ExcitationProgramV1::empty(ExcitationDomain::TimeT, 20.0);
+        program.tail_duration_s = 0.5;
+        program.road = Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [
+                Some(make_bump_curve(1.0, 2.0, 18.0)),
+                Some(make_bump_curve(1.0, 2.0, 18.0)),
+                Some(make_bump_curve(1.0, 2.0, 18.0)),
+                Some(make_bump_curve(1.0, 2.0, 18.0)),
+            ],
+        });
+        let req = EpisodeSolveRequest {
+            episode_epoch: 42,
+            tracks: vec![
+                default_track("t0", 120.0),
+                default_track("t1", 150.0),
+                default_track("t2", 180.0),
+                default_track("t3", 210.0),
+            ],
+            condition: ConditionV3 {
+                venue: Venue::ProvingGround,
+                regime: Regime::Cruise,
+                speed_kph: 160.0,
+                speed_hold: true,
+                ..ConditionV3::default()
+            },
+            program: Some(program),
+            input: None,
+            duration_s: None,
+            step_hz: 500,
+            seed: 0,
+            chunk_samples: 64,
+        };
+
+        let cancel = AtomicBool::new(false);
+        let track_chunks = [
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        ];
+        let total_samples = AtomicUsize::new(0);
+
+        let result = solve_episode_bundle_parallel_cancellable_with_hook(
+            &req,
+            &cancel,
+            |track_idx, stepped| {
+                track_chunks[track_idx].fetch_add(1, Ordering::Relaxed);
+                total_samples.fetch_add(stepped, Ordering::Relaxed);
+                // Cancel as soon as ANY track finishes its very first chunk.
+                cancel.store(true, Ordering::Release);
+            },
+        )
+        .expect("cancellable solve must not error");
+
+        assert!(result.is_none(), "cancelled parallel solve must return Ok(None)");
+        let per_track: Vec<usize> = track_chunks
+            .iter()
+            .map(|c| c.load(Ordering::Relaxed))
+            .collect();
+        let total_chunks: usize = per_track.iter().sum();
+        assert!(total_chunks >= 1, "at least one chunk must have executed before cancel");
+        for (idx, &chunks) in per_track.iter().enumerate() {
+            assert!(
+                chunks <= 1,
+                "track {idx} must stop within 1 chunk after cancel trigger, ran {chunks} chunks ({per_track:?})"
+            );
+        }
+        assert!(
+            total_samples.load(Ordering::Relaxed) <= 4 * 64,
+            "cancelled 4-track solve must step at most 1 chunk (64 samples) per track"
+        );
+
+        // Verify uncancelled cancellable solve matches solve_episode_bundle_parallel bit-for-bit.
+        let short_req = EpisodeSolveRequest {
+            duration_s: Some(1.0),
+            ..req
+        };
+        let uncancelled = AtomicBool::new(false);
+        let b_cancel = solve_episode_bundle_parallel_cancellable(&short_req, &uncancelled)
+            .expect("uncancelled solve succeeds")
+            .expect("uncancelled solve produces bundle");
+        let b_plain = solve_episode_bundle_parallel(&short_req).expect("plain solve succeeds");
+        assert_eq!(
+            encode_episode_bundle_binary(&b_cancel),
+            encode_episode_bundle_binary(&b_plain),
+            "uncancelled parallel cancellable solve must be bit-for-bit identical"
         );
     }
 }

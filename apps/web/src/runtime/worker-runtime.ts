@@ -7,9 +7,9 @@ import {
   validateSweepProgress, validateSweepResult, validateTelemetrySamplesPayload, validateTelemetrySnapshot,
   validateTrimResponse, validateWorkerEnvelope,
   type BackendReady, type EpisodeCancelAck, type EpisodeProgressChunk, type EpisodeSolveComplete,
-  type PhysicsInit, type ReplayExportResult, type ReplaySeriesData,
+  type ReplayExportResult, type ReplaySeriesData,
   type RevisionToken, type SweepCellEvent, type SweepProgressEvent, type TelemetrySamplesPayload,
-  type TransportInit, type WorkerRequest, type WorkerRequestType, type WorkerResponse,
+  type TransportInit, type WorkerInitPayload, type WorkerRequest, type WorkerRequestType, type WorkerResponse,
   type WorkerResponseType,
 } from '@fs01/protocol';
 
@@ -19,7 +19,7 @@ export interface WorkerHost {
 }
 
 export interface PhysicsWorkerAdapter {
-  initialize(init: PhysicsInit): BackendReady | Promise<BackendReady>;
+  initialize(init: WorkerInitPayload): BackendReady | Promise<BackendReady>;
   execute(request: WorkerRequest): unknown | Promise<unknown>;
   exportFrame(core: Float64Array, extension: Float64Array, frameSeq: number): number | void;
   drainTelemetrySamples?(): TelemetrySamplesPayload | null;
@@ -72,6 +72,7 @@ export class PhysicsWorkerRuntime {
   private eventSeq = 0;
   private ready = false;
   private stopped = false;
+  private autoStartClock = true;
   private badMessages = 0;
   private readonly responses = new Map<string, CachedResponse>();
   private readonly inFlight = new Map<string, Promise<void>>();
@@ -108,6 +109,10 @@ export class PhysicsWorkerRuntime {
 
   get isReady(): boolean {
     return this.ready && !this.stopped;
+  }
+
+  get isClockAutoStarted(): boolean {
+    return this.autoStartClock;
   }
 
   get cachedResponseCount(): number {
@@ -316,6 +321,7 @@ export class PhysicsWorkerRuntime {
         const ready = await this.adapter.initialize(init);
         this.sessionId = init.sessionId;
         this.epoch = init.epoch;
+        this.autoStartClock = init.autoStartClock !== false;
         this.createTransport(init.transport);
         validateBackendReady(ready, {
           sessionId: init.sessionId, epoch: init.epoch, transport: init.transport.mode,
@@ -325,8 +331,12 @@ export class PhysicsWorkerRuntime {
         this.respond('init', 'event', requestId, ready);
         // Transferable frames and initial 100 Hz telemetry samples must follow ready
         // because the client rejects early frames/events before BackendReady.
-        this.publishLatest();
-        this.publishTelemetrySamples();
+        // Batch-only workers (`autoStartClock === false`) do not subscribe to live
+        // frame/telemetry pushes and must stay completely silent on init & idle.
+        if (this.autoStartClock) {
+          this.publishLatest();
+          this.publishTelemetrySamples();
+        }
         return;
       }
       if (this.stopped || !this.ready) throw new ProtocolException('E_DISPOSED', 'Worker is disposed');

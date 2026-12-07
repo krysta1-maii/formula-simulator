@@ -26,8 +26,12 @@ const host: WorkerHost = {
   },
 };
 
-const adapter = createWasmPhysicsAdapter();
-const runtime = new PhysicsWorkerRuntime(host, adapter);
+function stopLiveTimer(): void {
+  if (liveTimer !== null) {
+    clearInterval(liveTimer);
+    liveTimer = null;
+  }
+}
 
 function ensureLiveTimer(): void {
   if (liveTimer !== null) return;
@@ -38,11 +42,8 @@ function ensureLiveTimer(): void {
     const now = performance.now();
     const frameDtSeconds = (now - previousTime) / 1000;
     previousTime = now;
-    if (runtime.isStopped) {
-      if (liveTimer !== null) {
-        clearInterval(liveTimer);
-        liveTimer = null;
-      }
+    if (runtime.isStopped || !adapter.isClockRunning()) {
+      stopLiveTimer();
       return;
     }
     if (!runtime.isReady || adapter.isEpisodeSolving()) return;
@@ -52,14 +53,22 @@ function ensureLiveTimer(): void {
         runtime.publishTelemetrySamples();
       }
     } catch (error) {
-      if (liveTimer !== null) {
-        clearInterval(liveTimer);
-        liveTimer = null;
-      }
+      stopLiveTimer();
       runtime.reportBackgroundError(error);
     }
   }, 1000 / 60);
 }
+
+const adapter = createWasmPhysicsAdapter({
+  onRunningChange(running) {
+    if (running) {
+      ensureLiveTimer();
+    } else {
+      stopLiveTimer();
+    }
+  },
+});
+const runtime = new PhysicsWorkerRuntime(host, adapter);
 
 nativeHost.onmessage = (event: MessageEvent) => {
   const data = event.data as {
@@ -103,6 +112,5 @@ nativeHost.onmessage = (event: MessageEvent) => {
     })();
     return;
   }
-  ensureLiveTimer();
   runtimeHandler?.(event);
 };

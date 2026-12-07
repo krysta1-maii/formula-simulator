@@ -5,6 +5,7 @@ const PRECACHE_VERSION = '__FS01_PRECACHE_VERSION__';
 const CACHE_PREFIX = 'fs01-pwa-precache-';
 const CACHE_NAME = `${CACHE_PREFIX}${PRECACHE_VERSION}`;
 const PRECACHE_ASSETS = ["__FS01_PRECACHE_MANIFEST__"];
+const MAX_RETAINED_PREVIOUS_CACHES = 1;
 
 const ISOLATION_HEADERS = Object.freeze({
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -14,6 +15,7 @@ const ISOLATION_HEADERS = Object.freeze({
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 const STATIC_RUNTIME_EXT_RE = /\.(?:html|js|mjs|css|wasm|json|webmanifest|glb|ktx2|bin|svg|png|ico|woff2?|ttf)$/i;
+const IMMUTABLE_HASHED_ASSET_RE = /^\/assets\/.+[-.][A-Za-z0-9_-]{6,}\.(?:js|mjs|css|wasm)$/i;
 
 function isValidPrecacheList(list) {
   return (
@@ -63,6 +65,20 @@ function isCacheableStaticPath(url) {
     || canonicalPath.startsWith('/assets/')
     || canonicalPath.startsWith('/icons/')
   );
+}
+
+function isImmutableHashedAssetPath(url) {
+  if (!url || url.origin !== self.location.origin) return false;
+  if (url.search && url.search.length > 0) return false;
+  const canonicalPath = canonicalizePathname(url.pathname);
+  if (canonicalPath.includes('..') || canonicalPath.includes('\\')) return false;
+  if (canonicalPath === '/assets/manifest.v1.json') return false;
+  return IMMUTABLE_HASHED_ASSET_RE.test(canonicalPath);
+}
+
+async function listPreviousPrecacheNames() {
+  const keys = await caches.keys();
+  return keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME);
 }
 
 function isCacheableRuntimeResponse(request, url, response) {
@@ -130,18 +146,16 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    // Upgrade boundary: FS-01 eagerly precaches the full single-version bundle during `install`,
-    // and both pwa-sw.test.ts and verify-r5-pwa.mjs assert immediate pruning of superseded
-    // `fs01-pwa-precache-*` caches plus `clients.claim()` so offline COOP/COEP isolation never
-    // mixes mismatched asset versions. If an already-open tab from an older release requests an
-    // obsolete lazy chunk after activation, the fetch handler falls through to network (or
-    // cached `/index.html` on document navigation) rather than serving stale cross-version data.
-    const keys = await caches.keys();
-    await Promise.all(
-      keys
-        .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
-        .map((key) => caches.delete(key)),
-    );
+    // Two-generation hashed static asset buffer (HOST-03):
+    // Retain at most MAX_RETAINED_PREVIOUS_CACHES (1) immediately preceding
+    // `fs01-pwa-precache-*` cache strictly for read-only fallback on immutable
+    // hashed `/assets/*` subresources (Worker/WASM chunks) requested by already-open
+    // older tabs, while deleting all older generations. Document navigations ALWAYS
+    // resolve exclusively from the active `CACHE_NAME`.
+    const previousCaches = await listPreviousPrecacheNames();
+    const deleteCount = Math.max(0, previousCaches.length - MAX_RETAINED_PREVIOUS_CACHES);
+    const toDelete = previousCaches.slice(0, deleteCount);
+    await Promise.all(toDelete.map((key) => caches.delete(key)));
     await self.clients.claim();
   })());
 });
@@ -151,6 +165,23 @@ async function matchFromCache(request, pathname) {
   const canonicalUrl = new URL(canonicalizePathname(pathname), self.location.origin).href;
   const hit = (await cache.match(canonicalUrl)) || (await cache.match(request, { ignoreSearch: true }));
   return hit ? withIsolationHeaders(hit) : null;
+}
+
+async function matchFromPreviousCaches(url) {
+  if (!isImmutableHashedAssetPath(url)) return null;
+  const previousCaches = await listPreviousPrecacheNames();
+  if (previousCaches.length === 0) return null;
+  const canonicalUrl = new URL(canonicalizePathname(url.pathname), self.location.origin).href;
+  const floor = Math.max(0, previousCaches.length - MAX_RETAINED_PREVIOUS_CACHES);
+  // Strictly read-only lookup on retained preceding generation; never copies into CACHE_NAME.
+  for (let i = previousCaches.length - 1; i >= floor; i -= 1) {
+    const cache = await caches.open(previousCaches[i]);
+    const hit = await cache.match(canonicalUrl);
+    if (hit) {
+      return withIsolationHeaders(hit);
+    }
+  }
+  return null;
 }
 
 self.addEventListener('fetch', (event) => {
@@ -163,12 +194,20 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname === '/sw.js') return;
 
+  const isNavigation = request.mode === 'navigate' || request.destination === 'document';
+
   event.respondWith((async () => {
     // Do not satisfy explicit Range requests from full-entity CacheStorage entries.
     if (!hasRangeHeader(request)) {
       const cached = await matchFromCache(request, url.pathname);
       if (cached) {
         return cached;
+      }
+      if (!isNavigation) {
+        const previousHit = await matchFromPreviousCaches(url);
+        if (previousHit) {
+          return previousHit;
+        }
       }
     }
 
@@ -187,7 +226,7 @@ self.addEventListener('fetch', (event) => {
       }
       return isolated;
     } catch (error) {
-      if (request.mode === 'navigate' || request.destination === 'document') {
+      if (isNavigation) {
         const fallback = await matchFromCache(request, '/index.html');
         if (fallback) {
           return fallback;
@@ -209,6 +248,7 @@ self.addEventListener('message', (event) => {
       const valid = isValidPrecacheList(PRECACHE_ASSETS);
       const cache = await caches.open(CACHE_NAME);
       const keys = await cache.keys();
+      const retainedPreviousCaches = await listPreviousPrecacheNames();
       port.postMessage({
         type: 'FS01_SW_STATUS_REPLY',
         version: PRECACHE_VERSION,
@@ -216,6 +256,8 @@ self.addEventListener('message', (event) => {
         expectedCount: valid ? PRECACHE_ASSETS.length : 0,
         cachedCount: keys.length,
         assets: valid ? PRECACHE_ASSETS : [],
+        retainedPreviousCaches,
+        maxRetainedPreviousCaches: MAX_RETAINED_PREVIOUS_CACHES,
       });
     })();
   }

@@ -16,13 +16,14 @@
  * 5. Local production preview entry (`vite preview`) smoke test + zero external network requests.
  */
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
-import { join, relative, resolve, sep } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchCdpSession, waitForBootMilestones } from './lib/cdp.mjs';
 import { browserGate, createWatchdog, getChromeCliVersion, sleep } from './lib/chrome.mjs';
-import { assert, createGateRecorder, finalizeGateReport } from './lib/gate-report.mjs';
+import { assert, createGateRecorder, errorInfo, finalizeGateReport } from './lib/gate-report.mjs';
 import { allocateFreePort, startStaticServer as startLocalStaticServer } from './lib/static-server.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -205,10 +206,12 @@ async function verifyStaticDistPwaBundle() {
   const hasWebManifest = precacheAssets.includes('/manifest.webmanifest');
   const hasIndexHtml = precacheAssets.includes('/index.html');
   const hasNoPlaceholders = !swText.includes('__FS01_PRECACHE_VERSION__') && !swText.includes('__FS01_PRECACHE_MANIFEST__');
+  const hasTwoGenCacheBuffer = /const MAX_RETAINED_PREVIOUS_CACHES = 1;/.test(swText);
   const zeroExternalInHtmlAndManifest = !/https?:\/\//i.test(htmlText) && !/https?:\/\//i.test(manifestText);
 
   const ok =
     hasNoPlaceholders
+    && hasTwoGenCacheBuffer
     && missingFromPrecache.length === 0
     && extraInPrecache.length === 0
     && remoteInPrecache.length === 0
@@ -233,6 +236,7 @@ async function verifyStaticDistPwaBundle() {
     extraInPrecache,
     remoteInPrecache,
     hasNoPlaceholders,
+    hasTwoGenCacheBuffer,
     zeroExternalInHtmlAndManifest,
   };
   recordCheck('static/dist-sw-precache-complete-and-local-only', ok, summary);
@@ -251,6 +255,12 @@ async function runIsolatedOfflineSuite(chromePath) {
     const swProbe = await cdp.evaluate('window.__FS01_R5_SW_PROBE__.snapshot()');
 
     const firstCall = swProbe.calls[0] ?? null;
+    const retainedPrevCaches = Array.isArray(swState.swStatus.retainedPreviousCaches)
+      ? swState.swStatus.retainedPreviousCaches
+      : [];
+    const twoGenBudgetOk =
+      swState.swStatus.maxRetainedPreviousCaches === 1
+      && retainedPrevCaches.length <= 1;
     const deferredOk =
       swProbe.calls.length === 1
       && firstCall !== null
@@ -258,7 +268,8 @@ async function runIsolatedOfflineSuite(chromePath) {
       && firstCall.hasAppReadyMarkAtCall === true
       && typeof firstCall.appReadyMsAtCall === 'number'
       && firstCall.calledAtMs > firstBoot.shellReadyMs
-      && firstCall.calledAtMs > firstBoot.appReadyMs;
+      && firstCall.calledAtMs > firstBoot.appReadyMs
+      && twoGenBudgetOk;
 
     recordCheck('pwa/deferred-sw-registration-after-app-ready', deferredOk, {
       shellReadyMs: Number(firstBoot.shellReadyMs.toFixed(2)),
@@ -269,6 +280,8 @@ async function runIsolatedOfflineSuite(chromePath) {
       swVersion: swState.swStatus.version,
       cachedCount: swState.swStatus.cachedCount,
       expectedCount: swState.swStatus.expectedCount,
+      maxRetainedPreviousCaches: swState.swStatus.maxRetainedPreviousCaches ?? null,
+      retainedPreviousCaches: retainedPrevCaches,
     });
 
     // Phase 2: Mutate setup / condition / graphics settings and verify persistence before going offline
@@ -592,18 +605,38 @@ async function runNonIsolatedTransferableFallbackSuite(chromePath) {
   }
 }
 
+function resolveViteCliEntry() {
+  const req = createRequire(import.meta.url);
+  const vitePkgPath = req.resolve('vite/package.json', {
+    paths: [resolve(ROOT, 'apps/web'), ROOT],
+  });
+  const vitePkg = JSON.parse(readFileSync(vitePkgPath, 'utf8'));
+  const binRel = typeof vitePkg.bin === 'string'
+    ? vitePkg.bin
+    : (vitePkg.bin && typeof vitePkg.bin.vite === 'string' ? vitePkg.bin.vite : 'bin/vite.js');
+  return resolve(dirname(vitePkgPath), binRel);
+}
+
 async function runVitePreviewSmokeSuite(chromePath) {
   const port = await allocateFreePort();
   const origin = `http://127.0.0.1:${port}`;
-  const pnpmBin = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+  const viteCliPath = resolveViteCliEntry();
   const detached = process.platform !== 'win32';
   const preview = spawn(
-    pnpmBin,
-    ['--dir', 'apps/web', 'exec', 'vite', 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
-    { cwd: ROOT, detached, stdio: ['ignore', 'pipe', 'pipe'] },
+    process.execPath,
+    [viteCliPath, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+    { cwd: resolve(ROOT, 'apps/web'), detached, stdio: ['ignore', 'pipe', 'pipe'] },
   );
 
   let previewLog = '';
+  let previewSpawnError = null;
+  let previewExit = null;
+  preview.on('error', (err) => {
+    previewSpawnError = err;
+  });
+  preview.on('exit', (code, signal) => {
+    previewExit = { code, signal };
+  });
   preview.stdout.on('data', (d) => { previewLog = (previewLog + d.toString()).slice(-4000); });
   preview.stderr.on('data', (d) => { previewLog = (previewLog + d.toString()).slice(-4000); });
 
@@ -630,6 +663,14 @@ async function runVitePreviewSmokeSuite(chromePath) {
     // Wait for vite preview HTTP readiness
     let ready = false;
     for (let i = 0; i < 80; i += 1) {
+      if (previewSpawnError) {
+        throw new Error(`Failed to spawn Vite preview CLI (${viteCliPath}): ${previewSpawnError.message}`);
+      }
+      if (previewExit) {
+        throw new Error(
+          `Vite preview exited prematurely (code=${previewExit.code}, signal=${previewExit.signal}): ${previewLog}`,
+        );
+      }
       try {
         const res = await fetch(origin + '/');
         if (res.status === 200) {
@@ -744,28 +785,38 @@ async function main() {
     staticBundle: null,
     isolatedOffline: null,
     nonIsolatedFallback: null,
+    fatalError: null,
     checks: [],
   };
 
+  let fatalError = null;
   try {
     report.staticBundle = await verifyStaticDistPwaBundle();
     report.isolatedOffline = await runIsolatedOfflineSuite(chromePath);
     report.nonIsolatedFallback = await runNonIsolatedTransferableFallbackSuite(chromePath);
     await runVitePreviewSmokeSuite(chromePath);
+  } catch (error) {
+    fatalError = error;
+    const detail = errorInfo(error);
+    report.fatalError = detail;
+    recordCheck('runtime/unhandled-gate-error', false, detail);
   } finally {
     watchdog.cancel();
+    report.checks = checks;
+    report.ok = !fatalError && checks.length > 0 && checks.every((c) => c.ok);
+    report.finishedAt = new Date().toISOString();
+
+    await finalizeGateReport({
+      reportPath: REPORT_PATH,
+      report,
+      label: 'R5-2 PWA Verification',
+      checks,
+    });
   }
 
-  report.checks = checks;
-  report.ok = checks.every((c) => c.ok);
-  report.finishedAt = new Date().toISOString();
-
-  await finalizeGateReport({
-    reportPath: REPORT_PATH,
-    report,
-    label: 'R5-2 PWA Verification',
-    checks,
-  });
+  if (fatalError) {
+    throw fatalError;
+  }
 }
 
 main().catch((error) => {

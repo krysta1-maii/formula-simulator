@@ -291,7 +291,16 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
 
     // Minimal ServiceWorkerGlobalScope sandbox to verify install, activate, offline fetch & status message.
     const cacheStorageMap = new Map<string, Map<string, Response>>();
-    cacheStorageMap.set('fs01-pwa-precache-stale-old', new Map());
+    cacheStorageMap.set('fs01-pwa-precache-stale-oldest', new Map());
+    cacheStorageMap.set('fs01-pwa-precache-prev-release', new Map([
+      [
+        'http://127.0.0.1:4173/assets/physics.worker-a1b2c3d4.js',
+        new Response('/* prev worker */', {
+          status: 200,
+          headers: { 'Content-Type': 'text/javascript; charset=utf-8' },
+        }),
+      ],
+    ]));
 
     const openCache = async (name: string) => {
       if (!cacheStorageMap.has(name)) cacheStorageMap.set(name, new Map());
@@ -377,14 +386,15 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
       expect(entry.init).toEqual({ credentials: 'same-origin', cache: 'reload' });
     }
 
-    // 2. Activate -> prunes stale cache and claims clients
+    // 2. Activate -> retains at most 1 preceding cache (two-gen buffer), prunes older caches, and claims clients
     const activatePromises: Promise<unknown>[] = [];
     for (const fn of listeners.get('activate') ?? []) {
       fn({ waitUntil: (p: Promise<unknown>) => activatePromises.push(p) });
     }
     await Promise.all(activatePromises);
     expect(claimCalled).toBe(true);
-    expect(cacheStorageMap.has('fs01-pwa-precache-stale-old')).toBe(false);
+    expect(cacheStorageMap.has('fs01-pwa-precache-stale-oldest')).toBe(false);
+    expect(cacheStorageMap.has('fs01-pwa-precache-prev-release')).toBe(true);
     expect(cacheStorageMap.get('fs01-pwa-precache-v0.8.0-0123456789abcdef')?.size).toBe(3);
 
     // 3. Go offline and test root navigation & subresource fetch
@@ -432,7 +442,179 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
       version: 'v0.8.0-0123456789abcdef',
       expectedCount: 3,
       cachedCount: 3,
+      maxRetainedPreviousCaches: 1,
+      retainedPreviousCaches: ['fs01-pwa-precache-prev-release'],
     });
+  });
+
+  it('HOST-03: retains immediately preceding hashed chunks across A->B upgrade while keeping navigation strictly on active version, then prunes A on B->C', async () => {
+    const template = readFileSync(join(PUBLIC_DIR, 'sw.js'), 'utf8');
+    const cacheStorageMap = new Map<string, Map<string, Response>>();
+    const originFiles = new Map<string, { body: string; contentType: string }>([
+      ['/index.html', { body: '<!doctype html><title>FS-01 vA</title>', contentType: 'text/html; charset=utf-8' }],
+      ['/assets/index-aaaa1111.js', { body: 'export const ver = "A";', contentType: 'text/javascript; charset=utf-8' }],
+      ['/assets/physics.worker-aaaa1111.js', { body: 'self.postMessage("worker-A");', contentType: 'text/javascript; charset=utf-8' }],
+      ['/assets/fs01_wasm_bg-aaaa1111.wasm', { body: 'WASM-A', contentType: 'application/wasm' }],
+      ['/assets/manifest.v1.json', { body: '{"ver":"A"}', contentType: 'application/json' }],
+    ]);
+
+    const openCache = async (name: string) => {
+      if (!cacheStorageMap.has(name)) cacheStorageMap.set(name, new Map());
+      const store = cacheStorageMap.get(name)!;
+      return {
+        async put(req: string | Request, res: Response) {
+          const key = typeof req === 'string' ? req : req.url;
+          store.set(key, res);
+        },
+        async match(req: string | Request) {
+          const rawKey = typeof req === 'string' ? req : req.url;
+          const cleanKey = rawKey.split('?')[0]!;
+          const found = store.get(rawKey) ?? store.get(cleanKey);
+          return found ? found.clone() : undefined;
+        },
+        async keys() {
+          return Array.from(store.keys()).map((url) => new Request(url));
+        },
+      };
+    };
+
+    const bootSw = (version: string, assets: string[]) => {
+      const injected = injectPrecacheManifest(template, { version, assets });
+      const listeners = new Map<string, Array<(e: any) => void>>();
+      const sandbox: Record<string, unknown> = {
+        URL,
+        Request,
+        Response,
+        Headers,
+        Set,
+        Promise,
+        Array,
+        Object,
+        Error,
+        caches: {
+          open: openCache,
+          keys: async () => Array.from(cacheStorageMap.keys()),
+          delete: async (k: string) => cacheStorageMap.delete(k),
+        },
+        fetch: async (input: string | Request) => {
+          const rawUrl = typeof input === 'string' ? input : input.url;
+          const pathname = new URL(rawUrl).pathname;
+          const file = originFiles.get(pathname);
+          if (!file) {
+            return new Response('Not Found', { status: 404, statusText: 'Not Found' });
+          }
+          return new Response(file.body, {
+            status: 200,
+            headers: { 'Content-Type': file.contentType },
+          });
+        },
+        location: { origin: 'http://127.0.0.1:4173' },
+        addEventListener: (type: string, fn: (e: any) => void) => {
+          if (!listeners.has(type)) listeners.set(type, []);
+          listeners.get(type)!.push(fn);
+        },
+        skipWaiting: async () => undefined,
+        clients: { claim: async () => undefined },
+      };
+      sandbox.self = sandbox;
+      vm.runInNewContext(injected, sandbox);
+
+      const triggerLifecycle = async (type: 'install' | 'activate') => {
+        const pending: Promise<unknown>[] = [];
+        for (const fn of listeners.get(type) ?? []) {
+          fn({ waitUntil: (p: Promise<unknown>) => pending.push(p) });
+        }
+        await Promise.all(pending);
+      };
+      const handleFetch = async (request: Request | Record<string, unknown>): Promise<Response> => {
+        let responsePromise: Promise<Response> | null = null;
+        for (const fn of listeners.get('fetch') ?? []) {
+          fn({
+            request,
+            respondWith: (p: Promise<Response>) => { responsePromise = p; },
+          });
+        }
+        expect(responsePromise).not.toBeNull();
+        return responsePromise!;
+      };
+      return { triggerLifecycle, handleFetch };
+    };
+
+    // Deploy A & activate
+    const swA = bootSw('v0.10.0-aaaa1111', Array.from(originFiles.keys()));
+    await swA.triggerLifecycle('install');
+    await swA.triggerLifecycle('activate');
+    expect(Array.from(cacheStorageMap.keys())).toEqual(['fs01-pwa-precache-v0.10.0-aaaa1111']);
+
+    // Deploy B: origin removes A's hashed chunks and publishes B's files
+    originFiles.clear();
+    originFiles.set('/index.html', { body: '<!doctype html><title>FS-01 vB</title>', contentType: 'text/html; charset=utf-8' });
+    originFiles.set('/assets/index-bbbb2222.js', { body: 'export const ver = "B";', contentType: 'text/javascript; charset=utf-8' });
+    originFiles.set('/assets/physics.worker-bbbb2222.js', { body: 'self.postMessage("worker-B");', contentType: 'text/javascript; charset=utf-8' });
+    originFiles.set('/assets/fs01_wasm_bg-bbbb2222.wasm', { body: 'WASM-B', contentType: 'application/wasm' });
+    originFiles.set('/assets/manifest.v1.json', { body: '{"ver":"B"}', contentType: 'application/json' });
+
+    const swB = bootSw('v0.10.1-bbbb2222', Array.from(originFiles.keys()));
+    await swB.triggerLifecycle('install');
+    await swB.triggerLifecycle('activate');
+
+    // Two-generation buffer: both A (previous) and B (active) exist
+    expect(Array.from(cacheStorageMap.keys())).toEqual([
+      'fs01-pwa-precache-v0.10.0-aaaa1111',
+      'fs01-pwa-precache-v0.10.1-bbbb2222',
+    ]);
+
+    // Already-open vA tab lazily requests vA worker & wasm chunks -> read-only fallback hits A cache with isolation headers!
+    const oldWorkerRes = await swB.handleFetch(
+      new Request('http://127.0.0.1:4173/assets/physics.worker-aaaa1111.js', { method: 'GET' }),
+    );
+    expect(oldWorkerRes.status).toBe(200);
+    expect(hasIsolationHeaders(oldWorkerRes.headers)).toBe(true);
+    expect(await oldWorkerRes.text()).toBe('self.postMessage("worker-A");');
+
+    const oldWasmRes = await swB.handleFetch(
+      new Request('http://127.0.0.1:4173/assets/fs01_wasm_bg-aaaa1111.wasm', { method: 'GET' }),
+    );
+    expect(oldWasmRes.status).toBe(200);
+    expect(hasIsolationHeaders(oldWasmRes.headers)).toBe(true);
+    expect(await oldWasmRes.text()).toBe('WASM-A');
+
+    // Strictly read-only: vB cache must NOT be polluted by vA hashed chunks
+    expect(cacheStorageMap.get('fs01-pwa-precache-v0.10.1-bbbb2222')?.has('http://127.0.0.1:4173/assets/physics.worker-aaaa1111.js')).toBe(false);
+
+    // Document navigation MUST ALWAYS use active vB cache, never vA
+    const navRes = await swB.handleFetch({
+      url: 'http://127.0.0.1:4173/',
+      method: 'GET',
+      mode: 'navigate',
+      destination: 'document',
+    });
+    expect(navRes.status).toBe(200);
+    expect(await navRes.text()).toContain('FS-01 vB');
+
+    // Mutable /assets/manifest.v1.json MUST ALWAYS serve active vB
+    const manifestRes = await swB.handleFetch(
+      new Request('http://127.0.0.1:4173/assets/manifest.v1.json', { method: 'GET' }),
+    );
+    expect(await manifestRes.text()).toBe('{"ver":"B"}');
+
+    // Deploy C -> A is pruned, only B (previous) + C (active) remain; missing A chunk returns 404 (never cached)
+    originFiles.clear();
+    originFiles.set('/index.html', { body: '<!doctype html><title>FS-01 vC</title>', contentType: 'text/html; charset=utf-8' });
+    originFiles.set('/assets/physics.worker-cccc3333.js', { body: 'self.postMessage("worker-C");', contentType: 'text/javascript; charset=utf-8' });
+    const swC = bootSw('v0.10.2-cccc3333', Array.from(originFiles.keys()));
+    await swC.triggerLifecycle('install');
+    await swC.triggerLifecycle('activate');
+
+    expect(Array.from(cacheStorageMap.keys())).toEqual([
+      'fs01-pwa-precache-v0.10.1-bbbb2222',
+      'fs01-pwa-precache-v0.10.2-cccc3333',
+    ]);
+    const expiredChunkRes = await swC.handleFetch(
+      new Request('http://127.0.0.1:4173/assets/physics.worker-aaaa1111.js', { method: 'GET' }),
+    );
+    expect(expiredChunkRes.status).toBe(404);
+    expect(cacheStorageMap.get('fs01-pwa-precache-v0.10.2-cccc3333')?.has('http://127.0.0.1:4173/assets/physics.worker-aaaa1111.js')).toBe(false);
   });
 
   it('guards runtime cache.put against 206, Range, Vary: *, non-static paths, and QuotaExceededError', async () => {

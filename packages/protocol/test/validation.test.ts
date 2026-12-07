@@ -18,6 +18,10 @@ describe('protocol runtime validation', () => {
     const pairs = createTransferableBufferPairs();
     const init = makeInit({ mode: 'transferable', core: pairs.core, extension: pairs.extension });
     expect(validatePhysicsInit(init)).toBe(init);
+    expect(validatePhysicsInit({ ...init, autoStartClock: false }).autoStartClock).toBe(false);
+    expect(validatePhysicsInit({ ...init, autoStartClock: true }).autoStartClock).toBe(true);
+    expect(() => validatePhysicsInit({ ...init, autoStartClock: 'false' })).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
     expect(() => validatePhysicsInit({ ...init, protocolVersion: 4 })).toThrowError(
       expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }));
     expect(() => validatePhysicsInit({ ...init, epoch: 0 })).toThrowError(

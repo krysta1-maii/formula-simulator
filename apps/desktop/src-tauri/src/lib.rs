@@ -10,6 +10,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State, WindowEvent};
 
+use crate::episode_host::EpisodeHostState;
 use crate::error::DesktopError;
 use crate::sweep_host::SweepHostState;
 
@@ -170,22 +171,26 @@ fn fs01_finish_smoke(
 
 pub fn run_with_start_time(started_at: Instant) {
     let sweep_state = Arc::new(SweepHostState::default());
+    let episode_state = Arc::new(EpisodeHostState::default());
     let metrics = Arc::new(ProcessMetrics {
         started_at,
         milestones: Mutex::new(MilestoneRecord::default()),
     });
 
     let sweep_for_events = Arc::clone(&sweep_state);
+    let episode_for_events = Arc::clone(&episode_state);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(sweep_state)
+        .manage(episode_state)
         .manage(metrics)
         .on_window_event(move |window, event| match event {
             WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
                 if window.label() == "main" =>
             {
                 sweep_for_events.cancel_all();
+                episode_for_events.cancel_all();
             }
             _ => {}
         })
@@ -199,6 +204,7 @@ pub fn run_with_start_time(started_at: Instant) {
             sweep_host::fs01_sweep_export_parquet,
             preset_compare_host::fs01_run_preset_comparison,
             episode_host::fs01_solve_episode_bundle,
+            episode_host::fs01_cancel_episode_bundle,
             file_io::fs01_open_replay_file,
             file_io::fs01_open_setup_json,
             file_io::fs01_save_binary_file,

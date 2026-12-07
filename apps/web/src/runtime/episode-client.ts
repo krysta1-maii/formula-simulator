@@ -23,13 +23,13 @@ import {
   type EpisodeExportReplayRequest,
   type EpisodeProgressChunk,
   type EpisodeSolveRequest,
-  type PhysicsInit,
   type ProtocolErrorCode,
   type ReplayExportResult,
   type RigConfigV3,
   type SelfTestExpected,
   type SelfTestReport,
   type WorkerEndpoint,
+  type WorkerInitPayload,
   type WorkerRequest,
   type WorkerRequestType,
   type WorkerResponse,
@@ -397,10 +397,28 @@ export function createEpisodeWorkerClient(
     endpoint = target;
     target.onmessage = (event) => handleMessage(event.data);
     target.onerror = (event) => {
+      const rawMsg = event?.message || '';
+      const isColdLoadError = !initialized && (
+        rawMsg.length === 0
+        || /\b404\b|not\s+found|failed\s+to\s+fetch|failed\s+to\s+load|importing\s+a\s+module|script\s+error|networkerror/i.test(rawMsg)
+      );
       failAll(
-        new ProtocolException('E_INTERNAL', event?.message || 'Episode worker error', {
-          cause: event?.error ?? event,
-        }),
+        isColdLoadError
+          ? new ProtocolException(
+              'E_WASM_INIT',
+              '检测到新版本已就绪，请先导出保存当前实验后刷新页面',
+              {
+                fatal: false,
+                details: {
+                  staleVersionRecovery: true,
+                  originalMessage: rawMsg || 'Episode worker failed to load',
+                },
+                cause: event?.error ?? event,
+              },
+            )
+          : new ProtocolException('E_INTERNAL', rawMsg || 'Episode worker error', {
+              cause: event?.error ?? event,
+            }),
       );
     };
     target.onmessageerror = () => {
@@ -471,7 +489,7 @@ export function createEpisodeWorkerClient(
       const core1 = new ArrayBuffer(CORE_FRAME_BYTE_LENGTH);
       const ext0 = new ArrayBuffer(FRAME_EXTENSION_BYTE_LENGTH);
       const ext1 = new ArrayBuffer(FRAME_EXTENSION_BYTE_LENGTH);
-      const initPayload: PhysicsInit = {
+      const initPayload: WorkerInitPayload = {
         protocolVersion: 5,
         sessionId,
         epoch,
@@ -479,6 +497,7 @@ export function createEpisodeWorkerClient(
         stepHz: 500,
         seed: 0,
         recordReplay: false,
+        autoStartClock: false,
         transport: {
           mode: 'transferable',
           core: [core0, core1],

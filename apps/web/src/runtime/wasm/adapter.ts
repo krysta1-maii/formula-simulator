@@ -12,11 +12,11 @@ import {
   type BackendCommand, type BackendReady, type CommandAck, type ConfigAck, type ConfigWarning,
   type EpisodeCancelAck, type EpisodeProgressChunk, type EpisodeSolveComplete,
   type EpisodeSolveRequest,
-  type InputAck, type OpenReplayRequest, type PhysicsInit, type ProtocolErrorCode,
+  type InputAck, type OpenReplayRequest, type ProtocolErrorCode,
   type ReplayClosedPayload, type ReplayExportResult, type ReplaySeriesData, type ReplaySessionInfo,
   type RevisionToken, type RigConfigV3, type SelfTestReport, type StaticFeatures,
   type SweepApplyAck, type SweepRequestV1, type SweepResultV1, type TelemetrySamplesPayload,
-  type TelemetrySnapshotV1, type TrimResponse, type WorkerRequest,
+  type TelemetrySnapshotV1, type TrimResponse, type WorkerInitPayload, type WorkerRequest,
 } from '@fs01/protocol';
 import type { PhysicsWorkerAdapter } from '../worker-runtime';
 import {
@@ -124,6 +124,8 @@ interface InstanceInfo {
 export interface WasmPhysicsAdapterOptions {
   /** Test and non-browser hosts may supply bytes or an already initialized binding module. */
   loadBindings?: () => Promise<WasmBindings>;
+  /** Optional listener invoked whenever the realtime clock running state changes. */
+  onRunningChange?: (running: boolean) => void;
 }
 
 export interface WasmSweepIdentity {
@@ -134,6 +136,8 @@ export interface WasmSweepIdentity {
 export interface WasmPhysicsAdapter extends PhysicsWorkerAdapter {
   /** Runs bounded wall-clock scheduling without JSON or frame allocation. */
   advance(frameDtSeconds: number): number;
+  /** Returns true when the live realtime stepping clock is active. */
+  isClockRunning(): boolean;
   /** Returns the current playback rate scaling factor in [0.05, 2.0]. */
   getPlaybackRate(): number;
   /** Drains any newly committed 100 Hz telemetry samples without drops. */
@@ -262,20 +266,24 @@ export function getProductionBindings(): Promise<WasmBindings> {
 }
 
 export function createWasmPhysicsAdapter(options: WasmPhysicsAdapterOptions = {}): WasmPhysicsAdapter {
-  return new RealWasmPhysicsAdapter(options.loadBindings ?? getProductionBindings);
+  return new RealWasmPhysicsAdapter(
+    options.loadBindings ?? getProductionBindings,
+    options.onRunningChange ?? null,
+  );
 }
 
 class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   private readonly loadBindings: () => Promise<WasmBindings>;
+  private readonly onRunningChange: ((running: boolean) => void) | null;
   private bindings: WasmBindings | null = null;
   private handle: number | null = null;
-  private initData: PhysicsInit | null = null;
+  private initData: WorkerInitPayload | null = null;
   private info: InstanceInfo | null = null;
   private memory: WebAssembly.Memory | null = null;
   private memoryBuffer: ArrayBuffer | null = null;
   private memoryView: Uint8Array | null = null;
   private initializing = false;
-  private running = true;
+  private running = false;
   private playbackRate = 1;
   private replaySessionId: string | null = null;
   private replayInfo: ReplaySessionInfo | null = null;
@@ -301,11 +309,24 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   private readonly cancelledEpisodeEpochs = new Set<number>();
   private readonly preemptedEpisodeEpochs = new Set<number>();
 
-  constructor(loadBindings: () => Promise<WasmBindings>) {
+  constructor(
+    loadBindings: () => Promise<WasmBindings>,
+    onRunningChange: ((running: boolean) => void) | null = null,
+  ) {
     this.loadBindings = loadBindings;
+    this.onRunningChange = onRunningChange;
   }
 
-  async initialize(init: PhysicsInit): Promise<BackendReady> {
+  private setRunning(next: boolean): void {
+    this.running = next;
+    this.onRunningChange?.(next);
+  }
+
+  isClockRunning(): boolean {
+    return this.handle !== null && this.running;
+  }
+
+  async initialize(init: WorkerInitPayload): Promise<BackendReady> {
     if (this.initializing || this.handle !== null) {
       throw new ProtocolException('E_BUSY', 'WASM adapter is already initialized');
     }
@@ -332,7 +353,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       this.handle = createdHandle;
       this.initData = init;
       this.info = info;
-      this.running = true;
+      this.setRunning(init.autoStartClock !== false);
       this.playbackRate = validatePlaybackRate(init.config.view.playbackRate, 'init.config.view.playbackRate');
       this.lastTelemetryExperimentHash = info.ack.experimentConfigHash;
       this.pendingTelemetryReset = false;
@@ -365,6 +386,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       this.handle = null;
       this.initData = null;
       this.info = null;
+      this.setRunning(false);
       this.playbackRate = 1;
       this.replaySessionId = null;
       this.replayInfo = null;
@@ -570,7 +592,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     this.handle = null;
     this.initData = null;
     this.info = null;
-    this.running = false;
+    this.setRunning(false);
     this.playbackRate = 1;
     this.replaySessionId = null;
     this.replayInfo = null;
@@ -1004,14 +1026,14 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     switch (command) {
       case 'play': case 'resume':
         this.refreshInfo(context);
-        this.running = true;
+        this.setRunning(true);
         break;
       case 'pause':
         this.refreshInfo(context);
-        this.running = false;
+        this.setRunning(false);
         break;
       case 'stepForward': {
-        this.running = false;
+        this.setRunning(false);
         const stepHz = this.info?.stepHz;
         if (!stepHz) throw new ProtocolException('E_NOT_READY', 'WASM step rate is unavailable');
         this.call(context.bindings, 'step', true,
@@ -1158,7 +1180,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     this.replayWasRunning = this.running;
     this.replaySessionId = replaySessionId;
     this.replayInfo = info;
-    this.running = false;
+    this.setRunning(false);
     this.refreshInfo(context);
     return info;
   }
@@ -1192,7 +1214,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     this.replayWasRunning = this.running;
     this.replaySessionId = replaySessionId;
     this.replayInfo = info;
-    this.running = false;
+    this.setRunning(false);
     this.refreshInfo(context);
     return info;
   }
@@ -1246,7 +1268,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     } finally {
       this.replaySessionId = null;
       this.replayInfo = null;
-      this.running = restoredRunning;
+      this.setRunning(restoredRunning);
       this.replayWasRunning = false;
     }
   }
