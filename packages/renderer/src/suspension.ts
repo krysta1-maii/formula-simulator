@@ -50,7 +50,7 @@ import {
   vec3,
 } from 'three/tsl';
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
-import type { GeometryTier, SetupV3, SpecV3 } from '@fs01/protocol';
+import type { GeometryTier, SpecV3, TrackSetupRenderSnapshot } from '@fs01/protocol';
 import type { ForceVisualizationLayers, LifecycleTrackerLike } from './types';
 import { REF_DIMS, type BodyDeformUniforms } from './shaders/bodyDeform';
 import { cloneNodeMaterialWithPbr } from './materials';
@@ -598,7 +598,12 @@ export interface SuspensionAssembly {
   setCompoundColor(hex: number): void;
   updateDims(spec: SpecV3): void;
   applyView(view: SuspensionView): void;
-  applyFrame(core: Float64Array, ext: Float64Array, bodyMatrix: Matrix4, setup?: Partial<SetupV3> | null): void;
+  applyFrame(
+    core: Float64Array,
+    ext: Float64Array,
+    bodyMatrix: Matrix4,
+    setup?: Partial<TrackSetupRenderSnapshot> | null,
+  ): void;
   getInternalSamplePoints(spec: SpecV3, rockerAngles?: readonly number[]): Float32Array;
   getAllInternalGeometrySamplePoints(
     spec: SpecV3,
@@ -900,7 +905,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
 
   // ---- dynamic state & preallocated scratch (zero per-frame heap allocations) ----------------------------
   let spec: SpecV3 = opts.spec;
-  let lastSetup: Partial<SetupV3> | null = null;
+  let lastSetup: Partial<TrackSetupRenderSnapshot> | null = null;
   let lastDryMass = Number.NaN;
   let lastTf = Number.NaN;
   let lastTr = Number.NaN;
@@ -911,7 +916,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   let lastArbRear = Number.NaN;
   let hasLiveFrame = false;
 
-  const syncBarReferenceParams = (s: SpecV3, setup?: Partial<SetupV3> | null): void => {
+  const syncBarReferenceParams = (s: SpecV3, setup?: Partial<TrackSetupRenderSnapshot> | null): void => {
     const dm = s.dryMass;
     const tf = s.trackFront;
     const tr = s.trackRear;
@@ -1128,7 +1133,12 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
 
   const rotorR = REF_WHEEL.R * 0.465;
 
-  const applyFrameInternal = (core: Float64Array, _ext: Float64Array, bodyM: Matrix4, setup?: Partial<SetupV3> | null): void => {
+  const applyFrameInternal = (
+    core: Float64Array,
+    _ext: Float64Array,
+    bodyM: Matrix4,
+    setup?: Partial<TrackSetupRenderSnapshot> | null,
+  ): void => {
     if (setup !== undefined) {
       lastSetup = setup ?? null;
     }
@@ -1463,7 +1473,12 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     applyFrameInternal(staticCore, staticExt, identityM);
   };
 
-  const applyFrame = (core: Float64Array, ext: Float64Array, bodyM: Matrix4, setup?: Partial<SetupV3> | null): void => {
+  const applyFrame = (
+    core: Float64Array,
+    ext: Float64Array,
+    bodyM: Matrix4,
+    setup?: Partial<TrackSetupRenderSnapshot> | null,
+  ): void => {
     hasLiveFrame = true;
     applyFrameInternal(core, ext, bodyM, setup);
   };

@@ -555,20 +555,35 @@ describe('R3.1-3 steering wheel rotation, texture wiring, shadows & merged text 
     expect((car.suspension.meshes.tyres.material as any).bumpMap).toBe(mockBump);
     expect((car.suspension.meshes.cvBoots.material as any).bumpMap).toBe(mockBump);
 
-    // Steering wheel rotates around column X axis proportional to steerDeg and shifts with dFront.
+    // Steering wheel rotates around column X axis strictly from solved front wheel quaternions
+    // (never uncommitted draft config.input.steerDeg) and shifts with dFront.
     const { core, ext } = syntheticFrame(SPEC0, { frameSeq: 1 });
-    car.applyFrame(core, ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: 15 } } as unknown as RigConfigV3);
-    expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(-15 * (Math.PI / 180) * STEERING_WHEEL_RATIO, 9);
-    car.applyFrame(core, ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: -12 } } as unknown as RigConfigV3);
-    expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(12 * (Math.PI / 180) * STEERING_WHEEL_RATIO, 9);
-    // Live excitation fallback (config.input.steerDeg === 0, FL wheel_quat carries yaw + pitch/roll):
-    // verify right-handed atan2(-R20, R00) extracts exact +10 deg steer (with non-zero x*z).
-    const flSteerQ = new Quaternion().setFromEuler(new Euler(0.2, 10 * (Math.PI / 180), 0.15, 'YZX'));
     const qOff = CORE_FRAME_OFFSETS['wheel_quat']!;
-    core[qOff] = flSteerQ.w;
-    core[qOff + 1] = flSteerQ.x;
-    core[qOff + 2] = flSteerQ.y;
-    core[qOff + 3] = flSteerQ.z;
+    const setFrontWheelQuats = (q: Quaternion): void => {
+      for (let wi = 0; wi < 2; wi += 1) {
+        core[qOff + wi * 4] = q.w;
+        core[qOff + wi * 4 + 1] = q.x;
+        core[qOff + wi * 4 + 2] = q.y;
+        core[qOff + wi * 4 + 3] = q.z;
+      }
+    };
+    // Straight wheels with draft input.steerDeg=15 -> steering wheel MUST remain at 0.
+    car.applyFrame(core, ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: 15 } } as unknown as RigConfigV3);
+    expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(0, 9);
+
+    // +15 deg front wheels with conflicting draft steerDeg=-18 -> exact +15 deg wheel rotation.
+    setFrontWheelQuats(new Quaternion().setFromEuler(new Euler(0, 15 * (Math.PI / 180), 0, 'YZX')));
+    car.applyFrame(core, ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: -18 } } as unknown as RigConfigV3);
+    expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(-15 * (Math.PI / 180) * STEERING_WHEEL_RATIO, 9);
+
+    // -12 deg front wheels -> exact -12 deg wheel rotation.
+    setFrontWheelQuats(new Quaternion().setFromEuler(new Euler(0, -12 * (Math.PI / 180), 0, 'YZX')));
+    car.applyFrame(core, ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: 0 } } as unknown as RigConfigV3);
+    expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(12 * (Math.PI / 180) * STEERING_WHEEL_RATIO, 9);
+
+    // Front wheel quaternions carrying yaw + pitch/roll: verify right-handed atan2(-R20, R00)
+    // extracts exact +10 deg steer (with non-zero x*z).
+    setFrontWheelQuats(new Quaternion().setFromEuler(new Euler(0.2, 10 * (Math.PI / 180), 0.15, 'YZX')));
     car.applyFrame(core, ext, { setup: { tireCompound: 'C3' }, input: { steerDeg: 0 } } as unknown as RigConfigV3);
     expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(-10 * (Math.PI / 180) * STEERING_WHEEL_RATIO, 9);
     car.updateDims({ ...SPEC0, wheelbase: 3.8 } as SpecV3);

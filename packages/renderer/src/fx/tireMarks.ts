@@ -53,6 +53,7 @@ export function isSlipTireStatus(code: number): boolean {
 export interface TireMarksUpdateInput {
   frameSeq: number;
   dtS: number;
+  seekDiscontinuity?: boolean | undefined;
   venue: Venue;
   tireWidthF: number;
   tireWidthR: number;
@@ -171,6 +172,14 @@ export class TireMarksFx {
       return;
     }
 
+    const isSeekReset =
+      Boolean(input.seekDiscontinuity)
+      || (Number.isFinite(input.dtS) && input.dtS < -1e-6);
+    if (isSeekReset) {
+      this.reset();
+      this.lastFrameSeq = input.frameSeq;
+      return;
+    }
     if (this.lastFrameSeq >= 0 && input.frameSeq < this.lastFrameSeq) {
       this.reset();
     }

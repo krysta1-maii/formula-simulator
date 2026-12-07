@@ -17,6 +17,13 @@ export const CAMERA_PHI_MAX = Math.PI / 2;
 export const CAMERA_ORTHO_DISTANCE = 12;
 export const CAMERA_CAR_REF_Y = 0.55;
 
+/** Angular convergence tolerance (rad) for demand-driven camera idle settling (~0.0057°). */
+export const CAMERA_SETTLE_ANGLE_EPS = 1e-4;
+/** Relative logarithmic zoom tolerance for demand-driven camera idle settling (~0.01%). */
+export const CAMERA_SETTLE_ZOOM_REL_EPS = 1e-4;
+/** Squared world-space target tolerance (m²) for demand-driven camera idle settling (0.1 mm). */
+export const CAMERA_SETTLE_TARGET_SQ_EPS = 1e-8;
+
 interface CameraPresetDef {
   readonly theta: number;
   readonly phi: number;
@@ -120,6 +127,7 @@ export class CameraController implements CameraControllerHandle {
   private _dragging = false;
   private reducedMotion: boolean;
   private transition: CameraTransition | null = null;
+  private poseRevision = 0;
 
   private viewportWidth: number;
   private viewportHeight: number;
@@ -342,6 +350,40 @@ export class CameraController implements CameraControllerHandle {
     return [tx, base[1], base[2]];
   }
 
+  private bumpPoseRevision(): void {
+    this.poseRevision += 1;
+  }
+
+  getPoseRevision(): number {
+    return this.poseRevision;
+  }
+
+  /**
+   * Returns `true` when the camera has no active pointer drag, preset transition, auto-rotate,
+   * or residual damping error beyond sub-pixel tolerances — allowing upper layers to hibernate
+   * GPU submissions while paused and wake with zero latency on interaction.
+   */
+  isSettled(): boolean {
+    if (this._dragging) return false;
+    if (this.transition !== null) return false;
+    if (this.autoRotate && !this.reducedMotion) return false;
+    if (Math.abs(shortestAngle(this.theta, this.goalTheta)) >= CAMERA_SETTLE_ANGLE_EPS) {
+      return false;
+    }
+    if (Math.abs(this.phi - this.goalPhi) >= CAMERA_SETTLE_ANGLE_EPS) {
+      return false;
+    }
+    const safeZoom = Math.max(1e-6, this.zoom);
+    const safeGoalZoom = Math.max(1e-6, this.goalZoom);
+    if (Math.abs(Math.log(safeZoom / safeGoalZoom)) >= CAMERA_SETTLE_ZOOM_REL_EPS) {
+      return false;
+    }
+    if (this.target.distanceToSquared(this.goalTarget) >= CAMERA_SETTLE_TARGET_SQ_EPS) {
+      return false;
+    }
+    return true;
+  }
+
   setProjection(projection: CameraProjection, opts: { silent?: boolean } = {}): void {
     const changed = this._projection !== projection;
     this._projection = projection;
@@ -351,8 +393,11 @@ export class CameraController implements CameraControllerHandle {
       this.updatePerspectiveFrustum();
     }
     this.applyCameraPose();
-    if (changed && !opts.silent) {
-      this.notify('projection');
+    if (changed) {
+      this.bumpPoseRevision();
+      if (!opts.silent) {
+        this.notify('projection');
+      }
     }
   }
 
@@ -365,6 +410,7 @@ export class CameraController implements CameraControllerHandle {
     this.clampTarget(this.target);
     this.clampTarget(this.goalTarget);
     this.applyCameraPose();
+    this.bumpPoseRevision();
     this.notify('mode');
   }
 
@@ -433,6 +479,7 @@ export class CameraController implements CameraControllerHandle {
       };
     }
 
+    this.bumpPoseRevision();
     this.notify('preset');
   }
 
@@ -525,6 +572,7 @@ export class CameraController implements CameraControllerHandle {
       if (this._projection === 'orthographic') this.updateOrthoFrustum();
     }
     this.applyCameraPose();
+    this.bumpPoseRevision();
   }
 
   getSafeArea(): CameraSafeAreaRect {
@@ -567,10 +615,15 @@ export class CameraController implements CameraControllerHandle {
       if (this._projection === 'orthographic') this.updateOrthoFrustum();
     }
     this.applyCameraPose();
+    this.bumpPoseRevision();
   }
 
   setAutoRotate(enabled: boolean): void {
-    this.autoRotate = Boolean(enabled) && !this.reducedMotion;
+    const next = Boolean(enabled) && !this.reducedMotion;
+    if (next !== this.autoRotate) {
+      this.bumpPoseRevision();
+    }
+    this.autoRotate = next;
     if (this.autoRotate && this._preset) {
       this._preset = null;
       this.notify('orbit');
@@ -585,6 +638,7 @@ export class CameraController implements CameraControllerHandle {
       this.autoRotate = false;
       this.goalTheta = this.theta;
     }
+    this.bumpPoseRevision();
   }
 
   /**
@@ -592,7 +646,11 @@ export class CameraController implements CameraControllerHandle {
    * and auto-rotate are paused so user orbit/pan gestures are never fought.
    */
   setDragging(dragging: boolean): void {
-    this._dragging = Boolean(dragging);
+    const next = Boolean(dragging);
+    if (next !== this._dragging) {
+      this._dragging = next;
+      this.bumpPoseRevision();
+    }
   }
 
   private cancelTransition(): void {
@@ -624,12 +682,14 @@ export class CameraController implements CameraControllerHandle {
     this.markManual();
     this.goalTheta += dTheta;
     this.goalPhi = clamp(this.goalPhi + dPhi, CAMERA_PHI_MIN, CAMERA_PHI_MAX);
+    this.bumpPoseRevision();
   }
 
   zoomBy(scale: number): void {
     if (!Number.isFinite(scale) || scale <= 0) return;
     this.markManual();
     this.goalZoom = clamp(this.goalZoom * scale, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
+    this.bumpPoseRevision();
   }
 
   /**
@@ -663,6 +723,7 @@ export class CameraController implements CameraControllerHandle {
     this.tmpDir.copy(this.tmpCursor).sub(this.tmpOrigin);
     if (this.tmpDir.lengthSq() < 1e-12) {
       this.goalZoom = after;
+      this.bumpPoseRevision();
       return;
     }
     this.tmpDir.normalize();
@@ -670,12 +731,14 @@ export class CameraController implements CameraControllerHandle {
     const denom = this.tmpDir.dot(this.tmpNormal);
     if (!Number.isFinite(denom) || Math.abs(denom) < 1e-8) {
       this.goalZoom = after;
+      this.bumpPoseRevision();
       return;
     }
     const distance =
       this.tmpPivot.copy(this.goalTarget).sub(this.tmpOrigin).dot(this.tmpNormal) / denom;
     if (!Number.isFinite(distance)) {
       this.goalZoom = after;
+      this.bumpPoseRevision();
       return;
     }
     this.tmpPivot.copy(this.tmpOrigin).addScaledVector(this.tmpDir, distance);
@@ -684,6 +747,7 @@ export class CameraController implements CameraControllerHandle {
     this.goalZoom = after;
     this.goalTarget.addScaledVector(this.tmpWorldDelta, 1 - ratio);
     this.clampTarget(this.goalTarget);
+    this.bumpPoseRevision();
   }
 
   panBy(dx: number, dy: number): void {
@@ -696,10 +760,12 @@ export class CameraController implements CameraControllerHandle {
       .addScaledVector(this.tmpRight, -dx * scale)
       .addScaledVector(this.tmpUp, dy * scale);
     this.clampTarget(this.goalTarget);
+    this.bumpPoseRevision();
   }
 
   update(dtS: number, _simAdvanceS = 0): void {
     const dt = Number.isFinite(dtS) ? Math.max(0, dtS) : 0;
+    const wasSettled = this.isSettled();
 
     if (this.transition) {
       const tr = this.transition;
@@ -722,7 +788,8 @@ export class CameraController implements CameraControllerHandle {
         this.goalZoom = tr.to.zoom;
         this.goalTarget.copy(tr.to.target);
       }
-    } else {
+      this.bumpPoseRevision();
+    } else if (!wasSettled) {
       this.headingLocked = false;
       if (this.autoRotate && !this.reducedMotion && !this._dragging) {
         this.goalTheta += dt * 0.115;
@@ -733,9 +800,26 @@ export class CameraController implements CameraControllerHandle {
       this.phi = lerp(this.phi, this.goalPhi, k);
       this.zoom = Math.exp(lerp(Math.log(this.zoom), Math.log(this.goalZoom), k));
       this.target.lerp(this.goalTarget, k);
-      if (this.target.distanceToSquared(this.goalTarget) < 1e-10) {
-        this.target.copy(this.goalTarget);
+
+      if (!this._dragging && !(this.autoRotate && !this.reducedMotion)) {
+        if (Math.abs(shortestAngle(this.theta, this.goalTheta)) < CAMERA_SETTLE_ANGLE_EPS) {
+          this.theta = this.goalTheta;
+        }
+        if (Math.abs(this.phi - this.goalPhi) < CAMERA_SETTLE_ANGLE_EPS) {
+          this.phi = this.goalPhi;
+        }
+        const safeZoom = Math.max(1e-6, this.zoom);
+        const safeGoalZoom = Math.max(1e-6, this.goalZoom);
+        if (Math.abs(Math.log(safeZoom / safeGoalZoom)) < CAMERA_SETTLE_ZOOM_REL_EPS) {
+          this.zoom = this.goalZoom;
+        }
+        if (this.target.distanceToSquared(this.goalTarget) < CAMERA_SETTLE_TARGET_SQ_EPS) {
+          this.target.copy(this.goalTarget);
+        }
       }
+      this.bumpPoseRevision();
+    } else {
+      this.headingLocked = false;
     }
 
     if (this._projection === 'orthographic') {
@@ -767,6 +851,11 @@ export class CameraController implements CameraControllerHandle {
   dispose(): void {
     this.transition = null;
     this._dragging = false;
+    this.autoRotate = false;
+    this.goalTheta = this.theta;
+    this.goalPhi = this.phi;
+    this.goalZoom = this.zoom;
+    this.goalTarget.copy(this.target);
   }
 }
 

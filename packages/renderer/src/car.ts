@@ -23,10 +23,20 @@ import {
 } from 'three/webgpu';
 import { attribute, float, select, texture, uv, vec3 } from 'three/tsl';
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
-import type { GeometryTier, RigConfigV3, SpecV3, ViewV3 } from '@fs01/protocol';
+import type {
+  GeometryTier,
+  RigConfigV3,
+  SpecV3,
+  TrackGeometrySnapshot,
+  TrackSetupRenderSnapshot,
+  ViewportObserverState,
+  ViewV3,
+} from '@fs01/protocol';
+import { extractFrontSteerRadFromFrame } from './canonicalize';
 import { isolateTransparentMrtNormal } from './postprocessing';
 import type {
   CarAssemblyHandle,
+  CarFrameSetupSource,
   CarFxAnchors,
   CarMechanicsPoints,
   ForceVisualizationLayers,
@@ -64,7 +74,7 @@ import {
 import { compoundColorHex, createSuspensionAssembly, type SuspensionAssembly } from './suspension';
 
 const DEG = Math.PI / 180;
-const RAD = 180 / Math.PI;
+const MAX_STEERING_RAD = 18 * DEG;
 
 /** Neutral active-aero absolute angles emitted by WASM `frame.rs:450-451`. */
 export const AERO_FRONT_BASE_RAD = -0.32;
@@ -289,9 +299,10 @@ export function countVisibleDrawCalls(root: any): number {
 export interface CreateCarOptions {
   readonly assets: CarAssetInput;
   readonly spec: SpecV3;
+  readonly initialSetup?: Partial<TrackSetupRenderSnapshot> | null;
   readonly materials?: PbrMaterialLibrary | null;
   readonly lifecycle?: LifecycleTrackerLike | null;
-  readonly initialView?: Partial<ViewV3>;
+  readonly initialView?: Partial<ViewV3> & Partial<ViewportObserverState>;
 }
 
 export interface CarBuildStats {
@@ -319,7 +330,8 @@ export interface CarAssembly extends CarAssemblyHandle {
     readonly radiators: Mesh;
   };
   readonly spec: SpecV3;
-  readonly view: ViewV3 | null;
+  readonly view: ViewV3 | ViewportObserverState | null;
+  setTrackGeometry(snapshot: TrackGeometrySnapshot): void;
   setBodyOpaque(opaque: boolean): void;
   getBodyOpaque(): boolean;
   getBuildStats(): CarBuildStats;
@@ -666,12 +678,18 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   };
   refreshAnchors();
 
-  let lastView: ViewV3 | null = null;
+  let lastView: ViewV3 | ViewportObserverState | null = null;
+  let lockedSetup: Partial<TrackSetupRenderSnapshot> | null = options.initialSetup
+    ? { ...options.initialSetup }
+    : null;
   const defaultView = { xray: false, showTires: true, showParts: true, ...(options.initialView ?? {}) } as ViewV3;
-  let opaqueBody = !Boolean(defaultView.xray);
+  let opaqueBody =
+    typeof options.initialView?.opaqueBody === 'boolean'
+      ? options.initialView.opaqueBody
+      : !Boolean(defaultView.xray);
   let forceLayers: ForceVisualizationLayers = {
-    elasticLayer: false,
-    linkageLayer: false,
+    elasticLayer: Boolean(options.initialView?.elasticLayer),
+    linkageLayer: Boolean(options.initialView?.linkageLayer),
   };
 
   const setXray = (fadeBody: boolean): void => {
@@ -699,7 +717,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   };
 
   const applyViewInternal = (
-    view: Pick<ViewV3, 'xray' | 'showTires'> &
+    view: Partial<Pick<ViewV3, 'xray' | 'showTires'>> &
       Partial<ForceVisualizationLayers> & { readonly opaqueBody?: boolean },
   ): void => {
     opaqueBody =
@@ -724,16 +742,11 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   applyViewInternal(defaultView);
 
   const bodyQ = new Quaternion();
-  const bodyQInv = new Quaternion();
-  const flWheelQ = new Quaternion();
   const aeroDeltaScratch: [number, number] = [0, 0];
   const off = {
-    frameSeq: CORE_FRAME_OFFSETS['frame_seq'] ?? 0,
     bodyPos: CORE_FRAME_OFFSETS['body_pos'] ?? 5,
     bodyQuat: CORE_FRAME_OFFSETS['body_quat'] ?? 8,
     wheelPos: CORE_FRAME_OFFSETS['wheel_pos'] ?? 22,
-    wheelQuat: CORE_FRAME_OFFSETS['wheel_quat'] ?? 34,
-    flap: FRAME_EXTENSION_OFFSETS['aero_flap_rad'] ?? 28,
   };
 
   const handle: CarAssembly = {
@@ -773,7 +786,24 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       suspension.updateDims(next);
       refreshAnchors();
     },
-    applyFrame(core: Float64Array, extension: Float64Array, config: RigConfigV3): void {
+    setTrackGeometry(snapshot: TrackGeometrySnapshot): void {
+      lockedSetup = {
+        fuelMass: snapshot.setup.fuelMass,
+        frontWeightPct: snapshot.setup.frontWeightPct,
+        cgHeight: snapshot.setup.cgHeight,
+        cgLateral: snapshot.setup.cgLateral,
+        arbFront: snapshot.setup.arbFront,
+        arbRear: snapshot.setup.arbRear,
+        tireCompound: snapshot.setup.tireCompound,
+      };
+      this.updateDims({ ...snapshot.spec });
+      suspension.setCompoundColor(compoundColorHex(lockedSetup.tireCompound ?? 'C3'));
+    },
+    applyFrame(
+      core: Float64Array,
+      extension: Float64Array,
+      source?: CarFrameSetupSource | RigConfigV3,
+    ): void {
       bodyPivot.position.set(core[off.bodyPos] ?? 0, core[off.bodyPos + 1] ?? 0, core[off.bodyPos + 2] ?? 0);
       // frame quaternion order [w,x,y,z] -> three (x,y,z,w)
       bodyQ.set(core[off.bodyQuat + 1] ?? 0, core[off.bodyQuat + 2] ?? 0, core[off.bodyQuat + 3] ?? 0, core[off.bodyQuat] ?? 1);
@@ -783,29 +813,18 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       decodeAeroFlapDeltaRad(core, extension, aeroDeltaScratch);
       uniforms.update(spec, aeroDeltaScratch);
 
-      // Drive steering wheel rotation around steering column axis from steerDeg (fallback to FL local yaw on live excitations).
-      let steerDeg = Number.isFinite(config?.input?.steerDeg) ? config.input.steerDeg : 0;
-      if (Math.abs(steerDeg) < 1e-4 && (core[off.frameSeq] ?? 0) > 0) {
-        flWheelQ.set(
-          core[off.wheelQuat + 1] ?? 0,
-          core[off.wheelQuat + 2] ?? 0,
-          core[off.wheelQuat + 3] ?? 0,
-          core[off.wheelQuat] ?? 1,
-        );
-        if (flWheelQ.lengthSq() > 1e-12) {
-          flWheelQ.normalize();
-          bodyQInv.copy(bodyQ).invert().multiply(flWheelQ);
-          const yaw = Math.atan2(
-            2 * (bodyQInv.w * bodyQInv.y - bodyQInv.x * bodyQInv.z),
-            1 - 2 * (bodyQInv.y * bodyQInv.y + bodyQInv.z * bodyQInv.z),
-          );
-          if (Number.isFinite(yaw)) steerDeg = Math.max(-18, Math.min(18, yaw * RAD));
-        }
-      }
-      steeringWheelMesh.rotation.x = -steerDeg * DEG * STEERING_WHEEL_RATIO;
+      // Derive steering wheel angle purely from solved front wheel quaternions relative to body_quat
+      // (zero dependency on uncommitted draft config.input.steerDeg).
+      const rawSteerRad = extractFrontSteerRadFromFrame(core);
+      const clampedSteerRad = Math.max(-MAX_STEERING_RAD, Math.min(MAX_STEERING_RAD, rawSteerRad));
+      steeringWheelMesh.rotation.x = -clampedSteerRad * STEERING_WHEEL_RATIO;
 
-      suspension.setCompoundColor(compoundColorHex(config?.setup?.tireCompound ?? 'C3'));
-      suspension.applyFrame(core, extension, bodyPivot.matrix, config?.setup ?? null);
+      const activeSetup =
+        source && typeof source === 'object' && 'setup' in source && source.setup
+          ? source.setup
+          : lockedSetup;
+      suspension.setCompoundColor(compoundColorHex(activeSetup?.tireCompound ?? 'C3'));
+      suspension.applyFrame(core, extension, bodyPivot.matrix, activeSetup ?? null);
       for (let i = 0; i < 4; i += 1) {
         const pos = rotors[i]!.position as unknown as [number, number, number];
         pos[0] = core[off.wheelPos + i * 3] ?? 0;
@@ -813,7 +832,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
         pos[2] = core[off.wheelPos + i * 3 + 2] ?? 0;
       }
     },
-    applyView(view: ViewV3): void {
+    applyView(view: ViewV3 | ViewportObserverState): void {
       lastView = view;
       applyViewInternal(view);
     },

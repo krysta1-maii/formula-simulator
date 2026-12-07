@@ -52,9 +52,14 @@ export interface VenueFrameInput {
   extension: Float64Array;
 }
 
+export type VenueOverlayView = Pick<
+  ViewV3,
+  'showLoads' | 'showTireForces' | 'showAeroCoP' | 'showCG'
+>;
+
 export interface VenueHandle {
   readonly root: any;
-  applyView(view: ViewV3): void;
+  applyView(view: VenueOverlayView): void;
   applyFrame(core: Float64Array, extension: Float64Array, spec: SpecV3): void;
   getDrawCallEstimate(): {
     rig: number;

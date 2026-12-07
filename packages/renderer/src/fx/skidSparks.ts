@@ -53,6 +53,7 @@ function seedFromSeqAndEmitter(frameSeq: number, emitter: number): number {
 export interface SkidSparksUpdateInput {
   frameSeq: number;
   dtS: number;
+  seekDiscontinuity?: boolean | undefined;
   wheelbase: number;
   bodyPos: readonly [number, number, number];
   bodyQuatWxyz: readonly [number, number, number, number];
@@ -152,6 +153,14 @@ export class SkidSparksFx {
       return;
     }
 
+    const isSeekReset =
+      Boolean(input.seekDiscontinuity)
+      || (Number.isFinite(input.dtS) && input.dtS < -1e-6);
+    if (isSeekReset) {
+      this.reset();
+      this.lastFrameSeq = input.frameSeq;
+      return;
+    }
     if (this.lastFrameSeq >= 0 && input.frameSeq < this.lastFrameSeq) {
       this.reset();
     }

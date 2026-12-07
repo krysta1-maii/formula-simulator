@@ -25,7 +25,12 @@
  * Uses Kay-Kajiya analytic ray-slab intersection directly in chassis-local space.
  */
 import { Matrix4, Vector3 } from 'three/webgpu';
-import type { SetupV3, SpecV3, SubsystemId } from '@fs01/protocol';
+import type {
+  SpecV3,
+  SubsystemId,
+  TrackGeometrySnapshot,
+  TrackSetupRenderSnapshot,
+} from '@fs01/protocol';
 import { REF_DIMS } from './shaders/bodyDeform';
 
 export const SUBSYSTEM_OBB_COUNT = 17;
@@ -61,7 +66,7 @@ export interface PickingStats {
  */
 export function buildSubsystemObbs(
   spec: SpecV3,
-  setup?: Partial<SetupV3> | null,
+  setup?: Partial<TrackSetupRenderSnapshot> | null,
   target?: SubsystemObb[],
 ): SubsystemObb[] {
   const wb = Number.isFinite(spec.wheelbase) ? spec.wheelbase : REF_DIMS.L;
@@ -269,12 +274,16 @@ export class AnalyticSubsystemPicker {
   private selectedSubsystem: SubsystemId | null = null;
   private readonly raycasterCalls = 0;
 
-  constructor(spec: SpecV3, setup?: Partial<SetupV3> | null) {
+  constructor(spec: SpecV3, setup?: Partial<TrackSetupRenderSnapshot> | null) {
     this.obbs = buildSubsystemObbs(spec, setup);
   }
 
-  updateDims(spec: SpecV3, setup?: Partial<SetupV3> | null): void {
+  updateDims(spec: SpecV3, setup?: Partial<TrackSetupRenderSnapshot> | null): void {
     buildSubsystemObbs(spec, setup, this.obbs);
+  }
+
+  updateFromSnapshot(snapshot: TrackGeometrySnapshot): void {
+    buildSubsystemObbs(snapshot.spec, snapshot.setup, this.obbs);
   }
 
   getObbs(): readonly SubsystemObb[] {

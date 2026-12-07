@@ -4,7 +4,8 @@ import {
   FRAME_EXTENSION_OFFSETS,
   type FrameView,
   type RigConfigV3,
-  type ViewV3,
+  type TrackGeometrySnapshot,
+  type Venue,
 } from '@fs01/protocol';
 import type {
   BrakeGlowHook,
@@ -12,6 +13,8 @@ import type {
   FrameTelemetryInput,
   FxControllerHandle,
   FxStats,
+  FxToggleView,
+  FxUpdateOptions,
   LifecycleTrackerLike,
 } from '../types';
 import { BrakeGlowFx } from './brakeGlow';
@@ -169,19 +172,36 @@ function copyTelemetryFromBuffers(
   out.aeroFlapRad[1] = extension[flap + 1] ?? 0;
 }
 
+function isRigConfigSource(
+  source: TrackGeometrySnapshot | RigConfigV3 | null | undefined,
+): source is RigConfigV3 {
+  return Boolean(
+    source
+      && typeof source === 'object'
+      && 'view' in source
+      && 'condition' in source
+      && source.view !== undefined
+      && source.condition !== undefined,
+  );
+}
+
 /**
- * Unified R3-4 FX controller.
+ * Unified R3-4 / v0.10.0 M2 FX controller.
  *
- * Strictly read-only consumer of `FrameView` and `ViewV3` toggles (`showBrakeGlow`, `showSparks`,
- * `showTireMarks`, `showAeroFlow`). Lazily allocates GPU resources only when enabled and disposes
- * them immediately on toggle-off or `dispose()` with zero physics or replay side effects.
+ * Strictly read-only consumer of `FrameView`/`FrameTelemetryInput`, locked `TrackGeometrySnapshot`,
+ * and pure visual FX toggles (`showBrakeGlow`, `showSparks`, `showTireMarks`, `showAeroFlow`).
+ * Lazily allocates GPU resources only when enabled and disposes them immediately on toggle-off or
+ * `dispose()` with zero physics or replay side effects.
  *
- * Playback gating (R3-F13):
- * - Automatically clears all sub-effects on `reset`/`seek` (`simTime < lastSimTime - 1e-6`,
- *   `lastSimTime > 0 && simTime === 0`, or non-contiguous jump `simTime - lastSimTime > 0.25`).
- * - Drives all particle emission, aging, tire-mark fading, and streamline phase strictly from
- *   `simDt = Math.max(0, simTime - lastSimTime)` (zero wall-clock fallback; `simDt === 0` or
- *   `frameSeq === lastFrameSeq` freezes all dynamic FX state cleanly).
+ * Seek-safe playback semantics:
+ * - `brakeGlow` is strictly instantaneously driven by current frame `brake_disc_temp_c` and is
+ *   NEVER disturbed or cleared by seeks/jumps.
+ * - `aeroStreamlines` evaluates phase analytically/deterministically from `simTime` (plus optional
+ *   steady-trim high-speed preview) and NEVER vanishes or flickers on `±10ms` steps, reverse scrub,
+ *   or pause freeze.
+ * - Transient history particles (`skidSparks`, `tireMarks` smoke) emit & evolve ONLY during
+ *   continuous forward playback (`simAdvanceS > 0`) and cleanly reset in-place (zero GPU buffer
+ *   growth/leak) on backward seek, reset-to-zero, or non-contiguous jump.
  */
 export class FxController implements FxControllerHandle {
   readonly root: Group;
@@ -196,12 +216,13 @@ export class FxController implements FxControllerHandle {
   private readonly skidSparksInputScratch: SkidSparksUpdateInput;
   private readonly tireMarksInputScratch: TireMarksUpdateInput;
   private readonly aeroStreamlinesInputScratch: AeroStreamlinesUpdateInput;
+  private lockedGeometry: TrackGeometrySnapshot | null = null;
   private lastSimTime: number | null = null;
   private lastFrameSeq: number | null = null;
   private disposed = false;
 
   constructor(
-    initialView: Pick<ViewV3, 'showBrakeGlow' | 'showSparks' | 'showTireMarks' | 'showAeroFlow'>,
+    initialView: FxToggleView,
     options: FxControllerOptions = {},
   ) {
     this.root = new Group();
@@ -212,6 +233,7 @@ export class FxController implements FxControllerHandle {
     this.skidSparksInputScratch = {
       frameSeq: 0,
       dtS: 0,
+      seekDiscontinuity: false,
       wheelbase: 3.4,
       bodyPos: t.bodyPos,
       bodyQuatWxyz: t.bodyQuatWxyz,
@@ -223,6 +245,7 @@ export class FxController implements FxControllerHandle {
     this.tireMarksInputScratch = {
       frameSeq: 0,
       dtS: 0,
+      seekDiscontinuity: false,
       venue: 'rig',
       tireWidthF: 0.28,
       tireWidthR: 0.375,
@@ -237,6 +260,8 @@ export class FxController implements FxControllerHandle {
     this.aeroStreamlinesInputScratch = {
       simTime: 0,
       dtS: 0,
+      wallDtS: 0,
+      steadyTrimFlowPreview: false,
       wheelbase: 3.4,
       trackFront: 1.6,
       trackRear: 1.51,
@@ -261,7 +286,18 @@ export class FxController implements FxControllerHandle {
     return this.brakeGlow.getHook();
   }
 
-  applyView(view: ViewV3): void {
+  setTrackGeometry(snapshot: TrackGeometrySnapshot): void {
+    if (this.disposed) return;
+    this.lockedGeometry = {
+      spec: { ...snapshot.spec },
+      setup: { ...snapshot.setup },
+      slope: snapshot.slope,
+      bank: snapshot.bank,
+      venue: snapshot.venue,
+    };
+  }
+
+  applyView(view: FxToggleView): void {
     if (this.disposed) return;
 
     const prevBrakeGlow = this.brakeGlow.isEnabled;
@@ -283,13 +319,19 @@ export class FxController implements FxControllerHandle {
 
   update(
     frame: FrameView | FrameTelemetryInput,
-    _dtS: number,
-    config: RigConfigV3,
+    dtS: number,
+    geometryOrConfig?: TrackGeometrySnapshot | RigConfigV3 | null,
     anchors?: CarFxAnchors,
+    options?: FxUpdateOptions,
   ): void {
     if (this.disposed) return;
 
-    this.applyView(config.view);
+    const isLegacyConfig = isRigConfigSource(geometryOrConfig);
+    if (options?.view) {
+      this.applyView(options.view);
+    } else if (isLegacyConfig) {
+      this.applyView(geometryOrConfig.view);
+    }
 
     // If all 4 FX passes are disabled, do not touch GPU resources or allocate.
     if (this.getActivePassCount() === 0) {
@@ -309,33 +351,58 @@ export class FxController implements FxControllerHandle {
     const simTime = Number.isFinite(t.simTime) ? t.simTime : 0;
     const frameSeq = Number.isFinite(t.frameSeq) ? t.frameSeq : 0;
 
-    // R3-F13: Auto-clear all sub-effects on reset, backward seek, or non-contiguous forward jump.
+    const hasExplicitAdvance =
+      typeof options?.simAdvanceS === 'number' && Number.isFinite(options.simAdvanceS);
+    const explicitAdvance = hasExplicitAdvance ? (options!.simAdvanceS as number) : null;
+
+    // Seek/jump discontinuity detection for history-dependent transient particles only.
     const isDiscontinuity =
-      this.lastSimTime !== null && (
+      Boolean(options?.seekDiscontinuity)
+      || (explicitAdvance !== null
+        && (explicitAdvance < -1e-6 || explicitAdvance > FX_MAX_CONTIGUOUS_STEP_S))
+      || (this.lastSimTime !== null && (
         simTime < this.lastSimTime - 1e-6
         || (this.lastSimTime > 0 && simTime === 0)
         || (simTime - this.lastSimTime) > FX_MAX_CONTIGUOUS_STEP_S
-      );
+      ));
 
     if (isDiscontinuity) {
-      this.brakeGlow.reset();
+      // Cleanly reset ONLY transient history particle pools (zero GPU allocation/leak).
+      // NEVER disturb brakeGlow (instantaneous temperature) or aeroStreamlines (analytic phase).
       this.skidSparks.reset();
       this.tireMarks.reset();
-      this.aeroStreamlines.reset();
       this.lastSimTime = null;
       this.lastFrameSeq = null;
     }
 
-    // Strict simulation time delta: zero wall-clock fallback; paused / same-frame => simDt === 0.
+    // Strict physical simulation advance: zero wall-clock fallback; paused/seek => simDt === 0.
     let simDt = 0;
-    if (
-      this.lastSimTime !== null
-      && (this.lastFrameSeq === null || frameSeq !== this.lastFrameSeq)
-    ) {
-      simDt = Math.max(0, simTime - this.lastSimTime);
+    if (!isDiscontinuity) {
+      if (explicitAdvance !== null) {
+        simDt = explicitAdvance > 0 ? explicitAdvance : 0;
+      } else if (
+        this.lastSimTime !== null
+        && (this.lastFrameSeq === null || frameSeq !== this.lastFrameSeq || simTime > this.lastSimTime + 1e-9)
+      ) {
+        simDt = Math.max(0, simTime - this.lastSimTime);
+      }
     }
     this.lastSimTime = simTime;
     this.lastFrameSeq = frameSeq;
+
+    const activeSpec =
+      geometryOrConfig && !isLegacyConfig
+        ? geometryOrConfig.spec
+        : (this.lockedGeometry?.spec ?? (isLegacyConfig ? geometryOrConfig.spec : null));
+    const activeVenue: Venue =
+      geometryOrConfig && !isLegacyConfig
+        ? geometryOrConfig.venue
+        : (this.lockedGeometry?.venue ?? (isLegacyConfig ? geometryOrConfig.condition.venue : 'rig'));
+    const wheelbase = activeSpec?.wheelbase ?? 3.4;
+    const trackFront = activeSpec?.trackFront ?? 1.6;
+    const trackRear = activeSpec?.trackRear ?? 1.51;
+    const tireWidthF = activeSpec?.tireWidthF ?? 0.28;
+    const tireWidthR = activeSpec?.tireWidthR ?? 0.375;
 
     if (this.brakeGlow.isEnabled) {
       this.brakeGlow.updateFromTemps(t.brakeDiscTempC);
@@ -345,7 +412,8 @@ export class FxController implements FxControllerHandle {
       const inp = this.skidSparksInputScratch;
       inp.frameSeq = frameSeq;
       inp.dtS = simDt;
-      inp.wheelbase = config.spec.wheelbase;
+      inp.seekDiscontinuity = isDiscontinuity;
+      inp.wheelbase = wheelbase;
       inp.anchors = anchors;
       this.skidSparks.update(inp);
     }
@@ -354,9 +422,10 @@ export class FxController implements FxControllerHandle {
       const inp = this.tireMarksInputScratch;
       inp.frameSeq = frameSeq;
       inp.dtS = simDt;
-      inp.venue = config.condition.venue;
-      inp.tireWidthF = config.spec.tireWidthF;
-      inp.tireWidthR = config.spec.tireWidthR;
+      inp.seekDiscontinuity = isDiscontinuity;
+      inp.venue = activeVenue;
+      inp.tireWidthF = tireWidthF;
+      inp.tireWidthR = tireWidthR;
       this.tireMarks.update(inp);
     }
 
@@ -364,9 +433,11 @@ export class FxController implements FxControllerHandle {
       const inp = this.aeroStreamlinesInputScratch;
       inp.simTime = simTime;
       inp.dtS = simDt;
-      inp.wheelbase = config.spec.wheelbase;
-      inp.trackFront = config.spec.trackFront;
-      inp.trackRear = config.spec.trackRear;
+      inp.wallDtS = typeof options?.wallDtS === 'number' ? options.wallDtS : dtS;
+      inp.steadyTrimFlowPreview = Boolean(options?.steadyTrimFlowPreview);
+      inp.wheelbase = wheelbase;
+      inp.trackFront = trackFront;
+      inp.trackRear = trackRear;
       inp.aeroDownforceN = t.aeroDownforceN;
       inp.aeroDragN = t.aeroDragN;
       inp.anchors = anchors;
@@ -433,7 +504,7 @@ export class FxController implements FxControllerHandle {
 }
 
 export function createFxController(
-  initialView: Pick<ViewV3, 'showBrakeGlow' | 'showSparks' | 'showTireMarks' | 'showAeroFlow'>,
+  initialView: FxToggleView,
   options: FxControllerOptions = {},
 ): FxController {
   return new FxController(initialView, options);

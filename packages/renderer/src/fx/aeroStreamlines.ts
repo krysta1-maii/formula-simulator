@@ -18,6 +18,25 @@ export const STREAMLINE_COUNT = 12;
 export const POINTS_PER_STREAMLINE = 16;
 export const AERO_MIN_DOWNFORCE_N = 1e-3;
 export const AERO_MIN_SPEED_MPS = 0.5;
+/** Deterministic analytic phase frequency (cycles per simulated second). */
+export const AERO_STREAMLINE_PHASE_FREQ_HZ = 4.5;
+
+/**
+ * Evaluates streamline ribbon phase in `[0, 1)` analytically and deterministically from `simTime`
+ * (plus an optional `previewOffset` for steady-trim high-speed wind-tunnel preview).
+ *
+ * Guarantees:
+ * - Identical phase for any given `simTime` regardless of forward/backward/random seek history;
+ * - Strictly monotonic forward motion during forward playback (never reverses under heavy braking);
+ * - Smooth, flicker-free evaluation across `±10ms` single steps, reverse scrubbing, and pause freeze.
+ */
+export function computeAnalyticStreamlinePhase(simTime: number, previewOffset = 0): number {
+  const safeTime = Number.isFinite(simTime) ? simTime : 0;
+  const safeOffset = Number.isFinite(previewOffset) ? previewOffset : 0;
+  const raw = safeTime * AERO_STREAMLINE_PHASE_FREQ_HZ + safeOffset;
+  const wrapped = ((raw % 1) + 1) % 1;
+  return wrapped === 1 ? 0 : wrapped;
+}
 
 const REF_HALF_TRACK_F = 0.80;
 const REF_HALF_TRACK_R = 0.755;
@@ -29,6 +48,8 @@ const DIFF_Z_STATIONS: readonly [number, number, number, number] = [-0.34, -0.14
 export interface AeroStreamlinesUpdateInput {
   simTime: number;
   dtS: number;
+  wallDtS?: number | undefined;
+  steadyTrimFlowPreview?: boolean | undefined;
   wheelbase: number;
   trackFront: number;
   trackRear: number;
@@ -64,6 +85,8 @@ export class AeroStreamlinesFx {
   private phaseUniform: any = null;
   private opacityUniform: any = null;
   private phase = 0;
+  private previewPhaseOffset = 0;
+  private lastSimTime: number | null = null;
   private activeStreamlines = 0;
 
   // Scratch vectors/quaternions (0 per-frame allocations)
@@ -160,12 +183,31 @@ export class AeroStreamlinesFx {
     const rearFlap = Number.isFinite(input.aeroFlapRad[1]) ? input.aeroFlapRad[1] : -0.22;
     const copFrontBalance = Math.min(0.65, Math.max(0.35, this.copLocal.x / Math.max(1, L) + 0.5));
 
-    // Monotonic phase integration strictly driven by simDt so heavy braking deceleration never
-    // reverses airflow direction, and pause/same-frame (simDt === 0) freezes phase cleanly.
+    // Analytic, deterministic phase strictly driven by simTime so heavy braking never reverses
+    // airflow, pause freezes bit-identically, and ±10ms / bidirectional seeks never flicker or vanish.
+    // Optional wind-tunnel visual flow preview advances only when explicitly requested while paused
+    // in SteadyTrim (simDt === 0 && steadyTrimFlowPreview === true).
+    const simTime = Number.isFinite(input.simTime) ? input.simTime : 0;
     const simDt = Number.isFinite(input.dtS) && input.dtS > 0 ? input.dtS : 0;
-    const speedFactor = 1.8 + speed * 0.065;
-    if (simDt > 0) {
-      this.phase = (this.phase + simDt * speedFactor) % 1;
+    const wallDt =
+      Number.isFinite(input.wallDtS) && (input.wallDtS as number) > 0
+        ? Math.min(input.wallDtS as number, 0.25)
+        : 0;
+    if (Boolean(input.steadyTrimFlowPreview) && simDt === 0) {
+      if (wallDt > 0) {
+        const previewSpeedFactor = 1.8 + speed * 0.065;
+        this.previewPhaseOffset = (this.previewPhaseOffset + wallDt * previewSpeedFactor) % 1;
+      }
+      this.phase = computeAnalyticStreamlinePhase(simTime, this.previewPhaseOffset);
+      this.lastSimTime = simTime;
+    } else {
+      this.previewPhaseOffset = 0;
+      const isSamePausedInstant =
+        simDt === 0 && this.lastSimTime !== null && Math.abs(simTime - this.lastSimTime) <= 1e-12;
+      if (!isSamePausedInstant) {
+        this.phase = computeAnalyticStreamlinePhase(simTime, 0);
+        this.lastSimTime = simTime;
+      }
     }
     this.phaseUniform.value = this.phase;
     this.opacityUniform.value = Math.min(0.88, 0.34 + dfRatio * 0.45 + dragRatio * 0.12);
@@ -235,6 +277,8 @@ export class AeroStreamlinesFx {
 
   reset(): void {
     this.phase = 0;
+    this.previewPhaseOffset = 0;
+    this.lastSimTime = null;
     this.activeStreamlines = 0;
     if (this.phaseUniform) {
       this.phaseUniform.value = 0;
@@ -247,6 +291,8 @@ export class AeroStreamlinesFx {
   dispose(): void {
     this.enabled = false;
     this.phase = 0;
+    this.previewPhaseOffset = 0;
+    this.lastSimTime = null;
     this.activeStreamlines = 0;
 
     if (this.mesh) {

@@ -3,6 +3,8 @@ import {
   CORE_FRAME_OFFSETS,
   DEFAULT_GRAPHICS_SETTINGS,
   GRAPHICS_SETTINGS_PRESETS,
+  createDefaultViewportObserverState,
+  createTrackGeometrySnapshot,
   resolveGraphicsSettings,
   type FpsCapMode,
   type FrameView,
@@ -13,12 +15,20 @@ import {
   type ShadowResolution,
   type SpecV3,
   type SubsystemId,
+  type TrackGeometrySnapshot,
+  type TrackSetupRenderSnapshot,
   type Venue,
+  type ViewportObserverState,
   type ViewV3,
 } from '@fs01/protocol';
 import { loadR2Assets } from './assets';
 import { CAMERA_CAR_REF_Y, createCameraController, CameraController } from './camera';
-import { FrameCanonicalizer, type CanonicalFrameSlot, type CanonicalizedFrameMeta } from './canonicalize';
+import {
+  FrameCanonicalizer,
+  extractFrontSteerRadFromFrame,
+  type CanonicalFrameSlot,
+  type CanonicalizedFrameMeta,
+} from './canonicalize';
 import { countVisibleDrawCalls, createCar, type CarAssembly } from './car';
 import { createStudioEnvironmentHook } from './environment';
 import { createFxController } from './fx/index';
@@ -54,6 +64,7 @@ import type {
   PbrMaterialLibrary,
   PostProcessingHandle,
   ProjectedScreenPoint,
+  RenderFrameOptions,
   RenderFrameStats,
   RendererInitOptions,
   RendererOverlayVisibility,
@@ -443,6 +454,76 @@ function specsEqual(a: SpecV3 | null, b: SpecV3): boolean {
   );
 }
 
+function setupRenderSnapshotsEqual(
+  a: TrackSetupRenderSnapshot | null,
+  b: TrackSetupRenderSnapshot,
+): boolean {
+  if (!a) return false;
+  return (
+    Object.is(a.fuelMass, b.fuelMass) &&
+    Object.is(a.frontWeightPct, b.frontWeightPct) &&
+    Object.is(a.cgHeight, b.cgHeight) &&
+    Object.is(a.cgLateral, b.cgLateral) &&
+    Object.is(a.arbFront, b.arbFront) &&
+    Object.is(a.arbRear, b.arbRear) &&
+    a.tireCompound === b.tireCompound
+  );
+}
+
+function cloneTrackGeometrySnapshot(snapshot: TrackGeometrySnapshot): TrackGeometrySnapshot {
+  return {
+    spec: { ...snapshot.spec },
+    setup: {
+      fuelMass: snapshot.setup.fuelMass,
+      frontWeightPct: snapshot.setup.frontWeightPct,
+      cgHeight: snapshot.setup.cgHeight,
+      cgLateral: snapshot.setup.cgLateral,
+      arbFront: snapshot.setup.arbFront,
+      arbRear: snapshot.setup.arbRear,
+      tireCompound: snapshot.setup.tireCompound,
+    },
+    slope: snapshot.slope,
+    bank: snapshot.bank,
+    venue: snapshot.venue,
+  };
+}
+
+function isRigConfigV3(value: unknown): value is RigConfigV3 {
+  if (!value || typeof value !== 'object') return false;
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj.spec === 'object' &&
+    obj.spec !== null &&
+    typeof obj.condition === 'object' &&
+    obj.condition !== null &&
+    typeof obj.view === 'object' &&
+    obj.view !== null
+  );
+}
+
+function viewportStateFromLegacyView(
+  view: ViewV3,
+  graphics: GraphicsSettingsV1,
+): ViewportObserverState {
+  const base = createDefaultViewportObserverState();
+  return {
+    ...base,
+    opaqueBody: !Boolean(view.xray),
+    showLabels: Boolean(view.showLabels),
+    showLoads: Boolean(view.showLoads),
+    showTireForces: Boolean(view.showTireForces),
+    showCG: Boolean(view.showCG),
+    showAeroCoP: Boolean(view.showAeroCoP),
+    showAeroFlow: Boolean(view.showAeroFlow),
+    cameraMode: view.cameraMode,
+    showBrakeGlow: Boolean(view.showBrakeGlow),
+    showSparks: Boolean(view.showSparks),
+    showTireMarks: Boolean(view.showTireMarks),
+    units: view.units,
+    graphics: { ...graphics },
+  };
+}
+
 function viewsEqual(a: ViewV3 | null, b: ViewV3): boolean {
   if (!a) return false;
   return (
@@ -706,7 +787,12 @@ export class RendererEngine {
   private width: number;
   private height: number;
   private baseDpr: number;
-  private currentConfig: RigConfigV3;
+  private trackGeometry: TrackGeometrySnapshot;
+  private trackGeometryLocked: boolean;
+  private viewportState: ViewportObserverState;
+  private viewportStateLocked: boolean;
+  private showTires = true;
+  private showParts = true;
 
   private readonly canonicalizer = new FrameCanonicalizer();
   private readonly subsystemPicker: AnalyticSubsystemPicker;
@@ -725,14 +811,17 @@ export class RendererEngine {
   private lastCanonicalSlot: CanonicalFrameSlot | null = null;
 
   private appliedSpec: SpecV3 | null = null;
-  private appliedCgFrontWeightPct = Number.NaN;
-  private appliedCgHeight = Number.NaN;
-  private appliedCgLateral = Number.NaN;
+  private appliedSetup: TrackSetupRenderSnapshot | null = null;
   private appliedView: ViewV3 | null = null;
   private appliedVenue: Venue | null = null;
   private appliedSlope = Number.NaN;
   private appliedBank = Number.NaN;
   private readonly lastCarWorld = new THREE.Vector3(0, CAMERA_CAR_REF_Y, 0);
+
+  private visualRevision = 1;
+  private lastRenderedVisualRevision = 0;
+  private lastRenderedCameraRevision = -1;
+  private lastSteadyTrimPreviewActive = false;
 
   private materials: PbrMaterialLibrary | null = null;
   private car: CarAssemblyHandle | null = null;
@@ -764,6 +853,18 @@ export class RendererEngine {
     spec: SpecV3 | null;
     steerRad: number;
   } = { extension: null, spec: null, steerRad: 0 };
+  private readonly contactShadowViewScratch: { showTires: boolean } = { showTires: true };
+  private readonly fxUpdateOptsScratch: {
+    simAdvanceS: number | undefined;
+    seekDiscontinuity: boolean;
+    wallDtS: number;
+    steadyTrimFlowPreview: boolean;
+  } = {
+    simAdvanceS: undefined,
+    seekDiscontinuity: false,
+    wallDtS: 0,
+    steadyTrimFlowPreview: false,
+  };
   private readonly fxFrameInputScratch: {
     frameSeq: number;
     simTime: number;
@@ -794,7 +895,12 @@ export class RendererEngine {
     height: number;
     baseDpr: number;
     rendererFactory: WebGPURendererFactory;
-    config: RigConfigV3;
+    trackGeometry: TrackGeometrySnapshot;
+    trackGeometryLocked: boolean;
+    viewportState: ViewportObserverState;
+    viewportStateLocked: boolean;
+    showTires: boolean;
+    showParts: boolean;
   }) {
     this.container = params.container;
     this.lifecycle = params.lifecycle;
@@ -814,17 +920,26 @@ export class RendererEngine {
     this.height = Math.max(1, Math.round(Number.isFinite(params.height) ? params.height : 720));
     this.baseDpr = params.baseDpr;
     this.rendererFactory = params.rendererFactory;
-    this.currentConfig = params.config;
-    this.opaqueBody = !Boolean(params.config.view.xray);
-    this.forceLayers = {
-      elasticLayer: false,
-      linkageLayer: false,
+    this.trackGeometry = cloneTrackGeometrySnapshot(params.trackGeometry);
+    this.trackGeometryLocked = params.trackGeometryLocked;
+    this.viewportState = {
+      ...params.viewportState,
+      graphics: { ...params.viewportState.graphics },
     };
-    this.subsystemPicker = new AnalyticSubsystemPicker(params.config.spec, params.config.setup);
-    this.appliedCgFrontWeightPct = params.config.setup?.frontWeightPct ?? Number.NaN;
-    this.appliedCgHeight = params.config.setup?.cgHeight ?? Number.NaN;
-    this.appliedCgLateral = params.config.setup?.cgLateral ?? Number.NaN;
-    this.graphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
+    this.viewportStateLocked = params.viewportStateLocked;
+    this.showTires = params.showTires;
+    this.showParts = params.showParts;
+    this.opaqueBody = this.viewportState.opaqueBody;
+    this.forceLayers = {
+      elasticLayer: this.viewportState.elasticLayer,
+      linkageLayer: this.viewportState.linkageLayer,
+    };
+    this.subsystemPicker = new AnalyticSubsystemPicker(
+      this.trackGeometry.spec,
+      this.trackGeometry.setup,
+    );
+    this.appliedSetup = { ...this.trackGeometry.setup };
+    this.graphicsSettings = { ...this.viewportState.graphics };
     this.maxTextureDimension2D = detectMaxTextureDimension2D(params.renderer);
     this.clampedRenderState = computeClampedRenderResolution(
       this.width,
@@ -864,6 +979,24 @@ export class RendererEngine {
   static async create(options: RendererEngineCreateOptions): Promise<RendererEngine> {
     const lifecycle = createLifecycleTracker();
     const config = mergeRigConfig(options.initialConfig);
+    const hasInitialTrackGeometry = options.initialTrackGeometry !== undefined;
+    const initialTrackGeometry = hasInitialTrackGeometry
+      ? cloneTrackGeometrySnapshot(options.initialTrackGeometry!)
+      : createTrackGeometrySnapshot(config);
+    const hasInitialViewportState = options.initialViewportState !== undefined;
+    const initialGraphics = resolveGraphicsSettings(
+      options.graphicsSettings ?? options.initialViewportState?.graphics ?? DEFAULT_GRAPHICS_SETTINGS,
+    );
+    const baseViewport = viewportStateFromLegacyView(config.view, initialGraphics);
+    const initialViewportState: ViewportObserverState = hasInitialViewportState
+      ? {
+          ...baseViewport,
+          ...options.initialViewportState,
+          graphics: resolveGraphicsSettings(
+            options.initialViewportState?.graphics ?? initialGraphics,
+          ),
+        }
+      : baseViewport;
     const rawWidth = options.width ?? options.container.clientWidth ?? 1280;
     const rawHeight = options.height ?? options.container.clientHeight ?? 720;
     const width = Math.max(1, Math.round(Number.isFinite(rawWidth) ? rawWidth : 1280));
@@ -1009,7 +1142,12 @@ export class RendererEngine {
         height,
         baseDpr,
         rendererFactory,
-        config,
+        trackGeometry: initialTrackGeometry,
+        trackGeometryLocked: hasInitialTrackGeometry,
+        viewportState: initialViewportState,
+        viewportStateLocked: hasInitialViewportState,
+        showTires: config.view.showTires,
+        showParts: config.view.showParts,
       });
 
       if (options.autoAssemble !== false) {
@@ -1020,20 +1158,22 @@ export class RendererEngine {
         });
         car = createCar({
           assets: loadedAssets,
-          spec: config.spec,
+          spec: initialTrackGeometry.spec,
+          initialSetup: initialTrackGeometry.setup,
           materials,
           lifecycle,
-          initialView: config.view,
+          initialView: hasInitialViewportState ? initialViewportState : config.view,
         });
         venue = createVenue({
           textures: loadedAssets.textures,
           lifecycle,
-          initialVenue: config.condition.venue,
+          initialVenue: initialTrackGeometry.venue,
         });
-        fx = createFxController(config.view, {
+        fx = createFxController(initialViewportState, {
           tracker: lifecycle,
           onBrakeGlowHookChange: (hook) => materials?.setBrakeGlowHook(hook),
         });
+        fx.setTrackGeometry?.(initialTrackGeometry);
         postProcessing = renderer?.isWebGPURenderer
           ? createPostProcessingPipeline({
               renderer,
@@ -1044,13 +1184,13 @@ export class RendererEngine {
               height,
               dpr: baseDpr,
               lifecycle,
-              wheelRadiusM: config.spec.wheelRadius,
-              tireWidthF: config.spec.tireWidthF,
-              tireWidthR: config.spec.tireWidthR,
-              wheelbaseM: config.spec.wheelbase,
-              trackFrontM: config.spec.trackFront,
-              trackRearM: config.spec.trackRear,
-              initialVenue: config.condition.venue,
+              wheelRadiusM: initialTrackGeometry.spec.wheelRadius,
+              tireWidthF: initialTrackGeometry.spec.tireWidthF,
+              tireWidthR: initialTrackGeometry.spec.tireWidthR,
+              wheelbaseM: initialTrackGeometry.spec.wheelbase,
+              trackFrontM: initialTrackGeometry.spec.trackFront,
+              trackRearM: initialTrackGeometry.spec.trackRear,
+              initialVenue: initialTrackGeometry.venue,
             })
           : null;
 
@@ -1061,13 +1201,25 @@ export class RendererEngine {
           fx,
           postProcessing,
         });
-        engine.applyConfig(config);
+        if (hasInitialTrackGeometry) {
+          engine.setTrackGeometry(initialTrackGeometry);
+        } else {
+          engine.applyTrackGeometryInternal(initialTrackGeometry);
+        }
+        if (hasInitialViewportState) {
+          engine.setViewportState(initialViewportState, { immediateCamera: true });
+        } else {
+          engine.applyView(config.view);
+        }
         if (options.graphicsSettings) {
           engine.applyGraphicsSettings(options.graphicsSettings);
         }
       } else {
-        engine.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
+        engine.syncRoadSlopeBank(initialTrackGeometry.slope, initialTrackGeometry.bank);
         engine.syncKeyLightShadow();
+        if (hasInitialViewportState) {
+          engine.setViewportState(initialViewportState, { immediateCamera: true });
+        }
         if (options.graphicsSettings) {
           engine.applyGraphicsSettings(options.graphicsSettings);
         }
@@ -1538,6 +1690,43 @@ export class RendererEngine {
       }
     }
     this.markSceneStructureDirty(true);
+    this.markVisualDirty();
+  }
+
+  /**
+   * Marks visual state dirty so demand-driven idle hibernation wakes on the next frame.
+   */
+  markVisualDirty(): void {
+    this.visualRevision += 1;
+  }
+
+  /**
+   * Returns `true` when the camera controller has converged with no active interaction or damping.
+   */
+  isCameraSettled(): boolean {
+    return this.cameraController.isSettled();
+  }
+
+  /**
+   * Returns `true` when the viewport is completely settled (camera converged, no pending visual
+   * state/geometry/layer/camera mutations since the last completed render submit, no active
+   * backend/recovery work, and no continuous steady-trim wind-tunnel preview animation).
+   * Upper layers can safely hibernate GPU submits while `Paused && isVisualSettled()`.
+   */
+  isVisualSettled(): boolean {
+    if (this.disposed) return true;
+    if (this.contextRecovering || this.pendingBackendOps > 0) return false;
+    if (!this.cameraController.isSettled()) return false;
+    if (this.cameraController.getPoseRevision() !== this.lastRenderedCameraRevision) {
+      return false;
+    }
+    if (this.visualRevision !== this.lastRenderedVisualRevision) {
+      return false;
+    }
+    if (this.lastSteadyTrimPreviewActive) {
+      return false;
+    }
+    return true;
   }
 
   private markSceneStructureDirty(syncMaterials = false): void {
@@ -1913,13 +2102,13 @@ export class RendererEngine {
             height: this.height,
             dpr: this.baseDpr,
             lifecycle: this.lifecycle,
-            wheelRadiusM: this.currentConfig.spec.wheelRadius,
-            tireWidthF: this.currentConfig.spec.tireWidthF,
-            tireWidthR: this.currentConfig.spec.tireWidthR,
-            wheelbaseM: this.currentConfig.spec.wheelbase,
-            trackFrontM: this.currentConfig.spec.trackFront,
-            trackRearM: this.currentConfig.spec.trackRear,
-            initialVenue: this.currentConfig.condition.venue,
+            wheelRadiusM: this.trackGeometry.spec.wheelRadius,
+            tireWidthF: this.trackGeometry.spec.tireWidthF,
+            tireWidthR: this.trackGeometry.spec.tireWidthR,
+            wheelbaseM: this.trackGeometry.spec.wheelbase,
+            trackFrontM: this.trackGeometry.spec.trackFront,
+            trackRearM: this.trackGeometry.spec.trackRear,
+            initialVenue: this.trackGeometry.venue,
           });
         }
         this.renderer = nextRenderer;
@@ -1936,6 +2125,7 @@ export class RendererEngine {
           this.applyGraphicsSettings(this.graphicsSettings);
         }
         this.markSceneStructureDirty(true);
+        this.markVisualDirty();
       } catch (mountErr) {
         this.detachRendererRecoveryHandlers(nextRenderer);
         try { nextPost?.dispose(); } catch { /* ignore */ }
@@ -2069,6 +2259,10 @@ export class RendererEngine {
     const resolved = resolveGraphicsSettings(mergedInput);
 
     this.graphicsSettings = resolved;
+    this.viewportState = {
+      ...this.viewportState,
+      graphics: { ...resolved },
+    };
     this.graphicsOverrideActive = true;
     this.maxTextureDimension2D = detectMaxTextureDimension2D(this.renderer);
 
@@ -2108,6 +2302,7 @@ export class RendererEngine {
     }
 
     this.markSceneStructureDirty(true);
+    this.markVisualDirty();
     return { ...this.graphicsSettings };
   }
 
@@ -2160,8 +2355,14 @@ export class RendererEngine {
       elasticLayer: layers.elasticLayer ?? this.forceLayers.elasticLayer,
       linkageLayer: layers.linkageLayer ?? this.forceLayers.linkageLayer,
     };
+    this.viewportState = {
+      ...this.viewportState,
+      elasticLayer: this.forceLayers.elasticLayer,
+      linkageLayer: this.forceLayers.linkageLayer,
+    };
     this.car?.setForceLayers?.(this.forceLayers);
     this.markSceneStructureDirty(true);
+    this.markVisualDirty();
     return { ...this.forceLayers };
   }
 
@@ -2193,45 +2394,172 @@ export class RendererEngine {
       this.opaqueBodyOverrideActive = true;
       this.opaqueBody = Boolean(patch.opaqueBody);
     }
-    const nextView: ViewV3 = {
-      ...this.currentConfig.view,
-      xray: !this.opaqueBody,
-      showLabels: patch.showLabels ?? this.currentConfig.view.showLabels,
-      showLoads: patch.showLoads ?? this.currentConfig.view.showLoads,
-      showTireForces: patch.showTireForces ?? this.currentConfig.view.showTireForces,
-      showCG: patch.showCG ?? this.currentConfig.view.showCG,
-      showAeroCoP: patch.showAeroCoP ?? this.currentConfig.view.showAeroCoP,
-      showAeroFlow: patch.showAeroFlow ?? this.currentConfig.view.showAeroFlow,
-    };
-    this.currentConfig = {
-      ...this.currentConfig,
-      view: nextView,
-    };
-    this.applyView(nextView);
 
+    this.viewportState = {
+      ...this.viewportState,
+      opaqueBody: this.opaqueBody,
+      elasticLayer: this.forceLayers.elasticLayer,
+      linkageLayer: this.forceLayers.linkageLayer,
+      showLabels: patch.showLabels ?? this.viewportState.showLabels,
+      showLoads: patch.showLoads ?? this.viewportState.showLoads,
+      showTireForces: patch.showTireForces ?? this.viewportState.showTireForces,
+      showCG: patch.showCG ?? this.viewportState.showCG,
+      showAeroCoP: patch.showAeroCoP ?? this.viewportState.showAeroCoP,
+      showAeroFlow: patch.showAeroFlow ?? this.viewportState.showAeroFlow,
+    };
+
+    this.syncVisualStateToModules();
     if (hasOpaqueBodyPatch) {
       this.car?.setBodyOpaque?.(this.opaqueBody);
-      this.markSceneStructureDirty(true);
     }
     if (hasForceLayerPatch) {
       this.car?.setForceLayers?.(this.forceLayers);
-      this.markSceneStructureDirty(true);
     }
+    this.markSceneStructureDirty(true);
+    this.markVisualDirty();
     return this.getOverlayVisibility();
   }
 
   getOverlayVisibility(): RendererOverlayVisibility {
-    const v = this.currentConfig.view;
     return {
       opaqueBody: this.opaqueBody,
-      showLabels: v.showLabels,
-      showLoads: v.showLoads,
-      showTireForces: v.showTireForces,
-      showCG: v.showCG,
-      showAeroCoP: v.showAeroCoP,
-      showAeroFlow: v.showAeroFlow,
+      showLabels: this.viewportState.showLabels,
+      showLoads: this.viewportState.showLoads,
+      showTireForces: this.viewportState.showTireForces,
+      showCG: this.viewportState.showCG,
+      showAeroCoP: this.viewportState.showAeroCoP,
+      showAeroFlow: this.viewportState.showAeroFlow,
       elasticLayer: this.forceLayers.elasticLayer,
       linkageLayer: this.forceLayers.linkageLayer,
+    };
+  }
+
+  /**
+   * Locks State Machine B to the immutable solved `TrackGeometrySnapshot` of the active episode
+   * track (`spec`, 7 render `setup` fields, `slope`, `bank`, `venue`). Once locked, uncommitted
+   * draft `RigConfigV3` mutations passed to legacy hooks cannot desynchronize rendered geometry.
+   */
+  setTrackGeometry(snapshot: TrackGeometrySnapshot): TrackGeometrySnapshot {
+    if (this.disposed) return this.getTrackGeometry();
+    const cloned = cloneTrackGeometrySnapshot(snapshot);
+    this.trackGeometryLocked = true;
+    this.applyTrackGeometryInternal(cloned);
+    return this.getTrackGeometry();
+  }
+
+  /**
+   * Returns a defensive copy of the active `TrackGeometrySnapshot`.
+   */
+  getTrackGeometry(): TrackGeometrySnapshot {
+    return cloneTrackGeometrySnapshot(this.trackGeometry);
+  }
+
+  /**
+   * Returns `true` if solved geometry has been explicitly locked via `setTrackGeometry()` or
+   * `initialTrackGeometry`.
+   */
+  isTrackGeometryLocked(): boolean {
+    return this.trackGeometryLocked;
+  }
+
+  /**
+   * Pure read-only State Machine B visual observer setter (`ViewportObserverState`).
+   * Controls layers, body opacity, camera preset/projection, FX toggles, units, and graphics
+   * with zero physics or timeline side effects.
+   */
+  setViewportState(
+    patch: Partial<ViewportObserverState>,
+    options?: { readonly immediateCamera?: boolean },
+  ): ViewportObserverState {
+    if (this.disposed) return this.getViewportState();
+    this.viewportStateLocked = true;
+
+    const hasForceLayerPatch =
+      patch.elasticLayer !== undefined || patch.linkageLayer !== undefined;
+    if (hasForceLayerPatch) {
+      this.forceLayersOverrideActive = true;
+      this.forceLayers = {
+        elasticLayer: patch.elasticLayer ?? this.forceLayers.elasticLayer,
+        linkageLayer: patch.linkageLayer ?? this.forceLayers.linkageLayer,
+      };
+    }
+
+    const hasOpaqueBodyPatch = patch.opaqueBody !== undefined;
+    if (hasOpaqueBodyPatch) {
+      this.opaqueBodyOverrideActive = true;
+      this.opaqueBody = Boolean(patch.opaqueBody);
+    }
+
+    const nextGraphics =
+      patch.graphics !== undefined
+        ? resolveGraphicsSettings(patch.graphics)
+        : this.graphicsSettings;
+
+    this.viewportState = {
+      ...this.viewportState,
+      ...patch,
+      opaqueBody: this.opaqueBody,
+      elasticLayer: this.forceLayers.elasticLayer,
+      linkageLayer: this.forceLayers.linkageLayer,
+      graphics: { ...nextGraphics },
+    };
+
+    if (patch.graphics !== undefined) {
+      this.applyGraphicsSettings(nextGraphics);
+    }
+
+    const immediate = Boolean(options?.immediateCamera);
+    if (patch.cameraMode !== undefined && patch.cameraMode !== this.cameraController.mode) {
+      this.cameraController.setMode(patch.cameraMode, { immediate });
+    }
+    if (
+      patch.cameraPreset !== undefined &&
+      patch.cameraPreset !== null &&
+      patch.cameraPreset !== this.cameraController.preset
+    ) {
+      this.cameraController.setPreset(patch.cameraPreset, { immediate });
+    }
+    if (
+      patch.cameraProjection !== undefined &&
+      patch.cameraProjection !== this.cameraController.projection
+    ) {
+      this.cameraController.setProjection(patch.cameraProjection);
+    }
+
+    this.syncVisualStateToModules();
+    if (hasOpaqueBodyPatch) {
+      this.car?.setBodyOpaque?.(this.opaqueBody);
+    }
+    if (hasForceLayerPatch) {
+      this.car?.setForceLayers?.(this.forceLayers);
+    }
+    this.markSceneStructureDirty(true);
+    this.markVisualDirty();
+    return this.getViewportState();
+  }
+
+  /**
+   * Returns a defensive snapshot of the current pure visual `ViewportObserverState`.
+   */
+  getViewportState(): ViewportObserverState {
+    return {
+      opaqueBody: this.opaqueBody,
+      elasticLayer: this.forceLayers.elasticLayer,
+      linkageLayer: this.forceLayers.linkageLayer,
+      showLabels: this.viewportState.showLabels,
+      showLoads: this.viewportState.showLoads,
+      showTireForces: this.viewportState.showTireForces,
+      showCG: this.viewportState.showCG,
+      showAeroCoP: this.viewportState.showAeroCoP,
+      showAeroFlow: this.viewportState.showAeroFlow,
+      cameraMode: this.cameraController.mode,
+      cameraPreset: this.cameraController.preset,
+      cameraProjection: this.cameraController.projection,
+      showBrakeGlow: this.viewportState.showBrakeGlow,
+      showSparks: this.viewportState.showSparks,
+      showTireMarks: this.viewportState.showTireMarks,
+      units: this.viewportState.units,
+      graphics: { ...this.graphicsSettings },
     };
   }
 
@@ -2253,7 +2581,8 @@ export class RendererEngine {
    */
   hoverSubsystem(x: number, y: number): SubsystemId | null {
     if (this.disposed) return null;
-    return this.subsystemPicker.hoverSubsystem(
+    const prev = this.subsystemPicker.getHoveredSubsystem();
+    const next = this.subsystemPicker.hoverSubsystem(
       x,
       y,
       this.width,
@@ -2262,6 +2591,10 @@ export class RendererEngine {
       this.getChassisWorldMatrix(),
       this.isAnyXrayActive(),
     );
+    if (next !== prev) {
+      this.markVisualDirty();
+    }
+    return next;
   }
 
   /**
@@ -2269,7 +2602,8 @@ export class RendererEngine {
    */
   pickSubsystem(x: number, y: number): SubsystemId | null {
     if (this.disposed) return null;
-    return this.subsystemPicker.pickSubsystem(
+    const prev = this.subsystemPicker.getSelectedSubsystem();
+    const next = this.subsystemPicker.pickSubsystem(
       x,
       y,
       this.width,
@@ -2278,6 +2612,10 @@ export class RendererEngine {
       this.getChassisWorldMatrix(),
       this.isAnyXrayActive(),
     );
+    if (next !== prev) {
+      this.markVisualDirty();
+    }
+    return next;
   }
 
   getHoveredSubsystem(): SubsystemId | null {
@@ -2325,6 +2663,7 @@ export class RendererEngine {
       });
       this.postProcessing.setQualityPreset(preset);
     }
+    this.markVisualDirty();
   }
 
   resize(width: number, height: number, dpr = this.baseDpr): void {
@@ -2357,6 +2696,7 @@ export class RendererEngine {
     this.postProcessing?.setSize(this.width, this.height, this.baseDpr, {
       skipRendererResize: true,
     });
+    this.markVisualDirty();
   }
 
   private syncVenueEnvironment(_venue: Venue): void {
@@ -2366,53 +2706,34 @@ export class RendererEngine {
     this.scene.fog = null;
   }
 
-  applyConfig(config: RigConfigV3): void {
-    if (this.disposed) return;
-    this.currentConfig = config;
-    this.appliedSpec = { ...config.spec };
-    this.appliedCgFrontWeightPct = config.setup?.frontWeightPct ?? Number.NaN;
-    this.appliedCgHeight = config.setup?.cgHeight ?? Number.NaN;
-    this.appliedCgLateral = config.setup?.cgLateral ?? Number.NaN;
-    this.appliedVenue = config.condition.venue;
-    this.car?.updateDims(config.spec);
-    this.postProcessing?.updateDims?.(config.spec);
-    this.subsystemPicker.updateDims(config.spec, config.setup);
-    if (this.car) {
-      this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
-    }
-    this.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
-    this.cameraController.setVenue(config.condition.venue);
-    this.syncVenueEnvironment(config.condition.venue);
-    this.syncKeyLightShadow();
-    this.applyView(config.view);
-    this.markSceneStructureDirty(true);
-  }
-
-  applyView(view: ViewV3): void {
-    if (this.disposed) return;
-    this.appliedView = { ...view };
-    if (!this.graphicsOverrideActive && view.qualityPreset !== this.qualityPreset) {
-      this.setQualityPreset(view.qualityPreset);
-    }
-    if (view.cameraMode !== this.cameraController.mode) {
-      this.cameraController.setMode(view.cameraMode);
-    }
-    let effectiveView = view;
-    if (this.opaqueBodyOverrideActive) {
-      const expectedXray = !this.opaqueBody;
-      if (effectiveView.xray !== expectedXray) {
-        effectiveView = { ...effectiveView, xray: expectedXray };
-      }
-    } else {
-      this.opaqueBody = !Boolean(effectiveView.xray);
-    }
-    if (this.currentConfig.view !== effectiveView) {
-      this.currentConfig = {
-        ...this.currentConfig,
-        view: effectiveView,
-      };
-    }
-    this.car?.applyView(effectiveView);
+  private syncVisualStateToModules(): void {
+    const carView: ViewV3 & {
+      opaqueBody: boolean;
+      elasticLayer: boolean;
+      linkageLayer: boolean;
+    } = {
+      units: this.viewportState.units,
+      xray: !this.opaqueBody,
+      showLoads: this.viewportState.showLoads,
+      showTireForces: this.viewportState.showTireForces,
+      showAeroCoP: this.viewportState.showAeroCoP,
+      showCG: this.viewportState.showCG,
+      showLabels: this.viewportState.showLabels,
+      showParts: this.showParts,
+      showTires: this.showTires,
+      cameraMode: this.cameraController.mode,
+      playbackRate: 1,
+      renderBackend: this.requestedBackend,
+      qualityPreset: this.qualityPreset,
+      showBrakeGlow: this.viewportState.showBrakeGlow,
+      showSparks: this.viewportState.showSparks,
+      showTireMarks: this.viewportState.showTireMarks,
+      showAeroFlow: this.viewportState.showAeroFlow,
+      opaqueBody: this.opaqueBody,
+      elasticLayer: this.forceLayers.elasticLayer,
+      linkageLayer: this.forceLayers.linkageLayer,
+    };
+    this.car?.applyView(carView);
     if (this.opaqueBodyOverrideActive) {
       this.car?.setBodyOpaque?.(this.opaqueBody);
     }
@@ -2426,18 +2747,126 @@ export class RendererEngine {
         this.car?.setForceLayers?.(this.forceLayers);
       }
     }
-    this.venue?.applyView(effectiveView);
-    this.fx?.applyView(effectiveView);
+    this.venue?.applyView(this.viewportState);
+    this.fx?.applyView(this.viewportState);
     if (this.materials && this.fx) {
       this.materials.setBrakeGlowHook(this.fx.getBrakeGlowHook());
     }
+  }
+
+  private applyTrackGeometryInternal(snapshot: TrackGeometrySnapshot): void {
+    this.trackGeometry = snapshot;
+    const specChanged = !specsEqual(this.appliedSpec, snapshot.spec);
+    const setupChanged = !setupRenderSnapshotsEqual(this.appliedSetup, snapshot.setup);
+    const venueChanged = this.appliedVenue !== snapshot.venue;
+    const slopeBankChanged =
+      !Object.is(this.appliedSlope, snapshot.slope) ||
+      !Object.is(this.appliedBank, snapshot.bank);
+
+    this.appliedSpec = { ...snapshot.spec };
+    this.appliedSetup = { ...snapshot.setup };
+    this.appliedVenue = snapshot.venue;
+
+    if (specChanged || setupChanged) {
+      if (this.car?.setTrackGeometry) {
+        this.car.setTrackGeometry(snapshot);
+      } else {
+        this.car?.updateDims(snapshot.spec);
+      }
+      if (specChanged) {
+        this.postProcessing?.updateDims?.(snapshot.spec);
+        if (this.car) {
+          this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
+        }
+      }
+      this.subsystemPicker.updateFromSnapshot(snapshot);
+    }
+    this.fx?.setTrackGeometry?.(snapshot);
+    this.syncRoadSlopeBank(snapshot.slope, snapshot.bank);
+    this.cameraController.setVenue(snapshot.venue);
+    if (venueChanged) {
+      this.syncVenueEnvironment(snapshot.venue);
+    }
+    this.syncKeyLightShadow();
+    if (specChanged || setupChanged || venueChanged || slopeBankChanged) {
+      this.markSceneStructureDirty(true);
+      this.markVisualDirty();
+    }
+  }
+
+  applyConfig(config: RigConfigV3): void {
+    if (this.disposed) return;
+    if (!this.trackGeometryLocked) {
+      const snapshot = createTrackGeometrySnapshot(config);
+      this.trackGeometry = snapshot;
+      this.appliedSpec = { ...snapshot.spec };
+      this.appliedSetup = { ...snapshot.setup };
+      this.appliedVenue = snapshot.venue;
+      if (this.car?.setTrackGeometry) {
+        this.car.setTrackGeometry(snapshot);
+      } else {
+        this.car?.updateDims(snapshot.spec);
+      }
+      this.postProcessing?.updateDims?.(snapshot.spec);
+      this.subsystemPicker.updateFromSnapshot(snapshot);
+      if (this.car) {
+        this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
+      }
+      this.fx?.setTrackGeometry?.(snapshot);
+      this.syncRoadSlopeBank(snapshot.slope, snapshot.bank);
+      this.cameraController.setVenue(snapshot.venue);
+      this.syncVenueEnvironment(snapshot.venue);
+      this.syncKeyLightShadow();
+    }
+    if (!this.viewportStateLocked) {
+      this.applyView(config.view);
+    }
     this.markSceneStructureDirty(true);
+    this.markVisualDirty();
+  }
+
+  applyView(view: ViewV3): void {
+    if (this.disposed) return;
+    this.appliedView = { ...view };
+    this.showTires = view.showTires !== false;
+    this.showParts = view.showParts !== false;
+    if (!this.graphicsOverrideActive && view.qualityPreset !== this.qualityPreset) {
+      this.setQualityPreset(view.qualityPreset);
+    }
+    if (view.cameraMode !== this.cameraController.mode) {
+      this.cameraController.setMode(view.cameraMode);
+    }
+    if (!this.opaqueBodyOverrideActive) {
+      this.opaqueBody = !Boolean(view.xray);
+    }
+    this.viewportState = {
+      ...this.viewportState,
+      opaqueBody: this.opaqueBody,
+      elasticLayer: this.forceLayers.elasticLayer,
+      linkageLayer: this.forceLayers.linkageLayer,
+      showLabels: Boolean(view.showLabels),
+      showLoads: Boolean(view.showLoads),
+      showTireForces: Boolean(view.showTireForces),
+      showCG: Boolean(view.showCG),
+      showAeroCoP: Boolean(view.showAeroCoP),
+      showAeroFlow: Boolean(view.showAeroFlow),
+      cameraMode: view.cameraMode,
+      showBrakeGlow: Boolean(view.showBrakeGlow),
+      showSparks: Boolean(view.showSparks),
+      showTireMarks: Boolean(view.showTireMarks),
+      units: view.units,
+      graphics: { ...this.graphicsSettings },
+    };
+    this.syncVisualStateToModules();
+    this.markSceneStructureDirty(true);
+    this.markVisualDirty();
   }
 
   async renderFrame(
     frame: FrameView | FrameTelemetryInput | null,
-    dtS: number,
-    config: RigConfigV3,
+    wallDtS: number,
+    configOrOptions?: RigConfigV3 | RenderFrameOptions | null,
+    options?: RenderFrameOptions,
   ): Promise<RenderFrameStats> {
     if (this.disposed) {
       throw new Error('RendererEngine is disposed');
@@ -2445,7 +2874,11 @@ export class RendererEngine {
 
     await this.waitForBackendReady();
 
-    this.currentConfig = config;
+    const legacyConfig = isRigConfigV3(configOrOptions) ? configOrOptions : null;
+    const renderOpts: RenderFrameOptions | undefined = legacyConfig
+      ? options
+      : ((configOrOptions as RenderFrameOptions | null | undefined) ?? options);
+
     if (this.contextLost || this.contextRecovering || !this.renderer) {
       this.lastStats = {
         ...this.lastStats,
@@ -2470,43 +2903,30 @@ export class RendererEngine {
     }
 
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const safeWallDtS = Number.isFinite(wallDtS) && wallDtS > 0 ? wallDtS : 0;
 
-    // Detect spec/setup-CG/view/venue/slope/bank changes by value (or reference) and sync automatically.
-    const specChanged = !specsEqual(this.appliedSpec, config.spec);
-    const nextFrontWeightPct = config.setup?.frontWeightPct ?? Number.NaN;
-    const nextCgHeight = config.setup?.cgHeight ?? Number.NaN;
-    const nextCgLateral = config.setup?.cgLateral ?? Number.NaN;
-    const setupCgChanged =
-      !Object.is(this.appliedCgFrontWeightPct, nextFrontWeightPct) ||
-      !Object.is(this.appliedCgHeight, nextCgHeight) ||
-      !Object.is(this.appliedCgLateral, nextCgLateral);
-
-    if (specChanged) {
-      this.appliedSpec = { ...config.spec };
-      this.car?.updateDims(config.spec);
-      this.postProcessing?.updateDims?.(config.spec);
-      if (this.car) {
-        this.cameraController.setMechanicsAnchors(this.car.getMechanicsPoints());
+    if (renderOpts?.trackGeometry) {
+      this.setTrackGeometry(renderOpts.trackGeometry);
+    } else if (legacyConfig) {
+      // Legacy compatibility path ONLY when TrackGeometrySnapshot is NOT locked.
+      // Once locked via setTrackGeometry(), uncommitted draft RigConfigV3 changes are strictly ignored.
+      if (!this.trackGeometryLocked) {
+        const nextSnapshot = createTrackGeometrySnapshot(legacyConfig);
+        this.applyTrackGeometryInternal(nextSnapshot);
+      }
+      if (!this.viewportStateLocked && !viewsEqual(this.appliedView, legacyConfig.view)) {
+        this.applyView(legacyConfig.view);
       }
     }
-    if (specChanged || setupCgChanged) {
-      this.appliedCgFrontWeightPct = nextFrontWeightPct;
-      this.appliedCgHeight = nextCgHeight;
-      this.appliedCgLateral = nextCgLateral;
-      this.subsystemPicker.updateDims(config.spec, config.setup);
-    }
-    if (!viewsEqual(this.appliedView, config.view)) {
-      this.applyView(config.view);
-    }
-    if (this.appliedVenue !== config.condition.venue) {
-      this.appliedVenue = config.condition.venue;
-      this.syncVenueEnvironment(config.condition.venue);
-      this.markSceneStructureDirty(true);
-    }
-    this.cameraController.setVenue(config.condition.venue);
-    this.syncRoadSlopeBank(config.condition.slope, config.condition.bank);
 
-    let simAdvanceS = 0;
+    const activeGeometry = this.trackGeometry;
+    const hasExplicitSimAdvance =
+      typeof renderOpts?.simAdvanceS === 'number' && Number.isFinite(renderOpts.simAdvanceS);
+    const explicitSimAdvanceS = hasExplicitSimAdvance ? (renderOpts!.simAdvanceS as number) : undefined;
+    const seekDiscontinuity = Boolean(renderOpts?.seekDiscontinuity);
+    const steadyTrimFlowPreview = Boolean(renderOpts?.steadyTrimFlowPreview);
+    let cameraSimAdvanceS =
+      explicitSimAdvanceS !== undefined ? Math.max(0, explicitSimAdvanceS) : 0;
 
     const applyPayload = (
       rawCore: Float64Array,
@@ -2521,7 +2941,9 @@ export class RendererEngine {
       const prevSimTime = this.lastSimTime;
       const validSimTime = Number.isFinite(simTime);
       if (validSimTime) {
-        simAdvanceS = prevSimTime !== null ? Math.max(0, simTime - prevSimTime) : 0;
+        if (explicitSimAdvanceS === undefined) {
+          cameraSimAdvanceS = prevSimTime !== null ? Math.max(0, simTime - prevSimTime) : 0;
+        }
         this.lastSimTime = simTime;
       }
       this.lastFrameSeq = Number.isFinite(seq) ? seq : this.lastFrameSeq;
@@ -2533,16 +2955,22 @@ export class RendererEngine {
       const core = canonical.core;
       const extension = canonical.extension;
 
-      this.car?.applyFrame(core, extension, config);
-      this.venue?.applyFrame(core, extension, config.spec);
-      const steerRad = Number.isFinite(config?.input?.steerDeg)
-        ? config.input.steerDeg * DEG_TO_RAD
-        : 0;
+      this.car?.applyFrame(core, extension, activeGeometry);
+      this.venue?.applyFrame(core, extension, activeGeometry.spec);
+
+      // Derive steering angle strictly from solved front wheel quaternions in core (never config.input.steerDeg).
+      const steerRad = extractFrontSteerRadFromFrame(core);
       const csOpts = this.contactShadowOptsScratch;
       csOpts.extension = extension;
-      csOpts.spec = config.spec;
+      csOpts.spec = activeGeometry.spec;
       csOpts.steerRad = steerRad;
-      this.postProcessing?.updateContactShadows(core, config.view, 'rig', csOpts);
+      this.contactShadowViewScratch.showTires = this.showTires;
+      this.postProcessing?.updateContactShadows(
+        core,
+        this.contactShadowViewScratch,
+        'rig',
+        csOpts,
+      );
 
       // Canonicalized chassis is anchored at rig origin (0, CAMERA_CAR_REF_Y, 0) with heading yaw = 0.
       _carWorldTmp.set(0, CAMERA_CAR_REF_Y, 0);
@@ -2565,6 +2993,12 @@ export class RendererEngine {
       return canonical;
     };
 
+    const fxOpts = this.fxUpdateOptsScratch;
+    fxOpts.simAdvanceS = explicitSimAdvanceS;
+    fxOpts.seekDiscontinuity = seekDiscontinuity;
+    fxOpts.wallDtS = safeWallDtS;
+    fxOpts.steadyTrimFlowPreview = steadyTrimFlowPreview;
+
     if (frame) {
       if ('read' in frame && typeof frame.read === 'function') {
         frame.read((core, extension) => {
@@ -2575,7 +3009,7 @@ export class RendererEngine {
             fxInput.simTime = frame.simTime;
             fxInput.core = canonical.core;
             fxInput.extension = canonical.extension;
-            this.fx.update(fxInput, dtS, config, this.car?.fxAnchors);
+            this.fx.update(fxInput, safeWallDtS, activeGeometry, this.car?.fxAnchors, fxOpts);
           }
         });
       } else {
@@ -2592,7 +3026,7 @@ export class RendererEngine {
           fxInput.simTime = snapshot.simTime;
           fxInput.core = canonical.core;
           fxInput.extension = canonical.extension;
-          this.fx.update(fxInput, dtS, config, this.car?.fxAnchors);
+          this.fx.update(fxInput, safeWallDtS, activeGeometry, this.car?.fxAnchors, fxOpts);
         }
       }
     }
@@ -2608,7 +3042,10 @@ export class RendererEngine {
     }
 
     this.syncKeyLightShadow();
-    this.cameraController.update(dtS, simAdvanceS);
+    this.cameraController.update(safeWallDtS, cameraSimAdvanceS);
+
+    const renderedCameraRevision = this.cameraController.getPoseRevision();
+    const renderedVisualRevision = this.visualRevision;
 
     // Reset per-frame renderer info baseline before manual renderFrame() submission so
     // renderer.info.render.drawCalls and triangles strictly report this single frame.
@@ -2624,6 +3061,13 @@ export class RendererEngine {
       typeof preInfoRender?.triangles === 'number' ? preInfoRender.triangles : null;
 
     await this.renderCurrentScene();
+
+    const fxStats = this.fx?.getStats() ?? DEFAULT_FX_STATS;
+    this.lastRenderedCameraRevision = renderedCameraRevision;
+    this.lastRenderedVisualRevision = renderedVisualRevision;
+    this.lastSteadyTrimPreviewActive = Boolean(
+      steadyTrimFlowPreview && fxStats.activeStreamlines > 0,
+    );
 
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (this.lastRenderStampMs !== null) {
@@ -2684,7 +3128,7 @@ export class RendererEngine {
       triangles: singleFrameTriangles,
       gpuFrameMs: timing?.gpuFrameMs ?? null,
       cpuFrameMs: timing?.cpuSubmitMs ?? Math.max(0, t1 - t0),
-      fxStats: this.fx?.getStats() ?? DEFAULT_FX_STATS,
+      fxStats,
       lifecycle: this.lifecycle.getStats(),
     };
     return this.lastStats;

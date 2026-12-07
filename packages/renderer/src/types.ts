@@ -12,9 +12,22 @@ import type {
   ShadowResolution,
   SpecV3,
   SubsystemId,
+  TrackGeometrySnapshot,
+  TrackSetupRenderSnapshot,
   Venue,
+  ViewportCameraPreset,
+  ViewportCameraProjection,
+  ViewportObserverState,
   ViewV3,
 } from '@fs01/protocol';
+
+export type {
+  TrackGeometrySnapshot,
+  TrackSetupRenderSnapshot,
+  ViewportCameraPreset,
+  ViewportCameraProjection,
+  ViewportObserverState,
+};
 
 /** Exact 19 KTX2 texture names frozen in packages/asset-pipeline/assets/manifest.v1.json (v0.9.0 M2: provingGround removed). */
 export type TextureName =
@@ -395,14 +408,25 @@ export interface CarMechanicsPoints {
   readonly arbRear: readonly [number, number, number];
 }
 
+export type CarFrameSetupSource =
+  | TrackGeometrySnapshot
+  | { readonly setup?: Partial<TrackSetupRenderSnapshot> | null | undefined }
+  | null
+  | undefined;
+
 export interface CarAssemblyHandle {
   readonly root: any;
   readonly bodyPivot: any;
   readonly deformHooks: DeformShaderHooks;
   readonly fxAnchors: CarFxAnchors;
   updateDims(spec: SpecV3): void;
-  applyFrame(core: Float64Array, extension: Float64Array, config: RigConfigV3): void;
-  applyView(view: ViewV3): void;
+  setTrackGeometry?(snapshot: TrackGeometrySnapshot): void;
+  applyFrame(
+    core: Float64Array,
+    extension: Float64Array,
+    source?: CarFrameSetupSource | RigConfigV3,
+  ): void;
+  applyView(view: ViewV3 | ViewportObserverState): void;
   setGeometryTier?(tier: GeometryTier): void;
   getGeometryTier?(): GeometryTier;
   setForceLayers?(layers: Partial<ForceVisualizationLayers>): void;
@@ -474,7 +498,7 @@ export interface PostProcessingHandle {
   markMaterialsDirty?(): void;
   updateContactShadows(
     core: Float64Array,
-    view: ViewV3,
+    view: Pick<ViewV3, 'showTires'> | { readonly showTires?: boolean },
     venue: Venue,
     options?: ContactShadowUpdateOptions,
   ): void;
@@ -502,15 +526,56 @@ export interface FrameTelemetryInput {
   readonly extension: Float64Array;
 }
 
+export type FxToggleView = Pick<
+  ViewV3,
+  'showBrakeGlow' | 'showSparks' | 'showTireMarks' | 'showAeroFlow'
+>;
+
+export interface FxUpdateOptions {
+  /**
+   * Explicit physical simulation time advance (seconds) produced by the external
+   * timeline cursor for this render frame:
+   * - `0` when paused/frozen;
+   * - `> 0` during continuous forward playback;
+   * - `< 0` or `> FX_MAX_CONTIGUOUS_STEP_S` on backward scrub or jump/seek.
+   */
+  readonly simAdvanceS?: number | undefined;
+  /** Explicitly signals a seek/jump/loop/track discontinuity for transient history FX. */
+  readonly seekDiscontinuity?: boolean | undefined;
+  /** Wall-clock delta (seconds), used ONLY when `steadyTrimFlowPreview` is enabled. */
+  readonly wallDtS?: number | undefined;
+  /** Optional smooth visual streamline flow phase during steady-trim high-speed preview. */
+  readonly steadyTrimFlowPreview?: boolean | undefined;
+  /** Optional FX toggle view (e.g. `ViewportObserverState` or `ViewV3`). */
+  readonly view?: FxToggleView | undefined;
+}
+
+export interface RenderFrameOptions {
+  /**
+   * Explicit physical simulation time advance (seconds) from the external timeline cursor.
+   * Strictly `0` when paused/frozen; negative or discontinuous on seek/jump.
+   * When omitted, derived conservatively from `frame.simTime - lastSimTime`.
+   */
+  readonly simAdvanceS?: number | undefined;
+  /** Explicitly signals a timeline seek/jump/loop/track-switch discontinuity. */
+  readonly seekDiscontinuity?: boolean | undefined;
+  /** Enables optional smooth wind-tunnel streamline preview using `wallDtS` in SteadyTrim. */
+  readonly steadyTrimFlowPreview?: boolean | undefined;
+  /** Optional locked `TrackGeometrySnapshot` override for this render call. */
+  readonly trackGeometry?: TrackGeometrySnapshot | undefined;
+}
+
 export interface FxControllerHandle {
   readonly root: any;
   getBrakeGlowHook(): BrakeGlowHook | null;
-  applyView(view: ViewV3): void;
+  applyView(view: FxToggleView): void;
+  setTrackGeometry?(snapshot: TrackGeometrySnapshot): void;
   update(
     frame: FrameView | FrameTelemetryInput,
     dtS: number,
-    config: RigConfigV3,
+    geometryOrConfig?: TrackGeometrySnapshot | RigConfigV3 | null,
     anchors?: CarFxAnchors,
+    options?: FxUpdateOptions,
   ): void;
   reset(): void;
   getActivePassCount(): number;
@@ -582,6 +647,8 @@ export interface CameraControllerHandle {
   zoomAt(viewportX: number, viewportY: number, scale: number): void;
   panBy(dx: number, dy: number): void;
   update(dtS: number, simAdvanceS?: number): void;
+  isSettled(): boolean;
+  getPoseRevision?(): number;
   getSnapshot(): CameraStateSnapshot;
   dispose(): void;
 }
@@ -664,6 +731,8 @@ export interface RendererInitOptions {
   readonly assetBaseUrl?: string;
   readonly basisTranscoderPath?: string;
   readonly initialConfig?: Partial<RigConfigV3>;
+  readonly initialTrackGeometry?: TrackGeometrySnapshot;
+  readonly initialViewportState?: Partial<ViewportObserverState>;
   readonly renderBackend?: RenderBackend;
   readonly qualityPreset?: QualityPreset;
   readonly graphicsSettings?: Partial<GraphicsSettingsV1>;

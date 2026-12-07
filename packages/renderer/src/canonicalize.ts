@@ -39,6 +39,76 @@ export function extractHeadingYawRad(qw: number, qx: number, qy: number, qz: num
   return Number.isFinite(yaw) ? yaw : 0;
 }
 
+/**
+ * Extracts steering angle (rad, +Y right-handed = left turn) of a single wheel relative to the
+ * vehicle chassis body directly from `core.body_quat` and `core.wheel_quat[wheelIndex]`.
+ * Matches `crates/fs01-physics/src/suspension.rs::wheel_steer` and is invariant under SE(2)
+ * canonicalization. Returns `null` when `wheel_quat` is unpopulated/zero or non-finite.
+ */
+export function extractWheelSteerRadFromFrame(
+  core: Float64Array,
+  wheelIndex: 0 | 1 | 2 | 3,
+): number | null {
+  const wqOff = O_WHEEL_QUAT + wheelIndex * 4;
+  if (core.length < wqOff + 4) return null;
+
+  let ww = core[wqOff] ?? 0;
+  let wx = core[wqOff + 1] ?? 0;
+  let wy = core[wqOff + 2] ?? 0;
+  let wz = core[wqOff + 3] ?? 0;
+  const wNormSq = ww * ww + wx * wx + wy * wy + wz * wz;
+  if (!Number.isFinite(wNormSq) || wNormSq <= 1e-12) return null;
+  if (Math.abs(wNormSq - 1) > 1e-6) {
+    const invW = 1 / Math.sqrt(wNormSq);
+    ww *= invW;
+    wx *= invW;
+    wy *= invW;
+    wz *= invW;
+  }
+
+  let bw = core[O_BODY_QUAT] ?? 1;
+  let bx = core[O_BODY_QUAT + 1] ?? 0;
+  let by = core[O_BODY_QUAT + 2] ?? 0;
+  let bz = core[O_BODY_QUAT + 3] ?? 0;
+  const bNormSq = bw * bw + bx * bx + by * by + bz * bz;
+  if (!Number.isFinite(bNormSq) || bNormSq <= 1e-12) {
+    bw = 1;
+    bx = 0;
+    by = 0;
+    bz = 0;
+  } else if (Math.abs(bNormSq - 1) > 1e-6) {
+    const invB = 1 / Math.sqrt(bNormSq);
+    bw *= invB;
+    bx *= invB;
+    by *= invB;
+    bz *= invB;
+  }
+
+  // q_rel = conj(body_quat) * wheel_quat
+  const rw = bw * ww + bx * wx + by * wy + bz * wz;
+  const rx = bw * wx - bx * ww - by * wz + bz * wy;
+  const ry = bw * wy + bx * wz - by * ww - bz * wx;
+  const rz = bw * wz - bx * wy + by * wx - bz * ww;
+
+  const dirX = 1 - 2 * (ry * ry + rz * rz);
+  const negDirZ = 2 * (rw * ry - rx * rz);
+  const yaw = Math.atan2(negDirZ, dirX);
+  return Number.isFinite(yaw) ? yaw : null;
+}
+
+/**
+ * Derives front-axle steering angle (rad) directly from front wheel quaternions (`FL` & `FR`)
+ * relative to `body_quat`, completely independent of uncommitted draft `input.steerDeg`.
+ */
+export function extractFrontSteerRadFromFrame(core: Float64Array): number {
+  const fl = extractWheelSteerRadFromFrame(core, 0);
+  const fr = extractWheelSteerRadFromFrame(core, 1);
+  if (fl !== null && fr !== null) return 0.5 * (fl + fr);
+  if (fl !== null) return fl;
+  if (fr !== null) return fr;
+  return 0;
+}
+
 function rotatePointSE2Into(
   dst: Float64Array,
   offset: number,

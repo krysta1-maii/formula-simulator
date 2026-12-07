@@ -12,6 +12,7 @@ import {
 import { LifecycleTracker } from '../src/lifecycle';
 import { QUALITY_PRESETS, TRANSPARENT_MRT_NORMAL_NODE } from '../src/postprocessing';
 import {
+  AERO_STREAMLINE_PHASE_FREQ_HZ,
   AeroStreamlinesFx,
   BRAKE_GLOW_MAX_KELVIN,
   BRAKE_GLOW_MIN_KELVIN,
@@ -1002,7 +1003,7 @@ describe('R3-4 FX modules', () => {
 
       let delta = phase - prevPhase;
       if (delta < 0) delta += 1; // forward wrap across 1.0 -> 0.0
-      const expectedDelta = dtS * (1.8 + speed * 0.065);
+      const expectedDelta = dtS * AERO_STREAMLINE_PHASE_FREQ_HZ;
       expect(delta).toBeCloseTo(expectedDelta, 6);
       expect(delta).toBeGreaterThan(0);
       unwrapped += delta;

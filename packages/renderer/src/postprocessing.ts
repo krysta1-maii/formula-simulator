@@ -1572,7 +1572,7 @@ export function createPostProcessingPipeline(
 
     updateContactShadows(
       core: Float64Array,
-      view: ViewV3,
+      view: Pick<ViewV3, 'showTires'> | { readonly showTires?: boolean },
       _venue: Venue,
       updateOpts?: ContactShadowUpdateOptions,
     ): void {

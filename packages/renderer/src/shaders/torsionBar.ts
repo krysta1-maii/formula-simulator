@@ -21,7 +21,7 @@ import {
   uv as tslUv,
 } from 'three/tsl';
 import { CORE_FRAME_OFFSETS } from '@fs01/protocol';
-import type { GeometryTier, SetupV3, SpecV3 } from '@fs01/protocol';
+import type { GeometryTier, SpecV3, TrackSetupRenderSnapshot } from '@fs01/protocol';
 import type { LifecycleTrackerLike } from '../types';
 import { Num, REF_DIMS, jsConst, tslConst, type Const, type N, type V3 } from './bodyDeform';
 
@@ -59,7 +59,7 @@ const clampScalar = (v: number, lo: number, hi: number): number => (v < lo ? lo 
  */
 export function computeBarReferenceParams(
   spec?: Partial<SpecV3> | null,
-  setup?: Partial<SetupV3> | null,
+  setup?: Partial<TrackSetupRenderSnapshot> | null,
 ): BarReferenceParams {
   const dryMass = Number.isFinite(spec?.dryMass) ? (spec!.dryMass as number) : DEFAULT_DRY_MASS_KG;
   const fuelMass = Number.isFinite(setup?.fuelMass) ? (setup!.fuelMass as number) : 0;
@@ -282,8 +282,8 @@ export interface TorsionBarShaderOptions {
   readonly refTorqueNm?: readonly number[];
   /** Initial vehicle spec used to compute dynamic corner reference torques & ARB normalization. */
   readonly spec?: Partial<SpecV3> | null;
-  /** Initial setup used to compute dynamic corner reference torques & ARB normalization. */
-  readonly setup?: Partial<SetupV3> | null;
+  /** Initial setup snapshot used to compute dynamic corner reference torques & ARB normalization. */
+  readonly setup?: Partial<TrackSetupRenderSnapshot> | null;
   readonly geometryTier?: GeometryTier;
   readonly lifecycle?: LifecycleTrackerLike | null;
 }
@@ -302,7 +302,10 @@ export interface TorsionBarShader {
   };
   setGeometryTier(tier: GeometryTier): BufferGeometry;
   setReferenceTorque(corner: number, nm: number): void;
-  updateReferenceParams(spec?: Partial<SpecV3> | null, setup?: Partial<SetupV3> | null): void;
+  updateReferenceParams(
+    spec?: Partial<SpecV3> | null,
+    setup?: Partial<TrackSetupRenderSnapshot> | null,
+  ): void;
   setArbCommonModeRad(axle: number, rad: number): void;
   /** Read-only consumer of the telemetry frame: writes only per-frame uniform floats. */
   applyFrame(core: Float64Array): void;
@@ -409,7 +412,10 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
     setReferenceTorque(corner: number, nm: number): void {
       if (corner >= 0 && corner < TORSION_BAR_COUNT && Number.isFinite(nm) && nm > 0) arrays.refTorqueNm.array[corner] = nm;
     },
-    updateReferenceParams(spec?: Partial<SpecV3> | null, setup?: Partial<SetupV3> | null): void {
+    updateReferenceParams(
+      spec?: Partial<SpecV3> | null,
+      setup?: Partial<TrackSetupRenderSnapshot> | null,
+    ): void {
       const p = computeBarReferenceParams(spec, setup);
       const rt = arrays.refTorqueNm.array;
       const rf = arrays.refForceN.array;
